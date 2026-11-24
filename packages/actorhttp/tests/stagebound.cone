@@ -565,10 +565,14 @@ fn main() i32 {
   }
   expect(allHome(), "every buffer is home after the phased streams");
 
-  // 200 streams of mixed writes, three paces of reader, a deadline
+  // 200 streams of mixed writes, three paces of reader. The verdict is a stall (no piece read and no
+  // stream ended for 30 s), never a total time, which depends on the machine (a starved box takes
+  // minutes); stagebound.timeout is the outer guard against a runaway.
   reset();
   {
-    let deadline = Instant.now() + Duration.fromMillis(240000i64);
+    var lastProgress = Instant.now();
+    var seenProgress = 0u64;
+    var stalled = false;
     var batch = 0u64;
     while batch < 20u64 {
       var k = 0u64;
@@ -581,8 +585,15 @@ fn main() i32 {
         r.run(url(port, u.view()), 393216u64, wantMix, if pace == 2u64 {60i64} else {0i64}, if pace == 1u64 {1i64} else {0i64}, 1u64);
         k = k + 1u64;
       }
-      while tally.ended.load() < (batch + 1u64) * 10u64 && Instant.now() < deadline {
+      while tally.ended.load() < (batch + 1u64) * 10u64 && !stalled {
         thread.sleep(Duration.fromMillis(2i64));
+        let progress = tally.pieces.load() + tally.ended.load();
+        if progress != seenProgress {
+          seenProgress = progress;
+          lastProgress = Instant.now();
+        } else if Instant.now() - lastProgress >= Duration.fromMillis(30000i64) {
+          stalled = true;
+        }
       }
       batch = batch + 1u64;
     }
@@ -593,7 +604,8 @@ fn main() i32 {
     printStr(", failed ");
     printUInt(tally.failed.load() + tally.overloaded.load());
     printStr("\n");
-    expect(tally.ended.load() == 200u64, "all 200 ended before the deadline");
+    expect(!stalled, "the 200 streams kept moving (no 30 s without progress)");
+    expect(tally.ended.load() == 200u64, "all 200 ended");
     expect(tally.good.load() == 200u64, "...each whole, in order: the hash right");
   }
   expect(allHome(), "every buffer is home after 200 streams (no window stayed closed)");
