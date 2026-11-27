@@ -24,7 +24,8 @@
  *   of a list that holds its elements, 'cont' is that one value: an argument reaches it
  *   by reaching that struct (the owner), or by a reference to a 'cont'; a 'cont' that
  *   another struct holds is another value. A reference that is read-only (`&`, `&imm`) cannot write what
- *   it reaches, and a value this function owns whole is nobody else's;
+ *   it reaches, and a value this function owns whole is nobody else's; except what is reached past a
+ *   shared 'mut' owner ('Rc[mut]'), which can be copied out of either and written through;
  * - or it is a mutable virtual call, through a '&<mut Trait' receiver (a '&<mut fn' called is
  *   one): the type behind it is hidden, and the trait method's declared 'self: &mut Trait' names
  *   no fields, so the call is asked of the virtual reference it was made through, which could
@@ -74,11 +75,13 @@ enum ReshapeReach {
     ReachBorrowed = 2,      // through some reference, pointer or owner
     ReachVirtual = 4,       // through a virtual reference, which could be anything (not one marked '+ ShapeKeeping': nothing a call through it does reshapes what the caller reaches)
     ReachGaveUp = 8,        // the type graph was too large to follow: taken as reaching
-    ReachOwned = 16         // set beside ReachBorrowed when every reference on the way owns what it points at ('Uni', 'Rc', 'Arc')
+    ReachOwned = 16,        // set beside ReachBorrowed when every reference on the way owns what it points at ('Uni', 'Rc', 'Arc')
+    ReachSharedOwner = 32   // set beside the others when a shared 'mut' owner ('Rc[mut]') was passed through on the way
 };
 
 // Can a value of 'type' reach a value of the struct 'cont'? 'writable' asks only
-// of what can be written: a read-only reference (`&`, `&imm`) is not followed.
+// of what can be written: a read-only reference (`&`, `&imm`) is followed only to what
+// it holds that can still be written ('mut' references under `&`, shared 'mut' owners).
 unsigned reshapeReach(INode *type, INode *cont, int writable);
 
 // '*&x' is 'x': what the expression 'e' names once each dereference of a borrow

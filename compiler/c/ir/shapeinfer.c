@@ -760,14 +760,18 @@ static void siCallType(FnCallNode *call, SiCtx *c) {
         INode *ba = arg;
         while (ba->tag == CastTag && !(ba->flags & FlagConvert))
             ba = ((CastNode *)ba)->exp;
-        // A value the function owns whole, lent or handed over, is nobody else's
-        if ((ba->tag == BorrowTag && reshapeUniqueLocalOf(((RefNode *)ba)->vtexp, c->cont))
-                || reshapeUniqueLocalOf(ba, c->cont))
+        INode *at = iexpGetTypeDcl(arg);
+        unsigned reach = reshapeReach(at, c->cont, 1);
+        // A value the function owns whole, lent or handed over, is nobody else's; but what
+        // it reaches past a shared 'mut' owner it holds may be. An owner converted to the
+        // borrow the callee takes ('mine.rc.clear()') is asked of the owner's own type
+        if (!((reach | reshapeReach(iexpGetTypeDcl(ba), c->cont, 1)) & ReachSharedOwner)
+                && ((ba->tag == BorrowTag && reshapeUniqueLocalOf(((RefNode *)ba)->vtexp, c->cont))
+                    || reshapeUniqueLocalOf(ba, c->cont)))
             continue;
         if (c->mode == SiModeOut && !siRooted(ba, c))
             continue;
-        INode *at = iexpGetTypeDcl(arg);
-        if (reshapeReach(at, c->cont, 1) == 0)
+        if (reach == 0)
             continue;
         if (at->tag == RefTag && itypeGetTypeDcl(((RefNode *)at)->vtexp) == c->cont) {
             if (!siParmWritable(callee, k, arg))

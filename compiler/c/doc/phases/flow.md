@@ -1003,7 +1003,8 @@ local lent whole has -- it can reach a collection only through a reference it ho
 does not apply to a local the loan points into (`reshapeCall`'s `mine`). In that
 mode (`reshapeReachMode`) an owning virtual reference, which names no lifetime and so
 holds no borrow of a local, is not followed. A read-only reference is followed to the
-`mut` references it holds in every mode -- conservatively: a `&Guard` lends only `&` of
+shared `mut` owners it holds (`ReachSharedOwner`), which can be copied out and written
+through, and to the `mut` references it holds in every mode -- the latter conservatively: a `&Guard` lends only `&` of
 the `&mut List` it holds, so no code can push through it ([references](../nodes/references.md),
 viewpoint adaptation), but a generic closure that captured a `&mut Ed` holds it as a
 `& &mut Ed` and its call writes through it. Two more
@@ -1841,10 +1842,15 @@ locals, which only a call that reaches one of them is asked of):
 - **The other arguments**: one that can reach the type (`reshapeReach`: by
   containment, field, element, variant, pointer, reference, owner; a virtual
   reference counts as reaching) by a path the callee's parameter may write (a
-  read-only `&` is followed only to the `mut` references it holds; `&imm` is not
-  followed) — except a local this function owns
-  whole, lent or handed over, which can reach it only through a reference it holds
-  — makes the call one that reshapes when its body is not visible, or when the
+  read-only `&` is followed only to the `mut` references and shared `mut` owners it
+  holds, `&imm` only to the shared `mut` owners: an `Rc[mut, T]` can be copied out
+  and written through however it was reached, which `reshapeReach` marks
+  `ReachSharedOwner`) — except a local this function owns
+  whole, lent or handed over, which can reach it only through a reference or a shared
+  `mut` owner it holds. A call with no writable reference, raw pointer, virtual
+  reference or borrow-carrying value among its arguments is asked only of globals,
+  unless an argument reaches the type past a shared `mut` owner. An argument that
+  can reach the type makes the call one that reshapes when its body is not visible, or when the
   callee reshapes a value of the type that is not its own local
   (`shapeTypeReshapes`, `SiModeType`: a whole value replaced, a header field of one
   written, or a call that reshapes one, asked in turn; a `_` target replaces nothing,
