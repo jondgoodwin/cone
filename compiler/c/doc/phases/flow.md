@@ -565,8 +565,9 @@ narrowed) deactivates it as before, and no drop flag follows it.
   adds nothing (a temporary again); `a, b = t` and `let u = t` add one per Rc
   element, and `t` releases each at scope exit.
 - A struct, an enum, a tuple or an array is one holder of each counted
-  reference its death releases (`flowHeldCounted`), however deep: a struct's
-  drop releases what its fields own, an enum's what its variant's fields own,
+  reference its death releases (`flowHeldCounted`), however deep (the walk keeps
+  as many structs on its path as the nesting needs): a struct's drop releases what
+  its fields own, an enum's what its variant's fields own,
   and a tuple or an array dies element by element. So `let s2 = s` over a
   struct with a `Rc[mut, T]` field adds one, `let o2 = o` over an
   `Option[Rc[mut, T]]` adds one through the variant the tag picks, and a copy of

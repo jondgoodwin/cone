@@ -389,7 +389,9 @@ the `parCheckAlias` of the place the items are lent from is). What is written is
 from the source's cursor types (`parWrittenElems`: the one type argument of core's
 `ArrayMutChunks`, `ArrayMutItems`, `MutItemsIndexed`, through `MutChunksIndexed`, the
 zips and their `indexed()`, or a `&mut` slice itself), never a method's name. The set
-is the element and what it holds inline (`parInlineTypes`). The check is **by the path
+is the element and what it holds inline (`parInlineTypes`), all of it however deep and
+however many types that is; `parHoldsPlainCount` and `parReachesWritten` likewise walk all
+of a type, remembering every struct they have been into (`ItypeSeen`). The check is **by the path
 read**: `parCheckOuterAlias` takes the outermost place node (field, index, dereference,
 borrow of one; `parPlaceChain`) rooted at an outside variable and `parPlaceReaches`
 walks it from the root. A reference crossed (an object whose type is a reference, auto

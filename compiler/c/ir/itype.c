@@ -1257,17 +1257,48 @@ INode *itypeThreadBoundWhy(INode *type, char *path, size_t size) {
 // implementers are not known, so the reference marks the value it points at,
 // '&<Shape + Shareable' (or '+ Sendable'), and is held to it where it is made.
 
+// The structs a walk of a type has been into (ItypeSeen, itype.h)
+void itypeSeenInit(ItypeSeen *seen) {
+    seen->types = seen->first;
+    seen->cnt = 0;
+    seen->max = sizeof(seen->first) / sizeof(seen->first[0]);
+}
+
+int itypeSeenAdd(ItypeSeen *seen, INode *type) {
+    for (uint32_t i = 0; i < seen->cnt; ++i) {
+        if (seen->types[i] == type)
+            return 0;
+    }
+    if (seen->cnt == seen->max) {
+        INode **grown = (INode **)malloc(seen->max * 2 * sizeof(INode *));
+        if (grown == NULL)
+            errorExit(ExitMem, "Error: Out of memory");
+        memcpy(grown, seen->types, seen->cnt * sizeof(INode *));
+        if (seen->types != seen->first)
+            free(seen->types);
+        seen->types = grown;
+        seen->max *= 2;
+    }
+    seen->types[seen->cnt++] = type;
+    return 1;
+}
+
+void itypeSeenFree(ItypeSeen *seen) {
+    if (seen->types != seen->first)
+        free(seen->types);
+}
+
 // The first reference in 'type' that makes it not Shareable, or NULL; 'path'
 // says where it sits ('Job.data'), as the thread check's does
-static INode *itypeShareCulprit(INode *type, int mutrule, INode **seen, uint32_t *nseen, char *path, size_t size) {
-    if (type == NULL || *nseen > 60)
+static INode *itypeShareCulprit(INode *type, int mutrule, ItypeSeen *seen, char *path, size_t size) {
+    if (type == NULL)
         return NULL;
     size_t used = strlen(path);
     switch (type->tag) {
     case NameUseTag:
-        return isTypeNode(type) ? itypeShareCulprit(itypeGetTypeDcl(type), mutrule, seen, nseen, path, size) : NULL;
+        return isTypeNode(type) ? itypeShareCulprit(itypeGetTypeDcl(type), mutrule, seen,path, size) : NULL;
     case AliasDclTag:
-        return itypeShareCulprit(((AliasDclNode *)type)->target, mutrule, seen, nseen, path, size);
+        return itypeShareCulprit(((AliasDclNode *)type)->target, mutrule, seen,path, size);
     case RefTag:
     case ArrayRefTag:
     case VirtRefTag:
@@ -1282,11 +1313,11 @@ static INode *itypeShareCulprit(INode *type, int mutrule, INode **seen, uint32_t
                 return NULL;
             return type;
         }
-        return itypeShareCulprit(((RefNode *)type)->vtexp, mutrule, seen, nseen, path, size);
+        return itypeShareCulprit(((RefNode *)type)->vtexp, mutrule, seen,path, size);
     case ArrayTag:
         snprintf(path + used, size - used, used ? "[]" : "an element");
         {
-            INode *culprit = itypeShareCulprit(arrayElemType(type), mutrule, seen, nseen, path, size);
+            INode *culprit = itypeShareCulprit(arrayElemType(type), mutrule, seen,path, size);
             if (culprit == NULL)
                 path[used] = '\0';
             return culprit;
@@ -1297,7 +1328,7 @@ static INode *itypeShareCulprit(INode *type, int mutrule, INode **seen, uint32_t
         uint32_t index = 0;
         for (nodesFor(((TupleNode *)type)->elems, cnt, nodesp)) {
             snprintf(path + used, size - used, used ? ".%u" : "element %u", index++);
-            INode *culprit = itypeShareCulprit(*nodesp, mutrule, seen, nseen, path, size);
+            INode *culprit = itypeShareCulprit(*nodesp, mutrule, seen,path, size);
             if (culprit)
                 return culprit;
             path[used] = '\0';
@@ -1305,11 +1336,8 @@ static INode *itypeShareCulprit(INode *type, int mutrule, INode **seen, uint32_t
         return NULL;
     }
     case StructTag: {
-        for (uint32_t i = 0; i < *nseen; ++i) {
-            if (seen[i] == type)
-                return NULL;        // (found where it was first asked)
-        }
-        seen[(*nseen)++] = type;
+        if (!itypeSeenAdd(seen, type))
+            return NULL;        // (found where it was first asked)
         StructNode *strnode = (StructNode *)type;
         INode **nodesp;
         uint32_t cnt;
@@ -1323,7 +1351,7 @@ static INode *itypeShareCulprit(INode *type, int mutrule, INode **seen, uint32_t
         if (args != NULL) {
             for (nodesFor(args, cnt, nodesp)) {
                 char argpath[8] = "";
-                INode *culprit = itypeShareCulprit(*nodesp, mutrule, seen, nseen, argpath, sizeof(argpath));
+                INode *culprit = itypeShareCulprit(*nodesp, mutrule, seen,argpath, sizeof(argpath));
                 if (culprit) {
                     snprintf(path + named, size - named, "'s type argument");
                     return culprit;
@@ -1336,7 +1364,7 @@ static INode *itypeShareCulprit(INode *type, int mutrule, INode **seen, uint32_t
             FieldDclNode *field = (FieldDclNode *)*nodesp;
             if (field->namesym != payloadName)
                 snprintf(path + named, size - named, ".%s", &field->namesym->namestr);
-            INode *culprit = itypeShareCulprit(field->vtype, mutrule, seen, nseen, path, size);
+            INode *culprit = itypeShareCulprit(field->vtype, mutrule, seen,path, size);
             if (culprit)
                 return culprit;
             path[named] = '\0';
@@ -1345,7 +1373,7 @@ static INode *itypeShareCulprit(INode *type, int mutrule, INode **seen, uint32_t
         if (strnode->derived) {
             for (nodesFor(strnode->derived, cnt, nodesp)) {
                 path[used] = '\0';
-                INode *culprit = itypeShareCulprit(*nodesp, mutrule, seen, nseen, path, size);
+                INode *culprit = itypeShareCulprit(*nodesp, mutrule, seen,path, size);
                 if (culprit)
                     return culprit;
                 path[named] = '\0';
@@ -1360,10 +1388,12 @@ static INode *itypeShareCulprit(INode *type, int mutrule, INode **seen, uint32_t
 }
 
 INode *itypeNotShareableWhy(INode *type, int mutrule, char *path, size_t size) {
-    INode *seen[64];
-    uint32_t nseen = 0;
+    ItypeSeen seen;
+    itypeSeenInit(&seen);
     path[0] = '\0';
-    return itypeShareCulprit(type, mutrule, seen, &nseen, path, size);
+    INode *culprit = itypeShareCulprit(type, mutrule, &seen, path, size);
+    itypeSeenFree(&seen);
+    return culprit;
 }
 
 int itypeNotShareable(INode *type) {
@@ -1749,30 +1779,22 @@ int itypeHoldsTraced(INode *type) {
 // an Erased value holds one wherever such a region is declared. Placed: looking for
 // any traced reference, but passing over an actor's state, which the actors
 // runtime hands to the actor's collector between messages wherever it keeps it
-// (an Arc's block, raw memory): a traced reference held there is found. Not
-// remembered, so a struct reached again is passed over.
+// (an Arc's block, raw memory): a traced reference held there is found. The
+// answer is not remembered; a struct reached again within one walk is passed over.
 typedef enum {
     HoldsWalkCollected,
     HoldsWalkPlaced,
     HoldsWalkRooted
 } HoldsWalk;
 
-// Set when a walk gave up for want of room to remember structs (more than 60
-// distinct ones): its "no" is then not known (itypeHoldsRooted)
-static int itypeHoldsExhausted = 0;
-
-static int itypeHoldsWalkAt(INode *type, HoldsWalk walk, INode **seen, uint32_t *nseen) {
+static int itypeHoldsWalkAt(INode *type, HoldsWalk walk, ItypeSeen *seen) {
     if (type == NULL)
         return 0;
-    if (*nseen > 60) {
-        itypeHoldsExhausted = 1;
-        return 0;
-    }
     switch (type->tag) {
     case NameUseTag:
-        return isTypeNode(type) ? itypeHoldsWalkAt(itypeGetTypeDcl(type), walk, seen, nseen) : 0;
+        return isTypeNode(type) ? itypeHoldsWalkAt(itypeGetTypeDcl(type), walk, seen) : 0;
     case AliasDclTag:
-        return itypeHoldsWalkAt(((AliasDclNode *)type)->target, walk, seen, nseen);
+        return itypeHoldsWalkAt(((AliasDclNode *)type)->target, walk, seen);
     case RefTag:
     case ArrayRefTag:
     case VirtRefTag: {
@@ -1780,15 +1802,15 @@ static int itypeHoldsWalkAt(INode *type, HoldsWalk walk, INode **seen, uint32_t 
         if (regionIsTraced(ref->region))
             return walk == HoldsWalkPlaced || !regionIsActorLocal(ref->region);
         INode *behind = itypeBehindOwner(ref);
-        return behind != NULL && itypeHoldsWalkAt(behind, walk, seen, nseen);
+        return behind != NULL && itypeHoldsWalkAt(behind, walk, seen);
     }
     case ArrayTag:
-        return itypeHoldsWalkAt(arrayElemType(type), walk, seen, nseen);
+        return itypeHoldsWalkAt(arrayElemType(type), walk, seen);
     case TTupleTag: {
         INode **nodesp;
         uint32_t cnt;
         for (nodesFor(((TupleNode *)type)->elems, cnt, nodesp)) {
-            if (itypeHoldsWalkAt(*nodesp, walk, seen, nseen))
+            if (itypeHoldsWalkAt(*nodesp, walk, seen))
                 return 1;
         }
         return 0;
@@ -1801,60 +1823,57 @@ static int itypeHoldsWalkAt(INode *type, HoldsWalk walk, INode **seen, uint32_t 
         // one (the actors package's Pending) would be refused beside any Gc
         if (walk == HoldsWalkRooted && coreIsErased(type))
             return regionCollectedAnywhere();
-        for (uint32_t i = 0; i < *nseen; ++i) {
-            if (seen[i] == type)
-                return 0;
-        }
-        seen[(*nseen)++] = type;
+        if (!itypeSeenAdd(seen, type))
+            return 0;
         StructNode *strnode = (StructNode *)type;
         if (walk == HoldsWalkPlaced && actorIsState(type))
             return 0;
         INode **nodesp;
         uint32_t cnt;
         for (nodelistFor(&strnode->fields, cnt, nodesp)) {
-            if (itypeHoldsWalkAt(((IExpNode *)*nodesp)->vtype, walk, seen, nseen))
+            if (itypeHoldsWalkAt(((IExpNode *)*nodesp)->vtype, walk, seen))
                 return 1;
         }
         if (strnode->derived) {
             for (nodesFor(strnode->derived, cnt, nodesp)) {
-                if (itypeHoldsWalkAt(*nodesp, walk, seen, nseen))
+                if (itypeHoldsWalkAt(*nodesp, walk, seen))
                     return 1;
             }
         }
         INode *elem = structGcTraceElementsElem(strnode);
-        return elem != NULL && itypeHoldsWalkAt(elem, walk, seen, nseen);
+        return elem != NULL && itypeHoldsWalkAt(elem, walk, seen);
     }
     default:
         return 0;
     }
 }
 
+// One walk of 'type', in the sense 'walk' names
+static int itypeHoldsWalk(INode *type, HoldsWalk walk) {
+    ItypeSeen seen;
+    itypeSeenInit(&seen);
+    int holds = itypeHoldsWalkAt(type, walk, &seen);
+    itypeSeenFree(&seen);
+    return holds;
+}
+
 int itypeHoldsCollected(INode *type) {
-    INode *seen[64];
-    uint32_t nseen = 0;
-    return itypeHoldsWalkAt(type, HoldsWalkCollected, seen, &nseen);
+    return itypeHoldsWalk(type, HoldsWalkCollected);
 }
 
 // Does a value of this type need a slot in a function's root frame: does it hold
 // a traced reference (itypeHoldsTraced) that a stack's roots must find, a
 // collected one, as itypeHoldsCollected finds (and an Erased value, wherever one
 // is declared)? An actor-local reference is found from the actor's state and its
-// parked records, never from a stack. Where the walk ran out of room, a spare
-// frame is the safe answer.
+// parked records, never from a stack.
 int itypeHoldsRooted(INode *type) {
     if (!itypeHoldsTraced(type))
         return 0;
-    INode *seen[64];
-    uint32_t nseen = 0;
-    itypeHoldsExhausted = 0;
-    int holds = itypeHoldsWalkAt(type, HoldsWalkRooted, seen, &nseen);
-    return holds || itypeHoldsExhausted;
+    return itypeHoldsWalk(type, HoldsWalkRooted);
 }
 
 int itypeHoldsTracedPlaced(INode *type) {
-    INode *seen[64];
-    uint32_t nseen = 0;
-    return itypeHoldsWalkAt(type, HoldsWalkPlaced, seen, &nseen);
+    return itypeHoldsWalk(type, HoldsWalkPlaced);
 }
 
 // Does a value of this type hold a borrowed reference where it sits, other
