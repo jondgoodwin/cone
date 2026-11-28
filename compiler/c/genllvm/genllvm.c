@@ -3383,7 +3383,8 @@ static int genlIsZeroSize(GenState *gen, LLVMTypeRef type) {
 // bytes, and LLVM's address sanitizer checks such an access as touching the
 // byte at the address and the one before it, so that one at either edge of a
 // heap block is reported though nothing is read or written. A load's uses
-// take the zero value, which is the only value its type has
+// take the zero value, which is the only value its type has.
+// A volatile access of no size goes too: zero bytes touch no device
 static void genlDropZeroAccesses(GenState *gen) {
     for (LLVMValueRef fn = LLVMGetFirstFunction(gen->module); fn; fn = LLVMGetNextFunction(fn)) {
         for (LLVMBasicBlockRef bb = LLVMGetFirstBasicBlock(fn); bb; bb = LLVMGetNextBasicBlock(bb)) {
