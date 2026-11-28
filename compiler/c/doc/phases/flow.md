@@ -1234,7 +1234,9 @@ anything with `u8`s inside (a `String`'s, a `List[u8]`'s, an array's), as a
 a tuple, a pointer: the `&str` of a `&&str` slot) is matched by its parts,
 whatever its permission and lifetime. The path walk matches `str` and `u8` the same way
 (`pwReachMatch`), except where a yes lets a downcast's borrow leave the function
-(`PwReach.offered`): what a trait offers there is the type its signature names. The walk inside what is borrowed does not descend
+(`PwReach.offered`): what a trait offers there is the type its signature names. Of the
+trait objects one walk meets, the loan is marked with the first that names a target, ahead
+of one met earlier that hands it only by that match (`handedmatched`). The walk inside what is borrowed does not descend
 through a shared borrow found there: `&held` for a `held: &Shape` is no borrow
 of the `Shape`, whose loans a copy of `held` carries by itself (a writable or
 lock reference is still descended). A reference passed by its name, which the

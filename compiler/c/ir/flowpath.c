@@ -3867,6 +3867,7 @@ typedef struct {
     INode *met[PwReachTraits];      // the trait objects met
     int nmet;
     int offered;                    // asking what a trait offers a downcast: a 'str' and a 'u8' are apart
+    int handedmatched;              // 'handed' hands a target only by a 'str' and a 'u8' being matched
 } PwReach;
 
 struct PwUnseen {
@@ -4267,12 +4268,27 @@ static void pwReachTrait(PwReach *r, RefNode *ref, INode *cont, int shared, int 
                 pwReachWalk(r, ((IExpNode *)*nodesp)->vtype, cont, shared, owner, depth + 1);
         }
     }
-    if (r->handed == NULL) {
+    // The first trait met that hands out a target as named is kept. One that does so only by
+    // 'str' and 'u8' being matched stands until such a one is met
+    if (r->handed == NULL || r->handedmatched) {
         PwHands h;
         h.ntypes = 0;
         h.visits = 0;
-        if (pwTraitHands(r, trait, 0, 0, &h, 0))
+        int offered = r->offered;
+        r->offered = 1;
+        if (pwTraitHands(r, trait, 0, 0, &h, 0)) {
             r->handed = trait;
+            r->handedmatched = 0;
+        }
+        r->offered = offered;
+        if (r->handed == NULL && !offered) {
+            h.ntypes = 0;
+            h.visits = 0;
+            if (pwTraitHands(r, trait, 0, 0, &h, 0)) {
+                r->handed = trait;
+                r->handedmatched = 1;
+            }
+        }
     }
 }
 
