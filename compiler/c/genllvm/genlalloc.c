@@ -1791,6 +1791,10 @@ LLVMValueRef genlallocref(GenState *gen, RefNode *allocatenode) {
             LLVMConstInt(genlType(gen, (INode*)usizeType), LLVMABISizeOfType(gen->datalayout, valuetypllvm), 0), "bytes");
         unsigned align = LLVMABIAlignmentOfType(gen->datalayout, valuetypllvm);
         LLVMBuildMemCpy(gen->builder, valuep, align, LLVMBuildExtractValue(gen->builder, value, 0, "source"), align, bytes);
+        // The source keeps its elements, so each counted reference in a copy
+        // is one more owner, as for any copy (a fixed array's: genlAliasHeld)
+        if (flowIsRcRef(elemtype) || flowHeldCounted(elemtype))
+            genlEachElem(gen, valuep, count, elemtype, genlAliasElem, 1);
         // The NUL after the bytes, which a C string needs and the count leaves out:
         // stored only where the allocation above made room for it. An 'Array[T]'
         // with a header asked for no spare byte, and one stored there would be

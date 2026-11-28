@@ -753,14 +753,30 @@ pub struct @opaque Array[T] is GcTraceElements {
 
   // Put a copy of every element of src over the elements of this one: the two must
   // be the same length, or it is a program error (at the caller's line). A Copy type
-  // by one block copy; a type that is Clone but moves has each old element finalized
-  // and replaced by a clone.
+  // by one block copy, but one with something to do at its death (a counted owner,
+  // or a value holding one) element by element, each copy counted and the element
+  // it replaces finalized; a type that is Clone but moves has each old element
+  // finalized and replaced by a clone.
   pub fn copyFromCopy overload copyFrom(self: &mut, src: &Array[T], file: &Array[u8] = srcFile(), line: u32 = srcLine()) where T is Copy {
     if src.len != self.len {
       panic("Array.copyFrom: the two are not the same length", file, line);
     }
     if self.len == 0usize { return; }
-    mem.moveRaw[T](self as *T, src as *T, self.len);
+    if mem.needsFinal[T]() {
+      // The walk and its order are the Clone form's below, a copy in place of the clone
+      let p = self as *T;
+      let q = src as *T;
+      let n = self.len;
+      var k = 0usize;
+      while k < n {
+        let i = if q < p { n - 1usize - k } else { k };
+        let c = src[i];
+        mem.finalize[T](p + i);
+        mem.writeRaw[T](p + i, c);
+        k = k + 1usize;
+      }
+    }
+    else { mem.moveRaw[T](self as *T, src as *T, self.len); }
   }
 
   pub fn copyFromClone overload copyFrom(self: &mut, src: &Array[T], file: &Array[u8] = srcFile(), line: u32 = srcLine()) where T is Move && T is Clone {
@@ -796,7 +812,20 @@ pub struct @opaque Array[T] is GcTraceElements {
       panic("Array.copyWithin: the range or its destination is not within the elements", file, line);
     }
     let p = self as *T;
-    if end > start { mem.moveRaw[T](p + dest, p + start, end - start); }
+    if mem.needsFinal[T]() {
+      // Each copy counted and the element it replaces finalized, from the end
+      // backward when the destination is after the source, as a memmove goes
+      let n = end - start;
+      var k = 0usize;
+      while k < n {
+        let i = if dest > start { n - 1usize - k } else { k };
+        let c = self[start + i];
+        mem.finalize[T](p + (dest + i));
+        mem.writeRaw[T](p + (dest + i), c);
+        k = k + 1usize;
+      }
+    }
+    else if end > start { mem.moveRaw[T](p + dest, p + start, end - start); }
   }
 
   // The runs of n consecutive elements, each starting one after the last, as slices

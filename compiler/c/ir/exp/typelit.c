@@ -744,6 +744,18 @@ static void typeLitNewAllocate(TypeCheckState *pstate, FnCallNode **nodep, RefNo
         return;
     }
 
+    // It finalizes an object by that record too, so a body whose elements need
+    // finalizing would have only its first one finalized. An element that moves
+    // is left to typeLitAllocValue, which refuses it for any region
+    if (itypeIsArrayBody(reftype->vtexp) && regionIsTraced(reftype->region)
+        && !itypeIsMove(itypeLenBodyElem(reftype->vtexp))
+        && itypeNeedsFinal(itypeLenBodyElem(reftype->vtexp))) {
+        errorMsgNode((INode*)node, ErrorAllocValue,
+            "%s is finalized by the type record of one element, so a traced region cannot own an array of elements that need finalizing (an Rc or Arc owner, or a value holding one): only the first element would be finalized. Own the array with 'Rc[Array[T]]' or 'Uni[Array[T]]', or keep a 'List' inside the traced object.",
+            itypeName(reftype->vtexp));
+        return;
+    }
+
     if (value == NULL)
         value = typeLitAllocValue(pstate, node, reftype->vtexp);
     if (value == NULL)
