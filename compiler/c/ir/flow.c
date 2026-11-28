@@ -1197,16 +1197,23 @@ int flowHeldCounted(INode *type) {
 //
 // A struct holding itself by value, which Error 1069 reported, has no end to this
 // walk: one already being walked answers 0, and the compile goes on to end with
-// that error.
+// that error. The structs being walked are kept however deep they are held: an
+// answer of 0 given for want of room would leave a copy uncounted that its death
+// releases
 int flowVariantHeldCounted(INode *variant) {
-    static INode *walking[64];
+    static INode **walking = NULL;
     static uint32_t depth = 0;
+    static uint32_t room = 0;
     for (uint32_t i = 0; i < depth; ++i) {
         if (walking[i] == variant)
             return 0;
     }
-    if (depth == sizeof(walking) / sizeof(walking[0]))
-        return 0;
+    if (depth == room) {
+        room = room ? room * 2 : 64;
+        walking = (INode **)realloc(walking, room * sizeof(INode *));
+        if (walking == NULL)
+            errorExit(ExitMem, "Error: Out of memory");
+    }
     walking[depth++] = variant;
     INode **nodesp;
     uint32_t cnt;

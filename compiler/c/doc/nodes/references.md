@@ -1059,7 +1059,9 @@ points at reaching a reference `refCountsPlain` (a counted owner of a region not
 declaring `ThreadSafe`, or a traced one) or `refWritesShared` (its permission
 writes, may be aliased and is not `RaceSafe`: `mut` and `mut1`, so `&mut` and
 `Arc[mut, T]`; Cone's `&mut` is shared mutable, a `&mut` field being written through
-a `&` of its struct) makes the type not Shareable. A struct declaring `Shareable`
+a `&` of its struct) makes the type not Shareable. The walk remembers every struct
+it has been into, however many the type reaches (`ItypeSeen`), so it never answers
+for a part it did not look at. A struct declaring `Shareable`
 is taken at its word except for a generic instance's type arguments; raw
 pointers of a non-generic struct are trusted, and a virtual reference (to a trait
 or a callable, any owner) is not Shareable unless it is marked `+ Shareable` or
