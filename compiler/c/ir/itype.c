@@ -1257,24 +1257,14 @@ INode *itypeThreadBoundWhy(INode *type, char *path, size_t size) {
 // implementers are not known, so the reference marks the value it points at,
 // '&<Shape + Shareable' (or '+ Sendable'), and is held to it where it is made.
 
-// The structs a walk of a type has been into, however many the type reaches.
-// A walk that stopped for want of room would have to answer for what it had not
-// looked at, and "found nothing" lets a program through
-typedef struct {
-    INode **types;          // 'first' until it is full, then a block of its own
-    uint32_t cnt;
-    uint32_t max;
-    INode *first[64];
-} ItypeSeen;
-
-static void itypeSeenInit(ItypeSeen *seen) {
+// The structs a walk of a type has been into (ItypeSeen, itype.h)
+void itypeSeenInit(ItypeSeen *seen) {
     seen->types = seen->first;
     seen->cnt = 0;
     seen->max = sizeof(seen->first) / sizeof(seen->first[0]);
 }
 
-// Note that the walk is into 'type'; 0 where it has been already
-static int itypeSeenAdd(ItypeSeen *seen, INode *type) {
+int itypeSeenAdd(ItypeSeen *seen, INode *type) {
     for (uint32_t i = 0; i < seen->cnt; ++i) {
         if (seen->types[i] == type)
             return 0;
@@ -1293,7 +1283,7 @@ static int itypeSeenAdd(ItypeSeen *seen, INode *type) {
     return 1;
 }
 
-static void itypeSeenFree(ItypeSeen *seen) {
+void itypeSeenFree(ItypeSeen *seen) {
     if (seen->types != seen->first)
         free(seen->types);
 }

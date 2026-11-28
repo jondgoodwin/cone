@@ -563,16 +563,16 @@ typedef struct {
     ParSet reported;
 } ParAlias;
 
-static void parWrittenElems(INode *type, INode **elems, uint32_t *n);
+static void parWrittenElems(INode *type, ParSet *elems);
 
 // Does a cursor, or a '&mut' slice, of this type lend its items '&mut'?
 static int parLendsMut(INode *node) {
     if (node == NULL || !isExpNode(node))
         return 0;
-    INode *elems[24];           // (ParAliasMax, defined below)
-    uint32_t n = 0;
-    parWrittenElems(iexpGetTypeDcl(node), elems, &n);
-    return n > 0;
+    ParSet elems;
+    memset(&elems, 0, sizeof(elems));
+    parWrittenElems(iexpGetTypeDcl(node), &elems);
+    return elems.cnt > 0;
 }
 
 // Is this type a cursor that holds two or three sources (a zip, indexed or not)?
@@ -651,12 +651,12 @@ static int parIsRefType(INode *type) {
 
 // Is this type a cursor (not a reference) that lends its items '&mut'?
 static int parIsCursorType(INode *type) {
-    INode *elems[24];
-    uint32_t n = 0;
+    ParSet elems;
+    memset(&elems, 0, sizeof(elems));
     if (type == NULL || parIsRefType(type))
         return 0;
-    parWrittenElems(type, elems, &n);
-    return n > 0;
+    parWrittenElems(type, &elems);
+    return elems.cnt > 0;
 }
 
 // The loop being checked is written directly in an actor's behaviour, whose 'self' is
@@ -1118,43 +1118,40 @@ static int parRefCountsPlain(RefNode *ref) {
 
 // Does a copy of a value of this type copy a counted owner whose count is not
 // atomic: it is one, or holds one in a field, a variant, an element?
-static int parHoldsPlainCount(INode *type, INode **seen, uint32_t *nseen) {
-    if (type == NULL || *nseen > 60)
+static int parHoldsPlainCount(INode *type, ItypeSeen *seen) {
+    if (type == NULL)
         return 0;
     switch (type->tag) {
     case NameUseTag:
-        return isTypeNode(type) ? parHoldsPlainCount(itypeGetTypeDcl(type), seen, nseen) : 0;
+        return isTypeNode(type) ? parHoldsPlainCount(itypeGetTypeDcl(type), seen) : 0;
     case AliasDclTag:
-        return parHoldsPlainCount(((AliasDclNode *)type)->target, seen, nseen);
+        return parHoldsPlainCount(((AliasDclNode *)type)->target, seen);
     case RefTag:
         return parRefCountsPlain((RefNode *)type);
     case ArrayTag:
-        return parHoldsPlainCount(arrayElemType(type), seen, nseen);
+        return parHoldsPlainCount(arrayElemType(type), seen);
     case TTupleTag: {
         INode **nodesp;
         uint32_t cnt;
         for (nodesFor(((TupleNode *)type)->elems, cnt, nodesp)) {
-            if (parHoldsPlainCount(*nodesp, seen, nseen))
+            if (parHoldsPlainCount(*nodesp, seen))
                 return 1;
         }
         return 0;
     }
     case StructTag: {
-        for (uint32_t i = 0; i < *nseen; ++i) {
-            if (seen[i] == type)
-                return 0;       // (found where it was first asked)
-        }
-        seen[(*nseen)++] = type;
+        if (!itypeSeenAdd(seen, type))
+            return 0;       // (found where it was first asked)
         StructNode *strnode = (StructNode *)type;
         INode **nodesp;
         uint32_t cnt;
         for (nodelistFor(&strnode->fields, cnt, nodesp)) {
-            if (parHoldsPlainCount(((IExpNode *)*nodesp)->vtype, seen, nseen))
+            if (parHoldsPlainCount(((IExpNode *)*nodesp)->vtype, seen))
                 return 1;
         }
         if (strnode->derived) {
             for (nodesFor(strnode->derived, cnt, nodesp)) {
-                if (parHoldsPlainCount(*nodesp, seen, nseen))
+                if (parHoldsPlainCount(*nodesp, seen))
                     return 1;
             }
         }
@@ -1163,6 +1160,15 @@ static int parHoldsPlainCount(INode *type, INode **seen, uint32_t *nseen) {
     default:
         return 0;
     }
+}
+
+// parHoldsPlainCount's walk of all of one type
+static int parTypeHoldsPlainCount(INode *type) {
+    ItypeSeen seen;
+    itypeSeenInit(&seen);
+    int holds = parHoldsPlainCount(type, &seen);
+    itypeSeenFree(&seen);
+    return holds;
 }
 
 static int parIsPlaceNode(INode *node) {
@@ -1225,9 +1231,7 @@ static int parCheckCopies(INode *node, void *ctxp) {
     if (!parIsPlaceNode(node) || !isExpNode(node))
         return 1;
     INode *type = iexpGetTypeDcl(node);
-    INode *seen[64];
-    uint32_t nseen = 0;
-    if (type != NULL && parHoldsPlainCount(type, seen, &nseen) && !parPlaceIsOwn(node, &ctx->inside)
+    if (type != NULL && parTypeHoldsPlainCount(type) && !parPlaceIsOwn(node, &ctx->inside)
         && !parSetHas(&ctx->reported, node)) {
         parSetAdd(&ctx->reported, node);
         errorMsgNode(node, ErrorParCopy,
@@ -1405,30 +1409,28 @@ static int parCheckReach(INode *node, void *ctxp) {
 // value copied out before the loop, reach none. What is written is read from the
 // cursor types (parCursorOf), never from a method's name.
 
-#define ParAliasMax 24
-
+// Both sets hold as many types as there are: one left out would be a read that
+// is not refused
 typedef struct {
     ParSet inside;              // The variables declared in the body, and the loop's own
     ParSet *aliased;            // The places parCheckAlias already refused
-    INode *set[ParAliasMax];    // The written element, and what it holds inline
-    uint32_t nset;
-    INode *elset[ParAliasMax];  // The written element, and the elements of arrays it holds inline: what a collection's element can be
-    uint32_t nelset;
+    ParSet set;                 // The written element, and what it holds inline
+    ParSet elset;               // The written element, and the elements of arrays it holds inline: what a collection's element can be
     INode *elem;                // The first written element, for the message
     char *source;               // The place they are lent from, for the message
 } ParAliasOuter;
 
 // The element types a cursor lends '&mut', from the cursor's own types
-static void parWrittenElems(INode *type, INode **elems, uint32_t *n) {
+static void parWrittenElems(INode *type, ParSet *elems) {
     type = type ? itypeGetTypeDcl(type) : NULL;
     if (type == NULL)
         return;
     if (type->tag == ArrayRefTag || type->tag == RefTag) {
         // A '&mut' slice as the source itself
         RefNode *ref = (RefNode *)type;
-        if (permMatches((INode*)mutPerm, ref->perm) && *n < ParAliasMax) {
+        if (permMatches((INode*)mutPerm, ref->perm)) {
             INode *elem = itypeLenBodyElem(ref->vtexp);
-            elems[(*n)++] = elem != NULL ? elem : ref->vtexp;
+            parSetAdd(elems, elem != NULL ? elem : ref->vtexp);
         }
         return;
     }
@@ -1437,45 +1439,49 @@ static void parWrittenElems(INode *type, INode **elems, uint32_t *n) {
         // The cursor is an instance of core's ['a, T]: the element is its one type
         // argument (the lifetime is not a type)
         Nodes *args = itypeInstanceTypeArgs(type);
-        if (args != NULL && args->used == 1 && *n < ParAliasMax)
-            elems[(*n)++] = nodesGet(args, 0);
+        if (args != NULL && args->used == 1)
+            parSetAdd(elems, nodesGet(args, 0));
     }
     else if (parIsCore(type, "MutChunksIndexed", 16))
-        parWrittenElems(parFieldType(type, "chunks"), elems, n);
+        parWrittenElems(parFieldType(type, "chunks"), elems);
     else if (parIsCore(type, "Zip", 3) || parIsCore(type, "Zip3", 4)) {
-        parWrittenElems(parFieldType(type, "first"), elems, n);
-        parWrittenElems(parFieldType(type, "second"), elems, n);
+        parWrittenElems(parFieldType(type, "first"), elems);
+        parWrittenElems(parFieldType(type, "second"), elems);
         if (parIsCore(type, "Zip3", 4))
-            parWrittenElems(parFieldType(type, "third"), elems, n);
+            parWrittenElems(parFieldType(type, "third"), elems);
     }
     else if (parIsCore(type, "ZipIndexed", 10) || parIsCore(type, "Zip3Indexed", 11))
-        parWrittenElems(parFieldType(type, "src"), elems, n);
+        parWrittenElems(parFieldType(type, "src"), elems);
+}
+
+// Is a type like this one in the set already?
+static int parSetHasType(ParSet *set, INode *type) {
+    for (uint32_t i = 0; i < set->cnt; ++i) {
+        if (itypeIsSame(set->items[i], type))
+            return 1;
+    }
+    return 0;
 }
 
 // The type, and the types it holds inline (a field, a tuple's or array's element): a
 // borrow of any of them can point into a written element
 static void parAddElemType(INode *type, ParAliasOuter *ctx) {
     type = type ? itypeGetTypeDcl(type) : NULL;
-    if (type == NULL || ctx->nelset >= ParAliasMax)
+    if (type == NULL || parSetHasType(&ctx->elset, type))
         return;
-    for (uint32_t i = 0; i < ctx->nelset; ++i) {
-        if (itypeIsSame(ctx->elset[i], type))
-            return;
-    }
-    ctx->elset[ctx->nelset++] = type;
+    parSetAdd(&ctx->elset, type);
 }
 
+// However deep one is held: a type is walked once, which ends the walk
 static void parInlineTypes(INode *type, ParAliasOuter *ctx, int depth) {
     type = type ? itypeGetTypeDcl(type) : NULL;
-    if (type == NULL || depth > 6 || ctx->nset >= ParAliasMax)
+    if (type == NULL)
         return;
     if (depth == 0)
         parAddElemType(type, ctx);      // (a collection of the written type holds the items themselves)
-    for (uint32_t i = 0; i < ctx->nset; ++i) {
-        if (itypeIsSame(ctx->set[i], type))
-            return;
-    }
-    ctx->set[ctx->nset++] = type;
+    if (parSetHasType(&ctx->set, type))
+        return;
+    parSetAdd(&ctx->set, type);
     INode **nodesp;
     uint32_t cnt;
     switch (type->tag) {
@@ -1507,22 +1513,14 @@ static void parInlineTypes(INode *type, ParAliasOuter *ctx, int depth) {
 // (and searched for the references and collections it holds). A type argument the
 // struct also holds by value (an Atomic's, an Option's) is a value, not elements.
 static int parInWritten(INode *type, ParAliasOuter *ctx) {
-    for (uint32_t i = 0; i < ctx->nset; ++i) {
-        if (itypeIsSame(type, ctx->set[i]))
-            return 1;
-    }
-    return 0;
+    return parSetHasType(&ctx->set, type);
 }
 
 // ... and an element of a collection or array: only the written element itself, or
 // the element of an array it holds inline, is one (a List of a part it holds is a
 // separate buffer)
 static int parInElems(INode *type, ParAliasOuter *ctx) {
-    for (uint32_t i = 0; i < ctx->nelset; ++i) {
-        if (itypeIsSame(type, ctx->elset[i]))
-            return 1;
-    }
-    return 0;
+    return parSetHasType(&ctx->elset, type);
 }
 
 // Does this struct (or one of its variants) hold a value of this type in a field?
@@ -1543,14 +1541,14 @@ static int parHoldsByValue(StructNode *strnode, INode *arg) {
     return 0;
 }
 
-static int parReachesWritten(INode *type, int behind, int elemlike, ParAliasOuter *ctx, INode **seen, uint32_t *nseen) {
-    if (type == NULL || *nseen > 60)
+static int parReachesWritten(INode *type, int behind, int elemlike, ParAliasOuter *ctx, ItypeSeen *seen) {
+    if (type == NULL)
         return 0;
     switch (type->tag) {
     case NameUseTag:
-        return isTypeNode(type) ? parReachesWritten(itypeGetTypeDcl(type), behind, elemlike, ctx, seen, nseen) : 0;
+        return isTypeNode(type) ? parReachesWritten(itypeGetTypeDcl(type), behind, elemlike, ctx, seen) : 0;
     case AliasDclTag:
-        return parReachesWritten(((AliasDclNode *)type)->target, behind, elemlike, ctx, seen, nseen);
+        return parReachesWritten(((AliasDclNode *)type)->target, behind, elemlike, ctx, seen);
     default:
         break;
     }
@@ -1562,41 +1560,38 @@ static int parReachesWritten(INode *type, int behind, int elemlike, ParAliasOute
     case RefTag:
     case ArrayRefTag:
     case VirtRefTag:
-        return parReachesWritten(((RefNode *)type)->vtexp, 1, 1, ctx, seen, nseen);
+        return parReachesWritten(((RefNode *)type)->vtexp, 1, 1, ctx, seen);
     case ArrayTag:
-        return parReachesWritten(arrayElemType(type), behind, behind ? 2 : 0, ctx, seen, nseen);
+        return parReachesWritten(arrayElemType(type), behind, behind ? 2 : 0, ctx, seen);
     case TTupleTag: {
         INode **nodesp;
         uint32_t cnt;
         for (nodesFor(((TupleNode *)type)->elems, cnt, nodesp)) {
-            if (parReachesWritten(*nodesp, behind, 0, ctx, seen, nseen))
+            if (parReachesWritten(*nodesp, behind, 0, ctx, seen))
                 return 1;
         }
         return 0;
     }
     case StructTag: {
-        for (uint32_t i = 0; i < *nseen; ++i) {
-            if (seen[i] == type)
-                return 0;
-        }
-        seen[(*nseen)++] = type;
+        if (!itypeSeenAdd(seen, type))
+            return 0;
         StructNode *strnode = (StructNode *)type;
         INode **nodesp;
         uint32_t cnt;
         Nodes *args = itypeInstanceTypeArgs(type);
         if (args != NULL) {
             for (nodesFor(args, cnt, nodesp)) {
-                if (parReachesWritten(*nodesp, behind, behind && !parHoldsByValue(strnode, *nodesp) ? 2 : 0, ctx, seen, nseen))
+                if (parReachesWritten(*nodesp, behind, behind && !parHoldsByValue(strnode, *nodesp) ? 2 : 0, ctx, seen))
                     return 1;
             }
         }
         for (nodelistFor(&strnode->fields, cnt, nodesp)) {
-            if (parReachesWritten(((IExpNode *)*nodesp)->vtype, behind, 0, ctx, seen, nseen))
+            if (parReachesWritten(((IExpNode *)*nodesp)->vtype, behind, 0, ctx, seen))
                 return 1;
         }
         if (strnode->derived) {
             for (nodesFor(strnode->derived, cnt, nodesp)) {
-                if (parReachesWritten(*nodesp, behind, 0, ctx, seen, nseen))
+                if (parReachesWritten(*nodesp, behind, 0, ctx, seen))
                     return 1;
             }
         }
@@ -1605,6 +1600,15 @@ static int parReachesWritten(INode *type, int behind, int elemlike, ParAliasOute
     default:
         return 0;
     }
+}
+
+// parReachesWritten's walk of all of one type
+static int parTypeReachesWritten(INode *type, int behind, ParAliasOuter *ctx) {
+    ItypeSeen seen;
+    itypeSeenInit(&seen);
+    int reaches = parReachesWritten(type, behind, 0, ctx, &seen);
+    itypeSeenFree(&seen);
+    return reaches;
 }
 
 // The place a node reads, from the node outward to the variable at its root, through
@@ -1691,9 +1695,7 @@ static int parPlaceReaches(INode **chain, uint32_t n, ParAliasOuter *ctx) {
         int ignore = 0;
         finaltype = parPeelRef(finaltype, &ignore);
     }
-    INode *seen[64];
-    uint32_t nseen = 0;
-    return parReachesWritten(finaltype, behind, 0, ctx, seen, &nseen);
+    return parTypeReachesWritten(finaltype, behind, ctx);
 }
 
 static ParSet parOuterReported;
@@ -1753,17 +1755,13 @@ static int parCheckOuterAlias(INode *node, void *ctxp) {
         ClosureCap *cap = &closure->caps[c];
         if (cap->state || cap->field == NULL || cap->dcl == NULL)
             continue;
-        INode *seen[64];
-        uint32_t nseen = 0;
-        if (!parReachesWritten(cap->field->vtype, 0, 0, ctx, seen, &nseen))
+        if (!parTypeReachesWritten(cap->field->vtype, 0, ctx))
             continue;
         char captype[256] = "";
         itypeSpellCat(captype, sizeof(captype), cap->field->vtype, 0);
         char *capname = &cap->dcl->namesym->namestr;
         // (borrowed, it is a reference to a value; copied in, would that value still reach?)
-        INode *seen2[64];
-        uint32_t nseen2 = 0;
-        if (!parReachesWritten(cap->dcl->vtype, 0, 0, ctx, seen2, &nseen2))
+        if (!parTypeReachesWritten(cap->dcl->vtype, 0, ctx))
             errorMsgNode(node, ErrorParAlias,
                 "This 'parallel each' writes the items of %s (%s), and the closure passed as '%s' borrows '%s' (%s), which could point at one of them: reading it while a pass writes would race. Copy it into the closure, where it is a value of its own: write it in the state list, '[%s]', as in 'fn(x: i32, y: i32) [%s] T { ... }'.",
                 ctx->source, elemname, name, capname, captype, capname, capname);
@@ -2034,15 +2032,15 @@ void parallelEachCheckBody(TypeCheckState *pstate, BlockNode *outer) {
             // Nor an outside reference that could point at what the loop writes
             ParAliasOuter outer_alias;
             memset(&outer_alias, 0, sizeof(outer_alias));
-            INode *written[ParAliasMax];
-            uint32_t nwritten = 0;
-            parWrittenElems(((VarDclNode*)stmt)->vtype, written, &nwritten);
-            if (nwritten > 0) {
-                for (uint32_t w = 0; w < nwritten; ++w)
-                    parInlineTypes(written[w], &outer_alias, 0);
+            ParSet written;
+            memset(&written, 0, sizeof(written));
+            parWrittenElems(((VarDclNode*)stmt)->vtype, &written);
+            if (written.cnt > 0) {
+                for (uint32_t w = 0; w < written.cnt; ++w)
+                    parInlineTypes(written.items[w], &outer_alias, 0);
                 outer_alias.inside = ctx.inside;
                 outer_alias.aliased = &alias.reported;
-                outer_alias.elem = written[0];
+                outer_alias.elem = written.items[0];
                 outer_alias.source = "its sources";
                 if (alias.nlent == 1 && alias.lent[0].root->namesym != anonName)
                     outer_alias.source = &alias.lent[0].root->namesym->namestr;

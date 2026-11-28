@@ -152,6 +152,22 @@ int itypeHoldsRooted(INode *type);
 // the raw move that makes its state, hold a state whose references are found.
 int itypeHoldsTracedPlaced(INode *type);
 
+// The structs a walk of a type has been into, however many the type reaches.
+// A walk that stopped for want of room would have to answer for what it had not
+// looked at, and "found nothing" lets a program through. Initialised before the
+// walk and freed after it
+typedef struct {
+    INode **types;          // 'first' until it is full, then a block of its own
+    uint32_t cnt;
+    uint32_t max;
+    INode *first[64];
+} ItypeSeen;
+
+void itypeSeenInit(ItypeSeen *seen);
+// Note that the walk is into 'type'; 0 where it has been already
+int itypeSeenAdd(ItypeSeen *seen, INode *type);
+void itypeSeenFree(ItypeSeen *seen);
+
 // Does a value of this type hold an atomic value where it sits: a struct
 // declaring 'AtomicValue', or a tuple, array, struct or enum holding one inline
 // (not through a reference or a pointer)? Remembered per struct once the
