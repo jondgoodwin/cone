@@ -1228,7 +1228,11 @@ type is reachable *inside* what it borrows (`itypeMayHoldBorrowInside`: the
 type itself, its fields and elements, what it owns through owning references and
 pointers; a type either side shows only in part, such as a type parameter, trait,
 virtual reference, closure or arena, answers "can hold"; a read-only borrow is
-held by no `&mut` slot). The walk inside what is borrowed does not descend
+held by no `&mut` slot). A `str` is bytes, so a `&str` slot holds a borrow of
+anything with `u8`s inside (a `String`'s, a `List[u8]`'s, an array's), as a
+`&Array[u8]` slot does; and a borrowed type written structurally (a reference,
+a tuple, a pointer: the `&str` of a `&&str` slot) is matched by its parts,
+whatever its permission and lifetime. The walk inside what is borrowed does not descend
 through a shared borrow found there: `&held` for a `held: &Shape` is no borrow
 of the `Shape`, whose loans a copy of `held` carries by itself (a writable or
 lock reference is still descended). A reference passed by its name, which the
@@ -2311,7 +2315,8 @@ referent of a borrowed parameter (a by-value parameter's held borrows only, what
 ending with the callee), through fields, elements, tuples, a collection's own block, an enum's
 variants, held references and owners, every container on a way that passed an owner others
 may write by (`Rc[mut]`, `Arc` where it is not a lock, or an argument already reached in one)
-and holds what the result's borrowed types name (a trait: anything): the collection or enum,
+and holds what the result's borrowed types name (a trait: anything; a `str` and `u8` storage
+each match the other): the collection or enum,
 else the innermost owner (`reshapeOwnerCont`). A `Uni` or `imm` owner under a shared one
 counts, being freed when the shared one is stored over; behind a lock or `opaq` nothing is
 read. Each container is a second loan beside the argument's (`loanMakeReach`): an alias loan,
