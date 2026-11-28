@@ -330,6 +330,11 @@ int loanThroughSharedOwner(uint32_t loan);
 // through a shared owner from that argument, 'n' telling the containers of one argument apart
 uint32_t loanMakeReach(INode *site, uint32_t n, uint32_t base);
 
+// Does the loan leave its place writable by another name (a 'mut' borrow's source, a shared
+// path)? And the second loan beside such a 'base' for a container its place owns
+int loanLeavesWriters(uint32_t loan);
+uint32_t loanMakeOwned(INode *site, uint32_t n, uint32_t base);
+
 // A call to this function, whose signature names no lifetime, was passed the
 // borrow that made this loan, and its result carries it by that unannotated
 // rule: name the signature where a holder's use is refused

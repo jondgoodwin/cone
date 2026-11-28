@@ -2322,6 +2322,31 @@ another `Rc[mut, List[i32]]` is refused too, as it is for `&(*o)[0]`. Not follow
 whose borrow is hidden in a trait object it owns.
 Tests: `collection_flow_reshape_shared_result`, `collection_reshape_shared_result_success`.
 
+**A result borrowed from what an argument's referent owns** (`pwReachOwned`, from
+`pwReachShared`). `pick(&mut ui)` may return `&ui.pads[0usize]`. The argument's loan is of
+`ui`, which a `mut` borrow leaves writable by its own name (an alias loan: a store is let
+through), so `ui.pads = List[f32]()` would free what the view points into. So where one of an
+argument's loans, near or far, is a `mut` borrow of a place reached as `uni`
+(`loanLeavesWriters`: a local, a part of one, or what a `&uni` reference reaches), the walk
+above is made again with the lent referent itself counted as reached: each collection, enum
+and owner it holds, by value too, that holds what the result's borrowed types name, beyond
+those already found past a shared owner. Each is a loan beside the argument's own
+(`loanMakeOwned`) which, unlike `loanMakeReach`'s, keeps that loan's place, marked for the
+shape check; it is linked from no variable, since the argument's loan, held beside it,
+already meets every access. So a store over the field (or over a struct holding it), a `push`
+to it, and a call that could reshape it are refused while the result is used; a store to a
+field that holds no such container (`ui.pad = 5f32`), a store into a field beside the lent
+place (`&mut a.ui` lent, `a.other.pads` replaced) and reads are accepted. The type decides,
+not the callee's body: a result that in fact points at an inline field (`&u.pad`) is held to
+every container of its type the struct owns, and two such containers are not told apart. A
+store through an argument is asked the same (`pwStoreReach`). A read-only borrow of a local,
+and an `&uni` borrow, need nothing here: their loans refuse the store themselves.
+Not asked: a borrow through a shared path (a `&mut` or `&` parameter, `self`), whose loan is
+an alias loan too. A view into what such a referent owns is refused only where the referent's
+type changes shape or the owner is shared; a store or a change by another name of the path is
+let through.
+Tests: `collection_flow_view_of_owned`, `collection_view_of_owned_success`.
+
 **What a call stores is marked as what it returns** (`pwStoreReach`, from `pwPartsStore`).
 A store through a `&mut` place is a handing out, as a result is, so for each place a call may
 store into, each other argument is asked what a result is asked, from its parameter's type,

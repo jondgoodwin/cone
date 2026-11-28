@@ -359,45 +359,30 @@ int loanThroughSharedOwner(uint32_t loan) {
         && (l->place.uniway || (l->place.shwrite && (l->place.owned || l->place.ownertype != NULL)));
 }
 
-// A second loan made beside 'base', an argument's own, for the shape check: a call's result
-// may borrow from what that argument reaches through a shared owner (flowpath.c,
-// pwReachShared), which the argument's loan, of the handle alone, says nothing of. Its place
-// is the base's root variable and nothing more, taken as reached through a shared path past
-// an owner: it freezes nothing the base does not, and what it points into is never storage
-// the function owns. Keyed by the argument and 'n', the container's index among its own
-uint32_t loanMakeReach(INode *site, uint32_t n, uint32_t base) {
-    uint32_t key = 0x40000000u | n;
-    uint32_t id = mapGet(site, 0, key);
-    if (id)
-        return id;
+// Is the loan a 'mut' borrow of a place reached as 'uni' (a local, or what a 'uni'
+// reference reaches), which leaves the place writable by its own name?
+int loanLeavesWriters(uint32_t loan) {
+    return loans[loan].kind == LoanAlias && loans[loan].uniq;
+}
+
+// A copy of 'base' for a second loan beside it, at 'site': of the same place and kind, but
+// for the caller to say; nothing holds it yet and it is marked for no shape check
+static uint32_t loanClone(INode *site, uint32_t base) {
     if (nloans > LoanIdMask) {
         errorUnreachable(site, "more loans in one function than an entry of a loan set can name");
         return 0;
     }
     if (nloans >= loancap)
         loans = (Loan *)pathGrow(loans, &loancap, sizeof(Loan));
-    id = nloans++;
+    uint32_t id = nloans++;
     Loan *loan = &loans[id];
     *loan = loans[base];
     loan->site = site;
     loan->by = NULL;
     loan->tiedfn = NULL;
-    loan->place.nsteps = 0;
-    loan->place.shared = 1;
-    loan->place.sharedlen = 0;
-    loan->place.shwrite = 1;
-    loan->place.owned = 1;
-    loan->place.ownertype = NULL;
-    loan->place.referent = NULL;
-    loan->place.slotted = NULL;
-    loan->place.slots = 0;
-    loan->place.narrow = 0;
     loan->mayhold = 0;
     loan->nmay = 0;
     loan->maycap = 0;
-    // A caller loan's clone stays the caller's, so a result handed out keeps its lifetime
-    if (loan->kind != LoanCaller)
-        loan->kind = LoanAlias;
     loan->writes = 0;
     loan->shapecont = NULL;
     loan->shapeowner = NULL;
@@ -418,13 +403,59 @@ uint32_t loanMakeReach(INode *site, uint32_t n, uint32_t base) {
     loan->unseen = NULL;
     loan->repoint = 0;
     loan->hidden = NULL;
-    if (loan->kind == LoanCaller)
-        loan->next = 0;
-    else {
+    loan->next = 0;     // linked from no variable: no access meets it unless the caller links it
+    return id;
+}
+
+// A second loan made beside 'base', an argument's own, for the shape check: a call's result
+// may borrow from what that argument reaches through a shared owner (flowpath.c,
+// pwReachShared), which the argument's loan, of the handle alone, says nothing of. Its place
+// is the base's root variable and nothing more, taken as reached through a shared path past
+// an owner: it freezes nothing the base does not, and what it points into is never storage
+// the function owns. Keyed by the argument and 'n', the container's index among its own
+uint32_t loanMakeReach(INode *site, uint32_t n, uint32_t base) {
+    uint32_t key = 0x40000000u | n;
+    uint32_t id = mapGet(site, 0, key);
+    if (id)
+        return id;
+    id = loanClone(site, base);
+    if (id == 0)
+        return 0;
+    Loan *loan = &loans[id];
+    loan->place.nsteps = 0;
+    loan->place.shared = 1;
+    loan->place.sharedlen = 0;
+    loan->place.shwrite = 1;
+    loan->place.owned = 1;
+    loan->place.ownertype = NULL;
+    loan->place.referent = NULL;
+    loan->place.slotted = NULL;
+    loan->place.slots = 0;
+    loan->place.narrow = 0;
+    // A caller loan's clone stays the caller's, so a result handed out keeps its lifetime. It
+    // is not linked from its parameter: no access here meets it
+    if (loan->kind != LoanCaller) {
+        loan->kind = LoanAlias;
         loan->next = pathVars[loan->place.var].loans;
         pathVars[loan->place.var].loans = id;
     }
     mapPut(site, 0, key, id);
+    return id;
+}
+
+// As loanMakeReach, for a container the place 'base' lends owns, which another name for the
+// place may store over ('base' leaves writers). The place stays the base's own, so a store or
+// a call reaches the loan by the names that reach that place, and a field beside it is apart.
+// It refuses nothing by itself, so no access meets it: the base, held beside it, already does.
+// Keyed by the argument, the base and 'n'
+uint32_t loanMakeOwned(INode *site, uint32_t n, uint32_t base) {
+    uint32_t key = 0x50000000u | n;
+    uint32_t id = mapGet(site, base, key);
+    if (id)
+        return id;
+    id = loanClone(site, base);
+    if (id)
+        mapPut(site, base, key, id);
     return id;
 }
 
