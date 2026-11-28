@@ -1956,11 +1956,11 @@ static StructNode *pwLentArg(FnCallNode *call, uint32_t i, INode **parmtype) {
     return (StructNode *)container;
 }
 
-// Is the argument read from a place: a variable, a field or a tuple's field, an
-// element, or what a reference points at? A recast of one borrowed reference to
-// another (a lesser permission) is still read from there; one made through a raw
-// pointer is not
-static int pwIsReadPlace(INode *arg) {
+// The place an argument is read from: a variable, a field or a tuple's field, an
+// element, or what a reference points at; else NULL. A recast of one borrowed
+// reference to another (a lesser permission) is still read from there; one made
+// through a raw pointer is not
+static INode *pwReadPlace(INode *arg) {
     while (arg->tag == CastTag && !(arg->flags & FlagConvert)) {
         INode *from = iexpGetTypeDcl(((CastNode *)arg)->exp);
         INode *to = iexpGetTypeDcl(arg);
@@ -1968,9 +1968,10 @@ static int pwIsReadPlace(INode *arg) {
             break;
         arg = ((CastNode *)arg)->exp;
     }
-    if (pwNamedVar(arg) || arg->tag == FldAccessTag || arg->tag == DerefTag)
-        return 1;
-    return arg->tag == ArrIndexTag && !(arg->flags & (FlagBorrow | FlagRange));
+    if (pwNamedVar(arg) || arg->tag == FldAccessTag || arg->tag == DerefTag
+            || (arg->tag == ArrIndexTag && !(arg->flags & (FlagBorrow | FlagRange))))
+        return arg;
+    return NULL;
 }
 
 // A reference handed to a function from a place holding it ('pick(s)',
@@ -1987,7 +1988,7 @@ static int pwLentByName(FnCallNode *call, uint32_t i, INode **parmtype) {
     if ((call->flags & FlagLvalOp) || i >= 8)
         return 0;
     INode *arg = nodesGet(call->args, i);
-    if (!pwIsReadPlace(arg) || !pwIsBorrowed(iexpGetTypeDcl(arg)) || iexpGetTypeDcl(arg)->tag != RefTag)
+    if (!pwReadPlace(arg) || !pwIsBorrowed(iexpGetTypeDcl(arg)) || iexpGetTypeDcl(arg)->tag != RefTag)
         return 0;
     // The callee's signature: a direct free function's declaration, or, for a
     // call through a function value (a local, a parameter, a field), the
@@ -4999,6 +5000,11 @@ static PathSet *pwCall(FnCallNode *call) {
         else if (handsout && pathLoans && pwLentByName(call, argi, &parmtype)) {
             int access;
             carried = pwLendRef(argsp, parmtype, 0, 0, &lentpl[argi], &lentloan[argi], &access);
+            // Copied out of what a call lent ('rs[0]' of a list), it drops that
+            // call's loans as a read of it would (pwSlotRead)
+            INode *read = pwReadPlace(*argsp);
+            if (read && read->tag == DerefTag)
+                carried = pwSlotRead((StarNode *)read, carried);
         }
         else {
             INode *savedvalue = pwArenaValue;
