@@ -2,8 +2,8 @@ mod corout_yield_traced_ok;
 
 // What a generator may do with traced references beside what
 // corout_yield_traced refuses, each run with its collector made to collect and
-// reuse memory between the resumes: hold one as a parameter, as its receiver or
-// in what its receiver holds; use one in a local between two 'yield's; store a
+// reuse memory between the resumes: hold one as a parameter (a 'var' one as a
+// cursor), as its receiver or in what its receiver holds; use one in a local between two 'yield's; store a
 // new one over a local before using it again; hand one out; and keep plain
 // values, at a generic generator's i64 instance too. A traced reference in an
 // actor's region is held as a parameter across 'await's the same way.
@@ -35,6 +35,29 @@ fn held(g: G) yields i64 {
     yield g.n;
     i = i + 1i64;
   }
+}
+
+// A cursor over a list, kept in a parameter declared 'var'
+struct Link { pub n: i64; pub next: Option[Gc[mut, Link]]; }
+
+fn along(var cur: Gc[mut, Link]) yields i64 {
+  var more = true;
+  while more {
+    yield cur.n;
+    if let Some(t) = cur.next {
+      cur = t;
+    }
+    else {
+      more = false;
+    }
+  }
+}
+
+// A list of 1, 2 and 3, which only the generator walking it keeps
+fn list() Gc[mut, Link] {
+  var head = Gc[mut, Link](Link(3i64, None[Gc[mut, Link]]));
+  head = Gc[mut, Link](Link(2i64, Some[Gc[mut, Link]](head)));
+  Gc[mut, Link](Link(1i64, Some[Gc[mut, Link]](head)))
 }
 
 // A receiver taken by value, holding one
@@ -145,6 +168,11 @@ fn show(x: i64) {
 fn main() i32 {
   printStr("held:");
   each x in held(G(7i64)) {
+    churn();
+    show(x);
+  }
+  printStr("\ncursor:");
+  each x in along(list()) {
     churn();
     show(x);
   }
