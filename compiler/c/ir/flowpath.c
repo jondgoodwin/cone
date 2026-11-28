@@ -3883,7 +3883,7 @@ typedef struct {
     INode *unseen;                  // a trait object owned on the way, whose contents no type names
     int owned;                      // follow only what a value holds and owns, not what it borrows
     int ownblock;                   // a collection's block is its own: no borrow a value holds points at a slot of it
-    INode *handed;                 // a trait object met whose methods can hand out a target
+    INode *handed;                  // a trait object met whose methods can hand out a target
     INode *met[PwReachTraits];      // the trait objects met
     int nmet;
     int offered;                    // asking what a trait offers a downcast: a 'str' and a 'u8' are apart

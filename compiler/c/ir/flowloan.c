@@ -47,7 +47,7 @@ typedef struct {
     uint8_t uniq;       // a 'mut' borrow of a place reached as 'uni', held as an alias loan: others (the source by
                         // name, another such borrow) may reach it too
     uint8_t clone;      // a second loan made beside another for the shape check (loanClone)
-    uint8_t aliased;   // then, another name for the source has been met while the loan was held (loanAliasMet):
+    uint8_t aliased;    // then, another name for the source has been met while the loan was held (loanAliasMet):
                         // until then the loan is exclusive as an 'uni' source's always was
     uint8_t frozen;     // a borrow that writes, frozen as an exclusive one (loanFreezeWritable)
     uint8_t copied;     // such a borrow, or one of a 'uni' source ('uniq'), has a second name: a copy of
