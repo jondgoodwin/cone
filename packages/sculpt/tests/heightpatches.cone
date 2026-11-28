@@ -210,7 +210,74 @@ fn longestInZone(m: &PolyMesh) f32 {
   best
 }
 
+// The longest edge, after displacement, between two vertices both inside [-h, h]^2
+fn longestWithin(m: &PolyMesh, h: f32) f32 {
+  var best: f32 = 0.;
+  var e = 0usize;
+  while e < m.edgeCount() {
+    let a = *m.positions[usize.from(m.fromVertex(2u32 * u32.from(e)))];
+    let b = *m.positions[usize.from(m.toVertex(2u32 * u32.from(e)))];
+    if a.x.abs() <= h && a.y.abs() <= h && b.x.abs() <= h && b.y.abs() <= h {
+      let l = (a - b).length();
+      if l > best { best = l; }
+    }
+    e = e + 1usize;
+  }
+  best
+}
+
+// displaceRegionNear: a bump over [-0.5, 0.5]^2 on the region [-1.5, 1.5]^2 (the grid, 0.15, 8 passes). displaceRegion
+// refines the whole region to 0.15 (every cell of 0.25 has edges over it); Near only the edges meeting the footprint.
+// - Inside the footprint it is the same rule: z at every vertex within the bicubic's error of the bump, no edge
+//   between two vertices of [-0.5, 0.5]^2 over 0.15 (to 1e-5).
+// - Under half the faces of displaceRegion's (the footprint is 1/9 of the region's area).
+// - The far corner of the region (x and y over 1, 4 cells away from the footprint) is the grid's own: no vertex there
+//   is new (the 3 x 3 grid points between 1.0 and 1.5, 0.25 apart, are all there is).
+// - A patch over the whole region (the bump over [-2, 2]^2): every edge meets it, so Near is displaceRegion bit for bit.
+// - Nothing over maxEdge: Near is displaceRegion's result, bit for bit.
+fn nearRelief() {
+  let g = gridOf(16u32);
+  let region = cells(2u32, 13u32);
+  let p = bumpPatch(-0.5, 0.5);
+  var pf = List[String]();
+  var pn = List[String]();
+  let full = displaceRegion(&g, region.view(), &p, 0.15, 8u32, &mut pf);
+  let near = displaceRegionNear(&g, region.view(), &p, 0.15, 8u32, &mut pn);
+  expectInt(i64.from(pn.len()), 0, "near: no problem");
+  expectInt(i64.from(pf.len()), 0, "near: no problem (full)");
+  clean(&near, "near: valid");
+  expectBool(near.faceCount() * 2usize < full.faceCount(), true, "near: under half the faces of displaceRegion's");
+  expectBool(near.faceCount() > 144usize + 64usize, true, "near: refined at the footprint");
+  var bad = 0u32;
+  var farPts = 0u32;
+  var i = 0usize;
+  while i < near.vertexCount() {
+    let q = *near.positions[i];
+    if q.x.abs() <= 0.5 && q.y.abs() <= 0.5 {
+      if (q.z - bumpAt(q.x, q.y, -0.5, 0.5)).abs() > bumpTol(q.x, q.y, -0.5, 0.5) { bad = bad + 1u32; }
+    }
+    if q.x > 1. && q.y > 1. && q.x <= 1.5 && q.y <= 1.5 { farPts = farPts + 1u32; }
+    i = i + 1usize;
+  }
+  expectInt(i64.from(bad), 0, "near: the footprint's vertices are on the bump");
+  expectInt(i64.from(farPts), 4, "near: the far corner has only the grid's own 2 x 2 points over 1 (1.25, 1.5)");
+  expectBool(longestWithin(&near, 0.5) <= 0.15 + 0.00001, true, "near: no edge in the footprint over maxEdge");
+  expectBool(longestWithin(&full, 0.5) <= 0.15 + 0.00001, true, "near: the same of displaceRegion's");
+  let all = bumpPatch(-2., 2.);
+  var p1 = List[String]();
+  var p2 = List[String]();
+  let a = displaceRegion(&g, region.view(), &all, 0.15, 8u32, &mut p1);
+  let b = displaceRegionNear(&g, region.view(), &all, 0.15, 8u32, &mut p2);
+  expectBool(sameMesh(&a, &b), true, "near: a patch over the whole region is displaceRegion's result, bit for bit");
+  var p3 = List[String]();
+  var p4 = List[String]();
+  let c = displaceRegion(&g, region.view(), &p, 10., 8u32, &mut p3);
+  let d = displaceRegionNear(&g, region.view(), &p, 10., 8u32, &mut p4);
+  expectBool(sameMesh(&c, &d), true, "near: nothing over maxEdge: displaceRegion's result");
+}
+
 fn main() i32 {
+  nearRelief();
   heights();
   bump();
   reach();
