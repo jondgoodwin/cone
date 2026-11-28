@@ -482,14 +482,35 @@ static void insideCollect(InsideSet *set, INode *type) {
     }
 }
 
+// Is a borrow of a 't' one that a slot for a borrow of 'dcl' may hold? A reference
+// type is a node per spelling, so one is compared by its parts, whatever its permission
+// and lifetime: a borrow of a '&str' field is a '&&str'. A tuple, pointer or function
+// pointer type is compared by its parts too
+static int insideSameType(INode *t, INode *dcl) {
+    if (t == dcl)
+        return 1;
+    if (t->tag != dcl->tag)
+        return 0;
+    if (t->tag != RefTag && t->tag != ArrayRefTag && t->tag != VirtRefTag)
+        return itypeIsSame(t, dcl);
+    RefNode *a = (RefNode *)t;
+    RefNode *b = (RefNode *)dcl;
+    return itypeGetTypeDcl(a->region) == itypeGetTypeDcl(b->region)
+        && insideSameType(itypeGetTypeDcl(a->vtexp), itypeGetTypeDcl(b->vtexp));
+}
+
 static int insideIsReached(InsideSet *set, INode *dcl) {
+    // A '&str' views bytes, as a '&Array[u8]' does: a String's, a 'List[u8]''s,
+    // an array's
+    if (dcl == (INode *)strTypeDcl)
+        dcl = itypeGetTypeDcl(itypeLenBodyElem(dcl));
     for (int i = 0; i < set->cnt; ++i) {
         INode *t = set->types[i];
-        if (t == dcl)
+        if (insideSameType(t, dcl))
             return 1;
-        if (t->tag == ArrayTag && itypeGetTypeDcl(arrayElemType(t)) == dcl)
+        if (t->tag == ArrayTag && insideSameType(itypeGetTypeDcl(arrayElemType(t)), dcl))
             return 1;
-        if (dcl->tag == ArrayTag && itypeGetTypeDcl(arrayElemType(dcl)) == t)
+        if (dcl->tag == ArrayTag && insideSameType(t, itypeGetTypeDcl(arrayElemType(dcl))))
             return 1;
     }
     return 0;

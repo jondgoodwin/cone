@@ -4025,7 +4025,10 @@ static int pwReachMatch(PwReach *r, INode *type) {
         }
     }
     for (int i = 0; i < r->ntargets; ++i) {
-        if (itypeIsSame(r->targets[i], type))
+        // A '&str' views bytes, as a '&Array[u8]' does: each is had from the other's storage
+        INode *want = r->targets[i] == (INode *)strTypeDcl ? (INode *)u8Type : r->targets[i];
+        INode *have = type == (INode *)strTypeDcl ? (INode *)u8Type : type;
+        if (itypeIsSame(want, have))
             return 1;
     }
     return 0;
