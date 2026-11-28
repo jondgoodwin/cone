@@ -3497,9 +3497,16 @@ static void pwShapeCall(FnCallNode *call, FnDclNode *meth, Place *recvpl, PathSe
         int gv = loanShapeGlobalView(loan);
         // A method lending a borrow from a place reached through this loan's own borrow ('view' in
         // 'gl.items[0].label.view()') reads through it: the call that lends is not a call that
-        // writes. Anything made of the borrow afterwards is asked
-        if (gv && recvpl && pathSetHasLoan(pathVars[recvpl->var].holds, loan))
-            continue;
+        // writes. Anything made of the borrow afterwards is asked. A method called on such a place
+        // that may itself store over the type through a global is asked as any call is
+        if (gv && recvpl && pathSetHasLoan(pathVars[recvpl->var].holds, loan)) {
+            uint32_t unsettled = shapeUnsettled;
+            if (!reshapeCallWritesGlobal(call, cont))
+                continue;
+            // (an answer not settled yet counts as one that may: reshapeCall below asks again,
+            // and has the walk made again at the end of type check)
+            shapeUnsettled = unsettled;
+        }
         // An argument that borrows a sibling field, a place apart from the loan's own, is a value this
         // function owns whole (reshapeCall's 'apart'); a method's receiver is asked as before
         // Only the first 16 arguments are looked at (reshapeCallBody reads 'apart' for k < 16 only): a
@@ -3627,6 +3634,11 @@ static PathSet *pwNarrowShared(CastNode *cast, uint32_t alias) {
         if (alias)
             loanShapeAliasBy(loan, alias);
         pwShapeBorrow(&pl, loan, sum);
+        // A place in a 'var' global is asked of every call, which may write the global by its
+        // name (reshapeCall's 'globalview'), as a collection borrowed from one is (pwShapeLent):
+        // 'match &gl' is the one name this function has, and not the only name there is
+        if (loanPlaceInGlobal(&pl))
+            loanShapeMark(loan, sum);
     }
     if (loan && loanShapeContainer(loan) == NULL) {
         loanShapeRefView(loan, sum);
