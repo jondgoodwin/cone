@@ -370,6 +370,7 @@ void arrayLitFlow(FlowState *fstate, ArrayNode **nodep) {
             flowGateOperand(fstate, *elemsp);
         }
         flowGateJoin(fstate, arrlit->elems);
+        flowGateHeld(fstate, arrlit->elems, 0);
         flowGateOperandsEnd(fstate, inflight, keep);
         return;
     }

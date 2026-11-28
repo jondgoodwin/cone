@@ -309,6 +309,7 @@ void typeLitFlow(FlowState *fstate, FnCallNode **nodep) {
         flowGateStatic(fstate, (INode *)*nodep, i++, *valp);
     }
     flowGateJoin(fstate, (*nodep)->args);
+    flowGateHeld(fstate, (*nodep)->args, 0);
     flowGateOperandsEnd(fstate, inflight, keep);
 }
 
