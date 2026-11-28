@@ -1232,7 +1232,9 @@ held by no `&mut` slot). A `str` is bytes, so a `&str` slot holds a borrow of
 anything with `u8`s inside (a `String`'s, a `List[u8]`'s, an array's), as a
 `&Array[u8]` slot does; and a borrowed type written structurally (a reference,
 a tuple, a pointer: the `&str` of a `&&str` slot) is matched by its parts,
-whatever its permission and lifetime. The walk inside what is borrowed does not descend
+whatever its permission and lifetime. The path walk matches `str` and `u8` the same way
+(`pwReachMatch`), except where a yes lets a downcast's borrow leave the function
+(`PwReach.offered`): what a trait offers there is the type its signature names. The walk inside what is borrowed does not descend
 through a shared borrow found there: `&held` for a `held: &Shape` is no borrow
 of the `Shape`, whose loans a copy of `held` carries by itself (a writable or
 lock reference is still descended). A reference passed by its name, which the
