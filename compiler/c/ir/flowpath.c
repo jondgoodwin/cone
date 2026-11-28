@@ -3866,6 +3866,8 @@ typedef struct {
     INode *handed;                  // a trait object met whose methods can hand out a target
     INode *met[PwReachTraits];      // the trait objects met
     int nmet;
+    int offered;                    // asking what a trait offers a downcast: a 'str' and a 'u8' are apart
+    int handedmatched;              // 'handed' hands a target only by a 'str' and a 'u8' being matched
 } PwReach;
 
 struct PwUnseen {
@@ -4025,7 +4027,11 @@ static int pwReachMatch(PwReach *r, INode *type) {
         }
     }
     for (int i = 0; i < r->ntargets; ++i) {
-        if (itypeIsSame(r->targets[i], type))
+        // A '&str' views bytes, as a '&Array[u8]' does: each is had from the other's storage.
+        // Not where a yes lets a borrow leave ('offered'): there the trait names which it gives
+        INode *want = r->targets[i] == (INode *)strTypeDcl && !r->offered ? (INode *)u8Type : r->targets[i];
+        INode *have = type == (INode *)strTypeDcl && !r->offered ? (INode *)u8Type : type;
+        if (itypeIsSame(want, have))
             return 1;
     }
     return 0;
@@ -4262,12 +4268,27 @@ static void pwReachTrait(PwReach *r, RefNode *ref, INode *cont, int shared, int 
                 pwReachWalk(r, ((IExpNode *)*nodesp)->vtype, cont, shared, owner, depth + 1);
         }
     }
-    if (r->handed == NULL) {
+    // The first trait met that hands out a target as named is kept. One that does so only by
+    // 'str' and 'u8' being matched stands until such a one is met
+    if (r->handed == NULL || r->handedmatched) {
         PwHands h;
         h.ntypes = 0;
         h.visits = 0;
-        if (pwTraitHands(r, trait, 0, 0, &h, 0))
+        int offered = r->offered;
+        r->offered = 1;
+        if (pwTraitHands(r, trait, 0, 0, &h, 0)) {
             r->handed = trait;
+            r->handedmatched = 0;
+        }
+        r->offered = offered;
+        if (r->handed == NULL && !offered) {
+            h.ntypes = 0;
+            h.visits = 0;
+            if (pwTraitHands(r, trait, 0, 0, &h, 0)) {
+                r->handed = trait;
+                r->handedmatched = 1;
+            }
+        }
     }
 }
 
@@ -4578,6 +4599,7 @@ static int pwTraitGivesAll(PwReach *targets, INode *ptype, INode *trait) {
         memset(&one, 0, sizeof(one));
         one.targets[0] = targets->targets[i];
         one.ntargets = 1;
+        one.offered = 1;
         PwHands h;
         h.ntypes = 0;
         h.visits = 0;
@@ -4588,11 +4610,13 @@ static int pwTraitGivesAll(PwReach *targets, INode *ptype, INode *trait) {
 }
 
 // Could the trait's signature give a borrow of 'valtype' out of 'cont' (a borrow into a
-// container that changes shape, else NULL)? Its methods by what they hand out; its fields
+// container that changes shape, else NULL)? ('str' and 'u8' apart: PwReach 'offered')
+// Its methods by what they hand out; its fields
 // only where the walk of them finds that container behind a shared owner
 static int pwTraitCouldGive(INode *trait, INode *valtype, INode *cont) {
     PwReach r;
     memset(&r, 0, sizeof(r));
+    r.offered = 1;
     pwReachTargets(&r, valtype, 0);
     if (!r.any && r.ntargets == 0)
         return 0;
