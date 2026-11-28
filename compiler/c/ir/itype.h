@@ -141,9 +141,8 @@ int itypeHoldsCollected(INode *type);
 // a collected reference (itypeHoldsCollected), one a stack's roots must find? An
 // Erased value does wherever a traced region that is not 'ActorLocal' is declared
 // (regionCollectedAnywhere). An actor-local reference is found from the actor's
-// state, never from a stack. Where the walk could not finish, yes. Roots only: a
-// type's trace, its record's Traced flag and a parked record's fields still ask
-// itypeHoldsTraced.
+// state, never from a stack. Roots only: a type's trace, its record's Traced
+// flag and a parked record's fields still ask itypeHoldsTraced.
 int itypeHoldsRooted(INode *type);
 
 // Does a value of this type hold a traced reference where a collector must find

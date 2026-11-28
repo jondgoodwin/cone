@@ -1115,6 +1115,13 @@ declared (`regionCollectedAnywhere`), and so is a root there only. Only the
 roots ask this: the type's trace, its record's Traced flag, a parked record's
 traced fields and `holdsTraced` still ask `itypeHoldsTraced`.
 
+`itypeHoldsRooted`, `itypeHoldsCollected` and `itypeHoldsTracedPlaced` are one
+walk (`itypeHoldsWalkAt`), which remembers every struct it has been into,
+however many the type reaches (`ItypeSeen`, `itype.c`), so a "holds nothing"
+always comes from having looked at all of the type. A walk that answers a
+safety question has no limit it can stop at: where one must be bounded, its
+answer at the bound is the refusing one.
+
 - a **local's or a parameter's** alloca (`genlLocalVar`, `genlParmVar`, and an
   inline function's parameters, which are its caller's slots and so in its
   caller's frame); a match's binding by value has no alloca of its own, and so
