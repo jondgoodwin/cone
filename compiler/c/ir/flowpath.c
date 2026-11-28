@@ -4491,11 +4491,13 @@ static uint32_t pwUnseenConts(FnCallNode *call, PwUnseen *unseen, INode ***conts
 
 // A loan for what a call's result may borrow from the argument at 'argi', marked for 'cont'.
 // 'store' is 0 for the result, else one past the argument stored into: each has loans of its
-// own, since what each hands out may point at differs (PwUnseen)
+// own, since what each hands out may point at differs (PwUnseen). 'own' says the container is
+// what 'base' lends owns, not one past a shared owner (pwReachOwned)
 static uint32_t pwReachLoan(FnCallNode *call, uint32_t argi, INode *cont, uint32_t base, uint32_t store,
-        PathSet **result) {
-    uint32_t id = loanMakeReach((INode *)nodesGet(call->args, argi),
-        pwReachContKey(cont) | ((store < 63 ? store : 63) << 22), base);
+        int own, PathSet **result) {
+    INode *site = (INode *)nodesGet(call->args, argi);
+    uint32_t key = pwReachContKey(cont) | ((store < 63 ? store : 63) << 22);
+    uint32_t id = own ? loanMakeOwned(site, key, base) : loanMakeReach(site, key, base);
     if (id == 0)
         return 0;
     if (isNameUseNode(call->objfn) && ((NameUseNode *)call->objfn)->dclnode
@@ -4648,6 +4650,75 @@ static void pwHiddenStored(INode *node, PathSet *carried, INode *argtype, INode 
         loanHiddenLeaves(node, loan, how);
 }
 
+// What a trait object's methods may hand out: the loan marked for it is asked of every
+// container a store or call could free that holds one of the targets (PwUnseen)
+static void pwReachUnseen(uint32_t loan, PwReach *r) {
+    if (loanUnseen(loan) != NULL)
+        return;
+    PwUnseen *unseen = (PwUnseen *)memAllocBlk(sizeof(PwUnseen));
+    memcpy(unseen->targets, r->targets, sizeof(unseen->targets));
+    unseen->ntargets = r->ntargets;
+    unseen->any = r->any;
+    memcpy(unseen->traits, r->traits, sizeof(unseen->traits));
+    unseen->ntraits = r->ntraits;
+    unseen->anything = r->anything;
+    loanUnseenSet(loan, unseen);
+}
+
+// What a call hands out may point into storage that what an argument lends owns: a list's
+// block in a field of the struct lent, an owner's value, an enum's payload. The argument's
+// loan keeps that place alive, but where it leaves writers (a 'mut' borrow of a local, any
+// borrow of a shared path) it lets a store over the field, which frees the storage. So each
+// such container is given a loan of the lent place, marked for the shape check. 'first' holds
+// the walk that found what is past a shared owner, its containers in 'done'
+static PathSet *pwReachOwned(FnCallNode *call, uint32_t argi, INode *ptype, INode *wanted, PathSet *carried,
+        int covered, uint32_t store, PwReach *first, INode **done, PathSet *result) {
+    uint32_t i = 0;
+    while (i < carried->cnt && !loanLeavesWriters(loanOf(carried->ids[i])))
+        ++i;
+    // A place stored into that holds no borrow is handed no view of what the argument owns
+    if (i == carried->cnt || !itypeCarriesEndingBorrow(wanted))
+        return result;
+    // A reference to a type that changes shape is followed by its lending (pwShapeLent): a
+    // method's receiver, or a free function's argument (pwLentArg), for what is returned
+    // ('covered') and for what is stored ('store')
+    INode *lent = ptype->tag == RefTag ? itypeGetTypeDcl(((RefNode *)ptype)->vtexp) : NULL;
+    INode *lentparm;
+    if (lent && lent->tag == StructTag && shapeChanging((StructNode *)lent)
+            && (covered || (store && ((argi == 0 && pwMethod(call)) || pwLentArg(call, argi, &lentparm)))))
+        return result;
+    PwReach r;
+    memset(&r, 0, sizeof(r));
+    pwReachTargets(&r, wanted, 0);
+    INode *referent = pwReachParm(&r, ptype, 1);
+    uint32_t nfound = 0;
+    INode **found = (INode **)memAllocBlk((r.nconts + 1) * sizeof(INode *));
+    for (uint32_t k = 0; k < r.nconts; ++k) {
+        INode *cont = pwReachConts[k];
+        if (covered && cont == referent)
+            continue;
+        uint32_t d = 0;
+        while (d < first->nconts && done[d] != cont)
+            ++d;
+        if (d == first->nconts)
+            found[nfound++] = cont;
+    }
+    int handed = r.handed != NULL && r.handed != first->handed;
+    for (; i < carried->cnt; ++i) {
+        uint32_t base = loanOf(carried->ids[i]);
+        if (!loanLeavesWriters(base))
+            continue;
+        for (uint32_t k = 0; k < nfound; ++k)
+            pwReachLoan(call, argi, found[k], base, store, 1, &result);
+        if (handed) {
+            uint32_t id = pwReachLoan(call, argi, r.handed, base, store, 1, &result);
+            if (id)
+                pwReachUnseen(id, &r);
+        }
+    }
+    return result;
+}
+
 // Mark what a call's result may borrow through a shared owner from the argument at 'argi',
 // which carries 'carried' into it. 'covered' says the lending of this argument already marks
 // the referent's own type where it should (a receiver, a reference lent as pwLentArg does).
@@ -4692,11 +4763,14 @@ static PathSet *pwReachShared(FnCallNode *call, uint32_t argi, INode *parmtype, 
     }
     PathSet *before = result;
     INode *referent = pwReachParm(&r, ptype, seed);
+    // (kept: the walk of what the argument owns, below, uses the list again)
+    INode **done = (INode **)memAllocBlk((r.nconts + 1) * sizeof(INode *));
+    memcpy(done, pwReachConts, r.nconts * sizeof(INode *));
     for (uint32_t k = 0; k < r.nconts; ++k) {
-        INode *cont = pwReachConts[k];
+        INode *cont = done[k];
         if (covered && cont == referent)
             continue;
-        uint32_t id = pwReachLoan(call, argi, cont, base, store, &result);
+        uint32_t id = pwReachLoan(call, argi, cont, base, store, 0, &result);
         if (id == 0)
             break;
         if (pastowner)
@@ -4708,20 +4782,14 @@ static PathSet *pwReachShared(FnCallNode *call, uint32_t argi, INode *parmtype, 
     INode *self = argi == 0 && (call->flags & FlagVDisp) ? iexpGetTypeDcl(nodesGet(call->args, 0)) : NULL;
     INode *behind = self && self->tag == VirtRefTag ? itypeGetTypeDcl(((RefNode *)self)->vtexp) : r.handed;
     if (behind) {
-        uint32_t id = pwReachLoan(call, argi, behind, base, store, &result);
-        if (id && loanUnseen(id) == NULL) {
-            PwUnseen *unseen = (PwUnseen *)memAllocBlk(sizeof(PwUnseen));
-            memcpy(unseen->targets, r.targets, sizeof(unseen->targets));
-            unseen->ntargets = r.ntargets;
-            unseen->any = r.any;
-            memcpy(unseen->traits, r.traits, sizeof(unseen->traits));
-            unseen->ntraits = r.ntraits;
-            unseen->anything = r.anything;
-            loanUnseenSet(id, unseen);
-        }
+        uint32_t id = pwReachLoan(call, argi, behind, base, store, 0, &result);
+        if (id)
+            pwReachUnseen(id, &r);
         if (id && pastowner)
             loanHiddenSet(id, narrowed);
     }
+    if (!seed)
+        result = pwReachOwned(call, argi, ptype, wanted, carried, covered, store, &r, done, result);
     // A trait object whose signature can't give what the result may point at, where the
     // parameter's type shows no such thing either: the callee narrowed it, so what this
     // argument gave is held as a downcast's value is
@@ -6093,6 +6161,35 @@ static VarDclNode *pwGuardHolder(uint32_t guard) {
     return NULL;
 }
 
+// The generator's seams the walk has reached, each once, judged when it ends
+// (pwGenFrameJudge)
+static YieldNode **pwGenSeams = NULL;
+static uint32_t npwGenSeams = 0;
+static uint32_t pwGenSeamCap = 0;
+
+// What the generator's frame would keep may not hold a traced reference: the
+// collector finds one on the stack, not in the generator's value. Asked when the
+// walk has ended, of the variables genlGenPlan puts in the frame: that a
+// variable is used after a seam (SeamLive) is only known at that use
+// (pathSeamLive), so the seam itself cannot ask
+static void pwGenFrameJudge(void) {
+    for (uint32_t s = 0; s < npwGenSeams; ++s) {
+        YieldNode *node = pwGenSeams[s];
+        for (uint32_t i = 0; i < node->nseamvars; ++i) {
+            SeamVar *sv = &node->seamvars[i];
+            // A lock's guard is refused at the seam itself (pwYieldVar)
+            if (sv->flags & (SeamTemp | SeamGuard | SeamParm))
+                continue;
+            if (!(sv->flags & SeamOpen) || !(sv->flags & (SeamLive | SeamDies)))
+                continue;
+            if (sv->var->vtype && itypeHoldsTraced(sv->var->vtype))
+                errorMsgNode((INode *)node, ErrorGenFrame,
+                    "'%s' holds a traced reference, which this generator's frame cannot keep across a 'yield': the collector finds a traced reference on the stack, and a frame lives in the generator's value. Keep it in a variable of the caller's, or yield what it points to.",
+                    &sv->var->namesym->namestr);
+        }
+    }
+}
+
 // One variable in scope at a generator's seam. What it does there is noted on
 // the 'yield': whether it holds its value, is used after the seam, does
 // something as it dies, or holds a borrow of the generator's own ground, which
@@ -6128,12 +6225,12 @@ static void pwYieldVar(YieldNode *node, uint32_t index, int isparm) {
     }
     if (!pv->temp)
         pathSetFacts(index, pv->holds, pathSetAdd(pv->pending, loanSeamLive((INode *)node, index)));
-    // What the generator's frame keeps it holds in its own storage: not a lock
-    // taken (its borrow would have to last across the seam), nor a traced
-    // reference (the collector finds a frame by the stack, not by the struct).
+    // What the generator's frame keeps it holds in its own storage, so not a lock
+    // taken: its borrow would have to last across the seam. A guard's death
+    // gives the lock back, so it is judged here; a traced reference, which the
+    // frame cannot keep either, waits for the walk's end (pwGenFrameJudge).
     // Reported once at the seam, however many times a loop's body is walked
-    if ((flags & SeamOpen) && (flags & (SeamLive | SeamDies)) && !(flags & SeamTemp)
-        && ((flags & SeamGuard) || (var->vtype && itypeHoldsTraced(var->vtype)))) {
+    if ((flags & SeamOpen) && (flags & SeamDies) && !(flags & SeamTemp) && (flags & SeamGuard)) {
         int seen = 0;
         for (uint32_t i = 0; i < node->nseamvars; ++i)
             seen |= node->seamvars[i].var == var;
@@ -6150,14 +6247,9 @@ static void pwYieldVar(YieldNode *node, uint32_t index, int isparm) {
                     (uint32_t)(var->srcp - var->linep) + 1);
             else
                 snprintf(who, sizeof(who), "'%s' holds a lock", &var->namesym->namestr);
-            if (flags & SeamGuard)
-                errorMsgNode((INode *)node, ErrorGenFrame,
-                    "%s, and the lock would stay held across this 'yield', while the generator waits to be resumed. Let the guard end before it, or take the lock again after.",
-                    who);
-            else
-                errorMsgNode((INode *)node, ErrorGenFrame,
-                    "'%s' holds a traced reference, which this generator's frame cannot keep across a 'yield': the collector finds a traced reference on the stack, and a frame lives in the generator's value. Keep it in a variable of the caller's, or yield what it points to.",
-                    &var->namesym->namestr);
+            errorMsgNode((INode *)node, ErrorGenFrame,
+                "%s, and the lock would stay held across this 'yield', while the generator waits to be resumed. Let the guard end before it, or take the lock again after.",
+                who);
         }
     }
     pwYieldNote(node, var, flags);
@@ -6187,6 +6279,11 @@ static uint32_t pwYieldCaller(INode *exp) {
 // Then each variable in scope is noted (pwYieldVar)
 static PathSet *pwYield(YieldNode *node) {
     PathSet *carried = pwValue(&node->exp, 1);
+    if (!node->walked) {
+        if (npwGenSeams == pwGenSeamCap)
+            pwGenSeams = (YieldNode **)pathGrow(pwGenSeams, &pwGenSeamCap, sizeof(YieldNode *));
+        pwGenSeams[npwGenSeams++] = node;
+    }
     node->walked = 1;
     uint32_t own = loanGenOwnIn(carried);
     if (own)
@@ -6814,6 +6911,7 @@ static int flowPathWalkOnce(FnDclNode *fndcl, int loans, int drops, int seams) {
     nlockpts = 0;
     npwReached = 0;
     pwTieBlind = 0;
+    npwGenSeams = 0;
 
     // The parameters are variables of the function's block; what a caller lent
     // through one is the caller's to freeze, and outlives the call: each holds
@@ -6829,6 +6927,7 @@ static int flowPathWalkOnce(FnDclNode *fndcl, int loans, int drops, int seams) {
             pathSetFacts(index, pwCallerLoans(index), NULL);
     }
     pwBlock((BlockNode *)fndcl->value, 1, 1);
+    pwGenFrameJudge();
     int again = pathCandNew > 0 && errors == errorsOnEntry;
     if (drops && !again)
         dropWalkEnd(errors == errorsOnEntry);
