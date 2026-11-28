@@ -6185,6 +6185,35 @@ static VarDclNode *pwGuardHolder(uint32_t guard) {
     return NULL;
 }
 
+// The generator's seams the walk has reached, each once, judged when it ends
+// (pwGenFrameJudge)
+static YieldNode **pwGenSeams = NULL;
+static uint32_t npwGenSeams = 0;
+static uint32_t pwGenSeamCap = 0;
+
+// What the generator's frame would keep may not hold a traced reference: the
+// collector finds one on the stack, not in the generator's value. Asked when the
+// walk has ended, of the variables genlGenPlan puts in the frame: that a
+// variable is used after a seam (SeamLive) is only known at that use
+// (pathSeamLive), so the seam itself cannot ask
+static void pwGenFrameJudge(void) {
+    for (uint32_t s = 0; s < npwGenSeams; ++s) {
+        YieldNode *node = pwGenSeams[s];
+        for (uint32_t i = 0; i < node->nseamvars; ++i) {
+            SeamVar *sv = &node->seamvars[i];
+            // A lock's guard is refused at the seam itself (pwYieldVar)
+            if (sv->flags & (SeamTemp | SeamGuard | SeamParm))
+                continue;
+            if (!(sv->flags & SeamOpen) || !(sv->flags & (SeamLive | SeamDies)))
+                continue;
+            if (sv->var->vtype && itypeHoldsTraced(sv->var->vtype))
+                errorMsgNode((INode *)node, ErrorGenFrame,
+                    "'%s' holds a traced reference, which this generator's frame cannot keep across a 'yield': the collector finds a traced reference on the stack, and a frame lives in the generator's value. Keep it in a variable of the caller's, or yield what it points to.",
+                    &sv->var->namesym->namestr);
+        }
+    }
+}
+
 // One variable in scope at a generator's seam. What it does there is noted on
 // the 'yield': whether it holds its value, is used after the seam, does
 // something as it dies, or holds a borrow of the generator's own ground, which
@@ -6220,12 +6249,12 @@ static void pwYieldVar(YieldNode *node, uint32_t index, int isparm) {
     }
     if (!pv->temp)
         pathSetFacts(index, pv->holds, pathSetAdd(pv->pending, loanSeamLive((INode *)node, index)));
-    // What the generator's frame keeps it holds in its own storage: not a lock
-    // taken (its borrow would have to last across the seam), nor a traced
-    // reference (the collector finds a frame by the stack, not by the struct).
+    // What the generator's frame keeps it holds in its own storage, so not a lock
+    // taken: its borrow would have to last across the seam. A guard's death
+    // gives the lock back, so it is judged here; a traced reference, which the
+    // frame cannot keep either, waits for the walk's end (pwGenFrameJudge).
     // Reported once at the seam, however many times a loop's body is walked
-    if ((flags & SeamOpen) && (flags & (SeamLive | SeamDies)) && !(flags & SeamTemp)
-        && ((flags & SeamGuard) || (var->vtype && itypeHoldsTraced(var->vtype)))) {
+    if ((flags & SeamOpen) && (flags & SeamDies) && !(flags & SeamTemp) && (flags & SeamGuard)) {
         int seen = 0;
         for (uint32_t i = 0; i < node->nseamvars; ++i)
             seen |= node->seamvars[i].var == var;
@@ -6242,14 +6271,9 @@ static void pwYieldVar(YieldNode *node, uint32_t index, int isparm) {
                     (uint32_t)(var->srcp - var->linep) + 1);
             else
                 snprintf(who, sizeof(who), "'%s' holds a lock", &var->namesym->namestr);
-            if (flags & SeamGuard)
-                errorMsgNode((INode *)node, ErrorGenFrame,
-                    "%s, and the lock would stay held across this 'yield', while the generator waits to be resumed. Let the guard end before it, or take the lock again after.",
-                    who);
-            else
-                errorMsgNode((INode *)node, ErrorGenFrame,
-                    "'%s' holds a traced reference, which this generator's frame cannot keep across a 'yield': the collector finds a traced reference on the stack, and a frame lives in the generator's value. Keep it in a variable of the caller's, or yield what it points to.",
-                    &var->namesym->namestr);
+            errorMsgNode((INode *)node, ErrorGenFrame,
+                "%s, and the lock would stay held across this 'yield', while the generator waits to be resumed. Let the guard end before it, or take the lock again after.",
+                who);
         }
     }
     pwYieldNote(node, var, flags);
@@ -6279,6 +6303,11 @@ static uint32_t pwYieldCaller(INode *exp) {
 // Then each variable in scope is noted (pwYieldVar)
 static PathSet *pwYield(YieldNode *node) {
     PathSet *carried = pwValue(&node->exp, 1);
+    if (!node->walked) {
+        if (npwGenSeams == pwGenSeamCap)
+            pwGenSeams = (YieldNode **)pathGrow(pwGenSeams, &pwGenSeamCap, sizeof(YieldNode *));
+        pwGenSeams[npwGenSeams++] = node;
+    }
     node->walked = 1;
     uint32_t own = loanGenOwnIn(carried);
     if (own)
@@ -6906,6 +6935,7 @@ static int flowPathWalkOnce(FnDclNode *fndcl, int loans, int drops, int seams) {
     nlockpts = 0;
     npwReached = 0;
     pwTieBlind = 0;
+    npwGenSeams = 0;
 
     // The parameters are variables of the function's block; what a caller lent
     // through one is the caller's to freeze, and outlives the call: each holds
@@ -6921,6 +6951,7 @@ static int flowPathWalkOnce(FnDclNode *fndcl, int loans, int drops, int seams) {
             pathSetFacts(index, pwCallerLoans(index), NULL);
     }
     pwBlock((BlockNode *)fndcl->value, 1, 1);
+    pwGenFrameJudge();
     int again = pathCandNew > 0 && errors == errorsOnEntry;
     if (drops && !again)
         dropWalkEnd(errors == errorsOnEntry);
