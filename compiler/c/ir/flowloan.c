@@ -2871,6 +2871,39 @@ int loanShapeLocal(uint32_t loan) {
     return loans[loan].nroots > 0 && !loans[loan].rootsext;
 }
 
+// A marked loan through references a caller lent and nothing else: it points into storage the
+// caller owns, never into a value this function owns whole. Through no owner on the way, which
+// may be this function's own (a field of a struct passed by value)
+int loanShapeCallerOnly(uint32_t id) {
+    Loan *l = &loans[id];
+    Place *p = loanShapePlace(l);
+    PathSet *way = l->source ? loans[l->source].way : l->way;
+    if (l->nroots || !l->rootsext || !p->deref || p->owned || p->ownertype || way == NULL || way->cnt == 0)
+        return 0;
+    for (uint32_t i = 0; i < way->cnt; ++i) {
+        if (loans[loanOf(way->ids[i])].kind != LoanCaller)
+            return 0;
+    }
+    return 1;
+}
+
+int loanShapeApartFrom(uint32_t id, const LoanReach *r) {
+    Loan *l = &loans[id];
+    Place *p = loanShapePlace(l);
+    PathSet *way = l->source ? loans[l->source].way : l->way;
+    if (r->all)
+        return 0;
+    for (uint8_t k = 0; k < r->nroots; ++k) {
+        if (p->var == r->roots[k] || loanRootsHas(l, r->roots[k]))
+            return 0;
+        for (uint32_t i = 0; way && i < way->cnt; ++i) {
+            if (loans[loanOf(way->ids[i])].place.var == r->roots[k])
+                return 0;
+        }
+    }
+    return 1;
+}
+
 int loanShapeGlobalView(uint32_t loan) {
     if (loans[loan].globalview)
         return 1;

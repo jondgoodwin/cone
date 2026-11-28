@@ -3509,24 +3509,58 @@ static void pwShapeCall(FnCallNode *call, FnDclNode *meth, Place *recvpl, PathSe
         }
         // An argument that borrows a sibling field, a place apart from the loan's own, is a value this
         // function owns whole (reshapeCall's 'apart'); a method's receiver is asked as before
-        // Only the first 16 arguments are looked at (reshapeCallBody reads 'apart' for k < 16 only): a
-        // call with more falls back to the old answer for the rest, which is the refusal, never an accept
-        uint8_t apart[16];
-        int anyapart = 0;
-        memset(apart, 0, sizeof(apart));
-        for (uint32_t j = meth ? 1 : 0; j < nargs && j < 16; ++j) {
+        // Only the first 16 arguments are looked at (CallNotes): a call with more falls back to what
+        // the types say for the rest, which is the refusal, never an accept
+        CallNotes notes;
+        memset(&notes, 0, sizeof(notes));
+        int noted = 0;
+        for (uint32_t j = meth ? 1 : 0; j < nargs && j < CallNoteArgs; ++j) {
             INode *ba = nodesGet(call->args, j);
             while (ba->tag == CastTag && !(ba->flags & FlagConvert))
                 ba = ((CastNode *)ba)->exp;
-            apart[j] = ba->tag == BorrowTag && loanShapeDisjointAt(loan, argsets[j], ba);
-            anyapart |= apart[j];
+            if (ba->tag == BorrowTag && loanShapeDisjointAt(loan, argsets[j], ba)) {
+                notes.arg[j] |= ArgApart;
+                noted = 1;
+            }
+        }
+        // A borrow that points only into locals is reached only through a loan of one of them: an
+        // argument carrying none cannot, unless the function value called does. A raw pointer, which
+        // no loan follows, is always asked
+        if (local) {
+            LoanReach fnreach;
+            loanReachInit(&fnreach);
+            loanReachAdd(&fnreach, fnholds);
+            for (uint32_t j = 0; !loanShapeReaches(loan, &fnreach) && j < nargs && j < CallNoteArgs; ++j) {
+                LoanReach argreach;
+                loanReachInit(&argreach);
+                loanReachAdd(&argreach, argsets[j]);
+                if (iexpGetTypeDcl(nodesGet(call->args, j))->tag != PtrTag && !loanShapeReaches(loan, &argreach)) {
+                    notes.arg[j] |= ArgUnreached;
+                    noted = 1;
+                }
+            }
+        }
+        // A receiver no other name reaches, a reference that holds only borrows of locals ('text <- a,
+        // b' borrows 'text' through a temporary): those locals are lent whole, as by '&mut text'
+        if (meth && nargs > 0 && recvunique && recvpl->shared && recvpl->deref) {
+            LoanReach held;
+            loanReachInit(&held);
+            loanReachAdd(&held, argsets[0]);
+            if (!held.ext && !held.all && held.nroots > 0 && loanShapeApartFrom(loan, &held)) {
+                notes.arg[0] |= ArgHeldAlone;
+                noted = 1;
+            }
+        }
+        if (loanShapeCallerOnly(loan)) {
+            notes.calleronly = 1;
+            noted = 1;
         }
         uint32_t c = 0;
         // The answer is the same for the loans of one type, unless the loan's own locals
-        // (or an argument's place) change what it is
+        // (or what is noted of it) change what it is
         INode *ro = owner ? (loanShapeOwnerByValue(loan) ? recvfield : NULL) : recvfield;
         while (c < ncont && (conts[c] != cont || owners[c] != owner || ros[c] != ro || rus[c] != ru || gvs[c] != gv
-                || sks[c] != sk || local || nmine || anyapart))
+                || sks[c] != sk || local || nmine || noted))
             ++c;
         if (c == ncont) {
             if (ncont == 4) {
@@ -3541,7 +3575,7 @@ static void pwShapeCall(FnCallNode *call, FnDclNode *meth, Place *recvpl, PathSe
             gvs[c] = gv;
             sks[c] = sk;
             uint32_t unsettled = shapeUnsettled;
-            answers[c] = (uint8_t)reshapeCall(call, meth, ru, cont, owner, ro, gv, &verdicts[c], mine, nmine, sk, anyapart ? apart : NULL);
+            answers[c] = (uint8_t)reshapeCall(call, meth, ru, cont, owner, ro, gv, &verdicts[c], mine, nmine, sk, noted ? &notes : NULL);
             // A body this leans on is not checked yet: the verdict waits for the
             // walk made again at the end of type check
             if (shapeUnsettled != unsettled && !flowWalkFinal) {
@@ -3549,7 +3583,7 @@ static void pwShapeCall(FnCallNode *call, FnDclNode *meth, Place *recvpl, PathSe
                 answers[c] = 0;
             }
             ncont = c + 1;
-            if (local || nmine || anyapart)
+            if (local || nmine || noted)
                 rus[c] = -1;       // not kept for another loan
         }
         ReshapeVerdict verdict = verdicts[c];
@@ -3564,7 +3598,7 @@ static void pwShapeCall(FnCallNode *call, FnDclNode *meth, Place *recvpl, PathSe
                 uint32_t unsettled = shapeUnsettled;
                 int ugv = gv ? gv : reshapeMutGlobalsReach(ucont[u]) ? 2 : 0;
                 answer = reshapeCall(call, meth, ru, ucont[u], NULL, recvfield, ugv, &verdict, mine, nmine, 0,
-                    anyapart ? apart : NULL);
+                    noted ? &notes : NULL);
                 if (shapeUnsettled != unsettled && !flowWalkFinal) {
                     flowShapeRetry = 1;
                     answer = 0;

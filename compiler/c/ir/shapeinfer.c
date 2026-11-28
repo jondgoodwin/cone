@@ -1628,6 +1628,15 @@ int shapeChanging(StructNode *st) {
     return siSettle(st, 0) != SiNo;
 }
 
+int shapeCollection(StructNode *st) {
+    if (reshapeIsSum((INode *)st))
+        return 0;
+    int answer = siSettle(st, 0);
+    if (answer == SiPending)
+        ++shapeUnsettled;
+    return answer == SiYes;
+}
+
 int shapeRecordable(StructNode *st) {
     if (st->lends != LendsLoaned || (st->flags & (TraitType | EnumType)) || dclIsInstance((INode *)st)
         || siIsRecorded(st))

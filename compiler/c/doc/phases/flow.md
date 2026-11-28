@@ -1943,7 +1943,36 @@ where there is no other name. A place reached as `uni` has no other name until a
 then (`loanShapeLazy`, `loanShapePromote`). Every later call is asked, for each marked
 loan's container type, whether it could reshape a value of that type (`reshapeCall`;
 answered once per type per call, and once per loan for a loan that points only into
-locals, which only a call that reaches one of them is asked of):
+locals, which only a call that reaches one of them is asked of, or one the walk notes
+something of):
+
+**What the walk knows of one borrow at one call** (`CallNotes`, `reshape.h`; filled in
+`pwShapeCall`), beyond what the types say. The first 16 arguments are looked at.
+
+- **A sibling place** (`ArgApart`, `loanShapeDisjointAt`; below).
+- **An argument that cannot reach it** (`ArgUnreached`). The borrow points only into
+  locals and the function value called reaches none of them: an argument carrying no loan
+  of one of them is not asked (`scanFolder(mods, sub, ..)`, the view held being into a
+  local `listing` that only `sub` borrows). A raw pointer argument is always asked.
+- **A local held, not written** (`ArgHeldAlone`). The receiver is a reference no other
+  name reaches that holds only borrows of locals, none the borrow points into: the
+  temporary `text <- a, b` borrows `text` through. It is asked as `&mut text` is.
+- **The borrow is the caller's** (`CallNotes.calleronly`, `loanShapeCallerOnly`: through
+  references a caller lent and no owner). It points into no storage this function owns, so
+  a unique local lent whole counts only for what it reaches that is not its own
+  (`reshapeBeyondOwn`): through a borrow, a shared owner, a virtual reference, or a raw
+  pointer outside a collection's block. Its fields, elements and variants, what it owns
+  through a region that declares `Move` (`Uni`), and a collection's own block (what a raw
+  pointer field of a type that changes shape points at, the pointer to core's `MemRegion`
+  aside) do not count. So `var it = re.matches(hay); it.next()`, with `re: &Regex`, is
+  accepted, the iterator's own matcher holding strings of its own.
+
+**Known limit, under `trust`.** That a collection's raw pointer leads only into its own
+block is not checked, as no raw pointer is: it is for the type's trusted code to promise.
+A type that changes shape and holds a `*T` into storage someone else owns (a cursor made
+`Cur(ui as *Ui, ..)`), lent whole while a view of what the caller lent is held, is taken
+to reach only its own, so a method that writes through the pointer is not refused and the
+view is left dangling.
 
 - **The receiver**, when the call is a method whose `self` is that type, writable,
   and its place is reached through a shared path (`recvunique` is false: a local,
@@ -2097,7 +2126,7 @@ locals, which only a call that reaches one of them is asked of):
   root, except past a copyable owner (`Place.owned`: two `Rc[mut, ..]` fields may own one
   collection, `loanShapeDisjoint`, bug 88). An argument that is a borrow (`&mut hist`) of
   such a sibling place (`loanShapeDisjointAt`, the loan whose site is the borrow, 1339 Option A) is a
-  value the function owns whole to `reshapeCallBody` (its `apart` argument): it counts only for
+  value the function owns whole to `reshapeCallBody` (`ArgApart`): it counts only for
   what it reaches through references, pointers and virtual references, and the per-type answer cache
   is skipped for the call. A method's receiver is not asked this way. A function that does so on its own account, handed a reference, is a callee
   that reshapes (`siTypeWriteHits`, which asks the same). The gate
