@@ -53,6 +53,11 @@
 //   sections; the knots' spacing is the one thing that can differ). Given neither, everything is as without the
 //   feature, bit for bit. Refusals: a ghost whose closedness, tag count, creases, tags or stretch lengths a section
 //   would be refused for; a ghost's origin at the end frame's origin.
+//   A ghost is a 'Ghost': 'Ghost.OfSection(GhostSection)' as above, or 'Ghost.OfCurve(TaggedCurve)', the neighbour's
+//   next ring as it is in 3-D (the tag count of the sections, its tags and creases checked as a curve end's), for a
+//   neighbour whose ring does not lie in a plane. A curve ghost has no frame: its knot is the distance of its points'
+//   mean from the end frame's origin (so for a ring centred on its frame, the same knot as the section ghost of that
+//   ring, and the same mesh); it is never meshed.
 // - A mirrored half: an open half running from the top midline to the bottom, put through
 //   'mirrorWith(..., mirrorU true, uvOffset (-1, 0))', gives the copy u = -u (the copy's u is 1 - u, and the
 //   offset takes it to -u): u is continuous across the top midline, and the seam is under the part. No new code.
@@ -121,8 +126,18 @@ pub struct GhostSection {
   pub frame: Frame;
 }
 
+// A ghost for one end of a loft: the neighbour's next section with its frame (OfSection, a planar neighbour), or the
+// neighbour's next ring as it is (OfCurve, a 3-D 'TaggedCurve' with the loft's tag count, for a neighbour whose ring
+// does not lie in a plane). Either gives the slope at the end ring and nothing else (see "Ghost sections" above).
+// An enum, not a second field beside 'GhostSection': one value per end, so a spec cannot hold both for one end.
+pub enum Ghost {
+  OfSection(GhostSection);
+  OfCurve(TaggedCurve);
+}
+
 // The ghosts as the core takes them: each placed in space as a curve (its profile's points in its frame, tags kept),
-// with its frame's origin, which gives its knot; 'why' is a refusal, or empty
+// with its frame's origin, which gives its knot (a curve ghost has no frame: 'beforeAt' / 'afterAt' hold the mean of
+// its points in its place, and the knot is that mean's distance from the end frame's origin); 'why' is a refusal, or empty
 struct GhostRings {
   hasBefore: bool;
   before: TaggedCurve;
@@ -137,6 +152,17 @@ fn noGhosts() GhostRings {
   GhostRings(false, noCurve(), Vec3(0., 0., 0.), false, noCurve(), Vec3(0., 0., 0.), String.from(""))
 }
 
+fn meanOfPoints(p: &List[Vec3]) Vec3 {
+  var s = Vec3(0., 0., 0.);
+  var i = 0usize;
+  while i < p.len() {
+    s = s + *p[i];
+    i = i + 1usize;
+  }
+  if p.len() == 0usize { return s; }
+  s * (1. / f32.from(u32.from(p.len())))
+}
+
 // A ghost's profile placed in its frame, tags and creases kept
 fn placedGhost(g: &GhostSection) TaggedCurve {
   var pts = List[Vec3].withCapacity(g.section.profile.points.len());
@@ -148,26 +174,42 @@ fn placedGhost(g: &GhostSection) TaggedCurve {
   TaggedCurve(pts, copyList(&g.section.tags), copyList(&g.section.creases))
 }
 
-fn ghostRingsOf(before: &Option[GhostSection], after: &Option[GhostSection], closedLoft: bool) GhostRings {
+fn ghostRingsOf(before: &Option[Ghost], after: &Option[Ghost], closedLoft: bool) GhostRings {
   var gr = noGhosts();
   match before.asRef() {
-    case let Some(g) {
+    case let Some(gh) {
       gr.hasBefore = true;
-      gr.before = placedGhost(g);
-      gr.beforeAt = g.frame.origin;
-      if g.section.profile.closed != closedLoft {
-        gr.why = String.from("loftTaggedFramed: the ghost before the start is open where the sections are closed, or the reverse");
+      match gh {
+        case let OfSection(g) {
+          gr.before = placedGhost(g);
+          gr.beforeAt = g.frame.origin;
+          if g.section.profile.closed != closedLoft {
+            gr.why = String.from("loftTaggedFramed: the ghost before the start is open where the sections are closed, or the reverse");
+          }
+        }
+        case let OfCurve(c) {
+          gr.before = copyOfCurve(c);
+          gr.beforeAt = meanOfPoints(&c.points);
+        }
       }
     }
     else { }
   }
   match after.asRef() {
-    case let Some(g) {
+    case let Some(gh) {
       gr.hasAfter = true;
-      gr.after = placedGhost(g);
-      gr.afterAt = g.frame.origin;
-      if g.section.profile.closed != closedLoft && gr.why.len() == 0usize {
-        gr.why = String.from("loftTaggedFramed: the ghost after the end is open where the sections are closed, or the reverse");
+      match gh {
+        case let OfSection(g) {
+          gr.after = placedGhost(g);
+          gr.afterAt = g.frame.origin;
+          if g.section.profile.closed != closedLoft && gr.why.len() == 0usize {
+            gr.why = String.from("loftTaggedFramed: the ghost after the end is open where the sections are closed, or the reverse");
+          }
+        }
+        case let OfCurve(c) {
+          gr.after = copyOfCurve(c);
+          gr.afterAt = meanOfPoints(&c.points);
+        }
       }
     }
     else { }
@@ -249,7 +291,7 @@ pub fn loftTagged(sections: &List[TaggedProfile], path: &Path, stations: &Array[
 // 'afterEnd', when given, are ghost sections that give the slope at the first and last rings (see "Ghost sections"
 // at the top). Numbering as 'loftTagged''s.
 pub fn loftTaggedFramed(sections: &List[TaggedProfile], frames: &List[Frame], startCurve: &Option[TaggedCurve],
-    endCurve: &Option[TaggedCurve], beforeStart: &Option[GhostSection], afterEnd: &Option[GhostSection], between: u32,
+    endCurve: &Option[TaggedCurve], beforeStart: &Option[Ghost], afterEnd: &Option[Ghost], between: u32,
     uvByLength: bool, caps: bool, problems: &mut List[String]) PolyMesh {
   var hasStart = false;
   var hasEnd = false;

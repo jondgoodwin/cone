@@ -134,7 +134,7 @@ fn tpRefuse(problems: &mut List[String], msg: &str) PolyMesh {
 // One ladder step list between the kept outline 'inner' and the loop order 'outer', from rung (i0, c0), si steps
 // along the outline and sc along the loop; triangles (three output vertex numbers each) are pushed to 'tris'
 fn tpLadder(inner: &List[u32], outer: &List[u32], ou: &List[f32], ov: &List[f32], i0: usize, c0: usize, si0: usize,
-  sc0: usize, tris: &mut List[u32], folded: &mut u32) {
+  sc0: usize, tris: &mut List[u32], folded: &mut u32, firstFold: &mut u32) {
   let ni = inner.len();
   let nc = outer.len();
   var i = i0;
@@ -163,13 +163,13 @@ fn tpLadder(inner: &List[u32], outer: &List[u32], ou: &List[f32], ov: &List[f32]
     // Emitted counterclockwise, as the kept cells are
     if advanceInner {
       let o = (*ou[ib] - *ou[ia]) * (*ov[ca] - *ov[ia]) - (*ov[ib] - *ov[ia]) * (*ou[ca] - *ou[ia]);
-      if o >= 0. { *folded = *folded + 1u32; }
+      if o >= 0. { if *folded == 0u32 { *firstFold = u32.from(ca); } *folded = *folded + 1u32; }
       tris.push(u32.from(ia)); tris.push(u32.from(ca)); tris.push(u32.from(ib));
       i = (i + 1usize) % ni;
       si = si - 1usize;
     } else {
       let o = (*ou[cb] - *ou[ia]) * (*ov[ca] - *ov[ia]) - (*ov[cb] - *ov[ia]) * (*ou[ca] - *ou[ia]);
-      if o >= 0. { *folded = *folded + 1u32; }
+      if o >= 0. { if *folded == 0u32 { *firstFold = u32.from(ca); } *folded = *folded + 1u32; }
       tris.push(u32.from(ia)); tris.push(u32.from(ca)); tris.push(u32.from(cb));
       c = (c + 1usize) % nc;
       sc = sc - 1usize;
@@ -254,6 +254,7 @@ pub fn trimPatch(spec: &SweepSpec, rings: u32, across: u32, boundary: &List[Vec3
   var pu = List[f32].withCapacity(nb0);
   var pv = List[f32].withCapacity(nb0);
   var worst = 0.f32;
+  var worstAt = 0usize;
   var i = 0usize;
   while i < nb0 {
     let p = *boundary[i];
@@ -288,13 +289,15 @@ pub fn trimPatch(spec: &SweepSpec, rings: u32, across: u32, boundary: &List[Vec3
       }
       r = r + 1usize;
     }
-    if best > worst { worst = best; }
+    if best > worst { worst = best; worstAt = i; }
     pu.push(bu);
     pv.push(bv);
     i = i + 1usize;
   }
   if worst > gapMax {
-    var s = String.from("a loop point is ");
+    var s = String.from("curve point ");
+    s.appendUInt(u64.from(worstAt));
+    s.append(" is ");
     s.appendF32(worst);
     s.append(" from the patch, over 'gapMax'");
     return tpRefuse(problems, s.view());
@@ -350,7 +353,12 @@ pub fn trimPatch(spec: &SweepSpec, rings: u32, across: u32, boundary: &List[Vec3
     let own = i + 1usize < nb0 || (i + 1usize == nb0 && !closeAtStart);
     let chord = if own { (*boundary[j] - *boundary[i]).length() } else { step };
     if step > 4. * chord + 0.000001 || step <= 0. || chord <= 0. {
-      return tpRefuse(problems, "the loop is not one-to-one on the patch (a step jumps, or two points land together)");
+      var s = String.from("the loop is not one-to-one on the patch (a step jumps, or two points land together) between curve points ");
+      s.appendUInt(u64.from(i));
+      s.append(" and ");
+      s.appendUInt(u64.from(j));
+      if i >= nb0 { s.append(" (the closure along the first ring)"); }
+      return tpRefuse(problems, s.view());
     }
     meanEdge = meanEdge + step;
     area2 = area2 + (*pu[i] * *pv[j] - *pu[j] * *pv[i]);
@@ -364,7 +372,11 @@ pub fn trimPatch(spec: &SweepSpec, rings: u32, across: u32, boundary: &List[Vec3
       if !(i == 0usize && j == nb - 1usize) {
         if tpCross(*pu[i], *pv[i], *pu[(i + 1usize) % nb], *pv[(i + 1usize) % nb], *pu[j], *pv[j],
           *pu[(j + 1usize) % nb], *pv[(j + 1usize) % nb]) {
-          return tpRefuse(problems, "the loop is not one-to-one on the patch (its image crosses itself)");
+          var s = String.from("the loop is not one-to-one on the patch (its image crosses itself): the step after curve point ");
+          s.appendUInt(u64.from(i));
+          s.append(" crosses the step after curve point ");
+          s.appendUInt(u64.from(j));
+          return tpRefuse(problems, s.view());
         }
       }
       j = j + 1usize;
@@ -660,6 +672,7 @@ pub fn trimPatch(spec: &SweepSpec, rings: u32, across: u32, boundary: &List[Vec3
   }
   var tris = List[u32]();
   var folded = 0u32;
+  var firstFold = 0u32;
   var sumC = 0usize;
   var p = 0usize;
   while p < pairI.len() {
@@ -680,13 +693,15 @@ pub fn trimPatch(spec: &SweepSpec, rings: u32, across: u32, boundary: &List[Vec3
     var si = (*pairI[q] + ni - *pairI[p]) % ni;
     var sc = (*pairC[q] + nb - *pairC[p]) % nb;
     if pairI.len() == 1usize { si = ni; sc = nb; }
-    tpLadder(&inner, &corder, &ou, &ov, *pairI[p], *pairC[p], si, sc, &mut tris, &mut folded);
+    tpLadder(&inner, &corder, &ou, &ov, *pairI[p], *pairC[p], si, sc, &mut tris, &mut folded, &mut firstFold);
     p = p + 1usize;
   }
   if folded > 0u32 {
     var s = String.from("the ladder between the kept grid and the loop folds over at ");
     s.appendUInt(u64.from(folded));
-    s.append(" triangles (raise 'marginEdges' or refine the grid)");
+    s.append(" triangles, the first beside curve point ");
+    s.appendUInt(u64.from(firstFold));
+    s.append(" (raise 'marginEdges' or refine the grid)");
     return tpRefuse(problems, s.view());
   }
   // The triangles are counterclockwise in (U, V), like the kept cells; then the patch's own facing
