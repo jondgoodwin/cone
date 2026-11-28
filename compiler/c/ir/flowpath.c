@@ -1969,7 +1969,8 @@ static int pwLentByName(FnCallNode *call, uint32_t i, INode **parmtype) {
     if ((call->flags & FlagLvalOp) || i >= 8)
         return 0;
     INode *arg = nodesGet(call->args, i);
-    if (!pwNamedVar(arg) || !pwIsBorrowed(iexpGetTypeDcl(arg)) || iexpGetTypeDcl(arg)->tag != RefTag)
+    if (!(pwNamedVar(arg) || (getenv("ROW1006LEND") && arg->tag == FldAccessTag))
+            || !pwIsBorrowed(iexpGetTypeDcl(arg)) || iexpGetTypeDcl(arg)->tag != RefTag)
         return 0;
     // The callee's signature: a direct free function's declaration, or, for a
     // call through a function value (a local, a parameter, a field), the
@@ -4945,7 +4946,7 @@ static PathSet *pwCall(FnCallNode *call) {
             carried = pwLendRef(argsp, parmtype, 0, 0, &lentpl[argi], &lentloan[argi], &access);
             lentcnt[argi] = lentcont;
         }
-        else if (carries && pathLoans && pwLentByName(call, argi, &parmtype)) {
+        else if ((carries || (maystore && getenv("ROW1006LEND"))) && pathLoans && pwLentByName(call, argi, &parmtype)) {
             int access;
             carried = pwLendRef(argsp, parmtype, 0, 0, &lentpl[argi], &lentloan[argi], &access);
         }

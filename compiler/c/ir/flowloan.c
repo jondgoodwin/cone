@@ -362,7 +362,7 @@ int loanThroughSharedOwner(uint32_t loan) {
 // Is the loan a 'mut' borrow of a place reached as 'uni' (a local, or what a 'uni'
 // reference reaches), which leaves the place writable by its own name?
 int loanLeavesWriters(uint32_t loan) {
-    return loans[loan].kind == LoanAlias && loans[loan].uniq;
+    return loans[loan].kind == LoanAlias;
 }
 
 // A copy of 'base' for a second loan beside it, at 'site': of the same place and kind, but
