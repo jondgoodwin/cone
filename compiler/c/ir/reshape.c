@@ -818,26 +818,29 @@ static int reshapeCallBody(FnCallNode *call, FnDclNode *meth, int recvunique, IN
     return 0;
 }
 
+// Asked of a call made while a borrow into a 'var' global is held: may it store over a value of
+// 'cont' through a global (shapeTypeWritesGlobal)? Code that could be anything may: a virtual
+// call, a function value, a Cone function whose body is not here, an 'extern' C function handed
+// something that can reach anything callable (a '&fn', a virtual reference, a closure an owner
+// holds) that it may call back. Any other 'extern' is asked as any call is, of what it is handed
+// (the ordinary check). No summary is made of which global a function writes
+int reshapeCallWritesGlobal(FnCallNode *call, INode *cont) {
+    FnDclNode *callee = reshapeCallee(call);
+    if (reshapeExempt(call, callee))
+        return 0;
+    return (call->flags & FlagVDisp) || callee == NULL || shapeExternHandsCallable(call, callee)
+        || (!(callee->flags & FlagExtern) && (!siVisible(callee) || shapeTypeWritesGlobal(callee, cont)));
+}
+
 int reshapeCall(FnCallNode *call, FnDclNode *meth, int recvunique, INode *cont, INode *owner, INode *recvowner,
         int globalview, ReshapeVerdict *verdict, VarDclNode **mine, int nmine, int skiprecv, const uint8_t *apart) {
     if (reshapeCallBody(call, meth, recvunique, cont, owner, recvowner, verdict, mine, nmine, skiprecv, apart))
         return 1;
     // The borrow points into a 'var' global, or into something reached from one: a call that may
     // reshape the container's type through a global does, by the inference that judges every call
-    // (shapeTypeWritesGlobal). A callee whose body cannot be read (extern, virtual, a function value,
-    // another package's) may do anything. No summary is made of which global a function writes.
-    if (globalview && !reshapeExempt(call, verdict->callee)) {
-        FnDclNode *callee = verdict->callee;
-        // Code that could be anything: a virtual call, a function value, a Cone function whose body
-        // is not here, an 'extern' C function handed something that can reach anything callable (a
-        // '&fn', a virtual reference, a closure an owner holds) that it may call back. Any other
-        // 'extern' is asked as any call is, of what it is handed (the ordinary check above)
-        int opaque = (call->flags & FlagVDisp) || callee == NULL || shapeExternHandsCallable(call, callee)
-            || (!(callee->flags & FlagExtern) && !siVisible(callee));
-        if (opaque || (!(callee->flags & FlagExtern) && shapeTypeWritesGlobal(callee, cont))) {
-            verdict->why = globalview == 2 ? ReshapeGlobalMaybe : ReshapeGlobalView;
-            return 1;
-        }
+    if (globalview && reshapeCallWritesGlobal(call, cont)) {
+        verdict->why = globalview == 2 ? ReshapeGlobalMaybe : ReshapeGlobalView;
+        return 1;
     }
     return 0;
 }

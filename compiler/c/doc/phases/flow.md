@@ -2058,8 +2058,10 @@ locals, which only a call that reaches one of them is asked of):
   can write from an `extern` function handed nothing; any other global's symbol is internal
   (`genlLinkage`).
   The call that lends the borrow from the place the loan was reached through (`view` in that chain:
-  the loan is held by its receiver's root) is not asked. A `let` global is no global view: nothing
-  writes it.
+  the loan is held by its receiver's root) is not asked, unless it may itself store over the type
+  through a global (`reshapeCallWritesGlobal`): a method called on an element or a variant's
+  payload of a global, which stores that global, is asked as any call is. A `let` global is no
+  global view: nothing writes it.
   A borrow reached through a reference a caller lent (a `&mut Ed` parameter that may have been
   called with `&mut gl`: the loan is `rootsext`) is the same, where some `var` global reaches the
   container's type (`reshapeMutGlobalsReach`; `loanShapeGlobalView` answers 2, `ReshapeGlobalMaybe`):
@@ -2238,7 +2240,11 @@ matched while a `mut` borrow of it made earlier is held (`FlagNarrowOwnBorrow`,
 names the `mut` borrow), is lent by `pwNarrowShared`: a loan of the place
 the reference is read through, held
 by whatever holds the narrowed reference (a pattern's hidden local, then the binding),
-marked with the enum as its container where the place is shared (`pwShapeBorrow`).
+marked with the enum as its container where the place is shared (`pwShapeBorrow`), and
+always where the place is in a `var` global (`loanPlaceInGlobal`, a global view as above:
+`match &gl` is the only name this function has, and every callee has another;
+`enum_flow_narrow_global`). An implicit drop whose `final` stores into a global is not yet
+asked, in a callee or in the arm itself.
 Nothing is frozen (`loanFreezeShared` is not called, so the loan stays an alias): the
 enum may be read, and a field of the variant, or one the variants share, written, by
 any name. What reshapes it is the whole value stored over, swapped, or reached by a
