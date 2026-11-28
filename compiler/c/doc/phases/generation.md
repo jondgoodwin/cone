@@ -119,7 +119,7 @@ and nothing writes it** (`genlGloVarIsConstant`): it has an initial value, is
 not `extern`, not thread-local, and its type has no drop function. A global
 without a value is assigned by its module's `init` at run time, an `extern`
 one's value is another object's and may be assigned by that package's `init`,
-and a finalizing one is handed to its `final` as `&uni` by its module's `drop`.
+and one whose type has a drop function is left in writable storage.
 A constant's loads may be assumed never to change, and its storage may be
 read-only.
 
@@ -245,7 +245,7 @@ answering both is what keeps the object and the include file from disagreeing:
 - a declaration name resolution marked `DclExpandReached` — named by an
   `inline`, generic or macro body, a trait's default or a generic type's method,
   bare or through a path ([Name Resolution](name-resolution.md), "Contract");
-- a module's `init`, its `final` and the `drop` it is given (`DclLifecycle`),
+- a module's `init` and its `final` (`DclLifecycle`),
   public or not: the program's stitched init and final call them from its own
   object;
 - a public function or global of a module;
@@ -878,7 +878,8 @@ deep per link. Debug builds keep the death in line.
 (`genlFinalizeAt`), and every death reaches it: a local's at its scope's end
 (flow lists the variable, or for a struct or an enum a call to its drop), a
 region value's before its `free`, a field's inside its holder's drop, a
-module's global in the module's `drop` (listed as a local is), and the
+module's global when it is assigned over (never at the program's end,
+[module](../nodes/module.md), "Init and final"), and the
 `finalize` intrinsic. An owning reference is released (`genlReleaseOwning`). A
 struct or an enum calls its drop, which is the whole death, its owners' release
 included. A tuple finalizes each element that needs it, in order, each reached
@@ -1113,6 +1114,13 @@ holds a collected reference wherever a traced region that is not `ActorLocal` is
 declared (`regionCollectedAnywhere`), and so is a root there only. Only the
 roots ask this: the type's trace, its record's Traced flag, a parked record's
 traced fields and `holdsTraced` still ask `itypeHoldsTraced`.
+
+`itypeHoldsRooted`, `itypeHoldsCollected` and `itypeHoldsTracedPlaced` are one
+walk (`itypeHoldsWalkAt`), which remembers every struct it has been into,
+however many the type reaches (`ItypeSeen`, `itype.c`), so a "holds nothing"
+always comes from having looked at all of the type. A walk that answers a
+safety question has no limit it can stop at: where one must be bounded, its
+answer at the bound is the refusing one.
 
 - a **local's or a parameter's** alloca (`genlLocalVar`, `genlParmVar`, and an
   inline function's parameters, which are its caller's slots and so in its
@@ -1478,6 +1486,18 @@ aggregate keeps its phi, because the memory pass below gives that a slot of its
 own, and a GPU target keeps it too, where an aggregate is carried as its leaves.
 A pointer, including the nullable-pointer `Option[&T]`, is not an aggregate and
 keeps its phi.
+
+### Zero-size values
+
+**No load or store of a zero-size value is left in the module.** Expression
+generation reads and writes a value of any type alike, so an empty struct (a
+fieldless actor's state among them) or `void` gets `load`s and `store`s that
+move no bytes. LLVM's address sanitizer checks such an access as touching the
+byte at the address and the one before it, and so reports one at either edge of
+a heap block. Once the module is generated, after `genlAggCopies` and before it
+is verified or dumped, `genlDropZeroAccesses` (`genllvm.c`) deletes each, on
+every target, a load's uses taking the zero value. One pass does it, rather
+than a test at each place generation emits an access.
 
 ### Large aggregates
 
@@ -2931,6 +2951,7 @@ compile writes its bitcode, and the objects are made at the link).
 | | `genlAggParmInPlace`, `genlAggParmLoad` | a parameter only read, its variable's slot made the pointer; any other read whole as the body begins |
 | `genllvm/genlstmt.c` | `genlBlock` | block creation, phi state; no statement, release or back edge once the path ended; each statement's temporaries finalized at its end |
 | | `genlBreak`, `genlReturn` | phi edges, temporaries and dealias; inlined-return-as-break; the path ended after |
+| | `genlDropZeroAccesses` | once the module is made, every load and store of a zero-size value deleted (section 6, "Zero-size values") |
 | | `genlEndPath`, `genlPathEnded`, `genlSettleUnreached` | after a jump, generation goes on in a block no path reaches; whether it is there; each such block deleted or ended by `unreachable` once the module is made (section 6, "A jump ends the path") |
 | `genllvm/genlexpr.c` | `genlExpr`, `genlAddr`, `genlStore` | the value / address / store trio — section 4 |
 | | `genlFlatAddr`, `genlVarSym` | a global's address as a reference holds it: cast to the flat address space on a GPU target (section 7) |

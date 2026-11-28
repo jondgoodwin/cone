@@ -20,8 +20,8 @@
 // manual page, "From 'uni'", is the rule; flow.md, "The loan walk", the note.
 enum LoanKind {
     LoanShared,     // read-only: 'ro' or 'imm' of a 'uni' source; '&imm' of a shared one
-    LoanExcl,       // may write: 'mut', 'uni', 'mut1' of a 'uni' source; '&uni' of any
-    LoanAlias,      // 'mut', 'ro', 'mut1' of a shared source: it needs the source only alive
+    LoanExcl,       // may write: '&uni' of any source
+    LoanAlias,      // 'mut', 'mut1' of any source; 'ro' of a shared one: it needs the source only alive
     LoanPin,        // neither: 'opaq', which holds only the address
     LoanCaller,     // what the caller lent through a parameter: frozen by the caller, nothing here conflicts
 };
@@ -48,6 +48,9 @@ typedef struct {
                         // name, another such borrow) may reach it too
     uint8_t aliased;    // then, another name for the source has been met while the loan was held (loanAliasMet):
                         // until then the loan is exclusive as an 'uni' source's always was
+    uint8_t frozen;     // a borrow that writes, frozen as an exclusive one (loanFreezeWritable)
+    uint8_t copied;     // such a borrow, or one of a 'uni' source ('uniq'), has a second name: a copy of
+                        // it, or of a value holding it, has been made (loanCopied)
     INode *lazycont;    // a borrow into a collection or enum that changes shape through a source no other name
                         // reaches yet: the container it is marked for if one does (loanShapePromote)
     INode *refcont;     // a view through a reference ('*r', '**m') not marked as it was made: the container
@@ -64,8 +67,15 @@ typedef struct {
                         // the 'mut' borrow of the enum held beside it, which a refusal names, else 0
     uint8_t repoint;    // the loan of a narrowed reference variable itself (loanNarrowName): a call or store that
                         // stores a reference of its type over it points the name elsewhere
-    void *unseen;       // a shape loan of what came from behind a trait object ('shapecont' the trait): what the
+    PathSet *way;       // a loan of a place through a reference (place.deref): what the root variable held
+                        // where the borrow was made, on any path, which says where the borrow points once the
+                        // variable has left scope or been given another reference (loanRootsNote)
+    void *unseen;      // a shape loan of what came from behind a trait object ('shapecont' the trait): what the
                         // borrow may point at (flowpath.c, PwUnseen), else NULL
+    INode *narrowed;    // held in a value that may point into the concrete value behind a trait object of this
+                        // trait: what a downcast, or a function that may have downcast, gives (loanNarrow), else NULL
+    INode *hidden;      // then, a borrow that passed a shared owner from there, of what no signature names: it may
+                        // not leave the function (loanHiddenLeaves), else NULL
 } Loan;
 
 // A pending conflict: 'access' conflicted with 'loan', held by 'holder'. On a
@@ -118,6 +128,9 @@ static uint32_t *lazyloans = NULL;
 static uint32_t nlazyloans = 0;
 static uint32_t lazyloancap = 0;
 static void loanShapePromote();
+static int loanHeldNow(uint32_t id);
+static int loanIsView(Loan *loan);
+static void loanRootsNote(uint32_t id);
 
 // The loans into a shape-changing value through a shared path (loanShapeMark),
 // and what each call that could reshape one was (loanShapePend), a pending
@@ -257,9 +270,9 @@ static uint8_t loanKindOf(INode *perm, Place *pl) {
         return LoanExcl;
     case AccessBorrowMut:
         // A 'mut' borrow of a place reached as 'uni' is an alias loan too: the source stays usable as
-        // one more 'mut' alias (flow.md, "The loan walk"). A 'mut1' one, which may hand out interior
-        // references into a sum, keeps the source to itself
-        return pl->shared || (permGetFlags(perm) & MayAliasWrite) ? LoanAlias : LoanExcl;
+        // one more 'mut' alias (flow.md, "The loan walk"). So is a 'mut1' one, whose copies write
+        // (permWriterFlags)
+        return pl->shared || (permWriterFlags(perm) & MayAliasWrite) ? LoanAlias : LoanExcl;
     case AccessBorrowImm:
         return LoanShared;
     case AccessBorrow:
@@ -273,8 +286,19 @@ static uint8_t loanKindOf(INode *perm, Place *pl) {
 // reference variable beside that of what it points at (loanNarrowName)
 static uint32_t loanMakeKeyed(INode *site, Place *pl, INode *perm, uint32_t key) {
     uint32_t id = mapGet(site, 0, key);
-    if (id)
+    if (id) {
+        // Walked again (a loop's next pass), the root may hold more: the borrow points
+        // there too, and a mark already made is told
+        if (loans[id].place.deref) {
+            PathSet *way = pathSetUnion(loans[id].way, pathVars[loans[id].place.var].holds);
+            if (way != loans[id].way) {
+                loans[id].way = way;
+                if (loans[id].shapecont)
+                    loanRootsNote(id);
+            }
+        }
         return id;
+    }
     if (nloans > LoanIdMask) {
         errorUnreachable(site, "more loans in one function than an entry of a loan set can name");
         return 0;
@@ -301,6 +325,8 @@ static uint32_t loanMakeKeyed(INode *site, Place *pl, INode *perm, uint32_t key)
     loan->uniq = loan->kind == LoanAlias && !pl->shared;
     // Another name for the source met by the access that made this borrow: it is one of several
     loan->aliased = loan->uniq && lastEventVar == pl->var;
+    loan->copied = 0;
+    loan->frozen = 0;
     loan->lazycont = NULL;
     loan->refcont = NULL;
     loan->refway = 0;
@@ -310,6 +336,9 @@ static uint32_t loanMakeKeyed(INode *site, Place *pl, INode *perm, uint32_t key)
     loan->elemview = 0;
     loan->unseen = NULL;
     loan->repoint = 0;
+    loan->way = pl->deref ? pathVars[pl->var].holds : NULL;
+    loan->narrowed = NULL;
+    loan->hidden = NULL;
     // Linked from its root variable, so an access finds it
     loan->next = pathVars[pl->var].loans;
     pathVars[pl->var].loans = id;
@@ -330,6 +359,54 @@ int loanThroughSharedOwner(uint32_t loan) {
         && (l->place.uniway || (l->place.shwrite && (l->place.owned || l->place.ownertype != NULL)));
 }
 
+// Is the loan a 'mut' borrow of a place reached as 'uni' (a local, or what a 'uni'
+// reference reaches), which leaves the place writable by its own name?
+int loanLeavesWriters(uint32_t loan) {
+    return loans[loan].kind == LoanAlias && loans[loan].uniq;
+}
+
+// A copy of 'base' for a second loan beside it, at 'site': of the same place and kind, but
+// for the caller to say; nothing holds it yet and it is marked for no shape check
+static uint32_t loanClone(INode *site, uint32_t base) {
+    if (nloans > LoanIdMask) {
+        errorUnreachable(site, "more loans in one function than an entry of a loan set can name");
+        return 0;
+    }
+    if (nloans >= loancap)
+        loans = (Loan *)pathGrow(loans, &loancap, sizeof(Loan));
+    uint32_t id = nloans++;
+    Loan *loan = &loans[id];
+    *loan = loans[base];
+    loan->site = site;
+    loan->by = NULL;
+    loan->tiedfn = NULL;
+    loan->mayhold = 0;
+    loan->nmay = 0;
+    loan->maycap = 0;
+    loan->writes = 0;
+    loan->shapecont = NULL;
+    loan->shapeowner = NULL;
+    loan->shapeownerval = 0;
+    loan->source = 0;
+    loan->uniq = 0;
+    loan->aliased = 0;
+    loan->copied = 0;
+    loan->frozen = 0;
+    loan->aliasby = 0;
+    loan->lazycont = NULL;
+    loan->refcont = NULL;
+    loan->refway = 0;
+    loan->nroots = 0;
+    loan->rootsext = 0;
+    loan->globalview = 0;
+    loan->elemview = 0;
+    loan->unseen = NULL;
+    loan->repoint = 0;
+    loan->hidden = NULL;
+    loan->next = 0;     // linked from no variable: no access meets it unless the caller links it
+    return id;
+}
+
 // A second loan made beside 'base', an argument's own, for the shape check: a call's result
 // may borrow from what that argument reaches through a shared owner (flowpath.c,
 // pwReachShared), which the argument's loan, of the handle alone, says nothing of. Its place
@@ -341,18 +418,10 @@ uint32_t loanMakeReach(INode *site, uint32_t n, uint32_t base) {
     uint32_t id = mapGet(site, 0, key);
     if (id)
         return id;
-    if (nloans > LoanIdMask) {
-        errorUnreachable(site, "more loans in one function than an entry of a loan set can name");
+    id = loanClone(site, base);
+    if (id == 0)
         return 0;
-    }
-    if (nloans >= loancap)
-        loans = (Loan *)pathGrow(loans, &loancap, sizeof(Loan));
-    id = nloans++;
     Loan *loan = &loans[id];
-    *loan = loans[base];
-    loan->site = site;
-    loan->by = NULL;
-    loan->tiedfn = NULL;
     loan->place.nsteps = 0;
     loan->place.shared = 1;
     loan->place.sharedlen = 0;
@@ -363,36 +432,30 @@ uint32_t loanMakeReach(INode *site, uint32_t n, uint32_t base) {
     loan->place.slotted = NULL;
     loan->place.slots = 0;
     loan->place.narrow = 0;
-    loan->mayhold = 0;
-    loan->nmay = 0;
-    loan->maycap = 0;
-    // A caller loan's clone stays the caller's, so a result handed out keeps its lifetime
-    if (loan->kind != LoanCaller)
+    // A caller loan's clone stays the caller's, so a result handed out keeps its lifetime. It
+    // is not linked from its parameter: no access here meets it
+    if (loan->kind != LoanCaller) {
         loan->kind = LoanAlias;
-    loan->writes = 0;
-    loan->shapecont = NULL;
-    loan->shapeowner = NULL;
-    loan->shapeownerval = 0;
-    loan->source = 0;
-    loan->uniq = 0;
-    loan->aliased = 0;
-    loan->aliasby = 0;
-    loan->lazycont = NULL;
-    loan->refcont = NULL;
-    loan->refway = 0;
-    loan->nroots = 0;
-    loan->rootsext = 0;
-    loan->globalview = 0;
-    loan->elemview = 0;
-    loan->unseen = NULL;
-    loan->repoint = 0;
-    if (loan->kind == LoanCaller)
-        loan->next = 0;
-    else {
         loan->next = pathVars[loan->place.var].loans;
         pathVars[loan->place.var].loans = id;
     }
     mapPut(site, 0, key, id);
+    return id;
+}
+
+// As loanMakeReach, for a container the place 'base' lends owns, which another name for the
+// place may store over ('base' leaves writers). The place stays the base's own, so a store or
+// a call reaches the loan by the names that reach that place, and a field beside it is apart.
+// It refuses nothing by itself, so no access meets it: the base, held beside it, already does.
+// Keyed by the argument, the base and 'n'
+uint32_t loanMakeOwned(INode *site, uint32_t n, uint32_t base) {
+    uint32_t key = 0x50000000u | n;
+    uint32_t id = mapGet(site, base, key);
+    if (id)
+        return id;
+    id = loanClone(site, base);
+    if (id)
+        mapPut(site, base, key, id);
     return id;
 }
 
@@ -434,6 +497,8 @@ uint32_t loanCaller(uint32_t var, uint32_t part) {
     loan->aliasby = 0;
     loan->uniq = 0;
     loan->aliased = 0;
+    loan->copied = 0;
+    loan->frozen = 0;
     loan->lazycont = NULL;
     loan->refcont = NULL;
     loan->refway = 0;
@@ -442,8 +507,62 @@ uint32_t loanCaller(uint32_t var, uint32_t part) {
     loan->globalview = 0;
     loan->elemview = 0;
     loan->unseen = NULL;
+    loan->way = NULL;
+    loan->narrowed = NULL;
+    loan->hidden = NULL;
     mapPut(parm, 0, loanCallerKey(part), id);
     return id;
+}
+
+// A downcast's value, or what a function that may have downcast gives, holds 'id': the loan
+// to hold instead. A caller's loan is one per part of its parameter, so it takes a second of
+// the same part that carries the trait; any other loan carries it itself
+uint32_t loanNarrow(uint32_t id, INode *trait) {
+    if (loans[id].narrowed)
+        return id;
+    if (loans[id].kind != LoanCaller) {
+        loans[id].narrowed = trait;
+        return id;
+    }
+    uint32_t made = mapGet(trait, id, 0xC0000000u);
+    if (made)
+        return made;
+    if (nloans > LoanIdMask) {
+        errorUnreachable(loans[id].site, "more loans in one function than an entry of a loan set can name");
+        return id;
+    }
+    if (nloans >= loancap)
+        loans = (Loan *)pathGrow(loans, &loancap, sizeof(Loan));
+    made = nloans++;
+    loans[made] = loans[id];
+    loans[made].narrowed = trait;
+    loans[made].mayhold = 0;
+    loans[made].nmay = 0;
+    loans[made].maycap = 0;
+    mapPut(trait, id, 0xC0000000u, made);
+    return made;
+}
+
+uint32_t loanNarrowedLoan(PathSet *set) {
+    for (uint32_t i = 0; set && i < set->cnt; ++i) {
+        if (loans[loanOf(set->ids[i])].narrowed)
+            return loanOf(set->ids[i]);
+    }
+    return 0;
+}
+
+INode *loanNarrowedIn(PathSet *set) {
+    uint32_t loan = loanNarrowedLoan(set);
+    return loan ? loans[loan].narrowed : NULL;
+}
+
+void loanHiddenSet(uint32_t loan, INode *trait) {
+    loans[loan].narrowed = trait;
+    loans[loan].hidden = trait;
+}
+
+INode *loanHidden(uint32_t loan) {
+    return loans[loan].hidden;
 }
 
 uint32_t loanOwnNext(uint32_t var, uint32_t loan) {
@@ -986,6 +1105,77 @@ void loanHeldBy(uint32_t var, PathSet *holds) {
             nmaypool += cap;
         }
         maypool[loan->mayhold + loan->nmay++] = var;
+        // A writing reborrow through a reference, kept by another variable ('let b = &mut *r'),
+        // is another name for what that reference borrows, as a copy of it is. A variable the
+        // compiler made to keep one is not
+        if (loan->writes && loan->place.deref && loan->place.shared && loan->place.var != var
+                && !loanIsView(loan) && !loanVarIsMade(pathVars[var].var))
+            loanCopied(pathVars[loan->place.var].holds);
+    }
+}
+
+// Is it a borrow into a collection or enum that changes shape, of the contents and not the
+// whole ('&mut (*r)[0]')?
+static int loanIsView(Loan *loan) {
+    return loan->lazycont != NULL || loan->shapecont != NULL;
+}
+
+int loanVarIsMade(VarDclNode *var) {
+    return var->namesym == tempName || var->namesym == anonName;
+}
+
+static int loanSetNames(PathSet *set, uint32_t id) {
+    for (uint32_t i = 0; set && i < set->cnt; ++i) {
+        if (loanOf(set->ids[i]) == id)
+            return 1;
+    }
+    return 0;
+}
+
+// Is the loan carried beneath a view among these: held by the reference the view is through?
+// A copy of the view then gives that reference's borrow no second name
+static int loanBeneathView(PathSet *holds, uint32_t id) {
+    for (uint32_t i = 0; i < holds->cnt; ++i) {
+        Loan *view = &loans[loanOf(holds->ids[i])];
+        if (loanOf(holds->ids[i]) != id && loanIsView(view) && view->place.deref
+                && loanSetNames(pathVars[view->place.var].holds, id))
+            return 1;
+    }
+    return 0;
+}
+
+// A '&mut' borrow of a place reached as 'uni' is the only name for what it borrows, besides
+// the source's own, until a second is made: a copy of the reference, or of a value holding
+// it, or a reborrow through it that is kept. Then it excludes nothing through itself: each
+// view held through a reference holding it, frozen against that one name, is marked for the
+// shape check, and so is each made later. The borrow's own source is no more aliased than
+// it was (loanAliasMet), a copy reaching only what the borrow does. So too of one a call
+// returned, frozen since against the source's name (loanFreezeWritable), which stays frozen
+void loanCopied(PathSet *holds) {
+    if (holds == NULL)
+        return;
+    int met = 0;
+    for (uint32_t i = 0; i < holds->cnt; ++i) {
+        uint32_t id = loanOf(holds->ids[i]);
+        if ((loans[id].uniq || loans[id].frozen) && !loans[id].copied && !loanBeneathView(holds, id)) {
+            loans[id].copied = 1;
+            met = 1;
+        }
+    }
+    if (!met)
+        return;
+    for (uint32_t id = 1; id < nloans; ++id) {
+        Loan *view = &loans[id];
+        INode *cont = view->lazycont ? view->lazycont : view->refcont;
+        if (view->shapecont || cont == NULL || !view->place.deref || !loanHeldNow(id))
+            continue;
+        PathSet *way = pathVars[view->place.var].holds;
+        for (uint32_t i = 0; way && i < way->cnt; ++i) {
+            if (loans[loanOf(way->ids[i])].copied) {
+                loanShapeMark(id, cont);
+                break;
+            }
+        }
     }
 }
 
@@ -1327,6 +1517,20 @@ static char *loanAttempt(int access) {
 }
 
 static char *loanCaptureAdvice(uint32_t loan, char *buf, size_t size);
+
+void loanHiddenLeaves(INode *node, uint32_t loan, int how) {
+    // Once, and not beside loanEscape's report of the same node
+    if (mapGet(node, 0, 1))
+        return;
+    mapPut(node, 0, 1, 1);
+    char where[160];
+    loanWhere(&loans[loan], where, sizeof(where));
+    Name *trait = ((StructNode *)loans[loan].narrowed)->namesym;
+    errorMsgNode(node, ErrorEscape,
+        "%s a borrow (made %s) reached from a '%s' trait object narrowed to a concrete type and then past a shared owner, where it may outlive this function. A caller can't see what a downcast reaches, so another holder of the owner could free it unseen. Copy the value out, or have '%s' offer it through a method or a 'pub' field.",
+        how == LoanEscapeReturn ? "Returned here is" : how == LoanEscapeStore ? "Stored here is" : "Handed to a call that could store it is",
+        where, &trait->namestr, &trait->namestr);
+}
 
 void loanEscape(INode *node, uint32_t loan, int how) {
     // Once, though a loop's body is walked again
@@ -1783,7 +1987,7 @@ void loanUseCompound(uint32_t var, INode *usenode) {
             continue;
         if (pend->kind == PendingShape)
             loanShapeFire(pend, usenode);
-        else if (pend->kind == AccessMove || pend->kind == AccessReplace)
+        else if (pend->kind == AccessMove || (pend->kind == AccessReplace && pathVars[var].compound == 1))
             loanAccessFire(pend, usenode);
     }
 }
@@ -1860,8 +2064,10 @@ void loanFreezeShared(uint32_t loan) {
 // The loan that writes, which the shape check does not follow: the place is
 // frozen against everything, as a local's exclusive loan froze it
 void loanFreezeWritable(uint32_t loan) {
-    if (loans[loan].kind == LoanAlias && loans[loan].writes)
+    if (loans[loan].kind == LoanAlias && loans[loan].writes) {
         loans[loan].kind = LoanExcl;
+        loans[loan].frozen = 1;
+    }
 }
 
 // *********************
@@ -1873,10 +2079,16 @@ void loanFreezeWritable(uint32_t loan) {
 // accesses as a read-only borrow would, so 'v.push(v.len())' compiles, and it
 // is activated at the call, where it must not conflict with what the other
 // arguments carry.
+//
+// Such a value is held by no variable, so what a later operand stores into a
+// variable it borrows is given to it here (pwLentGains), and its builder takes
+// that back when it is built (loanFlightGained).
 // *********************
 
 typedef struct {
-    PathSet *loans;     // what one operand carries
+    PathSet *loans;     // what an access is checked against, or NULL (loanFlightPushHeld)
+    PathSet *held;      // what the value holds
+    PathSet *gained;    // what later stores gave it, or NULL
     uint32_t reserved;  // a two-phase receiver's own loan among them, or 0
     INode *operand;     // the operand, where its pusher named it, or NULL
 } Flight;
@@ -1888,15 +2100,42 @@ uint32_t loanFlightMark() {
     return nflights;
 }
 
-void loanFlightPushOf(PathSet *carried, uint32_t reserved, INode *operand) {
-    if (carried == NULL)
-        return;
+static uint32_t loanFlightAdd(PathSet *loans, PathSet *held, uint32_t reserved, INode *operand) {
     if (nflights == flightcap)
         flights = (Flight *)pathGrow(flights, &flightcap, sizeof(Flight));
-    flights[nflights].loans = carried;
+    flights[nflights].loans = loans;
+    flights[nflights].held = held;
+    flights[nflights].gained = NULL;
     flights[nflights].reserved = reserved;
     flights[nflights].operand = operand;
-    ++nflights;
+    return nflights++;
+}
+
+uint32_t loanFlightPushOf(PathSet *carried, uint32_t reserved, INode *operand) {
+    return carried ? loanFlightAdd(carried, carried, reserved, operand) : LoanNoFlight;
+}
+
+uint32_t loanFlightPushHeld(PathSet *held, INode *operand) {
+    return held ? loanFlightAdd(NULL, held, 0, operand) : LoanNoFlight;
+}
+
+PathSet *loanFlightHeld(uint32_t flight) {
+    return flights[flight].held;
+}
+
+INode *loanFlightOperand(uint32_t flight) {
+    return flights[flight].operand;
+}
+
+void loanFlightGain(uint32_t flight, PathSet *gain) {
+    Flight *f = &flights[flight];
+    f->held = pathSetUnion(f->held, gain);
+    f->loans = f->loans ? pathSetUnion(f->loans, gain) : gain;
+    f->gained = f->gained ? pathSetUnion(f->gained, gain) : gain;
+}
+
+PathSet *loanFlightGained(uint32_t flight) {
+    return flight == LoanNoFlight ? NULL : flights[flight].gained;
 }
 
 void loanFlightPush(PathSet *carried, uint32_t reserved) {
@@ -1944,7 +2183,7 @@ void loanFlightAccess(Place *pl, int access, INode *node) {
     int met = 0;
     for (uint32_t f = 0; f < nflights; ++f) {
         PathSet *set = flights[f].loans;
-        for (uint32_t i = 0; i < set->cnt; ++i) {
+        for (uint32_t i = 0; set && i < set->cnt; ++i) {
             uint32_t id = loanOf(set->ids[i]);
             Loan *loan = &loans[id];
             if (loan->place.var != pl->var || loan->place.deref != pl->deref)
@@ -2011,7 +2250,7 @@ void loanFlightActivate(uint32_t mark, uint32_t receiver, int access, INode *nod
         if (flights[f].reserved == receiver)
             continue;
         PathSet *set = flights[f].loans;
-        for (uint32_t i = 0; i < set->cnt; ++i) {
+        for (uint32_t i = 0; set && i < set->cnt; ++i) {
             uint32_t id = loanOf(set->ids[i]);
             Loan *loan = &loans[id];
             if (id == receiver || loan->place.var != recv->place.var
@@ -2057,7 +2296,7 @@ void loanFlightActivate(uint32_t mark, uint32_t receiver, int access, INode *nod
 void loanSeamFlight(INode *seam) {
     for (uint32_t f = 0; f < nflights; ++f) {
         PathSet *set = flights[f].loans;
-        for (uint32_t i = 0; i < set->cnt; ++i) {
+        for (uint32_t i = 0; set && i < set->cnt; ++i) {
             uint32_t id = loanOf(set->ids[i]);
             if (loanIsGlobal(id))
                 continue;
@@ -2417,7 +2656,7 @@ void loanShapeRefView(uint32_t loan, INode *container) {
     Loan *l = &loans[loan];
     if (!l->place.deref)
         return;
-    if (!l->place.shared && l->place.far && loanHoldsUniqAlias(pathVars[l->place.var].holds)) {
+    if (!l->place.shared && l->place.far && loanHoldsUniqMut(pathVars[l->place.var].holds)) {
         l->refway = 1;
         loanShapeMark(loan, container);
     }
@@ -2457,12 +2696,13 @@ int loanIsAliased(uint32_t loan) {
     return loans[loan].uniq && loans[loan].aliased;
 }
 
-// Does a holder holding this set hold a 'mut' borrow of a 'uni' source?
-int loanHoldsUniqAlias(PathSet *holds) {
+// Does a holder holding this set hold a 'mut' borrow of a 'uni' source, or one frozen as
+// exclusive (loanFreezeWritable)?
+int loanHoldsUniqMut(PathSet *holds) {
     if (holds == NULL)
         return 0;
     for (uint32_t i = 0; i < holds->cnt; ++i) {
-        if (loanUniqAlias(loanOf(holds->ids[i])))
+        if (loans[loanOf(holds->ids[i])].uniq || loans[loanOf(holds->ids[i])].frozen)
             return 1;
     }
     return 0;
@@ -2498,12 +2738,12 @@ static int loanVarIsMutGlobal(VarDclNode *var) {
 // Is this place in a 'var' global, or in something reached from one: by the global's own name, or
 // through a reference whose loans say it came from one? Which globals a call writes is not
 // followed, so a borrow into such a place is asked of every call (reshapeCall's 'globalview')
-int loanPlaceInGlobal(Place *p) {
+// 'held' is what the place's root variable holds, asked where the place is through it
+static int loanHeldInGlobal(Place *p, PathSet *held) {
     if (loanVarIsMutGlobal(pathVars[p->var].var))
         return 1;
     if (!p->deref)
         return 0;
-    PathSet *held = pathVars[p->var].holds;
     if (held == NULL)
         return 0;
     for (uint32_t i = 0; i < held->cnt; ++i) {
@@ -2516,19 +2756,26 @@ int loanPlaceInGlobal(Place *p) {
     return 0;
 }
 
+int loanPlaceInGlobal(Place *p) {
+    return loanHeldInGlobal(p, pathVars[p->var].holds);
+}
+
 static void loanRootsNote(uint32_t id) {
     Loan *l = &loans[id];
     Place *p = loanShapePlace(l);
-    if (loanPlaceInGlobal(p))
+    // Through a reference, where the borrow points is what the reference's variable held as
+    // the borrow was made (Loan.way): the mark may be made once the variable is out of scope,
+    // or holds another reference
+    PathSet *held = l->source ? loans[l->source].way : l->way;
+    if (loanHeldInGlobal(p, held))
         l->globalview = 1;
     // Read through a 'mut' borrow of the reference (loanShapeRefView): reached by the variable
     // the way starts at and each local it borrows, near and far -- the reference, and what the
     // reference borrows -- so a store or call by any of those names reaches it
     if (l->refway && !p->owned) {
         loanRootsAdd(l, p->var);
-        PathSet *way = pathVars[p->var].holds;
-        for (uint32_t i = 0; way && i < way->cnt; ++i) {
-            Loan *h = &loans[loanOf(way->ids[i])];
+        for (uint32_t i = 0; held && i < held->cnt; ++i) {
+            Loan *h = &loans[loanOf(held->ids[i])];
             if (h->kind == LoanCaller || h->place.owned || h->place.far || loanVarIsGlobal(pathVars[h->place.var].var))
                 l->rootsext = 1;
             else if (!h->place.deref || !h->place.shared)
@@ -2560,17 +2807,16 @@ static void loanRootsNote(uint32_t id) {
         if (!p->uniway)
             return;
     }
-    PathSet *holds = pathVars[p->var].holds;
-    if (holds == NULL) {
+    if (held == NULL) {
         l->rootsext = 1;
         return;
     }
     int found = 0;
     for (int pass = 0; pass < 2; ++pass) {
-        for (uint32_t i = 0; i < holds->cnt; ++i) {
-            if (holds->ids[i] & LoanFar)
+        for (uint32_t i = 0; i < held->cnt; ++i) {
+            if (held->ids[i] & LoanFar)
                 continue;
-            Loan *h = &loans[loanOf(holds->ids[i])];
+            Loan *h = &loans[loanOf(held->ids[i])];
             if (h->place.owned || h->place.far || loanVarIsGlobal(pathVars[h->place.var].var)) {
                 if (pass == 0)
                     l->rootsext = 1;
@@ -3119,8 +3365,13 @@ int loanShapeSamePlace(uint32_t loan, Place *pl) {
 // local, or what 'uni' references reach)? Whoever holds it holds the only path
 int loanIsExclusive(uint32_t entry) {
     Loan *loan = &loans[entry & LoanIdMask];
-    // A 'mut' borrow of a 'uni' source is exclusive until another name for the source is met
-    return loan->kind == LoanExcl || (loan->uniq && loan->kind == LoanAlias && !loan->aliased);
+    // A 'mut' borrow of a 'uni' source is exclusive until another name for the source is met,
+    // frozen or not (loanFreezeWritable). A borrow with a second name (loanCopied) is not
+    if (loan->copied)
+        return 0;
+    if (loan->uniq)
+        return !loan->aliased && (loan->kind == LoanExcl || loan->kind == LoanAlias);
+    return loan->kind == LoanExcl;
 }
 
 // Is the place 'pl' a different part of the very root the loan borrows from (another

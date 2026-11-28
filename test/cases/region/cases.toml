@@ -1178,9 +1178,9 @@ diagnostics = 6
 # is region_owner_replace_success
 [scenario.region_flow_owner_replace]
 category = "reject"
-description = "A borrow of what an owner ('Uni', 'Rc') owns, held beside a call whose body stores over an owner of the type, or a store over one: a local lent '&mut' with its contents to one call (also an owner lent as its own method's receiver, a shared 'Rc' a local holds, a callee of the callee), an array element, two '&mut' owner parameters, the same name, a swap, an owner in a field, in a ship nested in another or in an Option, the whole ship stored over, a method of the holder"
+description = "A borrow of what an owner ('Uni', 'Rc') owns, held beside a call whose body stores over an owner of the type, or a store over one: a local lent '&mut' with its contents to one call (also an owner lent as its own method's receiver, a shared 'Rc' a local holds, a callee of the callee), an array element, two '&mut' owner parameters, the same name, a swap, an owner in a field, in a ship nested in another or in an Option, the whole ship stored over, a method of the holder, and a method (and the same as a free function) handed an owner's contents that lead back to the owner and store over it, the owner counted or unique"
 tags = ["flow"]
-diagnostics = 21
+diagnostics = 24
 
 # What the two messages above call the owner: its default permission left out, any other written
 [scenario.region_flow_owner_spelling]
@@ -1191,7 +1191,7 @@ diagnostics = 8
 
 [scenario.region_owner_replace_success]
 category = "run"
-description = "A borrow of what an owner owns beside a callee that only reads, writes the Item or replaces it in place, an owner of another type replaced, another field written, the owner replaced after the borrow's last use, a local owner no borrow points into, a method that leaves the owner alone, an owner lent as the receiver of its own method that stores over an owner of its type in a field, and a counted owner replaced after the last use; values and finalizers checked"
+description = "A borrow of what an owner owns beside a callee that only reads, writes the Item or replaces it in place, an owner of another type replaced, another field written, the owner replaced after the borrow's last use, a local owner no borrow points into, a method that leaves the owner alone, an owner lent as the receiver of its own method that stores over an owner of its type in a field, a counted owner replaced after the last use, and a method on an owned receiver that holds the way back to its owner and stores nothing over it; values and finalizers checked"
 tags = ["flow", "genllvm", "runtime"]
 
 # The same check on the owners of other kinds: an owner of an array ('Uni[Array[Item]]', a list
@@ -1454,3 +1454,48 @@ category = "reject"
 description = "A shared owner or a borrow cannot move its value into another region: 'Rc[mut, T](*shared)' and 'Uni[T](*shared)' are ErrorMoveOut through a shared owning reference, and through a borrow"
 tags = ["flow"]
 diagnostics = 3
+
+# A call lent what an owner points at is walked for that alone, whatever else its
+# function holds. The accepting half is region_owner_lent_call_success
+[scenario.region_flow_owner_lent_call]
+category = "reject"
+description = "A call lent what an owner points at beside a way to write that owner, in a function nothing else asks a walk of: a trait object's method, a concrete method and a free function handed another argument that reaches the owner (by reference, by value, or an outer owner of it), the borrow passed in a struct literal, a tuple or through a call, a unique owner in a field reached through two '&mut' parameters (the borrow written, lent as a receiver, or returned by a call), and one lent argument alone whose value leads back to the owner (receiver and free function, counted and unique)"
+tags = ["flow"]
+diagnostics = 14
+
+[scenario.region_owner_lent_call_success]
+category = "run"
+description = "Calls lent what an owner points at that stay accepted: a local owner no argument can store over, a unique owner whose value leads only to owners below it, a lock owner replaced while lent through its lock, a callee that only reads the owner's holder, and a '+ ShapeKeeping' trait object; values checked"
+tags = ["flow", "genllvm", "runtime"]
+
+[scenario.region_walk_big_refused]
+category = "reject"
+description = "Where a traced reference may be held is judged on all of a type, one after 70 distinct struct fields included, with no actor: mem.writeRaw directly and through a container of the program's own (ErrorTracedRaw), and behind a counted owner with no visit (ErrorTracedHeld)"
+tags = ["typecheck"]
+diagnostics = 3
+
+[scenario.region_walk_big_roots]
+category = "run"
+description = "A local reaching more structs than a root walk first has room for, its Gc after 70 distinct struct fields, is a root: its value lives through a collection"
+tags = ["genllvm", "runtime"]
+
+[[scenario.region_walk_big_roots.run]]
+name = "release"
+options = []
+
+[[scenario.region_walk_big_roots.run]]
+name = "debug"
+options = ["--debug"]
+
+[scenario.region_rc_deep_value]
+category = "run"
+description = "A copy of a value counts an Rc held under 70 structs, each by value in the one before: the copy's death leaves the Log alive for the original (it was freed with the copy)"
+tags = ["flow", "genllvm", "runtime"]
+
+[[scenario.region_rc_deep_value.run]]
+name = "release"
+options = []
+
+[[scenario.region_rc_deep_value.run]]
+name = "debug"
+options = ["--debug"]

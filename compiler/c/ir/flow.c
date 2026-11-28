@@ -449,6 +449,106 @@ VarDclNode *flowLvalRootVar(INode *lval) {
     }
 }
 
+// The use of the local whose own storage 'place' lies in, or NULL. The way to
+// it goes through fields, elements of arrays held by value, and the borrows
+// type check makes of them to borrow from it ('&a[i]' is '(&a)[i]', and each
+// link of the chain after it, FlagBorrow, gives the next reference into the
+// same storage). Any other reference on the way is not the variable's own
+// storage: what happens to it meanwhile is the loan walk's (flowGateIndex,
+// flowGateCompound)
+static NameUseNode *flowPlaceLocal(INode *place) {
+    while (1) {
+        if (isNameUseNode(place) && isExpNode(place)) {
+            INode *dcl = ((NameUseNode *)place)->dclnode;
+            if (dcl->tag != VarDclTag || ((VarDclNode *)dcl)->scope == 0 || (dcl->flags & FlagStatic))
+                return NULL;
+            return (NameUseNode *)place;
+        }
+        switch (place->tag) {
+        case FldAccessTag:
+        case ArrIndexTag: {
+            INode *from = ((FnCallNode *)place)->objfn;
+            uint16_t type = iexpGetTypeDcl(from)->tag;
+            int chain = from->tag == BorrowTag || from->tag == ArrayBorrowTag
+                || ((from->tag == ArrIndexTag || from->tag == FldAccessTag) && (from->flags & FlagBorrow));
+            if (!chain && (type == RefTag || type == ArrayRefTag || type == VirtRefTag || type == PtrTag))
+                return NULL;
+            place = from;
+            break;
+        }
+        case BorrowTag:
+        case ArrayBorrowTag:
+            place = ((RefNode *)place)->vtexp;
+            break;
+        case CastTag:
+            if (place->flags & FlagConvert)
+                return NULL;
+            place = ((CastNode *)place)->exp;
+            break;
+        default:
+            return NULL;
+        }
+    }
+}
+
+// Walk the indexes of a place read or borrowed. Generation makes the address of
+// what is indexed before it makes the index, and reaches the element after, so
+// an index that moves the variable holding what is indexed uses it after the
+// move, as 'let i = take(a); a[i]' does. (A store's index is walked before the
+// store asks about its variable, assignlvalrtype)
+void flowIndexArgs(FlowState *fstate, FnCallNode *index) {
+    NameUseNode *use = flowPlaceLocal((INode *)index);
+    VarDclNode *var = use ? (VarDclNode *)use->dclnode : NULL;
+    // One already moved was refused as the place was walked
+    int held = var && !(var->flowtempflags & (VarMoved | VarHollow));
+    flowGateIndex(fstate, (INode *)index);
+    INode **argsp;
+    uint32_t cnt;
+    for (nodesFor(index->args, cnt, argsp))
+        flowLoadValue(fstate, argsp);
+    if (held && (var->flowtempflags & (VarMoved | VarHollow)))
+        errorMsgNode((INode *)use, ErrorMove,
+            "This variable's value is moved out by the index, before the element is reached. It is no longer there to index.");
+}
+
+// The temporary a compound assignment's store writes through, or NULL
+VarDclNode *flowCompoundTemp(INode *lval) {
+    if (lval->tag != DerefTag)
+        return NULL;
+    INode *ref = ((StarNode *)lval)->vtexp;
+    if (!isNameUseNode(ref))
+        return NULL;
+    VarDclNode *tmp = (VarDclNode *)((NameUseNode *)ref)->dclnode;
+    if (tmp == NULL || tmp->tag != VarDclTag || tmp->namesym != tempName || tmp->value == NULL)
+        return NULL;
+    return tmp;
+}
+
+// A temporary given a reference some name holds writes through it, and one
+// given a borrow writes into the place that borrow names
+NameUseNode *flowCompoundLocal(VarDclNode *tmp) {
+    if (tmp->value == NULL || (tmp->value->tag != BorrowTag && tmp->value->tag != ArrayBorrowTag))
+        return NULL;
+    return flowPlaceLocal(tmp->value);
+}
+
+// Walk the value of an assignment. A compound one, 'x += e' as
+// '{let tmp = &mut x; *tmp = *tmp + e}' (fnCallOpAssgn), reaches its place
+// before 'e' and writes into it after, so an 'e' that moves the variable the
+// place lies in uses it after the move, as 'let v = e; x += v' does. A move
+// that gives the variable a new value before the write is none.
+void flowAssignValue(FlowState *fstate, INode *lval, INode **rvalp) {
+    VarDclNode *tmp = flowCompoundTemp(lval);
+    NameUseNode *use = tmp ? flowCompoundLocal(tmp) : NULL;
+    VarDclNode *var = use ? (VarDclNode *)use->dclnode : NULL;
+    // One already moved was refused as the place was borrowed
+    int held = var && !(var->flowtempflags & (VarMoved | VarHollow));
+    flowLoadValue(fstate, rvalp);
+    if (held && (var->flowtempflags & (VarMoved | VarHollow)))
+        errorMsgNode((INode *)use, ErrorMove,
+            "This variable's value is moved out by the right side of the compound assignment, before the result is stored. It is no longer there to change.");
+}
+
 // A copy of 'nodes' with 'node' added, so that a list an undo log remembers is
 // never changed under it
 static Nodes *flowNodesWith(Nodes *nodes, INode *node) {
@@ -1097,16 +1197,23 @@ int flowHeldCounted(INode *type) {
 //
 // A struct holding itself by value, which Error 1069 reported, has no end to this
 // walk: one already being walked answers 0, and the compile goes on to end with
-// that error.
+// that error. The structs being walked are kept however deep they are held: an
+// answer of 0 given for want of room would leave a copy uncounted that its death
+// releases
 int flowVariantHeldCounted(INode *variant) {
-    static INode *walking[64];
+    static INode **walking = NULL;
     static uint32_t depth = 0;
+    static uint32_t room = 0;
     for (uint32_t i = 0; i < depth; ++i) {
         if (walking[i] == variant)
             return 0;
     }
-    if (depth == sizeof(walking) / sizeof(walking[0]))
-        return 0;
+    if (depth == room) {
+        room = room ? room * 2 : 64;
+        walking = (INode **)realloc(walking, room * sizeof(INode *));
+        if (walking == NULL)
+            errorExit(ExitMem, "Error: Out of memory");
+    }
     walking[depth++] = variant;
     INode **nodesp;
     uint32_t cnt;
@@ -1337,18 +1444,39 @@ static void flowTempWrap(INode **nodep) {
     temp->moved = NULL;
     temp->walkvar = NULL;
     temp->kept = 0;
+    temp->takes = 0;
     *nodep = (INode *)temp;
+}
+
+// A temporary that dies with its statement holds its value as a variable would,
+// so the value is moved into it: an owner an 'if' or a block hands it moves out
+// of its source, which would otherwise release it a second time
+// ('(if c {a} else {b}).n'), and each element of a tuple literal is moved or
+// copied into it. A call's result or a literal has no source to move, and a
+// value that copies was counted by the branch that gave it.
+static void flowTempTake(INode **nodep) {
+    INode *value = *nodep;
+    while (value->tag == CastTag && flowCastCarries(value))
+        value = ((CastNode *)value)->exp;
+    // Only these hand on what a source holds. Any other value is made here, or
+    // has had its operand taken where it was walked (a lock's guard)
+    int takes = value->tag == VTupleTag
+        || ((value->tag == IfTag || value->tag == BlockTag) && flowValueMoves(*nodep));
+    if (takes)
+        flowHandleMoveOrCopy(nodep);
+    flowTempWrap(nodep);
+    ((TempNode *)*nodep)->takes = takes;
 }
 
 void flowTempRead(INode **nodep) {
     if (flowIsTemp(*nodep))
-        flowTempWrap(nodep);
+        flowTempTake(nodep);
 }
 
 void flowTempBorrowed(INode **nodep) {
     INode *node = *nodep;
     if (flowIsTemp(node)) {
-        flowTempWrap(nodep);
+        flowTempTake(nodep);
         return;
     }
     // A constant literal is kept in a constant global
@@ -2294,7 +2422,7 @@ static int flowGateReachesOwner(INode *type, int depth) {
     case ArrayRefTag:
     case VirtRefTag: {
         RefNode *ref = (RefNode *)type;
-        uint16_t flags = permGetFlags(ref->perm);
+        uint16_t flags = permWriterFlags(ref->perm);
         if (itypeGetTypeDcl(ref->region) != borrowRef && (flags & MayAlias) && !(flags & MayIntRefSum))
             return 1;
         // A borrowed trait object: what is behind it is not named, and may hold such an owner
@@ -2528,6 +2656,49 @@ static int flowGatePlaceLent(INode *place) {
     }
 }
 
+// A call is lent what an owning reference points at ('run(&mut *t.task)'), the owner one
+// others may share, of a type some 'var' global reaches: the global may be another way to
+// that owner, and the callee may store over it by the global's name, freeing what it was
+// lent. No other argument shows it, so the call itself has the function walked
+void flowGateGlobalOwner(FlowState *fstate, Nodes *args) {
+    if (reshapeGlobalCount() == 0)
+        return;
+    INode **argsp;
+    uint32_t cnt;
+    for (nodesFor(args, cnt, argsp)) {
+        INode *place = *argsp;
+        INode *lent = iexpGetTypeDcl(place);
+        if ((lent->tag != RefTag && lent->tag != ArrayRefTag && lent->tag != VirtRefTag) || !flowGateIsBorrowRef(lent))
+            continue;
+        // Down the way to what is lent. An owner on it is one dereferenced, or one converted
+        // to the borrow ('t.task.run()')
+        while (1) {
+            INode *from;
+            if (place->tag == BorrowTag || place->tag == ArrayBorrowTag)
+                from = ((RefNode *)place)->vtexp;
+            else if (place->tag == CastTag)
+                from = ((CastNode *)place)->exp;
+            else if (place->tag == FldAccessTag || place->tag == ArrIndexTag)
+                from = ((FnCallNode *)place)->objfn;
+            else if (place->tag == DerefTag)
+                from = ((StarNode *)place)->vtexp;
+            else
+                break;
+            if (place->tag == DerefTag || place->tag == CastTag) {
+                INode *type = iexpGetTypeDcl(from);
+                if ((type->tag == RefTag || type->tag == ArrayRefTag || type->tag == VirtRefTag)
+                        && !flowGateIsBorrowRef(type)
+                        && (permGetFlags(((RefNode *)type)->perm) & MayAliasWrite)
+                        && reshapeMutGlobalsReach(reshapeOwnerCont(type))) {
+                    fstate->gate |= FlowGateShape;
+                    return;
+                }
+            }
+            place = from;
+        }
+    }
+}
+
 // Does making this value do no more than read: names, literals, places and the
 // built-in operators on them? Anything else may call, or store
 int flowGateOnlyReads(INode *node) {
@@ -2581,15 +2752,10 @@ int flowGateOnlyReads(INode *node) {
 // place is one a change could free, and 'e' does more than read, the function is
 // walked, for what changes it before the store (flowpath.c, pwCompoundPlace)
 void flowGateCompound(FlowState *fstate, INode *lval, INode *rval) {
-    if ((fstate->gate & FlowGateShape) || lval->tag != DerefTag)
+    if (fstate->gate & FlowGateShape)
         return;
-    INode *ref = ((StarNode *)lval)->vtexp;
-    if (!isNameUseNode(ref))
-        return;
-    VarDclNode *tmp = (VarDclNode *)((NameUseNode *)ref)->dclnode;
-    if (tmp == NULL || tmp->tag != VarDclTag || tmp->namesym != tempName || tmp->value == NULL)
-        return;
-    if (flowGatePlaceLent(tmp->value) && !flowGateOnlyReads(rval))
+    VarDclNode *tmp = flowCompoundTemp(lval);
+    if (tmp && flowGatePlaceLent(tmp->value) && !flowGateOnlyReads(rval))
         fstate->gate |= FlowGateShape;
 }
 
@@ -2615,6 +2781,218 @@ void flowGateIndex(FlowState *fstate, INode *index) {
 void flowGateSwap(FlowState *fstate, INode *lval, INode *rval) {
     if (flowGatePlaceLent(lval) && !flowGateOnlyReads(rval))
         fstate->gate |= FlowGateShape;
+}
+
+// A call lent what an owning reference points at ('run(&mut *t.task, &mut s)'), where
+// others may reach the way to that owner: the callee, handed a way to write an owner of
+// the type, may store over it and free what it was lent. The loan walk refuses such a
+// call (flowpath.c, pwOwnerLent; reshape.h, reshapeCall), so the function is walked, its
+// callees checked first. The way to write is another argument that reaches an owner of
+// the type, or the lent argument itself, where what it points at leads back to one
+// ('run(&mut *t.task)', 't.task.run()')
+
+// Argument 'i' lends what an owner of type 'owner' points at
+static void flowGateLentAsk(FlowState *fstate, FnCallNode *call, uint32_t i, INode *owner) {
+    INode **argsp;
+    uint32_t cnt;
+    uint32_t j = 0;
+    for (nodesFor(call->args, cnt, argsp)) {
+        uint32_t k = j++;
+        INode *type = ((IExpNode *)*argsp)->vtype;
+        if (type == NULL)
+            continue;
+        INode *dcl = iexpGetTypeDcl(*argsp);
+        if (k == i) {
+            // The lent argument alone. A virtual call's receiver is not asked by the walk;
+            // and under a unique owner, what the value owns below itself is no way back
+            if ((k == 0 && (call->flags & FlagVDisp)) || reshapeOwnerAbove(owner, dcl))
+                continue;
+        }
+        unsigned bits = reshapeReach(type, owner, 1);
+        // A value passed whole writes only what it holds by reference
+        if (dcl->tag != RefTag && dcl->tag != ArrayRefTag && dcl->tag != VirtRefTag && dcl->tag != PtrTag)
+            bits &= ReachBorrowed | ReachVirtual;
+        if (bits) {
+            fstate->gate |= FlowGateShape;
+            return;
+        }
+    }
+}
+
+// The owner whose contents a borrow of 'place' (or an owner lent where a borrow is wanted)
+// points into: the nearest owning reference dereferenced on the way, as the walk keeps it
+// (Place.ownertype). NULL where there is none, or where nothing else reaches the way to it
+// (a local that is the owner, or holds it by value or by unique owners): another way to
+// store over that owner would be a borrow of the local, which other triggers see. A 'var'
+// global as that other way is not asked here. 'result' is set to a call whose result the
+// place is reached through
+static INode *flowGateLendOwner(INode *place, INode **result) {
+    INode *owner = NULL;
+    *result = NULL;
+    while (1) {
+        INode *from;
+        switch (place->tag) {
+        case BorrowTag:
+        case ArrayBorrowTag:
+            place = ((RefNode *)place)->vtexp;
+            continue;
+        case CastTag:
+            from = ((CastNode *)place)->exp;
+            if (!flowGateIsOwnedLent((CastNode *)place)) {
+                place = from;
+                continue;
+            }
+            break;
+        case FldAccessTag:
+        case ArrIndexTag:
+            from = ((FnCallNode *)place)->objfn;
+            break;
+        case DerefTag:
+            from = ((StarNode *)place)->vtexp;
+            break;
+        case FnCallTag:
+            *result = place;
+            return NULL;
+        default:
+            return NULL;
+        }
+        INode *type = iexpGetTypeDcl(from);
+        if (type->tag == RefTag || type->tag == ArrayRefTag || type->tag == VirtRefTag) {
+            if (!flowGateIsBorrowRef(type)) {
+                if (owner == NULL) {
+                    if (type->tag != ArrayRefTag)
+                        owner = type;
+                }
+                else if (permGetFlags(((RefNode *)type)->perm) & MayAlias)
+                    return owner;
+            }
+            else if (owner)
+                return owner;
+        }
+        else if (type->tag == PtrTag && owner)
+            return owner;
+        place = from;
+    }
+}
+
+// A call's result handed on as an argument may point into what a unique owner holds,
+// reached behind a borrow the call was given ('run(first(a), b)'): each such owner type
+// in 'type' is asked. (Into what a shared owner holds, flowGateShapeAsk has asked)
+static void flowGateLentThrough(FlowState *fstate, FnCallNode *call, uint32_t i, INode *type, int behind, int depth) {
+    type = type ? flowGateTypeDcl(type) : NULL;
+    if (type == NULL || depth > 6 || (fstate->gate & FlowGateShape))
+        return;
+    if (++flowGateVisits > FlowGateTypeVisits) {
+        fstate->gate |= FlowGateShape;
+        return;
+    }
+    INode **nodesp;
+    uint32_t cnt;
+    switch (type->tag) {
+    case RefTag:
+    case ArrayRefTag:
+    case VirtRefTag: {
+        RefNode *ref = (RefNode *)type;
+        if (itypeGetTypeDcl(ref->region) == borrowRef)
+            behind = 1;
+        else if (behind && type->tag != ArrayRefTag && !(permGetFlags(ref->perm) & MayAlias))
+            flowGateLentAsk(fstate, call, i, type);
+        if (type->tag != VirtRefTag)
+            flowGateLentThrough(fstate, call, i, ref->vtexp, behind, depth + 1);
+        return;
+    }
+    case PtrTag:
+        flowGateLentThrough(fstate, call, i, ((StarNode *)type)->vtexp, behind, depth + 1);
+        return;
+    case ArrayTag:
+        flowGateLentThrough(fstate, call, i, arrayElemType(type), behind, depth + 1);
+        return;
+    case TTupleTag:
+        for (nodesFor(((TupleNode *)type)->elems, cnt, nodesp))
+            flowGateLentThrough(fstate, call, i, *nodesp, behind, depth + 1);
+        return;
+    case StructTag: {
+        StructNode *st = (StructNode *)type;
+        for (nodelistFor(&st->fields, cnt, nodesp))
+            flowGateLentThrough(fstate, call, i, ((IExpNode *)*nodesp)->vtype, behind, depth + 1);
+        if (st->derived) {
+            for (nodesFor(st->derived, cnt, nodesp))
+                flowGateLentThrough(fstate, call, i, *nodesp, behind, depth + 1);
+        }
+        return;
+    }
+    default:
+        return;
+    }
+}
+
+// What argument 'i' of the call is, or holds, that may lend: a borrow written or an owner
+// lent where one is wanted, and the same inside a literal or a call whose value carries it
+static void flowGateLends(FlowState *fstate, FnCallNode *call, uint32_t i, INode *node) {
+    if (fstate->gate & FlowGateShape)
+        return;
+    INode **nodesp;
+    uint32_t cnt;
+    switch (node->tag) {
+    case NamedValTag:
+        flowGateLends(fstate, call, i, ((NamedValNode *)node)->val);
+        return;
+    case CastTag:
+        if (!flowGateIsOwnedLent((CastNode *)node)) {
+            flowGateLends(fstate, call, i, ((CastNode *)node)->exp);
+            return;
+        }
+        break;
+    case BorrowTag:
+    case ArrayBorrowTag:
+        break;
+    // '&uni s[i]' on a slice is the index of a borrow of the slice
+    case ArrIndexTag:
+        flowGateLends(fstate, call, i, ((FnCallNode *)node)->objfn);
+        return;
+    case VTupleTag:
+        for (nodesFor(((TupleNode *)node)->elems, cnt, nodesp))
+            flowGateLends(fstate, call, i, *nodesp);
+        return;
+    case ArrayLitTag:
+        for (nodesFor(((ArrayNode *)node)->elems, cnt, nodesp))
+            flowGateLends(fstate, call, i, *nodesp);
+        return;
+    case TypeLitTag:
+    case FnCallTag: {
+        FnCallNode *inner = (FnCallNode *)node;
+        if (inner->args == NULL || inner->vtype == NULL || flowGateCarriesNone(inner->vtype)
+                || !itypeCarriesBorrow(flowGateTypeDcl(inner->vtype)))
+            return;
+        for (nodesFor(inner->args, cnt, nodesp)) {
+            flowGateLends(fstate, call, i, *nodesp);
+            if (node->tag == FnCallTag) {
+                flowGateVisits = 0;
+                flowGateLentThrough(fstate, call, i, ((IExpNode *)*nodesp)->vtype, 0, 0);
+            }
+        }
+        return;
+    }
+    default:
+        return;
+    }
+    INode *result;
+    INode *owner = flowGateLendOwner(node, &result);
+    if (owner)
+        flowGateLentAsk(fstate, call, i, owner);
+    else if (result)
+        flowGateLends(fstate, call, i, result);
+}
+
+void flowGateLentCall(FlowState *fstate, FnCallNode *call) {
+    // (an intrinsic, an init and a '+ ShapeKeeping' call are asked of no borrow)
+    if (reshapeCallExempt(call))
+        return;
+    INode **argsp;
+    uint32_t cnt;
+    uint32_t i = 0;
+    for (nodesFor(call->args, cnt, argsp))
+        flowGateLends(fstate, call, i++, *argsp);
 }
 
 void flowGateUse(FlowState *fstate, VarDclNode *var) {

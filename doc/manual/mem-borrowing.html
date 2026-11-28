@@ -362,7 +362,10 @@ fn getval() i32 {
 	<p>A variable that holds a borrow may itself be borrowed. What is read through that reference is whatever the
 		variable has been given since, or held before, so it has the lifetime of the shortest-lived of those: after
 		<span class="pre">var p = &amp;mut h; h = &amp;b;</span>, what <span class="pre">*p</span> gives lives no longer than
-		<span class="pre">b</span>.</p>
+		<span class="pre">b</span>. This holds from the moment the borrow is made, before any variable holds it: in
+		<span class="pre">var p = pick(&amp;mut h, {h = &amp;b; 1});</span> the reference <span class="pre">pick</span>
+		is handed is made before <span class="pre">h</span> is given <span class="pre">&amp;b</span>, and what
+		<span class="pre">p</span> reads through it lives no longer than <span class="pre">b</span>.</p>
 	<p>A borrow is followed wherever it is held. A value that contains one, in a struct's field, an
 		<span class="pre">Option</span> or an <span class="pre">Rc</span>, has the lifetime of that borrow, whatever its
 		own type, so returning it, or storing it where it would outlive what it borrows, is refused:</p>
@@ -453,10 +456,10 @@ p.count;                     //   'p' still holds a borrow of it, used again her
 		<li>While a <b>read-only</b> borrow (<span class="pre">&amp;</span>, <span class="pre">&amp;ro</span>,
 			<span class="pre">&amp;imm</span>) is still to be used, its source may be read, and borrowed read-only again,
 			but not changed, moved or ended.</li>
-		<li>While an <b>exclusive</b> borrow (<span class="pre">&amp;uni</span>, <span class="pre">&amp;mut1</span>) is
+		<li>While an <b>exclusive</b> borrow (<span class="pre">&amp;uni</span>) is
 			still to be used, its source may not be touched at all except through the borrow: not read, borrowed,
 			changed, moved or ended.</li>
-		<li>A <b>mutable</b> borrow (<span class="pre">&amp;mut</span>) is an <i>alias</i> loan, as a borrow of a source
+		<li>A <b>mutable</b> borrow (<span class="pre">&amp;mut</span>, and for now <span class="pre">&amp;mut1</span>) is an <i>alias</i> loan, as a borrow of a source
 			reached through a shared path is (below). <span class="pre">mut</span> is shared and mutable, so the source
 			may be read, changed and borrowed again while the borrow is still to be used, as one more alias of the value,
 			and any number of <span class="pre">&amp;mut</span> borrows of it may be held at once, in one call, in locals
@@ -464,7 +467,11 @@ p.count;                     //   'p' still holds a borrow of it, used again her
 			sent, lent <span class="pre">&amp;uni</span> or <span class="pre">&amp;imm</span>, ended, or replaced whole
 			(its old value finalized). A change of its <i>shape</i>, a collection reshaped or an enum given another
 			variant, while a borrow into it is still to be used is refused too
-			(<a href="mem-shape.html">Borrowing into a collection or an enum</a>).</li>
+			(<a href="mem-shape.html">Borrowing into a collection or an enum</a>). A copy of the borrow is one more
+			alias too: <span class="pre">let r2 = r;</span>, a field holding <span class="pre">r</span>, a callee handed
+			<span class="pre">r</span> and a closure that uses it all reach what <span class="pre">r</span> reaches, so none
+			of them may change the shape of the value while a borrow into it taken through another is still to be
+			used.</li>
 		<li>An <span class="pre">&amp;opaq</span> borrow, which reads and writes nothing, only keeps its source from
 			being moved, replaced whole or ended.</li>
 	</ul>
@@ -523,6 +530,9 @@ fn bump(p: &amp;mut Point) {
 		use. A value whose type has a <span class="pre">final</span> method that may read the borrow uses it again when
 		it dies. "Ended" covers the source going out of scope, being moved away (passed to a function that takes it, or
 		assigned to another variable), and being replaced whole (assigned or swapped).</p>
+	<p>A swap (<span class="pre">&lt;-&gt;</span>) stores each side's value in the other, so each side holds what the
+		other held, however a side is reached: a variable, a list's element, or what a reference returned by a function
+		or method points at.</p>
 	<p>Borrowing one field of a struct freezes that field, and the whole struct with it, but leaves the struct's other
 		fields free. Borrowing an element of an array freezes the whole array, since the compiler cannot tell one index
 		from another. Borrowing through a borrowed reference (<span class="pre">&amp;mut *r</span>) keeps frozen whatever
@@ -553,6 +563,22 @@ first.x;                       //   again below. It may not be borrowed mutably 
 		<span class="pre">list.viewMut()</span>) holds an alias loan on its receiver: the receiver may be read, lent
 		again and written while the borrow is used, and what is refused is a change of its shape, a push, which may move
 		what the borrow points into (<a href="mem-shape.html">Borrowing into a collection or an enum</a>).</p>
+	<p>The same holds of a borrow returned, or stored through another argument, by a call handed a <span class="pre">&amp;mut</span>
+		of a local (or of what a <span class="pre">&amp;uni</span> reference points at). The signature does not say which
+		part of the argument the result points into, so it may be into any list, owner or enum payload of the result's
+		type that the argument holds. Storing over one, or changing its shape, is refused while the result is used;
+		writing a field that holds none is not:</p>
+<pre>
+struct Ui { pads: List[f32]; scale: f32; }
+fn pick(u: &amp;mut Ui) &amp;f32 { &amp;u.pads[0usize] }
+
+var ui = Ui(List[f32](), 1.0);
+ui.pads.push(2.0);
+let v = pick(&amp;mut ui);
+ui.scale = 3.0;                // Ok: a number
+ui.pads = List[f32]();         // Error 1426: v is used again below
+*v;
+</pre>
 	<p>The arguments of one call are all used by it, so none may touch what an earlier one borrowed in a way that
 		borrow forbids: <span class="pre">g(&amp;uni v, v.len())</span> is refused (<i>Error 1168: 'v' is borrowed mutably
 		for a call or value still being made, which uses that borrow. It may not be borrowed before then.</i>), while two

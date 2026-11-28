@@ -81,7 +81,10 @@ fn main() {
 	<p><b>A change through the same name.</b> A borrow that a method of the collection returns (an element, a cursor, a
 		view), or that a free function handed a reference to the collection returns, is an alias loan of the path the
 		collection was reached through, while the borrow is still to be used. The path may be read, lent and written, but
-		its shape may not be changed, by a push, a clear or a store over it. Each of these is refused at the push (error
+		its shape may not be changed, by a push, a clear or a store over it. A borrow such a call stores through a
+		<span class="pre">&amp;mut</span> argument (<span class="pre">grab(l, &amp;mut out)</span>, or
+		<span class="pre">box.put(&amp;mut out)</span>) is handed out as its result is, and is held to the same rule
+		wherever the signature lets it be stored there. Each of these is refused at the push (error
 		1339):</p>
 <pre>
 import collections use *;
@@ -150,7 +153,9 @@ fn grow(l: &amp;mut List[Pt], p: Pt) i64 {
 	<h3 id="shapetypes">Shape-changing types of your own</h3>
 	<p>A type does not have to declare <span class="pre">ShapeChanging</span> to be one: the compiler finds it from the
 		type's methods, whatever the type declares. A type changes shape when one method writes storage the type owns (a
-		raw pointer, or a field that holds one, such as a list) and one returns a borrow. So <span class="pre">Bag</span>
+		raw pointer, or a field that holds one, such as a list) and one returns a borrow, or may store a borrow of
+		<span class="pre">self</span> through another parameter
+		(<span class="pre">fn put(self: &amp;, out: &amp;mut Option[&amp;Pt])</span>). So <span class="pre">Bag</span>
 		below changes shape, and so does a struct that holds a <span class="pre">Bag</span>:</p>
 <pre>
 struct Bag {
@@ -202,7 +207,8 @@ struct Reader is ShapeChanging {   // Error 1338: Reader declares ShapeChanging,
 }
 </pre>
 	<p>A type of your own that is not built on a collection changes shape when a method, or a free function of its
-		module that takes it by reference, lends a borrow of it, and one writes storage it owns.
+		module that takes it by reference, lends a borrow of it (returned, or stored through another parameter), and one
+		writes storage it owns.
 		<span class="pre">fn first(c: &amp;Cell) &amp;i64</span> and <span class="pre">fn grow(c: &amp;mut Cell)</span> beside
 		the struct <span class="pre">Cell</span> are enough. Code in another module reaches the type only through its public
 		methods and fields:</p>
@@ -662,6 +668,11 @@ fn field(a: &amp;mut Ship, b: &amp;mut Ship) i64 {
   y.v
 }
 </pre>
+	<p>A method's receiver is such a borrow too, held to the same rule as a function's argument. Where what an owner
+		holds leads back to the owner, a method called on it (<span class="pre">t.task.run()</span>, where
+		<span class="pre">run</span> reaches <span class="pre">t</span> through a field of its own and stores over
+		<span class="pre">task</span>) would free the very value it works on, and is refused with error 1339, as
+		<span class="pre">run(&amp;mut *t.task)</span> is.</p>
 	<p>Writing the value the owner points at, a field of it, or the whole value in place, replaces nothing the owner
 		frees, so a callee that only reads, or writes through the borrow, is accepted, as is an owner of another type,
 		another field of the ship, and an owner stored over after the borrow's last use:</p>
@@ -701,6 +712,21 @@ fn shared(o: Rc[mut, List[i32]]) {
   v;
 }
 </pre>
+	<p>What a function stores through a <span class="pre">&amp;mut</span> parameter is handed out as its result is, and is
+		held to the same rule: whatever the place's type could point at, behind an owner others may write by, counts,
+		so the store above is refused too while what was stored is still to be used.</p>
+<pre>
+fn take(o: &amp;Rc[mut, List[i32]], out: &amp;mut Option[&amp;i32]) { *out = Some[&amp;i32](&amp;(**o)[0usize]); }
+
+fn stored(o: Rc[mut, List[i32]]) {
+  let o2 = o;
+  let zero = 0i32;
+  var out = Some[&amp;i32](&amp;zero);
+  take(&amp;o, &amp;mut out);
+  *o2 = List[i32]();            // Error 1426: out may point into this list
+  out;
+}
+</pre>
 	<p>Through a virtual reference, the signature is the trait method's, and the type behind the reference is not
 		known: it may hold a list through an <span class="pre">Rc</span> that another holder writes. So while a borrow
 		returned by such a call is still to be used, a store or a call that could free a collection, an enum or an owner
@@ -732,10 +758,25 @@ fn handed(h: &amp;&lt;Firster, o2: Rc[mut, List[i32]]) {
   v;
 }
 </pre>
-	<p style="margin-left: 40px;"><i>Note: Not checked yet: a function that finds the concrete type behind the virtual
-		reference (<span class="pre">is</span>, <span class="pre">match</span>, <span class="pre">downcastRef</span>) and
-		returns a borrow from past a shared owner in it, which no method or field of the trait hands out. Such a borrow
-		is not held against a store or a call through another holder, so it can dangle.</i></p>
+	<p>A function that finds the concrete type behind a virtual reference (<span class="pre">is</span>,
+		<span class="pre">match</span>, <span class="pre">downcastRef</span>) reaches what no signature names, so there
+		it is the body that is checked. A borrow reached from a narrowed trait object and then past a shared owner
+		(<span class="pre">Rc</span>, or any owner that another holder can change through) may not leave the function,
+		returned, or stored through a parameter or a global, unless the trait's methods or fields could hand it out
+		(Error 1064). A borrow of the concrete value's own storage is not held back, and a value copied out past the
+		owner is no borrow:</p>
+<pre>
+struct Holder { pub rc: Rc[mut, List[i32]]; pub n: i32; pub fn count(self: &amp;) i32 { return 1i32; } }
+
+fn first(h: &amp;&lt;Counter, zero: &amp;i32) &amp;i32 {
+  if let Holder(c) = h { return &amp;(*c.rc)[0usize]; }   // Error 1064: past the Rc
+  return zero;
+}
+fn n(h: &amp;&lt;Counter, zero: &amp;i32) &amp;i32 {
+  if let Holder(c) = h { return &amp;c.n; }              // Ok: the Holder's own field
+  return zero;
+}
+</pre>
 
 	<h2 id="enums">An enum's variant</h2>
 	<p>For an enum, nothing is frozen. A reference into the payload of an enum's variant, the binding of
@@ -745,8 +786,10 @@ fn handed(h: &amp;&lt;Firster, o2: Rc[mut, List[i32]]) {
 		allowed, and the fields of the variant may be written through it. It is refused only if something could change
 		which variant the enum holds while it is still to be used: the enum stored over whole or swapped, through the same
 		name or another, or handed to a call whose body (or what it calls) does either, or whose body the compiler cannot
-		read. Writing a field within the variant, by the binding or by the enum's name, or a field the variants share, is
-		not a change:</p>
+		read. Where the enum is in a <span class="pre">var</span> global (<span class="pre">match &amp;gl</span>), every call may
+		change it by its name, so each call made while the reference is to be used is asked, as for
+		<a href="#globalview">any borrow into a global</a>. Writing a field within the variant, by the binding or by the
+		enum's name, or a field the variants share, is not a change:</p>
 <pre>
 enum Shape {
   struct Circle { pub radius: i32; }
@@ -789,14 +832,14 @@ fn replaced() i32 {
   }
 }
 </pre>
-	<p>A <span class="pre">uni</span>, <span class="pre">imm</span> or <a href="mem-permissions.html#mut1">mut1</a>
-		reference has no other name to change it, so it is not asked.</p>
+	<p>A <span class="pre">uni</span> or <span class="pre">imm</span> reference has no other name to change it, so it
+		is not asked.</p>
 	<p>A name narrowed by a test, <span class="pre">if s is Circle</span>
 		(<a href="mod-substitution.html#flow">flow typing</a>), is followed the same way. For a local, or a
 		<span class="pre">uni</span> reference, that is only where a <span class="pre">&amp;mut</span> borrow of it
 		made earlier is still held at the test: the change is refused where the name is next used as the variant.
-		Where the name is a <span class="pre">uni</span>, <span class="pre">imm</span> or
-		<a href="mem-permissions.html#mut1">mut1</a> reference and the <span class="pre">&amp;mut</span> borrow is of the
+		Where the name is a <span class="pre">uni</span> or <span class="pre">imm</span> reference and the
+		<span class="pre">&amp;mut</span> borrow is of the
 		name itself (<span class="pre">let r = &amp;mut s;</span>), pointing the name at another value through it
 		(<span class="pre">*r = other</span>, or a call handed <span class="pre">r</span> that may) is a change too.
 		Test it again after the change, or bind the payload by value.</p>
@@ -1017,8 +1060,9 @@ fn count(w: &amp;mut World, log: &amp;mut List[i64]) i64 {
 		struct or behind a pointer it is handed), which C may call back; or a Cone function whose body is not here. A call
 		that reshapes nothing is let through, and so is an <span class="pre">extern</span> C function handed nothing
 		callable, such as a print handed the view, as are the intrinsics, an init, and a call through a virtual reference
-		marked <a href="#shapekeeping"><span class="pre">+ ShapeKeeping</span></a>. A global that is
-		<span class="pre">let</span> cannot change, so a borrow into it is not asked.</p>
+		marked <a href="#shapekeeping"><span class="pre">+ ShapeKeeping</span></a>. A method called on the borrow itself (an
+		element, or the payload of an <a href="#enums">enum's variant</a>, of a global) is asked as any call is. A global
+		that is <span class="pre">let</span> cannot change, so a borrow into it is not asked.</p>
 <pre>
 struct Item { label: String; }
 struct Ed {
@@ -1074,6 +1118,33 @@ fn viaParam(h: &amp;Holder, g: &amp;mut Ed) {
   useHolder(h, g.items[0usize].label.view());  // Error 1339: g may be gl, and the closure may write it
 }
 </pre>
+	<p>A <span class="pre">var</span> global that holds a way to <a href="#owners">an owner</a> is another name for its
+		holder. A function reshapes through that global not only by storing through its name, but by storing through
+		whatever it got from it: a copy of the owner the global holds, a pattern's binding, what a function that names the
+		global answers, passed on or kept:</p>
+<pre>
+struct Idle { pub count: i64; }
+struct Tcb { pub task: Rc[mut, Idle]; }
+var cur: Option[Rc[mut, Tcb]] = None[Rc[mut, Tcb]];
+
+fn run(self: &amp;mut Idle) {
+  match cur {
+    case let Some(t) { t.task = Rc[mut, Idle](100); }  // frees the task cur's Tcb owns
+    else {}
+  }
+  self.count += 1;
+}
+
+fn start() {
+  let t1 = Rc[mut, Tcb](Rc[mut, Idle](7));
+  cur = Some(t1);
+  run(&amp;mut *t1.task);          // Error 1339: run stores over the owner of what it is lent
+}
+</pre>
+	<p>What a method lends from behind a virtual reference, as <span class="pre">Error</span>'s <span class="pre">source</span>
+		does, may point at a value of any type that is one of the trait. A <span class="pre">var</span> global is taken to
+		hold it only if its type could: it holds a type that declares the trait, or one with every method and field the
+		trait has, or owns something behind a virtual reference. A global that holds none of these is not asked about.</p>
 
 	<h2 id="notfollowed">What the check does not follow</h2>
 	<p>The check does not tell two values of one type apart. A function handed a <span class="pre">List[Pt]</span> that

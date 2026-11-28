@@ -113,6 +113,10 @@ static inline void flowGateJoin(FlowState *fstate, Nodes *elems) {
 static inline void flowGateShape(FlowState *fstate, FnCallNode *call) {
     if (fstate->gate & FlowGateShape)
         return;
+    if (call->args)
+        flowGateGlobalOwner(fstate, call->args);
+    if (fstate->gate & FlowGateShape)
+        return;
     // A call with a writable argument matters once a borrow is lent before it (a
     // borrow held across a loop is a holder, which gates the function itself)
     if (fstate->shapelend) {
@@ -196,6 +200,24 @@ static inline void flowGateBoxed(FlowState *fstate, INode *cast) {
 static inline void flowGateStatic(FlowState *fstate, INode *lit, uint32_t i, INode *val) {
     if (flowGateOpen(fstate, FlowGateStatic) && !flowGateCarriesNone(((IExpNode *)val)->vtype))
         flowGateStaticAsk(fstate, lit, i, val);
+}
+
+// Gate trigger: a call lent what an owning reference points at, beside a way to
+// write that owner. An argument that is a name or a number lends nothing here.
+static inline void flowGateLent(FlowState *fstate, FnCallNode *call) {
+    if ((fstate->gate & FlowGateShape) || call->args == NULL)
+        return;
+    INode **argsp;
+    uint32_t cnt;
+    for (nodesFor(call->args, cnt, argsp)) {
+        uint16_t tag = (*argsp)->tag;
+        if (tag == BorrowTag || tag == ArrayBorrowTag || tag == CastTag || tag == ArrIndexTag
+                || tag == FnCallTag || tag == TypeLitTag || tag == ArrayLitTag || tag == VTupleTag
+                || tag == NamedValTag) {
+            flowGateLentCall(fstate, call);
+            return;
+        }
+    }
 }
 
 #endif

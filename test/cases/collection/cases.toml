@@ -578,6 +578,12 @@ description = "An element borrowed through one '&mut' ship while another name re
 tags = ["flow"]
 diagnostics = 12
 
+[scenario.collection_flow_mut1_store]
+category = "reject"
+description = "A 'mut1' reference may be copied and written through: an element borrowed through one ('Rc[mut1]', 'Arc[mut1]', an owner held in a field, two '&mut1' borrows, a copy of a '&mut1' borrow of what a 'uni' reference points at) is refused where it is used after another copy replaces the list"
+tags = ["flow"]
+diagnostics = 5
+
 [scenario.collection_store_owner_success]
 category = "run"
 description = "A borrow of an element of a list a 'Uni' owns, held while another field of the other ship is written, a borrow used up before the owner is replaced, two local ships, and one shared 'Rc' ship replaced after the last use"
@@ -629,6 +635,19 @@ category = "run"
 description = "A view taken through a reference a call returned ('ui.items[0usize].label.view()') and copied out first, handed to a callee that grows nothing it points into or only reads, used up before the call that grows, or taken from a list the function owns; and handed to a callee that grows a String of its own and is handed nothing that holds the viewed one (a read-only source, a loop, a field beside the list, an element of a List[String])"
 tags = ["flow", "genllvm", "runtime"]
 
+# The same view stored through a '&mut' parameter instead of returned
+# (collection_reshape_shared_stored_success holds what is accepted beside each refusal).
+[scenario.collection_flow_reshape_shared_stored]
+category = "reject"
+description = "A view a function stored through a '&mut' parameter out of what a shared owner holds (a free function, a method, through two calls, into a parameter, a struct's field, a list or a reference, a function value, a borrow written as the argument, a receiver, in a loop), then stored over or handed to a call through the other holder"
+tags = ["flow"]
+diagnostics = 13
+
+[scenario.collection_reshape_shared_stored_success]
+category = "run"
+description = "A view stored out of a shared owner with no later change or used up before it, a borrow of what no shared owner holds, a change to a list of another type, and a call that replaces the list and then stores a view of the new one"
+tags = ["flow", "genllvm", "runtime"]
+
 # A view a function took out of what a shared owner holds ('first(&o)', 'o' an 'Rc[mut, List]'),
 # which a second holder then replaces or grows
 # (collection_reshape_shared_result_success holds what is accepted beside each refusal).
@@ -670,6 +689,38 @@ diagnostics = 16
 category = "run"
 description = "A function handed a trait object, closure or plain trait reference whose signature can hand out nothing the result points at, a view used up before the store, a collection's 'region' pointer, and the package shapes a mark on every trait object would refuse"
 tags = ["flow", "genllvm", "runtime"]
+
+# A borrow reached from a downcast trait object and then past a shared owner, leaving the
+# function: what the downcast reaches no signature names, so the body is checked
+# (collection_downcast_leaves_success holds what is accepted beside each refusal).
+[scenario.collection_flow_downcast_leaves]
+category = "reject"
+description = "A borrow past an 'Rc' in a trait object narrowed by 'if let', 'match' (as a statement and as a value), 'let ... else' or locals, returned, stored through a parameter, or handed to a call that stores it; through a helper handed the narrowed value or its 'Rc' (or one that stores through a parameter), through a function that narrows and hands back the value or the 'Rc', and through 'downcastRef'; and what a helper stores through '&mut' into a local, then returned or stored through a parameter"
+tags = ["flow"]
+diagnostics = 15
+
+[scenario.collection_downcast_leaves_success]
+category = "run"
+description = "After a downcast, a borrow of the concrete value's own field or list returned, a view past the 'Rc' used or copied out first, the value or its 'Rc' handed back, a view a trait's field or method hands out, and a field of what 'downcastRef' lends"
+tags = ["flow", "genllvm", "runtime"]
+
+[scenario.collection_flow_downcast_leaves_mut1]
+category = "reject"
+description = "A view past an 'Rc[mut1]' or an 'Arc[mut1]' in a trait object narrowed by 'if let', returned"
+tags = ["flow"]
+diagnostics = 2
+
+[scenario.collection_flow_downcast_leaves_str]
+category = "reject"
+description = "After a downcast, a '&str' returned or stored from past an 'Rc' where the trait hands out only a '&u8', a '&u8' returned where it hands out only a '&str', and a '&str' a helper reaches past the 'Rc' where the trait hands out only bytes: what a trait offers is what its signature names"
+tags = ["flow"]
+diagnostics = 5
+
+[scenario.collection_reshape_str_two_traits]
+category = "reject"
+description = "Two trait objects behind one argument, one handing a '&u8' and the other a '&str': a call that may change what is behind the second is refused while the '&str' result is still to be used"
+tags = ["flow"]
+diagnostics = 1
 
 # The same rule for a view taken through a reference a call returned, with no name to hold it
 # ('dl.text(ui.items[0usize].label.view())'): a List's '[]' is a call
@@ -794,6 +845,31 @@ diagnostics = 13
 [scenario.collection_reshape_global_success]
 category = "run"
 description = "A view of a 'var' global across calls that cannot reshape it: its length, a copy, a call that writes nothing, a print, a view of a 'let' global, a '&<mut fn' marked '+ ShapeKeeping', a view of a local beside a 'var' global, and a view through a reference of a type no 'var' global reaches"
+tags = ["flow", "genllvm", "runtime"]
+
+# A 'var' global that holds a way to an owner is another holder of it: the callee lent what the owner
+# points at may come by the owner from the global in more ways than the global's own name.
+[scenario.collection_flow_reshape_global_owner]
+category = "reject"
+description = "What an owner points at lent to a function that stores over that owner through a 'var' global: through the global's pattern binding, a copy of it, a function that answers it, the owner or the global passed on, and a callee; lent to a function or as a method's receiver"
+tags = ["flow"]
+diagnostics = 7
+
+[scenario.collection_reshape_global_owner_success]
+category = "run"
+description = "A 'var' global holding an owner used soundly beside a borrow of what the owner points at: read through the global, an owner of the function's own stored into, another type's owner stored over, and the owner replaced once no borrow is held"
+tags = ["flow", "genllvm", "runtime"]
+
+# Behind a virtual reference, a 'var' global is a holder only if its type could hold what is borrowed.
+[scenario.collection_flow_reshape_global_behind]
+category = "reject"
+description = "A borrow lent by a method behind a virtual reference, held across a virtual call, while a 'var' global holds an owner of a type that has what the trait asks for"
+tags = ["flow"]
+diagnostics = 2
+
+[scenario.collection_reshape_global_behind_success]
+category = "run"
+description = "The same beside a 'var' global whose type is none of the borrowed trait: core's 'Error.report' and a function of the program's own are not refused"
 tags = ["flow", "genllvm", "runtime"]
 
 # A generic closure that captured the owner by '&mut' holds it as '& &mut Ed': a read-only reference
@@ -1363,6 +1439,19 @@ category = "run"
 description = "Beside collection_flow_swap_index, accepted: two elements of one list, an index that only reads, one that changes another list, an index of the left side that grows the list, an owner's elements, and two stores in one assignment"
 tags = ["flow", "genllvm", "runtime"]
 
+# A view stored through a '&mut' parameter by a function handed the list itself, no shared
+# owner between (collection_reshape_stored_success holds what stays accepted).
+[scenario.collection_flow_reshape_stored]
+category = "reject"
+description = "A view a call stores through a '&mut' parameter, of a list, an enum or a struct whose only lending is that store, handed by a name, a reborrow, a local, a field or as a receiver, then replaced or grown while the view is used"
+tags = ["flow"]
+diagnostics = 16
+
+[scenario.collection_reshape_stored_success]
+category = "run"
+description = "A view a call stores through a '&mut' parameter used up before the list changes or never used after, and a store the lent list cannot reach by type or by named lifetimes"
+tags = ["flow", "genllvm", "runtime"]
+
 # A borrow that a block, an 'if', a 'match' or a slice borrow yields, then dereferenced, reaches
 # what it was borrowed from (collection_yielded_borrow_deref_success holds what stays accepted).
 [scenario.collection_flow_yielded_borrow_deref]
@@ -1386,4 +1475,58 @@ diagnostics = 21
 [scenario.collection_reshape_shared_owner_success]
 category = "run"
 description = "The same calls with no view held, callees that only read through the owner handed to them, a view of a list the function owns and a view of a list of another type"
+tags = ["flow", "genllvm", "runtime"]
+
+# Copies of one '&mut' borrow of a local reach one place two ways
+# (collection_reshape_mut_copy_success holds what is accepted beside each refusal).
+[scenario.collection_flow_reshape_mut_copy]
+category = "reject"
+description = "A view through one copy of a '&mut' borrow of a local, then the list replaced or a call handed another copy: copied into a local, a field, an Option, an array or two values of one call, read out through '&', reborrowed, borrowed as a variable, captured by a closure, handed to a callee beside the view, or the result of a call"
+tags = ["flow"]
+diagnostics = 24
+
+[scenario.collection_reshape_mut_copy_success]
+category = "run"
+description = "Copies of one '&mut' borrow of a local beside a view taken through one: an element written, the list read, another list changed, and the shape changed after the view's last use"
+tags = ["flow", "genllvm", "runtime"]
+
+# A borrow that an assignment, a call, or an element or field of a value made here yields, then
+# dereferenced, reaches what it was borrowed from (collection_yielded_value_deref_success holds
+# what stays accepted).
+[scenario.collection_flow_yielded_value_deref]
+category = "reject"
+description = "A view through a borrow an assignment, a tuple element, a struct literal's field, an array literal's element or a call yields, then a store by another name; a variant narrowed through a call's, a method's, a function reference's or a closure's returned borrow; a shorter-lived borrow stored through such a value; and a local stored through one into what a caller lent"
+tags = ["flow"]
+diagnostics = 37
+
+[scenario.collection_yielded_value_deref_success]
+category = "run"
+description = "Views, reads, narrowings and stores through borrows an assignment, an element or field of a value made here, or a call yields, where nothing else changes what was borrowed; a store through a result whose signature borrows only one argument; and a borrow copied out through a call's result before its list grows"
+tags = ["flow", "genllvm", "runtime"]
+
+# A view taken through a named reference borrows what the reference borrows, after the reference
+# leaves scope or is given another borrow (collection_view_outlives_ref_success holds what stays
+# accepted).
+[scenario.collection_flow_view_outlives_ref]
+category = "reject"
+description = "A view taken through a named reference, then a push or a call that grows what it borrowed: the reference out of scope (a block, an 'if' arm, a loop body; indexed itself, or a field of what it borrows), given another borrow, one of two borrows by an 'if', or given more by a loop's later pass"
+tags = ["flow"]
+diagnostics = 9
+
+[scenario.collection_view_outlives_ref_success]
+category = "run"
+description = "A view taken through a named reference that has left scope or been given another borrow, kept while something else changes, given another borrow before the change, or used up before it"
+tags = ["flow", "genllvm", "runtime"]
+
+# A view a function took, through a '&mut' of a local, of what the local owns, which the local's
+# own name then stores over or grows (collection_view_of_owned_success holds what is accepted).
+[scenario.collection_flow_view_of_owned]
+category = "reject"
+description = "A view returned or stored by a call handed '&mut' of a local struct (a free function, a method, a held reference, a field or element lent, what a '&uni' parameter points at, a method taking another argument) into a list or owner the struct holds, then stored over or pushed to"
+tags = ["flow"]
+diagnostics = 11
+
+[scenario.collection_view_of_owned_success]
+category = "run"
+description = "A view into a list a local struct owns used up before the store, kept past a write to a number, a store to another struct or a field beside the one lent, and a read"
 tags = ["flow", "genllvm", "runtime"]

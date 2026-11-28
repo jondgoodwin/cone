@@ -517,7 +517,6 @@ int assignlvalrtype(INode *lval, INode *rtype, HollowNode **hollowrel) {
         // its place.
         VarDclNode *var = (VarDclNode*)lvalvar;
         uint16_t flowflags = var->flowtempflags;
-        modInitNoteSet(var);
         // A match's binding by value names the matched value's own storage
         // (flowMatchInPlace), so a store over it releases the value it
         // replaces, and the matched value's variable releases the new one. A
@@ -738,7 +737,7 @@ static void assignFlowLvalReads(FlowState *fstate, INode **lvalp) {
 void assignFlow(FlowState *fstate, AssignNode **nodep) {
     AssignNode *node = *nodep;
 
-    flowLoadValue(fstate, &node->rval);
+    flowAssignValue(fstate, node->lval, &node->rval);
 
     if (node->lval->tag == VTupleTag) {
         INode **lvalp;

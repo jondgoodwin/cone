@@ -312,12 +312,28 @@ uint32_t loanMayHolder(uint32_t loan, uint32_t k);
 // A method's returned borrow carries this loan: name the method in a message
 void loanReturnedBy(uint32_t loan, Name *method);
 
+// Downcasts (flowpath.c, "A downcast of a trait object"). The loan to hold for 'loan' in a
+// value that may point into the concrete value behind a trait object of 'trait'; the trait of
+// the first such loan in 'set', and its trait; a borrow that passed a shared owner from there,
+// which may not leave the function, and its report
+uint32_t loanNarrow(uint32_t loan, INode *trait);
+uint32_t loanNarrowedLoan(PathSet *set);
+INode *loanNarrowedIn(PathSet *set);
+void loanHiddenSet(uint32_t loan, INode *trait);
+INode *loanHidden(uint32_t loan);
+void loanHiddenLeaves(INode *node, uint32_t loan, int how);
+
 // Is the loan's place in what a shared owning reference holds, where others may write?
 int loanThroughSharedOwner(uint32_t loan);
 
 // A second loan beside an argument's 'base' for a container a result may point into, reached
 // through a shared owner from that argument, 'n' telling the containers of one argument apart
 uint32_t loanMakeReach(INode *site, uint32_t n, uint32_t base);
+
+// Does the loan leave its place writable by another name (a 'mut' borrow's source, a shared
+// path)? And the second loan beside such a 'base' for a container its place owns
+int loanLeavesWriters(uint32_t loan);
+uint32_t loanMakeOwned(INode *site, uint32_t n, uint32_t base);
 
 // A call to this function, whose signature names no lifetime, was passed the
 // borrow that made this loan, and its result carries it by that unannotated
@@ -343,7 +359,12 @@ void loanFreezeWritable(uint32_t loan);
 int loanAliasedAt(Place *pl);
 int loanUniqAlias(uint32_t loan);
 int loanIsAliased(uint32_t loan);
-int loanHoldsUniqAlias(PathSet *holds);
+int loanHoldsUniqMut(PathSet *holds);
+// Is this a variable the compiler made, not one the program names?
+int loanVarIsMade(VarDclNode *var);
+// A value holding these loans was copied: each 'mut' borrow among them of a place reached as
+// 'uni' now has another name for that place
+void loanCopied(PathSet *holds);
 // A borrow into a shape-changing container through a source no other name reaches yet:
 // marked (loanShapeMark) when one does
 void loanShapeLazy(uint32_t loan, INode *container);
@@ -427,7 +448,8 @@ void loanShapeRefViews(PathSet *holds, INode *container);
 void loanShapeRefLent(uint32_t var);
 // The write of a compound assignment, a use of its stand-in 'var' (flowpath.c,
 // pwCompoundPlace): reports a pending change of shape or variant, and a move or a
-// replacement of what the place was borrowed from
+// replacement of what the place was borrowed from (the move alone for a stand-in
+// made for a plain borrow, PathVar.compound 2)
 void loanUseCompound(uint32_t var, INode *usenode);
 uint32_t loanShapeCount();
 uint32_t loanShapeId(uint32_t i);
@@ -455,8 +477,21 @@ void loanShapePend(INode *call, uint32_t loan, int why, Name *callee);
 uint32_t loanFlightMark();
 void loanFlightPush(PathSet *carried, uint32_t reserved);
 void loanFlightPop(uint32_t mark);
-// The same, naming the operand whose loans they are, for a seam's message
-void loanFlightPushOf(PathSet *carried, uint32_t reserved, INode *operand);
+// The same, naming the operand whose loans they are, for a seam's message.
+// Returns the entry, or LoanNoFlight where there is nothing to push
+#define LoanNoFlight 0xffffffffu
+uint32_t loanFlightPushOf(PathSet *carried, uint32_t reserved, INode *operand);
+// A value held while a place is walked, which no access is checked against but
+// for what a store then gives it
+uint32_t loanFlightPushHeld(PathSet *held, INode *operand);
+
+// The entries are 0 to loanFlightMark(). What one holds and its operand (or
+// NULL), what a store into a variable it borrows gives it (pwLentGains), and
+// all it was so given, or NULL: its builder adds that to the value it builds
+PathSet *loanFlightHeld(uint32_t flight);
+INode *loanFlightOperand(uint32_t flight);
+void loanFlightGain(uint32_t flight, PathSet *gain);
+PathSet *loanFlightGained(uint32_t flight);
 
 // An access to a place while loans are in flight: one it conflicts with is
 // reported at once (a reserved receiver's loan conflicts as a read-only one)

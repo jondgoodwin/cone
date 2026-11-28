@@ -164,7 +164,7 @@ static void rcWalk(INode *type, int ind) {
                 return;
         }
         INode *perm = ref->perm == unknownType ? (INode *)roPerm : itypeGetTypeDcl(ref->perm);
-        uint16_t pflags = perm && perm->tag == PermTag ? ((PermNode *)perm)->permflags : 0;
+        uint16_t pflags = perm && perm->tag == PermTag ? permWriterFlags(perm) : 0;
         // An owning reference ('Uni', 'Rc', 'Arc', a user region) keeps what it points at alive:
         // the walk stays 'owned' through it (ReachOwned); a borrow does not
         int owning = ref->region && itypeGetTypeDcl(ref->region) != borrowRef;
@@ -542,6 +542,77 @@ INode *reshapeOwnerCont(INode *ownertype) {
     return ownertype;
 }
 
+// Can a value of 'type' reach a 'cont' by a way that leaves what it owns uniquely: through
+// anything but its own fields, elements, variants and unique ('Uni') references? 'seen' (n of
+// them) is the structs walked; too many are taken as reaching
+static int reshapeWayBack(INode *type, INode *cont, INode **seen, int *n) {
+    type = type ? itypeGetTypeDcl(type) : NULL;
+    if (type == NULL)
+        return 0;
+    switch (type->tag) {
+    case RefTag:
+    {
+        RefNode *ref = (RefNode *)type;
+        if (ref->region && regionIsMove(itypeGetTypeDcl(ref->region)))
+            return reshapeWayBack(ref->vtexp, cont, seen, n);
+        return reshapeReach(type, cont, 1) != 0;
+    }
+    case ArrayRefTag:
+    case VirtRefTag:
+    case PtrTag:
+        return reshapeReach(type, cont, 1) != 0;
+    case ArrayTag:
+        return reshapeWayBack(arrayElemType(type), cont, seen, n);
+    case TTupleTag:
+    {
+        INode **nodesp;
+        uint32_t cnt;
+        for (nodesFor(((TupleNode *)type)->elems, cnt, nodesp)) {
+            if (reshapeWayBack(*nodesp, cont, seen, n))
+                return 1;
+        }
+        return 0;
+    }
+    case StructTag:
+    {
+        for (int i = 0; i < *n; ++i) {
+            if (seen[i] == type)
+                return 0;
+        }
+        if (*n >= 64)
+            return 1;
+        seen[(*n)++] = type;
+        INode **nodesp;
+        uint32_t cnt;
+        for (nodelistFor(&((StructNode *)type)->fields, cnt, nodesp)) {
+            if (reshapeWayBack(((IExpNode *)*nodesp)->vtype, cont, seen, n))
+                return 1;
+        }
+        if (((StructNode *)type)->derived) {
+            for (nodesFor(((StructNode *)type)->derived, cnt, nodesp)) {
+                if (reshapeWayBack(*nodesp, cont, seen, n))
+                    return 1;
+            }
+        }
+        return 0;
+    }
+    default:
+        return 0;
+    }
+}
+
+int reshapeOwnerAbove(INode *cont, INode *recvtype) {
+    if (cont->tag != RefTag || !((RefNode *)cont)->region
+            || !regionIsMove(itypeGetTypeDcl(((RefNode *)cont)->region)))
+        return 0;
+    INode *self = itypeGetTypeDcl(recvtype);
+    if (self == NULL || self->tag != RefTag)
+        return 0;
+    INode *seen[64];
+    int n = 0;
+    return !reshapeWayBack(((RefNode *)self)->vtexp, cont, seen, &n);
+}
+
 int reshapeStoreHits(INode *lval, INode *cont) {
     INode *stored = iexpGetTypeDcl(lval);
     if (stored != NULL && reshapeIsOwner(cont)) {
@@ -594,6 +665,10 @@ static int reshapeExempt(FnCallNode *call, FnDclNode *callee) {
     return (callee && ((callee->dclinfo.facts & DclIntrinsic) || (callee->value && callee->value->tag == IntrinsicTag)
             || fnDclIsInit(callee)))
         || shapeKeepingCall(call);
+}
+
+int reshapeCallExempt(FnCallNode *call) {
+    return reshapeExempt(call, reshapeCallee(call));
 }
 
 static int reshapeCallBody(FnCallNode *call, FnDclNode *meth, int recvunique, INode *cont, INode *owner,
@@ -767,26 +842,29 @@ static int reshapeCallBody(FnCallNode *call, FnDclNode *meth, int recvunique, IN
     return 0;
 }
 
+// Asked of a call made while a borrow into a 'var' global is held: may it store over a value of
+// 'cont' through a global (shapeTypeWritesGlobal)? Code that could be anything may: a virtual
+// call, a function value, a Cone function whose body is not here, an 'extern' C function handed
+// something that can reach anything callable (a '&fn', a virtual reference, a closure an owner
+// holds) that it may call back. Any other 'extern' is asked as any call is, of what it is handed
+// (the ordinary check). No summary is made of which global a function writes
+int reshapeCallWritesGlobal(FnCallNode *call, INode *cont) {
+    FnDclNode *callee = reshapeCallee(call);
+    if (reshapeExempt(call, callee))
+        return 0;
+    return (call->flags & FlagVDisp) || callee == NULL || shapeExternHandsCallable(call, callee)
+        || (!(callee->flags & FlagExtern) && (!siVisible(callee) || shapeTypeWritesGlobal(callee, cont)));
+}
+
 int reshapeCall(FnCallNode *call, FnDclNode *meth, int recvunique, INode *cont, INode *owner, INode *recvowner,
         int globalview, ReshapeVerdict *verdict, VarDclNode **mine, int nmine, int skiprecv, const uint8_t *apart) {
     if (reshapeCallBody(call, meth, recvunique, cont, owner, recvowner, verdict, mine, nmine, skiprecv, apart))
         return 1;
     // The borrow points into a 'var' global, or into something reached from one: a call that may
     // reshape the container's type through a global does, by the inference that judges every call
-    // (shapeTypeWritesGlobal). A callee whose body cannot be read (extern, virtual, a function value,
-    // another package's) may do anything. No summary is made of which global a function writes.
-    if (globalview && !reshapeExempt(call, verdict->callee)) {
-        FnDclNode *callee = verdict->callee;
-        // Code that could be anything: a virtual call, a function value, a Cone function whose body
-        // is not here, an 'extern' C function handed something that can reach anything callable (a
-        // '&fn', a virtual reference, a closure an owner holds) that it may call back. Any other
-        // 'extern' is asked as any call is, of what it is handed (the ordinary check above)
-        int opaque = (call->flags & FlagVDisp) || callee == NULL || shapeExternHandsCallable(call, callee)
-            || (!(callee->flags & FlagExtern) && !siVisible(callee));
-        if (opaque || (!(callee->flags & FlagExtern) && shapeTypeWritesGlobal(callee, cont))) {
-            verdict->why = globalview == 2 ? ReshapeGlobalMaybe : ReshapeGlobalView;
-            return 1;
-        }
+    if (globalview && reshapeCallWritesGlobal(call, cont)) {
+        verdict->why = globalview == 2 ? ReshapeGlobalMaybe : ReshapeGlobalView;
+        return 1;
     }
     return 0;
 }
