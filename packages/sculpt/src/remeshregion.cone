@@ -502,9 +502,9 @@ fn rmCollapsePass(w: &mut RmWork, idx: &SurfaceIndex, lo: f32, hi: f32) {
 
 // ---- flip ----
 
-fn rmValence(w: &RmWork, v: u32) i32 {
-  var nb = List[u32]();
-  rmNeighbours(w, v, &mut nb);
+// 'nb' is scratch (cleared by rmNeighbours), so a pass does not allocate a list per edge
+fn rmValence(w: &RmWork, v: u32, nb: &mut List[u32]) i32 {
+  rmNeighbours(w, v, nb);
   i32.from(nb.len())
 }
 
@@ -513,10 +513,37 @@ fn rmDeviation(w: &RmWork, v: u32, valence: i32) i32 {
   (valence - target) * (valence - target)
 }
 
-fn rmFlipPass(w: &mut RmWork, idx: &SurfaceIndex) bool {
+// Up to 6 flip passes, stopping at the first that flips nothing. A flip decision reads only the edge's two triangles,
+// the valences and neighbours of its four corners (a, b and the two opposite vertices c, d), and the positions,
+// which a flip does not move. So once the first pass has looked at every edge, one none of whose four corners was
+// touched by a flip (in the pass before, or earlier in this one) has the answer it had, no flip, and is not looked at
+// again: the same flips in the same order as a full pass over every edge, without the full passes that find nothing
+// (W112: a pass that flips 1 edge in 100,000 was read in full, 6 times, 10 times a call).
+fn rmFlipPasses(w: &mut RmWork, idx: &SurfaceIndex) {
+  let n = w.pos.len();
+  var prev = List[bool].withCapacity(n);
+  var j = 0usize;
+  while j < n { prev.push(false); j = j + 1usize; }
+  var pass = 0u32;
+  var going = true;
+  while pass < 6u32 && going {
+    var cur = List[bool].withCapacity(n);
+    j = 0usize;
+    while j < n { cur.push(false); j = j + 1usize; }
+    going = rmFlipPass(w, idx, &prev, pass == 0u32, &mut cur);
+    prev = cur;
+    pass = pass + 1u32;
+  }
+}
+
+// One pass; 'all' looks at every edge, else only those with a corner in 'prev' (touched by a flip in the pass
+// before) or in 'cur' (touched in this pass, which this fills)
+fn rmFlipPass(w: &mut RmWork, idx: &SurfaceIndex, prev: &List[bool], all: bool, cur: &mut List[bool]) bool {
   var flipped = false;
   let edges = rmEdges(w);
   var ts = List[u32]();
+  var nc = List[u32]();
+  var nb = List[u32]();
   var i = 0usize;
   while i + 1usize < edges.len() {
     let a = *edges[i];
@@ -530,14 +557,20 @@ fn rmFlipPass(w: &mut RmWork, idx: &SurfaceIndex) bool {
     let c = rmOpposite(w, t0, a, b);
     let d = rmOpposite(w, t1, a, b);
     if c == d { continue; }
-    var nc = List[u32]();
+    if !all {
+      let ia = usize.from(a);
+      let ib = usize.from(b);
+      let ic = usize.from(c);
+      let id = usize.from(d);
+      if !*prev[ia] && !*prev[ib] && !*prev[ic] && !*prev[id] && !*cur[ia] && !*cur[ib] && !*cur[ic] && !*cur[id] { continue; }
+    }
     rmNeighbours(w, c, &mut nc);
     if rmHas(&nc, d) { continue; }
     if rmHas(&w.near[usize.from(c)], d) { continue; }
-    let va = rmValence(w, a);
-    let vb = rmValence(w, b);
+    let va = rmValence(w, a, &mut nb);
+    let vb = rmValence(w, b, &mut nb);
     let vc = i32.from(nc.len());
-    let vd = rmValence(w, d);
+    let vd = rmValence(w, d, &mut nb);
     if (va <= 3i32 && !*w.rim[usize.from(a)]) || (vb <= 3i32 && !*w.rim[usize.from(b)]) { continue; }
     let before = rmDeviation(w, a, va) + rmDeviation(w, b, vb) + rmDeviation(w, c, vc) + rmDeviation(w, d, vd);
     let after = rmDeviation(w, a, va - 1i32) + rmDeviation(w, b, vb - 1i32) + rmDeviation(w, c, vc + 1i32)
@@ -569,6 +602,7 @@ fn rmFlipPass(w: &mut RmWork, idx: &SurfaceIndex) bool {
     if !shapeBetter && !valenceBetter { continue; }
     rmSetTri(w, t0, c, p, d);
     rmSetTri(w, t1, c, d, q);
+    cur.set(usize.from(a), true); cur.set(usize.from(b), true); cur.set(usize.from(c), true); cur.set(usize.from(d), true);
     flipped = true;
   }
   flipped
@@ -854,12 +888,10 @@ pub fn remeshRegion(m: &PolyMesh, faces: &Array[u32], edgeLength: f32, rounds: u
   var round = 0u32;
   while round < rounds {
     var sweeps = 0u32;
-    var pre = 0u32;
-    while pre < 6u32 && rmFlipPass(&mut w, &idx) { pre = pre + 1u32; }
+    rmFlipPasses(&mut w, &idx);
     while sweeps < 20u32 && rmSplitPass(&mut w, hi) { sweeps = sweeps + 1u32; }
     rmCollapsePass(&mut w, &idx, lo, hi);
-    var passes = 0u32;
-    while passes < 6u32 && rmFlipPass(&mut w, &idx) { passes = passes + 1u32; }
+    rmFlipPasses(&mut w, &idx);
     rmRelaxPass(&mut w, &idx, &segs);
     round = round + 1u32;
   }
