@@ -1618,6 +1618,7 @@ void flowLoadValue(FlowState *fstate, INode **nodep) {
             flowGateOperand(fstate, *nodesp);
         }
         flowGateJoin(fstate, ((TupleNode *)*nodep)->elems);
+        flowGateHeld(fstate, ((TupleNode *)*nodep)->elems, 0);
         flowGateOperandsEnd(fstate, inflight, keep);
         break;
     }
@@ -2618,6 +2619,123 @@ void flowGateShapeWrite(FlowState *fstate, Nodes *args) {
             fstate->shapewrite = 1;
             if (fstate->shapelend)
                 fstate->gate |= FlowGateShape;
+            return;
+        }
+    }
+}
+
+// The call an operand's value was returned by, through whatever is read, borrowed or
+// built from it ('fwd(&*o)', '&*s.view()', 'H(s.view()).r'), or NULL
+static FnCallNode *flowGateCallMade(INode *node) {
+    Nodes *parts;
+    for (;;) {
+        switch (node->tag) {
+        case NamedValTag:
+            node = ((NamedValNode *)node)->val;
+            break;
+        case CastTag:
+            node = ((CastNode *)node)->exp;
+            break;
+        case BorrowTag:
+        case ArrayBorrowTag:
+            node = ((RefNode *)node)->vtexp;
+            break;
+        case DerefTag:
+            node = ((StarNode *)node)->vtexp;
+            break;
+        case FldAccessTag:
+        case ArrIndexTag:
+            node = ((FnCallNode *)node)->objfn;
+            break;
+        case FnCallTag: {
+            FnCallNode *call = (FnCallNode *)node;
+            INode *fn = isNameUseNode(call->objfn) ? ((NameUseNode *)call->objfn)->dclnode : NULL;
+            if (fn == NULL || fn->tag != FnDclTag || ((FnDclNode *)fn)->value == NULL
+                    || ((FnDclNode *)fn)->value->tag != IntrinsicTag)
+                return call;
+            parts = call->args;
+            goto any;
+        }
+        case TypeLitTag:
+            parts = ((FnCallNode *)node)->args;
+            goto any;
+        case ArrayLitTag:
+            parts = ((ArrayNode *)node)->elems;
+            goto any;
+        case VTupleTag:
+            parts = ((TupleNode *)node)->elems;
+            goto any;
+        default:
+            return NULL;
+        }
+    }
+any:
+    for (uint32_t i = 0; parts && i < parts->used; ++i) {
+        FnCallNode *call = flowGateCallMade(nodesGet(parts, i));
+        if (call)
+            return call;
+    }
+    return NULL;
+}
+
+// May a 'var' global be another way to what the call 'made' lent its result from: one
+// reaches what a reference it was handed points at, or it was handed no reference, so
+// what it returned may be a view of a global itself?
+static int flowGateGlobalMayFree(FnCallNode *made) {
+    if (reshapeGlobalCount() == 0)
+        return 0;
+    int refs = 0;
+    for (uint32_t i = 0; made->args && i < made->args->used; ++i) {
+        INode *type = ((IExpNode *)nodesGet(made->args, i))->vtype;
+        type = type ? flowGateTypeDcl(type) : NULL;
+        if (type == NULL || (type->tag != RefTag && type->tag != ArrayRefTag && type->tag != VirtRefTag))
+            continue;
+        refs = 1;
+        if (reshapeMutGlobalsReach(flowGateTypeDcl(((RefNode *)type)->vtexp)))
+            return 1;
+    }
+    return !refs;
+}
+
+// Is a call handed, by this argument, a way to change what some other name lent: a
+// writable reference or pointer, a value that may hold one, or one that reaches an
+// owner? (A literal is none.)
+static int flowGateHandsWrite(INode *arg) {
+    INode *type = ((IExpNode *)arg)->vtype;
+    if (type == NULL || arg->tag == StringLitTag || flowGateCarriesNone(type))
+        return 0;
+    INode *named = flowGateTypeDcl(type);
+    if (((named->tag == RefTag || named->tag == ArrayRefTag) && (permGetFlags(((RefNode *)named)->perm) & MayWrite))
+            || (named->tag == StructTag && ((StructNode *)named)->carriesborrow != CarriesBorrowNo)
+            || named->tag == PtrTag || named->tag == VirtRefTag)
+        return 1;
+    flowGateVisits = 0;
+    return flowGateReachesOwner(type, 0);
+}
+
+// A borrow a call returned is held, as an operand, while what comes after it is made,
+// and no variable names it, so no trigger above sees it: 'two(fwd(&*o), {*o2 = n; 0})',
+// the 'let' form of which is a holder. Where a later operand does more than read, or
+// the call itself is handed a way to write (or may write a 'var' global that reaches
+// what the borrow points at), the function is walked, for what frees it in between
+void flowGateHeldAsk(FlowState *fstate, Nodes *operands, int call) {
+    for (uint32_t i = 0; i < operands->used; ++i) {
+        INode *held = nodesGet(operands, i);
+        INode *type = ((IExpNode *)held)->vtype;
+        if (type == NULL || flowGateCarriesNone(type) || !itypeCarriesEndingBorrow(flowGateTypeDcl(type)))
+            continue;
+        FnCallNode *made = flowGateCallMade(held);
+        if (made == NULL)
+            continue;
+        int writes = 0;
+        for (uint32_t j = i + 1; !writes && j < operands->used; ++j)
+            writes = !flowGateOnlyReads(nodesGet(operands, j));
+        for (uint32_t j = 0; call && !writes && j < operands->used; ++j)
+            writes = j != i && flowGateHandsWrite(nodesGet(operands, j));
+        if (call && !writes)
+            writes = flowGateGlobalMayFree(made);
+        if (writes) {
+            fstate->gate |= FlowGateShape;
             return;
         }
     }
