@@ -46,7 +46,8 @@ typedef struct {
                         // borrow: that borrow's loan, which says where the enum is (loanShapeSource), else 0
     uint8_t uniq;       // a 'mut' borrow of a place reached as 'uni', held as an alias loan: others (the source by
                         // name, another such borrow) may reach it too
-    uint8_t aliased;    // then, another name for the source has been met while the loan was held (loanAliasMet):
+    uint8_t clone;      // a second loan made beside another for the shape check (loanClone)
+    uint8_t aliased;   // then, another name for the source has been met while the loan was held (loanAliasMet):
                         // until then the loan is exclusive as an 'uni' source's always was
     uint8_t frozen;     // a borrow that writes, frozen as an exclusive one (loanFreezeWritable)
     uint8_t copied;     // such a borrow, or one of a 'uni' source ('uniq'), has a second name: a copy of
@@ -325,6 +326,7 @@ static uint32_t loanMakeKeyed(INode *site, Place *pl, INode *perm, uint32_t key)
     loan->uniq = loan->kind == LoanAlias && !pl->shared;
     // Another name for the source met by the access that made this borrow: it is one of several
     loan->aliased = loan->uniq && lastEventVar == pl->var;
+    loan->clone = 0;
     loan->copied = 0;
     loan->frozen = 0;
     loan->lazycont = NULL;
@@ -359,10 +361,11 @@ int loanThroughSharedOwner(uint32_t loan) {
         && (l->place.uniway || (l->place.shwrite && (l->place.owned || l->place.ownertype != NULL)));
 }
 
-// Is the loan a 'mut' borrow of a place reached as 'uni' (a local, or what a 'uni'
-// reference reaches), which leaves the place writable by its own name?
+// Does the loan leave its place writable by another name: a 'mut' borrow of a place
+// reached as 'uni', or a borrow through a shared path that only needs it alive? A clone
+// is not asked: the loan it was made beside is held with it
 int loanLeavesWriters(uint32_t loan) {
-    return loans[loan].kind == LoanAlias;
+    return loans[loan].kind == LoanAlias && !loans[loan].clone;
 }
 
 // A copy of 'base' for a second loan beside it, at 'site': of the same place and kind, but
@@ -389,6 +392,7 @@ static uint32_t loanClone(INode *site, uint32_t base) {
     loan->shapeownerval = 0;
     loan->source = 0;
     loan->uniq = 0;
+    loan->clone = 1;
     loan->aliased = 0;
     loan->copied = 0;
     loan->frozen = 0;
@@ -496,6 +500,7 @@ uint32_t loanCaller(uint32_t var, uint32_t part) {
     loan->source = 0;
     loan->aliasby = 0;
     loan->uniq = 0;
+    loan->clone = 0;
     loan->aliased = 0;
     loan->copied = 0;
     loan->frozen = 0;

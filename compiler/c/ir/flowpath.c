@@ -1956,21 +1956,32 @@ static StructNode *pwLentArg(FnCallNode *call, uint32_t i, INode **parmtype) {
     return (StructNode *)container;
 }
 
-// A reference handed to a function by name, whose result may hold a borrow
-// of it ('pick(s)', 's' a '&mut' parameter or local): a free function's, a
+// Is the argument read from a place: a variable, a field or a tuple's field, an
+// element, or what a reference points at? A recast of the reference's permission
+// is still read from there
+static int pwIsReadPlace(INode *arg) {
+    while (arg->tag == CastTag && !(arg->flags & FlagConvert) && !pwIsOwnedLent((CastNode *)arg))
+        arg = ((CastNode *)arg)->exp;
+    if (pwNamedVar(arg) || arg->tag == FldAccessTag || arg->tag == DerefTag)
+        return 1;
+    return arg->tag == ArrIndexTag && !(arg->flags & (FlagBorrow | FlagRange));
+}
+
+// A reference handed to a function from a place holding it ('pick(s)',
+// 'pick(h.r)', 'pick(rs[0])'), where the call's result may hold a borrow of it
+// or the call may store one through another argument: a free function's, a
 // function value's, or a method's non-receiver argument (a callable called as
 // 'f(s)' is such a method, its callable the receiver): lent as '&mut *s' is, so
-// the result carries a loan of what 's' points at, the loan a store of the
-// result into that same value is refused by (loanSelfStore). Without it the
+// what is handed out carries a loan of what 's' points at, the loan a store of
+// the result into that same value is refused by (loanSelfStore). Without it the
 // result carried only what 's' itself holds, and 's.cur = pick(s)' kept a
-// borrow of its own storage unseen (Bug 107). Sets 'parmtype' to the
-// parameter's type; 0 where the argument is not such a reference.
+// borrow of its own storage unseen. Sets 'parmtype' to the parameter's type; 0
+// where the argument is not such a reference.
 static int pwLentByName(FnCallNode *call, uint32_t i, INode **parmtype) {
     if ((call->flags & FlagLvalOp) || i >= 8)
         return 0;
     INode *arg = nodesGet(call->args, i);
-    if (!(pwNamedVar(arg) || (getenv("ROW1006LEND") && arg->tag == FldAccessTag))
-            || !pwIsBorrowed(iexpGetTypeDcl(arg)) || iexpGetTypeDcl(arg)->tag != RefTag)
+    if (!pwIsReadPlace(arg) || !pwIsBorrowed(iexpGetTypeDcl(arg)) || iexpGetTypeDcl(arg)->tag != RefTag)
         return 0;
     // The callee's signature: a direct free function's declaration, or, for a
     // call through a function value (a local, a parameter, a field), the
@@ -4970,7 +4981,7 @@ static PathSet *pwCall(FnCallNode *call) {
             carried = pwLendRef(argsp, parmtype, 0, 0, &lentpl[argi], &lentloan[argi], &access);
             lentcnt[argi] = lentcont;
         }
-        else if ((carries || (maystore && getenv("ROW1006LEND"))) && pathLoans && pwLentByName(call, argi, &parmtype)) {
+        else if (handsout && pathLoans && pwLentByName(call, argi, &parmtype)) {
             int access;
             carried = pwLendRef(argsp, parmtype, 0, 0, &lentpl[argi], &lentloan[argi], &access);
         }
