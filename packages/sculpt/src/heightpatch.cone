@@ -47,6 +47,11 @@
 // each half of a split edge takes the edge's own values (a "crease" stays); an edge made inside a face takes
 // each channel's fill; a triangle takes its source face's face values.
 //
+// displaceRegionNear: the same, but an edge is split only if it also meets the patch's rectangle, so a region wider than
+// the relief is not refined to 'maxEdge' all over (displaceRegion measures every edge of the region: a 2.2 mm zone round a
+// pit under 1 mm across at maxEdge 0.04 took the knight from 16k to 79k vertices). Inside the footprint it is
+// displaceRegion's rule exactly; a patch over the whole region gives displaceRegion's result bit for bit.
+//
 // A refusal is a problem line and an unchanged copy of the mesh: 'maxEdge' at or below 0 (or not a number); a face
 // number outside the mesh; 'heights' not nu * nv (or nu or nv under 2); an estimated result over 2,000,000 faces
 // (the region's displaced area over 0.2436 maxEdge^2, a triangle with edges of 3/4 of maxEdge, added to the
@@ -285,7 +290,39 @@ fn dsInputEdge(m: &PolyMesh, a: u32, b: u32) u32 {
 }
 
 // The unique keys (ascending) of the region triangles' edges whose displaced length is over maxEdge
-fn dsOver(w: &DsWork, t: &DsTris, maxEdge: f32) List[u64] {
+// Whether the segment pa-pb (undisplaced places) meets the patch's rectangle (the only place its height is not 0):
+// Liang-Barsky in the rectangle's own coordinates (s along u, t along v, each 0 to 1)
+fn dsTouchesPatch(patch: &HeightPatch, pa: Vec3, pb: Vec3) bool {
+  let uu = patch.u.dot(patch.u);
+  let vv = patch.v.dot(patch.v);
+  if !(uu > 0.) || !(vv > 0.) { return false; }
+  let da = pa - patch.origin;
+  let db = pb - patch.origin;
+  let s0 = da.dot(patch.u) / uu;
+  let t0 = da.dot(patch.v) / vv;
+  let ds = db.dot(patch.u) / uu - s0;
+  let dt = db.dot(patch.v) / vv - t0;
+  var lo = 0.f32;
+  var hi = 1.f32;
+  var side = 0u32;
+  while side < 4u32 {
+    // p (the direction's part, negative toward the rectangle's low side) and q (the distance to that side)
+    let p = if side == 0u32 { 0. - ds } else if side == 1u32 { ds } else if side == 2u32 { 0. - dt } else { dt };
+    let q = if side == 0u32 { s0 } else if side == 1u32 { 1. - s0 } else if side == 2u32 { t0 } else { 1. - t0 };
+    if p == 0. {
+      if q < 0. { return false; }
+    } else {
+      let r = q / p;
+      if p < 0. { if r > hi { return false; } if r > lo { lo = r; } }
+      else { if r < lo { return false; } if r < hi { hi = r; } }
+    }
+    side = side + 1u32;
+  }
+  true
+}
+
+// With 'near', an edge is a candidate only if it also meets the patch's rectangle (see displaceRegionNear)
+fn dsOver(w: &DsWork, t: &DsTris, maxEdge: f32, patch: &HeightPatch, near: bool) List[u64] {
   var keys = List[u64]();
   var i = 0usize;
   while i < t.tr.len() {
@@ -294,7 +331,10 @@ fn dsOver(w: &DsWork, t: &DsTris, maxEdge: f32) List[u64] {
       while k < 3usize {
         let a = *t.tv[3usize * i + k];
         let b = *t.tv[3usize * i + (k + 1usize) % 3usize];
-        if (dsPlace(w, a) - dsPlace(w, b)).length() > maxEdge { keys.push(dsKey(a, b)); }
+        if (dsPlace(w, a) - dsPlace(w, b)).length() > maxEdge
+            && (!near || dsTouchesPatch(patch, *w.pos[usize.from(a)], *w.pos[usize.from(b)])) {
+          keys.push(dsKey(a, b));
+        }
         k = k + 1usize;
       }
     }
@@ -318,14 +358,33 @@ pub fn displaceRegion(m: &PolyMesh, faces: &Array[u32], patch: &HeightPatch, max
     return dsRefused(m, problems, "displaceRegion", "heights are not nu * nv (nu and nv at least 2)");
   }
   var on = DsOnto(false, false, List[Footprint](), List[SurfaceIndex](), List[f32](), 0u32, 0u32, 0u32, List[SlotField]());
-  dsRun(m, faces, patch, &mut on, &List[Vec3](), &List[f32](), maxEdge, maxPasses, problems)
+  dsRun(m, faces, patch, &mut on, &List[Vec3](), &List[f32](), maxEdge, maxPasses, false, problems)
+}
+
+// displaceRegion that refines only where the relief is: an edge is split only if it is over 'maxEdge' after
+// displacement AND meets the patch's rectangle (the only place the height is not 0). displaceRegion measures every
+// edge of the region, so a region wider than the relief is refined to 'maxEdge' all over (the knight's nostril: a
+// zone of radius 2.2 round a pit under 1 across, maxEdge 0.04, took the mesh from 16k to 79k vertices, and the passes
+// ran out); here the base outside the footprint keeps the edges it has and the mesh grows by the footprint's area
+// only. Inside the footprint it is displaceRegion's rule, so a steep wall is sampled as finely as before. Where no
+// edge is split (a footprint missing the region) the result is the same as displaceRegion's. Everything else
+// (numbering, channels, the conforming ring, refusals, the cap line) is displaceRegion's.
+pub fn displaceRegionNear(m: &PolyMesh, faces: &Array[u32], patch: &HeightPatch, maxEdge: f32, maxPasses: u32,
+    problems: &mut List[String]) PolyMesh {
+  if faces.len() == 0usize { return m.clone(); }
+  if !(maxEdge > 0.) { return dsRefused(m, problems, "displaceRegion", "maxEdge is not above 0"); }
+  if patch.nu < 2u32 || patch.nv < 2u32 || patch.heights.len() != usize.from(patch.nu) * usize.from(patch.nv) {
+    return dsRefused(m, problems, "displaceRegion", "heights are not nu * nv (nu and nv at least 2)");
+  }
+  var on = DsOnto(false, false, List[Footprint](), List[SurfaceIndex](), List[f32](), 0u32, 0u32, 0u32, List[SlotField]());
+  dsRun(m, faces, patch, &mut on, &List[Vec3](), &List[f32](), maxEdge, maxPasses, true, problems)
 }
 
 // The driver both functions share: the region's faces refined under the displaced edge length, then moved. In
 // displaceRegion's mode ('on.active' false) a vertex moves along the patch's axis by the patch's height; in
 // displaceOnto's, along its own normal by the weighted heights to the targets (see displaceonto.cone).
 fn dsRun(m: &PolyMesh, faces: &Array[u32], patch: &HeightPatch, on: &mut DsOnto, nrm0: &List[Vec3], wt0: &List[f32],
-    maxEdge: f32, maxPasses: u32, problems: &mut List[String]) PolyMesh {
+    maxEdge: f32, maxPasses: u32, near: bool, problems: &mut List[String]) PolyMesh {
   let who = if on.slot.len() > 0usize { "foldSlot" } else if on.active { "displaceOnto" } else { "displaceRegion" };
   let nv = m.vertexCount();
   let nf = m.faceCount();
@@ -412,7 +471,7 @@ fn dsRun(m: &PolyMesh, faces: &Array[u32], patch: &HeightPatch, on: &mut DsOnto,
   var capHit = 0usize;
   var go = true;
   while go {
-    let keys = dsOver(&w, &tris, maxEdge);
+    let keys = dsOver(&w, &tris, maxEdge, patch, near);
     if keys.len() == 0usize { go = false; }
     else if pass >= maxPasses { capHit = keys.len(); go = false; }
     else {
