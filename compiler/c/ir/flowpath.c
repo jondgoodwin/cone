@@ -1957,11 +1957,17 @@ static StructNode *pwLentArg(FnCallNode *call, uint32_t i, INode **parmtype) {
 }
 
 // Is the argument read from a place: a variable, a field or a tuple's field, an
-// element, or what a reference points at? A recast of the reference's permission
-// is still read from there
+// element, or what a reference points at? A recast of one borrowed reference to
+// another (a lesser permission) is still read from there; one made through a raw
+// pointer is not
 static int pwIsReadPlace(INode *arg) {
-    while (arg->tag == CastTag && !(arg->flags & FlagConvert) && !pwIsOwnedLent((CastNode *)arg))
+    while (arg->tag == CastTag && !(arg->flags & FlagConvert)) {
+        INode *from = iexpGetTypeDcl(((CastNode *)arg)->exp);
+        INode *to = iexpGetTypeDcl(arg);
+        if (from->tag != RefTag || to->tag != RefTag || !pwIsBorrowed(from))
+            break;
         arg = ((CastNode *)arg)->exp;
+    }
     if (pwNamedVar(arg) || arg->tag == FldAccessTag || arg->tag == DerefTag)
         return 1;
     return arg->tag == ArrIndexTag && !(arg->flags & (FlagBorrow | FlagRange));
@@ -3875,7 +3881,8 @@ typedef struct {
     int visits;                     // types visited by the walks that keep no record of them
     INode *unseen;                  // a trait object owned on the way, whose contents no type names
     int owned;                      // follow only what a value holds and owns, not what it borrows
-    INode *handed;                  // a trait object met whose methods can hand out a target
+    int ownblock;                   // a collection's block is its own: no borrow a value holds points at a slot of it
+    INode *handed;                 // a trait object met whose methods can hand out a target
     INode *met[PwReachTraits];      // the trait objects met
     int nmet;
     int offered;                    // asking what a trait offers a downcast: a 'str' and a 'u8' are apart
@@ -4012,8 +4019,13 @@ static void pwReachTargets(PwReach *r, INode *type, int depth) {
         StructNode *st = (StructNode *)type;
         INode **nodesp;
         uint32_t cnt;
-        for (nodelistFor(&st->fields, cnt, nodesp))
-            pwReachTargets(r, ((IExpNode *)*nodesp)->vtype, depth + 1);
+        int changing = r->ownblock && shapeChanging(st);
+        for (nodelistFor(&st->fields, cnt, nodesp)) {
+            INode *ftype = ((IExpNode *)*nodesp)->vtype;
+            INode *fdcl = changing ? itypeGetTypeDcl(ftype) : NULL;
+            // A collection's block: what its elements borrow, not a view of a slot
+            pwReachTargets(r, fdcl && fdcl->tag == PtrTag ? ((StarNode *)fdcl)->vtexp : ftype, depth + 1);
+        }
         if (st->derived) {
             for (nodesFor(st->derived, cnt, nodesp))
                 pwReachTargets(r, *nodesp, depth + 1);
@@ -4725,6 +4737,9 @@ static PathSet *pwReachOwned(FnCallNode *call, uint32_t argi, INode *ptype, INod
         return result;
     PwReach r;
     memset(&r, 0, sizeof(r));
+    // (a reference handed over to be stored must not read as a view of a slot of a list
+    // its own referent holds: 'nodes.push(c)', 'c' a '&mut Node' with a list of them)
+    r.ownblock = 1;
     pwReachTargets(&r, wanted, 0);
     INode *referent = pwReachParm(&r, ptype, 1);
     uint32_t nfound = 0;
