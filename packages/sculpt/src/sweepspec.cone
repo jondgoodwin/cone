@@ -43,8 +43,9 @@
 //   problem line for sections that cross inside the part, see taggedloft.cone). 'startCurve' and 'endCurve', when
 //   given, are the first and last rings (a 'TaggedCurve' with as many tags as there are tracks), the frames being the
 //   path's own when 'normal' is empty. Neither is built with a part-way closing. 'numbers' counts the normal's values.
-// - Ghosts: 'beforeStart' and 'afterEnd', each a 'GhostSection' (a section and its frame) used only for the slope at
-//   the first (last) ring, see taggedloft.cone "Ghost sections". Not meshed, not counted in 'numbers'. A ghost is named
+// - Ghosts: 'beforeStart' and 'afterEnd', each an 'Option[Ghost]': 'Ghost.OfSection' (a 'GhostSection': a section and its
+//   frame) or 'Ghost.OfCurve' (a 3-D 'TaggedCurve', the neighbour's ring as it is, for a non-planar hand-over), used
+//   only for the slope at the first (last) ring, see taggedloft.cone "Ghost sections". Not meshed, not counted in 'numbers'. A ghost is named
 //   by the neighbouring part's spec and the t of its section: 'neighbour.ghostAt(t, problems)' makes the section
 //   (neighbour.sectionAt(t)) and its frame (the rails' or normal's plane at t where the neighbour has them, else the
 //   neighbour's path frame at t, the path sampled at 65 points evenly in t with t among them). The spec holds that
@@ -243,23 +244,23 @@ pub struct SweepSpec {
   // both rails' points at the ring's t and contains 'up'. Not given together with 'normal'.
   pub rails: RunCurves;
   // Ghost sections for the slope at the first and last rings (made by the neighbouring part's 'ghostAt'); see "Ghosts"
-  pub beforeStart: Option[GhostSection];
-  pub afterEnd: Option[GhostSection];
+  pub beforeStart: Option[Ghost];
+  pub afterEnd: Option[Ghost];
 
   // The ghost section this spec offers a neighbour: the section at t and its frame (see "Ghosts" above). None, with a
   // problem line, when a normal or rails make no plane at t
-  pub fn ghostAt(self: &, t: f32, problems: &mut List[String]) Option[GhostSection] {
+  pub fn ghostAt(self: &, t: f32, problems: &mut List[String]) Option[Ghost] {
     var frame = Frame(Vec3(0., 0., 0.), Vec3(1., 0., 0.), Vec3(0., 1., 0.), Vec3(0., 0., 1.));
     if !(t >= 0. && t <= 1.) || spine.len() != 3usize {
       problems.push(String.from("SweepSpec: a ghost's t is outside [0, 1], or the spine is not 3 curves"));
-      return None[GhostSection];
+      return None[Ghost];
     }
     if rails.len() == 6usize || normal.len() > 0usize {
       var bad = 0u32;
       frame = planeFrame(t, &mut bad);
       if bad != 0u32 {
         problems.push(String.from("SweepSpec: the ghost's plane is not defined (rails together or normal zero, or along 'up')"));
-        return None[GhostSection];
+        return None[Ghost];
       }
     } else {
       // The path's frame at t: 65 samples evenly in t, t among them, and the frame at t's length along the path
@@ -292,7 +293,7 @@ pub struct SweepSpec {
       let pd = p.distances();
       frame = frameAtDistance(&p, &pf, &pd, p.length(), dAt);
     }
-    Some[GhostSection](GhostSection(sectionAt(t), frame))
+    Some[Ghost](Ghost.OfSection(GhostSection(sectionAt(t), frame)))
   }
 
   // The plane frame at t of 'rails' or 'normal' (whichever is given): its normal, its binormal and 'up'; 'bad' 1 where
