@@ -1502,7 +1502,11 @@ follows what it holds now, so the stores themselves are legal, and so is
 source in a variable of the function is refused. A block handing a value on to a holder — its final
 expression, or a `break`'s — keeps what that value carries in flight while its
 variables end (`pwScopeEndHanding`), so `let h = { let x = ..; H(&x) }`
-is refused at `x`.
+is refused at `x`. So is a value used where the block stands and handed to no
+holder: dereferenced (`&*{ let x = ..; &x }`, `*{ .. }`), reached into
+(`{ .. }.n`, a tuple holding it) or taken as an operand. A block whose value
+is not used ends in `;` (`ErrorTailOpen`, `FlagTailSemi`) and has none, so
+`{ let x = ..; f(&x); }` is a statement like any other.
 
 **Temporaries.** A temporary at the root of a place — read through (`*mkso()`,
 `mk().n`), lent as an owner to a call or a method (`id(mkso())`,

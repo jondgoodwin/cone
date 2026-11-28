@@ -4858,9 +4858,11 @@ static void pwScopeEnd(uint32_t from) {
     }
 }
 
-// The same, as a block hands on 'value' to the holder it goes to: that value
-// is still being made, so a variable ending while it carries a loan of it is
-// reported at once ('let h = { let x = ..; H(&x); }')
+// The same, as a block hands on 'value': it is still being made, so a variable
+// ending while it carries a loan of it is reported at once, whether it goes to
+// a new holder ('let h = { let x = ..; H(&x) }') or is used where the block
+// stands ('*{ let x = ..; &x }'). A block whose value is not used ends in ';'
+// (ErrorTailOpen) and has none (pwStmts)
 static void pwScopeEndHanding(uint32_t from, PathSet *value) {
     uint32_t mark = loanFlightMark();
     loanFlightPush(value, 0);
@@ -4972,11 +4974,12 @@ static PathSet *pwStmts(BlockNode *blk, int move) {
             if (ret->exp->tag != NilLitTag) {
                 int loop = blk->flags & FlagLoop;
                 value = pwValue(&ret->exp, move && !loop);
-                if (loop)
+                // A last line ending in ';' is dropped, whatever it carries
+                if (loop || (blk->flags & FlagTailSemi))
                     value = NULL;
             }
             if (!dead) {
-                pwTempsEnd(tempmark, move ? value : NULL);
+                pwTempsEnd(tempmark, value);
                 pwExit(*nodesp, frames[nframes - 1].declstart);
             }
             break;
@@ -5197,7 +5200,7 @@ static PathSet *pwBlock(BlockNode *blk, int fnblock, int move) {
         return NULL;
     }
     if (!dead && !fnblock)
-        pwScopeEndHanding(frames[f].declstart, move ? value : NULL);
+        pwScopeEndHanding(frames[f].declstart, value);
     int fallthrough = !dead;
     value = pwBlockExits(&frames[f], value, fallthrough);
     ndecls = frames[f].declstart;
