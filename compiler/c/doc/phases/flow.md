@@ -2803,9 +2803,15 @@ the generator holds (a parameter `t: &Tree`, whose referent is the caller's), an
 what the caller lent through `self`, last across the seam. A holder of an ended
 borrow gets a pending conflict of kind `AccessYield` (`loanYieldPending`), fired
 by its next use as `ErrorFrozen` at the `yield`, worded for it. A lock's guard, or
-a value holding a traced reference, that would stay in the frame is refused at the
-seam (`ErrorGenFrame`): the lock would be held while the generator waits, and the
-collector finds a traced reference by the stack, not by a struct.
+a value holding a traced reference (`itypeHoldsTraced`), that would stay in the
+frame is refused at the `yield` (`ErrorGenFrame`): the lock would be held while the
+generator waits, and the collector finds a traced reference by the stack, not by a
+struct. A guard dies by giving its lock back, so the seam itself judges it
+(`pwYieldVar`). A traced reference need not have anything to do as it dies, and that
+it is used after the seam is only known at that use (`pathSeamLive`), so it is judged
+when the walk has ended (`pwGenFrameJudge`), over the facts joined from every walk of
+each seam and by the test generation's frame plan makes (`genlGenPlan`). A generator's
+parameters and its receiver are declared fields of the struct, and are not refused.
 
 What the value hands out carries, apart from the loans of the generator's own
 ground, goes to a stand-in for the generator's caller (`pwYieldCaller`, a
@@ -2955,7 +2961,7 @@ Everything else about permissions is type check's: `permMatches` in
 | `WarnLifetimeTie` | `pwTieWarn`, from `flowPathWalkOnce` | a function with a body and no lifetime named, whose signature ties a borrowed parameter to its result or to another parameter, while its body never returns that parameter's borrow nor stores it ("A tie the body does not need"); never gating |
 | `ErrorFrozen` | `loanUse`, for a seam's `AccessSeam` conflict; `loanSeamFlight` | a borrow that is not global, held at a seam (`await`) and used after it, reported at the seam where it ended; or one an operand around the seam carries in flight, a plain path |
 | `ErrorFrozen` | `loanUse`, for a generator seam's `AccessYield` conflict | a borrow of a generator's own ground -- one of its locals, or of a parameter it holds by value -- held at a `yield` and used after it, reported at the `yield`; and, from the stand-in for the generator's caller, a change to a place a borrow a `yield` handed out points into, reported at the change |
-| `ErrorGenFrame` | `pwYieldVar` | a lock's guard, or a value holding a traced reference, that would stay in a generator's frame across a `yield`; or, in generation, a `yield` where a temporary of an enclosing statement is still to be dropped |
+| `ErrorGenFrame` | `pwYieldVar`, `pwGenFrameJudge` | a lock's guard, or a value holding a traced reference, that would stay in a generator's frame across a `yield`; or, in generation, a `yield` where a temporary of an enclosing statement is still to be dropped |
 | `ErrorMoveField` | `flowRefuseMoveField` | among the rest, a move out of a generator's parameter, a field of the value it is |
 | `ErrorAwaitLeftCall` | `loanSeamFlight`; `awaitWalk`, from `awaitSplitOrReport` | a borrow, or a place's base or a swap's other side, written to the left of an `await` in its statement and used after it, made by a call or a temporary: only a plain path is reached again after the seam |
 | `ErrorAwaitNotFuture` | `awaitReportSeams`, from `awaitSplitOrReport` | an `await` every seam rule accepted, in a behaviour flow found no error in, on something that waits for no answer -- not a behaviour's reply, a future or an operation (without `--await-direct`): refused, the message naming what its seam would end, give back, carry and leave |
@@ -3070,7 +3076,7 @@ the record takes its owner's state instead, not the binding's.
 | | `pwStmts`, `pwBlock`, `pwBlockExits`, `pwLoop`, `pwIf`, `pwJump`, `pwScopeEnd`, `pwScopeEndHanding`, `pwHolderDies`, `pwExit` | forks and joins, loops to a fixed point, jumps, a scope's end as an access (with a block's value in flight), a finalizing holder's death as a use, and an exit's record for the drop-flag client |
 | | `pwDropUse` | a use of a place's root variable, checked by the drop-flag client |
 | | `pwSeam`, `pwSeamVar`, `pwSeamNote`, `pathSeamLive`, `pwGlobalOnly`, `pwIsGuard` | a seam ("A seam"): what is awaited, the loans in flight across it, and each variable in scope -- its borrows ended, its live mark set, what it would do noted on the `AwaitNode` |
-| | `pwYield`, `pwYieldVar`, `pwYieldNote`, `pwGenKept`, `pwYieldCaller` | a generator's seam ("A yield"): the result handed out, held from there by the stand-in for the generator's caller, and each variable in scope -- the borrows of its own ground that end, its live mark, what it does there noted on the `YieldNode` |
+| | `pwYield`, `pwYieldVar`, `pwYieldNote`, `pwGenKept`, `pwYieldCaller`, `pwGenFrameJudge` | a generator's seam ("A yield"): the result handed out, held from there by the stand-in for the generator's caller, and each variable in scope -- the borrows of its own ground that end, its live mark, what it does there noted on the `YieldNode`; at the walk's end, what the frame would keep judged for traced references |
 | | `pwOrder`, `pwSeams` | in a function holding an `await`, an operand list in the order generation makes it, a plain path before a seam made after it (`awaitOrder`) |
 | | `pwPreBegin`, `pwPreHas` | the arguments of the indexes of places holding a seam in an index (`awaitChainLevels`) walked first, those indexes noted so the walk of each place leaves them out |
 | | `pwGpuOneValue`, `pwIsLitIndex`, `pathGpuChoices`, `pwRetFirst` | GPU targets: an `if`'s or a block's value, and a function's returns, against each other (`pathJoin` compares a holder's paths); a literal index |
