@@ -3372,6 +3372,34 @@ static int genlCheckBlockEnds(GenState *gen) {
     return good;
 }
 
+// Does a value of this type occupy no memory (an empty struct, 'void', an
+// array of none or of such)?
+static int genlIsZeroSize(GenState *gen, LLVMTypeRef type) {
+    return LLVMTypeIsSized(type) && LLVMStoreSizeOfType(gen->datalayout, type) == 0;
+}
+
+// Delete every load and store of a zero-size value. Expression generation
+// reads and writes a value of any type alike, but one of no size moves no
+// bytes, and LLVM's address sanitizer checks such an access as touching the
+// byte at the address and the one before it, so that one at either edge of a
+// heap block is reported though nothing is read or written. A load's uses
+// take the zero value, which is the only value its type has
+static void genlDropZeroAccesses(GenState *gen) {
+    for (LLVMValueRef fn = LLVMGetFirstFunction(gen->module); fn; fn = LLVMGetNextFunction(fn)) {
+        for (LLVMBasicBlockRef bb = LLVMGetFirstBasicBlock(fn); bb; bb = LLVMGetNextBasicBlock(bb)) {
+            LLVMValueRef next;
+            for (LLVMValueRef inst = LLVMGetFirstInstruction(bb); inst; inst = next) {
+                next = LLVMGetNextInstruction(inst);
+                if (LLVMIsALoadInst(inst) && genlIsZeroSize(gen, LLVMTypeOf(inst)))
+                    LLVMReplaceAllUsesWith(inst, LLVMConstNull(LLVMTypeOf(inst)));
+                else if (!(LLVMIsAStoreInst(inst) && genlIsZeroSize(gen, LLVMTypeOf(LLVMGetOperand(inst, 0)))))
+                    continue;
+                LLVMInstructionEraseFromParent(inst);
+            }
+        }
+    }
+}
+
 // Generate IR nodes into LLVM IR using LLVM
 void genpgm(GenState *gen, ProgramNode *pgm) {
     char *err;
@@ -3408,6 +3436,9 @@ void genpgm(GenState *gen, ProgramNode *pgm) {
     // not legal and its own pipeline breaks every aggregate into scalars
     if (!gen->opt->gpu)
         genlAggCopies(gen);
+
+    // No load or store of a zero-size value is left, on any target
+    genlDropZeroAccesses(gen);
 
     // Verify generated IR
     if (gen->opt->verify) {
