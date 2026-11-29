@@ -2842,30 +2842,38 @@ static int pwStoreDepth(INode *arg, INode *parmtype) {
 
 // What of 'carried', what the argument at 'at' carries, the callee may store in
 // what that same argument borrows: 'link(&mut c)' may leave '&mut c' in 'c',
-// which then holds a loan of itself. Only where a type borrowed there may hold a
-// borrow of itself (itypeSelfHoldDepth), and where the signature's lifetimes let
-// the borrow into what it points at ('pointee', pwArgCarries). One borrow deep,
-// only what the argument borrows itself (its near loans): what that already
-// holds is there. Deeper, the callee may move a borrow from one place the
-// argument reaches into another. A borrow of a part of the value stored in it is
+// which then holds a loan of itself. Only the borrows the argument hands over
+// (its near loans: what it already holds is there), only where a type borrowed
+// there may hold a borrow of itself (itypeHandsSelfBorrow), and only where the
+// callee's body may put one there: the parameter's own lifetime flows to one its
+// pointee holds, or one name ties them, as loanStoredApart asks of that body
+// ('callsig' is the signature called, whether or not it names lifetimes, which
+// 'sig' says). A borrow of an arena is not asked: what is stored in an arena's
+// node is the arena's own. A borrow of a part of the value, stored in it, is
 // refused in the callee's body (ErrorSelfStore); the whole borrow it was given
 // is not, so its caller holds the loan.
-static PathSet *pwSelfStored(FnSigNode *sig, uint32_t at, INode *argtype, INode *pointee, PathSet *carried,
+static PathSet *pwSelfStored(FnSigNode *callsig, FnSigNode *sig, uint32_t at, INode *argtype, PathSet *carried,
         int globalonly) {
-    if (carried == NULL)
+    if (carried == NULL || callsig == NULL || at >= callsig->parms->used || !itypeHandsSelfBorrow(argtype))
         return NULL;
-    int depth = itypeSelfHoldDepth(argtype);
-    if (depth == 0)
-        return NULL;
-    PathSet *kept = carried;
-    if (depth == 1) {
-        for (uint32_t k = 0; k < carried->cnt; ++k) {
-            if (carried->ids[k] & LoanFar)
-                kept = pathSetWithout(kept, carried->ids[k]);
-        }
+    PathSet *near = carried;
+    for (uint32_t k = 0; k < carried->cnt; ++k) {
+        INode *roottype = iexpGetTypeDcl((INode *)pathVars[loanRoot(loanOf(carried->ids[k]))].var);
+        if (pwIsBorrowed(roottype) && roottype->tag == RefTag)
+            roottype = ((RefNode *)roottype)->vtexp;
+        if ((carried->ids[k] & LoanFar) || pwIsNoLoanMut(roottype))
+            near = pathSetWithout(near, carried->ids[k]);
     }
-    kept = pwArgCarriesTo(sig, at, pointee, kept, globalonly);
-    return kept && kept->cnt ? kept : NULL;
+    INode *parmtype = ((IExpNode *)nodesGet(callsig->parms, at))->vtype;
+    INode *pointee = lifePointee(parmtype);
+    if (!lifeIsOwnBorrow(parmtype))
+        near = pwArgCarriesTo(sig, at, pointee, near, globalonly);
+    else if (lifePartFlowsSlots(callsig, parmtype, LifePartOwn, pointee, LifeAllSlots, 0)
+            || (loanSameOwnName(parmtype, parmtype) && lifeHolds(pointee, NULL)))
+        near = pwArgCarriesTo(NULL, at, pointee, near, globalonly);
+    else
+        return NULL;
+    return near && near->cnt ? near : NULL;
 }
 
 // The question a call asks of its arguments (pwCallStores), asked of any parts
@@ -2951,7 +2959,7 @@ static PathSet *pwPartsStore(INode *node, INode **parts, PathSet **argsets, uint
         // A call's argument stored in what it borrows
         PathSet *self = NULL;
         if (how == LoanEscapeCall && !arenaplace && !arenaparm)
-            self = pwSelfStored(sig, at, argtype, pointee, argsets[at], globalonly);
+            self = pwSelfStored(callsig, sig, at, argtype, argsets[at], globalonly);
         for (uint32_t i = 0; i < nargs; ++i) {
             if (i == at || argsets[i] == NULL || (arenaplace && pwParmBorrowed(arenameth, i)))
                 continue;

@@ -2277,7 +2277,7 @@ void flowGateCallAsk(FlowState *fstate, Nodes *args) {
     // A callee may store an argument's own borrow in what it borrows
     // ('link(&mut c)', pwSelfStored)
     for (nodesFor(args, cnt, argsp)) {
-        if (itypeSelfHoldDepth(((IExpNode *)*argsp)->vtype)) {
+        if (itypeHandsSelfBorrow(((IExpNode *)*argsp)->vtype)) {
             fstate->gate |= FlowGateStore;
             return;
         }
