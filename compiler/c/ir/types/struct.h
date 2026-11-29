@@ -314,6 +314,8 @@ void structLayoutExit(void);
 // queue of waiting member checks would otherwise hide from genericInstantiateEnter
 int structInstanceNest(TypeCheckState *pstate, INode *errnode);
 void structInstanceNote(TypeCheckState *pstate, INode *instance);
+// Check the body of one method of 'node' made after its members were checked (fnbody.h)
+void structBodyCheck(StructNode *node, FnDclNode *meth);
 // An instance whose members wait for a use (memlazy) is checked now: a call on it, or
 // a construction ('construct') made outside the member check that created it
 void structMembersUse(TypeCheckState *pstate, INode *type, int construct);

@@ -1527,6 +1527,7 @@ static void siFreeFn(FnDclNode *fn, void *vc) {
 static void siDemandFree(FnDclNode *fn, void *vc) {
     (void)vc;
     fnCallDemandCandidates((INode *)fn);
+    fnBodyDemandReach(fn);
 }
 
 static int siInferStruct(StructNode *st) {
@@ -1566,8 +1567,10 @@ static void siDemandMethods(StructNode *st) {
     INode **nodesp;
     uint32_t cnt;
     for (nodelistFor(&st->nodelist, cnt, nodesp)) {
-        if ((*nodesp)->tag == FnDclTag || (*nodesp)->tag == FnOverloadDclTag)
+        if ((*nodesp)->tag == FnDclTag || (*nodesp)->tag == FnOverloadDclTag) {
             fnCallDemandCandidates(*nodesp);
+            fnBodyDemandReachAll(*nodesp);
+        }
     }
     siEachFree(st, siDemandFree, NULL);
 }
@@ -1740,8 +1743,12 @@ static int siDemandCallee(INode *node, void *vc) {
     if (node->tag != FnCallTag || !isNameUseNode(((FnCallNode *)node)->objfn))
         return 0;
     INode *fn = ((NameUseNode *)((FnCallNode *)node)->objfn)->dclnode;
-    if (fn != NULL && fn->tag == FnDclTag && !(fn->flags & (TypeChecked | TypeChecking)) && siVisible((FnDclNode *)fn))
-        fnCallDemandCandidates(fn);
+    if (fn != NULL && fn->tag == FnDclTag && siVisible((FnDclNode *)fn)) {
+        if (!(fn->flags & (TypeChecked | TypeChecking)))
+            fnCallDemandCandidates(fn);
+        // Bodies not made yet, the callee's and what it calls in turn (fnbody.h)
+        fnBodyDemandReach((FnDclNode *)fn);
+    }
     return 0;
 }
 
@@ -1797,6 +1804,11 @@ void shapeDeclaredCheck(void) {
         // would show it; its own compile checked them
         if (siIsRecorded(st))
             continue;
+        // A check on the declaration, which asks for no body: an instance's is
+        // made only where every body is ('--allmethods', fnbody.h)
+        if (!fnBodyAll && itypeInstanceTypeArgs((INode *)st) != NULL)
+            continue;
+        siDemandMethods(st);
         if (siInferStruct(st) == SiNo)
             errorMsgNode((INode *)st, ErrorShapeMark,
                 "%s declares ShapeChanging, but the compiler finds nothing in its methods that makes it so: it is shape-changing when one method writes storage it owns (a pointer, or a field holding one) and one lends a borrow. A declaration only asserts what the compiler finds, so remove it, or make the methods say it.",
@@ -2142,6 +2154,7 @@ static int skMethod(FnDclNode *meth, StructNode *impl, char *why, size_t size, i
     }
     if (!siBodyReady(meth) && !structLayoutInFlight())
         fnCallDemandCandidates((INode *)meth);
+    fnBodyDemandReach(meth);
     if (!siBodyReady(meth)) {
         if (final && why)
             snprintf(why, size, "`%s` could not be read", &meth->namesym->namestr);

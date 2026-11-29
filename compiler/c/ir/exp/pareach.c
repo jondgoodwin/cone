@@ -1051,6 +1051,8 @@ static int parWalkGlobalWrites(INode *node, void *wp) {
 
 // Does this function, or one it calls whose body is here, write a shared 'var' global?
 static int parFnWritesGlobal(FnDclNode *fn, ParGlobalWalk *w) {
+    // Every body asked is made first: one not made is not one that writes nothing
+    fnBodyDemandReach(fn);
     ++parReachedGen;
     memset(w, 0, sizeof(*w));
     parReachedAdd(fn, 0);

@@ -29,6 +29,9 @@ FnDclNode *newFnDclNode(Name *namesym, uint16_t flags, INode *type, INode *val) 
     node->closure = NULL;
     node->generatedFor = NULL;
     node->gen = NULL;
+    node->later = NULL;
+    node->reachmark = 0;
+    node->reachdone = 0;
     return node;
 }
 
@@ -83,6 +86,9 @@ FnDclNode *cloneFnDclShell(FnDclNode *oldfn) {
     // kept them would be skipped by the guard in inodeTypeCheck.
     newnode->flags &= 0xffff - (TypeChecked | TypeChecking);
     newnode->dclinfo.facts &= 0xffff - DclBodyTyped;
+    newnode->later = NULL;
+    newnode->reachmark = 0;
+    newnode->reachdone = 0;
     // A generic method copied with its type -- into a generic type's instance,
     // or a trait's default into an implementer -- is still generic there, with
     // its own instances. It shares the original's type parameters, so its
@@ -104,6 +110,9 @@ FnDclNode *cloneFnDclShell(FnDclNode *oldfn) {
 // enclosing generic's, never these, and a name hooked to nothing would be
 // read as a substitution of nothing.
 void cloneFnDclFill(CloneState *cstate, FnDclNode *newnode, FnDclNode *oldfn) {
+    // A copy made from a method whose body is not made makes it first (fnbody.h)
+    if (oldfn->later)
+        fnBodyMake(oldfn);
     uint32_t dclpos = cloneDclPush();
     int generic = newnode->genericinfo != NULL;
     if (generic) {
@@ -143,7 +152,9 @@ void fnDclPrint(FnDclNode *node) {
     if (node->overloadsym)
         inodeFprint(" overload %s ", &node->overloadsym->namestr);
     inodePrintNode(node->vtype);
-    if (node->value) {
+    if (node->later)
+        inodeFprint(" {not made} ");
+    else if (node->value) {
         inodeFprint(" {} ");
         if (node->value->tag == BlockTag)
             inodePrintNL();
@@ -601,6 +612,18 @@ void fnDclTypeCheck(TypeCheckState *pstate, FnDclNode *fnnode) {
         || (pstate->typenode && pstate->typenode->tag == ModTraitTag))
         return;
 
+    // A generic type instance's method waits for a use to make its body (fnbody.h)
+    if (fnnode->later) {
+        fnBodyNoteCheckable(fnnode);
+        return;
+    }
+    fnDclBodyCheck(pstate, fnnode);
+}
+
+// Check the body of a function whose signature is checked
+void fnDclBodyCheck(TypeCheckState *pstate, FnDclNode *fnnode) {
+    int errorsOnEntry = errors;
+
     // Ensure self parameter on a method is (reference to) its enclosing type
     if (fnnode->flags & FlagMethFld) {
         INode *selfparm = nodesGet(((FnSigNode *)(fnnode->vtype))->parms, 0);
@@ -659,6 +682,8 @@ void fnDclTypeCheck(TypeCheckState *pstate, FnDclNode *fnnode) {
     narrowFnBegin(&svNarrow);
     int passedOverOnEntry = errorsPassedOver;
     inodeTypeCheck(pstate, &fnnode->value, noCareType);
+    // What the body refers to is made too, once everything is checked (fnbody.h)
+    fnBodyRoot((INode *)fnnode);
     narrowFnEnd(&svNarrow);
     lifeBrandFnEnd(&svBrands);
     pstate->scope = svScope;

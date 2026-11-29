@@ -109,6 +109,7 @@ add_executable(conec
 	compiler/c/ir/stmt/const.c
 	compiler/c/ir/stmt/continue.c
 	compiler/c/ir/stmt/fielddcl.c
+	compiler/c/ir/stmt/fnbody.c
 	compiler/c/ir/stmt/fndcl.c
 	compiler/c/ir/stmt/fold.c
 	compiler/c/ir/stmt/import.c

@@ -407,6 +407,9 @@ INode *cloneStructNode(CloneState *cstate, StructNode *node) {
     // and every original member mapped to its copy for cloneDclFix, and only
     // then are the bodies copied -- a body may name a member declared after it.
     // The map is popped with the copy: a later instance maps to its own members.
+    // A generic type instance's methods may wait for a use to be copied (fnbody.h)
+    int waitbodies = cstate->waitbodies;
+    cstate->waitbodies = 0;
     uint32_t dclpos = cloneDclPush();
     if (reenrich)
         structCloneEnrichAliases(cstate, node);
@@ -486,6 +489,7 @@ INode *cloneStructNode(CloneState *cstate, StructNode *node) {
     // An instance of a generic generator is a generator of its own
     if (yieldAny())
         yieldGenCloned(node, newnode);
+    FnBodyContext *context = waitbodies ? fnBodyContextNew(cstate) : NULL;
     INode **copyp = newnode->nodelist.nodes;
     for (nodelistFor(methods, cnt, nodesp)) {
         if (structMemberAbsent(absent, *nodesp))
@@ -496,8 +500,12 @@ INode *cloneStructNode(CloneState *cstate, StructNode *node) {
             cloneVarDclFill(cstate, (VarDclNode*)*copyp, (VarDclNode*)*nodesp);
         else if ((*nodesp)->tag == ConstDclTag)
             cloneConstDclFill(cstate, (ConstDclNode*)*copyp, (ConstDclNode*)*nodesp);
-        else if ((*nodesp)->tag != MacroDclTag && (*nodesp)->tag != AliasDclTag)
-            cloneFnDclFill(cstate, (FnDclNode*)*copyp, (FnDclNode*)*nodesp);
+        else if ((*nodesp)->tag != MacroDclTag && (*nodesp)->tag != AliasDclTag) {
+            if (context && fnBodyMayWait(node, (FnDclNode*)*nodesp))
+                fnBodyCloneLater(cstate, context, (FnDclNode*)*copyp, (FnDclNode*)*nodesp);
+            else
+                cloneFnDclFill(cstate, (FnDclNode*)*copyp, (FnDclNode*)*nodesp);
+        }
         if (late && structMemberAbsent(late, *nodesp)) {
             if (cstate->latepairs == NULL)
                 cstate->latepairs = newNodes(4);
@@ -3209,6 +3217,8 @@ static GcTraceState structGcTraceElements(StructNode *node, INode **elem, char *
     if (!declared)
         TRACE_FAIL("the cursor its 'gcTraceElements' gives must declare 'is Iterator[&mut E]', E the type of the values it holds");
     INode *next = iNsTypeFindFnField((INsTypeNode*)cursnode, nextName);
+    // Generation calls it by name, so no reference in a tree would make it (fnbody.h)
+    fnBodyQueue(next);
     FnSigNode *nextsig = next && next->tag == FnDclTag && ((FnDclNode*)next)->vtype
         ? (FnSigNode*)itypeGetTypeDcl(((FnDclNode*)next)->vtype) : NULL;
     if (nextsig == NULL || nextsig->tag != FnSigTag)
@@ -5305,6 +5315,28 @@ static void structCheckMembers(StructNode *node) {
     root->memerrbase = savedbase;
 }
 
+// Check the body of one method made after its type's members were checked
+// (fnbody.h), as its type's member check would have: an instance it makes is
+// noted as made by it, so a chain of them is bounded
+void structBodyCheck(StructNode *node, FnDclNode *meth) {
+    StructNode *savedcur = structMembersCur;
+    FnDclNode *savedmeth = structMembersMeth;
+    StructNode *root = structEnumRoot(node);
+    int savedbase = root->memerrbase;
+    root->memerrbase = errors;
+    structMembersCur = node;
+    structMembersMeth = meth;
+    TypeCheckState tstate;
+    tstate.typenode = (INode*)node;
+    tstate.fn = NULL;
+    tstate.scope = 0;
+    tstate.extend = NULL;
+    fnDclBodyCheck(&tstate, meth);
+    structMembersCur = savedcur;
+    structMembersMeth = savedmeth;
+    root->memerrbase = savedbase;
+}
+
 static void structCheckMembersBody(StructNode *node) {
     TypeCheckState tstate;
     tstate.typenode = (INode*)node;
@@ -6008,6 +6040,8 @@ static VtableImpl *structMapVtableImpl(StructNode *basenode, StructNode *strnode
             // type holds by folding satisfies the slot too, and the fields its
             // receiver is reached through are recorded for the slot's thunk
             nodesAdd(&impl->methfld, (INode*)strmeth);
+            // Every slot of a vtable built is referred to, dispatched or not (fnbody.h)
+            fnBodyQueue((INode*)strmeth);
             // A method folded from a body the type lends is reached by calling
             // the lending method first: the path is that one method, not fields
             FieldDclNode *lend = strbinding->tag == AliasDclTag ? structLendUseOf(strnode, meth->namesym) : NULL;
@@ -6016,6 +6050,7 @@ static VtableImpl *structMapVtableImpl(StructNode *basenode, StructNode *strnode
                 // An 'inline' method has no symbol for a slot to point at
                 if (lender == NULL || lender->tag != FnDclTag || (strmeth->flags & FlagInline))
                     return NULL;
+                fnBodyQueue(lender);
                 Nodes *lendpath = newNodes(1);
                 nodesAdd(&lendpath, lender);
                 nodesAdd(&impl->foldpaths, (INode*)lendpath);
