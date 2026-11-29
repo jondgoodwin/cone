@@ -1881,7 +1881,9 @@ static void skCollect(INode *type, int shared, SkWalk *w) {
     case ArrayRefTag:
     {
         RefNode *ref = (RefNode *)type;
-        if (shared && type->tag != ArrayRefTag && ref->region != NULL && regionIsOwning(ref->region))
+        // An 'opaq' owner gives no way to what it points at, so no borrow is through it
+        if (shared && type->tag != ArrayRefTag && ref->region != NULL && regionIsOwning(ref->region)
+                && (ref->perm == NULL || ref->perm == unknownType || itypeGetTypeDcl(ref->perm) != (INode *)opaqPerm))
             skSee(reshapeOwnerCont(type), 1, w->curOwner, w->curField, "an owner", w);
         // What is behind a virtual reference is not known, and has no type to walk
         if (type->tag == VirtRefTag)

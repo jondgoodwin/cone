@@ -2033,7 +2033,8 @@ locals, which only a call that reaches one of them is asked of):
   (`SiModeType`) of the method's body and its callees; for an owner, `reshapeStoreHits` answers yes
   to a store over an owner of the type or over a value holding one by value or through owners. The
   owner of the value whose method is running is such a place (Tests: `collection_flow_shapekeeping_owner`,
-  `collection_shapekeeping_owner_success`).
+  `collection_shapekeeping_owner_success`). An `opaq` owner is not listed: it gives no way to what it
+  points at, so no borrow is through it (an actor's handle holds one).
 - **A result tied to a virtual receiver (Bug 92, lane 461).** A method called through a virtual
   reference whose result carries the receiver's loan (an elided or named return tied to `self`) is
   lent like any receiver (`pwCall`, `pwShapeLent`), with the trait as the container
