@@ -357,6 +357,9 @@ static int castTraitIsCheck(CastNode *node) {
             errorMsgNode(node->typ, ErrorInvType, "Reference region/permission won't downcast safely this way");
             return 1;
         }
+        // As a variant's pattern: no '&uni' or '&imm' from a '&uni' others reach
+        if (borrowUniSharedRefused(node->exp, to->perm))
+            return 1;
     }
     Nodes *variants = castTraitVariants(enumdcl, trait);
     if (variants->used == 0) {
