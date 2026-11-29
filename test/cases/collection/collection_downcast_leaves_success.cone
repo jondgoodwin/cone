@@ -105,6 +105,48 @@ fn carriedField(e: &AnyError, zero: &i32) &i32 {
   return zero;
 }
 
+// The concrete value stored through a '&mut' parameter, here and handed on: used where it
+// lands, its own field and its handle may leave, and a view past the handle is copied out
+fn intoOption(h: &<Counter, out: &mut Option[&Holder]) {
+  if let Holder(c) = h { *out = Some[&Holder](c); }
+}
+
+fn passOn(h: &<Counter, out: &mut Option[&Holder]) { intoOption(h, out); }
+
+fn storedUsed(h: &<Counter) i32 {
+  var out: Option[&Holder] = None;
+  passOn(h, &mut out);
+  if let Some(c) = out {
+    let first = &(*c.rc)[0usize];
+    return *first + c.n;
+  }
+  return 0i32;
+}
+
+fn storedOwnField(h: &<Counter, zero: &i32) &i32 {
+  var out: Option[&Holder] = None;
+  intoOption(h, &mut out);
+  if let Some(c) = out { return &c.n; }
+  return zero;
+}
+
+fn storedHandle(h: &<Counter, other: &Rc[mut, List[i32]]) &Rc[mut, List[i32]] {
+  var out: Option[&Holder] = None;
+  intoOption(h, &mut out);
+  if let Some(c) = out { return &c.rc; }
+  return other;
+}
+
+// What a trait's method hands out is in its signature, so a callee that stores it through a
+// '&mut' parameter stores nothing held as narrowed
+fn putFirst(g: &<Firster, out: &mut &i32) { *out = g.first(); }
+
+fn storedFromMethod(g: &<Firster, zero: &i32) &i32 {
+  var out = zero;
+  putFirst(g, &mut out);
+  return out;
+}
+
 fn main() {
   let zero = 0i32;
   let h = Holder(Rc[mut, List[i32]](make(7i32)), 3i32, make(4i32));
@@ -130,4 +172,9 @@ fn main() {
   print <- "throughServer = ", *throughServer(&s), "\n";
   let e = AnyError.from(Carried(11i32));
   print <- "carriedField = ", *carriedField(&e, &zero), "\n";
+  print <- "storedUsed = ", storedUsed(r), "\n";
+  print <- "storedOwnField = ", *storedOwnField(r, &zero), "\n";
+  let sh = storedHandle(r, &spare);
+  print <- "storedHandle = ", (**sh)[0usize], "\n";
+  print <- "storedFromMethod = ", *storedFromMethod(gr, &zero), "\n";
 }
