@@ -1990,6 +1990,46 @@ static int pwLentByName(FnCallNode *call, uint32_t i, INode **parmtype) {
     return 1;
 }
 
+// Is a value of this type an owner, or does it hold one by value: what a store over it, or
+// over a part of it, frees? A raw pointer or a borrowed reference holds none here
+static int pwHoldsOwner(INode *type, int depth) {
+    if (type == NULL || depth > 8)
+        return type != NULL;
+    INode *dcl = itypeGetTypeDcl(type);
+    INode **nodesp;
+    uint32_t cnt;
+    switch (dcl->tag) {
+    case RefTag:
+    case ArrayRefTag:
+    case VirtRefTag:
+        return !pwIsBorrowed(dcl);
+    case ArrayTag:
+        return pwHoldsOwner(arrayElemType(dcl), depth + 1);
+    case TTupleTag:
+        for (nodesFor(((TupleNode *)dcl)->elems, cnt, nodesp)) {
+            if (pwHoldsOwner(*nodesp, depth + 1))
+                return 1;
+        }
+        return 0;
+    case StructTag: {
+        StructNode *st = (StructNode *)dcl;
+        for (nodelistFor(&st->fields, cnt, nodesp)) {
+            if (pwHoldsOwner(((IExpNode *)*nodesp)->vtype, depth + 1))
+                return 1;
+        }
+        if (st->derived) {
+            for (nodesFor(st->derived, cnt, nodesp)) {
+                if (pwHoldsOwner(*nodesp, depth + 1))
+                    return 1;
+            }
+        }
+        return 0;
+    }
+    default:
+        return 0;
+    }
+}
+
 // A holder's value dies -- at its scope's end, or stored over whole: if its
 // finalizer may read a borrow it holds, that is a use of the holder
 static void pwHolderDies(uint32_t var) {
@@ -4740,6 +4780,8 @@ static PathSet *pwReachOwned(FnCallNode *call, uint32_t argi, INode *ptype, INod
     INode *referent = pwReachParm(&r, ptype, 1);
     uint32_t nfound = 0;
     INode **found = (INode **)memAllocBlk((r.nconts + 1) * sizeof(INode *));
+    // Which of them the walk past a shared owner has given a loan already
+    uint8_t *given = (uint8_t *)memAllocBlk(r.nconts + 1);
     for (uint32_t k = 0; k < r.nconts; ++k) {
         INode *cont = pwReachConts[k];
         if (covered && cont == referent)
@@ -4747,8 +4789,8 @@ static PathSet *pwReachOwned(FnCallNode *call, uint32_t argi, INode *ptype, INod
         uint32_t d = 0;
         while (d < first->nconts && done[d] != cont)
             ++d;
-        if (d == first->nconts)
-            found[nfound++] = cont;
+        given[nfound] = d < first->nconts;
+        found[nfound++] = cont;
     }
     int handed = r.handed != NULL && r.handed != first->handed;
     for (; i < carried->cnt; ++i) {
@@ -4758,8 +4800,20 @@ static PathSet *pwReachOwned(FnCallNode *call, uint32_t argi, INode *ptype, INod
         // Everything but an owner is only where the argument's own place is left writable,
         // and the lending does not follow it
         int others = !followed && loanLeavesWriters(base);
+        // An owner given one is given another of this loan where the place is shared: that
+        // one is of the argument's first loan, a caller's where the argument is a parameter,
+        // which a store by the parameter's own name is not asked of
+        int shared = !fixed && !(carried->ids[i] & LoanFar) && loanSharedWriters(base);
         for (uint32_t k = 0; k < nfound; ++k) {
-            if (others || (!fixed && reshapeIsOwner(found[k])))
+            int owner = !fixed && reshapeIsOwner(found[k]);
+            // The walk counts every owner of a trait object, whose contents are unknown. One
+            // held deeper than the argument's referent is counted for this only where the
+            // result is a trait object's, or the trait's methods or fields could give it
+            if (owner && !others && found[k]->tag == VirtRefTag && !r.any && found[k] != referent) {
+                INode *trait = itypeGetTypeDcl(((RefNode *)found[k])->vtexp);
+                owner = pwTraitCouldGive(trait, wanted, NULL);
+            }
+            if (given[k] ? owner && shared : others || owner)
                 pwReachLoan(call, argi, found[k], base, store, 1, &result);
         }
         if (handed && others) {
@@ -4997,7 +5051,10 @@ static PathSet *pwCall(FnCallNode *call) {
             carried = pwLendRef(argsp, parmtype, 0, 0, &lentpl[argi], &lentloan[argi], &access);
             lentcnt[argi] = lentcont;
         }
-        else if (carries && pathLoans && pwLentByName(call, argi, &parmtype)) {
+        // (and where it may only be stored from, a reference to what holds an owner: the
+        // loan of the place is what an owner it holds is given one beside, pwReachOwned)
+        else if (handsout && pathLoans && pwLentByName(call, argi, &parmtype)
+                && (carries || pwHoldsOwner(((RefNode *)parmtype)->vtexp, 0))) {
             int access;
             carried = pwLendRef(argsp, parmtype, 0, 0, &lentpl[argi], &lentloan[argi], &access);
         }

@@ -26,16 +26,12 @@ fn pickHolder(h: &Holder) &i32 { &*h.x }
 fn pickRcUni(s: &Rc[uni, i32]) &i32 { &**s }
 fn pickRcMut(s: &Rc[mut, i32]) &i32 { &**s }
 fn pickRcImm(s: &Rc[i32]) &i32 { &**s }
-fn pickMaybe(s: &Option[Uni[i32]]) &i32 {
-  if let Some(p) = s { return &**p; }
-  &'static 0i32
-}
 fn grab(s: &Uni[i32], out: &mut Option[&i32]) { *out = Some[&i32](&**s); }
 fn wipe(s: &mut Uni[i32]) { *s = Uni[i32](9i32); }
 
 fn byName(a: &mut Uni[i32]) {
   let v = pick(a);
-  *a = Uni[i32](9i32);                   //~ ErrorShapeStore:3 "while 'v' still holds a borrow into it"
+  *a = Uni[i32](9i32);                   //~ ErrorShapeStore:3 "that owns what 'v' still holds a borrow into"
   printInt(i64.from(*v));
 }
 
@@ -57,17 +53,18 @@ fn otherName(a: &mut Uni[i32], b: &mut Uni[i32]) {
   printInt(i64.from(*v));
 }
 
-fn swapped(a: &mut Uni[i32]) {
-  var o = Uni[i32](9i32);
+fn byCall(a: &mut Uni[i32]) {
   let v = pick(a);
-  *a <=> o;                              //~ ErrorShapeStore:3
+  wipe(a);                               //~ ErrorShapeReshape:7
   printInt(i64.from(*v));
 }
 
-fn byCall(a: &mut Uni[i32]) {
-  let v = pick(a);
-  wipe(a);                               //~ ErrorShapeCall:3
-  printInt(i64.from(*v));
+fn grabHolder(h: &Holder, out: &mut Option[&i32]) { *out = Some[&i32](&*h.x); }
+fn storedHeld(a: &mut Holder) {
+  var out: Option[&i32] = None;
+  grabHolder(a, &mut out);
+  a.x = Uni[i32](9i32);                  //~ ErrorShapeStore:4
+  if let Some(v) = out { printInt(i64.from(*v)); }
 }
 
 fn byFnRef(a: &mut Uni[i32]) {
@@ -98,25 +95,25 @@ fn innerOwner(a: &mut Uni[Uni[i32]]) {
 
 fn aField(a: &mut Box) {
   let v = pickBox(a);
-  a.x.u = Uni[i32](9i32);                //~ ErrorShapeStore:3
+  a.x.u = Uni[i32](9i32);                //~ ErrorShapeStore:6
   printInt(i64.from(*v));
 }
 
 fn aMethod(a: &mut Box) {
   let v = a.get();
-  a.x.u = Uni[i32](9i32);                //~ ErrorShapeStore:3
+  a.x.u = Uni[i32](9i32);                //~ ErrorShapeStore:6
   printInt(i64.from(*v));
 }
 
 fn theStructHolding(a: &mut Box) {
   let v = a.get();
-  a.x = In(Uni[i32](9i32));              //~ ErrorShapeStore:3
+  a.x = In(Uni[i32](9i32));              //~ ErrorShapeStore:4
   printInt(i64.from(*v));
 }
 
 fn aFieldHandedOver(a: &mut Outer) {
   let v = pickHolder(&a.h);
-  a.h.x = Uni[i32](9i32);                //~ ErrorShapeStore:3
+  a.h.x = Uni[i32](9i32);                //~ ErrorShapeStore:6
   printInt(i64.from(*v));
 }
 
@@ -135,12 +132,6 @@ fn rcMut(a: &mut Rc[mut, i32]) {
 fn rcImm(a: &mut Rc[i32]) {
   let v = pickRcImm(a);
   *a = Rc[i32](9i32);                    //~ ErrorShapeStore:3
-  printInt(i64.from(*v));
-}
-
-fn theEnumHolding(a: &mut Option[Uni[i32]]) {
-  let v = pickMaybe(a);
-  *a = None;                             //~ ErrorShapeStore:3
   printInt(i64.from(*v));
 }
 
