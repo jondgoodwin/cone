@@ -804,6 +804,23 @@ static VarDclNode *pwNamedVar(INode *node) {
     return dcl && dcl->tag == VarDclTag ? (VarDclNode *)dcl : NULL;
 }
 
+// The copy flow typing makes of a shared reference it narrowed ('-narrow', or one
+// condition's own, FlagNarrowCopy) reads what the name points at when the copy is made.
+// Where the name has a stand-in, a store or call since the test may have pointed it at
+// another value, and the copy is the use that meets it. Pointed elsewhere after the copy
+// is made, the name is still read through the copy, where it pointed. '-narrow' is walked
+// as a value; a condition's own copy is walked as the place a member is reached through
+static void pwNarrowCopy(INode *node) {
+    if (!pathLoans || !(node->flags & FlagNarrowCopy))
+        return;
+    VarDclNode *var = pwNamedVar(((CastNode *)node)->exp);
+    if (var == NULL)
+        return;
+    uint32_t index = pathVar(var);
+    if (pathVars[index].narrow)
+        loanUse(pathVars[index].narrow, node);
+}
+
 // The loans a value read from this place carries, if its type carries any:
 // everything its root variable holds (holders are whole variables), but for
 // a field of a struct declaring lifetimes, what its slots hold (pwPlaceSlots).
@@ -1481,6 +1498,7 @@ static int pwPlace(INode **nodep, Place *pl, PathSet **base) {
         // a value makes, not a place of its own
         if (iexpGetTypeDcl(node)->tag == ArrayRefTag && pwIsOwnedLent((CastNode *)node))
             break;
+        pwNarrowCopy(node);
         return pwPlace(&((CastNode *)node)->exp, pl, base);
     case FldAccessTag:
     {
@@ -3796,20 +3814,6 @@ static void pwNarrowName(INode *site, VarDclNode *var, int keep) {
         holds = pathSetAdd(holds, loan);
     }
     pathSetFacts(stand, holds, pending);
-}
-
-// The copy flow typing makes of a shared reference it narrowed ('-narrow', or one
-// condition's own, FlagNarrowCopy) reads what the name points at when the copy is made.
-// Where the name has a stand-in, a store or call since the test may have pointed it at
-// another value, and the copy is the use that meets it. Pointed elsewhere after the copy
-// is made, the name is still read through the copy, where it pointed
-static void pwNarrowCopy(CastNode *cast) {
-    VarDclNode *var = pwNamedVar(cast->exp);
-    if (var == NULL)
-        return;
-    uint32_t index = pathVar(var);
-    if (pathVars[index].narrow)
-        loanUse(pathVars[index].narrow, (INode *)cast);
 }
 
 // A store over a field of the container itself ('r.buf = String()' while a borrow into 'r's own
@@ -6707,8 +6711,7 @@ static PathSet *pwValue(INode **nodep, int move) {
         if (iexpGetTypeDcl(node)->tag == PtrTag || iexpGetTypeDcl(((CastNode *)node)->exp)->tag == PtrTag)
             pwTieBlind = 1;
         if (pathLoans && castSumNarrows(node)) {
-            if (node->flags & FlagNarrowCopy)
-                pwNarrowCopy((CastNode *)node);
+            pwNarrowCopy(node);
             if (!(node->flags & FlagNarrowOwnBorrow))
                 return pwNarrowShared((CastNode *)node, 0);
             uint32_t alias = pwNarrowAliased((CastNode *)node);
