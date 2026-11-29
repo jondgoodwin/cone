@@ -117,8 +117,14 @@ Where several values must settle on one type (the arms of an `if` or `match`,
 a loop's breaks, an array literal's elements, a closure's returns),
 `itypeFindSuper` finds it. Two thin or virtual references go to
 `refFindSuper`, which refuses different regions. With one permission, the
-pointees meet at a base trait (`structRefFindSuper`), and the result is a thin
-borrow of lifetime 0 with no name. With two permissions, `refPermJoin` joins
+pointees meet at a base trait (`structRefFindSuper`) only where both are thin
+borrows and each pointee is one of the trait named (the first's immediate base,
+so a type further down another branch of the tree is refused), and the result
+is a thin borrow of lifetime 0 with no name. Owners and virtual references of
+two types are not joined: a thin owner of a trait has no way to release the
+value, and the join is never a virtual one. `refNoSuperWhy` words that refusal.
+The permission is not asked, so a `&mut` meet at a base trait is accepted where
+the written type `&mut Trait` is not. With two permissions, `refPermJoin` joins
 them only if they are of one region (two borrows, or two owners of one region
 ref) and nothing else differs: the same pointee, the same virtual marks and
 bound, and neither a key. Two slices (`ArrayRefTag`) go to `refPermJoin`
@@ -800,6 +806,17 @@ never reaches the `&uni` through a shared path, is not refused. The route in for
 transitions the `uni` to `mut`, is not built. `ref_typecheck_uni_field_shared`,
 `ref_typecheck_uni_elem_shared` and `ref_typecheck_uni_container_shared` pin the refusals and the allowed forms;
 `ref_viewpoint_borrowed` and `ref_uni_elem_held` what runs.
+
+**A `&uni` that is not a field or element is held to the same path, less
+strictly.** `*r` for an `r` of `& &uni T`, `&mut &uni T` or `&imm &uni T` may be
+read and lent, but others may name the same `&uni`. `iexpViewpointPerm` reads it
+as `mut` through a writable reference that is not `uni` (as `ro` through one that
+only reads), so a written `&uni **r` or `&imm **r` is `ErrorBadPerm`. A borrow
+made by being wanted (`borrowUniReborrows`) is not made as `&uni`, nor as
+`&imm` unless the link is `&imm`, so the `&uni` is taken by value, a move out
+through a borrow (`ErrorMoveOut`; [type-check-reasoning](../phases/type-check-reasoning.md)).
+`ref_flow_uni_copy_out` and `ref_typecheck_uni_lend_shared` pin the refusals,
+`ref_uni_lend_shared` what runs.
 
 **The lifetime of a borrow is that of the place borrowed**, which
 `iexpGetLvalInfo` computes for every borrow, written or injected

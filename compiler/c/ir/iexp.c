@@ -838,8 +838,12 @@ int iexpMultiInfer(INode *expectType, INode **maybeType, INode **from) {
                 if (closureInferring)
                     errorMsgNode(*from, ErrorClosureRet,
                         "The paths of this closure give different types, so its return type cannot be read off them: write the closure's return type, as in 'fn (x: i32) i32 { ... }'.");
-                else
-                    errorMsgNode(*from, ErrorInvType, "Branch's expression type inconsistent with other branches.");
+                else {
+                    char why[600];
+                    INode *sofar = itypeGetTypeDcl(*maybeType);
+                    errorMsgNode(*from, ErrorInvType, "Branch's expression type inconsistent with other branches.%s",
+                        sofar->tag == RefTag || sofar->tag == VirtRefTag ? refNoSuperWhy(why, sizeof(why), sofar, fromType) : "");
+                }
                 return NoMatch;
             }
         }
@@ -1083,12 +1087,17 @@ int iexpReachWrites(INode *lval) {
 // not reached through a borrow (a variable, or a field of a value held by value:
 // it holds the reference as its own), one reached through references that all
 // grant write, and a reference that already grants no write keep the reference's.
+// One exception to keeping it: a '&uni' held in a place reached through a
+// reference that writes but is not 'uni' ('*r' for an 'r &mut &uni List') is a
+// '&mut', since others may reach the same place: it lends '&mut' and no '&uni'.
 static INode *iexpViewpointPerm(INode *refexp, INode *refperm) {
     if (!(permGetFlags(refperm) & MayWrite) || permIsLock(refperm))
         return refperm;
-    if (!iexpPathThroughBorrow(refexp) || iexpReachWrites(refexp))
-        return refperm;
-    return (INode*)roPerm;
+    if (iexpPathThroughBorrow(refexp) && !iexpReachWrites(refexp))
+        return (INode*)roPerm;
+    if (itypeGetTypeDcl(refperm) == (INode*)uniPerm && iexpPathNonUniLink(refexp))
+        return (INode*)mutPerm;
+    return refperm;
 }
 
 // Extract lval variable, scope and overall permission from lval, for a borrow
