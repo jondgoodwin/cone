@@ -804,6 +804,23 @@ static VarDclNode *pwNamedVar(INode *node) {
     return dcl && dcl->tag == VarDclTag ? (VarDclNode *)dcl : NULL;
 }
 
+// The copy flow typing makes of a shared reference it narrowed ('-narrow', or one
+// condition's own, FlagNarrowCopy) reads what the name points at when the copy is made.
+// Where the name has a stand-in, a store or call since the test may have pointed it at
+// another value, and the copy is the use that meets it. Pointed elsewhere after the copy
+// is made, the name is still read through the copy, where it pointed. '-narrow' is walked
+// as a value; a condition's own copy is walked as the place a member is reached through
+static void pwNarrowCopy(INode *node) {
+    if (!pathLoans || !(node->flags & FlagNarrowCopy))
+        return;
+    VarDclNode *var = pwNamedVar(((CastNode *)node)->exp);
+    if (var == NULL)
+        return;
+    uint32_t index = pathVar(var);
+    if (pathVars[index].narrow)
+        loanUse(pathVars[index].narrow, node);
+}
+
 // The loans a value read from this place carries, if its type carries any:
 // everything its root variable holds (holders are whole variables), but for
 // a field of a struct declaring lifetimes, what its slots hold (pwPlaceSlots).
@@ -1481,6 +1498,7 @@ static int pwPlace(INode **nodep, Place *pl, PathSet **base) {
         // a value makes, not a place of its own
         if (iexpGetTypeDcl(node)->tag == ArrayRefTag && pwIsOwnedLent((CastNode *)node))
             break;
+        pwNarrowCopy(node);
         return pwPlace(&((CastNode *)node)->exp, pl, base);
     case FldAccessTag:
     {
@@ -3746,8 +3764,10 @@ static PathSet *pwNarrowShared(CastNode *cast, uint32_t alias) {
 // itself ('&mut p'), it can point the name elsewhere as well ('*r = other'), so the
 // stand-in holds a second loan, of the variable, marked with the reference's type as an
 // owner's is: a store of such a reference over it, or a call that may, is a change too.
-// Only the name's uses meet that one (pwNarrowCarried). 'keep': the narrowing rests on
-// earlier tests too, whose loans stay
+// Only the name's uses meet that one (pwNarrowCarried). A shared reference's name is read
+// through a copy of the reference, which is followed as a narrowed reference (pwNarrowShared),
+// so its stand-in holds only the loan of the variable, which the making of the copy uses
+// (pwNarrowCopy). 'keep': the narrowing rests on earlier tests too, whose loans stay
 static void pwNarrowName(INode *site, VarDclNode *var, int keep) {
     if (!pathLoans)
         return;
@@ -3761,11 +3781,12 @@ static void pwNarrowName(INode *site, VarDclNode *var, int keep) {
         reftype = type;
         type = itypeGetTypeDcl(((RefNode *)type)->vtexp);
     }
-    uint32_t alias = loanMutAliasAt(&pl);
-    // (a borrow of the variable itself is among those 'pl' finds, so there is an 'alias')
+    int shared = site->tag == IsTag && (site->flags & FlagNarrowShared);
+    uint32_t alias = shared ? 0 : loanMutAliasAt(&pl);
+    // (a borrow of the variable itself is among those 'pl' finds)
     uint32_t repoint = reftype ? loanMutAliasAt(&self) : 0;
     uint32_t stand = pathVars[index].narrow;
-    if (!alias && !stand)
+    if (!alias && !repoint && !stand)
         return;
     if (!stand) {
         VarDclNode *dcl = newVarDclFull(var->namesym, VarDclTag, var->vtype, (INode *)immPerm, NULL);
@@ -5078,7 +5099,121 @@ static void pwRecvShapeLent(FnCallNode *call, Place *recvpl, uint32_t recvloan) 
     }
 }
 
+// The borrowed references that write, or that promise no change, which a value of a type
+// may hand a callee. A '&' ('ro') promises neither and is not counted
+enum PwWays {
+    PwWayWrites = 1,    // it holds a borrowed reference that may write
+    PwWayUni = 2,       // it holds a '&uni'
+    PwWayBeyond = 4,    // such a reference it holds, or an '&imm', points at what holds a '&uni', at any depth
+    PwWayImm = 8,       // it holds an '&imm' borrow, written so or by default ('&str')
+};
+
+// Past this many types within types the answer is what was found above them
+#define PwWayDepth 12
+
+// The structs being asked, so a type that reaches itself is asked once on each way down
+static StructNode *pwWaysAsking[PwWayDepth + 1];
+static int pwWaysNest = 0;
+
+static int pwWays(INode *type, int depth) {
+    if (type == NULL || depth > PwWayDepth || !isTypeNode(type))
+        return 0;
+    INode *dcl = itypeGetTypeDcl(type);
+    int ways = 0;
+    INode **nodesp;
+    uint32_t cnt;
+    switch (dcl->tag) {
+    case RefTag:
+    case ArrayRefTag:
+    case VirtRefTag:
+    {
+        RefNode *ref = (RefNode *)dcl;
+        // What an owner points at is held by whoever holds the owner
+        if (!pwIsBorrowed(dcl))
+            return pwWays(ref->vtexp, depth + 1);
+        switch (loanBorrowAccess(ref->perm)) {
+        case AccessBorrowUni:
+            ways = PwWayWrites | PwWayUni;
+            break;
+        case AccessBorrowMut:
+            ways = PwWayWrites;
+            break;
+        case AccessBorrowImm:
+            ways = PwWayImm;
+            break;
+        default:
+            return 0;
+        }
+        if (dcl->tag != VirtRefTag && (pwWays(ref->vtexp, depth + 1) & (PwWayUni | PwWayBeyond)))
+            ways |= PwWayBeyond;
+        return ways;
+    }
+    case ArrayTag:
+        return pwWays(arrayElemType(dcl), depth + 1);
+    case TTupleTag:
+        for (nodesFor(((TupleNode *)dcl)->elems, cnt, nodesp))
+            ways |= pwWays(*nodesp, depth + 1);
+        return ways;
+    case StructTag:
+    {
+        StructNode *st = (StructNode *)dcl;
+        if (!pwCarries(dcl) || pwWaysNest > PwWayDepth)
+            return 0;
+        for (int i = 0; i < pwWaysNest; ++i) {
+            if (pwWaysAsking[i] == st)
+                return 0;
+        }
+        pwWaysAsking[pwWaysNest++] = st;
+        for (nodelistFor(&st->fields, cnt, nodesp))
+            ways |= pwWays(((IExpNode *)*nodesp)->vtype, depth + 1);
+        // An enum holds whichever of its variants the value is
+        if (st->derived) {
+            for (nodesFor(st->derived, cnt, nodesp))
+                ways |= pwWays(*nodesp, depth + 1);
+        }
+        --pwWaysNest;
+        return ways;
+    }
+    default:
+        return 0;
+    }
+}
+
+// Refuse a call handed two ways to one value where one of them is by a '&uni' and they
+// both write ('g(&mut r, &mut *r)' for 'r &uni List'), or one writes and the other is
+// '&imm': the callee is checked as if what its '&uni' parameters point at, and what a
+// '&uni' it can read reaches, were reached by no other
+static void pwArgsTwice(FnCallNode *call, FnDclNode *meth, PathSet **argsets, uint32_t nargs) {
+    uint32_t localways[8];
+    uint32_t *ways = nargs <= 8 ? localways : (uint32_t *)memAllocBlk(nargs * sizeof(uint32_t));
+    int uni = 0;
+    for (uint32_t i = 0; i < nargs; ++i) {
+        ways[i] = argsets[i] ? pwWays(iexpGetTypeDcl(nodesGet(call->args, i)), 0) : 0;
+        uni |= ways[i] & (PwWayUni | PwWayBeyond);
+    }
+    if (!uni)
+        return;
+    for (uint32_t j = 1; j < nargs; ++j) {
+        for (uint32_t i = 0; i < j; ++i) {
+            int writes = (ways[i] & ways[j] & PwWayWrites) != 0;
+            int frozen = !writes && (((ways[i] & PwWayWrites) && (ways[j] & PwWayImm))
+                    || ((ways[j] & PwWayWrites) && (ways[i] & PwWayImm)));
+            if (!writes && !frozen)
+                continue;
+            INode *node = nodesGet(call->args, j);
+            uint32_t anum = meth ? i : i + 1;
+            uint32_t bnum = meth ? j : j + 1;
+            if (loanArgsTwice(argsets[i], ways[i] & PwWayUni, ways[i] & PwWayBeyond, argsets[j],
+                    ways[j] & PwWayBeyond, frozen, node, anum, bnum)
+                    || loanArgsTwice(argsets[j], ways[j] & PwWayUni, ways[j] & PwWayBeyond, argsets[i],
+                    ways[i] & PwWayBeyond, frozen, node, bnum, anum))
+                return;
+        }
+    }
+}
+
 static PathSet *pwCall(FnCallNode *call) {
+    int errorsAtCall = errors;
     INode *objfn = call->objfn;
     // What a function value called holds, a closure's borrows, is reached by the call too
     PathSet *fnholds = NULL;
@@ -5196,6 +5331,10 @@ static PathSet *pwCall(FnCallNode *call) {
         else if (carries)
             result = pathSetUnion(result, pwArgCarriesTo(sig, i, rettype, gain, globalonly));
     }
+    // Not where walking the arguments already refused something ('two(&uni s[i], &uni s[j])'):
+    // that says it, and one fault is reported once
+    if (pathLoans && nargs > 1 && errors == errorsAtCall)
+        pwArgsTwice(call, meth, argsets, nargs);
     if (pathLoans && (sig || lifeStaticBoundSeen)) {
         // A signature naming no lifetime may still bound one by ''static'
         FnSigNode *callsig = sig ? sig : (FnSigNode *)iexpGetDerefTypeDcl(call->objfn);
@@ -6690,6 +6829,7 @@ static PathSet *pwValue(INode **nodep, int move) {
         if (iexpGetTypeDcl(node)->tag == PtrTag || iexpGetTypeDcl(((CastNode *)node)->exp)->tag == PtrTag)
             pwTieBlind = 1;
         if (pathLoans && castSumNarrows(node)) {
+            pwNarrowCopy(node);
             if (!(node->flags & FlagNarrowOwnBorrow))
                 return pwNarrowShared((CastNode *)node, 0);
             uint32_t alias = pwNarrowAliased((CastNode *)node);

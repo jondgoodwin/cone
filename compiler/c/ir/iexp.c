@@ -838,8 +838,12 @@ int iexpMultiInfer(INode *expectType, INode **maybeType, INode **from) {
                 if (closureInferring)
                     errorMsgNode(*from, ErrorClosureRet,
                         "The paths of this closure give different types, so its return type cannot be read off them: write the closure's return type, as in 'fn (x: i32) i32 { ... }'.");
-                else
-                    errorMsgNode(*from, ErrorInvType, "Branch's expression type inconsistent with other branches.");
+                else {
+                    char why[600];
+                    INode *sofar = itypeGetTypeDcl(*maybeType);
+                    errorMsgNode(*from, ErrorInvType, "Branch's expression type inconsistent with other branches.%s",
+                        sofar->tag == RefTag || sofar->tag == VirtRefTag ? refNoSuperWhy(why, sizeof(why), sofar, fromType) : "");
+                }
                 return NoMatch;
             }
         }

@@ -1665,7 +1665,7 @@ void flowLoadValue(FlowState *fstate, INode **nodep) {
             flowGateBoxed(fstate, *nodep);
             flowGateNarrow(fstate, *nodep);
         }
-        else if ((*nodep)->flags & FlagNarrowTest)
+        else if (((*nodep)->flags & (FlagNarrowTest | FlagNarrowShared)) == FlagNarrowTest)
             fstate->narrowname = 1;
         // A raw pointer made of a borrow carries no permission: what it
         // points at may be written through it (VarLendWritable)
