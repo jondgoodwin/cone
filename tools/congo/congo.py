@@ -2083,7 +2083,7 @@ def conec_command(command: list[str], lto: bool = False) -> list[str]:
     strip = ["--strip"] if STRIP_DEBUG[0] else []
     layout = ["--layout"] if LAYOUT[0] else []
     every = ["--allmethods"] if ALL_METHODS[0] else []
-    return [command[0], *defines, *strip, *layout, *every,*(["--lto"] if lto and LTO[0] else []), *command[1:]]
+    return [command[0], *defines, *every, *strip, *layout, *(["--lto"] if lto and LTO[0] else []), *command[1:]]
 
 
 def key_inputs(command: list[str], env: dict[str, str],
