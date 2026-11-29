@@ -45,6 +45,7 @@ typedef struct ModuleNode {
     Nodes *instdeps;         // An instance: the modules it follows in the init order besides its generic (pgmInstanceOrder); else NULL
     DclSpans *spans;         // Where each of its statements sits in its files, in the order parsed (dclspan.h); NULL for none
     uint16_t holdsexpanded;  // Whether it declares a body an importer expands (export.c): 0 not yet asked, 1 no, 2 yes
+    uint32_t globalsasked;   // How many of 'nodes' modDemandGlobals has passed
     uint8_t scratch;         // Made by the parser to read an untaken '#if' branch for its syntax (parsemeta.c): it keeps and binds nothing, and is dropped
 } ModuleNode;
 
@@ -62,6 +63,10 @@ void modHook(ModuleNode *oldmod, ModuleNode *newmod);
 // Whether a module is a generic module, or a submodule inside one: compiled
 // only as each instance's copy of it, never itself type checked or generated
 int modIsTemplate(ModuleNode *mod);
+
+// Where 'mod' (a function's module, or NULL) is the one the driver is checking,
+// type check its globals, and the statics of its structs, not yet checked
+void modDemandGlobals(ModuleNode *mod);
 
 // Put every name each of the program's modules holds by FOLDING into its
 // namespace: what its 'extends' and its imports admit, what its globals' 'use'
