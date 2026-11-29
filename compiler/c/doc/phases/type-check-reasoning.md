@@ -241,7 +241,10 @@ named by others, so it is not borrowed from as `&uni`, nor as `&imm` unless the
 link is `&imm` (`borrowUniHeldShared`). The answer is then no, and the `&uni`
 goes where it is wanted by value: a move out through a borrow, which flow refuses
 (`ErrorMoveOut`; through a `&`, the coercion has already reported
-`ErrorBadPerm`). A written borrow meets the same rule through the place's
+`ErrorBadPerm`). A variable the compiler makes to hold what a `match` or the like
+looks at asks for no permission, so it borrows what the path allows instead,
+`&mut` where every reference writes and else `&` (`borrowUniHeldLook`). A written
+borrow meets the same rule through the place's
 permission: `iexpViewpointPerm` reads a `&uni` held behind a writable reference
 that is not `uni` as `mut`, so `&uni **r` and `&imm **r` are `ErrorBadPerm`,
 while `&mut **r`, `&**r` and a store `**r = v` stay.
