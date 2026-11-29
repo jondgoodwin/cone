@@ -997,6 +997,14 @@ an `@unsized` enum are neither, and their references are thin.
   the next block's heap header: `region_body_bounds`). An `Array[T]`'s
   allocation takes only elements that copy (`typeLitAllocValue`: the elements move
   in only with a `List`'s `freeze`, which casts the slice of its block to the owner).
+  The source keeps its elements, so after the `memcpy` each element that is or
+  holds a counted owner is aliased once, in a loop over the count
+  (`genlEachElem` with `genlAliasElem`, as a fixed-size array's copy); any other
+  element type gets the `memcpy` alone, and a failed `trynew` aliases nothing. A
+  traced region finalizes an object by the record of one element, as it traces
+  it, so `typeLitNewAllocate` refuses it a body of elements that need finalizing
+  (`ErrorAllocValue`), as it refuses one of elements that hold traced
+  references.
 - **Release.** `genlRefPtr` takes word 0 wherever a pointer is wanted (the
   header, a trace, a null test); a nullable-pointer enum holding one tests word 0.
   The owner's death finalizes each element, in a loop over word 1, where the
