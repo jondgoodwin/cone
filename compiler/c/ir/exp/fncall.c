@@ -3509,7 +3509,8 @@ void fnCallOpAssgn(TypeCheckState *pstate, FnCallNode **nodep) {
         return;
     }
 
-    // A receiver that is a reference which moves is lent, not moved into 'tmp'
+    // A receiver that is a reference which moves, written so or left by
+    // borrowing '*x', is lent, not moved into 'tmp'
     borrowOpAssgnReferent(&callnode->objfn);
 
     // An operand holding an 'await', 'x += await f()', is made first, into a
@@ -5103,8 +5104,9 @@ static void fnCallOpAssgnMacro(TypeCheckState *pstate, FnCallNode **nodep, Macro
     INode *objtype = iexpGetTypeDcl(callnode->objfn);
     if (objtype->tag != RefTag)
         borrowMutRef(&callnode->objfn, objtype, newPermUseNode(mutPerm));
-    else
-        borrowOpAssgnReferent(&callnode->objfn);
+    // A receiver that is a reference which moves, written so or left by
+    // borrowing '*x', is lent, not moved into 'tmp'
+    borrowOpAssgnReferent(&callnode->objfn);
     VarDclNode *tmpvar = newVarDclFull(tempName, VarDclTag, ((IExpNode*)callnode->objfn)->vtype, (INode*)immPerm, callnode->objfn);
     inodeLexCopy((INode*)tmpvar, (INode*)callnode);
     // Built checked, as its initializer is: the expansion's 'self' is a use of
