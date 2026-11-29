@@ -2591,7 +2591,9 @@ void flowGateShapeAsk(FlowState *fstate, INode *node) {
     StructNode *st = (StructNode *)container;
     if (st->flags & (TraitType | EnumType))
         return;
-    if (st->lends != LendsShapeChanging && (st->lends != LendsLoaned || st->shapeinf == ShapeNo))
+    // (not the answer remembered for it, 'shapeinf': that is there only if something
+    // asked before this function was checked. Whether it changes shape is the walk's)
+    if (st->lends != LendsShapeChanging && st->lends != LendsLoaned)
         return;
     // A borrow of a plain local value's own place has no other name
     INode *place = recv;
