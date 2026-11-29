@@ -117,8 +117,14 @@ Where several values must settle on one type (the arms of an `if` or `match`,
 a loop's breaks, an array literal's elements, a closure's returns),
 `itypeFindSuper` finds it. Two thin or virtual references go to
 `refFindSuper`, which refuses different regions. With one permission, the
-pointees meet at a base trait (`structRefFindSuper`), and the result is a thin
-borrow of lifetime 0 with no name. With two permissions, `refPermJoin` joins
+pointees meet at a base trait (`structRefFindSuper`) only where both are thin
+borrows and each pointee is one of the trait named (the first's immediate base,
+so a type further down another branch of the tree is refused), and the result
+is a thin borrow of lifetime 0 with no name. Owners and virtual references of
+two types are not joined: a thin owner of a trait has no way to release the
+value, and the join is never a virtual one. `refNoSuperWhy` words that refusal.
+The permission is not asked, so a `&mut` meet at a base trait is accepted where
+the written type `&mut Trait` is not. With two permissions, `refPermJoin` joins
 them only if they are of one region (two borrows, or two owners of one region
 ref) and nothing else differs: the same pointee, the same virtual marks and
 bound, and neither a key. Two slices (`ArrayRefTag`) go to `refPermJoin`

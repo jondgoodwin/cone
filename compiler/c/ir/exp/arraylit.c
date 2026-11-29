@@ -209,8 +209,14 @@ static void arrayLitJoin(ArrayNode *arrlit, int literals, INode **matchtype, int
         if (itypeIsSame(((IExpNode*)*nodesp)->vtype, *matchtype))
             continue;
         INode *super = itypeFindSuper(*matchtype, ((IExpNode*)*nodesp)->vtype);
-        if (super == NULL)
-            errorMsgNode((INode*)*nodesp, ErrorBadArray, "Inconsistent type of array literal value");
+        if (super == NULL) {
+            char why[600] = "";
+            INode *sofar = itypeGetTypeDcl(*matchtype);
+            if (sofar->tag == RefTag || sofar->tag == VirtRefTag)
+                refNoSuperWhy(why, sizeof(why), sofar, ((IExpNode*)*nodesp)->vtype);
+            errorMsgNode((INode*)*nodesp, ErrorBadArray, "Inconsistent type of array literal value%s%s",
+                why[0] ? "." : "", why);
+        }
         else {
             *matchtype = super;
             *metatsuper = 1;
