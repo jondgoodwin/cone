@@ -22,8 +22,11 @@
 //   - EDGE WEIGHT w = smoothstep((s + outward) / (inward + outward)) clamped to 0..1: 1 from 'inward' inside the line to 0
 //     'outward' outside it (Footprint's rule in displaceonto.cone). With both widths 0, w is 1 inside and on the line and 0
 //     outside.
-//   - TARGET T = -depth * (1 - smoothstep(s / band)) for s in [0, band]: -depth at the line, 0 at 'band' in from it; 0 deeper
-//     inside, and 0 outside (s < 0), so the band sits only inside the line. With band 0, T = 0.
+//   - TARGET T, continuous across the line: T = -depth * (1 - smoothstep(s / band)) for s in [0, band]: -depth at the line, 0
+//     at 'band' in from it; 0 deeper inside. Outside, T = -depth * smoothstep((s + outward) / outward) for s in [-outward, 0):
+//     -depth at the line again, falling to 0 at 'outward' out from it; 0 beyond. So there is no jump at the line, where the
+//     edge weight is about a half (a jump there is a wall no refinement can smooth). With outward 0 (or depth 0) T = 0 for
+//     s < 0, as it was before this rule; with band 0 there is no band at all, so T = 0 everywhere.
 //   - REACH FACTOR r = 1 for |d| up to reach / 2, falling by a smoothstep to 0 at |d| = reach, 0 beyond: only the sheet
 //     within 'reach' of the plane (either side) moves. A sheet on the other side of a body is further away, so it never
 //     moves even where its projection is inside the outline.
@@ -228,10 +231,14 @@ fn flatOffset(f: &FlatField, p: Vec3) Vec3 {
   }
   if !(w > 0.) { return zero; }
   var target: f32 = 0.;
-  if nr.s >= 0. {
-    let band = flAt(&f.bnd, n, nr.seg, nr.t);
-    if band > 0. && nr.s < band {
-      target = 0. - flAt(&f.dep, n, nr.seg, nr.t) * (1. - flStep(nr.s / band));
+  let band = flAt(&f.bnd, n, nr.seg, nr.t);
+  if band > 0. {
+    if nr.s >= 0. {
+      if nr.s < band {
+        target = 0. - flAt(&f.dep, n, nr.seg, nr.t) * (1. - flStep(nr.s / band));
+      }
+    } else if outw > 0. && nr.s > 0. - outw {
+      target = 0. - flAt(&f.dep, n, nr.seg, nr.t) * flStep((nr.s + outw) / outw);
     }
   }
   let h = w * r * (target - d);
