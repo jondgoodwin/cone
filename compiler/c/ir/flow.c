@@ -1424,6 +1424,13 @@ static int flowIsTemp(INode *node) {
     case AbsenceTag:
     case UnknownTag:
         return 0;
+    // A compound assignment's value is what it stored, which its target keeps:
+    // a move type has no second owner to give a temporary, whose end would
+    // finalize it under the target
+    case BlockTag:
+        if ((node->flags & FlagOpAssgnBlk) && iexpIsMove(node))
+            return 0;
+        break;
     case FnCallTag:
         if (fnCallIsNever(node))
             return 0;
