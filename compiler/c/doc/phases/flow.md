@@ -1030,7 +1030,7 @@ local lent whole has -- it can reach a collection only through a reference it ho
 does not apply to a local the loan points into (`reshapeCall`'s `mine`). In that
 mode (`reshapeReachMode`) an owning virtual reference, which names no lifetime and so
 holds no borrow of a local, is not followed. A read-only reference is followed to the
-shared `mut` owners it holds and to the writable borrows (`&mut`, `&uni`) it holds,
+shared `mut` owners it holds and to the `&mut` borrows it holds,
 both marked `ReachSharedOwner`, since each can be copied out and written through
 (`let q = *x; *q = ..` on a `& &mut List`, or `let q = g.m` on a `&Guard`). Two more
 cases an exclusive loan covered: an access that changes a collection *held by value*

@@ -174,8 +174,9 @@ static void rcWalk(INode *type, int ind) {
         // the walk stays 'owned' through it (ReachOwned); a borrow does not
         int owning = ref->region && itypeGetTypeDcl(ref->region) != borrowRef;
         int sharedown = owning && (pflags & MayAliasWrite);
-        // A writable borrow that is not the argument itself, but held by what is handed over
-        int heldwriter = !owning && (pflags & MayWrite) && type != rcRoot;
+        // A writable borrow that is not the argument itself, but held by what is handed over.
+        // Not a '&uni': it moves, so a read-only view of it gives no copy to write through
+        int heldwriter = !owning && (pflags & MayWrite) && perm != (INode *)uniPerm && type != rcRoot;
         // A read-only reference cannot write what it reaches, however many others may; but
         // a writable borrow it reaches (a field of a struct it points at: 'Guard' holding a
         // '&mut List') can be copied out and written through, and is followed. So is a shared
