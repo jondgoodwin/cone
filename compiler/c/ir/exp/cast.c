@@ -790,7 +790,7 @@ CastNode *castNarrowRef(INode *exp, RefNode *to) {
     CastNode *cast = newRecastNode(exp, (INode *)to);
     inodeLexCopy((INode *)cast, exp);
     cast->vtype = (INode *)to;
-    cast->flags |= FlagMatchChecked;
+    cast->flags |= FlagMatchChecked | FlagNarrowCopy;
     castSumInterior(cast, (RefNode *)iexpGetTypeDcl(exp), to);
     return cast;
 }
