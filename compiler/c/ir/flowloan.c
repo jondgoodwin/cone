@@ -2218,6 +2218,16 @@ static int loanReportOnce(INode *node) {
     return 1;
 }
 
+// Does this set entry say where a reference holding it points: at a variable's
+// own storage, borrowed so as to write it ('r = &mut s')? A borrow it holds
+// made through another reference does not, nor one that only keeps its source
+// alive or is reached by a shared path, as what an arena lends is
+static int loanPointsAt(uint32_t entry) {
+    Loan *loan = &loans[loanOf(entry)];
+    return !(entry & LoanFar) && loan->kind != LoanCaller && loan->writes && !loan->place.deref
+        && !loan->place.shared;
+}
+
 // A loan, of those 'var' holds now, of a place within 'part' that lending 'part'
 // as 'access' conflicts with, or 0. A loan the shape check follows (an alias loan
 // of a view into a collection, an owner or a variant) is left to it: it asks each
@@ -2239,11 +2249,10 @@ static uint32_t loanHeldWithin(uint32_t var, Place *part, int access) {
             continue;
         if (at->var == part->var && at->deref == part->deref && part->nsteps <= at->nsteps && placeOverlaps(part, at))
             return id;
-        PathSet *way = at->deref ? loan->way : NULL;
+        PathSet *way = at->deref && !part->deref ? loan->way : NULL;
         for (uint32_t w = 0; way && w < way->cnt; ++w) {
             Loan *to = &loans[loanOf(way->ids[w])];
-            if ((way->ids[w] & LoanFar) || to->kind == LoanCaller || to->place.var != part->var
-                || to->place.deref != part->deref || to->place.far)
+            if (!loanPointsAt(way->ids[w]) || to->place.var != part->var)
                 continue;
             // The path past the reference is past the place it borrows
             Place whole = to->place;
@@ -2270,7 +2279,7 @@ void loanSelfLent(INode *site, Place *pl, int access) {
     PathSet *way = pl->deref ? pathVars[pl->var].holds : NULL;
     for (uint32_t w = 0; id == 0 && way && w < way->cnt; ++w) {
         Loan *to = &loans[loanOf(way->ids[w])];
-        if ((way->ids[w] & LoanFar) || to->kind == LoanCaller || to->place.far || to->place.var == pl->var)
+        if (!loanPointsAt(way->ids[w]) || to->place.var == pl->var)
             continue;
         Place whole = to->place;
         for (uint8_t s = 0; s < pl->nsteps && whole.nsteps < PlaceMaxSteps; ++s)
