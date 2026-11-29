@@ -1668,6 +1668,21 @@ static PathSet *pwPlaceValue(INode **nodep, int move) {
     if (!moves && !loanVarIsMade(pathVars[pl.var].var) && !iexpIsMove(*nodep)
             && pwCopiesWriter(((IExpNode *)*nodep)->vtype))
         loanCopied(holds);
+    // A writing reference handed on as it is ('eat(r)', 'let q = r') lends what
+    // it points at, which may have come to borrow from itself since it was made
+    if (pathLoans && pwNamedVar(*nodep) && !loanVarIsMade(pathVars[pl.var].var)) {
+        INode *type = iexpGetTypeDcl(*nodep);
+        if (type->tag == RefTag && pwIsBorrowed(type) && pwCarries(((RefNode *)type)->vtexp)) {
+            int writable = loanBorrowAccess(((RefNode *)type)->perm);
+            Place at = pl;
+            at.deref = 1;
+            at.nsteps = 0;
+            at.far = 0;
+            at.referent = ((RefNode *)type)->vtexp;
+            if (writable == AccessBorrowMut || writable == AccessBorrowUni)
+                loanSelfLent(*nodep, &at, writable);
+        }
+    }
     // A holder moved away whole holds nothing here: its value, and the
     // finalizer that might read its borrows, went with the move
     if (moves && !pl.deref && pl.nsteps == 0 && pathVars[pl.var].holder)
@@ -1702,6 +1717,15 @@ static PathSet *pwLend(INode *site, Place *pl, INode *perm, int access, uint32_t
         return NULL;
     }
     pwAccess(pl, access, site);
+    // A reference that may write a value holding a borrow of itself (asked of the
+    // permission, a two-phase receiver being reserved as a read)
+    int writable = loanBorrowAccess(perm);
+    if (writable == AccessBorrowMut || writable == AccessBorrowUni) {
+        INode *reftype = iexpGetTypeDcl(site);
+        if ((reftype->tag == RefTag || reftype->tag == VirtRefTag || reftype->tag == ArrayRefTag)
+            && pwCarries(((RefNode *)reftype)->vtexp))
+            loanSelfLent(site, pl, writable);
+    }
     // A container declaring 'NoLoanMut' (an arena) never moves what it lent,
     // whatever is done to it, so a borrow of the container itself needs it only
     // alive, as a borrow through a shared path does: two '&mut a' may be live

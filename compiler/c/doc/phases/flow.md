@@ -1782,6 +1782,22 @@ own storage rests on no borrow, so `arr[bump(&mut arr)]` is accepted, as is a
 `List`'s own index, a method that reaches the storage after its argument. The
 gate marks a function for a lent or owned place indexed so (`flowGateIndex`).
 
+**A value that borrows from itself, lent writably.** A pending conflict fires
+at a later use of the holder by name, which a reference to the holder never
+shows: `s.held = s.buf.view(); s.m();` lets `m` replace `buf` and read `held`.
+So a lend that may write (a `mut` or `uni` borrow, asked of the permission, a
+two-phase receiver included) is itself the error where the value there holds a
+loan of a part of itself (`loanSelfLent`, from `pwLend`; `ErrorFrozen`). The
+part lent must contain the part borrowed, and its type must be able to carry a
+borrow: `&mut s.buf` or `&mut s.count` cannot reach `s.held`. Asked too of a
+writing reference handed on as it is (`eat(r)`, `let q = r`), whose target may
+have come to borrow from itself since, and through a reference the loan was made
+through (`r.held = r.buf.view()`). Left to others: an alias loan the shape check
+follows (a `mut` view into a collection, an owner or a variant), which it asks of
+every call and store, and a far loan, of what a borrow field points at. A field
+store ends no loan (`s.held = ""` leaves it held); storing over the whole value
+does. Not asked of a move of the value, which hands the borrow on with it.
+
 **An index that moves what it indexes.** In a variable's own storage nothing is lent,
 but moving the variable still takes what its elements own while its address is
 already made: `a[take(a)]`, `a` an array of owners, reaches what `take` freed. So
