@@ -255,7 +255,8 @@ Four uses make no reborrow, so each asks the same (`borrowUniSharedPlace`,
 - a coercion that builds a conversion, to a virtual reference, a slice or
   another type of reference (`iexpCoerce`'s `CastSubtype` and `ConvSubtype`),
   wanting `&uni` or `&imm`;
-- a pattern written `&uni` or `&imm` (`castIsTypeCheck`). A pattern that adopts
+- a pattern written `&uni` or `&imm`, a variant's (`castIsTypeCheck`) or a
+  trait's virtual reference (`castTraitIsCheck`). A pattern that adopts
   the matched reference (`castPatternAdoptRef`) adopts `&mut` or `&`, as the
   path allows, in place of the `&uni`;
 - an enum's method dispatched on the variant (`fnCallLowerTraitMethod`), where
