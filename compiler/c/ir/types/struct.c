@@ -5310,6 +5310,7 @@ static void structCheckMembers(StructNode *node) {
     structMembersCur = node;
     structMembersMeth = NULL;
     structCheckMembersBody(node);
+    shapeMakeWriters(node);
     structMembersCur = savedcur;
     structMembersMeth = savedmeth;
     root->memerrbase = savedbase;

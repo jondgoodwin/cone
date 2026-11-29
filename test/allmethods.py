@@ -40,10 +40,10 @@ REPO = HERE.parent
 DEFECT = re.compile(r"Compiler defect|Internal error|Error 1063:")
 
 
-def suite_programs():
+def suite_programs(groups: list[str]):
     codes = suite.parse_error_codes(REPO / "compiler" / "c" / "shared" / "error.h")
     for scenario in suite.discover(codes, []):
-        if scenario.source is None or scenario.category == "driver":
+        if scenario.source is None or scenario.category == "driver" or (groups and scenario.group not in groups):
             continue
         seen = set()
         for source in [*scenario.link, scenario.source]:
@@ -60,8 +60,8 @@ def suite_programs():
                 yield f"{scenario.name} {source.name} {' '.join(options)}".rstrip(), source, list(options)
 
 
-def tree_programs(tree: Path, extra: list[str]):
-    for folder in sorted(p for p in tree.iterdir() if p.is_dir()):
+def tree_programs(tree: Path, extra: list[str], only: list[str]):
+    for folder in sorted(p for p in tree.iterdir() if p.is_dir() and (not only or p.name in only)):
         sources = [folder / "src" / f"{folder.name}.cone"]
         for kind in ("tests", "examples"):
             sources += sorted((folder / kind).glob("*.cone"))
@@ -121,6 +121,7 @@ def main() -> int:
     parser.add_argument("--suite", action="store_true", help="the suite's scenarios (the default)")
     parser.add_argument("--packages", action="store_true", help="every package's root, tests and examples")
     parser.add_argument("--tree", type=Path, action="append", default=[], help="a folder of packages, such as pegasus3d")
+    parser.add_argument("--only", default="", help="only these suite groups or package folders, comma-separated")
     parser.add_argument("--conec", type=Path, default=None)
     parser.add_argument("-j", "--jobs", type=int, default=4)
     parser.add_argument("--timeout", type=float, default=600)
@@ -128,31 +129,35 @@ def main() -> int:
     args = parser.parse_args()
     conec = (args.conec or suite.default_conec()).resolve()
 
+    only = [name for name in args.only.split(",") if name]
     programs = []
     if args.suite or not (args.packages or args.tree):
-        programs += list(suite_programs())
+        programs += list(suite_programs(only))
     if args.packages:
-        programs += list(tree_programs(REPO / "packages", []))
+        programs += list(tree_programs(REPO / "packages", [], only))
     for tree in args.tree:
-        programs += list(tree_programs(tree.resolve(), [f"--path={tree.resolve()}"]))
+        programs += list(tree_programs(tree.resolve(), [f"--path={tree.resolve()}"], only))
 
     violations, extra, refused = [], [], 0
     with tempfile.TemporaryDirectory(prefix="allmethods-") as scratch:
         with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
             jobs = [pool.submit(compare, conec, label, source, options, Path(scratch), number, args.timeout)
                     for number, (label, source, options) in enumerate(programs)]
-            for job in jobs:
+            # Each violation is printed as its program ends, so a run stopped early says what it saw
+            for done, job in enumerate(concurrent.futures.as_completed(jobs), 1):
                 label, problems, more, allrefused = job.result()
                 if problems:
-                    violations.append((label, problems))
+                    violations.append(label)
+                    print(f"VIOLATION {label}")
+                    for problem in problems[:12]:
+                        print(f"    {problem}")
                 if more:
                     extra.append(label)
                 refused += allrefused
+                if done % 200 == 0:
+                    print(f"  {done} of {len(programs)}")
+                sys.stdout.flush()
 
-    for label, problems in violations:
-        print(f"VIOLATION {label}")
-        for problem in problems[:12]:
-            print(f"    {problem}")
     if args.list_more:
         for label in extra:
             print(f"more with --allmethods: {label}")

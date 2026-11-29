@@ -1639,6 +1639,48 @@ int shapeChanging(StructNode *st) {
     return siSettle(st, 0) != SiNo;
 }
 
+// A flow walk asks whether a type is shape-changing and can make no body
+// (fnbody.h). For an instance whose methods wait for a use, the bodies the answer
+// reads -- those of its methods that may write it, and what they call -- are
+// made as soon as its members are checked, where a method lends from it
+static void siLendingFree(FnDclNode *fn, void *vc) {
+    FnSigNode *sig = (FnSigNode *)fn->vtype;
+    if (sig != NULL && sig->tag == FnSigTag && sig->rettype != NULL && itypeCarriesBorrow(sig->rettype))
+        *(int *)vc = 1;
+}
+
+void shapeMakeWriters(StructNode *st) {
+    if (fnBodyAll || st->lends != LendsLoaned || (st->flags & (TraitType | EnumType)))
+        return;
+    int lender = 0;
+    INode **nodesp;
+    uint32_t cnt;
+    for (nodelistFor(&st->nodelist, cnt, nodesp)) {
+        FnDclNode *fn = (FnDclNode *)*nodesp;
+        if (fn->tag != FnDclTag || !(fn->flags & FlagMethFld) || !(fn->flags & TypeChecked) || fn->vtype->tag != FnSigTag)
+            continue;
+        FnSigNode *sig = (FnSigNode *)fn->vtype;
+        if (sig->parms->used && iexpGetTypeDcl(nodesGet(sig->parms, 0))->tag == RefTag
+                && ((sig->rettype && itypeCarriesBorrow(sig->rettype)) || siStoresOut(sig, 0)))
+            lender = 1;
+    }
+    siEachFree(st, siLendingFree, &lender);
+    if (!lender)
+        return;
+    for (nodelistFor(&st->nodelist, cnt, nodesp)) {
+        FnDclNode *fn = (FnDclNode *)*nodesp;
+        if (fn->tag != FnDclTag || fn->later == NULL || !(fn->flags & FlagMethFld) || fn->vtype->tag != FnSigTag
+                || fnDclIsInit(fn))
+            continue;
+        FnSigNode *sig = (FnSigNode *)fn->vtype;
+        if (sig->parms->used == 0)
+            continue;
+        INode *selft = iexpGetTypeDcl(nodesGet(sig->parms, 0));
+        if (selft->tag == RefTag && (permGetFlags(((RefNode *)selft)->perm) & MayWrite))
+            fnBodyDemandReach(fn);
+    }
+}
+
 int shapeRecordable(StructNode *st) {
     if (st->lends != LendsLoaned || (st->flags & (TraitType | EnumType)) || dclIsInstance((INode *)st)
         || siIsRecorded(st))
