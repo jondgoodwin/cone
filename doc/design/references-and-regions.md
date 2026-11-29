@@ -433,8 +433,9 @@ only in permission keep the shorter), which removes it from the type and not
 only from instancing. That is a gap ("Where it is not yet enforced", below). How long a borrow *freezes* its source is a different question, and is not
 in the type at all: flow's loan walk records which loans each local may hold,
 per path, and a borrow's source stays frozen until the last use of whatever
-holds its loan ([Flow Analysis](../../compiler/c/doc/phases/flow.md), "The loan
-walk"). Named lifetimes — on a signature's references (`&'a T`), declared by a
+holds its loan, which for a borrow stored through a parameter is the caller,
+after the function returns ([Flow Analysis](../../compiler/c/doc/phases/flow.md),
+"The loan walk"). Named lifetimes — on a signature's references (`&'a T`), declared by a
 struct and named on its uses (`struct Cursor['a]`, `Cursor['a]`), ordered by a
 `where` clause (`'a >= 'b`) — divide the caller band by identity within one
 signature, never by a number: the loan walk keeps a caller loan per part of
