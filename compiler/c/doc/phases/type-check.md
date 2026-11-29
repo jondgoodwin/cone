@@ -862,7 +862,13 @@ which the rules of section 2 together forbid.
    otherwise make a temporary its own borrow reaches a hidden local of the
    other function's block (`varDclExtendTemp`).
 9. Run flow analysis on the body — escape, permission, lifetime, move — and skip
-   it if this function raised anything.
+   it if this function raised anything. First **→** analyze the globals of the
+   function's module, and the `static`s of its structs that are not generic, not
+   yet analyzed (`modDemandGlobals`): flow asks what a `var` global can reach
+   of the globals analyzed so far, and its answer must not follow where they are
+   written. Only for a function of the module the driver is checking, and not
+   while a layout is in flight ([flow](flow.md), "The gate"). What those
+   declarations report does not count against this function.
 
 Steps 3 and 9 both compare the error count against the one this call entered
 with, so each is about this declaration alone and not about whatever failed
@@ -881,6 +887,11 @@ elsewhere, whichever walk arrived at it.
 4. A global or parameter requires a literal initializer; so does a field default. A `let` global's
    other value is a setup its module runs before its `init` (`modAddSetup`).
 5. The type must have a size — rule 4's report site.
+
+A global or `static` is noted for flow (`reshapeNoteGlobal`) once its declared
+type's layout is done. Until then it is under way (`reshapeGlobalUnderWay`), so
+that a function the layout's members queue checks can note it first
+(`reshapeNoteUnderWay`).
 
 ### 10.5 Module and program
 
@@ -1010,6 +1021,7 @@ Kept so that reopening one is a decision rather than a rediscovery.
 | `ir/stmt/intrinsic.c` | `invocationIsCore` | whether a type is core's `Invocation`, known by its name and its package |
 | `ir/stmt/intrinsic.c` | `intrinsicDclTypeCheck` | step 4 of section 10.3: a declared intrinsic's type argument must have a size |
 | `ir/stmt/vardcl.c` | `varDclTypeCheck` | section 10.4 |
+| `ir/stmt/module.c` | `modDemandGlobals` | before a function's flow, its module's globals and its structs' `static`s checked — step 9 of section 10.3 |
 | `ir/stmt/module.c` | `modTypeCheck` | imports first, then the module-trait check, then declarations — section 10.5 — then, for a `main` returning a Result, the function the entry calls in its stead (`propagateMainResult`, `ir/exp/propagate.h`), and last `modLifecycle` |
 | `ir/exp/discard.c` | `discardCheck` | a statement that throws a value away: warned (`WarnDiscard`) when the value is of a `@mustUse` type (core's `Result` is one; an `Option` is not) or is an awaited operation's answer; asked by `blockStmtTypeCheck` and by `blockTypeCheck` for a last line that ends in `;`. `_ = f();` is an assignment and is not one |
 | `ir/exp/propagate.c` | `propagateLower` | `x?`: the block the parser made, finished once `x` is checked — the test, the binding of what `Ok` or `Some` holds, and the early return of the failure, its error converted to the function's ([Block](../nodes/block.md), "Type check"); or, inside a `try` block of the same function, a `break` aimed at the block |
