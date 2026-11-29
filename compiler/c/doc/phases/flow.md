@@ -2312,9 +2312,11 @@ method or of a closure (`shapeinfer.c`).
 for the receiver of a closure's `()`). `fn() [c = &l] &i32 { &(*c)[0usize] }` hands out a
 view of `l` by a method whose receiver is the closure, and the borrow `c` was made where
 the closure was, marked for nothing, so a store through a `&mut` alias of `l` was let
-through. For each borrow the receiver holds, whose referent is a struct, each container it
-owns that holds what the result (or the place stored into) may point at is given a loan of
-the borrowed place (`pwReachLoan`'s own-container loan), marked for the shape check. The
+through. For each borrow the receiver holds, whose referent is no borrow itself, each
+container the referent owns that holds what the result (or the place stored into) may point
+at is given a loan of the borrowed place (`pwReachLoan`'s own-container loan), marked for
+the shape check. A reference a caller lent, captured by value (`[c = a]`), has no place
+here: its loan is made one of storage the function does not own (`loanReachAsAlias`). The
 types decide, not the body. A plain struct holding a borrow, whose method hands out a view
 through it, is not followed, nor is a closure that stores from one capture into another
 (its call has no argument for `pwCallStores` to ask about). Tests:
