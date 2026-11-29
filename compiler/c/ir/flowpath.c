@@ -5192,6 +5192,7 @@ static void pwArgsTwice(FnCallNode *call, FnDclNode *meth, PathSet **argsets, ui
 }
 
 static PathSet *pwCall(FnCallNode *call) {
+    int errorsAtCall = errors;
     INode *objfn = call->objfn;
     // What a function value called holds, a closure's borrows, is reached by the call too
     PathSet *fnholds = NULL;
@@ -5309,7 +5310,9 @@ static PathSet *pwCall(FnCallNode *call) {
         else if (carries)
             result = pathSetUnion(result, pwArgCarriesTo(sig, i, rettype, gain, globalonly));
     }
-    if (pathLoans && nargs > 1)
+    // Not where walking the arguments already refused something ('two(&uni s[i], &uni s[j])'):
+    // that says it, and one fault is reported once
+    if (pathLoans && nargs > 1 && errors == errorsAtCall)
         pwArgsTwice(call, meth, argsets, nargs);
     if (pathLoans && (sig || lifeStaticBoundSeen)) {
         // A signature naming no lifetime may still bound one by ''static'
