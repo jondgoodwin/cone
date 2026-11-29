@@ -510,12 +510,13 @@ void loanFlightAccess(Place *pl, int access, INode *node);
 // access conflicts with what another operand pushed since 'mark' carries
 void loanFlightActivate(uint32_t mark, uint32_t receiver, int access, INode *node);
 
-// Do two arguments of one call, carrying 'a' and 'b', give the callee two writable ways to
-// one value, 'a' by a '&uni' it holds ('aholds') or one it points at ('abeyond')? Asked only
-// where both may write; 'bbeyond' is 'b's 'abeyond'. Reported once at 'node', the later
-// argument; 'anum' and 'bnum' count from 1, 0 being a receiver
-int loanArgsTwice(PathSet *a, int aholds, int abeyond, PathSet *b, int bbeyond, INode *node, uint32_t anum,
-    uint32_t bnum);
+// Do two arguments of one call, carrying 'a' and 'b', give the callee two ways to one
+// value, 'a' by a '&uni' it holds ('aholds') or one it points at ('abeyond')? Asked only
+// where one may write and the other may write or is '&imm' ('frozen' for the latter);
+// 'bbeyond' is 'b's 'abeyond'. Reported once at 'node', the later argument; 'anum' and
+// 'bnum' count from 1, 0 being a receiver
+int loanArgsTwice(PathSet *a, int aholds, int abeyond, PathSet *b, int bbeyond, int frozen, INode *node,
+    uint32_t anum, uint32_t bnum);
 
 // GPU targets (flowGpu). A GPU's pointers are typed by the memory they point
 // into, and SPIR-V's logical addressing, and WGSL, cannot choose one at run

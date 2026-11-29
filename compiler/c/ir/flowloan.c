@@ -2303,8 +2303,9 @@ void loanFlightActivate(uint32_t mark, uint32_t receiver, int access, INode *nod
 // *********************
 // Two arguments of one call
 // A '&uni' reference is the only way to what it points at, and a callee's body is checked
-// believing it, so one call is not handed a second writable way there. What an argument
-// carries says where it points (its near loans) and what lies further on (its far ones)
+// believing it, so one call is not handed a second way there that writes, or an '&imm' one
+// beside a way that writes. What an argument carries says where it points (its near loans)
+// and what lies further on (its far ones)
 // *********************
 
 // Is the loan 'id' of 'set' already placed by a reborrow in the set: one the variable
@@ -2442,8 +2443,8 @@ static uint32_t loanArgsSecond(PathSet *a, int aholds, int abeyond, PathSet *b, 
     return twice;
 }
 
-int loanArgsTwice(PathSet *a, int aholds, int abeyond, PathSet *b, int bbeyond, INode *node, uint32_t anum,
-        uint32_t bnum) {
+int loanArgsTwice(PathSet *a, int aholds, int abeyond, PathSet *b, int bbeyond, int frozen, INode *node,
+        uint32_t anum, uint32_t bnum) {
     if (a == NULL || b == NULL)
         return 0;
     uint32_t twice = loanArgsSecond(a, aholds, abeyond, b, bbeyond);
@@ -2466,8 +2467,9 @@ int loanArgsTwice(PathSet *a, int aholds, int abeyond, PathSet *b, int bbeyond, 
         snprintf(second, sizeof(second), "argument %u", bnum);
     else
         snprintf(second, sizeof(second), "the receiver");
-    errorMsgNode(node, ErrorFrozen,
-        "%s and %s of this call are two writable ways to one value ('%s', borrowed %s), and one of them reaches it through a '&uni' reference, which promises to be the only way there. Hand the call one of them.",
+    errorMsgNode(node, ErrorFrozen, frozen
+        ? "%s and %s of this call are two ways to one value ('%s', borrowed %s): one may write it while the other, '&imm', promises it does not change, and one of them reaches it through a '&uni' reference, which promises to be the only way there. Hand the call one of them."
+        : "%s and %s of this call are two writable ways to one value ('%s', borrowed %s), and one of them reaches it through a '&uni' reference, which promises to be the only way there. Hand the call one of them.",
         first, second, srcname, where);
     return 1;
 }

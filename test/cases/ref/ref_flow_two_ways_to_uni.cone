@@ -1,8 +1,8 @@
-// A call is not handed two writable ways to one value where one of them reaches it
-// through a '&uni', which promises to be the only way there: the callee is checked
-// believing it ('forward' below passes on what 'a' reaches beside 'b'), so a call
-// that makes it false would read freed memory. Each function from 'bothWays' down
-// is refused at the call.
+// A call is not handed two ways to one value where one of them reaches it through a
+// '&uni', which promises to be the only way there, and both write, or one writes and
+// the other is '&imm', which promises nothing does. The callee is checked believing
+// both promises ('takeOut', 'watch' and 'peer' below), so a call that makes one false
+// would read freed memory. Each function from 'fieldsPassed' down is refused at the call.
 
 mod ref_flow_two_ways_to_uni;
 import stdio use *;
@@ -16,6 +16,11 @@ struct Holder {
     printInt(i64.from(*v));
   }
   pub fn takeRef(self: &mut Holder, a: &mut &uni Holder) {}
+  pub fn see(self: &imm, a: &mut &uni Holder) {       //~ WarnLifetimeTie:14 "'self' is never returned"
+    let v = &self.pts[0usize];
+    **a = Holder(make());
+    printInt(i64.from(*v));
+  }
 }
 struct Wrap { pub r: &uni List[i32]; pub n: i32; }
 struct Both { pub n: i32;
@@ -29,13 +34,16 @@ fn make() List[i32] {
   l
 }
 
-fn view(u: &uni List[i32], b: &mut List[i32]) {
-  let v = &(*u)[0usize];
+// The callee swaps the '&uni' out of what 'a' points at, and holds it beside 'b'
+fn takeOut(a: &mut &'x uni List[i32], b: &mut List[i32], spare: &'x uni List[i32]) {
+  var s = spare;
+  *a <-> s;
+  let v = &(*s)[0usize];
   *b = List[i32]();
   printInt(i64.from(*v));
 }
-fn forward(a: &mut &uni List[i32], b: &mut List[i32]) { view(&uni **a, b); }
-fn forwardBack(b: &mut List[i32], a: &mut &uni List[i32]) { view(&uni **a, b); }
+fn forward(a: &mut &uni List[i32], b: &mut List[i32]) { (**a).push(1i32); b.push(2i32); }
+fn forwardBack(b: &mut List[i32], a: &mut &uni List[i32]) { (**a).push(1i32); b.push(2i32); }
 fn whole(a: &mut Wrap, b: &mut List[i32]) {}
 fn over(a: &uni Holder, b: &mut &uni Holder) {        //~ WarnLifetimeTie:9 "'a' is never returned"
   let v = &a.pts[0usize];
@@ -43,18 +51,40 @@ fn over(a: &uni Holder, b: &mut &uni Holder) {        //~ WarnLifetimeTie:9 "'a'
   printInt(i64.from(*v));
 }
 fn overBack(b: &mut &uni Holder, a: &uni Holder) {}
-fn overUni(a: &uni Holder, b: &uni Holder) {}
 fn twoRefs(a: &mut &uni List[i32], b: &mut &uni List[i32]) {}
+
+// '&imm' second ways
+fn watch(a: &mut &uni List[i32], b: &imm List[i32]) {
+  let v = &(*b)[0usize];
+  **a = List[i32]();
+  printInt(i64.from(*v));
+}
+fn watchBack(b: &imm List[i32], a: &mut &uni List[i32]) {}
+fn peer(a: &mut List[i32], b: &imm &uni List[i32]) {
+  let v = &(**b)[0usize];
+  *a = List[i32]();
+  printInt(i64.from(*v));
+}
+// '&str' is '&imm str' by default
+fn named(a: &mut &uni String, b: &str) {}
 
 // Fields of one struct value passed on: refused here, where the two are told apart no
 // better than where the struct was made
-fn fieldsPassed(t: Pair) { view(&uni **t.a, t.b); }   //~ ErrorFrozen:46 "two writable ways"
+fn apart(a: &mut &'x uni List[i32], b: &'y mut List[i32]) {}
+fn fieldsPassed(t: Pair) { apart(t.a, t.b); }         //~ ErrorFrozen:40 "two writable ways"
 
 // The reference and what it points at
 fn bothWays() {
   var l = make();
   var r = &uni l;
   forward(&mut r, &mut *r);                           //~ ErrorFrozen:19 "two writable ways"
+}
+
+fn swappedOut() {
+  var l = make();
+  var other = make();
+  var r = &uni l;
+  takeOut(&mut r, &mut *r, &uni other);               //~ ErrorFrozen:19 "two writable ways"
 }
 
 fn otherOrder() {
@@ -115,45 +145,71 @@ fn receiverMut() {
   r.takeRef(&mut r);                                  //~ ErrorFrozen:13 "two writable ways"
 }
 
-// A reborrow made earlier, through a 'mut' borrow of the reference
+// A reborrow made earlier, held beside the reference it was borrowed through
 fn heldBesideRef() {
   var s = Holder(make());
   var r = &uni s;
-  let m = &mut r;
-  let x = &uni **m;
-  over(x, m);                                         //~ ErrorFrozen:11 "two writable ways"
-}
-
-fn heldBesideUni() {
-  var s = Holder(make());
-  var r = &uni s;
-  let m = &mut r;
-  let x = &uni **m;
-  overUni(x, r);                                      //~ ErrorFrozen:14 "two writable ways"
-}
-
-fn heldReference() {
-  var s = Holder(make());
-  var r = &uni s;
-  let m = &mut r;
-  over(&uni **m, m);                                  //~ ErrorFrozen:18 "two writable ways"
+  let x = &uni *r;
+  over(x, &mut r);                                    //~ ErrorFrozen:11 "two writable ways"
 }
 
 fn heldBesideRefMut() {
   var l = make();
   var r = &uni l;
-  let m = &mut r;
-  var x = &uni **m;
+  var x = &uni *r;
   twoRefs(&mut x, &mut r);                            //~ ErrorFrozen:19 "two writable ways"
 }
 
 // Through parameters
-fn parameterRef(m: &mut &uni Holder) {
-  over(&uni **m, m);                                  //~ ErrorFrozen:18 "two writable ways"
-}
-
 fn parameterList(a: &mut &uni List[i32]) {
   forward(a, &mut **a);                               //~ ErrorFrozen:14 "two writable ways"
+}
+
+fn parameterUni(a: &uni &uni List[i32]) {
+  forward(a, &mut **a);                               //~ ErrorFrozen:14 "two writable ways"
+}
+
+// An '&imm' beside a way that writes
+fn immSecond() {
+  var l = make();
+  var r = &uni l;
+  watch(&mut r, &imm *r);                             //~ ErrorFrozen:17 "promises it does not change"
+}
+
+fn immFirst() {
+  var l = make();
+  var r = &uni l;
+  watchBack(&imm *r, &mut r);                         //~ ErrorFrozen:22 "promises it does not change"
+}
+
+fn immReceiver() {
+  var s = Holder(make());
+  var r = &uni s;
+  (&imm *r).see(&mut r);                              //~ ErrorFrozen:17 "promises it does not change"
+}
+
+fn immField() {
+  var l = make();
+  var w = Wrap(&uni l, 1i32);
+  watch(&mut w.r, &imm *w.r);                         //~ ErrorFrozen:19 "promises it does not change"
+}
+
+fn immHeld() {
+  var l = make();
+  var r = &uni l;
+  let x = &imm *r;
+  watch(&mut r, x);                                   //~ ErrorFrozen:17 "promises it does not change"
+}
+
+// The '&imm' reaches the value through the '&uni', and the way that writes is plain
+fn immPointsAtUni(r: &uni List[i32]) {
+  peer(&mut *r, &imm r);                              //~ ErrorFrozen:17 "promises it does not change"
+}
+
+fn immByDefault() {
+  var s = String.from("seven");
+  var r = &uni s;
+  named(&mut r, r.view());                            //~ ErrorFrozen:18 "promises it does not change"
 }
 
 fn main() {}

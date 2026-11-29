@@ -5078,11 +5078,13 @@ static void pwRecvShapeLent(FnCallNode *call, Place *recvpl, uint32_t recvloan) 
     }
 }
 
-// The writable borrowed references a value of a type may hand a callee
+// The borrowed references that write, or that promise no change, which a value of a type
+// may hand a callee. A '&' ('ro') promises neither and is not counted
 enum PwWays {
     PwWayWrites = 1,    // it holds a borrowed reference that may write
     PwWayUni = 2,       // it holds a '&uni'
-    PwWayBeyond = 4,    // a writing reference it holds points at what holds a '&uni', at any depth
+    PwWayBeyond = 4,    // such a reference it holds, or an '&imm', points at what holds a '&uni', at any depth
+    PwWayImm = 8,       // it holds an '&imm' borrow, written so or by default ('&str')
 };
 
 // Past this many types within types the answer is what was found above them
@@ -5108,11 +5110,19 @@ static int pwWays(INode *type, int depth) {
         // What an owner points at is held by whoever holds the owner
         if (!pwIsBorrowed(dcl))
             return pwWays(ref->vtexp, depth + 1);
-        if (!(permGetFlags(ref->perm) & MayWrite))
+        switch (loanBorrowAccess(ref->perm)) {
+        case AccessBorrowUni:
+            ways = PwWayWrites | PwWayUni;
+            break;
+        case AccessBorrowMut:
+            ways = PwWayWrites;
+            break;
+        case AccessBorrowImm:
+            ways = PwWayImm;
+            break;
+        default:
             return 0;
-        ways = PwWayWrites;
-        if (loanBorrowAccess(ref->perm) == AccessBorrowUni)
-            ways |= PwWayUni;
+        }
         if (dcl->tag != VirtRefTag && (pwWays(ref->vtexp, depth + 1) & (PwWayUni | PwWayBeyond)))
             ways |= PwWayBeyond;
         return ways;
@@ -5148,9 +5158,10 @@ static int pwWays(INode *type, int depth) {
     }
 }
 
-// Refuse a call handed two writable ways to one value where one of them is by a '&uni'
-// ('g(&mut r, &mut *r)' for 'r &uni List'): the callee is checked as if what its '&uni'
-// parameters point at, and what a '&uni' it can read reaches, were reached by no other
+// Refuse a call handed two ways to one value where one of them is by a '&uni' and they
+// both write ('g(&mut r, &mut *r)' for 'r &uni List'), or one writes and the other is
+// '&imm': the callee is checked as if what its '&uni' parameters point at, and what a
+// '&uni' it can read reaches, were reached by no other
 static void pwArgsTwice(FnCallNode *call, FnDclNode *meth, PathSet **argsets, uint32_t nargs) {
     uint32_t localways[8];
     uint32_t *ways = nargs <= 8 ? localways : (uint32_t *)memAllocBlk(nargs * sizeof(uint32_t));
@@ -5163,15 +5174,18 @@ static void pwArgsTwice(FnCallNode *call, FnDclNode *meth, PathSet **argsets, ui
         return;
     for (uint32_t j = 1; j < nargs; ++j) {
         for (uint32_t i = 0; i < j; ++i) {
-            if (!(ways[i] & PwWayWrites) || !(ways[j] & PwWayWrites))
+            int writes = (ways[i] & ways[j] & PwWayWrites) != 0;
+            int frozen = !writes && (((ways[i] & PwWayWrites) && (ways[j] & PwWayImm))
+                    || ((ways[j] & PwWayWrites) && (ways[i] & PwWayImm)));
+            if (!writes && !frozen)
                 continue;
             INode *node = nodesGet(call->args, j);
             uint32_t anum = meth ? i : i + 1;
             uint32_t bnum = meth ? j : j + 1;
             if (loanArgsTwice(argsets[i], ways[i] & PwWayUni, ways[i] & PwWayBeyond, argsets[j],
-                    ways[j] & PwWayBeyond, node, anum, bnum)
+                    ways[j] & PwWayBeyond, frozen, node, anum, bnum)
                     || loanArgsTwice(argsets[j], ways[j] & PwWayUni, ways[j] & PwWayBeyond, argsets[i],
-                    ways[i] & PwWayBeyond, node, bnum, anum))
+                    ways[i] & PwWayBeyond, frozen, node, bnum, anum))
                 return;
         }
     }
