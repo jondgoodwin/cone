@@ -426,6 +426,10 @@ enum NodeTags {
 // (propagate.h). Kept through generation, where the block's own value joins its
 // breaks' at its end.
 #define FlagTry       0x0800        // Block: a 'try' block
+// The block a compound assignment is rewritten to ('x += y', fnCallOpAssgn). Its
+// value is what the store left in the place, which still holds it, as an
+// assignment's value is: of a move type, it is no temporary (flowIsTemp)
+#define FlagOpAssgnBlk 0x1000       // Block: a rewritten compound assignment
 #define FlagBreakAimed 0x0001       // Break: built with its loop in 'block', which name resolution keeps
 
 #define FlagSuffix    0x0001        // Borrow: part of a borrow chain
