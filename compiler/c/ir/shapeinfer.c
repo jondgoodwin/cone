@@ -1649,8 +1649,8 @@ typedef struct {
     int nneed;
 } SiNeeds;
 
-// A call of a method that returns a borrow, or may store one through an
-// argument, on a type that declares nothing about its shape: the loan walk asks
+// A call that returns a borrow, or may store one through an argument, handed a
+// reference to a type that declares nothing about its shape: the loan walk asks
 // (pwCall) whether it is shape-changing
 static void siNeedAdd(SiNeeds *needs, INode *recvtype) {
     INode *container = recvtype->tag == RefTag ? itypeGetTypeDcl(((RefNode *)recvtype)->vtexp) : NULL;
@@ -1669,22 +1669,20 @@ static int siNeedNode(INode *node, void *vc) {
         return 0;
     SiNeeds *needs = (SiNeeds *)vc;
     FnCallNode *call = (FnCallNode *)node;
-    if (call->args == NULL || call->args->used == 0 || !isNameUseNode(call->objfn))
+    if (call->args == NULL || call->args->used == 0)
         return 0;
-    INode *fn = ((NameUseNode *)call->objfn)->dclnode;
-    if (fn == NULL || fn->tag != FnDclTag || ((FnDclNode *)fn)->vtype == NULL
-        || ((FnDclNode *)fn)->vtype->tag != FnSigTag)
+    FnSigNode *sig = NULL;
+    if (isNameUseNode(call->objfn) && ((NameUseNode *)call->objfn)->dclnode != NULL
+            && ((NameUseNode *)call->objfn)->dclnode->tag == FnDclTag)
+        sig = (FnSigNode *)((FnDclNode *)((NameUseNode *)call->objfn)->dclnode)->vtype;
+    // A call through a function value is judged by the value's function type
+    else if (isExpNode(call->objfn))
+        sig = (FnSigNode *)iexpGetDerefTypeDcl(call->objfn);
+    if (sig == NULL || sig->tag != FnSigTag)
         return 0;
-    FnSigNode *sig = (FnSigNode *)((FnDclNode *)fn)->vtype;
     int returns = sig->rettype != NULL && itypeCarriesBorrow(sig->rettype);
-    if (fn->flags & FlagMethFld) {
-        if (sig->parms->used == 0 || ((VarDclNode *)nodesGet(sig->parms, 0))->namesym != selfName)
-            return 0;
-        if (returns || flowCallMayStore(call, sig, 0))
-            siNeedAdd(needs, iexpGetTypeDcl(nodesGet(call->args, 0)));
-        return 0;
-    }
-    // A free function lends from each reference it is handed (flowpath.c, pwLentArg)
+    // A call lends from each reference it is handed, a method's receiver and its other
+    // arguments alike (flowpath.c, pwLentArg)
     for (uint32_t i = 0; i < call->args->used; ++i) {
         if (returns || flowCallMayStore(call, sig, i))
             siNeedAdd(needs, iexpGetTypeDcl(nodesGet(call->args, i)));

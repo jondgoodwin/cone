@@ -462,6 +462,13 @@ INode *loanShapeContainer(uint32_t loan);
 void loanShapeOwnerSet(uint32_t loan, INode *owner, int byvalue);
 INode *loanShapeOwner(uint32_t loan);
 int loanShapeOwnerByValue(uint32_t loan);
+// The type of the expression the loan was made at (a borrow's reference type), or NULL
+INode *loanSiteType(uint32_t loan);
+// Is the loan of what the caller lent through a parameter, which has no place here?
+int loanFromCaller(uint32_t loan);
+// Make a loanMakeReach clone of such a loan an alias loan, which the shape check asks of
+// every store and call, as it does one of this function's own
+void loanReachAsAlias(uint32_t loan);
 int loanShapeInFlight(uint32_t loan);
 int loanShapeSamePlace(uint32_t loan, Place *pl);
 int loanShapeDisjoint(uint32_t loan, Place *pl);
