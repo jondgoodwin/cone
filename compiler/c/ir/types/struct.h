@@ -56,6 +56,7 @@ typedef struct StructNode {
     uint8_t holdstraced;    // itypeHoldsTraced's remembered answer (HoldsTraced*), once the type is checked
     uint8_t lends;          // What its element borrows cost it (StructLends), from its 'is' list at name resolution
     uint8_t shapeinf;       // Whether the compiler finds it shape-changing (ShapeInfer), for a type that declares none of the three (shapeinfer.h)
+    uint8_t writersmade;    // The bodies a shape answer reads are made, for it and what it holds (shapeinfer.c, siPrepareWalk)
     uint8_t cannottrace;    // itypeCannotTrace's remembered answer (HoldsTraced*, read as "cannot be traced"), once the type is checked
     uint8_t holdsbarrier;   // itypeHoldsBarriered's remembered answer (HoldsTraced*, read as "holds a reference into a traced region with a write barrier")
     uint8_t holdsatomic;   // itypeHoldsAtomic's remembered answer (HoldsTraced*, read as "holds an atomic value"), once the type is checked
@@ -314,6 +315,8 @@ void structLayoutExit(void);
 // queue of waiting member checks would otherwise hide from genericInstantiateEnter
 int structInstanceNest(TypeCheckState *pstate, INode *errnode);
 void structInstanceNote(TypeCheckState *pstate, INode *instance);
+// Check the body of one method of 'node' made after its members were checked (fnbody.h)
+void structBodyCheck(StructNode *node, FnDclNode *meth, int sigfailed);
 // An instance whose members wait for a use (memlazy) is checked now: a call on it, or
 // a construction ('construct') made outside the member check that created it
 void structMembersUse(TypeCheckState *pstate, INode *type, int construct);

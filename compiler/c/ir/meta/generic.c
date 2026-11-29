@@ -3847,6 +3847,8 @@ static INode *genericClone(TypeCheckState *pstate, FnCallNode *srcgencall, INode
     cstate.structshell = shell;
     cstate.absent = absent;
     cstate.late = late;
+    // A generic type instance's methods are made as something refers to them (fnbody.h)
+    cstate.waitbodies = shell != NULL && !fnBodyAll;
     INode *instance;
     // A generic function's instance is not generic itself, so its type
     // parameters are the ones substituted. A clone keeps a generic method

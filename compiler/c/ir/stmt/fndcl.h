@@ -7,6 +7,9 @@
 #ifndef fndcl_h
 #define fndcl_h
 
+// What an instance method whose body is not yet made needs to make it (fnbody.h)
+typedef struct FnBodyLater FnBodyLater;
+
 // Function/method declaration node
 typedef struct FnDclNode {
     IExpNodeHdr;                // 'vtype': type of this name's value
@@ -24,6 +27,9 @@ typedef struct FnDclNode {
     struct ClosureInfo *closure;  // The '()' of a closure literal's hidden struct: what its body captured (closure.h), else NULL
     INode *generatedFor;          // The type a function the compiler generated is part of (structSeesPrivate), else NULL
     struct GenName *gen;          // Written in a '#each #f in #fields(T)' in a generic struct's braces, under a name made of the described field's (meta/fields.h): the instance has one of this per field of T. NULL on any other function
+    FnBodyLater *later;           // A generic type instance's method whose body is not made: 'value' is still the template's, which nothing may read (fnbody.h). NULL once made, and on every other function
+    uint32_t reachmark;           // fnBodyDemandReach's traversal that last reached this function
+    uint8_t reachdone;            // Everything it reaches is made and has been read
 } FnDclNode;
 
 // Syntactic sugar: turn a body's last expression into an explicit return
@@ -88,6 +94,9 @@ void fnDclNameRes(NameResState *pstate, FnDclNode *name);
 // - Perform type checking for all statements
 // - Perform data flow analysis on variables and references
 void fnDclTypeCheck(TypeCheckState *pstate, FnDclNode *fnnode);
+
+// The body half of fnDclTypeCheck, once the signature is checked
+void fnDclBodyCheck(TypeCheckState *pstate, FnDclNode *fnnode, int errorsOnEntry);
 
 // Verify no two candidates of an overload set accept the same parameter signature.
 // Candidates are not walked, as each is separately checked by its owning module or type.

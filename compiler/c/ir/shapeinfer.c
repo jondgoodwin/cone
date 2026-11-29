@@ -1527,6 +1527,7 @@ static void siFreeFn(FnDclNode *fn, void *vc) {
 static void siDemandFree(FnDclNode *fn, void *vc) {
     (void)vc;
     fnCallDemandCandidates((INode *)fn);
+    fnBodyDemandReach(fn);
 }
 
 static int siInferStruct(StructNode *st) {
@@ -1566,8 +1567,10 @@ static void siDemandMethods(StructNode *st) {
     INode **nodesp;
     uint32_t cnt;
     for (nodelistFor(&st->nodelist, cnt, nodesp)) {
-        if ((*nodesp)->tag == FnDclTag || (*nodesp)->tag == FnOverloadDclTag)
+        if ((*nodesp)->tag == FnDclTag || (*nodesp)->tag == FnOverloadDclTag) {
             fnCallDemandCandidates(*nodesp);
+            fnBodyDemandReachAll(*nodesp);
+        }
     }
     siEachFree(st, siDemandFree, NULL);
 }
@@ -1636,6 +1639,115 @@ int shapeChanging(StructNode *st) {
     return siSettle(st, 0) != SiNo;
 }
 
+// A free function of the type's module that returns a borrow lends from it
+static void siLendingFree(FnDclNode *fn, void *vc) {
+    FnSigNode *sig = (FnSigNode *)fn->vtype;
+    if (sig != NULL && sig->tag == FnSigTag && sig->rettype != NULL && itypeCarriesBorrow(sig->rettype))
+        *(int *)vc = 1;
+}
+
+static void siMakeWriters(StructNode *st) {
+    if (st->lends != LendsLoaned || (st->flags & (TraitType | EnumType)))
+        return;
+    int lender = 0;
+    INode **nodesp;
+    uint32_t cnt;
+    for (nodelistFor(&st->nodelist, cnt, nodesp)) {
+        FnDclNode *fn = (FnDclNode *)*nodesp;
+        if (fn->tag != FnDclTag || !(fn->flags & FlagMethFld) || !(fn->flags & TypeChecked) || fn->vtype->tag != FnSigTag)
+            continue;
+        FnSigNode *sig = (FnSigNode *)fn->vtype;
+        if (sig->parms->used && iexpGetTypeDcl(nodesGet(sig->parms, 0))->tag == RefTag
+                && ((sig->rettype && itypeCarriesBorrow(sig->rettype)) || siStoresOut(sig, 0)))
+            lender = 1;
+    }
+    siEachFree(st, siLendingFree, &lender);
+    if (!lender)
+        return;
+    for (nodelistFor(&st->nodelist, cnt, nodesp)) {
+        FnDclNode *fn = (FnDclNode *)*nodesp;
+        if (fn->tag != FnDclTag || fn->later == NULL || !(fn->flags & FlagMethFld) || fn->vtype->tag != FnSigTag
+                || fnDclIsInit(fn))
+            continue;
+        FnSigNode *sig = (FnSigNode *)fn->vtype;
+        if (sig->parms->used == 0)
+            continue;
+        INode *selft = iexpGetTypeDcl(nodesGet(sig->parms, 0));
+        if (selft->tag == RefTag && (permGetFlags(((RefNode *)selft)->perm) & MayWrite))
+            fnBodyDemandReach(fn);
+    }
+}
+
+// Every type a walk could meet from this one: what it refers to, its fields' and
+// its variants' types. Each struct is done once, its members being checked
+static void siMakeWritersFor(INode *type, int depth) {
+    if (type == NULL || depth > 24)
+        return;
+    INode *dcl = itypeGetTypeDcl(type);
+    if (dcl == NULL)
+        return;
+    switch (dcl->tag) {
+    case RefTag:
+    case ArrayRefTag:
+    case VirtRefTag:
+        siMakeWritersFor(((RefNode *)dcl)->vtexp, depth + 1);
+        break;
+    case PtrTag:
+        siMakeWritersFor(((StarNode *)dcl)->vtexp, depth + 1);
+        break;
+    case ArrayTag:
+        if (((ArrayNode *)dcl)->elems && ((ArrayNode *)dcl)->elems->used)
+            siMakeWritersFor(nodesGet(((ArrayNode *)dcl)->elems, 0), depth + 1);
+        break;
+    case TTupleTag: {
+        INode **nodesp;
+        uint32_t cnt;
+        for (nodesFor(((TupleNode *)dcl)->elems, cnt, nodesp))
+            siMakeWritersFor(*nodesp, depth + 1);
+        break;
+    }
+    case StructTag: {
+        StructNode *st = (StructNode *)dcl;
+        if (st->writersmade || !(st->flags & TypeChecked) || st->genericinfo != NULL)
+            return;
+        st->writersmade = 1;
+        siMakeWriters(st);
+        INode **nodesp;
+        uint32_t cnt;
+        for (nodelistFor(&st->fields, cnt, nodesp))
+            siMakeWritersFor(((IExpNode *)*nodesp)->vtype, depth + 1);
+        if (st->derived) {
+            for (nodesFor(st->derived, cnt, nodesp))
+                siMakeWritersFor(*nodesp, depth + 1);
+        }
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+static int siMakeWritersNode(INode *node, void *vc) {
+    (void)vc;
+    if (isExpNode(node) && ((IExpNode *)node)->vtype != NULL)
+        siMakeWritersFor(((IExpNode *)node)->vtype, 0);
+    return 0;
+}
+
+// A loan walk asks whether a type is shape-changing and can make no body
+// (fnbody.h). So before one, for every type it could meet, the bodies the answer
+// reads are made: those of an instance's methods that may write it, where a
+// method lends from it, and what they call
+static void siPrepareWalk(FnDclNode *fn) {
+    if (fnBodyAll || fnBodyFlowing)
+        return;
+    INode **parmp;
+    uint32_t cnt;
+    for (nodesFor(((FnSigNode *)fn->vtype)->parms, cnt, parmp))
+        siMakeWritersFor(((IExpNode *)*parmp)->vtype, 0);
+    siVisit(fn->value, siMakeWritersNode, NULL);
+}
+
 int shapeRecordable(StructNode *st) {
     if (st->lends != LendsLoaned || (st->flags & (TraitType | EnumType)) || dclIsInstance((INode *)st)
         || siIsRecorded(st))
@@ -1694,6 +1806,7 @@ static int siNeedNode(INode *node, void *vc) {
 }
 
 int shapeWalkReady(FnDclNode *fn, int maydefer) {
+    siPrepareWalk(fn);
     SiNeeds needs;
     needs.nneed = 0;
     siVisit(fn->value, siNeedNode, &needs);
@@ -1740,8 +1853,12 @@ static int siDemandCallee(INode *node, void *vc) {
     if (node->tag != FnCallTag || !isNameUseNode(((FnCallNode *)node)->objfn))
         return 0;
     INode *fn = ((NameUseNode *)((FnCallNode *)node)->objfn)->dclnode;
-    if (fn != NULL && fn->tag == FnDclTag && !(fn->flags & (TypeChecked | TypeChecking)) && siVisible((FnDclNode *)fn))
-        fnCallDemandCandidates(fn);
+    if (fn != NULL && fn->tag == FnDclTag && siVisible((FnDclNode *)fn)) {
+        if (!(fn->flags & (TypeChecked | TypeChecking)))
+            fnCallDemandCandidates(fn);
+        // Bodies not made yet, the callee's and what it calls in turn (fnbody.h)
+        fnBodyDemandReach((FnDclNode *)fn);
+    }
     return 0;
 }
 
@@ -1763,7 +1880,9 @@ void shapeWalkDeferred(void) {
             timerBegin(FlowTimer);
         // Nothing is checked later: an answer not settled now is taken as yes
         flowWalkFinal = 1;
+        ++fnBodyFlowing;
         flowPathWalk(fn, 1, drops, seams);
+        --fnBodyFlowing;
         flowWalkFinal = 0;
         if (timerFine)
             timerBegin(svTimer);
@@ -1797,6 +1916,11 @@ void shapeDeclaredCheck(void) {
         // would show it; its own compile checked them
         if (siIsRecorded(st))
             continue;
+        // A check on the declaration, which asks for no body: an instance's is
+        // made only where every body is ('--allmethods', fnbody.h)
+        if (!fnBodyAll && itypeInstanceTypeArgs((INode *)st) != NULL)
+            continue;
+        siDemandMethods(st);
         if (siInferStruct(st) == SiNo)
             errorMsgNode((INode *)st, ErrorShapeMark,
                 "%s declares ShapeChanging, but the compiler finds nothing in its methods that makes it so: it is shape-changing when one method writes storage it owns (a pointer, or a field holding one) and one lends a borrow. A declaration only asserts what the compiler finds, so remove it, or make the methods say it.",
@@ -2180,6 +2304,7 @@ static int skMethod(FnDclNode *meth, StructNode *impl, char *why, size_t size, i
     }
     if (!siBodyReady(meth) && !structLayoutInFlight())
         fnCallDemandCandidates((INode *)meth);
+    fnBodyDemandReach(meth);
     if (!siBodyReady(meth)) {
         if (final && why)
             snprintf(why, size, "`%s` could not be read", &meth->namesym->namestr);

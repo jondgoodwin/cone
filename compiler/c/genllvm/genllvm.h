@@ -357,6 +357,8 @@ GenlDefinition genlVtableDefinition(GenState *gen);
 void genlGloVarName(GenState *gen, VarDclNode *glovar);
 void genlGloVar(GenState *gen, VarDclNode *varnode);
 void genlGloFnName(GenState *gen, FnDclNode *glofn);
+// Stop on a reference to a method whose body was never made (ir/stmt/fnbody.h)
+void genlUnmadeDefect(FnDclNode *fn);
 // Whether a function whose symbol is 'symbol' is a 'main' returning nothing,
 // which is generated returning i32 0 for the C runtime's exit status
 int genlIsVoidMain(FnDclNode *fnnode, const char *symbol);
