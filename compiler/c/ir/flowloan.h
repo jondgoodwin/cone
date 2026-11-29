@@ -298,6 +298,11 @@ void loanAccess(Place *pl, int access, INode *node);
 // A use of a holder: its pending conflicts fire, each reported once
 void loanUse(uint32_t var, INode *usenode);
 
+// Control returns to the caller at 'exit', which then reads what was stored
+// through the parameter 'var': its pending conflicts with a loan in 'handed'
+// fire, reported as a use the caller makes
+void loanHandedBack(uint32_t var, PathSet *handed, INode *exit);
+
 // A holder now may hold these loans: remember it with each, so an access to a
 // loan's place finds the holders to ask
 void loanHeldBy(uint32_t var, PathSet *holds);

@@ -522,6 +522,7 @@ static uint32_t pathVar(VarDclNode *var) {
     pv->indexed = 0;
     pv->swapped = 0;
     pv->yielded = 0;
+    pv->handed = NULL;
     pv->tracked = pathDrops && flowDropTracked(var) && !flowMatchBound((INode *)var);
     pv->dies = pv->tracked && itypeNeedsFinal(var->vtype);
     // A holder is a local variable or a parameter whose type carries a
@@ -2092,6 +2093,26 @@ static void pwLentGains(uint32_t var, PathSet *holds) {
     }
 }
 
+static int pwIsParm(VarDclNode *var);
+
+// A value carrying 'holds' stored past the parameter 'pv''s own storage, where
+// its reference ('held', what it holds before the store) may point beyond the
+// function: the caller reads it after the function ends (pwHandedBack). A
+// parameter given a reference to a local ('var') hands nothing back there.
+static void pwHandedNote(PathVar *pv, PathSet *held, int beyond, PathSet *holds) {
+    if (pathLoans && pwIsParm(pv->var) && loanMayPointOut(held, NULL, beyond))
+        pv->handed = pathSetUnion(pv->handed, holds);
+}
+
+// The same for a store into a place of a parameter reached through an owner
+// others may own too ('h.p' for 'h: Rc[mut, H]'): it is no borrow past the
+// parameter's storage, and its caller reads it through that owner
+static void pwHandedOwned(Place *pl, PathSet *holds) {
+    PathVar *pv = &pathVars[pl->var];
+    if (pathLoans && pl->owned && pwIsParm(pv->var))
+        pv->handed = pathSetUnion(pv->handed, holds);
+}
+
 // A store of a value carrying 'holds' lands where a value holding 'refholds'
 // points: in each place its near loans borrow (every loan's, for 'beyond').
 // The holder rooted there holds those loans: as they are, where the loan
@@ -2114,6 +2135,8 @@ static void pwStoreLands(PathSet *refholds, int beyond, PathSet *holds, uint32_t
         // root's own only where the loan borrows the whole of it
         if (!loanWhole(loan))
             put = pathSetUntagged(put);
+        if (loanThrough(loan))
+            pwHandedNote(rv, rv->holds, 0, put);
         pathSetFacts(root, pathSetUnion(rv->holds, put), rv->pending);
         pwLentGains(root, put);
     }
@@ -2132,7 +2155,6 @@ static uint32_t npwReached = 0;
 static uint32_t pwReachedCap = 0;
 
 static int pwTieBlind = 0;
-static int pwIsParm(VarDclNode *var);
 
 // Note the variables whose caller's lending 'set' carries, returned or stored
 static void pwNoteReach(PathSet *set, uint8_t how) {
@@ -2182,6 +2204,8 @@ static void pwStoreInto(uint32_t var, int from, int to, PathSet *holds) {
         pwNoteReach(holds, PwReachStored);
     PathSet *held = pv->holds;
     PathSet *put = from == 0 ? holds : pathSetLoansAs(holds, 1);
+    if (to > 0)
+        pwHandedNote(pv, held, to > 1, put);
     pathSetFacts(var, pathSetUnion(held, put), pv->pending);
     pwLentGains(var, put);
     if (to > 0)
@@ -3043,6 +3067,7 @@ static PathSet *pwPartsStore(INode *node, INode **parts, PathSet **argsets, uint
                 pwStoreApart(node, pathVars[target.var].holds, reach.far, 0, others, how,
                     pwByParm(pathVars[target.var].var), isref && depth == 1 && !itypeDropReadsBorrow(storedin));
         }
+        pwHandedOwned(&reach, others);
         pwStoreInto(target.var, from, to > 2 ? 2 : to, others);
         if (reached)
             pwStoreMarkAdd((PwStoreMark){ reached, NULL, 0, 1, target.var, from, to > 2 ? 2 : to });
@@ -5228,6 +5253,7 @@ static void pwStore(INode **lvalp, PathSet *holds, INode **rvalp, uint32_t fligh
     }
     pwJoinField(*lvalp, &pl, rvalp ? *rvalp : NULL, holds);
     holds = pwStoreEscapes(*lvalp, &pl, holds, rvalp ? *rvalp : NULL);
+    pwHandedOwned(&pl, holds);
     pwStoreInto(pl.var, pwPlaceLevel(&pl), pwPlaceLevel(&pl), pwStoreTagged(&pl, holds));
 }
 
@@ -5449,6 +5475,7 @@ static void pwSwap(SwapNode *node) {
         PathSet *stored = pwStoreEscapes(*sides[i], &places[i], holds[1 - i], NULL);
         if (!whole[i]) {
             int level = pwPlaceLevel(&places[i]);
+            pwHandedOwned(&places[i], stored);
             pwStoreInto(places[i].var, level, level, pwStoreTagged(&places[i], stored));
         }
     }
@@ -5550,6 +5577,25 @@ static void pwScopeEndHanding(uint32_t from, PathSet *value) {
     loanFlightPop(mark);
 }
 
+// The parameters of the function being walked: variables of its block
+static Nodes *pwParms = NULL;
+
+// Control leaves the function to its caller at 'exit', a 'return' or a
+// generator's 'yield': what the body stored through a parameter the caller
+// reads from here on (it outlives the function), so a conflict a later change
+// made with a borrow stored there fires as a use of the holder would
+static void pwHandedBack(INode *exit) {
+    if (!pathLoans)
+        return;
+    INode **nodesp;
+    uint32_t cnt;
+    for (nodesFor(pwParms, cnt, nodesp)) {
+        uint32_t index = pathVar((VarDclNode *)*nodesp);
+        if (pathVars[index].handed)
+            loanHandedBack(index, pathVars[index].handed, exit);
+    }
+}
+
 // A scope's exit, which releases each variable declared since 'from': what
 // each may hold here is recorded for its release
 static void pwExit(INode *exit, uint32_t from) {
@@ -5644,6 +5690,7 @@ static PathSet *pwStmts(BlockNode *blk, int move) {
                         loanChosen(ret->exp, la, lb);
                 }
             }
+            pwHandedBack(*nodesp);
             pwExit(*nodesp, 0);
             pwScopeEnd(0);
             dead = 1;
@@ -5726,9 +5773,6 @@ static PathSet *pwBlockExits(PathFrame *frame, PathSet *value, int fallthrough) 
     dead = 0;
     return value;
 }
-
-// The parameters of the function being walked: variables of its block
-static Nodes *pwParms = NULL;
 
 // *********************
 // A lock's guard gives its lock back at the last use of its borrow
@@ -6333,6 +6377,9 @@ static PathSet *pwYield(YieldNode *node) {
         loanYieldHolder(caller);
         pathSetFacts(caller, pathSetUnion(pathVars[caller].holds, pwGenKept(carried)), pathVars[caller].pending);
     }
+    // The caller may drop the generator here, and read what the body stored
+    // through a parameter
+    pwHandedBack((INode *)node);
     // The statement's own temporaries end with it, before the seam
     if (!pathDrops) {
         INode **nodesp;
