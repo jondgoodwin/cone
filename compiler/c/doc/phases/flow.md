@@ -2075,6 +2075,15 @@ locals, which only a call that reaches one of them is asked of):
   reference was held to it where it became one (`shapeKeepsVia`, below), so a borrow into a
   collection survives the call. An unmarked one is the "body is not visible" case above, and its
   message says the mark would keep the borrow.
+  **What is asked of a method (`skReached`, `skCollect`)** is every type its parameters, what a
+  closure captured and the globals reach by a shared mutable path: each shape-changing struct, and
+  each owning reference's type (`reshapeOwnerCont`) held at a place reached that way, virtual ones
+  included, since storing over that place frees what it owns. Each is a type-mode question
+  (`SiModeType`) of the method's body and its callees; for an owner, `reshapeStoreHits` answers yes
+  to a store over an owner of the type or over a value holding one by value or through owners. The
+  owner of the value whose method is running is such a place (Tests: `collection_flow_shapekeeping_owner`,
+  `collection_shapekeeping_owner_success`). An `opaq` owner is not listed: it gives no way to what it
+  points at, so no borrow is through it (an actor's handle holds one).
 - **A result tied to a virtual receiver (Bug 92, lane 461).** A method called through a virtual
   reference whose result carries the receiver's loan (an elided or named return tied to `self`) is
   lent like any receiver (`pwCall`, `pwShapeLent`), with the trait as the container

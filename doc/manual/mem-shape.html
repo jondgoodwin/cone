@@ -1046,6 +1046,21 @@ fn count(w: &amp;mut World, log: &amp;mut List[i64]) i64 {
   visit(w, fn (x: &amp;mut World) { log.push(1); });   // Error 1500: the log it borrows is as shared as w
 }
 </pre>
+	<p>Storing over an owner (<span class="pre">Uni</span>, <span class="pre">Rc</span>) is a reshape too: it frees what
+		the owner points at. So a body is refused when it stores over an owner it reaches through a shared path, or over a
+		value holding such an owner. The owner of the very value whose method is running is one of those:</p>
+<pre>
+trait Runner { pub fn run(self: &amp;mut); }
+struct Idle is Runner { pub fn run(self: &amp;mut) {} }
+struct Task is Runner {
+  pub back: Rc[mut, Tcb];
+  pub fn run(self: &amp;mut) { self.back.task = Rc[mut, Idle](); }   // would free the Task that is running
+}
+struct Tcb { pub task: Rc[mut, Runner + ShapeKeeping]; }          // Error 1500 where a Task goes here
+</pre>
+	<p>Writing a field of what an owner points at (<span class="pre">self.back.count = 0</span>) frees nothing, and is
+		allowed. So is storing over an <span class="pre">opaq</span> owner, such as the one an actor's handle holds:
+		it gives no way to what it points at, so nothing is borrowed through it.</p>
 	<p>A view the caller holds from the reference's own value, the borrow a method returns of <span class="pre">self</span>, is
 		one of the caller's borrows. So a type whose methods reshape its own storage (a <span class="pre">String</span> it
 		appends to) cannot be put behind <span class="pre">+ ShapeKeeping</span> of a trait that lends from
@@ -1055,7 +1070,9 @@ fn count(w: &amp;mut World, log: &amp;mut List[i64]) i64 {
 		next call through it: the view cannot be used after one that may reshape the value.</p>
 	<p>The check is as coarse as the one for a call, for the same reasons. A closure that pushes to a list of
 		<span class="pre">log</span>'s type is refused even if the caller borrowed from some other list of that type, and so
-		is a method that pushes to a list the struct owns when a parameter reaches a list of that type. A function named with
+		is a method that pushes to a list the struct owns when a parameter reaches a list of that type. Owners are asked by
+		their type too: a store over an owner of a type that some shared path reaches is refused, whichever owner of that
+		type it is. A function named with
 		<span class="pre">&amp;</span>, <span class="pre">&amp;grow</span>, is held by its body; a function reference held in a
 		variable has none the compiler can read, and is refused. A type does not declare
 		<span class="pre">ShapeKeeping</span>.</p>

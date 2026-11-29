@@ -1933,13 +1933,14 @@ void shapeDeclaredCheck(void) {
 // A virtual reference marked '+ ShapeKeeping' promises that a call through it
 // reshapes nothing the caller holds a borrow into (shapeinfer.h). The question is
 // reshape.c's, put to the value behind the reference where it becomes one: for each
-// method the trait dispatches to, every shape-changing type its parameters (and, for
-// a closure, the variables it borrows) reach by a writable path is asked of the
-// method's body (SiModeType) as a call asks it of a callee. Nothing is inferred
-// anew; the coarse answer is the one a visible callee already gets.
+// method the trait dispatches to, every shape-changing type and every owning
+// reference its parameters (and, for a closure, the variables it borrows) reach by a
+// writable path is asked of the method's body (SiModeType) as a call asks it of a
+// callee: storing over an owner frees what it points at (reshapeIsOwner). Nothing is
+// inferred anew; the coarse answer is the one a visible callee already gets.
 
 typedef struct {
-    INode *seen[1024];
+    INode *seen[1024];      // a struct, or an owning reference's type
     uint8_t shared[1024];   // reached through a reference that may write by a path others share
     // For a shared one: the field whose pointer or '&mut' made it shared, for the error text
     INode *viaOwner[1024];
@@ -1965,8 +1966,29 @@ static int skWritingHop(RefNode *ref) {
     return perm != (INode *)uniPerm && (permGetFlags(ref->perm) & MayWrite) != 0;
 }
 
+// Add a struct or an owner's type to what the walk saw, once for each kind of path.
+// Returns 0 when it was there already, or when there is no room left
+static int skSee(INode *type, int shared, INode *viaOwner, Name *viaField, const char *viaKind, SkWalk *w) {
+    for (int i = 0; i < w->n; ++i) {
+        if (w->seen[i] == type && w->shared[i] == shared)
+            return 0;
+    }
+    if (w->n >= 1024) {
+        w->full = 1;
+        return 0;
+    }
+    w->seen[w->n] = type;
+    w->viaOwner[w->n] = viaOwner;
+    w->viaField[w->n] = viaField;
+    w->viaKind[w->n] = viaKind;
+    w->shared[w->n++] = (uint8_t)shared;
+    return 1;
+}
+
 // Every struct a type holds or reaches, once each by way of each kind of path:
-// 'shared' is set once a reference that writes by a shared path has been passed
+// 'shared' is set once a reference that writes by a shared path has been passed.
+// An owning reference at a place reached that way is listed too, by its type
+// (reshapeOwnerCont): the place can be stored over, which frees what it owns
 static void skCollect(INode *type, int shared, SkWalk *w) {
     if (type == NULL)
         return;
@@ -1978,10 +2000,19 @@ static void skCollect(INode *type, int shared, SkWalk *w) {
     case AliasDclTag:
         skCollect(((AliasDclNode *)type)->target, shared, w);
         return;
+    case VirtRefTag:
     case RefTag:
     case ArrayRefTag:
     {
-        int hop = !shared && skWritingHop((RefNode *)type);
+        RefNode *ref = (RefNode *)type;
+        // An 'opaq' owner gives no way to what it points at, so no borrow is through it
+        if (shared && type->tag != ArrayRefTag && ref->region != NULL && regionIsOwning(ref->region)
+                && (ref->perm == NULL || ref->perm == unknownType || itypeGetTypeDcl(ref->perm) != (INode *)opaqPerm))
+            skSee(reshapeOwnerCont(type), 1, w->curOwner, w->curField, "an owner", w);
+        // What is behind a virtual reference is not known, and has no type to walk
+        if (type->tag == VirtRefTag)
+            return;
+        int hop = !shared && skWritingHop(ref);
         INode *oo = w->hopOwner;
         Name *of = w->hopField;
         const char *ok = w->hopKind;
@@ -2025,19 +2056,9 @@ static void skCollect(INode *type, int shared, SkWalk *w) {
     }
     case StructTag:
     {
-        for (int i = 0; i < w->n; ++i) {
-            if (w->seen[i] == type && w->shared[i] == shared)
-                return;
-        }
-        if (w->n >= 1024) {
-            w->full = 1;
+        if (!skSee(type, shared, shared ? w->hopOwner : NULL, shared ? w->hopField : NULL,
+                shared ? w->hopKind : NULL, w))
             return;
-        }
-        w->seen[w->n] = type;
-        w->viaOwner[w->n] = shared ? w->hopOwner : NULL;
-        w->viaField[w->n] = shared ? w->hopField : NULL;
-        w->viaKind[w->n] = shared ? w->hopKind : NULL;
-        w->shared[w->n++] = (uint8_t)shared;
         INode **nodesp;
         uint32_t cnt;
         INode *saveOwner = w->curOwner;
@@ -2060,17 +2081,19 @@ static void skCollect(INode *type, int shared, SkWalk *w) {
     }
 }
 
-#define SkMax 160
+#define SkMax 512
 
 // How each type skFrom put in 'out' was reached: the field whose pointer or '&mut'
-// shared it (NULL when it was a parameter's own), read by skMethod just after skReached
+// shared it, or the field that holds a listed owner (NULL when it was a parameter's
+// own), read by skMethod just after skReached
 static INode *skViaOwner[SkMax];
 static Name *skViaField[SkMax];
 static const char *skViaKind[SkMax];
 
-// The shape-changing types a method's parameters reach by a path it may write by,
-// and so share with whoever else holds the value. 'full' says too many to follow
-static int skFrom(INode *start, int shared, StructNode **out, int n, int *full, int *pending) {
+// The shape-changing types and the owners' types a method's parameters reach by a path
+// it may write by, and so share with whoever else holds the value. 'full' says too
+// many to follow
+static int skFrom(INode *start, int shared, INode **out, int n, int *full, int *pending) {
     static SkWalk skw;
     SkWalk *w = &skw;
     w->n = 0;
@@ -2082,24 +2105,26 @@ static int skFrom(INode *start, int shared, StructNode **out, int n, int *full, 
     if (w->full)
         *full = 1;
     for (int i = 0; i < w->n; ++i) {
-        StructNode *st = (StructNode *)w->seen[i];
+        INode *cont = w->seen[i];
         if (!w->shared[i])
             continue;
-        // Its methods are demanded (checked now if not yet), so the answer does not wait
-        // on the order bodies happen to be checked in: a method copied into each variant
-        // of an enum is one nothing else reaches
-        int shaping = siSettle(st, 1);
-        if (shaping == SiNo)
-            continue;
-        // Whether it changes shape is not settled yet (a method of its module not
-        // checked): asked again at the end of type check
-        if (shaping == SiPending) {
-            *pending = 1;
-            continue;
+        if (cont->tag == StructTag) {
+            // Its methods are demanded (checked now if not yet), so the answer does not wait
+            // on the order bodies happen to be checked in: a method copied into each variant
+            // of an enum is one nothing else reaches
+            int shaping = siSettle((StructNode *)cont, 1);
+            if (shaping == SiNo)
+                continue;
+            // Whether it changes shape is not settled yet (a method of its module not
+            // checked): asked again at the end of type check
+            if (shaping == SiPending) {
+                *pending = 1;
+                continue;
+            }
         }
         int dup = 0;
         for (int j = 0; j < n; ++j) {
-            if (out[j] == st)
+            if (out[j] == cont)
                 dup = 1;
         }
         if (dup)
@@ -2111,12 +2136,12 @@ static int skFrom(INode *start, int shared, StructNode **out, int n, int *full, 
         skViaOwner[n] = w->viaOwner[i];
         skViaField[n] = w->viaField[i];
         skViaKind[n] = w->viaKind[i];
-        out[n++] = st;
+        out[n++] = cont;
     }
     return n;
 }
 
-static int skReached(FnDclNode *meth, StructNode **out, int *full, int *pending) {
+static int skReached(FnDclNode *meth, INode **out, int *full, int *pending) {
     FnSigNode *sig = (FnSigNode *)meth->vtype;
     int n = 0;
     for (uint32_t k = 0; k < sig->parms->used; ++k) {
@@ -2215,7 +2240,7 @@ static char *skDup(const char *s) {
 
 // What the method does that reshapes, in words: the node the question stopped at, the
 // method that reshapes (named with its type) and the field path the type was reached by
-static void skSay(FnDclNode *meth, StructNode *impl, StructNode *cont, INode *hit, INode *viaOwner, Name *viaField, const char *viaKind, char *buf, size_t size) {
+static void skSay(FnDclNode *meth, StructNode *impl, INode *cont, INode *hit, INode *viaOwner, Name *viaField, const char *viaKind, char *buf, size_t size) {
     ClosureInfo *closure = impl ? closureOfStruct((INode *)impl) : NULL;
     char who[200];
     if (closure)
@@ -2224,30 +2249,43 @@ static void skSay(FnDclNode *meth, StructNode *impl, StructNode *cont, INode *hi
         snprintf(who, sizeof(who), "%s's `%s`", &impl->namesym->namestr, &meth->namesym->namestr);
     else
         snprintf(who, sizeof(who), "the function `%s`", &meth->namesym->namestr);
-    const char *contName = cont->namesym ? &cont->namesym->namestr : "collection";
-    char what[240];
+    // 'cont' is a shape-changing struct, or an owner's type: a store over an owner frees
+    // what it points at
+    int isowner = reshapeIsOwner(cont);
+    const char *contName = !isowner && ((StructNode *)cont)->namesym ? &((StructNode *)cont)->namesym->namestr : "collection";
+    char does[300];
+    if (isowner) {
+        char spelled[200] = "";
+        itypeSpellCat(spelled, sizeof(spelled), cont, 0);
+        snprintf(does, sizeof(does), "stores over an owner of type `%s`", spelled);
+    }
+    else
+        snprintf(does, sizeof(does), "reshapes `%s` storage", contName);
+    char what[600];
     if (hit && hit->tag == FnCallTag && isNameUseNode(((FnCallNode *)hit)->objfn)) {
         NameUseNode *callee = (NameUseNode *)((FnCallNode *)hit)->objfn;
         INode *owner = callee->dclnode ? inodeGetOwner(callee->dclnode) : NULL;
         if (owner && owner->tag == StructTag && ((StructNode *)owner)->namesym)
-            snprintf(what, sizeof(what), "calls `%s.%s` (line %u), which reshapes `%s` storage",
-                &((StructNode *)owner)->namesym->namestr, &callee->namesym->namestr, hit->linenbr, contName);
+            snprintf(what, sizeof(what), "calls `%s.%s` (line %u), which %s",
+                &((StructNode *)owner)->namesym->namestr, &callee->namesym->namestr, hit->linenbr, does);
         else
-            snprintf(what, sizeof(what), "calls `%s` (line %u), which reshapes `%s` storage",
-                &callee->namesym->namestr, hit->linenbr, contName);
+            snprintf(what, sizeof(what), "calls `%s` (line %u), which %s",
+                &callee->namesym->namestr, hit->linenbr, does);
     }
+    else if (hit && (hit->tag == AssignTag || hit->tag == SwapTag) && isowner)
+        snprintf(what, sizeof(what), "%s (line %u)", does, hit->linenbr);
     else if (hit && (hit->tag == AssignTag || hit->tag == SwapTag))
         snprintf(what, sizeof(what), "stores over a place (line %u) in `%s` storage", hit->linenbr, contName);
     else
-        snprintf(what, sizeof(what), "reshapes `%s` storage", contName);
+        snprintf(what, sizeof(what), "%s", does);
     char path[300];
     if (viaOwner && viaOwner->tag == StructTag && ((StructNode *)viaOwner)->namesym && viaField)
         snprintf(path, sizeof(path), "reached through `%s.%s` (%s)", &((StructNode *)viaOwner)->namesym->namestr, &viaField->namestr, viaKind ? viaKind : "a field");
     else
         snprintf(path, sizeof(path), "reached through a shared mutable path (a `&mut` parameter, a variable it borrows or holds by reference, or a global)");
-    snprintf(buf, size,
-        "%s %s %s, which could be a collection the caller holds a borrow into",
-        who, what, path);
+    snprintf(buf, size, "%s %s %s, %s", who, what, path,
+        isowner ? "which frees what that owner owns, maybe what the caller holds a borrow into"
+            : "which could be a collection the caller holds a borrow into");
 }
 
 // One function or method: does it reshape nothing its parameters (and what it holds)
@@ -2273,7 +2311,7 @@ static int skMethod(FnDclNode *meth, StructNode *impl, char *why, size_t size, i
         return final ? ShapeKeepsNo : ShapeKeepsPending;
     }
     int pending = 0;
-    StructNode *reached[SkMax];
+    INode *reached[SkMax];
     int full = 0;
     int n = skReached(meth, reached, &full, &pending);
     INode *viaOwner[SkMax];
@@ -2286,12 +2324,12 @@ static int skMethod(FnDclNode *meth, StructNode *impl, char *why, size_t size, i
     }
     if (full) {
         if (why)
-            snprintf(why, size, "`%s` reaches too many shape-changing types to follow, so it is assumed to reshape one", &meth->namesym->namestr);
+            snprintf(why, size, "`%s` reaches too many shape-changing types and owners to follow, so it is assumed to reshape one", &meth->namesym->namestr);
         return ShapeKeepsNo;
     }
     for (int i = 0; i < n; ++i) {
         siHitNode = NULL;
-        int answer = siAsk(meth, 0, SiModeType, (INode *)reached[i]);
+        int answer = siAsk(meth, 0, SiModeType, reached[i]);
         if (answer == SiYes) {
             if (why)
                 skSay(meth, impl, reached[i], siHitNode, viaOwner[i], viaField[i], viaKind[i], why, size);
