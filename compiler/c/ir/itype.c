@@ -384,6 +384,7 @@ typedef struct InsideSet {
     int unseen;
     int readonly;   // the loan is a read-only one
     int owned;      // follow no borrowed reference in 'x' (itypeMayHoldBorrowOwned)
+    INode *whole;   // the one type asked of as a whole, or NULL (itypeMayHoldBorrowOfWhole)
     INode *asking[HoldsBorrowMaxDepth];
     int askcnt;
 } InsideSet;
@@ -516,6 +517,42 @@ static int insideIsReached(InsideSet *set, INode *dcl) {
     return 0;
 }
 
+// May a borrow of an 'x' be viewed as one of the trait 'trait'? No where 'x'
+// lacks a field the trait names, or a method meeting an abstract one it asks (a
+// match needs more: this only rules out, and builds no vtable); a closed enum
+// only as its own variants
+static int insideMayView(INode *x, StructNode *trait) {
+    INode **nodesp;
+    uint32_t cnt;
+    if (x == (INode *)trait)
+        return 1;
+    if (x->tag != StructTag || trait->tag != StructTag)
+        return 0;
+    if (trait->flags & EnumType) {
+        if (trait->derived) {
+            for (nodesFor(trait->derived, cnt, nodesp)) {
+                if (itypeGetTypeDcl(*nodesp) == x)
+                    return 1;
+            }
+        }
+        return 0;
+    }
+    StructNode *strnode = (StructNode *)x;
+    for (nodelistFor(&trait->fields, cnt, nodesp)) {
+        if (namespaceFind(&strnode->namespace, ((FieldDclNode *)*nodesp)->namesym) == NULL)
+            return 0;
+    }
+    for (nodelistFor(&trait->nodelist, cnt, nodesp)) {
+        FnDclNode *meth = (FnDclNode *)*nodesp;
+        if ((*nodesp)->tag != FnDclTag || !((*nodesp)->flags & FlagMethFld) || meth->value != NULL)
+            continue;
+        INode *found = namespaceFind(&strnode->namespace, meth->namesym);
+        if (found == NULL || found->tag == FieldDclTag || iNsTypeFindVrefMethod(found, meth, NULL) == NULL)
+            return 0;
+    }
+    return 1;
+}
+
 static int insideHolds(InsideSet *set, INode *type) {
     if (type == NULL)
         return 1;
@@ -530,6 +567,12 @@ static int insideHolds(InsideSet *set, INode *type) {
     case EnumTag:
         return 0;
     case VirtRefTag:
+        // Asked of a whole 'x', a borrowed one holds a borrow of it only
+        // where 'x' may be viewed as its trait
+        if (set->whole && itypeGetTypeDcl(((RefNode *)type)->region) == borrowRef) {
+            INode *trait = itypeGetTypeDcl(((RefNode *)type)->vtexp);
+            return trait == NULL || insideMayView(set->whole, (StructNode *)trait);
+        }
         return 1;
     case RefTag:
     case ArrayRefTag: {
@@ -546,7 +589,8 @@ static int insideHolds(InsideSet *set, INode *type) {
             // closed enum's ('&Option[Font]') holds only one of that enum, found by name
             if (!slotshut && (refdcl == NULL
                     || (refdcl->tag == StructTag && (refdcl->flags & TraitType)
-                        && !(set->owned && (refdcl->flags & EnumType)))
+                        && (set->whole ? insideMayView(set->whole, (StructNode *)refdcl)
+                            : !(set->owned && (refdcl->flags & EnumType))))
                     || insideIsReached(set, refdcl)))
                 return 1;
             // What a borrow points at is a way to store only if it holds
@@ -571,6 +615,11 @@ static int insideHolds(InsideSet *set, INode *type) {
     }
     case StructTag: {
         StructNode *st = (StructNode *)type;
+        // Asked of a whole 'x': nor does an open trait reached other than
+        // through a reference ('List's '*MemRegion'), what is stored through a
+        // raw pointer having to be global
+        if (set->whole && (st->lends == LendsNoLoanMut || ((st->flags & TraitType) && !(st->flags & EnumType))))
+            return 0;
         if (st->lends == LendsNoLoanMut || ((st->flags & TraitType) && !(st->flags & EnumType))
                 || (st->flags & (DeclaredOpaque | OpaqueType)) || !(st->flags & TypeChecked))
             return 1;
@@ -617,6 +666,7 @@ static int insideAsk(INode *holder, INode *x, int readonly, int owned) {
     InsideSet set;
     set.readonly = readonly;
     set.owned = owned;
+    set.whole = NULL;
     set.cnt = 0;
     set.unseen = 0;
     set.askcnt = 0;
@@ -628,6 +678,23 @@ static int insideAsk(INode *holder, INode *x, int readonly, int owned) {
 
 int itypeMayHoldBorrowInside(INode *holder, INode *x, int readonly) {
     return insideAsk(holder, x, readonly, 0);
+}
+
+// Can 'holder' hold a borrow of an 'x' itself, not of a part of one? Asked of
+// 'insideHolds' with 'x' the only type reached. What an arena holds its type
+// does not show, and a borrow reached through a parameter may not be stored in
+// one (loanArenaNodeBarred), so an arena holds none of it
+static int itypeMayHoldBorrowOfWhole(INode *holder, INode *x) {
+    if (itypeHoldsNoBorrow(holder))
+        return 0;
+    InsideSet set;
+    set.readonly = 0;
+    set.owned = 0;
+    set.cnt = 1;
+    set.unseen = 0;
+    set.askcnt = 0;
+    set.types[0] = set.whole = itypeGetTypeDcl(x);
+    return set.whole == NULL || insideHolds(&set, holder);
 }
 
 int itypeMayHoldBorrowOwned(INode *holder, INode *x, int readonly) {
@@ -727,6 +794,74 @@ int itypeWritableBorrowDepth(INode *type, int most) {
     default:
         return 0;
     }
+}
+
+// Does a value of this type hand over a writable borrow of a referent that may
+// hold a borrow of itself? A callee handed such a borrow may store it in what it
+// borrows. Only the borrows the value itself holds, not those past them, and
+// only the whole of the referent: a borrow of a part of it, stored in it, the
+// callee's body is refused (ErrorSelfStore). 'nest' ends a type reaching itself
+// through what it owns. An arena is left out: what is stored in it is its own
+// (Bug 48's exception).
+static int handsSelfBorrow(INode *type, int nest) {
+    if (type == NULL || nest > 8)
+        return 0;
+    switch (type->tag) {
+    case NameUseTag:
+        return isTypeNode(type) && handsSelfBorrow(itypeGetTypeDcl(type), nest + 1);
+    case AliasDclTag:
+        return handsSelfBorrow(((AliasDclNode *)type)->target, nest + 1);
+    case RefTag:
+    case ArrayRefTag:
+    case VirtRefTag:
+    {
+        RefNode *ref = (RefNode *)type;
+        if (itypeGetTypeDcl(ref->region) != borrowRef)
+            return handsSelfBorrow(ref->vtexp, nest + 1);
+        // A slice's slot for itself is a slice of its element type, found by
+        // that type
+        return type->tag != VirtRefTag && (permGetFlags(ref->perm) & MayWrite) && isTypeNode(ref->vtexp)
+            && itypeCarriesBorrow(ref->vtexp) && !itypeIsArena(ref->vtexp)
+            && itypeMayHoldBorrowOfWhole(ref->vtexp, ref->vtexp);
+    }
+    case PtrTag:
+        return handsSelfBorrow(((StarNode *)type)->vtexp, nest + 1);
+    case ArrayTag:
+        return handsSelfBorrow(arrayElemType(type), nest + 1);
+    case TTupleTag: {
+        INode **nodesp;
+        uint32_t cnt;
+        for (nodesFor(((TupleNode *)type)->elems, cnt, nodesp)) {
+            if (handsSelfBorrow(*nodesp, nest + 1))
+                return 1;
+        }
+        return 0;
+    }
+    case StructTag:
+    {
+        if (!itypeCarriesBorrow(type) || !itypeCarriesWritableBorrow(type))
+            return 0;
+        INode **nodesp;
+        uint32_t cnt;
+        for (nodelistFor(&((StructNode *)type)->fields, cnt, nodesp)) {
+            if (handsSelfBorrow(((IExpNode *)*nodesp)->vtype, nest + 1))
+                return 1;
+        }
+        if (((StructNode *)type)->derived) {
+            for (nodesFor(((StructNode *)type)->derived, cnt, nodesp)) {
+                if (handsSelfBorrow(*nodesp, nest + 1))
+                    return 1;
+            }
+        }
+        return 0;
+    }
+    default:
+        return 0;
+    }
+}
+
+int itypeHandsSelfBorrow(INode *type) {
+    return handsSelfBorrow(type, 0);
 }
 
 // The structs itypeDropReadsBorrow is asking about. A type reaching itself (a
