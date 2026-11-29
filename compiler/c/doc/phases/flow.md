@@ -1030,11 +1030,9 @@ local lent whole has -- it can reach a collection only through a reference it ho
 does not apply to a local the loan points into (`reshapeCall`'s `mine`). In that
 mode (`reshapeReachMode`) an owning virtual reference, which names no lifetime and so
 holds no borrow of a local, is not followed. A read-only reference is followed to the
-shared `mut` owners it holds (`ReachSharedOwner`), which can be copied out and written
-through, and to the `mut` references it holds in every mode -- the latter conservatively: a `&Guard` lends only `&` of
-the `&mut List` it holds, so no code can push through it ([references](../nodes/references.md),
-viewpoint adaptation), but a generic closure that captured a `&mut Ed` holds it as a
-`& &mut Ed` and its call writes through it. Two more
+shared `mut` owners it holds and to the `&mut` borrows it holds,
+both marked `ReachSharedOwner`, since each can be copied out and written through
+(`let q = *x; *q = ..` on a `& &mut List`, or `let q = g.m` on a `&Guard`). Two more
 cases an exclusive loan covered: an access that changes a collection *held by value*
 inside the loan's container (a struct whose method lent an element: `w.entities.push(x)`)
 is refused where the loan is (`loanInnerChange`), since the shape check asks about
@@ -1972,14 +1970,15 @@ locals, which only a call that reaches one of them is asked of):
 - **The other arguments**: one that can reach the type (`reshapeReach`: by
   containment, field, element, variant, pointer, reference, owner; a virtual
   reference counts as reaching) by a path the callee's parameter may write (a
-  read-only `&` is followed only to the `mut` references and shared `mut` owners it
-  holds, `&imm` only to the shared `mut` owners: an `Rc[mut, T]` can be copied out
-  and written through however it was reached, which `reshapeReach` marks
-  `ReachSharedOwner`) — except a local this function owns
-  whole, lent or handed over, which can reach it only through a reference or a shared
+  read-only `&` is followed only to the writable borrows and shared `mut` owners it
+  holds, `&imm` only to what is past one of those: a `&mut` held inside what was handed
+  over, and an `Rc[mut, T]`, can be copied out and written through however they were
+  reached, which `reshapeReach` marks `ReachSharedOwner`) — except a local this
+  function owns whole, lent or handed over, which can reach it only through a reference or a shared
   `mut` owner it holds. A call with no writable reference, raw pointer, virtual
   reference or borrow-carrying value among its arguments is asked only of globals,
-  unless an argument reaches the type past a shared `mut` owner. An argument that
+  unless an argument reaches the type past a writable borrow it holds or a shared `mut`
+  owner. An argument that
   can reach the type makes the call one that reshapes when its body is not visible, or when the
   callee reshapes a value of the type that is not its own local
   (`shapeTypeReshapes`, `SiModeType`: a whole value replaced, a header field of one

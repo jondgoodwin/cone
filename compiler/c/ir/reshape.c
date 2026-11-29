@@ -33,6 +33,9 @@ static int rcLow;           // the lowest stack position a struct below reached 
 // or pointer that points at it (or at an array of it), which may point at that very one.
 // NULL where the collection itself is asked for
 static INode *rcDirect;
+// The argument's own type: its permission says what the callee may do with it, and the
+// writable borrows it holds are the ones that can be copied out of it
+static INode *rcRoot;
 
 // What one struct reaches, kept: asked of nearly every call made while a borrow is
 // held, and the same types come round. Kept only where the answer was settled
@@ -134,10 +137,12 @@ static void rcReachDirect(int ind) {
 
 // 'ind': bit 0, a reference or pointer has been passed through on the way; bit 1, the walk is
 // under a read-only view, through which nothing is written but by a reference beneath it
-// that is itself shared mutable; bit 2, a reference that does not own what it points at
-// (a borrow, a raw pointer) has been passed through; bit 3, a shared 'mut' owner ('Rc[mut]')
-// has been passed through, which can be copied out and written through however read-only
-// the way to it was; bit 4, a '&imm' view has been passed through
+// that is itself shared mutable or a writable borrow; bit 2, a reference that does not own
+// what it points at (a borrow, a raw pointer) has been passed through; bit 3, a shared
+// 'mut' owner ('Rc[mut]') or a writable borrow held within what was handed over ('& &mut
+// List', a struct or tuple holding a '&mut') has been passed through, which can be copied
+// out and written through however read-only the way to it was; bit 4, a '&imm' view has
+// been passed through
 static void rcWalk(INode *type, int ind) {
     if (type == NULL)
         return;
@@ -169,10 +174,13 @@ static void rcWalk(INode *type, int ind) {
         // the walk stays 'owned' through it (ReachOwned); a borrow does not
         int owning = ref->region && itypeGetTypeDcl(ref->region) != borrowRef;
         int sharedown = owning && (pflags & MayAliasWrite);
+        // A writable borrow that is not the argument itself, but held by what is handed over.
+        // Not a '&uni': it moves, so a read-only view of it gives no copy to write through
+        int heldwriter = !owning && (pflags & MayWrite) && perm != (INode *)uniPerm && type != rcRoot;
         // A read-only reference cannot write what it reaches, however many others may; but
-        // a 'mut' reference it reaches (a field of a struct it points at: 'Guard' holding a
-        // '&mut List') can be written through, and is followed. So is a shared 'mut' owner,
-        // which can be copied out of what a read-only or '&imm' view reaches
+        // a writable borrow it reaches (a field of a struct it points at: 'Guard' holding a
+        // '&mut List') can be copied out and written through, and is followed. So is a shared
+        // 'mut' owner, which can be copied out of what a read-only or '&imm' view reaches
         if (rcWritable && ref->region && !owning && (perm == (INode *)immPerm || perm == (INode *)roPerm)) {
             // Followed: what it points at may hold a '&mut' ('& &mut Ed', a closure's capture
             // of a '&mut' parameter), which still reaches a writable path
@@ -190,12 +198,13 @@ static void rcWalk(INode *type, int ind) {
             // it cannot reach a local of this function
             if (rcLocalOnly && owning)
                 return;
-            rcFound(ReachVirtual | ReachBorrowed, ind | (sharedown ? 8 : 0));
+            rcFound(ReachVirtual | ReachBorrowed, ind | (sharedown || heldwriter ? 8 : 0));
             return;
         }
-        // A 'mut' reference beneath a read-only view can be written through
-        int nind = 1 | (owning ? (ind & 4) : 4) | ((ind & 2) && !(pflags & MayAliasWrite) ? 2 : 0)
-            | (ind & (8 | 16)) | (sharedown ? 8 : 0);
+        // A 'mut' reference or a writable borrow beneath a read-only view can be written through
+        int nind = 1 | (owning ? (ind & 4) : 4)
+            | ((ind & 2) && !(pflags & MayAliasWrite) && !heldwriter ? 2 : 0)
+            | (ind & (8 | 16)) | (sharedown || heldwriter ? 8 : 0);
         if (!(nind & 2) && rcPointsAtDirect(ref->vtexp)) {
             rcReachDirect(nind);
             return;
@@ -299,6 +308,7 @@ static unsigned reshapeReachOwnerMode(INode *type, INode *cont, INode *owner, in
     rcWritable = writable;
     rcLocalOnly = local;
     rcMode = (writable ? 1 : 0) | (local ? 2 : 0);
+    rcRoot = type ? itypeGetTypeDcl(type) : NULL;
     rcWalk(type, 0);
     rcDirect = NULL;
     return rcBits;
