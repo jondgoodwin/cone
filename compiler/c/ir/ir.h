@@ -87,6 +87,7 @@ typedef struct DclSpans DclSpans;        // dclspan.h
 #include "stmt/swap.h"
 #include "stmt/const.h"
 #include "stmt/vardcl.h"
+#include "stmt/fnbody.h"
 #include "stmt/fold.h"
 #include "types/actor.h"
 

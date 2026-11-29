@@ -85,6 +85,7 @@ typedef struct ConeOptions {
     int layout;          // --layout: print each struct and enum's size, alignment, field offsets and padding after generation (genlLayoutReport)
     int warn_unused_var; // Warn at each local 'let' or 'var' nothing reads (WarnUnusedVar)
     int await_direct;    // Test only: split each message's seams, each record handed straight to its second half
+    int allmethods;      // --allmethods: every method of every generic type's instance is made (ir/stmt/fnbody.h)
     int docs;            // Generate code documentation
     int docs_private;    // Generate code docs for private
     int verbosity;       // 0 - 4 (0 = default)

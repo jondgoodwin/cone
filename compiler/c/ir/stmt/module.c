@@ -1616,6 +1616,13 @@ static int modReadsFollow(ModReadCtx *ctx, INode *dcl) {
     if (!(modDeclares(ctx->mod, fn) || modIsInstance(fn)) || fn->genericinfo != NULL || (fn->flags & FlagExtern)
         || fn->value == NULL || fn->value->tag != BlockTag)
         return 0;
+    // A body not made yet is made to be read (fnbody.h): the order never rests
+    // on which bodies something else asked for
+    if (fn->later) {
+        fnBodyDemand(fn);
+        if (fn->later)
+            return 0;
+    }
     INode **seenp;
     uint32_t cnt;
     for (nodesFor(ctx->seen, cnt, seenp)) {
@@ -1956,6 +1963,7 @@ static FnDclNode *modSetupBuild(ModuleNode *mod, FnDclNode *initfn) {
     modLifecycleCone(setupfn);
     setupfn->flags |= TypeChecked;
     setupfn->dclinfo.facts |= DclBodyTyped;
+    fnBodyRoot((INode*)setupfn);    // What it refers to is made (fnbody.h)
 
     // Flow: the setups' globals hold nothing until their assignments
     uint16_t *saved = (uint16_t*)memAllocBlk(sizeof(uint16_t) * (ordered->used + 1));
@@ -1967,6 +1975,9 @@ static FnDclNode *modSetupBuild(ModuleNode *mod, FnDclNode *initfn) {
     }
     FlowState fstate;
     flowStateInit(&fstate, sig);
+    // No body is made while the setups' globals are marked (fnbody.h): the
+    // order made them already (modReadsFollow)
+    ++fnBodyFlowing;
     blockFlow(&fstate, &block);
     flowCurrent = NULL;
     // A borrow held in a way only a walk following each path can judge -- a
@@ -1978,6 +1989,7 @@ static FnDclNode *modSetupBuild(ModuleNode *mod, FnDclNode *initfn) {
             shapeWalkReady(setupfn, 0);
         flowPathWalk(setupfn, loans, fstate.dropgate != 0, 0);
     }
+    --fnBodyFlowing;
     pos = 0;
     for (nodesFor(ordered, cnt, nodesp))
         modSetupVar(*nodesp)->flowtempflags = saved[pos++];

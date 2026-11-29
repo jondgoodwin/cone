@@ -255,6 +255,37 @@ var pointers: Buffer[Uni[Node]];
 		instance is not yet implemented. A <a href="mod-globals.html#typeconst">const</a> is not built in a
 		generic type.</p>
 
+	<h3 id="ondemand">Which of an instance's methods are compiled</h3>
+	<p>An instance's method is compiled only if something refers to it. Its signature and its
+		<a href="#methodwhere">where clause</a> are made and checked with the instance, so a call finds
+		and chooses among every method the type has; its body is checked and compiled when a call, a
+		function or method value, a virtual reference built over the type (every slot of its vtable,
+		dispatched or not), a drop, a region or lock permission, or another body being compiled names it.
+		A program using <span class="pre">push</span> and <span class="pre">len</span> of a
+		<span class="pre">List[Item]</span> compiles those, and not the rest of
+		<span class="pre">List</span>'s methods.</p>
+	<ul>
+		<li><b>A mistake in a body nothing refers to is not reported</b> for that instance. The generic's
+			own mistake shows in every instance whose method is used; one that depends on the type arguments
+			(<span class="pre">self.v + 1</span>, fine for <span class="pre">i64</span> and not for a
+			struct) shows only where such a method is used.</li>
+		<li><b>What is refused, and what is accepted, never depends on which other methods were
+			compiled.</b> A check that needs to know what a method does (whether it can reshape a collection,
+			keeps its <span class="pre">ShapeKeeping</span> promise, or writes a global a
+			<span class="pre">parallel each</span> may not) compiles that method's body, and the bodies it
+			calls, to find out. The order a module's setups run in is read from the bodies they call, in the
+			same way, whether or not anything else refers to them.</li>
+		<li><b>A generic module instance is made when something compiled refers to it</b>, so its
+			<span class="pre">init</span> and <span class="pre">final</span> run only then. A module instance
+			named only in a method of a generic type that nothing refers to is not made at all.</li>
+		<li><b>The compiler's <span class="pre">--allmethods</span> option</b> (Congo's
+			<span class="pre">--allmethods</span>) compiles and checks every method of every instance, to find
+			the mistakes in methods a program does not use. A package's own tests do this for the methods
+			they call; the option does it for the rest.</li>
+	</ul>
+	<p>Trait defaults copied into a type, and an enum's methods copied into its variants, are compiled with
+		the type, as before.</p>
+
 	<h3 id="genericmethods">Generic methods</h3>
 	<p>A type, generic or not, may have generic methods, which look and act much like generic functions. The type
 		arguments follow the method's name, wherever it is written, and may be left out where the arguments infer them.
@@ -398,7 +429,10 @@ fn main() {
 			to reach, so its name without type arguments names no member, and nothing of it can be folded or
 			extended: <span class="pre">stack.push</span>, <span class="pre">use stack;</span>, <span class="pre">import
 			stack use *</span> and <span class="pre">extends stack</span> are errors. Inside its own body, its name is
-			the instance being defined: <span class="pre">stack.count</span> there is that instance's global.</li>
+			the instance being defined: <span class="pre">stack.count</span> there is that instance's global. An
+			instance is named by compiled code: one written only in a method of a generic type's instance that
+			<a href="#ondemand">nothing refers to</a> is not made, and its <span class="pre">init</span> and
+			<span class="pre">final</span> do not run.</li>
 		<li><b>An instance initializes after its generic's dependencies and after the modules its type arguments
 			come from</b>, and finalizes in the reverse. Given a type of the module that uses it, the instance's
 			initializer runs after that module's.</li>
@@ -832,7 +866,8 @@ struct Labelled[T] is Show if T is Show {
 		optional <span class="pre">T</span> is a valid <span class="pre">Node</span>. Neither form is built, nor
 		<span class="pre">!</span>, nor a constraint on a generic module's or a macro's parameters, nor a condition on
 		an <span class="pre">is</span> entry of a trait or of an enum's variant, nor a lifetime bound on a generic
-		type's parameter. A generic's body is checked only in each instance, as it always has been, not against its
+		type's parameter. A generic's body is checked only in each instance, method by method
+		(<a href="#ondemand">those something refers to</a>), not against its
 		constraints where it is declared. When it is, a body under a <span class="pre">||</span> will be held to what
 		<i>every</i> alternative supports: under <span class="pre">where T is Integer || T is bool</span>, a body may use
 		what integers and <span class="pre">bool</span> both have, such as <span class="pre">^</span>, and not

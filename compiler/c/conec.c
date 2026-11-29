@@ -22,6 +22,16 @@
 #include <string.h>
 #include <assert.h>
 
+// Make the method bodies generic type instances left for a use (ir/stmt/fnbody.h)
+// as what is checked refers to them, until nothing more is referred to. A loan
+// walk may make more of them, and a body made may leave a walk waiting
+static void settleBodies(void) {
+    do {
+        fnBodyDrain();
+        shapeWalkDeferred();
+    } while (fnBodyPending());
+}
+
 // Run all semantic analysis passes against the AST/IR (after parse and before gen)
 void doAnalysis(ConeOptions *opt, ProgramNode **pgm) {
 
@@ -97,11 +107,12 @@ void doAnalysis(ConeOptions *opt, ProgramNode **pgm) {
     // The loan walks that waited for a type's methods to be checked, to say
     // whether it changes shape, and the types that declare it against what the
     // methods say (ir/shapeinfer.c)
-    shapeWalkDeferred();
+    settleBodies();
     shapeDeclaredCheck();
     // The values made virtual references marked '+ ShapeKeeping' before a body
     // they are held to was checked (ir/shapeinfer.c)
     shapeKeepDeferred();
+    settleBodies();
     // Where a traced reference may be held: judged over the places type check
     // noted, now that every type is laid out (ir/types/region.c)
     regionTracedCheckAll();
@@ -111,9 +122,11 @@ void doAnalysis(ConeOptions *opt, ProgramNode **pgm) {
     // What a message or an actor's initializer carries to the actor's thread
     // (ir/types/actor.c)
     actorCheckAll();
+    settleBodies();
     // The calls a 'parallel each' body made of a function that writes a global
     // (ir/exp/pareach.c)
     parallelHelperGlobalsCheckAll();
+    settleBodies();
     // A module global's type must be Shareable (ir/stmt/vardcl.c)
     globalShareCheckAll();
 
@@ -212,6 +225,7 @@ int main(int argc, char **argv) {
     coneopt.srcname = fileName(coneopt.srcpath);
     intrinsicForceFallback = coneopt.intrinsic_fallback;
     awaitDirect = coneopt.await_direct;
+    fnBodyAll = coneopt.allmethods;
     derefWarnIndexStar = coneopt.warn_index_star;
     blockWarnUnusedVar = coneopt.warn_unused_var;
     timerFine = coneopt.verbosity > 0;

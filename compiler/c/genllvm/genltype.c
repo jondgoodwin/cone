@@ -219,6 +219,7 @@ static void genlVtableImpl(GenState *gen, Vtable *vtable, VtableImpl *impl, LLVM
             // implementer declared later in the file has no symbol yet. Asking
             // is idempotent, so a method already declared is untouched.
             FnDclNode *meth = (FnDclNode *)*nodesp;
+            genlUnmadeDefect(meth);
             if (meth->llvmvar == NULL && !(meth->flags & FlagInline))
                 genlGloFnName(gen, meth);
             LLVMTypeRef newfntyp = LLVMStructGetTypeAtIndex(vtableRef, pos);
