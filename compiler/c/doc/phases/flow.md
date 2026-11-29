@@ -1500,6 +1500,20 @@ still held — so a holder whose last use is an argument (`let last = v[0];
 v.push(*last)`) is dead by then. An explicit `(&mut v).m(…)` is a receiver too,
 and two-phase with it, a leniency beyond Rust's.
 
+**Two writable ways to what a `uni` reaches.** A callee is checked believing
+that what a `&uni` parameter points at, and what a `&uni` it reads through
+another parameter reaches, nothing else reaches (`&uni **a` passed on beside a
+`&mut` parameter), so a call is refused where two of its arguments would make
+that false (`pwArgsTwice`, `loanArgsTwice`; `ErrorFrozen`). It is asked of the
+arguments' loan sets once all are walked, and only where a parameter's type is
+or reaches a `uni` borrowed reference (`pwWays`) and both parameters may write:
+the near loans of a `&uni` argument, or the far loans of one pointing at a
+`&uni`, may not be among what the other argument carries (`g(&mut r, &mut *r)`,
+`f(&uni *r, &mut r)`, `f(x, m)` after `x = &uni **m`), nor may the other borrow
+through a reference at a place such an argument points at. Left alone: two ways
+to the same reference (`g(&mut r, &mut r)`, `loanArgsSameWay`), two reborrows
+of different fields of one root, and a second way that only reads.
+
 **How long: the last use, found forward.** At an access that conflicts with a
 loan, each holder that may hold the loan on this path gets a *pending conflict*
 (`loanAccess`; `Loan.mayhold` lists who to ask). It is not reported yet: the

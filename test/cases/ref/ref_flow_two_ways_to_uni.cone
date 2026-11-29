@@ -1,0 +1,159 @@
+// A call is not handed two writable ways to one value where one of them reaches it
+// through a '&uni', which promises to be the only way there: the callee is checked
+// believing it ('forward' below passes on what 'a' reaches beside 'b'), so a call
+// that makes it false would read freed memory. Each function from 'bothWays' down
+// is refused at the call.
+
+mod ref_flow_two_ways_to_uni;
+import stdio use *;
+import collections use *;
+
+struct Holder {
+  pub pts: List[i32];
+  pub fn overSelf(self: &uni, b: &mut &uni Holder) {  //~ WarnLifetimeTie:19 "'self' is never returned"
+    let v = &self.pts[0usize];
+    **b = Holder(make());
+    printInt(i64.from(*v));
+  }
+  pub fn takeRef(self: &mut Holder, a: &mut &uni Holder) {}
+}
+struct Wrap { pub r: &uni List[i32]; pub n: i32; }
+struct Both { pub n: i32;
+  pub fn two(self: &mut, a: &mut &uni List[i32], b: &mut List[i32]) {}
+}
+struct Pair { pub a: &mut &uni List[i32]; pub b: &mut List[i32]; }
+
+fn make() List[i32] {
+  var l = List[i32]();
+  l.push(7i32);
+  l
+}
+
+fn view(u: &uni List[i32], b: &mut List[i32]) {
+  let v = &(*u)[0usize];
+  *b = List[i32]();
+  printInt(i64.from(*v));
+}
+fn forward(a: &mut &uni List[i32], b: &mut List[i32]) { view(&uni **a, b); }
+fn forwardBack(b: &mut List[i32], a: &mut &uni List[i32]) { view(&uni **a, b); }
+fn whole(a: &mut Wrap, b: &mut List[i32]) {}
+fn over(a: &uni Holder, b: &mut &uni Holder) {        //~ WarnLifetimeTie:9 "'a' is never returned"
+  let v = &a.pts[0usize];
+  **b = Holder(make());
+  printInt(i64.from(*v));
+}
+fn overBack(b: &mut &uni Holder, a: &uni Holder) {}
+fn overUni(a: &uni Holder, b: &uni Holder) {}
+fn twoRefs(a: &mut &uni List[i32], b: &mut &uni List[i32]) {}
+
+// Fields of one struct value passed on: refused here, where the two are told apart no
+// better than where the struct was made
+fn fieldsPassed(t: Pair) { view(&uni **t.a, t.b); }   //~ ErrorFrozen:46 "two writable ways"
+
+// The reference and what it points at
+fn bothWays() {
+  var l = make();
+  var r = &uni l;
+  forward(&mut r, &mut *r);                           //~ ErrorFrozen:19 "two writable ways"
+}
+
+fn otherOrder() {
+  var l = make();
+  var r = &uni l;
+  forwardBack(&mut *r, &mut r);                       //~ ErrorFrozen:24 "two writable ways"
+}
+
+// A field of a struct, and the whole struct
+fn field() {
+  var l = make();
+  var w = Wrap(&uni l, 1i32);
+  forward(&mut w.r, &mut *w.r);                       //~ ErrorFrozen:21 "two writable ways"
+}
+
+fn wholeStruct() {
+  var l = make();
+  var w = Wrap(&uni l, 1i32);
+  whole(&mut w, &mut *w.r);                           //~ ErrorFrozen:17 "two writable ways"
+}
+
+// Beside a method's receiver
+fn methodArguments() {
+  var m = Both(1i32);
+  var l = make();
+  var r = &uni l;
+  m.two(&mut r, &mut *r);                             //~ ErrorFrozen:17 "two writable ways"
+}
+
+// A '&uni' reborrow and the reference it was borrowed through
+fn reborrowFirst() {
+  var s = Holder(make());
+  var r = &uni s;
+  over(&uni *r, &mut r);                              //~ ErrorFrozen:17 "two writable ways"
+}
+
+fn reborrowSecond() {
+  var s = Holder(make());
+  var r = &uni s;
+  overBack(&mut r, &uni *r);                          //~ ErrorFrozen:20 "two writable ways"
+}
+
+fn receiver() {
+  var s = Holder(make());
+  var r = &uni s;
+  r.overSelf(&mut r);                                 //~ ErrorFrozen:14 "The receiver and argument 1"
+}
+
+fn receiverWritten() {
+  var s = Holder(make());
+  var r = &uni s;
+  (&uni *r).overSelf(&mut r);                         //~ ErrorFrozen:22 "two writable ways"
+}
+
+fn receiverMut() {
+  var s = Holder(make());
+  var r = &uni s;
+  r.takeRef(&mut r);                                  //~ ErrorFrozen:13 "two writable ways"
+}
+
+// A reborrow made earlier, through a 'mut' borrow of the reference
+fn heldBesideRef() {
+  var s = Holder(make());
+  var r = &uni s;
+  let m = &mut r;
+  let x = &uni **m;
+  over(x, m);                                         //~ ErrorFrozen:11 "two writable ways"
+}
+
+fn heldBesideUni() {
+  var s = Holder(make());
+  var r = &uni s;
+  let m = &mut r;
+  let x = &uni **m;
+  overUni(x, r);                                      //~ ErrorFrozen:14 "two writable ways"
+}
+
+fn heldReference() {
+  var s = Holder(make());
+  var r = &uni s;
+  let m = &mut r;
+  over(&uni **m, m);                                  //~ ErrorFrozen:18 "two writable ways"
+}
+
+fn heldBesideRefMut() {
+  var l = make();
+  var r = &uni l;
+  let m = &mut r;
+  var x = &uni **m;
+  twoRefs(&mut x, &mut r);                            //~ ErrorFrozen:19 "two writable ways"
+}
+
+// Through parameters
+fn parameterRef(m: &mut &uni Holder) {
+  over(&uni **m, m);                                  //~ ErrorFrozen:18 "two writable ways"
+}
+
+fn parameterList(a: &mut &uni List[i32]) {
+  forward(a, &mut **a);                               //~ ErrorFrozen:14 "two writable ways"
+}
+
+fn main() {}
