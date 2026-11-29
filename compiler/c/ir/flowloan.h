@@ -462,6 +462,8 @@ INode *loanShapeContainer(uint32_t loan);
 void loanShapeOwnerSet(uint32_t loan, INode *owner, int byvalue);
 INode *loanShapeOwner(uint32_t loan);
 int loanShapeOwnerByValue(uint32_t loan);
+// The type of the expression the loan was made at (a borrow's reference type), or NULL
+INode *loanSiteType(uint32_t loan);
 int loanShapeInFlight(uint32_t loan);
 int loanShapeSamePlace(uint32_t loan, Place *pl);
 int loanShapeDisjoint(uint32_t loan, Place *pl);

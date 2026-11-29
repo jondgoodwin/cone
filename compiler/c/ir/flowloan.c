@@ -2949,6 +2949,11 @@ uint32_t loanShapeId(uint32_t i) {
     return shapeloans[i];
 }
 
+INode *loanSiteType(uint32_t loan) {
+    INode *site = loans[loan].site;
+    return site && (isExpNode(site) || site->tag == VarDclTag) ? iexpGetTypeDcl(site) : NULL;
+}
+
 INode *loanShapeContainer(uint32_t loan) {
     return loans[loan].shapecont;
 }

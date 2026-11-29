@@ -1930,19 +1930,29 @@ static PathSet *pwReceiver(FnCallNode *call, FnDclNode *meth, Place *pl, uint32_
         (call->flags & FlagLvalOp) != 0, 1, pl, loan, access);
 }
 
-// The container a free function's argument lends to its result: the argument at
+// The signature the caller knows of what it calls: a function's or a method's
+// declaration, or, for a call through a function value (a local, a parameter, a
+// field, a call's result), the function type the value has. NULL where there is none
+static FnSigNode *pwCalleeSig(FnCallNode *call) {
+    INode *fnn = call->objfn;
+    FnSigNode *callsig;
+    if (isNameUseNode(fnn) && ((NameUseNode *)fnn)->dclnode != NULL && ((NameUseNode *)fnn)->dclnode->tag == FnDclTag)
+        callsig = (FnSigNode *)((FnDclNode *)((NameUseNode *)fnn)->dclnode)->vtype;
+    else
+        callsig = (FnSigNode *)iexpGetDerefTypeDcl(fnn);
+    return callsig != NULL && callsig->tag == FnSigTag ? callsig : NULL;
+}
+
+// The container an argument lends to what a call hands out: the argument at
 // 'i' is a reference to a type that changes shape (shapeinfer.h), and the call's
-// result may hold a borrow. A method's receiver is lent this way always
-// (pwReceiver); a free function's argument was only followed where it was a
-// borrow written in the call, a local's. NULL where it is not one.
+// result may hold a borrow, or its store may. A method's receiver is lent this
+// way always (pwReceiver); this is any other argument, of a function, a method or
+// a call through a function value. NULL where it is not one.
 static StructNode *pwLentArg(FnCallNode *call, uint32_t i, INode **parmtype) {
     if ((call->flags & FlagLvalOp) || i >= 8)
         return NULL;
-    INode *fnn = call->objfn;
-    if (!isNameUseNode(fnn) || ((NameUseNode *)fnn)->dclnode == NULL || ((NameUseNode *)fnn)->dclnode->tag != FnDclTag)
-        return NULL;
-    FnSigNode *callsig = (FnSigNode *)((FnDclNode *)((NameUseNode *)fnn)->dclnode)->vtype;
-    if (callsig == NULL || callsig->tag != FnSigTag || i >= callsig->parms->used)
+    FnSigNode *callsig = pwCalleeSig(call);
+    if (callsig == NULL || i >= callsig->parms->used)
         return NULL;
     // The parameter's type decides what is lent: a '&' parameter lends for reading
     // whatever the reference passed to it may write
@@ -1971,17 +1981,8 @@ static int pwLentByName(FnCallNode *call, uint32_t i, INode **parmtype) {
     INode *arg = nodesGet(call->args, i);
     if (!pwNamedVar(arg) || !pwIsBorrowed(iexpGetTypeDcl(arg)) || iexpGetTypeDcl(arg)->tag != RefTag)
         return 0;
-    // The callee's signature: a direct free function's declaration, or, for a
-    // call through a function value (a local, a parameter, a field), the
-    // function type the value has: the call learns its callee's signature
-    // from that type, as it does from the declaration
-    INode *fnn = call->objfn;
-    FnSigNode *callsig;
-    if (isNameUseNode(fnn) && ((NameUseNode *)fnn)->dclnode != NULL && ((NameUseNode *)fnn)->dclnode->tag == FnDclTag)
-        callsig = (FnSigNode *)((FnDclNode *)((NameUseNode *)fnn)->dclnode)->vtype;
-    else
-        callsig = (FnSigNode *)iexpGetDerefTypeDcl(fnn);
-    if (callsig == NULL || callsig->tag != FnSigTag || i >= callsig->parms->used)
+    FnSigNode *callsig = pwCalleeSig(call);
+    if (callsig == NULL || i >= callsig->parms->used)
         return 0;
     INode *argtype = iexpGetTypeDcl(nodesGet(callsig->parms, i));
     if (argtype->tag != RefTag)
@@ -4755,6 +4756,37 @@ static PathSet *pwReachOwned(FnCallNode *call, uint32_t argi, INode *ptype, INod
     return result;
 }
 
+// A closure's '()' is a method whose receiver holds what the closure borrows, and its body
+// may hand out a borrow into what one of those borrows points at, as a function handed that
+// reference may (pwLentArg). The borrow was made where the closure was, so nothing marked it:
+// for each held borrow, each container its referent owns that holds what 'wanted' borrows is
+// given a loan of the held borrow's place, marked for the shape check, as a container an
+// argument owns is (pwReachOwned)
+static PathSet *pwReachCaptured(FnCallNode *call, INode *wanted, PathSet *carried, uint32_t store,
+        PathSet *result) {
+    for (uint32_t i = 0; i < carried->cnt; ++i) {
+        // The near loan is of the closure itself
+        if (!(carried->ids[i] & LoanFar))
+            continue;
+        uint32_t base = loanOf(carried->ids[i]);
+        INode *held = loanSiteType(base);
+        if (held == NULL || held->tag != RefTag || !pwIsBorrowed(held))
+            continue;
+        // A borrow of a borrow holds loans of its own, followed here themselves
+        INode *referent = itypeGetTypeDcl(((RefNode *)held)->vtexp);
+        if (referent == NULL || referent->tag != StructTag)
+            continue;
+        PwReach r;
+        memset(&r, 0, sizeof(r));
+        pwReachTargets(&r, wanted, 0);
+        r.owned = 1;
+        pwReachParm(&r, held, 1);
+        for (uint32_t k = 0; k < r.nconts; ++k)
+            pwReachLoan(call, 0, pwReachConts[k], base, store, 1, &result);
+    }
+    return result;
+}
+
 // Mark what a call's result may borrow through a shared owner from the argument at 'argi',
 // which carries 'carried' into it. 'covered' says the lending of this argument already marks
 // the referent's own type where it should (a receiver, a reference lent as pwLentArg does).
@@ -4840,6 +4872,9 @@ static PathSet *pwReachShared(FnCallNode *call, uint32_t argi, INode *parmtype, 
         }
         break;
     }
+    FnDclNode *meth = argi == 0 ? pwMethod(call) : NULL;
+    if (meth && meth->closure)
+        result = pwReachCaptured(call, wanted, carried, store, result);
     return result;
 }
 
@@ -4928,8 +4963,8 @@ static PathSet *pwCall(FnCallNode *call) {
     // Where each is held while the arguments after it are walked
     uint32_t localflight[8];
     uint32_t *flight = nargs <= 8 ? localflight : (uint32_t *)memAllocBlk(nargs * sizeof(uint32_t));
-    // The arguments of a free function lent to its result as a receiver is
-    // (pwLentArg): the place, the loan and the container of each
+    // The arguments other than a receiver lent to what the call hands out as a
+    // receiver is (pwLentArg): the place, the loan and the container of each
     Place lentpl[8];
     uint32_t lentloan[8];
     StructNode *lentcnt[8];
@@ -4973,7 +5008,7 @@ static PathSet *pwCall(FnCallNode *call) {
             continue;
         }
         INode *parmtype = NULL;
-        StructNode *lentcont = handsout && !meth && pathLoans ? pwLentArg(call, argi, &parmtype) : NULL;
+        StructNode *lentcont = handsout && pathLoans ? pwLentArg(call, argi, &parmtype) : NULL;
         if (lentcont) {
             // A reference to a collection that changes shape, which what the call hands
             // out may hold a borrow into: lent as a method's receiver is
@@ -5045,7 +5080,9 @@ static PathSet *pwCall(FnCallNode *call) {
     for (uint32_t i = 0; i < nargs && i < 8; ++i) {
         if (lentloan[i] && lentcnt[i] && (storing & (1u << i)) && pathSetHasLoan(stored, lentloan[i])) {
             lentstored |= 1u << i;
-            loanReturnedBy(lentloan[i], ((NameUseNode *)call->objfn)->namesym);
+            // A function value called by no name (a field's, a result's) names none
+            if (isNameUseNode(call->objfn))
+                loanReturnedBy(lentloan[i], ((NameUseNode *)call->objfn)->namesym);
         }
     }
     if (!carries) {
@@ -5091,8 +5128,8 @@ static PathSet *pwCall(FnCallNode *call) {
             pwRecvShapeLent(call, &recvpl, recvloan);
         result = pathSetUnion(result, fromrecv);
     }
-    // The same for a reference a free function was handed, where its result or
-    // what it stored may hold a borrow into what that reference points at
+    // The same for a reference any other argument was handed, where the result or
+    // what was stored may hold a borrow into what that reference points at
     // (shapeinfer.h): the path it was reached through is frozen while that is
     // used, and a change through another name is asked of every call made
     // meanwhile
