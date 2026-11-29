@@ -1186,6 +1186,54 @@ void loanCopied(PathSet *holds) {
     }
 }
 
+// Is 'pl' a part of what its root reference points at, reached by value from it (a field of
+// '*self', and fields, tuple elements and array elements of that), whose type has nothing to
+// release or finalize? An owner's referent, a folded field and a path cut short are not told
+static int loanPlaceReleasesNothing(Place *pl) {
+    if (!pl->deref || pl->far || pl->nsteps == 0 || pl->nsteps >= PlaceMaxSteps || pl->referent == NULL)
+        return 0;
+    INode *type = pl->referent;
+    for (uint8_t i = 0; i < pl->nsteps; ++i) {
+        uintptr_t step = pl->steps[i];
+        INode *dcl = itypeGetTypeDcl(type);
+        type = NULL;
+        if (step == PlaceStepElem) {
+            if (dcl->tag == ArrayTag)
+                type = arrayElemType(dcl);
+        }
+        else if ((step & 3) == 2) {
+            if (dcl->tag == TTupleTag && (step >> 2) < ((TupleNode *)dcl)->elems->used)
+                type = nodesGet(((TupleNode *)dcl)->elems, (uint32_t)(step >> 2));
+        }
+        else if ((step & 3) == 0 && dcl->tag == StructTag) {
+            INode **nodesp;
+            uint32_t cnt;
+            for (nodelistFor(&((StructNode *)dcl)->fields, cnt, nodesp)) {
+                FieldDclNode *field = (FieldDclNode *)*nodesp;
+                if ((uintptr_t)field->namesym == step && !field->hop)
+                    type = field->vtype;
+            }
+        }
+        if (type == NULL)
+            return 0;
+    }
+    return !itypeNeedsFinal(type);
+}
+
+// A far loan is of what a borrowed reference read through the root's referent points at
+// ('self.text', 'self.buf'), which the referent does not own: a field of the referent beside
+// it, or the borrow field itself, is somewhere else, and changing it neither frees nor moves
+// what is borrowed. So no access of such a part meets the loan, where
+// - that reference may alias ('mut', 'ro', 'imm', 'mut1'), so handing it out ('&mut
+//   self.text', a swap) gives nobody more than reading it does. A 'uni' one is the only way
+//   to what is borrowed, and whoever is handed the field has it
+// - the part has nothing to release: a value may hold a borrow of what it owns itself, and
+//   storing over that owner would free it
+static int loanBesideFar(Loan *loan, Place *pl) {
+    return loan->place.far && loan->place.shared && loan->place.sharedlen == 0
+        && loanPlaceReleasesNothing(pl);
+}
+
 // Does this access, of the place 'pl', conflict with this live loan? A
 // read-only loan lets its source be read and borrowed read-only again; a loan
 // that may write lets nothing touch the source but itself; a loan of a source
@@ -1195,7 +1243,7 @@ void loanCopied(PathSet *holds) {
 // replacing and ending it; an '&opaq' loan holds only the address, so only
 // moving, replacing or ending the source conflicts with it.
 static int loanConflictsAs(int access, uint8_t kind, Loan *loan, Place *pl) {
-    if (kind == LoanCaller)
+    if (kind == LoanCaller || loanBesideFar(loan, pl))
         return 0;
     // A place on the way to the shared path -- the field holding a 'Rc[mut, T]'
     // owner the loan was reached through -- the loan reads: changing the

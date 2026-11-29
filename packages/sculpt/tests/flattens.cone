@@ -631,6 +631,148 @@ fn refusals() {
   expectFloat(f64.from(column(&rc, 0.)), 0., 0.00001, "cap line: the vertices still moved");
 }
 
+// The offsets (in 1e-4) from the bottom line at which the continuity ribbon is sampled: 0.01 apart from 0.3 away, 0.001 apart
+// from 0.03 away, 0.0001 apart within 0.03, both sides, the line itself (0) among them
+fn offsets() List[i32] {
+  var l = List[i32]();
+  var k = 0i32 - 3000i32;
+  while k <= 3000i32 {
+    l.push(k);
+    let a = if k < 0i32 { 0i32 - k } else { k };
+    // the step to the next sample, by the distance from the line (the step AFTER k, so the finer tier starts at its edge)
+    var step = 1i32;
+    if a >= 300i32 && (k >= 0i32 || a > 300i32) { step = 100i32; } else if a >= 30i32 && (k >= 0i32 || a > 30i32) { step = 10i32; }
+    k = k + step;
+  }
+  l
+}
+
+// A ribbon of quads along x = 0 (2 mm wide), one pair of vertices per offset, at y = -1 + offset * 1e-4, in the plane z = 0
+fn ribbon(offs: &List[i32]) PolyMesh {
+  var pts = List[Vec3]();
+  var counts = List[u32]();
+  var idx = List[u32]();
+  var i = 0usize;
+  while i < offs.len() {
+    let y = -1. + f32.from(*offs[i]) * 0.0001;
+    pts.push(Vec3(-0.001, y, 0.)); pts.push(Vec3(0.001, y, 0.));
+    i = i + 1usize;
+  }
+  var k = 0u32;
+  while usize.from(k) + 1usize < offs.len() {
+    counts.push(4u32);
+    idx.push(2u32 * k); idx.push(2u32 * k + 1u32); idx.push(2u32 * k + 3u32); idx.push(2u32 * k + 2u32);
+    k = k + 1u32;
+  }
+  var problems = List[String]();
+  PolyMesh.fromPolygons(pts.view(), counts.view(), idx.view(), &mut problems)
+}
+
+// The jump check: down the ribbon, the height of vertex 2k (x = -0.001) against the one before it
+fn jumps(r: &PolyMesh, offs: &List[i32], lipschitz: f32) u32 {
+  var bad = 0u32;
+  var k = 1usize;
+  while k < offs.len() {
+    let a = *r.positions[2usize * (k - 1usize)];
+    let b = *r.positions[2usize * k];
+    let dy = (b.y - a.y).abs();
+    if (b.z - a.z).abs() > lipschitz * dy + 0.000001 { bad = bad + 1u32; }
+    k = k + 1usize;
+  }
+  bad
+}
+
+// CONTINUITY of the band target across the line (the outline's bottom side, y = -1; flat surface in the plane z = 0, FlattenBoth,
+// inward 0.1, outward 0.1, depth 0.3, band 0.5). With d = 0 the vertex ends at w T. Down the ribbon (never refined: maxEdge 100)
+// no vertex differs from its neighbour by more than L dy + 1e-6, L = 3.6: w = smoothstep((s + 0.1) / 0.2) has slope at most
+// 1.5 / 0.2 = 7.5 and |T| <= 0.3, so (w T)' = w' T + w T' is at most 7.5 * 0.3 + 1 * 4.5 * 0.3 = 3.6 (T' is at most 1.5 * 0.3 / 0.1 = 4.5
+// outside and 0.9 inside). The old rule jumped from 0 (outside) to -0.3 w = about -0.15 at the line: 0.15 against 3.6e-4 at the
+// finest step. By hand: s = -0.05 gives T = -0.3 smoothstep(0.5) = -0.15, w = smoothstep(0.25) = 0.15625, z = -0.0234375;
+// s = -0.1 gives w = 0 and z 0; at the line T = -0.3, w = 0.5, z = -0.15.
+fn continuity() {
+  let offs = offsets();
+  let rb = ribbon(&offs);
+  expectInt(i64.from(rb.vertexCount()), i64.from(2usize * offs.len()), "continuity: the ribbon has two vertices per offset");
+  var p = List[String]();
+  let s = spec(0., 1., one(0.1), one(0.1), one(0.3), one(0.5), 2., FlattenBoth);
+  let r = run(&rb, &s, 100., 4u32, &mut p);
+  expectInt(i64.from(p.len()), 0, "continuity: no problem line");
+  expectInt(i64.from(r.vertexCount()), i64.from(rb.vertexCount()), "continuity: nothing was refined");
+  expectInt(i64.from(jumps(&r, &offs, 3.6)), 0, "continuity: no neighbour differs by more than 3.6 dy + 1e-6, steps from 0.01 down to 1e-4");
+  var moved = 0u32;
+  var i = 0usize;
+  while i < offs.len() {
+    let q = *r.positions[2usize * i];
+    let k = *offs[i];
+    if k == 0i32 { expectFloat(f64.from(q.z), -0.15, 0.00001, "continuity: on the line, w 0.5 times T -0.3"); }
+    if k == 0i32 - 500i32 { expectFloat(f64.from(q.z), -0.0234375, 0.00001, "continuity: 0.05 outside: -0.0234375"); }
+    if k == 0i32 - 1000i32 { expectFloat(f64.from(q.z), 0., 0.000001, "continuity: 0.1 outside (outward): nothing"); }
+    if k < 0i32 - 1000i32 && q.z != 0. { moved = moved + 1u32; }
+    i = i + 1usize;
+  }
+  expectInt(i64.from(moved), 0, "continuity: beyond 'outward' nothing moves");
+  // outward 0: T is 0 outside, exactly as before the rule: outside the line every vertex is exactly 0, inside it is w * the band
+  var po = List[String]();
+  let so = spec(0., 1., one(0.1), one(0.), one(0.3), one(0.5), 2., FlattenBoth);
+  let rzo = run(&rb, &so, 100., 4u32, &mut po);
+  var outsideBad = 0u32;
+  var insideBad = 0u32;
+  i = 0usize;
+  while i < offs.len() {
+    let q = *rzo.positions[2usize * i];
+    let k = *offs[i];
+    if k < 0i32 && q.z != 0. { outsideBad = outsideBad + 1u32; }
+    if k >= 0i32 {
+      let sd = f32.from(k) * 0.0001;
+      let want = sstep(sd / 0.1) * (0. - 0.3 * (1. - sstep(sd / 0.5)));
+      let at = if sd > 0.5 { 0. } else { want };
+      if (q.z - at).abs() > 0.000001 { insideBad = insideBad + 1u32; }
+    }
+    i = i + 1usize;
+  }
+  expectInt(i64.from(outsideBad), 0, "continuity: outward 0, outside the line every vertex is exactly 0 (the old rule)");
+  expectInt(i64.from(insideBad), 0, "continuity: outward 0, inside the line w * the old band target to 1e-6");
+  // depth 0 with an outward width: nothing is lowered anywhere on a surface in the plane (T is 0 and so is d)
+  var pz = List[String]();
+  let sz = spec(0., 1., one(0.1), one(0.1), one(0.), one(0.5), 2., FlattenBoth);
+  let rz = run(&rb, &sz, 100., 4u32, &mut pz);
+  expectBool(same(&rz, &rb), true, "continuity: depth 0 on a surface in the plane is a bit-for-bit copy");
+}
+
+// THE CRISP HARD EDGE the wall was: outward 0.05, inward 0.05, depth 0.3, band 0.3, on the grid 0.5 above the plane (a step
+// of 0.5 at the line before the rule was continuous). The outline is a rectangle that runs past the grid on three sides, so
+// the one line across the grid is the bottom side, y = -1. Refined to maxEdge 0.1 inside 12 passes with no cap line. (A square
+// outline on the grid, with corners, still ends on the cap line with 8 edges at its four corners, even with depth 0: a
+// refinement matter at a corner that this rule does not touch; reported with the PR.)
+fn crispOutline() List[Vec2] {
+  var l = List[Vec2]();
+  l.push(Vec2(-3., -1.)); l.push(Vec2(3., -1.)); l.push(Vec2(3., 3.)); l.push(Vec2(-3., 3.));
+  l
+}
+
+fn crisp() {
+  let g = grid(0.5);
+  var p = List[String]();
+  let s = FlattenSpec(Vec3(0., 0., 0.), Vec3(0., 0., 1.), Vec3(1., 0., 0.), crispOutline(), one(0.05), one(0.05), one(0.3),
+    one(0.3), 2., FlattenBoth);
+  let r = run(&g, &s, 0.1, 12u32, &mut p);
+  expectInt(i64.from(p.len()), 0, "crisp: converges under maxPasses, no cap line");
+  clean(&r, "crisp: valid");
+  expectBool(r.faceCount() > g.faceCount(), true, "crisp: it refined");
+  // the column x = 0 across the bottom line: on the line w 0.5 and T -0.3, so z = 0.5 + 0.5 (-0.3 - 0.5) = 0.1
+  var onLine = 0u32;
+  var i = 0usize;
+  while i < r.vertexCount() {
+    let q = *r.positions[i];
+    if q.x.abs() < 0.000001 && (q.y + 1.).abs() < 0.000001 {
+      onLine = onLine + 1u32;
+      expectFloat(f64.from(q.z), 0.1, 0.00001, "crisp: on the line");
+    }
+    i = i + 1usize;
+  }
+  expectInt(i64.from(onLine), 1, "crisp: the column has a vertex on the line");
+}
+
 fn constant2() List[f32] {
   var l = List[f32]();
   l.push(0.5); l.push(0.5);
@@ -652,6 +794,8 @@ fn main() i32 {
   sphereTests();
   widths();
   band();
+  continuity();
+  crisp();
   away();
   refusals();
   done()
