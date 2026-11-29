@@ -365,6 +365,13 @@ int loanLeavesWriters(uint32_t loan) {
     return loans[loan].kind == LoanAlias && loans[loan].uniq;
 }
 
+// Is the loan a borrow of a place reached through a shared path that writes by it ('*a' for
+// 'a &mut Uni[T]', a field through '&mut' or 'Rc[mut]', a 'var' global)? It needs the
+// place only alive, so a store over what the place holds is let through
+int loanSharedWriters(uint32_t loan) {
+    return loans[loan].kind == LoanAlias && loans[loan].place.shwrite;
+}
+
 // A copy of 'base' for a second loan beside it, at 'site': of the same place and kind, but
 // for the caller to say; nothing holds it yet and it is marked for no shape check
 static uint32_t loanClone(INode *site, uint32_t base) {
@@ -2947,6 +2954,24 @@ uint32_t loanShapeCount() {
 
 uint32_t loanShapeId(uint32_t i) {
     return shapeloans[i];
+}
+
+INode *loanSiteType(uint32_t loan) {
+    INode *site = loans[loan].site;
+    return site && (isExpNode(site) || site->tag == VarDclTag) ? iexpGetTypeDcl(site) : NULL;
+}
+
+int loanFromCaller(uint32_t loan) {
+    return loans[loan].kind == LoanCaller;
+}
+
+void loanReachAsAlias(uint32_t id) {
+    Loan *loan = &loans[id];
+    if (loan->kind != LoanCaller)
+        return;
+    loan->kind = LoanAlias;
+    loan->next = pathVars[loan->place.var].loans;
+    pathVars[loan->place.var].loans = id;
 }
 
 INode *loanShapeContainer(uint32_t loan) {
