@@ -277,6 +277,23 @@ void borrowUniReborrow(INode **from, INode *totypedcl) {
     borrowDerefOf(from, totype->perm, totype->vtexp);
 }
 
+// 'x += y' where 'x' is a reference that moves, a sole owner or a '&uni' borrow:
+// the compound's rewrite takes its receiver into a temporary, which would move it
+// out of 'x'. The place it changes is what the reference refers to, as in
+// '*x = *x + y', so rewrite 'x' to the borrow '&mut *x', checked as one written
+// out is. A reference that copies, one that only reads, a lock, or a value not
+// held in a place is left as it is
+void borrowOpAssgnReferent(INode **from) {
+    if (iexpGetTypeDcl(*from)->tag != RefTag)
+        return;
+    RefNode *fromtype = (RefNode*)iexpGetTypeDcl(*from);
+    if (!itypeIsMove((INode*)fromtype) || permIsLock(fromtype->perm)
+        || !(permGetFlags(fromtype->perm) & MayWrite) || !iexpIsLval(*from))
+        return;
+    borrowOwnerLendRefused(*from, (INode*)mutPerm);   // reports; the borrow is made either way
+    borrowDerefOf(from, newPermUseNode(mutPerm), fromtype->vtexp);
+}
+
 // Is 'from' an owning reference that is the only holder of its value (a 'Uni',
 // a 'Rc' still 'uni'), held in a place, wanted as a borrowed reference that
 // may not be shared ('&uni')? An owning reference coerced to a borrowed one is
