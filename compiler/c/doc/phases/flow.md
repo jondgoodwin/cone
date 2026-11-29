@@ -1527,6 +1527,23 @@ still held — so a holder whose last use is an argument (`let last = v[0];
 v.push(*last)`) is dead by then. An explicit `(&mut v).m(…)` is a receiver too,
 and two-phase with it, a leniency beyond Rust's.
 
+**Two ways to what a `uni` reaches.** A callee is checked believing that what a
+`&uni` parameter points at, and what a `&uni` it reads through another parameter
+reaches, nothing else reaches (it may swap that `&uni` out through a `&mut`
+parameter and hold it beside another), and that nothing writes what an `&imm`
+parameter reaches. So a call is refused where two of its arguments would make
+that false (`pwArgsTwice`, `loanArgsTwice`; `ErrorFrozen`). It is asked of the
+arguments' loan sets once all are walked, and only where a parameter's type is
+or reaches a `uni` borrowed reference (`pwWays`), and both parameters may write
+or one may and the other is `&imm`, written or by default: the near loans of a
+`&uni` argument, or the far loans of one pointing at a `&uni`, may not be among
+what the other argument carries (`g(&mut r, &mut *r)`, `f(&uni *r, &mut r)`,
+`f(x, &mut r)` after `x = &uni *r`), nor may the other borrow through a
+reference at a place such an argument points at. Left alone: two ways to the
+same reference (`g(&mut r, &mut r)`, `loanArgsSameWay`), two reborrows of
+different fields of one root, and a `&` beside the way that writes, which
+promises nothing (the callee's own check refuses a body relying on more).
+
 **How long: the last use, found forward.** At an access that conflicts with a
 loan, each holder that may hold the loan on this path gets a *pending conflict*
 (`loanAccess`; `Loan.mayhold` lists who to ask). It is not reported yet: the
@@ -2299,7 +2316,9 @@ a use of it. Where the name is a reference and the `mut` borrow is of the variab
 stand-in also holds a loan of the variable, marked with the reference's type as an owner is
 (`reshapeOwnerCont`), so that a store of such a reference over it, which points the name
 elsewhere, is asked too (`pwNarrowName`; [narrow](../nodes/narrow.md), "A name narrowed beside
-a `mut` borrow").
+a `mut` borrow"). A shared name's stand-in holds that loan alone, and the making of `-narrow`,
+or of a condition's own copy, is its use (`pwNarrowCopy`): the copy is made after the test, so
+a later operand that points the name elsewhere is met there.
 
 An answer is yes, no or not yet, as the inference of a shape-changing type is: a
 callee whose body is not type checked yet answers not yet, counted in
