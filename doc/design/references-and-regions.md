@@ -488,6 +488,11 @@ represented; this section is what they must add up to.
   fn put(h: &mut Host['h], l: &'l mut List[Pt]) where 'l >= 'h { h.r = &l[0usize]; }
   ```
 
+- **A view through a borrow field** (`self.text.slice(..)`) points into what
+  the field borrows, which `self` does not own. It is a loan of that referent,
+  not of `self`: writing a sibling field, or repointing the borrow field, frees
+  and moves nothing viewed. The sibling must have nothing to release, since a
+  value may borrow from what it owns itself (below).
 - **A return** is a store into the caller's result. The signature names which
   input the result borrows from, and the caller may hold the result no longer
   than that input (decided 5 Nov: lifetimes on the inputs, and the return says
@@ -547,6 +552,9 @@ represented; this section is what they must add up to.
 not happen today):
 
 - Bug 76: an `Arena` can be moved while it holds borrows.
+- A local value that borrows from what it owns itself (`s.held = s.buf.view()`)
+  can still be handed `&mut`, to a method or through a reference, where `buf` is
+  then replaced or grown and `held` read after.
 - Lifetimes are dropped from types when types are compared (`refIsSame`,
   `refFindSuper`), so a generic `T`'s lifetime can be neither named nor checked,
   and `'b + T` cannot yet be written.

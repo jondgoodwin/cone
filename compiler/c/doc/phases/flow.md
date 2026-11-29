@@ -1020,6 +1020,22 @@ through a borrowed reference is never ended by anything done here — reassignin
 function can do but a `&uni` or `&imm` borrow, which the type check already
 refuses through a `mut` or `ro` reference (`ref_typecheck_perm`).
 
+**A loan through a borrow field is of what the field points at** (`loanBesideFar`). A
+reference read from a field of what a root points at (`self.text`) makes a place rooted
+`*self` and `far`: somewhere a borrow or more past it, with no path back to the field. Such a
+loan (`text.slice(..)`, `&(*self.view)[0]`) is not met by an access of a part of `*self`
+(`pos`, `text` itself, a field of an inline field), whatever the access, since what `*self`
+points at is not its own and nothing done to that part frees or moves it. Two conditions:
+the loan is reached through a shared path from the first reference read (`shared`, no
+`sharedlen`: `imm` or `ro`, or `mut`, whose alias loan a write passes anyway), because a
+`uni` reference is the only way to its referent and handing out the field (`<->`, `&mut`)
+hands that out; and the part has nothing to release (`!itypeNeedsFinal`), because a value
+may borrow from what it owns itself, which storing over the owner would free. So an access
+of `*self` whole, of a part holding an owner or a collection, and one made through another
+borrow field (`self.buf.push(..)`, far too) still meet it. A part reached from a reference
+that was not itself a variable (`*w.r`, its type not on the place) is not told apart, and
+meets it.
+
 **A `mut` borrow of a place reached as `uni`** is an alias loan too (`Loan.uniq`): the
 source is one more `mut` alias while the borrow is held, so a local, a field of one,
 what a `uni` reference points at, an owner's contents or a `uni` slice's element may
@@ -1542,6 +1558,23 @@ call, where it is checked against what every other argument carries
 still held — so a holder whose last use is an argument (`let last = v[0];
 v.push(*last)`) is dead by then. An explicit `(&mut v).m(…)` is a receiver too,
 and two-phase with it, a leniency beyond Rust's.
+
+**Two ways to what a `uni` reaches.** A callee is checked believing that what a
+`&uni` parameter points at, and what a `&uni` it reads through another parameter
+reaches, nothing else reaches (it may swap that `&uni` out through a `&mut`
+parameter and hold it beside another), and that nothing writes what an `&imm`
+parameter reaches. So a call is refused where two of its arguments would make
+that false (`pwArgsTwice`, `loanArgsTwice`; `ErrorFrozen`). It is asked of the
+arguments' loan sets once all are walked, and only where a parameter's type is
+or reaches a `uni` borrowed reference (`pwWays`), and both parameters may write
+or one may and the other is `&imm`, written or by default: the near loans of a
+`&uni` argument, or the far loans of one pointing at a `&uni`, may not be among
+what the other argument carries (`g(&mut r, &mut *r)`, `f(&uni *r, &mut r)`,
+`f(x, &mut r)` after `x = &uni *r`), nor may the other borrow through a
+reference at a place such an argument points at. Left alone: two ways to the
+same reference (`g(&mut r, &mut r)`, `loanArgsSameWay`), two reborrows of
+different fields of one root, and a `&` beside the way that writes, which
+promises nothing (the callee's own check refuses a body relying on more).
 
 **How long: the last use, found forward.** At an access that conflicts with a
 loan, each holder that may hold the loan on this path gets a *pending conflict*
@@ -2315,7 +2348,9 @@ a use of it. Where the name is a reference and the `mut` borrow is of the variab
 stand-in also holds a loan of the variable, marked with the reference's type as an owner is
 (`reshapeOwnerCont`), so that a store of such a reference over it, which points the name
 elsewhere, is asked too (`pwNarrowName`; [narrow](../nodes/narrow.md), "A name narrowed beside
-a `mut` borrow").
+a `mut` borrow"). A shared name's stand-in holds that loan alone, and the making of `-narrow`,
+or of a condition's own copy, is its use (`pwNarrowCopy`): the copy is made after the test, so
+a later operand that points the name elsewhere is met there.
 
 An answer is yes, no or not yet, as the inference of a shape-changing type is: a
 callee whose body is not type checked yet answers not yet, counted in
