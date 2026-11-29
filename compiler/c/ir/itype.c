@@ -518,8 +518,9 @@ static int insideIsReached(InsideSet *set, INode *dcl) {
 }
 
 // May a borrow of an 'x' be viewed as one of the trait 'trait'? No where 'x'
-// lacks a field or an abstract method the trait asks (a match needs more: this
-// only rules out, and builds no vtable); a closed enum only as its own variants
+// lacks a field the trait names, or a method meeting an abstract one it asks (a
+// match needs more: this only rules out, and builds no vtable); a closed enum
+// only as its own variants
 static int insideMayView(INode *x, StructNode *trait) {
     INode **nodesp;
     uint32_t cnt;
@@ -543,8 +544,10 @@ static int insideMayView(INode *x, StructNode *trait) {
     }
     for (nodelistFor(&trait->nodelist, cnt, nodesp)) {
         FnDclNode *meth = (FnDclNode *)*nodesp;
-        if ((*nodesp)->tag == FnDclTag && ((*nodesp)->flags & FlagMethFld) && meth->value == NULL
-                && namespaceFind(&strnode->namespace, meth->namesym) == NULL)
+        if ((*nodesp)->tag != FnDclTag || !((*nodesp)->flags & FlagMethFld) || meth->value != NULL)
+            continue;
+        INode *found = namespaceFind(&strnode->namespace, meth->namesym);
+        if (found == NULL || found->tag == FieldDclTag || iNsTypeFindVrefMethod(found, meth, NULL) == NULL)
             return 0;
     }
     return 1;
