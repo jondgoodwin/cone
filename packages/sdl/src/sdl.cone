@@ -207,6 +207,12 @@ pub struct Rect {
 // SDL_Event, a union of every kind of event, 128 bytes in SDL 3. Read 'type',
 // then look at the event as the struct that kind has: '&event as &KeyboardEvent'.
 // Every kind begins with these three fields.
+//
+// To write an event's fields as its kind (to fill one that PushEvent takes, or to
+// change one before it is passed on), ask for the kind: 'event.keyboardMut().down =
+// true;'. There is one such method for each kind this package binds. Each answers
+// the event's own bytes, so what is written is in 'event'. None of them reads or
+// sets 'type': choosing the kind that goes with 'type' is the caller's part.
 pub struct Event is Default {
   pub type: u32;
   pub reserved: u32;
@@ -215,6 +221,22 @@ pub struct Event is Default {
 
   // An event to fill: 'mut event = Event(); while sdl.PollEvent(&mut event) ...'
   pub fn init(self: &new) { *self = Event(0u32, 0u32, 0u64, Array[u8, 112]() <- fill 0u8); }
+
+  // Trust sites: each makes a writing reference to another type from this event,
+  // through a raw pointer, which the compiler cannot check. What makes it sound:
+  // SDL_Event is C's union of these structs, so an Event's 128 bytes hold any of
+  // them; each is no larger and no more strictly aligned than Event (the layout
+  // test checks sizes and alignments against SDL's headers). The reference lasts
+  // no longer than the borrow of the event. A bool or pointer field read through
+  // it holds whatever bytes the event has there, which means what it says only
+  // when 'type' is of that kind.
+  pub fn windowMut(self: &mut) &mut WindowEvent { &mut *(self as *Event as *WindowEvent) }
+  pub fn keyboardMut(self: &mut) &mut KeyboardEvent { &mut *(self as *Event as *KeyboardEvent) }
+  pub fn mouseMotionMut(self: &mut) &mut MouseMotionEvent { &mut *(self as *Event as *MouseMotionEvent) }
+  pub fn mouseButtonMut(self: &mut) &mut MouseButtonEvent { &mut *(self as *Event as *MouseButtonEvent) }
+  pub fn mouseWheelMut(self: &mut) &mut MouseWheelEvent { &mut *(self as *Event as *MouseWheelEvent) }
+  pub fn touchFingerMut(self: &mut) &mut TouchFingerEvent { &mut *(self as *Event as *TouchFingerEvent) }
+  pub fn textInputMut(self: &mut) &mut TextInputEvent { &mut *(self as *Event as *TextInputEvent) }
 }
 
 // SDL_WindowEvent: type is one of EVENT_WINDOW_...
