@@ -3641,8 +3641,10 @@ static PathSet *pwNarrowShared(CastNode *cast, uint32_t alias) {
 // itself ('&mut p'), it can point the name elsewhere as well ('*r = other'), so the
 // stand-in holds a second loan, of the variable, marked with the reference's type as an
 // owner's is: a store of such a reference over it, or a call that may, is a change too.
-// Only the name's uses meet that one (pwNarrowCarried). 'keep': the narrowing rests on
-// earlier tests too, whose loans stay
+// Only the name's uses meet that one (pwNarrowCarried). A shared reference's name is read
+// through a copy of the reference, which is followed as a narrowed reference (pwNarrowShared),
+// so its stand-in holds only the loan of the variable, which the making of the copy uses
+// (pwNarrowCopy). 'keep': the narrowing rests on earlier tests too, whose loans stay
 static void pwNarrowName(INode *site, VarDclNode *var, int keep) {
     if (!pathLoans)
         return;
@@ -3656,11 +3658,12 @@ static void pwNarrowName(INode *site, VarDclNode *var, int keep) {
         reftype = type;
         type = itypeGetTypeDcl(((RefNode *)type)->vtexp);
     }
-    uint32_t alias = loanMutAliasAt(&pl);
-    // (a borrow of the variable itself is among those 'pl' finds, so there is an 'alias')
+    int shared = site->tag == IsTag && (site->flags & FlagNarrowShared);
+    uint32_t alias = shared ? 0 : loanMutAliasAt(&pl);
+    // (a borrow of the variable itself is among those 'pl' finds)
     uint32_t repoint = reftype ? loanMutAliasAt(&self) : 0;
     uint32_t stand = pathVars[index].narrow;
-    if (!alias && !stand)
+    if (!alias && !repoint && !stand)
         return;
     if (!stand) {
         VarDclNode *dcl = newVarDclFull(var->namesym, VarDclTag, var->vtype, (INode *)immPerm, NULL);
@@ -3688,6 +3691,20 @@ static void pwNarrowName(INode *site, VarDclNode *var, int keep) {
         holds = pathSetAdd(holds, loan);
     }
     pathSetFacts(stand, holds, pending);
+}
+
+// The copy flow typing makes of a shared reference it narrowed ('-narrow', or one
+// condition's own, FlagNarrowCopy) reads what the name points at when the copy is made.
+// Where the name has a stand-in, a store or call since the test may have pointed it at
+// another value, and the copy is the use that meets it. Pointed elsewhere after the copy
+// is made, the name is still read through the copy, where it pointed
+static void pwNarrowCopy(CastNode *cast) {
+    VarDclNode *var = pwNamedVar(cast->exp);
+    if (var == NULL)
+        return;
+    uint32_t index = pathVar(var);
+    if (pathVars[index].narrow)
+        loanUse(pathVars[index].narrow, (INode *)cast);
 }
 
 // A store over a field of the container itself ('r.buf = String()' while a borrow into 'r's own
@@ -6503,6 +6520,8 @@ static PathSet *pwValue(INode **nodep, int move) {
         if (iexpGetTypeDcl(node)->tag == PtrTag || iexpGetTypeDcl(((CastNode *)node)->exp)->tag == PtrTag)
             pwTieBlind = 1;
         if (pathLoans && castSumNarrows(node)) {
+            if (node->flags & FlagNarrowCopy)
+                pwNarrowCopy((CastNode *)node);
             if (!(node->flags & FlagNarrowOwnBorrow))
                 return pwNarrowShared((CastNode *)node, 0);
             uint32_t alias = pwNarrowAliased((CastNode *)node);
