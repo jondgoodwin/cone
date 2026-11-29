@@ -97,7 +97,9 @@ reference carries (`str`), and a type still being laid out. All six report
 `ErrorNoSize`, and the cause is named in the message. The function-signature cause
 is also met with no variable to hold it: a function's name written as a statement or
 as the value `_ =` takes (`f;`, `(f);`) reports it, naming the call that was probably
-meant (`nameUseNoValue`).
+meant (`nameUseNoValue`). A whole value of an open trait stored over, through a
+reference or a pointer, reports it too (`byValueOpenTrait`), naming the fields as
+what may be stored.
 
 **Six codes would be indistinguishable to everything except the wording**, and
 the wording is what the author actually needs — each cause has a different
@@ -727,6 +729,10 @@ An `as` onto a struct, an enum or a `char` from anything that is not a coercion 
 fix, `char.from(x)` for a `char`, a pattern for an enum read as a variant, a constructor or a method
 otherwise, and says the cast needs `trust`, which is not built yet. A generic `x as T` is refused at
 the instance where `T` is one of these ([cast](../nodes/cast.md), "`castTypeCheck`").
+The same code refuses a written `as` that makes a writing borrow no coercion
+would give (`castRefWriteCheck`, asked after the permission, region and size):
+a store through the other type could put there a value the place does not hold.
+A read-only reference cast so is not refused.
 
 A trait named as a pattern ([cast](../nodes/cast.md), "Trait patterns") has three codes. On an enum, a
 trait that no variant complies with matches nothing: `ErrorPatTraitNone` (a method over the whole enum

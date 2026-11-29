@@ -169,6 +169,15 @@ and `<->` alike, as is every other use of such a value
 target does not coerce to it, and `assignSingleCheck` reports that as the same
 `ErrorNoSize` rather than as a type mismatch.
 
+**No whole value of an open trait is stored**, for `=`, a multiple assignment
+and `<->`, whether the target is reached through a reference or a pointer
+(`byValueOpenTrait`, the same walk, `ErrorNoSize`). The store would be a copy of
+the trait's whole layout, end padding included, and LLVM may make it a `memcpy`:
+an implementation keeps fields of its own in that padding. A store to a field
+the trait names is a store of the field alone. A generic instance whose type
+argument is the trait is refused in the instance; a trait's default method is
+checked in each implementation, where `*self` is the implementation.
+
 **An init's `*self = T(...)` may not run the init it is in.** After an
 ordinary single assignment, `assignInitRecurse` asks whether the lval is
 `*self` of the function being checked and the rval a construction lowered to

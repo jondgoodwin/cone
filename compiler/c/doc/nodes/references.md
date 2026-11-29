@@ -123,8 +123,14 @@ so a type further down another branch of the tree is refused), and the result
 is a thin borrow of lifetime 0 with no name. Owners and virtual references of
 two types are not joined: a thin owner of a trait has no way to release the
 value, and the join is never a virtual one. `refNoSuperWhy` words that refusal.
-The permission is not asked, so a `&mut` meet at a base trait is accepted where
-the written type `&mut Trait` is not. With two permissions, `refPermJoin` joins
+**Writing borrows meet only where each arm coerces to the join as to a written
+type** (`itypeMatches` with `Coercion`, as `refPermJoin` asks). A store through
+the join writes whichever value was taken, so `&mut`, `&uni` and any other
+permission that writes stay invariant: two variants of a padded enum, two types
+at a trait, or one arm already the base beside one of its types are refused. What
+passes is what `refMatches` lets a writing reference widen: a `mut` or `uni`
+borrow of a variant as its `@unsized` enum, and an enrichment and its base. A
+read-only meet is not asked. With two permissions, `refPermJoin` joins
 them only if they are of one region (two borrows, or two owners of one region
 ref) and nothing else differs: the same pointee, the same virtual marks and
 bound, and neither a key. Two slices (`ArrayRefTag`) go to `refPermJoin`

@@ -391,7 +391,9 @@ case or `else` that can never run is `ErrorMatchUnreachable`.
   two branches and fails on three. Two references of one permission meet only
   through their pointees, and only struct pointees have a supertype: `&i32` and
   `&i64`, or a `&Point` and an `&i64`, have none. `structRefFindSuper` is handed
-  any two pointees, so it is the one that checks both are structs. Two
+  any two pointees, so it is the one that checks both are structs. A writing
+  reference meets at a base only where each branch coerces to it, so `&mut` stays
+  invariant (`refFindSuper`). Two
   references or slices differing only in permission meet at the least permission
   both coerce to (`refPermJoin`; [References](../nodes/references.md), "Meeting
   two reference types").
@@ -533,7 +535,8 @@ Two syntaxes and a pattern's binding, all `CastNode`:
 
 **Reinterpret requires identical bit size** (`castBitsize`), except to a struct,
 which is size-checked in generation, and held to a coercion to it (a struct, an
-enum or a `char` target is `ErrorAsTarget` otherwise), and never joins pointer-sized `usize` or `isize` to a
+enum or a `char` target is `ErrorAsTarget` otherwise), makes a writing borrow only of what a coercion gives
+(`castRefWriteCheck`), and never joins pointer-sized `usize` or `isize` to a
 fixed-width number, whose widths agree on some targets only
 (`ErrorPtrSizedAs`, [cast](../nodes/cast.md)). **Convert**, a bound pattern's, permits reference to
 reference, virtual reference to reference, `SameSize` struct to struct, and a
