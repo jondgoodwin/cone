@@ -622,6 +622,15 @@ VarDclNode *flowOwningLocal(INode *ref) {
 
 static void flowMoveSource(INode *node, Nodes **moved, INode *top, MoveParts *parts);
 
+// Does this expression give what a store left in its target: an ordinary
+// assignment, or the block a compound assignment was rewritten as? ':=' gives
+// the value it replaced, which the target no longer holds.
+static int flowGivesStored(INode *node) {
+    if (node->tag == AssignTag)
+        return ((AssignNode *)node)->assignType == NormalAssign;
+    return node->tag == BlockTag && (node->flags & FlagOpAssgnBlk);
+}
+
 // Is this field access the payload of a match's binding of a variant that has
 // that one field and nothing else, where what the match took apart is held in a
 // variable of the match's own (the one `match f()` makes for a temporary, or a
@@ -819,6 +828,14 @@ static void flowTempHollow(TempNode *temp, Nodes **moved, INode *top) {
 // array it points at is refused: ErrorMoveElem): 'parts' notes the move as hollowing the
 // variable rather than as moving it.
 static void flowMoveSource(INode *node, Nodes **moved, INode *top, MoveParts *parts) {
+    // What an assignment gives is what it stored, which its target holds and
+    // will finalize: taking it, or what is reached through it, makes a second
+    // owner (doc/manual/rec-moves.html#swap)
+    if (flowGivesStored(node)) {
+        errorMsgNode(top, ErrorMove,
+            "May not take the value of an assignment when its type moves: the value stays where it was stored, which owns it. Assign first and then use the place, or use ':=' for the value it replaced.");
+        return;
+    }
     // For a variable, its value is what moves. A variable a match binds is the
     // matched value under its variant's name, which owns it (flowMatchBound):
     // moving the one moves the other.
@@ -984,8 +1001,12 @@ static void flowMoveSource(INode *node, Nodes **moved, INode *top, MoveParts *pa
         uint32_t cnt;
         INode *last = blk->stmts->used > 0 ? nodesLast(blk->stmts) : NULL;
         if (last != NULL && last->tag == BlockRetTag) {
-            if (blk->flags & FlagLoop)
-                flowResultMove(((BreakRetNode *)last)->exp);
+            // A loop's final expression loops back, so nothing takes what an
+            // assignment there gives
+            if (blk->flags & FlagLoop) {
+                if (!flowGivesStored(((BreakRetNode *)last)->exp))
+                    flowResultMove(((BreakRetNode *)last)->exp);
+            }
             else
                 flowMoveExit(((BreakRetNode *)last)->exp, moved, &common, &first, parts);
         }

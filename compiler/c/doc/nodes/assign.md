@@ -208,6 +208,13 @@ return type was written as a name for the tuple carries that name as its type.
 
 ## Flow
 
+**What a store gives stays in its target.** A `NormalAssign`, and a block
+carrying `FlagOpAssgnBlk`, gives the value the target now holds, so a move type
+is not taken from it: `flowMoveSource`, which every taker of a value reaches,
+refuses it (`flowGivesStored`, `ErrorMove`), and refuses a move out through it
+too. A loop's final expression loops back, so nothing takes it and it is let
+through. `:=` gives the value it replaced, which has no other holder.
+
 `assignFlow` mirrors the same two-by-two, and the work is in `assignlvalrtype`,
 which every path calls. `assignSingleFlow` first moves or copies the value out
 of its source (`flowHandleMoveOrCopy`: a move type deactivates its source, an
