@@ -553,9 +553,10 @@ represented; this section is what they must add up to.
 not happen today):
 
 - Bug 76: an `Arena` can be moved while it holds borrows.
-- A local value that borrows from what it owns itself (`s.held = s.buf.view()`)
-  can still be handed `&mut`, to a method or through a reference, where `buf` is
-  then replaced or grown and `held` read after.
+- A value that borrows from what it owns itself (`s.held = s.buf.view()`) can
+  still be moved (`var t = s`, or passed by value), after which nothing ties the
+  borrow to `t.buf`, which may then be replaced and `held` read. It may not be
+  lent writably (`&mut s`, a `&mut self` method).
 - Lifetimes are dropped from types when types are compared (`refIsSame`,
   `refFindSuper`), so a generic `T`'s lifetime can be neither named nor checked,
   and `'b + T` cannot yet be written.

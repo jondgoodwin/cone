@@ -295,6 +295,10 @@ void loanSeamFlight(INode *seam);
 // a pending conflict, which fires if the holder is used again
 void loanAccess(Place *pl, int access, INode *node);
 
+// A lend of the place 'pl' that may write it ('access' a 'mut' or 'uni' borrow):
+// refused where the value there holds a borrow of a part of itself
+void loanSelfLent(INode *site, Place *pl, int access);
+
 // A use of a holder: its pending conflicts fire, each reported once
 void loanUse(uint32_t var, INode *usenode);
 

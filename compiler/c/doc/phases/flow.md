@@ -1812,6 +1812,22 @@ own storage rests on no borrow, so `arr[bump(&mut arr)]` is accepted, as is a
 `List`'s own index, a method that reaches the storage after its argument. The
 gate marks a function for a lent or owned place indexed so (`flowGateIndex`).
 
+**A value that borrows from itself, lent writably.** A pending conflict fires
+at a later use of the holder by name, which a reference to the holder never
+shows: `s.held = s.buf.view(); s.m();` lets `m` replace `buf` and read `held`.
+So a lend that may write (a `mut` or `uni` borrow, asked of the permission, a
+two-phase receiver included) is itself the error where the value there holds a
+loan of a part of itself (`loanSelfLent`, from `pwLend`; `ErrorFrozen`). The
+part lent must contain the part borrowed, and its type must be able to carry a
+borrow: `&mut s.buf` or `&mut s.count` cannot reach `s.held`. Asked too of a
+writing reference handed on as it is (`eat(r)`, `let q = r`), whose target may
+have come to borrow from itself since, and through a reference the loan was made
+through (`r.held = r.buf.view()`). Left to others: an alias loan the shape check
+follows (a `mut` view into a collection, an owner or a variant), which it asks of
+every call and store, and a far loan, of what a borrow field points at. A field
+store ends no loan (`s.held = ""` leaves it held); storing over the whole value
+does. Not asked of a move of the value, which hands the borrow on with it.
+
 **An index that moves what it indexes.** In a variable's own storage nothing is lent,
 but moving the variable still takes what its elements own while its address is
 already made: `a[take(a)]`, `a` an array of owners, reaches what `take` freed. So
@@ -2089,6 +2105,15 @@ locals, which only a call that reaches one of them is asked of):
   reference was held to it where it became one (`shapeKeepsVia`, below), so a borrow into a
   collection survives the call. An unmarked one is the "body is not visible" case above, and its
   message says the mark would keep the borrow.
+  **What is asked of a method (`skReached`, `skCollect`)** is every type its parameters, what a
+  closure captured and the globals reach by a shared mutable path: each shape-changing struct, and
+  each owning reference's type (`reshapeOwnerCont`) held at a place reached that way, virtual ones
+  included, since storing over that place frees what it owns. Each is a type-mode question
+  (`SiModeType`) of the method's body and its callees; for an owner, `reshapeStoreHits` answers yes
+  to a store over an owner of the type or over a value holding one by value or through owners. The
+  owner of the value whose method is running is such a place (Tests: `collection_flow_shapekeeping_owner`,
+  `collection_shapekeeping_owner_success`). An `opaq` owner is not listed: it gives no way to what it
+  points at, so no borrow is through it (an actor's handle holds one).
 - **A result tied to a virtual receiver (Bug 92, lane 461).** A method called through a virtual
   reference whose result carries the receiver's loan (an elided or named return tied to `self`) is
   lent like any receiver (`pwCall`, `pwShapeLent`), with the trait as the container

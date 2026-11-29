@@ -2252,6 +2252,88 @@ static int loanReportOnce(INode *node) {
     return 1;
 }
 
+// Does this set entry say where a reference holding it points: at a variable's
+// own storage, borrowed so as to write it ('r = &mut s')? A borrow it holds
+// made through another reference does not, nor one that only keeps its source
+// alive or is reached by a shared path, as what an arena lends is
+static int loanPointsAt(uint32_t entry) {
+    Loan *loan = &loans[loanOf(entry)];
+    return !(entry & LoanFar) && loan->kind != LoanCaller && loan->writes && !loan->place.deref
+        && !loan->place.shared;
+}
+
+// A loan, of those 'var' holds now, of a place within 'part' that lending 'part'
+// as 'access' conflicts with, or 0. A loan the shape check follows (an alias loan
+// of a view into a collection, an owner or a variant) is left to it: it asks each
+// call and store, whoever makes them. A far loan is of what a borrowed reference
+// read out of the part points at, which the part does not own. A loan made
+// through a reference ('r.held = r.buf.view()' for 'r = &mut s') is of the place
+// that reference borrows
+static uint32_t loanHeldWithin(uint32_t var, Place *part, int access) {
+    PathSet *holds = pathVars[var].holds;
+    for (uint32_t i = 0; holds && i < holds->cnt; ++i) {
+        uint32_t id = loanOf(holds->ids[i]);
+        Loan *loan = &loans[id];
+        Place *at = &loan->place;
+        // (what a reference read from a part of the root points at, 'referent'
+        // NULL, is somewhere else, as what a far loan is of is)
+        if (loan->kind == LoanCaller || at->far || (at->deref && at->referent == NULL)
+            || (loan->kind == LoanAlias && (loan->shapecont || loan->lazycont || loan->refcont))
+            || !loanConflicts(access, loan, part))
+            continue;
+        if (at->var == part->var && at->deref == part->deref && part->nsteps <= at->nsteps && placeOverlaps(part, at))
+            return id;
+        PathSet *way = at->deref && !part->deref ? loan->way : NULL;
+        for (uint32_t w = 0; way && w < way->cnt; ++w) {
+            Loan *to = &loans[loanOf(way->ids[w])];
+            if (!loanPointsAt(way->ids[w]) || to->place.var != part->var)
+                continue;
+            // The path past the reference is past the place it borrows
+            Place whole = to->place;
+            for (uint8_t s = 0; s < at->nsteps && whole.nsteps < PlaceMaxSteps; ++s)
+                whole.steps[whole.nsteps++] = at->steps[s];
+            if (part->nsteps <= whole.nsteps && placeOverlaps(part, &whole))
+                return id;
+        }
+    }
+    return 0;
+}
+
+// A value that holds a borrow of a part of itself ('s.held = s.buf.view()'),
+// lent so that it may be written ('&mut s', a '&mut self' receiver): whoever
+// has the reference may replace what is borrowed and then read the borrow, by a
+// path no use of the holder's name shows. So the lend itself is the error. The
+// part lent must contain what is borrowed: 'pl', or, where 'pl' is what a
+// reference points at ('r.m()'), the place that reference borrows
+void loanSelfLent(INode *site, Place *pl, int access) {
+    // What a borrow field points at ('*s.out') is not part of the value
+    if (pl->deref && (pl->far || pl->referent == NULL))
+        return;
+    uint32_t id = loanHeldWithin(pl->var, pl, access);
+    PathSet *way = pl->deref ? pathVars[pl->var].holds : NULL;
+    for (uint32_t w = 0; id == 0 && way && w < way->cnt; ++w) {
+        Loan *to = &loans[loanOf(way->ids[w])];
+        if (!loanPointsAt(way->ids[w]) || to->place.var == pl->var)
+            continue;
+        Place whole = to->place;
+        for (uint8_t s = 0; s < pl->nsteps && whole.nsteps < PlaceMaxSteps; ++s)
+            whole.steps[whole.nsteps++] = pl->steps[s];
+        id = loanHeldWithin(whole.var, &whole, access);
+    }
+    if (id == 0 || !loanReportOnce(site))
+        return;
+    Loan *loan = &loans[id];
+    char borrowed[160];
+    char lent[160];
+    char where[160];
+    loanPlaceName(&loan->place, borrowed, sizeof(borrowed));
+    loanPlaceName(pl, lent, sizeof(lent));
+    loanWhere(loan, where, sizeof(where));
+    errorMsgNode(site, ErrorFrozen,
+        "'%s' holds a borrow of its own '%s' (made %s), so it may not be %s here: whoever it is lent to could replace what is borrowed and then use the borrow still held. Storing over the field that holds the borrow does not end it; storing over all of the value does. Keep the borrow in a local of its own, or keep an index or offset instead.",
+        lent, borrowed, where, loanAttempt(access));
+}
+
 // Is this loan the one the read-only borrow '&p' written as the operand made?
 static int loanFlightOwnRo(INode *operand, uint32_t id) {
     for (;;) {
