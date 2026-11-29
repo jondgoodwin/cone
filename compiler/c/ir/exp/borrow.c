@@ -217,6 +217,21 @@ void borrowAuto(INode **from, INode *totypedcl) {
     *from = (INode*)borrownode;
 }
 
+// Would borrowing as 'perm' from the '&uni' held in the place 'held' make a
+// reference that others contradict? Where the place is reached through a
+// reference that is not 'uni' ('*r' for an 'r & &uni List', or a '&mut &uni'),
+// others may reach the same '&uni': a second '&uni' from it would not be unique,
+// and a '&imm', which promises that nothing writes, would not hold either,
+// unless that reference is '&imm' itself.
+static int borrowUniHeldShared(INode *held, INode *perm) {
+    INode *wanted = itypeGetTypeDcl(perm);
+    if (wanted != (INode*)uniPerm && wanted != (INode*)immPerm)
+        return 0;
+    INode *link = iexpPathNonUniLink(held);
+    return link != NULL
+        && !(wanted == (INode*)immPerm && itypeGetTypeDcl(((RefNode*)link)->perm) == (INode*)immPerm);
+}
+
 // Is 'from' a '&uni' reference (or '&uni' slice) held in a place, wanted as a
 // borrowed reference of the same kind: '&', '&mut', '&imm' ... or another
 // '&uni'? Handing it over borrows from it, a fresh and shorter loan, rather than
@@ -225,6 +240,9 @@ void borrowAuto(INode **from, INode *totypedcl) {
 // reference" (mem-permissions.html#recovery, "Getting a permission back"). That holds for a
 // '&uni' wanted as a '&uni' too (mem-borrowing.html#handle, "Passing a borrow on"). An
 // owning reference is not part of this: it is not a borrowed one.
+// Where borrowUniHeldShared says the borrow may not be made, the answer is no:
+// the '&uni' is then taken by value, a move out through a borrow, which flow
+// refuses (ErrorMoveOut).
 // Note: totypedcl has already done GetTypeDcl
 int borrowUniReborrows(INode *from, INode *totypedcl) {
     RefNode *fromtype = (RefNode*)iexpGetTypeDcl(from);
@@ -233,7 +251,8 @@ int borrowUniReborrows(INode *from, INode *totypedcl) {
         && fromtype->region == borrowRef
         && itypeGetTypeDcl(fromtype->perm) == (INode*)uniPerm
         && totype->tag == fromtype->tag && totype->region == borrowRef
-        && iexpIsLval(from);
+        && iexpIsLval(from)
+        && !borrowUniHeldShared(from, totype->perm);
 }
 
 // Rewrite the reference 'from' to the borrow '&perm *from', typed as a borrowed
