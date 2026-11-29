@@ -1991,6 +1991,46 @@ static int pwLentByName(FnCallNode *call, uint32_t i, INode **parmtype) {
     return 1;
 }
 
+// Is a value of this type an owner, or does it hold one by value: what a store over it, or
+// over a part of it, frees? A raw pointer or a borrowed reference holds none here
+static int pwHoldsOwner(INode *type, int depth) {
+    if (type == NULL || depth > 8)
+        return type != NULL;
+    INode *dcl = itypeGetTypeDcl(type);
+    INode **nodesp;
+    uint32_t cnt;
+    switch (dcl->tag) {
+    case RefTag:
+    case ArrayRefTag:
+    case VirtRefTag:
+        return !pwIsBorrowed(dcl);
+    case ArrayTag:
+        return pwHoldsOwner(arrayElemType(dcl), depth + 1);
+    case TTupleTag:
+        for (nodesFor(((TupleNode *)dcl)->elems, cnt, nodesp)) {
+            if (pwHoldsOwner(*nodesp, depth + 1))
+                return 1;
+        }
+        return 0;
+    case StructTag: {
+        StructNode *st = (StructNode *)dcl;
+        for (nodelistFor(&st->fields, cnt, nodesp)) {
+            if (pwHoldsOwner(((IExpNode *)*nodesp)->vtype, depth + 1))
+                return 1;
+        }
+        if (st->derived) {
+            for (nodesFor(st->derived, cnt, nodesp)) {
+                if (pwHoldsOwner(*nodesp, depth + 1))
+                    return 1;
+            }
+        }
+        return 0;
+    }
+    default:
+        return 0;
+    }
+}
+
 // A holder's value dies -- at its scope's end, or stored over whole: if its
 // finalizer may read a borrow it holds, that is a use of the holder
 static void pwHolderDies(uint32_t var) {
@@ -4766,16 +4806,26 @@ static void pwReachUnseen(uint32_t loan, PwReach *r) {
     loanUnseenSet(loan, unseen);
 }
 
+// May the entry's loan let what its place holds be stored over: its own place's writers
+// are left by it (loanLeavesWriters), or it is the argument's own loan of a place others
+// write by (loanSharedWriters)
+static int pwLeavesOwners(uint32_t entry) {
+    return loanLeavesWriters(loanOf(entry)) || (!(entry & LoanFar) && loanSharedWriters(loanOf(entry)));
+}
+
 // What a call hands out may point into storage that what an argument lends owns: a list's
 // block in a field of the struct lent, an owner's value, an enum's payload. The argument's
-// loan keeps that place alive, but where it leaves writers (a 'mut' borrow of a local, any
-// borrow of a shared path) it lets a store over the field, which frees the storage. So each
-// such container is given a loan of the lent place, marked for the shape check. 'first' holds
-// the walk that found what is past a shared owner, its containers in 'done'
+// loan keeps that place alive, but where it leaves writers (a 'mut' borrow of a local) it
+// lets a store over the field, which frees the storage. So each such container is given a
+// loan of the lent place, marked for the shape check. What an owner points at is freed by a
+// store over the owner however deep it is held, so an owner is given one through a shared
+// path that writes too ('pick(a)', 'a &mut Uni[T]'), as a borrow written in place is
+// (pwOwnerLent), and where the lending follows the type lent, which follows no owner.
+// 'first' holds the walk that found what is past a shared owner, its containers in 'done'
 static PathSet *pwReachOwned(FnCallNode *call, uint32_t argi, INode *ptype, INode *wanted, PathSet *carried,
         int covered, uint32_t store, PwReach *first, INode **done, PathSet *result) {
     uint32_t i = 0;
-    while (i < carried->cnt && !loanLeavesWriters(loanOf(carried->ids[i])))
+    while (i < carried->cnt && !pwLeavesOwners(carried->ids[i]))
         ++i;
     // A place stored into that holds no borrow is handed no view of what the argument owns
     if (i == carried->cnt || !itypeCarriesEndingBorrow(wanted))
@@ -4785,15 +4835,18 @@ static PathSet *pwReachOwned(FnCallNode *call, uint32_t argi, INode *ptype, INod
     // ('covered') and for what is stored ('store')
     INode *lent = ptype->tag == RefTag ? itypeGetTypeDcl(((RefNode *)ptype)->vtexp) : NULL;
     INode *lentparm;
-    if (lent && lent->tag == StructTag && shapeChanging((StructNode *)lent)
-            && (covered || (store && ((argi == 0 && pwMethod(call)) || pwLentArg(call, argi, &lentparm)))))
-        return result;
+    int followed = lent && lent->tag == StructTag && shapeChanging((StructNode *)lent)
+        && (covered || (store && ((argi == 0 && pwMethod(call)) || pwLentArg(call, argi, &lentparm))));
+    // A type declaring 'NoLoanMut' (an arena) never moves what it lends
+    int fixed = lent && lent->tag == StructTag && ((StructNode *)lent)->lends == LendsNoLoanMut;
     PwReach r;
     memset(&r, 0, sizeof(r));
     pwReachTargets(&r, wanted, 0);
     INode *referent = pwReachParm(&r, ptype, 1);
     uint32_t nfound = 0;
     INode **found = (INode **)memAllocBlk((r.nconts + 1) * sizeof(INode *));
+    // Which of them the walk past a shared owner has given a loan already
+    uint8_t *given = (uint8_t *)memAllocBlk(r.nconts + 1);
     for (uint32_t k = 0; k < r.nconts; ++k) {
         INode *cont = pwReachConts[k];
         if (covered && cont == referent)
@@ -4801,17 +4854,34 @@ static PathSet *pwReachOwned(FnCallNode *call, uint32_t argi, INode *ptype, INod
         uint32_t d = 0;
         while (d < first->nconts && done[d] != cont)
             ++d;
-        if (d == first->nconts)
-            found[nfound++] = cont;
+        given[nfound] = d < first->nconts;
+        found[nfound++] = cont;
     }
     int handed = r.handed != NULL && r.handed != first->handed;
     for (; i < carried->cnt; ++i) {
         uint32_t base = loanOf(carried->ids[i]);
-        if (!loanLeavesWriters(base))
+        if (!pwLeavesOwners(carried->ids[i]))
             continue;
-        for (uint32_t k = 0; k < nfound; ++k)
-            pwReachLoan(call, argi, found[k], base, store, 1, &result);
-        if (handed) {
+        // Everything but an owner is only where the argument's own place is left writable,
+        // and the lending does not follow it
+        int others = !followed && loanLeavesWriters(base);
+        // An owner given one is given another of this loan where the place is shared: that
+        // one is of the argument's first loan, a caller's where the argument is a parameter,
+        // which a store by the parameter's own name is not asked of
+        int shared = !fixed && !(carried->ids[i] & LoanFar) && loanSharedWriters(base);
+        for (uint32_t k = 0; k < nfound; ++k) {
+            int owner = !fixed && reshapeIsOwner(found[k]);
+            // The walk counts every owner of a trait object, whose contents are unknown. One
+            // held deeper than the argument's referent is counted for this only where the
+            // result is a trait object's, or the trait's methods or fields could give it
+            if (owner && !others && found[k]->tag == VirtRefTag && !r.any && found[k] != referent) {
+                INode *trait = itypeGetTypeDcl(((RefNode *)found[k])->vtexp);
+                owner = pwTraitCouldGive(trait, wanted, NULL);
+            }
+            if (given[k] ? owner && shared : others || owner)
+                pwReachLoan(call, argi, found[k], base, store, 1, &result);
+        }
+        if (handed && others) {
             uint32_t id = pwReachLoan(call, argi, r.handed, base, store, 1, &result);
             if (id)
                 pwReachUnseen(id, &r);
@@ -5089,7 +5159,10 @@ static PathSet *pwCall(FnCallNode *call) {
             carried = pwLendRef(argsp, parmtype, 0, 0, &lentpl[argi], &lentloan[argi], &access);
             lentcnt[argi] = lentcont;
         }
-        else if (carries && pathLoans && pwLentByName(call, argi, &parmtype)) {
+        // (and where it may only be stored from, a reference to what holds an owner: the
+        // loan of the place is what an owner it holds is given one beside, pwReachOwned)
+        else if (handsout && pathLoans && pwLentByName(call, argi, &parmtype)
+                && (carries || pwHoldsOwner(((RefNode *)parmtype)->vtexp, 0))) {
             int access;
             carried = pwLendRef(argsp, parmtype, 0, 0, &lentpl[argi], &lentloan[argi], &access);
         }

@@ -2039,7 +2039,9 @@ locals, which only a call that reaches one of them is asked of):
   **Only a store over a place that changes shape counts (row 340, lane 467).** Under `skOwnShared`
   a field of the asked type written (`siTypeWriteHits`, the header branch) is a reshape only if the
   place's type is, or holds by value or through an owning reference, a shape-changing type
-  (`siStoredShaping`, exported as `shapeStoredShaping`): `self.buf = String()` and
+  (`siStoredShaping`, exported as `shapeStoredShaping`), or, under `skOwnShared` alone, is or
+  holds by value an owning reference, which frees what it points at (`self.u = Uni[i32](9)`):
+  `self.buf = String()` and
   `self.texts[i] = s` still refuse, a `usize` cursor or a `bool` flag stored beside the lent list
   does not (the manual: writing a field or an element is free). Appends and other reshaping calls
   count as before. The answers are kept apart in the memo (`SiOwnKey`, a bit of the mode). Tests:
@@ -2410,11 +2412,33 @@ not the callee's body: a result that in fact points at an inline field (`&u.pad`
 every container of its type the struct owns, and two such containers are not told apart. A
 store through an argument is asked the same (`pwStoreReach`). A read-only borrow of a local,
 and an `&uni` borrow, need nothing here: their loans refuse the store themselves.
-Not asked: a borrow through a shared path (a `&mut` or `&` parameter, `self`), whose loan is
-an alias loan too. A view into what such a referent owns is refused only where the referent's
-type changes shape or the owner is shared; a store or a change by another name of the path is
+**An owner is asked further.** What an owner (`Uni`, `Rc`, `Arc`, a program's region) points at
+is freed by a store over the owner however deep the owner is held, as for a borrow written in
+place (`pwOwnerLent`), so each owner the walk finds is also given such a loan:
+
+- where the argument's own loan, a near one, is of a place reached through a shared path that
+  writes by it (`loanSharedWriters`): `pick(a)` for `a &mut Uni[i32]`, `pick(&a.h)` for `a &mut
+  Outer`, a `var` global's owner;
+- where the lending follows the type lent (it changes shape), since that follows stores into its
+  own fields (`pwStoreOverField`) and no owner held deeper, and a bare `Uni[i32]` field is no
+  shape-changing place. So `a.get()` returning `&*self.x.u` refuses `a.x.u = ..`, `a.x = ..` and a
+  call that could store over a `Uni[i32]`.
+
+The loan beside is made of the argument's own loan of the place. A reference handed by name is
+lent for that (`pwLentByName`) where the result carries borrows, and, where the call only stores
+(`flowCallMayStore`), where what it points at is or holds an owner (`pwHoldsOwner`). The walk
+counts every owner of a trait object, whose contents it cannot see; one held below the
+argument's referent is counted here only where the result is a trait object's or the trait could
+give it (`pwTraitCouldGive`), so a `&mut Cell` returned from a `List[Cell]` holds no loan on the
+`Uni[Counter]` in each cell. A type declaring `NoLoanMut` (an arena) never moves what it lends
+and is given neither. The loans are by the owner's type, so a store over any owner of that type that may be the one lent is
+refused, though the result in fact points at an inline field.
+Not asked: a borrow through a shared path into a collection or an enum such a referent owns,
+rather than an owner. A view of a `List`'s element is refused only where the referent's type
+changes shape or an owner is above the list; a store or a change by another name of the path is
 let through.
-Tests: `collection_flow_view_of_owned`, `collection_view_of_owned_success`.
+Tests: `collection_flow_view_of_owned`, `collection_view_of_owned_success`,
+`collection_flow_uni_returned`, `collection_uni_returned_success`.
 
 **What a call stores is marked as what it returns** (`pwStoreReach`, from `pwPartsStore`).
 A store through a `&mut` place is a handing out, as a result is, so for each place a call may
