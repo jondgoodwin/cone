@@ -106,9 +106,11 @@ static inline void flowGateJoin(FlowState *fstate, Nodes *elems) {
         flowGateJoinAsk(fstate, elems);
 }
 
-// Gate trigger: an operand of a call ('call' set) or a literal that is a borrow a call
-// returned, held while what could free it is done. A literal's one operand is held
-// across nothing; a call's one operand may be freed by the call, through a global
+// Gate trigger: an operand of a call ('call' set) or a literal holding a borrow that no
+// variable names -- one a call returned, or one made into what another name for the way
+// to an owner may free ('&*(*s).o') -- held while what could free it is done. A
+// literal's one operand is held across nothing; a call's one operand may be freed by
+// the call, through a global
 static inline void flowGateHeld(FlowState *fstate, Nodes *operands, int call) {
     if (!(fstate->gate & FlowGateShape) && operands != NULL && operands->used >= (call ? 1u : 2u))
         flowGateHeldAsk(fstate, operands, call);
@@ -148,15 +150,28 @@ static inline void flowGateShape(FlowState *fstate, FnCallNode *call) {
 // call or a literal whose value may carry a borrow may carry one its own operands
 // made, of a variable the later operands may name ('both(s.view(), &mut s)',
 // 'two(first(&mut b), &mut b)'): what its operands lend is kept waiting
-// (flowGateOperandsEnd) until the call or literal around it is made. One whose
-// value carries none ('len(s.view())') lends nothing past itself.
+// (flowGateOperandsEnd) until the call or literal around it is made. So is what
+// they lend where the operand is only a part of that call's or literal's value,
+// or what is reached through it ('(&b, 1).0', '[&b][0]'). One whose value
+// carries none ('len(s.view())') lends nothing past itself.
 static inline void flowGateOperandNext(FlowState *fstate, INode *operand) {
-    while (operand->tag == CastTag)
-        operand = ((CastNode *)operand)->exp;
+    INode *type = ((IExpNode *)operand)->vtype;
+    for (;;) {
+        if (operand->tag == CastTag)
+            operand = ((CastNode *)operand)->exp;
+        else if (operand->tag == FldAccessTag || operand->tag == ArrIndexTag)
+            operand = ((FnCallNode *)operand)->objfn;
+        else if (operand->tag == DerefTag)
+            operand = ((StarNode *)operand)->vtexp;
+        else if (operand->tag == BorrowTag || operand->tag == ArrayBorrowTag)
+            operand = ((RefNode *)operand)->vtexp;
+        else
+            break;
+    }
     if ((operand->tag == FnCallTag || operand->tag == TypeLitTag || operand->tag == ArrayLitTag
             || operand->tag == VTupleTag)
         && flowGateOpen(fstate, FlowGateInCall)
-        && ((IExpNode *)operand)->vtype && !flowGateCarriesNone(((IExpNode *)operand)->vtype))
+        && type && !flowGateCarriesNone(type))
         fstate->inflightkeep = 1;
 }
 
@@ -221,7 +236,7 @@ static inline void flowGateLent(FlowState *fstate, FnCallNode *call) {
     for (nodesFor(call->args, cnt, argsp)) {
         uint16_t tag = (*argsp)->tag;
         if (tag == BorrowTag || tag == ArrayBorrowTag || tag == CastTag || tag == ArrIndexTag
-                || tag == FnCallTag || tag == TypeLitTag || tag == ArrayLitTag || tag == VTupleTag
+                || tag == FldAccessTag || tag == FnCallTag|| tag == TypeLitTag || tag == ArrayLitTag || tag == VTupleTag
                 || tag == NamedValTag) {
             flowGateLentCall(fstate, call);
             return;
