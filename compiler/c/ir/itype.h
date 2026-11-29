@@ -105,6 +105,11 @@ int itypeMayHoldStoredBorrow(INode *type);
 // borrow whose referent can hold a borrow.
 int itypeWritableBorrowDepth(INode *type, int most);
 
+// Does a value of this type hand over a writable borrow of a referent that may
+// hold a borrow of itself? 'link(&mut c)' may store the '&mut c' in 'c' only
+// where 'c' can hold it.
+int itypeHandsSelfBorrow(INode *type);
+
 // May a value of this type, dying, read a borrowed reference it holds: does
 // it hold one where a 'final' method can reach it? Rust's drop check, with
 // what a raw pointer reaches (a collection's elements) taken as finalized,
