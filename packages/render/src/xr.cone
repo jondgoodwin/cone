@@ -114,7 +114,26 @@
 //   if left.active && left.primary.pressed { ... }
 //   if left.stickX > 0.7 && !turned { ...snap turn... }
 //
-// What it does not do yet: hand and eye tracking and other vendor input
+// HANDS. A program that asks ('HeadsetOptions.handTracking') of a runtime that
+// offers XR_EXT_hand_tracking gets a hand tracker for each hand, made after the
+// session and ended before it. 'headset.hands(&frame)' locates both, left then
+// right, in the eyes' reference space at the frame's predicted display time:
+// the openxr package's 'HandJoints', with the 26 joints and, where the runtime
+// has XR_FB_hand_tracking_aim, the aim state (its pose and the pinch
+// strengths). A hand not tracked is 'HandJoints.none()', as both are when hands
+// are off ('headset.handTracked' false: not asked for, not offered, or the
+// trackers refused, which says one line). 'open' succeeds either way. The other
+// hand extensions the runtime offers ('HandExtensions.find') are enabled with
+// them. Hands are not controllers: 'frame.hands' and 'headset.hand' are the
+// controllers, and these are the hands themselves.
+//
+//   var options = HeadsetOptions();
+//   options.handTracking = true;
+//   ...
+//   let joints = headset.hands(&frame);
+//   if joints[1].active { ...joints[1].pinchStrength()... }
+//
+// What it does not do yet: eye tracking and other vendor input
 // (extensions), the controllers' own models, the depth layer, foveation, the headset's refresh-rate control, a
 // session that ends and begins again, and comfort (vignetting, a steady
 // horizon, snap turns), which are the program's.
@@ -143,6 +162,9 @@ pub struct HeadsetOptions {
   // if the GPU has them, alongside foveation's extension. Not offered, or refused by the runtime's device creation, the device
   // is made without, one line says so, and the HeadsetGpu's 'device.rayTracing' is false.
   pub rayTracing: bool = false;
+  // Track the user's hands ('Headset.hands'), if the runtime offers XR_EXT_hand_tracking. Not offered, or refused,
+  // the headset opens without them, one line says so, and 'Headset.handTracked' is false.
+  pub handTracking: bool = false;
 }
 
 // The GPU a headset's runtime chose and the program draws with: made by
@@ -174,7 +196,8 @@ pub struct HeadsetFrame {
   pub displayPeriod: i64;            // the headset's frame period (nanoseconds)
   pub views: Array[openxr.View, 2];  // left, right
   // The controllers at this frame's display time: left, right ('Headset.hand'
-  // answers one). Every hand is inactive until the session is focused.
+  // answers one). Every hand is inactive until the session is focused. (The
+  // tracked hands' joints are 'Headset.hands'.)
   pub hands: Array[HeadsetHand, 2];
 }
 
@@ -310,6 +333,16 @@ fn makeVkDevice(user: *u8, physical: vulkan.PhysicalDevice, createInfo: &vulkan.
   vkResult
 }
 
+// The instance extensions 'Headset.open' enables: XR_KHR_vulkan_enable2 (which it requires), XR_EXT_local_floor where
+// offered, and the hand extensions 'hands' names (none when hands are not wanted or not offered)
+fn instanceNames(hasLocalFloor: bool, hands: &openxr.HandExtensions) List[*u8] {
+  var names = List[*u8]();
+  names.push(&"XR_KHR_vulkan_enable2" as *u8);
+  if hasLocalFloor { names.push(&"XR_EXT_local_floor" as *u8); }
+  hands.addNames(&mut names);
+  names
+}
+
 // How many frames of timestamps are kept to be read back, a few frames
 // after the GPU wrote them
 const TIMESTAMP_SLOTS = 4usize;
@@ -346,6 +379,7 @@ pub struct Headset is Default {
   poseSpaces: Array[openxr.Space, 4];  // grip left, grip right, aim left, aim right
   handPaths: Array[u64, 2];         // /user/hand/left, /user/hand/right
   profiles: Array[String, 2];       // each hand's interaction profile, as the runtime last said ("" for none)
+  handTrackers: Array[openxr.HandTracker, 2];   // left, right: valid only while 'handTracked'
   pub eyeWidth: u32 = 0u32;
   pub eyeHeight: u32 = 0u32;
   pub colorFormat: u32 = TEXTURE_FORMAT_UNDEFINED;     // TEXTURE_FORMAT_: the eye images'
@@ -381,6 +415,7 @@ pub struct Headset is Default {
   syncs: u64 = 0u64;                // xrSyncActions calls so far
   syncFailures: u64 = 0u64;         // of them, the ones that failed
   pub foveated: bool = false;       // the device has the fragment shading rate (HeadsetOptions.foveation, and the GPU offered it)
+  pub handTracked: bool = false;    // hands are on (HeadsetOptions.handTracking, and the runtime made the trackers)
 
   // No headset: what a field holds before one is opened for it (not valid)
   pub fn none() Headset { Headset() }
@@ -394,6 +429,7 @@ pub struct Headset is Default {
       [false, false],
       0usize as openxr.ActionSet, Array[openxr.Action, 10]() <- fill (0usize as openxr.Action),
       Array[openxr.Space, 4]() <- fill (0usize as openxr.Space), [0u64, 0u64], [String(), String()],
+      [openxr.HandTracker.none(), openxr.HandTracker.none()],
       0u32, 0u32, TEXTURE_FORMAT_UNDEFINED, TEXTURE_FORMAT_DEPTH32_FLOAT, 0.1, 1000., String(), String());
   }
 
@@ -453,12 +489,43 @@ pub struct Headset is Default {
       return;
     }
 
-    // The instance, asking for OpenXR 1.0 (every runtime has it; the local-floor space is the extension's there)
-    let names: Array[*u8, 2] = [&"XR_KHR_vulkan_enable2" as *u8, &"XR_EXT_local_floor" as *u8];
-    let ici = openxr.InstanceCreateInfo(applicationInfo: openxr.applicationInfo(appName, "Cone render", openxr.API_VERSION_1_0),
-      enabledApiLayerNames: null, enabledExtensionCount: if hasLocalFloor { 2u32 } else { 1u32 },
-      enabledExtensionNames: &names as **u8);
+    // The hand extensions, when asked for and the runtime has hand tracking
+    var hands = openxr.HandExtensions();
+    if options.handTracking {
+      let found = openxr.HandExtensions.find(offered, count);
+      if found.tracking {
+        hands = found;
+      } else {
+        logLine("render: hand tracking: the runtime does not offer XR_EXT_hand_tracking; no hands");
+      }
+    }
+
+    // The instance, asking for OpenXR 1.0 (every runtime has it; the local-floor space is the extension's there).
+    // If the runtime refuses it with every hand extension, it is asked again with the joints and the aim only,
+    // and then with none.
+    var names = instanceNames(hasLocalFloor, &hands);
+    var ici = openxr.InstanceCreateInfo(applicationInfo: openxr.applicationInfo(appName, "Cone render", openxr.API_VERSION_1_0),
+      enabledApiLayerNames: null, enabledExtensionCount: u32.from(names.len()),
+      enabledExtensionNames: names.viewMut() as **u8);
     r = openxr.createInstance(&ici, &mut xrInstance);
+    if openxr.failed(r) && (hands.microgestures || hands.simultaneous) {
+      xrFail("xrCreateInstance with every hand extension", r);
+      hands.microgestures = false;
+      hands.simultaneous = false;
+      names = instanceNames(hasLocalFloor, &hands);
+      ici.enabledExtensionCount = u32.from(names.len());
+      ici.enabledExtensionNames = names.viewMut() as **u8;
+      r = openxr.createInstance(&ici, &mut xrInstance);
+    }
+    if openxr.failed(r) && hands.tracking {
+      xrFail("xrCreateInstance with hand tracking", r);
+      logLine("render: hand tracking: the instance could not be made with it; no hands");
+      hands = openxr.HandExtensions();
+      names = instanceNames(hasLocalFloor, &hands);
+      ici.enabledExtensionCount = u32.from(names.len());
+      ici.enabledExtensionNames = names.viewMut() as **u8;
+      r = openxr.createInstance(&ici, &mut xrInstance);
+    }
     if !xrCheck(r, "xrCreateInstance") { return; }
     fns = openxr.InstanceFns.load(xrInstance);
     if fns.missing != 0u32 || !fns.hasVulkanEnable2() {
@@ -577,6 +644,9 @@ pub struct Headset is Default {
     // The controllers: a failure here leaves a headset with no input, not no headset
     self.startInput(appName);
 
+    // The hand trackers, likewise
+    if hands.tracking { self.startHands(hands.aim); }
+
     // The eye images' format: the first the runtime lists (its preference
     // first) that is 8-bit sRGB, so that the hardware encodes what the
     // renderer writes in linear light, as a window's swapchain does
@@ -649,6 +719,37 @@ pub struct Headset is Default {
       }
     }
     opened = true;
+  }
+
+  // ---- Hand tracking ----
+
+  // A tracker for each hand, with the aim state where its extension was enabled. Leaves 'handTracked' false, with the
+  // reason said, unless both are made (a system with no hand tracking refuses them).
+  fn startHands(self: &mut, withAim: bool) {
+    handTrackers[0] = openxr.HandTracker.create(&fns, session, openxr.HAND_LEFT_EXT, withAim);
+    handTrackers[1] = openxr.HandTracker.create(&fns, session, openxr.HAND_RIGHT_EXT, withAim);
+    handTracked = handTrackers[0].isValid() && handTrackers[1].isValid();
+    if !handTracked {
+      handTrackers[0].destroy(&fns);
+      handTrackers[1].destroy(&fns);
+      logLine("render: hand tracking: the hand trackers could not be made; no hands");
+    }
+  }
+
+  // Both hands, left then right, located at 'frame's display time in the space the eyes' views are given in (so a
+  // joint is placed in the world as an eye is, by the player's matrix). 'HandJoints.none()' for a hand that is not
+  // tracked or could not be located, and for both when hands are off ('handTracked') or the frame is not active.
+  // The joints are located by this call: ask once a frame and keep the answer.
+  pub fn hands(self: &, frame: &HeadsetFrame) Array[openxr.HandJoints, 2] {
+    var out = [openxr.HandJoints.none(), openxr.HandJoints.none()];
+    if !opened || !handTracked || !frame.active { return out; }
+    var h = 0usize;
+    while h < 2usize {
+      let r = handTrackers[h].locate(&fns, space, frame.displayTime, &mut out[h]);
+      if openxr.failed(r) || !out[h].active { out[h] = openxr.HandJoints.none(); }
+      h = h + 1usize;
+    }
+    out
   }
 
   // ---- Controllers ----
@@ -1248,7 +1349,7 @@ pub struct Headset is Default {
   // drew it ('device.waitIdle'). Empty if nothing can be captured.
   pub fn capturedBytes(self: &) &Array[u8] { capture.mappedBytes() }
 
-  // The end of the headset: OpenXR's swapchains, space and session and
+  // The end of the headset: OpenXR's hand trackers, swapchains, space and session and
   // instance. The fields (the eye images' textures, the mirror's swapchain and
   // surface) follow. The GPU must be idle ('device.waitIdle') and must end
   // after this (see the top of this file).
@@ -1256,6 +1357,8 @@ pub struct Headset is Default {
     colors.clear();
     depths.clear();
     if (xrInstance as usize) != 0usize {
+      handTrackers[0].destroy(&fns);
+      handTrackers[1].destroy(&fns);
       var e = 0usize;
       while e < 2usize {
         if (swapchains[e] as usize) != 0usize { fns.destroySwapchain(swapchains[e]); }
