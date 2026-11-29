@@ -228,6 +228,11 @@ static void castPatternAdoptRef(CastNode *node) {
     if (fromtype->tag != RefTag && fromtype->tag != VirtRefTag)
         return;
     RefNode *from = (RefNode*)fromtype;
+    // A '&uni' held where others reach it is not adopted as '&uni': the pattern
+    // takes what the path allows
+    INode *adopted = from->perm;
+    if (borrowUniSharedPlace(node->exp, adopted))
+        adopted = newPermUseNode(iexpReachWrites(node->exp) ? mutPerm : roPerm);
     // A trait on an enum's reference is a virtual reference built from the variant [topic 7]:
     // only a borrow of the enum can lend one. (Another matched reference keeps the bare name,
     // which castTraitBind refuses where the pattern binds.)
@@ -237,12 +242,12 @@ static void castPatternAdoptRef(CastNode *node) {
         INode *named = itypeGetTypeDcl(root);
         if (named->tag == StructTag && (named->flags & TraitType) && !(named->flags & EnumType)) {
             if (fromtype->tag == RefTag && itypeGetTypeDcl(from->region) == borrowRef)
-                node->typ = (INode*)newRefNodeFull(VirtRefTag, typ, from->region, from->perm, typ);
+                node->typ = (INode*)newRefNodeFull(VirtRefTag, typ, from->region, adopted, typ);
             return;
         }
     }
     // A virtual reference narrows to the reference it was made from
-    node->typ = (INode*)newRefNodeFull(RefTag, typ, from->region, from->perm, typ);
+    node->typ = (INode*)newRefNodeFull(RefTag, typ, from->region, adopted, typ);
 }
 
 static int castPatternBind(CastNode *node, int report) {
@@ -1133,6 +1138,10 @@ void castIsTypeCheck(TypeCheckState *pstate, CastNode *node) {
             errorMsgNode((INode*)node, ErrorInvType, "Reference region/permission won't downcast safely this way");
             return;
         }
+        // A '&imm' or '&uni' pattern lends from the matched '&uni', which one held
+        // where others reach it does not
+        if (borrowUniSharedRefused(node->exp, to->perm))
+            return;
 
         // Under the refs should be a structure. Be sure to is a subtype of from
         // Note that region/permission downcast covariantly, but the structure is contravariant

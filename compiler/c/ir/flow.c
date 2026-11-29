@@ -746,7 +746,10 @@ static int flowHandsMoved(INode *node) {
             return 1;
         return flowIsOwnerRef(node) && flowHandsMoved(((CastNode *)node)->exp);
     }
-    return flowIsOwnerRef(node) && iexpIsMove(node);
+    // A '&uni' held where others reach it is not reborrowed (borrowUniReborrows),
+    // so an arm that gives it as it is takes it out, though the block or 'if' may
+    // be typed as the '&imm' that was wanted
+    return (flowIsOwnerRef(node) || borrowUniSharedPlace(node, (INode*)uniPerm)) && iexpIsMove(node);
 }
 
 // Does taking this value move something? Its own type says so, or what it hands
