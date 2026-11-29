@@ -1004,6 +1004,22 @@ through a borrowed reference is never ended by anything done here — reassignin
 function can do but a `&uni` or `&imm` borrow, which the type check already
 refuses through a `mut` or `ro` reference (`ref_typecheck_perm`).
 
+**A loan through a borrow field is of what the field points at** (`loanBesideFar`). A
+reference read from a field of what a root points at (`self.text`) makes a place rooted
+`*self` and `far`: somewhere a borrow or more past it, with no path back to the field. Such a
+loan (`text.slice(..)`, `&(*self.view)[0]`) is not met by an access of a part of `*self`
+(`pos`, `text` itself, a field of an inline field), whatever the access, since what `*self`
+points at is not its own and nothing done to that part frees or moves it. Two conditions:
+the loan is reached through a shared path from the first reference read (`shared`, no
+`sharedlen`: `imm` or `ro`, or `mut`, whose alias loan a write passes anyway), because a
+`uni` reference is the only way to its referent and handing out the field (`<->`, `&mut`)
+hands that out; and the part has nothing to release (`!itypeNeedsFinal`), because a value
+may borrow from what it owns itself, which storing over the owner would free. So an access
+of `*self` whole, of a part holding an owner or a collection, and one made through another
+borrow field (`self.buf.push(..)`, far too) still meet it. A part reached from a reference
+that was not itself a variable (`*w.r`, its type not on the place) is not told apart, and
+meets it.
+
 **A `mut` borrow of a place reached as `uni`** is an alias loan too (`Loan.uniq`): the
 source is one more `mut` alias while the borrow is held, so a local, a field of one,
 what a `uni` reference points at, an owner's contents or a `uni` slice's element may
