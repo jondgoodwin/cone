@@ -365,6 +365,13 @@ int loanLeavesWriters(uint32_t loan) {
     return loans[loan].kind == LoanAlias && loans[loan].uniq;
 }
 
+// Is the loan a borrow of a place reached through a shared path that writes by it ('*a' for
+// 'a &mut Uni[T]', a field through '&mut' or 'Rc[mut]', a 'var' global)? It needs the
+// place only alive, so a store over what the place holds is let through
+int loanSharedWriters(uint32_t loan) {
+    return loans[loan].kind == LoanAlias && loans[loan].place.shwrite;
+}
+
 // A copy of 'base' for a second loan beside it, at 'site': of the same place and kind, but
 // for the caller to say; nothing holds it yet and it is marked for no shape check
 static uint32_t loanClone(INode *site, uint32_t base) {

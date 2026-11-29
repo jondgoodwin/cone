@@ -126,30 +126,32 @@ static int skOwnShared = 0;
 // Is this type, or does it hold by value or through an owning reference ('Uni', 'Rc'), a type that
 // changes shape (a String, a List, a struct holding one)? Storing over a place of it frees storage a
 // borrow may point into. A number, a bool, a raw pointer or a borrowed reference is not (what a
-// pointer or borrow points at is not owned here). An answer not settled yet counts as yes
-static int siStoredShaping(INode *type, int depth) {
+// pointer or borrow points at is not owned here). An answer not settled yet counts as yes. With
+// 'owners', an owning reference counts whatever it points at: the store frees that too
+static int siStoredShaping(INode *type, int depth, int owners) {
     if (type == NULL || depth > 8)
         return type != NULL;        // too deep to follow: taken as holding one
     switch (type->tag) {
     case NameUseTag:
-        return isTypeNode(type) ? siStoredShaping(itypeGetTypeDcl(type), depth + 1) : 0;
+        return isTypeNode(type) ? siStoredShaping(itypeGetTypeDcl(type), depth + 1, owners) : 0;
     case AliasDclTag:
-        return siStoredShaping(((AliasDclNode *)type)->target, depth + 1);
+        return siStoredShaping(((AliasDclNode *)type)->target, depth + 1, owners);
     case RefTag:
     case ArrayRefTag:
     case VirtRefTag:
     {
         RefNode *ref = (RefNode *)type;
-        return ref->region != NULL && regionIsOwning(ref->region) && siStoredShaping(ref->vtexp, depth + 1);
+        return ref->region != NULL && regionIsOwning(ref->region)
+            && (owners || siStoredShaping(ref->vtexp, depth + 1, owners));
     }
     case ArrayTag:
-        return siStoredShaping(arrayElemType(type), depth + 1);
+        return siStoredShaping(arrayElemType(type), depth + 1, owners);
     case TTupleTag:
     {
         INode **nodesp;
         uint32_t cnt;
         for (nodesFor(((TupleNode *)type)->elems, cnt, nodesp)) {
-            if (siStoredShaping(*nodesp, depth + 1))
+            if (siStoredShaping(*nodesp, depth + 1, owners))
                 return 1;
         }
         return 0;
@@ -162,12 +164,12 @@ static int siStoredShaping(INode *type, int depth) {
         INode **nodesp;
         uint32_t cnt;
         for (nodelistFor(&st->fields, cnt, nodesp)) {
-            if (!((*nodesp)->flags & IsTagField) && siStoredShaping(((IExpNode *)*nodesp)->vtype, depth + 1))
+            if (!((*nodesp)->flags & IsTagField) && siStoredShaping(((IExpNode *)*nodesp)->vtype, depth + 1, owners))
                 return 1;
         }
         if (st->derived) {
             for (nodesFor(st->derived, cnt, nodesp)) {
-                if (siStoredShaping(*nodesp, depth + 1))
+                if (siStoredShaping(*nodesp, depth + 1, owners))
                     return 1;
             }
         }
@@ -181,7 +183,7 @@ static int siStoredShaping(INode *type, int depth) {
 // The same question for other passes: a store over a place of this type frees storage a borrow may
 // point into (flowpath.c's pwStoreOverField asks it of the stored place's type)
 int shapeStoredShaping(INode *type) {
-    return siStoredShaping(type, 0);
+    return siStoredShaping(type, 0, 0);
 }
 
 // ---- Places ----------------------------------------------------------------
@@ -762,11 +764,12 @@ static int siTypeWriteHits(INode *lval, SiCtx *c) {
     // or, for a collection, one of its header fields written. An enum's common field,
     // or a field of its variant, is written within the variant: no reshape
     // Under skOwnShared a field of the container written is no reshape unless the place stored
-    // over is, or holds by value, a type that changes shape (the manual: writing a field or an
-    // element is free; only a reshape breaks the promise)
+    // over is, or holds by value, a type that changes shape or an owner, which frees what it
+    // points at (the manual: writing a field or an element is free; only a reshape breaks the
+    // promise)
     if (!reshapeStoreHits(lval, c->cont)
             && (reshapeIsSum(c->cont) || reshapeIsOwner(c->cont) || !siPlaceInCont(lval, c->cont)
-                || (c->own && !siStoredShaping(iexpGetTypeDcl(lval), 0))))
+                || (c->own && !siStoredShaping(iexpGetTypeDcl(lval), 0, 1))))
         return 0;
     return c->mode != SiModeOut || siRooted(lval, c) || siFromGlobal(lval, c);
 }
