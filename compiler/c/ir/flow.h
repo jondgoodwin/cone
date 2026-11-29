@@ -201,6 +201,9 @@ void flowGateGlobalOwner(FlowState *fstate, Nodes *args);
 // A call with an argument that may be lent from behind an owner (flowgate.h, flowGateLent)
 struct FnCallNode;
 void flowGateLentCall(FlowState *fstate, struct FnCallNode *call);
+// Operands of a call or literal one of which may be a borrow a call returned, held
+// while the others are made (flowgate.h, flowGateHeld)
+void flowGateHeldAsk(FlowState *fstate, Nodes *operands, int call);
 // A store, which may be the one that ends a compound assignment through a temporary
 void flowGateCompound(FlowState *fstate, INode *lval, INode *rval);
 // An index of a place, whose address is made before the index is
