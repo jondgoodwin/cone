@@ -122,10 +122,11 @@
 // has XR_FB_hand_tracking_aim, the aim state (its pose and the pinch
 // strengths). A hand not tracked is 'HandJoints.none()', as both are when hands
 // are off ('headset.handTracked' false: not asked for, not offered, or the
-// trackers refused, which says one line). 'open' succeeds either way. The other
-// hand extensions the runtime offers ('HandExtensions.find') are enabled with
-// them. Hands are not controllers: 'frame.hands' and 'headset.hand' are the
-// controllers, and these are the hands themselves.
+// trackers refused, which says one line). 'open' succeeds either way. Only what
+// 'hands' uses is enabled, XR_EXT_hand_tracking and the aim extension: the
+// other hand extensions ('HandExtensions.find' lists them) are left off. Hands
+// are not controllers: 'frame.hands' and 'headset.hand' are the controllers,
+// and these are the hands themselves.
 //
 //   var options = HeadsetOptions();
 //   options.handTracking = true;
@@ -489,34 +490,26 @@ pub struct Headset is Default {
       return;
     }
 
-    // The hand extensions, when asked for and the runtime has hand tracking
+    // The hand extensions, when asked for and the runtime has hand tracking: the joints and the aim, which are what
+    // 'hands' uses. An extension joins them when render exposes something that uses it.
     var hands = openxr.HandExtensions();
     if options.handTracking {
       let found = openxr.HandExtensions.find(offered, count);
       if found.tracking {
-        hands = found;
+        hands.tracking = true;
+        hands.aim = found.aim;
       } else {
         logLine("render: hand tracking: the runtime does not offer XR_EXT_hand_tracking; no hands");
       }
     }
 
     // The instance, asking for OpenXR 1.0 (every runtime has it; the local-floor space is the extension's there).
-    // If the runtime refuses it with every hand extension, it is asked again with the joints and the aim only,
-    // and then with none.
+    // If the runtime refuses it with the hand extensions, it is asked again with none.
     var names = instanceNames(hasLocalFloor, &hands);
     var ici = openxr.InstanceCreateInfo(applicationInfo: openxr.applicationInfo(appName, "Cone render", openxr.API_VERSION_1_0),
       enabledApiLayerNames: null, enabledExtensionCount: u32.from(names.len()),
       enabledExtensionNames: names.viewMut() as **u8);
     r = openxr.createInstance(&ici, &mut xrInstance);
-    if openxr.failed(r) && (hands.microgestures || hands.simultaneous) {
-      xrFail("xrCreateInstance with every hand extension", r);
-      hands.microgestures = false;
-      hands.simultaneous = false;
-      names = instanceNames(hasLocalFloor, &hands);
-      ici.enabledExtensionCount = u32.from(names.len());
-      ici.enabledExtensionNames = names.viewMut() as **u8;
-      r = openxr.createInstance(&ici, &mut xrInstance);
-    }
     if openxr.failed(r) && hands.tracking {
       xrFail("xrCreateInstance with hand tracking", r);
       logLine("render: hand tracking: the instance could not be made with it; no hands");
