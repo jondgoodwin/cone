@@ -105,6 +105,14 @@ static inline void flowGateJoin(FlowState *fstate, Nodes *elems) {
         flowGateJoinAsk(fstate, elems);
 }
 
+// Gate trigger: an operand of a call ('call' set) or a literal that is a borrow a call
+// returned, held while what could free it is done. A literal's one operand is held
+// across nothing; a call's one operand may be freed by the call, through a global
+static inline void flowGateHeld(FlowState *fstate, Nodes *operands, int call) {
+    if (!(fstate->gate & FlowGateShape) && operands != NULL && operands->used >= (call ? 1u : 2u))
+        flowGateHeldAsk(fstate, operands, call);
+}
+
 // Gate trigger: a method lending a borrow from a value that may change shape,
 // reached through a reference, in a function that also makes a call with a
 // writable argument. Asked even when another trigger has fired, for it also

@@ -205,6 +205,7 @@ one bit per trigger:
 | `FlowGateBoxed` | `flowLoadValue` | a value whose type carries a borrow converted to an owning virtual reference (`Uni[Trait]` from a `Uni[H]`), whose loans the loan walk checks are global (section 6, "Named lifetimes") |
 | `FlowGateShape` | `fnCallFlow` (`flowGateShape`, `flowGateShapeAsk`) | a method call returning a borrow, on a receiver of a type that may change shape (`ShapeChanging`, or one whose answer `shapeinf` has not ruled out), reached through a reference, a field of `self` or a global rather than a plain local's own place. A borrow that never reaches a variable (`out.append(x.view())`, `two(l[0], bump(m))`) is otherwise no trigger at all, and a call made beside it could reshape what it lends. Asked even once another bit is set, for the bit also says the callees' bodies are to be checked before the walk (`shapeDemandCallees`). Also any call lent a borrow of what an owner points at (`run(&mut *t.task)`, `t.task.run()`), the owner one others may write by (`MayAliasWrite`) of a type some `var` global reaches (`flowGateGlobalOwner`): the global may be another way to the owner, and no argument shows it. A receiver that is a `var` global's own place is no plain local, and a container some `var` global reaches may be what a reference points at: the borrow is asked of every call, so any call after it is a trigger (`FlowState.shapeglobal`); whether the call is refused is the inference's. Also a reference narrowed from an enum to one of its variants through a path others share (`flowGateNarrow`), and a store into a struct-typed place that is no local named whole, in a function that has already lent such a borrow (`flowGateShapeStore`). Also a compound assignment whose place a call lent or an owner points at, with a right side that does more than read (`assignFlow`, `flowGateCompound`): its temporary is declared by no holder trigger, so `l[i] += grow(&mut l)` on a local list would otherwise be walked for nothing. "Does more than read" is anything but names, literals, places and the built-in operators on them, so a call or a store written there. Also a place a call lent or an owner points at, indexed by something that does more than read (`flowGateIndex`, from `fnCallArrIndexFlow`, `assignFlowLvalReads` and `borrowFlowPlace`) |
 | `FlowGateShape` | `fnCallFlow` (`flowGateLent`, `flowGateLentCall`) | a call lent what an owning reference points at (`run(&mut *t.task, &mut s)`, `t.task.run(&mut s)`: the borrow written or the owner lent, also inside a struct, tuple or array literal or the arguments of a call whose value carries a borrow), where others may reach the way to that owner (it is reached through a borrow, a pointer or an owner others share, so a local that is the owner or holds it by value or by unique owners is none), beside a way to write an owner of that type (`reshapeReach` asked of the nearest owner, the one `Place.ownertype` keeps): another argument that reaches one, or, with the lent argument alone, what it points at leading back to one (`run(&mut *t.task)`, `t.task.run()`), unless the owner is unique and the value reaches such owners only below itself (`reshapeOwnerAbove`) or the lent argument is a virtual call's receiver, which the walk does not ask. A call handing on another call's borrow is asked too of every unique owner the inner call's arguments reach behind a borrow (`run(first(a), b)`). An intrinsic, an `init` and a `+ ShapeKeeping` call are asked nothing |
+| `FlowGateShape` | `fnCallFlow`, `typeLitFlow`, `arrayLitFlow` and the value tuple (`flowGateHeld`, `flowGateHeldAsk`) | an operand that is a borrow a call returned (`fwd(&*o)`, `(*o).view()`, through casts, reads, reborrows, fields and literals: `flowGateCallMade`; not a value holding only `'static` borrows), which no variable names and so no holder trigger sees, held while a later operand does more than read (`two(fwd(&*o), {*o2 = n; 0})`), or, for a call, handed beside another argument that is a way to write (`flowGateHandsWrite`: a writable reference or pointer, a virtual reference, a value holding a borrow, or one reaching an owner), or where a `var` global may be a way to free it (`flowGateGlobalMayFree`: one reaches what the inner call's reference arguments point at, or the inner call was handed no reference). It asks nothing of the callee's shape: whether the borrow's source can be freed is the loan walk's to say. The `let` form of each is a holder, and walked for that |
 | `FlowGateStatic` | `typeLitFlow` (`flowGateStatic`, `flowGateStaticAsk`) | a struct or variant literal giving a value carrying a borrow to a field whose type holds borrows but only `'static` ones, whose loans the loan walk checks are global (`pwStaticOnly`, section 6, "Named lifetimes"): `stash(H(&v))` holds nothing in a local, returns nothing, and is otherwise no trigger |
 
 "Carries a borrow" is `itypeCarriesBorrow`: the type is a borrowed reference, or
@@ -1029,7 +1030,8 @@ local lent whole has -- it can reach a collection only through a reference it ho
 does not apply to a local the loan points into (`reshapeCall`'s `mine`). In that
 mode (`reshapeReachMode`) an owning virtual reference, which names no lifetime and so
 holds no borrow of a local, is not followed. A read-only reference is followed to the
-`mut` references it holds in every mode -- conservatively: a `&Guard` lends only `&` of
+shared `mut` owners it holds (`ReachSharedOwner`), which can be copied out and written
+through, and to the `mut` references it holds in every mode -- the latter conservatively: a `&Guard` lends only `&` of
 the `&mut List` it holds, so no code can push through it ([references](../nodes/references.md),
 viewpoint adaptation), but a generic closure that captured a `&mut Ed` holds it as a
 `& &mut Ed` and its call writes through it. Two more
@@ -1999,10 +2001,15 @@ view is left dangling.
 - **The other arguments**: one that can reach the type (`reshapeReach`: by
   containment, field, element, variant, pointer, reference, owner; a virtual
   reference counts as reaching) by a path the callee's parameter may write (a
-  read-only `&` is followed only to the `mut` references it holds; `&imm` is not
-  followed) — except a local this function owns
-  whole, lent or handed over, which can reach it only through a reference it holds
-  — makes the call one that reshapes when its body is not visible, or when the
+  read-only `&` is followed only to the `mut` references and shared `mut` owners it
+  holds, `&imm` only to the shared `mut` owners: an `Rc[mut, T]` can be copied out
+  and written through however it was reached, which `reshapeReach` marks
+  `ReachSharedOwner`) — except a local this function owns
+  whole, lent or handed over, which can reach it only through a reference or a shared
+  `mut` owner it holds. A call with no writable reference, raw pointer, virtual
+  reference or borrow-carrying value among its arguments is asked only of globals,
+  unless an argument reaches the type past a shared `mut` owner. An argument that
+  can reach the type makes the call one that reshapes when its body is not visible, or when the
   callee reshapes a value of the type that is not its own local
   (`shapeTypeReshapes`, `SiModeType`: a whole value replaced, a header field of one
   written, or a call that reshapes one, asked in turn; a `_` target replaces nothing,
