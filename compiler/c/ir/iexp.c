@@ -521,8 +521,11 @@ static int iexpCoerceShape(INode **from, INode *totype) {
             borrowUniReborrow(from, totypedcl);
         return 1;
     case CastSubtype: {
-        if ((totypedcl->tag == RefTag || totypedcl->tag == ArrayRefTag || totypedcl->tag == VirtRefTag) && ((RefNode*)totypedcl)->region == borrowRef)
-            borrowOwnerLendRefused(*from, ((RefNode*)totypedcl)->perm);
+        // (a '&uni' held where others reach it is not reborrowed on the way
+        // through a conversion, so one asking '&uni' or '&imm' is refused here)
+        if ((totypedcl->tag == RefTag || totypedcl->tag == ArrayRefTag || totypedcl->tag == VirtRefTag) && ((RefNode*)totypedcl)->region == borrowRef
+            && !borrowOwnerLendRefused(*from, ((RefNode*)totypedcl)->perm))
+            borrowUniSharedRefused(*from, ((RefNode*)totypedcl)->perm);
         // A sole owner wanted as a '&uni' borrowed reference is borrowed from,
         // as it is when wanted as a '&' or '&mut', not moved into the borrow
         if (borrowOwnerLendsUni(*from, totypedcl)) {
@@ -553,8 +556,11 @@ static int iexpCoerceShape(INode **from, INode *totype) {
             if (iexpOptWrapApplies(from, totypedcl, &wv, &wp))
                 return iexpOptWrapMake(from, totype, wv, wp);
         }
-        if (totypedcl->tag == VirtRefTag && ((RefNode*)totypedcl)->region == borrowRef)
-            borrowOwnerLendRefused(*from, ((RefNode*)totypedcl)->perm);
+        // A virtual reference or slice made from a '&uni' held where others reach
+        // it is the same, as a conversion above
+        if ((totypedcl->tag == RefTag || totypedcl->tag == ArrayRefTag || totypedcl->tag == VirtRefTag) && ((RefNode*)totypedcl)->region == borrowRef
+            && !(totypedcl->tag == VirtRefTag && borrowOwnerLendRefused(*from, ((RefNode*)totypedcl)->perm)))
+            borrowUniSharedRefused(*from, ((RefNode*)totypedcl)->perm);
         // A float literal widened stays a literal, which the positions that
         // require one ask for, and so does a named constant's use
         if (litWidenFloat(from, totypedcl) || litWidenConst(from, totypedcl))
@@ -838,8 +844,12 @@ int iexpMultiInfer(INode *expectType, INode **maybeType, INode **from) {
                 if (closureInferring)
                     errorMsgNode(*from, ErrorClosureRet,
                         "The paths of this closure give different types, so its return type cannot be read off them: write the closure's return type, as in 'fn (x: i32) i32 { ... }'.");
-                else
-                    errorMsgNode(*from, ErrorInvType, "Branch's expression type inconsistent with other branches.");
+                else {
+                    char why[600];
+                    INode *sofar = itypeGetTypeDcl(*maybeType);
+                    errorMsgNode(*from, ErrorInvType, "Branch's expression type inconsistent with other branches.%s",
+                        sofar->tag == RefTag || sofar->tag == VirtRefTag ? refNoSuperWhy(why, sizeof(why), sofar, fromType) : "");
+                }
                 return NoMatch;
             }
         }

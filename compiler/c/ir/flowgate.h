@@ -205,7 +205,13 @@ static inline void flowGateShapeStore(FlowState *fstate, INode *lval) {
     if (lval->tag == NameUseTag || lval->tag == VTupleTag)
         return;
     INode *type = ((IExpNode *)lval)->vtype;
-    if (type && flowGateNamed(type)->tag == StructTag)
+    if (type == NULL)
+        return;
+    // An imported struct, or one named through an alias, is a name of an alias
+    INode *dcl = flowGateNamed(type);
+    if (dcl->tag == AliasDclTag)
+        dcl = itypeGetTypeDcl(dcl);
+    if (dcl->tag == StructTag)
         fstate->gate |= FlowGateShape;
 }
 

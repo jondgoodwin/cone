@@ -249,6 +249,24 @@ permission: `iexpViewpointPerm` reads a `&uni` held behind a writable reference
 that is not `uni` as `mut`, so `&uni **r` and `&imm **r` are `ErrorBadPerm`,
 while `&mut **r`, `&**r` and a store `**r = v` stay.
 
+Four uses make no reborrow, so each asks the same (`borrowUniSharedPlace`,
+`borrowUniSharedRefused`: `ErrorBadPerm`):
+
+- a coercion that builds a conversion, to a virtual reference, a slice or
+  another type of reference (`iexpCoerce`'s `CastSubtype` and `ConvSubtype`),
+  wanting `&uni` or `&imm`;
+- a pattern written `&uni` or `&imm`, a variant's (`castIsTypeCheck`) or a
+  trait's virtual reference (`castTraitIsCheck`). A pattern that adopts
+  the matched reference (`castPatternAdoptRef`) adopts `&mut` or `&`, as the
+  path allows, in place of the `&uni`;
+- an enum's method dispatched on the variant (`fnCallLowerTraitMethod`), where
+  the path writes: refused for a `self` of `&uni` or `&imm`, and otherwise the
+  receiver is borrowed `&mut` before the virtual reference is made
+  (`borrowUniHeldLook`);
+- a value given by a block, an `if` or a `match` arm. What receives it may be
+  typed `&imm`, which does not move, so flow asks the arm's value itself
+  (`flowHandsMoved`) and refuses the move out (`ErrorMoveOut`).
+
 An owning reference that is its value's only holder (`borrowOwnerLendsUni`: a
 move-typed owner, a `Uni` or a `Rc` still `uni`, held in a place), wanted as a
 borrowed reference that may not be shared (`&uni`, `&mut1`), is a
