@@ -296,6 +296,22 @@ void borrowUniReborrow(INode **from, INode *totypedcl) {
     borrowDerefOf(from, totype->perm, totype->vtexp);
 }
 
+// A variable the compiler makes to hold what a 'match' or the like looks at
+// ('match *m') asks for no permission of its own, so where the value is a '&uni'
+// that may not be borrowed from as one (borrowUniHeldShared), borrow from it with
+// what the path allows: '&mut' where every reference on the way writes, else '&'.
+// What the holder is then asked to do is checked against that.
+void borrowUniHeldLook(INode **from) {
+    INode *type = iexpGetTypeDcl(*from);
+    if (type->tag != RefTag && type->tag != ArrayRefTag && type->tag != VirtRefTag)
+        return;
+    RefNode *fromtype = (RefNode*)type;
+    if (fromtype->region != borrowRef || itypeGetTypeDcl(fromtype->perm) != (INode*)uniPerm
+        || !iexpIsLval(*from) || !borrowUniHeldShared(*from, fromtype->perm))
+        return;
+    borrowDerefOf(from, newPermUseNode(iexpReachWrites(*from) ? mutPerm : roPerm), fromtype->vtexp);
+}
+
 // 'x += y' where 'x' is a reference that moves, a sole owner or a '&uni' borrow:
 // the compound's rewrite takes its receiver into a temporary, which would move it
 // out of 'x'. The place it changes is what the reference refers to, as in
