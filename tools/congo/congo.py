@@ -164,6 +164,10 @@ LAYOUT = [False]
 # folder of its own, so that neither build's files are the other's to rebuild
 LTO = [False]
 
+# '--allmethods' given to build, run or test: every compile makes and checks every
+# method of every generic type's instance, referred to or not (conec --allmethods)
+ALL_METHODS = [False]
+
 NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 VERSION_RE = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z")
 OUTPUTS = ("executable", "library")
@@ -2078,7 +2082,8 @@ def conec_command(command: list[str], lto: bool = False) -> list[str]:
     defines = [arg for define in DEFINES for arg in ("-D", define)]
     strip = ["--strip"] if STRIP_DEBUG[0] else []
     layout = ["--layout"] if LAYOUT[0] else []
-    return [command[0], *defines, *strip, *layout, *(["--lto"] if lto and LTO[0] else []), *command[1:]]
+    every = ["--allmethods"] if ALL_METHODS[0] else []
+    return [command[0], *defines, *every, *strip, *layout, *(["--lto"] if lto and LTO[0] else []), *command[1:]]
 
 
 def key_inputs(command: list[str], env: dict[str, str],
@@ -4602,7 +4607,7 @@ def shared_folder(folder: Path, mode: str) -> Path:
     the name keeps one configuration's files from being rebuilt for another's.)
     What it holds is what a package's build/<mode>/ holds today, with the same
     keys, and is kept the same way."""
-    settings = json.dumps([DEFINES, STRIP_DEBUG[0]])
+    settings = json.dumps([DEFINES, STRIP_DEBUG[0], *(["allmethods"] if ALL_METHODS[0] else [])])
     tag = hashlib.sha256(settings.encode("utf-8")).hexdigest()[:8]
     return folder / SHARED_FOLDER / f"{mode_folder(mode)}-{tag}"
 
@@ -4775,6 +4780,13 @@ def add_strip_argument(parser: argparse.ArgumentParser) -> None:
                              " build otherwise carries function names and line tables")
 
 
+def add_allmethods_argument(parser: argparse.ArgumentParser) -> None:
+    """'--allmethods': conec makes and checks every method of every instance."""
+    parser.add_argument("--allmethods", action="store_true",
+                        help="make and check every method of every generic type's instance,"
+                             " referred to or not")
+
+
 def add_lto_argument(parser: argparse.ArgumentParser) -> None:
     """'--lto': a release build optimised across its packages by ThinLTO."""
     parser.add_argument("--lto", action="store_true",
@@ -4815,6 +4827,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         add_define_argument(p)
         add_strip_argument(p)
         add_lto_argument(p)
+        add_allmethods_argument(p)
         add_cache_argument(p)
         if name == "run":
             p.add_argument("file", nargs="?", help="a lone .cone file, run with no manifest")
@@ -4837,6 +4850,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     add_define_argument(test)
     add_strip_argument(test)
     add_lto_argument(test)
+    add_allmethods_argument(test)
     add_cache_argument(test)
     test.add_argument("-j", "--jobs", type=int, default=None, metavar="N",
                       help="over a folder of packages, run N packages' tests at once"
@@ -4898,6 +4912,7 @@ def main(argv: list[str] | None = None) -> int:
     USE_CACHE[0] = not getattr(args, "no_cache", False)
     STRIP_DEBUG[0] = getattr(args, "strip", False)
     LTO[0] = getattr(args, "lto", False)
+    ALL_METHODS[0] = getattr(args, "allmethods", False)
     if LTO[0] and not args.release:
         print("congo: error: --lto optimises a release build: add --release", file=sys.stderr)
         return 1

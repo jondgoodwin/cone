@@ -232,6 +232,31 @@ static int borrowUniHeldShared(INode *held, INode *perm) {
         && !(wanted == (INode*)immPerm && itypeGetTypeDcl(((RefNode*)link)->perm) == (INode*)immPerm);
 }
 
+// Is 'from' a '&uni' reference, slice or virtual reference held in a place that
+// others reach, so that 'perm' ('uni' or 'imm') cannot be had from it?
+int borrowUniSharedPlace(INode *from, INode *perm) {
+    if (!isExpNode(from) || !iexpIsLval(from))
+        return 0;
+    INode *type = iexpGetTypeDcl(from);
+    if (type->tag != RefTag && type->tag != ArrayRefTag && type->tag != VirtRefTag)
+        return 0;
+    RefNode *reftype = (RefNode*)type;
+    return itypeGetTypeDcl(reftype->region) == (INode*)borrowRef
+        && itypeGetTypeDcl(reftype->perm) == (INode*)uniPerm
+        && borrowUniHeldShared(from, perm);
+}
+
+// Where no reborrow can stand in for such a '&uni' -- a conversion to another
+// kind or type of reference, a pattern naming the permission, a method reached
+// by dispatch -- asking 'perm' of it is refused here. Reports and answers 1.
+int borrowUniSharedRefused(INode *from, INode *perm) {
+    if (!borrowUniSharedPlace(from, perm))
+        return 0;
+    errorMsgNode(from, ErrorBadPerm,
+        "Borrowed reference cannot obtain this permission: the `&uni` it comes from is held where others reach it, so it lends neither `&uni` nor `&imm`.");
+    return 1;
+}
+
 // Is 'from' a '&uni' reference (or '&uni' slice) held in a place, wanted as a
 // borrowed reference of the same kind: '&', '&mut', '&imm' ... or another
 // '&uni'? Handing it over borrows from it, a fresh and shorter loan, rather than

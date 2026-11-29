@@ -132,6 +132,10 @@ int reshapeOwnerAbove(INode *cont, INode *recvtype);
 // any global can reach a collection type decides whether a call that is handed
 // nothing reaching it still needs asking about
 void reshapeNoteGlobal(VarDclNode *var);
+// A global whose type is established and not yet noted, while what its layout
+// queued is checked; and the note of every such one, early
+void reshapeGlobalUnderWay(VarDclNode *var);
+void reshapeNoteUnderWay(void);
 int reshapeGlobalsReach(INode *cont);
 int reshapeMutGlobalsReach(INode *cont);
 // The globals noted so far, for a check that must name every type one can reach

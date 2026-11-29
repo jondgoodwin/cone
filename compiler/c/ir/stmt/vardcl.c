@@ -672,6 +672,9 @@ void globalShareCheckAll() {
 
 // Type check variable against its initial value
 void varDclTypeCheck(TypeCheckState *pstate, VarDclNode *name) {
+    // What a global's or a static's value refers to is made (fnbody.h)
+    if (name->scope == 0)
+        fnBodyRoot((INode*)name);
     // Rule 3: the declared type is established before anything that could read
     // this variable is checked. Checking it can lay out a type for the first
     // time -- the instance 'Box[Svc]' a global is declared with -- and the last
@@ -684,13 +687,17 @@ void varDclTypeCheck(TypeCheckState *pstate, VarDclNode *name) {
     structLayoutEnter();
     itypeTypeCheck(pstate, (INode**)&name->perm);
     int typed = itypeTypeCheck(pstate, &name->vtype);
+    // Every function can reach a global: whether one holds a collection decides
+    // what a call made while a borrow of it is held must be asked (reshape.h).
+    // The members queued by that layout are checked first (structLayoutExit): the
+    // module's own of them note it themselves (modDemandGlobals)
+    int global = typed && (name->scope == 0 || (name->flags & FlagStatic));
+    if (global)
+        reshapeGlobalUnderWay(name);
     structLayoutExit();
     if (typed == 0)
         return;
-
-    // Every function can reach a global: whether one holds a collection decides
-    // what a call made while a borrow of it is held must be asked (reshape.h)
-    if (name->scope == 0 || (name->flags & FlagStatic))
+    if (global)
         reshapeNoteGlobal(name);
 
     // A function's static is owned by the function, which is what its symbol is

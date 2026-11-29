@@ -181,7 +181,7 @@ SCENARIO_KEYS = {
     "category", "description", "tags", "diagnostics", "exit", "xfail",
     "run", "unlocated", "check", "argv", "link", "include", "program_exit",
     "stderr_mask", "timeout", "compile_timeout", "link_options", "notes",
-    "release_only",
+    "release_only", "on_demand_only",
 }
 
 # Wall-clock seconds per process (R1.3) where neither the command line nor the
@@ -840,6 +840,9 @@ class Scenario:
     program_exit: int = 0
     # Skipped under --debug: every run's expectation is a release build's by design
     release_only: bool = False
+    # Skipped under --allmethods: what it expects is that a method nothing refers
+    # to is not made
+    on_demand_only: bool = False
     # 'run' only: patterns whose matches in the program's stderr are written
     # '<masked>' before it is compared with the .err file: what differs from
     # run to run, such as a thread's identity
@@ -1109,6 +1112,7 @@ def load_group(group_dir: Path, codes: dict[str, int]) -> list[Scenario]:
             link=link,
             link_options=link_options,
             release_only=_release_only(where, table),
+            on_demand_only=table.get("on_demand_only", False) is True,
             includes=includes,
             program_exit=program_exit,
             stderr_mask=tuple(stderr_mask),
@@ -3005,10 +3009,17 @@ class Runner:
             result.note = "release_only: its expectation is a release build's"
             result.seconds = time.monotonic() - started
             return result
+        if self.args.allmethods and scenario.on_demand_only:
+            result.status = SKIP
+            result.note = "on_demand_only: it expects an unused method not to be made"
+            result.seconds = time.monotonic() - started
+            return result
         options = list(spec.options)
         use_debug = self.debug_forced(spec)
         if use_debug:
             options.append("--debug")
+        if self.args.allmethods and "--allmethods" not in options:
+            options.append("--allmethods")
         if scenario.category in ("compile", "run"):
             options += ["--checktree", "--verify"]        # R3.3
         elif scenario.category in ("reject", "recover", "warn"):
@@ -3064,6 +3075,8 @@ class Runner:
                 lib_options = [*lib_options, "--lto"]
             if use_debug and "--debug" not in lib_options and "-d" not in lib_options:
                 lib_options = [*lib_options, "--debug"]
+            if self.args.allmethods and "--allmethods" not in lib_options:
+                lib_options = [*lib_options, "--allmethods"]
             lib_cmd = [str(self.conec), *lib_options, "--checktree", "--verify",
                        "-o", out_rel, lib_rel]
             if any(c.object == lib.stem for c in scenario.checks):
@@ -4455,6 +4468,10 @@ def main(argv: list[str]) -> int:
                              " whole suite as debug builds. Skips the optimised-IR and assembly"
                              " checks of the runs it changes, and the scenarios and runs marked"
                              " release_only")
+    parser.add_argument("--allmethods", action="store_true",
+                        help="add --allmethods to every compile: every method of every generic"
+                             " type's instance is made, referred to or not, so what only an"
+                             " unused method would refuse is refused")
     parser.add_argument("--allow-stale", action="store_true",
                         help="warn instead of refusing when the binary predates a source")
     parser.add_argument("--conec", type=Path, default=None,
