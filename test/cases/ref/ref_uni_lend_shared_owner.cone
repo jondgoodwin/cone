@@ -1,0 +1,73 @@
+// What a '&uni' held in a shared owner still lends, and what a sole holder of one
+// lends: the neighbours of ref_typecheck_uni_lend_shared_owner.
+
+mod ref_uni_lend_shared_owner;
+
+import stdio use *;
+
+enum Shape {
+  struct Circle { pub r: i32; }
+  struct Square { pub s: i32; }
+  pub fn size(self: &) i32 { match self { case let &Circle(c) { c } case let &Square(s) { s } } }
+  pub fn grow(self: &mut) { match self { case let &mut Circle(c) { c += 1i32; } case let &mut Square(s) { s += 1i32; } } }
+  pub fn peek(self: &imm) i32 { 100i32 }
+  pub fn take(self: &uni) i32 { 200i32 }
+}
+use Shape;
+
+trait Named { pub n: i32; pub fn bump(self: &mut); }
+struct Thing is Named { pub n: i32; pub fn bump(self: &mut) { n += 1i32; } }
+
+// Read and changed through a shared owner: '&', '&mut', a method, a pattern
+fn shared() {
+  var s: Shape = Circle(5i32);
+  let o = Rc[mut, &uni Shape](&uni s);
+  let o2 = o;
+  let a = &**o;
+  printInt(i64.from(a.size()));
+  (**o2).grow();
+  o.grow();
+  printInt(i64.from(o.size()));
+  match *o {
+    case let Circle(c) { printInt(i64.from(c)); }
+    else {}
+  }
+  match *o {
+    case let &mut Circle(c) { c += 1i32; }
+    else {}
+  }
+  if *o2 is Circle { printInt(i64.from((*o2).size())); }
+  **o2 = Square(3i32);
+  if let Square(side) = *o { printInt(i64.from(side)); }
+}
+
+// A virtual '&mut' made from the held '&uni'
+fn converted() {
+  var t = Thing(1i32);
+  let o = Rc[mut, &uni Thing](&uni t);
+  let o2 = o;
+  let v: &<mut Named = *o;
+  v.bump();
+  printInt(i64.from((**o2).n));
+}
+
+// One holder: '&imm' and '&uni' are lent, to a method and a pattern too
+fn sole() {
+  var s: Shape = Circle(7i32);
+  let u = Uni[&uni Shape](&uni s);
+  let x = &imm **u;
+  printInt(i64.from(x.size()));
+  printInt(i64.from((**u).peek()));
+  printInt(i64.from((**u).take()));
+  var s2: Shape = Square(9i32);
+  var held = &uni s2;
+  printInt(i64.from((*held).peek()));
+  let r = &uni held;
+  if let &imm Square(side) = *r { printInt(i64.from(side)); }
+}
+
+fn main() {
+  shared();
+  converted();
+  sole();
+}
