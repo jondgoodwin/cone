@@ -1770,7 +1770,9 @@ void shapeWalkDeferred(void) {
             timerBegin(FlowTimer);
         // Nothing is checked later: an answer not settled now is taken as yes
         flowWalkFinal = 1;
+        ++fnBodyFlowing;
         flowPathWalk(fn, 1, drops, seams);
+        --fnBodyFlowing;
         flowWalkFinal = 0;
         if (timerFine)
             timerBegin(svTimer);

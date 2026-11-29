@@ -277,7 +277,7 @@ Everything else is internal, as in a program.
 
 **A described build shares** what every object using it produces, the row L2
 describes: `opt->described`, set by `parseBuildDesc` for a library or a program
-alike, makes an instance of a generic, every member of a generic type's
+alike, makes an instance of a generic, every generated member of a generic type's
 instance, and a vtable `GenlShared`, which `genlLinkage` lowers to
 `linkonce_odr` and `genlComdat` reads as a COMDAT of `any`. The generic's own
 package defines the instances it uses; each importer defines the ones it uses,
@@ -2132,6 +2132,12 @@ A generic generator's struct is cloned for each use, and each clone is a generat
 of its own (`yieldGenCloned`): its own `GenInfo`, so its own plan of the frame,
 seams and boxes. A recursive one is boxed in each instance, the sub-generator's
 type being the instance itself.
+
+**A generic type instance's method is generated only if something referred to it**
+([generic](../nodes/generic.md), "Method bodies on demand"). `genlMemberUnchecked`
+skips an unmade one both where symbols are declared and where bodies are generated;
+`genlGloFnName`, an inline expansion and a vtable slot stop with a compiler defect
+on one (`genlUnmadeDefect`), since generation cannot check a body.
 
 **A generator's struct belongs to every object that uses it**, as a generic's
 instance does (`dclIsInstance`): its members are defined in the object of the

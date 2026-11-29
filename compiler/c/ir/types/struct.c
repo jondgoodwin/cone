@@ -5318,7 +5318,7 @@ static void structCheckMembers(StructNode *node) {
 // Check the body of one method made after its type's members were checked
 // (fnbody.h), as its type's member check would have: an instance it makes is
 // noted as made by it, so a chain of them is bounded
-void structBodyCheck(StructNode *node, FnDclNode *meth) {
+void structBodyCheck(StructNode *node, FnDclNode *meth, int sigfailed) {
     StructNode *savedcur = structMembersCur;
     FnDclNode *savedmeth = structMembersMeth;
     StructNode *root = structEnumRoot(node);
@@ -5331,7 +5331,7 @@ void structBodyCheck(StructNode *node, FnDclNode *meth) {
     tstate.fn = NULL;
     tstate.scope = 0;
     tstate.extend = NULL;
-    fnDclBodyCheck(&tstate, meth);
+    fnDclBodyCheck(&tstate, meth, errors - sigfailed);
     structMembersCur = savedcur;
     structMembersMeth = savedmeth;
     root->memerrbase = savedbase;

@@ -672,6 +672,9 @@ void globalShareCheckAll() {
 
 // Type check variable against its initial value
 void varDclTypeCheck(TypeCheckState *pstate, VarDclNode *name) {
+    // What a global's or a static's value refers to is made (fnbody.h)
+    if (name->scope == 0)
+        fnBodyRoot((INode*)name);
     // Rule 3: the declared type is established before anything that could read
     // this variable is checked. Checking it can lay out a type for the first
     // time -- the instance 'Box[Svc]' a global is declared with -- and the last

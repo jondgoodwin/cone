@@ -9,6 +9,7 @@
 
 #include <string.h>
 int fnBodyAll = 0;
+int fnBodyFlowing = 0;
 
 // A declaration's type check is under way (its TypeChecking mark stays once done)
 #define fnBodyChecking(fn) (((fn)->flags & (TypeChecked | TypeChecking)) == TypeChecking)
@@ -30,6 +31,7 @@ struct FnBodyLater {
     INode *tmpl;            // The template's body
     uint8_t checkable;      // Type check reached where the body would be checked
     uint8_t queued;         // Already waiting in the queue
+    uint8_t sigfailed;      // Its signature was refused: its body gets no flow analysis
 };
 
 // Bodies waiting to be made, and checked bodies waiting to be walked. Both only grow
@@ -107,6 +109,7 @@ void fnBodyCloneLater(CloneState *cstate, FnBodyContext *context, FnDclNode *new
     later->tmpl = oldfn->value;
     later->checkable = 0;
     later->queued = 0;
+    later->sigfailed = 0;
 
     uint32_t dclpos = cloneDclPush();
     int generic = newnode->genericinfo != NULL;
@@ -129,8 +132,9 @@ void fnBodyCloneLater(CloneState *cstate, FnBodyContext *context, FnDclNode *new
     newnode->later = later;
 }
 
-void fnBodyNoteCheckable(FnDclNode *fn) {
+void fnBodyNoteCheckable(FnDclNode *fn, int sigfailed) {
     fn->later->checkable = 1;
+    fn->later->sigfailed = sigfailed;
 }
 
 void fnBodyMake(FnDclNode *fn) {
@@ -170,12 +174,13 @@ void fnBodyDemand(FnDclNode *fn) {
         fnCallDemandCandidates((INode *)fn);
     if (fn->later == NULL)
         return;
-    // A signature under way: it waits in the queue
-    if (fnBodyChecking(fn)) {
+    // A signature under way, or a flow walk: it waits in the queue
+    if (fnBodyChecking(fn) || fnBodyFlowing) {
         fnBodyQueue((INode *)fn);
         return;
     }
     int checkable = fn->later->checkable;
+    int sigfailed = fn->later->sigfailed;
     // A body first wanted inside a silent trial is checked aloud: its errors are its own
     int svsilent = errorSilent;
     errorSilent = 0;
@@ -183,7 +188,7 @@ void fnBodyDemand(FnDclNode *fn) {
     if (checkable && fn->genericinfo == NULL) {
         INode *owner = inodeGetOwner((INode *)fn);
         if (owner && owner->tag == StructTag)
-            structBodyCheck((StructNode *)owner, fn);
+            structBodyCheck((StructNode *)owner, fn, sigfailed);
     }
     errorSilent = svsilent;
 }
@@ -242,8 +247,9 @@ static int reachNode(INode *node, void *ctx) {
 }
 
 void fnBodyDemandReach(FnDclNode *fn) {
-    // A body must wait for layouts, as the members of a type do
-    if (fnBodyAll || structLayoutInFlight())
+    // A body must wait for layouts, as the members of a type do, and for a flow
+    // walk to end
+    if (fnBodyAll || structLayoutInFlight() || fnBodyFlowing)
         return;
     ReachSet set = {NULL, 0, 0, ++reachMark};
     reachAdd(&set, fn);

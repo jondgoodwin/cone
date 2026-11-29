@@ -539,6 +539,8 @@ static void fnDclComputeCheck(FnDclNode *fnnode) {
     }
 }
 
+static void fnDclSelfCheck(TypeCheckState *pstate, FnDclNode *fnnode);
+
 // Type checking a function's logic does more than you might think:
 // - Turn implicit returns into explicit returns
 // - Perform type checking for all statements
@@ -612,18 +614,18 @@ void fnDclTypeCheck(TypeCheckState *pstate, FnDclNode *fnnode) {
         || (pstate->typenode && pstate->typenode->tag == ModTraitTag))
         return;
 
+    // The receiver is part of the signature, judged whether or not the body is made
+    fnDclSelfCheck(pstate, fnnode);
+
     // A generic type instance's method waits for a use to make its body (fnbody.h)
     if (fnnode->later) {
-        fnBodyNoteCheckable(fnnode);
+        fnBodyNoteCheckable(fnnode, errors != errorsOnEntry);
         return;
     }
-    fnDclBodyCheck(pstate, fnnode);
+    fnDclBodyCheck(pstate, fnnode, errorsOnEntry);
 }
 
-// Check the body of a function whose signature is checked
-void fnDclBodyCheck(TypeCheckState *pstate, FnDclNode *fnnode) {
-    int errorsOnEntry = errors;
-
+static void fnDclSelfCheck(TypeCheckState *pstate, FnDclNode *fnnode) {
     // Ensure self parameter on a method is (reference to) its enclosing type
     if (fnnode->flags & FlagMethFld) {
         INode *selfparm = nodesGet(((FnSigNode *)(fnnode->vtype))->parms, 0);
@@ -646,6 +648,11 @@ void fnDclBodyCheck(TypeCheckState *pstate, FnDclNode *fnnode) {
         if (!selfisbody && !selfisowner && iexpGetDerefTypeDcl(selfparm) != pstate->typenode)
             errorMsgNode((INode*)fnnode, ErrorInvType, "self parameter for a method must match, or be a reference to, its type");
     }
+}
+
+// Check the body of a function whose signature is checked. 'errorsOnEntry' is the
+// count before what is this declaration's own, so flow analysis is skipped for it
+void fnDclBodyCheck(TypeCheckState *pstate, FnDclNode *fnnode, int errorsOnEntry) {
 
     // Syntactic sugar: Turn implicit returns into explicit returns
     // (A closure whose return type is not written reads it off its paths)
@@ -719,13 +726,22 @@ void fnDclBodyCheck(TypeCheckState *pstate, FnDclNode *fnnode) {
     // A module's 'init' starts with its module's uninitialized globals holding
     // nothing, as a local does, and must leave each one assigned
     ModuleNode *initmod = modInitOf(fnnode);
+    // Its walk asks what the functions it calls read: their bodies, and what
+    // those call, are made first, while no global is marked as holding nothing
+    // (fnbody.h)
+    if (initmod && !fnBodyAll) {
+        fnBodyDemandReach(fnnode);
+        shapeWalkReady(fnnode, 0);
+    }
     uint16_t *saved = initmod ? modInitFlowBegin(initmod, fnnode) : NULL;
     // Flow runs inside type check's span, which may itself be nested in another
     // function's, so the timer hands the time back to whichever was running
     size_t svTimer = timerCurrent;
     if (timerFine)
         timerBegin(FlowTimer);
+    ++fnBodyFlowing;
     blockFlow(&fstate, (BlockNode **)&fnnode->value);
+    --fnBodyFlowing;
     flowCurrent = NULL;
     // A function the gate marked holds a borrow in a way only a walk following
     // each path can check, or has a variable whose state may differ by path,
@@ -766,7 +782,9 @@ void fnDclBodyCheck(TypeCheckState *pstate, FnDclNode *fnnode) {
                 timerBegin(FlowTimer);
         }
         if (walknow) {
+            ++fnBodyFlowing;
             flowPathWalk(fnnode, loans, fstate.dropgate || seams || yields, seams);
+            --fnBodyFlowing;
             // A call the walk could not judge, for a body not checked yet: made
             // again at the end of type check, for that verdict alone
             if (flowShapeRetry && errors == errorsOnEntry)

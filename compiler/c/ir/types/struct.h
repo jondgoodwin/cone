@@ -315,7 +315,7 @@ void structLayoutExit(void);
 int structInstanceNest(TypeCheckState *pstate, INode *errnode);
 void structInstanceNote(TypeCheckState *pstate, INode *instance);
 // Check the body of one method of 'node' made after its members were checked (fnbody.h)
-void structBodyCheck(StructNode *node, FnDclNode *meth);
+void structBodyCheck(StructNode *node, FnDclNode *meth, int sigfailed);
 // An instance whose members wait for a use (memlazy) is checked now: a call on it, or
 // a construction ('construct') made outside the member check that created it
 void structMembersUse(TypeCheckState *pstate, INode *type, int construct);

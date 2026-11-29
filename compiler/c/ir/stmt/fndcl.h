@@ -96,7 +96,7 @@ void fnDclNameRes(NameResState *pstate, FnDclNode *name);
 void fnDclTypeCheck(TypeCheckState *pstate, FnDclNode *fnnode);
 
 // The body half of fnDclTypeCheck, once the signature is checked
-void fnDclBodyCheck(TypeCheckState *pstate, FnDclNode *fnnode);
+void fnDclBodyCheck(TypeCheckState *pstate, FnDclNode *fnnode, int errorsOnEntry);
 
 // Verify no two candidates of an overload set accept the same parameter signature.
 // Candidates are not walked, as each is separately checked by its owning module or type.

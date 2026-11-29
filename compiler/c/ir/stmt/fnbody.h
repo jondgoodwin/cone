@@ -22,6 +22,12 @@ typedef struct FnBodyContext FnBodyContext;
 // Set by '--allmethods': every method of every instance is made with the instance
 extern int fnBodyAll;
 
+// Above 0 while a data flow walk is under way. No body is checked then: its own
+// flow walk would run inside this one, whose state is the one function's. What
+// wants a body makes it before walking (fnDclBodyCheck, shapeWalkReady,
+// shapeDemandCallees)
+extern int fnBodyFlowing;
+
 // Does this declaration have a body that is not yet made?
 #define fnBodyUnmade(node) ((node)->tag == FnDclTag && ((FnDclNode*)(node))->later != NULL)
 
@@ -35,8 +41,9 @@ FnBodyContext *fnBodyContextNew(CloneState *cstate);
 // Copy a method's signature and 'where' only, leaving its body for a use
 void fnBodyCloneLater(CloneState *cstate, FnBodyContext *context, FnDclNode *newnode, FnDclNode *oldfn);
 
-// Note that type check has reached where this body would be checked: it is checked when made
-void fnBodyNoteCheckable(FnDclNode *fn);
+// Note that type check has reached where this body would be checked: it is checked
+// when made. 'sigfailed' says the signature was refused, which skips its flow analysis
+void fnBodyNoteCheckable(FnDclNode *fn, int sigfailed);
 
 // Clone the body, without checking it (a copy is about to be made from it)
 void fnBodyMake(FnDclNode *fn);
