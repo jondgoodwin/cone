@@ -233,6 +233,22 @@ without a coercion: it makes the rewrite itself, to the read-only slice the
 method's `self` is, so `s.len()` borrows from a `&uni` slice `s` and does not
 move it.
 
+The rewrite makes the borrow with no permission check of its own, so
+`borrowUniReborrows` also asks how the place is reached. A `&uni` held in a place
+reached through a reference that is not `uni` (`iexpPathNonUniLink`: `*r` for an
+`r` of `& &uni T`, `&mut &uni T` or `&imm &uni T`, however deep the link) may be
+named by others, so it is not borrowed from as `&uni`, nor as `&imm` unless the
+link is `&imm` (`borrowUniHeldShared`). The answer is then no, and the `&uni`
+goes where it is wanted by value: a move out through a borrow, which flow refuses
+(`ErrorMoveOut`; through a `&`, the coercion has already reported
+`ErrorBadPerm`). A variable the compiler makes to hold what a `match` or the like
+looks at asks for no permission, so it borrows what the path allows instead,
+`&mut` where every reference writes and else `&` (`borrowUniHeldLook`). A written
+borrow meets the same rule through the place's
+permission: `iexpViewpointPerm` reads a `&uni` held behind a writable reference
+that is not `uni` as `mut`, so `&uni **r` and `&imm **r` are `ErrorBadPerm`,
+while `&mut **r`, `&**r` and a store `**r = v` stay.
+
 An owning reference that is its value's only holder (`borrowOwnerLendsUni`: a
 move-typed owner, a `Uni` or a `Rc` still `uni`, held in a place), wanted as a
 borrowed reference that may not be shared (`&uni`, `&mut1`), is a

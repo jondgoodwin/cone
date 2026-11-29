@@ -1930,19 +1930,29 @@ static PathSet *pwReceiver(FnCallNode *call, FnDclNode *meth, Place *pl, uint32_
         (call->flags & FlagLvalOp) != 0, 1, pl, loan, access);
 }
 
-// The container a free function's argument lends to its result: the argument at
+// The signature the caller knows of what it calls: a function's or a method's
+// declaration, or, for a call through a function value (a local, a parameter, a
+// field, a call's result), the function type the value has. NULL where there is none
+static FnSigNode *pwCalleeSig(FnCallNode *call) {
+    INode *fnn = call->objfn;
+    FnSigNode *callsig;
+    if (isNameUseNode(fnn) && ((NameUseNode *)fnn)->dclnode != NULL && ((NameUseNode *)fnn)->dclnode->tag == FnDclTag)
+        callsig = (FnSigNode *)((FnDclNode *)((NameUseNode *)fnn)->dclnode)->vtype;
+    else
+        callsig = (FnSigNode *)iexpGetDerefTypeDcl(fnn);
+    return callsig != NULL && callsig->tag == FnSigTag ? callsig : NULL;
+}
+
+// The container an argument lends to what a call hands out: the argument at
 // 'i' is a reference to a type that changes shape (shapeinfer.h), and the call's
-// result may hold a borrow. A method's receiver is lent this way always
-// (pwReceiver); a free function's argument was only followed where it was a
-// borrow written in the call, a local's. NULL where it is not one.
+// result may hold a borrow, or its store may. A method's receiver is lent this
+// way always (pwReceiver); this is any other argument, of a function, a method or
+// a call through a function value. NULL where it is not one.
 static StructNode *pwLentArg(FnCallNode *call, uint32_t i, INode **parmtype) {
     if ((call->flags & FlagLvalOp) || i >= 8)
         return NULL;
-    INode *fnn = call->objfn;
-    if (!isNameUseNode(fnn) || ((NameUseNode *)fnn)->dclnode == NULL || ((NameUseNode *)fnn)->dclnode->tag != FnDclTag)
-        return NULL;
-    FnSigNode *callsig = (FnSigNode *)((FnDclNode *)((NameUseNode *)fnn)->dclnode)->vtype;
-    if (callsig == NULL || callsig->tag != FnSigTag || i >= callsig->parms->used)
+    FnSigNode *callsig = pwCalleeSig(call);
+    if (callsig == NULL || i >= callsig->parms->used)
         return NULL;
     // The parameter's type decides what is lent: a '&' parameter lends for reading
     // whatever the reference passed to it may write
@@ -1971,23 +1981,54 @@ static int pwLentByName(FnCallNode *call, uint32_t i, INode **parmtype) {
     INode *arg = nodesGet(call->args, i);
     if (!pwNamedVar(arg) || !pwIsBorrowed(iexpGetTypeDcl(arg)) || iexpGetTypeDcl(arg)->tag != RefTag)
         return 0;
-    // The callee's signature: a direct free function's declaration, or, for a
-    // call through a function value (a local, a parameter, a field), the
-    // function type the value has: the call learns its callee's signature
-    // from that type, as it does from the declaration
-    INode *fnn = call->objfn;
-    FnSigNode *callsig;
-    if (isNameUseNode(fnn) && ((NameUseNode *)fnn)->dclnode != NULL && ((NameUseNode *)fnn)->dclnode->tag == FnDclTag)
-        callsig = (FnSigNode *)((FnDclNode *)((NameUseNode *)fnn)->dclnode)->vtype;
-    else
-        callsig = (FnSigNode *)iexpGetDerefTypeDcl(fnn);
-    if (callsig == NULL || callsig->tag != FnSigTag || i >= callsig->parms->used)
+    FnSigNode *callsig = pwCalleeSig(call);
+    if (callsig == NULL || i >= callsig->parms->used)
         return 0;
     INode *argtype = iexpGetTypeDcl(nodesGet(callsig->parms, i));
     if (argtype->tag != RefTag)
         return 0;
     *parmtype = argtype;
     return 1;
+}
+
+// Is a value of this type an owner, or does it hold one by value: what a store over it, or
+// over a part of it, frees? A raw pointer or a borrowed reference holds none here
+static int pwHoldsOwner(INode *type, int depth) {
+    if (type == NULL || depth > 8)
+        return type != NULL;
+    INode *dcl = itypeGetTypeDcl(type);
+    INode **nodesp;
+    uint32_t cnt;
+    switch (dcl->tag) {
+    case RefTag:
+    case ArrayRefTag:
+    case VirtRefTag:
+        return !pwIsBorrowed(dcl);
+    case ArrayTag:
+        return pwHoldsOwner(arrayElemType(dcl), depth + 1);
+    case TTupleTag:
+        for (nodesFor(((TupleNode *)dcl)->elems, cnt, nodesp)) {
+            if (pwHoldsOwner(*nodesp, depth + 1))
+                return 1;
+        }
+        return 0;
+    case StructTag: {
+        StructNode *st = (StructNode *)dcl;
+        for (nodelistFor(&st->fields, cnt, nodesp)) {
+            if (pwHoldsOwner(((IExpNode *)*nodesp)->vtype, depth + 1))
+                return 1;
+        }
+        if (st->derived) {
+            for (nodesFor(st->derived, cnt, nodesp)) {
+                if (pwHoldsOwner(*nodesp, depth + 1))
+                    return 1;
+            }
+        }
+        return 0;
+    }
+    default:
+        return 0;
+    }
 }
 
 // A holder's value dies -- at its scope's end, or stored over whole: if its
@@ -2727,7 +2768,7 @@ static int pwStoredOnlyBy(INode *val, INode *recv) {
 static PathSet *pwPartsStore(INode *node, INode **parts, PathSet **argsets, uint32_t nargs, FnSigNode *sig,
     FnDclNode *arenameth, int arenacall, Place *recvpl, int how);
 static PathSet *pwReachShared(FnCallNode *call, uint32_t argi, INode *parmtype, INode *wanted, PathSet *carried,
-    int covered, uint32_t store, PathSet *result);
+    int covered, uint32_t store, PathSet *result, INode **narrows);
 
 // What a call stores that is borrowed through a shared owner, kept until the call has been
 // asked what it may reshape: stored as returned, what it hands out is not asked of the call
@@ -2765,9 +2806,10 @@ static void pwStoreMarksApply() {
 // What the argument at 'i' reaches past a shared owner, which a store into the argument at
 // 'at' may hand out: marked as what the result may borrow is (pwReachShared), added to
 // 'reached'. 'wanted' is what the place stored into holds, by the signature 'callsig', and
-// 'into' what the argument at 'i' carries there
+// 'into' what the argument at 'i' carries there. 'narrows' is set to the trait where what
+// the argument gives the place is held as a downcast's value is (pwReachShared)
 static PathSet *pwStoreReach(FnCallNode *call, uint32_t at, uint32_t i, FnSigNode *callsig, INode *wanted,
-        PathSet *into, PathSet *reached) {
+        PathSet *into, PathSet *reached, INode **narrows) {
     if (i >= callsig->parms->used)
         return reached;
     // An arena's method lends what never moves
@@ -2781,13 +2823,16 @@ static PathSet *pwStoreReach(FnCallNode *call, uint32_t at, uint32_t i, FnSigNod
             return reached;
     }
     // Nothing is covered: no lending of the argument marks it for a store
-    return pwReachShared(call, i, iexpGetTypeDcl(nodesGet(callsig->parms, i)), wanted, into, 0, at + 1, reached);
+    return pwReachShared(call, i, iexpGetTypeDcl(nodesGet(callsig->parms, i)), wanted, into, 0, at + 1, reached,
+        narrows);
 }
 
 // Returns every loan the call may have stored in a place, which it hands out
 // as it does what it returns (pwCall), or NULL
 static PathSet *pwCallStores(FnCallNode *call, PathSet **argsets, Place *recvpl) {
-    if (call->args == NULL || call->args->used < 2)
+    // One argument is enough: the callee may store its borrow in what it
+    // borrows (pwSelfStored)
+    if (call->args == NULL || call->args->used < 1)
         return NULL;
     FnSigNode *sig = pwNamedSig(call);
     // A method of an arena ('NoLoanMut'): what it is handed by value is stored
@@ -2836,6 +2881,42 @@ static int pwStoreDepth(INode *arg, INode *parmtype) {
             depth = pdepth;
     }
     return depth;
+}
+
+// What of 'carried', what the argument at 'at' carries, the callee may store in
+// what that same argument borrows: 'link(&mut c)' may leave '&mut c' in 'c',
+// which then holds a loan of itself. Only the borrows the argument hands over
+// (its near loans: what it already holds is there), only where a type borrowed
+// there may hold a borrow of itself (itypeHandsSelfBorrow), and only where the
+// callee's body may put one there: the parameter's own lifetime flows to one its
+// pointee holds, or one name ties them, as loanStoredApart asks of that body
+// ('callsig' is the signature called, whether or not it names lifetimes, which
+// 'sig' says). A borrow of an arena is not asked: what is stored in an arena's
+// node is the arena's own. A borrow of a part of the value, stored in it, is
+// refused in the callee's body (ErrorSelfStore); the whole borrow it was given
+// is not, so its caller holds the loan.
+static PathSet *pwSelfStored(FnSigNode *callsig, FnSigNode *sig, uint32_t at, INode *argtype, PathSet *carried,
+        int globalonly) {
+    if (carried == NULL || callsig == NULL || at >= callsig->parms->used || !itypeHandsSelfBorrow(argtype))
+        return NULL;
+    PathSet *near = carried;
+    for (uint32_t k = 0; k < carried->cnt; ++k) {
+        INode *roottype = iexpGetTypeDcl((INode *)pathVars[loanRoot(loanOf(carried->ids[k]))].var);
+        if (pwIsBorrowed(roottype) && roottype->tag == RefTag)
+            roottype = ((RefNode *)roottype)->vtexp;
+        if ((carried->ids[k] & LoanFar) || pwIsNoLoanMut(roottype))
+            near = pathSetWithout(near, carried->ids[k]);
+    }
+    INode *parmtype = ((IExpNode *)nodesGet(callsig->parms, at))->vtype;
+    INode *pointee = lifePointee(parmtype);
+    if (!lifeIsOwnBorrow(parmtype))
+        near = pwArgCarriesTo(sig, at, pointee, near, globalonly);
+    else if (lifePartFlowsSlots(callsig, parmtype, LifePartOwn, pointee, LifeAllSlots, 0)
+            || (loanSameOwnName(parmtype, parmtype) && lifeHolds(pointee, NULL)))
+        near = pwArgCarriesTo(NULL, at, pointee, near, globalonly);
+    else
+        return NULL;
+    return near && near->cnt ? near : NULL;
 }
 
 // The question a call asks of its arguments (pwCallStores), asked of any parts
@@ -2918,6 +2999,10 @@ static PathSet *pwPartsStore(INode *node, INode **parts, PathSet **argsets, uint
                     && pwIsNoLoanMut(((RefNode *)jt)->vtexp))
                 arenaarg = 1;
         }
+        // A call's argument stored in what it borrows
+        PathSet *self = NULL;
+        if (how == LoanEscapeCall && !arenaplace && !arenaparm)
+            self = pwSelfStored(callsig, sig, at, argtype, argsets[at], globalonly);
         for (uint32_t i = 0; i < nargs; ++i) {
             if (i == at || argsets[i] == NULL || (arenaplace && pwParmBorrowed(arenameth, i)))
                 continue;
@@ -2933,9 +3018,11 @@ static PathSet *pwPartsStore(INode *node, INode **parts, PathSet **argsets, uint
             if (arenaparm && i < sig->parms->used && lifeHolds(((IExpNode *)nodesGet(sig->parms, i))->vtype, NULL))
                 continue;
             PathSet *carried = argsets[i];
+            // The trait, where what this argument gives the place is held as a downcast's value is
+            INode *narrows = NULL;
             if (callsig)
                 reached = pwStoreReach((FnCallNode *)node, at, i, callsig, wanted,
-                    pwArgCarriesTo(sig, i, pointee, carried, globalonly), reached);
+                    pwArgCarriesTo(sig, i, pointee, carried, globalonly), reached, &narrows);
             // A borrow written as the argument is stored itself only where
             // the place's type can hold a borrow of something reachable inside
             // what it borrows (itypeMayHoldBorrowInside: the type, its fields
@@ -2952,13 +3039,17 @@ static PathSet *pwPartsStore(INode *node, INode **parts, PathSet **argsets, uint
             // One written name ties this argument to the writable one, as the
             // elided signature's one name does: what the place shows only
             // unnamed (loanStoredApart) takes it whole
+            PathSet *given;
             if (parmtype && pointee && i < sig->parms->used && !arenaplace && !arenaparm
                     && loanSameOwnName(parmtype, ((IExpNode *)nodesGet(sig->parms, i))->vtype) && lifeHolds(pointee, NULL))
-                others = pathSetUnion(others, carried);
+                given = carried;
             else
-                others = pathSetUnion(others, pwArgCarriesTo(sig, i, pointee, carried, globalonly));
+                given = pwArgCarriesTo(sig, i, pointee, carried, globalonly);
+            if (narrows)
+                given = pwNarrowSet(given, given, narrows);
+            others = pathSetUnion(others, given);
         }
-        if (others == NULL && reached == NULL)
+        if (others == NULL && reached == NULL && self == NULL)
             continue;
         // The callee may store what it reads through an argument, so which
         // of the loans its borrows point at is not known: every one is both
@@ -2966,7 +3057,15 @@ static PathSet *pwPartsStore(INode *node, INode **parts, PathSet **argsets, uint
         others = pathSetUntagged(pathSetUnsure(others));
         reached = pathSetUntagged(pathSetUnsure(reached));
         stored = pathSetUnion(stored, others);
-        uint32_t local = loanLocalIn(others);
+        // The argument's own borrow lands as the others do, but is not what the
+        // call hands out, is no borrow of a part for loanSelfStore, and may
+        // be in what it borrows for as long as that lives: it escapes only past
+        // there, so it is not among the 'foreign' loans those are asked of
+        PathSet *foreign = others;
+        self = pathSetUntagged(pathSetUnsure(self));
+        others = pathSetUnion(others, self);
+        uint32_t local = loanLocalIn(foreign);
+        uint32_t selflocal = loanLocalIn(self);
         Place target;
         int found = 1;
         if (at == 0 && recvpl)
@@ -2994,6 +3093,8 @@ static PathSet *pwPartsStore(INode *node, INode **parts, PathSet **argsets, uint
                     loanApart(node, apart, through, how);
                 continue;
             }
+            if (selflocal && loanMayPointOut(argsets[at], isref ? storedin : NULL, 0))
+                loanEscape(node, selflocal, how);
             if (local && loanMayPointOut(argsets[at], isref && !beyond ? storedin : NULL, beyond))
                 loanEscape(node, local, how);
             else
@@ -3017,17 +3118,21 @@ static PathSet *pwPartsStore(INode *node, INode **parts, PathSet **argsets, uint
         // Where it may outlive the function, what is stored there may carry
         // no borrow of the function's own storage
         if (pwPlaceOutlives(&reach)) {
-            pwHiddenLeaves(node, others, storedin, how);
+            pwHiddenLeaves(node, foreign, storedin, how);
             for (uint32_t i = 0; i < nargs; ++i) {
                 if (i != at)
                     pwHiddenStored(node, argsets[i], iexpGetTypeDcl(parts[i]), storedin, how);
             }
         }
+        // Past what the argument borrows, only into what is held there now
+        if (selflocal && (pwPlaceOutlives(&target)
+                || (reach.deref && pathVars[target.var].holds && pwPlaceOutlives(&reach))))
+            loanEscape(node, selflocal, how);
         if (local && pwPlaceOutlives(&reach))
             loanEscape(node, local, how);
         else if (reach.deref) {
             // What belongs to the arena itself is no self-store (Bug 48's exception)
-            uint32_t own = !arenaplace && !arenaparm && pwPlaceOutlives(&reach) ? loanNamedThroughIn(others, target.var) : 0;
+            uint32_t own = !arenaplace && !arenaparm && pwPlaceOutlives(&reach) ? loanNamedThroughIn(foreign, target.var) : 0;
             if (own)
                 loanSelfStore(node, own, &target, how);
             if (arenaplace) {
@@ -3865,9 +3970,9 @@ static PathSet *pwPointerOf(PathSet *carried) {
 // A caller can't see what a downcast in the callee reaches, so the body is checked: a borrow
 // that passed a shared owner from a narrowed trait object may not leave the function unless
 // the trait's methods or fields could give it (pwHiddenLeaves). The narrowed value is marked
-// at the downcast, and so is what a call gives back from a trait object where neither the
-// trait's signature nor the parameter's type shows it ('downcastRef'), since the callee must
-// have downcast
+// at the downcast, and so is what a call gives back, as its result or stored through another
+// argument, from a trait object where neither the trait's signature nor the parameter's type
+// shows it ('downcastRef'), since the callee must have downcast
 
 #define PwReachMax 24
 #define PwReachTraits 4
@@ -4718,16 +4823,26 @@ static void pwReachUnseen(uint32_t loan, PwReach *r) {
     loanUnseenSet(loan, unseen);
 }
 
+// May the entry's loan let what its place holds be stored over: its own place's writers
+// are left by it (loanLeavesWriters), or it is the argument's own loan of a place others
+// write by (loanSharedWriters)
+static int pwLeavesOwners(uint32_t entry) {
+    return loanLeavesWriters(loanOf(entry)) || (!(entry & LoanFar) && loanSharedWriters(loanOf(entry)));
+}
+
 // What a call hands out may point into storage that what an argument lends owns: a list's
 // block in a field of the struct lent, an owner's value, an enum's payload. The argument's
-// loan keeps that place alive, but where it leaves writers (a 'mut' borrow of a local, any
-// borrow of a shared path) it lets a store over the field, which frees the storage. So each
-// such container is given a loan of the lent place, marked for the shape check. 'first' holds
-// the walk that found what is past a shared owner, its containers in 'done'
+// loan keeps that place alive, but where it leaves writers (a 'mut' borrow of a local) it
+// lets a store over the field, which frees the storage. So each such container is given a
+// loan of the lent place, marked for the shape check. What an owner points at is freed by a
+// store over the owner however deep it is held, so an owner is given one through a shared
+// path that writes too ('pick(a)', 'a &mut Uni[T]'), as a borrow written in place is
+// (pwOwnerLent), and where the lending follows the type lent, which follows no owner.
+// 'first' holds the walk that found what is past a shared owner, its containers in 'done'
 static PathSet *pwReachOwned(FnCallNode *call, uint32_t argi, INode *ptype, INode *wanted, PathSet *carried,
         int covered, uint32_t store, PwReach *first, INode **done, PathSet *result) {
     uint32_t i = 0;
-    while (i < carried->cnt && !loanLeavesWriters(loanOf(carried->ids[i])))
+    while (i < carried->cnt && !pwLeavesOwners(carried->ids[i]))
         ++i;
     // A place stored into that holds no borrow is handed no view of what the argument owns
     if (i == carried->cnt || !itypeCarriesEndingBorrow(wanted))
@@ -4737,15 +4852,18 @@ static PathSet *pwReachOwned(FnCallNode *call, uint32_t argi, INode *ptype, INod
     // ('covered') and for what is stored ('store')
     INode *lent = ptype->tag == RefTag ? itypeGetTypeDcl(((RefNode *)ptype)->vtexp) : NULL;
     INode *lentparm;
-    if (lent && lent->tag == StructTag && shapeChanging((StructNode *)lent)
-            && (covered || (store && ((argi == 0 && pwMethod(call)) || pwLentArg(call, argi, &lentparm)))))
-        return result;
+    int followed = lent && lent->tag == StructTag && shapeChanging((StructNode *)lent)
+        && (covered || (store && ((argi == 0 && pwMethod(call)) || pwLentArg(call, argi, &lentparm))));
+    // A type declaring 'NoLoanMut' (an arena) never moves what it lends
+    int fixed = lent && lent->tag == StructTag && ((StructNode *)lent)->lends == LendsNoLoanMut;
     PwReach r;
     memset(&r, 0, sizeof(r));
     pwReachTargets(&r, wanted, 0);
     INode *referent = pwReachParm(&r, ptype, 1);
     uint32_t nfound = 0;
     INode **found = (INode **)memAllocBlk((r.nconts + 1) * sizeof(INode *));
+    // Which of them the walk past a shared owner has given a loan already
+    uint8_t *given = (uint8_t *)memAllocBlk(r.nconts + 1);
     for (uint32_t k = 0; k < r.nconts; ++k) {
         INode *cont = pwReachConts[k];
         if (covered && cont == referent)
@@ -4753,20 +4871,74 @@ static PathSet *pwReachOwned(FnCallNode *call, uint32_t argi, INode *ptype, INod
         uint32_t d = 0;
         while (d < first->nconts && done[d] != cont)
             ++d;
-        if (d == first->nconts)
-            found[nfound++] = cont;
+        given[nfound] = d < first->nconts;
+        found[nfound++] = cont;
     }
     int handed = r.handed != NULL && r.handed != first->handed;
     for (; i < carried->cnt; ++i) {
         uint32_t base = loanOf(carried->ids[i]);
-        if (!loanLeavesWriters(base))
+        if (!pwLeavesOwners(carried->ids[i]))
             continue;
-        for (uint32_t k = 0; k < nfound; ++k)
-            pwReachLoan(call, argi, found[k], base, store, 1, &result);
-        if (handed) {
+        // Everything but an owner is only where the argument's own place is left writable,
+        // and the lending does not follow it
+        int others = !followed && loanLeavesWriters(base);
+        // An owner given one is given another of this loan where the place is shared: that
+        // one is of the argument's first loan, a caller's where the argument is a parameter,
+        // which a store by the parameter's own name is not asked of
+        int shared = !fixed && !(carried->ids[i] & LoanFar) && loanSharedWriters(base);
+        for (uint32_t k = 0; k < nfound; ++k) {
+            int owner = !fixed && reshapeIsOwner(found[k]);
+            // The walk counts every owner of a trait object, whose contents are unknown. One
+            // held deeper than the argument's referent is counted for this only where the
+            // result is a trait object's, or the trait's methods or fields could give it
+            if (owner && !others && found[k]->tag == VirtRefTag && !r.any && found[k] != referent) {
+                INode *trait = itypeGetTypeDcl(((RefNode *)found[k])->vtexp);
+                owner = pwTraitCouldGive(trait, wanted, NULL);
+            }
+            if (given[k] ? owner && shared : others || owner)
+                pwReachLoan(call, argi, found[k], base, store, 1, &result);
+        }
+        if (handed && others) {
             uint32_t id = pwReachLoan(call, argi, r.handed, base, store, 1, &result);
             if (id)
                 pwReachUnseen(id, &r);
+        }
+    }
+    return result;
+}
+
+// A closure's '()' is a method whose receiver holds what the closure borrows, and its body
+// may hand out a borrow into what one of those borrows points at, as a function handed that
+// reference may (pwLentArg). The borrow was made where the closure was, so nothing marked it:
+// for each held borrow, each container its referent owns that holds what 'wanted' borrows is
+// given a loan of the held borrow's place, marked for the shape check, as a container an
+// argument owns is (pwReachOwned)
+static PathSet *pwReachCaptured(FnCallNode *call, INode *wanted, PathSet *carried, uint32_t store,
+        PathSet *result) {
+    for (uint32_t i = 0; i < carried->cnt; ++i) {
+        // The near loan is of the closure itself
+        if (!(carried->ids[i] & LoanFar))
+            continue;
+        uint32_t base = loanOf(carried->ids[i]);
+        INode *held = loanSiteType(base);
+        if (held == NULL || held->tag != RefTag || !pwIsBorrowed(held))
+            continue;
+        // A borrow of a borrow holds loans of its own, followed here themselves
+        INode *referent = itypeGetTypeDcl(((RefNode *)held)->vtexp);
+        if (referent == NULL || pwIsBorrowed(referent))
+            continue;
+        PwReach r;
+        memset(&r, 0, sizeof(r));
+        pwReachTargets(&r, wanted, 0);
+        r.owned = 1;
+        pwReachParm(&r, held, 1);
+        // A reference a caller lent, captured by value, has no place here: followed as storage
+        // the function does not own, which any name may change
+        int own = !loanFromCaller(base);
+        for (uint32_t k = 0; k < r.nconts; ++k) {
+            uint32_t id = pwReachLoan(call, 0, pwReachConts[k], base, store, own, &result);
+            if (id && !own)
+                loanReachAsAlias(id);
         }
     }
     return result;
@@ -4777,9 +4949,10 @@ static PathSet *pwReachOwned(FnCallNode *call, uint32_t argi, INode *ptype, INod
 // the referent's own type where it should (a receiver, a reference lent as pwLentArg does).
 // A store through an argument hands out as the result does (pwStoreReach): 'wanted' is the
 // type handed out, the result's or what the place stored into holds, and 'store' says which
-// (pwReachLoan). Returns the loans made, added to 'result'
+// (pwReachLoan). Returns the loans made, added to 'result'. 'narrows', where given, is set to
+// the trait where what the argument gives is held as a downcast's value is
 static PathSet *pwReachShared(FnCallNode *call, uint32_t argi, INode *parmtype, INode *wanted, PathSet *carried,
-        int covered, uint32_t store, PathSet *result) {
+        int covered, uint32_t store, PathSet *result, INode **narrows) {
     INode *ptype = itypeGetTypeDcl(parmtype);
     if (carried == NULL || ptype == NULL)
         return result;
@@ -4849,6 +5022,8 @@ static PathSet *pwReachShared(FnCallNode *call, uint32_t argi, INode *parmtype, 
     for (int i = 0; i < r.nmet; ++i) {
         if (pwTraitGivesAll(&r, ptype, r.met[i]))
             continue;
+        if (narrows)
+            *narrows = r.met[i];
         result = pwNarrowSet(result, carried, r.met[i]);
         // (and the loans made for this argument beside them)
         for (uint32_t k = 0; result && k < result->cnt; ++k) {
@@ -4857,6 +5032,9 @@ static PathSet *pwReachShared(FnCallNode *call, uint32_t argi, INode *parmtype, 
         }
         break;
     }
+    FnDclNode *meth = argi == 0 ? pwMethod(call) : NULL;
+    if (meth && meth->closure)
+        result = pwReachCaptured(call, wanted, carried, store, result);
     return result;
 }
 
@@ -4945,8 +5123,8 @@ static PathSet *pwCall(FnCallNode *call) {
     // Where each is held while the arguments after it are walked
     uint32_t localflight[8];
     uint32_t *flight = nargs <= 8 ? localflight : (uint32_t *)memAllocBlk(nargs * sizeof(uint32_t));
-    // The arguments of a free function lent to its result as a receiver is
-    // (pwLentArg): the place, the loan and the container of each
+    // The arguments other than a receiver lent to what the call hands out as a
+    // receiver is (pwLentArg): the place, the loan and the container of each
     Place lentpl[8];
     uint32_t lentloan[8];
     StructNode *lentcnt[8];
@@ -4990,7 +5168,7 @@ static PathSet *pwCall(FnCallNode *call) {
             continue;
         }
         INode *parmtype = NULL;
-        StructNode *lentcont = handsout && !meth && pathLoans ? pwLentArg(call, argi, &parmtype) : NULL;
+        StructNode *lentcont = handsout && pathLoans ? pwLentArg(call, argi, &parmtype) : NULL;
         if (lentcont) {
             // A reference to a collection that changes shape, which what the call hands
             // out may hold a borrow into: lent as a method's receiver is
@@ -4998,7 +5176,10 @@ static PathSet *pwCall(FnCallNode *call) {
             carried = pwLendRef(argsp, parmtype, 0, 0, &lentpl[argi], &lentloan[argi], &access);
             lentcnt[argi] = lentcont;
         }
-        else if (carries && pathLoans && pwLentByName(call, argi, &parmtype)) {
+        // (and where it may only be stored from, a reference to what holds an owner: the
+        // loan of the place is what an owner it holds is given one beside, pwReachOwned)
+        else if (handsout && pathLoans && pwLentByName(call, argi, &parmtype)
+                && (carries || pwHoldsOwner(((RefNode *)parmtype)->vtexp, 0))) {
             int access;
             carried = pwLendRef(argsp, parmtype, 0, 0, &lentpl[argi], &lentloan[argi], &access);
         }
@@ -5062,7 +5243,9 @@ static PathSet *pwCall(FnCallNode *call) {
     for (uint32_t i = 0; i < nargs && i < 8; ++i) {
         if (lentloan[i] && lentcnt[i] && (storing & (1u << i)) && pathSetHasLoan(stored, lentloan[i])) {
             lentstored |= 1u << i;
-            loanReturnedBy(lentloan[i], ((NameUseNode *)call->objfn)->namesym);
+            // A function value called by no name (a field's, a result's) names none
+            if (isNameUseNode(call->objfn))
+                loanReturnedBy(lentloan[i], ((NameUseNode *)call->objfn)->namesym);
         }
     }
     if (!carries) {
@@ -5108,16 +5291,20 @@ static PathSet *pwCall(FnCallNode *call) {
             pwRecvShapeLent(call, &recvpl, recvloan);
         result = pathSetUnion(result, fromrecv);
     }
-    // The same for a reference a free function was handed, where its result or
-    // what it stored may hold a borrow into what that reference points at
+    // The same for a reference any other argument was handed, where the result or
+    // what was stored may hold a borrow into what that reference points at
     // (shapeinfer.h): the path it was reached through is frozen while that is
     // used, and a change through another name is asked of every call made
     // meanwhile
     for (uint32_t i = 0; i < nargs && i < 8; ++i) {
         if (lentloan[i] && lentcnt[i]
                 && (pathSetHasLoan(pwArgCarriesTo(sig, i, rettype, argsets[i], globalonly), lentloan[i])
-                    || (lentstored & (1u << i))))
+                    || (lentstored & (1u << i)))) {
+            // A method is named for what it hands out of an argument, as of its receiver
+            if (meth)
+                loanReturnedBy(lentloan[i], ((NameUseNode *)call->objfn)->namesym);
             pwShapeLent(&lentpl[i], lentloan[i], (INode *)lentcnt[i], 1);
+        }
     }
     // The loans this call made of its own receiver and lent arguments, for a read through its
     // result (pwSlotRead)
@@ -5140,7 +5327,7 @@ static PathSet *pwCall(FnCallNode *call) {
             PathSet *into = pwArgCarriesTo(sig, i, sig ? sig->rettype : NULL,
                 meth && i == 0 ? recvholds : argsets[i], globalonly);
             result = pwReachShared(call, i, iexpGetTypeDcl(nodesGet(calleesig->parms, i)),
-                ((IExpNode *)call)->vtype, into, covered, 0, result);
+                ((IExpNode *)call)->vtype, into, covered, 0, result, NULL);
         }
     }
     // What the result's borrows point at may be anything its arguments reach

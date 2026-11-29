@@ -801,6 +801,17 @@ transitions the `uni` to `mut`, is not built. `ref_typecheck_uni_field_shared`,
 `ref_typecheck_uni_elem_shared` and `ref_typecheck_uni_container_shared` pin the refusals and the allowed forms;
 `ref_viewpoint_borrowed` and `ref_uni_elem_held` what runs.
 
+**A `&uni` that is not a field or element is held to the same path, less
+strictly.** `*r` for an `r` of `& &uni T`, `&mut &uni T` or `&imm &uni T` may be
+read and lent, but others may name the same `&uni`. `iexpViewpointPerm` reads it
+as `mut` through a writable reference that is not `uni` (as `ro` through one that
+only reads), so a written `&uni **r` or `&imm **r` is `ErrorBadPerm`. A borrow
+made by being wanted (`borrowUniReborrows`) is not made as `&uni`, nor as
+`&imm` unless the link is `&imm`, so the `&uni` is taken by value, a move out
+through a borrow (`ErrorMoveOut`; [type-check-reasoning](../phases/type-check-reasoning.md)).
+`ref_flow_uni_copy_out` and `ref_typecheck_uni_lend_shared` pin the refusals,
+`ref_uni_lend_shared` what runs.
+
 **The lifetime of a borrow is that of the place borrowed**, which
 `iexpGetLvalInfo` computes for every borrow, written or injected
 (`borrowTypeCheck`, `borrowMutRef`, `borrowAuto`, `borrowUniReborrow` for a
