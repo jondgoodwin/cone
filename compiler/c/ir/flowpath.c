@@ -5142,8 +5142,12 @@ static PathSet *pwCall(FnCallNode *call) {
     for (uint32_t i = 0; i < nargs && i < 8; ++i) {
         if (lentloan[i] && lentcnt[i]
                 && (pathSetHasLoan(pwArgCarriesTo(sig, i, rettype, argsets[i], globalonly), lentloan[i])
-                    || (lentstored & (1u << i))))
+                    || (lentstored & (1u << i)))) {
+            // A method is named for what it hands out of an argument, as of its receiver
+            if (meth)
+                loanReturnedBy(lentloan[i], ((NameUseNode *)call->objfn)->namesym);
             pwShapeLent(&lentpl[i], lentloan[i], (INode *)lentcnt[i], 1);
+        }
     }
     // The loans this call made of its own receiver and lent arguments, for a read through its
     // result (pwSlotRead)
