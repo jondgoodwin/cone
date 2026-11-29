@@ -33,6 +33,9 @@ static int rcLow;           // the lowest stack position a struct below reached 
 // or pointer that points at it (or at an array of it), which may point at that very one.
 // NULL where the collection itself is asked for
 static INode *rcDirect;
+// The argument's own type: its permission says what the callee may do with it, and the
+// writable borrows it holds are the ones that can be copied out of it
+static INode *rcRoot;
 
 // What one struct reaches, kept: asked of nearly every call made while a borrow is
 // held, and the same types come round. Kept only where the answer was settled
@@ -118,16 +121,28 @@ static int rcPointsAtDirect(INode *pointee) {
     return t == rcDirect;
 }
 
+// What the walk found, with the way it came there ('ind'). Under a '&imm' view only
+// what is past a shared 'mut' owner counts: the view promises nothing of that value
+static void rcFound(unsigned bits, int ind) {
+    if ((ind & 16) && !(ind & 8))
+        return;
+    rcBits |= bits | ((ind & 8) ? ReachSharedOwner : 0);
+}
+
 // The collection reached through a reference, as the walk reaches a struct it wants
 static void rcReachDirect(int ind) {
     if (!(ind & 2))
-        rcBits |= ReachBorrowed | ((ind & 4) ? 0 : ReachOwned);
+        rcFound(ReachBorrowed | ((ind & 4) ? 0 : ReachOwned), ind);
 }
 
 // 'ind': bit 0, a reference or pointer has been passed through on the way; bit 1, the walk is
 // under a read-only view, through which nothing is written but by a reference beneath it
-// that is itself shared mutable; bit 2, a reference that does not own what it points at
-// (a borrow, a raw pointer) has been passed through
+// that is itself shared mutable or a writable borrow; bit 2, a reference that does not own
+// what it points at (a borrow, a raw pointer) has been passed through; bit 3, a shared
+// 'mut' owner ('Rc[mut]') or a writable borrow held within what was handed over ('& &mut
+// List', a struct or tuple holding a '&mut') has been passed through, which can be copied
+// out and written through however read-only the way to it was; bit 4, a '&imm' view has
+// been passed through
 static void rcWalk(INode *type, int ind) {
     if (type == NULL)
         return;
@@ -148,23 +163,30 @@ static void rcWalk(INode *type, int ind) {
         if ((type->tag == RefTag || type->tag == VirtRefTag) && rcWant && type->tag == rcWant->tag
                 && itypeIsSame(type, rcWant)) {
             if (!(ind & 2))
-                rcBits |= (ind & 1) ? (ReachBorrowed | ((ind & 4) ? 0 : ReachOwned)) : ReachContained;
-            return;
+                rcFound((ind & 1) ? (ReachBorrowed | ((ind & 4) ? 0 : ReachOwned)) : ReachContained, ind);
+            // Under a read-only view, what it owns may hold another that can be written
+            if (!(ind & 2) || type->tag == VirtRefTag)
+                return;
         }
         INode *perm = ref->perm == unknownType ? (INode *)roPerm : itypeGetTypeDcl(ref->perm);
+        uint16_t pflags = perm && perm->tag == PermTag ? permWriterFlags(perm) : 0;
+        // An owning reference ('Uni', 'Rc', 'Arc', a user region) keeps what it points at alive:
+        // the walk stays 'owned' through it (ReachOwned); a borrow does not
+        int owning = ref->region && itypeGetTypeDcl(ref->region) != borrowRef;
+        int sharedown = owning && (pflags & MayAliasWrite);
+        // A writable borrow that is not the argument itself, but held by what is handed over.
+        // Not a '&uni': it moves, so a read-only view of it gives no copy to write through
+        int heldwriter = !owning && (pflags & MayWrite) && perm != (INode *)uniPerm && type != rcRoot;
         // A read-only reference cannot write what it reaches, however many others may; but
-        // a 'mut' reference it reaches (a field of a struct it points at: 'Guard' holding a
-        // '&mut List') can be written through, and is followed
-        if (rcWritable && ref->region && itypeGetTypeDcl(ref->region) == borrowRef) {
-            if (perm == (INode *)immPerm)
-                return;
-            if (perm == (INode *)roPerm) {
-                // Followed: what it points at may hold a '&mut' ('& &mut Ed', a closure's capture
-                // of a '&mut' parameter), which still reaches a writable path
-                if (type->tag != VirtRefTag)
-                    rcWalk(ref->vtexp, 1 | 2);
-                return;
-            }
+        // a writable borrow it reaches (a field of a struct it points at: 'Guard' holding a
+        // '&mut List') can be copied out and written through, and is followed. So is a shared
+        // 'mut' owner, which can be copied out of what a read-only or '&imm' view reaches
+        if (rcWritable && ref->region && !owning && (perm == (INode *)immPerm || perm == (INode *)roPerm)) {
+            // Followed: what it points at may hold a '&mut' ('& &mut Ed', a closure's capture
+            // of a '&mut' parameter), which still reaches a writable path
+            if (type->tag != VirtRefTag)
+                rcWalk(ref->vtexp, 1 | 2 | (ind & (8 | 16)) | (perm == (INode *)immPerm ? 16 : 0));
+            return;
         }
         if (type->tag == VirtRefTag) {
             // Held as a field (Bug 30): a call through a reference marked '+ ShapeKeeping' reshapes
@@ -174,18 +196,16 @@ static void rcWalk(INode *type, int ind) {
                 return;
             // An owning virtual reference holds only global borrows (it names no lifetime), so
             // it cannot reach a local of this function
-            if (rcLocalOnly && ref->region && itypeGetTypeDcl(ref->region) != borrowRef)
+            if (rcLocalOnly && owning)
                 return;
-            rcBits |= ReachVirtual | ReachBorrowed;
+            rcFound(ReachVirtual | ReachBorrowed, ind | (sharedown || heldwriter ? 8 : 0));
             return;
         }
-        // A 'mut' reference beneath a read-only view can be written through
-        uint16_t pflags = perm && perm->tag == PermTag ? permWriterFlags(perm) : 0;
-        // An owning reference ('Uni', 'Rc', 'Arc', a user region) keeps what it points at alive:
-        // the walk stays 'owned' through it (ReachOwned); a borrow does not
-        int owning = ref->region && itypeGetTypeDcl(ref->region) != borrowRef;
-        int nind = 1 | (owning ? (ind & 4) : 4) | ((ind & 2) && !(pflags & MayAliasWrite) ? 2 : 0);
-        if (rcPointsAtDirect(ref->vtexp)) {
+        // A 'mut' reference or a writable borrow beneath a read-only view can be written through
+        int nind = 1 | (owning ? (ind & 4) : 4)
+            | ((ind & 2) && !(pflags & MayAliasWrite) && !heldwriter ? 2 : 0)
+            | (ind & (8 | 16)) | (sharedown || heldwriter ? 8 : 0);
+        if (!(nind & 2) && rcPointsAtDirect(ref->vtexp)) {
             rcReachDirect(nind);
             return;
         }
@@ -193,11 +213,11 @@ static void rcWalk(INode *type, int ind) {
         return;
     }
     case PtrTag:
-        if (rcPointsAtDirect(((StarNode *)type)->vtexp)) {
-            rcReachDirect(1 | 4 | (ind & 2));
+        if (!(ind & 2) && rcPointsAtDirect(((StarNode *)type)->vtexp)) {
+            rcReachDirect(1 | 4 | (ind & (2 | 8 | 16)));
             return;
         }
-        rcWalk(((StarNode *)type)->vtexp, 1 | 4 | (ind & 2));
+        rcWalk(((StarNode *)type)->vtexp, 1 | 4 | (ind & (2 | 8 | 16)));
         return;
     case ArrayTag:
         rcWalk(arrayElemType(type), ind);
@@ -216,10 +236,12 @@ static void rcWalk(INode *type, int ind) {
         // of any type that complies with the trait may be that value
         if (type == rcWant || (rcIsVirtualCont(rcWant)
                 && !(((StructNode *)type)->flags & TraitType) && structDeclaresTraitTree((StructNode *)type, (StructNode *)rcWant, 0))) {
-            // Under a read-only view it is reached and not written
-            if (!(ind & 2))
-                rcBits |= (ind & 1) ? (ReachBorrowed | ((ind & 4) ? 0 : ReachOwned)) : ReachContained;
-            return;
+            // Under a read-only view it is reached and not written, but a shared 'mut' owner it
+            // holds may lead to another that is ('next: Rc[mut, Node]'): its fields are walked
+            if (!(ind & 2)) {
+                rcFound((ind & 1) ? (ReachBorrowed | ((ind & 4) ? 0 : ReachOwned)) : ReachContained, ind);
+                return;
+            }
         }
         RcMemo *kept = rcMemoFind(type, rcWant, rcMode, ind);
         if (kept) {
@@ -240,7 +262,7 @@ static void rcWalk(INode *type, int ind) {
             }
         }
         if (rcN >= RcSeenCap) {
-            rcBits |= ReachGaveUp | ReachBorrowed;
+            rcBits |= ReachGaveUp | ReachBorrowed | ReachSharedOwner;
             rcLow = 0;
             return;
         }
@@ -286,6 +308,7 @@ static unsigned reshapeReachOwnerMode(INode *type, INode *cont, INode *owner, in
     rcWritable = writable;
     rcLocalOnly = local;
     rcMode = (writable ? 1 : 0) | (local ? 2 : 0);
+    rcRoot = type ? itypeGetTypeDcl(type) : NULL;
     rcWalk(type, 0);
     rcDirect = NULL;
     return rcBits;
@@ -305,7 +328,36 @@ static VarDclNode **rgGlobals = NULL;
 static uint32_t rgUsed = 0;
 static uint32_t rgCap = 0;
 
+// The globals under way: typed, their note still to come (a layout nests)
+#define RgUnderWayCap 32
+static VarDclNode *rgUnderWay[RgUnderWayCap];
+static uint32_t rgUnderWayUsed = 0;
+
+void reshapeGlobalUnderWay(VarDclNode *var) {
+    // Deeper than this, one is noted at once, which only asks more of a call
+    if (rgUnderWayUsed == RgUnderWayCap)
+        reshapeNoteGlobal(var);
+    else
+        rgUnderWay[rgUnderWayUsed++] = var;
+}
+
+void reshapeNoteUnderWay(void) {
+    while (rgUnderWayUsed > 0)
+        reshapeNoteGlobal(rgUnderWay[--rgUnderWayUsed]);
+}
+
 void reshapeNoteGlobal(VarDclNode *var) {
+    for (uint32_t i = 0; i < rgUnderWayUsed; ++i) {
+        if (rgUnderWay[i] == var) {
+            rgUnderWay[i] = rgUnderWay[--rgUnderWayUsed];
+            break;
+        }
+    }
+    // (noted early, by reshapeNoteUnderWay)
+    for (uint32_t i = rgUsed; i > 0; --i) {
+        if (rgGlobals[i - 1] == var)
+            return;
+    }
     if (rgUsed == rgCap) {
         VarDclNode **old = rgGlobals;
         rgCap = rgCap ? rgCap * 2 : 64;
@@ -672,7 +724,8 @@ static int reshapeCallBody(FnCallNode *call, FnDclNode *meth, int recvunique, IN
     uint32_t first = skiprecv && nargs > 0 ? 1 : 0;
 
     // A call handed nothing it could write through (a read-only reference, a number)
-    // can reshape only through a global: most calls, dismissed at once
+    // can reshape only through a global: most calls, dismissed at once. What reaches the
+    // collection past a shared 'mut' owner is written through however it was handed over
     int capable = 0;
     for (uint32_t k = first; k < nargs && !capable; ++k) {
         INode *t = iexpGetTypeDcl(nodesGet(call->args, k));
@@ -681,7 +734,8 @@ static int reshapeCallBody(FnCallNode *call, FnDclNode *meth, int recvunique, IN
         capable = ((t->tag == RefTag || t->tag == ArrayRefTag) && (permGetFlags(((RefNode *)t)->perm) & MayWrite))
             || (pointee && pointee->tag == StructTag && ((StructNode *)pointee)->carriesborrow != CarriesBorrowNo)
             || (t->tag == StructTag && ((StructNode *)t)->carriesborrow != CarriesBorrowNo)
-            || t->tag == PtrTag || t->tag == VirtRefTag;
+            || t->tag == PtrTag || t->tag == VirtRefTag
+            || (reshapeReachOwnerMode(t, cont, owner, 1, nmine > 0) & ReachSharedOwner);
     }
     if (!capable) {
         if (visible && reshapeGlobalsReach(cont) && shapeTypeReshapes(callee, cont, 0)) {
@@ -697,7 +751,10 @@ static int reshapeCallBody(FnCallNode *call, FnDclNode *meth, int recvunique, IN
     if (nargs > 0 && meth) {
         INode *t0 = iexpGetTypeDcl(nodesGet(call->args, 0));
         if (t0->tag == RefTag && itypeGetTypeDcl(((RefNode *)t0)->vtexp) == cont) {
-            first = 1;
+            // Asked here, and not again below; but a read-only one that holds a shared 'mut'
+            // owner of another is asked below of that too
+            if (!(reshapeReachOwnerMode(t0, cont, owner, 1, nmine > 0) & ReachSharedOwner))
+                first = 1;
             INode *selft = iexpGetTypeDcl(nodesGet(((FnSigNode *)meth->vtype)->parms, 0));
             int writes = selft->tag == RefTag && (permGetFlags(((RefNode *)selft)->perm) & MayWrite) != 0;
             // The receiver is a field of one struct, the borrow is into a field of another (or an
@@ -783,12 +840,18 @@ static int reshapeCallBody(FnCallNode *call, FnDclNode *meth, int recvunique, IN
         if (ba->tag == BorrowTag && at->tag == RefTag
                 && ((apart && k < 16 && apart[k]) || reshapeUniqueLocalExcept(((RefNode *)ba)->vtexp, mine, nmine, cont))) {
             // The callee may write what the borrow lends only if its parameter says so: a
-            // read-only one, through what the local holds by a 'mut' reference
+            // read-only one, through what the local holds by a 'mut' reference, or by a shared
+            // 'mut' owner, which a '&imm' one reaches too
             INode *wp = wt->tag == RefTag ? (((RefNode *)wt)->perm == unknownType ? (INode *)roPerm
                 : itypeGetTypeDcl(((RefNode *)wt)->perm)) : NULL;
-            bits = wp == (INode *)immPerm ? 0
-                : wp == (INode *)roPerm ? (nmine > 0 ? reshapeReachOwnerMode(wt, cont, owner, 1, 1) & (ReachBorrowed | ReachVirtual) : 0)
-                : reshapeReachOwnerMode(((RefNode *)at)->vtexp, cont, owner, 1, nmine > 0) & (ReachBorrowed | ReachVirtual);
+            if (wp == (INode *)immPerm || wp == (INode *)roPerm) {
+                bits = reshapeReachOwnerMode(wt, cont, owner, 1, nmine > 0);
+                if (!(bits & ReachSharedOwner) && (wp == (INode *)immPerm || nmine == 0))
+                    bits = 0;
+                bits &= ReachBorrowed | ReachVirtual;
+            }
+            else
+                bits = reshapeReachOwnerMode(((RefNode *)at)->vtexp, cont, owner, 1, nmine > 0) & (ReachBorrowed | ReachVirtual);
         }
         else if (at->tag != RefTag && at->tag != ArrayRefTag && at->tag != VirtRefTag && at->tag != PtrTag)
             bits = reshapeReachOwnerMode(wt, cont, owner, 1, nmine > 0) & (ReachBorrowed | ReachVirtual);
@@ -818,26 +881,29 @@ static int reshapeCallBody(FnCallNode *call, FnDclNode *meth, int recvunique, IN
     return 0;
 }
 
+// Asked of a call made while a borrow into a 'var' global is held: may it store over a value of
+// 'cont' through a global (shapeTypeWritesGlobal)? Code that could be anything may: a virtual
+// call, a function value, a Cone function whose body is not here, an 'extern' C function handed
+// something that can reach anything callable (a '&fn', a virtual reference, a closure an owner
+// holds) that it may call back. Any other 'extern' is asked as any call is, of what it is handed
+// (the ordinary check). No summary is made of which global a function writes
+int reshapeCallWritesGlobal(FnCallNode *call, INode *cont) {
+    FnDclNode *callee = reshapeCallee(call);
+    if (reshapeExempt(call, callee))
+        return 0;
+    return (call->flags & FlagVDisp) || callee == NULL || shapeExternHandsCallable(call, callee)
+        || (!(callee->flags & FlagExtern) && (!siVisible(callee) || shapeTypeWritesGlobal(callee, cont)));
+}
+
 int reshapeCall(FnCallNode *call, FnDclNode *meth, int recvunique, INode *cont, INode *owner, INode *recvowner,
         int globalview, ReshapeVerdict *verdict, VarDclNode **mine, int nmine, int skiprecv, const uint8_t *apart) {
     if (reshapeCallBody(call, meth, recvunique, cont, owner, recvowner, verdict, mine, nmine, skiprecv, apart))
         return 1;
     // The borrow points into a 'var' global, or into something reached from one: a call that may
     // reshape the container's type through a global does, by the inference that judges every call
-    // (shapeTypeWritesGlobal). A callee whose body cannot be read (extern, virtual, a function value,
-    // another package's) may do anything. No summary is made of which global a function writes.
-    if (globalview && !reshapeExempt(call, verdict->callee)) {
-        FnDclNode *callee = verdict->callee;
-        // Code that could be anything: a virtual call, a function value, a Cone function whose body
-        // is not here, an 'extern' C function handed something that can reach anything callable (a
-        // '&fn', a virtual reference, a closure an owner holds) that it may call back. Any other
-        // 'extern' is asked as any call is, of what it is handed (the ordinary check above)
-        int opaque = (call->flags & FlagVDisp) || callee == NULL || shapeExternHandsCallable(call, callee)
-            || (!(callee->flags & FlagExtern) && !siVisible(callee));
-        if (opaque || (!(callee->flags & FlagExtern) && shapeTypeWritesGlobal(callee, cont))) {
-            verdict->why = globalview == 2 ? ReshapeGlobalMaybe : ReshapeGlobalView;
-            return 1;
-        }
+    if (globalview && reshapeCallWritesGlobal(call, cont)) {
+        verdict->why = globalview == 2 ? ReshapeGlobalMaybe : ReshapeGlobalView;
+        return 1;
     }
     return 0;
 }

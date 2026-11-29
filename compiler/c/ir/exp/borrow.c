@@ -217,6 +217,46 @@ void borrowAuto(INode **from, INode *totypedcl) {
     *from = (INode*)borrownode;
 }
 
+// Would borrowing as 'perm' from the '&uni' held in the place 'held' make a
+// reference that others contradict? Where the place is reached through a
+// reference that is not 'uni' ('*r' for an 'r & &uni List', or a '&mut &uni'),
+// others may reach the same '&uni': a second '&uni' from it would not be unique,
+// and a '&imm', which promises that nothing writes, would not hold either,
+// unless that reference is '&imm' itself.
+static int borrowUniHeldShared(INode *held, INode *perm) {
+    INode *wanted = itypeGetTypeDcl(perm);
+    if (wanted != (INode*)uniPerm && wanted != (INode*)immPerm)
+        return 0;
+    INode *link = iexpPathNonUniLink(held);
+    return link != NULL
+        && !(wanted == (INode*)immPerm && itypeGetTypeDcl(((RefNode*)link)->perm) == (INode*)immPerm);
+}
+
+// Is 'from' a '&uni' reference, slice or virtual reference held in a place that
+// others reach, so that 'perm' ('uni' or 'imm') cannot be had from it?
+int borrowUniSharedPlace(INode *from, INode *perm) {
+    if (!isExpNode(from) || !iexpIsLval(from))
+        return 0;
+    INode *type = iexpGetTypeDcl(from);
+    if (type->tag != RefTag && type->tag != ArrayRefTag && type->tag != VirtRefTag)
+        return 0;
+    RefNode *reftype = (RefNode*)type;
+    return itypeGetTypeDcl(reftype->region) == (INode*)borrowRef
+        && itypeGetTypeDcl(reftype->perm) == (INode*)uniPerm
+        && borrowUniHeldShared(from, perm);
+}
+
+// Where no reborrow can stand in for such a '&uni' -- a conversion to another
+// kind or type of reference, a pattern naming the permission, a method reached
+// by dispatch -- asking 'perm' of it is refused here. Reports and answers 1.
+int borrowUniSharedRefused(INode *from, INode *perm) {
+    if (!borrowUniSharedPlace(from, perm))
+        return 0;
+    errorMsgNode(from, ErrorBadPerm,
+        "Borrowed reference cannot obtain this permission: the `&uni` it comes from is held where others reach it, so it lends neither `&uni` nor `&imm`.");
+    return 1;
+}
+
 // Is 'from' a '&uni' reference (or '&uni' slice) held in a place, wanted as a
 // borrowed reference of the same kind: '&', '&mut', '&imm' ... or another
 // '&uni'? Handing it over borrows from it, a fresh and shorter loan, rather than
@@ -225,6 +265,9 @@ void borrowAuto(INode **from, INode *totypedcl) {
 // reference" (mem-permissions.html#recovery, "Getting a permission back"). That holds for a
 // '&uni' wanted as a '&uni' too (mem-borrowing.html#handle, "Passing a borrow on"). An
 // owning reference is not part of this: it is not a borrowed one.
+// Where borrowUniHeldShared says the borrow may not be made, the answer is no:
+// the '&uni' is then taken by value, a move out through a borrow, which flow
+// refuses (ErrorMoveOut).
 // Note: totypedcl has already done GetTypeDcl
 int borrowUniReborrows(INode *from, INode *totypedcl) {
     RefNode *fromtype = (RefNode*)iexpGetTypeDcl(from);
@@ -233,7 +276,8 @@ int borrowUniReborrows(INode *from, INode *totypedcl) {
         && fromtype->region == borrowRef
         && itypeGetTypeDcl(fromtype->perm) == (INode*)uniPerm
         && totype->tag == fromtype->tag && totype->region == borrowRef
-        && iexpIsLval(from);
+        && iexpIsLval(from)
+        && !borrowUniHeldShared(from, totype->perm);
 }
 
 // Rewrite the reference 'from' to the borrow '&perm *from', typed as a borrowed
@@ -275,6 +319,39 @@ static void borrowDerefOf(INode **from, INode *perm, INode *vtexp) {
 void borrowUniReborrow(INode **from, INode *totypedcl) {
     RefNode *totype = (RefNode*)totypedcl;
     borrowDerefOf(from, totype->perm, totype->vtexp);
+}
+
+// A variable the compiler makes to hold what a 'match' or the like looks at
+// ('match *m') asks for no permission of its own, so where the value is a '&uni'
+// that may not be borrowed from as one (borrowUniHeldShared), borrow from it with
+// what the path allows: '&mut' where every reference on the way writes, else '&'.
+// What the holder is then asked to do is checked against that.
+void borrowUniHeldLook(INode **from) {
+    INode *type = iexpGetTypeDcl(*from);
+    if (type->tag != RefTag && type->tag != ArrayRefTag && type->tag != VirtRefTag)
+        return;
+    RefNode *fromtype = (RefNode*)type;
+    if (fromtype->region != borrowRef || itypeGetTypeDcl(fromtype->perm) != (INode*)uniPerm
+        || !iexpIsLval(*from) || !borrowUniHeldShared(*from, fromtype->perm))
+        return;
+    borrowDerefOf(from, newPermUseNode(iexpReachWrites(*from) ? mutPerm : roPerm), fromtype->vtexp);
+}
+
+// 'x += y' where 'x' is a reference that moves, a sole owner or a '&uni' borrow:
+// the compound's rewrite takes its receiver into a temporary, which would move it
+// out of 'x'. The place it changes is what the reference refers to, as in
+// '*x = *x + y', so rewrite 'x' to the borrow '&mut *x', checked as one written
+// out is. A reference that copies, one that only reads, a lock, or a value not
+// held in a place is left as it is
+void borrowOpAssgnReferent(INode **from) {
+    if (iexpGetTypeDcl(*from)->tag != RefTag)
+        return;
+    RefNode *fromtype = (RefNode*)iexpGetTypeDcl(*from);
+    if (!itypeIsMove((INode*)fromtype) || permIsLock(fromtype->perm)
+        || !(permGetFlags(fromtype->perm) & MayWrite) || !iexpIsLval(*from))
+        return;
+    borrowOwnerLendRefused(*from, (INode*)mutPerm);   // reports; the borrow is made either way
+    borrowDerefOf(from, newPermUseNode(mutPerm), fromtype->vtexp);
 }
 
 // Is 'from' an owning reference that is the only holder of its value (a 'Uni',

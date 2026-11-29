@@ -2981,7 +2981,8 @@ judges none. An actor's state is an exception to what a place holds: the actors
 runtime hands it to the actor's collector wherever it keeps it (the `Arc` block it
 lives in, the raw move that makes it), so the placement rules ask
 `itypeHoldsTracedPlaced`, which passes over a struct that is an actor's state
-(`actorIsState`), where they would ask `itypeHoldsTraced`.
+(`actorIsState`), where they would ask `itypeHoldsTraced`. That walk and
+`itypeHoldsCollected`'s look at all of a type, however many structs it reaches.
 
 **An actor's own region is declared too,** with the built-in trait `ActorLocal`
 (a provisional name): `struct ActorGc is RegionRef, Traced, ActorLocal`, the

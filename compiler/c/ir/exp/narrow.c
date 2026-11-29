@@ -503,11 +503,11 @@ static void narrowAssumeVar(VarDclNode *var, StructNode *enumdcl, int shared, ui
         if (fact->possible == 0)
             fact->possible = narrowAll(fact->nvariants);
     }
-    // The loan walk is told of a test the name itself is narrowed by, and whether what is
-    // known after it rests on this test alone or on what was known before it too
-    if (!shared && test != NULL) {
+    // The loan walk is told of a test a name is narrowed by, and whether what is known
+    // after it rests on this test alone or on what was known before it too
+    if (test != NULL) {
         uint64_t all = narrowAll(fact->nvariants);
-        test->flags |= FlagNarrowTest;
+        test->flags |= shared ? FlagNarrowTest | FlagNarrowShared : FlagNarrowTest;
         if (fact->possible != (truth ? bits : all & ~bits) && fact->possible != all)
             test->flags |= FlagNarrowKeeps;
         else if (truth)

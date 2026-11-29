@@ -105,6 +105,11 @@ int itypeMayHoldStoredBorrow(INode *type);
 // borrow whose referent can hold a borrow.
 int itypeWritableBorrowDepth(INode *type, int most);
 
+// Does a value of this type hand over a writable borrow of a referent that may
+// hold a borrow of itself? 'link(&mut c)' may store the '&mut c' in 'c' only
+// where 'c' can hold it.
+int itypeHandsSelfBorrow(INode *type);
+
 // May a value of this type, dying, read a borrowed reference it holds: does
 // it hold one where a 'final' method can reach it? Rust's drop check, with
 // what a raw pointer reaches (a collection's elements) taken as finalized,
@@ -141,9 +146,8 @@ int itypeHoldsCollected(INode *type);
 // a collected reference (itypeHoldsCollected), one a stack's roots must find? An
 // Erased value does wherever a traced region that is not 'ActorLocal' is declared
 // (regionCollectedAnywhere). An actor-local reference is found from the actor's
-// state, never from a stack. Where the walk could not finish, yes. Roots only: a
-// type's trace, its record's Traced flag and a parked record's fields still ask
-// itypeHoldsTraced.
+// state, never from a stack. Roots only: a type's trace, its record's Traced
+// flag and a parked record's fields still ask itypeHoldsTraced.
 int itypeHoldsRooted(INode *type);
 
 // Does a value of this type hold a traced reference where a collector must find
@@ -152,6 +156,22 @@ int itypeHoldsRooted(INode *type);
 // rules ask this (regionTracedCheckAll): the Arc block an actor lives in, and
 // the raw move that makes its state, hold a state whose references are found.
 int itypeHoldsTracedPlaced(INode *type);
+
+// The structs a walk of a type has been into, however many the type reaches.
+// A walk that stopped for want of room would have to answer for what it had not
+// looked at, and "found nothing" lets a program through. Initialised before the
+// walk and freed after it
+typedef struct {
+    INode **types;          // 'first' until it is full, then a block of its own
+    uint32_t cnt;
+    uint32_t max;
+    INode *first[64];
+} ItypeSeen;
+
+void itypeSeenInit(ItypeSeen *seen);
+// Note that the walk is into 'type'; 0 where it has been already
+int itypeSeenAdd(ItypeSeen *seen, INode *type);
+void itypeSeenFree(ItypeSeen *seen);
 
 // Does a value of this type hold an atomic value where it sits: a struct
 // declaring 'AtomicValue', or a tuple, array, struct or enum holding one inline

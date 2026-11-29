@@ -220,6 +220,10 @@ TypeCompare refvirtMatches(RefNode *to, RefNode *from, SubtypeConstraint constra
 // Return a type that is the supertype of both type nodes, or NULL if none found
 INode *refFindSuper(INode *type1, INode *type2);
 
+// What a refused meet of two references adds where their types share a base
+// trait, or "" for any other pair of types they are
+const char *refNoSuperWhy(char *buf, size_t size, INode *type1, INode *type2);
+
 // The type two references differing only in permission meet as, or NULL
 INode *refPermJoin(INode *type1, INode *type2);
 

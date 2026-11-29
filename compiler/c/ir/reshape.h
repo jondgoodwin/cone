@@ -24,7 +24,9 @@
  *   of a list that holds its elements, 'cont' is that one value: an argument reaches it
  *   by reaching that struct (the owner), or by a reference to a 'cont'; a 'cont' that
  *   another struct holds is another value. A reference that is read-only (`&`, `&imm`) cannot write what
- *   it reaches, and a value this function owns whole is nobody else's;
+ *   it reaches, and a value this function owns whole is nobody else's; except what is reached past a
+ *   shared 'mut' owner ('Rc[mut]') or a writable borrow held within what is handed over ('& &mut'),
+ *   which can be copied out of either and written through;
  * - or it is a mutable virtual call, through a '&<mut Trait' receiver (a '&<mut fn' called is
  *   one): the type behind it is hidden, and the trait method's declared 'self: &mut Trait' names
  *   no fields, so the call is asked of the virtual reference it was made through, which could
@@ -74,11 +76,13 @@ enum ReshapeReach {
     ReachBorrowed = 2,      // through some reference, pointer or owner
     ReachVirtual = 4,       // through a virtual reference, which could be anything (not one marked '+ ShapeKeeping': nothing a call through it does reshapes what the caller reaches)
     ReachGaveUp = 8,        // the type graph was too large to follow: taken as reaching
-    ReachOwned = 16         // set beside ReachBorrowed when every reference on the way owns what it points at ('Uni', 'Rc', 'Arc')
+    ReachOwned = 16,        // set beside ReachBorrowed when every reference on the way owns what it points at ('Uni', 'Rc', 'Arc')
+    ReachSharedOwner = 32   // set beside the others when a shared 'mut' owner ('Rc[mut]'), or a writable borrow held within the type asked of, was passed through on the way
 };
 
 // Can a value of 'type' reach a value of the struct 'cont'? 'writable' asks only
-// of what can be written: a read-only reference (`&`, `&imm`) is not followed.
+// of what can be written: a read-only reference (`&`, `&imm`) is followed only to what
+// it holds that can still be written (writable borrows, shared 'mut' owners).
 unsigned reshapeReach(INode *type, INode *cont, int writable);
 
 // '*&x' is 'x': what the expression 'e' names once each dereference of a borrow
@@ -128,6 +132,10 @@ int reshapeOwnerAbove(INode *cont, INode *recvtype);
 // any global can reach a collection type decides whether a call that is handed
 // nothing reaching it still needs asking about
 void reshapeNoteGlobal(VarDclNode *var);
+// A global whose type is established and not yet noted, while what its layout
+// queued is checked; and the note of every such one, early
+void reshapeGlobalUnderWay(VarDclNode *var);
+void reshapeNoteUnderWay(void);
 int reshapeGlobalsReach(INode *cont);
 int reshapeMutGlobalsReach(INode *cont);
 // The globals noted so far, for a check that must name every type one can reach
@@ -155,6 +163,10 @@ typedef struct {
 // A call no borrow is asked of: an intrinsic, an init, or one through a virtual
 // reference marked '+ ShapeKeeping'
 int reshapeCallExempt(FnCallNode *call);
+
+// May this call store over a value of 'cont' through a global: what a borrow into a 'var' global
+// asks of every call (reshapeCall's 'globalview'). Unknown code is taken to
+int reshapeCallWritesGlobal(FnCallNode *call, INode *cont);
 
 // Could this call reshape a value of the struct 'cont'? 'meth' is the method it
 // calls when its first argument is the receiver (else NULL); 'recvunique' says

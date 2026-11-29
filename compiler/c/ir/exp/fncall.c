@@ -3394,6 +3394,25 @@ int fnCallLowerTraitMethod(TypeCheckState *pstate, FnCallNode *callnode, INode *
     if (objtype->tag != RefTag)
         return 0;
 
+    // A '&uni' held where others reach it, through references that write, is
+    // given to the method as no more than 'self' declares: refused where that is
+    // '&uni' or '&imm', else borrowed '&mut' for the dispatch. (Through one that
+    // only reads, the conversion below is refused already.)
+    if (borrowUniSharedPlace(callnode->objfn, (INode*)uniPerm) && iexpReachWrites(callnode->objfn)) {
+        INode *method = foundnode->tag == AliasDclTag ? aliasDclResolve(foundnode) : foundnode;
+        if (method->tag == FnDclTag) {
+            FnSigNode *sig = (FnSigNode*)((FnDclNode*)method)->vtype;
+            INode *selftype = sig->parms->used > 0 ? itypeGetTypeDcl(((IExpNode*)nodesGet(sig->parms, 0))->vtype) : NULL;
+            if (selftype && selftype->tag == RefTag
+                && borrowUniSharedRefused(callnode->objfn, ((RefNode*)selftype)->perm)) {
+                callnode->vtype = errorType;
+                return 1;
+            }
+        }
+        borrowUniHeldLook(&callnode->objfn);
+        objtype = (RefNode*)iexpGetTypeDcl(callnode->objfn);
+    }
+
     // Build '&<perm Trait' and let coercion decide whether it is reachable
     RefNode *vreftype = newRefNodeFull(VirtRefTag, (INode*)callnode, (INode*)borrowRef,
                                        objtype->perm, objtype->vtexp);
@@ -3461,9 +3480,22 @@ int fnCallLowerOverloadFn(TypeCheckState *pstate, FnCallNode **nodep) {
     return 1;
 }
 
+// Is 'place' a local variable or parameter that may be given a new value, named
+// as it is declared: what 'x = x + y' may move out of and then store into, as no
+// field, element, reference's referent or global may be
+static int fnCallIsWritableLocal(INode *place) {
+    if (!isNameUseNode(place) || !isExpNode(place))
+        return 0;
+    VarDclNode *var = (VarDclNode*)((NameUseNode*)place)->dclnode;
+    return var && var->tag == VarDclTag && var->scope > 0 && !(var->flags & FlagStatic)
+        && (permGetFlags(var->perm) & MayWrite) && iexpGetTypeDcl(place)->tag != RefTag
+        && itypeIsSame(((IExpNode*)place)->vtype, var->vtype);
+}
+
 // Lower opassign method for method-based types
 void fnCallOpAssgn(TypeCheckState *pstate, FnCallNode **nodep) {
     FnCallNode *callnode = *nodep;
+    INode *place = callnode->objfn;
     INode *objtype = iexpGetTypeDcl(callnode->objfn);
     assert(isNameUseNode(callnode->methfld));
     NameUseNode *methfld = (NameUseNode*)callnode->methfld;
@@ -3495,6 +3527,10 @@ void fnCallOpAssgn(TypeCheckState *pstate, FnCallNode **nodep) {
         callnode->vtype = errorType;
         return;
     }
+
+    // A receiver that is a reference which moves, written so or left by
+    // borrowing '*x', is lent, not moved into 'tmp'
+    borrowOpAssgnReferent(&callnode->objfn);
 
     // An operand holding an 'await', 'x += await f()', is made first, into a
     // local of the rewrite: the seam comes before the place is borrowed, so the
@@ -3534,15 +3570,46 @@ void fnCallOpAssgn(TypeCheckState *pstate, FnCallNode **nodep) {
     INode *dereflval = (INode *)tmpname;
     derefInject(&dereflval);
     inodeLexCopy(dereflval, (INode*)callnode);
-    AssignNode *tmpassgn = newAssignNode(NormalAssign, dereflval, (INode*)callnode);
+    // The result is stored back, so it must be what the place holds
+    INode *sum = (INode*)callnode;
+    if (callnode->vtype != errorType && !iexpCoerce(&sum, ((IExpNode*)dereflval)->vtype)) {
+        errorMsgNode((INode*)callnode, ErrorInvType,
+            "`%s` stores what %s's method `%s` gives back into the place it changes, and `%s` gives %s, not the place's %s.",
+            &methsym->namestr, itypeName(objtype), &basesym->namestr, &basesym->namestr,
+            itypeName(callnode->vtype), itypeName(((IExpNode*)dereflval)->vtype));
+        *((INode**)nodep) = newErrorNode((INode*)callnode);
+        return;
+    }
+    // A '+' that takes 'self' by value consumes what the place holds. A local
+    // may be consumed and then given the result, so it is written as
+    // 'x = x + y'; no other place may, and keeps 'tmp', through which the value
+    // cannot move out
+    INode *target = dereflval;
+    int byvalue = callnode->args && callnode->args->used > 0 && nodesGet(callnode->args, 0) == derefvar
+        && iexpIsMove(derefvar) && fnCallIsWritableLocal(place);
+    if (byvalue) {
+        NameUseNode *self = newNameUseNode(((NameUseNode*)place)->namesym);
+        *self = *(NameUseNode*)place;
+        nodesGet(callnode->args, 0) = (INode*)self;
+        NameUseNode *stored = newNameUseNode(((NameUseNode*)place)->namesym);
+        *stored = *(NameUseNode*)place;
+        target = (INode*)stored;
+        VarDclNode *var = (VarDclNode*)stored->dclnode;
+        if (var->nwrites < 255)
+            ++var->nwrites;
+        narrowAssigned(target, sum);
+    }
+    AssignNode *tmpassgn = newAssignNode(NormalAssign, target, sum);
     inodeLexCopy((INode*)tmpassgn, (INode*)callnode);
+    tmpassgn->vtype = ((IExpNode*)sum)->vtype;
     BlockNode *blk = newBlockNode();
     inodeLexCopy((INode*)blk, (INode*)callnode);
-    blk->vtype = callnode->vtype;
-    blk->flags |= FlagKeepTemps;
+    blk->vtype = ((IExpNode*)sum)->vtype;
+    blk->flags |= FlagKeepTemps | FlagOpAssgnBlk;
     if (operand)
         nodesAdd(&blk->stmts, (INode*)operand);
-    nodesAdd(&blk->stmts, (INode*)tmpvar);
+    if (!byvalue)
+        nodesAdd(&blk->stmts, (INode*)tmpvar);
     nodesAdd(&blk->stmts, (INode*)tmpassgn);
     *((INode**)nodep) = (INode*)blk;
 }
@@ -5056,6 +5123,9 @@ static void fnCallOpAssgnMacro(TypeCheckState *pstate, FnCallNode **nodep, Macro
     INode *objtype = iexpGetTypeDcl(callnode->objfn);
     if (objtype->tag != RefTag)
         borrowMutRef(&callnode->objfn, objtype, newPermUseNode(mutPerm));
+    // A receiver that is a reference which moves, written so or left by
+    // borrowing '*x', is lent, not moved into 'tmp'
+    borrowOpAssgnReferent(&callnode->objfn);
     VarDclNode *tmpvar = newVarDclFull(tempName, VarDclTag, ((IExpNode*)callnode->objfn)->vtype, (INode*)immPerm, callnode->objfn);
     inodeLexCopy((INode*)tmpvar, (INode*)callnode);
     // Built checked, as its initializer is: the expansion's 'self' is a use of
@@ -5093,7 +5163,7 @@ static void fnCallOpAssgnMacro(TypeCheckState *pstate, FnCallNode **nodep, Macro
     BlockNode *blk = newBlockNode();
     inodeLexCopy((INode*)blk, (INode*)callnode);
     blk->vtype = ((IExpNode*)sum)->vtype;
-    blk->flags |= FlagKeepTemps;
+    blk->flags |= FlagKeepTemps | FlagOpAssgnBlk;
     nodesAdd(&blk->stmts, (INode*)tmpvar);
     nodesAdd(&blk->stmts, (INode*)tmpassgn);
     *((INode**)nodep) = (INode*)blk;
@@ -6625,6 +6695,7 @@ void fnCallFlow(FlowState *fstate, FnCallNode **nodep) {
     flowGateCall(fstate, node->args);
     flowGateShape(fstate, node);
     flowGateLent(fstate, node);
+    flowGateHeld(fstate, node->args, 1);
     // Where this walk is a module's 'init', what a function of the module it
     // calls reads counts as read here
     modInitCall(fstate, node);

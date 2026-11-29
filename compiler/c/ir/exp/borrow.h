@@ -20,6 +20,10 @@ int borrowOwnerLendRefused(INode *owner, INode *perm);
 // Inject a borrow mutable node on some node (expected to be an lval)
 void borrowMutRef(INode **node, INode* type, INode *perm);
 
+// Rewrite the receiver of a compound assignment that is a reference which moves
+// (a sole owner, a '&uni') to the borrow '&mut *x', so that it is not moved
+void borrowOpAssgnReferent(INode **from);
+
 // Inject a typed borrow of the temporary at 'node' ('make().get()', for a
 // method taking 'self: &'), with the lifetime 'scope' (borrowTempScope): it is
 // reached through nothing else, so any permission may be asked
@@ -56,6 +60,16 @@ int borrowUniReborrows(INode *from, INode *totypedcl);
 
 // Borrow from such a '&uni' reference by rewriting it to the reborrow '&mut *from'
 void borrowUniReborrow(INode **from, INode *totypedcl);
+
+// A compiler-made holder of a '&uni' that may not be borrowed from as one takes
+// '&mut' or '&' of it, as the path allows
+void borrowUniHeldLook(INode **from);
+
+// Is 'from' a '&uni' held where others reach it, so 'perm' cannot be had from it?
+int borrowUniSharedPlace(INode *from, INode *perm);
+
+// Refuse, with ErrorBadPerm, asking 'perm' of such a '&uni' where no reborrow is made
+int borrowUniSharedRefused(INode *from, INode *perm);
 
 // Is 'from' a sole owning reference in a place, wanted as a '&uni' borrowed reference?
 int borrowOwnerLendsUni(INode *from, INode *totypedcl);

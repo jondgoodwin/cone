@@ -62,6 +62,19 @@ holding an `await` is made first, into a local of the rewrite, so that the
 place is borrowed, read and written after the seam
 ([Flow](../phases/flow.md), "A seam"). `<->` is a `SwapNode`, its own thing.
 
+The rewrite keeps what `x = x + e` does with one reach of `x`:
+
+- The block carries `FlagOpAssgnBlk`. Its value is what the store left in the
+  place, so of a move type it is no temporary: `flowIsTemp` answers no, and no
+  statement's end finalizes it under the place.
+- A receiver that is a reference which moves (a sole owner, a `&uni`) is not
+  taken into `tmp`: `borrowOpAssgnReferent` rewrites it to `&mut *x`, and what
+  changes is what it refers to.
+- The result is coerced to the place's type, or is `ErrorInvType`.
+- A `+` that takes `self` by value, of a move type, on a local that may be
+  written is written as `x = x.+(e)`, with no `tmp`. Any other place keeps
+  `tmp`, and flow refuses the move out through it (`ErrorMoveOut`).
+
 ## Parse
 
 `parseAssign` is the loosest binding level and does **not** loop — it recurses
@@ -194,6 +207,13 @@ return type was written as a name for the tuple carries that name as its type.
 `iexpGetTypeDcl`.
 
 ## Flow
+
+**What a store gives stays in its target.** A `NormalAssign`, and a block
+carrying `FlagOpAssgnBlk`, gives the value the target now holds, so a move type
+is not taken from it: `flowMoveSource`, which every taker of a value reaches,
+refuses it (`flowGivesStored`, `ErrorMove`), and refuses a move out through it
+too. A loop's final expression loops back, so nothing takes it and it is let
+through. `:=` gives the value it replaced, which has no other holder.
 
 `assignFlow` mirrors the same two-by-two, and the work is in `assignlvalrtype`,
 which every path calls. `assignSingleFlow` first moves or copies the value out

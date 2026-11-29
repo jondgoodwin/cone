@@ -157,6 +157,59 @@ struct BridgeRing {
 // a loop are that loop's edges and keep their values ("crease" too); every
 // other side of the band is new, 0 in every edge channel.
 pub fn bridgeLoops(m: &PolyMesh, loops: &Array[u32], cuts: u32, smoothness: f32) PolyMesh {
+  var none = List[String]();
+  bridgeCore(m, loops, &List[u32](), cuts, smoothness, &mut none)
+}
+
+// 'bridgeLoops' with the points of the two loops paired where the caller says
+// (SolidWorks' loft connectors, Fusion's point mapping). 'matches' is a flat
+// list of vertex pairs (a0, b0, a1, b1, ...): each names a vertex on one loop of
+// a bridged pair and one on the other (either way round), and applies to the
+// pair of loops holding both. A pair of loops with no match is bridged exactly
+// as 'bridgeLoops' bridges it, bit for bit.
+//
+// A loop pair with K >= 1 matches: the first loop starts at its first match's
+// vertex (not at its named vertex), the second at that match's partner (this
+// replaces the best-matching start). Each loop's own fractions of length fA and
+// fB are measured from those starts, as above. Match k sits at the shared
+// parameter u_k = (fA + fB) / 2, u_0 = 0 and u_K = 1 closing the loop; a vertex
+// between matches k and k + 1 takes u = u_k + (u_{k+1} - u_k) (f - f_k) /
+// (f_{k+1} - f_k) from its own loop's f, so each loop is stretched piecewise
+// linearly with its matches on the shared u's. The columns are the union of
+// both loops' u's, and everything after is the band of 'bridgeLoops' on u (so a
+// matched pair has one u on both loops, shares a column, and is a quad, never a
+// triangle). Loops of one count too are paired by u, never vertex to vertex.
+// With one match and loops of different counts the result is 'bridgeLoops'' for
+// that start, bit for bit.
+//
+// Refusals are lines in 'problems' beginning "bridgeLoopsMatched: ", and the
+// loop pair concerned is left unbridged (the others are still bridged): a
+// match with a vertex on no loop of the call (the other vertex's pair, if any,
+// is left), the two vertices on loops of different pairs (both left), both on
+// one loop, two matches sharing a vertex (named), and matches that cross (their
+// order round the second loop, in its bridging direction, is not the first
+// loop's; the line names the two matches, counted from 0 in the list). A
+// 'matches' of odd length refuses the whole call: the line, and an unchanged
+// copy of the mesh. A loop pair 'bridgeLoops' would skip (a loop used before,
+// fewer than 3 vertices) is skipped silently, matches or not. Nothing else is
+// reported.
+pub fn bridgeLoopsMatched(m: &PolyMesh, loops: &Array[u32], matches: &Array[u32], cuts: u32, smoothness: f32,
+    problems: &mut List[String]) PolyMesh {
+  var flat = List[u32].withCapacity(matches.len);
+  var i = 0usize;
+  while i < matches.len {
+    flat.push(matches[i]);
+    i = i + 1usize;
+  }
+  if flat.len() % 2usize == 1usize {
+    return dsRefused(m, problems, "bridgeLoopsMatched", "matches has an odd length");
+  }
+  bridgeCore(m, loops, &flat, cuts, smoothness, problems)
+}
+
+// The one core of both: 'matches' is empty for 'bridgeLoops'
+fn bridgeCore(m: &PolyMesh, loops: &Array[u32], matches: &List[u32], cuts: u32, smoothness: f32,
+    problems: &mut List[String]) PolyMesh {
   let nv = m.positions.len();
   let nf = m.fHalfedge.len();
   var pos = List[Vec3].withCapacity(nv);
@@ -198,11 +251,19 @@ pub fn bridgeLoops(m: &PolyMesh, loops: &Array[u32], cuts: u32, smoothness: f32)
     v = v + 1usize;
   }
 
+  var refused = List[bool]();
+  var quads = List[u32]();
+  if matches.len() > 0usize { matchPairs(m, loops, matches, &mut refused, &mut quads, problems); }
+
   var p = 0usize;
   while p + 1usize < loops.len {
     let ha = holeHalfedges(m, loops[p]);
     let hb = holeHalfedges(m, loops[p + 1usize]);
     var ok = ha.len() >= 3usize && hb.len() >= 3usize;
+    let q = p / 2usize;
+    let pairHas = quadsOf(&quads, q) > 0usize;
+    let pairRefused = q < refused.len() && *refused[q];
+    if pairRefused { ok = false; }
     var onA = List[bool].withCapacity(nv);
     var onB = List[bool].withCapacity(nv);
     v = 0usize;
@@ -225,13 +286,20 @@ pub fn bridgeLoops(m: &PolyMesh, loops: &Array[u32], cuts: u32, smoothness: f32)
       onB.set(w, true);
       i = i + 1usize;
     }
+    var ia = List[usize]();
+    var ib = List[usize]();
+    if ok && pairHas {
+      var no = List[u32]();
+      matchIndices(m, &ha, &hb, &quads, q, &mut ia, &mut ib, &mut no);
+      if matchesCross(ha.len(), hb.len(), &ia, &ib, &no, problems) { ok = false; }
+    }
     if ok {
       i = 0usize;
       while i < nv {
         if *onA[i] || *onB[i] { used.set(i, true); }
         i = i + 1usize;
       }
-      bridgePair(m, &ha, &hb, &onA, &onB, cuts, smoothness, &mut pos, &mut vSrc, &mut wSrc, &mut wVal,
+      bridgePair(m, &ha, &hb, &onA, &onB, &ia, &ib, cuts, smoothness, &mut pos, &mut vSrc, &mut wSrc, &mut wVal,
         &mut counts, &mut idx, &mut cSrc, &mut eSrc, &mut fSrc, &mut bandUvs);
     }
     p = p + 2usize;
@@ -328,12 +396,254 @@ fn loopPositions(m: &PolyMesh, verts: &List[u32]) List[Vec3] {
   out
 }
 
+// ---- 'bridgeLoopsMatched': the matches ----
+
+// The start of a refusal line about match k
+fn matchHead(k: usize, a: u32, b: u32) String {
+  var s = String.from("bridgeLoopsMatched: match ");
+  s.appendUInt(u64.from(k));
+  s.append(" (");
+  s.appendUInt(u64.from(a));
+  s.append(", ");
+  s.appendUInt(u64.from(b));
+  s.append("): ");
+  s
+}
+
+// Sorts out the matches by the loop pair they belong to. 'refused' gets one
+// flag per loop pair (set where a match is refused); 'quads' gets four values
+// per good match: the pair, its vertex on the pair's first loop, its vertex on
+// the second, and the match's number in the list
+fn matchPairs(m: &PolyMesh, loops: &Array[u32], matches: &List[u32], refused: &mut List[bool],
+    quads: &mut List[u32], problems: &mut List[String]) {
+  let nv = m.positions.len();
+  let np = loops.len / 2usize;
+  var q = 0usize;
+  while q < np {
+    refused.push(false);
+    q = q + 1usize;
+  }
+  // Each vertex's loop: 2 pair + side (0 first loop, 1 second), the first
+  // pair to hold it
+  var loopOf = List[u32].withCapacity(nv);
+  var seen = List[u32].withCapacity(nv);
+  var i = 0usize;
+  while i < nv {
+    loopOf.push(NoIndex);
+    seen.push(NoIndex);
+    i = i + 1usize;
+  }
+  q = 0usize;
+  while q < np {
+    var side = 0usize;
+    while side < 2usize {
+      let hs = holeHalfedges(m, loops[2usize * q + side]);
+      var j = 0usize;
+      while j < hs.len() {
+        let w = usize.from(m.fromVertex(*hs[j]));
+        if *loopOf[w] == NoIndex { loopOf.set(w, u32.from(2usize * q + side)); }
+        j = j + 1usize;
+      }
+      side = side + 1usize;
+    }
+    q = q + 1usize;
+  }
+  // Two matches sharing a vertex
+  let nm = matches.len() / 2usize;
+  var bad = List[bool].withCapacity(nm);
+  var k = 0usize;
+  while k < nm {
+    var isBad = false;
+    var side = 0usize;
+    while side < 2usize {
+      let x = *matches[2usize * k + side];
+      if usize.from(x) < nv {
+        let was = *seen[usize.from(x)];
+        if was == NoIndex {
+          seen.set(usize.from(x), u32.from(k));
+        } else if was != u32.from(k) {
+          var s = String.from("bridgeLoopsMatched: matches ");
+          s.appendUInt(u64.from(was));
+          s.append(" and ");
+          s.appendUInt(u64.from(k));
+          s.append(" share vertex ");
+          s.appendUInt(u64.from(x));
+          problems.push(s);
+          isBad = true;
+          let c = *loopOf[usize.from(x)];
+          if c != NoIndex { refused.set(usize.from(c) / 2usize, true); }
+        }
+      }
+      side = side + 1usize;
+    }
+    bad.push(isBad);
+    k = k + 1usize;
+  }
+  k = 0usize;
+  while k < nm {
+    if !*bad[k] {
+      let a = *matches[2usize * k];
+      let b = *matches[2usize * k + 1usize];
+      let ca = if usize.from(a) < nv {*loopOf[usize.from(a)]} else {NoIndex};
+      let cb = if usize.from(b) < nv {*loopOf[usize.from(b)]} else {NoIndex};
+      if ca == NoIndex || cb == NoIndex {
+        var s = matchHead(k, a, b);
+        s.append("vertex ");
+        s.appendUInt(u64.from(if ca == NoIndex {a} else {b}));
+        s.append(" is on no loop being bridged");
+        problems.push(s);
+        let c = if ca == NoIndex {cb} else {ca};
+        if c != NoIndex { refused.set(usize.from(c) / 2usize, true); }
+      } else if ca / 2u32 != cb / 2u32 {
+        var s = matchHead(k, a, b);
+        s.append("the vertices are on loops of different pairs");
+        problems.push(s);
+        refused.set(usize.from(ca) / 2usize, true);
+        refused.set(usize.from(cb) / 2usize, true);
+      } else if ca == cb {
+        var s = matchHead(k, a, b);
+        s.append("both vertices are on one loop");
+        problems.push(s);
+        refused.set(usize.from(ca) / 2usize, true);
+      } else {
+        quads.push(ca / 2u32);
+        quads.push(if ca % 2u32 == 0u32 {a} else {b});
+        quads.push(if ca % 2u32 == 0u32 {b} else {a});
+        quads.push(u32.from(k));
+      }
+    }
+    k = k + 1usize;
+  }
+}
+
+// How many good matches loop pair q holds
+fn quadsOf(quads: &List[u32], q: usize) usize {
+  var n = 0usize;
+  var t = 0usize;
+  while t < quads.len() {
+    if usize.from(*quads[t]) == q { n = n + 1usize; }
+    t = t + 4usize;
+  }
+  n
+}
+
+// Where x is in the loop (its length when it is not)
+fn indexIn(vs: &List[u32], x: u32) usize {
+  var i = 0usize;
+  while i < vs.len() {
+    if *vs[i] == x { return i; }
+    i = i + 1usize;
+  }
+  vs.len()
+}
+
+// Loop pair q's matches as indices round the first loop's order (as
+// 'loopFaceSides' gives it) and the second's, in the list's order, with their
+// numbers in the list
+fn matchIndices(m: &PolyMesh, ha: &List[u32], hb: &List[u32], quads: &List[u32], q: usize, ia: &mut List[usize],
+    ib: &mut List[usize], no: &mut List[u32]) {
+  var av = List[u32]();
+  var aSides = List[u32]();
+  loopFaceSides(m, ha, true, &mut av, &mut aSides);
+  var bv = List[u32]();
+  var bSides = List[u32]();
+  loopFaceSides(m, hb, false, &mut bv, &mut bSides);
+  var t = 0usize;
+  while t + 3usize < quads.len() {
+    if usize.from(*quads[t]) == q {
+      ia.push(indexIn(&av, *quads[t + 1usize]));
+      ib.push(indexIn(&bv, *quads[t + 2usize]));
+      no.push(*quads[t + 3usize]);
+    }
+    t = t + 4usize;
+  }
+}
+
+// The matches counted from the first one on each loop (so the first is at 0 on
+// both), in the first loop's order: their indices ra, rb and numbers rn
+fn orderMatches(na: usize, nb: usize, ia: &List[usize], ib: &List[usize], no: &List[u32], ra: &mut List[usize],
+    rb: &mut List[usize], rn: &mut List[u32]) {
+  var i = 0usize;
+  while i < ia.len() {
+    ra.push((*ia[i] + na - *ia[0usize]) % na);
+    rb.push((*ib[i] + nb - *ib[0usize]) % nb);
+    rn.push(*no[i]);
+    var j = i;
+    while j > 0usize && *ra[j - 1usize] > *ra[j] {
+      let ta = *ra[j - 1usize];
+      ra.set(j - 1usize, *ra[j]);
+      ra.set(j, ta);
+      let tb = *rb[j - 1usize];
+      rb.set(j - 1usize, *rb[j]);
+      rb.set(j, tb);
+      let tn = *rn[j - 1usize];
+      rn.set(j - 1usize, *rn[j]);
+      rn.set(j, tn);
+      j = j - 1usize;
+    }
+    i = i + 1usize;
+  }
+}
+
+// Whether a loop pair's matches cross: taken in the first loop's order they
+// must also run on round the second. The first pair out of order is named in a
+// line.
+fn matchesCross(na: usize, nb: usize, ia: &List[usize], ib: &List[usize], no: &List[u32],
+    problems: &mut List[String]) bool {
+  var ra = List[usize]();
+  var rb = List[usize]();
+  var rn = List[u32]();
+  orderMatches(na, nb, ia, ib, no, &mut ra, &mut rb, &mut rn);
+  var k = 1usize;
+  while k < ra.len() {
+    if *rb[k] < *rb[k - 1usize] {
+      var s = String.from("bridgeLoopsMatched: matches ");
+      s.appendUInt(u64.from(*rn[k - 1usize]));
+      s.append(" and ");
+      s.appendUInt(u64.from(*rn[k]));
+      s.append(" cross: their order round the second loop is not the first loop's");
+      problems.push(s);
+      return true;
+    }
+    k = k + 1usize;
+  }
+  false
+}
+
+// A loop's n fractions (and then 1) stretched piecewise linearly so that its
+// matches r (indices, ascending, the first 0) land on the shared u's: a vertex
+// between matches k and k + 1 gets u_k + (u_{k+1} - u_k) (f - f_k) /
+// (f_{k+1} - f_k), the stretch after the last ending at index n, fraction 1, u 1
+fn matchedFractions(fr: &List[f32], n: usize, r: &List[usize], u: &List[f32]) List[f32] {
+  var out = List[f32].withCapacity(n + 1usize);
+  let k = r.len();
+  var s = 0usize;
+  var j = 0usize;
+  while j < n {
+    while s + 1usize < k && *r[s + 1usize] <= j {
+      s = s + 1usize;
+    }
+    let u0 = *u[s];
+    if j == *r[s] {
+      out.push(u0);
+    } else {
+      let f0 = *fr[*r[s]];
+      let f1 = *fr[if s + 1usize < k {*r[s + 1usize]} else {n}];
+      let u1 = if s + 1usize < k {*u[s + 1usize]} else {1.};
+      if f1 > f0 { out.push(u0 + (u1 - u0) * (*fr[j] - f0) / (f1 - f0)); } else { out.push(u0); }
+    }
+    j = j + 1usize;
+  }
+  out.push(1.);
+  out
+}
+
 // One pair's band: its rings and faces added to the lists 'bridgeLoops'
 // assembles from
-fn bridgePair(m: &PolyMesh, ha: &List[u32], hb: &List[u32], onA: &List[bool], onB: &List[bool], cuts: u32,
-    smoothness: f32, pos: &mut List[Vec3], vSrc: &mut List[u32], wSrc: &mut List[u32], wVal: &mut List[f32],
-    counts: &mut List[u32], idx: &mut List[u32], cSrc: &mut List[u32], eSrc: &mut List[u32], fSrc: &mut List[u32],
-    bandUvs: &mut List[Vec2]) {
+fn bridgePair(m: &PolyMesh, ha: &List[u32], hb: &List[u32], onA: &List[bool], onB: &List[bool], ia: &List[usize],
+    ib: &List[usize], cuts: u32, smoothness: f32, pos: &mut List[Vec3], vSrc: &mut List[u32], wSrc: &mut List[u32],
+    wVal: &mut List[f32], counts: &mut List[u32], idx: &mut List[u32], cSrc: &mut List[u32], eSrc: &mut List[u32],
+    fSrc: &mut List[u32], bandUvs: &mut List[Vec2]) {
   var av = List[u32]();
   var aSides = List[u32]();
   loopFaceSides(m, ha, true, &mut av, &mut aSides);
@@ -342,14 +652,46 @@ fn bridgePair(m: &PolyMesh, ha: &List[u32], hb: &List[u32], onA: &List[bool], on
   loopFaceSides(m, hb, false, &mut bv0, &mut bSides0);
   let na = av.len();
   let nb = bv0.len();
-  let byIndex = na == nb;
+  // With matches ('ia', 'ib': their indices round each loop, the first match
+  // first) the first loop starts at the first match, and the pairing is by u
+  let matched = ia.len() > 0usize;
+  let byIndex = na == nb && !matched;
+  if matched {
+    let avR = rotated(&av, *ia[0usize]);
+    let aSidesR = rotated(&aSides, *ia[0usize]);
+    av = avR;
+    aSides = aSidesR;
+  }
   let apos = loopPositions(m, &av);
-  let s = bestStart(&apos, &loopPositions(m, &bv0), byIndex);
+  let s = if matched {*ib[0usize]} else {bestStart(&apos, &loopPositions(m, &bv0), byIndex)};
   let bv = rotated(&bv0, s);
   let bSides = rotated(&bSides0, s);
   let bpos = loopPositions(m, &bv);
-  let frA = loopFractions(&apos, true);
-  let frB = loopFractions(&bpos, true);
+  var frA = loopFractions(&apos, true);
+  var frB = loopFractions(&bpos, true);
+  if matched {
+    var ra = List[usize]();
+    var rb = List[usize]();
+    var rn = List[u32]();
+    var no = List[u32]();
+    var k = 0usize;
+    while k < ia.len() {
+      no.push(u32.from(k));
+      k = k + 1usize;
+    }
+    orderMatches(na, nb, ia, ib, &no, &mut ra, &mut rb, &mut rn);
+    // Match k at the mean of its two loops' fractions
+    var us = List[f32]();
+    k = 0usize;
+    while k < ra.len() {
+      us.push((*frA[*ra[k]] + *frB[*rb[k]]) / 2.);
+      k = k + 1usize;
+    }
+    let newA = matchedFractions(&frA, na, &ra, &us);
+    let newB = matchedFractions(&frB, nb, &rb, &us);
+    frA = newA;
+    frB = newB;
+  }
   let dA = outward(m, &av, onA);
   let dB = outward(m, &bv, onB);
 

@@ -330,6 +330,13 @@ int loanThroughSharedOwner(uint32_t loan);
 // through a shared owner from that argument, 'n' telling the containers of one argument apart
 uint32_t loanMakeReach(INode *site, uint32_t n, uint32_t base);
 
+// Is the loan a 'mut' borrow of a place reached as 'uni', which leaves it writable by its
+// own name? Is it of a place reached through a shared path that writes by it? And the second
+// loan beside such a 'base' for a container its place owns
+int loanLeavesWriters(uint32_t loan);
+int loanSharedWriters(uint32_t loan);
+uint32_t loanMakeOwned(INode *site, uint32_t n, uint32_t base);
+
 // A call to this function, whose signature names no lifetime, was passed the
 // borrow that made this loan, and its result carries it by that unannotated
 // rule: name the signature where a holder's use is refused
@@ -457,6 +464,13 @@ INode *loanShapeContainer(uint32_t loan);
 void loanShapeOwnerSet(uint32_t loan, INode *owner, int byvalue);
 INode *loanShapeOwner(uint32_t loan);
 int loanShapeOwnerByValue(uint32_t loan);
+// The type of the expression the loan was made at (a borrow's reference type), or NULL
+INode *loanSiteType(uint32_t loan);
+// Is the loan of what the caller lent through a parameter, which has no place here?
+int loanFromCaller(uint32_t loan);
+// Make a loanMakeReach clone of such a loan an alias loan, which the shape check asks of
+// every store and call, as it does one of this function's own
+void loanReachAsAlias(uint32_t loan);
 int loanShapeInFlight(uint32_t loan);
 int loanShapeSamePlace(uint32_t loan, Place *pl);
 int loanShapeDisjoint(uint32_t loan, Place *pl);
@@ -495,6 +509,14 @@ void loanFlightAccess(Place *pl, int access, INode *node);
 // A two-phase receiver's loan activated at its call: reported at 'node' if its
 // access conflicts with what another operand pushed since 'mark' carries
 void loanFlightActivate(uint32_t mark, uint32_t receiver, int access, INode *node);
+
+// Do two arguments of one call, carrying 'a' and 'b', give the callee two ways to one
+// value, 'a' by a '&uni' it holds ('aholds') or one it points at ('abeyond')? Asked only
+// where one may write and the other may write or is '&imm' ('frozen' for the latter);
+// 'bbeyond' is 'b's 'abeyond'. Reported once at 'node', the later argument; 'anum' and
+// 'bnum' count from 1, 0 being a receiver
+int loanArgsTwice(PathSet *a, int aholds, int abeyond, PathSet *b, int bbeyond, int frozen, INode *node,
+    uint32_t anum, uint32_t bnum);
 
 // GPU targets (flowGpu). A GPU's pointers are typed by the memory they point
 // into, and SPIR-V's logical addressing, and WGSL, cannot choose one at run

@@ -910,5 +910,51 @@ INode *refFindSuper(INode *type1, INode *type2) {
     if (vtexp == NULL)
         return NULL;
 
+    // The join is a thin pointer at the part of each value the pointee names, so
+    // only two thin borrows make one. An owner's release is by the type it
+    // owns (the virtual owner, 'Rc[Trait]', carries that and is made only where
+    // it is written), and a virtual reference is two words
+    if (typ1->tag != RefTag || typ2->tag != RefTag || itypeGetTypeDcl(typ1->region) != borrowRef)
+        return NULL;
+    // Each value must be one of the pointee named: structRefFindSuper answers
+    // with the first's immediate base, which the second need not share
+    if (itypeMatches(vtexp, typ1->vtexp, Regref) == NoMatch || itypeMatches(vtexp, typ2->vtexp, Regref) == NoMatch)
+        return NULL;
+
     return (INode*)newRefNodeFull(RefTag, (INode*)typ1, typ1->region, typ1->perm, vtexp);
+}
+
+// What to add to the refusal of two types with no type in common, where they are
+// references to two types sharing a base trait: both types, the trait, and why
+// that is not enough. Empty for any other pair
+const char *refNoSuperWhy(char *buf, size_t size, INode *type1, INode *type2) {
+    buf[0] = '\0';
+    RefNode *typ1 = (RefNode *)itypeGetTypeDcl(type1);
+    RefNode *typ2 = (RefNode *)itypeGetTypeDcl(type2);
+    if (typ1->tag != typ2->tag || (typ1->tag != RefTag && typ1->tag != VirtRefTag)
+        || itypeGetTypeDcl(typ1->region) != itypeGetTypeDcl(typ2->region)
+        || itypeGetTypeDcl(typ1->perm) != itypeGetTypeDcl(typ2->perm)
+        || itypeIsSame(typ1->vtexp, typ2->vtexp))
+        return buf;
+    StructNode *struct1 = (StructNode *)itypeGetTypeDcl(typ1->vtexp);
+    StructNode *struct2 = (StructNode *)itypeGetTypeDcl(typ2->vtexp);
+    if (struct1->tag != StructTag || struct2->tag != StructTag)
+        return buf;
+    StructNode *trait = structGetBaseTrait(struct1);
+    if (trait == NULL || trait != structGetBaseTrait(struct2))
+        return buf;
+
+    char name1[200] = "";
+    char name2[200] = "";
+    itypeSpellCat(name1, sizeof(name1), type1, 0);
+    itypeSpellCat(name2, sizeof(name2), type2, 0);
+    const char *why = typ1->tag == VirtRefTag ? "virtual references to two types are not joined"
+        : itypeGetTypeDcl(typ1->region) != borrowRef ? "owners of two types are not joined"
+        : "the first type's own base is not one the second has";
+    // A closed enum has no owning virtual reference to write
+    const char *hint = typ1->tag == RefTag && !(trait->flags & EnumType)
+        ? " Say what the value is to be where it is written, naming the trait." : "";
+    snprintf(buf, size, " '%s' and '%s' share the base trait %s, but %s.%s",
+        name1, name2, &trait->namesym->namestr, why, hint);
+    return buf;
 }

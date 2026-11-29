@@ -622,6 +622,15 @@ VarDclNode *flowOwningLocal(INode *ref) {
 
 static void flowMoveSource(INode *node, Nodes **moved, INode *top, MoveParts *parts);
 
+// Does this expression give what a store left in its target: an ordinary
+// assignment, or the block a compound assignment was rewritten as? ':=' gives
+// the value it replaced, which the target no longer holds.
+static int flowGivesStored(INode *node) {
+    if (node->tag == AssignTag)
+        return ((AssignNode *)node)->assignType == NormalAssign;
+    return node->tag == BlockTag && (node->flags & FlagOpAssgnBlk);
+}
+
 // Is this field access the payload of a match's binding of a variant that has
 // that one field and nothing else, where what the match took apart is held in a
 // variable of the match's own (the one `match f()` makes for a temporary, or a
@@ -746,7 +755,10 @@ static int flowHandsMoved(INode *node) {
             return 1;
         return flowIsOwnerRef(node) && flowHandsMoved(((CastNode *)node)->exp);
     }
-    return flowIsOwnerRef(node) && iexpIsMove(node);
+    // A '&uni' held where others reach it is not reborrowed (borrowUniReborrows),
+    // so an arm that gives it as it is takes it out, though the block or 'if' may
+    // be typed as the '&imm' that was wanted
+    return (flowIsOwnerRef(node) || borrowUniSharedPlace(node, (INode*)uniPerm)) && iexpIsMove(node);
 }
 
 // Does taking this value move something? Its own type says so, or what it hands
@@ -819,6 +831,14 @@ static void flowTempHollow(TempNode *temp, Nodes **moved, INode *top) {
 // array it points at is refused: ErrorMoveElem): 'parts' notes the move as hollowing the
 // variable rather than as moving it.
 static void flowMoveSource(INode *node, Nodes **moved, INode *top, MoveParts *parts) {
+    // What an assignment gives is what it stored, which its target holds and
+    // will finalize: taking it, or what is reached through it, makes a second
+    // owner (doc/manual/rec-moves.html#swap)
+    if (flowGivesStored(node)) {
+        errorMsgNode(top, ErrorMove,
+            "May not take the value of an assignment when its type moves: the value stays where it was stored, which owns it. Assign first and then use the place, or use ':=' for the value it replaced.");
+        return;
+    }
     // For a variable, its value is what moves. A variable a match binds is the
     // matched value under its variant's name, which owns it (flowMatchBound):
     // moving the one moves the other.
@@ -984,8 +1004,12 @@ static void flowMoveSource(INode *node, Nodes **moved, INode *top, MoveParts *pa
         uint32_t cnt;
         INode *last = blk->stmts->used > 0 ? nodesLast(blk->stmts) : NULL;
         if (last != NULL && last->tag == BlockRetTag) {
-            if (blk->flags & FlagLoop)
-                flowResultMove(((BreakRetNode *)last)->exp);
+            // A loop's final expression loops back, so nothing takes what an
+            // assignment there gives
+            if (blk->flags & FlagLoop) {
+                if (!flowGivesStored(((BreakRetNode *)last)->exp))
+                    flowResultMove(((BreakRetNode *)last)->exp);
+            }
             else
                 flowMoveExit(((BreakRetNode *)last)->exp, moved, &common, &first, parts);
         }
@@ -1197,16 +1221,23 @@ int flowHeldCounted(INode *type) {
 //
 // A struct holding itself by value, which Error 1069 reported, has no end to this
 // walk: one already being walked answers 0, and the compile goes on to end with
-// that error.
+// that error. The structs being walked are kept however deep they are held: an
+// answer of 0 given for want of room would leave a copy uncounted that its death
+// releases
 int flowVariantHeldCounted(INode *variant) {
-    static INode *walking[64];
+    static INode **walking = NULL;
     static uint32_t depth = 0;
+    static uint32_t room = 0;
     for (uint32_t i = 0; i < depth; ++i) {
         if (walking[i] == variant)
             return 0;
     }
-    if (depth == sizeof(walking) / sizeof(walking[0]))
-        return 0;
+    if (depth == room) {
+        room = room ? room * 2 : 64;
+        walking = (INode **)realloc(walking, room * sizeof(INode *));
+        if (walking == NULL)
+            errorExit(ExitMem, "Error: Out of memory");
+    }
     walking[depth++] = variant;
     INode **nodesp;
     uint32_t cnt;
@@ -1417,6 +1448,13 @@ static int flowIsTemp(INode *node) {
     case AbsenceTag:
     case UnknownTag:
         return 0;
+    // A compound assignment's value is what it stored, which its target keeps:
+    // a move type has no second owner to give a temporary, whose end would
+    // finalize it under the target
+    case BlockTag:
+        if ((node->flags & FlagOpAssgnBlk) && iexpIsMove(node))
+            return 0;
+        break;
     case FnCallTag:
         if (fnCallIsNever(node))
             return 0;
@@ -1611,6 +1649,7 @@ void flowLoadValue(FlowState *fstate, INode **nodep) {
             flowGateOperand(fstate, *nodesp);
         }
         flowGateJoin(fstate, ((TupleNode *)*nodep)->elems);
+        flowGateHeld(fstate, ((TupleNode *)*nodep)->elems, 0);
         flowGateOperandsEnd(fstate, inflight, keep);
         break;
     }
@@ -1629,7 +1668,7 @@ void flowLoadValue(FlowState *fstate, INode **nodep) {
             flowGateBoxed(fstate, *nodep);
             flowGateNarrow(fstate, *nodep);
         }
-        else if ((*nodep)->flags & FlagNarrowTest)
+        else if (((*nodep)->flags & (FlagNarrowTest | FlagNarrowShared)) == FlagNarrowTest)
             fstate->narrowname = 1;
         // A raw pointer made of a borrow carries no permission: what it
         // points at may be written through it (VarLendWritable)
@@ -2259,6 +2298,14 @@ void flowGateCallAsk(FlowState *fstate, Nodes *args) {
     }
     if (storer == NULL)
         return;
+    // A callee may store an argument's own borrow in what it borrows
+    // ('link(&mut c)', pwSelfStored)
+    for (nodesFor(args, cnt, argsp)) {
+        if (itypeHandsSelfBorrow(((IExpNode *)*argsp)->vtype)) {
+            fstate->gate |= FlowGateStore;
+            return;
+        }
+    }
     for (nodesFor(args, cnt, argsp)) {
         if (*argsp != storer && itypeCarriesBorrow(((IExpNode *)*argsp)->vtype)) {
             fstate->gate |= FlowGateStore;
@@ -2547,7 +2594,9 @@ void flowGateShapeAsk(FlowState *fstate, INode *node) {
     StructNode *st = (StructNode *)container;
     if (st->flags & (TraitType | EnumType))
         return;
-    if (st->lends != LendsShapeChanging && (st->lends != LendsLoaned || st->shapeinf == ShapeNo))
+    // (not the answer remembered for it, 'shapeinf': that is there only if something
+    // asked before this function was checked. Whether it changes shape is the walk's)
+    if (st->lends != LendsShapeChanging && st->lends != LendsLoaned)
         return;
     // A borrow of a plain local value's own place has no other name
     INode *place = recv;
@@ -2611,6 +2660,138 @@ void flowGateShapeWrite(FlowState *fstate, Nodes *args) {
             fstate->shapewrite = 1;
             if (fstate->shapelend)
                 fstate->gate |= FlowGateShape;
+            return;
+        }
+    }
+}
+
+static INode *flowGateLendOwner(INode *place, INode **result);
+
+// The call an operand's value was returned by, through whatever is read, borrowed or
+// built from it ('fwd(&*o)', '&*s.view()', 'H(s.view()).r'), or NULL. 'shared' is set
+// where a borrow met on the way is one made into what an owner points at that another
+// name may reach the way to ('&*(*s).o', '(&*(*s).o, 1).0'): naming the variable it
+// was borrowed from is not the only way to free that
+static FnCallNode *flowGateCallMade(INode *node, int *shared) {
+    Nodes *parts;
+    INode *result;
+    for (;;) {
+        switch (node->tag) {
+        case NamedValTag:
+            node = ((NamedValNode *)node)->val;
+            break;
+        case CastTag:
+            if (flowGateIsOwnedLent((CastNode *)node) && flowGateLendOwner(node, &result))
+                *shared = 1;
+            node = ((CastNode *)node)->exp;
+            break;
+        case BorrowTag:
+        case ArrayBorrowTag:
+            if (flowGateLendOwner(node, &result))
+                *shared = 1;
+            node = ((RefNode *)node)->vtexp;
+            break;
+        case DerefTag:
+            node = ((StarNode *)node)->vtexp;
+            break;
+        case FldAccessTag:
+        case ArrIndexTag:
+            node = ((FnCallNode *)node)->objfn;
+            break;
+        case FnCallTag: {
+            FnCallNode *call = (FnCallNode *)node;
+            INode *fn = isNameUseNode(call->objfn) ? ((NameUseNode *)call->objfn)->dclnode : NULL;
+            if (fn == NULL || fn->tag != FnDclTag || ((FnDclNode *)fn)->value == NULL
+                    || ((FnDclNode *)fn)->value->tag != IntrinsicTag)
+                return call;
+            parts = call->args;
+            goto any;
+        }
+        case TypeLitTag:
+            parts = ((FnCallNode *)node)->args;
+            goto any;
+        case ArrayLitTag:
+            parts = ((ArrayNode *)node)->elems;
+            goto any;
+        case VTupleTag:
+            parts = ((TupleNode *)node)->elems;
+            goto any;
+        default:
+            return NULL;
+        }
+    }
+any:
+    for (uint32_t i = 0; parts && i < parts->used; ++i) {
+        FnCallNode *call = flowGateCallMade(nodesGet(parts, i), shared);
+        if (call)
+            return call;
+    }
+    return NULL;
+}
+
+// May a 'var' global be another way to what the call 'made' lent its result from: one
+// reaches what a reference it was handed points at, or it was handed no reference, so
+// what it returned may be a view of a global itself?
+static int flowGateGlobalMayFree(FnCallNode *made) {
+    if (reshapeGlobalCount() == 0)
+        return 0;
+    int refs = 0;
+    for (uint32_t i = 0; made->args && i < made->args->used; ++i) {
+        INode *type = ((IExpNode *)nodesGet(made->args, i))->vtype;
+        type = type ? flowGateTypeDcl(type) : NULL;
+        if (type == NULL || (type->tag != RefTag && type->tag != ArrayRefTag && type->tag != VirtRefTag))
+            continue;
+        refs = 1;
+        if (reshapeMutGlobalsReach(flowGateTypeDcl(((RefNode *)type)->vtexp)))
+            return 1;
+    }
+    return !refs;
+}
+
+// Is a call handed, by this argument, a way to change what some other name lent: a
+// writable reference or pointer, a value that may hold one, or one that reaches an
+// owner? (A literal is none.)
+static int flowGateHandsWrite(INode *arg) {
+    INode *type = ((IExpNode *)arg)->vtype;
+    if (type == NULL || arg->tag == StringLitTag || flowGateCarriesNone(type))
+        return 0;
+    INode *named = flowGateTypeDcl(type);
+    if (((named->tag == RefTag || named->tag == ArrayRefTag) && (permGetFlags(((RefNode *)named)->perm) & MayWrite))
+            || (named->tag == StructTag && ((StructNode *)named)->carriesborrow != CarriesBorrowNo)
+            || named->tag == PtrTag || named->tag == VirtRefTag)
+        return 1;
+    flowGateVisits = 0;
+    return flowGateReachesOwner(type, 0);
+}
+
+// A borrow is held, as an operand, while what comes after it is made, and no variable
+// names it, so no trigger above sees it freed by another name: one a call returned
+// ('two(fwd(&*o), {*o2 = n; 0})'), the 'let' form of which is a holder, or one made in
+// place into what an owner points at that others may reach ('two(&*(*s).o, {(*s2).o = x; 0})',
+// or the same wrapped, '(&*(*s).o, 1).0'). Where a later operand does more than read,
+// the function is walked, for what frees it in between; and, for one a call returned,
+// where the call itself is handed a way to write (or may write a 'var' global that
+// reaches what the borrow points at). A borrow made in place that the call itself may
+// free is flowGateLent's to ask
+void flowGateHeldAsk(FlowState *fstate, Nodes *operands, int call) {
+    for (uint32_t i = 0; i < operands->used; ++i) {
+        INode *held = nodesGet(operands, i);
+        INode *type = ((IExpNode *)held)->vtype;
+        if (type == NULL || flowGateCarriesNone(type) || !itypeCarriesEndingBorrow(flowGateTypeDcl(type)))
+            continue;
+        int shared = 0;
+        FnCallNode *made = flowGateCallMade(held, &shared);
+        if (made == NULL && !shared)
+            continue;
+        int writes = 0;
+        for (uint32_t j = i + 1; !writes && j < operands->used; ++j)
+            writes = !flowGateOnlyReads(nodesGet(operands, j));
+        for (uint32_t j = 0; call && made && !writes && j < operands->used; ++j)
+            writes = j != i && flowGateHandsWrite(nodesGet(operands, j));
+        if (call && made && !writes)
+            writes = flowGateGlobalMayFree(made);
+        if (writes) {
+            fstate->gate |= FlowGateShape;
             return;
         }
     }
@@ -2939,8 +3120,10 @@ static void flowGateLends(FlowState *fstate, FnCallNode *call, uint32_t i, INode
     case BorrowTag:
     case ArrayBorrowTag:
         break;
-    // '&uni s[i]' on a slice is the index of a borrow of the slice
+    // '&uni s[i]' on a slice is the index of a borrow of the slice; a field or element
+    // of a literal ('(&*o, 1).0', '[&*o][0]') is what that literal was built from
     case ArrIndexTag:
+    case FldAccessTag:
         flowGateLends(fstate, call, i, ((FnCallNode *)node)->objfn);
         return;
     case VTupleTag:

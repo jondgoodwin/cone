@@ -1115,6 +1115,13 @@ declared (`regionCollectedAnywhere`), and so is a root there only. Only the
 roots ask this: the type's trace, its record's Traced flag, a parked record's
 traced fields and `holdsTraced` still ask `itypeHoldsTraced`.
 
+`itypeHoldsRooted`, `itypeHoldsCollected` and `itypeHoldsTracedPlaced` are one
+walk (`itypeHoldsWalkAt`), which remembers every struct it has been into,
+however many the type reaches (`ItypeSeen`, `itype.c`), so a "holds nothing"
+always comes from having looked at all of the type. A walk that answers a
+safety question has no limit it can stop at: where one must be bounded, its
+answer at the bound is the refusing one.
+
 - a **local's or a parameter's** alloca (`genlLocalVar`, `genlParmVar`, and an
   inline function's parameters, which are its caller's slots and so in its
   caller's frame); a match's binding by value has no alloca of its own, and so
@@ -1479,6 +1486,18 @@ aggregate keeps its phi, because the memory pass below gives that a slot of its
 own, and a GPU target keeps it too, where an aggregate is carried as its leaves.
 A pointer, including the nullable-pointer `Option[&T]`, is not an aggregate and
 keeps its phi.
+
+### Zero-size values
+
+**No load or store of a zero-size value is left in the module.** Expression
+generation reads and writes a value of any type alike, so an empty struct (a
+fieldless actor's state among them) or `void` gets `load`s and `store`s that
+move no bytes. LLVM's address sanitizer checks such an access as touching the
+byte at the address and the one before it, and so reports one at either edge of
+a heap block. Once the module is generated, after `genlAggCopies` and before it
+is verified or dumped, `genlDropZeroAccesses` (`genllvm.c`) deletes each, on
+every target, a load's uses taking the zero value. One pass does it, rather
+than a test at each place generation emits an access.
 
 ### Large aggregates
 
@@ -2932,6 +2951,7 @@ compile writes its bitcode, and the objects are made at the link).
 | | `genlAggParmInPlace`, `genlAggParmLoad` | a parameter only read, its variable's slot made the pointer; any other read whole as the body begins |
 | `genllvm/genlstmt.c` | `genlBlock` | block creation, phi state; no statement, release or back edge once the path ended; each statement's temporaries finalized at its end |
 | | `genlBreak`, `genlReturn` | phi edges, temporaries and dealias; inlined-return-as-break; the path ended after |
+| | `genlDropZeroAccesses` | once the module is made, every load and store of a zero-size value deleted (section 6, "Zero-size values") |
 | | `genlEndPath`, `genlPathEnded`, `genlSettleUnreached` | after a jump, generation goes on in a block no path reaches; whether it is there; each such block deleted or ended by `unreachable` once the module is made (section 6, "A jump ends the path") |
 | `genllvm/genlexpr.c` | `genlExpr`, `genlAddr`, `genlStore` | the value / address / store trio — section 4 |
 | | `genlFlatAddr`, `genlVarSym` | a global's address as a reference holds it: cast to the flat address space on a GPU target (section 7) |

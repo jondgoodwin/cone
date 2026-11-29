@@ -117,8 +117,14 @@ Where several values must settle on one type (the arms of an `if` or `match`,
 a loop's breaks, an array literal's elements, a closure's returns),
 `itypeFindSuper` finds it. Two thin or virtual references go to
 `refFindSuper`, which refuses different regions. With one permission, the
-pointees meet at a base trait (`structRefFindSuper`), and the result is a thin
-borrow of lifetime 0 with no name. With two permissions, `refPermJoin` joins
+pointees meet at a base trait (`structRefFindSuper`) only where both are thin
+borrows and each pointee is one of the trait named (the first's immediate base,
+so a type further down another branch of the tree is refused), and the result
+is a thin borrow of lifetime 0 with no name. Owners and virtual references of
+two types are not joined: a thin owner of a trait has no way to release the
+value, and the join is never a virtual one. `refNoSuperWhy` words that refusal.
+The permission is not asked, so a `&mut` meet at a base trait is accepted where
+the written type `&mut Trait` is not. With two permissions, `refPermJoin` joins
 them only if they are of one region (two borrows, or two owners of one region
 ref) and nothing else differs: the same pointee, the same virtual marks and
 bound, and neither a key. Two slices (`ArrayRefTag`) go to `refPermJoin`
@@ -801,6 +807,20 @@ transitions the `uni` to `mut`, is not built. `ref_typecheck_uni_field_shared`,
 `ref_typecheck_uni_elem_shared` and `ref_typecheck_uni_container_shared` pin the refusals and the allowed forms;
 `ref_viewpoint_borrowed` and `ref_uni_elem_held` what runs.
 
+**A `&uni` that is not a field or element is held to the same path, less
+strictly.** `*r` for an `r` of `& &uni T`, `&mut &uni T` or `&imm &uni T` may be
+read and lent, but others may name the same `&uni`. `iexpViewpointPerm` reads it
+as `mut` through a writable reference that is not `uni` (as `ro` through one that
+only reads), so a written `&uni **r` or `&imm **r` is `ErrorBadPerm`. A borrow
+made by being wanted (`borrowUniReborrows`) is not made as `&uni`, nor as
+`&imm` unless the link is `&imm`, so the `&uni` is taken by value, a move out
+through a borrow (`ErrorMoveOut`; [type-check-reasoning](../phases/type-check-reasoning.md)).
+The uses that make no reborrow (a conversion, a pattern, an enum's dispatched
+method, a block's value) ask the same there. `ref_flow_uni_copy_out`,
+`ref_flow_uni_arm_out`, `ref_typecheck_uni_lend_shared` and
+`ref_typecheck_uni_lend_shared_owner` pin the refusals, `ref_uni_lend_shared`
+and `ref_uni_lend_shared_owner` what runs.
+
 **The lifetime of a borrow is that of the place borrowed**, which
 `iexpGetLvalInfo` computes for every borrow, written or injected
 (`borrowTypeCheck`, `borrowMutRef`, `borrowAuto`, `borrowUniReborrow` for a
@@ -997,6 +1017,14 @@ an `@unsized` enum are neither, and their references are thin.
   the next block's heap header: `region_body_bounds`). An `Array[T]`'s
   allocation takes only elements that copy (`typeLitAllocValue`: the elements move
   in only with a `List`'s `freeze`, which casts the slice of its block to the owner).
+  The source keeps its elements, so after the `memcpy` each element that is or
+  holds a counted owner is aliased once, in a loop over the count
+  (`genlEachElem` with `genlAliasElem`, as a fixed-size array's copy); any other
+  element type gets the `memcpy` alone, and a failed `trynew` aliases nothing. A
+  traced region finalizes an object by the record of one element, as it traces
+  it, so `typeLitNewAllocate` refuses it a body of elements that need finalizing
+  (`ErrorAllocValue`), as it refuses one of elements that hold traced
+  references.
 - **Release.** `genlRefPtr` takes word 0 wherever a pointer is wanted (the
   header, a trace, a null test); a nullable-pointer enum holding one tests word 0.
   The owner's death finalizes each element, in a loop over word 1, where the
@@ -1059,7 +1087,9 @@ points at reaching a reference `refCountsPlain` (a counted owner of a region not
 declaring `ThreadSafe`, or a traced one) or `refWritesShared` (its permission
 writes, may be aliased and is not `RaceSafe`: `mut` and `mut1`, so `&mut` and
 `Arc[mut, T]`; Cone's `&mut` is shared mutable, a `&mut` field being written through
-a `&` of its struct) makes the type not Shareable. A struct declaring `Shareable`
+a `&` of its struct) makes the type not Shareable. The walk remembers every struct
+it has been into, however many the type reaches (`ItypeSeen`), so it never answers
+for a part it did not look at. A struct declaring `Shareable`
 is taken at its word except for a generic instance's type arguments; raw
 pointers of a non-generic struct are trusted, and a virtual reference (to a trait
 or a callable, any owner) is not Shareable unless it is marked `+ Shareable` or

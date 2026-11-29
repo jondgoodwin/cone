@@ -384,6 +384,7 @@ typedef struct InsideSet {
     int unseen;
     int readonly;   // the loan is a read-only one
     int owned;      // follow no borrowed reference in 'x' (itypeMayHoldBorrowOwned)
+    INode *whole;   // the one type asked of as a whole, or NULL (itypeMayHoldBorrowOfWhole)
     INode *asking[HoldsBorrowMaxDepth];
     int askcnt;
 } InsideSet;
@@ -482,17 +483,74 @@ static void insideCollect(InsideSet *set, INode *type) {
     }
 }
 
+// Is a borrow of a 't' one that a slot for a borrow of 'dcl' may hold? A reference
+// type is a node per spelling, so one is compared by its parts, whatever its permission
+// and lifetime: a borrow of a '&str' field is a '&&str'. A tuple, pointer or function
+// pointer type is compared by its parts too
+static int insideSameType(INode *t, INode *dcl) {
+    if (t == dcl)
+        return 1;
+    if (t->tag != dcl->tag)
+        return 0;
+    if (t->tag != RefTag && t->tag != ArrayRefTag && t->tag != VirtRefTag)
+        return itypeIsSame(t, dcl);
+    RefNode *a = (RefNode *)t;
+    RefNode *b = (RefNode *)dcl;
+    return itypeGetTypeDcl(a->region) == itypeGetTypeDcl(b->region)
+        && insideSameType(itypeGetTypeDcl(a->vtexp), itypeGetTypeDcl(b->vtexp));
+}
+
 static int insideIsReached(InsideSet *set, INode *dcl) {
+    // A '&str' views bytes, as a '&Array[u8]' does: a String's, a 'List[u8]''s,
+    // an array's
+    if (dcl == (INode *)strTypeDcl)
+        dcl = itypeGetTypeDcl(itypeLenBodyElem(dcl));
     for (int i = 0; i < set->cnt; ++i) {
         INode *t = set->types[i];
-        if (t == dcl)
+        if (insideSameType(t, dcl))
             return 1;
-        if (t->tag == ArrayTag && itypeGetTypeDcl(arrayElemType(t)) == dcl)
+        if (t->tag == ArrayTag && insideSameType(itypeGetTypeDcl(arrayElemType(t)), dcl))
             return 1;
-        if (dcl->tag == ArrayTag && itypeGetTypeDcl(arrayElemType(dcl)) == t)
+        if (dcl->tag == ArrayTag && insideSameType(t, itypeGetTypeDcl(arrayElemType(dcl))))
             return 1;
     }
     return 0;
+}
+
+// May a borrow of an 'x' be viewed as one of the trait 'trait'? No where 'x'
+// lacks a field the trait names, or a method meeting an abstract one it asks (a
+// match needs more: this only rules out, and builds no vtable); a closed enum
+// only as its own variants
+static int insideMayView(INode *x, StructNode *trait) {
+    INode **nodesp;
+    uint32_t cnt;
+    if (x == (INode *)trait)
+        return 1;
+    if (x->tag != StructTag || trait->tag != StructTag)
+        return 0;
+    if (trait->flags & EnumType) {
+        if (trait->derived) {
+            for (nodesFor(trait->derived, cnt, nodesp)) {
+                if (itypeGetTypeDcl(*nodesp) == x)
+                    return 1;
+            }
+        }
+        return 0;
+    }
+    StructNode *strnode = (StructNode *)x;
+    for (nodelistFor(&trait->fields, cnt, nodesp)) {
+        if (namespaceFind(&strnode->namespace, ((FieldDclNode *)*nodesp)->namesym) == NULL)
+            return 0;
+    }
+    for (nodelistFor(&trait->nodelist, cnt, nodesp)) {
+        FnDclNode *meth = (FnDclNode *)*nodesp;
+        if ((*nodesp)->tag != FnDclTag || !((*nodesp)->flags & FlagMethFld) || meth->value != NULL)
+            continue;
+        INode *found = namespaceFind(&strnode->namespace, meth->namesym);
+        if (found == NULL || found->tag == FieldDclTag || iNsTypeFindVrefMethod(found, meth, NULL) == NULL)
+            return 0;
+    }
+    return 1;
 }
 
 static int insideHolds(InsideSet *set, INode *type) {
@@ -509,6 +567,12 @@ static int insideHolds(InsideSet *set, INode *type) {
     case EnumTag:
         return 0;
     case VirtRefTag:
+        // Asked of a whole 'x', a borrowed one holds a borrow of it only
+        // where 'x' may be viewed as its trait
+        if (set->whole && itypeGetTypeDcl(((RefNode *)type)->region) == borrowRef) {
+            INode *trait = itypeGetTypeDcl(((RefNode *)type)->vtexp);
+            return trait == NULL || insideMayView(set->whole, (StructNode *)trait);
+        }
         return 1;
     case RefTag:
     case ArrayRefTag: {
@@ -525,7 +589,8 @@ static int insideHolds(InsideSet *set, INode *type) {
             // closed enum's ('&Option[Font]') holds only one of that enum, found by name
             if (!slotshut && (refdcl == NULL
                     || (refdcl->tag == StructTag && (refdcl->flags & TraitType)
-                        && !(set->owned && (refdcl->flags & EnumType)))
+                        && (set->whole ? insideMayView(set->whole, (StructNode *)refdcl)
+                            : !(set->owned && (refdcl->flags & EnumType))))
                     || insideIsReached(set, refdcl)))
                 return 1;
             // What a borrow points at is a way to store only if it holds
@@ -550,6 +615,11 @@ static int insideHolds(InsideSet *set, INode *type) {
     }
     case StructTag: {
         StructNode *st = (StructNode *)type;
+        // Asked of a whole 'x': nor does an open trait reached other than
+        // through a reference ('List's '*MemRegion'), what is stored through a
+        // raw pointer having to be global
+        if (set->whole && (st->lends == LendsNoLoanMut || ((st->flags & TraitType) && !(st->flags & EnumType))))
+            return 0;
         if (st->lends == LendsNoLoanMut || ((st->flags & TraitType) && !(st->flags & EnumType))
                 || (st->flags & (DeclaredOpaque | OpaqueType)) || !(st->flags & TypeChecked))
             return 1;
@@ -596,6 +666,7 @@ static int insideAsk(INode *holder, INode *x, int readonly, int owned) {
     InsideSet set;
     set.readonly = readonly;
     set.owned = owned;
+    set.whole = NULL;
     set.cnt = 0;
     set.unseen = 0;
     set.askcnt = 0;
@@ -607,6 +678,23 @@ static int insideAsk(INode *holder, INode *x, int readonly, int owned) {
 
 int itypeMayHoldBorrowInside(INode *holder, INode *x, int readonly) {
     return insideAsk(holder, x, readonly, 0);
+}
+
+// Can 'holder' hold a borrow of an 'x' itself, not of a part of one? Asked of
+// 'insideHolds' with 'x' the only type reached. What an arena holds its type
+// does not show, and a borrow reached through a parameter may not be stored in
+// one (loanArenaNodeBarred), so an arena holds none of it
+static int itypeMayHoldBorrowOfWhole(INode *holder, INode *x) {
+    if (itypeHoldsNoBorrow(holder))
+        return 0;
+    InsideSet set;
+    set.readonly = 0;
+    set.owned = 0;
+    set.cnt = 1;
+    set.unseen = 0;
+    set.askcnt = 0;
+    set.types[0] = set.whole = itypeGetTypeDcl(x);
+    return set.whole == NULL || insideHolds(&set, holder);
 }
 
 int itypeMayHoldBorrowOwned(INode *holder, INode *x, int readonly) {
@@ -706,6 +794,74 @@ int itypeWritableBorrowDepth(INode *type, int most) {
     default:
         return 0;
     }
+}
+
+// Does a value of this type hand over a writable borrow of a referent that may
+// hold a borrow of itself? A callee handed such a borrow may store it in what it
+// borrows. Only the borrows the value itself holds, not those past them, and
+// only the whole of the referent: a borrow of a part of it, stored in it, the
+// callee's body is refused (ErrorSelfStore). 'nest' ends a type reaching itself
+// through what it owns. An arena is left out: what is stored in it is its own
+// (Bug 48's exception).
+static int handsSelfBorrow(INode *type, int nest) {
+    if (type == NULL || nest > 8)
+        return 0;
+    switch (type->tag) {
+    case NameUseTag:
+        return isTypeNode(type) && handsSelfBorrow(itypeGetTypeDcl(type), nest + 1);
+    case AliasDclTag:
+        return handsSelfBorrow(((AliasDclNode *)type)->target, nest + 1);
+    case RefTag:
+    case ArrayRefTag:
+    case VirtRefTag:
+    {
+        RefNode *ref = (RefNode *)type;
+        if (itypeGetTypeDcl(ref->region) != borrowRef)
+            return handsSelfBorrow(ref->vtexp, nest + 1);
+        // A slice's slot for itself is a slice of its element type, found by
+        // that type
+        return type->tag != VirtRefTag && (permGetFlags(ref->perm) & MayWrite) && isTypeNode(ref->vtexp)
+            && itypeCarriesBorrow(ref->vtexp) && !itypeIsArena(ref->vtexp)
+            && itypeMayHoldBorrowOfWhole(ref->vtexp, ref->vtexp);
+    }
+    case PtrTag:
+        return handsSelfBorrow(((StarNode *)type)->vtexp, nest + 1);
+    case ArrayTag:
+        return handsSelfBorrow(arrayElemType(type), nest + 1);
+    case TTupleTag: {
+        INode **nodesp;
+        uint32_t cnt;
+        for (nodesFor(((TupleNode *)type)->elems, cnt, nodesp)) {
+            if (handsSelfBorrow(*nodesp, nest + 1))
+                return 1;
+        }
+        return 0;
+    }
+    case StructTag:
+    {
+        if (!itypeCarriesBorrow(type) || !itypeCarriesWritableBorrow(type))
+            return 0;
+        INode **nodesp;
+        uint32_t cnt;
+        for (nodelistFor(&((StructNode *)type)->fields, cnt, nodesp)) {
+            if (handsSelfBorrow(((IExpNode *)*nodesp)->vtype, nest + 1))
+                return 1;
+        }
+        if (((StructNode *)type)->derived) {
+            for (nodesFor(((StructNode *)type)->derived, cnt, nodesp)) {
+                if (handsSelfBorrow(*nodesp, nest + 1))
+                    return 1;
+            }
+        }
+        return 0;
+    }
+    default:
+        return 0;
+    }
+}
+
+int itypeHandsSelfBorrow(INode *type) {
+    return handsSelfBorrow(type, 0);
 }
 
 // The structs itypeDropReadsBorrow is asking about. A type reaching itself (a
@@ -1257,17 +1413,48 @@ INode *itypeThreadBoundWhy(INode *type, char *path, size_t size) {
 // implementers are not known, so the reference marks the value it points at,
 // '&<Shape + Shareable' (or '+ Sendable'), and is held to it where it is made.
 
+// The structs a walk of a type has been into (ItypeSeen, itype.h)
+void itypeSeenInit(ItypeSeen *seen) {
+    seen->types = seen->first;
+    seen->cnt = 0;
+    seen->max = sizeof(seen->first) / sizeof(seen->first[0]);
+}
+
+int itypeSeenAdd(ItypeSeen *seen, INode *type) {
+    for (uint32_t i = 0; i < seen->cnt; ++i) {
+        if (seen->types[i] == type)
+            return 0;
+    }
+    if (seen->cnt == seen->max) {
+        INode **grown = (INode **)malloc(seen->max * 2 * sizeof(INode *));
+        if (grown == NULL)
+            errorExit(ExitMem, "Error: Out of memory");
+        memcpy(grown, seen->types, seen->cnt * sizeof(INode *));
+        if (seen->types != seen->first)
+            free(seen->types);
+        seen->types = grown;
+        seen->max *= 2;
+    }
+    seen->types[seen->cnt++] = type;
+    return 1;
+}
+
+void itypeSeenFree(ItypeSeen *seen) {
+    if (seen->types != seen->first)
+        free(seen->types);
+}
+
 // The first reference in 'type' that makes it not Shareable, or NULL; 'path'
 // says where it sits ('Job.data'), as the thread check's does
-static INode *itypeShareCulprit(INode *type, int mutrule, INode **seen, uint32_t *nseen, char *path, size_t size) {
-    if (type == NULL || *nseen > 60)
+static INode *itypeShareCulprit(INode *type, int mutrule, ItypeSeen *seen, char *path, size_t size) {
+    if (type == NULL)
         return NULL;
     size_t used = strlen(path);
     switch (type->tag) {
     case NameUseTag:
-        return isTypeNode(type) ? itypeShareCulprit(itypeGetTypeDcl(type), mutrule, seen, nseen, path, size) : NULL;
+        return isTypeNode(type) ? itypeShareCulprit(itypeGetTypeDcl(type), mutrule, seen,path, size) : NULL;
     case AliasDclTag:
-        return itypeShareCulprit(((AliasDclNode *)type)->target, mutrule, seen, nseen, path, size);
+        return itypeShareCulprit(((AliasDclNode *)type)->target, mutrule, seen,path, size);
     case RefTag:
     case ArrayRefTag:
     case VirtRefTag:
@@ -1282,11 +1469,11 @@ static INode *itypeShareCulprit(INode *type, int mutrule, INode **seen, uint32_t
                 return NULL;
             return type;
         }
-        return itypeShareCulprit(((RefNode *)type)->vtexp, mutrule, seen, nseen, path, size);
+        return itypeShareCulprit(((RefNode *)type)->vtexp, mutrule, seen,path, size);
     case ArrayTag:
         snprintf(path + used, size - used, used ? "[]" : "an element");
         {
-            INode *culprit = itypeShareCulprit(arrayElemType(type), mutrule, seen, nseen, path, size);
+            INode *culprit = itypeShareCulprit(arrayElemType(type), mutrule, seen,path, size);
             if (culprit == NULL)
                 path[used] = '\0';
             return culprit;
@@ -1297,7 +1484,7 @@ static INode *itypeShareCulprit(INode *type, int mutrule, INode **seen, uint32_t
         uint32_t index = 0;
         for (nodesFor(((TupleNode *)type)->elems, cnt, nodesp)) {
             snprintf(path + used, size - used, used ? ".%u" : "element %u", index++);
-            INode *culprit = itypeShareCulprit(*nodesp, mutrule, seen, nseen, path, size);
+            INode *culprit = itypeShareCulprit(*nodesp, mutrule, seen,path, size);
             if (culprit)
                 return culprit;
             path[used] = '\0';
@@ -1305,11 +1492,8 @@ static INode *itypeShareCulprit(INode *type, int mutrule, INode **seen, uint32_t
         return NULL;
     }
     case StructTag: {
-        for (uint32_t i = 0; i < *nseen; ++i) {
-            if (seen[i] == type)
-                return NULL;        // (found where it was first asked)
-        }
-        seen[(*nseen)++] = type;
+        if (!itypeSeenAdd(seen, type))
+            return NULL;        // (found where it was first asked)
         StructNode *strnode = (StructNode *)type;
         INode **nodesp;
         uint32_t cnt;
@@ -1323,7 +1507,7 @@ static INode *itypeShareCulprit(INode *type, int mutrule, INode **seen, uint32_t
         if (args != NULL) {
             for (nodesFor(args, cnt, nodesp)) {
                 char argpath[8] = "";
-                INode *culprit = itypeShareCulprit(*nodesp, mutrule, seen, nseen, argpath, sizeof(argpath));
+                INode *culprit = itypeShareCulprit(*nodesp, mutrule, seen,argpath, sizeof(argpath));
                 if (culprit) {
                     snprintf(path + named, size - named, "'s type argument");
                     return culprit;
@@ -1336,7 +1520,7 @@ static INode *itypeShareCulprit(INode *type, int mutrule, INode **seen, uint32_t
             FieldDclNode *field = (FieldDclNode *)*nodesp;
             if (field->namesym != payloadName)
                 snprintf(path + named, size - named, ".%s", &field->namesym->namestr);
-            INode *culprit = itypeShareCulprit(field->vtype, mutrule, seen, nseen, path, size);
+            INode *culprit = itypeShareCulprit(field->vtype, mutrule, seen,path, size);
             if (culprit)
                 return culprit;
             path[named] = '\0';
@@ -1345,7 +1529,7 @@ static INode *itypeShareCulprit(INode *type, int mutrule, INode **seen, uint32_t
         if (strnode->derived) {
             for (nodesFor(strnode->derived, cnt, nodesp)) {
                 path[used] = '\0';
-                INode *culprit = itypeShareCulprit(*nodesp, mutrule, seen, nseen, path, size);
+                INode *culprit = itypeShareCulprit(*nodesp, mutrule, seen,path, size);
                 if (culprit)
                     return culprit;
                 path[named] = '\0';
@@ -1360,10 +1544,12 @@ static INode *itypeShareCulprit(INode *type, int mutrule, INode **seen, uint32_t
 }
 
 INode *itypeNotShareableWhy(INode *type, int mutrule, char *path, size_t size) {
-    INode *seen[64];
-    uint32_t nseen = 0;
+    ItypeSeen seen;
+    itypeSeenInit(&seen);
     path[0] = '\0';
-    return itypeShareCulprit(type, mutrule, seen, &nseen, path, size);
+    INode *culprit = itypeShareCulprit(type, mutrule, &seen, path, size);
+    itypeSeenFree(&seen);
+    return culprit;
 }
 
 int itypeNotShareable(INode *type) {
@@ -1749,30 +1935,22 @@ int itypeHoldsTraced(INode *type) {
 // an Erased value holds one wherever such a region is declared. Placed: looking for
 // any traced reference, but passing over an actor's state, which the actors
 // runtime hands to the actor's collector between messages wherever it keeps it
-// (an Arc's block, raw memory): a traced reference held there is found. Not
-// remembered, so a struct reached again is passed over.
+// (an Arc's block, raw memory): a traced reference held there is found. The
+// answer is not remembered; a struct reached again within one walk is passed over.
 typedef enum {
     HoldsWalkCollected,
     HoldsWalkPlaced,
     HoldsWalkRooted
 } HoldsWalk;
 
-// Set when a walk gave up for want of room to remember structs (more than 60
-// distinct ones): its "no" is then not known (itypeHoldsRooted)
-static int itypeHoldsExhausted = 0;
-
-static int itypeHoldsWalkAt(INode *type, HoldsWalk walk, INode **seen, uint32_t *nseen) {
+static int itypeHoldsWalkAt(INode *type, HoldsWalk walk, ItypeSeen *seen) {
     if (type == NULL)
         return 0;
-    if (*nseen > 60) {
-        itypeHoldsExhausted = 1;
-        return 0;
-    }
     switch (type->tag) {
     case NameUseTag:
-        return isTypeNode(type) ? itypeHoldsWalkAt(itypeGetTypeDcl(type), walk, seen, nseen) : 0;
+        return isTypeNode(type) ? itypeHoldsWalkAt(itypeGetTypeDcl(type), walk, seen) : 0;
     case AliasDclTag:
-        return itypeHoldsWalkAt(((AliasDclNode *)type)->target, walk, seen, nseen);
+        return itypeHoldsWalkAt(((AliasDclNode *)type)->target, walk, seen);
     case RefTag:
     case ArrayRefTag:
     case VirtRefTag: {
@@ -1780,15 +1958,15 @@ static int itypeHoldsWalkAt(INode *type, HoldsWalk walk, INode **seen, uint32_t 
         if (regionIsTraced(ref->region))
             return walk == HoldsWalkPlaced || !regionIsActorLocal(ref->region);
         INode *behind = itypeBehindOwner(ref);
-        return behind != NULL && itypeHoldsWalkAt(behind, walk, seen, nseen);
+        return behind != NULL && itypeHoldsWalkAt(behind, walk, seen);
     }
     case ArrayTag:
-        return itypeHoldsWalkAt(arrayElemType(type), walk, seen, nseen);
+        return itypeHoldsWalkAt(arrayElemType(type), walk, seen);
     case TTupleTag: {
         INode **nodesp;
         uint32_t cnt;
         for (nodesFor(((TupleNode *)type)->elems, cnt, nodesp)) {
-            if (itypeHoldsWalkAt(*nodesp, walk, seen, nseen))
+            if (itypeHoldsWalkAt(*nodesp, walk, seen))
                 return 1;
         }
         return 0;
@@ -1801,60 +1979,57 @@ static int itypeHoldsWalkAt(INode *type, HoldsWalk walk, INode **seen, uint32_t 
         // one (the actors package's Pending) would be refused beside any Gc
         if (walk == HoldsWalkRooted && coreIsErased(type))
             return regionCollectedAnywhere();
-        for (uint32_t i = 0; i < *nseen; ++i) {
-            if (seen[i] == type)
-                return 0;
-        }
-        seen[(*nseen)++] = type;
+        if (!itypeSeenAdd(seen, type))
+            return 0;
         StructNode *strnode = (StructNode *)type;
         if (walk == HoldsWalkPlaced && actorIsState(type))
             return 0;
         INode **nodesp;
         uint32_t cnt;
         for (nodelistFor(&strnode->fields, cnt, nodesp)) {
-            if (itypeHoldsWalkAt(((IExpNode *)*nodesp)->vtype, walk, seen, nseen))
+            if (itypeHoldsWalkAt(((IExpNode *)*nodesp)->vtype, walk, seen))
                 return 1;
         }
         if (strnode->derived) {
             for (nodesFor(strnode->derived, cnt, nodesp)) {
-                if (itypeHoldsWalkAt(*nodesp, walk, seen, nseen))
+                if (itypeHoldsWalkAt(*nodesp, walk, seen))
                     return 1;
             }
         }
         INode *elem = structGcTraceElementsElem(strnode);
-        return elem != NULL && itypeHoldsWalkAt(elem, walk, seen, nseen);
+        return elem != NULL && itypeHoldsWalkAt(elem, walk, seen);
     }
     default:
         return 0;
     }
 }
 
+// One walk of 'type', in the sense 'walk' names
+static int itypeHoldsWalk(INode *type, HoldsWalk walk) {
+    ItypeSeen seen;
+    itypeSeenInit(&seen);
+    int holds = itypeHoldsWalkAt(type, walk, &seen);
+    itypeSeenFree(&seen);
+    return holds;
+}
+
 int itypeHoldsCollected(INode *type) {
-    INode *seen[64];
-    uint32_t nseen = 0;
-    return itypeHoldsWalkAt(type, HoldsWalkCollected, seen, &nseen);
+    return itypeHoldsWalk(type, HoldsWalkCollected);
 }
 
 // Does a value of this type need a slot in a function's root frame: does it hold
 // a traced reference (itypeHoldsTraced) that a stack's roots must find, a
 // collected one, as itypeHoldsCollected finds (and an Erased value, wherever one
 // is declared)? An actor-local reference is found from the actor's state and its
-// parked records, never from a stack. Where the walk ran out of room, a spare
-// frame is the safe answer.
+// parked records, never from a stack.
 int itypeHoldsRooted(INode *type) {
     if (!itypeHoldsTraced(type))
         return 0;
-    INode *seen[64];
-    uint32_t nseen = 0;
-    itypeHoldsExhausted = 0;
-    int holds = itypeHoldsWalkAt(type, HoldsWalkRooted, seen, &nseen);
-    return holds || itypeHoldsExhausted;
+    return itypeHoldsWalk(type, HoldsWalkRooted);
 }
 
 int itypeHoldsTracedPlaced(INode *type) {
-    INode *seen[64];
-    uint32_t nseen = 0;
-    return itypeHoldsWalkAt(type, HoldsWalkPlaced, seen, &nseen);
+    return itypeHoldsWalk(type, HoldsWalkPlaced);
 }
 
 // Does a value of this type hold a borrowed reference where it sits, other
