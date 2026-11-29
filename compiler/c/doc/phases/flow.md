@@ -2382,8 +2382,14 @@ place (`pwOwnerLent`), so each owner the walk finds is also given such a loan:
   shape-changing place. So `a.get()` returning `&*self.x.u` refuses `a.x.u = ..`, `a.x = ..` and a
   call that could store over a `Uni[i32]`.
 
-A type declaring `NoLoanMut` (an arena) never moves what it lends and is given neither. The loans
-are by the owner's type, so a store over any owner of that type that may be the one lent is
+The loan beside is made of the argument's own loan of the place. A reference handed by name is
+lent for that (`pwLentByName`) where the result carries borrows, and, where the call only stores
+(`flowCallMayStore`), where what it points at is or holds an owner (`pwHoldsOwner`). The walk
+counts every owner of a trait object, whose contents it cannot see; one held below the
+argument's referent is counted here only where the result is a trait object's or the trait could
+give it (`pwTraitCouldGive`), so a `&mut Cell` returned from a `List[Cell]` holds no loan on the
+`Uni[Counter]` in each cell. A type declaring `NoLoanMut` (an arena) never moves what it lends
+and is given neither. The loans are by the owner's type, so a store over any owner of that type that may be the one lent is
 refused, though the result in fact points at an inline field.
 Not asked: a borrow through a shared path into a collection or an enum such a referent owns,
 rather than an owner. A view of a `List`'s element is refused only where the referent's type
