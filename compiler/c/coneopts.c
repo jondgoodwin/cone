@@ -63,6 +63,7 @@ enum
     OPT_LINT_LLVM,
     OPT_INTRINSIC_FALLBACK,
     OPT_AWAIT_DIRECT,
+    OPT_ALLMETHODS,
     OPT_WARN_INDEX_STAR,
     OPT_WARN_UNUSED_VAR,
     OPT_LAYOUT,
@@ -122,6 +123,7 @@ static opt_arg_t args[] =
     { "lint-llvm", '\0', OPT_ARG_NONE, OPT_LINT_LLVM },
     { "intrinsic-fallback", '\0', OPT_ARG_NONE, OPT_INTRINSIC_FALLBACK },
     { "await-direct", '\0', OPT_ARG_NONE, OPT_AWAIT_DIRECT },
+    { "allmethods", '\0', OPT_ARG_NONE, OPT_ALLMETHODS },
     { "warn-index-star", '\0', OPT_ARG_NONE, OPT_WARN_INDEX_STAR },
     { "warn-unused-var", '\0', OPT_ARG_NONE, OPT_WARN_UNUSED_VAR },
     { "layout", '\0', OPT_ARG_NONE, OPT_LAYOUT },
@@ -220,6 +222,8 @@ static void usage()
         "  --intrinsic-fallback\n"
         "                  Use every intrinsic's Cone fallback body where it\n"
         "                  has one, in place of the compiler's own lowering.\n"
+        "  --allmethods    Make and check every method of every generic type's\n"
+        "                  instance, whether or not anything refers to it.\n"
         "  --await-direct  Test only: split each actor message holding an\n"
         "                  'await', each seam handing its record straight to\n"
         "                  its second half, the awaited value as the result.\n"
@@ -492,6 +496,7 @@ int coneOptSet(ConeOptions *opt, int *argc, char **argv) {
         case OPT_LINT_LLVM: opt->lint_llvm = 1; break;
         case OPT_INTRINSIC_FALLBACK: opt->intrinsic_fallback = 1; break;
         case OPT_AWAIT_DIRECT: opt->await_direct = 1; break;
+        case OPT_ALLMETHODS: opt->allmethods = 1; break;
         case OPT_WARN_INDEX_STAR: opt->warn_index_star = 1; break;
         case OPT_WARN_UNUSED_VAR: opt->warn_unused_var = 1; break;
         case OPT_LAYOUT: opt->layout = 1; break;

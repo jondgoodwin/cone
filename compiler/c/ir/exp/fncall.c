@@ -3394,6 +3394,25 @@ int fnCallLowerTraitMethod(TypeCheckState *pstate, FnCallNode *callnode, INode *
     if (objtype->tag != RefTag)
         return 0;
 
+    // A '&uni' held where others reach it, through references that write, is
+    // given to the method as no more than 'self' declares: refused where that is
+    // '&uni' or '&imm', else borrowed '&mut' for the dispatch. (Through one that
+    // only reads, the conversion below is refused already.)
+    if (borrowUniSharedPlace(callnode->objfn, (INode*)uniPerm) && iexpReachWrites(callnode->objfn)) {
+        INode *method = foundnode->tag == AliasDclTag ? aliasDclResolve(foundnode) : foundnode;
+        if (method->tag == FnDclTag) {
+            FnSigNode *sig = (FnSigNode*)((FnDclNode*)method)->vtype;
+            INode *selftype = sig->parms->used > 0 ? itypeGetTypeDcl(((IExpNode*)nodesGet(sig->parms, 0))->vtype) : NULL;
+            if (selftype && selftype->tag == RefTag
+                && borrowUniSharedRefused(callnode->objfn, ((RefNode*)selftype)->perm)) {
+                callnode->vtype = errorType;
+                return 1;
+            }
+        }
+        borrowUniHeldLook(&callnode->objfn);
+        objtype = (RefNode*)iexpGetTypeDcl(callnode->objfn);
+    }
+
     // Build '&<perm Trait' and let coercion decide whether it is reachable
     RefNode *vreftype = newRefNodeFull(VirtRefTag, (INode*)callnode, (INode*)borrowRef,
                                        objtype->perm, objtype->vtexp);

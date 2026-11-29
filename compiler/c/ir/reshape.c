@@ -328,7 +328,36 @@ static VarDclNode **rgGlobals = NULL;
 static uint32_t rgUsed = 0;
 static uint32_t rgCap = 0;
 
+// The globals under way: typed, their note still to come (a layout nests)
+#define RgUnderWayCap 32
+static VarDclNode *rgUnderWay[RgUnderWayCap];
+static uint32_t rgUnderWayUsed = 0;
+
+void reshapeGlobalUnderWay(VarDclNode *var) {
+    // Deeper than this, one is noted at once, which only asks more of a call
+    if (rgUnderWayUsed == RgUnderWayCap)
+        reshapeNoteGlobal(var);
+    else
+        rgUnderWay[rgUnderWayUsed++] = var;
+}
+
+void reshapeNoteUnderWay(void) {
+    while (rgUnderWayUsed > 0)
+        reshapeNoteGlobal(rgUnderWay[--rgUnderWayUsed]);
+}
+
 void reshapeNoteGlobal(VarDclNode *var) {
+    for (uint32_t i = 0; i < rgUnderWayUsed; ++i) {
+        if (rgUnderWay[i] == var) {
+            rgUnderWay[i] = rgUnderWay[--rgUnderWayUsed];
+            break;
+        }
+    }
+    // (noted early, by reshapeNoteUnderWay)
+    for (uint32_t i = rgUsed; i > 0; --i) {
+        if (rgGlobals[i - 1] == var)
+            return;
+    }
     if (rgUsed == rgCap) {
         VarDclNode **old = rgGlobals;
         rgCap = rgCap ? rgCap * 2 : 64;

@@ -197,6 +197,8 @@ void fieldDclNameRes(NameResState *pstate, FieldDclNode *name) {
 
 // Type check field declaration against its initial value
 void fieldDclTypeCheck(TypeCheckState *pstate, FieldDclNode *name) {
+    if (name->value)
+        fnBodyRoot((INode*)name);   // What its default refers to is made (fnbody.h)
     inodeTypeCheckAny(pstate, (INode**)&name->perm);
     if (itypeTypeCheck(pstate, &name->vtype) == 0)
         return;

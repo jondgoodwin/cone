@@ -32,6 +32,16 @@ panics). Mark the narrowest thing: the run entry where the scenario has a debug 
 of its own. A test that merely happens to fold under the optimiser, such as an
 out-of-bounds read the optimiser hides, is a test to fix, not to mark.
 
+**Method bodies on demand.** `conec` makes a generic type instance's method only if
+something refers to it ([generic](../nodes/generic.md), "Method bodies on demand"), so
+the suite runs both ways: `python test/run.py` and `python test/run.py --allmethods`,
+which adds `--allmethods` to every compile. A scenario that expects an error or a symbol
+from a method nothing refers to names `--allmethods` in a `[[scenario.x.run]]` entry,
+or calls the method; one that expects a method not to be made carries
+`on_demand_only = true` and is skipped under `--allmethods`.
+`python test/allmethods.py` (`--packages`, `--tree <dir>`) compiles each program both
+ways and fails on any diagnostic only the usual compile gives.
+
 The suite tests the compiler, not the packages. What a package does — `libc`'s
 bindings, `geomath`'s values — is tested by the package's own `tests/` folder,
 which `congo test` runs against the package compiled on its own

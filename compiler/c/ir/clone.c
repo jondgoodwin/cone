@@ -220,6 +220,9 @@ void clonePushState(CloneState *cstate, INode *instnode, INode *selftype, uint32
     cstate->scope = scope;
     cstate->modinst = 0;
     cstate->enrichfix = NULL;
+    cstate->parms = parms;
+    cstate->args = args;
+    cstate->waitbodies = 0;
     nametblHookPush();
 
     if (parms) {
@@ -266,6 +269,11 @@ uint32_t cloneDclPush() {
 // Restore high-water position in the dcl stack
 void cloneDclPop(uint32_t pos) {
     cloneDclPos = pos;
+}
+
+// The mapping at a position cloneDclPush returned, and those after it
+CloneDclMap *cloneDclEntry(uint32_t pos) {
+    return &cloneDclMap[pos];
 }
 
 // Remember a mapping of a declaration node between the original and a copy
