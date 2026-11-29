@@ -19,6 +19,9 @@ Each compile is 'conec --check', which analyses, generates and verifies, and wri
     python test/allmethods.py --packages           every package's root, tests and examples
     python test/allmethods.py --tree <dir>         every package's root and tests under <dir> (pegasus3d),
                                                    with <dir> on the package path
+    python test/allmethods.py --builds <dir>       every build description a Congo build wrote under <dir>:
+                                                   the compile each package really gets (a package of many
+                                                   files, or one with sources per system, needs one)
     python test/allmethods.py --suite --packages --tree <dir>
 """
 
@@ -68,6 +71,12 @@ def tree_programs(tree: Path, extra: list[str], only: list[str]):
         for source in sources:
             if source.is_file():
                 yield source.relative_to(tree).as_posix(), source, list(extra)
+
+
+def build_programs(folder: Path):
+    """Each compile a Congo build under 'folder' made, by the build description it wrote."""
+    for source in sorted(folder.rglob("*.conebuild")):
+        yield source.relative_to(folder).as_posix(), source, []
 
 
 def compile_once(conec: Path, source: Path, options: list[str], out: Path, timeout: float):
@@ -121,6 +130,8 @@ def main() -> int:
     parser.add_argument("--suite", action="store_true", help="the suite's scenarios (the default)")
     parser.add_argument("--packages", action="store_true", help="every package's root, tests and examples")
     parser.add_argument("--tree", type=Path, action="append", default=[], help="a folder of packages, such as pegasus3d")
+    parser.add_argument("--builds", type=Path, action="append", default=[],
+                        help="a folder holding Congo builds: every build description under it, compiled both ways")
     parser.add_argument("--only", default="", help="only these suite groups or package folders, comma-separated")
     parser.add_argument("--conec", type=Path, default=None)
     parser.add_argument("-j", "--jobs", type=int, default=4)
@@ -131,8 +142,10 @@ def main() -> int:
 
     only = [name for name in args.only.split(",") if name]
     programs = []
-    if args.suite or not (args.packages or args.tree):
+    if args.suite or not (args.packages or args.tree or args.builds):
         programs += list(suite_programs(only))
+    for folder in args.builds:
+        programs += list(build_programs(folder.resolve()))
     if args.packages:
         programs += list(tree_programs(REPO / "packages", [], only))
     for tree in args.tree:
