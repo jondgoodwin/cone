@@ -729,6 +729,82 @@ int itypeWritableBorrowDepth(INode *type, int most) {
     }
 }
 
+// How many writable borrows deep lies a referent that may hold a borrow of
+// itself (itypeMayHoldBorrowInside of the referent and the referent), after
+// 'level' borrows already passed; the deepest such, at most 3, as far as
+// itypeWritableBorrowDepth tells places apart, and 0 for none. A callee handed
+// such a borrow may store it in what it borrows. 'nest' ends a type reaching
+// itself through what it owns. An arena is left out: what is stored in it is
+// its own (Bug 48's exception).
+static int selfHoldDepth(INode *type, int level, int nest) {
+    if (type == NULL || level >= 3 || nest > 8)
+        return 0;
+    switch (type->tag) {
+    case NameUseTag:
+        return isTypeNode(type) ? selfHoldDepth(itypeGetTypeDcl(type), level, nest + 1) : 0;
+    case AliasDclTag:
+        return selfHoldDepth(((AliasDclNode *)type)->target, level, nest + 1);
+    case RefTag:
+    case ArrayRefTag:
+    case VirtRefTag:
+    {
+        RefNode *ref = (RefNode *)type;
+        if (itypeGetTypeDcl(ref->region) != borrowRef)
+            return selfHoldDepth(ref->vtexp, level, nest + 1);
+        if (type->tag == VirtRefTag || !isTypeNode(ref->vtexp) || !itypeCarriesBorrow(ref->vtexp)
+                || !(permGetFlags(ref->perm) & MayWrite))
+            return 0;
+        int deeper = selfHoldDepth(ref->vtexp, level + 1, nest + 1);
+        if (deeper)
+            return deeper;
+        return type->tag == RefTag && !itypeIsArena(ref->vtexp)
+            && itypeMayHoldBorrowInside(ref->vtexp, ref->vtexp, 0) ? level + 1 : 0;
+    }
+    case PtrTag:
+        return selfHoldDepth(((StarNode *)type)->vtexp, level, nest + 1);
+    case ArrayTag:
+        return selfHoldDepth(arrayElemType(type), level, nest + 1);
+    case TTupleTag: {
+        int depth = 0;
+        INode **nodesp;
+        uint32_t cnt;
+        for (nodesFor(((TupleNode *)type)->elems, cnt, nodesp)) {
+            int d = selfHoldDepth(*nodesp, level, nest + 1);
+            if (d > depth)
+                depth = d;
+        }
+        return depth;
+    }
+    case StructTag:
+    {
+        if (!itypeCarriesBorrow(type) || !itypeCarriesWritableBorrow(type))
+            return 0;
+        int depth = 0;
+        INode **nodesp;
+        uint32_t cnt;
+        for (nodelistFor(&((StructNode *)type)->fields, cnt, nodesp)) {
+            int d = selfHoldDepth(((IExpNode *)*nodesp)->vtype, level, nest + 1);
+            if (d > depth)
+                depth = d;
+        }
+        if (((StructNode *)type)->derived) {
+            for (nodesFor(((StructNode *)type)->derived, cnt, nodesp)) {
+                int d = selfHoldDepth(*nodesp, level, nest + 1);
+                if (d > depth)
+                    depth = d;
+            }
+        }
+        return depth;
+    }
+    default:
+        return 0;
+    }
+}
+
+int itypeSelfHoldDepth(INode *type) {
+    return selfHoldDepth(type, 0, 0);
+}
+
 // The structs itypeDropReadsBorrow is asking about. A type reaching itself (a
 // node owning the next) adds nothing round the loop: what it reads is found
 // where it was first asked. The answer decides whether a value stored in an
