@@ -717,6 +717,14 @@ void fnDclBodyCheck(TypeCheckState *pstate, FnDclNode *fnnode, int errorsOnEntry
     if (errors != errorsOnEntry || errorsPassedOver != passedOverOnEntry)
         return;
     FlowState fstate;
+    // Flow asks whether a 'var' global is another way to what a borrow points into,
+    // of the globals type checked so far (reshape.h). So the globals this function
+    // could meet are checked first, and the answer is the same wherever in the
+    // module they are written. What their declarations report is theirs, and does
+    // not stop this function's walk
+    int errorsBefore = errors;
+    modDemandGlobals(dclInfoGetModule((INode*)fnnode));
+    errorsOnEntry += errors - errorsBefore;
     flowStateInit(&fstate, (FnSigNode *)fnnode->vtype);
     fstate.intrinsic = (fnnode->dclinfo.facts & DclIntrinsic) != 0;
     // An init's 'self: &new' holds no value until '*self = value' fills it

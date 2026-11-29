@@ -755,7 +755,10 @@ static int flowHandsMoved(INode *node) {
             return 1;
         return flowIsOwnerRef(node) && flowHandsMoved(((CastNode *)node)->exp);
     }
-    return flowIsOwnerRef(node) && iexpIsMove(node);
+    // A '&uni' held where others reach it is not reborrowed (borrowUniReborrows),
+    // so an arm that gives it as it is takes it out, though the block or 'if' may
+    // be typed as the '&imm' that was wanted
+    return (flowIsOwnerRef(node) || borrowUniSharedPlace(node, (INode*)uniPerm)) && iexpIsMove(node);
 }
 
 // Does taking this value move something? Its own type says so, or what it hands
@@ -2591,7 +2594,9 @@ void flowGateShapeAsk(FlowState *fstate, INode *node) {
     StructNode *st = (StructNode *)container;
     if (st->flags & (TraitType | EnumType))
         return;
-    if (st->lends != LendsShapeChanging && (st->lends != LendsLoaned || st->shapeinf == ShapeNo))
+    // (not the answer remembered for it, 'shapeinf': that is there only if something
+    // asked before this function was checked. Whether it changes shape is the walk's)
+    if (st->lends != LendsShapeChanging && st->lends != LendsLoaned)
         return;
     // A borrow of a plain local value's own place has no other name
     INode *place = recv;
