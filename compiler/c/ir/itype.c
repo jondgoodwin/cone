@@ -818,7 +818,9 @@ static int handsSelfBorrow(INode *type, int nest) {
         RefNode *ref = (RefNode *)type;
         if (itypeGetTypeDcl(ref->region) != borrowRef)
             return handsSelfBorrow(ref->vtexp, nest + 1);
-        return type->tag == RefTag && (permGetFlags(ref->perm) & MayWrite) && isTypeNode(ref->vtexp)
+        // A slice's slot for itself is a slice of its element type, found by
+        // that type
+        return type->tag != VirtRefTag && (permGetFlags(ref->perm) & MayWrite) && isTypeNode(ref->vtexp)
             && itypeCarriesBorrow(ref->vtexp) && !itypeIsArena(ref->vtexp)
             && itypeMayHoldBorrowOfWhole(ref->vtexp, ref->vtexp);
     }
