@@ -2954,6 +2954,19 @@ INode *loanSiteType(uint32_t loan) {
     return site && (isExpNode(site) || site->tag == VarDclTag) ? iexpGetTypeDcl(site) : NULL;
 }
 
+int loanFromCaller(uint32_t loan) {
+    return loans[loan].kind == LoanCaller;
+}
+
+void loanReachAsAlias(uint32_t id) {
+    Loan *loan = &loans[id];
+    if (loan->kind != LoanCaller)
+        return;
+    loan->kind = LoanAlias;
+    loan->next = pathVars[loan->place.var].loans;
+    pathVars[loan->place.var].loans = id;
+}
+
 INode *loanShapeContainer(uint32_t loan) {
     return loans[loan].shapecont;
 }

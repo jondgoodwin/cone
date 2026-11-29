@@ -4774,15 +4774,21 @@ static PathSet *pwReachCaptured(FnCallNode *call, INode *wanted, PathSet *carrie
             continue;
         // A borrow of a borrow holds loans of its own, followed here themselves
         INode *referent = itypeGetTypeDcl(((RefNode *)held)->vtexp);
-        if (referent == NULL || referent->tag != StructTag)
+        if (referent == NULL || pwIsBorrowed(referent))
             continue;
         PwReach r;
         memset(&r, 0, sizeof(r));
         pwReachTargets(&r, wanted, 0);
         r.owned = 1;
         pwReachParm(&r, held, 1);
-        for (uint32_t k = 0; k < r.nconts; ++k)
-            pwReachLoan(call, 0, pwReachConts[k], base, store, 1, &result);
+        // A reference a caller lent, captured by value, has no place here: followed as storage
+        // the function does not own, which any name may change
+        int own = !loanFromCaller(base);
+        for (uint32_t k = 0; k < r.nconts; ++k) {
+            uint32_t id = pwReachLoan(call, 0, pwReachConts[k], base, store, own, &result);
+            if (id && !own)
+                loanReachAsAlias(id);
+        }
     }
     return result;
 }
