@@ -69,10 +69,6 @@ int shapeStoredShaping(INode *type);
 // still unsettled being taken as yes.
 int shapeWalkReady(FnDclNode *fn, int maydefer);
 
-// A generic type instance's members are checked: make the method bodies the
-// answer to whether it is shape-changing reads, which a walk cannot (fnbody.h)
-void shapeMakeWriters(StructNode *st);
-
 // Ask for the functions 'fn' calls by name to be checked, those never asked for
 // (a folded method of a lent body is called without being named), so that what a
 // call of them does can be read when the walk of 'fn' asks (reshape.h)

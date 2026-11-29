@@ -62,6 +62,10 @@ void fnBodyDemandReach(FnDclNode *fn);
 // fnBodyDemandReach for a method, or each candidate of an overload name
 void fnBodyDemandReachAll(INode *binding);
 
+// A type declaring GcTraceElements: where it holds a traced reference, generation
+// calls its 'gcTraceElements' and that cursor's 'next' by name
+void fnBodyTraced(StructNode *type);
+
 // A checked expression or function body to be walked for the references it makes
 void fnBodyRoot(INode *node);
 

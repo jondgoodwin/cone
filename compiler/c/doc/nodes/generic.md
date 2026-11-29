@@ -1213,10 +1213,10 @@ signature's clone made (each parameter to its copy), and the template's body. A 
 from an unmade method (a trait default, an enum's method copied into a variant, a generic
 method's instance) makes it first (`cloneFnDclFill`).
 
-**Not left for later**: what no reference in a checked tree names, because generation or a
-drop finds it by name (`final`, `init`, the region and lock methods, `gcTraceElements`);
-intrinsics, `extern`, compute entry points, generators, actors' methods, and a field loop's
-generated methods (`fnBodyMayWait`).
+**Not left for later**: what no reference in a checked tree names, because a drop finds it
+by name (`final`) or generation does for a region or lock permission (`init`, `alloc`,
+`free`, `aliasRef` and the rest); intrinsics, `extern`, compute entry points, generators,
+actors' methods, and a field loop's generated methods (`fnBodyMayWait`).
 
 **What makes a body.** The signature is checked as before, with the receiver
 (`fnDclSelfCheck`), when the member check or a call demands it
@@ -1227,11 +1227,15 @@ generated methods (`fnBodyMayWait`).
   each whole-program check, so those see every body that will exist (`conec.c`,
   `settleBodies`);
 - a vtable built, which queues every slot's method and a folded method's lender;
-- a traced type's check, which queues its cursor's `next`;
+- a type declaring `GcTraceElements` that holds a traced reference, once layouts are done,
+  which queues its `gcTraceElements` and that cursor's `next` (`fnBodyTraced`);
 - an analysis about to read what a function does: it makes that function's body and every
   body it names, transitively (`fnBodyDemandReach`), before answering. These are the shape
   questions (`siDemandMethods`, `shapeDemandCallees`, `skMethod`), `parFnWritesGlobal`, the
-  module's init-order walk (`modReadsFollow`) and an `init`'s own flow.
+  module's init-order walk (`modReadsFollow`) and an `init`'s own flow;
+- before a loan walk (`siPrepareWalk`), for every type the function could meet that declares
+  nothing about its shape, the bodies its shape-changing answer reads: those of the methods
+  that may write it, where a method lends from it.
 
 **The independence rule**: what is refused in a made body, and every answer about a type or
 a callee, is the same whichever other bodies were made. An analysis that wants a body makes

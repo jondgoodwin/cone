@@ -1639,18 +1639,15 @@ int shapeChanging(StructNode *st) {
     return siSettle(st, 0) != SiNo;
 }
 
-// A flow walk asks whether a type is shape-changing and can make no body
-// (fnbody.h). For an instance whose methods wait for a use, the bodies the answer
-// reads -- those of its methods that may write it, and what they call -- are
-// made as soon as its members are checked, where a method lends from it
+// A free function of the type's module that returns a borrow lends from it
 static void siLendingFree(FnDclNode *fn, void *vc) {
     FnSigNode *sig = (FnSigNode *)fn->vtype;
     if (sig != NULL && sig->tag == FnSigTag && sig->rettype != NULL && itypeCarriesBorrow(sig->rettype))
         *(int *)vc = 1;
 }
 
-void shapeMakeWriters(StructNode *st) {
-    if (fnBodyAll || st->lends != LendsLoaned || (st->flags & (TraitType | EnumType)))
+static void siMakeWriters(StructNode *st) {
+    if (st->lends != LendsLoaned || (st->flags & (TraitType | EnumType)))
         return;
     int lender = 0;
     INode **nodesp;
@@ -1679,6 +1676,76 @@ void shapeMakeWriters(StructNode *st) {
         if (selft->tag == RefTag && (permGetFlags(((RefNode *)selft)->perm) & MayWrite))
             fnBodyDemandReach(fn);
     }
+}
+
+// Every type a walk could meet from this one: what it refers to, its fields' and
+// its variants' types. Each struct is done once, its members being checked
+static void siMakeWritersFor(INode *type, int depth) {
+    if (type == NULL || depth > 24)
+        return;
+    INode *dcl = itypeGetTypeDcl(type);
+    if (dcl == NULL)
+        return;
+    switch (dcl->tag) {
+    case RefTag:
+    case ArrayRefTag:
+    case VirtRefTag:
+        siMakeWritersFor(((RefNode *)dcl)->vtexp, depth + 1);
+        break;
+    case PtrTag:
+        siMakeWritersFor(((StarNode *)dcl)->vtexp, depth + 1);
+        break;
+    case ArrayTag:
+        if (((ArrayNode *)dcl)->elems && ((ArrayNode *)dcl)->elems->used)
+            siMakeWritersFor(nodesGet(((ArrayNode *)dcl)->elems, 0), depth + 1);
+        break;
+    case TTupleTag: {
+        INode **nodesp;
+        uint32_t cnt;
+        for (nodesFor(((TupleNode *)dcl)->elems, cnt, nodesp))
+            siMakeWritersFor(*nodesp, depth + 1);
+        break;
+    }
+    case StructTag: {
+        StructNode *st = (StructNode *)dcl;
+        if (st->writersmade || !(st->flags & TypeChecked) || st->genericinfo != NULL)
+            return;
+        st->writersmade = 1;
+        siMakeWriters(st);
+        INode **nodesp;
+        uint32_t cnt;
+        for (nodelistFor(&st->fields, cnt, nodesp))
+            siMakeWritersFor(((IExpNode *)*nodesp)->vtype, depth + 1);
+        if (st->derived) {
+            for (nodesFor(st->derived, cnt, nodesp))
+                siMakeWritersFor(*nodesp, depth + 1);
+        }
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+static int siMakeWritersNode(INode *node, void *vc) {
+    (void)vc;
+    if (isExpNode(node) && ((IExpNode *)node)->vtype != NULL)
+        siMakeWritersFor(((IExpNode *)node)->vtype, 0);
+    return 0;
+}
+
+// A loan walk asks whether a type is shape-changing and can make no body
+// (fnbody.h). So before one, for every type it could meet, the bodies the answer
+// reads are made: those of an instance's methods that may write it, where a
+// method lends from it, and what they call
+static void siPrepareWalk(FnDclNode *fn) {
+    if (fnBodyAll || fnBodyFlowing)
+        return;
+    INode **parmp;
+    uint32_t cnt;
+    for (nodesFor(((FnSigNode *)fn->vtype)->parms, cnt, parmp))
+        siMakeWritersFor(((IExpNode *)*parmp)->vtype, 0);
+    siVisit(fn->value, siMakeWritersNode, NULL);
 }
 
 int shapeRecordable(StructNode *st) {
@@ -1739,6 +1806,7 @@ static int siNeedNode(INode *node, void *vc) {
 }
 
 int shapeWalkReady(FnDclNode *fn, int maydefer) {
+    siPrepareWalk(fn);
     SiNeeds needs;
     needs.nneed = 0;
     siVisit(fn->value, siNeedNode, &needs);

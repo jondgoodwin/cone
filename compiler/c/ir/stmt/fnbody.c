@@ -44,6 +44,7 @@ typedef struct {
 
 static BodyList bodyQueue = {NULL, 0, 0, 0};
 static BodyList bodyRoots = {NULL, 0, 0, 0};
+static BodyList bodyTraced = {NULL, 0, 0, 0};
 
 static void bodyListAdd(BodyList *list, INode *node) {
     if (list->used == list->avail) {
@@ -57,21 +58,28 @@ static void bodyListAdd(BodyList *list, INode *node) {
     list->nodes[list->used++] = node;
 }
 
-// A method generation or the runtime finds by its name, or one a drop calls: no
-// reference in the tree names it, so it is made with its instance, as before
-static int fnBodyFoundByName(Name *name) {
-    return name != NULL && (name == finalName || name == initMethodName || name == freeMethodName
-        || name == allocMethodName || name == aliasRefMethodName || name == dealiasRefMethodName
-        || name == markMethodName || name == writeBarrierMethodName || name == visitMethodName
+// A method generation finds by its name, or one a drop calls: no reference in the
+// tree names it, so it is made with its instance, as before. A drop calls 'final';
+// a region's and a lock permission's are found where a reference is made with one
+// ('gcTraceElements' and its cursor's 'next' are queued by the traced type's check)
+static int fnBodyFoundByName(StructNode *template, Name *name) {
+    if (name == NULL)
+        return 0;
+    if (name == finalName)
+        return 1;
+    if (!structDeclaresTrait(template, regionRefTrait) && !structDeclaresTrait(template, lockPermTrait))
+        return 0;
+    return name == initMethodName || name == freeMethodName || name == allocMethodName
+        || name == aliasRefMethodName || name == dealiasRefMethodName || name == markMethodName
+        || name == writeBarrierMethodName || name == visitMethodName
         || name == acquireMutMethodName || name == releaseMutMethodName
-        || name == acquireReadMethodName || name == releaseReadMethodName
-        || name == gcTraceElementsMethodName);
+        || name == acquireReadMethodName || name == releaseReadMethodName;
 }
 
 int fnBodyMayWait(StructNode *template, FnDclNode *oldfn) {
     if (oldfn->value == NULL || oldfn->value->tag != BlockTag || oldfn->gen != NULL || oldfn->closure != NULL
         || (oldfn->flags & FlagExtern) || (oldfn->dclinfo.facts & DclIntrinsic) || fnDclIsCompute(oldfn)
-        || fnBodyFoundByName(oldfn->namesym) || fnBodyFoundByName(oldfn->overloadsym))
+        || fnBodyFoundByName(template, oldfn->namesym) || fnBodyFoundByName(template, oldfn->overloadsym))
         return 0;
     // An actor's methods and a generator's are lowered together with their type
     if (actorIsState((INode *)template) || (template->dclinfo.facts & DclActorGen))
@@ -301,7 +309,27 @@ static int fnBodyWalkNode(INode *node, void *ctx) {
 }
 
 int fnBodyPending(void) {
-    return bodyRoots.next < bodyRoots.used || bodyQueue.next < bodyQueue.used;
+    return bodyRoots.next < bodyRoots.used || bodyQueue.next < bodyQueue.used
+        || bodyTraced.next < bodyTraced.used;
+}
+
+void fnBodyTraced(StructNode *type) {
+    if (!fnBodyAll)
+        bodyListAdd(&bodyTraced, (INode *)type);
+}
+
+// The trace of a type holding a traced reference, asked once every layout is done
+static void fnBodyTracedType(StructNode *type) {
+    if (!itypeHoldsTraced((INode *)type))
+        return;
+    INode *meth = iNsTypeFindFnField((INsTypeNode *)type, gcTraceElementsMethodName);
+    if (meth == NULL || meth->tag != FnDclTag)
+        return;
+    fnBodyQueue(meth);
+    FnSigNode *sig = (FnSigNode *)itypeGetTypeDcl(((FnDclNode *)meth)->vtype);
+    INode *cursor = itypeGetTypeDcl(sig->rettype);
+    if (cursor->tag == StructTag)
+        fnBodyQueue(iNsTypeFindFnField((INsTypeNode *)cursor, nextName));
 }
 
 void fnBodyDrain(void) {
@@ -326,6 +354,10 @@ void fnBodyDrain(void) {
                 break;
             }
             siVisit(tree, fnBodyWalkNode, NULL);
+            continue;
+        }
+        if (bodyTraced.next < bodyTraced.used) {
+            fnBodyTracedType((StructNode *)bodyTraced.nodes[bodyTraced.next++]);
             continue;
         }
         FnDclNode *fn = (FnDclNode *)bodyQueue.nodes[bodyQueue.next++];
