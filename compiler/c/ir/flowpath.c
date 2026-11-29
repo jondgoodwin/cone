@@ -2787,7 +2787,9 @@ static PathSet *pwStoreReach(FnCallNode *call, uint32_t at, uint32_t i, FnSigNod
 // Returns every loan the call may have stored in a place, which it hands out
 // as it does what it returns (pwCall), or NULL
 static PathSet *pwCallStores(FnCallNode *call, PathSet **argsets, Place *recvpl) {
-    if (call->args == NULL || call->args->used < 2)
+    // One argument is enough: the callee may store its borrow in what it
+    // borrows (pwSelfStored)
+    if (call->args == NULL || call->args->used < 1)
         return NULL;
     FnSigNode *sig = pwNamedSig(call);
     // A method of an arena ('NoLoanMut'): what it is handed by value is stored
@@ -2836,6 +2838,42 @@ static int pwStoreDepth(INode *arg, INode *parmtype) {
             depth = pdepth;
     }
     return depth;
+}
+
+// What of 'carried', what the argument at 'at' carries, the callee may store in
+// what that same argument borrows: 'link(&mut c)' may leave '&mut c' in 'c',
+// which then holds a loan of itself. Only the borrows the argument hands over
+// (its near loans: what it already holds is there), only where a type borrowed
+// there may hold a borrow of itself (itypeHandsSelfBorrow), and only where the
+// callee's body may put one there: the parameter's own lifetime flows to one its
+// pointee holds, or one name ties them, as loanStoredApart asks of that body
+// ('callsig' is the signature called, whether or not it names lifetimes, which
+// 'sig' says). A borrow of an arena is not asked: what is stored in an arena's
+// node is the arena's own. A borrow of a part of the value, stored in it, is
+// refused in the callee's body (ErrorSelfStore); the whole borrow it was given
+// is not, so its caller holds the loan.
+static PathSet *pwSelfStored(FnSigNode *callsig, FnSigNode *sig, uint32_t at, INode *argtype, PathSet *carried,
+        int globalonly) {
+    if (carried == NULL || callsig == NULL || at >= callsig->parms->used || !itypeHandsSelfBorrow(argtype))
+        return NULL;
+    PathSet *near = carried;
+    for (uint32_t k = 0; k < carried->cnt; ++k) {
+        INode *roottype = iexpGetTypeDcl((INode *)pathVars[loanRoot(loanOf(carried->ids[k]))].var);
+        if (pwIsBorrowed(roottype) && roottype->tag == RefTag)
+            roottype = ((RefNode *)roottype)->vtexp;
+        if ((carried->ids[k] & LoanFar) || pwIsNoLoanMut(roottype))
+            near = pathSetWithout(near, carried->ids[k]);
+    }
+    INode *parmtype = ((IExpNode *)nodesGet(callsig->parms, at))->vtype;
+    INode *pointee = lifePointee(parmtype);
+    if (!lifeIsOwnBorrow(parmtype))
+        near = pwArgCarriesTo(sig, at, pointee, near, globalonly);
+    else if (lifePartFlowsSlots(callsig, parmtype, LifePartOwn, pointee, LifeAllSlots, 0)
+            || (loanSameOwnName(parmtype, parmtype) && lifeHolds(pointee, NULL)))
+        near = pwArgCarriesTo(NULL, at, pointee, near, globalonly);
+    else
+        return NULL;
+    return near && near->cnt ? near : NULL;
 }
 
 // The question a call asks of its arguments (pwCallStores), asked of any parts
@@ -2918,6 +2956,10 @@ static PathSet *pwPartsStore(INode *node, INode **parts, PathSet **argsets, uint
                     && pwIsNoLoanMut(((RefNode *)jt)->vtexp))
                 arenaarg = 1;
         }
+        // A call's argument stored in what it borrows
+        PathSet *self = NULL;
+        if (how == LoanEscapeCall && !arenaplace && !arenaparm)
+            self = pwSelfStored(callsig, sig, at, argtype, argsets[at], globalonly);
         for (uint32_t i = 0; i < nargs; ++i) {
             if (i == at || argsets[i] == NULL || (arenaplace && pwParmBorrowed(arenameth, i)))
                 continue;
@@ -2958,7 +3000,7 @@ static PathSet *pwPartsStore(INode *node, INode **parts, PathSet **argsets, uint
             else
                 others = pathSetUnion(others, pwArgCarriesTo(sig, i, pointee, carried, globalonly));
         }
-        if (others == NULL && reached == NULL)
+        if (others == NULL && reached == NULL && self == NULL)
             continue;
         // The callee may store what it reads through an argument, so which
         // of the loans its borrows point at is not known: every one is both
@@ -2966,7 +3008,15 @@ static PathSet *pwPartsStore(INode *node, INode **parts, PathSet **argsets, uint
         others = pathSetUntagged(pathSetUnsure(others));
         reached = pathSetUntagged(pathSetUnsure(reached));
         stored = pathSetUnion(stored, others);
-        uint32_t local = loanLocalIn(others);
+        // The argument's own borrow lands as the others do, but is not what the
+        // call hands out, is no borrow of a part for loanSelfStore, and may
+        // be in what it borrows for as long as that lives: it escapes only past
+        // there, so it is not among the 'foreign' loans those are asked of
+        PathSet *foreign = others;
+        self = pathSetUntagged(pathSetUnsure(self));
+        others = pathSetUnion(others, self);
+        uint32_t local = loanLocalIn(foreign);
+        uint32_t selflocal = loanLocalIn(self);
         Place target;
         int found = 1;
         if (at == 0 && recvpl)
@@ -2994,6 +3044,8 @@ static PathSet *pwPartsStore(INode *node, INode **parts, PathSet **argsets, uint
                     loanApart(node, apart, through, how);
                 continue;
             }
+            if (selflocal && loanMayPointOut(argsets[at], isref ? storedin : NULL, 0))
+                loanEscape(node, selflocal, how);
             if (local && loanMayPointOut(argsets[at], isref && !beyond ? storedin : NULL, beyond))
                 loanEscape(node, local, how);
             else
@@ -3017,17 +3069,21 @@ static PathSet *pwPartsStore(INode *node, INode **parts, PathSet **argsets, uint
         // Where it may outlive the function, what is stored there may carry
         // no borrow of the function's own storage
         if (pwPlaceOutlives(&reach)) {
-            pwHiddenLeaves(node, others, storedin, how);
+            pwHiddenLeaves(node, foreign, storedin, how);
             for (uint32_t i = 0; i < nargs; ++i) {
                 if (i != at)
                     pwHiddenStored(node, argsets[i], iexpGetTypeDcl(parts[i]), storedin, how);
             }
         }
+        // Past what the argument borrows, only into what is held there now
+        if (selflocal && (pwPlaceOutlives(&target)
+                || (reach.deref && pathVars[target.var].holds && pwPlaceOutlives(&reach))))
+            loanEscape(node, selflocal, how);
         if (local && pwPlaceOutlives(&reach))
             loanEscape(node, local, how);
         else if (reach.deref) {
             // What belongs to the arena itself is no self-store (Bug 48's exception)
-            uint32_t own = !arenaplace && !arenaparm && pwPlaceOutlives(&reach) ? loanNamedThroughIn(others, target.var) : 0;
+            uint32_t own = !arenaplace && !arenaparm && pwPlaceOutlives(&reach) ? loanNamedThroughIn(foreign, target.var) : 0;
             if (own)
                 loanSelfStore(node, own, &target, how);
             if (arenaplace) {
