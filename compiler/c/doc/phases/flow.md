@@ -2316,7 +2316,9 @@ a use of it. Where the name is a reference and the `mut` borrow is of the variab
 stand-in also holds a loan of the variable, marked with the reference's type as an owner is
 (`reshapeOwnerCont`), so that a store of such a reference over it, which points the name
 elsewhere, is asked too (`pwNarrowName`; [narrow](../nodes/narrow.md), "A name narrowed beside
-a `mut` borrow").
+a `mut` borrow"). A shared name's stand-in holds that loan alone, and the making of `-narrow`,
+or of a condition's own copy, is its use (`pwNarrowCopy`): the copy is made after the test, so
+a later operand that points the name elsewhere is met there.
 
 An answer is yes, no or not yet, as the inference of a shape-changing type is: a
 callee whose body is not type checked yet answers not yet, counted in

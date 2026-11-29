@@ -804,6 +804,23 @@ static VarDclNode *pwNamedVar(INode *node) {
     return dcl && dcl->tag == VarDclTag ? (VarDclNode *)dcl : NULL;
 }
 
+// The copy flow typing makes of a shared reference it narrowed ('-narrow', or one
+// condition's own, FlagNarrowCopy) reads what the name points at when the copy is made.
+// Where the name has a stand-in, a store or call since the test may have pointed it at
+// another value, and the copy is the use that meets it. Pointed elsewhere after the copy
+// is made, the name is still read through the copy, where it pointed. '-narrow' is walked
+// as a value; a condition's own copy is walked as the place a member is reached through
+static void pwNarrowCopy(INode *node) {
+    if (!pathLoans || !(node->flags & FlagNarrowCopy))
+        return;
+    VarDclNode *var = pwNamedVar(((CastNode *)node)->exp);
+    if (var == NULL)
+        return;
+    uint32_t index = pathVar(var);
+    if (pathVars[index].narrow)
+        loanUse(pathVars[index].narrow, node);
+}
+
 // The loans a value read from this place carries, if its type carries any:
 // everything its root variable holds (holders are whole variables), but for
 // a field of a struct declaring lifetimes, what its slots hold (pwPlaceSlots).
@@ -1481,6 +1498,7 @@ static int pwPlace(INode **nodep, Place *pl, PathSet **base) {
         // a value makes, not a place of its own
         if (iexpGetTypeDcl(node)->tag == ArrayRefTag && pwIsOwnedLent((CastNode *)node))
             break;
+        pwNarrowCopy(node);
         return pwPlace(&((CastNode *)node)->exp, pl, base);
     case FldAccessTag:
     {
@@ -3746,8 +3764,10 @@ static PathSet *pwNarrowShared(CastNode *cast, uint32_t alias) {
 // itself ('&mut p'), it can point the name elsewhere as well ('*r = other'), so the
 // stand-in holds a second loan, of the variable, marked with the reference's type as an
 // owner's is: a store of such a reference over it, or a call that may, is a change too.
-// Only the name's uses meet that one (pwNarrowCarried). 'keep': the narrowing rests on
-// earlier tests too, whose loans stay
+// Only the name's uses meet that one (pwNarrowCarried). A shared reference's name is read
+// through a copy of the reference, which is followed as a narrowed reference (pwNarrowShared),
+// so its stand-in holds only the loan of the variable, which the making of the copy uses
+// (pwNarrowCopy). 'keep': the narrowing rests on earlier tests too, whose loans stay
 static void pwNarrowName(INode *site, VarDclNode *var, int keep) {
     if (!pathLoans)
         return;
@@ -3761,11 +3781,12 @@ static void pwNarrowName(INode *site, VarDclNode *var, int keep) {
         reftype = type;
         type = itypeGetTypeDcl(((RefNode *)type)->vtexp);
     }
-    uint32_t alias = loanMutAliasAt(&pl);
-    // (a borrow of the variable itself is among those 'pl' finds, so there is an 'alias')
+    int shared = site->tag == IsTag && (site->flags & FlagNarrowShared);
+    uint32_t alias = shared ? 0 : loanMutAliasAt(&pl);
+    // (a borrow of the variable itself is among those 'pl' finds)
     uint32_t repoint = reftype ? loanMutAliasAt(&self) : 0;
     uint32_t stand = pathVars[index].narrow;
-    if (!alias && !stand)
+    if (!alias && !repoint && !stand)
         return;
     if (!stand) {
         VarDclNode *dcl = newVarDclFull(var->namesym, VarDclTag, var->vtype, (INode *)immPerm, NULL);
@@ -6808,6 +6829,7 @@ static PathSet *pwValue(INode **nodep, int move) {
         if (iexpGetTypeDcl(node)->tag == PtrTag || iexpGetTypeDcl(((CastNode *)node)->exp)->tag == PtrTag)
             pwTieBlind = 1;
         if (pathLoans && castSumNarrows(node)) {
+            pwNarrowCopy(node);
             if (!(node->flags & FlagNarrowOwnBorrow))
                 return pwNarrowShared((CastNode *)node, 0);
             uint32_t alias = pwNarrowAliased((CastNode *)node);
