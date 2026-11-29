@@ -322,7 +322,7 @@ fn dsTouchesPatch(patch: &HeightPatch, pa: Vec3, pb: Vec3) bool {
 }
 
 // With 'near', an edge is a candidate only if it also meets the patch's rectangle (see displaceRegionNear)
-fn dsOver(w: &DsWork, t: &DsTris, maxEdge: f32, patch: &HeightPatch, near: bool) List[u64] {
+fn dsOver(w: &DsWork, t: &DsTris, maxEdge: f32, patch: &HeightPatch, on: &DsOnto, near: bool) List[u64] {
   var keys = List[u64]();
   var i = 0usize;
   while i < t.tr.len() {
@@ -332,7 +332,8 @@ fn dsOver(w: &DsWork, t: &DsTris, maxEdge: f32, patch: &HeightPatch, near: bool)
         let a = *t.tv[3usize * i + k];
         let b = *t.tv[3usize * i + (k + 1usize) % 3usize];
         if (dsPlace(w, a) - dsPlace(w, b)).length() > maxEdge
-            && (!near || dsTouchesPatch(patch, *w.pos[usize.from(a)], *w.pos[usize.from(b)])) {
+            && (!near || (if on.flat.len() > 0usize { flatNear(&on.flat[0usize], *w.pos[usize.from(a)], *w.pos[usize.from(b)]) }
+                else { dsTouchesPatch(patch, *w.pos[usize.from(a)], *w.pos[usize.from(b)]) })) {
           keys.push(dsKey(a, b));
         }
         k = k + 1usize;
@@ -357,7 +358,7 @@ pub fn displaceRegion(m: &PolyMesh, faces: &Array[u32], patch: &HeightPatch, max
   if patch.nu < 2u32 || patch.nv < 2u32 || patch.heights.len() != usize.from(patch.nu) * usize.from(patch.nv) {
     return dsRefused(m, problems, "displaceRegion", "heights are not nu * nv (nu and nv at least 2)");
   }
-  var on = DsOnto(false, false, List[Footprint](), List[SurfaceIndex](), List[f32](), 0u32, 0u32, 0u32, List[SlotField]());
+  var on = DsOnto(false, false, List[Footprint](), List[SurfaceIndex](), List[f32](), 0u32, 0u32, 0u32, List[SlotField](), List[FlatField]());
   dsRun(m, faces, patch, &mut on, &List[Vec3](), &List[f32](), maxEdge, maxPasses, false, problems)
 }
 
@@ -376,7 +377,7 @@ pub fn displaceRegionNear(m: &PolyMesh, faces: &Array[u32], patch: &HeightPatch,
   if patch.nu < 2u32 || patch.nv < 2u32 || patch.heights.len() != usize.from(patch.nu) * usize.from(patch.nv) {
     return dsRefused(m, problems, "displaceRegion", "heights are not nu * nv (nu and nv at least 2)");
   }
-  var on = DsOnto(false, false, List[Footprint](), List[SurfaceIndex](), List[f32](), 0u32, 0u32, 0u32, List[SlotField]());
+  var on = DsOnto(false, false, List[Footprint](), List[SurfaceIndex](), List[f32](), 0u32, 0u32, 0u32, List[SlotField](), List[FlatField]());
   dsRun(m, faces, patch, &mut on, &List[Vec3](), &List[f32](), maxEdge, maxPasses, true, problems)
 }
 
@@ -385,7 +386,7 @@ pub fn displaceRegionNear(m: &PolyMesh, faces: &Array[u32], patch: &HeightPatch,
 // displaceOnto's, along its own normal by the weighted heights to the targets (see displaceonto.cone).
 fn dsRun(m: &PolyMesh, faces: &Array[u32], patch: &HeightPatch, on: &mut DsOnto, nrm0: &List[Vec3], wt0: &List[f32],
     maxEdge: f32, maxPasses: u32, near: bool, problems: &mut List[String]) PolyMesh {
-  let who = if on.slot.len() > 0usize { "foldSlot" } else if on.active { "displaceOnto" } else { "displaceRegion" };
+  let who = if on.flat.len() > 0usize { "flattenToPlane" } else if on.slot.len() > 0usize { "foldSlot" } else if on.active { "displaceOnto" } else { "displaceRegion" };
   let nv = m.vertexCount();
   let nf = m.faceCount();
 
@@ -471,7 +472,7 @@ fn dsRun(m: &PolyMesh, faces: &Array[u32], patch: &HeightPatch, on: &mut DsOnto,
   var capHit = 0usize;
   var go = true;
   while go {
-    let keys = dsOver(&w, &tris, maxEdge, patch, near);
+    let keys = dsOver(&w, &tris, maxEdge, patch, on, near);
     if keys.len() == 0usize { go = false; }
     else if pass >= maxPasses { capHit = keys.len(); go = false; }
     else {

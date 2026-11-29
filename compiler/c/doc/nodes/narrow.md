@@ -138,6 +138,17 @@ reference over it, or a call that may, is refused where the name is next used as
 This loan is the name's alone (`pwNarrowCarried`): what was borrowed through a member before,
 or copied from the reference, stays where it pointed.
 
+A shared name (`ro`, `mut`) is read through a copy of the reference, `-narrow` or a
+condition's own, which is followed as any reference narrowed into a variant, so it needs no
+stand-in against a change of variant. But the copy is made after the test, and a later operand
+may have pointed the name elsewhere by then (`if p is Circle && repoint(r)`). So its test is
+marked too (`FlagNarrowShared`), and where the `mut` borrow is of the variable the stand-in
+holds the loan of the variable alone. Making the copy (`FlagNarrowCopy`) is that stand-in's use
+(`pwNarrowCopy`). A store or call that comes after the copy is made leaves it where it
+pointed: `if p is Circle { *r = other; p.radius }` reads what was tested, and is accepted. The
+refusal is at the copy, which for `-narrow` is where the test is. Such a test opens no gate:
+a copy of the name does (`flowGateNarrow`).
+
 A test or store that establishes the variant by itself drops what earlier ones held, so a name
 tested again after a change is accepted. Where what is known past a test rests on earlier ones
 too (`FlagNarrowKeeps`: two tests leaving one of three variants), their loans are kept beside
@@ -192,11 +203,6 @@ side is held the same way while the right side is made (flow.md, "What is not he
   owner typed as the variant (cast.md); no name of an owner is narrowed.
 - **It does not follow a closure that changes a captured name,** or a pointer made of one, past
   the writable borrow that made it (`narrowBorrowed` ends the narrowing at the borrow).
-- **It does not see a shared name (`ro`, `mut`) pointed at another value within a condition,**
-  through a `mut` borrow of it made before the test. The hidden local is declared after the
-  whole condition, and a transient copy is made at the use, from what the name points at by
-  then, while the call log asks only what could store over the enum. In
-  `if p is Circle && repoint(r)` the block reads the new value as a `Circle`.
 
 ## Hazards
 
