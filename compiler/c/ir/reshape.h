@@ -156,6 +156,10 @@ typedef struct {
 // reference marked '+ ShapeKeeping'
 int reshapeCallExempt(FnCallNode *call);
 
+// May this call store over a value of 'cont' through a global: what a borrow into a 'var' global
+// asks of every call (reshapeCall's 'globalview'). Unknown code is taken to
+int reshapeCallWritesGlobal(FnCallNode *call, INode *cont);
+
 // Could this call reshape a value of the struct 'cont'? 'meth' is the method it
 // calls when its first argument is the receiver (else NULL); 'recvunique' says
 // the receiver's place is reached by no shared path, so no other name for it
