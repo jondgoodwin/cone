@@ -2631,20 +2631,30 @@ void flowGateShapeWrite(FlowState *fstate, Nodes *args) {
     }
 }
 
+static INode *flowGateLendOwner(INode *place, INode **result);
+
 // The call an operand's value was returned by, through whatever is read, borrowed or
-// built from it ('fwd(&*o)', '&*s.view()', 'H(s.view()).r'), or NULL
-static FnCallNode *flowGateCallMade(INode *node) {
+// built from it ('fwd(&*o)', '&*s.view()', 'H(s.view()).r'), or NULL. 'shared' is set
+// where a borrow met on the way is one made into what an owner points at that another
+// name may reach the way to ('&*(*s).o', '(&*(*s).o, 1).0'): naming the variable it
+// was borrowed from is not the only way to free that
+static FnCallNode *flowGateCallMade(INode *node, int *shared) {
     Nodes *parts;
+    INode *result;
     for (;;) {
         switch (node->tag) {
         case NamedValTag:
             node = ((NamedValNode *)node)->val;
             break;
         case CastTag:
+            if (flowGateIsOwnedLent((CastNode *)node) && flowGateLendOwner(node, &result))
+                *shared = 1;
             node = ((CastNode *)node)->exp;
             break;
         case BorrowTag:
         case ArrayBorrowTag:
+            if (flowGateLendOwner(node, &result))
+                *shared = 1;
             node = ((RefNode *)node)->vtexp;
             break;
         case DerefTag:
@@ -2678,7 +2688,7 @@ static FnCallNode *flowGateCallMade(INode *node) {
     }
 any:
     for (uint32_t i = 0; parts && i < parts->used; ++i) {
-        FnCallNode *call = flowGateCallMade(nodesGet(parts, i));
+        FnCallNode *call = flowGateCallMade(nodesGet(parts, i), shared);
         if (call)
             return call;
     }
@@ -2720,26 +2730,31 @@ static int flowGateHandsWrite(INode *arg) {
     return flowGateReachesOwner(type, 0);
 }
 
-// A borrow a call returned is held, as an operand, while what comes after it is made,
-// and no variable names it, so no trigger above sees it: 'two(fwd(&*o), {*o2 = n; 0})',
-// the 'let' form of which is a holder. Where a later operand does more than read, or
-// the call itself is handed a way to write (or may write a 'var' global that reaches
-// what the borrow points at), the function is walked, for what frees it in between
+// A borrow is held, as an operand, while what comes after it is made, and no variable
+// names it, so no trigger above sees it freed by another name: one a call returned
+// ('two(fwd(&*o), {*o2 = n; 0})'), the 'let' form of which is a holder, or one made in
+// place into what an owner points at that others may reach ('two(&*(*s).o, {(*s2).o = x; 0})',
+// or the same wrapped, '(&*(*s).o, 1).0'). Where a later operand does more than read,
+// the function is walked, for what frees it in between; and, for one a call returned,
+// where the call itself is handed a way to write (or may write a 'var' global that
+// reaches what the borrow points at). A borrow made in place that the call itself may
+// free is flowGateLent's to ask
 void flowGateHeldAsk(FlowState *fstate, Nodes *operands, int call) {
     for (uint32_t i = 0; i < operands->used; ++i) {
         INode *held = nodesGet(operands, i);
         INode *type = ((IExpNode *)held)->vtype;
         if (type == NULL || flowGateCarriesNone(type) || !itypeCarriesEndingBorrow(flowGateTypeDcl(type)))
             continue;
-        FnCallNode *made = flowGateCallMade(held);
-        if (made == NULL)
+        int shared = 0;
+        FnCallNode *made = flowGateCallMade(held, &shared);
+        if (made == NULL && !shared)
             continue;
         int writes = 0;
         for (uint32_t j = i + 1; !writes && j < operands->used; ++j)
             writes = !flowGateOnlyReads(nodesGet(operands, j));
-        for (uint32_t j = 0; call && !writes && j < operands->used; ++j)
+        for (uint32_t j = 0; call && made && !writes && j < operands->used; ++j)
             writes = j != i && flowGateHandsWrite(nodesGet(operands, j));
-        if (call && !writes)
+        if (call && made && !writes)
             writes = flowGateGlobalMayFree(made);
         if (writes) {
             fstate->gate |= FlowGateShape;
@@ -3071,8 +3086,10 @@ static void flowGateLends(FlowState *fstate, FnCallNode *call, uint32_t i, INode
     case BorrowTag:
     case ArrayBorrowTag:
         break;
-    // '&uni s[i]' on a slice is the index of a borrow of the slice
+    // '&uni s[i]' on a slice is the index of a borrow of the slice; a field or element
+    // of a literal ('(&*o, 1).0', '[&*o][0]') is what that literal was built from
     case ArrIndexTag:
+    case FldAccessTag:
         flowGateLends(fstate, call, i, ((FnCallNode *)node)->objfn);
         return;
     case VTupleTag:
