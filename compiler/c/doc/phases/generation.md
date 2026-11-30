@@ -2133,7 +2133,8 @@ of its own (`yieldGenCloned`): its own `GenInfo`, so its own plan of the frame,
 seams and boxes. A recursive one is boxed in each instance, the sub-generator's
 type being the instance itself.
 
-**A generic type instance's method is generated only if something referred to it**
+**A generic type instance's method, and a type's copy of a trait's default, is generated
+only if something referred to it**
 ([generic](../nodes/generic.md), "Method bodies on demand"). `genlMemberUnchecked`
 skips an unmade one both where symbols are declared and where bodies are generated;
 `genlGloFnName`, an inline expansion and a vtable slot stop with a compiler defect
