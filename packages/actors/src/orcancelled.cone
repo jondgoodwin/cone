@@ -423,7 +423,9 @@ fn orDropFuture[R](ctx: *u8) {
 // The Awaitable's form starts: ctx is an Awaitable[R], moved into a block of
 // its own. The operation answers into a future made here, which the cell waits on
 fn orRunAwaitable[R](ctx: *u8, rp: Reply) {
-  match orPrepare[R](rp, true) {
+  // under an uncounted operation (shutdownRequested's) neither this envelope nor the operation's is counted
+  let twice = !(*(ctx as *Awaitable[R])).uncounted;
+  match orPrepare[R](rp, twice) {
     case let Some(cell) {
       var f = orFuture[R]();
       let inner = futureReply(&f);
@@ -468,7 +470,10 @@ pub fn orCancelledOp[R](a: Awaitable[R]) Awaitable[Result[R, Cancelled]] {
   if b as usize == 0usize {
     die("actors: out of memory for orCancelled");
   }
+  let uncounted = a.uncounted;
   mem.writeRaw[Awaitable[R]](b as *Awaitable[R], a);
-  Awaitable[Result[R, Cancelled]].of(b, &orRunAwaitable[R], &orDropAwaitable[R])
+  var wrapped = Awaitable[Result[R, Cancelled]].of(b, &orRunAwaitable[R], &orDropAwaitable[R]);
+  wrapped.uncounted = uncounted;
+  wrapped
 }
 
