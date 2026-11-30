@@ -72,6 +72,7 @@ typedef struct StructNode {
     uint32_t instdepth;            // How many instances' member checks lie between it and the first of its chain
     int32_t memerrbase;            // The error count when its member check began, while one is running, else -1: the instances made while it has reported an error wait unchecked (structMembersRelease)
     uint8_t memlazy;             // Its members are not checked yet: a nested instance of a template already in its chain waits for a use (structMembersUse)
+    uint8_t stepnext;            // Its 'is' list leads to an async generator's trait (actor.h)
 } StructNode;
 
 // What a borrow one of its methods returns costs a container (StructNode.lends),

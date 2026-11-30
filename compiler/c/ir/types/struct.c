@@ -27,6 +27,7 @@ StructNode *newStructNode(Name *namesym) {
     snode->traits = NULL;
     snode->siblings = NULL;
     snode->condis = NULL;
+    snode->stepnext = 0;
     snode->lifecycle = NULL;
     snode->vtable = NULL;
     snode->genericinfo = NULL;
@@ -368,6 +369,7 @@ INode *cloneStructNode(CloneState *cstate, StructNode *node) {
     // so that a type asking before this one is laid out is answered. The entry
     // can only add Move: whatever else makes the instance move still does.
     // A copy still generic keeps its entries for its own instances to decide.
+    int condstep = 0;   // One taken leads to an async generator's trait
     newnode->condis = NULL;
     if (node->condis && keepgeneric)
         newnode->condis = cloneNodes(cstate, node->condis);
@@ -381,6 +383,7 @@ INode *cloneStructNode(CloneState *cstate, StructNode *node) {
             placeholder->flags |= IsMixin | FlagMethFld;
             placeholder->vtype = cloneNode(cstate, entry->vtype);
             nodelistAdd(&newnode->fields, (INode*)placeholder);
+            condstep |= actorNamesStepTrait(entry->vtype);
             StructNode *trait = structNameResTrait(entry->vtype);
             if (trait == NULL)
                 continue;   // an instance of a generic trait, recorded when type check takes it in
@@ -536,6 +539,13 @@ INode *cloneStructNode(CloneState *cstate, StructNode *node) {
             cloneFnDclFill(cstate, shell, tmpl);
             fieldEachPassEnd(run);
         }
+    }
+    // A conditional 'is' this instance meets that leads to an async generator's
+    // trait gives the instance's 'next' its wake; the generic's has none, since
+    // another instance may be no generator (actor.h)
+    if (condstep) {
+        newnode->stepnext = 1;
+        actorStepParmAdd(newnode, 1);
     }
     cloneDclPop(dclpos);
     if (keepgeneric)
@@ -2721,6 +2731,16 @@ static int structRefuseClosedIs(StructNode *node, FieldDclNode *field, StructNod
     return 1;
 }
 
+// Does this 'is' entry, name resolved, lead to an async generator's trait
+// (actor.h)? The trait it names says so once its own names are resolved, so
+// one written with arguments is demanded for that here
+static int structStepEntry(NameResState *pstate, INode *typeexp) {
+    INode *dcl = actorIsEntryDcl(typeexp);
+    if (dcl && dcl->tag == StructTag && (dcl->flags & TraitType))
+        structNameResDemand(pstate, (StructNode*)dcl);
+    return actorNamesStepTrait(typeexp);
+}
+
 // Resolve and vet each 'is' entry with a condition, 'is Move if T is Move',
 // keeping in 'condis' only those an instance may take: the entry names a
 // trait, it is not Copy, and the condition asks about the type's own type
@@ -2770,6 +2790,7 @@ static void structCondIsNameRes(NameResState *pstate, StructNode *node, StructNo
             continue;
         if (!genericIsConditionNameRes(pstate, node->genericinfo->parms, entry->value))
             continue;
+        structStepEntry(pstate, entry->vtype);
         if (trait && !structNameResDemand(pstate, trait)) {
             errorMsgNode(entry->vtype, ErrorCircular,
                 "Cannot take in %s here: %s is not complete until %s is, so each depends on the other.",
@@ -2965,15 +2986,15 @@ void structNameRes(NameResState *pstate, StructNode *node) {
     // list that turns out to be a closed type is refused here and its
     // placeholder dropped, so nothing of the enum is spliced in.
     uint32_t fldi = 0;
-    // Whether its 'is' list names an async generator's trait (actor.h)
-    int stepimpl = node->basetrait && actorNamesStepTrait(node->basetrait);
+    // Whether its 'is' list leads to an async generator's trait (actor.h)
+    int stepimpl = node->basetrait && structStepEntry(pstate, node->basetrait);
     while (fldi < node->fields.used) {
         nodesp = &nodelistGet(&node->fields, fldi);
         FieldDclNode *field = (FieldDclNode*)*nodesp;
         if (field->flags & IsMixin) {
             inodeNameRes(pstate, (INode**)nodesp);
             genericAssocBareUse(&field->vtype);
-            stepimpl |= actorNamesStepTrait(field->vtype);
+            stepimpl |= structStepEntry(pstate, field->vtype);
             StructNode *trait = structNameResTrait(field->vtype);
             if (trait && structRefuseClosedIs(node, field, trait, enclosing)) {
                 nodelistMakeSpace(&node->fields, fldi, -1);
@@ -3087,7 +3108,8 @@ void structNameRes(NameResState *pstate, StructNode *node) {
     for (cnt = 0; cnt < ownmethods; ++cnt) {
         inodeNameRes(pstate, &nodelistGet(&node->nodelist, cnt));
     }
-    // An async generator's trait, and a type declaring it, take the hidden wake
+    // An async generator's trait, and a type or trait declaring it, take the hidden wake
+    node->stepnext = (uint8_t)stepimpl;
     actorStepParmAdd(node, stepimpl);
     if (clonecopies)
         structEnumCloneOwnMethods(node, ownmethods);
