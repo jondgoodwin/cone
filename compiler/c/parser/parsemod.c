@@ -690,12 +690,22 @@ int parseCAttr(DclInfo *dclinfo, int onmod) {
     return 1;
 }
 
+// 'trust' covers a body, or vouches for a function defined elsewhere: report it
+// on a declaration that is neither
+void parseTrustBodyCheck(FnDclNode *fn) {
+    if (fn->vouched && fn->value == NULL && !(fn->flags & FlagExtern))
+        errorMsgNode((INode*)fn, ErrorTrustPlace,
+            "'trust' covers a function's body, or vouches for an 'extern' function. This declaration has no body and is not 'extern', so there is nothing to vouch for.");
+}
+
 // Report 'extern' on a function whose body an importer must have to use it:
 // an inline function or an intrinsic is expanded where it is called, and a
 // generic one is instantiated there, so none has a definition elsewhere to reach
 void parseExternFnCheck(FnDclNode *fn) {
-    if (!(fn->flags & FlagExtern))
+    if (!(fn->flags & FlagExtern)) {
+        parseTrustBodyCheck(fn);
         return;
+    }
     if (fn->dclinfo.facts & DclIntrinsic)
         errorMsgNode((INode*)fn, ErrorBadExtern,
             "An intrinsic is expanded where it is called, from the compiler's own meaning for it, so it has no definition elsewhere for 'extern' to name. Declare it without 'extern'.");
@@ -739,6 +749,8 @@ static INode *parseFnOrVarIn(ParseState *parse, uint16_t flags, int member) {
         FnDclNode *node = (FnDclNode*)parseFn(parse, ((flags&FlagExtern)? (ParseMayName | ParseMaySig) : (ParseMayName | ParseMayImpl))
             | (member ? ParseMemberEnd : 0));
         node->flags |= flags;
+        if (parse->vouching)
+            node->vouched = 1;
         parseExternFnCheck(node);
         // A bare '@c' in a module that already gives its functions C names says
         // nothing: the name is C already [Penny 23 Sep, delegated by Jon]. The
@@ -768,6 +780,7 @@ static INode *parseFnOrVarIn(ParseState *parse, uint16_t flags, int member) {
         VarDclNode *node = parseVarDcl(parse, immPerm, ParseMayThreadLocal |
             ((flags&FlagExtern) ? ParseMaySig | ParseMayFold : ParseMayImpl | ParseMaySig | ParseMayFold));
         node->flags |= flags;
+        node->vouched = parse->vouching > 0;
         // Every thread's copy of a thread-local starts from the value written
         // here, which the object file holds. A global without one is assigned
         // by its module's 'init', which runs on one thread and would leave every
@@ -939,6 +952,7 @@ static ModTraitNode *parseModTrait(ParseState *parse, uint16_t pubflag) {
         if (lexIsToken(FnToken)) {
             FnDclNode *fn = (FnDclNode*)parseFn(parse, ParseMayName | ParseMaySig | ParseMayImpl | ParseMemberEnd);
             fn->flags |= memberpub;
+            parseTrustBodyCheck(fn);
             if (fn->genericinfo)
                 errorMsgNode((INode*)fn, ErrorModTraitBody,
                     "A module trait's function is one signature a conforming module declares or takes, so it cannot be generic.");
@@ -1640,6 +1654,16 @@ static void parseGlobalStmtsIn(ParseState *parse, ModuleNode *mod, int atmodstar
         {
             lexNextToken();
             uint16_t extflag = FlagExtern | pubflag;
+            // 'extern trust { ... }' vouches every item of the block
+            int trustblock = 0;
+            if (lexIsToken(TrustToken)) {
+                lexNextToken();
+                if (lexIsToken(ColonToken) || lexIsToken(LCurlyToken))
+                    trustblock = 1;
+                else
+                    errorMsgLex(ErrorTrustPlace,
+                        "'extern trust' is followed by a block, '{ ... }'. For one function, write 'trust' after its signature: 'extern fn @c f() i32 trust;'.");
+            }
             // 'extern system' said C naming and the system convention together,
             // which are now '@c(system)' on the fn
             if (lexIsToken(IdentToken)) {
@@ -1653,7 +1677,9 @@ static void parseGlobalStmtsIn(ParseState *parse, ModuleNode *mod, int atmodstar
             if (lexIsToken(ColonToken) || lexIsToken(LCurlyToken)) {
                 parseBlockStart();
                 spankind = SpanExternBlock;
+                parse->vouching += trustblock;
                 parseExternItems(parse, extflag, &items);
+                parse->vouching -= trustblock;
             }
             else
                 made = parseFnOrVar(parse, extflag);
@@ -2152,6 +2178,7 @@ Nodes *parseIncludeCheck(ProgramNode *pgm, BuildDesc *desc, char *text, char *ur
     parse.generated = incFileIsGenerated(text);
     parse.blockmods = newNodes(4);
     parse.hdrendp = parse.isendp = NULL;
+    parse.vouching = 0;
     parse.bodyp = parse.bodyendp = parse.nameendp = NULL;
     parse.typed = 0;
     parse.typep = parse.typeendp = NULL;
@@ -2243,6 +2270,7 @@ ProgramNode *parsePgm(ConeOptions *opt, BuildDesc *desc) {
     parse.generated = 0;
     parse.blockmods = NULL;
     parse.hdrendp = parse.isendp = NULL;
+    parse.vouching = 0;
     parse.bodyp = parse.bodyendp = parse.nameendp = NULL;
     parse.typed = 0;
     parse.typep = parse.typeendp = NULL;

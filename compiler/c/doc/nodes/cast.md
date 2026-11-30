@@ -199,7 +199,7 @@ as its enum. The relation is the definition, not a list of those two, so the two
 cannot drift apart; a converting coercion is out, and whatever passes could be
 written by assignment with no `as`. Anything else is `ErrorAsTarget` (1594), whose message names the fix (`char.from`
 for a `char`, a pattern for an enum read as a variant, a constructor or method
-otherwise) and says `trust` is not built. A generic `x as T` is checked in the
+otherwise) and says `trust` does not lift the refusal yet. A generic `x as T` is checked in the
 instance, where `T` is known. So the size check in generation (`genlRecast`,
 `ErrorRecastSize`) is a guard that only a variant as its enum reaches, always at
 one size, until `trust` allows other struct recasts.
@@ -211,7 +211,7 @@ the source's or a supertype of it, which is the question an implicit coercion
 asks (`permMatches`): `uni` to `mut`, `imm`, `&`; `mut` and `imm` to `&`; the
 same to the same. Anything else, `&` to `&mut`, `&imm` to `&uni`, `&mut` to
 `&uni`, is `ErrorCastPerm`, whose message names both permissions and says it
-needs `trust`, which is not built yet. Reinterpretation is trusted
+needs `trust`, which does not lift the refusal yet. Reinterpretation is trusted
 ([safe-trust.html](../../../../doc/manual/safe-trust.html#reinterpret), "Reinterpretations that need trust"),
 but a reference's permission is what flow, the loan walk and
 the checks of `parallel each` rest on, so a cast that changed it would be a way

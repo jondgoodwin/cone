@@ -1253,8 +1253,10 @@ static void parseActorTrait(ParseState *parse, uint16_t pubflag) {
     genTraitUse(&g, body);
     genPuts(&g, "(*r, f.vt)}\n}\n");
 
-    // Parse it, as the trait's own source, its diagnostics reported at its name
+    // Parse it, as the trait's own source, its diagnostics reported at its name.
+    // The compiler vouches for its own text: nobody could write 'trust' in it
     Lexer *gen = lexNew(g.text, lex->url);
+    trustAddRange(g.text, g.text + g.len);
     gen->genat = (INode *)body;
     gen->gennames = names;
     gen->ngennames = nnames;
@@ -1978,8 +1980,10 @@ void parseActor(ParseState *parse, uint16_t pubflag) {
     }
     g = assembled;
 
-    // Parse it, as the actor's own source, its diagnostics reported at its name
+    // Parse it, as the actor's own source, its diagnostics reported at its name,
+    // and vouched for as the compiler's own text
     Lexer *gen = lexNew(g.text, lex->url);
+    trustAddRange(g.text, g.text + g.len);
     gen->genat = (INode *)state;
     gen->gennames = names;
     gen->ngennames = nnames;
