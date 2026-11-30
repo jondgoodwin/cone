@@ -347,11 +347,14 @@ pub struct Loop {
       return Err[Handle, IoError](IoError(code));
     }
     // A worker-side listener joins the worker port ('joinPort'), not this
-    // Loop's; one that cannot (Windows: it cannot skip the port) is the Loop's
+    // Loop's; one that cannot (Windows: it cannot skip the port) is the Loop's.
+    // Marked before it joins: the port's first event, taken by another thread
+    // under the entry's lock, then finds it worker-side
     let h = self.register(s, hListener, addr.family());
-    if onWorkers && workerPort != 0usize && shared.joinPort(h, workerPort) == 0u32 {
+    if onWorkers && workerPort != 0usize {
       self.markWorker(h);
-      return Ok[Handle, IoError](h);
+      if shared.joinPort(h, workerPort) == 0u32 {return Ok[Handle, IoError](h);}
+      self.unmarkWorker(h);
     }
     var code = 0u32;
     #if #os == .windows {
@@ -459,6 +462,13 @@ pub struct Loop {
     let e = handles.borrowMut(HEntryId(h.index, h.gen)).unwrap();
     e.worker = 1u32;
     if !shared.isNone() {markWorkerEntry(&shared, h.index);}
+  }
+
+  // h, marked worker-side but never joined to the port, the Loop's after all
+  fn unmarkWorker(self: &mut, h: Handle) {
+    let e = handles.borrowMut(HEntryId(h.index, h.gen)).unwrap();
+    e.worker = 0u32;
+    (*shared.entry(h.index)).worker = 0u8;
   }
 
   // A bound UDP socket; a panic, at the caller's line, if there can be none.
