@@ -20,6 +20,7 @@ FnDclNode *newFnDclNode(Name *namesym, uint16_t flags, INode *type, INode *val) 
     node->vtype = type;
     node->namesym = namesym;
     node->overloadsym = NULL;
+    node->vouched = 0;
     node->value = val;
     node->llvmvar = NULL;
     dclInfoInit(&node->dclinfo);

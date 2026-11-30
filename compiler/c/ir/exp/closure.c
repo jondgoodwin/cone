@@ -453,6 +453,7 @@ static StructNode *closureBuild(TypeCheckState *pstate, ClosureNode *clo, Closur
     info->serial = closureSerial;
     info->expanded = (pstate->fn->flags & FlagInline) || dclIsInstance((INode*)pstate->fn);
     info->lit = clo;
+    info->within = pstate->fn;
 
     // The state entries are fields holding their values, then a field for each
     // variable of the code around that the body names, holding a borrow of it
@@ -572,6 +573,7 @@ StructNode *closureFnHolder(TypeCheckState *pstate, FnSigNode *sig, INode *refty
     info->serial = closureSerial;
     info->expanded = (pstate->fn->flags & FlagInline) || dclIsInstance((INode*)pstate->fn);
     info->lit = NULL;
+    info->within = pstate->fn;
 
     FieldDclNode *fld = newFieldDclNode(nametblFind("f", 1), (INode*)newPermUseNode(immPerm));
     inodeLexCopy((INode*)fld, lexnode);

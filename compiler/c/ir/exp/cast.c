@@ -531,7 +531,7 @@ static char *castPermName(INode *perm) {
 // references it may only be a legal coercion (safe-types.html#as, "Reinterpretation: as"):
 // the permission is the same or a supertype of the
 // source's, the same check an implicit coercion asks (permMatches). Anything
-// else needs 'trust', which is not built yet (but for a defaulted 'imm', below). A pointer 'as' a reference, which
+// else needs 'trust', which does not lift the refusal yet (but for a defaulted 'imm', below). A pointer 'as' a reference, which
 // is where library code trusts memory it manages, and a reference 'as' a
 // pointer are not asked. Returns whether it reported.
 static int castRefPermCheck(CastNode *node, INode *fromtype, INode *totype) {
@@ -552,7 +552,7 @@ static int castRefPermCheck(CastNode *node, INode *fromtype, INode *totype) {
         && ((RefNode*)totype)->permImmDefault)
         return 0;
     errorMsgNode(node->exp, ErrorCastPerm,
-        "`as` changes the reference's permission from %s to %s, which is not a coercion. Between references `as` may only be a legal coercion (`uni` to `mut`, `imm` or `&`; `mut` or `imm` to `&`); anything else needs `trust`, which is not built yet.%s",
+        "`as` changes the reference's permission from %s to %s, which is not a coercion. Between references `as` may only be a legal coercion (`uni` to `mut`, `imm` or `&`; `mut` or `imm` to `&`); anything else needs `trust`, which does not lift this refusal yet.%s",
         castPermName(fromperm), castPermName(toperm),
         itypeGetTypeDcl(fromperm) == (INode*)roPerm && itypeGetTypeDcl(toperm) == (INode*)immPerm
             ? " (The one exception is a type declaring Immutable, whose reference with no permission written is `imm`: `bytes as &str`.)" : "");
@@ -563,7 +563,7 @@ static int castRefPermCheck(CastNode *node, INode *fromtype, INode *totype) {
 // or the result is a borrow, which is all a coercion does (regionMatches).
 // A borrow made an owner, or one region's owner made another's, forges an owner:
 // it would release memory it never held, or by another region's rules. That
-// needs 'trust', which is not built yet. A pointer 'as' a reference is not asked,
+// needs 'trust', which does not lift the refusal yet. A pointer 'as' a reference is not asked,
 // as for the permission. Returns whether it reported.
 static int castRefRegionCheck(CastNode *node, INode *fromtype, INode *totype) {
     if (!castIsRefKind(fromtype) || !castIsRefKind(totype))
@@ -576,13 +576,13 @@ static int castRefRegionCheck(CastNode *node, INode *fromtype, INode *totype) {
         return 0;
     if (itypeGetTypeDcl(fromregion) == borrowRef)
         errorMsgNode(node->exp, ErrorCastPerm,
-            "`as` makes an owner from a borrow, which is not a coercion; that needs `trust`, which is not built yet.");
+            "`as` makes an owner from a borrow, which is not a coercion; that needs `trust`, which does not lift this refusal yet.");
     else {
         // Each call of itypeName reuses its buffer, so the first is copied
         char toname[200];
         snprintf(toname, sizeof(toname), "%s", itypeName(toregion));
         errorMsgNode(node->exp, ErrorCastPerm,
-            "`as` makes an owner of region %s from an owner of region %s, which is not a coercion; that needs `trust`, which is not built yet.",
+            "`as` makes an owner of region %s from an owner of region %s, which is not a coercion; that needs `trust`, which does not lift this refusal yet.",
             toname, itypeName(fromregion));
     }
     return 1;
@@ -593,7 +593,7 @@ static int castRefRegionCheck(CastNode *node, INode *fromtype, INode *totype) {
 // fields and may hold a reference, an enum has a tag that names its variant, a
 // char is a code point. Only a coercion that changes just the type is safe (a
 // variant as its enum, or a type as itself); anything else is for 'trust', which
-// is not built yet. Returns whether it reported.
+// does not lift the refusal yet. Returns whether it reported.
 static int castRecastTargetCheck(CastNode *node, INode *fromtype, INode *totype) {
     int ischar = totype == (INode*)charType;
     if (totype->tag != StructTag && !ischar)
@@ -606,15 +606,15 @@ static int castRecastTargetCheck(CastNode *node, INode *fromtype, INode *totype)
     char *fromnm = itypeName(srctype);
     if (ischar)
         errorMsgNode(node->exp, ErrorAsTarget,
-            "`as` may not make a char from %s: a char is a code point, and `as` only recasts, as a coercion does. Convert with `char.from(x)`; any other reinterpretation needs `trust`, which is not built yet.",
+            "`as` may not make a char from %s: a char is a code point, and `as` only recasts, as a coercion does. Convert with `char.from(x)`; any other reinterpretation needs `trust`, which does not lift this refusal yet.",
             fromnm);
     else if (fromtype->tag == StructTag && (fromtype->flags & EnumType) && !(totype->flags & EnumType))
         errorMsgNode(node->exp, ErrorAsTarget,
-            "`as` may not make %s from the enum %s: nothing checks that the value is that variant. Match the enum with a pattern (`case let`) to reach a variant; any other reinterpretation needs `trust`, which is not built yet.",
+            "`as` may not make %s from the enum %s: nothing checks that the value is that variant. Match the enum with a pattern (`case let`) to reach a variant; any other reinterpretation needs `trust`, which does not lift this refusal yet.",
             tonm, fromnm);
     else
         errorMsgNode(node->exp, ErrorAsTarget,
-            "`as` may not make %s from %s: only a coercion that changes just the type, such as a variant as its enum, is a recast. Make the value with a constructor or a method; any other reinterpretation needs `trust`, which is not built yet.",
+            "`as` may not make %s from %s: only a coercion that changes just the type, such as a variant as its enum, is a recast. Make the value with a constructor or a method; any other reinterpretation needs `trust`, which does not lift this refusal yet.",
             tonm, fromnm);
     return 1;
 }
@@ -677,10 +677,10 @@ static void castRefViewCheck(CastNode *node, INode *fromtype, INode *totype) {
     itypeSpellCat(fromname, sizeof(fromname), srctype, 0);
     itypeSpellCat(toname, sizeof(toname), node->typ, 0);
     errorMsgNode(node->exp, ErrorAsTarget, owner
-        ? "`as` may not make '%s' from '%s': `as` makes an owner only of what the reference converts to where it is written, or, widening an enum's variant to the enum, from a 'uni' owner or for an '@unsized' enum, since an owner releases what it holds as the type it names, and another holder may not expect what is stored through it. Reaching the value as another type needs `trust`, which is not built yet."
+        ? "`as` may not make '%s' from '%s': `as` makes an owner only of what the reference converts to where it is written, or, widening an enum's variant to the enum, from a 'uni' owner or for an '@unsized' enum, since an owner releases what it holds as the type it names, and another holder may not expect what is stored through it. Reaching the value as another type needs `trust`, which does not lift this refusal yet."
         : writes
-        ? "`as` may not make '%s' from '%s': `as` makes a writing borrow only of what the reference converts to where it is written, since a store through any other could put there a value the place does not hold. Reaching the value as another type needs `trust`, which is not built yet."
-        : "`as` may not make '%s' from '%s': where either type holds an owner, `as` makes a borrow only of what the reference converts to where it is written, since a copy taken through it would be an owner of a type the value is not. Reaching the value as another type needs `trust`, which is not built yet.",
+        ? "`as` may not make '%s' from '%s': `as` makes a writing borrow only of what the reference converts to where it is written, since a store through any other could put there a value the place does not hold. Reaching the value as another type needs `trust`, which does not lift this refusal yet."
+        : "`as` may not make '%s' from '%s': where either type holds an owner, `as` makes a borrow only of what the reference converts to where it is written, since a copy taken through it would be an owner of a type the value is not. Reaching the value as another type needs `trust`, which does not lift this refusal yet.",
         toname, fromname);
 }
 

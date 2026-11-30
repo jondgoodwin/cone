@@ -638,6 +638,12 @@ void inodeCheckTree(INode *pgm);
 // List the program's unconstrained operations (--report-trust, ir/trustreport.c)
 void trustReport(INode *pgm);
 
+// 'trust' is lexical: the parser records the text each one covers, from the
+// keyword to the last token's end, and trustCovers asks whether a node's text
+// is inside one (ir/trustreport.c)
+void trustAddRange(char *start, char *end);
+int trustCovers(INode *node);
+
 // Dispatch a node walk for the name resolution pass
 // - pstate is helpful state info for node traversal
 // - node is a pointer to pointer so that a node can be replaced

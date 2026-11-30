@@ -189,6 +189,7 @@ enum TokenTypes {
     IncludeToken,  // 'include', retired: kept a keyword so the parser can report the statement
     ImportToken,   // 'import'
     ExternToken,   // 'extern'
+    TrustToken,    // 'trust': a person vouches for what follows (trustCovers)
     PubToken,      // 'pub'
     StaticToken,   // 'static'
     MacroToken,    // 'macro'
@@ -352,6 +353,8 @@ int lexStatementHasElse();
 int lexPeekIsLifetime();
 // Is the token after the current one a name? The lexer is left where it was.
 int lexPeekIsIdent();
+// With the lexer on a token, is the next one '{'?
+int lexPeekIsCurly();
 // With the lexer on a name, does a value follow it rather than an operator or
 // other continuation of an expression the name begins? ('fill' after '<-')
 int lexNextOpensValue();
