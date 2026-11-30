@@ -2531,7 +2531,9 @@ through), so `ui.pads = List[f32]()` would free what the view points into. The s
 borrow through a path other references share (a `&mut` or `&` parameter, `self`, two `&mut`
 parameters that may be one). So where one of an argument's loans, near or far, is an alias loan
 (`loanLeavesWriters`: a `mut` borrow of a place reached as `uni`, or a borrow through a shared
-path; not a clone made beside another loan, which is held with it), the walk above is made again
+path), or a read-only borrow of a local that a `mut` borrow held now reaches too
+(`loanBesideWriter`; below) -- neither counting a clone made beside another loan, which is held
+with it -- the walk above is made again
 with the lent referent itself counted as reached: each collection, enum and owner it holds, by
 value too, that holds what the result's borrowed types name, beyond those already found past a
 shared owner. What the types name here leaves out a collection's own block (`PwReach.ownblock`):
@@ -2544,10 +2546,15 @@ field that holds no such container (`ui.pad = 5f32`), a store into a field besid
 place (`&mut a.ui` lent, `a.other.pads` replaced) and reads are accepted. The type decides,
 not the callee's body: a result that in fact points at an inline field (`&u.pad`) is held to
 every container of its type the struct owns, and two such containers are not told apart. A
-store through an argument is asked the same (`pwStoreReach`). A read-only borrow of a local,
-and an `&uni` borrow, need nothing here: their loans refuse the store themselves. Nothing in a
-signature says that two references are distinct, or whether a result points inline or into a
-list, so the type alone decides.
+store through an argument is asked the same (`pwStoreReach`). A read-only borrow of a local
+refuses a store made by the local's own name, not one made through a `mut` borrow of it taken
+before (`let al = &mut b; let v = first(&b); al.pads = List[f32]()`), which a loan of `b`
+alone never meets: where that `mut` borrow is held at the call, the read-only loan is given
+these loans too. Being of a frozen loan, they leave a change by the very name lent to that
+loan's own report (`loanShapeFrozen`, in `pwShapeCall` and `pwShapeStore`). A read-only borrow
+with no such `mut` borrow, and an `&uni` borrow, need nothing here: their loans refuse the store
+themselves. Nothing in a signature says that two references are distinct, or whether a result
+points inline or into a list, so the type alone decides.
 **An owner is asked further.** What an owner (`Uni`, `Rc`, `Arc`, a program's region) points at
 is freed by a store over the owner however deep the owner is held, as for a borrow written in
 place (`pwOwnerLent`), so each owner the walk finds is also given such a loan:
