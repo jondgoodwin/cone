@@ -1,12 +1,13 @@
 // TCP waiting on the worker side (shared.cone, TCP ON THE WORKER PORT), behind the Loop's switch
-// 'setWorkerPort' and a listener or connect made with 'worker', with a port of the test's own and no
+// 'setWorkerPort', a listener made with 'worker' and sh.connect, with a port of the test's own and no
 // actors: the test is the waiter on the port, as the actors runtime's poller is (the same helpers as
-// workerudp). A socket the Loop accepts from a worker listener, or connects with the worker flag, is
-// registered with the test's port; its receives and sends that have to wait are listed in the table,
-// never on the Loop. Accept, connect, reset and close are the Loop's still.
+// workerudp). A socket accepted from a worker listener, or made by sh.connect, is registered with the
+// test's port; its receives and sends that have to wait are listed in the table, never on the Loop.
+// Reset and close are the Loop's, which takes the sockets over first (lp.takeOver). (Accept and connect
+// themselves are acceptworker's.)
 //
-// 1. A connect (worker) and an accept (from a worker listener) are the Loop's; both sockets are worker-side
-//    (an operation on them that cannot be answered at once is listed: issuePending).
+// 1. A connect (sh.connect) and an accept (from a worker listener) through the table; both sockets are
+//    worker-side (an operation on them that cannot be answered at once is listed: issuePending).
 // 2. A receive waits; the bytes sent afterwards answer it, once.
 // 3. Two receives wait; the bytes come in the order sent (the first receive takes the first bytes).
 // 4. A zero-byte receive (RecvReady) waits and is answered when bytes are there, with no buffer; the receive
@@ -19,8 +20,9 @@
 // 8. A receive answered at once when bytes are there, and a close that came after the bytes: the receive is
 //    answered once (Done or Cancelled), never twice, its buffer back.
 // 9. The Loop does not start a receive on a worker-side socket (Failed, InvalidInput).
-// 10. A listener made without 'worker', and a connect without it, make sockets the Loop holds (the hosted
-//     services' way): issueWaiting leaves their operations to the Loop, which does them.
+// 10. A listener made without 'worker', and the Loop's Connect, make sockets the Loop holds (the hosted
+//     services' way): issueWaiting leaves their operations to the Loop, which does them. A worker
+//     listener's accept of the Loop's Connect is worker-side still.
 // Every buffer is home at the end.
 
 mod tcpworker;
@@ -208,19 +210,38 @@ fn portOf(lp: &mut Loop, h: Handle) u16 {
   }
 }
 
-// A connected pair through the Loop: its Connect (worker, or not) to l's port, and its Accept of l. On
-// Windows a worker connect's completion comes to the test's port first, which posts it on
-fn pairOn(lp: &mut Loop, port: usize, sh: &Shared, l: Handle, worker: bool) Handle, Handle {
-  let lport = portOf(lp, l);
-  lp.submit(Op.Connect(SocketAddr.localhost(lport), worker), Target.Here(1u64));
-  lp.submit(Op.Accept(l), Target.Here(2u64));
+// A connected pair: a connect to l's port and an accept of l. 'worker': the connect is the table's
+// (sh.connect), else the Loop's. 'workerList': l is a worker-side listener, whose accept is the table's,
+// else the Loop's. A socket the table made is taken over by the Loop (lp.takeOver), which then closes
+// it as one of its own
+fn pairOn(lp: &mut Loop, port: usize, sh: &Shared, pool: &OpPool[Ask], l: Handle, workerList: bool, worker: bool) Handle, Handle {
+  let to = SocketAddr.localhost(portOf(lp, l));
   var a = Handle.none();
   var b = Handle.none();
+  var done = List[*OpCore]();
+  let acc = pool.take(Ask(5u64));
+  let ap = acc as *OpCore;
+  (*acc).core.kind = diag.kindAccept;
+  (*acc).core.handle = l;
+  let con = pool.take(Ask(6u64));
+  let cp = con as *OpCore;
+  (*con).core.kind = diag.kindConnect;
+  (*con).core.setPeer(to);
+  var accDone = false;
+  var conDone = false;
+  if workerList {accDone = start(sh, l, ap) == issueDone;} else {lp.submit(Op.Accept(l), Target.Here(2u64));}
+  if worker {
+    let got, h = sh.connect(cp);
+    conDone = got == issueDone;
+  } else {
+    lp.submit(Op.Connect(to), Target.Here(1u64));
+  }
   var comps = List[Completion]();
-  var none = List[*OpCore]();
   let limit = Instant.now() + Duration.fromMillis(3000i64);
-  while (a == Handle.none() || b == Handle.none()) && Instant.now() < limit {
-    pollPort(port, sh, 2u32, &mut none);
+  while Instant.now() < limit
+      && ((workerList && !accDone) || (!workerList && b == Handle.none())
+        || (worker && !conDone) || (!worker && a == Handle.none())) {
+    pollPort(port, sh, 2u32, &mut done);
     lp.poll(Instant.now() + Duration.fromMillis(2i64), &mut comps);
     var k = 0usize;
     while k < comps.len() {
@@ -230,7 +251,24 @@ fn pairOn(lp: &mut Loop, port: usize, sh: &Shared, l: Handle, worker: bool) Hand
       k = k + 1usize;
     }
     comps.clear();
+    var j = 0usize;
+    while j < done.len() {
+      if at(&done, j) as usize == ap as usize {accDone = true;}
+      if at(&done, j) as usize == cp as usize {conDone = true;}
+      j = j + 1usize;
+    }
+    done.clear();
   }
+  if accDone && (ap as &OpCore).isDone() {
+    b = (ap as &OpCore).newHandle;
+    lp.takeOver(b);
+  }
+  if conDone && (cp as &OpCore).isDone() {
+    a = (cp as &OpCore).newHandle;
+    lp.takeOver(a);
+  }
+  if accDone || !workerList {let g = gone(pool, ap, 0usize);}
+  if conDone || !worker {let g = gone(pool, cp, 0usize);}
   a, b
 }
 
@@ -243,12 +281,12 @@ fn main() i32 {
   let pool = OpPool[Ask].make();
   var out = List[*OpCore]();
 
-  // 1. a worker listener, a worker connect, an accept: the Loop's, and the sockets are worker-side
+  // 1. a worker listener, a connect and an accept through the table: the sockets are worker-side
   let l = listenOn(&mut lp, true);
   var a = Handle.none();
   var b = Handle.none();
-  a, b = pairOn(&mut lp, port, &sh, l, true);
-  expect(a != Handle.none() && b != Handle.none(), "1: the connect and the accept were answered by the Loop");
+  a, b = pairOn(&mut lp, port, &sh, &pool, l, true, true);
+  expect(a != Handle.none() && b != Handle.none(), "1: the connect and the accept were answered");
   {
     let r = recvOn(&pool, b, 64usize);
     expectUInt(u64.from(start(&sh, b, r)), u64.from(issuePending), "1: the accepted socket is worker-side: a receive that finds nothing waits");
@@ -430,7 +468,7 @@ fn main() i32 {
   {
     var c = Handle.none();
     var d = Handle.none();
-    c, d = pairOn(&mut lp, port, &sh, l, true);
+    c, d = pairOn(&mut lp, port, &sh, &pool, l, true, true);
     let r = recvOn(&pool, d, 64usize);
     expectUInt(u64.from(start(&sh, d, r)), u64.from(issuePending), "7: a receive waits");
     expect(lp.close(d), "7: the socket is closed");
@@ -442,7 +480,7 @@ fn main() i32 {
     lp.close(c);
     var e = Handle.none();
     var f = Handle.none();
-    e, f = pairOn(&mut lp, port, &sh, l, true);
+    e, f = pairOn(&mut lp, port, &sh, &pool, l, true, true);
     let r2 = recvOn(&pool, f, 64usize);
     expectUInt(u64.from(start(&sh, f, r2)), u64.from(issuePending), "7: a receive waits on the next");
     expect(lp.reset(f), "7: the socket is reset");
@@ -472,7 +510,7 @@ fn main() i32 {
     while rounds < 50u32 {
       var c = Handle.none();
       var d = Handle.none();
-      c, d = pairOn(&mut lp, port, &sh, l, true);
+      c, d = pairOn(&mut lp, port, &sh, &pool, l, true, true);
       let r = recvOn(&pool, d, 64usize);
       let began = start(&sh, d, r);
       let s = sendOn(&pool, c, "race");
@@ -501,7 +539,7 @@ fn main() i32 {
   {
     var c = Handle.none();
     var d = Handle.none();
-    c, d = pairOn(&mut lp, port, &sh, l, true);
+    c, d = pairOn(&mut lp, port, &sh, &pool, l, true, true);
     let r = recvOn(&pool, d, 64usize);
     lp.start(r);
     var got = List[*OpCore]();
@@ -519,7 +557,7 @@ fn main() i32 {
     let hl = listenOn(&mut lp, false);
     var c = Handle.none();
     var d = Handle.none();
-    c, d = pairOn(&mut lp, port, &sh, hl, false);
+    c, d = pairOn(&mut lp, port, &sh, &pool, hl, false, false);
     expect(c != Handle.none() && d != Handle.none(), "10: connected through a listener that is not worker-side");
     let r = recvOn(&pool, d, 64usize);
     expectUInt(u64.from(sh.issueWaiting(r)), u64.from(issueNot), "10: issueWaiting leaves the accepted socket's receive to the Loop");
@@ -537,12 +575,12 @@ fn main() i32 {
     lp.close(c);
     lp.close(d);
     lp.close(hl);
-    // a worker listener's accept without the connect's flag still makes a worker-side socket
+    // a worker listener's accept of the Loop's Connect still makes a worker-side socket
     var e = Handle.none();
     var f = Handle.none();
-    e, f = pairOn(&mut lp, port, &sh, l, false);
+    e, f = pairOn(&mut lp, port, &sh, &pool, l, true, false);
     let r2 = recvOn(&pool, f, 64usize);
-    expectUInt(u64.from(start(&sh, f, r2)), u64.from(issuePending), "10: the accepted side of a worker listener is worker-side though the connect was not");
+    expectUInt(u64.from(start(&sh, f, r2)), u64.from(issuePending), "10: the accepted side of a worker listener is worker-side though the connect was the Loop's");
     lp.close(f);
     waitFor(&mut lp, port, &sh, &mut out, 1usize, 3000i64);
     let g2 = gone(&pool, r2, 0usize);

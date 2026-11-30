@@ -362,7 +362,9 @@
 // block of its own on the I/O thread's other queue (one allocation), as
 // before.
 //
-// A SOCKET is a handle on one of the I/O thread's sockets: plain data, a
+// A SOCKET is a handle on a socket of the Loop's shared table (one accept or
+// connect made on a worker is the table's until the I/O thread takes it over,
+// TCP ON THE WORKER PORT): plain data, a
 // Handle, which moves (it may be sent in a message, to another actor). Dropping
 // it closes
 // the socket: its finalizer queues the close on the I/O thread, behind the
@@ -377,7 +379,7 @@
 // workers never wait on I/O (they could not: an actor's
 // behaviour runs to its 'await' and returns). An 'await' on a socket's read
 // into a buffer (read(buf), readIn(buf, lim)) or a write first ISSUES it on its
-// own worker (a gather write of a chain, and recvFrom, recvMany and sendTo of a UdpSocket, too), through the Loop's shared table (iocore's WORKER-SIDE ISSUE),
+// own worker (a gather write of a chain, an accept, and recvFrom, recvMany and sendTo of a UdpSocket, too; a connect is made there: TCP ON THE WORKER PORT, below), through the Loop's shared table (iocore's WORKER-SIDE ISSUE),
 // the socket's entry locked across the issue and what follows (shared for a
 // datagram's, so sends on one UdpSocket run in parallel; exclusive for a stream's): done at once
 // (every send that fits the socket, a read whose bytes are there), it is
@@ -956,7 +958,13 @@ fn startRec(ctx: *u8, rp: actors.Reply) {
   if w == opRecvAny && udpOn.load() && readAnyHere(ctx as *OpRec[Ask], c) {
     return;
   }
-  if w == opRecv || w == opSend || w == opRecvFrom || w == opSendTo || w == opRecvMany {
+  // A connect has no handle yet: made on this thread (connectHere)
+  if w == opConnect && udpOn.load() && connectHere(ctx as *OpRec[Ask]) {
+    bump(&mut (*c).here as *u64);
+    return;
+  }
+  if w == opRecv || w == opSend || w == opRecvFrom || w == opSendTo || w == opRecvMany || w == opAccept
+      || w == opAcceptFrom {
     let sh = sharedNow();
     let h = (*(ctx as *OpCore)).handle;
     // A datagram's issue takes the entry SHARED: sends and receives on one UDP
@@ -1038,16 +1046,26 @@ fn startRec(ctx: *u8, rp: actors.Reply) {
 // is outside any actor's turn, so the runtime's stop cannot see it, and an answer it pushed after the
 // stop had abandoned the parked records would resume an actor on a table already taken (Bug 108). A
 // record's count (udpWaiting) therefore ends after its answer is pushed or its drop is done (udpTake,
-// udpHome), never before.
+// udpHome), never before. The sockets accept and connect made that no Loop took over are the table's:
+// the I/O thread closes them (closeMade) after the Loop has died, and again after the first wait, for
+// any a completion still in the hook made meanwhile.
 //
-// TCP ON THE WORKER PORT (iocore's shared.cone, the same name). With the port on, a listener (ListenJob)
-// and a connect (connectIn) are made with 'onWorkers': the sockets they give (accepted, connected)
-// are worker-side, and so is a UDP socket bound here (BindUdpJob). A read (with a buffer, or with none:
-// opRecvAny), a write and a half-close on such a socket then go the way a datagram's does: tried on the
-// caller's worker, and if it cannot finish, listed in the socket's entry (waitHere) and answered at the
-// port, so a kept-alive exchange costs no hand-over to the I/O thread (opStats().handedOver stays put).
-// What stays on the I/O thread: accept, connect, reset and close (a close and a reset are queued control
-// records, counted in 'queued'), so a connect or close flood still crosses once per connection.
+// TCP ON THE WORKER PORT (iocore's shared.cone, the same name, and ACCEPT AND CONNECT). With the port
+// on, a listener (ListenJob) is made with 'onWorkers', and it and the sockets it accepts are
+// worker-side, as are the sockets a connect makes and a UDP socket bound here (BindUdpJob). An
+// accept, a read (with a buffer, or with none: opRecvAny), a write and a half-close on such a socket
+// then go the way a datagram's does: tried on the caller's worker, and if it cannot finish, listed in
+// the socket's entry (waitHere) and answered at the port; a connect is made on the caller's worker
+// too (connectHere: iocore's sh.connect), listed in its new socket's entry while it connects. A cancel
+// or a group's deadline ends a waiting accept or connect as it ends a read (UdpWake, endWaiting). So
+// neither they nor a kept-alive exchange cost a hand-over to the I/O thread (opStats().handedOver stays
+// put). The first connect of a program that has not yet switched the port on (no listener, no UDP
+// socket) goes to the I/O thread, which switches it on and connects it the same way.
+// What stays on the I/O thread: reset and close (queued control records, counted in 'queued'), with
+// cancelRead, cancelWrite and localAddr, so a close flood still crosses once per connection. An accepted
+// or connected socket is the table's until the first of these, when the Loop takes it over
+// (lp.takeOver, in startOne and LocalAddrJob); the rest are closed at the program's end
+// (closeMade).
 // A read with no buffer (readAnyHere) holds none while it waits: on Linux it first tries a receive into a
 // pool buffer and gives it back if it would block, then waits as a zero-byte read (RecvReady) whose
 // answer (readAnyNext) takes the bytes into a buffer with the same record. It has no calm hint or quiet
@@ -1085,6 +1103,31 @@ fn readAnyClosed(rp: *OpRec[Ask]) {
     r.code = 0u32;
     r.n = 0usize;
   }
+}
+
+// A connect on the calling thread (TCP ON THE WORKER PORT): answered at once, or listed in its new
+// socket's entry and counted as any wait is. False: not made here (no port, or Windows: a socket that
+// cannot skip the port), the record untouched but for its deadline's group, to go to the Loop. Nothing
+// of the record is touched once it is listed: another thread may answer it
+fn connectHere(rp: *OpRec[Ask]) bool {
+  let core = rp as *OpCore;
+  let r = core as &mut OpCore;
+  let reg = udpGroupOf(r);
+  let id = r.id();
+  (*rp).ask.udp = true;
+  udpWaiting.add(1u64);
+  actors.workerPortWaits(true);
+  let got, h = sharedNow().connect(core);
+  if got == issueDone {
+    answerRec(rp);
+    return true;
+  }
+  if got == issuePending {
+    udpWatch(reg, core, id, h);
+    return true;
+  }
+  udpEnded(rp);
+  false
 }
 
 // The wait of record rp, a datagram operation the shared try left (issueNot), on a socket that may be
@@ -2419,9 +2462,20 @@ fn ioMain(arg: IoArg) u32 {
     let dyingGot = mem.readRaw[List[*OpCore]](&(*me).got as *List[*OpCore]);
     let dyingHosts = mem.readRaw[List[*HostHead]](&(*me).hosts as *List[*HostHead]);
   }
+  // The sockets accept and connect made that no Loop took: closed, what waits on them abandoned; and
+  // again for any a completion still in the hook made meanwhile
+  closeMadeSockets();
   pool.flushHere();
   waitUdpHome();
+  closeMadeSockets();
+  waitUdpHome();
   0u32
+}
+
+fn closeMadeSockets() {
+  var out = List[*OpCore]();
+  sharedNow().closeMade(&mut out);
+  udpAnswered(&mut out);
 }
 
 // What the I/O thread keeps when the program ends: its Loop's counters, and
@@ -3021,6 +3075,9 @@ fn setCalm(lp: &mut Loop, h: Handle, calm: bool) {
 fn startOne(lp: &mut Loop, p: *OpCore) {
   let rp = p as *OpRec[Ask];
   let w = (*rp).ask.what;
+  // A socket accept or connect made is the Loop's from the first thing the Loop is asked to do with
+  // it (TCP ON THE WORKER PORT)
+  lp.takeOver((*p).handle);
   if w == opCancel {
     var n = lp.cancelHandle((*p).handle, (*rp).ask.write);
     if !(*rp).ask.write {
@@ -3070,9 +3127,13 @@ fn startOne(lp: &mut Loop, p: *OpCore) {
   if w == opSleep {
     timeSleep(rp);
   }
-  // TCP ON THE WORKER PORT: the connected socket is worker-side (the Loop is given the port first)
+  // TCP ON THE WORKER PORT: a connect that came before the port was switched on switches it on, and
+  // is made here as a worker makes it
   if w == opConnect {
     udpSwitch(lp);
+    if udpOn.load() && connectHere(rp) {
+      return;
+    }
   }
   lp.start(p);
 }
@@ -3692,6 +3753,7 @@ struct LocalAddrJob {
 
   fn run(self, lp: &mut Loop) {
     let h, rp = self.(h, reply);
+    lp.takeOver(h);
     actors.answerNow[Result[SocketAddr, IoError]](rp, lp.localAddr(h));
   }
 }
@@ -4429,7 +4491,7 @@ pub fn connect(addr: SocketAddr) actors.Awaitable[Result[Socket, IoError]] {
 // A TCP socket connected to addr, ended if lim says so
 pub fn connectIn(addr: SocketAddr, lim: IoLimits) actors.Awaitable[Result[Socket, IoError]] {
   let p = takeRec(opConnect, diag.kindConnect, Handle.none(), lim);
-  (*p).core.setPeer(addr, true);
+  (*p).core.setPeer(addr);
   recAwaitable[Result[Socket, IoError]](p)
 }
 
