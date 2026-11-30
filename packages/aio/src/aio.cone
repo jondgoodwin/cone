@@ -540,7 +540,9 @@
 // for quiet again (a finalizer that ran may have sent a message) and stops the
 // workers. A program that wants its actors' awaited I/O finished before it
 // ends calls 'actors.waitUntilIdle()' last in 'main' (an INTERIM call: the
-// actors package's header, WAITING FOR IDLE).
+// actors package's header, WAITING FOR IDLE). Before the I/O ends, aio's final
+// writes the line counting the awaited operations still pending, unless a
+// shutdown was asked for (actors.requestShutdown()).
 //
 // A UDP SOCKET is a UdpSocket, a kind of its own beside Socket and File: a
 // stream operation on it (read, write, accept), or a datagram one on a Socket,
@@ -2545,10 +2547,13 @@ fn sayPending(n: u64) {
 // The package's finalizer, run by finalAll() before the actors package's:
 // once no actor is queued or running, the I/O ends, and every behaviour
 // still paused on it is abandoned (the package's header, THE PROGRAM'S END),
-// after a line on stderr counting the awaits still outstanding, if any
+// after a line on stderr counting the awaits still outstanding, if any and if
+// no shutdown was asked for (a program ending that way cut its work off itself)
 fn final() {
   actors.waitQuiet();
-  sayPending(actors.stats().awaitsPending);
+  if !actors.isShutdownRequested() {
+    sayPending(actors.stats().awaitsPending);
+  }
   ioLock.lock();
   ended.store(true);
   let t = io.load() as *IoThread;
