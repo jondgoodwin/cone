@@ -710,8 +710,81 @@ int reshapeCallExempt(FnCallNode *call) {
     return reshapeExempt(call, reshapeCallee(call));
 }
 
+// A value this function owns whole, lent to a call while a borrow into what a caller lent is
+// held: does it reach a 'cont' that is not its own storage? Its fields, elements and variants,
+// what it owns uniquely (through a region that declares 'Move', as 'Uni' does) and a collection's
+// own block are its own, and no borrow of the caller's points into them. A borrow, a shared
+// owner, a virtual reference or a raw pointer leads out, and what it reaches is asked as any
+// argument is. A collection's own block is what a raw pointer field of a type that changes shape
+// points at; its pointer to its region (core's 'MemRegion') is a raw pointer like any other.
+// That a collection's pointer leads only into its own block is not checked: that is 'trust's to
+// promise. 'seen' (n of them) is the structs walked; too many are taken as reaching
+#define BeyondSeenCap 256
+static int reshapeBeyondOwn(INode *type, INode *cont, INode *owner, int local, INode **seen, int *n) {
+    type = type ? itypeGetTypeDcl(type) : NULL;
+    if (type == NULL)
+        return 0;
+    switch (type->tag) {
+    case RefTag:
+    case ArrayRefTag:
+    {
+        RefNode *ref = (RefNode *)type;
+        if (ref->region && regionIsMove(itypeGetTypeDcl(ref->region)))
+            return reshapeBeyondOwn(ref->vtexp, cont, owner, local, seen, n);
+        break;
+    }
+    case VirtRefTag:
+    case PtrTag:
+        break;
+    case ArrayTag:
+        return reshapeBeyondOwn(arrayElemType(type), cont, owner, local, seen, n);
+    case TTupleTag:
+    {
+        INode **nodesp;
+        uint32_t cnt;
+        for (nodesFor(((TupleNode *)type)->elems, cnt, nodesp)) {
+            if (reshapeBeyondOwn(*nodesp, cont, owner, local, seen, n))
+                return 1;
+        }
+        return 0;
+    }
+    case StructTag:
+    {
+        for (int i = 0; i < *n; ++i) {
+            if (seen[i] == type)
+                return 0;
+        }
+        if (*n >= BeyondSeenCap)
+            return 1;
+        seen[(*n)++] = type;
+        StructNode *st = (StructNode *)type;
+        int collection = shapeCollection(st);
+        INode **nodesp;
+        uint32_t cnt;
+        for (nodelistFor(&st->fields, cnt, nodesp)) {
+            INode *ftype = ((IExpNode *)*nodesp)->vtype;
+            INode *fdcl = collection ? itypeGetTypeDcl(ftype) : NULL;
+            if (fdcl && fdcl->tag == PtrTag && !coreIsRegion(itypeGetTypeDcl(((StarNode *)fdcl)->vtexp)))
+                ftype = ((StarNode *)fdcl)->vtexp;
+            if (reshapeBeyondOwn(ftype, cont, owner, local, seen, n))
+                return 1;
+        }
+        if (st->derived) {
+            for (nodesFor(st->derived, cnt, nodesp)) {
+                if (reshapeBeyondOwn(*nodesp, cont, owner, local, seen, n))
+                    return 1;
+            }
+        }
+        return 0;
+    }
+    default:
+        return 0;
+    }
+    return (reshapeReachOwnerMode(type, cont, owner, 1, local) & (ReachBorrowed | ReachVirtual)) != 0;
+}
+
 static int reshapeCallBody(FnCallNode *call, FnDclNode *meth, int recvunique, INode *cont, INode *owner,
-        INode *recvowner, ReshapeVerdict *verdict, VarDclNode **mine, int nmine, int skiprecv, const uint8_t *apart) {
+        INode *recvowner, ReshapeVerdict *verdict, VarDclNode **mine, int nmine, int skiprecv, const CallNotes *notes) {
     FnDclNode *callee = reshapeCallee(call);
     verdict->why = ReshapeNot;
     verdict->callee = callee;
@@ -803,6 +876,9 @@ static int reshapeCallBody(FnCallNode *call, FnDclNode *meth, int recvunique, IN
     // over) is not the shared one, but what it holds by reference still may be.
     int writable = 0;
     for (uint32_t k = first; k < nargs; ++k) {
+        unsigned note = notes && k < CallNoteArgs ? notes->arg[k] : 0;
+        if (note & ArgUnreached)
+            continue;
         INode *arg = nodesGet(call->args, k);
         INode *at = iexpGetTypeDcl(arg);
         INode *ba = arg;
@@ -822,7 +898,7 @@ static int reshapeCallBody(FnCallNode *call, FnDclNode *meth, int recvunique, IN
         if ((ba->tag == BorrowTag || ba->tag == ArrayBorrowTag) && (at->tag == RefTag || at->tag == ArrayRefTag)
                 && (wt->tag == RefTag || wt->tag == ArrayRefTag)
                 && (permGetFlags(((RefNode *)wt)->perm) & MayWrite) && cont->tag == StructTag
-                && !(apart && k < 16 && apart[k])
+                && !(note & ArgApart)
                 && !reshapeUniqueLocalExcept(((RefNode *)ba)->vtexp, mine, nmine, cont)) {
             INode *fo = pwReceiverFieldOwner(ba, 0);
             if (fo && (fo == cont || itypeIsSame(fo, cont))) {
@@ -837,8 +913,10 @@ static int reshapeCallBody(FnCallNode *call, FnDclNode *meth, int recvunique, IN
             }
         }
         unsigned bits;
-        if (ba->tag == BorrowTag && at->tag == RefTag
-                && ((apart && k < 16 && apart[k]) || reshapeUniqueLocalExcept(((RefNode *)ba)->vtexp, mine, nmine, cont))) {
+        // A local lent whole: written '&mut local', or held by the reference handed (ArgHeldAlone)
+        int whole = at->tag == RefTag && ((note & ArgHeldAlone)
+            || (ba->tag == BorrowTag && reshapeUniqueLocalExcept(((RefNode *)ba)->vtexp, mine, nmine, cont)));
+        if (whole || (ba->tag == BorrowTag && at->tag == RefTag && (note & ArgApart))) {
             // The callee may write what the borrow lends only if its parameter says so: a
             // read-only one, through what the local holds by a 'mut' reference, or by a shared
             // 'mut' owner, which a '&imm' one reaches too
@@ -849,6 +927,12 @@ static int reshapeCallBody(FnCallNode *call, FnDclNode *meth, int recvunique, IN
                 if (!(bits & ReachSharedOwner) && (wp == (INode *)immPerm || nmine == 0))
                     bits = 0;
                 bits &= ReachBorrowed | ReachVirtual;
+            }
+            // A borrow into what a caller lent points into no storage of this function's own
+            else if (whole && notes && notes->calleronly) {
+                INode *seen[BeyondSeenCap];
+                int n = 0;
+                bits = reshapeBeyondOwn(((RefNode *)at)->vtexp, cont, owner, nmine > 0, seen, &n) ? ReachBorrowed : 0;
             }
             else
                 bits = reshapeReachOwnerMode(((RefNode *)at)->vtexp, cont, owner, 1, nmine > 0) & (ReachBorrowed | ReachVirtual);
@@ -896,8 +980,8 @@ int reshapeCallWritesGlobal(FnCallNode *call, INode *cont) {
 }
 
 int reshapeCall(FnCallNode *call, FnDclNode *meth, int recvunique, INode *cont, INode *owner, INode *recvowner,
-        int globalview, ReshapeVerdict *verdict, VarDclNode **mine, int nmine, int skiprecv, const uint8_t *apart) {
-    if (reshapeCallBody(call, meth, recvunique, cont, owner, recvowner, verdict, mine, nmine, skiprecv, apart))
+        int globalview, ReshapeVerdict *verdict, VarDclNode **mine, int nmine, int skiprecv, const CallNotes *notes) {
+    if (reshapeCallBody(call, meth, recvunique, cont, owner, recvowner, verdict, mine, nmine, skiprecv, notes))
         return 1;
     // The borrow points into a 'var' global, or into something reached from one: a call that may
     // reshape the container's type through a global does, by the inference that judges every call

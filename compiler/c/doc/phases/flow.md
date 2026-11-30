@@ -2050,7 +2050,36 @@ where there is no other name. A place reached as `uni` has no other name until a
 then (`loanShapeLazy`, `loanShapePromote`). Every later call is asked, for each marked
 loan's container type, whether it could reshape a value of that type (`reshapeCall`;
 answered once per type per call, and once per loan for a loan that points only into
-locals, which only a call that reaches one of them is asked of):
+locals, which only a call that reaches one of them is asked of, or one the walk notes
+something of):
+
+**What the walk knows of one borrow at one call** (`CallNotes`, `reshape.h`; filled in
+`pwShapeCall`), beyond what the types say. The first 16 arguments are looked at.
+
+- **A sibling place** (`ArgApart`, `loanShapeDisjointAt`; below).
+- **An argument that cannot reach it** (`ArgUnreached`). The borrow points only into
+  locals and the function value called reaches none of them: an argument carrying no loan
+  of one of them is not asked (`scanFolder(mods, sub, ..)`, the view held being into a
+  local `listing` that only `sub` borrows). A raw pointer argument is always asked.
+- **A local held, not written** (`ArgHeldAlone`). The receiver is a reference no other
+  name reaches that holds only borrows of locals, none the borrow points into: the
+  temporary `text <- a, b` borrows `text` through. It is asked as `&mut text` is.
+- **The borrow is the caller's** (`CallNotes.calleronly`, `loanShapeCallerOnly`: through
+  references a caller lent and no owner). It points into no storage this function owns, so
+  a unique local lent whole counts only for what it reaches that is not its own
+  (`reshapeBeyondOwn`): through a borrow, a shared owner, a virtual reference, or a raw
+  pointer outside a collection's block. Its fields, elements and variants, what it owns
+  through a region that declares `Move` (`Uni`), and a collection's own block (what a raw
+  pointer field of a type that changes shape points at, the pointer to core's `MemRegion`
+  aside) do not count. So `var it = re.matches(hay); it.next()`, with `re: &Regex`, is
+  accepted, the iterator's own matcher holding strings of its own.
+
+**Known limit, under `trust`.** That a collection's raw pointer leads only into its own
+block is not checked, as no raw pointer is: it is for the type's trusted code to promise.
+A type that changes shape and holds a `*T` into storage someone else owns (a cursor made
+`Cur(ui as *Ui, ..)`), lent whole while a view of what the caller lent is held, is taken
+to reach only its own, so a method that writes through the pointer is not refused and the
+view is left dangling.
 
 - **The receiver**, when the call is a method whose `self` is that type, writable,
   and its place is reached through a shared path (`recvunique` is false: a local,
@@ -2221,7 +2250,7 @@ locals, which only a call that reaches one of them is asked of):
   root, except past a copyable owner (`Place.owned`: two `Rc[mut, ..]` fields may own one
   collection, `loanShapeDisjoint`, bug 88). An argument that is a borrow (`&mut hist`) of
   such a sibling place (`loanShapeDisjointAt`, the loan whose site is the borrow, 1339 Option A) is a
-  value the function owns whole to `reshapeCallBody` (its `apart` argument): it counts only for
+  value the function owns whole to `reshapeCallBody` (`ArgApart`): it counts only for
   what it reaches through references, pointers and virtual references, and the per-type answer cache
   is skipped for the call. A method's receiver is not asked this way. A function that does so on its own account, handed a reference, is a callee
   that reshapes (`siTypeWriteHits`, which asks the same). The gate
@@ -2441,6 +2470,18 @@ through it, is not followed, nor is a closure that stores from one capture into 
 (its call has no argument for `pwCallStores` to ask about). Tests:
 `collection_flow_reshape_lent_args`, `collection_reshape_lent_args_success`.
 
+**A reference read from a place is lent by place** (`pwLentByName`). Where an argument is
+not lent as above, but is a borrowed reference read from a place (a variable, a field, a
+tuple's field, an element, what a reference points at, or any of these recast to a lesser
+permission; not through a raw pointer) and its parameter is a `&` reference, it is lent as
+`&mut *s` would be whenever the call's result carries a borrow or the call may store one
+through another argument (`flowCallMayStore`): a free function's, a function value's, or a
+method's argument past its receiver. So `pick(s)`, `pick(h.r)`, `pick(rs[0])` and
+`grab(h.r, &mut out)` hand out a loan of what the reference points at. A reference copied
+out of what a call lent (`out.push(src[0])`, `src` a list of them) drops that call's loans,
+as a read of it does (`pwSlotRead`). Only the first eight arguments are lent so; an array
+reference or a virtual reference is not.
+
 **What a call stores is handed out as its result is.** `grab(l, &mut out)`, `grab` storing
 `&(*l)[0]` in `*out`, hands the caller a view of `l` as a return would. So an argument
 is lent (`pwLentArg`), and a receiver's stand-in made, where the result carries
@@ -2452,9 +2493,9 @@ another argument is an arena. `pwCallStores` answers what was stored, by the sig
 lifetimes and the places' types, and a receiver's or a lent argument's loan among it is
 followed as one among the result is (`pwRecvShapeLent`, `pwShapeLent`), after `pwShapeCall`,
 so the call itself is not asked of what it hands out. `siNeedNode` settles the type of each such
-argument as it does where the result carries borrows. For a store alone an argument
-`pwLentArg` does not take is not lent by name either (`pwLentByName`), the
-loan being one that only a self-store or a lifetime check would read. Tests:
+argument as it does where the result carries borrows. A method's argument that is not its
+receiver, and an argument of a call through a function reference or a closure, are not lent as
+`pwLentArg` lends, only by place (above). Tests:
 `collection_flow_reshape_stored`, `collection_reshape_stored_success`.
 
 **A result borrowed from what an argument reaches through a shared owner** (`pwReachShared`,
@@ -2486,12 +2527,15 @@ Tests: `collection_flow_reshape_shared_result`, `collection_reshape_shared_resul
 **A result borrowed from what an argument's referent owns** (`pwReachOwned`, from
 `pwReachShared`). `pick(&mut ui)` may return `&ui.pads[0usize]`. The argument's loan is of
 `ui`, which a `mut` borrow leaves writable by its own name (an alias loan: a store is let
-through), so `ui.pads = List[f32]()` would free what the view points into. So where one of an
-argument's loans, near or far, is a `mut` borrow of a place reached as `uni`
-(`loanLeavesWriters`: a local, a part of one, or what a `&uni` reference reaches), the walk
-above is made again with the lent referent itself counted as reached: each collection, enum
-and owner it holds, by value too, that holds what the result's borrowed types name, beyond
-those already found past a shared owner. Each is a loan beside the argument's own
+through), so `ui.pads = List[f32]()` would free what the view points into. The same holds of a
+borrow through a path other references share (a `&mut` or `&` parameter, `self`, two `&mut`
+parameters that may be one). So where one of an argument's loans, near or far, is an alias loan
+(`loanLeavesWriters`: a `mut` borrow of a place reached as `uni`, or a borrow through a shared
+path; not a clone made beside another loan, which is held with it), the walk above is made again
+with the lent referent itself counted as reached: each collection, enum and owner it holds, by
+value too, that holds what the result's borrowed types name, beyond those already found past a
+shared owner. What the types name here leaves out a collection's own block (`PwReach.ownblock`):
+a `&mut Node` kept by a call is no view of a slot of the list of nodes its `Node` holds. Each is a loan beside the argument's own
 (`loanMakeOwned`) which, unlike `loanMakeReach`'s, keeps that loan's place, marked for the
 shape check; it is linked from no variable, since the argument's loan, held beside it,
 already meets every access. So a store over the field (or over a struct holding it), a `push`
@@ -2501,7 +2545,9 @@ place (`&mut a.ui` lent, `a.other.pads` replaced) and reads are accepted. The ty
 not the callee's body: a result that in fact points at an inline field (`&u.pad`) is held to
 every container of its type the struct owns, and two such containers are not told apart. A
 store through an argument is asked the same (`pwStoreReach`). A read-only borrow of a local,
-and an `&uni` borrow, need nothing here: their loans refuse the store themselves.
+and an `&uni` borrow, need nothing here: their loans refuse the store themselves. Nothing in a
+signature says that two references are distinct, or whether a result points inline or into a
+list, so the type alone decides.
 **An owner is asked further.** What an owner (`Uni`, `Rc`, `Arc`, a program's region) points at
 is freed by a store over the owner however deep the owner is held, as for a borrow written in
 place (`pwOwnerLent`), so each owner the walk finds is also given such a loan:
@@ -2514,20 +2560,16 @@ place (`pwOwnerLent`), so each owner the walk finds is also given such a loan:
   shape-changing place. So `a.get()` returning `&*self.x.u` refuses `a.x.u = ..`, `a.x = ..` and a
   call that could store over a `Uni[i32]`.
 
-The loan beside is made of the argument's own loan of the place. A reference handed by name is
-lent for that (`pwLentByName`) where the result carries borrows, and, where the call only stores
-(`flowCallMayStore`), where what it points at is or holds an owner (`pwHoldsOwner`). The walk
+The loan beside is made of the argument's own loan of the place, which a reference handed by
+name is lent for as above (`pwLentByName`). The walk
 counts every owner of a trait object, whose contents it cannot see; one held below the
 argument's referent is counted here only where the result is a trait object's or the trait could
 give it (`pwTraitCouldGive`), so a `&mut Cell` returned from a `List[Cell]` holds no loan on the
 `Uni[Counter]` in each cell. A type declaring `NoLoanMut` (an arena) never moves what it lends
 and is given neither. The loans are by the owner's type, so a store over any owner of that type that may be the one lent is
 refused, though the result in fact points at an inline field.
-Not asked: a borrow through a shared path into a collection or an enum such a referent owns,
-rather than an owner. A view of a `List`'s element is refused only where the referent's type
-changes shape or an owner is above the list; a store or a change by another name of the path is
-let through.
 Tests: `collection_flow_view_of_owned`, `collection_view_of_owned_success`,
+`collection_flow_view_shared_path`, `collection_view_shared_path_success`,
 `collection_flow_uni_returned`, `collection_uni_returned_success`.
 
 **What a call stores is marked as what it returns** (`pwStoreReach`, from `pwPartsStore`).

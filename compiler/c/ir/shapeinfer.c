@@ -1639,6 +1639,15 @@ int shapeChanging(StructNode *st) {
     return siSettle(st, 0) != SiNo;
 }
 
+int shapeCollection(StructNode *st) {
+    if (reshapeIsSum((INode *)st))
+        return 0;
+    int answer = siSettle(st, 0);
+    if (answer == SiPending)
+        ++shapeUnsettled;
+    return answer == SiYes;
+}
+
 // A free function of the type's module that returns a borrow lends from it
 static void siLendingFree(FnDclNode *fn, void *vc) {
     FnSigNode *sig = (FnSigNode *)fn->vtype;

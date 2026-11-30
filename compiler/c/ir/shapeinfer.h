@@ -57,6 +57,11 @@
 // An answer not settled yet is taken as yes.
 int shapeChanging(StructNode *st);
 
+// Is this type a collection, holding what it holds in a block of its own: a type that changes
+// shape and is no enum? Asked where a yes accepts (reshape.c, reshapeBeyondOwn), so an answer
+// not settled yet is taken as no, and the walk is asked to be made again (shapeUnsettled)
+int shapeCollection(StructNode *st);
+
 // Is this the type of a place whose store frees storage a borrow may point into: a type that
 // changes shape, or one holding such a type by value or through an owning reference? A number, a
 // bool, a raw pointer or a borrowed reference is not (a cursor or a flag is stored freely).

@@ -402,6 +402,12 @@ int loanPlaceInGlobal(Place *pl);
 // write it (reshapeCall's 'globalview')
 int loanShapeGlobalView(uint32_t loan);
 int loanShapeReaches(uint32_t loan, const LoanReach *r);
+// A marked loan through references a caller lent and nothing else: never into a value this
+// function owns whole
+int loanShapeCallerOnly(uint32_t loan);
+// A marked loan that points into none of the locals 'r' reaches: not one of its roots, nor on
+// the way to the place it borrows
+int loanShapeApartFrom(uint32_t loan, const LoanReach *r);
 // The locals a loan that points only into locals points into (up to 3), else 0
 int loanShapeRootVars(uint32_t loan, VarDclNode **out);
 

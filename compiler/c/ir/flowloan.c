@@ -46,6 +46,7 @@ typedef struct {
                         // borrow: that borrow's loan, which says where the enum is (loanShapeSource), else 0
     uint8_t uniq;       // a 'mut' borrow of a place reached as 'uni', held as an alias loan: others (the source by
                         // name, another such borrow) may reach it too
+    uint8_t clone;      // a second loan made beside another for the shape check (loanClone)
     uint8_t aliased;    // then, another name for the source has been met while the loan was held (loanAliasMet):
                         // until then the loan is exclusive as an 'uni' source's always was
     uint8_t frozen;     // a borrow that writes, frozen as an exclusive one (loanFreezeWritable)
@@ -330,6 +331,7 @@ static uint32_t loanMakeKeyed(INode *site, Place *pl, INode *perm, uint32_t key)
     loan->uniq = loan->kind == LoanAlias && !pl->shared;
     // Another name for the source met by the access that made this borrow: it is one of several
     loan->aliased = loan->uniq && lastEventVar == pl->var;
+    loan->clone = 0;
     loan->copied = 0;
     loan->frozen = 0;
     loan->lazycont = NULL;
@@ -364,10 +366,11 @@ int loanThroughSharedOwner(uint32_t loan) {
         && (l->place.uniway || (l->place.shwrite && (l->place.owned || l->place.ownertype != NULL)));
 }
 
-// Is the loan a 'mut' borrow of a place reached as 'uni' (a local, or what a 'uni'
-// reference reaches), which leaves the place writable by its own name?
+// Does the loan leave its place writable by another name: a 'mut' borrow of a place
+// reached as 'uni', or a borrow through a shared path that only needs it alive? A clone
+// is not asked: the loan it was made beside is held with it
 int loanLeavesWriters(uint32_t loan) {
-    return loans[loan].kind == LoanAlias && loans[loan].uniq;
+    return loans[loan].kind == LoanAlias && !loans[loan].clone;
 }
 
 // Is the loan a borrow of a place reached through a shared path that writes by it ('*a' for
@@ -401,6 +404,7 @@ static uint32_t loanClone(INode *site, uint32_t base) {
     loan->shapeownerval = 0;
     loan->source = 0;
     loan->uniq = 0;
+    loan->clone = 1;
     loan->aliased = 0;
     loan->copied = 0;
     loan->frozen = 0;
@@ -508,6 +512,7 @@ uint32_t loanCaller(uint32_t var, uint32_t part) {
     loan->source = 0;
     loan->aliasby = 0;
     loan->uniq = 0;
+    loan->clone = 0;
     loan->aliased = 0;
     loan->copied = 0;
     loan->frozen = 0;
@@ -3209,6 +3214,39 @@ void loanShapeMark(uint32_t loan, INode *container) {
 // it only through a name for that local or a borrow of it
 int loanShapeLocal(uint32_t loan) {
     return loans[loan].nroots > 0 && !loans[loan].rootsext;
+}
+
+// A marked loan through references a caller lent and nothing else: it points into storage the
+// caller owns, never into a value this function owns whole. Through no owner on the way, which
+// may be this function's own (a field of a struct passed by value)
+int loanShapeCallerOnly(uint32_t id) {
+    Loan *l = &loans[id];
+    Place *p = loanShapePlace(l);
+    PathSet *way = l->source ? loans[l->source].way : l->way;
+    if (l->nroots || !l->rootsext || !p->deref || p->owned || p->ownertype || way == NULL || way->cnt == 0)
+        return 0;
+    for (uint32_t i = 0; i < way->cnt; ++i) {
+        if (loans[loanOf(way->ids[i])].kind != LoanCaller)
+            return 0;
+    }
+    return 1;
+}
+
+int loanShapeApartFrom(uint32_t id, const LoanReach *r) {
+    Loan *l = &loans[id];
+    Place *p = loanShapePlace(l);
+    PathSet *way = l->source ? loans[l->source].way : l->way;
+    if (r->all)
+        return 0;
+    for (uint8_t k = 0; k < r->nroots; ++k) {
+        if (p->var == r->roots[k] || loanRootsHas(l, r->roots[k]))
+            return 0;
+        for (uint32_t i = 0; way && i < way->cnt; ++i) {
+            if (loans[loanOf(way->ids[i])].place.var == r->roots[k])
+                return 0;
+        }
+    }
+    return 1;
 }
 
 int loanShapeGlobalView(uint32_t loan) {
