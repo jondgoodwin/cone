@@ -48,9 +48,9 @@
 // headset is off the head, say) is begun and ended with no layer. 'pollEvents'
 // follows the session's life: when the runtime says READY it begins the
 // session, when it says STOPPING it ends it, and when the session is over
-// (EXITING, LOSS_PENDING, or the instance is lost) it answers false. A
-// program that wants to leave asks 'requestExit' and keeps calling
-// 'pollEvents' until it answers false.
+// (EXITING, LOSS_PENDING, the instance is lost, or reading the events fails)
+// it answers false. A program that wants to leave asks 'requestExit' and
+// keeps calling 'pollEvents' until it answers false.
 //
 // THE EYES are drawn one after the other, each into an image of its own
 // swapchain, with the renderer's ordinary path: acquire the image, wait for
@@ -1012,9 +1012,10 @@ pub struct Headset is Default {
   }
 
   // Follow the session: read the runtime's events. READY begins the session,
-  // STOPPING ends it, EXITING and LOSS_PENDING (or the instance being lost)
-  // end it for good. False once the session is over, when the program leaves
-  // its loop; call it once a frame, before 'beginFrame'.
+  // STOPPING ends it, EXITING and LOSS_PENDING (or the instance being lost,
+  // or reading the events failing) end it for good. False once the session
+  // is over, when the program leaves its loop; call it once a frame, before
+  // 'beginFrame'.
   pub fn pollEvents(self: &mut) bool {
     if !opened { return false; }
     var buffer = openxr.EventDataBuffer(varying: Array[u8, 4000]() <- fill 0u8);
@@ -1025,6 +1026,8 @@ pub struct Headset is Default {
       let r = fns.pollEvent(xrInstance, &mut buffer);
       if r != openxr.SUCCESS {
         more = false;                      // EVENT_UNAVAILABLE: the queue is empty
+        // A failure (none is transient) ends the session, as instance loss does
+        if !xrCheck(r, "xrPollEvent") { quitting = true; }
       } else if buffer.type == openxr.TYPE_EVENT_DATA_SESSION_STATE_CHANGED {
         let ev = &buffer as *openxr.EventDataSessionStateChanged;
         sessionState = ev.state;
