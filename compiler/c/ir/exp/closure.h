@@ -49,6 +49,7 @@ typedef struct ClosureInfo {
     Name *method;               // The name of its one method: '()', or the trait's method it was given to fill
     int errbase;                // The error count (errorsOwn) when its struct began to be checked: a failure since is its body's, reported there
     uint32_t serial;            // The number in its struct's name, 'closure#N': which was made before which
+    struct FnDclNode *within;   // The function the closure is written in, which a report names (--report-trust)
 } ClosureInfo;
 
 ClosureNode *newClosureNode();

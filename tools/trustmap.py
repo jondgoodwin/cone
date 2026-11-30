@@ -31,8 +31,8 @@ Writes under DIR (default build/trustmap): raw.jsonl (every conec run's output),
 sites.txt, by-function.md, generics.txt and summary.md, and prints the summary.
 `--aggregate-only` rebuilds the files from raw.jsonl without running anything.
 The option itself is documented in compiler/c/ir/trustreport.c.
-Site kinds: deref, ref-from-ptr, intrinsic, extern, reinterpret, reinterpret-perm,
-sendable.
+Site kinds: deref, ref-from-ptr, intrinsic, extern, reinterpret, reinterpret-text,
+each one outside every 'trust'; 'sendable' lines are information, not sites.
 """
 import argparse
 import collections
@@ -50,8 +50,9 @@ PACKAGES = REPO / "packages"
 sys.path.insert(0, str(REPO / "tools" / "congo"))
 import congo  # noqa: E402
 
-KINDS = ["deref", "ref-from-ptr", "intrinsic", "extern", "reinterpret", "reinterpret-perm", "sendable"]
-SITE = re.compile(r"^(deref|ref-from-ptr|intrinsic|extern|reinterpret-perm|reinterpret|sendable) (.+?):(\d+) (\S+)(?: \[(.*)\])?$")
+SITE_KINDS = ["deref", "ref-from-ptr", "intrinsic", "extern", "reinterpret", "reinterpret-text"]
+KINDS = SITE_KINDS + ["sendable"]        # sendable is information, not a site
+SITE = re.compile(r"^(deref|ref-from-ptr|intrinsic|extern|reinterpret-text|reinterpret|sendable) (.+?):(\d+) (\S+)(?: \[(.*)\])?$")
 GENERIC = re.compile(r"^generic (.+?):(\d+) (\S+) \[(\d+)\]$")
 PTROPS = re.compile(r"^pointer-operations (.+) (\d+)$")
 
@@ -222,9 +223,6 @@ class Normals(dict):
         return self[file]
 
 
-FIRST_TABLE = {"deref": 1415, "ref-from-ptr": 1440, "intrinsic": 748, "extern": 1920, "reinterpret": 207, "sendable": 46}
-
-
 def aggregate(out):
     seen = {"src": set(), "test": set()}          # phase -> site keys
     generics = collections.defaultdict(lambda: [0, 0])   # (file, line, name) -> [src instances, test instances]
@@ -304,14 +302,18 @@ def write_all(out):
     broken = json.loads((out / "broken.json").read_text(encoding="utf-8")) if (out / "broken.json").exists() else {}
     compiled = [n for n in all_names if n not in broken]
     none = [n for n in compiled if n not in by_pkg]
-    lines = ["# Trust map (second)", "",
-             f"Packages compiled for the report: {len(compiled)} of {len(all_names)}; conec runs kept: {runs}.", ""]
+    lines = ["# Trust map: sites outside every 'trust'", "",
+             f"Packages compiled for the report: {len(compiled)} of {len(all_names)}; conec runs kept: {runs}.",
+             "A site is counted once by its source position. A macro's site is counted once for each function",
+             "using it. 'sendable' is information, not a site: 'trust' does not cover it.", ""]
     lines += ["## Total by kind", "",
-              "| kind | first table | now: package source | now: plus tests and examples | reached only by a test or example |",
-              "| --- | ---: | ---: | ---: | ---: |"]
+              "| kind | package source | plus tests and examples | reached only by a test or example |",
+              "| --- | ---: | ---: | ---: |"]
     for k in KINDS:
-        lines.append(f"| {k} | {FIRST_TABLE.get(k, '')} | {total_src[k]} | {total[k]} | {total_only[k]} |")
-    lines.append(f"| all | {sum(FIRST_TABLE.values())} | {sum(total_src.values())} | {sum(total.values())} | {sum(total_only.values())} |")
+        if k == "sendable":
+            lines.append(f"| all sites | {sum(total_src[s] for s in SITE_KINDS)} | {sum(total[s] for s in SITE_KINDS)} "
+                         f"| {sum(total_only[s] for s in SITE_KINDS)} |")
+        lines.append(f"| {k} | {total_src[k]} | {total[k]} | {total_only[k]} |")
     lines += ["", f"Sites in a tests/ or examples/ file itself (test code's own, not in the table): {len(own)}.", "",
               f"Pointer expressions that are not sites (not reported): {sum(ptr_by_pkg.values())}.", ""]
     if broken:
@@ -339,12 +341,15 @@ def write_all(out):
     lines += ["## By package", "",
               "| package | sites | files | functions | " + " | ".join(KINDS) + " | only test | pointer ops not reported |",
               "| --- | ---: | ---: | ---: | " + " | ".join("---:" for _ in KINDS) + " | ---: | ---: |"]
-    for pkg in sorted(by_pkg, key=lambda p: (-len(by_pkg[p]), p)):
+    def sites_of(keys):
+        return [k for k in keys if k[0] in SITE_KINDS]
+
+    for pkg in sorted(by_pkg, key=lambda p: (-len(sites_of(by_pkg[p])), p)):
         keys = by_pkg[pkg]
         kinds = collections.Counter(k[0] for k in keys)
-        files = {k[1] for k in keys}
-        funcs = {(k[1], k[3]) for k in keys}
-        lines.append(f"| {pkg} | {len(keys)} | {len(files)} | {len(funcs)} | " + " | ".join(str(kinds[k]) for k in KINDS)
+        files = {k[1] for k in sites_of(keys)}
+        funcs = {(k[1], k[3]) for k in sites_of(keys)}
+        lines.append(f"| {pkg} | {len(sites_of(keys))} | {len(files)} | {len(funcs)} | " + " | ".join(str(kinds[k]) for k in KINDS)
                      + f" | {sum(1 for k in keys if k in only_test)} | {ptr_by_pkg[pkg]} |")
     lines.append("")
     summary = "\n".join(lines)

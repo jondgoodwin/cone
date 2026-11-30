@@ -140,7 +140,7 @@ moves the value out and leaves the place holding nothing, the caller's promise. 
 `(*p).d`, is `ErrorMoveField` first, as any field is. The body of an `@intrinsic` function, which
 only core declares, is not refused: `readRaw`'s fallback is `{*p}`. A copy read through `*p` never
 is. Reading one place twice with `readRaw`, and what a raw pointer may point at in general, are not
-checked: they belong to `trust`, which is not built.
+checked: they belong to `trust`, which nothing requires yet.
 
 `ErrorTypeVariant` is a variant declared as a type (`Ok(i32);`) used where it has
 nothing to give: written in an enum that has fields in common, whose variants all
@@ -715,7 +715,7 @@ An `as` from one reference to another whose permission is not the source's or a 
 (`&` as `&mut` or `&uni`, `&imm` as `&mut` or `&uni`, `&mut` as `&uni`) is `ErrorCastPerm` (type
 check, `castRefPermCheck` in `cast.c`): between references `as` is only a legal coercion, the
 question an implicit coercion asks of the permissions (`permMatches`), and the message names both
-permissions and says the cast needs `trust`, which is not built yet ([cast](../nodes/cast.md),
+permissions and says the cast needs `trust`, which does not lift the refusal yet ([cast](../nodes/cast.md),
 "`castTypeCheck`"). A `&` made the `imm` a type declaring `Immutable` defaults to, with no permission written
 (`bytes as &str`), is let through for now; the same permission written out
 (`as &imm P`, `bytes as &imm str`) is refused. The same code, with its own message, refuses a
@@ -727,7 +727,7 @@ An `as` onto a struct, an enum or a `char` from anything that is not a coercion 
 (a type as itself and a variant as its enum are the coercions) is `ErrorAsTarget` (type check,
 `castRecastTargetCheck` in `cast.c`): these values are more than their bits. The message names the
 fix, `char.from(x)` for a `char`, a pattern for an enum read as a variant, a constructor or a method
-otherwise, and says the cast needs `trust`, which is not built yet. A generic `x as T` is refused at
+otherwise, and says the cast needs `trust`, which does not lift the refusal yet. A generic `x as T` is refused at
 the instance where `T` is one of these ([cast](../nodes/cast.md), "`castTypeCheck`").
 The same code refuses a written `as` no coercion would give that makes an owner
 (whatever its permission; the widening of a variant's owner to its enum where it
