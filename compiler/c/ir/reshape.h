@@ -168,6 +168,24 @@ int reshapeCallExempt(FnCallNode *call);
 // asks of every call (reshapeCall's 'globalview'). Unknown code is taken to
 int reshapeCallWritesGlobal(FnCallNode *call, INode *cont);
 
+// What the loan walk knows of one borrow at one call, beyond the types: per argument (the
+// first 16; any past them is asked as the types say), and of the borrow itself
+#define CallNoteArgs 16
+enum CallArgNote {
+    ArgApart = 1,       // a borrow of a place that diverges from the borrow's own (a sibling field,
+                        // loanShapeDisjointAt): a value this function owns whole, as a unique local is
+    ArgUnreached = 2,   // the borrow points only into locals, and neither this argument nor the function
+                        // value called carries a loan that reaches one of them: not asked
+    ArgHeldAlone = 4    // the receiver, a reference holding only the exclusive borrow of locals the
+                        // borrow does not point into (the temporary 'text <- a, b' borrows 'text'
+                        // through): asked as '&mut text' is
+};
+typedef struct {
+    uint8_t arg[CallNoteArgs];  // CallArgNote bits
+    uint8_t calleronly;         // the borrow points only into what a caller lent (loanShapeCallerOnly):
+                                // a unique local lent whole counts only for what is not its own storage
+} CallNotes;
+
 // Could this call reshape a value of the struct 'cont'? 'meth' is the method it
 // calls when its first argument is the receiver (else NULL); 'recvunique' says
 // the receiver's place is reached by no shared path, so no other name for it
@@ -188,9 +206,8 @@ int reshapeCallWritesGlobal(FnCallNode *call, INode *cont);
 // of a struct other than the borrow's 'owner' is another value than the one the borrow is into, and is
 // not asked: that needs both known.
 int reshapeCall(FnCallNode *call, FnDclNode *meth, int recvunique, INode *cont, INode *owner, INode *recvowner,
-    int globalview, ReshapeVerdict *verdict, VarDclNode **mine, int nmine, int skiprecv, const uint8_t *apart);
-// 'apart' (or NULL): per argument, a borrow of a place that diverges from the borrow's own (a sibling
-// field, loanShapeDisjointAt): a value this function owns whole, as a unique local is
+    int globalview, ReshapeVerdict *verdict, VarDclNode **mine, int nmine, int skiprecv, const CallNotes *notes);
+// 'notes' (or NULL): what the loan walk knows of this borrow and these arguments (CallNotes)
 // The struct a field access (through borrows and conversions) is a field of, held by value; else NULL (flowpath.c)
 INode *pwReceiverFieldOwner(INode *recv, int owning);
 

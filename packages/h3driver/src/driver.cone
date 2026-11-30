@@ -228,7 +228,12 @@ pub struct Driver {
         st.datagramsIn = st.datagramsIn + 1u64;
         st.bytesIn = st.bytesIn + u64.from(comp.buf.len());
         let from = comp.peer;
-        self.route(lp, cell, datagramOf(comp), &from, now);
+        // A received datagram's bytes, lent from the completion's buffer for the
+        // call they go to, and made from their parts at the call: the checker
+        // cannot see that the driver (handed alongside) reaches no Completion,
+        // so a view of 'comp' there is refused (1339). The completion outlives
+        // the call, and nothing in it changes the buffer
+        self.route(lp, cell, mem.sliceFromParts(comp.buf.base(), comp.buf.len()), &from, now);
       } else if !cancelled {
         st.recvFailed = st.recvFailed + 1u64;
       }
@@ -256,7 +261,7 @@ pub struct Driver {
         st.datagramsIn = st.datagramsIn + 1u64;
         st.bytesIn = st.bytesIn + u64.from(comp.buf.len());
         if !c.core.ended && comp.buf.len() > 0usize {
-          c.core.datagramIn(datagramOf(comp), now);
+          c.core.datagramIn(mem.sliceFromParts(comp.buf.base(), comp.buf.len()), now);
           self.markDirty(cell);
         }
       } else if !cancelled {
@@ -1001,13 +1006,6 @@ fn takeUpTo(ch: &mut Chain, n: usize) Option[IoBuf] {
   b.setLen(got);
   Some[IoBuf](b)
 }
-
-// A received datagram's bytes, lent from the completion's buffer for the
-// call they go to. Made from its parts: the checker cannot see that the
-// driver (handed alongside) reaches no Completion, so 'buf.view()' there is
-// refused (1339); the completion outlives the call, and nothing in it
-// changes the buffer
-fn datagramOf(comp: &Completion) &Array[u8] {mem.sliceFromParts(comp.buf.base(), comp.buf.len())}
 
 // iocore's outcome number for Cancelled
 fn diagCancelled() u32 {diag.outcomeCancelled}
