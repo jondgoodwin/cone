@@ -164,7 +164,10 @@ Two entry points, because a type name and a value name want different things.
    generated, so the use has to name an instance — `ErrorArgCount`, since no type
    argument list is written where one is required. The message names the path
    that works for a function, `Box[...].make`; a static global is not reached
-   through an instance yet, and its message says so. A use inside the generic's own
+   through an instance yet, and its message says so. A *call* of a function that
+   takes no `self` never gets here: `fnCallTypeCheck` infers the instance and
+   rebinds the name first ([generic](generic.md), "A static function named
+   through its generic type"). A use inside the generic's own
    body arrives here bound to the template's member only when the instance has no
    copy of it to re-point it at ([generic](generic.md), "How a cloned name gets
    re-pointed"): the member's `where` clause is unmet there, and the use is
