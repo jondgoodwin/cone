@@ -700,9 +700,11 @@ TypeCompare refMatches(RefNode *to, RefNode *from, SubtypeConstraint constraint)
     }
 
     // Now we get to value-type (which might include lifetime).
-    // The variance of this match depends on the mutability/read permission of the reference
+    // The variance of this match depends on the mutability/read permission of the reference.
+    // A lock permission's flags say neither, since its reference reaches no value
+    // itself, but a borrow through it may write: it is asked as one that reads and writes
     TypeCompare match;
-    switch (permGetFlags(to->perm) & (MayWrite | MayRead)) {
+    switch (permIsLock(to->perm) ? MayRead | MayWrite : permGetFlags(to->perm) & (MayWrite | MayRead)) {
     case 0:
     case MayRead:
         if (refHeldMoveSeenAsCopy(to->vtexp, from->vtexp))
@@ -921,7 +923,16 @@ INode *refFindSuper(INode *type1, INode *type2) {
     if (itypeMatches(vtexp, typ1->vtexp, Regref) == NoMatch || itypeMatches(vtexp, typ2->vtexp, Regref) == NoMatch)
         return NULL;
 
-    return (INode*)newRefNodeFull(RefTag, (INode*)typ1, typ1->region, typ1->perm, vtexp);
+    INode *join = (INode*)newRefNodeFull(RefTag, (INode*)typ1, typ1->region, typ1->perm, vtexp);
+    // A write through the join stores into whichever arm was taken, so writing
+    // borrows meet only where each arm coerces to the join as to a written type.
+    // refMatches' exceptions to invariance are then the only ones here too: a
+    // variant as its '@unsized' enum, and an enrichment and its base
+    if ((permGetFlags(typ1->perm) & MayWrite)
+        && (itypeMatches(join, (INode*)typ1, Coercion) == NoMatch
+            || itypeMatches(join, (INode*)typ2, Coercion) == NoMatch))
+        return NULL;
+    return join;
 }
 
 // What to add to the refusal of two types with no type in common, where they are
@@ -948,11 +959,20 @@ const char *refNoSuperWhy(char *buf, size_t size, INode *type1, INode *type2) {
     char name2[200] = "";
     itypeSpellCat(name1, sizeof(name1), type1, 0);
     itypeSpellCat(name2, sizeof(name2), type2, 0);
+    // Writing borrows of two types are not met, and writing the base type where
+    // the value goes is refused too
+    int writes = typ1->tag == RefTag && itypeGetTypeDcl(typ1->region) == borrowRef
+        && (permGetFlags(typ1->perm) & MayWrite);
+    char writewhy[100] = "";
+    if (writes)
+        snprintf(writewhy, sizeof(writewhy), "a '&%s' doesn't convert to one of a base",
+            &((PermNode*)itypeGetTypeDcl(typ1->perm))->namesym->namestr);
     const char *why = typ1->tag == VirtRefTag ? "virtual references to two types are not joined"
         : itypeGetTypeDcl(typ1->region) != borrowRef ? "owners of two types are not joined"
+        : writes ? writewhy
         : "the first type's own base is not one the second has";
     // A closed enum has no owning virtual reference to write
-    const char *hint = typ1->tag == RefTag && !(trait->flags & EnumType)
+    const char *hint = typ1->tag == RefTag && !writes && !(trait->flags & EnumType)
         ? " Say what the value is to be where it is written, naming the trait." : "";
     snprintf(buf, size, " '%s' and '%s' share the base trait %s, but %s.%s",
         name1, name2, &trait->namesym->namestr, why, hint);
