@@ -119,6 +119,11 @@ static uint32_t nflights;
 // (loanYieldHolder), or 0
 static uint32_t yieldHolder = 0;
 
+// While a parameter's pending conflicts are fired for the caller (loanHandedBack),
+// that parameter, which a report names; else NULL
+static VarDclNode *handedBackBy = NULL;
+static void loanUsedText(Pending *pend, INode *usenode, char *used, size_t size);
+
 // The variable whose source another name was met for by the access just made
 // (loanAliasMet), for the borrow made next to read; 0 for none. And the loans
 // into a shape-changing value through a source no other name reaches yet: marked
@@ -1919,10 +1924,7 @@ static void loanReport(Pending *pend, INode *usenode) {
     loanSourceName(&loan->place, srcname, sizeof(srcname));
     loanWhere(loan, where, sizeof(where));
     VarDclNode *holder = pathVars[pend->holder].var;
-    if (usenode->tag == VarDclTag)
-        snprintf(used, sizeof(used), "when '%s''s value is finalized", &holder->namesym->namestr);
-    else
-        snprintf(used, sizeof(used), "at %u:%u", usenode->linenbr, loanColumn(usenode));
+    loanUsedText(pend, usenode, used, sizeof(used));
     char *mutably = loan->writes ? " mutably" : "";
     // The holder is the stand-in for one side of a swap, which has no name
     if (pathVars[pend->holder].swapped) {
@@ -2082,6 +2084,38 @@ void loanUse(uint32_t var, INode *usenode) {
             continue;
         loanAccessFire(pend, usenode);
     }
+}
+
+void loanHandedBack(uint32_t var, PathSet *handed, INode *exit) {
+    PathSet *pending = pathVars[var].pending;
+    handedBackBy = pathVars[var].var;
+    for (uint32_t i = 0; pending && i < pending->cnt; ++i) {
+        Pending *pend = &pendings[pending->ids[i]];
+        // A seam ends a borrow of the generator's own ground, which the caller
+        // never reads; the marks that report nothing are no conflict
+        if (pend->fired || pend->kind == PendingSeamLive || pend->kind == PendingLockLive
+            || pend->kind == PendingChosen || pend->kind == AccessSeam || pend->kind == AccessYield
+            || !pathSetHasLoan(handed, pend->loan))
+            continue;
+        if (pend->kind == PendingShape)
+            loanShapeFire(pend, exit);
+        else
+            loanAccessFire(pend, exit);
+    }
+    handedBackBy = NULL;
+}
+
+// Where the use of a holder is not one the body makes (loanHandedBack): the
+// parameter the caller reads it through, and the words for the report
+static void loanUsedText(Pending *pend, INode *usenode, char *used, size_t size) {
+    VarDclNode *holder = pathVars[pend->holder].var;
+    if (handedBackBy)
+        snprintf(used, size, "by the caller, which reads '%s' after this function gives it back at %u:%u",
+            &handedBackBy->namesym->namestr, usenode->linenbr, loanColumn(usenode));
+    else if (usenode->tag == VarDclTag)
+        snprintf(used, size, "when '%s''s value is finalized", &holder->namesym->namestr);
+    else
+        snprintf(used, size, "at %u:%u", usenode->linenbr, loanColumn(usenode));
 }
 
 void loanReturnedBy(uint32_t loan, Name *method) {
@@ -3424,10 +3458,7 @@ static void loanShapeReport(Pending *pend, INode *usenode) {
     char through[224];
     loanShapeThrough(loan, through, sizeof(through));
     VarDclNode *holder = pathVars[pend->holder].var;
-    if (usenode->tag == VarDclTag)
-        snprintf(used, sizeof(used), "when '%s''s value is finalized", &holder->namesym->namestr);
-    else
-        snprintf(used, sizeof(used), "at %u:%u", usenode->linenbr, loanColumn(usenode));
+    loanUsedText(pend, usenode, used, sizeof(used));
     int sum = loanShapeIsSum(pend->loan);
     const char *what = note->why == ReshapeStore ? "store" : "call";
     char msg[1400];

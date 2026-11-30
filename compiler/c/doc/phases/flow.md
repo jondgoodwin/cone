@@ -1314,6 +1314,20 @@ join), and not where another argument is a writable borrow of an arena. A
 parameter declared `&` is no store target when the pointee cannot change through
 a shared view (`itypeMayMutateShared`), whatever the argument written.
 
+**A store through a parameter outlives the function** (`pwHandedBack`, `loanHandedBack`). The
+caller reads what was stored after the function ends, so a borrow stored there is live until
+control returns, whether or not the body names the parameter again: a change that would leave it
+dangling is refused at the change, as if the parameter were used at the end (`*out =
+Some(&(*a)[0]); *a = List[i32]();`, the same through a local reborrow `let r = &mut *out`, a
+call that stores, or a method storing into `self`). What was stored past a parameter's own
+storage is kept as it is stored (`PathVar.handed`, noted by `pwStoreInto` and `pwStoreLands`
+where the parameter's reference may point beyond the function: one given a local's place hands
+nothing back), and at each `return` and each generator's `yield` (the caller may drop the generator
+there) the parameter's pending conflicts with one of those loans fire. A store into a by-value
+parameter's own field is the function's own, and one into a local that reaches no parameter is
+followed by that local's uses alone. Like a store's loans, what was stored accumulates: storing
+`None` over the borrow does not end it, as it does not for a later use in the body.
+
 **Calls** (`pwCall`). A borrow a call returns, or a value that may hold one,
 carries the loans of every argument: Cone's rule for a signature without
 lifetime annotations is that every borrowed reference in it shares one
