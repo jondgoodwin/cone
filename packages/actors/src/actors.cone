@@ -6549,6 +6549,17 @@ pub fn waitUntilIdleFor(limit: time.Duration) bool {
 // reply, it holds its actor alive. One still parked at the stop is never
 // answered: abandonParked takes the list in each of its rounds and drops it.
 //
+// A WAIT WOKEN BY A CANCEL (orCancelledOp) is withdrawn then. A shutdown wait
+// normally never ends, so one left parked would keep its entry and its actor
+// for the life of the program, one for each cancelled connection of a server.
+// The entry names the cell of the wrapper a cancel reaches (the outermost,
+// shutOwner while the operation under it is started), and the cell names the
+// entry (OrCell's shut). The cancel unlinks the entry and drops its reply, which
+// abandons the wrapper's future: the cell's waiter is told, and lets go of the
+// actor. A cancel that comes before the wait is parked is seen by shutStart,
+// under the lock, and the wait is never parked. A plain wait names no cell and
+// stays until the request or the end.
+//
 // A REQUEST AGAINST THE STOP. Once the gate is closed a request does nothing.
 // One that passed the check before is pushed before the parked records are
 // taken: a worker's activation is waited for by the quiesce that follows the
@@ -6558,14 +6569,24 @@ const shutRequested = 1u32;
 const shutAnswered = 2u32;
 const shutStopping = 4u32;
 
+// OrCell's shut: 0 for a wrapper of no shutdown wait; shutOut for one whose
+// wait is not in the list (not yet parked, or taken out); else its *ShutWait
+const shutOut = 1usize;
+
 let shutPhase: Atomic[u32];
 let shutLock: sync.Mutex;       // guards shutWaits and every change of shutPhase
 let shutWaits: Atomic[usize];   // the newest parked wait, a *ShutWait; touched only under shutLock
 
 struct ShutWait {
   next: *ShutWait;
+  prev: *ShutWait;
+  owner: *OrCell;        // the cell whose cancel withdraws the wait, or null
   reply: Reply;
 }
+
+// The cell (a *OrCell) of the outermost orCancelledOp now starting a shutdown
+// wait on this thread, or 0
+var @threadlocal shutOwner: usize = 0usize;
 
 // Ask the program to end, from any actor, thread or hook. The first call
 // answers every wait parked on shutdownRequested() and wakes waitForShutdown;
@@ -6585,8 +6606,7 @@ pub fn requestShutdown() {
   let first = (phase & shutRequested) == 0u32;
   if first {
     shutPhase.store(phase | shutRequested);
-    list = shutWaits.load() as *ShutWait;
-    shutWaits.store(0usize);
+    list = shutTakeList();
   }
   shutLock.unlock();
   if first {
@@ -6655,7 +6675,8 @@ fn answersHold() {
   }
 }
 
-// A wait's start: parked in the list, or, the request made, answered at once
+// A wait's start: parked in the list; or, the request made, answered at once;
+// or, its wrapper woken by a cancel already, dropped
 fn shutStart(ctx: *u8, rp: Reply) {
   var r = rp;
   shutLock.lock();
@@ -6664,13 +6685,79 @@ fn shutStart(ctx: *u8, rp: Reply) {
     answerVoid(&mut r);
     return;
   }
+  let owner = shutOwner as *OrCell;
+  if shutOwner != 0usize && (*owner).state.load() != orOpen {
+    // the reply is dropped as this returns, the lock let go
+    shutLock.unlock();
+    return;
+  }
   let w = libc.malloc(mem.sizeof[ShutWait]()) as *ShutWait;
   if w as usize == 0usize {
     die("actors: out of memory to wait for a shutdown");
   }
-  mem.writeRaw[ShutWait](w, ShutWait(shutWaits.load() as *ShutWait, r));
+  let head = shutWaits.load() as *ShutWait;
+  mem.writeRaw[ShutWait](w, ShutWait(head, usize.from(0u32) as *ShutWait, owner, r));
+  if head as usize != 0usize {
+    (*head).prev = w;
+  }
   shutWaits.store(w as usize);
+  if shutOwner != 0usize {
+    (*owner).shut.store(w as usize);
+  }
   shutLock.unlock();
+}
+
+// The list taken whole, by a request or by the stop, under shutLock. No cancel
+// withdraws from it after, so each cell forgets its entry here (the cell is
+// there: its wrapper cannot end while the entry holds the reply)
+fn shutTakeList() *ShutWait {
+  let list = shutWaits.load() as *ShutWait;
+  shutWaits.store(0usize);
+  var w = list;
+  while w as usize != 0usize {
+    let owner = (*w).owner;
+    if owner as usize != 0usize {
+      (*owner).shut.store(shutOut);
+    }
+    w = (*w).next;
+  }
+  list
+}
+
+// The cancel's side: the wait under 'cell', if it is parked, is unlinked and its
+// reply dropped (A WAIT WOKEN BY A CANCEL). A thread the stop's quiesce does not
+// count holds the gate meanwhile; the gate shut, the stop drops the wait itself
+fn shutWithdraw(cell: &OrCell) {
+  let outside = me == 0usize || inHook;
+  if outside && !gateEnter() {
+    return;
+  }
+  shutLock.lock();
+  let at = cell.shut.load();
+  let w = at as *ShutWait;
+  let parked = at > shutOut;
+  if parked {
+    let next = (*w).next;
+    let prev = (*w).prev;
+    if prev as usize != 0usize {
+      (*prev).next = next;
+    } else {
+      shutWaits.store(next as usize);
+    }
+    if next as usize != 0usize {
+      (*next).prev = prev;
+    }
+    cell.shut.store(shutOut);
+  }
+  shutLock.unlock();
+  if parked {
+    // its reply is dropped here, outside the lock
+    let wait = mem.readRaw[ShutWait](w);
+    libc.free(w as *u8);
+  }
+  if outside {
+    gateLeave();
+  }
 }
 
 // A bit of the phase word set, and every thread asleep on it woken to look
@@ -6688,8 +6775,7 @@ fn shutStopBegun() {
 // The parked waits, taken whole by the stop (abandonParked)
 fn shutTakeWaits() *ShutWait {
   shutLock.lock();
-  let list = shutWaits.load() as *ShutWait;
-  shutWaits.store(0usize);
+  let list = shutTakeList();
   shutLock.unlock();
   list
 }
