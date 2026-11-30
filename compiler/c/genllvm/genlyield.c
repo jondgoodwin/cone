@@ -308,6 +308,14 @@ void genlGenEnd(GenState *gen) {
         return;
     LLVMBuilderRef builder = gen->builder;
     LLVMPositionBuilderAtEnd(builder, gen->gendone);
+    // A finished two-way generator runs nothing, so the input this call brought
+    // dies here
+    if (info->twoway) {
+        FnSigNode *sig = (FnSigNode *)itypeGetTypeDcl(gen->fndcl->vtype);
+        VarDclNode *in = (VarDclNode *)nodesGet(sig->parms, 1);
+        if (itypeNeedsFinal(in->vtype))
+            genlFinalizeAt(gen, in->llvmvar, in->vtype);
+    }
     FnDclNode *none = info->none;
     if (none->llvmvar == NULL)
         genlGloFnName(gen, none);

@@ -2112,6 +2112,11 @@ own, and the matched variable is kept in its place. The frame is not zeroed or
 filled by the construction (the struct literal leaves it undefined); nothing in it
 is read before the body's declaration made it.
 
+**A two-way generator** (`yields fn(x: T) Y`, `GenInfo.twoway`) has the input as
+`next`'s second parameter. The parser wrote the body's local `x`, filled from it at
+the start and again after each `yield`, so generation needs one thing more: a call on
+a finished generator runs no body, and the done block finalizes the parameter.
+
 **A generator that would hold itself** -- a local whose type is the generator's own
 kind, as the sub-generator of `yield each walk(t.left)` is in `walk`, or one that
 holds it in its frame -- has that local's storage on the heap (`GenFrameBoxed`,

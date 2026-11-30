@@ -3105,7 +3105,7 @@ INode *parseFn(ParseState *parse, uint16_t mayflags) {
             if (why)
                 errorMsgNode((INode*)fnnode, ErrorGenForm, "%s", why);
         }
-        GenCtx *genctx = isgen ? parseGenBegin(parse, fnnode) : NULL;
+        GenCtx *genctx = isgen ? parseGenBegin(parse, fnnode, &gensig) : NULL;
         GenCtx *svgenctx = parse->genctx;
         int svgenoperand = parse->genoperand;
         int svtrydepth = parse->trydepth;

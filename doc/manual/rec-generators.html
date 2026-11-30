@@ -74,7 +74,7 @@ fn main() {
 		<span class="pre">yield</span> and <span class="pre">yield each</span>, among a module's functions or as a method of
 		a struct, generic or not. A generator may not be <span class="pre">inline</span>, have a
 		<span class="pre">where</span> clause, or be a method of a trait, an enum, an actor or a type that declares an
-		invariant lifetime. Two-way <span class="pre">yield</span> is an idea that is not built.</i></p>
+		invariant lifetime.</i></p>
 	<p>A generator is a function that hands its caller values one at a time. It runs until it reaches a
 		<span class="pre">yield</span>, gives the caller the value written there, and waits. When the caller asks for the
 		next value it goes on from that <span class="pre">yield</span>, with its local variables as they were. It is a
@@ -150,6 +150,32 @@ fn joined(a: i64, b: i64) yields i64 {
 		begins and freed when the generator dies. A value handed on is the sub-generator's own
 		<span class="pre">Some(value)</span>: it is moved up, not copied. Each value costs a step through every generator that
 		hands it on.</p>
+
+	<h2 id="gentwoway">Two-way generators</h2>
+	<p>A generator may take a value from its caller each time it is asked for the next one. It declares its step after
+		<span class="pre">yields</span>, a parameter and the type it gives back:</p>
+	<pre>fn smoother(k: f32) yields fn(x: f32) f32 {
+    var avg = 0.0f32;
+    while true {
+        avg = avg + k * (x - avg);
+        yield avg;
+    }
+}
+
+var s = smoother(0.5f32);
+let a = s.next(10.0f32);    // Some(5.0)
+let b = s.next(10.0f32);    // Some(7.5)</pre>
+	<p>Each call of <span class="pre">next</span> passes one value, the first call included, and gives back an
+		<span class="pre">Option</span> of the type yielded. In the body, the step's parameter
+		(<span class="pre">x</span>) is a local holding the value of the call being served: it is filled when the body
+		starts and again after each <span class="pre">yield</span>. <span class="pre">yield</span> stays a statement; it
+		gives no value back. A borrow of <span class="pre">x</span> ends at a <span class="pre">yield</span>, as a borrow
+		of any local of the body does, and an owned value left in <span class="pre">x</span> dies when the next one fills
+		it. A value passed to a generator that has already ended is dropped. The step's type may not hold a borrow.</p>
+	<p>A two-way generator is not an <span class="pre">Iterator</span>: its <span class="pre">next</span> needs an input,
+		so <span class="pre">each</span> and the Iterator adapters do not walk it.</p>
+	<p>A generator is <span class="pre">Sendable</span> when its parameters are and so is every local it keeps across a
+		<span class="pre">yield</span>.</p>
 
 	<h2 id="genmethods">Generator methods</h2>
 	<p>A method may be a generator, called as any method is. In its body <span class="pre">self</span> is the receiver,

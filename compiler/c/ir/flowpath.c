@@ -6766,6 +6766,14 @@ static PathSet *pwYield(YieldNode *node) {
     }
     for (uint32_t i = 0; i < ndecls; ++i)
         pwYieldVar(node, decls[i], pwIsParm(pathVars[decls[i]].var));
+    // In a two-way generator the call that resumes brings 'next''s parameter
+    // again, whatever the body did with the last one
+    GenInfo *gen = pwCurFn ? yieldGenOf(pwCurFn) : NULL;
+    if (gen && gen->twoway && pwParms->used > 1) {
+        uint32_t in = pathVar((VarDclNode *)nodesGet(pwParms, 1));
+        if (pathVars[in].tracked)
+            pathSetState(in, DropWhole);
+    }
     return NULL;
 }
 

@@ -82,6 +82,7 @@ void yieldGenCloned(StructNode *template, StructNode *copy) {
     GenInfo *info = yieldGenNew(step, copy, none);
     info->recv = orig->recv;
     info->recvtype = orig->recvtype;
+    info->twoway = orig->twoway;
     info->parmuser = orig->parmuser;
     info->parmhidden = orig->parmhidden;
     info->nparms = orig->nparms;
@@ -101,6 +102,7 @@ Name *yieldGenParmHidden(GenInfo *info, Name *user) {
 
 void yieldSplitRegister(GenInfo *info, Nodes *yields) {
     info->yields = yields;
+    info->flowed = 1;
     uint32_t no = 0;
     INode **nodesp;
     uint32_t cnt;
@@ -108,6 +110,31 @@ void yieldSplitRegister(GenInfo *info, Nodes *yields) {
         return;
     for (nodesFor(yields, cnt, nodesp))
         ((YieldNode *)*nodesp)->yieldno = ++no;
+}
+
+Nodes *yieldFrameVars(GenInfo *info) {
+    if (!info->flowed)
+        return NULL;
+    Nodes *vars = newNodes(4);
+    if (info->yields == NULL)
+        return vars;
+    INode **yp;
+    uint32_t ycnt;
+    for (nodesFor(info->yields, ycnt, yp)) {
+        YieldNode *yield = (YieldNode *)*yp;
+        for (uint32_t i = 0; i < yield->nseamvars; ++i) {
+            if (!yieldFrameKeeps(&yield->seamvars[i]))
+                continue;
+            int have = 0;
+            INode **np;
+            uint32_t ncnt;
+            for (nodesFor(vars, ncnt, np))
+                have |= *np == (INode *)yield->seamvars[i].var;
+            if (!have)
+                nodesAdd(&vars, (INode *)yield->seamvars[i].var);
+        }
+    }
+    return vars;
 }
 
 int yieldAny() {

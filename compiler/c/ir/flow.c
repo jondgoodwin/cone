@@ -1718,6 +1718,8 @@ void flowLoadValue(FlowState *fstate, INode **nodep) {
         if (fstate->yields == NULL)
             fstate->yields = newNodes(4);
         nodesAdd(&fstate->yields, (INode *)yield);
+        if (fstate->stepin)
+            flowVarSetFlags(fstate->stepin, fstate->stepin->flowtempflags & (0xFFFF - (VarMoved | VarHollow)), NULL);
         break;
     }
     case NotLogicTag:
@@ -2258,6 +2260,7 @@ void flowStateInit(FlowState *fstate, FnSigNode *fnsig) {
     fstate->jumped = 0;
     fstate->intrinsic = 0;
     fstate->awaits = NULL;
+    fstate->stepin = NULL;
     fstate->hollowvars = NULL;
     fstate->yields = NULL;
     fstate->shapelend = 0;

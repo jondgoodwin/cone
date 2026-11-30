@@ -472,6 +472,12 @@ void eachLower(TypeCheckState *pstate, BlockNode *outer) {
     int isslice = type->tag == ArrayRefTag;
     int isarray = base->tag == ArrayTag;
     int hasnext = !isslice && !isarray && eachHasMethod(base, nextName);
+    GenInfo *gen = hasnext && yieldAny() ? yieldGenOfStruct(base) : NULL;
+    if (gen && gen->twoway) {
+        errorMsgNode(src, ErrorEachItem,
+            "'each' passes its cursor no input, and a two-way generator's 'next' needs one: walk it with a loop that calls 'next' with each input and matches the Option it answers.");
+        return;
+    }
     // A type that lends the array it holds (a list) is walked as that array, in
     // the counted loop of any slice: the cursor its 'iter' gives is for code that
     // is generic over cursors, and would walk it through an Option each pass

@@ -48,6 +48,8 @@ typedef struct GenSig {
     char *ytype, *ytypeend;     // The type after 'yields'
     char *tparms, *tparmsend;   // The function's own type parameters, between its '[' and ']'; NULL where none
     Nodes *tnames;              // Their names (GenVarDclNode)
+    Name *stepname;             // A two-way generator's step parameter, 'yields fn(x: T) Y'; NULL for a one-way one
+    char *steptype, *steptypeend;   // and its type, as written
 } GenSig;
 
 // The generator whose body is being read: the names of the functions that make
@@ -59,6 +61,8 @@ typedef struct GenCtx {
     Name *recv;             // A method's receiver as the generator holds it, which 'self' in its body names; else NULL
     INsTypeNode *type;      // The type whose method it is, which 'Self' in its body names; else NULL
     int yields;             // How many 'yield's the body holds so far
+    Name *stepname;         // A two-way generator's step parameter as the body names it, else NULL
+    Name *stepin;           // and the name of 'next''s parameter that carries each input into it
 } GenCtx;
 
 // Where a field's or a parameter's type and default value are written, which
@@ -156,7 +160,7 @@ int parseBehaviourWords(char *where);
 // generator's context set (parseGenBegin), and then parseGenFinish makes the
 // declarations the generator stands for, returning the one that takes its name,
 // the function that makes the generator, in place of the one parseFn read
-GenCtx *parseGenBegin(ParseState *parse, FnDclNode *fn);
+GenCtx *parseGenBegin(ParseState *parse, FnDclNode *fn, GenSig *sig);
 FnDclNode *parseGenFinish(ParseState *parse, FnDclNode *fn, GenSig *sig, GenCtx *ctx, BlockNode *body);
 // Does a type declare an invariant lifetime, which a generator method of it cannot yet hold?
 int parseGenTypeInvariant(StructNode *type);
