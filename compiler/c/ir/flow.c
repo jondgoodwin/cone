@@ -2071,6 +2071,7 @@ void flowVarRelease(VarDclNode *var, INode *dropat, int whole, int hollow, Nodes
     int test, Nodes **varlist) {
     INode **nodesp;
     uint32_t cnt;
+    var->flowlend |= VarLendReleased;
     if (hollow) {
         // A local owning reference out of whose referent a part was moved, or
         // is handed back here, is released without what moved

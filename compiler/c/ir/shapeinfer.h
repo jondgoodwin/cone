@@ -201,5 +201,8 @@ int shapeTypeWritesGlobal(FnDclNode *fn, INode *cont);
 int shapeExternHandsCallable(FnCallNode *call, FnDclNode *callee);
 // Can a value of this type reach anything callable?
 int shapeExternReachesCallable(INode *type);
+// Call 'add' on each function a release at 'node' (a node of a typed body, or a
+// parameter) may run, so that it and what it calls are demanded before it is asked about
+void shapeDeathFns(INode *node, void (*add)(FnDclNode *fn, void *ctx), void *ctx);
 
 #endif

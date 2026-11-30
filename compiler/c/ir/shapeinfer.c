@@ -253,6 +253,7 @@ typedef struct {
     int nfromglobal;
     int allfromglobal;
     int deathrooted;        // SiModeOut: the value dying may have come from a global
+    int releasesknown;      // The function's own releases are read from flow (VarLendReleased)
 } SiCtx;
 
 // Is this variable the parameter, or a local that holds a reference to a place of
@@ -1090,8 +1091,11 @@ static void siStoreDeath(INode *lval, SiCtx *c) {
     siDeath(((IExpNode *)lval)->vtype, !anon && siDeathFrom(lval, c), c);
 }
 
-// A local's value dies with its scope; a match's binding names storage that is not its own
+// A local's or by-value parameter's value dies with its scope, unless every exit hands it
+// on (flow lists no release of it); a match's binding names storage that is not its own
 static void siVarDeath(VarDclNode *var, SiCtx *c) {
+    if (c->releasesknown && !(var->flowlend & VarLendReleased))
+        return;
     if (var->scope > 0 && !(var->flags & FlagStatic) && !flowMatchBound((INode *)var))
         siDeath(var->vtype, c->mode == SiModeOut && !c->opaque && siHeldFromGlobal(c, var), c);
 }
@@ -1352,6 +1356,7 @@ static int siAsk(FnDclNode *fn, uint32_t k, int mode, INode *cont) {
     ctx.own = own;
     ctx.opaque = (mode & ~SiOwnKey) >= SiModeTypeG;
     ctx.cont = cont;
+    ctx.releasesknown = fn->releasesknown;
     if (ofparm) {
         ctx.parm = (VarDclNode *)nodesGet(sig->parms, k);
         INode *ptype = iexpGetTypeDcl((INode *)ctx.parm);
@@ -1370,8 +1375,11 @@ static int siAsk(FnDclNode *fn, uint32_t k, int mode, INode *cont) {
     siVisit(fn->value, base == SiModeNames ? siNamesNode : siWalkNode, &ctx);
     // A parameter taken by value dies here
     if (base == SiModeType || base == SiModeOut) {
-        for (uint32_t i = 0; i < sig->parms->used; ++i)
-            siDeath(((VarDclNode *)nodesGet(sig->parms, i))->vtype, 0, &ctx);
+        for (uint32_t i = 0; i < sig->parms->used; ++i) {
+            VarDclNode *parm = (VarDclNode *)nodesGet(sig->parms, i);
+            if (!ctx.releasesknown || (parm->flowlend & VarLendReleased))
+                siDeath(parm->vtype, 0, &ctx);
+        }
     }
     // An element read into a local that is used otherwise than written back left
     for (int i = 0; i < ctx.nheld && !ctx.hit; ++i) {
@@ -2178,8 +2186,15 @@ void shapeWalkDefer(FnDclNode *fn, int drops, int seams) {
 // lowered straight to it (a folded method of a lent body: 'conns.len()' is
 // 'conns.view().len()'): its body is checked now, so what a call of it does can be
 // read (reshape.h)
+static void siDemandDying(FnDclNode *fn, void *vc) {
+    (void)vc;
+    fnBodyDemandReach(fn);
+}
+
 static int siDemandCallee(INode *node, void *vc) {
     (void)vc;
+    // What a release here runs is read as a callee is
+    shapeDeathFns(node, siDemandDying, NULL);
     if (node->tag != FnCallTag || !isNameUseNode(((FnCallNode *)node)->objfn))
         return 0;
     INode *fn = ((NameUseNode *)((FnCallNode *)node)->objfn)->dclnode;
@@ -2193,8 +2208,57 @@ static int siDemandCallee(INode *node, void *vc) {
 }
 
 void shapeDemandCallees(FnDclNode *fn) {
-    if (!structLayoutInFlight())
-        siVisit(fn->value, siDemandCallee, NULL);
+    if (structLayoutInFlight())
+        return;
+    siVisit(fn->value, siDemandCallee, NULL);
+    FnSigNode *sig = (FnSigNode *)fn->vtype;
+    for (uint32_t i = 0; i < sig->parms->used; ++i)
+        shapeDeathFns(nodesGet(sig->parms, i), siDemandDying, NULL);
+}
+
+typedef struct {
+    void (*add)(FnDclNode *fn, void *ctx);
+    void *ctx;
+} SiDeathFns;
+
+static int siDeathFn(ShapeDeath *death, void *vd) {
+    SiDeathFns *d = (SiDeathFns *)vd;
+    if (death->kind == DeathFinal)
+        d->add(death->final, d->ctx);
+    return 0;
+}
+
+void shapeDeathFns(INode *node, void (*add)(FnDclNode *fn, void *ctx), void *ctx) {
+    SiDeathFns d = { add, ctx };
+    switch (node->tag) {
+    case VarDclTag:
+        shapeEachDeath(((VarDclNode *)node)->vtype, siDeathFn, &d);
+        return;
+    case TempTag:
+        shapeEachDeath(((TempNode *)node)->vtype, siDeathFn, &d);
+        return;
+    case AssignTag:
+        if (((AssignNode *)node)->lval->tag != VTupleTag)
+            shapeEachDeath(((IExpNode *)((AssignNode *)node)->lval)->vtype, siDeathFn, &d);
+        return;
+    case AllocateTag:
+        shapeEachHook(((IExpNode *)node)->vtype, 0, siDeathFn, &d);
+        return;
+    case RefCountTag:
+        shapeEachHook(((IExpNode *)((RefCountNode *)node)->exp)->vtype, 1, siDeathFn, &d);
+        return;
+    case FnCallTag:
+    {
+        INode *objfn = ((FnCallNode *)node)->objfn;
+        INode *typearg = NULL;
+        INode *dcl = isNameUseNode(objfn) ? ((NameUseNode *)objfn)->dclnode : NULL;
+        if (dcl && dcl->tag == FnDclTag && siIntrinsicOf((FnDclNode *)dcl, &typearg) == FinalizeIntrinsic)
+            shapeEachDeath(typearg, siDeathFn, &d);
+        return;
+    }
+    default:
+        return;
+    }
 }
 
 void shapeWalkDeferred(void) {
@@ -2214,6 +2278,8 @@ void shapeWalkDeferred(void) {
         flowPathWalk(fn, 1, drops, seams);
         --fnBodyFlowing;
         flowWalkFinal = 0;
+        if (drops)
+            fn->releasesknown = 1;
         if (timerFine)
             timerBegin(svTimer);
     }

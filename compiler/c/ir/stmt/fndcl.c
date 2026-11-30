@@ -33,6 +33,7 @@ FnDclNode *newFnDclNode(Name *namesym, uint16_t flags, INode *type, INode *val) 
     node->later = NULL;
     node->reachmark = 0;
     node->reachdone = 0;
+    node->releasesknown = 0;
     return node;
 }
 
@@ -90,6 +91,7 @@ FnDclNode *cloneFnDclShell(FnDclNode *oldfn) {
     newnode->later = NULL;
     newnode->reachmark = 0;
     newnode->reachdone = 0;
+    newnode->releasesknown = 0;
     // A generic method copied with its type -- into a generic type's instance,
     // or a trait's default into an implementer -- is still generic there, with
     // its own instances. It shares the original's type parameters, so its
@@ -764,6 +766,9 @@ void fnDclBodyCheck(TypeCheckState *pstate, FnDclNode *fnnode, int errorsOnEntry
     // are the loan walk's as well (flowpath.c, pwYield)
     int seams = fstate.awaits != NULL;
     int yields = fstate.yields != NULL;
+    // What each exit releases is settled now, unless a path walk is still to decide it
+    if (!fstate.dropgate && !seams && !yields)
+        fnnode->releasesknown = 1;
     // A name narrowed by a test is followed where a 'mut' borrow of it is held, which only
     // a marked function can hold: its callees are checked first, as for any followed narrowing
     if (fstate.narrowname && fstate.gate)
@@ -793,6 +798,8 @@ void fnDclBodyCheck(TypeCheckState *pstate, FnDclNode *fnnode, int errorsOnEntry
             ++fnBodyFlowing;
             flowPathWalk(fnnode, loans, fstate.dropgate || seams || yields, seams);
             --fnBodyFlowing;
+            if (fstate.dropgate || seams || yields)
+                fnnode->releasesknown = 1;
             // A call the walk could not judge, for a body not checked yet: made
             // again at the end of type check, for that verdict alone
             if (flowShapeRetry && errors == errorsOnEntry)
