@@ -993,6 +993,53 @@ static int reshapeCallBody(FnCallNode *call, FnDclNode *meth, int recvunique, IN
     return 0;
 }
 
+// ---- A death ---------------------------------------------------------------------
+
+int reshapeDeathReaches(INode *self, INode *cont, INode *owner, int local) {
+    INode *seen[BeyondSeenCap];
+    int n = 0;
+    return reshapeBeyondOwn(self, cont, owner, local, seen, &n);
+}
+
+typedef struct {
+    INode *cont;
+    INode *owner;
+    int local;
+    int globalview;
+    ReshapeVerdict *verdict;
+} ReshapeDying;
+
+// One piece of code a death runs, asked as a written call of it would be, with the
+// dying value as what it is handed
+static int reshapeDeathAsk(ShapeDeath *death, void *vd) {
+    ReshapeDying *d = (ReshapeDying *)vd;
+    FnDclNode *fn = death->final;
+    if (!d->globalview)
+        return 0;
+    // As reshapeCallWritesGlobal asks a written call: code the type does not show may
+    // write anything
+    if (death->kind == DeathFinal && !((fn->flags & FlagExtern) ? shapeExternReachesCallable(death->self)
+            : !siVisible(fn) || shapeTypeWritesGlobal(fn, d->cont)))
+        return 0;
+    d->verdict->why = d->globalview == 2 ? ReshapeDeathGlobalMaybe : ReshapeDeathGlobal;
+    d->verdict->callee = fn;
+    return 1;
+}
+
+int reshapeDeath(INode *type, INode *cont, INode *owner, int local, int globalview, ReshapeVerdict *verdict) {
+    ReshapeDying dying = { cont, owner, local, globalview, verdict };
+    verdict->why = ReshapeNot;
+    verdict->callee = NULL;
+    return shapeEachDeath(type, reshapeDeathAsk, &dying);
+}
+
+int reshapeHook(INode *reftype, int copy, INode *cont, int globalview, ReshapeVerdict *verdict) {
+    ReshapeDying dying = { cont, NULL, 0, globalview, verdict };
+    verdict->why = ReshapeNot;
+    verdict->callee = NULL;
+    return shapeEachHook(reftype, copy, reshapeDeathAsk, &dying);
+}
+
 // Asked of a call made while a borrow into a 'var' global is held: may it store over a value of
 // 'cont' through a global (shapeTypeWritesGlobal)? Code that could be anything may: a virtual
 // call, a function value, a Cone function whose body is not here, an 'extern' C function handed

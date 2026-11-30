@@ -3424,6 +3424,28 @@ static char *loanShapeReason(ShapeNote *note, char *cont, int sum, char *buf, si
         else
             snprintf(buf, size, "'%s' is handed something that reaches a %s, and it, or something it calls, changes the shape of one", name, cont);
         break;
+    case ReshapeDeath:
+    case ReshapeDeathGlobal:
+    case ReshapeDeathGlobalMaybe:
+    {
+        // A release: which value, where no line of source says so
+        char released[100] = "a value here";
+        if (note->call && note->call->tag == VarDclTag && ((VarDclNode *)note->call)->namesym
+                && (&((VarDclNode *)note->call)->namesym->namestr)[0] != '-')
+            snprintf(released, sizeof(released), "'%s' as its scope ends", &((VarDclNode *)note->call)->namesym->namestr);
+        char runs[160] = "code the compiler cannot read (a virtual reference's finalizer, or a generator's)";
+        if (note->callee)
+            snprintf(runs, sizeof(runs), "'%s'", name);
+        if (note->why == ReshapeDeath)
+            snprintf(buf, size, "releasing %s runs %s, which changes %s %s, itself or through something it calls, or may",
+                released, runs, sum ? "which variant holds a" : "the shape of a", cont);
+        else
+            snprintf(buf, size, "%s, and releasing %s runs %s, which may %s it by its name: it, or something it calls, does so through a global or runs code the compiler cannot see (a virtual call, a function value)",
+                note->why == ReshapeDeathGlobal ? "the borrow points into a 'var' global"
+                    : "a 'var' global reaches the type and a caller lent the borrow, which may point into it",
+                released, runs, sum ? "store over" : "change the shape of");
+        break;
+    }
     case ReshapeStore:
         if (note->unseen)
             snprintf(buf, size, "what is behind the virtual reference is not known, and this store frees what could hold what the borrow points at");
@@ -3506,7 +3528,7 @@ static void loanShapeReport(Pending *pend, INode *usenode) {
     VarDclNode *holder = pathVars[pend->holder].var;
     loanUsedText(pend, usenode, used, sizeof(used));
     int sum = loanShapeIsSum(pend->loan);
-    const char *what = note->why == ReshapeStore ? "store" : "call";
+    const char *what = note->why == ReshapeStore ? "store" : note->why >= ReshapeDeath ? "release" : "call";
     char msg[1400];
     if (pend->holder == yieldHolder) {
         snprintf(msg, sizeof(msg),
@@ -3641,7 +3663,7 @@ void loanShapeNow(INode *call, uint32_t loan, int why, Name *callee) {
     loanShapeContName(loan, cont, sizeof(cont));
     loanWhere(&loans[loan], where, sizeof(where));
     int sum = loanShapeIsSum(loan);
-    const char *what = why == ReshapeStore ? "store" : "call";
+    const char *what = why == ReshapeStore ? "store" : why >= ReshapeDeath ? "release" : "call";
     char msg[1400];
     char through[224];
     loanShapeThrough(&loans[loan], through, sizeof(through));

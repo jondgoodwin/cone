@@ -998,6 +998,123 @@ static void siCallType(FnCallNode *call, SiCtx *c) {
     }
 }
 
+// ---- A death in a body read in a type mode ------------------------------------
+
+// Each piece of code a death runs is asked as a written call of it is (siCallType),
+// with the dying value as what it is handed
+static int siDeathAsk(ShapeDeath *death, void *vc) {
+    SiCtx *c = (SiCtx *)vc;
+    // Code the type does not show is code that could be anything
+    if (death->kind != DeathFinal) {
+        c->hit = 1;
+        return 1;
+    }
+    FnDclNode *fn = death->final;
+    if (fn->flags & FlagExtern) {
+        if (shapeExternReachesCallable(death->self))
+            c->hit = 1;
+        return c->hit;
+    }
+    if (!siVisible(fn)) {
+        c->hit = 1;
+        return 1;
+    }
+    int anyreach = reshapeDeathReaches(death->self, c->cont, NULL, 0);
+    if (anyreach || reshapeGlobalsReach(c->cont)) {
+        int answer = siAsk(fn, 0, anyreach ? SiModeTypeG : SiModeOutG, c->cont);
+        if (answer == SiYes)
+            c->hit = 1;
+        else if (answer == SiPending)
+            c->pending = 1;
+    }
+    return c->hit;
+}
+
+// A value of 'type' dies, or a region's hook runs, in a body read for a borrow
+// into a 'var' global ('opaque')
+static void siDeath(INode *type, SiCtx *c) {
+    if (c->opaque && !c->hit)
+        shapeEachDeath(type, siDeathAsk, c);
+}
+
+static void siHook(INode *reftype, int copy, SiCtx *c) {
+    if (c->opaque && !c->hit)
+        shapeEachHook(reftype, copy, siDeathAsk, c);
+}
+
+// What a store releases: the value it stores over, or, a '_' target, the value it takes
+static void siStoreDeath(INode *lval, SiCtx *c) {
+    if (lval->tag == VTupleTag) {
+        INode **nodesp;
+        uint32_t cnt;
+        for (nodesFor(((TupleNode *)lval)->elems, cnt, nodesp))
+            siStoreDeath(*nodesp, c);
+        return;
+    }
+    if (!assignIsAnon(lval) && ((isNameUseNode(lval) && isExpNode(lval)) || lval->tag == DerefTag)
+            && (lval->flags & FlagFirstAssign))
+        return;
+    siDeath(((IExpNode *)lval)->vtype, c);
+}
+
+// A local's value dies with its scope; a match's binding names storage that is not its own
+static void siVarDeath(VarDclNode *var, SiCtx *c) {
+    if (var->scope > 0 && !(var->flags & FlagStatic) && !flowMatchBound((INode *)var))
+        siDeath(var->vtype, c);
+}
+
+// The fields a destructure does not take die with the statement
+static void siDestructDeath(DestructNode *node, SiCtx *c) {
+    INode *objtype = iexpGetTypeDcl(node->exp);
+    uint32_t total = objtype->tag == TTupleTag ? ((TupleNode *)objtype)->elems->used
+        : objtype->tag == StructTag ? ((StructNode *)objtype)->fields.used : 0;
+    for (uint32_t at = 0; at < total; ++at) {
+        int taken = 0;
+        for (uint32_t i = 0; i < node->names->used; ++i)
+            taken |= node->index[i] == at;
+        if (!taken)
+            siDeath(objtype->tag == TTupleTag ? nodesGet(((TupleNode *)objtype)->elems, at)
+                : ((FieldDclNode *)nodelistGet(&((StructNode *)objtype)->fields, at))->vtype, c);
+    }
+}
+
+// A node of a body, in a type mode: what it releases
+static void siDeathNode(INode *node, SiCtx *c) {
+    switch (node->tag) {
+    case AssignTag:
+        siStoreDeath(((AssignNode *)node)->lval, c);
+        return;
+    case VarDclTag:
+        siVarDeath((VarDclNode *)node, c);
+        return;
+    case TempTag:
+        if (!((TempNode *)node)->kept)
+            siDeath(((TempNode *)node)->vtype, c);
+        return;
+    case DestructTag:
+        siDestructDeath((DestructNode *)node, c);
+        return;
+    case AllocateTag:
+        siHook(((IExpNode *)node)->vtype, 0, c);
+        return;
+    case RefCountTag:
+        siHook(((IExpNode *)((RefCountNode *)node)->exp)->vtype, 1, c);
+        return;
+    // 'mem.finalize', as a collection's own 'final' and its 'clear' run over its elements
+    case FnCallTag:
+    {
+        INode *objfn = ((FnCallNode *)node)->objfn;
+        INode *typearg = NULL;
+        INode *dcl = isNameUseNode(objfn) ? ((NameUseNode *)objfn)->dclnode : NULL;
+        if (dcl && dcl->tag == FnDclTag && siIntrinsicOf((FnDclNode *)dcl, &typearg) == FinalizeIntrinsic)
+            siDeath(typearg, c);
+        return;
+    }
+    default:
+        return;
+    }
+}
+
 static void siCall(FnCallNode *call, SiCtx *c) {
     if (c->mode >= SiModeType) {
         siCallType(call, c);
@@ -1092,6 +1209,8 @@ static int siWalkNode(INode *node, void *vc) {
     default:
         break;
     }
+    if (types)
+        siDeathNode(node, c);
     if (c->hit && c->hitnode == NULL)
         c->hitnode = node;
     return c->hit;
@@ -1211,6 +1330,11 @@ static int siAsk(FnDclNode *fn, uint32_t k, int mode, INode *cont) {
         } while (ctx.nfromglobal + ctx.allfromglobal > held);
     }
     siVisit(fn->value, base == SiModeNames ? siNamesNode : siWalkNode, &ctx);
+    // A parameter taken by value dies here
+    if (base == SiModeType || base == SiModeOut) {
+        for (uint32_t i = 0; i < sig->parms->used; ++i)
+            siDeath(((VarDclNode *)nodesGet(sig->parms, i))->vtype, &ctx);
+    }
     // An element read into a local that is used otherwise than written back left
     for (int i = 0; i < ctx.nheld && !ctx.hit; ++i) {
         if (ctx.helduses[i] != ctx.heldwrites[i])
@@ -1307,6 +1431,13 @@ static void siFnYesPut(INode *st) {
     ++siFnYesUsed;
 }
 
+static int siReachesFnRef(INode *type);
+
+int shapeExternReachesCallable(INode *type) {
+    siFnSeenN = 0;
+    return siReachesFnRef(type);
+}
+
 static int siReachesFnRef(INode *type) {
     if (type == NULL)
         return 0;
@@ -1393,6 +1524,158 @@ int shapeTypeWritesGlobal(FnDclNode *fn, INode *cont) {
     if (answer == SiPending)
         ++shapeUnsettled;
     return answer != SiNo;
+}
+
+// ---- Deaths -------------------------------------------------------------------
+
+#define SiDeathSeenCap 128
+typedef struct {
+    ShapeDeathFn fn;
+    void *ctx;
+    INode *seen[SiDeathSeenCap];    // structs walked: each is asked of once
+    int n;
+} SiDeathWalk;
+
+static int siDeathWalkType(SiDeathWalk *w, INode *type);
+
+static int siDeathRun(SiDeathWalk *w, INode *final, INode *self, int kind) {
+    if (kind == DeathFinal && (final == NULL || final->tag != FnDclTag))
+        return 0;
+    ShapeDeath death = { kind == DeathFinal ? (FnDclNode *)final : NULL, self, (uint8_t)kind };
+    return w->fn(&death, w->ctx);
+}
+
+static int siDeathLocal(INode *node, void *vc) {
+    return node->tag == VarDclTag && siDeathWalkType((SiDeathWalk *)vc, ((VarDclNode *)node)->vtype);
+}
+
+static int siDeathStruct(SiDeathWalk *w, StructNode *st) {
+    for (int i = 0; i < w->n; ++i) {
+        if (w->seen[i] == (INode *)st)
+            return 0;
+    }
+    // Too many to follow: taken as code the type does not show
+    if (w->n == SiDeathSeenCap)
+        return siDeathRun(w, NULL, (INode *)st, DeathVirtual);
+    w->seen[w->n++] = (INode *)st;
+    INode **nodesp;
+    uint32_t cnt;
+    // An enum dies as whichever of its variants the value is, each holding its own 'final's
+    if (st->derived) {
+        for (nodesFor(st->derived, cnt, nodesp)) {
+            if (siDeathWalkType(w, *nodesp))
+                return 1;
+        }
+        return 0;
+    }
+    // An open trait is held by no value
+    if (st->flags & TraitType)
+        return 0;
+    if (siDeathRun(w, namespaceFind(&st->namespace, finalName), (INode *)st, DeathFinal))
+        return 1;
+    for (nodelistFor(&st->nodelist, cnt, nodesp)) {
+        if ((*nodesp)->tag == FnDclTag && ((FnDclNode *)*nodesp)->namesym == enumFinalName
+                && siDeathRun(w, *nodesp, (INode *)st, DeathFinal))
+            return 1;
+    }
+    for (nodelistFor(&st->fields, cnt, nodesp)) {
+        if (siDeathWalkType(w, ((IExpNode *)*nodesp)->vtype))
+            return 1;
+    }
+    // A generator left at a seam finalizes what its frame holds: the locals of its body
+    GenInfo *gen = yieldAny() ? yieldGenOfStruct((INode *)st) : NULL;
+    if (gen) {
+        if (siDeathRun(w, NULL, (INode *)st, DeathFrame))
+            return 1;
+        if (gen->step == NULL || !siBodyReady(gen->step))
+            return siDeathRun(w, NULL, (INode *)st, DeathVirtual);
+        return siVisit(gen->step->value, siDeathLocal, w);
+    }
+    return 0;
+}
+
+static int siDeathWalkType(SiDeathWalk *w, INode *type) {
+    if (type == NULL || type == unknownType)
+        return 0;
+    type = itypeGetTypeDcl(type);
+    switch (type->tag) {
+    case RefTag:
+    case ArrayRefTag:
+    case VirtRefTag:
+    {
+        RefNode *ref = (RefNode *)type;
+        // A lock's guard gives its lock back as it goes, whatever owns what it guards
+        if (ref->perm && ref->perm != unknownType && permHeldKind(ref->perm)) {
+            PermNode *held = (PermNode *)itypeGetTypeDcl(ref->perm);
+            Name *name = held->held == LockHeldMut ? releaseMutMethodName : releaseReadMethodName;
+            if (siDeathRun(w, iNsTypeFindFnField((INsTypeNode *)held->lock, name), (INode *)held->lock, DeathFinal))
+                return 1;
+        }
+        if (ref->region == NULL || itypeGetTypeDcl(ref->region) == borrowRef || !regionReleaseActs(ref->region))
+            return 0;
+        INode *region = itypeGetTypeDcl(ref->region);
+        if (siDeathRun(w, (INode *)regionMethod(ref->region, dealiasRefMethodName), region, DeathFinal)
+                || siDeathRun(w, (INode *)regionMethod(ref->region, freeMethodName), region, DeathFinal))
+            return 1;
+        // The value dies with its last owner. Behind '+ ShapeKeeping', its death is held to
+        // what the calls through it are (shapeKeepsVia)
+        if (type->tag == VirtRefTag)
+            return (ref->marks & RefMarkShapeKeeping) ? 0 : siDeathRun(w, NULL, type, DeathVirtual);
+        return siDeathWalkType(w, ref->vtexp);
+    }
+    case ArrayTag:
+        return siDeathWalkType(w, arrayElemType(type));
+    case TTupleTag:
+    {
+        INode **nodesp;
+        uint32_t cnt;
+        for (nodesFor(((TupleNode *)type)->elems, cnt, nodesp)) {
+            if (siDeathWalkType(w, *nodesp))
+                return 1;
+        }
+        return 0;
+    }
+    case StructTag:
+        return siDeathStruct(w, (StructNode *)type);
+    default:
+        return 0;
+    }
+}
+
+int shapeEachDeath(INode *type, ShapeDeathFn fn, void *ctx) {
+    SiDeathWalk w;
+    w.fn = fn;
+    w.ctx = ctx;
+    w.n = 0;
+    return siDeathWalkType(&w, type);
+}
+
+static int siDeathAny(ShapeDeath *death, void *ctx) {
+    (void)death;
+    (void)ctx;
+    return 1;
+}
+
+int shapeDeathRuns(INode *type) {
+    return shapeEachDeath(type, siDeathAny, NULL);
+}
+
+int shapeEachHook(INode *reftype, int copy, ShapeDeathFn fn, void *ctx) {
+    reftype = reftype ? itypeGetTypeDcl(reftype) : NULL;
+    if (reftype == NULL || (reftype->tag != RefTag && reftype->tag != ArrayRefTag && reftype->tag != VirtRefTag))
+        return 0;
+    RefNode *ref = (RefNode *)reftype;
+    if (ref->region == NULL || itypeGetTypeDcl(ref->region) == borrowRef || !regionIsOwning(ref->region))
+        return 0;
+    SiDeathWalk w;
+    w.fn = fn;
+    w.ctx = ctx;
+    w.n = 0;
+    INode *region = itypeGetTypeDcl(ref->region);
+    if (copy)
+        return siDeathRun(&w, (INode *)regionMethod(ref->region, aliasRefMethodName), region, DeathFinal);
+    return siDeathRun(&w, (INode *)regionMethod(ref->region, allocMethodName), region, DeathFinal)
+        || siDeathRun(&w, (INode *)regionMethod(ref->region, initMethodName), region, DeathFinal);
 }
 
 // ---- Does a type change shape? ----------------------------------------------

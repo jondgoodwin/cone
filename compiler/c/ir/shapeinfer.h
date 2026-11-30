@@ -142,6 +142,36 @@ void shapeKeepFnRef(INode *from, INode *to);
 // Does a call of 'call' go through a virtual reference marked '+ ShapeKeeping'?
 int shapeKeepingCall(FnCallNode *call);
 
+// ---- Deaths -------------------------------------------------------------------
+// A value's death runs code no call node names: its 'final', its enum's, those of
+// what it holds, and an owner's release of what it points at. A check of calls
+// reaches it only by asking each of these as a written call of it would be asked.
+
+enum ShapeDeathKind {
+    DeathFinal,     // 'final' is a 'final', or a method of a region or a lock, handed a '&uni' of 'self'
+    DeathVirtual,   // code the type does not show: what an owning virtual reference ('self') frees
+    DeathFrame      // a generator ('self') left at a seam: what its frame holds
+};
+
+typedef struct {
+    FnDclNode *final;   // DeathFinal alone
+    INode *self;        // the type whose value it runs on
+    uint8_t kind;       // ShapeDeathKind
+} ShapeDeath;
+
+typedef int (*ShapeDeathFn)(ShapeDeath *death, void *ctx);
+
+// Call 'fn' on each piece of code the death of a value of 'type' may run, as
+// generation emits it (genlFinalizeAt, genlRegionDealias, genlGenDrop), until one
+// answers nonzero (returned). A raw pointer and a borrowed reference die with
+// nothing run; a collection's elements die in its own 'final' (mem.finalize)
+int shapeEachDeath(INode *type, ShapeDeathFn fn, void *ctx);
+// Does the death of a value of 'type' run any such code?
+int shapeDeathRuns(INode *type);
+// The region methods that making or copying a reference of type 'reftype' runs, which are
+// no deaths: 'alloc' and 'init' ('copy' zero), or 'aliasRef' ('copy' nonzero)
+int shapeEachHook(INode *reftype, int copy, ShapeDeathFn fn, void *ctx);
+
 // Reading a typed body, shared with reshape.c. siVisit calls 'fn' on every node
 // of an expression tree, each before what it holds, and stops when 'fn' answers
 // nonzero (returned). siVisible: the compiler can read what this function does
@@ -169,5 +199,7 @@ int shapeTypeWritesGlobal(FnDclNode *fn, INode *cont);
 // reference, a closure or trait object an owner holds): C may call it back into Cone code that writes
 // a global
 int shapeExternHandsCallable(FnCallNode *call, FnDclNode *callee);
+// Can a value of this type reach anything callable?
+int shapeExternReachesCallable(INode *type);
 
 #endif

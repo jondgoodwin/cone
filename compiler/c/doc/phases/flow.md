@@ -2256,6 +2256,26 @@ view is left dangling.
   that reshapes (`siTypeWriteHits`, which asks the same). The gate
   (`flowGateShapeStore`) sets `FlowGateShape` for a store into a struct-typed place that is no
   local named whole, in a function that has lent.
+- **A release** runs code no call node names: a `final` where a value dies, and a region's `alloc`,
+  `init` and `aliasRef` where a reference is made or copied. Each is asked what a written call of it
+  would be. `shapeEachDeath` (`shapeinfer.c`) names what a death of a type runs, walking what
+  generation walks (`genlFinalizeAt`, `genlRegionDealias`, `genlGenDrop`): the struct's `final` and
+  its enum's, each variant, field, tuple and array element, a lock guard's release, an owner's
+  `dealiasRef` and `free` and the death of what it owns, and, as code the type does not show
+  (`DeathVirtual`, `DeathFrame`), an owning virtual reference not marked `+ ShapeKeeping` and a
+  generator's frame. A collection's elements die in its own `final`, whose `mem.finalize` is itself
+  a death. `reshapeDeath` and `reshapeHook` (`reshape.c`) ask each. Both sides ask:
+  - the borrowing function's walk (`pwShapeReleased`): at a scope's end (`pwScopeEnd`, each variable
+    still holding its value), a store over a value and a `_` target (`pwStore`), a statement's
+    temporaries and the fields a destructure leaves (`pwTempDies`), `mem.finalize`, an allocation and
+    a counted copy. The refusal is pended, so a release after the borrow's last use is accepted. A
+    loan that points only into locals is asked only by a death that carries a loan of one;
+  - the callee's record, in the type modes (`siDeathNode`, and a parameter taken by value, at the
+    body's end), whether or not the value is later moved away: an over-refusal where it is.
+  Only a borrow into a global is asked so far (the global modes): code the type does not show, an
+  unreadable function, an `extern` one handed anything callable, or one that writes the global's
+  type (`shapeTypeWritesGlobal`). A collection gives its block back through a region's `&fn`, so its
+  death is such code.
 
 **A reference variable lent writably is a second name** for what the reference borrows. A view through
 a reference that is frozen rather than marked -- into `*r` of a `&uni`, or of a `&mut` nothing else
@@ -2395,8 +2415,7 @@ by whatever holds the narrowed reference (a pattern's hidden local, then the bin
 marked with the enum as its container where the place is shared (`pwShapeBorrow`), and
 always where the place is in a `var` global (`loanPlaceInGlobal`, a global view as above:
 `match &gl` is the only name this function has, and every callee has another;
-`enum_flow_narrow_global`). An implicit drop whose `final` stores into a global is not yet
-asked, in a callee or in the arm itself.
+`enum_flow_narrow_global`). A release is asked as a call is (`enum_flow_release_global`).
 Nothing is frozen (`loanFreezeShared` is not called, so the loan stays an alias): the
 enum may be read, and a field of the variant, or one the variants share, written, by
 any name. What reshapes it is the whole value stored over, swapped, or reached by a
