@@ -9,7 +9,9 @@
 //
 // A request is routed once it is read whole (up to ServerConfig.maxBody): a handler
 // route gets an Exchange; the queue route's request waits in the connection, named to
-// the server by (connection, request); no route answers 404.
+// the server by (connection, request); no route answers 404. A route whose handler
+// returns its response (HttpResponder) is routed at the request's head: the
+// connection awaits the handler in a behaviour of its own ('xServe').
 
 // ---------------------------------------------------------------------------
 // What a program may count: actors alive
@@ -75,6 +77,13 @@ struct Waiting {
   rid: u64;
 }
 
+// Who waits at the queue route: a 'next()', answered by an Exchange, or a 'nextRequest()', answered by the request
+// and its reply
+enum Taker {
+  struct ForExchange {rp: actors.ReplyOf[Result[Exchange, ServerError]];}
+  struct ForRequest {rp: actors.ReplyOf[Result[HttpQueuedRequest, ServerError]];}
+}
+
 pub actor ServerActor {
   args: Arc[imm, ListenArgs];
   ls: aio.Socket;
@@ -88,7 +97,7 @@ pub actor ServerActor {
   h3Done: bool;                   // no endpoint, or it has been shut down
   altSvc: String;                 // the Alt-Svc TCP responses carry, or empty
   waiting: Deque[Waiting];        // the queue route's requests, live ones only
-  takers: Deque[actors.ReplyOf[Result[Exchange, ServerError]]];
+  takers: Deque[Taker];
   closing: bool;
   closedDone: bool;
   closedWaiters: List[actors.ReplyOf[bool]];
@@ -102,7 +111,7 @@ pub actor ServerActor {
     liveServers.add(1u64);
     *self = Self(args: args, ls: aio.Socket.none(), tlsServer: None[tls.Server], acceptGroup: CancelGroup.make(),
       connGroup: CancelGroup.make(), live: 0u64, nextConn: 1u64, conns: Dict[u64, ConnActor](), h3: None[H3Endpoint], h3Done: true, altSvc: String(),
-      waiting: Deque[Waiting](), takers: Deque[actors.ReplyOf[Result[Exchange, ServerError]]](),
+      waiting: Deque[Waiting](), takers: Deque[Taker](),
       closing: false, closedDone: false, closedWaiters: List[actors.ReplyOf[bool]](), accepting: false,
       refs: 1u64, dl: actors.Timer.make(), refusedBufs: 0u64, guard: LiveGuard(false));
   }
@@ -265,7 +274,19 @@ pub actor ServerActor {
       rp.answer(Err[Exchange, ServerError](ServerError.closed()));
       return;
     }
-    takers.push(rp);
+    let t: Taker = Taker.ForExchange(rp);
+    takers.push(t);
+    self.matchUp();
+  }
+
+  // A 'nextRequest()', the same
+  pub async fn takeRequest(self, rp: actors.ReplyOf[Result[HttpQueuedRequest, ServerError]]) {
+    if closing {
+      rp.answer(Err[HttpQueuedRequest, ServerError](ServerError.closed()));
+      return;
+    }
+    let t: Taker = Taker.ForRequest(rp);
+    takers.push(t);
     self.matchUp();
   }
 
@@ -275,7 +296,18 @@ pub actor ServerActor {
       rp.answer(Err[Exchange, ServerError](ServerError.closed()));
       return;
     }
-    takers.pushFront(rp);
+    let t: Taker = Taker.ForExchange(rp);
+    takers.pushFront(t);
+    self.matchUp();
+  }
+
+  pub async fn staleRequest(self, rp: actors.ReplyOf[Result[HttpQueuedRequest, ServerError]]) {
+    if closing {
+      rp.answer(Err[HttpQueuedRequest, ServerError](ServerError.closed()));
+      return;
+    }
+    let t: Taker = Taker.ForRequest(rp);
+    takers.pushFront(t);
     self.matchUp();
   }
 
@@ -284,8 +316,17 @@ pub actor ServerActor {
   fn matchUp(self) {
     while waiting.len() > 0usize && takers.len() > 0usize {
       let w = waiting.popFront().unwrap();
-      let rp = takers.popFront().unwrap();
-      w.conn.handOut(w.stream, w.rid, rp, selfactor);
+      var t = takers.popFront().unwrap();
+      match t {
+        case var ForExchange(e) {
+          let rp = e.(rp);
+          w.conn.handOut(w.stream, w.rid, rp, selfactor);
+        }
+        case var ForRequest(q) {
+          let rp = q.(rp);
+          w.conn.xOffer(w.stream, w.rid, rp, selfactor);
+        }
+      }
     }
   }
 
@@ -337,7 +378,18 @@ pub actor ServerActor {
     dead <-> ls;
     while true {
       match takers.popFront() {
-        case var Some(rp) {rp.answer(Err[Exchange, ServerError](ServerError.closed()));}
+        case var Some(t) {
+          match t {
+            case var ForExchange(e) {
+              let rp = e.(rp);
+              rp.answer(Err[Exchange, ServerError](ServerError.closed()));
+            }
+            case var ForRequest(q) {
+              let rp = q.(rp);
+              rp.answer(Err[HttpQueuedRequest, ServerError](ServerError.closed()));
+            }
+          }
+        }
         else {break;}
       }
     }
@@ -736,6 +788,43 @@ pub actor ConnActor is ExchangeHost {
   pub async fn xBodyDrop(self, stream: u32, rid: u64) {
     hx.xBodyDrop(&mut sc, selfactor, stream, rid);
     self.turn();
+  }
+
+  // ---- a handler that returns its response (responder.cone)
+
+  // One request's behaviour: await the handler, send what it returns. 'handle' alone is sent in the request's cancel
+  // group (askHandler); this behaviour and the turn after it stay in the connection's own, so its reads and writes do
+  // not carry a request's group on
+  pub async fn xServe(self, stream: u32, rid: u64, h: HttpResponder) {
+    match hx.takeHttp(selfactor, stream, rid) {
+      case var Some(req) {
+        let asked = askHandler(h, req);
+        let resp = await asked;
+        hx.xAnswer(&mut sc, selfactor, stream, rid, resp);
+        self.turn();
+      }
+      else {hx.served(rid);}
+    }
+  }
+
+  pub async fn xInterim(self, stream: u32, rid: u64, head: ResponseHead) {
+    hx.xInterim(&mut sc, selfactor, stream, rid, head);
+    self.turn();
+  }
+
+  // The queue route's request is taken by a 'nextRequest()': the taker gets the request and its reply, and the
+  // response is awaited here; or the request is gone and the taker goes back to the server
+  pub async fn xOffer(self, stream: u32, rid: u64, rp: actors.ReplyOf[Result[HttpQueuedRequest, ServerError]], to: ServerActor) {
+    match hx.offer(selfactor, stream, rid, ended) {
+      case var Some(req) {
+        let box = Arc[Mutex, Option[Offer]](Some[Offer](Offer(req, rp)));
+        let resp = await actors.Awaitable[HttpResponse].make(
+          fn(reply: actors.ReplyOf[HttpResponse]) [box] {handOver(&box, reply);});
+        hx.xAnswer(&mut sc, selfactor, stream, rid, resp);
+        self.turn();
+      }
+      else {to.staleRequest(rp);}
+    }
   }
 
   // The queue route's request is taken by a 'next()': its Exchange answers the taker's reply, or the

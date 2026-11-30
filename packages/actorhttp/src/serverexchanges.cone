@@ -7,6 +7,10 @@
 // it and passes it to each call, as ClientConnActor does its ClientExchanges, and says what each wire alone knows: it turns
 // after each call so the wire moves what the call made ready.
 //
+// A route whose handler returns its response (HttpResponder, responder.cone) is routed at the request's head, as a
+// streamed one is; the owning actor awaits the handler in a behaviour of its own ('xServe', or 'xOffer' for the queue
+// route) and hands the value back to 'xAnswer'. Nothing here knows which version carried the request.
+//
 // The Exchange's calls reach this half by message to the actor that owns it, so both actors meet ExchangeHost, the trait
 // those messages are written in. The only difference between the wires this half knows is 'quic' (the TCP responses of a
 // server that offers HTTP/3 carry its Alt-Svc).
@@ -35,6 +39,11 @@ actor trait ExchangeHost {
   pub async fn xBodyDrop(self, stream: u32, rid: u64);
   pub async fn handOut(self, stream: u32, rid: u64, rp: actors.ReplyOf[Result[Exchange, ServerError]], to: ServerActor);
   pub async fn refuse(self, stream: u32, rid: u64);
+  // HttpResponder's side: the connection's behaviour for one request, an interim response, and the queue route's
+  // hand-out
+  pub async fn xServe(self, stream: u32, rid: u64, h: HttpResponder);
+  pub async fn xInterim(self, stream: u32, rid: u64, head: ResponseHead);
+  pub async fn xOffer(self, stream: u32, rid: u64, rp: actors.ReplyOf[Result[HttpQueuedRequest, ServerError]], to: ServerActor);
 }
 
 // A request of this connection, from its head to the end of its response
@@ -61,6 +70,9 @@ struct Strm is Move {
   gather: String;
   sink: Option[ChunkSink];   // 'RequestBody.to': the sink the body's buffers are lent to (until its one end)
   lend: BodyLend;            // the buffers lent to the sink and not yet given back (lend.cone)
+  noBody: bool;              // the request's head said it has no body
+  old10: bool;               // an HTTP/1.0 request: no interim response
+  group: Option[CancelGroup];  // an HttpRequest's: cancelled if the record goes before its response is whole
 }
 
 // A 'write' or a 'finish' that waits for the connection to take its bytes
@@ -91,14 +103,15 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
   streams: Dict[u32, Strm];
   pends: Deque[Pend];
   h1: Option[HttpHandler];
-  h1ix: usize;              // the route h1 was made for
+  h1ix: usize;              // the route h1 (or h1r) was made for
+  h1r: Option[HttpResponder];  // HTTP/1.1: the connection's handler that returns its response
   nextRid: u64;
 
   fn make(id: u64, srv: ServerActor, args: Arc[imm, ListenArgs], peer: SocketAddr, secure: bool, quic: bool,
       altSvc: String) ServerExchanges[C] {
     ServerExchanges[C](id: id, srv: srv, args: args, peer: peer, secure: secure, quic: quic, altSvc: altSvc,
       h2Rids: Dict[u64, bool](), h2Live: 0u32, protoClosed: false, cut: false, streams: Dict[u32, Strm](), pends: Deque[Pend](),
-      h1: None[HttpHandler], h1ix: 0usize, nextRid: 1u64)
+      h1: None[HttpHandler], h1ix: 0usize, h1r: None[HttpResponder], nextRid: 1u64)
   }
 
   // Act on every event the protocol has and answer what can be answered (the owner then starts its wire's next read
@@ -207,11 +220,28 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
     let rid = nextRid;
     nextRid = nextRid + 1u64;
     let isHead = head.method == Method.Head;
-    let streamed = args.cfg.bodiesStreamed;
+    // a request for a handler that returns its response is routed at its head, its body taken by 'all', whatever
+    // the config says of bodies
+    var returns = false;
+    match &args.cfg.httpRoutes {
+      case let &Some(rt) {
+        if rt.responders {
+          match pickRoute(&rt.routes, head.authority.view(), pathOf(head.target.view())) {
+            case let Some(ix) {returns = rt.routes.get(ix).unwrap().respond is Some;}
+            else {}
+          }
+        }
+      }
+      else {}
+    }
+    let streamed = args.cfg.bodiesStreamed || returns;
     let expect = head.headers.hasToken("Expect", "100-continue");
+    let noBody = body.isEmpty() || (body.isSized() && body.length == 0u64);
+    let old10 = head.version == Version.Http10;
     var rec = Strm(rid, stream, head, String(), stFresh, false, 0u64, false, 0u64, false, isHead, streamed, expect,
       Deque[IoBuf](), false, false, None[actors.ReplyOf[Result[Option[String], BodyError]]],
-      None[actors.ReplyOf[Result[String, BodyError]]], 0usize, String(), None[ChunkSink], newLend());
+      None[actors.ReplyOf[Result[String, BodyError]]], 0usize, String(), None[ChunkSink], newLend(), noBody, old10,
+      None[CancelGroup]);
     if !streamed && body.isSized() && body.length > u64.from(args.cfg.maxBody) {
       rec.rejected = true;
     } else if !streamed && expect {
@@ -224,8 +254,16 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
     else if streamed {self.routeRequest(sc, host, stream);}
   }
 
+  // Whether a request's body is read by whoever has it, rather than gathered here
+  fn isStreamed(self: &, stream: u32) bool {
+    match streams.get(&stream) {
+      case let Some(r) {r.streamed}
+      else {args.cfg.bodiesStreamed}
+    }
+  }
+
   fn onData(self: &mut, sc: &mut C, host: ExchangeHost, stream: u32, buf: IoBuf) {
-    if args.cfg.bodiesStreamed {
+    if self.isStreamed(stream) {
       self.onBodyData(sc, host, stream, buf);
       return;
     }
@@ -293,7 +331,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
 
   // The request is whole: route it
   fn onEnd(self: &mut, sc: &mut C, host: ExchangeHost, stream: u32) {
-    if args.cfg.bodiesStreamed {
+    if self.isStreamed(stream) {
       self.onBodyEnd(sc, host, stream);
       return;
     }
@@ -324,11 +362,13 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
       case let Some(ix) {
         var isQueue = false;
         var make: Option[&fn() HttpHandler] = None;
+        var respond: Option[&fn() HttpResponder] = None;
         match &args.cfg.httpRoutes {
           case let &Some(rt) {
             let route = rt.routes.get(ix).unwrap();
             isQueue = route.isQueue;
             make = route.make;
+            respond = route.respond;
           }
           else {}
         }
@@ -337,7 +377,10 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
           srv.enqueue(host, id, stream, rid);
         } else {
           self.setState(stream, stHanded);
-          self.runHandler(sc, host, stream, rid, ix, make);
+          match respond {
+            case let Some(f) {self.runResponder(sc, host, stream, rid, ix, f);}
+            else {self.runHandler(sc, host, stream, rid, ix, make);}
+          }
         }
       }
       else {self.answerText(sc, host, stream, 404u16, "not found", false);}
@@ -411,6 +454,132 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
       h1ix = ix;
       h.handle(ex);
     }
+  }
+
+  // ---- handlers that return their response (responder.cone)
+
+  // The handler of a request, made as an HttpHandler is, and the owning actor told to await it
+  fn runResponder(self: &mut, sc: &mut C, host: ExchangeHost, stream: u32, rid: u64, ix: usize, make: &fn() HttpResponder) {
+    if sc.isHttp2() && h2Live >= args.cfg.conn.h2.maxConcurrentStreams {
+      self.answerText(sc, host, stream, 503u16, "the server is busy", false);
+      sc.stopBody(stream);
+      return;
+    }
+    var held: Option[HttpResponder] = None;
+    if sc.isHttp2() {
+      // counted until its answer comes back (xAnswer)
+      h2Rids.insert(rid, true);
+      h2Live = h2Live + 1u32;
+    } else if h1ix == ix {
+      match &h1r {
+        case let &Some(r) {held = Some[HttpResponder](*r);}
+        else {}
+      }
+    }
+    if held is None {
+      let made = make();
+      if !sc.isHttp2() {
+        h1r = Some[HttpResponder](made);
+        h1ix = ix;
+      }
+      held = Some[HttpResponder](made);
+    }
+    host.xServe(stream, rid, held.unwrap());
+  }
+
+  // The request's cancel group, made the first time it is asked for
+  fn groupOf(self: &mut, stream: u32) CancelGroup {
+    var group = CancelGroup.make();
+    match streams.getMut(&stream) {
+      case let Some(r) {
+        match &r.group {
+          case let &Some(g) {group = *g;}
+          else {r.group = Some[CancelGroup](group);}
+        }
+      }
+      else {}
+    }
+    group
+  }
+
+  // The request as the value a handler takes, its head moved out of the record; None if the request is gone
+  fn takeHttp(self: &mut, host: ExchangeHost, stream: u32, rid: u64) Option[HttpRequest] {
+    var found = false;
+    var head = RequestHead();
+    var hasBody = false;
+    match streams.getMut(&stream) {
+      case let Some(r) {
+        if r.rid == rid && r.state == stHanded {
+          found = true;
+          head <-> r.head;
+          hasBody = if r.streamed {!r.noBody} else {r.body.len() > 0usize};
+        }
+      }
+      else {}
+    }
+    if !found {return None;}
+    let group = self.groupOf(stream);
+    let from = if hasBody {Some[ExchangeHost](host)} else {None[ExchangeHost]};
+    Some[HttpRequest](HttpRequest(head, peer, secure, group, HttpRequestBody(from, stream, rid, false), host, stream, rid))
+  }
+
+  // The handler is done with a stream, however it ended: a multiplexed connection's count of handlers running
+  fn served(self: &mut, rid: u64) {
+    match h2Rids.remove(&rid) {
+      case let Some(x) {h2Live = h2Live - 1u32;}
+      else {}
+    }
+  }
+
+  // The handler's response. A request that is gone, or answered already (a 413), drops it
+  fn xAnswer(self: &mut, sc: &mut C, host: ExchangeHost, stream: u32, rid: u64, resp: HttpResponse) {
+    self.served(rid);
+    var ok = false;
+    match streams.get(&stream) {
+      case let Some(r) {ok = r.rid == rid && r.state == stHanded;}
+      else {}
+    }
+    if !ok {return;}
+    var res = resp;
+    let st = res.head.status;
+    if st < 200u16 || st > 599u16 || res.head.headers.has("Content-Length") || res.head.headers.has("Transfer-Encoding") {
+      self.answerText(sc, host, stream, 500u16, "the handler's response was not a valid one", true);
+      return;
+    }
+    var head = ResponseHead();
+    head <-> res.head;
+    var data = String();
+    match &mut res.body {
+      case var &mut Bytes(b) {data <-> b.data;}
+      else {}
+    }
+    self.xRespond(sc, host, stream, rid, head, data);
+  }
+
+  // An interim response, dropped once the final head has gone
+  fn xInterim(self: &mut, sc: &mut C, host: ExchangeHost, stream: u32, rid: u64, head: ResponseHead) {
+    var ok = false;
+    let isContinue = head.status == 100u16;
+    match streams.getMut(&stream) {
+      case let Some(r) {
+        ok = r.rid == rid && r.state == stHanded && !r.old10;
+        if ok && isContinue {r.expect = false;}
+      }
+      else {}
+    }
+    if ok {sc.sendInterim(stream, head);}
+  }
+
+  // The queue route's request is taken by a 'nextRequest()': the value for it, or None if the request is gone
+  fn offer(self: &mut, host: ExchangeHost, stream: u32, rid: u64, ended: bool) Option[HttpRequest] {
+    var ok = false;
+    match streams.get(&stream) {
+      case let Some(r) {ok = r.rid == rid && r.state == stQueued && !ended;}
+      else {}
+    }
+    if !ok {return None;}
+    self.setState(stream, stHanded);
+    self.takeHttp(host, stream, rid)
   }
 
   // The queue route's request is taken by a 'next()': its Exchange answers the taker's reply, or the
@@ -507,7 +676,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
     self.fillHead(sc, host, head);
     sc.respond(stream, BodyLength.sized(u64.from(body.len())));
     if none {
-      self.dropStream(sc, host, stream);
+      self.completeStream(sc, host, stream);
     } else {
       // the body goes as the protocol takes it, then the end (drainPends)
       match streams.getMut(&stream) {
@@ -611,7 +780,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
           else {}
         }
         sc.finish(stream);
-        self.dropStream(sc, host, stream);
+        self.completeStream(sc, host, stream);
         match p.rpF.take() {
           case var Some(rp) {rp.answer(Ok[u64, ServerError](total));}
           else {}
@@ -809,6 +978,10 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
       return;
     }
     self.sendExpected(sc, host, stream);
+    if !self.isStreamed(stream) {
+      self.allGathered(sc, host, stream, limit, rp);
+      return;
+    }
     var code = 0u32;
     var out = String();
     var freed = List[usize]();
@@ -854,6 +1027,25 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
         else {}
       }
       self.tooLarge(sc, host, stream);
+    }
+  }
+
+  // 'all' of a body the server gathered (the queue route's, without ServerConfig.streamBodies)
+  fn allGathered(self: &mut, sc: &mut C, host: ExchangeHost, stream: u32, limit: usize,
+      rp: actors.ReplyOf[Result[String, BodyError]]) {
+    var over = false;
+    var out = String();
+    match streams.getMut(&stream) {
+      case let Some(r) {
+        if r.body.len() > limit {over = true;} else {out <-> r.body;}
+      }
+      else {}
+    }
+    if over {
+      rp.answer(Err[String, BodyError](BodyError.tooLarge()));
+      self.tooLarge(sc, host, stream);
+    } else {
+      rp.answer(Ok[String, BodyError](out));
     }
   }
 
@@ -979,6 +1171,15 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
     }
   }
 
+  // A stream's record is gone with its response whole: its request is not given up, so its group is left alone
+  fn completeStream(self: &mut, sc: &mut C, host: ExchangeHost, stream: u32) {
+    match streams.getMut(&stream) {
+      case let Some(r) {r.group = None;}
+      else {}
+    }
+    self.dropStream(sc, host, stream);
+  }
+
   // A stream's record is gone: readers still waiting are answered, what was read and not released is released
   fn dropStream(self: &mut, sc: &mut C, host: ExchangeHost, stream: u32) {
     match streams.remove(&stream) {
@@ -989,6 +1190,10 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
 
   fn failWaiters(self: &mut, sc: &mut C, host: ExchangeHost, rec: Strm, stream: u32) {
     var r = rec;
+    match &r.group {
+      case let &Some(g) {g.cancel();}
+      else {}
+    }
     match r.waitRead.take() {
       case var Some(rp) {rp.answer(Err[Option[String], BodyError](BodyError.cancelled()));}
       else {}
