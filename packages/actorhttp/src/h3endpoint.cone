@@ -1123,6 +1123,82 @@ actor H3ConnActor is ExchangeHost {
     selfactor.drive();
   }
 
+  // ---- a handler that returns its response (responder.cone): as ConnActor's, each followed by a drive
+
+  // The request as the value, or None if it is gone (or no server owns the endpoint)
+  fn takeHttp(self, stream: u32, rid: u64) Option[HttpRequest] {
+    match &mut hx {
+      case let &mut Some(h) {return h.takeHttp(selfactor, stream, rid);}
+      else {}
+    }
+    None[HttpRequest]
+  }
+
+  // The response to the handler half; one that comes after the connection ended is dropped
+  fn answerWith(self, stream: u32, rid: u64, resp: HttpResponse) {
+    var held = self.takeConn();
+    match &mut held {
+      case let &mut Some(a) {
+        match &mut hx {
+          case let &mut Some(h) {h.xAnswer(a, selfactor, stream, rid, resp);}
+          else {}
+        }
+      }
+      else {}
+    }
+    self.putConn(held);
+  }
+
+  pub async fn xServe(self, stream: u32, rid: u64, h: HttpResponder) {
+    match self.takeHttp(stream, rid) {
+      case var Some(req) {
+        let asked = askHandler(h, req);
+        let resp = await asked;
+        self.answerWith(stream, rid, resp);
+        selfactor.drive();
+      }
+      else {
+        match &mut hx {
+          case let &mut Some(x) {x.served(rid);}
+          else {}
+        }
+      }
+    }
+  }
+
+  pub async fn xInterim(self, stream: u32, rid: u64, head: ResponseHead) {
+    var held = self.takeConn();
+    match &mut held {
+      case let &mut Some(a) {
+        match &mut hx {
+          case let &mut Some(h) {h.xInterim(a, selfactor, stream, rid, head);}
+          else {}
+        }
+      }
+      else {}
+    }
+    self.putConn(held);
+    selfactor.drive();
+  }
+
+  pub async fn xOffer(self, stream: u32, rid: u64, rp: actors.ReplyOf[Result[HttpQueuedRequest, ServerError]], to: ServerActor) {
+    var got = None[HttpRequest];
+    match &mut hx {
+      case let &mut Some(h) {got = h.offer(selfactor, stream, rid, ended);}
+      else {}
+    }
+    match got {
+      case var Some(req) {
+        let box = Arc[Mutex, Option[Offer]](Some[Offer](Offer(req, rp)));
+        let resp = await actors.Awaitable[HttpResponse].make(
+          fn(reply: actors.ReplyOf[HttpResponse]) [box] {handOver(&box, reply);});
+        self.answerWith(stream, rid, resp);
+        selfactor.drive();
+      }
+      else {to.staleRequest(rp);}
+    }
+  }
+
   pub async fn handOut(self, stream: u32, rid: u64, rp: actors.ReplyOf[Result[Exchange, ServerError]], to: ServerActor) {
     var held = self.takeConn();
     match &mut held {

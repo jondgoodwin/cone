@@ -20,6 +20,7 @@ struct RouteEntry {
   prefix: String;                     // the path begins with it; "/" matches every path
   isQueue: bool;                      // the queue route: 'server.next()' takes the request
   make: Option[&fn() HttpHandler];        // otherwise: the handler's factory
+  respond: Option[&fn() HttpResponder];   // ...or that of a handler that returns its response
 }
 
 // A table of routes, matched on the request's host (exact, ignoring case and the port, or any) and
@@ -28,21 +29,30 @@ struct RouteEntry {
 // by the program, then given to 'ServerConfig.routes'
 pub struct HttpRoutes is Move {
   routes: List[RouteEntry];
+  responders: bool;                   // some route has a handler that returns its response
 
-  pub fn make() HttpRoutes {HttpRoutes(List[RouteEntry]())}
+  pub fn make() HttpRoutes {HttpRoutes(List[RouteEntry](), false)}
 
   // A route to a handler: host "" for any host, a path prefix, and the factory that makes the
   // handler actor (a plain function that makes the program's own type and returns it as an HttpHandler)
   pub fn handle(self, host: &str, prefix: &str, make: &fn() HttpHandler) HttpRoutes {
     var r = self;
-    r.routes.push(RouteEntry(String.from(host), String.from(prefix), false, Some[&fn() HttpHandler](make)));
+    r.routes.push(RouteEntry(String.from(host), String.from(prefix), false, Some[&fn() HttpHandler](make), None));
+    r
+  }
+
+  // A route to a handler that returns its response (HttpResponder, responder.cone): its requests come at their head
+  pub fn respond(self, host: &str, prefix: &str, make: &fn() HttpResponder) HttpRoutes {
+    var r = self;
+    r.routes.push(RouteEntry(String.from(host), String.from(prefix), false, None, Some[&fn() HttpResponder](make)));
+    r.responders = true;
     r
   }
 
   // A route to the queue: the requests wait for 'server.next()', today's API
   pub fn queue(self, host: &str, prefix: &str) HttpRoutes {
     var r = self;
-    r.routes.push(RouteEntry(String.from(host), String.from(prefix), true, None));
+    r.routes.push(RouteEntry(String.from(host), String.from(prefix), true, None, None));
     r
   }
 
