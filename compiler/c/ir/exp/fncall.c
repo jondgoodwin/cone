@@ -3804,6 +3804,105 @@ static int fnCallTypeInstancePath(TypeCheckState *pstate, FnCallNode **nodep) {
     return 0;
 }
 
+// The static functions of a generic type that a call names through the type
+// itself, 'List.from(it)': the one function, or the candidates of an overload
+// name that take no 'self'. NULL for any other call. Inside the type's own
+// braces the clone has pointed the name at the instance's member, so a call
+// there is not one of these.
+static Nodes *fnCallGenericStatics(FnCallNode *node) {
+    if (node->methfld != NULL || node->args == NULL || (node->flags & (FlagIndex | FlagOperator | FlagNew))
+        || !isNameUseNode(node->objfn) || !(node->objfn->flags & FlagQualified))
+        return NULL;
+    INode *dcl = nameUseGetDcl((NameUseNode*)node->objfn);
+    if (dcl == NULL || (dcl->tag != FnDclTag && dcl->tag != FnOverloadDclTag))
+        return NULL;
+    Nodes *statics = newNodes(2);
+    INode **candp = &dcl;
+    uint32_t cnt = 1;
+    if (dcl->tag == FnOverloadDclTag) {
+        candp = &nodesGet(((FnOverloadDclNode*)dcl)->overloads, 0);
+        cnt = ((FnOverloadDclNode*)dcl)->overloads->used;
+    }
+    for (; cnt; --cnt, ++candp) {
+        INode *owner = (*candp)->tag == FnDclTag ? inodeGetOwner(*candp) : NULL;
+        if (owner && owner->tag == StructTag && ((StructNode*)owner)->genericinfo
+            && !((*candp)->flags & FlagMethFld))
+            nodesAdd(&statics, *candp);
+    }
+    return statics->used ? statics : NULL;
+}
+
+// 'List.from(it)' is 'List[T].from(it)', its T inferred from the arguments,
+// already checked, the bounds and the expected type (genericInferOwner): the
+// node is rewritten to the path through the instance, which goes on as one
+// written out does. Of an overload name only the candidates that inferred the
+// instance compete. Returns 0 once refused.
+static int fnCallInferOwner(TypeCheckState *pstate, FnCallNode **nodep, Nodes *statics, INode *expectType) {
+    FnCallNode *node = *nodep;
+    INode **argsp;
+    uint32_t cnt;
+    node->vtype = errorType;    // until a value is known to come of it
+    if (namedValRefuseArgs(node->args, "a call"))
+        return 0;
+    for (nodesFor(node->args, cnt, argsp)) {
+        if (!isExpNode(*argsp)) {
+            errorMsgNode(*argsp, ErrorNotTyped, "Expected a typed expression.");
+            return 0;
+        }
+        if (inodeIsError(*argsp))
+            return 0;
+    }
+    NameUseNode *fnuse = (NameUseNode*)node->objfn;
+    Name *membername = inodeGetName(nameUseGetDcl(fnuse));
+    Nodes *inferred;
+    INode *instance = genericInferOwner(pstate, node, statics, expectType, &inferred);
+    if (instance == NULL)
+        return 0;
+    INode *member = (INode*)newMemberUseNode(membername);
+    inodeLexCopy(member, (INode*)fnuse);
+    node->objfn = instance;
+    node->methfld = member;
+    node->vtype = unknownType;
+    if (fnCallTypeInstancePath(pstate, nodep))
+        return 0;
+    // The instance's own members of those candidates: a clone keeps where its
+    // source is written
+    INode *dcl = node->methfld == NULL ? nameUseGetDcl((NameUseNode*)node->objfn) : NULL;
+    Nodes *kept = newNodes(inferred->used);
+    if (dcl && dcl->tag == FnOverloadDclTag) {
+        INode **memberp, **candp;
+        uint32_t membercnt, candcnt;
+        for (nodesFor(((FnOverloadDclNode*)dcl)->overloads, membercnt, memberp)) {
+            for (nodesFor(inferred, candcnt, candp)) {
+                if ((*memberp)->srcp == (*candp)->srcp)
+                    nodesAdd(&kept, *memberp);
+            }
+        }
+    }
+    else if (dcl)
+        nodesAdd(&kept, dcl);
+    if (kept->used == 0) {
+        errorMsgNode(member, ErrorUnkName,
+            "The type this call infers has no %s: its 'where' clause is not met.", &membername->namestr);
+        node->vtype = errorType;
+        return 0;
+    }
+    NameUseNode *bound = (NameUseNode*)node->objfn;
+    if (kept->used == 1) {
+        INode *only = nodesGet(kept, 0);
+        bound->dclnode = only;
+        if (only->tag == FnDclTag)
+            bound->namesym = ((FnDclNode*)only)->namesym;
+    }
+    else if (kept->used < ((FnOverloadDclNode*)dcl)->overloads->used) {
+        FnOverloadDclNode *competing = newFnOverloadDclNode(((FnOverloadDclNode*)dcl)->namesym);
+        inodeLexCopy((INode*)competing, dcl);
+        competing->overloads = kept;
+        bound->dclnode = (INode*)competing;
+    }
+    return 1;
+}
+
 // 'u64.from(count)': a number type's conversion, the method of the type that
 // takes the value to convert. Every number type has one, taking any number
 // (bool's also a reference or a pointer). Lowered here,
@@ -5792,7 +5891,10 @@ static void fnCallTypeCheckNode(TypeCheckState *pstate, FnCallNode **nodep, INod
     // the other arguments are checked (closure.c)
     FnDclNode *gengeneric = NULL;
     INode *overloadset = NULL;
-    if (calleeIsOverload && node->methfld == NULL && !(node->flags & FlagIndex))
+    // 'List.from(it)': a generic type's static function, its type inferred once
+    // the arguments are checked
+    Nodes *ownerstatics = fnCallGenericStatics(node);
+    if (calleeIsOverload && node->methfld == NULL && !(node->flags & FlagIndex) && !ownerstatics)
         overloadset = nameUseGetDcl((NameUseNode*)node->objfn);
     // An operator whose method is a macro expands it, its operands unchecked
     // (fnCallOperatorMacro). One that is not goes on with its receiver checked.
@@ -5912,6 +6014,12 @@ static void fnCallTypeCheckNode(TypeCheckState *pstate, FnCallNode **nodep, INod
     // A function named directly, one declaration and not generic, is checked
     // ahead of its arguments, so its parameters are what they are wanted as. A
     // method's name written bare is 'self.method', whose 'self' is not written.
+    // One such function is checked for as the generic it is with the type's
+    // parameters before its own, so closures and branches get their types
+    else if (ownerstatics) {
+        if (ownerstatics->used == 1)
+            gengeneric = genericOwnerProxy((FnDclNode*)nodesGet(ownerstatics, 0));
+    }
     else if (node->methfld == NULL && !(node->flags & FlagIndex) && !calleeIsOverload
         && nameUseNames(node->objfn, FnDclTag)) {
         INode *dcl = nameUseGetDcl((NameUseNode*)node->objfn);
@@ -6111,6 +6219,13 @@ static void fnCallTypeCheckNode(TypeCheckState *pstate, FnCallNode **nodep, INod
                 return;
             }
         }
+    }
+
+    if (ownerstatics) {
+        if (!fnCallInferOwner(pstate, nodep, ownerstatics, expectType))
+            return;
+        calleeIsOverload = nameUseNames(node->objfn, FnOverloadDclTag);
+        objfnChecked = 0;
     }
 
     // Perform generic substitution (if requested) and quit if that finishes processing

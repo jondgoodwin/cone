@@ -468,7 +468,16 @@ untyped.
 **Construction** — `typeLitNewCheck` takes a `FlagNew` call. A managed
 reference type makes it an allocation, an `AllocateTag` node holding the
 construction of its value type or a finished value of it
-([references](references.md), "Allocation"); `trynew` on any other type is
+([references](references.md), "Allocation"). So does a non-generic struct
+declaring `is RegionRef` written with one unnamed argument, `Uni(v)`
+(`typeLitNewIsOwnerOf`, `typeLitNewOwner`): the argument is checked with no
+expected type, the reference type is built from the region and the argument's
+type with its permission unsaid, and the checked value is allocated as it is,
+so the node is exactly what `Uni[T](v)` makes of a finished `v`. A construction
+whose arguments the compiler has already checked is not one. Which struct it is
+goes by the declaration, not the name, and holds inside the region's own
+braces, where a one-field header is written named. `trynew` on any other type is
+`ErrorTryNewValue`. `trynew` on any other type is
 `ErrorTryNewValue`. A head that is a value, `new a[Node](1)` or `new a[mut, Node](1)`
 (a variable, or a field reached through one, with the type in the brackets and a
 `mut` before it if one is written), is an allocation in an arena

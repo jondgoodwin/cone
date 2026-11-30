@@ -119,6 +119,22 @@ void genericTrialPurge(void);
 FnDclNode *genericMethodInstance(TypeCheckState *pstate, FnCallNode *callnode, FnDclNode *genmeth, Nodes *typeargs,
         INode *expectType);
 
+// 'Bag.make(x)', a static function of a generic type named through the type
+// itself, infers the type's parameters with the function's own, by the rules a
+// generic function's call uses. This is the function as such a generic: its
+// type's parameters and then its own, over the same signature, for the
+// arguments to be checked against.
+FnDclNode *genericOwnerProxy(FnDclNode *method);
+
+// The instance of the generic type that the call 'node' names through one of
+// 'candidates', its static functions of the name written, as a name use of the
+// instance. The arguments are already checked. 'inferred' gets the candidates
+// that infer it, which alone compete for the call. NULL once an error is
+// reported: a parameter that nothing says, or candidates that infer different
+// instances.
+INode *genericInferOwner(TypeCheckState *pstate, FnCallNode *node, Nodes *candidates, INode *expectType,
+        Nodes **inferred);
+
 // Is 'fn' one of the instances made of generic function or method 'generic'?
 int genericIsInstanceOf(INode *fn, FnDclNode *generic);
 
