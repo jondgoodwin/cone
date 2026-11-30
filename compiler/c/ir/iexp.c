@@ -715,15 +715,55 @@ static int iexpImmBorrowWanted(INode *from, INode *to) {
     return found;
 }
 
+// An owner of a borrow of a body of run-time length, 'Uni[&str]' (what 'Uni(view)'
+// makes), given where the owner of the body itself is wanted: the hint saying
+// how to own a copy of what it views, 'Uni[str](view)'. Empty otherwise.
+static const char *iexpOwnedCopyHint(INode *fromtype, INode *totype) {
+    static char hint[300];
+    RefNode *owner = (RefNode*)itypeGetTypeDcl(fromtype);
+    if (owner->tag != RefTag || itypeGetTypeDcl(owner->region) == (INode*)borrowRef)
+        return "";
+    RefNode *view = (RefNode*)itypeGetTypeDcl(owner->vtexp);
+    if ((view->tag != RefTag && view->tag != ArrayRefTag) || itypeGetTypeDcl(view->region) != (INode*)borrowRef)
+        return "";
+    // '&str' is a reference to a body, '&Array[T]' a slice of elements
+    int isarray = view->tag == ArrayRefTag;
+    INode *elem = isarray ? view->vtexp : itypeLenBodyElem(view->vtexp);
+    if (elem == NULL)
+        return "";
+    // The owner wanted, 'Uni[str]' or 'Uni[Array[T]]', refers to the body
+    RefNode *wanted = (RefNode*)itypeGetTypeDcl(totype);
+    if ((wanted->tag != RefTag && wanted->tag != ArrayRefTag)
+        || itypeGetTypeDcl(wanted->region) == (INode*)borrowRef)
+        return "";
+    INode *wantelem = wanted->tag == ArrayRefTag ? wanted->vtexp : itypeLenBodyElem(wanted->vtexp);
+    int wantarray = wanted->tag == ArrayRefTag || (wantelem != NULL && itypeIsArrayBody(wanted->vtexp));
+    if (wantelem == NULL || wantarray != isarray || !itypeIsSame(wantelem, elem))
+        return "";
+    char body[200];
+    if (isarray)
+        snprintf(body, sizeof(body), "Array[%s]", itypeName(view->vtexp));
+    else
+        snprintf(body, sizeof(body), "%s", itypeName(view->vtexp));
+    snprintf(hint, sizeof(hint), "; to own a copy of what it views, write '%s[%s](view)'",
+        itypeName(owner->region), body);
+    return hint;
+}
+
 // A hint to append to the message that expression 'node' was refused where
-// 'totype' is wanted: when a plain '&' borrow was given where an '&imm' reference
+// 'totype' is wanted: when an owner of a borrow was given where an owner of a
+// copy is wanted (iexpOwnedCopyHint), or when a plain '&' borrow was given where an '&imm' reference
 // is wanted, it says to write '&imm' before the borrowed value (named, when the
 // node is a borrow of one variable). Empty when that is not the cause. Words only:
 // it decides nothing about what is accepted.
 const char *iexpImmBorrowHint(INode *node, INode *totype) {
     static char hint[400];
-    if (!isExpNode(node) || totype == unknownType || totype == noCareType
-        || !iexpImmBorrowWanted(((IExpNode*)node)->vtype, totype))
+    if (!isExpNode(node) || totype == unknownType || totype == noCareType)
+        return "";
+    const char *copy = iexpOwnedCopyHint(((IExpNode*)node)->vtype, totype);
+    if (*copy)
+        return copy;
+    if (!iexpImmBorrowWanted(((IExpNode*)node)->vtype, totype))
         return "";
     // The borrow written: the node itself, or an argument of the call or literal
     // that wraps it ('Some(&n)'). A reference held in a variable has none to respell.

@@ -1695,6 +1695,14 @@ static void parseGlobalStmtsIn(ParseState *parse, ModuleNode *mod, int atmodstar
         // 'async fn' declares an actor's behaviour, which only an actor's body
         // holds: reported, as 'async' alone is, and passed over
         case AsyncToken:
+            // 'async fn name(..) yields T': an async generator
+            if (parseAsyncGenAhead()) {
+                lexNextToken();
+                parse->asyncgen = 1;
+                parseBadStatic(staticflag);
+                made = parseFnOrVar(parse, pubflag);
+                break;
+            }
             parseBehaviourWords("a module's own declarations");
             spankind = SpanOther;
             break;
@@ -2186,6 +2194,7 @@ Nodes *parseIncludeCheck(ProgramNode *pgm, BuildDesc *desc, char *text, char *ur
     parse.isgen = 0;
     memset(&parse.gensig, 0, sizeof(parse.gensig));
     parse.genctx = NULL;
+    parse.asyncgen = 0;
     parse.library = 0;
     parse.genoperand = 0;
     parse.awaitoperand = 0;
@@ -2278,6 +2287,7 @@ ProgramNode *parsePgm(ConeOptions *opt, BuildDesc *desc) {
     parse.isgen = 0;
     memset(&parse.gensig, 0, sizeof(parse.gensig));
     parse.genctx = NULL;
+    parse.asyncgen = 0;
     parse.library = desc != NULL && desc->library;
     parse.genoperand = 0;
     parse.awaitoperand = 0;

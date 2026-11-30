@@ -69,6 +69,9 @@
 //                      a connected socket's controls, h locked (shared.cone, CONTROLS)
 //     sharedTables()   tables made and not yet freed
 //     Shared.none()  issueNot issueDone issuePending issueStarted   a receive or send issued off the loop's thread
+//     sh.register(raw, kind, family, skip, worker) sh.joinPort(h, port) sh.unpublish(h, out) sh.retire(h)
+//     sh.live()  hSocket hListener hFile hDatagram hPipe hChild
+//                      a handle made and retired by any thread (HANDLES MADE OFF THE LOOP)
 //     core.isIssued()                                    (WORKER-SIDE ISSUE)//
 //   lp.setWorkerPort(port)              sockets made worker-side (listen, bindUdp, Op.Connect: onWorkers=true) wait on the
 //                                       caller's port  (UDP ON THE WORKER PORT, TCP ON THE WORKER PORT)
@@ -579,8 +582,8 @@
 // loop's owner waits while other threads take turns polling its loop.
 //
 // HANDLES. A Handle names a socket or a file the loop holds: an entry of the
-// loop's handle table and the entry's generation, plain data, copied freely.
-// A handle closed (by 'close', or the loop's death) is never reached through
+// loop's handle table (its shared table, WORKER-SIDE ISSUE) and the entry's
+// generation, plain data, copied freely. A handle closed (by 'close', or the loop's death) is never reached through
 // again: an operation submitted on it fails (Failed, ERROR_INVALID_HANDLE,
 // Linux's EBADF: InvalidInput) even when the system has given its number to
 // something new. The loop owns
@@ -628,8 +631,19 @@
 // loop unpublishes a handle, under its lock, before it closes it. A lock that has
 // to be waited for spins a while and then yields; 'sh.contended()' counts those. The table
 // outlives its loop for as long as a Shared is held (a thread that looks after
-// the loop died finds every entry unpublished), and the last holder to let go
-// frees it; 'sharedTables()' is how many are made and not yet freed.
+// the loop died finds every entry the loop published unpublished), and the last
+// holder to let go frees it; 'sharedTables()' is how many are made and not yet freed.
+//
+// HANDLES MADE OFF THE LOOP (shared.cone, INDICES). The table owns the handle
+// indices, the loop's own included, and any thread may make and retire a handle
+// in it: 'sh.register(raw, kind, family, skip, worker)' (kind: hSocket,
+// hListener, hFile, hDatagram, hPipe, hChild; Handle.none() when there is no
+// room), 'sh.joinPort(h, port)' (its socket joined to a worker port: 0 or the
+// error), and, with h locked, 'sh.unpublish(h, out)', the OS handle closed by
+// the caller, then 'sh.retire(h)' and 'sh.unlock(h)'. The index is given back
+// once nothing the kernel holds still names it, so a late completion never
+// finds a reused entry; 'sh.live()' counts those taken. Such a handle is not
+// the loop's: the loop's calls say it names nothing.
 //
 // UDP ON THE WORKER PORT (shared.cone), behind a switch that is off. 'lp.setWorkerPort(port)'
 // names a port that is the caller's: Linux, an epoll descriptor; Windows, a completion port.
@@ -756,7 +770,6 @@ import libc;
 import thread;
 import sync use Arc, Once, Mutex, Condvar, Sender, OneshotSender;
 import collections use Deque, List, String;
-import pools use GenPool, Handle as PoolHandle;
 import time use Instant, Duration, Timestamp;
 import iobuf use IoBuf, Bytes, Chain;
 import path use Path;

@@ -3775,6 +3775,10 @@ void genSetup(GenState *gen, ConeOptions *opt) {
     gen->genself = NULL;
     gen->genswitch = NULL;
     gen->gendone = NULL;
+    gen->genwake = NULL;
+    gen->stepwake = NULL;
+    gen->restep = NULL;
+    gen->restepdata = NULL;
 
     gen->comdats = genlComdatSupport(opt->triple);   // genlCreateMachine filled in the default
     gen->cabi = genlCAbiTarget(opt->triple);

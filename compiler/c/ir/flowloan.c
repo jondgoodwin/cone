@@ -1991,6 +1991,15 @@ static void loanReport(Pending *pend, INode *usenode) {
     // seam as where the borrow ended
     if (pend->kind == AccessSeam) {
         char of[200];
+        // The value an 'await each' walks is held in a variable no source names:
+        // say what it is, and what it borrows
+        if (holder->namesym == anonName) {
+            errorMsgNode(pend->access, ErrorFrozen,
+                "The borrow %s (made %s) that the value being walked holds ends at this 'await', where the method returns to its actor's dispatcher to wait, and the walk uses it again %s. A generator that holds a borrow cannot be walked past an 'await': give it values it owns.%s",
+                loanSeamOf(pend->loan, of, sizeof(of)), where, used,
+                loanIsThreadLocal(pend->loan) ? loanThreadLocalWhy : "");
+            return;
+        }
         errorMsgNode(pend->access, ErrorFrozen,
             "The borrow '%s' holds %s (made %s) ends at this 'await', where the method returns to its actor's dispatcher to wait, and '%s' is used again %s.%s",
             &holder->namesym->namestr, loanSeamOf(pend->loan, of, sizeof(of)), where,

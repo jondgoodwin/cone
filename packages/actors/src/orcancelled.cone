@@ -99,6 +99,14 @@ struct OrCell is Sendable {
   // moves the state out of Open, where one of the two is about to be or has
   // been spent, takes that back
   twice: bool;
+  // A wrapper of a shutdown wait: its entry in the runtime's list (actors.cone,
+  // A WAIT WOKEN BY A CANCEL); changed only under shutLock once the operation
+  // under it is being started
+  shut: Atomic[usize];
+
+  fn addr(self: &) *OrCell {
+    self as *OrCell
+  }
 
   fn leftOpen(self: &) {
     if twice {opsDoubled.subOrdered(1u64, MemOrder.SeqCst);}
@@ -178,6 +186,10 @@ struct OrWake[R] is Sendable {
     }
     if !self.cell.claimWake(true) {
       return false;
+    }
+    // a shutdown wait under it is withdrawn: nothing else would end it
+    if self.cell.shut.load() != 0usize {
+      shutWithdraw(&*self.cell);
     }
     orAnswerErr[R](self.cell.takeReply());
     self.cell.state.store(orAnswered);
@@ -297,7 +309,7 @@ fn orPrepare[R](rp: Reply, twice: bool) Option[Arc[imm, OrCell]] {
   let h = orAwaiter(rp.to);
   let w = rp.id;
   holdHeader(h);
-  let cell = Arc[imm, OrCell](OrCell(Atomic[u32].of(orOpen), rp.to, rp.at, rp.id, rp.cell, rp.meta, twice));
+  let cell = Arc[imm, OrCell](OrCell(Atomic[u32].of(orOpen), rp.to, rp.at, rp.id, rp.cell, rp.meta, twice, Atomic[usize].of(0usize)));
   if twice {opsDoubled.addOrdered(1u64, MemOrder.SeqCst);}
   mem.forget[Reply](rp);
   if (w & groupBit) != 0u64 {
@@ -423,11 +435,21 @@ fn orDropFuture[R](ctx: *u8) {
 // The Awaitable's form starts: ctx is an Awaitable[R], moved into a block of
 // its own. The operation answers into a future made here, which the cell waits on
 fn orRunAwaitable[R](ctx: *u8, rp: Reply) {
-  match orPrepare[R](rp, true) {
+  // under an uncounted operation (shutdownRequested's) neither this envelope nor the operation's is counted
+  let twice = !(*(ctx as *Awaitable[R])).uncounted;
+  match orPrepare[R](rp, twice) {
     case let Some(cell) {
       var f = orFuture[R]();
       let inner = futureReply(&f);
+      // the outermost wrapper of a shutdown wait is the one a cancel reaches: the wait, parked under this
+      // start, names it
+      let owns = !twice && shutOwner == 0usize;
+      if owns {
+        cell.shut.store(shutOut);
+        shutOwner = cell.addr() as usize;
+      }
       startAwait(ctx, inner);
+      if owns {shutOwner = 0usize;}
       libc.free(ctx);
       orJoin[R](cell, f);
     }
@@ -468,7 +490,10 @@ pub fn orCancelledOp[R](a: Awaitable[R]) Awaitable[Result[R, Cancelled]] {
   if b as usize == 0usize {
     die("actors: out of memory for orCancelled");
   }
+  let uncounted = a.uncounted;
   mem.writeRaw[Awaitable[R]](b as *Awaitable[R], a);
-  Awaitable[Result[R, Cancelled]].of(b, &orRunAwaitable[R], &orDropAwaitable[R])
+  var wrapped = Awaitable[Result[R, Cancelled]].of(b, &orRunAwaitable[R], &orDropAwaitable[R]);
+  wrapped.uncounted = uncounted;
+  wrapped
 }
 
