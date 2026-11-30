@@ -852,14 +852,17 @@ fn link(s: &mut Session, plan: &Plan, objs: &List[Path], exe: &Path, announce: b
           case let Ok(ok) { runtimeFiles.push(ok.clone()); }
           case let Err(e) {
             _ = fs.removeFile(exe);
+            var needs = String();
             var m = 0usize;
             while m < pkg.libraries.len() {
-              if !isOsLibrary(pkg.libraries[m].view()) {
-                s.missing = cat("needs ", pkg.name.view(), ": ", name, ".dll is not found");
+              if needs.isEmpty() && !isOsLibrary(pkg.libraries[m].view()) {
+                needs = cat("needs ", pkg.name.view(), ": ", name, ".dll is not found");
               }
               m = m + 1usize;
             }
-            return Err[void, String](e.clone());
+            let why = e.clone();
+            s.missing <-> needs;
+            return Err[void, String](why);
           }
         }
         runtimeNames.push(String.from(name));
@@ -921,19 +924,21 @@ fn link(s: &mut Session, plan: &Plan, objs: &List[Path], exe: &Path, announce: b
     m <- again.view();
     // The first package that names a library the link could not find, the
     // packages taken dependencies first
+    var needs = String();
     i = 0usize;
-    while i < plan.order.len() && s.missing.isEmpty() {
+    while i < plan.order.len() && needs.isEmpty() {
       let pkg = &reg.packages[plan.units[*plan.order[i]].pkg];
       var j = 0usize;
       while j < pkg.libraries.len() {
         let lib = pkg.libraries[j].view();
-        if s.missing.isEmpty() && !isOsLibrary(lib) && saysMissing(attempt.said.view(), lib) {
-          s.missing = cat("needs ", pkg.name.view(), ": library ", lib, " is not found");
+        if needs.isEmpty() && !isOsLibrary(lib) && saysMissing(attempt.said.view(), lib) {
+          needs = cat("needs ", pkg.name.view(), ": library ", lib, " is not found");
         }
         j = j + 1usize;
       }
       i = i + 1usize;
     }
+    s.missing <-> needs;
     return Err[void, String](m);
   }
   let exeFolder = exe.parent();
