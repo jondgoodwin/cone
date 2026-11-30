@@ -634,24 +634,31 @@ static int castOwnerWidens(RefNode *from, RefNode *to) {
     return !(todcl->flags & SameSize) || itypeGetTypeDcl(from->perm) == (INode*)uniPerm;
 }
 
-// A written 'as' that makes a reference that writes, a borrow ('&mut', '&uni',
-// '&mut1') or an owner (a lock permission's too, since a borrow through it
-// writes), takes only what the reference converts to where it is written:
-// through any other type a store could put there a value the place does not
-// hold, while another view of it reads it as before. Beyond coercions, an owner
-// widens a variant to its enum where castOwnerWidens allows, and bytes are made
-// 'str' ('str' is Immutable, so nothing is stored through it). A read-only
-// reference is not asked.
+// Some written 'as' between references take only what the reference converts to
+// where it is written:
+// - one that makes an owner, whatever its permission: an owner releases what it
+//   holds as the type it names;
+// - one that makes a borrow that writes ('&mut', '&uni', '&mut1'; a lock
+//   permission's too): through any other type a store could put there a value
+//   the place does not hold, while another view of it reads it as before;
+// - one that makes a read-only borrow, where what is viewed, or what it is
+//   viewed as, holds an owner at any depth: a copy taken through the borrow
+//   would be an owner of a type the value is not.
+// Beyond coercions, an owner widens a variant to its enum where castOwnerWidens
+// allows, and bytes are made 'str' ('str' is Immutable, so nothing is stored
+// through it). Other read-only borrows are not asked (an SDL event viewed as its
+// kind).
 // (A recast the compiler builds, as a derived '==' narrows an enum, carries no
 // FlagWrittenAs and is not asked either.)
-static void castRefWriteCheck(CastNode *node, INode *fromtype, INode *totype) {
+static void castRefViewCheck(CastNode *node, INode *fromtype, INode *totype) {
     if (!(node->flags & FlagWrittenAs) || !castIsRefKind(fromtype) || !castIsRefKind(totype))
         return;
     RefNode *from = (RefNode*)fromtype;
     RefNode *to = (RefNode*)totype;
-    if (!permIsLock(to->perm) && !(permGetFlags(to->perm) & MayWrite))
-        return;
     int owner = itypeGetTypeDcl(to->region) != borrowRef;
+    int writes = permIsLock(to->perm) || (permGetFlags(to->perm) & MayWrite);
+    if (!owner && !writes && !itypeHoldsOwner(from->vtexp) && !itypeHoldsOwner(to->vtexp))
+        return;
     INode *srctype = ((IExpNode*)node->exp)->vtype;
     TypeCompare result = itypeMatches(node->typ, srctype, Coercion);
     if (result == EqMatch || result == CastSubtype)
@@ -670,8 +677,10 @@ static void castRefWriteCheck(CastNode *node, INode *fromtype, INode *totype) {
     itypeSpellCat(fromname, sizeof(fromname), srctype, 0);
     itypeSpellCat(toname, sizeof(toname), node->typ, 0);
     errorMsgNode(node->exp, ErrorAsTarget, owner
-        ? "`as` may not make '%s' from '%s': `as` makes an owner that writes only of what the reference converts to where it is written, or, widening an enum's variant to the enum, from a 'uni' owner or for an '@unsized' enum, since a store through any other could put there a value another holder does not expect. Reaching the value as another type needs `trust`, which is not built yet."
-        : "`as` may not make '%s' from '%s': `as` makes a writing borrow only of what the reference converts to where it is written, since a store through any other could put there a value the place does not hold. Reaching the value as another type needs `trust`, which is not built yet.",
+        ? "`as` may not make '%s' from '%s': `as` makes an owner only of what the reference converts to where it is written, or, widening an enum's variant to the enum, from a 'uni' owner or for an '@unsized' enum, since an owner releases what it holds as the type it names, and another holder may not expect what is stored through it. Reaching the value as another type needs `trust`, which is not built yet."
+        : writes
+        ? "`as` may not make '%s' from '%s': `as` makes a writing borrow only of what the reference converts to where it is written, since a store through any other could put there a value the place does not hold. Reaching the value as another type needs `trust`, which is not built yet."
+        : "`as` may not make '%s' from '%s': where either type holds an owner, `as` makes a borrow only of what the reference converts to where it is written, since a copy taken through it would be an owner of a type the value is not. Reaching the value as another type needs `trust`, which is not built yet.",
         toname, fromname);
 }
 
@@ -1122,7 +1131,7 @@ void castTypeCheck(TypeCheckState *pstate, CastNode *node) {
             lifeBrandsCoerce(((IExpNode*)node->exp)->vtype, node->typ, node->exp);
         // Last, so a cast already refused (a brand lost among them) says so alone
         if (errors == errsbefore)
-            castRefWriteCheck(node, fromtype, totype);
+            castRefViewCheck(node, fromtype, totype);
         return;
     }
 

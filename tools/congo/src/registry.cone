@@ -16,6 +16,7 @@ struct Package {
   pub gpu: bool;                // [package] targets names "gpu": it may be compiled for the GPU
   pub quiet: List[String];      // [package] quiet: tests that run alone, after all the others
   pub os: List[String];         // [package] os: the systems it claims; empty where not written: windows and linux
+  pub reaches: List[String];    // [package] reaches: the heavy packages its library may reach
 
   // What the build's tables are keyed by: a package's name, but for a lone
   // file, a program. Its module is named by its own 'mod' line and may be
@@ -41,7 +42,7 @@ struct Package {
 
 fn emptyPackage() Package {
   Package(String(), String(), String(), Path.from(""), Path.from(""),
-    false, List[String](), List[Path](), List[String](), false, List[String](), List[String]())
+    false, List[String](), List[Path](), List[String](), false, List[String](), List[String](), List[String]())
 }
 
 fn copyStrings(from: &List[String]) List[String] {
@@ -375,8 +376,8 @@ fn readManifest(file: &Path) Result[Package, String] {
   i = 0usize;
   while i < keys.len() {
     let key = keys[i].view();
-    if key != "name" && key != "version" && key != "output" && key != "targets" && key != "quiet" && key != "os" {
-      return manifestError(file, cat("'", key, "' is not a [package] key; the keys are name, version, output, targets, quiet and os"));
+    if key != "name" && key != "version" && key != "output" && key != "targets" && key != "quiet" && key != "os" && key != "reaches" {
+      return manifestError(file, cat("'", key, "' is not a [package] key; the keys are name, version, output, targets, quiet, os and reaches"));
     }
     i = i + 1usize;
   }
@@ -385,7 +386,7 @@ fn readManifest(file: &Path) Result[Package, String] {
   while i < names.len() {
     let parts = splitText(names[i].view(), '.');
     if parts.len() > 1usize && parts[0usize].equals("package") {
-      return manifestError(file, cat("'", parts[1usize].view(), "' is not a [package] key; the keys are name, version, output, targets, quiet and os"));
+      return manifestError(file, cat("'", parts[1usize].view(), "' is not a [package] key; the keys are name, version, output, targets, quiet, os and reaches"));
     }
     i = i + 1usize;
   }
@@ -438,6 +439,21 @@ fn readManifest(file: &Path) Result[Package, String] {
     }
     if !okOs {
       return manifestError(file, String.from("[package] os must be a list of the systems the package runs on, from \"windows\", \"linux\" and \"macos\", such as [\"windows\"]"));
+    }
+  }
+  if table.has("reaches") {
+    var okReaches = true;
+    match table.getStrings("reaches") {
+      case var Some(r) { pkg.reaches <-> r; }
+      case is None { okReaches = false; }
+    }
+    var k = 0usize;
+    while k < pkg.reaches.len() {
+      if !isConeName(pkg.reaches[k].view()) { okReaches = false; }
+      k = k + 1usize;
+    }
+    if !okReaches {
+      return manifestError(file, String.from("[package] reaches must be a list of package names, such as [\"sdl\"]"));
     }
   }
   if doc.root.has("link") {

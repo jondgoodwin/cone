@@ -55,13 +55,61 @@ struct Session {
   // (<name>.bc) in place of an object, and the link is preceded by conec's
   // ThinLTO link of them all (congo.py, LTO)
   pub lto: bool;
+  // Why the last link failed for want of a library, "needs <package>: ...",
+  // empty otherwise: 'congo test' skips such a program (congo.py's
+  // MissingLibrary)
+  pub missing: String;
 }
 
 fn newSession(repo: &Path, reg: Registry, out: &Path, mode: &str, defines: &List[String], useCache: bool, strip: bool,
     lto: bool) Session {
   Session(repo.clone(), reg, out.clone(), String.from(mode), Dict[String, Path](),
     Dict[String, Path](), List[String](), List[String](), Path.from(""), false, noLinkerYet(),
-    copyStrings(defines), useCache, strip, lto)
+    copyStrings(defines), useCache, strip, lto, String())
+}
+
+// The libraries every system has (congo.py's OS_LIBRARIES): one of these
+// missing is a broken toolchain, never a reason to skip
+fn isOsLibrary(name: &str) bool {
+  var low = String.from(name);
+  low.lowerAscii();
+  let l = low.view();
+  l == "ws2_32" || l == "ntdll" || l == "advapi32" || l == "shell32" || l == "synchronization" || l == "crypt32" || l == "dl"
+}
+
+// Does what a failed link said name this library as one it could not find?
+// link.exe's "cannot open [input ]file 'x.lib'", GNU ld's and gold's "cannot
+// find -lx", lld's "unable to find library -lx", Apple ld's "library not found
+// for -lx" and "library 'x' not found" (congo.py's MISSING_LIBRARY_RES)
+fn saysMissing(said: &str, lib: &str) bool {
+  var text = cat(said, "\n");
+  text.lowerAscii();
+  var low = String.from(lib);
+  low.lowerAscii();
+  let l = low.view();
+  let heard = text.view();
+  let quoted = cat("file '", l, ".lib'");
+  let apple = cat("library '", l, "' not found");
+  if heard.contains(quoted.view()) || heard.contains(apple.view()) { return true; }
+  var marks = List[String]();
+  marks.push(cat("cannot find -l", l));
+  marks.push(cat("unable to find library -l", l));
+  marks.push(cat("library not found for -l", l));
+  var i = 0usize;
+  while i < marks.len() {
+    var ends = List[String]();
+    ends.push(cat(marks[i].view(), ":"));
+    ends.push(cat(marks[i].view(), "\n"));
+    ends.push(cat(marks[i].view(), "\r"));
+    ends.push(cat(marks[i].view(), " "));
+    var j = 0usize;
+    while j < ends.len() {
+      if heard.contains(ends[j].view()) { return true; }
+      j = j + 1usize;
+    }
+    i = i + 1usize;
+  }
+  false
 }
 
 // The folder name of a build mode: an --lto build has a folder of its own
@@ -151,6 +199,7 @@ fn programNamedLikeAPackage(plan: &Plan, reg: &Registry, top: usize) bool {
 // there), and the program itself into a folder of its own, dest, then
 // linked. Answers the executable.
 fn buildProgram(s: &mut Session, file: &Path, dest: &Path) Result[Path, String] {
+  s.missing = String();
   var pkg = emptyPackage();
   match lonePackage(file) {
     case var Ok(ok) { pkg <-> ok; }
@@ -233,7 +282,7 @@ fn lonePackage(given: &Path) Result[Package, String] {
   }
   let folder = file.parent();
   Ok[Package, String](Package(name, String(), String.from("executable"), folder, file.clone(), true,
-    List[String](), List[Path](), List[String](), false, List[String](), List[String]()))
+    List[String](), List[Path](), List[String](), false, List[String](), List[String](), List[String]()))
 }
 
 // Write the package's build description into out and compile the package
@@ -803,7 +852,17 @@ fn link(s: &mut Session, plan: &Plan, objs: &List[Path], exe: &Path, announce: b
           case let Ok(ok) { runtimeFiles.push(ok.clone()); }
           case let Err(e) {
             _ = fs.removeFile(exe);
-            return Err[void, String](e.clone());
+            var needs = String();
+            var m = 0usize;
+            while m < pkg.libraries.len() {
+              if needs.isEmpty() && !isOsLibrary(pkg.libraries[m].view()) {
+                needs = cat("needs ", pkg.name.view(), ": ", name, ".dll is not found");
+              }
+              m = m + 1usize;
+            }
+            let why = e.clone();
+            s.missing <-> needs;
+            return Err[void, String](why);
           }
         }
         runtimeNames.push(String.from(name));
@@ -863,6 +922,23 @@ fn link(s: &mut Session, plan: &Plan, objs: &List[Path], exe: &Path, announce: b
         "): the linker looks for each in the folders [link] paths names, then in the folders the LIB environment variable lists";
     }
     m <- again.view();
+    // The first package that names a library the link could not find, the
+    // packages taken dependencies first
+    var needs = String();
+    i = 0usize;
+    while i < plan.order.len() && needs.isEmpty() {
+      let pkg = &reg.packages[plan.units[*plan.order[i]].pkg];
+      var j = 0usize;
+      while j < pkg.libraries.len() {
+        let lib = pkg.libraries[j].view();
+        if needs.isEmpty() && !isOsLibrary(lib) && saysMissing(attempt.said.view(), lib) {
+          needs = cat("needs ", pkg.name.view(), ": library ", lib, " is not found");
+        }
+        j = j + 1usize;
+      }
+      i = i + 1usize;
+    }
+    s.missing <-> needs;
     return Err[void, String](m);
   }
   let exeFolder = exe.parent();

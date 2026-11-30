@@ -204,6 +204,7 @@ output = "executable"
 | `output` | `"executable"` or `"library"`: what the package builds into |
 | `quiet` | a list of the package's test names (`quiet = ["pipeline"]`) that depend on timing and fail when the machine is loaded. `congo test` runs them last, one at a time, with nothing else running (below, "Testing a package"). Optional; each name must be a file in `tests/` |
 | `os` | the systems the package runs on, from `"windows"`, `"linux"` and `"macos"` (`os = ["windows"]`). Optional: `["windows", "linux"]` where it is not written. `congo test` on a system the list leaves out prints `<name>: skipped, [package] os is ...` as its Result line and runs nothing, counting it neither passed nor failed; the nightly Linux run lists such packages as skipped, with the comment above the `os` line as the reason; the library catalogue prints the systems beside each package; and `tools/platforms/package_platforms.py static` fails a package that claims Linux but has `@c(system)` externs with no `#os` guard, or imports a package that does not claim Linux |
+| `reaches` | the heavy packages the package's library may reach (`reaches = ["sdl", "vulkan"]`). Optional: none where it is not written. A heavy package is one whose `[link]` names a library not every system has (`sdl`, `tls`, `quic`, `llvmc`), and `vulkan` and `openxr`, which open a loader. The library is the `import` lines of `src/` and `gpu/`, followed through every package they name; tests and examples are not part of it. Congo checks only the form; `tools/platforms/package_platforms.py static` fails a package that reaches one it does not list, naming the chain of imports, and one that lists one it no longer reaches. Nothing is inherited: each package lists its own, and a package does not list itself. It switches nothing on or off |
 | `targets` | what the package may be compiled for: `"native"`, the machine Congo runs on, and `"gpu"`. `["native", "gpu"]` marks a library for the GPU, all of it (below, "Kernels for the GPU"); a package with GPU code beside the rest puts it in its `gpu/` folder instead, and names no target for it. Optional: `["native"]` where it is not written |
 
 A package that needs C libraries linked adds a `[link]` table (below, "C
@@ -945,6 +946,22 @@ so, and still builds its examples.
 
   A test whose `.exit` holds 77 is compared as any other (a test of `skip`
   itself).
+- **A test or example whose C library this machine lacks** is skipped, never
+  passed: where the link of one fails because the linker cannot find a library
+  that a package of the program names in `[link]` (or, on Windows, a DLL it
+  names in `runtime` is nowhere), `congo test` prints it with the package and
+  library and counts it as skipped. The libraries every system has (`ws2_32`,
+  `ntdll`, `advapi32`, `shell32`, `synchronization`, `crypt32`, `dl`) are not
+  excused: one of those missing fails as any link does. So a machine without
+  SDL3 still runs every test that does not link it. `vulkan` and `openxr` link
+  nothing and open their loader at run time, so nothing is skipped for them
+  here. `congo build` and `congo run` fail as before.
+
+  ```
+          test window ... skipped (needs sdl: SDL3.dll is not found)
+       example clear ... skipped (needs sdl: SDL3.dll is not found)
+        Result gpu: 9 tests: 8 passed, 0 failed, 1 skipped (needs sdl: SDL3.dll is not found); 3 examples: 2 built, 0 failed to build, 1 skipped (needs sdl: SDL3.dll is not found)
+  ```
 
 ### Writing checks with `testing`
 

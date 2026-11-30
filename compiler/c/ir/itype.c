@@ -2013,6 +2013,71 @@ static int itypeHoldsWalk(INode *type, HoldsWalk walk) {
     return holds;
 }
 
+// Is there an owner in what a value of this type is made of or reaches: a
+// reference into a region, whatever its permission, in a field, variant,
+// element or tuple part, or behind a reference or a pointer (a collection keeps
+// its elements behind one)? Core's Erased may hold anything, so it does.
+static int itypeHoldsOwnerAt(INode *type, ItypeSeen *seen) {
+    if (type == NULL)
+        return 0;
+    INode **nodesp;
+    uint32_t cnt;
+    switch (type->tag) {
+    case NameUseTag:
+        return isTypeNode(type) ? itypeHoldsOwnerAt(itypeGetTypeDcl(type), seen) : 0;
+    case AliasDclTag:
+        return itypeHoldsOwnerAt(((AliasDclNode *)type)->target, seen);
+    case RefTag:
+    case ArrayRefTag:
+    case VirtRefTag: {
+        RefNode *ref = (RefNode *)type;
+        if (itypeGetTypeDcl(ref->region) != borrowRef)
+            return 1;
+        return itypeHoldsOwnerAt(ref->vtexp, seen);
+    }
+    case PtrTag:
+        return itypeHoldsOwnerAt(((StarNode *)type)->vtexp, seen);
+    case ArrayTag:
+        return itypeHoldsOwnerAt(arrayElemType(type), seen);
+    case TTupleTag:
+        for (nodesFor(((TupleNode *)type)->elems, cnt, nodesp)) {
+            if (itypeHoldsOwnerAt(*nodesp, seen))
+                return 1;
+        }
+        return 0;
+    case StructTag: {
+        if (coreIsErased(type))
+            return 1;
+        if (!itypeSeenAdd(seen, type))
+            return 0;
+        StructNode *strnode = (StructNode *)type;
+        for (nodelistFor(&strnode->fields, cnt, nodesp)) {
+            if (itypeHoldsOwnerAt(((IExpNode *)*nodesp)->vtype, seen))
+                return 1;
+        }
+        // An enum or a closed trait holds whichever of its variants the value is
+        if (strnode->derived) {
+            for (nodesFor(strnode->derived, cnt, nodesp)) {
+                if (itypeHoldsOwnerAt(*nodesp, seen))
+                    return 1;
+            }
+        }
+        INode *elem = structGcTraceElementsElem(strnode);
+        return elem != NULL && itypeHoldsOwnerAt(elem, seen);
+    }
+    default:
+        return 0;
+    }
+}
+
+int itypeHoldsOwner(INode *type) {
+    ItypeSeen seen;
+    itypeSeenInit(&seen);
+    int holds = itypeHoldsOwnerAt(type, &seen);
+    itypeSeenFree(&seen);
+    return holds;
+}
+
 int itypeHoldsCollected(INode *type) {
     return itypeHoldsWalk(type, HoldsWalkCollected);
 }
