@@ -3670,6 +3670,11 @@ static void pwShapeCall(FnCallNode *call, FnDclNode *meth, Place *recvpl, PathSe
         int ru = recvunique;
         if (local && meth && loanShapeReaches(loan, &recvreach))
             ru = 0;
+        // So too the receiver '*u' where the view was taken through a borrow of 'u'
+        // ('&(**r)[0]' for 'r = &u'): the name 'u' is a second way to what it is into,
+        // wherever that is, which a 'uni' reference's own name would not otherwise be
+        if (meth && recvpl && recvpl->deref && loanShapeWayBorrows(loan, recvpl->var))
+            ru = 0;
         VarDclNode *mine[3];
         int nmine = loanShapeRootVars(loan, mine);
         // An owner lent as the receiver of its own method is asked as any argument is: what the

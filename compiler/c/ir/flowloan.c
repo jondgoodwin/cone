@@ -3254,6 +3254,19 @@ int loanShapeCallerOnly(uint32_t id) {
     return 1;
 }
 
+// Was a marked loan's borrow taken through a borrow of the variable 'var' itself, so that
+// what the reference in 'var' points at is where the loan points?
+int loanShapeWayBorrows(uint32_t id, uint32_t var) {
+    Loan *l = &loans[id];
+    PathSet *way = l->source ? loans[l->source].way : l->way;
+    for (uint32_t i = 0; way && i < way->cnt; ++i) {
+        Loan *h = &loans[loanOf(way->ids[i])];
+        if (h->kind != LoanCaller && h->place.var == var && !h->place.deref)
+            return 1;
+    }
+    return 0;
+}
+
 int loanShapeApartFrom(uint32_t id, const LoanReach *r) {
     Loan *l = &loans[id];
     Place *p = loanShapePlace(l);

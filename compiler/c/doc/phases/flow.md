@@ -2099,7 +2099,10 @@ view is left dangling.
   and its place is reached through a shared path (`recvunique` is false: a local,
   or a place reached through `uni` references only, has no other name, but for a
   loan that points into that local, which the receiver then reaches: it is the
-  loan's other name): layer 2
+  loan's other name. Nor is a receiver `*u` where
+  the view was taken through a borrow of `u` itself (`&(**r)[0]` for `r = &u`,
+  `loanShapeWayBorrows`), since `r` reaches what the view is into beside the name
+  `u`): layer 2
   reads the method's body (`shapeParamReshapes`, `SiModeField` of `siAsk`), which
   reshapes when it, or anything it calls, (a) writes any field of what `self` points at
   (the same engine as the inference of a shape-changing type, asked for any field

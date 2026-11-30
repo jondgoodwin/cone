@@ -463,6 +463,9 @@ void *loanUnseen(uint32_t loan);
 // Is this a loan into a value that changes shape, marked so or marked once another
 // name for it is met?
 int loanShapeMayMark(uint32_t loan);
+
+// Was the loan's borrow taken through a borrow of the variable 'var' itself?
+int loanShapeWayBorrows(uint32_t loan, uint32_t var);
 // A view through a reference ('*r', '**m') not marked as it was made, marked for the shape
 // check once the reference has another name: one loan, or each a value points at; and the
 // call that says a variable's own storage is lent writably
