@@ -2272,10 +2272,23 @@ view is left dangling.
     loan that points only into locals is asked only by a death that carries a loan of one;
   - the callee's record, in the type modes (`siDeathNode`, and a parameter taken by value, at the
     body's end), whether or not the value is later moved away: an over-refusal where it is.
-  Only a borrow into a global is asked so far (the global modes): code the type does not show, an
+  What is asked of a death's `final` (`reshapeDeathChanges`) is what `reshapeCallBody` asks of a
+  call handed a value the function owns whole: where the dying value reaches the container beyond its
+  own storage (`reshapeBeyondOwn`: its fields, elements, what it owns uniquely and a collection's
+  own block are its own), whether the `final` reshapes one (`shapeTypeReshapes`), an unreadable
+  one, or a trait as the container, being taken to; else whether it does so through a global. Code
+  the type does not show is asked as a mutable virtual call is: refused where the reference reaches
+  the container. So a `List`'s own death reshapes nothing by itself, and its elements' `final`s
+  count. In the callee's record a death counts as a local lent whole does (`siCallType`): only past
+  a shared `mut` owner or a writable borrow. The loan the dying value itself carries goes with it:
+  the refusal is pended on what else holds it (a `drain` putting its list back is accepted).
+  A borrow into a global (the global modes) is asked besides: code the type does not show, an
   unreadable function, an `extern` one handed anything callable, or one that writes the global's
   type (`shapeTypeWritesGlobal`). A collection gives its block back through a region's `&fn`, so its
-  death is such code.
+  death is such code. A region's hooks are asked of global borrows only. `shapeKeepsVia` holds the
+  `final`s a value's death runs to what its methods are held to.
+  Not asked: an arena's death, whose recorded finalizers no type shows (outside the global modes);
+  `:=`, which releases nothing where it stands.
 
 **A reference variable lent writably is a second name** for what the reference borrows. A view through
 a reference that is frozen rather than marked -- into `*r` of a `&uni`, or of a `&mut` nothing else

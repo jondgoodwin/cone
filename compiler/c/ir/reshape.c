@@ -1006,14 +1006,36 @@ typedef struct {
     INode *owner;
     int local;
     int globalview;
+    int hook;       // a region's hook: handed no value of the caller's, so asked of globals alone
     ReshapeVerdict *verdict;
 } ReshapeDying;
+
+// Would a call of 'fn' handed the dying 'self' reshape the collection, as reshapeCallBody asks:
+// through what the value reaches beyond its own storage, or else through a global
+static int reshapeDeathChanges(ShapeDeath *death, ReshapeDying *d) {
+    FnDclNode *fn = death->final;
+    // An owning virtual reference holds only global borrows, and a shared 'mut' owner or a
+    // global it names may be anything: as a mutable virtual call is asked
+    if (death->kind == DeathVirtual)
+        return (reshapeReachOwnerMode(death->self, d->cont, d->owner, 1, d->local) & (ReachBorrowed | ReachVirtual)) != 0;
+    // A generator's frame is walked as the locals it holds (shapeEachDeath)
+    if (death->kind == DeathFrame)
+        return 0;
+    if (reshapeDeathReaches(death->self, d->cont, d->owner, d->local))
+        return !siVisible(fn) || rcIsVirtualCont(d->cont) || shapeTypeReshapes(fn, d->cont, 1);
+    return siVisible(fn) && reshapeGlobalsReach(d->cont) && shapeTypeReshapes(fn, d->cont, 0);
+}
 
 // One piece of code a death runs, asked as a written call of it would be, with the
 // dying value as what it is handed
 static int reshapeDeathAsk(ShapeDeath *death, void *vd) {
     ReshapeDying *d = (ReshapeDying *)vd;
     FnDclNode *fn = death->final;
+    if (!d->hook && reshapeDeathChanges(death, d)) {
+        d->verdict->why = ReshapeDeath;
+        d->verdict->callee = fn;
+        return 1;
+    }
     if (!d->globalview)
         return 0;
     // As reshapeCallWritesGlobal asks a written call: code the type does not show may
@@ -1027,14 +1049,14 @@ static int reshapeDeathAsk(ShapeDeath *death, void *vd) {
 }
 
 int reshapeDeath(INode *type, INode *cont, INode *owner, int local, int globalview, ReshapeVerdict *verdict) {
-    ReshapeDying dying = { cont, owner, local, globalview, verdict };
+    ReshapeDying dying = { cont, owner, local, globalview, 0, verdict };
     verdict->why = ReshapeNot;
     verdict->callee = NULL;
     return shapeEachDeath(type, reshapeDeathAsk, &dying);
 }
 
 int reshapeHook(INode *reftype, int copy, INode *cont, int globalview, ReshapeVerdict *verdict) {
-    ReshapeDying dying = { cont, NULL, 0, globalview, verdict };
+    ReshapeDying dying = { cont, NULL, 0, globalview, 1, verdict };
     verdict->why = ReshapeNot;
     verdict->callee = NULL;
     return shapeEachHook(reftype, copy, reshapeDeathAsk, &dying);

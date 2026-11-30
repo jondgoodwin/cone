@@ -639,6 +639,36 @@ fn fieldOfElem(l: &amp;mut List[Pt]) i64 {
 		1426), though a call in the same position is told that a field of another struct is another value
 		(<a href="#reshape">above</a>).</p>
 
+	<h3 id="releases">A <span class="pre">final</span> that runs with no call</h3>
+	<p>A value's death runs its <span class="pre">final</span>, and those of what it holds, with no call in the source. It is
+		asked what a written call of that <span class="pre">final</span> would be asked, handed the dying value: where the
+		value is stored over (<span class="pre">=</span>; not <span class="pre">:=</span>, which hands it back, nor a swap), where
+		its scope ends, where a temporary or a <span class="pre">_</span> target dies, where a parameter taken by value ends in
+		a callee, where an owner's last count goes, and at <span class="pre">mem.finalize</span>, as a collection's
+		<span class="pre">clear</span> and its own death run over its elements. What the dying value holds by value, or owns
+		uniquely, and a collection's own block, are its own; what it reaches through a borrow, a shared owner or a virtual
+		reference is asked. A collection's own death reshapes nothing by itself, a <span class="pre">final</span> that only
+		reads is accepted, and so is a death after the borrow's last use. An owning virtual reference's finalizer is not
+		known, and is asked as a mutable virtual call is:</p>
+<pre>
+struct Guard {
+  r: &amp;mut List[i32];
+  fn final(self: &amp;uni) { r.push(7); }
+}
+struct Ctx {
+  items: &amp;mut List[i32];
+  other: &amp;mut List[i32];
+  g: Guard;
+
+  fn peek(self: &amp;mut) {
+    let v = &amp;(*items)[0usize];
+    g = Guard(other);       // Error 1339: releasing the old Guard runs its final, which pushes
+    printInt(i64.from(*v));
+  }
+}
+</pre>
+	<p>The compiler does not ask what an arena's death runs: the values it holds are in none of its types.</p>
+
 	<h3 id="owners">An owner stored over</h3>
 	<p>The same rule covers what an owning reference (<span class="pre">Uni</span>, <span class="pre">Rc</span>,
 		<span class="pre">Arc</span>, or a region a program declares) owns. Storing over an owner frees what it points at, as
@@ -1100,13 +1130,10 @@ struct Tcb { pub task: Rc[mut, Runner + ShapeKeeping]; }          // Error 1500 
 		marked <a href="#shapekeeping"><span class="pre">+ ShapeKeeping</span></a>. A method called on the borrow itself (an
 		element, or the payload of an <a href="#enums">enum's variant</a>, of a global) is asked as any call is. A global
 		that is <span class="pre">let</span> cannot change, so a borrow into it is not asked.</p>
-<p>A <span class="pre">final</span> that runs with no call in the source is asked as a written call of it would be:
-		where a value's scope ends, where it is stored over, where a temporary or a <span class="pre">_</span> target dies,
-		where a parameter taken by value ends in a callee, where an owner's last count goes, and at
-		<span class="pre">mem.finalize</span>. So are a region's <span class="pre">alloc</span>, <span class="pre">init</span> and
-		<span class="pre">aliasRef</span> where a reference is made or copied. A collection gives its block back through its
-		region's function reference, which the compiler cannot see into, so a collection that dies while a borrow into a
-		global is still to be used is refused.</p>
+<p>A <a href="#releases"><span class="pre">final</span> that runs with no call</a> in the source is asked as a call is, and
+		so are a region's <span class="pre">alloc</span>, <span class="pre">init</span> and <span class="pre">aliasRef</span> where a
+		reference is made or copied. A collection gives its block back through its region's function reference, which the
+		compiler cannot see into, so a collection that dies while a borrow into a global is still to be used is refused.</p>
 <pre>
 struct Item { label: String; }
 struct Ed {

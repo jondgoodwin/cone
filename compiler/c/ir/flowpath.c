@@ -378,6 +378,7 @@ typedef struct {
     INode *type;
     PathSet *holds;
 } PwDyingTemp;
+static int pwKeepsOld = 0;      // storing for ':=', which releases nothing
 static PwDyingTemp *dyings = NULL;
 static uint32_t ndyings = 0;
 static uint32_t dyingcap = 0;
@@ -4010,8 +4011,10 @@ static void pwShapeReleased(INode *site, INode *type, int hook, PathSet *holds) 
         }
         if (!answer)
             continue;
+        // The dying value's own borrow dies with it: asked of what else holds the loan,
+        // which the caller has taken the value out of ('drain' putting its list back)
         Name *name = pwReleaseName(verdict.callee);
-        if (pathSetHasLoan(holds, loan) || loanShapeInFlight(loan))
+        if (loanShapeInFlight(loan))
             loanShapeNow(site, loan, verdict.why, name);
         else
             loanShapePend(site, loan, verdict.why, name);
@@ -5737,8 +5740,8 @@ static void pwStore(INode **lvalp, PathSet *holds, INode **rvalp, uint32_t fligh
         if (pathLoans && loanShapeCount())
             pwShapeStore(*lvalp, &pl);
         // The value it holds is released as it is stored over
-        if (!((*lvalp)->flags & FlagFirstAssign) && pwHoldsDying(index))
-            pwShapeReleased(*lvalp, var->vtype, PwDeath, pathVars[index].holds);
+        int dies = !pwKeepsOld && !((*lvalp)->flags & FlagFirstAssign) && pwHoldsDying(index);
+        PathSet *held = pathVars[index].holds;
         if (pathVars[index].holder) {
             pwHolderDies(index);
             pathSetFacts(index, pathSetWithoutThrough(holds, index), NULL);
@@ -5748,6 +5751,10 @@ static void pwStore(INode **lvalp, PathSet *holds, INode **rvalp, uint32_t fligh
         // live mark on it is dropped (pwSeam)
         else if (pathVars[index].pending)
             pathSetFacts(index, pathVars[index].holds, NULL);
+        // (asked once it holds the new value, which may borrow what the old one's
+        // death frees)
+        if (dies)
+            pwShapeReleased(*lvalp, var->vtype, PwDeath, held);
         // What it held is released here, if it held anything; now it holds its value
         if (pathVars[index].tracked) {
             dropStore(index, *lvalp, rvalp);
@@ -5781,7 +5788,7 @@ static void pwStore(INode **lvalp, PathSet *holds, INode **rvalp, uint32_t fligh
     if (pathLoans && loanShapeCount()) {
         pwShapeStore(*lvalp, &pl);
         // ('*self = value' filling an init's self releases nothing)
-        if (!((*lvalp)->tag == DerefTag && ((*lvalp)->flags & FlagFirstAssign))
+        if (!pwKeepsOld && !((*lvalp)->tag == DerefTag && ((*lvalp)->flags & FlagFirstAssign))
                 && shapeDeathRuns(((IExpNode *)*lvalp)->vtype))
             pwShapeReleased(*lvalp, ((IExpNode *)*lvalp)->vtype, PwDeath, pwPlaceHolds(&pl, *lvalp));
     }
@@ -5837,6 +5844,9 @@ static uint32_t pwCompoundPlace(INode *lval) {
 static PathSet *pwAssign(AssignNode *node) {
     uint32_t compound = pwCompoundPlace(node->lval);
     PathSet *holds = pwValue(&node->rval, 1);
+    // ':=' releases nothing: what is stored over is the assignment's value, released
+    // where that dies
+    pwKeepsOld = node->assignType == LeftAssign;
     if (compound) {
         loanUseCompound(compound, node->lval);
         pathSetFacts(compound, NULL, NULL);
@@ -5881,6 +5891,7 @@ static PathSet *pwAssign(AssignNode *node) {
         if (narrowed)
             pwNarrowName((INode *)node, narrowed, 0);
     }
+    pwKeepsOld = 0;
     return holds;
 }
 
@@ -6084,11 +6095,9 @@ static void pwScopeEnd(uint32_t from) {
     for (uint32_t i = ndecls; i > from; --i) {
         uint32_t index = decls[i - 1];
         PathVar *pv = &pathVars[index];
-        // Its value dies here
-        if (pwHoldsDying(index)) {
-            pwShapeReleased((INode *)pv->var, pv->var->vtype, PwDeath, pv->holds);
-            pv = &pathVars[index];
-        }
+        // Its value dies here: asked once the variable holds nothing
+        int dies = pwHoldsDying(index);
+        PathSet *held = pv->holds;
         if (pv->holder && (pv->holds || pv->pending)) {
             pwHolderDies(index);
             pathSetFacts(index, NULL, NULL);
@@ -6097,6 +6106,11 @@ static void pwScopeEnd(uint32_t from) {
             pathLogVar(index);
             pv->holds = NULL;
             pv->pending = NULL;
+        }
+        if (dies) {
+            VarDclNode *var = pathVars[index].var;
+            pwShapeReleased((INode *)var, var->vtype, PwDeath, held);
+            pv = &pathVars[index];
         }
         if (pv->loans) {
             Place pl = { index, 0, 0 };
