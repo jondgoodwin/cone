@@ -11,6 +11,7 @@ mod shutdownwithdraw;
 import testing use *;
 import actors;
 import time use Duration;
+import thread;
 import cancelgroups use CancelGroup;
 
 let heard: Atomic[u64];
@@ -116,12 +117,23 @@ fn main() i32 {
   nested.cancel();
   settled(20100u64);
 
+  // a cancel that comes between the await and the wait's parking: the start is
+  // held there by the seam, and the wait is then never parked
+  actors.testHoldWait(300i64);
+  let held = CancelGroup.make();
+  startWaiters(&held, 1u64);
+  while !actors.testWaitHeld() {
+    thread.sleep(Duration.fromMillis(1i64));
+  }
+  held.cancel();
+  settled(20101u64);
+
   expect(!actors.isShutdownRequested(), "never asked");
   actors.requestShutdown();
   expect(actors.waitUntilIdleFor(Duration.fromSeconds(40i64)), "idle after the request");
   actors.waitQuiet();
   expectUInt(heard.load(), 1u64, "the plain wait stayed and was answered");
-  expectUInt(finalized.load(), 20101u64, "and then its actor was let go");
+  expectUInt(finalized.load(), 20102u64, "and then its actor was let go");
   finalAll();
   done()
 }

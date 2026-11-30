@@ -6152,6 +6152,8 @@ fn @initpure init() {
   shutLock = sync.Mutex.make();
   shutWaits = Atomic[usize].of(0usize);
   answersHoldMs = Atomic[i64].of(0i64);
+  waitHoldMs = Atomic[i64].of(0i64);
+  waitHeld = Atomic[u64].of(0u64);
   startOnce = sync.Once.make();
   envOnce = sync.Once.make();
   floorBytes = Atomic[usize].of(defaultFloor);
@@ -6675,10 +6677,34 @@ fn answersHold() {
   }
 }
 
+// TEST-ONLY seam (row 863), not for programs (public only because Cone has no test-only visibility): the next
+// wait's start is held for 'ms' milliseconds before it parks, as a worker descheduled there would be, once.
+// testWaitHeld says it has reached the hold
+let waitHoldMs: Atomic[i64];
+let waitHeld: Atomic[u64];
+
+pub fn testHoldWait(ms: i64) {
+  waitHoldMs.store(ms);
+}
+
+pub fn testWaitHeld() bool {
+  waitHeld.load() != 0u64
+}
+
+fn waitHold() {
+  let ms = waitHoldMs.load();
+  if ms != 0i64 {
+    waitHoldMs.store(0i64);
+    waitHeld.store(1u64);
+    thread.sleep(time.Duration.fromMillis(ms));
+  }
+}
+
 // A wait's start: parked in the list; or, the request made, answered at once;
 // or, its wrapper woken by a cancel already, dropped
 fn shutStart(ctx: *u8, rp: Reply) {
   var r = rp;
+  waitHold();
   shutLock.lock();
   if (shutPhase.load() & shutRequested) != 0u32 {
     shutLock.unlock();
