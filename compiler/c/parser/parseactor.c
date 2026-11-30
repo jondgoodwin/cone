@@ -732,9 +732,6 @@ static void parseActorRuntimeFind(ModuleNode *actorsmod) {
     // 'await' may wait for (actorFutureCall, awaitFuture)
     INode *future = namespaceFind(&actorsmod->namespace, nametblFind("Future", 6));
     actorFuture = future && future->tag == StructTag ? (StructNode *)future : NULL;
-    // What an async generator's step is handed (await.c, awaitStep)
-    INode *wake = namespaceFind(&actorsmod->namespace, nametblFind("StepWake", 8));
-    actorStepWake = wake && wake->tag == StructTag ? (StructNode *)wake : NULL;
 }
 
 // The actors package an async generator's module imports, bound under 'bound', a
@@ -745,7 +742,7 @@ int parseActorForGenerator(ParseState *parse, INode *at, Name *bound) {
     if (namespaceFind(&mod->namespace, bound))
         return 1;
     ModuleNode *actorsmod = parseActorFindImport(mod->imports, "actors");
-    if (actorsmod == NULL || namespaceFind(&actorsmod->namespace, nametblFind("StepWake", 8)) == NULL) {
+    if (actorsmod == NULL || namespaceFind(&actorsmod->namespace, nametblFind("AsyncIterator", 13)) == NULL) {
         errorMsgNode(at, ErrorActorRuntime,
             "An async generator runs on the actors package, which module %s does not import: write 'import actors;' after the 'mod' line.",
             &mod->namesym->namestr);

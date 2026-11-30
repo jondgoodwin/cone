@@ -2118,7 +2118,12 @@ the start and again after each `yield`, so generation needs one thing more: a ca
 a finished generator runs no body, and the done block finalizes the parameter.
 
 **An async generator** (`async fn ... yields`, `GenInfo.isasync`) has a hidden last
-parameter of `next`, `*actors.StepWake`, which only an `await` fills. Its `await`s
+parameter of `next`, which only an `await` fills. No source writes it: name
+resolution appends it, a `*u8` under a name no source spells, to the `next` of the
+`actors` traits `AsyncIterator` and `AsyncTwoWayGenerator` and of every type whose
+`is` list names one, a generator's struct among them (`actorStepParmAdd`), so that
+every implementer has the same signature and a call of any is a step
+(`awaitIsStepCall`). A hand-written one ignores it and never waits. Its `await`s
 are seams of the same state machine as its `yield`s: they share the state numbers,
 the frame's plan and the drop switch (`yieldSeamVars`, `yieldSeamNo`). The wake is a
 struct only generation knows (`genlawait.c`, `genlWakeType`): the walker's actor

@@ -324,9 +324,9 @@ AwaitNode *awaitParNew(TypeCheckState *pstate, INode *lexnode) {
 }
 
 // The type of the hidden last parameter of the function a call is of, where it
-// is an async generator's step: a pointer to the actors package's StepWake
+// is an async generator's step (actor.h, actorStepWakeName)
 static INode *awaitStepParm(FnCallNode *call) {
-    if (actorStepWake == NULL || call->objfn == NULL || !isExpNode(call->objfn) || ((IExpNode *)call->objfn)->vtype == NULL)
+    if (call->objfn == NULL || !isExpNode(call->objfn) || ((IExpNode *)call->objfn)->vtype == NULL)
         return NULL;
     INode *type = itypeGetTypeDcl(((IExpNode *)call->objfn)->vtype);
     if (type->tag == RefTag || type->tag == PtrTag || type->tag == VirtRefTag)
@@ -336,11 +336,10 @@ static INode *awaitStepParm(FnCallNode *call) {
     Nodes *parms = ((FnSigNode *)type)->parms;
     if (parms->used < 2)
         return NULL;
-    INode *last = ((VarDclNode *)nodesGet(parms, parms->used - 1))->vtype;
-    INode *ptr = last ? itypeGetTypeDcl(last) : NULL;
-    if (ptr == NULL || ptr->tag != PtrTag || itypeGetTypeDcl(((StarNode *)ptr)->vtexp) != (INode *)actorStepWake)
+    VarDclNode *last = (VarDclNode *)nodesGet(parms, parms->used - 1);
+    if (last->tag != VarDclTag || last->namesym != actorStepWakeName())
         return NULL;
-    return last;
+    return last->vtype;
 }
 
 int awaitIsStepCall(FnCallNode *call) {

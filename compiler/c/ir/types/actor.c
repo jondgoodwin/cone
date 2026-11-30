@@ -30,7 +30,71 @@ char *actorRuntimeNames[ActorRtCount] = {
 StructNode *actorAwaitable = NULL;
 StructNode *actorFuture = NULL;
 INode *actorAwaitOperand = NULL;
-StructNode *actorStepWake = NULL;
+
+// ---- The step of an async generator -------------------------------------------
+//
+// 'next' of what declares the actors package's AsyncIterator or
+// AsyncTwoWayGenerator takes, after what is written, the wake the 'await' that
+// takes the step hands it: where its walker may be woken. No source writes it or
+// can name it. A generator's body reads it; a hand-written 'next' ignores it,
+// and so never waits
+
+Name *actorStepWakeName() {
+    static Name *name = NULL;
+    if (name == NULL)
+        name = nametblPrivate("wake'", 5);
+    return name;
+}
+
+// Is this the actors package's AsyncIterator or AsyncTwoWayGenerator itself?
+static int actorIsStepTrait(INode *dcl) {
+    if (dcl == NULL || dcl->tag != StructTag || !(dcl->flags & TraitType))
+        return 0;
+    char *name = &((StructNode *)dcl)->namesym->namestr;
+    if (strcmp(name, "AsyncIterator") != 0 && strcmp(name, "AsyncTwoWayGenerator") != 0)
+        return 0;
+    ModuleNode *mod = dclInfoGetModule(dcl);
+    return mod && mod->namesym && strcmp(&mod->namesym->namestr, "actors") == 0;
+}
+
+// Does an 'is' entry, name resolved, name one of them: 'actors.AsyncIterator[T]'?
+int actorNamesStepTrait(INode *typeexp) {
+    if (typeexp && typeexp->tag == FnCallTag)
+        typeexp = ((FnCallNode *)typeexp)->objfn;
+    return typeexp && isNameUseNode(typeexp) && actorIsStepTrait((INode *)((NameUseNode *)typeexp)->dclnode);
+}
+
+// Give each 'next' of the trait itself, or of a type declaring it
+// ('implements'), its wake. The methods are name resolved
+void actorStepParmAdd(StructNode *node, int implements) {
+    if (!implements && !actorIsStepTrait((INode *)node))
+        return;
+    INode **nodesp;
+    uint32_t cnt;
+    for (nodelistFor(&node->nodelist, cnt, nodesp)) {
+        FnDclNode *fn = (FnDclNode *)*nodesp;
+        if (fn->tag != FnDclTag || !(fn->flags & FlagMethFld) || fn->vtype->tag != FnSigTag
+            || (fn->namesym != nextName && fn->overloadsym != nextName))
+            continue;
+        FnSigNode *sig = (FnSigNode *)fn->vtype;
+        if (sig->parms->used == 0
+            || ((VarDclNode *)nodesGet(sig->parms, sig->parms->used - 1))->namesym == actorStepWakeName())
+            continue;
+        VarDclNode *wake = newVarDclNode(actorStepWakeName(), VarDclTag, (INode *)immPerm);
+        inodeLexCopy((INode *)wake, (INode *)fn);
+        StarNode *type = newStarNode(PtrTag);
+        inodeLexCopy((INode *)type, (INode *)fn);
+        type->vtexp = (INode *)u8Type;
+        wake->vtype = (INode *)type;
+        NullLitNode *null = newNullLitNode();
+        inodeLexCopy((INode *)null, (INode *)fn);
+        wake->value = (INode *)null;
+        wake->scope = 1;
+        wake->index = (uint16_t)sig->parms->used;
+        wake->flowtempflags |= VarInitialized;
+        nodesAdd(&sig->parms, (INode *)wake);
+    }
+}
 
 // The one type argument of 'type', where it is an instance of 'generic'
 static INode *actorInstanceArg(StructNode *generic, INode *type) {
