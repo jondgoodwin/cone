@@ -101,10 +101,17 @@ static INode *eachBreakIf(INode *cond, BlockNode *loop, BlockNode *elseblk, INod
 //   { let m = cursor.next();
 //     if m is Some { let s = [Some]m; s } else if m is None { break } }
 // 'scope' is that block's.
-static INode *eachNextItem(INode *cursor, BlockNode *loop, BlockNode *elseblk, uint16_t scope, INode *lexnode) {
+static INode *eachNextItem(INode *cursor, BlockNode *loop, BlockNode *elseblk, uint16_t scope, int awaited, INode *lexnode) {
     BlockNode *blk = newBlockNode();
     inodeLexCopy((INode*)blk, lexnode);
-    VarDclNode *matched = eachVar(immPerm, (INode*)eachCall(cursor, nextName, lexnode), scope, lexnode);
+    INode *step = (INode*)eachCall(cursor, nextName, lexnode);
+    if (awaited) {
+        AwaitNode *wait = newAwaitNode();
+        inodeLexCopy((INode*)wait, lexnode);
+        wait->exp = step;
+        step = (INode*)wait;
+    }
+    VarDclNode *matched = eachVar(immPerm, step, scope, lexnode);
     nodesAdd(&blk->stmts, (INode*)matched);
 
     // The 'is' test and the conversion binding the variable share one type node,
@@ -473,6 +480,11 @@ void eachLower(TypeCheckState *pstate, BlockNode *outer) {
     int isarray = base->tag == ArrayTag;
     int hasnext = !isslice && !isarray && eachHasMethod(base, nextName);
     GenInfo *gen = hasnext && yieldAny() ? yieldGenOfStruct(base) : NULL;
+    if ((outer->flags & FlagEachAwait) && !hasnext) {
+        errorMsgNode(src, ErrorEachItem,
+            "'await each' walks an async generator, which has a 'next' of its own: write 'each' for anything else.");
+        return;
+    }
     if (gen && gen->twoway) {
         errorMsgNode(src, ErrorEachItem,
             "'each' passes its cursor no input, and a two-way generator's 'next' needs one: walk it with a loop that calls 'next' with each input and matches the Option it answers.");
@@ -735,7 +747,7 @@ void eachLower(TypeCheckState *pstate, BlockNode *outer) {
         nodesAdd(&outer->stmts, (INode*)cursordcl);
         cursor = eachUse(cursordcl, lexnode);
     }
-    INode *nextitem = eachNextItem(cursor, loop, elseblk, (uint16_t)(scope + 2), lexnode);
+    INode *nextitem = eachNextItem(cursor, loop, elseblk, (uint16_t)(scope + 2), (outer->flags & FlagEachAwait) != 0, lexnode);
     if (copyitem != NULL && copyitem->tag == RefTag && nvars == 1)
         nextitem = eachDeref(nextitem, lexnode);
     if (copyitem != NULL && copyitem->tag == TTupleTag && nvars == 1) {

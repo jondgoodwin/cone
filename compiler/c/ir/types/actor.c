@@ -30,6 +30,7 @@ char *actorRuntimeNames[ActorRtCount] = {
 StructNode *actorAwaitable = NULL;
 StructNode *actorFuture = NULL;
 INode *actorAwaitOperand = NULL;
+StructNode *actorStepWake = NULL;
 
 // The one type argument of 'type', where it is an instance of 'generic'
 static INode *actorInstanceArg(StructNode *generic, INode *type) {

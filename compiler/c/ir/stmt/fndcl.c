@@ -817,14 +817,20 @@ void fnDclBodyCheck(TypeCheckState *pstate, FnDclNode *fnnode, int errorsOnEntry
     // The seams every rule accepted: a message's are split, where the split is
     // built (generation makes its halves); any other is reported not built
     // yet where it stands, with what its continuation would carry
-    if (seams && errors == errorsOnEntry)
-        awaitSplitOrReport(fnnode, fstate.awaits);
+    // An async generator's are seams of its own state machine, not split
+    if (seams && errors == errorsOnEntry) {
+        GenInfo *gen = yieldAny() ? yieldGenOf(fnnode) : NULL;
+        if (gen && gen->isasync)
+            awaitGenCheck(fnnode, fstate.awaits);
+        else
+            awaitSplitOrReport(fnnode, fstate.awaits);
+    }
     // A generator's seams, numbered and kept for generation (the walk noted
     // what each variable does at each)
     if (yieldAny() && errors == errorsOnEntry) {
         GenInfo *geninfo = yieldGenOf(fnnode);
         if (geninfo)
-            yieldSplitRegister(geninfo, fstate.yields);
+            yieldSplitRegister(geninfo, fstate.yields, geninfo->isasync ? fstate.awaits : NULL);
     }
     if (timerFine)
         timerBegin(svTimer);

@@ -141,6 +141,8 @@ enum GenSlot {
     GenItem,        // The template's match binding
     GenRecv,        // A method's receiver, the field that 'self' in its body names
     GenStepIn,      // A two-way generator's 'next' parameter, the input a call carries
+    GenActorsMod,   // An async generator's name for the actors package
+    GenWake,        // An async generator's 'next' parameter only an 'await' fills
     GenSlots
 };
 
@@ -500,6 +502,10 @@ FnDclNode *parseGenFinish(ParseState *parse, FnDclNode *fn, GenSig *sig, GenCtx 
     names[GenItem] = nametblPrivate("item'", 5);
     names[GenRecv] = ctx->recv;
     names[GenStepIn] = ctx->stepin;
+    names[GenActorsMod] = nametblPrivate("actors.gen", 10);
+    names[GenWake] = nametblPrivate("wake'", 5);
+    if (sig->isasync && !parseActorForGenerator(parse, (INode *)fn, names[GenActorsMod]))
+        return fn;
     // Each parameter's field: its own string, as no source's name (a name the
     // table does not hold), after the slots above. A receiver has GenRecv
     Name **parmuser = (Name **)memAllocBlk((nparms + 1) * sizeof(Name *));
@@ -569,7 +575,19 @@ FnDclNode *parseGenFinish(ParseState *parse, FnDclNode *fn, GenSig *sig, GenCtx 
     }
     // It declares what it is, an Iterator of what it yields, so it has the
     // adapters. A two-way generator is none: its 'next' needs an input
-    if (!sig->stepname) {
+    // An async one declares the actors package's trait for its kind instead
+    if (sig->isasync) {
+        genPuts(&g, " is ");
+        genSlot(&g, GenActorsMod);
+        genPuts(&g, sig->stepname ? ".AsyncGenerator[" : ".AsyncIterator[");
+        genPutn(&g, yplain.text, yplain.len);
+        if (sig->stepname) {
+            genPuts(&g, ", ");
+            genPutn(&g, sig->steptype, sig->steptypeend - sig->steptype);
+        }
+        genPuts(&g, "]");
+    }
+    else if (!sig->stepname) {
         genPuts(&g, " is Iterator[");
         genPutn(&g, yplain.text, yplain.len);
         genPuts(&g, "]");
@@ -609,6 +627,13 @@ FnDclNode *parseGenFinish(ParseState *parse, FnDclNode *fn, GenSig *sig, GenCtx 
         genSlot(&g, GenStepIn);
         genPuts(&g, ": ");
         genPutn(&g, sig->steptype, sig->steptypeend - sig->steptype);
+    }
+    if (sig->isasync) {
+        genPuts(&g, ", ");
+        genSlot(&g, GenWake);
+        genPuts(&g, ": *");
+        genSlot(&g, GenActorsMod);
+        genPuts(&g, ".StepWake = null");
     }
     genPuts(&g, ") Option[");
     genPutn(&g, ytype.text, ytype.len);
@@ -726,6 +751,7 @@ FnDclNode *parseGenFinish(ParseState *parse, FnDclNode *fn, GenSig *sig, GenCtx 
     inodeLexCopy((INode *)step, (INode *)fn);
     GenInfo *info = yieldGenNew(step, state, nonefn);
     info->twoway = ctx->stepname != NULL;
+    info->isasync = (uint8_t)sig->isasync;
     info->ctor = ctor;
     info->recv = ctx->recv;
     info->recvtype = (StructNode *)ctx->type;

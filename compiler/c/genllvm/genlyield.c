@@ -107,9 +107,10 @@ static void genlGenPlan(GenState *gen, GenInfo *info) {
         INode **yp;
         uint32_t ycnt;
         for (nodesFor(info->yields, ycnt, yp)) {
-            YieldNode *yield = (YieldNode *)*yp;
-            for (uint32_t i = 0; i < yield->nseamvars; ++i) {
-                SeamVar *sv = &yield->seamvars[i];
+            uint32_t nseamvars;
+            SeamVar *seamvars = yieldSeamVars(*yp, &nseamvars);
+            for (uint32_t i = 0; i < nseamvars; ++i) {
+                SeamVar *sv = &seamvars[i];
                 if (sv->flags & (SeamTemp | SeamGuard | SeamParm))
                     continue;
                 if (!(sv->flags & SeamOpen) || !(sv->flags & (SeamLive | SeamDies)))
@@ -228,6 +229,7 @@ void genlGenBegin(GenState *gen, FnDclNode *fnnode) {
     gen->genself = NULL;
     gen->genswitch = NULL;
     gen->gendone = NULL;
+    gen->genwake = NULL;
     if (info == NULL) {
         // The generator's 'final', which the generator's death runs before its
         // fields' (the parameters) are finalized: what the frame holds dies in it
@@ -294,6 +296,13 @@ void genlGenBegin(GenState *gen, FnDclNode *fnnode) {
         }
     }
 
+    // An async one's wake, read once, here, for every await of the body
+    if (info->isasync) {
+        FnSigNode *sig = (FnSigNode *)itypeGetTypeDcl(fnnode->vtype);
+        VarDclNode *wake = (VarDclNode *)nodesGet(sig->parms, sig->parms->used - 1);
+        gen->genwake = LLVMBuildLoad2(builder, LLVMPointerTypeInContext(context, 0), wake->llvmvar, "wake");
+    }
+
     // The entry: the body from its start, or after the seam it was left at, or done
     LLVMBasicBlockRef firstblk = genlInsertBlock(gen, "body");
     gen->gendone = LLVMAppendBasicBlockInContext(context, gen->fn, "done");
@@ -316,11 +325,7 @@ void genlGenEnd(GenState *gen) {
         if (itypeNeedsFinal(in->vtype))
             genlFinalizeAt(gen, in->llvmvar, in->vtype);
     }
-    FnDclNode *none = info->none;
-    if (none->llvmvar == NULL)
-        genlGloFnName(gen, none);
-    LLVMValueRef result = genlFnDclCall(gen, none, none->llvmvar, NULL, 0);
-    genlFnDclReturn(gen, gen->fndcl, result);
+    genlFnDclReturn(gen, gen->fndcl, genlGenNoneValue(gen));
 }
 
 void genlGenReturn(GenState *gen) {
@@ -356,10 +361,21 @@ LLVMValueRef genlYield(GenState *gen, YieldNode *node) {
     LLVMValueRef result = genlExpr(gen, node->exp);
     genlTempsEnd(gen, mark);
 
+    LLVMBasicBlockRef resume = genlGenSuspend(gen, node->seamvars, node->nseamvars, node->yieldno, result);
+    LLVMPositionBuilderAtEnd(builder, resume);
+    return LLVMGetUndef(gen->emptyStructType);
+}
+
+LLVMBasicBlockRef genlGenSuspend(GenState *gen, SeamVar *seamvars, uint32_t nseamvars, uint32_t no, LLVMValueRef result) {
+    GenInfo *info = gen->genstep;
+    LLVMContextRef context = gen->context;
+    LLVMBuilderRef builder = gen->builder;
+    LLVMTypeRef i32 = LLVMInt32TypeInContext(context);
+
     // The state says where the next call resumes, and the call returns
     LLVMTypeRef structllvm = genlType(gen, (INode *)info->gen);
     LLVMValueRef statep = LLVMBuildStructGEP2(builder, structllvm, gen->genself, info->state->index, "state");
-    LLVMBuildStore(builder, LLVMConstInt(i32, node->yieldno, 0), statep);
+    LLVMBuildStore(builder, LLVMConstInt(i32, no, 0), statep);
     genlFnDclReturn(gen, gen->fndcl, result);
 
     // What follows the seam: reached by the entry's switch, through a stub that
@@ -369,18 +385,24 @@ LLVMValueRef genlYield(GenState *gen, YieldNode *node) {
     LLVMBuilderRef sb = LLVMCreateBuilderInContext(context);
     LLVMPositionBuilderAtEnd(sb, stub);
     LLVMTypeRef i8 = LLVMInt8TypeInContext(context);
-    for (uint32_t i = 0; i < node->nseamvars; ++i) {
-        VarDclNode *var = node->seamvars[i].var;
+    for (uint32_t i = 0; i < nseamvars; ++i) {
+        VarDclNode *var = seamvars[i].var;
         int k = genlGenIndex(info, var);
-        if (var->llvmflag == NULL || (k >= 0 && info->flagat[k] >= 0) || (node->seamvars[i].flags & SeamParm))
+        if (var->llvmflag == NULL || (k >= 0 && info->flagat[k] >= 0) || (seamvars[i].flags & SeamParm))
             continue;
         LLVMBuildStore(sb, LLVMConstInt(i8, DropFlagEmpty, 0), var->llvmflag);
     }
     LLVMBuildBr(sb, resume);
     LLVMDisposeBuilder(sb);
-    LLVMAddCase(gen->genswitch, LLVMConstInt(i32, node->yieldno, 0), stub);
-    LLVMPositionBuilderAtEnd(builder, resume);
-    return LLVMGetUndef(gen->emptyStructType);
+    LLVMAddCase(gen->genswitch, LLVMConstInt(i32, no, 0), stub);
+    return resume;
+}
+
+LLVMValueRef genlGenNoneValue(GenState *gen) {
+    FnDclNode *none = gen->genstep->none;
+    if (none->llvmvar == NULL)
+        genlGloFnName(gen, none);
+    return genlFnDclCall(gen, none, none->llvmvar, NULL, 0);
 }
 
 // ---- Death -------------------------------------------------------------------
@@ -443,19 +465,20 @@ void genlGenDrop(GenState *gen, StructNode *strnode, LLVMValueRef self) {
         INode **yp;
         uint32_t ycnt;
         for (nodesFor(info->yields, ycnt, yp)) {
-            YieldNode *yield = (YieldNode *)*yp;
+            uint32_t nseamvars;
+            SeamVar *seamvars = yieldSeamVars(*yp, &nseamvars);
             int any = 0;
-            for (uint32_t i = 0; i < yield->nseamvars; ++i) {
-                SeamVar *sv = &yield->seamvars[i];
+            for (uint32_t i = 0; i < nseamvars; ++i) {
+                SeamVar *sv = &seamvars[i];
                 any |= (sv->flags & SeamOpen) && (sv->flags & SeamDies) && !(sv->flags & (SeamTemp | SeamGuard | SeamParm));
             }
             if (!any)
                 continue;
             LLVMBasicBlockRef blk = LLVMAppendBasicBlockInContext(context, gen->fn, "genseam");
-            LLVMAddCase(sw, LLVMConstInt(i32, yield->yieldno, 0), blk);
+            LLVMAddCase(sw, LLVMConstInt(i32, yieldSeamNo(*yp), 0), blk);
             LLVMPositionBuilderAtEnd(builder, blk);
-            for (uint32_t i = yield->nseamvars; i > 0; --i) {
-                SeamVar *sv = &yield->seamvars[i - 1];
+            for (uint32_t i = nseamvars; i > 0; --i) {
+                SeamVar *sv = &seamvars[i - 1];
                 if (!(sv->flags & SeamOpen) || !(sv->flags & SeamDies) || (sv->flags & (SeamTemp | SeamGuard | SeamParm)))
                     continue;
                 int k = genlGenIndex(info, flowDropOwner(sv->var));

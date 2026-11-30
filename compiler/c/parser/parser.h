@@ -50,6 +50,7 @@ typedef struct GenSig {
     Nodes *tnames;              // Their names (GenVarDclNode)
     Name *stepname;             // A two-way generator's step parameter, 'yields fn(x: T) Y'; NULL for a one-way one
     char *steptype, *steptypeend;   // and its type, as written
+    int isasync;                // 'async fn ... yields': an async generator
 } GenSig;
 
 // The generator whose body is being read: the names of the functions that make
@@ -133,7 +134,8 @@ typedef struct ParseState {
     int isgen;
     GenSig gensig;
     GenCtx *genctx;
-    int library;            // The package is being compiled as a library, whose include file declares what it exports
+    int asyncgen;           // 'async' was read before the 'fn' about to be parsed: an async generator
+    int library;           // The package is being compiled as a library, whose include file declares what it exports
     int genoperand;         // How many 'if', 'match', loop or block terms enclose what is being read: expression operands
     int awaitoperand;       // Non-zero as the operand of 'await' is begun: its suffixes stop before a '?', which
                             // applies to what the wait gives, 'await x?' being '(await x)?' (parsePrefix)
@@ -157,6 +159,10 @@ void parseActor(ParseState *parse, uint16_t pubflag);
 // reported and the declaration passed over. Returns whether parseFn should
 // read one (parseactor.c)
 int parseBehaviourWords(char *where);
+// With the lexer on 'async': is it an async generator's header?
+int parseAsyncGenAhead();
+// The actors package, bound under 'bound' for an async generator's module
+int parseActorForGenerator(ParseState *parse, INode *at, Name *bound);
 
 // parsegen.c: generators, 'fn walk(t: &Tree) yields &Node { ... yield n; ... }'
 //

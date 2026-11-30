@@ -1098,7 +1098,13 @@ static void parseStructItems(ParseState *parse, StructItems *it) {
         // one (parseactor.c). Anywhere else, and 'async' alone, it is
         // reported and the declaration passed over
         int behaviour = 0;
-        if (lexIsToken(AsyncToken)) {
+        // 'async fn name(..) yields T': an async generator, a method of a struct
+        if (lexIsToken(AsyncToken) && parse->dcltexts == NULL && !isenum && !(strnode->flags & TraitType)
+            && parseAsyncGenAhead()) {
+            lexNextToken();
+            parse->asyncgen = 1;
+        }
+        else if (lexIsToken(AsyncToken)) {
             char where[300];
             if (parse->dcltexts == NULL)
                 snprintf(where, sizeof(where), "the body of %s %s",

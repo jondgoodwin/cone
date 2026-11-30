@@ -83,6 +83,7 @@ void yieldGenCloned(StructNode *template, StructNode *copy) {
     info->recv = orig->recv;
     info->recvtype = orig->recvtype;
     info->twoway = orig->twoway;
+    info->isasync = orig->isasync;
     info->parmuser = orig->parmuser;
     info->parmhidden = orig->parmhidden;
     info->nparms = orig->nparms;
@@ -100,16 +101,42 @@ Name *yieldGenParmHidden(GenInfo *info, Name *user) {
     return NULL;
 }
 
-void yieldSplitRegister(GenInfo *info, Nodes *yields) {
-    info->yields = yields;
+SeamVar *yieldSeamVars(INode *seam, uint32_t *nseamvars) {
+    if (seam->tag == AwaitTag) {
+        *nseamvars = ((AwaitNode *)seam)->nseamvars;
+        return ((AwaitNode *)seam)->seamvars;
+    }
+    *nseamvars = ((YieldNode *)seam)->nseamvars;
+    return ((YieldNode *)seam)->seamvars;
+}
+
+uint32_t yieldSeamNo(INode *seam) {
+    return seam->tag == AwaitTag ? ((AwaitNode *)seam)->seamno : ((YieldNode *)seam)->yieldno;
+}
+
+// The seams of the two kinds share the numbers the state takes
+void yieldSplitRegister(GenInfo *info, Nodes *yields, Nodes *awaits) {
     info->flowed = 1;
+    info->yields = NULL;
     uint32_t no = 0;
     INode **nodesp;
     uint32_t cnt;
-    if (yields == NULL)
-        return;
-    for (nodesFor(yields, cnt, nodesp))
-        ((YieldNode *)*nodesp)->yieldno = ++no;
+    if (yields) {
+        for (nodesFor(yields, cnt, nodesp)) {
+            ((YieldNode *)*nodesp)->yieldno = ++no;
+            if (info->yields == NULL)
+                info->yields = newNodes(4);
+            nodesAdd(&info->yields, *nodesp);
+        }
+    }
+    if (awaits) {
+        for (nodesFor(awaits, cnt, nodesp)) {
+            ((AwaitNode *)*nodesp)->seamno = ++no;
+            if (info->yields == NULL)
+                info->yields = newNodes(4);
+            nodesAdd(&info->yields, *nodesp);
+        }
+    }
 }
 
 Nodes *yieldFrameVars(GenInfo *info) {
@@ -121,17 +148,18 @@ Nodes *yieldFrameVars(GenInfo *info) {
     INode **yp;
     uint32_t ycnt;
     for (nodesFor(info->yields, ycnt, yp)) {
-        YieldNode *yield = (YieldNode *)*yp;
-        for (uint32_t i = 0; i < yield->nseamvars; ++i) {
-            if (!yieldFrameKeeps(&yield->seamvars[i]))
+        uint32_t nseamvars;
+        SeamVar *seamvars = yieldSeamVars(*yp, &nseamvars);
+        for (uint32_t i = 0; i < nseamvars; ++i) {
+            if (!yieldFrameKeeps(&seamvars[i]))
                 continue;
             int have = 0;
             INode **np;
             uint32_t ncnt;
             for (nodesFor(vars, ncnt, np))
-                have |= *np == (INode *)yield->seamvars[i].var;
+                have |= *np == (INode *)seamvars[i].var;
             if (!have)
-                nodesAdd(&vars, (INode *)yield->seamvars[i].var);
+                nodesAdd(&vars, (INode *)seamvars[i].var);
         }
     }
     return vars;

@@ -584,6 +584,8 @@ enum ErrorCode {
     ErrorYieldReturn = 1351,    // A 'return' with a value in a generator, which gives its caller values only by 'yield'
     ErrorGenForm = 1352,        // A generator of a form not built: generic, a method, with 'inline' or a 'where' clause
     ErrorGenFrame = 1353,       // A local a 'yield' would keep in the generator's frame that the frame cannot hold: a lock's guard, or a value holding a traced reference
+    ErrorStepAwait = 1354,      // An async generator's step called with no 'await' taking it
+    ErrorStepPlace = 1355,      // The generator an 'await' steps is no local, parameter or what one alone owns
 
     // Loop control: a header 'if', a trailing 'if', a loop's 'else' (parser/parsefnflow.c)
     ErrorLoopElse = 1360,       // An 'else' on a loop that cannot run out: a 'while' with no condition
