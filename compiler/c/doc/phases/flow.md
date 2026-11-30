@@ -2269,9 +2269,15 @@ view is left dangling.
     still holding its value), a store over a value and a `_` target (`pwStore`), a statement's
     temporaries and the fields a destructure leaves (`pwTempDies`), `mem.finalize`, an allocation and
     a counted copy. The refusal is pended, so a release after the borrow's last use is accepted. A
-    loan that points only into locals is asked only by a death that carries a loan of one;
+    loan that points only into locals is asked only by a death that carries a loan of one. A
+    `return` releases after what it hands back is on its way to the caller, so its temporaries,
+    locals and by-value parameters are asked first of the borrows the result carries and those
+    stored through a parameter (`pwReturnReleases`);
   - the callee's record, in the type modes (`siDeathNode`, and a parameter taken by value, at the
-    body's end), whether or not the value is later moved away: an over-refusal where it is.
+    body's end). A local or parameter that flow lists no release of (handed on at every exit:
+    `Option.take`'s `out`) releases nothing (`VarLendReleased`, read once `releasesknown` says the
+    lists are final; until then every one counts). What a release runs is demanded with what a
+    function calls (`shapeDeathFns` in `fnBodyDemandReach` and `shapeDemandCallees`).
   What is asked of a death's `final` (`reshapeDeathChanges`) is what `reshapeCallBody` asks of a
   call handed a value the function owns whole: where the dying value reaches the container beyond its
   own storage (`reshapeBeyondOwn`: its fields, elements, what it owns uniquely and a collection's

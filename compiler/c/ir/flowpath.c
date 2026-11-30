@@ -3970,6 +3970,9 @@ static Name *pwReleaseName(FnDclNode *fn) {
     return nametblFind(buf, strlen(buf));
 }
 
+// A release asked of these loans alone, or of every one (NULL)
+static PathSet *pwOnlyLoans = NULL;
+
 // 'type' is what dies, or, for a hook, the reference type made or copied; 'holds', what
 // the dying value carries
 static void pwShapeReleased(INode *site, INode *type, int hook, PathSet *holds) {
@@ -3982,6 +3985,8 @@ static void pwShapeReleased(INode *site, INode *type, int hook, PathSet *holds) 
     loanReachAdd(&reach, holds);
     for (uint32_t i = 0; i < loanShapeCount(); ++i) {
         uint32_t loan = loanShapeId(i);
+        if (pwOnlyLoans && !pathSetHasLoan(pwOnlyLoans, loan))
+            continue;
         // A borrow that points only into locals is reached only by what carries a loan of one
         if (hook == PwDeath && loanShapeLocal(loan) && !loanShapeReaches(loan, &reach))
             continue;
@@ -6154,6 +6159,45 @@ static void pwHandedBack(INode *exit) {
     }
 }
 
+// A 'return' releases its temporaries and every variable after the value it hands
+// back, and what it stored through a parameter, is on its way to the caller: each
+// release is asked of those borrows, which the caller reads when all have run
+static void pwReturnReleases(uint32_t tempmark, PathSet *carried) {
+    if (!pathLoans || loanShapeCount() == 0)
+        return;
+    PathSet *leaving = carried;
+    INode **nodesp;
+    uint32_t cnt;
+    for (nodesFor(pwParms, cnt, nodesp)) {
+        uint32_t index = pathVar((VarDclNode *)*nodesp);
+        leaving = pathSetUnion(leaving, pathVars[index].handed);
+    }
+    if (leaving == NULL)
+        return;
+    uint32_t mark = loanFlightMark();
+    loanFlightPush(carried, 0);
+    pwOnlyLoans = leaving;
+    for (uint32_t i = ntemps; i > tempmark; --i) {
+        if (temps[i - 1] & PwTempDying)
+            pwTempRelease(temps[i - 1] & ~PwTempDying);
+    }
+    for (uint32_t i = ndecls; i > 0; --i) {
+        uint32_t index = decls[i - 1];
+        if (pwHoldsDying(index)) {
+            VarDclNode *var = pathVars[index].var;
+            pwShapeReleased((INode *)var, var->vtype, PwDeath, pathVars[index].holds);
+        }
+    }
+    // A parameter taken by value dies here too
+    for (nodesFor(pwParms, cnt, nodesp)) {
+        uint32_t index = pathVar((VarDclNode *)*nodesp);
+        if (pwHoldsDying(index))
+            pwShapeReleased(*nodesp, ((VarDclNode *)*nodesp)->vtype, PwDeath, pathVars[index].holds);
+    }
+    pwOnlyLoans = NULL;
+    loanFlightPop(mark);
+}
+
 // A scope's exit, which releases each variable declared since 'from': what
 // each may hold here is recorded for its release
 static void pwExit(INode *exit, uint32_t from) {
@@ -6224,8 +6268,9 @@ static PathSet *pwStmts(BlockNode *blk, int move) {
             // only what a parameter sharing a lifetime with the result lent.
             // Then every variable, a local of this function, dies with it.
             BreakRetNode *ret = (BreakRetNode *)*nodesp;
+            PathSet *carried = NULL;
             if (ret->exp && ret->exp != unknownType && isExpNode(ret->exp)) {
-                PathSet *carried = pwValue(&ret->exp, 1);
+                carried = pwValue(&ret->exp, 1);
                 pwNoteReach(carried, PwReachReturned);
                 uint32_t local = loanLocalIn(carried);
                 uint32_t apart;
@@ -6248,6 +6293,7 @@ static PathSet *pwStmts(BlockNode *blk, int move) {
                         loanChosen(ret->exp, la, lb);
                 }
             }
+            pwReturnReleases(tempmark, carried);
             pwHandedBack(*nodesp);
             pwExit(*nodesp, 0);
             pwScopeEnd(0);
