@@ -491,7 +491,7 @@ INode *cloneStructNode(CloneState *cstate, StructNode *node) {
     // An instance of a generic generator is a generator of its own
     if (yieldAny())
         yieldGenCloned(node, newnode);
-    FnBodyContext *context = waitbodies ? fnBodyContextNew(cstate) : NULL;
+    FnBodyContext *context = waitbodies ? fnBodyContextNew(cstate, 0) : NULL;
     INode **copyp = newnode->nodelist.nodes;
     for (nodelistFor(methods, cnt, nodesp)) {
         if (structMemberAbsent(absent, *nodesp))
@@ -747,6 +747,9 @@ static FnDclNode *structEnumFinalOf(StructNode *node) {
 static void structInheritTrait(StructNode *node, uint32_t fldpos, StructNode *trait, CloneState *cstate) {
     INode **nodesp;
     uint32_t cnt;
+    // What the defaults' bodies are made with, where they wait for a use (fnbody.h)
+    uint32_t mapfrom = cloneDclPush();
+    FnBodyContext *context = NULL;
 
     if (!structBaseGivesFields(trait))
         nodelistMakeSpace(&node->fields, fldpos, -1);
@@ -787,7 +790,7 @@ static void structInheritTrait(StructNode *node, uint32_t fldpos, StructNode *tr
         // in the namespace: a trait passes the requirement on to its own
         // implementers, and a struct is told to implement it by type check.
         if (iNsTypeFindFnField((INsTypeNode *)node, traitmeth->namesym) == NULL)
-            iNsTypeAddFn((INsTypeNode *)node, (FnDclNode*)cloneNode(cstate, (INode*)traitmeth));
+            iNsTypeAddFn((INsTypeNode *)node, fnBodyCopyDefault(cstate, &context, mapfrom, node, traitmeth));
         else if (structIsEnumFinal(trait, traitmeth))
             structAddEnumFinal(node, (FnDclNode*)cloneNode(cstate, (INode*)traitmeth));
     }
@@ -809,6 +812,8 @@ static void structInheritTrait(StructNode *node, uint32_t fldpos, StructNode *tr
 void structInheritDefaults(StructNode *node, StructNode *trait) {
     CloneState cstate;
     clonePushState(&cstate, (INode*)node, (INode*)node, 0, NULL, NULL);
+    uint32_t mapfrom = cloneDclPush();
+    FnBodyContext *context = NULL;
     INode **nodesp;
     uint32_t cnt;
     for (nodelistFor(&trait->nodelist, cnt, nodesp)) {
@@ -816,7 +821,7 @@ void structInheritDefaults(StructNode *node, StructNode *trait) {
             continue;
         FnDclNode *traitmeth = (FnDclNode*)*nodesp;
         if (iNsTypeFindFnField((INsTypeNode *)node, traitmeth->namesym) == NULL)
-            iNsTypeAddFn((INsTypeNode *)node, (FnDclNode*)cloneNode(&cstate, (INode*)traitmeth));
+            iNsTypeAddFn((INsTypeNode *)node, fnBodyCopyDefault(&cstate, &context, mapfrom, node, traitmeth));
     }
     clonePopState();
 }
@@ -1884,7 +1889,8 @@ static void structEnumCloneOwnMethods(StructNode *node, uint32_t ownmethods) {
             }
             CloneState cstate;
             clonePushState(&cstate, (INode*)copy, (INode*)copy, 0, NULL, NULL);
-            FnDclNode *clone = (FnDclNode*)cloneNode(&cstate, (INode*)meth);
+            FnBodyContext *context = NULL;
+            FnDclNode *clone = fnBodyCopyDefault(&cstate, &context, cloneDclPush(), copy, meth);
             if (keepfinal)
                 structAddEnumFinal(copy, clone);
             else

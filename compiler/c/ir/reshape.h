@@ -141,6 +141,10 @@ int reshapeMutGlobalsReach(INode *cont);
 // The globals noted so far, for a check that must name every type one can reach
 uint32_t reshapeGlobalCount(void);
 VarDclNode *reshapeGlobalAt(uint32_t i);
+// Hide the globals after the first 'limit' from the questions above (UINT32_MAX
+// hides none), returning the limit that stood. A body made later is checked
+// against the globals noted when it would have been (ir/stmt/fnbody.c)
+uint32_t reshapeGlobalLimit(uint32_t limit);
 
 // Why a call could reshape
 enum ReshapeWhy {

@@ -327,6 +327,16 @@ unsigned reshapeReach(INode *type, INode *cont, int writable) {
 static VarDclNode **rgGlobals = NULL;
 static uint32_t rgUsed = 0;
 static uint32_t rgCap = 0;
+// While a body made later is checked, the globals it may ask about: those noted
+// when its type's member check passed it by (reshapeGlobalLimit)
+static uint32_t rgLimit = UINT32_MAX;
+#define rgSeen() (rgUsed < rgLimit ? rgUsed : rgLimit)
+
+uint32_t reshapeGlobalLimit(uint32_t limit) {
+    uint32_t outer = rgLimit;
+    rgLimit = limit;
+    return outer;
+}
 
 // The globals under way: typed, their note still to come (a layout nests)
 #define RgUnderWayCap 32
@@ -379,7 +389,23 @@ static RgMemo rgMemo[RgMemoCap];
 static uint32_t rgMemoUsed = 0;
 static uint32_t rgMemoNext = 0;
 
+// Does one of the first 'count' globals reach 'cont'? ('writable': a 'var' one.)
+// What the memos below keep is of every global, so a limited asking is not theirs
+static int rgReachAmong(INode *cont, int writable, uint32_t count) {
+    for (uint32_t i = 0; i < count; ++i) {
+        VarDclNode *var = rgGlobals[i];
+        if (writable && var->perm && !(permGetFlags(var->perm) & MayWrite))
+            continue;
+        INode *type = var->vtype;
+        if (type == NULL || type == unknownType || reshapeReach(type, cont, 0))
+            return 1;
+    }
+    return 0;
+}
+
 int reshapeGlobalsReach(INode *cont) {
+    if (rgSeen() < rgUsed)
+        return rgReachAmong(cont, 0, rgSeen());
     RgMemo *m = NULL;
     for (uint32_t i = 0; i < rgMemoUsed; ++i) {
         if (rgMemo[i].cont == cont)
@@ -409,6 +435,8 @@ static uint32_t rgMutMemoUsed = 0;
 static uint32_t rgMutMemoNext = 0;
 
 int reshapeMutGlobalsReach(INode *cont) {
+    if (rgSeen() < rgUsed)
+        return rgReachAmong(cont, 1, rgSeen());
     RgMemo *m = NULL;
     for (uint32_t i = 0; i < rgMutMemoUsed; ++i) {
         if (rgMutMemo[i].cont == cont)
@@ -438,11 +466,11 @@ int reshapeMutGlobalsReach(INode *cont) {
 }
 
 uint32_t reshapeGlobalCount(void) {
-    return rgUsed;
+    return rgSeen();
 }
 
 VarDclNode *reshapeGlobalAt(uint32_t i) {
-    return i < rgUsed ? rgGlobals[i] : NULL;
+    return i < rgSeen() ? rgGlobals[i] : NULL;
 }
 
 // ---- Values the function owns whole ---------------------------------------------

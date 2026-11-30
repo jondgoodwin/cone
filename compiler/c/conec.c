@@ -47,6 +47,9 @@ void doAnalysis(ConeOptions *opt, ProgramNode **pgm) {
         flowOwnDir[len] = '\0';
     }
 
+    // Which default copies must be made as they are copied (ir/stmt/fnbody.h)
+    fnBodyExportRoot = opt->library ? (ModuleNode*)rootmod : NULL;
+
     // Resolve all name uses to their appropriate declaration
     // Note: Some nodes may be replaced (e.g., 'a' to 'self.a')
     NameResState nstate;
