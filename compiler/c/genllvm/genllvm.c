@@ -1843,8 +1843,8 @@ void genlGlobalSyms(GenState *gen, INode *node);
 // use has checked: it is not generated. One checked some other way (a vtable
 // slot, say) is generated like any other.
 static int genlMemberUnchecked(INode *type, INode *member) {
-    // Nor is an instance's method whose body nothing referred to (ir/stmt/fnbody.h).
-    // A generic one is only ever its instances, made with their bodies
+    // Nor is an instance's method, or a default's copy, whose body nothing referred
+    // to (ir/stmt/fnbody.h). A generic one is only ever its instances, made with their bodies
     if (fnBodyUnmade(member) && ((FnDclNode*)member)->genericinfo == NULL)
         return 1;
     return structMembersLazy(type) && !(member->flags & TypeChecked);
@@ -1854,7 +1854,7 @@ static int genlMemberUnchecked(INode *type, INode *member) {
 // it has nothing right to generate (ir/stmt/fnbody.h)
 void genlUnmadeDefect(FnDclNode *fn) {
     if (fn->later)
-        errorExit(ExitError, "Compiler defect: method '%s' of a generic type's instance is referred to, but its body was never made (--allmethods makes every body).",
+        errorExit(ExitError, "Compiler defect: method '%s' is referred to, but its body was never made (--allmethods makes every body).",
             fn->namesym ? &fn->namesym->namestr : "");
 }
 

@@ -878,8 +878,11 @@ inherited member bare, exactly as it names the type's own.
    placeholder: **a trait contributes no fields, so it is simply removed**, while
    **an enum's fields replace it** as clones in the enum's order, entered in the
    namespace (a name the variant already declared is `ErrorDupName`, reported on
-   the clone, which keeps the enum's position). Either way, a clone of each
-   default method whose name the type does not declare. **An enum's `final` is
+   the clone, which keeps the enum's position). Either way, a copy of each
+   default method whose name the type does not declare. The copy has its signature
+   and `where`; its body is cloned, checked and generated when something refers to
+   it (`fnBodyCopyDefault`; [generic](generic.md), "Method bodies on demand", says
+   which copies do not wait). **An enum's `final` is
    no default a variant overrides**: it runs for every value of the enum, after
    the variant's own [Jon 26 Sep]. A variant declaring no `final` takes it as
    its own; one declaring its own keeps a clone of the enum's beside it

@@ -947,7 +947,9 @@ carries — every member of a generic type's instance the object refers to, ever
 function and global of a generic module's instance, and a vtable. A method of a
 generic type's instance is defined by an object only if something in it refers to
 the method (`compiler/c/doc/nodes/generic.md`, "Method bodies on demand"), so the
-copies merged are of what each object used. A program
+copies merged are of what each object used. So is a type's copy of a trait's default,
+except in a package compile's own non-generic types, whose copies it exports and so
+defines whether or not it refers to them. A program
 compiled from a description gives them this linkage too, since the instances
 it makes of an imported generic are the same symbols the package and other
 importers define.

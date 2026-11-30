@@ -76,10 +76,10 @@ a larger program; the measurements are in `compiler/c/doc/phases/generation.md`,
 "Link-time optimisation". The GPU kernels of a package are built as ever.
 
 `--allmethods`, given to `build`, `run` or `test`, passes `--allmethods` to every `conec`
-compile. `conec` compiles a generic type instance's method only if something refers to it
-(`compiler/c/doc/nodes/generic.md`, "Method bodies on demand"), so a mistake in a method a
-program does not use goes unreported; with the option every method of every instance is
-made and checked.
+compile. `conec` compiles a generic type instance's method, and a type's copy of a trait's
+default, only if something refers to it (`compiler/c/doc/nodes/generic.md`, "Method bodies
+on demand"), so a mistake in a method a program does not use goes unreported; with the
+option every one is made and checked.
 
 Run it as `tools/congo/congo` (a shell script) or `tools\congo\congo.bat`, or
 as `python tools/congo/congo.py`. Put `tools/congo/` on `PATH` to type `congo`.
