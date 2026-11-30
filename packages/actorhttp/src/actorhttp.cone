@@ -108,6 +108,12 @@
 //   defaultMaxRequestBody         the most request body bytes a server takes unless configured
 //   HttpRoutes.make()  routes.handle(host, prefix, factory)  routes.queue(host, prefix)   a table of routes   (A ROUTED SERVER)
 //   HttpHandler    an actor trait: handle(self, var ex: Exchange)    cfg.routes(table)  cfg.shutdownWithin(d)
+//   HttpResponder  an actor trait: handle(self, req: HttpRequest) HttpResponse    routes.respond(host, prefix, factory)
+//   req.head  .peer  .secure  .group  path() query() methodName() header(name)  req.interim(head)
+//   await req.body.all(limit)                                       Result[String, BodyError]
+//   HttpResponse.empty(status)  HttpResponse.bytes(status, data)  HttpResponse.of(head, data)  resp.head
+//   await server.nextRequest()                  Result[QueuedRequest, ServerError] (.request, .reply)
+//                                               (A HANDLER THAT RETURNS ITS RESPONSE)
 //   liveConnActors()  liveServerActors()     the actors of a routed server that exist now
 //
 // Each of the first four and the two of a connection makes an OPERATION, an
@@ -474,7 +480,32 @@
 // (respond, text, start, write, sendEvent, finish, request, and body with read, readAll and to(sink)); its calls reach the
 // connection by message, and a write or finish answers Closed once the connection has ended. A body sent 'to' a
 // sink gets the connection's own buffers, and a buffer's credit returns when the sink gives it back. Not on a
-// routed server: HTTP/3, and 'bodySink' (the response's sink).
+// routed server: 'bodySink' (the response's sink).
+//
+// A HANDLER THAT RETURNS ITS RESPONSE. A route made with 'routes.respond(host, prefix, factory)' has a handler of
+// the actor trait HttpResponder, 'pub async fn handle(self, req: HttpRequest) HttpResponse' (responder.cone), made
+// as an HttpHandler is. The connection awaits it in a behaviour of its own for each request and sends what it returns,
+// the same for HTTP/1.1, HTTP/2 and HTTP/3. HTTP's rules hold by construction: one return value, so one final
+// response, its head before its body, no status change afterwards; and 'handle' returns on every path or does not
+// compile. 'req.interim(head)' sends a 1xx before it (a message to the connection: one that arrives after the final
+// head is dropped; an HTTP/1.0 client gets none). The request is handed over at its head, whatever
+// 'cfg.streamBodies()' says, and 'maxBody' means nothing to it:
+//   - 'await req.body.all(limit)' takes the body whole, once ('var req: HttpRequest'), and answers an
+//     'Expect: 100-continue'. Past 'limit' it answers too large, the server answers 413 (if no head has gone) and
+//     what 'handle' returns is dropped.
+//   - A request dropped with its body not taken declines it: what arrives is discarded and its credit released,
+//     so the peer does not stall; once the response is whole the rest is treated as a body not taken is below.
+// A response is 'HttpResponse.empty(status)', 'HttpResponse.bytes(status, data)' or 'HttpResponse.of(head, data)',
+// its 'head' the handler's to change; a returned head with a status outside 200..599 or a framing field is answered
+// 500. IT CANNOT SEND TRAILERS YET. No body is streamed yet, request or response: an HttpHandler does that.
+// 'req.group' is the request's cancel group, cancelled when the request is given up before its response is whole (the
+// client resets the stream, the connection ends, a 413, the server's shutdown deadline); 'handle' is also sent in it,
+// so 'actors.currentGroup()' is it. Nothing limits how long a handler takes: a request whose 'handle' never returns
+// waits as long as its connection does.
+// THE QUEUE ROUTE by value: 'await server.nextRequest()' gives a QueuedRequest, '.request' and '.reply'
+// (an actors.ReplyOf[HttpResponse]), answered once with 'reply.answer(response)'; a reply dropped unanswered leaves
+// the request unanswered. Takers of 'nextRequest' and of 'next' wait in one line. Its body is the one the queue route
+// gathered (up to 'maxBody'; with 'cfg.streamBodies()', as it arrives).
 //
 // A RESPONSE THE POOL REFUSES. A client that asks and does not read fills the buffer pool, so the buffers a
 // response's bytes are copied into are tryMake (iobuf, THE RESERVE), never a plain construction, which would panic
