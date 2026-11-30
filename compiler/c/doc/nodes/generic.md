@@ -1195,9 +1195,28 @@ instance is always eager.
 
 A generic type instance's method is cloned with its signature and `where` only
 (`fnBodyCloneLater`, from `cloneStructNode` when `CloneState.waitbodies` is set by
-`genericClone`). Its body is cloned, checked and generated when something refers to it.
-`--allmethods` sets `fnBodyAll`, and then every body is made with the instance, as the
-whole of the compiler once assumed. `ir/stmt/fnbody.c` holds it.
+`genericClone`). So is a trait's default copied into a type, whatever the type
+(`fnBodyCopyDefault`, from `structInheritTrait`, `structInheritDefaults` for a closure's
+struct, and `structEnumCloneOwnMethods`). The body is cloned, checked and generated when
+something refers to it. `--allmethods` sets `fnBodyAll`, and then every body is made as the
+method is copied. `ir/stmt/fnbody.c` holds it.
+
+**Which default copies do not wait.** Beside what no method waits for (below):
+
+- one in a generic template, whose instances' copies wait instead;
+- one in a library compile's own non-generic types (the root module's and its
+  submodules', `fnBodyExportRoot`): the library exports them, and an importer calls a
+  copy it only declares, which nothing in the library need refer to;
+- an enum's `final` and every other `final`, and the names a region's or a lock's
+  methods have, whatever the type declares (a copy is made before the type's `is` list is
+  all taken, so what it will declare is not yet known); and a C-named default.
+
+A trait that claims a trait, or an instance of a generic trait, holds copies that wait too,
+which are never checked: they are only what an implementer's copy is made from. **A default
+whose own body is not made is made first, in two steps** (`FnBodyLater.source`): the trait
+instance's body (`Iterator[i64]`'s) is cloned from the template, unchecked, and the
+implementer's from that. A copy made *from* a method that is still to be checked is given a
+body of its own (`fnBodySource`), so that the method is not left made and never checked.
 
 **"Has a body" is apart from "body made".** `value` stays the template's body until the
 copy is made (`FnDclNode.later`), so every test of `value != NULL` (a default against a
@@ -1205,13 +1224,22 @@ requirement, a method an object defines) answers as before. Nothing may read an 
 body; whatever walks `value` of an instance's method asks `later` first, and generation
 stops with a compiler defect on a reference to one (`genlUnmadeDefect`).
 
-**What a later copy needs** (`FnBodyContext`, one per instance, and `FnBodyLater`, one per
-method): the instance's use, `Self`, the block scope, the generic's parameters and
-arguments (hooked again by `clonePushState`), the clone's declaration map as it stood when
-the instance's members were filled (each member of the template to its copy), the map the
-signature's clone made (each parameter to its copy), and the template's body. A copy made
-from an unmade method (a trait default, an enum's method copied into a variant, a generic
-method's instance) makes it first (`cloneFnDclFill`).
+**What a later copy needs** (`FnBodyContext`, one per instance or per trait taken into a
+type, and `FnBodyLater`, one per method): what made it, `Self`, the block scope, the
+generic's parameters and arguments (hooked again by `clonePushState`), the clone's
+declaration map (an instance's: each member of the template to its copy; a default's: what
+the type's taking of the trait added, an enum's fields), the map the signature's clone made
+(each parameter to its copy), and the body to copy: the template's, or the default's. A copy
+made from an unmade method (a generic method's instance, a variant copied into an extension)
+asks it for a body (`cloneFnDclFill`, `fnBodySource`).
+
+**A body made later is flow checked against the globals its member check saw.** A walk asks
+whether a `var` global could be another way to what a borrow points into, of the globals type
+checked so far (`ir/reshape.h`). `fnBodyNoteCheckable` checks the method's module's globals
+and counts what is noted where the body would have been checked, and `fnBodyDemand` limits
+the questions to those (`reshapeGlobalLimit`). Without it a body made late would be asked
+about the globals of modules checked after its type, so a program's `var` global would
+refuse calls inside `core`'s own defaults.
 
 **Not left for later**: what no reference in a checked tree names, because a drop finds it
 by name (`final`) or generation does for a region or lock permission (`init`, `alloc`,

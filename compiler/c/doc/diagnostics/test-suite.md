@@ -32,8 +32,8 @@ panics). Mark the narrowest thing: the run entry where the scenario has a debug 
 of its own. A test that merely happens to fold under the optimiser, such as an
 out-of-bounds read the optimiser hides, is a test to fix, not to mark.
 
-**Method bodies on demand.** `conec` makes a generic type instance's method only if
-something refers to it ([generic](../nodes/generic.md), "Method bodies on demand"), so
+**Method bodies on demand.** `conec` makes a generic type instance's method, and a
+trait default's copy, only if something refers to it ([generic](../nodes/generic.md), "Method bodies on demand"), so
 the suite runs both ways: `python test/run.py` and `python test/run.py --allmethods`,
 which adds `--allmethods` to every compile. A scenario that expects an error or a symbol
 from a method nothing refers to names `--allmethods` in a `[[scenario.x.run]]` entry,

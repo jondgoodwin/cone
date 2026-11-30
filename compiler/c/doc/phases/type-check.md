@@ -562,6 +562,10 @@ it `opaq`.
   reference has a reference for its subject. A node the walk has no case for is
   `errorUnreachable`, not a place. A body with an error of its own is not
   walked: the compile has failed already.
+- **An open trait stored over:** the same walk refuses a target of an
+  assignment or a swap whose type is an open trait ([assign](../nodes/assign.md)).
+  Only the store is refused; the rest of what a deref of one may do is not asked
+  here.
 
 A whole variant stored or copied through a reference to that variant is not
 refused. No store through a reference to the enum can change which variant a

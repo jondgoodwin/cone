@@ -183,7 +183,10 @@ fn width(orbiting: bool) i64 {
 	<p>Where no type is wanted, the branches must agree on one: either the same type, or a supertype they share
 		(a <span class="pre">u8</span> branch and a <span class="pre">u32</span> branch give a
 		<span class="pre">u32</span>). The same holds for the value of a block and of a
-		<a href="guide-conditionals.html#matching"><span class="pre">match</span></a>.</p>
+		<a href="guide-conditionals.html#matching"><span class="pre">match</span></a>. Borrows of two types agree on a
+		base they share only where reading it is all they do: two <span class="pre">&amp;mut</span> or
+		<span class="pre">&amp;uni</span> borrows agree on a type only where each would be given as it where it is
+		written (<a href="mod-subtyping.html#variance">Variance</a>).</p>
 	<p>A call gives its arguments their parameters' types when the function or method it calls is a single
 		declaration, and gives a branch-valued argument its type to a generic function once the other arguments
 		and the call's place have said what the type parameters are, and to an operator whose receiver has one
@@ -442,8 +445,27 @@ let t = Shape.Circle(5) as Shape;    // fine: a variant into its enum is a recas
 		same size. <span class="pre">char.from(x)</span> is the conversion into a <span class="pre">char</span> today; it
 		does not check that the number is a code point. These refusals are for
 		<a href="safe-trust.html#reinterpret"><span class="pre">trust</span></a>, which is not built yet.</p>
-	<p>Between two references, <span class="pre">as</span> may change the referenced type, but the permission
-		only as a coercion would: the permission it gives must be the source's or one it coerces to.
+	<p>Where <span class="pre">as</span> makes a borrow that writes (<span class="pre">&amp;mut</span>,
+		<span class="pre">&amp;uni</span>, <span class="pre">&amp;mut1</span>), the referenced type changes only as a
+		coercion would change it, save for making text (<span class="pre">bytes as &amp;uni str</span>). So a
+		<span class="pre">&amp;mut Circle</span> may not be cast <span class="pre">&amp;mut Shape</span> of an ordinary
+		enum, nor a <span class="pre">&amp;mut Shape</span> cast <span class="pre">&amp;mut Circle</span> (match it), nor a
+		reference to one type cast to a writing reference to an unrelated one. A store through each could put there a
+		value the place does not hold. An owner, whatever its permission, is held to the same, but for a variant's owner
+		widened where no other holder can find another variant there: it releases what it holds as the type it names.
+		So is a borrow that only reads, where what it views, or what it views it as, holds an owner at any depth
+		(<a href="mod-subtyping.html#writingviews">A writable view keeps its type</a>):</p>
+<pre>
+fn square(s: &amp;mut Shape) { let c = s as &amp;mut Shape.Circle; }
+  // **ERROR** 1594: `as` may not make '&amp;mut Circle' from '&amp;mut Shape': `as` makes a writing borrow
+  //   only of what the reference converts to where it is written, since a store through any other could put
+  //   there a value the place does not hold. Reaching the value as another type needs `trust`, which is not
+  //   built yet.
+</pre>
+	<p>A borrow that only reads, of types holding no owner, is not held to this: <span class="pre">as</span> still changes
+		the type it refers to, and nothing checks that the value is of that type.</p>
+	<p>Between two references, <span class="pre">as</span> may change the permission only as a coercion would: the
+		permission it gives must be the source's or one it coerces to.
 		<span class="pre">&amp;uni</span> may be cast <span class="pre">&amp;mut</span>,
 		<span class="pre">&amp;imm</span> or <span class="pre">&amp;</span>, and <span class="pre">&amp;mut</span> or
 		<span class="pre">&amp;imm</span> may be cast <span class="pre">&amp;</span>; a slice or a virtual reference

@@ -97,7 +97,9 @@ reference carries (`str`), and a type still being laid out. All six report
 `ErrorNoSize`, and the cause is named in the message. The function-signature cause
 is also met with no variable to hold it: a function's name written as a statement or
 as the value `_ =` takes (`f;`, `(f);`) reports it, naming the call that was probably
-meant (`nameUseNoValue`).
+meant (`nameUseNoValue`). A whole value of an open trait stored over, through a
+reference or a pointer, reports it too (`byValueOpenTrait`), naming the fields as
+what may be stored.
 
 **Six codes would be indistinguishable to everything except the wording**, and
 the wording is what the author actually needs — each cause has a different
@@ -727,6 +729,14 @@ An `as` onto a struct, an enum or a `char` from anything that is not a coercion 
 fix, `char.from(x)` for a `char`, a pattern for an enum read as a variant, a constructor or a method
 otherwise, and says the cast needs `trust`, which is not built yet. A generic `x as T` is refused at
 the instance where `T` is one of these ([cast](../nodes/cast.md), "`castTypeCheck`").
+The same code refuses a written `as` no coercion would give that makes an owner
+(whatever its permission; the widening of a variant's owner to its enum where it
+is sound aside), a writing borrow, or a read-only borrow where what is viewed, or
+what it is viewed as, holds an owner at any depth (`castRefViewCheck`, asked after
+the permission, region and size): an owner releases what it holds as the type it
+names, and a store or a copy through the other type could give another view a
+value it does not expect. A read-only borrow over types holding no owner is not
+refused.
 
 A trait named as a pattern ([cast](../nodes/cast.md), "Trait patterns") has three codes. On an enum, a
 trait that no variant complies with matches nothing: `ErrorPatTraitNone` (a method over the whole enum

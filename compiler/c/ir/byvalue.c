@@ -35,6 +35,21 @@ static int byValueList(Nodes *nodes, const char *use) {
     return 0;
 }
 
+// A whole value of an open trait is not stored over, through a reference or a
+// pointer: the store is as long as the trait's layout, its end padding
+// included, and an implementer may keep fields of its own there
+static int byValueOpenTrait(INode *node, const char *use) {
+    if (use == NULL || !isExpNode(node))
+        return 0;
+    INode *dcl = itypeGetTypeDcl(((IExpNode*)node)->vtype);
+    if (dcl->tag != StructTag || !(dcl->flags & TraitType) || (dcl->flags & (EnumType | SameSize)))
+        return 0;
+    errorMsgNode(node, ErrorNoSize,
+        "%s is a trait whose implementations may differ in size, so its value can't be %s, through a reference either: an implementation holds more than the trait's part. Store to its fields.",
+        itypeName(dcl), use);
+    return 1;
+}
+
 // The targets of an assignment or a swap. A '_' takes a value and stores nothing
 static int byValueTarget(INode *node, const char *use) {
     if (node->tag == VTupleTag) {
@@ -47,7 +62,7 @@ static int byValueTarget(INode *node, const char *use) {
     }
     if (assignIsAnon(node))
         return 0;
-    return byValueNode(node, use);
+    return byValueNode(node, use) || byValueOpenTrait(node, use);
 }
 
 // Walk what 'node' is made of

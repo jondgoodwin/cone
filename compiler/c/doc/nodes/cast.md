@@ -245,6 +245,46 @@ asked, so `(r as *T) as Uni[T]` still compiles and waits for `trust`. A library
 that has a block and no owner of it uses `mem.uniArrayFromParts`
 (collections' two `freeze`s).
 
+**Some written `as` between references take only what the reference converts to
+where it is written** (`castRefViewCheck`):
+
+- **one that makes an owner**, whatever its permission, `opaq` included: an owner
+  releases what it holds as the type it names;
+- **one that makes a borrow that writes** (`MayWrite`: `mut`, `uni`, `mut1`; or a
+  lock permission): a writable view is not converted to another type while other
+  views can hold the old one, since a store through it could put there a value
+  the place does not hold;
+- **one that makes a read-only borrow, where either side holds an owner at any
+  depth** (`itypeHoldsOwner` of what is viewed and of what it is viewed as: a
+  reference into a region, through fields, variants, elements, tuple parts,
+  references and pointers; core's `Erased` counts): a copy taken through the
+  borrow would be an owner of a type the value is not, writing where the first
+  was not. An owner lent as a borrow is asked by what it refers to, so an
+  `Rc[T]` lent as `&U` is asked about `T` and `U`.
+
+It is asked last, only where no check before it reported (a brand's among them),
+and only for a cast carrying `FlagWrittenAs`: `itypeMatches(typ, source,
+Coercion)` answers `EqMatch` or `CastSubtype`. So the referenced type changes
+only as a coercion changes it: a `mut` or `uni` borrow of a variant as its
+`@unsized` enum, an enrichment and its base. Anything else is `ErrorAsTarget`.
+
+Two casts no coercion makes are kept:
+
+- **An owner widens a variant to its enum** (`castOwnerWidens`) where no holder
+  can find another variant there: the source is `uni`, the only holder, which
+  the cast moves; or the enum is `@unsized`, no whole value of which is stored.
+  A borrow does not get the `uni` case, since what was borrowed holds the
+  variant after the borrow ends.
+- **Bytes** (`Array[u8]`) **made `str`** (`bytes as &uni str`): they have one
+  layout, and `str` is `Immutable`, so nothing is stored through the result.
+
+A recast the compiler builds carries no `FlagWrittenAs` (a derived `==` narrows
+each side to the variant it has just tested for).
+
+**A read-only borrow over types holding no owner is not asked.** `e as &Variant`
+and `a as &B` there still compile (an SDL event viewed as its kind), though
+nothing checks that the value is of that type. This waits for `trust`.
+
 **`usize` and `isize` are pointer-sized**, and a pointer's width is the
 target's, so no reinterpretation joins either of them to a fixed-width number
 (`i64`, `u32`, `f64`, ...) in either direction, even where the widths agree:

@@ -110,9 +110,8 @@ FnDclNode *cloneFnDclShell(FnDclNode *oldfn) {
 // enclosing generic's, never these, and a name hooked to nothing would be
 // read as a substitution of nothing.
 void cloneFnDclFill(CloneState *cstate, FnDclNode *newnode, FnDclNode *oldfn) {
-    // A copy made from a method whose body is not made makes it first (fnbody.h)
-    if (oldfn->later)
-        fnBodyMake(oldfn);
+    // A copy made from a method whose body is not made asks for one to copy (fnbody.h)
+    INode *body = oldfn->later ? fnBodySource(oldfn) : oldfn->value;
     uint32_t dclpos = cloneDclPush();
     int generic = newnode->genericinfo != NULL;
     if (generic) {
@@ -123,7 +122,7 @@ void cloneFnDclFill(CloneState *cstate, FnDclNode *newnode, FnDclNode *oldfn) {
             nametblHookNode(((GenVarDclNode*)*nodesp)->namesym, *nodesp);
     }
     newnode->vtype = cloneNode(cstate, oldfn->vtype);
-    newnode->value = cloneNode(cstate, oldfn->value);
+    newnode->value = cloneNode(cstate, body);
     // A clause on an enclosing type's parameter is substituted, one on this
     // function's own stays a use of it, for its instances to evaluate
     if (oldfn->where)
@@ -617,7 +616,7 @@ void fnDclTypeCheck(TypeCheckState *pstate, FnDclNode *fnnode) {
     // The receiver is part of the signature, judged whether or not the body is made
     fnDclSelfCheck(pstate, fnnode);
 
-    // A generic type instance's method waits for a use to make its body (fnbody.h)
+    // A generic type instance's method, or a default's copy, waits for a use to make its body (fnbody.h)
     if (fnnode->later) {
         fnBodyNoteCheckable(fnnode, errors != errorsOnEntry);
         return;
