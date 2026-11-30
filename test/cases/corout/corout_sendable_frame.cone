@@ -1,0 +1,37 @@
+mod corout_sendable_frame;
+
+// A generator is Sendable only when what it holds is: its parameters, and each
+// local its frame keeps across a 'yield', judged once its body has been walked,
+// so asked of a generator written after the call too.
+
+struct Log { pub n: i64; }
+
+fn crosses[G: Sendable](x: G) {}
+
+fn before() yields i64 {
+  let r = Rc[mut, Log](Log(5i64));
+  yield 1i64;
+  yield r.n;
+}
+
+// Keeps nothing bound across its 'yield': the counted value is gone before it
+fn gone() yields i64 {
+  var n = 0i64;
+  {
+    let r = Rc[mut, Log](Log(5i64));
+    n = r.n;
+  }
+  yield n;
+}
+
+fn main() {
+  crosses(gone());
+  crosses(before());                                    //~ ErrorNotSendable "local 'r' (kept across a 'yield')"
+  crosses(after());                                     //~ ErrorNotSendable "local 'r' (kept across a 'yield')"
+}
+
+fn after() yields i64 {
+  let r = Rc[mut, Log](Log(5i64));
+  yield 1i64;
+  yield r.n;
+}

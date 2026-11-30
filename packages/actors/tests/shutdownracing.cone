@@ -1,0 +1,67 @@
+// A request racing the stop with no seam (row 863): a plain thread asks while
+// 'main' ends the program, at a moment that varies from run to run, so that runs
+// of this fall on both sides of the gate's closing. Either the request came
+// first, and every wait was answered before the parked records were taken, or it
+// did nothing. No crash, either way.
+
+mod shutdownracing;
+
+import testing use *;
+import time use Instant, Duration;
+import thread;
+import actors;
+
+const waiters = 200u64;
+
+let answered: Atomic[u64];
+let go: Atomic[u64];
+let spins: Atomic[u64];
+
+fn @initpure init() {
+  answered = Atomic[u64].of(0u64);
+  go = Atomic[u64].of(0u64);
+  spins = Atomic[u64].of(0u64);
+}
+
+actor Waiter {
+  pub async fn wait(self) {
+    await actors.shutdownRequested();
+    answered.add(1u64);
+  }
+}
+
+// A plain thread, which asks as 'main' ends the program, after a moment of up to
+// about a millisecond taken from the clock
+fn askRacing(limit: u64) u64 {
+  while go.load() == 0u64 {}
+  let turns = u64.from(Instant.now().nanos()) % limit;
+  var i = 0u64;
+  while i < turns {
+    spins.add(1u64);
+    i = i + 1u64;
+  }
+  actors.requestShutdown();
+  1u64
+}
+
+fn main() i32 {
+  initAll();
+  actors.configure(actors.Options(workers: 4u32));
+  var i = 0u64;
+  while i < waiters {
+    let w = Waiter();
+    w.wait();
+    i = i + 1u64;
+  }
+  expect(actors.waitUntilIdleFor(Duration.fromSeconds(20i64)), "all parked");
+  let asker = thread.start(40000u64, &askRacing);
+  go.store(1u64);
+  finalAll();
+  expectUInt(asker.join(), 1u64, "the asking thread ran");
+  if actors.isShutdownRequested() {
+    expectUInt(answered.load(), waiters, "asked before the stop: every wait answered");
+  } else {
+    expectUInt(answered.load(), 0u64, "asked after the stop: none answered");
+  }
+  done()
+}

@@ -1,0 +1,55 @@
+// An operation awaited in an async generator's body, and a walk in a behaviour
+// that returns a value, whose answer is owed across every wait of the walk.
+//
+// 'doubles' awaits an operation that answers at once with twice its number,
+// then a reply of another actor. 'total' walks it with its own sum in a local
+// and returns it, and 'report' awaits 'total'.
+//
+// Worked out by hand: for 1, 2 and 3 the operation gives 2, 4, 6 and the source
+// answers get(i) with i + 100: 102, 104, 106. Their sum is 312.
+
+mod concurrency_async_gen_answers;
+
+import stdio use *;
+import actors;
+
+actor Source {
+  pub async fn get(self, i: u64) u64 { i + 100u64 }
+}
+
+fn twice(n: u64) actors.Awaitable[u64] {
+  actors.Awaitable[u64].make(fn(rp: actors.ReplyOf[u64]) [n] { rp.answer(n * 2u64); })
+}
+
+async fn doubles(src: Source, n: u64) yields u64 {
+  var i = 1u64;
+  while i <= n {
+    let d = await twice(i);
+    let v = await src.get(d);
+    yield v;
+    i = i + 1u64;
+  }
+}
+
+actor Walker {
+  pub async fn total(self, src: Source) u64 {
+    var sum = 0u64;
+    await each v in doubles(src, 3u64) {
+      print <- "item ", v, "\n";
+      sum = sum + v;
+    }
+    sum
+  }
+
+  pub async fn report(self, other: Walker, src: Source) {
+    let t = await other.total(src);
+    print <- "total ", t, "\n";
+  }
+}
+
+fn main() {
+  let src = Source();
+  let a = Walker();
+  let b = Walker();
+  b.report(a, src);
+}

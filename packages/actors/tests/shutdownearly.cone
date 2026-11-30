@@ -1,0 +1,57 @@
+// A request made before anyone waits (row 863). Made before any actor exists, it
+// starts no worker and waitForShutdown returns at once; an 'await' of
+// shutdownRequested() made after it is answered at once, plain, under
+// orCancelledOp, and again.
+
+mod shutdownearly;
+
+import testing use *;
+import time use Instant, Duration;
+import actors;
+import cancelgroups use *;
+
+let heard: Atomic[u64];
+let again: Atomic[u64];
+let wrapped: Atomic[u64];
+
+fn @initpure init() {
+  heard = Atomic[u64].of(0u64);
+  again = Atomic[u64].of(0u64);
+  wrapped = Atomic[u64].of(0u64);
+}
+
+actor Late {
+  pub async fn wait(self) {
+    await actors.shutdownRequested();
+    heard.add(1u64);
+    await actors.shutdownRequested();
+    again.add(1u64);
+  }
+
+  pub async fn waitWrapped(self) {
+    match await actors.orCancelledOp(actors.shutdownRequested()) {
+      case let Ok(v) {wrapped.add(1u64);}
+      case let Err(c) {}
+    }
+  }
+}
+
+fn main() i32 {
+  initAll();
+  actors.requestShutdown();
+  actors.requestShutdown();
+  expect(actors.isShutdownRequested(), "asked, with no actor yet");
+  expect(actors.waitForShutdown(Duration.fromSeconds(5i64)), "asked already: no wait for the request, and idle");
+  expectUInt(u64.from(actors.stats().workers), 0u64, "no worker started by any of it");
+
+  let a = Late();
+  a.wait();
+  a.waitWrapped();
+  expect(actors.waitUntilIdleFor(Duration.fromSeconds(20i64)), "the answers came");
+  expectUInt(heard.load(), 1u64, "answered at once");
+  expectUInt(again.load(), 1u64, "and a second await too");
+  expectUInt(wrapped.load(), 1u64, "and one under orCancelledOp");
+  expectUInt(actors.stats().awaitsPending, 0u64, "none pending");
+  finalAll();
+  done()
+}

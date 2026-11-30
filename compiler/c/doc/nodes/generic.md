@@ -786,6 +786,30 @@ only, since the discriminant node and the tag values are shared by every
 instance, and measuring each would report a declared type's overflow once per
 instance.
 
+### A static function named through its generic type
+
+`List.from(it)` reaches `fnCallTypeCheck` as a call of a qualified name use
+bound to the template's member (`fnCallGenericStatics`: a function, or an
+overload name's candidates, of a generic struct, taking no `self`). The type's
+parameters are inferred with the function's own: `genericOwnerProxy` is a
+shallow copy of the function whose generic parameters are the type's followed by
+its own, with both `where` lists, over the same signature. One candidate is the
+call's `gengeneric`, so its closures, branches and variant constructions get
+their types from it as a generic function's do. Once the arguments are checked,
+`genericInferOwner` runs `genericInferFnParms` per candidate (arguments, bounds,
+expected type, literals), with the type written bare or as `Self` in the return
+type standing for `List[T]` (`genericOwnerResult`). One candidate reports its own
+failure; several are tried quietly, and those that fill every parameter of the
+type stay. Candidates filling them differently are `ErrorAmbigCandidate`; a
+parameter nothing fills is `ErrorInvType`, naming it. The type's instance is
+made, and `fnCallInferOwner` rewrites the node into the path `List[X].from`, bound
+by `fnCallTypeInstancePath` as a written one is. Of an overload name only the
+instance's copies of the candidates that inferred it are kept (matched by where
+their source is written), so one that names no type parameter does not compete.
+The function's own generics are then inferred from the instance's signature as
+any generic method's are. A method taking `self`, a use that is no call, and a
+name inside the type's own braces are not this.
+
 ### Value parameters
 
 **`[N: usize]` is a generic parameter whose argument is a number.** Name

@@ -1,0 +1,143 @@
+// What a suspended async generator's frame holds is finalized when the
+// generator dies: dropped mid-walk, or with the actor walking it when that
+// actor dies with the walk parked at an await. A frame holds a Future[T]
+// across a 'yield', to be awaited after it.
+//
+// 'keeps' holds a Note and a future of get(5) across its first yield, awaits
+// the future after it, and holds a second Note across its next yields. The
+// source answers 'get(i)' with i + 100.
+//
+// - 'two' takes three items, 101, 105 and 7, then lets the generator go at its
+//   block's end: the frame's Notes die, newest first, 12 then 11.
+// - 'one' takes one item, with the future never awaited: 101, then Note 11
+//   dies, and the future is let go.
+// - 'none' makes a generator and never steps it: nothing to finalize.
+//
+// 'stalls' waits at an operation that is never answered. Walker's 'run' parks
+// there, and when the walker's last handle goes the walker dies with the
+// record parked: the generator in it dies, its frame's Notes newest first, 22
+// then 21, and then the behaviour's own Note 20, declared before it. The rest
+// of neither runs. Worked out by hand against the source.
+
+mod concurrency_async_gen_drop;
+
+import stdio use *;
+import actors;
+
+fn say(s: &str, n: u64) {printStr(s); printStr(" "); printUInt(n); printStr("\n");}
+
+struct Note {
+  pub n: u64;
+  fn final(self: &uni) {say("  drop", n);}
+}
+
+fn never() actors.Awaitable[u64] {
+  actors.Awaitable[u64].make(fn(rp: actors.ReplyOf[u64]) { })
+}
+
+actor Source {
+  pub async fn get(self, i: u64) u64 {
+    i + 100u64
+  }
+}
+
+async fn keeps(src: Source) yields u64 {
+  let a = Note(11u64);
+  let f = src.get(5u64);
+  yield await src.get(1u64);
+  yield await f;
+  let b = Note(12u64);
+  yield 7u64;
+  say("never printed", a.n + b.n);
+}
+
+async fn holds(src: Source) yields u64 {
+  let a = Note(11u64);
+  let f = src.get(5u64);
+  yield await src.get(1u64);
+  let n = await f;
+  yield n + a.n;
+}
+
+async fn stalls() yields u64 {
+  let a = Note(21u64);
+  yield 1u64;
+  let b = Note(22u64);
+  let n = await never();
+  say("never printed", n + a.n + b.n);
+}
+
+fn show(got: Option[u64]) {
+  match got {
+    case let Some(v) { say("got", v); }
+    case is None { say("end", 0u64); }
+  }
+}
+
+actor Taker {
+  pub async fn two(self, src: Source) {
+    {
+      var g = keeps(src);
+      let a = await g.next();
+      show(a);
+      let b = await g.next();
+      show(b);
+      let c = await g.next();
+      show(c);
+      say("letting go", 2u64);
+    }
+    say("went", 2u64);
+  }
+
+  pub async fn one(self, src: Source) {
+    {
+      var g = holds(src);
+      let a = await g.next();
+      show(a);
+      say("letting go", 1u64);
+    }
+    say("went", 1u64);
+  }
+
+  pub async fn none(self, src: Source) {
+    {
+      var g = holds(src);
+      say("letting go", 0u64);
+    }
+    say("went", 0u64);
+  }
+}
+
+actor Walker {
+  pub async fn run(self) {
+    let first = Note(20u64);
+    await each v in stalls() {
+      say("got", v);
+    }
+    say("never printed", first.n);
+  }
+}
+
+fn main() {
+  initAll();
+  {
+    let src = Source();
+    let t = Taker();
+    t.two(src);
+    actors.waitQuiet();
+    t.one(src);
+    actors.waitQuiet();
+    t.none(src);
+    actors.waitQuiet();
+  }
+  actors.waitQuiet();
+  {
+    let w = Walker();
+    w.run();
+    actors.waitQuiet();
+    say("parked", 0u64);
+  }
+  say("ended", 0u64);
+  finalAll();
+  say("futures live", u64.from(actors.liveFutures()));
+}

@@ -1010,6 +1010,8 @@ INode *parseWhile(ParseState *parse, Name *lifesym, int stmtflag) {
 // clears it before it parses anything else, so that an 'each' in the body is
 // not taken for a parallel one
 static int parseEachParallel = 0;
+// The same for 'await each', an async generator's walk
+static int parseEachAwait = 0;
 
 // The variable of a drain, '<- each src', which no name reaches
 static Name *parseDrainName() {
@@ -1213,6 +1215,8 @@ static INode *parseRangeStepCall(INode *lexnode, VarDclNode *counter, VarDclNode
 static INode *parseEachLoop(ParseState *parse, Name *lifesym, int stmtflag, int build) {
     int parallel = parseEachParallel;
     parseEachParallel = 0;
+    int awaited = parseEachAwait;
+    parseEachAwait = 0;
     // In an actor's body, a 'parallel each' may be cut like an 'await' (a seam,
     // pareach.c), so the method holding one is noted as holding one: its actor
     // is given a pending table and the rest a seam needs (parseactor.c)
@@ -1548,6 +1552,10 @@ static INode *parseEachLoop(ParseState *parse, Name *lifesym, int stmtflag, int 
         outerblk->flags |= FlagEach;
         if (parallel)
             outerblk->flags |= FlagParallel;
+        if (awaited) {
+            outerblk->flags |= FlagEachAwait;
+            awaited = 0;
+        }
         VarDclNode *srcdcl = newVarDclFull(anonName, VarDclTag, unknownType, (INode*)mutPerm, iter);
         inodeLexCopy((INode*)srcdcl, iter);
         nodesAdd(&outerblk->stmts, (INode*)srcdcl);
@@ -1564,6 +1572,8 @@ static INode *parseEachLoop(ParseState *parse, Name *lifesym, int stmtflag, int 
             nodesInsert(&loopnode->stmts, (INode*)blockElseFinish(elseblk, loopnode, iter), 0);
         nodesAdd(&outerblk->stmts, (INode*)loopnode);
     }
+    if (awaited)
+        errorMsgNode(iter, ErrorEachItem, "'await each' walks an async generator, and this is a number range: write 'each'.");
     return (INode *)outerblk;
 }
 
@@ -1946,6 +1956,20 @@ static void parseBlockStmts(ParseState *parse, BlockNode *blk, BlockTail *tail) 
 
         case EachToken:
             nodesAdd(&blk->stmts, parseEach(parse, NULL, 1));
+            break;
+
+        // 'await each x in g': an async generator walked, each step awaited
+        case AwaitToken:
+            if (lexNextIsWord("each")) {
+                if (parse->dcltexts)
+                    ++parse->dcltexts->awaits;
+                lexNextToken();
+                parseEachAwait = 1;
+                nodesAdd(&blk->stmts, parseEach(parse, NULL, 1));
+                break;
+            }
+            expstmt = parseBlockExpStmt(parse, &expsemi, &expopen);
+            nodesAdd(&blk->stmts, expstmt);
             break;
 
         // 'parallel' is a word only directly before 'each'; anywhere else it is
@@ -3019,12 +3043,15 @@ INode *parseFn(ParseState *parse, uint16_t mayflags) {
     // unless a body follows, and its parameters are settled once that is known
     int reftype = (mayflags & ParseEmbedded) != 0;
     int errorsAtSig = errors;
+    int asyncgen = !reftype && parse->asyncgen;
+    parse->asyncgen = 0;
     fnnode->vtype = parseFnSig(parse, reftype);
     // 'yields': a generator (parsegen.c). Its signature, read from the text
     // the parameters and the yielded type are written in
     int isgen = !reftype && parse->isgen;
     GenSig gensig = parse->gensig;
     gensig.tparms = fntparms;
+    gensig.isasync = asyncgen;
     gensig.tparmsend = fntparmsend;
     gensig.tnames = fnnode->genericinfo ? fnnode->genericinfo->parms : NULL;
 
@@ -3128,7 +3155,7 @@ INode *parseFn(ParseState *parse, uint16_t mayflags) {
             if (why)
                 errorMsgNode((INode*)fnnode, ErrorGenForm, "%s", why);
         }
-        GenCtx *genctx = isgen ? parseGenBegin(parse, fnnode) : NULL;
+        GenCtx *genctx = isgen ? parseGenBegin(parse, fnnode, &gensig) : NULL;
         GenCtx *svgenctx = parse->genctx;
         int svgenoperand = parse->genoperand;
         int svtrydepth = parse->trydepth;
