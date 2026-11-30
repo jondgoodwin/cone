@@ -729,11 +729,14 @@ An `as` onto a struct, an enum or a `char` from anything that is not a coercion 
 fix, `char.from(x)` for a `char`, a pattern for an enum read as a variant, a constructor or a method
 otherwise, and says the cast needs `trust`, which is not built yet. A generic `x as T` is refused at
 the instance where `T` is one of these ([cast](../nodes/cast.md), "`castTypeCheck`").
-The same code refuses a written `as` that makes a writing borrow or owner no
-coercion would give, but for the widening of a variant's owner to its enum where
-it is sound (`castRefWriteCheck`, asked after the permission, region and size):
-a store through the other type could put there a value another view does not
-expect. A read-only reference cast so is not refused.
+The same code refuses a written `as` no coercion would give that makes an owner
+(whatever its permission; the widening of a variant's owner to its enum where it
+is sound aside), a writing borrow, or a read-only borrow where what is viewed, or
+what it is viewed as, holds an owner at any depth (`castRefViewCheck`, asked after
+the permission, region and size): an owner releases what it holds as the type it
+names, and a store or a copy through the other type could give another view a
+value it does not expect. A read-only borrow over types holding no owner is not
+refused.
 
 A trait named as a pattern ([cast](../nodes/cast.md), "Trait patterns") has three codes. On an enum, a
 trait that no variant complies with matches nothing: `ErrorPatTraitNone` (a method over the whole enum

@@ -189,6 +189,11 @@ int itypeMayMutateShared(INode *type, int most);
 // it sits, inline rather than through an owning reference or a pointer?
 int itypeHoldsBorrow(INode *type);
 
+// Does a value of this type hold an owner at any depth (through fields,
+// variants, elements, references and pointers)? Asked of what a written borrow
+// 'as' views and what it gives
+int itypeHoldsOwner(INode *type);
+
 // Is a value of this type bound to its thread: does it hold, anywhere it
 // reaches through owning references, a reference refThreadBinds refuses, a raw
 // pointer, or a reference to an open trait, and not by way of a type declaring
