@@ -1113,6 +1113,8 @@ static void parseStructItems(ParseState *parse, StructItems *it) {
             if (behaviour)
                 nodesAdd(&parse->dcltexts->behaviours, (INode*)fn);
             fn->flags |= externflag;
+            if (parse->vouching && externflag)
+                fn->vouched = 1;
             parseExternFnCheck(fn);
             if (externenum && !parseNamesEnumReceiver(fn, strnode))
                 errorMsgNode((INode*)fn, ErrorBadExtern,
@@ -1689,6 +1691,7 @@ static void parseEnumSupply(ParseState *parse, StructItems *items) {
     supplyAdd(&b, "}\n");
 
     // Read it as items of the enum's braces, then return to the lexer in use
+    trustAddRange(b.text, b.text + strlen(b.text));
     lexPush(lexNew(b.text, "<supplied by the compiler>"));
     parseStructItems(parse, items);
     lexPop();
@@ -2044,14 +2047,32 @@ INode *parseStruct(ParseState *parse, uint16_t strflags) {
     items.priortag = NULL;
     items.hasEnumFld = 0;
     items.inloop = 0;
+    // 'struct S trust { ... }', after the header: covers the methods written in
+    // the body. A trait's and an enum's are not built
+    char *trustkw = NULL;
+    if (lexIsToken(TrustToken)) {
+        if ((strflags & TraitType) || isenum || isvariant)
+            errorMsgLex(ErrorTrustPlace,
+                "'trust' on a whole type is written on a struct. A trait, an enum and a variant take none: write it on the methods that need it, after their signatures.");
+        else
+            trustkw = lex->tokp;
+        lexNextToken();
+    }
     if (parseHasBlock()) {
         parseBlockStart();
+        parse->vouching += trustkw != NULL;
         parseStructItems(parse, &items);
+        parse->vouching -= trustkw != NULL;
+        if (trustkw)
+            trustAddRange(trustkw, lex->prevend);
         if (isenum && !isvariant)
             parseEnumSupply(parse, &items);
     }
-    else
+    else {
+        if (trustkw)
+            errorMsgLex(ErrorTrustPlace, "'trust' after a struct's header covers its body, and this struct has none.");
         parseEndOfStatement();
+    }
     int hasEnumFld = items.hasEnumFld;
 
     // An enum's identity is its variant set, so an enum with no variants names

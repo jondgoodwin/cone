@@ -3558,7 +3558,13 @@ void fnCallOpAssgn(TypeCheckState *pstate, FnCallNode **nodep) {
     inodeLexCopy((INode*)tmpname, (INode*)callnode);
     INode *derefvar = (INode *)tmpname;
     derefInject(&derefvar);
-    inodeLexCopy(derefvar, (INode*)callnode);
+    // Where the place is '*p' through a raw pointer, the borrow above left the
+    // pointer, and these dereferences are the ones the place wrote: they take
+    // its position, so that a 'trust' on the place covers them (trustCovers)
+    INode *derefat = (INode*)callnode;
+    if (place->tag == DerefTag && iexpGetTypeDcl(((StarNode*)place)->vtexp)->tag == PtrTag)
+        derefat = place;
+    inodeLexCopy(derefvar, derefat);
     callnode->objfn = derefvar;
     methfld->namesym = basesym;
     if (fnCallLowerMethod(pstate, callnode) == 0) {
@@ -3569,7 +3575,7 @@ void fnCallOpAssgn(TypeCheckState *pstate, FnCallNode **nodep) {
     }
     INode *dereflval = (INode *)tmpname;
     derefInject(&dereflval);
-    inodeLexCopy(dereflval, (INode*)callnode);
+    inodeLexCopy(dereflval, derefat);
     // The result is stored back, so it must be what the place holds
     INode *sum = (INode*)callnode;
     if (callnode->vtype != errorType && !iexpCoerce(&sum, ((IExpNode*)dereflval)->vtype)) {

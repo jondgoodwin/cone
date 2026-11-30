@@ -34,6 +34,7 @@ VarDclNode *newVarDclNode(Name *namesym, uint16_t tag, INode *perm) {
     name->userlocal = 0;
     name->valuechecked = 0;
     name->keepsborrow = 0;
+    name->vouched = 0;
     name->hollowed = NULL;
     name->hollowall = NULL;
     name->hollowuse = NULL;
@@ -64,6 +65,7 @@ VarDclNode *newVarDclFull(Name *namesym, uint16_t tag, INode *type, INode *perm,
     name->userlocal = 0;
     name->valuechecked = 0;
     name->keepsborrow = 0;
+    name->vouched = 0;
     name->hollowed = NULL;
     name->hollowall = NULL;
     name->hollowuse = NULL;
