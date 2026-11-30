@@ -242,6 +242,36 @@ fn netTables() NetTables {
   NetTables(pieces, edgePiece)
 }
 
+// surfaceNet's tables of a cell's pieces packed as words, two for each of
+// the 256 ways a cell's corners fall (bit c set: corner c inside), for a
+// mesher that must split cells into the same pieces, as sdfmeshgpu's
+// kernels do. The first word holds edges 0 to 7's pieces, four bits each;
+// the second edges 8 to 11's in bits 0 to 15 and the cell's number of
+// pieces in bits 16 to 19. A piece of 15 is an edge the surface does not
+// cross
+pub fn netTableWords() List[u32] {
+  let tables = netTables();
+  var out = List[u32].withCapacity(512usize);
+  var config = 0usize;
+  while config < 256usize {
+    var w0 = 0u32;
+    var w1 = 0u32;
+    var e = 0usize;
+    while e < 12usize {
+      let p = *tables.edgePiece[config * 12usize + e];
+      let bits = if p == NoPiece { 15u32 } else { u32.from(p) };
+      if e < 8usize { w0 = w0 | (bits << (4u32 * u32.from(e))); }
+      else { w1 = w1 | (bits << (4u32 * u32.from(e - 8usize))); }
+      e = e + 1usize;
+    }
+    w1 = w1 | (u32.from(*tables.pieces[config]) << 16u32);
+    out.push(w0);
+    out.push(w1);
+    config = config + 1usize;
+  }
+  out
+}
+
 // The unit gradient by central differences, h either side ('gradient'),
 // (1, 0, 0) where the field is flat. Central differences, not 'normal''s
 // tetrahedron: the tetrahedron's error is first order in h (0.006 on the
