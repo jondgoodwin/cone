@@ -1691,6 +1691,7 @@ static void parseEnumSupply(ParseState *parse, StructItems *items) {
     supplyAdd(&b, "}\n");
 
     // Read it as items of the enum's braces, then return to the lexer in use
+    trustAddRange(b.text, b.text + strlen(b.text));
     lexPush(lexNew(b.text, "<supplied by the compiler>"));
     parseStructItems(parse, items);
     lexPop();

@@ -130,6 +130,11 @@ positional: it is a bit on the declaration, which an include file carries as
 the word itself. Only the listed checks are meant to turn off inside `trust`;
 borrow rules, permissions and type checks stay.
 
+Text the compiler generates is covered whole, as the compiler's own: an actor's
+handle and dispatch, a generator's constructor and the methods supplied to an
+enum hold pointer operations no user wrote or could write `trust` over. What a
+user wrote that such text repeats is checked where the user wrote it.
+
 What the guard would cover can be listed. `conec --report-trust` type checks the
 program, prints one line per site outside every `trust` and generates no code:
 `deref` (reading, writing, indexing or reaching a field through a raw pointer,

@@ -19,7 +19,8 @@
 //   intrinsic         a call to an intrinsic the registry marks "needs trust"
 //   extern            a call to an unvouched 'extern', taking one's address, or
 //                     reading or writing an unvouched 'extern' global
-//   reinterpret       a written 'as' that reinterprets and is not a coercion
+//   reinterpret       a written 'as' that reinterprets and is not a coercion, an owner
+//                     or a reference made from a number among them
 //   reinterpret-text  one that makes a text reference ('&str') of another reference
 //   sendable          for information (row 1064's question): a struct declaring
 //                     Sendable that holds a raw pointer. 'trust' does not cover it
@@ -41,6 +42,11 @@
 // passing, returning, comparing a pointer, pointer arithmetic, casts between
 // pointer types). They are only counted, once per source position, as
 // 'unreported-pointer-operations'.
+
+// Text the compiler generates (an actor's handle and dispatch, a generator's
+// constructor, an enum's supplied methods) is covered whole, as its own: it holds
+// unconstrained operations no user wrote or could write 'trust' over. What a
+// user wrote that such text repeats is checked where the user wrote it.
 
 // The text each 'trust' covers. Each source is read into a buffer of its own,
 // which is never freed or reused (lexNew), so a range names its file by where
@@ -271,6 +277,17 @@ static void walkCall(FnCallNode *call) {
                        ? "ref-from-ptr" : "intrinsic", (INode*)call, trust);
         else if (unvouchedExternFn(fn))
             report("extern", (INode*)call, name);
+    }
+    // A raw pointer handed where the callee takes a reference is a '*p' whose
+    // borrow was folded into the pointer ('(*p)++', a '&mut self' method)
+    if (fn && fn->vtype && fn->vtype->tag == FnSigTag && call->args) {
+        Nodes *parms = ((FnSigNode*)fn->vtype)->parms;
+        for (uint32_t i = 0; i < call->args->used && i < parms->used; ++i) {
+            INode *arg = nodesGet(call->args, i);
+            INode *parmtype = itypeGetTypeDcl(((VarDclNode*)nodesGet(parms, i))->vtype);
+            if (isPtrExp(arg) && parmtype && (parmtype->tag == RefTag || parmtype->tag == ArrayRefTag))
+                report("deref", arg, NULL);
+        }
     }
     // The callee's own name is not its address taken
     if (!(call->objfn && isNameUseNode(call->objfn) && ((NameUseNode*)call->objfn)->dclnode
