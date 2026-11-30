@@ -1316,6 +1316,8 @@ INode *parsePlus(ParseState *parse) {
 }
 
 // Parse a prefix operator, then a term with its suffixes.
+INode *parseCast(ParseState *parse);
+
 INode *parsePrefix(ParseState *parse) {
     // Only a '(' first opens an entry list (parseEntry): one after a prefix
     // operator is that operand's
@@ -1326,6 +1328,20 @@ INode *parsePrefix(ParseState *parse) {
     int awaited = parse->awaitoperand;
     parse->awaitoperand = 0;
     switch (lex->toktype) {
+
+    // 'trust' before an expression takes one operand with its suffixes and 'as'
+    // chain (parseCast), not binary operators: 'trust *p = v' covers the write
+    // and not 'v'. A block is such an operand, so 'trust { ... }' is the block
+    case TrustToken:
+    {
+        char *trustkw = lex->tokp;
+        lexNextToken();
+        parse->entryparen = entryparen;
+        parse->awaitoperand = awaited;
+        INode *node = parseCast(parse);
+        trustAddRange(trustkw, lex->prevend);
+        return node;
+    }
 
     // '.' sugar for: this.suffixes
     case DotToken:

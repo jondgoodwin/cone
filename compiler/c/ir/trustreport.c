@@ -10,14 +10,27 @@
 #include <stdlib.h>
 #include <string.h>
 
-// After type checking, one line per site where the program does what the
-// compiler cannot check, printed as
+// After type checking, one line per site outside every 'trust' where the program
+// does what the compiler cannot check, printed as
 //     <kind> <file>:<line> <enclosing function or type> [<what>]
-// Kinds: deref, ref-from-ptr, intrinsic, extern, reinterpret, reinterpret-perm
-// (an 'as' between references that changes only the permission), sendable. A
-// generic template also prints 'generic <file>:<line> <name> [<instances>]',
-// which is no site. It
-// refuses nothing and changes nothing; it reads the checked tree.
+// Kinds:
+//   deref             reading, writing, indexing or reaching a field through a raw pointer
+//   ref-from-ptr      a reference or slice made from a raw pointer ('as', '&*p', mem.sliceFromParts*)
+//   intrinsic         a call to an intrinsic the registry marks "needs trust"
+//   extern            a call to an unvouched 'extern', taking one's address, or
+//                     reading or writing an unvouched 'extern' global
+//   reinterpret       a written 'as' that reinterprets and is not a coercion
+//   reinterpret-text  one that makes a text reference ('&str') of another reference
+//   sendable          for information (row 1064's question): a struct declaring
+//                     Sendable that holds a raw pointer. 'trust' does not cover it
+// A closure's site names the function the closure is written in. A generic
+// template also prints 'generic <file>:<line> <name> [<instances>]', which is
+// no site. It refuses nothing and changes nothing; it reads the checked tree.
+//
+// 'trust' is lexical, so what it covers is a range of source text the parser
+// records (trustAddRange). A node is covered where its text starts in a range
+// (trustCovers): a closure's body, a generic's or macro's own text, and never a
+// caller's arguments spliced into a macro, which keep the caller's positions.
 //
 // A generic is analysed only as instances, so its body is read from them; a
 // site is kept once by its text, which every instance of one template shares
@@ -28,6 +41,29 @@
 // passing, returning, comparing a pointer, pointer arithmetic, casts between
 // pointer types). They are only counted, once per source position, as
 // 'unreported-pointer-operations'.
+
+// The text each 'trust' covers. Each source is read into a buffer of its own,
+// which is never freed or reused (lexNew), so a range names its file by where
+// it lies, an include file's text among them
+typedef struct { char *start, *end; } TrustRange;
+static TrustRange *trustRanges;
+static size_t trustUsed, trustMax;
+
+void trustAddRange(char *start, char *end) {
+    if (trustUsed == trustMax) {
+        trustMax = trustMax ? trustMax * 2 : 256;
+        trustRanges = (TrustRange *)realloc(trustRanges, trustMax * sizeof(TrustRange));
+    }
+    trustRanges[trustUsed].start = start;
+    trustRanges[trustUsed++].end = end;
+}
+
+int trustCovers(INode *node) {
+    for (size_t i = 0; i < trustUsed; ++i)
+        if (node->srcp >= trustRanges[i].start && node->srcp < trustRanges[i].end)
+            return 1;
+    return 0;
+}
 
 typedef struct { char **lines; size_t used, max; } LineSet;
 static LineSet sites, ptrops;
@@ -79,6 +115,8 @@ static char *spellFn(void) {
 }
 
 static void report(char *kind, INode *node, char *what) {
+    if (trustCovers(node))
+        return;
     char text[2048];
     int n = snprintf(text, sizeof(text), "%s %s:%u %s", kind, spellFile(node), (unsigned)node->linenbr, spellFn());
     if (what)
@@ -191,8 +229,36 @@ static FnDclNode *calleeOf(FnCallNode *call) {
 
 // A package's function as its generated include file declares it: 'extern' with no body, though the
 // package defines it. Only a C-named declaration there is a foreign function.
-static int declaredByInclude(FnDclNode *fn) {
-    return fn->lexer && (fn->lexer->flags & LexLineMarks) && !(fn->dclinfo.facts & DclCName);
+static int declaredByInclude(INode *node, DclInfo *dclinfo) {
+    return node->lexer && (node->lexer->flags & LexLineMarks) && !(dclinfo->facts & DclCName);
+}
+
+// A function defined elsewhere that no 'trust' has vouched for
+static int unvouchedExternFn(FnDclNode *fn) {
+    return (fn->flags & FlagExtern) && fn->value == NULL && !fn->vouched
+        && !declaredByInclude((INode*)fn, &fn->dclinfo);
+}
+
+// A name used for its value: an unvouched extern function taken as a value,
+// which would otherwise escape the call's check, or an unvouched extern global
+// read or written
+static void walkName(NameUseNode *use) {
+    INode *dcl = use->dclnode;
+    if (dcl == NULL)
+        return;
+    char *name = NULL;
+    if (dcl->tag == FnDclTag) {
+        FnDclNode *fn = (FnDclNode*)dcl;
+        if (unvouchedExternFn(fn))
+            name = fn->namesym ? &fn->namesym->namestr : "?";
+    }
+    else if (dcl->tag == VarDclTag) {
+        VarDclNode *var = (VarDclNode*)dcl;
+        if ((var->flags & FlagExtern) && !var->vouched && !declaredByInclude(dcl, &var->dclinfo))
+            name = &var->namesym->namestr;
+    }
+    if (name)
+        report("extern", (INode*)use, name);
 }
 
 static void walkCall(FnCallNode *call) {
@@ -203,24 +269,37 @@ static void walkCall(FnCallNode *call) {
         if (trust)
             report(strncmp(trust, "sliceFromParts", 14) == 0 || strcmp(trust, "uniArrayFromParts") == 0
                        ? "ref-from-ptr" : "intrinsic", (INode*)call, trust);
-        else if ((fn->flags & FlagExtern) && fn->value == NULL
-                 && !declaredByInclude(fn))
+        else if (unvouchedExternFn(fn))
             report("extern", (INode*)call, name);
     }
-    walk(call->objfn);
+    // The callee's own name is not its address taken
+    if (!(call->objfn && isNameUseNode(call->objfn) && ((NameUseNode*)call->objfn)->dclnode
+            && ((NameUseNode*)call->objfn)->dclnode->tag == FnDclTag))
+        walk(call->objfn);
     walkNodes(call->args);
 }
 
-// A reference made of a place: '&*p', '&p[i]', '&p.field' through a pointer
+// A reference made of a place: '&*p', '&p[i]', '&p.field' through a pointer.
+// Only one written: a borrow the compiler made (a method's receiver, 'p[i] += 1')
+// is the place's own use, reported as its deref
 static void walkBorrow(RefNode *ref) {
     INode *place = ref->vtexp;
     while (place && place->tag == FldAccessTag)
         place = ((FnCallNode*)place)->objfn;
-    if (place && isPtrPlace(place)) {
+    int written = ref->srcp && ref->srcp[0] == '&' && ref->srcp[1] != '=';
+    if (written && place && isPtrPlace(place)) {
         report("ref-from-ptr", (INode*)ref, NULL);
         suppressed = place;
     }
     walk(ref->vtexp);
+}
+
+// A reference to text, '&str'
+static int isTextRef(INode *type) {
+    if (type->tag != RefTag && type->tag != ArrayRefTag)
+        return 0;
+    INode *body = itypeGetTypeDcl(((RefNode*)type)->vtexp);
+    return body && body->tag == StructTag && ((StructNode*)body)->namesym == strTypeName;
 }
 
 static void walkCast(CastNode *cast) {
@@ -231,23 +310,43 @@ static void walkCast(CastNode *cast) {
         if (from->tag == PtrTag && toref)
             report("ref-from-ptr", (INode*)cast, NULL);
         else if (from->tag != PtrTag && to->tag != PtrTag) {
-            // A reference made another permission of the same referent is counted on its own
-            int refs = (from->tag == RefTag || from->tag == ArrayRefTag || from->tag == VirtRefTag)
-                && (to->tag == RefTag || to->tag == ArrayRefTag || to->tag == VirtRefTag);
-            int permonly = refs && from->tag == to->tag
-                && itypeIsSame(((RefNode*)from)->vtexp, ((RefNode*)to)->vtexp)
-                && !permIsSame(((RefNode*)from)->perm, ((RefNode*)to)->perm);
-            report(permonly ? "reinterpret-perm" : "reinterpret", (INode*)cast, NULL);
+            // What the checker takes as a coercion changes no more than a
+            // coercion would
+            TypeCompare how = itypeMatches(cast->vtype, ((IExpNode*)cast->exp)->vtype, Coercion);
+            if (how != EqMatch && how != CastSubtype)
+                report(isTextRef(to) && !isTextRef(from) ? "reinterpret-text" : "reinterpret",
+                    (INode*)cast, NULL);
         }
     }
     walk(cast->exp);
 }
 
+// A function as a site names it, 'Type.method' for a method. A closure's '()'
+// is named as the function the closure is written in
+static void spellDcl(FnDclNode *fn, char *buf, size_t size) {
+    while (fn->closure && fn->closure->within)
+        fn = fn->closure->within;
+    char *name = fn->namesym ? &fn->namesym->namestr : "?";
+    INode *owner = fn->dclinfo.owner;
+    if (owner && owner->tag == StructTag && ((StructNode*)owner)->namesym)
+        snprintf(buf, size, "%s.%s", &((StructNode*)owner)->namesym->namestr, name);
+    else
+        snprintf(buf, size, "%s", name);
+}
+
 static void walkFn(FnDclNode *fn) {
     char *svfn = curFn;
+    char *svowner = curOwner;
+    char within[512];
     curFn = fn->namesym ? &fn->namesym->namestr : "?";
+    if (fn->closure && fn->closure->within) {
+        spellDcl(fn, within, sizeof(within));
+        curFn = within;
+        curOwner = NULL;
+    }
     walk(fn->value);
     curFn = svfn;
+    curOwner = svowner;
 }
 
 // A struct declaring Sendable that holds a raw pointer, directly or through a field's type
@@ -364,6 +463,8 @@ static void walk(INode *node) {
         break;
     case CastTag:
         walkCast((CastNode*)node); break;
+    case NameUseTag:
+        walkName((NameUseNode*)node); break;
     case IsTag:
         walk(((CastNode*)node)->exp); break;
     case DerefTag:

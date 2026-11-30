@@ -13,10 +13,10 @@
 
     <div class="text">
 
-	<p style="margin-left: 40px;"><i>Note: <span class="pre">trust</span> is not built yet. It is not yet a
-		keyword, so a program that writes it does not compile, and the operations it is meant to guard (the raw
-		pointer operations, calls to <span class="pre">extern</span> functions, and the intrinsics marked "needs
-		trust") compile today without it. What is built is the other half: the casts that need it are refused.</i></p>
+	<p style="margin-left: 40px;"><i>Note: <span class="pre">trust</span> can be written, but nothing yet requires
+		it: the operations it guards (below) compile today without it, and the casts it would allow are refused
+		even inside it. <span class="pre">trust</span> over a whole file or module, and untagged overlays, have no
+		spelling yet.</i></p>
 
 	<p>The compiler's gift is rigour: it notices, every time, when code breaks one of its rules. But its rules
 		are simple ones, checked quickly, and it cannot tell when code that breaks one is still entirely safe. Then
@@ -34,17 +34,59 @@ references `as` may only be a legal coercion (`uni` to `var`, `let` or `&amp;`; 
 anything else needs `trust`, which is not built yet.
 </pre>
 
+	<h2 id="forms">Writing trust</h2>
+	<p>Before an expression, <span class="pre">trust</span> covers one operand with its suffixes and any
+		<span class="pre">as</span> that follows, and not a binary operator: <span class="pre">trust *p = v</span>
+		vouches for the write through <span class="pre">p</span> and not for <span class="pre">v</span>. A block is
+		such an operand, and <span class="pre">trust { ... }</span> standing as a statement needs no
+		<span class="pre">;</span>.</p>
+<pre>
+let first = trust *p;
+let name = trust bytes as &amp;str;
+trust {
+  *dest = *src;
+}
+</pre>
+	<p>After a declaration's header, before its body, <span class="pre">trust</span> covers the body. A function
+		so marked vouches that what it does inside is safe, and its callers write nothing. A struct so marked
+		covers the methods written in its body.</p>
+<pre>
+fn head(p: *i32) i32 trust { *p }
+
+struct Cursor trust {
+  p: *u8;
+  pub fn byte(self: &amp;) u8 { *self.p }
+}
+</pre>
+	<p>A function declared <span class="pre">extern</span> has no body; <span class="pre">trust</span> after its
+		signature vouches that calling it is safe, and <span class="pre">extern trust { ... }</span> vouches every
+		function and global in the block.</p>
+<pre>
+extern fn @c sched_yield() i32 trust;
+
+extern trust {
+  fn @c getpid() i32;
+}
+</pre>
+	<p><span class="pre">trust</span> is read from the text. A closure written inside it is inside it. A generic's
+		<span class="pre">trust</span> belongs to where the generic is written, so instantiating it widens nothing.
+		A macro's covers the macro's own text, and not the arguments its caller writes. It turns off only the
+		checks listed below: borrow rules, permissions and type checks stay on inside it.</p>
+
 	<h2 id="allows">What trust allows</h2>
 	<p>Safety comes from the programmer and the compiler working together, each bringing what the other lacks.
 		The compiler will never understand what a program is meant to do as well as its programmer does; the
 		programmer can never match the compiler's tireless consistency. So the compiler checks everything it can,
 		and where its checks fall short, the programmer, who has the final responsibility for safety anyway, says
-		"trust me on this". Preceding an expression or a block with <span class="pre">trust</span> allows:</p>
+		"trust me on this". <span class="pre">trust</span> is what allows:</p>
 	<ul>
-		<li><b>Raw pointer</b> dereferences, arithmetic and casts. They bypass every constraint a reference is held
-			to: permissions, lifetimes, regions and bounds checks (<a href="safe-pointers.html">Raw pointers</a>).</li>
-		<li><b>Calls to <span class="pre">extern</span> functions.</b> Cone has no way to know whether code written in
-			another language was as careful about safety as Cone is (<a href="safe-c.html#extern">Calling C</a>).</li>
+		<li><b>Dereferencing a raw pointer</b> (reading, writing, indexing, reaching a field) and <b>making a
+			reference or slice from one</b>. They bypass every constraint a reference is held to: permissions,
+			lifetimes, regions and bounds checks (<a href="safe-pointers.html">Raw pointers</a>). Making, storing,
+			passing and comparing a pointer, pointer arithmetic and casts between pointer types need nothing.</li>
+		<li><b>Calls to <span class="pre">extern</span> functions</b> not vouched for, taking one's address, and
+			reading or writing an <span class="pre">extern</span> global. Cone has no way to know whether code written
+			in another language was as careful about safety as Cone is (<a href="safe-c.html#extern">Calling C</a>).</li>
 		<li><b>Type reinterpretation</b> that is not also a coercion, where Cone cannot know that the value will be
 			used safely as its new type (<a href="#reinterpret">below</a>).</li>
 		<li><b>Access to an untagged overlay's fields</b>, where Cone cannot know which field holds a value
@@ -55,9 +97,7 @@ anything else needs `trust`, which is not built yet.
 	<p>Code the compiler cannot verify is then isolated and visible as such, rather than spread through a program,
 		while the programmer stays free to do what they can see is safe. And <span class="pre">trust</span> is meant
 		to stay narrow: a remedy for checks that are over-cautious, refusing what is in fact safe because the compiler
-		cannot see far enough to confirm it, not a general way out of the language's rules. A whole function's block
-		can be marked, by writing <span class="pre">trust</span> after its signature, as the overlay example below
-		does.</p>
+		cannot see far enough to confirm it, not a general way out of the language's rules.</p>
 
 	<h2 id="reinterpret">Reinterpretations that need trust</h2>
 	<p>A <a href="safe-types.html#as">reinterpretation</a> with <span class="pre">as</span> keeps a value's bits

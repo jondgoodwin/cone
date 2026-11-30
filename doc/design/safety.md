@@ -101,31 +101,56 @@ follows every path — for its drops (a drop flag where the paths disagree) and
 for the uses a loop's earlier pass leaves without a value — as it does for
 freezing; a function without such a variable is not walked twice.
 
-**4. A guard that does not exist yet.** `trust` is the whole of this. The
-compiler has no `trust` keyword, so a program using one fails as an unknown
-name. The operations `trust` is meant to gate — raw pointer dereference,
-indexing and arithmetic — all compile with no guard anywhere, which means none
-of the checks it would switch off are switched on to begin with. The same holds
-for the intrinsics whose misuse breaks memory safety (`finalize`, the slice
-constructors, `readRaw`, `writeRaw`, `moveRaw`, `moveRawInto`, the atomic operations): the compiler's registry marks
-each as needing `trust`, and nothing yet asks for it (`safe-intrinsics.html`).
+**4. A guard that marks but does not yet refuse.** `trust` is a keyword and
+the compiler records what it covers, but nothing is refused for being outside
+one: the operations it gates, raw pointer access, calls to unvouched `extern`
+functions and the intrinsics the registry marks "needs trust" (`finalize`, the
+slice constructors, `readRaw`, `writeRaw`, `moveRaw`, `moveRawInto`, the atomic
+operations, `safe-intrinsics.html`), compile with or without it.
+`@needstrust` and `is trust Sendable` are not built.
+
+**Spellings.** `trust` before an expression takes one operand with its suffixes
+and `as` chain, not binary operators, so `trust *p = v` covers the write and not
+`v`; a block is such an operand, and `trust { ... }` as a statement takes no
+`;`. After a declaration's header and before its body it covers the body: a
+function (`fn f(p: *i32) i32 trust { ... }`, whose callers need nothing) and a
+struct (`struct S trust { ... }`, covering the methods written in its body).
+On a bodiless `extern` function it vouches that calling it is safe, and
+`extern trust { ... }` vouches every item of the block. It is refused (1630)
+where it has nothing to cover: a bodiless declaration that is not `extern`, a
+trait, enum or variant as a whole. A file and a module take no `trust` yet.
+
+**It is lexical.** The parser records the range of source text each `trust`
+covers and `trustCovers(node)` asks whether a node's text starts inside one
+(`ir/trustreport.c`); the report asks it now and a refusal would ask the same.
+So a closure written inside `trust` is inside it, a generic's or a macro's
+`trust` belongs to its own text, and a macro's never covers the caller's
+arguments spliced into it. Vouching an `extern` is the one thing that is not
+positional: it is a bit on the declaration, which an include file carries as
+the word itself. Only the listed checks are meant to turn off inside `trust`;
+borrow rules, permissions and type checks stay.
 
 What the guard would cover can be listed. `conec --report-trust` type checks the
-program, prints one line per site and generates no code: `deref` (a dereference
-or index through a raw pointer, not through a reference), `ref-from-ptr` (a
-reference or slice made from a pointer by `as`, `&*p` or `sliceFromParts*`, and
-the owner `uniArrayFromParts` makes from one),
-`intrinsic` (a call of an intrinsic the registry marks `trust`), `extern` (a call
-of an extern function), `reinterpret` (a written `as` that keeps the bits),
-`reinterpret-perm` (an `as` between two references that changes only the
-permission, counted apart because it may need a different answer) and
-`sendable` (a struct declaring `is Sendable` that holds a raw pointer, directly
-or through a field; a generic struct is read from its declaration). Making,
-storing, passing and comparing a pointer, its arithmetic and casts between
-pointer types are not sites; the report counts them by file. A generic's body is
-read from its instances and each site is kept once, so a generic never
-instantiated has no sites, and a `generic <file>:<line> <name> [<instances>]` line
-says how many instances the run made. `tools/trustmap.py` runs it through
+program, prints one line per site outside every `trust` and generates no code:
+`deref` (reading, writing, indexing or reaching a field through a raw pointer,
+not through a reference), `ref-from-ptr` (a reference or slice made from a
+pointer by `as`, a written `&*p` or `sliceFromParts*`, and the owner
+`uniArrayFromParts` makes from one; a borrow the compiler made, as for a
+method's receiver, is the `deref`), `intrinsic` (a call of an intrinsic the
+registry marks `trust`), `extern` (a call of an unvouched extern function,
+taking one's address, or reading or writing an unvouched extern global),
+`reinterpret` (a written `as` that keeps the bits and is no coercion) and
+`reinterpret-text` (one making a `&str` from another reference). A `sendable`
+line (a struct declaring `is Sendable` that holds a raw pointer, directly or
+through a field; a generic struct is read from its declaration) is
+information, not a site. Making, storing, passing and comparing a pointer, its
+arithmetic and casts between pointer types are not sites; the report counts
+them by file. A closure's site names the function the closure is written in. A
+generic's body is read from its instances and each site is kept once, so a
+generic never instantiated has no sites, and a
+`generic <file>:<line> <name> [<instances>]` line says how many instances the
+run made. A macro's site is listed once for each function using it.
+`tools/trustmap.py` runs it through
 Congo's build descriptions over every package, and over each package's tests and
 examples, so that what real code instantiates is counted
 (`compiler/c/ir/trustreport.c` is the walk). With `--report-trust` a library

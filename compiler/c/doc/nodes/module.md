@@ -2118,11 +2118,11 @@ another module is not an instance and is not followed.
 **Not followed, and so passing:** a call that is not statically resolved — a
 virtual call (`FlagVDisp`), a closure, a call through a function reference or any
 variable — and a call to an `extern` function; a closure literal's body is not
-entered. These pass until `trust` is built, a known gap it closes.
-`conec --report-trust` already lists the extern kind, as its `extern` lines
-(`extern <file>:<line> <function> [<callee>]`, whole-program: those in a module's
+entered. These pass until `trust` refuses them, a known gap it closes.
+`conec --report-trust` lists the extern kind outside `trust`, as its `extern` lines
+(`extern <file>:<line> <function> [<name>]`, whole-program: those in a module's
 `init` and its helpers are this module's unfollowed externs); it lists no virtual
-call, function-reference call or closure, which `trust` will have to take over
+call, function-reference call or closure call, which `trust` will have to take over
 with the rest. **Another module's plain function needs no following:** that module
 cannot read this module's globals without importing it, which would be a cycle of
 modules, and that is refused. A helper's own assignment to a global does not
