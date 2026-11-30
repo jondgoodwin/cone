@@ -3888,8 +3888,9 @@ static int fnCallInferOwner(TypeCheckState *pstate, FnCallNode **nodep, Nodes *s
     else if (dcl)
         nodesAdd(&kept, dcl);
     if (kept->used == 0) {
-        errorMsgNode(member, ErrorUnkName,
-            "The type this call infers has no %s: its 'where' clause is not met.", &membername->namestr);
+        // The instance was made without it, its 'where' clause unmet
+        if (!genericReportAbsent(member, itypeGetTypeDcl(instance), membername))
+            errorMsgNode(member, ErrorUnkName, "The type this call infers has no %s.", &membername->namestr);
         node->vtype = errorType;
         return 0;
     }
