@@ -1,0 +1,167 @@
+mod gc1;
+
+// A closure written with 'yields' is an inline generator: an iterator with no
+// name, whose state list and captures are the generator's.
+//
+// Worked out by hand.
+// 'evens' counts up by two from 0, and the walk breaks once past 6: 0 2 4 6.
+// 'counting' adds to the 'total' it borrows: it yields 1, then 11, and 'total'
+// is 11 after. 'from(5)' and 'boxed' give 5 6 7 as Uni[Iterator[i64]]. The
+// smoother halves the gap to each input of 10: 5 7.5 8.75 9.375. 'both' yields
+// what an inner generator closure does, 0 1, then 9. 'sum' of a closure given
+// straight to a generic is 3 + 4 = 7. 'upto' of a Gauge of 3 gives 0 1 2.
+// 'echo' keeps the Noisy it was handed across the 'yield' after it: the walk
+// that stops there drops it with the generator. 'named', run first, prints the
+// captured 3 and 10, the sum of 0..4 doubled (20), 0 1 2 from the loop, 4 from
+// the one sent, and 'repeated' two 5s and two 1.5s.
+
+import stdio use *;
+
+struct Noisy {
+  pub n: i64;
+  fn final(self: &uni) { printStr("[drop "); printInt(self.n); printStr("]"); }
+}
+
+struct Gauge {
+  limit: i64;
+
+  fn upto(self: &) {
+    var g = fn() [var i = 0i64] yields i64 {
+      while i < limit {
+        yield i;
+        i = i + 1i64;
+      }
+    };
+    each v in g { printInt(v); printStr(" "); }
+    printStr("\n");
+  }
+}
+
+fn from(start: i64) Uni[Iterator[i64]] {
+  Uni(fn() [var i = start, end = start + 3i64] yields i64 {
+    while i < end {
+      yield i;
+      i = i + 1i64;
+    }
+  })
+}
+
+fn boxed[G: Iterator[i64] + 'static](g: G) Uni[Iterator[i64]] {
+  Uni[G](g)
+}
+
+fn sum[I: Iterator[i64]](var it: I) i64 {
+  var total = 0i64;
+  each v in it { total = total + v; }
+  total
+}
+
+// One closure per instance of the generic around it
+fn repeated[T](v: T, n: i64) {
+  var g = fn() [item = v, times = n, var i = 0i64] yields T {
+    while i < times { yield item; i = i + 1i64; }
+  };
+  each x in g { print <- x, " "; }
+}
+
+fn sent[G: Iterator[i64] + Sendable](var g: G) {
+  each v in g { printInt(v); printStr(" "); }
+}
+
+// Variables named as Iterator's own members are, an adapter over the closure,
+// a fresh generator each time round a loop, and one that meets 'Sendable'
+fn named() {
+  var count = 3i64;
+  var next = 10i64;
+  var map = fn() yields i64 { yield count; yield next; };
+  each v in map { printInt(v); printStr(" "); }
+  var c = fn() [var i = 0i64] yields i64 { while i < 5i64 { yield i; i = i + 1i64; } };
+  printInt(c.map(x => x * 2i64).sum()); printStr(" ");
+  each k in 0 ..< 3 {
+    var one = fn() [v = i64.from(k)] yields i64 { yield v; };
+    each v in one { printInt(v); printStr(" "); }
+  }
+  sent(fn() yields i64 { yield 4i64; });
+  printStr("\n");
+  repeated(5i64, 2i64);
+  repeated(1.5f32, 2i64);
+  printStr("\n");
+}
+
+fn main() {
+  named();
+  var evens = fn() [var i = 0i64] yields i64 {
+    while true {
+      yield i;
+      i = i + 2i64;
+    }
+  };
+  each e in evens {
+    if e > 6i64 { break; }
+    printInt(e); printStr(" ");
+  }
+  printStr("\n");
+
+  var total = 0i64;
+  {
+    var counting = fn() yields i64 {
+      total = total + 1i64;
+      yield total;
+      total = total + 10i64;
+      yield total;
+    };
+    each v in counting { printInt(v); printStr(" "); }
+  }
+  printInt(total); printStr("\n");
+
+  var f = from(5i64);
+  each v in f { printInt(v); printStr(" "); }
+  var b = boxed(fn() [var i = 5i64] yields i64 {
+    while i < 8i64 { yield i; i = i + 1i64; }
+  });
+  each v in b { printInt(v); printStr(" "); }
+  printStr("\n");
+
+  let k = 0.5f32;
+  var smooth = fn() [var avg = 0.0f32] yields fn(x: f32) f32 {
+    while true {
+      avg = avg + k * (x - avg);
+      yield avg;
+    }
+  };
+  each i in 0 ..< 4 {
+    match smooth.next(10.0f32) {
+      case let Some(a) { printFloat(f64.from(a)); printStr(" "); }
+      case is None {}
+    }
+  }
+  printStr("\n");
+
+  var both = fn() yields i64 {
+    var inner = fn() [var j = 0i64] yields i64 {
+      while j < 2i64 { yield j; j = j + 1i64; }
+    };
+    yield each inner;
+    yield 9i64;
+  };
+  each v in both { printInt(v); printStr(" "); }
+  printStr("\n");
+
+  printInt(sum(fn() yields i64 { yield 3i64; yield 4i64; }));
+  printStr("\n");
+
+  let gauge = Gauge(3i64);
+  gauge.upto();
+
+  {
+    var echo = fn() yields fn(v: Noisy) i64 {
+      while true { yield v.n; }
+    };
+    match echo.next(Noisy(4i64)) {
+      case let Some(a) { printStr("echo "); printInt(a); }
+      case is None {}
+    }
+    printStr(" ");
+  }
+  printStr("\n");
+}

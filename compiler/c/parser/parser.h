@@ -64,6 +64,7 @@ typedef struct GenCtx {
     int yields;             // How many 'yield's the body holds so far
     Name *stepname;         // A two-way generator's step parameter as the body names it, else NULL
     Name *stepin;           // and the name of 'next''s parameter that carries each input into it
+    char *ytype, *ytypeend; // A 'yields' closure's, which has no 'some' or 'none' of its own: the type after 'yields', as written
 } GenCtx;
 
 // Where a field's or a parameter's type and default value are written, which
@@ -181,6 +182,13 @@ INode *parseGenName(ParseState *parse, NameUseNode *use);
 INode *parseYield(ParseState *parse);
 // The call giving a generator's 'None', which its 'return' and the end of its body hand the caller
 INode *parseGenNone(ParseState *parse);
+// The step of a two-way generator, 'fn(x: T)' after 'yields', with the lexer on 'fn' (parsetype.c)
+void parseGenStepParm(ParseState *parse, GenSig *gensig);
+// A closure written 'fn () [..] yields T { .. }', an inline generator (closure.h): the
+// context its body is read in, and then, the body read, the declarations its type check
+// makes its struct from, made from text and kept on the literal
+GenCtx *parseGenClosureBegin(ParseState *parse, GenSig *sig);
+struct ClosureGen *parseGenClosureFinish(ParseState *parse, ClosureNode *clo, GenSig *sig, GenCtx *ctx, BlockNode *body, int isasync);
 
 // When parsing a variable definition, what syntax is allowed?
 enum ParseFlags {

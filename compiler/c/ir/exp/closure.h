@@ -14,6 +14,19 @@
 #ifndef closure_h
 #define closure_h
 
+// What a literal written with 'yields' stands for, an inline generator: the
+// parser's (parsegen.c). Its signature's return type is 'Option[T]', and a
+// two-way one's one parameter is the step's input
+typedef struct ClosureGen {
+    INode *isa;                 // What its struct declares it is: 'Iterator[T]' or the actors package's trait; NULL for a sync two-way one
+    INode *ytype;               // 'T', read for the refusal of one holding a borrow
+    INode *nonetype;            // 'Option[T]', what 'none' gives
+    INode *none;                // 'None[T]', what the generator's end hands the caller
+    INode *steptype;            // A two-way one's input type, else NULL
+    uint8_t twoway;
+    uint8_t isasync;            // 'async fn () .. yields': its body may 'await'
+} ClosureGen;
+
 // A closure literal, from the parser until type check lowers it to the
 // construction of its hidden struct
 typedef struct ClosureNode {
@@ -26,6 +39,7 @@ typedef struct ClosureNode {
     struct ClosureNode *outer;  // Name resolution: the closure literal this one is written inside
     uint16_t outerscope;        // Name resolution: the block scope it is written at
     uint8_t isarrow;            // Written in the short form, 'x => x * 2'
+    ClosureGen *gen;            // Written with 'yields': a generator; else NULL
 } ClosureNode;
 
 // What the hidden struct holds for one variable

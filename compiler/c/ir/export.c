@@ -23,7 +23,8 @@ int dclIsInstance(INode *dclnode) {
         // A generator's struct, and its members, are made again by every object
         // that uses the generator, from the text of its declaration: they are not
         // the package's to export, as a generic's instance is not
-        if (node->tag == StructTag && yieldAny() && yieldGenOfStruct(node))
+        // (a 'yields' closure's struct is a closure's, made where it is written)
+        if (node->tag == StructTag && yieldAny() && yieldGenOfStruct(node) && !closureOfStruct(node))
             return 1;
         if (itypeInstanceTypeArgs(node) != NULL)
             return 1;

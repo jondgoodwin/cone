@@ -1,0 +1,66 @@
+// Async generator closures: 'async fn () [state] yields T'.
+//
+// - 'pages' awaits a message to 'Source', whose handle it holds as its own,
+//   between its yields.
+// - 'adder' is a two-way one.
+// - 'held' is boxed as Uni[actors.AsyncIterator[u64]] by a generic, and never
+//   waits.
+//
+// Worked out by hand. The source answers 'get(i)' with i + 100, so 'pages'
+// gives 100 101 102. 'adder' adds each input: 3 then 7. 'held' gives 7 8.
+
+mod concurrency_async_gen_closure;
+
+import stdio use *;
+import actors;
+
+actor Source {
+  pub async fn get(self, i: u64) u64 { i + 100u64 }
+}
+
+fn boxed[G: actors.AsyncIterator[u64] + 'static](g: G) Uni[actors.AsyncIterator[u64]] {
+  Uni[G](g)
+}
+
+fn say(got: Option[u64]) {
+  match got {
+    case let Some(v) { print <- "got ", v, "\n"; }
+    case is None { print <- "end\n"; }
+  }
+}
+
+actor Walker {
+  pub async fn run(self, src: Source) {
+    var pages = async fn() [from = src, var i = 0u64] yields u64 {
+      while i < 3u64 {
+        let v = await from.get(i);
+        yield v;
+        i = i + 1u64;
+      }
+    };
+    await each p in pages {
+      print <- "page ", p, "\n";
+    }
+    var adder = async fn() [var total = 0u64] yields fn(x: u64) u64 {
+      while true {
+        total = total + x;
+        yield total;
+      }
+    };
+    say(await adder.next(3u64));
+    say(await adder.next(4u64));
+    var held = boxed(async fn() yields u64 {
+      yield 7u64;
+      yield 8u64;
+    });
+    await each v in held {
+      print <- "held ", v, "\n";
+    }
+  }
+}
+
+fn main() {
+  let src = Source();
+  let w = Walker();
+  w.run(src);
+}
