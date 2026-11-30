@@ -1,4 +1,4 @@
-/** A generic type instance's method bodies, made on demand (fnbody.h)
+/** Method bodies made on demand (fnbody.h)
  *
  * This source file is part of the Cone Programming Language C compiler
  * See Copyright Notice in conec.h
@@ -10,6 +10,7 @@
 #include <string.h>
 int fnBodyAll = 0;
 int fnBodyFlowing = 0;
+ModuleNode *fnBodyExportRoot = NULL;
 
 // A declaration's type check is under way (its TypeChecking mark stays once done)
 #define fnBodyChecking(fn) (((fn)->flags & (TypeChecked | TypeChecking)) == TypeChecking)
@@ -28,10 +29,13 @@ struct FnBodyLater {
     FnBodyContext *context;
     CloneDclMap *map;       // What the signature's clone mapped: the parameters
     uint32_t nmap;
-    INode *tmpl;            // The template's body
-    uint8_t checkable;      // Type check reached where the body would be checked
+    INode *tmpl;            // The body to copy: a template's, or a trait's default
+    FnDclNode *source;      // Instead, a default whose own body is not made either:
+                            // that one is given a body first, and it is copied
+    uint8_t checkable;     // Type check reached where the body would be checked
     uint8_t queued;         // Already waiting in the queue
     uint8_t sigfailed;      // Its signature was refused: its body gets no flow analysis
+    uint32_t globals;       // The globals noted when type check passed its body by
 };
 
 // Bodies waiting to be made, and checked bodies waiting to be walked. Both only grow
@@ -98,26 +102,26 @@ static CloneDclMap *fnBodyMapCopy(uint32_t from, uint32_t *count) {
     return map;
 }
 
-FnBodyContext *fnBodyContextNew(CloneState *cstate) {
+FnBodyContext *fnBodyContextNew(CloneState *cstate, uint32_t mapfrom) {
     FnBodyContext *context = (FnBodyContext *)memAllocBlk(sizeof(FnBodyContext));
     context->instnode = cstate->instnode;
     context->selftype = cstate->selftype;
     context->parms = cstate->parms;
     context->args = cstate->args;
     context->scope = cstate->scope;
-    context->map = fnBodyMapCopy(0, &context->nmap);
+    context->map = fnBodyMapCopy(mapfrom, &context->nmap);
     return context;
 }
 
 void fnBodyCloneLater(CloneState *cstate, FnBodyContext *context, FnDclNode *newnode, FnDclNode *oldfn) {
-    if (oldfn->later)
-        fnBodyMake(oldfn);
     FnBodyLater *later = (FnBodyLater *)memAllocBlk(sizeof(FnBodyLater));
     later->context = context;
     later->tmpl = oldfn->value;
+    later->source = oldfn->later ? oldfn : NULL;
     later->checkable = 0;
     later->queued = 0;
     later->sigfailed = 0;
+    later->globals = UINT32_MAX;
 
     uint32_t dclpos = cloneDclPush();
     int generic = newnode->genericinfo != NULL;
@@ -140,17 +144,73 @@ void fnBodyCloneLater(CloneState *cstate, FnBodyContext *context, FnDclNode *new
     newnode->later = later;
 }
 
+// May a default copied into 'node' wait for a use? Not in a template, whose
+// instances' copies wait instead; nor where an importer could call the copy with
+// nothing here referring to it: a library's own types, unless 'node' is an
+// instance, which every object that uses it defines
+static int fnBodyDefaultOwnerMayWait(StructNode *node) {
+    if (node->genericinfo)
+        return 0;
+    if (dclIsInstance((INode *)node))
+        return 1;
+    INode *owner;
+    for (owner = inodeGetOwner((INode *)node); owner && owner->tag != ModuleTag; owner = inodeGetOwner(owner)) {
+        if (owner->tag == StructTag && ((StructNode *)owner)->genericinfo)
+            return 0;
+    }
+    ModuleNode *mod = (ModuleNode *)owner;
+    if (mod && modIsTemplate(mod))
+        return 0;
+    if (fnBodyExportRoot == NULL)
+        return 1;
+    while (mod && mod->dclinfo.owner)
+        mod = dclInfoGetModule(mod->dclinfo.owner);
+    return mod != NULL && mod != fnBodyExportRoot;
+}
+
+// A name something calls with no reference to it in a checked tree. A type may
+// declare the region or lock trait that makes it one after this default is
+// copied, so these names are made at once whatever the type declares
+static int fnBodyDefaultFoundByName(Name *name) {
+    return name != NULL && (name == finalName || name == initMethodName || name == freeMethodName
+        || name == allocMethodName || name == aliasRefMethodName || name == dealiasRefMethodName
+        || name == markMethodName || name == writeBarrierMethodName || name == visitMethodName
+        || name == acquireMutMethodName || name == releaseMutMethodName
+        || name == acquireReadMethodName || name == releaseReadMethodName);
+}
+
+FnDclNode *fnBodyCopyDefault(CloneState *cstate, FnBodyContext **context, uint32_t mapfrom,
+        StructNode *node, FnDclNode *source) {
+    if (fnBodyAll || !fnBodyMayWait(node, source) || (source->dclinfo.facts & DclCName)
+        || fnBodyDefaultFoundByName(source->namesym) || fnBodyDefaultFoundByName(source->overloadsym)
+        || !fnBodyDefaultOwnerMayWait(node))
+        return (FnDclNode *)cloneNode(cstate, (INode *)source);
+    if (*context == NULL)
+        *context = fnBodyContextNew(cstate, mapfrom);
+    FnDclNode *copy = cloneFnDclShell(source);
+    fnBodyCloneLater(cstate, *context, copy, source);
+    // As cloneNode marks every copy with what made it
+    if (cstate->instnode)
+        copy->instnode = cstate->instnode;
+    return copy;
+}
+
 void fnBodyNoteCheckable(FnDclNode *fn, int sigfailed) {
     fn->later->checkable = 1;
     fn->later->sigfailed = sigfailed;
+    // Its flow walk asks which globals could be another way to what a borrow
+    // points into, of those type checked so far (reshape.h). That is answered as
+    // here, where the body would have been checked, not as wherever it is made:
+    // its module's globals are checked now, as that check would have, and counted
+    modDemandGlobals(dclInfoGetModule((INode *)fn));
+    fn->later->globals = reshapeGlobalCount();
 }
 
-void fnBodyMake(FnDclNode *fn) {
-    FnBodyLater *later = fn->later;
-    if (later == NULL)
-        return;
-    fn->later = NULL;
+// A new copy of the body 'fn' waits for
+static INode *fnBodyClone(FnDclNode *fn, FnBodyLater *later) {
     FnBodyContext *context = later->context;
+    // A default copied from a default not made: that one's body first
+    INode *tmpl = later->source ? fnBodySource(later->source) : later->tmpl;
 
     CloneState cstate;
     clonePushState(&cstate, context->instnode, context->selftype, context->scope, context->parms, context->args);
@@ -167,11 +227,31 @@ void fnBodyMake(FnDclNode *fn) {
         for (nodesFor(fn->genericinfo->parms, cnt, nodesp))
             nametblHookNode(((GenVarDclNode *)*nodesp)->namesym, *nodesp);
     }
-    fn->value = cloneNode(&cstate, later->tmpl);
+    INode *body = cloneNode(&cstate, tmpl);
     if (generic)
         nametblHookPop();
     cloneDclPop(dclpos);
     clonePopState();
+    return body;
+}
+
+void fnBodyMake(FnDclNode *fn) {
+    FnBodyLater *later = fn->later;
+    if (later == NULL)
+        return;
+    fn->later = NULL;
+    fn->value = fnBodyClone(fn, later);
+}
+
+INode *fnBodySource(FnDclNode *fn) {
+    if (fn->later == NULL)
+        return fn->value;
+    // A method still to be checked keeps waiting: made here, it never would be, so
+    // what copies from it is given a copy of its own
+    if (fn->later->checkable && fn->genericinfo == NULL)
+        return fnBodyClone(fn, fn->later);
+    fnBodyMake(fn);
+    return fn->value;
 }
 
 void fnBodyDemand(FnDclNode *fn) {
@@ -189,14 +269,18 @@ void fnBodyDemand(FnDclNode *fn) {
     }
     int checkable = fn->later->checkable;
     int sigfailed = fn->later->sigfailed;
+    uint32_t globals = fn->later->globals;
     // A body first wanted inside a silent trial is checked aloud: its errors are its own
     int svsilent = errorSilent;
     errorSilent = 0;
     fnBodyMake(fn);
     if (checkable && fn->genericinfo == NULL) {
         INode *owner = inodeGetOwner((INode *)fn);
-        if (owner && owner->tag == StructTag)
+        if (owner && owner->tag == StructTag) {
+            uint32_t svglobals = reshapeGlobalLimit(globals);
             structBodyCheck((StructNode *)owner, fn, sigfailed);
+            reshapeGlobalLimit(svglobals);
+        }
     }
     errorSilent = svsilent;
 }

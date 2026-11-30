@@ -619,6 +619,62 @@ static int castRecastTargetCheck(CastNode *node, INode *fromtype, INode *totype)
     return 1;
 }
 
+// May 'as' widen an owner of an enum's variant to an owner of the enum? A
+// store through the wider owner may put another variant there, so no other
+// holder may still take it for this one: the source is 'uni', the only holder,
+// which the cast moves; or the enum is '@unsized', which has no store of a
+// whole value (ErrorNoSize)
+static int castOwnerWidens(RefNode *from, RefNode *to) {
+    if (from->tag != RefTag || to->tag != RefTag)
+        return 0;
+    INode *todcl = itypeGetTypeDcl(to->vtexp);
+    if (todcl->tag != StructTag || !(todcl->flags & EnumType)
+        || itypeMatches(to->vtexp, from->vtexp, Regref) != CastSubtype)
+        return 0;
+    return !(todcl->flags & SameSize) || itypeGetTypeDcl(from->perm) == (INode*)uniPerm;
+}
+
+// A written 'as' that makes a reference that writes, a borrow ('&mut', '&uni',
+// '&mut1') or an owner (a lock permission's too, since a borrow through it
+// writes), takes only what the reference converts to where it is written:
+// through any other type a store could put there a value the place does not
+// hold, while another view of it reads it as before. Beyond coercions, an owner
+// widens a variant to its enum where castOwnerWidens allows, and bytes are made
+// 'str' ('str' is Immutable, so nothing is stored through it). A read-only
+// reference is not asked.
+// (A recast the compiler builds, as a derived '==' narrows an enum, carries no
+// FlagWrittenAs and is not asked either.)
+static void castRefWriteCheck(CastNode *node, INode *fromtype, INode *totype) {
+    if (!(node->flags & FlagWrittenAs) || !castIsRefKind(fromtype) || !castIsRefKind(totype))
+        return;
+    RefNode *from = (RefNode*)fromtype;
+    RefNode *to = (RefNode*)totype;
+    if (!permIsLock(to->perm) && !(permGetFlags(to->perm) & MayWrite))
+        return;
+    int owner = itypeGetTypeDcl(to->region) != borrowRef;
+    INode *srctype = ((IExpNode*)node->exp)->vtype;
+    TypeCompare result = itypeMatches(node->typ, srctype, Coercion);
+    if (result == EqMatch || result == CastSubtype)
+        return;
+    if (owner && castOwnerWidens(from, to))
+        return;
+    // '&Array[u8]' is a slice, its element named; the body of one, in an owner
+    // such as 'Uni[Array[u8]]', is a reference to 'Array[u8]'
+    INode *bytes = from->tag == ArrayRefTag ? from->vtexp
+        : from->tag == RefTag && itypeIsArrayBody(from->vtexp) ? itypeLenBodyElem(from->vtexp) : NULL;
+    if (bytes && itypeIsSame(bytes, (INode*)u8Type)
+        && to->tag == RefTag && itypeGetTypeDcl(to->vtexp) == (INode*)strTypeDcl)
+        return;
+    char fromname[200] = "";
+    char toname[200] = "";
+    itypeSpellCat(fromname, sizeof(fromname), srctype, 0);
+    itypeSpellCat(toname, sizeof(toname), node->typ, 0);
+    errorMsgNode(node->exp, ErrorAsTarget, owner
+        ? "`as` may not make '%s' from '%s': `as` makes an owner that writes only of what the reference converts to where it is written, or, widening an enum's variant to the enum, from a 'uni' owner or for an '@unsized' enum, since a store through any other could put there a value another holder does not expect. Reaching the value as another type needs `trust`, which is not built yet."
+        : "`as` may not make '%s' from '%s': `as` makes a writing borrow only of what the reference converts to where it is written, since a store through any other could put there a value the place does not hold. Reaching the value as another type needs `trust`, which is not built yet.",
+        toname, fromname);
+}
+
 #define ptrsize 10000
 // Give a rough idea of comparable type size for use with type checking reinterpretation casts
 uint32_t castBitsize(INode *type) {
@@ -1048,6 +1104,7 @@ void castTypeCheck(TypeCheckState *pstate, CastNode *node) {
         // usize and isize are as wide as a pointer, which a fixed-width number
         // is only on some targets, so no reinterpretation joins the two: what
         // compiles on x64 must compile on wasm32
+        int errsbefore = errors;
         if (isNbr(fromtype) && isNbr(totype)
             && castPtrSizedNbr(fromtype) != castPtrSizedNbr(totype))
             errorMsgNode(node->exp, ErrorPtrSizedAs,
@@ -1063,6 +1120,9 @@ void castTypeCheck(TypeCheckState *pstate, CastNode *node) {
         if (lifeInvariantSeen && lifeBrandKnown(node->typ, node->typ)
             && totype->tag != PtrTag && fromtype->tag != PtrTag)
             lifeBrandsCoerce(((IExpNode*)node->exp)->vtype, node->typ, node->exp);
+        // Last, so a cast already refused (a brand lost among them) says so alone
+        if (errors == errsbefore)
+            castRefWriteCheck(node, fromtype, totype);
         return;
     }
 

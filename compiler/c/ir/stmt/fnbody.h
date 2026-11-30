@@ -1,11 +1,12 @@
-/** A generic type instance's method bodies, made on demand
+/** Method bodies made on demand: a generic type instance's, and trait default copies'
  *
- * An instance's method is cloned with its signature and 'where' only. Its body is cloned, checked
- * and generated when something refers to it ('--allmethods' makes every body, as the instance is
- * made). Until then 'value' still points at the template's body, so that "has a body" ('value'
- * not NULL, which says a trait's default or a method an object defines) stays apart from "body
- * made" ('later' NULL). Nothing may read the body of a method that is not made: whatever wants one
- * makes it (fnBodyDemand), and never answers from whether it happens to exist.
+ * An instance's method is cloned with its signature and 'where' only, and so is a trait's default
+ * taken into a type (fnBodyCopyDefault, except where an importer could call the copy). The body is
+ * cloned, checked and generated when something refers to it ('--allmethods' makes every body, as
+ * the method is copied). Until then 'value' still points at the body it will be copied from, so that
+ * "has a body" ('value' not NULL, which says a trait's default or a method an object defines) stays
+ * apart from "body made" ('later' NULL). Nothing may read the body of a method that is not made:
+ * whatever wants one makes it (fnBodyDemand), and never answers from whether it happens to exist.
  *
  * See compiler/c/doc/nodes/generic.md, "Method bodies on demand".
  *
@@ -19,8 +20,13 @@
 // What a clone of an instance's bodies needs, shared by its methods
 typedef struct FnBodyContext FnBodyContext;
 
-// Set by '--allmethods': every method of every instance is made with the instance
+// Set by '--allmethods': every method of every instance, and every default copy, is
+// made as it is copied
 extern int fnBodyAll;
+
+// A library compile's root module, else NULL. What it exports an importer calls,
+// naming nothing here, so the default copies in its own types are made as copied
+extern ModuleNode *fnBodyExportRoot;
 
 // Above 0 while a data flow walk is under way. No body is checked then: its own
 // flow walk would run inside this one, whose state is the one function's. What
@@ -34,12 +40,22 @@ extern int fnBodyFlowing;
 // May this method of a generic type's template wait, in an instance, for a use?
 int fnBodyMayWait(StructNode *template, FnDclNode *oldfn);
 
-// Capture what the instance being cloned will need to clone a body later.
-// Called once every member of the instance is mapped (cloneStructNode)
-FnBodyContext *fnBodyContextNew(CloneState *cstate);
+// Capture what a clone will need to make a body later: the declarations mapped from
+// 'mapfrom' on. An instance's is every member of it, once all are (cloneStructNode)
+FnBodyContext *fnBodyContextNew(CloneState *cstate, uint32_t mapfrom);
 
 // Copy a method's signature and 'where' only, leaving its body for a use
 void fnBodyCloneLater(CloneState *cstate, FnBodyContext *context, FnDclNode *newnode, FnDclNode *oldfn);
+
+// The copy 'node' takes of 'source', a trait's default (an enum's method, for its
+// variants): its body waits for a use where it may. '*context' is NULL before the
+// first copy that waits under 'cstate', and shared by the rest; 'mapfrom' is where
+// the declaration map stood when 'node' began taking the trait in
+FnDclNode *fnBodyCopyDefault(CloneState *cstate, FnBodyContext **context, uint32_t mapfrom,
+    StructNode *node, FnDclNode *source);
+
+// The body to copy another declaration's from, for 'fn' whose body is not made
+INode *fnBodySource(FnDclNode *fn);
 
 // Note that type check has reached where this body would be checked: it is checked
 // when made. 'sigfailed' says the signature was refused, which skips its flow analysis
