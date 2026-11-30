@@ -29,6 +29,7 @@ struct Tally {
   pub unrun: List[String];    // why each test that skipped itself ran no checks
   pub built: u64;
   pub unbuilt: u64;
+  pub absent: List[String];   // why each example skipped was not built
   pub broken: u64;            // packages that did not build, so nothing of theirs ran
   pub failures: List[String];
 
@@ -43,6 +44,11 @@ struct Tally {
     }
     built = built + other.built;
     unbuilt = unbuilt + other.unbuilt;
+    var a = 0usize;
+    while a < other.absent.len() {
+      absent.push(other.absent[a].clone());
+      a = a + 1usize;
+    }
     broken = broken + other.broken;
     var i = 0usize;
     while i < other.failures.len() {
@@ -81,12 +87,24 @@ struct Tally {
       text <- " skipped (", why.view(), ")";
     }
     text <- "; ";
-    let examples = counted(built + unbuilt, "example");
+    let examples = counted(built + unbuilt + u64.from(absent.len()), "example");
     text <- examples.view(), ": ";
     text <- built;
     text <- " built, ";
     text <- unbuilt;
     text <- " failed to build";
+    if absent.len() > 0usize {
+      var needed = List[String]();
+      var n = 0usize;
+      while n < absent.len() {
+        if !holdsName(&needed, absent[n].view()) { needed.push(absent[n].clone()); }
+        n = n + 1usize;
+      }
+      let missing = String.join(needed.view(), "; ");
+      text <- ", ";
+      text <- u64.from(absent.len());
+      text <- " skipped (", missing.view(), ")";
+    }
     if broken > 0u64 {
       let packages = counted(broken, "package");
       text <- "; ", packages.view(), " did not build";
@@ -95,7 +113,7 @@ struct Tally {
   }
 }
 
-fn emptyTally() Tally { Tally(0u64, 0u64, 0u64, List[String](), 0u64, 0u64, 0u64, List[String]()) }
+fn emptyTally() Tally { Tally(0u64, 0u64, 0u64, List[String](), 0u64, 0u64, List[String](), 0u64, List[String]()) }
 
 // '1 test', '2 tests'
 fn counted(n: u64, word: &str) String {
@@ -362,7 +380,10 @@ fn runTest(s: &mut Session, file: &Path, bless: bool) Verdict {
   var exe: Path = "";
   match buildProgram(s, file, &dest) {
     case var Ok(ok) { exe <-> ok; }
-    case let Err(e) { return verdictOf(false, e.clone()); }
+    case let Err(e) {
+      if !s.missing.isEmpty() { return Verdict(false, s.missing.clone(), true); }
+      return verdictOf(false, e.clone());
+    }
   }
   var limit = testTimeoutSeconds;
   match testTimeout(file) {
@@ -720,6 +741,13 @@ fn testPackage(repo: &Path, pkg: Package, mode: &str, filter: &str, hasFilter: b
         detail = e.clone();
       }
     }
+    if !passed && !s.missing.isEmpty() {
+      let skippedLine = cat("     example ", stem, " ... skipped (", s.missing.view(), ")");
+      report(skippedLine.view(), "");
+      tally.absent.push(s.missing.clone());
+      i = i + 1usize;
+      continue;
+    }
     var outcome: &str = "built";
     if !passed { outcome = "FAILED to build"; }
     let line = cat("     example ", stem, " ... ", outcome);
@@ -803,7 +831,7 @@ fn cmdTest(filter: &str, hasFilter: bool, release: bool, bless: bool, defines: &
       j = j + 1usize;
     }
   }
-  if hasFilter && total.passed + total.failed + total.skipped + u64.from(total.unrun.len()) + total.built + total.unbuilt + total.broken == 0u64 {
+  if hasFilter && total.passed + total.failed + total.skipped + u64.from(total.unrun.len()) + total.built + total.unbuilt + u64.from(total.absent.len()) + total.broken == 0u64 {
     fail(cat("no test or example has '", filter, "' in its name"));
   }
   if manifests.len() > 1usize {
