@@ -64,6 +64,7 @@ typedef struct FlowState {
     Nodes *awaits;     // Each 'await' the walk met, a seam the loan walk applies its rules to, or NULL
     Nodes *hollowvars; // Each variable the walk has hollowed (VarHollow), for the seams that find it so, or NULL
     Nodes *yields;     // Each 'yield' the walk met, a generator's seam the loan walk applies its rules to, or NULL
+    VarDclNode *stepin; // A two-way generator's 'next' parameter, which the call resuming each 'yield' brings afresh, or NULL
     VarDclNode *inflight[FlowInflightMax];  // The variable each waiting operand's borrow is of
 } FlowState;
 

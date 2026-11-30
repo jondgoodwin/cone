@@ -86,13 +86,14 @@ typedef struct AwaitNode {
     uint8_t par;        // Or it is the end of a 'parallel each' written in a behaviour (pareach.c):
                         // what it waits for is the loop's last piece, and it follows the loop
     uint8_t walked;     // The loan walk reached it on some path
+    uint8_t step;       // 'await g.next()': a step of an async generator, whose wake the call is handed
     struct GenParSeam *genpar;  // Generation: the loop's range, piece and copies, made where the loop is generated (genlpar.c)
 } AwaitNode;
 
 // Does this seam wait for an answer -- a message's reply, an operation's, a
 // future's ending, a parallel loop's last piece -- so that its record parks in
 // the actor's pending table?
-#define awaitParks(node) ((node)->message || (node)->awaitable || (node)->future || (node)->par)
+#define awaitParks(node) ((node)->message || (node)->awaitable || (node)->future || (node)->par || (node)->step)
 
 // The envelope of the request a message 'await' sends: the last argument of
 // the handle's method that sends it awaited. Generation makes it where the
@@ -149,6 +150,13 @@ int selfActorSend(TypeCheckState *pstate, FnCallNode *call, INode *objdereftype)
 // is reported not built yet (ErrorUnbuiltAwait), the message saying what its
 // continuation would carry
 void awaitSplitOrReport(FnDclNode *fn, Nodes *awaits);
+
+// Is this a call of an async generator's step, 'next' with its hidden wake?
+int awaitIsStepCall(FnCallNode *call);
+
+// The rules of the 'await's in an async generator's body, once its loan walk is
+// done: false, reported, where one is not built
+int awaitGenCheck(FnDclNode *fn, Nodes *awaits);
 
 // The seams of a split function, in the order written, or NULL where it is not split
 Nodes *awaitSplitOf(FnDclNode *fn);

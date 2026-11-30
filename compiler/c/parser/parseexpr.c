@@ -570,6 +570,20 @@ INode *parseTerm(ParseState *parse) {
     // A meta variable stands for what the layer holds of it: a loop's item or a number
     case MetaVarToken:
         return parseMetaTerm(parse);
+    // 'yield' gives no value back, in a two-way generator either: each input
+    // is read in the step's parameter
+    case YieldToken:
+        if (parse->genctx && parse->genctx->stepname) {
+            errorMsgLex(ErrorYieldPlace,
+                "'yield' is a statement and gives no value back: in a two-way generator the next input is read in the step's parameter, '%s', after the 'yield'.",
+                &parse->genctx->stepname->namestr);
+            lexNextToken();
+            // The value written after it is read and dropped, so the statement ends where it does
+            if (!parseIsEndOfStatement())
+                return parseAnyExpr(parse);
+            return NULL;
+        }
+        // fall through: anywhere else it is no term
     default:
         errorMsgLex(ErrorBadTerm, "Invalid term: expected name, literal, etc.");
         if (!lexIsToken(SemiToken))

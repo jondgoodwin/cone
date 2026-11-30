@@ -234,6 +234,14 @@ typedef struct GenState {
     LLVMValueRef genself;
     LLVMValueRef genswitch;
     LLVMBasicBlockRef gendone;
+    // An async generator's 'next': the wake it was handed, its last parameter
+    LLVMValueRef genwake;
+    // An 'await' that steps an async generator (genlawait.c): the wake the
+    // step being generated is handed; and, while the step is taken again
+    // after the wait, the seam it is of and where the reply's data waits
+    LLVMValueRef stepwake;
+    struct AwaitNode *restep;
+    LLVMValueRef restepdata;
 
     // The type records this object has built (genlTypeRecord): each value type,
     // and its record's constant, in the same order
@@ -741,5 +749,11 @@ int genlGenFrameFlag(GenState *gen, VarDclNode *var);
 // The generator's death, in place: what its frame holds at the seam it was left
 // at is finalized, newest first, and its boxes freed; 'self' points at it
 void genlGenDrop(GenState *gen, StructNode *strnode, LLVMValueRef self);
+// Leave an async generator's body at the seam numbered 'no', handing the caller
+// None, and answer the block the next call resumes it at, where what follows
+// is generated
+LLVMBasicBlockRef genlGenSuspend(GenState *gen, SeamVar *seamvars, uint32_t nseamvars, uint32_t no, LLVMValueRef result);
+// The None a generator's 'next' answers where it has no value to give
+LLVMValueRef genlGenNoneValue(GenState *gen);
 
 #endif

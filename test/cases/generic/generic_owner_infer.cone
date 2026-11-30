@@ -1,0 +1,89 @@
+// A static function of a generic type named through the type itself,
+// 'List.from(it)', infers the type's parameters together with the function's
+// own, by the rules a generic function's call uses: the arguments, then the
+// bounds ('I: Iterator[T]' says T from what 'I' gives), then where the value
+// goes. The call then means 'List[T].from(it)'. Of an overload name each
+// candidate infers for itself, one that cannot drops out, and those that infer
+// the one instance compete.
+mod generic_owner_infer;
+
+import stdio use *;
+import collections use *;
+
+fn count(n: i64) yields i64 {
+  var i = 0i64;
+  while i < n {
+    yield i;
+    i += 1i64;
+  }
+}
+
+fn over(low: i64, high: i64) yields i64 {
+  each v in low ..= high { yield v; }
+}
+
+fn show(label: &str, list: &List[i64]) {
+  printStr(label);
+  each v in list.iter() { printStr(" "); printInt(*v); }
+  printStr("\n");
+}
+
+struct Bag[T] {
+  pub item: T;
+  pub fn of(item: T) Bag { Bag[T](item) }
+  pub fn twice(item: T) Self { Bag[T](item) }
+  pub fn zero() Bag { Bag[T](T()) }
+  pub fn zeroSelf() Self { Bag[T](T()) }
+  pub fn maybe() Option[Bag] { Some(Bag[T](T())) }
+  pub fn pair[U](item: T, other: U) U { other }
+  pub fn apply[F: fn(T) T](item: T, f: F) Bag { Bag[T](f(item)) }
+  pub fn makeNumber overload make(item: T, n: i64) i64 { n }
+  pub fn makeText overload make(item: T, text: &str) i64 { 100i64 }
+  pub fn makeNone overload make(n: bool, m: bool) i64 { 200i64 }
+}
+
+struct Two[K, V] {
+  pub k: K;
+  pub v: V;
+  pub fn of(k: K, v: V) Two { Two[K, V](k, v) }
+}
+
+fn expected() Bag[i64] { Bag.zero() }
+
+fn main() {
+  let a = List.from(count(3i64));
+  show("generator", &a);
+  // A range is no value, so one is walked by a generator
+  let b = List.from(over(2i64, 4i64));
+  show("range", &b);
+  let c = List.from(a.iter().map(x => *x * 10i64));
+  show("iterator", &c);
+
+  let d = Bag.of(7i64);
+  let e = Bag.twice(8i64);
+  let f = expected();
+  let g: Bag[i64] = Bag.zero();
+  let z: Bag[i64] = Bag.zeroSelf();
+  let m: Option[Bag[i64]] = Bag.maybe();
+  printInt(d.item + e.item + f.item + g.item + z.item);
+  printStr(if m is Some {" some "} else {" none "});
+  let lit = Bag.of(5);
+  let five: i32 = lit.item;
+  printInt(i64.from(five));
+  printStr(" ");
+  printInt(i64.from(Bag.pair(true, 4u8)));
+  printStr(" ");
+  let h = Bag.apply(6i64, fn(x) { x + 1i64 });
+  printInt(h.item);
+  printStr(" ");
+  let t = Two.of("key", 9i64);
+  printStr(t.k);
+  printInt(t.v);
+  printStr("\n");
+
+  // 'makeNone' says nothing of T, so it drops out
+  printInt(Bag.make(1i64, 2i64));
+  printStr(" ");
+  printInt(Bag.make(1i64, "x"));
+  printStr("\n");
+}

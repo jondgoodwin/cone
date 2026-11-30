@@ -2112,6 +2112,35 @@ own, and the matched variable is kept in its place. The frame is not zeroed or
 filled by the construction (the struct literal leaves it undefined); nothing in it
 is read before the body's declaration made it.
 
+**A two-way generator** (`yields fn(x: T) Y`, `GenInfo.twoway`) has the input as
+`next`'s second parameter. The parser wrote the body's local `x`, filled from it at
+the start and again after each `yield`, so generation needs one thing more: a call on
+a finished generator runs no body, and the done block finalizes the parameter.
+
+**An async generator** (`async fn ... yields`, `GenInfo.isasync`) has a hidden last
+parameter of `next`, which only an `await` fills. No source writes it: name
+resolution appends it, a `*u8` under a name no source spells, to the `next` of the
+`actors` traits `AsyncIterator` and `AsyncTwoWayGenerator` and of every type whose
+`is` list names one, a generator's struct among them (`actorStepParmAdd`), so that
+every implementer has the same signature and a call of any is a step
+(`awaitIsStepCall`). A hand-written one ignores it and never waits. Its `await`s
+are seams of the same state machine as its `yield`s: they share the state numbers,
+the frame's plan and the drop switch (`yieldSeamVars`, `yieldSeamNo`). The wake is a
+struct only generation knows (`genlawait.c`, `genlWakeType`): the walker's actor
+state, pending table, resume function, envelope maker (the actor's `replyid'`),
+record size, drop and trace, and for the answer the slot's id, the reply's data and
+a "waiting" flag. At an `await` in the body (`genlGenAwait`) the generator reserves
+the walker's slot and makes the envelope from the wake, sets "waiting", stores its
+state and returns `None`, which nobody reads; taken again, it loads the value from
+the reply's data. A future that has its ending is opened with no wait.
+
+`await g.next()` (`genlStepAwait`) is a loop on the walker's side: call the step,
+and where the wake says waiting, park the behaviour's record, with the generator in
+it (a generator body that steps another is left at its seam instead, handing on its
+own wake). The seam's second half, handed the reply's data, takes the step again
+from the receiver, passing zeros for a two-way step's input, which a body that is
+mid-way does not read, and parks again at the same seam as often as the body waits.
+
 **A generator that would hold itself** -- a local whose type is the generator's own
 kind, as the sub-generator of `yield each walk(t.left)` is in `walk`, or one that
 holds it in its frame -- has that local's storage on the heap (`GenFrameBoxed`,
