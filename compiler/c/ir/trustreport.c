@@ -285,7 +285,9 @@ static void walkCall(FnCallNode *call) {
         for (uint32_t i = 0; i < call->args->used && i < parms->used; ++i) {
             INode *arg = nodesGet(call->args, i);
             INode *parmtype = itypeGetTypeDcl(((VarDclNode*)nodesGet(parms, i))->vtype);
-            if (isPtrExp(arg) && parmtype && (parmtype->tag == RefTag || parmtype->tag == ArrayRefTag))
+            // (an init's '&new' self is the memory a construction made, nobody's '*p')
+            if (isPtrExp(arg) && parmtype && (parmtype->tag == RefTag || parmtype->tag == ArrayRefTag)
+                    && !(parmtype->tag == RefTag && itypeGetTypeDcl(((RefNode*)parmtype)->perm) == (INode*)newPerm))
                 report("deref", arg, NULL);
         }
     }
