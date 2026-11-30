@@ -4896,15 +4896,18 @@ static void pwReachUnseen(uint32_t loan, PwReach *r) {
 }
 
 // May the entry's loan let what its place holds be stored over: its own place's writers
-// are left by it (loanLeavesWriters), or it is the argument's own loan of a place others
-// write by (loanSharedWriters)
+// are left by it (loanLeavesWriters), it is read-only beside a 'mut' borrow that writes
+// (loanBesideWriter), or it is the argument's own loan of a place others write by
+// (loanSharedWriters)
 static int pwLeavesOwners(uint32_t entry) {
-    return loanLeavesWriters(loanOf(entry)) || (!(entry & LoanFar) && loanSharedWriters(loanOf(entry)));
+    return loanLeavesWriters(loanOf(entry)) || loanBesideWriter(loanOf(entry))
+        || (!(entry & LoanFar) && loanSharedWriters(loanOf(entry)));
 }
 
 // What a call hands out may point into storage that what an argument lends owns: a list's
 // block in a field of the struct lent, an owner's value, an enum's payload. The argument's
-// loan keeps that place alive, but where it leaves writers (a 'mut' borrow of a local) it
+// loan keeps that place alive, but where it leaves writers (a 'mut' borrow of a local, or a
+// read-only one beside a 'mut' borrow of it) it
 // lets a store over the field, which frees the storage. So each such container is given a
 // loan of the lent place, marked for the shape check. What an owner points at is freed by a
 // store over the owner however deep it is held, so an owner is given one through a shared
@@ -4956,7 +4959,7 @@ static PathSet *pwReachOwned(FnCallNode *call, uint32_t argi, INode *ptype, INod
             continue;
         // Everything but an owner is only where the argument's own place is left writable,
         // and the lending does not follow it
-        int others = !followed && loanLeavesWriters(base);
+        int others = !followed && (loanLeavesWriters(base) || loanBesideWriter(base));
         // An owner given one is given another of this loan where the place is shared: that
         // one is of the argument's first loan, a caller's where the argument is a parameter,
         // which a store by the parameter's own name is not asked of

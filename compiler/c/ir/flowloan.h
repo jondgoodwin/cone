@@ -340,9 +340,11 @@ int loanThroughSharedOwner(uint32_t loan);
 uint32_t loanMakeReach(INode *site, uint32_t n, uint32_t base);
 
 // Is the loan a 'mut' borrow of a place reached as 'uni', which leaves it writable by its
-// own name? Is it of a place reached through a shared path that writes by it? And the second
-// loan beside such a 'base' for a container its place owns
+// own name? A read-only one beside such a borrow? Is it of a place reached through a shared
+// path that writes by it? And the second loan beside such a 'base' for a container its place
+// owns
 int loanLeavesWriters(uint32_t loan);
+int loanBesideWriter(uint32_t loan);
 int loanSharedWriters(uint32_t loan);
 uint32_t loanMakeOwned(INode *site, uint32_t n, uint32_t base);
 

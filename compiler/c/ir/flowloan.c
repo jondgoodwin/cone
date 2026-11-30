@@ -373,6 +373,14 @@ int loanLeavesWriters(uint32_t loan) {
     return loans[loan].kind == LoanAlias && !loans[loan].clone;
 }
 
+// Is the loan a read-only borrow of a place reached as 'uni' that a 'mut' borrow held now
+// reaches too? It refuses no store made through that borrow. A clone is not asked, as above
+// (one made of this loan would be asked in turn on each pass of a loop)
+int loanBesideWriter(uint32_t loan) {
+    Loan *l = &loans[loan];
+    return l->kind == LoanShared && !l->clone && !l->place.shared && loanMutAliasAt(&l->place) != 0;
+}
+
 // Is the loan a borrow of a place reached through a shared path that writes by it ('*a' for
 // 'a &mut Uni[T]', a field through '&mut' or 'Rc[mut]', a 'var' global)? It needs the
 // place only alive, so a store over what the place holds is let through
