@@ -118,6 +118,10 @@ typedef struct ParseState {
     char *hdrendp;
     char *isendp;
 
+    // Non-zero while the items of an 'extern trust' block, or the body of a
+    // 'struct ... trust', are read: an 'extern' declared there is vouched for
+    int vouching;
+
     // While an actor's body is read, where each field's and parameter's type
     // and default value are written (parseFieldDclBody, parseFnSig); else NULL
     DclTexts *dcltexts;
@@ -223,6 +227,8 @@ void parseExternFnCheck(FnDclNode *fn);
 INode *parseFnOrVar(ParseState *parse, uint16_t flags);
 // Skip a declaration's '{ ... }' whole, or resync at the next ';'
 void parseSkipDclBody();
+// Report a bodiless 'trust' that is no 'extern', with nothing to vouch for
+void parseTrustBodyCheck(FnDclNode *fn);
 
 // parsefnflow.c
 INode *parseFn(ParseState *parse, uint16_t mayflags);

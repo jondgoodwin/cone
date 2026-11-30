@@ -29,6 +29,7 @@ typedef struct VarDclNode {
     uint8_t userlocal;         // Parse: a 'let' or 'var' the reader wrote as a statement of a block (WarnUnusedVar looks at these alone)
     uint8_t nwrites;           // Type check: how many of 'nuses' were the target of a plain '=' (stops at 255)
     uint8_t nuses;             // Type check: how many uses of it were checked (stops at 255); generation asks it of an inline function's parameter (genlInlineParm)
+    uint8_t vouched;           // An 'extern' global declared in a 'trust' block: reading and writing it need nothing (parser)
     uint32_t flowindex;        // Transient: this variable's index in the loan walk (flowpath.c), 0 outside one
     Nodes *hollowed;           // Data flow: each move that took what this owning reference points at, or an element of it, out
     Nodes *hollowall;          // Data flow: every such move in the function, on any path (a drop flag's hollow release)

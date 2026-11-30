@@ -1886,6 +1886,7 @@ static void parseBlockStmts(ParseState *parse, BlockNode *blk, BlockTail *tail) 
         int endsinblock = lex->toktype == IfToken || lex->toktype == MatchToken || lex->toktype == WhileToken
             || lex->toktype == EachToken || lex->toktype == WithToken || lex->toktype == LCurlyToken
             || lex->toktype == LifetimeToken
+            || (lex->toktype == TrustToken && lexPeekIsCurly())
             || (lex->toktype == IdentToken && lex->val.ident == parallelName && lexNextIsWord("each"));
         switch (lex->toktype) {
         case SemiToken:
@@ -2083,6 +2084,18 @@ static void parseBlockStmts(ParseState *parse, BlockNode *blk, BlockTail *tail) 
             parseEndOfStatement();
             break;
         }
+
+        // 'trust { ... }' is a statement as '{ ... }' is, taking no ';'. Any
+        // other 'trust' begins an expression statement
+        case TrustToken:
+            if (lexPeekIsCurly()) {
+                char *trustkw = lex->tokp;
+                lexNextToken();
+                nodesAdd(&blk->stmts, parseExprBlock(parse, 0));
+                trustAddRange(trustkw, lex->prevend);
+                break;
+            }
+            // Fall through
 
         default:
             expstmt = parseBlockExpStmt(parse, &expsemi, &expopen);
@@ -3038,6 +3051,16 @@ INode *parseFn(ParseState *parse, uint16_t mayflags) {
     if (lexIsToken(WhereToken))
         parseWhere(parse, &fnnode->where, &((FnSigNode*)fnnode->vtype)->lifeorder, 1);
 
+    // 'trust', after the header and before the body: a person vouches for what
+    // the body does, whose callers need nothing. On a declaration with no body,
+    // an 'extern', it vouches that calling it is safe (parseExternFnCheck)
+    char *trustkw = NULL;
+    if (lexIsToken(TrustToken)) {
+        trustkw = lex->tokp;
+        fnnode->vouched = 1;
+        lexNextToken();
+    }
+
     if (fnnode->genericinfo && fnnode->overloadsym)
         parseGenericOverloadVet(fnnode);
 
@@ -3119,6 +3142,8 @@ INode *parseFn(ParseState *parse, uint16_t mayflags) {
         parse->genoperand = svgenoperand;
         parse->trydepth = svtrydepth;
         bodyendp = lex->prevend;
+        if (trustkw)
+            trustAddRange(trustkw, bodyendp);
         if (genctx && errors == errorsAtSig) {
             // The declarations the generator stands for are read from text of
             // their own, which leaves where they are written in the parse state;
@@ -3135,6 +3160,9 @@ INode *parseFn(ParseState *parse, uint16_t mayflags) {
             nodesAdd(&parse->dcltexts->awaiting, (INode*)fnnode);
     }
     else {
+        if (trustkw && reftype)
+            errorMsgNode((INode*)fnnode, ErrorTrustPlace,
+                "A function reference's type has no body for 'trust' to cover. Write 'trust' around the call.");
         if (isgen)
             errorMsgNode((INode*)fnnode, ErrorGenForm,
                 "A generator is its body: 'yields' declares a function that hands its caller values, so a declaration with no body, an 'extern' one among them, is not built.");

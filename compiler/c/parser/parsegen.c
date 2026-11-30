@@ -691,8 +691,10 @@ FnDclNode *parseGenFinish(ParseState *parse, FnDclNode *fn, GenSig *sig, GenCtx 
     }
     genPuts(&g, "0u32)}\n");
 
-    // Parse it, as the generator's own source, its diagnostics reported at its name
+    // Parse it, as the generator's own source, its diagnostics reported at its name,
+    // and vouched for as the compiler's own text
     Lexer *gen = lexNew(g.text, url);
+    trustAddRange(g.text, g.text + g.len);
     gen->genat = (INode *)fn;
     gen->gennames = names;
     gen->ngennames = GenSlots + nparms;
@@ -770,6 +772,7 @@ static INode *parseYieldEach(ParseState *parse, INode *src, YieldNode *at) {
     genSlot(&g, GenItem);
     genPuts(&g, "; } case is None { break; } } } }");
     Lexer *gen = lexNew(g.text, lex->url);
+    trustAddRange(g.text, g.text + g.len);
     gen->genat = (INode *)at;
     gen->gennames = names;
     gen->ngennames = GenSlots;

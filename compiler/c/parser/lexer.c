@@ -103,6 +103,7 @@ void keywordInit() {
     keyAdd("include", IncludeToken);
     keyAdd("import", ImportToken);
     keyAdd("extern", ExternToken);
+    keyAdd("trust", TrustToken);
     keyAdd("pub", PubToken);
     keyAdd("static", StaticToken);
     keyAdd("macro", MacroToken);
@@ -2162,6 +2163,11 @@ int lexPeekIsLifetime() {
 int lexPeekIsIdent() {
     char *srcp = lexSkipTrivia(lex->srcp);
     return isalpha((unsigned char)srcp[0]) || srcp[0] == '_';
+}
+
+// With the lexer on a token, is the next one '{'?
+int lexPeekIsCurly() {
+    return *lexSkipTrivia(lex->srcp) == '{';
 }
 
 // With the lexer on a 'let' or 'var' that begins a local, does what follows begin a pattern that
