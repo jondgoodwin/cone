@@ -23,6 +23,9 @@ fn settle(c: &mut H3Conn, now: Instant) {
 // What a turn's last step does: the requests a server has finished, the writers a refusal waits on, the
 // streams QUIC has let go, and the connection's end when QUIC and HTTP/3 have both closed
 fn tail(c: &mut H3Conn, now: Instant) {
+  let refused = c.q.refusals();
+  c.counts.bufferRefused = c.counts.bufferRefused + (refused - c.quicRefusals);
+  c.quicRefusals = refused;
   serverDone(c, now);
   writables(c);
   retire(c);
@@ -228,11 +231,17 @@ fn feed(c: &mut H3Conn, now: Instant) bool {
       var piece = match takeUpTo(&mut s.inbound, credit) {
         case var Some(got) {got}
         else {
-          // The pool (iobuf's tryMake) refuses the copy's buffer: the
-          // connection ends Overloaded, the bytes still in the stream with it
+          // The pool (iobuf's tryMake) refuses the copy's buffer. A request
+          // stream is given up alone; the control and QPACK streams carry what
+          // cannot be lost, so for one of theirs the connection ends Overloaded
           c.counts.bufferRefused = c.counts.bufferRefused + 1u64;
-          c.h.starve("the buffer pool is full (iobuf maxBytes): no buffer for a stream's bytes");
-          return true;
+          if (s.id & 2u64) != 0u64 {
+            c.h.starve("the buffer pool is full (iobuf maxBytes): no buffer for a stream's bytes");
+            return true;
+          }
+          refuseStreamBytes(c, cell, now);
+          moved = true;
+          break;
         }
       };
       let n = piece.len();
@@ -245,6 +254,25 @@ fn feed(c: &mut H3Conn, now: Instant) bool {
     }
   }
   moved
+}
+
+// A request stream whose bytes the pool refused a copy of: reset both ways
+// (a server's H3_REQUEST_REJECTED if the program has not had the request, else
+// H3_INTERNAL_ERROR), what it holds dropped, and its request failed Overloaded
+fn refuseStreamBytes(c: &mut H3Conn, cell: u32, now: Instant) {
+  let s = c.streams.borrowMutAt(cell).unwrap();
+  let had = s.req;
+  let code = if !c.server {http3.h3RequestCancelled} else if had {http3.h3InternalError} else {http3.h3RequestRejected};
+  c.h.reset(s.id, code);
+  dropInbound(c, s);
+  s.inDone = true;
+  if had {
+    let e = HttpError(ErrorKind.Overloaded, 0u16, false,
+      String.from("the buffer pool is full (iobuf maxBytes): no buffer for a stream's bytes"), Some[u64](code),
+      ErrorScope.Stream);
+    let f = reqFailure(c, s, e);
+    answer(c, cell, EventKind.Failed, f, now);
+  }
 }
 
 // HTTP/3's events, as the events of this value: true when there were any
@@ -382,6 +410,10 @@ fn h3Events(c: &mut H3Conn, now: Instant) bool {
         moved = true;
         let stream, error = f.(stream, error);
         let sl = liveReq(c, stream);
+        // an exchange HTTP/3 gave up because the pool refused it a buffer
+        if error.kind == ErrorKind.Overloaded && error.scope == ErrorScope.Stream {
+          c.counts.bufferRefused = c.counts.bufferRefused + 1u64;
+        }
         var failure = Failure.none();
         var found = false;
         match c.streams.borrow(sl) {
@@ -613,7 +645,9 @@ fn serverDone(c: &mut H3Conn, now: Instant) {
   }
 }
 
-// Writable for each request a refusal is waiting on, once there is room
+// Writable for each request a refusal is waiting on, once there is room: a
+// turn that read the peer's MAX_STREAM_DATA, MAX_DATA or acknowledgements ends
+// here, so a sender held for credit or for the connection's share goes on then
 fn writables(c: &mut H3Conn) {
   let cid = ConnId.none();
   var k = 0usize;
@@ -622,12 +656,43 @@ fn writables(c: &mut H3Conn) {
     k = k + 1usize;
     if !c.streams.isLive(cell) {continue;}
     let s = c.streams.borrowMutAt(cell).unwrap();
-    if s.req && s.wantWritable && heldInQuic(c, s) < c.sendWatermark && c.h.writeRoom(s.id) > 0usize {
-      s.wantWritable = false;
-      let ev = Event.make(EventKind.Writable, s.token, cid, ReqId(cid, cell, c.streams.slotAt(cell).gen), s.id);
+    if s.req && s.wantWritable &&
+        c.writeRoomOf(RecId(cell, c.streams.slotAt(cell).gen)) > 0usize {
+      let w = c.streams.borrowMutAt(cell).unwrap();
+      w.wantWritable = false;
+      let ev = Event.make(EventKind.Writable, w.token, cid, ReqId(cid, cell, c.streams.slotAt(cell).gen), w.id);
       emit(c, ev);
     }
   }
+}
+
+// What the connection's written and unacknowledged data holds from the pool
+fn heldByConn(c: &H3Conn) usize {
+  var n = c.q.held() + c.h.held();
+  var k = 0usize;
+  while k < c.streams.bound() {
+    if c.streams.isLive(u32.from(k)) {n = n + c.streams.borrowAt(u32.from(k)).unwrap().pendingOut.len();}
+    k = k + 1usize;
+  }
+  n
+}
+
+// The bytes of body the peer's flow-control credit takes on a stream now: its
+// stream's and the connection's, less what already waits in HTTP/3 and QUIC,
+// and a frame head's room. A stream QUIC has not opened has no credit yet
+fn creditOf(c: &H3Conn, s: &Strm) u64 {
+  if !s.opened {return noBytesBound;}
+  let own = u64.from(c.h.queued(s.id));
+  let all = u64.from(c.h.queuedAll());
+  let streamLeft = c.q.streamCredit(i64.from(s.id));
+  let connLeft = c.q.connectionCredit();
+  let a = if streamLeft > own {streamLeft - own} else {0u64};
+  let b = if connLeft > all {connLeft - all} else {0u64};
+  let room = if a < b {a} else {b};
+  if room > frameRoom {return room - frameRoom;}
+  // A window too small for a head's room: a stream with nothing under way may
+  // still use it, or a peer with such a window would never be sent anything
+  if own == 0u64 && c.q.queued(i64.from(s.id)) == 0u64 {room} else {0u64}
 }
 
 // The bytes of a stream QUIC holds unacknowledged, or that wait for QUIC
