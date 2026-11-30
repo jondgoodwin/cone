@@ -391,9 +391,11 @@ var c = Shape.Circle(0, 5);
 paint(&amp;mut c);        // c.x is 1, c.r is 10
 </pre>
 	<p>Owning references do not coerce this way: a <span class="pre">Uni[Circle]</span> or an
-		<span class="pre">Rc[mut, Circle]</span> is made one to the enum with <span class="pre">as</span>, and a
-		<span class="pre">mut1</span> reference stays invariant. An ordinary enum, whose variants are padded to one
-		size, may have a whole value stored through it, so for it a reference that may read and write is invariant:
+		<span class="pre">Rc[mut, Circle]</span> is made one to the enum with <span class="pre">as</span>
+		(<a href="#writingviews">below</a>), and a <span class="pre">mut1</span> borrow stays invariant. An ordinary enum,
+		whose variants are padded to one size, may have a whole value stored through it, so for it a reference that may read
+		and write is invariant, one with a <a href="conc-locks.html">lock permission</a> among them, since a borrow through
+		it may write:
 		through a <span class="pre">&amp;mut Shape</span>, code may store any shape, so a
 		<span class="pre">&amp;mut Circle</span> may not be given as one, or a <span class="pre">Square</span> could be
 		stored where a <span class="pre">Circle</span> must be:</p>
@@ -427,6 +429,30 @@ Error 1013: Expression's type does not match declared parameter
 		<a href="mem-permissions.html#list">static permissions</a> does. The same reasoning governs how long the borrows
 		behind a mutable reference may live: a call handed a mutable borrow that could store another holds both to the
 		shorter lifetime (<a href="mem-lifetimes.html#mutable">A mutable borrow that could store another</a>).</p>
+	<p id="writingviews"><b>A writable view keeps its type while others can see the value.</b> A writable view, borrow or
+		owner, is not converted to another type while other views can hold the old one: they would go on reading the value
+		as what it was, whatever is stored through the new view. No coercion does so, and
+		<span class="pre">as</span>, which can change the type an ordinary reference refers to, makes a borrow that writes,
+		or an owner that writes (<span class="pre">mut</span>, <span class="pre">mut1</span>, <span class="pre">uni</span>
+		or a lock permission), only of what the reference coerces to (1594). It takes two more casts of owners, where
+		nothing can be stored that another holder does not expect: a <span class="pre">uni</span> owner of a variant, the
+		only holder, which the cast moves, is made an owner of its enum; and any owner of a variant of an
+		<span class="pre">@unsized</span> enum is made an owner of that enum. A reference that only reads is not held to
+		this.</p>
+<pre>
+fn share(c: Rc[mut, Shape.Circle]) {
+  let s = c as Rc[mut, Shape];     // ERROR 1594: another Rc may still read a Circle
+}
+
+fn alone(c: Uni[Shape.Circle]) {
+  let s = c as Uni[Shape];         // the only holder, moved: c is gone
+  *s = Shape.Square(1);
+}
+
+fn look(c: Rc[mut, Shape.Circle]) {
+  let s = c as Rc[ro, Shape];      // reads only
+}
+</pre>
 	<p style="margin-left: 40px;"><i>Not built yet: variance for a generic type's parameters. Today two instances of
 		a generic type are related only when their type arguments are the same: a <span class="pre">&amp;Holder[&amp;mut
 		P]</span> is not given where a <span class="pre">&amp;Holder[&amp;P]</span> is wanted (1013). Whether a generic's
