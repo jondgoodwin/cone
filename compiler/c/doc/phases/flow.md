@@ -200,10 +200,10 @@ one bit per trigger:
 | --- | --- | --- |
 | `FlowGateHolder` | `varDclFlow`, `assignFlow`, `swapFlow` | a local declared, or a place assigned or swapped, whose type carries a borrow (a local assigned by name is not asked again: its declaration was). The temporary an operator changing its operand in place borrows it through (`x += 1`, `v <- (a, b)`; named `tempName`) is not asked: it is the operator's, as a method's receiver is, and the loan walk holds nothing in it |
 | `FlowGateResult` | `blockFlow` | a `return`, `break` or block end hands out a value carrying a borrow, a bare borrowed reference too: its scope number does not follow a borrow through a variable, a value holding it, or a call's by-value argument |
-| `FlowGateStore` | `fnCallFlow` | a call with a `&mut X` argument, `X` carrying a borrow, or a struct argument holding such a writable borrow (`itypeWritableBorrowDepth`), beside another argument carrying one; or a struct, tuple or array literal (a closure's) of two values that may hold borrows, one of them a way to store (`flowGateJoinAsk`, from `typeLitFlow`, the value tuple and `arrayLitFlow`); or any call with arguments to a signature bounding a lifetime by `'static` (`FnSigNode.lifestatic`: a type parameter's `T + 'static`, a parameter `&<Trait + 'static`), whose arguments' loans `pwStaticArgs` checks though no type of them shows it, asked only once the parser has read a `'static` bound (`lifeStaticBoundSeen`) |
+| `FlowGateStore` | `fnCallFlow` | a call with a `&mut X` argument, `X` carrying a borrow, or a struct argument holding such a writable borrow (`itypeWritableBorrowDepth`), beside another argument carrying one; or beside none, where an argument hands over a writable borrow of a type that can hold a borrow of itself (`itypeHandsSelfBorrow`); or a struct, tuple or array literal (a closure's) of two values that may hold borrows, one of them a way to store (`flowGateJoinAsk`, from `typeLitFlow`, the value tuple and `arrayLitFlow`); or any call with arguments to a signature bounding a lifetime by `'static` (`FnSigNode.lifestatic`: a type parameter's `T + 'static`, a parameter `&<Trait + 'static`), whose arguments' loans `pwStaticArgs` checks though no type of them shows it, asked only once the parser has read a `'static` bound (`lifeStaticBoundSeen`) |
 | `FlowGateInCall` | `nameuseFlow`, `nameuseFlowBorrowed`, `assignFlow` and `swapFlow` (`flowGateStoredAsk`) | a variable named, or stored over (`l = v`, `l.f = v`, `a[i] = v`, an element of a tuple of targets; a store reads nothing of its root), while a borrow of it is waiting: one made by an earlier operand of the same call, struct or array literal or value tuple (`v.add(v.len())`, `v[0].push({v = w; 1})`), or the receiver's borrow that the temporary of a `<-` with several entries keeps to its block's end (`v[0] <- 1, take(v)`; `VarDclNode.keepsborrow`, which `varDclFlow` pushes and `blockFlow` pops), the borrow made inside an operand that is itself a call or literal whose value may carry it included (`both(s.view(), &mut s)`); `&uni s[i]` and `&s[a..=b]` on a slice are an index applied to a borrow of the slice (`borrowRefIndexDispatches`), so an operand that is an index is asked as that borrow (`flowGateOperandAsk`) |
 | `FlowGateBoxed` | `flowLoadValue` | a value whose type carries a borrow converted to an owning virtual reference (`Uni[Trait]` from a `Uni[H]`), whose loans the loan walk checks are global (section 6, "Named lifetimes") |
-| `FlowGateShape` | `fnCallFlow` (`flowGateShape`, `flowGateShapeAsk`) | a method call returning a borrow, on a receiver of a type that may change shape (`ShapeChanging`, or one whose answer `shapeinf` has not ruled out), reached through a reference, a field of `self` or a global rather than a plain local's own place. A borrow that never reaches a variable (`out.append(x.view())`, `two(l[0], bump(m))`) is otherwise no trigger at all, and a call made beside it could reshape what it lends. Asked even once another bit is set, for the bit also says the callees' bodies are to be checked before the walk (`shapeDemandCallees`). Also any call lent a borrow of what an owner points at (`run(&mut *t.task)`, `t.task.run()`), the owner one others may write by (`MayAliasWrite`) of a type some `var` global reaches (`flowGateGlobalOwner`): the global may be another way to the owner, and no argument shows it. A receiver that is a `var` global's own place is no plain local, and a container some `var` global reaches may be what a reference points at: the borrow is asked of every call, so any call after it is a trigger (`FlowState.shapeglobal`); whether the call is refused is the inference's. Also a reference narrowed from an enum to one of its variants through a path others share (`flowGateNarrow`), and a store into a struct-typed place that is no local named whole, in a function that has already lent such a borrow (`flowGateShapeStore`). Also a compound assignment whose place a call lent or an owner points at, with a right side that does more than read (`assignFlow`, `flowGateCompound`): its temporary is declared by no holder trigger, so `l[i] += grow(&mut l)` on a local list would otherwise be walked for nothing. "Does more than read" is anything but names, literals, places and the built-in operators on them, so a call or a store written there. Also a place a call lent or an owner points at, indexed by something that does more than read (`flowGateIndex`, from `fnCallArrIndexFlow`, `assignFlowLvalReads` and `borrowFlowPlace`) |
+| `FlowGateShape` | `fnCallFlow` (`flowGateShape`, `flowGateShapeAsk`) | a method call returning a borrow, on a receiver of a type that may change shape (`ShapeChanging`, or a loaned type whatever answer `shapeinf` already holds: whether anything has asked by then follows check order, so whether it does change shape is the walk's to say), reached through a reference, a field of `self` or a global rather than a plain local's own place. A borrow that never reaches a variable (`out.append(x.view())`, `two(l[0], bump(m))`) is otherwise no trigger at all, and a call made beside it could reshape what it lends. Asked even once another bit is set, for the bit also says the callees' bodies are to be checked before the walk (`shapeDemandCallees`). Also any call lent a borrow of what an owner points at (`run(&mut *t.task)`, `t.task.run()`), the owner one others may write by (`MayAliasWrite`) of a type some `var` global reaches (`flowGateGlobalOwner`): the global may be another way to the owner, and no argument shows it. A receiver that is a `var` global's own place is no plain local, and a container some `var` global reaches may be what a reference points at: the borrow is asked of every call, so any call after it is a trigger (`FlowState.shapeglobal`); whether the call is refused is the inference's. Also a reference narrowed from an enum to one of its variants through a path others share (`flowGateNarrow`), and a store into a struct-typed place (one named through an alias or an import included) that is no local named whole, in a function that has already lent such a borrow (`flowGateShapeStore`). Also a compound assignment whose place a call lent or an owner points at, with a right side that does more than read (`assignFlow`, `flowGateCompound`): its temporary is declared by no holder trigger, so `l[i] += grow(&mut l)` on a local list would otherwise be walked for nothing. "Does more than read" is anything but names, literals, places and the built-in operators on them, so a call or a store written there. Also a place a call lent or an owner points at, indexed by something that does more than read (`flowGateIndex`, from `fnCallArrIndexFlow`, `assignFlowLvalReads` and `borrowFlowPlace`) |
 | `FlowGateShape` | `fnCallFlow` (`flowGateLent`, `flowGateLentCall`) | a call lent what an owning reference points at (`run(&mut *t.task, &mut s)`, `t.task.run(&mut s)`: the borrow written or the owner lent, also inside a struct, tuple or array literal, a field or element of one, or the arguments of a call whose value carries a borrow), where others may reach the way to that owner (it is reached through a borrow, a pointer or an owner others share, so a local that is the owner or holds it by value or by unique owners is none), beside a way to write an owner of that type (`reshapeReach` asked of the nearest owner, the one `Place.ownertype` keeps): another argument that reaches one, or, with the lent argument alone, what it points at leading back to one (`run(&mut *t.task)`, `t.task.run()`), unless the owner is unique and the value reaches such owners only below itself (`reshapeOwnerAbove`) or the lent argument is a virtual call's receiver, which the walk does not ask. A call handing on another call's borrow is asked too of every unique owner the inner call's arguments reach behind a borrow (`run(first(a), b)`). An intrinsic, an `init` and a `+ ShapeKeeping` call are asked nothing |
 | `FlowGateShape` | `fnCallFlow`, `typeLitFlow`, `arrayLitFlow` and the value tuple (`flowGateHeld`, `flowGateHeldAsk`) | an operand holding a borrow no variable names, and so none a holder trigger sees: one a call returned (`fwd(&*o)`, `(*o).view()`), or one made in place into what an owner points at where another name may reach the way to that owner (`&*(*s).o`; `flowGateLendOwner`) -- each also through casts, reads, reborrows, fields, elements and literals (`(&*(*s).o, 1).0`, `[fwd(&*o)][0]`: `flowGateCallMade`); not a value holding only `'static` borrows -- held while a later operand does more than read (`two(fwd(&*o), {*o2 = n; 0})`, `two(&*(*s).o, {(*s2).o = x; 0})`); or, for one a call returned, held by a call that is handed beside it another argument that is a way to write (`flowGateHandsWrite`: a writable reference or pointer, a virtual reference, a value holding a borrow, or one reaching an owner), or where a `var` global may be a way to free it (`flowGateGlobalMayFree`: one reaches what the inner call's reference arguments point at, or the inner call was handed no reference). Whether the call itself frees a borrow made in place is `flowGateLent`'s to ask, in the row above. It asks nothing of the callee's shape: whether the borrow's source can be freed is the loan walk's to say. The `let` form of each is a holder, and walked for that |
 | `FlowGateStatic` | `typeLitFlow` (`flowGateStatic`, `flowGateStaticAsk`) | a struct or variant literal giving a value carrying a borrow to a field whose type holds borrows but only `'static` ones, whose loans the loan walk checks are global (`pwStaticOnly`, section 6, "Named lifetimes"): `stash(H(&v))` holds nothing in a local, returns nothing, and is otherwise no trigger |
@@ -216,6 +216,22 @@ function is never a local, so its borrow is global and loans nothing. A struct's
 10–20% ([Performance](../compiler/performance.md), "Measuring it"). A parameter
 is not a trigger: what a caller lent is frozen by the caller, and a store into
 one, or through one, is a place assigned.
+
+**The module's globals are checked before a function's flow.** The gate and the
+loan walk ask whether a `var` global is another way to what a borrow points into
+(`reshapeGlobalsReach`, `reshapeMutGlobalsReach`) of the globals noted so far,
+so `fnDclTypeCheck` first has `modDemandGlobals` check every global of the
+function's module, and every `static` of its structs that are not generic, not
+yet checked. The answer is then the same wherever in the module a global is
+written. A global whose own type's layout is what is checking the function is
+noted early (`reshapeNoteUnderWay`), which is how a method of the global's own
+type is asked about that global. What a demanded declaration reports is its own
+and does not stop the function's flow. The demand is only for a function of the
+module the driver is checking, and not inside a layout in flight (a declaration
+checked there would meet a half-laid-out type): a function of an imported
+module, an imported module's generic instantiated here included, does not see
+this module's globals. A function's own `static`, and the globals of a generic
+module's instance, are noted when they are made.
 
 For `FlowGateInCall`, each operand that is a borrow (`BorrowTag` or
 `ArrayBorrowTag`, through casts), or an owner lent by a recast to a borrowed
@@ -1004,6 +1020,22 @@ through a borrowed reference is never ended by anything done here — reassignin
 function can do but a `&uni` or `&imm` borrow, which the type check already
 refuses through a `mut` or `ro` reference (`ref_typecheck_perm`).
 
+**A loan through a borrow field is of what the field points at** (`loanBesideFar`). A
+reference read from a field of what a root points at (`self.text`) makes a place rooted
+`*self` and `far`: somewhere a borrow or more past it, with no path back to the field. Such a
+loan (`text.slice(..)`, `&(*self.view)[0]`) is not met by an access of a part of `*self`
+(`pos`, `text` itself, a field of an inline field), whatever the access, since what `*self`
+points at is not its own and nothing done to that part frees or moves it. Two conditions:
+the loan is reached through a shared path from the first reference read (`shared`, no
+`sharedlen`: `imm` or `ro`, or `mut`, whose alias loan a write passes anyway), because a
+`uni` reference is the only way to its referent and handing out the field (`<->`, `&mut`)
+hands that out; and the part has nothing to release (`!itypeNeedsFinal`), because a value
+may borrow from what it owns itself, which storing over the owner would free. So an access
+of `*self` whole, of a part holding an owner or a collection, and one made through another
+borrow field (`self.buf.push(..)`, far too) still meet it. A part reached from a reference
+that was not itself a variable (`*w.r`, its type not on the place) is not told apart, and
+meets it.
+
 **A `mut` borrow of a place reached as `uni`** is an alias loan too (`Loan.uniq`): the
 source is one more `mut` alias while the borrow is held, so a local, a field of one,
 what a `uni` reference points at, an owner's contents or a `uni` slice's element may
@@ -1040,7 +1072,7 @@ is refused where the loan is (`loanInnerChange`), since the shape check asks abo
 the struct and not what it holds; and a read-only borrow written as an operand of the call
 making a `mut` borrow of the same local (`step(&w, &mut w.entities[0])`, `p.m(&p)`) is
 made an alias loan (`loanFlightOwnRo`), the callee taking it as a view others may change.
-A free function's borrowed argument that its result carries (`pwLentArg`) keeps the
+A borrowed argument other than a receiver that the result carries (`pwLentArg`) keeps the
 exclusive freeze: a generator over a `&mut List` reshapes its own list.
 
 **A second name for the borrow is an event of its own** (`loanCopied`, `Loan.copied`, on
@@ -1205,11 +1237,38 @@ variable's type reaches a writable borrow (`RefNode.capture` in
 is `ErrorCallEscape` worded for the value (`LoanEscapeJoin`). A struct or
 closure that only reads the younger borrow is refused as well: the rule asks
 whether it could store it. A value holding both whose store is in a callee
-that is handed only the holder is caught here, where the value is made;
-`pwCallStores` returns at once for a call of one argument. What is not caught:
-a closure whose body gives a captured `var` an arena node and stores another
-parameter's borrow in it (both read through the closure's `self`, Bug 48's
-exception admits it).
+that is handed only the holder is caught here, where the value is made. What is
+not caught: a closure whose body gives a captured `var` an arena node and stores
+another parameter's borrow in it (both read through the closure's `self`, Bug
+48's exception admits it).
+
+**A call's own argument** (`pwSelfStored`). A callee handed `&mut c` may store
+that very borrow in `c`, where `c` can hold one: `fn link(c: &'a mut Cage['a])
+{ c.nest.slot = Some[&mut Cage](c); }` is a legal body, since the signature says
+the borrow lasts as long as what the cage holds. So the caller holds, on `c`, a
+loan of `c` after the call, and a later store over what it reaches is refused
+(`ErrorShapeReshape` for a box replaced under it); where the lifetime it lends
+is not one `c` holds, the call itself is (`ErrorCallEscape`). One argument is
+enough, a method's receiver included. It is taken only where all of these hold:
+
+- the argument hands over a writable borrow of a type that can hold a borrow of
+  *itself*, the whole of it (`itypeHandsSelfBorrow`): a slot for a borrow of
+  that type, or of a trait it meets (`insideMayView`). A borrow of a *part* of
+  it, stored in it, is refused in the callee's body (`ErrorSelfStore`), so none
+  is assumed. A slot behind a raw pointer typed as an open trait, and what an
+  arena holds, are not such slots;
+- the callee's body may put it there: the parameter's own lifetime flows to one
+  its pointee holds, or one name ties them (the question `loanStoredApart` asks
+  of that body). A method with `self: &mut` on a struct declaring lifetimes ties
+  nothing, and leaves no loan;
+- the loan is one the argument itself borrows (a near loan), and not of an arena.
+
+The loan may stay in what it borrows for as long as that lives, so it is asked
+as an escape only where it could land past there. It is not part of what the
+call is said to have stored for its result (`pwCallStores`' return). The gate
+walks such a call (`flowGateCallAsk`). Not covered: a borrow held one level
+further (`&mut w`, `w` holding a `&mut Cage`) stored by the callee in what that
+one points at.
 
 A value may not be stored
 into what a reference points at when it carries a borrow of part of what that *same* reference
@@ -1254,6 +1313,20 @@ test asked only of `l`'s own type, Bug 77). Calls only (not the struct-literal
 join), and not where another argument is a writable borrow of an arena. A
 parameter declared `&` is no store target when the pointee cannot change through
 a shared view (`itypeMayMutateShared`), whatever the argument written.
+
+**A store through a parameter outlives the function** (`pwHandedBack`, `loanHandedBack`). The
+caller reads what was stored after the function ends, so a borrow stored there is live until
+control returns, whether or not the body names the parameter again: a change that would leave it
+dangling is refused at the change, as if the parameter were used at the end (`*out =
+Some(&(*a)[0]); *a = List[i32]();`, the same through a local reborrow `let r = &mut *out`, a
+call that stores, or a method storing into `self`). What was stored past a parameter's own
+storage is kept as it is stored (`PathVar.handed`, noted by `pwStoreInto` and `pwStoreLands`
+where the parameter's reference may point beyond the function: one given a local's place hands
+nothing back), and at each `return` and each generator's `yield` (the caller may drop the generator
+there) the parameter's pending conflicts with one of those loans fire. A store into a by-value
+parameter's own field is the function's own, and one into a local that reaches no parameter is
+followed by that local's uses alone. Like a store's loans, what was stored accumulates: storing
+`None` over the borrow does not end it, as it does not for a later use in the body.
 
 **Calls** (`pwCall`). A borrow a call returns, or a value that may hold one,
 carries the loans of every argument: Cone's rule for a signature without
@@ -1500,6 +1573,23 @@ still held — so a holder whose last use is an argument (`let last = v[0];
 v.push(*last)`) is dead by then. An explicit `(&mut v).m(…)` is a receiver too,
 and two-phase with it, a leniency beyond Rust's.
 
+**Two ways to what a `uni` reaches.** A callee is checked believing that what a
+`&uni` parameter points at, and what a `&uni` it reads through another parameter
+reaches, nothing else reaches (it may swap that `&uni` out through a `&mut`
+parameter and hold it beside another), and that nothing writes what an `&imm`
+parameter reaches. So a call is refused where two of its arguments would make
+that false (`pwArgsTwice`, `loanArgsTwice`; `ErrorFrozen`). It is asked of the
+arguments' loan sets once all are walked, and only where a parameter's type is
+or reaches a `uni` borrowed reference (`pwWays`), and both parameters may write
+or one may and the other is `&imm`, written or by default: the near loans of a
+`&uni` argument, or the far loans of one pointing at a `&uni`, may not be among
+what the other argument carries (`g(&mut r, &mut *r)`, `f(&uni *r, &mut r)`,
+`f(x, &mut r)` after `x = &uni *r`), nor may the other borrow through a
+reference at a place such an argument points at. Left alone: two ways to the
+same reference (`g(&mut r, &mut r)`, `loanArgsSameWay`), two reborrows of
+different fields of one root, and a `&` beside the way that writes, which
+promises nothing (the callee's own check refuses a body relying on more).
+
 **How long: the last use, found forward.** At an access that conflicts with a
 loan, each holder that may hold the loan on this path gets a *pending conflict*
 (`loanAccess`; `Loan.mayhold` lists who to ask). It is not reported yet: the
@@ -1721,6 +1811,22 @@ of it is not (`loanUse`): `l[0].a[l.len()]` is accepted. A place in a variable's
 own storage rests on no borrow, so `arr[bump(&mut arr)]` is accepted, as is a
 `List`'s own index, a method that reaches the storage after its argument. The
 gate marks a function for a lent or owned place indexed so (`flowGateIndex`).
+
+**A value that borrows from itself, lent writably.** A pending conflict fires
+at a later use of the holder by name, which a reference to the holder never
+shows: `s.held = s.buf.view(); s.m();` lets `m` replace `buf` and read `held`.
+So a lend that may write (a `mut` or `uni` borrow, asked of the permission, a
+two-phase receiver included) is itself the error where the value there holds a
+loan of a part of itself (`loanSelfLent`, from `pwLend`; `ErrorFrozen`). The
+part lent must contain the part borrowed, and its type must be able to carry a
+borrow: `&mut s.buf` or `&mut s.count` cannot reach `s.held`. Asked too of a
+writing reference handed on as it is (`eat(r)`, `let q = r`), whose target may
+have come to borrow from itself since, and through a reference the loan was made
+through (`r.held = r.buf.view()`). Left to others: an alias loan the shape check
+follows (a `mut` view into a collection, an owner or a variant), which it asks of
+every call and store, and a far loan, of what a borrow field points at. A field
+store ends no loan (`s.held = ""` leaves it held); storing over the whole value
+does. Not asked of a move of the value, which hands the borrow on with it.
 
 **An index that moves what it indexes.** In a variable's own storage nothing is lent,
 but moving the variable still takes what its elements own while its address is
@@ -2028,6 +2134,15 @@ view is left dangling.
   reference was held to it where it became one (`shapeKeepsVia`, below), so a borrow into a
   collection survives the call. An unmarked one is the "body is not visible" case above, and its
   message says the mark would keep the borrow.
+  **What is asked of a method (`skReached`, `skCollect`)** is every type its parameters, what a
+  closure captured and the globals reach by a shared mutable path: each shape-changing struct, and
+  each owning reference's type (`reshapeOwnerCont`) held at a place reached that way, virtual ones
+  included, since storing over that place frees what it owns. Each is a type-mode question
+  (`SiModeType`) of the method's body and its callees; for an owner, `reshapeStoreHits` answers yes
+  to a store over an owner of the type or over a value holding one by value or through owners. The
+  owner of the value whose method is running is such a place (Tests: `collection_flow_shapekeeping_owner`,
+  `collection_shapekeeping_owner_success`). An `opaq` owner is not listed: it gives no way to what it
+  points at, so no borrow is through it (an actor's handle holds one).
 - **A result tied to a virtual receiver (Bug 92, lane 461).** A method called through a virtual
   reference whose result carries the receiver's loan (an elided or named return tied to `self`) is
   lent like any receiver (`pwCall`, `pwShapeLent`), with the trait as the container
@@ -2041,7 +2156,9 @@ view is left dangling.
   **Only a store over a place that changes shape counts (row 340, lane 467).** Under `skOwnShared`
   a field of the asked type written (`siTypeWriteHits`, the header branch) is a reshape only if the
   place's type is, or holds by value or through an owning reference, a shape-changing type
-  (`siStoredShaping`, exported as `shapeStoredShaping`): `self.buf = String()` and
+  (`siStoredShaping`, exported as `shapeStoredShaping`), or, under `skOwnShared` alone, is or
+  holds by value an owning reference, which frees what it points at (`self.u = Uni[i32](9)`):
+  `self.buf = String()` and
   `self.texts[i] = s` still refuse, a `usize` cursor or a `bool` flag stored beside the lent list
   does not (the manual: writing a field or an element is free). Appends and other reshaping calls
   count as before. The answers are kept apart in the memo (`SiOwnKey`, a bit of the mode). Tests:
@@ -2299,7 +2416,9 @@ a use of it. Where the name is a reference and the `mut` borrow is of the variab
 stand-in also holds a loan of the variable, marked with the reference's type as an owner is
 (`reshapeOwnerCont`), so that a store of such a reference over it, which points the name
 elsewhere, is asked too (`pwNarrowName`; [narrow](../nodes/narrow.md), "A name narrowed beside
-a `mut` borrow").
+a `mut` borrow"). A shared name's stand-in holds that loan alone, and the making of `-narrow`,
+or of a condition's own copy, is its use (`pwNarrowCopy`): the copy is made after the test, so
+a later operand that points the name elsewhere is met there.
 
 An answer is yes, no or not yet, as the inference of a shape-changing type is: a
 callee whose body is not type checked yet answers not yet, counted in
@@ -2319,21 +2438,37 @@ it is reported at once (`loanShapeNow`). `ErrorShapeReshape`. The holder of a bo
 a generator's `yield` handed out is the stand-in for the generator's caller ("A
 yield"), which a call that could reshape the collection is reported against at the call.
 
-A borrow a free function hands out is followed the way a method's is
+A borrow a call hands out from an argument is followed the way a receiver's is
 (`pwLentArg`, `pwLendRef`): an argument that is a reference to a shape-changing
 type, whose parameter the result may hold a borrow of (`pwArgCarries`), is lent as a
 method's receiver is — a loan of what it points at, made with the parameter's
 permission and not two-phase — and the same two things follow: `loanFreezeShared`
 freezes the path it was reached through, and `pwShapeBorrow` marks the loan where
-that path is shared. The loan walk's readiness (`siNeedNode`) settles the type of each
-such argument, as it does a receiver's. A free function with several such
-arguments lends each. Before this, an argument written `first(xs)` for a reference
-`xs` held only the loans `xs` already held, so nothing followed the borrow; one
-written `first(&xs)` of a local was a loan like any other. A call through a function
-reference and an operator are not lent from, and a result that cannot hold the
-borrow (a number, `'static`) lends nothing; where the signature names a lifetime for
-another parameter the loan is made but the result does not carry it, so nothing is
-frozen.
+that path is shared. This is a free function's argument, a method's beside its
+receiver, and an argument of a call through a function value (a function reference, a
+closure), whose parameter types are the function type's (`pwCalleeSig`): the callee's
+signature is all the caller knows. The loan walk's readiness (`siNeedNode`) settles
+the type of each such argument, as it does a receiver's. A call with several such
+arguments lends each, the first eight arguments only. An operator is not lent from, and
+a result that cannot hold the borrow (a number, `'static`) lends nothing; where the
+signature names a lifetime for another parameter the loan is made but the result does
+not carry it, so nothing is frozen. Which types are shape-changing counts a type's own
+methods' receivers and its module's free functions, not a parameter of another
+method or of a closure (`shapeinfer.c`).
+
+**What a closure borrows is lent by its call** (`pwReachCaptured`, from `pwReachShared`
+for the receiver of a closure's `()`). `fn() [c = &l] &i32 { &(*c)[0usize] }` hands out a
+view of `l` by a method whose receiver is the closure, and the borrow `c` was made where
+the closure was, marked for nothing, so a store through a `&mut` alias of `l` was let
+through. For each borrow the receiver holds, whose referent is no borrow itself, each
+container the referent owns that holds what the result (or the place stored into) may point
+at is given a loan of the borrowed place (`pwReachLoan`'s own-container loan), marked for
+the shape check. A reference a caller lent, captured by value (`[c = a]`), has no place
+here: its loan is made one of storage the function does not own (`loanReachAsAlias`). The
+types decide, not the body. A plain struct holding a borrow, whose method hands out a view
+through it, is not followed, nor is a closure that stores from one capture into another
+(its call has no argument for `pwCallStores` to ask about). Tests:
+`collection_flow_reshape_lent_args`, `collection_reshape_lent_args_success`.
 
 **A reference read from a place is lent by place** (`pwLentByName`). Where an argument is
 not lent as above, but is a borrowed reference read from a place (a variable, a field, a
@@ -2348,8 +2483,8 @@ as a read of it does (`pwSlotRead`). Only the first eight arguments are lent so;
 reference or a virtual reference is not.
 
 **What a call stores is handed out as its result is.** `grab(l, &mut out)`, `grab` storing
-`&(*l)[0]` in `*out`, hands the caller a view of `l` as a return would. So a free function's
-argument is lent (`pwLentArg`), and a receiver's stand-in made, where the result carries
+`&(*l)[0]` in `*out`, hands the caller a view of `l` as a return would. So an argument
+is lent (`pwLentArg`), and a receiver's stand-in made, where the result carries
 borrows *or* the call may store one into it (`flowCallMayStore`): another argument is a
 writable way to a borrow that can end, at some depth (`pwStoreDepth`), to a place that can hold
 a borrow into what the referent *owns* (`itypeMayHoldBorrowOwned`, which follows no borrowed
@@ -2413,8 +2548,29 @@ store through an argument is asked the same (`pwStoreReach`). A read-only borrow
 and an `&uni` borrow, need nothing here: their loans refuse the store themselves. Nothing in a
 signature says that two references are distinct, or whether a result points inline or into a
 list, so the type alone decides.
+**An owner is asked further.** What an owner (`Uni`, `Rc`, `Arc`, a program's region) points at
+is freed by a store over the owner however deep the owner is held, as for a borrow written in
+place (`pwOwnerLent`), so each owner the walk finds is also given such a loan:
+
+- where the argument's own loan, a near one, is of a place reached through a shared path that
+  writes by it (`loanSharedWriters`): `pick(a)` for `a &mut Uni[i32]`, `pick(&a.h)` for `a &mut
+  Outer`, a `var` global's owner;
+- where the lending follows the type lent (it changes shape), since that follows stores into its
+  own fields (`pwStoreOverField`) and no owner held deeper, and a bare `Uni[i32]` field is no
+  shape-changing place. So `a.get()` returning `&*self.x.u` refuses `a.x.u = ..`, `a.x = ..` and a
+  call that could store over a `Uni[i32]`.
+
+The loan beside is made of the argument's own loan of the place, which a reference handed by
+name is lent for as above (`pwLentByName`). The walk
+counts every owner of a trait object, whose contents it cannot see; one held below the
+argument's referent is counted here only where the result is a trait object's or the trait could
+give it (`pwTraitCouldGive`), so a `&mut Cell` returned from a `List[Cell]` holds no loan on the
+`Uni[Counter]` in each cell. A type declaring `NoLoanMut` (an arena) never moves what it lends
+and is given neither. The loans are by the owner's type, so a store over any owner of that type that may be the one lent is
+refused, though the result in fact points at an inline field.
 Tests: `collection_flow_view_of_owned`, `collection_view_of_owned_success`,
-`collection_flow_view_shared_path`, `collection_view_shared_path_success`.
+`collection_flow_view_shared_path`, `collection_view_shared_path_success`,
+`collection_flow_uni_returned`, `collection_uni_returned_success`.
 
 **What a call stores is marked as what it returns** (`pwStoreReach`, from `pwPartsStore`).
 A store through a `&mut` place is a handing out, as a result is, so for each place a call may
@@ -2458,13 +2614,22 @@ fields could give it (Error 1064). The marks:
   trait's signature nor the parameter's own type (outside trait objects, `pwShows`) names what
   the result may point at (`pwTraitGivesAll`): the callee narrowed it, as `downcastRef` does.
   A type the parameter shows is already judged by type at the caller, so it is left alone.
+- What a call stores through another argument (`pwPartsStore`, a writable borrow or a value that
+  holds one) is marked by the same question, asked of what the place stored into holds
+  (`pwStoreReach`; `pwReachShared`'s `narrows`): the loans that argument gives the place are
+  narrowed, as are the loans reached from it. A callee that downcasts and stores `out` or a
+  field of `s` is held as `asHolder` is, through any number of helpers, each being judged by its
+  own signature. A call with one argument stores from nowhere else, so a struct that holds both
+  the trait object and the place (`&mut Slot` with `obj: &<Counter` and `got: Option[&Holder]`)
+  is not marked: its type shows `Holder`.
 - A marked borrow whose place dereferences an owner others may write through (`Place.ownwrite`:
   `Rc[mut]`, with no borrowed reference read since but a `&uni`) is hidden. So is the reach loan
   a call's result gets from a marked argument whose parameter type has a shared owner of its own
   to pass (`helper(c)`).
 - Leaving: `pwTraitCouldGive` exempts what the trait's methods could hand out, or what its
   fields reach in the same container.
-Tests: `collection_flow_downcast_leaves`, `collection_downcast_leaves_success`.
+Tests: `collection_flow_downcast_leaves`, `collection_flow_downcast_leaves_stored`,
+`collection_downcast_leaves_success`.
 
 **A result borrowed from behind a virtual call's receiver** (`pwReachShared`, argument 0 of a
 `FlagVDisp` call: a method called through a virtual reference, a closure behind `&<fn`, a method
@@ -2490,7 +2655,7 @@ virtual call whose result names a borrow. The refusal (`ErrorShapeStore`, `Error
 names "a value behind a virtual reference": the trait's name says nothing of what is held, and a
 closure's is made up. Its advice is to copy what is needed out of the result before the change,
 there being no path of the caller's to make `imm` or `uni` (`loanShapeAdvice`). A closure called
-directly needs none of this, its captures' loans being its own. Tests: `collection_flow_reshape_virtual_result`,
+directly needs none of this, its captures being known (`pwReachCaptured`, above). Tests: `collection_flow_reshape_virtual_result`,
 `collection_reshape_virtual_result_success`.
 
 What it does not follow: types are compared as types, so two `List[Pt]` are not told apart

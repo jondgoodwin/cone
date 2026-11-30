@@ -24,6 +24,9 @@ typedef struct CloneState {
     Nodes *late;         // That instance's members whose 'where' waits on an argument's layout: cloned, and settled once layouts are done (genericLateWhere)
     Nodes *latepairs;    // Out: each of 'late' beside the copy made of it, alternating, the original first
     uint16_t scope;     // Current block level
+    Nodes *parms;       // The generic's parameters and the arguments hooked to them (clonePushState)
+    Nodes *args;
+    uint8_t waitbodies; // Cloning a generic type's instance: its methods' bodies are made when used (fnbody.h)
     uint16_t modinst;   // Cloning a generic module's instance (modInstantiate): a generic type it declares is copied still generic, and a type naming a trait it declares names the copy (cloneStructNode)
     Nodes *enrichfix;   // Out, with modinst: each alias an enrichment's copy re-binds, beside the copy of its base, alternating (structCloneEnrichFix)
 } CloneState;
@@ -48,6 +51,9 @@ uint32_t cloneDclPush();
 
 // Restore high-water position in the dcl stack
 void cloneDclPop(uint32_t pos);
+
+// The mapping at a position cloneDclPush returned, and those after it
+CloneDclMap *cloneDclEntry(uint32_t pos);
 
 // Remember a mapping of a declaration node between the original and a copy
 void cloneDclSetMap(INode *orig, INode *clone);

@@ -81,10 +81,11 @@ static inline void flowGateResult(FlowState *fstate, INode *exp) {
 }
 
 // Gate trigger: a call storing through a '&mut X' argument, or a struct
-// holding one, beside another argument carrying a borrow -- so a call of two
-// arguments or more, one of them a reference or a struct that may hold one
+// holding one, beside another argument carrying a borrow, or an argument whose
+// own borrow it may store in what it borrows -- so a call with an argument that
+// is a reference or a struct that may hold one
 static inline void flowGateCall(FlowState *fstate, Nodes *args) {
-    if (args == NULL || args->used < 2 || !flowGateOpen(fstate, FlowGateStore))
+    if (args == NULL || args->used < 1 || !flowGateOpen(fstate, FlowGateStore))
         return;
     INode **argsp;
     uint32_t cnt;
@@ -204,7 +205,13 @@ static inline void flowGateShapeStore(FlowState *fstate, INode *lval) {
     if (lval->tag == NameUseTag || lval->tag == VTupleTag)
         return;
     INode *type = ((IExpNode *)lval)->vtype;
-    if (type && flowGateNamed(type)->tag == StructTag)
+    if (type == NULL)
+        return;
+    // An imported struct, or one named through an alias, is a name of an alias
+    INode *dcl = flowGateNamed(type);
+    if (dcl->tag == AliasDclTag)
+        dcl = itypeGetTypeDcl(dcl);
+    if (dcl->tag == StructTag)
         fstate->gate |= FlowGateShape;
 }
 

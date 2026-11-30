@@ -61,6 +61,16 @@ int borrowUniReborrows(INode *from, INode *totypedcl);
 // Borrow from such a '&uni' reference by rewriting it to the reborrow '&mut *from'
 void borrowUniReborrow(INode **from, INode *totypedcl);
 
+// A compiler-made holder of a '&uni' that may not be borrowed from as one takes
+// '&mut' or '&' of it, as the path allows
+void borrowUniHeldLook(INode **from);
+
+// Is 'from' a '&uni' held where others reach it, so 'perm' cannot be had from it?
+int borrowUniSharedPlace(INode *from, INode *perm);
+
+// Refuse, with ErrorBadPerm, asking 'perm' of such a '&uni' where no reborrow is made
+int borrowUniSharedRefused(INode *from, INode *perm);
+
 // Is 'from' a sole owning reference in a place, wanted as a '&uni' borrowed reference?
 int borrowOwnerLendsUni(INode *from, INode *totypedcl);
 

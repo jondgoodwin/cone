@@ -70,6 +70,7 @@ void constDclNameRes(NameResState *pstate, ConstDclNode *name) {
 
 // Type check constant against its initial value
 void constDclTypeCheck(TypeCheckState *pstate, ConstDclNode *name) {
+    fnBodyRoot((INode*)name);   // What its value refers to is made (fnbody.h)
     if (itypeTypeCheck(pstate, &name->vtype) == 0)
         return;
 

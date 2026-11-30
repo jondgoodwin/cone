@@ -1766,6 +1766,7 @@ void genlGloFnName(GenState *gen, FnDclNode *glofn) {
     // overload set it joins, so only generate its symbol the first time
     if (glofn->llvmvar)
         return;
+    genlUnmadeDefect(glofn);
 
     // Add function to the module
     if (glofn->value == NULL || glofn->value->tag != IntrinsicTag) {
@@ -1842,7 +1843,19 @@ void genlGlobalSyms(GenState *gen, INode *node);
 // use has checked: it is not generated. One checked some other way (a vtable
 // slot, say) is generated like any other.
 static int genlMemberUnchecked(INode *type, INode *member) {
+    // Nor is an instance's method whose body nothing referred to (ir/stmt/fnbody.h).
+    // A generic one is only ever its instances, made with their bodies
+    if (fnBodyUnmade(member) && ((FnDclNode*)member)->genericinfo == NULL)
+        return 1;
     return structMembersLazy(type) && !(member->flags & TypeChecked);
+}
+
+// A reference to a method whose body was never made is the compiler's own fault:
+// it has nothing right to generate (ir/stmt/fnbody.h)
+void genlUnmadeDefect(FnDclNode *fn) {
+    if (fn->later)
+        errorExit(ExitError, "Compiler defect: method '%s' of a generic type's instance is referred to, but its body was never made (--allmethods makes every body).",
+            fn->namesym ? &fn->namesym->namestr : "");
 }
 
 // A trait's member that no object defines: a method (a requirement has no body, and

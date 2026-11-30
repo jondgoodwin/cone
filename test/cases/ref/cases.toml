@@ -634,10 +634,69 @@ description = "A List, a program's generic struct reaching a field through 'self
 tags = ["typecheck"]
 diagnostics = 3
 
+# 'Slot.get' is called by nothing, so every method is made
+[[scenario.ref_typecheck_uni_container_shared.run]]
+name = "allmethods"
+options = ["--allmethods"]
+
 [scenario.ref_uni_elem_held]
 category = "run"
 description = "A '&uni' array or tuple element read, wiped and replaced through a '&uni' holder, an owner, and an array or tuple held by value in a local"
 tags = ["typecheck", "flow", "genllvm", "runtime"]
+
+# A '&uni' held in a place reached through another reference that is not 'uni' is
+# neither taken by value (a move out through a borrow) nor lent as '&uni' or
+# '&imm'. ref_uni_lend_shared runs what stays allowed.
+[scenario.ref_flow_uni_copy_out]
+category = "reject"
+description = "A '&uni' behind a '&', '&mut' or '&imm' taken by value: into a local, a typed local, an argument, a return, a struct field, a 'self &uni' method, a '&imm' local, a slice, a virtual reference, and behind more than one reference"
+tags = ["flow"]
+diagnostics = 15
+
+[scenario.ref_typecheck_uni_lend_shared]
+category = "reject"
+description = "A '&uni' behind a '&mut' lent as '&uni' or '&imm' written out, as an element of a slice too, and behind a '&uni' to the '&mut'; behind a '&' lent as '&uni', a '&uni' field copied out through a '&', and a '&uni' in an 'Rc[mut]' lent as '&imm' or '&uni'"
+tags = ["typecheck"]
+diagnostics = 8
+
+[scenario.ref_uni_lend_shared]
+category = "run"
+description = "A '&uni' behind a '&' lent as '&', behind a '&mut' lent as '&mut' and stored over, behind a '&uni' lent as '&uni', and a '&mut' copied out of a '&'"
+tags = ["typecheck", "flow", "genllvm", "runtime"]
+
+# A '&uni' held in a shared owner, or behind a '&mut', asked for '&imm' or '&uni'
+# where no reborrow is written: by an enum's method, a conversion, a pattern
+# (ref_typecheck_uni_lend_shared_owner), or given as a block's value
+# (ref_flow_uni_arm_out). ref_uni_lend_shared_owner runs what stays allowed.
+[scenario.ref_typecheck_uni_lend_shared_owner]
+category = "reject"
+description = "A '&uni' held in an 'Rc[mut]' or 'Arc[mut]', or behind a '&mut', asked for '&imm' or '&uni': written out, by a method dispatched on an enum's variant, by a conversion to a virtual reference or slice, and by a pattern; and a '&uni' field of what an 'Rc[mut]' owns"
+tags = ["typecheck"]
+diagnostics = 16
+
+[scenario.ref_flow_uni_arm_out]
+category = "reject"
+description = "A '&uni' behind a '&', '&mut' or 'Rc[mut]' wanted as '&imm' and given as the value of a block, an 'if' or a 'match': into a local, an argument, a struct field and a return; and from both arms of an 'if' over two holders of one 'Rc', before a store through one"
+tags = ["flow"]
+diagnostics = 9
+
+[scenario.ref_uni_lend_shared_owner]
+category = "run"
+description = "A '&uni' in an 'Rc[mut]' read, changed, matched and made a virtual '&mut' through the owner, and one held by a sole owner or in a local lent as '&imm' and '&uni' to a method and a pattern"
+tags = ["typecheck", "flow", "genllvm", "runtime"]
+
+# A call is not handed two ways to one value past a '&uni' where both write, or one
+# writes and the other is '&imm'. The success scenario runs the neighbours accepted.
+[scenario.ref_flow_two_ways_to_uni]
+category = "reject"
+description = "Two writable ways to one value past a '&uni' (the reference and its target, a field, either order, a receiver, a held reborrow, parameters), and an '&imm' beside a way that writes, an '&str' by default included"
+tags = ["flow"]
+diagnostics = 26
+
+[scenario.ref_flow_two_ways_to_uni_success]
+category = "run"
+description = "Two lists, one reference lent twice, two '&' readers, two 'mut', two fields as '&uni', an '&imm' of another value, two '&imm', and a '&' beside the way that writes"
+tags = ["flow", "genllvm", "runtime"]
 
 # 'as' between references is only a legal coercion (safe-trust.html#reinterpret, "Reinterpretations that need trust");
 # the writes, the sharing and the freezing it would otherwise

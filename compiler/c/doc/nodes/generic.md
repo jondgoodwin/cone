@@ -1170,7 +1170,8 @@ laid out. Only these two things check them (`structMembersUse`):
 - a construction of it outside the member check that created it (`typeLitTypeCheck`;
   the check that made `Wrap[Option[R]]` builds it in `lift` without needing it).
 
-Every other instance stays eager, and `ErrorInstDepth` stays as the backstop: a chain
+Every other instance's members are checked as it is laid out (their signatures; bodies
+as "Method bodies on demand" says), and `ErrorInstDepth` stays as the backstop: a chain
 that goes on by calls (a method calling `lift().deep()`) is refused at the limit as
 before. Code generation skips a `memlazy` instance's members that were never checked
 (`genlMemberUnchecked`), and generates those some other route checked: a method named
@@ -1189,6 +1190,67 @@ minute, the nesting of the type argument growing every link). The same holds for
 what the members check does beyond bodies: the requirements of a trait the instance
 claims, and its overload sets, are verified when a use releases it. A generic trait's
 instance is always eager.
+
+### Method bodies on demand
+
+A generic type instance's method is cloned with its signature and `where` only
+(`fnBodyCloneLater`, from `cloneStructNode` when `CloneState.waitbodies` is set by
+`genericClone`). Its body is cloned, checked and generated when something refers to it.
+`--allmethods` sets `fnBodyAll`, and then every body is made with the instance, as the
+whole of the compiler once assumed. `ir/stmt/fnbody.c` holds it.
+
+**"Has a body" is apart from "body made".** `value` stays the template's body until the
+copy is made (`FnDclNode.later`), so every test of `value != NULL` (a default against a
+requirement, a method an object defines) answers as before. Nothing may read an unmade
+body; whatever walks `value` of an instance's method asks `later` first, and generation
+stops with a compiler defect on a reference to one (`genlUnmadeDefect`).
+
+**What a later copy needs** (`FnBodyContext`, one per instance, and `FnBodyLater`, one per
+method): the instance's use, `Self`, the block scope, the generic's parameters and
+arguments (hooked again by `clonePushState`), the clone's declaration map as it stood when
+the instance's members were filled (each member of the template to its copy), the map the
+signature's clone made (each parameter to its copy), and the template's body. A copy made
+from an unmade method (a trait default, an enum's method copied into a variant, a generic
+method's instance) makes it first (`cloneFnDclFill`).
+
+**Not left for later**: what no reference in a checked tree names, because a drop finds it
+by name (`final`) or generation does for a region or lock permission (`init`, `alloc`,
+`free`, `aliasRef` and the rest); intrinsics, `extern`, compute entry points, generators,
+actors' methods, and a field loop's generated methods (`fnBodyMayWait`).
+
+**What makes a body.** The signature is checked as before, with the receiver
+(`fnDclSelfCheck`), when the member check or a call demands it
+(`fnCallDemandCandidates`: every candidate of an overload set). The body is made by:
+- the walk of what was checked (`fnBodyDrain`): every name of a function in a checked body,
+  in a global's, static's, const's or field default's value, is queued, and each body made
+  is walked in turn, until nothing more is named. It runs after type check and again after
+  each whole-program check, so those see every body that will exist (`conec.c`,
+  `settleBodies`);
+- a vtable built, which queues every slot's method and a folded method's lender;
+- a type declaring `GcTraceElements` that holds a traced reference, once layouts are done,
+  which queues its `gcTraceElements` and that cursor's `next` (`fnBodyTraced`);
+- an analysis about to read what a function does: it makes that function's body and every
+  body it names, transitively (`fnBodyDemandReach`), before answering. These are the shape
+  questions (`siDemandMethods`, `shapeDemandCallees`, `skMethod`), `parFnWritesGlobal`, the
+  module's init-order walk (`modReadsFollow`) and an `init`'s own flow;
+- before a loan walk (`siPrepareWalk`), for every type the function could meet that declares
+  nothing about its shape, the bodies its shape-changing answer reads: those of the methods
+  that may write it, where a method lends from it.
+
+**The independence rule**: what is refused in a made body, and every answer about a type or
+a callee, is the same whichever other bodies were made. An analysis that wants a body makes
+it; it never answers from whether the body happens to exist. `test/allmethods.py` compiles
+the suite, the packages and a tree such as pegasus3d both ways and fails on any diagnostic
+that only the usual compile gives.
+
+**No body is checked during a flow walk** (`fnBodyFlowing`): flow analysis keeps one
+function's state (its variable stack, its module's unfilled globals), and a check nested in
+it would mix the two. What a walk will ask for is made before it.
+
+**What goes unreported** is what only an unmade body would report: its errors and warnings,
+instance-depth refusals reached only through it, and the `init` and `final` of a generic
+module instance only it names. `shapeDeclaredCheck`, a check on a declaration alone, judges
+instances only under `--allmethods`.
 
 **Macros differ from generics in three ways**: a value argument is never type
 checked in place before it is substituted or bound, an expansion is never
@@ -1457,6 +1519,10 @@ A template body could not be flowed even in principle — `itypeIsMove`,
 parameter does not have.
 
 ## Generation
+
+An instance's method whose body nothing referred to ("Method bodies on demand") is neither
+declared nor generated (`genlMemberUnchecked`), so each object defines the methods it
+refers to; a reference to an unmade one is a compiler defect (`genlUnmadeDefect`).
 
 `genlGlobalSyms` and `genlGlobalImpl` each have two generic branches, both
 walking `memonodes` with the pair stride. For a module this object does not

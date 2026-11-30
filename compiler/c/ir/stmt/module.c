@@ -41,6 +41,7 @@ ModuleNode *newModuleNode() {
     mod->spans = NULL;
     mod->holdsexpanded = 0;
     mod->scratch = 0;
+    mod->globalsasked = 0;
     return mod;
 }
 
@@ -1437,6 +1438,56 @@ void modNameRes(NameResState *pstate, ModuleNode *mod) {
 
 static void modLifecycle(ModuleNode *mod);
 
+// The module whose declarations the driver is checking, its imports already
+// checked; NULL outside one
+static ModuleNode *modChecking = NULL;
+
+static void modDemandGlobal(INode *owner, INode **nodep) {
+    if ((*nodep)->flags & (TypeChecked | TypeChecking))
+        return;
+    TypeCheckState tstate;
+    tstate.typenode = owner;
+    tstate.fn = NULL;
+    tstate.scope = 0;
+    tstate.extend = NULL;
+    inodeTypeCheckAny(&tstate, nodep);
+}
+
+static void modDemandOwnGlobals(ModuleNode *mod) {
+    if (mod == NULL || mod->nodes == NULL || modIsTemplate(mod))
+        return;
+    // The count moves on before each demand: a function a demand reaches goes on
+    // from the next declaration, and sees every global but the ones under way
+    while (mod->globalsasked < mod->nodes->used) {
+        INode **nodep = &nodesGet(mod->nodes, mod->globalsasked);
+        ++mod->globalsasked;
+        if ((*nodep)->tag == VarDclTag)
+            modDemandGlobal(NULL, nodep);
+        else if ((*nodep)->tag == StructTag && ((StructNode*)*nodep)->genericinfo == NULL) {
+            INode *owner = *nodep;
+            INode **memberp;
+            uint32_t cnt;
+            for (nodelistFor(&((StructNode*)owner)->nodelist, cnt, memberp)) {
+                if ((*memberp)->tag == VarDclTag)
+                    modDemandGlobal(owner, memberp);
+            }
+        }
+    }
+}
+
+void modDemandGlobals(ModuleNode *mod) {
+    // Only a function of the module being checked: an instance of an imported
+    // module's generic ('Option[String].clone', checked from wherever the type is
+    // first made) is not asked about this module's globals. A declaration demanded
+    // from inside a layout would be checked against a type half laid out (as
+    // shapeDemandCallees waits)
+    if (mod == NULL || mod != modChecking || structLayoutInFlight())
+        return;
+    modDemandOwnGlobals(mod);
+    // (a global whose own type's layout is what is checking this function)
+    reshapeNoteUnderWay();
+}
+
 // Type check the module node
 void modTypeCheck(TypeCheckState *pstate, ModuleNode *mod) {
     INode **nodesp;
@@ -1475,6 +1526,8 @@ void modTypeCheck(TypeCheckState *pstate, ModuleNode *mod) {
     // A type reached here is laid out, and its members are checked only once no
     // layout is in flight (structLayoutExit), so no type's members ever see
     // another type half laid out, whatever order the two are written in.
+    ModuleNode *outer = modChecking;
+    modChecking = mod;
     for (nodesFor(mod->nodes, cnt, nodesp))
         inodeTypeCheckAny(pstate, nodesp);
 
@@ -1484,6 +1537,7 @@ void modTypeCheck(TypeCheckState *pstate, ModuleNode *mod) {
 
     // Last, once every global's type is settled: the module's 'init' and 'final'
     modLifecycle(mod);
+    modChecking = outer;
 }
 
 // A global the module declares without an initial value, which its 'init' must
@@ -1562,6 +1616,13 @@ static int modReadsFollow(ModReadCtx *ctx, INode *dcl) {
     if (!(modDeclares(ctx->mod, fn) || modIsInstance(fn)) || fn->genericinfo != NULL || (fn->flags & FlagExtern)
         || fn->value == NULL || fn->value->tag != BlockTag)
         return 0;
+    // A body not made yet is made to be read (fnbody.h): the order never rests
+    // on which bodies something else asked for
+    if (fn->later) {
+        fnBodyDemand(fn);
+        if (fn->later)
+            return 0;
+    }
     INode **seenp;
     uint32_t cnt;
     for (nodesFor(ctx->seen, cnt, seenp)) {
@@ -1902,6 +1963,7 @@ static FnDclNode *modSetupBuild(ModuleNode *mod, FnDclNode *initfn) {
     modLifecycleCone(setupfn);
     setupfn->flags |= TypeChecked;
     setupfn->dclinfo.facts |= DclBodyTyped;
+    fnBodyRoot((INode*)setupfn);    // What it refers to is made (fnbody.h)
 
     // Flow: the setups' globals hold nothing until their assignments
     uint16_t *saved = (uint16_t*)memAllocBlk(sizeof(uint16_t) * (ordered->used + 1));
@@ -1913,6 +1975,9 @@ static FnDclNode *modSetupBuild(ModuleNode *mod, FnDclNode *initfn) {
     }
     FlowState fstate;
     flowStateInit(&fstate, sig);
+    // No body is made while the setups' globals are marked (fnbody.h): the
+    // order made them already (modReadsFollow)
+    ++fnBodyFlowing;
     blockFlow(&fstate, &block);
     flowCurrent = NULL;
     // A borrow held in a way only a walk following each path can judge -- a
@@ -1924,6 +1989,7 @@ static FnDclNode *modSetupBuild(ModuleNode *mod, FnDclNode *initfn) {
             shapeWalkReady(setupfn, 0);
         flowPathWalk(setupfn, loans, fstate.dropgate != 0, 0);
     }
+    --fnBodyFlowing;
     pos = 0;
     for (nodesFor(ordered, cnt, nodesp))
         modSetupVar(*nodesp)->flowtempflags = saved[pos++];

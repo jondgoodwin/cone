@@ -1082,6 +1082,7 @@ LLVMValueRef genlFnCallInternal(GenState *gen, int dispatch, INode *objfn, uint3
     }
 
     if (fndcl->flags & FlagInline) {
+        genlUnmadeDefect(fndcl);
         if (gen->opt->gpu)
             genlGpuInlineNote(gen, fndcl);
         // The parameters whose construction waits (genlDeferCall) are for this

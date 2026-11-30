@@ -317,7 +317,7 @@ static void walk(INode *node) {
             FnDclNode *fn = (FnDclNode*)node;
             uint32_t made = walkInstances(fn->genericinfo, node);
             reportGeneric(node, fn->namesym ? &fn->namesym->namestr : "?", made);
-        } else
+        } else if (!((FnDclNode*)node)->later)     // A body not made is not this program's code (fnbody.h)
             walkFn((FnDclNode*)node);
         break;
     case FnOverloadDclTag:

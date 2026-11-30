@@ -13,9 +13,11 @@
 //    words pcg(pcg(w ^ i) ^ i).
 // 3. Three Loop jobs in one frame, none ended: all three answered, in the
 //    order submitted (a Loop job does not wait for its frame).
-// 4. A cancel asked while the job is on the GPU: the job cannot stop, so
-//    the answer comes when it is done, Cancelled, and its Completion is ok
-//    with its buffers back. A job whose group was cancelled before it was
+// 4. A cancel asked just after submit: answered once, Cancelled, or Done if
+//    the GPU had finished the job before the ask (the test cannot hold it
+//    there); either way its Completion is ok with its buffers back. A cancel
+//    asked before the job is submitted: the job runs, and the answer is
+//    Cancelled, every time. A job whose group was cancelled before it was
 //    submitted: answered Cancelled at once, not run; its Completion not ok,
 //    its buffers back.
 // 5. A refused job: Failed, JobFault.Refused (kind InvalidInput); not ok, its buffer
@@ -26,9 +28,9 @@
 // 7. A Works that dies with a Loop job in flight: its end waits for the
 //    watcher, the operation is still answered exactly once (Done). Twenty
 //    such Works: none has a watcher before its first Loop job; each one's
-//    watcher is a thread of the process while it lives and gone once it
-//    has ended; and the process's handle count is where it was: no watcher
-//    is left behind.
+//    watcher is a thread of the process while it lives and leaves it once it
+//    has ended ('leaves' says why that is waited for); and the process's
+//    handle count is where it was: no watcher is left behind.
 //
 // Between sections the frame is ended, as a frame loop's frames end: a
 // frame holds 16 command buffers, and each job takes two (its own, and the
@@ -136,6 +138,17 @@ fn hasThread(id: u32) bool {
     libc.fclose(f);
     true
   }
+}
+
+// Whether the process no longer has thread 'id', looking for at most 5 seconds. A thread that has been joined may
+// still be listed for a moment: on Linux pthread_join returns once the kernel has cleared the thread's id word, part
+// way through its exit, and /proc/self/task drops it only later
+fn leaves(id: u32) bool {
+  let limit = Instant.now() + Duration.fromSeconds(5i64);
+  while hasThread(id) {
+    if Instant.now() >= limit { return false; }
+  }
+  true
 }
 
 fn preference() u32 {
@@ -270,19 +283,37 @@ fn main() i32 {
   device.endFrame();
 
   // ---- 4. Cancels ----
+  // Asked just after submit. The GPU may have finished the job by then, so the answer is Cancelled or Done
   let op4 = lp.external(iocore.Target.Here(541u64), IoBuf());
   let id4 = op4.id();
-  submitScramble(&mut works, &mut device, &kernel, words.view(), Target.Loop(41u64, op4));
-  expectBool(lp.cancel(id4), true, "the cancel asked while the job is on the GPU");
+  let ticket4 = submitScramble(&mut works, &mut device, &kernel, words.view(), Target.Loop(41u64, op4));
+  expectBool(lp.cancel(id4), true, "a cancel asked before the answer is delivered");
   waitIo(&mut lp, &mut io, 1usize);
   require(io.len() == 1usize, "its answer");
-  expectUInt(u64.from(io[0usize].status), u64.from(diag.outcomeCancelled), "Cancelled");
+  expect(io[0usize].token == 541u64 && (u64.from(io[0usize].status) == u64.from(diag.outcomeCancelled)
+    || (io[0usize].isDone() && u64.from(io[0usize].n) == ticket4.id)), "Cancelled, or Done if the job had finished");
   io.clear();
   expectUInt(u64.from(works.waitAll(&mut device, &mut got)), 1u64, "its Completion");
   expectBool(got[0usize].ok, true, "it ran: a job on the GPU cannot be stopped");
   expectUInt(u64.from(got[0usize].count()), 3u64, "its buffers back");
   expectUInt(differences(&got[0usize].words(2u32), &once), 0u64, "and its words");
   got.clear();
+
+  // Asked before submit, so before the job can finish: the operation is not answered by the ask, so the job runs,
+  // and the watcher finds the cancel asked
+  let early = lp.external(iocore.Target.Here(543u64), IoBuf());
+  expectBool(lp.cancel(early.id()), true, "a cancel asked before the job is submitted");
+  submitScramble(&mut works, &mut device, &kernel, words.view(), Target.Loop(43u64, early));
+  waitIo(&mut lp, &mut io, 1usize);
+  require(io.len() == 1usize, "its answer, once");
+  expect(io[0usize].token == 543u64 && u64.from(io[0usize].status) == u64.from(diag.outcomeCancelled), "Cancelled");
+  io.clear();
+  expectUInt(u64.from(works.waitAll(&mut device, &mut got)), 1u64, "its Completion");
+  expect(got[0usize].token == 43u64 && got[0usize].ok, "it ran");
+  expectUInt(u64.from(got[0usize].count()), 3u64, "its buffers back");
+  expectUInt(differences(&got[0usize].words(2u32), &once), 0u64, "and its words");
+  got.clear();
+  device.endFrame();
 
   let group = iocore.CancelGroup.make();
   group.cancel();
@@ -358,7 +389,7 @@ fn main() i32 {
       id = w.watcherThread();
       if id != 0u32 && hasThread(id) { alive = alive + 1u32; }
     }
-    if !hasThread(id) { gone = gone + 1u32; }
+    if leaves(id) { gone = gone + 1u32; }
     device.endFrame();
     k = k + 1u32;
   }

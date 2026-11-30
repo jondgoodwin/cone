@@ -433,8 +433,9 @@ only in permission keep the shorter), which removes it from the type and not
 only from instancing. That is a gap ("Where it is not yet enforced", below). How long a borrow *freezes* its source is a different question, and is not
 in the type at all: flow's loan walk records which loans each local may hold,
 per path, and a borrow's source stays frozen until the last use of whatever
-holds its loan ([Flow Analysis](../../compiler/c/doc/phases/flow.md), "The loan
-walk"). Named lifetimes — on a signature's references (`&'a T`), declared by a
+holds its loan, which for a borrow stored through a parameter is the caller,
+after the function returns ([Flow Analysis](../../compiler/c/doc/phases/flow.md),
+"The loan walk"). Named lifetimes — on a signature's references (`&'a T`), declared by a
 struct and named on its uses (`struct Cursor['a]`, `Cursor['a]`), ordered by a
 `where` clause (`'a >= 'b`) — divide the caller band by identity within one
 signature, never by a number: the loan walk keeps a caller loan per part of
@@ -488,6 +489,11 @@ represented; this section is what they must add up to.
   fn put(h: &mut Host['h], l: &'l mut List[Pt]) where 'l >= 'h { h.r = &l[0usize]; }
   ```
 
+- **A view through a borrow field** (`self.text.slice(..)`) points into what
+  the field borrows, which `self` does not own. It is a loan of that referent,
+  not of `self`: writing a sibling field, or repointing the borrow field, frees
+  and moves nothing viewed. The sibling must have nothing to release, since a
+  value may borrow from what it owns itself (below).
 - **A return** is a store into the caller's result. The signature names which
   input the result borrows from, and the caller may hold the result no longer
   than that input (decided 5 Nov: lifetimes on the inputs, and the return says
@@ -547,6 +553,10 @@ represented; this section is what they must add up to.
 not happen today):
 
 - Bug 76: an `Arena` can be moved while it holds borrows.
+- A value that borrows from what it owns itself (`s.held = s.buf.view()`) can
+  still be moved (`var t = s`, or passed by value), after which nothing ties the
+  borrow to `t.buf`, which may then be replaced and `held` read. It may not be
+  lent writably (`&mut s`, a `&mut self` method).
 - Lifetimes are dropped from types when types are compared (`refIsSame`,
   `refFindSuper`), so a generic `T`'s lifetime can be neither named nor checked,
   and `'b + T` cannot yet be written.

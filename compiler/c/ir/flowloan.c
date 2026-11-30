@@ -120,6 +120,11 @@ static uint32_t nflights;
 // (loanYieldHolder), or 0
 static uint32_t yieldHolder = 0;
 
+// While a parameter's pending conflicts are fired for the caller (loanHandedBack),
+// that parameter, which a report names; else NULL
+static VarDclNode *handedBackBy = NULL;
+static void loanUsedText(Pending *pend, INode *usenode, char *used, size_t size);
+
 // The variable whose source another name was met for by the access just made
 // (loanAliasMet), for the borrow made next to read; 0 for none. And the loans
 // into a shape-changing value through a source no other name reaches yet: marked
@@ -366,6 +371,13 @@ int loanThroughSharedOwner(uint32_t loan) {
 // is not asked: the loan it was made beside is held with it
 int loanLeavesWriters(uint32_t loan) {
     return loans[loan].kind == LoanAlias && !loans[loan].clone;
+}
+
+// Is the loan a borrow of a place reached through a shared path that writes by it ('*a' for
+// 'a &mut Uni[T]', a field through '&mut' or 'Rc[mut]', a 'var' global)? It needs the
+// place only alive, so a store over what the place holds is let through
+int loanSharedWriters(uint32_t loan) {
+    return loans[loan].kind == LoanAlias && loans[loan].place.shwrite;
 }
 
 // A copy of 'base' for a second loan beside it, at 'site': of the same place and kind, but
@@ -1184,6 +1196,54 @@ void loanCopied(PathSet *holds) {
     }
 }
 
+// Is 'pl' a part of what its root reference points at, reached by value from it (a field of
+// '*self', and fields, tuple elements and array elements of that), whose type has nothing to
+// release or finalize? An owner's referent, a folded field and a path cut short are not told
+static int loanPlaceReleasesNothing(Place *pl) {
+    if (!pl->deref || pl->far || pl->nsteps == 0 || pl->nsteps >= PlaceMaxSteps || pl->referent == NULL)
+        return 0;
+    INode *type = pl->referent;
+    for (uint8_t i = 0; i < pl->nsteps; ++i) {
+        uintptr_t step = pl->steps[i];
+        INode *dcl = itypeGetTypeDcl(type);
+        type = NULL;
+        if (step == PlaceStepElem) {
+            if (dcl->tag == ArrayTag)
+                type = arrayElemType(dcl);
+        }
+        else if ((step & 3) == 2) {
+            if (dcl->tag == TTupleTag && (step >> 2) < ((TupleNode *)dcl)->elems->used)
+                type = nodesGet(((TupleNode *)dcl)->elems, (uint32_t)(step >> 2));
+        }
+        else if ((step & 3) == 0 && dcl->tag == StructTag) {
+            INode **nodesp;
+            uint32_t cnt;
+            for (nodelistFor(&((StructNode *)dcl)->fields, cnt, nodesp)) {
+                FieldDclNode *field = (FieldDclNode *)*nodesp;
+                if ((uintptr_t)field->namesym == step && !field->hop)
+                    type = field->vtype;
+            }
+        }
+        if (type == NULL)
+            return 0;
+    }
+    return !itypeNeedsFinal(type);
+}
+
+// A far loan is of what a borrowed reference read through the root's referent points at
+// ('self.text', 'self.buf'), which the referent does not own: a field of the referent beside
+// it, or the borrow field itself, is somewhere else, and changing it neither frees nor moves
+// what is borrowed. So no access of such a part meets the loan, where
+// - that reference may alias ('mut', 'ro', 'imm', 'mut1'), so handing it out ('&mut
+//   self.text', a swap) gives nobody more than reading it does. A 'uni' one is the only way
+//   to what is borrowed, and whoever is handed the field has it
+// - the part has nothing to release: a value may hold a borrow of what it owns itself, and
+//   storing over that owner would free it
+static int loanBesideFar(Loan *loan, Place *pl) {
+    return loan->place.far && loan->place.shared && loan->place.sharedlen == 0
+        && loanPlaceReleasesNothing(pl);
+}
+
 // Does this access, of the place 'pl', conflict with this live loan? A
 // read-only loan lets its source be read and borrowed read-only again; a loan
 // that may write lets nothing touch the source but itself; a loan of a source
@@ -1193,7 +1253,7 @@ void loanCopied(PathSet *holds) {
 // replacing and ending it; an '&opaq' loan holds only the address, so only
 // moving, replacing or ending the source conflicts with it.
 static int loanConflictsAs(int access, uint8_t kind, Loan *loan, Place *pl) {
-    if (kind == LoanCaller)
+    if (kind == LoanCaller || loanBesideFar(loan, pl))
         return 0;
     // A place on the way to the shared path -- the field holding a 'Rc[mut, T]'
     // owner the loan was reached through -- the loan reads: changing the
@@ -1869,10 +1929,7 @@ static void loanReport(Pending *pend, INode *usenode) {
     loanSourceName(&loan->place, srcname, sizeof(srcname));
     loanWhere(loan, where, sizeof(where));
     VarDclNode *holder = pathVars[pend->holder].var;
-    if (usenode->tag == VarDclTag)
-        snprintf(used, sizeof(used), "when '%s''s value is finalized", &holder->namesym->namestr);
-    else
-        snprintf(used, sizeof(used), "at %u:%u", usenode->linenbr, loanColumn(usenode));
+    loanUsedText(pend, usenode, used, sizeof(used));
     char *mutably = loan->writes ? " mutably" : "";
     // The holder is the stand-in for one side of a swap, which has no name
     if (pathVars[pend->holder].swapped) {
@@ -2034,6 +2091,38 @@ void loanUse(uint32_t var, INode *usenode) {
     }
 }
 
+void loanHandedBack(uint32_t var, PathSet *handed, INode *exit) {
+    PathSet *pending = pathVars[var].pending;
+    handedBackBy = pathVars[var].var;
+    for (uint32_t i = 0; pending && i < pending->cnt; ++i) {
+        Pending *pend = &pendings[pending->ids[i]];
+        // A seam ends a borrow of the generator's own ground, which the caller
+        // never reads; the marks that report nothing are no conflict
+        if (pend->fired || pend->kind == PendingSeamLive || pend->kind == PendingLockLive
+            || pend->kind == PendingChosen || pend->kind == AccessSeam || pend->kind == AccessYield
+            || !pathSetHasLoan(handed, pend->loan))
+            continue;
+        if (pend->kind == PendingShape)
+            loanShapeFire(pend, exit);
+        else
+            loanAccessFire(pend, exit);
+    }
+    handedBackBy = NULL;
+}
+
+// Where the use of a holder is not one the body makes (loanHandedBack): the
+// parameter the caller reads it through, and the words for the report
+static void loanUsedText(Pending *pend, INode *usenode, char *used, size_t size) {
+    VarDclNode *holder = pathVars[pend->holder].var;
+    if (handedBackBy)
+        snprintf(used, size, "by the caller, which reads '%s' after this function gives it back at %u:%u",
+            &handedBackBy->namesym->namestr, usenode->linenbr, loanColumn(usenode));
+    else if (usenode->tag == VarDclTag)
+        snprintf(used, size, "when '%s''s value is finalized", &holder->namesym->namestr);
+    else
+        snprintf(used, size, "at %u:%u", usenode->linenbr, loanColumn(usenode));
+}
+
 void loanReturnedBy(uint32_t loan, Name *method) {
     if (loans[loan].by == NULL)
         loans[loan].by = method;
@@ -2168,6 +2257,88 @@ static int loanReportOnce(INode *node) {
     return 1;
 }
 
+// Does this set entry say where a reference holding it points: at a variable's
+// own storage, borrowed so as to write it ('r = &mut s')? A borrow it holds
+// made through another reference does not, nor one that only keeps its source
+// alive or is reached by a shared path, as what an arena lends is
+static int loanPointsAt(uint32_t entry) {
+    Loan *loan = &loans[loanOf(entry)];
+    return !(entry & LoanFar) && loan->kind != LoanCaller && loan->writes && !loan->place.deref
+        && !loan->place.shared;
+}
+
+// A loan, of those 'var' holds now, of a place within 'part' that lending 'part'
+// as 'access' conflicts with, or 0. A loan the shape check follows (an alias loan
+// of a view into a collection, an owner or a variant) is left to it: it asks each
+// call and store, whoever makes them. A far loan is of what a borrowed reference
+// read out of the part points at, which the part does not own. A loan made
+// through a reference ('r.held = r.buf.view()' for 'r = &mut s') is of the place
+// that reference borrows
+static uint32_t loanHeldWithin(uint32_t var, Place *part, int access) {
+    PathSet *holds = pathVars[var].holds;
+    for (uint32_t i = 0; holds && i < holds->cnt; ++i) {
+        uint32_t id = loanOf(holds->ids[i]);
+        Loan *loan = &loans[id];
+        Place *at = &loan->place;
+        // (what a reference read from a part of the root points at, 'referent'
+        // NULL, is somewhere else, as what a far loan is of is)
+        if (loan->kind == LoanCaller || at->far || (at->deref && at->referent == NULL)
+            || (loan->kind == LoanAlias && (loan->shapecont || loan->lazycont || loan->refcont))
+            || !loanConflicts(access, loan, part))
+            continue;
+        if (at->var == part->var && at->deref == part->deref && part->nsteps <= at->nsteps && placeOverlaps(part, at))
+            return id;
+        PathSet *way = at->deref && !part->deref ? loan->way : NULL;
+        for (uint32_t w = 0; way && w < way->cnt; ++w) {
+            Loan *to = &loans[loanOf(way->ids[w])];
+            if (!loanPointsAt(way->ids[w]) || to->place.var != part->var)
+                continue;
+            // The path past the reference is past the place it borrows
+            Place whole = to->place;
+            for (uint8_t s = 0; s < at->nsteps && whole.nsteps < PlaceMaxSteps; ++s)
+                whole.steps[whole.nsteps++] = at->steps[s];
+            if (part->nsteps <= whole.nsteps && placeOverlaps(part, &whole))
+                return id;
+        }
+    }
+    return 0;
+}
+
+// A value that holds a borrow of a part of itself ('s.held = s.buf.view()'),
+// lent so that it may be written ('&mut s', a '&mut self' receiver): whoever
+// has the reference may replace what is borrowed and then read the borrow, by a
+// path no use of the holder's name shows. So the lend itself is the error. The
+// part lent must contain what is borrowed: 'pl', or, where 'pl' is what a
+// reference points at ('r.m()'), the place that reference borrows
+void loanSelfLent(INode *site, Place *pl, int access) {
+    // What a borrow field points at ('*s.out') is not part of the value
+    if (pl->deref && (pl->far || pl->referent == NULL))
+        return;
+    uint32_t id = loanHeldWithin(pl->var, pl, access);
+    PathSet *way = pl->deref ? pathVars[pl->var].holds : NULL;
+    for (uint32_t w = 0; id == 0 && way && w < way->cnt; ++w) {
+        Loan *to = &loans[loanOf(way->ids[w])];
+        if (!loanPointsAt(way->ids[w]) || to->place.var == pl->var)
+            continue;
+        Place whole = to->place;
+        for (uint8_t s = 0; s < pl->nsteps && whole.nsteps < PlaceMaxSteps; ++s)
+            whole.steps[whole.nsteps++] = pl->steps[s];
+        id = loanHeldWithin(whole.var, &whole, access);
+    }
+    if (id == 0 || !loanReportOnce(site))
+        return;
+    Loan *loan = &loans[id];
+    char borrowed[160];
+    char lent[160];
+    char where[160];
+    loanPlaceName(&loan->place, borrowed, sizeof(borrowed));
+    loanPlaceName(pl, lent, sizeof(lent));
+    loanWhere(loan, where, sizeof(where));
+    errorMsgNode(site, ErrorFrozen,
+        "'%s' holds a borrow of its own '%s' (made %s), so it may not be %s here: whoever it is lent to could replace what is borrowed and then use the borrow still held. Storing over the field that holds the borrow does not end it; storing over all of the value does. Keep the borrow in a local of its own, or keep an index or offset instead.",
+        lent, borrowed, where, loanAttempt(access));
+}
+
 // Is this loan the one the read-only borrow '&p' written as the operand made?
 static int loanFlightOwnRo(INode *operand, uint32_t id) {
     for (;;) {
@@ -2296,6 +2467,180 @@ void loanFlightActivate(uint32_t mark, uint32_t receiver, int access, INode *nod
     }
     if (met)
         loanAliasMet(recv->place.var);
+}
+
+// *********************
+// Two arguments of one call
+// A '&uni' reference is the only way to what it points at, and a callee's body is checked
+// believing it, so one call is not handed a second way there that writes, or an '&imm' one
+// beside a way that writes. What an argument carries says where it points (its near loans)
+// and what lies further on (its far ones)
+// *********************
+
+// Is the loan 'id' of 'set' already placed by a reborrow in the set: one the variable
+// that reborrow was made through holds
+static int loanArgBehind(PathSet *set, uint32_t id) {
+    for (uint32_t i = 0; i < set->cnt; ++i) {
+        uint32_t m = loanOf(set->ids[i]);
+        if (m != id && loans[m].kind != LoanCaller && loans[m].place.deref
+                && pathSetHasLoan(pathVars[loans[m].place.var].holds, id))
+            return 1;
+    }
+    return 0;
+}
+
+// The loan of entry 'i' of 'set', where it is in the part asked, near or far, and names
+// a place of its own; else 0
+static uint32_t loanArgPlaced(PathSet *set, uint32_t i, int far) {
+    if (((set->ids[i] & LoanFar) != 0) != far)
+        return 0;
+    uint32_t id = loanOf(set->ids[i]);
+    return loans[id].kind == LoanCaller || loanArgBehind(set, id) ? 0 : id;
+}
+
+// Are the two pointed apart past the loan 'common' that both carry: each borrows, from the
+// variable holding it, and what they borrow there is different fields ('&uni p.a' beside
+// '&uni p.b', or 'x' and 'y' holding those)
+static int loanArgsApart(PathSet *a, PathSet *b, uint32_t common) {
+    int apart = 0;
+    for (uint32_t i = 0; i < a->cnt; ++i) {
+        Loan *l = &loans[loanOf(a->ids[i])];
+        if ((a->ids[i] & LoanFar) || l->kind == LoanCaller || !pathSetHasLoan(pathVars[l->place.var].holds, common))
+            continue;
+        for (uint32_t j = 0; j < b->cnt; ++j) {
+            Loan *m = &loans[loanOf(b->ids[j])];
+            // One loan both carry is what both were borrowed from, and says nothing here
+            if ((b->ids[j] & LoanFar) || m == l || m->kind == LoanCaller || l->place.var != m->place.var
+                    || l->place.deref != m->place.deref)
+                continue;
+            if (placeOverlaps(&l->place, &m->place))
+                return 0;
+            apart = 1;
+        }
+    }
+    return apart;
+}
+
+// A loan both arguments carry, in the part of each asked, or 0. Two reborrows of
+// different fields carry what they were both borrowed from and point at nothing in common;
+// further on, where what a field holds is not told from another's, they are not told apart
+static uint32_t loanArgsShare(PathSet *a, int afar, PathSet *b, int bfar) {
+    for (uint32_t i = 0; i < a->cnt; ++i) {
+        if (((a->ids[i] & LoanFar) != 0) != afar)
+            continue;
+        uint32_t common = loanOf(a->ids[i]);
+        for (uint32_t j = 0; j < b->cnt; ++j) {
+            if (((b->ids[j] & LoanFar) != 0) != bfar || loanOf(b->ids[j]) != common)
+                continue;
+            if (afar || bfar || !loanArgsApart(a, b, common))
+                return common;
+        }
+    }
+    return 0;
+}
+
+// A loan of 'b' made through a 'uni' reference at a place 'a' points at: '&mut *r'
+// beside '&mut r'
+static uint32_t loanArgsThrough(PathSet *a, PathSet *b) {
+    for (uint32_t i = 0; i < a->cnt; ++i) {
+        uint32_t l = loanArgPlaced(a, i, 0);
+        if (!l || loans[l].place.deref)
+            continue;
+        for (uint32_t j = 0; j < b->cnt; ++j) {
+            uint32_t m = loanArgPlaced(b, j, 0);
+            if (m && loans[m].place.deref && !loans[m].place.shared && loans[m].place.var == loans[l].place.var)
+                return m;
+        }
+    }
+    return 0;
+}
+
+// Do the two point at the same places: two ways to one reference, not a second way past it
+static int loanArgsSameWay(PathSet *a, PathSet *b) {
+    int placed = 0;
+    for (int turn = 0; turn < 2; ++turn) {
+        PathSet *from = turn ? b : a;
+        PathSet *in = turn ? a : b;
+        for (uint32_t i = 0; i < from->cnt; ++i) {
+            uint32_t l = loanArgPlaced(from, i, 0);
+            if (!l)
+                continue;
+            placed = 1;
+            Place *p = &loans[l].place;
+            uint32_t j = 0;
+            for (; j < in->cnt; ++j) {
+                uint32_t m = loanArgPlaced(in, j, 0);
+                if (!m)
+                    continue;
+                Place *q = &loans[m].place;
+                if (p->var == q->var && p->deref == q->deref && p->far == q->far && p->nsteps == q->nsteps
+                        && memcmp(p->steps, q->steps, p->nsteps * sizeof(p->steps[0])) == 0)
+                    break;
+            }
+            if (j == in->cnt)
+                return 0;
+        }
+    }
+    if (placed)
+        return 1;
+    // Neither borrows a place here ('g(a, a)' of a parameter): the same loans of the caller's
+    for (uint32_t i = 0; i < a->cnt; ++i) {
+        if (!(a->ids[i] & LoanFar) && !pathSetHasLoan(b, loanOf(a->ids[i])))
+            return 0;
+    }
+    return 1;
+}
+
+// The loan that gives 'b' a second way to what 'a' holds or reaches as 'uni', or 0
+static uint32_t loanArgsSecond(PathSet *a, int aholds, int abeyond, PathSet *b, int bbeyond) {
+    uint32_t twice = 0;
+    // What 'a' points at is its alone: 'b' may not point there, nor reach it further on
+    // by another reference
+    if (aholds) {
+        twice = loanArgsShare(a, 0, b, 0);
+        if (!twice && bbeyond && !loanArgsSameWay(a, b))
+            twice = loanArgsShare(a, 0, b, 1);
+    }
+    // What a '&uni' that 'a' points at reaches is that reference's alone
+    if (!twice && abeyond) {
+        twice = loanArgsShare(a, 1, b, 0);
+        if (!twice && bbeyond && !loanArgsSameWay(a, b))
+            twice = loanArgsShare(a, 1, b, 1);
+        if (!twice)
+            twice = loanArgsThrough(a, b);
+    }
+    return twice;
+}
+
+int loanArgsTwice(PathSet *a, int aholds, int abeyond, PathSet *b, int bbeyond, int frozen, INode *node,
+        uint32_t anum, uint32_t bnum) {
+    if (a == NULL || b == NULL)
+        return 0;
+    uint32_t twice = loanArgsSecond(a, aholds, abeyond, b, bbeyond);
+    if (!twice)
+        return 0;
+    if (!loanReportOnce(node))
+        return 1;
+    Loan *loan = &loans[twice];
+    char srcname[128];
+    char where[160];
+    char first[24];
+    char second[24];
+    loanSourceName(&loan->place, srcname, sizeof(srcname));
+    loanWhere(loan, where, sizeof(where));
+    if (anum)
+        snprintf(first, sizeof(first), "Argument %u", anum);
+    else
+        snprintf(first, sizeof(first), "The receiver");
+    if (bnum)
+        snprintf(second, sizeof(second), "argument %u", bnum);
+    else
+        snprintf(second, sizeof(second), "the receiver");
+    errorMsgNode(node, ErrorFrozen, frozen
+        ? "%s and %s of this call are two ways to one value ('%s', borrowed %s): one may write it while the other, '&imm', promises it does not change, and one of them reaches it through a '&uni' reference, which promises to be the only way there. Hand the call one of them."
+        : "%s and %s of this call are two writable ways to one value ('%s', borrowed %s), and one of them reaches it through a '&uni' reference, which promises to be the only way there. Hand the call one of them.",
+        first, second, srcname, where);
+    return 1;
 }
 
 void loanSeamFlight(INode *seam) {
@@ -2987,6 +3332,24 @@ uint32_t loanShapeId(uint32_t i) {
     return shapeloans[i];
 }
 
+INode *loanSiteType(uint32_t loan) {
+    INode *site = loans[loan].site;
+    return site && (isExpNode(site) || site->tag == VarDclTag) ? iexpGetTypeDcl(site) : NULL;
+}
+
+int loanFromCaller(uint32_t loan) {
+    return loans[loan].kind == LoanCaller;
+}
+
+void loanReachAsAlias(uint32_t id) {
+    Loan *loan = &loans[id];
+    if (loan->kind != LoanCaller)
+        return;
+    loan->kind = LoanAlias;
+    loan->next = pathVars[loan->place.var].loans;
+    pathVars[loan->place.var].loans = id;
+}
+
 INode *loanShapeContainer(uint32_t loan) {
     return loans[loan].shapecont;
 }
@@ -3133,10 +3496,7 @@ static void loanShapeReport(Pending *pend, INode *usenode) {
     char through[224];
     loanShapeThrough(loan, through, sizeof(through));
     VarDclNode *holder = pathVars[pend->holder].var;
-    if (usenode->tag == VarDclTag)
-        snprintf(used, sizeof(used), "when '%s''s value is finalized", &holder->namesym->namestr);
-    else
-        snprintf(used, sizeof(used), "at %u:%u", usenode->linenbr, loanColumn(usenode));
+    loanUsedText(pend, usenode, used, sizeof(used));
     int sum = loanShapeIsSum(pend->loan);
     const char *what = note->why == ReshapeStore ? "store" : "call";
     char msg[1400];

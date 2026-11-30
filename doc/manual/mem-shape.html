@@ -79,8 +79,9 @@ fn main() {
 		and refused only if something could reshape the collection while the borrow is still to be used. That has two
 		parts, and both are enforced.</p>
 	<p><b>A change through the same name.</b> A borrow that a method of the collection returns (an element, a cursor, a
-		view), or that a free function handed a reference to the collection returns, is an alias loan of the path the
-		collection was reached through, while the borrow is still to be used. The path may be read, lent and written, but
+		view), or that any call handed a reference to the collection returns (a free function, another type's method, a
+		call through a function reference or a closure, and a closure that borrows the collection itself), is an alias
+		loan of the path the collection was reached through, while the borrow is still to be used. The path may be read, lent and written, but
 		its shape may not be changed, by a push, a clear or a store over it. A borrow such a call stores through a
 		<span class="pre">&amp;mut</span> argument (<span class="pre">grab(l, &amp;mut out)</span>, or
 		<span class="pre">box.put(&amp;mut out)</span>) is handed out as its result is, and is held to the same rule
@@ -675,6 +676,19 @@ fn field(a: &amp;mut Ship, b: &amp;mut Ship) i64 {
 		<span class="pre">run</span> reaches <span class="pre">t</span> through a field of its own and stores over
 		<span class="pre">task</span>) would free the very value it works on, and is refused with error 1339, as
 		<span class="pre">run(&amp;mut *t.task)</span> is.</p>
+	<p>A borrow a function or method returns, or stores through a <span class="pre">&amp;mut</span> parameter, is
+		held the same way. Handed an owner, or a struct or enum that holds one however deeply, it may point at what the
+		owner frees, and the types decide: any owner it holds whose contents the result's type could point at counts, and
+		storing over an owner of that type is refused while the result is used:</p>
+<pre>
+fn pick(s: &amp;Uni[i64]) &amp;i64 { &amp;**s }
+
+fn returned(a: &amp;mut Uni[i64]) i64 {
+  let v = pick(a);
+  *a = Uni[i64](9);          // Error 1426: v points at what the old owner frees
+  *v
+}
+</pre>
 	<p>Writing the value the owner points at, a field of it, or the whole value in place, replaces nothing the owner
 		frees, so a callee that only reads, or writes through the borrow, is accepted, as is an owner of another type,
 		another field of the ship, and an owner stored over after the borrow's last use:</p>
@@ -844,6 +858,10 @@ fn replaced() i32 {
 		<span class="pre">&amp;mut</span> borrow is of the
 		name itself (<span class="pre">let r = &amp;mut s;</span>), pointing the name at another value through it
 		(<span class="pre">*r = other</span>, or a call handed <span class="pre">r</span> that may) is a change too.
+		A <span class="pre">&amp;</span> or <span class="pre">&amp;mut</span> name pointed elsewhere that way is refused
+		only where it happens after the test and before the name is read as what was tested: in a later operand
+		of the condition (<span class="pre">if s is Circle &amp;&amp; repoint(r)</span>), or between two tests that
+		narrow it together. Pointed elsewhere inside the block, the name still reads what was tested.
 		Test it again after the change, or bind the payload by value.</p>
 <pre>
 fn narrowed() i32 {
@@ -1028,6 +1046,21 @@ fn count(w: &amp;mut World, log: &amp;mut List[i64]) i64 {
   visit(w, fn (x: &amp;mut World) { log.push(1); });   // Error 1500: the log it borrows is as shared as w
 }
 </pre>
+	<p>Storing over an owner (<span class="pre">Uni</span>, <span class="pre">Rc</span>) is a reshape too: it frees what
+		the owner points at. So a body is refused when it stores over an owner it reaches through a shared path, or over a
+		value holding such an owner. The owner of the very value whose method is running is one of those:</p>
+<pre>
+trait Runner { pub fn run(self: &amp;mut); }
+struct Idle is Runner { pub fn run(self: &amp;mut) {} }
+struct Task is Runner {
+  pub back: Rc[mut, Tcb];
+  pub fn run(self: &amp;mut) { self.back.task = Rc[mut, Idle](); }   // would free the Task that is running
+}
+struct Tcb { pub task: Rc[mut, Runner + ShapeKeeping]; }          // Error 1500 where a Task goes here
+</pre>
+	<p>Writing a field of what an owner points at (<span class="pre">self.back.count = 0</span>) frees nothing, and is
+		allowed. So is storing over an <span class="pre">opaq</span> owner, such as the one an actor's handle holds:
+		it gives no way to what it points at, so nothing is borrowed through it.</p>
 	<p>A view the caller holds from the reference's own value, the borrow a method returns of <span class="pre">self</span>, is
 		one of the caller's borrows. So a type whose methods reshape its own storage (a <span class="pre">String</span> it
 		appends to) cannot be put behind <span class="pre">+ ShapeKeeping</span> of a trait that lends from
@@ -1037,7 +1070,9 @@ fn count(w: &amp;mut World, log: &amp;mut List[i64]) i64 {
 		next call through it: the view cannot be used after one that may reshape the value.</p>
 	<p>The check is as coarse as the one for a call, for the same reasons. A closure that pushes to a list of
 		<span class="pre">log</span>'s type is refused even if the caller borrowed from some other list of that type, and so
-		is a method that pushes to a list the struct owns when a parameter reaches a list of that type. A function named with
+		is a method that pushes to a list the struct owns when a parameter reaches a list of that type. Owners are asked by
+		their type too: a store over an owner of a type that some shared path reaches is refused, whichever owner of that
+		type it is. A function named with
 		<span class="pre">&amp;</span>, <span class="pre">&amp;grow</span>, is held by its body; a function reference held in a
 		variable has none the compiler can read, and is refused. A type does not declare
 		<span class="pre">ShapeKeeping</span>.</p>

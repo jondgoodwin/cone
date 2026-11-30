@@ -530,6 +530,19 @@ fn bump(p: &amp;mut Point) {
 		use. A value whose type has a <span class="pre">final</span> method that may read the borrow uses it again when
 		it dies. "Ended" covers the source going out of scope, being moved away (passed to a function that takes it, or
 		assigned to another variable), and being replaced whole (assigned or swapped).</p>
+	<p><b>A borrow stored through a parameter is used by the caller</b>, which reads it after the function has ended.
+		So it is still to be used until the function returns (in a generator, up to each <span class="pre">yield</span>
+		as well), whether or not the body names the parameter again, and whether the body stores it or a call does:</p>
+<pre>
+fn keep(list: &amp;mut List[i32], out: &amp;mut Option[&amp;i32]) {
+  *out = Some(&amp;(*list)[0usize]);
+  *list = List[i32]();        // Error 1426: the caller reads 'out' after the function returns
+}
+</pre>
+	<p>A call is judged by its signature, so one that may store a borrow of one argument in another counts as having
+		done it. Where every borrow in the signature is unnamed they share one lifetime, so a function that only copies
+		out of what a parameter points at, and stores no view of it elsewhere, says so by giving that parameter's borrow
+		a lifetime of its own (<span class="pre">to: &amp;'p mut Packet</span>).</p>
 	<p>A swap (<span class="pre">&lt;-&gt;</span>) stores each side's value in the other, so each side holds what the
 		other held, however a side is reached: a variable, a list's element, or what a reference returned by a function
 		or method points at.</p>
@@ -540,6 +553,46 @@ fn bump(p: &amp;mut Point) {
 		points at is reached through a shared path, as above, unless <span class="pre">r</span> is
 		<span class="pre">uni</span>. A reference into an enum's variant follows the rule for shape-changing values
 		(<a href="mem-shape.html#enums">an enum's variant</a>).</p>
+	<p>A borrow taken through a field that is itself a borrow is a borrow of what the field points at, which the
+		struct does not own. So while it is still to be used, the borrow field may be repointed, and a field beside it
+		that has nothing to release (a number, another borrow) may be written or borrowed:</p>
+<pre>
+struct Lexer {
+  text: &amp;str;
+  cur: &amp;str;
+  pos: usize;
+
+  fn advance(self: &amp;mut) {
+    let word = text.slice(pos, pos + 2usize);
+    pos = pos + 2usize;   // Ok: 'word' points into the text, not into 'self'
+    cur = word;
+  }
+}
+</pre>
+	<p>What is viewed is still held against a change made through the field. A field beside it that has something to
+		release (an owner, a <span class="pre">List</span>) stays held, and so does the struct as a whole, since a
+		value may borrow from what it owns itself. A <span class="pre">uni</span> borrow field is the only way to what
+		it borrows, so it and the fields beside it stay held too.</p>
+	<p>A value that holds a borrow of a part of itself may be read, and lent for reading, but it may not be lent so
+		that it may be written: whoever had the reference could replace what is borrowed and then read the borrow.</p>
+<pre>
+var s = Held(buf, "" as &amp;Array[i32]);
+s.held = s.buf.view();
+s.renew();    // Error: 'renew' takes 'self: &amp;mut', and 's' borrows its own 'buf'
+</pre>
+	<p>A known limit: storing over the field that holds the borrow does not end the borrow
+		(<span class="pre">s.held = "" as &amp;Array[i32];</span> leaves <span class="pre">s</span> held as before); storing
+		over the whole value does. Where the value must be changed, keep the borrow in a local beside it, or keep an
+		index or an offset instead.</p>
+	<p>So a lexer or parser that owns its text and keeps a view of it in itself cannot call its own
+		<span class="pre">&amp;mut</span> methods. Keep the text outside and borrow it, as the
+		<span class="pre">Lexer</span> above does:</p>
+<pre>
+let source = Uni[str]("abcdef");                  // the text, owned outside the lexer
+var lex = Lexer(&amp;*source, "", 0usize);            // the lexer borrows it
+lex.cur = lex.text.slice(0usize, 2usize);         // a view of the text, not of 'lex'
+lex.advance();                                    // Ok: 'advance' takes 'self: &amp;mut'
+</pre>
 
 	<h3 id="returned">A borrow a function returns</h3>
 	<p>A borrow returned by a function or method is a borrow of what it was handed. Every borrowed reference in a
@@ -595,6 +648,23 @@ ui.pads = List[f32]();         // Error 1426: v is used again below
 		length, holds no borrow and leaves the collection free. Two borrows of the whole collection stay allowed, as
 		above: both point at the collection itself, and the callee may not keep a borrow into one across a change
 		through the other (<a href="mem-shape.html">Borrowing into a collection or an enum</a>).</p>
+	<p>A <span class="pre">&amp;uni</span> reference is the only way to what it points at, an
+		<span class="pre">&amp;imm</span> one promises that what it points at does not change, and a function is
+		checked believing both. So one call is not handed two ways to one value where one of them reaches it through a
+		<span class="pre">&amp;uni</span> and both may write, or one may write and the other is
+		<span class="pre">&amp;imm</span> (written so, or by default as <span class="pre">&amp;str</span> is). For
+		<span class="pre">r</span> a <span class="pre">&amp;uni List[i32]</span>,
+		<span class="pre">g(&amp;mut r, &amp;mut *r)</span> would hand <span class="pre">g</span> the list through
+		<span class="pre">r</span> and the list again beside it, so it is refused (<i>Error 1168</i>), and so is
+		<span class="pre">g(&amp;mut r, &amp;imm *r)</span>: in either order, with one of the two as a method's
+		receiver, and for a field, <span class="pre">&amp;mut w.r</span> beside <span class="pre">&amp;mut *w.r</span>.
+		So is a borrow held beside the reference it was borrowed through,
+		<span class="pre">f(&amp;uni *r, &amp;mut r)</span>, or <span class="pre">f(x, &amp;mut r)</span> after
+		<span class="pre">let x = &amp;uni *r</span>. A plain <span class="pre">&amp;</span> beside the way that writes
+		is accepted, since it promises neither: the function's own body is refused where it relies on more. The same
+		reference lent twice, <span class="pre">g(&amp;mut r, &amp;mut r)</span>, is two ways to the reference rather
+		than a second way past it, and two different fields, <span class="pre">f(&amp;uni p.a, &amp;uni p.b)</span>,
+		are two values: both are accepted.</p>
 <pre>
 fn grow(r: &amp;str, w: &amp;mut String) u8 { w.append("more"); r[0usize] }
 fn count(n: usize, w: &amp;mut String) { w.append("more"); }
@@ -681,6 +751,31 @@ fn byField(p: &amp;uni Pair) {
   two(&amp;uni p.a, &amp;uni p.b);               // Ok: distinct fields
 }
 </pre>
+	<p>A <span class="pre">&amp;uni</span> that is itself reached through another reference is the one way to its
+		value only if every reference on the way is <span class="pre">&amp;uni</span> too. Through a
+		<span class="pre">&amp;</span>, a <span class="pre">&amp;mut</span> or a <span class="pre">&amp;imm</span>,
+		others may reach the same <span class="pre">&amp;uni</span>, so it can be neither taken out nor borrowed from as
+		<span class="pre">&amp;uni</span>: taken by value it would be a move out through a borrow. Nor does it lend
+		<span class="pre">&amp;imm</span>, which promises that nothing writes. Through a
+		<span class="pre">&amp;mut</span> it still lends <span class="pre">&amp;mut</span> and <span class="pre">&amp;</span>,
+		and through a <span class="pre">&amp;</span> only <span class="pre">&amp;</span>. A shared owner, an
+		<span class="pre">Rc[mut, T]</span> or <span class="pre">Arc[mut, T]</span>, is such a way too. It is the same
+		however the loan is asked for: written out, as a method's <span class="pre">self</span>, as a pattern, as a
+		virtual reference or slice made from it, or as the value of a block or an <span class="pre">if</span>:</p>
+<pre>
+fn peek(r: &amp; &amp;uni List[i32]) {
+  let a = &amp;**r;             // Ok: a read-only borrow of the list
+  let q = *r;               // Error 1120: May not move a value out through a borrowed reference
+}
+fn change(r: &amp;mut &amp;uni List[i32]) {
+  (*r).push(1);             // Ok: lent as &amp;mut for the call
+  **r = List[i32]();        // Ok: a store
+  let q = &amp;uni **r;         // Error 1034: Borrowed reference cannot obtain this permission
+}
+</pre>
+	<p>A <span class="pre">&amp;uni</span> held in a field, an array element or a tuple element is stricter still:
+		it is not seen at all through a reference that is not <span class="pre">uni</span>
+		(<a href="mem-permissions.html#view">Viewpoint adaptation</a>).</p>
 
 	<h2 id="bindings">Matching through a borrow: what a binding takes</h2>
 	<p>A <span class="pre">match</span>, a bound <span class="pre">if</span> and a let-else binding all take something

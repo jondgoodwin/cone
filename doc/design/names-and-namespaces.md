@@ -943,8 +943,11 @@ build description is how a package is compiled on its own. There the mergeable
 symbols of L2 are defined by every object that uses them, as `linkonce_odr`
 with a COMDAT of kind `any`, so the linker keeps one copy: an instance of a
 generic — the package's own, and each importer's from the body its include file
-carries — every member of a generic type's instance, every function and global
-of a generic module's instance, and a vtable. A program
+carries — every member of a generic type's instance the object refers to, every
+function and global of a generic module's instance, and a vtable. A method of a
+generic type's instance is defined by an object only if something in it refers to
+the method (`compiler/c/doc/nodes/generic.md`, "Method bodies on demand"), so the
+copies merged are of what each object used. A program
 compiled from a description gives them this linkage too, since the instances
 it makes of an imported generic are the same symbols the package and other
 importers define.
@@ -962,7 +965,7 @@ rows are what `genlIsExported` and `genlDefinition` do:
 | private global, unreached from outside | internal | built |
 | method on a public type | external, unique — a public method; a private one is external only when the type holds an expanded body, which reaches it through a receiver name resolution cannot see | built |
 | method on a private type | internal — unless an expanded body names the type, which then counts as a public type | built |
-| an instance of a generic the package itself instantiated, every method or static of a generic type's instance, and every function and global of a generic module's instance | external, mergeable: `linkonce_odr`, `comdat any` — for a module's instance that is its globals too, so every object's copy is one storage | built |
+| an instance of a generic the package itself instantiated, every static of a generic type's instance and every method of one the object refers to, and every function and global of a generic module's instance | external, mergeable: `linkonce_odr`, `comdat any` — for a module's instance that is its globals too, so every object's copy is one storage | built |
 | a vtable | external, mergeable: `linkonce_odr`, `comdat any` — its address is what pattern matching compares, so one copy must survive | built |
 | a trait default cloned into a type this package declares | external, unique — one package emits it | built, as the implementing type's method |
 | a trait's vtable list | internal (L4) | built |

@@ -31,6 +31,7 @@ congo run -D FAST -D N=2   a constant for #defined and #define
 congo build --no-cache     compile everything, whatever an earlier build left
 congo build --release --strip   no debug info, and no .pdb beside the .exe
 congo build --release --lto     optimise across the packages at link time (ThinLTO)
+congo test --allmethods         check every method of every instance, used or not
 congo layout               build the package and print each struct's size, alignment, field offsets and
                            padding bytes (a struct padded by a quarter of its size or more is marked
                            PADDED); it changes nothing, and `congo.py` has it, not yet the Cone port
@@ -73,6 +74,12 @@ specialised, and what nothing reaches is dropped. It costs a longer link (the
 ThinLTO step runs on every relink, whatever changed), a longer clean build, and
 a larger program; the measurements are in `compiler/c/doc/phases/generation.md`,
 "Link-time optimisation". The GPU kernels of a package are built as ever.
+
+`--allmethods`, given to `build`, `run` or `test`, passes `--allmethods` to every `conec`
+compile. `conec` compiles a generic type instance's method only if something refers to it
+(`compiler/c/doc/nodes/generic.md`, "Method bodies on demand"), so a mistake in a method a
+program does not use goes unreported; with the option every method of every instance is
+made and checked.
 
 Run it as `tools/congo/congo` (a shell script) or `tools\congo\congo.bat`, or
 as `python tools/congo/congo.py`. Put `tools/congo/` on `PATH` to type `congo`.

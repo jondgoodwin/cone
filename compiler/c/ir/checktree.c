@@ -120,7 +120,9 @@ static void checkNode(INode *node) {
                 && !(fn->flags & FlagExtern) && !(fn->dclinfo.facts & DclExternal))
                 errorMsgNode(node, ErrorBadTree,
                     "Compiler defect: a function declaration was left with no body and is not extern.");
-            checkNode(fn->value);
+            // A body not made is still its template's (ir/stmt/fnbody.h)
+            if (!fn->later)
+                checkNode(fn->value);
         }
         break;
 
