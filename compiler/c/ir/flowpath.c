@@ -3951,6 +3951,16 @@ static int pwHoldsDying(uint32_t index) {
     return !pv->tracked || (pv->state & (DropWhole | DropHollow));
 }
 
+// The same at the end of its scope or at a 'return'. A variable this walk does not
+// track has no state to say it was moved from: flow, which has walked the whole body,
+// lists no release of one handed on at every exit (VarLendReleased), as the callee
+// record reads it (siVarDeath). A store over the variable is not asked this way: it
+// releases the old value though no exit may
+static int pwDiesAtExit(uint32_t index) {
+    PathVar *pv = &pathVars[index];
+    return pwHoldsDying(index) && (pv->tracked || (pv->var->flowlend & VarLendReleased));
+}
+
 static int pwAnyHook(ShapeDeath *death, void *ctx) {
     (void)death;
     (void)ctx;
@@ -6101,7 +6111,7 @@ static void pwScopeEnd(uint32_t from) {
         uint32_t index = decls[i - 1];
         PathVar *pv = &pathVars[index];
         // Its value dies here: asked once the variable holds nothing
-        int dies = pwHoldsDying(index);
+        int dies = pwDiesAtExit(index);
         PathSet *held = pv->holds;
         if (pv->holder && (pv->holds || pv->pending)) {
             pwHolderDies(index);
@@ -6183,7 +6193,7 @@ static void pwReturnReleases(uint32_t tempmark, PathSet *carried) {
     }
     for (uint32_t i = ndecls; i > 0; --i) {
         uint32_t index = decls[i - 1];
-        if (pwHoldsDying(index)) {
+        if (pwDiesAtExit(index)) {
             VarDclNode *var = pathVars[index].var;
             pwShapeReleased((INode *)var, var->vtype, PwDeath, pathVars[index].holds);
         }
@@ -6191,8 +6201,8 @@ static void pwReturnReleases(uint32_t tempmark, PathSet *carried) {
     // A parameter taken by value dies here too
     for (nodesFor(pwParms, cnt, nodesp)) {
         uint32_t index = pathVar((VarDclNode *)*nodesp);
-        if (pwHoldsDying(index))
-            pwShapeReleased(*nodesp, ((VarDclNode *)*nodesp)->vtype, PwDeath, pathVars[index].holds);
+        if (pwDiesAtExit(index))
+            pwShapeReleased(*nodesp,((VarDclNode *)*nodesp)->vtype, PwDeath, pathVars[index].holds);
     }
     pwOnlyLoans = NULL;
     loanFlightPop(mark);

@@ -2272,7 +2272,9 @@ view is left dangling.
     loan that points only into locals is asked only by a death that carries a loan of one. A
     `return` releases after what it hands back is on its way to the caller, so its temporaries,
     locals and by-value parameters are asked first of the borrows the result carries and those
-    stored through a parameter (`pwReturnReleases`);
+    stored through a parameter (`pwReturnReleases`). At a scope's end and a `return`, a local or
+    parameter the walk does not track and flow lists no release of (`VarLendReleased`) was handed
+    on at every exit and is not asked (`pwDiesAtExit`); a store over one is still asked;
   - the callee's record, in the type modes (`siDeathNode`, and a parameter taken by value, at the
     body's end). A local or parameter that flow lists no release of (handed on at every exit:
     `Option.take`'s `out`) releases nothing (`VarLendReleased`, read once `releasesknown` says the
