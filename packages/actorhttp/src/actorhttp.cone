@@ -112,7 +112,8 @@
 //   req.head  .peer  .secure  .group  path() query() methodName() header(name)  req.interim(head)
 //   await req.body.all(limit)                                       Result[String, BodyError]
 //   HttpResponse.empty(status)  HttpResponse.bytes(status, data)  HttpResponse.of(head, data)  resp.head
-//   await server.nextRequest()                  Result[QueuedRequest, ServerError] (.request, .reply)
+//   await server.nextRequest()                  Result[HttpQueuedRequest, ServerError] (.request, .reply)
+//   reply.answer(response)                      an HttpReply, once
 //                                               (A HANDLER THAT RETURNS ITS RESPONSE)
 //   liveConnActors()  liveServerActors()     the actors of a routed server that exist now
 //
@@ -492,7 +493,7 @@
 // 'cfg.streamBodies()' says, and 'maxBody' means nothing to it:
 //   - 'await req.body.all(limit)' takes the body whole, once ('var req: HttpRequest'), and answers an
 //     'Expect: 100-continue'. Past 'limit' it answers too large, the server answers 413 (if no head has gone) and
-//     what 'handle' returns is dropped.
+//     what 'handle' returns is dropped. A second call answers Err (BodyError.taken).
 //   - A request dropped with its body not taken declines it: what arrives is discarded and its credit released,
 //     so the peer does not stall; once the response is whole the rest is treated as a body not taken is below.
 // A response is 'HttpResponse.empty(status)', 'HttpResponse.bytes(status, data)' or 'HttpResponse.of(head, data)',
@@ -500,12 +501,12 @@
 // 500. IT CANNOT SEND TRAILERS YET. No body is streamed yet, request or response: an HttpHandler does that.
 // 'req.group' is the request's cancel group, cancelled when the request is given up before its response is whole (the
 // client resets the stream, the connection ends, a 413, the server's shutdown deadline); 'handle' is also sent in it,
-// so 'actors.currentGroup()' is it. Nothing limits how long a handler takes: a request whose 'handle' never returns
-// waits as long as its connection does.
-// THE QUEUE ROUTE by value: 'await server.nextRequest()' gives a QueuedRequest, '.request' and '.reply'
-// (an actors.ReplyOf[HttpResponse]), answered once with 'reply.answer(response)'; a reply dropped unanswered leaves
-// the request unanswered. Takers of 'nextRequest' and of 'next' wait in one line. Its body is the one the queue route
-// gathered (up to 'maxBody'; with 'cfg.streamBodies()', as it arrives).
+// so 'actors.currentGroup()' is it. There is no request deadline: a handler that never answers holds its request until
+// the client, the connection or shutdown ends it.
+// THE QUEUE ROUTE by value: 'await server.nextRequest()' gives an HttpQueuedRequest, '.request' and '.reply' (an
+// HttpReply), answered once with 'reply.answer(response)'; a reply let go unanswered answers 500, as a dropped
+// Exchange does. Takers of 'nextRequest' and of 'next' wait in one line. Its body is the one the queue route gathered
+// (up to 'maxBody'; with 'cfg.streamBodies()', as it arrives).
 //
 // A RESPONSE THE POOL REFUSES. A client that asks and does not read fills the buffer pool, so the buffers a
 // response's bytes are copied into are tryMake (iobuf, THE RESERVE), never a plain construction, which would panic

@@ -2,7 +2,8 @@
 // no TLS); HTTP/3 is h3driver's responderh3. The client is httpconn's ClientConn driven over a socket by an actor, so
 // that it sees interim responses and can send a body at its own pace. Checked, each over both:
 // - a status with bytes, a status with no body, a head of the handler's; the request's version, method and head;
-// - a request body read whole; past the limit 'all' answers too large and the client gets 413;
+// - a request body read whole; past the limit 'all' answers too large and the client gets 413; a second 'all' answers
+//   Err (Taken);
 // - a body never taken: a handler that drops its request while a 16 MiB body is still coming, and answers only once the
 //   client has sent it all (the connection discards what arrives and releases its credit, so the client does not
 //   stall), then the next request on the same connection;
@@ -12,7 +13,8 @@
 //   is still going out); none to an HTTP/1.0 client;
 // - a stream the client resets (HTTP/2) cancels the request's group;
 // - the queue route by 'nextRequest()': the request and its reply, its body taken whole, past its limit 413, and
-//   Closed once the server is closed; a 'next()' route beside it is unchanged.
+//   Closed once the server is closed; a 'next()' route beside it is unchanged; a reply let go unanswered, with its
+//   request or by another actor it was handed to, answers 500 and the connection goes on.
 
 mod responder;
 
@@ -28,7 +30,8 @@ import http use *;
 import httpconn;
 import actors;
 import aio use IoLimits;
-import actorhttp use Server, ServerConfig, ServerError, HttpRoutes, HttpResponder, HttpRequest, HttpResponse, QueuedRequest;
+import actorhttp use Server, ServerConfig, ServerError, HttpRoutes, HttpResponder, HttpRequest, HttpResponse, HttpQueuedRequest, HttpReply,
+  BodyErrorKind;
 
 let gate: Atomic[u64];         // the client has sent its whole body
 let cancelled: Atomic[u64];    // handlers that saw their request's group cancelled
@@ -63,6 +66,13 @@ fn earlyHints() ResponseHead {
 
 fn drop1(var r: HttpRequest) {}
 
+fn lose(var q: HttpQueuedRequest) {}
+
+// Another actor, which is handed a reply and lets it go
+actor Elsewhere {
+  pub async fn letGo(self, var reply: HttpReply) {}
+}
+
 fn filled(n: usize, c: &str) String {
   var s = String();
   var i = 0usize;
@@ -95,6 +105,20 @@ actor App is HttpResponder {
         case var Ok(b) {return HttpResponse.bytes(200u16, b);}
         case let Err(e) {return HttpResponse.empty(500u16);}
       }
+    }
+    if path.view() == "/twice" {
+      var first = 0usize;
+      match await req.body.all(1000usize) {
+        case var Ok(b) {first = b.len();}
+        case let Err(e) {}
+      }
+      var s = String.from("first 'all' ");
+      s.append(if first == 100usize {"had the body"} else {"WRONG"});
+      match await req.body.all(1000usize) {
+        case var Ok(b) {s.append(", second Ok");}
+        case let Err(e) {s.append(if e.kind() == BodyErrorKind.Taken {", second Taken"} else {", second other"});}
+      }
+      return HttpResponse.bytes(200u16, s);
     }
     if path.view() == "/limit" {
       match await req.body.all(1000usize) {
@@ -165,14 +189,23 @@ actor Acceptor {
       var res = await server.nextRequest();
       match res {
         case var Ok(q) {
-          let request, reply = q.(request, reply);
-          var req = request;
-          var said = String.from("queued ");
-          said.append(req.path());
-          said.append(" ");
-          match await req.body.all(100usize) {
-            case var Ok(b) {said.append(b.view()); reply.answer(HttpResponse.bytes(200u16, said));}
-            case let Err(e) {reply.answer(HttpResponse.empty(200u16));}
+          let at = String.from(q.request.path());
+          if at.view() == "/q/whole" {
+            lose(q);                      // the request and its reply go unused
+          } else if at.view() == "/q/elsewhere" {
+            let request, reply = q.(request, reply);
+            let other = Elsewhere();
+            other.letGo(reply);
+          } else {
+            let request, reply = q.(request, reply);
+            var req = request;
+            var said = String.from("queued ");
+            said.append(req.path());
+            said.append(" ");
+            match await req.body.all(100usize) {
+              case var Ok(b) {said.append(b.view()); reply.answer(HttpResponse.bytes(200u16, said));}
+              case let Err(e) {reply.answer(HttpResponse.empty(200u16));}
+            }
           }
           taken = taken + 1u32;
           if taken == count {done.send(u64.from(taken));}
@@ -415,6 +448,7 @@ fn run(h2: bool) {
   printStr("limit: "); printUInt(u64.from(large.status));
   printStr(", 'all' answered too large: "); printStr(yes(tooLarge.swap(0u64) == 1u64)); printStr("\n");
   show("limit within", &exchange(port, h2, ask("POST", "/limit", 1000usize)));
+  show("taken twice", &exchange(port, h2, ask("POST", "/twice", 100usize)));
 
   var d = ask("POST", "/drop", 16777216usize);
   d.again = true;
@@ -455,11 +489,22 @@ fn run(h2: bool) {
   var qtx: Sender[u64];
   var qrx: Receiver[u64];
   qtx, qrx = Channel[u64].make();
-  acceptor.takes(3u32, qtx.clone());
+  acceptor.takes(5u32, qtx.clone());
   show("queue", &exchange(port, h2, ask("GET", "/q/a", 0usize)));
   show("queue with a body", &exchange(port, h2, ask("POST", "/q/b", 50usize)));
   let over = exchange(port, h2, ask("POST", "/q/c", 500usize));
   printStr("queue past its limit: "); printUInt(u64.from(over.status)); printStr("\n");
+  // a reply let go unanswered is 500, as a dropped Exchange is
+  var wh = ask("GET", "/q/whole", 0usize);
+  wh.again = true;
+  let whole = exchange(port, h2, wh);
+  show("queue, request and reply let go", &whole);
+  printStr("  next on the connection: "); printUInt(u64.from(whole.second)); printStr("\n");
+  var el = ask("POST", "/q/elsewhere", 3000usize);
+  el.again = true;
+  let elsewhere = exchange(port, h2, el);
+  show("queue, reply let go by another actor", &elsewhere);
+  printStr("  next on the connection: "); printUInt(u64.from(elsewhere.second)); printStr("\n");
   say("queue requests taken", qrx.recv() || 0u64);
 
   // a handler that never answers, last: the server's close is what ends it
