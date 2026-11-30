@@ -1,0 +1,77 @@
+// requestShutdown from a plain thread (row 863), twice, and again once the stop
+// has been made: every wait is answered once, no panic, no second answer. 400
+// actors wait, so that the answers take a while: each looks, as it is woken,
+// whether the request is made, which it must be before any is answered. A
+// second plain thread is blocked in waitForShutdown when the request comes; the
+// request is held, by testHoldAnswers, between its mark and its answers, and the
+// blocked thread must not go on meanwhile.
+
+mod shutdownthreads;
+
+import testing use *;
+import time use Duration;
+import thread;
+import actors;
+
+const waiters = 400u64;
+
+let answered: Atomic[u64];
+let early: Atomic[u64];
+
+fn @initpure init() {
+  answered = Atomic[u64].of(0u64);
+  early = Atomic[u64].of(0u64);
+}
+
+actor Waiter {
+  pub async fn wait(self) {
+    await actors.shutdownRequested();
+    if !actors.isShutdownRequested() {early.add(1u64);}
+    answered.add(1u64);
+  }
+}
+
+// A plain thread blocked until the request and idle: 1 if it saw idle, with
+// every wait's second half run by then (it is woken only once all are answered,
+// or it could find idle before they had heard)
+fn waitThread(seconds: u64) u64 {
+  let idle = actors.waitForShutdown(Duration.fromSeconds(i64.from(seconds)));
+  if idle && answered.load() == waiters {1u64} else {0u64}
+}
+
+// A plain thread, which asks after a moment, twice
+fn askTwice(ms: u64) u64 {
+  thread.sleep(Duration.fromMillis(i64.from(ms)));
+  actors.requestShutdown();
+  actors.requestShutdown();
+  1u64
+}
+
+fn main() i32 {
+  initAll();
+  actors.configure(actors.Options(workers: 4u32));
+  var i = 0u64;
+  while i < waiters {
+    let w = Waiter();
+    w.wait();
+    i = i + 1u64;
+  }
+  expect(actors.waitUntilIdleFor(Duration.fromSeconds(20i64)), "all parked");
+  expectUInt(answered.load(), 0u64, "none answered yet");
+  let blocked = thread.start(20u64, &waitThread);
+  actors.testHoldAnswers(300i64);
+  let asker = thread.start(50u64, &askTwice);
+  expectUInt(asker.join(), 1u64, "the asking thread ran");
+  expectUInt(blocked.join(), 1u64, "the thread waiting for it saw idle");
+  expect(actors.waitUntilIdleFor(Duration.fromSeconds(20i64)), "idle");
+  expectUInt(answered.load(), waiters, "every wait answered once");
+  expectUInt(early.load(), 0u64, "none woke before the request was marked as made");
+  finalAll();
+  let late = thread.start(0u64, &askTwice);
+  expectUInt(late.join(), 1u64, "asked again after the stop");
+  actors.requestShutdown();
+  expectUInt(answered.load(), waiters, "no second answer");
+  expect(actors.isShutdownRequested(), "still asked");
+  expect(actors.waitForShutdown(Duration.fromSeconds(5i64)), "and after the stop, no wait");
+  done()
+}

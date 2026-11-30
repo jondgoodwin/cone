@@ -53,20 +53,78 @@ fn writes(k: u32) bool {
     || k == diag.kindPipeWrite
 }
 
-// What a handle is (a free cell of the handle table holds no entry at all)
-const hSocket = 1u32;
-const hListener = 2u32;
-const hFile = 3u32;
-const hDatagram = 4u32;       // a bound UDP socket
-const hPipe = 5u32;           // one end of a pipe (adoptPipe)
-const hChild = 6u32;          // a child process (adoptChild)
+// What a handle is ('sh.register's kind, shared.cone)
+pub const hSocket = 1u32;
+pub const hListener = 2u32;
+pub const hFile = 3u32;
+pub const hDatagram = 4u32;       // a bound UDP socket
+pub const hPipe = 5u32;           // one end of a pipe (adoptPipe)
+pub const hChild = 6u32;          // a child process (adoptChild)
 
-// The handle table, and the id of one entry in it (the pool's handle: its
-// cell's number and generation). The pool kind is spelled here only
-alias HEntries = GenPool[HEntry];
-alias HEntryId = PoolHandle;
+// One index of the Loop's own storage: the entry it holds and that entry's
+// generation, or generation 0 and nothing (free, or another thread's handle)
+struct HCell {
+  pub gen: u32;
+  pub e: HEntry;
+}
 
-// An entry of the handle table (see HEntries)
+alias HCells = List[HCell];
+
+// The Loop's own state for the handles it holds, indexed by the index the shared
+// table gave each (shared.cone, INDICES: the table owns the index space), and
+// grown to the highest it has held. A handle another thread registered has no
+// entry here
+struct HEntries {
+  cells: HCells;
+
+  // v held at h's index, which holds nothing
+  fn put(self: &mut, h: Handle, v: HEntry) {
+    let i = usize.from(h.index);
+    while cells.len() <= i {cells.push(HCell(0u32, HEntry(0usize, 0u32, 0u16, 0u32, null, null, null, null, 0u32)));}
+    cells[i] = HCell(h.gen, v);
+  }
+
+  // Whether cell i holds an entry, and one past the highest index ever held
+  fn isLive(self: &, i: u32) bool {usize.from(i) < cells.len() && cells[usize.from(i)].gen != 0u32}
+  fn bound(self: &) usize {cells.len()}
+
+  // The Handle of the entry in cell i, or Handle.none()
+  fn handleAt(self: &, i: u32) Handle {
+    if !self.isLive(i) {return Handle.none();}
+    Handle(i, cells[usize.from(i)].gen)
+  }
+
+  // The entry h names, if the Loop holds it
+  fn borrow(self: &, h: Handle) Option[&HEntry] {
+    if h.gen == 0u32 || usize.from(h.index) >= cells.len() || cells[usize.from(h.index)].gen != h.gen {return None;}
+    Some[&HEntry](&cells[usize.from(h.index)].e)
+  }
+
+  fn borrowMut(self: &mut, h: Handle) Option[&mut HEntry] {
+    if h.gen == 0u32 || usize.from(h.index) >= cells.len() || cells[usize.from(h.index)].gen != h.gen {return None;}
+    Some[&mut HEntry](&mut cells[usize.from(h.index)].e)
+  }
+
+  // The entry in cell i, if it holds one
+  fn borrowAt(self: &, i: u32) Option[&HEntry] {
+    if !self.isLive(i) {return None;}
+    Some[&HEntry](&cells[usize.from(i)].e)
+  }
+
+  fn borrowMutAt(self: &mut, i: u32) Option[&mut HEntry] {
+    if !self.isLive(i) {return None;}
+    Some[&mut HEntry](&mut cells[usize.from(i)].e)
+  }
+
+  // Cell i holds nothing from now on
+  fn removeAt(self: &mut, i: u32) {
+    if usize.from(i) < cells.len() {cells[usize.from(i)].gen = 0u32;}
+  }
+}
+
+alias HEntryId = Handle;
+
+// An entry of the Loop's storage (see HEntries)
 struct HEntry {
   pub raw: usize;          // the OS's: Windows' handle or socket, Linux's descriptor
   pub kind: u32;
@@ -148,7 +206,7 @@ pub struct Loop {
   stats: diag.Counters;
   sub: diag.Subscriber;
   subscribed: bool;
-  shared: Shared;          // the handles as other threads see them, once share() has made it (shared.cone)
+  shared: Shared;          // the handle table, as other threads see it too: made at the first handle or share() (shared.cone)
   workerPort: usize;       // the port UDP sockets are bound onto (setWorkerPort); 0: none, the switch is off
 
   // A new loop for the calling thread, or the reason there is none
@@ -205,7 +263,7 @@ pub struct Loop {
       grouped: 0u32, groupHead: null, groupsDirty: false, unbound: null, unboundTail: null,
       decided: List[*OpCore](), done: List[*OpCore](), cancels: List[Asked](),
       held: Deque[Held](),
-      handles: HEntries(64usize),
+      handles: HEntries(HCells()),
       wheel: Wheel.make(Instant.now()), expiries: List[Expiry](),
       entries: entries, events: events, timer: timer, packet: packet, associated: false,
       armedFor: Instant(), woken: false, dying: false, grace: Duration.fromMillis(1i64),
@@ -585,7 +643,7 @@ pub struct Loop {
         }
       }
     }
-    self.unpublish(i);
+    self.unpublish(h);
     #if #os == .windows {CancelIoEx(e.raw, null);}
     self.detachLists(i);
     // Linux: a worker-side socket leaves the worker port's epoll before it is closed. Closing alone can leave a
@@ -618,7 +676,7 @@ pub struct Loop {
     if (handles.borrowAt(i).unwrap()).kind != hSocket {return false;}
     lxCancelAll(self, i);
     let e = handles.borrowAt(i).unwrap();
-    self.unpublish(i);
+    self.unpublish(h);
     #if #os == .windows {CancelIoEx(e.raw, null);}
     self.detachLists(i);
     resetSocket(e.raw);
@@ -631,9 +689,20 @@ pub struct Loop {
     // (its start answers it then: 'finishNow'), where the system allows it
     var skip = 0u32;
     #if #os == .windows { if kind != hFile && kind != hChild && kind != hPipe && skipOnSuccess(raw) {skip = 1u32;} }
-    let s = handles.add(HEntry(raw, kind, family, 0u32, null, null, null, null, skip));
-    self.publish(s.index);
-    Handle(s.index, s.gen)
+    self.makeTable();
+    let h = shared.register(raw, kind, family, skip != 0u32, false);
+    if h.isNone() {panic("iocore: no room in the handle table");}
+    handles.put(h, HEntry(raw, kind, family, 0u32, null, null, null, null, skip));
+    h
+  }
+
+  // The shared table, made if there is none yet (none still if there is no
+  // memory for it)
+  fn makeTable(self: &mut) {
+    if shared.isNone() {
+      shared = makeShared();
+      #if #os == .windows {setLoopPort(&shared, portHandle);}
+    }
   }
 
   // Whether h is a worker-side UDP socket (setWorkerPort)
@@ -659,37 +728,20 @@ pub struct Loop {
   }
 
   // The handles as other threads see them (shared.cone, WORKER-SIDE ISSUE):
-  // made at the first call, every live handle published then and each one
-  // registered after; the same table at every call, each call another holder of
-  // it. The loop is one holder itself, and lets go in its death (final), after
-  // unpublishing every handle: the table is freed by the last holder to let go,
-  // a thread that holds one may look at it after the loop has died. On the
-  // loop's thread
+  // the table every handle is registered in, the same at every call, each call
+  // another holder of it. The loop is one holder itself, and lets go in its
+  // death (final), after unpublishing every handle of its own: the table is
+  // freed by the last holder to let go, a thread that holds one may look at it
+  // after the loop has died. On the loop's thread
   pub fn share(self: &mut) Shared {
-    if shared.isNone() {
-      shared = makeShared();
-      #if #os == .windows {setLoopPort(&shared, portHandle);}
-      var i = 0u32;
-      while usize.from(i) < handles.bound() {
-        if handles.isLive(i) {self.publish(i);}
-        i = i + 1u32;
-      }
-    }
+    self.makeTable();
     shared.clone()
   }
 
-  // Cell i's handle published in the shared table, if there is one
-  fn publish(self: &, i: u32) {
-    if shared.isNone() {return;}
-    let e = match handles.borrowAt(i) {
-      case let Some(v) {v}
-      case None {return;}
-    };
-    publishEntry(&shared, i, handles.slotAt(i).gen, e.raw, e.kind, e.skip, if e.worker == 1u32 {1u32} else {0u32});
-  }
-
-  // Cell i's handle no longer published: under its entry's lock, so no thread
-  // is issuing on it once this returns. Before its OS handle is closed.
+  // The handle h, which the loop holds, no longer published: under its entry's
+  // lock, so no thread is issuing on it once this returns. Before its OS handle
+  // is closed. Its index is retired (shared.cone, INDICES), and the loop's own
+  // entry is the caller's to remove after.
   // Linux: a receive or send still waiting worker-side on it (shared.cone) is
   // answered Cancelled here, as what waits on the Loop's own lists is by
   // lxCancelAll (its asker has had its chance to end them first). Windows: the
@@ -697,9 +749,8 @@ pub struct Loop {
   // reach the worker port's waiter, which answers them Cancelled. On both
   // systems the chain's 'hnext' links are cut here, so no record keeps a stale
   // one into a list that is gone
-  fn unpublish(self: &mut, i: u32) {
-    if shared.isNone() {return;}
-    var p = unpublishEntry(&shared, i);
+  fn unpublish(self: &mut, h: Handle) {
+    var p = retireEntry(&shared, h);
     while p as usize != 0usize {
       let next = (*p).hnext;
       (*p).hnext = null;
@@ -2509,7 +2560,7 @@ pub struct Loop {
     while usize.from(h) < handles.bound() {
       if handles.isLive(h) {
         // Unpublished first: nothing is issued on it from another thread after
-        self.unpublish(h);
+        self.unpublish(handles.handleAt(h));
         #if #os == .windows {
           CancelIoEx((handles.borrowAt(h).unwrap()).raw, null);
         } #else {

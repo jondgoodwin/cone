@@ -2965,12 +2965,15 @@ void structNameRes(NameResState *pstate, StructNode *node) {
     // list that turns out to be a closed type is refused here and its
     // placeholder dropped, so nothing of the enum is spliced in.
     uint32_t fldi = 0;
+    // Whether its 'is' list names an async generator's trait (actor.h)
+    int stepimpl = node->basetrait && actorNamesStepTrait(node->basetrait);
     while (fldi < node->fields.used) {
         nodesp = &nodelistGet(&node->fields, fldi);
         FieldDclNode *field = (FieldDclNode*)*nodesp;
         if (field->flags & IsMixin) {
             inodeNameRes(pstate, (INode**)nodesp);
             genericAssocBareUse(&field->vtype);
+            stepimpl |= actorNamesStepTrait(field->vtype);
             StructNode *trait = structNameResTrait(field->vtype);
             if (trait && structRefuseClosedIs(node, field, trait, enclosing)) {
                 nodelistMakeSpace(&node->fields, fldi, -1);
@@ -3084,6 +3087,8 @@ void structNameRes(NameResState *pstate, StructNode *node) {
     for (cnt = 0; cnt < ownmethods; ++cnt) {
         inodeNameRes(pstate, &nodelistGet(&node->nodelist, cnt));
     }
+    // An async generator's trait, and a type declaring it, take the hidden wake
+    actorStepParmAdd(node, stepimpl);
     if (clonecopies)
         structEnumCloneOwnMethods(node, ownmethods);
     // Every abstraction is taken in. A type declaring 'is Move' moves whatever

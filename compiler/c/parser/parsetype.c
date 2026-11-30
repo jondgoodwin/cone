@@ -1098,7 +1098,13 @@ static void parseStructItems(ParseState *parse, StructItems *it) {
         // one (parseactor.c). Anywhere else, and 'async' alone, it is
         // reported and the declaration passed over
         int behaviour = 0;
-        if (lexIsToken(AsyncToken)) {
+        // 'async fn name(..) yields T': an async generator, a method of a struct
+        if (lexIsToken(AsyncToken) && parse->dcltexts == NULL && !isenum && !(strnode->flags & TraitType)
+            && parseAsyncGenAhead()) {
+            lexNextToken();
+            parse->asyncgen = 1;
+        }
+        else if (lexIsToken(AsyncToken)) {
             char where[300];
             if (parse->dcltexts == NULL)
                 snprintf(where, sizeof(where), "the body of %s %s",
@@ -2195,6 +2201,48 @@ INode *parseFnBound(ParseState *parse) {
     return sig;
 }
 
+// The step of a two-way generator, 'fn(x: T)' after 'yields', with the lexer on
+// 'fn': one parameter, named, whose input each call of the generator's 'next'
+// carries. Where its name and its type are written is kept for the declarations
+// the generator stands for (parsegen.c)
+static void parseGenStepParm(ParseState *parse, GenSig *gensig) {
+    const char *why = "A two-way generator's step is written 'yields fn(x: T) Y': one named parameter, which each call of 'next' fills, and the type each call gives back.";
+    lexNextToken(); // Skip past 'fn'
+    if (!lexIsToken(LParenToken)) {
+        errorMsgLex(ErrorGenForm, "%s", why);
+        return;
+    }
+    lexNextToken();
+    if (!lexIsToken(IdentToken)) {
+        errorMsgLex(ErrorGenForm, "%s", why);
+        parseSkipToNextStmt();
+        return;
+    }
+    gensig->stepname = lex->val.ident;
+    lexNextToken();
+    if (!lexIsToken(ColonToken)) {
+        errorMsgLex(ErrorGenForm, "%s", why);
+        parseSkipToNextStmt();
+        return;
+    }
+    lexNextToken();
+    gensig->steptype = lex->tokp;
+    int svinlist = parse->inlist;
+    parse->inlist = 1;
+    parseType(parse);
+    parse->inlist = svinlist;
+    gensig->steptypeend = lex->prevend;
+    if (!lexIsToken(RParenToken)) {
+        errorMsgLex(ErrorGenForm, "%s", why);
+        // Pass over the rest of the list, so the yielded type and body are read
+        while (!lexIsToken(RParenToken) && !lexIsToken(LCurlyToken) && !lexIsToken(EofToken))
+            lexNextToken();
+        if (!lexIsToken(RParenToken))
+            return;
+    }
+    lexNextToken();
+}
+
 // Parse a function's type signature.
 //
 // 'reftype' is set for the signature after '&fn', which is a function-reference
@@ -2293,6 +2341,10 @@ INode *parseFnSig(ParseState *parse, int reftype) {
     // contextual: a name everywhere else
     if (!reftype && lexIsToken(IdentToken) && lex->val.ident == yieldsName) {
         lexNextToken();
+        // 'yields fn(x: T) Y' is a two-way generator: each call of its 'next'
+        // passes an input, which the body reads as 'x'
+        if (lexIsToken(FnToken))
+            parseGenStepParm(parse, &gensig);
         gensig.ytype = lex->tokp;
         fnsig->rettype = parseType(parse);
         gensig.ytypeend = lex->prevend;

@@ -1966,7 +1966,17 @@ LLVMValueRef genlFnCall(GenState *gen, FnCallNode *fncall) {
     // Get count and Valuerefs for all the arguments to pass to the function
     uint32_t fnargcnt = fncall->args->used;
     LLVMValueRef *fnargs = (LLVMValueRef*)memAllocBlk(fnargcnt * sizeof(LLVMValueRef*));
-    if (genlCallLends(gen, fncall))
+    // An async generator's step taken again after a wait (genlawait.c): the
+    // receiver and the wake are made, and no input, which the body, mid-way,
+    // does not read
+    if (gen->restep && gen->restep->exp == (INode *)fncall) {
+        for (uint32_t i = 0; i < fnargcnt; ++i) {
+            INode *arg = nodesGet(fncall->args, i);
+            fnargs[i] = i == 0 || i == fnargcnt - 1 ? genlExpr(gen, arg)
+                : LLVMConstNull(genlType(gen, ((IExpNode *)arg)->vtype));
+        }
+    }
+    else if (genlCallLends(gen, fncall))
         genlArgsLending(gen, fncall, fnargs);
     else
         genlExprsAcross(gen, fncall->args, fnargs);

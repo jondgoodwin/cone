@@ -1,0 +1,107 @@
+// A wait for a shutdown is no outstanding operation (row 863). A program whose
+// actors only wait on shutdownRequested(), plain, under orCancelledOp, and in a
+// cancel group (cancelled or not), goes idle, and Stats.awaitsPending counts
+// none of the waits. One operation beside them is counted as ever. No request is
+// made: the waits still parked at the stop are never answered, and are dropped,
+// so the actors nothing else holds die and are finalized.
+
+mod shutdownidle;
+
+import testing use *;
+import time use Instant, Duration;
+import actors use Timer;
+import cancelgroups use CancelGroup;
+
+let heard: Atomic[u64];
+let woken: Atomic[u64];
+let finalized: Atomic[u64];
+let ticked: Atomic[u64];
+
+fn @initpure init() {
+  heard = Atomic[u64].of(0u64);
+  woken = Atomic[u64].of(0u64);
+  finalized = Atomic[u64].of(0u64);
+  ticked = Atomic[u64].of(0u64);
+}
+
+// Which actors have been finalized, a bit each
+struct Mark is Move {
+  bit: u64;
+  fn final(self: &uni) {
+    finalized.add(bit);
+  }
+}
+
+actor Waiter {
+  mark: Mark;
+  held: Timer;
+
+  pub async fn plain(self) {
+    await actors.shutdownRequested();
+    heard.add(1u64);
+  }
+
+  pub async fn wrapped(self) {
+    match await actors.orCancelledOp(actors.shutdownRequested()) {
+      case let Ok(v) {heard.add(1u64);}
+      case let Err(c) {woken.add(1u64);}
+    }
+  }
+
+  // An ordinary operation beside the waits
+  pub async fn tick(self, ms: i64) {
+    held.set(Instant.now() + Duration.fromMillis(ms));
+    let came = await held.next();
+    ticked.add(1u64);
+  }
+}
+
+fn start(group: &CancelGroup, cancelled: &CancelGroup) {
+  // each Waiter's handle goes with this function: only its wait holds it
+  let a = Waiter(Mark(1u64), Timer.make());
+  a.plain();
+  let b = Waiter(Mark(2u64), Timer.make());
+  b.wrapped();
+  let c = Waiter(Mark(4u64), Timer.make());
+  actors.withGroup(group, fn() [c] {
+    c.plain();
+    c.wrapped();
+  });
+  let d = Waiter(Mark(8u64), Timer.make());
+  actors.withGroup(cancelled, fn() [d] {
+    d.wrapped();
+  });
+}
+
+fn main() i32 {
+  initAll();
+  let group = CancelGroup.make();
+  let cancelled = CancelGroup.make();
+  start(&group, &cancelled);
+  expect(actors.waitUntilIdleFor(Duration.fromSeconds(20i64)), "idle with only waits parked");
+  expectUInt(actors.stats().awaitsPending, 0u64, "no wait is a pending operation");
+  expectUInt(finalized.load(), 0u64, "each actor is held by its wait");
+
+  cancelled.cancel();
+  expect(actors.waitUntilIdleFor(Duration.fromSeconds(20i64)), "idle after the cancel woke the wrapped wait");
+  expectUInt(woken.load(), 1u64, "the cancel woke it");
+  expectUInt(actors.stats().awaitsPending, 0u64, "and what it left behind is no operation either");
+
+  let e = Waiter(Mark(16u64), Timer.make());
+  e.plain();
+  e.tick(2000i64);
+  actors.waitQuiet();
+  expectUInt(actors.stats().awaitsPending, 1u64, "the timer beside the waits is counted, alone");
+  expect(!actors.waitUntilIdleFor(Duration.fromMillis(20i64)), "and keeps the program busy");
+  expect(actors.waitUntilIdleFor(Duration.fromSeconds(30i64)), "until it is answered");
+  expectUInt(ticked.load(), 1u64, "the tick");
+
+  expect(!actors.isShutdownRequested(), "never asked");
+  finalAll();
+  expectUInt(heard.load(), 0u64, "a wait parked at the stop is never answered");
+  // a, b and d (marks 1, 2 and 8) die: only a dropped wait held them. c (4) is
+  // held still by its wrapped wait's cancel arm, in a group main keeps, as any
+  // orCancelledOp whose operation is dropped is; e (16) is held by main
+  expectUInt(finalized.load(), 11u64, "the waits parked at the stop were dropped, and their actors died");
+  done()
+}

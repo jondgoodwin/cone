@@ -1,14 +1,37 @@
 // A Loop's handles as other threads see them, and an operation issued there
 // (see the package's header, WORKER-SIDE ISSUE).
 //
-// How it is built. 'lp.share()' makes the Loop's SHARED TABLE: a fixed
-// directory of chunks of 256 entries that never move while the table lives
-// (the records' own scheme, record.cone), one entry per handle-table cell, by
-// the Handle's index. The Loop's thread publishes an entry when it registers a
-// handle (its OS handle, kind and skip mode written, then its generation stored
-// with release) and unpublishes it, under the entry's lock, before it closes the
-// OS handle. Any thread finds an entry with a load and a generation check: no
-// lock is taken to look.
+// How it is built. A Loop's SHARED TABLE is its handle table (made at its first
+// handle, or at 'lp.share()'): a fixed directory of chunks of 256 entries that
+// never move while the table lives (the records' own scheme, record.cone), one
+// entry per Handle index. The table owns the index space (INDICES). Registering
+// an entry writes its OS handle, kind, family and skip mode, then stores its
+// generation with release (published); unpublishing it, under the entry's lock,
+// comes before the OS handle is closed. Any thread finds an entry with a load and
+// a generation check: no lock is taken to look.
+//
+// INDICES. The Loop's handles and those other threads make take their indices
+// from one free list, under one short lock ('listLock': held to take an index or
+// give one back), the latest given back taken first. The generation is kept in
+// the entry, bumped each time its index is taken and never 0 (the epoll datum's
+// rule, linux.cone); an index whose generation is used up is never taken again.
+// 'sh.register(raw, kind, family, skip, worker)' takes an index, fills its entry
+// and publishes it, from any thread: the Handle, or Handle.none() when the table
+// is full (1,048,576 handles) or there is no memory for it. To let one go, with
+// its entry locked ('sh.lock(h)'), a thread unpublishes it ('sh.unpublish(h,
+// out)'), closes the OS handle, gives the index back ('sh.retire(h)') and lets
+// the lock go ('sh.unlock(h)'). The index is given back only once nothing the
+// kernel holds still names it: on Windows each entry counts the records the
+// kernel holds whose completions the table takes (a worker-side socket's
+// operations: counted before the call, uncounted when it answers at once or when
+// 'udpCompleted' takes the completion), and an entry retired with a count keeps
+// its index taken until the last completion brings it to 0, so a late completion
+// never finds a reused entry. (A completion the Loop takes is checked by
+// generation there, and is not counted.) 'sh.joinPort(h, port)' joins a
+// handle's socket to a worker port. A handle registered this way is not the
+// Loop's: the Loop holds no entry of its own for it (loop.cone, HEntries), its
+// calls say it names nothing, and whoever registered it closes it. A handle the
+// Loop made is the Loop's to close: unpublish and retire are not for it.
 //
 // Each entry has a one-word LOCK, shared or exclusive, held across an
 // operation's issue and the queueing of what follows it. A datagram's issue
@@ -65,12 +88,13 @@
 //
 // ITS LIFE. The table outlives its Loop: a thread that holds a Shared may look
 // at it (a lock, a generation check) after the Loop has died, and finds every
-// entry unpublished, so nothing is issued. So the table is counted, one count
-// for the Loop and one for each Shared handed out ('clone', which 'lp.share()'
-// does), and the Slab, its directory and every chunk are freed by whoever lets
-// go last (Shared's final). A Shared is Move, so each holder is one count, and
-// a thread that only borrows one (&Shared) adds none: no count is touched to
-// look, lock or issue.
+// entry the Loop published unpublished, so nothing is issued on them (one
+// another thread registered stays published until that owner retires it). So the
+// table is counted, one count for the Loop and one for each Shared handed out
+// ('clone', which 'lp.share()' does), and the Slab, its directory and every
+// chunk are freed by whoever lets go last (Shared's final). A Shared is Move, so
+// each holder is one count, and a thread that only borrows one (&Shared) adds
+// none: no count is touched to look, lock or issue.
 //
 // ISSUE. 'sh.issue(p)', with the entry of p's handle locked, tries a receive or
 // a send of record p on the calling thread (Recv, and Send of one buffer or a
@@ -157,22 +181,28 @@ const exBit = 0x80000000u32;     // the lock word's exclusive bit: held, or want
 const shMask = 0x7FFFFFFFu32;    // its shared holders
 const stripes = 64u32;           // the contended count's stripes (8 words, a cache line, each)
 
+const heldRetired = 0x80000000u32;   // an entry's 'held': 'retire' has asked for the index back
+const lastGen = 0xFFFFFFFFu32;       // an index at this generation is not taken again
+
 // One handle's entry: 64 bytes, so two handles' locks are not one cache line
 struct SEntry {
   gen: u32;                // the Handle's generation while published; 0 while not (atomic)
   lock: u32;               // the lock word: exclusive bit, shared holders (atomic)
-  closing: u32;            // its close has been asked: nothing is issued on it (under the lock)
-  kind: u32;               // hSocket, ...
-  skip: u32;               // Windows: its completions skip the port on success
-  worker: u32;             // a UDP socket whose waits are the worker port's, not the Loop's (UDP ON THE WORKER PORT)
-  hold: u32;               // tests: datagram sends are answered as if the socket would block (holdSends)
-  spare: u32;
+  seq: u32;                // the generation of the index's present or latest use; 0 before the first
+  held: u32;               // Windows: records the kernel holds that name it; heldRetired: give the index back at 0 (atomic)
   raw: usize;              // the OS handle
   rwait: *OpCore;          // under the EXCLUSIVE lock: the receives waiting worker-side, oldest first (hnext, hprev)
   swait: *OpCore;          // likewise the sends: Linux, those the socket would not take, tried in order at an
                            // EPOLLOUT edge; Windows, those the kernel holds
   rcancels: u32;           // Windows: how many times the handle's reads were asked to end (askWaiting), under the EXCLUSIVE lock
   wcancels: u32;           // likewise the writes. A datagram started under the shared lock notes them, and looks again when listed
+  kind: u32;               // hSocket, ...
+  next: u32;               // while the index is free: the next free one, or noEntry (under 'listLock')
+  family: u16;             // a socket's address family (a listener's is its accepted sockets'); else 0
+  closing: u8;             // its close has been asked: nothing is issued on it (under the lock)
+  skip: u8;                // Windows: its completions skip the port on success
+  worker: u8;              // a socket whose waits are the worker port's, not the Loop's (UDP ON THE WORKER PORT)
+  hold: u8;                // tests: datagram sends are answered as if the socket would block (holdSends)
 }
 
 // The table: the chunk directory, the contended count, and how many hold it
@@ -181,6 +211,30 @@ struct Slab {
   cont: *u64;              // the contended count: 'stripes' stripes of 8 words (atomic)
   holders: u64;            // the Loop and every Shared handed out (atomic)
   loopPort: usize;         // Windows: the Loop's completion port, where a worker posts a connect's completion on (TCP ON THE WORKER PORT)
+  listLock: u32;           // the free list's lock: 1 while held (atomic)
+  freeHead: u32;           // the first free index, or noEntry (under 'listLock')
+  top: u32;                // indices ever taken: 0 up to top (under 'listLock')
+  live: u32;               // indices taken and not yet given back (atomic, written under 'listLock')
+}
+
+// The free list's lock: held for a few loads and stores (and, once in 256 new
+// indices, a chunk's allocation), so a taker spins a while, then yields
+fn lockList(s: *Slab) {
+  let lk = &(*s).listLock as *u32;
+  var spins = 0u32;
+  while true {
+    let old, ok = mem.atomicCompareSwap[u32](lk, 0u32, 1u32, MemOrder.Acquire, MemOrder.Relaxed);
+    if ok {return;}
+    spins = spins + 1u32;
+    if spins >= shSpins {
+      spins = 0u32;
+      thread.yieldNow();
+    }
+  }
+}
+
+fn unlockList(s: *Slab) {
+  mem.atomicStore[u32](&(*s).listLock as *u32, 0u32, MemOrder.Release);
 }
 
 // How many tables are made and not yet freed: for tests, and for finding leaks
@@ -211,8 +265,8 @@ pub struct Shared is Move, Sendable {
     Shared(at)
   }
 
-  // This holder lets go; the last frees the table. The Loop's thread wrote
-  // every chunk: the count's release and acquire order those writes before the
+  // This holder lets go; the last frees the table. Each chunk was written by
+  // a holder: the count's release and acquire order those writes before the
   // free, whichever holder is last
   fn final(self: &uni) {
     if at == 0usize {return;}
@@ -260,6 +314,167 @@ pub struct Shared is Move, Sendable {
     (c as *SEntry) + usize.from(i % shChunk)
   }
 
+  // -------------------------------------------------------------------------
+  // Registering and retiring (INDICES)
+  // -------------------------------------------------------------------------
+
+  // A new handle for the OS handle raw, from any thread: an index taken, its
+  // entry filled and published. 'kind' is hSocket, ...; 'family' a socket's
+  // address family, else 0; 'skip', Windows: its completions skip the port on
+  // success; 'worker': its waits are a worker port's. Handle.none() when
+  // there is no table, no index or no memory; raw is then the caller's still
+  pub fn register(self: &, raw: usize, kind: u32, family: u16, skip: bool, worker: bool) Handle {
+    if at == 0usize {return Handle.none();}
+    let i = self.takeIndex();
+    if i == noEntry {return Handle.none();}
+    let e = self.entry(i);
+    let gen = (*e).seq + 1u32;
+    (*e).seq = gen;
+    (*e).raw = raw;
+    (*e).kind = kind;
+    (*e).family = family;
+    (*e).skip = if skip {1u8} else {0u8};
+    (*e).worker = if worker {1u8} else {0u8};
+    (*e).hold = 0u8;
+    (*e).closing = 0u8;
+    (*e).rwait = null;
+    (*e).swait = null;
+    mem.atomicStore[u32](&(*e).held as *u32, 0u32, MemOrder.Relaxed);
+    mem.atomicStore[u32](&(*e).gen as *u32, gen, MemOrder.Release);
+    Handle(i, gen)
+  }
+
+  // h unpublished: from now on it names nothing here and nothing is issued on
+  // it. h is locked by this thread, which unlocks it as ever ('unlock').
+  // What waits worker-side on it leaves it: Linux answers each Cancelled,
+  // appended to out; Windows, the kernel holds them, and the caller's close
+  // aborts them, their completions answered by 'udpCompleted'. False if h is
+  // not published. The caller then closes the OS handle and retires h
+  pub fn unpublish(self: &, h: Handle, out: &mut List[*OpCore]) bool {
+    let e = self.entry(h.index);
+    if h.isNone() || e as usize == 0usize {return false;}
+    if mem.atomicLoad[u32](&(*e).gen as *u32, MemOrder.Relaxed) != h.gen {return false;}
+    var p = takeDown(e);
+    while p as usize != 0usize {
+      let next = (*p).hnext;
+      (*p).hnext = null;
+      #if #os != .windows {
+        answeredHere(p, diag.outcomeCancelled, 0usize, 0u32);
+        out.push(p);
+      }
+      p = next;
+    }
+    true
+  }
+
+  // h's index given back, to be taken again with another generation: now, or,
+  // while the kernel holds records that name it (Windows), when 'udpCompleted'
+  // takes the last of them. h is locked by this thread and already
+  // unpublished. False, and nothing done, if it is still published, retired
+  // already, or its index has been taken since
+  pub fn retire(self: &, h: Handle) bool {
+    let e = self.entry(h.index);
+    if h.isNone() || e as usize == 0usize {return false;}
+    if mem.atomicLoad[u32](&(*e).gen as *u32, MemOrder.Relaxed) != 0u32 || (*e).seq != h.gen {return false;}
+    let held = &(*e).held as *u32;
+    var v = mem.atomicLoad[u32](held, MemOrder.Relaxed);
+    while true {
+      if v & heldRetired != 0u32 {return false;}
+      let old, ok = mem.atomicCompareSwap[u32](held, v, v | heldRetired, MemOrder.AcqRel, MemOrder.Relaxed);
+      if ok {break;}
+      v = old;
+    }
+    if v == 0u32 {self.giveBack(h.index);}
+    true
+  }
+
+  // h's socket joined to the worker port 'port', from any thread, h registered
+  // worker-side: Linux, added to the epoll instance, edge-triggered for
+  // reading and writing, its datum h's index and generation; Windows,
+  // associated with the completion port, its completions skipping the port on
+  // success (a socket that cannot skip is not joined). 0; or the system's
+  // error number, nothing joined; noSuchHandle() for a handle not published,
+  // or closing. Takes the entry exclusive
+  pub fn joinPort(self: &, h: Handle, port: usize) u32 {
+    if !self.lock(h) {return noSuchHandle();}
+    let e = self.entry(h.index);
+    var code = noSuchHandle();
+    if (*e).closing == 0u8 {
+      #if #os == .windows {
+        if !skipOnSuccess((*e).raw) {
+          code = errorInvalidParameter;
+        } else if CreateIoCompletionPort((*e).raw, port, keyUdp, 0u32) == 0usize {
+          code = GetLastError();
+        } else {
+          (*e).skip = 1u8;
+          code = 0u32;
+        }
+      } #else {
+        code = lxWatch(port, (*e).raw, h.index, h.gen);
+      }
+    }
+    self.unlock(h);
+    code
+  }
+
+  // How many indices are taken and not yet given back: every handle published,
+  // and every one retired whose index the kernel's records still keep
+  pub fn live(self: &) u32 {
+    if at == 0usize {return 0u32;}
+    mem.atomicLoad[u32](&(*(at as *Slab)).live as *u32, MemOrder.Relaxed)
+  }
+
+  // A free index, its chunk there; noEntry if the table is full or a chunk
+  // cannot be had
+  fn takeIndex(self: &) u32 {
+    let s = at as *Slab;
+    lockList(s);
+    var i = (*s).freeHead;
+    if i != noEntry {
+      (*s).freeHead = (*self.entry(i)).next;
+    } else if (*s).top < shChunk * shChunks {
+      let t = (*s).top;
+      var room = t % shChunk != 0u32;
+      if !room {
+        let c = libc.calloc(usize.from(shChunk), mem.sizeof[SEntry]()) as usize;
+        if c != 0usize {
+          mem.atomicStore[usize]((*s).dir + usize.from(t / shChunk), c, MemOrder.Release);
+          room = true;
+        }
+      }
+      if room {
+        i = t;
+        (*s).top = t + 1u32;
+      }
+    }
+    if i != noEntry {mem.atomicAdd[u32](&(*s).live as *u32, 1u32, MemOrder.Relaxed);}
+    unlockList(s);
+    i
+  }
+
+  // Index i onto the free list: retired, and nothing the kernel holds names it
+  fn giveBack(self: &, i: u32) {
+    let s = at as *Slab;
+    let e = self.entry(i);
+    lockList(s);
+    if (*e).seq != lastGen {
+      (*e).next = (*s).freeHead;
+      (*s).freeHead = i;
+    }
+    mem.atomicSub[u32](&(*s).live as *u32, 1u32, MemOrder.Relaxed);
+    unlockList(s);
+  }
+
+  // Windows: a record counted on index i's entry is the kernel's no longer
+  // (its completion taken, or none will come): the last of a retired entry
+  // gives the index back. The caller touches the entry no more
+  fn kernelGave(self: &, i: u32) {
+    let e = self.entry(i);
+    if mem.atomicSub[u32](&(*e).held as *u32, 1u32, MemOrder.AcqRel) == (heldRetired | 1u32) {
+      self.giveBack(i);
+    }
+  }
+
   // h's entry locked EXCLUSIVE, from any thread: true if h is published (its
   // entry then held until unlock); false, and nothing held, if it names
   // nothing here
@@ -276,7 +491,8 @@ pub struct Shared is Move, Sendable {
     true
   }
 
-  // h's entry let go: h was locked by this thread
+  // h's entry let go: h was locked by this thread (whether or not it has
+  // unpublished or retired h since)
   pub fn unlock(self: &, h: Handle) {
     self.release(self.entry(h.index));
   }
@@ -307,14 +523,14 @@ pub struct Shared is Move, Sendable {
   // h's close has been asked: nothing is issued on it from now on. h is
   // locked by this thread
   pub fn markClosing(self: &, h: Handle) {
-    (*self.entry(h.index)).closing = 1u32;
+    (*self.entry(h.index)).closing = 1u8;
   }
 
   // The OS handle of h's entry, which is a connected socket not closing; else
   // invalidHandle. h is locked by this thread (CONTROLS)
   fn socketRaw(self: &, h: Handle) usize {
     let e = self.entry(h.index);
-    if e as usize == 0usize || (*e).closing != 0u32 || (*e).kind != hSocket {return invalidHandle;}
+    if e as usize == 0usize || (*e).closing != 0u8 || (*e).kind != hSocket {return invalidHandle;}
     (*e).raw
   }
 
@@ -447,7 +663,7 @@ pub struct Shared is Move, Sendable {
   fn issueAt(self: &, p: *OpCore, mode: u32) u32 {
     let r = p as &mut OpCore;
     let e = self.entry(r.handle.index);
-    if e as usize == 0usize || (*e).closing != 0u32 {return issueNot;}
+    if e as usize == 0usize || (*e).closing != 0u8 {return issueNot;}
     let k = r.kind;
     let hk = (*e).kind;
     let tcp = hk == hSocket && (k == diag.kindRecv || k == diag.kindSend || k == diag.kindRecvReady);
@@ -457,13 +673,13 @@ pub struct Shared is Move, Sendable {
     // socket issueWaiting answers it
     if k == diag.kindSend && r.isGather() && r.gatherSegments() == 0usize {return issueNot;}
     if (k == diag.kindRecv || k == diag.kindRecvFrom || k == diag.kindRecvMany) && r.bufRoom() == 0usize {return issueNot;}
-    #if #os == .windows { if (*e).skip == 0u32 {return issueNot;} }
+    #if #os == .windows { if (*e).skip == 0u8 {return issueNot;} }
     // TCP ON THE WORKER PORT: a receive or send on a worker-side stream waits behind the ones already
     // waiting on it (a read must not take bytes ahead of an earlier read, nor a send write between an
     // earlier send's): every mode but the edge's own retry of the head. On Windows its kernel operation
     // may go pending, which must be listed with no gap in which its completion could come first, so it
     // is started under the exclusive lock by issueWaiting alone (tryWaiting)
-    let tcpWorker = tcp && (*e).worker != 0u32;
+    let tcpWorker = tcp && (*e).worker != 0u8;
     if tcpWorker {
       // (Windows: the kernel orders overlapped operations on a socket as they were started, and every
       // one listed there is the kernel's, so none waits unstarted behind another)
@@ -478,8 +694,8 @@ pub struct Shared is Move, Sendable {
     // no such rule, the kernel orders what it holds; a datagram operation, a receive as much as a send, is
     // started under the shared lock, STARTED UNDER THE SHARED LOCK)
     #if #os != .windows {
-      if udp && (*e).worker != 0u32 && k == diag.kindSendTo {
-        if (*e).hold != 0u32 {return issueNot;}
+      if udp && (*e).worker != 0u8 && k == diag.kindSendTo {
+        if (*e).hold != 0u8 {return issueNot;}
         if mode != tryRetry && (*e).swait as usize != 0usize {return issueNot;}
       }
     }
@@ -489,16 +705,31 @@ pub struct Shared is Move, Sendable {
     #if #os == .windows {
       // A datagram on a worker-side socket tried under the shared lock (tryPublic) is started there, and
       // left for 'listStarted' if the kernel keeps it
-      let started = udp && (*e).worker != 0u32 && mode == tryPublic;
+      let started = udp && (*e).worker != 0u8 && mode == tryPublic;
       if started {noteCancels(e, r);}
-      winIssue(p, (*e).raw, now, (*e).worker != 0u32, started)
+      self.winStart(e, r.handle.index, p, now, started)
     } #else {
-      let got = lxIssue(p, (*e).raw, now, (*e).worker != 0u32);
+      let got = lxIssue(p, (*e).raw, now, (*e).worker != 0u8);
       // A send that moved part of its bytes on a worker-side stream stays here: it goes on from 'done'
       // under issueWaiting, which lists it, never again from the start and never on the Loop
       if got == issuePending && tcpWorker && mode == tryPublic {return issueNot;}
       got
     }
+  }
+
+  // Windows: record p's operation made on the socket of e, index i's entry,
+  // which this thread holds. A worker-side socket's completion comes to the
+  // worker port, so what the kernel may keep is counted on the entry BEFORE the
+  // call (its completion may be taken before the call returns), and uncounted
+  // if the call answers at once (no packet will come) or no call was made
+  fn winStart(self: &, e: *SEntry, i: u32, p: *OpCore, now: Instant, started: bool) u32 {
+    #if #os == .windows {
+    let worker = (*e).worker != 0u8;
+    if worker {mem.atomicAdd[u32](&(*e).held as *u32, 1u32, MemOrder.Relaxed);}
+    let got = winIssue(p, (*e).raw, now, worker, started);
+    if worker && got != issuePending && got != issueStarted {self.kernelGave(i);}
+    got
+    } #else {issueNot}
   }
 
   // UDP ON THE WORKER PORT. A datagram operation on a socket bound with the
@@ -528,13 +759,13 @@ pub struct Shared is Move, Sendable {
       return answeredHere(p, diag.outcomeFailed, 0usize, noSuchHandle());
     }
     let e = self.entry(h.index);
-    if (*e).worker == 0u32 || (*e).kind != (if dgram {hDatagram} else {hSocket}) {
+    if (*e).worker == 0u8 || (*e).kind != (if dgram {hDatagram} else {hSocket}) {
       self.unlock(h);
       return issueNot;
     }
     var got = issueNot;
     let due = dueOutcome(r, now);
-    if (*e).closing != 0u32 {
+    if (*e).closing != 0u8 {
       stampIssued(p, now);
       got = answeredHere(p, diag.outcomeFailed, 0usize, noSuchHandle());
     } else if (k == diag.kindRecv || k == diag.kindRecvFrom || k == diag.kindRecvMany) && r.bufRoom() == 0usize {
@@ -583,7 +814,7 @@ pub struct Shared is Move, Sendable {
   pub fn holdSends(self: &, h: Handle, on: bool) {
     #if #os == .windows {return;} #else {
     if !self.lock(h) {return;}
-    (*self.entry(h.index)).hold = if on {1u32} else {0u32};
+    (*self.entry(h.index)).hold = if on {1u8} else {0u8};
     self.unlock(h);
     }
   }
@@ -600,7 +831,7 @@ pub struct Shared is Move, Sendable {
     let h = Handle(index, gen);
     if !self.lock(h) {return;}
     let e = self.entry(index);
-    if (*e).worker != 0u32 && (*e).closing == 0u32 {
+    if (*e).worker != 0u8 && (*e).closing == 0u8 {
       if (events & (epollIn | epollErr | epollHup | epollRdHup)) != 0u32 {self.drainWaits(e, true, out);}
       if (events & (epollOut | epollErr | epollHup)) != 0u32 {self.drainWaits(e, false, out);}
     }
@@ -656,11 +887,16 @@ pub struct Shared is Move, Sendable {
     r.dequeued = Instant.now();
     // Started and not yet listed: the bytes are stored, and the issuer answers it (the swap decides who)
     r.stashBytes = bytes;
-    if swapState(r, usStarted, usCompleted) {return;}
+    if swapState(r, usStarted, usCompleted) {
+      self.kernelGave(h.index);
+      return;
+    }
     if self.lock(h) {
       unlistWait(self.entry(h.index), p);
       self.unlock(h);
     }
+    // Counted on the entry by index, closed or not: the last of a retired one gives its index back
+    self.kernelGave(h.index);
     self.finishCompleted(p, bytes);
     out.push(p);
     } #else {}
@@ -713,9 +949,9 @@ pub struct Shared is Move, Sendable {
     #if #os == .windows {
     let r = p as &mut OpCore;
     let e = self.entry(r.handle.index);
-    if e as usize == 0usize || (*e).worker == 0u32 || (*e).skip == 0u32 {return issueNot;}
+    if e as usize == 0usize || (*e).worker == 0u8 || (*e).skip == 0u8 {return issueNot;}
     noteCancels(e, r);
-    winIssue(p, (*e).raw, Instant.now(), true, true)
+    self.winStart(e, r.handle.index, p, Instant.now(), true)
     } #else {issueNot}
   }
 
@@ -919,34 +1155,9 @@ fn makeShared() Shared {
   (*s).dir = d;
   (*s).cont = c;
   (*s).holders = 1u64;
+  (*s).freeHead = noEntry;
   sharedLive.add(1u32);
   Shared(s as usize)
-}
-
-// Cell i published for generation gen, on the Loop's thread (the only writer of
-// the directory and of an entry's fields): its fields first, then its
-// generation, released. A cell no chunk could be made for stays unpublished,
-// and its operations go the Loop's way
-fn publishEntry(sh: &Shared, i: u32, gen: u32, raw: usize, kind: u32, skip: u32, worker: u32) {
-  let ci = i / shChunk;
-  if ci >= shChunks {return;}
-  let slot = (*(sh.at as *Slab)).dir + usize.from(ci);
-  var c = mem.atomicLoad[usize](slot, MemOrder.Relaxed);
-  if c == 0usize {
-    c = libc.calloc(usize.from(shChunk), mem.sizeof[SEntry]()) as usize;
-    if c == 0usize {return;}
-    mem.atomicStore[usize](slot, c, MemOrder.Release);
-  }
-  let e = (c as *SEntry) + usize.from(i % shChunk);
-  (*e).raw = raw;
-  (*e).kind = kind;
-  (*e).skip = skip;
-  (*e).worker = worker;
-  (*e).hold = 0u32;
-  (*e).rwait = null;
-  (*e).swait = null;
-  (*e).closing = 0u32;
-  mem.atomicStore[u32](&(*e).gen as *u32, gen, MemOrder.Release);
 }
 
 // The Loop's own port, kept in the table for the workers that forward a connect's completion to it
@@ -959,19 +1170,30 @@ fn setLoopPort(sh: &Shared, port: usize) {
 fn markWorkerEntry(sh: &Shared, i: u32) {
   let e = sh.entry(i);
   if e as usize == 0usize {return;}
-  (*e).worker = 1u32;
+  (*e).worker = 1u8;
 }
 
-// Cell i unpublished, under its lock: a thread issuing on it has finished
-// (and queued what follows) before this returns, and none starts after. The
-// records waiting worker-side on it (UDP ON THE WORKER PORT) leave its lists
-// with it: the first of them, chained on 'hnext' (receives, then sends), is
-// answered, or let go, by the caller; null when none waits
-fn unpublishEntry(sh: &Shared, i: u32) *OpCore {
-  let e = sh.entry(i);
+// The Loop's handle h unpublished and retired, under its lock: a thread issuing
+// on it has finished (and queued what follows) before this returns, and none
+// starts after. What waits worker-side on it is answered, or let go, by the
+// caller (takeDown's chain; null when none waits). The index goes back at once,
+// or when the kernel has given back what it holds of it (INDICES); the OS
+// handle is still the caller's to close
+fn retireEntry(sh: &Shared, h: Handle) *OpCore {
+  let e = sh.entry(h.index);
   if e as usize == 0usize {return null;}
-  if mem.atomicLoad[u32](&(*e).gen as *u32, MemOrder.Relaxed) == 0u32 {return null;}
+  if mem.atomicLoad[u32](&(*e).gen as *u32, MemOrder.Relaxed) != h.gen {return null;}
   sh.acquire(e);
+  let head = takeDown(e);
+  sh.retire(h);
+  sh.release(e);
+  head
+}
+
+// e unpublished, held exclusive: its generation cleared, and the records
+// waiting worker-side on it (UDP ON THE WORKER PORT) taken off its lists: the
+// first of them, chained on 'hnext' (receives, then sends), or null
+fn takeDown(e: *SEntry) *OpCore {
   mem.atomicStore[u32](&(*e).gen as *u32, 0u32, MemOrder.Release);
   var head = (*e).rwait;
   var last = head;
@@ -983,14 +1205,13 @@ fn unpublishEntry(sh: &Shared, i: u32) *OpCore {
   }
   (*e).rwait = null;
   (*e).swait = null;
-  (*e).worker = 0u32;
+  (*e).worker = 0u8;
   var q = head;
   while q as usize != 0usize {
     (*q).side = onNone;
     (*q).hprev = null;
     q = (*q).hnext;
   }
-  sh.release(e);
   head
 }
 

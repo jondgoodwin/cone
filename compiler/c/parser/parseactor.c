@@ -214,6 +214,44 @@ static int parseActorTextHas(char *from, char *to, char *word) {
 
 // ---- 'async fn' ----------------------------------------------------------------
 
+static int parseActorIdentChar(char c) {
+    return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+}
+
+// Is the 'async' the lexer is on the first word of an async generator's header,
+// 'async fn name(..) yields T'? Asked by reading ahead for a 'yields' before the
+// body or the ';', outside the header's brackets
+int parseAsyncGenAhead() {
+    if (!lexNextIsWord("fn"))
+        return 0;
+    int depth = 0;
+    for (char *p = lex->tokp; *p; ++p) {
+        if (p[0] == '/' && p[1] == '/') {
+            while (p[1] && p[1] != '\n')
+                ++p;
+        }
+        else if (p[0] == '/' && p[1] == '*') {
+            while (p[1] && !(p[0] == '*' && p[1] == '/'))
+                ++p;
+        }
+        else if (*p == '"') {
+            while (p[1] && p[1] != '"' && p[1] != '\n')
+                p += p[1] == '\\' && p[2] ? 2 : 1;
+            if (p[1])
+                ++p;
+        }
+        else if (*p == '(' || *p == '[')
+            ++depth;
+        else if (*p == ')' || *p == ']')
+            --depth;
+        else if (depth <= 0 && (*p == '{' || *p == ';' || *p == '}'))
+            return 0;
+        else if (depth <= 0 && strncmp(p, "yields", 6) == 0 && !parseActorIdentChar(p[-1]) && !parseActorIdentChar(p[6]))
+            return 1;
+    }
+    return 0;
+}
+
 // Pass over a declaration that will not be read: up to its ';', or through its
 // '{ ... }', whichever comes first
 static void parseBehaviourSkip() {
@@ -680,6 +718,41 @@ static void parseActorBind(ModuleNode *mod, Name *name, INode *dcl, uint16_t fla
     modAddNamedNode(mod, name, (INode *)alias);
 }
 
+// What generation calls for a split method's seams, and the types an 'await'
+// asks about, which no source names
+static void parseActorRuntimeFind(ModuleNode *actorsmod) {
+    for (int i = 0; i < ActorRtCount; ++i) {
+        INode *fn = namespaceFind(&actorsmod->namespace, nametblFind(actorRuntimeNames[i], strlen(actorRuntimeNames[i])));
+        actorRuntime[i] = fn && fn->tag == FnDclTag ? (FnDclNode *)fn : NULL;
+    }
+    // What an 'await' on an operation awaits (ir/exp/await.c, awaitOperation)
+    INode *awaitable = namespaceFind(&actorsmod->namespace, nametblFind("Awaitable", 9));
+    actorAwaitable = awaitable && awaitable->tag == StructTag ? (StructNode *)awaitable : NULL;
+    // A behaviour's future, which a call whose value is used gives, and an
+    // 'await' may wait for (actorFutureCall, awaitFuture)
+    INode *future = namespaceFind(&actorsmod->namespace, nametblFind("Future", 6));
+    actorFuture = future && future->tag == StructTag ? (StructNode *)future : NULL;
+}
+
+// The actors package an async generator's module imports, bound under 'bound', a
+// name of the generator's own, so that an actor declared later in the module
+// binds what it needs as it would have: 0, reported, where it is not there
+int parseActorForGenerator(ParseState *parse, INode *at, Name *bound) {
+    ModuleNode *mod = parse->mod;
+    if (namespaceFind(&mod->namespace, bound))
+        return 1;
+    ModuleNode *actorsmod = parseActorFindImport(mod->imports, "actors");
+    if (actorsmod == NULL || namespaceFind(&actorsmod->namespace, nametblFind("AsyncIterator", 13)) == NULL) {
+        errorMsgNode(at, ErrorActorRuntime,
+            "An async generator runs on the actors package, which module %s does not import: write 'import actors;' after the 'mod' line.",
+            &mod->namesym->namestr);
+        return 0;
+    }
+    parseActorBind(mod, bound, (INode *)actorsmod, FlagImportName);
+    parseActorRuntimeFind(actorsmod);
+    return 1;
+}
+
 // The actors package this module imports, and what the generated text needs of
 // it, bound once per module: 0 where it is not there, 1 where the module's
 // first actor bound it already, 2 where it is bound now and the helper all its
@@ -740,18 +813,7 @@ static int parseActorRuntime(ParseState *parse, StructNode *at, Name *actorname,
     parseActorBind(mod, genShared[GenSendable], (INode *)sendableTrait, 0);
     parseActorBind(mod, genShared[GenMem], memdcl, 0);
 
-    // What generation calls for a split method's seams, which no source names
-    for (int i = 0; i < ActorRtCount; ++i) {
-        INode *fn = namespaceFind(&actorsmod->namespace, nametblFind(actorRuntimeNames[i], strlen(actorRuntimeNames[i])));
-        actorRuntime[i] = fn && fn->tag == FnDclTag ? (FnDclNode *)fn : NULL;
-    }
-    // What an 'await' on an operation awaits (ir/exp/await.c, awaitOperation)
-    INode *awaitable = namespaceFind(&actorsmod->namespace, nametblFind("Awaitable", 9));
-    actorAwaitable = awaitable && awaitable->tag == StructTag ? (StructNode *)awaitable : NULL;
-    // A behaviour's future, which a call whose value is used gives, and an
-    // 'await' may wait for (actorFutureCall, awaitFuture)
-    INode *future = namespaceFind(&actorsmod->namespace, nametblFind("Future", 6));
-    actorFuture = future && future->tag == StructTag ? (StructNode *)future : NULL;
+    parseActorRuntimeFind(actorsmod);
 
     // The dispatch function moves each argument out of the message where it
     // lies in its node, which is then freed without being finalized: so every

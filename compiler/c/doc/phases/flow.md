@@ -3067,6 +3067,16 @@ when the walk has ended (`pwGenFrameJudge`), over the facts joined from every wa
 each seam and by the test generation's frame plan makes (`genlGenPlan`). A generator's
 parameters and its receiver are declared fields of the struct, and are not refused.
 
+A two-way generator's `next` parameter is brought afresh by the call that resumes each
+`yield`, so both walks treat it as whole after the seam (`FlowState.stepin`, `pwYield`):
+the refill the parser wrote there reads it, whatever the pass before moved.
+
+Whether a generator may cross threads asks the frame as well as the fields:
+`itypeStructThreadBound` reads the kept variables (`yieldFrameVars`, the seam facts
+`yieldFrameKeeps` selects) once the step has been walked (`GenInfo.flowed`). Before
+that the answer is not settled, so a generic's `Sendable` bound and a message's check
+are judged at the end of type check.
+
 What the value hands out carries, apart from the loans of the generator's own
 ground, goes to a stand-in for the generator's caller (`pwYieldCaller`, a
 temporary-named variable of scope 2 that nothing ends, made once per walk), which

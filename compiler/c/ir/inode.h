@@ -430,6 +430,8 @@ enum NodeTags {
 // value is what the store left in the place, which still holds it, as an
 // assignment's value is: of a move type, it is no temporary (flowIsTemp)
 #define FlagOpAssgnBlk 0x1000       // Block: a rewritten compound assignment
+// With FlagEach, 'await each': the cursor is an async generator, each 'next' awaited
+#define FlagEachAwait 0x2000        // Block: an 'await each'
 #define FlagBreakAimed 0x0001       // Break: built with its loop in 'block', which name resolution keeps
 
 #define FlagSuffix    0x0001        // Borrow: part of a borrow chain
