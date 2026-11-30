@@ -9,6 +9,7 @@
 mod shutdownwithdraw;
 
 import testing use *;
+import actors;
 import time use Duration;
 import cancelgroups use CancelGroup;
 
@@ -52,7 +53,7 @@ actor Waiter {
   }
 }
 
-fn spawn(group: &CancelGroup, count: u64) {
+fn startWaiters(group: &CancelGroup, count: u64) {
   var i = 0u64;
   while i < count {
     // the Waiter's handle goes with this turn of the loop: only its wait holds it
@@ -64,7 +65,7 @@ fn spawn(group: &CancelGroup, count: u64) {
   }
 }
 
-fn spawnTwice(group: &CancelGroup, count: u64) {
+fn startTwice(group: &CancelGroup, count: u64) {
   var i = 0u64;
   while i < count {
     let w = Waiter(Mark(1u64));
@@ -75,7 +76,7 @@ fn spawnTwice(group: &CancelGroup, count: u64) {
   }
 }
 
-fn spawnPlain() {
+fn startPlain() {
   let w = Waiter(Mark(1u64));
   w.plain();
 }
@@ -92,10 +93,10 @@ fn settled(total: u64) {
 
 fn main() i32 {
   initAll();
-  spawnPlain();
+  startPlain();
 
   let parked = CancelGroup.make();
-  spawn(&parked, 10000u64);
+  startWaiters(&parked, 10000u64);
   actors.waitQuiet();
   expectUInt(u64.from(actors.liveFutures()), 10000u64, "all parked");
   expectUInt(finalized.load(), 0u64, "and held by their waits");
@@ -103,14 +104,14 @@ fn main() i32 {
   settled(10000u64);
 
   let racing = CancelGroup.make();
-  spawn(&racing, 10000u64);
+  startWaiters(&racing, 10000u64);
   racing.cancel();
   // an actor that had not run by the cancel takes the group's answer without
   // starting a wait
   settled(20000u64);
 
   let nested = CancelGroup.make();
-  spawnTwice(&nested, 100u64);
+  startTwice(&nested, 100u64);
   actors.waitQuiet();
   nested.cancel();
   settled(20100u64);
