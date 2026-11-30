@@ -716,6 +716,17 @@ void fnDclBodyCheck(TypeCheckState *pstate, FnDclNode *fnnode, int errorsOnEntry
     // flow analysis relies on the types that check was supposed to establish.
     if (errors != errorsOnEntry || errorsPassedOver != passedOverOnEntry)
         return;
+    // A two-way generator keeps each input across its 'yield's as it keeps any
+    // local, and a borrow one brought would outlive the call that lent it
+    GenInfo *twoway = yieldAny() ? yieldGenOf(fnnode) : NULL;
+    if (twoway && twoway->twoway) {
+        VarDclNode *in = (VarDclNode *)nodesGet(((FnSigNode *)fnnode->vtype)->parms, 1);
+        if (itypeCarriesBorrow(in->vtype)) {
+            errorMsgNode((INode *)fnnode, ErrorGenForm,
+                "A two-way generator's step parameter cannot hold a borrow: the generator keeps each input across its 'yield's, past the call of 'next' that lent it. Pass a value it owns.");
+            return;
+        }
+    }
     FlowState fstate;
     // Flow asks whether a 'var' global is another way to what a borrow points into,
     // of the globals type checked so far (reshape.h). So the globals this function
@@ -727,6 +738,8 @@ void fnDclBodyCheck(TypeCheckState *pstate, FnDclNode *fnnode, int errorsOnEntry
     errorsOnEntry += errors - errorsBefore;
     flowStateInit(&fstate, (FnSigNode *)fnnode->vtype);
     fstate.intrinsic = (fnnode->dclinfo.facts & DclIntrinsic) != 0;
+    if (twoway && twoway->twoway)
+        fstate.stepin = (VarDclNode *)nodesGet(((FnSigNode *)fnnode->vtype)->parms, 1);
     // An init's 'self: &new' holds no value until '*self = value' fills it
     VarDclNode *newself = fnDclIsInit(fnnode) ? (VarDclNode *)nodesGet(((FnSigNode *)fnnode->vtype)->parms, 0) : NULL;
     if (newself)
@@ -804,14 +817,20 @@ void fnDclBodyCheck(TypeCheckState *pstate, FnDclNode *fnnode, int errorsOnEntry
     // The seams every rule accepted: a message's are split, where the split is
     // built (generation makes its halves); any other is reported not built
     // yet where it stands, with what its continuation would carry
-    if (seams && errors == errorsOnEntry)
-        awaitSplitOrReport(fnnode, fstate.awaits);
+    // An async generator's are seams of its own state machine, not split
+    if (seams && errors == errorsOnEntry) {
+        GenInfo *gen = yieldAny() ? yieldGenOf(fnnode) : NULL;
+        if (gen && gen->isasync)
+            awaitGenCheck(fnnode, fstate.awaits);
+        else
+            awaitSplitOrReport(fnnode, fstate.awaits);
+    }
     // A generator's seams, numbered and kept for generation (the walk noted
     // what each variable does at each)
     if (yieldAny() && errors == errorsOnEntry) {
         GenInfo *geninfo = yieldGenOf(fnnode);
         if (geninfo)
-            yieldSplitRegister(geninfo, fstate.yields);
+            yieldSplitRegister(geninfo, fstate.yields, geninfo->isasync ? fstate.awaits : NULL);
     }
     if (timerFine)
         timerBegin(svTimer);

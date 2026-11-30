@@ -1065,6 +1065,24 @@ static int itypeStructThreadBound(StructNode *type) {
                 break;
             }
         }
+        // A generator also holds what its frame keeps across a 'yield', which
+        // is known once its step is walked: until then it is not settled, and
+        // is asked again at the end of type check (genericSendableCheckAll,
+        // actorCheckAll)
+        GenInfo *gen = !bound && yieldAny() ? yieldGenOfStruct((INode *)type) : NULL;
+        if (gen) {
+            Nodes *vars = yieldFrameVars(gen);
+            if (vars == NULL)
+                itypeBoundProvisional = 1;
+            else {
+                for (nodesFor(vars, cnt, nodesp)) {
+                    if (itypeThreadBoundAt(((VarDclNode *)*nodesp)->vtype)) {
+                        bound = 1;
+                        break;
+                    }
+                }
+            }
+        }
         // An enum holds whichever of its variants the value is
         if (!bound && type->derived) {
             for (nodesFor(type->derived, cnt, nodesp)) {
@@ -1355,6 +1373,21 @@ static INode *itypeThreadBoundCulprit(INode *type, char *path, size_t size,
             if (culprit)
                 return culprit;
             path[used] = '\0';
+        }
+        // What a generator's frame keeps, named by the local that holds it
+        GenInfo *gen = yieldAny() ? yieldGenOfStruct((INode *)strnode) : NULL;
+        Nodes *kept = gen ? yieldFrameVars(gen) : NULL;
+        if (kept) {
+            for (nodesFor(kept, cnt, nodesp)) {
+                VarDclNode *var = (VarDclNode *)*nodesp;
+                if (!itypeThreadBoundHow(var->vtype, NULL, itypeStaticHow))
+                    continue;
+                snprintf(path + used, size - used, "'s local '%s' (kept across a 'yield')", &var->namesym->namestr);
+                INode *culprit = itypeThreadBoundCulprit(var->vtype, path, size, seen, nseen);
+                if (culprit)
+                    return culprit;
+                path[used] = '\0';
+            }
         }
         // An enum's variant is named by itself
         if (strnode->derived) {
