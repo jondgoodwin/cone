@@ -6151,6 +6151,7 @@ fn @initpure init() {
   shutPhase = Atomic[u32].of(0u32);
   shutLock = sync.Mutex.make();
   shutWaits = Atomic[usize].of(0usize);
+  answersHoldMs = Atomic[i64].of(0i64);
   startOnce = sync.Once.make();
   envOnce = sync.Once.make();
   floorBytes = Atomic[usize].of(defaultFloor);
@@ -6589,6 +6590,7 @@ pub fn requestShutdown() {
   }
   shutLock.unlock();
   if first {
+    answersHold();
     while list as usize != 0usize {
       let next = (*list).next;
       var rp = mem.readRaw[Reply](&(*list).reply as *Reply);
@@ -6634,6 +6636,23 @@ pub fn waitForShutdown(grace: time.Duration) bool {
     sync.futexWait(&shutPhase, phase);
   }
   waitUntilIdleFor(grace)
+}
+
+// TEST-ONLY seam (row 863), not for programs (public only because Cone has no test-only visibility): the next
+// first request is held for 'ms' milliseconds once it is marked and before it answers any wait, as a requester
+// descheduled there would be, once
+let answersHoldMs: Atomic[i64];
+
+pub fn testHoldAnswers(ms: i64) {
+  answersHoldMs.store(ms);
+}
+
+fn answersHold() {
+  let ms = answersHoldMs.load();
+  if ms != 0i64 {
+    answersHoldMs.store(0i64);
+    thread.sleep(time.Duration.fromMillis(ms));
+  }
 }
 
 // A wait's start: parked in the list, or, the request made, answered at once
