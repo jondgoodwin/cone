@@ -217,6 +217,16 @@ class CongoError(Exception):
     """A failure Congo reports as one message and exit status 1."""
 
 
+class MissingLibrary(CongoError):
+    """A link that failed because this machine lacks a C library, or its DLL,
+    that a package of the build links. build and run report it as any failure;
+    test skips the program, saying 'needs', and counts it skipped."""
+
+    def __init__(self, message: str, needs: str):
+        super().__init__(message)
+        self.needs = needs
+
+
 def say(verb: str, rest: str) -> None:
     """One progress line, Cargo's shape: a right-aligned verb, then what."""
     print(f"{verb:>12} {rest}", flush=True)
@@ -249,6 +259,7 @@ class Package:
     gpu: bool = False     # [package] targets names "gpu": it may be compiled for the GPU
     quiet: list[str] = field(default_factory=list)       # [package] quiet: tests run alone, last
     os: list[str] = field(default_factory=lambda: list(DEFAULT_OS))  # [package] os: the systems it claims
+    reaches: list[str] = field(default_factory=list)  # [package] reaches: the heavy packages its library may reach
 
     @property
     def hand_include(self) -> Path:
@@ -278,6 +289,30 @@ LIBRARY_SUFFIXES = (".lib", ".a", ".so", ".dylib", ".dll")
 LINK_KEYS = ("libraries", "paths", "runtime")
 LINK_SYSTEMS = ("windows", "linux", "macos")
 DEFAULT_OS = ("windows", "linux")      # [package] os where it is not written
+# The libraries every system has. A package linking any other is heavy
+# (tools/platforms/package_platforms.py) and a machine may lack it, where test
+# skips what needs it; one of these missing is a broken toolchain
+OS_LIBRARIES = frozenset("ws2_32 ntdll advapi32 shell32 synchronization crypt32 dl".split())
+# How each linker names a library it could not find
+MISSING_LIBRARY_RES = (
+    re.compile(r"cannot open (?:input )?file '([^']+)\.lib'", re.I),   # link.exe, LNK1181 and LNK1104
+    re.compile(r"cannot find -l([\w+-]+(?:\.[\w+-]+)*)"),             # GNU ld and gold
+    re.compile(r"unable to find library -l([\w+-]+(?:\.[\w+-]+)*)"),  # lld
+    re.compile(r"library not found for -l([\w+-]+(?:\.[\w+-]+)*)"),   # Apple ld, older
+    re.compile(r"library '([\w+.-]+)' not found"),                    # Apple ld
+)
+
+
+def missing_library(said: str, packages: list["Package"]) -> tuple[str, str] | None:
+    """The package and library of a link that failed for want of a library, not
+    one of OS_LIBRARIES, that a package of the build names: the first package
+    that names it, the packages given dependencies first. None otherwise."""
+    absent = {Path(name).name.lower() for rx in MISSING_LIBRARY_RES for name in rx.findall(said)}
+    for pkg in packages:
+        for lib in pkg.libraries:
+            if lib.lower() in absent and lib.lower() not in OS_LIBRARIES:
+                return pkg.name, lib
+    return None
 
 
 def read_link_keys(path: Path, table: dict,
@@ -364,9 +399,9 @@ def read_manifest(path: Path) -> Package:
         raise CongoError(f"{path}: the manifest needs a [package] table with name,"
                          " version and output")
     for key in table:
-        if key not in ("name", "version", "output", "targets", "quiet", "os"):
+        if key not in ("name", "version", "output", "targets", "quiet", "os", "reaches"):
             raise CongoError(f"{path}: '{key}' is not a [package] key; the keys are"
-                             " name, version, output, targets, quiet and os")
+                             " name, version, output, targets, quiet, os and reaches")
     name, version, output = table.get("name"), table.get("version"), table.get("output")
     if not isinstance(name, str) or not NAME_RE.match(name):
         raise CongoError(f"{path}: [package] name must be a Cone name, such as \"hello\"")
@@ -388,12 +423,17 @@ def read_manifest(path: Path) -> Package:
         raise CongoError(f"{path}: [package] os must be a list of the systems the package"
                          " runs on, from \"windows\", \"linux\" and \"macos\", such as"
                          " [\"windows\"]")
+    reaches = table.get("reaches", [])
+    if not isinstance(reaches, list) or not all(isinstance(r, str) and NAME_RE.match(r)
+                                                for r in reaches):
+        raise CongoError(f"{path}: [package] reaches must be a list of package names, such as"
+                         " [\"sdl\"]")
     libraries, link_paths, runtime = (read_link(path, data["link"]) if "link" in data
                                       else ([], [], []))
     root = path.parent.resolve()
     return Package(name, version, output, root, root / "src" / f"{name}.cone",
                    libraries=libraries, link_paths=link_paths, runtime=runtime, gpu=gpu,
-                   quiet=list(quiet), os=list(systems))
+                   quiet=list(quiet), os=list(systems), reaches=list(reaches))
 
 
 def read_targets(path: Path, targets: object, output: str) -> bool:
@@ -2708,11 +2748,15 @@ class Session:
                     for name in u.pkg.runtime:
                         if name not in runtime:
                             runtime[name] = find_runtime(name, u.pkg, folders, paths)
-            except CongoError:
+            except CongoError as exc:
                 try:
                     exe.unlink(missing_ok=True)
                 except OSError:
                     pass
+                # u is the package whose DLL was not found
+                if any(lib.lower() not in OS_LIBRARIES for lib in u.pkg.libraries):
+                    raise MissingLibrary(str(exc), f"needs {u.pkg.name}: {name}.dll is not"
+                                         " found") from None
                 raise
         linked = [objs[-1], *reversed(objs[:-1])]
         if LTO[0]:
@@ -2750,7 +2794,12 @@ class Session:
                     f" folders [link] paths names, then in {where}" if named else "")
             if "ngtcp2" in said:
                 hint += NGTCP2_HINT
-            raise CongoError(f"link failed:\n{' '.join(command)}\n{said}{hint}{again}")
+            failed = f"link failed:\n{' '.join(command)}\n{said}{hint}{again}"
+            absent = missing_library(said, [u.pkg for u in order])
+            if absent is not None:
+                raise MissingLibrary(failed, f"needs {absent[0]}: library {absent[1]} is not"
+                                     " found")
+            raise CongoError(failed)
         for name, source in runtime.items():
             if copy_runtime(source, exe.parent, name) and announce:
                 say("Copying", shown(source))
@@ -3592,6 +3641,7 @@ class Tally:
     unrun: list[str] = field(default_factory=list)  # why each test that skipped itself ran no checks
     built: int = 0
     unbuilt: int = 0
+    absent: list[str] = field(default_factory=list)  # why each example skipped was not built
     broken: int = 0       # packages that did not build, so nothing of theirs ran
     failures: list[str] = field(default_factory=list)
 
@@ -3602,6 +3652,7 @@ class Tally:
         self.unrun += other.unrun
         self.built += other.built
         self.unbuilt += other.unbuilt
+        self.absent += other.absent
         self.broken += other.broken
         self.failures += other.failures
 
@@ -3620,8 +3671,10 @@ class Tally:
         if self.unrun:
             # Each reason once, in the order first met
             text += f", {len(self.unrun)} skipped ({'; '.join(dict.fromkeys(self.unrun))})"
-        text += (f"; {count(self.built + self.unbuilt, 'example')}:"
+        text += (f"; {count(self.built + self.unbuilt + len(self.absent), 'example')}:"
                  f" {self.built} built, {self.unbuilt} failed to build")
+        if self.absent:
+            text += f", {len(self.absent)} skipped ({'; '.join(dict.fromkeys(self.absent))})"
         if self.broken:
             text += f"; {count(self.broken, 'package')} did not build"
         return text
@@ -4350,7 +4403,10 @@ def run_program(exe: Path, cwd: Path, timeout: float, label: str = "",
 def run_test(session: Session, file: Path, bless: bool, pkg: Package | None = None) -> tuple[bool | None, str]:
     """Build, run and compare one test program: (passed, what to show)."""
     into = session.out / TESTS / file.stem
-    exe = build_program(session, file, into)
+    try:
+        exe = build_program(session, file, into)
+    except MissingLibrary as exc:
+        return None, exc.needs
     # Run in its own build folder, so a file it writes by a relative name
     # lands there and not in the package's source
     limit = test_timeout(file)
@@ -4577,6 +4633,10 @@ def run_package(pkg: Package, session: Session, mode: str, name_filter: str | No
         try:
             build_program(session, file, session.out / EXAMPLES / file.stem)
             passed, detail = True, ""
+        except MissingLibrary as exc:
+            print(f"     example {file.stem} ... skipped ({exc.needs})", flush=True)
+            tally.absent.append(exc.needs)
+            continue
         except CongoError as exc:
             passed, detail = False, str(exc)
         print(f"     example {file.stem} ... {'built' if passed else 'FAILED to build'}",
@@ -4755,7 +4815,8 @@ def cmd_test(args: argparse.Namespace) -> int:
             print(f"     {pkg.name}:", flush=True)
             run_one_test(pkg, session, file, mode, args.bless, total)
     if args.name is not None and not (total.passed + total.failed + total.skipped + len(total.unrun)
-                                      + total.built + total.unbuilt + total.broken):
+                                      + total.built + total.unbuilt + len(total.absent)
+                                      + total.broken):
         raise CongoError(f"no test or example has '{args.name}' in its name")
     if len(manifests) > 1:
         say("Result", f"{len(manifests)} packages: {total.summary()}")

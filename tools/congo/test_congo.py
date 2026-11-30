@@ -1622,7 +1622,7 @@ class Scenarios(unittest.TestCase):
         write(pkg / "congo.toml", head + '[package.x]\nk = 1\n')
         run = self.congo("build", cwd=pkg, ok=False)
         self.assertIn("'x' is not a [package] key; the keys are name, version, output,"
-                      " targets, quiet and os", run.stderr)
+                      " targets, quiet, os and reaches", run.stderr)
 
     def test_the_prelude_rests_on_libc(self):
         # core imports libc, a C package the compiler gives no prelude, so libc
@@ -2749,6 +2749,76 @@ class Testing(unittest.TestCase):
         self.assertIn("2 packages: 1 test: 0 passed, 0 failed, 1 skipped (debug only);"
                       " 0 examples: 0 built, 0 failed to build", run.stdout)
 
+    def test_a_program_whose_library_is_missing_is_skipped(self):
+        # A test or example that links a library this machine lacks is skipped,
+        # saying which package needs it, and counted neither passed nor failed;
+        # the rest run. build and run fail as before
+        packages = self.root / "cpkgs"
+        heavy = packages / "heavy"
+        head = '[package]\nname = "heavy"\nversion = "0.1.0"\noutput = "library"\n'
+        write(heavy / "congo.toml", head + '[link]\nlibraries = ["nosuchlib"]\n')
+        write(heavy / "src" / "heavy.cone", "mod @c heavy;\n\npub extern fn nosuch() i32;\n")
+        write(self.root / "home" / "config.toml",
+              f'[registry]\nfolders = ["{packages.as_posix()}"]\n')
+        pkg = packages / "light"
+        write(pkg / "congo.toml", '[package]\nname = "light"\nversion = "0.1.0"\n'
+                                  'output = "library"\nreaches = []\n')
+        write(pkg / "src" / "light.cone", "mod light;\n\npub fn one() i32 { 1i32 }\n")
+        plain = "mod {0};\n\nimport light;\n\nfn main() i32 {{ light.one() - 1i32 }}\n"
+        needs = ("mod {0};\n\nimport light;\nimport heavy;\n\n"
+                 "fn main() i32 {{ heavy.nosuch() + light.one() }}\n")
+        write(pkg / "tests" / "plain.cone", plain.format("plain"))
+        write(pkg / "tests" / "plain.out", "")
+        write(pkg / "tests" / "needs.cone", needs.format("needs"))
+        write(pkg / "tests" / "needs.out", "")
+        write(pkg / "examples" / "show.cone", plain.format("show"))
+        write(pkg / "examples" / "demo.cone", needs.format("demo"))
+        why = "needs heavy: library nosuchlib is not found"
+        run = self.congo("test", cwd=pkg)
+        self.assertIn("test plain ... ok", run.stdout)
+        self.assertIn(f"test needs ... skipped ({why})", run.stdout)
+        self.assertIn(f"example demo ... skipped ({why})", run.stdout)
+        self.assertIn(f"light: 2 tests: 1 passed, 0 failed, 1 skipped ({why}); 2 examples: 1"
+                      f" built, 0 failed to build, 1 skipped ({why})", run.stdout)
+        # A filter that matches only a skipped example still matches
+        run = self.congo("test", "demo", cwd=pkg)
+        self.assertIn("1 skipped", run.stdout)
+        run = self.congo("run", "examples/demo.cone", cwd=pkg, ok=False)
+        self.assertIn("link failed", run.stderr)
+        # A DLL that is nowhere, of a package that links a library, the same
+        if IS_WINDOWS:
+            write(heavy / "congo.toml", head + '[link]\nlibraries = ["nosuchlib"]\n'
+                                               'runtime = ["nosuchdll"]\n')
+            run = self.congo("test", "needs", cwd=pkg)
+            self.assertIn("test needs ... skipped (needs heavy: nosuchdll.dll is not found)",
+                          run.stdout)
+        # reaches is a list of package names
+        write(pkg / "congo.toml", '[package]\nname = "light"\nversion = "0.1.0"\n'
+                                  'output = "library"\nreaches = "heavy"\n')
+        run = self.congo("build", cwd=pkg, ok=False)
+        self.assertIn("[package] reaches must be a list of package names", run.stderr)
+
+    @unittest.skipIf(CONGO_EXE, "congo.py's own function")
+    def test_each_linker_names_a_missing_library(self):
+        packages = [congo.Package(name, None, "library", Path("."), Path("."), libraries=libs)
+                    for name, libs in (("tls", ["ssl", "crypto"]), ("sdl", ["SDL3"]),
+                                       ("sync", ["synchronization"]))]
+        for said, found in (
+                ("LINK : fatal error LNK1181: cannot open input file 'SDL3.lib'", "sdl"),
+                ("LINK : fatal error LNK1104: cannot open file 'sdl3.lib'", "sdl"),
+                ("/usr/bin/ld: cannot find -lssl: No such file or directory", "tls"),
+                ("/usr/bin/ld.gold: error: cannot find -lSDL3\n", "sdl"),
+                ("ld.lld: error: unable to find library -lcrypto", "tls"),
+                ("ld: library 'SDL3' not found", "sdl"),
+                ("ld: library not found for -lSDL3", "sdl"),
+                # not a package's, the system's own, or only the start of a name
+                ("cannot open input file 'msvcrt.lib'", None),
+                ("cannot open input file 'synchronization.lib'", None),
+                ("/usr/bin/ld: cannot find -lssl3: No such file or directory", None),
+                ("unresolved external symbol SDL_Init", None)):
+            got = congo.missing_library(said, packages)
+            self.assertEqual(got and got[0], found, said)
+
     def test_a_test_that_skips_itself(self):
         # A test that exits with 77 (testing.skip) ran no checks: it is reported
         # as skipped with the last line it printed, nothing is compared or
@@ -3179,7 +3249,7 @@ class GpuKernels(unittest.TestCase):
             self.assertIn(said, run.stderr, targets)
         write(pkg / "congo.toml", head + 'colour = "red"\n')
         self.assertIn("'colour' is not a [package] key; the keys are name, version, output,"
-                      " targets, quiet and os", self.congo("build", cwd=pkg, ok=False).stderr)
+                      " targets, quiet, os and reaches", self.congo("build", cwd=pkg, ok=False).stderr)
         # A program has no kernels to build: they go in a library it imports
         write(pkg / "congo.toml", '[package]\nname = "lib1"\nversion = "0.1.0"\n'
                                   'output = "executable"\ntargets = ["native", "gpu"]\n')
