@@ -496,8 +496,13 @@ this is the part most worth internalizing:
 | `MayRead` (`ro`, `imm`) | covariant |
 | `MayWrite` | contravariant |
 | both (`mut`, `uni`, `mut1`) | **invariant** |
+| a lock permission (`permIsLock`) | **invariant** |
 
-So `&mut T` is invariant in `T` while `&ro T` is covariant.
+So `&mut T` is invariant in `T` while `&ro T` is covariant. A lock permission's
+own flags say neither read nor write, since its reference reaches no value, but
+a borrow through it may write, so `Rc[Rwcell, T]` is invariant in `T`: no
+coercion makes an owner of a variant, of a type or of what it holds into one of
+another.
 
 **A variant to its `@unsized` enum is covariant under `mut` and `uni`
 too** (`refWidensToUnsizedEnum`, asked by the invariant arm). The rule under

@@ -245,26 +245,39 @@ asked, so `(r as *T) as Uni[T]` still compiles and waits for `trust`. A library
 that has a block and no owner of it uses `mem.uniArrayFromParts`
 (collections' two `freeze`s).
 
-**A written `as` that makes a writing borrow takes only what the reference
-converts to where it is written** (`castRefWriteCheck`; the target is a borrow
-whose permission has `MayWrite`, so `&mut`, `&uni`, `&mut1`). It is asked last,
-only where no check before it reported (a brand's among them), and only for a
-cast carrying `FlagWrittenAs`: `itypeMatches(typ, source, Coercion)` answers
-`EqMatch` or `CastSubtype`. So the referenced type changes only as a coercion
-changes it: a `mut` or `uni` borrow of a variant as its `@unsized` enum, an
-enrichment and its base. A `&mut` of a type as one of its base, an enum's
-reference as one of a variant, and two unrelated types are `ErrorAsTarget`: a
-store through the other type could put there a value the place does not hold.
-One cast no coercion makes is kept, bytes (`Array[u8]`) made `str`
-(`bytes as &uni str`): they have one layout, and `str` is `Immutable`, so
-`&mut str` cannot be written and nothing is stored through the `&uni`. A recast
-the compiler builds carries no `FlagWrittenAs` (a derived `==` narrows each side
-to the variant it has just tested for).
+**A written `as` that makes a reference that writes takes only what the
+reference converts to where it is written** (`castRefWriteCheck`). The rule is
+one invariant: a writable view, borrow or owner, is not converted to another
+type while other views can hold the old one. It asks where the target's
+permission has `MayWrite` (`mut`, `uni`, `mut1`) or is a lock permission (a
+borrow through it writes), whatever its region. It is asked last, only where no
+check before it reported (a brand's among them), and only for a cast carrying
+`FlagWrittenAs`: `itypeMatches(typ, source, Coercion)` answers `EqMatch` or
+`CastSubtype`. So the referenced type changes only as a coercion changes it: a
+`mut` or `uni` borrow of a variant as its `@unsized` enum, an enrichment and its
+base. A `&mut` or an owner of a type as one of its base, an enum's as one of a
+variant, and two unrelated types are `ErrorAsTarget`: a store through the other
+type could put there a value the place does not hold, and an owner would also
+release it as what it is not.
 
-**A read-only reference and an owner are not asked.** `e as &Variant`, `a as &B`
-and `Rc[mut, Variant] as Rc[mut, Enum]` still compile, though nothing checks
-that the value read is of that type, or, through a shared writing owner, that no
-other owner still takes it for what it was. Both wait for `trust`.
+Two casts no coercion makes are kept:
+
+- **An owner widens a variant to its enum** (`castOwnerWidens`) where no holder
+  can find another variant there: the source is `uni`, the only holder, which
+  the cast moves; or the enum is `@unsized`, no whole value of which is stored.
+  A borrow does not get the `uni` case, since what was borrowed holds the
+  variant after the borrow ends.
+- **Bytes** (`Array[u8]`) **made `str`** (`bytes as &uni str`): they have one
+  layout, and `str` is `Immutable`, so nothing is stored through the result.
+
+A recast the compiler builds carries no `FlagWrittenAs` (a derived `==` narrows
+each side to the variant it has just tested for).
+
+**A read-only reference is not asked.** `e as &Variant`, `a as &B` and an `imm`
+or `ro` owner made one of another type still compile, though nothing checks that
+the value is of that type; a read through one may so copy out a writing owner
+that was never made, and an owner releases what it holds as the type it names.
+This waits for `trust`.
 
 **`usize` and `isize` are pointer-sized**, and a pointer's width is the
 target's, so no reinterpretation joins either of them to a fixed-width number

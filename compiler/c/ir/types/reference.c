@@ -700,9 +700,11 @@ TypeCompare refMatches(RefNode *to, RefNode *from, SubtypeConstraint constraint)
     }
 
     // Now we get to value-type (which might include lifetime).
-    // The variance of this match depends on the mutability/read permission of the reference
+    // The variance of this match depends on the mutability/read permission of the reference.
+    // A lock permission's flags say neither, since its reference reaches no value
+    // itself, but a borrow through it may write: it is asked as one that reads and writes
     TypeCompare match;
-    switch (permGetFlags(to->perm) & (MayWrite | MayRead)) {
+    switch (permIsLock(to->perm) ? MayRead | MayWrite : permGetFlags(to->perm) & (MayWrite | MayRead)) {
     case 0:
     case MayRead:
         if (refHeldMoveSeenAsCopy(to->vtexp, from->vtexp))

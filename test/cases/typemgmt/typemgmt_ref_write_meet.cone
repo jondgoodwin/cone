@@ -1,7 +1,8 @@
-// What still meets, and what 'as' still gives, once a writing borrow of one type
-// is no writing borrow of a base: two borrows of one type, read-only borrows at a
+// What still meets, and what 'as' still gives, once a writing borrow or owner of
+// one type is none of a base: two borrows of one type, read-only borrows at a
 // base, the meets a written type takes (a variant as its '@unsized' enum and an
-// enrichment as its base), and 'as' making a read-only reference, which still
+// enrichment as its base), an owner widened to its enum where no other holder can
+// find another variant there, and 'as' making a read-only reference, which still
 // changes the type referred to. A write through each reaches the value meant.
 
 mod typemgmt_ref_write_meet;
@@ -131,6 +132,10 @@ fn main() {
   enriched(true);
   enriched(false);
   ownerWidened();
+  ownerUniSource();
+  ownerUnsized();
+  ownerEnriched();
+  ownerReadOnly();
   readAs();
   var raw: Array[u8, 3] = [72u8, 105u8, 33u8];
   asText(&uni raw[..]);
@@ -144,6 +149,67 @@ fn ownerWidened() {
   match &*s {
     case let &Num(m) {show(m.n);}
     case let &Pair(p) {show(i64.from(p.b));}
+  }
+}
+
+// So is a 'uni' owner of a counted region, which may then be copied: both
+// holders take the value for the enum
+fn ownerUniSource() {
+  let r: Rc[uni, Num] = Rc[uni, Num](Num(1));
+  let s = r as Rc[mut, E];
+  let t = s;
+  *t = Pair(3i32, 4i32);
+  match &*s {
+    case let &Num(m) {show(m.n);}
+    case let &Pair(p) {show(i64.from(p.b));}
+  }
+}
+
+// An owner of a variant of an '@unsized' enum is made one of the enum while
+// other holders keep it as the variant: nothing stores a whole value of it
+fn ownerUnsized() {
+  let lit = Rc[mut, Lit](Lit(1, 5));
+  let u = lit as Rc[mut, U];
+  u.k = 11;
+  show(lit.k + lit.val);
+  let one = Rc[mut1, Lit](Lit(2, 6));
+  let w = one as Rc[mut1, U];
+  w.k = 12;
+  show(one.k + one.val);
+  let held = Rc[Rwcell, Lit](Lit(3, 7));
+  let l = held as Rc[Rwcell, U];
+  {
+    let g = &mut *l;
+    g.k = 13;
+  }
+  let r = &*held;
+  show(r.k + r.val);
+}
+
+// An enrichment's owner is one of its base by itself, a lock permission's too
+fn ownerEnriched() {
+  let rich = Rc[mut, Rich](Rich(2));
+  let base: Rc[mut, Base] = rich;
+  base.n = 41;
+  show(rich.twice());
+  let held = Rc[Rwcell, Rich](Rich(3));
+  let locked: Rc[Rwcell, Base] = held;
+  {
+    let g = &mut *locked;
+    g.n = 42;
+  }
+  let r = &*held;
+  show(r.twice());
+}
+
+// A read-only owner made by 'as' is not asked
+fn ownerReadOnly() {
+  let num = Rc[mut, Num](Num(5));
+  let e = num as Rc[ro, E];
+  num.n = 6;
+  match &*e {
+    case let &Num(m) {show(m.n);}
+    case let &Pair(p) {show(i64.from(p.a));}
   }
 }
 
