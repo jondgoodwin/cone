@@ -2,8 +2,9 @@
 // one type is none of a base: two borrows of one type, read-only borrows at a
 // base, the meets a written type takes (a variant as its '@unsized' enum and an
 // enrichment as its base), an owner widened to its enum where no other holder can
-// find another variant there, and 'as' making a read-only reference, which still
-// changes the type referred to. A write through each reaches the value meant.
+// find another variant there, 'as' of owners and of borrows over types holding
+// one where it is a coercion, and 'as' making a read-only borrow of another type
+// where neither holds an owner. A write through each reaches the value meant.
 
 mod typemgmt_ref_write_meet;
 
@@ -135,6 +136,7 @@ fn main() {
   ownerUniSource();
   ownerUnsized();
   ownerEnriched();
+  ownerCoerced();
   ownerReadOnly();
   readAs();
   var raw: Array[u8, 3] = [72u8, 105u8, 33u8];
@@ -202,7 +204,38 @@ fn ownerEnriched() {
   show(r.twice());
 }
 
-// A read-only owner made by 'as' is not asked
+// 'as' of an owner, or of a borrow over a type holding one, gives what the
+// reference coerces to: the same type, an owner or a variant of an enum lent or
+// viewed as the enum, and an '@unsized' or read-only owner's
+struct Keeps {
+  pub r: Rc[mut, i64];
+}
+
+fn ownerCoerced() {
+  var keeps = Keeps(Rc[mut, i64](21));
+  let h = &keeps;
+  let same = h as &Keeps;
+  show(*same.r);
+  let held: Rc[imm, Num] = Rc[imm, Num](Num(22));
+  let lent = held as &Num;
+  show(lent.n);
+  let wide = held as Rc[imm, E];
+  match &*wide {
+    case let &Num(m) {show(m.n);}
+    case let &Pair(p) {show(i64.from(p.a));}
+  }
+  let u = Uni[imm, Num](Num(23));
+  let ue = u as Uni[imm, E];
+  match &*ue {
+    case let &Num(m) {show(m.n);}
+    case let &Pair(p) {show(i64.from(p.a));}
+  }
+  let shared = Rc[mut, Keeps](Keeps(Rc[mut, i64](24)));
+  let view = shared as Rc[ro, Keeps];
+  show(*view.r);
+}
+
+// A read-only owner made by 'as', where the owner coerces to it
 fn ownerReadOnly() {
   let num = Rc[mut, Num](Num(5));
   let e = num as Rc[ro, E];
@@ -213,8 +246,8 @@ fn ownerReadOnly() {
   }
 }
 
-// A read-only 'as' still changes the type referred to, whatever it was made
-// from. Nothing checks that the value is of that type
+// A read-only borrow 'as' still changes the type referred to, where neither type
+// holds an owner. Nothing checks that the value is of that type
 struct Event {
   pub kind: u32;
   pub a: u32;

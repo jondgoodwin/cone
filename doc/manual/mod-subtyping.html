@@ -429,16 +429,20 @@ Error 1013: Expression's type does not match declared parameter
 		<a href="mem-permissions.html#list">static permissions</a> does. The same reasoning governs how long the borrows
 		behind a mutable reference may live: a call handed a mutable borrow that could store another holds both to the
 		shorter lifetime (<a href="mem-lifetimes.html#mutable">A mutable borrow that could store another</a>).</p>
-	<p id="writingviews"><b>A writable view keeps its type while others can see the value.</b> A writable view, borrow or
-		owner, is not converted to another type while other views can hold the old one: they would go on reading the value
-		as what it was, whatever is stored through the new view. No coercion does so, and
-		<span class="pre">as</span>, which can change the type an ordinary reference refers to, makes a borrow that writes,
-		or an owner that writes (<span class="pre">mut</span>, <span class="pre">mut1</span>, <span class="pre">uni</span>
-		or a lock permission), only of what the reference coerces to (1594). It takes two more casts of owners, where
-		nothing can be stored that another holder does not expect: a <span class="pre">uni</span> owner of a variant, the
-		only holder, which the cast moves, is made an owner of its enum; and any owner of a variant of an
-		<span class="pre">@unsized</span> enum is made an owner of that enum. A reference that only reads is not held to
-		this.</p>
+	<p id="writingviews"><b>A writable view, and any owner, keeps its type while others can see the value.</b> A writable
+		view, borrow or owner, is not converted to another type while other views can hold the old one: they would go on
+		reading the value as what it was, whatever is stored through the new view. Nor is any owner, a read-only one too,
+		since it releases what it holds as the type it names. No coercion does so, and
+		<span class="pre">as</span>, which can change the type an ordinary reference refers to, makes a borrow that writes
+		(<span class="pre">mut</span>, <span class="pre">mut1</span>, <span class="pre">uni</span> or a lock permission),
+		or an owner of any permission, only of what the reference coerces to (1594). It takes two more casts of owners,
+		where nothing can be stored that another holder does not expect: a <span class="pre">uni</span> owner of a variant,
+		the only holder, which the cast moves, is made an owner of its enum; and any owner of a variant of an
+		<span class="pre">@unsized</span> enum is made an owner of that enum.</p>
+	<p>A borrow that only reads is held to the same where what it views, or what it views it as, holds an owner at any
+		depth, in a field, a variant, an element or behind a reference or pointer: a copy taken through it would be an
+		owner of a type the value is not. A borrow that only reads types holding no owner, such as an event viewed as its
+		kind, is not held to this.</p>
 <pre>
 fn share(c: Rc[mut, Shape.Circle]) {
   let s = c as Rc[mut, Shape];     // ERROR 1594: another Rc may still read a Circle
@@ -450,7 +454,12 @@ fn alone(c: Uni[Shape.Circle]) {
 }
 
 fn look(c: Rc[mut, Shape.Circle]) {
-  let s = c as Rc[ro, Shape];      // reads only
+  let s = c as Rc[ro, Shape];      // a coercion: reads only
+}
+
+fn rename(a: Rc[imm, A], e: &Rc[mut, Shape.Circle]) {
+  let b = a as Rc[imm, B];         // ERROR 1594: the release would run B's release on an A
+  let w = e as &Rc[mut, Shape];    // ERROR 1594: *w would copy out a writing owner of the enum
 }
 </pre>
 	<p style="margin-left: 40px;"><i>Not built yet: variance for a generic type's parameters. Today two instances of
