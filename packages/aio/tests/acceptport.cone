@@ -9,8 +9,8 @@
 //    number, read by the side that accepted it), nothing is handed to the I/O thread.
 // 2. Two listener actors await accept on one listener: 1,000 connections, each accepted exactly once by one
 //    of the two, and both are then cancelled.
-// 3. Connect fan-out: 5,000 connects, one in a hundred to a port where nothing listens: each connects, or is
-//    refused (ConnectionRefused) where it must be; nothing is handed over.
+// 3. Connect fan-out: 5,000 connects by 100 diallers, one in a hundred to a port where nothing listens: each
+//    connects, or is refused (ConnectionRefused) where it must be; nothing is handed over.
 // 4. A deadline on a connect to an address nothing answers: TimedOut (or, with no route to it, unreachable).
 // 5. An accept waiting: ended by its group's cancel (Cancelled), by its deadline (TimedOut), by cancelRead
 //    (Cancelled), and by the drop of the listener (Cancelled).
@@ -28,15 +28,37 @@ import iobuf use IoBuf, stats;
 import iocore use SocketAddr, IoError, CancelGroup;
 import ioerror use IoErrorKind;
 import actors;
-import process;
 import libc;
-import mem;
 import aio use Socket, IoLimits;
 
 const flood = 2000u32;
 const shared2 = 1000u32;
 const fanned = 5000u32;
 const diallers = 64u32;
+const fanners = 100u32;
+
+// Linux's descriptor limit raised to what the process may have: connects and accepts are made on the
+// workers while closes are still the I/O thread's, so descriptors waiting to be closed pile up beyond a
+// default 1,024 in these floods
+struct Rlimit {
+  cur: u64;
+  max: u64;
+}
+
+extern {
+  fn @c getrlimit(resource: i32, limit: *Rlimit) i32;
+  fn @c setrlimit(resource: i32, limit: *Rlimit) i32;
+}
+
+fn moreDescriptors() {
+  #if #os == .linux {
+    var l = Rlimit(0u64, 0u64);
+    if getrlimit(7i32, &mut l as *Rlimit) == 0i32 && l.cur < 65536u64 {
+      l.cur = if l.max < 65536u64 {l.max} else {65536u64};
+      setrlimit(7i32, &mut l as *Rlimit);
+    }
+  }
+}
 const ids = 8000u32;
 
 struct Got {
@@ -152,8 +174,12 @@ actor Handler {
 }
 
 actor Drainer {
-  // Waits for the peer to end the connection
+  // One byte, so the peer knows it was accepted, then waits for the peer to end the connection (a reset
+  // from here could fail a connect not seen to end; one from a peer not yet accepted can lose it)
   pub async fn drain(self, s: Socket) {
+    var one = IoBuf(1usize);
+    one.append("k");
+    let w = await s.write(one);
     let r = await s.read(IoBuf(4usize));
   }
 }
@@ -185,12 +211,13 @@ actor Dialler {
         if due {add(&got.connectErrs);} else {add(&got.connected);}
         if talk {
           let w = await s.write(numberOf(id));
-          match await s.read(IoBuf(4usize)) {
-            case let Ok(b) {
-              if b.len() == 1usize {add(&got.replies);}
-            }
-            else {}
+        }
+        // The server's byte: it has accepted the connection
+        match await s.read(IoBuf(4usize)) {
+          case let Ok(b) {
+            if b.len() == 1usize {add(&got.replies);}
           }
+          else {}
         }
         s.reset();
       }
@@ -202,11 +229,11 @@ actor Dialler {
 
 // diallers diallers sharing 'total' connections numbered from 'base'
 fn dialAll(port: u16, closed: u16, base: u32, total: u32, n: u32, talk: bool) {
-  let each = total / n;
+  let per = total / n;
   var k = 0u32;
   while k < n {
     let d = Dialler();
-    d.dial(port, closed, base + k * each, if k + 1u32 == n {total - each * k} else {each}, talk);
+    d.dial(port, closed, base + k * per, if k + 1u32 == n {total - per * k} else {per}, talk);
     k = k + 1u32;
   }
 }
@@ -234,7 +261,6 @@ actor Server {
         let h = Handler();
         h.serve(s);
       } else {
-        // The dialler resets first: a reset from here could fail the connect it has not seen end
         let d = Drainer();
         d.drain(s);
       }
@@ -281,9 +307,9 @@ actor Pair {
     let both = Arc[imm, Both](Both(ls));
     got.handedBefore.store(crossed());
     let a = Acceptor();
-    a.serve(both.clone(), g);
+    a.serve(both, g);
     let b = Acceptor();
-    b.serve(both.clone(), g);
+    b.serve(both, g);
     dialAll(port, 0u16, flood, shared2, 32u32, true);
   }
 }
@@ -395,6 +421,7 @@ fn clear() {
 }
 
 fn main() i32 {
+  moreDescriptors();
   initAll();
   actors.configure(actors.Options(workers: 8u32));
   let words = libc.calloc(usize.from(ids), 4usize);
@@ -447,11 +474,12 @@ fn main() i32 {
   got.phase.store(0u64);
   {
     let s = Server();
-    s.serve(fanned, 0u32, closed, 100u32, false);
+    s.serve(fanned, 0u32, closed, fanners, false);
   }
-  expect(until(&got.dialled, 100u64) && until(&got.loops, 1u64), "3: the fan-out ended");
+  expect(until(&got.dialled, u64.from(fanners)) && until(&got.loops, 1u64), "3: the fan-out ended");
   let h3 = crossed() - got.handedBefore.load();
   expectUInt(got.connected.load(), u64.from(fanned - fanned / 100u32), "3: 4,950 connected");
+  expectUInt(got.replies.load(), u64.from(fanned - fanned / 100u32), "3: each answered");
   expectUInt(got.refused.load(), u64.from(fanned / 100u32), "3: 50 refused, ConnectionRefused");
   expectUInt(got.connectErrs.load(), 0u64, "3: nothing else");
   expectUInt(got.accepted.load(), u64.from(fanned - fanned / 100u32), "3: each connection accepted");
