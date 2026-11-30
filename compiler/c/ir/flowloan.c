@@ -1386,6 +1386,18 @@ static void loanAliasMet(uint32_t var) {
     loanShapePromote();
 }
 
+// Set while an access is made that the shape check also asks of its views
+static int accessSkipsViews = 0;
+
+// An access made through a borrow of the reference a loan is rooted at (flowpath.c,
+// pwAccessBeyond), of every loan but a view the shape check follows, which has asked
+// of the store or the call already: one fault is reported once, by that check
+void loanAccessBeyond(Place *pl, int access, INode *node) {
+    accessSkipsViews = 1;
+    loanAccess(pl, access, node);
+    accessSkipsViews = 0;
+}
+
 void loanAccess(Place *pl, int access, INode *node) {
     lastEventVar = 0;
     if (nflights)
@@ -1404,7 +1416,8 @@ void loanAccess(Place *pl, int access, INode *node) {
         loanAliasMet(pl->var);
     for (uint32_t id = pathVars[pl->var].loans; id; id = loans[id].next) {
         Loan *loan = &loans[id];
-        if (loan->place.deref != pl->deref || !placeOverlaps(&loan->place, pl))
+        if (loan->place.deref != pl->deref || !placeOverlaps(&loan->place, pl)
+                || (accessSkipsViews && loanShapeMayMark(id)))
             continue;
         if (!(loan->kind == LoanAlias && loanInnerChange(loan, access, node)
                 ? loanConflictsAs(access, LoanExcl, loan, pl) : loanConflicts(access, loan, pl)))
@@ -2370,7 +2383,8 @@ void loanFlightAccess(Place *pl, int access, INode *node) {
         for (uint32_t i = 0; set && i < set->cnt; ++i) {
             uint32_t id = loanOf(set->ids[i]);
             Loan *loan = &loans[id];
-            if (loan->place.var != pl->var || loan->place.deref != pl->deref)
+            if (loan->place.var != pl->var || loan->place.deref != pl->deref
+                    || (accessSkipsViews && loanShapeMayMark(id)))
                 continue;
             // A reserved receiver meets them as a read-only borrow would, until the call
             int inner = loan->kind == LoanAlias && loanInnerChange(loan, access, node);

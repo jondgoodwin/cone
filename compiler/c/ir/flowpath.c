@@ -792,10 +792,64 @@ static uint32_t pwPreBegin(Nodes *places) {
     return mark;
 }
 
+// Is this a borrow whose holder may change what the reference it borrows points at? A
+// writable borrow of a variable that holds a writing reference ('&mut r', '&uni r' for
+// 'r &uni List'), or a '&uni' of a value holding one ('&uni h' for a struct with a
+// '&uni' field, which it may write through, as a '&mut h' may not)
+static int pwWritesBeyond(uint32_t loan) {
+    INode *type = loanSiteType(loan);
+    if (type == NULL || type->tag != RefTag)
+        return 0;
+    RefNode *borrow = (RefNode *)type;
+    INode *target = itypeGetTypeDcl(borrow->vtexp);
+    if (target->tag == RefTag || target->tag == ArrayRefTag || target->tag == VirtRefTag)
+        return (permGetFlags(((RefNode *)target)->perm) & MayWrite) != 0;
+    return (permGetFlags(borrow->perm) & MayWrite) && !(permGetFlags(borrow->perm) & MayAlias)
+        && itypeCarriesBorrow(borrow->vtexp);
+}
+
+// A change made through a borrow of a reference variable ('**m' for 'm = &mut r', a
+// callee handed '&mut r') is made through what that reference points at, '*r', whose
+// loans are rooted at 'r' and so would not be met by an access of 'm'. Each borrow
+// that writes, among those 'holds', of a variable's own storage, is asked as an access
+// of what that variable points at: the part 'pl' names of it, or all of it. A
+// variable holding no reference has no loan rooted that way, so nothing is met
+static void pwAccessBeyond(PathSet *holds, Place *pl, int access, INode *node) {
+    if (holds == NULL)
+        return;
+    for (uint32_t i = 0; i < holds->cnt; ++i) {
+        uint32_t loan = loanOf(holds->ids[i]);
+        Place *of = loanPlaceOf(holds->ids[i]);
+        if (loanFromCaller(loan) || !loanWrites(loan) || of->deref || !pathVars[of->var].loans || !pwWritesBeyond(loan))
+            continue;
+        Place through;
+        memset(&through, 0, sizeof(through));
+        through.var = of->var;
+        through.deref = 1;
+        if (pl) {
+            through.nsteps = pl->nsteps;
+            memcpy(through.steps, pl->steps, pl->nsteps * sizeof(pl->steps[0]));
+        }
+        loanAccessBeyond(&through, access, node);
+    }
+}
+
+// An access that may change what is there
+static int pwAccessChanges(int access) {
+    return access == AccessWrite || access == AccessBorrowMut || access == AccessBorrowUni
+        || access == AccessMove || access == AccessReplace;
+}
+
 // An access to a place, asked of borrow freezing only when some loan is rooted
-// at the place's variable: what kind of access it is is not worked out otherwise
+// at the place's variable: what kind of access it is is not worked out otherwise.
+// A change made through a reference read through another is asked of what the
+// borrows the root holds reach, too (pwAccessBeyond)
 #define pwAccess(pl, access, node) \
-    do { if (pathVars[(pl)->var].loans) loanAccess((pl), (access), (node)); } while (0)
+    do { \
+        if (pathVars[(pl)->var].loans) loanAccess((pl), (access), (node)); \
+        if ((pl)->deref && (pl)->far && pwAccessChanges(access)) \
+            pwAccessBeyond(pathVars[(pl)->var].holds, (pl), (access), (node)); \
+    } while (0)
 
 // A variable named as an expression, or NULL
 static VarDclNode *pwNamedVar(INode *node) {
@@ -5416,6 +5470,17 @@ static PathSet *pwCall(FnCallNode *call) {
         FnSigNode *callsig = sig ? sig : (FnSigNode *)iexpGetDerefTypeDcl(call->objfn);
         if (callsig->tag == FnSigTag && (sig || callsig->lifestatic))
             pwStaticArgs(call, callsig, argsets);
+    }
+    // A callee handed a writable borrow of a reference variable, or a value holding
+    // one, may change what that reference points at
+    if (pathLoans && errors == errorsAtCall) {
+        for (uint32_t i = 0; i < nargs; ++i) {
+            if (pwCopiesWriter(iexpGetTypeDcl(nodesGet(call->args, i))))
+                pwAccessBeyond(argsets[i], NULL, AccessBorrowMut,
+                    meth && i == 0 ? nodesGet(call->args, 0) : (INode *)call);
+        }
+        if (fnholds && pwCopiesWriter(iexpGetTypeDcl(call->objfn)))
+            pwAccessBeyond(fnholds, NULL, AccessBorrowMut, (INode *)call);
     }
     // The receiver's borrow activated: against what the other arguments carry,
     // and then as the access it is, against every loan still held
