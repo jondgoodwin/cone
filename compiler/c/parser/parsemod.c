@@ -690,17 +690,17 @@ int parseCAttr(DclInfo *dclinfo, int onmod) {
     return 1;
 }
 
-// Report 'extern' on a function whose body an importer must have to use it:
-// an inline function or an intrinsic is expanded where it is called, and a
-// generic one is instantiated there, so none has a definition elsewhere to reach
+// 'trust' covers a body, or vouches for a function defined elsewhere: report it
+// on a declaration that is neither
 void parseTrustBodyCheck(FnDclNode *fn) {
     if (fn->vouched && fn->value == NULL && !(fn->flags & FlagExtern))
         errorMsgNode((INode*)fn, ErrorTrustPlace,
             "'trust' covers a function's body, or vouches for an 'extern' function. This declaration has no body and is not 'extern', so there is nothing to vouch for.");
 }
 
-// 'trust' vouches for a body, or for a function defined elsewhere (above).
-// An 'extern' one must also be one an importer needs no body of:
+// Report 'extern' on a function whose body an importer must have to use it:
+// an inline function or an intrinsic is expanded where it is called, and a
+// generic one is instantiated there, so none has a definition elsewhere to reach
 void parseExternFnCheck(FnDclNode *fn) {
     if (!(fn->flags & FlagExtern)) {
         parseTrustBodyCheck(fn);

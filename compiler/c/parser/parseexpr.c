@@ -1315,9 +1315,10 @@ INode *parsePlus(ParseState *parse) {
     return (INode *)anode;
 }
 
-// Parse a prefix operator, then a term with its suffixes.
+// 'trust' reaches one operand with its 'as' chain, which parseCast reads
 INode *parseCast(ParseState *parse);
 
+// Parse a prefix operator, then a term with its suffixes.
 INode *parsePrefix(ParseState *parse) {
     // Only a '(' first opens an entry list (parseEntry): one after a prefix
     // operator is that operand's
