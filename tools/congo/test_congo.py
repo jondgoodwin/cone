@@ -1654,6 +1654,25 @@ class Scenarios(unittest.TestCase):
         self.assertEqual([u.pkg.name for u in congo.build_order(core, registry)],
                          ["libc", "core"])
 
+    def test_sculpt_links_with_no_sdl3(self):
+        # A program importing sculpt, which meshes on the CPU through sdfmesh,
+        # reaches no GPU package, so it links on a machine with no SDL3 (a
+        # server). The packages compiled show it wherever this runs; on a
+        # machine without SDL3 the link would fail as well
+        pkg = self.root / "headless"
+        write(pkg / "congo.toml",
+              '[package]\nname = "headless"\nversion = "0.1.0"\noutput = "executable"\n')
+        write(pkg / "src" / "headless.cone",
+              'mod headless;\n\nimport stdio use *;\nimport sculpt;\n\n'
+              'fn main() i32 {\n  print <- "linked\\n";\n  0i32\n}\n')
+        run = self.congo("run", cwd=pkg)
+        compiled = [line.split()[1] for line in run.stdout.splitlines()
+                    if line.strip().startswith("Compiling")]
+        self.assertIn("sdfmesh", compiled)
+        for name in ("sdl", "vulkan", "window", "gpu", "gpuwork"):
+            self.assertNotIn(name, compiled)
+        self.assertEqual(self.program_output(run), "linked\n")
+
     def test_the_os_layer_sample(self):
         # samples/oslayer, copied here and run: libc and posix from the
         # repository's packages, posix importing libc. Each step prints 'ok' when

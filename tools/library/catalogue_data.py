@@ -11,7 +11,8 @@ DOMAINS = [
  ("3d", "3D", "Shapes, meshes, animation, physics, rendering, XR, worlds and interfaces for three-dimensional programs.", [
   ("Shapes and sculpting", [
    ("sdf", "Signed distance fields: shapes as functions from a point to its distance from the surface."),
-   ("sdfmesh", "Any signed distance field sampled on a grid and made into a manifold mesh of quads, on the CPU or the GPU."),
+   ("sdfmesh", "Any signed distance field sampled on a grid and made into a manifold mesh of quads, on the CPU."),
+   ("sdfmeshgpu", "sdfmesh's surface nets on the GPU, of a grid already sampled there, left as buffers a renderer can draw."),
    ("sculpt", "Edit-mode tools on polygon meshes: bevel, subdivision, multires and the like, rebuilt from Blender's manual."),
    ("sculptbrush", "Sculpt Mode's brushes and stroke engine on a fixed-topology mesh; a recipe of strokes replays to the same bits."),
    ("shapefit", "Deterministic instruments for deciding how to shape a mesh: fits, landmark alignment and measures."),
