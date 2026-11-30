@@ -237,6 +237,25 @@ pub struct Server is Move {
     awaitable[NextJob, Result[Exchange, ServerError]](NextJob(id))
   }
 
+  // The next request of the queue route of a server with routes, as a value, and the reply its response goes into
+  // (responder.cone); or Closed when the server is closed. Takers of this and of 'next' wait in one line
+  pub fn nextRequest(self: &, file: &Array[u8] = srcFile(), line: u32 = srcLine())
+      actors.Awaitable[Result[QueuedRequest, ServerError]] {
+    match &act {
+      case let &Some(a) {
+        let aa = *a;
+        return actors.Awaitable[Result[QueuedRequest, ServerError]].make(
+          fn(rp: actors.ReplyOf[Result[QueuedRequest, ServerError]]) [aa] {aa.takeRequest(rp);});
+      }
+      else {}
+    }
+    if id != 0u64 {die("actorhttp: nextRequest needs a server with routes (ServerConfig.routes)", file, line);}
+    actors.Awaitable[Result[QueuedRequest, ServerError]].make(
+      fn(rp: actors.ReplyOf[Result[QueuedRequest, ServerError]]) {
+        rp.answer(Err[QueuedRequest, ServerError](ServerError.closed()));
+      })
+  }
+
   // Ask the server to stop listening, and go on: the service thread closes the
   // listener shortly after, answers every 'next' waiting Closed and the requests
   // that no actor took 503, and lets the exchanges taken go on. The handles
