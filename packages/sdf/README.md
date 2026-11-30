@@ -35,7 +35,8 @@ same framing; `examples/horn.cone` is the chitin horn's demo: the fluted
 horn, meshed, turning under a blue-hour sky on wet ground beside the same
 horn in Blinn-Phong, its mesh hashes pinned, its distance and normal
 compared with the GPU's (`hornparity.slang`), and a mode that dumps the
-video's frames. The meshing is the `sdfmesh` package's (its README).
+video's frames. The meshing is the `sdfmesh` package's (its README), and
+on the GPU `sdfmeshgpu`'s.
 
 `sdf` is field maths: values and operations on them, each result of a size
 known in advance, nothing allocated, so all of it can run on a GPU. It
@@ -148,8 +149,8 @@ four).
 **Sample grid** (`grid.cone`): `SampleGrid`, where a field is sampled for a
 mesher, one plain value of seven 32-bit numbers (`origin`, `cellSize`,
 `samplesX`, `samplesY`, `samplesZ`), laid out alike on the CPU and in a GPU
-buffer, so a part's own sampling kernel and sdfmesh's mesher, on the CPU or
-the GPU, share one declaration. `SampleGrid.covering(box, cellSize)` is the
+buffer, so a part's own sampling kernel and the mesher, sdfmesh's on the CPU
+or sdfmeshgpu's on the GPU, share one declaration. `SampleGrid.covering(box, cellSize)` is the
 grid sdfmesh's `surfaceNet` samples `box` on (the box and a cell more each
 way); `point(x, y, z)` and `pointOf(i)` (sample i, x fastest) compute a
 sample's point as `surfaceNet` does, so a field sampled there gives its
@@ -161,7 +162,7 @@ IEEE's correctly rounded division and square root (to nearest even,
 subnormals included), made from integer long division and the
 digit-by-digit root. Vulkan lets a GPU's own division be 2.5 ulp off and
 its square root 1, so GPU code that must give the CPU's bits uses these:
-sdfmesh's GPU mesher and the starship's relaxation and normals.
+sdfmeshgpu's GPU mesher and the starship's relaxation and normals.
 `tests/exact.cone` checks each against the CPU's on 1,000,000 arguments.
 Cone only: Slang code has no use for them yet.
 

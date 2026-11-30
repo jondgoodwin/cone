@@ -10,7 +10,7 @@
 // them. Its normals are the grid's (gpu/gridnet.cone says how), not the
 // shape's gradient, which it never sees.
 //
-//   mut mesher = GridMesher.make(&device);       // reads sdfmesh.spv beside the program
+//   mut mesher = GridMesher.make(&device);       // reads sdfmeshgpu.spv beside the program
 //   imm grid = SampleGrid.covering(box, 0.03);
 //   ... a kernel writes grid.sampleCount() distances into 'samples' ...
 //   mut net = mesher.mesh(&mut device, grid, samples);  // a GridNet: buffers on the GPU
@@ -192,31 +192,6 @@ fn groupsY(n: u32) u32 {
   if g <= x { 1u32 } else { (g + x - 1u32) / x }
 }
 
-// surfaceNet's tables of a cell's pieces, two words a config, as
-// gpu/gridnet.cone reads them ('tablePieces', 'tableEdge')
-fn packedTables() List[u32] {
-  let tables = netTables();
-  var out = List[u32].withCapacity(512usize);
-  var config = 0usize;
-  while config < 256usize {
-    var w0 = 0u32;
-    var w1 = 0u32;
-    var e = 0usize;
-    while e < 12usize {
-      let p = *tables.edgePiece[config * 12usize + e];
-      let bits = if p == NoPiece { gridnet.NoPieceBits } else { u32.from(p) };
-      if e < 8usize { w0 = w0 | (bits << (4u32 * u32.from(e))); }
-      else { w1 = w1 | (bits << (4u32 * u32.from(e - 8usize))); }
-      e = e + 1usize;
-    }
-    w1 = w1 | (u32.from(*tables.pieces[config]) << 16u32);
-    out.push(w0);
-    out.push(w1);
-    config = config + 1usize;
-  }
-  out
-}
-
 // ---- The result: a surface net on the GPU ----
 
 // What 'GridMesher.mesh' makes, left on the GPU: the vertices' positions and
@@ -358,8 +333,8 @@ fn netOfWords(grid: SampleGrid, p: &List[u32], n: &List[u32], ix: &List[u32], ve
 
 // ---- The mesher: the kernels, made once ----
 
-// gpu/gridnet.cone's kernels, from sdfmesh.spv (which Congo copies beside
-// every program that imports sdfmesh), each with its CPU twin
+// gpu/gridnet.cone's kernels, from sdfmeshgpu.spv (which Congo copies beside
+// every program that imports sdfmeshgpu), each with its CPU twin
 pub struct GridMesher {
   classify: Kernel;
   countQuads: Kernel;
@@ -370,10 +345,10 @@ pub struct GridMesher {
   emit: Kernel;
   tables: List[u32];
 
-  // The kernels, made on 'device'. Check 'isValid': sdfmesh.spv must be
+  // The kernels, made on 'device'. Check 'isValid': sdfmeshgpu.spv must be
   // beside the program
   pub fn make(device: &Device) GridMesher {
-    let spirv = readSpirv("sdfmesh.spv");
+    let spirv = readSpirv("sdfmeshgpu.spv");
     let s = spirv.view();
     var m = GridMesher(
       Kernel.make(device, s, "classify", &[READ, READ, READ, READ_WRITE, READ_WRITE]),
@@ -383,7 +358,7 @@ pub struct GridMesher {
       Kernel.make(device, s, "gather", &[READ, READ, READ, READ_WRITE]),
       Kernel.make(device, s, "place", &[READ, READ, READ, READ, READ_WRITE, READ_WRITE, READ_WRITE]),
       Kernel.make(device, s, "emit", &[READ, READ, READ, READ, READ, READ, READ_WRITE]),
-      packedTables());
+      netTableWords());
     m.classify.setTwin5(&gridnet.classify);
     m.countQuads.setTwin4(&gridnet.countQuads);
     m.scanTotals.setTwin3(&gridnet.scanTotals);
