@@ -1629,11 +1629,17 @@ fn portEvents(a: usize, b: usize, n: u32) bool {
   answered
 }
 
+// The list of what the event answers is the thread's own, kept from one event to the next, so that an
+// event allocates nothing (a connect's, an accept's, a read's): taken out for the event and put back
+// after (an event handled inside this one would take an empty one)
 fn portEventsRun(a: usize, b: usize, n: u32) bool {
+  let c = hereCounts();
   var out = List[*OpCore]();
+  out <-> (*c).out;
   let sh = sharedNow();
   #if #os == .windows {
     if b == 0usize {
+      out <-> (*c).out;
       return false;
     }
     sh.udpCompleted(b as *OpCore, n, &mut out);
@@ -1641,7 +1647,10 @@ fn portEventsRun(a: usize, b: usize, n: u32) bool {
     let datum = u64.from(b);
     sh.udpReady(u32.from(datum & 0xFFFFFFFFu64), u32.from(datum >> 32u64), u32.from(u64.from(a)), &mut out);
   }
-  udpAnswered(&mut out)
+  let answered = udpAnswered(&mut out);
+  out.clear();
+  out <-> (*c).out;
+  answered
 }
 
 // The records a worker-side wait ended are answered, or, once the program is ending, abandoned (each
@@ -1750,6 +1759,7 @@ struct HereCounts {
   here: u64;               // ...answered on this thread, where they were issued
   over: u64;               // ...handed to the I/O thread (in flight, or to start there)
   next: *HereCounts;
+  out: List[*OpCore];      // the records a port event on this thread answers (portEventsRun)
 }
 
 var @threadlocal hereAt = 0usize;
@@ -1762,6 +1772,7 @@ fn hereCounts() *HereCounts {
   if c as usize == 0usize {
     die("aio: out of memory for a thread's counts");
   }
+  mem.writeRaw[List[*OpCore]](&mut (*c).out as *List[*OpCore], List[*OpCore]());
   ioLock.lock();
   (*c).next = countsAt.load() as *HereCounts;
   countsAt.store(c as usize);
