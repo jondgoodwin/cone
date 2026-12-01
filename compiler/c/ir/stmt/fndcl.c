@@ -34,6 +34,7 @@ FnDclNode *newFnDclNode(Name *namesym, uint16_t flags, INode *type, INode *val) 
     node->reachmark = 0;
     node->reachdone = 0;
     node->releasesknown = 0;
+    node->heldwrites = 0;
     return node;
 }
 

@@ -2164,14 +2164,26 @@ view is left dangling.
   temporary, a `final` of what holds it). A death counts whoever built the reference, but for a
   parameter taken by value that the caller handed in. A value that holds such an owning reference by
   value is refused for its own death too (`skDeathAsk`, `DeathVirtual`). Held (`siHeldExpr`) is anything but a parameter
-  the caller handed in (a borrow or view of it counts as the parameter), a function named, and a
+  the walk was not told is held (a borrow or view of it counts as the parameter), a function named, and a
   value an `init` or a type literal builds where it is used: a field, a global, a local, a call's
-  result. The walk is its own, not `siAsk`'s: it follows every visible callee and every `final` a
+  result. Of the value's method every parameter is held (`skHeld`): the call is made through a
+  `&<mut Trait + ShapeKeeping`, which says nothing of what the caller passes in, so a method that
+  calls a virtual reference it is handed, hands it to a function that does, or lets an owning one
+  it is handed die, refuses the value; a parameter marked `+ ShapeKeeping` promises for itself. In a
+  function the walk reaches, a parameter is held where the call that reached it passed a held
+  value. The walk is its own, not `siAsk`'s: it follows every visible callee (an `init` a
+  construction calls included, its arguments the parameters after `self: &new`) and every `final` a
   death runs, whatever they are handed, carrying which parameters were handed held values, and for
-  a call dispatched by tag it walks each variant's method (`siHeldVariants`). It does not ask: a
-  call of a function reference; a call, through a held virtual reference, of a method declared
-  `self: &`; or a virtual reference that is a parameter other than `self`. Tests:
-  `collection_flow_shapekeeping_held`, `collection_shapekeeping_held_success`.
+  a call dispatched by tag it walks each variant's method (`siHeldVariants`). A callee an
+  include file leaves the body out of (`siBodiless`: `extern`, in a file carrying line marks) is
+  asked of its record, `@heldwrites`, which the package's own compile wrote from the same walk
+  (`shapeHeldRecord`, [module](../nodes/module.md), "The held record"): an imported function, a
+  method, a variant's method, and a `final` that a death runs (`siHeldDeath`, `skDeathAsk`). It
+  does not ask: a call of a function reference; a call, through a held virtual reference, of a
+  method declared `self: &`. Tests:
+  `collection_flow_shapekeeping_held`, `collection_shapekeeping_held_success`,
+  `collection_flow_shapekeeping_held_params`, `collection_flow_shapekeeping_init`,
+  `collection_flow_shapekeeping_held_xpkg`, `collection_shapekeeping_held_link`.
   **What is asked of a method (`skReached`, `skCollect`)** is every type its parameters, what a
   closure captured and the globals reach by a shared mutable path: each shape-changing struct, and
   each owning reference's type (`reshapeOwnerCont`) held at a place reached that way, virtual ones

@@ -1518,6 +1518,31 @@ owned by the module it is written in, bound in its namespace, given `core`,
 parsed with its own namespace hooked, generated when its parent is — never, in an
 include file.
 
+**The held record, and the record version (row 1124).** A function the file cuts
+to `extern` is written with `@heldwrites N` after `fn` when the held walk
+(`siHeldWalk`, [flow](../phases/flow.md), `skHeld`) finds, in its body or what it
+runs, a call that writes through, or a death that drops, a virtual reference it
+holds: `N` is a mask (`shapeHeldRecord`), bit 0 "whatever the caller hands in",
+bit k+1 "when parameter k is held", so the importer, which has no body to walk,
+asks the record at each call, method call dispatched by tag, imported `final` a
+death runs, and a value's own death (`siHeldBodiless`, `skDeathAsk`). Nothing is
+written for a function nothing was found in. A body the file carries (a generic's,
+`inline`, a trait default, an actor's) is walked by the importer, and its `extern`
+callees carry their own records, so the record is transitive. A function the
+walk could not read when the package was compiled is recorded as found. The
+record is the compiler's own: `@heldwrites` is accepted only where a module
+block is (`ParseState.generated`) and is `ErrorHeldRecord` in source, in a
+hand-written include file, and without its number (`module_include_record_source`).
+The banner's last line is the record version (`IncFileRecordStamp`,
+`incFileRecordCurrent`); a generated file without it was written before the
+record, would read as a package nothing was found in, and is
+`ErrorIncStale` where it is imported, "compile the package again"
+(`module_include_record_stale`). Congo's cache key holds the compiler's own
+content, so it never hands a new compiler an old file; a direct `conec` user who
+keeps one meets the error. Change the version with the record's meaning.
+Tests: `collection_shapekeeping_held_link` (the record the generator writes,
+pinned), `collection_flow_shapekeeping_held_xpkg` (each imported shape refused).
+
 `module_build_link`, `module_init_link`, `module_generic_link`,
 `module_include_roundtrip`, `module_include_nested` and
 `module_include_private_reach` compile programs against the include files their

@@ -32,6 +32,11 @@ typedef struct FnDclNode {
     uint8_t reachdone;            // Everything it reaches is made and has been read
     uint8_t vouched;              // Written 'trust', or declared in a 'trust' block or struct: an 'extern' one is vouched safe to call (parser)
     uint8_t releasesknown;        // Flow's lists of what each exit releases are final: each local and parameter dropped somewhere carries VarLendReleased
+    // What a generated include file records of a body it leaves out (shapeHeldRecord, '@heldwrites'):
+    // does the held walk (shapeinfer.c) find, in that body or what it runs, a write through or a drop
+    // of a held virtual reference. Bit 0: whatever the caller hands in; bit k+1: when parameter k is
+    // held. 0 for a function with a body, and for a bodiless one nothing was found in
+    uint32_t heldwrites;
 } FnDclNode;
 
 // Syntactic sugar: turn a body's last expression into an explicit return

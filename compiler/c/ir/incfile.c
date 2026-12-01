@@ -38,6 +38,7 @@
 
 #include "ir.h"
 #include "incfile.h"
+#include "shapeinfer.h"
 #include "../shared/fileio.h"
 
 #include <string.h>
@@ -264,6 +265,10 @@ static int incWanted(IncGen *g, INode *node) {
 
 static int incIsBlank(char c) {
     return c == ' ' || c == '\t' || c == '\r';
+}
+
+static int incIsIdent(char c) {
+    return c == '_' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (unsigned char)c >= 0x80;
 }
 
 // Past a block comment's end, from just inside its '/*': they nest
@@ -1135,6 +1140,31 @@ static void incSelect(IncGen *g) {
 
 // ---- Editing the text -------------------------------------------------------
 
+// A function whose body the file leaves out is recorded with what the held walk
+// (shapeinfer.c, "A write through, or a death of, a virtual reference held") finds in it,
+// for the importer, which cannot read the body: '@heldwrites N' after 'fn', N a bit mask
+// (shapeHeldRecord). Only where something is found; the file carries the record version
+// (IncFileRecordStamp), so a file with none of these is told from one written before them
+static void incRecordHeld(IncGen *g, DclSpan *span, FnDclNode *fn) {
+    uint32_t writes = shapeHeldRecord(fn);
+    if (writes == 0)
+        return;
+    // The 'fn' keyword: 'kw' is the declaration's first token, which a qualifier ('trust') may precede
+    char *at = span->kw;
+    while (at < span->body && !(at[0] == 'f' && at[1] == 'n' && !incIsIdent(at[2]) && (at == span->kw || !incIsIdent(at[-1]))))
+        ++at;
+    if (at >= span->body) {
+        errorMsgNode((INode*)fn,  ErrorIncCheck,
+            "The include file declares %s 'extern', without its body, and must record what the held walk finds in it, but the generator cannot find its 'fn' keyword.",
+            &inodeGetName((INode*)fn)->namestr);
+        g->failed = 1;
+        return;
+    }
+    char *text = (char*)memAllocBlk(32);
+    snprintf(text, 32, " @heldwrites %u", writes);
+    incEdit(g, span->lexer, at + 2, at + 2, text);
+}
+
 // Declare a definition 'extern' in place of its body or value: 'extern' written
 // in before its keyword, and its body -- a function's from its '{', a global's
 // value from its '=' -- left out, with what follows the value (a fold clause)
@@ -1152,6 +1182,8 @@ static void incCut(IncGen *g, IncMod *m, DclSpan *span) {
     }
     else
         incEdit(g, lexer, span->kw, span->kw, "extern ");
+    if (node->tag == FnDclTag && span->body)
+        incRecordHeld(g, span, (FnDclNode*)node);
     if (node->tag == VarDclTag && !span->typed) {
         IncBuf type;
         memset(&type, 0, sizeof(type));
@@ -1606,7 +1638,9 @@ static void incBanner(IncBuf *out, ModuleNode *root, Lexer **files, uint32_t nfi
     incBufPuts(out, name);
     incBufPuts(out, "'s source and compile ");
     incBufPuts(out, name);
-    incBufPuts(out, " again.\n\n");
+    incBufPuts(out, " again.\n");
+    incBufPuts(out, IncFileRecordStamp);
+    incBufPuts(out, "\n\n");
 }
 
 // ---- Line marks -------------------------------------------------------------
@@ -1755,6 +1789,25 @@ int incFileIsGenerated(char *text) {
     if ((unsigned char)text[0] == 0xEF && (unsigned char)text[1] == 0xBB && (unsigned char)text[2] == 0xBF)
         text += 3;
     return strncmp(text, IncFileBanner, strlen(IncFileBanner)) == 0;
+}
+
+// Whether a generated include file carries the record version this compiler writes and
+// reads (IncFileRecordStamp): a line of its banner, which is the comment lines it opens with
+int incFileRecordCurrent(char *text) {
+    if (text == NULL)
+        return 0;
+    if ((unsigned char)text[0] == 0xEF && (unsigned char)text[1] == 0xBB && (unsigned char)text[2] == 0xBF)
+        text += 3;
+    size_t stamplen = strlen(IncFileRecordStamp);
+    while (text[0] == '/' && text[1] == '/') {
+        if (strncmp(text, IncFileRecordStamp, stamplen) == 0)
+            return 1;
+        while (*text && *text != '\n')
+            ++text;
+        if (*text == '\n')
+            ++text;
+    }
+    return 0;
 }
 
 // ---- The instances the package uses -----------------------------------------
