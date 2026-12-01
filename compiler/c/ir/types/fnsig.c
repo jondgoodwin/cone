@@ -1218,6 +1218,39 @@ void fnSigRefusalMsg(INode *node, int code, char *why) {
     errorMsgNode(node, code, "%s", why);
 }
 
+// An error refused where it becomes an AnyError: a value 'from' that does not meet the
+// '+ ShapeKeeping' of the reference 'to' that collections' AnyError.from ('fn') makes
+// of it. The marker is the library's, so the advice is not to leave it off: it names
+// the error, what its method reshapes, and that it cannot become an AnyError, at the
+// line of the code that converted it. 0 where this is some other conversion
+int fnSigAnyErrorRefusal(INode *at, FnDclNode *fn, INode *from, INode *to) {
+    INode *owner = fn ? inodeGetOwner((INode*)fn) : NULL;
+    if (owner == NULL || owner->tag != StructTag || ((StructNode*)owner)->namesym != nametblFind("AnyError", 8))
+        return 0;
+    ModuleNode *mod = dclInfoGetModule(owner);
+    if (mod == NULL || mod->namesym != nametblFind("collections", 11))
+        return 0;
+    INode *todcl = itypeGetTypeDcl(to);
+    INode *fromdcl = itypeGetTypeDcl(from);
+    if (todcl->tag != VirtRefTag || fromdcl->tag != RefTag)
+        return 0;
+    RefNode *toref = (RefNode*)todcl;
+    INode *target = itypeGetTypeDcl(((RefNode*)fromdcl)->vtexp);
+    INode *trait = itypeGetTypeDcl(toref->vtexp);
+    if (target->tag != StructTag || trait->tag != StructTag
+            || refMarksUnmet(toref->marks, (StructNode*)target, trait) != RefMarkShapeKeeping)
+        return 0;
+    char reason[900] = "";
+    shapeKeepsVia((StructNode*)target, (StructNode*)trait, reason, sizeof(reason));
+    char *name = &((StructNode*)target)->namesym->namestr;
+    while (at->instnode)
+        at = at->instnode;
+    errorMsgNode(at, ErrorNotShapeKeeping,
+        "`%s` can't become an `AnyError`: dropping an AnyError, or calling a method of it, must end no borrow the code holds into a collection, but %s. Keep it as its own type (`Result[T, %s]`), or don't reshape it there.",
+        name, reason, name);
+    return 1;
+}
+
 // Why a value of type 'from' is refused where the callable type 'to' is wanted,
 // when that is the permission its '()' or the borrow needs; NULL when it is not
 // that. The message leads with the cause in the author's words.

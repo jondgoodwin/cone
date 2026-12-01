@@ -2024,7 +2024,11 @@ walk is queued (`shapeWalkDefer`) and made at the end of type check
 (`shapeWalkDeferred`, in `doAnalysis`); a walk that cannot wait (a function
 with an `await`, a module's `init`) takes an unsettled type as shape-changing.
 A walk made later is the same walk, so nothing else about the function depends
-on when it ran.
+on when it ran. It asks about the globals it would have asked about where it was
+put off (`reshapeGlobalLimit`, the count kept in the queue), not every global of
+the build: a library's body is not asked about the globals of a module that
+imports it, however late it is walked
+(`collection_reshape_report_library_success`).
 
 **An enum** changes shape when one of its variants holds more than the fields the
 variants share (`siSumHasPayload`), whatever its methods say (those declared on it are
@@ -2236,7 +2240,13 @@ view is left dangling.
   container's type (`reshapeMutGlobalsReach`; `loanShapeGlobalView` answers 2, `ReshapeGlobalMaybe`):
   the callee cannot tell the reference from the global. `flowGateShapeAsk` sets `shapeglobal` for such
   a lend too, so the function is walked. A program with no `var` global of that type is unaffected;
-  a global whose type is not yet worked out is taken to reach it.
+  a global whose type is not yet worked out is taken to reach it. A call result's loan whose
+  borrows point at values of traits alone (`&<Error`) is no global view where no global could
+  hold such a value (`pwNoGlobalHolds`, `loanNoGlobalHolds`): a global's type is walked through
+  every field, variant, element, reference and raw pointer, and a virtual reference or an unknown
+  type in it could be anything. So core's `Error.report`, walking `self.source()` for an error
+  that holds a `String`, is not refused beside a `var` global of `String`s. Tests:
+  `collection_reshape_report_global_success`, `collection_flow_reshape_report_global`.
 - The same name changing the collection (`loanShapeSamePlace`) is the loan's own
   freezing, which reports it; the shape check skips it where the loan freezes
   (`loanShapeFrozen`).
@@ -2273,6 +2283,47 @@ view is left dangling.
   that reshapes (`siTypeWriteHits`, which asks the same). The gate
   (`flowGateShapeStore`) sets `FlowGateShape` for a store into a struct-typed place that is no
   local named whole, in a function that has lent.
+- **A release** runs code no call node names: a `final` where a value dies, and a region's `alloc`,
+  `init` and `aliasRef` where a reference is made or copied. Each is asked what a written call of it
+  would be. `shapeEachDeath` (`shapeinfer.c`) names what a death of a type runs, walking what
+  generation walks (`genlFinalizeAt`, `genlRegionDealias`, `genlGenDrop`): the struct's `final` and
+  its enum's, each variant, field, tuple and array element, a lock guard's release, an owner's
+  `dealiasRef` and `free` and the death of what it owns, and, as code the type does not show
+  (`DeathVirtual`, `DeathFrame`), an owning virtual reference not marked `+ ShapeKeeping` and a
+  generator's frame. A collection's elements die in its own `final`, whose `mem.finalize` is itself
+  a death. `reshapeDeath` and `reshapeHook` (`reshape.c`) ask each. Both sides ask:
+  - the borrowing function's walk (`pwShapeReleased`): at a scope's end (`pwScopeEnd`, each variable
+    still holding its value), a store over a value and a `_` target (`pwStore`), a statement's
+    temporaries and the fields a destructure leaves (`pwTempDies`), `mem.finalize`, an allocation and
+    a counted copy. The refusal is pended, so a release after the borrow's last use is accepted. A
+    loan that points only into locals is asked only by a death that carries a loan of one. A
+    `return` releases after what it hands back is on its way to the caller, so its temporaries,
+    locals and by-value parameters are asked first of the borrows the result carries and those
+    stored through a parameter (`pwReturnReleases`). At a scope's end and a `return`, a local or
+    parameter the walk does not track and flow lists no release of (`VarLendReleased`) was handed
+    on at every exit and is not asked (`pwDiesAtExit`); a store over one is still asked;
+  - the callee's record, in the type modes (`siDeathNode`, and a parameter taken by value, at the
+    body's end). A local or parameter that flow lists no release of (handed on at every exit:
+    `Option.take`'s `out`) releases nothing (`VarLendReleased`, read once `releasesknown` says the
+    lists are final; until then every one counts). What a release runs is demanded with what a
+    function calls (`shapeDeathFns` in `fnBodyDemandReach` and `shapeDemandCallees`).
+  What is asked of a death's `final` (`reshapeDeathChanges`) is what `reshapeCallBody` asks of a
+  call handed a value the function owns whole: where the dying value reaches the container beyond its
+  own storage (`reshapeBeyondOwn`: its fields, elements, what it owns uniquely and a collection's
+  own block are its own), whether the `final` reshapes one (`shapeTypeReshapes`), an unreadable
+  one, or a trait as the container, being taken to; else whether it does so through a global. Code
+  the type does not show is asked as a mutable virtual call is: refused where the reference reaches
+  the container. So a `List`'s own death reshapes nothing by itself, and its elements' `final`s
+  count. In the callee's record a death counts as a local lent whole does (`siCallType`): only past
+  a shared `mut` owner or a writable borrow. The loan the dying value itself carries goes with it:
+  the refusal is pended on what else holds it (a `drain` putting its list back is accepted).
+  A borrow into a global (the global modes) is asked besides: code the type does not show, an
+  unreadable function, an `extern` one handed anything callable, or one that writes the global's
+  type (`shapeTypeWritesGlobal`). A collection gives its block back through a region's `&fn`, so its
+  death is such code. A region's hooks are asked of global borrows only. `shapeKeepsVia` holds the
+  `final`s a value's death runs to what its methods are held to.
+  Not asked: an arena's death, whose recorded finalizers no type shows (outside the global modes);
+  `:=`, which releases nothing where it stands.
 
 **A reference variable lent writably is a second name** for what the reference borrows. A view through
 a reference that is frozen rather than marked -- into `*r` of a `&uni`, or of a `&mut` nothing else
@@ -2412,8 +2463,7 @@ by whatever holds the narrowed reference (a pattern's hidden local, then the bin
 marked with the enum as its container where the place is shared (`pwShapeBorrow`), and
 always where the place is in a `var` global (`loanPlaceInGlobal`, a global view as above:
 `match &gl` is the only name this function has, and every callee has another;
-`enum_flow_narrow_global`). An implicit drop whose `final` stores into a global is not yet
-asked, in a callee or in the arm itself.
+`enum_flow_narrow_global`). A release is asked as a call is (`enum_flow_release_global`).
 Nothing is frozen (`loanFreezeShared` is not called, so the loan stays an alias): the
 enum may be read, and a field of the variant, or one the variants share, written, by
 any name. What reshapes it is the whole value stored over, swapped, or reached by a
