@@ -284,27 +284,15 @@
 // IoLimits) sends the body to a stages.ChunkSink instead: it is answered, as
 // 'stream' is, when the head arrives, with a BodyHead (status, version, headers,
 // url, isOk()), and the sink gets, in this order, 'attach(source)' (the source is
-// a small actor of this package's, BodySource), then each piece the connection
-// received as an IoBuf MOVED to 'accept' (the same buffer the client read into,
-// not copied), then one 'end': Finished when the body is whole, Failed(AnyError)
-// otherwise (the AnyError holds a FetchError: cancelled, timed out, or failed
-// with httpclient's Failure). A failure before the head is both: the caller's Err
-// and the sink's one Failed end. A 4xx or 5xx body goes to the sink too: read
-// 'isOk()' of the head. THERE IS ONE CREDIT: the buffers are the client's, not a
-// ChunkWindow's, and the HTTP window is the window. A buffer's bytes are released to the
-// connection when the sink gives that buffer back (giveBack, on the BodySource), so
-// a sink that holds buffers or gives them back slowly slows the connection, and
-// through TCP or its HTTP/2 stream the server, and nothing else. The credit is
-// what the service's own record says was lent in that buffer (kept by the buffer's
-// address), never the length it comes back with, so a sink may trim a buffer
-// first; a buffer the record does not hold releases nothing. A SINK HOLDS ABOUT ITS
-// WINDOW, in memory: the capacities of the buffers sent and not given back are held
-// to 'stages.linkWindow'. A piece goes at once while there is room; with none, its
-// bytes join staging buffers (64 KiB, 'tryMake'; a refusal ends the fetch Failed,
-// Overloaded) and the piece's own block is freed, and they go to the sink first, in
-// order, as buffers come back (while anything is staged, a piece joins it). The
-// connection's credit is not released until the staged buffer is given back. The end
-// sends what is still staged first. A body to be decoded
+// a small actor of this package's, BodyFeed), then the body's pieces, then one
+// 'end': Finished when the body is whole, Failed(AnyError) otherwise (the AnyError
+// holds a FetchError, or a cancelgroups.Cancelled where the walker's group was
+// cut). A failure before the head is both: the caller's Err and the sink's one
+// Failed end. A 4xx or 5xx body goes to the sink too: read 'isOk()' of the head.
+// MEMORY: a piece's HTTP credit is released when BodyFeed reads it, and BodyFeed
+// reads no more while 'stages.linkWindow' of capacity is with the sink and not
+// given back, so a fetch to a slow sink can hold about the HTTP window plus
+// 'linkWindow'. A body to be decoded
 // (Content-Encoding) goes through package httpdecode ('httpdecode.to', over a
 // BodyStream's 'to'). A fetch's group (lim's, or the
 // request's) cancels it at the client as for any fetch, ending the sink Failed once;
