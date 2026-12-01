@@ -1106,6 +1106,20 @@ frozen and mark it no more.
 A holder reaching its loan's source through the loan — `*b = 9`, `r.x` — uses
 the holder; it does not access the source.
 
+**A change through a borrow of a reference variable is a change to what the reference
+points at** (`pwAccessBeyond`). The loans of a borrow of `*r` -- `&imm *r`, and a view
+taken through it -- are rooted at `r` as what it points at, which an access rooted at a
+second variable would not meet: `let m = &mut r; **m = v` writes `*r` as `*r = v` does.
+So a change (a write, a `mut` or `uni` borrow, a move, a replacement) made through a
+reference read through another (`**m`, `**b.m`) is also asked of `*r` for each borrow of
+`r`'s own storage that writes, among those the root variable holds; and a call handed an
+argument that may write through it (`drop1(&mut r)`, a struct or closure holding it; the
+function value called) is asked the same, as a write by the callee. Repointing `r`
+through such a borrow (`*m = &uni other`) writes `r`, not `*r`, and a read is no change.
+A view of `*r` that the shape check follows is left to it, which asks of the same store
+and call ("A reference variable lent writably", below), so that one fault is reported
+once.
+
 **What holds what.** Each expression walked yields the loans its value may
 carry (a `PathSet`): a borrow, its new loan and whatever the holder at the root
 of the borrowed place holds (a reborrow `&mut *r`, or `&r`, keeps what `r`
@@ -2085,7 +2099,10 @@ view is left dangling.
   and its place is reached through a shared path (`recvunique` is false: a local,
   or a place reached through `uni` references only, has no other name, but for a
   loan that points into that local, which the receiver then reaches: it is the
-  loan's other name): layer 2
+  loan's other name. Nor is a receiver `*u` where
+  the view was taken through a borrow of `u` itself (`&(**r)[0]` for `r = &u`,
+  `loanShapeWayBorrows`), since `r` reaches what the view is into beside the name
+  `u`): layer 2
   reads the method's body (`shapeParamReshapes`, `SiModeField` of `siAsk`), which
   reshapes when it, or anything it calls, (a) writes any field of what `self` points at
   (the same engine as the inference of a shape-changing type, asked for any field
