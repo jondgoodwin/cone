@@ -1177,8 +1177,7 @@ static void siHeldCall(FnCallNode *call, SiHeldWalk *w) {
     INode *fnn = call->objfn;
     FnDclNode *callee = isNameUseNode(fnn) && ((NameUseNode *)fnn)->dclnode && ((NameUseNode *)fnn)->dclnode->tag == FnDclTag
         ? (FnDclNode *)((NameUseNode *)fnn)->dclnode : NULL;
-    if (callee && ((callee->dclinfo.facts & DclIntrinsic) || (callee->value && callee->value->tag == IntrinsicTag)
-            || fnDclIsInit(callee)))
+    if (callee && ((callee->dclinfo.facts & DclIntrinsic) || (callee->value && callee->value->tag == IntrinsicTag)))
         return;
     if (shapeKeepingCall(call))
         return;
@@ -1204,6 +1203,10 @@ static void siHeldCall(FnCallNode *call, SiHeldWalk *w) {
         if (siHeldExpr(nodesGet(call->args, k), w))
             held |= 1u << k;
     }
+    // An 'init' is a body like another, run where a value is made: the construction's arguments
+    // are the parameters after its 'self: &new', the memory to fill, which holds no value yet
+    if (fnDclIsInit(callee))
+        held = (held << 1) | (held & 0x80000000u);
     if (tagged)
         siHeldVariants(tagged, callee, held, (INode *)call, w);
     else if (siBodiless(callee))

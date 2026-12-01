@@ -2171,7 +2171,8 @@ view is left dangling.
   calls a virtual reference it is handed, hands it to a function that does, or lets an owning one
   it is handed die, refuses the value; a parameter marked `+ ShapeKeeping` promises for itself. In a
   function the walk reaches, a parameter is held where the call that reached it passed a held
-  value. The walk is its own, not `siAsk`'s: it follows every visible callee and every `final` a
+  value. The walk is its own, not `siAsk`'s: it follows every visible callee (an `init` a
+  construction calls included, its arguments the parameters after `self: &new`) and every `final` a
   death runs, whatever they are handed, carrying which parameters were handed held values, and for
   a call dispatched by tag it walks each variant's method (`siHeldVariants`). A callee an
   include file leaves the body out of (`siBodiless`: `extern`, in a file carrying line marks) is
@@ -2181,7 +2182,7 @@ view is left dangling.
   does not ask: a call of a function reference; a call, through a held virtual reference, of a
   method declared `self: &`. Tests:
   `collection_flow_shapekeeping_held`, `collection_shapekeeping_held_success`,
-  `collection_flow_shapekeeping_held_params`,
+  `collection_flow_shapekeeping_held_params`, `collection_flow_shapekeeping_init`,
   `collection_flow_shapekeeping_held_xpkg`, `collection_shapekeeping_held_link`.
   **What is asked of a method (`skReached`, `skCollect`)** is every type its parameters, what a
   closure captured and the globals reach by a shared mutable path: each shape-changing struct, and
