@@ -329,7 +329,13 @@ static void reachAdd(ReachSet *set, FnDclNode *fn) {
     set->fns[set->used++] = fn;
 }
 
+static void reachDying(FnDclNode *fn, void *ctx) {
+    reachAdd((ReachSet *)ctx, fn);
+}
+
 static int reachNode(INode *node, void *ctx) {
+    // What a release runs is reached too, though no name says so
+    shapeDeathFns(node, reachDying, ctx);
     if (isNameUseNode(node)) {
         INode *dcl = ((NameUseNode *)node)->dclnode;
         if (dcl && dcl->tag == FnDclTag)
@@ -356,6 +362,9 @@ void fnBodyDemandReach(FnDclNode *fn) {
             continue;
         }
         siVisit(next->value, reachNode, &set);
+        FnSigNode *sig = (FnSigNode *)next->vtype;
+        for (uint32_t p = 0; p < sig->parms->used; ++p)
+            shapeDeathFns(nodesGet(sig->parms, p), reachDying, &set);
     }
     // Everything reachable was read: nothing beyond these needs looking at again
     if (complete) {

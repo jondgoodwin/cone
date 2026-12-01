@@ -31,6 +31,7 @@ typedef struct FnDclNode {
     uint32_t reachmark;           // fnBodyDemandReach's traversal that last reached this function
     uint8_t reachdone;            // Everything it reaches is made and has been read
     uint8_t vouched;              // Written 'trust', or declared in a 'trust' block or struct: an 'extern' one is vouched safe to call (parser)
+    uint8_t releasesknown;        // Flow's lists of what each exit releases are final: each local and parameter dropped somewhere carries VarLendReleased
 } FnDclNode;
 
 // Syntactic sugar: turn a body's last expression into an explicit return

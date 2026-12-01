@@ -73,10 +73,12 @@
 //     sh.live()  hSocket hListener hFile hDatagram hPipe hChild
 //                      a handle made and retired by any thread (HANDLES MADE OFF THE LOOP)
 //     core.isIssued()                                    (WORKER-SIDE ISSUE)//
-//   lp.setWorkerPort(port)              sockets made worker-side (listen, bindUdp, Op.Connect: onWorkers=true) wait on the
+//   lp.setWorkerPort(port)              sockets made worker-side (listen, bindUdp: onWorkers=true; sh.connect) wait on the
 //                                       caller's port  (UDP ON THE WORKER PORT, TCP ON THE WORKER PORT)
 //   lp.listen(addr, backlog, onWorkers=false)  lp.bindUdp(addr, onWorkers=false)  lp.mustBindUdp(addr, onWorkers=false)
-//   Op.Connect(addr, onWorkers=false)  OpCore.setPeer(addr, onWorkers=false)   onWorkers: its sockets are worker-side
+//   lp.release(h)                       a worker-side socket the Loop made, let go to the shared table  (TCP ON THE WORKER PORT)
+//     sh.closeSocket(h, abort, out)  sh.closeMade(out)
+//                      a socket no Loop holds, closed or reset on the calling thread
 //     sh.issueWaiting(p)  sh.udpReady(index, gen, events, out)  sh.udpCompleted(p, bytes, out)
 //     sh.endWaiting(h, p, id, why, out)  sh.holdSends(h, on)
 //     sh.listStarted(p)  sh.startedForTest(p)   Windows: a datagram started under the shared lock, listed (or answered) after it
@@ -643,7 +645,8 @@
 // the caller, then 'sh.retire(h)' and 'sh.unlock(h)'. The index is given back
 // once nothing the kernel holds still names it, so a late completion never
 // finds a reused entry; 'sh.live()' counts those taken. Such a handle is not
-// the loop's: the loop's calls say it names nothing.
+// the loop's: the loop's calls say it names nothing. A handle the loop holds
+// is not unpublished or retired this way: both refuse it.
 //
 // UDP ON THE WORKER PORT (shared.cone), behind a switch that is off. 'lp.setWorkerPort(port)'
 // names a port that is the caller's: Linux, an epoll descriptor; Windows, a completion port.
@@ -678,14 +681,21 @@
 // ended by its deadline ends a record 'endWaiting' ends TimedOut. aio uses all of it (its package
 // header, UDP ON THE WORKER PORT).
 //
-// TCP ON THE WORKER PORT (shared.cone). A stream is worker-side too when it comes from a listener made
-// with 'lp.listen(addr, backlog, true)' (the accepted socket joins the worker port as it is adopted) or from
-// a connect asked with worker (Op.Connect's field, OpCore.setPeer's argument; the socket joins the port
-// before it connects, on Linux when the connect succeeds, and on Windows the connect's completion
-// arrives on the worker port and is posted on to the Loop's). On a worker-side stream a Recv, RecvReady
-// or Send (one buffer or a gather) is tried by 'sh.issue' and listed by 'sh.issueWaiting' exactly as a
-// datagram operation is, and the Loop answers one it is asked to start Failed, invalid handle. Accept,
-// connect, reset and close stay on the Loop. A stream's receives and its sends each keep their order.
+// TCP ON THE WORKER PORT (shared.cone). With a worker port given, 'lp.listen(addr, backlog, true)'
+// makes a worker-side listener (joined to the port as 'sh.joinPort' joins). Its accept is issued as a
+// receive is: 'sh.issue' tries it and 'sh.issueWaiting' lists it (a record of kind Accept), the port's
+// events answer it as below, and the Loop refuses one on it (Failed, invalid handle). A connect is
+// 'sh.connect(p)' (p of kind Connect, its address from 'setPeer'): issueDone, issuePending with the new
+// socket's Handle (also p's 'handle', for 'sh.endWaiting'), or issueNot (no port: the Loop's way).
+// The sockets both make are worker-side, registered and joined on the thread that made them, and named
+// in the answer's 'newHandle'. They are the table's, as is a listener or datagram socket the Loop made
+// worker-side and let go ('lp.release(h)'): whoever has one closes or resets it on its own thread
+// ('sh.closeSocket'), or calls 'sh.closeMade(out)' at a program's end for those left, and
+// 'lp.cancelHandle' and 'lp.localAddr' reach it. The Loop's own Connect and accepts make sockets the
+// Loop holds. 'sh.unpublish', 'sh.retire' and 'sh.closeSocket' refuse a handle the Loop holds. On a
+// worker-side stream a Recv, RecvReady or Send (one buffer or a gather) is tried by 'sh.issue' and
+// listed by 'sh.issueWaiting' exactly as a datagram operation is, and the Loop answers one it is asked
+// to start Failed, invalid handle. A stream's receives and its sends each keep their order.
 //
 // DIAGNOSTICS. 'lp.counters()' copies the loop's counts out, a
 // diag.Counters; submitted = delivered + in flight at every moment. With
@@ -1217,10 +1227,7 @@ fn keepSeconds(d: Duration) i32 {
 // A job for the kernel (see the package's header, OPERATIONS). Every variant
 // that carries bytes takes an owner of them, never a borrow (I2, I3)
 pub enum Op {
-  // onWorkers true: the worker threads handle this socket's reads and writes
-  // directly; false: the shared I/O thread does and hands them across.
-  // Temporary: removed once every socket is on the worker port (row 582)
-  pub struct Connect {pub addr: SocketAddr; pub onWorkers: bool = false;}
+  pub struct Connect {pub addr: SocketAddr;}
   pub struct Accept {pub listener: Handle;}
   pub struct Recv {pub sock: Handle; pub buf: IoBuf;}
   pub struct RecvReady {pub sock: Handle;}
