@@ -60,9 +60,76 @@ pub struct HttpRequest is Move {
   }
 }
 
-// A request's body: the connection holds it until it is taken. 'all' takes it whole. A request dropped with its body
-// not taken declines it: the connection discards what arrives and releases its flow-control credit, so the peer
-// does not stall
+// A request's body read in pieces, as 'req.body.pieces()' gives it: an async two-way generator. Each
+// 'await g.next(back)' gives the next piece, 'back' being the buffer of an earlier one (or None), then None once the body
+// is whole. A failure is yielded as the Err, a BodyError in its AnyError, and nothing follows it. It is a stages.PieceGen,
+// so a stage or whatever else walks a byte stream takes it as it is
+pub alias HttpBodyPieces = PieceGen;
+
+// What the generator holds of its connection. Dropped before the body's end (the generator dropped, never stepped, or
+// its walker gone) it tells the connection to discard what arrives
+struct BodyTap is Move {
+  conn: Option[ExchangeHost];    // None: nothing left to read
+  stream: u32;
+  rid: u64;
+
+  fn final(self: &uni) {
+    #if #defined("MUT_NO_DROP") {} #else {
+      match &conn {
+        case let &Some(c) {c.xBodyDrop(stream, rid);}
+        else {}
+      }
+    }
+  }
+}
+
+// The read of one piece: a behaviour of the connection, which answers it when it has one
+fn readPiece(cc: ExchangeHost, sid: u32, rid: u64) actors.Awaitable[Result[Option[IoBuf], BodyError]] {
+  actors.Awaitable[Result[Option[IoBuf], BodyError]].make(
+    fn(rp: actors.ReplyOf[Result[Option[IoBuf], BodyError]]) [cc, sid, rid] {cc.xBodyPiece(sid, rid, rp);})
+}
+
+// The generator itself. 'taken': the body was taken already, which is all it says. The buffer handed back goes home to
+// its pool before the next read is made, so a stream holds none while it waits
+async fn walkBody(var tap: BodyTap, taken: bool) yields fn(back: Option[IoBuf]) PieceItem {
+  if taken {
+    yield Err[IoBuf, AnyError](AnyError.from(BodyError.taken()));
+    return;
+  }
+  while true {
+    {
+      var home = None[IoBuf];
+      home <-> back;
+    }
+    var host = None[ExchangeHost];
+    match &tap.conn {
+      case let &Some(c) {host = Some[ExchangeHost](*c);}
+      else {}
+    }
+    match host {
+      case let Some(c) {
+        let got = await readPiece(c, tap.stream, tap.rid);
+        match got {
+          case var Ok(more) {
+            match more {
+              case var Some(piece) {yield Ok[IoBuf, AnyError](piece);}
+              case is None {tap.conn = None;}
+            }
+          }
+          case var Err(e) {
+            tap.conn = None;
+            yield Err[IoBuf, AnyError](AnyError.from(e));
+          }
+        }
+      }
+      case is None {return;}
+    }
+  }
+}
+
+// A request's body: the connection holds it until it is taken, whole by 'all' or in pieces by 'pieces'. A request
+// dropped with its body not taken declines it: the connection discards what arrives and releases its flow-control
+// credit, so the peer does not stall
 pub struct HttpRequestBody is Move {
   conn: Option[ExchangeHost];    // None: there is nothing to take (the request has no body)
   stream: u32;
@@ -92,6 +159,26 @@ pub struct HttpRequestBody is Move {
     }
     actors.Awaitable[Result[String, BodyError]].make(
       fn(rp: actors.ReplyOf[Result[String, BodyError]]) {rp.answer(Ok[String, BodyError](String()));})
+  }
+
+  // The body in pieces, once: a generator that the handler may walk, or hand to whatever walks it (another actor, a
+  // stage, a response). The connection keeps what has arrived, up to the stream's flow-control window, and releases a
+  // piece's credit as it answers the read of it, so a walker that is slow holds the peer back. The first read answers an
+  // 'Expect: 100-continue'. A walker with a limit of its own counts the pieces and returns a 413; dropping the
+  // generator, read or not, discards the rest. A request that is gone yields Err (BodyError.cancelled, in the item's
+  // AnyError), and so does a body given up because its exchange ended before it was read (today, when 'handle' returns).
+  // A body already taken yields Err (BodyError.taken)
+  pub fn pieces(self: &mut) HttpBodyPieces {
+    let again = taken;
+    taken = true;
+    var from = None[ExchangeHost];
+    if !again {
+      match &conn {
+        case let &Some(c) {from = Some[ExchangeHost](*c);}
+        else {}
+      }
+    }
+    Uni(walkBody(BodyTap(from, stream, rid), again))
   }
 
   fn final(self: &uni) {
