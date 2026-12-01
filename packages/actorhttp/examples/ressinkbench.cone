@@ -24,12 +24,11 @@
 //
 // The other direction (streaming bodies, step 4, the client upload): the same server also
 // takes POST /up, which reads the body whole and answers its length, and each round then
-// uploads 'MiB' mebibytes two ways, so the copy in the upload sink has its own reading:
+// uploads 'MiB' mebibytes two ways:
 //
 //   upstring   the body one String in the Request (the whole body in memory before it starts)
-//   upsink     'client.upload' with the ListSource of the sink mode writing to 'up.sink()': each
-//              chunk is copied on the service thread into a buffer of its own and the original
-//              goes back to the source once the core has accepted the copy
+//   upsink     'client.upload' with the ListSource of the sink mode writing to a 'stages.sinkStream',
+//              its generator the body: each chunk is moved to the connection
 //
 // Each prints its time from asking for the fetch to the answer, the rate, and (upsink) the most
 // bytes lent. The server reads the whole request body (ServerConfig.maxBody is raised), so the
@@ -51,7 +50,7 @@ import http use *;
 import httpclient use Request;
 import actors;
 import actorhttp use HttpClient, Server, ServerConfig, Exchange, HttpRoutes, HttpResponder, HttpRequest, HttpResponse;
-import stages use ChunkSink, ChunkSource, Ending, ChunkWindow, PieceItem;
+import stages use ChunkSink, ChunkSource, Ending, ChunkWindow, PieceItem, sinkStream;
 
 const blockSize = 65536usize;
 
@@ -318,10 +317,11 @@ actor Uploader {
     var said = String();
     var good = false;
     if viaSink {
-      let up = client.upload(Request.make("POST", url.view()), BodyLength.sized(size));
-      let g = ListSource(up.sink(), blockBytes(), size);
+      let sink, pieces = sinkStream();
+      let answer = client.upload(Request.make("POST", url.view()), BodyLength.sized(size), pieces);
+      let g = ListSource(sink, blockBytes(), size);
       g.start();
-      let r = await up.stream();
+      let r = await answer;
       match r {
         case let Ok(bs) {
           good = bs.status == 200u16;

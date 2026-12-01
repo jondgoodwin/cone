@@ -35,7 +35,7 @@ import tls;
 import actors;
 import aio use IoLimits;
 import actorhttp use BodyError, HttpClient, Server, ServerConfig, Exchange, FetchError;
-import stages use ChunkSink, ChunkSource, Ending, ChunkWindow;
+import stages use ChunkSink, ChunkSource, Ending, ChunkWindow, sinkStream;
 import cancelgroups use Cancelled;
 
 fn yes(b: bool) &str {if b {"yes"} else {"NO"}}
@@ -471,10 +471,11 @@ actor Up {
 
   pub async fn run(self, u: String, total: u64, chunk: usize, sized: bool) {
     let framing = if sized {BodyLength.sized(total)} else {BodyLength.unsized()};
-    let up = client.upload(Request.make("POST", u.view()), framing);
-    let g = Gen(up.sink(), total, chunk);
+    let sink, body = sinkStream();
+    let answer = client.upload(Request.make("POST", u.view()), framing, body);
+    let g = Gen(sink, total, chunk);
     g.start();
-    let r = await up.stream();
+    let r = await answer;
     match r {
       case let Ok(bs) {
         tally.status.store(u64.from(bs.status));

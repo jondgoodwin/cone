@@ -37,8 +37,9 @@ actor ClientQuicActor is BodyHolder {
   fn init(self: &new, client: ClientActor, pc: u32, gen: u32, host: String, peer: SocketAddr, upBy: Instant,
       args: Arc[imm, ClientArgs], parent: CancelGroup) {
     liveClientConns.add(1u64);
-    *self = Self(args: args, group: parent.child(), host: host, peer: peer, upBy: upBy, cc: None[H3ClientAdapter],
-      ex: ClientExchanges[H3ClientAdapter].make(client, pc, gen, args.maxBody, true), sock: aio.UdpSocket.none(),
+    let own = parent.child();
+    *self = Self(args: args, group: own, host: host, peer: peer, upBy: upBy, cc: None[H3ClientAdapter],
+      ex: ClientExchanges[H3ClientAdapter].make(client, pc, gen, args.maxBody, true, own), sock: aio.UdpSocket.none(),
       tx: aio.UdpSender.none(), tm: actors.Timer.make(), outq: Deque[IoBuf](), sending: false,
       owing: false, guard: ClientGuard(true), poked: false);
     selfactor.begin();
@@ -46,6 +47,7 @@ actor ClientQuicActor is BodyHolder {
 
   // ---- the bodies a walker reads (BodyHolder), as ClientConnActor answers them
 
+  // PACKAGE-INTERNAL: public only so the actors can call it across files; not for programs
   pub async fn read(self, fetch: u64, back: Option[IoBuf]) Option[PieceItem] {
     if actors.isCancelled() {return None[PieceItem];}
     match self.takeBody(fetch) {
@@ -201,10 +203,54 @@ actor ClientQuicActor is BodyHolder {
   // ---- what the client asks
 
   pub async fn send(self, fetch: httpclient.FetchId, head: RequestHead, body: BodyLength, bytes: String,
-      streamed: bool = false) {
-    if !ex.accept(fetch, head, body, bytes, streamed) {return;}
+      streamed: bool = false, bodyGen: Option[PieceGen] = None[PieceGen]) {
+    if !ex.accept(fetch, head, body, bytes, streamed, bodyGen) {return;}
     self.turn();
   }
+
+  // ---- uploads, as ClientConnActor walks them
+
+  fn startWalks(self) {
+    while ex.walks.len() > 0usize {
+      let at: u32 = ex.walks.remove(0usize);
+      match ex.walkGroup(at) {
+        case let Some(w) {
+          let g, fetch = w;
+          let me = selfactor;
+          actors.withGroup(&g, fn() [me, at, fetch] {me.walkBody(at, fetch);});
+        }
+        else {}
+      }
+    }
+  }
+
+  // PACKAGE-INTERNAL: public only so the actors can call it across files; not for programs
+  pub async fn walkBody(self, stream: u32, fetch: u64) {
+    var got = ex.takeWalk(stream, fetch);
+    match got {
+      case var Some(g) {
+        var body = g;
+        while true {
+          let step = await body.next(None[IoBuf]);
+          var more = UpMore.Stop;
+          match cc.asMut() {
+            case let Some(c) {more = ex.upStep(c, stream, fetch, step);}
+            else {}
+          }
+          self.poke();
+          if more is Stop {break;}
+          if more is Room {
+            let me = selfactor;
+            let on = await actors.Awaitable[bool].make(fn(rp: RoomReply) [me, stream, fetch] {me.upRoom(stream, fetch, rp);});
+            if !on {break;}
+          }
+        }
+      }
+      case is None {}
+    }
+  }
+
+  async fn upRoom(self, stream: u32, fetch: u64, rp: RoomReply) {ex.waitRoom(stream, fetch, rp);}
 
   pub async fn cancel(self, fetch: httpclient.FetchId) {
     if ex.ended {return;}
@@ -346,6 +392,7 @@ actor ClientQuicActor is BodyHolder {
       sending = true;
       selfactor.sendOut();
     }
+    self.startWalks();
     if calling {selfactor.runCall();}
     if owed && !owing {
       owing = true;

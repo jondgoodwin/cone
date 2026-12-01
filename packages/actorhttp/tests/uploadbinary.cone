@@ -1,6 +1,6 @@
 // An upload's response is bytes, not text: a body holding every byte value, none of it valid UTF-8 where it
-// matters, reaches the caller of 'upload' unchanged, both walked and sent to a sink ('to'). The response comes
-// through the upload's adapter (stream.cone, serviceBodyPieces), which copies each piece.
+// matters, reaches the caller of 'upload' unchanged, both walked and sent to a sink ('to'). The request's body is a
+// generator of one piece.
 
 mod uploadbinary;
 
@@ -13,7 +13,7 @@ import iocore use SocketAddr;
 import http use *;
 import httpclient use Request;
 import actors;
-import stages use ChunkSink, ChunkSource, Ending;
+import stages use ChunkSink, ChunkSource, Ending, PieceItem;
 import actorhttp use HttpClient, Server, ServerConfig, Exchange;
 
 const bodyBytes = 200000u64;
@@ -81,20 +81,10 @@ actor Acceptor {
 }
 
 // The upload's body: one piece, then the end
-actor Feeder is ChunkSource {
-  down: ChunkSink;
-
-  pub async fn go(self) {
-    down.attach(selfactor);
-    var b = IoBuf(8usize);
-    b.append("body");
-    down.accept(b);
-    down.end(Ending.Finished);
-  }
-
-  pub async fn giveBack(self, b: IoBuf) {}
-
-  pub async fn stop(self, why: Ending) {}
+async fn oneBody() yields fn(back: Option[IoBuf]) PieceItem {
+  var b = IoBuf(8usize);
+  b.append("body");
+  yield Ok[IoBuf, AnyError](b);
 }
 
 fn report(what: &str, got: u64, wrong: u64, whole: bool) {
@@ -137,10 +127,7 @@ actor Fetcher {
   done: Sender[u64];
 
   pub async fn walk(self, u: String) {
-    let up = client.upload(Request.make("POST", u.view()), BodyLength.sized(4u64));
-    let f = Feeder(up.sink());
-    f.go();
-    let r = await up.stream();
+    let r = await client.upload(Request.make("POST", u.view()), BodyLength.sized(4u64), Uni(oneBody()));
     match r {
       case var Ok(bs) {
         var got = 0u64;
@@ -170,10 +157,7 @@ actor Fetcher {
   }
 
   pub async fn toSink(self, u: String, sink: ChunkSink) {
-    let up = client.upload(Request.make("POST", u.view()), BodyLength.sized(4u64));
-    let f = Feeder(up.sink());
-    f.go();
-    let r = await up.stream();
+    let r = await client.upload(Request.make("POST", u.view()), BodyLength.sized(4u64), Uni(oneBody()));
     match r {
       case var Ok(bs) {bs.to(sink);}
       case let Err(e) {printStr("no head\n"); done.send(1u64);}
