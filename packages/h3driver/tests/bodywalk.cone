@@ -152,7 +152,11 @@ actor Handler {
       _ = await aio.sleep(Duration.fromMillis(2500i64));
       _ = await ex.finish();
     } else if p == "/sse/drop" {
-      ex.startEvents();
+      // a declared length the events fall far short of: dropping the exchange then cuts the response off
+      // (dropping an unsized one would end it cleanly)
+      var head = ResponseHead.make(200u16);
+      head.headers.add("Content-Type", "text/event-stream");
+      ex.start(head, BodyLength.sized(100000u64));
       var k = 0u64;
       while k < 3u64 {
         var data = String.from("event ");
@@ -310,6 +314,7 @@ actor Rows {
   port: u16;
   want: Version;
   one: bool;              // HTTP/1.1: a connection for each request at a time
+  base: u64;              // lent after one plain request, with its connection open
 
   fn url(self: &, path: &str) String {urlOf(port, path)}
 
@@ -324,11 +329,11 @@ actor Rows {
     tally.left.load() >= n
   }
 
-  // Nothing lent, within a few seconds
+  // No more lent than 'base', within a few seconds
   async fn home(self) bool {
     let limit = Instant.now() + Duration.fromMillis(8000i64);
-    while lent() != 0u64 && Instant.now() < limit {_ = await aio.sleep(Duration.fromMillis(5i64));}
-    lent() == 0u64
+    while lent() > base && Instant.now() < limit {_ = await aio.sleep(Duration.fromMillis(5i64));}
+    lent() <= base
   }
 
   // The port a plain request comes from
@@ -341,7 +346,8 @@ actor Rows {
     }
   }
 
-  async fn largeToFile(self) {
+  // Each row answers true when it is over, so 'run' can await them in turn
+  async fn largeToFile(self) bool {
     printStr("8 MiB through a stage to a file: ");
     let r = await client.stream(Request.get(self.url("/big/8388608").view()));
     match r {
@@ -391,11 +397,12 @@ actor Rows {
       }
       case is Err {printStr("no head\n");}
     }
+    true
   }
 
   // 'read' pieces taken first (0: never read), then asleep; the most lent meanwhile. Then the body walked whole, or
   // dropped
-  async fn asleep(self, read: bool) {
+  async fn asleep(self, read: bool) bool {
     tally.left.store(0u64);
     printStr(if read {"a slow reader: "} else {"a body never read: "});
     let r = await client.stream(Request.get(self.url("/big/16777216").view()));
@@ -450,6 +457,7 @@ actor Rows {
       printStr(yes(left));
       printStr("\n");
     }
+    true
   }
 
   // The body dropped after two pieces; answers the port the request came from
@@ -469,7 +477,7 @@ actor Rows {
     from
   }
 
-  async fn dropPartWay(self) {
+  async fn dropPartWay(self) bool {
     tally.left.store(0u64);
     let first = await selfactor.dropAfterTwo();
     let left = await selfactor.gone(1u64);
@@ -480,6 +488,7 @@ actor Rows {
     printStr("; the next request on the same connection: ");
     printStr(yes(first != 0u64 && first == next));
     printStr("\n");
+    true
   }
 
   // The body dropped unread once all of it has arrived
@@ -498,16 +507,17 @@ actor Rows {
     from
   }
 
-  async fn dropWithAllHere(self) {
+  async fn dropWithAllHere(self) bool {
     let first = await selfactor.dropBuffered();
     _ = await aio.sleep(Duration.fromMillis(100i64));
     let next = await selfactor.plainPort();
     printStr("dropped with the rest already here: the next request on the same connection: ");
     printStr(yes(first != 0u64 && first == next));
     printStr("\n");
+    true
   }
 
-  async fn serverLeaves(self) {
+  async fn serverLeaves(self) bool {
     printStr("events, the server leaving midway: ");
     let r = await client.events(Request.get(self.url("/sse/drop").view()));
     match r {
@@ -543,9 +553,10 @@ actor Rows {
       }
       case is Err {printStr("no head\n");}
     }
+    true
   }
 
-  async fn elsewhere(self) {
+  async fn elsewhere(self) bool {
     printStr("walked by another actor: ");
     let r = await client.stream(Request.get(self.url("/big/1000000").view()));
     match r {
@@ -559,9 +570,10 @@ actor Rows {
       }
       case is Err {printStr("no head\n");}
     }
+    true
   }
 
-  async fn redirected(self, path: String) {
+  async fn redirected(self, path: String) bool {
     printStr(if path.view() == "/redir" {"a redirect then the stream: "} else {"a redirect with a 200 KiB body: "});
     let r = await client.stream(Request.get(self.url(path.view()).view()));
     match r {
@@ -580,10 +592,11 @@ actor Rows {
       }
       case is Err {printStr("no head\n");}
     }
+    true
   }
 
   // The second step waits while the fetch's deadline passes, or its group is cancelled
-  async fn cutWhileWaiting(self, deadline: bool) {
+  async fn cutWhileWaiting(self, deadline: bool) bool {
     printStr(if deadline {"the fetch's deadline while a step waits: "} else {"the fetch's group cancelled while a step waits: "});
     let g = CancelGroup.make();
     let lim = if deadline {IoLimits.until(Instant.now() + Duration.fromMillis(1200i64))} else {IoLimits.within(g.clone())};
@@ -613,6 +626,7 @@ actor Rows {
       }
       case is Err {printStr("no head\n");}
     }
+    true
   }
 
   async fn cancelSoon(self, g: CancelGroup) {
@@ -620,7 +634,7 @@ actor Rows {
     _ = g.cancel();
   }
 
-  async fn letGo(self) {
+  async fn letGo(self) bool {
     printStr("the client let go while its stream is walked: ");
     let r = await other.stream(Request.get(self.url("/paced").view()));
     match r {
@@ -635,9 +649,10 @@ actor Rows {
       }
       case is Err {printStr("no head\n");}
     }
+    true
   }
 
-  async fn manyWithDrops(self) {
+  async fn manyWithDrops(self) bool {
     tally.left.store(0u64);
     tally.keptWhole.store(0u64);
     tally.ended.store(0u64);
@@ -664,9 +679,14 @@ actor Rows {
     printStr("; all on one connection: ");
     printStr(yes(warm != 0u64 && next == warm && tally.otherPort.load() == 0u64));
     printStr("\n");
+    true
   }
 
   pub async fn run(self, done: Sender[u64]) {
+    // what an open connection holds by itself, after one plain request (an HTTP/3 connection holds some)
+    _ = await selfactor.plainPort();
+    _ = await aio.sleep(Duration.fromMillis(500i64));
+    base = lent();
     _ = await selfactor.largeToFile();
     _ = await selfactor.asleep(true);
     _ = await selfactor.asleep(false);
@@ -683,7 +703,7 @@ actor Rows {
     // the handlers of /hold end on their own
     _ = await aio.sleep(Duration.fromMillis(2800i64));
     let home = await selfactor.home();
-    printStr("...every buffer home: ");
+    printStr("...no more lent than after one plain request: ");
     printStr(yes(home));
     printStr("\n");
     done.send(1u64);
@@ -740,7 +760,7 @@ fn protocol(proto: u32) {
   acceptor.serve();
   tally.wrongProto.store(0u64);
   let want = if proto == 1u32 {Version.Http11} else if proto == 2u32 {Version.Http2} else {Version.Http3};
-  let rows = Rows(clientFor(proto, port), clientFor(proto, port), port, want, proto == 1u32);
+  let rows = Rows(clientFor(proto, port), clientFor(proto, port), port, want, proto == 1u32, 0u64);
   rows.run(dtx.clone());
   match drx.recvTimeout(Duration.fromSeconds(120i64)) {
     case is Some {}
