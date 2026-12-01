@@ -273,7 +273,7 @@
 // no operation in flight a cancel does nothing.
 //
 // SOCKET CONTROLS. A connected Socket's half-close, peer address and keepalive,
-// and its abortive close:
+// and its abortive close (localAddr, of any socket, is done as these are):
 //
 // - 's.closeWrite()' finishes the sending side: what was sent goes, then TCP's
 //   FIN, so the peer's read ends at the clean end of the stream while s still
@@ -299,11 +299,12 @@
 //   is empty (size 0, port 0) when the peer reset before the accept completed.
 // - 's.reset()' CONSUMES the Socket: the connection is closed abortively (the
 //   peer's read fails ConnectionReset, and what was not yet sent is dropped),
-//   every operation in flight on it is answered Cancelled, one queued before it
-//   is started first. It is a small record (opReset) queued like a close, with
-//   no answer; the I/O thread does iocore's 'reset', and closes as usual a
-//   handle that is no connected socket (a listener). Because the Socket is
-//   consumed, no later call can reach it.
+//   every operation in flight on it is answered Cancelled. It is done as a
+//   close is (TCP ON THE WORKER PORT): on the calling thread for a worker-side
+//   socket, done when 'reset' returns; else by a small record (opReset) queued
+//   to the I/O thread, behind the operations queued before it. A handle that is
+//   no connected socket (a listener) is closed as usual. No answer. Because the
+//   Socket is consumed, no later call can reach it.
 //
 // ONE RECORD PER OPERATION. Every awaited operation (a socket's, a datagram
 // socket's and a file's, a connect, a sleep, a lookup, a file's metadata, a
@@ -350,8 +351,9 @@
 //   allocate a box for the answer, on this rare path alone); the record stays
 //   until the kernel gives it back, and is then dissolved like any other, its
 //   buffer home, nothing delivered.
-// - Two operations at once on one handle are two records. A handle's close is
-//   a small record too, queued behind the operations queued before it.
+// - Two operations at once on one handle are two records. The close of a handle
+//   the Loop holds is a small record too, queued behind the operations queued
+//   before it.
 // - A record is reached by a raw pointer, and a store through one does not
 //   finalize the value it replaces (the manual's safe-pointers page): a Move
 //   field of a record (its buffer, its reply, a run's part) is assigned
@@ -362,13 +364,13 @@
 // block of its own on the I/O thread's other queue (one allocation), as
 // before.
 //
-// A SOCKET is a handle on one of the I/O thread's sockets: plain data, a
+// A SOCKET is a handle on a socket of the Loop's shared table: plain data, a
 // Handle, which moves (it may be sent in a message, to another actor). Dropping
-// it closes
-// the socket: its finalizer queues the close on the I/O thread, behind the
-// operations queued before it, and every operation then in flight on it is
-// cancelled (iocore's 'close'). A Socket waiting in a paused behaviour's
-// record stays open until the behaviour ends, as any value does.
+// it closes the socket: a worker-side one there and then, on the dropping
+// thread (TCP ON THE WORKER PORT), any other by a record its finalizer queues
+// for the I/O thread, behind the operations queued before it. Either way every
+// operation then in flight on it is cancelled. A Socket waiting in a paused
+// behaviour's record stays open until the behaviour ends, as any value does.
 //
 // THE I/O THREAD. One thread, started by the first operation awaited (or the
 // first job queued for a hosted service), owns the actor runtime's iocore Loop
@@ -377,17 +379,19 @@
 // workers never wait on I/O (they could not: an actor's
 // behaviour runs to its 'await' and returns). An 'await' on a socket's read
 // into a buffer (read(buf), readIn(buf, lim)) or a write first ISSUES it on its
-// own worker (a gather write of a chain, and recvFrom, recvMany and sendTo of a UdpSocket, too), through the Loop's shared table (iocore's WORKER-SIDE ISSUE),
+// own worker (a gather write of a chain, an accept, and recvFrom, recvMany and sendTo of a UdpSocket, too; a connect is made there: TCP ON THE WORKER PORT, below), through the Loop's shared table (iocore's WORKER-SIDE ISSUE),
 // the socket's entry locked across the issue and what follows (shared for a
 // datagram's, so sends on one UdpSocket run in parallel; exclusive for a stream's): done at once
 // (every send that fits the socket, a read whose bytes are there), it is
 // answered there and the actor goes on in the same batch, nothing crossing to
 // the I/O thread; in flight, the record goes to the I/O thread, which links it
 // on the Loop (a datagram operation that finds nothing to do does not: it waits
-// in its socket's entry for the worker port, UDP ON THE WORKER PORT, below). A cancel and a close are queued under the same lock, so they
-// keep their order against an issue, and a socket dropped marks its entry
-// closing first: an operation awaited after the drop goes behind the close and
-// fails as before. Any other 'await', and one that could not be issued (a
+// in its socket's entry for the worker port, UDP ON THE WORKER PORT, below). A cancel, and the close of a handle the Loop holds, are queued
+// under the same lock, so they keep their order against an issue, and such a
+// handle dropped marks its entry closing first: an operation awaited after the
+// drop goes behind the close and fails. A worker-side socket is closed under
+// that lock by the thread that drops it, so an operation awaited after finds it
+// gone and fails too (TCP ON THE WORKER PORT). Any other 'await', and one that could not be issued (a
 // deadline or a group already done with, a buffer with no room, a socket
 // closing), hands its record to the I/O thread through a QUEUE: records linked by their own
 // link (and the jobs, a list of their own, and each hosted service's jobs, a
@@ -547,8 +551,8 @@
 // A UDP SOCKET is a UdpSocket, a kind of its own beside Socket and File: a
 // stream operation on it (read, write, accept), or a datagram one on a Socket,
 // does not compile. Like a Socket it is plain data that moves, and dropping it
-// closes the socket behind the operations queued before the close, every one
-// then in flight on it cancelled. 'bindUdp' binds by iocore's 'bindUdp' on the
+// closes the socket (TCP ON THE WORKER PORT), every operation then in flight on
+// it cancelled. 'bindUdp' binds by iocore's 'bindUdp' on the
 // I/O thread (port 0 has the system choose one, which 'localAddr' tells), as
 // 'listen' listens; it has no 'In' form. The socket is not connected: each
 // datagram names its other end. 'recvFrom' is iocore's RecvFrom: ONE datagram,
@@ -715,7 +719,8 @@
 //    dissolves the record (ONE RECORD PER OPERATION), so that a lent answer
 //    needs no place of its own: on the awaiting actor's worker when it is
 //    lent, on the I/O thread when the slot holds it.
-//  - A handle's close is a record (opClose), as a cancel is; listen, bindUdp,
+//  - The close of a handle the Loop holds is a record (opClose), as a cancel is (a
+//    worker-side socket's is done by the thread that drops it); listen, bindUdp,
 //    openFile and localAddr stay jobs (one per handle). A job is the
 //    Awaitable's context word (Awaitable.of), its block the one allocation.
 //  - HOSTED SERVICES: the contract is a trait (Hosted), met by a service's
@@ -956,7 +961,13 @@ fn startRec(ctx: *u8, rp: actors.Reply) {
   if w == opRecvAny && udpOn.load() && readAnyHere(ctx as *OpRec[Ask], c) {
     return;
   }
-  if w == opRecv || w == opSend || w == opRecvFrom || w == opSendTo || w == opRecvMany {
+  // A connect has no handle yet: made on this thread (connectHere)
+  if w == opConnect && udpOn.load() && connectHere(ctx as *OpRec[Ask]) {
+    bump(&mut (*c).here as *u64);
+    return;
+  }
+  if w == opRecv || w == opSend || w == opRecvFrom || w == opSendTo || w == opRecvMany || w == opAccept
+      || w == opAcceptFrom {
     let sh = sharedNow();
     let h = (*(ctx as *OpCore)).handle;
     // A datagram's issue takes the entry SHARED: sends and receives on one UDP
@@ -1018,8 +1029,8 @@ fn startRec(ctx: *u8, rp: actors.Reply) {
 // It is then ended, once, by whichever
 // comes first: the port's event or completion (portEvents, on the worker that took it: the same hook
 // the park's poller calls), a cancel of its group or the group's deadline (UdpWake, told by
-// cancelgroups, on the cancelling thread), a cancelRead or cancelWrite of its handle or a close
-// (the Loop's, which iocore's cancelHandle and unpublish answer there). Every answer is made by
+// cancelgroups, on the cancelling thread), a cancelRead or cancelWrite of its handle (the Loop's, by
+// iocore's cancelHandle) or a close (the closing thread's, by iocore's closeSocket). Every answer is made by
 // answerRec: the same typed answer, its buffer and its batch in it, on every path, so
 // RecvFailed.batch is never None for UDP with the switch on (it is None only for the Loop's own
 // grace, which a UDP receive of a socket the Loop holds can still meet: a socket that is not
@@ -1030,24 +1041,39 @@ fn startRec(ctx: *u8, rp: actors.Reply) {
 // waiting record: its group, cancelled by the caller or by the clock (cancelgroups' timer). The
 // actors runtime's timer cells hold the Reply of an await, which a record's wait does not make.
 //
-// THE END. Linux: the Loop's death unpublishes every handle and answers what waits on it, its answers
-// abandoned. Windows: the kernel holds each waiting record until its completion comes to the port;
-// the Loop's death closes the sockets (aborting them), and the I/O thread waits (waitUdpHome) until
-// the poller has taken them all, each abandoned, its buffer home, before it ends. On both systems it
+// THE END. The I/O thread closes the sockets no Loop holds that nobody has dropped (closeMade: the
+// worker-side ones, listeners and UDP sockets with them) after the Loop has died, which closes its own.
+// Linux: what waits on a socket closed so is answered, the answer abandoned. Windows: the kernel holds
+// each waiting record until its completion comes to the port; the close aborts them, and the I/O thread
+// waits (waitUdpHome) until the poller has taken them all, each abandoned, its buffer home, before it
+// ends. On both systems it
 // also waits until no worker is inside the port's hook (portEvents; hookBusy): what a worker does there
 // is outside any actor's turn, so the runtime's stop cannot see it, and an answer it pushed after the
 // stop had abandoned the parked records would resume an actor on a table already taken (Bug 108). A
 // record's count (udpWaiting) therefore ends after its answer is pushed or its drop is done (udpTake,
-// udpHome), never before.
+// udpHome), never before. It closes them again after the first wait, for any a completion still in the
+// hook made meanwhile.
 //
-// TCP ON THE WORKER PORT (iocore's shared.cone, the same name). With the port on, a listener (ListenJob)
-// and a connect (connectIn) are made with 'onWorkers': the sockets they give (accepted, connected)
-// are worker-side, and so is a UDP socket bound here (BindUdpJob). A read (with a buffer, or with none:
-// opRecvAny), a write and a half-close on such a socket then go the way a datagram's does: tried on the
-// caller's worker, and if it cannot finish, listed in the socket's entry (waitHere) and answered at the
-// port, so a kept-alive exchange costs no hand-over to the I/O thread (opStats().handedOver stays put).
-// What stays on the I/O thread: accept, connect, reset and close (a close and a reset are queued control
-// records, counted in 'queued'), so a connect or close flood still crosses once per connection.
+// TCP ON THE WORKER PORT (iocore's shared.cone, the same name, and ACCEPT AND CONNECT). With the port
+// on, a listener (ListenJob) is made with 'onWorkers', and it and the sockets it accepts are
+// worker-side, as are the sockets a connect makes and a UDP socket bound here (BindUdpJob). An
+// accept, a read (with a buffer, or with none: opRecvAny), a write and a half-close on such a socket
+// then go the way a datagram's does: tried on the caller's worker, and if it cannot finish, listed in
+// the socket's entry (waitHere) and answered at the port; a connect is made on the caller's worker
+// too (connectHere: iocore's sh.connect), listed in its new socket's entry while it connects. A cancel
+// or a group's deadline ends a waiting accept or connect as it ends a read (UdpWake, endWaiting). So
+// neither they nor a kept-alive exchange cost a hand-over to the I/O thread (opStats().handedOver stays
+// put). The first connect of a program that has not yet switched the port on (no listener, no UDP
+// socket) goes to the I/O thread, which switches it on and connects it the same way.
+// CLOSE AND RESET are the dropping thread's (closeHere: iocore's sh.closeSocket), done when the drop or
+// 'reset' returns, so a connect or accept made after it finds the descriptor free, and a close flood
+// crosses to the I/O thread not at all. Every worker-side socket is the shared table's: accept's and
+// connect's from the start, a listener and a UDP socket from when the Loop that made them lets them go
+// (lp.release, in ListenJob and BindUdpJob). A handle the Loop holds (a file, a pipe, a child, and a
+// socket that is not worker-side) closes the Loop's way, by a queued record.
+// What stays on the I/O thread for a worker-side socket: cancelRead and cancelWrite (queued control
+// records), which the Loop does through the table (lp.cancelHandle). localAddr is a socket control,
+// done on the calling worker, and answers Err for a socket dropped before its 'await'.
 // A read with no buffer (readAnyHere) holds none while it waits: on Linux it first tries a receive into a
 // pool buffer and gives it back if it would block, then waits as a zero-byte read (RecvReady) whose
 // answer (readAnyNext) takes the bytes into a buffer with the same record. It has no calm hint or quiet
@@ -1085,6 +1111,31 @@ fn readAnyClosed(rp: *OpRec[Ask]) {
     r.code = 0u32;
     r.n = 0usize;
   }
+}
+
+// A connect on the calling thread (TCP ON THE WORKER PORT): answered at once, or listed in its new
+// socket's entry and counted as any wait is. False: not made here (no port, or Windows: a socket that
+// cannot skip the port), the record untouched but for its deadline's group, to go to the Loop. Nothing
+// of the record is touched once it is listed: another thread may answer it
+fn connectHere(rp: *OpRec[Ask]) bool {
+  let core = rp as *OpCore;
+  let r = core as &mut OpCore;
+  let reg = udpGroupOf(r);
+  let id = r.id();
+  (*rp).ask.udp = true;
+  udpWaiting.add(1u64);
+  actors.workerPortWaits(true);
+  let got, h = sharedNow().connect(core);
+  if got == issueDone {
+    answerRec(rp);
+    return true;
+  }
+  if got == issuePending {
+    udpWatch(reg, core, id, h);
+    return true;
+  }
+  udpEnded(rp);
+  false
 }
 
 // The wait of record rp, a datagram operation the shared try left (issueNot), on a socket that may be
@@ -1194,7 +1245,8 @@ fn readAnyNext(rp: *OpRec[Ask]) bool {
   let got = IoBuf.tryMake(usize.from((*rp).ask.arg));
   if got is None {
     // A pool that refuses the buffer: the read waits for room (ROOM), the bytes staying with the socket.
-    // It is parked on the I/O thread's pass, so a close or cancel queued before it is seen first
+    // It is parked on the I/O thread's pass, so a cancel queued before it is seen first, and a close
+    // made meanwhile is seen by roomPark
     let was = udpTake(rp);
     (*rp).ask.stage = stageRoom();
     (*rp).ask.port = true;
@@ -1387,7 +1439,8 @@ fn roomAnswer(first: *OpCore, byGroup: bool) usize {
   n
 }
 
-// A handle's close or cancelRead, on the I/O thread: its parked reads end Cancelled. How many
+// A handle's close or cancelRead (on the I/O thread, or on the thread closing it, closeHere): its parked
+// reads end Cancelled. How many
 fn roomEndHandle(h: Handle) usize {
   if roomHead.load() == 0usize {
     return 0usize;
@@ -1438,16 +1491,27 @@ fn roomPark(lp: &mut Loop, rp: *OpRec[Ask]) {
   }
   let reg = udpGroupOf(r);
   let id = r.id();
+  // THE CLOSE: a worker closing a socket unpublishes it under its entry's lock, then ends what is parked on
+  // it (closeHere). The record of such a socket is listed with that lock held, so a close comes either before
+  // (the socket is found shut here) or after (it finds the record listed)
+  let sh = sharedNow();
+  let port = (*rp).ask.port;
+  if port && !sh.lock(h) {
+    roomEndNow(rp, diag.outcomeCancelled);
+    return;
+  }
   roomLock.lock();
   bufpool.armRoomWake();
   let got = IoBuf.tryMake(usize.from((*rp).ask.arg));
   if got is Some {
     roomLock.unlock();
+    if port {sh.unlock(h);}
     roomGo(lp, rp, got);
     return;
   }
   roomPush(core);
   roomLock.unlock();
+  if port {sh.unlock(h);}
   // Nothing of the record is touched from here: another thread may end it. A cancel that came before the
   // registration is seen by isCancelled
   match reg {
@@ -1586,11 +1650,17 @@ fn portEvents(a: usize, b: usize, n: u32) bool {
   answered
 }
 
+// The list of what the event answers is the thread's own, kept from one event to the next, so that an
+// event allocates nothing (a connect's, an accept's, a read's): taken out for the event and put back
+// after (an event handled inside this one would take an empty one)
 fn portEventsRun(a: usize, b: usize, n: u32) bool {
+  let c = hereCounts();
   var out = List[*OpCore]();
+  out <-> (*c).out;
   let sh = sharedNow();
   #if #os == .windows {
     if b == 0usize {
+      out <-> (*c).out;
       return false;
     }
     sh.udpCompleted(b as *OpCore, n, &mut out);
@@ -1598,7 +1668,10 @@ fn portEventsRun(a: usize, b: usize, n: u32) bool {
     let datum = u64.from(b);
     sh.udpReady(u32.from(datum & 0xFFFFFFFFu64), u32.from(datum >> 32u64), u32.from(u64.from(a)), &mut out);
   }
-  udpAnswered(&mut out)
+  let answered = udpAnswered(&mut out);
+  out.clear();
+  out <-> (*c).out;
+  answered
 }
 
 // The records a worker-side wait ended are answered, or, once the program is ending, abandoned (each
@@ -1707,6 +1780,7 @@ struct HereCounts {
   here: u64;               // ...answered on this thread, where they were issued
   over: u64;               // ...handed to the I/O thread (in flight, or to start there)
   next: *HereCounts;
+  out: List[*OpCore];      // the records a port event on this thread answers (portEventsRun)
 }
 
 var @threadlocal hereAt = 0usize;
@@ -1719,6 +1793,7 @@ fn hereCounts() *HereCounts {
   if c as usize == 0usize {
     die("aio: out of memory for a thread's counts");
   }
+  mem.writeRaw[List[*OpCore]](&mut (*c).out as *List[*OpCore], List[*OpCore]());
   ioLock.lock();
   (*c).next = countsAt.load() as *HereCounts;
   countsAt.store(c as usize);
@@ -1744,7 +1819,7 @@ fn dropRec(ctx: *u8) {
 // A job's header, first in its block: the next job queued, the functions
 // made for the job's type, which take the block, and the hosted service it
 // is for (null for aio's own). aio's own jobs are what is one per handle and
-// synchronous on the I/O thread: listen, bindUdp, openFile, localAddr; a
+// synchronous on the I/O thread: listen, bindUdp, openFile; a
 // hosted service's are whatever its package queues (HOSTED SERVICES). 'run'
 // is handed the service's block ('at'), which aio's own ignore
 struct JobHead {
@@ -2419,9 +2494,20 @@ fn ioMain(arg: IoArg) u32 {
     let dyingGot = mem.readRaw[List[*OpCore]](&(*me).got as *List[*OpCore]);
     let dyingHosts = mem.readRaw[List[*HostHead]](&(*me).hosts as *List[*HostHead]);
   }
+  // The sockets no Loop holds that are still open: closed, what waits on them abandoned; and
+  // again for any a completion still in the hook made meanwhile
+  closeMadeSockets();
   pool.flushHere();
   waitUdpHome();
+  closeMadeSockets();
+  waitUdpHome();
   0u32
+}
+
+fn closeMadeSockets() {
+  var out = List[*OpCore]();
+  sharedNow().closeMade(&mut out);
+  udpAnswered(&mut out);
 }
 
 // What the I/O thread keeps when the program ends: its Loop's counters, and
@@ -3070,9 +3156,13 @@ fn startOne(lp: &mut Loop, p: *OpCore) {
   if w == opSleep {
     timeSleep(rp);
   }
-  // TCP ON THE WORKER PORT: the connected socket is worker-side (the Loop is given the port first)
+  // TCP ON THE WORKER PORT: a connect that came before the port was switched on switches it on, and
+  // is made here as a worker makes it
   if w == opConnect {
     udpSwitch(lp);
+    if udpOn.load() && connectHere(rp) {
+      return;
+    }
   }
   lp.start(p);
 }
@@ -3600,7 +3690,8 @@ fn awaitable[J, R](body: J) actors.Awaitable[R] {
   actors.Awaitable[R].of(newJob[J](body), &startJob[J], &dropJobAt)
 }
 
-// A listening socket, made on the I/O thread's Loop, which holds it
+// A listening socket, made on the I/O thread's Loop, which holds it unless it is worker-side: then the Loop
+// lets it go (lp.release), and whoever drops it closes it
 struct ListenJob {
   pub addr: SocketAddr;
   pub reply: actors.Reply;
@@ -3610,13 +3701,16 @@ struct ListenJob {
     // TCP ON THE WORKER PORT: the listener's accepted sockets wait on the worker port
     udpSwitch(lp);
     match lp.listen(addr, 128i32, true) {
-      case let Ok(ok) {actors.answerNow[Result[Socket, IoError]](rp, Ok[Socket, IoError](newSocket(ok)));}
+      case let Ok(ok) {
+        lp.release(ok);
+        actors.answerNow[Result[Socket, IoError]](rp, Ok[Socket, IoError](newSocket(ok)));
+      }
       case let Err(e) {actors.answerNow[Result[Socket, IoError]](rp, Err[Socket, IoError](e));}
     }
   }
 }
 
-// A UDP socket bound on the I/O thread's Loop, which holds it
+// A UDP socket bound on the I/O thread's Loop, which holds it unless it is worker-side (as ListenJob)
 struct BindUdpJob {
   pub addr: SocketAddr;
   pub reply: actors.Reply;
@@ -3625,7 +3719,10 @@ struct BindUdpJob {
     let addr, rp = self.(addr, reply);
     udpSwitch(lp);
     match lp.bindUdp(addr, true) {
-      case let Ok(ok) {actors.answerNow[Result[UdpSocket, IoError]](rp, Ok[UdpSocket, IoError](newUdp(ok)));}
+      case let Ok(ok) {
+        lp.release(ok);
+        actors.answerNow[Result[UdpSocket, IoError]](rp, Ok[UdpSocket, IoError](newUdp(ok)));
+      }
       case let Err(e) {actors.answerNow[Result[UdpSocket, IoError]](rp, Err[UdpSocket, IoError](e));}
     }
   }
@@ -3685,10 +3782,18 @@ struct AdoptChildJob {
   }
 }
 
-// A socket's address, read on the I/O thread
+// A socket's address: a control, as those below
 struct LocalAddrJob {
   pub h: Handle;
   pub reply: actors.Reply;
+
+  fn here(self: &mut, sh: &Shared) bool {
+    if !sh.lock(h) {return false;}
+    let r = sh.localAddr(h);
+    sh.unlock(h);
+    actors.answerNowIn[Result[SocketAddr, IoError]](&mut reply, r);
+    true
+  }
 
   fn run(self, lp: &mut Loop) {
     let h, rp = self.(h, reply);
@@ -3852,13 +3957,33 @@ fn cancelSide(h: Handle, write: bool) {
   }
 }
 
-// A handle closed, its Socket, File or UdpSocket dropped: a small record
-// queued behind the operations queued before it. Nothing awaits it. The
-// handle's entry is marked closing first, under its lock: nothing is issued on
-// it after, and an operation awaited after this goes behind the close to the
-// I/O thread, as before (iocore's WORKER-SIDE ISSUE)
+// A worker-side socket closed on the calling thread, abortively if 'reset', the close done when this returns
+// (iocore's CLOSE AND RESET ON THE CLOSING THREAD): what waits on it is answered Cancelled, here (Linux) or at
+// the port (Windows), and so are its parked reads (ROOM). False: h is no such socket, and is the Loop's to
+// close. Any thread
+fn closeHere(h: Handle, reset: bool) bool {
+  let c = hereCounts();
+  var out = List[*OpCore]();
+  out <-> (*c).out;
+  let closed = sharedNow().closeSocket(h, reset, &mut out);
+  if closed {
+    roomEndHandle(h);
+    udpAnswered(&mut out);
+    out.clear();
+  }
+  out <-> (*c).out;
+  closed
+}
+
+// A handle closed, its Socket, File or UdpSocket dropped. Nothing awaits it. A
+// worker-side socket is closed here and now (closeHere). Any other handle is the
+// Loop's: a small record queued behind the operations queued before it, the
+// handle's entry marked closing first, under its lock, so that nothing is issued
+// on it after, and an operation awaited after this goes behind the close to the
+// I/O thread (iocore's WORKER-SIDE ISSUE). Either way an operation awaited after
+// the drop fails
 fn closeHandle(h: Handle) {
-  if h.isNone() {
+  if h.isNone() || closeHere(h, false) {
     return;
   }
   let p = takeRec(opClose, 0u32, h, IoLimits.none()) as *OpCore;
@@ -3873,10 +3998,11 @@ fn closeHandle(h: Handle) {
   }
 }
 
-// A handle closed abortively (Socket.reset): as closeHandle, with opReset, which
-// the I/O thread turns into iocore's reset. Nothing awaits it
+// A handle closed abortively (Socket.reset): as closeHandle, a worker-side socket
+// reset here, any other by opReset, which the I/O thread turns into iocore's
+// reset. Nothing awaits it
 fn resetHandle(h: Handle) {
-  if h.isNone() {
+  if h.isNone() || closeHere(h, true) {
     return;
   }
   let p = takeRec(opReset, 0u32, h, IoLimits.none()) as *OpCore;
@@ -3901,8 +4027,8 @@ pub struct Accepted {
   pub peer: SocketAddr;
 }
 
-// A TCP socket the I/O thread holds (the package's header, A SOCKET): it
-// moves, and dropping it closes the socket
+// A TCP socket (the package's header, A SOCKET): it moves, and dropping it
+// closes the socket
 pub struct Socket is Move, Sendable {
   h: Handle;
 
@@ -4021,9 +4147,10 @@ pub struct Socket is Move, Sendable {
 
   // Close the connection abortively and consume the Socket: the peer sees the
   // connection reset, and what was not yet sent is dropped. Every operation in
-  // flight on it is answered Cancelled, as a close's are, and one queued before
-  // this is started first. No answer, from any thread; no later call can reach
-  // the socket, the Socket being gone. A listening socket is closed as usual
+  // flight on it is answered Cancelled, as a close's are. Done as a close is
+  // (the package's header, TCP ON THE WORKER PORT). No answer, from any thread;
+  // no later call can reach the socket, the Socket being gone. A listening
+  // socket is closed as usual
   // (the package's header, SOCKET CONTROLS)
   pub fn reset(self) {
     var me = self;
@@ -4033,9 +4160,10 @@ pub struct Socket is Move, Sendable {
   }
 
   // The address the socket is bound to: a listening socket's port, where the
-  // system chose it
+  // system chose it. Err: InvalidInput for a Socket naming nothing, and for one
+  // dropped before the 'await' starts this. Done on the calling worker
   pub fn localAddr(self: &) actors.Awaitable[Result[SocketAddr, IoError]] {
-    awaitable[LocalAddrJob, Result[SocketAddr, IoError]](LocalAddrJob(h, actors.Reply()))
+    controlAwaitable[LocalAddrJob, Result[SocketAddr, IoError]](LocalAddrJob(h, actors.Reply()))
   }
 
   // The sending side finished (a half-close): what was sent goes, then TCP's
@@ -4183,9 +4311,10 @@ pub struct UdpSocket is Move, Sendable {
     cancelSide(h, true);
   }
 
-  // The address the socket is bound to: its port, where the system chose it
+  // The address the socket is bound to: its port, where the system chose it. As
+  // Socket's localAddr, done on the calling worker
   pub fn localAddr(self: &) actors.Awaitable[Result[SocketAddr, IoError]] {
-    awaitable[LocalAddrJob, Result[SocketAddr, IoError]](LocalAddrJob(h, actors.Reply()))
+    controlAwaitable[LocalAddrJob, Result[SocketAddr, IoError]](LocalAddrJob(h, actors.Reply()))
   }
 
   fn final(self: &uni) {
@@ -4429,7 +4558,7 @@ pub fn connect(addr: SocketAddr) actors.Awaitable[Result[Socket, IoError]] {
 // A TCP socket connected to addr, ended if lim says so
 pub fn connectIn(addr: SocketAddr, lim: IoLimits) actors.Awaitable[Result[Socket, IoError]] {
   let p = takeRec(opConnect, diag.kindConnect, Handle.none(), lim);
-  (*p).core.setPeer(addr, true);
+  (*p).core.setPeer(addr);
   recAwaitable[Result[Socket, IoError]](p)
 }
 

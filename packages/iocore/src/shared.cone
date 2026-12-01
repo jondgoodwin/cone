@@ -30,8 +30,31 @@
 // generation there, and is not counted.) 'sh.joinPort(h, port)' joins a
 // handle's socket to a worker port. A handle registered this way is not the
 // Loop's: the Loop holds no entry of its own for it (loop.cone, HEntries), its
-// calls say it names nothing, and whoever registered it closes it. A handle the
-// Loop made is the Loop's to close: unpublish and retire are not for it.
+// calls say it names nothing, and whoever registered it closes it.
+//
+// WHOSE A HANDLE IS (the entry's 'owner'). Its registrant's ('register'); the
+// Loop's, for one the Loop made, which 'unpublish', 'retire' and 'closeSocket'
+// refuse (the Loop holds an entry of its own for it, and would close the OS
+// handle again); or one no Loop holds: made by 'accept' or 'connect' (ACCEPT
+// AND CONNECT), or a worker-side socket the Loop made and let go
+// ('lp.release(h)'). Its user closes it ('closeSocket'), or leaves it for
+// 'closeMade' at a program's end.
+//
+// CLOSE AND RESET ON THE CLOSING THREAD. 'sh.closeSocket(h, abort, out)' closes
+// a worker-side socket (stream, listener or datagram) no Loop holds, on the
+// thread that calls it, and the close is done when it returns: a connect or an
+// accept made after it finds the descriptor free. Under the entry's exclusive
+// lock (so no thread is in a system call on the socket) the entry is
+// unpublished and what waits on it taken, the socket is closed (abort: with a
+// linger of 0 first, so that a connected socket's peer sees the connection
+// reset), and the index retired. Linux: what waited is answered Cancelled and
+// appended to out, for the caller to answer on after (the lock is let go by
+// then); the socket leaves the port's epoll before it is closed. Windows:
+// CancelIoEx, then closesocket; the aborted completions come to the worker
+// port and 'udpCompleted' answers each Cancelled, and the index is not given
+// out again until the last is taken (INDICES). False, nothing done, for a
+// handle not published, not worker-side, or the Loop's: that one is the Loop's
+// to close. A half-close (shutdownSend) before it needs nothing more.
 //
 // Each entry has a one-word LOCK, shared or exclusive, held across an
 // operation's issue and the queueing of what follows it. A datagram's issue
@@ -59,29 +82,48 @@
 // a whole quantum. The Loop's thread holds no other lock while it takes one.
 //
 // TCP ON THE WORKER PORT. A stream socket is worker-side (the entry's 'worker' is 1) when it came from a
-// listener made with worker (accepted sockets: 'adopt' joins them to the worker port) or from a connect
-// asked with worker (entry 'worker' 2 while it connects: Linux moves the fd from the Loop's epoll to the
-// worker's when the connect succeeds, lxToWorker; Windows associates the socket with the worker port
-// before connecting, and 'udpCompleted' posts the connect's completion on to the Loop's port, 'loopPort').
+// worker-side listener (accepted) or from 'connect' (ACCEPT AND CONNECT): it is joined to the worker port
+// as it is registered, before anything is issued on it.
 // Recv, RecvReady (a zero-byte receive on Windows, a MSG_PEEK on Linux) and Send (one buffer or a gather)
 // on it are issued like a datagram's: 'issue' tries under the entry's lock, 'issueWaiting' lists what is
 // left, the port's 'udpReady' / 'udpCompleted' answers it, and all of these (and the end of a record, an
-// unpublish, a cancel) hold the entry EXCLUSIVE, since a stream's partial send and its order are one
+// unpublish, a close, a cancel) hold the entry EXCLUSIVE, since a stream's partial send and its order are one
 // socket's. ORDERS. Linux: a new receive or send does not try while others wait on the socket (rwait,
 // swait), so none overtakes; a send the socket took in part is kept (state stFlight, 'done' moved) and
 // continues from there, never handed to the Loop. Windows: no such rule, because a listed record is held
 // by the kernel and a record listed with no kernel operation would never be answered; the kernel's
 // order is the order. A record is answered when its completion is taken, so a buffer is never freed
-// under a pending read. Accept, connect, reset and close stay on the Loop.
+// under a pending read. Close and reset are the closing thread's (CLOSE AND RESET ON THE CLOSING THREAD).
+// A cancel of the handle's reads or writes, and its local address, may be asked of the Loop
+// ('lp.cancelHandle', 'lp.localAddr'), which reach what the entry holds.
 //
-// CONTROLS. A connected socket's half-close, peer address and keepalive are
-// each one system call on its OS handle, which the entry holds. With h's entry
-// locked ('sh.lock(h)', exclusive) a thread other than the Loop's may make them:
-// 'sh.shutdownSend(h)', 'sh.peerAddr(h)', 'sh.setKeepAlive(h, ka)' and
-// 'sh.keepAlive(h)' do what the Loop's 'shutdown', 'peerAddr', 'setKeepAlive'
-// and 'keepAlive' do (the same functions of the OS handle, loop.cone), and are
-// refused as those are for a handle that is no connected socket; also for an
-// entry whose close has been asked (the OS handle may be closed any moment
+// ACCEPT AND CONNECT. A listener the Loop made with 'onWorkers' and a worker port is worker-side: its
+// Accept is issued here as a Recv is, and the Loop refuses one. Linux: 'issue' tries a non-blocking
+// accept4 under the entry's exclusive lock, unless accepts already wait; one that would block is tried
+// once more by 'issueWaiting', under the lock, before it is listed in rwait, so a connection that came
+// between (its edge already taken, nothing listed) is not left waiting; the listener's readiness
+// ('udpReady') tries the waiting ones in order. Windows: 'issueWaiting' starts AcceptEx, its accept
+// socket made first, counted on the listener's entry, its completion at the worker port
+// ('udpCompleted': SO_UPDATE_ACCEPT_CONTEXT). Either way the accepted socket is registered and joined
+// to the worker port on the thread that accepted it, and the record's 'newHandle' names it.
+//
+// 'sh.connect(p)' connects record p (kind Connect, its address from 'setPeer') on the calling thread:
+// the socket is made, registered and joined to the worker port, and 'r.handle' names it while it
+// connects. Linux: the non-blocking connect is made first, and a socket it has not refused is then
+// registered and joined; EINPROGRESS waits in swait, and the socket's EPOLLOUT edge takes SO_ERROR.
+// Windows: registered, then ConnectEx, counted on the new socket's entry. A connect that fails, is
+// cancelled or passes its deadline closes its socket and retires the handle; one that succeeds names
+// it in 'newHandle'. A waiting accept or connect is ended as any waiting record is ('endWaiting').
+//
+// CONTROLS. A connected socket's half-close, peer address and keepalive, and a
+// socket's own address, are each one system call on its OS handle, which the
+// entry holds. With h's entry locked ('sh.lock(h)', exclusive) a thread other
+// than the Loop's may make them: 'sh.shutdownSend(h)', 'sh.peerAddr(h)',
+// 'sh.setKeepAlive(h, ka)', 'sh.keepAlive(h)' and 'sh.localAddr(h)' do what the
+// Loop's 'shutdown', 'peerAddr', 'setKeepAlive', 'keepAlive' and 'localAddr' do
+// (the same functions of the OS handle, loop.cone), and are refused as those
+// are for a handle that is no connected socket (localAddr: no socket, listener
+// or UDP socket); also for an entry whose close has been asked (the OS handle may be closed any moment
 // after the lock is let go, so nothing is done on it). The Loop unpublishes an
 // entry under its lock before it closes the OS handle, so the call is never on
 // a closed one. A handle with no published entry is the Loop's to do.
@@ -184,6 +226,11 @@ const stripes = 64u32;           // the contended count's stripes (8 words, a ca
 const heldRetired = 0x80000000u32;   // an entry's 'held': 'retire' has asked for the index back
 const lastGen = 0xFFFFFFFFu32;       // an index at this generation is not taken again
 
+// An entry's 'owner' (WHOSE A HANDLE IS)
+const ownCaller = 0u8;       // its registrant's
+const ownLoop = 1u8;         // the Loop's: unpublish and retire refuse it
+const ownMade = 2u8;         // no Loop's (accept's, connect's, or one it let go): closeSocket or closeMade closes it
+
 // One handle's entry: 64 bytes, so two handles' locks are not one cache line
 struct SEntry {
   gen: u32;                // the Handle's generation while published; 0 while not (atomic)
@@ -203,6 +250,7 @@ struct SEntry {
   skip: u8;                // Windows: its completions skip the port on success
   worker: u8;              // a socket whose waits are the worker port's, not the Loop's (UDP ON THE WORKER PORT)
   hold: u8;                // tests: datagram sends are answered as if the socket would block (holdSends)
+  owner: u8;               // ownCaller, ownLoop or ownMade (WHOSE A HANDLE IS)
 }
 
 // The table: the chunk directory, the contended count, and how many hold it
@@ -210,7 +258,7 @@ struct Slab {
   dir: *usize;
   cont: *u64;              // the contended count: 'stripes' stripes of 8 words (atomic)
   holders: u64;            // the Loop and every Shared handed out (atomic)
-  loopPort: usize;         // Windows: the Loop's completion port, where a worker posts a connect's completion on (TCP ON THE WORKER PORT)
+  workerPort: usize;       // the worker port accepted and connected sockets join (the Loop's setWorkerPort); 0: none (atomic)
   listLock: u32;           // the free list's lock: 1 while held (atomic)
   freeHead: u32;           // the first free index, or noEntry (under 'listLock')
   top: u32;                // indices ever taken: 0 up to top (under 'listLock')
@@ -324,6 +372,12 @@ pub struct Shared is Move, Sendable {
   // success; 'worker': its waits are a worker port's. Handle.none() when
   // there is no table, no index or no memory; raw is then the caller's still
   pub fn register(self: &, raw: usize, kind: u32, family: u16, skip: bool, worker: bool) Handle {
+    self.registerAs(raw, kind, family, skip, worker, ownCaller)
+  }
+
+  // 'register' for the owner given (WHOSE A HANDLE IS), set before the
+  // generation publishes the entry
+  fn registerAs(self: &, raw: usize, kind: u32, family: u16, skip: bool, worker: bool, owner: u8) Handle {
     if at == 0usize {return Handle.none();}
     let i = self.takeIndex();
     if i == noEntry {return Handle.none();}
@@ -337,6 +391,7 @@ pub struct Shared is Move, Sendable {
     (*e).worker = if worker {1u8} else {0u8};
     (*e).hold = 0u8;
     (*e).closing = 0u8;
+    (*e).owner = owner;
     (*e).rwait = null;
     (*e).swait = null;
     mem.atomicStore[u32](&(*e).held as *u32, 0u32, MemOrder.Relaxed);
@@ -349,11 +404,13 @@ pub struct Shared is Move, Sendable {
   // What waits worker-side on it leaves it: Linux answers each Cancelled,
   // appended to out; Windows, the kernel holds them, and the caller's close
   // aborts them, their completions answered by 'udpCompleted'. False if h is
-  // not published. The caller then closes the OS handle and retires h
+  // not published, or is the Loop's (WHOSE A HANDLE IS). The caller then
+  // closes the OS handle and retires h
   pub fn unpublish(self: &, h: Handle, out: &mut List[*OpCore]) bool {
     let e = self.entry(h.index);
     if h.isNone() || e as usize == 0usize {return false;}
     if mem.atomicLoad[u32](&(*e).gen as *u32, MemOrder.Relaxed) != h.gen {return false;}
+    if (*e).owner == ownLoop {return false;}
     var p = takeDown(e);
     while p as usize != 0usize {
       let next = (*p).hnext;
@@ -371,8 +428,16 @@ pub struct Shared is Move, Sendable {
   // while the kernel holds records that name it (Windows), when 'udpCompleted'
   // takes the last of them. h is locked by this thread and already
   // unpublished. False, and nothing done, if it is still published, retired
-  // already, or its index has been taken since
+  // already, its index has been taken since, or it is the Loop's
   pub fn retire(self: &, h: Handle) bool {
+    let e = self.entry(h.index);
+    if h.isNone() || e as usize == 0usize {return false;}
+    if (*e).seq == h.gen && (*e).owner == ownLoop {return false;}
+    self.retireIndex(h)
+  }
+
+  // 'retire', whoever's h is (the Loop's own goes this way)
+  fn retireIndex(self: &, h: Handle) bool {
     let e = self.entry(h.index);
     if h.isNone() || e as usize == 0usize {return false;}
     if mem.atomicLoad[u32](&(*e).gen as *u32, MemOrder.Relaxed) != 0u32 || (*e).seq != h.gen {return false;}
@@ -415,6 +480,356 @@ pub struct Shared is Move, Sendable {
     }
     self.unlock(h);
     code
+  }
+
+  // -------------------------------------------------------------------------
+  // Closing (CLOSE AND RESET ON THE CLOSING THREAD)
+  // -------------------------------------------------------------------------
+
+  // h, a worker-side socket no Loop holds, closed on this thread, abortively
+  // if 'abort' (a listener or datagram socket has no connection to abort, and
+  // is closed as usual). What waits on it: Linux, answered Cancelled and
+  // appended to out; Windows, aborted and answered by 'udpCompleted'. False,
+  // nothing done, for a handle not published, not worker-side, or the Loop's.
+  // Any thread; takes the entry exclusive
+  pub fn closeSocket(self: &, h: Handle, abort: bool, out: &mut List[*OpCore]) bool {
+    if !self.lock(h) {return false;}
+    let e = self.entry(h.index);
+    let mine = (*e).owner != ownLoop && (*e).worker != 0u8;
+    if mine {self.closeHeld(e, h, abort, out);}
+    self.unlock(h);
+    mine
+  }
+
+  // h's entry e, held exclusive and not the Loop's: unpublished, its socket
+  // closed, its index retired. The index goes back now, or (Windows) when the
+  // last completion the kernel holds for it is taken
+  fn closeHeld(self: &, e: *SEntry, h: Handle, abort: bool, out: &mut List[*OpCore]) {
+    let raw = (*e).raw;
+    let stream = (*e).kind == hSocket;
+    self.unpublish(h, out);
+    self.unwatch(raw);
+    #if #os == .windows {CancelIoEx(raw, null);}
+    if abort && stream {resetSocket(raw);} else {closeRaw(hSocket, raw);}
+    self.retireIndex(h);
+  }
+
+  // Every socket no Loop holds that nobody has closed, closed and retired: for
+  // a program's end, when whoever would have closed them will not. What waits
+  // on one: Linux, answered Cancelled and appended to out; Windows, aborted by
+  // the close and answered by 'udpCompleted'. Any thread
+  pub fn closeMade(self: &, out: &mut List[*OpCore]) {
+    if at == 0usize {return;}
+    let s = at as *Slab;
+    lockList(s);
+    let top = (*s).top;
+    unlockList(s);
+    var i = 0u32;
+    while i < top {
+      let e = self.entry(i);
+      let h = Handle(i, mem.atomicLoad[u32](&(*e).gen as *u32, MemOrder.Acquire));
+      if h.gen != 0u32 && self.lock(h) {
+        if (*e).owner == ownMade {self.closeHeld(e, h, false, out);}
+        self.unlock(h);
+      }
+      i = i + 1u32;
+    }
+  }
+
+  // The worker port accepted and connected sockets join: 0, none
+  fn tablePort(self: &) usize {
+    if at == 0usize {return 0usize;}
+    mem.atomicLoad[usize](&(*(at as *Slab)).workerPort as *usize, MemOrder.Acquire)
+  }
+
+  // Linux: raw out of the worker port's epoll before it is closed (an event in
+  // flight must not hold the file). A no-op on Windows
+  fn unwatch(self: &, raw: usize) {
+    #if #os == .windows {return;} #else {
+    let port = self.tablePort();
+    if port != 0usize {lxUnwatch(port, raw);}
+    }
+  }
+
+  // The socket of a connect that did not connect, or of a registration that
+  // could not be finished: h's entry e, held exclusive and with nothing left
+  // on its lists, unpublished, the socket closed, h retired
+  fn dropMade(self: &, e: *SEntry, h: Handle) {
+    let raw = (*e).raw;
+    takeDown(e);
+    self.unwatch(raw);
+    closeRaw(hSocket, raw);
+    self.retireIndex(h);
+  }
+
+  // Record p, a Connect (its address from 'setPeer'), connected on this thread
+  // (ACCEPT AND CONNECT). issueDone: answered here, Done with the socket in
+  // 'newHandle', or Failed, Cancelled or TimedOut with no socket left.
+  // issuePending: waiting in the new socket's entry, answered by 'udpReady' /
+  // 'udpCompleted' or ended by 'endWaiting' with the Handle answered here
+  // (also 'r.handle'; nothing of p is touched after: another thread may
+  // answer it). issueNot: nothing done, for want of a table or a worker port,
+  // or (Windows) a socket whose completions cannot skip the port
+  pub fn connect(self: &, p: *OpCore) u32, Handle {
+    let r = p as &mut OpCore;
+    let port = self.tablePort();
+    if port == 0usize || r.kind != diag.kindConnect {return issueNot, Handle.none();}
+    #if #os == .windows {
+      if connectExAddr == 0usize {return issueNot, Handle.none();}
+    }
+    let now = Instant.now();
+    let due = dueOutcome(r, now);
+    if due != 0u32 {
+      stampIssued(p, now);
+      return answeredHere(p, due, 0usize, 0u32), Handle.none();
+    }
+    let addr = *r.sockAddr();
+    let s = tcpSocket(addr.family());
+    if s == invalidHandle {
+      let code = wsaError();
+      stampIssued(p, now);
+      return answeredHere(p, diag.outcomeFailed, 0usize, code), Handle.none();
+    }
+    var already = false;
+    #if #os == .windows {
+      if !skipOnSuccess(s) {
+        closesocket(s);
+        return issueNot, Handle.none();
+      }
+      stampIssued(p, now);
+      var here = addr.wildcard();
+      var failed = 0u32;
+      if bind(s, &mut here as *u8, here.size) != 0i32 {
+        failed = wsaError();
+      } else if CreateIoCompletionPort(s, port, keyUdp, 0u32) == 0usize {
+        failed = GetLastError();
+      }
+      if failed != 0u32 {
+        closesocket(s);
+        return answeredHere(p, diag.outcomeFailed, 0usize, failed), Handle.none();
+      }
+    } #else {
+      stampIssued(p, now);
+      var a = addr;
+      already = sysConnect(fdOf(s), &mut a as *u8, u32.from(a.size)) == 0i32;
+      if !already {
+        let err = lastErrno();
+        if err != inprogress {
+          sysClose(fdOf(s));
+          return answeredHere(p, diag.outcomeFailed, 0usize, u32.from(err)), Handle.none();
+        }
+      }
+    }
+    var skip = false;
+    #if #os == .windows {skip = true;}
+    let h = self.registerAs(s, hSocket, addr.family(), skip, true, ownMade);
+    if h.isNone() {
+      closeRaw(hSocket, s);
+      return answeredHere(p, diag.outcomeFailed, 0usize, tooManyHandles()), Handle.none();
+    }
+    r.handle = h;
+    r.raw = s;
+    r.family = addr.family();
+    // The lock is held until the record is listed: a completion, or an edge,
+    // taken meanwhile waits for it and finds the record
+    self.lock(h);
+    let e = self.entry(h.index);
+    var got = issuePending;
+    #if #os == .windows {
+      mem.atomicAdd[u32](&(*e).held as *u32, 1u32, MemOrder.Relaxed);
+      let connectEx = connectExAddr as *u8 as ConnectExFn;
+      if connectEx(s, &mut r.addr as *u8, addr.size, null, 0u32, null, p as *u8) == 0i32 {
+        let code = wsaError();
+        if code != errorIoPending {
+          self.kernelGave(h.index);
+          self.dropMade(e, h);
+          got = answeredHere(p, diag.outcomeFailed, 0usize, code);
+        }
+      } else {
+        // Connected at once, and no packet will come: the port is skipped on success
+        self.kernelGave(h.index);
+        got = self.finishConnect(p, e);
+      }
+    } #else {
+      // Added after the call: what the socket is ready for by now is reported at
+      // once, so a connect that ended already is not missed
+      let code = lxWatch(port, s, h.index, h.gen);
+      if code != 0u32 {
+        self.dropMade(e, h);
+        got = answeredHere(p, diag.outcomeFailed, 0usize, code);
+      } else if already {
+        noDelay(s);
+        r.newHandle = h;
+        got = answeredHere(p, diag.outcomeDone, 0usize, 0u32);
+      }
+    }
+    if got == issuePending {listWait(e, p);}
+    self.unlock(h);
+    got, h
+  }
+
+  // Windows: a connected socket given its context, and the answer: Done with
+  // it, or Failed, the socket dropped. e is held exclusive
+  fn finishConnect(self: &, p: *OpCore, e: *SEntry) u32 {
+    #if #os == .windows {
+    let r = p as &mut OpCore;
+    if setsockopt((*e).raw, solSocket, soUpdateConnectContext, null, 0i32) != 0i32 {
+      let code = wsaError();
+      self.dropMade(e, r.handle);
+      return answeredHere(p, diag.outcomeFailed, 0usize, code);
+    }
+    noDelay((*e).raw);
+    r.newHandle = r.handle;
+    answeredHere(p, diag.outcomeDone, 0usize, 0u32)
+    } #else {issueNot}
+  }
+
+  // Linux: accept4 on the worker-side listener of e, held exclusive.
+  // issueNot: it would block, nothing of the record changed; else answered
+  fn lxAccept(self: &, e: *SEntry, p: *OpCore, now: Instant) u32 {
+    #if #os == .windows {issueNot} #else {
+    let r = p as &mut OpCore;
+    let fd = fdOf((*e).raw);
+    var s = sysAccept4(fd, null, null, nonBlock | epollCloexec);
+    while s < 0i32 && (lastErrno() == eintr || lastErrno() == econnaborted) {
+      s = sysAccept4(fd, null, null, nonBlock | epollCloexec);
+    }
+    if s < 0i32 {
+      let err = lastErrno();
+      if err == eagain {return issueNot;}
+      stampIssued(p, now);
+      return answeredHere(p, diag.outcomeFailed, 0usize, u32.from(err));
+    }
+    stampIssued(p, now);
+    r.family = (*e).family;
+    let sock = usize.from(s);
+    noDelay(sock);
+    self.adoptAccepted(p, sock, false)
+    }
+  }
+
+  // The accepted socket 'sock' registered and joined to the worker port, and
+  // the record answered: Done with it, or Failed, the socket closed
+  fn adoptAccepted(self: &, p: *OpCore, sock: usize, skip: bool) u32 {
+    let r = p as &mut OpCore;
+    let h = self.registerAs(sock, hSocket, r.family, skip, true, ownMade);
+    if h.isNone() {
+      closeRaw(hSocket, sock);
+      return answeredHere(p, diag.outcomeFailed, 0usize, tooManyHandles());
+    }
+    let code = self.joinPort(h, self.tablePort());
+    if code != 0u32 {
+      if self.lock(h) {
+        self.dropMade(self.entry(h.index), h);
+        self.unlock(h);
+      }
+      return answeredHere(p, diag.outcomeFailed, 0usize, code);
+    }
+    r.newHandle = h;
+    setAcceptPeer(r, sock);
+    answeredHere(p, diag.outcomeDone, 0usize, 0u32)
+  }
+
+  // Windows: AcceptEx on the worker-side listener of e (index li), held
+  // exclusive, the accept socket made first. issuePending: the kernel holds
+  // it, counted on the listener's entry. Else answered, never issueNot: a
+  // record listed with no operation would never be answered
+  fn winAccept(self: &, e: *SEntry, li: u32, p: *OpCore, now: Instant) u32 {
+    #if #os == .windows {
+    let r = p as &mut OpCore;
+    stampIssued(p, now);
+    if acceptExAddr == 0usize {return answeredHere(p, diag.outcomeFailed, 0usize, errorInvalidParameter);}
+    let s = tcpSocket((*e).family);
+    if s == invalidHandle {return answeredHere(p, diag.outcomeFailed, 0usize, wsaError());}
+    // A worker-side socket skips the port on success. The listener does
+    // (joinPort), so a socket of its kind can
+    if !skipOnSuccess(s) {
+      let code = GetLastError();
+      closesocket(s);
+      return answeredHere(p, diag.outcomeFailed, 0usize, code);
+    }
+    r.newSock = s;
+    r.raw = (*e).raw;
+    r.family = (*e).family;
+    mem.atomicAdd[u32](&(*e).held as *u32, 1u32, MemOrder.Relaxed);
+    let acceptEx = acceptExAddr as *u8 as AcceptExFn;
+    if acceptEx((*e).raw, s, &mut r.addr as *u8, 0u32, acceptAddrLen, acceptAddrLen, null, p as *u8) == 0i32 {
+      let code = wsaError();
+      if code == errorIoPending {return issuePending;}
+      self.kernelGave(li);
+      closesocket(s);
+      r.newSock = invalidHandle;
+      return answeredHere(p, diag.outcomeFailed, 0usize, code);
+    }
+    // Accepted at once, and no packet will come
+    self.kernelGave(li);
+    self.finishAccept(p)
+    } #else {issueNot}
+  }
+
+  // Windows: an AcceptEx done: the socket given its listener's context, then
+  // registered and joined
+  fn finishAccept(self: &, p: *OpCore) u32 {
+    #if #os == .windows {
+    let r = p as &mut OpCore;
+    let s = r.newSock;
+    r.newSock = invalidHandle;
+    var listener = r.raw;
+    if setsockopt(s, solSocket, soUpdateAcceptContext, &mut listener as *u8, 8i32) != 0i32 {
+      let code = wsaError();
+      closesocket(s);
+      return answeredHere(p, diag.outcomeFailed, 0usize, code);
+    }
+    noDelay(s);
+    self.adoptAccepted(p, s, true)
+    } #else {issueNot}
+  }
+
+  // Windows: the worker port's completion of an AcceptEx (r.handle its listener)
+  fn acceptCompleted(self: &, p: *OpCore, bytes: u32, out: &mut List[*OpCore]) {
+    #if #os == .windows {
+    let r = p as &mut OpCore;
+    let h = r.handle;
+    if self.lock(h) {
+      unlistWait(self.entry(h.index), p);
+      self.unlock(h);
+    }
+    self.kernelGave(h.index);
+    if (r.ov.internal & 0xFFFFFFFFusize) == statusSuccess {
+      self.finishAccept(p);
+    } else {
+      if r.newSock != invalidHandle {closesocket(r.newSock);}
+      r.newSock = invalidHandle;
+      self.finishCompleted(p, bytes);
+    }
+    out.push(p);
+    } #else {}
+  }
+
+  // Windows: the worker port's completion of a ConnectEx (r.handle its socket)
+  fn connectCompleted(self: &, p: *OpCore, bytes: u32, out: &mut List[*OpCore]) {
+    #if #os == .windows {
+    let r = p as &mut OpCore;
+    let h = r.handle;
+    let ok = (r.ov.internal & 0xFFFFFFFFusize) == statusSuccess;
+    if self.lock(h) {
+      let e = self.entry(h.index);
+      unlistWait(e, p);
+      self.kernelGave(h.index);
+      if ok {
+        self.finishConnect(p, e);
+      } else {
+        self.dropMade(e, h);
+        self.finishCompleted(p, bytes);
+      }
+      self.unlock(h);
+    } else {
+      // Its socket was closed under it (closeMade): no socket is given
+      self.kernelGave(h.index);
+      if ok {answeredHere(p, diag.outcomeCancelled, 0usize, 0u32);} else {self.finishCompleted(p, bytes);}
+    }
+    out.push(p);
+    } #else {}
   }
 
   // How many indices are taken and not yet given back: every handle published,
@@ -526,6 +941,14 @@ pub struct Shared is Move, Sendable {
     (*self.entry(h.index)).closing = 1u8;
   }
 
+  // The OS handle of h's entry, a worker-side socket no Loop holds; else
+  // invalidHandle. h is locked by this thread (the Loop's localAddr)
+  fn heldRaw(self: &, h: Handle) usize {
+    let e = self.entry(h.index);
+    if e as usize == 0usize || (*e).owner == ownLoop || (*e).worker == 0u8 {return invalidHandle;}
+    (*e).raw
+  }
+
   // The OS handle of h's entry, which is a connected socket not closing; else
   // invalidHandle. h is locked by this thread (CONTROLS)
   fn socketRaw(self: &, h: Handle) usize {
@@ -549,6 +972,17 @@ pub struct Shared is Move, Sendable {
     let raw = self.socketRaw(h);
     if raw == invalidHandle {return Err[SocketAddr, IoError](IoError(noSuchHandle()));}
     rawPeerAddr(raw)
+  }
+
+  // The address h is bound to (Loop.localAddr's work), a socket, a listener or a
+  // bound UDP socket; as shutdownSend for a handle that is none of them, or one
+  // whose close has been asked
+  pub fn localAddr(self: &, h: Handle) Result[SocketAddr, IoError] {
+    let e = self.entry(h.index);
+    if e as usize == 0usize || (*e).closing != 0u8 || ((*e).kind != hSocket && (*e).kind != hListener && (*e).kind != hDatagram) {
+      return Err[SocketAddr, IoError](IoError(noSuchHandle()));
+    }
+    rawLocalAddr((*e).raw)
   }
 
   // TCP keepalive set on h (Loop.setKeepAlive's work): 0, or the system's
@@ -668,7 +1102,11 @@ pub struct Shared is Move, Sendable {
     let hk = (*e).kind;
     let tcp = hk == hSocket && (k == diag.kindRecv || k == diag.kindSend || k == diag.kindRecvReady);
     let udp = hk == hDatagram && (k == diag.kindRecvFrom || k == diag.kindSendTo || k == diag.kindRecvMany);
-    if !tcp && !udp {return issueNot;}
+    // ACCEPT AND CONNECT: an accept on a worker-side listener, and (Linux, the edge's retry) a connect
+    // waiting on its socket
+    let acc = hk == hListener && k == diag.kindAccept && (*e).worker != 0u8;
+    let conn = hk == hSocket && k == diag.kindConnect && mode == tryRetry;
+    if !tcp && !udp && !acc && !conn {return issueNot;}
     // An empty gather is the Loop's (its zero-length send answers Done(0)); on a worker-side
     // socket issueWaiting answers it
     if k == diag.kindSend && r.isGather() && r.gatherSegments() == 0usize {return issueNot;}
@@ -680,7 +1118,7 @@ pub struct Shared is Move, Sendable {
     // may go pending, which must be listed with no gap in which its completion could come first, so it
     // is started under the exclusive lock by issueWaiting alone (tryWaiting)
     let tcpWorker = tcp && (*e).worker != 0u8;
-    if tcpWorker {
+    if tcpWorker || acc {
       // (Windows: the kernel orders overlapped operations on a socket as they were started, and every
       // one listed there is the kernel's, so none waits unstarted behind another)
       #if #os == .windows {
@@ -707,8 +1145,11 @@ pub struct Shared is Move, Sendable {
       // left for 'listStarted' if the kernel keeps it
       let started = udp && (*e).worker != 0u8 && mode == tryPublic;
       if started {noteCancels(e, r);}
+      if acc {return self.winAccept(e, r.handle.index, p, now);}
       self.winStart(e, r.handle.index, p, now, started)
     } #else {
+      if acc {return self.lxAccept(e, p, now);}
+      if conn {return lxConnected(p, (*e).raw, now);}
       let got = lxIssue(p, (*e).raw, now, (*e).worker != 0u8);
       // A send that moved part of its bytes on a worker-side stream stays here: it goes on from 'done'
       // under issueWaiting, which lists it, never again from the start and never on the Loop
@@ -751,7 +1192,8 @@ pub struct Shared is Move, Sendable {
     let k = r.kind;
     let dgram = k == diag.kindRecvFrom || k == diag.kindRecvMany || k == diag.kindSendTo;
     let stream = k == diag.kindRecv || k == diag.kindRecvReady || k == diag.kindSend;
-    if !dgram && !stream {return issueNot;}
+    let accept = k == diag.kindAccept;
+    if !dgram && !stream && !accept {return issueNot;}
     let h = r.handle;
     let now = Instant.now();
     if !self.lock(h) {
@@ -759,7 +1201,7 @@ pub struct Shared is Move, Sendable {
       return answeredHere(p, diag.outcomeFailed, 0usize, noSuchHandle());
     }
     let e = self.entry(h.index);
-    if (*e).worker == 0u8 || (*e).kind != (if dgram {hDatagram} else {hSocket}) {
+    if (*e).worker == 0u8 || (*e).kind != (if dgram {hDatagram} else if accept {hListener} else {hSocket}) {
       self.unlock(h);
       return issueNot;
     }
@@ -859,8 +1301,15 @@ pub struct Shared is Move, Sendable {
       if got != issueDone {break;}
       // Answered by this try: its first stamp is its submit time
       r.submitted = sub;
+      let h = r.handle;
+      let lost = r.kind == diag.kindConnect && r.status != diag.outcomeDone;
       unlistWait(e, p);
       out.push(p);
+      if lost {
+        // The socket was only for this connection, and nothing else waits on it
+        self.dropMade(e, h);
+        break;
+      }
     }
   }
 
@@ -877,14 +1326,16 @@ pub struct Shared is Move, Sendable {
     #if #os == .windows {
     let r = p as &mut OpCore;
     let h = r.handle;
-    // A worker-side connect (TCP ON THE WORKER PORT): its socket joined the worker port before it was
-    // connected; the Loop made it and finishes it, so the completion goes on to the Loop's own port
-    // as it is (the kernel's status is in the record's OVERLAPPED)
-    if r.kind == diag.kindConnect {
-      PostQueuedCompletionStatus((*(at as *Slab)).loopPort, bytes, keyIo, p as *u8);
+    r.dequeued = Instant.now();
+    // ACCEPT AND CONNECT
+    if r.kind == diag.kindAccept {
+      self.acceptCompleted(p, bytes, out);
       return;
     }
-    r.dequeued = Instant.now();
+    if r.kind == diag.kindConnect {
+      self.connectCompleted(p, bytes, out);
+      return;
+    }
     // Started and not yet listed: the bytes are stored, and the issuer answers it (the swap decides who)
     r.stashBytes = bytes;
     if swapState(r, usStarted, usCompleted) {
@@ -1017,6 +1468,7 @@ pub struct Shared is Move, Sendable {
       unlistWait(e, p);
       answeredHere(p, outcome, 0usize, 0u32);
       out.push(p);
+      if r.kind == diag.kindConnect {self.dropMade(e, h);}
     }
     self.unlock(h);
     true
@@ -1064,7 +1516,8 @@ fn swapState(r: &mut OpCore, from: u32, to: u32) bool {
 // every other record's 'hprev' is the record before it
 fn listWait(e: *SEntry, p: *OpCore) {
   let r = p as &mut OpCore;
-  let reads = r.kind != diag.kindSendTo && r.kind != diag.kindSend;
+  // An accept waits with the reads, a connect with the writes
+  let reads = r.kind != diag.kindSendTo && r.kind != diag.kindSend && r.kind != diag.kindConnect;
   r.side = if reads {onReads} else {onWrites};
   r.hnext = null;
   let first = if reads {(*e).rwait} else {(*e).swait};
@@ -1160,10 +1613,13 @@ fn makeShared() Shared {
   Shared(s as usize)
 }
 
-// The Loop's own port, kept in the table for the workers that forward a connect's completion to it
-fn setLoopPort(sh: &Shared, port: usize) {
-  if sh.at != 0usize {(*(sh.at as *Slab)).loopPort = port;}
+// The worker port the Loop was given, kept in the table for the threads that accept and connect
+fn setTablePort(sh: &Shared, port: usize) {
+  if sh.at != 0usize {mem.atomicStore[usize](&(*(sh.at as *Slab)).workerPort as *usize, port, MemOrder.Release);}
 }
+
+// What a socket that cannot be registered (a full table) answers
+fn tooManyHandles() u32 {#if #os == .windows {4u32} #else {24u32}}    // ERROR_TOO_MANY_OPEN_FILES, EMFILE
 
 // A worker-side socket's entry is one: set by the Loop's thread, on the entry
 // of cell i, before any other thread knows the handle
@@ -1185,7 +1641,7 @@ fn retireEntry(sh: &Shared, h: Handle) *OpCore {
   if mem.atomicLoad[u32](&(*e).gen as *u32, MemOrder.Relaxed) != h.gen {return null;}
   sh.acquire(e);
   let head = takeDown(e);
-  sh.retire(h);
+  sh.retireIndex(h);
   sh.release(e);
   head
 }
@@ -1381,6 +1837,30 @@ fn winIssueGather(p: *OpCore, raw: usize, now: Instant, worker: bool) u32 {
   }
   if code == errorIoPending {return issuePending;}
   answeredHere(p, diag.outcomeFailed, 0usize, code)
+}
+}
+
+// Linux: whether the connect waiting on raw has ended: issueNot, not yet; else
+// answered, Done with the socket or Failed with SO_ERROR's number
+#if #os != .windows {
+fn lxConnected(p: *OpCore, raw: usize, now: Instant) u32 {
+  let r = p as &mut OpCore;
+  var err = 0i32;
+  var len = 4i32;
+  if getsockopt(raw, solSocketLx, soError, &mut err as *u8, &mut len) != 0i32 {err = lastErrno();}
+  if err == 0i32 {
+    var a = Array[u8, 28]() <- fill 0u8;
+    var alen = 28i32;
+    if getpeername(raw, &mut a as *u8, &mut alen) != 0i32 {
+      if lastErrno() == enotconn {return issueNot;}
+      err = lastErrno();
+    }
+  }
+  r.dequeued = now;
+  if err != 0i32 {return answeredHere(p, diag.outcomeFailed, 0usize, u32.from(err));}
+  noDelay(raw);
+  r.newHandle = r.handle;
+  answeredHere(p, diag.outcomeDone, 0usize, 0u32)
 }
 }
 
