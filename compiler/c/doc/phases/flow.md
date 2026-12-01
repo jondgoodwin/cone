@@ -2161,8 +2161,9 @@ view is left dangling.
   whatever it reaches, where it or anything it calls does either of these with a virtual reference
   it holds and that is not itself marked `+ ShapeKeeping`: calls on it a method declared to write
   through its `self` (`siHeldWrites`), or lets an owning one die (a store over it, a scope's end, a
-  `final` of what holds it). A value that holds such an owning reference by value is refused for
-  its own death too (`skDeathAsk`, `DeathVirtual`). Held (`siHeldExpr`) is anything but a parameter
+  temporary, a `final` of what holds it). A death counts whoever built the reference, but for a
+  parameter taken by value that the caller handed in. A value that holds such an owning reference by
+  value is refused for its own death too (`skDeathAsk`, `DeathVirtual`). Held (`siHeldExpr`) is anything but a parameter
   the caller handed in (a borrow or view of it counts as the parameter), a function named, and a
   value an `init` or a type literal builds where it is used: a field, a global, a local, a call's
   result. The walk is its own, not `siAsk`'s: it follows every visible callee and every `final` a
