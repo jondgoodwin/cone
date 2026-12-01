@@ -504,11 +504,47 @@
 //   - 'await req.body.all(limit)' takes the body whole, once ('var req: HttpRequest'), and answers an
 //     'Expect: 100-continue'. Past 'limit' it answers too large, the server answers 413 (if no head has gone) and
 //     what 'handle' returns is dropped. A second call answers Err (BodyError.taken).
+//   - 'req.body.pieces()' takes it in pieces, once (A BODY IN PIECES, below).
 //   - A request dropped with its body not taken declines it: what arrives is discarded and its credit released,
 //     so the peer does not stall; once the response is whole the rest is treated as a body not taken is below.
 // A response is 'HttpResponse.empty(status)', 'HttpResponse.bytes(status, data)' or 'HttpResponse.of(head, data)',
 // its 'head' the handler's to change; a returned head with a status outside 200..599 or a framing field is answered
-// 500. IT CANNOT SEND TRAILERS YET. No body is streamed yet, request or response: an HttpHandler does that.
+// 500. IT CANNOT SEND TRAILERS YET. No response body is streamed yet: an HttpHandler does that.
+// A BODY IN PIECES. 'var body = req.body.pieces();' is an async two-way generator (HttpBodyPieces), which may be
+// walked where it is or handed to whatever walks it, another actor included:
+//
+//   var back = None[IoBuf];
+//   while true {
+//     var give = None[IoBuf];
+//     give <-> back;
+//     let step = await body.next(give);
+//     match step {
+//       case var Some(item) {
+//         match item {
+//           case var Ok(piece) { ...use it...; back = Some[IoBuf](piece); }
+//           case let Err(e) { ...an AnyError holding a BodyError, and no more comes... }
+//         }
+//       }
+//       case is None { break; }                                // the body is whole
+//     }
+//   }
+//
+// An item is a stages.PieceItem, Result[IoBuf, AnyError], the same as every byte stream's, so the body goes as it is
+// into a stage ('stages.digested(req.body.pieces(), Sha256.make())'), a file writer or a response. A handler that cares which kind of
+// error it was takes the BodyError out: 'e.downcastRef[BodyError]()', or 'e.holds[BodyError]()'.
+//
+// Each step asks the connection for one piece and gets one answer: one of the buffers it received, not copied (the
+// queue route's gathered body alone is copied out). What arrives and is not asked for stays in the connection,
+// its flow-control credit not released, so a walker that is slow holds the peer at the stream's window (HTTP/1.1:
+// the connection stops reading). The first step answers an 'Expect: 100-continue'. The buffer handed back goes home
+// to its pool. A walker with a limit of its own counts, and the handler returns a 413. Dropping the generator,
+// stepped or not, or the actor walking it dying, has the connection discard the rest and release its credit. A
+// request that is gone (the client left, the stream reset) yields Err (BodyError.cancelled). Of a body already taken,
+// Err (BodyError.taken).
+// THE BODY IS GIVEN UP WHEN THE EXCHANGE ENDS. A request's body cannot be read after its exchange is over: what is
+// unread then is discarded, and a walker still on it gets Err (BodyError.cancelled), never a body that ends short as
+// though whole. Today every response is whole, so the exchange ends the moment 'handle' returns: read the body before
+// returning, or await whatever it was handed to (a file writer, a logger).
 // 'req.group' is the request's cancel group, cancelled when the request is given up before its response is whole (the
 // client resets the stream, the connection ends, a 413, the server's shutdown deadline); 'handle' is also sent in it,
 // so 'actors.currentGroup()' is it. There is no request deadline: a handler that never answers holds its request until
@@ -609,7 +645,7 @@ import aio use IoLimits, UdpSocket, UdpSender;
 import actors;
 import cancelgroups use Wakeup, Cancelled;
 import diag;
-import stages use ChunkSink, ChunkSource, Ending, chunkHome, ReaderSink, readSink, linkWindow, ValueSink, ValueSource, ValueReader, readValue, PieceItem, PieceGen;
+import stages use ChunkSink, ChunkSource, Ending, chunkHome, ReaderSink, readSink, linkWindow, ValueSink, ValueSource, ValueReader, readValue, PieceGen, PieceItem;
 import streams;
 let liveConns: Atomic[u64];      // routedserver.cone: ConnActors alive
 let liveServers: Atomic[u64];    // ...and ServerActors

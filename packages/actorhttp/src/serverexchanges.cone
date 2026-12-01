@@ -37,6 +37,9 @@ actor trait ExchangeHost {
   pub async fn xBodyBack(self, stream: u32, rid: u64, b: IoBuf);
   pub async fn xBodyStop(self, stream: u32, rid: u64, why: Ending);
   pub async fn xBodyDrop(self, stream: u32, rid: u64);
+  // 'HttpRequestBody.pieces' (responder.cone): the read its generator makes for each piece. Answered now if the
+  // connection holds a piece or the body is whole, else when data comes (the envelope is parked in the record)
+  pub async fn xBodyPiece(self, stream: u32, rid: u64, rp: actors.ReplyOf[Result[Option[IoBuf], BodyError]]);
   pub async fn handOut(self, stream: u32, rid: u64, rp: actors.ReplyOf[Result[Exchange, ServerError]], to: ServerActor);
   pub async fn refuse(self, stream: u32, rid: u64);
   // HttpResponder's side: the connection's behaviour for one request, an interim response, and the queue route's
@@ -61,7 +64,8 @@ struct Strm is Move {
   isHead: bool;          // the request is a HEAD (its head is moved out to the Exchange)
   streamed: bool;        // the handler reads the body (ServerConfig.streamBodies): it is routed at its head
   expect: bool;          // 100 Continue asked for and not yet sent
-  chunks: Deque[IoBuf];  // body bytes arrived and not yet read: their credit is not yet released
+  chunks: Deque[IoBuf];  // body bytes arrived and not yet read: their credit is not yet released, so their sum
+                         // is at most the stream's (HTTP/1.1: the connection's) flow-control window
   bodyEnd: bool;         // the request's end has come
   discard: bool;         // the body is not wanted: bytes are released as they arrive
   waitRead: Option[actors.ReplyOf[Result[Option[String], BodyError]]];
@@ -73,6 +77,8 @@ struct Strm is Move {
   noBody: bool;              // the request's head said it has no body
   old10: bool;               // an HTTP/1.0 request: no interim response
   group: Option[CancelGroup];  // an HttpRequest's: cancelled if the record goes before its response is whole
+  waitPiece: Option[actors.ReplyOf[Result[Option[IoBuf], BodyError]]];   // the generator's one parked read
+  givenOf: usize;        // a gathered body ('body') given out in pieces so far
 }
 
 // A 'write' or a 'finish' that waits for the connection to take its bytes
@@ -241,7 +247,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
     var rec = Strm(rid, stream, head, String(), stFresh, false, 0u64, false, 0u64, false, isHead, streamed, expect,
       Deque[IoBuf](), false, false, None[actors.ReplyOf[Result[Option[String], BodyError]]],
       None[actors.ReplyOf[Result[String, BodyError]]], 0usize, String(), None[ChunkSink], newLend(), noBody, old10,
-      None[CancelGroup]);
+      None[CancelGroup], None[actors.ReplyOf[Result[Option[IoBuf], BodyError]]], 0usize);
     if !streamed && body.isSized() && body.length > u64.from(args.cfg.maxBody) {
       rec.rejected = true;
     } else if !streamed && expect {
@@ -851,11 +857,25 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
     var act = 0u32;
     match streams.get(&stream) {
       case let Some(r) {
-        act = if r.discard {0u32} else if r.waitRead is Some {1u32} else if r.waitAll is Some {2u32} else {3u32};
+        act = if r.discard {0u32} else if r.waitPiece is Some {4u32} else if r.waitRead is Some {1u32}
+          else if r.waitAll is Some {2u32} else {3u32};
+        // MUTANT: the credit released as the data arrives, not as it is read, so nothing holds a fast sender
+        #if #defined("MUT_CREDIT_ON_ARRIVAL") {if !r.discard && act != 2u32 {sc.release(stream, n);}}
       }
       else {}
     }
-    if act == 1u32 {
+    if act == 4u32 {
+      var rp: Option[actors.ReplyOf[Result[Option[IoBuf], BodyError]]] = None;
+      match streams.getMut(&stream) {
+        case let Some(r) {rp = r.waitPiece.take();}
+        else {}
+      }
+      self.releaseRead(sc, stream, n);
+      match rp {
+        case var Some(w) {w.answer(Ok[Option[IoBuf], BodyError](Some[IoBuf](buf)));}
+        else {}
+      }
+    } else if act == 1u32 {
       var rp: Option[actors.ReplyOf[Result[Option[String], BodyError]]] = None;
       match streams.getMut(&stream) {
         case let Some(r) {rp = r.waitRead.take();}
@@ -892,9 +912,11 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
     var rpR: Option[actors.ReplyOf[Result[Option[String], BodyError]]] = None;
     var rpA: Option[actors.ReplyOf[Result[String, BodyError]]] = None;
     var all = String();
+    var rpP: Option[actors.ReplyOf[Result[Option[IoBuf], BodyError]]] = None;
     match streams.getMut(&stream) {
       case let Some(r) {
         r.bodyEnd = true;
+        rpP = r.waitPiece.take();
         rpR = r.waitRead.take();
         rpA = r.waitAll.take();
         if rpA is Some {all <-> r.gather;}
@@ -902,6 +924,10 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
       else {}
     }
     self.pumpSink(sc, host, stream);
+    match rpP {
+      case var Some(w) {w.answer(Ok[Option[IoBuf], BodyError](None));}
+      else {}
+    }
     match rpR {
       case var Some(w) {w.answer(Ok[Option[String], BodyError](None));}
       else {}
@@ -927,6 +953,98 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
       else {}
     }
     self.tooLarge(sc, host, stream);
+  }
+
+  // A piece's bytes are read: their credit goes back to the stream (HTTP/1.1: reading goes on), by what was given
+  fn releaseRead(self: &mut, sc: &mut C, stream: u32, n: usize) {
+    #if #defined("MUT_CREDIT_ON_ARRIVAL") {} #else {sc.release(stream, n);}
+  }
+
+  // The generator's read (responder.cone): the oldest piece held, its credit released as it is answered; None when
+  // the body is whole; else the envelope waits in the record for the data, the end, or the request's loss
+  fn xBodyPiece(self: &mut, sc: &mut C, host: ExchangeHost, stream: u32, rid: u64,
+      rp: actors.ReplyOf[Result[Option[IoBuf], BodyError]]) {
+    if !self.live(stream, rid) {
+      rp.answer(Err[Option[IoBuf], BodyError](BodyError.cancelled()));
+      return;
+    }
+    self.sendExpected(sc, host, stream);
+    if !self.isStreamed(stream) {
+      self.pieceGathered(sc, host, stream, rp);
+      return;
+    }
+    var piece: Option[IoBuf] = None;
+    var end = false;
+    var busy = false;
+    var dropped = false;
+    var held: Option[actors.ReplyOf[Result[Option[IoBuf], BodyError]]] =
+      Some[actors.ReplyOf[Result[Option[IoBuf], BodyError]]](rp);
+    match streams.getMut(&stream) {
+      case let Some(r) {
+        if r.waitPiece is Some || r.waitRead is Some || r.waitAll is Some || r.sink is Some {busy = true;}
+        else if r.discard {dropped = true;}
+        else {
+          piece = r.chunks.popFront();
+          end = r.bodyEnd;
+          if piece is None && !end {r.waitPiece = held.take();}
+        }
+      }
+      else {}
+    }
+    match held.take() {
+      case var Some(w) {
+        if busy {
+          // one read at a time: a program error, said as one
+          w.answer(Err[Option[IoBuf], BodyError](BodyError.failed(httpclient.Failure.make(httpclient.Stage.Http, 0u32,
+            ErrorKind.Refused, "a read of this request's body is already waiting"))));
+        } else if dropped {
+          w.answer(Err[Option[IoBuf], BodyError](BodyError.cancelled()));
+        } else {
+          match piece {
+            case var Some(b) {
+              self.releaseRead(sc, stream, b.len());
+              w.answer(Ok[Option[IoBuf], BodyError](Some[IoBuf](b)));
+            }
+            else {w.answer(Ok[Option[IoBuf], BodyError](None));}
+          }
+        }
+      }
+      else {}
+    }
+  }
+
+  // A body the server gathered (the queue route's, without ServerConfig.streamBodies) read in pieces: copied out
+  // 'writePiece' at a time. Its credit was released as it was gathered
+  fn pieceGathered(self: &mut, sc: &mut C, host: ExchangeHost, stream: u32,
+      rp: actors.ReplyOf[Result[Option[IoBuf], BodyError]]) {
+    var piece: Option[IoBuf] = None;
+    var refused = false;
+    match streams.getMut(&stream) {
+      case let Some(r) {
+        let bytes = r.body.view() as &Array[u8];
+        let at = r.givenOf;
+        if at < bytes.len {
+          let left = bytes.len - at;
+          let m = if left > writePiece {writePiece} else {left};
+          match IoBuf.tryMake(m) {
+            case var Some(got) {
+              var b = got;
+              b.append(&bytes[at ..< at + m]);
+              r.givenOf = at + m;
+              piece = Some[IoBuf](b);
+            }
+            else {refused = true;}
+          }
+        }
+      }
+      else {}
+    }
+    if refused {
+      rp.answer(Err[Option[IoBuf], BodyError](BodyError.failed(httpclient.Failure.make(httpclient.Stage.Limit, 0u32,
+        ErrorKind.Overloaded, "the buffer pool is full"))));
+      return;
+    }
+    rp.answer(Ok[Option[IoBuf], BodyError](piece));
   }
 
   // The next piece of the body, or None when it is whole
@@ -1148,13 +1266,16 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
     else {sc.abort();}
   }
 
-  // The Exchange's body handle was dropped: what is not read is released, and the rest is dropped as it arrives
+  // The body is not wanted (the Exchange's body handle, an HttpRequest or its body's generator was dropped): what is
+  // not read is released, and the rest is dropped as it arrives. A read still parked (its walker died) is answered
   fn xBodyDrop(self: &mut, sc: &mut C, host: ExchangeHost, stream: u32, rid: u64) {
     if !self.live(stream, rid) {return;}
     var freed = List[usize]();
+    var parked: Option[actors.ReplyOf[Result[Option[IoBuf], BodyError]]] = None;
     match streams.getMut(&stream) {
       case let Some(r) {
         r.discard = true;
+        parked = r.waitPiece.take();
         while true {
           match r.chunks.popFront() {
             case let Some(b) {freed.push(b.len());}
@@ -1162,6 +1283,10 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
           }
         }
       }
+      else {}
+    }
+    match parked {
+      case var Some(rp) {rp.answer(Err[Option[IoBuf], BodyError](BodyError.cancelled()));}
       else {}
     }
     var i = 0usize;
@@ -1192,6 +1317,10 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
     var r = rec;
     match &r.group {
       case let &Some(g) {g.cancel();}
+      else {}
+    }
+    match r.waitPiece.take() {
+      case var Some(rp) {rp.answer(Err[Option[IoBuf], BodyError](BodyError.cancelled()));}
       else {}
     }
     match r.waitRead.take() {
