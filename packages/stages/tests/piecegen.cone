@@ -3,7 +3,8 @@
 //   A. today's stages (TransformStage[Inflater], HashStage[Sha256], a sink that collects): the bytes and the
 //      digest are the data's
 //   B. 'sha256Of(inflated(source))' into a file, the walker handing each piece's buffer back: the same bytes
-//      and the same digest, with 1, 2, 4 and 8 ahead, and the source's finalizer runs once each time
+//      and the same digest, with 1, 2, 4 and 8 ahead (each link's pool made big enough for that many), and the
+//      source's finalizer runs once each time
 //   C. deflated then inflated gives the data back
 //
 // The data is 64 MiB of pseudo-random words (a corpus both chains are checked against byte by byte), compressed
@@ -87,7 +88,11 @@ actor Walker {
       case var Ok(f) { file <-> f; }
       case is Err { d.send(noOutcome()); return; }
     }
-    var body, digest = sha256Of(inflated(Uni(memory(source, Closer(closes))), deflate.Format.Gzip, n), n);
+    // each link's pool holds the piece the walker has and 'n' beyond it, so that 'n' is what bounds the run-ahead
+    let room = (n + 1usize) * linkBytes;
+    var body, digest = sha256Of(
+      inflated(Uni(memory(source, Closer(closes))), deflate.Format.Gzip, n, Some[ChunkPool](ChunkPool.make(room))), n,
+      Some[ChunkPool](ChunkPool.make(room)));
     var back = None[IoBuf];
     var at = 0u64;
     var ok = true;
