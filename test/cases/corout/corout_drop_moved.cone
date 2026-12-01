@@ -1,0 +1,235 @@
+mod corout_drop_moved;
+
+// A generator dropped while suspended finalizes each value its frame still
+// holds, once, and nothing that moved out before the suspension. Each generator
+// is stepped as many times as its label says and then dropped, at '-'.
+//
+// Worked out by hand against the source. 'drop N' is the Bad numbered N dying,
+// wherever it does, and 'free' a single owner's memory being given back. What
+// prints before '-' happened in a step, what prints after it in the drop.
+//
+// A value moved whole, before the 'yield' it is dropped at:
+// - 'call' into a call, 'result' into the 'yield''s own value, 'local' into
+//   another local that dies first: nothing after '-'.
+// - 'kept' into a local that lives: that local's death alone, after '-'.
+// - 'unwrap' out of an Option into the 'yield''s value, in a loop; 'binding'
+//   through a match's binding; 'nested' through two: nothing after '-'.
+// A value whose fate differs by path:
+// - 'some'/'none' moved on one path: 6 dies once, at the call or at the drop.
+// - 'given'/'ungiven' given a value on one path: 2 after '-', or nothing.
+// A value moved after a 'yield' is still held at the earlier one:
+// - 'later 1' drops 9 with the frame, 'later 2' has moved it in the second step.
+// - 'again' stores a new one over the moved one each pass of its loop.
+// A sole owner whose referent moved out dies hollow, its memory freed:
+// - 'hollow' and 'forever' free alone after '-'.
+// - 'part some'/'part none' hollowed on one path.
+// - 'inner 1', 'inner 2', 'inner 0': an owner of an owner, hollowed at the
+//   value, at the inner owner, or not at all.
+// - 'refill' hollows, stores a new owner, hollows again: the second 'yield'
+//   holds the new one whole.
+// A closure written with 'yields' is the same.
+
+import stdio use *;
+import libc;
+
+struct Bad {
+  pub n: u64;
+  fn final(self: &uni) {
+    printStr("  drop ");
+    printUInt(n);
+    printStr("\n");
+  }
+}
+
+struct One is RegionRef, Move {
+  fn alloc(size: usize) *u8 inline { malloc(size) }
+  fn free(self: &uni One) inline { printStr("  free\n"); libc.free(self as *u8); }
+}
+
+fn eat(b: Bad) u64 {b.n}
+fn eatOwner(b: One[Bad]) {}
+
+fn call() yields u64 {
+  var x = Bad(1u64);
+  eat(x);
+  yield 0u64;
+  yield 1u64;
+}
+
+fn result() yields u64 {
+  var x = Bad(2u64);
+  yield eat(x);
+  yield 1u64;
+}
+
+fn local() yields u64 {
+  var x = Bad(3u64);
+  {
+    var y = x;
+  }
+  yield 0u64;
+}
+
+fn kept() yields u64 {
+  var x = Bad(4u64);
+  var y = x;
+  yield 0u64;
+}
+
+fn unwrap() yields u64 {
+  var k = 0u64;
+  while k < 3u64 {
+    var o = Some[Bad](Bad(5u64));
+    if o is Some {
+      yield eat(o.unwrap());
+    }
+    k = k + 1u64;
+  }
+}
+
+fn binding() yields u64 {
+  let o: Option[Bad] = Some[Bad](Bad(7u64));
+  match o {
+    case var Some(b) {eat(b);}
+    case is None {}
+  }
+  yield 0u64;
+}
+
+fn nested() yields u64 {
+  var k = 0u64;
+  while k < 3u64 {
+    let step: Option[Result[Bad, Bad]] = Some[Result[Bad, Bad]](Ok[Bad, Bad](Bad(8u64)));
+    match step {
+      case var Some(item) {
+        match item {
+          case var Ok(piece) {eat(piece);}
+          case var Err(e) {eat(e);}
+        }
+      }
+      case is None {}
+    }
+    yield 0u64;
+    k = k + 1u64;
+  }
+}
+
+fn onePath(c: bool) yields u64 {
+  var x = Bad(6u64);
+  if c {eat(x);}
+  while true {
+    yield 0u64;
+  }
+}
+
+fn givenOnOne(c: bool) yields u64 {
+  var x: Bad;
+  if c {x = Bad(2u64);}
+  while true {
+    yield 0u64;
+  }
+}
+
+fn later() yields u64 {
+  var x = Bad(9u64);
+  yield 0u64;
+  eat(x);
+  yield 1u64;
+}
+
+fn again() yields u64 {
+  var x = Bad(10u64);
+  while true {
+    yield 0u64;
+    eat(x);
+    yield 1u64;
+    x = Bad(11u64);
+  }
+}
+
+fn hollow() yields u64 {
+  var p = One[Bad](Bad(12u64));
+  eat(*p);
+  yield 0u64;
+}
+
+fn forever() yields u64 {
+  var p = One[Bad](Bad(13u64));
+  eat(*p);
+  while true {
+    yield 0u64;
+  }
+}
+
+fn part(c: bool) yields u64 {
+  var p = One[Bad](Bad(14u64));
+  if c {eat(*p);}
+  yield 0u64;
+}
+
+fn inner(c: u64) yields u64 {
+  var p = One[One[Bad]](One[Bad](Bad(15u64)));
+  if c == 1u64 {eat(**p);}
+  else {if c == 2u64 {eatOwner(*p);}}
+  yield 0u64;
+}
+
+fn refill() yields u64 {
+  var p = One[Bad](Bad(16u64));
+  eat(*p);
+  yield 0u64;
+  p = One[Bad](Bad(17u64));
+  yield 1u64;
+  eat(*p);
+  yield 2u64;
+}
+
+fn drive[T: Iterator[u64]](label: &str, steps: u64, var g: T) {
+  printStr(label);
+  printStr("\n");
+  var i = 0u64;
+  while i < steps {
+    g.next();
+    i = i + 1u64;
+  }
+  printStr("-\n");
+}
+
+fn main() i32 {
+  drive("call", 1u64, call());
+  drive("result", 1u64, result());
+  drive("local", 1u64, local());
+  drive("kept", 1u64, kept());
+  drive("unwrap", 2u64, unwrap());
+  drive("binding", 1u64, binding());
+  drive("nested", 2u64, nested());
+  drive("some", 1u64, onePath(true));
+  drive("none", 1u64, onePath(false));
+  drive("given", 1u64, givenOnOne(true));
+  drive("ungiven", 1u64, givenOnOne(false));
+  drive("later 1", 1u64, later());
+  drive("later 2", 2u64, later());
+  drive("again 1", 1u64, again());
+  drive("again 2", 2u64, again());
+  drive("again 3", 3u64, again());
+  drive("hollow", 1u64, hollow());
+  drive("forever", 2u64, forever());
+  drive("part some", 1u64, part(true));
+  drive("part none", 1u64, part(false));
+  drive("inner 1", 1u64, inner(1u64));
+  drive("inner 2", 1u64, inner(2u64));
+  drive("inner 0", 1u64, inner(0u64));
+  drive("refill 1", 1u64, refill());
+  drive("refill 2", 2u64, refill());
+  drive("refill 3", 3u64, refill());
+  drive("closure", 1u64, fn() yields u64 {
+    var x = Bad(18u64);
+    eat(x);
+    var p = One[Bad](Bad(19u64));
+    eat(*p);
+    var z = Bad(20u64);
+    yield 0u64;
+    eat(z);
+  });
+  0i32
+}

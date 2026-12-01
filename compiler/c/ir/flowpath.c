@@ -6887,6 +6887,25 @@ static PathSet *pwGlobalOnly(PathSet *set) {
     return kept;
 }
 
+// What drop flags' state says a variable holds at a seam. A variable never
+// given its value, or moved out, on every path here holds nothing to carry
+// (the state is followed for a variable that moves or has something to do as it
+// dies; any other holds its value), and one whose initializer holds the seam
+// holds nothing yet. An owner hollowed here is released without what moved.
+// A walk not following drop states, made after the one that did for its loans'
+// verdicts alone (fnDclTypeCheck), knows none of this and says nothing: a
+// seam's notes are joined across walks, so what the first noted stands
+static uint8_t pwSeamHolds(PathVar *pv) {
+    if (!pathDrops)
+        return 0;
+    uint8_t flags = 0;
+    if (!pv->initing && (!pv->tracked || (pv->state & (DropWhole | DropHollow))))
+        flags |= SeamOpen;
+    if (pv->tracked && (pv->state & DropHollow))
+        flags |= SeamHollow;
+    return flags;
+}
+
 // One variable in scope at a seam. The actor's 'self' is lent afresh by the
 // dispatcher to what follows the seam, as the call that resumes the method
 // carries it, so its own borrow does not end and it is not in the record;
@@ -6899,17 +6918,9 @@ static void pwSeamVar(AwaitNode *node, uint32_t index, int isparm) {
         pwSeamNote(node, var, flags | SeamOpen);
         return;
     }
-    // A variable never given its value, or moved out, on every path here holds
-    // nothing to carry (drop flags' state, followed for a variable that moves
-    // or has something to do as it dies; any other holds its value)
-    // -- and one whose initializer holds the seam holds nothing yet
-    if (!pv->initing && (!pv->tracked || (pv->state & (DropWhole | DropHollow))))
-        flags |= SeamOpen;
+    flags |= pwSeamHolds(pv);
     if (var->vtype && !flowNoDeath(var->vtype) && itypeNeedsFinal(var->vtype))
         flags |= SeamDies;
-    // An owner hollowed here is released without what moved (the record's drop)
-    if (pv->tracked && (pv->state & DropHollow))
-        flags |= SeamHollow;
     if (pwIsGuard(var))
         flags |= SeamGuard;
     // The borrow an operator's rewrite keeps in a temporary that is no holder
@@ -7073,8 +7084,7 @@ static void pwYieldVar(INode *node, uint32_t index, int isparm) {
         pwGenNote(node, var, flags | SeamOpen);
         return;
     }
-    if (!pv->initing && (!pv->tracked || (pv->state & (DropWhole | DropHollow))))
-        flags |= SeamOpen;
+    flags |= pwSeamHolds(pv);
     if (var->vtype && !flowNoDeath(var->vtype) && itypeNeedsFinal(var->vtype))
         flags |= SeamDies;
     if (pwIsGuard(var)) {
