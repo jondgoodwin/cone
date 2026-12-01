@@ -407,6 +407,9 @@ int loanPlaceInGlobal(Place *pl);
 // reference a caller lent where a 'var' global reaches its type (2): every call is asked whether it may
 // write it (reshapeCall's 'globalview')
 int loanShapeGlobalView(uint32_t loan);
+// A call result's loan whose borrows point at values of a trait that no global could hold
+// ('&<Error', beside globals that hold no Error): no global is another way to what it lent
+void loanNoGlobalHolds(uint32_t loan, int noholder);
 int loanShapeReaches(uint32_t loan, const LoanReach *r);
 // A marked loan through references a caller lent and nothing else: never into a value this
 // function owns whole

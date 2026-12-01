@@ -9,12 +9,11 @@
 //      Failed("streams: cancelled"), once; the hash stage's digest sink is answered with an error, the file end
 //      reports it, SocketFrom ends without connecting a stream
 //   D. a corrupt stream: the receiver gets one end carrying the inflater's error, the producer a Stop
-//   E. a stage's own pool holds two of its pieces, though its receiver's budget is one byte: two stand
-//      unanswered, from TransformPass and from SocketFrom
+//   E. a stage made without a pool, the default pool having room, holds two of its pieces though its receiver's
+//      budget is one byte: two stand unanswered, from TransformPass and from SocketFrom
 //
-// Mutants, run as 'congo test --no-cache -D NAME':
+// Mutant, run as 'congo test --no-cache -D NAME':
 //   MUT_NO_TURNS      TransformPass lets a second piece enter while the first is parked: B fails
-//   MUT_POOL_BUDGET   a stage's own pool is only as big as the budget: E fails (one stands)
 
 mod piecestages;
 
@@ -516,7 +515,7 @@ fn main() i32 {
     expectUInt(o.wrong, 0u64, "B: in order");
   }
 
-  // E. a stage that makes its own pool holds two of its pieces there, however small its receiver's budget
+  // E. a stage made without a pool holds two of its pieces, however small its receiver's budget
   {
     var tx: OneshotSender[u64];
     var rx: OneshotReceiver[u64];
@@ -525,7 +524,7 @@ fn main() i32 {
     let stage = TransformPass[Strict](StreamTo[IoBuf].at(depth, 1u64, 1usize), Strict.make());
     let f = Feeder();
     f.run(StreamTo[IoBuf].at(stage, 1u64), corpus(200000usize), 8192usize);
-    expectUInt(rx.recv() || 0u64, 2u64, "E: TransformPass's own pool lets two output pieces stand");
+    expectUInt(rx.recv() || 0u64, 2u64, "E: TransformPass lets two output pieces stand");
   }
   {
     var tx: OneshotSender[u64];
@@ -539,7 +538,7 @@ fn main() i32 {
     server.serve(portTx);
     let port = portRx.recv() || 0u16;
     SocketFrom().run(SocketAddr.localhost(port), StreamTo[IoBuf].at(depth, 1u64, 1usize));
-    expectUInt(rx.recv() || 0u64, 2u64, "E: SocketFrom's own pool lets two pieces stand");
+    expectUInt(rx.recv() || 0u64, 2u64, "E: SocketFrom lets two pieces stand");
   }
 
   // C. cancel, each stage
@@ -619,7 +618,7 @@ fn main() i32 {
     let o = rx.recv() || (9u64, String());
     expectUInt(a.0, 1u64, "C: PieceBridge answers Stop");
     expectUInt(o.0, 1u64, "C: the old sink got one end");
-    expectStr(o.1.view(), "streams: cancelled", "C: saying cancelled");
+    expectStr(o.1.view(), "cancelled", "C: saying cancelled (the bridge's end holds cancelgroups.Cancelled)");
   }
 
   // D. a corrupt stream

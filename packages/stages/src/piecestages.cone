@@ -20,11 +20,10 @@
 // Stop of its own or passes one on, and when it ends the stream after it early on a failure or a cancel; a
 // transform that is merely done cancels nothing.
 //
-// A stage that makes buffers (SocketFrom, TransformPass) takes them from a ChunkPool: its own, or a
-// pipeline's shared one ('shared'), and waits when the pool is at its cap (piecewindow.cone). The pool a
-// stage makes for itself holds the budget its receiver set ('linkWindow' if none), and never less than two of
-// its pieces, so that two overlap where nobody chose a memory limit; a pool handed in is such a limit, and
-// its cap wins.
+// A stage that makes buffers (SocketFrom, TransformPass) takes them from a ChunkPool: the process's default
+// pool (chunkpool.cone), or a pipeline's shared one ('shared'), and waits when the pool is at its cap
+// (piecewindow.cone). The budget its receiver set ('linkWindow' if none) is how far each stream runs while the
+// pool has room, and never less than two pieces, so that two overlap; the pool's cap wins over both.
 //
 // ONE STREAM PER STAGE, as today's: the tag is not used by these stages. (SocketFrom's 'run' may be called
 // again; each stream it reads has its own window, in the actor's table.)
@@ -103,16 +102,6 @@ struct Turns is Move {
       }
     }
   }
-}
-
-// The pool a stage makes for itself: the budget, and never less than two of its pieces
-fn ownPool(budget: usize) ChunkPool {
-  var cap = if budget == 0usize {linkWindow} else {budget};
-  #if #defined("MUT_POOL_BUDGET") {} #else {
-    let two = 2usize * capacityFor(linkBytes);
-    if cap < two { cap = two; }
-  }
-  ChunkPool.make(cap)
 }
 
 // A producer's run-ahead as the sending behaviour and the collector share it (THE COLLECTOR, above)
@@ -223,7 +212,7 @@ pub actor TransformPass[T: Transform] is PieceSink[IoBuf] {
   pub fn own overload init(self: &new, down: StreamTo[IoBuf], t: T,
       group: Option[CancelGroup] = None[CancelGroup]) {
     let budget = down.budget;
-    *self = Self(t: t, down: down, out: Ahead.make(PieceWindow[IoBuf].bytes(budget, ownPool(budget))),
+    *self = Self(t: t, down: down, out: Ahead.make(PieceWindow[IoBuf].bytes(budget, defaultPool())),
       turns: Turns.make(), why: None[Ending], sated: false, feed: group);
   }
 
@@ -599,7 +588,7 @@ pub actor FileTo is PieceSink[IoBuf] {
 // ---- the socket end ----
 
 // Reads a connected socket into a stream, in pieces of 'linkBytes', running ahead by the budget the receiver
-// set, its buffers from its own pool or a pipeline's shared one
+// set, its buffers from the default pool or a pipeline's shared one
 pub actor SocketFrom {
   pool: Option[ChunkPool];
   streams: GenPool[Ahead];      // each stream being read: its 'run' and its 'collect' share it
@@ -615,10 +604,10 @@ pub actor SocketFrom {
   // Connect to addr and stream what it sends into 'to'
   pub async fn run(self, addr: SocketAddr, to: StreamTo[IoBuf]) {
     var dest = to;
-    var mine = ownPool(dest.budget);
+    var mine: ChunkPool;
     match &pool {
       case let &Some(p) { mine = p.clone(); }
-      case is None {}
+      case is None { mine = defaultPool(); }
     }
     // the waits on I/O run in the stream's group where the receiver gave one, so that it can end them
     var waits = actors.currentGroup();

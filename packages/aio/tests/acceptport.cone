@@ -1,0 +1,515 @@
+// Accept and connect on the workers (aio's TCP ON THE WORKER PORT; iocore's shared.cone, ACCEPT AND
+// CONNECT): an accept is tried on the awaiting actor's worker and waits in the listener's entry, a connect
+// is made there and waits in its own socket's, both answered at the worker port, so neither hands a record
+// to the I/O thread (opStats().handedOver is the check). A close is made by the thread that drops the
+// socket, so the floods run within the system's default descriptor limit. Run again with the switch off
+// (CONE_AIO_NO_WORKER_PORT) everything but the hand-over counts holds the same, except that on Linux the
+// closes then queue for the I/O thread and the floods can meet that limit.
+//
+// 1. Accept flood: 2,000 connections opened as fast as 64 diallers can (each one connection at a time), against
+//    one listener whose actor awaits accept in a loop. Every connection is accepted once (each carries its
+//    number, read by the side that accepted it), nothing is handed to the I/O thread.
+// 2. Two listener actors await accept on one listener: 1,000 connections, each accepted exactly once by one
+//    of the two, and both are then cancelled.
+// 3. Connect fan-out: 5,000 connects by 100 diallers, one in a hundred to a port where nothing listens: each
+//    connects, or is refused (ConnectionRefused) where it must be; nothing is handed over.
+// 4. A deadline on a connect to an address nothing answers: TimedOut (or, with no route to it, unreachable).
+// 5. An accept waiting: ended by its group's cancel (Cancelled), by its deadline (TimedOut), by cancelRead
+//    (Cancelled), and by the drop of the listener (Cancelled).
+// 6. localAddr and peerAddr of an accepted and a connected socket, and an acceptFrom's peer, are the pair's.
+// 7. At the end every record is dissolved and every buffer is home.
+
+mod acceptport;
+
+import testing use *;
+import stdio use printStr, printUInt;
+import thread;
+import time use Duration, Instant;
+import sync use Arc;
+import iobuf use IoBuf, stats;
+import iocore use SocketAddr, IoError, CancelGroup;
+import ioerror use IoErrorKind;
+import actors;
+import libc;
+import aio use Socket, IoLimits;
+
+const flood = 2000u32;
+const shared2 = 1000u32;
+const fanned = 5000u32;
+const diallers = 64u32;
+const fanners = 100u32;
+
+const ids = 8000u32;
+
+struct Got {
+  pub accepted: Atomic[u64];       // accepts answered with a socket
+  pub acceptErrs: Atomic[u64];
+  pub handled: Atomic[u64];        // handlers done
+  pub dialled: Atomic[u64];        // diallers done
+  pub connected: Atomic[u64];
+  pub refused: Atomic[u64];
+  pub connectErrs: Atomic[u64];    // any other error, or a refusal where none was due
+  pub replies: Atomic[u64];
+  pub handedBefore: Atomic[u64];
+  pub loops: Atomic[u64];          // accept loops ended
+  pub cancelled: Atomic[u64];      // phase 5's answers, one bit each
+  pub waited: Atomic[u64];         // phase 5's accepts answered
+  pub addrBits: Atomic[u64];       // phase 6's
+  pub phase: Atomic[u64];          // phases 4 to 6 done
+}
+
+let got: Got;
+let seen: Atomic[usize];           // a u32 a connection number: how many times it was accepted
+
+fn @initpure init() {
+  got = Got(Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64),
+    Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64),
+    Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64),
+    Atomic[u64].of(0u64), Atomic[u64].of(0u64));
+  seen = Atomic[usize].of(0usize);
+}
+
+fn add(a: &Atomic[u64]) {a.add(1u64);}
+
+fn saw(id: u32) {
+  if id >= ids {return;}
+  let p = (seen.load() as *u32) + usize.from(id);
+  mem.atomicAdd[u32](p, 1u32, MemOrder.SeqCst);
+}
+
+// How many of the numbers [from, from+n) were seen exactly once
+fn once(from: u32, n: u32) u64 {
+  var k = 0u32;
+  var c = 0u64;
+  while k < n {
+    if mem.atomicLoad[u32]((seen.load() as *u32) + usize.from(from + k), MemOrder.SeqCst) == 1u32 {c = c + 1u64;}
+    k = k + 1u32;
+  }
+  c
+}
+
+fn crossed() u64 {aio.opStats().handedOver}
+
+fn socketOf(r: Result[Socket, IoError]) Socket {
+  var res = r;
+  var s = Socket.none();
+  match &mut res {
+    case var &mut Ok(ok) {s <-> *ok;}
+    case let &mut Err(e) {
+      printStr("socketOf failed: code ");
+      printUInt(u64.from(e.code));
+      printStr("\n");
+      panic("socketOf: the operation failed");
+    }
+  }
+  s
+}
+
+fn numberOf(n: u32) IoBuf {
+  var b = IoBuf(4usize);
+  let w = b.whole();
+  w[0usize] = u8.from(n & 255u32);
+  w[1usize] = u8.from((n >> 8u32) & 255u32);
+  w[2usize] = 0u8;
+  w[3usize] = 0u8;
+  b.setLen(4usize);
+  b
+}
+
+fn portOf(r: Result[SocketAddr, IoError]) u16 {
+  match r {
+    case let Ok(a) {a.port()}
+    case let Err(e) {panic("portOf: localAddr failed", "", 0u32)}
+  }
+}
+
+actor Handler {
+  // The server's side of one connection: the number read and counted, one byte answered, then the
+  // peer's reset awaited
+  pub async fn serve(self, s: Socket) {
+    var have = IoBuf(4usize);
+    while have.len() < 4usize {
+      let before = have.len();
+      match await s.read(have) {
+        case let Ok(b) {
+          have = b;
+          if have.len() == before {break;}
+        }
+        case let Err(e) {
+          have = IoBuf(4usize);
+          break;
+        }
+      }
+    }
+    if have.len() == 4usize {
+      let v = have.view();
+      saw(u32.from(v[0usize]) | (u32.from(v[1usize]) << 8u32));
+    }
+    var one = IoBuf(1usize);
+    one.append("k");
+    let w = await s.write(one);
+    let end = await s.read(IoBuf(4usize));
+    add(&got.handled);
+  }
+}
+
+actor Drainer {
+  // One byte, so the peer knows it was accepted, then waits for the peer to end the connection (a reset
+  // from here could fail a connect not seen to end; one from a peer not yet accepted can lose it)
+  pub async fn drain(self, s: Socket) {
+    var one = IoBuf(1usize);
+    one.append("k");
+    let w = await s.write(one);
+    let r = await s.read(IoBuf(4usize));
+  }
+}
+
+actor Dialler {
+  // Connections one at a time, numbered from 'first'; every hundredth to 'closed' when one is given
+  pub async fn dial(self, port: u16, closed: u16, first: u32, n: u32, talk: bool) {
+    var i = 0u32;
+    while i < n {
+      let id = first + i;
+      let due = closed != 0u16 && id % 100u32 == 7u32;
+      var res = await aio.connect(SocketAddr.localhost(if due {closed} else {port}));
+      var s = Socket.none();
+      var ok = false;
+      match &mut res {
+        case var &mut Ok(c) {
+          s <-> *c;
+          ok = true;
+        }
+        case let &mut Err(e) {
+          if due && e.kind() == IoErrorKind.ConnectionRefused {
+            add(&got.refused);
+          } else {
+            add(&got.connectErrs);
+          }
+        }
+      }
+      if ok {
+        if due {add(&got.connectErrs);} else {add(&got.connected);}
+        if talk {
+          let w = await s.write(numberOf(id));
+        }
+        // The server's byte: it has accepted the connection
+        match await s.read(IoBuf(4usize)) {
+          case let Ok(b) {
+            if b.len() == 1usize {add(&got.replies);}
+          }
+          else {}
+        }
+        s.reset();
+      }
+      i = i + 1u32;
+    }
+    add(&got.dialled);
+  }
+}
+
+// diallers diallers sharing 'total' connections numbered from 'base'
+fn dialAll(port: u16, closed: u16, base: u32, total: u32, n: u32, talk: bool) {
+  let per = total / n;
+  var k = 0u32;
+  while k < n {
+    let d = Dialler();
+    d.dial(port, closed, base + k * per, if k + 1u32 == n {total - per * k} else {per}, talk);
+    k = k + 1u32;
+  }
+}
+
+actor Server {
+  // 1 and 3: a listener of its own, and an accept loop of 'n'
+  pub async fn serve(self, n: u32, base: u32, closed: u16, dialers: u32, talk: bool) {
+    let ls = socketOf(await aio.listen(SocketAddr.localhost(0u16)));
+    let port = portOf(await ls.localAddr());
+    got.handedBefore.store(crossed());
+    dialAll(port, closed, base, n, dialers, talk);
+    var i = 0u32;
+    let wanted = if closed != 0u16 {n - n / 100u32} else {n};
+    while i < wanted {
+      var res = await ls.accept();
+      var s = Socket.none();
+      match &mut res {
+        case var &mut Ok(c) {
+          s <-> *c;
+          add(&got.accepted);
+        }
+        case let &mut Err(e) {add(&got.acceptErrs);}
+      }
+      if talk {
+        let h = Handler();
+        h.serve(s);
+      } else {
+        let d = Drainer();
+        d.drain(s);
+      }
+      i = i + 1u32;
+    }
+    add(&got.loops);
+  }
+}
+
+// One listener, two actors awaiting accept on it
+struct Both is Shareable {
+  s: Socket;
+}
+
+actor Acceptor {
+  pub async fn serve(self, both: Arc[imm, Both], g: CancelGroup) {
+    while true {
+      var res = await both.s.acceptIn(IoLimits.within(g));
+      var s = Socket.none();
+      var ok = false;
+      match &mut res {
+        case var &mut Ok(c) {
+          s <-> *c;
+          ok = true;
+          add(&got.accepted);
+        }
+        case let &mut Err(e) {
+          if e.kind() != IoErrorKind.Cancelled {add(&got.acceptErrs);}
+        }
+      }
+      if !ok {break;}
+      let h = Handler();
+      h.serve(s);
+    }
+    add(&got.loops);
+  }
+}
+
+actor Pair {
+  // 2: the listener made and shared, both acceptors started, then the diallers
+  pub async fn start(self, g: CancelGroup) {
+    let ls = socketOf(await aio.listen(SocketAddr.localhost(0u16)));
+    let port = portOf(await ls.localAddr());
+    let both = Arc[imm, Both](Both(ls));
+    got.handedBefore.store(crossed());
+    let a = Acceptor();
+    a.serve(both, g);
+    let b = Acceptor();
+    b.serve(both, g);
+    dialAll(port, 0u16, flood, shared2, 32u32, true);
+  }
+}
+
+fn kindOf(r: Result[Socket, IoError]) IoErrorKind {
+  match r {
+    case let Ok(s) {IoErrorKind.Other}
+    case let Err(e) {e.kind()}
+  }
+}
+
+actor Waiter {
+  ls: Socket;
+  answered: u32;
+
+  fn init(self: &new) {
+    *self = Self(ls: Socket.none(), answered: 0u32);
+  }
+
+  // One accept on the actor's listener, waiting: a bit for how it ended
+  pub async fn waitAccept(self, bit: u64) {
+    let k = kindOf(await ls.accept());
+    if k == IoErrorKind.Cancelled {got.cancelled.add(bit);}
+    got.waited.add(1u64);
+  }
+
+  // 4 and 5
+  pub async fn run(self) {
+    // 4: nothing answers there
+    let k4 = kindOf(await aio.connectIn(SocketAddr.v4(10u8, 255u8, 255u8, 1u8, 9u16),
+      IoLimits.until(Instant.now() + Duration.fromMillis(300i64))));
+    if k4 == IoErrorKind.TimedOut || k4 == IoErrorKind.NetworkUnreachable || k4 == IoErrorKind.HostUnreachable {
+      got.cancelled.add(1u64);
+    } else {
+      printStr("4: another answer\n");
+    }
+    ls = socketOf(await aio.listen(SocketAddr.localhost(0u16)));
+    // 5: the group's cancel, from a canceller that sleeps first
+    let g = CancelGroup.make();
+    let c = Canceller();
+    c.later(g);
+    if kindOf(await ls.acceptIn(IoLimits.within(g))) == IoErrorKind.Cancelled {got.cancelled.add(2u64);}
+    // ...the deadline
+    if kindOf(await ls.acceptIn(IoLimits.until(Instant.now() + Duration.fromMillis(100i64)))) == IoErrorKind.TimedOut {
+      got.cancelled.add(4u64);
+    }
+    // ...cancelRead and the listener's drop, each with an accept of this actor's waiting
+    selfactor.waitAccept(8u64);
+    let a = await aio.sleep(Duration.fromMillis(100i64));
+    ls.cancelRead();
+    let b = await aio.sleep(Duration.fromMillis(100i64));
+    selfactor.waitAccept(16u64);
+    let d = await aio.sleep(Duration.fromMillis(100i64));
+    var gone = Socket.none();
+    gone <-> ls;
+    let e = await aio.sleep(Duration.fromMillis(100i64));
+    got.phase.add(1u64);
+  }
+
+  // 6: the pair's addresses
+  pub async fn addresses(self) {
+    let l = socketOf(await aio.listen(SocketAddr.localhost(0u16)));
+    let port = portOf(await l.localAddr());
+    let c = socketOf(await aio.connect(SocketAddr.localhost(port)));
+    let cport = portOf(await c.localAddr());
+    var res = await l.acceptFrom();
+    var s = Socket.none();
+    var peer = 0u16;
+    match &mut res {
+      case var &mut Ok(a) {
+        peer = a.peer.port();
+        s <-> a.sock;
+      }
+      case let &mut Err(e) {printStr("6: acceptFrom failed\n");}
+    }
+    if peer == cport {got.addrBits.add(1u64);}
+    if portOf(await s.peerAddr()) == cport {got.addrBits.add(2u64);}
+    if portOf(await c.peerAddr()) == port {got.addrBits.add(4u64);}
+    if portOf(await s.localAddr()) == port {got.addrBits.add(8u64);}
+    got.phase.add(1u64);
+  }
+}
+
+actor Canceller {
+  pub async fn later(self, g: CancelGroup) {
+    let a = await aio.sleep(Duration.fromMillis(150i64));
+    g.cancel();
+  }
+}
+
+// Waits until a reaches n, for a minute at most
+fn until(a: &Atomic[u64], n: u64) bool {
+  let limit = Instant.now() + Duration.fromSeconds(60i64);
+  while a.load() < n && Instant.now() < limit {
+    thread.sleep(Duration.fromMillis(5i64));
+  }
+  a.load() >= n
+}
+
+fn clear() {
+  got.accepted.store(0u64);
+  got.acceptErrs.store(0u64);
+  got.handled.store(0u64);
+  got.dialled.store(0u64);
+  got.connected.store(0u64);
+  got.connectErrs.store(0u64);
+  got.replies.store(0u64);
+  got.loops.store(0u64);
+}
+
+fn main() i32 {
+
+  initAll();
+  actors.configure(actors.Options(workers: 8u32));
+  let words = libc.calloc(usize.from(ids), 4usize);
+  seen.store(words as usize);
+  let onWorkers = libc.getenv("CONE_AIO_NO_WORKER_PORT") as usize == 0usize;
+
+  // 1
+  {
+    let s = Server();
+    s.serve(flood, 0u32, 0u16, diallers, true);
+  }
+  expect(until(&got.handled, u64.from(flood)) && until(&got.dialled, u64.from(diallers)) && until(&got.loops, 1u64),
+    "1: the flood was served");
+  let h1 = crossed() - got.handedBefore.load();
+  expectUInt(got.accepted.load(), u64.from(flood), "1: 2,000 accepts");
+  expectUInt(got.acceptErrs.load(), 0u64, "1: none failed");
+  expectUInt(got.connected.load(), u64.from(flood), "1: 2,000 connects");
+  expectUInt(got.connectErrs.load(), 0u64, "1: none failed");
+  expectUInt(got.replies.load(), u64.from(flood), "1: each answered");
+  expectUInt(once(0u32, flood), u64.from(flood), "1: every connection accepted exactly once");
+  if onWorkers {expectUInt(h1, 0u64, "1: nothing was handed to the I/O thread");}
+
+  // 2
+  clear();
+  let g = CancelGroup.make();
+  {
+    let p = Pair();
+    p.start(g);
+  }
+  expect(until(&got.handled, u64.from(shared2)) && until(&got.dialled, 32u64), "2: the connections were served");
+  let h2 = crossed() - got.handedBefore.load();
+  g.cancel();
+  expect(until(&got.loops, 2u64), "2: both accept loops ended");
+  expectUInt(got.accepted.load(), u64.from(shared2), "2: 1,000 accepts between them");
+  expectUInt(got.acceptErrs.load(), 0u64, "2: none failed");
+  expectUInt(got.connected.load(), u64.from(shared2), "2: 1,000 connects");
+  expectUInt(once(flood, shared2), u64.from(shared2), "2: every connection accepted exactly once");
+  if onWorkers {expectUInt(h2, 0u64, "2: nothing was handed to the I/O thread");}
+
+  // 3: a port where nothing listens: one that was just closed
+  clear();
+  var closed = 0u16;
+  {
+    let f = Closed();
+    f.make();
+  }
+  expect(until(&got.phase, 1u64), "3: a closed port");
+  closed = u16.from(got.addrBits.load());
+  got.addrBits.store(0u64);
+  got.phase.store(0u64);
+  {
+    let s = Server();
+    s.serve(fanned, 0u32, closed, fanners, false);
+  }
+  expect(until(&got.dialled, u64.from(fanners)) && until(&got.loops, 1u64), "3: the fan-out ended");
+  let h3 = crossed() - got.handedBefore.load();
+  expectUInt(got.connected.load(), u64.from(fanned - fanned / 100u32), "3: 4,950 connected");
+  expectUInt(got.replies.load(), u64.from(fanned - fanned / 100u32), "3: each answered");
+  expectUInt(got.refused.load(), u64.from(fanned / 100u32), "3: 50 refused, ConnectionRefused");
+  expectUInt(got.connectErrs.load(), 0u64, "3: nothing else");
+  expectUInt(got.accepted.load(), u64.from(fanned - fanned / 100u32), "3: each connection accepted");
+  if onWorkers {expectUInt(h3, 0u64, "3: nothing was handed to the I/O thread");}
+
+  // 4, 5
+  {
+    let w = Waiter();
+    w.run();
+  }
+  expect(until(&got.phase, 1u64) && until(&got.waited, 2u64), "5: the waits ended");
+  let c = got.cancelled.load();
+  expect((c & 1u64) != 0u64, "4: a connect nothing answers ends at its deadline");
+  expect((c & 2u64) != 0u64, "5: a waiting accept, its group cancelled: Cancelled");
+  expect((c & 4u64) != 0u64, "5: its deadline: TimedOut");
+  expect((c & 8u64) != 0u64, "5: cancelRead: Cancelled");
+  expect((c & 16u64) != 0u64, "5: the listener dropped: Cancelled");
+
+  // 6
+  {
+    let w = Waiter();
+    w.addresses();
+  }
+  expect(until(&got.phase, 2u64), "6: done");
+  expectUInt(got.addrBits.load(), 15u64, "6: the pair's addresses agree");
+
+  // 7
+  var waited = 0i64;
+  while (aio.opStats().inUse > 0u64 || stats().lent > 0u64) && waited < 10000i64 {
+    thread.sleep(Duration.fromMillis(10i64));
+    waited = waited + 10i64;
+  }
+  let left = aio.opStats().inUse;
+  finalAll();
+  expectUInt(left, 0u64, "7: every record is dissolved");
+  expectUInt(stats().lent, 0u64, "7: every buffer is home");
+  libc.free(words as *u8);
+  done()
+}
+
+actor Closed {
+  // A port nothing listens on: one a listener had, now closed
+  pub async fn make(self) {
+    var port = 0u16;
+    {
+      let l = socketOf(await aio.listen(SocketAddr.localhost(0u16)));
+      port = portOf(await l.localAddr());
+    }
+    let a = await aio.sleep(Duration.fromMillis(100i64));
+    got.addrBits.store(u64.from(port));
+    got.phase.add(1u64);
+  }
+}

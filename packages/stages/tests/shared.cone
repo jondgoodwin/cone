@@ -1,4 +1,4 @@
-// Stages that share a ChunkPool, and a pipeline that has a pool of its own by default.
+// Stages that share a ChunkPool, and a pipeline that names none and draws from the default pool.
 //
 // Two pipelines run at once, each memory -> TransformStage[Deflater] -> TransformStage[Inflater] ->
 // HashStage[Sha256] -> a counting sink. Both draw ALL their buffers (the sources',
@@ -258,7 +258,7 @@ fn main() i32 {
     let def1 = TransformStage[deflate.Deflater](inf1, deflate.Deflater.make(deflate.Format.Zlib, 1i32), pool, window);
     let src1 = MemorySource(def1, dup(&original), pool, window);
 
-    // 2: the same, naming no pool: each stage has one of its own
+    // 2: the same, naming no pool: each stage draws from the default pool
     let count2 = Counting(2usize, tx2);
     let hash2 = HashStage[cryptohash.Sha256](count2, cryptohash.Sha256.make(), Checker(2usize, dup(&sha256)));
     let inf2 = TransformStage[deflate.Inflater](hash2, deflate.Inflater.make(deflate.Format.Zlib));
@@ -276,7 +276,7 @@ fn main() i32 {
 
   check(0usize, size, "pipeline 0 on the shared pool");
   check(1usize, size, "pipeline 1 on the shared pool");
-  check(2usize, size, "pipeline 2 on pools of its own, ending in a sink that awaits");
+  check(2usize, size, "pipeline 2 naming no pool, ending in a sink that awaits");
   expect(seen2.queued.load() > 0u64, "pipeline 2: its awaiting sink queued chunks, so its end waited behind them");
   expectUInt(seen0.queued.load(), 0u64, "pipeline 0: a sink that never awaits queues nothing");
   expectUInt(seen1.queued.load(), 0u64, "pipeline 1: nor this one");

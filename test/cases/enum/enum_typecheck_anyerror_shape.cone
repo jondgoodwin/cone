@@ -1,0 +1,45 @@
+// An AnyError holds its error behind a Uni marked '+ ShapeKeeping', so that its death asks
+// nothing of a borrow the code holds. An error whose 'final' stores another variant into a
+// global, or whose 'toText' pushes to a list others share, is refused where it becomes an
+// AnyError, whether by '?' or by 'AnyError.from', at the line that converts it.
+// collection_release_success holds the accepted side.
+
+mod enum_typecheck_anyerror_shape;
+
+import sync use Arc, Mutex;
+import collections use *;
+
+enum Cell {
+  struct Empty {}
+  struct Full { pub n: i64; }
+}
+use Cell;
+
+var @threadlocal gl: Cell = Empty;
+
+struct Flip is Error, Sendable {
+  n: i32;
+  fn final(self: &uni) { gl = Full(1i64); }
+  pub fn toText(self: &, out: &uni TextOut) { out <- "flip"; }
+}
+
+struct Chatty is Error, Sendable {
+  journal: Arc[Mutex, List[i32]];
+
+  pub fn toText(self: &, out: &uni TextOut) {
+    let l = &mut *journal;
+    l.push(1i32);
+    out <- "chatty";
+  }
+}
+
+fn flip() Result[i32, Flip] { Err[i32, Flip](Flip(1i32)) }
+
+fn converts() Result[i32, AnyError] {
+  let v = flip()?;                                       //~ ErrorNotShapeKeeping "`Flip` can't become an `AnyError`: dropping an AnyError, or calling a method of it, must end no borrow the code holds into a collection, but Flip's `final` stores over a place"
+  Ok(v)
+}
+
+fn explicit(c: Chatty) AnyError { AnyError.from(c) }     //~ ErrorNotShapeKeeping "Chatty's `toText` calls `List.push`"
+
+fn main() {}

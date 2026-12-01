@@ -20,12 +20,36 @@
 // this package), after which Windows ends the process whether the flag was looked at or not. A program has only that
 // long to finish. Ctrl-C (Interrupt) is not like this: its handler returns at once and the program runs on as long as it likes.
 //
-// WHY THE HANDLER ONLY STORES. The handler does exactly one thing, an atomic store of a bit in one word. On POSIX a
+// ASKING FOR A SHUTDOWN. A program that would rather be asked to end than look at a flag calls
+//
+//   signals.requestShutdownOn(SignalSet.all())?;          // once, before main waits
+//   ... start the actors; each owner of a source of work awaits actors.shutdownRequested() and stops it ...
+//   let clean = actors.waitForShutdown(grace);            // main, then return
+//
+// It installs the set, and what it changes is this: THE FIRST Ctrl-C (or terminate) asks for a shutdown, as
+// actors.requestShutdown() does, and ends nothing itself; A SECOND ENDS THE PROGRAM AT ONCE, so one stuck in its grace
+// can still be stopped from the keyboard. A program that calls it should call actors.waitForShutdown from 'main': one
+// that does not, and does not look at actors.isShutdownRequested() either, runs on after the first Ctrl-C. The first
+// and second are counted across the whole set (an Interrupt then a Terminate is a second), from the call on. The
+// second ends the process with
+//   Interrupt   130
+//   Terminate   143 on POSIX (128 + SIGTERM); 0xC000013A on Windows, what the console's default handler exits with
+// by the second signal's own kind, and nothing more of the program runs: no finalizer, no flush of buffered output.
+// The flags are set as for 'install'. A signal installed by 'install' alone and not in the set stays a flag, and
+// calling again with another set adds to it. While nothing arrives it costs nothing: on Windows no thread is added
+// (the system makes one for each event, and it makes the request); on Linux one thread is started by the first call,
+// asleep in the read of a pipe the handler writes to, and it ends once it has made the request.
+//
+// WHY THE HANDLER DOES SO LITTLE. For a signal that is only installed it does one thing, an atomic store of a bit in
+// one word. On POSIX a
 // handler runs on whatever thread the signal interrupted, between any two instructions, and may call only
 // async-signal-safe functions: it must not allocate, take a lock, print, or touch a collection the program may be in the
-// middle of using. A lock-free atomic store is safe there. On Windows the handler runs on a fresh thread the system
-// creates for it, concurrent with the rest of the program, so the same rule holds for another reason: the word is
-// shared with the other threads and only an atomic operation on it is safe. A signal arriving twice before the flag is
+// middle of using. A lock-free atomic store is safe there. For a signal in requestShutdownOn's set it adds only atomic
+// operations and one of two calls that are async-signal-safe: 'write' of one byte to the pipe, once in the program's
+// life, or '_exit'. On Windows the handler runs on a fresh thread the system
+// creates for it, concurrent with the rest of the program, so the same care holds for another reason: the words are
+// shared with the other threads and only an atomic operation on them is safe. It is an ordinary thread, so there the
+// handler calls actors.requestShutdown() itself, as any plain thread may. A signal arriving twice before the flag is
 // taken is one signal (it is a flag, not a count).
 //
 // POSIX installs with 'sigaction' and SA_RESTART, so a system call the signal interrupts is restarted rather than failing
@@ -38,6 +62,9 @@
 mod signals;
 
 import libc;
+import actors;
+import sync;
+import thread;
 
 // ---- the public names ----
 
@@ -75,20 +102,31 @@ pub struct SignalError is Error {
   }
 }
 
-// ---- the word the handler writes ----
+// ---- the words the handler reads and writes ----
 
 const interruptBit = 1u32;
 const terminateBit = 2u32;
 const bothBits = 3u32;
 
-// The signals that have arrived and not been taken; the handler writes into this word and nothing else
+// The signals that have arrived and not been taken
 let pending: Atomic[u32];
 // Which signals are installed, so Windows' one handler can tell a signal it was asked for from one it was not
 let installed: Atomic[u32];
+// The signals whose arrival asks for a shutdown (requestShutdownOn's), and whether one of them has arrived
+let asking: Atomic[u32];
+let asked: Atomic[u32];
+// POSIX only: the writing end of the pipe the handler writes to, -1 until requestShutdownOn has made it, and the
+// lock that makes one pipe and one watcher whoever calls first
+let askWrite: Atomic[i32];
+let askLock: sync.Mutex;
 
 fn @initpure init() {
   pending = Atomic[u32].of(0u32);
   installed = Atomic[u32].of(0u32);
+  asking = Atomic[u32].of(0u32);
+  asked = Atomic[u32].of(0u32);
+  askWrite = Atomic[i32].of(-1i32);
+  askLock = sync.Mutex.make();
 }
 
 fn bitOf(s: Signal) u32 {
@@ -98,9 +136,13 @@ fn bitOf(s: Signal) u32 {
   }
 }
 
-// The handler's whole work: one atomic store
-fn mark(bit: u32) {
+// The handler's whole work: the flag's atomic store and, for a signal that asks for a shutdown, the request on the
+// first arrival and the program's end on any later one
+fn arrived(bit: u32) {
   pending.bitOr(bit);
+  if (asking.load() & bit) == 0u32 {return;}
+  if asked.swap(1u32) == 0u32 {askShutdown();}
+  else {endNow(bit);}
 }
 
 // ---- the public functions ----
@@ -125,12 +167,26 @@ pub fn install(set: SignalSet) Result[void, SignalError] {
   Ok[void, SignalError](nil)
 }
 
+// Install the handler for each signal in the set, and turn the first arrival of one of them into
+// actors.requestShutdown(); a second ends the program at once (ASKING FOR A SHUTDOWN, above). On an Err the program
+// should not count on either
+pub fn requestShutdownOn(set: SignalSet) Result[void, SignalError] {
+  // Ready before the handler can be run for a signal of the set
+  let r = prepareAsk();
+  if r != 0i32 {
+    return Err[void, SignalError](SignalError(SignalErrorKind.Failed, r));
+  }
+  asking.bitOr(set.bits);
+  install(set)
+}
+
 // Make the signal arrive as if the system had sent it. A signal that is not installed is refused with an error on both
 // systems (without this, a POSIX program would be ended by its own default action and a Windows one would see nothing).
 // On POSIX it is C's 'raise' (a real signal through the installed handler); on Windows the handler's own code is run
 // directly, where the console would call it, since a real Ctrl-C reaches every process on the console; there it does
 // not wait out the grace period a real close, logoff or shutdown gets (see the Windows handler). It is for a test, and
-// for a program that wants its own shutdown to look like Ctrl-C.
+// for a program that wants its own shutdown to look like Ctrl-C. For a signal in requestShutdownOn's set it counts as
+// an arrival: the first asks for a shutdown (on POSIX a moment after 'raise' returns), a second ends the program.
 pub fn raise(s: Signal) Result[void, SignalError] {
   if (installed.load() & bitOf(s)) == 0u32 {
     return Err[void, SignalError](SignalError(SignalErrorKind.NotInstalled, 0i32));
@@ -146,12 +202,16 @@ pub fn raise(s: Signal) Result[void, SignalError] {
     fn @c(system) SetConsoleCtrlHandler(handler: &fn @c (kind: u32) i32, add: i32) i32;
     fn @c(system) GetLastError() u32;
     fn @c(system) Sleep(ms: u32);
+    fn @c(system) GetCurrentProcess() usize;
+    fn @c(system) TerminateProcess(h: usize, code: u32) i32;
   }
 
   const ctrlC = 0u32;
   const ctrlClose = 2u32;
   const ctrlLogoff = 5u32;
   const ctrlShutdown = 6u32;
+  // STATUS_CONTROL_C_EXIT, the exit code of a process the console's default handler ends
+  const controlCExit = 0xC000013Au32;
 
   // Which signal's bit an installed console event is, or 0 (Ctrl-Break (1) and any event not installed are 0)
   fn bitOfEvent(kind: u32) u32 {
@@ -162,14 +222,15 @@ pub fn raise(s: Signal) Result[void, SignalError] {
     bit
   }
 
-  // The system calls this on a thread it makes. For Ctrl-C it sets the flag and returns TRUE (handled) at once. For a
-  // close, logoff or shutdown, Windows ends the process the moment the handler returns, so it sets the flag and then
+  // The system calls this on a thread it makes. For Ctrl-C it sets the flag (and asks for a shutdown, or ends the
+  // program, where requestShutdownOn said so) and returns TRUE (handled) at once. For a close, logoff or shutdown,
+  // Windows ends the process the moment the handler returns, so it does the same and then
   // sleeps until the process exits: the program's grace period is the system's own timeout. An event that is not
   // installed returns FALSE, passing it to the default, which ends the program.
   fn @c consoleHandler(kind: u32) i32 {
     let bit = bitOfEvent(kind);
     if bit == 0u32 {return 0i32;}
-    mark(bit);
+    arrived(bit);
     if bit == terminateBit {
       while true {Sleep(0xFFFFFFFFu32);}
     }
@@ -187,10 +248,26 @@ pub fn raise(s: Signal) Result[void, SignalError] {
     0i32
   }
 
-  // The handler's own decision and store, without the wait a real terminate event gets
+  // The handler itself for an interrupt; for a terminate its decision and work, without the wait a real event gets
   fn raiseOs(s: Signal) {
-    let bit = bitOfEvent(if s == Signal.Interrupt {ctrlC} else {ctrlClose});
-    if bit != 0u32 {mark(bit);}
+    if s == Signal.Interrupt {
+      consoleHandler(ctrlC);
+      return;
+    }
+    let bit = bitOfEvent(ctrlClose);
+    if bit != 0u32 {arrived(bit);}
+  }
+
+  // The handler is on an ordinary thread of its own, so it can make the request itself: nothing to prepare
+  fn prepareAsk() i32 {0i32}
+
+  fn askShutdown() {
+    actors.requestShutdown();
+  }
+
+  // TerminateProcess and not ExitProcess: nothing of a program that is stuck can hold it up
+  fn endNow(bit: u32) {
+    TerminateProcess(GetCurrentProcess(), if bit == interruptBit {130u32} else {controlCExit});
   }
 }
 
@@ -209,15 +286,60 @@ pub fn raise(s: Signal) Result[void, SignalError] {
     fn @c sigaction(sig: i32, act: *SigAction, old: *SigAction) i32;
     fn @c sigemptyset(set: *u8) i32;
     fn @c("raise") cRaise(sig: i32) i32;
+    fn @c("pipe2") makePipe2(fds: *i32, flags: i32) i32;
+    fn @c("read") sysRead(fd: i32, buf: *u8, n: usize) i64;
+    fn @c("write") sysWrite(fd: i32, buf: *u8, n: usize) i64;
+    fn @c _exit(code: i32);
   }
 
   const sigInt = 2i32;
   const sigTerm = 15i32;
   const saRestart = 0x10000000i32;
+  const oCloExec = 0x80000i32;
+  const eIntr = 4i32;
 
   fn @c onSignal(sig: i32) {
-    if sig == sigInt {mark(interruptBit);}
-    else if sig == sigTerm {mark(terminateBit);}
+    if sig == sigInt {arrived(interruptBit);}
+    else if sig == sigTerm {arrived(terminateBit);}
+  }
+
+  // From the handler: one byte down the pipe, once in the program's life, so it never finds the pipe full
+  fn askShutdown() {
+    var byte = 1u8;
+    sysWrite(askWrite.load(), &mut byte as *u8, 1usize);
+  }
+
+  fn endNow(bit: u32) {
+    _exit(if bit == interruptBit {130i32} else {143i32});
+  }
+
+  // The watcher thread: asleep until the handler writes, then it makes the request, which a handler may not
+  fn watch(fd: i32) i32 {
+    var byte = 0u8;
+    var n = sysRead(fd, &mut byte as *u8, 1usize);
+    while n < 0i64 && *libc.errno() == eIntr {
+      n = sysRead(fd, &mut byte as *u8, 1usize);
+    }
+    if n == 1i64 {actors.requestShutdown();}
+    0i32
+  }
+
+  // The pipe and its watcher, made by the first call
+  fn prepareAsk() i32 {
+    var r = 0i32;
+    askLock.lock();
+    if askWrite.load() < 0i32 {
+      var fds = Array[i32, 2]() <- fill 0i32;
+      if makePipe2(&mut fds as *i32, oCloExec) != 0i32 {
+        r = *libc.errno();
+      } else {
+        askWrite.store(fds[1usize]);
+        var watcher = thread.start(fds[0usize], &watch);
+        watcher.detach();
+      }
+    }
+    askLock.unlock();
+    r
   }
 
   fn setOne(sig: i32) i32 {

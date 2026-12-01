@@ -89,6 +89,7 @@ pub actor ServerActor {
   ls: aio.Socket;
   tlsServer: Option[tls.Server];
   acceptGroup: CancelGroup;       // ends the pending accept at close
+  shutdownGroup: CancelGroup;     // withdraws the wait for the program's shutdown request at close
   connGroup: CancelGroup;         // ends every connection's I/O when the shutdown deadline passes
   live: u64;                      // connections alive
   nextConn: u64;
@@ -110,7 +111,7 @@ pub actor ServerActor {
   fn init(self: &new, args: Arc[imm, ListenArgs]) {
     liveServers.add(1u64);
     *self = Self(args: args, ls: aio.Socket.none(), tlsServer: None[tls.Server], acceptGroup: CancelGroup.make(),
-      connGroup: CancelGroup.make(), live: 0u64, nextConn: 1u64, conns: Dict[u64, ConnActor](), h3: None[H3Endpoint], h3Done: true, altSvc: String(),
+      shutdownGroup: CancelGroup.make(), connGroup: CancelGroup.make(), live: 0u64, nextConn: 1u64, conns: Dict[u64, ConnActor](), h3: None[H3Endpoint], h3Done: true, altSvc: String(),
       waiting: Deque[Waiting](), takers: Deque[Taker](),
       closing: false, closedDone: false, closedWaiters: List[actors.ReplyOf[bool]](), accepting: false,
       refs: 1u64, dl: actors.Timer.make(), refusedBufs: 0u64, guard: LiveGuard(false));
@@ -170,6 +171,8 @@ pub actor ServerActor {
             let sv = Server(0u64, bound, secure, h3on, Some[ServerActor](selfactor));
             rp.answer(Ok[Server, ServerError](sv));
             self.kickAccept();
+            let own = selfactor;
+            actors.withGroup(&shutdownGroup, fn() [own] {own.watchShutdown();});
             return;
           }
         }
@@ -368,12 +371,29 @@ pub actor ServerActor {
 
   // ---- shutdown
 
+  // The program asked to end ('actors.requestShutdown'): close. Only this actor waits, never a connection's,
+  // since a parked wait keeps its actor alive; 'close' cancels the wait's group, which withdraws it
+  async fn watchShutdown(self) {
+    let r = await actors.orCancelledOp(actors.shutdownRequested());
+    match r {
+      case is Ok {
+        // this behaviour's group is the one 'close' cancels, so close is sent in a group of its own. A
+        // precaution no test pins: 'close' awaits nothing today that a cancelled group would cut
+        let fresh = CancelGroup.make();
+        let own = selfactor;
+        actors.withGroup(&fresh, fn() [own] {own.close();});
+      }
+      case is Err {}
+    }
+  }
+
   // Stop accepting and listening; refuse what waits; tell every connection to finish; after the deadline
   // the ones still open are reset
   pub async fn close(self) {
     if closing {return;}
     closing = true;
     acceptGroup.cancel();
+    shutdownGroup.cancel();
     var dead = aio.Socket.none();
     dead <-> ls;
     while true {
@@ -390,12 +410,6 @@ pub actor ServerActor {
             }
           }
         }
-        else {break;}
-      }
-    }
-    while true {
-      match waiting.popFront() {
-        case let Some(w) {w.conn.refuse(w.stream, w.rid);}
         else {break;}
       }
     }
@@ -416,12 +430,21 @@ pub actor ServerActor {
       all[i].shutdown();
       i = i + 1usize;
     }
+    // after 'shutdown', so a refused request's 503 says 'Connection: close' too
+    while true {
+      match waiting.popFront() {
+        case let Some(w) {w.conn.refuse(w.stream, w.rid);}
+        else {break;}
+      }
+    }
     self.checkClosed();
     if !closedDone {selfactor.deadlineLoop();}
   }
 
   // After the shutdown deadline, whatever is still open is reset
   pub async fn deadlineLoop(self) {
+    // every connection may have ended before this message came: a timer set then would keep the runtime busy
+    if closedDone {return;}
     dl.set(Instant.now() + args.cfg.shutdownTimeout);
     if await dl.next() {
       // the I/O outstanding ends; and a connection with none (parked on its Timer, or holding a request whose
