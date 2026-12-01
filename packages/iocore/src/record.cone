@@ -156,7 +156,8 @@ pub struct OpCore {
   jfd: i32 = 0i32;                       // Linux: a file job's own duplicate of its descriptor, or -1
 
   // Its id: the record's index and generation, which moves on when it is
-  // dissolved (and when an early answer goes)
+  // dissolved (and when an early answer goes). For one who holds the record:
+  // one who only remembers it asks 'holdsOp'
   pub fn id(self: &) OpId {OpId(index, gen)}
 
   // Done's count, or 0
@@ -569,6 +570,20 @@ fn inFlightAt(p: *OpCore, gen: u32) bool {
   mem.atomicLoad[u32](&(*p).state as *u32, MemOrder.Relaxed) == stFlight
 }
 
+// Whether the record at p still holds the operation 'id' names, asked by one
+// who does not hold the record: a cancel group's watch (aio's), which stays in
+// the group when its operation ends and is asked later whether it is gone, by
+// when the record may be free, or another thread may be filling it for another
+// operation. Safe from any thread, while p's pool lives. False once the record
+// has been dissolved or answered early. p is the record 'id' was read from:
+// it keeps its index for the pool's life, so the generation alone answers, and
+// it alone is read, atomically. Never 'core.id() != id' on such a record:
+// 'id()' reads the generation plainly, and the index, which 'fill' writes
+// plainly (the same value) when the record is taken again
+pub fn holdsOp(p: *OpCore, id: OpId) bool {
+  mem.atomicLoad[u32](&(*p).gen as *u32, MemOrder.Acquire) == id.gen
+}
+
 // size bytes from src to dst, but for the 4 bytes at offset a and the 4 at b
 fn copyAround(dst: *u8, src: *u8, size: usize, a: usize, b: usize) {
   let lo = if a < b {a} else {b};
@@ -730,8 +745,9 @@ pub struct OpPool[A: Sendable] is Move, Sendable {
       newHandle: Handle.none(), jstate: Atomic[u32].of(jobHome), jasked: Atomic[u32].of(0u32),
       jfd: 0i32 - 1i32), ask);
     // Whole but for the generation word: a stale-id cancel may be loading it
-    // from the Loop's thread, so 'gen' and 'state' are never written plainly
-    // here; the rest is copied around them, then the word is published
+    // from the Loop's thread, or a group's old watch from any thread
+    // ('holdsOp'), so 'gen' and 'state' are never written plainly here; the
+    // rest is copied around them, then the word is published
     let base = &fresh as *u8;
     let og = (&fresh.core.gen as *u8) as usize - base as usize;
     let os = (&fresh.core.state as *u8) as usize - base as usize;
