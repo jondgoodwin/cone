@@ -33,11 +33,28 @@
 // calls say it names nothing, and whoever registered it closes it.
 //
 // WHOSE A HANDLE IS (the entry's 'owner'). Its registrant's ('register'); the
-// Loop's, for one the Loop made, which 'unpublish' and 'retire' refuse (the
-// Loop holds an entry of its own for it, and would close the OS handle again);
-// or one 'accept' or 'connect' made (ACCEPT AND CONNECT), which its user
-// closes with unpublish and retire, hands to the Loop ('lp.takeOver(h)', the
-// Loop's from then on), or leaves for 'closeMade' at a program's end.
+// Loop's, for one the Loop made, which 'unpublish', 'retire' and 'closeSocket'
+// refuse (the Loop holds an entry of its own for it, and would close the OS
+// handle again); or one no Loop holds: made by 'accept' or 'connect' (ACCEPT
+// AND CONNECT), or a worker-side socket the Loop made and let go
+// ('lp.release(h)'). Its user closes it ('closeSocket'), or leaves it for
+// 'closeMade' at a program's end.
+//
+// CLOSE AND RESET ON THE CLOSING THREAD. 'sh.closeSocket(h, abort, out)' closes
+// a worker-side socket (stream, listener or datagram) no Loop holds, on the
+// thread that calls it, and the close is done when it returns: a connect or an
+// accept made after it finds the descriptor free. Under the entry's exclusive
+// lock (so no thread is in a system call on the socket) the entry is
+// unpublished and what waits on it taken, the socket is closed (abort: with a
+// linger of 0 first, so that a connected socket's peer sees the connection
+// reset), and the index retired. Linux: what waited is answered Cancelled and
+// appended to out, for the caller to answer on after (the lock is let go by
+// then); the socket leaves the port's epoll before it is closed. Windows:
+// CancelIoEx, then closesocket; the aborted completions come to the worker
+// port and 'udpCompleted' answers each Cancelled, and the index is not given
+// out again until the last is taken (INDICES). False, nothing done, for a
+// handle not published, not worker-side, or the Loop's: that one is the Loop's
+// to close. A half-close (shutdownSend) before it needs nothing more.
 //
 // Each entry has a one-word LOCK, shared or exclusive, held across an
 // operation's issue and the queueing of what follows it. A datagram's issue
@@ -70,13 +87,15 @@
 // Recv, RecvReady (a zero-byte receive on Windows, a MSG_PEEK on Linux) and Send (one buffer or a gather)
 // on it are issued like a datagram's: 'issue' tries under the entry's lock, 'issueWaiting' lists what is
 // left, the port's 'udpReady' / 'udpCompleted' answers it, and all of these (and the end of a record, an
-// unpublish, a cancel) hold the entry EXCLUSIVE, since a stream's partial send and its order are one
+// unpublish, a close, a cancel) hold the entry EXCLUSIVE, since a stream's partial send and its order are one
 // socket's. ORDERS. Linux: a new receive or send does not try while others wait on the socket (rwait,
 // swait), so none overtakes; a send the socket took in part is kept (state stFlight, 'done' moved) and
 // continues from there, never handed to the Loop. Windows: no such rule, because a listed record is held
 // by the kernel and a record listed with no kernel operation would never be answered; the kernel's
 // order is the order. A record is answered when its completion is taken, so a buffer is never freed
-// under a pending read. Reset and close are the Loop's (a made socket is handed to it first).
+// under a pending read. Close and reset are the closing thread's (CLOSE AND RESET ON THE CLOSING THREAD).
+// A cancel of the handle's reads or writes, and its local address, may be asked of the Loop
+// ('lp.cancelHandle', 'lp.localAddr'), which reach what the entry holds.
 //
 // ACCEPT AND CONNECT. A listener the Loop made with 'onWorkers' and a worker port is worker-side: its
 // Accept is issued here as a Recv is, and the Loop refuses one. Linux: 'issue' tries a non-blocking
@@ -208,7 +227,7 @@ const lastGen = 0xFFFFFFFFu32;       // an index at this generation is not taken
 // An entry's 'owner' (WHOSE A HANDLE IS)
 const ownCaller = 0u8;       // its registrant's
 const ownLoop = 1u8;         // the Loop's: unpublish and retire refuse it
-const ownMade = 2u8;         // accept's or connect's: lp.takeOver takes it, closeMade closes it
+const ownMade = 2u8;         // no Loop's (accept's, connect's, or one it let go): closeSocket or closeMade closes it
 
 // One handle's entry: 64 bytes, so two handles' locks are not one cache line
 struct SEntry {
@@ -462,14 +481,41 @@ pub struct Shared is Move, Sendable {
   }
 
   // -------------------------------------------------------------------------
-  // The sockets accept and connect make (ACCEPT AND CONNECT)
+  // Closing (CLOSE AND RESET ON THE CLOSING THREAD)
   // -------------------------------------------------------------------------
 
-  // Every socket accept or connect made that nobody has taken (lp.takeOver)
-  // or closed, closed and retired: for a program's end, when whoever would
-  // have closed them will not. What waits on one: Linux, answered Cancelled
-  // and appended to out; Windows, aborted by the close and answered by
-  // 'udpCompleted'. Any thread
+  // h, a worker-side socket no Loop holds, closed on this thread, abortively
+  // if 'abort' (a listener or datagram socket has no connection to abort, and
+  // is closed as usual). What waits on it: Linux, answered Cancelled and
+  // appended to out; Windows, aborted and answered by 'udpCompleted'. False,
+  // nothing done, for a handle not published, not worker-side, or the Loop's.
+  // Any thread; takes the entry exclusive
+  pub fn closeSocket(self: &, h: Handle, abort: bool, out: &mut List[*OpCore]) bool {
+    if !self.lock(h) {return false;}
+    let e = self.entry(h.index);
+    let mine = (*e).owner != ownLoop && (*e).worker != 0u8;
+    if mine {self.closeHeld(e, h, abort, out);}
+    self.unlock(h);
+    mine
+  }
+
+  // h's entry e, held exclusive and not the Loop's: unpublished, its socket
+  // closed, its index retired. The index goes back now, or (Windows) when the
+  // last completion the kernel holds for it is taken
+  fn closeHeld(self: &, e: *SEntry, h: Handle, abort: bool, out: &mut List[*OpCore]) {
+    let raw = (*e).raw;
+    let stream = (*e).kind == hSocket;
+    self.unpublish(h, out);
+    self.unwatch(raw);
+    #if #os == .windows {CancelIoEx(raw, null);}
+    if abort && stream {resetSocket(raw);} else {closeRaw(hSocket, raw);}
+    self.retireIndex(h);
+  }
+
+  // Every socket no Loop holds that nobody has closed, closed and retired: for
+  // a program's end, when whoever would have closed them will not. What waits
+  // on one: Linux, answered Cancelled and appended to out; Windows, aborted by
+  // the close and answered by 'udpCompleted'. Any thread
   pub fn closeMade(self: &, out: &mut List[*OpCore]) {
     if at == 0usize {return;}
     let s = at as *Slab;
@@ -481,13 +527,7 @@ pub struct Shared is Move, Sendable {
       let e = self.entry(i);
       let h = Handle(i, mem.atomicLoad[u32](&(*e).gen as *u32, MemOrder.Acquire));
       if h.gen != 0u32 && self.lock(h) {
-        if (*e).owner == ownMade {
-          let raw = (*e).raw;
-          self.unpublish(h, out);
-          self.unwatch(raw);
-          closeRaw(hSocket, raw);
-          self.retireIndex(h);
-        }
+        if (*e).owner == ownMade {self.closeHeld(e, h, false, out);}
         self.unlock(h);
       }
       i = i + 1u32;
@@ -897,6 +937,14 @@ pub struct Shared is Move, Sendable {
   // locked by this thread
   pub fn markClosing(self: &, h: Handle) {
     (*self.entry(h.index)).closing = 1u8;
+  }
+
+  // The OS handle of h's entry, a worker-side socket no Loop holds; else
+  // invalidHandle. h is locked by this thread (the Loop's localAddr)
+  fn heldRaw(self: &, h: Handle) usize {
+    let e = self.entry(h.index);
+    if e as usize == 0usize || (*e).owner == ownLoop || (*e).worker == 0u8 {return invalidHandle;}
+    (*e).raw
   }
 
   // The OS handle of h's entry, which is a connected socket not closing; else

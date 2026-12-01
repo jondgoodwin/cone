@@ -15,8 +15,11 @@
 //    no handle left.
 // 7. The Loop does not start an accept on a worker listener (Failed, InvalidInput).
 // 8. The listener closed with an accept waiting: Cancelled, once.
-// 9. Whose a handle is: unpublish and retire refuse the Loop's; takeOver takes a made socket, once, and
-//    nothing else; closeMade closes the made sockets nobody took, answering what waits on them.
+// 9. Whose a handle is: unpublish, retire and closeSocket refuse the Loop's, and closeSocket one that is
+//    not worker-side; release lets a worker-side listener of the Loop's go to the table, where the Loop's
+//    localAddr and cancelHandle still reach it and closeSocket closes it, and nothing else; the Loop's
+//    cancelHandle and localAddr reach a made socket; closeMade closes the sockets no Loop holds that
+//    nobody closed, answering what waits on them.
 // At the end the table holds nothing and every buffer is home.
 
 mod acceptworker;
@@ -185,10 +188,10 @@ fn listenOn(lp: &mut Loop, worker: bool) Handle {
   }
 }
 
-// A made socket closed by its user: unpublished, the OS handle closed by the Loop it is handed to
-fn shut(lp: &mut Loop, h: Handle) {
-  lp.takeOver(h);
-  lp.close(h);
+// A made socket closed by its user, on its own thread
+fn shut(sh: &Shared, h: Handle) {
+  var out = List[*OpCore]();
+  sh.closeSocket(h, false, &mut out);
 }
 
 // sh.connect of p, waited for: false if it never ended
@@ -242,8 +245,8 @@ fn main() i32 {
     gone(&pool, acc);
     gone(&pool, con);
     out.clear();
-    shut(&mut lp, a);
-    shut(&mut lp, b);
+    shut(&sh, a);
+    shut(&sh, b);
     waitFor(&mut lp, port, &sh, &mut out, 2usize, 3000i64);
     expectUInt(u64.from(out.len()), 2u64, "1: closing answers the receives");
     gone(&pool, r);
@@ -278,8 +281,8 @@ fn main() i32 {
     gone(&pool, acc);
     gone(&pool, con);
     out.clear();
-    shut(&mut lp, a);
-    shut(&mut lp, b);
+    shut(&sh, a);
+    shut(&sh, b);
     drain(port, &sh, &mut out);
   }
 
@@ -308,10 +311,10 @@ fn main() i32 {
     gone(&pool, c1);
     gone(&pool, c2);
     out.clear();
-    shut(&mut lp, s1);
-    shut(&mut lp, s2);
-    shut(&mut lp, h1);
-    shut(&mut lp, h2);
+    shut(&sh, s1);
+    shut(&sh, s2);
+    shut(&sh, h1);
+    shut(&sh, h2);
     drain(port, &sh, &mut out);
     expectUInt(u64.from(sh.live()), u64.from(base), "3: the handles are back");
   }
@@ -407,12 +410,39 @@ fn main() i32 {
     expect(!sh.unpublish(l, &mut out), "9: the Loop's handle is not unpublished");
     expect(!sh.retire(l), "9: nor retired");
     sh.unlock(l);
+    expect(!sh.closeSocket(l, false, &mut out), "9: nor closed");
     expect(sh.lock(l), "9: it is published still");
     sh.unlock(l);
     let mine = sh.register(1usize, hSocket, 2u16, false, false);
-    expect(!lp.takeOver(mine), "9: a registrant's handle is not taken over");
+    expect(!sh.closeSocket(mine, false, &mut out), "9: a handle that is not worker-side is not closed");
+    expect(!lp.release(mine), "9: nor a registrant's released");
     expect(sh.lock(mine) && sh.unpublish(mine, &mut out) && sh.retire(mine), "9: its registrant lets it go");
     sh.unlock(mine);
+
+    let own = listenOn(&mut lp, false);
+    expect(!lp.release(own), "9: a socket that is not worker-side is not released");
+    lp.close(own);
+    let l3 = listenOn(&mut lp, true);
+    let port3 = portOf(&mut lp, l3);
+    expect(lp.release(l3), "9: released");
+    expect(!lp.release(l3) && !lp.isOpen(l3) && !lp.close(l3), "9: and the Loop holds it no more");
+    expectUInt(u64.from(portOf(&mut lp, l3)), u64.from(port3), "9: its address is still told");
+    let a3 = acceptOn(&pool, l3);
+    expectUInt(u64.from(start(&sh, l3, a3)), u64.from(issuePending), "9: an accept waits on it");
+    expectUInt(u64.from(lp.cancelHandle(l3, false)), 1u64, "9: the Loop's cancel asks it to end");
+    waitFor(&mut lp, port, &sh, &mut out, 1usize, 3000i64);
+    expectUInt(statusOf(a3), u64.from(diag.outcomeCancelled), "9: Cancelled");
+    gone(&pool, a3);
+    out.clear();
+    let a4 = acceptOn(&pool, l3);
+    expectUInt(u64.from(start(&sh, l3, a4)), u64.from(issuePending), "9: another waits");
+    expect(sh.closeSocket(l3, false, &mut out), "9: closed on this thread");
+    expect(!sh.lock(l3), "9: it names nothing");
+    expect(!sh.closeSocket(l3, false, &mut out), "9: nor is it closed twice");
+    waitFor(&mut lp, port, &sh, &mut out, 1usize, 3000i64);
+    expectUInt(statusOf(a4), u64.from(diag.outcomeCancelled), "9: the waiting accept is Cancelled");
+    gone(&pool, a4);
+    out.clear();
 
     let a1 = acceptOn(&pool, l);
     expectUInt(u64.from(start(&sh, l, a1)), u64.from(issuePending), "9: an accept waits");
@@ -426,21 +456,18 @@ fn main() i32 {
     gone(&pool, a1);
     gone(&pool, c1);
     expect(!lp.isOpen(s1), "9: a made socket is not the Loop's");
-    expect(lp.takeOver(s1), "9: taken over");
-    expect(lp.takeOver(s1) && lp.isOpen(s1), "9: and the Loop's from then on");
-    expect(sh.lock(s1) && !sh.unpublish(s1, &mut out) && !sh.retire(s1), "9: refused as the Loop's");
-    sh.unlock(s1);
-    // closeMade: the connected one, which nobody took, with a receive waiting on it; not the one taken
+    expect(portOf(&mut lp, s1) == to.port(), "9: its address is told");
+    // closeMade: the connected one, with a receive waiting on it, and the accepted one
     let r = recvOn(&pool, h1);
     expectUInt(u64.from(start(&sh, h1, r)), u64.from(issuePending), "9: a receive waits on the other");
     sh.closeMade(&mut out);
     waitFor(&mut lp, port, &sh, &mut out, 1usize, 3000i64);
     expect(holds(&out, r), "9: closeMade answers it");
-    expect(!sh.lock(h1), "9: and closes its socket");
-    expect(lp.isOpen(s1), "9: the taken one is left to the Loop");
+    expect(!sh.lock(h1) && !sh.lock(s1), "9: and closes both sockets");
+    expect(sh.lock(l), "9: the Loop's listener is left to the Loop");
+    sh.unlock(l);
     gone(&pool, r);
     out.clear();
-    lp.close(s1);
     drain(port, &sh, &mut out);
     expectUInt(u64.from(sh.live()), u64.from(base), "9: the handles are back");
   }

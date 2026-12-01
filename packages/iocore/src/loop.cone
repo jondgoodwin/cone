@@ -435,25 +435,17 @@ pub struct Loop {
     setTablePort(&shared, port);
   }
 
-  // h, a socket accept or connect made off this Loop (shared.cone, ACCEPT AND
-  // CONNECT), made this Loop's, worker-side still: from now on this Loop closes,
-  // resets and cancels it as one of its own. True if h is this Loop's now (or
-  // was already). On the Loop's thread
-  pub fn takeOver(self: &mut, h: Handle) bool {
-    if h.isNone() {return false;}
-    if self.handleIndex(h) != noEntry {return true;}
-    if shared.isNone() || !shared.lock(h) {return false;}
-    let e = shared.entry(h.index);
-    let made = (*e).owner == ownMade;
-    if made {
-      (*e).owner = ownLoop;
-      let skip = u32.from((*e).skip);
-      handles.put(h, HEntry((*e).raw, (*e).kind, (*e).family, 0u32, null, null, null, null, skip));
-      let mine = handles.borrowMut(HEntryId(h.index, h.gen)).unwrap();
-      mine.worker = 1u32;
-    }
+  // h, a worker-side socket this Loop made (listen or bindUdp, onWorkers, with a
+  // worker port), let go to the shared table: the Loop holds it no more, any
+  // thread closes it ('sh.closeSocket'), and 'sh.closeMade' closes it at a
+  // program's end if nobody has. 'cancelHandle' and 'localAddr' still reach it.
+  // False, and h stays as it is, for any other handle. On the Loop's thread
+  pub fn release(self: &mut, h: Handle) bool {
+    if !self.isWorker(h) || !shared.lock(h) {return false;}
+    (*shared.entry(h.index)).owner = ownMade;
     shared.unlock(h);
-    made
+    handles.removeAt(h.index);
+    true
   }
 
   // h, just made, is a worker-side socket: its entry and the shared table's
@@ -486,18 +478,16 @@ pub struct Loop {
     r
   }
 
-  // The address a socket is bound to
+  // The address a socket is bound to: one this Loop holds, or a worker-side one
+  // no Loop holds (shared.cone, WHOSE A HANDLE IS)
   pub fn localAddr(self: &, h: Handle) Result[SocketAddr, IoError] {
     let i = self.handleIndex(h);
-    if i == noEntry {return Err[SocketAddr, IoError](IoError(noSuchHandle()));}
-    let e = handles.borrowAt(i).unwrap();
-    var a = SocketAddr(Array[u8, 28]() <- fill 0u8, 28i32);
-    var len = 28i32;
-    if getsockname(e.raw, &mut a as *u8, &mut len) != 0i32 {
-      return Err[SocketAddr, IoError](IoError(wsaError()));
-    }
-    a.size = len;
-    Ok[SocketAddr, IoError](a)
+    if i != noEntry {return rawLocalAddr((handles.borrowAt(i).unwrap()).raw);}
+    if !shared.lock(h) {return Err[SocketAddr, IoError](IoError(noSuchHandle()));}
+    let raw = shared.heldRaw(h);
+    let got = if raw == invalidHandle {Err[SocketAddr, IoError](IoError(noSuchHandle()))} else {rawLocalAddr(raw)};
+    shared.unlock(h);
+    got
   }
 
   // The address of a connected socket's peer
@@ -2001,10 +1991,11 @@ pub struct Loop {
   // (accept, receive, RecvFrom, ReadAt) or its writes (send, SendTo, WriteAt,
   // Linux's connect), old API and new alike. Each still answers once, as a
   // cancel's does. How many were asked (one asked already is not asked
-  // again); 0 for a handle that names nothing
+  // again); 0 for a handle that names nothing. On a socket no Loop holds
+  // (shared.cone, WHOSE A HANDLE IS), what is asked is what waits in its entry
   pub fn cancelHandle(self: &mut, h: Handle, write: bool) usize {
     let i = self.handleIndex(h);
-    if i == noEntry {return 0usize;}
+    if i == noEntry {return self.cancelWaiting(h, write);}
     if self.isWorker(h) {return self.cancelWaiting(h, write);}
     let e = handles.borrowAt(i).unwrap();
     var p = if write {e.writes} else {e.reads};
@@ -2689,6 +2680,17 @@ pub struct Loop {
 fn rawShutdownSend(raw: usize) u32 {
   if iocore.shutdown(raw, sdSend) != 0i32 {return wsaError();}
   0u32
+}
+
+// The address the socket is bound to
+fn rawLocalAddr(raw: usize) Result[SocketAddr, IoError] {
+  var a = SocketAddr(Array[u8, 28]() <- fill 0u8, 28i32);
+  var len = 28i32;
+  if getsockname(raw, &mut a as *u8, &mut len) != 0i32 {
+    return Err[SocketAddr, IoError](IoError(wsaError()));
+  }
+  a.size = len;
+  Ok[SocketAddr, IoError](a)
 }
 
 // The address of the socket's peer

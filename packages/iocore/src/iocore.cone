@@ -76,7 +76,9 @@
 //   lp.setWorkerPort(port)              sockets made worker-side (listen, bindUdp: onWorkers=true; sh.connect) wait on the
 //                                       caller's port  (UDP ON THE WORKER PORT, TCP ON THE WORKER PORT)
 //   lp.listen(addr, backlog, onWorkers=false)  lp.bindUdp(addr, onWorkers=false)  lp.mustBindUdp(addr, onWorkers=false)
-//   lp.takeOver(h)                      a socket accept or connect made off the Loop, made the Loop's  (TCP ON THE WORKER PORT)
+//   lp.release(h)                       a worker-side socket the Loop made, let go to the shared table  (TCP ON THE WORKER PORT)
+//     sh.closeSocket(h, abort, out)  sh.closeMade(out)
+//                      a socket no Loop holds, closed or reset on the calling thread
 //     sh.issueWaiting(p)  sh.udpReady(index, gen, events, out)  sh.udpCompleted(p, bytes, out)
 //     sh.endWaiting(h, p, id, why, out)  sh.holdSends(h, on)
 //     sh.listStarted(p)  sh.startedForTest(p)   Windows: a datagram started under the shared lock, listed (or answered) after it
@@ -686,14 +688,14 @@
 // 'sh.connect(p)' (p of kind Connect, its address from 'setPeer'): issueDone, issuePending with the new
 // socket's Handle (also p's 'handle', for 'sh.endWaiting'), or issueNot (no port: the Loop's way).
 // The sockets both make are worker-side, registered and joined on the thread that made them, and named
-// in the answer's 'newHandle'. They are the table's: whoever has one closes it ('sh.lock',
-// 'sh.unpublish', the OS handle, 'sh.retire'), or hands it to the Loop with 'lp.takeOver(h)' (aio does,
-// before a close, reset, cancel or localAddr), or calls 'sh.closeMade(out)' at a program's end for
-// those left. The Loop's own Connect and accepts make sockets the Loop holds. 'sh.unpublish' and
-// 'sh.retire' refuse a handle the Loop holds. On a worker-side stream a Recv, RecvReady or Send (one
-// buffer or a gather) is tried by 'sh.issue' and listed by 'sh.issueWaiting' exactly as a datagram
-// operation is, and the Loop answers one it is asked to start Failed, invalid handle. Reset and close
-// are the Loop's. A stream's receives and its sends each keep their order.
+// in the answer's 'newHandle'. They are the table's, as is a listener or datagram socket the Loop made
+// worker-side and let go ('lp.release(h)'): whoever has one closes or resets it on its own thread
+// ('sh.closeSocket'), or calls 'sh.closeMade(out)' at a program's end for those left, and
+// 'lp.cancelHandle' and 'lp.localAddr' reach it. The Loop's own Connect and accepts make sockets the
+// Loop holds. 'sh.unpublish', 'sh.retire' and 'sh.closeSocket' refuse a handle the Loop holds. On a
+// worker-side stream a Recv, RecvReady or Send (one buffer or a gather) is tried by 'sh.issue' and
+// listed by 'sh.issueWaiting' exactly as a datagram operation is, and the Loop answers one it is asked
+// to start Failed, invalid handle. A stream's receives and its sends each keep their order.
 //
 // DIAGNOSTICS. 'lp.counters()' copies the loop's counts out, a
 // diag.Counters; submitted = delivered + in flight at every moment. With
