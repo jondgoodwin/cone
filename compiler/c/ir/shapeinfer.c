@@ -1107,6 +1107,27 @@ static int siHeldWrites(FnDclNode *meth) {
     return perm != NULL && perm != unknownType && (permGetFlags(perm) & MayWrite) != 0;
 }
 
+// An enum's method called through a reference to the enum, or on a value borrowed for the
+// call, is dispatched on the tag: fnCallLowerTraitMethod converts that reference to '&<' of
+// the same enum and marks the call dispatched. No virtual reference is held there, and what
+// runs is a variant's method. The enum of such a receiver, else NULL
+static StructNode *siTagReceiver(INode *recv) {
+    INode *vref = iexpGetTypeDcl(recv);
+    if (vref->tag != VirtRefTag)
+        return NULL;
+    INode *to = itypeGetTypeDcl(((RefNode *)vref)->vtexp);
+    if (to->tag != StructTag || !(to->flags & TraitType) || !(to->flags & HasTagField)
+            || ((StructNode *)to)->derived == NULL)
+        return NULL;
+    while (recv->tag == CastTag) {
+        recv = ((CastNode *)recv)->exp;
+        INode *from = iexpGetTypeDcl(recv);
+        if (from->tag == RefTag)
+            return itypeGetTypeDcl(((RefNode *)from)->vtexp) == to ? (StructNode *)to : NULL;
+    }
+    return NULL;
+}
+
 // A call dispatched by tag may run the method of any variant: each is walked
 static void siHeldVariants(StructNode *owner, FnDclNode *meth, uint32_t held, SiHeldWalk *w) {
     if (owner->derived == NULL)
@@ -1135,30 +1156,30 @@ static void siHeldCall(FnCallNode *call, SiHeldWalk *w) {
     if (shapeKeepingCall(call))
         return;
     uint32_t nargs = call->args ? call->args->used : 0;
-    int dispatched = (call->flags & FlagVDisp) != 0;
-    if (dispatched) {
+    StructNode *tagged = NULL;
+    if (call->flags & FlagVDisp) {
         if (nargs == 0)
             return;
         INode *recv = nodesGet(call->args, 0);
-        if (iexpGetTypeDcl(recv)->tag == VirtRefTag) {
-            if (siHeldExpr(recv, w) && siHeldWrites(callee))
+        tagged = siTagReceiver(recv);
+        if (tagged == NULL) {
+            if (iexpGetTypeDcl(recv)->tag == VirtRefTag && siHeldExpr(recv, w) && siHeldWrites(callee))
                 siHeldFound(w, (INode *)call);
             return;
         }
     }
     // A function reference, or a callee with no body here, is asked as before, of what it is handed
-    if (callee == NULL || (!dispatched && !siVisible(callee)))
+    if (callee == NULL || (tagged == NULL && !siVisible(callee)))
         return;
     uint32_t held = 0;
     for (uint32_t k = 0; k < nargs && k < 32; ++k) {
         if (siHeldExpr(nodesGet(call->args, k), w))
             held |= 1u << k;
     }
-    INode *owner = dispatched ? inodeGetOwner((INode *)callee) : NULL;
-    if (!dispatched)
+    if (tagged)
+        siHeldVariants(tagged, callee, held, w);
+    else
         siHeldAdd(w, callee, held);
-    else if (owner && owner->tag == StructTag)
-        siHeldVariants((StructNode *)owner, callee, held, w);
 }
 
 // A death in a body the walk reads: an owning virtual reference frees what is behind it, and a
