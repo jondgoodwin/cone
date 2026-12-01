@@ -1,0 +1,118 @@
+// Async generator closures: 'async fn () [state] yields T'.
+//
+// - 'pages' awaits a message to 'Source', whose handle it holds as its own,
+//   between its yields.
+// - 'adder' is a two-way one.
+// - 'held' is boxed as Uni[actors.AsyncIterator[u64]] by a generic, and never
+//   waits.
+// - 'two' is a two-way one held as Uni[actors.AsyncTwoWayGenerator[u64, u64]].
+// - 'cut' is let go mid-walk, and what its frame holds is finalized.
+// - the last is sent to 'Reader', which walks it in its own behaviour.
+//
+// Worked out by hand. The source answers 'get(i)' with i + 100, so 'pages'
+// gives 100 101 102. 'adder' adds each input: 3 then 7. 'held' gives 7 8.
+// 'two' adds each input: 5 then 11. 'cut' gives get(5) = 105 and then 7, and is
+// let go: its Notes die, newest first, 12 then 11. The sent one gives get(1)
+// and get(2): 101 102.
+
+mod concurrency_async_gen_closure;
+
+import stdio use *;
+import actors;
+
+actor Source {
+  pub async fn get(self, i: u64) u64 { i + 100u64 }
+}
+
+fn boxed[G: actors.AsyncIterator[u64] + 'static](g: G) Uni[actors.AsyncIterator[u64]] {
+  Uni[G](g)
+}
+
+fn boxedTwo[G: actors.AsyncTwoWayGenerator[u64, u64] + 'static](g: G) Uni[actors.AsyncTwoWayGenerator[u64, u64]] {
+  Uni[G](g)
+}
+
+fn sendable[G: actors.AsyncIterator[u64] + Sendable + 'static](g: G) Uni[actors.AsyncIterator[u64] + Sendable] {
+  Uni[G](g)
+}
+
+struct Note {
+  pub n: u64;
+  fn final(self: &uni) { print <- "drop ", n, "\n"; }
+}
+
+actor Reader {
+  pub async fn read(self, body: Uni[actors.AsyncIterator[u64] + Sendable]) {
+    var b = body;
+    await each v in b {
+      print <- "sent ", v, "\n";
+    }
+  }
+}
+
+fn say(got: Option[u64]) {
+  match got {
+    case let Some(v) { print <- "got ", v, "\n"; }
+    case is None { print <- "end\n"; }
+  }
+}
+
+actor Walker {
+  pub async fn run(self, src: Source, reader: Reader) {
+    var pages = async fn() [from = src, var i = 0u64] yields u64 {
+      while i < 3u64 {
+        let v = await from.get(i);
+        yield v;
+        i = i + 1u64;
+      }
+    };
+    await each p in pages {
+      print <- "page ", p, "\n";
+    }
+    var adder = async fn() [var total = 0u64] yields fn(x: u64) u64 {
+      while true {
+        total = total + x;
+        yield total;
+      }
+    };
+    say(await adder.next(3u64));
+    say(await adder.next(4u64));
+    var held = boxed(async fn() yields u64 {
+      yield 7u64;
+      yield 8u64;
+    });
+    await each v in held {
+      print <- "held ", v, "\n";
+    }
+    var two = boxedTwo(async fn() [var total = 0u64] yields fn(x: u64) u64 {
+      while true {
+        total = total + x;
+        yield total;
+      }
+    });
+    say(await two.next(5u64));
+    say(await two.next(6u64));
+    {
+      var cut = async fn() [from = src] yields u64 {
+        let a = Note(11u64);
+        yield await from.get(5u64);
+        let b = Note(12u64);
+        yield 7u64;
+        print <- "never printed ", a.n + b.n, "\n";
+      };
+      say(await cut.next());
+      say(await cut.next());
+    }
+    reader.read(sendable(async fn() [from = src] yields u64 {
+      yield await from.get(1u64);
+      yield await from.get(2u64);
+    }));
+  }
+}
+
+fn main() {
+  let src = Source();
+  let w = Walker();
+  let reader = Reader();
+  w.run(src, reader);
+}
