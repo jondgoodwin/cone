@@ -4,7 +4,7 @@
 // handled by one more actor than it would be, and the bridges go when the old traits do.
 //
 //   ChunkBridge   is a ChunkSink: an old producer sends it chunks, and it sends them on to a PieceSink.
-//                   let src = SocketSource(ChunkBridge(StreamTo[IoBuf].at(newSink, 1u64)));
+//                   let src = GenSource(ChunkBridge(StreamTo[IoBuf].at(newSink, 1u64)));
 //   PieceBridge   is a PieceSink: a new producer sends it pieces, and it sends them on to an old ChunkSink,
 //                 being that sink's ChunkSource.
 //                   let bridge = PieceBridge(oldSink);
@@ -15,6 +15,23 @@
 //
 // The run-ahead on the old side is the old source's window (ChunkBridge) or, towards an old sink, the new
 // producer's (PieceBridge answers a piece when the sink gives its buffer back).
+//
+// A CUT. A bridge in a cancelled group ends its stream Failed with a cancelgroups.Cancelled, and a failure that
+// arrives while the group is cut is passed on as that (piecegen.cone's rule): 'e.holds[Cancelled]()'. Any other
+// Ending goes through as it came.
+
+// An end as a bridge passes it on
+fn cutEnding(how: Ending) Ending {
+  match how {
+    case is Finished { Ending.Finished }
+    case let Failed(e) {
+      match cutBy() {
+        case let Some(why) { Ending.Failed(cutSaying(why, &e)) }
+        case is None { Ending.Failed(e) }
+      }
+    }
+  }
+}
 
 // An old producer's chunks go on to a PieceSink: the buffer comes back to the old source when the new
 // receiver answers
@@ -38,7 +55,7 @@ pub actor ChunkBridge is ChunkSink {
   pub async fn accept(self, c: IoBuf) {
     if !stopped && actors.isCancelled() {
       stopped = true;
-      ending = Some[Ending](Ending.Failed(AnyError.msg("streams: cancelled")));
+      ending = Some[Ending](Ending.Failed(cutNow()));
     }
     if stopped {
       handBack(&up, c);
@@ -79,7 +96,7 @@ pub actor ChunkBridge is ChunkSink {
 
   pub async fn end(self, how: Ending) {
     upEnded = true;
-    if ending is None && !to.ended() { ending = Some[Ending](how); }
+    if ending is None && !to.ended() { ending = Some[Ending](cutEnding(how)); }
     self.settle();
   }
 
@@ -170,14 +187,14 @@ pub actor PieceBridge is PieceSink[IoBuf], ChunkSource {
 
   pub async fn end(self, tag: u64, how: Ending) {
     self.cancelCheck();
-    self.endDown(how);
+    self.endDown(cutEnding(how));
   }
 
   fn cancelCheck(self: &mut) {
     if why is Some || down is None || !actors.isCancelled() { return; }
-    why = Some[Ending](Ending.Failed(AnyError.msg("streams: cancelled")));
+    why = Some[Ending](Ending.Failed(cutNow()));
     cancelFeed(&feed);
-    self.endDown(Ending.Failed(AnyError.msg("streams: cancelled")));
+    self.endDown(Ending.Failed(cutNow()));
     self.stopWaiting();
   }
 

@@ -11,13 +11,16 @@
 //      the walk unfinished and a step outstanding. The same counts
 //   C. as B with each stage's run-ahead at 0, so that nothing is outstanding when the walker dies: the stages'
 //      actors go with the handles to them: the same counts
+//   D. a step that watches the source link is waiting on the source's quiet when the walker drops the stream: what
+//      it is given is an Err holding cancelgroups.Cancelled with the cause Cancelled (a dropped stream has no
+//      group cause of its own), never the end
 //
 // A stage's actor holds its generator, and a stage's generator holds the stage before it, so a source closed
 // means every generator above it was dropped. The actors themselves are not counted (the runtime has no count of
 // them); a leak of one shows under LeakSanitizer.
 //
 // Mutant, run as 'congo test piecegenstop --no-cache -D MUT_NO_HANGUP': a dropped stream cancels nothing, so the
-// source's wait goes on and A and B fail (C has no step to cut)
+// source's wait goes on and A, B and D fail (C has no step to cut)
 
 mod piecegenstop;
 
@@ -29,6 +32,8 @@ import time use Duration;
 import actors;
 import aio use IoLimits;
 import deflate;
+import cryptohash;
+import cancelgroups use Cancelled, Cause;
 import stages use *;
 
 struct Closer is Move {
@@ -37,7 +42,7 @@ struct Closer is Move {
   fn final(self: &uni) { count.add(1u64); }
 }
 
-// 'data' in three slices of up to 64 KiB, then a wait in its group
+// 'data' in three slices of up to 64 KiB, then a wait in its group, from which a cut only returns
 async fn quietSource(data: List[u8], closer: Closer) yields fn(back: Option[IoBuf]) PieceItem {
   var at = 0usize;
   var given = 0usize;
@@ -53,7 +58,45 @@ async fn quietSource(data: List[u8], closer: Closer) yields fn(back: Option[IoBu
   }
   match await aio.sleepIn(Duration.fromMillis(30000i64), IoLimits.within(actors.currentGroup())) {
     case is Ok { yield Err[IoBuf, AnyError](AnyError.msg("the wait ran out")); }
-    case is Err { yield Err[IoBuf, AnyError](AnyError.msg("the wait was cut")); }
+    case is Err {}
+  }
+}
+
+// What 'witness' was given: one for each cut with the cause Cancelled, a thousand for any other Err, a million
+// for the end
+struct Saw is Sendable {
+  pub sum: Atomic[u64];
+}
+
+// Passes its input on, noting how it stopped
+async fn witness(var input: PieceGen, saw: Arc[imm, Saw]) yields fn(back: Option[IoBuf]) PieceItem {
+  var give = None[IoBuf];
+  give <-> back;
+  while true {
+    var b = None[IoBuf];
+    b <-> give;
+    let step = await input.next(b);
+    match step {
+      case var Some(item) {
+        match &item {
+          case let &Err(e) {
+            var what = 1000u64;
+            match e.downcastRef[Cancelled]() {
+              case let Some(c) { if c.cause is Cause.Cancelled { what = 1u64; } }
+              case is None {}
+            }
+            saw.sum.add(what);
+          }
+          case is Ok {}
+        }
+        yield item;
+        give <-> back;
+      }
+      case is None {
+        saw.sum.add(1000000u64);
+        return;
+      }
+    }
   }
 }
 
@@ -89,8 +132,8 @@ actor Walker {
     var digest = None[actors.Future[Result[Array[u8, 32], AnyError]]];
     {
       let source = ahead(Uni(quietSource(gz, Closer(closes))), n, Some[ChunkPool](pool.clone()));
-      var body, sum = sha256Of(inflated(source, deflate.Format.Gzip, n, Some[ChunkPool](pool.clone())), n,
-        Some[ChunkPool](pool.clone()));
+      var body, sum = digested(transformed(source, deflate.Inflater.make(deflate.Format.Gzip), n,
+        Some[ChunkPool](pool.clone())), cryptohash.Sha256.make(), n, Some[ChunkPool](pool.clone()));
       digest = Some[actors.Future[Result[Array[u8, 32], AnyError]]](sum);
       while took.pieces < 3u64 {
         let step = await body.next(None[IoBuf]);
@@ -117,14 +160,37 @@ actor Walker {
     d.send(took);
   }
 
+  // Takes the source's three pieces through 'witness', which then waits on the quiet source, and drops the stream
+  pub async fn watches(self, gz: List[u8], closes: Arc[imm, Atomic[u64]], saw: Arc[imm, Saw], pool: ChunkPool,
+      done: OneshotSender[Took]) {
+    var d = done;
+    var took = Took(0u64, false, false);
+    {
+      let source = ahead(Uni(quietSource(gz, Closer(closes))), 4usize, Some[ChunkPool](pool.clone()));
+      var body = ahead(Uni(witness(source, saw)), 4usize, Some[ChunkPool](pool.clone()));
+      while took.pieces < 3u64 {
+        let step = await body.next(None[IoBuf]);
+        match step {
+          case var Some(item) {
+            if item is Err { took.failed = true; }
+            took.pieces = took.pieces + 1u64;
+          }
+          case is None { took.failed = true; took.pieces = 3u64; }
+        }
+      }
+      _ = await aio.sleep(Duration.fromMillis(200i64));
+    }
+    d.send(took);
+  }
+
   // Takes 'count' pieces, says so, and waits on what is never answered
   pub async fn dies(self, gz: List[u8], closes: Arc[imm, Atomic[u64]], n: usize, count: u64, pool: ChunkPool,
       done: OneshotSender[Took]) {
     var d = done;
     var took = Took(0u64, false, false);
     let source = ahead(Uni(quietSource(gz, Closer(closes))), n, Some[ChunkPool](pool.clone()));
-    var body, sum = sha256Of(inflated(source, deflate.Format.Gzip, n, Some[ChunkPool](pool.clone())), n,
-      Some[ChunkPool](pool.clone()));
+    var body, sum = digested(transformed(source, deflate.Inflater.make(deflate.Format.Gzip), n,
+      Some[ChunkPool](pool.clone())), cryptohash.Sha256.make(), n, Some[ChunkPool](pool.clone()));
     while took.pieces < count {
       let step = await body.next(None[IoBuf]);
       match step {
@@ -202,6 +268,21 @@ fn main() i32 {
     let t = died(copyOf(&gz), &closes, 0usize, 3u64, &pool);
     expectUInt(t.pieces, 3u64, "C: three pieces were taken");
     settled("C: all is quiet", &closes, 3u64, &pool, before);
+  }
+
+  // D. what the cut gives a step that is there to see it
+  {
+    let saw = Arc[imm, Saw](Saw(sum: Atomic[u64].of(0u64)));
+    var tx: OneshotSender[Took];
+    var rx: OneshotReceiver[Took];
+    tx, rx = Oneshot[Took].make();
+    let w = Walker();
+    w.watches(copyOf(&gz), closes, saw, pool.clone(), tx);
+    let t = rx.recv() || noTook();
+    expectUInt(t.pieces, 3u64, "D: three pieces were taken");
+    expect(!t.failed, "D: none a failure");
+    settled("D: all is quiet, the source's wait cut", &closes, 4u64, &pool, before);
+    expectUInt(saw.sum.load(), 1u64, "D: one Err, holding Cancelled with the cause Cancelled, and no end");
   }
 
   finalAll();

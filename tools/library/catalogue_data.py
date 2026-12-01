@@ -152,7 +152,7 @@ DOMAINS = [
    ("stdinput", "Standard input read as a String, plain Cone over conestd's stdin read."),
    ("streams", "The shapes a transform of bytes takes, written once with no I/O inside, plus byte cursors."),
    ("stages", "Stages between actors: a stream of owned chunks handed on under credit."),
-   ("stageio", "The ends of a pipeline in the OS: file and socket sources and sinks for stages."),
+   ("stageio", "The ends of a stream in the OS: file, socket, pipe and child-process sources as generators, and the sinks that walk them."),
    ("iocore", "The completion loop of the async I/O runtime: a job handed in, exactly one answer back."),
    ("aio", "I/O an actor awaits: files and connections read and written with await."),
    ("ioerror", "What went wrong with I/O, the same on every system."),

@@ -3113,6 +3113,14 @@ borrow that ends). Unlike an `await`, nothing is moved into a record, because th
 variables that live across a seam stay where they are, in the generator's frame
 (generation.md, "A generator"); and the rules differ in one place.
 
+Whether a variable holds its value (`SeamOpen`, `SeamHollow`; `pwSeamHolds`,
+shared with the `await`) is said only by a walk that follows drop states. A
+function holding a seam is walked so first; the walk made again at the end of
+type check, where a loan verdict waited for a body (`shapeWalkDefer`), follows
+loans alone, and since notes are joined across walks it adds nothing to what a
+variable holds. The linear walk lists the hollow owners on the `YieldNode` as on
+the `AwaitNode` (`flowSeamHollow`, `YieldNode.hollowed`).
+
 An `await` ends every borrow that is not global, for the actor's method returns
 to a dispatcher and what the caller lent through `self` is no longer lent. A
 generator's seam ends only the borrows of its own ground (`loanIsGenOwn`): of a

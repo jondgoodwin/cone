@@ -51,7 +51,7 @@
 // the 'shared' constructor takes both.
 //
 // THE OTHER WAY, an archive written from an actor, is in zipsource.cone: ZipSource, a ChunkSource over a
-// zipfile.ZipWriter, and saveTo, which writes one to a file through stageio's FileSink. An archive in memory
+// zipfile.ZipWriter, and saveTo, which writes one to a file through stageio's fileSink. An archive in memory
 // extracted to a folder from an actor is in extractor.cone: Extractor, and extract over zipfile.planExtract.
 
 mod archivestage;
@@ -64,8 +64,8 @@ import iocore use Access;
 import aio use File;
 import actors;
 import sync use Oneshot, OneshotSender, OneshotReceiver;
-import stages use ChunkSink, ChunkSource, Ending, ChunkWindow, ChunkPool, linkWindow, linkBytes;
-import stageio use FileSink;
+import stages use ChunkSink, ChunkSource, Ending, ChunkWindow, ChunkPool, defaultPool, linkWindow, linkBytes, sinkStream;
+import stageio use fileSink;
 import zipfile;
 
 // Gives a chunk back to its source, if the source is still held
@@ -107,9 +107,9 @@ pub actor ArchiveStage is ChunkSink, ChunkSource {
   ended: bool;                      // the answer has been given and the open entry ended
   want: usize;                      // the room a pull asks for: the open entry's size if it is small
 
-  // A stage whose pipeline has a pool of its own, 'open' its entries' sinks, 'done' its one answer
+  // A stage whose output buffers come from the default pool, 'open' its entries' sinks, 'done' its one answer
   pub fn own overload init(self: &new, open: Uni[fn(entry: &zipfile.Local) ChunkSink + Sendable], done: OneshotSender[Result[u64, AnyError]]) {
-    *self = Self(arch: zipfile.ArchiveStream.make(), link: ChunkWindow.own(linkWindow), open: open, done: done,
+    *self = Self(arch: zipfile.ArchiveStream.make(), link: ChunkWindow.make(linkWindow, defaultPool()), open: open, done: done,
       up: None[ChunkSource], entry: None[ChunkSink], cur: None[IoBuf], backlog: Deque[IoBuf](), waiting: false,
       finishing: false, dry: false, upEnded: false, ended: false, want: linkBytes);
   }

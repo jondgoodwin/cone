@@ -10,9 +10,8 @@
 //     three paces, the reader hashing what it gets against the hash of the bytes sent, so a
 //     piece sent past a non-empty staging buffer (out of order) is a wrong hash; each ends
 //     whole, before a deadline, with every buffer back in the pool (the window reopened by
-//     the capacity recorded when a buffer was sent);
-//   - the pool taken (hoarded) while a stream is staging: the fetch ends with an Overloaded
-//     failure, the process lives, and a new fetch is served.
+//     the capacity recorded when a buffer was sent).
+// What a stream does while the pool is full is streamshort.cone's.
 // What each stream's reader does is told to the main thread in atomics; 'lentBytes' and
 // 'heldBytes' are the pool's.
 
@@ -26,13 +25,44 @@ import sync use Channel, Sender, Receiver;
 import collections use List, String, AnyError;
 import iobuf use IoBuf, Chain;
 import bufpool;
-import iocore use SocketAddr;
+import iocore use SocketAddr, Cause;
 import http use *;
 import httpclient use Request;
 import actors;
 import aio use IoLimits;
 import actorhttp use HttpClient, Server, ServerConfig, Exchange, FetchError;
 import testing use *;
+import cancelgroups use Cancelled;
+
+// A body's step in the shape the checks here read: its text, None at the end, else why not
+fn asText(step: Option[Result[IoBuf, AnyError]]) Result[Option[String], FetchError] {
+  match step {
+    case var Some(item) {
+      match item {
+        case var Ok(b) {Ok[Option[String], FetchError](Some[String](String.fromBytes(b.view())))}
+        case let Err(e) {Err[Option[String], FetchError](asFetchError(&e))}
+      }
+    }
+    case is None {Ok[Option[String], FetchError](None[String])}
+  }
+}
+
+// The FetchError a step's error holds; a cut walker's Cancelled as the FetchError of its cause
+fn asFetchError(e: &AnyError) FetchError {
+  match e.downcastRef[FetchError]() {
+    case let Some(fe) {
+      if fe.isCancelled() {FetchError.cancelled()}
+      else if fe.isTimedOut() {FetchError.timedOut()}
+      else {FetchError.failed(fe.failure.clone())}
+    }
+    else {
+      match e.downcastRef[Cancelled]() {
+        case let Some(c) {if c.cause == Cause.TimedOut {FetchError.timedOut()} else {FetchError.cancelled()}}
+        else {FetchError.cancelled()}
+      }
+    }
+  }
+}
 
 struct Tally {
   pub good: Atomic[u64];       // streams that ran whole, the hash right
@@ -273,7 +303,7 @@ actor Reader {
         }
         var going = true;
         while going {
-          let x = await bs.read();
+          let x = asText(await bs.body.next(None[IoBuf]));
           match x {
             case let Ok(ok) {
               match ok {

@@ -181,6 +181,7 @@ YieldNode *newYieldNode() {
     node->seamcap = 0;
     node->yieldno = 0;
     node->walked = 0;
+    node->hollowed = NULL;
     return node;
 }
 
@@ -194,6 +195,7 @@ INode *cloneYieldNode(CloneState *cstate, YieldNode *node) {
     newnode->seamcap = 0;
     newnode->yieldno = 0;
     newnode->walked = 0;
+    newnode->hollowed = NULL;
     return (INode *)newnode;
 }
 

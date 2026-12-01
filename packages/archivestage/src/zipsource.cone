@@ -16,7 +16,7 @@
 // the caller has finished already is simply pulled; one that cannot be finished ends the stream Failed with
 // the writer's error.
 //
-// saveTo writes the archive to a file through stageio's FileSink and answers the caller's 'done' once:
+// saveTo writes the archive to a file through stageio's fileSink and answers the caller's 'done' once:
 //
 //   var tx: OneshotSender[Result[u64, AnyError]];
 //   var rx: OneshotReceiver[Result[u64, AnyError]];
@@ -26,13 +26,13 @@
 //
 // Ok(n) means the archive is whole in the file. Anything else (the file cannot be opened, a write fails,
 // the group is cancelled, the sink or source stopped) is an Err. saveTo hands the caller's 'done' to a
-// FileSink made with removeOnFailure: once FileSink has opened (made or emptied) the file the file is ours,
+// fileSink made with removeOnFailure: once fileSink has opened (made or emptied) the file the file is ours,
 // and any failure after closes and removes it before 'done' is told. If the open itself fails, or the save
 // ends before anything was opened (a group cancelled at the start), the file is not touched: one already
 // there stays. The sync ZipWriter.saveTo, which stays, leaves a partial file.
 //
 // saveTo works in the cancel group of the caller (the group its messages carry); cancel that group and the
-// save ends Err("streams: cancelled"). It blocks no worker beyond FileSink's one removal on failure: the
+// save ends Err("streams: cancelled"). It blocks no worker beyond fileSink's one removal on failure: the
 // pulls, the open and the writes are actors and aio's.
 
 
@@ -50,7 +50,7 @@ pub actor ZipSource is ChunkSource {
   why: Option[Ending];          // the stop's reason
 
   pub fn init(self: &new, down: ChunkSink, zip: zipfile.ZipWriter) {
-    *self = Self(down: down, link: ChunkWindow.own(4usize * zipChunk), zip: zip, started: false, over: false,
+    *self = Self(down: down, link: ChunkWindow.make(4usize * zipChunk, defaultPool()), zip: zip, started: false, over: false,
       halt: false, why: None[Ending]);
     down.attach(selfactor);
   }
@@ -134,9 +134,10 @@ pub actor ZipSource is ChunkSource {
 
 // Writes the archive in 'zip' (moved in; finished if it is not) to the file 'name', as the actors of
 // this package do, and answers 'done' once: Ok(bytes written), or Err(why) with no file of ours left
-// (FileSink's removeOnFailure: see stageio)
+// (fileSink's removeOnFailure: see stageio)
 pub fn saveTo(zip: zipfile.ZipWriter, name: String, done: OneshotSender[Result[u64, AnyError]]) {
-  let sink = FileSink(name, done, true);
+  let sink, g = sinkStream();     // the writing overlaps the source already: no 'ahead' (stages' genedge.cone)
+  fileSink(g, name, done, true);
   let src = ZipSource(sink, zip);
   src.start();
 }

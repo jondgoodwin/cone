@@ -17,19 +17,64 @@ import stdio use *;
 import libc;
 import thread;
 import sync use Channel, Sender, Receiver, Oneshot, OneshotSender, OneshotReceiver;
-import collections use List, String;
+import collections use List, String, AnyError;
 import time use Instant, Duration;
-import iocore use SocketAddr;
+import iocore use SocketAddr, Cause;
 import http use *;
 import httpclient use Request;
 import sse;
 import actors;
 import actorhttp use HttpClient, Server, ServerConfig, Exchange, FetchError, EventStream, BodyStream;
 import aio use IoLimits;
+import cancelgroups use Cancelled;
+import iobuf use IoBuf;
 
 fn say(s: &str, n: u64) {printStr(s); printStr(" "); printUInt(n); printStr("\n");}
 
 fn yes(b: bool) &str {if b {"yes"} else {"NO"}}
+
+// A body's step in the shape the checks here read: its text, None at the end, else why not
+fn asText(step: Option[Result[IoBuf, AnyError]]) Result[Option[String], FetchError] {
+  match step {
+    case var Some(item) {
+      match item {
+        case var Ok(b) {Ok[Option[String], FetchError](Some[String](String.fromBytes(b.view())))}
+        case let Err(e) {Err[Option[String], FetchError](asFetchError(&e))}
+      }
+    }
+    case is None {Ok[Option[String], FetchError](None[String])}
+  }
+}
+
+// An event stream's step in the shape the checks here read
+fn asEvent(step: Option[Result[sse.Event, AnyError]]) Result[Option[sse.Event], FetchError] {
+  match step {
+    case var Some(item) {
+      match item {
+        case var Ok(ev) {Ok[Option[sse.Event], FetchError](Some[sse.Event](ev))}
+        case let Err(e) {Err[Option[sse.Event], FetchError](asFetchError(&e))}
+      }
+    }
+    case is None {Ok[Option[sse.Event], FetchError](None[sse.Event])}
+  }
+}
+
+// The FetchError a step's error holds; a cut walker's Cancelled as the FetchError of its cause
+fn asFetchError(e: &AnyError) FetchError {
+  match e.downcastRef[FetchError]() {
+    case let Some(fe) {
+      if fe.isCancelled() {FetchError.cancelled()}
+      else if fe.isTimedOut() {FetchError.timedOut()}
+      else {FetchError.failed(fe.failure.clone())}
+    }
+    else {
+      match e.downcastRef[Cancelled]() {
+        case let Some(c) {if c.cause == Cause.TimedOut {FetchError.timedOut()} else {FetchError.cancelled()}}
+        else {FetchError.cancelled()}
+      }
+    }
+  }
+}
 
 // ---------------------------------------------------------------------------
 // The server's side
@@ -240,7 +285,7 @@ actor Reader {
         var count = 0u64;
         var going = true;
         while going {
-          let n = await es.next();
+          let n = asEvent(await es.events.next());
           match n {
             case let Ok(ok) {
               match ok {
@@ -275,7 +320,7 @@ actor Reader {
     let r = await client.events(req);
     match r {
       case let Ok(es) {
-        let n = await es.next();
+        let n = asEvent(await es.events.next());
         match n {
           case let Ok(ok) {
             match ok {
@@ -302,7 +347,7 @@ actor Reader {
         printStr(", event stream: ");
         printStr(yes(es.isEventStream()));
         printStr("\n");
-        let n = await es.next();
+        let n = asEvent(await es.events.next());
         match n {
           case let Ok(ok) {
             match ok {
@@ -340,7 +385,7 @@ actor Reader {
         case let Ok(es) {
           var got = 0u64;
           while got < 2u64 {
-            let n = await es.next();
+            let n = asEvent(await es.events.next());
             match n {
               case let Ok(ok) {got = got + 1u64;}
               case let Err(er) {got = 100u64;}
@@ -369,7 +414,7 @@ actor Reader {
         var pieces = 0u64;
         var going = true;
         while going {
-          let n = await bs.read();
+          let n = asText(await bs.body.next(None[IoBuf]));
           match n {
             case let Ok(ok) {
               match ok {
@@ -407,7 +452,7 @@ actor Reader {
     match r {
       case let Ok(es) {
         printStr("silent: opened, ");
-        let n = await es.next();
+        let n = asEvent(await es.events.next());
         match n {
           case let Ok(ok) {printStr("something arrived or it ended\n");}
           case let Err(er) {printStr(why(&er)); printStr("\n");}
