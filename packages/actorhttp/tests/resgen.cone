@@ -891,6 +891,19 @@ actor Raw {
     actors.stats().messages - before
   }
 
+  // Waits for the runtime to go quiet, so a count taken next holds its own section's messages and not what earlier
+  // ones left running (the count is the whole runtime's). Bounded, so it can't hang; the tries it took
+  async fn settle(self) u64 {
+    var tries = 0u64;
+    while tries < 100u64 {
+      let seen = actors.stats().messages;
+      let z = await aio.sleep(Duration.fromMillis(100i64));
+      tries += 1u64;
+      if actors.stats().messages - seen <= 3u64 {break;}
+    }
+    tries
+  }
+
   pub async fn run(self, port: u16, done: Sender[u64]) {
     var s = aio.Socket.none();
     match await aio.connect(SocketAddr.localhost(port)) {
@@ -899,12 +912,19 @@ actor Raw {
     }
     sock <-> s;
     let w = await self.exchange(String.from("/onebytes"), false, 0i64);
+    let s1 = await self.settle();
     let b = await self.exchange(String.from("/onebytes"), false, 0i64);
+    let s2 = await self.settle();
     let p = await self.exchange(String.from("/onepiece"), true, 0i64);
+    count("settling waits before the whole response", s1);
+    count("settling waits before the streamed response", s2);
     count("messages, a one-byte whole response", b);
     count("messages, a one-piece streamed response", p);
     // (bounds well over what is measured, 3 more: a write's end may fall either side of a count)
     line("  a small streamed response costs at most 8 more messages", p <= b + 8u64);
+    if p > b + 8u64 {
+      printStr("    whole: "); printUInt(b); printStr(", streamed: "); printUInt(p); printStr("\n");
+    }
     let n = await self.exchange(String.from("/countinline"), true, 200i64);
     let inl = lastAt.load() - firstAt.load();
     count("messages while 200 inline pieces were stepped", inl);
