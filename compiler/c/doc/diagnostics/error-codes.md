@@ -854,7 +854,8 @@ marker `+ Sendable`, unmet, is `ErrorNotSendable`, the thread check's); and a
 is held by the methods behind the reference rather than by their type: a closure,
 struct or plain function made a virtual reference marked `+ ShapeKeeping` whose method
 reshapes a shape-changing value (a list, a string) it reaches through a shared mutable
-path is `ErrorNotShapeKeeping`, the message naming the call or the store; a type
+path is `ErrorNotShapeKeeping`, the message naming the call or the store, as is one
+that writes through, or lets die, an unmarked virtual reference it holds; a type
 declaring `ShapeKeeping` is `ErrorShapeKeepingDeclared` ([flow](../phases/flow.md),
 `shapeKeepsVia`). An unmarked call through a virtual reference is still
 `ErrorShapeReshape` where a borrow into a collection is held across it, and the

@@ -1098,6 +1098,27 @@ struct Tcb { pub task: Rc[mut, Runner + ShapeKeeping]; }          // Error 1500 
 			<span class="pre">String</span> or a list it owns (<span class="pre">self.buf = String()</span>). Writing a number or a
 			flag of its own (a cursor, <span class="pre">self.pos = self.pos + 1</span>) is free, as everywhere. An unmarked reference ends such a view at the
 		next call through it: the view cannot be used after one that may reshape the value.</p>
+	<p>A virtual reference that the closure or the struct itself <i>holds</i>, in a field, a captured variable or a
+		global, hides code as well, and what is behind it may have captured anything. So the value is refused, whatever else
+		it reaches, where a method (or what it calls, or a <span class="pre">final</span> its death runs) calls on such a
+		reference a method declared to write through its <span class="pre">self</span> (<span class="pre">self: &amp;mut</span>),
+		or lets an owning one die, as the value's own death or a store over it does. Marking that reference
+		<span class="pre">+ ShapeKeeping</span> keeps the value's marker: the promise is then held where that reference is
+		made.</p>
+<pre>
+trait Hook { pub fn fire(self: &amp;mut); }
+trait Clicked { pub fn click(self: &amp;mut); }
+
+struct Button is Clicked {
+  hook: Uni[Hook];                  // Error 1500 for a Button behind + ShapeKeeping
+  pub fn click(self: &amp;mut) { hook.fire(); }
+}
+
+struct Quiet is Clicked {
+  hook: Uni[Hook + ShapeKeeping];   // Ok
+  pub fn click(self: &amp;mut) { hook.fire(); }
+}
+</pre>
 	<p>The check is as coarse as the one for a call, for the same reasons. A closure that pushes to a list of
 		<span class="pre">log</span>'s type is refused even if the caller borrowed from some other list of that type, and so
 		is a method that pushes to a list the struct owns when a parameter reaches a list of that type. Owners are asked by
@@ -1115,9 +1136,12 @@ struct Tcb { pub task: Rc[mut, Runner + ShapeKeeping]; }          // Error 1500 
 		read, and is refused.</p>
 	<p>The standard use is <a href="lib-errors.html#anyerror"><span class="pre">AnyError</span></a>, which holds its error as a
 		<span class="pre">Uni[Error + Sendable + ShapeKeeping]</span>. An AnyError's <a href="#releases">death</a> therefore
-		ends no borrow, and an error whose <span class="pre">final</span> reshapes what others share is refused where it
-		becomes one. The reading does not yet cover all that a virtual reference or function value held inside such a value
-		may do when its <span class="pre">final</span> calls through it.</p>
+		ends no borrow, and an error whose <span class="pre">final</span> reshapes what others share, or calls to write
+		through a virtual reference it holds, is refused where it becomes one.</p>
+	<p><i>Not yet checked, so a value may keep the marker and still reshape: a call of a function reference, held or
+		passed in; a function named with <span class="pre">&amp;</span> that a method passes to another function; and a
+		call through a held virtual reference of a method declared <span class="pre">self: &amp;</span> whose code stores
+		into a global.</i></p>
 
 	<h2 id="globalview">A borrow into a var global</h2>
 	<p>A function may write a global by its name, whatever it is handed, and the check does not keep a summary of which
