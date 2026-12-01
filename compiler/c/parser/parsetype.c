@@ -2205,7 +2205,7 @@ INode *parseFnBound(ParseState *parse) {
 // 'fn': one parameter, named, whose input each call of the generator's 'next'
 // carries. Where its name and its type are written is kept for the declarations
 // the generator stands for (parsegen.c)
-static void parseGenStepParm(ParseState *parse, GenSig *gensig) {
+void parseGenStepParm(ParseState *parse, GenSig *gensig) {
     const char *why = "A two-way generator's step is written 'yields fn(x: T) Y': one named parameter, which each call of 'next' fills, and the type each call gives back.";
     lexNextToken(); // Skip past 'fn'
     if (!lexIsToken(LParenToken)) {
