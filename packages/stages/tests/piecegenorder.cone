@@ -7,9 +7,11 @@
 //   C. the walker's cancel group is cancelled while a step is parked, over a source whose body only returns when
 //      its wait is cancelled: the walker gets an Err holding cancelgroups.Cancelled with the group's cause, never
 //      the end; Cancelled by 'cancel()', and TimedOut when the group's deadline comes, that one with a transform
-//      stage after the cut
+//      stage after the cut; and a digest stage right over the source, whose digest Future answers an Err
 //
 // Mutants, run as 'congo test piecegenorder --no-cache -D NAME':
+//   MUT_NO_DEADLINE_CUT only a group already marked cancelled counts as cut: C's deadline may end the stream whole
+//                      (a race: a deadline's I/O answers before the groups' timer marks the group)
 //   MUT_PUMP_NO_TURNS  the stage's actor takes a second request while a step is parked: A fails (the second finds
 //                      the generator gone and answers the end, so pieces are lost)
 //   MUT_CUT_IS_END     a body that returns on a cancel is taken at its word: C fails (the cut-off stream ends)
@@ -29,6 +31,7 @@ import iocore use CancelGroup;
 import cancelgroups use Cancelled, Cause;
 import stages use *;
 import deflate;
+import cryptohash;
 
 struct Closer is Move {
   count: Arc[imm, Atomic[u64]];
@@ -181,6 +184,15 @@ fn walked(var body: PieceGen, slowEvery: u64, group: &CancelGroup, cancelAt: u64
   rx.recv() || noSeen()
 }
 
+// Whether a digest's Future answers an Err
+actor Asks {
+  pub async fn digest(self, f: actors.Future[Result[Array[u8, 32], AnyError]], done: OneshotSender[bool]) {
+    var d = done;
+    let got = await f;
+    d.send(got is Err);
+  }
+}
+
 // What goes through 'withGroup' into the walker's message
 struct Handed is Move {
   body: Option[PieceGen];
@@ -243,6 +255,23 @@ fn main() i32 {
     expectUInt(s.ended, 1u64, "C: and nothing after it");
     actors.waitUntilIdle();
     expectUInt(closes.load(), 6u64, "C: that source was closed once");
+  }
+  {
+    // a stage over a source that is not behind an actor of its own: it reads the source's return itself, and the
+    // digest is not one of all the data
+    let whole = CancelGroup.until(Instant.now() + Duration.fromMillis(500i64));
+    var body, digest = digested(Uni(quiet(Closer(closes))), cryptohash.Sha256.make());
+    let s = walked(body, 0u64, &whole, 0u64);
+    expectUInt(s.errs, 1u64, "C: an Err from a digest stage whose source was cut");
+    expectUInt(s.cut, 2u64, "C: holding Cancelled, TimedOut");
+    var tx: OneshotSender[bool];
+    var rx: OneshotReceiver[bool];
+    tx, rx = Oneshot[bool].make();
+    let a = Asks();
+    a.digest(digest, tx);
+    expect(rx.recv() || false, "C: and no digest of a cut stream");
+    actors.waitUntilIdle();
+    expectUInt(closes.load(), 7u64, "C: that source was closed once");
   }
 
   finalAll();

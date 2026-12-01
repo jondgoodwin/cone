@@ -51,12 +51,12 @@
 // THE END, FAILURE AND EARLY STOP. A failure is yielded as an Err and nothing follows it. A walker that drops
 // the stream (or dies) lets go of the futures it held and cancels the cancel group its requests were sent in:
 // the actor's step in hand sees the cancel in what it awaits, the actor drops its generator, whose frame's
-// finalizers tell the producer, and the stages before it follow the same way. A stream cut off by a cancel
-// gives an Err, never the end, and the Err holds a cancelgroups.Cancelled: 'e.holds[Cancelled]()' tells a cut
-// from a failure, and 'e.downcastRef[Cancelled]()' gives its cause, that of the cancelled group (the walker's,
-// TimedOut for a deadline that came; Cancelled where only the stream's drop cancelled). The stages after the cut
-// pass the Err on as it is. An Err a source yields itself goes through as it said it, cut or not: a source that
-// wants its cut read as one returns, or yields the Cancelled ('actors.checkCancelled').
+// finalizers tell the producer, and the stages before it follow the same way. A stream cut off by a cancel or
+// a deadline gives an Err, never the end, and the Err holds a cancelgroups.Cancelled: 'e.holds[Cancelled]()'
+// tells a cut from a failure, and 'e.downcastRef[Cancelled]()' gives its cause, that of the cancelled group (the
+// walker's, TimedOut for a deadline that came; Cancelled where only the stream's drop cancelled). The stages
+// after the cut pass the Err on as it is. An Err a source yields itself goes through as it said it, cut or not:
+// a source that wants its cut read as one returns, or yields the Cancelled ('actors.checkCancelled').
 //
 // A WALKER steps from a behaviour, or from the body of an async generator. The group a stream's requests are
 // sent in is a child of the group current at its first step.
@@ -64,18 +64,33 @@
 pub alias PieceItem = Result[IoBuf, AnyError];
 pub alias PieceGen = Uni[actors.AsyncTwoWayGenerator[PieceItem, Option[IoBuf]] + Sendable];
 
-// What a stream cut off by a cancel gives in place of the end; called from inside the cancelled group
-fn cutOff() PieceItem {
-  #if #defined("MUT_CUT_IS_FAILURE") {
-    Err[IoBuf, AnyError](AnyError.msg("streams: cancelled"))
-  } #else {
-    var why = Cause.Cancelled;
-    match actors.currentGroup().cause() {
-      case let Some(c) { why = c; }
-      case is None {}
-    }
-    Err[IoBuf, AnyError](AnyError.from(Cancelled(why)))
+// Why the group a step runs in is cut, or None. Asked wherever a body gives None, which a body whose wait was
+// cut may do. A deadline's own operations answer TimedOut from the deadline itself, which can be before the
+// groups' timer has cancelled the group, so the clock is asked too
+fn cutBy() Option[Cause] {
+  let g = actors.currentGroup();
+  match g.cause() {
+    case let Some(c) { return Some[Cause](c); }
+    case is None {}
   }
+  #if #defined("MUT_NO_DEADLINE_CUT") {} #else {
+    if g.deadline() <= Instant.now() { return Some[Cause](Cause.TimedOut); }
+  }
+  None[Cause]
+}
+
+// The error of a stream cut off for 'why'
+fn cutError(why: Cause) AnyError {
+  #if #defined("MUT_CUT_IS_FAILURE") {
+    AnyError.msg("streams: cancelled")
+  } #else {
+    AnyError.from(Cancelled(why))
+  }
+}
+
+// What a stream cut off gives in place of the end
+fn cutOff(why: Cause) PieceItem {
+  Err[IoBuf, AnyError](cutError(why))
 }
 
 // ---- the actor a stage runs in ----
@@ -110,7 +125,12 @@ actor Pump {
     match mine {
       case var Some(g) {
         if actors.isCancelled() {
-          out = Some[PieceItem](cutOff());
+          var why = Cause.Cancelled;
+          match cutBy() {
+            case let Some(c) { why = c; }
+            case is None {}
+          }
+          out = Some[PieceItem](cutOff(why));
         } else {
           var give = back;
           let step = await g.next(give);
@@ -120,9 +140,12 @@ actor Pump {
               out = Some[PieceItem](item);
             }
             case is None {
-              // a body whose wait was cancelled may just return: that is not the end of the stream
+              // a body whose wait was cut may just return: that is not the end of the stream
               #if #defined("MUT_CUT_IS_END") {} #else {
-                if actors.isCancelled() { out = Some[PieceItem](cutOff()); }
+                match cutBy() {
+                  case let Some(why) { out = Some[PieceItem](cutOff(why)); }
+                  case is None {}
+                }
               }
             }
           }
@@ -285,6 +308,11 @@ async fn walkTransform[T: Transform](var input: PieceGen, var t: T) yields fn(ba
             }
           }
           case is None {
+            // an input that returned on a cut has not ended: the transform is not finished over it
+            match cutBy() {
+              case let Some(why) { yield cutOff(why); return; }
+              case is None {}
+            }
             t.finish();
             ended = true;
           }
@@ -429,7 +457,14 @@ async fn walkDigest[D: Digester](var input: PieceGen, var d: D, var teller: Tell
         if failed { return; }
       }
       case is None {
-        teller.tell(Ok[D.Out, AnyError](d.finish()));
+        // an input that returned on a cut has not ended: there is no digest of all of it
+        match cutBy() {
+          case let Some(why) {
+            teller.tell(Err[D.Out, AnyError](cutError(why)));
+            yield cutOff(why);
+          }
+          case is None { teller.tell(Ok[D.Out, AnyError](d.finish())); }
+        }
         return;
       }
     }
