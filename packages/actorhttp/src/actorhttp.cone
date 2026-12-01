@@ -954,28 +954,35 @@ pub struct HttpClient is Move {
       })
   }
 
-  // A request whose body is fed by a stream (the package's header, UPLOADS): the request's own body must be
-  // empty (a panic otherwise), 'framing' says the body's length, sized or unsized. The fetch starts at
-  // once, its head going out as a connection is chosen. The Upload's 'sink' is where a pipeline ends
-  // ('stages.GenSource(up.sink()).start(stageio.fileSource(name))'), and its 'stream' awaits the response. A streamed body
-  // cannot be sent twice: the fetch is never retried, and a 307 or 308 is the response
-  pub fn upload(self: &, req: httpclient.Request, framing: BodyLength, file: &Array[u8] = srcFile(), line: u32 = srcLine())
-      Upload {
-    self.uploadIn(req, framing, IoLimits.none(), file, line)
+  // A request whose body is a generator of pieces, walked as the peer takes it (the package's header, UPLOADS): the
+  // request's own body must be empty (a panic otherwise), 'framing' says the body's length, sized or unsized. Answered,
+  // as 'stream' is, when the response's head arrives, with a BodyStream. A streamed body cannot be sent twice: the fetch
+  // is never retried, and a 307 or 308 is the response
+  pub fn upload(self: &, req: httpclient.Request, framing: BodyLength, body: PieceGen, file: &Array[u8] = srcFile(),
+      line: u32 = srcLine()) actors.Awaitable[Result[BodyStream, FetchError]] {
+    self.uploadIn(req, framing, body, IoLimits.none(), file, line)
   }
 
   // The same, the whole fetch ended if lim says so, and the request's own deadline and group too
-  pub fn uploadIn(self: &, req: httpclient.Request, framing: BodyLength, lim: IoLimits, file: &Array[u8] = srcFile(), line: u32 = srcLine())
-      Upload {
-    if req.body.len() > 0usize {die("actorhttp: an upload's request body must be empty: its body is the Upload's sink", file, line);}
+  pub fn uploadIn(self: &, req: httpclient.Request, framing: BodyLength, body: PieceGen, lim: IoLimits,
+      file: &Array[u8] = srcFile(), line: u32 = srcLine()) actors.Awaitable[Result[BodyStream, FetchError]] {
+    if req.body.len() > 0usize {die("actorhttp: an upload's request body must be empty: its body is the generator given to upload", file, line);}
     if framing.isEmpty() {die("actorhttp: an upload's framing must be sized or unsized", file, line);}
     var r = limitedRequest(req, lim, file, line);
     let group = streamGroup(&mut r);
-    let reader = ReaderSink[Result[Option[String], FetchError]](&bodyChunk, &bodyEnd);
-    let sid = newId();
-    needRec(&lazy, id);
-    post[UploadOpenJob](UploadOpenJob(id, sid, r, reader, group, framing));
-    Upload(id, sid, UploadSink(id, sid), Atomic[u8].of(0u8))
+    var to = None[ClientActor];
+    match &ca {
+      case let &Some(a) {to = Some[ClientActor](*a);}
+      else {}
+    }
+    match to {
+      case let Some(a) {return clientUpload(&a, r, framing, body, group);}
+      else {}
+    }
+    actors.Awaitable[Result[BodyStream, FetchError]].make(
+      fn(rp: actors.ReplyOf[Result[BodyStream, FetchError]]) {
+        rp.answer(Err[BodyStream, FetchError](FetchError.cancelled()));
+      })
   }
 
   fn final(self: &uni) {

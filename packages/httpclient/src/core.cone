@@ -940,6 +940,22 @@ pub struct ClientCore {
     if following {HeadOutcome.Redirect} else {HeadOutcome.Answer}
   }
 
+  // THE SEAM TO actorhttp, NOT FOR PROGRAMS (the name is provisional): 'ask' for a request whose body the host sends as
+  // it is produced (the request's own is empty; framing says its length). It is queued as a streamed fetch, so A
+  // STREAMED BODY's rules hold: never retried, a 307 or 308 its response, a fresh HTTP/1.1 connection. The Send command
+  // carries the framing as its body; the pieces never pass the pool
+  pub fn askUpload(self: &mut, req: Request, sink: Sink, framing: BodyLength, now: Instant) FetchId {
+    let id = self.ask(req, sink, now);
+    let fi = self.fetchIndex(id);
+    if fi != noEntry {
+      // (not dispatched yet: ask only queues it, so the mode is set before any command is made of it)
+      let f = fetches.borrowMutAt(fi).unwrap();
+      f.streamed = true;
+      f.upLen = framing;
+    }
+    id
+  }
+
   // The URL fetch id is at now, after the redirects followed so far, as text (empty when it is no live fetch)
   pub fn urlOf(self: &, id: FetchId) String {
     let fi = self.fetchIndex(id);

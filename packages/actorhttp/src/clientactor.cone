@@ -183,8 +183,9 @@ pub actor trait ConnOwner {
 }
 
 // A fetch the client has taken: its reply, the request body kept (the core's Send gives only its length), the response
-// gathered by its last exchange, and the connection that exchange is on. A streamed one (stream, events) has no 'reply':
-// it is answered at its head through 'opened' or 'events', and keeps the connection that holds its body in 'holder'
+// gathered by its last exchange, and the connection that exchange is on. A streamed one (stream, events, upload) has no
+// 'reply': it is answered at its head through 'opened' or 'events', and keeps the connection that holds its body in
+// 'holder'. An upload's body generator waits here until the Send command gives it to its connection
 struct FRec is Move {
   id: httpclient.FetchId;
   reply: Option[FetchReply];
@@ -200,6 +201,7 @@ struct FRec is Move {
   events: Option[EventReply];
   own: Option[CancelGroup];     // the group the handle cancels the fetch by
   holder: Option[BodyHolder];   // set once the answer's head has come
+  up: Option[PieceGen];         // an upload's body, not yet given to a connection
 }
 
 alias FetchRecs = Dict[u64, FRec];
@@ -354,7 +356,8 @@ pub actor ClientActor is ConnOwner {
     let body = String.from(req.body.view());
     let id = core.ask(req, httpclient.Sink.Here(0u64), Instant.now());
     fetches.insert(id.number(), FRec(id, Some[FetchReply](rp), body, httpclient.Response.blank(), false, 0u32, 0u32,
-      None[WakeCell], None[CancelGroup], false, None[StreamReply], None[EventReply], None[CancelGroup], None[BodyHolder]));
+      None[WakeCell], None[CancelGroup], false, None[StreamReply], None[EventReply], None[CancelGroup], None[BodyHolder],
+      None[PieceGen]));
     self.pump();
   }
 
@@ -365,7 +368,19 @@ pub actor ClientActor is ConnOwner {
       rp.answer(Err[BodyStream, FetchError](FetchError.cancelled()));
       return;
     }
-    self.askStreamed(req, own, Some[StreamReply](rp), None[EventReply]);
+    self.askStreamed(req, own, Some[StreamReply](rp), None[EventReply], None[PieceGen], BodyLength());
+  }
+
+  // A request whose body the connection walks as the peer takes it (UPLOADS), answered at the response's head as a
+  // stream is
+  pub async fn upload(self, req: httpclient.Request, framing: BodyLength, body: PieceGen, own: CancelGroup,
+      rp: StreamReply) {
+    if programOver.load() {return;}
+    if closing {
+      rp.answer(Err[BodyStream, FetchError](FetchError.cancelled()));
+      return;
+    }
+    self.askStreamed(req, own, Some[StreamReply](rp), None[EventReply], Some[PieceGen](body), framing);
   }
 
   pub async fn streamEvents(self, req: httpclient.Request, own: CancelGroup, rp: EventReply) {
@@ -374,16 +389,19 @@ pub actor ClientActor is ConnOwner {
       rp.answer(Err[EventStream, FetchError](FetchError.cancelled()));
       return;
     }
-    self.askStreamed(req, own, None[StreamReply], Some[EventReply](rp));
+    self.askStreamed(req, own, None[StreamReply], Some[EventReply](rp), None[PieceGen], BodyLength());
   }
 
   // A streamed fetch holds the client open until it is over, so a stream outlives the last HttpClient handle
-  fn askStreamed(self, req: httpclient.Request, own: CancelGroup, opened: Option[StreamReply], events: Option[EventReply]) {
+  fn askStreamed(self, req: httpclient.Request, own: CancelGroup, opened: Option[StreamReply], events: Option[EventReply],
+      up: Option[PieceGen], framing: BodyLength) {
     let body = String.from(req.body.view());
-    let id = core.ask(req, httpclient.Sink.Here(0u64), Instant.now());
+    var id = httpclient.FetchId.none();
+    if framing.isEmpty() {id = core.ask(req, httpclient.Sink.Here(0u64), Instant.now());}
+    else {id = core.askUpload(req, httpclient.Sink.Here(0u64), framing, Instant.now());}
     refs = refs + 1u64;
     fetches.insert(id.number(), FRec(id, None[FetchReply], body, httpclient.Response.blank(), false, 0u32, 0u32,
-      None[WakeCell], None[CancelGroup], true, opened, events, Some[CancelGroup](own), None[BodyHolder]));
+      None[WakeCell], None[CancelGroup], true, opened, events, Some[CancelGroup](own), None[BodyHolder], up));
     self.pump();
   }
 
@@ -491,6 +509,7 @@ pub actor ClientActor is ConnOwner {
     var bytes = String();
     var live = false;
     var streamed = false;
+    var up = None[PieceGen];      // an upload's body goes with its one Send: such a fetch is never sent again
     let key = id.number();
     match fetches.getMut(&key) {
       case let Some(r) {
@@ -499,7 +518,10 @@ pub actor ClientActor is ConnOwner {
         r.holder = None[BodyHolder];
         streamed = r.streamed;
         live = true;
-        if !c.body.isEmpty() {bytes = String.from(r.body.view());}
+        if !c.body.isEmpty() {
+          bytes = String.from(r.body.view());
+          up <-> r.up;
+        }
       }
       else {}
     }
@@ -516,12 +538,12 @@ pub actor ClientActor is ConnOwner {
     };
     if overTcp {
       match conns.get(&pc) {
-        case let Some(a) {a.send(id, head, body, bytes, streamed);}
+        case let Some(a) {a.send(id, head, body, bytes, streamed, up);}
         else {}
       }
     } else {
       match qconns.get(&pc) {
-        case let Some(a) {a.send(id, head, body, bytes, streamed);}
+        case let Some(a) {a.send(id, head, body, bytes, streamed, up);}
         else {}
       }
     }
@@ -1235,6 +1257,60 @@ struct ClientSend is Move {
   body: BodyLength;
   bytes: String;
   streamed: bool;
+  up: Option[PieceGen];         // an upload's body
+}
+
+// The walk of an upload's body (UPLOADS, in actorhttp.cone's header). The connection actor's 'walkUp' steps the
+// generator and gives each piece to the protocol; one the protocol refuses at its watermark waits in 'held', and the walk
+// waits to be told it was taken before it steps again. The record lives in its exchange: dropped with it, or when the
+// body is given up, it cancels the walk's group and tells a waiting walk to stop
+alias RoomReply = actors.ReplyOf[bool];
+
+struct UpRec is Move {
+  group: CancelGroup;           // the walk's own, a child of the connection's
+  gen: Option[PieceGen];        // until the walk takes it
+  sized: bool;
+  length: u64;                  // a sized body's length
+  got: u64;                     // bytes the walk has been given
+  held: Deque[IoBuf];           // refused by the protocol, in order
+  ended: bool;                  // the generator ended whole: the request is finished once 'held' has gone
+  wait: Option[RoomReply];      // the walk, waiting for room
+
+  fn make(group: CancelGroup, gen: PieceGen, body: BodyLength) UpRec {
+    UpRec(group: group, gen: Some[PieceGen](gen), sized: body.isSized(), length: body.length, got: 0u64,
+      held: Deque[IoBuf](), ended: false, wait: None[RoomReply])
+  }
+
+  fn final(self: &uni) {
+    _ = group.cancel();
+    var w = None[RoomReply];
+    w <-> wait;
+    match w {
+      case let Some(rp) {rp.answer(false);}
+      else {}
+    }
+  }
+}
+
+// What the walk does after a step: step again, wait for room first, or end
+enum UpMore {
+  Go;
+  Room;
+  Stop;
+}
+
+fn uploadFailure(text: &str) httpclient.Failure {
+  httpclient.Failure.make(httpclient.Stage.Limit, 0u32, ErrorKind.Malformed, text)
+}
+
+// Why a source's Err ended the upload: its line kept
+fn sourceFailure(e: &AnyError) httpclient.Failure {
+  var line = String.from("the upload's source ended Failed: ");
+  {
+    var w = line.textOut();
+    e.toText(&uni w);
+  }
+  uploadFailure(line.view())
 }
 
 // An exchange on the connection: its response as it is gathered, and its request body still to go
@@ -1248,9 +1324,12 @@ struct XRec is Move {
   tooBig: bool;
   began: bool;
   streamed: bool;
+  isUp: bool;                   // the request body is an upload's
+  up: Option[UpRec];            // ...while it is being walked
 }
 
 alias ConnExchanges = Dict[u32, XRec];
+alias Walks = List[u32];        // streams whose upload walk is to be started
 alias Pends = Deque[ClientSend];
 
 // ---------------------------------------------------------------------------
@@ -1285,19 +1364,24 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
   protoClosed: bool;
   hard: bool;               // the client gave the connection up (a cancel on HTTP/1.1, an abort): it is reset when over
   bodies: SBodies;          // the streamed exchanges' bodies, by fetch number: they outlive the exchange (bodybuffer.cone)
+  group: CancelGroup;       // the connection's: an upload's walk is a child of it
+  walks: Walks;             // uploads begun, whose walk the actor is to start
+  readLost: Option[httpclient.Failure];  // why a socket read or send failed, said in place of the abort that followed it
 
-  fn make(client: ConnOwner, pc: u32, gen: u32, maxBody: usize, quic: bool) ClientExchanges[C] {
+  fn make(client: ConnOwner, pc: u32, gen: u32, maxBody: usize, quic: bool, group: CancelGroup) ClientExchanges[C] {
     ClientExchanges[C](client: client, pc: pc, gen: gen, maxBody: maxBody, quic: quic, exch: ConnExchanges(), bodying: List[u32](),
       pends: Pends(), recv: 0u64, lastFree: 0usize, lastTakes: true, up: false, ended: false, closing: false, told: false,
-      aborted: false, goAway: false, shutting: false, protoClosed: false, hard: false, bodies: SBodies())
+      aborted: false, goAway: false, shutting: false, protoClosed: false, hard: false, bodies: SBodies(), group: group,
+      walks: Walks(), readLost: None[httpclient.Failure])
   }
 
-  // A request on this connection: kept to begin when the protocol has room. False when the connection takes none
+  // A request on this connection: kept to begin when the protocol has room. False when the connection takes none (an
+  // upload's body is then dropped, which tells its producer)
   fn accept(self: &mut, fetch: httpclient.FetchId, head: RequestHead, body: BodyLength, bytes: String,
-      streamed: bool = false) bool {
+      streamed: bool, upBody: Option[PieceGen]) bool {
     recv = recv + 1u64;
     if ended || protoClosed {return false;}
-    pends.push(ClientSend(fetch, head, body, bytes, streamed));
+    pends.push(ClientSend(fetch, head, body, bytes, streamed, upBody));
     true
   }
 
@@ -1501,6 +1585,287 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
       }
       i = i + 1usize;
     }
+    // and the uploads' walks waiting for room
+    var streams = List[u32]();
+    var xk = exch.keys();
+    while true {
+      match xk.next() {
+        case let Some(k) {streams.push(*k);}
+        else {break;}
+      }
+    }
+    var j = 0usize;
+    while j < streams.len() {
+      let s = streams[j];
+      match exch.getMut(&s) {
+        case let Some(x) {
+          match &mut x.up {
+            case var &mut Some(u) {u.wait = None[RoomReply];}
+            else {}
+          }
+        }
+        else {}
+      }
+      j = j + 1usize;
+    }
+  }
+
+  // ---- the uploads being walked
+
+  // Whether the walk of stream's upload for fetch is still wanted
+  fn walking(self: &, stream: u32, fetch: u64) bool {
+    if ended || protoClosed {return false;}
+    match exch.get(&stream) {
+      case let Some(x) {x.fetch.number() == fetch && x.up is Some}
+      else {false}
+    }
+  }
+
+  // The generator of an upload just begun, taken by its walk
+  fn takeWalk(self: &mut, stream: u32, fetch: u64) Option[PieceGen] {
+    var g = None[PieceGen];
+    if !self.walking(stream, fetch) {return g;}
+    match exch.getMut(&stream) {
+      case let Some(x) {
+        match &mut x.up {
+          case var &mut Some(u) {g <-> u.gen;}
+          else {}
+        }
+      }
+      else {}
+    }
+    g
+  }
+
+  // The group the walk of stream's upload runs in
+  fn walkGroup(self: &, stream: u32) Option[(CancelGroup, u64)] {
+    match exch.get(&stream) {
+      case let Some(x) {
+        match &x.up {
+          case let &Some(u) {Some[(CancelGroup, u64)]((u.group, x.fetch.number()))}
+          else {None[(CancelGroup, u64)]}
+        }
+      }
+      else {None[(CancelGroup, u64)]}
+    }
+  }
+
+  // What a step of an upload's body gave. A walker whose group is cut when a step answers an Err or the end has not seen
+  // the body whole: the fetch is cancelled and the request never finished (stages' AN ERR DURING A CUT IS THE CUT)
+  fn upStep(self: &mut, cc: &mut C, stream: u32, fetch: u64, step: Option[PieceItem]) UpMore {
+    if !self.walking(stream, fetch) {return UpMore.Stop;}
+    match step {
+      case var Some(item) {
+        match item {
+          case var Ok(piece) {return self.upPiece(cc, stream, piece);}
+          case let Err(e) {
+            if walkerCut() is Some {self.upCancel(stream);}
+            else {self.upFail(cc, stream, sourceFailure(&e));}
+          }
+        }
+      }
+      case is None {
+        if walkerCut() is Some {self.upCancel(stream);}
+        else {self.upEnd(cc, stream);}
+      }
+    }
+    UpMore.Stop
+  }
+
+  // A piece of an upload: counted against a sized length, then given to the protocol
+  fn upPiece(self: &mut, cc: &mut C, stream: u32, piece: IoBuf) UpMore {
+    let n = u64.from(piece.len());
+    // an empty piece is nothing (a chunk of no bytes would end an HTTP/1.1 body)
+    if n == 0u64 {return UpMore.Go;}
+    var over = false;
+    var queued = false;
+    match exch.getMut(&stream) {
+      case let Some(x) {
+        match &mut x.up {
+          case var &mut Some(u) {
+            u.got = u.got + n;
+            over = u.sized && u.got > u.length;
+            queued = u.held.len() > 0usize;
+          }
+          else {}
+        }
+      }
+      else {}
+    }
+    if over {
+      self.upFail(cc, stream, uploadFailure("the body is longer than the length declared to upload"));
+      return UpMore.Stop;
+    }
+    // (no borrow of the exchange is held across a call into the protocol)
+    var back = None[IoBuf];
+    if queued {back = Some[IoBuf](piece);}
+    else {back = cc.sendData(stream, piece);}
+    match back {
+      case var Some(b) {
+        match exch.getMut(&stream) {
+          case let Some(x) {
+            match &mut x.up {
+              case var &mut Some(u) {u.held.push(b);}
+              else {}
+            }
+          }
+          else {}
+        }
+        // at the peer's window: no step until the protocol has taken it
+        #if #defined("MUT_UPLOAD_PAST_WINDOW") {return UpMore.Go;} #else {return UpMore.Room;}
+      }
+      else {}
+    }
+    UpMore.Go
+  }
+
+  // The generator ended: a sized body short of its length fails; else the request is whole
+  fn upEnd(self: &mut, cc: &mut C, stream: u32) {
+    var short = false;
+    var now = false;
+    match exch.getMut(&stream) {
+      case let Some(x) {
+        match &mut x.up {
+          case var &mut Some(u) {
+            short = u.sized && u.got != u.length;
+            u.ended = true;
+            now = u.held.len() == 0usize;
+          }
+          else {}
+        }
+      }
+      else {}
+    }
+    if short {
+      self.upFail(cc, stream, uploadFailure("the body is shorter than the length declared to upload"));
+    } else if now {
+      cc.finish(stream);
+      self.upDone(stream);
+    }
+  }
+
+  // The walk's record let go: its group cancelled, a walk waiting for room told to stop. It is moved out before it
+  // dies, since its finalizer and its generator's run while no borrow of the exchanges may be held
+  fn upDrop(self: &mut, stream: u32) {
+    var old = None[UpRec];
+    match exch.getMut(&stream) {
+      case let Some(x) {old <-> x.up;}
+      else {}
+    }
+  }
+
+  // The request is whole
+  fn upDone(self: &mut, stream: u32) {
+    match exch.getMut(&stream) {
+      case let Some(x) {x.finished = true;}
+      else {}
+    }
+    self.upDrop(stream);
+    dropValue(&mut bodying, stream);
+  }
+
+  // The request cannot be sent whole: its exchange is given up (an HTTP/2 or HTTP/3 stream reset, an HTTP/1.1
+  // connection closed with no last chunk) and the fetch fails
+  fn upFail(self: &mut, cc: &mut C, stream: u32, why: httpclient.Failure) {
+    var fetch = httpclient.FetchId.none();
+    match exch.get(&stream) {
+      case let Some(x) {fetch = x.fetch;}
+      else {return;}
+    }
+    exch.remove(&stream);
+    dropValue(&mut bodying, stream);
+    if !cc.isHttp2() {hard = true;}
+    cc.cancel(stream);
+    self.tellExchange(cc, fetch, 1u32, httpclient.Response.blank(), why);
+  }
+
+  // The walk was cut: the client is asked to give the fetch up, which cancels the exchange. Nothing more of the body goes
+  fn upCancel(self: &mut, stream: u32) {
+    var id = httpclient.FetchId.none();
+    match exch.get(&stream) {
+      case let Some(x) {id = x.fetch;}
+      else {return;}
+    }
+    self.upDrop(stream);
+    client.bodyDropped(pc, gen, id);
+  }
+
+  // The walk waits for the protocol to take what it holds
+  fn waitRoom(self: &mut, stream: u32, fetch: u64, rp: RoomReply) {
+    if !self.walking(stream, fetch) {
+      rp.answer(false);
+      return;
+    }
+    match exch.getMut(&stream) {
+      case let Some(x) {
+        match &mut x.up {
+          case var &mut Some(u) {
+            if u.held.len() == 0usize {rp.answer(true);}
+            else {u.wait = Some[RoomReply](rp);}
+          }
+          else {rp.answer(false);}
+        }
+      }
+      else {rp.answer(false);}
+    }
+  }
+
+  // What an upload's walk left held goes to the protocol as it takes it; the walk is told once it has all gone
+  fn pushUpload(self: &mut, cc: &mut C, stream: u32) {
+    while true {
+      var b = None[IoBuf];
+      match exch.getMut(&stream) {
+        case let Some(x) {
+          match &mut x.up {
+            case var &mut Some(u) {b = u.held.popFront();}
+            else {return;}
+          }
+        }
+        else {return;}
+      }
+      match b {
+        case var Some(piece) {
+          match cc.sendData(stream, piece) {
+            case var Some(back) {
+              match exch.getMut(&stream) {
+                case let Some(x) {
+                  match &mut x.up {
+                    case var &mut Some(u) {u.held.pushFront(back);}
+                    else {}
+                  }
+                }
+                else {}
+              }
+              return;
+            }
+            else {}
+          }
+        }
+        case is None {break;}
+      }
+    }
+    var whole = false;
+    var w = None[RoomReply];
+    match exch.getMut(&stream) {
+      case let Some(x) {
+        match &mut x.up {
+          case var &mut Some(u) {
+            whole = u.ended;
+            w <-> u.wait;
+          }
+          else {}
+        }
+      }
+      else {}
+    }
+    match w {
+      case let Some(rp) {rp.answer(true);}
+      else {}
+    }
+    if whole {
+      cc.finish(stream);
+      self.upDone(stream);
+    }
   }
 
   // A piece of a streamed exchange's body
@@ -1572,6 +1937,8 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
   fn clear(self: &mut) {
     exch.clear();
     pends.clear();
+    bodying.clear();
+    walks.clear();
   }
 
   // What happened on the connection, and what follows from it: the protocol's events taken in, each request that waits begun as
@@ -1647,10 +2014,22 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
   fn drainPends(self: &mut, cc: &mut C, now: Instant) {
     while pends.len() > 0usize && cc.room() > 0usize {
       let p = pends.popFront().unwrap();
-      let fetch, head, body, bytes, streamed = p.(fetch, head, body, bytes, streamed);
+      let fetch, head, body, bytes, streamed, upBody = p.(fetch, head, body, bytes, streamed, up);
       let hasBody = !body.isEmpty();
+      let framing = body;
       let stream = cc.request(head, body, now);
-      exch.insert(stream, XRec(fetch, httpclient.Response.blank(), bytes, 0usize, hasBody, !hasBody, false, false, streamed));
+      var rec = None[UpRec];
+      var isUp = false;
+      match upBody {
+        case var Some(g) {
+          isUp = true;
+          rec = Some[UpRec](UpRec.make(group.child(), g, framing));
+          walks.push(stream);
+        }
+        case is None {}
+      }
+      exch.insert(stream, XRec(fetch, httpclient.Response.blank(), bytes, 0usize, hasBody, !hasBody, false, false, streamed,
+        isUp, rec));
       if hasBody {bodying.push(stream);}
     }
   }
@@ -1664,12 +2043,21 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
       var done = false;
       var off = 0usize;
       var total = 0usize;
+      var isUp = false;
       match exch.get(&stream) {
         case let Some(x) {
           off = x.off;
           total = x.bytes.len();
+          isUp = x.isUp;
         }
         else {done = true;}
+      }
+      if !done && isUp {
+        // an upload's walk gives the pieces; only what was refused is pushed here. It may take itself off the list
+        let n = bodying.len();
+        self.pushUpload(cc, stream);
+        if bodying.len() == n {i = i + 1usize;}
+        continue;
       }
       if !done {
         var refused = false;
@@ -1729,6 +2117,7 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
   fn onResponse(self: &mut, stream: u32, head: ResponseHead) {
     var told = None[httpclient.Response];
     var fetch = httpclient.FetchId.none();
+    var cutUp = false;
     match exch.getMut(&stream) {
       case let Some(x) {
         let status, version, headers = head.(status, version, headers);
@@ -1736,6 +2125,11 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
         x.resp.version = version;
         x.resp.headers = headers;
         x.began = true;
+        // A response that comes before an upload is all given to the protocol ends the body: its walk is dropped
+        match &x.up {
+          case let &Some(u) {cutUp = !(u.sized && u.got == u.length && u.held.len() == 0usize);}
+          else {}
+        }
         if x.streamed {
           var r = httpclient.Response.blank();
           r.status = x.resp.status;
@@ -1747,6 +2141,7 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
       }
       else {}
     }
+    if cutUp {self.upDrop(stream);}
     match told {
       case var Some(r) {
         bodies.insert(fetch.number(), SBody.make(stream, fetch));
@@ -1797,6 +2192,9 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
   fn onEnd(self: &mut, cc: &mut C, stream: u32, trailers: HttpHeaders) {
     match exch.remove(&stream) {
       case var Some(x) {
+        // The response is whole and the request never was: HTTP/2 and 3 reset the stream (HTTP/1.1's protocol closes the
+        // connection after such an exchange)
+        if x.isUp && !x.finished && cc.isHttp2() {cc.cancel(stream);}
         if x.streamed && x.began {self.endBody(cc, stream, x.fetch.number(), trailers);}
         var resp = httpclient.Response.blank();
         resp <-> x.resp;
@@ -1849,7 +2247,37 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
   fn tell(self: &mut, clean: bool, fl: httpclient.Failure, tlsFailed: bool) {
     if told {return;}
     told = true;
-    client.connEnded(pc, gen, clean, fl, tlsFailed);
+    var why = fl;
+    var lost = None[httpclient.Failure];
+    lost <-> readLost;
+    match lost {
+      case var Some(r) {
+        // the abort that followed a failed read or send says what that said; whether the request may be sent again does
+        // not change
+        if !clean && !tlsFailed {
+          r.unsent = why.unsent;
+          r.error.noResponse = why.error.noResponse;
+          why = r;
+        }
+      }
+      case is None {}
+    }
+    client.connEnded(pc, gen, clean, why, tlsFailed);
+  }
+
+  // A socket read or send failed: kept to be said when the connection ends. A peer that resets a request still being
+  // sent is often seen by the send first
+  fn socketFailed(self: &mut, e: &IoError, sending: bool) {
+    if readLost is Some {return;}
+    var line = String.from(if sending {"a send failed: "} else {"a receive failed: "});
+    if e.kind() == IoErrorKind.ConnectionReset {
+      line.append("the connection was reset by the peer");
+    } else {
+      let words = e.describe();
+      line.append(words.view());
+    }
+    let stage = if sending {httpclient.Stage.Write} else {httpclient.Stage.Read};
+    readLost = Some[httpclient.Failure](httpclient.Failure.make(stage, e.code, ErrorKind.Closed, line.view()));
   }
 }
 
@@ -1882,7 +2310,7 @@ pub actor ClientConnActor is BodyHolder {
     let now = Instant.now();
     *self = Self(args: args, addrs: addrs, host: host, secure: secure, group: group,
       cc: httpconn.ClientConn.make(args.conn, None[Uni[httpconn.Layer]], now),
-      ex: ClientExchanges[httpconn.ClientConn].make(client, pc, gen, args.maxBody, false), sock: aio.Socket.none(),
+      ex: ClientExchanges[httpconn.ClientConn].make(client, pc, gen, args.maxBody, false, group), sock: aio.Socket.none(),
       tm: actors.Timer.make(), connected: false, reading: false, writing: false, calling: false, closeStarted: false,
       atOnce: false, writeBy: now, guard: ClientGuard(true), pipe: pipe, announce: announce, poked: false);
     selfactor.begin();
@@ -2015,10 +2443,51 @@ pub actor ClientConnActor is BodyHolder {
 
   // A request on this connection: begun now if the protocol has room, else when it has
   pub async fn send(self, fetch: httpclient.FetchId, head: RequestHead, body: BodyLength, bytes: String,
-      streamed: bool = false) {
-    if !ex.accept(fetch, head, body, bytes, streamed) {return;}
+      streamed: bool = false, upBody: Option[PieceGen] = None[PieceGen]) {
+    if !ex.accept(fetch, head, body, bytes, streamed, upBody) {return;}
     self.turn();
   }
+
+  // ---- uploads: each body walked by a behaviour of its own, in its exchange's group (ClientExchanges, UpRec)
+
+  fn startWalks(self) {
+    while ex.walks.len() > 0usize {
+      let at: u32 = ex.walks.remove(0usize);
+      match ex.walkGroup(at) {
+        case let Some(w) {
+          let g, fetch = w;
+          let me = selfactor;
+          actors.withGroup(&g, fn() [me, at, fetch] {me.walkUp(at, fetch);});
+        }
+        else {}
+      }
+    }
+  }
+
+  // Steps an upload's body, one step at a time; what a step gave goes to the protocol, and the next step waits while the
+  // protocol is at its watermark. The bytes are written in a turn of the connection's own group ('poke')
+  pub async fn walkUp(self, stream: u32, fetch: u64) {
+    var got = ex.takeWalk(stream, fetch);
+    match got {
+      case var Some(g) {
+        var body = g;
+        while true {
+          let step = await body.next(None[IoBuf]);
+          let more = ex.upStep(&mut cc, stream, fetch, step);
+          self.poke();
+          if more is Stop {break;}
+          if more is Room {
+            let me = selfactor;
+            let on = await actors.Awaitable[bool].make(fn(rp: RoomReply) [me, stream, fetch] {me.upRoom(stream, fetch, rp);});
+            if !on {break;}
+          }
+        }
+      }
+      case is None {}
+    }
+  }
+
+  async fn upRoom(self, stream: u32, fetch: u64, rp: RoomReply) {ex.waitRoom(stream, fetch, rp);}
 
   // A fetch's request given up: an HTTP/2 stream is reset, an HTTP/1.1 connection aborted
   pub async fn cancel(self, fetch: httpclient.FetchId) {
@@ -2088,7 +2557,11 @@ pub actor ClientConnActor is BodyHolder {
     reading = false;
     match r {
       case let Ok(b) {cc.wireIn(b, Instant.now());}
-      case let Err(e) {cc.abort();}
+      case let Err(e) {
+        // kept to be said, where it is the read that failed and not the connection's own end of it
+        if !e.isCancelled() && !ex.closing && !ex.aborted && cc.failureOf() is None {ex.socketFailed(&e, false);}
+        cc.abort();
+      }
     }
     self.turn();
   }
@@ -2112,7 +2585,10 @@ pub actor ClientConnActor is BodyHolder {
       else {
         let r = await sock.writeIn(c, IoLimits.within(group));
         match r {
-          case let Err(e) {sent = false;}
+          case let Err(e) {
+            sent = false;
+            if !e.isCancelled() && !ex.closing && !ex.aborted && cc.failureOf() is None {ex.socketFailed(&e, true);}
+          }
           else {}
         }
       }
@@ -2159,6 +2635,7 @@ pub actor ClientConnActor is BodyHolder {
     }
     ex.report(&cc);
     self.kick(now);
+    self.startWalks();
   }
 
   // The socket closed abortively, every operation on it ended; the client is told if it has not been

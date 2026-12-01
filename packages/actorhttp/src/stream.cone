@@ -327,6 +327,26 @@ fn clientStream(ca: &ClientActor, req: httpclient.Request, group: CancelGroup)
     })
 }
 
+// An upload not yet started: its request and its body, which the awaitable's closure cannot move
+struct UpAsk is Move {
+  req: httpclient.Request;
+  body: PieceGen;
+}
+
+// An upload never started (the awaitable not awaited) drops its body, which tells its producer
+fn clientUpload(ca: &ClientActor, req: httpclient.Request, framing: BodyLength, body: PieceGen, group: CancelGroup)
+    actors.Awaitable[Result[BodyStream, FetchError]] {
+  let a = *ca;
+  let cell = Arc[Mutex, Option[UpAsk]](Some[UpAsk](UpAsk(req, body)));
+  actors.Awaitable[Result[BodyStream, FetchError]].make(
+    fn(rp: StreamReply) [a, cell, framing, group] {
+      let slot = &mut *cell;
+      let ask = slot.take().unwrap();
+      let r, g = ask.(req, body);
+      a.upload(r, framing, g, group, rp);
+    })
+}
+
 fn clientEvents(ca: &ClientActor, req: httpclient.Request, group: CancelGroup)
     actors.Awaitable[Result[EventStream, FetchError]] {
   let a = *ca;
