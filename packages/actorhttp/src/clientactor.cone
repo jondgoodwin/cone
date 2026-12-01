@@ -261,12 +261,26 @@ alias AddrCache = Dict[String, Addrs];
 alias ConnActors = Dict[u32, ClientConnActor];
 alias QuicActors = Dict[u32, ClientQuicActor];
 
+// A connection waiting to be dialled until the connections closed to make room are gone
+struct HeldDial is Move {
+  pc: u32;
+  gen: u32;
+  host: String;
+  port: u16;
+  secure: bool;
+}
+
+alias HeldDials = List[HeldDial];
+alias ClosingConns = List[u32];          // pooled connection numbers
+
 pub actor ClientActor is ConnOwner {
   args: Arc[imm, ClientArgs];
   core: httpclient.ClientCore;
   facts: Facts;
   fetches: FetchRecs;
   conns: ConnActors;
+  makingRoom: ClosingConns;     // TCP connections closed to make room, not yet gone
+  held: HeldDials;              // dials waiting for them
   qconns: QuicActors;           // the HTTP/3 connections (the pooled connection numbers are one set: a number is in one of the two)
   addrs: AddrCache;
   dls: PriorityQueue[i64, httpclient.FetchId];   // each fetch's deadline in Instant nanos (an entry for an answered fetch is let go when due)
@@ -290,7 +304,7 @@ pub actor ClientActor is ConnOwner {
     let h3on = h3 is Some;
     let args = Arc[imm, ClientArgs](ClientArgs(conn, tlsc, tlsFail, maxBody, h3));
     *self = Self(args: args, core: httpclient.ClientCore.make(limits, maxOrigins, h3on), facts: Facts(CStates()),
-      fetches: FetchRecs(), conns: ConnActors(), qconns: QuicActors(), addrs: AddrCache(),
+      fetches: FetchRecs(), conns: ConnActors(), makingRoom: ClosingConns(), held: HeldDials(), qconns: QuicActors(), addrs: AddrCache(),
       dls: PriorityQueue[i64, httpclient.FetchId](), tm: actors.Timer.make(), group: CancelGroup.make(), refs: 1u64,
       closing: false, rid: newId(), guard: ClientGuard(false), targets: targets);
     let myId = self.rid;
@@ -344,7 +358,14 @@ pub actor ClientActor is ConnOwner {
       self.openH3(c);
     } else if k == httpclient.CommandKind.Close {
       match conns.get(&c.pc) {
-        case let Some(a) {a.shutdown();}
+        case let Some(a) {
+          if c.room {
+            makingRoom.push(c.pc);
+            a.makeRoom();
+          } else {
+            a.shutdown();
+          }
+        }
         else {}
       }
       match qconns.get(&c.pc) {
@@ -578,7 +599,26 @@ pub actor ClientActor is ConnOwner {
     let gen = c.gen;
     let port = c.port;
     let host = c.(host);
+    if makingRoom.len() > 0usize {
+      held.push(HeldDial(pc, gen, host, port, secure));
+      return;
+    }
     selfactor.dial(pc, gen, host, port, secure);
+  }
+
+  // Connection pc is gone: if it was the last of those closed to make room, what waited for them is dialled
+  fn roomMade(self, pc: u32) {
+    var i = 0usize;
+    while i < makingRoom.len() && *makingRoom[i] != pc {i = i + 1usize;}
+    if i == makingRoom.len() {return;}
+    let gone = makingRoom.swapRemove(i);
+    if makingRoom.len() > 0usize || closing {return;}
+    var waiting = HeldDials();
+    waiting <-> held;
+    each d in waiting.drain() {
+      let pc, gen, host, port, secure = d.(pc, gen, host, port, secure);
+      selfactor.dial(pc, gen, host, port, secure);
+    }
   }
 
   // The connection's address: the next of its name's, the name looked up when it is not kept. The actor is made with every
@@ -917,6 +957,7 @@ pub actor ClientActor is ConnOwner {
     facts.states.remove(&pc);
     conns.remove(&pc);
     qconns.remove(&pc);
+    self.roomMade(pc);
     var e = httpclient.PoolEvent.make(httpclient.PoolEventKind.Closed);
     e.pc = pc;
     e.clean = clean;
@@ -1361,6 +1402,7 @@ pub actor ClientConnActor {
   writing: bool;
   calling: bool;            // the layer's pool job is out
   closeStarted: bool;
+  atOnce: bool;             // closed to make room: no half-close and no linger, the socket dropped once what is to be written is
   writeBy: Instant;
   guard: ClientGuard;
   pipe: Option[TestPipe];   // the test seam's in-memory wire, in place of the socket
@@ -1374,7 +1416,7 @@ pub actor ClientConnActor {
       cc: httpconn.ClientConn.make(args.conn, None[Uni[httpconn.Layer]], now),
       ex: ClientExchanges[httpconn.ClientConn].make(client, pc, gen, args.maxBody, false), sock: aio.Socket.none(),
       tm: actors.Timer.make(), connected: false, reading: false, writing: false, calling: false, closeStarted: false,
-      writeBy: now, guard: ClientGuard(true), pipe: pipe, announce: announce);
+      atOnce: false, writeBy: now, guard: ClientGuard(true), pipe: pipe, announce: announce);
     selfactor.begin();
   }
 
@@ -1457,6 +1499,15 @@ pub actor ClientConnActor {
   // Close politely once what is under way is done
   pub async fn shutdown(self) {
     if ex.ended {return;}
+    ex.shutdown(&mut cc);
+    self.turn();
+  }
+
+  // An idle connection closed to make room: what the protocol and its layer still say is written, then the socket is
+  // dropped, the client being told only once it is closed (a new connection waits for that)
+  pub async fn makeRoom(self) {
+    if ex.ended {return;}
+    atOnce = true;
     ex.shutdown(&mut cc);
     self.turn();
   }
@@ -1640,6 +1691,10 @@ pub actor ClientConnActor {
       self.resetNow();
       return;
     }
+    if isDone && !writing && atOnce {
+      self.finishEnd(true, httpclient.Failure.none(), false);
+      return;
+    }
     if isDone && !writing && !ex.closing {
       ex.closing = true;
       if reading {self.cancelReads();}
@@ -1681,8 +1736,11 @@ pub actor ClientConnActor {
     ex.ended = true;
     tm.stop();
     self.cancelReads();
-    var dead = aio.Socket.none();
-    dead <-> sock;
+    {
+      // Closed here, before the client hears of it
+      var dead = aio.Socket.none();
+      dead <-> sock;
+    }
     ex.clear();
     ex.tell(clean, fl, tlsFailed);
   }
