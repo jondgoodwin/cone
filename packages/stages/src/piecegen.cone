@@ -55,8 +55,13 @@
 // a deadline gives an Err, never the end, and the Err holds a cancelgroups.Cancelled: 'e.holds[Cancelled]()'
 // tells a cut from a failure, and 'e.downcastRef[Cancelled]()' gives its cause, that of the cancelled group (the
 // walker's, TimedOut for a deadline that came; Cancelled where only the stream's drop cancelled). The stages
-// after the cut pass the Err on as it is. An Err a source yields itself goes through as it said it, cut or not:
-// a source that wants its cut read as one returns, or yields the Cancelled ('actors.checkCancelled').
+// after the cut pass the Err on as it is.
+//
+// AN ERR DURING A CUT IS THE CUT. Where the group a step runs in is cut when it yields an Err (a source's own
+// I/O error from the wait the cut ended, or any failure that came meanwhile), the Err given is the Cancelled,
+// the source's line over it: 'holds[Cancelled]()' is true and 'report()' still says what the source said; the
+// source's error type and its causes are not kept. A body that ends just after its group's deadline is reported
+// as cut: the stage cannot tell whether the deadline ended it.
 //
 // A WALKER steps from a behaviour, or from the body of an async generator. The group a stream's requests are
 // sent in is a child of the group current at its first step.
@@ -93,6 +98,43 @@ fn cutOff(why: Cause) PieceItem {
   Err[IoBuf, AnyError](cutError(why))
 }
 
+// The error of a cut for the group here, which is known to be cancelled
+fn cutNow() AnyError {
+  match cutBy() {
+    case let Some(why) { cutError(why) }
+    case is None { cutError(Cause.Cancelled) }
+  }
+}
+
+// The error of a cut for 'why' that came as 'e': 'e's line over it, where that says more than the cut's own
+fn cutSaying(why: Cause, e: &AnyError) AnyError {
+  var line = String();
+  {
+    var w = line.textOut();
+    e.toText(&uni w);
+  }
+  var cut = cutError(why);
+  var own = String();
+  {
+    var w = own.textOut();
+    cut.toText(&uni w);
+  }
+  if line.view() == own.view() { cut } else { cut.addContext(line.view()) }
+}
+
+// AN ERR DURING A CUT IS THE CUT: 'item', its Err made the cut's where the group here is cut
+fn asCut(item: PieceItem) PieceItem {
+  match item {
+    case var Ok(piece) { Ok[IoBuf, AnyError](piece) }
+    case let Err(e) {
+      match cutBy() {
+        case let Some(why) { Err[IoBuf, AnyError](cutSaying(why, &e)) }
+        case is None { Err[IoBuf, AnyError](e) }
+      }
+    }
+  }
+}
+
 // ---- the actor a stage runs in ----
 
 // Holds a generator and steps it, one step at a time. The generator is out of 'src' while a step is in hand,
@@ -125,19 +167,18 @@ actor Pump {
     match mine {
       case var Some(g) {
         if actors.isCancelled() {
-          var why = Cause.Cancelled;
-          match cutBy() {
-            case let Some(c) { why = c; }
-            case is None {}
-          }
-          out = Some[PieceItem](cutOff(why));
+          out = Some[PieceItem](Err[IoBuf, AnyError](cutNow()));
         } else {
           var give = back;
           let step = await g.next(give);
           match step {
             case var Some(item) {
               if item is Ok { src = Some[PieceGen](g); }
-              out = Some[PieceItem](item);
+              #if #defined("MUT_CUT_ERR_PASSES") {
+                out = Some[PieceItem](item);
+              } #else {
+                out = Some[PieceItem](asCut(item));
+              }
             }
             case is None {
               // a body whose wait was cut may just return: that is not the end of the stream
@@ -433,6 +474,16 @@ struct Teller[Out: Sendable] is Move {
   }
 }
 
+// TEMPORARY (row 1093). The Err a digest's Future answers for the stream's Err 'e', which goes on to the walker.
+// An AnyError cannot be copied, so the two cannot both have it as received: a Cancelled is made again, with its
+// cause and the line over it; of any other error THE TYPE IS LOST, its message and causes kept as text
+fn digestError(e: &AnyError) AnyError {
+  match e.downcastRef[Cancelled]() {
+    case let Some(c) { cutSaying(c.cause, e) }
+    case is None { textCopy(e) }
+  }
+}
+
 // The pieces go on as they are, and so does the buffer handed back
 async fn walkDigest[D: Digester](var input: PieceGen, var d: D, var teller: Teller[D.Out])
     yields fn(back: Option[IoBuf]) PieceItem {
@@ -445,14 +496,15 @@ async fn walkDigest[D: Digester](var input: PieceGen, var d: D, var teller: Tell
     match step {
       case var Some(item) {
         var failed = false;
-        match &item {
+        var out = asCut(item);          // here too: the Future is told what the walker is
+        match &out {
           case let &Ok(piece) { d.feed(piece.view()); }
           case let &Err(e) {
             failed = true;
-            teller.tell(Err[D.Out, AnyError](textCopy(e)));
+            teller.tell(Err[D.Out, AnyError](digestError(e)));
           }
         }
-        yield item;
+        yield out;
         give <-> back;
         if failed { return; }
       }
@@ -472,7 +524,8 @@ async fn walkDigest[D: Digester](var input: PieceGen, var d: D, var teller: Tell
 }
 
 // The stream unchanged, and (TEMPORARY, row 1093) a Future of the digest of all of it: Err where the stream
-// failed, was cancelled or was dropped before its end. At most n ahead; fewer while the default pool is busy; a
+// failed, was cancelled or was dropped before its end. An Err that holds a Cancelled holds it in the Future's
+// answer too; any other error's type is lost there. At most n ahead; fewer while the default pool is busy; a
 // pool handed in replaces the default
 pub fn digested[D: Digester](g: PieceGen, d: D, n: usize = 2usize,
     pool: Option[ChunkPool] = None[ChunkPool]) PieceGen, actors.Future[Result[D.Out, AnyError]] {

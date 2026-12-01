@@ -8,6 +8,9 @@
 //      its wait is cancelled: the walker gets an Err holding cancelgroups.Cancelled with the group's cause, never
 //      the end; Cancelled by 'cancel()', and TimedOut when the group's deadline comes, that one with a transform
 //      stage after the cut; and a digest stage right over the source, whose digest Future answers an Err
+//   D. a source that yields an I/O error of its own when its wait is cut: the walker gets an Err holding
+//      Cancelled with the group's cause, the source's line over it, under 'ahead', under a transform stage over
+//      that, and under a digest stage, whose Future holds the Cancelled too
 //
 // Mutants, run as 'congo test piecegenorder --no-cache -D NAME':
 //   MUT_NO_DEADLINE_CUT only a group already marked cancelled counts as cut: C's deadline may end the stream whole
@@ -16,6 +19,8 @@
 //                      the generator gone and answers the end, so pieces are lost)
 //   MUT_CUT_IS_END     a body that returns on a cancel is taken at its word: C fails (the cut-off stream ends)
 //   MUT_CUT_IS_FAILURE a cut gives a message of its own in place of the Cancelled: C fails (read as a failure)
+//   MUT_CUT_ERR_PASSES the stage's actor passes on an Err yielded during a cut as it is: D fails (read as a
+//                      failure under 'ahead' and under the transform; the digest stage converts it itself)
 
 mod piecegenorder;
 
@@ -69,6 +74,24 @@ async fn quiet(closer: Closer) yields fn(back: Option[IoBuf]) PieceItem {
   match await aio.sleepIn(Duration.fromMillis(20000i64), IoLimits.within(actors.currentGroup())) {
     case is Ok { yield Ok[IoBuf, AnyError](numbered(2u64)); }
     case is Err {}
+  }
+}
+
+// As 'quiet', but the cut wait is told as an I/O error of the source's own
+async fn complaining(closer: Closer) yields fn(back: Option[IoBuf]) PieceItem {
+  yield Ok[IoBuf, AnyError](numbered(0u64));
+  yield Ok[IoBuf, AnyError](numbered(1u64));
+  match await aio.sleepIn(Duration.fromMillis(20000i64), IoLimits.within(actors.currentGroup())) {
+    case is Ok { yield Ok[IoBuf, AnyError](numbered(2u64)); }
+    case is Err { yield Err[IoBuf, AnyError](AnyError.msg("the read failed")); }
+  }
+}
+
+// Whether an Err's report says the source's line, once
+fn saysOnce(s: &Seen) bool {
+  match bytesFind(s.text.view(), "the read failed", 0usize) {
+    case let Some(at) { bytesFind(s.text.view(), "the read failed", at + 1usize) is None }
+    case is None { false }
   }
 }
 
@@ -215,13 +238,34 @@ pub struct Trailing is Transform, Sendable, Move {
   pub fn failure(self: &) Option[AnyError] { None[AnyError] }
 }
 
-// Whether a digest's Future answers an Err
+// What a digest's Future answers: 0 a digest; the cause of the Cancelled its Err holds, as 'causeNumber'; 9 an
+// Err that holds none
 actor Asks {
-  pub async fn digest(self, f: actors.Future[Result[Array[u8, 32], AnyError]], done: OneshotSender[bool]) {
+  pub async fn digest(self, f: actors.Future[Result[Array[u8, 32], AnyError]], done: OneshotSender[u64]) {
     var d = done;
     let got = await f;
-    d.send(got is Err);
+    var said = 0u64;
+    match &got {
+      case let &Ok(x) {}
+      case let &Err(e) {
+        said = 9u64;
+        match e.downcastRef[Cancelled]() {
+          case let Some(c) { said = causeNumber(c.cause); }
+          case is None {}
+        }
+      }
+    }
+    d.send(said);
   }
+}
+
+fn answered(f: actors.Future[Result[Array[u8, 32], AnyError]]) u64 {
+  var tx: OneshotSender[u64];
+  var rx: OneshotReceiver[u64];
+  tx, rx = Oneshot[u64].make();
+  let a = Asks();
+  a.digest(f, tx);
+  rx.recv() || 999u64
 }
 
 // What goes through 'withGroup' into the walker's message
@@ -295,12 +339,7 @@ fn main() i32 {
     let s = walked(body, 0u64, &whole, 0u64);
     expectUInt(s.errs, 1u64, "C: an Err from a digest stage whose source was cut");
     expectUInt(s.cut, 2u64, "C: holding Cancelled, TimedOut");
-    var tx: OneshotSender[bool];
-    var rx: OneshotReceiver[bool];
-    tx, rx = Oneshot[bool].make();
-    let a = Asks();
-    a.digest(digest, tx);
-    expect(rx.recv() || false, "C: and no digest of a cut stream");
+    expectUInt(answered(digest), 2u64, "C: and no digest of a cut stream: the Future's Err holds the Cancelled");
     actors.waitUntilIdle();
     expectUInt(closes.load(), 7u64, "C: that source was closed once");
   }
@@ -312,6 +351,39 @@ fn main() i32 {
     expectUInt(s.cut, 2u64, "C: then the cut, TimedOut");
     actors.waitUntilIdle();
     expectUInt(closes.load(), 8u64, "C: that source was closed once");
+  }
+
+  // D. an Err during a cut is the cut
+  {
+    let whole = CancelGroup.make();
+    let s = walked(ahead(Uni(complaining(Closer(closes))), 4usize), 0u64, &whole, 2u64);
+    expectUInt(s.pieces, 2u64, "D: the pieces before the cancel");
+    expectUInt(s.errs, 1u64, "D: an Err");
+    expectUInt(s.cut, 1u64, "D: the source's I/O error came out holding Cancelled, with the cause Cancelled");
+    expect(saysOnce(&s), "D: still saying what the source said");
+    expectUInt(s.ended, 1u64, "D: and nothing after it");
+    actors.waitUntilIdle();
+    expectUInt(closes.load(), 9u64, "D: the source was closed once");
+  }
+  {
+    let whole = CancelGroup.until(Instant.now() + Duration.fromMillis(500i64));
+    let body = transformed(ahead(Uni(complaining(Closer(closes))), 4usize),
+      deflate.Deflater.make(deflate.Format.Gzip, 1i32));
+    let s = walked(body, 0u64, &whole, 0u64);
+    expectUInt(s.cut, 2u64, "D: TimedOut at a deadline, through a transform stage");
+    expect(saysOnce(&s), "D: the source's line once, not once a stage");
+    actors.waitUntilIdle();
+    expectUInt(closes.load(), 10u64, "D: that source was closed once");
+  }
+  {
+    let whole = CancelGroup.until(Instant.now() + Duration.fromMillis(500i64));
+    var body, digest = digested(Uni(complaining(Closer(closes))), cryptohash.Sha256.make());
+    let s = walked(body, 0u64, &whole, 0u64);
+    expectUInt(s.cut, 2u64, "D: TimedOut through a digest stage right over the source");
+    expect(saysOnce(&s), "D: with the source's line");
+    expectUInt(answered(digest), 2u64, "D: and the digest's Future holds the Cancelled, TimedOut");
+    actors.waitUntilIdle();
+    expectUInt(closes.load(), 11u64, "D: that source was closed once");
   }
 
   finalAll();
