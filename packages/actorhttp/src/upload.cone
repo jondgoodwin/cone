@@ -267,7 +267,7 @@ pub struct Upload is Move {
       actors.Awaitable[Result[BodyStream, FetchError]] {
     if asked.load() != 0u8 {die("actorhttp: stream was asked of this upload already", file, line);}
     asked.store(1u8);
-    awaitable[UploadStreamJob, Result[BodyStream, FetchError]](UploadStreamJob(client, id))
+    uploadResponse(client, id)
   }
 
   fn final(self: &uni) {
@@ -419,10 +419,10 @@ struct UploadStreamJob {
   pub client: u64;
   pub sid: u64;
 
-  pub fn run(self, lp: &mut Loop, sv: &mut Service, rp: actors.ReplyOf[Result[BodyStream, FetchError]]) {
+  pub fn run(self, lp: &mut Loop, sv: &mut Service, rp: actors.ReplyOf[Result[UpResponse, FetchError]]) {
     let loc = upLocate(sv, client, sid);
     if loc.s as usize == 0usize {
-      rp.answer(Err[BodyStream, FetchError](FetchError.cancelled()));
+      rp.answer(Err[UpResponse, FetchError](FetchError.cancelled()));
       return;
     }
     let rec = loc.rec as &mut ClientRec;
@@ -436,7 +436,7 @@ struct UploadStreamJob {
     match err {
       case var Some(x) {
         // the fetch ended before its head: nothing more is kept
-        rp.answer(Err[BodyStream, FetchError](x));
+        rp.answer(Err[UpResponse, FetchError](x));
         freeStream(rec, usize.from(slot));
         unrefClient(rec, lp);
         return;
@@ -446,19 +446,19 @@ struct UploadStreamJob {
     match head {
       case var Some(h) {
         match upBody(rec, s, slot, h) {
-          case var Some(bs) {rp.answer(Ok[BodyStream, FetchError](bs));}
-          else {rp.answer(Err[BodyStream, FetchError](FetchError.cancelled()));}
+          case var Some(bs) {rp.answer(Ok[UpResponse, FetchError](bs));}
+          else {rp.answer(Err[UpResponse, FetchError](FetchError.cancelled()));}
         }
       }
       else {
-        s.openBody = Some[actors.ReplyOf[Result[BodyStream, FetchError]]](rp);
+        s.openBody = Some[actors.ReplyOf[Result[UpResponse, FetchError]]](rp);
       }
     }
   }
 }
 
-// The BodyStream for a head that waited: made of the record's reader and group
-fn upBody(rec: &ClientRec, s: &mut StreamRec, slot: u32, h: UpHead) Option[BodyStream] {
+// The response for a head that waited: made of the record's reader and group
+fn upBody(rec: &ClientRec, s: &mut StreamRec, slot: u32, h: UpHead) Option[UpResponse] {
   var reader = None[ReaderSink[Result[Option[String], FetchError]]];
   reader <-> s.bodyReader;
   var group = None[CancelGroup];
@@ -468,14 +468,14 @@ fn upBody(rec: &ClientRec, s: &mut StreamRec, slot: u32, h: UpHead) Option[BodyS
     case let Some(rd) {
       match group {
         case let Some(g) {
-          return Some[BodyStream](serviceBody(rd, g, status, version, headers, url, rec.id, slot, s.id));
+          return Some[UpResponse](UpResponse(status, version, headers, url, rd, g, rec.id, slot, s.id));
         }
         else {}
       }
     }
     else {}
   }
-  None[BodyStream]
+  None[UpResponse]
 }
 
 // The Upload was dropped without 'stream'
@@ -503,7 +503,7 @@ struct UploadDropJob {
     }
     match head {
       case var Some(h) {
-        // the head came: the BodyStream made and dropped unchosen, which cancels the fetch and lets go of its body
+        // the head came: the response made and dropped unwalked, which cancels the fetch and lets go of its body
         let dropped = upBody(rec, s, slot, h);
       }
       else {

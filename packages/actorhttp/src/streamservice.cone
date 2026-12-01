@@ -12,7 +12,7 @@ struct StreamRec {
   id: u64;
   fetch: httpclient.FetchId;
   // The answer to an upload's 'stream', until the head arrives
-  openBody: Option[actors.ReplyOf[Result[BodyStream, FetchError]]];
+  openBody: Option[actors.ReplyOf[Result[UpResponse, FetchError]]];
   // What the handle answered to it is made of, taken when the head arrives
   bodyReader: Option[ReaderSink[Result[Option[String], FetchError]]];
   group: Option[CancelGroup];      // cancelled when the handle is dropped
@@ -39,7 +39,7 @@ struct StreamRec {
 // one open field that answers its type
 fn openingStream(id: u64) StreamRec {
   StreamRec(used: true, id: id, fetch: httpclient.FetchId.none(),
-    openBody: None[actors.ReplyOf[Result[BodyStream, FetchError]]],
+    openBody: None[actors.ReplyOf[Result[UpResponse, FetchError]]],
     bodyReader: None[ReaderSink[Result[Option[String], FetchError]]], group: None[CancelGroup],
     status: 0u16, sink: None[ChunkSink], lend: newLend(),
     refused: false, awaiting: false, kept: None[Ending], abandoned: false, stopWhy: None[Ending],
@@ -130,8 +130,8 @@ fn onStreamEvent(rec: &mut ClientRec, lp: &mut Loop, e: httpclient.Event, sslot:
           match group {
             case let Some(g) {
               if s.openBody is Some {
-                answerKept[Result[BodyStream, FetchError]](&mut s.openBody,
-                  Ok[BodyStream, FetchError](serviceBody(rd, g, status, version, headers, url, rec.id, u32.from(sslot), s.id)));
+                answerKept[Result[UpResponse, FetchError]](&mut s.openBody,
+                  Ok[UpResponse, FetchError](UpResponse(status, version, headers, url, rd, g, rec.id, u32.from(sslot), s.id)));
               } else {
                 // an upload whose 'stream' is not asked yet: its reader and group wait with the head
                 s.bodyReader = Some[ReaderSink[Result[Option[String], FetchError]]](rd);
@@ -176,7 +176,7 @@ fn onStreamEvent(rec: &mut ClientRec, lp: &mut Loop, e: httpclient.Event, sslot:
       else {upSettle(s, false, k, e.failure.clone());}
     }
     if s.openBody is Some {
-      answerKept[Result[BodyStream, FetchError]](&mut s.openBody, Err[BodyStream, FetchError](terminalError(s, k, &e.failure)));
+      answerKept[Result[UpResponse, FetchError]](&mut s.openBody, Err[UpResponse, FetchError](terminalError(s, k, &e.failure)));
     }
     if s.up.on && !s.awaiting && !(s.sink is Some) {
       // an upload that ended before its head: 'stream' (asked now or later) is answered with the error,
