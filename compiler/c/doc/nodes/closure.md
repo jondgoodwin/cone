@@ -257,6 +257,36 @@ trait that already exists.
 The call is the ordinary virtual dispatch: `f(x)` on a callable reference reaches the
 trait's `()` (`fnCallTypeCheck`, `VirtRefTag`) through the vtable.
 
+## A literal written with `yields`: an inline generator
+
+`fn () [state] yields T { ... }` (and `yields fn(x: In) T`, and `async fn`) is a
+generator with no name. A named generator is a text rewrite in the parser
+(`parsegen.c`), but a closure's captures and state types are known only at type
+check, so the two meet in `closureBuild`:
+
+- **Parser** (`parseClosureFn`, `parseGenClosureBegin`/`Finish`): the body is
+  read with a `GenCtx` whose `some` and `none` names are NULL, so `yield e` is
+  wrapped in `Some[T](e)` and the body's end and a `return` are `None[T]`, read
+  from text. The literal keeps a `ClosureGen`: the `is` entry (`Iterator[T]`, the
+  `actors` trait of an async one, nothing for a sync two-way one), `T`, `In`,
+  `Option[T]` and `None[T]`. The signature is `next`'s: `Option[T]`, and a
+  two-way one's input as its one parameter. A parameter written in the `()` is
+  refused.
+- **Type check**: no signature is taken from where it is given. A trait wanted
+  there is left to the coercion of the struct; a callable wanted there is refused.
+  A yielded type or step input holding a borrow is refused.
+- **The struct** (`closureBuildGen`): the closure's fields, then `state'`; the
+  one method is `next(self: &mut ..)`, always `&mut`; an empty `final`; a static
+  `none'`. It is registered as a generator (`yieldGenNew`) before it is checked,
+  so a trial's copy has a record too, never generated. Its fields take private
+  names, since `Iterator`'s defaults would collide with a capture's.
+- A closure's struct follows a closure's rules for symbols and export, not a
+  named generator's (`closureOfStruct` is asked first).
+
+Borrows: a capture is a borrow the generator was given and lasts across a
+`yield`; a borrow of a state entry or a local of the body ends there
+([flow](../phases/flow.md), "A yield").
+
 ## A literal meets a trait with one required method
 
 A closure literal given where a trait is wanted fills the trait's method when the

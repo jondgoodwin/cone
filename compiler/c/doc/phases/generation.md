@@ -2120,8 +2120,10 @@ a finished generator runs no body, and the done block finalizes the parameter.
 **An async generator** (`async fn ... yields`, `GenInfo.isasync`) has a hidden last
 parameter of `next`, which only an `await` fills. No source writes it: name
 resolution appends it, a `*u8` under a name no source spells, to the `next` of the
-`actors` traits `AsyncIterator` and `AsyncTwoWayGenerator` and of every type whose
-`is` list names one, a generator's struct among them (`actorStepParmAdd`), so that
+`actors` traits `AsyncIterator` and `AsyncTwoWayGenerator` and of every type or
+trait whose `is` list leads to one (`StructNode.stepnext`), a generator's struct
+and a `yields` closure's among them (`actorStepParmAdd`), and of an instance that
+meets a conditional `is` that does (`cloneStructNode`), so that
 every implementer has the same signature and a call of any is a step
 (`awaitIsStepCall`). A hand-written one ignores it and never waits. Its `await`s
 are seams of the same state machine as its `yield`s: they share the state numbers,

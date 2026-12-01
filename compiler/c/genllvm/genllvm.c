@@ -2097,8 +2097,9 @@ static void genlImportedInstances(GenState *gen, INode *node) {
         }
         // A generator's struct is made again by every object that uses it, from
         // the text of the declaration an include file carries, so its methods
-        // are defined here whoever's module it is in (dclIsInstance)
-        if (yieldAny() && yieldGenOfStruct(node)) {
+        // are defined here whoever's module it is in (dclIsInstance). A 'yields'
+        // closure's struct is a closure's, below
+        if (yieldAny() && yieldGenOfStruct(node) && !closureOfStruct(node)) {
             genlGenericInstanceSyms(gen, node);
             genlGlobalImpl(gen, node);
             return;

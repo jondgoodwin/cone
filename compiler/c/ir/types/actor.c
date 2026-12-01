@@ -57,14 +57,22 @@ static int actorIsStepTrait(INode *dcl) {
     return mod && mod->namesym && strcmp(&mod->namesym->namestr, "actors") == 0;
 }
 
-// Does an 'is' entry, name resolved, name one of them: 'actors.AsyncIterator[T]'?
-int actorNamesStepTrait(INode *typeexp) {
+// The declaration an 'is' entry, name resolved, names, with or without
+// arguments ('actors.AsyncIterator[T]'); NULL where it names none
+INode *actorIsEntryDcl(INode *typeexp) {
     if (typeexp && typeexp->tag == FnCallTag)
         typeexp = ((FnCallNode *)typeexp)->objfn;
-    return typeexp && isNameUseNode(typeexp) && actorIsStepTrait((INode *)((NameUseNode *)typeexp)->dclnode);
+    return typeexp && isNameUseNode(typeexp) ? (INode *)((NameUseNode *)typeexp)->dclnode : NULL;
 }
 
-// Give each 'next' of the trait itself, or of a type declaring it
+// Does an 'is' entry lead to one of them: the trait itself, or a trait whose
+// own 'is' list does? The trait it names is name resolved
+int actorNamesStepTrait(INode *typeexp) {
+    INode *dcl = actorIsEntryDcl(typeexp);
+    return actorIsStepTrait(dcl) || (dcl && dcl->tag == StructTag && ((StructNode *)dcl)->stepnext);
+}
+
+// Give each 'next' of the trait itself, or of a type or trait declaring it
 // ('implements'), its wake. The methods are name resolved
 void actorStepParmAdd(StructNode *node, int implements) {
     if (!implements && !actorIsStepTrait((INode *)node))

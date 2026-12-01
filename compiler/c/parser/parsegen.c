@@ -262,6 +262,7 @@ GenCtx *parseGenBegin(ParseState *parse, FnDclNode *fn, GenSig *sig) {
     ctx->none = nametblPrivate(buf, strlen(buf));
     ctx->name = fn->namesym;
     ctx->yields = 0;
+    ctx->ytype = ctx->ytypeend = NULL;
     // A two-way generator: the body reads each input as the local the step's
     // parameter names, which 'next''s own parameter fills, at the start and
     // after every 'yield' (parseGenRefill)
@@ -313,9 +314,61 @@ INode *parseGenName(ParseState *parse, NameUseNode *use) {
     return (INode *)use;
 }
 
+// A piece of what a 'yields' closure stands for, read from text as a type or as
+// an expression: 'text' with 'T', the type it yields, put between 'before' and
+// 'after'. The compiler's own text, its diagnostics reported at 'at'
+static INode *parseGenPiece(ParseState *parse, const char *before, char *from, char *to, const char *after,
+        INode *at, int istype, Name **names) {
+    GenText g = {NULL, 0, 0};
+    genPuts(&g, before);
+    genPutn(&g, from, to - from);
+    genPuts(&g, after);
+    Lexer *gen = lexNew(g.text, lex->url);
+    trustAddRange(g.text, g.text + g.len);
+    gen->genat = at;
+    gen->gennames = names;
+    gen->ngennames = GenSlots;
+    int svinlist = parse->inlist, svinrettype = parse->inrettype;
+    parse->inlist = 0;
+    parse->inrettype = 0;
+    lexPush(gen);
+    INode *node = istype ? parseType(parse) : parseAnyExpr(parse);
+    lexPop();
+    parse->inlist = svinlist;
+    parse->inrettype = svinrettype;
+    return node;
+}
+
+// The names a closure generator's pieces spell '`#n`'
+static Name **parseGenClosureNames(GenCtx *ctx) {
+    Name **names = (Name **)memAllocBlk(GenSlots * sizeof(Name *));
+    for (uint32_t i = 0; i < GenSlots; ++i)
+        names[i] = NULL;
+    names[GenSource] = nametblPrivate("src'", 4);
+    names[GenStepIn] = ctx->stepin;
+    names[GenActorsMod] = nametblPrivate("actors.gen", 10);
+    return names;
+}
+
 INode *parseGenNone(ParseState *parse) {
-    FnCallNode *call = newFnCallNode((INode *)newNameUseNode(parse->genctx->none), 1);
+    GenCtx *ctx = parse->genctx;
+    // A closure has no struct yet to hold a function making it: 'None[T]' itself
+    if (ctx->none == NULL) {
+        INode *at = (INode *)newNilLitNode();
+        return parseGenPiece(parse, "None[", ctx->ytype, ctx->ytypeend, "]", at, 0, parseGenClosureNames(ctx));
+    }
+    FnCallNode *call = newFnCallNode((INode *)newNameUseNode(ctx->none), 1);
     return (INode *)call;
+}
+
+GenCtx *parseGenClosureBegin(ParseState *parse, GenSig *sig) {
+    GenCtx *ctx = (GenCtx *)memAllocBlk(sizeof(GenCtx));
+    memset(ctx, 0, sizeof(GenCtx));
+    ctx->stepname = sig->stepname;
+    ctx->stepin = sig->stepname ? nametblPrivate(&sig->stepname->namestr, sig->stepname->namesz) : NULL;
+    ctx->ytype = sig->ytype;
+    ctx->ytypeend = sig->ytypeend;
+    return ctx;
 }
 
 // The body is the author's: appended with the end that hands the caller None,
@@ -758,6 +811,79 @@ FnDclNode *parseGenFinish(ParseState *parse, FnDclNode *fn, GenSig *sig, GenCtx 
     return ctor;
 }
 
+// ---- A closure written with 'yields' ---------------------------------------------
+
+// 'fn () [state] yields T { ... }' is an inline generator. Its struct is the
+// closure's, made at type check where what it captures is known (closure.c), so
+// here only what that needs is made: the step's signature, the traits it
+// declares, and the 'None' its end hands the caller. 'next' takes the author's
+// body, which the end of it is appended to as a named generator's is
+struct ClosureGen *parseGenClosureFinish(ParseState *parse, ClosureNode *clo, GenSig *sig, GenCtx *ctx,
+        BlockNode *body, int isasync) {
+    INode *at = (INode *)clo;
+    ClosureGen *cg = (ClosureGen *)memAllocBlk(sizeof(ClosureGen));
+    memset(cg, 0, sizeof(ClosureGen));
+    cg->twoway = sig->stepname != NULL;
+    cg->isasync = (uint8_t)isasync;
+    Name **names = parseGenClosureNames(ctx);
+    if (sig->stepname) {
+        if (sig->stepname == selfName)
+            errorMsgNode(at, ErrorGenForm, "A two-way generator's step parameter cannot be named 'self'.");
+        INode **np;
+        uint32_t cnt;
+        for (nodesFor(clo->state, cnt, np)) {
+            if (((VarDclNode *)*np)->namesym == sig->stepname)
+                errorMsgNode(*np, ErrorDupName,
+                    "Duplicate name %s: a two-way generator's step parameter cannot be named as an entry of its state list is.",
+                    &sig->stepname->namestr);
+        }
+    }
+
+    // What it declares it is, as a named generator's struct does
+    if (isasync) {
+        if (parseActorForGenerator(parse, at, names[GenActorsMod])) {
+            GenText g = {NULL, 0, 0};
+            genPutn(&g, sig->ytype, sig->ytypeend - sig->ytype);
+            if (sig->stepname) {
+                genPuts(&g, ", ");
+                genPutn(&g, sig->steptype, sig->steptypeend - sig->steptype);
+            }
+            cg->isa = parseGenPiece(parse, sig->stepname ? "`#9`.AsyncTwoWayGenerator[" : "`#9`.AsyncIterator[",
+                g.text, g.text + g.len, "]", at, 1, names);
+        }
+    }
+    else if (!sig->stepname)
+        cg->isa = parseGenPiece(parse, "Iterator[", sig->ytype, sig->ytypeend, "]", at, 1, names);
+    cg->ytype = parseGenPiece(parse, "", sig->ytype, sig->ytypeend, "", at, 1, names);
+    cg->none = parseGenPiece(parse, "None[", sig->ytype, sig->ytypeend, "]", at, 0, names);
+    cg->nonetype = parseGenPiece(parse, "Option[", sig->ytype, sig->ytypeend, "]", at, 1, names);
+
+    // 'next(self: &mut)', or '(self: &mut, input)' of a two-way one; 'self' is put
+    // in front when the struct is made
+    clo->sig->rettype = parseGenPiece(parse, "Option[", sig->ytype, sig->ytypeend, "]", at, 1, names);
+    clo->sig->retwritten = 1;
+    if (sig->stepname) {
+        cg->steptype = parseGenPiece(parse, "", sig->steptype, sig->steptypeend, "", at, 1, names);
+        VarDclNode *in = newVarDclNode(ctx->stepin, VarDclTag, (INode *)immPerm);
+        inodeLexCopy((INode *)in, at);
+        in->vtype = parseGenPiece(parse, "", sig->steptype, sig->steptypeend, "", at, 1, names);
+        in->scope = 1;
+        in->index = 0;
+        in->flowtempflags |= VarInitialized;
+        nodesAdd(&clo->sig->parms, (INode *)in);
+    }
+
+    parseGenEnd(parse, ctx, body);
+    // A two-way generator's first input starts the body's local
+    if (ctx->stepname) {
+        VarDclNode *var = newVarDclFull(ctx->stepname, VarDclTag, unknownType, (INode *)mutPerm,
+            parseGenUse(ctx->stepin, at));
+        inodeLexCopy((INode *)var, at);
+        nodesInsert(&body->stmts, (INode *)var, 0);
+    }
+    return cg;
+}
+
 // ---- yield ----------------------------------------------------------------------
 
 
@@ -847,8 +973,21 @@ INode *parseYield(ParseState *parse) {
     if (each)
         return parseYieldEach(parse, exp, node);
     ++ctx->yields;
-    FnCallNode *some = newFnCallNode((INode *)newNameUseNode(ctx->some), 1);
-    nodesAdd(&some->args, exp);
+    FnCallNode *some;
+    if (ctx->some == NULL) {
+        // A closure's: 'Some[T](value)', with the value put where the text holds its place
+        some = (FnCallNode *)parseGenPiece(parse, "Some[", ctx->ytype, ctx->ytypeend, "](`#5`)", exp, 0,
+            parseGenClosureNames(ctx));
+        if (some == NULL || some->tag != FnCallTag || some->args == NULL || some->args->used != 1) {
+            errorUnreachable(exp, "a generator closure's 'yield' made no call of Some");
+            return (INode *)node;
+        }
+        nodesGet(some->args, 0) = exp;
+    }
+    else {
+        some = newFnCallNode((INode *)newNameUseNode(ctx->some), 1);
+        nodesAdd(&some->args, exp);
+    }
     inodeLexCopy((INode *)some, exp);
     node->exp = (INode *)some;
     if (ctx->stepname == NULL)

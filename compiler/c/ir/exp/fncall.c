@@ -4668,11 +4668,17 @@ static int fnCallClosureArgs(TypeCheckState *pstate, FnCallNode *node, FnDclNode
             Name *method = NULL;
             StructNode *filled = NULL;
             FnSigNode *sig = genericClosureSig(pstate, generic, node->args, firstparm, argi, &refperm);
+            // A generator closure's type is its own, with nothing to take from the bound,
+            // which it meets or not as any type does: only a lending parameter's borrow
+            // is made for it
+            int isgen = ((ClosureNode*)*argsp)->gen != NULL;
             // A parameter bound by a trait with one method: the literal fills that method
             if (sig == NULL) {
                 INode *traitperm;
                 StructNode *trait = genericParmTraitBound(generic, firstparm + argi, &traitperm);
-                if (trait) {
+                if (trait && isgen)
+                    refperm = traitperm;
+                else if (trait) {
                     uint32_t count;
                     sig = closureTraitSig(trait, &method, &count);
                     if (sig == NULL) {
