@@ -1011,8 +1011,9 @@ static void siCallType(FnCallNode *call, SiCtx *c) {
 // read: what is behind the reference, which has captured what the type does not show. Held is
 // anything but a parameter the caller handed in; a reference marked '+ ShapeKeeping' promises
 // for itself. The walk goes through every function the body calls and every 'final' a death in
-// it runs, whatever they are handed. Not asked: a call of a method declared to read ('self &'),
-// and a call of a function reference
+// it runs, whatever they are handed. A function whose body a generated include file leaves out is
+// asked of its record (siHeldBodiless, shapeHeldRecord). Not asked: a call of a method declared to
+// read ('self &'), and a call of a function reference
 
 typedef struct {
     FnDclNode *fn;
@@ -1028,7 +1029,31 @@ typedef struct SiHeldWalk {
     INode *site;            // the call or death found
     FnDclNode *sitefn;      // the function it is in
     int pending;            // a body the walk reaches is not type checked yet
+    FnDclNode *imported;    // the function an include file declares without its body, whose record gave 'found'
 } SiHeldWalk;
+
+// A function a generated include file declares without its body: 'extern', in a file carrying line
+// marks. Its record (FnDclNode.heldwrites) says what the held walk found in the body the package was
+// compiled with. A hand-written 'extern' has no body to read and no record, here or from source
+static int siBodiless(FnDclNode *fn) {
+    return fn != NULL && (fn->flags & FlagExtern) && fn->lexer != NULL && (fn->lexer->flags & LexLineMarks);
+}
+
+static void siHeldFound(SiHeldWalk *w, INode *site);
+
+// What the record of a bodiless function says of a call that holds the parameters 'held' (bit k),
+// which the walk would find in its body: bit 0 of the record, whatever is held, bit k+1, parameter k
+static int siRecordHits(FnDclNode *callee, uint32_t held) {
+    return (callee->heldwrites & 1) || ((callee->heldwrites >> 1) & held) != 0;
+}
+
+static void siHeldBodiless(FnDclNode *callee, uint32_t held, INode *at, SiHeldWalk *w) {
+    if (siRecordHits(callee, held)) {
+        if (!w->found)
+            w->imported = callee;
+        siHeldFound(w, at);
+    }
+}
 
 static void siHeldFound(SiHeldWalk *w, INode *site) {
     if (w->found)
@@ -1129,7 +1154,7 @@ static StructNode *siTagReceiver(INode *recv) {
 }
 
 // A call dispatched by tag may run the method of any variant: each is walked
-static void siHeldVariants(StructNode *owner, FnDclNode *meth, uint32_t held, SiHeldWalk *w) {
+static void siHeldVariants(StructNode *owner, FnDclNode *meth, uint32_t held, INode *at, SiHeldWalk *w) {
     if (owner->derived == NULL)
         return;
     INode **nodesp;
@@ -1140,9 +1165,11 @@ static void siHeldVariants(StructNode *owner, FnDclNode *meth, uint32_t held, Si
         StructNode *variant = (StructNode *)*nodesp;
         INode *binding = namespaceFind(&variant->namespace, meth->namesym);
         FnDclNode *own = binding ? iNsTypeFindVrefMethod(binding, meth, NULL) : NULL;
-        if (own && siVisible(own))
+        if (own && siBodiless(own))
+            siHeldBodiless(own, held, at, w);
+        else if (own && siVisible(own))
             siHeldAdd(w, own, held);
-        siHeldVariants(variant, meth, held, w);
+        siHeldVariants(variant, meth, held, at, w);
     }
 }
 
@@ -1168,8 +1195,9 @@ static void siHeldCall(FnCallNode *call, SiHeldWalk *w) {
             return;
         }
     }
-    // A function reference, or a callee with no body here, is asked as before, of what it is handed
-    if (callee == NULL || (tagged == NULL && !siVisible(callee)))
+    // A function reference is asked as before, of what it is handed, and a callee with no body here
+    // and no record in its include file as well
+    if (callee == NULL || (tagged == NULL && !siVisible(callee) && !siBodiless(callee)))
         return;
     uint32_t held = 0;
     for (uint32_t k = 0; k < nargs && k < 32; ++k) {
@@ -1177,7 +1205,9 @@ static void siHeldCall(FnCallNode *call, SiHeldWalk *w) {
             held |= 1u << k;
     }
     if (tagged)
-        siHeldVariants(tagged, callee, held, w);
+        siHeldVariants(tagged, callee, held, (INode *)call, w);
+    else if (siBodiless(callee))
+        siHeldBodiless(callee, held, (INode *)call, w);
     else
         siHeldAdd(w, callee, held);
 }
@@ -1193,6 +1223,8 @@ static int siHeldDeath(ShapeDeath *death, SiHeldWalk *w, INode *at) {
         else
             siHeldFound(w, at);
     }
+    else if (death->kind == DeathFinal && siBodiless(death->final))
+        siHeldBodiless(death->final, 1, at, w);
     else if (death->kind == DeathFinal && siVisible(death->final))
         siHeldAdd(w, death->final, 1);
     return w->found;
@@ -2960,6 +2992,12 @@ static void skSayHeld(FnDclNode *fn, StructNode *impl, SiHeldWalk *w, char *buf,
     char in[200] = "";
     if (w->sitefn != fn)
         snprintf(in, sizeof(in), ", in `%s`,", &w->sitefn->namesym->namestr);
+    // Found in what an include file records of a body it leaves out
+    if (w->imported) {
+        snprintf(buf, size, "%s%s runs `%s` (line %u), whose include file records that it writes through, or lets die, a virtual reference it holds that is not marked `+ ShapeKeeping`: that code is not read here, and could reshape anything it holds, which could be a collection the caller holds a borrow into",
+            who, in, &w->imported->namesym->namestr, w->site->linenbr);
+        return;
+    }
     FnCallNode *call = w->site->tag == FnCallTag && (w->site->flags & FlagVDisp) ? (FnCallNode *)w->site : NULL;
     char what[500];
     if (call) {
@@ -2975,6 +3013,34 @@ static void skSayHeld(FnDclNode *fn, StructNode *impl, SiHeldWalk *w, char *buf,
         snprintf(what, sizeof(what), "lets a virtual reference not marked `+ ShapeKeeping` die (line %u), which runs the `final` of what is behind it", w->site->linenbr);
     snprintf(buf, size, "%s%s %s: that code is not read here, and could reshape anything it holds, which could be a collection the caller holds a borrow into",
         who, in, what);
+}
+
+// What an include file records of 'fn', a function it cuts to 'extern' (incRecordHeld): does the
+// held walk find a write through, or a drop of, a virtual reference held, in its body or what it
+// runs? Bit 0: whatever the caller hands in; bit k+1: when parameter k is held. Each finding
+// depends on at most one parameter being held, so a walk with every parameter held that finds
+// nothing means no record, and one that finds something is narrowed one parameter at a time
+// (a walk with a set of parameters held finds something only if one of them alone, or none, does).
+// Parameters past the 31st fold into bit 0
+uint32_t shapeHeldRecord(FnDclNode *fn) {
+    if (!siVisible(fn) || fn->vtype == NULL || fn->vtype->tag != FnSigTag || !siBodyReady(fn))
+        return 0;
+    uint32_t nparms = ((FnSigNode *)fn->vtype)->parms->used;
+    SiHeldWalk w;
+    siHeldWalk(fn, 0xffffffffu, &w);
+    if (!w.found && !w.pending)
+        return 0;
+    // A body the walk could not read is taken as one that writes: nothing later reads it
+    uint32_t record = 0;
+    siHeldWalk(fn, 0, &w);
+    if (w.found || w.pending)
+        record |= 1;
+    for (uint32_t k = 0; k < nparms && k < 32 && !(record & 1); ++k) {
+        siHeldWalk(fn, 1u << k, &w);
+        if (w.found)
+            record |= k < 31 ? 1u << (k + 1) : 1;
+    }
+    return record;
 }
 
 // Does 'fn' (a method of 'impl', else a plain function), or what it runs, call to write
@@ -3087,6 +3153,17 @@ static int skDeathAsk(ShapeDeath *death, void *vc) {
         if (d->why)
             snprintf(d->why, d->size, "%s holds a virtual reference not marked `+ ShapeKeeping`, which dies with it and runs the `final` of what is behind it: that code is not read here, and could reshape anything it holds, which could be a collection the caller holds a borrow into",
                 d->impl && closureOfStruct((INode *)d->impl) ? "this closure" : d->impl && d->impl->namesym ? (const char *)&d->impl->namesym->namestr : "the value");
+        return 1;
+    }
+    // An imported 'final' is judged by what its include file records of it, as it is held (the
+    // dying value is its 'self')
+    if (death->kind == DeathFinal && siBodiless(fn)) {
+        if (!siRecordHits(fn, 1))
+            return 0;
+        d->answer = ShapeKeepsNo;
+        if (d->why)
+            snprintf(d->why, d->size, "`%s`'s `final` is of a package whose include file records that it writes through, or lets die, a virtual reference it holds that is not marked `+ ShapeKeeping`: that code is not read here, and could reshape anything it holds, which could be a collection the caller holds a borrow into",
+                d->impl && d->impl->namesym ? (const char *)&d->impl->namesym->namestr : "the value");
         return 1;
     }
     if (death->kind != DeathFinal || !siVisible(fn))

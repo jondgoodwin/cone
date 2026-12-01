@@ -2168,10 +2168,15 @@ view is left dangling.
   value an `init` or a type literal builds where it is used: a field, a global, a local, a call's
   result. The walk is its own, not `siAsk`'s: it follows every visible callee and every `final` a
   death runs, whatever they are handed, carrying which parameters were handed held values, and for
-  a call dispatched by tag it walks each variant's method (`siHeldVariants`). It does not ask: a
-  call of a function reference; a call, through a held virtual reference, of a method declared
-  `self: &`; or a virtual reference that is a parameter other than `self`. Tests:
-  `collection_flow_shapekeeping_held`, `collection_shapekeeping_held_success`.
+  a call dispatched by tag it walks each variant's method (`siHeldVariants`). A callee an
+  include file leaves the body out of (`siBodiless`: `extern`, in a file carrying line marks) is
+  asked of its record, `@heldwrites`, which the package's own compile wrote from the same walk
+  (`shapeHeldRecord`, [module](../nodes/module.md), "The held record"): an imported function, a
+  method, a variant's method, and a `final` that a death runs (`siHeldDeath`, `skDeathAsk`). It
+  does not ask: a call of a function reference; a call, through a held virtual reference, of a
+  method declared `self: &`; or a virtual reference that is a parameter other than `self`. Tests:
+  `collection_flow_shapekeeping_held`, `collection_shapekeeping_held_success`,
+  `collection_flow_shapekeeping_held_xpkg`, `collection_shapekeeping_held_link`.
   **What is asked of a method (`skReached`, `skCollect`)** is every type its parameters, what a
   closure captured and the globals reach by a shared mutable path: each shape-changing struct, and
   each owning reference's type (`reshapeOwnerCont`) held at a place reached that way, virtual ones
