@@ -291,6 +291,15 @@
 // body has already arrived, when it is dropped and the connection kept.
 // TRAILERS received are kept by the connection; there is no call to read them
 // yet.
+// A SHORT POOL. A client connection over TCP reads with no buffer of its own
+// (aio's READS WITH NO BUFFER), so a receive the buffer pool refuses is not a
+// failure: it waits for room, the bytes left in the socket, and the fetch's
+// deadline or cancel group ends it while it waits (tests/streamshort.cone).
+// A buffer the client needs for itself and is refused still fails the fetch,
+// Overloaded: its request body's, and those TLS and HTTP/2 take for records and
+// frames (an HTTP/2 connection begun while the pool is full ends so). HTTP/3,
+// over UDP, does not read this way, and what a fetch over it does while the
+// pool is full is not tested.
 // A BODY TO A STAGE. 'client.streamTo(request, sink)' (and 'streamToIn' with an
 // IoLimits) sends the body to a stages.ChunkSink instead: it is answered, as
 // 'stream' is, when the head arrives, with a BodyHead (status, version, headers,
@@ -518,8 +527,7 @@
 // bounds the harm, not the pile-up: nothing yet bounds what one connection may have queued, and while the pool is
 // full other buffers a connection needs (a TLS record's, an HTTP/2 or HTTP/3 frame head's) can be refused too, which ends
 // that connection. A TLS record's or an HTTP/2 frame's ends it in the turn that asked, nothing the other end sends being
-// waited for; a TLS record's is counted so. A client's request body refused so, or its TLS record's buffer, fails the
-// fetch, Overloaded.
+// waited for; a TLS record's is counted so. The client's side of a full pool is A SHORT POOL, under STREAMS.
 //
 // The queue route's waiting requests are named to the server by (connection, request) and their bytes stay in
 // the connection. Only live ones count against maxPending: a request whose peer has gone (its connection
