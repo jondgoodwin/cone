@@ -11,6 +11,15 @@
 // streamed one is; the owning actor awaits the handler in a behaviour of its own ('xServe', or 'xOffer' for the queue
 // route) and hands the value back to 'xAnswer'. Nothing here knows which version carried the request.
 //
+// A STREAMED RESPONSE BODY (the package's header). 'xAnswer' sends the head, keeps the generator in the stream's record
+// and has the owning actor walk it ('xWalk', sent in the request's cancel group, so that what the generator's steps
+// await is cancelled with the request). The walk is a loop of 'await body.next(..)' in that behaviour; each step's
+// answer comes here ('walkStep'), and the owner then moves it to the wire ('poke'). The walk carries only the stream
+// number and the request's number across its awaits, never reused for another request, and 'walkStep' looks the
+// stream up again by them: gone, the piece is dropped and the walk ends, which drops the generator. A piece the
+// protocol refuses at its write watermark waits in the record, and the walk waits ('xRoom') until 'drainHeld' has
+// handed it over; so a peer that reads slowly slows the producer.
+//
 // The Exchange's calls reach this half by message to the actor that owns it, so both actors meet ExchangeHost, the trait
 // those messages are written in. The only difference between the wires this half knows is 'quic' (the TCP responses of a
 // server that offers HTTP/3 carry its Alt-Svc).
@@ -22,6 +31,18 @@ const stStreaming = 3u32;     // the response's head is out, its body to come
 
 const noBound = 0xFFFFFFFFFFFFFFFFusize;    // a Chain with no byte limit of its own (the watermark bounds the output)
 const writePiece = 16384usize;    // the most bytes of a 'write' made into one buffer
+
+// What the walk of a streamed response body does next, as 'walkStep' says
+const walkOver = 0u32;        // the response is whole, broken or gone: the walk ends and drops the generator
+const walkAgain = 1u32;       // the protocol took the piece: step again
+const walkWait = 2u32;        // the protocol is at its write watermark: wait for room ('xRoom')
+const walkAbort = 3u32;       // HTTP/1.1: the body broke: the owner sends what is queued and closes, no last chunk
+
+// A stream whose walk holds a piece the protocol has refused
+struct HeldAt is Move {
+  stream: u32;
+  rid: u64;
+}
 
 // What an Exchange's calls go to, and what the server's queue route asks of a connection: the actor that owns the
 // connection a request came in on
@@ -47,6 +68,8 @@ actor trait ExchangeHost {
   pub async fn xServe(self, stream: u32, rid: u64, h: HttpResponder);
   pub async fn xInterim(self, stream: u32, rid: u64, head: ResponseHead);
   pub async fn xOffer(self, stream: u32, rid: u64, rp: actors.ReplyOf[Result[HttpQueuedRequest, ServerError]], to: ServerActor);
+  // The walk of a streamed response body, sent in the request's cancel group
+  pub async fn xWalk(self, stream: u32, rid: u64);
 }
 
 // A request of this connection, from its head to the end of its response
@@ -79,6 +102,10 @@ struct Strm is Move {
   group: Option[CancelGroup];  // an HttpRequest's: cancelled if the record goes before its response is whole
   waitPiece: Option[actors.ReplyOf[Result[Option[IoBuf], BodyError]]];   // the generator's one parked read
   givenOf: usize;        // a gathered body ('body') given out in pieces so far
+  walk: Option[PieceGen];    // a streamed response body, from its head until the walk takes it
+  walking: bool;             // the response's body is a generator's
+  held: Option[IoBuf];       // the walk's piece the protocol refused
+  waitRoom: Option[actors.ReplyOf[bool]];    // the walk waiting for 'held' to be taken
 }
 
 // A 'write' or a 'finish' that waits for the connection to take its bytes
@@ -108,6 +135,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
   cut: bool;                // HTTP/1.1: a response's buffer was refused and the connection aborted: the owner ends it at once
   streams: Dict[u32, Strm];
   pends: Deque[Pend];
+  full: Deque[HeldAt];      // the walks holding a refused piece, in the order refused
   h1: Option[HttpHandler];
   h1ix: usize;              // the route h1 (or h1r) was made for
   h1r: Option[HttpResponder];  // HTTP/1.1: the connection's handler that returns its response
@@ -117,7 +145,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
       altSvc: String) ServerExchanges[C] {
     ServerExchanges[C](id: id, srv: srv, args: args, peer: peer, secure: secure, quic: quic, altSvc: altSvc,
       h2Rids: Dict[u64, bool](), h2Live: 0u32, protoClosed: false, cut: false, streams: Dict[u32, Strm](), pends: Deque[Pend](),
-      h1: None[HttpHandler], h1ix: 0usize, h1r: None[HttpResponder], nextRid: 1u64)
+      full: Deque[HeldAt](), h1: None[HttpHandler], h1ix: 0usize, h1r: None[HttpResponder], nextRid: 1u64)
   }
 
   // Act on every event the protocol has and answer what can be answered (the owner then starts its wire's next read
@@ -140,6 +168,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
       }
     }
     self.drainPends(sc, host);
+    self.drainHeld(sc);
     any
   }
 
@@ -247,7 +276,8 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
     var rec = Strm(rid, stream, head, String(), stFresh, false, 0u64, false, 0u64, false, isHead, streamed, expect,
       Deque[IoBuf](), false, false, None[actors.ReplyOf[Result[Option[String], BodyError]]],
       None[actors.ReplyOf[Result[String, BodyError]]], 0usize, String(), None[ChunkSink], newLend(), noBody, old10,
-      None[CancelGroup], None[actors.ReplyOf[Result[Option[IoBuf], BodyError]]], 0usize);
+      None[CancelGroup], None[actors.ReplyOf[Result[Option[IoBuf], BodyError]]], 0usize, None[PieceGen], false,
+      None[IoBuf], None[actors.ReplyOf[bool]]);
     if !streamed && body.isSized() && body.length > u64.from(args.cfg.maxBody) {
       rec.rejected = true;
     } else if !streamed && expect {
@@ -294,15 +324,22 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
 
   // A request body over maxBody: answered 413, the rest of the body not wanted
   // (once the response has begun there is no 413 to give: a second head would corrupt it. The stream ends,
-  // h2 with RST_STREAM, HTTP/1.1 by aborting the connection, and the handler's reads get their error)
+  // h2 with RST_STREAM, HTTP/1.1 by aborting the connection, and the handler's reads get their error. A response
+  // whose body is being walked is reset with INTERNAL_ERROR: HTTP/3's stopBody stops only the reading)
   fn tooLarge(self: &mut, sc: &mut C, host: ExchangeHost, stream: u32) {
     var begun = false;
+    var walking = false;
     match streams.get(&stream) {
-      case let Some(r) {begun = r.state >= stStreaming;}
+      case let Some(r) {
+        begun = r.state >= stStreaming;
+        walking = r.walking;
+      }
       else {}
     }
     if begun {
-      if sc.isHttp2() {sc.stopBody(stream);} else {sc.abort();}
+      if !sc.isHttp2() {sc.abort();}
+      else if walking {sc.reset(stream, true);}
+      else {sc.stopBody(stream);}
       self.dropStream(sc, host, stream);
       return;
     }
@@ -537,29 +574,214 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
     }
   }
 
-  // The handler's response. A request that is gone, or answered already (a 413), drops it
+  // The handler's response. A request that is gone, or answered already (a 413), drops it. The handler counts as
+  // running (h2Live) until its response is sent here, or, for a streamed body, until the walk of it ends
   fn xAnswer(self: &mut, sc: &mut C, host: ExchangeHost, stream: u32, rid: u64, resp: HttpResponse) {
-    self.served(rid);
     var ok = false;
     match streams.get(&stream) {
       case let Some(r) {ok = r.rid == rid && r.state == stHanded;}
       else {}
     }
-    if !ok {return;}
+    if !ok {
+      self.served(rid);
+      return;
+    }
     var res = resp;
     let st = res.head.status;
     if st < 200u16 || st > 599u16 || res.head.headers.has("Content-Length") || res.head.headers.has("Transfer-Encoding") {
+      self.served(rid);
       self.answerText(sc, host, stream, 500u16, "the handler's response was not a valid one", true);
       return;
     }
     var head = ResponseHead();
     head <-> res.head;
     var data = String();
+    var pieces = None[PieceGen];
     match &mut res.body {
       case var &mut Bytes(b) {data <-> b.data;}
+      case var &mut Streamed(s) {pieces <-> s.pieces;}
       else {}
     }
-    self.xRespond(sc, host, stream, rid, head, data);
+    match pieces {
+      case var Some(g) {self.startWalk(sc, host, stream, rid, head, g);}
+      else {
+        self.served(rid);
+        self.xRespond(sc, host, stream, rid, head, data);
+      }
+    }
+  }
+
+  // ---- a streamed response body
+
+  // The head of a response whose body is 'pieces', and the walk of it begun. A HEAD, a 204 and a 304 have no body:
+  // the generator is dropped unwalked. A request that asked for '100 Continue' and has not had it gets it before the
+  // head, unless its body was given up: after the head no interim may go, and the walk may read the request's body
+  fn startWalk(self: &mut, sc: &mut C, host: ExchangeHost, stream: u32, rid: u64, head: ResponseHead,
+      pieces: PieceGen) {
+    let st = head.status;
+    var bare = st == 204u16 || st == 304u16;
+    var isHead = false;
+    var expect = false;
+    match streams.getMut(&stream) {
+      case let Some(r) {
+        isHead = r.isHead;
+        expect = r.expect && !r.discard;
+        r.expect = false;
+      }
+      else {}
+    }
+    if expect {sc.sendContinue(stream);}
+    self.fillHead(sc, host, head);
+    sc.respond(stream, if bare {BodyLength()} else {BodyLength.unsized()});
+    if bare || isHead {
+      self.served(rid);
+      self.completeStream(sc, host, stream);
+      return;
+    }
+    // (made before the record is written: 'takeHttp' made it, so this copies the handle)
+    let group = self.groupOf(stream);
+    match streams.getMut(&stream) {
+      case let Some(r) {
+        r.state = stStreaming;
+        r.walking = true;
+        r.walk = Some[PieceGen](pieces);
+      }
+      else {}
+    }
+    // MUTANT: the request's body given up as the head goes, not when the exchange ends
+    #if #defined("MUT_BODY_GIVEN_UP_AT_HEAD") {self.xBodyDrop(sc, host, stream, rid);}
+    actors.withGroup(&group, fn() [host, stream, rid] {host.xWalk(stream, rid);});
+  }
+
+  // The generator the walk is to step, or None if the request is gone
+  fn takeWalk(self: &mut, stream: u32, rid: u64) Option[PieceGen] {
+    var out = None[PieceGen];
+    match streams.getMut(&stream) {
+      case let Some(r) {
+        if r.rid == rid {out <-> r.walk;}
+      }
+      else {}
+    }
+    out
+  }
+
+  // One step's answer: the stream looked up again, the piece handed to the protocol, or the body finished or broken.
+  // 'cut': the group the walk runs in was cut when the step answered, so whatever it gave is not a whole body's
+  fn walkStep(self: &mut, sc: &mut C, host: ExchangeHost, stream: u32, rid: u64, step: Option[PieceItem], cut: bool) u32 {
+    // MUTANT: what was so before the await taken to be so after it (no second look at the stream or its group)
+    #if #defined("MUT_NO_RECHECK") {} #else {
+      if !self.live(stream, rid) {return walkOver;}
+      #if #defined("MUT_NO_CUT_CHECK") {} #else {
+        if cut {return self.breakBody(sc, host, stream);}
+      }
+    }
+    match step {
+      case var Some(item) {
+        match item {
+          case var Ok(piece) {
+            match sc.sendData(stream, piece) {
+              case var Some(back) {
+                match streams.getMut(&stream) {
+                  case let Some(r) {r.held = Some[IoBuf](back);}
+                  else {return walkOver;}
+                }
+                full.push(HeldAt(stream, rid));
+                walkWait
+              }
+              else {walkAgain}
+            }
+          }
+          case is Err {
+            // MUTANT: a body that failed finished as though whole
+            #if #defined("MUT_NO_BREAK") {
+              sc.finish(stream);
+              self.completeStream(sc, host, stream);
+              walkOver
+            } #else {
+              self.breakBody(sc, host, stream)
+            }
+          }
+        }
+      }
+      case is None {
+        sc.finish(stream);
+        self.completeStream(sc, host, stream);
+        walkOver
+      }
+    }
+  }
+
+  // A body that cannot be finished: the status has gone, so the framing is broken. HTTP/2 and 3 reset the stream
+  // (INTERNAL_ERROR); HTTP/1.1 can only close with no last chunk, which the owner does
+  fn breakBody(self: &mut, sc: &mut C, host: ExchangeHost, stream: u32) u32 {
+    if sc.isHttp2() {
+      sc.reset(stream, true);
+      self.dropStream(sc, host, stream);
+      return walkOver;
+    }
+    self.dropStream(sc, host, stream);
+    walkAbort
+  }
+
+  // The refused pieces, offered to the protocol again: a walk whose piece it takes goes on
+  fn drainHeld(self: &mut, sc: &mut C) {
+    var n = full.len();
+    while n > 0usize {
+      n = n - 1usize;
+      let at = full.popFront().unwrap();
+      var piece = None[IoBuf];
+      match streams.getMut(&at.stream) {
+        case let Some(r) {
+          if r.rid == at.rid {piece <-> r.held;}
+        }
+        else {}
+      }
+      match piece {
+        case var Some(b) {
+          match sc.sendData(at.stream, b) {
+            case var Some(back) {
+              match streams.getMut(&at.stream) {
+                case let Some(r) {r.held = Some[IoBuf](back);}
+                else {}
+              }
+              full.push(at);
+            }
+            else {
+              var rp = None[actors.ReplyOf[bool]];
+              match streams.getMut(&at.stream) {
+                case let Some(r) {rp <-> r.waitRoom;}
+                else {}
+              }
+              match rp {
+                case var Some(w) {w.answer(true);}
+                else {}
+              }
+            }
+          }
+        }
+        else {}
+      }
+    }
+  }
+
+  // The walk waits for room: answered now if its piece has been taken already (true) or the request is gone (false),
+  // else when 'drainHeld' hands the piece over or the record goes
+  fn xRoom(self: &mut, stream: u32, rid: u64, rp: actors.ReplyOf[bool]) {
+    var gone = true;
+    var held: Option[actors.ReplyOf[bool]] = Some[actors.ReplyOf[bool]](rp);
+    match streams.getMut(&stream) {
+      case let Some(r) {
+        if r.rid == rid {
+          gone = false;
+          if r.held is Some {r.waitRoom = held.take();}
+        }
+      }
+      else {}
+    }
+    match held.take() {
+      case var Some(w) {w.answer(!gone);}
+      else {}
+    }
   }
 
   // An interim response, dropped once the final head has gone
@@ -1321,6 +1543,10 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
     }
     match r.waitPiece.take() {
       case var Some(rp) {rp.answer(Err[Option[IoBuf], BodyError](BodyError.cancelled()));}
+      else {}
+    }
+    match r.waitRoom.take() {
+      case var Some(rp) {rp.answer(false);}
       else {}
     }
     match r.waitRead.take() {

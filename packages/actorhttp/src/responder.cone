@@ -166,8 +166,9 @@ pub struct HttpRequestBody is Move {
   // piece's credit as it answers the read of it, so a walker that is slow holds the peer back. The first read answers an
   // 'Expect: 100-continue'. A walker with a limit of its own counts the pieces and returns a 413; dropping the
   // generator, read or not, discards the rest. A request that is gone yields Err (BodyError.cancelled, in the item's
-  // AnyError), and so does a body given up because its exchange ended before it was read (today, when 'handle' returns).
-  // A body already taken yields Err (BodyError.taken)
+  // AnyError), and so does a body given up because its exchange ended before it was read (when 'handle' returns a
+  // whole response; a streamed one, when its last piece has gone or its stream is reset). A body already taken yields
+  // Err (BodyError.taken)
   pub fn pieces(self: &mut) HttpBodyPieces {
     let again = taken;
     taken = true;
@@ -191,15 +192,17 @@ pub struct HttpRequestBody is Move {
   }
 }
 
-// What a response's body is: nothing, or bytes. A streamed body is a third case to come
+// What a response's body is: nothing, bytes, or a generator of pieces that the connection walks
 enum HttpBody {
   struct Empty {}
   struct Bytes {data: String;}
+  struct Streamed {pieces: Option[PieceGen];}
 }
 
-// A response: its head (status 200 to 599; the framing fields are the core's to write) and its body, none or whole.
-// The head is the program's to change until the response is returned ('head.headers.add'). A handler that returns a
-// response with a status or framing field that is not allowed is answered 500 in its place.
+// A response: its head (status 200 to 599; the framing fields are the core's to write) and its body: none, whole, or a
+// generator of pieces ('stream'). The head is the program's to change until the response is returned
+// ('head.headers.add'). A handler that returns a response with a status or framing field that is not allowed is
+// answered 500 in its place, and a streamed body is then dropped unwalked.
 //
 // A HANDLER THAT RETURNS ITS RESPONSE CANNOT SEND TRAILERS YET
 pub struct HttpResponse is Move {
@@ -226,6 +229,16 @@ pub struct HttpResponse is Move {
   pub fn of(head: ResponseHead, data: String, file: &Array[u8] = srcFile(), line: u32 = srcLine()) HttpResponse {
     checkResponseHead(&head, file, line);
     let body: HttpBody = HttpBody.Bytes(data);
+    HttpResponse(head, body)
+  }
+
+  // A response whose body is 'pieces', walked by the connection after the head has gone (the package's header, A
+  // STREAMED RESPONSE BODY). The generator is a stages.PieceGen, so 'req.body.pieces()', a stage's output or an
+  // HttpClient's 'BodyStream.body' goes in as it is, and a program's own is wrapped: 'Uni(feed(source))'. It must be
+  // Sendable: one that borrows the handler's state does not compile
+  pub fn stream(head: ResponseHead, pieces: PieceGen, file: &Array[u8] = srcFile(), line: u32 = srcLine()) HttpResponse {
+    checkResponseHead(&head, file, line);
+    let body: HttpBody = HttpBody.Streamed(Some[PieceGen](pieces));
     HttpResponse(head, body)
   }
 }

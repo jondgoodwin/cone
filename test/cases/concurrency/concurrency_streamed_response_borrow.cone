@@ -1,0 +1,28 @@
+mod concurrency_streamed_response_borrow;
+
+// A streamed HTTP response's body (actorhttp, 'HttpResponse.stream') is walked
+// by the connection, after the handler has returned it, so a generator that
+// borrows the handler's state or one of its locals is refused.
+
+import actors;
+import iobuf use IoBuf;
+import collections use String, AnyError;
+import http use ResponseHead;
+import stages use PieceItem;
+import actorhttp use HttpResponder, HttpRequest, HttpResponse;
+
+async fn lines(text: &String) yields fn(back: Option[IoBuf]) PieceItem {
+  var b = IoBuf(64usize);
+  _ = b.append(text.view());
+  yield Ok[IoBuf, AnyError](b);
+}
+
+actor App is HttpResponder {
+  name: String;
+
+  pub async fn handle(self, req: HttpRequest) HttpResponse {
+    HttpResponse.stream(ResponseHead.make(200u16), Uni(lines(&name)))  //~ ErrorNotSendable "no borrow may leave its thread"
+  }
+}
+
+fn main() {}
