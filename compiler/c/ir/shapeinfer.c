@@ -2162,6 +2162,7 @@ typedef struct {
     FnDclNode *fn;
     int drops;
     int seams;
+    uint32_t globals;   // how many globals the walk could ask about where it was put off
 } SiDeferred;
 
 static SiDeferred *siQueue = NULL;
@@ -2179,6 +2180,7 @@ void shapeWalkDefer(FnDclNode *fn, int drops, int seams) {
     siQueue[siQueueUsed].fn = fn;
     siQueue[siQueueUsed].drops = drops;
     siQueue[siQueueUsed].seams = seams;
+    siQueue[siQueueUsed].globals = reshapeGlobalCount();
     ++siQueueUsed;
 }
 
@@ -2275,7 +2277,12 @@ void shapeWalkDeferred(void) {
         // Nothing is checked later: an answer not settled now is taken as yes
         flowWalkFinal = 1;
         ++fnBodyFlowing;
+        // Of the globals it would have asked about where it was put off, so the
+        // answer does not depend on when the walk is made: a library's body is
+        // not asked about the globals of the modules that import it
+        uint32_t svglobals = reshapeGlobalLimit(siQueue[i].globals);
         flowPathWalk(fn, 1, drops, seams);
+        reshapeGlobalLimit(svglobals);
         --fnBodyFlowing;
         flowWalkFinal = 0;
         if (drops)

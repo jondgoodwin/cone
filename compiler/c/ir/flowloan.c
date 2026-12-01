@@ -61,6 +61,7 @@ typedef struct {
     uint8_t nroots;    // a shape loan whose collection is function-local storage: how many of 'roots' (else 0)
     uint8_t rootsext;   // a shape loan's collection may be storage the function does not own
     uint8_t globalview; // a shape loan's collection is a 'var' global, or reached from one: any call may write it
+    uint8_t noholder;   // a call result's loan whose borrows point at what no global could hold (loanNoGlobalHolds)
     uint8_t elemview;   // a receiver's loan whose method returned an element out of the receiver's own block
                         // (loanElemViewSet): a borrow it carries is of that element, wherever else it is reached
     uint32_t roots[3];  // the local variables (walk indexes) whose storage it points into
@@ -340,6 +341,7 @@ static uint32_t loanMakeKeyed(INode *site, Place *pl, INode *perm, uint32_t key)
     loan->nroots = 0;
     loan->rootsext = 0;
     loan->globalview = 0;
+    loan->noholder = 0;
     loan->elemview = 0;
     loan->unseen = NULL;
     loan->repoint = 0;
@@ -423,6 +425,7 @@ static uint32_t loanClone(INode *site, uint32_t base) {
     loan->nroots = 0;
     loan->rootsext = 0;
     loan->globalview = 0;
+    loan->noholder = 0;
     loan->elemview = 0;
     loan->unseen = NULL;
     loan->repoint = 0;
@@ -530,6 +533,7 @@ uint32_t loanCaller(uint32_t var, uint32_t part) {
     loan->nroots = 0;
     loan->rootsext = 0;
     loan->globalview = 0;
+    loan->noholder = 0;
     loan->elemview = 0;
     loan->unseen = NULL;
     loan->way = NULL;
@@ -3297,10 +3301,15 @@ int loanShapeGlobalView(uint32_t loan) {
     if (loans[loan].globalview)
         return 1;
     // Storage the function does not own (reached through a reference a caller lent) of a type some
-    // 'var' global reaches: the reference may be that global, which a callee cannot tell
-    if (loans[loan].rootsext && reshapeMutGlobalsReach(loans[loan].shapecont))
+    // 'var' global reaches: the reference may be that global, which a callee cannot tell. Not
+    // where what the borrow points at is something no global holds (loanNoGlobalHolds)
+    if (loans[loan].rootsext && !loans[loan].noholder && reshapeMutGlobalsReach(loans[loan].shapecont))
         return 2;
     return 0;
+}
+
+void loanNoGlobalHolds(uint32_t loan, int noholder) {
+    loans[loan].noholder = (uint8_t)noholder;
 }
 
 int loanShapeRootVars(uint32_t loan, VarDclNode **out) {

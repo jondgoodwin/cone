@@ -4283,6 +4283,8 @@ struct PwUnseen {
 };
 
 #define PwReachVisits 4096
+// The struct types pwNoGlobalHolds looks into before it answers that one could
+#define PwHoldSeen 256
 
 // The lists one walk fills, kept for the next: neither is cut short, or a container past
 // the end of it would go unmarked
@@ -4937,12 +4939,83 @@ static uint32_t pwUnseenTypeConts(INode *type, PwUnseen *unseen, INode ***conts)
     return r.nconts;
 }
 
+// Could a value of 'type' hold, own or point at a value of one of the traits in 'r'? What
+// is behind a virtual reference is not known, so it could be one; as could anything past
+// the bound. Raw pointers are followed, and every reference whatever its permission
+static int pwMayHoldOfTrait(PwReach *r, INode *type, INode **seen, int *nseen) {
+    type = type ? itypeGetTypeDcl(type) : NULL;
+    if (type == NULL || type == unknownType)
+        return 1;
+    INode **nodesp;
+    uint32_t cnt;
+    switch (type->tag) {
+    case RefTag:
+    case ArrayRefTag:
+        return pwMayHoldOfTrait(r, ((RefNode *)type)->vtexp, seen, nseen);
+    case VirtRefTag:
+        return 1;
+    case PtrTag:
+        return pwMayHoldOfTrait(r, ((StarNode *)type)->vtexp, seen, nseen);
+    case ArrayTag:
+        return pwMayHoldOfTrait(r, arrayElemType(type), seen, nseen);
+    case TTupleTag:
+        for (nodesFor(((TupleNode *)type)->elems, cnt, nodesp)) {
+            if (pwMayHoldOfTrait(r, *nodesp, seen, nseen))
+                return 1;
+        }
+        return 0;
+    case StructTag: {
+        for (int i = 0; i < r->ntraits; ++i) {
+            if (pwMayBe(type, r->traits[i]))
+                return 1;
+        }
+        for (int i = 0; i < *nseen; ++i) {
+            if (seen[i] == type)
+                return 0;
+        }
+        if (*nseen >= PwHoldSeen)
+            return 1;
+        seen[(*nseen)++] = type;
+        StructNode *st = (StructNode *)type;
+        for (nodelistFor(&st->fields, cnt, nodesp)) {
+            if (pwMayHoldOfTrait(r, ((IExpNode *)*nodesp)->vtype, seen, nseen))
+                return 1;
+        }
+        if (st->derived) {
+            for (nodesFor(st->derived, cnt, nodesp)) {
+                if (pwMayHoldOfTrait(r, *nodesp, seen, nseen))
+                    return 1;
+            }
+        }
+        return 0;
+    }
+    default:
+        return 0;
+    }
+}
+
+// The borrows in 'r' point at values of traits and nothing else, and no global could hold
+// such a value: no global is another way to what is borrowed, whatever collections it
+// reaches ('&<Error' from a 'source', beside a global of Strings)
+static int pwNoGlobalHolds(PwReach *r) {
+    if (!r->any || r->anything || r->ntargets > 0 || r->ntraits == 0)
+        return 0;
+    INode *seen[PwHoldSeen];
+    int nseen = 0;
+    for (uint32_t i = 0; i < reshapeGlobalCount(); ++i) {
+        if (pwMayHoldOfTrait(r, reshapeGlobalAt(i)->vtype, seen, &nseen))
+            return 0;
+    }
+    return 1;
+}
+
 // A loan for what a call's result may borrow from the argument at 'argi', marked for 'cont'.
 // 'store' is 0 for the result, else one past the argument stored into: each has loans of its
 // own, since what each hands out may point at differs (PwUnseen). 'own' says the container is
-// what 'base' lends owns, not one past a shared owner (pwReachOwned)
+// what 'base' lends owns, not one past a shared owner (pwReachOwned). 'noholder' says no
+// global could hold what the borrow points at (pwNoGlobalHolds)
 static uint32_t pwReachLoan(FnCallNode *call, uint32_t argi, INode *cont, uint32_t base, uint32_t store,
-        int own, PathSet **result) {
+        int own, int noholder, PathSet **result) {
     INode *site = (INode *)nodesGet(call->args, argi);
     uint32_t key = pwReachContKey(cont) | ((store < 63 ? store : 63) << 22);
     uint32_t id = own ? loanMakeOwned(site, key, base) : loanMakeReach(site, key, base);
@@ -4952,6 +5025,7 @@ static uint32_t pwReachLoan(FnCallNode *call, uint32_t argi, INode *cont, uint32
             && ((NameUseNode *)call->objfn)->dclnode->tag == FnDclTag)
         loanReturnedBy(id, ((NameUseNode *)call->objfn)->namesym);
     loanShapeMark(id, cont);
+    loanNoGlobalHolds(id, noholder);
     *result = pathSetAdd(*result, id);
     if (store == 0 && pwOwnCnt < sizeof(pwOwnLoans) / sizeof(pwOwnLoans[0]))
         pwOwnLoans[pwOwnCnt++] = id;
@@ -5158,6 +5232,7 @@ static PathSet *pwReachOwned(FnCallNode *call, uint32_t argi, INode *ptype, INod
     // its own referent holds: 'nodes.push(c)', 'c' a '&mut Node' with a list of them)
     r.ownblock = 1;
     pwReachTargets(&r, wanted, 0);
+    int noholder = pwNoGlobalHolds(&r);
     INode *referent = pwReachParm(&r, ptype, 1);
     uint32_t nfound = 0;
     INode **found = (INode **)memAllocBlk((r.nconts + 1) * sizeof(INode *));
@@ -5195,10 +5270,10 @@ static PathSet *pwReachOwned(FnCallNode *call, uint32_t argi, INode *ptype, INod
                 owner = pwTraitCouldGive(trait, wanted, NULL);
             }
             if (given[k] ? owner && shared : others || owner)
-                pwReachLoan(call, argi, found[k], base, store, 1, &result);
+                pwReachLoan(call, argi, found[k], base, store, 1, noholder, &result);
         }
         if (handed && others) {
-            uint32_t id = pwReachLoan(call, argi, r.handed, base, store, 1, &result);
+            uint32_t id = pwReachLoan(call, argi, r.handed, base, store, 1, noholder, &result);
             if (id)
                 pwReachUnseen(id, &r);
         }
@@ -5229,13 +5304,14 @@ static PathSet *pwReachCaptured(FnCallNode *call, INode *wanted, PathSet *carrie
         PwReach r;
         memset(&r, 0, sizeof(r));
         pwReachTargets(&r, wanted, 0);
+        int noholder = pwNoGlobalHolds(&r);
         r.owned = 1;
         pwReachParm(&r, held, 1);
         // A reference a caller lent, captured by value, has no place here: followed as storage
         // the function does not own, which any name may change
         int own = !loanFromCaller(base);
         for (uint32_t k = 0; k < r.nconts; ++k) {
-            uint32_t id = pwReachLoan(call, 0, pwReachConts[k], base, store, own, &result);
+            uint32_t id = pwReachLoan(call, 0, pwReachConts[k], base, store, own, noholder, &result);
             if (id && !own)
                 loanReachAsAlias(id);
         }
@@ -5287,6 +5363,7 @@ static PathSet *pwReachShared(FnCallNode *call, uint32_t argi, INode *parmtype, 
         pastowner = own.nconts > 0 || own.handed != NULL;
     }
     PathSet *before = result;
+    int noholder = pwNoGlobalHolds(&r);
     INode *referent = pwReachParm(&r, ptype, seed);
     // (kept: the walk of what the argument owns, below, uses the list again)
     INode **done = (INode **)memAllocBlk((r.nconts + 1) * sizeof(INode *));
@@ -5295,7 +5372,7 @@ static PathSet *pwReachShared(FnCallNode *call, uint32_t argi, INode *parmtype, 
         INode *cont = done[k];
         if (covered && cont == referent)
             continue;
-        uint32_t id = pwReachLoan(call, argi, cont, base, store, 0, &result);
+        uint32_t id = pwReachLoan(call, argi, cont, base, store, 0, noholder, &result);
         if (id == 0)
             break;
         if (pastowner)
@@ -5307,7 +5384,7 @@ static PathSet *pwReachShared(FnCallNode *call, uint32_t argi, INode *parmtype, 
     INode *self = argi == 0 && (call->flags & FlagVDisp) ? iexpGetTypeDcl(nodesGet(call->args, 0)) : NULL;
     INode *behind = self && self->tag == VirtRefTag ? itypeGetTypeDcl(((RefNode *)self)->vtexp) : r.handed;
     if (behind) {
-        uint32_t id = pwReachLoan(call, argi, behind, base, store, 0, &result);
+        uint32_t id = pwReachLoan(call, argi, behind, base, store, 0, noholder, &result);
         if (id)
             pwReachUnseen(id, &r);
         if (id && pastowner)
