@@ -1,0 +1,83 @@
+mod corout_ends_move;
+
+// An end value that moves and has a finalizer: it dies exactly once, whether
+// the walk binds it, moves it on, drops it unbound, or leaves it unread. And an
+// ending generator held without naming its type, walked as one that is named.
+// Every value prints as it is finalized, "[drop n]"; worked out by hand.
+
+import stdio use *;
+import actors;
+
+struct Fin {
+  pub n: i64;
+  fn final(self: &uni) { print <- "[drop ", n, "]"; }
+}
+
+fn made(n: i64) yields i64 ends Fin {
+  yield n;
+  return Fin(n);
+}
+
+fn passed(n: i64) yields i64 ends Fin {
+  each x in made(n) { yield x; } else let end {
+    let Some(last) = end else { return; };
+    return last;
+  }
+}
+
+actor Run {
+  pub async fn go(self) {
+    // bound, and read: it dies with the 'else'
+    each x in made(1i64) { print <- x, " "; } else let end {
+      match end {
+        case let Some(f) { print <- "end ", f.n, " "; }
+        case is None { print <- "no end "; }
+      }
+    }
+    print <- "\n";
+    // handed on by a stage
+    each x in passed(2i64) { print <- x, " "; } else let end {
+      match end {
+        case let Some(f) { print <- "end ", f.n, " "; }
+        case is None { print <- "no end "; }
+      }
+    }
+    print <- "\n";
+    // not bound: it dies with the step that carried it
+    each x in made(3i64) { print <- x, " "; }
+    print <- "| ";
+    each x in made(4i64) { print <- x, " "; } else { print <- "ran out "; }
+    print <- "\n";
+    // a manual walk
+    var g = made(5i64);
+    var calls = 0i64;
+    while calls < 3i64 {
+      let step = g.next();
+      match step {
+        case let Yielded(v) { print <- "item ", v, "; "; }
+        case let Ended(f) { print <- "ended ", f.n, "; "; }
+        case is Stopped { print <- "stopped; "; }
+      }
+      calls = calls + 1i64;
+    }
+    print <- "\n";
+    // without naming its type
+    var boxed: Uni[actors.AsyncIteratorWithEnd[i64, u64]] = Uni(counted(2i64));
+    await each x in boxed { print <- x, " "; } else let end {
+      match end {
+        case let Some(n) { print <- "end ", n, "\n"; }
+        case is None { print <- "no end\n"; }
+      }
+    }
+  }
+}
+
+async fn counted(n: i64) yields i64 ends u64 {
+  var i = 0i64;
+  while i < n { yield i; i = i + 1i64; }
+  return 9u64;
+}
+
+fn main() {
+  Run().go();
+}
