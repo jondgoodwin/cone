@@ -1273,6 +1273,9 @@ enum { SiMemoFree, SiMemoBusy, SiMemoDone };
 static SiMemo *siMemo = NULL;
 static uint32_t siMemoCap = 0;
 static uint32_t siMemoUsed = 0;
+// Set while a walk that waited is made, under the limit of globals it had then: what is
+// worked out of a function is kept for every asker, so it is worked out of all of them
+static int siWalkLimited = 0;
 static uint32_t siDepth = 0;        // how many functions are being asked about
 static uint32_t siGuess = UINT32_MAX;   // the shallowest function a guess of 'no' was made for
 static INode *siHitNode = NULL;     // the node of the outermost function asked that made the answer yes, when it was worked out
@@ -1350,6 +1353,8 @@ static int siAsk(FnDclNode *fn, uint32_t k, int mode, INode *cont) {
     uint32_t savedGuess = siGuess;
     siGuess = UINT32_MAX;
 
+    // The answer is kept, so it is of every global, whoever asks first
+    uint32_t svglobals = siWalkLimited ? reshapeGlobalLimit(UINT32_MAX) : 0;
     SiCtx ctx;
     memset(&ctx, 0, sizeof(ctx));
     ctx.mode = base;
@@ -1387,6 +1392,8 @@ static int siAsk(FnDclNode *fn, uint32_t k, int mode, INode *cont) {
             ctx.hit = 1;
     }
     int answer = ctx.hit ? SiYes : ctx.pending ? SiPending : SiNo;
+    if (siWalkLimited)
+        reshapeGlobalLimit(svglobals);
 
     --siDepth;
     // The outermost question keeps what it found, for a message
@@ -2281,7 +2288,9 @@ void shapeWalkDeferred(void) {
         // answer does not depend on when the walk is made: a library's body is
         // not asked about the globals of the modules that import it
         uint32_t svglobals = reshapeGlobalLimit(siQueue[i].globals);
+        siWalkLimited = 1;
         flowPathWalk(fn, 1, drops, seams);
+        siWalkLimited = 0;
         reshapeGlobalLimit(svglobals);
         --fnBodyFlowing;
         flowWalkFinal = 0;
