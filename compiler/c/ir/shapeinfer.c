@@ -1009,8 +1009,8 @@ static void siCallType(FnCallNode *call, SiCtx *c) {
 // '+ ShapeKeeping' (skHeld). A body that calls a method declared to write through its 'self'
 // on a virtual reference it holds, or that lets such a reference die, runs code that is not
 // read: what is behind the reference, which has captured what the type does not show. Held is
-// anything but a parameter the caller handed in; a reference marked '+ ShapeKeeping' promises
-// for itself. The walk goes through every function the body calls and every 'final' a death in
+// anything but a parameter the walk was not told is held (every parameter of the value's method is);
+// a reference marked '+ ShapeKeeping' promises for itself. The walk goes through every function the body calls and every 'final' a death in
 // it runs, whatever they are handed. A function whose body a generated include file leaves out is
 // asked of its record (siHeldBodiless, shapeHeldRecord). Not asked: a call of a method declared to
 // read ('self &'), and a call of a function reference
@@ -3047,7 +3047,10 @@ uint32_t shapeHeldRecord(FnDclNode *fn) {
 // through, or let die, a virtual reference it holds that is not marked '+ ShapeKeeping'?
 static int skHeld(FnDclNode *fn, StructNode *impl, char *why, size_t size, int final) {
     FnSigNode *sig = (FnSigNode *)fn->vtype;
-    uint32_t held = sig->parms->used > 0 && ((VarDclNode *)nodesGet(sig->parms, 0))->namesym == selfName ? 1 : 0;
+    // What the caller hands in is as unread as what the value holds: the call is made through a
+    // '+ ShapeKeeping' reference, which promises nothing for a virtual reference given to it as an
+    // argument, so every parameter is held, and a parameter marked '+ ShapeKeeping' promises for itself
+    uint32_t held = sig->parms->used >= 32 ? 0xffffffffu : (1u << sig->parms->used) - 1;
     SiHeldWalk w;
     siHeldWalk(fn, held, &w);
     if (w.found) {
