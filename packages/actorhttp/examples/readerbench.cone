@@ -16,15 +16,15 @@
 //       swapped each round, a rest before each run.
 //   tput <pieceBytes> <MiB> <rounds> <restMs>
 //       bodybench's shape at any piece size: the server writes <MiB> in
-//       pieces of <pieceBytes>; read via stream().read() against the counting
+//       pieces of <pieceBytes>; read via stream().body stepped, against the counting
 //       sink via streamTo, alternated, order swapped, rests. TCP may join small
 //       writes, so the pieces each side saw are printed beside (bytes per piece).
 //   lat <pieceBytes> <everyMs> <pieces> <rounds> <restMs>
 //       Paced: the server stamps each piece with the steady clock and sends
 //       one every <everyMs> ms (an LLM's tokens). The delay is the stamp to the
-//       reader's read() returning the piece (read path) or to the sink's accept
-//       (sink path): the server's write, the loopback, the service thread and
-//       the hand-over, all in one process. The service thread's arrival is not
+//       reader's step returning the piece (read path) or to the sink's accept
+//       (sink path): the server's write, the loopback, the client's connection
+//       and the hand-over, all in one process. The connection's arrival is not
 //       stamped (that would change package source), so the common part is in
 //       both and the DIFFERENCE between the paths is the hop. p50 and p99.
 //   mem <r|s> <streams> <busyKiB>
@@ -373,7 +373,7 @@ actor Acceptor {
 
 // ---- the client paths ----
 
-// stream().read(): each piece a String; when 'wantLat', the delay to the piece's stamp
+// stream().body stepped: each piece an IoBuf; when 'wantLat', the delay to the piece's stamp
 actor Reader {
   client: HttpClient;
 
@@ -388,19 +388,19 @@ actor Reader {
         opened.add(1u64);
         var going = true;
         while going {
-          let n = await bs.read();
-          match n {
-            case let Ok(ok) {
-              match ok {
-                case let Some(piece) {
+          let step = await bs.body.next(None[IoBuf]);
+          match step {
+            case var Some(item) {
+              match item {
+                case var Ok(piece) {
                   if wantLat && piece.len() > 0usize { lat.push(delayOf(piece.view() as &Array[u8])); }
                   total = total + u64.from(piece.len());
                   k = k + 1u64;
                 }
-                case is None[String] {going = false;}
+                case is Err {bad = true; going = false;}
               }
             }
-            case is Err {bad = true; going = false;}
+            case is None {going = false;}
           }
         }
       }
@@ -533,18 +533,18 @@ actor EvReader {
       case let Ok(es) {
         var going = true;
         while going {
-          let n = await es.next();
-          match n {
-            case let Ok(ok) {
-              match ok {
-                case let Some(ev) {
+          let step = await es.events.next();
+          match step {
+            case var Some(item) {
+              match item {
+                case let Ok(ev) {
                   if wantLat { lat.push(delayOf(ev.data.view() as &Array[u8])); }
                   count = count + 1u64;
                 }
-                case is None[sse.Event] {going = false;}
+                case is Err {bad = true; going = false;}
               }
             }
-            case is Err {bad = true; going = false;}
+            case is None {going = false;}
           }
         }
       }
@@ -571,19 +571,19 @@ actor BodySse {
       case let Ok(bs) {
         var going = true;
         while going {
-          let n = await bs.read();
-          match n {
-            case let Ok(ok) {
-              match ok {
-                case let Some(piece) {
+          let step = await bs.body.next(None[IoBuf]);
+          match step {
+            case var Some(item) {
+              match item {
+                case var Ok(piece) {
                   var got = List[sse.Event]();
                   rd.feed(piece.view() as &Array[u8], &mut got);
                   count = count + u64.from(got.len());
                 }
-                case is None[String] {going = false;}
+                case is Err {bad = true; going = false;}
               }
             }
-            case is Err {bad = true; going = false;}
+            case is None {going = false;}
           }
         }
       }
