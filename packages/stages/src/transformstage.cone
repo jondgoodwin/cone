@@ -24,8 +24,8 @@
 // by the stages of a pipeline or the streams of a connection and bounded by a cap,
 // taken only when there is data and sized to it. The consumer gives the same
 // buffer back when it has FINISHED with the chunk: 'giveBack' IS the
-// acknowledgement "chunk n is done". A stage made without a pool has one of its
-// own. A pipeline is wired from the sink end back: each stage
+// acknowledgement "chunk n is done". A stage made without a pool draws from the
+// process's default pool (chunkpool.cone). A pipeline is wired from the sink end back: each stage
 // is made with the stage after it, and tells that stage who it is with
 // 'attach(selfactor)' in its 'init', so the consumer can give buffers back.
 // The handles that point upstream are dropped at the end of the stream (when
@@ -201,7 +201,7 @@ fn handBack(up: &Option[ChunkSource], b: IoBuf) {
 // ---- a stage that transforms: any Transform ----
 
 // A stage over a transform 't', sending its output to 'down' in chunks of up to
-// 'linkBytes', its stream's window 'linkWindow' bytes and a pool of its own. The
+// 'linkBytes', its stream's window 'linkWindow' bytes and its buffers from the default pool. The
 // transform comes in whole ('make' it first), and is the stage's from then on:
 //
 //   TransformStage[deflate.Inflater](down, deflate.Inflater.make(deflate.Format.Gzip))
@@ -225,7 +225,7 @@ pub actor TransformStage[T: Transform] is ChunkSink, ChunkSource {
   ended: bool;                // our 'end' has been sent downstream
 
   pub fn own overload init(self: &new, down: ChunkSink, t: T) {
-    *self = Self(t: t, link: ChunkWindow.own(linkWindow), down: Some[ChunkSink](down), up: None[ChunkSource],
+    *self = Self(t: t, link: ChunkWindow.make(linkWindow, defaultPool()), down: Some[ChunkSink](down), up: None[ChunkSource],
       cur: None[IoBuf], backlog: Deque[IoBuf](), waiting: false, finishing: false, dry: false,
       upEnded: false, ended: false);
     down.attach(selfactor);
