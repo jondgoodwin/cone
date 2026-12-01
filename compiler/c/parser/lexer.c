@@ -129,6 +129,7 @@ void keywordInit() {
     keyAdd("@mustUse", MustUseToken);
     keyAdd("@c", CAttrToken);
     keyAdd("@initpure", InitPureToken);
+    keyAdd("@heldwrites", HeldWritesToken);
     keyAdd("@noalias", NoAliasAttrToken);
     keyAdd("@intrinsic", IntrinsicAttrToken);
     keyAdd("@threadlocal", ThreadLocalToken);

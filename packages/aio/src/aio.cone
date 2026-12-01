@@ -753,7 +753,7 @@ import sync use Mutex, Condvar;
 import collections use List, String;
 import iobuf use IoBuf, Chain;
 import time use Instant, Duration;
-import iocore use Loop, Waker, Op, OpCore, OpRec, OpPool, Completion, Handle, SocketAddr, KeepAlive, IoError, CancelGroup, Access, Outcome, Lane, WorkFn, FileStat, forever, resolveOp, resolveWork, addressesIn, statOp, fileStatIn, answerError, threadTimes, Shared, issueDone, issuePending, issueStarted, issueNot, DatagramBatch, OpId, noSuchHandleCode, noMemoryCode, Cause;
+import iocore use Loop, Waker, Op, OpCore, OpRec, OpPool, Completion, Handle, SocketAddr, KeepAlive, IoError, CancelGroup, Access, Outcome, Lane, WorkFn, FileStat, forever, resolveOp, resolveWork, addressesIn, statOp, fileStatIn, answerError, threadTimes, Shared, issueDone, issuePending, issueStarted, issueNot, DatagramBatch, OpId, holdsOp, noSuchHandleCode, noMemoryCode, Cause;
 import path use Path;
 import process;
 import actors;
@@ -1448,7 +1448,9 @@ fn roomEndHandle(h: Handle) usize {
   roomAnswer(roomUnlink(h, 0usize, 0u64), false)
 }
 
-// A parked record's group: when it is cancelled or ends by its deadline the record, if still parked, is ended
+// A parked record's group: when it is cancelled or ends by its deadline the record, if still parked, is ended.
+// The watch outlives the record, as UdpWake's does (below): isGone asks holdsOp, and signal acts only on a
+// record found in the parked list
 struct RoomWatch is Sendable {
   at: usize;
   id: OpId;
@@ -1459,7 +1461,7 @@ struct RoomWatch is Sendable {
   }
 
   pub fn isGone(self: &) bool {
-    ((at as *OpCore) as &OpCore).id() != id
+    !holdsOp(at as *OpCore, id)
   }
 }
 
@@ -1614,7 +1616,13 @@ fn udpWatch(reg: Option[CancelGroup], core: *OpCore, id: OpId, h: Handle) {
 // A waiting record's Wakeup in its group: on the cancelling thread, under the group's lock, the record
 // is ended (iocore's endWaiting: Linux, answered here; Windows, the kernel asked to abort it, and the
 // completion answers it at the port), unless it was answered already. Sendable on trust: it names the
-// record, whose memory is the pool's for the life of the process, and the id it had
+// record, whose memory is the pool's for the life of the process, and the id it had.
+//
+// THE WATCH OUTLIVES THE RECORD, by design: a group keeps it after the operation ends, until a later watch of
+// the group asks 'isGone' and drops it. The record may by then be free, or be being filled for another
+// operation on another thread. So both of its questions go by the record's generation, loaded atomically,
+// before anything else of the record is read: isGone by holdsOp, signal by endWaiting. A record taken again
+// has a later generation, so an old watch ends nothing
 struct UdpWake is Sendable {
   at: usize;
   id: OpId;
@@ -1629,7 +1637,7 @@ struct UdpWake is Sendable {
   }
 
   pub fn isGone(self: &) bool {
-    ((at as *OpCore) as &OpCore).id() != id
+    !holdsOp(at as *OpCore, id)
   }
 }
 

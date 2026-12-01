@@ -1,0 +1,77 @@
+// Row 1124. A value whose method calls code in another package goes behind a '&<mut Run + ShapeKeeping'
+// only if what that code does with a virtual reference it holds is read, and the package's include
+// file (q.cone) has no bodies: it records what the package's own compile found in each body it leaves
+// out (an '@heldwrites' beside 'fn'), and the walk reads the record where it has no body. Each shape
+// below calls a hook held by a '&<mut Hook' field, through an imported function, method, enum
+// variant's method, 'final' run by a local's death, or 'final' run by the value's own death: each is
+// refused. The controls, 'ViaCount' and 'ViaCounter', call imported code that holds no such call (no
+// record) and pass; collection_shapekeeping_held_link runs them.
+
+mod user;
+
+import q;
+
+trait Run { pub fn run(self: &mut); }
+
+fn through(r: &<mut Run + ShapeKeeping) { r.run(); }
+
+struct ViaFn is Run {
+  h: q.Handing;
+  pub fn run(self: &mut) { q.poke(&mut h); }
+}
+
+struct ViaCount is Run {
+  h: q.Handing;
+  pub fn run(self: &mut) { q.count(&mut h); }
+}
+
+struct ViaMethod is Run {
+  p: q.Poker;
+  pub fn run(self: &mut) { p.go(); }
+}
+
+struct ViaCounter is Run {
+  c: q.Counter;
+  pub fn run(self: &mut) { c.go(); }
+}
+
+struct ViaEnum is Run {
+  s: q.State;
+  pub fn run(self: &mut) { s.step(); }
+}
+
+struct ViaFinal is Run {
+  hook: &<mut q.Hook;
+  pub fn run(self: &mut) { let c = q.Closing(hook); }
+}
+
+struct OwnDeath is Run {
+  c: q.Closing;
+  pub fn run(self: &mut) {}
+}
+
+// An imported 'init' that calls the hook it is handed (row 1105: the walk reads an init like any body)
+struct ViaInit is Run {
+  hook: &<mut q.Hook;
+  pub fn run(self: &mut) { let b = q.Built(hook); }
+}
+
+struct ViaPlain is Run {
+  hook: &<mut q.Hook;
+  pub fn run(self: &mut) { let b = q.Plain(hook); }
+}
+
+fn refused(a: &mut ViaFn, b: &mut ViaMethod, c: &mut ViaEnum, d: &mut ViaFinal, e: &mut OwnDeath, f: &mut ViaInit) {
+  through(a);   //~ ErrorNotShapeKeeping "runs `poke` (line 20), whose include file records"
+  through(b);   //~ ErrorNotShapeKeeping "runs `go` (line 30), whose include file records"
+  through(c);   //~ ErrorNotShapeKeeping "runs `step` (line 40), whose include file records"
+  through(d);   //~ ErrorNotShapeKeeping "runs `final` (line 45), whose include file records"
+  through(e);   //~ ErrorNotShapeKeeping "whose include file records that it writes through"
+  through(f);   //~ ErrorNotShapeKeeping "runs `init` (line 56), whose include file records"
+}
+
+fn passes(a: &mut ViaCount, b: &mut ViaCounter, c: &mut ViaPlain) {
+  through(a);
+  through(b);
+  through(c);
+}

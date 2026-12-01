@@ -1,0 +1,53 @@
+// A program compiled separately from the package it imports (q, compiled on its own first and linked),
+// with the include file its compile generated in place of q's source (include\q.cone, which the runner
+// requires to be what that compile generated, byte for byte). The values that call a hook they hold
+// through q's functions are refused behind a '&<mut Run + ShapeKeeping' by the record the file carries
+// (collection_flow_shapekeeping_held_xpkg); the controls here, which call nothing they hold, pass.
+//
+// Each printed value was checked by hand against q's source.
+
+mod prog;
+
+import stdio use *;
+import q;
+
+trait Run { pub fn run(self: &mut); }
+
+// Counts through q's function, which reads and writes the number the value holds
+struct ViaCount is Run {
+  h: q.Handing;
+  pub fn run(self: &mut) { q.count(&mut h); }
+}
+
+// Counts through a method of q's type
+struct ViaCounter is Run {
+  c: q.Counter;
+  pub fn run(self: &mut) { c.go(); }
+}
+
+struct Quiet is q.Hook {
+  pub fn fire(self: &mut) {}
+}
+
+fn show(label: &Array[u8], n: i64) {
+  printStr(label);
+  printStr(" = ");
+  printInt(n);
+  printStr("\n");
+}
+
+fn through(r: &<mut Run + ShapeKeeping) {
+  r.run();
+  r.run();
+}
+
+fn main() {
+  var quiet = Quiet();
+  var a = ViaCount(q.Handing(&mut quiet, 10));
+  through(&mut a);
+  show("count", a.h.n);                 // 10 + 1 + 1
+
+  var b = ViaCounter(q.Counter(5));
+  through(&mut b);
+  show("counter", b.c.n);               // 5 + 1 + 1
+}
