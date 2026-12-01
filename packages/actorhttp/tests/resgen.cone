@@ -17,10 +17,12 @@
 //   - (HTTP/2) 100 streams on one connection, one dropped while the others' walks are parked.
 // Over HTTP/1.1 the two echoes are from a raw socket written and read at once (this package's client reads nothing
 // while its own upload is backed up). And over HTTP/1.1, messages: a body piece, a small streamed response, a proxied
-// piece ('--define=SHOW_COUNTS' prints).
+// piece ('--define=SHOW_COUNTS' prints). And over HTTP/1.1, 'Expect: 100-continue': an echo gets the 100 and then its
+// body; a streamed response whose request body is never taken sends no 100.
 // Mutants, each making rows say NO: MUT_NO_RECHECK (a walk takes what was so before its await to be so after),
 // MUT_NO_ROOM_WAIT (it steps again before the protocol took the piece), MUT_NO_BREAK (a failed body finished as
-// whole), MUT_NO_CUT_CHECK (a body cut while it ends finished as whole), MUT_BODY_GIVEN_UP_AT_HEAD (echo fails).
+// whole), MUT_NO_CUT_CHECK (a body cut while it ends finished as whole), MUT_BODY_GIVEN_UP_AT_HEAD (echo fails),
+// MUT_NO_CONTINUE_AT_HEAD (the expecting echo gets no 100), MUT_CONTINUE_GIVEN_UP (the body never taken gets one).
 
 mod resgen;
 
@@ -995,6 +997,76 @@ actor Duplex {
   }
 }
 
+// ---- 'Expect: 100-continue' against a streamed response, over HTTP/1.1
+
+actor Expecting {
+  sock: aio.Socket;
+
+  // What arrives, added to 'got', until it ends with 'end' (or the connection does, or 5 s pass)
+  async fn readTo(self, got: String, end: String) String {
+    var all = String();
+    all.append(got.view());
+    while !all.view().endsWith(end.view()) {
+      var b = IoBuf(4096usize);
+      let r = await sock.readIn(b, IoLimits.until(Instant.now() + Duration.fromSeconds(5i64)));
+      match r {
+        case var Ok(x) {
+          if x.len() == 0usize {break;}
+          all.appendBytes(x.view());
+        }
+        case let Err(e) {break;}
+      }
+    }
+    all
+  }
+
+  async fn head(self, path: String) bool {
+    var req = String.from("POST ");
+    req.append(path.view());
+    req.append(" HTTP/1.1\r\nHost: localhost\r\nContent-Length: 13\r\nExpect: 100-continue\r\n\r\n");
+    var out = IoBuf(256usize);
+    _ = out.append(req.view());
+    let w = await sock.write(out);
+    true
+  }
+
+  // 'taken': the echo, whose body is sent once the 100 has come. Not taken: a streamed response from a handler that
+  // never touches the request's body, which is never sent
+  pub async fn run(self, port: u16, taken: bool, done: Sender[u64]) {
+    var s = aio.Socket.none();
+    match await aio.connect(SocketAddr.localhost(port)) {
+      case var Ok(x) {s <-> x;}
+      case let Err(e) {done.send(0u64); return;}
+    }
+    sock <-> s;
+    let sent = await self.head(String.from(if taken {"/echo"} else {"/onepiece"}));
+    if taken {
+      let first = await self.readTo(String(), String.from("\r\n\r\n"));
+      let asked = first.view().startsWith("HTTP/1.1 100 ");
+      var out = IoBuf(64usize);
+      _ = out.append("expected-body");
+      let w = await sock.write(out);
+      let got = await self.readTo(first, String.from("\r\n0\r\n\r\n"));
+      line("  expecting, echo: the 100 and then the body", asked && got.view().endsWith("expected-body\r\n0\r\n\r\n"));
+    } else {
+      // a 100 can only come before the head
+      let got = await self.readTo(String(), String.from("\r\n0\r\n\r\n"));
+      line("  expecting, a body never taken: no 100",
+        got.view().startsWith("HTTP/1.1 200") && got.view().endsWith("\r\n0\r\n\r\n"));
+    }
+    done.send(1u64);
+  }
+}
+
+fn expecting(port: u16, taken: bool, dtx: Sender[u64], drx: &mut Receiver[u64]) {
+  let e = Expecting(aio.Socket.none());
+  e.run(port, taken, dtx);
+  match drx.recvTimeout(Duration.fromSeconds(20i64)) {
+    case is Some {}
+    case is None {printStr("TIMED OUT\n"); libc.exit(1i32);}
+  }
+}
+
 fn protocol(secure: bool) {
   printStr(if secure {"HTTP/2\n"} else {"HTTP/1.1\n"});
   let certFile = certs("server.pem");
@@ -1042,6 +1114,8 @@ fn protocol(secure: bool) {
       case is Some {}
       case is None {printStr("TIMED OUT\n"); libc.exit(1i32);}
     }
+    expecting(port, true, dtx.clone(), &mut drx);
+    expecting(port, false, dtx.clone(), &mut drx);
   }
   acceptor.stop(dtx.clone());
   let x = drx.recvTimeout(Duration.fromSeconds(20i64)) || 0u64;
