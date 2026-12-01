@@ -2024,7 +2024,11 @@ walk is queued (`shapeWalkDefer`) and made at the end of type check
 (`shapeWalkDeferred`, in `doAnalysis`); a walk that cannot wait (a function
 with an `await`, a module's `init`) takes an unsettled type as shape-changing.
 A walk made later is the same walk, so nothing else about the function depends
-on when it ran.
+on when it ran. It asks about the globals it would have asked about where it was
+put off (`reshapeGlobalLimit`, the count kept in the queue), not every global of
+the build: a library's body is not asked about the globals of a module that
+imports it, however late it is walked
+(`collection_reshape_report_library_success`).
 
 **An enum** changes shape when one of its variants holds more than the fields the
 variants share (`siSumHasPayload`), whatever its methods say (those declared on it are
@@ -2236,7 +2240,13 @@ view is left dangling.
   container's type (`reshapeMutGlobalsReach`; `loanShapeGlobalView` answers 2, `ReshapeGlobalMaybe`):
   the callee cannot tell the reference from the global. `flowGateShapeAsk` sets `shapeglobal` for such
   a lend too, so the function is walked. A program with no `var` global of that type is unaffected;
-  a global whose type is not yet worked out is taken to reach it.
+  a global whose type is not yet worked out is taken to reach it. A call result's loan whose
+  borrows point at values of traits alone (`&<Error`) is no global view where no global could
+  hold such a value (`pwNoGlobalHolds`, `loanNoGlobalHolds`): a global's type is walked through
+  every field, variant, element, reference and raw pointer, and a virtual reference or an unknown
+  type in it could be anything. So core's `Error.report`, walking `self.source()` for an error
+  that holds a `String`, is not refused beside a `var` global of `String`s. Tests:
+  `collection_reshape_report_global_success`, `collection_flow_reshape_report_global`.
 - The same name changing the collection (`loanShapeSamePlace`) is the loan's own
   freezing, which reports it; the shape check skips it where the loan freezes
   (`loanShapeFrozen`).
