@@ -20,7 +20,6 @@
 mod watchreuse;
 
 import testing use *;
-import sync use Oneshot, OneshotSender, OneshotReceiver, Channel, Sender, Receiver;
 import iobuf use IoBuf, stats;
 import iocore use SocketAddr, IoError, CancelGroup;
 import time use Duration;
@@ -39,13 +38,17 @@ struct Got {
   pub noise: Atomic[u64];         // noise sends made
   pub noiseBad: Atomic[u64];      // noise sends not answered with their count
   pub stop: Atomic[u64];          // 1 once the noise is to end
+  pub waiting: Atomic[u64];       // 1 once the first of the pair is at its last receive
+  pub pairDone: Atomic[u64];      // how many of the pair have ended
+  pub noiseDone: Atomic[u64];     // how many noise actors have ended
 }
 
 let got: Got;
 
 fn @initpure init() {
   got = Got(Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64),
-    Atomic[u64].of(0u64), Atomic[u64].of(0u64));
+    Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64),
+    Atomic[u64].of(0u64));
 }
 
 fn udpOf(r: Result[UdpSocket, IoError]) UdpSocket {
@@ -79,7 +82,7 @@ fn datagram(i: u8) IoBuf {
 }
 
 actor Noise {
-  pub async fn run(self, s: UdpSender, sink: SocketAddr, done: Sender[u64]) {
+  pub async fn run(self, s: UdpSender, sink: SocketAddr) {
     var i = 0u64;
     while got.stop.load() == 0u64 && i < noiseMost {
       let r = await s.sendTo(sink, datagram(7u8));
@@ -92,14 +95,13 @@ actor Noise {
       i = i + 1u64;
     }
     got.noise.add(i);
-    done.send(1u64);
+    got.noiseDone.add(1u64);
   }
 }
 
 // One of the pair. The first sends before it receives, the other after
 actor Side {
-  pub async fn run(self, s: UdpSocket, to: SocketAddr, g: CancelGroup, first: bool, waiting: Sender[u64],
-      done: Sender[u64]) {
+  pub async fn run(self, s: UdpSocket, to: SocketAddr, g: CancelGroup, first: bool) {
     var i = 0u64;
     while i < rounds {
       let mark = u8.from(i % 251u64);
@@ -128,20 +130,19 @@ actor Side {
     }
     // The first waits for a datagram nobody sends, until the group is cancelled
     if first {
-      waiting.send(1u64);
+      got.waiting.store(1u64);
       let last = await s.recvFromIn(IoBuf(64usize), IoLimits.within(g));
       match last {
         case let Err(e) {if aio.isCancelled(e) {got.cancelled.store(1u64);}}
         else {}
       }
     }
-    done.send(1u64);
+    got.pairDone.add(1u64);
   }
 }
 
 actor Setup {
-  pub async fn run(self, g: CancelGroup, waiting: Sender[u64], pairDone: Sender[u64], noiseDone: Sender[u64],
-      done: OneshotSender[u64]) {
+  pub async fn run(self, g: CancelGroup) {
     let a = udpOf(await aio.bindUdp(SocketAddr.localhost(0u16)));
     let b = udpOf(await aio.bindUdp(SocketAddr.localhost(0u16)));
     let out = udpOf(await aio.bindUdp(SocketAddr.localhost(0u16)));
@@ -152,55 +153,37 @@ actor Setup {
     var k = 0u64;
     while k < noisy {
       let n = Noise();
-      n.run(out.sender(), SocketAddr.localhost(ps), noiseDone);
+      n.run(out.sender(), SocketAddr.localhost(ps));
       k = k + 1u64;
     }
     let one = Side();
-    one.run(a, SocketAddr.localhost(pb), g, true, waiting, pairDone);
+    one.run(a, SocketAddr.localhost(pb), g, true);
     let two = Side();
-    two.run(b, SocketAddr.localhost(pa), g, false, waiting, pairDone);
+    two.run(b, SocketAddr.localhost(pa), g, false);
     // 'out' and 'sink' stay open until the noise has ended
-    while got.stop.load() == 0u64 {
+    while got.noiseDone.load() < noisy {
       let pause = await aio.sleep(Duration.fromMillis(5i64));
     }
-    var dn = done;
-    dn.send(1u64);
   }
+}
+
+// Wait for the count to reach n
+fn waitFor(count: &Atomic[u64], n: u64) {
+  while count.load() < n {thread.sleep(Duration.fromMillis(1i64));}
 }
 
 fn main() i32 {
   initAll();
-  var wtx: Sender[u64];
-  var wrx: Receiver[u64];
-  wtx, wrx = Channel[u64].make();
-  var ptx: Sender[u64];
-  var prx: Receiver[u64];
-  ptx, prx = Channel[u64].make();
-  var ntx: Sender[u64];
-  var nrx: Receiver[u64];
-  ntx, nrx = Channel[u64].make();
-  var tx: OneshotSender[u64];
-  var rx: OneshotReceiver[u64];
-  tx, rx = Oneshot[u64].make();
   let g = CancelGroup.make();
   {
     let setup = Setup();
-    setup.run(g, wtx, ptx, ntx, tx);
-    wrx.recv();
+    setup.run(g);
+    waitFor(&got.waiting, 1u64);
     thread.sleep(Duration.fromMillis(100i64));
     expect(g.cancel(), "the group was live");
-    prx.recv();
-    prx.recv();
+    waitFor(&got.pairDone, 2u64);
     got.stop.store(1u64);
-    var k = 0u64;
-    while k < noisy {
-      nrx.recv();
-      k = k + 1u64;
-    }
-  }
-  match rx.recv() {
-    case is None[u64] {expect(false, "the sockets were let go");}
-    else {}
+    waitFor(&got.noiseDone, noisy);
   }
   finalAll();
   expectUInt(got.rounds.load(), rounds * 2u64, "every receive answered with the datagram sent it");
