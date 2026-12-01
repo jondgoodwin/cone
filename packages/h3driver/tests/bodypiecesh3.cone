@@ -23,7 +23,7 @@ import path use Path;
 import sync use Channel, Sender, Receiver, Oneshot, OneshotSender, OneshotReceiver;
 import collections use List, String, AnyError;
 import time use Instant, Duration;
-import stages use PieceItem, sha256Of;
+import stages use sha256Of;
 import iobuf use IoBuf;
 import iocore use Loop, Completion, SocketAddr, CancelGroup, Access;
 import cryptohash use Sha256;
@@ -145,9 +145,15 @@ struct Walked is Move {
   failed: u32;       // 0 none, 1 cancelled, 2 too large, 3 taken, 4 other
 }
 
-fn kindOf(e: &BodyError) u32 {
-  if e.kind() == BodyErrorKind.Cancelled {1u32} else if e.kind() == BodyErrorKind.TooLarge {2u32}
-  else if e.kind() == BodyErrorKind.Taken {3u32} else {4u32}
+// The body's own error, taken out of the item's AnyError
+fn kindOf(e: &AnyError) u32 {
+  match e.downcastRef[BodyError]() {
+    case let Some(be) {
+      if be.kind() == BodyErrorKind.Cancelled {1u32} else if be.kind() == BodyErrorKind.TooLarge {2u32}
+      else if be.kind() == BodyErrorKind.Taken {3u32} else {4u32}
+    }
+    else {4u32}
+  }
 }
 
 fn tell(w: &Walked) HttpResponse {
@@ -193,27 +199,6 @@ actor Writer {
       }
     }
     written
-  }
-}
-
-// A stage takes a stages.PieceGen, whose failure is an AnyError
-async fn asPieces(var body: HttpBodyPieces) yields fn(back: Option[IoBuf]) PieceItem {
-  while true {
-    var give = None[IoBuf];
-    give <-> back;
-    let step = await body.next(give);
-    match step {
-      case var Some(item) {
-        match item {
-          case var Ok(piece) {yield Ok[IoBuf, AnyError](piece);}
-          case var Err(e) {
-            yield Err[IoBuf, AnyError](AnyError.from(e));
-            return;
-          }
-        }
-      }
-      case is None {return;}
-    }
   }
 }
 
@@ -303,7 +288,7 @@ actor App is HttpResponder {
       return HttpResponse.bytes(200u16, String.fromBytes(&d));
     }
     if path.view() == "/stage" {
-      var walk, digest = sha256Of(Uni(asPieces(req.body.pieces())));
+      var walk, digest = sha256Of(req.body.pieces());
       var back = None[IoBuf];
       while true {
         var give = None[IoBuf];

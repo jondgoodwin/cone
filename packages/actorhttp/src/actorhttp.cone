@@ -512,12 +512,16 @@
 //       case var Some(item) {
 //         match item {
 //           case var Ok(piece) { ...use it...; back = Some[IoBuf](piece); }
-//           case let Err(e) { ...a BodyError, and no more comes... }
+//           case let Err(e) { ...an AnyError holding a BodyError, and no more comes... }
 //         }
 //       }
 //       case is None { break; }                                // the body is whole
 //     }
 //   }
+//
+// An item is a stages.PieceItem, Result[IoBuf, AnyError], the same as every byte stream's, so the body goes as it is
+// into a stage ('stages.sha256Of(req.body.pieces())'), a file writer or a response. A handler that cares which kind of
+// error it was takes the BodyError out: 'e.downcastRef[BodyError]()', or 'e.holds[BodyError]()'.
 //
 // Each step asks the connection for one piece and gets one answer: one of the buffers it received, not copied (the
 // queue route's gathered body alone is copied out). What arrives and is not asked for stays in the connection,
@@ -525,8 +529,12 @@
 // the connection stops reading). The first step answers an 'Expect: 100-continue'. The buffer handed back goes home
 // to its pool. A walker with a limit of its own counts, and the handler returns a 413. Dropping the generator,
 // stepped or not, or the actor walking it dying, has the connection discard the rest and release its credit. A
-// request that is gone (the client left, the stream reset) yields Err (BodyError.cancelled); so does a response
-// returned before the body was read, so read it before returning. Of a body already taken, Err (BodyError.taken).
+// request that is gone (the client left, the stream reset) yields Err (BodyError.cancelled). Of a body already taken,
+// Err (BodyError.taken).
+// THE BODY IS GIVEN UP WHEN THE EXCHANGE ENDS. A request's body cannot be read after its exchange is over: what is
+// unread then is discarded, and a walker still on it gets Err (BodyError.cancelled), never a body that ends short as
+// though whole. Today every response is whole, so the exchange ends the moment 'handle' returns: read the body before
+// returning, or await whatever it was handed to (a file writer, a logger).
 // 'req.group' is the request's cancel group, cancelled when the request is given up before its response is whole (the
 // client resets the stream, the connection ends, a 413, the server's shutdown deadline); 'handle' is also sent in it,
 // so 'actors.currentGroup()' is it. There is no request deadline: a handler that never answers holds its request until
@@ -623,7 +631,7 @@ import aio use IoLimits, UdpSocket, UdpSender;
 import actors;
 import cancelgroups use Wakeup;
 import diag;
-import stages use ChunkSink, ChunkSource, Ending, chunkHome, ReaderSink, readSink, linkWindow, ValueSink, ValueSource, ValueReader, readValue;
+import stages use ChunkSink, ChunkSource, Ending, chunkHome, ReaderSink, readSink, linkWindow, ValueSink, ValueSource, ValueReader, readValue, PieceGen, PieceItem;
 import streams;
 let liveConns: Atomic[u64];      // routedserver.cone: ConnActors alive
 let liveServers: Atomic[u64];    // ...and ServerActors
