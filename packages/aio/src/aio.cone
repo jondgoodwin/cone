@@ -364,15 +364,13 @@
 // block of its own on the I/O thread's other queue (one allocation), as
 // before.
 //
-// A SOCKET is a handle on a socket of the Loop's shared table (one accept or
-// connect made on a worker is the table's until the I/O thread takes it over,
-// TCP ON THE WORKER PORT): plain data, a
+// A SOCKET is a handle on a socket of the Loop's shared table: plain data, a
 // Handle, which moves (it may be sent in a message, to another actor). Dropping
-// it closes
-// the socket: its finalizer queues the close on the I/O thread, behind the
-// operations queued before it, and every operation then in flight on it is
-// cancelled (iocore's 'close'). A Socket waiting in a paused behaviour's
-// record stays open until the behaviour ends, as any value does.
+// it closes the socket: a worker-side one there and then, on the dropping
+// thread (TCP ON THE WORKER PORT), any other by a record its finalizer queues
+// for the I/O thread, behind the operations queued before it. Either way every
+// operation then in flight on it is cancelled. A Socket waiting in a paused
+// behaviour's record stays open until the behaviour ends, as any value does.
 //
 // THE I/O THREAD. One thread, started by the first operation awaited (or the
 // first job queued for a hosted service), owns the actor runtime's iocore Loop
@@ -1247,7 +1245,8 @@ fn readAnyNext(rp: *OpRec[Ask]) bool {
   let got = IoBuf.tryMake(usize.from((*rp).ask.arg));
   if got is None {
     // A pool that refuses the buffer: the read waits for room (ROOM), the bytes staying with the socket.
-    // It is parked on the I/O thread's pass, so a close or cancel queued before it is seen first
+    // It is parked on the I/O thread's pass, so a cancel queued before it is seen first, and a close
+    // made meanwhile is seen by roomPark
     let was = udpTake(rp);
     (*rp).ask.stage = stageRoom();
     (*rp).ask.port = true;
@@ -4020,8 +4019,8 @@ pub struct Accepted {
   pub peer: SocketAddr;
 }
 
-// A TCP socket the I/O thread holds (the package's header, A SOCKET): it
-// moves, and dropping it closes the socket
+// A TCP socket (the package's header, A SOCKET): it moves, and dropping it
+// closes the socket
 pub struct Socket is Move, Sendable {
   h: Handle;
 

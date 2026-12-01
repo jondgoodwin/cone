@@ -48,6 +48,28 @@ struct Got {
   pub rounds: Atomic[u64];
 }
 
+// Phase 1 holds 4,000 sockets open at once, more than Linux's default descriptor limit: the limit is
+// raised to what the process may have
+struct Rlimit {
+  cur: u64;
+  max: u64;
+}
+
+extern {
+  fn @c getrlimit(resource: i32, limit: *Rlimit) i32;
+  fn @c setrlimit(resource: i32, limit: *Rlimit) i32;
+}
+
+fn moreDescriptors() {
+  #if #os == .linux {
+    var l = Rlimit(0u64, 0u64);
+    if getrlimit(7i32, &mut l as *Rlimit) == 0i32 && l.cur < 65536u64 {
+      l.cur = if l.max < 65536u64 {l.max} else {65536u64};
+      setrlimit(7i32, &mut l as *Rlimit);
+    }
+  }
+}
+
 let got: Got;
 let kept: Atomic[u64];             // phase 8's waits answered: none may be
 
@@ -510,6 +532,7 @@ fn floodRound(queued: &mut u64, top: &mut u64) {
 }
 
 fn main() i32 {
+  moreDescriptors();
   initAll();
   actors.configure(actors.Options(workers: 8u32));
   let onWorkers = libc.getenv("CONE_AIO_NO_WORKER_PORT") as usize == 0usize;
