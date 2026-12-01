@@ -1,0 +1,445 @@
+// ======== Streams as generators: a stage runs ahead in an actor of its own ========
+//
+// A stream of bytes is an async two-way generator that its consumer walks: each step is handed back the buffer
+// of an earlier piece, to be filled again, and gives the next piece, or the failure that ends the stream:
+//
+//   var body = stages.inflated(source);                        // 'source' is a PieceGen too
+//   var back = None[IoBuf];
+//   loop {
+//     var give = None[IoBuf];
+//     give <-> back;
+//     let step = await body.next(give);
+//     match step {
+//       case var Some(item) {
+//         match item {
+//           case var Ok(piece) { ...use it...; back = Some[IoBuf](piece); }
+//           case let Err(e) { ...the stream failed, and no more comes... }
+//         }
+//       }
+//       case is None { break; }                                // the end: the stream is whole
+//     }
+//   }
+//
+// (names are placeholders)
+//
+//   PieceItem                     what a step gives: a piece, or the failure that ends the stream
+//   PieceGen                      the stream itself, held without its type
+//   ahead(g, n, pool)             'g' moved into an actor of its own, kept up to n pieces ahead of its walker
+//   transformed(g, t, n, pool)    'g' through a Transform (a codec), in an actor of its own
+//   inflated(g, ..), deflated(g, ..)          the deflate package's two
+//   digested(g, d, n, pool)       'g' unchanged, through a Digester; with the stream, a Future of the digest
+//   sha256Of(g, n, pool)          SHA-256
+//
+// A STAGE IS A GENERATOR. Stages nest by call, 'sha256Of(inflated(file))', and each byte stage runs ahead in an
+// actor of its own, so that the stages overlap on different threads. A cheap step over a generator (a map, a
+// filter) is written as a generator and left where it is: it runs in its walker's actor, and an actor hop
+// would cost more than it buys.
+//
+// RUNNING AHEAD. The walker's side asks the stage's actor for pieces before it wants them, keeping the answers
+// as futures: while the walker holds a piece, up to n more are asked for (2 unless said; 0 awaits each one).
+// The actor steps its generator ONE STEP AT A TIME: a request that arrives during a step waits its turn, so
+// pieces are made, and answered, in the order they were asked for.
+//
+// THE POOL CAP. Each piece asked for takes a place in a ChunkPool before it is asked, and gives it up when
+// the walker steps past the piece. A stage's own pool holds 'linkWindow' (and never less than two pieces), so
+// with pieces of 'linkBytes' at most 3 are asked for beyond the one held, whatever n says. A pool handed in is
+// the pipeline's limit and replaces it. The first piece asked for when a stage has none is always lent, so a
+// full pool slows a pipeline and never stops it.
+//
+// THE END, FAILURE AND EARLY STOP. A failure is yielded as an Err and nothing follows it. A walker that drops
+// the stream (or dies) lets go of the futures it held and cancels the cancel group its requests were sent in:
+// the actor's step in hand sees the cancel in what it awaits, the actor drops its generator, whose frame's
+// finalizers tell the producer, and the stages before it follow the same way. A stream cut off by a cancel
+// gives an Err, never the end.
+//
+// A WALKER steps from a behaviour, or from the body of an async generator. The group a stream's requests are
+// sent in is a child of the group current at its first step.
+
+pub alias PieceItem = Result[IoBuf, AnyError];
+pub alias PieceGen = Uni[actors.AsyncTwoWayGenerator[PieceItem, Option[IoBuf]] + Sendable];
+
+fn cutOff() PieceItem {
+  Err[IoBuf, AnyError](AnyError.msg("streams: cancelled"))
+}
+
+// ---- the actor a stage runs in ----
+
+// Holds a generator and steps it, one step at a time. The generator is out of 'src' while a step is in hand,
+// and stays out once the stream is over, which finalizes it
+actor Pump {
+  src: Option[PieceGen];
+  turns: Turns;
+
+  pub fn init(self: &new, src: PieceGen) {
+    *self = Self(src: Some[PieceGen](src), turns: Turns.make());
+  }
+
+  // The envelope of a request waiting its turn
+  async fn turn(self, rp: actors.ReplyOf[bool]) {
+    turns.arrive(rp);
+  }
+
+  // The next piece, 'back' handed to the generator's step. None is the end: also what a request gets after
+  // the end, or after a failure
+  pub async fn pull(self, back: Option[IoBuf]) Option[PieceItem] {
+    var wait = false;
+    #if #defined("MUT_PUMP_NO_TURNS") {} #else { wait = turns.mustWait(); }
+    if wait {
+      let me = selfactor;
+      _ = await actors.Awaitable[bool].make(fn(rp: actors.ReplyOf[bool]) [me] { me.turn(rp); });
+    }
+    var out = None[PieceItem];
+    var mine = None[PieceGen];
+    mine <-> src;
+    match mine {
+      case var Some(g) {
+        if actors.isCancelled() {
+          out = Some[PieceItem](cutOff());
+        } else {
+          var give = back;
+          let step = await g.next(give);
+          match step {
+            case var Some(item) {
+              if item is Ok { src = Some[PieceGen](g); }
+              out = Some[PieceItem](item);
+            }
+            case is None {
+              // a body whose wait was cancelled may just return: that is not the end of the stream
+              #if #defined("MUT_CUT_IS_END") {} #else {
+                if actors.isCancelled() { out = Some[PieceItem](cutOff()); }
+              }
+            }
+          }
+        }
+      }
+      case is None {}
+    }
+    #if #defined("MUT_PUMP_NO_TURNS") {} #else { turns.leave(); }
+    out
+  }
+}
+
+// ---- the walker's side ----
+
+// Cancels the requests' group when the walker lets the stream go
+struct Hangup is Move {
+  group: CancelGroup;
+
+  fn final(self: &uni) {
+    #if #defined("MUT_NO_HANGUP") {} #else { _ = group.cancel(); }
+  }
+}
+
+// A piece's place in the pool, from before it is asked for until the walker is past it
+struct Lease is Move {
+  pool: ChunkPool;
+  cost: usize;
+
+  fn final(self: &uni) {
+    pool.release(cost);
+  }
+}
+
+// A request and its answer's future, passed through a 'withGroup' closure, which may change nothing it holds:
+// one cell for each walker
+struct Asking is Move {
+  give: Option[IoBuf];
+  reply: Option[actors.Future[Option[PieceItem]]];
+}
+
+// 'pull', sent in 'group', so that the stage's step runs in it
+fn askIn(group: &CancelGroup, pump: Pump, cell: &Arc[Mutex, Asking], give: Option[IoBuf])
+    Option[actors.Future[Option[PieceItem]]] {
+  {
+    let a = &mut **cell;
+    var x = give;
+    a.give <-> x;
+  }
+  actors.withGroup(group, fn() [ask = *cell, p = pump] {
+    let a = &mut *ask;
+    var x = None[IoBuf];
+    x <-> a.give;
+    a.reply = Some[actors.Future[Option[PieceItem]]](p.pull(x));
+  });
+  var out = None[actors.Future[Option[PieceItem]]];
+  let a = &mut **cell;
+  out <-> a.reply;
+  out
+}
+
+// The generator 'ahead' hands out: it keeps the requests in flight
+async fn walkAhead(pump: Pump, n: usize, pool: ChunkPool) yields fn(back: Option[IoBuf]) PieceItem {
+  let hang = Hangup(actors.currentGroup().child());
+  var flying = Deque[actors.Future[Option[PieceItem]]]();
+  var leases = Deque[Lease]();          // one for each of 'flying', in order
+  let cell = Arc[Mutex, Asking](Asking(None[IoBuf], None[actors.Future[Option[PieceItem]]]));
+  var held = None[Lease];               // the piece the walker has
+  var cost = capacityFor(linkBytes);    // what the next piece is expected to take: the last one's
+  var give = None[IoBuf];               // the buffer to hand the stage with the next request
+  give <-> back;
+  while true {
+    held = None[Lease];
+    var room = true;
+    while room && flying.len() <= n {
+      #if #defined("MUT_NO_CAP_PULL") {} #else { room = pool.reserve(cost, flying.len() == 0usize); }
+      if room {
+        var b = None[IoBuf];
+        b <-> give;
+        // the request carries the stream's group, which its drop cancels
+        match askIn(&hang.group, pump, &cell, b) {
+          case var Some(reply) { flying.push(reply); }
+          case is None {}
+        }
+        var charged = cost;
+        #if #defined("MUT_NO_CAP_PULL") { charged = 0usize; }
+        leases.push(Lease(pool.clone(), charged));
+      }
+    }
+    match flying.popFront() {
+      case let Some(reply) {
+        held = leases.popFront();
+        let answer = await reply;
+        match answer {
+          case var Some(item) {
+            var over = false;
+            match &item {
+              case let &Ok(piece) {
+                // the piece's own size, in place of the guess
+                if piece.capacity() != cost {
+                  cost = piece.capacity();
+                  held = None[Lease];
+                  #if #defined("MUT_NO_CAP_PULL") {} #else {
+                    _ = pool.reserve(cost, true);
+                    held = Some[Lease](Lease(pool.clone(), cost));
+                  }
+                }
+              }
+              case is Err { over = true; }
+            }
+            yield item;
+            give <-> back;
+            if over { return; }
+          }
+          case is None { return; }
+        }
+      }
+      case is None { return; }
+    }
+  }
+}
+
+// 'g' in an actor of its own, up to 'n' pieces ahead of the walker. 'pool' is the pipeline's cap, in place of
+// the stage's own
+pub fn ahead(g: PieceGen, n: usize = 2usize, pool: Option[ChunkPool] = None[ChunkPool]) PieceGen {
+  var cap = ownPool(linkWindow);
+  match pool {
+    case let Some(p) { cap = p; }
+    case is None {}
+  }
+  Uni(walkAhead(Pump(g), n, cap))
+}
+
+// ---- a stage over a Transform ----
+
+// Walks 'input' and yields what 't' makes of it, in pieces of 'linkBytes', filling again the buffer it is
+// handed back. An input piece goes back upstream once the transform has taken it
+async fn walkTransform[T: Transform](var input: PieceGen, var t: T) yields fn(back: Option[IoBuf]) PieceItem {
+  var spare = None[IoBuf];
+  spare <-> back;
+  var inBack = None[IoBuf];
+  var st = Status.NeedInput;
+  var ended = false;            // the input has ended
+  var dry = false;              // and the transform has asked for more since
+  while true {
+    if st == Status.NeedInput {
+      if !ended {
+        var give = None[IoBuf];
+        give <-> inBack;
+        let step = await input.next(give);
+        match step {
+          case var Some(item) {
+            match item {
+              case var Ok(c) {
+                t.feed(c.view());
+                c.clear();
+                inBack = Some[IoBuf](c);
+              }
+              case let Err(e) { yield Err[IoBuf, AnyError](e); return; }
+            }
+          }
+          case is None {
+            t.finish();
+            ended = true;
+          }
+        }
+      } else if dry {
+        yield Err[IoBuf, AnyError](AnyError.msg("streams: the transform wants input after the stream's end"));
+        return;
+      } else {
+        dry = true;
+      }
+    }
+    var x = None[IoBuf];
+    x <-> spare;
+    var out = IoBuf();
+    match x {
+      case var Some(b) {
+        if b.capacity() == capacityFor(linkBytes) {
+          b.clear();
+          out = b;
+        } else {
+          out = IoBuf(linkBytes);
+        }
+      }
+      case is None { out = IoBuf(linkBytes); }
+    }
+    st = t.pull(&mut out);
+    if out.isEmpty() {
+      spare = Some[IoBuf](out);
+    } else {
+      yield Ok[IoBuf, AnyError](out);
+      spare <-> back;
+    }
+    if st == Status.Failed {
+      var why = AnyError.msg("streams: the transform failed");
+      match t.failure() {
+        case let Some(e) { why = e; }
+        case is None {}
+      }
+      yield Err[IoBuf, AnyError](why);
+      return;
+    }
+    if st == Status.Done {
+      // the transform is done with input still to come: it is read to its end and dropped, as today's stage
+      // takes it and drops it
+      while !ended {
+        let step = await input.next(None[IoBuf]);
+        match step {
+          case var Some(item) { if item is Err { ended = true; } }
+          case is None { ended = true; }
+        }
+      }
+      return;
+    }
+  }
+}
+
+pub fn transformed[T: Transform](g: PieceGen, t: T, n: usize = 2usize,
+    pool: Option[ChunkPool] = None[ChunkPool]) PieceGen {
+  ahead(Uni(walkTransform[T](g, t)), n, pool)
+}
+
+// Inflate a gzip, zlib or raw deflate stream
+pub fn inflated(g: PieceGen, format: deflate.Format = deflate.Format.Gzip, n: usize = 2usize,
+    pool: Option[ChunkPool] = None[ChunkPool]) PieceGen {
+  transformed[deflate.Inflater](g, deflate.Inflater.make(format), n, pool)
+}
+
+// Compress into one
+pub fn deflated(g: PieceGen, format: deflate.Format = deflate.Format.Gzip, level: i32 = 6i32, n: usize = 2usize,
+    pool: Option[ChunkPool] = None[ChunkPool]) PieceGen {
+  transformed[deflate.Deflater](g, deflate.Deflater.make(format, level), n, pool)
+}
+
+// ---- a stage over a Digester ----
+
+// TEMPORARY (row 1093: a generator may end with a value). Until the hash stage can end with its digest, the
+// digest is put here and its caller holds a Future of it. DigestBox, Teller and the Futures 'digested' and
+// 'sha256Of' give with their streams all go when 1093 is built
+actor DigestBox[Out: Sendable] {
+  have: Option[Result[Out, AnyError]];
+  waiter: Option[actors.ReplyOf[Result[Out, AnyError]]];
+
+  pub fn init(self: &new) {
+    *self = Self(have: None[Result[Out, AnyError]], waiter: None[actors.ReplyOf[Result[Out, AnyError]]]);
+  }
+
+  pub async fn put(self, r: Result[Out, AnyError]) {
+    var w = None[actors.ReplyOf[Result[Out, AnyError]]];
+    w <-> waiter;
+    match w {
+      case var Some(rp) { rp.answer(r); }
+      case is None { have = Some[Result[Out, AnyError]](r); }
+    }
+  }
+
+  // Asked once, for the caller's Future
+  pub async fn take(self) Result[Out, AnyError] {
+    let me = selfactor;
+    await actors.Awaitable[Result[Out, AnyError]].make(
+      fn(rp: actors.ReplyOf[Result[Out, AnyError]]) [me] { me.wait(rp); })
+  }
+
+  async fn wait(self, rp: actors.ReplyOf[Result[Out, AnyError]]) {
+    var h = None[Result[Out, AnyError]];
+    h <-> have;
+    match h {
+      case var Some(r) { rp.answer(r); }
+      case is None { waiter = Some[actors.ReplyOf[Result[Out, AnyError]]](rp); }
+    }
+  }
+}
+
+// TEMPORARY (row 1093). The one answer owed to a DigestBox: told by the stage, or, where the stream is dropped
+// before its end, at its death
+struct Teller[Out: Sendable] is Move {
+  box: DigestBox[Out];
+  told: bool;
+
+  fn tell(self: &mut, r: Result[Out, AnyError]) {
+    told = true;
+    box.put(r);
+  }
+
+  fn final(self: &uni) {
+    if !told && actors.isRunning() {
+      box.put(Err[Out, AnyError](AnyError.msg("streams: the stream was dropped before its end")));
+    }
+  }
+}
+
+// The pieces go on as they are, and so does the buffer handed back
+async fn walkDigest[D: Digester](var input: PieceGen, var d: D, var teller: Teller[D.Out])
+    yields fn(back: Option[IoBuf]) PieceItem {
+  var give = None[IoBuf];
+  give <-> back;
+  while true {
+    var b = None[IoBuf];
+    b <-> give;
+    let step = await input.next(b);
+    match step {
+      case var Some(item) {
+        var failed = false;
+        match &item {
+          case let &Ok(piece) { d.feed(piece.view()); }
+          case let &Err(e) {
+            failed = true;
+            teller.tell(Err[D.Out, AnyError](textCopy(e)));
+          }
+        }
+        yield item;
+        give <-> back;
+        if failed { return; }
+      }
+      case is None {
+        teller.tell(Ok[D.Out, AnyError](d.finish()));
+        return;
+      }
+    }
+  }
+}
+
+// The stream unchanged, and (TEMPORARY, row 1093) a Future of the digest of all of it: Err where the stream
+// failed, was cancelled or was dropped before its end
+pub fn digested[D: Digester](g: PieceGen, d: D, n: usize = 2usize,
+    pool: Option[ChunkPool] = None[ChunkPool]) PieceGen, actors.Future[Result[D.Out, AnyError]] {
+  let box = DigestBox[D.Out]();
+  let digest = box.take();
+  let walk = ahead(Uni(walkDigest[D](g, d, Teller[D.Out](box, false))), n, pool);
+  walk, digest
+}
+
+pub fn sha256Of(g: PieceGen, n: usize = 2usize, pool: Option[ChunkPool] = None[ChunkPool])
+    PieceGen, actors.Future[Result[Array[u8, 32], AnyError]] {
+  digested[cryptohash.Sha256](g, cryptohash.Sha256.make(), n, pool)
+}
