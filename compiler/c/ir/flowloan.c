@@ -61,6 +61,7 @@ typedef struct {
     uint8_t nroots;    // a shape loan whose collection is function-local storage: how many of 'roots' (else 0)
     uint8_t rootsext;   // a shape loan's collection may be storage the function does not own
     uint8_t globalview; // a shape loan's collection is a 'var' global, or reached from one: any call may write it
+    uint8_t noholder;   // a call result's loan whose borrows point at what no global could hold (loanNoGlobalHolds)
     uint8_t elemview;   // a receiver's loan whose method returned an element out of the receiver's own block
                         // (loanElemViewSet): a borrow it carries is of that element, wherever else it is reached
     uint32_t roots[3];  // the local variables (walk indexes) whose storage it points into
@@ -340,6 +341,7 @@ static uint32_t loanMakeKeyed(INode *site, Place *pl, INode *perm, uint32_t key)
     loan->nroots = 0;
     loan->rootsext = 0;
     loan->globalview = 0;
+    loan->noholder = 0;
     loan->elemview = 0;
     loan->unseen = NULL;
     loan->repoint = 0;
@@ -423,6 +425,7 @@ static uint32_t loanClone(INode *site, uint32_t base) {
     loan->nroots = 0;
     loan->rootsext = 0;
     loan->globalview = 0;
+    loan->noholder = 0;
     loan->elemview = 0;
     loan->unseen = NULL;
     loan->repoint = 0;
@@ -530,6 +533,7 @@ uint32_t loanCaller(uint32_t var, uint32_t part) {
     loan->nroots = 0;
     loan->rootsext = 0;
     loan->globalview = 0;
+    loan->noholder = 0;
     loan->elemview = 0;
     loan->unseen = NULL;
     loan->way = NULL;
@@ -3297,10 +3301,15 @@ int loanShapeGlobalView(uint32_t loan) {
     if (loans[loan].globalview)
         return 1;
     // Storage the function does not own (reached through a reference a caller lent) of a type some
-    // 'var' global reaches: the reference may be that global, which a callee cannot tell
-    if (loans[loan].rootsext && reshapeMutGlobalsReach(loans[loan].shapecont))
+    // 'var' global reaches: the reference may be that global, which a callee cannot tell. Not
+    // where what the borrow points at is something no global holds (loanNoGlobalHolds)
+    if (loans[loan].rootsext && !loans[loan].noholder && reshapeMutGlobalsReach(loans[loan].shapecont))
         return 2;
     return 0;
+}
+
+void loanNoGlobalHolds(uint32_t loan, int noholder) {
+    loans[loan].noholder = (uint8_t)noholder;
 }
 
 int loanShapeRootVars(uint32_t loan, VarDclNode **out) {
@@ -3460,6 +3469,28 @@ static char *loanShapeReason(ShapeNote *note, char *cont, int sum, char *buf, si
         else
             snprintf(buf, size, "'%s' is handed something that reaches a %s, and it, or something it calls, changes the shape of one", name, cont);
         break;
+    case ReshapeDeath:
+    case ReshapeDeathGlobal:
+    case ReshapeDeathGlobalMaybe:
+    {
+        // A release: which value, where no line of source says so
+        char released[100] = "a value here";
+        if (note->call && note->call->tag == VarDclTag && ((VarDclNode *)note->call)->namesym
+                && (&((VarDclNode *)note->call)->namesym->namestr)[0] != '-')
+            snprintf(released, sizeof(released), "'%s' as its scope ends", &((VarDclNode *)note->call)->namesym->namestr);
+        char runs[160] = "code the compiler cannot read (a virtual reference's finalizer, or a generator's)";
+        if (note->callee)
+            snprintf(runs, sizeof(runs), "'%s'", name);
+        if (note->why == ReshapeDeath)
+            snprintf(buf, size, "releasing %s runs %s, which changes %s %s, itself or through something it calls, or may",
+                released, runs, sum ? "which variant holds a" : "the shape of a", cont);
+        else
+            snprintf(buf, size, "%s, and releasing %s runs %s, which may %s it by its name: it, or something it calls, does so through a global or runs code the compiler cannot see (a virtual call, a function value)",
+                note->why == ReshapeDeathGlobal ? "the borrow points into a 'var' global"
+                    : "a 'var' global reaches the type and a caller lent the borrow, which may point into it",
+                released, runs, sum ? "store over" : "change the shape of");
+        break;
+    }
     case ReshapeStore:
         if (note->unseen)
             snprintf(buf, size, "what is behind the virtual reference is not known, and this store frees what could hold what the borrow points at");
@@ -3542,7 +3573,7 @@ static void loanShapeReport(Pending *pend, INode *usenode) {
     VarDclNode *holder = pathVars[pend->holder].var;
     loanUsedText(pend, usenode, used, sizeof(used));
     int sum = loanShapeIsSum(pend->loan);
-    const char *what = note->why == ReshapeStore ? "store" : "call";
+    const char *what = note->why == ReshapeStore ? "store" : note->why >= ReshapeDeath ? "release" : "call";
     char msg[1400];
     if (pend->holder == yieldHolder) {
         snprintf(msg, sizeof(msg),
@@ -3677,7 +3708,7 @@ void loanShapeNow(INode *call, uint32_t loan, int why, Name *callee) {
     loanShapeContName(loan, cont, sizeof(cont));
     loanWhere(&loans[loan], where, sizeof(where));
     int sum = loanShapeIsSum(loan);
-    const char *what = why == ReshapeStore ? "store" : "call";
+    const char *what = why == ReshapeStore ? "store" : why >= ReshapeDeath ? "release" : "call";
     char msg[1400];
     char through[224];
     loanShapeThrough(&loans[loan], through, sizeof(through));

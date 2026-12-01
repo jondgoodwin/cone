@@ -3723,6 +3723,10 @@ struct TextError is Error, Sendable {
 // error that is Error and Sendable into one with 'from', as it converts into any
 // error type, so an application writes no conversions. It holds a 'Uni' of the
 // error, so it is Sendable and crosses between actors (anyhow's Send + Sync).
+// That 'Uni' is also ShapeKeeping, so that an AnyError's death ends no borrow the
+// code holds: an error whose 'final' or trait methods reshape a collection others
+// share is refused where it becomes an AnyError. The compiler finds the marker, so
+// an ordinary error type writes nothing for it.
 //
 // 'addContext' wraps what an AnyError holds in a line of text, so that the line is
 // its text and the error it was is the 'source()' under it; a chain of
@@ -3737,13 +3741,13 @@ struct TextError is Error, Sendable {
 // never the owner), and they look through each line of context to the error under
 // it, as anyhow's do, so 'e.addContext("...")' still holds what 'e' held.
 pub struct AnyError is Error, Sendable {
-  inner: Uni[Error + Sendable];
+  inner: Uni[Error + Sendable + ShapeKeeping];
 
   // Any error as an AnyError: the conversion '?' finds. (A plain generic method
   // named 'from', not an 'overload from': an overload set takes no generic that
   // is bound by a trait. To be revisited with the overload-ranking design.)
   pub fn from[E: Error + Sendable](e: E) AnyError {
-    let owner: Uni[Error + Sendable] = Uni[E](e);
+    let owner: Uni[Error + Sendable + ShapeKeeping] = Uni[E](e);
     AnyError(owner)
   }
 

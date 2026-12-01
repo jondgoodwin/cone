@@ -156,7 +156,12 @@ enum ReshapeWhy {
     ReshapeGlobal,      // a callee that reshapes one through a global, handed nothing that reaches it
     ReshapeStore,       // a store through another name (not a call): reshapeStoreHits
     ReshapeGlobalView,  // a callee that may write a 'var' global the borrow points into: code the compiler cannot read, or one that reshapes the type through a global
-    ReshapeGlobalMaybe  // the same, the borrow reached through a reference a caller lent that may be a 'var' global (one reaches the type)
+    ReshapeGlobalMaybe, // the same, the borrow reached through a reference a caller lent that may be a 'var' global (one reaches the type)
+    // A release (a death, or a region's hook), whose code no call node names. The callee
+    // is the function run, NULL for code the type does not show
+    ReshapeDeath,       // it changes a value the dying one reaches, or one through a global
+    ReshapeDeathGlobal, // it may write a 'var' global the borrow points into
+    ReshapeDeathGlobalMaybe     // the same, the borrow reached through a reference a caller lent
 };
 
 typedef struct {
@@ -171,6 +176,18 @@ int reshapeCallExempt(FnCallNode *call);
 // May this call store over a value of 'cont' through a global: what a borrow into a 'var' global
 // asks of every call (reshapeCall's 'globalview'). Unknown code is taken to
 int reshapeCallWritesGlobal(FnCallNode *call, INode *cont);
+
+// A death of a value of 'type' (a store over it, its scope's end, a temporary's, an owner's
+// last count, 'mem.finalize') runs code no call names: each 'final' is asked what a written
+// call of it would be asked (shapeEachDeath). reshapeHook asks the same of a region's
+// 'alloc' and 'init', or ('copy') its 'aliasRef'. The other parameters are reshapeCall's;
+// 'local' says the borrow points into locals ('mine')
+int reshapeDeath(INode *type, INode *cont, INode *owner, int local, int globalview, ReshapeVerdict *verdict);
+int reshapeHook(INode *reftype, int copy, INode *cont, int globalview, ReshapeVerdict *verdict);
+// Does the dying value 'self' reach a 'cont' that is not its own storage? A value that dies
+// is held by nobody else, so what it holds by value, what it owns uniquely and a collection's
+// own block are its own
+int reshapeDeathReaches(INode *self, INode *cont, INode *owner, int local);
 
 // What the loan walk knows of one borrow at one call, beyond the types: per argument (the
 // first 16; any past them is asked as the types say), and of the borrow itself
