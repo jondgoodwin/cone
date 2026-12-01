@@ -157,6 +157,10 @@ char *fnSigCallRefusal(INode *from, INode *to, int *code);
 // instantiation began.
 void fnSigRefusalMsg(INode *node, int code, char *why);
 
+// Report, if this is it, an error refused for 'AnyError''s '+ ShapeKeeping' where
+// collections' AnyError ('fn') converts it, at the converting code's line; else 0
+int fnSigAnyErrorRefusal(INode *at, FnDclNode *fn, INode *from, INode *to);
+
 // Can a call passing 'self' (NULL if none) and 'args' call this signature?
 // This only decides viability, and never alters the call: no cast, borrow or
 // default argument is inserted. Argument finalization does that after selection.

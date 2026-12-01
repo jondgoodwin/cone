@@ -372,6 +372,16 @@ static uint32_t declcap = 0;
 static uint32_t *temps = NULL;
 static uint32_t ntemps = 0;
 static uint32_t tempcap = 0;
+// Releases due when a statement's temporaries die, in their places among them (pwTempDies)
+typedef struct {
+    INode *site;
+    INode *type;
+    PathSet *holds;
+} PwDyingTemp;
+static int pwKeepsOld = 0;      // storing for ':=', which releases nothing
+static PwDyingTemp *dyings = NULL;
+static uint32_t ndyings = 0;
+static uint32_t dyingcap = 0;
 
 // The stand-ins of the function's dereferences of a borrow that is no place
 // (pwYieldStandIn), by the reference dereferenced
@@ -731,6 +741,12 @@ static PathSet *pwBlock(BlockNode *blk, int fnblock, int move);
 static PathSet *pwLend(INode *site, Place *pl, INode *perm, int access, uint32_t *loan);
 static void pwOwnerLent(Place *pl, uint32_t loan);
 static void pwHolderDies(uint32_t var);
+// A release, whose code no call node names (pwShapeStore's neighbour)
+enum { PwDeath, PwHookAlloc, PwHookCopy };
+static void pwShapeReleased(INode *site, INode *type, int hook, PathSet *holds);
+static void pwTempDies(INode *site, INode *type, PathSet *holds);
+static void pwTempRelease(uint32_t entry);
+#define PwTempDying 0x80000000u     // an entry of 'temps' that is a release due, not a variable
 
 // What a borrow made through a narrowed name, or the name's reference handed on, carries of
 // its stand-in 'stand': all but the loan of the reference variable itself (loanIsRepoint).
@@ -899,6 +915,9 @@ static PathSet *pwPlaceHolds(Place *pl, INode *node) {
 // function's own storage.
 static uint32_t pwTemp(TempNode *temp) {
     PathSet *holds = pwValue(&temp->exp, temp->takes);
+    // (released after its stand-in's variable, so entered first)
+    if (!temp->kept)
+        pwTempDies((INode *)temp, temp->vtype, holds);
     if (temp->walkvar == NULL) {
         VarDclNode *var = newVarDclFull(tempName, VarDclTag, temp->vtype, (INode *)immPerm, NULL);
         inodeLexCopy((INode *)var, (INode *)temp);
@@ -928,6 +947,10 @@ static void pwTempsEnd(uint32_t mark, PathSet *value) {
     loanFlightPush(value, 0);
     for (uint32_t i = ntemps; i > mark; --i) {
         uint32_t index = temps[i - 1];
+        if (index & PwTempDying) {
+            pwTempRelease(index & ~PwTempDying);
+            continue;
+        }
         PathVar *pv = &pathVars[index];
         if (pv->holder && !pv->yielded && (pv->holds || pv->pending)) {
             pwHolderDies(index);
@@ -3619,6 +3642,7 @@ static void pwOwnerLent(Place *pl, uint32_t loan) {
 typedef struct PwUnseen PwUnseen;
 static int pwUnseenStoreHits(INode *lval, PwUnseen *unseen);
 static uint32_t pwUnseenConts(FnCallNode *call, PwUnseen *unseen, INode ***conts);
+static uint32_t pwUnseenTypeConts(INode *type, PwUnseen *unseen, INode ***conts);
 
 // A call is made. Each marked loan is asked whether the call could reshape the
 // collection it points into: reported at once if the borrow is handed to this very
@@ -3970,6 +3994,125 @@ static int pwStoreOverField(INode *lval, INode *cont) {
             && structDeclaresTraitTree((StructNode *)owner, (StructNode *)cont, 0));
 }
 
+// ---- Releases ------------------------------------------------------------------
+// A value's death, and a region's hook, run code that no call node names: each is
+// asked of every marked loan what a written call of that code would be (reshapeDeath,
+// reshapeHook), at the store over the value, its scope's end, the statement's end for
+// a temporary, 'mem.finalize' and the allocation or copy itself
+
+// Does this variable hold a value here that its end releases? A match's binding by
+// value names storage that is not its own
+static int pwHoldsDying(uint32_t index) {
+    PathVar *pv = &pathVars[index];
+    VarDclNode *var = pv->var;
+    if (!pathLoans || loanShapeCount() == 0 || pv->temp || (var->flags & FlagStatic) || flowMatchBound((INode *)var))
+        return 0;
+    return !pv->tracked || (pv->state & (DropWhole | DropHollow));
+}
+
+// The same at the end of its scope or at a 'return'. A variable this walk does not
+// track has no state to say it was moved from: flow, which has walked the whole body,
+// lists no release of one handed on at every exit (VarLendReleased), as the callee
+// record reads it (siVarDeath). A store over the variable is not asked this way: it
+// releases the old value though no exit may
+static int pwDiesAtExit(uint32_t index) {
+    PathVar *pv = &pathVars[index];
+    return pwHoldsDying(index) && (pv->tracked || (pv->var->flowlend & VarLendReleased));
+}
+
+static int pwAnyHook(ShapeDeath *death, void *ctx) {
+    (void)death;
+    (void)ctx;
+    return 1;
+}
+
+// What a refusal names: 'Guard.final'
+static Name *pwReleaseName(FnDclNode *fn) {
+    if (fn == NULL)
+        return NULL;
+    INode *owner = inodeGetOwner((INode *)fn);
+    Name *member = fn->namesym == enumFinalName ? finalName : fn->namesym;
+    if (owner == NULL || owner->tag != StructTag || ((StructNode *)owner)->namesym == NULL)
+        return member;
+    char buf[200];
+    snprintf(buf, sizeof(buf), "%s.%s", &((StructNode *)owner)->namesym->namestr, &member->namestr);
+    return nametblFind(buf, strlen(buf));
+}
+
+// A release asked of these loans alone, or of every one (NULL)
+static PathSet *pwOnlyLoans = NULL;
+
+// 'type' is what dies, or, for a hook, the reference type made or copied; 'holds', what
+// the dying value carries
+static void pwShapeReleased(INode *site, INode *type, int hook, PathSet *holds) {
+    if (!pathLoans || loanShapeCount() == 0 || type == NULL || type == unknownType)
+        return;
+    if (hook != PwDeath ? !shapeEachHook(type, hook == PwHookCopy, pwAnyHook, NULL) : !shapeDeathRuns(type))
+        return;
+    LoanReach reach;
+    loanReachInit(&reach);
+    loanReachAdd(&reach, holds);
+    for (uint32_t i = 0; i < loanShapeCount(); ++i) {
+        uint32_t loan = loanShapeId(i);
+        if (pwOnlyLoans && !pathSetHasLoan(pwOnlyLoans, loan))
+            continue;
+        // A borrow that points only into locals is reached only by what carries a loan of one
+        if (hook == PwDeath && loanShapeLocal(loan) && !loanShapeReaches(loan, &reach))
+            continue;
+        INode *cont = loanShapeContainer(loan);
+        VarDclNode *mine[3];
+        int nmine = loanShapeRootVars(loan, mine);
+        int gv = loanShapeGlobalView(loan);
+        ReshapeVerdict verdict;
+        uint32_t unsettled = shapeUnsettled;
+        int answer = hook != PwDeath ? reshapeHook(type, hook == PwHookCopy, cont, gv, &verdict)
+            : reshapeDeath(type, cont, loanShapeOwner(loan), nmine > 0, gv, &verdict);
+        // From behind a trait object: asked of each container what dies reaches
+        PwUnseen *unseen = (PwUnseen *)loanUnseen(loan);
+        if (!answer && unseen && hook == PwDeath) {
+            INode **ucont;
+            uint32_t nucont = pwUnseenTypeConts(type, unseen, &ucont);
+            for (uint32_t u = 0; u < nucont && !answer; ++u) {
+                int ugv = gv ? gv : reshapeMutGlobalsReach(ucont[u]) ? 2 : 0;
+                answer = reshapeDeath(type, ucont[u], NULL, nmine > 0, ugv, &verdict);
+            }
+        }
+        // A body this leans on is not checked yet: the verdict waits for the walk
+        // made again at the end of type check
+        if (shapeUnsettled != unsettled && !flowWalkFinal) {
+            flowShapeRetry = 1;
+            continue;
+        }
+        if (!answer)
+            continue;
+        // The dying value's own borrow dies with it: asked of what else holds the loan,
+        // which the caller has taken the value out of ('drain' putting its list back)
+        Name *name = pwReleaseName(verdict.callee);
+        if (loanShapeInFlight(loan))
+            loanShapeNow(site, loan, verdict.why, name);
+        else
+            loanShapePend(site, loan, verdict.why, name);
+    }
+}
+
+static void pwTempDies(INode *site, INode *type, PathSet *holds) {
+    if (!pathLoans || type == NULL || type == unknownType || !shapeDeathRuns(type))
+        return;
+    if (ndyings == dyingcap)
+        dyings = (PwDyingTemp *)pathGrow(dyings, &dyingcap, sizeof(PwDyingTemp));
+    dyings[ndyings].site = site;
+    dyings[ndyings].type = type;
+    dyings[ndyings].holds = holds;
+    if (ntemps == tempcap)
+        temps = (uint32_t *)pathGrow(temps, &tempcap, sizeof(uint32_t));
+    temps[ntemps++] = PwTempDying | ndyings++;
+}
+
+static void pwTempRelease(uint32_t entry) {
+    PwDyingTemp *dying = &dyings[entry];
+    pwShapeReleased(dying->site, dying->type, PwDeath, dying->holds);
+}
+
 // A store over 'lval', or one side of a swap, while borrows into a shape-changing value
 // are held through paths others share (reshapeStoreHits): the whole of a collection or
 // an enum stored over, an owning element of a collection replaced ('m[0] = s' frees the
@@ -4140,6 +4283,8 @@ struct PwUnseen {
 };
 
 #define PwReachVisits 4096
+// The struct types pwNoGlobalHolds looks into before it answers that one could
+#define PwHoldSeen 256
 
 // The lists one walk fills, kept for the next: neither is cut short, or a container past
 // the end of it would go unmarked
@@ -4775,12 +4920,102 @@ static uint32_t pwUnseenConts(FnCallNode *call, PwUnseen *unseen, INode ***conts
     return r.nconts;
 }
 
+// The same, of what a dying value of 'type' reaches
+static uint32_t pwUnseenTypeConts(INode *type, PwUnseen *unseen, INode ***conts) {
+    PwReach r;
+    memset(&r, 0, sizeof(r));
+    memcpy(r.targets, unseen->targets, sizeof(r.targets));
+    r.ntargets = unseen->ntargets;
+    r.any = unseen->any;
+    r.anything = unseen->anything;
+    memcpy(r.traits, unseen->traits, sizeof(r.traits));
+    r.ntraits = unseen->ntraits;
+    pwReachWalk(&r, type, NULL, 1, 1, 0);
+    r.byglobal = 1;
+    for (uint32_t i = 0; i < reshapeGlobalCount(); ++i)
+        pwReachWalk(&r, reshapeGlobalAt(i)->vtype, NULL, 1, 1, 0);
+    *conts = (INode **)memAllocBlk((r.nconts ? r.nconts : 1) * sizeof(INode *));
+    memcpy(*conts, pwReachConts, r.nconts * sizeof(INode *));
+    return r.nconts;
+}
+
+// Could a value of 'type' hold, own or point at a value of one of the traits in 'r'? What
+// is behind a virtual reference is not known, so it could be one; as could anything past
+// the bound. Raw pointers are followed, and every reference whatever its permission
+static int pwMayHoldOfTrait(PwReach *r, INode *type, INode **seen, int *nseen) {
+    type = type ? itypeGetTypeDcl(type) : NULL;
+    if (type == NULL || type == unknownType)
+        return 1;
+    INode **nodesp;
+    uint32_t cnt;
+    switch (type->tag) {
+    case RefTag:
+    case ArrayRefTag:
+        return pwMayHoldOfTrait(r, ((RefNode *)type)->vtexp, seen, nseen);
+    case VirtRefTag:
+        return 1;
+    case PtrTag:
+        return pwMayHoldOfTrait(r, ((StarNode *)type)->vtexp, seen, nseen);
+    case ArrayTag:
+        return pwMayHoldOfTrait(r, arrayElemType(type), seen, nseen);
+    case TTupleTag:
+        for (nodesFor(((TupleNode *)type)->elems, cnt, nodesp)) {
+            if (pwMayHoldOfTrait(r, *nodesp, seen, nseen))
+                return 1;
+        }
+        return 0;
+    case StructTag: {
+        for (int i = 0; i < r->ntraits; ++i) {
+            if (pwMayBe(type, r->traits[i]))
+                return 1;
+        }
+        for (int i = 0; i < *nseen; ++i) {
+            if (seen[i] == type)
+                return 0;
+        }
+        if (*nseen >= PwHoldSeen)
+            return 1;
+        seen[(*nseen)++] = type;
+        StructNode *st = (StructNode *)type;
+        for (nodelistFor(&st->fields, cnt, nodesp)) {
+            if (pwMayHoldOfTrait(r, ((IExpNode *)*nodesp)->vtype, seen, nseen))
+                return 1;
+        }
+        if (st->derived) {
+            for (nodesFor(st->derived, cnt, nodesp)) {
+                if (pwMayHoldOfTrait(r, *nodesp, seen, nseen))
+                    return 1;
+            }
+        }
+        return 0;
+    }
+    default:
+        return 0;
+    }
+}
+
+// The borrows in 'r' point at values of traits and nothing else, and no global could hold
+// such a value: no global is another way to what is borrowed, whatever collections it
+// reaches ('&<Error' from a 'source', beside a global of Strings)
+static int pwNoGlobalHolds(PwReach *r) {
+    if (!r->any || r->anything || r->ntargets > 0 || r->ntraits == 0)
+        return 0;
+    INode *seen[PwHoldSeen];
+    int nseen = 0;
+    for (uint32_t i = 0; i < reshapeGlobalCount(); ++i) {
+        if (pwMayHoldOfTrait(r, reshapeGlobalAt(i)->vtype, seen, &nseen))
+            return 0;
+    }
+    return 1;
+}
+
 // A loan for what a call's result may borrow from the argument at 'argi', marked for 'cont'.
 // 'store' is 0 for the result, else one past the argument stored into: each has loans of its
 // own, since what each hands out may point at differs (PwUnseen). 'own' says the container is
-// what 'base' lends owns, not one past a shared owner (pwReachOwned)
+// what 'base' lends owns, not one past a shared owner (pwReachOwned). 'noholder' says no
+// global could hold what the borrow points at (pwNoGlobalHolds)
 static uint32_t pwReachLoan(FnCallNode *call, uint32_t argi, INode *cont, uint32_t base, uint32_t store,
-        int own, PathSet **result) {
+        int own, int noholder, PathSet **result) {
     INode *site = (INode *)nodesGet(call->args, argi);
     uint32_t key = pwReachContKey(cont) | ((store < 63 ? store : 63) << 22);
     uint32_t id = own ? loanMakeOwned(site, key, base) : loanMakeReach(site, key, base);
@@ -4790,6 +5025,7 @@ static uint32_t pwReachLoan(FnCallNode *call, uint32_t argi, INode *cont, uint32
             && ((NameUseNode *)call->objfn)->dclnode->tag == FnDclTag)
         loanReturnedBy(id, ((NameUseNode *)call->objfn)->namesym);
     loanShapeMark(id, cont);
+    loanNoGlobalHolds(id, noholder);
     *result = pathSetAdd(*result, id);
     if (store == 0 && pwOwnCnt < sizeof(pwOwnLoans) / sizeof(pwOwnLoans[0]))
         pwOwnLoans[pwOwnCnt++] = id;
@@ -4996,6 +5232,7 @@ static PathSet *pwReachOwned(FnCallNode *call, uint32_t argi, INode *ptype, INod
     // its own referent holds: 'nodes.push(c)', 'c' a '&mut Node' with a list of them)
     r.ownblock = 1;
     pwReachTargets(&r, wanted, 0);
+    int noholder = pwNoGlobalHolds(&r);
     INode *referent = pwReachParm(&r, ptype, 1);
     uint32_t nfound = 0;
     INode **found = (INode **)memAllocBlk((r.nconts + 1) * sizeof(INode *));
@@ -5033,10 +5270,10 @@ static PathSet *pwReachOwned(FnCallNode *call, uint32_t argi, INode *ptype, INod
                 owner = pwTraitCouldGive(trait, wanted, NULL);
             }
             if (given[k] ? owner && shared : others || owner)
-                pwReachLoan(call, argi, found[k], base, store, 1, &result);
+                pwReachLoan(call, argi, found[k], base, store, 1, noholder, &result);
         }
         if (handed && others) {
-            uint32_t id = pwReachLoan(call, argi, r.handed, base, store, 1, &result);
+            uint32_t id = pwReachLoan(call, argi, r.handed, base, store, 1, noholder, &result);
             if (id)
                 pwReachUnseen(id, &r);
         }
@@ -5067,13 +5304,14 @@ static PathSet *pwReachCaptured(FnCallNode *call, INode *wanted, PathSet *carrie
         PwReach r;
         memset(&r, 0, sizeof(r));
         pwReachTargets(&r, wanted, 0);
+        int noholder = pwNoGlobalHolds(&r);
         r.owned = 1;
         pwReachParm(&r, held, 1);
         // A reference a caller lent, captured by value, has no place here: followed as storage
         // the function does not own, which any name may change
         int own = !loanFromCaller(base);
         for (uint32_t k = 0; k < r.nconts; ++k) {
-            uint32_t id = pwReachLoan(call, 0, pwReachConts[k], base, store, own, &result);
+            uint32_t id = pwReachLoan(call, 0, pwReachConts[k], base, store, own, noholder, &result);
             if (id && !own)
                 loanReachAsAlias(id);
         }
@@ -5125,6 +5363,7 @@ static PathSet *pwReachShared(FnCallNode *call, uint32_t argi, INode *parmtype, 
         pastowner = own.nconts > 0 || own.handed != NULL;
     }
     PathSet *before = result;
+    int noholder = pwNoGlobalHolds(&r);
     INode *referent = pwReachParm(&r, ptype, seed);
     // (kept: the walk of what the argument owns, below, uses the list again)
     INode **done = (INode **)memAllocBlk((r.nconts + 1) * sizeof(INode *));
@@ -5133,7 +5372,7 @@ static PathSet *pwReachShared(FnCallNode *call, uint32_t argi, INode *parmtype, 
         INode *cont = done[k];
         if (covered && cont == referent)
             continue;
-        uint32_t id = pwReachLoan(call, argi, cont, base, store, 0, &result);
+        uint32_t id = pwReachLoan(call, argi, cont, base, store, 0, noholder, &result);
         if (id == 0)
             break;
         if (pastowner)
@@ -5145,7 +5384,7 @@ static PathSet *pwReachShared(FnCallNode *call, uint32_t argi, INode *parmtype, 
     INode *self = argi == 0 && (call->flags & FlagVDisp) ? iexpGetTypeDcl(nodesGet(call->args, 0)) : NULL;
     INode *behind = self && self->tag == VirtRefTag ? itypeGetTypeDcl(((RefNode *)self)->vtexp) : r.handed;
     if (behind) {
-        uint32_t id = pwReachLoan(call, argi, behind, base, store, 0, &result);
+        uint32_t id = pwReachLoan(call, argi, behind, base, store, 0, noholder, &result);
         if (id)
             pwReachUnseen(id, &r);
         if (id && pastowner)
@@ -5501,6 +5740,12 @@ static PathSet *pwCall(FnCallNode *call) {
         pwCallMoves(call, sig, recvloan ? &recvpl : NULL);
         if (loanShapeCount())
             pwShapeCall(call, meth, recvloan ? &recvpl : NULL, argsets, nargs, recvloan, fnholds);
+        // 'mem.finalize', whose death no call names
+        INode *fndcl = isNameUseNode(call->objfn) ? ((NameUseNode *)call->objfn)->dclnode : NULL;
+        if (fndcl && fndcl->tag == FnDclTag && ((FnDclNode *)fndcl)->value && ((FnDclNode *)fndcl)->value->tag == IntrinsicTag
+                && ((IntrinsicNode *)((FnDclNode *)fndcl)->value)->intrinsicFn == FinalizeIntrinsic)
+            pwShapeReleased((INode *)call, ((IntrinsicNode *)((FnDclNode *)fndcl)->value)->typearg, PwDeath,
+                nargs > 0 ? argsets[0] : NULL);
         pwStoreMarksApply();
     }
     // What is stored is handed out as a result is (below), and so followed once
@@ -5639,8 +5884,10 @@ static void pwJoinField(INode *lval, Place *pl, INode *val, PathSet *holds) {
 // what the walk of the place, or the store of another element, gives it
 static void pwStore(INode **lvalp, PathSet *holds, INode **rvalp, uint32_t flight) {
     // A '_' stores nothing: what it takes is dropped at the statement's end
-    if (assignIsAnon(*lvalp))
+    if (assignIsAnon(*lvalp)) {
+        pwTempDies(*lvalp, ((IExpNode *)*lvalp)->vtype, holds);
         return;
+    }
     VarDclNode *var = pwNamedVar(*lvalp);
     if (var) {
         holds = pathSetUnion(holds, loanFlightGained(flight));
@@ -5654,6 +5901,9 @@ static void pwStore(INode **lvalp, PathSet *holds, INode **rvalp, uint32_t fligh
         pwAccess(&pl, itypeNeedsFinal(var->vtype) ? AccessReplace : AccessWrite, *lvalp);
         if (pathLoans && loanShapeCount())
             pwShapeStore(*lvalp, &pl);
+        // The value it holds is released as it is stored over
+        int dies = !pwKeepsOld && !((*lvalp)->flags & FlagFirstAssign) && pwHoldsDying(index);
+        PathSet *held = pathVars[index].holds;
         if (pathVars[index].holder) {
             pwHolderDies(index);
             pathSetFacts(index, pathSetWithoutThrough(holds, index), NULL);
@@ -5663,6 +5913,10 @@ static void pwStore(INode **lvalp, PathSet *holds, INode **rvalp, uint32_t fligh
         // live mark on it is dropped (pwSeam)
         else if (pathVars[index].pending)
             pathSetFacts(index, pathVars[index].holds, NULL);
+        // (asked once it holds the new value, which may borrow what the old one's
+        // death frees)
+        if (dies)
+            pwShapeReleased(*lvalp, var->vtype, PwDeath, held);
         // What it held is released here, if it held anything; now it holds its value
         if (pathVars[index].tracked) {
             dropStore(index, *lvalp, rvalp);
@@ -5686,13 +5940,20 @@ static void pwStore(INode **lvalp, PathSet *holds, INode **rvalp, uint32_t fligh
     holds = pathSetUnion(holds, loanFlightGained(flight));
     if (!found) {
         pwStoreStatic(*lvalp, holds);
-        if (pathLoans && loanShapeCount())
+        if (pathLoans && loanShapeCount()) {
             pwShapeStore(*lvalp, NULL);
+            pwShapeReleased(*lvalp, ((IExpNode *)*lvalp)->vtype, PwDeath, NULL);
+        }
         return;
     }
     pwAccess(&pl, AccessWrite, *lvalp);
-    if (pathLoans && loanShapeCount())
+    if (pathLoans && loanShapeCount()) {
         pwShapeStore(*lvalp, &pl);
+        // ('*self = value' filling an init's self releases nothing)
+        if (!pwKeepsOld && !((*lvalp)->tag == DerefTag && ((*lvalp)->flags & FlagFirstAssign))
+                && shapeDeathRuns(((IExpNode *)*lvalp)->vtype))
+            pwShapeReleased(*lvalp, ((IExpNode *)*lvalp)->vtype, PwDeath, pwPlaceHolds(&pl, *lvalp));
+    }
     // Part of a local's own value: its old value is released if the local holds one
     if (pathDrops && !pl.deref && pathVars[pl.var].tracked && flowLvalRootVar(*lvalp) == pathVars[pl.var].var) {
         dropPartUse(pl.var, *lvalp);
@@ -5745,6 +6006,9 @@ static uint32_t pwCompoundPlace(INode *lval) {
 static PathSet *pwAssign(AssignNode *node) {
     uint32_t compound = pwCompoundPlace(node->lval);
     PathSet *holds = pwValue(&node->rval, 1);
+    // ':=' releases nothing: what is stored over is the assignment's value, released
+    // where that dies
+    pwKeepsOld = node->assignType == LeftAssign;
     if (compound) {
         loanUseCompound(compound, node->lval);
         pathSetFacts(compound, NULL, NULL);
@@ -5789,6 +6053,7 @@ static PathSet *pwAssign(AssignNode *node) {
         if (narrowed)
             pwNarrowName((INode *)node, narrowed, 0);
     }
+    pwKeepsOld = 0;
     return holds;
 }
 
@@ -5992,6 +6257,9 @@ static void pwScopeEnd(uint32_t from) {
     for (uint32_t i = ndecls; i > from; --i) {
         uint32_t index = decls[i - 1];
         PathVar *pv = &pathVars[index];
+        // Its value dies here: asked once the variable holds nothing
+        int dies = pwDiesAtExit(index);
+        PathSet *held = pv->holds;
         if (pv->holder && (pv->holds || pv->pending)) {
             pwHolderDies(index);
             pathSetFacts(index, NULL, NULL);
@@ -6000,6 +6268,11 @@ static void pwScopeEnd(uint32_t from) {
             pathLogVar(index);
             pv->holds = NULL;
             pv->pending = NULL;
+        }
+        if (dies) {
+            VarDclNode *var = pathVars[index].var;
+            pwShapeReleased((INode *)var, var->vtype, PwDeath, held);
+            pv = &pathVars[index];
         }
         if (pv->loans) {
             Place pl = { index, 0, 0 };
@@ -6041,6 +6314,45 @@ static void pwHandedBack(INode *exit) {
         if (pathVars[index].handed)
             loanHandedBack(index, pathVars[index].handed, exit);
     }
+}
+
+// A 'return' releases its temporaries and every variable after the value it hands
+// back, and what it stored through a parameter, is on its way to the caller: each
+// release is asked of those borrows, which the caller reads when all have run
+static void pwReturnReleases(uint32_t tempmark, PathSet *carried) {
+    if (!pathLoans || loanShapeCount() == 0)
+        return;
+    PathSet *leaving = carried;
+    INode **nodesp;
+    uint32_t cnt;
+    for (nodesFor(pwParms, cnt, nodesp)) {
+        uint32_t index = pathVar((VarDclNode *)*nodesp);
+        leaving = pathSetUnion(leaving, pathVars[index].handed);
+    }
+    if (leaving == NULL)
+        return;
+    uint32_t mark = loanFlightMark();
+    loanFlightPush(carried, 0);
+    pwOnlyLoans = leaving;
+    for (uint32_t i = ntemps; i > tempmark; --i) {
+        if (temps[i - 1] & PwTempDying)
+            pwTempRelease(temps[i - 1] & ~PwTempDying);
+    }
+    for (uint32_t i = ndecls; i > 0; --i) {
+        uint32_t index = decls[i - 1];
+        if (pwDiesAtExit(index)) {
+            VarDclNode *var = pathVars[index].var;
+            pwShapeReleased((INode *)var, var->vtype, PwDeath, pathVars[index].holds);
+        }
+    }
+    // A parameter taken by value dies here too
+    for (nodesFor(pwParms, cnt, nodesp)) {
+        uint32_t index = pathVar((VarDclNode *)*nodesp);
+        if (pwDiesAtExit(index))
+            pwShapeReleased(*nodesp,((VarDclNode *)*nodesp)->vtype, PwDeath, pathVars[index].holds);
+    }
+    pwOnlyLoans = NULL;
+    loanFlightPop(mark);
 }
 
 // A scope's exit, which releases each variable declared since 'from': what
@@ -6113,8 +6425,9 @@ static PathSet *pwStmts(BlockNode *blk, int move) {
             // only what a parameter sharing a lifetime with the result lent.
             // Then every variable, a local of this function, dies with it.
             BreakRetNode *ret = (BreakRetNode *)*nodesp;
+            PathSet *carried = NULL;
             if (ret->exp && ret->exp != unknownType && isExpNode(ret->exp)) {
-                PathSet *carried = pwValue(&ret->exp, 1);
+                carried = pwValue(&ret->exp, 1);
                 pwNoteReach(carried, PwReachReturned);
                 uint32_t local = loanLocalIn(carried);
                 uint32_t apart;
@@ -6137,6 +6450,7 @@ static PathSet *pwStmts(BlockNode *blk, int move) {
                         loanChosen(ret->exp, la, lb);
                 }
             }
+            pwReturnReleases(tempmark, carried);
             pwHandedBack(*nodesp);
             pwExit(*nodesp, 0);
             pwScopeEnd(0);
@@ -6252,8 +6566,10 @@ static void pwLockPoint(BlockNode *blk, INode *site, int kind) {
         // a temporary some enclosing statement made, is used after this point
         // without a name to fire a mark: the lock stays
         int carried = loanFlightRootedAt(gi);
-        for (uint32_t t = 0; t < ntemps && !carried; ++t)
-            carried = loanSetRootedAt(pathVars[temps[t]].holds, gi);
+        for (uint32_t t = 0; t < ntemps && !carried; ++t) {
+            if (!(temps[t] & PwTempDying))
+                carried = loanSetRootedAt(pathVars[temps[t]].holds, gi);
+        }
         if (carried)
             continue;
         uint32_t mark = 0;
@@ -6654,8 +6970,10 @@ static PathSet *pwSeam(AwaitNode *node, int move) {
         }
         for (uint32_t i = 0; i < ndecls; ++i)
             pwSeamVar(node, decls[i], pwIsParm(pathVars[decls[i]].var));
-        for (uint32_t i = 0; i < ntemps; ++i)
-            pwSeamVar(node, temps[i], 0);
+        for (uint32_t i = 0; i < ntemps; ++i) {
+            if (!(temps[i] & PwTempDying))
+                pwSeamVar(node, temps[i], 0);
+        }
     }
     // A step of an async generator is taken again once the wait ends: the
     // generator is borrowed again after the seam, so it lives across it and
@@ -6921,7 +7239,11 @@ static PathSet *pwValue(INode **nodep, int move) {
     case ArrayBorrowTag:
         return pwBorrow(node, 0);
     case AllocateTag:
-        return pathSetUntagged(pwValue(&((RefNode *)node)->vtexp, 1));
+    {
+        PathSet *holds = pathSetUntagged(pwValue(&((RefNode *)node)->vtexp, 1));
+        pwShapeReleased(node, ((IExpNode *)node)->vtype, PwHookAlloc, NULL);
+        return holds;
+    }
     case VTupleTag:
     case TypeLitTag:
     {
@@ -7095,7 +7417,20 @@ static PathSet *pwValue(INode **nodep, int move) {
     // The fields taken hold what the value held, under no struct's slot
     case DestructTag:
     {
-        PathSet *holds = pwValue(&((DestructNode *)node)->exp, 1);
+        DestructNode *destruct = (DestructNode *)node;
+        PathSet *holds = pwValue(&destruct->exp, 1);
+        // The fields not taken die with the statement
+        INode *objtype = iexpGetTypeDcl(destruct->exp);
+        uint32_t total = objtype->tag == TTupleTag ? ((TupleNode *)objtype)->elems->used
+            : objtype->tag == StructTag ? ((StructNode *)objtype)->fields.used : 0;
+        for (uint32_t at = 0; at < total; ++at) {
+            int taken = 0;
+            for (uint32_t i = 0; i < destruct->names->used; ++i)
+                taken |= destruct->index[i] == at;
+            if (!taken)
+                pwTempDies(node, objtype->tag == TTupleTag ? nodesGet(((TupleNode *)objtype)->elems, at)
+                    : ((FieldDclNode *)nodelistGet(&((StructNode *)objtype)->fields, at))->vtype, holds);
+        }
         return pwCarries(((IExpNode *)node)->vtype) ? pathSetUntagged(holds) : NULL;
     }
     case OrLogicTag:
@@ -7114,13 +7449,23 @@ static PathSet *pwValue(INode **nodep, int move) {
         return NULL;
     }
     case RefCountTag:
+    {
         if (((RefCountNode *)node)->cand == RefCandOpen)
             return pwCandidate(nodep, (RefCountNode *)node, move);
-        return pwValue(&((RefCountNode *)node)->exp, move);
+        PathSet *holds = pwValue(&((RefCountNode *)node)->exp, move);
+        pwShapeReleased(node, ((IExpNode *)((RefCountNode *)node)->exp)->vtype, PwHookCopy, NULL);
+        return holds;
+    }
     case HollowTag:
         return ((HollowNode *)node)->exp ? pwValue(&((HollowNode *)node)->exp, move) : NULL;
     case TempTag:
-        return pwValue(&((TempNode *)node)->exp, move);
+    {
+        TempNode *temp = (TempNode *)node;
+        PathSet *holds = pwValue(&temp->exp, move);
+        if (!temp->kept)
+            pwTempDies(node, temp->vtype, holds);
+        return holds;
+    }
     case DropFlagTag:       // a lock given back, which an earlier walk of the function made
         return NULL;
     case AwaitTag:
@@ -7475,6 +7820,7 @@ static int flowPathWalkOnce(FnDclNode *fndcl, int loans, int drops, int seams) {
     nlog = 0;
     ndecls = 0;
     ntemps = 0;
+    ndyings = 0;
     nyields = 0;
     nframes = 0;
     dead = 0;
