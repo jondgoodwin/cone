@@ -1,8 +1,10 @@
 // Accept and connect on the workers (aio's TCP ON THE WORKER PORT; iocore's shared.cone, ACCEPT AND
 // CONNECT): an accept is tried on the awaiting actor's worker and waits in the listener's entry, a connect
 // is made there and waits in its own socket's, both answered at the worker port, so neither hands a record
-// to the I/O thread (opStats().handedOver is the check). Closes are the I/O thread's still. Run again with
-// the switch off (CONE_AIO_NO_WORKER_PORT) everything but the hand-over counts holds the same.
+// to the I/O thread (opStats().handedOver is the check). A close is made by the thread that drops the
+// socket, so the floods run within the system's default descriptor limit. Run again with the switch off
+// (CONE_AIO_NO_WORKER_PORT) everything but the hand-over counts holds the same, except that on Linux the
+// closes then queue for the I/O thread and the floods can meet that limit.
 //
 // 1. Accept flood: 2,000 connections opened as fast as 64 diallers can (each one connection at a time), against
 //    one listener whose actor awaits accept in a loop. Every connection is accepted once (each carries its
@@ -37,28 +39,6 @@ const fanned = 5000u32;
 const diallers = 64u32;
 const fanners = 100u32;
 
-// Linux's descriptor limit raised to what the process may have: connects and accepts are made on the
-// workers while closes are still the I/O thread's, so descriptors waiting to be closed pile up beyond a
-// default 1,024 in these floods
-struct Rlimit {
-  cur: u64;
-  max: u64;
-}
-
-extern {
-  fn @c getrlimit(resource: i32, limit: *Rlimit) i32;
-  fn @c setrlimit(resource: i32, limit: *Rlimit) i32;
-}
-
-fn moreDescriptors() {
-  #if #os == .linux {
-    var l = Rlimit(0u64, 0u64);
-    if getrlimit(7i32, &mut l as *Rlimit) == 0i32 && l.cur < 65536u64 {
-      l.cur = if l.max < 65536u64 {l.max} else {65536u64};
-      setrlimit(7i32, &mut l as *Rlimit);
-    }
-  }
-}
 const ids = 8000u32;
 
 struct Got {
@@ -421,7 +401,7 @@ fn clear() {
 }
 
 fn main() i32 {
-  moreDescriptors();
+
   initAll();
   actors.configure(actors.Options(workers: 8u32));
   let words = libc.calloc(usize.from(ids), 4usize);
