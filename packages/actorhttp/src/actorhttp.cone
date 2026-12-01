@@ -593,9 +593,9 @@ import tls;
 import sse;
 import aio use IoLimits, UdpSocket, UdpSender;
 import actors;
-import cancelgroups use Wakeup;
+import cancelgroups use Wakeup, Cancelled;
 import diag;
-import stages use ChunkSink, ChunkSource, Ending, chunkHome, ReaderSink, readSink, linkWindow, ValueSink, ValueSource, ValueReader, readValue;
+import stages use ChunkSink, ChunkSource, Ending, chunkHome, ReaderSink, readSink, linkWindow, ValueSink, ValueSource, ValueReader, readValue, PieceItem, PieceGen;
 import streams;
 let liveConns: Atomic[u64];      // routedserver.cone: ConnActors alive
 let liveServers: Atomic[u64];    // ...and ServerActors
@@ -844,9 +844,14 @@ pub struct HttpClient is Move {
       actors.Awaitable[Result[BodyStream, FetchError]] {
     var r = limitedRequest(req, lim, file, line);
     let group = streamGroup(&mut r);
-    let reader = ReaderSink[Result[Option[String], FetchError]](&bodyChunk, &bodyEnd);
-    needRec(&lazy, id);
-    awaitable[StreamOpenJob, Result[BodyStream, FetchError]](StreamOpenJob(id, r, reader, group))
+    match &ca {
+      case let &Some(a) {return clientStream(a, r, group);}
+      else {}
+    }
+    actors.Awaitable[Result[BodyStream, FetchError]].make(
+      fn(rp: actors.ReplyOf[Result[BodyStream, FetchError]]) {
+        rp.answer(Err[BodyStream, FetchError](FetchError.cancelled()));
+      })
   }
 
   // A request whose response body goes to a sink as it arrives (the package's
@@ -861,9 +866,17 @@ pub struct HttpClient is Move {
   // The same, the whole fetch ended if lim says so (its group's cancel too), and the request's own deadline and group too
   pub fn streamToIn(self: &, req: httpclient.Request, sink: ChunkSink, lim: IoLimits, file: &Array[u8] = srcFile(), line: u32 = srcLine())
       actors.Awaitable[Result[BodyHead, FetchError]] {
-    let r = limitedRequest(req, lim, file, line);
-    needRec(&lazy, id);
-    awaitable[StreamToJob, Result[BodyHead, FetchError]](StreamToJob(id, r, sink))
+    var r = limitedRequest(req, lim, file, line);
+    let group = streamGroup(&mut r);
+    match &ca {
+      case let &Some(a) {return clientStreamTo(a, r, sink, group);}
+      else {}
+    }
+    actors.Awaitable[Result[BodyHead, FetchError]].make(
+      fn(rp: actors.ReplyOf[Result[BodyHead, FetchError]]) [sink] {
+        rp.answer(Err[BodyHead, FetchError](FetchError.cancelled()));
+        sink.end(Ending.Failed(AnyError.from(FetchError.cancelled())));
+      })
   }
 
   // A request whose response is read as server-sent events (STREAMS): it asks
@@ -882,10 +895,14 @@ pub struct HttpClient is Move {
     if !r.headers.has("Accept") {r.headers.add("Accept", "text/event-stream");}
     if !r.headers.has("Cache-Control") {r.headers.add("Cache-Control", "no-cache");}
     let group = streamGroup(&mut r);
-    let reader = eventReader();
-    let stage = SseParseStage(reader.clone());
-    needRec(&lazy, id);
-    awaitable[EventOpenJob, Result[EventStream, FetchError]](EventOpenJob(id, r, stage, reader, group))
+    match &ca {
+      case let &Some(a) {return clientEvents(a, r, group);}
+      else {}
+    }
+    actors.Awaitable[Result[EventStream, FetchError]].make(
+      fn(rp: actors.ReplyOf[Result[EventStream, FetchError]]) {
+        rp.answer(Err[EventStream, FetchError](FetchError.cancelled()));
+      })
   }
 
   // A request whose body is fed by a stream (the package's header, UPLOADS): the request's own body must be
