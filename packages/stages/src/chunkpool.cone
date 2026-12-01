@@ -23,6 +23,14 @@
 //
 // (A stream core producer's PieceWindow draws on it by the same rule: piecewindow.cone.)
 //
+// THE DEFAULT POOL. Every stage made without a pool (TransformStage, SocketFrom, TransformPass, and the stages
+// over a PieceGen) draws from one pool for the process, made when the first of them is, its cap an eighth of
+// iobuf's maxBytes as it stands then (8 MiB at the default 64 MiB): a program that sets iobuf's limits does so
+// first. One pool, because a pool at its cap slows a stream down where iobuf's own bound fails it: a pool for
+// each stage adds its cap with each stage, and enough of them pass that bound. A stage's window (its n, its
+// budget) is still how far its own stream may run. A pool handed in replaces the default, so that one
+// connection's streams cannot slow another's. ('ChunkWindow.own', a source's, is still a pool of its own.)
+//
 // THE CAP IS HARD EXCEPT FOR THE LAST RESORT. A link with nothing in flight is
 // always lent one buffer even when the pool is full: its stream could otherwise
 // wait for a buffer that no giveBack of its own will ever free (the buffers are
@@ -43,6 +51,35 @@ pub struct PoolState is Sendable, Move {
   count: Atomic[u64];         // lends, ever
   refusals: Atomic[u64];      // takes refused for the cap
   floors: Atomic[u64];        // takes allowed past the cap
+}
+
+let defaultAt: Atomic[usize];     // the default pool, once made: a ChunkPool in a cell never freed
+
+fn @initpure init() {
+  defaultAt = Atomic[usize].of(0usize);
+}
+
+// Another handle on the default pool, which the first call makes
+fn defaultPool() ChunkPool {
+  #if #defined("MUT_OWN_POOL") {
+    ChunkPool.make(linkWindow)
+  } #else {
+    var p = defaultAt.load();
+    if p == 0usize {
+      let cell = libc.malloc(mem.sizeof[ChunkPool]()) as *ChunkPool;
+      if cell as usize == 0usize { panic("stages: out of memory for the default pool"); }
+      mem.writeRaw[ChunkPool](cell, ChunkPool.make(iobuf.stats().maxBytes / 8usize));
+      let was, ok = defaultAt.compareSwap(0usize, cell as usize);
+      if ok {
+        p = cell as usize;
+      } else {
+        mem.finalize[ChunkPool](cell);        // another thread made it first
+        libc.free(cell as *u8);
+        p = was;
+      }
+    }
+    *(p as &ChunkPool)
+  }
 }
 
 pub struct ChunkPool {

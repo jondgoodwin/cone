@@ -5,12 +5,15 @@
 //   B. a source that fails at its 6th piece: five pieces, the Err with its own text, then None; the source is
 //      closed once
 //   C. the walker's cancel group is cancelled while a step is parked, over a source whose body only returns when
-//      its wait is cancelled: the walker gets Err("streams: cancelled"), never the end
+//      its wait is cancelled: the walker gets an Err holding cancelgroups.Cancelled with the group's cause, never
+//      the end; Cancelled by 'cancel()', and TimedOut when the group's deadline comes, that one with a transform
+//      stage after the cut
 //
 // Mutants, run as 'congo test piecegenorder --no-cache -D NAME':
 //   MUT_PUMP_NO_TURNS  the stage's actor takes a second request while a step is parked: A fails (the second finds
 //                      the generator gone and answers the end, so pieces are lost)
 //   MUT_CUT_IS_END     a body that returns on a cancel is taken at its word: C fails (the cut-off stream ends)
+//   MUT_CUT_IS_FAILURE a cut gives a message of its own in place of the Cancelled: C fails (read as a failure)
 
 mod piecegenorder;
 
@@ -18,12 +21,14 @@ import testing use *;
 import collections use *;
 import iobuf use IoBuf;
 import sync use Arc, Mutex, Oneshot, OneshotSender, OneshotReceiver;
-import time use Duration;
+import time use Duration, Instant;
 import thread;
 import actors;
 import aio use IoLimits;
 import iocore use CancelGroup;
+import cancelgroups use Cancelled, Cause;
 import stages use *;
+import deflate;
 
 struct Closer is Move {
   count: Arc[imm, Atomic[u64]];
@@ -69,9 +74,19 @@ pub struct Seen is Sendable {
   pub ended: u64;         // None answers
   pub errs: u64;
   pub text: String;
+  pub cut: u64;           // the cause of the Err's Cancelled, as 'causeNumber'; 0 where it holds none
 }
 
-fn noSeen() Seen { Seen(999u64, 999u64, 999u64, 999u64, String()) }
+fn noSeen() Seen { Seen(999u64, 999u64, 999u64, 999u64, String(), 999u64) }
+
+fn causeNumber(c: Cause) u64 {
+  match c {
+    case Cause.Cancelled { 1u64 }
+    case Cause.TimedOut { 2u64 }
+    case Cause.SiblingFinished { 3u64 }
+    case Cause.Shutdown { 4u64 }
+  }
+}
 
 fn textOf(e: &AnyError) String {
   var text = String();
@@ -88,7 +103,7 @@ let taken: Atomic[u64] = Atomic[u64].of(0u64);
 actor Walker {
   pub async fn walk(self, var body: PieceGen, slowEvery: u64, done: OneshotSender[Seen]) {
     var d = done;
-    var s = Seen(0u64, 0u64, 0u64, 0u64, String());
+    var s = Seen(0u64, 0u64, 0u64, 0u64, String(), 0u64);
     var more = true;
     while more {
       let step = await body.next(None[IoBuf]);
@@ -108,6 +123,12 @@ actor Walker {
             case let Err(e) {
               s.errs = s.errs + 1u64;
               s.text = textOf(&e);
+              if e.holds[Cancelled]() {
+                match e.downcastRef[Cancelled]() {
+                  case let Some(c) { s.cut = causeNumber(c.cause); }
+                  case is None {}
+                }
+              }
               // nothing follows a failure
               let after = await body.next(None[IoBuf]);
               if after is None { s.ended = s.ended + 1u64; }
@@ -122,7 +143,7 @@ actor Walker {
   }
 }
 
-// Walks 'body' in 'group', which is cancelled once the walker has taken 'cancelAt' pieces more (0: never)
+// Walks 'body' in 'group', which is cancelled for 'why' once the walker has taken 'cancelAt' pieces more (0: never)
 fn walked(var body: PieceGen, slowEvery: u64, group: &CancelGroup, cancelAt: u64) Seen {
   let before = taken.load();
   var tx: OneshotSender[Seen];
@@ -205,9 +226,23 @@ fn main() i32 {
     let s = walked(ahead(Uni(quiet(Closer(closes))), 4usize), 0u64, &whole, 2u64);
     expectUInt(s.pieces, 2u64, "C: the pieces before the cancel");
     expectUInt(s.errs, 1u64, "C: an Err");
-    expectStr(s.text.view(), "streams: cancelled", "C: saying so");
+    expectUInt(s.cut, 1u64, "C: holding Cancelled, with the cause Cancelled");
+    expectStr(s.text.view(), "cancelled", "C: saying so");
     actors.waitUntilIdle();
     expectUInt(closes.load(), 5u64, "C: the source was closed once");
+  }
+  {
+    // a deadline that comes, and a stage after the cut one: the deflater may hold the two pieces' bytes when the
+    // cut comes, so only the cut is checked
+    let whole = CancelGroup.until(Instant.now() + Duration.fromMillis(500i64));
+    let body = transformed(ahead(Uni(quiet(Closer(closes))), 4usize),
+      deflate.Deflater.make(deflate.Format.Gzip, 1i32));
+    let s = walked(body, 0u64, &whole, 0u64);
+    expectUInt(s.errs, 1u64, "C: an Err at a deadline");
+    expectUInt(s.cut, 2u64, "C: holding Cancelled, with the cause TimedOut, through a transform stage");
+    expectUInt(s.ended, 1u64, "C: and nothing after it");
+    actors.waitUntilIdle();
+    expectUInt(closes.load(), 6u64, "C: that source was closed once");
   }
 
   finalAll();

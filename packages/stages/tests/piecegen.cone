@@ -2,10 +2,10 @@
 //
 //   A. today's stages (TransformStage[Inflater], HashStage[Sha256], a sink that collects): the bytes and the
 //      digest are the data's
-//   B. 'sha256Of(inflated(source))' into a file, the walker handing each piece's buffer back: the same bytes
-//      and the same digest, with 1, 2, 4 and 8 ahead (each link's pool made big enough for that many), and the
-//      source's finalizer runs once each time
-//   C. deflated then inflated gives the data back
+//   B. 'digested(transformed(source, inflater), sha256)' into a file, the walker handing each piece's buffer
+//      back: the same bytes and the same digest, with 1, 2, 4 and 8 ahead (each link's pool made big enough for
+//      that many), and the source's finalizer runs once each time
+//   C. 'transformed' with a deflater then with an inflater gives the data back
 //
 // The data is 64 MiB of pseudo-random words (a corpus both chains are checked against byte by byte), compressed
 // once.
@@ -90,9 +90,10 @@ actor Walker {
     }
     // each link's pool holds the piece the walker has and 'n' beyond it, so that 'n' is what bounds the run-ahead
     let room = (n + 1usize) * linkBytes;
-    var body, digest = sha256Of(
-      inflated(Uni(memory(source, Closer(closes))), deflate.Format.Gzip, n, Some[ChunkPool](ChunkPool.make(room))), n,
-      Some[ChunkPool](ChunkPool.make(room)));
+    var body, digest = digested(
+      transformed(Uni(memory(source, Closer(closes))), deflate.Inflater.make(deflate.Format.Gzip), n,
+        Some[ChunkPool](ChunkPool.make(room))),
+      cryptohash.Sha256.make(), n, Some[ChunkPool](ChunkPool.make(room)));
     var back = None[IoBuf];
     var at = 0u64;
     var ok = true;
@@ -247,7 +248,9 @@ fn walked(gz: &Array[u8], closes: &Arc[imm, Atomic[u64]], n: usize, name: String
 actor Round {
   pub async fn run(self, data: List[u8], closes: Arc[imm, Atomic[u64]], done: OneshotSender[List[u8]]) {
     var d = done;
-    var body = inflated(deflated(Uni(memory(data, Closer(closes)))));
+    var body = transformed(
+      transformed(Uni(memory(data, Closer(closes))), deflate.Deflater.make(deflate.Format.Gzip, 6i32)),
+      deflate.Inflater.make(deflate.Format.Gzip));
     var got = List[u8]();
     var back = None[IoBuf];
     var more = true;
@@ -325,7 +328,7 @@ fn main() i32 {
     let r = Round();
     r.run(part, closes, tx);
     let back = rx.recv() || List[u8]();
-    expect(sameBytes(back.view(), &data.view()[0usize ..< 4000000usize]), "C: deflated then inflated is the data");
+    expect(sameBytes(back.view(), &data.view()[0usize ..< 4000000usize]), "C: deflate then inflate is the data");
   }
   actors.waitUntilIdle();
   finalAll();
