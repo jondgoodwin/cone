@@ -43,6 +43,7 @@ typedef struct YieldNode {
     uint32_t seamcap;
     uint32_t yieldno;   // The generator's seams are numbered from 1 in the order written: the state resumed from
     uint8_t walked;     // The loan walk reached it on some path
+    Nodes *hollowed;    // Flow: the sole owners hollowed on some path here, each a HollowNode
 } YieldNode;
 
 YieldNode *newYieldNode();
