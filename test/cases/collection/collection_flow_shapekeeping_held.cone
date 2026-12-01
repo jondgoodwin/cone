@@ -34,26 +34,26 @@ struct Holding is Error, Sendable {
 }
 
 fn erase() {
-  imm a = AnyError.from(Hooked(Uni[Flip](1i64)));   //~ ErrorNotShapeKeeping "calls `Hook.fire`"
-  imm b = AnyError.from(Holding(Uni[Flip](1i64)));   //~ ErrorNotShapeKeeping "Holding holds a virtual reference"
+  let a = AnyError.from(Hooked(Uni[Flip](1i64)));   //~ ErrorNotShapeKeeping "calls `Hook.fire`"
+  let b = AnyError.from(Holding(Uni[Flip](1i64)));   //~ ErrorNotShapeKeeping "Holding holds a virtual reference"
 }
 
 trait Run { pub fn run(self: &mut); }
 
-fn use(r: &<mut Run + ShapeKeeping) { r.run(); }
+fn runs(r: &<mut Run + ShapeKeeping) { r.run(); }
 
 struct Caller is Run {
   hook: Uni[Hook];
   pub fn run(self: &mut) { hook.fire(); }
 }
 
-fn poke(h: &mut <Hook) { h.fire(); }
-
-// The call is in a function handed what is held
+// The call is in a function handed what holds the reference
 struct Handing is Run {
-  hook: Uni[Hook];
-  pub fn run(self: &mut) { poke(&mut *hook); }
+  pub hook: Uni[Hook];
+  pub fn run(self: &mut) { poke(self); }
 }
+
+fn poke(h: &mut Handing) { h.hook.fire(); }
 
 // Storing over the held reference runs the death of the one that was there
 struct Replacing is Run {
@@ -78,13 +78,13 @@ struct Dispatching is Run {
 
 fn passes() {
   var a = Caller(Uni[Flip](1i64));
-  use(&mut a);   //~ ErrorNotShapeKeeping "Caller's `run` calls `Hook.fire`"
+  runs(&mut a);   //~ ErrorNotShapeKeeping "Caller's `run` calls `Hook.fire`"
   var b = Handing(Uni[Flip](1i64));
-  use(&mut b);   //~ ErrorNotShapeKeeping "in `poke`"
+  runs(&mut b);   //~ ErrorNotShapeKeeping "in `poke`"
   var c = Replacing(Uni[Flip](1i64));
-  use(&mut c);   //~ ErrorNotShapeKeeping "Replacing's `run` lets a virtual reference"
-  var d = Dispatching(State.Off());
-  use(&mut d);   //~ ErrorNotShapeKeeping "in `step`"
+  runs(&mut c);   //~ ErrorNotShapeKeeping "Replacing's `run` lets a virtual reference"
+  var d = Dispatching(State.Off);
+  runs(&mut d);   //~ ErrorNotShapeKeeping "in `step`"
 }
 
 fn main() {
