@@ -24,6 +24,7 @@
 //
 //   PieceItem                     what a step gives: a piece, or the failure that ends the stream
 //   PieceGen                      the stream itself, held without its type
+//   cutHere()                     for a source's own code: the error of a cut, where the step here is cut
 //   ahead(g, n, pool)             'g' moved into an actor of its own, kept up to n pieces ahead of its walker
 //   transformed(g, t, n, pool)    'g' through a Transform (a codec), in an actor of its own:
 //                                   transformed(g, deflate.Inflater.make(deflate.Format.Gzip))
@@ -96,6 +97,19 @@ fn cutError(why: Cause) AnyError {
 // What a stream cut off gives in place of the end
 fn cutOff(why: Cause) PieceItem {
   Err[IoBuf, AnyError](cutError(why))
+}
+
+// THE CUT, for a source or stage of any package (name a placeholder): None where the step here may go on; where
+// its group is cancelled or its deadline has come, by the clock, the error the stream is to end with, holding
+// cancelgroups.Cancelled with the cause. A source asks before each read, and where a wait ends it:
+//
+//   var cut = cutHere();
+//   match cut { case var Some(e) { yield Err[IoBuf, AnyError](e); return; } case is None {} }
+pub fn cutHere() Option[AnyError] {
+  match cutBy() {
+    case let Some(why) { Some[AnyError](cutError(why)) }
+    case is None { None[AnyError] }
+  }
 }
 
 // The error of a cut for the group here, which is known to be cancelled

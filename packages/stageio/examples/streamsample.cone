@@ -5,9 +5,9 @@
 //   the job: a gzip stream arrives over a loopback TCP socket; inflate it, take its
 //   sha256, and write the inflated bytes to a file.
 //
-//   mode "pipeline"  connectSource -> stages.transformed(Inflater) -> stages.digested(Sha256) -> fileSink
-//                    generators: the inflate and the hash each run ahead in an actor of their own, the file's
-//                    walk in another; the file is written as the bytes arrive
+//   mode "pipeline"  connectSource -> stages.ahead -> stages.transformed(Inflater) -> stages.digested(Sha256)
+//                    -> fileSink: generators; the socket's reads, the inflate and the hash each run ahead in an
+//                    actor of their own, the file's walk in another; the file is written as the bytes arrive
 //   mode "adhoc"     one actor: read the whole body into a List, gzipDecompress it in one call,
 //                    sha256 the result, write the file in one call (what a program does without
 //                    a stream: it holds the body and the result whole)
@@ -133,7 +133,9 @@ actor Server {
 
 actor Pipeline {
   pub async fn run(self, port: u16, name: String, want: List[u8], done: OneshotSender[Result[u64, AnyError]]) {
-    let body = transformed(connectSource(SocketAddr.localhost(port)), deflate.Inflater.make(deflate.Format.Gzip));
+    // 'ahead': the socket is read while the inflater works
+    let body = transformed(ahead(connectSource(SocketAddr.localhost(port))),
+      deflate.Inflater.make(deflate.Format.Gzip));
     let walk, digest = digested(body, cryptohash.Sha256.make());
     fileSink(walk, name, done);
     let r = await digest;

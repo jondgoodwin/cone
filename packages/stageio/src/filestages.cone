@@ -23,9 +23,10 @@
 async fn readFileStream(name: String) yields fn(back: Option[IoBuf]) PieceItem {
   var give = None[IoBuf];
   give <-> back;
-  if actors.isCancelled() {
-    yield Err[IoBuf, AnyError](cutNow());
-    return;
+  var cut = cutHere();
+  match cut {
+    case var Some(e) { yield Err[IoBuf, AnyError](e); return; }
+    case is None {}
   }
   let path = Path.from(name.view());
   let opened = await aio.openFile(&path, Access.Read);
@@ -33,9 +34,10 @@ async fn readFileStream(name: String) yields fn(back: Option[IoBuf]) PieceItem {
     case var Ok(file) {
       var at = 0u64;
       while true {
-        if actors.isCancelled() {
-          yield Err[IoBuf, AnyError](cutNow());
-          return;
+        var before = cutHere();
+        match before {
+          case var Some(e) { yield Err[IoBuf, AnyError](e); return; }
+          case is None {}
         }
         var b = None[IoBuf];
         b <-> give;
@@ -43,7 +45,11 @@ async fn readFileStream(name: String) yields fn(back: Option[IoBuf]) PieceItem {
         match r {
           case let Ok(buf) {
             if buf.isEmpty() {
-              if actors.isCancelled() { yield Err[IoBuf, AnyError](cutNow()); }
+              var after = cutHere();
+              match after {
+                case var Some(e) { yield Err[IoBuf, AnyError](e); }
+                case is None {}
+              }
               return;
             }
             at = at + u64.from(buf.len());
@@ -84,8 +90,9 @@ actor FileWalk {
       var back = None[IoBuf];
       var more = true;
       while more {
-        if actors.isCancelled() {
-          why = Some[AnyError](cutNow());
+        var cut = cutHere();
+        if cut is Some {
+          why <-> cut;
           more = false;
         } else {
           var give = None[IoBuf];
@@ -119,7 +126,7 @@ actor FileWalk {
               }
             }
             case is None {
-              if actors.isCancelled() { why = Some[AnyError](cutNow()); }
+              why = cutHere();
               more = false;
             }
           }

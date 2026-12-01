@@ -9,15 +9,17 @@
 // read error is an Err. The connection is closed when the stream ends or is dropped.
 //
 // CANCELLATION. A read is limited by the cancel group of the step it is made in, so a read in flight ends when
-// that group is cancelled, and the step gives an Err holding cancelgroups.Cancelled.
+// that group is cancelled, and the step gives an Err holding cancelgroups.Cancelled. Before each read the
+// group's deadline is looked at by the clock too (stages.cutHere).
 
 async fn readSocket(conn: Socket) yields fn(back: Option[IoBuf]) PieceItem {
   var give = None[IoBuf];
   give <-> back;
   while true {
-    if actors.isCancelled() {
-      yield Err[IoBuf, AnyError](cutNow());
-      return;
+    var cut = cutHere();
+    match cut {
+      case var Some(e) { yield Err[IoBuf, AnyError](e); return; }
+      case is None {}
     }
     var b = None[IoBuf];
     b <-> give;
@@ -25,7 +27,11 @@ async fn readSocket(conn: Socket) yields fn(back: Option[IoBuf]) PieceItem {
     match r {
       case let Ok(buf) {
         if buf.isEmpty() {
-          if actors.isCancelled() { yield Err[IoBuf, AnyError](cutNow()); }
+          var after = cutHere();
+          match after {
+            case var Some(e) { yield Err[IoBuf, AnyError](e); }
+            case is None {}
+          }
           return;
         }
         yield Ok[IoBuf, AnyError](buf);

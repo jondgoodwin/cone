@@ -87,14 +87,18 @@ match r.peek(4usize) {                 // the first four bytes, or None (too few
 		walks): <span class="pre">fileSource</span>, <span class="pre">socketSource</span>, <span class="pre">connectSource</span>
 		and <span class="pre">pipeSource</span> are generators over their reads, <span class="pre">fileSink</span> and
 		<span class="pre">pipeSink</span> walk one into a file or a pipe, and <span class="pre">runChild</span> gives a child
-		process's output and error as two of them (dropping or cutting either kills the child). A source runs only when it
-		is walked, ends once, gives a failure as one <span class="pre">Err</span>, and a cut as an <span class="pre">Err</span>
-		holding <span class="pre">cancelgroups.Cancelled</span>. A <span class="pre">fileSink</span> that fails leaves the partly
+		process's output and error as two of them (the child is killed when nothing is left reading it, or on a cut; one
+		stream dropped while the other is held is drained and thrown away). A source is inline: it runs only when it is
+		walked, and reads in turn with its walker; <span class="pre">stages.ahead</span> gives overlap, by putting it in an
+		actor of its own. It ends once, gives a failure as one <span class="pre">Err</span>, and a cut as an <span class="pre">Err</span>
+		holding <span class="pre">cancelgroups.Cancelled</span> (<span class="pre">stages.cutHere()</span> gives that error
+		to a source of another package). A <span class="pre">fileSink</span> that fails leaves the partly
 		written file as it is (called with <span class="pre">removeOnFailure</span>, <span class="pre">fileSink(g, name, done, true)</span>,
 		it closes and removes a file it had opened, and touches nothing if its open failed), and tells its
 		<span class="pre">Oneshot</span> why. Until the stage traits go, <span class="pre">stages.GenSource</span> walks a generator
 		into a <span class="pre">ChunkSink</span> and <span class="pre">stages.sinkStream</span> gives a
-		<span class="pre">ChunkSink</span> whose chunks are a generator. A zip archive arriving as a stream is read by
+		<span class="pre">ChunkSink</span> whose chunks are a generator. Both are transitional. The second's stream already runs
+		apart from its walker and must not be put behind <span class="pre">ahead</span>. A zip archive arriving as a stream is read by
 		<span class="pre">archivestage</span>'s <span class="pre">ArchiveStage</span>, a sink over <span class="pre">zipfile</span>'s
 		<span class="pre">ArchiveStream</span> that calls a function of the caller's at each entry's start for a
 		<span class="pre">ChunkSink</span> and sends that sink the entry's data and its own <span class="pre">end</span>; the archive's
@@ -129,7 +133,8 @@ match r.peek(4usize) {                 // the first four bytes, or None (too few
 		it is built from the source on. Here a gzip stream arrives on a socket, is inflated, hashed and written to a file
 		(<span class="pre">packages/stageio/examples/streamsample.cone</span>, compiled and run, in an actor's behaviour):</p>
 <pre>
-let body = transformed(connectSource(SocketAddr.localhost(port)), deflate.Inflater.make(deflate.Format.Gzip));
+let body = transformed(ahead(connectSource(SocketAddr.localhost(port))),    // the socket is read while inflating
+  deflate.Inflater.make(deflate.Format.Gzip));
 let walk, digest = digested(body, cryptohash.Sha256.make());
 fileSink(walk, name, done);         // done: OneshotSender[Result[u64, AnyError]]
 let r = await digest;

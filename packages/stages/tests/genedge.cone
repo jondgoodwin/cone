@@ -9,7 +9,9 @@
 //      and the generator is stepped no further; given back, every piece arrives and one end, Finished;
 //   F. the generator fails: the sink's one end is Failed;
 //   G. the sink stops GenSource: the generator is dropped, told once, and the sink gets one end, with the reason;
-//   H. GenSource's group cancelled with a chunk held: given back, the sink's end is Failed holding Cancelled.
+//   H. GenSource's group cancelled with a chunk held: given back, the sink's end is Failed holding Cancelled;
+//   I. sinkStream's stream runs apart from its walker: before anything walks it the source has sent its window
+//      (which is why nothing puts it behind 'ahead': genedge.cone in src).
 //
 // Every buffer is back in its pool at the end.
 
@@ -74,6 +76,7 @@ actor OldSource is ChunkSource {
           case var Some(b) {
             b.setLen(1000usize + usize.from(sent));
             sent = sent + 1u64;
+            seen.made.add(1u64);
             down <- b;
           }
           case is None { more = false; }
@@ -329,6 +332,23 @@ fn main() i32 {
     actors.waitQuiet();
     expectUInt(s.failed.load() * 10u64 + s.cut.load(), 11u64, "H: one end, Failed holding Cancelled");
     expectUInt(s.closes.load(), 1u64, "H: the generator is gone");
+  }
+
+  {
+    let s = seen();
+    var tx: OneshotSender[u64];
+    var rx: OneshotReceiver[u64];
+    tx, rx = Oneshot[u64].make();
+    let box, g = sinkStream();
+    let src = OldSource(box, 20u64, false, s);
+    src.start();
+    actors.waitQuiet();
+    expectUInt(s.made.load(), 2u64, "I: with nothing walked, the source has sent its window: the stream runs apart");
+    let w = Walker();
+    w.walk(g, s, false, false, tx);
+    _ = rx.recv();
+    actors.waitQuiet();
+    expectUInt(s.made.load() * 100u64 + s.pieces.load(), 2020u64, "I: walked, all 20 are sent and arrive");
   }
 
   finalAll();

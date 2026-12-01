@@ -24,17 +24,19 @@
 //   pipeSource(pipe)        a pipe's reads, until the other end closes
 //   runChild(args, dir, done, input = None)
 //                           a child process: gives a ChildStages ('kill()') and its standard output and error as
-//                           two sources; 'done' is told its exit after both streams have ended. Dropping or
-//                           cutting either stream before its end kills the child (pipesource.cone)
+//                           two sources; 'done' is told its exit after both streams have ended. The child is
+//                           killed when nothing is left reading it, or on a cut (pipesource.cone)
 //   pipeSink(g, pipe, done) walks 'g' into a pipe (a child's standard input), then closes it (pipesink.cone)
 //
-// A SOURCE reads only when it is walked: one read at a time, 64 KiB (stages.linkBytes) at most, into the buffer
-// it was handed back or a new one, so it holds one buffer besides what its walker keeps. It is read, and a sink
-// writes, in turn with its walker: to have the two overlap, put the source in an actor of its own,
-// 'fileSink(stages.ahead(socketSource(conn)), name, done)'. A transform or digest stage runs ahead already.
+// A SOURCE IS INLINE and reads only when it is walked: one read at a time, 64 KiB (stages.linkBytes) at most,
+// into the buffer it was handed back or a new one, so it holds one buffer besides what its walker keeps. It
+// reads, and its walker works, in turn. 'ahead' gives overlap, by putting the source in an actor of its own:
+// 'fileSink(stages.ahead(socketSource(conn)), name, done)'. A transform or digest stage runs ahead of its walker,
+// not of its own input. (Not over stages.sinkStream: see stages' genedge.cone.)
 //
 // THE END AND FAILURE. None is the end: the stream is whole. A failure is one Err (the I/O error, typed) and
-// nothing follows. A step in a cancelled group, or past its deadline, gives an Err holding cancelgroups.Cancelled
+// nothing follows. A step in a cancelled group, or past its deadline (looked at by the clock before each read:
+// stages.cutHere), gives an Err holding cancelgroups.Cancelled
 // ('e.holds[Cancelled]()'), never the end; a read in flight is ended by the cut. Dropping a source closes its file,
 // connection or pipe.
 //
@@ -47,48 +49,27 @@ import iobuf use IoBuf;
 import collections use AnyError, String, List;
 import process;
 import actors;
-import stages use PieceGen, PieceItem, linkBytes;
+import stages use PieceGen, PieceItem, linkBytes, cutHere;
 import sync use OneshotSender;
 import path use Path;
 import fs;
 import cancelgroups use Cancelled, Cause;
-import time use Instant, Duration;
+import time use Duration;
 import iocore use Access, SocketAddr, CancelGroup, IoError;
 import aio use File, Socket, Pipe, ChildExit, IoLimits;
 
-// ---- the cut, as stages' piecegen.cone has it (its functions are private there) ----
-
-// Why the group here is cut, or None. A deadline's own operations can answer before its timer has cancelled the
-// group, so the clock is asked too
-fn cutBy() Option[Cause] {
-  let g = actors.currentGroup();
-  match g.cause() {
-    case let Some(c) { return Some[Cause](c); }
-    case is None {}
-  }
-  if g.deadline() <= Instant.now() { return Some[Cause](Cause.TimedOut); }
-  None[Cause]
-}
-
-// The error of a stream cut off for the group here, which is known to be cancelled
-fn cutNow() AnyError {
-  match cutBy() {
-    case let Some(why) { AnyError.from(Cancelled(why)) }
-    case is None { AnyError.from(Cancelled(Cause.Cancelled)) }
-  }
-}
-
-// An operation's error: the cut, with the error's line over it, where the group here is cut
+// An operation's error: the cut (stages.cutHere), with the error's line over it, where the step here is cut
 fn ioFailed(e: IoError) AnyError {
   let failure = AnyError.from(e);
-  match cutBy() {
-    case let Some(why) {
+  var cut = cutHere();
+  match cut {
+    case var Some(c) {
       var line = String();
       {
         var w = line.textOut();
         failure.toText(&uni w);
       }
-      AnyError.from(Cancelled(why)).addContext(line.view())
+      c.addContext(line.view())
     }
     case is None { failure }
   }

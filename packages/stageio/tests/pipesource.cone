@@ -5,18 +5,23 @@
 //   1. a child writing 64 MiB out and 4 MiB err, exit 5: every byte of both, in order, each stream ends once;
 //   2. a walker held after its first piece holds the child through the pipe: the exit is not told; released, all;
 //   3. the streams are independent: output held, the whole error stream still arrives;
-//   4. a stream DROPPED after 2 MiB of an endless output: the child is killed;
-//   5. a stream dropped UNWALKED: the child is killed;
+//   4. BOTH streams dropped, the output after 2 MiB of an endless one: the child is killed;
+//   5. both streams dropped UNWALKED: the child is killed;
 //   6. a program that does not exist: the exit is an Err and each stream is one Err;
 //   7. nothing written, exit 7;
 //   8. the group of runChild cancelled while the walker holds a piece and nothing is reading: the child is killed
 //      all the same, and the stream then ends in an Err holding Cancelled, never as whole;
 //   9. the group cancelled while a read waits on a silent child: Err holding Cancelled, the child killed;
 //  10. the walker's own group (not runChild's) cancelled, mid-read: the same;
-//  11. kill(): the streams end whole and the exit says the child was killed.
+//  11. kill(): the streams end whole and the exit says the child was killed;
+//  12. the error stream dropped unwalked while the output runs to its end: the child, which writes 8 MiB of error
+//      first, is not killed and its writes succeed (exit 0), the output whole;
+//  13. the same with the error stream dropped after its first piece;
+//  14. the output dropped when the error stream has already ended: nothing is left reading, the child is killed.
 //
-// Mutants: '-D MUT_NO_DROP_KILL' (a dropped stream does not kill) fails 4 and 5; '-D MUT_NO_CANCEL_WATCH' (no
-// watch on the group) fails 8.
+// Mutants: '-D MUT_NO_DROP_KILL' (dropping the last stream does not kill) fails 4, 5 and 14;
+// '-D MUT_NO_CANCEL_WATCH' (no watch on the group) fails 8; '-D MUT_NO_DRAIN' (a dropped stream is closed, not
+// drained) fails 12 and 13.
 //
 // Every buffer is back in its pool at the end.
 
@@ -52,8 +57,10 @@ fn binaryStreams() {
 
 fn number(s: &String) u64 { u64.parse(s.view()) || 0u64 }
 
-fn writePattern(f: *libc.FILE, n: u64, shift: usize) {
+// Whether every byte was taken
+fn writePattern(f: *libc.FILE, n: u64, shift: usize) bool {
   let size = 65536usize;
+  var good = true;
   var t = List[u8].withCapacity(size + 251usize);
   var i = 0usize;
   while i < size + 251usize {
@@ -66,9 +73,10 @@ fn writePattern(f: *libc.FILE, n: u64, shift: usize) {
     let left = n - done;
     let piece = if left < u64.from(size) {usize.from(left)} else {size};
     let off = usize.from(done % 251u64);
-    libc.fwrite(&all[off] as *u8, 1usize, piece, f);
+    if libc.fwrite(&all[off] as *u8, 1usize, piece, f) != piece { good = false; }
     done = done + u64.from(piece);
   }
+  good
 }
 
 fn child(a: &List[String]) i32 {
@@ -82,11 +90,22 @@ fn child(a: &List[String]) i32 {
     return i32.from(number(&a[5usize]));
   }
   if mode.equals("errfirst") {
-    writePattern(libc.stderr(), number(&a[4usize]), 7usize);
-    libc.fflush(libc.stderr());
+    let errGood = writePattern(libc.stderr(), number(&a[4usize]), 7usize) && libc.fflush(libc.stderr()) == 0i32;
     writePattern(libc.stdout(), number(&a[3usize]), 0usize);
     libc.fflush(libc.stdout());
-    return 0i32;
+    return if errGood {0i32} else {3i32};
+  }
+  if mode.equals("closeerr") {
+    // closes its error at once, writes a little output, then silence until killed
+    libc.fclose(libc.stderr());
+    writePattern(libc.stdout(), 1000u64, 0usize);
+    libc.fflush(libc.stdout());
+    var round = 0u64;
+    while round < 300u64 {
+      thread.sleep(Duration.fromMillis(100i64));
+      round = round + 1u64;
+    }
+    return 6i32;
   }
   if mode.equals("endless") {
     var round = 0u64;
@@ -255,10 +274,12 @@ struct Plan {
   holdOut: bool;
   holdErr: bool;
   dropOut: u64;
-  dropUnwalked: bool;
+  dropUnwalked: bool;           // the output
+  dropErrUnwalked: bool;
+  dropErr: u64;
 }
 
-fn plain() Plan { Plan(false, false, 0u64, false) }
+fn plain() Plan { Plan(false, false, 0u64, false, false, 0u64) }
 
 struct Started is Move {
   rx: OneshotReceiver[Result[ChildExit, AnyError]];
@@ -327,8 +348,13 @@ actor Launcher {
       wo.hold(out);
       actors.withGroup(&walkers, fn() [wo, o, p] { wo.walk(o, 0u64, p.holdOut, p.dropOut); });
     }
-    we.hold(err);
-    actors.withGroup(&walkers, fn() [we, e, p] { we.walk(e, 7u64, p.holdErr, 0u64); });
+    if p.dropErrUnwalked {
+      let d = Dropper();
+      d.drop(err);
+    } else {
+      we.hold(err);
+      actors.withGroup(&walkers, fn() [we, e, p] { we.walk(e, 7u64, p.holdErr, p.dropErr); });
+    }
   }
 }
 
@@ -391,16 +417,17 @@ fn main() i32 {
     let e = tally();
     var p = plain();
     p.dropOut = 2097152u64;
+    p.dropErrUnwalked = true;
     var s = begin(command(name.view(), "endless", "", "", ""), p, o, e, &all, &all);
-    expectUInt(exitOf(&mut s.rx), killed(), "4: a dropped stream killed the child");
-    waitFor(&e.finished, 1u64, 30000i64);
-    expectUInt(e.ends.load(), 1u64, "4: the error stream ended too");
+    expectUInt(exitOf(&mut s.rx), killed(), "4: with both streams dropped, the child was killed");
+    expect(o.bytes.load() >= 2097152u64, "4: after the 2 MiB");
   }
   {
     let o = tally();
     let e = tally();
     var p = plain();
     p.dropUnwalked = true;
+    p.dropErrUnwalked = true;
     var s = begin(command(name.view(), "some", "", "", ""), p, o, e, &all, &all);
     expectUInt(exitOf(&mut s.rx), killed(), "5: a stream dropped unwalked killed the child");
     waitFor(&e.finished, 1u64, 30000i64);
@@ -483,6 +510,40 @@ fn main() i32 {
     waitFor(&o.finished, 1u64, 10000i64);
     waitFor(&e.finished, 1u64, 10000i64);
     expectUInt(o.ends.load() + e.ends.load(), 2u64, "11: and the streams end whole");
+  }
+  {
+    let o = tally();
+    let e = tally();
+    var p = plain();
+    p.dropErrUnwalked = true;
+    var s = begin(command(name.view(), "errfirst", "1048576", "8388608", ""), p, o, e, &all, &all);
+    expectUInt(exitOf(&mut s.rx), 0u64, "12: error dropped unwalked: the child is not killed, its writes succeed");
+    waitFor(&o.finished, 1u64, 30000i64);
+    expectUInt(o.ends.load() * 10000000u64 + o.bytes.load(), 11048576u64, "12: and the output is whole");
+  }
+  {
+    let o = tally();
+    let e = tally();
+    var p = plain();
+    p.dropErr = 1u64;
+    var s = begin(command(name.view(), "errfirst", "1048576", "8388608", ""), p, o, e, &all, &all);
+    expectUInt(exitOf(&mut s.rx), 0u64, "13: error dropped after a piece: the child is not killed");
+    waitFor(&o.finished, 1u64, 30000i64);
+    expectUInt(o.ends.load() * 10000000u64 + o.bytes.load(), 11048576u64, "13: and the output is whole");
+    expect(e.bytes.load() > 0u64 && e.bytes.load() < 8388608u64, "13: the walker had only part of the error");
+  }
+  {
+    let o = tally();
+    let e = tally();
+    var p = plain();
+    p.holdOut = true;
+    p.dropOut = 1u64;
+    var s = begin(command(name.view(), "closeerr", "", "", ""), p, o, e, &all, &all);
+    waitFor(&e.finished, 1u64, 30000i64);
+    waitFor(&o.bytes, 1u64, 30000i64);
+    expectUInt(e.ends.load(), 1u64, "14: the error stream ends first");
+    s.out.release();
+    expectUInt(exitOf(&mut s.rx), killed(), "14: then the output is dropped: nothing is left reading, killed");
   }
 
   finalAll();
