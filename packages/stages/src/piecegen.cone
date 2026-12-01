@@ -24,6 +24,7 @@
 //
 //   PieceItem                     what a step gives: a piece, or the failure that ends the stream
 //   PieceGen                      the stream itself, held without its type
+//   cutError()                     for a source's own code: the error of a cut, where the step here is cut
 //   ahead(g, n, pool)             'g' moved into an actor of its own, kept up to n pieces ahead of its walker
 //   transformed(g, t, n, pool)    'g' through a Transform (a codec), in an actor of its own:
 //                                   transformed(g, deflate.Inflater.make(deflate.Format.Gzip))
@@ -85,7 +86,7 @@ fn cutBy() Option[Cause] {
 }
 
 // The error of a stream cut off for 'why'
-fn cutError(why: Cause) AnyError {
+fn cutFailure(why: Cause) AnyError {
   #if #defined("MUT_CUT_IS_FAILURE") {
     AnyError.msg("streams: cancelled")
   } #else {
@@ -95,14 +96,27 @@ fn cutError(why: Cause) AnyError {
 
 // What a stream cut off gives in place of the end
 fn cutOff(why: Cause) PieceItem {
-  Err[IoBuf, AnyError](cutError(why))
+  Err[IoBuf, AnyError](cutFailure(why))
+}
+
+// THE CUT, for a source or stage of any package (name a placeholder): None where the step here may go on; where
+// its group is cancelled or its deadline has come, by the clock, the error the stream is to end with, holding
+// cancelgroups.Cancelled with the cause. A source asks before each read, and where a wait ends it:
+//
+//   var cut = cutError();
+//   match cut { case var Some(e) { yield Err[IoBuf, AnyError](e); return; } case is None {} }
+pub fn cutError() Option[AnyError] {
+  match cutBy() {
+    case let Some(why) { Some[AnyError](cutFailure(why)) }
+    case is None { None[AnyError] }
+  }
 }
 
 // The error of a cut for the group here, which is known to be cancelled
 fn cutNow() AnyError {
   match cutBy() {
-    case let Some(why) { cutError(why) }
-    case is None { cutError(Cause.Cancelled) }
+    case let Some(why) { cutFailure(why) }
+    case is None { cutFailure(Cause.Cancelled) }
   }
 }
 
@@ -113,7 +127,7 @@ fn cutSaying(why: Cause, e: &AnyError) AnyError {
     var w = line.textOut();
     e.toText(&uni w);
   }
-  var cut = cutError(why);
+  var cut = cutFailure(why);
   var own = String();
   {
     var w = own.textOut();
@@ -512,7 +526,7 @@ async fn walkDigest[D: Digester](var input: PieceGen, var d: D, var teller: Tell
         // an input that returned on a cut has not ended: there is no digest of all of it
         match cutBy() {
           case let Some(why) {
-            teller.tell(Err[D.Out, AnyError](cutError(why)));
+            teller.tell(Err[D.Out, AnyError](cutFailure(why)));
             yield cutOff(why);
           }
           case is None { teller.tell(Ok[D.Out, AnyError](d.finish())); }
