@@ -5,7 +5,8 @@
 //   3. a body whose connection failed, the group cancelled before the step that tells it: a Cancelled, not the
 //      fetch's error;
 //   4. a source walked directly by BodyStream.to (no stage between) that, when its group's deadline cuts its
-//      wait, yields its own I/O error ('own') or simply ends ('end'): the sink's end is Failed with a Cancelled;
+//      wait, yields its own I/O error ('own') or simply ends ('end'): the sink's end is Failed with a Cancelled,
+//      which keeps the source's own line where it gave one (3 and 4 'own');
 //   5. the same two sources feeding a server's response sink: the response is reset (HTTP/1.1: closed without
 //      its last chunk), so the client's fetch of it fails and never gets a whole body.
 // Defining MUT_WALKER_CUT_IGNORED takes the rule away: every line of 1 to 4 then says NO, and so does the proxied
@@ -20,7 +21,7 @@ import time use Instant, Duration;
 import sync use Channel, Sender, Receiver;
 import collections use List, String, AnyError;
 import iobuf use IoBuf;
-import iocore use SocketAddr;
+import iocore use SocketAddr, Cause;
 import fs;
 import path use Path;
 import http use *;
@@ -81,6 +82,29 @@ async fn cutSource(own: bool) yields fn(back: Option[IoBuf]) Result[IoBuf, AnyEr
   }
 }
 
+// The line an error says of itself
+fn lineOf(e: &AnyError) String {
+  var line = String();
+  {
+    var w = line.textOut();
+    e.toText(&uni w);
+  }
+  line
+}
+
+// Whether a cut's line keeps a source's text: ", keeping " and the text, or nothing where the cut says only itself
+fn printKept(e: &AnyError) {
+  let line = lineOf(e);
+  var bare = AnyError.from(Cancelled(Cause.Cancelled));
+  var late = AnyError.from(Cancelled(Cause.TimedOut));
+  let a = lineOf(&bare);
+  let b = lineOf(&late);
+  if line.view() != a.view() && line.view() != b.view() {
+    printStr(" that keeps the source's line: ");
+    printStr(line.view());
+  }
+}
+
 // How a step answered
 fn say(what: &str, step: Option[Result[IoBuf, AnyError]]) {
   printStr(what);
@@ -89,7 +113,10 @@ fn say(what: &str, step: Option[Result[IoBuf, AnyError]]) {
       match item {
         case var Ok(b) {printStr("a piece");}
         case let Err(e) {
-          if e.holds[Cancelled]() {printStr("a cut");} else {printStr("another failure, NO");}
+          if e.holds[Cancelled]() {
+            printStr("a cut");
+            printKept(&e);
+          } else {printStr("another failure, NO");}
         }
       }
     }
@@ -202,7 +229,11 @@ actor Told is ChunkSink {
     match &how {
       case is Finished {printStr("finished as whole, NO\n");}
       case let &Failed(e) {
-        if e.holds[Cancelled]() {printStr("Failed with a cut\n");} else {printStr("Failed, but not as a cut, NO\n");}
+        if e.holds[Cancelled]() {
+          printStr("Failed with a cut");
+          printKept(e);
+          printStr("\n");
+        } else {printStr("Failed, but not as a cut, NO\n");}
       }
     }
     done.send(1u64);

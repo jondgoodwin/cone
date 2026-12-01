@@ -96,6 +96,23 @@ fn cutItem(why: Cause) PieceItem {
   Err[IoBuf, AnyError](AnyError.from(Cancelled(why)))
 }
 
+// The error of a cut for 'why' that came as 'e': a Cancelled, with 'e's line over it where that says more than the
+// cut's own (as stages' cutSaying). holds[Cancelled]() answers true either way
+fn cutSaying(why: Cause, e: &AnyError) AnyError {
+  var line = String();
+  {
+    var w = line.textOut();
+    e.toText(&uni w);
+  }
+  var cut = AnyError.from(Cancelled(why));
+  var own = String();
+  {
+    var w = own.textOut();
+    cut.toText(&uni w);
+  }
+  if line.view() == own.view() {cut} else {cut.addContext(line.view())}
+}
+
 // NO GENERATOR IN THIS FILE MOVES A LOCAL OUT, and each yields only a value popped from its queue. A generator dropped
 // while suspended can free a second time what had been moved out of a local (a compiler bug, found by row 803: the heap
 // is corrupted). So a step's answer goes straight into a plain function, which queues what is to be yielded
@@ -119,7 +136,7 @@ fn bodyStep(got: Option[PieceItem], done: &mut bool, out: &mut Deque[PieceItem])
         }
         case var Err(e) {
           let cut = walkerCut();
-          if cut is Some {out.push(cutItem(cut.unwrap()));}
+          if cut is Some {out.push(Err[IoBuf, AnyError](cutSaying(cut.unwrap(), &e)));}
           else {
             *done = true;
             out.push(Err[IoBuf, AnyError](e));
@@ -403,7 +420,7 @@ actor BodyFeed is ChunkSource {
             }
             case let Err(e) {
               match walkerCut() {
-                case let Some(cut) {how = Ending.Failed(AnyError.from(Cancelled(cut)));}
+                case let Some(cut) {how = Ending.Failed(cutSaying(cut, &e));}
                 case is None {how = Ending.Failed(AnyError.from(fetchErrorOf(&e)));}
               }
               break;
