@@ -1,8 +1,8 @@
-// Cancelled decoded fetches (Bug 41): 22 fetches of one 8 MiB incompressible zstd body, each through its own
-// httpdecode.to into a sink that keeps its source, all in one CancelGroup. Once every fetch has its head
+// Cancelled decoded fetches (Bug 41): 22 fetches of one 8 MiB incompressible zstd body, each walked through its own
+// httpdecode.decoded, all in one CancelGroup. Once every fetch has its head
 // and a moment has passed, the group is cancelled, and the program ends after actors.waitUntilIdle. Meant for
 // LSan on the Linux server (nothing may leak). On any machine the output checks only that all 22 fetches got
-// their heads and that the program ends; it does not count the sinks' ends or check the bytes.
+// their heads and that the program ends; it does not count the walkers' ends or check the bytes.
 //
 // The server is a loopback actorhttp server of the test's own: GET /rand/zstd/<N> answers N pseudo-random bytes
 // zstd-compressed, with Content-Encoding: zstd.
@@ -21,7 +21,6 @@ import http use *;
 import httpclient use Request;
 import actors;
 import actorhttp use HttpClient, Server, ServerConfig, Exchange;
-import stages use ChunkSink, ChunkSource, Ending;
 import zstd;
 import httpdecode;
 
@@ -126,43 +125,28 @@ actor Acceptor {
   }
 }
 
-// ---------------------------------------------------------------------------
-// The sink: gives each chunk back at once, and keeps its source after the end
-// ---------------------------------------------------------------------------
-
-actor Count is ChunkSink {
-  up: Option[ChunkSource];
-
-  pub fn init(self: &new) {
-    *self = Self(up: None[ChunkSource]);
-  }
-
-  pub async fn attach(self, source: ChunkSource) { up = Some[ChunkSource](source); }
-
-  pub async fn accept(self, c: IoBuf) {
-    match &up {
-      case let &Some(u) {u.giveBack(c);}
-      case is None {}
-    }
-  }
-
-  // 'up' is kept on purpose (the repro): whoever sends the end lets go of this sink (the ChunkSink contract),
-  // so a sink that keeps its source costs nothing (Bug 41: 72 MB under LSan when the sender kept it).
-  pub async fn end(self, how: Ending) {}
-}
-
-// A fetch in group 'g': counts the head when it arrives
+// A fetch in group 'g': counts the head when it arrives, then walks the decoded pieces to the end or the first Err
 actor Fetch2 {
   client: HttpClient;
 
-  pub async fn run(self, u: String, sink: ChunkSink, limit: usize, g: CancelGroup) {
+  pub async fn run(self, u: String, limit: usize, g: CancelGroup) {
     var req = Request.get(u.view());
     req.group = Some[CancelGroup](g);
     let r = await client.stream(httpdecode.request(req));
     match r {
       case var Ok(body) {
         heads.add(1u64);
-        httpdecode.to(body, sink, limit);
+        var pieces = httpdecode.decoded(body, limit);
+        var going = true;
+        while going {
+          let step = await pieces.next(None[IoBuf]);
+          match step {
+            case var Some(item) {
+              if item is Err {going = false;}
+            }
+            case is None {going = false;}
+          }
+        }
       }
       case is Err {}
     }
@@ -192,16 +176,14 @@ fn main() i32 {
     let g = CancelGroup.make();
     var k = 0;
     while k < 22 {
-      let sink = Count();
       let f = Fetch2(HttpClient.standard());
-      f.run(url(port, "/rand/zstd/8388608"), sink, 268435456usize, g);
+      f.run(url(port, "/rand/zstd/8388608"), 268435456usize, g);
       k = k + 1;
     }
     waitFor(&heads, 22u64);
     thread.sleep(Duration.fromMillis(200i64));
-    // The group is cancelled mid-body. A fetch that sees it gets a Cancelled event from the client, and
-    // streamservice's onSinkEvent then sends the sink its one end (Failed) and lets the sink go; a buffer given
-    // back in the cancelled group also ends the fetch. What is left is dropped when the program ends.
+    // The group is cancelled mid-body. Each fetch in it ends, its walker's step gives an Err, and the walker lets
+    // the decoded stream go, and with it the stage and the body. What is left is dropped when the program ends.
     g.cancel();
     thread.sleep(Duration.fromMillis(1500i64));
     printStr("heads: ");

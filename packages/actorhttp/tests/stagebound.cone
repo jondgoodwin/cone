@@ -1,19 +1,20 @@
-// A sink holds about its window (streamservice.cone's Data arm, 'sinkHeld' and the staging
-// buffers). Against a loopback server of the package's own, 'stream' reading:
+// A walked body holds about its window (bodybuffer.cone: what the client connection keeps for
+// an exchange until it is read). Against a loopback server of the package's own, 'stream' reading:
 //   - 8-byte writes (a megabyte of them) to a reader that does not read for 700 ms: the bytes
 //     the pool holds from the OS grow by about the window and the connection's credit, not
-//     by a 4 KiB block for each 8-byte piece (which is what the pieces cost without staging);
+//     by a 4 KiB block for each 8-byte piece (small pieces are joined);
 //   - the same, ten streams at once, each held to its own window;
 //   - a reader that keeps up with 300-byte writes 3 ms apart gets them at once, not held back to
-//     fill a block (staging stays empty); pieces may be joined (Reader.push), so it counts at least 50 of 200;
+//     fill a block; pieces may be joined (Reader.push), so it counts at least 50 of 200;
 //   - 200 streams of mixed writes (8 bytes to 40,000, some paced, some flooded), read at
 //     three paces, the reader hashing what it gets against the hash of the bytes sent, so a
-//     piece sent past a non-empty staging buffer (out of order) is a wrong hash; each ends
-//     whole, before a deadline, with every buffer back in the pool (the window reopened by
-//     the capacity recorded when a buffer was sent);
-//   - the pool taken (hoarded) while a stream is staging: the fetch ends in a bounded way
-//     (Overloaded, or Closed when the test's own server is refused first), the pool counts a refusal,
-//     nothing stays lent, the process lives, and a new fetch is served.
+//     piece out of order is a wrong hash; each ends whole, before a deadline, with every
+//     buffer back in the pool;
+//   - the pool taken (hoarded) while a stream is walked: the fetch ends in a bounded way, the pool
+//     counts a refusal, nothing stays lent, the process lives, and a new fetch is served. The client
+//     takes no buffer of its own for a body (it keeps the receive's, and aio's read with no buffer
+//     waits for room), so what is refused is this test's own server, writing: it ends the exchange and
+//     the client reads Closed. Overloaded is let through too.
 // What each stream's reader does is told to the main thread in atomics; 'lentBytes' and
 // 'heldBytes' are the pool's.
 
@@ -27,7 +28,7 @@ import sync use Channel, Sender, Receiver;
 import collections use List, String, AnyError;
 import iobuf use IoBuf, Chain;
 import bufpool;
-import iocore use SocketAddr;
+import iocore use SocketAddr, Cause;
 import fs;
 import path use Path;
 import http use *;
@@ -36,6 +37,37 @@ import actors;
 import aio use IoLimits;
 import actorhttp use HttpClient, Server, ServerConfig, Exchange, FetchError;
 import testing use *;
+import cancelgroups use Cancelled;
+
+// A body's step in the shape the checks here read: its text, None at the end, else why not
+fn asText(step: Option[Result[IoBuf, AnyError]]) Result[Option[String], FetchError] {
+  match step {
+    case var Some(item) {
+      match item {
+        case var Ok(b) {Ok[Option[String], FetchError](Some[String](String.fromBytes(b.view())))}
+        case let Err(e) {Err[Option[String], FetchError](asFetchError(&e))}
+      }
+    }
+    case is None {Ok[Option[String], FetchError](None[String])}
+  }
+}
+
+// The FetchError a step's error holds; a cut walker's Cancelled as the FetchError of its cause
+fn asFetchError(e: &AnyError) FetchError {
+  match e.downcastRef[FetchError]() {
+    case let Some(fe) {
+      if fe.isCancelled() {FetchError.cancelled()}
+      else if fe.isTimedOut() {FetchError.timedOut()}
+      else {FetchError.failed(fe.failure.clone())}
+    }
+    else {
+      match e.downcastRef[Cancelled]() {
+        case let Some(c) {if c.cause == Cause.TimedOut {FetchError.timedOut()} else {FetchError.cancelled()}}
+        else {FetchError.cancelled()}
+      }
+    }
+  }
+}
 
 struct Tally {
   pub good: Atomic[u64];       // streams that ran whole, the hash right
@@ -306,7 +338,7 @@ actor Reader {
         }
         var going = true;
         while going {
-          let x = await bs.read();
+          let x = asText(await bs.body.next(None[IoBuf]));
           match x {
             case let Ok(ok) {
               match ok {
@@ -529,9 +561,9 @@ fn main() i32 {
     kindLine.append("\n");
     let kindFile = Path.fromString(String.from("lastkind.txt"));
     _ = fs.writeFile(&kindFile, kindLine.view());
-    // a starved pool ends the fetch in a bounded way: refused by the pool, ended Overloaded or Closed
-    // (the test's own in-process server may be the one refused first, so the client sees Closed)
-    if kc != 7u64 {
+    // a starved pool ends the fetch in a bounded way: the test's own in-process server is refused a buffer for
+    // its write and ends the exchange, so the client sees Closed (or Overloaded, were its own take refused)
+    if kc != 7u64 && kc != 4u64 {
       printStr("the starved stream ended with kind: ");
       printStr(kindName(tally.kind.load()));
       printStr(" good ");
