@@ -77,53 +77,77 @@ struct BodyHandle is Move {
   }
 }
 
-// Why the group a step runs in is cut, or None
+// Why the group a step runs in is cut, or None. A walker asks it when a step answers an Err or the end: either, in a
+// cut group, is the cut, never a whole body (stages' piecegen.cone, AN ERR DURING A CUT IS THE CUT). A deadline's
+// operations may answer before the groups' timer has cancelled the group, so the clock is asked too
 fn walkerCut() Option[Cause] {
-  let g = actors.currentGroup();
-  match g.cause() {
-    case let Some(c) {return Some[Cause](c);}
-    case is None {}
+  #if #defined("MUT_WALKER_CUT_IGNORED") {None[Cause]} #else {
+    let g = actors.currentGroup();
+    match g.cause() {
+      case let Some(c) {return Some[Cause](c);}
+      case is None {}
+    }
+    if g.deadline() <= Instant.now() {return Some[Cause](Cause.TimedOut);}
+    None[Cause]
   }
-  if g.deadline() <= Instant.now() {return Some[Cause](Cause.TimedOut);}
-  None[Cause]
 }
 
 fn cutItem(why: Cause) PieceItem {
   Err[IoBuf, AnyError](AnyError.from(Cancelled(why)))
 }
 
-// The body of one exchange. A walker whose group is cut gets the cut, not the end or the fetch's error (stages'
-// piecegen.cone, AN ERR DURING A CUT IS THE CUT)
+// NO GENERATOR IN THIS FILE MOVES A LOCAL OUT, and each yields only a value popped from its queue. A generator dropped
+// while suspended can free a second time what had been moved out of a local (a compiler bug, found by row 803: the heap
+// is corrupted). So a step's answer goes straight into a plain function, which queues what is to be yielded
+
+// What a buffer slot holds, taken
+fn takeBuf(from: &mut Option[IoBuf]) Option[IoBuf] {
+  var b = None[IoBuf];
+  b <-> *from;
+  b
+}
+
+// A read's answer as the pieces to yield, queued; false when the body is over. 'done' is set where the connection has no
+// more of it to be told about
+fn bodyStep(got: Option[PieceItem], done: &mut bool, out: &mut Deque[PieceItem]) bool {
+  match got {
+    case var Some(item) {
+      match item {
+        case var Ok(piece) {
+          out.push(Ok[IoBuf, AnyError](piece));
+          true
+        }
+        case var Err(e) {
+          let cut = walkerCut();
+          if cut is Some {out.push(cutItem(cut.unwrap()));}
+          else {
+            *done = true;
+            out.push(Err[IoBuf, AnyError](e));
+          }
+          false
+        }
+      }
+    }
+    case is None {
+      let cut = walkerCut();
+      if cut is Some {out.push(cutItem(cut.unwrap()));}
+      else {*done = true;}
+      false
+    }
+  }
+}
+
+// The body of one exchange. A walker whose group is cut gets the cut, not the end or the fetch's error
 async fn bodyPieces(var h: BodyHandle) yields fn(back: Option[IoBuf]) PieceItem {
   var give = None[IoBuf];
   give <-> back;
-  while true {
-    var g = None[IoBuf];
-    g <-> give;
-    let got = await h.conn.read(h.fetch, g);
-    match got {
-      case var Some(item) {
-        match item {
-          case var Ok(piece) {
-            yield Ok[IoBuf, AnyError](piece);
-            give <-> back;
-          }
-          case let Err(e) {
-            match walkerCut() {
-              case let Some(why) {yield cutItem(why);}
-              case is None {h.done = true; yield Err[IoBuf, AnyError](e);}
-            }
-            return;
-          }
-        }
-      }
-      case is None {
-        match walkerCut() {
-          case let Some(why) {yield cutItem(why);}
-          case is None {h.done = true;}
-        }
-        return;
-      }
+  var out = Deque[PieceItem]();
+  var going = true;
+  while going {
+    going = bodyStep(await h.conn.read(h.fetch, takeBuf(&mut give)), &mut h.done, &mut out);
+    while out.len() > 0usize {
+      yield out.popFront().unwrap();
+      give <-> back;
     }
   }
 }
@@ -170,14 +194,15 @@ pub struct BodyStream is Move {
 
 // What an EventStream's events are: each Ok is an event, an Err why the stream
 // ended otherwise than whole, and nothing follows it
-alias EventGen = Uni[actors.AsyncIterator[Result[sse.Event, FetchError]] + Sendable];
+alias EventGen = Uni[actors.AsyncIterator[Result[sse.Event, AnyError]] + Sendable];
 
 // A response read as server-sent events (the sse package's): 'await es.events.next()'
 // is None when the stream ends cleanly, Some(Ok(event)) for each event, Some(Err)
-// otherwise (a deadline, a cancel, the connection breaking, an event past the
-// reader's limit). A comment (": ping") is no event; the stream's 'id' is each
-// event's, as the sse package's Reader keeps it. Dropping it before the stream has
-// ended cancels the rest of the fetch
+// otherwise. The error is a body piece's: it holds the FetchError (a deadline, a
+// cancel of the fetch, the connection breaking, an event past the reader's limit),
+// or a cancelgroups.Cancelled for a walker that was cut. A comment (": ping") is no
+// event; the stream's 'id' is each event's, as the sse package's Reader keeps it.
+// Dropping it before the stream has ended cancels the rest of the fetch
 pub struct EventStream is Move {
   pub status: u16;
   pub version: Version;
@@ -207,44 +232,47 @@ fn limitError() FetchError {
     ErrorKind.TooLarge, "an event is longer than the reader's limit"))
 }
 
-// The events of a body. A piece's events are parsed from it at once and given one a step; the next piece is read (and
-// its credit released) only when they are all taken
-async fn sseEvents(var input: PieceGen) yields Result[sse.Event, FetchError] {
-  var rd = sse.Reader.make();
-  var spare = None[IoBuf];
-  var pending = Deque[sse.Event]();
-  while true {
-    var g = None[IoBuf];
-    g <-> spare;
-    let step = await input.next(g);
-    match step {
-      case var Some(item) {
-        match item {
-          case var Ok(piece) {
-            var got = List[sse.Event]();
-            rd.feed(piece.view(), &mut got);
-            piece.clear();
-            spare = Some[IoBuf](piece);
-            each ev in got.drain() {pending.push(ev);}
-          }
-          case let Err(e) {
-            yield Err[sse.Event, FetchError](fetchErrorOf(&e));
-            return;
+alias EventItems = Deque[Result[sse.Event, AnyError]];
+
+// A body's step as the events to yield, queued, the piece kept to be given back; false when the stream is over
+fn eventStep(step: Option[PieceItem], rd: &mut sse.Reader, spare: &mut Option[IoBuf], out: &mut EventItems) bool {
+  match step {
+    case var Some(item) {
+      match item {
+        case var Ok(piece) {
+          var got = List[sse.Event]();
+          rd.feed(piece.view(), &mut got);
+          piece.clear();
+          *spare = Some[IoBuf](piece);
+          each ev in got.drain() {out.push(Ok[sse.Event, AnyError](ev));}
+          if rd.overflowed() {
+            out.push(Err[sse.Event, AnyError](AnyError.from(limitError())));
+            false
+          } else {
+            true
           }
         }
-      }
-      case is None {return;}
-    }
-    var more = true;
-    while more {
-      match pending.popFront() {
-        case var Some(ev) {yield Ok[sse.Event, FetchError](ev);}
-        case is None {more = false;}
+        case var Err(e) {
+          out.push(Err[sse.Event, AnyError](e));
+          false
+        }
       }
     }
-    if rd.overflowed() {
-      yield Err[sse.Event, FetchError](limitError());
-      return;
+    case is None {false}
+  }
+}
+
+// The events of a body. A piece's events are parsed from it at once and given one a step; the next piece is read (and
+// its credit released) only when they are all taken
+async fn sseEvents(var input: PieceGen) yields Result[sse.Event, AnyError] {
+  var rd = sse.Reader.make();
+  var spare = None[IoBuf];
+  var out = EventItems();
+  var going = true;
+  while going {
+    going = eventStep(await input.next(takeBuf(&mut spare)), &mut rd, &mut spare, &mut out);
+    while out.len() > 0usize {
+      yield out.popFront().unwrap();
     }
   }
 }
@@ -311,7 +339,10 @@ fn clientStreamTo(ca: &ClientActor, req: httpclient.Request, sink: ChunkSink, gr
 
 // Walks a body and sends its pieces to a ChunkSink, being the sink's ChunkSource ('streamTo', 'to'). A piece's credit
 // is released when it is read, so what the sink holds is bounded here: past stages.linkWindow bytes of capacity not given
-// back, no piece is read. The sink's 'stop', or a buffer given back in a cancelled group, cancels the fetch's group
+// back, no piece is read. The sink's 'stop', or a buffer given back in a cancelled group, cancels the fetch's group.
+// It steps the body itself, so it applies the cut's rule: where its own group is cut when a step answers an Err or
+// the end, the sink's end is Failed with a cancelgroups.Cancelled, so a response being written from it is reset (on
+// HTTP/1.1 closed without its last chunk) and never finished as whole
 actor BodyFeed is ChunkSource {
   down: Option[ChunkSink];
   lent: usize;                          // capacity sent down and not given back
@@ -371,12 +402,21 @@ actor BodyFeed is ChunkSource {
               }
             }
             case let Err(e) {
-              how = Ending.Failed(AnyError.from(fetchErrorOf(&e)));
+              match walkerCut() {
+                case let Some(cut) {how = Ending.Failed(AnyError.from(Cancelled(cut)));}
+                case is None {how = Ending.Failed(AnyError.from(fetchErrorOf(&e)));}
+              }
               break;
             }
           }
         }
-        case is None {break;}
+        case is None {
+          match walkerCut() {
+            case let Some(cut) {how = Ending.Failed(AnyError.from(Cancelled(cut)));}
+            case is None {}
+          }
+          break;
+        }
       }
     }
     var w = None[Ending];
@@ -495,25 +535,35 @@ struct ServiceBody is Move {
   }
 }
 
+// The reader's answer as the piece to yield, queued; false when the body is over
+fn serviceStep(got: Result[Option[String], FetchError], out: &mut Deque[PieceItem]) bool {
+  match got {
+    case var Ok(o) {
+      match o {
+        case var Some(text) {
+          var b = IoBuf(text.len());
+          b.append(text.view());
+          out.push(Ok[IoBuf, AnyError](b));
+          true
+        }
+        case is None {false}
+      }
+    }
+    case let Err(e) {
+      out.push(Err[IoBuf, AnyError](AnyError.from(copyError(&e))));
+      false
+    }
+  }
+}
+
 async fn serviceBodyPieces(var s: ServiceBody) yields fn(back: Option[IoBuf]) PieceItem {
   s.choose();
-  while true {
-    let got = await readSink[Result[Option[String], FetchError]](&s.reader);
-    match got {
-      case var Ok(o) {
-        match o {
-          case var Some(text) {
-            var b = IoBuf(text.len());
-            b.append(text.view());
-            yield Ok[IoBuf, AnyError](b);
-          }
-          case is None {return;}
-        }
-      }
-      case let Err(e) {
-        yield Err[IoBuf, AnyError](AnyError.from(copyError(&e)));
-        return;
-      }
+  var out = Deque[PieceItem]();
+  var going = true;
+  while going {
+    going = serviceStep(await readSink[Result[Option[String], FetchError]](&s.reader), &mut out);
+    while out.len() > 0usize {
+      yield out.popFront().unwrap();
     }
   }
 }

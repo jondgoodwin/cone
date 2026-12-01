@@ -178,6 +178,14 @@ pub enum PoolEventKind {
   Reprioritize     // the program changes fetch's intent and score
 }
 
+// What the pool says of a head a host hands on as it arrives (ClientCore.headArrived, the seam to actorhttp). The
+// names are provisional
+pub enum HeadOutcome {
+  Stale,           // not the fetch's current attempt: dropped, as a late event is
+  Answer,          // the head is the fetch's answer, and the fetch is not sent again
+  Redirect         // a redirect the pool follows once Done comes, its body nobody's
+}
+
 pub struct PoolEvent {
   pub kind: PoolEventKind;
   pub pc: u32;
@@ -922,16 +930,14 @@ pub struct ClientCore {
   }
 
   // THE SEAM TO actorhttp, NOT FOR PROGRAMS (the name is provisional): a host that hands a response's body on as it
-  // arrives tells the pool of the head first, ahead of the exchange's Done. 0: not the fetch's current attempt (as a
-  // late event is dropped). 1: the head is the fetch's answer, and the fetch is not sent again. 2: it is a redirect
-  // the pool follows once Done comes, its body nobody's
-  pub fn headArrived(self: &mut, id: FetchId, pc: u32, gen: u32, response: &ResponseHead, now: Instant) u32 {
+  // arrives tells the pool of the head first, ahead of the exchange's Done, and is told what the head is (HeadOutcome)
+  pub fn headArrived(self: &mut, id: FetchId, pc: u32, gen: u32, response: &ResponseHead, now: Instant) HeadOutcome {
     let fi = self.fetchIndex(id);
-    if fi == noEntry || !self.attemptOf(fi, pc, gen) {return 0u32;}
+    if fi == noEntry || !self.attemptOf(fi, pc, gen) {return HeadOutcome.Stale;}
     clock = now;
     let following = self.redirectOf(fi, response);
     clock = Instant();
-    if following {2u32} else {1u32}
+    if following {HeadOutcome.Redirect} else {HeadOutcome.Answer}
   }
 
   // The URL fetch id is at now, after the redirects followed so far, as text (empty when it is no live fetch)

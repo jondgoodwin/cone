@@ -648,9 +648,9 @@ pub actor ClientActor is ConnOwner {
     }
     match holder {
       case let Some(h) {
-        if verdict == 2u32 {
+        if verdict == httpclient.HeadOutcome.Redirect {
           h.discardBody(key);
-        } else if verdict == 1u32 {
+        } else if verdict == httpclient.HeadOutcome.Answer {
           self.openBody(key, h, rr);
         }
       }
@@ -1529,13 +1529,14 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
   }
 
   // A streamed exchange has ended well
-  fn endBody(self: &mut, cc: &mut C, stream: u32, fetch: u64) {
+  fn endBody(self: &mut, cc: &mut C, stream: u32, fetch: u64, trailers: HttpHeaders) {
     var gone = false;
     var release = 0usize;
     let one = !cc.isHttp2();
     match bodies.getMut(&fetch) {
       case let Some(b) {
         b.over = true;
+        b.trailers = trailers;
         if b.discard {
           gone = true;
         } else if b.wait is Some {
@@ -1580,7 +1581,10 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
           let st, bf = d.(stream, buf);
           self.onData(cc, st, bf);
         }
-        case let End(e) {self.onEnd(cc, e.stream);}
+        case let End(e) {
+          let st, tr = e.(stream, trailers);
+          self.onEnd(cc, st, tr);
+        }
         case let Reset(x) {
           let st, er = x.(stream, error);
           self.onReset(cc, st, er);
@@ -1780,10 +1784,11 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
     }
   }
 
-  fn onEnd(self: &mut, cc: &mut C, stream: u32) {
+  // A streamed exchange's trailers are kept with its body (row 1093 gives them as the body's end value)
+  fn onEnd(self: &mut, cc: &mut C, stream: u32, trailers: HttpHeaders) {
     match exch.remove(&stream) {
       case var Some(x) {
-        if x.streamed && x.began {self.endBody(cc, stream, x.fetch.number());}
+        if x.streamed && x.began {self.endBody(cc, stream, x.fetch.number(), trailers);}
         var resp = httpclient.Response.blank();
         resp <-> x.resp;
         self.tellExchange(cc, x.fetch, 0u32, resp, httpclient.Failure.none());

@@ -16,14 +16,16 @@ import libc;
 import fs;
 import path use Path;
 import sync use Channel, Sender, Receiver, Oneshot, OneshotSender, OneshotReceiver;
-import collections use List, String;
-import iocore use SocketAddr;
+import collections use List, String, AnyError;
+import iocore use SocketAddr, Cause;
 import http use *;
 import httpclient use Response, Request;
 import tls;
 import sse;
 import actors;
 import actorhttp use HttpClient, Server, ServerConfig, Exchange, FetchError, EventStream;
+import cancelgroups use Cancelled;
+import iobuf use IoBuf;
 
 fn yes(b: bool) &str {if b {"yes"} else {"NO"}}
 
@@ -31,6 +33,36 @@ fn versionName(v: Version) &str {
   if v == Version.Http2 {"HTTP/2"}
   else if v == Version.Http11 {"HTTP/1.1"}
   else {"other"}
+}
+
+// An event stream's step in the shape the checks here read
+fn asEvent(step: Option[Result[sse.Event, AnyError]]) Result[Option[sse.Event], FetchError] {
+  match step {
+    case var Some(item) {
+      match item {
+        case var Ok(ev) {Ok[Option[sse.Event], FetchError](Some[sse.Event](ev))}
+        case let Err(e) {Err[Option[sse.Event], FetchError](asFetchError(&e))}
+      }
+    }
+    case is None {Ok[Option[sse.Event], FetchError](None[sse.Event])}
+  }
+}
+
+// The FetchError a step's error holds; a cut walker's Cancelled as the FetchError of its cause
+fn asFetchError(e: &AnyError) FetchError {
+  match e.downcastRef[FetchError]() {
+    case let Some(fe) {
+      if fe.isCancelled() {FetchError.cancelled()}
+      else if fe.isTimedOut() {FetchError.timedOut()}
+      else {FetchError.failed(fe.failure.clone())}
+    }
+    else {
+      match e.downcastRef[Cancelled]() {
+        case let Some(c) {if c.cause == Cause.TimedOut {FetchError.timedOut()} else {FetchError.cancelled()}}
+        else {FetchError.cancelled()}
+      }
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -197,7 +229,7 @@ actor Prober {
         printStr("\n");
         var going = true;
         while going {
-          let n = await es.next();
+          let n = asEvent(await es.events.next());
           match n {
             case let Ok(ok) {
               match ok {
