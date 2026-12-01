@@ -1509,10 +1509,13 @@ pub actor ClientConnActor {
   }
 
   // An idle connection closed to make room: what the protocol and its layer still say is written, then the socket is
-  // dropped, the client being told only once it is closed (a new connection waits for that)
+  // dropped, the client being told only once it is closed (a new connection waits for that). A peer that does not read
+  // holds those writes no longer than lingerTimeout, so it cannot hold the dials behind them for a body's timeout
   pub async fn makeRoom(self) {
     if ex.ended {return;}
     atOnce = true;
+    let soon = Instant.now() + args.conn.lingerTimeout;
+    if writing && soon < writeBy {writeBy = soon;}
     ex.shutdown(&mut cc);
     self.turn();
   }
@@ -1678,7 +1681,7 @@ pub actor ClientConnActor {
       }
       if n > 0usize {
         writing = true;
-        writeBy = now + args.conn.protocol.bodyTimeout;
+        writeBy = now + (if atOnce {args.conn.lingerTimeout} else {args.conn.protocol.bodyTimeout});
         selfactor.writeOnce();
       }
     }
