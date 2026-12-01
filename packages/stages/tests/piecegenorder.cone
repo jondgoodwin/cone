@@ -1,0 +1,216 @@
+// Running ahead keeps the order, and a stream's failure and cut-off are never read as its end (piecegen.cone).
+//
+//   A. a source that parks for a different time before each piece, walked 8, 2 and 0 ahead: all 60 pieces arrive,
+//      each in its place, then the end. The walker is slow now and then, so requests stand while a step is parked
+//   B. a source that fails at its 6th piece: five pieces, the Err with its own text, then None; the source is
+//      closed once
+//   C. the walker's cancel group is cancelled while a step is parked, over a source whose body only returns when
+//      its wait is cancelled: the walker gets Err("streams: cancelled"), never the end
+//
+// Mutants, run as 'congo test piecegenorder --no-cache -D NAME':
+//   MUT_PUMP_NO_TURNS  the stage's actor takes a second request while a step is parked: A fails (the second finds
+//                      the generator gone and answers the end, so pieces are lost)
+//   MUT_CUT_IS_END     a body that returns on a cancel is taken at its word: C fails (the cut-off stream ends)
+
+mod piecegenorder;
+
+import testing use *;
+import collections use *;
+import iobuf use IoBuf;
+import sync use Arc, Mutex, Oneshot, OneshotSender, OneshotReceiver;
+import time use Duration;
+import thread;
+import actors;
+import aio use IoLimits;
+import iocore use CancelGroup;
+import stages use *;
+
+struct Closer is Move {
+  count: Arc[imm, Atomic[u64]];
+
+  fn final(self: &uni) { count.add(1u64); }
+}
+
+// A piece that says which it is
+fn numbered(i: u64) IoBuf {
+  var b = IoBuf(64usize);
+  var one = [u8.from(i % 251u64)];
+  _ = b.append(&one);
+  b
+}
+
+// 'count' pieces, parking (i * 7) % 5 ms before the i-th; fails at 'failAt'
+async fn parked(count: u64, failAt: u64, closer: Closer) yields fn(back: Option[IoBuf]) PieceItem {
+  var i = 0u64;
+  while i < count {
+    _ = await aio.sleep(Duration.fromMillis(i64.from((i * 7u64) % 5u64)));
+    if i == failAt {
+      yield Err[IoBuf, AnyError](AnyError.msg("the source broke"));
+      return;
+    }
+    yield Ok[IoBuf, AnyError](numbered(i));
+    i = i + 1u64;
+  }
+}
+
+// Two pieces, then it waits in its group, and returns when that wait is cut: a body that says nothing of it
+async fn quiet(closer: Closer) yields fn(back: Option[IoBuf]) PieceItem {
+  yield Ok[IoBuf, AnyError](numbered(0u64));
+  yield Ok[IoBuf, AnyError](numbered(1u64));
+  match await aio.sleepIn(Duration.fromMillis(20000i64), IoLimits.within(actors.currentGroup())) {
+    case is Ok { yield Ok[IoBuf, AnyError](numbered(2u64)); }
+    case is Err {}
+  }
+}
+
+pub struct Seen is Sendable {
+  pub pieces: u64;
+  pub wrong: u64;         // pieces out of their place
+  pub ended: u64;         // None answers
+  pub errs: u64;
+  pub text: String;
+}
+
+fn noSeen() Seen { Seen(999u64, 999u64, 999u64, 999u64, String()) }
+
+fn textOf(e: &AnyError) String {
+  var text = String();
+  {
+    var w = text.textOut();
+    e.report(&uni w);
+  }
+  text
+}
+
+// The pieces every walker has taken
+let taken: Atomic[u64] = Atomic[u64].of(0u64);
+
+actor Walker {
+  pub async fn walk(self, var body: PieceGen, slowEvery: u64, done: OneshotSender[Seen]) {
+    var d = done;
+    var s = Seen(0u64, 0u64, 0u64, 0u64, String());
+    var more = true;
+    while more {
+      let step = await body.next(None[IoBuf]);
+      match step {
+        case var Some(item) {
+          match item {
+            case var Ok(piece) {
+              if piece.len() != 1usize || piece.view()[0usize] != u8.from(s.pieces % 251u64) {
+                s.wrong = s.wrong + 1u64;
+              }
+              s.pieces = s.pieces + 1u64;
+              taken.add(1u64);
+              if slowEvery > 0u64 && s.pieces % slowEvery == 0u64 {
+                _ = await aio.sleep(Duration.fromMillis(15i64));
+              }
+            }
+            case let Err(e) {
+              s.errs = s.errs + 1u64;
+              s.text = textOf(&e);
+              // nothing follows a failure
+              let after = await body.next(None[IoBuf]);
+              if after is None { s.ended = s.ended + 1u64; }
+              more = false;
+            }
+          }
+        }
+        case is None { s.ended = s.ended + 1u64; more = false; }
+      }
+    }
+    d.send(s);
+  }
+}
+
+// Walks 'body' in 'group', which is cancelled once the walker has taken 'cancelAt' pieces more (0: never)
+fn walked(var body: PieceGen, slowEvery: u64, group: &CancelGroup, cancelAt: u64) Seen {
+  let before = taken.load();
+  var tx: OneshotSender[Seen];
+  var rx: OneshotReceiver[Seen];
+  tx, rx = Oneshot[Seen].make();
+  let w = Walker();
+  {
+    let cell = Arc[Mutex, Handed](Handed(Some[PieceGen](body), Some[OneshotSender[Seen]](tx)));
+    actors.withGroup(group, fn() [c = cell, to = w, slow = slowEvery] {
+      let h = &mut *c;
+      var g = None[PieceGen];
+      g <-> h.body;
+      var t = None[OneshotSender[Seen]];
+      t <-> h.done;
+      match g {
+        case var Some(b) {
+          match t {
+            case var Some(done) { to.walk(b, slow, done); }
+            case is None {}
+          }
+        }
+        case is None {}
+      }
+    });
+  }
+  if cancelAt > 0u64 {
+    var waited = 0u64;
+    while taken.load() < before + cancelAt && waited < 20000u64 {
+      thread.sleep(Duration.fromMillis(5i64));
+      waited = waited + 5u64;
+    }
+    thread.sleep(Duration.fromMillis(100i64));      // the next step is parked on the source's wait
+    _ = group.cancel();
+  }
+  rx.recv() || noSeen()
+}
+
+// What goes through 'withGroup' into the walker's message
+struct Handed is Move {
+  body: Option[PieceGen];
+  done: Option[OneshotSender[Seen]];
+}
+
+fn main() i32 {
+  initAll();
+  let closes = Arc[imm, Atomic[u64]](Atomic[u64].of(0u64));
+
+  // A. order
+  {
+    let ns: Array[usize, 3] = [8usize, 2usize, 0usize];
+    var i = 0usize;
+    while i < 3usize {
+      let whole = CancelGroup.make();
+      let s = walked(ahead(Uni(parked(60u64, 1000u64, Closer(closes))), ns[i]), 9u64, &whole, 0u64);
+      expectUInt(s.pieces, 60u64, "A: every piece arrived");
+      expectUInt(s.wrong, 0u64, "A: each in its place");
+      expectUInt(s.ended, 1u64, "A: then the end");
+      expectUInt(s.errs, 0u64, "A: and no failure");
+      i = i + 1usize;
+    }
+    actors.waitUntilIdle();
+    expectUInt(closes.load(), 3u64, "A: each source was closed once");
+  }
+
+  // B. a failure
+  {
+    let whole = CancelGroup.make();
+    let s = walked(ahead(Uni(parked(60u64, 5u64, Closer(closes))), 4usize), 0u64, &whole, 0u64);
+    expectUInt(s.pieces, 5u64, "B: the pieces before it");
+    expectUInt(s.errs, 1u64, "B: the failure");
+    expectStr(s.text.view(), "the source broke", "B: with its own text");
+    expectUInt(s.ended, 1u64, "B: and nothing after it");
+    actors.waitUntilIdle();
+    expectUInt(closes.load(), 4u64, "B: the source was closed once");
+  }
+
+  // C. a cut-off stream is not a whole one
+  {
+    let whole = CancelGroup.make();
+    let s = walked(ahead(Uni(quiet(Closer(closes))), 4usize), 0u64, &whole, 2u64);
+    expectUInt(s.pieces, 2u64, "C: the pieces before the cancel");
+    expectUInt(s.errs, 1u64, "C: an Err");
+    expectStr(s.text.view(), "streams: cancelled", "C: saying so");
+    actors.waitUntilIdle();
+    expectUInt(closes.load(), 5u64, "C: the source was closed once");
+  }
+
+  finalAll();
+  expectUInt(iobuf.stats().lent, 0u64, "every buffer is back in its pool");
+  done()
+}
