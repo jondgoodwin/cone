@@ -39,7 +39,7 @@ import path use Path;
 import actors;
 import aio;
 import actorhttp use HttpClient, FetchError;
-import stages use ChunkSink, ChunkSource, Ending, ChunkWindow;
+import stages use ChunkSink, ChunkSource, Ending, ChunkWindow, sinkStream;
 
 const kinds = 4usize;
 const buckets = 176usize;
@@ -242,10 +242,11 @@ actor Worker {
         let total = between(&mut rng, 1048576u64, 16777216u64);
         var url = String.from(base.view());
         url.append("/up");
-        let up = client.upload(Request.make("POST", url.view()), BodyLength.sized(total));
-        let g = Gen(up.sink(), total, 65536usize);
+        let sink, body = sinkStream();
+        let answer = client.upload(Request.make("POST", url.view()), BodyLength.sized(total), body);
+        let g = Gen(sink, total, 65536usize);
         g.start();
-        let r = await up.stream();
+        let r = await answer;
         var ok = false;
         match r {
           case let Ok(bs) {

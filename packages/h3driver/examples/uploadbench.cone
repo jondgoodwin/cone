@@ -1,13 +1,12 @@
 // uploadbench: one large request body uploaded over loopback by HTTP/1.1 (plain), HTTP/2 (TLS, ALPN)
-// and HTTP/3 (TLS over QUIC), through the path a user takes: 'client.upload(req, BodyLength.sized(n))'
-// fed by a ListSource into 'up.sink()' (actorhttp's upload.cone), against this package's actorhttp
+// and HTTP/3 (TLS over QUIC), through the path a pipeline's user takes: 'client.upload(req,
+// BodyLength.sized(n), body)', the body a ListSource into a 'stages.sinkStream', against this package's actorhttp
 // server, which reads the whole body and answers its length (and, with 'sum', a position-weighted
 // checksum). It lives here because h3driver is the plug-in actorhttp cannot import.
 //
-// WHAT IT IS FOR. Today the upload sink copies each chunk into a fresh pool buffer (upload.cone's
-// upPump: IoBuf.tryMake, append, pushBody) and gives the original back to the source at once. Option
-// (c), a lent send, would remove that copy. The decision needs one figure: the copy's cost against the
-// whole send (send hand-back step 0, sections 5 and 6). So per protocol and round this prints
+// WHAT IT IS FOR. The upload's time per protocol, against the cost of one copy of its chunks: a chunk is
+// moved from the source to the connection, so this says what a copy on the way would add (send hand-back
+// step 0, sections 5 and 6). So per protocol and round this prints
 //
 //   upload h1|h2|h3   N ms, M MB/s          (from asking for the upload to the server's answer)
 //
@@ -18,8 +17,7 @@
 //   copy alone        P ns a piece, C ms for K pieces
 //
 // A last line per protocol gives the median upload time (ms), the copy time for the same bytes (us), and the copy
-// as a percentage of the upload. The copy on the real path runs on the service thread beside everything
-// else, so the percentage is the bound of what (c) can save, not a prediction.
+// as a percentage of the upload.
 //
 // Arguments: MiB (default 64), protocols (1, 2, 3, or all; default all), rounds (default 3), then
 // optionally 'sum' to have the server checksum the body (a correctness check; it adds server time, so
@@ -50,7 +48,7 @@ import httpclient use Request;
 import tls;
 import actors;
 import actorhttp use HttpClient, Server, ServerConfig, Exchange;
-import stages use ChunkSink, ChunkSource, Ending, ChunkWindow;
+import stages use ChunkSink, ChunkSource, Ending, ChunkWindow, sinkStream;
 import h3driver;
 
 const blockSize = 65536usize;
@@ -254,10 +252,11 @@ actor Uploader {
   pub async fn run(self, url: String, size: u64, want: Version, done: OneshotSender[String]) {
     var said = String();
     var good = false;
-    let up = client.upload(Request.make("POST", url.view()), BodyLength.sized(size));
-    let g = ListSource(up.sink(), blockBytes(), size);
+    let sink, body = sinkStream();
+    let answer = client.upload(Request.make("POST", url.view()), BodyLength.sized(size), body);
+    let g = ListSource(sink, blockBytes(), size);
     g.start();
-    let r = await up.stream();
+    let r = await answer;
     match r {
       case let Ok(bs) {
         good = bs.status == 200u16 && bs.version == want;
