@@ -8,7 +8,7 @@
 //   3. /over: an event of 1.5 MiB (past the reader's limit of 1 MiB), then more: the events() reader
 //      is answered a failure at Stage.Limit, the source is stopped (the server's writes fail), every
 //      buffer is home;
-//   4. a body already read from cannot be read as events: 'next' answers a cancel.
+//   4. a body already read from may still be read as events: they carry on with the rest.
 
 mod bodyevents;
 
@@ -17,15 +17,16 @@ import libc;
 import thread;
 import time use Instant, Duration;
 import sync use Channel, Sender, Receiver;
-import collections use List, String;
-import iocore use SocketAddr;
+import collections use List, String, AnyError;
+import iocore use SocketAddr, Cause;
 import http use *;
 import httpclient use Request;
 import sse;
 import actors;
 import aio;
-import iobuf;
+import iobuf use IoBuf;
 import actorhttp use HttpClient, Server, ServerConfig, Exchange, FetchError;
+import cancelgroups use Cancelled;
 
 fn yes(b: bool) &str {if b {"yes"} else {"NO"}}
 
@@ -46,6 +47,49 @@ fn allHome() bool {
   let limit = Instant.now() + Duration.fromMillis(10000i64);
   while u64.from(iobuf.stats().lentBytes) != 0u64 && Instant.now() < limit {thread.sleep(Duration.fromMillis(5i64));}
   u64.from(iobuf.stats().lentBytes) == 0u64
+}
+
+// A body's step in the shape the checks here read: its text, None at the end, else why not
+fn asText(step: Option[Result[IoBuf, AnyError]]) Result[Option[String], FetchError] {
+  match step {
+    case var Some(item) {
+      match item {
+        case var Ok(b) {Ok[Option[String], FetchError](Some[String](String.fromBytes(b.view())))}
+        case let Err(e) {Err[Option[String], FetchError](asFetchError(&e))}
+      }
+    }
+    case is None {Ok[Option[String], FetchError](None[String])}
+  }
+}
+
+// An event stream's step in the shape the checks here read
+fn asEvent(step: Option[Result[sse.Event, AnyError]]) Result[Option[sse.Event], FetchError] {
+  match step {
+    case var Some(item) {
+      match item {
+        case var Ok(ev) {Ok[Option[sse.Event], FetchError](Some[sse.Event](ev))}
+        case let Err(e) {Err[Option[sse.Event], FetchError](asFetchError(&e))}
+      }
+    }
+    case is None {Ok[Option[sse.Event], FetchError](None[sse.Event])}
+  }
+}
+
+// The FetchError a step's error holds; a cut walker's Cancelled as the FetchError of its cause
+fn asFetchError(e: &AnyError) FetchError {
+  match e.downcastRef[FetchError]() {
+    case let Some(fe) {
+      if fe.isCancelled() {FetchError.cancelled()}
+      else if fe.isTimedOut() {FetchError.timedOut()}
+      else {FetchError.failed(fe.failure.clone())}
+    }
+    else {
+      match e.downcastRef[Cancelled]() {
+        case let Some(c) {if c.cause == Cause.TimedOut {FetchError.timedOut()} else {FetchError.cancelled()}}
+        else {FetchError.cancelled()}
+      }
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -170,7 +214,7 @@ actor Reader {
         var going = true;
         var clean = false;
         while going {
-          let e = await es.next();
+          let e = asEvent(await es.events.next());
           match e {
             case let Ok(ok) {
               match ok {
@@ -206,7 +250,7 @@ actor Reader {
           let es = bs.events();
           var got = 0u64;
           while got < 2u64 {
-            let e = await es.next();
+            let e = asEvent(await es.events.next());
             match e {
               case let Ok(ok) {got = got + 1u64;}
               case let Err(er) {got = 100u64;}
@@ -228,7 +272,7 @@ actor Reader {
     match r {
       case var Ok(bs) {
         let es = bs.events();
-        let e = await es.next();
+        let e = asEvent(await es.events.next());
         match e {
           case let Ok(ok) {printStr("over: an event arrived, NO\n");}
           case let Err(er) {
@@ -248,16 +292,12 @@ actor Reader {
     let r = await client.stream(Request.get(u.view()));
     match r {
       case var Ok(bs) {
-        let p = await bs.read();
+        let p = asText(await bs.body.next(None[IoBuf]));
         let es = bs.events();
-        let e = await es.next();
+        let e = asEvent(await es.events.next());
         match e {
-          case let Ok(ok) {printStr("read first: events arrived, NO\n");}
-          case let Err(er) {
-            printStr("read first: events() answers a cancel: ");
-            printStr(yes(er.isCancelled()));
-            printStr("\n");
-          }
+          case let Ok(ok) {printStr("read first: events() carries on with the rest: yes\n");}
+          case let Err(er) {printStr("read first: events() answers a failure, NO\n");}
         }
       }
       case let Err(er) {printStr("no head\n");}

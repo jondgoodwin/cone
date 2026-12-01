@@ -3,8 +3,8 @@
 // package answers both, a body of 'MiB' mebibytes sent in 64 KiB blocks, and
 // each round fetches it
 //
-//   read   through BodyStream.read(): every piece copied into a String and
-//          answered to the awaiting actor, the bytes released as taken
+//   read   stepping BodyStream.body: every piece an IoBuf answered to the
+//          awaiting actor, the bytes released as taken
 //   sink   through HttpClient.streamTo: every piece an IoBuf moved to a counting
 //          sink, which gives it back at once (that call releases the bytes)
 //
@@ -143,19 +143,19 @@ actor Reader {
         var going = true;
         var k = 0u32;
         while going {
-          let n = await bs.read();
-          match n {
-            case let Ok(ok) {
-              match ok {
-                case let Some(piece) {
+          let step = await bs.body.next(None[IoBuf]);
+          match step {
+            case var Some(item) {
+              match item {
+                case var Ok(piece) {
                   total = total + u64.from(piece.len());
                   k = k + 1u32;
                   if k % 16u32 == 0u32 {sample();}
                 }
-                case is None[String] {going = false;}
+                case is Err {total = 0u64; going = false;}
               }
             }
-            case is Err {total = 0u64; going = false;}
+            case is None {going = false;}
           }
         }
       }

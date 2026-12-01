@@ -685,24 +685,29 @@ actor Weather {
 		TLS stage (or at the read or closed stage, if the connection broke before the request was asked for). Dropping a
 		<span class="pre">Conn</span> closes the connection.</p>
 	<p>A response can instead be read as it arrives. <span class="pre">client.stream(request)</span> is answered when the
-		response's head is in, with a <span class="pre">BodyStream</span> (the status and header fields are fields of it) whose
-		<span class="pre">read()</span> awaits the next piece of the body: <span class="pre">Some(piece)</span>, then
-		<span class="pre">None</span> when the body is whole, or an <span class="pre">Err</span> as above. The body
-			waits for the caller's choice: after looking at the head the caller reads, or sends the body to a
-			<span class="pre">ChunkSink</span> with <span class="pre">body.to(sink)</span> (which takes the stream; the pieces
-			that arrived meanwhile are held, and go first, in order), or reads it as server-sent events with
-				<span class="pre">body.events()</span> (which also takes the stream and gives the <span class="pre">EventStream</span> below).
+		response's head is in (redirects followed first), with a <span class="pre">BodyStream</span> (the status and header
+		fields are fields of it) whose <span class="pre">body</span> field is the rest, a generator of pieces
+		(<span class="pre">stages.PieceGen</span>): <span class="pre">await response.body.next(None[IoBuf])</span> is
+		<span class="pre">Some(Ok(bytes))</span> for each piece, <span class="pre">None</span> when the body is whole, or
+		<span class="pre">Some(Err(why))</span>, after which it is <span class="pre">None</span>. The error holds the
+		<span class="pre">FetchError</span>, or a <span class="pre">cancelgroups.Cancelled</span> where the walker's own group was
+		cancelled. The generator may be walked by the caller, moved into a stage or to another actor, sent to a
+		<span class="pre">ChunkSink</span> with <span class="pre">response.to(sink)</span>, or read as server-sent events with
+		<span class="pre">response.events()</span> (each takes the stream). A struct cannot step a generator it holds in its own
+		<span class="pre">self</span>: it moves it out for the step.
 		<span class="pre">client.events(request)</span> is the same for server-sent events (the <span class="pre">sse</span>
 		package's, <a href="lib-http.html#sse">HTTP, TLS and URLs</a>): an <span class="pre">EventStream</span> whose
-		<span class="pre">next()</span> awaits the next <span class="pre">sse.Event</span>. A reader that awaits slowly slows the
-		sender (the connection is told to send more only as the actor takes what is there), and dropping the stream cancels
-		the rest of the fetch.</p>
+		<span class="pre">events</span> field is a generator, <span class="pre">await stream.events.next()</span> answering
+		<span class="pre">Some(Ok(event))</span>, <span class="pre">None</span> at the end, or one <span class="pre">Some(Err(why))</span>.
+		A reader that steps slowly slows the sender (the connection releases a piece's credit only as it is read, so about
+		its window is held). Dropping the stream before the body's end gives the fetch up: HTTP/2 and 3 reset the stream,
+		HTTP/1.1 closes the connection unless the rest of the body has already arrived.</p>
 	<p>A body can go straight to a stage: <span class="pre">client.streamTo(request, sink)</span> is answered with the
 		head (a <span class="pre">BodyHead</span>), and the body then reaches <span class="pre">sink</span>, a
 		<span class="pre">stages.ChunkSink</span>, as the buffers the connection read, moved on without a copy; the sink is
-		given <span class="pre">end(Finished)</span> or <span class="pre">end(Failed(error))</span> once. The sink gives each buffer
-		back, and that is what lets the connection read on, so a slow stage slows the server and nothing holds more than
-		the connection's own window.</p>
+		given <span class="pre">end(Finished)</span> or <span class="pre">end(Failed(error))</span> once. A small actor walks the body for
+		the sink and reads no further while <span class="pre">stages.linkWindow</span> of buffers is out and not given back, so a
+		slow stage slows the server, and what is held is about the connection's window and that much again.</p>
 	<p>A request body can come from a stage too: <span class="pre">client.upload(request, framing)</span> (the request's own body
 		empty; <span class="pre">framing</span> is <span class="pre">BodyLength.sized(n)</span> or <span class="pre">.unsized()</span>) starts the fetch at
 		once and gives an <span class="pre">Upload</span>. A pipeline that ends in <span class="pre">up.sink()</span> (a
@@ -719,11 +724,12 @@ actor Weather {
 		<span class="pre">stream()</span> cancels the fetch.</p>
 	<p>A body that arrives compressed (<span class="pre">Content-Encoding</span> gzip, deflate, zstd or br) goes through package
 		<span class="pre">httpdecode</span>: <span class="pre">httpdecode.request(req)</span> adds the
-		<span class="pre">Accept-Encoding</span> it can decode, and <span class="pre">httpdecode.to(body, sink, limit)</span> takes the
-		<span class="pre">BodyStream</span> that <span class="pre">client.stream</span> answered and sends its body on to the sink, so that what
-		reaches the caller's sink is the decoded bytes. Its <span class="pre">limit</span> bounds the decoded output, a decompression bomb ending as
-		<span class="pre">Failed</span>; this differs from <span class="pre">fetchWhole</span>, whose limit counts bytes on the wire. A
-		coding it cannot decode, or a corrupt or oversized stream, ends the sink <span class="pre">Failed</span> and ends the fetch.</p>
+		<span class="pre">Accept-Encoding</span> it can decode, and <span class="pre">httpdecode.decoded(response, limit)</span> takes the
+		<span class="pre">BodyStream</span> that <span class="pre">client.stream</span> answered and gives a generator of the decoded
+		pieces (<span class="pre">stages.PieceGen</span>). Its <span class="pre">limit</span> bounds the decoded output, a decompression bomb ending
+		with an <span class="pre">Err</span>; this differs from <span class="pre">fetchWhole</span>, whose limit counts bytes on the wire. A
+		coding it cannot decode gives one <span class="pre">Err</span>; it, or a corrupt or oversized stream, ends the
+		stream and the fetch.</p>
 	<p>The other way round, <span class="pre">actorhttp.listen(addr, config)</span> answers a <span class="pre">Server</span>
 		(a handle that moves and <span class="pre">clone()</span>s; its last handle's going closes it), and
 		<span class="pre">await server.next()</span> answers the next request, whole, as an <span class="pre">Exchange</span>: the

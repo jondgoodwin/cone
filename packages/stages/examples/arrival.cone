@@ -10,7 +10,7 @@
 //   zip-whole    the same archive fetched whole (HttpClient.get), then opened and read (what a program does
 //                without a stream)
 //   files        every file a fetch of its own over the ONE HTTP/2 connection of the client (and so its one
-//                shared buffer ChunkPool), each with Content-Encoding zstd or gzip, decoded by httpdecode.to
+//                shared buffer ChunkPool), each with Content-Encoding zstd or gzip, decoded by httpdecode.decoded
 //
 // for the two codecs, 'zstd' (entries of method 93 / Content-Encoding zstd) and 'gzip' (entries of method 8 /
 // Content-Encoding gzip). A run of each is timed from asking for the fetch to
@@ -587,8 +587,26 @@ actor FileFetcher {
     if lim { req.group = Some[CancelGroup](g); }
     let r = await client.stream(httpdecode.request(req));
     match r {
-      case var Ok(body) { httpdecode.to(body, sink, limit); }
-      // no head: the sink is still ours, so we end it (a cancelled run counts the file as missing)
+      case var Ok(body) {
+        // the decoded pieces walked into the sink, then its one end
+        var pieces = httpdecode.decoded(body, limit);
+        var how = Ending.Finished;
+        var going = true;
+        while going {
+          let step = await pieces.next(None[IoBuf]);
+          match step {
+            case var Some(item) {
+              match item {
+                case var Ok(piece) { sink.accept(piece); }
+                case var Err(e) { how = Ending.Failed(e); going = false; }
+              }
+            }
+            case is None { going = false; }
+          }
+        }
+        sink.end(how);
+      }
+      // no head: we end the sink all the same (a cancelled run counts the file as missing)
       case is Err { sink.end(Ending.Failed(AnyError.msg("arrival: the fetch failed before its head"))); }
     }
   }

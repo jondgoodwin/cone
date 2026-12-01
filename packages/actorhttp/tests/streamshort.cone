@@ -1,0 +1,374 @@
+// A streamed fetch while the buffer pool is full (actorhttp.cone's header, A SHORT POOL). The client's receive is a read
+// with no buffer (aio's READS WITH NO BUFFER), which waits for room when the pool refuses it, so the fetch must still end
+// by its own limits while it waits. The pool is held at its bound by the test, and the server is a socket of the test's
+// own that takes nothing from the pool once told to send, so every refusal counted from then on is the client's. Four
+// rows: the pool held before the fetch starts (it waits for the head), and the pool held while a step of the body is
+// waited for, each ended by the fetch's deadline and by its cancel group. In each:
+//   - the server sends with the pool held, and the fetch has not ended a while later (it waits for room);
+//   - the pool counted a refusal;
+//   - the fetch ends as asked, with less than the whole body;
+//   - with the pool given back, nothing more is lent than after one plain request.
+// Then one more fetch on the same client is served whole. HTTP/1.1 without TLS: a buffer that TLS, HTTP/2 or HTTP/3
+// itself needs and is refused still ends the connection, Overloaded.
+//
+// Mutants (made by hand in clientactor.cone, not kept): the deadline passed over a streamed fetch (the deadline rows say
+// NO); the cancel group passed over one (the cancel rows); the client keeping a buffer for each streamed fetch that did
+// not end whole (every row's "no more lent"); the receive given a plain buffer of its own, so it never waits for room
+// (every row: the body arrives whole).
+
+mod streamshort;
+
+import stdio use *;
+import thread;
+import time use Instant, Duration;
+import sync use Oneshot, OneshotSender, OneshotReceiver;
+import collections use List, String, AnyError;
+import iobuf use IoBuf, stats;
+import iocore use SocketAddr, IoError, CancelGroup;
+import actors;
+import aio use Socket, IoLimits;
+import http use *;
+import httpclient use Request;
+import actorhttp use HttpClient, FetchError;
+
+// The client's receive size: a class of which a thread's cache keeps one block at most (iobuf, THE PER-THREAD CACHES),
+// so a cache the hoard cannot reach lets through no more than a small part of the body, which the reader then keeps
+const recvSize = 262144usize;
+const firstBytes = 64usize;
+const restBytes = 1048000usize;
+
+struct Tally {
+  pub asked: Atomic[u64];    // requests the server has read and is ready to answer once told
+  pub go: Atomic[u64];       // ...told: the number of the request it may now answer
+  pub pieces: Atomic[u64];   // body pieces the reader has had
+  pub got: Atomic[u64];      // their bytes
+  pub how: Atomic[u64];      // how the fetch ended: 0 not yet, 1 cancelled, 2 timed out, 3 whole, 4 failed, Overloaded,
+                             // 5 failed otherwise, 6 another error
+}
+
+let tally: Tally;
+
+fn @initpure init() {
+  tally = Tally(Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64));
+}
+
+fn say(what: &str, ok: bool) {
+  printStr(what);
+  printStr(": ");
+  printStr(if ok {"yes"} else {"NO"});
+  printStr("\n");
+  print.flush();
+}
+
+fn lent() u64 {u64.from(stats().lentBytes)}
+
+fn waitFor(c: &Atomic[u64], n: u64, ms: i64) bool {
+  let limit = Instant.now() + Duration.fromMillis(ms);
+  while c.load() < n && Instant.now() < limit {thread.sleep(Duration.fromMillis(2i64));}
+  c.load() >= n
+}
+
+// ---------------------------------------------------------------------------
+// The pool held at its bound
+// ---------------------------------------------------------------------------
+
+// Plain buffers carry what the pool holds from the OS past the line where tryMake may take more, so nothing freed later
+// brings it back under; then every try-bank block still free is taken
+fn holdAll() List[IoBuf] {
+  var held = List[IoBuf]();
+  while stats().heldBytes + 8388608usize < stats().maxBytes {
+    held.push(IoBuf(1048576usize));
+  }
+  var size = 1048576usize;
+  while size >= 4096usize {
+    while true {
+      match IoBuf.tryMake(size) {
+        case var Some(b) {held.push(b);}
+        else {break;}
+      }
+    }
+    size = size / 4usize;
+  }
+  held
+}
+
+// Holds the pool from the runtime's one worker, so that worker's cache is emptied too
+actor Holder {
+  held: List[IoBuf];
+
+  pub async fn hold(self, var done: OneshotSender[u64]) {
+    var all = holdAll();
+    held <-> all;
+    done.send(1u64);
+  }
+
+  pub async fn release(self, var done: OneshotSender[u64]) {
+    held = List[IoBuf]();
+    done.send(1u64);
+  }
+}
+
+fn holdOn(h: &Holder, take: bool) {
+  var tx: OneshotSender[u64];
+  var rx: OneshotReceiver[u64];
+  tx, rx = Oneshot[u64].make();
+  if take {h.hold(tx);} else {h.release(tx);}
+  let done = rx.recv() || 0u64;
+}
+
+// ---------------------------------------------------------------------------
+// The server: a socket of the test's own
+// ---------------------------------------------------------------------------
+
+fn socketOf(r: Result[Socket, IoError]) Socket {
+  var res = r;
+  var s = Socket.none();
+  match &mut res {
+    case var &mut Ok(ok) {s <-> *ok;}
+    case let &mut Err(e) {panic("streamshort: a socket operation failed");}
+  }
+  s
+}
+
+// 'text', then 'fill' bytes of 'x', in one plain buffer
+fn made(text: &str, fill: usize) IoBuf {
+  var s = String.from(text);
+  var i = 0usize;
+  while i < fill {s.appendByte(120u8); i = i + 1usize;}
+  var b = IoBuf(s.len());
+  let n = b.append(s.view());
+  b
+}
+
+// One connection. /head: nothing is sent until 'go'. /body: the head and a first piece at once, the rest at 'go'.
+// Anything else: a whole answer at once, the connection closed after it
+actor Peer {
+  sock: Socket;
+
+  pub async fn run(self) {
+    var buf = IoBuf(4096usize);
+    while true {
+      let r = await sock.readIn(buf, IoLimits.until(Instant.now() + Duration.fromSeconds(60i64)));
+      var kind = 0u32;
+      match r {
+        case var Ok(b) {
+          if b.len() > 6usize {
+            let line = b.view();
+            if line[5usize] == 104u8 {kind = 1u32;}        // GET /h
+            else if line[5usize] == 98u8 {kind = 2u32;}    // GET /b
+            else {kind = 3u32;}
+          }
+          b.clear();
+          buf = b;
+        }
+        case let Err(e) {break;}
+      }
+      if kind == 0u32 {break;}
+      if kind == 3u32 {
+        let w = await sock.write(made("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok", 0usize));
+        break;
+      }
+      var later = IoBuf();
+      if kind == 1u32 {
+        later = made("HTTP/1.1 200 OK\r\nContent-Length: 1048000\r\n\r\n", restBytes);
+      } else {
+        let w = await sock.write(made("HTTP/1.1 200 OK\r\nContent-Length: 1048064\r\n\r\n", firstBytes));
+        later = made("", restBytes);
+      }
+      let mine = tally.asked.load() + 1u64;
+      tally.asked.store(mine);
+      while tally.go.load() < mine {_ = await aio.sleep(Duration.fromMillis(5i64));}
+      let sent = await sock.writeIn(later, IoLimits.until(Instant.now() + Duration.fromSeconds(60i64)));
+      match sent {
+        case is Ok {}
+        case is Err {break;}
+      }
+    }
+  }
+}
+
+actor Listener {
+  listener: Socket;
+
+  pub async fn open(self, var done: OneshotSender[u64]) {
+    var s = socketOf(await aio.listen(SocketAddr.localhost(0u16)));
+    listener <-> s;
+    var p = 0u16;
+    match await listener.localAddr() {
+      case let Ok(a) {p = a.port();}
+      else {}
+    }
+    done.send(u64.from(p));
+  }
+
+  pub async fn serve(self) {
+    while true {
+      var r = await listener.accept();
+      match &r {
+        case is &Err {break;}
+        else {}
+      }
+      let p = Peer(socketOf(r));
+      p.run();
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The reader keeps every piece until the fetch has ended, so no block it was lent comes back to the pool meanwhile
+// ---------------------------------------------------------------------------
+
+fn howOf(e: &FetchError) u64 {
+  if e.isCancelled() {1u64}
+  else if e.isTimedOut() {2u64}
+  else if e.failure.error.kind == ErrorKind.Overloaded {4u64}
+  else {5u64}
+}
+
+actor Fetcher {
+  client: HttpClient;
+
+  pub async fn stream(self, u: String, lim: IoLimits) {
+    var how = 6u64;
+    let r = await client.streamIn(Request.get(u.view()), lim);
+    match r {
+      case var Ok(bs) {
+        let status, body = bs.(status, body);
+        var pieces = body;
+        var held = List[IoBuf]();
+        var going = true;
+        while going {
+          let step = await pieces.next(None[IoBuf]);
+          match step {
+            case var Some(item) {
+              match item {
+                case var Ok(piece) {
+                  tally.got.add(u64.from(piece.len()));
+                  held.push(piece);
+                  tally.pieces.add(1u64);
+                }
+                case let Err(e) {
+                  match e.downcastRef[FetchError]() {
+                    case let Some(fe) {how = howOf(fe);}
+                    else {}
+                  }
+                  going = false;
+                }
+              }
+            }
+            case is None {how = 3u64; going = false;}
+          }
+        }
+      }
+      case let Err(e) {how = howOf(&e);}
+    }
+    tally.how.store(how);
+  }
+
+  // One plain request, whole
+  pub async fn plain(self, u: String, var done: OneshotSender[u64]) {
+    let r = await client.get(u.view());
+    var ok = 0u64;
+    match r {
+      case let Ok(resp) {if resp.status == 200u16 {ok = 1u64;}}
+      case is Err {}
+    }
+    done.send(ok);
+  }
+}
+
+fn urlOf(port: u64, path: &str) String {
+  var u = String.from("http://127.0.0.1:");
+  u.appendUInt(port);
+  u.append(path);
+  u
+}
+
+fn plain(f: &Fetcher, port: u64) bool {
+  var tx: OneshotSender[u64];
+  var rx: OneshotReceiver[u64];
+  tx, rx = Oneshot[u64].make();
+  f.plain(urlOf(port, "/plain"), tx);
+  (rx.recv() || 0u64) == 1u64
+}
+
+// No more lent than 'base', within a few seconds
+fn home(base: u64) bool {
+  let limit = Instant.now() + Duration.fromMillis(8000i64);
+  while lent() > base && Instant.now() < limit {thread.sleep(Duration.fromMillis(5i64));}
+  lent() <= base
+}
+
+// Row 'n' (its request is the server's n-th held one)
+fn row(f: &Fetcher, holder: &Holder, port: u64, n: u64, inBody: bool, deadline: bool, base: u64) {
+  printStr(if inBody {"the pool held while a step of the body is waited for"} else {"the pool held before the fetch starts"});
+  printStr(if deadline {", ended by the deadline\n"} else {", ended by the cancel group\n"});
+  tally.pieces.store(0u64);
+  tally.got.store(0u64);
+  tally.how.store(0u64);
+  let g = CancelGroup.make();
+  var mine = List[IoBuf]();
+  if !inBody {
+    holdOn(holder, true);
+    mine = holdAll();
+  }
+  let due = Instant.now() + Duration.fromMillis(8000i64);
+  f.stream(urlOf(port, if inBody {"/body"} else {"/head"}), if deadline {IoLimits.until(due)} else {IoLimits.within(g.clone())});
+  var ready = waitFor(&tally.asked, n, 5000i64);
+  if inBody {
+    ready = ready && waitFor(&tally.pieces, 1u64, 5000i64);
+    holdOn(holder, true);
+    mine = holdAll();
+  }
+  say("  the server has the request, and the reader what was sent so far", ready);
+  let before = stats().refused;
+  tally.go.store(n);
+  thread.sleep(Duration.fromMillis(1500i64));
+  say("  with the server's bytes sent and the pool full, still waiting", tally.how.load() == 0u64);
+  if !deadline {_ = g.cancel();}
+  let ended = waitFor(&tally.how, 1u64, 15000i64);
+  let at = Instant.now();
+  let how = tally.how.load();
+  say("  the pool refused a buffer", stats().refused > before);
+  if deadline {
+    say("  ends timed out, at the deadline", ended && how == 2u64 && at >= due && at < due + Duration.fromMillis(10000i64));
+  } else {
+    say("  ends cancelled", ended && how == 1u64);
+  }
+  if how != (if deadline {2u64} else {1u64}) {
+    printStr("  ...ended as ");
+    printUInt(how);
+    printStr("\n");
+  }
+  say("  without the whole body", tally.got.load() < u64.from(restBytes));
+  mine = List[IoBuf]();
+  holdOn(holder, false);
+  say("  the pool given back: no more lent than after one plain request", home(base));
+}
+
+fn main() i32 {
+  initAll();
+  actors.configure(actors.Options(workers: 1u32));
+  let listener = Listener(Socket.none());
+  var tx: OneshotSender[u64];
+  var rx: OneshotReceiver[u64];
+  tx, rx = Oneshot[u64].make();
+  listener.open(tx);
+  let port = rx.recv() || 0u64;
+  listener.serve();
+  var cfg = httpclient.Config.make();
+  cfg.maxRetries = 0u32;
+  cfg.conn.recvSize = recvSize;
+  let f = Fetcher(HttpClient.make(cfg, actorhttp.defaultMaxBody));
+  let holder = Holder(List[IoBuf]());
+  say("a plain request first", plain(&f, port));
+  thread.sleep(Duration.fromMillis(500i64));
+  let base = lent();
+  row(&f, &holder, port, 1u64, false, true, base);
+  row(&f, &holder, port, 2u64, false, false, base);
+  row(&f, &holder, port, 3u64, true, true, base);
+  row(&f, &holder, port, 4u64, true, false, base);
+  say("a fetch afterwards is served", plain(&f, port));
+  finalAll();
+  0
+}
