@@ -777,8 +777,11 @@ void varDclTypeCheck(TypeCheckState *pstate, VarDclNode *name) {
             int whycode;
             char *why = isExpNode(name->value) ? fnSigCallRefusal(((IExpNode*)name->value)->vtype, name->vtype, &whycode) : NULL;
             char privwhy[400];
-            if (why)
-                fnSigRefusalMsg(name->value, whycode, why);
+            if (why) {
+                if (whycode != ErrorNotShapeKeeping
+                        || !fnSigAnyErrorRefusal(name->value, pstate->fn, ((IExpNode*)name->value)->vtype, name->vtype))
+                    fnSigRefusalMsg(name->value, whycode, why);
+            }
             // A macro's plain argument, bound to its parameter: said of the parameter
             else if (name->flags & FlagMacroBind)
                 macroArgTypeRefused(name->value, name->namesym, 0, name->vtype);
