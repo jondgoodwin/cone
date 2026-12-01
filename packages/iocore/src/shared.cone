@@ -114,14 +114,15 @@
 // cancelled or passes its deadline closes its socket and retires the handle; one that succeeds names
 // it in 'newHandle'. A waiting accept or connect is ended as any waiting record is ('endWaiting').
 //
-// CONTROLS. A connected socket's half-close, peer address and keepalive are
-// each one system call on its OS handle, which the entry holds. With h's entry
-// locked ('sh.lock(h)', exclusive) a thread other than the Loop's may make them:
-// 'sh.shutdownSend(h)', 'sh.peerAddr(h)', 'sh.setKeepAlive(h, ka)' and
-// 'sh.keepAlive(h)' do what the Loop's 'shutdown', 'peerAddr', 'setKeepAlive'
-// and 'keepAlive' do (the same functions of the OS handle, loop.cone), and are
-// refused as those are for a handle that is no connected socket; also for an
-// entry whose close has been asked (the OS handle may be closed any moment
+// CONTROLS. A connected socket's half-close, peer address and keepalive, and a
+// socket's own address, are each one system call on its OS handle, which the
+// entry holds. With h's entry locked ('sh.lock(h)', exclusive) a thread other
+// than the Loop's may make them: 'sh.shutdownSend(h)', 'sh.peerAddr(h)',
+// 'sh.setKeepAlive(h, ka)', 'sh.keepAlive(h)' and 'sh.localAddr(h)' do what the
+// Loop's 'shutdown', 'peerAddr', 'setKeepAlive', 'keepAlive' and 'localAddr' do
+// (the same functions of the OS handle, loop.cone), and are refused as those
+// are for a handle that is no connected socket (localAddr: no socket, listener
+// or UDP socket); also for an entry whose close has been asked (the OS handle may be closed any moment
 // after the lock is let go, so nothing is done on it). The Loop unpublishes an
 // entry under its lock before it closes the OS handle, so the call is never on
 // a closed one. A handle with no published entry is the Loop's to do.
@@ -970,6 +971,17 @@ pub struct Shared is Move, Sendable {
     let raw = self.socketRaw(h);
     if raw == invalidHandle {return Err[SocketAddr, IoError](IoError(noSuchHandle()));}
     rawPeerAddr(raw)
+  }
+
+  // The address h is bound to (Loop.localAddr's work), a socket, a listener or a
+  // bound UDP socket; as shutdownSend for a handle that is none of them, or one
+  // whose close has been asked
+  pub fn localAddr(self: &, h: Handle) Result[SocketAddr, IoError] {
+    let e = self.entry(h.index);
+    if e as usize == 0usize || (*e).closing != 0u8 || ((*e).kind != hSocket && (*e).kind != hListener && (*e).kind != hDatagram) {
+      return Err[SocketAddr, IoError](IoError(noSuchHandle()));
+    }
+    rawLocalAddr((*e).raw)
   }
 
   // TCP keepalive set on h (Loop.setKeepAlive's work): 0, or the system's

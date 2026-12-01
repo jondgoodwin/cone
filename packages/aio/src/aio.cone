@@ -273,7 +273,7 @@
 // no operation in flight a cancel does nothing.
 //
 // SOCKET CONTROLS. A connected Socket's half-close, peer address and keepalive,
-// and its abortive close:
+// and its abortive close (localAddr, of any socket, is done as these are):
 //
 // - 's.closeWrite()' finishes the sending side: what was sent goes, then TCP's
 //   FIN, so the peer's read ends at the clean end of the stream while s still
@@ -1072,8 +1072,8 @@ fn startRec(ctx: *u8, rp: actors.Reply) {
 // (lp.release, in ListenJob and BindUdpJob). A handle the Loop holds (a file, a pipe, a child, and a
 // socket that is not worker-side) closes the Loop's way, by a queued record.
 // What stays on the I/O thread for a worker-side socket: cancelRead and cancelWrite (queued control
-// records) and localAddr (a job), which the Loop does through the table (lp.cancelHandle,
-// lp.localAddr). A localAddr whose socket is dropped before the I/O thread runs it answers Err.
+// records), which the Loop does through the table (lp.cancelHandle). localAddr is a socket control,
+// done on the calling worker, and answers Err for a socket dropped before its 'await'.
 // A read with no buffer (readAnyHere) holds none while it waits: on Linux it first tries a receive into a
 // pool buffer and gives it back if it would block, then waits as a zero-byte read (RecvReady) whose
 // answer (readAnyNext) takes the bytes into a buffer with the same record. It has no calm hint or quiet
@@ -1819,7 +1819,7 @@ fn dropRec(ctx: *u8) {
 // A job's header, first in its block: the next job queued, the functions
 // made for the job's type, which take the block, and the hosted service it
 // is for (null for aio's own). aio's own jobs are what is one per handle and
-// synchronous on the I/O thread: listen, bindUdp, openFile, localAddr; a
+// synchronous on the I/O thread: listen, bindUdp, openFile; a
 // hosted service's are whatever its package queues (HOSTED SERVICES). 'run'
 // is handed the service's block ('at'), which aio's own ignore
 struct JobHead {
@@ -3782,10 +3782,18 @@ struct AdoptChildJob {
   }
 }
 
-// A socket's address, read on the I/O thread
+// A socket's address: a control, as those below
 struct LocalAddrJob {
   pub h: Handle;
   pub reply: actors.Reply;
+
+  fn here(self: &mut, sh: &Shared) bool {
+    if !sh.lock(h) {return false;}
+    let r = sh.localAddr(h);
+    sh.unlock(h);
+    actors.answerNowIn[Result[SocketAddr, IoError]](&mut reply, r);
+    true
+  }
 
   fn run(self, lp: &mut Loop) {
     let h, rp = self.(h, reply);
@@ -4152,9 +4160,10 @@ pub struct Socket is Move, Sendable {
   }
 
   // The address the socket is bound to: a listening socket's port, where the
-  // system chose it
+  // system chose it. Err: InvalidInput for a Socket naming nothing, and for one
+  // dropped before the 'await' starts this. Done on the calling worker
   pub fn localAddr(self: &) actors.Awaitable[Result[SocketAddr, IoError]] {
-    awaitable[LocalAddrJob, Result[SocketAddr, IoError]](LocalAddrJob(h, actors.Reply()))
+    controlAwaitable[LocalAddrJob, Result[SocketAddr, IoError]](LocalAddrJob(h, actors.Reply()))
   }
 
   // The sending side finished (a half-close): what was sent goes, then TCP's
@@ -4302,9 +4311,10 @@ pub struct UdpSocket is Move, Sendable {
     cancelSide(h, true);
   }
 
-  // The address the socket is bound to: its port, where the system chose it
+  // The address the socket is bound to: its port, where the system chose it. As
+  // Socket's localAddr, done on the calling worker
   pub fn localAddr(self: &) actors.Awaitable[Result[SocketAddr, IoError]] {
-    awaitable[LocalAddrJob, Result[SocketAddr, IoError]](LocalAddrJob(h, actors.Reply()))
+    controlAwaitable[LocalAddrJob, Result[SocketAddr, IoError]](LocalAddrJob(h, actors.Reply()))
   }
 
   fn final(self: &uni) {

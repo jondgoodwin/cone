@@ -13,7 +13,7 @@
 // 4. Reset with a read of its own waiting: that Cancelled, the peer's read fails ConnectionReset.
 // 5. A half-close, then the drop: the peer reads what was sent, then the clean end.
 // 6. An operation made before the drop and awaited after it fails (InvalidInput): a socket's read, read with
-//    no buffer, write and accept, and a datagram receive.
+//    no buffer, write and accept, and a datagram receive; and localAddr of a socket, a listener and a UDP socket.
 // 7. A listener and a UDP socket: their address, cancelRead and the drop with an accept or a receive waiting;
 //    the port is free as soon as the drop returns.
 // 8. The program ends with a listener, a UDP socket and a connection open, an operation waiting on each.
@@ -167,6 +167,14 @@ fn howDatagram(r: Result[Datagram, IoError]) u32 {
     case let Err(e) {
       if e.kind() == IoErrorKind.Cancelled {1u32} else if e.kind() == IoErrorKind.InvalidInput {5u32} else {0u32}
     }
+  }
+}
+
+// Whether an address was refused as a handle that names nothing is
+fn refused(r: Result[SocketAddr, IoError]) bool {
+  match r {
+    case let Ok(a) {false}
+    case let Err(e) {e.kind() == IoErrorKind.InvalidInput}
   }
 }
 
@@ -363,6 +371,7 @@ actor Pair {
     let read = s.read(IoBuf(16usize));
     let any = s.read();
     let write = s.write(bytesOf("late"));
+    let here = s.localAddr();
     // Dropped here, in this behaviour: the close is done before the awaits below start
     {
       var gone = Socket.none();
@@ -371,20 +380,25 @@ actor Pair {
     if howRead(await read) == 5u32 {got.bits.add(1u64);}
     if howRead(await any) == 5u32 {got.bits.add(2u64);}
     if howWrite(await write) == 5u32 {got.bits.add(4u64);}
+    if refused(await here) {got.bits.add(32u64);}
     var l = socketOf(await aio.listen(SocketAddr.localhost(0u16)));
     let acc = l.accept();
+    let lat = l.localAddr();
     {
       var gone = Socket.none();
       gone <-> l;
     }
     if howAccept(await acc) == 5u32 {got.bits.add(8u64);}
+    if refused(await lat) {got.bits.add(64u64);}
     var u = udpOf(await aio.bindUdp(SocketAddr.localhost(0u16)));
     let recv = u.recvFrom(IoBuf(64usize));
+    let uat = u.localAddr();
     {
       var gone = UdpSocket.none();
       gone <-> u;
     }
     if howDatagram(await recv) == 5u32 {got.bits.add(16u64);}
+    if refused(await uat) {got.bits.add(128u64);}
     got.phase.add(1u64);
   }
 }
@@ -588,6 +602,9 @@ fn main() i32 {
   expect((after & 4u64) != 0u64, "6: a write");
   expect((after & 8u64) != 0u64, "6: an accept");
   expect((after & 16u64) != 0u64, "6: a datagram receive");
+  expect((after & 32u64) != 0u64, "6: a socket's localAddr");
+  expect((after & 64u64) != 0u64, "6: a listener's");
+  expect((after & 128u64) != 0u64, "6: a datagram socket's");
 
   // 7
   clear();
