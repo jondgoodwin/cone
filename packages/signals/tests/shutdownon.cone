@@ -1,0 +1,347 @@
+// requestShutdownOn (row 864): the first arrival of a signal in its set asks for a shutdown, a second ends the
+// program at once, and a program that is only waiting costs nothing. The child is this test's own executable, started
+// again with a scenario's name, since a second arrival ends the process it comes to.
+//
+// HOW THE SIGNAL IS SENT. On Linux a real one, 'kill' of the child's own process id, so it is delivered as one from
+// outside is. On Windows 'signals.raise', which for an Interrupt calls the registered console handler itself and for a
+// Terminate its work without the wait: GenerateConsoleCtrlEvent's Ctrl-C cannot be limited to a process group (it
+// reaches every process on the console, the test runner and the shell around it included), so no console event is
+// sent, and the system's own call of the handler is not exercised. It is sent from a plain thread, as the system's
+// handler thread is one.
+//
+// Worked out by hand, a child each:
+//   clean int / term:  heard by an actor, which stops its ticker; waitForShutdown true; "clean", exit 0
+//   forced pairs:      the actor goes on ticking (stuck); the first is heard ("asked" on stderr), the second ends the
+//                      process, by its own kind: int 130; term 143, on Windows 3221225786 (0xC000013A)
+//   unasked:           Terminate installed but not in the set: twice, a flag and no request; exit 0
+//   idle:              over 2 s, no thread more or less than the call left (Linux: the watcher, one more than before;
+//                      Windows: none), the watcher woken not once, and under 200 ms of CPU
+
+mod shutdownon;
+
+import testing use *;
+import collections use *;
+import stdio use *;
+import fs;
+import path use Path;
+import process;
+import thread;
+import time use Instant, Duration;
+import actors use Timer;
+import signals use *;
+
+#if #os == .windows {
+  extern {
+    fn @c(system) GetCurrentProcess() usize;
+    fn @c(system) GetCurrentProcessId() u32;
+    fn @c(system) GetProcessTimes(process: usize, creation: *u64, exit: *u64, kernel: *u64, user: *u64) i32;
+    fn @c(system) CreateToolhelp32Snapshot(flags: u32, process: u32) usize;
+    fn @c(system) Thread32First(snap: usize, entry: *ThreadEntry) i32;
+    fn @c(system) Thread32Next(snap: usize, entry: *ThreadEntry) i32;
+    fn @c(system) CloseHandle(h: usize) i32;
+  }
+
+  // Toolhelp's THREADENTRY32
+  struct ThreadEntry {
+    size: u32;
+    usage: u32;
+    thread: u32;
+    owner: u32;
+    basePriority: i32;
+    deltaPriority: i32;
+    flags: u32;
+  }
+}
+#if #os != .windows {
+  extern {
+    fn @c getpid() i32;
+    fn @c kill(pid: i32, sig: i32) i32;
+    fn @c clock() i64;
+  }
+}
+
+let ticks: Atomic[u64];
+let heard: Atomic[u64];
+
+fn @initpure init() {
+  ticks = Atomic[u64].of(0u64);
+  heard = Atomic[u64].of(0u64);
+}
+
+// A line on stderr, unbuffered, so it is there when the process is ended under us
+fn say(text: &str) {
+  eprint <- text, "\n";
+}
+
+fn send(s: Signal) {
+  #if #os == .windows {
+    match raise(s) {
+      case is Ok {}
+      case is Err {say("raise refused");}
+    }
+  } #else {
+    kill(getpid(), if s == Signal.Interrupt {2i32} else {15i32});
+  }
+}
+
+fn ask(set: SignalSet) bool {
+  match requestShutdownOn(set) {
+    case is Ok {true}
+    case is Err {false}
+  }
+}
+
+// ---- the scenarios, run in a child ----
+
+actor Shop {
+  ticker: Timer;
+
+  // The source of work, which only its owner can stop
+  pub async fn run(self) {
+    while true {
+      ticker.set(Instant.now() + Duration.fromMillis(5i64));
+      if !(await ticker.next()) {break;}
+      ticks.add(1u64);
+    }
+  }
+
+  pub async fn listen(self) {
+    await actors.shutdownRequested();
+    heard.add(1u64);
+    ticker.stop();
+  }
+}
+
+// The sender's thread: 'first' once main is likely waiting; then, if 'twice', 'second' once the first has been heard
+struct Script {
+  first: Signal;
+  second: Signal;
+  twice: bool;
+}
+
+fn sender(s: Script) u64 {
+  thread.sleep(Duration.fromMillis(100i64));
+  send(s.first);
+  if s.twice {
+    while !actors.isShutdownRequested() {thread.sleep(Duration.fromMillis(1i64));}
+    say("asked");
+    thread.sleep(Duration.fromMillis(50i64));
+    send(s.second);
+  }
+  1u64
+}
+
+fn clean(first: Signal) i32 {
+  if !ask(SignalSet.all()) {return 3i32;}
+  let shop = Shop(Timer.make());
+  shop.run();
+  shop.listen();
+  var t = thread.start(Script(first, first, false), &sender);
+  let idle = actors.waitForShutdown(Duration.fromSeconds(20i64));
+  expectUInt(t.join(), 1u64, "the sender ran");
+  expect(idle, "idle within the grace");
+  expectUInt(heard.load(), 1u64, "the actor heard it");
+  expect(take(first), "and the flag is set");
+  say("clean");
+  done()
+}
+
+// Stuck: nothing stops the ticker, so only the second arrival ends this within the run's time limit
+fn forced(first: Signal, second: Signal) i32 {
+  // Two calls, each adding to the set
+  if !ask(SignalSet.of(Signal.Interrupt)) || !ask(SignalSet.of(Signal.Terminate)) {return 3i32;}
+  let shop = Shop(Timer.make());
+  shop.run();
+  var t = thread.start(Script(first, second, true), &sender);
+  t.detach();
+  actors.waitForShutdown(Duration.fromSeconds(60i64));
+  say("the second arrival did not end it");
+  4i32
+}
+
+fn unasked() i32 {
+  if !ask(SignalSet.of(Signal.Interrupt)) {return 3i32;}
+  match install(SignalSet.of(Signal.Terminate)) {
+    case is Ok {}
+    case is Err {return 3i32;}
+  }
+  var i = 0u32;
+  while i < 2u32 {
+    send(Signal.Terminate);
+    let limit = Instant.now() + Duration.fromSeconds(5i64);
+    while !received(Signal.Terminate) && Instant.now() < limit {thread.sleep(Duration.fromMillis(1i64));}
+    expect(take(Signal.Terminate), "a flag");
+    i = i + 1u32;
+  }
+  thread.sleep(Duration.fromMillis(100i64));
+  expect(!actors.isShutdownRequested(), "and no request");
+  say("unasked");
+  done()
+}
+
+// ---- what an idle program costs ----
+
+// The process's threads
+fn threadCount() u32 {
+  var n = 0u32;
+  #if #os == .windows {
+    let snap = CreateToolhelp32Snapshot(4u32, 0u32);    // TH32CS_SNAPTHREAD
+    let me = GetCurrentProcessId();
+    var e = ThreadEntry(28u32, 0u32, 0u32, 0u32, 0i32, 0i32, 0u32);
+    var more = Thread32First(snap, &mut e as *ThreadEntry) != 0i32;
+    while more {
+      if e.owner == me {n = n + 1u32;}
+      e.size = 28u32;
+      more = Thread32Next(snap, &mut e as *ThreadEntry) != 0i32;
+    }
+    CloseHandle(snap);
+  } #else {
+    match fs.readDir(&Path.from("/proc/self/task")) {
+      case let Ok(tasks) {n = u32.from(tasks.len());}
+      case is Err {}
+    }
+  }
+  n
+}
+
+// The CPU time the process has used, in milliseconds
+fn cpuMillis() i64 {
+  #if #os == .windows {
+    var created = 0u64;
+    var ended = 0u64;
+    var kernel = 0u64;
+    var user = 0u64;
+    GetProcessTimes(GetCurrentProcess(), &mut created as *u64, &mut ended as *u64,
+        &mut kernel as *u64, &mut user as *u64);
+    i64.from((kernel + user) / 10000u64)
+  } #else {
+    clock() / 1000i64
+  }
+}
+
+// For each thread but this one, how often it has given up the CPU to wait, which a thread woken and put back to sleep
+// adds to. Linux only: on Windows no thread was added to ask about
+fn otherWakes() String {
+  var seen = String.from("");
+  #if #os != .windows {
+    match fs.readDir(&Path.from("/proc/self/task")) {
+      case let Ok(tasks) {
+        var i = 0usize;
+        while i < tasks.len() {
+          if tasks[i].name.view() != mainTask().view() {
+            var at = String.from(tasks[i].path.view());
+            at <- "/status";
+            match fs.readFile(&Path.from(at.view())) {
+              case let Ok(status) {
+                let lines = List[&str].from(status.view().lines());
+                var k = 0usize;
+                while k < lines.len() {
+                  if lines[k].startsWith("voluntary_ctxt_switches") {seen <- lines[k], "\n";}
+                  k = k + 1usize;
+                }
+              }
+              case is Err {}
+            }
+          }
+          i = i + 1usize;
+        }
+      }
+      case is Err {}
+    }
+  }
+  seen
+}
+
+#if #os != .windows {
+  // The name of the main thread's folder: the process id
+  fn mainTask() String {
+    var s = String.from("");
+    s <- getpid();
+    s
+  }
+}
+
+fn idle() i32 {
+  let before = threadCount();
+  if !ask(SignalSet.all()) {return 3i32;}
+  thread.sleep(Duration.fromMillis(300i64));            // the watcher to its read
+  let threads = threadCount();
+  let wakes = otherWakes();
+  let cpu = cpuMillis();
+  thread.sleep(Duration.fromSeconds(2i64));
+  let used = cpuMillis() - cpu;
+  let after = threadCount();
+  #if #os == .windows {
+    // The loader's own threads may end meanwhile; none is added
+    expect(threads <= before, "the call started no thread");
+    expect(after <= threads, "and none came while idle");
+  } #else {
+    expectUInt(u64.from(threads), u64.from(before) + 1u64, "the call started the watcher");
+    expectUInt(u64.from(after), u64.from(threads), "and no other came while idle");
+  }
+  expectStr(otherWakes().view(), wakes.view(), "the watcher was not woken");
+  #if #os == .windows {
+    expect(wakes.view() == "", "no thread asked about");
+  } #else {
+    expect(wakes.view() != "", "the watcher was asked about");
+  }
+  expect(used < 200i64, "next to no CPU over 2 s");
+  say("idle");
+  done()
+}
+
+fn child(name: &str) i32 {
+  if name == "clean-int" {return clean(Signal.Interrupt);}
+  if name == "clean-term" {return clean(Signal.Terminate);}
+  if name == "int-int" {return forced(Signal.Interrupt, Signal.Interrupt);}
+  if name == "term-term" {return forced(Signal.Terminate, Signal.Terminate);}
+  if name == "int-term" {return forced(Signal.Interrupt, Signal.Terminate);}
+  if name == "term-int" {return forced(Signal.Terminate, Signal.Interrupt);}
+  if name == "unasked" {return unasked();}
+  if name == "idle" {return idle();}
+  5i32
+}
+
+// ---- the parent ----
+
+// Run a scenario in a child and check how it ended and what it said on stderr
+fn check(exe: &str, name: &str, code: u32, said: &str) {
+  var args = List[String]();
+  args.push(String.from(exe));
+  args.push(String.from(name));
+  match process.run(args.view(), process.Options(timeout: Duration.fromSeconds(30i64))) {
+    case let Ok(out) {
+      expect(!out.timedOut, name);
+      expectUInt(u64.from(out.exitCode), u64.from(code), name);
+      expectUInt(u64.from(out.signal), 0u64, name);
+      expectStr(out.stderr.view().trim(), said, name);
+      // A failed check in the child is on its stdout
+      if out.exitCode != code {print <- out.stdout.view();}
+    }
+    case let Err(e) {expect(false, "the child did not start");}
+  }
+}
+
+fn main() i32 {
+  initAll();
+  let argv = process.args();
+  if argv.len() > 1usize {
+    return child(argv[1usize].view());
+  }
+  var exe = path.Path.from("");
+  match process.currentExe() {
+    case let Ok(p) {exe = p;}
+    case let Err(e) {require(false, "no path to this program");}
+  }
+  var terminated = 143u32;
+  #if #os == .windows {terminated = 3221225786u32;}
+  check(exe.view(), "clean-int", 0u32, "clean");
+  check(exe.view(), "clean-term", 0u32, "clean");
+  check(exe.view(), "int-int", 130u32, "asked");
+  check(exe.view(), "term-term", terminated, "asked");
+  check(exe.view(), "int-term", terminated, "asked");
+  check(exe.view(), "term-int", 130u32, "asked");
+  check(exe.view(), "unasked", 0u32, "unasked");
+  check(exe.view(), "idle", 0u32, "idle");
+  done()
+}
