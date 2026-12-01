@@ -11,7 +11,11 @@
 //           moved to the connection as it is (S9 PR 2; before, it was copied on the
 //           service thread into a buffer of its own) and its death returns the credit
 //
-// 'rounds' rounds, write first then sink in each, in one process, so the two modes
+// and 'gen', row 801's: a routed server whose handler returns
+// 'HttpResponse.stream' of a generator yielding the block in a pool buffer each
+// piece, walked by the connection (chunked: no Content-Length, which the other two send).
+//
+// 'rounds' rounds, write, sink, gen in each, in one process, so the modes
 // alternate on the same machine in the same minute. Each run prints its time from
 // asking for the fetch to the last byte counted, the rate, and the most bytes lent by the
 // buffer pool that the counting side saw (both ends' buffers). A last line gives the
@@ -38,15 +42,15 @@ mod ressinkbench;
 
 import stdio use *;
 import sync use Oneshot, OneshotSender, OneshotReceiver, Channel, Sender, Receiver;
-import collections use List, String;
+import collections use List, String, AnyError;
 import time use Instant;
 import iobuf use IoBuf;
 import iocore use SocketAddr;
 import http use *;
 import httpclient use Request;
 import actors;
-import actorhttp use HttpClient, Server, ServerConfig, Exchange;
-import stages use ChunkSink, ChunkSource, Ending, ChunkWindow, sinkStream;
+import actorhttp use HttpClient, Server, ServerConfig, Exchange, HttpRoutes, HttpResponder, HttpRequest, HttpResponse;
+import stages use ChunkSink, ChunkSource, Ending, ChunkWindow, PieceItem, sinkStream;
 
 const blockSize = 65536usize;
 
@@ -161,6 +165,51 @@ actor Handler {
     if going {
       let f = await ex.finish();
     }
+  }
+}
+
+// ---- the 'gen' mode: a routed server whose handler returns the body as a generator ----
+
+// The block repeated, copied into a pool buffer for each piece
+async fn blocks(var one: List[u8], n: u64) yields fn(back: Option[IoBuf]) PieceItem {
+  var at = 0u64;
+  while at < n {
+    var b = IoBuf(blockSize);
+    _ = b.append(one.view());
+    at = at + u64.from(blockSize);
+    yield Ok[IoBuf, AnyError](b);
+  }
+}
+
+actor GenHandler is HttpResponder {
+  pub async fn handle(self, req: HttpRequest) HttpResponse {
+    let p = String.from(req.path());
+    let n = number(&p.view()[5usize ..]);      // after "/gen/"
+    HttpResponse.stream(ResponseHead.make(200u16), Uni(blocks(blockBytes(), n)))
+  }
+}
+
+fn makeGen() HttpResponder {
+  let h = GenHandler();
+  let r: HttpResponder = h;
+  r
+}
+
+actor GenServer {
+  server: Server;
+
+  pub async fn open(self, ports: Sender[u16]) {
+    let cfg = ServerConfig.make().routes(HttpRoutes.make().respond("", "/", &makeGen));
+    var res = await actorhttp.listen(SocketAddr.localhost(0u16), cfg);
+    match &mut res {
+      case var &mut Ok(ok) {server <-> *ok;}
+      case let &mut Err(e) {printStr("listen failed\n");}
+    }
+    ports.send(server.port());
+  }
+
+  pub async fn stop(self) {
+    server.close();
   }
 }
 
@@ -356,26 +405,26 @@ fn runUp(sinkMode: bool, port: u16, size: u64) u64 {
   ns / 100000u64
 }
 
-fn url(port: u16, sinkMode: bool, size: u64) String {
+fn url(port: u16, path: &str, size: u64) String {
   var u = String.from("http://127.0.0.1:");
   u.appendUInt(u64.from(port));
-  u.append(if sinkMode {"/sink/"} else {"/write/"});
+  u.append(path);
   u.appendUInt(size);
   u
 }
 
 // One run: its milliseconds-times-ten, or 0 if wrong
-fn run(sinkMode: bool, port: u16, size: u64) u64 {
+fn run(what: &str, path: &str, port: u16, size: u64) u64 {
   peak.store(0u64);
   var tx: OneshotSender[u64];
   var rx: OneshotReceiver[u64];
   tx, rx = Oneshot[u64].make();
   let t0 = Instant.now();
   let f = Fetcher(HttpClient.standard());
-  f.run(url(port, sinkMode, size), Counter(tx));
+  f.run(url(port, path, size), Counter(tx));
   let got = rx.recv() || 0u64;
   let ns = u64.from(t0.elapsed().nanos());
-  printStr(if sinkMode {"sink  "} else {"write "});
+  printStr(what);
   if got != size {
     printStr("WRONG: ");
     printUInt(got);
@@ -424,21 +473,27 @@ fn main(argc: i32, argv: **u8) i32 {
   ptx, prx = Channel[u16].make();
   var writes = List[u64]();
   var sinks = List[u64]();
+  var gens = List[u64]();
   var upStrings = List[u64]();
   var upSinks = List[u64]();
   var wrong = false;
   {
     let acceptor = Acceptor(Server.none());
-    acceptor.open(ptx);
+    acceptor.open(ptx.clone());
     let port = prx.recv() || 0u16;
     acceptor.serve();
+    let generated = GenServer(Server.none());
+    generated.open(ptx);
+    let genPort = prx.recv() || 0u16;
     var k = 0u32;
     while k < rounds {
-      let a = run(false, port, size);
-      let b = run(true, port, size);
-      if a == 0u64 || b == 0u64 {wrong = true;}
+      let a = run("write ", "/write/", port, size);
+      let b = run("sink  ", "/sink/", port, size);
+      let g = run("gen   ", "/gen/", genPort, size);
+      if a == 0u64 || b == 0u64 || g == 0u64 {wrong = true;}
       writes.push(a);
       sinks.push(b);
+      gens.push(g);
       let c = runUp(false, port, size);
       let d = runUp(true, port, size);
       if c == 0u64 || d == 0u64 {wrong = true;}
@@ -447,6 +502,7 @@ fn main(argc: i32, argv: **u8) i32 {
       k = k + 1u32;
     }
     acceptor.stop();
+    generated.stop();
   }
   finalAll();
   let mw = median(&writes);
@@ -459,6 +515,8 @@ fn main(argc: i32, argv: **u8) i32 {
   printUInt(mw / 10u64);
   printStr(" ms, sink ");
   printUInt(ms / 10u64);
+  printStr(" ms, gen ");
+  printUInt(median(&gens) / 10u64);
   printStr(" ms, upload: upstring ");
   printUInt(median(&upStrings) / 10u64);
   printStr(" ms, upsink ");

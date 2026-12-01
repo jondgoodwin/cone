@@ -854,7 +854,8 @@ marker `+ Sendable`, unmet, is `ErrorNotSendable`, the thread check's); and a
 is held by the methods behind the reference rather than by their type: a closure,
 struct or plain function made a virtual reference marked `+ ShapeKeeping` whose method
 reshapes a shape-changing value (a list, a string) it reaches through a shared mutable
-path is `ErrorNotShapeKeeping`, the message naming the call or the store; a type
+path is `ErrorNotShapeKeeping`, the message naming the call or the store, as is one
+that writes through, or lets die, an unmarked virtual reference it holds; a type
 declaring `ShapeKeeping` is `ErrorShapeKeepingDeclared` ([flow](../phases/flow.md),
 `shapeKeepsVia`). An unmarked call through a virtual reference is still
 `ErrorShapeReshape` where a borrow into a collection is held across it, and the
@@ -1229,3 +1230,10 @@ globals are not judged. A module-level `static` and a static in a struct body ar
 are judged; a function's static is not. The remedy is a `let` of a Shareable type, a `var` of
 an atomic or a lock, `@threadlocal`, or state handed down as a value (`globalShareCheckAll`,
 `ir/stmt/vardcl.c`, called from `doAnalysis` after `parallelHelperGlobalsCheckAll`).
+
+`ErrorHeldRecord` is `@heldwrites`, the record a generated include file keeps of a function body it leaves out,
+written anywhere but a generated include file (source, a hand-written include file), or without its number. The
+compiler writes it (`incRecordHeld`) and reads it only where a module block may be written (`ParseState.generated`).
+`ErrorIncStale` is a generated include file whose banner carries no record version (`IncFileRecordStamp`), written
+before the record existed: reported where it is imported (`parseModulePosition`), without a position, saying to
+compile the package again. Both: [module](../nodes/module.md), "The held record".

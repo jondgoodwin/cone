@@ -8,6 +8,11 @@
 //    its asker part back exactly once; then the pool's own thread takes and
 //    dissolves with the batched forms, which give back under one lock.
 // 3. A dissolved record's id names nothing: its generation has moved on.
+// 4. holdsOp, asked by one who does not hold the record: true while the
+//    operation has it, false once it is dissolved and after it is taken
+//    again; and asked on another thread all the while the record is taken and
+//    dissolved over and over, it never answers true for the old id. (A data
+//    race there shows only under ThreadSanitizer.)
 
 mod recordpool;
 
@@ -68,6 +73,52 @@ fn check(pool: &Arc[imm, OpPool[u64]], ps: &List[usize], l: u64, seen: &mut List
     k = k + 1usize;
   }
   bad
+}
+
+// A record remembered after its operation: its address and the id it had
+struct Asker {
+  at: usize;
+  old: OpId;
+  stop: Arc[imm, Atomic[u32]];
+}
+
+// Ask holdsOp until told to stop: how many times it said the record was still
+// the old operation's
+fn askOld(a: Asker) u32 {
+  var wrong = 0u32;
+  while (*a.stop).load() == 0u32 {
+    if holdsOp(a.at as *OpCore, a.old) {wrong = wrong + 1u32;}
+  }
+  wrong
+}
+
+// 4. A pool of its own, so that each take after a dissolve is the same record
+fn reuse() {
+  let pool = OpPool[u64].make();
+  let first = pool.take(1u64);
+  let at = first as usize;
+  let old = (*first).core.id();
+  expect(holdsOp(at as *OpCore, old), "holdsOp: the operation has the record");
+  _ = pool.dissolve(first);
+  expect(!holdsOp(at as *OpCore, old), "holdsOp: not once it is dissolved");
+  let stop = Arc[imm, Atomic[u32]](Atomic[u32].of(0u32));
+  var asking = thread.start(Asker(at, old, stop), &askOld);
+  var same = true;
+  var i = 0u32;
+  while i < 20000u32 {
+    let r = pool.take(u64.from(i));
+    if r as usize != at {same = false;}
+    _ = pool.dissolve(r);
+    i = i + 1u32;
+  }
+  (*stop).store(1u32);
+  expectUInt(u64.from(asking.join()), 0u64, "holdsOp: never the old operation's while the record is reused");
+  expect(same, "each take was the same record");
+  let again = pool.take(2u64);
+  let now = (*again).core.id();
+  expect(again as usize == at && !holdsOp(at as *OpCore, old) && holdsOp(at as *OpCore, now),
+    "holdsOp: taken again, the new operation's and not the old one's");
+  _ = pool.dissolve(again);
 }
 
 fn main() i32 {
@@ -146,5 +197,6 @@ fn main() i32 {
   let now = (*(keptAt as *OpRec[u64])).core.id().number();
   expect((now & 0xFFFFFFFFu64) == (kept & 0xFFFFFFFFu64) && (now >> 32u64) != (kept >> 32u64),
     "a dissolved record's id names nothing: the same index, its generation moved on");
+  reuse();
   done()
 }

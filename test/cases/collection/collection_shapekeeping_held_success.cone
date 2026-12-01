@@ -1,0 +1,104 @@
+// What a value holds by virtual reference and still keeps the shape of what a caller
+// borrows (the refusals are collection_flow_shapekeeping_held):
+// - a reference itself marked '+ ShapeKeeping', which promises for what is behind it:
+//   called by a method that writes through it, and dying with an error made an
+//   'AnyError';
+// - a borrowed reference called only by a method declared to read ('self: &').
+// And a method of an enum that writes, called by tag, is no call on a reference held:
+// each variant's method is walked, and none here holds a virtual reference.
+// Each is passed where the marker is asked, and the element borrowed is read after.
+
+mod collection_shapekeeping_held_success;
+
+import stdio use *;
+import collections use *;
+
+trait Hook { pub fn fire(self: &mut); }
+struct Count is Hook, Sendable {
+  pub n: i64;
+  pub fn fire(self: &mut) { n += 1; print <- "fired ", n, "\n"; }
+}
+
+struct Kept is Error, Sendable {
+  hook: Uni[Hook + Sendable + ShapeKeeping];
+
+  fn final(self: &uni) { hook.fire(); }
+  pub fn toText(self: &, out: &uni TextOut) { out <- "kept"; }
+}
+
+trait Reader { pub fn read(self: &) i64; }
+struct Fixed is Reader {
+  pub n: i64;
+  pub fn read(self: &) i64 { n }
+}
+let fixed = Fixed(30i64);
+
+trait Run { pub fn run(self: &mut) i64; }
+
+struct Marked is Run {
+  hook: Uni[Hook + ShapeKeeping];
+  pub fn run(self: &mut) i64 { hook.fire(); 1i64 }
+}
+
+struct Looking is Run {
+  reader: &<'static Reader;
+  pub fn run(self: &mut) i64 { reader.read() }
+}
+
+enum State {
+  pub fn step(self: &mut);
+  pub fn count(self: &) i64;
+  struct Off {
+    pub fn step(self: &mut) {}
+    pub fn count(self: &) i64 { 0i64 }
+  }
+  struct On {
+    pub n: i64;
+    pub fn step(self: &mut) { n += 1; }
+    pub fn count(self: &) i64 { n }
+  }
+}
+
+// Steps its own enum, and again in a function handed it
+struct Dispatching is Run {
+  state: State;
+  pub fn run(self: &mut) i64 {
+    state.step();
+    stepIn(&mut state);
+    state.count()
+  }
+}
+
+fn stepIn(s: &mut State) { s.step(); }
+
+fn drops(e: AnyError) {
+}
+
+fn through(list: &mut List[i64], r: &<mut Run + ShapeKeeping) i64 {
+  let e = &list[0usize];
+  let got = r.run();
+  got + *e
+}
+
+fn main() {
+  var list = List[i64]();
+  list.push(100i64);
+
+  {
+    let e = &list[0usize];
+    drops(AnyError.from(Kept(Uni[Count](5i64))));
+    print <- "dropped, ", *e, "\n";
+  }
+
+  var m = Marked(Uni[Count](10i64));
+  let first = through(&mut list, &mut m);
+  print <- "marked ", first, "\n";
+
+  var k = Looking(&fixed);
+  let second = through(&mut list, &mut k);
+  print <- "looking ", second, "\n";
+
+  var d = Dispatching(State.On(40i64));
+  let third = through(&mut list, &mut d);
+  print <- "dispatching ", third, "\n";
+}

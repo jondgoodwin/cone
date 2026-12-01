@@ -2916,6 +2916,22 @@ INode *parseFn(ParseState *parse, uint16_t mayflags) {
     // be and what it must say is checked by intrinsicDclNameRes
     // '@compute(x, y, z)' there too, first or after the others: a compute
     // entry point (fnDclComputeCheck checks its signature)
+    // '@heldwrites N' there too, first: what a generated include file records of the body it
+    // leaves out (shapeHeldRecord). The compiler's own record, so only a generated include file
+    // may carry it, as only one may carry a module block (parse->generated)
+    while (lexIsToken(HeldWritesToken)) {
+        if (!parse->generated)
+            errorMsgLex(ErrorHeldRecord,
+                "'@heldwrites' is what a generated include file records of a function body it leaves out. It is not written in source: the compiler writes it, and reads it only in a generated include file.");
+        lexNextToken();
+        if (lexIsToken(IntLitToken)) {
+            if (parse->generated)
+                fnnode->heldwrites = (uint32_t)lex->val.uintlit;
+            lexNextToken();
+        }
+        else if (parse->generated)
+            errorMsgLex(ErrorHeldRecord, "'@heldwrites' is followed by the number the generator records.");
+    }
     int compute = parseComputeAttr(fnnode);
     int intrinsic = 0;
     if (lexIsToken(IntrinsicAttrToken)) {

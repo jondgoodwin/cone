@@ -1,0 +1,71 @@
+// Row 1105 (the part that trusts nothing). The held rule (collection_flow_shapekeeping_held) holds a
+// virtual reference a value holds, in a field, a global or a local. A virtual reference a method is
+// handed is as unread: the call is made through a '&<mut Run + ShapeKeeping', which says nothing of what
+// the caller passes in, so every parameter of the value's method is held. A method that calls what it is
+// handed, hands it on to a function that does, or lets an owning one it is handed die, refuses the value
+// the marker. The controls pass: a parameter marked '+ ShapeKeeping' promises for itself, one only read
+// ('self: &'), and a method that does nothing with what it is handed.
+
+mod collection_flow_shapekeeping_held_params;
+
+import collections use *;
+
+trait Hook { pub fn fire(self: &mut); }
+trait Look { pub fn look(self: &) i64; }
+
+fn help(c: &<mut Hook) { c.fire(); }
+
+trait Run { pub fn run(self: &mut, cb: &<mut Hook); }
+
+struct Direct is Run {
+  pub n: i64;
+  pub fn run(self: &mut, cb: &<mut Hook) { cb.fire(); }
+}
+
+struct PassedOn is Run {
+  pub n: i64;
+  pub fn run(self: &mut, cb: &<mut Hook) { help(cb); }
+}
+
+struct Ignoring is Run {
+  pub n: i64;
+  pub fn run(self: &mut, cb: &<mut Hook) { n += 1; }
+}
+
+trait RunMarked { pub fn run(self: &mut, cb: &<mut Hook + ShapeKeeping); }
+
+struct Marked is RunMarked {
+  pub n: i64;
+  pub fn run(self: &mut, cb: &<mut Hook + ShapeKeeping) { cb.fire(); }
+}
+
+trait RunLook { pub fn run(self: &mut, r: &<Look) i64; }
+
+struct Looking is RunLook {
+  pub n: i64;
+  pub fn run(self: &mut, r: &<Look) i64 { r.look() }
+}
+
+trait Eat { pub fn eat(self: &mut, cb: Uni[Hook]); }
+
+struct Dropping is Eat {
+  pub n: i64;
+  pub fn eat(self: &mut, cb: Uni[Hook]) {}
+}
+
+fn go(r: &<mut Run + ShapeKeeping, cb: &<mut Hook) { r.run(cb); }
+fn goMarked(r: &<mut RunMarked + ShapeKeeping, cb: &<mut Hook + ShapeKeeping) { r.run(cb); }
+fn goLook(r: &<mut RunLook + ShapeKeeping, l: &<Look) i64 { r.run(l) }
+fn goEat(r: &<mut Eat + ShapeKeeping, cb: Uni[Hook]) { r.eat(cb); }
+
+fn refused(a: &mut Direct, b: &mut PassedOn, cb: &<mut Hook, d: &mut Dropping, hook: Uni[Hook]) {
+  go(a, cb);                //~ ErrorNotShapeKeeping "Direct's `run` calls `Hook.fire`"
+  go(b, cb);                //~ ErrorNotShapeKeeping "PassedOn's `run`, in `help`, calls `Hook.fire`"
+  goEat(d, hook);           //~ ErrorNotShapeKeeping "lets a virtual reference not marked"
+}
+
+fn passes(a: &mut Ignoring, b: &mut Marked, c: &mut Looking, cb: &<mut Hook, mk: &<mut Hook + ShapeKeeping, l: &<Look) {
+  go(a, cb);
+  goMarked(b, mk);
+  goLook(c, l);
+}

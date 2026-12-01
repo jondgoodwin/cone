@@ -393,7 +393,9 @@ pub struct Connection is Move {
   // The peer asked us to stop sending on a stream (QUIC's STOP_SENDING)
   // with code: its side is reset with that code. H3_NO_ERROR is a server
   // saying it needs no more of a request it has answered (section 4.1);
-  // any other code fails the exchange
+  // any other code fails the exchange. A server's exchange fails so too
+  // with its request read whole and its response still going: the client
+  // has abandoned it, and nothing else would tell the program
   pub fn handleStopSending(self: &mut, stream: u64, code: u64, at: Instant) {
     now = at;
     if closed || gone {return;}
@@ -413,7 +415,8 @@ pub struct Connection is Move {
     s.writeDone = true;
     s.ws = WriteState.Done;
     commands.push(Transmit.Reset(s.id, code));
-    if code != h3NoError && !s.reported && s.rs != ReadState.Done && s.rs != ReadState.Stopped {
+    let reading = s.rs != ReadState.Done && s.rs != ReadState.Stopped;
+    if code != h3NoError && !s.reported && (reading || !clientRole) {
       let e = HttpError(kindOfCode(code), 0u16, clientRole && s.rs == ReadState.Head,
         String.from("the peer asked to stop sending"), Some[u64](code), ErrorScope.Stream);
       self.endStream(s, e, h3RequestCancelled);

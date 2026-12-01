@@ -672,6 +672,7 @@ actor H3ConnActor is ExchangeHost {
   told: bool;                         // the endpoint has been told the handshake is done
   ended: bool;
   idsSent: u64;                       // the value's idsEpoch the endpoint holds the IDs of
+  poked: bool;                        // a walk has sent for a drive that has not run
   guard: H3LiveGuard;
 
   fn init(self: &new, id: u64, ep: H3Endpoint, acc: Arc[imm, Uni[httpclient.H3Acceptor]], bound: SocketAddr,
@@ -687,7 +688,8 @@ actor H3ConnActor is ExchangeHost {
     }
     *self = Self(id: id, ep: Some[H3Endpoint](ep), acc: acc, bound: bound, peer: peer, tx: tx, group: group,
       backlog: backlog, conn: None[H3ServerAdapter], hx: hx, tm: actors.Timer.within(&group), driving: false,
-      again: false, timerDue: false, told: false, ended: false, idsSent: unreadEpoch, guard: H3LiveGuard(true));
+      again: false, timerDue: false, told: false, ended: false, idsSent: unreadEpoch, poked: false,
+      guard: H3LiveGuard(true));
   }
 
   // The value out of its place, for a call that needs it beside the handler half (and 'putConn' to give it back)
@@ -764,6 +766,7 @@ actor H3ConnActor is ExchangeHost {
   // awaited, and another message may arrive then: it feeds the value and sets 'again'). Every pass awaits
   // 'sends', itself a message to this actor, so the messages already waiting are handled between passes
   pub async fn drive(self) {
+    poked = false;
     if driving {
       again = true;
       return;
@@ -1178,6 +1181,77 @@ actor H3ConnActor is ExchangeHost {
           else {}
         }
       }
+    }
+  }
+
+  // ---- a streamed response body (serverexchanges.cone's header). The walk runs in its request's cancel group, so
+  // the drive it asks for is sent in the connection's own
+
+  pub async fn xWalk(self, stream: u32, rid: u64) {
+    var got = None[PieceGen];
+    match &mut hx {
+      case let &mut Some(h) {got = h.takeWalk(stream, rid);}
+      else {}
+    }
+    match got {
+      case var Some(body) {
+        var going = true;
+        while going {
+          let step = await body.next(None[IoBuf]);
+          let next = self.walkStep(stream, rid, step, cutError() is Some);
+          self.poke();
+          going = next == walkAgain;
+          if next == walkWait {
+            // MUTANT: as ConnActor's
+            #if #defined("MUT_NO_ROOM_WAIT") {going = true;} #else {
+              let me = selfactor;
+              going = await actors.Awaitable[bool].make(
+                fn(rp: actors.ReplyOf[bool]) [me, stream, rid] {me.xRoom(stream, rid, rp);});
+            }
+          }
+        }
+      }
+      else {}
+    }
+    match &mut hx {
+      case let &mut Some(h) {h.served(rid);}
+      else {}
+    }
+  }
+
+  // 'walkStep' with the value beside the handler half; over when either is gone (an HTTP/3 body never answers walkAbort)
+  fn walkStep(self, stream: u32, rid: u64, step: Option[PieceItem], cut: bool) u32 {
+    var next = walkOver;
+    var held = self.takeConn();
+    match &mut held {
+      case let &mut Some(a) {
+        match &mut hx {
+          case let &mut Some(h) {next = h.walkStep(a, selfactor, stream, rid, step, cut);}
+          else {}
+        }
+      }
+      else {}
+    }
+    self.putConn(held);
+    next
+  }
+
+  pub async fn xRoom(self, stream: u32, rid: u64, rp: actors.ReplyOf[bool]) {
+    match &mut hx {
+      case let &mut Some(h) {h.xRoom(stream, rid, rp);}
+      else {rp.answer(false);}
+    }
+  }
+
+  // A walk has queued something: the running drive goes round again, or one is sent for
+  fn poke(self) {
+    if ended {return;}
+    if driving {
+      again = true;
+    } else if !poked {
+      poked = true;
+      let me = selfactor;
+      actors.withGroup(&group, fn() [me] {me.drive();});
     }
   }
 

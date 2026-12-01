@@ -37,7 +37,7 @@
 // core for it as one (ClientCore.askUpload), keeps the generator in its record until the one Send, and gives it to that
 // connection with the request. The exchange holds the walk's record (UpRec), and the connection actor runs the walk as a
 // behaviour of its own, in a group that is a child of the connection's and is cancelled when the record goes
-// ('walkUp'): step, give the piece to the protocol, and where the protocol holds it at its watermark wait to be told it
+// ('walkBody'): step, give the piece to the protocol, and where the protocol holds it at its watermark wait to be told it
 // was taken ('upRoom'). No borrow of an exchange is held across a call into the protocol or the record's death.
 //
 // A SOCKET'S FAILURE. A receive or a send that fails (not one the connection cancelled) is kept and said as the
@@ -1270,7 +1270,7 @@ struct ClientSend is Move {
   up: Option[PieceGen];         // an upload's body
 }
 
-// The walk of an upload's body (UPLOADS, in actorhttp.cone's header). The connection actor's 'walkUp' steps the
+// The walk of an upload's body (UPLOADS, in actorhttp.cone's header). The connection actor's 'walkBody' steps the
 // generator and gives each piece to the protocol; one the protocol refuses at its watermark waits in 'held', and the walk
 // waits to be told it was taken before it steps again. The record lives in its exchange: dropped with it, or when the
 // body is given up, it cancels the walk's group and tells a waiting walk to stop
@@ -1388,10 +1388,10 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
   // A request on this connection: kept to begin when the protocol has room. False when the connection takes none (an
   // upload's body is then dropped, which tells its producer)
   fn accept(self: &mut, fetch: httpclient.FetchId, head: RequestHead, body: BodyLength, bytes: String,
-      streamed: bool, upBody: Option[PieceGen]) bool {
+      streamed: bool, bodyGen: Option[PieceGen]) bool {
     recv = recv + 1u64;
     if ended || protoClosed {return false;}
-    pends.push(ClientSend(fetch, head, body, bytes, streamed, upBody));
+    pends.push(ClientSend(fetch, head, body, bytes, streamed, bodyGen));
     true
   }
 
@@ -2024,13 +2024,13 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
   fn drainPends(self: &mut, cc: &mut C, now: Instant) {
     while pends.len() > 0usize && cc.room() > 0usize {
       let p = pends.popFront().unwrap();
-      let fetch, head, body, bytes, streamed, upBody = p.(fetch, head, body, bytes, streamed, up);
+      let fetch, head, body, bytes, streamed, bodyGen = p.(fetch, head, body, bytes, streamed, up);
       let hasBody = !body.isEmpty();
       let framing = body;
       let stream = cc.request(head, body, now);
       var rec = None[UpRec];
       var isUp = false;
-      match upBody {
+      match bodyGen {
         case var Some(g) {
           isUp = true;
           rec = Some[UpRec](UpRec.make(group.child(), g, framing));
@@ -2329,6 +2329,7 @@ pub actor ClientConnActor is BodyHolder {
   // ---- the bodies a walker reads (BodyHolder). What they release is written in a turn of this connection's own
   // group, not the walker's, so a walker's cancel does not reach the connection's I/O
 
+  // PACKAGE-INTERNAL: public only so the actors can call it across files; not for programs
   pub async fn read(self, fetch: u64, back: Option[IoBuf]) Option[PieceItem] {
     if actors.isCancelled() {return None[PieceItem];}
     match ex.takePiece(&mut cc, fetch) {
@@ -2453,8 +2454,8 @@ pub actor ClientConnActor is BodyHolder {
 
   // A request on this connection: begun now if the protocol has room, else when it has
   pub async fn send(self, fetch: httpclient.FetchId, head: RequestHead, body: BodyLength, bytes: String,
-      streamed: bool = false, upBody: Option[PieceGen] = None[PieceGen]) {
-    if !ex.accept(fetch, head, body, bytes, streamed, upBody) {return;}
+      streamed: bool = false, bodyGen: Option[PieceGen] = None[PieceGen]) {
+    if !ex.accept(fetch, head, body, bytes, streamed, bodyGen) {return;}
     self.turn();
   }
 
@@ -2467,7 +2468,7 @@ pub actor ClientConnActor is BodyHolder {
         case let Some(w) {
           let g, fetch = w;
           let me = selfactor;
-          actors.withGroup(&g, fn() [me, at, fetch] {me.walkUp(at, fetch);});
+          actors.withGroup(&g, fn() [me, at, fetch] {me.walkBody(at, fetch);});
         }
         else {}
       }
@@ -2476,7 +2477,8 @@ pub actor ClientConnActor is BodyHolder {
 
   // Steps an upload's body, one step at a time; what a step gave goes to the protocol, and the next step waits while the
   // protocol is at its watermark. The bytes are written in a turn of the connection's own group ('poke')
-  pub async fn walkUp(self, stream: u32, fetch: u64) {
+  // PACKAGE-INTERNAL: public only so the actors can call it across files; not for programs
+  pub async fn walkBody(self, stream: u32, fetch: u64) {
     var got = ex.takeWalk(stream, fetch);
     match got {
       case var Some(g) {

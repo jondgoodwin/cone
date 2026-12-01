@@ -108,6 +108,11 @@ int shapeRecordable(StructNode *st);
 // the file records it (shapeKeepsVia)
 int shapeKeepRecordable(StructNode *st);
 
+// What the include file records of a function it cuts to 'extern' (incfile.c, '@heldwrites'):
+// the held walk's findings in its body, as a mask. Bit 0: found whatever the caller hands in;
+// bit k+1: found when parameter k is held. 0: nothing found
+uint32_t shapeHeldRecord(struct FnDclNode *fn);
+
 // '+ ShapeKeeping' on a virtual reference: does a call through '&<Trait' on a value
 // of the struct 'impl' reshape nothing the caller may hold a borrow into? It holds
 // when no method the trait dispatches to, in its body or in anything it calls,

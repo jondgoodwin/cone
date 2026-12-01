@@ -113,6 +113,7 @@
 //   req.head  .peer  .secure  .group  path() query() methodName() header(name)  req.interim(head)
 //   await req.body.all(limit)                                       Result[String, BodyError]
 //   HttpResponse.empty(status)  HttpResponse.bytes(status, data)  HttpResponse.of(head, data)  resp.head
+//   HttpResponse.stream(head, pieces)  a body walked by the connection (A STREAMED RESPONSE BODY)
 //   await server.nextRequest()                  Result[HttpQueuedRequest, ServerError] (.request, .reply)
 //   reply.answer(response)                      an HttpReply, once
 //                                               (A HANDLER THAT RETURNS ITS RESPONSE)
@@ -521,7 +522,35 @@
 //     so the peer does not stall; once the response is whole the rest is treated as a body not taken is below.
 // A response is 'HttpResponse.empty(status)', 'HttpResponse.bytes(status, data)' or 'HttpResponse.of(head, data)',
 // its 'head' the handler's to change; a returned head with a status outside 200..599 or a framing field is answered
-// 500. IT CANNOT SEND TRAILERS YET. No response body is streamed yet: an HttpHandler does that.
+// 500. IT CANNOT SEND TRAILERS YET.
+// A STREAMED RESPONSE BODY. 'HttpResponse.stream(head, pieces)' is a response whose body is a generator the connection
+// walks once the head has gone: a stages.PieceGen, two-way async, yielding Result[IoBuf, AnyError], which is what
+// 'req.body.pieces()', every stage of 'stages' and an HttpClient's 'BodyStream.body' are. A program's own is wrapped:
+//
+//   async fn lines(feed: Feed) yields fn(back: Option[IoBuf]) stages.PieceItem { ... yield Ok[IoBuf, AnyError](buf); }
+//   HttpResponse.stream(head, Uni(lines(feed)))
+//
+// The generator must be Sendable, so one that borrows the handler's state does not compile. The connection steps it
+// with None each time ('back' hands back no buffer: the protocol keeps each piece it takes, and a buffer with an
+// IoHome of its own goes home when it has been sent). One walk is parked for a stream at a time.
+//   - PACE. A piece the protocol refuses at its write watermark waits, and the generator is not stepped again until it
+//     has been taken: a peer that reads slowly slows the producer. A generator that awaits nothing costs no message
+//     for a piece.
+//   - THE END. The generator's end finishes the body (chunked on HTTP/1.1: no Content-Length is sent). An Err, or a
+//     step that answers once the request's group is cut (cancelled, or its deadline passed), breaks the framing: HTTP/2
+//     and 3 reset the stream (INTERNAL_ERROR), HTTP/1.1 closes with no last chunk. The status never changes. (An
+//     HTTP/1.0 client's body ends with the close, so it cannot tell a broken one.)
+//   - THE CLIENT LEAVING, or anything else that ends the request, cancels 'req.group', which the walk runs in: what a
+//     step awaits is sent in that group, and ENDS ITS WAIT when it is cancelled (an I/O operation, a stages stage or an
+//     HttpClient's stream does; a source of the program's own does it with 'actors.orCancelledOp'). The generator is
+//     then dropped, whose frame's finalizers tell its producer. One that waits on something that heeds no cancel is
+//     dropped when that next answers. HTTP/1.1 learns that a client has gone when a write to it fails (a client that
+//     only stops sending is still answered), so a feed that sends nothing is not told.
+//   - NEVER WALKED. A HEAD, a 204, a 304, a response answered 500 or dropped for a request that is gone: the generator
+//     is dropped unstepped.
+//   - A PROXY hands the back end's body on: await 'client.streamIn(request, IoLimits.within(req.group))', then return
+//     'HttpResponse.stream(head, body)' of its BodyStream's body. The handler is out of the path from then on, and the
+//     client's leaving cancels the back end's exchange.
 // A BODY IN PIECES. 'var body = req.body.pieces();' is an async two-way generator (HttpBodyPieces), which may be
 // walked where it is or handed to whatever walks it, another actor included:
 //
@@ -542,7 +571,8 @@
 //   }
 //
 // An item is a stages.PieceItem, Result[IoBuf, AnyError], the same as every byte stream's, so the body goes as it is
-// into a stage ('stages.digested(req.body.pieces(), Sha256.make())'), a file writer or a response. A handler that cares which kind of
+// into a stage ('stages.digested(req.body.pieces(), Sha256.make())'), a file writer or a response (echo is
+// 'HttpResponse.stream(head, req.body.pieces())'). A handler that cares which kind of
 // error it was takes the BodyError out: 'e.downcastRef[BodyError]()', or 'e.holds[BodyError]()'.
 //
 // Each step asks the connection for one piece and gets one answer: one of the buffers it received, not copied (the
@@ -555,8 +585,12 @@
 // Err (BodyError.taken).
 // THE BODY IS GIVEN UP WHEN THE EXCHANGE ENDS. A request's body cannot be read after its exchange is over: what is
 // unread then is discarded, and a walker still on it gets Err (BodyError.cancelled), never a body that ends short as
-// though whole. Today every response is whole, so the exchange ends the moment 'handle' returns: read the body before
-// returning, or await whatever it was handed to (a file writer, a logger).
+// though whole. A whole response ends the exchange the moment 'handle' returns: read the body before returning, or
+// await whatever it was handed to (a file writer, a logger). A streamed one ends it when its last piece has gone to
+// the protocol or its stream is reset, so its body may walk the request's (echo, a transform of an upload). A request
+// that asked for '100 Continue' and has not had it is sent it before a streamed response's head. Over HTTP/1.1 a
+// client has to read while it sends for echo to move: this package's HttpClient reads nothing while its own upload
+// is backed up, so a large echo to it stalls until bodyTimeout.
 // 'req.group' is the request's cancel group, cancelled when the request is given up before its response is whole (the
 // client resets the stream, the connection ends, a 413, the server's shutdown deadline); 'handle' is also sent in it,
 // so 'actors.currentGroup()' is it. There is no request deadline: a handler that never answers holds its request until
@@ -657,7 +691,7 @@ import aio use IoLimits, UdpSocket, UdpSender;
 import actors;
 import cancelgroups use Wakeup, Cancelled;
 import diag;
-import stages use ChunkSink, ChunkSource, Ending, chunkHome, ReaderSink, readSink, linkWindow, ValueSink, ValueSource, ValueReader, readValue, PieceGen, PieceItem;
+import stages use ChunkSink, ChunkSource, Ending, chunkHome, ReaderSink, readSink, linkWindow, ValueSink, ValueSource, ValueReader, readValue, PieceGen, PieceItem, cutError;
 import streams;
 let liveConns: Atomic[u64];      // routedserver.cone: ConnActors alive
 let liveServers: Atomic[u64];    // ...and ServerActors
