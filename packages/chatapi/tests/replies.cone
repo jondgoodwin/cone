@@ -434,8 +434,24 @@ fn request(model: &str, usage: bool) ChatRequest {
   r
 }
 
+fn printDelta(r: &Result[Option[Delta], ChatError]) {
+  match r {
+    case let &Ok(o) {
+      match o {
+        case let &Some(d) {
+          printStr(" [");
+          printStr(d.content.view());
+          printStr("]");
+        }
+        case is &None {printStr(" the end, NO");}
+      }
+    }
+    case let &Err(er) {printStr(" an error, NO");}
+  }
+}
+
 actor Reader {
-  chat: Chat;
+chat: Chat;
 
   // Open a stream and print every delta, then how it ended
   pub async fn read(self, label: String, model: String, usage: bool, ms: i64, done: OneshotSender[u64]) {
@@ -541,6 +557,37 @@ actor Reader {
         }
       }
       case let Err(er) {printStr("  open failed\n");}
+    }
+    var d = done;
+    d.send(1u64);
+  }
+
+  // Three 'next's asked before any is answered: each gets a delta of its own, in the order asked, none the end
+  pub async fn atOnce(self, done: OneshotSender[u64]) {
+    let opened = await chat.stream(request("split", false));
+    match opened {
+      case let Ok(cs) {
+        let a = cs.next();
+        let b = cs.next();
+        let c = cs.next();
+        printStr("three at once:");
+        let ra = await a;
+        printDelta(&ra);
+        let rb = await b;
+        printDelta(&rb);
+        let rc = await c;
+        printDelta(&rc);
+        let rest = await cs.collect();
+        match rest {
+          case let Ok(ok) {
+            printStr(", the rest [");
+            printStr(ok.content.view());
+            printStr("]\n");
+          }
+          case let Err(er) {showError(&er);}
+        }
+      }
+      case let Err(er) {printStr("three at once: open failed\n");}
     }
     var d = done;
     d.send(1u64);
@@ -687,6 +734,14 @@ fn main() i32 {
       var rx: OneshotReceiver[u64];
       tx, rx = Oneshot[u64].make();
       reader.whole(tx);
+      rx.recv();
+    }
+
+    {
+      var tx: OneshotSender[u64];
+      var rx: OneshotReceiver[u64];
+      tx, rx = Oneshot[u64].make();
+      reader.atOnce(tx);
       rx.recv();
     }
 
