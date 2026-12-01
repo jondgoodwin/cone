@@ -277,6 +277,13 @@ is. An item that moves is taken whole by one variable, the binding of the
 tuple out one by one, which is refused before the loop is built
 (`ErrorEachItem`).
 
+A cursor whose `next` answers core's `GeneratorStep` (a generator that ends with
+a value, `eachCheckItem`) is walked the same way, the item being `Yielded` and
+anything else leaving the loop. Its `else let end` (`FlagElseEnd`) declares `end`
+first in the `else` block, with no value; `eachEndBind` gives it
+`Some(v)` where the step is `Ended`, else `None`. On any other source `else let`
+is refused (`ErrorEachEnd`). A `break` never reads the end.
+
 A loop's `else` (`FlagLoopElse`, first among the loop's statements) is taken
 out first and becomes the block the loop leaves through: the `if i >= len`
 arm of a counted loop, the `None` arm of a cursor's match (`eachLeave`). A

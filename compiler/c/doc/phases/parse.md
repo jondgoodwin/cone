@@ -1099,8 +1099,33 @@ of what the generator was lent, not of the generator. `final` is an empty method
 that makes the struct need finalizing; generation hangs the frame's drop on it.
 `yield each src` is written as text too (`parseYieldEach`): a block holding
 `var sub = src;` and a loop of `match sub.next()` that `yield`s each item
-the `Some` binding holds, which the `yield` wraps in a `Some` of its own. What the compiler needs later is recorded in a
+the `Some` binding holds, which the `yield` wraps in a `Some` of its own, and
+leaves the loop on anything else. What the compiler needs later is recorded in a
 `GenInfo` (`ir/exp/yield.h`).
+
+**A generator that ends with a value** (`yields T ends E`) differs only where it
+says so. `next` answers core's `GeneratorStep[T, E]`: `yield` makes `Yielded`,
+a bare `return` and the appended end make `Stopped`, and `return v` makes `Ended`
+through a helper of its own (`parseGenEndValue`; a closure's is written from the
+type's text). An `async` one declares `actors.AsyncIteratorWithEnd` or
+`AsyncTwoWayGeneratorWithEnd`. The appended `return` is marked `FlagGenFell`, and
+once the body type checks clean, `ifBodyRunsOff` refuses a body some path of
+which reaches it (`ErrorGenNoEnd`); a `while true` that no `break` leaves does
+not. A walk's `else let end` (`parseLoopElse`) is an `each`'s only: the `else`
+block gets `end` as its first statement (`FlagElseEnd`), which `eachLower` gives
+`Option[E]` from the step the walk stopped on (`ErrorEachEnd` where the walk ends
+with no value). `yield each src else ...`, either clause, is therefore written as
+an `each` that yields each item (`parseYieldEachElse`).
+
+**`yield each` with no `else` over a generator that ends with a value** is known
+only when `sub.next()` has a type, so the parser marks the patterns of that
+text's match (`ParseState.yieldeach`, `NameUseNode.yieldeach`), and
+`castPatternBind` reads the marked `Some` as `Yielded` where the step is a
+`GeneratorStep`: the end is dropped with the matched value. In a generator that
+itself says `ends`, the walk is a delegation whose end the stage must hand on, so
+it is refused there instead (`ErrorEachEnd`, naming the end's type), and the
+source writes `else let end {..}` or `else {}`. The same mark refuses an enum with
+no `None` (`ErrorEachItem`), since the text's other arm is a plain `else`.
 
 **A method is a generator the same way.** The struct is named for both
 (`Tree.walk.Gen`), made beside the type, and the method that makes it is returned
