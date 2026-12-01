@@ -160,7 +160,7 @@ static uint32_t flowLoopN = 0;
 static uint32_t flowLoopCap = 0;
 
 static int flowNodesHas(Nodes *nodes, INode *node);
-static void flowSeamHollow(FlowState *fstate, AwaitNode *await);
+static void flowSeamHollow(FlowState *fstate, Nodes **hollowed);
 
 void flowVarSetFlags(VarDclNode *var, uint16_t flags, Nodes *hollowed) {
     // Inside a loop a store that changes nothing is logged too: a loop's end
@@ -1705,7 +1705,7 @@ void flowLoadValue(FlowState *fstate, INode **nodep) {
         if (fstate->awaits == NULL)
             fstate->awaits = newNodes(4);
         nodesAdd(&fstate->awaits, (INode *)await);
-        flowSeamHollow(fstate, await);
+        flowSeamHollow(fstate, &await->hollowed);
         break;
     }
     // A generator's seam: the result 'next' gives is made, as a return's value
@@ -1718,6 +1718,7 @@ void flowLoadValue(FlowState *fstate, INode **nodep) {
         if (fstate->yields == NULL)
             fstate->yields = newNodes(4);
         nodesAdd(&fstate->yields, (INode *)yield);
+        flowSeamHollow(fstate, &yield->hollowed);
         if (fstate->stepin)
             flowVarSetFlags(fstate->stepin, fstate->stepin->flowtempflags & (0xFFFF - (VarMoved | VarHollow)), NULL);
         break;
@@ -2009,10 +2010,10 @@ HollowNode *flowNewHollow(VarDclNode *var) {
 }
 
 // What a seam finds hollow: each variable hollowed on some path to it, with the
-// moves that reach it. A record's drop releases such an owner without those
-// alone; a move written after the seam has not happened there. A seam met
-// again (a loop's second walk) keeps the moves of both.
-static void flowSeamHollow(FlowState *fstate, AwaitNode *await) {
+// moves that reach it. A record's drop, and a generator's, releases such an
+// owner without those alone; a move written after the seam has not happened
+// there. A seam met again (a loop's second walk) keeps the moves of both.
+static void flowSeamHollow(FlowState *fstate, Nodes **hollowed) {
     INode **nodesp;
     uint32_t cnt;
     if (fstate->hollowvars == NULL)
@@ -2022,18 +2023,18 @@ static void flowSeamHollow(FlowState *fstate, AwaitNode *await) {
         if (!(var->flowtempflags & VarHollow))
             continue;
         HollowNode *seen = NULL;
-        if (await->hollowed) {
+        if (*hollowed) {
             INode **hp;
             uint32_t hcnt;
-            for (nodesFor(await->hollowed, hcnt, hp)) {
+            for (nodesFor(*hollowed, hcnt, hp)) {
                 if (((HollowNode *)*hp)->var == var)
                     seen = (HollowNode *)*hp;
             }
         }
         if (seen == NULL) {
-            if (await->hollowed == NULL)
-                await->hollowed = newNodes(2);
-            nodesAdd(&await->hollowed, (INode *)flowNewHollow(var));
+            if (*hollowed == NULL)
+                *hollowed = newNodes(2);
+            nodesAdd(hollowed, (INode *)flowNewHollow(var));
             continue;
         }
         INode **mp;

@@ -564,6 +564,8 @@ void genlHollowRelease(GenState *gen, HollowNode *hnode);
 // 'held' is its drop flag's value, for a variable with VarPartFlag: which of
 // 'moved' happened is then told by it at run time
 void genlHollowReleaseRef(GenState *gen, LLVMValueRef ref, VarDclNode *var, Nodes *moved, LLVMValueRef held);
+// The moves that hollowed 'var' where a seam stands, of those flow listed there
+Nodes *genlSeamMoves(Nodes *hollowed, VarDclNode *var);
 // Temporaries: one kept in its slot as it is made; those made since 'mark'
 // finalized, newest first, and forgotten (the end of their statement); and
 // finalized without being forgotten, before a jump out past them
