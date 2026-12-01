@@ -29,6 +29,7 @@ import actors;
 import aio use IoLimits;
 import iocore use CancelGroup;
 import cancelgroups use Cancelled, Cause;
+import streams use *;
 import stages use *;
 import deflate;
 import cryptohash;
@@ -184,6 +185,36 @@ fn walked(var body: PieceGen, slowEvery: u64, group: &CancelGroup, cancelAt: u64
   rx.recv() || noSeen()
 }
 
+// Passes its input on a byte at a time (each input here is one byte), and ends with a trailer of its own
+pub struct Trailing is Transform, Sendable, Move {
+  held: u8;
+  has: bool;
+  over: bool;
+
+  pub fn make() Trailing { Trailing(0u8, false, false) }
+
+  pub fn feed(self: &mut, input: &Array[u8]) {
+    held = input[0usize];
+    has = true;
+  }
+
+  pub fn pull(self: &mut, out: &mut IoBuf) Status {
+    if has {
+      var one = [held];
+      _ = out.append(&one);
+      has = false;
+    }
+    if !over { return Status.NeedInput; }
+    var last = [255u8];
+    _ = out.append(&last);
+    Status.Done
+  }
+
+  pub fn finish(self: &mut) { over = true; }
+
+  pub fn failure(self: &) Option[AnyError] { None[AnyError] }
+}
+
 // Whether a digest's Future answers an Err
 actor Asks {
   pub async fn digest(self, f: actors.Future[Result[Array[u8, 32], AnyError]], done: OneshotSender[bool]) {
@@ -272,6 +303,15 @@ fn main() i32 {
     expect(rx.recv() || false, "C: and no digest of a cut stream");
     actors.waitUntilIdle();
     expectUInt(closes.load(), 7u64, "C: that source was closed once");
+  }
+  {
+    // a transform right over the source: it is not told its input is over, so no trailer comes of the cut
+    let whole = CancelGroup.until(Instant.now() + Duration.fromMillis(500i64));
+    let s = walked(transformed(Uni(quiet(Closer(closes))), Trailing.make()), 0u64, &whole, 0u64);
+    expectUInt(s.pieces, 2u64, "C: the two pieces through the transform, and no trailer");
+    expectUInt(s.cut, 2u64, "C: then the cut, TimedOut");
+    actors.waitUntilIdle();
+    expectUInt(closes.load(), 8u64, "C: that source was closed once");
   }
 
   finalAll();
