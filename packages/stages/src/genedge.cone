@@ -16,7 +16,7 @@
 //
 // GENSOURCE has at most linkWindow bytes of pieces in its sink's hands (one piece at least), each charged to the
 // default pool, and steps 'g' only when there is room: a slow sink holds the generator back. A buffer given back
-// is handed to the generator's next step. The sink gets its one end: Finished, or Failed with the stream's Err.
+// while no step is in hand is handed to the next step, else dropped. The sink gets its one end: Finished, or Failed with the stream's Err.
 // A 'stop' from the sink, or a cancel of the group (seen in the step in hand, or on a buffer given back), drops
 // the generator, which tells its producer, and ends the sink Failed: with the stop's reason, or with a
 // cancelgroups.Cancelled.
@@ -141,8 +141,10 @@ pub actor GenSource is ChunkSource {
     lent.held = lent.held - n;
     lent.count = lent.count - 1usize;
     lent.pool.release(n);
-    back = Some[IoBuf](b);
     if over { return; }
+    // kept for the next step only where none is in hand: a step in hand has a buffer, and a spare beside it
+    // would make an idle stream hold two
+    if !pumping { back = Some[IoBuf](b); }
     if actors.isCancelled() {
       self.halted();
     } else if !pumping {
