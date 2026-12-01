@@ -790,10 +790,7 @@ pub struct Shared is Move, Sendable {
     #if #os == .windows {
     let r = p as &mut OpCore;
     let h = r.handle;
-    if self.lock(h) {
-      unlistWait(self.entry(h.index), p);
-      self.unlock(h);
-    }
+    self.unlistCompleted(h, p);
     self.kernelGave(h.index);
     if (r.ov.internal & 0xFFFFFFFFusize) == statusSuccess {
       self.finishAccept(p);
@@ -812,8 +809,10 @@ pub struct Shared is Move, Sendable {
     let r = p as &mut OpCore;
     let h = r.handle;
     let ok = (r.ov.internal & 0xFFFFFFFFusize) == statusSuccess;
-    if self.lock(h) {
-      let e = self.entry(h.index);
+    // The entry's lock whether or not h is still published (COMPLETIONS AND A CLOSE)
+    let e = self.entry(h.index);
+    self.acquire(e);
+    if mem.atomicLoad[u32](&(*e).gen as *u32, MemOrder.Acquire) == h.gen {
       unlistWait(e, p);
       self.kernelGave(h.index);
       if ok {
@@ -822,14 +821,32 @@ pub struct Shared is Move, Sendable {
         self.dropMade(e, h);
         self.finishCompleted(p, bytes);
       }
-      self.unlock(h);
+      self.release(e);
     } else {
       // Its socket was closed under it (closeMade): no socket is given
+      self.release(e);
       self.kernelGave(h.index);
       if ok {answeredHere(p, diag.outcomeCancelled, 0usize, 0u32);} else {self.finishCompleted(p, bytes);}
     }
     out.push(p);
     } #else {}
+  }
+
+  // COMPLETIONS AND A CLOSE (Windows). Record p's completion has been taken, and
+  // p, if its entry still lists it, is taken off the list before it is answered.
+  // The entry's lock is taken whether or not h is still published: 'lock' answers
+  // false as soon as the generation is cleared, which a takedown (a close, an
+  // unpublish) does BEFORE it unmarks the records listed on the entry, so a
+  // completion that went on without the lock answered a record still marked as
+  // listed, one its asker may not hand to another thread ('isLetGo'), while the
+  // closing thread was still walking it. Waiting for the lock waits that
+  // takedown out. The entry is p's index's still: the record is counted on it
+  // ('held') until 'kernelGave', which the caller calls after this
+  fn unlistCompleted(self: &, h: Handle, p: *OpCore) {
+    let e = self.entry(h.index);
+    self.acquire(e);
+    unlistWait(e, p);
+    self.release(e);
   }
 
   // How many indices are taken and not yet given back: every handle published,
@@ -1342,10 +1359,7 @@ pub struct Shared is Move, Sendable {
       self.kernelGave(h.index);
       return;
     }
-    if self.lock(h) {
-      unlistWait(self.entry(h.index), p);
-      self.unlock(h);
-    }
+    self.unlistCompleted(h, p);
     // Counted on the entry by index, closed or not: the last of a retired one gives its index back
     self.kernelGave(h.index);
     self.finishCompleted(p, bytes);
@@ -1631,8 +1645,9 @@ fn markWorkerEntry(sh: &Shared, i: u32) {
 
 // The Loop's handle h unpublished and retired, under its lock: a thread issuing
 // on it has finished (and queued what follows) before this returns, and none
-// starts after. What waits worker-side on it is answered, or let go, by the
-// caller (takeDown's chain; null when none waits). The index goes back at once,
+// starts after. What waits worker-side on it is answered by the caller on Linux
+// (takeDown's chain; null when none waits, and always on Windows, where the
+// completions answer it). The index goes back at once,
 // or when the kernel has given back what it holds of it (INDICES); the OS
 // handle is still the caller's to close
 fn retireEntry(sh: &Shared, h: Handle) *OpCore {
@@ -1647,10 +1662,14 @@ fn retireEntry(sh: &Shared, h: Handle) *OpCore {
 }
 
 // e unpublished, held exclusive: its generation cleared, and the records
-// waiting worker-side on it (UDP ON THE WORKER PORT) taken off its lists: the
-// first of them, chained on 'hnext' (receives, then sends), or null
+// waiting worker-side on it (UDP ON THE WORKER PORT) taken off its lists. Linux:
+// the first of them, chained on 'hnext' (receives, then sends), or null, for the
+// caller to answer. Windows: null, the links cut here: each is the kernel's, and
+// the thread that takes its completion answers it as soon as this entry's lock is
+// let go (COMPLETIONS AND A CLOSE), so nothing of it may be touched after
 fn takeDown(e: *SEntry) *OpCore {
   mem.atomicStore[u32](&(*e).gen as *u32, 0u32, MemOrder.Release);
+  #if #debug {holdTakeDown(e);}
   var head = (*e).rwait;
   var last = head;
   if last as usize != 0usize {
@@ -1666,9 +1685,35 @@ fn takeDown(e: *SEntry) *OpCore {
   while q as usize != 0usize {
     (*q).side = onNone;
     (*q).hprev = null;
-    q = (*q).hnext;
+    let next = (*q).hnext;
+    #if #os == .windows {(*q).hnext = null;}
+    q = next;
   }
-  head
+  #if #os == .windows {null} #else {head}
+}
+
+// TEST-ONLY (testHoldTakeDown): how long a takedown of an entry with records
+// listed on it waits, in milliseconds, between clearing the entry's generation
+// and unmarking the records; and how many takedowns have begun such a wait.
+// Read only in a debug build
+let takeDownHoldMs: Atomic[u32];
+let takeDownsHeld: Atomic[u32];
+
+// TEST-ONLY, not for programs: in a debug build, from now on, every close or
+// unpublish of a handle that records wait on pauses 'ms' milliseconds, holding
+// the entry, between the handle ceasing to name anything and the records being
+// taken off its lists, so that a test can take a completion in that gap; 0
+// turns it off. A release build compiles the pause away
+pub fn testHoldTakeDown(ms: u32) {takeDownHoldMs.store(ms);}
+
+// TEST-ONLY: how many pauses testHoldTakeDown has begun, for a test to wait on
+pub fn testTakeDownsHeld() u32 {takeDownsHeld.load()}
+
+fn holdTakeDown(e: *SEntry) {
+  let ms = takeDownHoldMs.load();
+  if ms == 0u32 || ((*e).rwait as usize == 0usize && (*e).swait as usize == 0usize) {return;}
+  takeDownsHeld.add(1u32);
+  thread.sleep(Duration.fromMillis(i64.from(ms)));
 }
 
 // Record p in flight from now, stamped as the Loop's 'stamp' does, but not
