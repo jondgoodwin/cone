@@ -432,6 +432,13 @@ enum NodeTags {
 #define FlagOpAssgnBlk 0x1000       // Block: a rewritten compound assignment
 // With FlagEach, 'await each': the cursor is an async generator, each 'next' awaited
 #define FlagEachAwait 0x2000        // Block: an 'await each'
+// An 'each''s 'else let end {..}' (a block flagged FlagLoopElse): its first statement is the
+// variable 'end', declared without a value, which eachLower gives what the walk ran out with
+#define FlagElseEnd   0x4000        // Block: an 'else let'
+// The 'return' appended to the body of a generator that ends with a value ('ends E'),
+// where its last statement is no 'return' of its own: a body whose path reaches it
+// never said how it ends (ifBodyRunsOff)
+#define FlagGenFell   0x0002        // Return: a generator's appended end
 #define FlagBreakAimed 0x0001       // Break: built with its loop in 'block', which name resolution keeps
 
 #define FlagSuffix    0x0001        // Borrow: part of a borrow chain

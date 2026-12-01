@@ -432,8 +432,9 @@ static void blockTypeCheckIn(TypeCheckState *pstate, BlockNode *blk, INode *expe
         if (laststmtp)
             blockStmtTypeCheck(pstate, laststmtp, &hoists);
 
-        // Warn if the loop block has no breaks, as loop may never stop
-        if (blk->breaks->used == 0)
+        // Warn if the loop block has no breaks, as loop may never stop. A loop with
+        // an 'else' stops through it where the 'else' itself leaves ('return')
+        if (blk->breaks->used == 0 && blk->elseblk == NULL)
             errorMsgNode((INode*)blk, WarnLoop, "Loop may never stop without a break.");
     }
     else {

@@ -183,6 +183,7 @@ void nametblInit() {
     lazyName = nametblFind("lazy", 4);
     typeWordName = nametblFind("type", 4);
     yieldsName = nametblFind("yields", 6);
+    endsName = nametblFind("ends", 4);
     nextName = nametblFind("next", 4);
     tagName = nametblFind("tag", 3);
 

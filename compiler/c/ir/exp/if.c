@@ -117,6 +117,95 @@ void ifRemoveReturns(IfNode *ifnode) {
     }
 }
 
+// The 'break' a 'while true' leaves by were its condition ever false: the guard
+// the parser put first in the loop, 'if !true {break}'. NULL for any other loop
+static INode *ifWhileTrueBreak(BlockNode *loop) {
+    if (loop->stmts == NULL || loop->stmts->used == 0 || nodesGet(loop->stmts, 0)->tag != IfTag)
+        return NULL;
+    IfNode *guard = (IfNode *)nodesGet(loop->stmts, 0);
+    if (guard->condblk->used != 2 || nodesGet(guard->condblk, 0)->tag != NotLogicTag)
+        return NULL;
+    INode *cond = ((LogicNode *)nodesGet(guard->condblk, 0))->lexp;
+    if (cond->tag != ULitTag || ((ULitNode *)cond)->uintlit == 0)
+        return NULL;
+    BlockNode *leave = (BlockNode *)nodesGet(guard->condblk, 1);
+    if (leave->tag != BlockTag || leave->stmts == NULL || leave->stmts->used != 1)
+        return NULL;
+    INode *brk = nodesGet(leave->stmts, 0);
+    return brk->tag == BreakTag ? brk : NULL;
+}
+
+// Can a path go on past this type-checked statement? It cannot past a jump, a
+// call that does not return, an 'if' or 'match' that has an 'else' or covers every
+// case and each of whose blocks cannot be passed, or a loop that no 'break' leaves
+// ('while true', or an 'each' whose 'else' itself leaves)
+static int ifPathGoesOn(INode *stmt) {
+    switch (stmt->tag) {
+    case ReturnTag:
+    case BreakTag:
+    case ContinueTag:
+        return 0;
+    case BlockRetTag:
+        return ifPathGoesOn(((BreakRetNode *)stmt)->exp);
+    case IfTag: {
+        IfNode *ifnode = (IfNode *)stmt;
+        int hasElse = 0;
+        INode **nodesp;
+        uint32_t cnt;
+        for (nodesFor(ifnode->condblk, cnt, nodesp)) {
+            if (*nodesp == elseCond)
+                hasElse = 1;
+            cnt--; nodesp++;
+            if (ifPathGoesOn(*nodesp))
+                return 1;
+        }
+        return !(hasElse || (ifnode->flags & (FlagIfMatch | FlagIfMatchTail)));
+    }
+    case BlockTag: {
+        BlockNode *blk = (BlockNode *)stmt;
+        INode **nodesp;
+        uint32_t cnt;
+        // Where a 'break' leaves it. One whose value is itself never given (the
+        // break an 'else' that always leaves ends in) is no way out
+        if (blk->breaks) {
+            INode *never = (blk->flags & FlagLoop) ? ifWhileTrueBreak(blk) : NULL;
+            for (nodesFor(blk->breaks, cnt, nodesp)) {
+                if (*nodesp != never && ifPathGoesOn(((BreakRetNode *)*nodesp)->exp))
+                    return 1;
+            }
+        }
+        if (blk->flags & FlagLoop)
+            return 0;
+        if (blk->stmts == NULL)
+            return 1;
+        // A statement none can pass: what follows it is never reached
+        for (nodesFor(blk->stmts, cnt, nodesp)) {
+            if (!ifPathGoesOn(*nodesp))
+                return 0;
+        }
+        return 1;
+    }
+    default:
+        return !fnCallIsNever(stmt);
+    }
+}
+
+// A body of a generator that ends with a value has, where its last statement is
+// no 'return' of its own, the 'return' the parser appended (FlagGenFell), which
+// no path of a complete body reaches
+int ifBodyRunsOff(BlockNode *body) {
+    if (body->stmts == NULL || body->stmts->used == 0)
+        return 0;
+    INode *last = nodesLast(body->stmts);
+    if (last->tag != ReturnTag || !(last->flags & FlagGenFell))
+        return 0;
+    for (uint32_t i = 0; i + 1 < body->stmts->used; ++i) {
+        if (!ifPathGoesOn(nodesGet(body->stmts, i)))
+            return 0;
+    }
+    return 1;
+}
+
 // Does a type-checked block end by jumping away, so give its 'if' no value?
 int ifBlockJumps(BlockNode *blk) {
     if (blk->tag != BlockTag || blk->stmts == NULL || blk->stmts->used == 0)

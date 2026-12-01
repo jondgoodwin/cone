@@ -64,6 +64,7 @@ extern Name *initName;  // "init": a module's initializer
 extern Name *lazyName;   // "lazy": before a macro parameter's type, it marks the parameter substituted whole (a contextual word)
 extern Name *typeWordName; // "type": in a trait's body, before a name, it declares an associated type (a contextual word)
 extern Name *yieldsName; // "yields": after a function's parameters, it makes the function a generator (a contextual word)
+extern Name *endsName;   // "ends": after a generator's yielded type, the type of the value it ends with (a contextual word)
 extern Name *nextName;  // "next": the method a cursor, and a generator, is walked by
 
 // "tag" -- the discriminant's type. Recognized where a field's type is written

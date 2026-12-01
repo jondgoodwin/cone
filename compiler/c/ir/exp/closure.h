@@ -23,6 +23,7 @@ typedef struct ClosureGen {
     INode *nonetype;            // 'Option[T]', what 'none' gives
     INode *none;                // 'None[T]', what the generator's end hands the caller
     INode *steptype;            // A two-way one's input type, else NULL
+    INode *etype;               // 'E' of 'yields T ends E', else NULL
     uint8_t twoway;
     uint8_t isasync;            // 'async fn () .. yields': its body may 'await'
 } ClosureGen;

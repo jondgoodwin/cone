@@ -51,7 +51,8 @@ static int actorIsStepTrait(INode *dcl) {
     if (dcl == NULL || dcl->tag != StructTag || !(dcl->flags & TraitType))
         return 0;
     char *name = &((StructNode *)dcl)->namesym->namestr;
-    if (strcmp(name, "AsyncIterator") != 0 && strcmp(name, "AsyncTwoWayGenerator") != 0)
+    if (strcmp(name, "AsyncIterator") != 0 && strcmp(name, "AsyncTwoWayGenerator") != 0
+        && strcmp(name, "AsyncIteratorWithEnd") != 0 && strcmp(name, "AsyncTwoWayGeneratorWithEnd") != 0)
         return 0;
     ModuleNode *mod = dclInfoGetModule(dcl);
     return mod && mod->namesym && strcmp(&mod->namesym->namestr, "actors") == 0;

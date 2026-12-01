@@ -131,6 +131,8 @@ INode *cloneClosureNode(CloneState *cstate, ClosureNode *node) {
         gen->none = cloneNode(cstate, gen->none);
         if (gen->steptype)
             gen->steptype = cloneNode(cstate, gen->steptype);
+        if (gen->etype)
+            gen->etype = cloneNode(cstate, gen->etype);
         newnode->gen = gen;
     }
     cloneDclPop(dclpos);
@@ -207,6 +209,8 @@ void closureNameRes(NameResState *pstate, ClosureNode *node) {
         inodeNameRes(pstate, &node->gen->none);
         if (node->gen->steptype)
             inodeNameRes(pstate, &node->gen->steptype);
+        if (node->gen->etype)
+            inodeNameRes(pstate, &node->gen->etype);
     }
 
     // A closure's names must differ from each other
@@ -880,7 +884,8 @@ void closureTypeCheck(TypeCheckState *pstate, ClosureNode **nodep, INode *expect
             *nodep = (ClosureNode*)newErrorNode((INode*)clo);
             return;
         }
-        if (itypeTypeCheck(pstate, &clo->gen->ytype) && itypeCarriesBorrow(clo->gen->ytype)) {
+        if ((itypeTypeCheck(pstate, &clo->gen->ytype) && itypeCarriesBorrow(clo->gen->ytype))
+            || (clo->gen->etype && itypeTypeCheck(pstate, &clo->gen->etype) && itypeCarriesBorrow(clo->gen->etype))) {
             errorMsgNode((INode*)clo, ErrorGenForm,
                 "A generator closure cannot yet yield a value holding a borrow: its struct declares no lifetime to say what the borrow is of. Yield a value it owns, or declare a named generator, 'fn walk(t: &T) yields &U'.");
             *nodep = (ClosureNode*)newErrorNode((INode*)clo);

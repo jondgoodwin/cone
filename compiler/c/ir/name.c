@@ -41,6 +41,7 @@ Name *initName;
 Name *lazyName;
 Name *typeWordName;
 Name *yieldsName;
+Name *endsName;
 Name *nextName;
 Name *tagName;
 Name *plusEqName;
