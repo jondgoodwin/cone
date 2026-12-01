@@ -512,7 +512,18 @@ actor Keeper {
 
 // Waits until a reaches n, for a minute at most
 fn until(a: &Atomic[u64], n: u64) bool {
-  let limit = Instant.now() + Duration.fromSeconds(60i64);
+  within(a, n, 60i64)
+}
+
+// The same for a wait that holds a flood of connects (parts 1 and 3). Linux retries a dropped SYN for
+// about 130 s before a connect completes or fails, and this test checks closing, not how long a connect
+// takes (closeport.timeout gives the whole program the room)
+fn untilConnected(a: &Atomic[u64], n: u64) bool {
+  within(a, n, 150i64)
+}
+
+fn within(a: &Atomic[u64], n: u64, seconds: i64) bool {
+  let limit = Instant.now() + Duration.fromSeconds(seconds);
   while a.load() < n && Instant.now() < limit {
     thread.sleep(Duration.fromMillis(5i64));
   }
@@ -536,7 +547,7 @@ fn floodRound(queued: &mut u64, top: &mut u64) {
   clear();
   let f = Flood();
   f.open(flood);
-  expect(until(&got.phase, 1u64) && until(&got.made, u64.from(flood) * 2u64), "1: 2,000 connections, each end held");
+  expect(untilConnected(&got.phase, 1u64) && untilConnected(&got.made, u64.from(flood) * 2u64), "1: 2,000 connections, each end held");
   thread.sleep(Duration.fromMillis(100i64));
   let before = aio.opStats().queued;
   f.shut();
@@ -588,7 +599,7 @@ fn main() i32 {
     let p = Pair();
     p.race(races);
   }
-  expect(until(&got.phase, 1u64) && until(&got.waits, u64.from(races)), "3: the races ran");
+  expect(untilConnected(&got.phase, 1u64) && untilConnected(&got.waits, u64.from(races)), "3: the races ran");
   expectUInt(got.waits.load(), u64.from(races), "3: each read answered once");
   expectUInt(got.odd.load(), 0u64, "3: with the bytes, Cancelled, or shut already");
 
