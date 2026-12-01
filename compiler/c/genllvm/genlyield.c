@@ -407,8 +407,11 @@ LLVMValueRef genlGenNoneValue(GenState *gen) {
 
 // ---- Death -------------------------------------------------------------------
 
-// Finalize what the frame holds of the local 'k', in place
-static void genlGenDropVar(GenState *gen, GenInfo *info, uint32_t k, LLVMTypeRef structllvm, LLVMValueRef framep) {
+// Finalize what the frame holds of the local 'k', in place. A local with a flag
+// only where it says the whole value is there. 'moved', for a sole owner some of
+// whose referent moved out before the seam, names what moved: the owner is then
+// released without it, as its scope's end releases it (genlHollowReleaseRef)
+static void genlGenDropVar(GenState *gen, GenInfo *info, uint32_t k, Nodes *moved, LLVMValueRef framep) {
     VarDclNode *var = info->frame[k];
     LLVMBuilderRef builder = gen->builder;
     LLVMTypeRef framellvm = (LLVMTypeRef)info->framellvm;
@@ -420,11 +423,30 @@ static void genlGenDropVar(GenState *gen, GenInfo *info, uint32_t k, LLVMTypeRef
         LLVMTypeRef i8 = LLVMInt8TypeInContext(gen->context);
         LLVMValueRef flagat = LLVMBuildStructGEP2(builder, framellvm, framep, info->flagat[k], "flag");
         LLVMValueRef held = LLVMBuildLoad2(builder, i8, flagat, "held");
+        endblk = LLVMAppendBasicBlockInContext(gen->context, gen->fn, "dropped");
+        if (moved) {
+            // A flag that also says which moves hollowed it holds them above its low two bits
+            LLVMValueRef state = (var->flowtempflags & VarPartFlag)
+                ? LLVMBuildAnd(builder, held, LLVMConstInt(i8, 3, 0), "state") : held;
+            LLVMValueRef ishollow = LLVMBuildICmp(builder, LLVMIntEQ, state, LLVMConstInt(i8, DropFlagHollow, 0), "ishollow");
+            LLVMBasicBlockRef hollowblk = LLVMAppendBasicBlockInContext(gen->context, gen->fn, "drophollow");
+            LLVMBasicBlockRef wholechk = LLVMAppendBasicBlockInContext(gen->context, gen->fn, "dropchk");
+            LLVMBuildCondBr(builder, ishollow, hollowblk, wholechk);
+            LLVMPositionBuilderAtEnd(builder, hollowblk);
+            LLVMValueRef ref = LLVMBuildLoad2(builder, genlType(gen, var->vtype), at, "hollowref");
+            genlHollowReleaseRef(gen, ref, var, moved, held);
+            LLVMBuildBr(builder, endblk);
+            LLVMPositionBuilderAtEnd(builder, wholechk);
+        }
         LLVMValueRef whole = LLVMBuildICmp(builder, LLVMIntEQ, held, LLVMConstInt(i8, DropFlagWhole, 0), "whole");
         LLVMBasicBlockRef doblk = LLVMAppendBasicBlockInContext(gen->context, gen->fn, "drop");
-        endblk = LLVMAppendBasicBlockInContext(gen->context, gen->fn, "dropped");
         LLVMBuildCondBr(builder, whole, doblk, endblk);
         LLVMPositionBuilderAtEnd(builder, doblk);
+    }
+    else if (moved) {
+        LLVMValueRef ref = LLVMBuildLoad2(builder, genlType(gen, var->vtype), at, "hollowref");
+        genlHollowReleaseRef(gen, ref, var, moved, NULL);
+        return;
     }
     genlFinalizeAt(gen, at, var->vtype);
     if (endblk) {
@@ -477,6 +499,7 @@ void genlGenDrop(GenState *gen, StructNode *strnode, LLVMValueRef self) {
             LLVMBasicBlockRef blk = LLVMAppendBasicBlockInContext(context, gen->fn, "genseam");
             LLVMAddCase(sw, LLVMConstInt(i32, yieldSeamNo(*yp), 0), blk);
             LLVMPositionBuilderAtEnd(builder, blk);
+            Nodes *hollowed = (*yp)->tag == AwaitTag ? ((AwaitNode *)*yp)->hollowed : ((YieldNode *)*yp)->hollowed;
             for (uint32_t i = nseamvars; i > 0; --i) {
                 SeamVar *sv = &seamvars[i - 1];
                 if (!(sv->flags & SeamOpen) || !(sv->flags & SeamDies) || (sv->flags & (SeamTemp | SeamGuard | SeamParm)))
@@ -484,7 +507,8 @@ void genlGenDrop(GenState *gen, StructNode *strnode, LLVMValueRef self) {
                 int k = genlGenIndex(info, flowDropOwner(sv->var));
                 if (flowMatchInPlace(sv->var) || k < 0 || info->kind[k] == GenFrameFlag)
                     continue;
-                genlGenDropVar(gen, info, (uint32_t)k, structllvm, framep);
+                Nodes *moved = (sv->flags & SeamHollow) ? genlSeamMoves(hollowed, sv->var) : NULL;
+                genlGenDropVar(gen, info, (uint32_t)k, moved, framep);
             }
             LLVMBuildBr(builder, freeblk);
         }

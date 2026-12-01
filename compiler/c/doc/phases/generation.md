@@ -2154,9 +2154,12 @@ cycle. A generator that holds another of a different kind holds it inline.
 **Dying** is the generator's `final`, an empty method the parser wrote, whose body
 `genlGenBegin` begins with `genlGenDrop`: a generator not yet run holds nothing in
 its frame, a finished one has finalized its locals as their scopes ended, and one
-left at a seam finalizes what the frame holds there, newest first, a local with a
-drop flag only if the flag says it holds its whole value (as `genlSeamDrop`
-does); then the boxes are freed. The parameters, fields of the struct, die after,
+left at a seam finalizes what the frame holds there (the seam's `SeamOpen` and
+`SeamDies` notes), newest first, a local with a drop flag only if the flag says it
+holds its whole value, and a sole owner hollowed by that seam (`SeamHollow`)
+released without what moved, by `genlHollowReleaseRef` over the moves flow listed
+on the seam (`genlSeamMoves`), as `genlSeamDrop` does for a record; then the boxes
+are freed. The parameters, fields of the struct, die after,
 with the struct's own drop. The deepest sub-generator therefore finalizes first.
 
 A generic generator's struct is cloned for each use, and each clone is a generator
