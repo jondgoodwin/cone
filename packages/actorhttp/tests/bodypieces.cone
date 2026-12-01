@@ -2,7 +2,7 @@
 // over HTTP/1.1 and HTTP/2 (prior knowledge, no TLS); HTTP/3 is h3driver's bodypiecesh3. The client is httpconn's
 // ClientConn driven over a socket by an actor. Every body is byte i = i mod 251. Checked, each over both:
 // - 8 MiB to a walker that counts and checks every byte; to a walker that hashes it with SHA-256; through stages'
-//   sha256Of, a stage walking it from an actor of its own; and handed to another actor that writes it to a file, each
+//   digested, a stage walking it from an actor of its own; and handed to another actor that writes it to a file, each
 //   buffer handed back to the generator once written;
 // - messages a piece, with the pieces already waiting in the connection;
 // - a walker that is slow: the peer is held at its window, so the pool's lent bytes stay far below the body;
@@ -26,7 +26,7 @@ import path use Path;
 import sync use Channel, Sender, Receiver, Oneshot, OneshotSender, OneshotReceiver;
 import collections use List, String, AnyError;
 import time use Instant, Duration;
-import stages use sha256Of;
+import stages use digested;
 import iocore use SocketAddr, CancelGroup, Access;
 import iobuf use IoBuf, Chain;
 import cryptohash use Sha256;
@@ -286,7 +286,7 @@ actor App is HttpResponder {
     }
     if path.view() == "/stage" {
       // the body through stages' SHA-256 stage, which walks it from an actor of its own
-      var walk, digest = sha256Of(req.body.pieces());
+      var walk, digest = digested(req.body.pieces(), Sha256.make());
       var back = None[IoBuf];
       while true {
         var give = None[IoBuf];
@@ -729,7 +729,7 @@ fn run(h2: bool) {
   let sha = exchange(port, h2, ask("/sha", eight));
   line("8 MiB hashed as it came", sha.status == 200u16 && sha.body.view() == patternHash(eight).view());
   let staged = exchange(port, h2, ask("/stage", eight));
-  line("8 MiB through stages' sha256Of", staged.status == 200u16 && staged.body.view() == patternHash(eight).view());
+  line("8 MiB through stages' digested",staged.status == 200u16 && staged.body.view() == patternHash(eight).view());
   let filed = exchange(port, h2, ask("/file", eight));
   show("8 MiB to a file by another actor", &filed);
   line("  the file is the body", fileIsPattern(eight));

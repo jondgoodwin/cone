@@ -2,7 +2,7 @@
 // HTTP/3; actorhttp's bodypieces is the same over HTTP/1.1 and HTTP/2. The client is this package's Driver on the main
 // thread. Every body is byte i = i mod 251. Checked:
 // - 8 MiB to a walker that counts and checks every byte; to a walker that hashes it with SHA-256; through stages'
-//   sha256Of; and handed to another actor that writes it to a file;
+//   digested; and handed to another actor that writes it to a file;
 // - an unsized body;
 // - a walker that is slow: the peer is held at its window, so the pool's lent bytes stay far below the body;
 // - 'Expect: 100-continue': the 100 comes at the first read, and a handler that answers without reading sends none;
@@ -23,7 +23,7 @@ import path use Path;
 import sync use Channel, Sender, Receiver, Oneshot, OneshotSender, OneshotReceiver;
 import collections use List, String, AnyError;
 import time use Instant, Duration;
-import stages use sha256Of;
+import stages use digested;
 import iobuf use IoBuf;
 import iocore use Loop, Completion, SocketAddr, CancelGroup, Access;
 import cryptohash use Sha256;
@@ -288,7 +288,7 @@ actor App is HttpResponder {
       return HttpResponse.bytes(200u16, String.fromBytes(&d));
     }
     if path.view() == "/stage" {
-      var walk, digest = sha256Of(req.body.pieces());
+      var walk, digest = digested(req.body.pieces(), Sha256.make());
       var back = None[IoBuf];
       while true {
         var give = None[IoBuf];
@@ -585,7 +585,7 @@ fn run() {
   let sha = exchange(port, ask("/sha", eight));
   line("8 MiB hashed as it came", sha.status == 200u16 && sha.body.view() == patternHash(eight).view());
   let staged = exchange(port, ask("/stage", eight));
-  line("8 MiB through stages' sha256Of", staged.status == 200u16 && staged.body.view() == patternHash(eight).view());
+  line("8 MiB through stages' digested",staged.status == 200u16 && staged.body.view() == patternHash(eight).view());
   let filed = exchange(port, ask("/file", eight));
   show("8 MiB to a file by another actor", &filed);
   line("  the file is the body", fileIsPattern(eight));
