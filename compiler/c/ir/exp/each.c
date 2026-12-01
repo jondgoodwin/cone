@@ -302,7 +302,7 @@ static int eachRecheckable(INode *node) {
 }
 
 // Is this type an instance of the struct of this name that core declares?
-static int eachIsCore(INode *type, char *name, size_t len) {
+int eachIsCore(INode *type, char *name, size_t len) {
     if (type->tag != StructTag || ((StructNode*)type)->namesym != nametblFind(name, (uint32_t)len))
         return 0;
     ModuleNode *mod = dclInfoGetModule(type);

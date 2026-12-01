@@ -469,6 +469,12 @@ static void parseBoundMatch(ParseState *parse, IfNode *ifnode, MatchSubject *sub
     FnCallNode *usingcall = NULL;
     VarDclNode *varnode = parseBindVarDcl(parse, &usingcall);
     castPatternMark(varnode->vtype);
+    // The 'Some' of the walk written for 'yield each', which takes a generator's 'Yielded' too
+    if (parse->yieldeach) {
+        NameUseNode *root = castPatternName(varnode->vtype, NULL);
+        if (root)
+            root->yieldeach = parse->yieldeach;
+    }
 
     // If value expression is needed, obtain it also
     MatchSubject iform;

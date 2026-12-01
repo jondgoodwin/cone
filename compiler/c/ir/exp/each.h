@@ -43,6 +43,9 @@
 // takes out and makes the block the loop leaves through when it has run out.
 void eachLower(TypeCheckState *pstate, BlockNode *outer);
 
+// Is this type an instance of the struct of this name that core declares?
+int eachIsCore(INode *type, char *name, size_t len);
+
 // The permission a source written as a borrow lends its items with, 'mut' or 'uni'
 // ('each x in &mut l'); NULL for any other source, one that reads. A reference that
 // is only a name is no written borrow. 'type' is the source's checked type.

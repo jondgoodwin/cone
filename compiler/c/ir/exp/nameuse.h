@@ -24,7 +24,14 @@ typedef struct NameUseNode {
     Name *namesym;          // Pointer to the global name table entry
     INode *dclnode;         // Node that declares this name (NULL until names are resolved)
     LifeUse *lifeuse;       // The lifetimes a type's use names ('Cursor['a]', lifetime.h), or NULL
+    // A pattern in the walk the compiler writes for 'yield each src' with no 'else' (parsegen.c),
+    // whose source may be a generator that ends with a value (castPatternBind): 0 for any other
+    // name, YieldEachDrops in a generator with no 'ends', YieldEachKeeps in one with 'ends'
+    uint8_t yieldeach;
 } NameUseNode;
+
+#define YieldEachDrops 1
+#define YieldEachKeeps 2
 
 NameUseNode *newNameUseNode(Name *name);
 NameUseNode *newNameUseFromLex(Name *name, INode *lexnode);

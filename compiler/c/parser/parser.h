@@ -151,6 +151,9 @@ typedef struct ParseState {
     // The struct being read: where its type parameters are written, between its
     // '[' and ']', which a generator method copies (parsegen.c); NULL where none
     char *tparms, *tparmsend;
+    // Non-zero while the walk written for a 'yield each' with no 'else' is read: its
+    // patterns are marked with it (NameUseNode's 'yieldeach', YieldEachDrops or Keeps)
+    uint8_t yieldeach;
 } ParseState;
 
 // Record where a field's or a parameter's type and value are written, when an

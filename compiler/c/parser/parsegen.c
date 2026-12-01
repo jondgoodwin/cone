@@ -1016,7 +1016,13 @@ struct ClosureGen *parseGenClosureFinish(ParseState *parse, ClosureNode *clo, Ge
 // placeholder. The sub-generator is a local of the loop's block, kept in the
 // frame across the seams, so that a generator whose sub-generator is its own
 // kind is a type of unknowable size, where it is held on the heap instead (the
-// frame, genlyield.c)
+// frame, genlyield.c).
+//
+// The source may be a generator that ends with a value, whose 'next' answers a
+// GeneratorStep, which only type check knows (castPatternBind): its 'Some' is then
+// 'Yielded' and the walk leaves on anything else. In a generator with no 'ends' the
+// end is dropped, as a plain 'each' drops it; in one with 'ends' the walk is a
+// delegation whose end the stage hands on, so it is refused there for an 'else'
 static INode *parseYieldEach(ParseState *parse, INode *src, YieldNode *at) {
     // Names no source can spell: the local, the source's placeholder, the match's binding
     static Name *names[GenSlots];
@@ -1036,7 +1042,7 @@ static INode *parseYieldEach(ParseState *parse, INode *src, YieldNode *at) {
     genSlot(&g, GenItem);
     genPuts(&g, ") { yield ");
     genSlot(&g, GenItem);
-    genPuts(&g, "; } case is None { break; } } } }");
+    genPuts(&g, "; } else { break; } } } }");
     Lexer *gen = lexNew(g.text, lex->url);
     trustAddRange(g.text, g.text + g.len);
     gen->genat = (INode *)at;
@@ -1045,7 +1051,9 @@ static INode *parseYieldEach(ParseState *parse, INode *src, YieldNode *at) {
     lexPush(gen);
     // The binding holds the item the sub-generator gave, which 'yield' hands the
     // caller in a Some of its own
+    parse->yieldeach = parse->genctx->ends ? YieldEachKeeps : YieldEachDrops;
     BlockNode *blk = (BlockNode *)parseExprBlock(parse, 0);
+    parse->yieldeach = 0;
     lexPop();
     VarDclNode *sub = (VarDclNode *)nodesGet(blk->stmts, 0);
     sub->value = src;

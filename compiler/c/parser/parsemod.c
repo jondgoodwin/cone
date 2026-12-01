@@ -2200,6 +2200,7 @@ Nodes *parseIncludeCheck(ProgramNode *pgm, BuildDesc *desc, char *text, char *ur
     parse.awaitoperand = 0;
     parse.trydepth = 0;
     parse.tparms = parse.tparmsend = NULL;
+    parse.yieldeach = 0;
     INode **nodesp;
     uint32_t cnt;
     for (nodesFor(root->imports, cnt, nodesp)) {
@@ -2293,6 +2294,7 @@ ProgramNode *parsePgm(ConeOptions *opt, BuildDesc *desc) {
     parse.awaitoperand = 0;
     parse.trydepth = 0;
     parse.tparms = parse.tparmsend = NULL;
+    parse.yieldeach = 0;
 
     // Create module node and set up for parsing main source file.
     // The root's file is registered like any other, so an import loop back to

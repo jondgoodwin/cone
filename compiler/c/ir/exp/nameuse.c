@@ -21,6 +21,7 @@ NameUseNode *newNameUseNode(Name *namesym) {
     name->dclnode = NULL;
     name->namesym = namesym;
     name->lifeuse = NULL;
+    name->yieldeach = 0;
     return name;
 }
 
