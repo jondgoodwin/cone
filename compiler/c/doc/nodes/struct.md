@@ -401,7 +401,7 @@ neither slots nor requirements and cost the trait nothing.
 ⚠ **The vtable holds a trait's public members only, so a private one is never
 dispatched.** `structMakeVtable` gives a slot, and a `vtblidx`, to each public
 method with a receiver and each public field that is not the tag; a private
-member is neither a slot nor a requirement an implementer meets, and its
+member is neither a slot nor a requirement an implementer satisfies, and its
 `vtblidx` is never written. Module-wide privacy still lets the trait's own module
 name it through a virtual reference, or call an enum's through a plain reference
 (dispatched by the tag), so the use is refused where it is written
@@ -415,7 +415,7 @@ signatures only, and the visibility test is separate.
 `trait_typecheck_vref_private` pins the refusals and `trait_vref_private` what
 runs.
 
-⚠ **A private member of a type meets a trait's requirement only for code inside
+⚠ **A private member of a type satisfies a trait's requirement only for code inside
 the module declaring the type.** A member not `pub` is private to that module
 (`structSeesPrivate`), and a structural fit is a discovery the asking code makes,
 so it counts only what that code could itself name through the type.
@@ -456,7 +456,7 @@ at the instantiation, from the type's own module as from any other. Pinned by
 
 ⚠ **A type declaring the trait with `is` passes the bound, so the body must name
 its private member.** `structMemberHidden` never hides a member from a type that
-declares the trait (`structDeclaresTraitTree`), so such a type meets a generic's
+declares the trait (`structDeclaresTraitTree`), so such a type satisfies a generic's
 bound from every module, and the generic's body, an instance cloned with that type
 for the parameter, then calls or reads the member through it. The member lookup of
 `fnCallLowerMethodOn` refuses a private member to code outside the module
@@ -472,11 +472,11 @@ nothing (the body may rely only on what every alternative gives). Pinned by
 `trait_priv_is_generic` (runs) and `trait_typecheck_priv_is_generic` (refusals).
 
 ⚠ **A slot is filled by no stronger a `self` than the trait's method declares.**
-`fnSigVrefEqual` skips the receiver, so a vtable slot's match would meet a trait's
+`fnSigVrefEqual` skips the receiver, so a vtable slot's match would satisfy a trait's
 `self: &` with a method taking `self: &mut`, and a call through a `&<Trait` would
 change what it was lent to read. `structMapVtableImpl` asks `fnSigVrefSelfFits`:
 the trait's borrow permission must `permMatches` the implementer's (a `self: &mut`
-method meets `&`, `&uni` meets `&mut`, `&imm` meets nothing but `&imm`), and a
+method satisfies `&`, `&uni` satisfies `&mut`, `&imm` satisfies nothing but `&imm`), and a
 `self` that is not a borrow is not compared. A closure's method is held to it
 too: it takes the `self` its body needs, so a literal that changes state is
 refused where the trait says `self: &`, under every holder
@@ -485,13 +485,13 @@ refused where the trait says `self: &`, under every holder
 an owner's making; other positions report the generic type mismatch.
 `trait_typecheck_vref_self` pins the refusals and `trait_vref_self` what runs.
 
-⚠ **A method meets a requirement as a subtype of its signature, by a recast alone.**
+⚠ **A method satisfies a requirement as a subtype of its signature, by a recast alone.**
 `iNsTypeFindVrefMethod` is every route's one question (a bound and a reference's
 structural fit in `structMatches`, `is` in `structCheckTraitReqs`, a slot in
 `structMapVtableImpl`, an enrichment's, a callable's `()`). It takes the candidate
 of exactly the requirement's signature (`fnSigVrefEqual`) when the name has one,
-and else the sole candidate that meets it as a function reference's signature
-meets another (`fnSigVrefMeets`): each parameter after `self` a supertype of the
+and else the sole candidate that satisfies it as a function reference's signature
+satisfies another (`fnSigVrefMeets`): each parameter after `self` a supertype of the
 requirement's (contravariant), the result a subtype (covariant), by the same
 `itypeMatches` in `Regref` that `fnSigMatches` asks. Only `EqMatch` and
 `CastSubtype` count: a wider number or a value made an `Option` is a conversion
@@ -509,11 +509,11 @@ references or a pointer) keeps its exact reading, and lifetimes are
 **`Self` by value in an open trait's requirement** (`b: Self`, a by-value `self`,
 a result `Self`): `varDclSizeCheck` (`stmt/vardcl.c`) does not report it as a
 trait held by value (`ErrorNoSize`, 1069), because `Self` there stands for the
-type meeting the trait, which has a size; a default using it is cloned into each
+type satisfying the trait, which has a size; a default using it is cloned into each
 implementer. A closed trait (`HasTagField`, `SameSize`) and an enum keep their
 own reading. A virtual reference to such a trait is still refused where a struct
 is given as one (`trait_typecheck_self_by_value`; `trait_self_by_value` runs the
-rest). When the struct meets the requirement as a bound would but not as a vtable
+rest). When the struct satisfies the requirement as a bound would but not as a vtable
 slot does, the refusal is `ErrorInvType` with `fnSigConvSelfByValueRefusal`'s words
 (`types/fnsig.c`, reached from `fnSigConvRefusal`, so from every site that
 coerces): the requirement, and the parameter or result that holds `Self` by value.
@@ -522,14 +522,14 @@ A requirement using `&Self` keeps the plain mismatch.
 **One rule, spelled once** (`fnSigMeetKind` in `types/fnsig.c`; `fnSigVrefMeets`,
 `fnSigMeets` and `fnSigMeetsMethod` are its three forms by what stands first in the
 two signatures: a receiver in both, none, or in the implementation alone). Every
-place a callable meets a signature asks it, with the calling convention compared as
+place a callable satisfies a signature asks it, with the calling convention compared as
 `fnSigEqual` does for those that have no receiver, and `lifeSigMeets` for the
 lifetimes (a result may hold fewer borrows than the signature allows): **a function
 reference** (`fnSigMatches`, through `itypeMatches`), **a reference to a plain
 function made a callable** (`refvirtMatchesRef`, `&<fn(sig)`), whose stub
 (`genlFnStubVtable`) calls the function with the callable's own values, **a module
-meeting a module trait's function** (`modTraitFindFn`, the exact candidate first and
-else the sole one that meets it; module.md, "Module traits"), **an owner made of a
+satisfying a module trait's function** (`modTraitFindFn`, the exact candidate first and
+else the sole one that satisfies it; module.md, "Module traits"), **an owner made of a
 plain function reference** (`Uni[fn(sig)]`, `typeLitNewCallable`), whose holder
 (`closureFnHolder`) is an ordinary checked body that calls the function with the
 callable's own values, and **a generic's `fn(sig)` condition** (`genericSigMeets`: a
@@ -661,7 +661,7 @@ LLVM struct, which is why a reference to a trait could not be lowered.
   enum** by its bare name is `ErrorVariantDcl` here (`parseNamesType`); spelled
   some other way it is caught at name resolution in the same words. **An enum that
   extends another may not write `is`** (`ErrorEnumExtends`): its copies of the
-  base's variants were written against the base with no body to meet a new
+  base's variants were written against the base with no body to satisfy a new
   requirement in, and the base's own `is` comes along with them — measured, a
   reference to the extension converts to the base's trait. A struct may write both
   clauses because it owns what its `extends` copies in; an extension does not own
@@ -683,7 +683,7 @@ LLVM struct, which is why a reference to a trait could not be lowered.
   given to its copies of its base's variants**: a method with a body, a static
   function and a static (`parseIsEnumExtension`). The rest is `ErrorEnumExtends`
   where it is written, each with its reason: a **requirement** (a method with no
-  body), because the copies were written against the base and have no body to meet
+  body), because the copies were written against the base and have no body to satisfy
   it in; a **common field**, because it would move what the copies' methods read;
   a **discriminant** field, or an integer type for its tag, because its layout is
   its base's, shared with the variants it takes from it, so no discriminant is
@@ -983,7 +983,7 @@ members", is the mechanism.
 4. **Walk fields backwards.** Backwards so that splicing does not invalidate the
    cursor. An ordinary field is type checked. A placeholder still standing —
    the generic case, an instance of a generic trait or an `is` entry whose
-   condition the instance's arguments meet (`condis`) — is expanded exactly as name
+   condition the instance's arguments satisfy (`condis`) — is expanded exactly as name
    resolution expands one (`structInheritTrait`), except that nothing is
    hooked: no body is resolved after this. Such a type's inherited members
    cannot be named bare (see Hazards). One read from an `is` list that names an
@@ -1089,7 +1089,7 @@ members", is the mechanism.
    the trait, so a drop call to it would reach no function. A method
    of a trait is its implementers' — cloned into them, required of them, never
    generated for the trait — so a synthesized `drop` method there was one more
-   requirement, which no variant or implementer could meet (its own `drop`
+   requirement, which no variant or implementer could satisfy (its own `drop`
    takes its own `self`), and a generic enum's instance cloned it into each
    variant, which the pre-lowered body cannot survive. An open trait holds no
    value and has no drop at all; an enum's is its own kind, settled at step 8a.
@@ -1167,7 +1167,7 @@ Steps 9 to 11 are `structCheckMembers`, run from the members queue:
 10. **Verify the traits' method requirements** (`structCheckTraitReqs`), now
    that every signature has its types: for each method of each trait in
    `traits`, the type's binding for the name must have the one candidate of the
-   trait's signature — an inherited default meets that by construction, a
+   trait's signature — an inherited default satisfies that by construction, a
    generic one too: its copy shares the trait method's `GenericInfo` parameters,
    which is how it is told from a generic method the type declares itself, and
    that one is compared by `fnSigVrefEqual`, which finds no two uses of a type
@@ -1175,13 +1175,13 @@ Steps 9 to 11 are `structCheckMembers`, run from the members queue:
    requirement with no body, inherited as such, is unmet in a struct; a trait
    may pass it on. **`Self` in the requirement is this type**, as it is in a
    default cloned in: `fnSigVrefEqual` is given this type as its `selftype`, so
-   the trait's `o: &Self` is met by this type's `o: &Self`. Not for a closed
+   the trait's `o: &Self` is satisfied by this type's `o: &Self`. Not for a closed
    trait (`HasTagField` or `SameSize`, an enum among them), whose requirement a
-   variant meets exactly as written, since a call through a reference to it
+   variant satisfies exactly as written, since a call through a reference to it
    dispatches by the tag with an argument of any variant; nor when a vtable is
    filled (`structMapVtableImpl`), whose slot holds the trait's own signature. An `extern` method is not such a requirement: it has no
    body here because it is defined elsewhere, as an include file declares a
-   package's methods, and it meets the trait's requirement. **`RegionRef`, the
+   package's methods, and it satisfies the trait's requirement. **`RegionRef`, the
    built-in trait, has no methods to verify**: a type declaring it is held
    instead to the region methods' shapes (`regionRefCheck`), each
    optional and fixed in shape where present, which no requirement written in
@@ -1255,8 +1255,8 @@ one in its `is` list like any trait (first or not; either way it lands in
 - `is Copy` is an assertion and changes nothing: refused (`ErrorCopyMove`,
   step 11) where the type moves anyway, and so where it declares `Move` too.
 - `is Move if T is Move`, on a generic struct or enum, is decided per instance:
-  an instance meeting the condition is marked `MoveType` as it is cloned, and
-  one not meeting it lacks the entry, so it copies unless another route makes
+  an instance satisfying the condition is marked `MoveType` as it is cloned, and
+  one not satisfying it lacks the entry, so it copies unless another route makes
   it move ([generic](generic.md), "Type check"). `Copy` takes no condition
   (`ErrorIsCondCopy`): a type copies wherever nothing makes it move.
 
@@ -1510,7 +1510,7 @@ type inherits bodiless (`structInheritTrait`) is found at `eqName`.
   IEEE's.
 - **Refusal.** `ErrorEqField`, at the field, where `structEqFieldHasEq` finds no
   `==` against its own type: a number and a raw pointer have one, a struct that
-  meets `Eq` (`genericTypeIs`) or has a `==` in its namespace (an instance's
+  satisfies `Eq` (`genericTypeIs`) or has a `==` in its namespace (an instance's
   conditional `==` is absent when its clause fails), and a reference or slice
   to such a type, which `==` reads through; an array, a tuple, a function type
   and a virtual reference do not. A refused struct is given a body that says
@@ -1522,10 +1522,10 @@ type inherits bodiless (`structInheritTrait`) is found at `eqName`.
   (`structEnumAddEquality`), so `a == b` on two values compiles, but it is no
   `Eq` bound; a `==` in the enum's own namespace (written, or supplied) stops
   `structEnumAddEquality` from adding its own.
-- **Number types and `bool`** meet `Eq` by their built-in `==`
+- **Number types and `bool`** satisfy `Eq` by their built-in `==`
   (`genericNumberFits`, the route `Ordered`'s `<=>` takes); no compiler change
   beyond L2's was needed. A struct whose `==` is written by value
-  (`fn `==`(self, o: Id)`) does not meet `Eq`, since a trait cannot hold `Self`
+  (`fn `==`(self, o: Id)`) does not satisfy `Eq`, since a trait cannot hold `Self`
   by value (Error 1069).
 - **`Option` and `Result`** have a conditional `==` of their own in core
   (`where T is Eq`, and `E is Eq` for `Result`), taking `&` of the enum. The
@@ -1555,7 +1555,7 @@ name and package (`coreIsCloneTrait`), as `Eq` is.
   borrow field is copied as it lies. A mixin field is skipped, as for `hash` and
   `==`: it is the placeholder for a trait named in `is`, which holds no storage
   (the fields the trait requires are the struct's own and are cloned as fields),
-  and an enum variant cannot declare `Clone`, so no derive meets a mixin that
+  and an enum variant cannot declare `Clone`, so no derive satisfies a mixin that
   stands for data.
 - **Refusal.** `ErrorCloneField` (1577), at the field, where the field's type is
   neither Clone by `genericTypeIs` nor a Copy array, tuple, vector or pointer
@@ -1576,7 +1576,7 @@ are bodiless and required. A struct that declares `is Serialize` and writes no `
 given one (`structSerializeCheck`, beside `structHashCheck`) that calls core's `serializeRecord`,
 the record walk over `#fields`; one that declares `Deserialize[Self]` and writes no `deserialize`
 is given a call of `deserializeRecord[Self]`. A method the generic writes under a `where` its
-instance does not meet is written all the same (`structTemplateWrites`): no body is supplied
+instance does not satisfy is written all the same (`structTemplateWrites`): no body is supplied
 for it. (A static `deserialize` is not inherited like a
 method, so `structInheritTrait` makes the exception for this trait.) A field that is not
 `Serialize` (for the read: that does not declare `Deserialize` of itself, or is not a number or
@@ -1776,7 +1776,7 @@ supertype of a struct".
 - **Structurally**, otherwise: every method of the target must have a
   signature-matching counterpart — a folded method counts, through its alias.
   Then `Monomorph` compares fields **by name, order irrelevant**, while
-  `Regref` requires a positional, same-named **prefix**; a folded copy meets
+  `Regref` requires a positional, same-named **prefix**; a folded copy satisfies
   neither, since it is not a field of the type. So width subtyping always;
   depth subtyping only where no conversion is needed.
 - **The prefix `Regref` needs is the declaring type's own fields.** A trait
@@ -2282,10 +2282,10 @@ enrichment keeps (Name folding) holds here too. enum_privacy runs the reach;
 module_privacy_typecheck pins an extension in another module reaching its base's.
 
 **What an extension may not do**, all `ErrorEnumExtends` unless named otherwise:
-declare a requirement, since a copy has no body to meet it in; declare a common
+declare a requirement, since a copy has no body to satisfy it in; declare a common
 field, since it would move what the copies' methods read; declare a macro, which
 reaches no copy; write an `is`, since its base's comes along with the copies and a
-new requirement could not be met by them; declare a name its base has, down the chain
+new requirement could not be satisfied by them; declare a name its base has, down the chain
 (`ErrorExtendsOverride`); declare a discriminant or the integer type one is laid out
 in; extend anything but an
 enum, or itself; name a generic base without its arguments, or with the wrong number
@@ -2563,13 +2563,13 @@ and `extractvalue`, and `vtblidx` for vtable slots.
   so a different parameter or result is `ErrorInvType` naming the signature
   (`structSpellByValueSig`). It is held because by-value dispatch on an enum value
   is not built yet, not ruled out: when it is, every variant's method of the name
-  must meet the enum's. In the enum's own method `Self` is bound to the enum, so
+  must satisfy the enum's. In the enum's own method `Self` is bound to the enum, so
   `fnSigReqTypeSame` never takes the enum for it (`fnSigReqNamesEnumSelf`): a
   variant returning the enum where `Self` is wanted is a conversion and is refused.
   Without the vtable rule a variant whose clone differs in `Self` could not fill the
   slot, `structMapVtableImpl` would drop the variant from the enum's vtable list,
   and a tag index would read past it. A `self: &` copy stays a requirement and a
-  slot, met by exactly its signature (`selftype` NULL in `structCheckTraitReqs`).
+  slot, satisfied by exactly its signature (`selftype` NULL in `structCheckTraitReqs`).
 - **`structAddField` drops a duplicate-named field from `fields`** while the
   parser has already assigned indices, so positional literals shift.
 - **An enum's equality is declared even where it cannot be given.** Where a variant

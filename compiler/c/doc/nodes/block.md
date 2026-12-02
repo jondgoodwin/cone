@@ -489,7 +489,7 @@ three-way zip is a struct of its own, not a `Zip` of a `Zip`, so that its item i
 one flat tuple that three variables unpack; its `len` is the shortest's and its
 `split` cuts all three at one place. It has `len` (the shorter's), `at`
 and `split` only where both sources do (`where I is RandomAccess[A] && J is
-RandomAccess[B]`; the core traits `RandomAccess` and `ParallelIterable`, met by
+RandomAccess[B]`; the core traits `RandomAccess` and `ParallelIterable`, satisfied by
 the methods), so a zip with a source that cannot be cut or walked by position has
 no `len` or `at`, and `parallelEachLower` refuses it with that reason
 (`ErrorParSource`). The zip lends `&mut` if either source does (`parCursorOf` reads
