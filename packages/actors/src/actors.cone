@@ -5366,25 +5366,46 @@ pub fn releasePark() {
 
 // Every sleeping worker woken to look once more and sleep again: it finds no work, and its 'idle' hook runs
 // before it publishes itself a sleeper (WORKER HOOKS), which is all this is for (aio's flush of the
-// pool's cache for a read waiting for room). The workers are chosen by wakeOne, as a send's notify
-// chooses one, each marked NOTIFIED, so no park rule changes. A worker that has gone past its hook and
-// not yet published itself sleeps through this call: the caller asks again later. Nothing on the paths
-// of a send or a park; costs a sleeper count's load when nobody sleeps
+// pool's cache for a read waiting for room). Each worker whose bit is set in the sleepers' bitmap as it
+// is read here is claimed once, by wakeClaim as wakeOne claims it, and marked NOTIFIED, so no park rule
+// changes: the bitmap is walked, not asked for its lowest bit again (a worker woken early parks again and
+// sets its bit, and would be chosen again while the higher ones slept on, their caches unflushed). A bit
+// another notify cleared first, or a worker that unparked meanwhile, is passed over, as in wakeOne. The
+// poller (THE POLLER ROLE) is claimed last. A worker that has gone past its hook and not yet published
+// itself sleeps through this call: the caller asks again later. Nothing on the paths of a send or a park;
+// costs a sleeper count's load when nobody sleeps
 pub fn wakeIdle() {
   let s = running.load() as *Sched;
   if s as usize == 0usize {
     return;
   }
-  var k = (*s).sleepers.load();
-  if k == 0u32 {
+  if (*s).sleepers.load() == 0u32 {
     return;
   }
   (*s).searching.store(1u32);
-  while k > 0u32 {
-    if !wakeOne(s, 0u32) {
-      break;
+  let port = portHere();
+  let pa = if port as usize == 0usize {0u32} else {(*port).pollerAt.load()};
+  var pollerAsleep = false;
+  var k = 0u32;
+  while k < (*s).parkedWords {
+    let wp = parkedWord(s, k);
+    var v = mem.atomicLoad[u64](wp, MemOrder.SeqCst);
+    if pa != 0u32 && (pa - 1u32) / 64u32 == k {
+      let pbit = 1u64 << u64.from((pa - 1u32) % 64u32);
+      pollerAsleep = (v & pbit) != 0u64;
+      v = v & ~pbit;
     }
-    k = k - 1u32;
+    while v != 0u64 {
+      let b = mem.trailingZeros[u64](v);
+      let bit = 1u64 << u64.from(b);
+      v = v & ~bit;
+      wakeClaim(s, wp, bit, k * 64u32 + b, 0u32);
+    }
+    k = k + 1u32;
+  }
+  if pollerAsleep {
+    let i = pa - 1u32;
+    wakeClaim(s, parkedWord(s, i / 64u32), 1u64 << u64.from(i % 64u32), i, 0u32);
   }
 }
 
