@@ -5822,8 +5822,10 @@ static PathSet *pwCall(FnCallNode *call) {
         else
             loanReturnedBy(recvloan, ((NameUseNode *)call->objfn)->namesym);
     }
+    PathSet *fromrecv = NULL;
+    PathSet *beforerecv = result;
     if (meth) {
-        PathSet *fromrecv = pwArgCarriesTo(sig, 0, rettype, recvholds, globalonly);
+        fromrecv = pwArgCarriesTo(sig, 0, rettype, recvholds, globalonly);
         // A container that changes shape (a list, a string, a struct holding
         // one: shapeinfer.h) may move its elements when it changes. A borrow or
         // cursor its method returns, or stores through an argument, carries the
@@ -5874,6 +5876,39 @@ static PathSet *pwCall(FnCallNode *call) {
                 meth && i == 0 ? recvholds : argsets[i], globalonly);
             result = pwReachShared(call, i, iexpGetTypeDcl(nodesGet(calleesig->parms, i)),
                 ((IExpNode *)call)->vtype, into, covered, 0, result, NULL);
+        }
+    }
+    // An element reference ('ls[i]', '&mut ls[i]': the receiver's '[]' or '&[]' handing back a
+    // reference) points into the receiver, and where it points is what the receiver lent as
+    // near loans: this call's own loan of the receiver, and, where the receiver was reached
+    // through a reference, the loans that reference points at ('self.stack[i]' in a method:
+    // the borrow the caller lent through 'self'). Those are not what the element holds, made
+    // far: the call's loan is fresh, so nothing held before it can be it, and the call could
+    // have put it into the element only by storing through another argument (checked above),
+    // or into the receiver itself, which a callee's own body refuses (loanSelfStore). What
+    // the receiver lent far, what the elements hold, stays far. Made far too, they would be
+    // what a method called on the element ('ls[i].get()', whose result names only the
+    // element's own lifetime 'a) is given as what the element holds
+    if (meth && recvloan && (call->flags & FlagIndex) && !(call->flags & FlagRange) && nargs <= 8
+            && storing == 0 && pathSetHas(result, recvloan)) {
+        INode *elemtype = iexpGetTypeDcl((INode *)call);
+        if (elemtype->tag == RefTag && pwIsBorrowed(elemtype)) {
+            PathSet *pointsat = NULL;
+            for (uint32_t i = 0; i < result->cnt; ++i) {
+                uint32_t e = result->ids[i];
+                // Near only and untagged, and from the receiver alone: not also held far, nor
+                // carried by another argument
+                if ((e & (LoanFar | LoanTagMask)) || pathSetHas(result, e | LoanFar) || !pathSetHas(fromrecv, e)
+                        || pathSetHasLoan(beforerecv, e))
+                    continue;
+                pointsat = pathSetAdd(pointsat, e);
+            }
+            if (pathSetHas(pointsat, recvloan)) {
+                PathSet *rest = result;
+                for (uint32_t i = 0; i < pointsat->cnt; ++i)
+                    rest = pathSetWithout(rest, pointsat->ids[i]);
+                return pathSetUntagged(pathSetUnion(pathSetUnsure(rest), pointsat));
+            }
         }
     }
     // What the result's borrows point at may be anything its arguments reach
