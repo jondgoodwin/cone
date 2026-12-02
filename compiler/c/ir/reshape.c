@@ -1031,6 +1031,11 @@ static int reshapeDeathChanges(ShapeDeath *death, ReshapeDying *d) {
 static int reshapeDeathAsk(ShapeDeath *death, void *vd) {
     ReshapeDying *d = (ReshapeDying *)vd;
     FnDclNode *fn = death->final;
+    // An arena's death before the types it may hold are all known: the walk is made again
+    if (death->kind == DeathUnsettled) {
+        ++shapeUnsettled;
+        return 0;
+    }
     if (!d->hook && reshapeDeathChanges(death, d)) {
         d->verdict->why = ReshapeDeath;
         d->verdict->callee = fn;
