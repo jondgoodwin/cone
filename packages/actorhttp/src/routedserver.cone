@@ -749,7 +749,14 @@ pub actor ConnActor is ExchangeHost {
               let me = selfactor;
               let grp = group;
               _ = await actors.Awaitable[bool].make(
-                fn(rp: actors.ReplyOf[bool]) [me, grp] {actors.withGroup(&grp, fn() [me, rp] {me.xTurned(rp);});});
+                fn(rp: actors.ReplyOf[bool]) [me, grp] {
+                  // (what 'withGroup' runs moves nothing out of what it captures, so the reply passes through a Mutex)
+                  let box = Arc[Mutex, Option[actors.ReplyOf[bool]]](Some[actors.ReplyOf[bool]](rp));
+                  actors.withGroup(&grp, fn() [me, box] {
+                    let slot = &mut *box;
+                    me.xTurned(slot.take().unwrap());
+                  });
+                });
             }
           }
           if next == walkWait {

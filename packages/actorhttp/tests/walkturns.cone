@@ -3,8 +3,10 @@
 // starts, so the cost is at most one message more per socket write than before. Counted: the runtime's messages from
 // the request to the last chunk, and the operations the server made (the awaits started in that time, less the
 // client's own reads and its one write), which are the server's writes with its first read or two. Run with
-// SHOW_COUNTS to see the numbers. The bound is what a walk with no turn costs a write (measured by building with
-// MUT_NO_WRITE_TURN: 4.4 messages a write there), plus one, plus slack for the reads.
+// SHOW_COUNTS to see the numbers. Measured twice each (8,392,756 bytes read, 39 server operations): 248 messages, 6.35 an
+// operation, with the turn; 289 messages, 7.41 an operation, built with MUT_NO_WRITE_TURN (the walk's turn left out).
+// The bound is the no-turn cost plus one message an operation (8.41), and it is met with room: here the turn costs no message
+// more over a whole body (fewer, in fact; the cause was not investigated).
 
 mod walkturns;
 
@@ -34,11 +36,13 @@ const size = 16384usize;
 
 // 8 MiB in 16 KiB pieces, awaiting nothing
 async fn eight() yields fn(back: Option[IoBuf]) PieceItem {
+  var text = String.withCapacity(size);
+  var i = 0usize;
+  while i < size {text.appendByte(0x61u8 + u8.from(i % 26usize)); i = i + 1usize;}
   var at = 0usize;
   while at < total {
     var b = IoBuf(size);
-    var i = 0usize;
-    while i < size {b.appendByte(0x61u8 + u8.from((at + i) % 26usize)); i = i + 1usize;}
+    _ = b.append(text.view());
     at = at + size;
     yield Ok[IoBuf, AnyError](b);
   }
@@ -118,7 +122,7 @@ actor Raw {
     count("messages an operation, hundredths", msgs * 100u64 / serverOps);
     line("the body came whole", fin && bytes >= total);
     // MEASURED: see the header
-    line("at most 4.4 + 1 messages a server operation, and slack for the reads", msgs * 100u64 / serverOps <= 700u64);
+    line("at most one message more an operation than a walk with no turn (7.41 + 1)", msgs * 100u64 / serverOps <= 850u64);
     done.send(1u64);
   }
 }
