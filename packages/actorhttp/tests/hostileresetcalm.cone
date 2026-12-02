@@ -19,7 +19,7 @@ import iobuf use IoBuf, tryLoadUint;
 import http use *;
 import actors;
 import aio;
-import actorhttp use Server, ServerConfig, Exchange, HttpRoutes, HttpHandler;
+import actorhttp use Server, ServerConfig, HttpRoutes, HttpResponder, HttpRequest, HttpResponse;
 
 let running: Atomic[u64];       // handlers inside 'handle'
 let started: Atomic[u64];       // handlers ever started
@@ -31,22 +31,22 @@ fn @initpure init() {
 
 fn say(s: &str, n: u64) {printStr(s); printStr(" "); printUInt(n); printStr("\n");}
 
-actor Slow is HttpHandler {
+actor Slow is HttpResponder {
   n: u64;
   fn init(self: &new) {*self = Self(n: 0u64);}
 
-  pub async fn handle(self, var ex: Exchange) {
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
     running.add(1u64);
     started.add(1u64);
     _ = await aio.sleep(Duration.fromSeconds(2i64));
-    ex.text(200u16, "late");
     running.sub(1u64);
+    HttpResponse.bytes(200u16, String.from("late"))
   }
 }
 
-fn makeSlow() HttpHandler {
+fn makeSlow() HttpResponder {
   let h = Slow();
-  let r: HttpHandler = h;
+  let r: HttpResponder = h;
   r
 }
 
@@ -166,7 +166,7 @@ fn main() i32 {
   var ptx: Sender[u16];
   var prx: Receiver[u16];
   ptx, prx = Channel[u16].make();
-  var cfg = ServerConfig.make().routes(HttpRoutes.make().handle("", "/", &makeSlow));
+  var cfg = ServerConfig.make().routes(HttpRoutes.make().respond("", "/", &makeSlow));
   cfg.conn.h2PriorKnowledge = true;
   let acceptor = Acceptor(Server.none());
   acceptor.open(cfg, ptx.clone());
