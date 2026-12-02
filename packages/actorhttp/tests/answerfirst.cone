@@ -1,7 +1,8 @@
 // HTTP/1.1: a handler that answers first can still read its whole body (lanes 133 and 140, rows 130 and 133).
-// A raw client sends the head and only a prefix of the body, reads the response, and only then opens a gate and
-// writes the rest: the handler cannot have the tail before it has answered, whatever the load, and no clock
-// decides the order. Scenarios: a handler that reads the body after the answer (20,000 bytes: every byte and
+// The answer is a sized response of 2 bytes ('ok') whose generator, once it has yielded them, waits for the
+// gate and then reads the request's body. A raw client sends the head and only a prefix of the body, reads the
+// response, and only then opens a gate and writes the rest: the handler cannot have the tail before it has
+// answered, whatever the load, and no clock decides the order. Scenarios: a handler that reads the body after the answer (20,000 bytes: every byte and
 // End); a slow reader of a body of 1,000,000 bytes (held for as long as the handler reads it, past any drain
 // bound); a handler that drops the body (kept under 256 KiB: a second request on the connection is answered;
 // closed over it); and the cause a read's Err names when the peer leaves in the middle of the body.
@@ -19,7 +20,8 @@ import iocore use SocketAddr;
 import http use *;
 import actors;
 import aio use IoLimits;
-import actorhttp use BodyError, Server, ServerConfig, Exchange;
+import stages use PieceItem;
+import actorhttp use BodyError, Server, ServerConfig, HttpRoutes, HttpResponder, HttpRequest, HttpResponse;
 
 struct T {
   pub gate: Atomic[u64];
@@ -30,8 +32,13 @@ struct T {
   pub closeHdr: Atomic[u64];   // the client sends 'Connection: close'
 }
 let t: T;
+let errTx: Sender[String];    // the handler's error text goes here, the scenario reads it
+let errRx: Receiver[String];
+let modeNow: Atomic[u64];      // the scenario's mode (a route's maker takes no arguments)
 
 fn @initpure init() {
+  errTx, errRx = Channel[String].make();
+  modeNow = Atomic[u64].of(0u64);
   t = T(Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64));
 }
 
@@ -47,31 +54,22 @@ const modeRead = 0u32;      // read the body after the answer
 const modeSlow = 1u32;      // read it slowly
 const modeDrop = 2u32;      // drop it unread
 
-actor Handler {
-  ex: Exchange;
-  errText: Sender[String];
-  mode: u32;
-  idx: u32;
+fn piece(s: &str) IoBuf {
+  var b = IoBuf(s.len());
+  b.append(s);
+  b
+}
 
-  pub async fn run(self) {
-    if idx > 0u32 {
-      ex.text(200u16, "next");
-      return;
-    }
-    ex.text(200u16, "ok");
-    if mode == modeDrop {
-      {
-        let body = ex.body();
-      }
-      t.done.add(1u64);
-      return;
-    }
-    // wait for the client's signal, which it gives after it has the whole response
+// Yields the answer's two bytes, then waits for the client's signal, which it gives after it has the whole
+// response, then reads the request's body to its end
+async fn answerThenRead(var req: HttpRequest, errText: Sender[String], mode: u32) yields fn(back: Option[IoBuf]) PieceItem {
+  yield Ok[IoBuf, AnyError](piece("ok"));
+  {
     let limit = Instant.now() + Duration.fromMillis(30000i64);
     while t.gate.load() == 0u64 && Instant.now() < limit {
       let s = await aio.sleep(Duration.fromMillis(5i64));
     }
-    let body = ex.body();
+    var body = req.body;
     var going = true;
     while going {
       let r = await body.read();
@@ -96,6 +94,32 @@ actor Handler {
   }
 }
 
+// The first request is answered 'ok' first and its body read after (or dropped unread); later ones "next"
+actor Handler is HttpResponder {
+  idx: u32;
+
+  fn init(self: &new) {*self = Self(idx: 0u32);}
+
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    let n = idx;
+    idx = idx + 1u32;
+    if n > 0u32 {return HttpResponse.bytes(200u16, String.from("next"));}
+    let mode = u32.from(modeNow.load());
+    if mode == modeDrop {
+      // a whole answer gives the body up: it is dropped unread
+      t.done.add(1u64);
+      return HttpResponse.bytes(200u16, String.from("ok"));
+    }
+    HttpResponse.sized(ResponseHead.make(200u16), 2u64, Uni(answerThenRead(req, errTx.clone(), mode)))
+  }
+}
+
+fn makeHandler() HttpResponder {
+  let h = Handler();
+  let r: HttpResponder = h;
+  r
+}
+
 actor Acceptor {
   server: Server;
   pub async fn open(self, cfg: ServerConfig, ports: Sender[u16]) {
@@ -106,16 +130,6 @@ actor Acceptor {
       case let &mut Err(e) {printStr("listen failed\n"); libc.exit(1i32);}
     }
     ports.send(server.port());
-  }
-  pub async fn serve(self, errText: Sender[String], mode: u32) {
-    var idx = 0u32;
-    while true {
-      let n = await server.next();
-      match n {
-        case var Ok(ok) {let h = Handler(ok, errText.clone(), mode, idx); h.run(); idx = idx + 1u32;}
-        case let Err(e) {break;}
-      }
-    }
   }
   pub async fn stop(self) {server.close();}
 }
@@ -207,23 +221,20 @@ actor Raw {
 
 fn scenario(label: &str, mode: u32, prefix: usize, total: usize, second: bool, leave: bool) {
   reset();
+  modeNow.store(u64.from(mode));
   var ptx: Sender[u16];
   var prx: Receiver[u16];
   ptx, prx = Channel[u16].make();
-  var etx: Sender[String];
-  var erx: Receiver[String];
-  etx, erx = Channel[String].make();
   var otx: Sender[String];
   var orx: Receiver[String];
   otx, orx = Channel[String].make();
   printStr(label);
   printStr("\n");
-  var cfg = ServerConfig.make().streamBodies();
+  var cfg = ServerConfig.make().routes(HttpRoutes.make().respond("", "/", &makeHandler));
   cfg.maxBody = 65536usize;
   let a = Acceptor(Server.none());
   a.open(cfg, ptx.clone());
   let port = prx.recv() || 0u16;
-  a.serve(etx.clone(), mode);
   let r = Raw();
   r.run(port, prefix, total, second, leave, otx.clone());
   let reply = orx.recv() || String();
@@ -251,7 +262,7 @@ fn scenario(label: &str, mode: u32, prefix: usize, total: usize, second: bool, l
     printUInt(t.errs.load());
     printStr("\n");
     if t.errs.load() > 0u64 {
-      let m = erx.recv() || String();
+      let m = errRx.recv() || String();
       printStr("  err text: ");
       printStr(m.view());
       printStr("\n");
