@@ -667,6 +667,7 @@ int structIsWholeEnumMethod(INode *meth) {
     if (meth == NULL || meth->tag != FnDclTag || !(meth->flags & FlagMethFld))
         return 0;
     FnDclNode *fn = (FnDclNode*)meth;
+    fnSigDemand(fn);    // a generic method of an instance may not have its receiver yet (fnbody.h)
     // An include file declares such a method 'extern', with no body: it is one
     // function, defined in one place
     if ((fn->value == NULL && !(fn->flags & FlagExtern)) || fn->vtype == NULL || fn->vtype->tag != FnSigTag)
@@ -708,6 +709,7 @@ int structTakesSelfByValue(INode *meth) {
     if (meth == NULL || meth->tag != FnDclTag || !(meth->flags & FlagMethFld))
         return 0;
     FnDclNode *fn = (FnDclNode*)meth;
+    fnSigDemand(fn);
     if (fn->value == NULL || fn->vtype == NULL || fn->vtype->tag != FnSigTag)
         return 0;
     Nodes *parms = ((FnSigNode*)fn->vtype)->parms;
@@ -2214,10 +2216,12 @@ static int structLendReceiverClass(INode *dcl) {
     }
     if (dcl->tag != FnDclTag)
         return 0;
-    INode *sig = ((FnDclNode*)dcl)->vtype;
+    // A generic method an instance copied without its signature has the template's receiver
+    // permission, which no type argument changes: read there, the signature not filled (fnbody.h)
+    INode *sig = fnSigPeek((FnDclNode*)dcl)->vtype;
     if (sig == NULL || sig->tag != FnSigTag || ((FnSigNode*)sig)->parms->used == 0)
         return 0;
-    INode *selftype = ((VarDclNode*)nodesGet(((FnSigNode*)sig)->parms, 0))->vtype;
+    INode *selftype =((VarDclNode*)nodesGet(((FnSigNode*)sig)->parms, 0))->vtype;
     if (selftype == NULL || (selftype->tag != RefTag && selftype->tag != ArrayRefTag))
         return 0;
     return structLendClassOfPerm(((RefNode*)selftype)->perm);
@@ -3222,6 +3226,7 @@ static GcTraceState structGcTraceElements(StructNode *node, INode **elem, char *
     if (meth == NULL || meth->tag != FnDclTag || !(meth->flags & FlagMethFld))
         TRACE_FAIL("it declares GcTraceElements, so it declares a method 'fn gcTraceElements(self: &mut) I' giving a cursor over writable references to the values it holds, and it declares none");
     FnDclNode *fn = (FnDclNode*)meth;
+    fnSigDemand(fn);
     FnSigNode *sig = fn->vtype ? (FnSigNode*)itypeGetTypeDcl(fn->vtype) : NULL;
     if (sig == NULL || sig->tag != FnSigTag)
         TRACE_FAIL("its 'gcTraceElements' is not checked yet");
