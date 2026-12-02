@@ -47,6 +47,10 @@ int fnBodyMayWait(StructNode *template, FnDclNode *oldfn);
 // needs it (fnSigFill); until then 'vtype' is NULL. Whatever reads the signature of a method
 // it did not just copy, or of a candidate of an overload name, calls fnSigDemand first.
 void fnSigFill(FnDclNode *fn);
+// The method whose signature 'fn' has, or will when filled: itself, or the template's it is copied
+// from. For what no type argument changes (the permission a receiver is taken with); not a way to
+// read a type, which is always the filled signature's
+FnDclNode *fnSigPeek(FnDclNode *fn);
 #define fnSigDemand(fn) do { if ((fn)->sigdeferred) fnSigFill(fn); } while (0)
 
 // Capture what a clone will need to make a body later: the declarations mapped from

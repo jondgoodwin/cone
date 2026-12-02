@@ -2216,10 +2216,12 @@ static int structLendReceiverClass(INode *dcl) {
     }
     if (dcl->tag != FnDclTag)
         return 0;
-    INode *sig = ((FnDclNode*)dcl)->vtype;
+    // A generic method an instance copied without its signature has the template's receiver
+    // permission, which no type argument changes: read there, the signature not filled (fnbody.h)
+    INode *sig = fnSigPeek((FnDclNode*)dcl)->vtype;
     if (sig == NULL || sig->tag != FnSigTag || ((FnSigNode*)sig)->parms->used == 0)
         return 0;
-    INode *selftype = ((VarDclNode*)nodesGet(((FnSigNode*)sig)->parms, 0))->vtype;
+    INode *selftype =((VarDclNode*)nodesGet(((FnSigNode*)sig)->parms, 0))->vtype;
     if (selftype == NULL || (selftype->tag != RefTag && selftype->tag != ArrayRefTag))
         return 0;
     return structLendClassOfPerm(((RefNode*)selftype)->perm);

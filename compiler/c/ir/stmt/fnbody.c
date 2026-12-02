@@ -221,6 +221,12 @@ void fnBodyNoteCheckable(FnDclNode *fn, int sigfailed) {
     fn->later->globals = reshapeGlobalCount();
 }
 
+FnDclNode *fnSigPeek(FnDclNode *fn) {
+    while (fn->sigdeferred && fn->later->sigfrom != NULL)
+        fn = fn->later->sigfrom;
+    return fn;
+}
+
 void fnSigFill(FnDclNode *fn) {
     if (!fn->sigdeferred)
         return;
