@@ -40,6 +40,15 @@ extern int fnBodyFlowing;
 // May this method of a generic type's template wait, in an instance, for a use?
 int fnBodyMayWait(StructNode *template, FnDclNode *oldfn);
 
+// A generic method of an instance (or a trait's generic default copied into a type) is
+// copied as a shell, with no signature: its type parameters are shared with the template's, and
+// its 'value' and 'where' still point at the template's ('where' only says it has one). Its
+// signature (vtype, where) is cloned under the instance's substitution when something first
+// needs it (fnSigFill); until then 'vtype' is NULL. Whatever reads the signature of a method
+// it did not just copy, or of a candidate of an overload name, calls fnSigDemand first.
+void fnSigFill(FnDclNode *fn);
+#define fnSigDemand(fn) do { if ((fn)->sigdeferred) fnSigFill(fn); } while (0)
+
 // Capture what a clone will need to make a body later: the declarations mapped from
 // 'mapfrom' on. An instance's is every member of it, once all are (cloneStructNode)
 FnBodyContext *fnBodyContextNew(CloneState *cstate, uint32_t mapfrom);

@@ -1516,6 +1516,9 @@ void fnCallDemandCandidates(INode *binding) {
         return;
     while (cnt--) {
         INode *cand = *candp++;
+        // A generic method an instance copied without its signature: a use asks for it
+        if (cand->tag == FnDclTag)
+            fnSigDemand((FnDclNode*)cand);
         INode *owner = inodeGetOwner(cand);
         if ((cand->flags & (TypeChecked | TypeChecking)) || owner == NULL
             || (owner->tag != StructTag && owner->tag != ModuleTag))
