@@ -13,6 +13,7 @@ import collections use *;
 import sync use *;
 import time use Duration, Instant;
 import thread;
+import actors;
 import iocore use SocketAddr;
 import iobuf use IoBuf, Bytes;
 import netmsg use *;
@@ -39,16 +40,31 @@ fn held(r: &LatestReader) String {
   s
 }
 
-// A handler that passes every event on, and on each Message reads the cell at
+// A walker that passes every event on, and on each Message reads the cell at
 // once and says what it held
-fn watching(r: LatestReader, evs: Sender[NetEvent], reads: Sender[String]) EventHandler {
-  eventHandler(Uni[fn(ev: NetEvent) + Sendable](fn(ev: NetEvent) [r, evs, reads] {
-    match &ev {
-      case is Message { reads.send(held(&r)); }
-      else {}
+actor Watcher {
+  pub async fn run(self, g: NetEventGen, r: LatestReader, evs: Sender[NetEvent], reads: Sender[String]) {
+    let keep = selfactor.clone();       // the walk is finished even if nothing else holds this actor
+    var src = g;
+    var more = true;
+    while more {
+      let step = await src.next();
+      match step {
+        case var Some(ev) {
+          match &ev {
+            case is Message { reads.send(held(&r)); }
+            else {}
+          }
+          evs.send(ev);
+        }
+        case is None { more = false; }
+      }
     }
-    evs.send(ev);
-  }))
+  }
+}
+
+fn watching(g: NetEventGen, r: LatestReader, evs: Sender[NetEvent], reads: Sender[String]) {
+  Watcher().run(g, r, evs, reads);
 }
 
 fn roundText(i: u32) String {
@@ -105,8 +121,9 @@ fn main() i32 {
     var r: LatestReader;
     w, r = latestCell(16usize);
     let r2 = w.reader();
-    var sp = pairSimulated(NetConfig.defaults(), LinkConfig.perfect(), LinkConfig.perfect(), 5u64,
-      channelHandler(txA), 1u32, watching(r2, txB, reads), 7u32);
+    var sp, spEvA, spEvB = pairSimulated(NetConfig.defaults(), LinkConfig.perfect(), LinkConfig.perfect(), 5u64, 1u32, 7u32);
+    pumpNetEvents(spEvA, txA);
+    watching(spEvB, r2, txB, reads);
     sp.b.bindIncoming(4u16, w);
     runRounds(&sp.a, &mut rxReads, "simulated: the handler on a Message reads this packet's value");
     expectStr(held(&r).view(), "v39", "simulated: the cell ends on the last value");
@@ -129,8 +146,10 @@ fn main() i32 {
     var r: LatestReader;
     w, r = latestCell(16usize);
     let r2 = w.reader();
-    let server = mustListen(SocketAddr.localhost(0u16), cfg, watching(r2, txS, reads));
-    let client = mustConnect(SocketAddr.localhost(server.port), cfg, channelHandler(txC));
+    let server, serverEv = mustListen(SocketAddr.localhost(0u16), cfg);
+    watching(serverEv, r2, txS, reads);
+    let client, clientEv = mustConnect(SocketAddr.localhost(server.port), cfg);
+    pumpNetEvents(clientEv, txC);
     var sConn = None[Connection];
     var cConn = None[Connection];
     var gotS = false;

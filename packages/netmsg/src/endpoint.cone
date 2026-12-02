@@ -4,8 +4,9 @@
 // the limits per address and on admissions in NetConfig's header); a
 // client's has the one connection it dialed.
 //
-//   imm server = mustListen(SocketAddr.localhost(0u16), NetConfig.defaults(), handler);
-//   imm client = mustConnect(SocketAddr.localhost(server.port), NetConfig.defaults(), handler2);
+//   let server, events = mustListen(SocketAddr.localhost(0u16), NetConfig.defaults());
+//   let client, clientEvents = mustConnect(SocketAddr.localhost(server.port), NetConfig.defaults());
+//   // 'events' is a NetEventGen: 'await events.next()' steps it
 //   ...
 //   server.endpoint.shutdown();
 //   client.endpoint.shutdown();
@@ -50,9 +51,9 @@
 // is not "running", so the program's end does not wait for it (aio's header,
 // THE PROGRAM'S END); the peers then time out as for any lost datagram.
 //
-// EVENTS reach the application through one EventHandler, a ValueSink[NetEvent]
-// shared by all the connections (see events.cone and Connection); the endpoint's
-// own Left (a dial that failed, with no connection) goes to it directly.
+// EVENTS reach the application through one stream, the NetEventGen that listen and
+// connect give with the endpoint shared by all the connections (see events.cone and Connection); the
+// endpoint's own Left (a dial that failed, with no connection) goes into it directly.
 
 // A connection an endpoint holds
 struct ConnectionSlot {
@@ -189,7 +190,7 @@ pub struct EndpointStats {
 pub actor Endpoint {
   server: bool;
   cfg: NetConfig;
-  handler: EventHandler;
+  hub: EventHub;               // the merger of the connections' events into the stream 'events' gives
   sock: UdpSocket;             // bound by 'open'; UdpSocket.none() before, and after shutdown
   group: CancelGroup;           // cancelled by shutdown: ends the receive and the timer
   timer: actors.Timer;          // a client's dialing deadline, held for the endpoint's life: 'clock' waits on it; ended by 'group' or when the dialing ends
@@ -209,12 +210,12 @@ pub actor Endpoint {
   dialing: bool;
   remote: SocketAddr;
 
-  fn init(self: &new, server: bool, cfg: NetConfig, handler: EventHandler, remote: SocketAddr, seed: u64) {
+  fn init(self: &new, server: bool, cfg: NetConfig, hub: EventHub, remote: SocketAddr, seed: u64) {
     var rng = Rng.make(seed);
     let salt = rng.next();
     let g = CancelGroup.make();
     let now = Instant.now().nanos();
-    *self = Self(server: server, cfg: cfg, handler: handler, sock: UdpSocket.none(),
+    *self = Self(server: server, cfg: cfg, hub: hub, sock: UdpSocket.none(),
       group: g, timer: actors.Timer.within(&g), inflight: 0usize,
       gate: ChallengeGate.fromOs(), slots: ConnSlots.withCapacity(if !server {1usize} else if cfg.maxClients < slotsReserved {cfg.maxClients} else {slotsReserved}), byAddr: SlotsByAddr(), byIp: AddrStates(), nextId: 1u32,
       tokens: burstSeconds * 1000i64 * i64.from(cfg.admitRate), refilled: now,
@@ -234,9 +235,9 @@ pub actor Endpoint {
   }
 
   // End every connection (each tells its peer), send what is queued, close the
-  // socket. Call it before the program ends. The sink's one 'end' follows; it can
-  // reach a sink before a connection's 'Left' when the sink is withholding credit,
-  // so treat 'end' as every connection gone.
+  // socket. Call it before the program ends. The stream's end follows the Left of
+  // every connection, which are given to a walker that is slow first: treat the end
+  // as every connection gone.
   pub async fn shutdown(self) {
     if stopped {return;}
     stopped = true;
@@ -252,9 +253,9 @@ pub actor Endpoint {
         case is None[Connection] {}
       }
     }
-    // The ValueSource contract: one 'end' to the handler, after every Left. A
-    // Connection sends none (its Left is its own end), because the handler is shared.
-    handler.end(Ending.Finished);
+    // The stream's one end, after every Left. A Connection ends none (its Left is its
+    // own end), because the stream is shared.
+    hub.finish();
     // The disconnect datagrams are in flight: wait for the socket to take them
     let limit = Instant.now() + Duration.fromMillis(flushMillis);
     while inflight > 0usize && Instant.now() < limit {
@@ -453,7 +454,7 @@ pub actor Endpoint {
         timer.stop();
         // Id 1 is no live connection: only a dial that connects makes one (with id 1,
         // in 'dial', which ends the dialing), and a server never dials
-        handler.accept(NetEvent.Left(1u32, if dialer.wasRefused() {CloseReason.Refused} else {CloseReason.NoAnswer}));
+        hub.inject(NetEvent.Left(1u32, if dialer.wasRefused() {CloseReason.Refused} else {CloseReason.NoAnswer}));
       }
     }
     self.rearm();
@@ -548,7 +549,7 @@ pub actor Endpoint {
     }
     let id = nextId;
     nextId = nextId + 1u32;
-    let conn = Connection(connUdp, id, handler, cfg, session, from,
+    let conn = Connection(connUdp, id, hub, false, cfg, session, from,
       Some[Endpoint](selfactor), sock.sender(), group.child(), LinkConfig.perfect(), 0u64);
     self.addSlot(from, id, conn, session, ip.view(), if replaced {now} else {-1i64});
     self.transmit(from, accept);
@@ -624,7 +625,7 @@ pub actor Endpoint {
     match ev {
       case is Connected {
         let id = 1u32;
-        let conn = Connection(connUdp, id, handler, cfg, dialer.sessionId(), remote,
+        let conn = Connection(connUdp, id, hub, false, cfg, dialer.sessionId(), remote,
           Some[Endpoint](selfactor), sock.sender(), group.child(), LinkConfig.perfect(), 0u64);
         let ip = ipGroup(&remote);
         self.addSlot(remote, id, conn, dialer.sessionId(), ip.view(), -1i64);
@@ -637,7 +638,7 @@ pub actor Endpoint {
         dialing = false;
         timer.stop();
         // As in 'fire': dialing was on, so id 1 is no live connection
-        handler.accept(NetEvent.Left(1u32, CloseReason.Refused));
+        hub.inject(NetEvent.Left(1u32, CloseReason.Refused));
       }
       case is Nothing {}
     }
@@ -670,18 +671,22 @@ fn requireAWorker() {
 }
 
 // The endpoint, its socket bound at 'bind' (the other end of a client's is
-// 'remote'): the error that stopped it binding, or the endpoint and the
-// address the socket got
-fn start(server: bool, bind: SocketAddr, remote: SocketAddr, cfg: NetConfig, h: EventHandler) Result[BoundEndpoint, IoError] {
+// 'remote'): the error that stopped it binding, or the endpoint, the
+// address the socket got, and the stream of the endpoint's events (one walker:
+// see events.cone; a value a thread cannot fetch from the actor later, so it
+// is made here and handed out with the endpoint)
+fn start(server: bool, bind: SocketAddr, remote: SocketAddr, cfg: NetConfig) Result[(BoundEndpoint, NetEventGen), IoError] {
   requireAWorker();
-  let ep = Endpoint(server, cfg, h, remote, freshSeed());
+  let hub = EventHub();
+  let events = eventsOf(&hub);
+  let ep = Endpoint(server, cfg, hub, remote, freshSeed());
   var tx: OneshotSender[Result[SocketAddr, IoError]];
   var rx: OneshotReceiver[Result[SocketAddr, IoError]];
   tx, rx = Oneshot[Result[SocketAddr, IoError]].make();
   ep.open(bind, tx);
-  let Some(answer) = rx.recv() else {return Err[BoundEndpoint, IoError](IoError.aborted());};
+  let Some(answer) = rx.recv() else {return Err[(BoundEndpoint, NetEventGen), IoError](IoError.aborted());};
   let a = answer?;
-  Ok[BoundEndpoint, IoError](BoundEndpoint(ep, a.port(), a))
+  Ok[(BoundEndpoint, NetEventGen), IoError]((BoundEndpoint(ep, a.port(), a), events))
 }
 
 // What a client binds its UDP socket to, port 0, for a server at 'server': the
@@ -705,34 +710,27 @@ fn clientBindAddress(server: &SocketAddr) SocketAddr {
 }
 
 // Listen for clients at 'bind' (port 0 has the system choose one: 'port'
-// says which). Every client's events go to 'h'. Call 'endpoint.shutdown()'
-// before the program ends.
-pub fn listen(bind: SocketAddr, cfg: NetConfig, h: EventHandler) Result[BoundEndpoint, IoError] {
-  start(true, bind, bind, cfg, h)
+// says which). The result is the endpoint and the stream of every client's
+// events (a NetEventGen: 'let server, events = mustListen(...)'). Call
+// 'endpoint.shutdown()' before the program ends.
+pub fn listen(bind: SocketAddr, cfg: NetConfig) Result[(BoundEndpoint, NetEventGen), IoError] {
+  start(true, bind, bind, cfg)
 }
 
 // Connect to the server at 'server': the handshake runs in the background,
-// and 'h' hears Joined when it is done, or Left (NoAnswer or Refused) if it
-// fails. Call 'endpoint.shutdown()' before the program ends.
-pub fn connect(server: SocketAddr, cfg: NetConfig, h: EventHandler) Result[BoundEndpoint, IoError] {
-  start(false, clientBindAddress(&server), server, cfg, h)
+// and the stream (the second of the result) gives Joined when it is done, or
+// Left (NoAnswer or Refused) if it fails. Call 'endpoint.shutdown()' before the
+// program ends.
+pub fn connect(server: SocketAddr, cfg: NetConfig) Result[(BoundEndpoint, NetEventGen), IoError] {
+  start(false, clientBindAddress(&server), server, cfg)
 }
 
-// Like listen and connect, but a panic if the socket cannot be bound. (They do
-// not unwrap the Result: Cone moves no value out of a matched variant's
-// field.)
-pub fn mustListen(bind: SocketAddr, cfg: NetConfig, h: EventHandler) BoundEndpoint {
-  match &start(true, bind, bind, cfg, h) {
-    case let &Ok(b) { return *b; }
-    else {}
-  }
-  panic("netmsg: cannot bind the server's UDP socket")
+// Like listen and connect, but a panic if the socket cannot be bound. (The
+// stream is moved out of the result by 'expect', not copied.)
+pub fn mustListen(bind: SocketAddr, cfg: NetConfig) (BoundEndpoint, NetEventGen) {
+  start(true, bind, bind, cfg).expect("netmsg: cannot bind the server's UDP socket")
 }
 
-pub fn mustConnect(server: SocketAddr, cfg: NetConfig, h: EventHandler) BoundEndpoint {
-  match &start(false, clientBindAddress(&server), server, cfg, h) {
-    case let &Ok(b) { return *b; }
-    else {}
-  }
-  panic("netmsg: cannot bind the client's UDP socket")
+pub fn mustConnect(server: SocketAddr, cfg: NetConfig) (BoundEndpoint, NetEventGen) {
+  start(false, clientBindAddress(&server), server, cfg).expect("netmsg: cannot bind the client's UDP socket")
 }

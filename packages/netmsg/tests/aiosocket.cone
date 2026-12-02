@@ -93,7 +93,8 @@ fn flood() {
   var rxC: Receiver[NetEvent];
   txC, rxC = Channel[NetEvent].make();
   let cfg = NetConfig.defaults();
-  let server = mustListen(SocketAddr.localhost(0u16), cfg, channelHandler(txS));
+  let server, serverEv = mustListen(SocketAddr.localhost(0u16), cfg);
+  pumpNetEvents(serverEv, txS);
   var txB: OneshotSender[u32];
   var rxB: OneshotReceiver[u32];
   txB, rxB = Oneshot[u32].make();
@@ -105,7 +106,8 @@ fn flood() {
     case let Some(n) { expectUInt(u64.from(n), 1100u64, "1,100 oversized datagrams were sent"); }
     case is None[u32] { expect(false, "the blaster finished"); }
   }
-  let client = mustConnect(SocketAddr.localhost(server.port), cfg, channelHandler(txC));
+  let client, clientEv = mustConnect(SocketAddr.localhost(server.port), cfg);
+  pumpNetEvents(clientEv, txC);
   var cs = List[Connection]();
   var cc = List[Connection]();
   expectStr(next(&mut rxS, &mut cs).view(), "J", "after the flood the server still takes a client");
@@ -146,10 +148,7 @@ actor Binder {
 
 // Whether listening at 'port' gives an error (the port is taken)
 fn bindRefused(port: u16) bool {
-  var tx: Sender[NetEvent];
-  var rx: Receiver[NetEvent];
-  tx, rx = Channel[NetEvent].make();
-  let r = listen(SocketAddr.localhost(port), NetConfig.defaults(), channelHandler(tx));
+  let r = listen(SocketAddr.localhost(port), NetConfig.defaults());
   match &r {
     case let &Err(e) { true }
     else { false }
@@ -160,7 +159,8 @@ fn released() {
   var txS: Sender[NetEvent];
   var rxS: Receiver[NetEvent];
   txS, rxS = Channel[NetEvent].make();
-  let server = mustListen(SocketAddr.localhost(0u16), NetConfig.defaults(), channelHandler(txS));
+  let server, serverEv = mustListen(SocketAddr.localhost(0u16), NetConfig.defaults());
+  pumpNetEvents(serverEv, txS);
   let port = server.port;
   expect(bindRefused(port), "while the server holds its port, listening on it again is refused with an error");
   server.endpoint.shutdown();
@@ -183,8 +183,10 @@ fn many() {
     var txC: Sender[NetEvent];
     var rC: Receiver[NetEvent];
     txC, rC = Channel[NetEvent].make();
-    let server = mustListen(SocketAddr.localhost(0u16), cfg, channelHandler(txS));
-    let client = mustConnect(SocketAddr.localhost(server.port), cfg, channelHandler(txC));
+    let server, serverEv = mustListen(SocketAddr.localhost(0u16), cfg);
+    pumpNetEvents(serverEv, txS);
+    let client, clientEv = mustConnect(SocketAddr.localhost(server.port), cfg);
+    pumpNetEvents(clientEv, txC);
     servers.push(server);
     clients.push(client);
     rxS.push(rS);
@@ -216,8 +218,10 @@ fn interleaved() {
   var rxC: Receiver[NetEvent];
   txC, rxC = Channel[NetEvent].make();
   let cfg = NetConfig.defaults();
-  let server = mustListen(SocketAddr.localhost(0u16), cfg, channelHandler(txS));
-  let client = mustConnect(SocketAddr.localhost(server.port), cfg, channelHandler(txC));
+  let server, serverEv = mustListen(SocketAddr.localhost(0u16), cfg);
+  pumpNetEvents(serverEv, txS);
+  let client, clientEv = mustConnect(SocketAddr.localhost(server.port), cfg);
+  pumpNetEvents(clientEv, txC);
   var cs = List[Connection]();
   var cc = List[Connection]();
   expectStr(next(&mut rxS, &mut cs).view(), "J", "the server takes the client");
