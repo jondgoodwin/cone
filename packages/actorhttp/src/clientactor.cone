@@ -2555,7 +2555,8 @@ pub actor ClientConnActor is BodyHolder {
       return;
     }
     let room = cc.readRoom();
-    if room < args.conn.recvSize {
+    let recv = cc.recvSize();   // the configured size within what the protocol core can hold
+    if room < recv {
       reading = false;
       return;
     }
@@ -2563,8 +2564,8 @@ pub actor ClientConnActor is BodyHolder {
     // to speak, as the polled driver's idle one does, and aio takes one (recvSize) when bytes have come
     var r: Result[IoBuf, IoError] = Err[IoBuf, IoError](IoError.ofKind(IoErrorKind.Cancelled));
     match &pipe {
-      case let &Some(p) {r = await pipeRead(*p, args.conn.recvSize);}
-      else {r = await sock.readIn(args.conn.recvSize, IoLimits.within(group));}
+      case let &Some(p) {r = await pipeRead(*p, recv);}
+      else {r = await sock.readIn(recv,IoLimits.within(group));}
     }
     reading = false;
     match r {
@@ -2701,7 +2702,7 @@ pub actor ClientConnActor is BodyHolder {
         selfactor.writeOnce();
       }
     }
-    if !ex.closing && !reading && !ex.protoClosed && cc.readRoom() >= args.conn.recvSize {
+    if !ex.closing && !reading && !ex.protoClosed && cc.readRoom() >= cc.recvSize() {
       reading = true;
       selfactor.readOnce();
     }
