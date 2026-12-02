@@ -2163,7 +2163,10 @@ struct's `is Sendable` or `is Shareable` as a `promise` site where
 `itypeFieldsThreadBound` or `itypeFieldsNotShareable` (a struct's own fields and enum
 variants, not its own declaration) say the type would not have it unasked, and
 as `provable` information where they say it would; it skips generic instances,
-`trust`-covered structs and `is trust`.
+`trust`-covered structs and `is trust`. `mod name trust;` (`parseModuleDcl`, after the
+type parameters) records the file's whole text with `trustAddRange`, once the
+declaration is accepted; a folder module (`foldersym`, or a build of many files) is
+refused there (1630), since the one-file submodule is how a file asks for it.
 
 **Setups: a `let` global given a value written where it is declared** (rule 4;
 `modAddSetup`, `modSetupOrder`, `modSetupBuild`). `varDclTypeCheck` type checks a

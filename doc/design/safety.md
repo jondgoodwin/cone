@@ -120,7 +120,10 @@ struct (`struct S trust { ... }`, covering the methods written in its body).
 On a bodiless `extern` function it vouches that calling it is safe, and
 `extern trust { ... }` vouches every item of the block. It is refused (1630)
 where it has nothing to cover: a bodiless declaration that is not `extern`, a
-trait, enum or variant as a whole. A file and a module take no `trust` yet.
+trait, enum or variant as a whole. A file takes `trust` on its `mod` line (`mod name trust;`, after the name and its type
+parameters), which covers that file's text; a folder module cannot be trusted as a whole
+(1630), and each of its files that needs it opens with its own `mod name trust;` as a
+one-file submodule.
 
 **It is lexical.** The parser records the range of source text each `trust`
 covers and `trustCovers(node)` asks whether a node's text starts inside one
