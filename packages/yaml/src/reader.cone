@@ -39,14 +39,14 @@ struct Scan {
 // -------- entry --------
 
 // Read text as YAML with the standard caps: the documents it holds, or why it cannot be read.
-// The text is taken as bytes, since 'parse' checks for itself that they are UTF-8 (a '&str' is
+// The text is taken as bytes, since 'parseYaml' checks for itself that they are UTF-8 (a '&str' is
 // also accepted: it is bytes where bytes are wanted).
-pub fn parse(text: &Array[u8]) Result[YamlDocuments, YamlError] {
-  parseWith(text, &YamlOptions.standard())
+pub fn parseYaml(text: &Array[u8]) Result[YamlDocuments, YamlError] {
+  parseYamlWith(text, &YamlOptions.standard())
 }
 
 // The same, with the caps in opts
-pub fn parseWith(text: &Array[u8], opts: &YamlOptions) Result[YamlDocuments, YamlError] {
+pub fn parseYamlWith(text: &Array[u8], opts: &YamlOptions) Result[YamlDocuments, YamlError] {
   // Line breaks are made '\n' and a byte order mark dropped, so that the reader sees one kind
   // of break; offsets in an error count bytes of that text
   var src = String();
@@ -171,27 +171,30 @@ fn endLine(t: &Array[u8], r: &mut Reader) {
 // Move to the first character of the next line that holds anything but blanks and comments,
 // and answer its column; -1 at the end of the text
 fn nextContent(t: &Array[u8], r: &mut Reader) i64 {
-  while true {
+  var result = -1i64;
+  var more = true;
+  while more {
     let atStart = r.pos == 0usize || t[r.pos - 1usize] == '\n';
     var tab = false;
     while r.pos < t.len && isWs(t[r.pos]) {
       if t[r.pos] == '\t' { tab = true; }
       r.pos = r.pos + 1usize;
     }
-    if r.pos >= t.len { return -1i64; }
-    let c = t[r.pos];
-    if c == '\n' { r.pos = r.pos + 1usize; continue; }
-    if c == '#' && (r.pos == 0usize || isWs(t[r.pos - 1usize]) || t[r.pos - 1usize] == '\n') {
-      while r.pos < t.len && t[r.pos] != '\n' { r.pos = r.pos + 1usize; }
-      continue;
+    if r.pos >= t.len { more = false; }
+    else {
+      let c = t[r.pos];
+      if c == '\n' { r.pos = r.pos + 1usize; }
+      else if c == '#' && (r.pos == 0usize || isWs(t[r.pos - 1usize]) || t[r.pos - 1usize] == '\n') {
+        while r.pos < t.len && t[r.pos] != '\n' { r.pos = r.pos + 1usize; }
+      }
+      else {
+        more = false;
+        if tab && atStart { fail(r, "a tab cannot indent a line"); }
+        else { result = colOf(t, r.pos); }
+      }
     }
-    if tab && atStart {
-      fail(r, "a tab cannot indent a line");
-      return -1i64;
-    }
-    return colOf(t, r.pos);
   }
-  -1i64
+  result
 }
 
 // Whether a document marker ('---' or '...') starts at pos
@@ -415,15 +418,15 @@ fn plainBlock(t: &Array[u8], r: &mut Reader, parent: i64) String {
     var blanks = 0usize;
     var lineStart = q + 1usize;
     var s = lineStart;
-    while true {
+    var more = true;
+    while more {
       while s < t.len && isWs(t[s]) { s = s + 1usize; }
       if s < t.len && t[s] == '\n' {
         blanks = blanks + 1usize;
         lineStart = s + 1usize;
         s = lineStart;
-        continue;
       }
-      break;
+      else { more = false; }
     }
     if s >= t.len { break; }
     if t[s] == '#' { break; }
@@ -579,7 +582,8 @@ fn blockScalar(t: &Array[u8], r: &mut Reader, parent: i64) String {
     fail(r, "unexpected text after the block scalar's header");
     return String();
   }
-  // r.pos is at the end of the header's line
+  // a comment on the header's line is skipped; r.pos is then at the end of that line
+  while r.pos < t.len && t[r.pos] != '\n' { r.pos = r.pos + 1usize; }
   var indent = if explicit > 0i64 { parent + explicit } else { -1i64 };
   var lines = List[BLine]();
   var i = r.pos;
