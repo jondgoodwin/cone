@@ -217,6 +217,10 @@ void structLendView(TypeCheckState *pstate, StructNode *type, INode **objp, INod
 // 'self: &' or 'self: &Self' is the variant's.
 int structIsWholeEnumMethod(INode *meth);
 
+// Is this method of a type the copy of an 'inline' default of a trait it declares?
+// It is type checked when a call reaches it, not with the type.
+int structIsInheritedInlineDefault(StructNode *node, FnDclNode *fn);
+
 // Is this a method with a body that takes 'self' by value ('self', 'var self')?
 // An enum's such method is copied into each variant and requires nothing of it.
 int structTakesSelfByValue(INode *meth);
