@@ -3658,7 +3658,7 @@ static int pwTypeIn(INode *t, INode **set, int n) {
 // Add to 'set' the struct, array and tuple types a value of 'type' is made of: its fields, elements and
 // variants, and the pointee of any reference or pointer it holds (a superset of what it owns).
 // Primitives are left out, or every struct would hold one. Returns 1 where it cannot be told: too
-// many types, a trait or a virtual reference (anything may be behind it)
+// many types, an open trait or a virtual reference (anything may be behind it)
 static int pwClosureAdd(INode *type, INode **set, int *n) {
     type = type ? itypeGetTypeDcl(type) : NULL;
     if (type == NULL)
@@ -3702,7 +3702,9 @@ static int pwClosureAdd(INode *type, INode **set, int *n) {
     case StructTag:
     {
         StructNode *st = (StructNode *)type;
-        if (st->flags & TraitType)
+        // An enum is a closed set of variants ('derived'), each added below as a struct's fields are;
+        // only a trait with no such set may hold anything (byvalue.c, byValueOpenTrait, tests the same)
+        if ((st->flags & TraitType) && !(st->flags & EnumType))
             return 1;
         if (pwTypeIn(type, set, *n))
             return 0;
