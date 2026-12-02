@@ -3644,6 +3644,29 @@ static int pwUnseenStoreHits(INode *lval, PwUnseen *unseen);
 static uint32_t pwUnseenConts(FnCallNode *call, PwUnseen *unseen, INode ***conts);
 static uint32_t pwUnseenTypeConts(INode *type, PwUnseen *unseen, INode ***conts);
 
+// A call of another module's function handed a borrow of a 'var' global that is not that
+// module's (flowGateGlobalHanded): the function's body was checked without this global, so
+// it could not tell that what it was lent may be one, and it may store over it by name while
+// it holds a view of it. The call is asked as any call is of a borrow into a global: may it
+// write a value of this type through a global
+static void pwGlobalHanded(FnCallNode *call) {
+    INode *cont;
+    if (!flowGateGlobalHanded(call, &cont))
+        return;
+    uint32_t unsettled = shapeUnsettled;
+    int writes = reshapeCallWritesGlobal(call, cont);
+    // A body this leans on is not checked yet: the verdict waits for the walk made again at the
+    // end of type check
+    if (shapeUnsettled != unsettled && !flowWalkFinal) {
+        flowShapeRetry = 1;
+        return;
+    }
+    if (!writes)
+        return;
+    errorMsgNode((INode *)call, reshapeIsSum(cont) ? ErrorVariantReshape : ErrorShapeReshape,
+        "This call is handed a borrow of a 'var' global that another module's function may hold a view of, but that function's body was checked without this module's globals, so it does not know the global may change under it, and it (or what it calls) may store over the global by name, changing its shape (freeing what the view points at). Hand it a copy, or a local, instead.");
+}
+
 // A call is made. Each marked loan is asked whether the call could reshape the
 // collection it points into: reported at once if the borrow is handed to this very
 // call or waits in flight for the call around it; otherwise a pending conflict for
@@ -5738,6 +5761,8 @@ static PathSet *pwCall(FnCallNode *call) {
     if (pathLoans) {
         stored = pwCallStores(call, argsets, recvloan ? &recvpl : NULL);
         pwCallMoves(call, sig, recvloan ? &recvpl : NULL);
+        if (errors == errorsAtCall)
+            pwGlobalHanded(call);
         if (loanShapeCount())
             pwShapeCall(call, meth, recvloan ? &recvpl : NULL, argsets, nargs, recvloan, fnholds);
         // 'mem.finalize', whose death no call names
