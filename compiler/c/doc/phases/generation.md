@@ -109,7 +109,7 @@ them. `genlIsVoidMain` treats `cone.main` as it does `main`: a `main` returning
 nothing is generated returning `i32 0`. A `main` returning a Result is called
 through the private function type check gave its module, `-mainresult`
 (`propagateMainEntry`, `ir/exp/propagate.h`), which calls it, prints a failure's
-error: for a type meeting core's `Error`, core's `Error.reportFailure(&<Error)` (an `inline` static, so only a program that returns an error carries it) (`Error: `, `report(out)` and a newline into one record handed to conestd's `cone_mainErrorRecord`); for a type with only a `message()`, that through conestd's `cone_mainError`. It answers 1, or 0; the entry calls
+error: for a type satisfying core's `Error`, core's `Error.reportFailure(&<Error)` (an `inline` static, so only a program that returns an error carries it) (`Error: `, `report(out)` and a newline into one record handed to conestd's `cone_mainErrorRecord`); for a type with only a `message()`, that through conestd's `cone_mainError`. It answers 1, or 0; the entry calls
 that in its place and returns what it answers. A panic ends the process through
 `abort`, and a call to C's `exit` leaves it, so neither reaches the final.
 [module](../nodes/module.md), "Init and final".
@@ -267,7 +267,7 @@ answering both is what keeps the object and the include file from disagreeing:
   reference into the region (`fnIsTypeLifecycle` too; `region_traced_link`
   allocates from and traces into a package's region whose methods are all
   private and none inline), or the
-  function meets a requirement of a trait the type is (`fnIsTraitMethod`),
+  function satisfies a requirement of a trait the type is (`fnIsTraitMethod`),
   which a vtable an importer builds calls. That is asked of every trait the
   type took members from (its `traits`), so a later name of its `is` list
   counts as its first does, and so does a trait one of them is
@@ -1755,7 +1755,7 @@ attribute goes on the call that gives the inlined value (`genlFnCallInternal`), 
 is a call. Where it cannot be kept it is refused, `ErrorNoAliasAttr` (1623), never ignored: a function
 whose LLVM return is not a pointer, or an inline one whose value is not a call. The spelling is
 PROVISIONAL (Jon approved it "for now", 9 Nov). `--no-noalias` and the GPU leave it off. The region contract in core (above
-`MemRegion`) is what a user-written region must meet. Arenas, pools and `Arena.alloc` are not
+`MemRegion`) is what a user-written region must satisfy. Arenas, pools and `Arena.alloc` are not
 marked.
 
 ### A split method
@@ -2123,7 +2123,7 @@ resolution appends it, a `*u8` under a name no source spells, to the `next` of t
 `actors` traits `AsyncIterator` and `AsyncTwoWayGenerator` and of every type or
 trait whose `is` list leads to one (`StructNode.stepnext`), a generator's struct
 and a `yields` closure's among them (`actorStepParmAdd`), and of an instance that
-meets a conditional `is` that does (`cloneStructNode`), so that
+satisfies a conditional `is` that does (`cloneStructNode`), so that
 every implementer has the same signature and a call of any is a step
 (`awaitIsStepCall`). A hand-written one ignores it and never waits. Its `await`s
 are seams of the same state machine as its `yield`s: they share the state numbers,

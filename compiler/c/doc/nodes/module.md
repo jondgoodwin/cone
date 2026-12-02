@@ -640,7 +640,7 @@ the module's own.
    conforming module), so a default's body names another member bare. Done once
    per trait. Its default bodies count as expanded ones (`fnDclIsExpanded`), so
    what they name of the declaring module is marked for a library to export.
-3. **Meet each member.** A member the module has a name for is met by it: a
+3. **Satisfy each member.** A member the module has a name for is satisfied by it: a
    declaration of the module, or a name its folds brought, what it `extends`
    among them — conformance is a question of names and signatures, as a struct
    trait's is. A member it has no name for is a **missing requirement**
@@ -684,8 +684,8 @@ open.
 (`modTraitCheck`, at the start of `modTypeCheck`, once both sides have types): a
 function or an overload name for a function, one candidate with exactly the
 member's signature (`fnSigEqual`), or else the sole candidate whose signature is a
-subtype of it by a recast alone (`fnSigMeets`, as a struct's method meets a trait's:
-nodes/struct.md, "A method meets a requirement as a subtype"; a conversion is no
+subtype of it by a recast alone (`fnSigMeets`, as a struct's method satisfies a trait's:
+nodes/struct.md, "A method satisfies a requirement as a subtype"; a conversion is no
 recast, and no coercion stands in for the signature); a global
 for a global, of the member's type and permission. Each difference is
 `ErrorModTraitMismatch` at the `is`, naming the member, except a function whose
@@ -694,7 +694,7 @@ signature differs by a variant/enum held by value, which is `ErrorFnRefByValue`
 construction and is passed over, and where a difference was reported the copies
 are marked checked rather than analyzed, since their bodies were written against
 the trait's members and would report the difference again. An `extern`
-declaration meets a requirement, as an include file will declare what a
+declaration satisfies a requirement, as an include file will declare what a
 package's object defines. Visibility is not compared.
 
 **A path through a module trait is refused** (`fnCallNameResPath`): `Runner.run`
@@ -1339,7 +1339,7 @@ statement by statement, whether the text goes in whole, goes in cut to an
 
 **Beyond the exported set**, two kinds go in because an importer's compile
 reads them without naming them: a type's `final` and `clone`, which decide what dropping or copying a value
-does; and a method meeting a requirement of a trait its type is, which the
+does; and a method satisfying a requirement of a trait its type is, which the
 importer's type check asks for. The last two are exported too, public or not
 (`fnIsTypeLifecycle`, `fnIsTraitMethod`), since an importer's drop and its
 vtables call them. And **a type goes in whenever an included declaration names

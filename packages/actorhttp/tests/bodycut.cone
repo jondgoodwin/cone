@@ -31,7 +31,7 @@ import actors;
 import aio;
 import cancelgroups use CancelGroup, Cancelled;
 import stages use ChunkSink, ChunkSource, Ending;
-import actorhttp use HttpClient, Server, ServerConfig, Exchange;
+import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpResponder, HttpRequest, HttpResponse;
 
 fn certs(name: &str) Path {
   var p = String.from("../../../../../tls/tests/certs/");
@@ -130,51 +130,52 @@ fn say(what: &str, step: Option[Result[IoBuf, AnyError]]) {
 // /own and /end answer a body fed from a cut source
 // ---------------------------------------------------------------------------
 
-actor Handler {
-  ex: Exchange;
-  client: HttpClient;
-  origin: String;
+// ROW 1136: on the responder path the response is a value. /hold and /drop are streamed generators (the old 'write'
+// and 'finish'; /drop's dropped exchange is an Err at the end, which breaks the stream as a dropped one did); /done
+// is a whole response. /own and /end are cutSource as the streamed body itself, cut after 300 ms by the request's
+// group (the old proxy ran its sink walker in a group with that deadline, and the sink is gone with the API).
+async fn holdSource(hold: bool) yields fn(back: Option[IoBuf]) Result[IoBuf, AnyError] {
+  yield Ok[IoBuf, AnyError](bufOf("abc"));
+  _ = await aio.sleep(Duration.fromMillis(if hold {3000i64} else {100i64}));
+  if !hold {
+    yield Err[IoBuf, AnyError](AnyError.msg("dropped"));
+  }
+}
 
-  pub async fn run(self) {
-    let path = String.from(ex.request.path());
+actor Canceller {
+  pub async fn after(self, group: CancelGroup, ms: i64) {
+    let z = await aio.sleep(Duration.fromMillis(ms));
+    _ = group.cancel();
+  }
+}
+
+actor Handler is HttpResponder {
+  n: u64;
+  fn init(self: &new) {*self = Self(n: 0u64);}
+
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    let path = String.from(req.path());
     let p = path.view();
     if p == "/done" {
-      ex.start(ResponseHead.make(200u16), BodyLength.sized(6u64));
-      _ = await ex.write("abcdef");
-      _ = await ex.finish();
-    } else if p == "/hold" || p == "/drop" {
-      ex.start(ResponseHead.make(200u16), BodyLength.unsized());
-      let hold = p == "/hold";
-      _ = await ex.write("abc");
-      _ = await aio.sleep(Duration.fromMillis(if hold {3000i64} else {100i64}));
-      if hold {_ = await ex.finish();}
-    } else {
-      // the proxying runs in a group of its own, with a deadline: the walker's group
-      let g = CancelGroup.until(Instant.now() + Duration.fromMillis(300i64));
-      let me = selfactor;
-      let own = p == "/own";
-      actors.withGroup(&g, fn() [me, own] {me.proxy(own);});
+      return HttpResponse.bytes(200u16, String.from("abcdef"));
     }
+    if p == "/hold" || p == "/drop" {
+      return HttpResponse.stream(ResponseHead.make(200u16), Uni(holdSource(p == "/hold")));
+    }
+    let c = Canceller();
+    c.after(req.group, 300i64);
+    HttpResponse.stream(ResponseHead.make(200u16), Uni(cutSource(p == "/own")))
   }
+}
 
-  pub async fn proxy(self, own: bool) {
-    ex.start(ResponseHead.make(200u16), BodyLength.unsized());
-    let sink = ex.bodySink();
-    let r = await client.stream(Request.get(origin.view()));
-    match r {
-      case var Ok(got) {
-        var bs = got;
-        bs.body = Uni(cutSource(own));
-        bs.to(sink);
-      }
-      case let Err(e) {printStr("the proxy's own fetch failed, NO\n");}
-    }
-  }
+fn makeHandler() HttpResponder {
+  let h = Handler();
+  let r: HttpResponder = h;
+  r
 }
 
 actor Acceptor {
   server: Server;
-  h2: bool;
 
   pub async fn open(self, cfg: ServerConfig, ports: Sender[u16]) {
     let r = await actorhttp.listen(SocketAddr.localhost(0u16), cfg);
@@ -184,21 +185,6 @@ actor Acceptor {
       case let &mut Err(e) {printStr("listen failed\n"); libc.exit(1i32);}
     }
     ports.send(server.port());
-  }
-
-  pub async fn serve(self) {
-    let client = trusting(h2);
-    let origin = url(server.port(), "/done");
-    while true {
-      let n = await server.next();
-      match n {
-        case var Ok(ok) {
-          let h = Handler(ok, client.clone(), origin.clone());
-          h.run();
-        }
-        case let Err(e) {break;}
-      }
-    }
   }
 
   pub async fn stop(self) {
@@ -313,7 +299,7 @@ fn rows(h2: bool) {
   printStr(if h2 {"HTTP/2\n"} else {"HTTP/1.1\n"});
   let certFile = certs("server.pem");
   let keyFile = certs("server.key");
-  var cfg = ServerConfig.make().secure(tls.ServerConfig.make(&certFile, &keyFile));
+  var cfg = ServerConfig.make().routes(HttpRoutes.make().respond("", "/", &makeHandler)).secure(tls.ServerConfig.make(&certFile, &keyFile));
   if h2 {cfg = cfg.offerHttp2();}
   var ptx: Sender[u16];
   var prx: Receiver[u16];
@@ -321,12 +307,11 @@ fn rows(h2: bool) {
   var dtx: Sender[u64];
   var drx: Receiver[u64];
   dtx, drx = Channel[u64].make();
-  let acceptor = Acceptor(Server.none(), h2);
+  let acceptor = Acceptor(Server.none());
   acceptor.open(cfg, ptx.clone());
   let port = prx.recv() || 0u16;
   if port == 0u16 {printStr("the server did not listen\n"); libc.exit(1i32);}
   printStr("the server listens\n");
-  acceptor.serve();
   let client = trusting(h2);
 
   {

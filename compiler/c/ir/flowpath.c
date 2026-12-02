@@ -533,7 +533,8 @@ static uint32_t pathVar(VarDclNode *var) {
     pv->swapped = 0;
     pv->yielded = 0;
     pv->handed = NULL;
-    pv->tracked = pathDrops && flowDropTracked(var) && !flowMatchBound((INode *)var);
+    pv->viaparm = 0;
+    pv->tracked =pathDrops && flowDropTracked(var) && !flowMatchBound((INode *)var);
     pv->dies = pv->tracked && itypeNeedsFinal(var->vtype);
     // A holder is a local variable or a parameter whose type carries a
     // borrow: a borrowed reference, or a struct, tuple, array, 'Option' or
@@ -2248,8 +2249,34 @@ static void pwHandedNote(PathVar *pv, PathSet *held, int beyond, PathSet *holds)
 // parameter's storage, and its caller reads it through that owner
 static void pwHandedOwned(Place *pl, PathSet *holds) {
     PathVar *pv = &pathVars[pl->var];
-    if (pathLoans && pl->owned && pwIsParm(pv->var))
-        pv->handed = pathSetUnion(pv->handed, holds);
+    if (!pathLoans || !pl->owned)
+        return;
+    // A local that is a copy of such a parameter shares what the parameter shares, so a
+    // store through it is read by the caller as one through the parameter is (1044)
+    if (!pwIsParm(pv->var) && pv->viaparm)
+        pv = &pathVars[pv->viaparm];
+    else if (!pwIsParm(pv->var))
+        return;
+    pv->handed = pathSetUnion(pv->handed, holds);
+}
+
+static void pwStoreInto(uint32_t var, int from, int to, PathSet *holds);
+
+// A store of 'holds' through a shared owner ('h.p = v' for 'h: Rc[mut, H]') lands in what every
+// copy of that owner reaches, a parameter and the locals made from it ('let r = h'): each holds
+// the value stored there, as the one it was stored through does, so a change a borrow in it
+// would not survive is met by whichever is used after, or the caller reads (pwHandedOwned)
+static void pwStoreSharers(Place *pl, int from, int to, PathSet *stored) {
+    if (!pathLoans || !pl->owned)
+        return;
+    PathVar *pv = &pathVars[pl->var];
+    uint32_t root = pwIsParm(pv->var) ? pl->var : pv->viaparm;
+    if (root == 0)
+        return;
+    for (uint32_t i = 1; i < nvars; ++i) {
+        if (i != pl->var && (i == root || pathVars[i].viaparm == root))
+            pwStoreInto(i, from, to, stored);
+    }
 }
 
 // A store of a value carrying 'holds' lands where a value holding 'refholds'
@@ -3272,6 +3299,7 @@ static PathSet *pwPartsStore(INode *node, INode **parts, PathSet **argsets, uint
         }
         pwHandedOwned(&reach, others);
         pwStoreInto(target.var, from, to > 2 ? 2 : to, others);
+        pwStoreSharers(&reach, from, to > 2 ? 2 : to, others);
         if (reached)
             pwStoreMarkAdd((PwStoreMark){ reached, NULL, 0, 1, target.var, from, to > 2 ? 2 : to });
     }
@@ -5373,8 +5401,11 @@ static void pwReachWalk(PwReach *r, INode *type, INode *cont, int shared, int ow
 }
 
 // A parameter passed by value: only the borrows it holds can be what the result points into,
-// for what it owns is the callee's and ends there
-static void pwReachByValue(PwReach *r, INode *type, int depth) {
+// for what it owns is the callee's and ends there. Not what a shared owner it holds ('Rc[mut, ..]')
+// owns, which other holders of the owner keep after the call: a borrow held inside it ('Rc[mut, &uni
+// List]') is reached by those holders' names too, so what it points at is reached past a shared
+// owner ('shared'; the callee can see no other holder, so only its caller can ask for them)
+static void pwReachByValue(PwReach *r, INode *type, int depth, int shared) {
     type = itypeGetTypeDcl(type);
     if (type == NULL || depth > 6 || !pwCarries(type) || ++r->visits > PwReachVisits)
         return;
@@ -5384,26 +5415,28 @@ static void pwReachByValue(PwReach *r, INode *type, int depth) {
     case RefTag:
     case ArrayRefTag:
         if (pwIsBorrowed(type))
-            pwReachWalk(r, ((RefNode *)type)->vtexp, NULL, pwMayAliasWritten(type), 0, 0);
+            pwReachWalk(r, ((RefNode *)type)->vtexp, NULL, shared || pwMayAliasWritten(type), shared, 0);
+        else if (shared || pwMayAliasWritten(type))
+            pwReachByValue(r, ((RefNode *)type)->vtexp, depth + 1, 1);
         break;
     case VirtRefTag:
         if (pwIsBorrowed(type))
-            pwReachTrait(r, (RefNode *)type, NULL, pwMayAliasWritten(type), 0, 0);
+            pwReachTrait(r, (RefNode *)type, NULL, shared || pwMayAliasWritten(type), shared, 0);
         break;
     case ArrayTag:
-        pwReachByValue(r, arrayElemType(type), depth + 1);
+        pwReachByValue(r, arrayElemType(type), depth + 1, shared);
         break;
     case TTupleTag:
         for (nodesFor(((TupleNode *)type)->elems, cnt, nodesp))
-            pwReachByValue(r, *nodesp, depth + 1);
+            pwReachByValue(r, *nodesp, depth + 1, shared);
         break;
     case StructTag: {
         StructNode *st = (StructNode *)type;
         for (nodelistFor(&st->fields, cnt, nodesp))
-            pwReachByValue(r, ((IExpNode *)*nodesp)->vtype, depth + 1);
+            pwReachByValue(r, ((IExpNode *)*nodesp)->vtype, depth + 1, shared);
         if (st->derived) {
             for (nodesFor(st->derived, cnt, nodesp))
-                pwReachByValue(r, *nodesp, depth + 1);
+                pwReachByValue(r, *nodesp, depth + 1, shared);
         }
         break;
     }
@@ -5600,7 +5633,7 @@ static INode *pwReachParm(PwReach *r, INode *ptype, int seed) {
     if (ptype->tag == VirtRefTag && pwIsBorrowed(ptype))
         pwReachTrait(r, (RefNode *)ptype, NULL, seed, seed, 0);
     else
-        pwReachByValue(r, ptype, 0);
+        pwReachByValue(r, ptype, 0, 0);
     return NULL;
 }
 
@@ -5816,12 +5849,9 @@ static PathSet *pwReachOwned(FnCallNode *call, uint32_t argi, INode *ptype, INod
         uint32_t base = loanOf(carried->ids[i]);
         if (!pwLeavesOwners(carried->ids[i]))
             continue;
-        // Everything but an owner is only where the argument's own place is left writable. Where
-        // the lending follows the referent (a method's receiver), the referent itself is skipped
-        // below, but the collections it holds still get a loan (row 1042): a '&mut' of one of
-        // them, which the lending of the referent's own type is never asked of, may be that very
-        // collection ('l' of 'two_push(v: &Voice, l: &mut List[f32])', 'l' being 'v.pack')
-        int others = (loanLeavesWriters(base) || loanBesideWriter(base));
+        // Everything but an owner is only where the argument's own place is left writable,
+        // and the lending does not follow it
+        int others = !followed && (loanLeavesWriters(base) || loanBesideWriter(base));
         // An owner given one is given another of this loan where the place is shared: that
         // one is of the argument's first loan, a caller's where the argument is a parameter,
         // which a store by the parameter's own name is not asked of
@@ -5858,7 +5888,7 @@ static PathSet *pwReachOwned(FnCallNode *call, uint32_t argi, INode *ptype, INod
                 }
             }
         }
-        if (handed && others && !followed) {
+        if (handed && others) {
             uint32_t id = pwReachLoan(call, argi, r.handed, base, store, 1, noholder, &result);
             if (id)
                 pwReachUnseen(id, &r);
@@ -6549,6 +6579,7 @@ static void pwStore(INode **lvalp, PathSet *holds, INode **rvalp, uint32_t fligh
     holds = pwStoreEscapes(*lvalp, &pl, holds, rvalp ? *rvalp : NULL);
     pwHandedOwned(&pl, holds);
     pwStoreInto(pl.var, pwPlaceLevel(&pl), pwPlaceLevel(&pl), pwStoreTagged(&pl, holds));
+    pwStoreSharers(&pl, pwPlaceLevel(&pl), pwPlaceLevel(&pl), pwStoreTagged(&pl, holds));
 }
 
 // A compound assignment through a temporary ('x += e' is '{let tmp = &mut x; *tmp = *tmp + e}')
@@ -6775,6 +6806,7 @@ static void pwSwap(SwapNode *node) {
             int level = pwPlaceLevel(&places[i]);
             pwHandedOwned(&places[i], stored);
             pwStoreInto(places[i].var, level, level, pwStoreTagged(&places[i], stored));
+            pwStoreSharers(&places[i], level, level, pwStoreTagged(&places[i], stored));
         }
     }
     // Two holders exchange what they hold, and what each is pending on goes
@@ -6794,6 +6826,25 @@ static void pwSwap(SwapNode *node) {
 }
 
 // A variable declared: it holds what its initializer carries
+// The parameter whose shared owner ('Rc') the local 'var' is a copy of ('let r = h'), through
+// any chain of such copies: its index, else 0. What the copy reaches, the parameter reaches
+// (PathVar.viaparm)
+static uint32_t pwCopiedParm(VarDclNode *var) {
+    INode *type = var->vtype;
+    if (type == NULL || type->tag != RefTag || pwIsBorrowed(type) || !pwMayAlias(type))
+        return 0;
+    INode *value = var->value;
+    while (value && value->tag == RefCountTag)
+        value = ((RefCountNode *)value)->exp;
+    if (value == NULL || !isNameUseNode(value) || !isExpNode(value))
+        return 0;
+    INode *dcl = ((NameUseNode *)value)->dclnode;
+    if (dcl == NULL || dcl->tag != VarDclTag || (dcl->flags & FlagStatic))
+        return 0;
+    uint32_t src = pathVar((VarDclNode *)dcl);
+    return pwIsParm((VarDclNode *)dcl) ? src : pathVars[src].viaparm;
+}
+
 static void pwVarDcl(VarDclNode *var) {
     // A static's storage outlives every call, as a global's does
     if (var->flags & FlagStatic)
@@ -6822,6 +6873,7 @@ static void pwVarDcl(VarDclNode *var) {
             holds = pwStaticOnly(var->value, var->vtype, NULL, NULL, pwValue(&var->value, 1));
         pathVars[index].initing = 0;
     }
+    pathVars[index].viaparm = var->value ? pwCopiedParm(var) : 0;
     if (pathVars[index].holder)
         pathSetFacts(index, holds, NULL);
     // That temporary is no holder, but what is borrowed through it carries its
