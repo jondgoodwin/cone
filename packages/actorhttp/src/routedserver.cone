@@ -593,18 +593,14 @@ pub actor ConnActor is ExchangeHost {
       reading = false;
       return;
     }
-    let buf = match IoBuf.tryMake(args.cfg.conn.recvSize) {
-      case var Some(got) {got}
-      else {
-        // iobuf's THE RESERVE: a peer causes this buffer, so a full pool ends this connection (Overloaded, as
-        // the driver's receive does) rather than a plain IoBuf(...) panicking the whole server
-        reading = false;
-        sc.abort();
-        self.turn();
-        return;
-      }
-    };
-    let r = await sock.readIn(buf, IoLimits.within(group));
+    // A read with no buffer of ours (aio's READS WITH NO BUFFER), as the client's: a connection that waits for its
+    // peer to speak holds none (an idle keep-alive connection pinned a recvSize buffer, which the polled driver's
+    // idle one does not), and aio takes one when bytes have come.
+    // THE RESERVE (iobuf), for this buffer: this read used to be a tryMake whose refusal ended the connection
+    // Overloaded. It now WAITS FOR ROOM under aio's ROOM rule when the pool refuses the buffer, and that is
+    // accepted: an idle connection holds nothing, so its waiting cannot pin the pool, and shedding stays with the
+    // admission and body-limit paths (the buffers a request's own bytes cause), not with this read
+    let r = await sock.readIn(args.cfg.conn.recvSize, IoLimits.within(group));
     reading = false;
     match r {
       case let Ok(b) {
