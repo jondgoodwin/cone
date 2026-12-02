@@ -1055,6 +1055,17 @@ int reshapeDeath(INode *type, INode *cont, INode *owner, int local, int globalvi
     return shapeEachDeath(type, reshapeDeathAsk, &dying);
 }
 
+int reshapeDeathOne(ShapeDeath *death, INode *cont, INode *owner, int local, int globalview, ReshapeVerdict *verdict) {
+    ReshapeDying dying = { cont, owner, local, globalview, 0, verdict };
+    verdict->why = ReshapeNot;
+    verdict->callee = NULL;
+    return reshapeDeathAsk(death, &dying);
+}
+
+int reshapeDeathOwn(ShapeDeath *death) {
+    return death->kind == DeathFinal && (!siVisible(death->final) || shapeParamReshapes(death->final, 0));
+}
+
 int reshapeHook(INode *reftype, int copy, INode *cont, int globalview, ReshapeVerdict *verdict) {
     ReshapeDying dying = { cont, NULL, 0, globalview, 1, verdict };
     verdict->why = ReshapeNot;

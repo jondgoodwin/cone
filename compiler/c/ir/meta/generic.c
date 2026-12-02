@@ -4499,10 +4499,9 @@ int genericAliasExpand(TypeCheckState *pstate, FnCallNode **nodep) {
     FnCallNode *node = *nodep;
     if (!(node->flags & FlagIndex) || node->methfld != NULL || !isNameUseNode(node->objfn))
         return 0;
-    INode *dcl = ((NameUseNode*)node->objfn)->dclnode;
-    if (dcl == NULL || dcl->tag != AliasDclTag || ((AliasDclNode*)dcl)->genericinfo == NULL)
+    AliasDclNode *alias = aliasDclGeneric(((NameUseNode*)node->objfn)->dclnode);
+    if (alias == NULL)
         return 0;
-    AliasDclNode *alias = (AliasDclNode*)dcl;
     GenericInfo *info = alias->genericinfo;
     uint32_t expected = info->parms->used;
     uint32_t given = node->args ? node->args->used : 0;

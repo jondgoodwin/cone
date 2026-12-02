@@ -20,7 +20,7 @@ import iobuf use IoBuf;
 import http use *;
 import actors;
 import aio;
-import actorhttp use Server, ServerConfig, Exchange, HttpRoutes, HttpHandler;
+import actorhttp use Server, ServerConfig, HttpRoutes, HttpResponder, HttpRequest, HttpResponse;
 
 let holding: Atomic[u64];       // handlers holding a request
 
@@ -33,21 +33,21 @@ fn yes(b: bool) &str {if b {"yes"} else {"NO"}}
 fn say(s: &str, n: u64) {printStr(s); printStr(" "); printUInt(n); printStr("\n");}
 
 // Holds its request while it awaits a "backend" (a 5 s sleep), then answers
-actor Backend is HttpHandler {
+actor Backend is HttpResponder {
   n: u64;
 
   fn init(self: &new) {*self = Self(n: 0u64);}
 
-  pub async fn handle(self, var ex: Exchange) {
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
     holding.add(1u64);
     _ = await aio.sleep(Duration.fromSeconds(5i64));
-    ex.text(200u16, "late");
+    HttpResponse.bytes(200u16, String.from("late"))
   }
 }
 
-fn makeBackend() HttpHandler {
+fn makeBackend() HttpResponder {
   let h = Backend();
-  let r: HttpHandler = h;
+  let r: HttpResponder = h;
   r
 }
 
@@ -109,7 +109,7 @@ fn main() i32 {
   var ptx: Sender[u16];
   var prx: Receiver[u16];
   ptx, prx = Channel[u16].make();
-  let cfg = ServerConfig.make().routes(HttpRoutes.make().handle("", "/backend", &makeBackend))
+  let cfg = ServerConfig.make().routes(HttpRoutes.make().respond("", "/backend", &makeBackend))
     .shutdownWithin(Duration.fromMillis(300i64));
   let acceptor = Acceptor(Server.none());
   acceptor.open(cfg, ptx.clone());

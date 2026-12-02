@@ -508,7 +508,7 @@ wrongly in the ordinary way keeps the fold's codes: a name `T` lacks is
 
 A generic's constraints take seven codes. Two are what a clause refuses at an
 instance, and their remedies differ in whose code changes: `ErrorWhereUnmet` is
-an instance of a generic function or type whose arguments do not meet a
+an instance of a generic function or type whose arguments do not satisfy a
 requirement, reported where the program asks for it, whose remedy is the
 argument; `ErrorWhereAbsent` is a method or function an instance of a generic
 type does not have, its `where` clause unmet there, whose remedy is not to call
@@ -555,7 +555,7 @@ move the choice into a `where` clause.
 
 A trait's associated type, `type Cursor: Iterator[T];`, takes two codes of its
 own, each a form not built: `ErrorAssocUnsaid`, the trait named where no type
-meeting it says what its associated types are — a virtual reference to it,
+satisfying it says what its associated types are — a virtual reference to it,
 borrowed or owning (`&<Iterable[i64]`, `Uni[Iterable[i64]]`) — reported at the
 trait's instance; and `ErrorAssocEquality`, one fixed by name in a constraint
 (`C: Iterable[i64, Cursor = u8]`, Rust's equality constraint), reported by the
@@ -745,7 +745,7 @@ from, and is written as the trait or `&<Trait`: a matched value, an owner, or a 
 plain reference `&Trait` is `ErrorPatTraitBind`. Where the matched value is not an enum (a virtual
 reference to an open trait, a tagged trait), a trait named as a pattern is `ErrorPatTrait`: only a
 closed family can say which of its values comply, and a test of one trait value against another trait
-is not built. A downcast of a virtual reference to an open trait names a concrete type that meets the
+is not built. A downcast of a virtual reference to an open trait names a concrete type that satisfies the
 trait; one that does not, or a type that is no struct (`n is i64`), is `ErrorInvType` with a message
 saying the value is never one, not that a tag is missing ([cast](../nodes/cast.md), "`castIsTypeCheck`").
 
@@ -837,7 +837,7 @@ a C-named function's reference given where a callable `&<fn` is wanted, and `@c`
 written on a callable are all `ErrorFnRefConv`; the message says which side is which.
 A callable given where a signature is wanted whose parameter or result, held by value,
 is not one layout with the wanted one's (a variant for its enum, or the reverse) is
-`ErrorFnRefByValue`, on every route a callable meets a signature by (`fnSigMeets`'
+`ErrorFnRefByValue`, on every route a callable satisfies a signature by (`fnSigMeets`'
 cause, `fnSigLayoutDiff`): a function reference, a callable `&<fn`, an owner `Uni[fn(sig)]`,
 a generic's `fn(sig)` constraint, a trait's method (a virtual reference, a generic
 bound, `is`) and a module trait's function. The message names the position and both
@@ -981,7 +981,7 @@ make. The `from` that converts is an `overload from` or a plain method named `fr
 generic one too), and `ErrorQuesConvert` says so, except where the destination has a `from`
 and the error is bound to its thread: then it says the error is not Sendable, and why
 (AnyError's `from` takes only Sendable errors). A `main` returning a Result prints its
-error through core's `Error` where the type meets it, else with its `report()` where that
+error through core's `Error` where the type satisfies it, else with its `report()` where that
 gives text; a type with neither is `ErrorMainResult`, at the return type (`propagateMainResult`).
 
 A `try` block adds two (`propagateTryFinish`, `propagateTrySite`): one wanted as no Result
@@ -1189,7 +1189,7 @@ method the trait requires over the whole enum (`self: &Two`). Such a method has 
 (`structIsWholeEnumMethod`), so `structMapVtableImpl` finds none and the conversion fails; `fnSigVrefWholeEnumRefusal`
 (reached from `fnSigConvRefusal`, so at an argument, an initializer, a `return` and any other refused coercion) names
 the method and says `self: &` makes the variants comply. The rule of what complies is unchanged; only the message is. A requirement with no slot (a private one, or a
-default `structMakeVtable` passes by) is met by a whole-enum method, so it is skipped, and a conversion refused for
+default `structMakeVtable` passes by) is satisfied by a whole-enum method, so it is skipped, and a conversion refused for
 another reason keeps that reason's message. `fnSigRefusalMsg` reports it at the user's own line, where the outermost
 instantiation began: inside `AnyError.from` or `?` the fix is the caller's, not the library body's.
 
@@ -1197,7 +1197,7 @@ instantiation began: inside `AnyError.from` or `?` the fix is the caller's, not 
 or outside. A constant belongs to the type (Jon, 22 Sep: a name folds on a type, not on a field), so the lookup of a member
 of a value (`fnCallLowerMethodOn`) refuses the `ConstDclTag` it finds, and for a value of an enum's variant the
 one the enum declares, and names the form that works, `Vec3.zero`. `ErrorConstPlace` (1621) is a `const` read in the
-braces of a trait, where it would be a requirement each implementer meets (`parseStructItems`); it is read in full and not added to the type, so the rest of the file is checked.
+braces of a trait, where it would be a requirement each implementer satisfies (`parseStructItems`); it is read in full and not added to the type, so the rest of the file is checked.
 A `const` with no value is `ErrorNoInit`, one with no name `ErrorNoIdent`, a name the type already has `ErrorDupName`,
 and a value that is no constant expression `ErrorNotLit`, as at module level.
 

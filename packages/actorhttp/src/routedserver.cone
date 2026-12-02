@@ -589,7 +589,9 @@ pub actor ConnActor is ExchangeHost {
     // a read fills its buffer, so one is made only when the protocol has credit for a whole recvSize (as the
     // driver does): a smaller read could bring more than the credit, and the protocol panics at that
     // (found by the pipelining test, S7)
-    if room < args.cfg.conn.recvSize {
+    // (recvSize() is the configured size within what the protocol core can hold, else no credit would ever do)
+    let recv = sc.recvSize();
+    if room < recv {
       reading = false;
       return;
     }
@@ -600,7 +602,7 @@ pub actor ConnActor is ExchangeHost {
     // Overloaded. It now WAITS FOR ROOM under aio's ROOM rule when the pool refuses the buffer, and that is
     // accepted: an idle connection holds nothing, so its waiting cannot pin the pool, and shedding stays with the
     // admission and body-limit paths (the buffers a request's own bytes cause), not with this read
-    let r = await sock.readIn(args.cfg.conn.recvSize, IoLimits.within(group));
+    let r = await sock.readIn(recv,IoLimits.within(group));
     reading = false;
     match r {
       case let Ok(b) {
@@ -697,7 +699,7 @@ pub actor ConnActor is ExchangeHost {
         hx.drainHeld(&mut sc);
       }
     }
-    if !closing && !reading && sc.readRoom() >= args.cfg.conn.recvSize {
+    if !closing && !reading && sc.readRoom() >= sc.recvSize() {
       reading = true;
       selfactor.readOnce();
     }
@@ -739,8 +741,26 @@ pub actor ConnActor is ExchangeHost {
             _ = sc.fill(Instant.now());
             sc.abort();
           }
-          self.poke();
+          let started = self.poke();
           going = next == walkAgain;
+          // A write this piece started: the walk gives the connection a turn before it steps again, so a write's
+          // end, a failed write, an HTTP/2 reset or a read that saw the peer leave is handled before the generator
+          // (which may never await) is stepped on. One turn per write, none per piece (row 1134)
+          #if #defined("MUT_NO_WRITE_TURN") {} #else {
+            if going && started {
+              let me = selfactor;
+              let grp = group;
+              _ = await actors.Awaitable[bool].make(
+                fn(rp: actors.ReplyOf[bool]) [me, grp] {
+                  // (what 'withGroup' runs moves nothing out of what it captures, so the reply passes through a Mutex)
+                  let box = Arc[Mutex, Option[actors.ReplyOf[bool]]](Some[actors.ReplyOf[bool]](rp));
+                  actors.withGroup(&grp, fn() [me, box] {
+                    let slot = &mut *box;
+                    me.xTurned(slot.take().unwrap());
+                  });
+                });
+            }
+          }
           if next == walkWait {
             // MUTANT: stepped again before the protocol took the piece, the watermark ignored
             #if #defined("MUT_NO_ROOM_WAIT") {going = true;} #else {
@@ -760,10 +780,17 @@ pub actor ConnActor is ExchangeHost {
     hx.xRoom(stream, rid, rp);
   }
 
+  // The walk's turn after a write it started (xWalk): sent in the connection's group, so it runs after what is
+  // already in the mailbox
+  pub async fn xTurned(self, rp: actors.ReplyOf[bool]) {
+    rp.answer(true);
+  }
+
   // A walk has queued something. While a write is out, its end turns the connection and takes it; else it is written
   // now, or, with nothing for the wire, the connection turns
-  fn poke(self) {
-    if ended || writing {return;}
+  // (true when it started a write)
+  fn poke(self) bool {
+    if ended || writing {return false;}
     let now = Instant.now();
     let n = sc.fill(now);
     let me = selfactor;
@@ -772,10 +799,12 @@ pub actor ConnActor is ExchangeHost {
       writeBy = now + args.cfg.conn.protocol.bodyTimeout;
       actors.withGroup(&group, fn() [me] {me.writeOnce();});
       self.setTimer();
+      return true;
     } else if !poked {
       poked = true;
       actors.withGroup(&group, fn() [me] {me.walkTurn();});
     }
+    false
   }
 
   pub async fn walkTurn(self) {
