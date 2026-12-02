@@ -27,7 +27,8 @@ fn kindName(k: MarkupNoteKind) &str {
   }
 }
 
-fn esc(out: &mut String, s: &str) {
+fn esc(s: &str) String {
+  var out = String();
   let b: &Array[u8] = s;
   let hx: &Array[u8] = "0123456789ABCDEF";
   var i = 0usize;
@@ -41,46 +42,62 @@ fn esc(out: &mut String, s: &str) {
     else { out.appendByte(c); }
     i = i + 1usize;
   }
+  out
 }
 
-fn indent(out: &mut String, depth: usize) {
+fn spaces(depth: usize) String {
+  var out = String();
   var k = 0usize;
   while k < depth * 2usize { out.appendByte(' '); k = k + 1usize; }
+  out
 }
 
-fn dumpNode(out: &mut String, n: &MarkupNode, depth: usize) {
-  indent(out, depth);
+fn leaf(tag: &str, s: &str) String {
+  var out = String();
+  let e = esc(s);
+  out.append(tag);
+  out.append("[");
+  out.append(e.view());
+  out.append("]\n");
+  out
+}
+
+fn dumpNode(n: &MarkupNode, depth: usize) String {
+  var out = spaces(depth);
   match n {
-    case let Text(s) { out.append("T["); esc(out, s.view()); out.append("]\n"); }
-    case let Comment(s) { out.append("C["); esc(out, s.view()); out.append("]\n"); }
-    case let Doctype(s) { out.append("D["); esc(out, s.view()); out.append("]\n"); }
-    case let Instruction(s) { out.append("I["); esc(out, s.view()); out.append("]\n"); }
+    case let Text(s) { let t = leaf("T", s.view()); out.append(t.view()); }
+    case let Comment(s) { let t = leaf("C", s.view()); out.append(t.view()); }
+    case let Doctype(s) { let t = leaf("D", s.view()); out.append(t.view()); }
+    case let Instruction(s) { let t = leaf("I", s.view()); out.append(t.view()); }
     case let Element(e) {
       out.append("<");
       out.append(e.name.view());
       var a = 0usize;
       while a < e.attrs.len() {
+        let ev = esc(e.attrs[a].value.view());
         out.append(" ");
         out.append(e.attrs[a].name.view());
         out.append("=[");
-        esc(out, e.attrs[a].value.view());
+        out.append(ev.view());
         out.append("]");
         a = a + 1usize;
       }
       out.append(">\n");
       var c = 0usize;
       while c < e.children.len() {
-        dumpNode(out, &e.children[c], depth + 1usize);
+        let sub = dumpNode(&e.children[c], depth + 1usize);
+        out.append(sub.view());
         c = c + 1usize;
       }
     }
   }
+  out
 }
 
 fn dumpDoc(doc: &MarkupDocument) String {
   var out = String();
   var i = 0usize;
-  while i < doc.nodes.len() { dumpNode(&mut out, &doc.nodes[i], 0usize); i = i + 1usize; }
+  while i < doc.nodes.len() { let t = dumpNode(&doc.nodes[i], 0usize); out.append(t.view()); i = i + 1usize; }
   i = 0usize;
   while i < doc.notes.len() {
     let nt = &doc.notes[i];
@@ -90,7 +107,7 @@ fn dumpDoc(doc: &MarkupDocument) String {
     out.appendUInt(u64.from(nt.line));
     out.append(":");
     out.appendUInt(u64.from(nt.column));
-    if nt.detail.len() > 0usize { out.append(" "); esc(&mut out, nt.detail.view()); }
+    if nt.detail.len() > 0usize { let d = esc(nt.detail.view()); out.append(" "); out.append(d.view()); }
     out.append("\n");
     i = i + 1usize;
   }
@@ -187,7 +204,7 @@ fn main() i32 {
   html("end same name", "<b><b>x</b>y</b>", "<b>\n  <b>\n    T[x]\n  T[y]\n");
   html("end tag attrs", "<b>x</b class=q>", "<b>\n  T[x]\n");
   html("end tag truncated", "<b>x</b", "<b>\n  T[x]\n! Unterminated 1:5 end tag\n");
-  html("multi line", "<div>\n  <b>x</div>", "<div>\n  T[~0A  ]\n  <b>\n    T[x]\n! Unclosed 2:8 b\n");
+  html("multi line", "<div>\n  <b>x</div>", "<div>\n  T[~0A  ]\n  <b>\n    T[x]\n! Unclosed 2:7 b\n");
 
   // ---- optional end tags, Html mode ----
   html("p p", "<p>a<p>b", "<p>\n  T[a]\n<p>\n  T[b]\n");
@@ -214,7 +231,7 @@ fn main() i32 {
   html("b not optional", "<b>a<b>b", "<b>\n  T[a]\n  <b>\n    T[b]\n! Unclosed 1:9 b\n! Unclosed 1:9 b\n");
 
   // ---- stray '<', unterminated, names ----
-  html("stray lt", "<p>a < b</p>", "<p>\n  T[a < b]\n! StrayLessThan 1:5\n");
+  html("stray lt", "<p>a < b</p>", "<p>\n  T[a < b]\n! StrayLessThan 1:6\n");
   html("lt at eof", "<p>x<", "<p>\n  T[x<]\n! StrayLessThan 1:5\n");
   html("lt digit", "<p>1<2</p>", "<p>\n  T[1<2]\n! StrayLessThan 1:5\n");
   html("end tag no name", "<p>a</ b</p>", "<p>\n  T[a</ b]\n! StrayLessThan 1:5\n");
