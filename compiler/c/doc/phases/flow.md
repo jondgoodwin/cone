@@ -948,7 +948,14 @@ did; a store through it reaches what the root variable holds (`pwShapeStore`);
 a method called on it has no receiver that is the only name (`pwShapeCall`); the
 loan's roots include what the root variable borrows (`loanRootsNote`); and a
 loan of it excludes no writer (`pwHeldExcluding`). It changes no loan's kind and
-no freezing. A borrow made through a lock (`g`, `&mut *shared`) is not such a way: no
+no freezing. A loan read through such a place that a view holds is one whose roots reach
+past the locals (`loanShapeRoots`: `rootsext`, as for an owned, far or global place), so a store
+through any other holder of the `Rc` asks it (`let r = &**o; let v = &(*r)[0]; **o2 = ..`).
+An `Rc[mut, ..]` handed *by value* to a call is walked for the borrows it holds, as shared
+(`pwReachByValue`, `shared`): the callee sees no other holder, so only the caller's loan of
+what the result or another argument now views can say so (`put(o, &mut out)`, `get(o)`, for
+`Rc[mut, &uni List]` and `Rc[mut, &mut List]`). A plain `Rc[mut, List]` by value holds no
+borrow and is not walked. A borrow made through a lock (`g`, `&mut *shared`) is not such a way: no
 other holder reaches the value while the lock is held. A view through `&mut *shared`'s guard is
 still one read through a `mut` borrow of the reference (`refway`, under "A reference variable lent
 writably"), so it is marked, and a call handed some other writable `List` is refused under it,
