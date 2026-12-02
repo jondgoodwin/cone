@@ -10,8 +10,7 @@
 // Checked, for the cut generator: the four are let go (finalized) in well under a second, and the plain request is
 // answered 200 at once; for the plain sleep: the four are not let go at 300 ms, the plain request is refused 503, and
 // once the sleeps are over the four are let go and a plain request is answered 200.
-// Mutant, making the first group of rows say NO: MUT_WALK_NO_GROUP (serverexchanges: the walk is sent outside the
-// request's cancel group, so what the generator awaits is never cancelled).
+// Mutant, making the /cut rows say NO: MUT_CUT_PLAIN (holdCut sleeps with a plain aio.sleep, as holdPlain does).
 
 mod holdslot;
 
@@ -66,7 +65,11 @@ fn textPiece(s: &str) IoBuf {
 // A piece, then a wait that a cancel cuts
 async fn holdCut(told: Told) yields fn(back: Option[IoBuf]) PieceItem {
   yield Ok[IoBuf, AnyError](textPiece("abc"));
-  _ = await actors.orCancelledOp(aio.sleep(Duration.fromMillis(wait)));
+  #if #defined("MUT_CUT_PLAIN") {
+    _ = await aio.sleep(Duration.fromMillis(wait));
+  } #else {
+    _ = await actors.orCancelledOp(aio.sleep(Duration.fromMillis(wait)));
+  }
 }
 
 // A piece, then a plain sleep
