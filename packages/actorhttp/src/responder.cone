@@ -197,6 +197,7 @@ enum HttpBody {
   struct Empty {}
   struct Bytes {data: String;}
   struct Streamed {pieces: Option[PieceGen];}
+  struct Sized {length: u64; pieces: Option[PieceGen];}
 }
 
 // A response: its head (status 200 to 599; the framing fields are the core's to write) and its body: none, whole, or a
@@ -239,6 +240,16 @@ pub struct HttpResponse is Move {
   pub fn stream(head: ResponseHead, pieces: PieceGen, file: &Array[u8] = srcFile(), line: u32 = srcLine()) HttpResponse {
     checkResponseHead(&head, file, line);
     let body: HttpBody = HttpBody.Streamed(Some[PieceGen](pieces));
+    HttpResponse(head, body)
+  }
+
+  // 'stream' with a declared length: the connection sends it as the Content-Length (on HTTP/1.1 too, which then does
+  // not go chunked) and counts the bytes it walks. The length is a promise the body keeps exactly: a piece that would
+  // pass it is not sent, not even the part that fits, and the generator's end before it is reached, are both a broken
+  // body, as an Err is (the package's header, A STREAMED RESPONSE BODY, THE END). A proxy may pass a back end's length on
+  pub fn sized(head: ResponseHead, length: u64, pieces: PieceGen, file: &Array[u8] = srcFile(), line: u32 = srcLine()) HttpResponse {
+    checkResponseHead(&head, file, line);
+    let body: HttpBody = HttpBody.Sized(length, Some[PieceGen](pieces));
     HttpResponse(head, body)
   }
 }

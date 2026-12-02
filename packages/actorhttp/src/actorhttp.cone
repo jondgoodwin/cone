@@ -114,6 +114,7 @@
 //   await req.body.all(limit)                                       Result[String, BodyError]
 //   HttpResponse.empty(status)  HttpResponse.bytes(status, data)  HttpResponse.of(head, data)  resp.head
 //   HttpResponse.stream(head, pieces)  a body walked by the connection (A STREAMED RESPONSE BODY)
+//   HttpResponse.sized(head, length, pieces)  the same with a declared Content-Length, kept exactly (THE END)
 //   await server.nextRequest()                  Result[HttpQueuedRequest, ServerError] (.request, .reply)
 //   reply.answer(response)                      an HttpReply, once
 //                                               (A HANDLER THAT RETURNS ITS RESPONSE)
@@ -540,6 +541,11 @@
 //     step that answers once the request's group is cut (cancelled, or its deadline passed), breaks the framing: HTTP/2
 //     and 3 reset the stream (INTERNAL_ERROR), HTTP/1.1 closes with no last chunk. The status never changes. (An
 //     HTTP/1.0 client's body ends with the close, so it cannot tell a broken one.)
+//     'HttpResponse.sized(head, length, pieces)' declares the body's length: it goes as the Content-Length on every
+//     protocol (HTTP/1.1 does not go chunked) and the walk counts the bytes. A piece that would pass the length is not
+//     sent, not even the part that fits, and the generator's end before the length is reached, are both a broken body
+//     as an Err is. An exact body finishes as above. A HEAD, a 204, a 304 and a length of 0 never walk the generator.
+//     A proxy may pass a back end's Content-Length on: 'sized(head, len, body)'.
 //   - THE CLIENT LEAVING, or anything else that ends the request, cancels 'req.group', which the walk runs in: what a
 //     step awaits is sent in that group, and ENDS ITS WAIT when it is cancelled (an I/O operation, a stages stage or an
 //     HttpClient's stream does; a source of the program's own does it with 'actors.orCancelledOp'). The generator is
