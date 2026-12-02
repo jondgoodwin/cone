@@ -131,6 +131,7 @@ void keywordInit() {
     keyAdd("@initpure", InitPureToken);
     keyAdd("@heldwrites", HeldWritesToken);
     keyAdd("@noalias", NoAliasAttrToken);
+    keyAdd("@needstrust", NeedsTrustToken);
     keyAdd("@intrinsic", IntrinsicAttrToken);
     keyAdd("@threadlocal", ThreadLocalToken);
     keyAdd("@workgroup", WorkgroupToken);
