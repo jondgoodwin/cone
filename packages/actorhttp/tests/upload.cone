@@ -42,7 +42,7 @@ import httpclient use Request, Response;
 import tls;
 import actors;
 import aio use IoLimits;
-import actorhttp use HttpClient, Server, ServerConfig, Exchange, FetchError;
+import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpResponder, HttpRequest, HttpResponse, FetchError;
 import stages use ChunkSink, ChunkSource, Ending, ChunkWindow, sinkStream;
 import cancelgroups use Cancelled;
 
@@ -275,18 +275,31 @@ actor Gen is ChunkSource {
 // The server: /sink, /r307, /r302 (POSTs, read whole), /get
 // ---------------------------------------------------------------------------
 
-actor Handler {
-  ex: Exchange;
-
-  pub async fn run(self) {
-    let path = String.from(ex.request.path());
-    let p = path.view();
-    let body = ex.request.body.view();
-    if p == "/get" {
+actor Handler is HttpResponder {
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    let path = String.from(req.path());
+    if path.view() == "/get" {
       tally.srvGet.add(1u64);
-      ex.respond(ResponseHead.make(200u16), String.from("got"));
-      return;
+      return HttpResponse.bytes(200u16, String.from("got"));
     }
+    // a declared length past the limit is refused at once, the body untouched
+    {
+      let cl = req.header("Content-Length");
+      var n = 0u64;
+      var j = 0usize;
+      while j < cl.len() {
+        n = n * 10u64 + (u64.from(cl[j]) - 48u64);
+        j = j + 1usize;
+      }
+      if n > 16777216u64 {return HttpResponse.bytes(413u16, String.from("the request body is too large"));}
+    }
+    var whole = String.from("");
+    match await req.body.all(16777216usize) {
+      case var Ok(b) {whole = b;}
+      case let Err(e) {return HttpResponse.empty(400u16);}   // past the limit the server has answered 413 itself
+    }
+    let body = whole.view();
+    let p = path.view();
     // a POST: counted, and its body checked
     var bad = 0u64;
     var i = 0usize;
@@ -300,17 +313,22 @@ actor Handler {
       tally.srv307.add(1u64);
       var h = ResponseHead.make(307u16);
       h.headers.add("Location", "/sink");
-      ex.respond(h, String.from("moved"));
+      return HttpResponse.of(h, String.from("moved"));
     } else if p == "/r302" {
       tally.srv302.add(1u64);
       var h = ResponseHead.make(302u16);
       h.headers.add("Location", "/get");
-      ex.respond(h, String.from("moved"));
-    } else {
-      tally.srvSink.add(1u64);
-      ex.respond(ResponseHead.make(200u16), String.from("ok"));
+      return HttpResponse.of(h, String.from("moved"));
     }
+    tally.srvSink.add(1u64);
+    HttpResponse.bytes(200u16, String.from("ok"))
   }
+}
+
+fn makeHandler() HttpResponder {
+  let h = Handler();
+  let r: HttpResponder = h;
+  r
 }
 
 actor Acceptor {
@@ -324,19 +342,6 @@ actor Acceptor {
       case let &mut Err(e) {printStr("listen failed\n"); libc.exit(1i32);}
     }
     ports.send(server.port());
-  }
-
-  pub async fn serve(self) {
-    while true {
-      let n = await server.next();
-      match n {
-        case var Ok(ok) {
-          let h = Handler(ok);
-          h.run();
-        }
-        case let Err(e) {break;}
-      }
-    }
   }
 
   pub async fn stop(self) {
@@ -726,18 +731,17 @@ fn main() i32 {
   {
     let certFile = certs("server.pem");
     let keyFile = certs("server.key");
-    var cfg1 = ServerConfig.make();
+    var cfg1 = ServerConfig.make().routes(HttpRoutes.make().respond("", "/", &makeHandler));
     cfg1.maxBody = 16777216usize;
     let plain = Acceptor(Server.none());
     plain.open(cfg1, ptx.clone());
     let port = prx.recv() || 0u16;
-    plain.serve();
-    var cfg2 = ServerConfig.make().secure(tls.ServerConfig.make(&certFile, &keyFile)).offerHttp2();
+    var cfg2 = ServerConfig.make().secure(tls.ServerConfig.make(&certFile, &keyFile)).offerHttp2()
+      .routes(HttpRoutes.make().respond("", "/", &makeHandler));
     cfg2.maxBody = 16777216usize;
     let secure = Acceptor(Server.none());
     secure.open(cfg2, ptx.clone());
     let sport = prx.recv() || 0u16;
-    secure.serve();
     let hole = Hole(None[aio.Socket]);
     hole.open(ptx.clone());
     let hport = prx.recv() || 0u16;
