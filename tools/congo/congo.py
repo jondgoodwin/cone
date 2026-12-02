@@ -4845,7 +4845,7 @@ def cmd_test(args: argparse.Namespace) -> int:
             print(f"     {pkg.name}:", flush=True)
             run_one_test(pkg, session, file, mode, args.bless, total)
     if args.name is not None and not (total.passed + total.failed + total.skipped + len(total.unrun)
-                                      + total.built + total.unbuilt + len(total.absent)
+                                      + total.tests_built + total.built + total.unbuilt + len(total.absent)
                                       + total.broken):
         raise CongoError(f"no test or example has '{args.name}' in its name")
     if len(manifests) > 1:
