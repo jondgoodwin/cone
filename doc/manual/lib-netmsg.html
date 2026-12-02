@@ -42,9 +42,10 @@
 	<h2 id="using">Using it</h2>
 	<p>An application talks to a connection as an actor talks to any actor: it sends messages to a
 		<span class="pre">Connection</span>, and what the other end sends arrives as events at a
-		<span class="pre">EventHandler</span>, a <span class="pre">ValueSink[NetEvent]</span> (an actor of the application's own, or a
-		small one made from a closure or a channel). A connection sends it events only against credit the handler has granted, so a
-		slow handler slows its connection (or ends it) and never blocks it. A server's one handler serves all its clients, told
+		<span class="pre">NetEventGen</span>, an async generator of <span class="pre">NetEvent</span> that an actor of the
+		application's own walks: each <span class="pre">await events.next()</span> gives the next event, and a connection gives one
+		only to answer such a step, so a slow walker slows its connection (or ends it) and never blocks it. A server's one stream
+		serves all its clients, told
 		apart by the id each event carries.</p>
 <pre>
 mod hello;
@@ -59,14 +60,25 @@ import actors;
 import netmsg use *;
 
 actor Greeter {
-  // Every event of every connection arrives here
-  pub async fn onNet(self, ev: NetEvent) {
-    match ev {
-      case let Joined(j) { j.conn.sendReliable(bytes("hello")); }          // open: send through j.conn
-      case let Message(m) { print &lt;- "heard ", String.fromBytes(m.data.view()).view(), "\n"; }
-      case let Update(u) { }                                              // a latest-wins value
-      case let Left(l) { print &lt;- "left\n"; }
-      case let Refused(r) { }                                             // a send that was turned down
+  // Walks one endpoint's stream: every event of every connection of it arrives here
+  pub async fn walk(self, events: NetEventGen) {
+    let held = selfactor.clone();            // the walk goes on though nothing else holds this actor
+    var src = events;
+    var more = true;
+    while more {
+      let step = await src.next();
+      match step {
+        case var Some(ev) {
+          match ev {
+            case let Joined(j) { j.conn.sendReliable(bytes("hello")); }          // open: send through j.conn
+            case let Message(m) { print &lt;- "heard ", String.fromBytes(m.data.view()).view(), "\n"; }
+            case let Update(u) { }                                              // a latest-wins value
+            case let Left(l) { print &lt;- "left\n"; }
+            case let Refused(r) { }                                             // a send that was turned down
+          }
+        }
+        case is None { more = false; }       // the endpoint is shut down and every Left given
+      }
     }
   }
 }
@@ -79,9 +91,10 @@ fn bytes(s: &amp;str) Bytes {
 
 fn main() {
   let g = Greeter();
-  let h = eventHandler(Uni[fn(ev: NetEvent) + Sendable](fn(ev: NetEvent) [g] { g.onNet(ev); }));
-  let server = mustListen(SocketAddr.localhost(0u16), NetConfig.defaults(), h);
-  let client = mustConnect(SocketAddr.localhost(server.port), NetConfig.defaults(), h);
+  let server, serverEvents = mustListen(SocketAddr.localhost(0u16), NetConfig.defaults());
+  g.walk(serverEvents);
+  let client, clientEvents = mustConnect(SocketAddr.localhost(server.port), NetConfig.defaults());
+  g.walk(clientEvents);
   thread.sleep(Duration.fromMillis(500i64));      // the program runs
   client.endpoint.shutdown();                     // before the program ends
   server.endpoint.shutdown();
@@ -103,24 +116,31 @@ fn main() {
 		One that arrives ahead of the ones before it waits as a copy of its own bytes; so does a reliable message you send while earlier ones are still waiting to go, and your buffer is then free to be reused.<span class="pre">Refused{id, reliable, stream, why, size, limit}</span>: a send of
 			this connection's was refused and nothing was sent (below). A connection's events arrive
 		one at a time, in the order they happened. A server numbers its clients from 1; a client's one connection is 1.</li>
-	<li><span class="pre">eventHandler(f)</span> makes an <span class="pre">EventHandler</span> of a closure
-		(<span class="pre">Uni[fn(ev: NetEvent) + Sendable]</span>); <span class="pre">channelHandler(tx)</span> makes one that puts
-		each event on a <span class="pre">Sender[NetEvent]</span>, for a thread that is not an actor (a frame loop drains the
-		receiving end each frame). Both are small actors that grant each connection a window of 64 events when it
-		attaches and one more for each event they have handled; the closure must not wait. A handler of your own is an
-		actor that is a <span class="pre">ValueSink[NetEvent]</span>: it keeps the <span class="pre">Connection</span> each
-		<span class="pre">Joined</span> carries, grants it credit with <span class="pre">credit(n)</span> as it takes events (finding it by
-		the event's <span class="pre">id</span>), forgets it on <span class="pre">Left</span>, and may end a connection with
-		<span class="pre">stop(why)</span> (it ends <span class="pre">Local</span>). <span class="pre">Joined</span>,
-		<span class="pre">Left</span> and <span class="pre">Refused</span> need no credit; a <span class="pre">Left</span> still follows the
-		messages before it. While a handler has no credit, up to 256 reliable messages wait for it, and past that the connection ends with
-		<span class="pre">Overflow</span>; of a latest-wins stream only the newest value waits, and the ones it replaced are counted in
-		<span class="pre">latestStale</span>. A handler is sent <span class="pre">end(Ending.Finished)</span> once by each
-		endpoint that used it, at its <span class="pre">shutdown</span>, after the <span class="pre">Left</span> of its connections; a
-		connection's own end is its <span class="pre">Left</span>.</li>
-	<li><span class="pre">mustListen(addr, cfg, h)</span> binds a UDP socket and accepts clients;
-		<span class="pre">mustConnect(addr, cfg, h)</span> dials a server, the handshake running in the background (the handler
-		hears <span class="pre">Joined</span>, or <span class="pre">Left</span> with <span class="pre">NoAnswer</span> or
+	<li>The stream is handed out where the endpoint or pair is made: <span class="pre">listen</span> and
+		<span class="pre">connect</span> give <span class="pre">(BoundEndpoint, NetEventGen)</span> (<span class="pre">mustListen</span>
+		and <span class="pre">mustConnect</span> the same without the <span class="pre">Result</span>), and
+		<span class="pre">pairInProcess</span> and <span class="pre">pairSimulated</span> give the pair and the two ends' streams (a's, then
+		b's). An endpoint's <span class="pre">NetEventGen</span> is the one stream of the
+		events of every connection of it; an end of a pair has a stream of its own. There is no <span class="pre">events()</span> to
+		call later: a plain thread cannot fetch a value from an actor's behaviour. The stream has one walker: an
+		actor of your own that steps it with <span class="pre">await events.next()</span> (a second walker's step gets
+		<span class="pre">None</span> at once). Each step gives one event, in the order the events happened, and
+		<span class="pre">Left</span> still follows the messages before it; a latest-wins stream gives only its newest value. A
+		thread that is not an actor (a frame loop) takes events from a channel:
+		<span class="pre">pumpNetEvents(events, tx)</span> starts a small actor that puts each event of the stream on a
+		<span class="pre">Sender[NetEvent]</span>, and the thread drains the receiving end. A walker finds the
+		<span class="pre">Connection</span> each <span class="pre">Joined</span> carries by the event's <span class="pre">id</span>, forgets it
+		on <span class="pre">Left</span>, and may end a connection with <span class="pre">close()</span> (it ends
+		<span class="pre">Local</span>). While no step is outstanding, up to 256 reliable messages wait, and the 257th ends the
+		connection with <span class="pre">Overflow</span>; of a latest-wins stream only the newest value waits, and the ones it replaced
+		are counted in <span class="pre">latestStale</span>. The control events (<span class="pre">Joined</span>,
+		<span class="pre">Left</span>, <span class="pre">Refused</span>) take their turn in order, one to a step. An endpoint's stream
+		ends (<span class="pre">None</span>) after its <span class="pre">shutdown</span>, once every <span class="pre">Left</span> has been
+		given; a pair end's stream ends after its <span class="pre">Left</span>. A walker that drops the generator loses the answer to a step
+		in flight; events of a connection still queued when the stream is abandoned are lost with it.</li>
+	<li><span class="pre">mustListen(addr, cfg)</span> binds a UDP socket and accepts clients;
+		<span class="pre">mustConnect(addr, cfg)</span> dials a server, the handshake running in the background (the stream
+		gives <span class="pre">Joined</span>, or <span class="pre">Left</span> with <span class="pre">NoAnswer</span> or
 		<span class="pre">Refused</span>). Each gives a <span class="pre">BoundEndpoint</span>: its <span class="pre">endpoint</span> (an actor)
 		and the <span class="pre">port</span> the socket has (port 0 asks the system to choose). <span class="pre">listen</span> and
 		<span class="pre">connect</span> give a <span class="pre">Result[BoundEndpoint, IoError]</span> instead of a panic when the socket
@@ -143,7 +163,7 @@ fn main() {
 	<ul>
 	<li><span class="pre">sendReliable(data)</span>, <span class="pre">data</span> an <span class="pre">iobuf.Bytes</span> (a built <span class="pre">IoBuf</span> is sent as <span class="pre">buf.freeze()</span>, a <span class="pre">streams.Writer</span>'s as <span class="pre">writer.intoBuf().freeze()</span>, a list's as <span class="pre">copyPacket(list.view()).freeze()</span>), of at most
 		<span class="pre">maxReliableBytes(cfg)</span> bytes (1,173 with the default packet size). A message over that is
-		refused: nothing is sent, the connection goes on, and its own handler hears <span class="pre">Refused</span> (with
+		refused: nothing is sent, the connection goes on, and its stream gives <span class="pre">Refused</span> (with
 		<span class="pre">why</span> <span class="pre">TooLarge</span>, the <span class="pre">size</span> offered and the
 		<span class="pre">limit</span>). The same on every kind of connection, in-process included; fragmentation is not built.
 		(A send is a message to an actor and answers nothing, so the refusal comes as an event, where the application
@@ -191,15 +211,15 @@ fn main() {
 		free-running. A stream that is not bound to a cell is ignored; <span class="pre">unbindLatest</span> of the clock
 		stream ends the lock. In-process there are no send slots and it has no effect.</li>
 	<li><span class="pre">bindIncoming(stream, cell)</span>: the stream's newest incoming value goes into a
-		<span class="pre">sync.LatestWriter</span> instead of to the handler, so the receiver (the world, reading every
+		<span class="pre">sync.LatestWriter</span> instead of to the stream, so the receiver (the world, reading every
 		player's input each tick) reads it from the cell's reader with no event and no message. The protocol's sequence rules
 		have already run, so an older value never follows a newer one. A value longer than the cell's capacity is dropped and
 		counted in <span class="pre">ConnectionStats.cellRefused</span>. Binding a stream already bound lets go of the old
 		cell, which keeps what it held; later values go to the new cell only. A value that arrived before the bind was an
-		<span class="pre">Update</span> and stays one, even if it still waits for the handler's credit; a stream not bound is
+		<span class="pre">Update</span> and stays one, even if it still waits for a step; a stream not bound is
 		<span class="pre">Update</span>s as before. It works on every kind, in-process included, where the value goes into the
 		cell as the sender's call is handled, before any message sent after it. On every kind, a packet's input cells are
-		written before its messages are delivered, so a handler that reads a cell when a Message arrives sees the value
+		written before its messages are delivered, so a walker that reads a cell when a Message arrives sees the value
 		that came with it.</li>
 	<li><span class="pre">unbindIncoming(stream)</span>: lets go of the stream's cell; its values are
 		<span class="pre">Update</span>s again. A stream not bound is a no-op.</li>
@@ -215,13 +235,14 @@ fn main() {
 	</ul>
 
 	<h2 id="pairs">Without a socket</h2>
-	<p><span class="pre">pairInProcess(handlerA, idA, handlerB, idB)</span> joins two connections in this process. What one sends,
-		the other's handler hears, in order, at once: nothing is lost or late, and there are no packets. A game whose
+	<p><span class="pre">pairInProcess(idA, idB)</span> joins two connections in this process. What one sends,
+		the other's stream gives, in order, at once: nothing is lost or late, and there are no packets. A game whose
 		server and player are in one process (single player) joins them this way and runs the same server and the same
-		player as it would over UDP; the ids are what each handler's events carry (a server's handler shared by several
-		pairs gives each a different one). <span class="pre">pair.a</span> and <span class="pre">pair.b</span> are the two
-		connections.</p>
-	<p><span class="pre">pairSimulated(cfg, aToB, bToA, seed, handlerA, idA, handlerB, idB)</span> joins them the same way but runs
+		player as it would over UDP; the ids are what each end's events carry. <span class="pre">pair.a</span> and
+		<span class="pre">pair.b</span> are the two connections, each with its own stream (the second and third members of what <span class="pre">pairInProcess</span> gives,
+		<span class="pre">let pair, evA, evB = pairInProcess(...)</span>), so
+		a server that has several pairs walks one stream for each.</p>
+	<p><span class="pre">pairSimulated(cfg, aToB, bToA, seed, idA, idB)</span> joins them the same way but runs
 		the real protocol between them: packets, acknowledgements, resends, the rate control, across a
 		<span class="pre">LinkSim</span> that does what <span class="pre">aToB</span> and <span class="pre">bToA</span> (each a
 		<span class="pre">LinkConfig</span>) say. A thread ticks both ends every millisecond, so the delays are real time.
@@ -260,11 +281,11 @@ fn main() {
 	<li>A new session from a socket address (IP and port) that already has a connection replaces it (a reconnect), taking no place and no
 		admission, but at most once a second for one socket address; a replacement sooner is denied and the old connection stays.</li>
 	<li>Latest-wins streams: 64 a connection each way (<span class="pre">maxStreams</span>). An update on a 65th stream from the
-		peer, or one waiting for a handler that gives no credit, is dropped and counted in
+		peer, or one waiting while no step is outstanding, is dropped and counted in
 		<span class="pre">ConnectionStats.streamsRefused</span>; the connection is not closed for it. The tables are fixed
 		arrays of 64 inside the connection, so a stream's first value allocates nothing; a stream keeps its place in them for the
 		connection's life (a connection that is in-process, with no core, counts the streams it has heard of the same way, so a
-		65th stream ever heard of is refused even if the handler has taken the others' values).</li>
+		65th stream ever heard of is refused even if the walker has taken the others' values).</li>
 	</ul>
 	<p>The handshake's cookie key is 128 bits from the operating system's random source. A server whose clients share an
 		address (a benchmark's, all on 127.0.0.1) or arrive in a crowd raises <span class="pre">maxPerAddress</span> and
@@ -382,8 +403,9 @@ while ms &lt; 3000i64 {
 		deadline in an <span class="pre">actors.Timer</span> held for its life, set to the protocol's next deadline (it never waits on a worker thread,
 		and there is no fixed tick). Each connection is an actor that drives its
 		<span class="pre">ConnectionCore</span>. Nothing waits in an actor. On Windows the I/O thread's loop is an I/O completion port, on Linux epoll;
-		<span class="pre">netmsg</span> binds no operating system call of its own. The events reach the application as a value stream with credit: one
-		<span class="pre">ValueSink[NetEvent]</span> shared by every connection.</p>
+		<span class="pre">netmsg</span> binds no operating system call of its own. The events reach the application as an async generator,
+		<span class="pre">NetEventGen</span>: one stream shared by every connection of an endpoint, kept by a private actor that
+		passes the walker's one outstanding step to a connection with an event.</p>
 
 	<h2>Comes back in</h2>
 	<ul>

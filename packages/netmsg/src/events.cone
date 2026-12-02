@@ -1,12 +1,14 @@
-// What the application hears from a connection, and the handler that carries
+// What the application hears from a connection, and the stream that carries
 // it there.
 //
 // Every connection, whether it crosses a network or joins two actors in one
-// process, tells the application the same few things, as NetEvents delivered to a
-// ValueSink[NetEvent] (an EventHandler): an actor of the application's own, or one
-// of the two small adapters here that carry them to a closure ('eventHandler') or
-// a channel ('channelHandler'). They arrive one at a time per connection, in the
-// order they happened, as a stream of values with credit (stages, valuesink.cone).
+// process, tells the application the same few things, as NetEvents. The
+// application WALKS them: stream that listen and connect give with the
+// endpoint (and each end of a pair with the pair) is a NetEventGen, an async generator of NetEvent, and each 'await g.next()' is the
+// one outstanding request that stands for a unit of credit: the connection sends
+// an event only to answer one. Events arrive one at a time, in the order they
+// happened for a connection, and None ends the stream. A stream runs only when
+// walked; dropping it tells its producer (the connections close, once).
 
 // Why a send was refused
 pub enum RefusalKind {
@@ -23,7 +25,7 @@ pub enum NetEvent {
   pub struct Left {pub id: u32; pub reason: CloseReason;}
   // A send was refused and nothing was sent: the message or value is bigger
   // than one packet carries (fragmentation is not built), or the connection
-  // already has the most streams. It comes to the handler of the connection
+  // already has the most streams. It comes to the stream of the connection
   // that was sent on, once for each refusal; the connection goes on. 'size' is
   // the bytes offered and 'limit' the most allowed.
   pub struct Refused {pub id: u32; pub reliable: bool; pub stream: u16; pub why: RefusalKind; pub size: usize; pub limit: usize;}
@@ -35,119 +37,231 @@ pub enum NetEvent {
   pub struct Update {pub id: u32; pub stream: u16; pub data: Bytes;}
 }
 
-// WHERE EVENTS GO. An EventHandler is a ValueSink[NetEvent], so a connection (a
-// ValueSource) sends an event only against credit its sink has granted, one unit per
-// event: a sink that is slow slows its connection, or ends it (see Connection), and
-// never blocks it. Joined, Left and Refused are control items: they pass without
-// credit. ONE SINK SERVES EVERY CONNECTION of a server, so a sink with several sources
-// must tell them apart from the item: it keeps the Connection each Joined(id, conn)
-// carries, credits that one by NetEvent.id as it uses events, and forgets it on Left.
-// The adapters below do exactly this: each grants a window of 64 when a connection
-// attaches and one more unit per event it has handled. An application actor that is
-// its own ValueSink does the same, or credits as it likes.
-pub alias EventHandler = ValueSink[NetEvent];
+// WHERE EVENTS GO. A stream of the events of a server (or of a client's one
+// connection): the item is the NetEvent itself, whose Left carries the end of a
+// connection and whose Refused carries a failed send, so no Result wraps it. None
+// is the end of the whole stream: after the endpoint's shutdown (every Left
+// delivered first), or after the Left of an in-process pair's end. ONE STREAM
+// SERVES EVERY CONNECTION of an endpoint, so a walker with several connections
+// tells them apart by NetEvent.id (the Joined carries the Connection to send on).
+// One walker at a time: a second one's first step ends at once.
+//
+// WHAT BOUNDS IT, and what a slow walker costs. The connections hold the events
+// until the walker asks: a Connection keeps at most 256 waiting Messages, and
+// past them it ends with CloseReason.Overflow; its latest-wins streams keep only
+// their newest value each (the replaced one is counted in ConnectionStats), 64 at
+// most. So a walker that is slow slows or ends its connections, and never blocks
+// them. Control events (Joined, Left, Refused) take their turn in the order they
+// happened, one a step.
+pub alias NetEventGen = Uni[actors.AsyncIterator[NetEvent] + Sendable];
 
-// The window the adapters grant each connection
-const handlerWindow = 64u32;
+// A step's reply: the next event, or None at the end
+alias EventReply = actors.ReplyOf[Option[NetEvent]];
 
-// The connections a sink has been told of, by NetEvent.id, to credit the right one
-struct Roster {
-  conns: Dict[u32, Connection];
+// The merger of an endpoint's connections' events into its one stream. A step is a
+// request, 'want'; the hub FORWARDS its envelope to a connection that has an event,
+// and that connection answers the walker directly. At most one envelope is out at
+// a connection ('out'); a connection that has something to say tells the hub once
+// ('ready') and is told to serve when a request is there.
+actor EventHub {
+  waiting: Option[EventReply];     // the request, parked: no connection has an event
+  queue: Deque[Connection];        // the connections that have told the hub they have an event, in turn
+  loose: Deque[NetEvent];          // the endpoint's own events, with no connection, waiting for a step
+  out: bool;                       // an envelope is at a connection
+  finishing: bool;                 // the endpoint is shut down: after the events still queued, the end
+  abandoned: bool;                 // the walker is gone
+  known: Dict[u32, Connection];    // the connections not yet ended, by id: told when the walker is dropped
 
-  // An event is about to be handled: remember a connection that joined
-  fn noteJoined(self: &mut, ev: &NetEvent) {
-    match ev {
-      case let &Joined(j) { self.conns.insert(j.id, j.conn); }
-      else {}
-    }
+  pub fn init(self: &new) {
+    *self = Self(waiting: None[EventReply], queue: Deque[Connection](), loose: Deque[NetEvent](), out: false, finishing: false,
+      abandoned: false, known: Dict[u32, Connection]());
   }
 
-  // The event has been handled: credit its connection one unit, or let it go on Left
-  fn used(self: &mut, id: u32, left: bool) {
-    if left {
-      self.conns.remove(&id);
+  // A step: the next event, else the end, else it waits
+  pub async fn want(self, rp: EventReply) {
+    if waiting is Some || out {
+      // a second walker, stepping while one waits
+      rp.answer(None[NetEvent]);
       return;
     }
-    match self.conns.get(&id) {
-      case let Some(c) { c.credit(1u32); }
+    self.dispatch(rp);
+  }
+
+  // A connection has an event for the walker
+  pub async fn ready(self, c: Connection) {
+    self.offer(c);
+  }
+
+  // A connection took the envelope and answered it; 'more' says it has another event
+  pub async fn served(self, c: Connection, more: bool) {
+    out = false;
+    if more {self.offer(c);}
+  }
+
+  // A connection found nothing (what it told the hub of has gone): the envelope comes back
+  pub async fn again(self, rp: EventReply) {
+    out = false;
+    self.dispatch(rp);
+  }
+
+  // An event of the endpoint's own, with no connection behind it (a dial that failed: its Left)
+  pub async fn inject(self, ev: NetEvent) {
+    if abandoned {return;}
+    var taken: Option[EventReply] = None;
+    taken <-> waiting;
+    match taken {
+      case let Some(rp) { rp.answer(Some[NetEvent](ev)); }
+      else { loose.push(ev); }
+    }
+  }
+
+  // A connection has been made
+  pub async fn join(self, id: u32, c: Connection) {
+    if abandoned {
+      c.abandoned();
+      return;
+    }
+    known.insert(id, c);
+  }
+
+  // A connection has ended
+  pub async fn gone(self, id: u32) {
+    known.remove(&id);
+  }
+
+  // The endpoint is shut down, every connection's Left sent: the stream ends once what is queued is taken
+  pub async fn finish(self) {
+    finishing = true;
+    var taken: Option[EventReply] = None;
+    taken <-> waiting;
+    match taken {
+      case let Some(rp) { rp.answer(None[NetEvent]); }
       else {}
+    }
+  }
+
+  // The stream was dropped before its end: every connection closes (once)
+  pub async fn abandon(self) {
+    if abandoned {return;}
+    abandoned = true;
+    each c in known.values() { c.abandoned(); }
+    known.clear();
+    queue.clear();
+    loose.clear();
+    waiting = None[EventReply];
+  }
+
+  // The request goes to the first connection that has an event, else to wait
+  fn dispatch(self, rp: EventReply) {
+    if abandoned {
+      rp.answer(None[NetEvent]);
+      return;
+    }
+    match loose.popFront() {
+      case let Some(ev) {
+        rp.answer(Some[NetEvent](ev));
+        return;
+      }
+      else {}
+    }
+    match queue.popFront() {
+      case let Some(c) {
+        out = true;
+        c.serve(rp);
+        return;
+      }
+      else {}
+    }
+    if finishing {
+      rp.answer(None[NetEvent]);
+      return;
+    }
+    waiting = Some[EventReply](rp);
+  }
+
+  // A connection has an event: it serves the waiting request, or takes its turn
+  fn offer(self, c: Connection) {
+    if abandoned {return;}
+    var taken: Option[EventReply] = None;
+    taken <-> waiting;
+    match taken {
+      case let Some(rp) {
+        out = true;
+        c.serve(rp);
+      }
+      else { queue.push(c); }
     }
   }
 }
 
-fn idOf(ev: &NetEvent) u32 {
-  match ev {
-    case let &Joined(j) { j.id }
-    case let &Left(l) { l.id }
-    case let &Refused(r) { r.id }
-    case let &Message(m) { m.id }
-    case let &Update(u) { u.id }
+// The stream's walker, held by the generator: let go before the end, it tells the hub (once)
+struct EventTap is Move {
+  hub: EventHub;
+  done: bool;                      // the end has been given
+
+  fn final(self: &uni) {
+    if !done && actors.isRunning() { hub.abandon(); }
   }
 }
 
-fn isLeft(ev: &NetEvent) bool {
-  match ev {
-    case is Left { true }
-    else { false }
+// A step is a message to the hub that carries the reply
+fn takeEvent(h: &EventHub) actors.Awaitable[Option[NetEvent]] {
+  let hub = h.clone();
+  actors.Awaitable[Option[NetEvent]].make(fn(rp: EventReply) [hub] {
+    hub.want(rp);
+  })
+}
+
+// NO GENERATOR HERE MOVES A LOCAL OUT: a step's answer goes straight into a plain function, which queues what is to be
+// yielded (as actorhttp's stream.cone, "NO GENERATOR IN THIS FILE MOVES A LOCAL OUT")
+fn eventStep(got: Option[NetEvent], tap: &mut EventTap, out: &mut Deque[NetEvent]) bool {
+  match got {
+    case var Some(ev) {
+      out.push(ev);
+      true
+    }
+    case is None {
+      tap.done = true;
+      false
+    }
   }
 }
 
-// An EventHandler that calls f with each event
-pub actor ClosureSink is ValueSink[NetEvent] {
-  f: Uni[fn(ev: NetEvent) + Sendable];
-  roster: Roster;
-
-  pub fn init(self: &new, f: Uni[fn(ev: NetEvent) + Sendable]) {
-    *self = Self(f: f, roster: Roster(Dict[u32, Connection]()));
+async fn walkEvents(var tap: EventTap) yields NetEvent {
+  var out = Deque[NetEvent]();
+  var going = true;
+  while going {
+    going = eventStep(await takeEvent(&tap.hub), &mut tap, &mut out);
+    while out.len() > 0usize {
+      yield out.popFront().unwrap();
+    }
   }
-
-  pub async fn attach(self, up: ValueSource) {
-    up.credit(handlerWindow);
-  }
-
-  pub async fn accept(self, ev: NetEvent) {
-    let id = idOf(&ev);
-    let left = isLeft(&ev);
-    roster.noteJoined(&ev);
-    f(ev);
-    roster.used(id, left);
-  }
-
-  pub async fn end(self, how: Ending) {}
 }
 
-// An EventHandler that puts each event on a channel, for a thread to take
-pub actor ChannelSink is ValueSink[NetEvent] {
-  tx: Sender[NetEvent];
-  roster: Roster;
-
-  pub fn init(self: &new, tx: Sender[NetEvent]) {
-    *self = Self(tx: tx, roster: Roster(Dict[u32, Connection]()));
-  }
-
-  pub async fn attach(self, up: ValueSource) {
-    up.credit(handlerWindow);
-  }
-
-  pub async fn accept(self, ev: NetEvent) {
-    let id = idOf(&ev);
-    let left = isLeft(&ev);
-    roster.noteJoined(&ev);
-    tx.send(ev);
-    roster.used(id, left);
-  }
-
-  pub async fn end(self, how: Ending) {}
+// The stream of a hub's events
+fn eventsOf(hub: &EventHub) NetEventGen {
+  Uni(walkEvents(EventTap(hub.clone(), false)))
 }
 
-// An EventHandler that calls f with each event
-pub fn eventHandler(f: Uni[fn(ev: NetEvent) + Sendable]) EventHandler {
-  let s: EventHandler = ClosureSink(f);
-  s
+// Walks a stream of events into a channel, for a thread to take. It ends when the stream does
+// (the channel's sender is let go with it)
+actor EventPump {
+  pub async fn run(self, g: NetEventGen, tx: Sender[NetEvent]) {
+    let held = selfactor.clone();       // the walk is finished even if nothing else holds this actor
+    var src = g;
+    var more = true;
+    while more {
+      let step = await src.next();
+      match step {
+        case var Some(ev) { tx.send(ev); }
+        case is None { more = false; }
+      }
+    }
+  }
 }
 
-// An EventHandler that puts each event on a channel, for a thread to take
-pub fn channelHandler(tx: Sender[NetEvent]) EventHandler {
-  let s: EventHandler = ChannelSink(tx);
-  s
+// Put each event of 'g' on a channel, for a thread to take: a stand-in for an
+// application's own walking actor
+pub fn pumpNetEvents(g: NetEventGen, tx: Sender[NetEvent]) {
+  EventPump().run(g, tx);
 }

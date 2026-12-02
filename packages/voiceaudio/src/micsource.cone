@@ -4,16 +4,25 @@
 // SDL's own audio thread fills a stream and never runs Cone code. A CAPTURE THREAD of ours (a Cone thread, off the
 // worker pool, so a late timer does not touch it) takes the samples from that stream, 20 ms at a time, into fixed
 // `AudioBlock`s and pushes them on the edge's ring; the edge's attendant actor passes them on, against credit, to
-// the stage world: a `VadStage`, or any ValueSink[AudioBlock]. Nothing on SDL's thread allocates or locks.
+// the stream world as a generator, an `AudioBlockGen` a `VadStage` (or any walker) steps. Nothing on SDL's thread
+// allocates or locks.
 //
-//   mic -> capture thread -> [ring] -> attendant -> VadStage -> utterances
+//   mic -> capture thread -> [ring] -> attendant -> cell -> AudioBlockGen -> VadStage -> utterances
 //
-// WHEN THE CONSUMER IS SLOW. The stage world may stall for a second (a model prefilling, a GC); the capture thread
-// never waits for it. A full ring drops the newest block and counts it. With no credit the attendant keeps the
-// newest `keep` blocks and drops the OLDEST whole blocks beyond them, counted, and before the next block it passes
-// on it sends a DISCONTINUITY MARKER: an AudioBlock with `lost` > 0 and no samples (a control item: no credit). A
-// consumer treats it as a reset, so speech is never spliced across the hole; `VadStage` ends the utterance in
-// progress there (as `Vad.flush`).
+// THE GENERATOR. `AudioBlockGen` is a one-way async generator of `Result[AudioBlock, AnyError]`: an Ok is a block, the
+// end is None, and an Err is a failure (the microphone's stream never gives one; a producer upstream of a speaker
+// may). One `next()` is the one outstanding request: it asks the attendant for one block, and is answered when
+// the block comes. A walker is never ahead of the attendant, so what is in the cell is at most what arrived with its
+// request. Dropping the generator before the end stops the attendant, once (the capture thread goes on and its blocks
+// are dropped, counted).
+//
+// WHEN THE CONSUMER IS SLOW (the policy the edge always had, now behind `next()`: a LATEST-CELL of `keep` blocks).
+// The stage world may stall for a second (a model prefilling, a GC); the capture thread never waits for it. A full
+// ring drops the newest block and counts it. While no `next()` is outstanding the attendant keeps the newest `keep`
+// blocks and drops the OLDEST whole blocks beyond them, counted (`dropped`), so the newest block replaces an unread
+// one, and before the next block it passes on it sends a DISCONTINUITY MARKER: an AudioBlock with `lost` > 0 and no
+// samples. A consumer treats it as a reset, so speech is never spliced across the hole; `VadStage` ends the
+// utterance in progress there (as `Vad.flush`).
 //
 // `Microphone.pump` stays for callers who want to poll.
 
@@ -145,25 +154,169 @@ fn captureLoop(job: CaptureJob) i32 {
   0i32
 }
 
-// A microphone as a stream of AudioBlocks. `start` takes the opened Microphone; the blocks go to `sink` (attach it
-// a source: it is credited as any ValueSink). `stop` ends the capture thread and closes the microphone.
+// A stream of audio blocks, walked by whoever consumes it (a VadStage, a SpeakerSink's `play`): an Ok is a block, an
+// Err a failure, the end None
+pub alias AudioBlockGen = Uni[actors.AsyncIterator[Result[AudioBlock, AnyError]] + Sendable];
+
+// ---- the cell between the attendant and the generator ----
+
+// The attendant's sink, and what a generator's `next()` asks. It grants the attendant credit(1) ONLY when a read
+// waits and nothing is held, so the attendant's own policy (keep the newest `keep` blocks, drop the oldest beyond,
+// a marker before the next) is the latest-cell. At most one data block is ever held: it came behind a marker that
+// answered the waiting read.
+actor FrameCell is ValueSink[AudioBlock] {
+  up: Option[ValueSource];
+  owed: bool;                     // a read asked for credit before 'attach' came
+  held: Deque[AudioBlock];
+  waiting: Option[actors.ReplyOf[Option[Result[AudioBlock, AnyError]]]];
+  ended: bool;
+  failure: Option[AnyError];
+  dropped: bool;                  // the walker has let the stream go
+
+  pub fn init(self: &new) {
+    *self = Self(up: None[ValueSource], owed: false, held: Deque[AudioBlock](),
+      waiting: None[actors.ReplyOf[Option[Result[AudioBlock, AnyError]]]], ended: false, failure: None[AnyError],
+      dropped: false);
+  }
+
+  pub async fn attach(self, source: ValueSource) {
+    if dropped {
+      source.stop(Ending.Finished);
+      return;
+    }
+    up = Some[ValueSource](source);
+    if owed {
+      owed = false;
+      source.credit(1u32);
+    }
+  }
+
+  pub async fn accept(self, b: AudioBlock) {
+    if dropped { return; }
+    held.push(b);
+    self.serve();
+  }
+
+  pub async fn end(self, how: Ending) {
+    ended = true;
+    match how {
+      case is Finished {}
+      case let Failed(e) { failure = Some[AnyError](e); }
+    }
+    up = None[ValueSource];
+    self.serve();
+  }
+
+  // The walker's next block
+  pub async fn pull(self) Option[Result[AudioBlock, AnyError]] {
+    let me = selfactor;
+    await actors.Awaitable[Option[Result[AudioBlock, AnyError]]].make(
+      fn(rp: actors.ReplyOf[Option[Result[AudioBlock, AnyError]]]) [me] { me.want(rp); })
+  }
+
+  async fn want(self, rp: actors.ReplyOf[Option[Result[AudioBlock, AnyError]]]) {
+    waiting = Some[actors.ReplyOf[Option[Result[AudioBlock, AnyError]]]](rp);
+    self.serve();
+    // still waiting, nothing held and the stream not ended: one block's credit
+    if waiting is Some && !ended && held.len() == 0usize {
+      match &up {
+        case let &Some(u) { u.credit(1u32); }
+        case is None { owed = true; }
+      }
+    }
+  }
+
+  // Answers the walker, if it waits and there is something to say
+  fn serve(self) {
+    if held.len() == 0usize && !ended { return; }
+    var w = None[actors.ReplyOf[Option[Result[AudioBlock, AnyError]]]];
+    w <-> waiting;
+    match w {
+      case var Some(rp) {
+        match held.popFront() {
+          case let Some(b) { rp.answer(Some[Result[AudioBlock, AnyError]](Ok[AudioBlock, AnyError](b))); }
+          case is None {
+            var f = None[AnyError];
+            f <-> failure;
+            match f {
+              case let Some(e) { rp.answer(Some[Result[AudioBlock, AnyError]](Err[AudioBlock, AnyError](e))); }
+              case is None { rp.answer(None[Result[AudioBlock, AnyError]]); }
+            }
+          }
+        }
+      }
+      case is None {}
+    }
+  }
+
+  // The walker let the stream go before its end: the attendant is stopped, once
+  pub async fn letGo(self) {
+    if dropped { return; }
+    dropped = true;
+    held = Deque[AudioBlock]();
+    match &up {
+      case let &Some(u) { u.stop(Ending.Finished); }
+      case is None {}
+    }
+  }
+}
+
+// Tells the cell when the walk dies
+struct CellGuard is Move {
+  cell: FrameCell;
+  seen: bool;                     // the end or the failure has been given
+
+  fn final(self: &uni) {
+    if !seen && actors.isRunning() { cell.letGo(); }
+  }
+}
+
+fn passItem(item: Result[AudioBlock, AnyError]) Result[AudioBlock, AnyError] { item }
+
+async fn frames(cell: FrameCell, var guard: CellGuard) yields Result[AudioBlock, AnyError] {
+  while true {
+    let step = await cell.pull();
+    match step {
+      case var Some(item) {
+        var failed = false;
+        if item is Err {
+          failed = true;
+          guard.seen = true;
+        }
+        yield passItem(item);
+        if failed { return; }
+      }
+      case is None {
+        guard.seen = true;
+        return;
+      }
+    }
+  }
+}
+
+// A microphone as a stream of AudioBlocks. `start` takes the opened Microphone and answers the MicSource and the
+// stream of its blocks (an `AudioBlockGen`, walked by one consumer). `stop` ends the capture thread and closes the
+// microphone.
 pub struct MicSource {
   worker: Option[thread.Thread[i32]];
   stopFlag: Arc[imm, Atomic[u32]];
   counts: Arc[imm, MicCounts];
 
   // chunkMs: the length of a block (20 is the design's; at most 320 samples at the microphone's rate); ringBlocks:
-  // the ring's slots; keep: the blocks the attendant keeps when the sink gives no credit
-  pub fn start(mic: Microphone, chunkMs: u32, ringBlocks: u32, keep: u32, sink: ValueSink[AudioBlock]) MicSource {
+  // the ring's slots; keep: the blocks the latest-cell keeps while no `next()` waits (1 is the strict cell: only
+  // the newest)
+  pub fn start(mic: Microphone, chunkMs: u32, ringBlocks: u32, keep: u32) MicSource, AudioBlockGen {
     var chunk = usize.from(mic.rate) * usize.from(chunkMs) / 1000usize;
     if chunk > BLOCK_SAMPLES { chunk = BLOCK_SAMPLES; }
     if chunk == 0usize { chunk = 1usize; }
     let edge = ValueEdge[AudioBlock].fromThread(ringBlocks, keep, &gapMarker);
-    edge.connect(sink);
+    let cell = FrameCell();
+    edge.connect(cell.clone());
     let stopFlag = Arc[imm, Atomic[u32]](Atomic[u32].of(0u32));
     let counts = Arc[imm, MicCounts](MicCounts(Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64)));
     let t = thread.start(CaptureJob(mic, edge, stopFlag, counts, chunk), &captureLoop);
-    MicSource(Some[thread.Thread[i32]](t), stopFlag, counts)
+    let g = Uni(frames(cell.clone(), CellGuard(cell.clone(), false)));
+    MicSource(Some[thread.Thread[i32]](t), stopFlag, counts), g
   }
 
   // Stop capturing: the thread ends the stream (the attendant sends the sink its end once the last block is
@@ -192,25 +345,33 @@ pub struct MicSource {
 
 // ---- VadStage: AudioBlocks in, utterances out ----
 
-// Feeds blocks to a Vad and passes each utterance on under the sink's credit. It credits its source one block as
-// each is used; a marker (a control item) is not credited. A gap ends the utterance in progress, as `Vad.flush`
-// (the next block starts a fresh one). `stop` is forwarded upstream and the sink is ended once.
-pub actor VadStage is ValueSink[AudioBlock], ValueSource {
-  vad: Vad;
-  up: Option[ValueSource];
-  down: Option[ValueSink[Utterance]];
-  window: u32;
-  waiting: Deque[Utterance];
-  credits: u32;
-  ended: Option[Ending];
-  over: bool;
-  probe: Option[VadProbe];
+// A stream of utterances, walked by one consumer: an Ok is an utterance, an Err a failure, the end None
+pub alias UtteranceGen = Uni[actors.AsyncIterator[Result[Utterance, AnyError]] + Sendable];
 
-  // window: how many blocks the source may have outstanding; down: where the utterances go
-  pub fn init(self: &new, cfg: VadConfig, window: u32, down: ValueSink[Utterance]) {
-    *self = Self(vad: Vad.make(cfg), up: None[ValueSource], down: Some[ValueSink[Utterance]](down), window: window,
-      waiting: Deque[Utterance](), credits: 0u32, ended: None[Ending], over: false, probe: None[VadProbe]);
-    down.attach(selfactor);
+// Walks an AudioBlockGen into a Vad, one block at a time (one `next()` outstanding), and keeps the utterances it finds
+// until the consumer's generator asks. It reads blocks whether or not anyone waits for utterances (the detector's
+// state, published to the probe, must keep up with the microphone), so what the consumer has not taken waits here. A
+// marker (a block with `lost` > 0) ends the utterance in progress, as `Vad.flush`; the next block starts a fresh
+// one. `vadStream` makes it and the utterances' generator; `start` gives it the blocks.
+//
+// A STOP is seen when the step in hand answers: `stop`, or the consumer dropping the utterances' generator, drops the
+// block generator (which tells its producer) then. The generator for the utterances ends with a None once the blocks
+// have, and every utterance found has gone through.
+pub actor VadStage {
+  vad: Vad;
+  src: Option[AudioBlockGen];
+  probe: Option[VadProbe];
+  ready: Deque[Utterance];
+  waiting: Option[actors.ReplyOf[Option[Result[Utterance, AnyError]]]];
+  ended: bool;
+  failure: Option[AnyError];
+  pumping: bool;
+  over: bool;                     // stopped, or the consumer let go: no more blocks are taken
+
+  pub fn init(self: &new, cfg: VadConfig) {
+    *self = Self(vad: Vad.make(cfg), src: None[AudioBlockGen], probe: None[VadProbe], ready: Deque[Utterance](),
+      waiting: None[actors.ReplyOf[Option[Result[Utterance, AnyError]]]], ended: false, failure: None[AnyError],
+      pumping: false, over: false);
   }
 
   // Publish the detector's state after every block into `p`, and take its threshold scale from it (voicewait.cone)
@@ -218,12 +379,63 @@ pub actor VadStage is ValueSink[AudioBlock], ValueSource {
     probe = Some[VadProbe](p);
   }
 
-  pub async fn attach(self, source: ValueSource) {
-    up = Some[ValueSource](source);
-    source.credit(window);
+  // The blocks to walk
+  pub async fn start(self, blocks: AudioBlockGen) {
+    if over { return; }
+    src = Some[AudioBlockGen](blocks);
+    let me = selfactor;
+    me.pump();
   }
 
-  pub async fn accept(self, b: AudioBlock) {
+  // Stop reading blocks: the utterances found so far are still given, and then the generator's end (None for Finished;
+  // an Err holding the failure)
+  pub async fn stop(self, why: Ending) {
+    if over { return; }
+    over = true;
+    var g = None[AudioBlockGen];
+    g <-> src;
+    self.finish(why);
+  }
+
+  async fn pump(self) {
+    if pumping || over { return; }
+    var mine = None[AudioBlockGen];
+    mine <-> src;
+    pumping = true;
+    match mine {
+      case var Some(g) {
+        var more = true;
+        while more {
+          let step = await g.next();
+          if over {
+            more = false;
+          } else {
+            match step {
+              case var Some(item) {
+                match item {
+                  case var Ok(b) { self.take(b); }
+                  case var Err(e) {
+                    over = true;
+                    self.finish(Ending.Failed(e));
+                    more = false;
+                  }
+                }
+              }
+              case is None {
+                over = true;
+                self.finish(Ending.Finished);
+                more = false;
+              }
+            }
+          }
+        }
+      }
+      case is None {}
+    }
+    pumping = false;
+  }
+
+  fn take(self, b: AudioBlock) {
     var out = List[Utterance]();
     match &probe {
       case let &Some(p) { vad.setThresholdScale(p.scaleValue()); }
@@ -233,86 +445,114 @@ pub actor VadStage is ValueSink[AudioBlock], ValueSource {
       vad.flush(&mut out);
     } else {
       vad.push(b.view(), &mut out);
-      match &up {
-        case let &Some(u) { u.credit(1u32); }
-        else {}
-      }
     }
     match &probe {
       case let &Some(p) { if p.publish(&vad) { p.bell.ring(); } }
       else {}
     }
-    moveAll(out, &mut waiting);
-    self.send();
+    moveAll(out, &mut ready);
+    self.serve();
   }
 
-  pub async fn end(self, how: Ending) {
-    up = None[ValueSource];
+  // The blocks are over: what the detector holds is flushed out, and the end is kept for the consumer
+  fn finish(self, how: Ending) {
+    if ended { return; }
     var out = List[Utterance]();
     vad.flush(&mut out);
-    moveAll(out, &mut waiting);
-    ended = Some[Ending](how);
-    self.send();
-  }
-
-  pub async fn credit(self, n: u32) {
-    credits = credits + n;
-    self.send();
-  }
-
-  pub async fn stop(self, why: Ending) {
-    if !over {
-      over = true;
-      // an AnyError cannot be copied: the upstream gets the original, the sink the same kind
-      var mine = Ending.Finished;
-      match &why {
-        case is Finished {}
-        case let &Failed(e) { mine = Ending.Failed(AnyError.msg("voiceaudio: the stream was stopped with a failure")); }
-      }
-      match &up {
-        case let &Some(u) { u.stop(why); }
-        else {}
-      }
-      up = None[ValueSource];
-      match &down {
-        case let &Some(d) { d.end(mine); }
-        else {}
-      }
-      down = None[ValueSink[Utterance]];
+    moveAll(out, &mut ready);
+    ended = true;
+    match how {
+      case is Finished {}
+      case let Failed(e) { failure = Some[AnyError](e); }
     }
+    self.serve();
   }
 
-  fn send(self) {
-    if over { return; }
-    var more = true;
-    while more && credits > 0u32 {
-      match waiting.popFront() {
-        case let Some(u) {
-          match &down {
-            case let &Some(d) { d.accept(u); }
-            else {}
+  // The consumer's next utterance
+  pub async fn pull(self) Option[Result[Utterance, AnyError]] {
+    let me = selfactor;
+    await actors.Awaitable[Option[Result[Utterance, AnyError]]].make(
+      fn(rp: actors.ReplyOf[Option[Result[Utterance, AnyError]]]) [me] { me.want(rp); })
+  }
+
+  async fn want(self, rp: actors.ReplyOf[Option[Result[Utterance, AnyError]]]) {
+    waiting = Some[actors.ReplyOf[Option[Result[Utterance, AnyError]]]](rp);
+    self.serve();
+  }
+
+  // Answers the consumer, if it waits and there is something to say
+  fn serve(self) {
+    if ready.len() == 0usize && !ended { return; }
+    var w = None[actors.ReplyOf[Option[Result[Utterance, AnyError]]]];
+    w <-> waiting;
+    match w {
+      case var Some(rp) {
+        match ready.popFront() {
+          case let Some(u) { rp.answer(Some[Result[Utterance, AnyError]](Ok[Utterance, AnyError](u))); }
+          case is None {
+            var f = None[AnyError];
+            f <-> failure;
+            match f {
+              case let Some(e) { rp.answer(Some[Result[Utterance, AnyError]](Err[Utterance, AnyError](e))); }
+              case is None { rp.answer(None[Result[Utterance, AnyError]]); }
+            }
           }
-          credits = credits - 1u32;
         }
-        else { more = false; }
       }
+      case is None {}
     }
-    if waiting.len() == 0usize && !over {
-      var taken: Option[Ending] = None;
-      taken <-> ended;
-      match taken {
-        case let Some(how) {
-          over = true;
-          match &down {
-            case let &Some(d) { d.end(how); }
-            else {}
-          }
-          down = None[ValueSink[Utterance]];
+  }
+
+  // The consumer let the utterances go before their end: no more blocks are taken, and the block generator is dropped
+  pub async fn letGo(self) {
+    if over && ended { return; }
+    over = true;
+    ended = true;
+    ready = Deque[Utterance]();
+    var g = None[AudioBlockGen];
+    g <-> src;
+  }
+}
+
+// Tells the stage when the consumer's walk dies
+struct UtteranceGuard is Move {
+  stage: VadStage;
+  seen: bool;                     // the end or the failure has been given
+
+  fn final(self: &uni) {
+    if !seen && actors.isRunning() { stage.letGo(); }
+  }
+}
+
+fn passUtterance(item: Result[Utterance, AnyError]) Result[Utterance, AnyError] { item }
+
+async fn utterances(stage: VadStage, var guard: UtteranceGuard) yields Result[Utterance, AnyError] {
+  while true {
+    let step = await stage.pull();
+    match step {
+      case var Some(item) {
+        var failed = false;
+        if item is Err {
+          failed = true;
+          guard.seen = true;
         }
-        else {}
+        yield passUtterance(item);
+        if failed { return; }
+      }
+      case is None {
+        guard.seen = true;
+        return;
       }
     }
   }
+}
+
+// A VadStage and the stream of the utterances it finds. Watch it with a VadProbe if you like, then give it the blocks
+// with `start`
+pub fn vadStream(cfg: VadConfig) VadStage, UtteranceGen {
+  let stage = VadStage(cfg);
+  let g = Uni(utterances(stage.clone(), UtteranceGuard(stage.clone(), false)));
+  stage, g
 }
 
 // Move every utterance of 'from' to the back of 'to', in order

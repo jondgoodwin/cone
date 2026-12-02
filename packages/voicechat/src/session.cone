@@ -339,19 +339,22 @@ pub fn run(device: &mut Device, o: &VoiceOptions) i32 {
   // With none, a finished sentence often comes back without its full stop; with 400 ms a fragment ("I often heard her talk") is
   // given one as often as a sentence is (measured on 33 sentences with a pause put inside: 18 split in two turns at 400 ms of
   // trail, 11 at 200, 21 at none; the package's README.md has the table)
-  // THE STREAMS (design-audio-streaming-2026-11-09.md): the microphone's capture thread and attendant feed a VadStage,
-  // which publishes the detector's state to `probe` and sends utterances to `heardSrc`; sentences go to a SpeechSource
-  // under the speaker's credit and a feeder thread plays them. This loop waits on `bell`, which the streams ring when
+  // THE STREAMS (design-audio-streaming-2026-11-09.md): the microphone's capture thread and attendant make a stream of
+  // blocks that a VadStage walks; it publishes the detector's state to `probe` and its utterance stream is walked into
+  // `heardSrc`; sentences go to a SpeechSource, whose block stream the speaker's walker takes under the speaker's
+  // credit, and a feeder thread plays them. This loop waits on `bell`, which the streams ring when
   // speech begins, an utterance arrives, or everything handed to the speaker has played. 60 ms ahead is the voice window
   // (speakersink.cone); the speaker's producer may be 2 s of sound ahead.
   let bell = voiceaudio.Bell.make();
   let probe = voiceaudio.VadProbe.make(bell.clone());
-  var heardSrc = voiceaudio.Heard.make(bell.clone());
-  let stage = voiceaudio.VadStage(cfg, 16u32, heardSrc.sink());
+  let stage, utts = voiceaudio.vadStream(cfg);
+  var heardSrc = voiceaudio.Heard.make(bell.clone(), utts);
   stage.watch(probe.clone());
-  var micSrc = voiceaudio.MicSource.start(mic, 20u32, 64u32, 16u32, stage);
+  var micSrc, let mics = voiceaudio.MicSource.start(mic, 20u32, 64u32, 16u32);
+  stage.start(mics);
   var sinkOut = voiceaudio.SpeakerSink.startWith(spk, 60u32, 2000u32, bell.clone());
-  let speech = voiceaudio.SpeechSource(sinkOut.sink());
+  let speech, voiceBlocks = voiceaudio.speechStream();
+  sinkOut.play(voiceBlocks);
   var out = Talk(sinkOut, speech, 0u64);
   var heard = List[voiceaudio.Utterance]();
 
