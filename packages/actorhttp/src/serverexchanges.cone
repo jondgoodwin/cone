@@ -197,15 +197,25 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
 
   // The peer has sent its last byte. A request that waits in the queue for an actor is given up (as Go's
   // server does, a client that has gone is not answered): it no longer counts against maxPending, and on
-  // HTTP/1.1 the connection ends. A request a handler already has may still be answered
+  // HTTP/1.1 the connection ends. A request a handler already has may still be answered, except on HTTP/1.1 a
+  // response whose body is being walked and whose request is whole and taken (no request byte is owed): the
+  // client's end of its stream is its leaving, so the walk's group is cancelled now (as an HTTP/2 reset does), not
+  // when a write of the next piece fails, which a feed with rare events may not reach for hours (row 1121)
   fn peerLeft(self: &mut, sc: &mut C, host: ExchangeHost) {
+    let h2 = sc.isHttp2();
     var gone = List[u32]();
     var it = streams.keys();
     while true {
       match it.next() {
         case let Some(k) {
           match streams.get(k) {
-            case let Some(r) {if r.state == stQueued || r.state == stFresh {gone.push(*k);}}
+            case let Some(r) {
+              // (a streamed request body is owed while its end has not come, or what came is unread)
+              var left = r.walking && !h2 && !(r.streamed && (!r.bodyEnd || !r.chunks.isEmpty()));
+              // MUTANT: the walk of a response left to run until a write fails
+              #if #defined("MUT_NO_WALK_LEFT") {left = false;}
+              if r.state == stQueued || r.state == stFresh || left {gone.push(*k);}
+            }
             else {}
           }
         }
