@@ -2900,6 +2900,29 @@ static VarDclNode *flowGateGlobalPlace(INode *place) {
     return var;
 }
 
+// Is this argument type something callable: a function value ('&fn', 'fn'), a closure (a hidden
+// struct, or a reference to one), or a virtual reference ('&<Trait', '&<fn'), which may carry
+// one? Down references only: what a struct holds is not followed (so an allocator region's
+// function, the panic hook, a callback in a field are not seen: a known limit, row 1160)
+static int flowGateCallableType(INode *type, int depth) {
+    if (type == NULL || depth > 4)
+        return 0;
+    type = flowGateTypeDcl(type);
+    switch (type->tag) {
+    case FnSigTag:
+    case VirtRefTag:
+        return 1;
+    case RefTag:
+    case ArrayRefTag:
+    case PtrTag:
+        return flowGateCallableType(((RefNode *)type)->vtexp, depth + 1);
+    case StructTag:
+        return closureOfStruct(type) != NULL;
+    default:
+        return 0;
+    }
+}
+
 // A call of a function of another module, handed a borrow of a 'var' global of a module that is
 // not the function's: the function's body was checked without that module's globals, so it
 // could not know that what it was lent may be one, and a call it makes while it holds a view of
@@ -2917,6 +2940,18 @@ int flowGateGlobalHanded(FnCallNode *call, struct PathSet **argsets, INode **con
     ModuleNode *calleemod = dclInfoGetModule(callee);
     INode **argsp;
     uint32_t cnt;
+    // Only a call also handed something callable is asked: that is how unseen code reaches the
+    // global by name from inside the callee. A call handed none ('items.push(x)', 'items[i]')
+    // reaches only what its own body shows, which was checked
+    int callable = 0;
+    for (nodesFor(call->args, cnt, argsp)) {
+        if (flowGateCallableType(((IExpNode *)*argsp)->vtype, 0)) {
+            callable = 1;
+            break;
+        }
+    }
+    if (!callable)
+        return 0;
     for (nodesFor(call->args, cnt, argsp)) {
         INode *type = ((IExpNode *)*argsp)->vtype;
         type = type ? flowGateTypeDcl(type) : NULL;
