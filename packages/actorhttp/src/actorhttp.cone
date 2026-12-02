@@ -110,6 +110,7 @@
 //   HttpRoutes.make()  routes.handle(host, prefix, factory)  routes.queue(host, prefix)   a table of routes   (A ROUTED SERVER)
 //   HttpHandler    an actor trait: handle(self, var ex: Exchange)    cfg.routes(table)  cfg.shutdownWithin(d)
 //   HttpResponder  an actor trait: handle(self, req: HttpRequest) HttpResponse    routes.respond(host, prefix, factory)
+//                  routes.bodyLimit(bytes)  routes.unlimitedBody()   the body limit of the route 'respond' just added
 //   req.head  .peer  .secure  .group  path() query() methodName() header(name)  req.interim(head)
 //   await req.body.all(limit)                                       Result[String, BodyError]
 //   HttpResponse.empty(status)  HttpResponse.bytes(status, data)  HttpResponse.of(head, data)  resp.head
@@ -513,10 +514,15 @@
 // response, its head before its body, no status change afterwards; and 'handle' returns on every path or does not
 // compile. 'req.interim(head)' sends a 1xx before it (a message to the connection: one that arrives after the final
 // head is dropped; an HTTP/1.0 client gets none). The request is handed over at its head, whatever
-// 'cfg.streamBodies()' says, and 'maxBody' means nothing to it:
+// 'cfg.streamBodies()' says. THE ROUTE'S BODY LIMIT bounds the body: 'maxBody' unless the route says otherwise
+// ('routes.respond(host, prefix, factory).bodyLimit(n)', or '.unlimitedBody()' for none, said where the route is
+// declared). The connection enforces it, so no handler has to remember: a declared Content-Length past it is answered
+// 413 at the head (the handler is not called; with 'Expect: 100-continue' the 413 goes instead of the 100; HTTP/1.1
+// closes after it, HTTP/2 and HTTP/3 end the stream); a chunked or unsized body that passes it while walked gives the
+// walker Err (BodyError.tooLarge) and the server answers 413 if no head has gone, else the response's framing breaks.
 //   - 'await req.body.all(limit)' takes the body whole, once ('var req: HttpRequest'), and answers an
-//     'Expect: 100-continue'. Past 'limit' it answers too large, the server answers 413 (if no head has gone) and
-//     what 'handle' returns is dropped. A second call answers Err (BodyError.taken).
+//     'Expect: 100-continue'. Past 'limit', or the route's limit if that is smaller, it answers too large, the server
+//     answers 413 (if no head has gone) and what 'handle' returns is dropped. A second call answers Err (BodyError.taken).
 //   - 'req.body.pieces()' takes it in pieces, once (A BODY IN PIECES, below).
 //   - A request dropped with its body not taken declines it: what arrives is discarded and its credit released,
 //     so the peer does not stall; once the response is whole the rest is treated as a body not taken is below.
