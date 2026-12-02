@@ -1103,25 +1103,30 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
     }
     if act == 4u32 {
       var rp: Option[actors.ReplyOf[Result[Option[IoBuf], BodyError]]] = None;
+      // the route's limit, applied to the piece before it is given (MUTANT: not applied)
+      var past = false;
       match streams.getMut(&stream) {
-        case let Some(r) {rp = r.waitPiece.take();}
-        else {}
-      }
-      match rp {
-        case var Some(w) {
-          // MUTANT: the route's limit not applied to the pieces
-          #if #defined("MUT_LIMIT_NOT_ON_PIECES") {
-            self.releaseRead(sc, stream, n);
-            w.answer(Ok[Option[IoBuf], BodyError](Some[IoBuf](buf)));
-          } #else {
-            if self.pastLimit(stream, n) {self.pieceTooLarge(sc, host, stream, n, w);}
-            else {
-              self.releaseRead(sc, stream, n);
-              w.answer(Ok[Option[IoBuf], BodyError](Some[IoBuf](buf)));
+        case let Some(r) {
+          rp = r.waitPiece.take();
+          #if #defined("MUT_LIMIT_NOT_ON_PIECES") {} #else {
+            if rp is Some && r.limit != noBound {
+              if n > r.limit || r.received > r.limit - n {past = true;} else {r.received = r.received + n;}
             }
           }
         }
-        else {self.releaseRead(sc, stream, n);}
+        else {}
+      }
+      if past {
+        match rp {
+          case var Some(w) {self.pieceTooLarge(sc, host, stream, n, w);}
+          else {}
+        }
+      } else {
+        self.releaseRead(sc, stream, n);
+        match rp {
+          case var Some(w) {w.answer(Ok[Option[IoBuf], BodyError](Some[IoBuf](buf)));}
+          else {}
+        }
       }
     } else if act == 1u32 {
       var rp: Option[actors.ReplyOf[Result[Option[String], BodyError]]] = None;
