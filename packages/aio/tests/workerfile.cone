@@ -242,9 +242,9 @@ actor Filer {
     }
 
     // 1. Files on the worker port
-    let u = udpOf(await aio.bindUdp(SocketAddr.localhost(0u16)));
+    var u = udpOf(await aio.bindUdp(SocketAddr.localhost(0u16)));
     note("a UDP socket is bound", !u.isNone());
-    let f = fileOf(await aio.openFile(&name, Access.Create));
+    var f = fileOf(await aio.openFile(&name, Access.Create));
     note("created", !f.isNone());
     let h0 = aio.opStats().handedOver;
 
@@ -275,7 +275,7 @@ actor Filer {
     kindOf[IoBuf]("read with no room: error", await f.readAt(0u64, IoBuf()));
 
     // A write to a file opened to read fails
-    let again = fileOf(await aio.openFile(&name, Access.Read));
+    var again = fileOf(await aio.openFile(&name, Access.Read));
     note("opened again to read", !again.isNone());
     note("  a write to it fails", countOf(await again.writeAt(0u64, block(16usize, 5u8))) >= 1000000u64);
     let a0 = bufOf(await again.readAt(0u64, IoBuf(4096usize)));
@@ -345,6 +345,14 @@ actor Filer {
       pender3.cancel();
       while (rd.tryRecv() || 0u64) == 0u64 {let z = await aio.sleep(Duration.fromMillis(2i64));}
     }
+    // The handles are closed HERE, before 'done' is sent: a dropped file takes its close record on the dropping
+    // thread. Left to the end of this behaviour (after the send) the drops race main's check of opStats().inUse:
+    // main reads 0 and does not wait, then the two close records are taken before its next read, and it reports
+    // them (TSan on Linux, 1 run in 5 to 1 in 50; the records were taken and queued for the I/O thread, and
+    // dissolve a moment later)
+    f = File.none();
+    again = File.none();
+    u = UdpSocket.none();
     var d = done;
     d.send(1u64);
   }
