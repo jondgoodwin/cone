@@ -27,6 +27,7 @@ StructNode *newStructNode(Name *namesym) {
     snode->traits = NULL;
     snode->siblings = NULL;
     snode->condis = NULL;
+    snode->vouchedis = 0;
     snode->stepnext = 0;
     snode->lifecycle = NULL;
     snode->vtable = NULL;
@@ -5166,7 +5167,9 @@ INode *structFieldDefault(StructNode *node, FieldDclNode *field) {
 // Is this method of a type the copy of an 'inline' default of a trait it declares
 // (structInheritTrait)? A copy is the same source as the default it came from; a
 // method the type declares itself under that name replaces the default instead.
-static int structIsInheritedInlineDefault(StructNode *node, FnDclNode *fn) {
+// A default acts on the type only through the type's own methods, so shape inference
+// (shapeinfer.c) reads the type's own and leaves the copies to the calls that reach them.
+int structIsInheritedInlineDefault(StructNode *node, FnDclNode *fn) {
     if ((node->flags & TraitType) || fn->value == NULL || !(fn->flags & FlagInline)
         || fn->genericinfo || node->traits == NULL)
         return 0;

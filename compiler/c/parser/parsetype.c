@@ -1915,6 +1915,11 @@ INode *parseStruct(ParseState *parse, uint16_t strflags) {
     while (lexIsToken(IsToken) || lexIsToken(ExtendsToken)) {
         if (lexIsToken(IsToken)) {
             lexNextToken();
+            // 'is trust Sendable': the promise is written as one, for the whole list
+            if (lexIsToken(TrustToken)) {
+                strnode->vouchedis = 1;
+                lexNextToken();
+            }
             if (sawis++) {
                 errorMsgLex(ErrorExtends, "A type names its abstractions in one 'is' list, separated by commas.");
                 parseTypeName(parse);

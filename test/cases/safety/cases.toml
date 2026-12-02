@@ -72,7 +72,11 @@ name = "listed"
 target = "trust"
 # One line per site, from the lines of safety_trust_report.cone: a change to
 # that file's layout moves them. Nothing named ok*, no init's '*self' (Cell.init)
-# and no struct without a pointer (Plain) is listed.
+# is listed. A struct declaring Sendable is a 'promise' where its own fields
+# bind it to a thread (Handle holds a pointer; a generic template's pointer
+# field too, GenericHandle) and 'provable' where they do not: Wrapped holds
+# only a Handle, which is declared Sendable, so Wrapped follows from it (the
+# promise is Handle's); Plain and GenericValue hold nothing that binds them.
 contains = [
   "deref test/cases/safety/safety_trust_report.cone:30 kindDeref",
   "deref test/cases/safety/safety_trust_report.cone:34 kindIndex",
@@ -82,16 +86,77 @@ contains = [
   "intrinsic test/cases/safety/safety_trust_report.cone:53 kindIntrinsic [writeRaw]",
   "extern test/cases/safety/safety_trust_report.cone:57 kindExtern [trust_elsewhere]",
   "reinterpret test/cases/safety/safety_trust_report.cone:61 kindReinterpret",
-  "sendable test/cases/safety/safety_trust_report.cone:17 Handle [p]",
-  "sendable test/cases/safety/safety_trust_report.cone:21 Wrapped [h]",
-  "sendable test/cases/safety/safety_trust_report.cone:85 GenericHandle [p]",
+  "promise test/cases/safety/safety_trust_report.cone:17 Handle [Sendable]",
+  "provable test/cases/safety/safety_trust_report.cone:21 Wrapped [Sendable]",
+  "provable test/cases/safety/safety_trust_report.cone:25 Plain [Sendable]",
+  "promise test/cases/safety/safety_trust_report.cone:85 GenericHandle [Sendable]",
+  "provable test/cases/safety/safety_trust_report.cone:89 GenericValue [Sendable]",
   "generic test/cases/safety/safety_trust_report.cone:97 neverMade [0]",
   "ref-from-ptr test/cases/safety/safety_trust_report.cone:102 kindOwnerFromParts [uniArrayFromParts]",
 ]
-# GenericValue (line 89) holds no pointer; kindPermission's 'as' (line 94) is a
-# coercion, no site
-excludes = ["okReference", "okPointerHandling", "Cell.init", "Plain", "kindPermission",
-  "sendable test/cases/safety/safety_trust_report.cone:89"]
+# kindPermission's 'as' (line 94) is a coercion, no site; no 'sendable' kind remains;
+# Wrapped, Plain and GenericValue are no promise
+excludes = ["okReference", "okPointerHandling", "Cell.init", "kindPermission", "sendable ",
+  "promise test/cases/safety/safety_trust_report.cone:21 ",
+  "promise test/cases/safety/safety_trust_report.cone:25 ",
+  "promise test/cases/safety/safety_trust_report.cone:89 "]
+
+[scenario.safety_trust_needstrust]
+category = "compile"
+description = "A '@needstrust' function is listed as kind 'needstrust' at each call or taking as a value outside 'trust', and nothing inside one; its own body is not trusted"
+tags = ["typecheck"]
+
+[[scenario.safety_trust_needstrust.check]]
+name = "listed"
+target = "trust"
+# By the lines of safety_trust_needstrust.cone. outBody's own '*p' is a deref
+# (the marked function's body is not trusted); a marked extern is an extern site
+# and a needstrust one.
+contains = [
+  "deref test/cases/safety/safety_trust_needstrust.cone:20 outBody",
+  "needstrust test/cases/safety/safety_trust_needstrust.cone:27 outCall [danger]",
+  "needstrust test/cases/safety/safety_trust_needstrust.cone:28 outMethod [poke]",
+  "needstrust test/cases/safety/safety_trust_needstrust.cone:29 outValue [danger]",
+  "extern test/cases/safety/safety_trust_needstrust.cone:30 outExtern [markedExtern]",
+  "needstrust test/cases/safety/safety_trust_needstrust.cone:30 outExtern [markedExtern]",
+  "needstrust test/cases/safety/safety_trust_needstrust.cone:31 outNarrow [danger]",
+]
+# inBody (line 21) trusts its risk; the in* functions are covered; ok* names no
+# marked function
+excludes = ["inBody", "inCall", "inMethod", "inValue", "inBlock", "inFn", "inExtern",
+  "okPlain", "okCaller"]
+
+[scenario.safety_trust_promise]
+category = "compile"
+description = "'is Sendable' or 'is Shareable' the type's fields would not give is a 'promise' unless 'is trust' vouches for it; one they would give is 'provable' information"
+tags = ["typecheck"]
+
+[[scenario.safety_trust_promise.check]]
+name = "listed"
+target = "trust"
+# By the lines of safety_trust_promise.cone. OutGeneric's instance (made in
+# useThem) is not listed again, nor is InGeneric.
+contains = [
+  "promise test/cases/safety/safety_trust_promise.cone:11 OutHandle [Sendable]",
+  "provable test/cases/safety/safety_trust_promise.cone:23 FineHolder [Sendable]",
+  "promise test/cases/safety/safety_trust_promise.cone:31 OutBoth [Sendable]",
+  "promise test/cases/safety/safety_trust_promise.cone:31 OutBoth [Shareable]",
+  "promise test/cases/safety/safety_trust_promise.cone:36 OutShare [Shareable]",
+  "provable test/cases/safety/safety_trust_promise.cone:44 FineSend [Sendable]",
+  "provable test/cases/safety/safety_trust_promise.cone:47 FineShare [Shareable]",
+  "provable test/cases/safety/safety_trust_promise.cone:50 FineBoth [Sendable]",
+  "provable test/cases/safety/safety_trust_promise.cone:50 FineBoth [Shareable]",
+  "promise test/cases/safety/safety_trust_promise.cone:55 OutGeneric [Sendable]",
+  "provable test/cases/safety/safety_trust_promise.cone:61 FineGeneric [Sendable]",
+]
+# The In* declarations are vouched for by 'is trust'; no Fine* is a promise (a
+# 'generic' line for InGeneric is not a promise)
+excludes = ["InHandle", "InBoth", "InShare", "InGeneric [Sendable]",
+  "promise test/cases/safety/safety_trust_promise.cone:23 ",
+  "promise test/cases/safety/safety_trust_promise.cone:44 ",
+  "promise test/cases/safety/safety_trust_promise.cone:47 ",
+  "promise test/cases/safety/safety_trust_promise.cone:50 ",
+  "promise test/cases/safety/safety_trust_promise.cone:61 "]
 
 [scenario.safety_trust_cover]
 category = "compile"
