@@ -5846,6 +5846,20 @@ static PathSet *pwCall(FnCallNode *call) {
     // What the result's borrows point at may be anything its arguments reach
     // ('h.r' returned from '&h'): every loan both near and far, and of no
     // struct's slot
+    // An element reference ('ls[i]', '&mut ls[i]': the receiver's '[]' or '&[]' handing back a
+    // reference) points into the receiver, so its loan is the near one, and no more. What the
+    // element holds is not that loan made far: the loan was made by this call, so nothing held
+    // before it, in the receiver or in what the element holds, can be it, and the call could
+    // have put it there only by storing through another argument (checked above), or into
+    // the receiver itself, which a callee's own body refuses (loanSelfStore). Kept far, a
+    // method called on the element ('ls[i].get()', whose result names only the element's
+    // own lifetime 'a) would be given the receiver's loan as what the element holds
+    if (meth && recvloan && (call->flags & FlagIndex) && !(call->flags & FlagRange) && nargs <= 8
+            && (storing & ~1u) == 0 && pathSetHas(result, recvloan)) {
+        INode *elemtype = iexpGetTypeDcl((INode *)call);
+        if (elemtype->tag == RefTag && pwIsBorrowed(elemtype))
+            return pathSetUntagged(pathSetAdd(pathSetUnsure(pathSetWithout(result, recvloan)), recvloan));
+    }
     return pathSetUntagged(pathSetUnsure(result));
 }
 
