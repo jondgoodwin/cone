@@ -5,7 +5,7 @@
 // a gzip stream with a byte of its deflate data changed; /xz/<N> claims a coding
 // that cannot be decoded. Brotli has no compressor here, so a br body is a file of
 // tests/data made by the C brotli command (pat<N>.br: N bytes, byte i being i % 251;
-// zeros<N>.br: N zero bytes), and /small/br/<N> sends one in 7-byte writes.
+// zeros<N>.br: N zero bytes), and /small/br/<N> sends one in 7-byte writes. The server is a handler that returns its response, the body streamed.
 // Checked: gzip, deflate, zstd, br and an unencoded body each
 // arrive whole and exact, the stream ending None, every buffer home;
 // a bomb of each codec is refused (an Err with the codec's own message, far short of
@@ -26,8 +26,8 @@ import http use *;
 import httpclient use Request;
 import actors;
 import aio;
-import actorhttp use HttpClient, Server, ServerConfig, Exchange;
-import stages use linkWindow;
+import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpResponder, HttpRequest, HttpResponse;
+import stages use linkWindow, PieceItem;
 import fs;
 import path use Path;
 import deflate;
@@ -183,11 +183,30 @@ fn compress(coding: &str, raw: &Array[u8]) List[u8] {
   }
 }
 
-actor Handler {
-  ex: Exchange;
+// The body, 'piece' bytes at a time (the connection walks it after the head has gone)
+async fn sliced(body: List[u8], piece: usize) yields fn(back: Option[IoBuf]) PieceItem {
+  var at = 0usize;
+  var last = 0usize;
+  while at < body.len() {
+    // asked for the next piece: the connection has written the last one. A turn of the scheduler goes by first, as
+    // an awaited write took one; a generator that awaits nothing is walked at the speed of the socket's buffers, and
+    // would have the whole body sent before the client's failure is seen
+    tally.sent.add(u64.from(last));
+    let z = await aio.sleep(Duration.fromMillis(0i64));
+    let left = body.len() - at;
+    let m = if left < piece {left} else {piece};
+    var b = IoBuf(m);
+    _ = b.append(&body.view()[at ..< at + m]);
+    at = at + m;
+    last = m;
+    yield Ok[IoBuf, AnyError](b);
+  }
+  tally.sent.add(u64.from(last));
+}
 
-  pub async fn run(self) {
-    let path = String.from(ex.request.path());
+actor Handler is HttpResponder {
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    let path = String.from(req.path());
     let segs = segments(path.view());
     var zeros = false;
     var bad = false;
@@ -223,23 +242,14 @@ actor Handler {
     }
     var head = ResponseHead.make(200u16);
     if coding.view() != "plain" {head.headers.add("Content-Encoding", coding.view());}
-    ex.start(head, BodyLength.sized(u64.from(body.len())));
-    var at = 0usize;
-    var going = true;
-    while going && at < body.len() {
-      let left = body.len() - at;
-      let piece = if small {7usize} else {65536usize};
-      let m = if left < piece {left} else {piece};
-      let w = await ex.write(String.fromBytes(&body.view()[at ..< at + m]));
-      match w {
-        case is Ok { at = at + m; tally.sent.add(u64.from(m)); }
-        case is Err { going = false; }
-      }
-    }
-    if going {
-      let f = await ex.finish();
-    }
+    HttpResponse.stream(head, Uni(sliced(body, if small {7usize} else {65536usize})))
   }
+}
+
+fn makeHandler() HttpResponder {
+  let h = Handler();
+  let r: HttpResponder = h;
+  r
 }
 
 actor Acceptor {
@@ -253,19 +263,6 @@ actor Acceptor {
       case let &mut Err(e) {printStr("listen failed\n"); libc.exit(1i32);}
     }
     ports.send(server.port());
-  }
-
-  pub async fn serve(self) {
-    while true {
-      let n = await server.next();
-      match n {
-        case var Ok(ok) {
-          let h = Handler(ok);
-          h.run();
-        }
-        case let Err(e) {break;}
-      }
-    }
   }
 
   pub async fn stop(self) {
@@ -386,9 +383,8 @@ fn main() i32 {
   mtx, mrx = Channel[String].make();
   {
     let plain = Acceptor(Server.none());
-    plain.open(ServerConfig.make(), ptx.clone());
+    plain.open(ServerConfig.make().routes(HttpRoutes.make().respond("", "/", &makeHandler)), ptx.clone());
     let port = take[u16](&mut prx, 0u16);
-    plain.serve();
     printStr("a server listens: ");
     printStr(yes(port != 0u16));
     printStr("\n");

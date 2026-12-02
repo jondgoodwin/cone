@@ -25,7 +25,8 @@ import sse;
 import actors;
 import aio use IoLimits;
 import time use Duration;
-import actorhttp use HttpClient, Server, ServerConfig, Exchange, FetchError, EventStream;
+import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpResponder, HttpRequest, HttpResponse, FetchError, EventStream;
+import stages use PieceItem;
 import cancelgroups use Cancelled;
 import iobuf use IoBuf;
 
@@ -65,32 +66,52 @@ fn asFetchError(e: &AnyError) FetchError {
 // The server's side
 // ---------------------------------------------------------------------------
 
-actor Handler {
-  ex: Exchange;
+fn textPiece(s: &str) IoBuf {
+  var b = IoBuf(s.len() + 1usize);
+  _ = b.append(s);
+  b
+}
 
-  pub async fn run(self) {
-    let path = String.from(ex.request.path());
+// Two server-sent events
+async fn twoEvents() yields fn(back: Option[IoBuf]) PieceItem {
+  let a = sse.Event.named("tls", "one");
+  let b = sse.Event.message("two");
+  yield Ok[IoBuf, AnyError](textPiece(a.encode().view()));
+  yield Ok[IoBuf, AnyError](textPiece(b.encode().view()));
+}
+
+actor Handler is HttpResponder {
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    let path = String.from(req.path());
     let p = path.view();
     if p == "/events" {
-      ex.startEvents();
-      let a = sse.Event.named("tls", "one");
-      let b = sse.Event.message("two");
-      let r1 = await ex.sendEvent(&a);
-      let r2 = await ex.sendEvent(&b);
-      let f = await ex.finish();
-    } else {
-      var t = String.from(ex.request.methodName());
-      t.append(" ");
-      t.append(path.view());
-      t.append(" ");
-      if ex.request.secure {t.append("secure");} else {t.append("plain");}
-      if ex.request.body.len() > 0usize {
-        t.append(" ");
-        t.append(ex.request.body.view());
-      }
-      ex.text(200u16, t.view());
+      var head = ResponseHead.make(200u16);
+      head.headers.add("Content-Type", "text/event-stream");
+      head.headers.add("Cache-Control", "no-cache");
+      return HttpResponse.stream(head, Uni(twoEvents()));
     }
+    var t = String.from(req.methodName());
+    t.append(" ");
+    t.append(path.view());
+    t.append(" ");
+    if req.secure {t.append("secure");} else {t.append("plain");}
+    match await req.body.all(1048576usize) {
+      case var Ok(b) {
+        if b.len() > 0usize {
+          t.append(" ");
+          t.append(b.view());
+        }
+      }
+      case let Err(e) {return HttpResponse.bytes(413u16, String.from("too large"));}
+    }
+    HttpResponse.bytes(200u16, t)
   }
+}
+
+fn makeHandler() HttpResponder {
+  let h = Handler();
+  let r: HttpResponder = h;
+  r
 }
 
 actor Acceptor {
@@ -109,19 +130,6 @@ actor Acceptor {
     }
     secure.send(if server.isSecure() {1u64} else {0u64});
     ports.send(server.port());
-  }
-
-  pub async fn serve(self) {
-    while true {
-      let n = await server.next();
-      match n {
-        case var Ok(ok) {
-          let h = Handler(ok);
-          h.run();
-        }
-        case let Err(e) {break;}
-      }
-    }
   }
 
   pub async fn stop(self) {
@@ -353,14 +361,13 @@ fn main() i32 {
     // A TLS server
     let certFile = certs("server.pem");
     let keyFile = certs("server.key");
-    let cfg = ServerConfig.make().secure(tls.ServerConfig.make(&certFile, &keyFile));
+    let cfg = ServerConfig.make().secure(tls.ServerConfig.make(&certFile, &keyFile)).routes(HttpRoutes.make().respond("", "/", &makeHandler));
     let acceptor = Acceptor(Server.none());
     acceptor.open(cfg, ptx.clone(), stx.clone());
     let port = take[u16](&mut prx, 0u16);
     printStr("the server says it is secure: ");
     printStr(yes(take[u64](&mut srx, 0u64) == 1u64));
     printStr("\n");
-    acceptor.serve();
     {
       var tx: OneshotSender[u64];
       var rx: OneshotReceiver[u64];
