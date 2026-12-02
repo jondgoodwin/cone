@@ -239,6 +239,7 @@ DOMAINS = [
    ("cryptohash", "SHA-256, SHA-512, SHA-1, SHA-3 and MD5 (not for security), HMAC, constant-time comparison, PBKDF2 and HKDF."),
    ("imagedecode", "PNG and JPEG decoders and a PNG writer, with no C library."),
    ("csv", "CSV (RFC 4180) read and written as text, in Cone, with no C library."),
+   ("markup", "HTML and XML read forgivingly to a tree, with notes for what was forgiven, in Cone, with no C library."),
   ]),
  ]),
  ("tools", "Tools and testing", "What builds, checks, observes and demonstrates the language and its packages.", [
