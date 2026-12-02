@@ -1,0 +1,300 @@
+// A file on the worker port (row 937 PR 2a): once a UDP socket is bound the worker port is on
+// (aio's udpOn), and a file opened after it is read and written on the awaiting actor's worker,
+// not handed to the I/O thread (Windows; on Linux a file is a pool job, so this checks only that
+// the same program is right there).
+//
+// Filer
+// 0. (Windows) the control: a file opened BEFORE any UDP socket is bound is the Loop's, and its
+//    write is handed to the I/O thread (opStats().handedOver rises).
+// 1. A UDP socket is bound, then a file is created and written in three blocks out of order, read
+//    back, read at and past the end (Done, the buffer as it went), read across the end, read with
+//    no room (InvalidInput), a write to a file opened to read fails. (Windows) none of these was
+//    handed to the I/O thread: handedOver is as it was.
+// 2. (Windows) a file that stays pending, the client end of a named pipe opened with aio.openFile,
+//    its server end made here and never written to:
+//    a. cancelRead with a read pending: Cancelled;
+//    b. the same file, a read with a deadline 200 ms off: TimedOut, not before the deadline;
+//    c. a second pipe's file dropped (closed) in another actor with a read pending: Cancelled;
+//    d. a third pipe, 100 bytes written at the server end first: the read the kernel completes at
+//       once (ReadFile answers TRUE) is answered once, with the 100 bytes, and the next read waits.
+//    Every record is dissolved at the end.
+//
+// The test removes its file.
+
+mod workerfile;
+
+import stdio use *;
+import fs;
+import thread;
+import path use Path;
+import sync use Oneshot, OneshotSender, OneshotReceiver;
+import time use Instant, Duration;
+import iobuf use IoBuf;
+import iocore use IoError, Access, SocketAddr;
+import actors;
+import aio use File, UdpSocket, IoLimits;
+
+extern {
+  fn @c(system) CreateNamedPipeW(name: *u16, openMode: u32, pipeMode: u32, instances: u32,
+      outSize: u32, inSize: u32, timeout: u32, sa: *u8) usize;
+  fn @c(system) CloseHandle(h: usize) i32;
+  fn @c(system) WriteFile(h: usize, data: *u8, n: u32, written: *u32, ov: *usize) i32;
+}
+
+const pipeCancel = "\\\\.\\pipe\\cone-aio-workerfile-cancel";
+const pipeClose = "\\\\.\\pipe\\cone-aio-workerfile-close";
+const pipeData = "\\\\.\\pipe\\cone-aio-workerfile-data";
+
+// Writes n bytes (byte i being i + 1) into the server end h of a pipe, whose buffer takes them at once
+fn serverWrite(h: usize, n: usize) bool {
+  #if #os == .windows {
+    var data = Array[u8, 256]() <- fill 0u8;
+    var i = 0usize;
+    while i < n {data[i] = u8.from(i + 1usize); i = i + 1usize;}
+    var ov = Array[usize, 4]() <- fill 0usize;
+    var wrote = 0u32;
+    WriteFile(h, &mut data as *u8, u32.from(n), &mut wrote as *u32, &mut ov as *usize) != 0i32 && wrote == u32.from(n)
+  } #else {
+    false
+  }
+}
+
+// The server end of a named pipe, outbound and overlapped, one instance, no data ever written; 0 off Windows
+fn makeServer(name: &Array[u8]) usize {
+  #if #os == .windows {
+    var wide = Array[u16, 96]() <- fill 0u16;
+    var n = 0usize;
+    while n < name.len {wide[n] = u16.from(name[n]); n = n + 1usize;}
+    // PIPE_ACCESS_OUTBOUND | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE; byte mode
+    CreateNamedPipeW(&mut wide as *u16, 2u32 | 0x40000000u32 | 0x80000u32, 8u32, 1u32, 65536u32, 65536u32, 0u32, null)
+  } #else {
+    0usize
+  }
+}
+
+fn fileOf(r: Result[File, IoError]) File {
+  var res = r;
+  var f = File.none();
+  match &mut res {
+    case var &mut Ok(ok) {f <-> *ok;}
+    else {}
+  }
+  f
+}
+
+fn udpOf(r: Result[UdpSocket, IoError]) UdpSocket {
+  var res = r;
+  var s = UdpSocket.none();
+  match &mut res {
+    case var &mut Ok(ok) {s <-> *ok;}
+    else {}
+  }
+  s
+}
+
+fn note(what: &str, yes: bool) {
+  printStr(what);
+  if yes {printStr(": yes\n");} else {printStr(": NO\n");}
+}
+
+fn num(what: &str, n: u64) {
+  printStr(what);
+  printStr(": ");
+  printUInt(n);
+  printStr("\n");
+}
+
+// What went wrong, for a failed answer: its kind's name; "none" for a success
+fn kindOf[T](what: &str, r: Result[T, IoError]) {
+  printStr(what);
+  printStr(": ");
+  match r {
+    case let Err(e) {let k = e.kind(); print <- toText(&k);}
+    else {printStr("none");}
+  }
+  printStr("\n");
+}
+
+// What a write answered: its count, or 1000000 and the error code
+fn countOf(r: Result[IoBuf, IoError]) u64 {
+  match r {
+    case let Ok(b) {u64.from(b.len())}
+    case let Err(e) {1000000u64 + u64.from(e.code)}
+  }
+}
+
+// A block of n bytes, byte i being i mod 251 xor seed
+fn block(n: usize, seed: u8) IoBuf {
+  var b = IoBuf(n);
+  let room = b.whole();
+  var i = 0usize;
+  while i < n {
+    room[i] = u8.from(i % 251usize) ^ seed;
+    i = i + 1usize;
+  }
+  b.setLen(n);
+  b
+}
+
+// Whether the n bytes of b from 'from' are those of a block of seed, byte 'base' of it on
+fn isRun(b: &IoBuf, from: usize, n: usize, base: usize, seed: u8) bool {
+  let v = b.view();
+  if v.len < from + n {return false;}
+  var i = 0usize;
+  while i < n {
+    if v[from + i] != u8.from((base + i) % 251usize) ^ seed {return false;}
+    i = i + 1usize;
+  }
+  true
+}
+
+// The buffer a read's answer holds, or an empty one
+fn bufOf(r: Result[IoBuf, IoError]) IoBuf {
+  var res = r;
+  var b = IoBuf();
+  match &mut res {
+    case var &mut Ok(ok) {b <-> *ok;}
+    else {}
+  }
+  b
+}
+
+actor Dropper {
+
+  // Drops (closes) the file it is given
+  pub async fn drop(self, f: File) {}
+}
+
+actor Filer {
+  other: Dropper;
+  server: usize;      // the server end of pipeData
+
+  pub async fn run(self, done: OneshotSender[u64]) {
+    let name = Path.from("aioworkerfile.tmp");
+
+    // 0. The control: before any UDP socket, the file is the Loop's
+    let before = aio.opStats().handedOver;
+    {
+      let c = fileOf(await aio.openFile(&name, Access.Create));
+      note("control: created", !c.isNone());
+      num("control: wrote", countOf(await c.writeAt(0u64, block(4096usize, 7u8))));
+      #if #os == .windows {
+        note("control: before any UDP socket the write is handed to the I/O thread", aio.opStats().handedOver > before);
+      }
+    }
+
+    // 1. Files on the worker port
+    let u = udpOf(await aio.bindUdp(SocketAddr.localhost(0u16)));
+    note("a UDP socket is bound", !u.isNone());
+    let f = fileOf(await aio.openFile(&name, Access.Create));
+    note("created", !f.isNone());
+    let h0 = aio.opStats().handedOver;
+
+    num("block 2 wrote", countOf(await f.writeAt(8192u64, block(4096usize, 33u8))));
+    num("block 0 wrote", countOf(await f.writeAt(0u64, block(4096usize, 11u8))));
+    num("block 1 wrote", countOf(await f.writeAt(4096u64, block(4096usize, 22u8))));
+
+    let r0 = bufOf(await f.readAt(0u64, IoBuf(4096usize)));
+    note("block 0 read back", r0.len() == 4096usize && isRun(&r0, 0usize, 4096usize, 0usize, 11u8));
+    let r1 = bufOf(await f.readAt(4096u64, IoBuf(4096usize)));
+    note("block 1 read back", r1.len() == 4096usize && isRun(&r1, 0usize, 4096usize, 0usize, 22u8));
+    let r2 = bufOf(await f.readAt(8192u64, IoBuf(4096usize)));
+    note("block 2 read back", r2.len() == 4096usize && isRun(&r2, 0usize, 4096usize, 0usize, 33u8));
+
+    // The end of the file: Done, the buffer as it went
+    let cap = IoBuf(4096usize).capacity();
+    let eb = bufOf(await f.readAt(12288u64, IoBuf(4096usize)));
+    note("read at the end: done, nothing added", eb.len() == 0usize && eb.capacity() == cap);
+    let pb = bufOf(await f.readAt(1000000u64, IoBuf(4096usize)));
+    note("read past the end: done, nothing added", pb.len() == 0usize && pb.capacity() == cap);
+
+    // A read that crosses the end gets what is there
+    let c0 = bufOf(await f.readAt(10000u64, IoBuf(4096usize)));
+    num("read across the end got", u64.from(c0.len()));
+    note("  and they are the bytes", c0.len() == 2288usize && isRun(&c0, 0usize, 2288usize, 1808usize, 33u8));
+
+    // A read with no room
+    kindOf[IoBuf]("read with no room: error", await f.readAt(0u64, IoBuf()));
+
+    // A write to a file opened to read fails
+    let again = fileOf(await aio.openFile(&name, Access.Read));
+    note("opened again to read", !again.isNone());
+    note("  a write to it fails", countOf(await again.writeAt(0u64, block(16usize, 5u8))) >= 1000000u64);
+    let a0 = bufOf(await again.readAt(0u64, IoBuf(4096usize)));
+    note("  and a read gets the bytes", a0.len() == 4096usize && isRun(&a0, 0usize, 4096usize, 0usize, 11u8));
+
+    #if #os == .windows {
+      note("none of the file operations was handed to the I/O thread", aio.opStats().handedOver == h0);
+    }
+
+    // 2. A file that stays pending: the client end of a named pipe
+    #if #os == .windows {
+      let p1 = Path.from(pipeCancel);
+      let pf = fileOf(await aio.openFile(&p1, Access.Read));
+      note("a pipe opened as a file", !pf.isNone());
+      // a. cancelRead with a read pending
+      let reading = pf.readAt(0u64, IoBuf(4096usize));
+      let z = await aio.sleep(Duration.fromMillis(100i64));
+      pf.cancelRead();
+      kindOf[IoBuf]("cancelRead with a read pending: the read answers", await reading);
+      // b. the same file, a deadline
+      let began = Instant.now();
+      let timed = await pf.readAtIn(0u64, IoBuf(4096usize), IoLimits.until(Instant.now() + Duration.fromMillis(200i64)));
+      let took = Instant.now() - began;
+      kindOf[IoBuf]("a read with a deadline 200 ms off, nothing written: error", timed);
+      note("  and not before the deadline", took.nanos() >= 190000000i64);
+      // c. a file dropped, with a read pending
+      let p2 = Path.from(pipeClose);
+      let cf = fileOf(await aio.openFile(&p2, Access.Read));
+      note("a second pipe opened as a file", !cf.isNone());
+      let reading2 = cf.readAt(0u64, IoBuf(4096usize));
+      let z2 = await aio.sleep(Duration.fromMillis(100i64));
+      other.drop(cf);
+      kindOf[IoBuf]("the file dropped with a read pending: the read answers", await reading2);
+      // d. a read the kernel completes at once (the bytes are already in the pipe): answered once, with them
+      let p3 = Path.from(pipeData);
+      let df = fileOf(await aio.openFile(&p3, Access.Read));
+      note("a third pipe opened as a file", !df.isNone());
+      note("100 bytes written at the server end", serverWrite(server, 100usize));
+      let got = bufOf(await df.readAt(0u64, IoBuf(4096usize)));
+      note("a read of bytes already there gets them", got.len() == 100usize && got.view()[0usize] == 1u8 && got.view()[99usize] == 100u8);
+      // ...and nothing else came for that read: the next read waits and is cancelled in turn
+      let reading3 = df.readAt(0u64, IoBuf(4096usize));
+      let z3 = await aio.sleep(Duration.fromMillis(100i64));
+      df.cancelRead();
+      kindOf[IoBuf]("the next read waits, and cancelRead answers it", await reading3);
+    }
+    var d = done;
+    d.send(1u64);
+  }
+}
+
+fn main() {
+  initAll();
+  let s1 = makeServer(pipeCancel);
+  let s2 = makeServer(pipeClose);
+  let s3 = makeServer(pipeData);
+  var tx: OneshotSender[u64];
+  var rx: OneshotReceiver[u64];
+  tx, rx = Oneshot[u64].make();
+  {
+    let f = Filer(Dropper(), s3);
+    f.run(tx);
+  }
+  rx.recv();
+  // The files dropped are closed on their way: give them time, then every record should be dissolved
+  var waited = 0i64;
+  while aio.opStats().inUse > 0u64 && waited < 5000i64 {
+    thread.sleep(Duration.fromMillis(10i64));
+    waited = waited + 10i64;
+  }
+  note("every record is dissolved", aio.opStats().inUse == 0u64);
+  finalAll();
+  #if #os == .windows {
+    CloseHandle(s1);
+    CloseHandle(s2);
+    CloseHandle(s3);
+  }
+  _ = fs.removeFile(&Path.from("aioworkerfile.tmp"));
+  printStr("end\n");
+}
