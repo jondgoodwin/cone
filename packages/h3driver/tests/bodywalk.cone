@@ -52,13 +52,14 @@ struct Tally {
   pub wrongProto: Atomic[u64];  // responses that did not come over the protocol asked
   pub keptWhole: Atomic[u64];   // of the 100: kept streams that came whole and right
   pub ended: Atomic[u64];       // of the 100: streams finished with
+  pub holds: Atomic[u64];       // /hold generators made and not yet let go
 }
 
 let tally: Tally;
 
 fn @initpure init() {
   tally = Tally(Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64),
-    Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64));
+    Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64));
 }
 
 fn lent() u64 {u64.from(iobuf.stats().lentBytes)}
@@ -105,7 +106,9 @@ struct Told is Move {
 }
 
 fn pieceOf(s: &str) IoBuf {
-  var b = IoBuf(s.len() + 1usize);
+  // exactly the length: 'IoBuf(n)' takes the smallest size class holding n, so one byte more than a 64 KiB piece is a
+  // 256 KiB block, and a hundred streams each holding their watermark of them pass the pool's 64 MiB
+  var b = IoBuf(s.len());
   _ = b.append(s);
   b
 }
@@ -144,7 +147,16 @@ async fn paced(var told: Told) yields fn(back: Option[IoBuf]) PieceItem {
   told.done = true;
 }
 
-async fn hold() yields fn(back: Option[IoBuf]) PieceItem {
+// A /hold generator's end is the connection letting it go. Its sleep is not cut by the walk's cancel (a cancel reaches the
+// awaits of the walk and the client's own, not a plain 'aio.sleep' a generator's step waits in), so the response counts
+// as running on its connection (HTTP/2 and 3's cap of 100 live handlers) until the sleep is over, whoever has left
+struct HoldTold is Move {
+  pub made: bool;
+
+  fn final(self: &uni) {tally.holds.sub(1u64);}
+}
+
+async fn hold(var told: HoldTold) yields fn(back: Option[IoBuf]) PieceItem {
   yield Ok[IoBuf, AnyError](pieceOf("abc"));
   _ = await aio.sleep(Duration.fromMillis(2500i64));
 }
@@ -188,7 +200,8 @@ actor Handler is HttpResponder {
       return HttpResponse.sized(ResponseHead.make(200u16), 81920u64, Uni(paced(Told(false))));
     }
     if p == "/hold" {
-      return HttpResponse.stream(ResponseHead.make(200u16), Uni(hold()));
+      tally.holds.add(1u64);
+      return HttpResponse.stream(ResponseHead.make(200u16), Uni(hold(HoldTold(true))));
     }
     if p == "/sse/drop" {
       var head = ResponseHead.make(200u16);
@@ -672,6 +685,10 @@ actor Rows {
   }
 
   async fn manyWithDrops(self) bool {
+    // the connection holds 100 live handlers at most (maxConcurrentStreams): the 100 streams are asked for when the
+    // /hold responses of the rows before, which run on after their client left, are over
+    let wait = Instant.now() + Duration.fromMillis(8000i64);
+    while tally.holds.load() > 0u64 && Instant.now() < wait {_ = await aio.sleep(Duration.fromMillis(5i64));}
     tally.left.store(0u64);
     tally.keptWhole.store(0u64);
     tally.ended.store(0u64);
