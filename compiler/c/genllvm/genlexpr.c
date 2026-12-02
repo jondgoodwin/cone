@@ -2577,7 +2577,14 @@ LLVMValueRef genlLocalVar(GenState *gen, VarDclNode *var) {
     if (var->flags & FlagStatic) {
         if (var->llvmvar == NULL) {
             genlGloVarName(gen, var);
+            // The initial value is a global's initializer: a constant built where no
+            // function runs (gen->fn is NULL there, which genlRecast reads to re-type
+            // a payload-less variant as its enum). Built inside the owning function it
+            // went through a stack slot, and an instruction is no initializer.
+            LLVMValueRef svfn = gen->fn;
+            gen->fn = NULL;
             genlGloVar(gen, var);
+            gen->fn = svfn;
         }
         return NULL;
     }
