@@ -1439,6 +1439,21 @@ result is a borrowed reference; a general method's result and `pop` are
 unchanged (pop-then-push is Question 58's per-function summaries). Tests:
 `test/cases/lifetime/lifetime_free_elem_*`.
 
+*With row 1042's reach loans* (`pwReachShared`, `pwReachOwned`): the `&[]` call
+makes a second near loan beside the receiver's, of what the list's interior
+holds, fresh from this call and from the receiver (argument 0), so `pwCall`
+collects those added for argument 0 of a method as `reachrecv`, and the near
+filter accepts `fromrecv` or `reachrecv`; without it they went far and
+`.get()` carried them (1064 in `lifetime_free_elem_named_ok`). And the
+element's `&mut self` method (`stack[top].next()`) is asked of its own
+receiver's loan by `pwShapeCall`: the holder rule (`pwOwnHolder`, `ArgHeldOwn`)
+now runs for a method receiver that is a call's result (a temporary reference
+made for this call), when the receiver's referent is the container the view
+is of. "Held elsewhere" (`loanShapeHeldElsewhereBut`) leaves out the receiver
+operand's own flight and its yield stand-in (`pwYieldStandIn`); a variable that
+holds the loan (`let c = &mut stack[top]; c.next()`, row 1164) still counts, and
+stays refused (`lifetime_free_elem_recv_holder_refused`).
+
 **`'static` borrows.** A `'static` borrow lends nothing of a caller's, of a
 local or of what a reference points at, at whatever depth of a type it sits
 (a `&'static str` field, an `Option` of a struct holding one). So every
