@@ -1935,16 +1935,8 @@ void shapeArenaNote(FnDclNode *fn) {
                 memcpy(siArenaTypes, old, siArenaUsed * sizeof(INode *));
         }
         siArenaTypes[siArenaUsed++] = t;
-        if (siArenaClosed) {
+        if (siArenaClosed)
             ++shapeArenaLate;
-            if (getenv("CONE_ARENA_LATE")) {  // TEMP: append to the file the variable names
-                FILE *lf = fopen(getenv("CONE_ARENA_LATE"), "a");
-                if (lf) {
-                    fprintf(lf, "arena-late: %s\n", fn->namesym ? (const char *)&fn->namesym->namestr : "?");
-                    fclose(lf);
-                }
-            }
-        }
     }
 }
 
@@ -1958,17 +1950,7 @@ static int siDeathStruct(SiDeathWalk *w, StructNode *st) {
             return 0;
     }
     // Too many to follow: taken as code the type does not show
-    if (w->n == SiDeathSeenCap) {  // TEMP: count cap hits
-        if (getenv("CONE_ARENA_LATE")) {
-            FILE *lf = fopen(getenv("CONE_ARENA_LATE"), "a");
-            if (lf) {
-                fprintf(lf, "seen-cap: used=%u closed=%d\n", (unsigned)siArenaUsed, (int)siArenaClosed);
-                fclose(lf);
-            }
-        }
-        return siDeathRun(w, NULL, (INode *)st, DeathVirtual);
-    }
-    if (0)
+    if (w->n == SiDeathSeenCap)
         return siDeathRun(w, NULL, (INode *)st, DeathVirtual);
     w->seen[w->n++] = (INode *)st;
     INode **nodesp;
