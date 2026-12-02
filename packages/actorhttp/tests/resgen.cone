@@ -253,6 +253,18 @@ async fn feed(told: Told, src: Feed, mode: u32) yields fn(back: Option[IoBuf]) P
   }
 }
 
+// The feed as a body whose events are two, 40 ms apart, and then none: its source never answers
+async fn rare(told: Told, src: Feed) yields fn(back: Option[IoBuf]) PieceItem {
+  yield Ok[IoBuf, AnyError](textPiece("event\n"));
+  let z = await aio.sleep(Duration.fromMillis(40i64));
+  yield Ok[IoBuf, AnyError](textPiece("event\n"));
+  while true {
+    let v = await src.event();
+    if v == 0u64 {return;}
+    yield Ok[IoBuf, AnyError](textPiece("event\n"));
+  }
+}
+
 // A producer that pays no heed to its group's cancel: it goes on asking its source and yielding
 async fn heedless(told: Told, src: Feed) yields fn(back: Option[IoBuf]) PieceItem {
   while true {
@@ -380,6 +392,9 @@ actor App is HttpResponder {
     }
     if path.view() == "/feed" {
       return HttpResponse.stream(plain(200u16), Uni(feed(Told(), newFeed(15i64), 0u32)));
+    }
+    if path.view() == "/rare" {
+      return HttpResponse.stream(plain(200u16), Uni(rare(Told(), newFeed(0i64))));
     }
     if path.view() == "/heedless" {
       return HttpResponse.stream(plain(200u16), Uni(heedless(Told(), newFeed(15i64))));
@@ -621,7 +636,7 @@ actor Rows {
         case let Err(e) {}
       }
     }
-    // (HTTP/1.1 learns that its client has gone when a write of the next event fails)
+    // (HTTP/1.1 learns that its client has gone when its end of the stream is read, or a write of the next event fails)
     var told = false;
     var tries = 0u32;
     while !told && tries < 400u32 {
@@ -834,6 +849,8 @@ actor Rows {
       String.from("/feed"), secure);
     let c1 = await self.leave(String.from("  ...a producer that heeds no cancel: told all the same"),
       String.from("/heedless"), false);
+    let c2 = await self.leave(String.from("  a live feed whose next event never comes, the client leaving: the producer told"),
+      String.from("/rare"), true);
     let d =await self.broken(String.from("  a failure after the head: one status, no whole body"), String.from("/fail"));
     let e = await self.broken(String.from("  cut, the source then ending: not whole"), String.from("/cutend"));
     let f = await self.broken(String.from("  cut, the source then failing: not whole"), String.from("/cutown"));
@@ -940,6 +957,64 @@ actor Raw {
     count("messages a paced piece, direct, hundredths", direct * 2u64);
     count("messages a paced piece, through the proxy, hundredths", through * 2u64);
     line("  a proxied piece: at most 14 more messages than a direct one", through <= direct + 700u64);
+    done.send(1u64);
+  }
+}
+
+// ---- a client leaving a live feed over HTTP/1.1, by a plain end of its stream (no reset), between events that may
+// never come: the producer is told at once. From a raw socket that has read two events, then either finishes its
+// sending side (the socket kept, unread) or closes the socket
+
+actor Quit {
+  sock: aio.Socket;
+
+  pub async fn run(self, port: u16, what: String, halfOnly: bool, done: Sender[u64]) {
+    var s = aio.Socket.none();
+    match await aio.connect(SocketAddr.localhost(port)) {
+      case var Ok(x) {s <-> x;}
+      case let Err(e) {done.send(0u64); return;}
+    }
+    sock <-> s;
+    let before = closed.load();
+    let cancelledBefore = sourceCancelled.load();
+    var out = IoBuf(256usize);
+    _ = out.append("GET /rare HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    let w = await sock.write(out);
+    var got = String();
+    var events = 0usize;
+    while events < 2usize {
+      var b = IoBuf(4096usize);
+      let r = await sock.readIn(b, IoLimits.until(Instant.now() + Duration.fromSeconds(10i64)));
+      match r {
+        case var Ok(x) {
+          if x.len() == 0usize {break;}
+          got.appendBytes(x.view());
+        }
+        case let Err(e) {break;}
+      }
+      events = 0usize;
+      var rest = got.view();
+      while true {
+        match rest.find("event") {
+          case let Some(at) {events = events + 1usize; rest = rest.sliceFrom(at + 5usize);}
+          else {break;}
+        }
+      }
+    }
+    if halfOnly {
+      let c = await sock.closeWrite();
+    } else {
+      var dead = aio.Socket.none();
+      dead <-> sock;
+    }
+    var told = false;
+    var tries = 0u32;
+    while !told && tries < 400u32 {
+      let z = await aio.sleep(Duration.fromMillis(10i64));
+      told = closed.load() > before;
+      tries = tries + 1u32;
+    }
+    line(what.view(), events >= 2usize && told && sourceCancelled.load() > cancelledBefore);
     done.send(1u64);
   }
 }
@@ -1118,6 +1193,19 @@ fn protocol(secure: bool) {
     nap(300i64);
     let raw = Raw(aio.Socket.none());
     raw.run(port, dtx.clone());
+    match drx.recvTimeout(Duration.fromSeconds(30i64)) {
+      case is Some {}
+      case is None {printStr("TIMED OUT\n"); libc.exit(1i32);}
+    }
+    let q1 = Quit(aio.Socket.none());
+    q1.run(port, String.from("  a raw client that closes its sending side between rare events: the producer told"), true,
+      dtx.clone());
+    match drx.recvTimeout(Duration.fromSeconds(30i64)) {
+      case is Some {}
+      case is None {printStr("TIMED OUT\n"); libc.exit(1i32);}
+    }
+    let q2 = Quit(aio.Socket.none());
+    q2.run(port, String.from("  ...one that closes its socket: the producer told"), false, dtx.clone());
     match drx.recvTimeout(Duration.fromSeconds(30i64)) {
       case is Some {}
       case is None {printStr("TIMED OUT\n"); libc.exit(1i32);}
