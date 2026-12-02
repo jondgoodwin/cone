@@ -597,13 +597,20 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
     head <-> res.head;
     var data = String();
     var pieces = None[PieceGen];
+    var declared = false;
+    var length = 0u64;
     match &mut res.body {
       case var &mut Bytes(b) {data <-> b.data;}
       case var &mut Streamed(s) {pieces <-> s.pieces;}
+      case var &mut Sized(s) {
+        pieces <-> s.pieces;
+        declared = true;
+        length = s.length;
+      }
       else {}
     }
     match pieces {
-      case var Some(g) {self.startWalk(sc, host, stream, rid, head, g);}
+      case var Some(g) {self.startWalk(sc, host, stream, rid, head, g, declared, length);}
       else {
         self.served(rid);
         self.xRespond(sc, host, stream, rid, head, data);
@@ -617,7 +624,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
   // the generator is dropped unwalked. A request that asked for '100 Continue' and has not had it gets it before the
   // head, unless its body was given up: after the head no interim may go, and the walk may read the request's body
   fn startWalk(self: &mut, sc: &mut C, host: ExchangeHost, stream: u32, rid: u64, head: ResponseHead,
-      pieces: PieceGen) {
+      pieces: PieceGen, declared: bool, length: u64) {
     let st = head.status;
     var bare = st == 204u16 || st == 304u16;
     var isHead = false;
@@ -637,8 +644,9 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
       if expect {sc.sendContinue(stream);}
     }
     self.fillHead(sc, host, head);
-    sc.respond(stream, if bare {BodyLength()} else {BodyLength.unsized()});
-    if bare || isHead {
+    sc.respond(stream, if bare {BodyLength()} else if declared {BodyLength.sized(length)} else {BodyLength.unsized()});
+    // (a declared length of 0 has no body to walk either; the generator is dropped unstepped)
+    if bare || isHead || (declared && length == 0u64) {
       self.served(rid);
       self.completeStream(sc, host, stream);
       return;
@@ -649,6 +657,9 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
       case let Some(r) {
         r.state = stStreaming;
         r.walking = true;
+        r.sized = declared;
+        r.length = length;
+        r.written = 0u64;
         r.walk = Some[PieceGen](pieces);
       }
       else {}
@@ -684,6 +695,32 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
       case var Some(item) {
         match item {
           case var Ok(piece) {
+            // a declared length is kept exactly: a piece that would pass it is not sent, not even the part that
+            // fits (HTTP/1.1 would read what passes as the start of the next response)
+            var over = false;
+            var fits = 0usize;
+            match streams.getMut(&stream) {
+              case let Some(r) {
+                if r.sized {
+                  let n = u64.from(piece.len());
+                  if n > r.length - r.written {
+                    over = true;
+                    fits = usize.from(r.length - r.written);
+                  } else {
+                    r.written = r.written + n;
+                  }
+                }
+              }
+              else {}
+            }
+            if over {
+              // MUTANT: the part of a long piece that fits is sent, then the framing breaks
+              #if #defined("MUT_SIZED_SEND_FIT") {
+                piece.setLen(fits);
+                _ = sc.sendData(stream, piece);
+              }
+              return self.breakBody(sc, host, stream);
+            }
             match sc.sendData(stream, piece) {
               case var Some(back) {
                 match streams.getMut(&stream) {
@@ -709,6 +746,15 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
         }
       }
       case is None {
+        // a declared length not reached: the body is short, which the peer must be able to tell
+        var short = false;
+        match streams.get(&stream) {
+          case let Some(r) {short = r.sized && r.written < r.length;}
+          else {}
+        }
+        // MUTANT: the end before the declared length finishes as whole
+        #if #defined("MUT_SIZED_SHORT_WHOLE") {short = false;}
+        if short {return self.breakBody(sc, host, stream);}
         sc.finish(stream);
         self.completeStream(sc, host, stream);
         walkOver
