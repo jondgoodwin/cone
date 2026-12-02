@@ -23,7 +23,7 @@ import iobuf use IoBuf;
 import http use *;
 import actors;
 import aio;
-import actorhttp use Server, ServerConfig, Exchange, HttpRoutes, HttpHandler;
+import actorhttp use Server, ServerConfig, HttpRoutes, HttpResponder, HttpRequest, HttpResponse;
 
 let served: Atomic[u64];        // requests the loaders have had answered
 let closedFlag: Atomic[u64];
@@ -35,18 +35,18 @@ fn @initpure init() {
 
 fn say(s: &str, n: u64) {printStr(s); printStr(" "); printUInt(n); printStr("\n");}
 
-actor Answer is HttpHandler {
+actor Answer is HttpResponder {
   n: u64;
   fn init(self: &new) {*self = Self(n: 0u64);}
 
-  pub async fn handle(self, var ex: Exchange) {
-    ex.text(200u16, "ok");
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    HttpResponse.bytes(200u16, String.from("ok"))
   }
 }
 
-fn makeOk() HttpHandler {
+fn makeOk() HttpResponder {
   let h = Answer();
-  let r: HttpHandler = h;
+  let r: HttpResponder = h;
   r
 }
 
@@ -169,7 +169,7 @@ fn main() i32 {
   var ptx: Sender[u16];
   var prx: Receiver[u16];
   ptx, prx = Channel[u16].make();
-  let cfg = ServerConfig.make().routes(HttpRoutes.make().handle("", "/", &makeOk))
+  let cfg = ServerConfig.make().routes(HttpRoutes.make().respond("", "/", &makeOk))
     .shutdownWithin(Duration.fromMillis(300i64));
   let acceptor = Acceptor(Server.none());
   acceptor.open(cfg, ptx.clone());
