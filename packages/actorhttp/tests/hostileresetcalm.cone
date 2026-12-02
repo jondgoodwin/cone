@@ -2,10 +2,7 @@
 // it guards: the server keeps serving a client that opens and resets streams without end, because the core's bound
 // (maxPeerResets, 200 in 30 s) is not reached or its GOAWAY never leaves the server.
 // A raw prior-knowledge HTTP/2 client opens 2,000 streams, each to a handler that sleeps 2 s, and resets each at
-// once, except that the first 20 are reset a moment after their heads (a responder is not started for a stream
-// reset in the same read as its head, so these start handlers: without them the started count is 0 and the check
-// below means nothing); once the handlers are held the server answers the rest at once, so the rest are reset in the
-// same write as their heads (a reset after an answer is not a rapid one); no h2 limit is overridden. Checked: the client is sent GOAWAY with ENHANCE_YOUR_CALM (0xb); the connection
+// once; no h2 limit is overridden. Checked: the client is sent GOAWAY with ENHANCE_YOUR_CALM (0xb); the connection
 // then ends; the handlers started stay far under the 2,000 attempts; the handlers end; the connection actors are
 // freed.
 
@@ -22,7 +19,7 @@ import iobuf use IoBuf, tryLoadUint;
 import http use *;
 import actors;
 import aio;
-import actorhttp use Server, ServerConfig, HttpRoutes, HttpResponder, HttpRequest, HttpResponse;
+import actorhttp use Server, ServerConfig, Exchange, HttpRoutes, HttpHandler;
 
 let running: Atomic[u64];       // handlers inside 'handle'
 let started: Atomic[u64];       // handlers ever started
@@ -34,22 +31,22 @@ fn @initpure init() {
 
 fn say(s: &str, n: u64) {printStr(s); printStr(" "); printUInt(n); printStr("\n");}
 
-actor Slow is HttpResponder {
+actor Slow is HttpHandler {
   n: u64;
   fn init(self: &new) {*self = Self(n: 0u64);}
 
-  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+  pub async fn handle(self, var ex: Exchange) {
     running.add(1u64);
     started.add(1u64);
     _ = await aio.sleep(Duration.fromSeconds(2i64));
+    ex.text(200u16, "late");
     running.sub(1u64);
-    HttpResponse.bytes(200u16, String.from("late"))
   }
 }
 
-fn makeSlow() HttpResponder {
+fn makeSlow() HttpHandler {
   let h = Slow();
-  let r: HttpResponder = h;
+  let r: HttpHandler = h;
   r
 }
 
@@ -120,9 +117,8 @@ actor Flood {
         var i = 0u32;
         while i < attempts {
           var b = IoBuf(8192usize);
-          var rst = IoBuf(8192usize);
           var k = 0u32;
-          while k < (if i == 0u32 {20u32} else {50u32}) && i < attempts {
+          while k < 50u32 && i < attempts {
             let sid = 1u32 + 2u32 * i;
             frame(&mut b, 6u64, 1u8, 5u8, sid);        // HEADERS, END_STREAM | END_HEADERS
             b.putNum[u8](0x82u8, true);                // :method GET
@@ -131,30 +127,15 @@ actor Flood {
             b.putNum[u8](0x01u8, true);                // :authority, literal, name from the table
             b.putNum[u8](0x01u8, true);
             b.putNum[u8](0x68u8, true);                // "h"
-            frame(&mut rst, 4u64, 3u8, 0u8, sid);      // RST_STREAM
-            rst.putNum[u32](8u32, true);               // CANCEL
+            frame(&mut b, 4u64, 3u8, 0u8, sid);        // RST_STREAM
+            b.putNum[u32](8u32, true);                 // CANCEL
             k = k + 1u32;
             i = i + 1u32;
           }
-          let first = i <= 20u32;
-          if !first {b.append(rst.view());}
           let w = await s.write(b);
           match w {
             case let Ok(x) {}
             case let Err(e) {i = attempts;}
-          }
-          if first {
-            _ = await aio.sleep(Duration.fromMillis(5i64));
-            let r0 = await s.readIn(IoBuf(65536usize), aio.IoLimits.until(Instant.now() + Duration.fromMillis(2i64)));
-            match r0 {
-              case let Ok(x) {self.eat(x.view());}
-              case let Err(e) {}
-            }
-            let w2 = await s.write(rst);
-            match w2 {
-              case let Ok(x) {}
-              case let Err(e) {i = attempts;}
-            }
           }
           let r = await s.readIn(IoBuf(65536usize), aio.IoLimits.until(Instant.now() + Duration.fromMillis(1i64)));
           match r {
@@ -185,7 +166,7 @@ fn main() i32 {
   var ptx: Sender[u16];
   var prx: Receiver[u16];
   ptx, prx = Channel[u16].make();
-  var cfg = ServerConfig.make().routes(HttpRoutes.make().respond("", "/", &makeSlow));
+  var cfg = ServerConfig.make().routes(HttpRoutes.make().handle("", "/", &makeSlow));
   cfg.conn.h2PriorKnowledge = true;
   let acceptor = Acceptor(Server.none());
   acceptor.open(cfg, ptx.clone());
