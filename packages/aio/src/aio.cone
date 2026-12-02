@@ -753,7 +753,7 @@ import sync use Mutex, Condvar;
 import collections use List, String;
 import iobuf use IoBuf, Chain;
 import time use Instant, Duration;
-import iocore use Loop, Waker, Op, OpCore, OpRec, OpPool, Completion, Handle, SocketAddr, KeepAlive, IoError, CancelGroup, Access, Outcome, Lane, WorkFn, FileStat, forever, resolveOp, resolveWork, addressesIn, statOp, fileStatIn, answerError, threadTimes, Shared, issueDone, issuePending, issueStarted, issueNot, DatagramBatch, OpId, holdsOp, noSuchHandleCode, noMemoryCode, Cause;
+import iocore use Loop, Waker, Op, OpCore, OpRec, OpPool, Completion, Handle, SocketAddr, KeepAlive, IoError, CancelGroup, Access, Outcome, Lane, WorkFn, FileStat, forever, resolveOp, resolveWork, addressesIn, statOp, fileStatIn, answerError, threadTimes, Shared, issueDone, issuePending, issueStarted, issueNot, DatagramBatch, OpId, holdsOp, noSuchHandleCode, noMemoryCode, Cause, startDirect, takeBackDirect, answerEarlyDirect, setDirectHook, directDone, directLate, directEarly;
 import path use Path;
 import process;
 import actors;
@@ -840,6 +840,8 @@ struct Ask is Sendable {
   since: i64;                  // a read with no buffer: when its stage was started (the steady clock)
   arg: u64;                     // a read with no buffer: the room of the buffer it takes; a relative sleep's nanoseconds
   limit: Instant;               // the caller's deadline (lim's), the whole of a read with no buffer
+  grace: Option[CancelGroup];   // a pool job answered here (POOL JOBS ANSWERED BY THEIR THREAD): its grace group, whose own timer, 1 ms
+                                // after the deadline, answers it TimedOut; dropped with the record, which disarms the timer
 }
 
 // The process's pool of records: made by the first operation, never freed (an
@@ -916,7 +918,7 @@ fn setBatch(p: *OpCore, batch: Uni[DatagramBatch]) {
 // handle), what it is doing and the kind of iocore operation, limited by lim:
 // any thread
 fn takeRec(what: u32, kind: u32, h: Handle, lim: IoLimits) *OpRec[Ask] {
-  let p = thePool().take(Ask(actors.Reply(), what, 0u32, false, false, false, false, 0i64, 0u64, forever()));
+  let p = thePool().take(Ask(actors.Reply(), what, 0u32, false, false, false, false, 0i64, 0u64, forever(), None));
   let c = &mut (*p).core;
   c.kind = kind;
   c.handle = h;
@@ -964,6 +966,10 @@ fn startRec(ctx: *u8, rp: actors.Reply) {
   // A connect has no handle yet: made on this thread (connectHere)
   if w == opConnect && udpOn.load() && connectHere(ctx as *OpRec[Ask]) {
     bump(&mut (*c).here as *u64);
+    return;
+  }
+  // A pool call, a lookup of a name, a file's metadata: its pool thread answers it (poolHere)
+  if udpOn.load() && (w == opCall || w == opResolve || w == opStat) && poolHere(ctx as *OpRec[Ask], c) {
     return;
   }
   if w == opRecv || w == opSend || w == opRecvFrom || w == opSendTo || w == opRecvMany || w == opAccept
@@ -1096,6 +1102,7 @@ fn udpSwitch(lp: &mut Loop) {
     return;
   }
   actors.workerEvents(&portEvents);
+  setDirectHook(&directAnswer);
   lp.setWorkerPort(port);
   udpOn.store(true);
 }
@@ -1638,6 +1645,154 @@ struct UdpWake is Sendable {
 
   pub fn isGone(self: &) bool {
     !holdsOp(at as *OpCore, id)
+  }
+}
+
+// ---------------------------------------------------------------------------
+// POOL JOBS ANSWERED BY THEIR THREAD
+// ---------------------------------------------------------------------------
+//
+// With the worker port on (udpOn), a pool call, a name's lookup and a file's metadata are not given to the
+// Loop: iocore's startDirect queues the record on its lane, and the thread that ends the job answers its
+// asker itself (answerRec, through directAnswer, the one hook iocore calls for every direct answer), so the
+// I/O thread is not on the way. Who fires the job's deadline: the record's own group (udpGroupOf: the
+// caller's, or a child of it with the record's own deadline), whose timer thread (cancelgroups') calls
+// PoolWake.signal at the deadline. That takes a job still queued back out of its lane and answers it
+// TimedOut (Cancelled for a plain cancel); a job running is left. A second group, the record's GRACE
+// group (Ask.grace), independent of the first and due 1 ms after its deadline, then answers a job still
+// not answered TimedOut at once (iocore's answerEarlyDirect), the job going on and its late answer being
+// dropped, as the Loop's grace does. The Loop is not involved in either.
+//
+// Nothing of the record is touched after startDirect but through its id: the pool thread may answer and
+// dissolve it at once. A program that never switches the port on (udpOn) keeps these jobs on the Loop.
+
+// Watch keys of the two groups' PoolWakes, clear of the other watch bits
+const poolWatchBit = 0x0800000000000000u64;
+
+// A direct job's Wakeup in one of its two groups. 'grace': the grace group's. 'due': the first group's
+// deadline in nanoseconds (the cause is told from it: holding the group here would make a cycle in the
+// group's own registry). Sendable on trust, as UdpWake is: it names the record by address and id, and
+// every question goes by the generation first
+struct PoolWake is Sendable {
+  at: usize;
+  id: OpId;
+  grace: bool;
+  due: i64;
+
+  pub fn signal(self: &) bool {
+    let p = at as *OpCore;
+    if grace {
+      if !takeBackDirect(p, id, diag.outcomeTimedOut) {
+        _ = answerEarlyDirect(p, id);
+      }
+    } else {
+      let why = if due != 0x7FFFFFFFFFFFFFFFi64 && Instant.now().nanos() >= due {diag.outcomeTimedOut} else {diag.outcomeCancelled};
+      _ = takeBackDirect(p, id, why);
+    }
+    true
+  }
+
+  pub fn isGone(self: &) bool {
+    !holdsOp(at as *OpCore, id)
+  }
+}
+
+// Start record rp's pool job so that its thread answers it. False for a record that is not a pool call
+// (the Loop's). Everything but the start itself is arranged before it, the watches after it
+fn poolHere(rp: *OpRec[Ask], c: *HereCounts) bool {
+  let core = &mut (*rp).core;
+  if core.kind != diag.kindCall {
+    return false;
+  }
+  bump(&mut (*c).here as *u64);
+  // Ended before it began: answered now, the job never started
+  let due = roomDue(core);
+  if due != 0u32 {
+    core.status = due;
+    core.n = 0usize;
+    core.code = 0u32;
+    answerRec(rp);
+    return true;
+  }
+  let id = core.id();
+  let at = core as *OpCore as usize;
+  let g1 = udpGroupOf(core);
+  var firstDue = 0x7FFFFFFFFFFFFFFFi64;
+  var g2: Option[CancelGroup] = None;
+  match g1 {
+    case let Some(g) {
+      if g.deadline() < forever() {
+        firstDue = g.deadline().nanos();
+        let n = CancelGroup.until(g.deadline() + Duration.fromMillis(1i64));
+        (*rp).ask.grace = Some[CancelGroup](n);
+        g2 = Some[CancelGroup](n);
+      }
+    }
+    else {}
+  }
+  let rc = startDirect(core as *OpCore);
+  if rc != 0u32 {
+    // Refused (no such lane, its queue full): answered Failed at once, the buffer back with the answer
+    core.status = diag.outcomeFailed;
+    core.n = 0usize;
+    core.code = rc;
+    answerRec(rp);
+    return true;
+  }
+  // Started: the record is the pool's, touched by its id only
+  match g1 {
+    case let Some(g) {
+      let w = PoolWake(at, id, false, firstDue);
+      g.watch(poolWatchBit | id.number(), &w);
+      if g.isCancelled() {
+        w.signal();
+      }
+    }
+    else {}
+  }
+  match g2 {
+    case let Some(g) {
+      let w = PoolWake(at, id, true, firstDue);
+      g.watch(poolWatchBit | id.number(), &w);
+      if g.isCancelled() {
+        w.signal();
+      }
+    }
+    else {}
+  }
+  true
+}
+
+// iocore's hook: the answer of record p's direct job is made here, on the thread that ended, took back or
+// timed it (how: iocore's directDone, directBack, directEarly, directLate)
+fn directAnswer(p: *OpCore, how: u32) {
+  let rp = p as *OpRec[Ask];
+  if how == directLate {
+    // Answered early, and now the job has ended: the record dissolved, its buffer home, the spent reply dropped
+    let gone = dissolveAt(p as *u8);
+    return;
+  }
+  if how == directEarly {
+    // Not at the program's end: nobody is left to answer
+    if !ended.load() {
+      answerTimedOut(rp);
+    }
+    return;
+  }
+  let core = &mut (*rp).core;
+  // The job's outcome is in status, n and code (iocore); Cancelled by a group that ended by its deadline is TimedOut
+  if core.status == diag.outcomeCancelled {
+    match core.group {
+      case let Some(g) {
+        if groupTimedOut(&g) {core.status = diag.outcomeTimedOut;}
+      }
+      else {}
+    }
+  }
+  if ended.load() {
+    dropRec(p as *u8);
+  } else {
+    answerRec(rp);
   }
 }
 
