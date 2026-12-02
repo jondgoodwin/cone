@@ -3731,9 +3731,13 @@ void loanShapeNow(INode *call, uint32_t loan, int why, Name *callee) {
     loanShapeEmit(call, loan, why, msg);
 }
 
+// Is the entry a borrow that a method handed out of the variable's own storage (an element of a list
+// it owns)? A borrow of the whole variable ('&mut b' lent to a call) points at no storage a field's
+// release frees
 int loanOwnPlace(uint32_t entry, uint32_t var) {
     Loan *l = &loans[loanOf(entry)];
-    return !(entry & LoanFar) && l->kind != LoanCaller && l->place.var == var && !l->place.deref && !l->place.far;
+    return !(entry & LoanFar) && l->kind != LoanCaller && l->place.var == var && !l->place.deref && !l->place.far
+        && l->by != NULL;
 }
 
 // 'who' dies with a borrow into its own storage (made at the loan's place), and its parts die in
