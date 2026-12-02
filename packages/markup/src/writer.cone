@@ -1,0 +1,468 @@
+// ======== The writer: markup text built element by element, escaped by construction ========
+//
+// A MarkupWriter is told what to write, in order:
+//
+//   var w = MarkupWriter(MarkupMode.Html);
+//   w.doctype();
+//   w.open("p");  w.attr("class", "intro");  w.text("Fish & chips <3");  w.close();
+//   match w.finish() { case let Ok(s) { ... s ... } case let Err(e) { ... } }
+//
+// writes <!DOCTYPE html><p class="intro">Fish &amp; chips &lt;3</p>. Nothing the caller passes reaches the
+// output unescaped, except through 'unescaped':
+//
+// - The output text is private. Every byte reaches it through four private functions: 'putText' (escapes
+//   & < >), 'putAttrValue' (escapes & " < >, and the value is always written between double quotes),
+//   'putName' (refuses a name outside the name set) and 'putRaw'. Only 'unescaped', and the content of the
+//   raw-text elements 'script' and 'style' (Html mode, after a check below), call 'putRaw'.
+// - A name that fails the name set (letters, digits, '-', '_', '.', ':'; starting with a letter, '_' or
+//   ':'; a byte of 0x80 or more counts as a letter, as the reader reads it) is a failure, not an escape: 'open("a onclick=x")' fails.
+// - Control characters other than tab, line feed and carriage return are refused in text, comments and
+//   values. A comment may not hold '--', start with '-' or '>', or end with '-'.
+// - The text of 'script' and 'style' (Html mode) is written as it is, since escaping would corrupt the
+//   code, but is refused if it holds '</script' or '</style' (any case), the one way out of the element.
+//   Those two elements hold text only.
+// - Html mode writes a void element (br, img, ...) as '<br>' and refuses children; Xml mode writes an
+//   empty element as '<name/>'.
+// - A call out of order ('attr' after content, 'close' with nothing open, a second 'doctype', an element
+//   still open at 'finish') does not stop the program: the writer remembers the first failure, writes
+//   nothing more, and 'finish' answers it (line 0).
+//
+// What it does not do: check that an attribute value that is a URL is one ('href="javascript:..."' is a
+// valid attribute value; escaping stops injection into the markup, not into what a browser does with a
+// URL), or that an attribute is given once.
+
+pub struct MarkupWriter {
+  mode: MarkupMode;
+  out: String;
+  // An element's start tag is written up to its name and attributes, and not yet closed with '>'
+  tagOpen: bool;
+  // The elements open, innermost last
+  frames: List[OpenFrame];
+  doctyped: bool;
+  failed: bool;
+  err: MarkupError;
+
+  // Html or Xml (Auto is written as Html)
+  pub fn init(self: &new, mode: MarkupMode) {
+    var m = mode;
+    if m == MarkupMode.Auto { m = MarkupMode.Html; }
+    *self = MarkupWriter(m, String(), false, List[OpenFrame](), false, false, MarkupError(0usize, 0u32, 0u32, String()));
+  }
+
+  // -------- the four ways a byte reaches the output --------
+
+  fn putRaw(self: &mut, s: &str) { self.out.append(s); }
+
+  // Text between tags: & < > escaped
+  fn putText(self: &mut, s: &str) {
+    let b: &Array[u8] = s;
+    var i = 0usize;
+    while i < b.len {
+      let c = b[i];
+      if c == '&' { self.out.append("&amp;"); }
+      else if c == '<' { self.out.append("&lt;"); }
+      else if c == '>' { self.out.append("&gt;"); }
+      else { self.out.appendByte(c); }
+      i = i + 1usize;
+    }
+  }
+
+  // An attribute value, to go between double quotes: & " < > escaped
+  fn putAttrValue(self: &mut, s: &str) {
+    let b: &Array[u8] = s;
+    var i = 0usize;
+    while i < b.len {
+      let c = b[i];
+      if c == '&' { self.out.append("&amp;"); }
+      else if c == '"' { self.out.append("&quot;"); }
+      else if c == '<' { self.out.append("&lt;"); }
+      else if c == '>' { self.out.append("&gt;"); }
+      else { self.out.appendByte(c); }
+      i = i + 1usize;
+    }
+  }
+
+  // An element or attribute name; false (and a failure) if it is not in the name set
+  fn putName(self: &mut, s: &str) bool {
+    if !validName(s) {
+      self.fail("not a valid element or attribute name: use letters, digits, '-', '_', '.', ':'");
+      return false;
+    }
+    self.out.append(s);
+    true
+  }
+
+  // -------- state --------
+
+  fn fail(self: &mut, reason: &str) {
+    if self.failed { return; }
+    self.failed = true;
+    self.err = MarkupError(0usize, 0u32, 0u32, String.from(reason));
+  }
+
+  // Ends a start tag still open with '>'
+  fn closeTag(self: &mut) {
+    if self.tagOpen {
+      self.out.append(">");
+      self.tagOpen = false;
+    }
+  }
+
+  // Before anything that is content of the innermost element (or of the top level): false, with a failure
+  // recorded, if none may go here
+  fn beforeContent(self: &mut, textOnly: bool) bool {
+    if self.failed { return false; }
+    if self.frames.len() > 0usize {
+      let top = self.frames.len() - 1usize;
+      if self.frames[top].isVoid {
+        self.fail("a void element has no content");
+        return false;
+      }
+      if textOnly && self.frames[top].isRaw {
+        self.fail("script and style hold text only");
+        return false;
+      }
+    }
+    self.closeTag();
+    true
+  }
+
+  fn html(self: &) bool { self.mode == MarkupMode.Html }
+
+  // -------- writing --------
+
+  // The start of an element: '<name'; the tag stays open for 'attr'
+  pub fn open(self: &mut, name: &str) {
+    if !self.beforeContent(true) { return; }
+    self.out.append("<");
+    if !self.putName(name) { return; }
+    let low = lowerAscii(name);
+    let isHtml = self.html();
+    self.frames.push(OpenFrame(String.from(name), isHtml && isVoidName(low.view()),
+                               isHtml && (low.view() == "script" || low.view() == "style")));
+    self.tagOpen = true;
+  }
+
+  // An attribute of the element just opened: name="value"; only right after 'open' or another 'attr'
+  pub fn attr(self: &mut, name: &str, value: &str) {
+    if self.failed { return; }
+    if !self.tagOpen {
+      self.fail("attr is only right after open or another attr");
+      return;
+    }
+    if hasControl(value) {
+      self.fail("a control character in an attribute value");
+      return;
+    }
+    self.out.append(" ");
+    if !self.putName(name) { return; }
+    self.out.append("=\"");
+    self.putAttrValue(value);
+    self.out.append("\"");
+  }
+
+  // The end of the innermost open element
+  pub fn close(self: &mut) {
+    if self.failed { return; }
+    if self.frames.len() == 0usize {
+      self.fail("close with no element open");
+      return;
+    }
+    let top = self.frames.len() - 1usize;
+    let name = self.frames[top].name.clone();
+    let isVoid = self.frames[top].isVoid;
+    self.frames.pop();
+    if self.tagOpen {
+      self.tagOpen = false;
+      if isVoid { self.out.append(">"); return; }
+      if !self.html() { self.out.append("/>"); return; }
+      self.out.append(">");
+    }
+    self.out.append("</");
+    self.putRaw(name.view());
+    self.out.append(">");
+  }
+
+  // Text, escaped. In the content of 'script' or 'style' (Html mode) it is written as it is, and refused
+  // if it holds the end tag.
+  pub fn text(self: &mut, s: &str) {
+    if !self.beforeContent(false) { return; }
+    if hasControl(s) {
+      self.fail("a control character in text");
+      return;
+    }
+    if self.frames.len() > 0usize && self.frames[self.frames.len() - 1usize].isRaw {
+      let low = lowerAscii(self.frames[self.frames.len() - 1usize].name.view());
+      if holdsEndTag(s, low.view()) {
+        self.fail("the text of script or style holds its end tag");
+        return;
+      }
+      self.putRaw(s);
+      return;
+    }
+    self.putText(s);
+  }
+
+  // <!--s-->
+  pub fn comment(self: &mut, s: &str) {
+    if !self.beforeContent(true) { return; }
+    if hasControl(s) || !commentOk(s) {
+      self.fail("a comment may not hold '--', control characters, start with '-' or '>', or end with '-'");
+      return;
+    }
+    self.out.append("<!--");
+    self.putRaw(s);
+    self.out.append("-->");
+  }
+
+  // <!DOCTYPE html>: Html mode, once, at the top level
+  pub fn doctype(self: &mut) {
+    if self.failed { return; }
+    if !self.html() || self.frames.len() > 0usize || self.doctyped {
+      self.fail("doctype is for Html mode, once, at the top level");
+      return;
+    }
+    self.doctyped = true;
+    self.out.append("<!DOCTYPE html>");
+  }
+
+  // <?xml version="1.0" encoding="UTF-8"?>: Xml mode, first
+  pub fn xmlDeclaration(self: &mut) {
+    if self.failed { return; }
+    if self.html() || self.out.len() > 0usize {
+      self.fail("xmlDeclaration is for Xml mode, first");
+      return;
+    }
+    self.out.append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>");
+  }
+
+  // An element holding only text: open, text, close
+  pub fn element(self: &mut, name: &str, text: &str) {
+    self.open(name);
+    self.text(text);
+    self.close();
+  }
+
+  // A whole tree
+  pub fn node(self: &mut, n: &MarkupNode) {
+    self.tree(n);
+  }
+
+  fn tree(self: &mut, n: &MarkupNode) {
+    match n {
+      // Copied out first, as in 'elementTree'
+      case let Text(s) { let t = s.clone(); self.text(t.view()); }
+      case let Comment(s) { let t = s.clone(); self.comment(t.view()); }
+      case let Doctype(s) { let t = s.clone(); self.doctypeNode(t.view()); }
+      case let Instruction(s) { let t = s.clone(); self.instructionNode(t.view()); }
+      case let Element(e) { self.elementTree(e); }
+    }
+  }
+
+  fn openWithAttrs(self: &mut, e: &MarkupElement) {
+    self.open(e.name.view());
+    var i = 0usize;
+    while i < e.attrs.len() {
+      self.attr(e.attrs[i].name.view(), e.attrs[i].value.view());
+      i = i + 1usize;
+    }
+  }
+
+  // An element's descendants are walked with a list of the elements open and the next child of each,
+  // and no recursion, so a tree as deep as the reader allows costs memory, not the stack.
+  fn elementTree(self: &mut, root: &MarkupElement) {
+    self.openWithAttrs(root);
+    var open = List[&MarkupElement]();
+    var next = List[usize]();
+    open.push(root);
+    next.push(0usize);
+    while open.len() > 0usize && !self.failed {
+      let top = open.len() - 1usize;
+      let cur = open[top];
+      let i = next[top];
+      if i >= cur.children.len() {
+        self.close();
+        open.pop();
+        next.pop();
+        continue;
+      }
+      next[top] = i + 1usize;
+      match &cur.children[i] {
+        case let Element(c) {
+          self.openWithAttrs(c);
+          open.push(c);
+          next.push(0usize);
+        }
+        // Each string is copied out first: the compiler refuses to lend 'self' a borrow into the tree
+        // (error 1339) when the tree is reached through 'cur', which is reassigned as the walk goes down
+        case let Text(s) { let t = s.clone(); self.text(t.view()); }
+        case let Comment(s) { let t = s.clone(); self.comment(t.view()); }
+        case let Doctype(s) { let t = s.clone(); self.doctypeNode(t.view()); }
+        case let Instruction(s) { let t = s.clone(); self.instructionNode(t.view()); }
+      }
+    }
+  }
+
+  // A Doctype node: '<!DOCTYPE s>'. s holds no '>' outside an internal subset's brackets, as the
+  // reader reads it, and no control character.
+  fn doctypeNode(self: &mut, s: &str) {
+    if !self.beforeContent(true) { return; }
+    if hasControl(s) || !doctypeOk(s) {
+      self.fail("a doctype may not hold control characters or a '>' outside brackets");
+      return;
+    }
+    self.putRaw("<!DOCTYPE ");
+    self.putRaw(s);
+    self.putRaw(">");
+  }
+
+  // An Instruction node: '<?s?>'; s may not hold '?>'
+  fn instructionNode(self: &mut, s: &str) {
+    if !self.beforeContent(true) { return; }
+    if hasControl(s) || holdsAt(s, "?>") {
+      self.fail("a processing instruction may not hold '?>' or control characters");
+      return;
+    }
+    self.putRaw("<?");
+    self.putRaw(s);
+    self.putRaw("?>");
+  }
+
+  // The one raw call: s is written as it is, with no checking, so it is for text already known to be
+  // markup. A reviewer greps for it.
+  pub fn unescaped(self: &mut, markup: &str) {
+    if !self.beforeContent(false) { return; }
+    self.putRaw(markup);
+  }
+
+  // The text, once every element is closed; or the first failure. The writer is given up.
+  pub fn finish(self) Result[String, MarkupError] {
+    var me = self;
+    if !me.failed && me.frames.len() > 0usize {
+      me.fail("finish with an element still open");
+    }
+    if me.failed { return Err[String, MarkupError](me.err.clone()); }
+    Ok[String, MarkupError](me.(out))
+  }
+}
+
+// One element open: its name, and whether it is void or raw-text (Html mode)
+struct OpenFrame {
+  pub name: String;
+  pub isVoid: bool;
+  pub isRaw: bool;
+}
+
+// -------- the tree --------
+
+// The text of every top-level node of doc; mode Html or Xml (Auto is written as Html)
+pub fn writeMarkup(doc: &MarkupDocument, mode: MarkupMode) Result[String, MarkupError] {
+  var w = MarkupWriter(mode);
+  var i = 0usize;
+  while i < doc.nodes.len() {
+    w.node(&doc.nodes[i]);
+    i = i + 1usize;
+  }
+  w.finish()
+}
+
+// The text of one node and everything below it
+pub fn writeMarkupNode(node: &MarkupNode, mode: MarkupMode) Result[String, MarkupError] {
+  var w = MarkupWriter(mode);
+  w.node(node);
+  w.finish()
+}
+
+// -------- checks --------
+
+// Letters, digits, '-', '_', '.', ':'; starting with a letter, '_' or ':'; not empty. A byte from 0x80 up
+// counts as a letter, as it does for the reader: no byte of a multibyte character is one that ends a name.
+fn validName(s: &str) bool {
+  let b: &Array[u8] = s;
+  if b.len == 0usize { return false; }
+  var i = 0usize;
+  while i < b.len {
+    let c = b[i];
+    let letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == ':' || c >= 0x80u8;
+    let digit = (c >= '0' && c <= '9') || c == '-' || c == '.';
+    if !letter && !(digit && i > 0usize) { return false; }
+    i = i + 1usize;
+  }
+  true
+}
+
+// A control character other than tab, line feed and carriage return
+fn hasControl(s: &str) bool {
+  let b: &Array[u8] = s;
+  var i = 0usize;
+  while i < b.len {
+    let c = b[i];
+    if c < 0x20u8 && c != 9u8 && c != 10u8 && c != 13u8 { return true; }
+    i = i + 1usize;
+  }
+  false
+}
+
+// A comment's text can be closed by nothing inside it
+fn commentOk(s: &str) bool {
+  let b: &Array[u8] = s;
+  if b.len == 0usize { return true; }
+  if b[0usize] == '-' || b[0usize] == '>' || b[b.len - 1usize] == '-' { return false; }
+  !holdsAt(s, "--")
+}
+
+// '>' only between '[' and ']'
+fn doctypeOk(s: &str) bool {
+  let b: &Array[u8] = s;
+  var depth = 0usize;
+  var i = 0usize;
+  while i < b.len {
+    let c = b[i];
+    if c == '[' { depth = depth + 1usize; }
+    else if c == ']' && depth > 0usize { depth = depth - 1usize; }
+    else if c == '>' && depth == 0usize { return false; }
+    i = i + 1usize;
+  }
+  depth == 0usize
+}
+
+fn holdsAt(s: &str, pat: &str) bool {
+  let b: &Array[u8] = s;
+  let p: &Array[u8] = pat;
+  if p.len > b.len { return false; }
+  var i = 0usize;
+  while i + p.len <= b.len {
+    var k = 0usize;
+    while k < p.len && b[i + k] == p[k] { k = k + 1usize; }
+    if k == p.len { return true; }
+    i = i + 1usize;
+  }
+  false
+}
+
+// Whether s holds '</name', in any case; name is lower case
+fn holdsEndTag(s: &str, name: &str) bool {
+  let b: &Array[u8] = s;
+  let p: &Array[u8] = name;
+  var i = 0usize;
+  while i + 2usize + p.len <= b.len {
+    if b[i] == '<' && b[i + 1usize] == '/' {
+      var k = 0usize;
+      while k < p.len && lowerByte(b[i + 2usize + k]) == p[k] { k = k + 1usize; }
+      if k == p.len { return true; }
+    }
+    i = i + 1usize;
+  }
+  false
+}
+
+fn lowerAscii(s: &str) String {
+  let b: &Array[u8] = s;
+  var out = String();
+  var i = 0usize;
+  while i < b.len {
+    out.appendByte(lowerByte(b[i]));
+    i = i + 1usize;
+  }
+  out
+}
