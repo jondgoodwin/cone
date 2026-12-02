@@ -5,7 +5,8 @@
 //    played them, the bell was rung for it, and the silence between them is not counted as an underrun.
 // 2. BARGE-IN: a cut-off mid-sentence settles what was handed over (cleared from SDL's stream, or discarded as
 //    stale), and a sentence handed over after it plays whole.
-// 3. THE DETECTOR'S STATE: a microphone into a VadStage that is watched by a VadProbe and sends to Heard finds the
+// 3. THE DETECTOR'S STATE: a microphone's blocks walked by a VadStage that is watched by a VadProbe, its utterances
+//    walked into Heard, finds the
 //    same two utterances as the polling path, the probe's analysed count reaches the end of the file, and the bell
 //    was rung (speech began, utterances arrived).
 mod voicewait;
@@ -56,7 +57,8 @@ fn main() i32 {
       case var Ok(spk) {
         let bell = Bell.make();
         var sp = SpeakerSink.startWith(spk, 60u32, 1000u32, bell.clone());
-        let voice = SpeechSource(sp.sink());
+        let voice, voiceBlocks = speechStream();
+        sp.play(voiceBlocks);
         let a = toneMs(200u32, R, 440., 0.5);
         let b = toneMs(150u32, R, 660., 0.5);
         let want = blocksOf(a.len()) + blocksOf(b.len());
@@ -84,7 +86,8 @@ fn main() i32 {
       case var Ok(spk) {
         let bell = Bell.make();
         var sp = SpeakerSink.startWith(spk, 60u32, 1000u32, bell.clone());
-        let voice = SpeechSource(sp.sink());
+        let voice, voiceBlocks = speechStream();
+        sp.play(voiceBlocks);
         let a = toneMs(1500u32, R, 440., 0.5);
         var enq = blocksOf(a.len());
         voice.speak(a, sp.generation());
@@ -119,10 +122,11 @@ fn main() i32 {
       case var Ok(mic) {
         let bell = Bell.make();
         let probe = VadProbe.make(bell.clone());
-        var heard = Heard.make(bell.clone());
-        let stage = VadStage(VadConfig.standard(S), 8u32, heard.sink());
+        let stage, utts = vadStream(VadConfig.standard(S));
+        var heard = Heard.make(bell.clone(), utts);
         stage.watch(probe.clone());
-        var src = MicSource.start(mic, 20u32, 64u32, 32u32, stage);
+        var src, let blocks = MicSource.start(mic, 20u32, 64u32, 32u32);
+        stage.start(blocks);
         var got = List[Utterance]();
         let limit = deadline(30000i64);
         var seen = bell.count();
