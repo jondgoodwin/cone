@@ -2067,6 +2067,38 @@ class Testing(unittest.TestCase):
         self.assertTrue((build / "tests" / "doubles" / f"doubles{congo.EXE_EXT}").is_file())
         self.assertFalse((build / "examples" / "broken" / f"broken{congo.EXE_EXT}").exists())
 
+    def test_no_run_builds_tests_and_examples_and_runs_none(self):
+        pkg = self.counter(self.root)
+        write(pkg / "tests" / "bad.cone", """
+            mod bad;
+
+            import counter;
+
+            fn main() i32 {
+              counter.thrice(1i64);
+              0i32
+            }
+            """)
+        write(pkg / "tests" / "bad.out", "\n")
+        run = self.congo("test", "--no-run", cwd=pkg, ok=False)
+        self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+        out = run.stdout
+        # 'wrong' would fail a run; built only, it is fine. Nothing says ok or passed
+        self.assertIn("test doubles ... built", out)
+        self.assertIn("test wrong ... built", out)
+        self.assertIn("test status ... built", out)
+        self.assertIn("test bad ... FAILED to build", out)
+        self.assertIn("example show ... built", out)
+        self.assertIn("example broken ... FAILED to build", out)
+        self.assertNotRegex(out, r"test \w+ \.\.\. ok")
+        self.assertNotIn("passed", out)
+        self.assertIn("counter: 4 tests: 3 built, 1 failed to build; 2 examples: 1 built,"
+                      " 1 failed to build; nothing ran (--no-run)", out)
+        self.assertIn("counter: test bad", run.stderr)
+        # the test program was linked, and no run left its mark
+        build = pkg / "build" / "debug" / "tests"
+        self.assertTrue((build / "doubles" / f"doubles{congo.EXE_EXT}").is_file())
+
     def test_a_test_has_expected_files_of_its_own_for_a_host(self):
         # tests/<name>.<host>.out (and .err) is compared in place of
         # tests/<name>.out where it exists for the running host, as the
