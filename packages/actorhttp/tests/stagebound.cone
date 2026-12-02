@@ -247,10 +247,29 @@ async fn alt(c: u64) yields fn(back: Option[IoBuf]) PieceItem {
   }
 }
 
+// The 256 KiB blocks this thread's cache holds, taken until one is refused, and held by the caller. A block goes
+// home to the cache of the thread it dies on (bufpool.cone, THREADS), so the hoard cannot take what the server's
+// thread has cached, and a stream that gets such a block back after each write (a piece written, its block home, the
+// next piece made from it) is never short of one: row 1134's turn after a write lets the write end before the
+// generator is stepped again, and the one cached block then served the whole 1 MiB. Holding the cached blocks for the
+// stream's life is what leaves the pool empty for the generator, as the hoard leaves it for everyone else. The
+// refusal that ends the draining is the test's own: it is counted with the hoard's (tally.mine).
+fn drainCache() Chain {
+  var held = Chain.make(unbounded);
+  var count = 0u64;
+  while count < 64u64 {
+    match IoBuf.tryMake(262144usize) {
+      case var Some(b) {b.append("x"); _ = held.push(b); count = count + 1u64;}
+      else {tally.mine.add(1u64); return held;}
+    }
+  }
+  held
+}
+
 // A stream that is still being made when the hoard lands: 64 KiB in 8-byte pieces, a pause of 700 ms (the hoard
 // starts 300 ms after the head), then pieces of 256 KiB to n bytes. The pause is the generator's own: the hoard
-// has the pool when it wakes, so its first 256 KiB piece (a block no cache of this thread holds) is refused and
-// the generator yields the Err itself. A stream that is only 8-byte pieces does not meet the hoard: the generator
+// has the pool when it wakes, and the generator first takes (drainCache) what its own thread's cache holds, so its
+// first 256 KiB piece is refused and the generator yields the Err itself. A stream that is only 8-byte pieces does not meet the hoard: the generator
 // awaits nothing and costs no message for a piece (actorhttp.cone, PACE), so the socket buffers and the write
 // watermark take what it makes before the hoard starts, and what is left is made from blocks the server's own
 // thread gives back as the bytes go. Nothing refuses a walker: stages/src/piecegen.cone (THE POOL CAP, lines 47-50)
@@ -264,6 +283,7 @@ async fn late(n: u64) yields fn(back: Option[IoBuf]) PieceItem {
     }
   }
   let s = await aio.sleep(Duration.fromMillis(700i64));
+  let cached = drainCache();
   while at < n {
     var m = 262144usize;
     if u64.from(m) > n - at {m = usize.from(n - at);}
