@@ -553,6 +553,15 @@ represented; this section is what they must add up to.
 not happen today):
 
 - Bug 76: an `Arena` can be moved while it holds borrows.
+- A call of another module's function handed a borrow of this module's `var` global is
+  asked whether the callee may store over the global by name only when the same call is
+  also handed something callable (a function value, a closure, a virtual reference). The
+  callee's body was checked without this module's globals, so a view it holds across a call
+  that reaches the global through a function reference *it holds itself* (an allocator
+  region's function, the panic hook, a callback in a struct field) is not asked: a hook that
+  writes the global by name, called by a callee that is handed the borrow alone, is accepted
+  (`collection_global_handed_nocallable`). Closed by row 1160 (per-argument summaries of
+  global writes).
 - A value that borrows from what it owns itself (`s.held = s.buf.view()`) can
   still be moved (`var t = s`, or passed by value), after which nothing ties the
   borrow to `t.buf`, which may then be replaced and `held` read. It may not be
