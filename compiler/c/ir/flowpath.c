@@ -533,7 +533,8 @@ static uint32_t pathVar(VarDclNode *var) {
     pv->swapped = 0;
     pv->yielded = 0;
     pv->handed = NULL;
-    pv->tracked = pathDrops && flowDropTracked(var) && !flowMatchBound((INode *)var);
+    pv->viaparm = 0;
+    pv->tracked =pathDrops && flowDropTracked(var) && !flowMatchBound((INode *)var);
     pv->dies = pv->tracked && itypeNeedsFinal(var->vtype);
     // A holder is a local variable or a parameter whose type carries a
     // borrow: a borrowed reference, or a struct, tuple, array, 'Option' or
@@ -2248,8 +2249,34 @@ static void pwHandedNote(PathVar *pv, PathSet *held, int beyond, PathSet *holds)
 // parameter's storage, and its caller reads it through that owner
 static void pwHandedOwned(Place *pl, PathSet *holds) {
     PathVar *pv = &pathVars[pl->var];
-    if (pathLoans && pl->owned && pwIsParm(pv->var))
-        pv->handed = pathSetUnion(pv->handed, holds);
+    if (!pathLoans || !pl->owned)
+        return;
+    // A local that is a copy of such a parameter shares what the parameter shares, so a
+    // store through it is read by the caller as one through the parameter is (1044)
+    if (!pwIsParm(pv->var) && pv->viaparm)
+        pv = &pathVars[pv->viaparm];
+    else if (!pwIsParm(pv->var))
+        return;
+    pv->handed = pathSetUnion(pv->handed, holds);
+}
+
+static void pwStoreInto(uint32_t var, int from, int to, PathSet *holds);
+
+// A store of 'holds' through a shared owner ('h.p = v' for 'h: Rc[mut, H]') lands in what every
+// copy of that owner reaches, a parameter and the locals made from it ('let r = h'): each holds
+// the value stored there, as the one it was stored through does, so a change a borrow in it
+// would not survive is met by whichever is used after, or the caller reads (pwHandedOwned)
+static void pwStoreSharers(Place *pl, int from, int to, PathSet *stored) {
+    if (!pathLoans || !pl->owned)
+        return;
+    PathVar *pv = &pathVars[pl->var];
+    uint32_t root = pwIsParm(pv->var) ? pl->var : pv->viaparm;
+    if (root == 0)
+        return;
+    for (uint32_t i = 1; i < nvars; ++i) {
+        if (i != pl->var && (i == root || pathVars[i].viaparm == root))
+            pwStoreInto(i, from, to, stored);
+    }
 }
 
 // A store of a value carrying 'holds' lands where a value holding 'refholds'
@@ -3272,6 +3299,7 @@ static PathSet *pwPartsStore(INode *node, INode **parts, PathSet **argsets, uint
         }
         pwHandedOwned(&reach, others);
         pwStoreInto(target.var, from, to > 2 ? 2 : to, others);
+        pwStoreSharers(&reach, from, to > 2 ? 2 : to, others);
         if (reached)
             pwStoreMarkAdd((PwStoreMark){ reached, NULL, 0, 1, target.var, from, to > 2 ? 2 : to });
     }
@@ -5963,6 +5991,7 @@ static void pwStore(INode **lvalp, PathSet *holds, INode **rvalp, uint32_t fligh
     holds = pwStoreEscapes(*lvalp, &pl, holds, rvalp ? *rvalp : NULL);
     pwHandedOwned(&pl, holds);
     pwStoreInto(pl.var, pwPlaceLevel(&pl), pwPlaceLevel(&pl), pwStoreTagged(&pl, holds));
+    pwStoreSharers(&pl, pwPlaceLevel(&pl), pwPlaceLevel(&pl), pwStoreTagged(&pl, holds));
 }
 
 // A compound assignment through a temporary ('x += e' is '{let tmp = &mut x; *tmp = *tmp + e}')
@@ -6189,6 +6218,7 @@ static void pwSwap(SwapNode *node) {
             int level = pwPlaceLevel(&places[i]);
             pwHandedOwned(&places[i], stored);
             pwStoreInto(places[i].var, level, level, pwStoreTagged(&places[i], stored));
+            pwStoreSharers(&places[i], level, level, pwStoreTagged(&places[i], stored));
         }
     }
     // Two holders exchange what they hold, and what each is pending on goes
@@ -6208,6 +6238,25 @@ static void pwSwap(SwapNode *node) {
 }
 
 // A variable declared: it holds what its initializer carries
+// The parameter whose shared owner ('Rc') the local 'var' is a copy of ('let r = h'), through
+// any chain of such copies: its index, else 0. What the copy reaches, the parameter reaches
+// (PathVar.viaparm)
+static uint32_t pwCopiedParm(VarDclNode *var) {
+    INode *type = var->vtype;
+    if (type == NULL || type->tag != RefTag || pwIsBorrowed(type) || !pwMayAlias(type))
+        return 0;
+    INode *value = var->value;
+    while (value && value->tag == RefCountTag)
+        value = ((RefCountNode *)value)->exp;
+    if (value == NULL || !isNameUseNode(value) || !isExpNode(value))
+        return 0;
+    INode *dcl = ((NameUseNode *)value)->dclnode;
+    if (dcl == NULL || dcl->tag != VarDclTag || (dcl->flags & FlagStatic))
+        return 0;
+    uint32_t src = pathVar((VarDclNode *)dcl);
+    return pwIsParm((VarDclNode *)dcl) ? src : pathVars[src].viaparm;
+}
+
 static void pwVarDcl(VarDclNode *var) {
     // A static's storage outlives every call, as a global's does
     if (var->flags & FlagStatic)
@@ -6236,6 +6285,7 @@ static void pwVarDcl(VarDclNode *var) {
             holds = pwStaticOnly(var->value, var->vtype, NULL, NULL, pwValue(&var->value, 1));
         pathVars[index].initing = 0;
     }
+    pathVars[index].viaparm = var->value ? pwCopiedParm(var) : 0;
     if (pathVars[index].holder)
         pathSetFacts(index, holds, NULL);
     // That temporary is no holder, but what is borrowed through it carries its
