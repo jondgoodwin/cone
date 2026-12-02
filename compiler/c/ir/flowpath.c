@@ -3913,51 +3913,6 @@ int pwIsOwnedValue(INode *type) {
     return !pwValueClosure(type, tset, &nt);
 }
 
-// Does the call's result 'ba', which carries the loan (an element of the container, as its '[]' lends it, handed
-// on at once: 'attach(&mut stack[top], ..)'), reach only what the element owns by value (ArgDescends)? The loan's
-// view is the reference itself, into the container's block. Ownership by value is a tree: no value holds its own
-// container, so what a callee reshapes through '&mut E' and reaches from E by fields, elements and variants alone
-// lies below E, not the container the view is into. Anything E reaches through a reference, pointer, 'Rc' or
-// virtual reference may be that container, and stays asked, as does an E of the container's own type, or one
-// holding the struct the container is a field of (a view into a collection nested in E)
-static int pwDescends(uint32_t loan, INode *ba, PathSet *set, INode *cont, INode *owner) {
-    // An element of the container, as its '[]' lends it: a method of the container itself, not a
-    // virtual or operator-assigned call, whose result is a reference to a value that container holds
-    // in its own block, and whose other arguments carry no borrow (an index, a key)
-    if (ba->tag != FnCallTag || cont == NULL || cont->tag != StructTag)
-        return 0;
-    FnCallNode *call = (FnCallNode *)ba;
-    if (call->args == NULL || call->args->used == 0 || (call->flags & (FlagVDisp | FlagLvalOp)))
-        return 0;
-    INode *rt = iexpGetTypeDcl(ba);
-    if (rt == NULL || rt->tag != RefTag)
-        return 0;
-    INode *pt = itypeGetTypeDcl(((RefNode *)rt)->vtexp);
-    INode *selft = iexpGetTypeDcl(nodesGet(call->args, 0));
-    if (pt == NULL || pt == cont || itypeIsSame(pt, cont) || selft == NULL || selft->tag != RefTag)
-        return 0;
-    if (itypeGetTypeDcl(((RefNode *)selft)->vtexp) != cont || (cont->flags & TraitType))
-        return 0;
-    if (!pwHoldsElements(cont, pt))
-        return 0;
-    for (uint32_t k = 1; k < call->args->used; ++k) {
-        INode *arg = nodesGet(call->args, k);
-        if (arg->tag != StringLitTag && !intrinsicIsSrcDefault(arg) && pwCarries(iexpGetTypeDcl(arg)))
-            return 0;
-    }
-    // (the reference carries the loan whole: it is where the view points)
-    if (set == NULL || !pathSetHasLoan(set, loan))
-        return 0;
-    INode *tset[PwApartCap];
-    int nt = 0;
-    if (pwValueClosure(pt, tset, &nt))
-        return 0;
-    // (a view of a collection nested in the element: its owner lies within the element)
-    if (owner && pwTypeIn(owner, tset, nt))
-        return 0;
-    return 1;
-}
-
 // A loan whose only holder is this call's own argument 'arg' (no variable holds it, no operand around the call
 // carries it), and which the argument reaches the loan's container from by value alone: a '&mut E' whose E holds
 // the container as a field, element or variant, no reference, pointer, 'Rc' or virtual reference in between
@@ -4109,10 +4064,6 @@ static void pwShapeCall(FnCallNode *call, FnDclNode *meth, Place *recvpl, PathSe
             }
             else if (ba->tag == BorrowTag && pwPlaceApart(loan, ba, cont, owner)) {
                 notes.arg[j] |= ArgPlaceApart;
-                noted = 1;
-            }
-            else if (ba->tag == FnCallTag && pwDescends(loan, ba, argsets[j], cont, owner)) {
-                notes.arg[j] |= ArgDescends;
                 noted = 1;
             }
             else if (loan != recvloan && pwOwnHolder(loan, cont, nodesGet(call->args, j), argsets[j])) {

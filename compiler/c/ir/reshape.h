@@ -209,9 +209,6 @@ enum CallArgNote {
     ArgPlaceApart = 8,  // a borrow of a field place held by value whose chain of owners (its root's type,
                         // each struct down to it) is not in the view's by-value closure and does not
                         // contain the view's entry (pwPlaceApart): no value it lends is the viewed one
-    ArgDescends = 32,   // a '&mut' borrow of a place at or below the view's own, whose type reaches the container
-                        // only by value (pwDescends): what a callee reshapes through it is below the place, not
-                        // the container the view is into
     ArgHeldOwn = 64,    // a reference nothing but this call's argument holds the loan of, whose referent holds the
                         // container by value (pwOwnHolder): what a callee reshapes through it is below the referent
     ArgUniqueRef = 16  // the argument is a '&uni' reference nothing else reaches, which the view the caller
