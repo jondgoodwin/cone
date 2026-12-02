@@ -3434,6 +3434,19 @@ INode **loanShapeDirect(uint32_t loan) {
     return loans[loan].shapedirect;
 }
 
+// The type of the root the loan's view is into: what its root variable points at where the
+// place is through a reference, else the variable's own type. NULL for a place reached through a
+// reference read from a borrowed one (far) or one whose referent is not known. 'var' is the root
+INode *loanShapeRootType(uint32_t loan, VarDclNode **var) {
+    Place *p = loanShapePlace(&loans[loan]);
+    if (p->far || (p->deref && p->referent == NULL))
+        return NULL;
+    VarDclNode *v = pathVars[p->var].var;
+    if (var)
+        *var = v;
+    return p->deref ? p->referent : v->vtype;
+}
+
 int loanShapeInFlight(uint32_t loan) {
     for (uint32_t k = 0; k < nflights; ++k) {
         if (pathSetHasLoan(flights[k].loans, loan))

@@ -3644,6 +3644,164 @@ static int pwUnseenStoreHits(INode *lval, PwUnseen *unseen);
 static uint32_t pwUnseenConts(FnCallNode *call, PwUnseen *unseen, INode ***conts);
 static uint32_t pwUnseenTypeConts(INode *type, PwUnseen *unseen, INode ***conts);
 
+// A call's borrow of a field place whose chain of owners cannot lead to the viewed value (ArgPlaceApart).
+// A set of types, 'n' of them in 'set' (PwApartCap at most): is 't' one?
+#define PwApartCap 256
+static int pwTypeIn(INode *t, INode **set, int n) {
+    for (int i = 0; i < n; ++i) {
+        if (set[i] == t || itypeIsSame(set[i], t))
+            return 1;
+    }
+    return 0;
+}
+
+// Add to 'set' the struct, array and tuple types a value of 'type' is made of: its fields, elements and
+// variants, and the pointee of any reference or pointer it holds (a superset of what it owns).
+// Primitives are left out, or every struct would hold one. Returns 1 where it cannot be told: too
+// many types, a trait or a virtual reference (anything may be behind it)
+static int pwClosureAdd(INode *type, INode **set, int *n) {
+    type = type ? itypeGetTypeDcl(type) : NULL;
+    if (type == NULL)
+        return 0;
+    switch (type->tag) {
+    case RefTag:
+    case ArrayRefTag:
+        return pwClosureAdd(((RefNode *)type)->vtexp, set, n);
+    case PtrTag:
+    {
+        // (the allocator region every collection points at is not what a view is into)
+        INode *pointee = itypeGetTypeDcl(((StarNode *)type)->vtexp);
+        if (pointee && coreIsRegion(pointee))
+            return 0;
+        return pwClosureAdd(pointee, set, n);
+    }
+    case VirtRefTag:
+        return 1;
+    case ArrayTag:
+        if (pwTypeIn(type, set, *n))
+            return 0;
+        if (*n >= PwApartCap)
+            return 1;
+        set[(*n)++] = type;
+        return pwClosureAdd(arrayElemType(type), set, n);
+    case TTupleTag:
+    {
+        if (pwTypeIn(type, set, *n))
+            return 0;
+        if (*n >= PwApartCap)
+            return 1;
+        set[(*n)++] = type;
+        INode **nodesp;
+        uint32_t cnt;
+        for (nodesFor(((TupleNode *)type)->elems, cnt, nodesp)) {
+            if (pwClosureAdd(*nodesp, set, n))
+                return 1;
+        }
+        return 0;
+    }
+    case StructTag:
+    {
+        StructNode *st = (StructNode *)type;
+        if (st->flags & TraitType)
+            return 1;
+        if (pwTypeIn(type, set, *n))
+            return 0;
+        if (*n >= PwApartCap)
+            return 1;
+        set[(*n)++] = type;
+        INode **nodesp;
+        uint32_t cnt;
+        for (nodelistFor(&st->fields, cnt, nodesp)) {
+            if (pwClosureAdd(((IExpNode *)*nodesp)->vtype, set, n))
+                return 1;
+        }
+        if (st->derived) {
+            for (nodesFor(st->derived, cnt, nodesp)) {
+                if (pwClosureAdd(*nodesp, set, n))
+                    return 1;
+            }
+        }
+        return 0;
+    }
+    default:
+        return 0;
+    }
+}
+
+// Is the argument borrow 'ba' ('&mut self.pool'), of a place that is a field chain held by value
+// from a variable other than the loan's own root, a value apart from what the loan's view points into?
+// The view is into a value of type E (loanShapeRootType); two objects overlap only if one owns the
+// other. With V the by-value closure of E (and the loan's collection and owner), and the place's chain of
+// types A (the root variable's type, each field's, down to the place's own type T), all must hold:
+// no A before T is in V (the place's root is not in the view's chain, nor is E on the place's path);
+// where the place is a whole variable, T is not in V; E is not in the closure of T (the place does not
+// contain the view's entry), and nothing T holds is in V. T itself may be the collection's type: it
+// sits under a parent that is not in V ('pushAll(&mut pool, tokens[0].view())')
+static int pwPlaceApart(uint32_t loan, INode *ba, INode *cont, INode *owner) {
+    VarDclNode *lvar = NULL;
+    INode *entry = loanShapeRootType(loan, &lvar);
+    entry = entry ? itypeGetTypeDcl(entry) : NULL;
+    if (entry == NULL || lvar == NULL)
+        return 0;
+    // The chain of types, the place's own type first, the root variable's last
+    INode *chain[8];
+    int nc = 0;
+    INode *e = ((RefNode *)ba)->vtexp;
+    for (;;) {
+        while (e->tag == CastTag && !(e->flags & FlagConvert))
+            e = ((CastNode *)e)->exp;
+        if (e->tag == FldAccessTag) {
+            if (nc >= 7 || !pwFieldHeldByValue(e))
+                return 0;
+            chain[nc++] = iexpGetTypeDcl(e);
+            e = ((FnCallNode *)e)->objfn;
+        }
+        else if (e->tag == DerefTag && nc > 0)
+            e = ((StarNode *)e)->vtexp;
+        else
+            break;
+    }
+    VarDclNode *rv = pwNamedVar(e);
+    if (rv == NULL || rv == lvar)
+        return 0;
+    INode *rt = itypeGetTypeDcl(rv->vtype);
+    if (rt == NULL)
+        return 0;
+    if (nc > 0) {
+        // A field reached through a reference ('self.pool'): the root is what it points at
+        if (rt->tag == RefTag)
+            rt = itypeGetTypeDcl(((RefNode *)rt)->vtexp);
+        else if (rt->tag == ArrayRefTag || rt->tag == VirtRefTag || rt->tag == PtrTag)
+            return 0;
+        if (rt == NULL)
+            return 0;
+    }
+    chain[nc++] = rt;
+    INode *vset[PwApartCap];
+    int nv = 0;
+    if (pwClosureAdd(entry, vset, &nv))
+        return 0;
+    if (cont && !pwTypeIn(cont, vset, nv) && nv < PwApartCap)
+        vset[nv++] = cont;
+    if (owner && !pwTypeIn(owner, vset, nv) && nv < PwApartCap)
+        vset[nv++] = owner;
+    for (int i = 1; i < nc; ++i) {
+        if (pwTypeIn(chain[i], vset, nv))
+            return 0;
+    }
+    if (nc == 1 && pwTypeIn(chain[0], vset, nv))
+        return 0;
+    INode *tset[PwApartCap];
+    int nt = 0;
+    if (pwClosureAdd(chain[0], tset, &nt) || pwTypeIn(entry, tset, nt))
+        return 0;
+    for (int i = (nt > 0 && tset[0] == itypeGetTypeDcl(chain[0])) ? 1 : 0; i < nt; ++i) {
+        if (pwTypeIn(tset[i], vset, nv))
+            return 0;
+    }
+    return 1;
+}
+
 // A call is made. Each marked loan is asked whether the call could reshape the
 // collection it points into: reported at once if the borrow is handed to this very
 // call or waits in flight for the call around it; otherwise a pending conflict for
@@ -3735,6 +3893,10 @@ static void pwShapeCall(FnCallNode *call, FnDclNode *meth, Place *recvpl, PathSe
                 ba = ((CastNode *)ba)->exp;
             if (ba->tag == BorrowTag && loanShapeDisjointAt(loan, argsets[j], ba)) {
                 notes.arg[j] |= ArgApart;
+                noted = 1;
+            }
+            else if (ba->tag == BorrowTag && pwPlaceApart(loan, ba, cont, owner)) {
+                notes.arg[j] |= ArgPlaceApart;
                 noted = 1;
             }
         }

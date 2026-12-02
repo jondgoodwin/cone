@@ -203,9 +203,12 @@ enum CallArgNote {
                         // loanShapeDisjointAt): a value this function owns whole, as a unique local is
     ArgUnreached = 2,   // the borrow points only into locals, and neither this argument nor the function
                         // value called carries a loan that reaches one of them: not asked
-    ArgHeldAlone = 4    // the receiver, a reference holding only the exclusive borrow of locals the
+    ArgHeldAlone = 4,   // the receiver, a reference holding only the exclusive borrow of locals the
                         // borrow does not point into (the temporary 'text <- a, b' borrows 'text'
                         // through): asked as '&mut text' is
+    ArgPlaceApart = 8   // a borrow of a field place held by value whose chain of owners (its root's type,
+                        // each struct down to it) is not in the view's by-value closure and does not
+                        // contain the view's entry (pwPlaceApart): no value it lends is the viewed one
 };
 typedef struct {
     uint8_t arg[CallNoteArgs];  // CallArgNote bits

@@ -986,7 +986,7 @@ static int reshapeCallBody(FnCallNode *call, FnDclNode *meth, int recvunique, IN
     int writable = 0;
     for (uint32_t k = first; k < nargs; ++k) {
         unsigned note = notes && k < CallNoteArgs ? notes->arg[k] : 0;
-        if (note & ArgUnreached)
+        if (note & (ArgUnreached | ArgPlaceApart))
             continue;
         INode *arg = nodesGet(call->args, k);
         INode *at = iexpGetTypeDcl(arg);
