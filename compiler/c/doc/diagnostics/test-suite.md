@@ -805,9 +805,12 @@ vectorizes the loop into other instructions.
 **COMDATs on macOS.** Mach-O has no COMDATs, and conec writes none for an Apple target
 (`genlComdatSupport`), so a `symbols` check that spells `comdat nodeduplicate` or
 `comdat any` would fail there for want of what the platform cannot hold. The checks
-stay written for the COMDAT platforms, and on a macOS host the runner (`host_needle`
-in `test/run.py`) removes the COMDAT part from each `contains` needle before it
-reads: the kind, the linkage and the name must still be present, so a definition that
+stay written for the COMDAT platforms, and for a compile whose target is Mach-O the
+runner (`host_needle` in `test/run.py`) removes the COMDAT part from each `contains`
+needle before it reads. The target decides, not the host (`target_has_comdats`): an
+explicit `--triple=` naming apple, darwin or macos is Mach-O on every host, any other
+explicit triple (a `module_c_system` run for `i686-pc-windows-msvc` on a Mac) keeps its
+COMDATs, and with no triple it is the host's format. What stays in the needle: the kind, the linkage and the name must still be present, so a definition that
 is lost, or whose linkage changes, still fails. A needle that asks only for a COMDAT
 (`$f = comdat ...`) is dropped there. What this loses: an `excludes` needle that names
 a COMDAT is true on macOS whatever the code does (nothing can carry one), so it guards

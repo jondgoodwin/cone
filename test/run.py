@@ -74,11 +74,18 @@ HOST_OS = "windows" if IS_WINDOWS else ("macos" if sys.platform == "darwin" else
 # The status a program ends with through the C library's 'abort', as a panic
 # does: the Microsoft C library's fail-fast, 0xC0000409, or death by SIGABRT
 ABORT_STATUS = 0xC0000409 if IS_WINDOWS else -6
-# Whether this host's object format has COMDATs. Mach-O has none: conec leaves
+# Whether a compile's object format has COMDATs. Mach-O has none: conec leaves
 # them out for an Apple target (genlComdatSupport), so a symbol there is
 # discardable by being its own atom (.subsections_via_symbols) and not by
-# leading a COMDAT. See ``host_needle``.
-HOST_HAS_COMDATS = HOST_OS != "macos"
+# leading a COMDAT. It is the target's format that decides, not the host's:
+# an explicit '--triple' names it, and with none it is the host's. See
+# ``host_needle``.
+def target_has_comdats(options: tuple[str, ...] | None) -> bool:
+    for option in options or ():
+        if option.startswith("--triple="):
+            triple = option[len("--triple="):].lower()
+            return not any(name in triple for name in ("apple", "darwin", "macos"))
+    return HOST_OS != "macos"
 # What Windows ends a program with when a DLL it needs is not found
 STATUS_DLL_NOT_FOUND = 0xC0000135
 
@@ -2940,8 +2947,9 @@ COMDAT_PART = re.compile(r",? comdat(?: (?:nodeduplicate|any|exactmatch|largest|
 COMDAT_DEFINITION = re.compile(r"^\$\S+ = comdat\b")
 
 
-def host_needle(needle: str, target: str) -> str | None:
-    """What a 'contains' needle asks of this host's IR. Checks spell a symbol as
+def host_needle(needle: str, target: str, options: tuple[str, ...] | None = None) -> str | None:
+    """What a 'contains' needle asks of the IR of a compile with these options
+    (the target's object format decides, see ``target_has_comdats``). Checks spell a symbol as
     an object format with COMDATs reads: 'define internal f comdat nodeduplicate'
     for a function that is its own unit of discard, 'comdat any' for an instance
     the linker may merge, '$f = comdat nodeduplicate' for the COMDAT itself. Mach-O
@@ -2954,7 +2962,7 @@ def host_needle(needle: str, target: str) -> str | None:
     asks only for a COMDAT is dropped (None). In a 'symbols' check the COMDAT
     ends its line, so a needle that ends with one ends its line without it:
     'define internal f' does not read 'define internal f2'."""
-    if HOST_HAS_COMDATS:
+    if target_has_comdats(options):
         return needle
     if COMDAT_DEFINITION.match(needle):
         return None
@@ -3213,11 +3221,11 @@ class Runner:
             # Under --lto the optimised IR is a pre-link pipeline's and there is
             # no assembly: those two are pinned by the ordinary run of the case
             if not use_lto and not use_debug:
-                self.check_artifacts(result, scenario, out_dir, "llvmir")
-            self.check_artifacts(result, scenario, out_dir, "preir")
-            self.check_artifacts(result, scenario, out_dir, "symbols")
+                self.check_artifacts(result, scenario, out_dir, "llvmir", spec.options)
+            self.check_artifacts(result, scenario, out_dir, "preir", spec.options)
+            self.check_artifacts(result, scenario, out_dir, "symbols", spec.options)
             if not use_lto and not use_debug:
-                self.check_artifacts(result, scenario, out_dir, "asm")
+                self.check_artifacts(result, scenario, out_dir, "asm", spec.options)
             self.check_artifacts(result, scenario, out_dir, "meta")
             self.check_artifacts(result, scenario, out_dir, "file")
             # 'trust': what --report-trust prints for the same source, from a
@@ -3611,7 +3619,8 @@ class Runner:
                                            err_path.name, "actual")))
 
     def check_artifacts(self, result: Result, scenario: Scenario,
-                        out_dir: Path, target: str) -> None:
+                        out_dir: Path, target: str,
+                        options: tuple[str, ...] | None = None) -> None:
         """R2.3. Named checks against a generated artifact — LLVM IR, the
         symbols it declares, the target's assembly, or a run's stdout — for
         what has no source line to attach to."""
@@ -3701,7 +3710,7 @@ class Runner:
             if check.within is not None:
                 text = within_lines(text, check.within)
             for needle in check.contains:
-                needle = host_needle(needle, check.target)
+                needle = host_needle(needle, check.target, options)
                 if needle is None:
                     continue
                 if needle not in text + "\n":
