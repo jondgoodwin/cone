@@ -3202,7 +3202,9 @@ static void loanRootsNote(uint32_t id) {
             if (held->ids[i] & LoanFar)
                 continue;
             Loan *h = &loans[loanOf(held->ids[i])];
-            if (h->place.owned || h->place.far || loanVarIsGlobal(pathVars[h->place.var].var)) {
+            // (a place read through a 'uni' reference others may reach, Place.uniway, is
+            // reached by their names too: it is no local's alone, as an 'owned' one is not)
+            if (h->place.owned || h->place.far || h->place.uniway || loanVarIsGlobal(pathVars[h->place.var].var)) {
                 if (pass == 0)
                     l->rootsext = 1;
                 continue;

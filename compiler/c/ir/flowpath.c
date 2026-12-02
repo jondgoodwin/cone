@@ -4816,8 +4816,11 @@ static void pwReachWalk(PwReach *r, INode *type, INode *cont, int shared, int ow
 }
 
 // A parameter passed by value: only the borrows it holds can be what the result points into,
-// for what it owns is the callee's and ends there
-static void pwReachByValue(PwReach *r, INode *type, int depth) {
+// for what it owns is the callee's and ends there. Not what a shared owner it holds ('Rc[mut, ..]')
+// owns, which other holders of the owner keep after the call: a borrow held inside it ('Rc[mut, &uni
+// List]') is reached by those holders' names too, so what it points at is reached past a shared
+// owner ('shared'; the callee can see no other holder, so only its caller can ask for them)
+static void pwReachByValue(PwReach *r, INode *type, int depth, int shared) {
     type = itypeGetTypeDcl(type);
     if (type == NULL || depth > 6 || !pwCarries(type) || ++r->visits > PwReachVisits)
         return;
@@ -4827,26 +4830,28 @@ static void pwReachByValue(PwReach *r, INode *type, int depth) {
     case RefTag:
     case ArrayRefTag:
         if (pwIsBorrowed(type))
-            pwReachWalk(r, ((RefNode *)type)->vtexp, NULL, pwMayAliasWritten(type), 0, 0);
+            pwReachWalk(r, ((RefNode *)type)->vtexp, NULL, shared || pwMayAliasWritten(type), shared, 0);
+        else if (shared || pwMayAliasWritten(type))
+            pwReachByValue(r, ((RefNode *)type)->vtexp, depth + 1, 1);
         break;
     case VirtRefTag:
         if (pwIsBorrowed(type))
-            pwReachTrait(r, (RefNode *)type, NULL, pwMayAliasWritten(type), 0, 0);
+            pwReachTrait(r, (RefNode *)type, NULL, shared || pwMayAliasWritten(type), shared, 0);
         break;
     case ArrayTag:
-        pwReachByValue(r, arrayElemType(type), depth + 1);
+        pwReachByValue(r, arrayElemType(type), depth + 1, shared);
         break;
     case TTupleTag:
         for (nodesFor(((TupleNode *)type)->elems, cnt, nodesp))
-            pwReachByValue(r, *nodesp, depth + 1);
+            pwReachByValue(r, *nodesp, depth + 1, shared);
         break;
     case StructTag: {
         StructNode *st = (StructNode *)type;
         for (nodelistFor(&st->fields, cnt, nodesp))
-            pwReachByValue(r, ((IExpNode *)*nodesp)->vtype, depth + 1);
+            pwReachByValue(r, ((IExpNode *)*nodesp)->vtype, depth + 1, shared);
         if (st->derived) {
             for (nodesFor(st->derived, cnt, nodesp))
-                pwReachByValue(r, *nodesp, depth + 1);
+                pwReachByValue(r, *nodesp, depth + 1, shared);
         }
         break;
     }
@@ -5043,7 +5048,7 @@ static INode *pwReachParm(PwReach *r, INode *ptype, int seed) {
     if (ptype->tag == VirtRefTag && pwIsBorrowed(ptype))
         pwReachTrait(r, (RefNode *)ptype, NULL, seed, seed, 0);
     else
-        pwReachByValue(r, ptype, 0);
+        pwReachByValue(r, ptype, 0, 0);
     return NULL;
 }
 
