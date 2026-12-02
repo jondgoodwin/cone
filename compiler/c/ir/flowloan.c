@@ -3469,6 +3469,27 @@ int loanShapeHeldElsewhere(uint32_t loan) {
     return loanHeldNow(loan);
 }
 
+// As loanShapeHeldElsewhere, but not counting the flight of 'operand', the method receiver of the call being
+// asked: a temporary reference made for this call is held by nothing else (flowpath.c, pwOwnHolder)
+// A receiver that is a call's result ('&[]') has a stand-in variable, which holds what the reference carries
+// (pwYieldStandIn): 'own', that holder is the receiver's own, so it is not counted either. A named variable
+// holding the loan still is
+int loanShapeHeldElsewhereBut(uint32_t loan, INode *operand, VarDclNode *own) {
+    Loan *dl = &loans[loan];
+    for (uint16_t k = 0; k < dl->nmay; ++k) {
+        PathVar *pv = &pathVars[maypool[dl->mayhold + k]];
+        if (pathSetHasLoan(pv->holds, loan) && (own == NULL || (void *)pv->var != (void *)own))
+            return 1;
+    }
+    for (uint32_t k = 0; k < nflights; ++k) {
+        if (operand && flights[k].operand == operand)
+            continue;
+        if (pathSetHasLoan(flights[k].loans, loan))
+            return 1;
+    }
+    return 0;
+}
+
 int loanShapeInFlight(uint32_t loan) {
     for (uint32_t k = 0; k < nflights; ++k) {
         if (pathSetHasLoan(flights[k].loans, loan))

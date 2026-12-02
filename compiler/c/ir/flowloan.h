@@ -507,6 +507,7 @@ int loanFromCaller(uint32_t loan);
 void loanReachAsAlias(uint32_t loan);
 int loanShapeInFlight(uint32_t loan);
 int loanShapeHeldElsewhere(uint32_t loan);
+int loanShapeHeldElsewhereBut(uint32_t loan, INode *operand, VarDclNode *own);
 int loanShapeSamePlace(uint32_t loan, Place *pl);
 int loanShapeDisjoint(uint32_t loan, Place *pl);
 // the borrow expression 'site', whose loan is in 'set', is of a place apart from the shape loan's

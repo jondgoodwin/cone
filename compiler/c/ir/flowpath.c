@@ -1331,8 +1331,7 @@ static uint32_t pwYieldStandIn(INode *ref, PathSet *holds) {
         yields[nyields++].var = var;
     }
     uint32_t index = pathVar(yields[i].var);
-    PathVar *pv = &pathVars[index];
-    pv->temp = 1;
+    PathVar *pv = &pathVars[index];    pv->temp = 1;
     pv->yielded = 1;
     pv->holder = 1;
     pathSetFacts(index, holds, NULL);
@@ -3921,12 +3920,27 @@ int pwIsOwnedValue(INode *type) {
 // so it is not the container the referent sits in. The callee's body is checked against its signature, so a
 // borrow into what it reshapes cannot be returned or stored, and the loan's later life (the call's result) is
 // followed as ever (pwShapeLent)
-static int pwOwnHolder(uint32_t loan, INode *cont, INode *arg, PathSet *set) {
-    if (cont == NULL || set == NULL || !pathSetHasLoan(set, loan) || loanShapeHeldElsewhere(loan))
+// 'recvop' is a method receiver that is a temporary reference made for this call ('stack[top].next()': the
+// '&mut' the element index handed back), or NULL. Its own flight, and the stand-in that holds what the call's
+// result yields (pwYieldStandIn), are this call's, not another holder's: nothing else holds the reference,
+// so no view of the value it points at is held elsewhere across the call. A variable holding the loan, or any
+// other operand in flight with it, still counts (row 1164 decides a named holder's case)
+static int pwOwnHolder(uint32_t loan, INode *cont, INode *arg, PathSet *set, INode *recvop) {
+    VarDclNode *own = NULL;
+    for (uint32_t i = 0; recvop && i < nyields; ++i) {
+        if (yields[i].ref == recvop)
+            own = yields[i].var;
+    }
+    if (cont == NULL || set == NULL || !pathSetHasLoan(set, loan) || loanShapeHeldElsewhereBut(loan, recvop, own))
         return 0;
     INode *at = iexpGetTypeDcl(arg);
     if (at == NULL || at->tag != RefTag)
         return 0;
+    // The receiver reference points at the very value the view is of (the container itself): what the method
+    // reshapes is that value, whatever it holds by reference, and the only holder of a view of it is this call's
+    // own receiver reference
+    if (recvop && itypeGetTypeDcl(((RefNode *)at)->vtexp) == cont)
+        return 1;
     INode *tset[PwApartCap];
     int nt = 0;
     if (pwValueClosure(((RefNode *)at)->vtexp, tset, &nt))
@@ -4062,7 +4076,7 @@ static void pwShapeCall(FnCallNode *call, FnDclNode *meth, Place *recvpl, PathSe
                     if (argsets[m] && pathSetHasLoan(argsets[m], loan))
                         elsewhere = 1;
                 }
-                if (loan != recvloan && !elsewhere && pwOwnHolder(loan, cont, ba, argsets[0])) {
+                if (loan != recvloan && !elsewhere && pwOwnHolder(loan, cont, ba, argsets[0], pwNamedVar(ba) ? NULL : ba)) {
                     notes.arg[0] |= ArgHeldOwn;
                     noted = 1;
                 }
@@ -4078,7 +4092,7 @@ static void pwShapeCall(FnCallNode *call, FnDclNode *meth, Place *recvpl, PathSe
                 notes.arg[j] |= ArgPlaceApart;
                 noted = 1;
             }
-            else if (loan != recvloan && pwOwnHolder(loan, cont, nodesGet(call->args, j), argsets[j])) {
+            else if (loan != recvloan && pwOwnHolder(loan, cont, nodesGet(call->args, j), argsets[j], NULL)) {
                 notes.arg[j] |= ArgHeldOwn;
                 noted = 1;
             }
