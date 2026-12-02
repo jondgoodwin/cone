@@ -5849,9 +5849,12 @@ static PathSet *pwReachOwned(FnCallNode *call, uint32_t argi, INode *ptype, INod
         uint32_t base = loanOf(carried->ids[i]);
         if (!pwLeavesOwners(carried->ids[i]))
             continue;
-        // Everything but an owner is only where the argument's own place is left writable,
-        // and the lending does not follow it
-        int others = !followed && (loanLeavesWriters(base) || loanBesideWriter(base));
+        // Everything but an owner is only where the argument's own place is left writable. Where
+        // the lending follows the referent (a method's receiver), the referent itself is skipped
+        // below, but the collections it holds still get a loan (row 1042): a '&mut' of one of
+        // them, which the lending of the referent's own type is never asked of, may be that very
+        // collection ('l' of 'two_push(v: &Voice, l: &mut List[f32])', 'l' being 'v.pack')
+        int others = (loanLeavesWriters(base) || loanBesideWriter(base));
         // An owner given one is given another of this loan where the place is shared: that
         // one is of the argument's first loan, a caller's where the argument is a parameter,
         // which a store by the parameter's own name is not asked of
@@ -5888,7 +5891,7 @@ static PathSet *pwReachOwned(FnCallNode *call, uint32_t argi, INode *ptype, INod
                 }
             }
         }
-        if (handed && others) {
+        if (handed && others && !followed) {
             uint32_t id = pwReachLoan(call, argi, r.handed, base, store, 1, noholder, &result);
             if (id)
                 pwReachUnseen(id, &r);
