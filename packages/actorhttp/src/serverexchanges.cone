@@ -106,6 +106,8 @@ struct Strm is Move {
   walking: bool;             // the response's body is a generator's
   held: Option[IoBuf];       // the walk's piece the protocol refused
   waitRoom: Option[actors.ReplyOf[bool]];    // the walk waiting for 'held' to be taken
+  limit: usize;              // a respond route's body limit (noBound: none; other routes' bodies are bounded elsewhere)
+  received: usize;           // body bytes given to the generator, counted against 'limit'
 }
 
 // A 'write' or a 'finish' that waits for the connection to take its bytes
@@ -268,11 +270,15 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
     // a request for a handler that returns its response is routed at its head, its body taken by 'all', whatever
     // the config says of bodies
     var returns = false;
+    var limit = noBound;           // a respond route's body limit (its own, else maxBody); others' bodies are not limited here
     match &args.cfg.httpRoutes {
       case let &Some(rt) {
         if rt.responders {
           match pickRoute(&rt.routes, head.authority.view(), pathOf(head.target.view())) {
-            case let Some(ix) {returns = rt.routes.get(ix).unwrap().respond is Some;}
+            case let Some(ix) {
+              returns = rt.routes.get(ix).unwrap().respond is Some;
+              if returns {limit = rt.bodyLimitAt(ix, args.cfg.maxBody);}
+            }
             else {}
           }
         }
@@ -287,9 +293,13 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
       Deque[IoBuf](), false, false, None[actors.ReplyOf[Result[Option[String], BodyError]]],
       None[actors.ReplyOf[Result[String, BodyError]]], 0usize, String(), None[ChunkSink], newLend(), noBody, old10,
       None[CancelGroup], None[actors.ReplyOf[Result[Option[IoBuf], BodyError]]], 0usize, None[PieceGen], false,
-      None[IoBuf], None[actors.ReplyOf[bool]]);
+      None[IoBuf], None[actors.ReplyOf[bool]], limit, 0usize);
     if !streamed && body.isSized() && body.length > u64.from(args.cfg.maxBody) {
       rec.rejected = true;
+    } else if returns && body.isSized() && body.length > u64.from(limit) {
+      // a declared length past the route's limit: 413 at the head, the handler not called, no 100 sent
+      rec.rejected = true;
+      rec.expect = false;
     } else if !streamed && expect {
       sc.sendContinue(stream);
       rec.expect = false;
@@ -1149,14 +1159,30 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
     }
     if act == 4u32 {
       var rp: Option[actors.ReplyOf[Result[Option[IoBuf], BodyError]]] = None;
+      // the route's limit, applied to the piece before it is given (MUTANT: not applied)
+      var past = false;
       match streams.getMut(&stream) {
-        case let Some(r) {rp = r.waitPiece.take();}
+        case let Some(r) {
+          rp = r.waitPiece.take();
+          #if #defined("MUT_LIMIT_NOT_ON_PIECES") {} #else {
+            if rp is Some && r.limit != noBound {
+              if n > r.limit || r.received > r.limit - n {past = true;} else {r.received = r.received + n;}
+            }
+          }
+        }
         else {}
       }
-      self.releaseRead(sc, stream, n);
-      match rp {
-        case var Some(w) {w.answer(Ok[Option[IoBuf], BodyError](Some[IoBuf](buf)));}
-        else {}
+      if past {
+        match rp {
+          case var Some(w) {self.pieceTooLarge(sc, host, stream, n, w);}
+          else {}
+        }
+      } else {
+        self.releaseRead(sc, stream, n);
+        match rp {
+          case var Some(w) {w.answer(Ok[Option[IoBuf], BodyError](Some[IoBuf](buf)));}
+          else {}
+        }
       }
     } else if act == 1u32 {
       var rp: Option[actors.ReplyOf[Result[Option[String], BodyError]]] = None;
@@ -1243,6 +1269,48 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
     #if #defined("MUT_CREDIT_ON_ARRIVAL") {} #else {sc.release(stream, n);}
   }
 
+  // A piece of n bytes about to be given to the generator of a respond route: whether it takes the body past the
+  // route's limit (else it is counted)
+  fn pastLimit(self: &mut, stream: u32, n: usize) bool {
+    var past = false;
+    match streams.getMut(&stream) {
+      case let Some(r) {
+        if r.limit != noBound {
+          if n > r.limit || r.received > r.limit - n {past = true;} else {r.received = r.received + n;}
+        }
+      }
+      else {}
+    }
+    past
+  }
+
+  // The generator's read passed the route's limit: its Err (tooLarge), what is queued and what arrives dropped, and
+  // the server's 413 (the response's framing broken if its head has gone). 'n': the bytes of the piece that did it
+  fn pieceTooLarge(self: &mut, sc: &mut C, host: ExchangeHost, stream: u32, n: usize,
+      rp: actors.ReplyOf[Result[Option[IoBuf], BodyError]]) {
+    var freed = List[usize]();
+    freed.push(n);
+    match streams.getMut(&stream) {
+      case let Some(r) {
+        r.discard = true;
+        while true {
+          match r.chunks.popFront() {
+            case let Some(b) {freed.push(b.len());}
+            else {break;}
+          }
+        }
+      }
+      else {}
+    }
+    var i = 0usize;
+    while i < freed.len() {
+      sc.release(stream, freed[i]);
+      i = i + 1usize;
+    }
+    rp.answer(Err[Option[IoBuf], BodyError](BodyError.tooLarge()));
+    self.tooLarge(sc, host, stream);
+  }
+
   // The generator's read (responder.cone): the oldest piece held, its credit released as it is answered; None when
   // the body is whole; else the envelope waits in the record for the data, the end, or the request's loss
   fn xBodyPiece(self: &mut, sc: &mut C, host: ExchangeHost, stream: u32, rid: u64,
@@ -1285,8 +1353,16 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
         } else {
           match piece {
             case var Some(b) {
-              self.releaseRead(sc, stream, b.len());
-              w.answer(Ok[Option[IoBuf], BodyError](Some[IoBuf](b)));
+              #if #defined("MUT_LIMIT_NOT_ON_PIECES") {
+                self.releaseRead(sc, stream, b.len());
+                w.answer(Ok[Option[IoBuf], BodyError](Some[IoBuf](b)));
+              } #else {
+                if self.pastLimit(stream, b.len()) {self.pieceTooLarge(sc, host, stream, b.len(), w);}
+                else {
+                  self.releaseRead(sc, stream, b.len());
+                  w.answer(Ok[Option[IoBuf], BodyError](Some[IoBuf](b)));
+                }
+              }
             }
             else {w.answer(Ok[Option[IoBuf], BodyError](None));}
           }
@@ -1373,15 +1449,21 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
   }
 
   // The whole body, up to limit
-  fn xBodyAll(self: &mut, sc: &mut C, host: ExchangeHost, stream: u32, rid: u64, limit: usize, rp: actors.ReplyOf[Result[String, BodyError]]) {
+  fn xBodyAll(self: &mut, sc: &mut C, host: ExchangeHost, stream: u32, rid: u64, asked: usize, rp: actors.ReplyOf[Result[String, BodyError]]) {
     if !self.live(stream, rid) {
       rp.answer(Err[String, BodyError](BodyError.cancelled()));
       return;
     }
     self.sendExpected(sc, host, stream);
     if !self.isStreamed(stream) {
-      self.allGathered(sc, host, stream, limit, rp);
+      self.allGathered(sc, host, stream, asked, rp);
       return;
+    }
+    // the route is the ceiling: a handler may ask for less, not more
+    var limit = asked;
+    match streams.get(&stream) {
+      case let Some(r) {if r.limit < limit {limit = r.limit;}}
+      else {}
     }
     var code = 0u32;
     var out = String();
