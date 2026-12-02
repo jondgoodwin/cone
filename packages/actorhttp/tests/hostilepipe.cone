@@ -22,7 +22,7 @@ import iobuf use IoBuf, stats;
 import http use *;
 import actors;
 import aio;
-import actorhttp use Server, ServerConfig, Exchange, HttpRoutes, HttpHandler;
+import actorhttp use Server, ServerConfig, HttpRoutes, HttpResponder, HttpRequest, HttpResponse;
 
 let handled: Atomic[u64];
 
@@ -30,18 +30,18 @@ fn @initpure init() {handled = Atomic[u64].of(0u64);}
 
 fn say(s: &str, n: u64) {printStr(s); printStr(" "); printUInt(n); printStr("\n");}
 
-actor Tiny is HttpHandler {
+actor Tiny is HttpResponder {
   n: u64;
   fn init(self: &new) {*self = Self(n: 0u64);}
-  pub async fn handle(self, var ex: Exchange) {
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
     handled.add(1u64);
-    ex.text(200u16, "fine");
+    HttpResponse.bytes(200u16, String.from("fine"))
   }
 }
 
-fn makeTiny() HttpHandler {
+fn makeTiny() HttpResponder {
   let h = Tiny();
-  let r: HttpHandler = h;
+  let r: HttpResponder = h;
   r
 }
 
@@ -61,10 +61,11 @@ actor Acceptor {
   // The slow consumer of the queue route
   pub async fn consume(self) {
     while true {
-      match await server.next() {
-        case var Ok(ex) {
+      match await server.nextRequest() {
+        case var Ok(qr) {
           _ = await aio.sleep(Duration.fromMillis(3i64));
-          ex.text(200u16, "taken");
+          let request, reply = qr.(request, reply);
+          reply.answer(HttpResponse.bytes(200u16, String.from("taken")));
         }
         case let Err(e) {break;}
       }
@@ -167,7 +168,7 @@ fn main() i32 {
   var ptx: Sender[u16];
   var prx: Receiver[u16];
   ptx, prx = Channel[u16].make();
-  var cfg = ServerConfig.make().routes(HttpRoutes.make().handle("", "/p", &makeTiny).queue("", "/q"));
+  var cfg = ServerConfig.make().routes(HttpRoutes.make().respond("", "/p", &makeTiny).queue("", "/q"));
   cfg.maxPending = 50usize;
   cfg.conn.protocol.bodyTimeout = Duration.fromMillis(400i64);
   let acceptor = Acceptor(Server.none());
