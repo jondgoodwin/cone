@@ -47,7 +47,7 @@ import http use *;
 import httpclient use Request;
 import tls;
 import actors;
-import actorhttp use HttpClient, Server, ServerConfig, Exchange;
+import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpResponder, HttpRequest, HttpResponse;
 import stages use ChunkSink, ChunkSource, Ending, ChunkWindow, sinkStream;
 import h3driver;
 
@@ -147,16 +147,19 @@ actor ListSource is ChunkSource {
 
 // ---- the server: POST /up answers the body's length, POST /upsum also its checksum ----
 
-actor Handler {
-  ex: Exchange;
-
-  pub async fn run(self) {
-    let path = String.from(ex.request.path());
+actor Handler is HttpResponder {
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    let path = String.from(req.path());
+    var whole = String();
+    match await req.body.all(1099511627776usize) {
+      case var Ok(s) {whole <-> s;}
+      case let Err(e) {return HttpResponse.empty(413u16);}
+    }
     var said = String.from("len=");
-    said.appendUInt(u64.from(ex.request.body.len()));
+    said.appendUInt(u64.from(whole.len()));
     if path.view() == "/upsum" {
       var h = 0u64;
-      let v = ex.request.body.view();
+      let v = whole.view();
       var i = 0usize;
       while i < v.len {
         h = hashStep(h, v[i]);
@@ -165,8 +168,14 @@ actor Handler {
       said.append(" sum=");
       said.appendUInt(h);
     }
-    ex.respond(ResponseHead.make(200u16), said);
+    HttpResponse.of(ResponseHead.make(200u16), said)
   }
+}
+
+fn makeHandler() HttpResponder {
+  let h = Handler();
+  let r: HttpResponder = h;
+  r
 }
 
 actor Acceptor {
@@ -181,19 +190,6 @@ actor Acceptor {
       case let &mut Err(e) {printStr("listen failed\n");}
     }
     ports.send(if wantH3 && !server.offersHttp3() {0u16} else {server.port()});
-  }
-
-  pub async fn serve(self) {
-    while true {
-      let n = await server.next();
-      match n {
-        case var Ok(ok) {
-          let h = Handler(ok);
-          h.run();
-        }
-        case let Err(e) {break;}
-      }
-    }
   }
 
   pub async fn stop(self) {
@@ -375,7 +371,7 @@ fn bench(p: u32, mib: u32, rounds: u32, sum: bool) bool {
   let name = if p == 1u32 {"h1"} else if p == 2u32 {"h2"} else {"h3"};
   let size = u64.from(mib) * 1048576u64;
   let count = size / u64.from(upPiece);
-  var cfg = ServerConfig.make();
+  var cfg = ServerConfig.make().routes(HttpRoutes.make().respond("", "/", &makeHandler));
   if p != 1u32 {
     let certFile = certs("server.pem");
     let keyFile = certs("server.key");
@@ -399,7 +395,6 @@ fn bench(p: u32, mib: u32, rounds: u32, sum: bool) bool {
       printStr(": the server could not listen (run it from its build folder, for the certificates)\n");
       return false;
     }
-    acceptor.serve();
     let client = clientFor(p, port);
     var k = 0u32;
     while k < rounds {
