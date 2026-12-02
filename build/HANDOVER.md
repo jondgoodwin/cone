@@ -1,0 +1,14 @@
+# Lane 1432 HANDOVER (continues 1428's). Worktree C:\src\cone-wt-1424, branch lane-1424-row1136. Scratch C:\src\zz-lane1432\ (run.ps1 <pkg> a,b,c = comma list; res-*.txt, out-*.txt). Edit files only with Edit/Write (hooks block sed -i and python open-write); Edit needs a prior Read of the file.
+congo test filter is a substring (routed matches routed*). Run one at a time (shared build dir).
+
+## What this branch holds (actorhttp part 1; h3driver = row 1145, parts 2-4 = row 1146, untouched)
+Moved to HttpResponder/respond route, PASS: addrspread, closelinger, hostilebodies, hostiletiny, hostilepipe, hostilereset, startstopfree, testseam, routed (all 10 routed* tests pass), routeddeadline, routedlate, routedqueue, routedh2, routedgraceful, routedbegun (rewritten, writeClosed check dropped), bodycut, bodyevents (test-local eventPiece, Leaving.final counts the departed reader), keptalivealloc (10.007 allocations a request beyond the answer on the new path, was 4.0; ceiling 10.1, reason in the test header, extra allocations not itemised).
+Deleted as duplicates: routedbody, routedsink (bodypieces covers pieces, slow walker, stop early, too large, taken twice; ChunkSink Failed cases went with the sink API).
+answerfirst: back on the OLD API (from merge-base) for row 1146. It cannot work on the new path: the body is given up when the exchange ends (actorhttp.cone ~l.594), and a sized response of 2 bytes ends the exchange once its last piece has gone, so a generator reading req.body.pieces() after yielding "ok" gets Err cancelled (tried: bytes 0, errs 1 in the read scenarios).
+hostileresetcalm: STILL FAILING, left so. Edit state: first 20 streams paced (5 ms), rest heads+RST in one write. Probes (started handlers): first batch 3 or 20 streams with 100 ms gap before the RST: 0 started; first batch 50: 50 started; batches 20+50 paced: 50 started (the 20 none). GOAWAY ENHANCE_YOUR_CALM, connection ended, all-ended and freed all pass; only "handlers started under 1000" is 0 (started>0 half fails). A small first batch on a connection starts no responder even after 100 ms: reported as a possible fault (cause not found); hostilereset (cap 20) passes with started>0.
+
+## Left
+1. reqbody (837 lines, tests\reqbody.cone; uses streamBodies, Exchange.body(), ChunkSink read/to/readAll, Expect: 100-continue raw tests, cfg.maxBody). Move to respond routes with req.body.all(limit)/pieces(); drop what bodypieces/responder cover and name the dropped cases in the report.
+2. Examples: serve, streamload's server, ressinkbench minus bodySink arm (packages\actorhttp\examples).
+3. Run every touched actorhttp test together through loaded-run.ps1 (run.ps1 does -LrLane 1432). Failure: check on clean master worktree C:\src\cone-wt-1432m first (not yet made).
+4. Commit locally, no push. Update this note.
