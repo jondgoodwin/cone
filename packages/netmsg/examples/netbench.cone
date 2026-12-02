@@ -128,8 +128,24 @@ actor Hub {
   }
 }
 
-fn handlerOf(h: Hub) EventHandler {
-  eventHandler(Uni[fn(ev: NetEvent) + Sendable](fn(ev: NetEvent) [h] { h.onNet(ev); }))
+// Walks an endpoint's events into the hub, one step after another
+actor HubWalk {
+  pub async fn run(self, g: NetEventGen, h: Hub) {
+    let held = selfactor.clone();   // the walk goes on though nothing else holds this actor
+    var src = g;
+    var more = true;
+    while more {
+      let step = await src.next();
+      match step {
+        case var Some(ev) { h.onNet(ev); }
+        case is None { more = false; }
+      }
+    }
+  }
+}
+
+fn walkInto(g: NetEventGen, h: Hub) {
+  HubWalk().run(g, h);
 }
 
 fn snap(label: &str) {
@@ -181,7 +197,8 @@ fn server(port: u16, n: usize, secs: i64, bytes: usize, bind: &str) {
   cfg.maxPerAddress = n + 16usize;
   cfg.admitRate = 0u32;   // 0 is no limit (the default is 50 a second); maxPerAddress above is past the default 32
   let hub = Hub(bytes);
-  let srv = mustListen(pick(bind, port), cfg, handlerOf(hub));
+  let srv, srvEv = mustListen(pick(bind, port), cfg);
+  walkInto(srvEv, hub.clone());
   printStr("LISTENING "); printUInt(u64.from(srv.port)); printStr("\n");
   var waited = 0i64;
   while joined.load() < u64.from(n) && waited < 900000i64 {
@@ -258,8 +275,24 @@ actor Collector {
   }
 }
 
-fn handlerOfC(h: Collector) EventHandler {
-  eventHandler(Uni[fn(ev: NetEvent) + Sendable](fn(ev: NetEvent) [h] { h.onNet(ev); }))
+// Walks a client's events into its collector
+actor CollectorWalk {
+  pub async fn run(self, g: NetEventGen, h: Collector) {
+    let held = selfactor.clone();
+    var src = g;
+    var more = true;
+    while more {
+      let step = await src.next();
+      match step {
+        case var Some(ev) { h.onNet(ev); }
+        case is None { more = false; }
+      }
+    }
+  }
+}
+
+fn walkIntoC(g: NetEventGen, h: Collector) {
+  CollectorWalk().run(g, h);
 }
 
 fn clients(port: u16, n: usize, secs: i64, host: &str) {
@@ -271,7 +304,9 @@ fn clients(port: u16, n: usize, secs: i64, host: &str) {
   var conns = List[BoundEndpoint]();
   var i = 0usize;
   while i < n {
-    conns.push(mustConnect(pick(host, port), cfg, handlerOfC(cols[i % 8usize].clone())));
+    let conn, connEv = mustConnect(pick(host, port), cfg);
+    walkIntoC(connEv, cols[i % 8usize].clone());
+    conns.push(conn);
     if i % 50usize == 49usize { thread.sleep(Duration.fromMillis(20i64)); }
     i = i + 1usize;
   }

@@ -4,7 +4,7 @@
 // keep 65,536 entries, scan them for each item, or hold their buffers:
 //   - the core keeps the first 64 streams it hears of, drops an update on any
 //     other and counts it (stats.streamsRefused), and the connection goes on;
-//   - a connection whose application takes no updates (it gives no credit)
+//   - a connection whose application takes no updates (it takes no steps)
 //     holds at most 64 waiting, one a stream, and counts the rest.
 // Ordinary traffic under the limit is as it was: all 64 streams deliver, none
 // is counted, and a 65th does not stop the 64 from updating.
@@ -16,7 +16,6 @@ import collections use *;
 import sync use *;
 import time use Duration, Instant;
 import actors;
-import stages use ValueSink, ValueSource, Ending;
 import iobuf use Bytes;
 import netmsg use *;
 
@@ -62,18 +61,36 @@ fn latestIn(evs: &List[CoreEvent]) u64 {
   n
 }
 
-// A handler that never gives its connection credit, so no update reaches it
-// until the test gives some
-actor Stingy is ValueSink[NetEvent] {
-  tx: Sender[NetEvent];
-
-  fn init(self: &new, tx: Sender[NetEvent]) {
-    *self = Self(tx: tx);
+// A walker the test steps by hand: no update reaches it until the test steps. An
+// async generator cannot be awaited as an actor's field, so the generator comes
+// in as a parameter, takes 'n' steps, and goes back through 'back'
+actor Stepper {
+  pub async fn steps(self, g: NetEventGen, n: u32, out: Sender[NetEvent], back: Sender[NetEventGen]) {
+    var src = g;
+    var k = 0u32;
+    while k < n {
+      let step = await src.next();
+      match step {
+        case var Some(ev) { out.send(ev); }
+        case is None { k = n; }
+      }
+      k = k + 1u32;
+    }
+    back.send(src);
   }
+}
 
-  pub async fn attach(self, up: ValueSource) {}
-  pub async fn accept(self, ev: NetEvent) { tx.send(ev); }
-  pub async fn end(self, how: Ending) {}
+// 'n' steps of 'g', their events on 'out'; the generator comes back
+fn steps(g: NetEventGen, n: u32, out: Sender[NetEvent]) NetEventGen {
+  var tx: Sender[NetEventGen];
+  var rx: Receiver[NetEventGen];
+  tx, rx = Channel[NetEventGen].make();
+  Stepper().steps(g, n, out, tx);
+  match rx.recvTimeout(Duration.fromMillis(5000i64)) {
+    case var Some(back) { return back; }
+    else {}
+  }
+  panic("the walker took fewer events than the steps asked")
 }
 
 actor Prober {
@@ -157,8 +174,9 @@ fn main() i32 {
     var txB: Sender[NetEvent];
     var rxB: Receiver[NetEvent];
     txB, rxB = Channel[NetEvent].make();
-    let slow: EventHandler = Stingy(txB);
-    let pair = pairInProcess(channelHandler(txA), 1u32, slow, 2u32);
+    let pair, pairEvA, pairEvB = pairInProcess(1u32, 2u32);
+    pumpNetEvents(pairEvA, txA);
+    var g = pairEvB;
     var k = 0usize;
     while k < 10000usize {
       pair.a.sendLatest(u16.from(k), copyPacket("x").freeze());
@@ -171,8 +189,8 @@ fn main() i32 {
       refused = statsOf(pair.b).streamsRefused;
     }
     expectUInt(refused, 10000u64 - 64u64, "all but 64 of the 10,000 streams are counted refused");
-    // Give it credit: exactly the 64 that waited are delivered, the first 64 streams
-    pair.b.credit(100000u32);
+    // Step it: the Joined first, then exactly the 64 that waited, the first 64 streams
+    g = steps(g, 65u32, txB);
     var updates = 0u64;
     var firstStream = 65535u32;
     var lastStream = 0u32;
@@ -192,7 +210,7 @@ fn main() i32 {
         case is None[NetEvent] { more = false; }
       }
     }
-    expectUInt(updates, 64u64, "64 waiting updates delivered when credit comes");
+    expectUInt(updates, 64u64, "64 waiting updates delivered when the steps come");
     expectUInt(u64.from(firstStream), 0u64, "the first of them is stream 0");
     expectUInt(u64.from(lastStream), 63u64, "the last stream 63");
     pair.a.close();

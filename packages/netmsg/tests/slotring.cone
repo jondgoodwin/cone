@@ -1,11 +1,11 @@
-// The latest-wins values waiting for credit: one entry for each stream, found
+// The latest-wins values waiting for a step: one entry for each stream, found
 // by the stream's position (a fixed table of 64), sent in the order the streams
-// began waiting. Over an in-process pair, with a sink that grants one credit at
-// a time:
+// began waiting. Over an in-process pair, whose b end is walked by hand, a few
+// steps at a time (each step is one request; nothing is sent without one):
 //  (a) values of three streams wait; a newer value of a waiting stream replaces
 //      it in place and keeps its turn; they are sent in the order they began waiting
-//  (b) two streams, both with a new value before each credit, interleaved, one
-//      credit at a time: they are served by turns, so the stream that came
+//  (b) two streams, both with a new value before each step, interleaved, one
+//      step at a time: they are served by turns, so the stream that came
 //      second is not starved by the one that came first
 //  (c) a stream sent after its earlier value went waits behind the ones already
 //      waiting
@@ -19,7 +19,6 @@ import collections use *;
 import sync use *;
 import time use Duration;
 import actors;
-import stages use ValueSink, ValueSource, Ending;
 import iobuf use Bytes;
 import netmsg use *;
 
@@ -51,32 +50,36 @@ fn bytes(s: &str) Bytes {
   copyPacket(b.view()).freeze()
 }
 
-// A sink that grants credit only as told: one unit when attached
-actor OneAtATime is ValueSink[NetEvent] {
-  tx: Sender[NetEvent];
-  up: Option[ValueSource];
-
-  pub fn init(self: &new, tx: Sender[NetEvent]) {
-    *self = Self(tx: tx, up: None[ValueSource]);
-  }
-
-  pub async fn attach(self, source: ValueSource) {
-    up = Some[ValueSource](source);
-    source.credit(1u32);
-  }
-
-  pub async fn accept(self, ev: NetEvent) {
-    tx.send(ev);
-  }
-
-  pub async fn end(self, how: Ending) {}
-
-  pub async fn give(self, n: u32) {
-    match &up {
-      case let &Some(u) { u.credit(n); }
-      else {}
+// A walker the test steps by hand. An async generator cannot be awaited as an
+// actor's field, so the generator comes in as a parameter, takes 'n' steps, and
+// goes back to the test through 'back' for the next burst
+actor Stepper {
+  pub async fn steps(self, g: NetEventGen, n: u32, out: Sender[NetEvent], back: Sender[NetEventGen]) {
+    var src = g;
+    var k = 0u32;
+    while k < n {
+      let step = await src.next();
+      match step {
+        case var Some(ev) { out.send(ev); }
+        case is None { k = n; }
+      }
+      k = k + 1u32;
     }
+    back.send(src);
   }
+}
+
+// 'n' steps of 'g', their events on 'out'; the generator comes back
+fn steps(g: NetEventGen, n: u32, out: Sender[NetEvent]) NetEventGen {
+  var tx: Sender[NetEventGen];
+  var rx: Receiver[NetEventGen];
+  tx, rx = Channel[NetEventGen].make();
+  Stepper().steps(g, n, out, tx);
+  match rx.recvTimeout(Duration.fromMillis(5000i64)) {
+    case var Some(back) { return back; }
+    else {}
+  }
+  panic("the walker took fewer events than the steps asked")
 }
 
 actor Prober {
@@ -86,15 +89,13 @@ actor Prober {
   }
 }
 
-// A pair whose b end's sink grants one credit, which a value of stream 99 uses
-// up, so that what follows waits
-fn start(txA: Sender[NetEvent], rxB: &mut Receiver[NetEvent], sink: OneAtATime) ConnectionPair {
-  let h: EventHandler = sink;
-  let pair = pairInProcess(channelHandler(txA), 1u32, h, 7u32);
+// A pair whose b end is walked by hand: b's stream (a step has taken the Joined)
+fn start(txA: Sender[NetEvent], txB: Sender[NetEvent], rxB: &mut Receiver[NetEvent]) (ConnectionPair, NetEventGen) {
+  let pair, pairEvA, pairEvB = pairInProcess(1u32, 7u32);
+  pumpNetEvents(pairEvA, txA);
+  let g = steps(pairEvB, 1u32, txB);
   expectStr(next(rxB, 1000i64).view(), "J7", "joined");
-  pair.a.sendLatest(99u16, bytes("first"));
-  expectStr(next(rxB, 1000i64).view(), "U7:99:first", "the one credit goes to the first value");
-  pair
+  (pair, g)
 }
 
 fn main() i32 {
@@ -106,27 +107,30 @@ fn main() i32 {
     var txB: Sender[NetEvent];
     var rxB: Receiver[NetEvent];
     txB, rxB = Channel[NetEvent].make();
-    let sink = OneAtATime(txB);
-    let pair = start(txA, &mut rxB, sink);
+    var pair: ConnectionPair;
+    var g: NetEventGen;
+    pair, g = start(txA, txB.clone(), &mut rxB);
+    pair.a.sendLatest(99u16, bytes("first"));
+    g = steps(g, 1u32, txB.clone());
+    expectStr(next(&mut rxB, 1000i64).view(), "U7:99:first", "the first value goes to the step");
     pair.a.sendLatest(20u16, bytes("a1"));
     pair.a.sendLatest(10u16, bytes("b1"));
     pair.a.sendLatest(20u16, bytes("a2"));
     pair.a.sendLatest(30u16, bytes("c1"));
     pair.a.sendLatest(10u16, bytes("b2"));
     actors.waitQuiet();
-    expectStr(next(&mut rxB, 200i64).view(), "none", "nothing goes without credit");
-    sink.give(1u32);
+    expectStr(next(&mut rxB, 200i64).view(), "none", "nothing goes without a step");
+    g = steps(g, 1u32, txB.clone());
     expectStr(next(&mut rxB, 1000i64).view(), "U7:20:a2", "the stream that began waiting first goes first, with its newest value");
-    sink.give(1u32);
+    g = steps(g, 1u32, txB.clone());
     expectStr(next(&mut rxB, 1000i64).view(), "U7:10:b2", "then the second, newest value");
     // Stream 20 sends again while 30 and the rest of the ring wait: it goes behind 30
     pair.a.sendLatest(20u16, bytes("a3"));
     actors.waitQuiet();
-    sink.give(1u32);
+    g = steps(g, 1u32, txB.clone());
     expectStr(next(&mut rxB, 1000i64).view(), "U7:30:c1", "a stream's later value goes behind those already waiting");
-    sink.give(1u32);
+    g = steps(g, 1u32, txB.clone());
     expectStr(next(&mut rxB, 1000i64).view(), "U7:20:a3", "and then it goes");
-    sink.give(1u32);
     expectStr(next(&mut rxB, 200i64).view(), "none", "nothing is left");
     var txP: Sender[ConnectionStats];
     var rxP: Receiver[ConnectionStats];
@@ -140,7 +144,7 @@ fn main() i32 {
     expectUInt(stale, 2u64, "two values were replaced while they waited (a1, b1)");
   }
 
-  // (b) two streams, a new value of each before every credit
+  // (b) two streams, a new value of each before every step
   {
     var txA: Sender[NetEvent];
     var rxA: Receiver[NetEvent];
@@ -148,8 +152,9 @@ fn main() i32 {
     var txB: Sender[NetEvent];
     var rxB: Receiver[NetEvent];
     txB, rxB = Channel[NetEvent].make();
-    let sink = OneAtATime(txB);
-    let pair = start(txA, &mut rxB, sink);
+    var pair: ConnectionPair;
+    var g: NetEventGen;
+    pair, g = start(txA, txB.clone(), &mut rxB);
     var low = 0u32;
     var high = 0u32;
     var inTurn = true;
@@ -164,15 +169,15 @@ fn main() i32 {
         pair.a.sendLatest(6u16, bytes("y"));
       }
       actors.waitQuiet();
-      sink.give(1u32);
+      g = steps(g, 1u32, txB.clone());
       let got = next(&mut rxB, 1000i64);
       if got.view() == "U7:5:x" { low = low + 1u32; }
       else if got.view() == "U7:6:y" { high = high + 1u32; }
       else { inTurn = false; }
       round = round + 1usize;
     }
-    expect(inTurn, "every credit sent a value of one of the two");
-    expect(low >= 25u32 && low <= 35u32, "stream 5 got about half of the credits");
+    expect(inTurn, "every step brought a value of one of the two");
+    expect(low >= 25u32 && low <= 35u32, "stream 5 got about half of the steps");
     expect(high >= 25u32 && high <= 35u32, "and the later stream 6 the other half: not starved");
   }
 
@@ -184,11 +189,9 @@ fn main() i32 {
     var txB: Sender[NetEvent];
     var rxB: Receiver[NetEvent];
     txB, rxB = Channel[NetEvent].make();
-    let sink = OneAtATime(txB);
-    let h: EventHandler = sink;
-    let pair = pairInProcess(channelHandler(txA), 1u32, h, 7u32);
-    expectStr(next(&mut rxB, 1000i64).view(), "J7", "joined");
-    // The one credit goes to stream 0, which is the first of the 64
+    var pair: ConnectionPair;
+    var g: NetEventGen;
+    pair, g = start(txA, txB.clone(), &mut rxB);
     var s = 0u16;
     while s < 66u16 {
       pair.a.sendLatest(200u16 + 66u16 - s, bytes("v"));
@@ -205,21 +208,18 @@ fn main() i32 {
       case is None[ConnectionStats] {}
     }
     expectUInt(refused, 2u64, "the 65th and 66th streams were refused and counted");
-    // Stream 266 went first, with the credit it came with; the next 63 wait in the order they came
-    expectStr(next(&mut rxB, 1000i64).view(), "U7:266:v", "the first stream took the credit it came with");
+    // The 64 that were kept wait in the order they came: 266 first
     var ordered = true;
-    var k = 1u16;
+    var k = 0u16;
     while k < 64u16 {
-      sink.give(1u32);
-      let want = String.from("U7:");
-      var w = want;
+      g = steps(g, 1u32, txB.clone());
+      var w = String.from("U7:");
       w.appendUInt(u64.from(266u16 - k));
       w.append(":v");
       if next(&mut rxB, 1000i64).view() != w.view() { ordered = false; }
       k = k + 1u16;
     }
-    expect(ordered, "the other 63 went in the order they began waiting");
-    sink.give(1u32);
+    expect(ordered, "the 64 went in the order they began waiting");
     expectStr(next(&mut rxB, 200i64).view(), "none", "and the refused streams never come");
   }
   done()
