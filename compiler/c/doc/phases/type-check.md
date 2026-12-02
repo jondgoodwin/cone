@@ -756,7 +756,7 @@ layout is in flight:
 10. **→** Verify each mixed-in trait's method requirements against the signatures
    now known: a name the type declares itself must have the one candidate of the
    trait's signature, and a requirement with no body is unmet in a struct — an
-   `extern` method has no body here and meets it, being defined elsewhere. Each
+   `extern` method has no body here and satisfies it, being defined elsewhere. Each
    requirement is analyzed first, under the trait's walk state. This type may have
    been demanded from inside the trait's own step 9 — a static function written
    above the requirement names it in its signature — and an unchecked requirement

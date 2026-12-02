@@ -1267,7 +1267,7 @@ enough, a method's receiver included. It is taken only where all of these hold:
 
 - the argument hands over a writable borrow of a type that can hold a borrow of
   *itself*, the whole of it (`itypeHandsSelfBorrow`): a slot for a borrow of
-  that type, or of a trait it meets (`insideMayView`). A borrow of a *part* of
+  that type, or of a trait it satisfies (`insideMayView`). A borrow of a *part* of
   it, stored in it, is refused in the callee's body (`ErrorSelfStore`), so none
   is assumed. A slot behind a raw pointer typed as an open trait, and what an
   arena holds, are not such slots;
