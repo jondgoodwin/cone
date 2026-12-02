@@ -233,6 +233,13 @@ int itypeNotShareable(INode *type);
 // item, which no other pass reaches.
 INode *itypeNotShareableWhy(INode *type, int mutrule, char *path, size_t size);
 
+// What a struct's own fields (and an enum's variants) would make of it were it
+// not declared Sendable, or Shareable: bound to its thread, or not Shareable.
+// For --report-trust, which tells a declaration the compiler could prove from
+// a promise it cannot
+int itypeFieldsThreadBound(INode *strnode);
+int itypeFieldsNotShareable(INode *strnode);
+
 // Append a type to 'buf' as a diagnostic spells it: a reference as it is
 // written ('&mut Point', 'Rc[imm, Point]', '*u64'), anything else by its name
 void itypeSpellCat(char *buf, size_t size, INode *type, int depth);
