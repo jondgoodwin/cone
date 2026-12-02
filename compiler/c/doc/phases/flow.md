@@ -948,7 +948,14 @@ did; a store through it reaches what the root variable holds (`pwShapeStore`);
 a method called on it has no receiver that is the only name (`pwShapeCall`); the
 loan's roots include what the root variable borrows (`loanRootsNote`); and a
 loan of it excludes no writer (`pwHeldExcluding`). It changes no loan's kind and
-no freezing. A borrow made through a lock (`g`, `&mut *shared`) is not such a way: no
+no freezing. A loan read through such a place that a view holds is one whose roots reach
+past the locals (`loanShapeRoots`: `rootsext`, as for an owned, far or global place), so a store
+through any other holder of the `Rc` asks it (`let r = &**o; let v = &(*r)[0]; **o2 = ..`).
+An `Rc[mut, ..]` handed *by value* to a call is walked for the borrows it holds, as shared
+(`pwReachByValue`, `shared`): the callee sees no other holder, so only the caller's loan of
+what the result or another argument now views can say so (`put(o, &mut out)`, `get(o)`, for
+`Rc[mut, &uni List]` and `Rc[mut, &mut List]`). A plain `Rc[mut, List]` by value holds no
+borrow and is not walked. A borrow made through a lock (`g`, `&mut *shared`) is not such a way: no
 other holder reaches the value while the lock is held. A view through `&mut *shared`'s guard is
 still one read through a `mut` borrow of the reference (`refway`, under "A reference variable lent
 writably"), so it is marked, and a call handed some other writable `List` is refused under it,
@@ -1267,7 +1274,7 @@ enough, a method's receiver included. It is taken only where all of these hold:
 
 - the argument hands over a writable borrow of a type that can hold a borrow of
   *itself*, the whole of it (`itypeHandsSelfBorrow`): a slot for a borrow of
-  that type, or of a trait it meets (`insideMayView`). A borrow of a *part* of
+  that type, or of a trait it satisfies (`insideMayView`). A borrow of a *part* of
   it, stored in it, is refused in the callee's body (`ErrorSelfStore`), so none
   is assumed. A slot behind a raw pointer typed as an open trait, and what an
   arena holds, are not such slots;
@@ -1404,6 +1411,33 @@ says it: `T + 'a` is the pair `'+T >= 'a`, `'+T` the one name every borrow of
 "Lifetime bounds"). A lookup in a small order, no solver, and nothing else
 inferred. Both sides read one order, so a bound the callee relies on is one
 its callers carry loans by.
+
+**An element reference's loans** (`pwCall`, after the carry; row 1153). The
+call's result ends in `pathSetUnsure`: a loan the call may have made far as
+well, since a borrow the call returns may point at what an argument holds as
+well as at the argument. For an index call (`ls[i]`, `&mut ls[i]`: the
+receiver's `[]` or `&[]`, a borrowed reference as the element type) that made
+every loan of the result far too, and a method called on the element
+(`ls[i].next()`, whose signature names `'a`, the element's own lifetime, and
+so carries only far loans of its receiver, made near) was handed the loans of
+the receiver as what the element holds: the loan the index call lent, and,
+where the receiver was reached through a reference (`self.stack[i]`), the
+borrow the caller lent through `self`. Both are where the reference points,
+not what the element holds, and `Walk.step`'s `stack[top].next()` was refused
+(1064) for it. So the loans of the result that are near only, untagged, from
+the receiver (`pwArgCarriesTo`'s `fromrecv`) and not carried by another
+argument (`beforerecv`) stay near only; everything else is made unsure as
+before. This is the lifetime invariant read from both sides (doc/design/
+references-and-regions.md): each reference layer's lifetime governs only what
+is read through it, and what the elements hold stays far. It holds only where
+the call cannot have put a loan of the receiver anywhere else, `storing == 0`
+(not even bit 0, the receiver: `[]`(self: &, i, out: &mut Cur) with
+`out.r = &nodes[i]` is the case it keeps refused), and a loan it left near
+only that a callee did put into the element by another path is refused by
+`loanSelfStore` in the callee's own body. The rule is for index calls whose
+result is a borrowed reference; a general method's result and `pop` are
+unchanged (pop-then-push is Question 58's per-function summaries). Tests:
+`test/cases/lifetime/lifetime_free_elem_*`.
 
 **`'static` borrows.** A `'static` borrow lends nothing of a caller's, of a
 local or of what a reference points at, at whatever depth of a type it sits
@@ -2330,7 +2364,23 @@ view is left dangling.
     locals and by-value parameters are asked first of the borrows the result carries and those
     stored through a parameter (`pwReturnReleases`). At a scope's end and a `return`, a local or
     parameter the walk does not track and flow lists no release of (`VarLendReleased`) was handed
-    on at every exit and is not asked (`pwDiesAtExit`); a store over one is still asked;
+    on at every exit and is not asked (`pwDiesAtExit`); a store over one is still asked.
+    **The deaths of one value come in order** (row 1162): its own `final`, then each field as declared
+    (the order generation emits them). `pwDeathOrderFn` marks each death a reshaper or a reader
+    (`shapeParamReshapes` on its `final`; `itypeDropReadsBorrow` on the dying subtree, `DeathVirtual`
+    always a reader), and `reshapeDeathOne` asks one death alone. A reader that dies after a
+    reshaper, while a loan the reshaper's death would invalidate is still held, is refused (1339):
+    the reshaper has freed what the reader's `final` then reads. The walk also runs for the
+    containers `pwUnseenTypeConts` gives (a value seen only through a virtual reference), not only
+    for those the walk tracks. **Own storage:** a loan a method handed out of a variable's own
+    storage (`loanOwnPlace`: a loan with `by` set, not a borrow of the whole variable) is held by
+    another part of the same value; at the variable's death `pwSelfBorrowDeath` runs the same
+    ordered walk with that loan (`loanSelfDeath`), reshape being `shapeParamReshapes(final, 0)`
+    (any reshaping of self), so `b.p.r = &b.g.names[0]` is refused when `g` dies before `p` and
+    accepted with the fields swapped. A by-value parameter is such a variable, but is not on the
+    scope stack: `pwParmSelfDeaths` runs the same at every `return`, the implicit one included.
+    Not covered: a borrow through an owner field (`&*b.u`, `Uni`), which is no own-place loan
+    (row 1163);
   - the callee's record, in the type modes (`siDeathNode`, and a parameter taken by value, at the
     body's end). A local or parameter that flow lists no release of (handed on at every exit:
     `Option.take`'s `out`) releases nothing (`VarLendReleased`, read once `releasesknown` says the
@@ -2351,8 +2401,24 @@ view is left dangling.
   type (`shapeTypeWritesGlobal`). A collection gives its block back through a region's `&fn`, so its
   death is such code. A region's hooks are asked of global borrows only. `shapeKeepsVia` holds the
   `final`s a value's death runs to what its methods are held to.
-  Not asked: an arena's death, whose recorded finalizers no type shows (outside the global modes);
-  `:=`, which releases nothing where it stands.
+  An arena's death (a `NoLoanMut` struct) runs the `final` of every value it holds, and those enter
+  through raw memory (`alloc[T]` links `typeRecord[T]().finalize`), so no field shows their type.
+  The compiler records them: `shapeArenaNote`, called at the end of a method's signature check
+  (`fnDclTypeCheck`), keeps the type of each by-value parameter after `self` of a method of a
+  `NoLoanMut` struct (`alloc[T]`, `new a[T]`, `DynArena.alloc`), for the whole program and not per
+  arena, unfiltered (a type with no `final` yields no death). `siDeathStruct` walks the records
+  after a `NoLoanMut` struct's fields, so every consumer of `shapeEachDeath` asks them as it asks a
+  field's: the reach and `shapeTypeReshapes` question, the callee's death record, the ordered walk
+  and the loans released at a scope's end, and the `final`s demanded. It over-approximates (an
+  arena that never held a `T` is asked of it), so it can only refuse more. The record is complete
+  once the bodies generic instances left have been made: `settleBodies` closes it
+  (`shapeArenaClose`) after its first `fnBodyDrain`. Until then a `NoLoanMut` struct's death is
+  `DeathUnsettled`, which each consumer takes as not yet answerable (`++shapeUnsettled`, a pending
+  answer, `ShapeKeepsPending`) and the walk is made again after the close. A type recorded after the
+  close (a body a deferred walk makes) is counted in `shapeArenaLate` and is not waited for. A
+  `T` that a separately compiled package allocates into the program's arena is not in the
+  program's record (the package's own compile has its own).
+  Not asked: `:=`, which releases nothing where it stands.
 
 **A reference variable lent writably is a second name** for what the reference borrows. A view through
 a reference that is frozen rather than marked -- into `*r` of a `&uni`, or of a `&mut` nothing else

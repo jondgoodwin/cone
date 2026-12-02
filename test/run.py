@@ -74,6 +74,18 @@ HOST_OS = "windows" if IS_WINDOWS else ("macos" if sys.platform == "darwin" else
 # The status a program ends with through the C library's 'abort', as a panic
 # does: the Microsoft C library's fail-fast, 0xC0000409, or death by SIGABRT
 ABORT_STATUS = 0xC0000409 if IS_WINDOWS else -6
+# Whether a compile's object format has COMDATs. Mach-O has none: conec leaves
+# them out for an Apple target (genlComdatSupport), so a symbol there is
+# discardable by being its own atom (.subsections_via_symbols) and not by
+# leading a COMDAT. It is the target's format that decides, not the host's:
+# an explicit '--triple' names it, and with none it is the host's. See
+# ``host_needle``.
+def target_has_comdats(options: tuple[str, ...] | None) -> bool:
+    for option in options or ():
+        if option.startswith("--triple="):
+            triple = option[len("--triple="):].lower()
+            return not any(name in triple for name in ("apple", "darwin", "macos"))
+    return HOST_OS != "macos"
 # What Windows ends a program with when a DLL it needs is not found
 STATUS_DLL_NOT_FOUND = 0xC0000135
 
@@ -786,6 +798,10 @@ class Check:
     matches: tuple[tuple[str, int], ...] = ()
     # A 'file' check: the name of a file the compile wrote into the output folder
     file: str | None = None
+    # The hosts (HOST_OS names) this check runs on; empty means all. For what
+    # one platform's compiler output holds and the others' cannot: the Mac's
+    # assembly marks its atoms, a Windows object's COMDATs are not Mach-O's.
+    hosts: tuple[str, ...] = ()
 
 
 def _release_only(where: str, table: dict) -> bool:
@@ -1049,7 +1065,11 @@ def load_group(group_dir: Path, codes: dict[str, int]) -> list[Scenario]:
 
         checks = []
         for entry in table.get("check", []):
-            _require_keys(f"{where}.check", entry, {"name", "target", "contains", "excludes", "object", "within", "matches", "file"})
+            _require_keys(f"{where}.check", entry, {"name", "target", "contains", "excludes", "object", "within", "matches", "file", "hosts"})
+            hosts = tuple(entry.get("hosts", []))
+            for host in hosts:
+                if host not in ("windows", "linux", "macos"):
+                    raise SuiteError(f"{where}.check: 'hosts' names 'windows', 'linux' or 'macos', not {host!r}")
             if entry.get("target") not in ("llvmir", "preir", "symbols", "asm", "stdout", "meta", "trust", "layout", "spans", "file"):
                 raise SuiteError(
                     f"{where}.check: target must be 'llvmir', 'preir', 'symbols', 'asm', 'meta', 'stdout', 'trust', 'layout', 'spans' or 'file'")
@@ -1093,6 +1113,7 @@ def load_group(group_dir: Path, codes: dict[str, int]) -> list[Scenario]:
                 within=entry.get("within"),
                 matches=matches,
                 file=entry.get("file"),
+                hosts=hosts,
             ))
 
         scenario = Scenario(
@@ -2922,6 +2943,40 @@ def symbol_lines(ir: str) -> list[str]:
     return lines
 
 
+COMDAT_PART = re.compile(r",? comdat(?: (?:nodeduplicate|any|exactmatch|largest|samesize))?(?=[ {,)]|$)")
+COMDAT_DEFINITION = re.compile(r"^\$\S+ = comdat\b")
+
+
+def host_needle(needle: str, target: str, options: tuple[str, ...] | None = None) -> str | None:
+    """What a 'contains' needle asks of the IR of a compile with these options
+    (the target's object format decides, see ``target_has_comdats``). Checks spell a symbol as
+    an object format with COMDATs reads: 'define internal f comdat nodeduplicate'
+    for a function that is its own unit of discard, 'comdat any' for an instance
+    the linker may merge, '$f = comdat nodeduplicate' for the COMDAT itself. Mach-O
+    has none: conec writes no COMDAT for an Apple target, and what makes a symbol
+    discardable there is its linkage (an 'internal' or 'linkonce_odr' definition is
+    a symbol of its own) with the assembler's '.subsections_via_symbols', which
+    the macOS 'asm' checks pin. So a host without COMDATs asks for the rest of the
+    needle: the kind, the linkage and the name stay exactly as written, so a
+    definition lost, or one whose linkage changed, is still caught. A needle that
+    asks only for a COMDAT is dropped (None). In a 'symbols' check the COMDAT
+    ends its line, so a needle that ends with one ends its line without it:
+    'define internal f' does not read 'define internal f2'."""
+    if target_has_comdats(options):
+        return needle
+    if COMDAT_DEFINITION.match(needle):
+        return None
+    stripped = COMDAT_PART.sub("", needle)
+    if not stripped.strip():
+        return None
+    last = None
+    for last in COMDAT_PART.finditer(needle):
+        pass
+    if target == "symbols" and last is not None and last.end() == len(needle):
+        stripped += "\n"
+    return stripped
+
+
 class Runner:
     def __init__(self, args, codes: dict[str, int], linker: Linker):
         self.args = args
@@ -3166,11 +3221,11 @@ class Runner:
             # Under --lto the optimised IR is a pre-link pipeline's and there is
             # no assembly: those two are pinned by the ordinary run of the case
             if not use_lto and not use_debug:
-                self.check_artifacts(result, scenario, out_dir, "llvmir")
-            self.check_artifacts(result, scenario, out_dir, "preir")
-            self.check_artifacts(result, scenario, out_dir, "symbols")
+                self.check_artifacts(result, scenario, out_dir, "llvmir", spec.options)
+            self.check_artifacts(result, scenario, out_dir, "preir", spec.options)
+            self.check_artifacts(result, scenario, out_dir, "symbols", spec.options)
             if not use_lto and not use_debug:
-                self.check_artifacts(result, scenario, out_dir, "asm")
+                self.check_artifacts(result, scenario, out_dir, "asm", spec.options)
             self.check_artifacts(result, scenario, out_dir, "meta")
             self.check_artifacts(result, scenario, out_dir, "file")
             # 'trust': what --report-trust prints for the same source, from a
@@ -3564,13 +3619,16 @@ class Runner:
                                            err_path.name, "actual")))
 
     def check_artifacts(self, result: Result, scenario: Scenario,
-                        out_dir: Path, target: str) -> None:
+                        out_dir: Path, target: str,
+                        options: tuple[str, ...] | None = None) -> None:
         """R2.3. Named checks against a generated artifact — LLVM IR, the
         symbols it declares, the target's assembly, or a run's stdout — for
         what has no source line to attach to."""
         symbols: dict[str, str] = {}
         for check in scenario.checks:
             if check.target != target:
+                continue
+            if check.hosts and HOST_OS not in check.hosts:
                 continue
             # The scenario's own object, or a linked package's
             stem = check.object or scenario.source.stem
@@ -3652,7 +3710,10 @@ class Runner:
             if check.within is not None:
                 text = within_lines(text, check.within)
             for needle in check.contains:
-                if needle not in text:
+                needle = host_needle(needle, check.target, options)
+                if needle is None:
+                    continue
+                if needle not in text + "\n":
                     result.status = FAIL
                     result.problems.append(
                         f"check {check.name!r} ({check.target}): expected to contain "

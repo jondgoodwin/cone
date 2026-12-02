@@ -183,6 +183,14 @@ int reshapeCallWritesGlobal(FnCallNode *call, INode *cont);
 // 'alloc' and 'init', or ('copy') its 'aliasRef'. The other parameters are reshapeCall's;
 // 'local' says the borrow points into locals ('mine')
 int reshapeDeath(INode *type, INode *cont, INode *owner, int local, int globalview, ReshapeVerdict *verdict);
+// The same asked of one death alone, so a walk of a value's deaths in the order they run
+// (shapeEachDeath) can ask which of them reshapes a collection and which later one reads
+// a borrow into it
+int reshapeDeathOne(ShapeDeath *death, INode *cont, INode *owner, int local, int globalview, ReshapeVerdict *verdict);
+// Does this one death reshape the value's own storage (its own 'final' changing what its 'self'
+// holds)? Asked where the borrow into that storage is not marked for the shape check (a local's
+// own place, frozen against writes by its name) and so names no container
+int reshapeDeathOwn(ShapeDeath *death);
 int reshapeHook(INode *reftype, int copy, INode *cont, int globalview, ReshapeVerdict *verdict);
 // Does the dying value 'self' reach a 'cont' that is not its own storage? A value that dies
 // is held by nobody else, so what it holds by value, what it owns uniquely and a collection's

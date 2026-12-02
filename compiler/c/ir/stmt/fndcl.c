@@ -594,6 +594,9 @@ void fnDclTypeCheck(TypeCheckState *pstate, FnDclNode *fnnode) {
     // declarations, so the count starts again after it.
     if (sigfailed)
         return;
+    // A method of an arena that takes a value by value: its type may be finalized by the arena's
+    // death (ir/shapeinfer.h, shapeArenaNote)
+    shapeArenaNote(fnnode);
     if (fnDclIsCompute(fnnode))
         fnDclComputeCheck(fnnode);
     errorsOnEntry = errors;

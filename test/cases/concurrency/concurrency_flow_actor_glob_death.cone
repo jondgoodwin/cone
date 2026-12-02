@@ -1,0 +1,34 @@
+mod concurrency_flow_actor_glob_death;
+
+// A global list; an actor's final pushes to it (the final is an unseen call from the handle's death:
+// Mailbox.final -> actorDied -> finalize pointer); the handle is dropped in a callee while main holds a view.
+import stdio use *;
+import collections use *;
+import actors;
+
+var gl: List[i32];   //~ ErrorGlobalShare "plain 'var'"
+
+fn @initpure init() { gl = List[i32](); gl.push(41); }
+
+actor Holder {
+  n: u64;
+
+  fn init(self: &new) { *self = Self(0u64); }
+
+  fn final(self: &uni) {
+    var i = 0usize;
+    while i < 200usize { gl.push(7); i = i + 1usize; }
+  }
+}
+
+fn scratch() {
+  let h = Holder();
+}
+
+fn main() {
+  initAll();
+  let v = &gl[0usize];
+  scratch();   //~ ErrorShapeReshape "runs code the compiler cannot see"
+  printInt(i64.from(*v));
+  finalAll();
+}
