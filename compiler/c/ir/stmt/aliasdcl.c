@@ -164,6 +164,23 @@ INode *aliasDclResolve(INode *node) {
     return node;
 }
 
+// The generic alias a name stands for -- 'Items' in 'alias Items[T] = List[T]' --
+// reached through the aliases a fold makes, or NULL. A name an import folded in is
+// an alias of its own that carries no type parameters; the parameters are the
+// declaration's, at the end of the fold. An 'alias' statement is not followed: its
+// target is a type expression, and is what it stands for.
+AliasDclNode *aliasDclGeneric(INode *node) {
+    while (node && node->tag == AliasDclTag) {
+        AliasDclNode *alias = (AliasDclNode*)node;
+        if (alias->genericinfo)
+            return alias;
+        if (alias->flags & FlagTypeAlias)
+            return NULL;
+        node = (alias->target && isNameUseNode(alias->target)) ? ((NameUseNode*)alias->target)->dclnode : NULL;
+    }
+    return NULL;
+}
+
 // The global an alias's target is reached through, or NULL for any other binding
 INode *aliasDclThrough(INode *node) {
     return (node && node->tag == AliasDclTag) ? ((AliasDclNode*)node)->through : NULL;

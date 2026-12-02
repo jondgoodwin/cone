@@ -69,6 +69,10 @@ void aliasDclCheckCycle(AliasDclNode *node);
 // target is not yet bound. A node that is not an alias is returned as it is.
 INode *aliasDclResolve(INode *node);
 
+// The generic alias a name stands for, reached through the aliases an import's fold
+// makes, or NULL if it stands for none
+AliasDclNode *aliasDclGeneric(INode *node);
+
 // The global an alias's target is reached through, or NULL for any other
 // binding. A use of such a name is lowered to a member access on that global.
 INode *aliasDclThrough(INode *node);
