@@ -1227,8 +1227,9 @@ instance is always eager.
 
 ### Method bodies on demand
 
-A generic type instance's method is cloned with its signature and `where` only
-(`fnBodyCloneLater`, from `cloneStructNode` when `CloneState.waitbodies` is set by
+A generic type instance's method is cloned with its signature and `where` only (a generic
+method of it without even those, see "A generic method of an instance waits for its signature
+too" below; `fnBodyCloneLater`, from `cloneStructNode` when `CloneState.waitbodies` is set by
 `genericClone`). So is a trait's default copied into a type, whatever the type
 (`fnBodyCopyDefault`, from `structInheritTrait`, `structInheritDefaults` for a closure's
 struct, and `structEnumCloneOwnMethods`). The body is cloned, checked and generated when
@@ -1266,6 +1267,26 @@ the type's taking of the trait added, an enum's fields), the map the signature's
 (each parameter to its copy), and the body to copy: the template's, or the default's. A copy
 made from an unmade method (a generic method's instance, a variant copied into an extension)
 asks it for a body (`cloneFnDclFill`, `fnBodySource`).
+
+**A generic method of an instance waits for its signature too** (row 1111; `FnDclNode.sigdeferred`).
+A generic method (`genericinfo` set) of an instance or a default's copy is made by
+`fnBodyCloneLater` as a shell: its `value`, `later` and `where` are the template's, but `vtype`
+is NULL and `sigdeferred` is 1. The method is a family of functions that only a call with type
+arguments uses, and a library's types hold hundreds that no program calls; the signature is the
+part of its copy that clones every type it names, which is what the shell saves. `fnSigFill`
+makes the signature from the instance's clone context as `fnBodyClone` does (the template's
+`vtype` and `where`, cloned with the instance's map) and sets the method's declaration map.
+**`vtype` is NULL, and not the template's signature, so that a reader that forgets to demand it
+crashes on a NULL and does not answer with the template's types.** What reads the signature of a
+method it did not just copy calls `fnSigDemand(fn)` first (a macro: nothing when `sigdeferred` is
+0): `fnBodyClone` and `fnBodyMake`; `cloneFnDclFill` (a copy made from a shell); every candidate of
+an overload name (`fnCallDemandCandidates`, `iNsTypeCandidates` for the conformance checks);
+`genericMethodInstance`, `genericParmBound`, `genericParmTraitBound`, `genericCallablePermCheck`,
+`genericClosureSig`, `genericFnArgExpect`, `genericOverloadViable`, `genericMethodTakesSig` and
+`genericMatchMethod`; and the shape analysis's walks of a type's methods (`siMakeWriters`,
+`siMethod`, `siAsk`, `shapeHeldRecord`). What only asks whether a method is generic or has a
+`where` or a body reads `genericinfo`, `where` and `value`, which the shell has. `--allmethods`
+never makes a shell (it makes every body as the method is copied, signature first).
 
 **A body made later is flow checked against the globals its member check saw.** A walk asks
 whether a `var` global could be another way to what a borrow points into, of the globals type

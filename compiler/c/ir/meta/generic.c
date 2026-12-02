@@ -4579,6 +4579,8 @@ int genericSubstitute(TypeCheckState *pstate, FnCallNode **srcgencallp, INode *e
     GenericInfo *genericinfo = genericGetInfo(nodetoclone);
     if (!genericinfo)
         return 0;
+    if (nodetoclone->tag == FnDclTag)
+        fnSigDemand((FnDclNode*)nodetoclone);
     Name *name = inodeGetName(nodetoclone);
 
     // Decide whether generic requires inference of type parameters
@@ -4698,6 +4700,7 @@ int genericSubstitute(TypeCheckState *pstate, FnCallNode **srcgencallp, INode *e
 }
 
 FnDclNode *genericOwnerProxy(FnDclNode *method) {
+    fnSigDemand(method);
     StructNode *owner = (StructNode*)inodeGetOwner((INode*)method);
     FnDclNode *proxy = (FnDclNode*)memAllocBlk(sizeof(FnDclNode));
     *proxy = *method;
@@ -4763,6 +4766,7 @@ static INode *genericOwnerResult(StructNode *owner, INode *type) {
 // for that to be said.
 static FnCallNode *genericOwnerArgs(TypeCheckState *pstate, FnCallNode *node, FnDclNode *method,
         INode *expectType, int report) {
+    fnSigDemand(method);
     StructNode *owner = (StructNode*)inodeGetOwner((INode*)method);
     FnDclNode *proxy = genericOwnerProxy(method);
     Nodes *parms = proxy->genericinfo->parms;
