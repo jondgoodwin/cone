@@ -881,6 +881,34 @@ options = ["--triple=x86_64-apple-macosx14.0", "--library"]
 name = "wasm"
 options = ["--wasm", "--library"]
 
+# Mach-O has no COMDATs: conec writes none for an Apple target, and the 'symbols'
+# checks on a macOS host drop the COMDAT part of what they expect (test/run.py,
+# host_needle). What keeps a symbol discardable there is its linkage, with the
+# assembler's '.subsections_via_symbols', which makes each non-private symbol an
+# atom the linker's dead_strip may drop. This pins both in the assembly, compiled
+# for an Apple triple so it runs on every host: the directive is present, and each
+# vtable (which names every method, so keeps them all if it cannot be dropped) is
+# a named symbol and not a private 'l_'/'L_' label the linker would fold into its
+# neighbour.
+[scenario.core_genllvm_macho_atoms]
+category = "compile"
+description = "Compiled for macOS, a vtable stays a non-private symbol and the assembly carries .subsections_via_symbols, which is what lets the linker discard it without COMDATs"
+tags = ["genllvm"]
+
+[[scenario.core_genllvm_macho_atoms.run]]
+name = "mach-o"
+options = ["--triple=x86_64-apple-macosx14.4", "--library"]
+
+[[scenario.core_genllvm_macho_atoms.check]]
+name = "each-symbol-is-an-atom-the-linker-may-discard"
+target = "asm"
+contains = [
+  ".subsections_via_symbols",
+  "__CYNtNt5Shape2SqNt5Shape:",
+  "__CYNtNt5Shape4RectNt5Shape:",
+]
+excludes = ["l__CYNt", "L__CYNt"]
+
 [scenario.core_warn_unused_var]
 category = "warn"
 description = "A local let or var nothing reads, or that is only written to, is warned; a name starting with _ is exempt, and reads of every kind count"

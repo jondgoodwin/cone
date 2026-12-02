@@ -1,6 +1,6 @@
-// The markup package: HTML and XML text read to a tree, in Cone, with no C
-// library. This part is the tree, the errors and notes, and the options; the
-// reader is in reader.cone.
+// The markup package: HTML and XML text read to a tree, and written, in Cone,
+// with no C library. This part is the tree, the errors and notes, and the
+// options; the reader is in reader.cone, the writer in writer.cone.
 //
 //   mod page;
 //   import stdio use *;
@@ -54,7 +54,31 @@
 // - Only the HTML 4 named entities (and 'apos') are known, in Html mode, and
 //   the five XML ones in Xml mode, plus the numeric forms. An unknown name stays
 //   as written, with a note.
+// - A tree of any depth the reader allows is safe to walk with 'text' and to drop: both are iterative
+//   (a 20000-deep tree needs 'maxDepth' raised, as the default is 256).
 // - Written in Cone with no C call, no global that changes and no thread-local.
+//
+// THE WRITER (writer.cone). 'MarkupWriter' writes markup text: 'open', 'attr', 'text', 'close', 'comment',
+// 'doctype', 'xmlDeclaration', 'element', 'node' (a tree read earlier), 'unescaped', then 'finish', which
+// answers the text or the first failure. Every string the caller gives is escaped by construction, so a
+// page built from untrusted text cannot be broken out of; only 'unescaped' (grep for it) writes a string
+// as it is. Choices a user will meet:
+//
+// - A name (element or attribute) must be letters, digits, '-', '_', '.', ':' and start with a letter,
+//   '_' or ':'; a byte of 0x80 or more counts as a letter, as the reader reads it. Any other name is a
+//   failure, not an escape.
+// - A comment may not hold '--', start with '-' or '>', or end with '-'. A doctype node's text may hold
+//   no '>' outside '[...]'. Control characters other than tab, line feed and carriage return are refused.
+// - In Html mode 'script' and 'style' hold text only, written as it is (escaping would corrupt code), and
+//   refused if it holds '</script' or '</style' (any case). A void element ('br', 'img', ...) is written
+//   with no end tag and refuses children. In Xml mode an empty element is '<name/>' and 'script' is an
+//   ordinary element.
+// - 'Auto' is written as Html: the mode is read from a text, and there is none.
+// - It does not check that an attribute is given once, nor that a value meant as a URL is one
+//   ('href="javascript:..."' is a valid value; escaping stops injection into the markup, not into what
+//   a browser does with a URL).
+// - A call out of order, or a refused string, does not stop the program: the writer keeps the first
+//   failure, writes nothing more, and 'finish' answers it.
 
 mod markup;
 
@@ -320,6 +344,30 @@ pub struct MarkupElement {
     isVoidName(name.view())
   }
 
+  // Its death: the elements below it are taken apart from a list, nearest first, each one's children
+  // moved to the list before it goes, so a tree nested as deep as 'maxDepth' allows is freed without a
+  // call for each level (the stack would overflow at some thousands of levels in a debug build)
+  fn final(self: &uni) {
+    if self.children.len() == 0usize { return; }
+    var work = MarkupNodes();
+    work <-> self.children;
+    while work.len() > 0usize {
+      match work.pop() {
+        case var Some(n) {
+          match &mut n {
+            case var &mut Element(e) {
+              var kids = MarkupNodes();
+              kids <-> e.children;
+              work.appendList(kids);
+            }
+            else { }
+          }
+        }
+        case is None { }
+      }
+    }
+  }
+
   pub fn clone(self: &) MarkupElement {
     var a = MarkupAttrs();
     var i = 0usize;
@@ -412,19 +460,32 @@ fn addTextTo(nodes: &mut MarkupNodes, s: &str) {
   nodes.push(MarkupNode.Text(String.from(s)));
 }
 
-fn collectText(e: &MarkupElement) String {
+// The text below an element, in document order. No recursion, so a tree nested as deep as 'maxDepth'
+// allows costs memory, not the stack: a list of the elements being walked and the next child of each.
+fn collectText(root: &MarkupElement) String {
   var out = String();
-  var i = 0usize;
-  while i < e.children.len() {
-    match &e.children[i] {
+  var open = List[&MarkupElement]();
+  var next = List[usize]();
+  open.push(root);
+  next.push(0usize);
+  while open.len() > 0usize {
+    let top = open.len() - 1usize;
+    let cur = open[top];
+    let i = next[top];
+    if i >= cur.children.len() {
+      open.pop();
+      next.pop();
+      continue;
+    }
+    next[top] = i + 1usize;
+    match &cur.children[i] {
       case let Text(s) { out.append(s.view()); }
       case let Element(c) {
-        let sub = collectText(c);
-        out.append(sub.view());
+        open.push(c);
+        next.push(0usize);
       }
       else { }
     }
-    i = i + 1usize;
   }
   out
 }

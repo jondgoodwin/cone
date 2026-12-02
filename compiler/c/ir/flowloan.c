@@ -3731,6 +3731,27 @@ void loanShapeNow(INode *call, uint32_t loan, int why, Name *callee) {
     loanShapeEmit(call, loan, why, msg);
 }
 
+// Is the entry a borrow that a method handed out of the variable's own storage (an element of a list
+// it owns)? A borrow of the whole variable ('&mut b' lent to a call) points at no storage a field's
+// release frees
+int loanOwnPlace(uint32_t entry, uint32_t var) {
+    Loan *l = &loans[loanOf(entry)];
+    return !(entry & LoanFar) && l->kind != LoanCaller && l->place.var == var && !l->place.deref && !l->place.far
+        && l->by != NULL;
+}
+
+// 'who' dies with a borrow into its own storage (made at the loan's place), and its parts die in
+// order: 'reshaper' runs first and changes that storage, then 'reader' reads a borrow it holds
+void loanSelfDeath(INode *site, uint32_t entry, Name *reshaper, Name *reader) {
+    if (!loanReportOnce(site))
+        return;
+    char where[160];
+    loanWhere(&loans[loanOf(entry)], where, sizeof(where));
+    errorMsgNode(site, ErrorShapeReshape,
+        "This release runs '%s', which could change the shape of something this value holds a borrow into (made %s, into its own storage), and then '%s', which may read that borrow. The parts of a value are released in order, its own 'final' first, then its fields as declared. Declare the field that holds the borrow before the one that owns what it points into.",
+        reshaper ? &reshaper->namestr : "a 'final'", where, reader ? &reader->namestr : "a 'final'");
+}
+
 // The call at 'call' could reshape the collection the loan borrows into: every
 // holder that holds the loan gets a pending conflict, which its next use fires
 void loanShapePend(INode *call, uint32_t loan, int why, Name *callee) {

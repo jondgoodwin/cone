@@ -233,6 +233,41 @@ fn main() i32 {
     case let Err(e) { expect(false, "deep err"); }
   }
 
+  // ---- 20000 deep: text() is iterative, and the tree drops without overflowing the stack ----
+  var tower = String();
+  repeat(&mut tower, "<a>", 20000usize);
+  tower.append("x");
+  match parseMarkupWith(tower.view(), &opts(MarkupMode.Html, 100000usize, false, 1000usize)) {
+    case let Ok(doc) {
+      match doc.root() {
+        case let Some(r) { expectStr(r.text().view(), "x", "20000 deep text"); }
+        case is None { expect(false, "20000 deep root"); }
+      }
+    }
+    case let Err(e) { expect(false, "20000 deep err"); }
+  }
+  var towerT = String();
+  repeat(&mut towerT, "<a>t", 20000usize);
+  match parseMarkupWith(towerT.view(), &opts(MarkupMode.Html, 100000usize, false, 1000usize)) {
+    case let Ok(doc) {
+      match doc.root() {
+        case let Some(r) {
+          let t = r.text();
+          expectInt(i64.from(t.len()), 20000i64, "20000 x a-t: length");
+          var allT = true;
+          var k = 0usize;
+          while k < t.len() {
+            if t.view()[k] != 't' { allT = false; }
+            k = k + 1usize;
+          }
+          expect(allT, "20000 x a-t: all t");
+        }
+        case is None { expect(false, "20000 a-t root"); }
+      }
+    }
+    case let Err(e) { expect(false, "20000 a-t err"); }
+  }
+
   // ---- a text cut at every byte ----
   var rich = String();
   rich.append("<?xml version=\"1.0\"?><!DOCTYPE html [<!ENTITY a \"b\">]><!-- c --><html><head><title>t &amp; &#x41;</title>");
