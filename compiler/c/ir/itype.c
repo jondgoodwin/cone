@@ -2204,8 +2204,8 @@ int itypeRefuseBareGeneric(INode *type) {
         return 0;
     INode *dcl = ((NameUseNode*)type)->dclnode;
     // A generic alias is a type only with its arguments, 'Items[i64]'
-    if (dcl && dcl->tag == AliasDclTag && ((AliasDclNode*)dcl)->genericinfo) {
-        AliasDclNode *alias = (AliasDclNode*)dcl;
+    AliasDclNode *alias = aliasDclGeneric(dcl);
+    if (alias) {
         uint32_t expected = alias->genericinfo->parms->used;
         errorMsgNode(type, ErrorArgCount, "The alias %s takes %u type argument%s, and this gives 0.",
             &alias->namesym->namestr, expected, expected == 1 ? "" : "s");
@@ -2949,8 +2949,7 @@ int itypeIsGenericType(INode *type) {
     if (!isNameUseNode(gentype->objfn) || (gentype->flags & FlagNew))
         return 0;
     // 'Items[i64]' over a generic alias is the type its target comes to
-    INode *named = ((NameUseNode*)gentype->objfn)->dclnode;
-    int genalias = named && named->tag == AliasDclTag && ((AliasDclNode*)named)->genericinfo != NULL;
+    int genalias = aliasDclGeneric(((NameUseNode*)gentype->objfn)->dclnode) != NULL;
     INode *dclnode = nameUseGetDcl((NameUseNode*)gentype->objfn);
     if (!genalias && (dclnode == NULL || dclnode->tag != StructTag || genericGetInfo(dclnode) == NULL))
         return 0;
