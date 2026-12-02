@@ -1606,6 +1606,7 @@ static SiMemo *siMemoFind(FnDclNode *fn, uint32_t k, int mode, INode *cont) {
 // from it to code that may free it. The type modes: reshape a value of the type
 // 'cont' that is not its own local.
 static int siAsk(FnDclNode *fn, uint32_t k, int mode, INode *cont) {
+    fnSigDemand(fn);
     if (!siVisible(fn))
         return SiYes;
     if (!siBodyReady(fn))
@@ -2039,7 +2040,10 @@ static int siStoresOut(FnSigNode *sig, uint32_t k) {
 }
 
 static void siMethod(FnDclNode *fn, int *lender, int *writer, int *sigpending, int *bodypending) {
-    if (!(fn->flags & FlagMethFld) || fn->vtype == NULL || fn->vtype->tag != FnSigTag)
+    if (!(fn->flags & FlagMethFld))
+        return;
+    fnSigDemand(fn);
+    if (fn->vtype == NULL || fn->vtype->tag != FnSigTag)
         return;
     // Its signature is checked once the declaration is under way
     if (!(fn->flags & (TypeChecked | TypeChecking))) {
@@ -2288,7 +2292,10 @@ static void siMakeWriters(StructNode *st) {
     uint32_t cnt;
     for (nodelistFor(&st->nodelist, cnt, nodesp)) {
         FnDclNode *fn = (FnDclNode *)*nodesp;
-        if (fn->tag != FnDclTag || !(fn->flags & FlagMethFld) || !(fn->flags & TypeChecked) || fn->vtype->tag != FnSigTag)
+        if (fn->tag != FnDclTag || !(fn->flags & FlagMethFld) || !(fn->flags & TypeChecked))
+            continue;
+        fnSigDemand(fn);
+        if (fn->vtype->tag != FnSigTag)
             continue;
         FnSigNode *sig = (FnSigNode *)fn->vtype;
         if (sig->parms->used && iexpGetTypeDcl(nodesGet(sig->parms, 0))->tag == RefTag
@@ -2300,8 +2307,10 @@ static void siMakeWriters(StructNode *st) {
         return;
     for (nodelistFor(&st->nodelist, cnt, nodesp)) {
         FnDclNode *fn = (FnDclNode *)*nodesp;
-        if (fn->tag != FnDclTag || fn->later == NULL || !(fn->flags & FlagMethFld) || fn->vtype->tag != FnSigTag
-                || fnDclIsInit(fn) || structIsInheritedInlineDefault(st, fn))
+        if (fn->tag != FnDclTag || fn->later == NULL || !(fn->flags & FlagMethFld))
+            continue;
+        fnSigDemand(fn);
+        if (fn->vtype->tag != FnSigTag || fnDclIsInit(fn) || structIsInheritedInlineDefault(st, fn))
             continue;
         FnSigNode *sig = (FnSigNode *)fn->vtype;
         if (sig->parms->used == 0)
@@ -3032,6 +3041,7 @@ static void skSayHeld(FnDclNode *fn, StructNode *impl, SiHeldWalk *w, char *buf,
 // (a walk with a set of parameters held finds something only if one of them alone, or none, does).
 // Parameters past the 31st fold into bit 0
 uint32_t shapeHeldRecord(FnDclNode *fn) {
+    fnSigDemand(fn);
     if (!siVisible(fn) || fn->vtype == NULL || fn->vtype->tag != FnSigTag || !siBodyReady(fn))
         return 0;
     uint32_t nparms = ((FnSigNode *)fn->vtype)->parms->used;
