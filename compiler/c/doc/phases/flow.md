@@ -2379,7 +2379,23 @@ view is left dangling.
     locals and by-value parameters are asked first of the borrows the result carries and those
     stored through a parameter (`pwReturnReleases`). At a scope's end and a `return`, a local or
     parameter the walk does not track and flow lists no release of (`VarLendReleased`) was handed
-    on at every exit and is not asked (`pwDiesAtExit`); a store over one is still asked;
+    on at every exit and is not asked (`pwDiesAtExit`); a store over one is still asked.
+    **The deaths of one value come in order** (row 1162): its own `final`, then each field as declared
+    (the order generation emits them). `pwDeathOrderFn` marks each death a reshaper or a reader
+    (`shapeParamReshapes` on its `final`; `itypeDropReadsBorrow` on the dying subtree, `DeathVirtual`
+    always a reader), and `reshapeDeathOne` asks one death alone. A reader that dies after a
+    reshaper, while a loan the reshaper's death would invalidate is still held, is refused (1339):
+    the reshaper has freed what the reader's `final` then reads. The walk also runs for the
+    containers `pwUnseenTypeConts` gives (a value seen only through a virtual reference), not only
+    for those the walk tracks. **Own storage:** a loan a method handed out of a variable's own
+    storage (`loanOwnPlace`: a loan with `by` set, not a borrow of the whole variable) is held by
+    another part of the same value; at the variable's death `pwSelfBorrowDeath` runs the same
+    ordered walk with that loan (`loanSelfDeath`), reshape being `shapeParamReshapes(final, 0)`
+    (any reshaping of self), so `b.p.r = &b.g.names[0]` is refused when `g` dies before `p` and
+    accepted with the fields swapped. A by-value parameter is such a variable, but is not on the
+    scope stack: `pwParmSelfDeaths` runs the same at every `return`, the implicit one included.
+    Not covered: a borrow through an owner field (`&*b.u`, `Uni`), which is no own-place loan
+    (row 1163);
   - the callee's record, in the type modes (`siDeathNode`, and a parameter taken by value, at the
     body's end). A local or parameter that flow lists no release of (handed on at every exit:
     `Option.take`'s `out`) releases nothing (`VarLendReleased`, read once `releasesknown` says the
@@ -2400,8 +2416,24 @@ view is left dangling.
   type (`shapeTypeWritesGlobal`). A collection gives its block back through a region's `&fn`, so its
   death is such code. A region's hooks are asked of global borrows only. `shapeKeepsVia` holds the
   `final`s a value's death runs to what its methods are held to.
-  Not asked: an arena's death, whose recorded finalizers no type shows (outside the global modes);
-  `:=`, which releases nothing where it stands.
+  An arena's death (a `NoLoanMut` struct) runs the `final` of every value it holds, and those enter
+  through raw memory (`alloc[T]` links `typeRecord[T]().finalize`), so no field shows their type.
+  The compiler records them: `shapeArenaNote`, called at the end of a method's signature check
+  (`fnDclTypeCheck`), keeps the type of each by-value parameter after `self` of a method of a
+  `NoLoanMut` struct (`alloc[T]`, `new a[T]`, `DynArena.alloc`), for the whole program and not per
+  arena, unfiltered (a type with no `final` yields no death). `siDeathStruct` walks the records
+  after a `NoLoanMut` struct's fields, so every consumer of `shapeEachDeath` asks them as it asks a
+  field's: the reach and `shapeTypeReshapes` question, the callee's death record, the ordered walk
+  and the loans released at a scope's end, and the `final`s demanded. It over-approximates (an
+  arena that never held a `T` is asked of it), so it can only refuse more. The record is complete
+  once the bodies generic instances left have been made: `settleBodies` closes it
+  (`shapeArenaClose`) after its first `fnBodyDrain`. Until then a `NoLoanMut` struct's death is
+  `DeathUnsettled`, which each consumer takes as not yet answerable (`++shapeUnsettled`, a pending
+  answer, `ShapeKeepsPending`) and the walk is made again after the close. A type recorded after the
+  close (a body a deferred walk makes) is counted in `shapeArenaLate` and is not waited for. A
+  `T` that a separately compiled package allocates into the program's arena is not in the
+  program's record (the package's own compile has its own).
+  Not asked: `:=`, which releases nothing where it stands.
 
 **A reference variable lent writably is a second name** for what the reference borrows. A view through
 a reference that is frozen rather than marked -- into `*r` of a `&uni`, or of a `&mut` nothing else

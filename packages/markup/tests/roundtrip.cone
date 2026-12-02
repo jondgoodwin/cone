@@ -1,0 +1,320 @@
+mod roundtrip;
+
+// A round trip through the writer over the reader's corpus (the texts of reader.cone; their expected
+// trees are checked there, and 'want' is not used here): each text is read, written, and read again,
+// and the two trees must be equal, in the mode the first read used; writing the second tree must give
+// the same text as the first write. The texts the writer must refuse (the reader forgives what a
+// writer must not write) are listed in 'refused'. The dump has one
+// node per line, two spaces of indent per level:
+//   <name a=[v] b=[]>   an element, its attributes in order      T[..] text    C[..] comment
+//   D[..] doctype       I[..] instruction
+//   ! Kind L:C detail   a note, after the tree
+// A byte below 0x20, from 0x7F up, or '~' is written '~HH' (hex), so every expected line is ASCII.
+
+import testing use *;
+import collections use *;
+import markup use *;
+
+fn kindName(k: MarkupNoteKind) &str {
+  match k {
+    case is UnclosedElement { "Unclosed" }
+    case is StrayEndTag { "StrayEndTag" }
+    case is StrayLessThan { "StrayLessThan" }
+    case is UnknownEntity { "UnknownEntity" }
+    case is BadNumericEntity { "BadNumericEntity" }
+    case is MissingSemicolon { "MissingSemicolon" }
+    case is DuplicateAttribute { "DuplicateAttribute" }
+    case is UnterminatedConstruct { "Unterminated" }
+    case is BadName { "BadName" }
+    case is NoRoot { "NoRoot" }
+    case is TooManyNotes { "TooManyNotes" }
+  }
+}
+
+fn esc(s: &str) String {
+  var out = String();
+  let b: &Array[u8] = s;
+  let hx: &Array[u8] = "0123456789ABCDEF";
+  var i = 0usize;
+  while i < b.len {
+    let c = b[i];
+    if c < 0x20u8 || c >= 0x7Fu8 || c == '~' {
+      out.appendByte('~');
+      out.appendByte(hx[usize.from(c / 16u8)]);
+      out.appendByte(hx[usize.from(c % 16u8)]);
+    }
+    else { out.appendByte(c); }
+    i = i + 1usize;
+  }
+  out
+}
+
+fn spaces(depth: usize) String {
+  var out = String();
+  var k = 0usize;
+  while k < depth * 2usize { out.appendByte(' '); k = k + 1usize; }
+  out
+}
+
+fn leaf(tag: &str, s: &str) String {
+  var out = String();
+  let e = esc(s);
+  out.append(tag);
+  out.append("[");
+  out.append(e.view());
+  out.append("]\n");
+  out
+}
+
+fn dumpNode(n: &MarkupNode, depth: usize) String {
+  var out = spaces(depth);
+  match n {
+    case let Text(s) { let t = leaf("T", s.view()); out.append(t.view()); }
+    case let Comment(s) { let t = leaf("C", s.view()); out.append(t.view()); }
+    case let Doctype(s) { let t = leaf("D", s.view()); out.append(t.view()); }
+    case let Instruction(s) { let t = leaf("I", s.view()); out.append(t.view()); }
+    case let Element(e) {
+      out.append("<");
+      out.append(e.name.view());
+      var a = 0usize;
+      while a < e.attrs.len() {
+        let ev = esc(e.attrs[a].value.view());
+        out.append(" ");
+        out.append(e.attrs[a].name.view());
+        out.append("=[");
+        out.append(ev.view());
+        out.append("]");
+        a = a + 1usize;
+      }
+      out.append(">\n");
+      var c = 0usize;
+      while c < e.children.len() {
+        let sub = dumpNode(&e.children[c], depth + 1usize);
+        out.append(sub.view());
+        c = c + 1usize;
+      }
+    }
+  }
+  out
+}
+
+fn dumpDoc(doc: &MarkupDocument) String {
+  var out = String();
+  var i = 0usize;
+  while i < doc.nodes.len() { let t = dumpNode(&doc.nodes[i], 0usize); out.append(t.view()); i = i + 1usize; }
+  i = 0usize;
+  while i < doc.notes.len() {
+    let nt = &doc.notes[i];
+    out.append("! ");
+    out.append(kindName(nt.kind));
+    out.append(" ");
+    out.appendUInt(u64.from(nt.line));
+    out.append(":");
+    out.appendUInt(u64.from(nt.column));
+    if nt.detail.len() > 0usize { let d = esc(nt.detail.view()); out.append(" "); out.append(d.view()); }
+    out.append("\n");
+    i = i + 1usize;
+  }
+  out
+}
+
+fn dumpResult(text: &str, o: &MarkupOptions) String {
+  match parseMarkupWith(text, o) {
+    case let Ok(doc) { dumpDoc(&doc) }
+    case let Err(e) {
+      var out = String();
+      out.append("ERR ");
+      out.appendUInt(u64.from(e.line));
+      out.append(":");
+      out.appendUInt(u64.from(e.column));
+      out.append(" ");
+      out.append(e.reason.view());
+      out.append("\n");
+      out
+    }
+  }
+}
+
+fn chk(label: &str, text: &str, mode: MarkupMode, want: &str) {
+  var o = MarkupOptions.standard();
+  o.mode = mode;
+  match parseMarkupWith(text, &o) {
+    case let Err(e) { expect(false, label); }
+    case let Ok(doc1) {
+      match writeMarkup(&doc1, doc1.mode) {
+        case let Err(e) {
+          var line = String.from(label);
+          line.append(": ");
+          line.append(e.reason.view());
+          expect(refused(label), line.view());
+        }
+        case let Ok(written) {
+          expect(!refused(label), label);
+          var o2 = MarkupOptions.standard();
+          o2.mode = doc1.mode;
+          match parseMarkupWith(written.view(), &o2) {
+            case let Err(e) { expect(false, label); }
+            case let Ok(doc2) {
+              let a = dumpNodes(&doc1);
+              let b = dumpNodes(&doc2);
+              var line = String.from(label);
+              line.append(" (written: ");
+              line.append(written.view());
+              line.append(")");
+              expectStr(b.view(), a.view(), line.view());
+              match writeMarkup(&doc2, doc2.mode) {
+                case let Ok(again) { expectStr(again.view(), written.view(), label); }
+                case let Err(e) { expect(false, label); }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+// The corpus texts the writer refuses, which the reader forgave
+fn refused(label: &str) bool {
+  // '--' inside a comment; and '</scripts' inside a script, which the writer cannot tell from the end tag
+  label == "comment dashes" || label == "script near end"
+}
+
+// The nodes of a document, as the dump writes them (no notes)
+fn dumpNodes(doc: &MarkupDocument) String {
+  var out = String();
+  var i = 0usize;
+  while i < doc.nodes.len() { let t = dumpNode(&doc.nodes[i], 0usize); out.append(t.view()); i = i + 1usize; }
+  out
+}
+
+fn html(label: &str, text: &str, want: &str) { chk(label, text, MarkupMode.Html, want); }
+fn xml(label: &str, text: &str, want: &str) { chk(label, text, MarkupMode.Xml, want); }
+
+// Whether Auto read the text as Xml
+fn autoIsXml(text: &str) bool {
+  match parseMarkup(text) {
+    case let Ok(doc) { doc.mode == MarkupMode.Xml }
+    case let Err(e) { false }
+  }
+}
+
+fn main() i32 {
+  // ---- plain elements, void elements, attributes ----
+  html("simple", "<p>hi</p>", "<p>\n  T[hi]\n");
+  html("void", "<div>a<br>b<img src=x.png alt>c</div>",
+       "<div>\n  T[a]\n  <br>\n  T[b]\n  <img src=[x.png] alt=[]>\n  T[c]\n");
+  html("void slash", "<div><br/><hr /></div>", "<div>\n  <br>\n  <hr>\n");
+  html("attrs", "<a href=\"u&amp;v\" title='q' data-x=1 disabled CLASS=Z>t</a>",
+       "<a href=[u&v] title=[q] data-x=[1] disabled=[] class=[Z]>\n  T[t]\n");
+  html("case", "<DIV><P>x</p></Div>", "<div>\n  <p>\n    T[x]\n");
+  html("unquoted slash", "<a href=x/>t</a>", "<a href=[x/]>\n  T[t]\n");
+  html("attr spaces", "<a  b = \"1\"   c = d >t</a>", "<a b=[1] c=[d]>\n  T[t]\n");
+  html("div slash opens", "<div/>x</div>", "<div>\n  T[x]\n");
+  html("attr newline", "<a b=\"1\n2\">", "<a b=[1~0A2]>\n! Unclosed 2:4 a\n");
+
+  // ---- entities ----
+  html("entities", "<p>&lt;&amp;&gt;&quot;&apos;&nbsp;&copy;&#65;&#x42;&#X43;</p>",
+       "<p>\n  T[<&>\"'~C2~A0~C2~A9ABC]\n");
+  html("missing semi", "<p>&amp x &copy y &#65 z</p>",
+       "<p>\n  T[& x ~C2~A9 y A z]\n! MissingSemicolon 1:4 &amp\n! MissingSemicolon 1:11 &copy\n! MissingSemicolon 1:19 &#65\n");
+  html("bad entities", "<p>&foo; &bar &#0; &#xD800; &#x110000; &</p>",
+       "<p>\n  T[&foo; &bar ~EF~BF~BD ~EF~BF~BD ~EF~BF~BD &]\n! UnknownEntity 1:4 &foo;\n! BadNumericEntity 1:15\n! BadNumericEntity 1:20\n! BadNumericEntity 1:29\n");
+  html("attr entities", "<a href=\"?a=1&copy=2&amp;b&lt;\">x</a>", "<a href=[?a=1&copy=2&b<]>\n  T[x]\n");
+  html("attr entity no semi", "<a t=\"&copy x\"></a>", "<a t=[~C2~A9 x]>\n! MissingSemicolon 1:7 &copy\n");
+  html("entity huge", "<p>&#99999999999999999999;</p>", "<p>\n  T[~EF~BF~BD]\n! BadNumericEntity 1:4\n");
+  html("entity bare", "<p>&#; &#x; & &1</p>", "<p>\n  T[&#; &#x; & &1]\n");
+  html("entity case", "<p>&Eacute;&eacute;&AMP;</p>", "<p>\n  T[~C3~89~C3~A9&AMP;]\n! UnknownEntity 1:20 &AMP;\n");
+
+  // ---- comments, doctype, instructions, CDATA, other declarations ----
+  html("doctype", "<!DOCTYPE html><!-- hi --><html></html>", "D[html]\nC[ hi ]\n<html>\n");
+  html("doctype lower", "<!doctype  html  ><b></b>", "D[html]\n<b>\n");
+  html("doctype subset", "<!DOCTYPE x [ <!ELEMENT a (b)> ]><a></a>", "D[x [ <!ELEMENT a (b)> ]]\n<a>\n");
+  html("comment inside", "<p>a<!--b-->c</p>", "<p>\n  T[a]\n  C[b]\n  T[c]\n");
+  html("comment dashes", "<p><!-- a -- b --></p>", "<p>\n  C[ a -- b ]\n");
+  html("instruction", "<?php echo 1 ?><p>x</p>", "I[php echo 1 ]\n<p>\n  T[x]\n");
+  html("cdata as text", "<p><![CDATA[a<b]]></p>", "<p>\n  T[a<b]\n");
+  html("declaration", "<!x y><p>a</p>", "C[x y]\n<p>\n  T[a]\n");
+
+  // ---- raw text ----
+  html("script", "<script>if (a<b && c) { x = '</div>'; }</script><p>x</p>",
+       "<script>\n  T[if (a<b && c) { x = '</div>'; }]\n<p>\n  T[x]\n");
+  html("script upper end", "<script>a</SCRIPT ><p>x</p>", "<script>\n  T[a]\n<p>\n  T[x]\n");
+  html("script near end", "<script>a</scripts>b</script>", "<script>\n  T[a</scripts>b]\n");
+  html("style", "<style>a>b{}&amp;</style>", "<style>\n  T[a>b{}&amp;]\n");
+  html("script open", "<script>var x = 1;", "<script>\n  T[var x = 1;]\n! Unclosed 1:19 script\n");
+  html("script empty", "<script></script>", "<script>\n");
+  html("title", "<title>a &amp; <b></title>", "<title>\n  T[a & <b>]\n");
+  html("textarea", "<textarea><p>&lt;</textarea>", "<textarea>\n  T[<p><]\n");
+
+  // ---- end tags ----
+  html("nearest", "<div><b><i>x</b>y</div>", "<div>\n  <b>\n    <i>\n      T[x]\n  T[y]\n! Unclosed 1:13 i\n");
+  html("stray end", "a</b><p>x</p>", "T[a]\n<p>\n  T[x]\n! StrayEndTag 1:2 b\n");
+  html("end at eof", "<div><span>x", "<div>\n  <span>\n    T[x]\n! Unclosed 1:13 span\n! Unclosed 1:13 div\n");
+  html("end same name", "<b><b>x</b>y</b>", "<b>\n  <b>\n    T[x]\n  T[y]\n");
+  html("end tag attrs", "<b>x</b class=q>", "<b>\n  T[x]\n");
+  html("end tag truncated", "<b>x</b", "<b>\n  T[x]\n! Unterminated 1:5 end tag\n");
+  html("multi line", "<div>\n  <b>x</div>", "<div>\n  T[~0A  ]\n  <b>\n    T[x]\n! Unclosed 2:7 b\n");
+
+  // ---- optional end tags, Html mode ----
+  html("p p", "<p>a<p>b", "<p>\n  T[a]\n<p>\n  T[b]\n");
+  html("p div", "<p>a<div>b</div>", "<p>\n  T[a]\n<div>\n  T[b]\n");
+  html("p span stays", "<p>a<span>b</span>", "<p>\n  T[a]\n  <span>\n    T[b]\n");
+  html("p ul", "<p>a<ul><li>b</ul>", "<p>\n  T[a]\n<ul>\n  <li>\n    T[b]\n");
+  html("p in div", "<div><p>a</div>", "<div>\n  <p>\n    T[a]\n");
+  html("li", "<ul><li>x<li>y</ul>", "<ul>\n  <li>\n    T[x]\n  <li>\n    T[y]\n");
+  html("nested list", "<ul><li>a<ul><li>b</ul><li>c</ul>",
+       "<ul>\n  <li>\n    T[a]\n    <ul>\n      <li>\n        T[b]\n  <li>\n    T[c]\n");
+  html("li p li", "<ul><li><p>a<li>b</ul>", "<ul>\n  <li>\n    <p>\n      T[a]\n  <li>\n    T[b]\n");
+  html("dl", "<dl><dt>a<dd>b<dt>c</dl>", "<dl>\n  <dt>\n    T[a]\n  <dd>\n    T[b]\n  <dt>\n    T[c]\n");
+  html("table", "<table><tr><td>1<td>2<tr><td>3</table>",
+       "<table>\n  <tr>\n    <td>\n      T[1]\n    <td>\n      T[2]\n  <tr>\n    <td>\n      T[3]\n");
+  html("table sections", "<table><thead><tr><th>h<tbody><tr><td>d</table>",
+       "<table>\n  <thead>\n    <tr>\n      <th>\n        T[h]\n  <tbody>\n    <tr>\n      <td>\n        T[d]\n");
+  html("td p td", "<table><tr><td><p>a<td>b</table>",
+       "<table>\n  <tr>\n    <td>\n      <p>\n        T[a]\n    <td>\n      T[b]\n");
+  html("head body", "<html><head><title>t</title><body><p>x",
+       "<html>\n  <head>\n    <title>\n      T[t]\n  <body>\n    <p>\n      T[x]\n");
+  html("select", "<select><option>a<option>b<optgroup><option>c</select>",
+       "<select>\n  <option>\n    T[a]\n  <option>\n    T[b]\n  <optgroup>\n    <option>\n      T[c]\n");
+  html("ruby", "<ruby>a<rt>b<rp>c</ruby>", "<ruby>\n  T[a]\n  <rt>\n    T[b]\n  <rp>\n    T[c]\n");
+  html("b not optional", "<b>a<b>b", "<b>\n  T[a]\n  <b>\n    T[b]\n! Unclosed 1:9 b\n! Unclosed 1:9 b\n");
+
+  // ---- stray '<', unterminated, names ----
+  html("stray lt", "<p>a < b</p>", "<p>\n  T[a < b]\n! StrayLessThan 1:6\n");
+  html("lt at eof", "<p>x<", "<p>\n  T[x<]\n! StrayLessThan 1:5\n");
+  html("lt digit", "<p>1<2</p>", "<p>\n  T[1<2]\n! StrayLessThan 1:5\n");
+  html("end tag no name", "<p>a</ b</p>", "<p>\n  T[a</ b]\n! StrayLessThan 1:5\n");
+  html("no root empty", "", "! NoRoot 1:1\n");
+  html("no root text", "just text", "T[just text]\n! NoRoot 1:10\n");
+  html("no root comment", "<!--c-->", "C[c]\n! NoRoot 1:9\n");
+  html("open quote", "<p class=\"a", "<p class=[a]>\n! Unterminated 1:12 attribute value\n! Unterminated 1:12 start tag\n");
+  html("open tag", "<p class=a", "<p class=[a]>\n! Unterminated 1:11 start tag\n");
+  html("open comment", "<p>a<!-- x", "<p>\n  T[a]\n  C[ x]\n! Unterminated 1:5 comment\n");
+  html("open cdata", "<p>a<![CDATA[x", "<p>\n  T[ax]\n! Unterminated 1:5 CDATA section\n");
+  html("open doctype", "<!DOCTYPE html", "D[html]\n! Unterminated 1:1 doctype\n! NoRoot 1:15\n");
+  html("open instruction", "<?php x", "I[php x]\n! Unterminated 1:1 instruction\n! NoRoot 1:8\n");
+  html("bad name char", "<a$b>t</a>", "<a>\n  T[t]\n! BadName 1:3\n");
+  html("bad attr char", "<a \"x\" href=u></a>", "<a x=[] href=[u]>\n! BadName 1:4\n! BadName 1:6\n");
+  html("dup attr", "<a id=1 id=2></a>", "<a id=[1]>\n! DuplicateAttribute 1:9 id\n");
+  html("equals first", "<a =x></a>", "<a x=[]>\n! BadName 1:4\n");
+
+  // ---- Xml ----
+  xml("xml basic", "<?xml version=\"1.0\"?><root a='1'><item/><item>x</item><br></root>",
+      "I[xml version=\"1.0\"]\n<root a=[1]>\n  <item>\n  <item>\n    T[x]\n  <br>\n! Unclosed 1:59 br\n");
+  xml("xml case", "<Root A=\"1\" a=\"2\"><Item/></Root>", "<Root A=[1] a=[2]>\n  <Item>\n");
+  xml("xml cdata", "<r><![CDATA[a<b&amp;]]>c</r>", "<r>\n  T[a<b&amp;c]\n");
+  xml("xml entities", "<r>&lt;&amp;&copy;&#169;</r>", "<r>\n  T[<&&copy;~C2~A9]\n! UnknownEntity 1:13 &copy;\n");
+  xml("xml mismatch", "<a><b></a></b>", "<a>\n  <b>\n! Unclosed 1:7 b\n! StrayEndTag 1:11 b\n");
+  xml("xml space slash", "<a x = \"1\" />", "<a x=[1]>\n");
+  xml("xml misc", "<!DOCTYPE r><!--c--><r/>", "D[r]\nC[c]\n<r>\n");
+  xml("xml no raw text", "<script><i/></script>", "<script>\n  <i>\n");
+  xml("xml no implied", "<p>a<p>b</p></p>", "<p>\n  T[a]\n  <p>\n    T[b]\n");
+  xml("xml no void", "<r><br>x</r>", "<r>\n  <br>\n    T[x]\n! Unclosed 1:9 br\n");
+  xml("xml instruction", "<r><?pi a>b?></r>", "<r>\n  I[pi a>b]\n");
+  xml("xml open instruction", "<r><?pi a", "<r>\n  I[pi a]\n! Unterminated 1:4 instruction\n! Unclosed 1:10 r\n");
+  xml("xml keeps case end", "<A></a>", "<A>\n! StrayEndTag 1:4 a\n! Unclosed 1:8 A\n");
+  xml("xml colon name", "<a:b c:d=\"1\"/>", "<a:b c:d=[1]>\n");
+
+  done()
+}

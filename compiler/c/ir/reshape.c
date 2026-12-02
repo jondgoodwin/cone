@@ -1125,6 +1125,11 @@ static int reshapeDeathChanges(ShapeDeath *death, ReshapeDying *d) {
 static int reshapeDeathAsk(ShapeDeath *death, void *vd) {
     ReshapeDying *d = (ReshapeDying *)vd;
     FnDclNode *fn = death->final;
+    // An arena's death before the types it may hold are all known: the walk is made again
+    if (death->kind == DeathUnsettled) {
+        ++shapeUnsettled;
+        return 0;
+    }
     if (!d->hook && reshapeDeathChanges(death, d)) {
         d->verdict->why = ReshapeDeath;
         d->verdict->callee = fn;
@@ -1147,6 +1152,17 @@ int reshapeDeath(INode *type, INode *cont, INode *owner, int local, int globalvi
     verdict->why = ReshapeNot;
     verdict->callee = NULL;
     RcAskWith(owner, shapeEachDeath(type, reshapeDeathAsk, &dying))
+}
+
+int reshapeDeathOne(ShapeDeath *death, INode *cont, INode *owner, int local, int globalview, ReshapeVerdict *verdict) {
+    ReshapeDying dying = { cont, owner, local, globalview, 0, verdict };
+    verdict->why = ReshapeNot;
+    verdict->callee = NULL;
+    return reshapeDeathAsk(death, &dying);
+}
+
+int reshapeDeathOwn(ShapeDeath *death) {
+    return death->kind == DeathFinal && (!siVisible(death->final) || shapeParamReshapes(death->final, 0));
 }
 
 int reshapeHook(INode *reftype, int copy, INode *cont, int globalview, ReshapeVerdict *verdict) {

@@ -154,6 +154,10 @@ pub struct OpCore {
   jn: usize = 0usize;
   jcode: u32 = 0u32;
   jfd: i32 = 0i32;                       // Linux: a file job's own duplicate of its descriptor, or -1
+  // A job answered by its pool thread itself (pool.cone, A JOB ANSWERED DIRECTLY): 'jdirect' is set
+  // by startDirect; 'jfin' is its arbitration word, (generation << 3) | a state (pool.cone)
+  jdirect: bool = false;
+  jfin: Atomic[u64];
 
   // Its id: the record's index and generation, which moves on when it is
   // dissolved (and when an early answer goes). For one who holds the record:
@@ -743,7 +747,7 @@ pub struct OpPool[A: Sendable] is Move, Sendable {
     var fresh = OpRec[A](OpCore(index: index, gen: gen, home: home, state: stTaken,
       handle: Handle.none(), deadline: forever(), work: &noWork, timer: TimerId.none(),
       newHandle: Handle.none(), jstate: Atomic[u32].of(jobHome), jasked: Atomic[u32].of(0u32),
-      jfd: 0i32 - 1i32), ask);
+      jfin: Atomic[u64].of(0u64), jfd: 0i32 - 1i32), ask);
     // Whole but for the generation word: a stale-id cancel may be loading it
     // from the Loop's thread, or a group's old watch from any thread
     // ('holdsOp'), so 'gen' and 'state' are never written plainly here; the

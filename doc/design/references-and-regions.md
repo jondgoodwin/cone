@@ -539,7 +539,12 @@ represented; this section is what they must add up to.
   finalizers read (two lifetimes, handle and insides, 7 Nov; only a finalizer
   reads at the arena's death, 6 Nov). `Arena`'s type carries no lifetime and an
   `Arena` can move, so moving one breaks the invariant (Bug 76). Which of the two
-  ways above closes it is open, and Jon's.
+  ways above closes it is open, and Jon's. An arena's death also *writes*: each
+  `final` it runs may reshape a collection a view is held into. The compiler asks it
+  of every type the program allocates into any arena (the reshape rule as written,
+  applied to what the death really runs; a record kept program-wide, which can only
+  refuse more); `phases/flow.md` says how. A type a separately compiled package
+  allocates into the program's arena is not in that record yet.
 - **Elision is one explicit name, then the normal rules.** An elided signature
   means exactly what it would mean with one explicit lifetime name, otherwise
   unused, written on every unannotated borrow (Jon 11 Nov: the elided form is

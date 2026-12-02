@@ -47,6 +47,7 @@ import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpResponder
 const eight = 8388608usize;
 const piece = 16384usize;
 const slowBytes = 33554432usize;
+const floodBytes = 67108864usize;    // what /flood would yield if its reader never left
 const bound = 6291456u64;            // what may be lent while a reader sleeps: far under the 32 MiB coming
 
 // ---- what the server's side saw
@@ -376,6 +377,9 @@ actor App is HttpResponder {
     if path.view() == "/export" {
       return HttpResponse.stream(plain(200u16), Uni(made(Told(), eight, piece)));
     }
+    if path.view() == "/flood" {
+      return HttpResponse.stream(plain(200u16), Uni(made(Told(), floodBytes, piece)));
+    }
     if path.view() == "/async" {
       return HttpResponse.stream(plain(200u16), Uni(fetched(Told(), source, eight, piece)));
     }
@@ -647,6 +651,40 @@ actor Rows {
     true
   }
 
+  // A generator that awaits nothing, 64 MiB of it, its reader gone after two pieces (row 1134): the connection sees the
+  // departure within a write or two, so the walk is dropped long before the end. (Over HTTP/1.1 and HTTP/2 alike)
+  async fn flood(self, what: String) bool {
+    let before = closed.load();
+    let yieldedBefore = yielded.load();
+    var got = 0u32;
+    {
+      let u = urlOf(secure, port, "/flood");
+      let r = await c.streamIn(Request.get(u.view()), IoLimits.until(Instant.now() + Duration.fromSeconds(30i64)));
+      match r {
+        case var Ok(bs) {
+          while got < 2u32 {
+            let step = await bs.body.next(None[IoBuf]);
+            match step {
+              case var Some(item) {
+                match item {
+                  case is Ok {got = got + 1u32;}
+                  case is Err {break;}
+                }
+              }
+              case is None {break;}
+            }
+          }
+        }
+        case let Err(e) {}
+      }
+    }
+    let told = reaches(&closed, before + 1u64);
+    let walked = yielded.load() - yieldedBefore;
+    count("bytes the generator yielded before it was dropped", walked);
+    line(what.view(), got == 2u32 && told && walked < u64.from(floodBytes) / 2u64);
+    true
+  }
+
   async fn slow(self) bool {
     let before = yielded.load();
     let base = lent();
@@ -868,6 +906,7 @@ actor Rows {
     let o = await self.proxied();
     let p = await self.leave(String.from("  a proxy, the client leaving: the back end told"),
       String.from("/proxyfeed"), secure);
+    let r = await self.flood(String.from("  64 MiB from a generator that awaits nothing, the client leaving: dropped before half"));
     if secure {let q = await self.many();}
     done.send(1u64);
   }

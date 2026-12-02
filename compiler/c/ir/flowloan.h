@@ -514,6 +514,11 @@ int loanShapeDisjoint(uint32_t loan, Place *pl);
 // (an argument that is a sibling field)
 int loanShapeDisjointAt(uint32_t loan, PathSet *set, INode *site);
 void loanShapeNow(INode *call, uint32_t loan, int why, Name *callee);
+// A dying variable's own place is borrowed by a set entry it holds (a value borrowing what it owns),
+// and the order its parts die in makes the borrow's reader run after what reshapes the place:
+// refused (flowpath.c, pwSelfBorrowDeath)
+int loanOwnPlace(uint32_t entry, uint32_t var);
+void loanSelfDeath(INode *site, uint32_t entry, Name *reshaper, Name *reader);
 void loanShapePend(INode *call, uint32_t loan, int why, Name *callee);
 
 // Loans in flight: what the walked operands of a call or literal carry, until

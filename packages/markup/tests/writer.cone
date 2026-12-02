@@ -1,0 +1,411 @@
+mod writer;
+
+// The writer: every escaping case closed (text '<' '>' '&'; attribute '"' '<' '>' '&'), names and
+// out-of-order calls refused, and an injection test: thousands of strings built from the pieces an
+// attack is made of are written as text, attribute value and comment, and each output, read back by
+// the reader, must give exactly the string written and no element or attribute the writer did not open.
+// The mutants that this test must catch (one escape skipped at a time) are in the lane's report.
+
+import testing use *;
+import collections use *;
+import markup use *;
+
+fn res(r: Result[String, MarkupError]) String {
+  match r {
+    case let Ok(s) { s.clone() }
+    case let Err(e) {
+      var o = String.from("ERR ");
+      o.append(e.reason.view());
+      o
+    }
+  }
+}
+
+fn isErr(r: Result[String, MarkupError]) bool {
+  match r {
+    case let Ok(s) { false }
+    case let Err(e) { true }
+  }
+}
+
+fn repeat(out: &mut String, s: &str, n: usize) {
+  var i = 0usize;
+  while i < n { out.append(s); i = i + 1usize; }
+}
+
+// pre + one byte + post
+fn withByte(pre: &str, b: u8, post: &str) String {
+  var s = String.from(pre);
+  s.appendByte(b);
+  s.append(post);
+  s
+}
+
+// The element has no first child, or it is text
+fn firstIsText(p: &MarkupElement) bool {
+  match p.at(0usize) {
+    case let Some(n) { n.isText() }
+    case is None { true }
+  }
+}
+
+// -------- the injection test --------
+
+fn modeOf(xml: bool) MarkupMode {
+  if xml { MarkupMode.Xml } else { MarkupMode.Html }
+}
+
+// s written as the text of a p, read back: one element, one text equal to s, nothing else
+fn textHolds(s: &str, xml: bool) bool {
+  var w = MarkupWriter(modeOf(xml));
+  w.open("p");
+  w.text(s);
+  w.close();
+  match w.finish() {
+    case let Err(e) { false }
+    case let Ok(written) {
+      var o = MarkupOptions.standard();
+      o.mode = modeOf(xml);
+      match parseMarkupWith(written.view(), &o) {
+        case let Err(e) { false }
+        case let Ok(doc) {
+          if doc.nodes.len() != 1usize || doc.hasNotes() { return false; }
+          match doc.root() {
+            case is None { false }
+            case let Some(p) {
+              p.name.view() == "p" && p.attrs.len() == 0usize && p.len() <= 1usize && p.text().view() == s
+                && firstIsText(p)
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+// s written as the value of the only attribute of an a, read back
+fn attrHolds(s: &str, xml: bool) bool {
+  var w = MarkupWriter(modeOf(xml));
+  w.open("a");
+  w.attr("t", s);
+  w.close();
+  match w.finish() {
+    case let Err(e) { false }
+    case let Ok(written) {
+      var o = MarkupOptions.standard();
+      o.mode = modeOf(xml);
+      match parseMarkupWith(written.view(), &o) {
+        case let Err(e) { false }
+        case let Ok(doc) {
+          if doc.nodes.len() != 1usize || doc.hasNotes() { return false; }
+          match doc.root() {
+            case is None { false }
+            case let Some(a) {
+              if a.attrs.len() != 1usize || a.len() != 0usize { return false; }
+              match a.attr("t") {
+                case let Some(v) { v == s }
+                case is None { false }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+// s written as a comment: refused, or read back as one comment equal to s
+fn commentHolds(s: &str) bool {
+  var w = MarkupWriter(MarkupMode.Html);
+  w.comment(s);
+  match w.finish() {
+    case let Err(e) { true }
+    case let Ok(written) {
+      match parseMarkup(written.view()) {
+        case let Err(e) { false }
+        case let Ok(doc) {
+          if doc.nodes.len() != 1usize { return false; }
+          match &doc.nodes[0usize] {
+            case let Comment(c) { c.view() == s }
+            else { false }
+          }
+        }
+      }
+    }
+  }
+}
+
+// All of one test's contexts for s; the first that fails is kept in 'bad'
+fn tryAll(s: &str, bad: &mut String) {
+  if bad.len() > 0usize { return; }
+  var why = "";
+  if !textHolds(s, false) { why = "html text"; }
+  else if !textHolds(s, true) { why = "xml text"; }
+  else if !attrHolds(s, false) { why = "html attribute"; }
+  else if !attrHolds(s, true) { why = "xml attribute"; }
+  else if !commentHolds(s) { why = "comment"; }
+  if why.len > 0usize {
+    bad.append(why);
+    bad.append(": ");
+    bad.append(s);
+  }
+}
+
+fn injection() {
+  var pieces = List[String]();
+  pieces.push(String.from("<")); pieces.push(String.from(">")); pieces.push(String.from("&"));
+  pieces.push(String.from("\"")); pieces.push(String.from("'")); pieces.push(String.from("/"));
+  pieces.push(String.from("!")); pieces.push(String.from("?")); pieces.push(String.from("--"));
+  pieces.push(String.from("]")); pieces.push(String.from("javascript:")); pieces.push(String.from("lt;"));
+  pieces.push(String.from("#x3C;")); pieces.push(String.from("<script>")); pieces.push(String.from(" "));
+  pieces.push(String.from("a"));
+  let n = pieces.len();
+  var bad = String();
+  var tried = 0usize;
+  var len = 0usize;
+  while len <= 3usize {
+    var total = 1usize;
+    var k = 0usize;
+    while k < len { total = total * n; k = k + 1usize; }
+    var code = 0usize;
+    while code < total {
+      var s = String();
+      var rest = code;
+      k = 0usize;
+      while k < len {
+        s.append(pieces[rest % n].view());
+        rest = rest / n;
+        k = k + 1usize;
+      }
+      tryAll(s.view(), &mut bad);
+      tried = tried + 1usize;
+      code = code + 1usize;
+    }
+    len = len + 1usize;
+  }
+  // every prefix of a script element
+  let script = "<script>alert(1)</script>";
+  let sb: &Array[u8] = script;
+  var cut = 0usize;
+  while cut <= sb.len {
+    var p = String();
+    var i = 0usize;
+    while i < cut { p.appendByte(sb[i]); i = i + 1usize; }
+    tryAll(p.view(), &mut bad);
+    tried = tried + 1usize;
+    cut = cut + 1usize;
+  }
+  expectUInt(u64.from(tried), 4369u64 + 26u64, "injection strings tried");
+  expectStr(bad.view(), "", "injection: the first string that came back different");
+}
+
+fn main() i32 {
+  // ---- text: '<' '>' '&' escaped, the rest as it is ----
+  {
+    var w = MarkupWriter(MarkupMode.Html);
+    w.open("p");
+    w.text("a<b>c&d \"q\" 'r' \t\n");
+    w.close();
+    expectStr(res(w.finish()).view(), "<p>a&lt;b&gt;c&amp;d \"q\" 'r' \t\n</p>", "text");
+  }
+  {
+    var w = MarkupWriter(MarkupMode.Html);
+    w.text("&lt; <script>alert(1)</script>");
+    expectStr(res(w.finish()).view(), "&amp;lt; &lt;script&gt;alert(1)&lt;/script&gt;", "text injection");
+  }
+  // ---- attributes: always double quoted; '&' '"' '<' '>' escaped ----
+  {
+    var w = MarkupWriter(MarkupMode.Html);
+    w.open("a");
+    w.attr("href", "x\" onclick=\"y");
+    w.attr("title", "a&b<c>d'e\nf");
+    w.attr("hidden", "");
+    w.text("t");
+    w.close();
+    expectStr(res(w.finish()).view(), "<a href=\"x&quot; onclick=&quot;y\" title=\"a&amp;b&lt;c&gt;d'e\nf\" hidden=\"\">t</a>", "attrs");
+  }
+  {
+    // a javascript: URL is a plain attribute value to the writer, as the package doc says
+    var w = MarkupWriter(MarkupMode.Html);
+    w.open("a");
+    w.attr("href", "javascript:alert(1)");
+    w.close();
+    expectStr(res(w.finish()).view(), "<a href=\"javascript:alert(1)\"></a>", "javascript url");
+  }
+  // ---- Html and Xml: void, empty, nesting, doctype, declaration, element ----
+  {
+    var w = MarkupWriter(MarkupMode.Html);
+    w.doctype();
+    w.open("div");
+    w.open("br"); w.close();
+    w.open("IMG"); w.attr("src", "x.png"); w.close();
+    w.open("p"); w.close();
+    w.element("b", "1<2");
+    w.comment(" note ");
+    w.close();
+    expectStr(res(w.finish()).view(), "<!DOCTYPE html><div><br><IMG src=\"x.png\"><p></p><b>1&lt;2</b><!-- note --></div>", "html page");
+  }
+  {
+    var w = MarkupWriter(MarkupMode.Xml);
+    w.xmlDeclaration();
+    w.open("r");
+    w.open("br"); w.close();
+    w.open("e"); w.attr("a", "1"); w.close();
+    w.element("t", "x&y");
+    w.open("x"); w.text("z"); w.close();
+    w.close();
+    expectStr(res(w.finish()).view(), "<?xml version=\"1.0\" encoding=\"UTF-8\"?><r><br/><e a=\"1\"/><t>x&amp;y</t><x>z</x></r>", "xml page");
+  }
+  {
+    var w = MarkupWriter(MarkupMode.Auto);
+    w.open("br"); w.close();
+    expectStr(res(w.finish()).view(), "<br>", "auto writes html");
+  }
+  // ---- unescaped: the one raw call ----
+  {
+    var w = MarkupWriter(MarkupMode.Html);
+    w.open("div");
+    w.unescaped("<b>bold</b> &amp; ");
+    w.text("<b>");
+    w.close();
+    expectStr(res(w.finish()).view(), "<div><b>bold</b> &amp; &lt;b&gt;</div>", "unescaped");
+  }
+  // ---- script and style: verbatim, text only, never their end tag ----
+  {
+    var w = MarkupWriter(MarkupMode.Html);
+    w.open("script");
+    w.attr("type", "a\"b");
+    w.text("if (a < b && c) { x = \"</p>\"; }");
+    w.close();
+    expectStr(res(w.finish()).view(), "<script type=\"a&quot;b\">if (a < b && c) { x = \"</p>\"; }</script>", "script verbatim");
+  }
+  {
+    var w = MarkupWriter(MarkupMode.Xml);
+    w.open("script");
+    w.text("a<b");
+    w.close();
+    expectStr(res(w.finish()).view(), "<script>a&lt;b</script>", "xml script is an ordinary element");
+  }
+  { var w = MarkupWriter(MarkupMode.Html); w.open("script"); w.text("x</script>y"); expect(isErr(w.finish()), "script end tag"); }
+  { var w = MarkupWriter(MarkupMode.Html); w.open("SCRIPT"); w.text("x</ScRiPt >y"); expect(isErr(w.finish()), "script end tag case"); }
+  { var w = MarkupWriter(MarkupMode.Html); w.open("style"); w.text("x</style"); expect(isErr(w.finish()), "style end tag"); }
+  { var w = MarkupWriter(MarkupMode.Html); w.open("script"); w.element("b", "x"); expect(isErr(w.finish()), "script child"); }
+  { var w = MarkupWriter(MarkupMode.Html); w.open("script"); w.comment("x"); expect(isErr(w.finish()), "script comment"); }
+  // ---- names: nothing that is not a name gets in ----
+  { var w = MarkupWriter(MarkupMode.Html); w.open("a onclick=x"); expect(isErr(w.finish()), "name space"); }
+  { var w = MarkupWriter(MarkupMode.Html); w.open("a>"); expect(isErr(w.finish()), "name gt"); }
+  { var w = MarkupWriter(MarkupMode.Html); w.open("a/"); expect(isErr(w.finish()), "name slash"); }
+  { var w = MarkupWriter(MarkupMode.Html); w.open(""); expect(isErr(w.finish()), "name empty"); }
+  { var w = MarkupWriter(MarkupMode.Html); w.open("1a"); expect(isErr(w.finish()), "name digit first"); }
+  { var w = MarkupWriter(MarkupMode.Html); w.open("a"); w.attr("b\"c", "x"); expect(isErr(w.finish()), "attr name quote"); }
+  { var w = MarkupWriter(MarkupMode.Html); w.open("a"); w.attr("b=c", "x"); expect(isErr(w.finish()), "attr name equals"); }
+  { var w = MarkupWriter(MarkupMode.Html); w.open("a"); w.attr("", "x"); expect(isErr(w.finish()), "attr name empty"); }
+  { var w = MarkupWriter(MarkupMode.Html); w.open("a"); w.attr("b>", "x"); expect(isErr(w.finish()), "attr name gt"); }
+  {
+    var w = MarkupWriter(MarkupMode.Xml);
+    w.open("svg:rect"); w.attr("xlink:href", "u"); w.attr("data-x.y_z", "1"); w.close();
+    expectStr(res(w.finish()).view(), "<svg:rect xlink:href=\"u\" data-x.y_z=\"1\"/>", "good names");
+  }
+  // ---- comments ----
+  { var w = MarkupWriter(MarkupMode.Html); w.comment("a--b"); expect(isErr(w.finish()), "comment dashes"); }
+  { var w = MarkupWriter(MarkupMode.Html); w.comment("a-"); expect(isErr(w.finish()), "comment ends dash"); }
+  { var w = MarkupWriter(MarkupMode.Html); w.comment("-a"); expect(isErr(w.finish()), "comment starts dash"); }
+  { var w = MarkupWriter(MarkupMode.Html); w.comment(">a"); expect(isErr(w.finish()), "comment starts gt"); }
+  { var w = MarkupWriter(MarkupMode.Html); w.comment("a-->b"); expect(isErr(w.finish()), "comment end"); }
+  {
+    var w = MarkupWriter(MarkupMode.Html);
+    w.comment("");
+    w.comment("a - b > c");
+    expectStr(res(w.finish()).view(), "<!----><!--a - b > c-->", "comments ok");
+  }
+  // ---- control characters ----
+  { var w = MarkupWriter(MarkupMode.Html); w.text(withByte("a", 1u8, "b").view()); expect(isErr(w.finish()), "control in text"); }
+  { var w = MarkupWriter(MarkupMode.Html); w.open("a"); w.attr("b", withByte("x", 0u8, "").view()); expect(isErr(w.finish()), "control in value"); }
+  { var w = MarkupWriter(MarkupMode.Html); w.comment(withByte("a", 31u8, "b").view()); expect(isErr(w.finish()), "control in comment"); }
+  { var w = MarkupWriter(MarkupMode.Html); w.text(withByte("a", 127u8, "b").view()); expect(!isErr(w.finish()), "DEL is allowed"); }
+  // ---- calls out of order, and what is left open ----
+  { var w = MarkupWriter(MarkupMode.Html); w.open("br"); w.text("x"); expect(isErr(w.finish()), "void content"); }
+  { var w = MarkupWriter(MarkupMode.Html); w.open("br"); w.open("b"); expect(isErr(w.finish()), "void child"); }
+  { var w = MarkupWriter(MarkupMode.Html); w.close(); expect(isErr(w.finish()), "close with nothing open"); }
+  { var w = MarkupWriter(MarkupMode.Html); w.open("p"); expect(isErr(w.finish()), "unclosed at finish"); }
+  { var w = MarkupWriter(MarkupMode.Html); w.attr("a", "b"); expect(isErr(w.finish()), "attr with nothing open"); }
+  { var w = MarkupWriter(MarkupMode.Html); w.open("p"); w.text("x"); w.attr("a", "b"); expect(isErr(w.finish()), "attr after text"); }
+  { var w = MarkupWriter(MarkupMode.Html); w.doctype(); w.doctype(); expect(isErr(w.finish()), "second doctype"); }
+  { var w = MarkupWriter(MarkupMode.Html); w.open("p"); w.doctype(); expect(isErr(w.finish()), "doctype inside"); }
+  { var w = MarkupWriter(MarkupMode.Xml); w.doctype(); expect(isErr(w.finish()), "doctype in xml"); }
+  { var w = MarkupWriter(MarkupMode.Html); w.xmlDeclaration(); expect(isErr(w.finish()), "declaration in html"); }
+  { var w = MarkupWriter(MarkupMode.Xml); w.text("x"); w.xmlDeclaration(); expect(isErr(w.finish()), "declaration not first"); }
+  {
+    // the first failure is the one answered, and nothing more is written after it
+    var w = MarkupWriter(MarkupMode.Html);
+    w.open("p onclick=x");
+    w.text("later");
+    w.close();
+    match w.finish() {
+      case let Ok(s) { expect(false, "failure kept"); }
+      case let Err(e) {
+        expect(e.reason.view().len > 0usize, "failure reason");
+        expectUInt(u64.from(e.line), 0u64, "write failure has line 0");
+      }
+    }
+  }
+  // ---- a tree ----
+  {
+    var root = MarkupElement.make("ul");
+    root.setAttr("class", "a\"b");
+    var li = MarkupElement.make("li");
+    li.addText("1 < 2 & ");
+    li.add(MarkupNode.fromComment("c"));
+    root.add(MarkupNode.fromElement(li));
+    root.add(MarkupNode.fromElement(MarkupElement.make("li")));
+    let node = MarkupNode.fromElement(root);
+    expectStr(res(writeMarkupNode(&node, MarkupMode.Html)).view(),
+              "<ul class=\"a&quot;b\"><li>1 &lt; 2 &amp; <!--c--></li><li></li></ul>", "tree html");
+    expectStr(res(writeMarkupNode(&node, MarkupMode.Xml)).view(),
+              "<ul class=\"a&quot;b\"><li>1 &lt; 2 &amp; <!--c--></li><li/></ul>", "tree xml");
+    var w = MarkupWriter(MarkupMode.Html);
+    w.open("body");
+    w.node(&node);
+    w.node(&MarkupNode.fromText("<x>"));
+    w.close();
+    expectStr(res(w.finish()).view(),
+              "<body><ul class=\"a&quot;b\"><li>1 &lt; 2 &amp; <!--c--></li><li></li></ul>&lt;x&gt;</body>", "node in writer");
+  }
+  {
+    var bad = MarkupElement.make("a b");
+    let node = MarkupNode.fromElement(bad);
+    expect(isErr(writeMarkupNode(&node, MarkupMode.Html)), "tree with a bad name");
+    var el = MarkupElement.make("p");
+    el.setAttr("x y", "1");
+    expect(isErr(writeMarkupNode(&MarkupNode.fromElement(el), MarkupMode.Html)), "tree with a bad attribute name");
+  }
+  // ---- a document read, then written ----
+  match parseMarkup("<!DOCTYPE html><html><body><p class=a>x &amp; y<br></p><?pi z?></body></html>") {
+    case let Ok(doc) {
+      expectStr(res(writeMarkup(&doc, MarkupMode.Html)).view(),
+                "<!DOCTYPE html><html><body><p class=\"a\">x &amp; y<br></p><?pi z?></body></html>", "doc");
+    }
+    case let Err(e) { expect(false, "doc read"); }
+  }
+  // ---- a tree as deep as the reader allows is written without recursion ----
+  {
+    var deep = String();
+    repeat(&mut deep, "<a>", 20000usize);
+    deep.append("x");
+    var o = MarkupOptions.standard();
+    o.mode = MarkupMode.Html;
+    o.maxDepth = 100000usize;
+    match parseMarkupWith(deep.view(), &o) {
+      case let Ok(doc) {
+        var want = String();
+        repeat(&mut want, "<a>", 20000usize);
+        want.append("x");
+        repeat(&mut want, "</a>", 20000usize);
+        expectStr(res(writeMarkup(&doc, MarkupMode.Html)).view(), want.view(), "deep tree written");
+      }
+      case let Err(e) { expect(false, "deep read"); }
+    }
+  }
+  injection();
+  done()
+}
