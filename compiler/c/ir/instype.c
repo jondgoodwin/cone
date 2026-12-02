@@ -117,7 +117,21 @@ INode *iNsTypeFindFnField(INsTypeNode *type, Name *name) {
     // where their 'where' waited on an argument's layout
     if (type->tag == StructTag && ((StructNode*)type)->latewhere)
         genericLateWhereNow((StructNode*)type);
-    return namespaceFind(&type->namespace, name);
+    INode *found = namespaceFind(&type->namespace, name);
+    // What finds a method by name reads its signature, and a generic method of an
+    // instance copied without one (fnbody.h, fnSigFill) would answer "none" to a
+    // guard on a NULL 'vtype'. So a method found is filled; a field has none to
+    if (found && found->tag == FnDclTag)
+        fnSigDemand((FnDclNode*)found);
+    else if (found && found->tag == FnOverloadDclTag) {
+        INode **cp;
+        uint32_t cnt;
+        for (nodesFor(((FnOverloadDclNode*)found)->overloads, cnt, cp)) {
+            if ((*cp)->tag == FnDclTag)
+                fnSigDemand((FnDclNode*)*cp);
+        }
+    }
+    return found;
 }
 
 // Point 'candidatesp' at the ordered method candidates a namespace binding declares,

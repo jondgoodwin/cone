@@ -322,8 +322,10 @@ void fnDclNameRes(NameResState *nstate, FnDclNode *fndclnode) {
 }
 
 // Does this signature's first parameter, 'self', take '&new'?
+// (A generic method of an instance that has no signature yet takes it from its template's:
+// no type argument changes the permission 'self' is taken with, fnSigPeek)
 static int fnDclHasNewSelf(FnDclNode *fn) {
-    FnSigNode *sig = (FnSigNode*)fn->vtype;
+    FnSigNode *sig = (FnSigNode*)fnSigPeek(fn)->vtype;
     if (sig == NULL || sig->tag != FnSigTag || sig->parms->used == 0)
         return 0;
     VarDclNode *self = (VarDclNode*)nodesGet(sig->parms, 0);

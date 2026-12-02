@@ -944,6 +944,7 @@ static FnDclNode *genericMatchMethodArity(INode *binding, uint32_t wanted) {
     FnDclNode *found = NULL;
     while (cnt--) {
         FnDclNode *cand = (FnDclNode*)*candp++;
+        fnSigDemand(cand);
         if (cand->vtype == NULL || ((FnSigNode*)itypeGetTypeDcl(cand->vtype))->parms->used != wanted)
             continue;
         if (found)
