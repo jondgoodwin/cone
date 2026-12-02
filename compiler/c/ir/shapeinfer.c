@@ -1937,8 +1937,13 @@ void shapeArenaNote(FnDclNode *fn) {
         siArenaTypes[siArenaUsed++] = t;
         if (siArenaClosed) {
             ++shapeArenaLate;
-            if (getenv("CONE_ARENA_LATE"))
-                fprintf(stderr, "arena-late: %s\n", fn->namesym ? (const char *)&fn->namesym->namestr : "?");
+            if (getenv("CONE_ARENA_LATE")) {  // TEMP: append to the file the variable names
+                FILE *lf = fopen(getenv("CONE_ARENA_LATE"), "a");
+                if (lf) {
+                    fprintf(lf, "arena-late: %s\n", fn->namesym ? (const char *)&fn->namesym->namestr : "?");
+                    fclose(lf);
+                }
+            }
         }
     }
 }
