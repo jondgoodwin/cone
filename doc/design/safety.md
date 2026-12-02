@@ -107,7 +107,9 @@ one: the operations it gates, raw pointer access, calls to unvouched `extern`
 functions and the intrinsics the registry marks "needs trust" (`finalize`, the
 slice constructors, `readRaw`, `writeRaw`, `moveRaw`, `moveRawInto`, the atomic
 operations, `safe-intrinsics.html`), compile with or without it.
-`@needstrust` and `is trust Sendable` are not built.
+`@needstrust` (a function marked so is a site at each call or taking as a value
+outside `trust`; its own body is not trusted) and `is trust` (it vouches for the
+whole `is` list of a struct) are built, and only reported, not refused.
 
 **Spellings.** `trust` before an expression takes one operand with its suffixes
 and `as` chain, not binary operators, so `trust *p = v` covers the write and not
@@ -145,10 +147,13 @@ method's receiver, is the `deref`), `intrinsic` (a call of an intrinsic the
 registry marks `trust`), `extern` (a call of an unvouched extern function,
 taking one's address, or reading or writing an unvouched extern global),
 `reinterpret` (a written `as` that keeps the bits and is no coercion) and
-`reinterpret-text` (one making a `&str` from another reference). A `sendable`
-line (a struct declaring `is Sendable` that holds a raw pointer, directly or
-through a field; a generic struct is read from its declaration) is
-information, not a site. Making, storing, passing and comparing a pointer, its
+`reinterpret-text` (one making a `&str` from another reference), `needstrust`
+(a call or a taking as a value of a `@needstrust` function) and `promise` (a
+struct's `is Sendable` or `is Shareable` that its own fields would not give it:
+a field that binds it to its thread, a raw pointer in a generic template, or a
+field that is not Shareable; neither a generic's instance nor a struct under
+`trust` or declared `is trust` is listed). A `provable` line (a declaration the
+fields do give it) is information, not a site. Making, storing, passing and comparing a pointer, its
 arithmetic and casts between pointer types are not sites; the report counts
 them by file. A closure's site names the function the closure is written in. A
 generic's body is read from its instances and each site is kept once, so a

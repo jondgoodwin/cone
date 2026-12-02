@@ -27,6 +27,7 @@ StructNode *newStructNode(Name *namesym) {
     snode->traits = NULL;
     snode->siblings = NULL;
     snode->condis = NULL;
+    snode->vouchedis = 0;
     snode->stepnext = 0;
     snode->lifecycle = NULL;
     snode->vtable = NULL;

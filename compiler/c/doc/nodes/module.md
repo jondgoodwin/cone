@@ -2155,6 +2155,16 @@ count as `init` setting it (the target of an assignment is not a read, and only
 `init`'s flow records a set), so a helper that sets a global and then reads it,
 called before `init` sets it, is refused.
 
+**`trust`'s declarations, as `--report-trust` reads them** (`ir/trustreport.c`).
+`@needstrust` sets `FnDclNode.needstrust` (`parseFn`); a call or a taking as a value
+of such a function is a `needstrust` site (`walkCall`, `walkName`), and its own body
+is not trusted. `is trust` sets `StructNode.vouchedis`. `reportPromises` lists a
+struct's `is Sendable` or `is Shareable` as a `promise` site where
+`itypeFieldsThreadBound` or `itypeFieldsNotShareable` (a struct's own fields and enum
+variants, not its own declaration) say the type would not have it unasked, and
+as `provable` information where they say it would; it skips generic instances,
+`trust`-covered structs and `is trust`.
+
 **Setups: a `let` global given a value written where it is declared** (rule 4;
 `modAddSetup`, `modSetupOrder`, `modSetupBuild`). `varDclTypeCheck` type checks a
 global's value as always, in the module's own context, and where `litFoldConst`
