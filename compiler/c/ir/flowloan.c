@@ -42,6 +42,9 @@ typedef struct {
     INode *shapeowner;  // then, the struct that holds that value as one of its fields, where the borrow was taken
                         // through that field ('x.label.view()': x's struct), else NULL (loanShapeOwnerSet)
     uint8_t shapeownerval;  // and the value sits in that struct (or its list's block), not behind a reference the field holds
+    INode **shapedirect;    // a view into a collection held by value, deeper than the lent struct: the collection and each
+                            // struct that holds it by value strictly between (the first is the collection), NULL-ended; only
+                            // a reference or pointer at one of them reaches it (loanShapeDirectSet), else NULL
     uint32_t source;    // a reference narrowed into an enum's variant, read from a hidden variable that holds one
                         // borrow: that borrow's loan, which says where the enum is (loanShapeSource), else 0
     uint8_t uniq;       // a 'mut' borrow of a place reached as 'uni', held as an alias loan: others (the source by
@@ -327,6 +330,7 @@ static uint32_t loanMakeKeyed(INode *site, Place *pl, INode *perm, uint32_t key)
     loan->shapecont = NULL;
     loan->shapeowner = NULL;
     loan->shapeownerval = 0;
+    loan->shapedirect = NULL;
     loan->source = 0;
     loan->aliasby = 0;
     loan->uniq = loan->kind == LoanAlias && !pl->shared;
@@ -412,6 +416,7 @@ static uint32_t loanClone(INode *site, uint32_t base) {
     loan->shapecont = NULL;
     loan->shapeowner = NULL;
     loan->shapeownerval = 0;
+    loan->shapedirect = NULL;
     loan->source = 0;
     loan->uniq = 0;
     loan->clone = 1;
@@ -520,6 +525,7 @@ uint32_t loanCaller(uint32_t var, uint32_t part) {
     loan->shapecont = NULL;
     loan->shapeowner = NULL;
     loan->shapeownerval = 0;
+    loan->shapedirect = NULL;
     loan->source = 0;
     loan->aliasby = 0;
     loan->uniq = 0;
@@ -3418,6 +3424,14 @@ int loanShapeOwnerByValue(uint32_t loan) {
 
 INode *loanShapeOwner(uint32_t loan) {
     return loans[loan].shapeowner;
+}
+
+void loanShapeDirectSet(uint32_t loan, INode **set) {
+    loans[loan].shapedirect = set;
+}
+
+INode **loanShapeDirect(uint32_t loan) {
+    return loans[loan].shapedirect;
 }
 
 int loanShapeInFlight(uint32_t loan) {

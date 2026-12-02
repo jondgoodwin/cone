@@ -184,6 +184,12 @@ int reshapeCallWritesGlobal(FnCallNode *call, INode *cont);
 // 'local' says the borrow points into locals ('mine')
 int reshapeDeath(INode *type, INode *cont, INode *owner, int local, int globalview, ReshapeVerdict *verdict);
 int reshapeHook(INode *reftype, int copy, INode *cont, int globalview, ReshapeVerdict *verdict);
+// A loan that carries a direct set (loanShapeDirect: the collection and the structs holding it by value
+// between the lent struct and it) is asked of references and pointers at those alone: the caller hands
+// the set here just before reshapeCall, reshapeDeath or reshapeHook, which takes it for that one ask.
+// reshapeDirectIntern keeps one copy of each set, 'n' types long, so its address is its identity
+INode **reshapeDirectIntern(INode **members, int n);
+void reshapeDirectPending(INode **set);
 // Does the dying value 'self' reach a 'cont' that is not its own storage? A value that dies
 // is held by nobody else, so what it holds by value, what it owns uniquely and a collection's
 // own block are its own

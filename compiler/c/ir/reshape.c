@@ -33,6 +33,17 @@ static int rcLow;           // the lowest stack position a struct below reached 
 // or pointer that points at it (or at an array of it), which may point at that very one.
 // NULL where the collection itself is asked for
 static INode *rcDirect;
+// Asked of a view into a collection held by value deeper than the lent struct (row 1042): the
+// collection and each struct holding it by value between that struct and it (reshapeDirectIntern).
+// What reaches the lent struct, or its owner, is asked of the loan of the view's receiver; here
+// only a reference or pointer at one of these counts, and the collection or a struct held by
+// value in any other struct is another value. rcDirect is then this set's identity (the memo's key)
+static INode **rcDirectSet;
+// The set the loan being asked carries, and the owner it carries beside it: kept for the one
+// call, death or hook asked of that loan, so no analysis of a callee's body meets it
+static INode **rcActiveSet;
+static INode *rcActiveOwner;
+static INode **rcPendingSet;
 // The argument's own type: its permission says what the callee may do with it, and the
 // writable borrows it holds are the ones that can be copied out of it
 static INode *rcRoot;
@@ -118,6 +129,13 @@ static int rcPointsAtDirect(INode *pointee) {
     INode *t = itypeGetTypeDcl(pointee);
     if (t && t->tag == ArrayTag)
         t = itypeGetTypeDcl(arrayElemType(t));
+    if (rcDirectSet) {
+        for (INode **m = rcDirectSet; *m; ++m) {
+            if (*m == t)
+                return 1;
+        }
+        return 0;
+    }
     return t == rcDirect;
 }
 
@@ -305,18 +323,70 @@ static unsigned reshapeReachOwnerMode(INode *type, INode *cont, INode *owner, in
     rcLow = RcSeenCap;
     rcWant = owner ? owner : cont;
     rcDirect = owner ? cont : NULL;
+    rcDirectSet = NULL;
+    if (rcActiveSet && cont == rcActiveSet[0] && owner == rcActiveOwner) {
+        rcWant = NULL;
+        rcDirectSet = rcActiveSet;
+        rcDirect = (INode *)rcActiveSet;
+    }
     rcWritable = writable;
     rcLocalOnly = local;
     rcMode = (writable ? 1 : 0) | (local ? 2 : 0);
     rcRoot = type ? itypeGetTypeDcl(type) : NULL;
     rcWalk(type, 0);
     rcDirect = NULL;
+    rcDirectSet = NULL;
     return rcBits;
 }
 
 static unsigned reshapeReachMode(INode *type, INode *cont, int writable, int local) {
-    return reshapeReachOwnerMode(type, cont, NULL, writable, local);
+    INode **outer = rcActiveSet;
+    rcActiveSet = NULL;
+    unsigned bits = reshapeReachOwnerMode(type, cont, NULL, writable, local);
+    rcActiveSet = outer;
+    return bits;
 }
+
+// The sets are kept for good, one of each, so a set's address is its identity (the memo's key)
+INode **reshapeDirectIntern(INode **members, int n) {
+    static INode ***kept = NULL;
+    static int nkept = 0, capkept = 0;
+    for (int k = 0; k < nkept; ++k) {
+        int i = 0;
+        while (i < n && kept[k][i] == members[i])
+            ++i;
+        if (i == n && kept[k][n] == NULL)
+            return kept[k];
+    }
+    if (nkept == capkept) {
+        capkept = capkept ? capkept * 2 : 16;
+        kept = (INode ***)realloc(kept, capkept * sizeof(INode **));
+    }
+    INode **set = (INode **)malloc((n + 1) * sizeof(INode *));
+    memcpy(set, members, n * sizeof(INode *));
+    set[n] = NULL;
+    kept[nkept++] = set;
+    return set;
+}
+
+// Set by the loan walk just before it asks reshapeCall, reshapeDeath or reshapeHook of a loan
+// that carries a set; taken by that one ask
+void reshapeDirectPending(INode **set) {
+    rcPendingSet = set;
+}
+
+// An ask made of the loan with 'set' (or none) and 'owner': what it reaches is walked in that mode,
+// and nowhere beneath it
+#define RcAskWith(owner, call) \
+    INode **outerSet = rcActiveSet; \
+    INode *outerOwner = rcActiveOwner; \
+    rcActiveSet = rcPendingSet; \
+    rcActiveOwner = (owner); \
+    rcPendingSet = NULL; \
+    int answer = (call); \
+    rcActiveSet = outerSet; \
+    rcActiveOwner = outerOwner; \
+    return answer;
 
 unsigned reshapeReach(INode *type, INode *cont, int writable) {
     return reshapeReachMode(type, cont, writable, 0);
@@ -1052,14 +1122,14 @@ int reshapeDeath(INode *type, INode *cont, INode *owner, int local, int globalvi
     ReshapeDying dying = { cont, owner, local, globalview, 0, verdict };
     verdict->why = ReshapeNot;
     verdict->callee = NULL;
-    return shapeEachDeath(type, reshapeDeathAsk, &dying);
+    RcAskWith(owner, shapeEachDeath(type, reshapeDeathAsk, &dying))
 }
 
 int reshapeHook(INode *reftype, int copy, INode *cont, int globalview, ReshapeVerdict *verdict) {
     ReshapeDying dying = { cont, NULL, 0, globalview, 1, verdict };
     verdict->why = ReshapeNot;
     verdict->callee = NULL;
-    return shapeEachHook(reftype, copy, reshapeDeathAsk, &dying);
+    RcAskWith(NULL, shapeEachHook(reftype, copy, reshapeDeathAsk, &dying))
 }
 
 // Asked of a call made while a borrow into a 'var' global is held: may it store over a value of
@@ -1078,13 +1148,21 @@ int reshapeCallWritesGlobal(FnCallNode *call, INode *cont) {
 
 int reshapeCall(FnCallNode *call, FnDclNode *meth, int recvunique, INode *cont, INode *owner, INode *recvowner,
         int globalview, ReshapeVerdict *verdict, VarDclNode **mine, int nmine, int skiprecv, const CallNotes *notes) {
+    INode **outerSet = rcActiveSet;
+    INode *outerOwner = rcActiveOwner;
+    rcActiveSet = rcPendingSet;
+    rcActiveOwner = owner;
+    rcPendingSet = NULL;
+    int answer = 0;
     if (reshapeCallBody(call, meth, recvunique, cont, owner, recvowner, verdict, mine, nmine, skiprecv, notes))
-        return 1;
+        answer = 1;
     // The borrow points into a 'var' global, or into something reached from one: a call that may
     // reshape the container's type through a global does, by the inference that judges every call
-    if (globalview && reshapeCallWritesGlobal(call, cont)) {
+    else if (globalview && reshapeCallWritesGlobal(call, cont)) {
         verdict->why = globalview == 2 ? ReshapeGlobalMaybe : ReshapeGlobalView;
-        return 1;
+        answer = 1;
     }
-    return 0;
+    rcActiveSet = outerSet;
+    rcActiveOwner = outerOwner;
+    return answer;
 }

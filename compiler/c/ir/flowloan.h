@@ -491,6 +491,10 @@ INode *loanShapeContainer(uint32_t loan);
 void loanShapeOwnerSet(uint32_t loan, INode *owner, int byvalue);
 INode *loanShapeOwner(uint32_t loan);
 int loanShapeOwnerByValue(uint32_t loan);
+// A view into a collection held by value deeper than the lent struct: the interned set (reshapeDirectIntern)
+// of the collection and the structs holding it by value between, which only a reference or pointer at one reaches
+void loanShapeDirectSet(uint32_t loan, INode **set);
+INode **loanShapeDirect(uint32_t loan);
 // The type of the expression the loan was made at (a borrow's reference type), or NULL
 INode *loanSiteType(uint32_t loan);
 // Is the loan of what the caller lent through a parameter, which has no place here?
