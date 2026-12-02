@@ -1766,6 +1766,55 @@ category = "run"
 description = "Row 1033: the same views accepted where the view's last use comes before the store, or the store is to another field or a list of another type (7, 8, 8, 3)"
 tags = ["flow", "genllvm", "runtime"]
 
+[scenario.collection_flow_view_other_name_reject]
+category = "reject"
+description = "Row 1042: a view into a collection a struct holds ('v.style()' of 'v.pack') is a loan on that collection too: a call writing a '&mut List[f32]' (or one reached through a parameter, a holder struct, an array, an owner) may be the view's own list and is refused while the view is used"
+tags = ["flow"]
+diagnostics = 21
+
+[scenario.collection_flow_view_other_name_gap]
+category = "run"
+description = "Row 1042 / row 1151: KNOWN HOLES, accepted and run today: a view into a Voice's list, then a callee that pushes to the list field of a Voice reached through a reference, holder struct, list, owner, array or Rc (master's gap; row 1151 closes it and this becomes a reject test)"
+tags = ["flow", "genllvm", "runtime"]
+
+[scenario.collection_flow_view_other_name_ok]
+category = "run"
+description = "Row 1042: the same view accepted beside a list of another element type, a list of the same type the function owns, and a push after the view's last use (7, 7 5, 7 9)"
+tags = ["flow", "genllvm", "runtime"]
+
+[scenario.collection_flow_view_place_apart_ok]
+category = "compile"
+description = "Row 1042 rule 2: '&mut self.pool' (a field the function owns by value, of a root outside the view's by-value closure) lent beside a view into an element of another value ('tokens[0usize].view()', 'opts.comment.view()') is a value apart from the view, though both are a 'List[u8]'"
+tags = ["flow"]
+
+[scenario.collection_flow_view_place_apart_reject]
+category = "reject"
+description = "Row 1042 rule 2, still refused: a forwarded '&mut' parameter beside a view of a same-typed borrowed value, and a '&mut' of a field whose root struct is in the view's chain or is the view's own entry type"
+tags = ["flow"]
+diagnostics = 4
+
+[scenario.collection_flow_view_enum_closure_ok]
+category = "compile"
+description = "Row 1042: an enum is a closed set of variants, not 'anything may be behind it': a struct holding one by value (fieldless 'Mode', or variants with fields) leaves '&mut g.digest' apart from a view of 's.current().name' (the zipfile test shape)"
+tags = ["flow"]
+
+[scenario.collection_flow_view_enum_closure_reject]
+category = "reject"
+description = "Row 1042, still refused with an enum in the view's chain: a variant holds the place's root struct by value, so the place cannot be told apart from the viewed value"
+tags = ["flow"]
+diagnostics = 1
+
+[scenario.collection_flow_view_uni_ref_ok]
+category = "compile"
+description = "Row 1042 rule (a): a '&uni' reference has no other path, so 'out: &uni String' (or '&uni List[u8]') takes a view of another value ('out.append(t.view())'), and is handed on to a '&uni' or '&mut' parameter, in the same call"
+tags = ["flow"]
+
+[scenario.collection_flow_view_uni_ref_reject]
+category = "reject"
+description = "Row 1042 rule (a), still refused: a '&uni' that the view was taken through again (a '&mut' reborrow of it), appended to directly or handed on, and a '&mut' that is not unique, whatever the view is of"
+tags = ["flow"]
+diagnostics = 4
+
 # Row 1141: iterating a List of Uni; shape inference leaves inherited inline defaults to their calls.
 [scenario.collection_iter_uni_list_success]
 category = "run"
@@ -1778,6 +1827,17 @@ category = "reject"
 description = "'.indexed().count()' over a List of Uni is still refused, as the item's borrow of the cursor is kept in the tuple; telling it from a borrow of the cursor's own field needs question 58's per-function summary"
 tags = ["flow"]
 diagnostics = 1
+
+[scenario.collection_flow_view_own_holder_ok]
+category = "compile"
+description = "Row 1042, a loan only the call's own argument holds: 'attach(&mut stack[top], &mut keys, v)' (json's parser) pushes onto the list the element holds by value, with the stack a local or a field, one arm of the callee only, and a by-value argument of the same plain-tree type beside a view held of another list"
+tags = ["flow"]
+
+[scenario.collection_flow_view_own_holder_reject]
+category = "reject"
+description = "Row 1042, a loan only the call's own argument holds, still refused: a view of the element's inner list held by a local across the call, the list reached from the element through an 'Rc', a by-value argument holding a reference into the viewed list, and a callee that returns a borrow into a list it reshapes"
+tags = ["flow"]
+diagnostics = 4
 
 # A borrow of what an 'Rc[mut, &uni ..]' holds, kept in a name, and an 'Rc' handed by value to a
 # call that gives a view of what it holds back (row 1002; collection_flow_store_uni_held_shared

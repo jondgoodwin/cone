@@ -3672,6 +3672,295 @@ static int pwUnseenStoreHits(INode *lval, PwUnseen *unseen);
 static uint32_t pwUnseenConts(FnCallNode *call, PwUnseen *unseen, INode ***conts);
 static uint32_t pwUnseenTypeConts(INode *type, PwUnseen *unseen, INode ***conts);
 
+// A call's borrow of a field place whose chain of owners cannot lead to the viewed value (ArgPlaceApart).
+// A set of types, 'n' of them in 'set' (PwApartCap at most): is 't' one?
+#define PwApartCap 256
+static int pwTypeIn(INode *t, INode **set, int n) {
+    for (int i = 0; i < n; ++i) {
+        if (set[i] == t || itypeIsSame(set[i], t))
+            return 1;
+    }
+    return 0;
+}
+
+// Add to 'set' the struct, array and tuple types a value of 'type' is made of: its fields, elements and
+// variants, and the pointee of any reference or pointer it holds (a superset of what it owns).
+// Primitives are left out, or every struct would hold one. Returns 1 where it cannot be told: too
+// many types, an open trait or a virtual reference (anything may be behind it)
+static int pwClosureAdd(INode *type, INode **set, int *n) {
+    type = type ? itypeGetTypeDcl(type) : NULL;
+    if (type == NULL)
+        return 0;
+    switch (type->tag) {
+    case RefTag:
+    case ArrayRefTag:
+        return pwClosureAdd(((RefNode *)type)->vtexp, set, n);
+    case PtrTag:
+    {
+        // (the allocator region every collection points at is not what a view is into)
+        INode *pointee = itypeGetTypeDcl(((StarNode *)type)->vtexp);
+        if (pointee && coreIsRegion(pointee))
+            return 0;
+        return pwClosureAdd(pointee, set, n);
+    }
+    case VirtRefTag:
+        return 1;
+    case ArrayTag:
+        if (pwTypeIn(type, set, *n))
+            return 0;
+        if (*n >= PwApartCap)
+            return 1;
+        set[(*n)++] = type;
+        return pwClosureAdd(arrayElemType(type), set, n);
+    case TTupleTag:
+    {
+        if (pwTypeIn(type, set, *n))
+            return 0;
+        if (*n >= PwApartCap)
+            return 1;
+        set[(*n)++] = type;
+        INode **nodesp;
+        uint32_t cnt;
+        for (nodesFor(((TupleNode *)type)->elems, cnt, nodesp)) {
+            if (pwClosureAdd(*nodesp, set, n))
+                return 1;
+        }
+        return 0;
+    }
+    case StructTag:
+    {
+        StructNode *st = (StructNode *)type;
+        // An enum is a closed set of variants ('derived'), each added below as a struct's fields are;
+        // only a trait with no such set may hold anything (byvalue.c, byValueOpenTrait, tests the same)
+        if ((st->flags & TraitType) && !(st->flags & EnumType))
+            return 1;
+        if (pwTypeIn(type, set, *n))
+            return 0;
+        if (*n >= PwApartCap)
+            return 1;
+        set[(*n)++] = type;
+        INode **nodesp;
+        uint32_t cnt;
+        for (nodelistFor(&st->fields, cnt, nodesp)) {
+            if (pwClosureAdd(((IExpNode *)*nodesp)->vtype, set, n))
+                return 1;
+        }
+        if (st->derived) {
+            for (nodesFor(st->derived, cnt, nodesp)) {
+                if (pwClosureAdd(*nodesp, set, n))
+                    return 1;
+            }
+        }
+        return 0;
+    }
+    default:
+        return 0;
+    }
+}
+
+// Is the argument borrow 'ba' ('&mut self.pool'), of a place that is a field chain held by value
+// from a variable other than the loan's own root, a value apart from what the loan's view points into?
+// The view is into a value of type E (loanShapeRootType); two objects overlap only if one owns the
+// other. With V the by-value closure of E (and the loan's collection and owner), and the place's chain of
+// types A (the root variable's type, each field's, down to the place's own type T), all must hold:
+// no A before T is in V (the place's root is not in the view's chain, nor is E on the place's path);
+// where the place is a whole variable, T is not in V; E is not in the closure of T (the place does not
+// contain the view's entry), and nothing T holds is in V. T itself may be the collection's type: it
+// sits under a parent that is not in V ('pushAll(&mut pool, tokens[0].view())')
+static int pwPlaceApart(uint32_t loan, INode *ba, INode *cont, INode *owner) {
+    VarDclNode *lvar = NULL;
+    INode *entry = loanShapeRootType(loan, &lvar);
+    entry = entry ? itypeGetTypeDcl(entry) : NULL;
+    if (entry == NULL || lvar == NULL)
+        return 0;
+    // The chain of types, the place's own type first, the root variable's last
+    INode *chain[8];
+    int nc = 0;
+    INode *e = ((RefNode *)ba)->vtexp;
+    for (;;) {
+        while (e->tag == CastTag && !(e->flags & FlagConvert))
+            e = ((CastNode *)e)->exp;
+        if (e->tag == FldAccessTag) {
+            if (nc >= 7 || !pwFieldHeldByValue(e))
+                return 0;
+            chain[nc++] = iexpGetTypeDcl(e);
+            e = ((FnCallNode *)e)->objfn;
+        }
+        else if (e->tag == DerefTag && nc > 0)
+            e = ((StarNode *)e)->vtexp;
+        else
+            break;
+    }
+    VarDclNode *rv = pwNamedVar(e);
+    if (rv == NULL || rv == lvar)
+        return 0;
+    INode *rt = itypeGetTypeDcl(rv->vtype);
+    if (rt == NULL)
+        return 0;
+    if (nc > 0) {
+        // A field reached through a reference ('self.pool'): the root is what it points at
+        if (rt->tag == RefTag)
+            rt = itypeGetTypeDcl(((RefNode *)rt)->vtexp);
+        else if (rt->tag == ArrayRefTag || rt->tag == VirtRefTag || rt->tag == PtrTag)
+            return 0;
+        if (rt == NULL)
+            return 0;
+    }
+    chain[nc++] = rt;
+    INode *vset[PwApartCap];
+    int nv = 0;
+    if (pwClosureAdd(entry, vset, &nv))
+        return 0;
+    if (cont && !pwTypeIn(cont, vset, nv) && nv < PwApartCap)
+        vset[nv++] = cont;
+    if (owner && !pwTypeIn(owner, vset, nv) && nv < PwApartCap)
+        vset[nv++] = owner;
+    for (int i = 1; i < nc; ++i) {
+        if (pwTypeIn(chain[i], vset, nv))
+            return 0;
+    }
+    if (nc == 1 && pwTypeIn(chain[0], vset, nv))
+        return 0;
+    INode *tset[PwApartCap];
+    int nt = 0;
+    if (pwClosureAdd(chain[0], tset, &nt) || pwTypeIn(entry, tset, nt))
+        return 0;
+    for (int i = (nt > 0 && tset[0] == itypeGetTypeDcl(chain[0])) ? 1 : 0; i < nt; ++i) {
+        if (pwTypeIn(tset[i], vset, nv))
+            return 0;
+    }
+    return 1;
+}
+
+// As pwClosureAdd, but only what a value owns by value: its fields, elements and variants, and the block of
+// elements a shape-changing struct held by value points at ('List[Member]': its pointer). Any other reference or
+// pointer, an 'Rc', a virtual reference or an open trait may lead anywhere: returns 1
+static int pwValueClosure(INode *type, INode **set, int *n) {
+    type = type ? itypeGetTypeDcl(type) : NULL;
+    if (type == NULL)
+        return 0;
+    switch (type->tag) {
+    case RefTag:
+    case ArrayRefTag:
+    case VirtRefTag:
+    case PtrTag:
+        return 1;
+    case ArrayTag:
+        if (pwTypeIn(type, set, *n))
+            return 0;
+        if (*n >= PwApartCap)
+            return 1;
+        set[(*n)++] = type;
+        return pwValueClosure(arrayElemType(type), set, n);
+    case TTupleTag:
+    {
+        if (pwTypeIn(type, set, *n))
+            return 0;
+        if (*n >= PwApartCap)
+            return 1;
+        set[(*n)++] = type;
+        INode **nodesp;
+        uint32_t cnt;
+        for (nodesFor(((TupleNode *)type)->elems, cnt, nodesp)) {
+            if (pwValueClosure(*nodesp, set, n))
+                return 1;
+        }
+        return 0;
+    }
+    case StructTag:
+    {
+        StructNode *st = (StructNode *)type;
+        if ((st->flags & TraitType) && !(st->flags & EnumType))
+            return 1;
+        if (pwTypeIn(type, set, *n))
+            return 0;
+        if (*n >= PwApartCap)
+            return 1;
+        set[(*n)++] = type;
+        int ownblock = !(st->flags & EnumType) && shapeChanging(st);
+        INode **nodesp;
+        uint32_t cnt;
+        for (nodelistFor(&st->fields, cnt, nodesp)) {
+            INode *ftype = ((IExpNode *)*nodesp)->vtype;
+            INode *fdcl = itypeGetTypeDcl(ftype);
+            if (fdcl && fdcl->tag == PtrTag) {
+                // (the allocator region every collection points at is not owned by a value)
+                INode *pointee = itypeGetTypeDcl(((StarNode *)fdcl)->vtexp);
+                if (pointee && coreIsRegion(pointee))
+                    continue;
+                if (!ownblock || pwValueClosure(pointee, set, n))
+                    return 1;
+            }
+            else if (pwValueClosure(ftype, set, n))
+                return 1;
+        }
+        if (st->derived) {
+            for (nodesFor(st->derived, cnt, nodesp)) {
+                if (pwValueClosure(*nodesp, set, n))
+                    return 1;
+            }
+        }
+        return 0;
+    }
+    default:
+        return 0;
+    }
+}
+
+int pwIsOwnedValue(INode *type) {
+    INode *tset[PwApartCap];
+    int nt = 0;
+    return !pwValueClosure(type, tset, &nt);
+}
+
+// A loan whose only holder is this call's own argument 'arg' (no variable holds it, no operand around the call
+// carries it), and which the argument reaches the loan's container from by value alone: a '&mut E' whose E holds
+// the container as a field, element or variant, no reference, pointer, 'Rc' or virtual reference in between
+// (pwValueClosure). The danger the shape check guards is a view held elsewhere across the call; here there is
+// none. What the callee reshapes through the argument is below its referent, and ownership by value is a tree,
+// so it is not the container the referent sits in. The callee's body is checked against its signature, so a
+// borrow into what it reshapes cannot be returned or stored, and the loan's later life (the call's result) is
+// followed as ever (pwShapeLent)
+static int pwOwnHolder(uint32_t loan, INode *cont, INode *arg, PathSet *set) {
+    if (cont == NULL || set == NULL || !pathSetHasLoan(set, loan) || loanShapeHeldElsewhere(loan))
+        return 0;
+    INode *at = iexpGetTypeDcl(arg);
+    if (at == NULL || at->tag != RefTag)
+        return 0;
+    INode *tset[PwApartCap];
+    int nt = 0;
+    if (pwValueClosure(((RefNode *)at)->vtexp, tset, &nt))
+        return 0;
+    return pwTypeIn(cont, tset, nt);
+}
+
+// A call's argument is a '&uni' reference nothing else reaches (ArgUniqueRef): a variable of a '&uni'
+// type, handed as it is ('out', '&mut *out'), not read from where another holder may write (Place.uniway).
+// A unique reference has no other path, so a view the caller holds is into it only if it was taken
+// through that very variable (loanShapeThroughVar: 'out.view()', or a borrow of '*out' kept in another
+// variable): then the argument is asked as before
+static int pwUniqueRefArg(uint32_t loan, INode *arg) {
+    INode *e = arg;
+    for (;;) {
+        if (e->tag == CastTag)
+            e = ((CastNode *)e)->exp;
+        else if ((e->tag == BorrowTag || e->tag == ArrayBorrowTag) && ((RefNode *)e)->vtexp->tag == DerefTag)
+            e = ((StarNode *)((RefNode *)e)->vtexp)->vtexp;
+        else
+            break;
+    }
+    VarDclNode *var = pwNamedVar(e);
+    if (var == NULL)
+        return 0;
+    INode *vt = itypeGetTypeDcl(var->vtype);
+    if (vt == NULL || vt->tag != RefTag || itypeGetTypeDcl(((RefNode *)vt)->perm) != (INode *)uniPerm)
+        return 0;
+    uint32_t index = pathVar(var);
+    if (pwHoldsUniway(pathVars[index].holds))
+        return 0;
+    return !loanShapeThroughVar(loan, index);
+}
+
 // A call is made. Each marked loan is asked whether the call could reshape the
 // collection it points into: reported at once if the borrow is handed to this very
 // call or waits in flight for the call around it; otherwise a pending conflict for
@@ -3757,12 +4046,28 @@ static void pwShapeCall(FnCallNode *call, FnDclNode *meth, Place *recvpl, PathSe
         CallNotes notes;
         memset(&notes, 0, sizeof(notes));
         int noted = 0;
-        for (uint32_t j = meth ? 1 : 0; j < nargs && j < CallNoteArgs; ++j) {
+        for (uint32_t j = 0; j < nargs && j < CallNoteArgs; ++j) {
             INode *ba = nodesGet(call->args, j);
+            // A '&uni' reference nothing else reaches, the receiver too: no view the caller holds is into it
+            if (pwUniqueRefArg(loan, ba)) {
+                notes.arg[j] |= ArgUniqueRef;
+                noted = 1;
+                continue;
+            }
+            if (j == 0 && meth)
+                continue;
             while (ba->tag == CastTag && !(ba->flags & FlagConvert))
                 ba = ((CastNode *)ba)->exp;
             if (ba->tag == BorrowTag && loanShapeDisjointAt(loan, argsets[j], ba)) {
                 notes.arg[j] |= ArgApart;
+                noted = 1;
+            }
+            else if (ba->tag == BorrowTag && pwPlaceApart(loan, ba, cont, owner)) {
+                notes.arg[j] |= ArgPlaceApart;
+                noted = 1;
+            }
+            else if (loan != recvloan && pwOwnHolder(loan, cont, nodesGet(call->args, j), argsets[j])) {
+                notes.arg[j] |= ArgHeldOwn;
                 noted = 1;
             }
         }
@@ -3802,8 +4107,11 @@ static void pwShapeCall(FnCallNode *call, FnDclNode *meth, Place *recvpl, PathSe
         // The answer is the same for the loans of one type, unless the loan's own locals
         // (or what is noted of it) change what it is
         INode *ro = owner ? (loanShapeOwnerByValue(loan) ? recvfield : NULL) : recvfield;
+        // (a loan asked of references at its own collection and the structs holding it is not kept for
+        // another, whatever its type)
+        INode **dset = loanShapeDirect(loan);
         while (c < ncont && (conts[c] != cont || owners[c] != owner || ros[c] != ro || rus[c] != ru || gvs[c] != gv
-                || sks[c] != sk || local || nmine || noted))
+                || sks[c] != sk || local || nmine || noted || dset))
             ++c;
         if (c == ncont) {
             if (ncont == 4) {
@@ -3818,7 +4126,9 @@ static void pwShapeCall(FnCallNode *call, FnDclNode *meth, Place *recvpl, PathSe
             gvs[c] = gv;
             sks[c] = sk;
             uint32_t unsettled = shapeUnsettled;
+            reshapeDirectPending(dset);
             answers[c] = (uint8_t)reshapeCall(call, meth, ru, cont, owner, ro, gv, &verdicts[c], mine, nmine, sk, noted ? &notes : NULL);
+            reshapeDirectPending(NULL);
             // A body this leans on is not checked yet: the verdict waits for the
             // walk made again at the end of type check
             if (shapeUnsettled != unsettled && !flowWalkFinal) {
@@ -3826,7 +4136,7 @@ static void pwShapeCall(FnCallNode *call, FnDclNode *meth, Place *recvpl, PathSe
                 answers[c] = 0;
             }
             ncont = c + 1;
-            if (local || nmine || noted)
+            if (local || nmine || noted || dset)
                 rus[c] = -1;       // not kept for another loan
         }
         ReshapeVerdict verdict = verdicts[c];
@@ -4163,8 +4473,10 @@ static void pwShapeReleased(INode *site, INode *type, int hook, PathSet *holds) 
         int gv = loanShapeGlobalView(loan);
         ReshapeVerdict verdict;
         uint32_t unsettled = shapeUnsettled;
+        reshapeDirectPending(loanShapeDirect(loan));
         int answer = hook != PwDeath ? reshapeHook(type, hook == PwHookCopy, cont, gv, &verdict)
             : reshapeDeath(type, cont, loanShapeOwner(loan), nmine > 0, gv, &verdict);
+        reshapeDirectPending(NULL);
         // From behind a trait object: asked of each container what dies reaches
         PwUnseen *unseen = (PwUnseen *)loanUnseen(loan);
         if (!answer && unseen && hook == PwDeath) {
@@ -4386,6 +4698,9 @@ typedef struct {
     int anything;                   // 'any' for more than those traits say
     int byglobal;                   // walking a global's type: could it hold what is borrowed?
     uint32_t nconts;                // the containers found, in 'pwReachConts'
+    uint32_t npar;                  // the collections walked, with the struct holding each by value, in 'pwReachPars'
+    uint32_t ndup;                  // the structs walked again by another way, in 'pwReachDups'
+    int dupover;                    // more of them than are kept
     uint32_t nseen;                 // the types walked, in 'pwReachSeen'
     int visits;                     // types visited by the walks that keep no record of them
     INode *unseen;                  // a trait object owned on the way, whose contents no type names
@@ -4417,6 +4732,45 @@ static PwReachAt *pwReachSeen = NULL;
 static uint32_t pwReachSeenCap = 0;
 static INode **pwReachConts = NULL;
 static uint32_t pwReachContCap = 0;
+
+// For each collection a walk entered, the struct that holds it by value (NULL where it was
+// entered at the top, or through an owning reference, an array, a tuple or an enum; 'pwParAmbig'
+// where it was entered more than one way). A view of what a collection holds is into a collection
+// that struct holds, so a call reaches it by reaching that struct or a reference pointing at the
+// collection itself (loanShapeOwnerSet); the same collection type held by another struct is
+// another value (row 1042)
+//
+// Beside it, the structs held by value on the way from the walk's first struct (the lent one) to
+// each collection (pwChain): a by-value collection is reached by a reference at it or at one of
+// them, or by reaching the lent struct (asked of the receiver's own loan); reached any other way
+// (an owning reference, an array, a tuple, an enum, a trait) it is 'typeonly'
+#define PwChainMax 12
+typedef struct {
+    INode *cont;
+    INode *parent;
+    INode *root;                // the first struct of every by-value way found to it
+    INode *set[PwChainMax];     // the structs between the root and it, over those ways
+    uint8_t nset;
+    uint8_t typeonly;
+} PwPar;
+// A struct the walk met again by a way of another chain: what it holds is reached by that chain too
+typedef struct {
+    INode *type;
+    INode *root;
+    INode *chain[PwChainMax];
+    int n;
+    int broken;
+} PwDup;
+#define PwDupMax 64
+static PwDup pwReachDups[PwDupMax];
+static INode *pwChain[PwChainMax];
+static int pwChainN = 0;
+static int pwChainBroken = 0;
+static PwPar *pwReachPars = NULL;
+static uint32_t pwReachParCap = 0;
+static INode *pwReachParent = NULL;     // the struct whose by-value fields are being walked
+static char pwParAmbigMark;
+#define pwParAmbig ((INode *)&pwParAmbigMark)
 
 static void pwReachTarget(PwReach *r, INode *type) {
     for (int i = 0; i < r->ntargets; ++i) {
@@ -4840,17 +5194,145 @@ static void pwReachFound(PwReach *r, INode *cont) {
 // Walk what a value of 'type' reaches. 'cont' is the container a borrow of it would be
 // marked for, NULL where it would not be; 'shared', that others may write by the way to it;
 // 'owner', that the way passed an owner others hold too
-static void pwReachWalk(PwReach *r, INode *type, INode *cont, int shared, int owner, int depth) {
+static void pwReachNotePar(PwReach *r, INode *cont, INode *parent) {
+    PwPar *p = NULL;
+    for (uint32_t i = 0; i < r->npar && !p; ++i) {
+        if (pwReachPars[i].cont == cont)
+            p = &pwReachPars[i];
+    }
+    // Reached by value from the first struct walked, by the structs held on the way
+    int byvalue = !pwChainBroken && pwChainN > 0;
+    if (p) {
+        if (p->parent != parent)
+            p->parent = pwParAmbig;
+        if (!byvalue || p->root != pwChain[0])
+            p->typeonly = 1;
+    }
+    else {
+        if (r->npar >= pwReachParCap)
+            pwReachPars = (PwPar *)pathGrow(pwReachPars, &pwReachParCap, sizeof(PwPar));
+        p = &pwReachPars[r->npar++];
+        p->cont = cont;
+        p->parent = parent;
+        p->root = byvalue ? pwChain[0] : NULL;
+        p->nset = 0;
+        p->typeonly = !byvalue;
+    }
+    for (int i = 1; byvalue && !p->typeonly && i < pwChainN; ++i) {
+        int k = 0;
+        while (k < p->nset && p->set[k] != pwChain[i])
+            ++k;
+        if (k == p->nset) {
+            if (p->nset >= PwChainMax)
+                p->typeonly = 1;
+            else
+                p->set[p->nset++] = pwChain[i];
+        }
+    }
+}
+
+// The struct 'type' met again, by a way that may be another chain
+static void pwReachNoteDup(PwReach *r, INode *type) {
+    int broken = pwChainBroken || pwChainN == 0;
+    for (uint32_t i = 0; i < r->ndup; ++i) {
+        PwDup *o = &pwReachDups[i];
+        if (o->type == type && o->broken == broken && (broken || (o->n == pwChainN
+                && memcmp(o->chain, pwChain, pwChainN * sizeof(INode *)) == 0)))
+            return;
+    }
+    if (r->ndup >= PwDupMax) {
+        r->dupover = 1;
+        return;
+    }
+    PwDup *d = &pwReachDups[r->ndup++];
+    d->type = type;
+    d->broken = pwChainBroken || pwChainN == 0;
+    d->root = d->broken ? NULL : pwChain[0];
+    d->n = pwChainN;
+    memcpy(d->chain, pwChain, pwChainN * sizeof(INode *));
+}
+
+// How a collection is reached, for a loan of a view into it from the lent struct 'lent': the
+// interned set of it and each struct that holds it by value between (reshapeDirectIntern), or NULL
+// where it is also reached some way that is not by value from 'lent' (asked by type)
+static INode **pwReachDirectOf(PwReach *r, INode *cont, INode *lent) {
+    PwPar *p = NULL;
+    for (uint32_t i = 0; i < r->npar && !p; ++i) {
+        if (pwReachPars[i].cont == cont)
+            p = &pwReachPars[i];
+    }
+    if (p == NULL || p->typeonly || r->dupover || p->root == NULL || !(p->root == lent || itypeIsSame(p->root, lent)))
+        return NULL;
+    INode *set[PwChainMax + 1];
+    int n = 0;
+    set[n++] = cont;
+    for (int i = 0; i < p->nset; ++i)
+        set[n++] = p->set[i];
+    // A struct on the way met again by another chain holds the collection by that chain too
+    int grew = 1;
+    while (grew) {
+        grew = 0;
+        for (uint32_t d = 0; d < r->ndup; ++d) {
+            PwDup *dup = &pwReachDups[d];
+            int on = 0;
+            for (int i = 1; i < n && !on; ++i)
+                on = set[i] == dup->type;
+            if (!on)
+                continue;
+            if (dup->broken || dup->root != p->root)
+                return NULL;
+            for (int c = 1; c < dup->n; ++c) {
+                int k = 0;
+                while (k < n && set[k] != dup->chain[c])
+                    ++k;
+                if (k == n) {
+                    if (n > PwChainMax)
+                        return NULL;
+                    set[n++] = dup->chain[c];
+                    grew = 1;
+                }
+            }
+        }
+    }
+    // The collection first, the rest in a fixed order
+    for (int i = 1; i < n; ++i) {
+        for (int j = i + 1; j < n; ++j) {
+            if ((uintptr_t)set[j] < (uintptr_t)set[i]) {
+                INode *t = set[i];
+                set[i] = set[j];
+                set[j] = t;
+            }
+        }
+    }
+    return reshapeDirectIntern(set, n);
+}
+
+// The struct that holds the collection 'cont' by value, where the walk found it held in one only
+static INode *pwReachParentOf(PwReach *r, INode *cont) {
+    for (uint32_t i = 0; i < r->npar; ++i) {
+        if (pwReachPars[i].cont == cont)
+            return pwReachPars[i].parent == pwParAmbig ? NULL : pwReachPars[i].parent;
+    }
+    return NULL;
+}
+
+static void pwReachWalkIn(PwReach *r, INode *type, INode *cont, int shared, int owner, int depth) {
     type = itypeGetTypeDcl(type);
     // (a bound on the stack only: no type is written this deep)
     if (type == NULL || depth > 64)
         return;
+    // Noted before the walk is cut short for a type met before: each way in counts
+    if (type->tag == StructTag && shapeChanging((StructNode *)type))
+        pwReachNotePar(r, type, pwReachParent);
     if (cont && shared && owner && pwReachMatch(r, type))
         pwReachFound(r, cont);
     uint8_t how = (uint8_t)((shared ? 1 : 0) | (owner ? 2 : 0));
     for (uint32_t i = 0; i < r->nseen; ++i) {
-        if (pwReachSeen[i].type == type && pwReachSeen[i].cont == cont && pwReachSeen[i].how == how)
+        if (pwReachSeen[i].type == type && pwReachSeen[i].cont == cont && pwReachSeen[i].how == how) {
+            if (type->tag == StructTag)
+                pwReachNoteDup(r, type);
             return;
+        }
     }
     if (r->nseen >= pwReachSeenCap)
         pwReachSeen = (PwReachAt *)pathGrow(pwReachSeen, &pwReachSeenCap, sizeof(PwReachAt));
@@ -4865,6 +5347,8 @@ static void pwReachWalk(PwReach *r, INode *type, INode *cont, int shared, int ow
         uint32_t cnt;
         // An enum: what is in a variant goes when another is stored
         if (reshapeIsSum(type)) {
+            pwReachParent = NULL;
+            pwChainBroken = 1;
             if (st->derived) {
                 for (nodesFor(st->derived, cnt, nodesp))
                     pwReachWalk(r, *nodesp, shared ? type : cont, shared, owner, depth + 1);
@@ -4874,6 +5358,13 @@ static void pwReachWalk(PwReach *r, INode *type, INode *cont, int shared, int ow
         // A trait here is a plain reference's referent: no method can be called through
         // one, so its fields, walked as a struct's are, are what it offers
         int changing = shapeChanging(st);
+        // What a trait or a variant of an enum holds, other types hold too: no one parent
+        INode *basetrait = st->basetrait;
+        pwReachParent = (type->flags & TraitType) || (basetrait && reshapeIsSum(itypeGetTypeDcl(basetrait))) ? NULL : type;
+        if (pwReachParent == NULL || pwChainN >= PwChainMax)
+            pwChainBroken = 1;
+        else if (!pwChainBroken)
+            pwChain[pwChainN++] = type;
         for (nodelistFor(&st->fields, cnt, nodesp)) {
             INode *ftype = itypeGetTypeDcl(((IExpNode *)*nodesp)->vtype);
             if (ftype == NULL)
@@ -4893,6 +5384,9 @@ static void pwReachWalk(PwReach *r, INode *type, INode *cont, int shared, int ow
     case VirtRefTag: {
         RefNode *ref = (RefNode *)type;
         INode *perm = itypeGetTypeDcl(ref->perm);
+        // What a reference holds is no struct's by value
+        pwReachParent = NULL;
+        pwChainBroken = 1;
         // Nothing is read through 'opaq', and a lock's value only through a guard that ends
         // in the callee, which no borrow it returns may outlive
         if (perm == (INode *)opaqPerm || permIsLock(ref->perm))
@@ -4926,11 +5420,15 @@ static void pwReachWalk(PwReach *r, INode *type, INode *cont, int shared, int ow
         break;
     }
     case ArrayTag:
+        pwReachParent = NULL;
+        pwChainBroken = 1;
         pwReachWalk(r, arrayElemType(type), cont, shared, owner, depth + 1);
         break;
     case TTupleTag: {
         INode **nodesp;
         uint32_t cnt;
+        pwReachParent = NULL;
+        pwChainBroken = 1;
         for (nodesFor(((TupleNode *)type)->elems, cnt, nodesp))
             pwReachWalk(r, *nodesp, cont, shared, owner, depth + 1);
         break;
@@ -4938,6 +5436,16 @@ static void pwReachWalk(PwReach *r, INode *type, INode *cont, int shared, int ow
     default:
         break;
     }
+}
+
+static void pwReachWalk(PwReach *r, INode *type, INode *cont, int shared, int owner, int depth) {
+    INode *outer = pwReachParent;
+    int outerN = pwChainN;
+    int outerBroken = pwChainBroken;
+    pwReachWalkIn(r, type, cont, shared, owner, depth);
+    pwReachParent = outer;
+    pwChainN = outerN;
+    pwChainBroken = outerBroken;
 }
 
 // A parameter passed by value: only the borrows it holds can be what the result points into,
@@ -5368,10 +5876,16 @@ static PathSet *pwReachOwned(FnCallNode *call, uint32_t argi, INode *ptype, INod
     INode **found = (INode **)memAllocBlk((r.nconts + 1) * sizeof(INode *));
     // Which of them the walk past a shared owner has given a loan already
     uint8_t *given = (uint8_t *)memAllocBlk(r.nconts + 1);
+    // Where the lending follows the referent, for each container: the struct that holds it by value, and
+    // the set of it and the structs between (pwReachDirectOf)
+    INode **parent = (INode **)memAllocBlk((r.nconts + 1) * sizeof(INode *));
+    INode ***dsets = (INode ***)memAllocBlk((r.nconts + 1) * sizeof(INode **));
     for (uint32_t k = 0; k < r.nconts; ++k) {
         INode *cont = pwReachConts[k];
         if (covered && cont == referent)
             continue;
+        parent[nfound] = followed ? pwReachParentOf(&r, cont) : NULL;
+        dsets[nfound] = followed ? pwReachDirectOf(&r, cont, lent) : NULL;
         uint32_t d = 0;
         while (d < first->nconts && done[d] != cont)
             ++d;
@@ -5383,9 +5897,12 @@ static PathSet *pwReachOwned(FnCallNode *call, uint32_t argi, INode *ptype, INod
         uint32_t base = loanOf(carried->ids[i]);
         if (!pwLeavesOwners(carried->ids[i]))
             continue;
-        // Everything but an owner is only where the argument's own place is left writable,
-        // and the lending does not follow it
-        int others = !followed && (loanLeavesWriters(base) || loanBesideWriter(base));
+        // Everything but an owner is only where the argument's own place is left writable. Where
+        // the lending follows the referent (a method's receiver), the referent itself is skipped
+        // below, but the collections it holds still get a loan (row 1042): a '&mut' of one of
+        // them, which the lending of the referent's own type is never asked of, may be that very
+        // collection ('l' of 'two_push(v: &Voice, l: &mut List[f32])', 'l' being 'v.pack')
+        int others = (loanLeavesWriters(base) || loanBesideWriter(base));
         // An owner given one is given another of this loan where the place is shared: that
         // one is of the argument's first loan, a caller's where the argument is a parameter,
         // which a store by the parameter's own name is not asked of
@@ -5395,14 +5912,34 @@ static PathSet *pwReachOwned(FnCallNode *call, uint32_t argi, INode *ptype, INod
             // The walk counts every owner of a trait object, whose contents are unknown. One
             // held deeper than the argument's referent is counted for this only where the
             // result is a trait object's, or the trait's methods or fields could give it
-            if (owner && !others && found[k]->tag == VirtRefTag && !r.any && found[k] != referent) {
+            if (owner && !(others && !followed) && found[k]->tag == VirtRefTag && !r.any && found[k] != referent) {
                 INode *trait = itypeGetTypeDcl(((RefNode *)found[k])->vtexp);
                 owner = pwTraitCouldGive(trait, wanted, NULL);
             }
-            if (given[k] ? owner && shared : others || owner)
-                pwReachLoan(call, argi, found[k], base, store, 1, noholder, &result);
+            if (followed && found[k] == referent && !owner)
+                continue;
+            // (where the lending follows the referent, the collections it holds, not a trait object's
+            // unknown contents, which only an owner is asked of)
+            if (given[k] ? owner && shared : (others && (!followed || found[k]->tag == StructTag)) || owner) {
+                uint32_t id = pwReachLoan(call, argi, found[k], base, store, 1, noholder, &result);
+                // A collection inside the referent is reshaped by a call that reaches the struct
+                // holding it, or a reference pointing at it, not by any struct that holds its own
+                // of that type (row 1042)
+                if (id && followed && !owner) {
+                    // Reaching the referent is asked of the loan of the referent (the receiver's, with
+                    // its exemptions); here, only a reference or pointer at the collection, or at a
+                    // struct holding it by value between it and the referent, reaches this one. A
+                    // collection also reached some other way keeps the ask by type
+                    INode **dset = dsets[k];
+                    if (dset) {
+                        loanShapeDirectSet(id, dset);
+                        if (parent[k])
+                            loanShapeOwnerSet(id, parent[k], 1);
+                    }
+                }
+            }
         }
-        if (handed && others) {
+        if (handed && others && !followed) {
             uint32_t id = pwReachLoan(call, argi, r.handed, base, store, 1, noholder, &result);
             if (id)
                 pwReachUnseen(id, &r);
