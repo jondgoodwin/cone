@@ -3286,6 +3286,21 @@ int loanShapeWayBorrows(uint32_t id, uint32_t var) {
     return 0;
 }
 
+// Was a marked loan's view taken through the variable 'var' at all: its own place is read through
+// it, or a loan it was reached by (its way, a borrow kept in another variable) is of a place read
+// through it, with or without a dereference ('r.view()' for 'r = &mut *out')?
+int loanShapeThroughVar(uint32_t id, uint32_t var) {
+    Loan *l = &loans[id];
+    if (loanShapePlace(l)->var == var || l->place.var == var)
+        return 1;
+    PathSet *way = l->source ? loans[l->source].way : l->way;
+    for (uint32_t i = 0; way && i < way->cnt; ++i) {
+        if (loans[loanOf(way->ids[i])].place.var == var)
+            return 1;
+    }
+    return 0;
+}
+
 int loanShapeApartFrom(uint32_t id, const LoanReach *r) {
     Loan *l = &loans[id];
     Place *p = loanShapePlace(l);

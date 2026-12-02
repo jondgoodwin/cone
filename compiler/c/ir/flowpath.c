@@ -3802,6 +3802,33 @@ static int pwPlaceApart(uint32_t loan, INode *ba, INode *cont, INode *owner) {
     return 1;
 }
 
+// A call's argument is a '&uni' reference nothing else reaches (ArgUniqueRef): a variable of a '&uni'
+// type, handed as it is ('out', '&mut *out'), not read from where another holder may write (Place.uniway).
+// A unique reference has no other path, so a view the caller holds is into it only if it was taken
+// through that very variable (loanShapeThroughVar: 'out.view()', or a borrow of '*out' kept in another
+// variable): then the argument is asked as before
+static int pwUniqueRefArg(uint32_t loan, INode *arg) {
+    INode *e = arg;
+    for (;;) {
+        if (e->tag == CastTag)
+            e = ((CastNode *)e)->exp;
+        else if ((e->tag == BorrowTag || e->tag == ArrayBorrowTag) && ((RefNode *)e)->vtexp->tag == DerefTag)
+            e = ((StarNode *)((RefNode *)e)->vtexp)->vtexp;
+        else
+            break;
+    }
+    VarDclNode *var = pwNamedVar(e);
+    if (var == NULL)
+        return 0;
+    INode *vt = itypeGetTypeDcl(var->vtype);
+    if (vt == NULL || vt->tag != RefTag || itypeGetTypeDcl(((RefNode *)vt)->perm) != (INode *)uniPerm)
+        return 0;
+    uint32_t index = pathVar(var);
+    if (pwHoldsUniway(pathVars[index].holds))
+        return 0;
+    return !loanShapeThroughVar(loan, index);
+}
+
 // A call is made. Each marked loan is asked whether the call could reshape the
 // collection it points into: reported at once if the borrow is handed to this very
 // call or waits in flight for the call around it; otherwise a pending conflict for
@@ -3887,8 +3914,16 @@ static void pwShapeCall(FnCallNode *call, FnDclNode *meth, Place *recvpl, PathSe
         CallNotes notes;
         memset(&notes, 0, sizeof(notes));
         int noted = 0;
-        for (uint32_t j = meth ? 1 : 0; j < nargs && j < CallNoteArgs; ++j) {
+        for (uint32_t j = 0; j < nargs && j < CallNoteArgs; ++j) {
             INode *ba = nodesGet(call->args, j);
+            // A '&uni' reference nothing else reaches, the receiver too: no view the caller holds is into it
+            if (pwUniqueRefArg(loan, ba)) {
+                notes.arg[j] |= ArgUniqueRef;
+                noted = 1;
+                continue;
+            }
+            if (j == 0 && meth)
+                continue;
             while (ba->tag == CastTag && !(ba->flags & FlagConvert))
                 ba = ((CastNode *)ba)->exp;
             if (ba->tag == BorrowTag && loanShapeDisjointAt(loan, argsets[j], ba)) {

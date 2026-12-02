@@ -206,9 +206,11 @@ enum CallArgNote {
     ArgHeldAlone = 4,   // the receiver, a reference holding only the exclusive borrow of locals the
                         // borrow does not point into (the temporary 'text <- a, b' borrows 'text'
                         // through): asked as '&mut text' is
-    ArgPlaceApart = 8   // a borrow of a field place held by value whose chain of owners (its root's type,
+    ArgPlaceApart = 8,  // a borrow of a field place held by value whose chain of owners (its root's type,
                         // each struct down to it) is not in the view's by-value closure and does not
                         // contain the view's entry (pwPlaceApart): no value it lends is the viewed one
+    ArgUniqueRef = 16   // the argument is a '&uni' reference nothing else reaches, which the view the caller
+                        // holds was not taken through (pwUniqueRefArg): the view is not into what it points at
 };
 typedef struct {
     uint8_t arg[CallNoteArgs];  // CallArgNote bits
