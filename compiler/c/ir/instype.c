@@ -133,7 +133,10 @@ static uint32_t iNsTypeCandidates(INode **bindingp, INode ***candidatesp) {
     }
     if (binding == NULL)
         return 0;
+    // Every caller reads the candidates' signatures, so a generic method copied
+    // without its signature (fnbody.h, fnSigFill) is filled here
     if (binding->tag == FnDclTag) {
+        fnSigDemand((FnDclNode*)binding);
         *candidatesp = bindingp;
         return 1;
     }
@@ -141,6 +144,12 @@ static uint32_t iNsTypeCandidates(INode **bindingp, INode ***candidatesp) {
         Nodes *overloads = ((FnOverloadDclNode*)binding)->overloads;
         if (overloads->used == 0)
             return 0;
+        INode **cp;
+        uint32_t cnt;
+        for (nodesFor(overloads, cnt, cp)) {
+            if ((*cp)->tag == FnDclTag)
+                fnSigDemand((FnDclNode*)*cp);
+        }
         *candidatesp = &nodesGet(overloads, 0);
         return overloads->used;
     }
