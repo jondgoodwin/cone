@@ -514,8 +514,18 @@ pub struct Loop {
     rawKeepAlive(raw)
   }
 
-  // A file, for ReadAt and WriteAt
-  pub fn openFile(self: &mut, path: &Path, access: Access) Result[Handle, IoError] {
+  // A file, for ReadAt and WriteAt. With 'onWorkers' (and a worker port given:
+  // setWorkerPort) the file is worker-side, Windows only: its completions come
+  // to the worker port, not to this Loop's, and its ReadAt and WriteAt are issued
+  // and answered through the shared table (shared.cone, FILES ON THE WORKER PORT),
+  // the Loop refusing one. It then joins the port with its completions NOT skipping
+  // the port on success, so every operation is answered when its completion is
+  // taken. Without it, or if the file cannot join, it is the Loop's, as ever.
+  // Linux: a file is read and written by the pool's threads, whatever 'onWorkers'
+  // onWorkers true: the worker threads handle this file's reads and writes
+  // directly; false: the shared I/O thread does and hands them across.
+  // Temporary: removed once every socket is on the worker port (row 582)
+  pub fn openFile(self: &mut, path: &Path, access: Access, onWorkers: bool = false) Result[Handle, IoError] {
     let text: &Array[u8] = path.view();
     #if #os == .windows {
       let w = widen(text);
@@ -530,6 +540,21 @@ pub struct Loop {
       let h = CreateFileW(w, want, shareAll, null, how, flagOverlapped, 0usize);
       libc.free(w as *u8);
       if h == invalidHandle {return Err[Handle, IoError](IoError(GetLastError()));}
+      // A worker-side file joins the worker port ('joinPort'), not this Loop's; marked before it joins, as a
+      // listener is (the port's first event, taken by another thread, then finds it worker-side)
+      if onWorkers && workerPort != 0usize {
+        let wh = self.register(h, hFile, 0u16);
+        self.markWorker(wh);
+        if shared.joinPort(wh, workerPort) == 0u32 {return Ok[Handle, IoError](wh);}
+        // Not joined: the Loop's after all. The entry stays, the handle is not yet associated with any port
+        self.unmarkWorker(wh);
+        if CreateIoCompletionPort(h, portHandle, keyIo, 0u32) == 0usize {
+          let code = GetLastError();
+          self.close(wh);
+          return Err[Handle, IoError](IoError(code));
+        }
+        return Ok[Handle, IoError](wh);
+      }
       if CreateIoCompletionPort(h, portHandle, keyIo, 0u32) == 0usize {
         let code = GetLastError();
         CloseHandle(h);
@@ -1524,7 +1549,7 @@ pub struct Loop {
     // (so is a TCP receive or send on a worker-side socket, and an accept on a worker-side listener)
     if (r.kind == diag.kindRecvFrom || r.kind == diag.kindSendTo || r.kind == diag.kindRecvMany
         || r.kind == diag.kindRecv || r.kind == diag.kindRecvReady || r.kind == diag.kindSend
-        || r.kind == diag.kindAccept) && self.isWorker(r.handle) {
+        || r.kind == diag.kindAccept || r.kind == diag.kindReadAt || r.kind == diag.kindWriteAt) && self.isWorker(r.handle) {
       stats.atSubmit = stats.atSubmit + 1u64;
       self.decide(p, diag.outcomeFailed, 0usize, noSuchHandle());
       return;

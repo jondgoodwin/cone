@@ -946,6 +946,12 @@ fn recAwaitable[R](p: *OpRec[Ask]) actors.Awaitable[R] {
   actors.Awaitable[R].of(p as *u8, &startRec, &dropRec)
 }
 
+// A file's read or write, which startRec sends down the worker path (FILES ON THE WORKER PORT). Windows only: on
+// Linux a file is the pool's, and its operations go to the I/O thread as ever, with no pass through the table
+fn fileHere(w: u32) bool {
+  #if #os == .windows {w == opReadAt || w == opWriteAt} #else {false}
+}
+
 // The seam starts the operation: the reply goes into the record. A read into
 // a buffer or a write is issued here first, on the awaiting actor's worker
 // (iocore's WORKER-SIDE ISSUE), its handle's entry locked across the issue and
@@ -973,7 +979,7 @@ fn startRec(ctx: *u8, rp: actors.Reply) {
     return;
   }
   if w == opRecv || w == opSend || w == opRecvFrom || w == opSendTo || w == opRecvMany || w == opAccept
-      || w == opAcceptFrom {
+      || w == opAcceptFrom || fileHere(w) {
     let sh = sharedNow();
     let h = (*(ctx as *OpCore)).handle;
     // A datagram's issue takes the entry SHARED: sends and receives on one UDP
@@ -1024,7 +1030,7 @@ fn startRec(ctx: *u8, rp: actors.Reply) {
 // THE POLLER). At the first bindUdp the Loop is given the runtime's worker port, so every UDP socket
 // bound from then on is registered there, and the one worker in the port at a time (the poller)
 // answers what its entries say: a datagram for a waiting receive costs one wake, and nothing of UDP
-// crosses to the I/O thread. Files stay on the Loop; TCP is the next section.
+// crosses to the I/O thread. Windows files are worker-side too (below); TCP is the next section.
 //
 // A datagram operation tries on its own worker, as ever (the shared try, under the entry's shared
 // lock). If it finds nothing to do, 'waitHere' hands it to iocore's issueWaiting (no lock held),
@@ -1075,7 +1081,12 @@ fn startRec(ctx: *u8, rp: actors.Reply) {
 // 'reset' returns, so a connect or accept made after it finds the descriptor free, and a close flood
 // crosses to the I/O thread not at all. Every worker-side socket is the shared table's: accept's and
 // connect's from the start, a listener and a UDP socket from when the Loop that made them lets them go
-// (lp.release, in ListenJob and BindUdpJob). A handle the Loop holds (a file, a pipe, a child, and a
+// (lp.release, in ListenJob and BindUdpJob).
+// FILES ON THE WORKER PORT (Windows). With the port on (udpOn), OpenFileJob opens a file worker-side and lets it go
+// to the shared table (lp.release), and its readAt and writeAt go the way a socket's do (fileHere, waitHere): the
+// file's completions do not skip the port on success, so each is answered when its completion is taken. A file
+// opened before the port was switched on stays the Loop's, and a program that never binds or listens keeps all.
+// Linux: files are the pool's, unchanged. A handle the Loop holds (a file the port was off for, a pipe, a child, and a
 // socket that is not worker-side) closes the Loop's way, by a queued record.
 // What stays on the I/O thread for a worker-side socket: cancelRead and cancelWrite (queued control
 // records), which the Loop does through the table (lp.cancelHandle). localAddr is a socket control,
@@ -3891,7 +3902,8 @@ struct BindUdpJob {
   }
 }
 
-// A file opened on the I/O thread's Loop, which holds it
+// A file opened on the I/O thread's Loop, which holds it unless it is worker-side (FILES ON THE WORKER PORT:
+// with the worker port on, Windows), as ListenJob's listener is let go to the shared table
 struct OpenFileJob {
   pub path: Path;
   pub access: Access;
@@ -3899,8 +3911,11 @@ struct OpenFileJob {
 
   fn run(self, lp: &mut Loop) {
     let path, access, rp = self.(path, access, reply);
-    match lp.openFile(&path, access) {
-      case let Ok(ok) {actors.answerNow[Result[File, IoError]](rp, Ok[File, IoError](newFile(ok)));}
+    match lp.openFile(&path, access, udpOn.load()) {
+      case let Ok(ok) {
+        lp.release(ok);
+        actors.answerNow[Result[File, IoError]](rp, Ok[File, IoError](newFile(ok)));
+      }
       case let Err(e) {actors.answerNow[Result[File, IoError]](rp, Err[File, IoError](e));}
     }
   }
