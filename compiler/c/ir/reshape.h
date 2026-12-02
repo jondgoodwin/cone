@@ -209,7 +209,12 @@ enum CallArgNote {
     ArgPlaceApart = 8,  // a borrow of a field place held by value whose chain of owners (its root's type,
                         // each struct down to it) is not in the view's by-value closure and does not
                         // contain the view's entry (pwPlaceApart): no value it lends is the viewed one
-    ArgUniqueRef = 16   // the argument is a '&uni' reference nothing else reaches, which the view the caller
+    ArgDescends = 32,   // a '&mut' borrow of a place at or below the view's own, whose type reaches the container
+                        // only by value (pwDescends): what a callee reshapes through it is below the place, not
+                        // the container the view is into
+    ArgHeldOwn = 64,    // a reference nothing but this call's argument holds the loan of, whose referent holds the
+                        // container by value (pwOwnHolder): what a callee reshapes through it is below the referent
+    ArgUniqueRef = 16  // the argument is a '&uni' reference nothing else reaches, which the view the caller
                         // holds was not taken through (pwUniqueRefArg): the view is not into what it points at
 };
 typedef struct {
@@ -242,5 +247,8 @@ int reshapeCall(FnCallNode *call, FnDclNode *meth, int recvunique, INode *cont, 
 // 'notes' (or NULL): what the loan walk knows of this borrow and these arguments (CallNotes)
 // The struct a field access (through borrows and conversions) is a field of, held by value; else NULL (flowpath.c)
 INode *pwReceiverFieldOwner(INode *recv, int owning);
+// A value of this type owns all it holds by value and holds no reference, pointer (but a shape-changing
+// struct's own block), virtual reference or open trait (flowpath.c, pwValueClosure): 1 if so, else 0
+int pwIsOwnedValue(INode *type);
 
 #endif

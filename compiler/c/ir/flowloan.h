@@ -506,6 +506,7 @@ int loanFromCaller(uint32_t loan);
 // every store and call, as it does one of this function's own
 void loanReachAsAlias(uint32_t loan);
 int loanShapeInFlight(uint32_t loan);
+int loanShapeHeldElsewhere(uint32_t loan);
 int loanShapeSamePlace(uint32_t loan, Place *pl);
 int loanShapeDisjoint(uint32_t loan, Place *pl);
 // the borrow expression 'site', whose loan is in 'set', is of a place apart from the shape loan's

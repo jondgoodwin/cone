@@ -986,10 +986,17 @@ static int reshapeCallBody(FnCallNode *call, FnDclNode *meth, int recvunique, IN
     int writable = 0;
     for (uint32_t k = first; k < nargs; ++k) {
         unsigned note = notes && k < CallNoteArgs ? notes->arg[k] : 0;
-        if (note & (ArgUnreached | ArgPlaceApart | ArgUniqueRef))
+        if (note & (ArgUnreached | ArgPlaceApart | ArgDescends | ArgHeldOwn | ArgUniqueRef))
             continue;
         INode *arg = nodesGet(call->args, k);
         INode *at = iexpGetTypeDcl(arg);
+        // An argument handed by value (moved or copied in) whose by-value closure holds no reference,
+        // pointer (but a shape-changing struct's own block), virtual reference or open trait is the
+        // callee's own storage: a container the caller has lent cannot be it (moving a lent value is
+        // refused), and it reaches nothing else the callee could write the container through
+        if (at->tag != RefTag && at->tag != ArrayRefTag && at->tag != VirtRefTag && at->tag != PtrTag
+                && pwIsOwnedValue(at))
+            continue;
         INode *ba = arg;
         while (ba->tag == CastTag && !(ba->flags & FlagConvert))
             ba = ((CastNode *)ba)->exp;

@@ -3462,6 +3462,11 @@ INode *loanShapeRootType(uint32_t loan, VarDclNode **var) {
     return p->deref ? p->referent : v->vtype;
 }
 
+// Is a variable, or an operand in flight, holding this loan? (flowpath.c, pwOwnHolder)
+int loanShapeHeldElsewhere(uint32_t loan) {
+    return loanHeldNow(loan);
+}
+
 int loanShapeInFlight(uint32_t loan) {
     for (uint32_t k = 0; k < nflights; ++k) {
         if (pathSetHasLoan(flights[k].loans, loan))
