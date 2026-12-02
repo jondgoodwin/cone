@@ -33,8 +33,9 @@
 // SINKSTREAM queues what its source sends, bounded by the source's own window: a piece's credit goes back when its
 // buffer dies (chunkHome), so a walker may hand it back with its next step, drop it or keep it. Its source's
 // Failed end is the stream's Err. A generator dropped before the end stops the source, once, with no reason of
-// the walker's own. A cut is seen at a step and in what the source sends: a walker waiting on a source that sends
-// nothing waits until it does.
+// the walker's own. A cut is seen at a step, and ends a step's wait for a piece: a walker parked on a source whose
+// window is spent (it sends again when buffers die) is woken by the cancel, gets the stream's Err holding
+// Cancelled, and lets the stream go, which stops the source.
 
 // ---- a generator into a ChunkSink ----
 
@@ -318,7 +319,25 @@ async fn walkInbox(box: SinkInbox, var guard: LetGo) yields fn(back: Option[IoBu
       yield Err[IoBuf, AnyError](cutNow());
       return;
     }
-    let step = await box.pull();
+    // the wait for a piece ends at the cancel too: a source with its window spent sends nothing until a buffer
+    // dies, and the walker is the one that lets them go
+    var got = Ok[Option[PieceItem], Cancelled](None[PieceItem]);
+    #if #defined("MUT_NO_PULL_CUT") {
+      got = Ok[Option[PieceItem], Cancelled](await box.pull());
+    } #else {
+      got = await actors.orCancelled(box.pull());
+    }
+    var cut = false;
+    var step = None[PieceItem];
+    match got {
+      case var Ok(s) { step = s; }
+      case is Err { cut = true; }
+    }
+    if cut {
+      // not 'seen': the walk's death lets the stream go and stops the source
+      yield Err[IoBuf, AnyError](cutNow());
+      return;
+    }
     match step {
       case var Some(item) {
         var failed = false;

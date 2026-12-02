@@ -13,6 +13,12 @@
 //   I. sinkStream's stream runs apart from its walker: before anything walks it the source has sent its window
 //      (which is why nothing puts it behind 'ahead': genedge.cone in src).
 //
+//   J. a walker parked on a source whose window is spent (it holds every piece) is woken by the cancel of its
+//      group: the stream's Err holds Cancelled, the source is stopped, and the pieces go home.
+//
+// Mutant, run as 'congo test genedge --no-cache -D MUT_NO_PULL_CUT': the wait for a piece is not woken by the
+// cancel, and J fails (the walker stays parked and never answers 'done').
+//
 // Every buffer is back in its pool at the end.
 
 mod genedge;
@@ -138,6 +144,54 @@ actor Walker {
     }
     var d = done;
     d.send(k);
+  }
+}
+
+// Keeps every piece until the stream's end, so the source's window is soon spent and the walker parks on the stream
+actor Holder {
+  kept: Deque[IoBuf];
+  src: Option[PieceGen];
+  done: Option[OneshotSender[u64]];
+
+  pub fn init(self: &new) {
+    *self = Self(kept: Deque[IoBuf](), src: None[PieceGen], done: None[OneshotSender[u64]]);
+  }
+
+  pub async fn hold(self, g: PieceGen, tx: OneshotSender[u64]) {
+    src = Some[PieceGen](g);
+    done = Some[OneshotSender[u64]](tx);
+  }
+
+  // Walks the stream held, in the group this behaviour is sent in
+  pub async fn walk(self, s: Arc[imm, Seen]) {
+    var mine = None[PieceGen];
+    mine <-> src;
+    var tx = None[OneshotSender[u64]];
+    tx <-> done;
+    var g = mine.unwrap();
+    var more = true;
+    while more {
+      let step = await g.next(None[IoBuf]);
+      match step {
+        case var Some(item) {
+          match item {
+            case var Ok(p) {
+              s.pieces.add(1u64);
+              kept.push(p);
+            }
+            case let Err(e) {
+              s.failed.add(1u64);
+              if e.holds[Cancelled]() { s.cut.add(1u64); }
+              more = false;
+            }
+          }
+        }
+        case is None { s.finished.add(1u64); more = false; }
+      }
+    }
+    kept = Deque[IoBuf]();
+    var d = tx.unwrap();
+    d.send(1u64);
   }
 }
 
@@ -349,6 +403,27 @@ fn main() i32 {
     _ = rx.recv();
     actors.waitQuiet();
     expectUInt(s.made.load() * 100u64 + s.pieces.load(), 2020u64, "I: walked, all 20 are sent and arrive");
+  }
+  {
+    let s = seen();
+    var tx: OneshotSender[u64];
+    var rx: OneshotReceiver[u64];
+    tx, rx = Oneshot[u64].make();
+    let box, g = sinkStream();
+    let src = OldSource(box, 20u64, false, s);
+    let holder = Holder();
+    let gc = CancelGroup.make();
+    holder.hold(g, tx);
+    actors.withGroup(&gc, fn() [holder, s] { holder.walk(s); });
+    src.start();
+    actors.waitQuiet();
+    expectUInt(s.pieces.load(), 2u64, "J: the window spent, two pieces held, and the walker parked on the stream");
+    expectUInt(s.failed.load() + s.finished.load(), 0u64, "J: no end yet");
+    _ = gc.cancel();
+    _ = rx.recv();
+    actors.waitQuiet();
+    expectUInt(s.failed.load() * 10u64 + s.cut.load(), 11u64, "J: the cancel woke it: one Err, holding Cancelled");
+    expectUInt(s.stops.load(), 1u64, "J: and the source was let go, once");
   }
 
   finalAll();

@@ -1159,6 +1159,18 @@ void parseModuleDcl(ParseState *parse, ModuleNode *mod, int atmodstart, uint16_t
         genericinfo->parms = parseGenericParms(parse, 0, NULL, NULL);
     }
 
+    // 'trust' after the name (and its type parameters) vouches for this file: as
+    // 'trust' before a function covers its body, the file's text is covered. A
+    // module of many files, a folder's or a described one, takes none as a whole,
+    // because the files it has are not the files it will have; each file says it
+    // in its own 'mod' line. Recorded here, acted on where the declaration is
+    // accepted
+    int trustfile = 0;
+    if (lexIsToken(TrustToken)) {
+        trustfile = 1;
+        lexNextToken();
+    }
+
     // 'extends' names the one module this one reuses, by the name it is reached
     // by: a sister, or a module this module imports. What it names is resolved
     // with the module's other names, once every import is bound, so it is only
@@ -1279,6 +1291,13 @@ void parseModuleDcl(ParseState *parse, ModuleNode *mod, int atmodstart, uint16_t
                 "A 'mod' declaration must be its file's first statement, and a module declares itself once. A file that does not open with one is a file of its folder's module, and declares nothing.");
         else {
             mod->flags |= FlagModDcl;
+            if (trustfile) {
+                if (mod->foldersym != NULL || (build != NULL && build->nfiles > 1))
+                    errorMsgNode((INode*)&dclat, ErrorTrustPlace,
+                        "a folder module can't be trusted as a whole: give each file that needs it its own `mod name trust;` line (a one-file submodule), or write `trust` on the code that needs it.");
+                else
+                    trustAddRange(lex->source, lex->source + strlen(lex->source));
+            }
             mod->extendsname = (INode*)extendsname;
             mod->traitname = (INode*)traitname;
             mod->deffold = deffold;

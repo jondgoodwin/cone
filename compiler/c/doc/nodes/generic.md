@@ -717,6 +717,16 @@ every cursor's items (`IterIndexed[T, Self]`, whose own `indexed` is a cursor of
 without end, and would refuse a cursor whose items hold a brand (a `List` of
 `&'=a mut R`) for a method nobody called. A method the type declares itself under the
 name still replaces the default, as for a generic one.
+Shape inference (`siInferStruct`, `siDemandMethods`, `siMakeWriters`) leaves such a copy
+alone too: it does not demand or read it until a call reaches it, because a default acts on
+the type only through the type's own methods, which are read. Before this (row 1141), a
+`List[Uni[..]]` cursor made inference build `ListIter.indexed` and `IterIndexed.count` for
+nobody's call, and `IterIndexed.count`'s body was refused (1339), so `each x in u.iter()` was
+refused. Known limit: a call that does reach one, `u.iter().indexed().count()` or
+`each i, x in u.iter().indexed()` over `Uni` elements, is still refused (1339): the item's
+borrow of the cursor stays in the tuple, and telling it from an item borrowing the cursor's own
+field (`each_indexed_shared_refused`) needs a per-function summary of what a result borrows
+from (design question 58; `collection_iter_uni_indexed_refused`).
 A trait's public generic method is met by a generic method the type declares
 itself where the two have as many type parameters and each place agrees in its
 bound (names aside; a different bound or number is `ErrorInvType`, "none of what

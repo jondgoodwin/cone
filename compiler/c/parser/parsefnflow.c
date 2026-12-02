@@ -2944,9 +2944,14 @@ INode *parseFn(ParseState *parse, uint16_t mayflags) {
         lexNextToken();
     }
     // '@noalias' too, before or after '@c': the pointer the function returns is a
-    // fresh allocation, which no other live pointer reaches
+    // fresh allocation, which no other live pointer reaches. '@needstrust' too, in
+    // either place: its callers write 'trust' (its own body is not trusted)
     if (lexIsToken(NoAliasAttrToken)) {
         fnnode->dclinfo.facts |= DclNoAlias;
+        lexNextToken();
+    }
+    if (lexIsToken(NeedsTrustToken)) {
+        fnnode->needstrust = 1;
         lexNextToken();
     }
     // After '&fn' the '@c' marks the function-reference type, '&fn @c (Vec3) f32',
@@ -2970,7 +2975,11 @@ INode *parseFn(ParseState *parse, uint16_t mayflags) {
         fnnode->dclinfo.facts |= DclNoAlias;
         lexNextToken();
     }
-    if (!intrinsic && lexIsToken(IntrinsicAttrToken)) {
+    if (lexIsToken(NeedsTrustToken)) {
+        fnnode->needstrust = 1;
+        lexNextToken();
+    }
+    if (!intrinsic &&lexIsToken(IntrinsicAttrToken)) {
         intrinsic = 1;
         lexNextToken();
     }

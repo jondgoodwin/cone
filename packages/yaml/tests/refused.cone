@@ -1,0 +1,125 @@
+// Everything outside the subset, and every malformed text, refused with its line, its column and its
+// reason, each pinned to the whole message; and both caps (the aliases' expansion and the depth),
+// with a 'billion laughs' text. Each bad text has good lines before it where it can, so the line
+// counted is checked too. Positions are counted from 1; the column is a byte column.
+
+mod refused;
+
+import testing use *;
+import collections use *;
+import yaml use *;
+
+// What reading text gives: the error's message, or "<parsed>"
+fn failure(text: &Array[u8], opts: &YamlOptions) String {
+  match parseYamlWith(text, opts) {
+    case let Ok(docs) { String.from("<parsed>") }
+    case let Err(e) { String() <- e }
+  }
+}
+
+fn refuses(text: &Array[u8], want: &Array[u8], label: &Array[u8]) {
+  let got = failure(text, &YamlOptions.standard());
+  expectStr(got.view(), want, label);
+}
+
+fn refusesWith(text: &Array[u8], opts: &YamlOptions, want: &Array[u8], label: &Array[u8]) {
+  let got = failure(text, opts);
+  expectStr(got.view(), want, label);
+}
+
+// n copies of s
+fn repeat(s: &str, n: usize) String {
+  var out = String();
+  var i = 0usize;
+  while i < n { out.append(s); i = i + 1usize; }
+  out
+}
+
+fn main() i32 {
+  // -------- outside the subset --------
+  refuses("a: 1\nb: !foo 2\n", "line 2, column 4: tags are not supported", "a tag");
+  refuses("a: !!int 1\n", "line 1, column 4: tags are not supported", "a core tag");
+  refuses("- !!str x\n", "line 1, column 3: tags are not supported", "a tag in a sequence");
+  refuses("a: 1\n? b\n: c\n", "line 2, column 1: complex keys ('? ') are not supported", "a complex key");
+  refuses("%YAML 1.2\n---\na: 1\n", "line 1, column 1: directives (%YAML, %TAG) are not supported", "a directive");
+  refuses("%TAG ! tag:x,2000:\n---\na: 1\n", "line 1, column 1: directives (%YAML, %TAG) are not supported", "a tag directive");
+  refuses("x: &x {a: 1}\ny:\n  <<: *x\n", "line 3, column 3: merge keys ('<<') are not supported", "a merge key");
+  refuses("&k a: 1\n", "line 1, column 4: an anchor on a mapping's key is not supported", "an anchor on a key");
+  refuses("a: &a x\n*a : 1\n", "line 2, column 1: an anchor or alias on a mapping's key is not supported", "an alias as a key");
+  refuses("[a: 1]\n", "line 1, column 3: a pair inside a flow sequence is not supported: write it as a mapping in '{...}'", "a pair in a flow sequence");
+  refuses("{[a]: 1}\n", "line 1, column 2: complex keys are not supported", "a flow key");
+  refuses("a: 1\nb: 2\na: 3\n", "line 3, column 1: a key is used twice in one mapping", "a key twice");
+  refuses("{a: 1, a: 2}\n", "line 1, column 8: a key is used twice in one mapping", "a key twice in flow");
+
+  // -------- malformed text --------
+  refuses("a:\n\tb: 1\n", "line 2, column 2: a tab cannot indent a line", "a tab indents");
+  refuses("a: 1\nb: \"abc\n", "line 2, column 4: the double-quoted string is not closed", "unclosed double quote");
+  refuses("a: 'abc\n", "line 1, column 4: the single-quoted string is not closed", "unclosed single quote");
+  refuses("a: \"x\\qy\"\n", "line 1, column 6: a bad escape in a double-quoted string", "an unknown escape");
+  refuses("a: \"\\u12\"\n", "line 1, column 5: a bad escape: \\x, \\u and \\U take 2, 4 and 8 hex digits", "a short escape");
+  refuses("a: \"\\ud800\"\n", "line 1, column 5: a bad escape: not a Unicode character", "a surrogate");
+  refuses("a: \"\\U00110000\"\n", "line 1, column 5: a bad escape: not a Unicode character", "beyond Unicode");
+  refuses("a: *nope\n", "line 1, column 4: an alias names an anchor that is not defined", "an alias with no anchor");
+  refuses("a: [1, 2\nb: 3\n", "line 2, column 1: expected ',' or ']' in a flow sequence", "an unclosed flow sequence");
+  refuses("a: {b: 1\n", "line 1, column 4: the flow mapping is not closed", "an unclosed flow mapping");
+  refuses("a: 'x' y\n", "line 1, column 8: unexpected text after the value", "text after a quoted value");
+  refuses("a: 1\n b: 2\n", "line 2, column 3: a mapping value is not allowed here", "a key inside a plain scalar");
+  refuses("a: 1\n  - x\n", "<parsed>", "a dash after a scalar continues the scalar");
+  refuses("a:\n  b: 1\n c: 2\n", "line 3, column 2: bad indentation of a mapping entry", "an indentation that matches nothing");
+  refuses("a: 1\n\x01\n", "line 2, column 1: a control character is not allowed", "a control character");
+  refuses("a: |x\n  t\n", "line 1, column 5: unexpected text after the block scalar's header", "a bad block scalar header");
+
+  var bad = String.from("a: 1\nb: ");
+  bad.appendByte(0xFFu8);
+  bad.append("\n");
+  refuses(bad.view(), "line 2, column 4: the text is not UTF-8", "bad UTF-8");
+
+  // -------- the caps --------
+  // billion laughs: each level is nine of the one before, ten levels of nine would be 9^9 copies
+  var laughs = String.from("a: &a [x, x, x, x, x, x, x, x, x]\n");
+  let names = "bcdefghij";
+  var level = 1usize;
+  var prev = 97u8;
+  while level < 9usize {
+    let me = names[level - 1usize];
+    laughs.appendByte(me);
+    laughs.append(": &");
+    laughs.appendByte(me);
+    laughs.append(" [");
+    var k = 0usize;
+    while k < 9usize {
+      if k > 0usize { laughs.append(", "); }
+      laughs.append("*");
+      laughs.appendByte(prev);
+      k = k + 1usize;
+    }
+    laughs.append("]\n");
+    prev = me;
+    level = level + 1usize;
+  }
+  refuses(laughs.view(), "line 6, column 32: the aliases copy more than the cap on expanded size allows", "a billion laughs text");
+
+  // a small cap, set with parseYamlWith: 'a' is 4 values (the list and 3 items of 1 byte each: 1 + 3*2),
+  // each alias copies that
+  let small = YamlOptions(100usize, 10usize);
+  let three = "a: &a [x, y, z]\nb: *a\nc: *a\n";
+  refusesWith(three, &small, "line 3, column 4: the aliases copy more than the cap on expanded size allows", "a small expansion cap");
+  refusesWith(three, &YamlOptions(100usize, 14usize), "<parsed>", "just inside the cap");
+  refusesWith(three, &YamlOptions.standard(), "<parsed>", "the same text under the standard cap");
+
+  // depth
+  let deep100 = repeat("[", 100usize);
+  var d100 = String.from(deep100.view());
+  d100.append(repeat("]", 100usize).view());
+  refuses(d100.view(), "<parsed>", "100 flow levels are read");
+  var d101 = String.from("[");
+  d101.append(d100.view());
+  d101.append("]");
+  refuses(d101.view(), "line 1, column 101: the collections nest deeper than the cap", "101 flow levels are refused");
+  refusesWith("[[[[1]]]]\n", &YamlOptions(3usize, 1000usize), "line 1, column 4: the collections nest deeper than the cap", "a small depth cap");
+  refusesWith("[[[1]]]\n", &YamlOptions(3usize, 1000usize), "<parsed>", "just inside the depth cap");
+  refusesWith("a:\n  b:\n    c:\n      d: 1\n", &YamlOptions(3usize, 1000usize), "line 4, column 8: the collections nest deeper than the cap", "deep block mappings");
+  refusesWith("- - - - x\n", &YamlOptions(3usize, 1000usize), "line 1, column 7: the collections nest deeper than the cap", "deep block sequences");
+
+  done()
+}

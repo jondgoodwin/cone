@@ -22,8 +22,13 @@
 //   reinterpret       a written 'as' that reinterprets and is not a coercion, an owner
 //                     or a reference made from a number among them
 //   reinterpret-text  one that makes a text reference ('&str') of another reference
-//   sendable          for information (row 1064's question): a struct declaring
-//                     Sendable that holds a raw pointer. 'trust' does not cover it
+//   needstrust        a call to, or the taking as a value of, a function marked '@needstrust'
+//                     (its own body is not trusted)
+//   promise           a struct declaring Sendable or Shareable that the compiler could not
+//                     conclude itself from the struct's own fields, and that no 'is trust'
+//                     or 'trust' vouches for. The line names the type and the marker
+//   provable          for information, no site: a declared Sendable or Shareable the
+//                     compiler would conclude itself, which needs no 'trust'
 // A closure's site names the function the closure is written in. A generic
 // template also prints 'generic <file>:<line> <name> [<instances>]', which is
 // no site. It refuses nothing and changes nothing; it reads the checked tree.
@@ -255,6 +260,9 @@ static void walkName(NameUseNode *use) {
     char *name = NULL;
     if (dcl->tag == FnDclTag) {
         FnDclNode *fn = (FnDclNode*)dcl;
+        // Taken as a value, a function that needs trust is called where no one sees it
+        if (fn->needstrust)
+            report("needstrust", (INode*)use, fn->namesym ? &fn->namesym->namestr : "?");
         if (unvouchedExternFn(fn))
             name = fn->namesym ? &fn->namesym->namestr : "?";
     }
@@ -277,6 +285,9 @@ static void walkCall(FnCallNode *call) {
                        ? "ref-from-ptr" : "intrinsic", (INode*)call, trust);
         else if (unvouchedExternFn(fn))
             report("extern", (INode*)call, name);
+        // (a '@needstrust' extern is both, and a site of each kind)
+        if (fn->needstrust)
+            report("needstrust", (INode*)call, name);
     }
     // A raw pointer handed where the callee takes a reference is a '*p' whose
     // borrow was folded into the pointer ('(*p)++', a '&mut self' method)
@@ -368,32 +379,54 @@ static void walkFn(FnDclNode *fn) {
     curOwner = svowner;
 }
 
-// A struct declaring Sendable that holds a raw pointer, directly or through a field's type
-static void reportSendable(StructNode *str, char *name) {
-    if (str->flags & TraitType)
-        return;
-    // A template's trait list holds the names it was written with, an instance's the traits
-    int declares = 0;
+// Does a struct declare a trait? A template's trait list holds the names it was
+// written with, an instance's the traits
+static int declaresTrait(StructNode *str, StructNode *trait) {
     if (str->traits) {
         INode **traitp;
         uint32_t tcnt;
         for (nodesFor(str->traits, tcnt, traitp))
-            if (*traitp == (INode*)sendableTrait || itypeGetTypeDcl(*traitp) == (INode*)sendableTrait)
-                declares = 1;
+            if (*traitp == (INode*)trait || itypeGetTypeDcl(*traitp) == (INode*)trait)
+                return 1;
     }
-    if (!declares)
+    return 0;
+}
+
+// A struct declaring Sendable or Shareable, unless 'is trust' or 'trust' vouches for it. A
+// declaration is taken at its word, so what its own fields would make of the type without it
+// says what the word is worth: where they would make it bound to its thread (or not Shareable)
+// the declaration is a promise the compiler cannot check ('promise', a site); where they would
+// not, it says only what the compiler concludes itself ('provable', information, no 'trust'
+// needed). An instance is left to its template: one whose argument binds a thread is simply not
+// Sendable. A template's field of type '*T' is a pointer whatever T is.
+static void reportPromises(StructNode *str, char *name) {
+    if (str->flags & TraitType)
         return;
-    INode **nodesp;
-    uint32_t cnt;
-    for (nodelistFor(&str->fields, cnt, nodesp)) {
-        FieldDclNode *field = (FieldDclNode*)*nodesp;
-        if (field->vtype && holdsPointer(field->vtype, 0)) {
-            char text[2048];
-            snprintf(text, sizeof(text), "sendable %s:%u %s [%s]", spellFile((INode*)str),
-                (unsigned)str->linenbr, name, field->namesym ? &field->namesym->namestr : "?");
-            addLine(&sites, copyText(text));
-            break;
+    if (str->genericinfo == NULL && itypeInstanceTypeArgs((INode*)str) != NULL)
+        return;
+    if (str->vouchedis || trustCovers((INode*)str))
+        return;
+    for (int which = 0; which < 2; ++which) {
+        StructNode *trait = which == 0 ? sendableTrait : shareableTrait;
+        char *label = which == 0 ? "Sendable" : "Shareable";
+        if (!declaresTrait(str, trait))
+            continue;
+        int promise = which == 0 ? itypeFieldsThreadBound((INode *)str) : itypeFieldsNotShareable((INode *)str);
+        if (!promise && which == 0 && str->genericinfo != NULL) {
+            INode **nodesp;
+            uint32_t cnt;
+            for (nodelistFor(&str->fields, cnt, nodesp)) {
+                FieldDclNode *field = (FieldDclNode*)*nodesp;
+                if (field->vtype && holdsPointer(field->vtype, 0)) {
+                    promise = 1;
+                    break;
+                }
+            }
         }
+        char text[2048];
+        snprintf(text, sizeof(text), "%s %s:%u %s [%s]", promise ? "promise" : "provable",
+            spellFile((INode*)str), (unsigned)str->linenbr, name, label);
+        addLine(&sites, copyText(text));
     }
 }
 
@@ -401,13 +434,13 @@ static void walkStruct(StructNode *str) {
     char *svowner = curOwner;
     char *name = str->namesym ? &str->namesym->namestr : "?";
     if (str->genericinfo != NULL) {
-        // The template's own declaration is read for Sendable (a field of type *T holds a
+        // The template's own declaration is read for its promises (a field of type *T holds a
         // pointer whatever T is); its methods only through the instances
-        reportSendable(str, name);
+        reportPromises(str, name);
         reportGeneric((INode*)str, name, walkInstances(str->genericinfo, (INode*)str));
         return;
     }
-    reportSendable(str, name);
+    reportPromises(str, name);
     curOwner = name;
     walkNodeList(&str->nodelist);
     walkNodeList(&str->fields);
