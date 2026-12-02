@@ -4184,11 +4184,22 @@ static void pwShapeReleased(INode *site, INode *type, int hook, PathSet *holds) 
         // Inside one value the deaths run in order: a field's 'final' that reshapes the loan's
         // container, then a later death that reads a borrow the value holds, is a conflict now (the
         // holder's own death is no later use for the walk across variables to find)
-        if (answer && hook == PwDeath && !unseen && pathSetHasLoan(holds, loan)) {
-            PwDeathOrder order = { cont, loanShapeOwner(loan), nmine > 0, gv, 0, 0, { ReshapeNot, NULL } };
-            unsettled = shapeUnsettled;
-            int conflict = shapeEachDeath(type, pwDeathOrderFn, &order);
-            if (shapeUnsettled != unsettled && !flowWalkFinal) {
+        // From behind a trait object, each container what dies reaches is asked as well
+        if (answer && hook == PwDeath && pathSetHasLoan(holds, loan)) {
+            INode **ucont = NULL;
+            uint32_t nucont = unseen ? pwUnseenTypeConts(type, unseen, &ucont) : 0;
+            int conflict = 0, retry = 0;
+            PwDeathOrder order;
+            for (uint32_t u = 0; u <= nucont && !conflict; ++u) {
+                INode *c = u == 0 ? cont : ucont[u - 1];
+                int cgv = u == 0 || gv ? gv : reshapeMutGlobalsReach(c) ? 2 : 0;
+                order = (PwDeathOrder){ c, u == 0 ? loanShapeOwner(loan) : NULL, nmine > 0, cgv, 0, 0, { ReshapeNot, NULL } };
+                unsettled = shapeUnsettled;
+                conflict = shapeEachDeath(type, pwDeathOrderFn, &order);
+                if (shapeUnsettled != unsettled && !flowWalkFinal)
+                    retry = 1, conflict = 0;
+            }
+            if (retry) {
                 flowShapeRetry = 1;
                 continue;
             }
@@ -6458,6 +6469,20 @@ static void pwHandedBack(INode *exit) {
     }
 }
 
+// A parameter taken by value dies at a 'return' holding a borrow into its own storage, as a local
+// does at its scope's end (pwSelfBorrowDeath); parameters are not on the stack of declarations
+// the loan walk ends
+static void pwParmSelfDeaths(void) {
+    INode **nodesp;
+    uint32_t cnt;
+    if (!pathLoans)
+        return;
+    for (nodesFor(pwParms, cnt, nodesp)) {
+        uint32_t index = pathVar((VarDclNode *)*nodesp);
+        pwSelfBorrowDeath(index, pathVars[index].holds);
+    }
+}
+
 // A 'return' releases its temporaries and every variable after the value it hands
 // back, and what it stored through a parameter, is on its way to the caller: each
 // release is asked of those borrows, which the caller reads when all have run
@@ -6593,6 +6618,7 @@ static PathSet *pwStmts(BlockNode *blk, int move) {
                 }
             }
             pwReturnReleases(tempmark, carried);
+            pwParmSelfDeaths();
             pwHandedBack(*nodesp);
             pwExit(*nodesp, 0);
             pwScopeEnd(0);
