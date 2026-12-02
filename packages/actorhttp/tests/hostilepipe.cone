@@ -35,7 +35,15 @@ actor Tiny is HttpResponder {
   fn init(self: &new) {*self = Self(n: 0u64);}
   pub async fn handle(self, var req: HttpRequest) HttpResponse {
     handled.add(1u64);
-    HttpResponse.bytes(200u16, String.from("fine"))
+    // A 1,000-byte answer, not a few bytes: the kernel holds what the server has written and the client never
+    // reads (Linux's send buffer alone grows to 4 MiB, tcp_wmem), and that, not the server's own watermark, set how
+    // many tiny answers were handled before the write stalled: 64,696 of 65-byte answers on Linux, so the 60,000
+    // bound below failed there on every run. At 1,000 bytes the kernel's few MiB hold about 4,000 answers, and
+    // the bound is the server's stop (its watermark) far below 60,000 on any kernel buffer up to ~60 MB.
+    var body = String.withCapacity(1000usize);
+    var i = 0usize;
+    while i < 1000usize {body.appendByte(0x78u8); i = i + 1usize;}
+    HttpResponse.bytes(200u16, body)
   }
 }
 

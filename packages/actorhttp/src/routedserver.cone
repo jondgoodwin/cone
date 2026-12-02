@@ -825,16 +825,29 @@ pub actor ConnActor is ExchangeHost {
       else {self.finishEnd(); return;}
     }
     let lim = IoLimits(Some[CancelGroup](group), until);
+    var pTotal = 0usize;
+    var pReads = 0u32;
+    var pWhy = 0u32;
     while !group.isCancelled() {
       let r = await sock.readIn(buf,lim);
       match r {
         case var Ok(b) {
-          if b.len() == 0usize {break;}
+          if b.len() == 0usize {pWhy = 1u32; break;}
+          pTotal = pTotal + b.len();
+          pReads = pReads + 1u32;
           b.clear();
           buf = b;
         }
-        case let Err(e) {break;}
+        case let Err(e) {pWhy = 2u32; break;}
       }
+    }
+    if pWhy != 1u32 {
+      stdio.printStr("PROBE linger ended why "); stdio.printUInt(u64.from(pWhy));
+      stdio.printStr(" bytes "); stdio.printUInt(u64.from(pTotal));
+      stdio.printStr(" reads "); stdio.printUInt(u64.from(pReads));
+      stdio.printStr(" cancelled "); stdio.printUInt(if group.isCancelled() {1u64} else {0u64});
+      stdio.printStr(" late "); stdio.printUInt(if Instant.now() >= until {1u64} else {0u64});
+      stdio.printStr("\n");
     }
     self.finishEnd();
   }
