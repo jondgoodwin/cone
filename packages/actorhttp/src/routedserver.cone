@@ -589,7 +589,9 @@ pub actor ConnActor is ExchangeHost {
     // a read fills its buffer, so one is made only when the protocol has credit for a whole recvSize (as the
     // driver does): a smaller read could bring more than the credit, and the protocol panics at that
     // (found by the pipelining test, S7)
-    if room < args.cfg.conn.recvSize {
+    // (recvSize() is the configured size within what the protocol core can hold, else no credit would ever do)
+    let recv = sc.recvSize();
+    if room < recv {
       reading = false;
       return;
     }
@@ -600,7 +602,7 @@ pub actor ConnActor is ExchangeHost {
     // Overloaded. It now WAITS FOR ROOM under aio's ROOM rule when the pool refuses the buffer, and that is
     // accepted: an idle connection holds nothing, so its waiting cannot pin the pool, and shedding stays with the
     // admission and body-limit paths (the buffers a request's own bytes cause), not with this read
-    let r = await sock.readIn(args.cfg.conn.recvSize, IoLimits.within(group));
+    let r = await sock.readIn(recv,IoLimits.within(group));
     reading = false;
     match r {
       case let Ok(b) {
@@ -697,7 +699,7 @@ pub actor ConnActor is ExchangeHost {
         hx.drainHeld(&mut sc);
       }
     }
-    if !closing && !reading && sc.readRoom() >= args.cfg.conn.recvSize {
+    if !closing && !reading && sc.readRoom() >= sc.recvSize() {
       reading = true;
       selfactor.readOnce();
     }
