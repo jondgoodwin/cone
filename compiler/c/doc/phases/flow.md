@@ -1405,6 +1405,33 @@ says it: `T + 'a` is the pair `'+T >= 'a`, `'+T` the one name every borrow of
 inferred. Both sides read one order, so a bound the callee relies on is one
 its callers carry loans by.
 
+**An element reference's loans** (`pwCall`, after the carry; row 1153). The
+call's result ends in `pathSetUnsure`: a loan the call may have made far as
+well, since a borrow the call returns may point at what an argument holds as
+well as at the argument. For an index call (`ls[i]`, `&mut ls[i]`: the
+receiver's `[]` or `&[]`, a borrowed reference as the element type) that made
+every loan of the result far too, and a method called on the element
+(`ls[i].next()`, whose signature names `'a`, the element's own lifetime, and
+so carries only far loans of its receiver, made near) was handed the loans of
+the receiver as what the element holds: the loan the index call lent, and,
+where the receiver was reached through a reference (`self.stack[i]`), the
+borrow the caller lent through `self`. Both are where the reference points,
+not what the element holds, and `Walk.step`'s `stack[top].next()` was refused
+(1064) for it. So the loans of the result that are near only, untagged, from
+the receiver (`pwArgCarriesTo`'s `fromrecv`) and not carried by another
+argument (`beforerecv`) stay near only; everything else is made unsure as
+before. This is the lifetime invariant read from both sides (doc/design/
+references-and-regions.md): each reference layer's lifetime governs only what
+is read through it, and what the elements hold stays far. It holds only where
+the call cannot have put a loan of the receiver anywhere else, `storing == 0`
+(not even bit 0, the receiver: `[]`(self: &, i, out: &mut Cur) with
+`out.r = &nodes[i]` is the case it keeps refused), and a loan it left near
+only that a callee did put into the element by another path is refused by
+`loanSelfStore` in the callee's own body. The rule is for index calls whose
+result is a borrowed reference; a general method's result and `pop` are
+unchanged (pop-then-push is Question 58's per-function summaries). Tests:
+`test/cases/lifetime/lifetime_free_elem_*`.
+
 **`'static` borrows.** A `'static` borrow lends nothing of a caller's, of a
 local or of what a reference points at, at whatever depth of a type it sits
 (a `&'static str` field, an `Option` of a struct holding one). So every
