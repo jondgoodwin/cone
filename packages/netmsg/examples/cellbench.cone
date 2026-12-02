@@ -596,8 +596,24 @@ fn routeOf(ev: &NetEvent, zones: usize) usize {
   }
 }
 
-fn handlerOf(ws: List[World], zones: usize) EventHandler {
-  eventHandler(Uni[fn(ev: NetEvent) + Sendable](fn(ev: NetEvent) [ws, zones] { ws[routeOf(&ev, zones)].onNet(ev); }))
+// Walks the endpoint's events, each to the world of its zone
+actor ZoneWalk {
+  pub async fn run(self, g: NetEventGen, ws: List[World], zones: usize) {
+    let held = selfactor.clone();   // the walk goes on though nothing else holds this actor
+    var src = g;
+    var more = true;
+    while more {
+      let step = await src.next();
+      match step {
+        case var Some(ev) { ws[routeOf(&ev, zones)].onNet(ev); }
+        case is None { more = false; }
+      }
+    }
+  }
+}
+
+fn walkZones(g: NetEventGen, ws: List[World], zones: usize) {
+  ZoneWalk().run(g, ws, zones);
 }
 
 fn snap(label: &str) {
@@ -628,7 +644,8 @@ fn server(port: u16, args: &List[String], bind: &str) {
     ws.push(World(form, u32.from(z), take, per, crowd, argLock(args)));
     z = z + 1usize;
   }
-  let srv = mustListen(pick(bind, port), cfg, handlerOf(ws.clone(), zones));
+  let srv, srvEv = mustListen(pick(bind, port), cfg);
+  walkZones(srvEv, ws.clone(), zones);
   printStr("LISTENING "); printUInt(u64.from(srv.port)); printStr("\n");
   var waited = 0i64;
   while joined.load() < u64.from(n) && waited < 900000i64 {
@@ -732,8 +749,24 @@ actor Collector {
   }
 }
 
-fn clientHandler(h: Collector) EventHandler {
-  eventHandler(Uni[fn(ev: NetEvent) + Sendable](fn(ev: NetEvent) [h] { h.onNet(ev); }))
+// Walks a client's events into its collector
+actor CollectorWalk {
+  pub async fn run(self, g: NetEventGen, h: Collector) {
+    let held = selfactor.clone();
+    var src = g;
+    var more = true;
+    while more {
+      let step = await src.next();
+      match step {
+        case var Some(ev) { h.onNet(ev); }
+        case is None { more = false; }
+      }
+    }
+  }
+}
+
+fn walkIntoC(g: NetEventGen, h: Collector) {
+  CollectorWalk().run(g, h);
 }
 
 fn clients(port: u16, args: &List[String], host: &str) {
@@ -749,7 +782,9 @@ fn clients(port: u16, args: &List[String], host: &str) {
   var conns = List[BoundEndpoint]();
   var i = 0usize;
   while i < n {
-    conns.push(mustConnect(pick(host, port), cfg, clientHandler(cols[i % 8usize].clone())));
+    let conn, connEv = mustConnect(pick(host, port), cfg);
+    walkIntoC(connEv, cols[i % 8usize].clone());
+    conns.push(conn);
     if i % 50usize == 49usize { thread.sleep(Duration.fromMillis(20i64)); }
     i = i + 1usize;
   }
@@ -834,7 +869,9 @@ fn inprocess(args: &List[String]) {
   var txB: Sender[NetEvent];
   var rxB: Receiver[NetEvent];
   txB, rxB = Channel[NetEvent].make();
-  let pair = pairInProcess(channelHandler(txA), 1u32, channelHandler(txB), 7u32);
+  let pair, pairEvA, pairEvB = pairInProcess(1u32, 7u32);
+  pumpNetEvents(pairEvA, txA);
+  pumpNetEvents(pairEvB, txB);
   var pw: LatestWriter;
   var prd: LatestReader;
   pw, prd = latestCell(personalBytes);
