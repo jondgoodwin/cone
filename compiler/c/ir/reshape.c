@@ -945,6 +945,12 @@ static int reshapeCallBody(FnCallNode *call, FnDclNode *meth, int recvunique, IN
             // struct's field (or a name or call result, which says nothing of where it is held)
             if (owner && recvowner && owner != recvowner && !itypeIsSame(owner, recvowner))
                 writes = 0;
+            // The view is held by nothing but this receiver reference ('stack[top].next()': the
+            // '&mut' the element index handed back, whose view of the element nothing else holds,
+            // pwOwnHolder): the method works on the very value the view is of, and no other name
+            // for it is held across the call (row 1042)
+            if (notes && (notes->arg[0] & ArgHeldOwn))
+                writes = 0;
             if (writes && !recvunique && !visible) {
                 verdict->why = ReshapeReceiverUnseen;
                 return 1;

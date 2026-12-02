@@ -4054,8 +4054,20 @@ static void pwShapeCall(FnCallNode *call, FnDclNode *meth, Place *recvpl, PathSe
                 noted = 1;
                 continue;
             }
-            if (j == 0 && meth)
+            if (j == 0 && meth) {
+                // The receiver's own loan is its own; a view of the container it points at that
+                // nothing but this receiver reference holds is no other name for it (reshapeCallBody)
+                int elsewhere = 0;
+                for (uint32_t m = 1; m < nargs; ++m) {
+                    if (argsets[m] && pathSetHasLoan(argsets[m], loan))
+                        elsewhere = 1;
+                }
+                if (loan != recvloan && !elsewhere && pwOwnHolder(loan, cont, ba, argsets[0])) {
+                    notes.arg[0] |= ArgHeldOwn;
+                    noted = 1;
+                }
                 continue;
+            }
             while (ba->tag == CastTag && !(ba->flags & FlagConvert))
                 ba = ((CastNode *)ba)->exp;
             if (ba->tag == BorrowTag && loanShapeDisjointAt(loan, argsets[j], ba)) {
@@ -6402,6 +6414,7 @@ static PathSet *pwCall(FnCallNode *call) {
             pwOwnLoans[pwOwnCnt++] = lentloan[i];
     }
     // What an argument reaches through a shared owner, which its result may borrow
+    PathSet *reachrecv = NULL;
     FnSigNode *calleesig = pathLoans ? (FnSigNode *)iexpGetDerefTypeDcl(call->objfn) : NULL;
     if (calleesig && calleesig->tag == FnSigTag) {
         for (uint32_t i = 0; i < nargs && i < calleesig->parms->used; ++i) {
@@ -6411,8 +6424,16 @@ static PathSet *pwCall(FnCallNode *call) {
             int covered = (meth && i == 0 && recvown) || (i < 8 && lentloan[i] && lentcnt[i]);
             PathSet *into = pwArgCarriesTo(sig, i, sig ? sig->rettype : NULL,
                 meth && i == 0 ? recvholds : argsets[i], globalonly);
+            PathSet *beforeshared = result;
             result = pwReachShared(call, i, iexpGetTypeDcl(nodesGet(calleesig->parms, i)),
                 ((IExpNode *)call)->vtype, into, covered, 0, result, NULL);
+            // The loans this call made of what its receiver reaches (row 1042)
+            if (meth && i == 0) {
+                for (uint32_t k = 0; result && k < result->cnt; ++k) {
+                    if (!pathSetHas(beforeshared, result->ids[k]))
+                        reachrecv = pathSetAdd(reachrecv, result->ids[k]);
+                }
+            }
         }
     }
     // An element reference ('ls[i]', '&mut ls[i]': the receiver's '[]' or '&[]' handing back a
@@ -6426,6 +6447,8 @@ static PathSet *pwCall(FnCallNode *call) {
     // the receiver lent far, what the elements hold, stays far. Made far too, they would be
     // what a method called on the element ('ls[i].get()', whose result names only the
     // element's own lifetime 'a) is given as what the element holds
+    // (Row 1042: the loans this call made of what its receiver reaches, 'reachrecv', are fresh
+    // too, and where the receiver points the same way)
     if (meth && recvloan && (call->flags & FlagIndex) && !(call->flags & FlagRange) && nargs <= 8
             && storing == 0 && pathSetHas(result, recvloan)) {
         INode *elemtype = iexpGetTypeDcl((INode *)call);
@@ -6435,7 +6458,7 @@ static PathSet *pwCall(FnCallNode *call) {
                 uint32_t e = result->ids[i];
                 // Near only and untagged, and from the receiver alone: not also held far, nor
                 // carried by another argument
-                if ((e & (LoanFar | LoanTagMask)) || pathSetHas(result, e | LoanFar) || !pathSetHas(fromrecv, e)
+                if ((e & (LoanFar | LoanTagMask)) || pathSetHas(result, e | LoanFar) || !(pathSetHas(fromrecv, e) || pathSetHas(reachrecv, e))
                         || pathSetHasLoan(beforerecv, e))
                     continue;
                 pointsat = pathSetAdd(pointsat, e);
