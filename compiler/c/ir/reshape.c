@@ -203,7 +203,7 @@ static void rcWalk(INode *type, int ind) {
             // Followed: what it points at may hold a '&mut' ('& &mut Ed', a closure's capture
             // of a '&mut' parameter), which still reaches a writable path
             if (type->tag != VirtRefTag)
-                rcWalk(ref->vtexp, 1 | 2 | (ind & (8 | 16)) | (perm == (INode *)immPerm ? 16 : 0));
+                rcWalk(ref->vtexp, 1 | 2 | (ind & (8 | 16 | 32)) | (type != rcRoot ? 32 : 0) | (perm == (INode *)immPerm ? 16 : 0));
             return;
         }
         if (type->tag == VirtRefTag) {
@@ -222,7 +222,7 @@ static void rcWalk(INode *type, int ind) {
         // A 'mut' reference or a writable borrow beneath a read-only view can be written through
         int nind = 1 | (owning ? (ind & 4) : 4)
             | ((ind & 2) && !(pflags & MayAliasWrite) && !heldwriter ? 2 : 0)
-            | (ind & (8 | 16)) | (sharedown || heldwriter ? 8 : 0);
+            | (ind & (8 | 16 | 32)) | (type != rcRoot ? 32 : 0) | (sharedown || heldwriter ? 8 : 0);
         if (!(nind & 2) && rcPointsAtDirect(ref->vtexp)) {
             rcReachDirect(nind);
             return;
@@ -235,7 +235,7 @@ static void rcWalk(INode *type, int ind) {
             rcReachDirect(1 | 4 | (ind & (2 | 8 | 16)));
             return;
         }
-        rcWalk(((StarNode *)type)->vtexp, 1 | 4 | (ind & (2 | 8 | 16)));
+        rcWalk(((StarNode *)type)->vtexp, 1 | 4 | 32 | (ind & (2 | 8 | 16)));
         return;
     case ArrayTag:
         rcWalk(arrayElemType(type), ind);
@@ -294,8 +294,19 @@ static void rcWalk(INode *type, int ind) {
         rcLow = RcSeenCap;
         INode **nodesp;
         uint32_t cnt;
-        for (nodelistFor(&((StructNode *)type)->fields, cnt, nodesp))
-            rcWalk(((IExpNode *)*nodesp)->vtype, ind);
+        // Inner mode: a raw pointer field of a shape-changing struct held by value (bit 5 clear:
+        // no reference or pointer between the argument and it) is that struct's own block of
+        // elements, another value than the set's members, so it does not count as a pointer at
+        // one. Unconstrained pointers are 'trust's domain. No other kind of pointer is excused.
+        int ownblock = rcDirectSet && !(ind & 32) && shapeChanging((StructNode *)type);
+        for (nodelistFor(&((StructNode *)type)->fields, cnt, nodesp)) {
+            INode *ftype = ((IExpNode *)*nodesp)->vtype;
+            INode *fdcl = ownblock ? itypeGetTypeDcl(ftype) : NULL;
+            if (fdcl && fdcl->tag == PtrTag)
+                rcWalk(((StarNode *)fdcl)->vtexp, 1 | 4 | 32 | (ind & (2 | 8 | 16)));
+            else
+                rcWalk(ftype, ind);
+        }
         if (((StructNode *)type)->derived) {
             for (nodesFor(((StructNode *)type)->derived, cnt, nodesp))
                 rcWalk(*nodesp, ind);
