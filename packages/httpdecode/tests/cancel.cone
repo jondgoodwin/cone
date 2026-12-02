@@ -4,7 +4,7 @@
 // LSan on the Linux server (nothing may leak). On any machine the output checks only that all 22 fetches got
 // their heads and that the program ends; it does not count the walkers' ends or check the bytes.
 //
-// The server is a loopback actorhttp server of the test's own: GET /rand/zstd/<N> answers N pseudo-random bytes
+// The server is a loopback actorhttp server of the test's own (a handler that returns its response, the body streamed): GET /rand/zstd/<N> answers N pseudo-random bytes
 // zstd-compressed, with Content-Encoding: zstd.
 
 mod cancel;
@@ -14,13 +14,15 @@ import libc;
 import thread;
 import time use Instant, Duration;
 import sync use Channel, Sender, Receiver;
-import collections use List, String;
+import collections use List, String, AnyError;
 import iobuf use IoBuf;
 import iocore use SocketAddr, CancelGroup;
 import http use *;
 import httpclient use Request;
 import actors;
-import actorhttp use HttpClient, Server, ServerConfig, Exchange;
+import aio;
+import stages use PieceItem;
+import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpResponder, HttpRequest, HttpResponse;
 import zstd;
 import httpdecode;
 
@@ -57,11 +59,24 @@ fn segments(p: &str) List[String] {
   out
 }
 
-actor Handler {
-  ex: Exchange;
+// The compressed body, 64 KiB at a time (the connection walks it after the head has gone, a turn of the scheduler
+// between pieces as an awaited write took one)
+async fn sliced(body: List[u8]) yields fn(back: Option[IoBuf]) PieceItem {
+  var at = 0usize;
+  while at < body.len() {
+    let z = await aio.sleep(Duration.fromMillis(0i64));
+    let left = body.len() - at;
+    let m = if left < 65536usize {left} else {65536usize};
+    var b = IoBuf(m);
+    _ = b.append(&body.view()[at ..< at + m]);
+    at = at + m;
+    yield Ok[IoBuf, AnyError](b);
+  }
+}
 
-  pub async fn run(self) {
-    let path = String.from(ex.request.path());
+actor Handler is HttpResponder {
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    let path = String.from(req.path());
     let segs = segments(path.view());   // "rand", "zstd", "<N>"
     let n = number(segs[2usize].view());
     var raw = List[u8].withCapacity(usize.from(n));
@@ -76,22 +91,14 @@ actor Handler {
     let body = zstd.compress(raw.view(), 3i32);
     var head = ResponseHead.make(200u16);
     head.headers.add("Content-Encoding", "zstd");
-    ex.start(head, BodyLength.sized(u64.from(body.len())));
-    var at = 0usize;
-    var going = true;
-    while going && at < body.len() {
-      let left = body.len() - at;
-      let m = if left < 65536usize {left} else {65536usize};
-      let w = await ex.write(String.fromBytes(&body.view()[at ..< at + m]));
-      match w {
-        case is Ok { at = at + m; }
-        case is Err { going = false; }
-      }
-    }
-    if going {
-      let f = await ex.finish();
-    }
+    HttpResponse.stream(head, Uni(sliced(body)))
   }
+}
+
+fn makeHandler() HttpResponder {
+  let h = Handler();
+  let r: HttpResponder = h;
+  r
 }
 
 actor Acceptor {
@@ -105,19 +112,6 @@ actor Acceptor {
       case let &mut Err(e) {printStr("listen failed\n"); libc.exit(1i32);}
     }
     ports.send(server.port());
-  }
-
-  pub async fn serve(self) {
-    while true {
-      let n = await server.next();
-      match n {
-        case var Ok(ok) {
-          let h = Handler(ok);
-          h.run();
-        }
-        case let Err(e) {break;}
-      }
-    }
   }
 
   pub async fn stop(self) {
@@ -169,9 +163,8 @@ fn main() i32 {
   ptx, prx = Channel[u16].make();
   {
     let plain = Acceptor(Server.none());
-    plain.open(ServerConfig.make(), ptx.clone());
+    plain.open(ServerConfig.make().routes(HttpRoutes.make().respond("", "/", &makeHandler)), ptx.clone());
     let port = take[u16](&mut prx, 0u16);
-    plain.serve();
     heads.store(0u64);
     let g = CancelGroup.make();
     var k = 0;

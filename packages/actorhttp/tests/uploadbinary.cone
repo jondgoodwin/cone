@@ -14,7 +14,7 @@ import http use *;
 import httpclient use Request;
 import actors;
 import stages use ChunkSink, ChunkSource, Ending, PieceItem;
-import actorhttp use HttpClient, Server, ServerConfig, Exchange;
+import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpResponder, HttpRequest, HttpResponse;
 
 const bodyBytes = 200000u64;
 
@@ -35,44 +35,35 @@ fn wrongIn(v: &Array[u8], at: u64) u64 {
   wrong
 }
 
-actor Handler {
-  ex: Exchange;
-
-  pub async fn run(self) {
+actor Handler is HttpResponder {
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
     var bytes = List[u8].withCapacity(usize.from(bodyBytes));
     var i = 0u64;
     while i < bodyBytes {
       bytes.push(byteAt(i));
       i = i + 1u64;
     }
-    ex.respond(ResponseHead.make(200u16), String.fromBytes(bytes.view()));
+    HttpResponse.bytes(200u16, String.fromBytes(bytes.view()))
   }
+}
+
+fn makeHandler() HttpResponder {
+  let h = Handler();
+  let r: HttpResponder = h;
+  r
 }
 
 actor Acceptor {
   server: Server;
 
   pub async fn open(self, ports: Sender[u16]) {
-    let r = await actorhttp.listen(SocketAddr.localhost(0u16), ServerConfig.make());
+    let r = await actorhttp.listen(SocketAddr.localhost(0u16), ServerConfig.make().routes(HttpRoutes.make().respond("", "/", &makeHandler)));
     var res = r;
     match &mut res {
       case var &mut Ok(ok) {server <-> *ok;}
       case let &mut Err(e) {printStr("listen failed\n"); libc.exit(1i32);}
     }
     ports.send(server.port());
-  }
-
-  pub async fn serve(self) {
-    while true {
-      let n = await server.next();
-      match n {
-        case var Ok(ok) {
-          let h = Handler(ok);
-          h.run();
-        }
-        case let Err(e) {break;}
-      }
-    }
   }
 
   pub async fn stop(self) {
@@ -183,7 +174,6 @@ fn main() i32 {
   acceptor.open(ptx.clone());
   let port = prx.recv() || 0u16;
   if port == 0u16 {printStr("the server did not listen\n"); libc.exit(1i32);}
-  acceptor.serve();
   var u = String.from("http://127.0.0.1:");
   u.appendUInt(u64.from(port));
   u.append("/");
