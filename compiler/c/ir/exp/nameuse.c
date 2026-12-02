@@ -583,10 +583,11 @@ void nameUseTypeCheck(TypeCheckState *pstate, NameUseNode **namep) {
     // on: everything below reads the declaration's type and tag
     AliasDclNode *alias = name->dclnode->tag == AliasDclTag ? (AliasDclNode*)name->dclnode : NULL;
     if (alias) {
-        if (alias->genericinfo) {
-            uint32_t expected = alias->genericinfo->parms->used;
+        AliasDclNode *genalias = aliasDclGeneric((INode*)alias);
+        if (genalias) {
+            uint32_t expected = genalias->genericinfo->parms->used;
             errorMsgNode((INode*)name, ErrorArgCount, "The alias %s takes %u type argument%s, and this gives 0.",
-                &alias->namesym->namestr, expected, expected == 1 ? "" : "s");
+                &genalias->namesym->namestr, expected, expected == 1 ? "" : "s");
             name->vtype = errorType;
             return;
         }
@@ -756,8 +757,10 @@ void nameUseTypeCheckType(TypeCheckState *pstate, NameUseNode **namep) {
     // of its own to check. The type it stands for is what has to be analyzed, as
     // it is when the type is named directly. An 'alias' statement checks its own
     // target, which is a type expression and reaches here by itself.
+    // A generic alias it folded in is a template, checked where a use gives its
+    // arguments (genericAliasExpand), so there is nothing here to check
     if (name->dclnode->tag == AliasDclTag && !(name->dclnode->flags & FlagTypeAlias)) {
-        INode *dcl = aliasDclResolve(name->dclnode);
+        INode *dcl = aliasDclGeneric(name->dclnode) ? NULL : aliasDclResolve(name->dclnode);
         if (dcl)
             inodeTypeCheckAny(pstate, &dcl);
     }

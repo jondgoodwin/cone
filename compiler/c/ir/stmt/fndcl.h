@@ -30,6 +30,7 @@ typedef struct FnDclNode {
     FnBodyLater *later;           // A generic type instance's method whose body is not made: 'value' is still the template's, which nothing may read (fnbody.h). NULL once made, and on every other function
     uint32_t reachmark;           // fnBodyDemandReach's traversal that last reached this function
     uint8_t reachdone;            // Everything it reaches is made and has been read
+    uint8_t needstrust;           // '@needstrust': a call outside every 'trust' is reported (--report-trust kind 'needstrust'); its own body is not trusted (parser)
     uint8_t vouched;              // Written 'trust', or declared in a 'trust' block or struct: an 'extern' one is vouched safe to call (parser)
     uint8_t releasesknown;        // Flow's lists of what each exit releases are final: each local and parameter dropped somewhere carries VarLendReleased
     // What a generated include file records of a body it leaves out (shapeHeldRecord, '@heldwrites'):
