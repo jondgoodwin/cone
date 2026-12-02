@@ -36,8 +36,8 @@ import fs;
 import path use Path;
 import actors;
 import aio use IoLimits;
-import stages use PieceGen, ahead;
-import actorhttp use HttpClient, Server, ServerConfig, Exchange, FetchError, BodyStream;
+import stages use PieceGen, PieceItem, ahead;
+import actorhttp use HttpClient, Server, ServerConfig, FetchError, BodyStream, HttpRoutes, HttpResponder, HttpRequest, HttpResponse;
 import h3driver;
 
 fn yes(b: bool) &str {if b {"yes"} else {"NO"}}
@@ -94,87 +94,120 @@ fn startsWith(p: &Array[u8], pre: &str) bool {
 // The server
 // ---------------------------------------------------------------------------
 
-actor Handler {
-  ex: Exchange;
+// A producer's end is the connection letting its generator go. One let go before the generator reached its own end is a
+// reader that left (a generator sees no failed write, so this is what the server's "found its reader gone" count is)
+struct Told is Move {
+  pub done: bool;
 
-  pub async fn run(self) {
-    let from = u64.from(ex.request.peer.port());
+  fn final(self: &uni) {
+    if !done {tally.left.add(1u64);}
+  }
+}
+
+fn pieceOf(s: &str) IoBuf {
+  var b = IoBuf(s.len() + 1usize);
+  _ = b.append(s);
+  b
+}
+
+// 'n' bytes of the pattern, 64 KiB at a time
+async fn big(var told: Told, n: u64) yields fn(back: Option[IoBuf]) PieceItem {
+  var at = 0u64;
+  while at < n {
+    let m = if n - at < 65536u64 {usize.from(n - at)} else {65536usize};
+    let s = pattern(at, m);
+    yield Ok[IoBuf, AnyError](pieceOf(s.view()));
+    at = at + u64.from(m);
+  }
+  told.done = true;
+}
+
+// Never ends of itself (128 MiB at most)
+async fn endless(var told: Told) yields fn(back: Option[IoBuf]) PieceItem {
+  var at = 0u64;
+  while at < 134217728u64 {
+    let s = pattern(at, 65536usize);
+    yield Ok[IoBuf, AnyError](pieceOf(s.view()));
+    at = at + 65536u64;
+  }
+  told.done = true;
+}
+
+async fn paced(var told: Told) yields fn(back: Option[IoBuf]) PieceItem {
+  var k = 0u64;
+  while k < 20u64 {
+    let s = pattern(k * 4096u64, 4096usize);
+    yield Ok[IoBuf, AnyError](pieceOf(s.view()));
+    k = k + 1u64;
+    _ = await aio.sleep(Duration.fromMillis(20i64));
+  }
+  told.done = true;
+}
+
+async fn hold() yields fn(back: Option[IoBuf]) PieceItem {
+  yield Ok[IoBuf, AnyError](pieceOf("abc"));
+  _ = await aio.sleep(Duration.fromMillis(2500i64));
+}
+
+// Three events, then it ends: the declared length is far past them, so the response is cut off
+async fn events() yields fn(back: Option[IoBuf]) PieceItem {
+  var k = 0u64;
+  while k < 3u64 {
+    var data = String.from("event ");
+    data.appendUInt(k);
+    let e = sse.Event.message(data.view());
+    let s = e.encode();
+    yield Ok[IoBuf, AnyError](pieceOf(s.view()));
+    k = k + 1u64;
+  }
+  _ = await aio.sleep(Duration.fromMillis(200i64));
+}
+
+actor Handler is HttpResponder {
+  n: u64;
+
+  fn init(self: &new) {*self = Self(n: 0u64);}
+
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    let from = u64.from(req.peer.port());
     tally.lastPort.store(from);
     if from != tally.warm.load() {tally.otherPort.add(1u64);}
-    let path = String.from(ex.request.path());
+    let path = String.from(req.path());
     let p = path.view();
     if startsWith(p, "/big/") {
       let n = u64.parse(&p[5usize ..< p.len] as &str) || 0u64;
-      ex.start(ResponseHead.make(200u16), BodyLength.sized(n));
-      var at = 0u64;
-      var going = true;
-      while going && at < n {
-        let m = if n - at < 65536u64 {usize.from(n - at)} else {65536usize};
-        let w = await ex.write(pattern(at, m));
-        match w {
-          case is Ok {at = at + u64.from(m);}
-          case is Err {going = false; tally.left.add(1u64);}
-        }
-      }
-      if going {_ = await ex.finish();}
-    } else if p == "/endless" {
-      ex.start(ResponseHead.make(200u16), BodyLength.unsized());
-      var at = 0u64;
-      var going = true;
-      while going && at < 134217728u64 {
-        let w = await ex.write(pattern(at, 65536usize));
-        match w {
-          case is Ok {at = at + 65536u64;}
-          case is Err {going = false; tally.left.add(1u64);}
-        }
-      }
-      if going {_ = await ex.finish();}
-    } else if p == "/short" {
-      ex.start(ResponseHead.make(200u16), BodyLength.sized(3000u64));
-      _ = await ex.write(pattern(0u64, 3000usize));
-      _ = await ex.finish();
-    } else if p == "/paced" {
-      ex.start(ResponseHead.make(200u16), BodyLength.sized(81920u64));
-      var k = 0u64;
-      var going = true;
-      while going && k < 20u64 {
-        let w = await ex.write(pattern(k * 4096u64, 4096usize));
-        match w {
-          case is Ok {k = k + 1u64;}
-          case is Err {going = false;}
-        }
-        _ = await aio.sleep(Duration.fromMillis(20i64));
-      }
-      if going {_ = await ex.finish();}
-    } else if p == "/hold" {
-      ex.start(ResponseHead.make(200u16), BodyLength.unsized());
-      _ = await ex.write("abc");
-      _ = await aio.sleep(Duration.fromMillis(2500i64));
-      _ = await ex.finish();
-    } else if p == "/sse/drop" {
-      // a declared length the events fall far short of: dropping the exchange then cuts the response off
-      // (dropping an unsized one would end it cleanly)
+      return HttpResponse.sized(ResponseHead.make(200u16), n, Uni(big(Told(false), n)));
+    }
+    if p == "/endless" {
+      return HttpResponse.stream(ResponseHead.make(200u16), Uni(endless(Told(false))));
+    }
+    if p == "/short" {
+      return HttpResponse.sized(ResponseHead.make(200u16), 3000u64, Uni(big(Told(false), 3000u64)));
+    }
+    if p == "/paced" {
+      return HttpResponse.sized(ResponseHead.make(200u16), 81920u64, Uni(paced(Told(false))));
+    }
+    if p == "/hold" {
+      return HttpResponse.stream(ResponseHead.make(200u16), Uni(hold()));
+    }
+    if p == "/sse/drop" {
       var head = ResponseHead.make(200u16);
       head.headers.add("Content-Type", "text/event-stream");
-      ex.start(head, BodyLength.sized(100000u64));
-      var k = 0u64;
-      while k < 3u64 {
-        var data = String.from("event ");
-        data.appendUInt(k);
-        let e = sse.Event.message(data.view());
-        _ = await ex.sendEvent(&e);
-        k = k + 1u64;
-      }
-      _ = await aio.sleep(Duration.fromMillis(200i64));
-      // returns without finishing: the exchange is dropped, so the response is cut off
-    } else if p == "/redir" || p == "/redirbig" {
+      return HttpResponse.sized(head, 100000u64, Uni(events()));
+    }
+    if p == "/redir" || p == "/redirbig" {
       var h = ResponseHead.make(302u16);
       h.headers.add("Location", "/big/100000");
-      ex.respond(h, if p == "/redirbig" {pattern(0u64, 204800usize)} else {String.from("moved")});
-    } else {
-      ex.text(200u16, "ok");
+      return HttpResponse.of(h, if p == "/redirbig" {pattern(0u64, 204800usize)} else {String.from("moved")});
     }
+    HttpResponse.bytes(200u16, String.from("ok"))
   }
+}
+
+fn makeHandler() HttpResponder {
+  let h = Handler();
+  let r: HttpResponder = h;
+  r
 }
 
 actor Acceptor {
@@ -190,24 +223,10 @@ actor Acceptor {
     ports.send(server.port());
   }
 
-  pub async fn serve(self) {
-    while true {
-      let n = await server.next();
-      match n {
-        case var Ok(ok) {
-          let h = Handler(ok);
-          h.run();
-        }
-        case let Err(e) {break;}
-      }
-    }
-  }
-
   pub async fn stop(self) {
     server.close();
   }
 }
-
 // ---------------------------------------------------------------------------
 // The client's side
 // ---------------------------------------------------------------------------
@@ -744,7 +763,8 @@ fn protocol(proto: u32) {
   printStr(if proto == 1u32 {"HTTP/1.1\n"} else if proto == 2u32 {"HTTP/2\n"} else {"HTTP/3\n"});
   let certFile = certs("server.pem");
   let keyFile = certs("server.key");
-  var cfg = ServerConfig.make().secure(tls.ServerConfig.make(&certFile, &keyFile));
+  var cfg = ServerConfig.make().secure(tls.ServerConfig.make(&certFile, &keyFile))
+    .routes(HttpRoutes.make().respond("", "/", &makeHandler));
   if proto == 2u32 {cfg = cfg.offerHttp2();}
   if proto == 3u32 {cfg = cfg.offerHttp3(&h3driver.plugin);}
   var ptx: Sender[u16];
@@ -757,7 +777,6 @@ fn protocol(proto: u32) {
   acceptor.open(cfg, ptx.clone());
   let port = prx.recv() || 0u16;
   if port == 0u16 {printStr("the server did not listen\n"); libc.exit(1i32);}
-  acceptor.serve();
   tally.wrongProto.store(0u64);
   let want = if proto == 1u32 {Version.Http11} else if proto == 2u32 {Version.Http2} else {Version.Http3};
   let rows = Rows(clientFor(proto, port), clientFor(proto, port), port, want, proto == 1u32, 0u64);
