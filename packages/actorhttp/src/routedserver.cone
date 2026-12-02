@@ -739,8 +739,19 @@ pub actor ConnActor is ExchangeHost {
             _ = sc.fill(Instant.now());
             sc.abort();
           }
-          self.poke();
+          let started = self.poke();
           going = next == walkAgain;
+          // A write this piece started: the walk gives the connection a turn before it steps again, so a write's
+          // end, a failed write, an HTTP/2 reset or a read that saw the peer leave is handled before the generator
+          // (which may never await) is stepped on. One turn per write, none per piece (row 1134)
+          #if #defined("MUT_NO_WRITE_TURN") {} #else {
+            if going && started {
+              let me = selfactor;
+              let grp = group;
+              _ = await actors.Awaitable[bool].make(
+                fn(rp: actors.ReplyOf[bool]) [me, grp] {actors.withGroup(&grp, fn() [me, rp] {me.xTurned(rp);});});
+            }
+          }
           if next == walkWait {
             // MUTANT: stepped again before the protocol took the piece, the watermark ignored
             #if #defined("MUT_NO_ROOM_WAIT") {going = true;} #else {
@@ -760,10 +771,17 @@ pub actor ConnActor is ExchangeHost {
     hx.xRoom(stream, rid, rp);
   }
 
+  // The walk's turn after a write it started (xWalk): sent in the connection's group, so it runs after what is
+  // already in the mailbox
+  pub async fn xTurned(self, rp: actors.ReplyOf[bool]) {
+    rp.answer(true);
+  }
+
   // A walk has queued something. While a write is out, its end turns the connection and takes it; else it is written
   // now, or, with nothing for the wire, the connection turns
-  fn poke(self) {
-    if ended || writing {return;}
+  // (true when it started a write)
+  fn poke(self) bool {
+    if ended || writing {return false;}
     let now = Instant.now();
     let n = sc.fill(now);
     let me = selfactor;
@@ -772,10 +790,12 @@ pub actor ConnActor is ExchangeHost {
       writeBy = now + args.cfg.conn.protocol.bodyTimeout;
       actors.withGroup(&group, fn() [me] {me.writeOnce();});
       self.setTimer();
+      return true;
     } else if !poked {
       poked = true;
       actors.withGroup(&group, fn() [me] {me.walkTurn();});
     }
+    false
   }
 
   pub async fn walkTurn(self) {

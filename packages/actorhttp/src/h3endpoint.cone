@@ -1199,8 +1199,18 @@ actor H3ConnActor is ExchangeHost {
         while going {
           let step = await body.next(None[IoBuf]);
           let next = self.walkStep(stream, rid, step, cutError() is Some);
-          self.poke();
+          let started = self.poke();
           going = next == walkAgain;
+          // As ConnActor's: a drive this piece asked for runs, and what is in the mailbox is handled, before the
+          // generator is stepped again (row 1134)
+          #if #defined("MUT_NO_WRITE_TURN") {} #else {
+            if going && started {
+              let me = selfactor;
+              let grp = group;
+              _ = await actors.Awaitable[bool].make(
+                fn(rp: actors.ReplyOf[bool]) [me, grp] {actors.withGroup(&grp, fn() [me, rp] {me.xTurned(rp);});});
+            }
+          }
           if next == walkWait {
             // MUTANT: as ConnActor's
             #if #defined("MUT_NO_ROOM_WAIT") {going = true;} #else {
@@ -1244,15 +1254,25 @@ actor H3ConnActor is ExchangeHost {
   }
 
   // A walk has queued something: the running drive goes round again, or one is sent for
-  fn poke(self) {
-    if ended {return;}
+  // (true when it asked for a drive, or a running one's another round, that was not asked for already)
+  fn poke(self) bool {
+    if ended {return false;}
     if driving {
+      let fresh = !again;
       again = true;
+      return fresh;
     } else if !poked {
       poked = true;
       let me = selfactor;
       actors.withGroup(&group, fn() [me] {me.drive();});
+      return true;
     }
+    false
+  }
+
+  // The walk's turn (xWalk): sent in the connection's group, so it runs after what is already in the mailbox
+  pub async fn xTurned(self, rp: actors.ReplyOf[bool]) {
+    rp.answer(true);
   }
 
   pub async fn xInterim(self, stream: u32, rid: u64, head: ResponseHead) {
