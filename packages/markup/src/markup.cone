@@ -320,6 +320,30 @@ pub struct MarkupElement {
     isVoidName(name.view())
   }
 
+  // Its death: the elements below it are taken apart from a list, nearest first, each one's children
+  // moved to the list before it goes, so a tree nested as deep as 'maxDepth' allows is freed without a
+  // call for each level (the stack would overflow at some thousands of levels in a debug build)
+  fn final(self: &uni) {
+    if self.children.len() == 0usize { return; }
+    var work = MarkupNodes();
+    work <-> self.children;
+    while work.len() > 0usize {
+      match work.pop() {
+        case var Some(n) {
+          match &mut n {
+            case var &mut Element(e) {
+              var kids = MarkupNodes();
+              kids <-> e.children;
+              work.appendList(kids);
+            }
+            else { }
+          }
+        }
+        case is None { }
+      }
+    }
+  }
+
   pub fn clone(self: &) MarkupElement {
     var a = MarkupAttrs();
     var i = 0usize;
@@ -412,19 +436,32 @@ fn addTextTo(nodes: &mut MarkupNodes, s: &str) {
   nodes.push(MarkupNode.Text(String.from(s)));
 }
 
-fn collectText(e: &MarkupElement) String {
+// The text below an element, in document order. No recursion, so a tree nested as deep as 'maxDepth'
+// allows costs memory, not the stack: a list of the elements being walked and the next child of each.
+fn collectText(root: &MarkupElement) String {
   var out = String();
-  var i = 0usize;
-  while i < e.children.len() {
-    match &e.children[i] {
+  var open = List[&MarkupElement]();
+  var next = List[usize]();
+  open.push(root);
+  next.push(0usize);
+  while open.len() > 0usize {
+    let top = open.len() - 1usize;
+    let cur = open[top];
+    let i = next[top];
+    if i >= cur.children.len() {
+      open.pop();
+      next.pop();
+      continue;
+    }
+    next[top] = i + 1usize;
+    match &cur.children[i] {
       case let Text(s) { out.append(s.view()); }
       case let Element(c) {
-        let sub = collectText(c);
-        out.append(sub.view());
+        open.push(c);
+        next.push(0usize);
       }
       else { }
     }
-    i = i + 1usize;
   }
   out
 }
