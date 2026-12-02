@@ -1,6 +1,6 @@
 // A client's upload whose body is a generator, walked by its connection (actorhttp, row 803), over HTTP/1.1, HTTP/2 and
 // HTTP/3 on loopback with TLS (the tls package's test certificates), each against an actorhttp server of the test's own
-// that takes request bodies as streams. It is here because this package is the one that links all three. Checked in each
+// (a routed one, whose handler returns its response) that takes request bodies as streams ('req.body.pieces()'). It is here because this package is the one that links all three. Checked in each
 // protocol:
 //   - 8 MiB, sized and unsized, the generator made in another actor and walked by the connection: every byte once;
 //   - a server that does not read for 1.5 s, 32 MiB offered: the generator is stepped only while there is room (what it
@@ -32,7 +32,7 @@ import path use Path;
 import actors;
 import aio;
 import stages use PieceGen, PieceItem;
-import actorhttp use HttpClient, Server, ServerConfig, Exchange, FetchError;
+import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpResponder, HttpRequest, HttpResponse, FetchError;
 import h3driver;
 
 fn yes(b: bool) &str {if b {"yes"} else {"NO"}}
@@ -149,51 +149,48 @@ fn wrongIn(v: &Array[u8], at: u64) u64 {
   wrong
 }
 
-actor Handler {
-  ex: Exchange;
-
-  // Reads the body to its end, or to 'upTo' bytes (0: the end)
-  async fn readBody(self, upTo: u64) bool {
-    let rb = ex.body();
+actor Handler is HttpResponder {
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    let path = String.from(req.path());
+    let hold = path.view() == "/hold";
+    let refuse = path.view() == "/refuse";
+    let sink = path.view() == "/sink";
+    if hold {
+      _ = await aio.sleep(Duration.fromMillis(1500i64));
+    } else if !refuse && !sink {
+      return HttpResponse.bytes(200u16, String.from("ok"));
+    }
+    // Reads the body to its end, or (/refuse) to 1 MiB
+    let upTo = if refuse {1048576u64} else {0u64};
+    var rb = req.body.pieces();
     var pos = 0u64;
     var going = true;
     while going {
-      let r = await rb.read();
+      let r = await rb.next(None[IoBuf]);
       match r {
-        case let Ok(o) {
-          match o {
-            case let Some(piece) {
+        case var Some(item) {
+          match item {
+            case var Ok(piece) {
               tally.got.add(u64.from(piece.len()));
               tally.wrong.add(wrongIn(piece.view() as &Array[u8], pos));
               pos = pos + u64.from(piece.len());
               if upTo > 0u64 && pos >= upTo {going = false;}
             }
-            case is None[String] {tally.whole.add(1u64); going = false;}
+            case is Err {tally.broken.add(1u64); going = false;}
           }
         }
-        case let Err(e) {tally.broken.add(1u64); going = false;}
+        case is None {tally.whole.add(1u64); going = false;}
       }
     }
-    true
+    if refuse {HttpResponse.bytes(413u16, String.from("no more"))}
+    else {HttpResponse.bytes(200u16, String.from("ok"))}
   }
+}
 
-  pub async fn run(self) {
-    let path = String.from(ex.request.path());
-    let p = path.view();
-    if p == "/hold" {
-      _ = await aio.sleep(Duration.fromMillis(1500i64));
-      _ = await self.readBody(0u64);
-      ex.text(200u16, "ok");
-    } else if p == "/refuse" {
-      _ = await self.readBody(1048576u64);
-      ex.text(413u16, "no more");
-    } else if p == "/sink" {
-      _ = await self.readBody(0u64);
-      ex.text(200u16, "ok");
-    } else {
-      ex.text(200u16, "ok");
-    }
-  }
+fn makeHandler() HttpResponder {
+  let h = Handler();
+  let r: HttpResponder = h;
+  r
 }
 
 actor Acceptor {
@@ -207,19 +204,6 @@ actor Acceptor {
       case let &mut Err(e) {printStr("listen failed\n"); libc.exit(1i32);}
     }
     ports.send(server.port());
-  }
-
-  pub async fn serve(self) {
-    while true {
-      let n = await server.next();
-      match n {
-        case var Ok(ok) {
-          let h = Handler(ok);
-          h.run();
-        }
-        case let Err(e) {break;}
-      }
-    }
   }
 
   pub async fn stop(self) {
@@ -359,7 +343,7 @@ fn protocol(proto: u32) {
   printStr(if proto == 1u32 {"HTTP/1.1\n"} else if proto == 2u32 {"HTTP/2\n"} else {"HTTP/3\n"});
   let certFile = certs("server.pem");
   let keyFile = certs("server.key");
-  var cfg = ServerConfig.make().streamBodies().secure(tls.ServerConfig.make(&certFile, &keyFile));
+  var cfg = ServerConfig.make().routes(HttpRoutes.make().respond("", "/", &makeHandler)).secure(tls.ServerConfig.make(&certFile, &keyFile));
   if proto == 2u32 {cfg = cfg.offerHttp2();}
   if proto == 3u32 {cfg = cfg.offerHttp3(&h3driver.plugin);}
   var ptx: Sender[u16];
@@ -372,7 +356,6 @@ fn protocol(proto: u32) {
   acceptor.open(cfg, ptx.clone());
   let port = prx.recv() || 0u16;
   if port == 0u16 {printStr("the server did not listen\n"); libc.exit(1i32);}
-  acceptor.serve();
   tally.wrongProto.store(0u64);
   let want = if proto == 1u32 {Version.Http11} else if proto == 2u32 {Version.Http2} else {Version.Http3};
   let fetcher = Fetcher(clientFor(proto, port), want);
