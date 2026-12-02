@@ -233,6 +233,7 @@ DOMAINS = [
   ("Data formats and encodings", [
    ("json", "JSON (RFC 8259) read and written: a value tree, a streaming reader, and accessors."),
    ("toml", "A reader for a subset of TOML, enough for Congo's manifests."),
+   ("yaml", "The YAML people write (block and flow, core schema, anchors with a size cap) read and written as text, in Cone; tags and complex keys are refused."),
    ("binarytext", "Bytes as text: Base64 and hex, one-shot and streaming."),
    ("textcodec", "UTF-16 (both byte orders, byte-order marks), Latin-1 and Windows-1252 to and from UTF-8, in Cone."),
    ("uuid", "UUIDs (RFC 9562): random v4, time-ordered v7, parse and print."),

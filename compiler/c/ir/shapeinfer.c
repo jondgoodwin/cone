@@ -2155,6 +2155,10 @@ static int siInferStruct(StructNode *st) {
     uint32_t cnt;
     for (nodelistFor(&st->nodelist, cnt, nodesp)) {
         INode *m = *nodesp;
+        // The copy of a trait's inline default acts through the type's own methods, read
+        // here, and is made only when a call reaches it (structIsInheritedInlineDefault)
+        if (m->tag == FnDclTag && structIsInheritedInlineDefault(st, (FnDclNode *)m))
+            continue;
         if (m->tag == FnDclTag)
             siMethod((FnDclNode *)m, &lender, &writer, &sigpending, &bodypending);
         else if (m->tag == FnOverloadDclTag) {
@@ -2186,6 +2190,8 @@ static void siDemandMethods(StructNode *st) {
     INode **nodesp;
     uint32_t cnt;
     for (nodelistFor(&st->nodelist, cnt, nodesp)) {
+        if ((*nodesp)->tag == FnDclTag && structIsInheritedInlineDefault(st, (FnDclNode *)*nodesp))
+            continue;
         if ((*nodesp)->tag == FnDclTag || (*nodesp)->tag == FnOverloadDclTag) {
             fnCallDemandCandidates(*nodesp);
             fnBodyDemandReachAll(*nodesp);
@@ -2295,7 +2301,7 @@ static void siMakeWriters(StructNode *st) {
     for (nodelistFor(&st->nodelist, cnt, nodesp)) {
         FnDclNode *fn = (FnDclNode *)*nodesp;
         if (fn->tag != FnDclTag || fn->later == NULL || !(fn->flags & FlagMethFld) || fn->vtype->tag != FnSigTag
-                || fnDclIsInit(fn))
+                || fnDclIsInit(fn) || structIsInheritedInlineDefault(st, fn))
             continue;
         FnSigNode *sig = (FnSigNode *)fn->vtype;
         if (sig->parms->used == 0)
