@@ -1,12 +1,13 @@
-// A corrupt entry stops the fetch (ArchiveStage's failure calls ChunkSource.stop upstream). Thirty stored
-// entries of 100,000 bytes (a 3 MB archive of about 190 chunks of 16 KiB) come from a source that follows
-// the stop rules; one byte in the data of the third entry is flipped, so its checksum fails at its end.
-// No entry sink stops anything. Checked:
+// A corrupt entry stops the fetch: the split's failure reaches the body of the entry that was open and the
+// answer, and a walker that stops on it lets go of the source. Thirty stored entries of 100,000 bytes (a 3 MB
+// archive of about 190 pieces of 16 KiB) come from a source that makes its pieces as they are asked for; one byte
+// in the data of the third entry is flipped, so its checksum fails at its end. The walker drops nothing on its
+// own. Checked:
 //
-//   the answer is Err; the source is stopped once, by the stage (the stop reached it), and sends one end;
-//   the entries before the third ended Finished, and the third ended Failed once; no entry after it
-//   began, and the source sent far fewer chunks than the archive holds;
-//   every input chunk the source lent came back, and every buffer is back in its pool.
+//   the answer is Err, a ZipError (BadChecksum);
+//   the entries before the third ended and the third's body ended with an Err, once; no entry after it began,
+//   and the source made far fewer pieces than the archive holds;
+//   the source's frame was finalized once, the pool lent nothing and every buffer is back.
 
 mod corruptentry;
 
@@ -17,128 +18,119 @@ import sync use Oneshot, OneshotSender, OneshotReceiver;
 import time use Instant, Duration;
 import thread;
 import actors;
+import cancelgroups use *;
 import stages use *;
 import archivestage use *;
 import zipfile;
 
 struct Seen {
-  pub begins: Atomic[u64];      // entry sinks made
-  pub ends: Atomic[u64];        // end(Finished) at an entry sink
-  pub failedEnds: Atomic[u64];  // end(Failed) at an entry sink
-  pub reasonOk: Atomic[u64];    // ...of them, with the reason "enough"
-  pub sent: Atomic[u64];        // input chunks the source sent
-  pub back: Atomic[u64];        // ... and had back
-  pub srcStopped: Atomic[u64];  // stops the source acted on
-  pub srcIgnored: Atomic[u64];
-  pub srcEnds: Atomic[u64];
+  pub begins: Atomic[u64];       // entries given out
+  pub ends: Atomic[u64];         // bodies that ended (None)
+  pub failedEnds: Atomic[u64];   // bodies that ended with an Err
+  pub dropped: Atomic[u64];      // bodies the walker dropped before their end
+  pub partErrs: Atomic[u64];     // Errs from the generator of entries
+  pub sent: Atomic[u64];         // input pieces the source made
+  pub closed: Atomic[u64];       // times the source's frame was finalized
 }
 
 let seen: Seen;
 
 fn @initpure init() {
   seen = Seen(Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64),
-    Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64));
+    Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64));
 }
 
-fn textIs(e: &AnyError, want: &str) bool {
-  var text = String();
-  {
-    var w = text.textOut();
-    e.report(&uni w);
-  }
-  bytesEqual(text.view(), want)
+struct Closer is Move {
+  fn final(self: &uni) { seen.closed.add(1u64); }
 }
 
-// An entry's sink: gives every chunk back; the one at 'stopIdx' stops its source at its first chunk
-actor EntrySink is ChunkSink {
-  idx: usize;
-  stopIdx: usize;
-  up: Option[ChunkSource];
+// The archive in pieces of 16 KiB, made as they are asked for
+async fn chunks(data: List[u8], closer: Closer) yields fn(back: Option[IoBuf]) PieceItem {
+  var at = 0usize;
+  while at < data.len() {
+    var n = data.len() - at;
+    if n > 16384usize { n = 16384usize; }
+    var b = IoBuf();
+    var given = None[IoBuf];
+    given <-> back;
+    match given {
+      case var Some(x) { x.clear(); b = x; }
+      case is None {}
+    }
+    if b.capacity() < n { b = IoBuf(n); }
+    let all = data.view();
+    _ = b.append(&all[at ..< at + n]);
+    at = at + n;
+    seen.sent.add(1u64);
+    yield Ok[IoBuf, AnyError](b);
+  }
+}
 
-  pub fn init(self: &new, idx: usize, stopIdx: usize) {
-    *self = Self(idx: idx, stopIdx: stopIdx, up: None[ChunkSource]);
+alias Entries = Uni[actors.AsyncIterator[Result[Substream[zipfile.Local], AnyError]] + Sendable];
+
+// Reads the entries in order, each body whole; it stops at the first Err
+actor Reader {
+  data: List[u8];
+  pool: ChunkPool;
+  done: Option[OneshotSender[Result[u64, AnyError]]];
+
+  pub fn init(self: &new, data: List[u8], pool: ChunkPool, done: OneshotSender[Result[u64, AnyError]]) {
+    *self = Self(data: data, pool: pool, done: Some[OneshotSender[Result[u64, AnyError]]](done));
   }
 
-  pub async fn attach(self, source: ChunkSource) {
-    up = Some[ChunkSource](source);
-  }
-
-  pub async fn accept(self, c: IoBuf) {
-    match &up {
-      case let &Some(u) {
-        u.giveBack(c);
-        if idx == stopIdx { u.stop(Ending.Failed(AnyError.msg("not used"))); }
-      }
+  pub async fn run(self) {
+    var d = None[OneshotSender[Result[u64, AnyError]]];
+    d <-> done;
+    var mine = List[u8]();
+    mine <-> data;
+    let input: PieceGen = Uni(chunks(mine, Closer()));
+    var entries, answer = zipEntries(input, 1073741824u64, 16777216usize, substreamCap, Some[ChunkPool](pool.clone()));
+    let me = selfactor;
+    _ = await me.walk(entries);
+    let got = await answer;
+    match d {
+      case var Some(tx) { tx.send(got); }
       case is None {}
     }
   }
 
-  pub async fn end(self, how: Ending) {
-    match how {
-      case is Finished { seen.ends.add(1u64); }
-      case let Failed(e) {
-        seen.failedEnds.add(1u64);
-        if textIs(&e, "enough") { seen.reasonOk.add(1u64); }
-      }
-    }
-  }
-}
-
-// The archive in chunks of 16 KiB through a window of 256 KiB; it follows the stop rules
-actor Source is ChunkSource {
-  down: ChunkSink;
-  link: ChunkWindow;
-  data: List[u8];
-  at: usize;
-  over: bool;
-
-  pub fn init(self: &new, down: ChunkSink, data: List[u8]) {
-    *self = Self(down: down, link: ChunkWindow.own(262144usize), data: data, at: 0usize, over: false);
-    down.attach(selfactor);
-  }
-
-  pub async fn start(self) { self.pump(); }
-
-  pub async fn giveBack(self, b: IoBuf) {
-    seen.back.add(1u64);
-    link.give(b);
-    self.pump();
-  }
-
-  pub async fn stop(self, why: Ending) {
-    if over {
-      seen.srcIgnored.add(1u64);
-      return;
-    }
-    seen.srcStopped.add(1u64);
-    over = true;
-    seen.srcEnds.add(1u64);
-    down.end(why);
-  }
-
-  fn pump(self) {
-    var more = !over;
+  pub async fn walk(self, entries: Entries) bool {
+    var ents = entries;
+    var more = true;
     while more {
-      if at >= data.len() {
-        over = true;
-        seen.srcEnds.add(1u64);
-        down.end(Ending.Finished);
-        more = false;
-      } else {
-        let left = data.len() - at;
-        let n = if left < 16384usize { left } else { 16384usize };
-        match link.take(n) {
-          case is None { more = false; }
-          case let Some(b) {
-            var buf = b;
-            buf.append(&data.view()[at ..< at + n]);
-            at += n;
-            seen.sent.add(1u64);
-            down.accept(buf);
+      let step = await ents.next();
+      match step {
+        case var Some(item) {
+          match item {
+            case var Ok(entry) {
+              seen.begins.add(1u64);
+              var back = None[IoBuf];
+              var fin = false;
+              while !fin {
+                var give = None[IoBuf];
+                give <-> back;
+                let st = await entry.body.next(give);
+                match st {
+                  case var Some(it) {
+                    match it {
+                      case var Ok(piece) {
+                        piece.clear();
+                        back = Some[IoBuf](piece);
+                      }
+                      case is Err { seen.failedEnds.add(1u64); fin = true; more = false; }
+                    }
+                  }
+                  case is None { seen.ends.add(1u64); fin = true; }
+                }
+              }
+            }
+            case is Err { seen.partErrs.add(1u64); more = false; }
           }
         }
+        case is None { more = false; }
       }
     }
+    true
   }
 }
 
@@ -164,50 +156,50 @@ fn main() i32 {
   initAll();
   actors.configure(actors.Options(workers: 4u32));
   var data = archive();
-  data[250000usize] = data[250000usize] ^ 255u8;
+  data[250000usize] = data[250000usize] ^ 255u8;       // a byte of the third entry's data
   let total = (u64.from(data.len()) + 16383u64) / 16384u64;
   let base = iobuf.stats().lent;
   var tx: OneshotSender[Result[u64, AnyError]];
   var rx: OneshotReceiver[Result[u64, AnyError]];
   tx, rx = Oneshot[Result[u64, AnyError]].make();
+  let pool = ChunkPool.make(8388608usize);
   {
-    let open = Uni[fn(e: &zipfile.Local) ChunkSink + Sendable](fn(e: &zipfile.Local) [var next = 0usize] ChunkSink {
-      let i = next;
-      next += 1usize;
-      seen.begins.add(1u64);
-      let s: ChunkSink = EntrySink(i, 9999usize);
-      s
-    });
-    let stage = ArchiveStage(open, tx);
-    let src = Source(stage, data);
-    src.start();
+    let r = Reader(data.clone(), pool.clone(), tx);
+    let gs = CancelGroup.make();
+    actors.withGroup(&gs, fn() [r] { r.run(); });
   }
   let answer = rx.recvTimeout(Duration.fromMillis(30000i64));
   let limit = Instant.now() + Duration.fromMillis(10000i64);
-  while (seen.back.load() < seen.sent.load() || seen.ends.load() + seen.failedEnds.load() < seen.begins.load())
-      && Instant.now() < limit {thread.yieldNow();}
+  while (seen.ends.load() + seen.failedEnds.load() + seen.dropped.load() < seen.begins.load() || seen.closed.load() < 1u64
+      || pool.lent() != 0usize || iobuf.stats().lent != base) && Instant.now() < limit {thread.yieldNow();}
   finalAll();
 
-  var errReason = false;
   var isErr = false;
+  var kind = false;
   match &answer {
     case let &Some(r) {
       match r {
-        case let &Err(e) { isErr = true; errReason = true; }
+        case let &Err(e) {
+          isErr = true;
+          match e.downcastRef[zipfile.ZipError]() {
+            case let Some(z) { kind = z.kind == zipfile.ErrorKind.BadChecksum; }
+            case is None {}
+          }
+        }
         case is Ok {}
       }
     }
     case is None {}
   }
   expect(isErr, "the answer is Err");
-  expect(errReason, "carrying the archive's error");
-  expectUInt(seen.srcStopped.load(), 1u64, "the stop reached the source once, through the stage");
-  expectUInt(seen.srcEnds.load(), 1u64, "and the source sent one end");
+  expect(kind, "a ZipError, BadChecksum");
   expectUInt(seen.begins.load(), 3u64, "no entry began after the third");
-  expectUInt(seen.ends.load(), 2u64, "the two before it ended Finished");
-  expectUInt(seen.failedEnds.load(), 1u64, "the third ended Failed once");
-  expect(seen.sent.load() < total / 2u64, "the source sent far fewer chunks than the archive holds");
-  expectUInt(seen.back.load(), seen.sent.load(), "every input chunk came back to the source");
+  expectUInt(seen.ends.load(), 2u64, "the two before it ended");
+  expectUInt(seen.failedEnds.load(), 1u64, "the third's body ended with an Err, once");
+  expectUInt(seen.dropped.load() + seen.partErrs.load(), 0u64, "nothing was dropped and the generator of entries gave no Err");
+  expect(seen.sent.load() < total / 2u64, "the source made far fewer pieces than the archive holds");
+  expectUInt(seen.closed.load(), 1u64, "the source's frame was finalized once");
+  expectUInt(u64.from(pool.lent()), 0u64, "the pool lent nothing at the end");
   expectUInt(iobuf.stats().lent, base, "every buffer is back in its pool");
   done()
 }
