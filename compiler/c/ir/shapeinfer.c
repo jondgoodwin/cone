@@ -1218,7 +1218,9 @@ static void siHeldCall(FnCallNode *call, SiHeldWalk *w) {
 // A death in a body the walk reads: an owning virtual reference frees what is behind it, and a
 // 'final' is walked, with the dying value held
 static int siHeldDeath(ShapeDeath *death, SiHeldWalk *w, INode *at) {
-    if (death->kind == DeathVirtual) {
+    if (death->kind == DeathUnsettled)
+        w->pending = 1;
+    else if (death->kind == DeathVirtual) {
         // A generator whose step is not checked yet is read later
         GenInfo *gen = death->self->tag == StructTag && yieldAny() ? yieldGenOfStruct(death->self) : NULL;
         if (gen && (gen->step == NULL || !siBodyReady(gen->step)))
@@ -1297,6 +1299,11 @@ static int siDeathAsk(ShapeDeath *death, void *vc) {
     FnDclNode *fn = death->final;
     if (c->mode == SiModeHeld)
         return siHeldDeath(death, c->heldwalk, c->hitnode);
+    // An arena's death before the types it may hold are all known: asked again later
+    if (death->kind == DeathUnsettled) {
+        c->pending = 1;
+        return 0;
+    }
     if (!c->opaque) {
         // SiModeOut counts what is handed only where it came from a global
         int handed = c->mode == SiModeType || c->deathrooted;
@@ -1885,6 +1892,61 @@ static int siDeathLocal(INode *node, void *vc) {
     return node->tag == VarDclTag && siDeathWalkType((SiDeathWalk *)vc, ((VarDclNode *)node)->vtype);
 }
 
+// ---- The types an arena finalizes ---------------------------------------------
+// An arena runs the 'final' of every value it holds (the 'alloc[T]' that made it linked
+// 'typeRecord[T]().finalize'), and the walk of its death sees no 'T': it is a by-value
+// parameter of a method of a 'NoLoanMut' struct. So each one is recorded, program-wide, as
+// the method's signature is checked, and an arena's death walks them all: it over-approximates
+// (an arena that never held a 'T' is asked of it), which can only refuse more.
+static INode **siArenaTypes = NULL;
+static uint32_t siArenaUsed = 0;
+static uint32_t siArenaCap = 0;
+static int siArenaClosed = 0;
+int shapeArenaLate = 0;     // types recorded after the close (debug count)
+
+void shapeArenaNote(FnDclNode *fn) {
+    if (!(fn->flags & FlagMethFld) || fn->vtype == NULL || fn->vtype->tag != FnSigTag)
+        return;
+    FnSigNode *sig = (FnSigNode *)fn->vtype;
+    if (sig->parms == NULL || sig->parms->used < 2)
+        return;
+    INode *self = ((IExpNode *)nodesGet(sig->parms, 0))->vtype;
+    self = self ? itypeGetTypeDcl(self) : NULL;
+    if (self == NULL || self->tag != RefTag)
+        return;
+    INode *st = ((RefNode *)self)->vtexp ? itypeGetTypeDcl(((RefNode *)self)->vtexp) : NULL;
+    if (st == NULL || st->tag != StructTag || ((StructNode *)st)->lends != LendsNoLoanMut)
+        return;
+    for (uint32_t i = 1; i < sig->parms->used; ++i) {
+        INode *t = ((IExpNode *)nodesGet(sig->parms, i))->vtype;
+        t = t ? itypeGetTypeDcl(t) : NULL;
+        if (t == NULL || t == unknownType)
+            continue;
+        uint32_t k = 0;
+        while (k < siArenaUsed && siArenaTypes[k] != t)
+            ++k;
+        if (k < siArenaUsed)
+            continue;
+        if (siArenaUsed == siArenaCap) {
+            INode **old = siArenaTypes;
+            siArenaCap = siArenaCap ? siArenaCap * 2 : 64;
+            siArenaTypes = (INode **)memAllocBlk(siArenaCap * sizeof(INode *));
+            if (old)
+                memcpy(siArenaTypes, old, siArenaUsed * sizeof(INode *));
+        }
+        siArenaTypes[siArenaUsed++] = t;
+        if (siArenaClosed) {
+            ++shapeArenaLate;
+            if (getenv("CONE_ARENA_LATE"))
+                fprintf(stderr, "arena-late: %s\n", fn->namesym ? (const char *)&fn->namesym->namestr : "?");
+        }
+    }
+}
+
+void shapeArenaClose(void) {
+    siArenaClosed = 1;
+}
+
 static int siDeathStruct(SiDeathWalk *w, StructNode *st) {
     for (int i = 0; i < w->n; ++i) {
         if (w->seen[i] == (INode *)st)
@@ -1917,6 +1979,15 @@ static int siDeathStruct(SiDeathWalk *w, StructNode *st) {
     for (nodelistFor(&st->fields, cnt, nodesp)) {
         if (siDeathWalkType(w, ((IExpNode *)*nodesp)->vtype))
             return 1;
+    }
+    // An arena finalizes what it holds, which no field shows: each type recorded
+    if (st->lends == LendsNoLoanMut) {
+        if (!siArenaClosed)
+            return siDeathRun(w, NULL, (INode *)st, DeathUnsettled);
+        for (uint32_t i = 0; i < siArenaUsed; ++i) {
+            if (siDeathWalkType(w, siArenaTypes[i]))
+                return 1;
+        }
     }
     // A generator left at a seam finalizes what its frame holds: the locals of its body
     GenInfo *gen = yieldAny() ? yieldGenOfStruct((INode *)st) : NULL;
@@ -3150,6 +3221,13 @@ typedef struct {
 static int skDeathAsk(ShapeDeath *death, void *vc) {
     SkDying *d = (SkDying *)vc;
     FnDclNode *fn = death->final;
+    // An arena whose types are not all known yet: asked again later
+    if (death->kind == DeathUnsettled) {
+        d->answer = d->final ? ShapeKeepsNo : ShapeKeepsPending;
+        if (d->final && d->why)
+            snprintf(d->why, d->size, "the types an arena it holds finalizes were not all known");
+        return d->final;
+    }
     // The value holds an owning virtual reference not marked '+ ShapeKeeping', which dies
     // with it: the 'final' of what is behind it is not read
     if (death->kind == DeathVirtual) {

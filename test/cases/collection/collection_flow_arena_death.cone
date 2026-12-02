@@ -1,0 +1,96 @@
+// An arena's death runs the 'final' of every value it holds, and those enter through raw memory
+// ('alloc[T]' links 'typeRecord[T]().finalize'): no type the death walk sees shows them. A 'final'
+// that reshapes a list, then a view into that list used after the arena's end, read freed storage
+// (row 1095, five shapes, heap-use-after-free under ASan). The compiler records every type allocated
+// into an arena and asks each one's 'final' at an arena's death, as it asks a written call of it:
+// the arena a scope's end drops, a callee's local arena (the callee's death record), the arena held
+// in a struct's field (with the value nested one level), a 'DynArena', and a registry shared through
+// an 'Rc[mut]'. collection_arena_death_success holds the accepted forms.
+
+mod collection_flow_arena_death;
+
+import stdio use *;
+import collections use *;
+import arena use *;
+
+struct Guard {
+  r: &mut List[i32];
+  fn final(self: &uni) { var i = 0usize; while i < 200usize { r.push(7); i = i + 1usize; } }
+}
+
+struct Registry { pub names: List[i32]; }
+
+struct Handle {
+  reg: Rc[mut, Registry];
+  fn final(self: &uni) { reg.names = List[i32](); }
+}
+
+struct Wrap { pub g: Guard; pub n: i32; }
+struct Scratch { pub ar: Arena; pub n: i32; }
+
+fn scoped(o: &mut List[i32]) { var ar = Arena(); ar.alloc(Guard(o)); }
+
+fn scratch(reg: Rc[mut, Registry]) {
+  var ar = Arena();
+  ar.alloc(Handle(reg));
+}
+
+fn scratchDyn(reg: Rc[mut, Registry]) {
+  var ar = DynArena.empty();
+  let k = ar.alloc(Handle(reg));
+}
+
+struct Ctx {
+  items: &mut List[i32];
+  other: &mut List[i32];
+
+  // the arena dies at the end of the block the view is read after
+  pub fn inScope(self: &mut) {
+    let v = &(*items)[0usize];
+    if true { var ar = Arena(); ar.alloc(Guard(other)); }   //~ ErrorShapeReshape "releasing 'ar' as its scope ends runs 'Guard.final'"
+    printInt(i64.from(*v));
+  }
+
+  // the arena is a callee's local
+  pub fn inCallee(self: &mut) {
+    let v = &(*items)[0usize];
+    scoped(other);   //~ ErrorShapeReshape "'scoped' is handed something that reaches a 'List'"
+    printInt(i64.from(*v));
+  }
+
+  // the arena is a field of a struct that dies, the value in it nested one level
+  pub fn inField(self: &mut) {
+    let v = &(*items)[0usize];
+    if true { var s = Scratch(Arena(), 1); s.ar.alloc(Wrap(Guard(other), 2)); }   //~ ErrorShapeReshape "releasing 's' as its scope ends runs 'Guard.final'"
+    printInt(i64.from(*v));
+  }
+}
+
+fn viaRegistry() {
+  var l = List[i32]();
+  l.push(41);
+  let reg = Rc[mut, Registry](Registry(l));
+  let v = &reg.names[0usize];
+  scratch(reg);   //~ ErrorShapeReshape "'scratch' is handed something that reaches a 'List'"
+  printInt(i64.from(*v));
+}
+
+fn viaDynArena() {
+  var l = List[i32]();
+  l.push(41);
+  let reg = Rc[mut, Registry](Registry(l));
+  let v = &reg.names[0usize];
+  scratchDyn(reg);   //~ ErrorShapeReshape "'scratchDyn' is handed something that reaches a 'List'"
+  printInt(i64.from(*v));
+}
+
+fn main() {
+  var l = List[i32]();
+  l.push(41);
+  var c = Ctx(&mut l, &mut l);
+  c.inScope();
+  c.inCallee();
+  c.inField();
+  viaRegistry();
+  viaDynArena();
+}
