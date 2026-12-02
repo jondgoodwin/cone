@@ -1,0 +1,76 @@
+# Nightly macOS run of master (lane-queue row 1115; Jon 1 Dec). It tells design chat whether the macOS
+# port still builds and passes. It is never run on pull requests and never a merge condition.
+# Build recipe: the macOS section of CLAUDE.md (Homebrew llvm, cmake, ninja; macOS 14.4 or newer).
+name: nightly-macos
+
+on:
+  schedule:
+    - cron: '0 7 * * *'   # 07:00 UTC, 02:00 EST (03:00 EDT in summer: GitHub cron is UTC only)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-macos
+  cancel-in-progress: false
+
+jobs:
+  macos:
+    # A scheduled run uses the default branch; a manual run uses the branch it is dispatched on.
+    # macos-latest is Apple Silicon (arm64). Move to the newer image name when GitHub makes one the label's target.
+    runs-on: macos-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain versions
+        run: |
+          sw_vers
+          uname -m
+          xcodebuild -version || true
+
+      - name: Install LLVM, CMake and Ninja (Homebrew)
+        run: |
+          brew install llvm cmake ninja
+          echo "LLVM prefix: $(brew --prefix llvm)"
+          $(brew --prefix llvm)/bin/llvm-config --version
+
+      - name: Build conec and conestd
+        run: |
+          set -o pipefail
+          mkdir -p logs
+          cmake -S . -B build/arm64-release -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DLLVM_DIR=$(brew --prefix llvm)/lib/cmake/llvm 2>&1 | tee logs/configure.log
+          cmake --build build/arm64-release 2>&1 | tee logs/build.log
+
+      - name: Language suite (test/run.py)
+        run: |
+          set -o pipefail
+          python3 test/run.py --conec build/arm64-release/conec 2>&1 | tee logs/suite.log
+
+      # Packages. Every package's congo.toml `os` defaults to windows and linux, and none lists "macos"
+      # yet (checked 2 Dec), so `congo test` over packages/ prints "skipped, [package] os is ..." for all of
+      # them and runs nothing. That is the explicit skip: the whole list, one line each, is in
+      # logs/packages.log, and the step fails if any package that does run fails. When the port claims a
+      # package (adds "macos" to its `os`), it is built and tested here with no change to this file.
+      # Left out for now, because the port can't build them: every package (none claims macOS), and the
+      # Windows-only ones (sdl and what draws) whatever the claim.
+      - name: Packages that claim macOS (congo test)
+        working-directory: packages
+        env:
+          CONEC: ${{ github.workspace }}/build/arm64-release/conec
+        run: |
+          set -o pipefail
+          python3 ../tools/congo/congo.py test 2>&1 | tee ../logs/packages.log
+          echo "--- skipped packages: $(grep -c 'skipped' ../logs/packages.log || true)"
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-macos-logs
+          path: logs/
+          if-no-files-found: warn
+          retention-days: 14
