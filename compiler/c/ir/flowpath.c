@@ -4030,12 +4030,16 @@ static int pwStoreOverField(INode *lval, INode *cont) {
 
 // Does this variable hold a value here that its end releases? A match's binding by
 // value names storage that is not its own
-static int pwHoldsDying(uint32_t index) {
+static int pwHoldsDyingAny(uint32_t index) {
     PathVar *pv = &pathVars[index];
     VarDclNode *var = pv->var;
-    if (!pathLoans || loanShapeCount() == 0 || pv->temp || (var->flags & FlagStatic) || flowMatchBound((INode *)var))
+    if (!pathLoans || pv->temp || (var->flags & FlagStatic) || flowMatchBound((INode *)var))
         return 0;
     return !pv->tracked || (pv->state & (DropWhole | DropHollow));
+}
+
+static int pwHoldsDying(uint32_t index) {
+    return loanShapeCount() != 0 && pwHoldsDyingAny(index);
 }
 
 // The same at the end of its scope or at a 'return'. A variable this walk does not
@@ -4043,9 +4047,13 @@ static int pwHoldsDying(uint32_t index) {
 // lists no release of one handed on at every exit (VarLendReleased), as the callee
 // record reads it (siVarDeath). A store over the variable is not asked this way: it
 // releases the old value though no exit may
-static int pwDiesAtExit(uint32_t index) {
+static int pwDiesAtExitAny(uint32_t index) {
     PathVar *pv = &pathVars[index];
-    return pwHoldsDying(index) && (pv->tracked || (pv->var->flowlend & VarLendReleased));
+    return pwHoldsDyingAny(index) && (pv->tracked || (pv->var->flowlend & VarLendReleased));
+}
+
+static int pwDiesAtExit(uint32_t index) {
+    return loanShapeCount() != 0 && pwDiesAtExitAny(index);
 }
 
 static int pwAnyHook(ShapeDeath *death, void *ctx) {
@@ -4069,6 +4077,68 @@ static Name *pwReleaseName(FnDclNode *fn) {
 
 // A release asked of these loans alone, or of every one (NULL)
 static PathSet *pwOnlyLoans = NULL;
+
+// The deaths of one dying value in the order they run (its own 'final', then its fields' in the
+// order declared), asked of one loan the value holds: a death that reshapes the loan's container,
+// and a later one that may read a borrow the value holds, which then reads what the first changed
+typedef struct {
+    INode *cont;
+    INode *owner;
+    int local;
+    int globalview;
+    int own;                    // the loan points into the dying variable's own storage: no container is named
+    int reshaped;               // an earlier death reshapes 'cont'
+    ReshapeVerdict first;       // that death
+    Name *reader;               // the later death that reads
+} PwDeathOrder;
+
+static int pwDeathOrderFn(ShapeDeath *death, void *vc) {
+    PwDeathOrder *c = (PwDeathOrder *)vc;
+    if (c->reshaped) {
+        // Code the type does not show may read anything; a generator's frame is walked as its locals
+        if (death->kind == DeathVirtual || (death->kind == DeathFinal && itypeDropReadsBorrow(death->self))) {
+            c->reader = death->kind == DeathFinal ? pwReleaseName(death->final) : NULL;
+            return 1;
+        }
+        return 0;
+    }
+    ReshapeVerdict verdict;
+    if (c->own ? (verdict.why = ReshapeDeath, verdict.callee = death->final, reshapeDeathOwn(death))
+            : reshapeDeathOne(death, c->cont, c->owner, c->local, c->globalview, &verdict)) {
+        c->reshaped = 1;
+        c->first = verdict;
+    }
+    return 0;
+}
+
+// A variable dies holding a borrow into its own storage (a field borrowing what another field owns):
+// its parts die in order, so one whose 'final' reshapes that storage and a later one that may read
+// the borrow is a use after the change, which no other holder is there to be pending on. The loan
+// need not be marked for the shape check (a local's own place is frozen against its name's writes,
+// not against its own code)
+static void pwSelfBorrowDeath(uint32_t index, PathSet *held) {
+    if (held == NULL || !pwDiesAtExitAny(index))
+        return;
+    VarDclNode *var = pathVars[index].var;
+    if (!shapeDeathRuns(var->vtype))
+        return;
+    for (uint32_t i = 0; i < held->cnt; ++i) {
+        if (!loanOwnPlace(held->ids[i], index))
+            continue;
+        PwDeathOrder order = { NULL, NULL, 0, 0, 1, 0, { ReshapeNot, NULL }, NULL };
+        uint32_t unsettled = shapeUnsettled;
+        int conflict = shapeEachDeath(var->vtype, pwDeathOrderFn, &order);
+        if (shapeUnsettled != unsettled && !flowWalkFinal) {
+            flowShapeRetry = 1;
+            return;
+        }
+        if (conflict) {
+            loanSelfDeath((INode *)var, held->ids[i], pwReleaseName(order.first.callee), order.reader);
+            return;
+        }
+        return;     // the walk does not depend on which loan
+    }
+}
 
 // 'type' is what dies, or, for a hook, the reference type made or copied; 'holds', what
 // the dying value carries
@@ -4110,6 +4180,22 @@ static void pwShapeReleased(INode *site, INode *type, int hook, PathSet *holds) 
         if (shapeUnsettled != unsettled && !flowWalkFinal) {
             flowShapeRetry = 1;
             continue;
+        }
+        // Inside one value the deaths run in order: a field's 'final' that reshapes the loan's
+        // container, then a later death that reads a borrow the value holds, is a conflict now (the
+        // holder's own death is no later use for the walk across variables to find)
+        if (answer && hook == PwDeath && !unseen && pathSetHasLoan(holds, loan)) {
+            PwDeathOrder order = { cont, loanShapeOwner(loan), nmine > 0, gv, 0, 0, { ReshapeNot, NULL } };
+            unsettled = shapeUnsettled;
+            int conflict = shapeEachDeath(type, pwDeathOrderFn, &order);
+            if (shapeUnsettled != unsettled && !flowWalkFinal) {
+                flowShapeRetry = 1;
+                continue;
+            }
+            if (conflict) {
+                loanShapeNow(site, loan, order.first.why, pwReleaseName(order.first.callee));
+                continue;
+            }
         }
         if (!answer)
             continue;
@@ -6315,6 +6401,7 @@ static void pwScopeEnd(uint32_t from) {
         // Its value dies here: asked once the variable holds nothing
         int dies = pwDiesAtExit(index);
         PathSet *held = pv->holds;
+        pwSelfBorrowDeath(index, held);
         if (pv->holder && (pv->holds || pv->pending)) {
             pwHolderDies(index);
             pathSetFacts(index, NULL, NULL);
