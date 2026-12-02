@@ -128,7 +128,7 @@ static inline void flowGateShape(FlowState *fstate, FnCallNode *call) {
         flowGateGlobalOwner(fstate, call->args);
     // A borrow of a global handed to another module's function (flowGateGlobalHanded)
     INode *handedcont;
-    if (!(fstate->gate & FlowGateShape) && flowGateGlobalHanded(call, &handedcont))
+    if (!(fstate->gate & FlowGateShape) && flowGateGlobalHanded(call, NULL, &handedcont))
         fstate->gate |= FlowGateShape;
     if (fstate->gate & FlowGateShape)
         return;

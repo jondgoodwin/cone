@@ -3145,6 +3145,19 @@ int loanPlaceInGlobal(Place *p) {
     return loanHeldInGlobal(p, pathVars[p->var].holds);
 }
 
+// The 'var' global some loan of 'set' borrows by the global's own name (a borrow held by a reference
+// variable, or handed on by a call), one that is not a global of module 'notmod'; NULL if none
+VarDclNode *loanSetMutGlobalOutside(PathSet *set, struct ModuleNode *notmod) {
+    for (uint32_t i = 0; set && i < set->cnt; ++i) {
+        if (set->ids[i] & LoanFar)
+            continue;
+        VarDclNode *var = pathVars[loans[loanOf(set->ids[i])].place.var].var;
+        if (var && loanVarIsMutGlobal(var) && dclInfoGetModule((INode *)var) != notmod)
+            return var;
+    }
+    return NULL;
+}
+
 static void loanRootsNote(uint32_t id) {
     Loan *l = &loans[id];
     Place *p = loanShapePlace(l);

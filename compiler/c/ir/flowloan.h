@@ -403,6 +403,9 @@ void loanReachAdd(LoanReach *r, PathSet *set);
 
 int loanShapeLocal(uint32_t loan);
 int loanPlaceInGlobal(Place *pl);
+// The 'var' global a loan of the set borrows by its own name that is not a global of 'notmod'
+// (flowGateGlobalHanded's reference-variable case), or NULL
+VarDclNode *loanSetMutGlobalOutside(PathSet *set, struct ModuleNode *notmod);
 // A marked loan into a 'var' global, or into something reached from one (1), or reached through a
 // reference a caller lent where a 'var' global reaches its type (2): every call is asked whether it may
 // write it (reshapeCall's 'globalview')

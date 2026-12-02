@@ -1076,6 +1076,17 @@ int reshapeCallWritesGlobal(FnCallNode *call, INode *cont) {
         || (!(callee->flags & FlagExtern) && (!siVisible(callee) || shapeTypeWritesGlobal(callee, cont)));
 }
 
+// The same for a call handed a borrow of a global of another module (flowGateGlobalHanded): the
+// callee's own body was checked against its signature, so only what it does by name or through code
+// it cannot see counts (shapeTypeWritesGlobalByName)
+int reshapeCallWritesGlobalByName(FnCallNode *call, INode *cont) {
+    FnDclNode *callee = reshapeCallee(call);
+    if (reshapeExempt(call, callee))
+        return 0;
+    return (call->flags & FlagVDisp) || callee == NULL || shapeExternHandsCallable(call, callee)
+        || (!(callee->flags & FlagExtern) && (!siVisible(callee) || shapeTypeWritesGlobalByName(callee, cont)));
+}
+
 int reshapeCall(FnCallNode *call, FnDclNode *meth, int recvunique, INode *cont, INode *owner, INode *recvowner,
         int globalview, ReshapeVerdict *verdict, VarDclNode **mine, int nmine, int skiprecv, const CallNotes *notes) {
     if (reshapeCallBody(call, meth, recvunique, cont, owner, recvowner, verdict, mine, nmine, skiprecv, notes))

@@ -3649,12 +3649,12 @@ static uint32_t pwUnseenTypeConts(INode *type, PwUnseen *unseen, INode ***conts)
 // it could not tell that what it was lent may be one, and it may store over it by name while
 // it holds a view of it. The call is asked as any call is of a borrow into a global: may it
 // write a value of this type through a global
-static void pwGlobalHanded(FnCallNode *call) {
+static void pwGlobalHanded(FnCallNode *call, PathSet **argsets) {
     INode *cont;
-    if (!flowGateGlobalHanded(call, &cont))
+    if (!flowGateGlobalHanded(call, argsets, &cont))
         return;
     uint32_t unsettled = shapeUnsettled;
-    int writes = reshapeCallWritesGlobal(call, cont);
+    int writes = reshapeCallWritesGlobalByName(call, cont);
     // A body this leans on is not checked yet: the verdict waits for the walk made again at the
     // end of type check
     if (shapeUnsettled != unsettled && !flowWalkFinal) {
@@ -5762,7 +5762,7 @@ static PathSet *pwCall(FnCallNode *call) {
         stored = pwCallStores(call, argsets, recvloan ? &recvpl : NULL);
         pwCallMoves(call, sig, recvloan ? &recvpl : NULL);
         if (errors == errorsAtCall)
-            pwGlobalHanded(call);
+            pwGlobalHanded(call, argsets);
         if (loanShapeCount())
             pwShapeCall(call, meth, recvloan ? &recvpl : NULL, argsets, nargs, recvloan, fnholds);
         // 'mem.finalize', whose death no call names

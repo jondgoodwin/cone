@@ -2904,8 +2904,11 @@ static VarDclNode *flowGateGlobalPlace(INode *place) {
 // not the function's: the function's body was checked without that module's globals, so it
 // could not know that what it was lent may be one, and a call it makes while it holds a view of
 // it may store over the global by name. The borrow is of a type some 'var' global reaches. Sets
-// '*cont' to that type (what the walk asks the call about)
-int flowGateGlobalHanded(FnCallNode *call, INode **cont) {
+// '*cont' to that type (what the walk asks the call about). An argument is such a borrow when it
+// is one of the global by name ('&gnames', '&gl.items'), or a reference variable the reader
+// declared that holds one: at the gate ('argsets' NULL) any such variable may, in the walk
+// ('argsets' is what each argument carries) one whose loan is of such a global does
+int flowGateGlobalHanded(FnCallNode *call, struct PathSet **argsets, INode **cont) {
     if (call->args == NULL || reshapeGlobalCount() == 0 || !isNameUseNode(call->objfn))
         return 0;
     INode *callee = ((NameUseNode *)call->objfn)->dclnode;
@@ -2924,6 +2927,16 @@ int flowGateGlobalHanded(FnCallNode *call, INode **cont) {
             continue;
         VarDclNode *global = flowGateGlobalPlace(*argsp);
         if (global && dclInfoGetModule((INode *)global) != calleemod) {
+            *cont = referent;
+            return 1;
+        }
+        if (global || !isNameUseNode(*argsp) || ((NameUseNode *)*argsp)->dclnode == NULL
+                || ((NameUseNode *)*argsp)->dclnode->tag != VarDclTag)
+            continue;
+        VarDclNode *var = (VarDclNode *)((NameUseNode *)*argsp)->dclnode;
+        if (var->scope == 0 || !var->userlocal)
+            continue;
+        if (argsets == NULL || loanSetMutGlobalOutside(argsets[call->args->used - cnt], calleemod)) {
             *cont = referent;
             return 1;
         }
