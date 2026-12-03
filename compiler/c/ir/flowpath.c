@@ -3833,14 +3833,23 @@ static int pwPlaceApart(uint32_t loan, INode *ba, INode *cont, INode *owner) {
 
 // As pwClosureAdd, but only what a value owns by value: its fields, elements and variants, and the block of
 // elements a shape-changing struct held by value points at ('List[Member]': its pointer). Any other reference or
-// pointer, an 'Rc', a virtual reference or an open trait may lead anywhere: returns 1
-static int pwValueClosure(INode *type, INode **set, int *n) {
+// pointer, an 'Rc', a virtual reference or an open trait may lead anywhere: returns 1.
+// With 'readrefs' (row 1168, pwOwnHolder's shortcut) a reference that cannot write (no 'mut', 'mut1' or 'uni'
+// permission, not a lock) is followed to its pointee instead: a value holding only those changes nothing but what
+// it owns, and the pointee is walked for any write-capable path it holds in its turn
+static int pwClosureBy(INode *type, INode **set, int *n, int readrefs) {
     type = type ? itypeGetTypeDcl(type) : NULL;
     if (type == NULL)
         return 0;
     switch (type->tag) {
     case RefTag:
     case ArrayRefTag:
+    {
+        RefNode *ref = (RefNode *)type;
+        if (!readrefs || permIsLock(ref->perm) || (permGetFlags(ref->perm) & MayWrite))
+            return 1;
+        return pwClosureBy(ref->vtexp, set, n, readrefs);
+    }
     case VirtRefTag:
     case PtrTag:
         return 1;
@@ -3850,7 +3859,7 @@ static int pwValueClosure(INode *type, INode **set, int *n) {
         if (*n >= PwApartCap)
             return 1;
         set[(*n)++] = type;
-        return pwValueClosure(arrayElemType(type), set, n);
+        return pwClosureBy(arrayElemType(type), set, n, readrefs);
     case TTupleTag:
     {
         if (pwTypeIn(type, set, *n))
@@ -3861,7 +3870,7 @@ static int pwValueClosure(INode *type, INode **set, int *n) {
         INode **nodesp;
         uint32_t cnt;
         for (nodesFor(((TupleNode *)type)->elems, cnt, nodesp)) {
-            if (pwValueClosure(*nodesp, set, n))
+            if (pwClosureBy(*nodesp, set, n, readrefs))
                 return 1;
         }
         return 0;
@@ -3887,15 +3896,15 @@ static int pwValueClosure(INode *type, INode **set, int *n) {
                 INode *pointee = itypeGetTypeDcl(((StarNode *)fdcl)->vtexp);
                 if (pointee && coreIsRegion(pointee))
                     continue;
-                if (!ownblock || pwValueClosure(pointee, set, n))
+                if (!ownblock || pwClosureBy(pointee, set, n, readrefs))
                     return 1;
             }
-            else if (pwValueClosure(ftype, set, n))
+            else if (pwClosureBy(ftype, set, n, readrefs))
                 return 1;
         }
         if (st->derived) {
             for (nodesFor(st->derived, cnt, nodesp)) {
-                if (pwValueClosure(*nodesp, set, n))
+                if (pwClosureBy(*nodesp, set, n, readrefs))
                     return 1;
             }
         }
@@ -3904,6 +3913,10 @@ static int pwValueClosure(INode *type, INode **set, int *n) {
     default:
         return 0;
     }
+}
+
+static int pwValueClosure(INode *type, INode **set, int *n) {
+    return pwClosureBy(type, set, n, 0);
 }
 
 int pwIsOwnedValue(INode *type) {
@@ -3936,13 +3949,21 @@ static int pwOwnHolder(uint32_t loan, INode *cont, INode *arg, PathSet *set, INo
     INode *at = iexpGetTypeDcl(arg);
     if (at == NULL || at->tag != RefTag)
         return 0;
-    // The receiver reference points at the very value the view is of (the container itself): what the method
-    // reshapes is that value, whatever it holds by reference, and the only holder of a view of it is this call's
-    // own receiver reference
-    if (recvop && itypeGetTypeDcl(((RefNode *)at)->vtexp) == cont)
-        return 1;
     INode *tset[PwApartCap];
     int nt = 0;
+    // The receiver reference points at a value of the container's own type, and the only holder of a view of
+    // the container is this call's own receiver reference. What the method reshapes is that value and what it
+    // owns, which is below it; the container the view is of is not, unless the referent also holds a path that
+    // can write back up to it. Types are compared, not values: a recursive type ('List[Node]' in a 'Node') has
+    // an inner value of the container's type that is not the container, and a '&mut', an 'Rc' or a virtual
+    // reference inside it may lead to the outer one, which the callee then frees from within (row 1168: a
+    // finalizer of the element clearing the outer list through an 'Rc'). A '&' cannot write, so a referent
+    // holding only those ('ListIter' holds a '&List') is still the case this was made for
+    if (recvop && itypeGetTypeDcl(((RefNode *)at)->vtexp) == cont) {
+        if (!pwClosureBy(((RefNode *)at)->vtexp, tset, &nt, 1))
+            return 1;
+        nt = 0;
+    }
     if (pwValueClosure(((RefNode *)at)->vtexp, tset, &nt))
         return 0;
     return pwTypeIn(cont, tset, nt);
