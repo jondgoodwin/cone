@@ -13,14 +13,15 @@ import stdio use *;
 import libc;
 import thread;
 import sync use Channel, Sender, Receiver, Oneshot, OneshotSender, OneshotReceiver;
-import collections use List, String;
+import collections use List, String, AnyError;
 import time use Instant, Duration;
 import iocore use SocketAddr;
 import iobuf use IoBuf;
 import http use *;
 import actors;
 import aio;
-import actorhttp use Server, ServerConfig, Exchange, HttpRoutes, HttpHandler, HttpResponder, HttpRequest, HttpResponse;
+import stages use PieceItem;
+import actorhttp use Server, ServerConfig, HttpRoutes, HttpResponder, HttpRequest, HttpResponse;
 
 let entered: Atomic[u64];   // handlers holding a request
 let gate: Atomic[u64];      // 0 while they are to hold it
@@ -58,23 +59,32 @@ fn makeApp() HttpResponder {
 }
 
 // Sends its head and a first part at once, the rest when the gate opens
-actor Streamer is HttpHandler {
+fn piece(s: &str) IoBuf {
+  var b = IoBuf(s.len() + 1usize);
+  _ = b.append(s);
+  b
+}
+
+// The first part at once, the second when the gate opens
+async fn twoParts() yields fn(back: Option[IoBuf]) PieceItem {
+  yield Ok[IoBuf, AnyError](piece("part one;"));
+  while gate.load() == 0u64 {_ = await aio.sleep(Duration.fromMillis(5i64));}
+  yield Ok[IoBuf, AnyError](piece("part two"));
+}
+
+actor Streamer is HttpResponder {
   unused: u32;
 
   fn init(self: &new) {*self = Self(unused: 0u32);}
 
-  pub async fn handle(self, var ex: Exchange) {
-    ex.start(ResponseHead.make(200u16), BodyLength.unsized());
-    let a = await ex.write(String.from("part one;"));
-    while gate.load() == 0u64 {_ = await aio.sleep(Duration.fromMillis(5i64));}
-    let b = await ex.write(String.from("part two"));
-    let c = await ex.finish();
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    HttpResponse.stream(ResponseHead.make(200u16), Uni(twoParts()))
   }
 }
 
-fn makeStreamer() HttpHandler {
+fn makeStreamer() HttpResponder {
   let a = Streamer();
-  let r: HttpHandler = a;
+  let r: HttpResponder = a;
   r
 }
 
@@ -254,7 +264,7 @@ fn readServers() u64 {actorhttp.liveServerActors()}
 fn cfg() ServerConfig {
   let table = HttpRoutes.make()
     .respond("", "/", &makeApp)
-    .handle("", "/stream", &makeStreamer)
+    .respond("", "/stream", &makeStreamer)
     .queue("", "/q");
   ServerConfig.make().routes(table).shutdownWithin(Duration.fromSeconds(10i64))
 }

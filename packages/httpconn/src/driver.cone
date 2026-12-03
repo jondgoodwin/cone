@@ -596,7 +596,8 @@ pub struct Driver {
   // connection with a small 'maxBuffered' is not made to wait for more credit
   // than it can ever have
   fn feedNeed(self: &, c: &Conn) usize {
-    if cfg.recvSize > feedRecord || !lay(c).givesRecords() {cfg.recvSize} else {feedRecord}
+    let rs = cfg.recvFor(c.isH2);
+    if rs > feedRecord || !lay(c).givesRecords() {rs} else {feedRecord}
   }
 
   // The layer has failed: its text is the reason, a pool refusal (the layer's
@@ -1194,7 +1195,8 @@ pub struct Driver {
       return;
     }
     if c.recvOut || c.readyOut || c.eof || c.shut {return;}
-    if coreCredit(c) < cfg.recvSize || lay(c).wireRoom() < cfg.recvSize {return;}
+    let rs = cfg.recvFor(c.isH2);
+    if coreCredit(c) < rs || lay(c).wireRoom() < rs {return;}
     if !reading && cfg.idleRecvReady && !c.readyHit {
       let sock = c.sock;
       let gen = c.gen;
@@ -1203,7 +1205,7 @@ pub struct Driver {
       return;
     }
     c.readyHit = false;
-    let b = match IoBuf.tryMake(cfg.recvSize) {
+    let b = match IoBuf.tryMake(rs) {
       case var Some(got) {got}
       else {
         // The pool is within its reserve of maxBytes: this connection ends, its

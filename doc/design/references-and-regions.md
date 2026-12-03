@@ -494,6 +494,21 @@ represented; this section is what they must add up to.
   not of `self`: writing a sibling field, or repointing the borrow field, frees
   and moves nothing viewed. The sibling must have nothing to release, since a
   value may borrow from what it owns itself (below).
+- **An element reference** (`stack[i]`, `&mut stack[i]`, the list's `[]` and
+  `&[]`) points into the list, and, near, that is all the call adds: the borrow
+  lends the list's storage, and what the elements hold stays what they hold.
+  Each reference layer's lifetime governs only what is read through it, so a
+  method called on the element whose signature names the element's own lifetime
+  (`stack[i].next()` returning `Option[&'a T]`) hands back what the element
+  holds, which the list's storage does not move, and the result is not tied to
+  the list: it may be returned, held across a push of the list, and stepped
+  through `self` in a method, as the same receiver in a local or in a field of
+  a local is. The compiler reads it so for index calls returning a borrowed
+  reference, where the call cannot have stored a loan of the receiver through
+  another argument; a signature naming no lifetime, or the receiver's own,
+  still ties the result to the list, and a borrow held across a `pop` and a
+  `push` stays refused (Question 58, per-function summaries). Row 1153;
+  `compiler/c/doc/phases/flow.md`, "An element reference's loans".
 - **A return** is a store into the caller's result. The signature names which
   input the result borrows from, and the caller may hold the result no longer
   than that input (decided 5 Nov: lifetimes on the inputs, and the return says
@@ -524,7 +539,12 @@ represented; this section is what they must add up to.
   finalizers read (two lifetimes, handle and insides, 7 Nov; only a finalizer
   reads at the arena's death, 6 Nov). `Arena`'s type carries no lifetime and an
   `Arena` can move, so moving one breaks the invariant (Bug 76). Which of the two
-  ways above closes it is open, and Jon's.
+  ways above closes it is open, and Jon's. An arena's death also *writes*: each
+  `final` it runs may reshape a collection a view is held into. The compiler asks it
+  of every type the program allocates into any arena (the reshape rule as written,
+  applied to what the death really runs; a record kept program-wide, which can only
+  refuse more); `phases/flow.md` says how. A type a separately compiled package
+  allocates into the program's arena is not in that record yet.
 - **Elision is one explicit name, then the normal rules.** An elided signature
   means exactly what it would mean with one explicit lifetime name, otherwise
   unused, written on every unannotated borrow (Jon 11 Nov: the elided form is

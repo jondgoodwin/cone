@@ -32,6 +32,7 @@ FnDclNode *newFnDclNode(Name *namesym, uint16_t flags, INode *type, INode *val) 
     node->generatedFor = NULL;
     node->gen = NULL;
     node->later = NULL;
+    node->sigdeferred = 0;
     node->reachmark = 0;
     node->reachdone = 0;
     node->releasesknown = 0;
@@ -91,6 +92,7 @@ FnDclNode *cloneFnDclShell(FnDclNode *oldfn) {
     newnode->flags &= 0xffff - (TypeChecked | TypeChecking);
     newnode->dclinfo.facts &= 0xffff - DclBodyTyped;
     newnode->later = NULL;
+    newnode->sigdeferred = 0;
     newnode->reachmark = 0;
     newnode->reachdone = 0;
     newnode->releasesknown = 0;
@@ -115,6 +117,7 @@ FnDclNode *cloneFnDclShell(FnDclNode *oldfn) {
 // enclosing generic's, never these, and a name hooked to nothing would be
 // read as a substitution of nothing.
 void cloneFnDclFill(CloneState *cstate, FnDclNode *newnode, FnDclNode *oldfn) {
+    fnSigDemand(oldfn);
     // A copy made from a method whose body is not made asks for one to copy (fnbody.h)
     INode *body = oldfn->later ? fnBodySource(oldfn) : oldfn->value;
     uint32_t dclpos = cloneDclPush();
@@ -319,8 +322,10 @@ void fnDclNameRes(NameResState *nstate, FnDclNode *fndclnode) {
 }
 
 // Does this signature's first parameter, 'self', take '&new'?
+// (A generic method of an instance that has no signature yet takes it from its template's:
+// no type argument changes the permission 'self' is taken with, fnSigPeek)
 static int fnDclHasNewSelf(FnDclNode *fn) {
-    FnSigNode *sig = (FnSigNode*)fn->vtype;
+    FnSigNode *sig = (FnSigNode*)fnSigPeek(fn)->vtype;
     if (sig == NULL || sig->tag != FnSigTag || sig->parms->used == 0)
         return 0;
     VarDclNode *self = (VarDclNode*)nodesGet(sig->parms, 0);
@@ -589,6 +594,9 @@ void fnDclTypeCheck(TypeCheckState *pstate, FnDclNode *fnnode) {
     // declarations, so the count starts again after it.
     if (sigfailed)
         return;
+    // A method of an arena that takes a value by value: its type may be finalized by the arena's
+    // death (ir/shapeinfer.h, shapeArenaNote)
+    shapeArenaNote(fnnode);
     if (fnDclIsCompute(fnnode))
         fnDclComputeCheck(fnnode);
     errorsOnEntry = errors;

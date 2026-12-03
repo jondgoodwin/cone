@@ -472,6 +472,8 @@ int loanShapeMayMark(uint32_t loan);
 
 // Was the loan's borrow taken through a borrow of the variable 'var' itself?
 int loanShapeWayBorrows(uint32_t loan, uint32_t var);
+// Was the loan's view taken through the variable 'var' in any way (its own place, or its way's)?
+int loanShapeThroughVar(uint32_t loan, uint32_t var);
 // A view through a reference ('*r', '**m') not marked as it was made, marked for the shape
 // check once the reference has another name: one loan, or each a value points at; and the
 // call that says a variable's own storage is lent writably
@@ -494,6 +496,11 @@ INode *loanShapeContainer(uint32_t loan);
 void loanShapeOwnerSet(uint32_t loan, INode *owner, int byvalue);
 INode *loanShapeOwner(uint32_t loan);
 int loanShapeOwnerByValue(uint32_t loan);
+// A view into a collection held by value deeper than the lent struct: the interned set (reshapeDirectIntern)
+// of the collection and the structs holding it by value between, which only a reference or pointer at one reaches
+void loanShapeDirectSet(uint32_t loan, INode **set);
+INode **loanShapeDirect(uint32_t loan);
+INode *loanShapeRootType(uint32_t loan, VarDclNode **var);
 // The type of the expression the loan was made at (a borrow's reference type), or NULL
 INode *loanSiteType(uint32_t loan);
 // Is the loan of what the caller lent through a parameter, which has no place here?
@@ -502,12 +509,19 @@ int loanFromCaller(uint32_t loan);
 // every store and call, as it does one of this function's own
 void loanReachAsAlias(uint32_t loan);
 int loanShapeInFlight(uint32_t loan);
+int loanShapeHeldElsewhere(uint32_t loan);
+int loanShapeHeldElsewhereBut(uint32_t loan, INode *operand, VarDclNode *own);
 int loanShapeSamePlace(uint32_t loan, Place *pl);
 int loanShapeDisjoint(uint32_t loan, Place *pl);
 // the borrow expression 'site', whose loan is in 'set', is of a place apart from the shape loan's
 // (an argument that is a sibling field)
 int loanShapeDisjointAt(uint32_t loan, PathSet *set, INode *site);
 void loanShapeNow(INode *call, uint32_t loan, int why, Name *callee);
+// A dying variable's own place is borrowed by a set entry it holds (a value borrowing what it owns),
+// and the order its parts die in makes the borrow's reader run after what reshapes the place:
+// refused (flowpath.c, pwSelfBorrowDeath)
+int loanOwnPlace(uint32_t entry, uint32_t var);
+void loanSelfDeath(INode *site, uint32_t entry, Name *reshaper, Name *reader);
 void loanShapePend(INode *call, uint32_t loan, int why, Name *callee);
 
 // Loans in flight: what the walked operands of a call or literal carry, until

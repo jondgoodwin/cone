@@ -1,0 +1,84 @@
+// The parts of a dying value are released in order: its own 'final' first, then its fields as declared.
+// A field whose 'final' reshapes a list, followed by one whose 'final' reads a borrow into that list, is
+// a read of freed storage when both belong to the one value the borrow is held by, which the holder's
+// own death makes no later use of (row 1162). The same shape in every place a value dies: a scope's
+// end, a temporary, a tuple, an enum variant, a parameter taken by value, a borrow from behind a trait
+// object, and a borrow into the dying value's own storage. The two-locals shape stays refused as it was.
+// collection_release_order_success holds each with the fields the other way round.
+
+mod collection_flow_release_order;
+
+import stdio use *;
+import collections use *;
+
+struct Registry { pub names: List[i32]; }
+
+struct Peek['a] {
+  r: &'a i32;
+  fn final(self: &uni) { printInt(i64.from(*r)); }
+}
+
+struct Guard {
+  reg: Rc[mut, Registry];
+  fn final(self: &uni) { reg.names = List[i32](); }
+}
+
+// The list is the guard's own: a borrow into it is a borrow into the value that holds the 'Peek'
+struct OwnGuard {
+  names: List[i32];
+  fn final(self: &uni) { names = List[i32](); }
+}
+
+struct Both['a] { g: Guard; p: Peek['a]; }
+struct BothOwn['a] { g: OwnGuard; p: Peek['a]; }
+enum Pair['a] { struct Two { pub g: Guard; pub p: Peek['a]; } struct None {} }
+
+trait Source { pub fn get(self: &) &i32; }
+
+struct Holder is Source {
+  pub reg: Rc[mut, Registry];
+  pub fn get(self: &) &i32 { return &reg.names[0usize]; }
+}
+
+fn inStruct(reg: Rc[mut, Registry]) {
+  let pk = Peek(&reg.names[0usize]);
+  let b = Both(Guard(reg), pk);         //~ ErrorShapeReshape "This release could change the shape of a 'List'"
+}
+
+fn inTuple(reg: Rc[mut, Registry]) {
+  let pk = Peek(&reg.names[0usize]);
+  let t = (Guard(reg), pk);             //~ ErrorShapeReshape "This release could change the shape of a 'List'"
+}
+
+fn inEnum(reg: Rc[mut, Registry]) {
+  let pk = Peek(&reg.names[0usize]);
+  let e = Pair.Two(Guard(reg), pk);     //~ ErrorShapeReshape "This release could change the shape of a 'List'"
+}
+
+fn inTemporary(reg: Rc[mut, Registry]) {
+  let pk = Peek(&reg.names[0usize]);
+  Both(Guard(reg), pk);                 //~ ErrorShapeReshape "This release could change the shape of a 'List'"
+}
+
+fn ownStorage() {
+  var l = List[i32]();
+  l.push(41);
+  let dummy = 0;
+  var b = BothOwn(OwnGuard(l), Peek(&dummy));   //~ ErrorShapeReshape "into its own storage"
+  b.p.r = &b.g.names[0usize];
+}
+
+fn byValue(var b: BothOwn) {            //~ ErrorShapeReshape "into its own storage"
+  b.p.r = &b.g.names[0usize];
+}
+
+fn behindTrait(reg: Rc[mut, Registry], h: &<Source) {
+  let pk = Peek(h.get());
+  let b = Both(Guard(reg), pk);         //~ ErrorShapeReshape "behind a virtual reference"
+}
+
+// The two-locals shape, refused before: the later-declared local dies first
+fn twoLocals(reg: Rc[mut, Registry]) {
+  let p = Peek(&reg.names[0usize]);
+  let g = Guard(reg);                   //~ ErrorShapeReshape "This release could change the shape of a 'List'"
+}

@@ -155,7 +155,8 @@ int shapeKeepingCall(FnCallNode *call);
 enum ShapeDeathKind {
     DeathFinal,     // 'final' is a 'final', or a method of a region or a lock, handed a '&uni' of 'self'
     DeathVirtual,   // code the type does not show: what an owning virtual reference ('self') frees
-    DeathFrame      // a generator ('self') left at a seam: what its frame holds
+    DeathFrame,     // a generator ('self') left at a seam: what its frame holds
+    DeathUnsettled  // an arena ('self') dying while the types it may hold are not all known yet (shapeArenaClose)
 };
 
 typedef struct {
@@ -171,6 +172,14 @@ typedef int (*ShapeDeathFn)(ShapeDeath *death, void *ctx);
 // answers nonzero (returned). A raw pointer and a borrowed reference die with
 // nothing run; a collection's elements die in its own 'final' (mem.finalize)
 int shapeEachDeath(INode *type, ShapeDeathFn fn, void *ctx);
+// An arena ('NoLoanMut' struct) finalizes the values it holds, which enter through a method that
+// takes them by value ('alloc[T]'), and no field shows their type. shapeArenaNote records, as a
+// method of such a struct is type checked, the types it takes by value; the death of any
+// 'NoLoanMut' struct runs the 'final' of each (shapeEachDeath). Until shapeArenaClose says the
+// record is complete (the bodies generic instances left have been made) that death is
+// DeathUnsettled, which every consumer takes as not yet answerable
+void shapeArenaNote(FnDclNode *fn);
+void shapeArenaClose(void);
 // Does the death of a value of 'type' run any such code?
 int shapeDeathRuns(INode *type);
 // The region methods that making or copying a reference of type 'reftype' runs, which are

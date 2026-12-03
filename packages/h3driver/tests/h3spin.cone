@@ -24,7 +24,7 @@ import thread;
 import actors;
 import quic;
 import actorhttp use H3Endpoint, H3EndpointConfig, H3BoundEndpoint, startH3Endpoint, HttpClient, Server, ServerConfig,
-  HttpRoutes, Exchange, liveClientConnActors;
+  HttpRoutes, HttpResponse, liveClientConnActors;
 import http use *;
 import httpclient;
 import aio;
@@ -352,14 +352,6 @@ fn filled(n: usize) String {
   s
 }
 
-actor Handler {
-  ex: Exchange;
-
-  pub async fn run(self) {
-    ex.respond(ResponseHead.make(200u16), filled(bodySize));
-  }
-}
-
 actor Honest {
   server: Server;
 
@@ -375,11 +367,11 @@ actor Honest {
 
   pub async fn serve(self) {
     while true {
-      let n = await server.next();
+      let n = await server.nextRequest();
       match n {
-        case var Ok(ok) {
-          let h = Handler(ok);
-          h.run();
+        case var Ok(qr) {
+          let request, reply = qr.(request, reply);
+          reply.answer(HttpResponse.bytes(200u16, filled(bodySize)));
         }
         case let Err(e) {break;}
       }

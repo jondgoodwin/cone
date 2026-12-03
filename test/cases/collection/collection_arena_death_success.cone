@@ -1,0 +1,87 @@
+// Row 1095: correct arena code stays accepted when an arena's death is asked what its values' 'final's
+// may change (collection_flow_arena_death holds the refused forms): a view taken after the arena's end,
+// a view whose last use precedes it, a value whose 'final' reshapes nothing, a value with no 'final',
+// and a 'final' that reshapes a list no view points into.
+
+mod collection_arena_death_success;
+
+import stdio use *;
+import collections use *;
+import arena use *;
+
+struct Guard {
+  r: &mut List[i32];
+  fn final(self: &uni) { var i = 0usize; while i < 200usize { r.push(7); i = i + 1usize; } }
+}
+struct Tally {
+  n: &mut i32;
+  fn final(self: &uni) { *n = *n + 1; }
+}
+struct Plain { pub a: i32; pub b: i32; }
+
+struct Ctx {
+  items: &mut List[i32];
+  other: &mut List[i32];
+
+  // the view's last use is before the arena's end; what it points at is read afresh after
+  pub fn viewBefore(self: &mut) {
+    let v = &(*items)[0usize];
+    printInt(i64.from(*v));
+    if true { var ar = Arena(); ar.alloc(Guard(other)); }
+    printInt(i64.from((*items)[0usize]));
+    printInt(i64.from(items.len()));
+  }
+
+  // the view is taken after the arena's end
+  pub fn viewAfter(self: &mut) {
+    if true { var ar = Arena(); ar.alloc(Guard(other)); }
+    let v = &(*items)[0usize];
+    printInt(i64.from(*v));
+  }
+}
+
+fn main() {
+  var l = List[i32]();
+  l.push(41);
+  var c = Ctx(&mut l, &mut l);
+  c.viewBefore();
+  print <- "\n";
+
+  var l2 = List[i32]();
+  l2.push(42);
+  var c2 = Ctx(&mut l2, &mut l2);
+  c2.viewAfter();
+  print <- "\n";
+
+  // a value whose 'final' writes no list, with a view live across the arena's end
+  var l3 = List[i32]();
+  l3.push(43);
+  var n = 0;
+  let v3 = &l3[0usize];
+  if true { var ar = Arena(); ar.alloc(Tally(&mut n)); }
+  printInt(i64.from(*v3));
+  printInt(i64.from(n));
+  print <- "\n";
+
+  // a value with no 'final'
+  var l4 = List[i32]();
+  l4.push(44);
+  let v4 = &l4[0usize];
+  if true {
+    var ar = Arena();
+    let p = ar.alloc(Plain(1, 2));
+    printInt(i64.from(p.a + p.b));
+  }
+  printInt(i64.from(*v4));
+  print <- "\n";
+
+  // a 'final' that reshapes a list no view points into
+  var l5 = List[i32]();
+  l5.push(45);
+  var m5 = List[i32]();
+  let v5 = &l5[0usize];
+  if true { var ar = Arena(); ar.alloc(Guard(&mut m5)); }
+  printInt(i64.from(*v5));
+  printInt(i64.from(m5.len()));
+  print <- "\n";
+}
