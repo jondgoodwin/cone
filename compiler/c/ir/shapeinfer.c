@@ -1063,7 +1063,8 @@ static void siHeldFound(SiHeldWalk *w, INode *site);
 int shapeRecordReshapes(FnDclNode *callee, INode *cont) {
     if (callee == NULL || cont == NULL || callee->nreshapekeys == 0 || !siBodiless(callee))
         return 0;
-    char key[256];
+    // itypeSpellCat appends, so the buffer starts empty
+    char key[256] = "";
     itypeSpellCat(key, sizeof(key), cont, 0);
     for (uint32_t i = 0; i < callee->nreshapekeys; ++i) {
         if (strcmp(callee->reshapekeys[i], key) == 0)
@@ -1094,7 +1095,7 @@ uint32_t shapeReshapeRecord(FnDclNode *fn, char ***keysp) {
         // A body that cannot be read yet counts as reshaping (SiPending), as everywhere
         if (!shapeTypeReshapes(fn, conts[i], 0))
             continue;
-        char buf[256];
+        char buf[256] = "";
         itypeSpellCat(buf, sizeof(buf), conts[i], 0);
         if (strchr(buf, '"') || strchr(buf, '\n') || strchr(buf, '\\'))
             continue;
