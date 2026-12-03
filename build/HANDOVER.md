@@ -1,36 +1,19 @@
-# Lane 1567 HANDOVER (rows 804 B+C), worktree C:\src\cone-wt-1562, branch lane-1562-row804
-Head: one WIP commit on top of 0879a99d8 ("Row 804 B+C WIP"): DOES NOT BUILD yet. Compiler copied to build\x64-release (done, fresh).
-Edit tool only (hooks block sed -i / > / python writes). Build helper: `pwsh -NoProfile -File C:/src/zz-cone-module-tools/loaded-run.ps1 -LrBuild -LrLane 1562 pwsh -NoProfile -File C:/src/cone-wt-1562/build/pkg1562.ps1 actorhttp build` (also `<pkg> test`); pipe through `grep -A3 "^Error"`; takes ~3 min (waits for gate). Env in build\env1562.ps1.
-Ports 1564/1565 branches have NO commits yet (checked 3 Dec); merge locally when they do.
+# Lane 1573 HANDOVER (row 804 B+C), worktree C:\src\cone-wt-1562, branch lane-1562-row804
+Edit tool only (hooks block sed -i / > ); Read a file (limit 1) before Edit. Build: `pwsh -NoProfile -File C:/src/zz-cone-module-tools/loaded-run.ps1 -LrBuild -LrLane 1573 pwsh -NoProfile -File C:/src/cone-wt-1562/build/pkg1562.ps1 <pkg> build|test` (env in build\env1562.ps1), logs build\<pkg>-1573-*.log.
 
-## Done (all in the WIP commit)
-- HttpResponder -> HttpHandler renamed in ALL actorhttp/src files (not yet in tests/examples/http3/chatapi/h3driver/docs).
-- serverexchanges.cone: Exchange calls (xRespond/xStart/xWrite/xFinish/xDrop/xBodyRead/xBodyTo/xBodyBack/xBodyStop), takeExchange, runHandler, handOut, pumpSink removed; h1 field gone; ExchangeHost trait trimmed. KEPT fillHead, live, pends/drainPends/Pend/answerClosed (now never pushed to = dead code; delete if wanted, also `sink`/`lend`/`waitRead` Strm fields and their use in onBodyData/failWaiters if now unused).
-- routedserver.cone: routedExchange, Taker.ForExchange, take, stale, Exchange wrappers, handOut, noHandler removed. h3endpoint.cone: Exchange wrappers + handOut removed.
-- server.cone: Exchange + phase consts deleted; old `next` deleted, `nextRequest` renamed `next` (its die message still says "nextRequest needs..."; fix text); `listen` with no routes -> listenRouted(addr, cfg.routes(HttpRoutes.make().queue("", "/"))).
-- git rm service.cone serverservice.cone responsesink.cone; requestbody.cone rewritten to just BodyErrorKind/BodyError (RequestBody, helpers, jobs gone: nothing else used them).
-- actorhttp.cone: svcHost, servicesMade, makeService, servicesCreated, awaitable/post helpers removed.
+## State
+- actorhttp src BUILDS (last build before the doc edits and the 0d2eb0426 merge; src logic unchanged since except comments).
+- Merged locally: lane-1574-row804-rename (3f5d7e595), lane-1565-row1175 (0d2eb0426), lane-1564-row1174 (an older head; lane 1575 still working there: merge its newer head when it reports; HANDOVER-1564.md is its handover).
+- Done: HttpClient lazy service record removed; helpers moved to routedserver.cone; Server.id removed; rename sweep (HttpResponder->HttpHandler, nextRequest->next) in all remaining files incl. responder.out, responderh3.out, lazyrec (servicesCreated lines dropped, header notes it); tests/tokens.cone+.out deleted (no congo/cases entry exists); Strm's sink/lend/waitRead removed, lend.cone deleted (ChunkSink KEPT: client API: streamTo, BodyStream.to, stream.cone BodyFeed). pends/Pend/drainPends stay (xRespond uses them). xRespond and the act==3 chunk-queue branch of onBodyData were kept (needed).
+- actorhttp.cone header comments rewritten for Exchange/Service/servicesCreated (lines 35-48, 85-105, 326-390 etc.).
 
-## Compile errors left (from the last build; list is longer than what was printed, rerun to see all)
-Things the deleted files defined that live code still uses: MOVE them (git show HEAD~1:packages/actorhttp/src/serverservice.cone / service.cone) into a live file (e.g. routedserver.cone / clientactor.cone / actorhttp.cone):
-- `limitFailure()`, `overloadedFailure()` (clientactor.cone 624, 2103; manualconn.cone 359)
-- `tcpTls(given, http2)`, `listenAttempts`, `listenRetryable(code)` (routedserver.cone 120, 152)
-- actorhttp.cone ~1040/1048: `post[CreateClientJob]`, `post[RefJob]` in HttpClient (the old client-through-Service path: look at how HttpClient is made; if the actor client path is the only live one, delete the Service branch (`st.made`, handles etc.), else report).
-- server.cone: Server.clone/close/closed/waiting/final use `post[SrvRefJob]`, `SrvCloseJob`, `awaitable[ClosedJob/WaitingJob]`, field `id` (id==0 always now): delete the id branches, keep the `act` branches; `Server.none()`, `isNone` drop `id`; remove the `id` field and its constructor args (Server(0u64,...) in server.cone and routedserver.cone listen answer).
-- plus whatever follows (iterate: build, read errors, fix).
-Then: unused imports from `import aio use ...` etc. (only if the compiler warns).
-
-## Then
-1. Migrate tests/examples/docs for the HttpHandler rename (Edit replace_all per file; Read limit 1 first): actorhttp/examples (bodybench ressinkbench serve streamload/server clientbench), actorhttp/tests (about 45 files listed by `grep -rln HttpResponder packages doc`), chatapi/tests, h3driver/tests, http3/src/connection.cone (check same name). Files of lanes 1564/1565 (answerfirst readersink refused resbody server lazyrec recvsize refusedsend page readerbench arrival): list for the final commit, do not edit.
-2. Other Exchange users in tests/examples (grep `Exchange\|nextRequest\|servicesCreated\|RequestBody\b`): chatapi, h3driver, stages, httpclient examples. lazyrec imports servicesCreated (1565's).
-3. Doc: actorhttp.cone header text (36-122, 346-415, 440-460, 490-513, 612-650: Exchange/Service/svcHost/servicesCreated mentions), doc/reference/*.html (grep `Exchange|svcHost|Service` HTTP pages), compiler/c/doc if any.
-4. Commit B (Exchange out) and C (Service out) as separate commits only if it still builds between; otherwise one commit and say so (the WIP commit mixes both: Exchange and Service are entangled via routedserver helpers).
-5. Test per brief (merge 1564/1565 branches locally when they have commits; never push; no test/run.py): congo test actorhttp, h3driver, chatapi, stages, httpclient (+httpconn). Log files build\<pkg>-1567-HHmm.log.
+## Left
+1. actorhttp.cone ~590-612 "REQUEST BODIES AS STREAMS" block still describes `ex.body()`, read/readAll/to(sink) (RequestBody is gone): rewrite to what cfg.streamBodies() does now (check tests/answerfirst, readersink; `req.body.all(limit)`). Also grep other src comments: `grep -n "Exchange\|svcHost\|Service" packages/actorhttp/src/*.cone`, and doc\reference\*.html (grep `Exchange|svcHost|nextRequest|HttpResponder|servicesCreated` in HTTP pages) and compiler\c\doc: not started.
+2. Rebuild actorhttp after merging, then `congo test` actorhttp, h3driver, chatapi, stages, httpclient, httpconn. Classify each failure: rename / port / src. h3driver refusedsend failed once in 3 on 1571's branch (refusal not seen): re-run alone and report, don't fix. Behaviour failures in port tests go to design chat with test name and line.
+3. Commit; report.
 
 ## Public names removed (for the report)
-Exchange (type and all methods: respond text start startEvents startEventsWith write sendEvent sendComment finish bodySink body isAnswered, field request), old trait HttpHandler (handle(ex: Exchange)) and HttpRoutes.handle, RequestBody (and .read/.to/.readAll), the Exchange-returning Server.next, `servicesCreated`, the no-router `listen` meaning (now the queue route). Renamed: HttpResponder -> HttpHandler; Server.nextRequest -> Server.next.
+Exchange (type and methods), old trait HttpHandler(handle(ex)) and HttpRoutes.handle, RequestBody, Exchange-returning Server.next, servicesCreated, no-router `listen` meaning (now queue route), tokenOf/byToken/tokCell (and the tokens test). Renamed: HttpResponder->HttpHandler, Server.nextRequest->next.
 
 ## Judgement calls
-- Route constructor name `respond` kept; a route with neither queue nor respond 404s.
-- Taker enum kept with the single variant ForRequest (smaller edit).
-- pends/drainPends etc. left as dead code pending the build.
+Server.closed()/waiting() on a none server answer true/0; route constructor `respond` kept; Taker has the single variant ForRequest.
