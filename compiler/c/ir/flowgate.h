@@ -135,13 +135,8 @@ static inline void flowGateShape(FlowState *fstate, FnCallNode *call) {
     // A call with a writable argument matters once a borrow is lent before it (a
     // borrow held across a loop is a holder, which gates the function itself)
     if (fstate->shapelend) {
-        // A borrow of a 'var' global is asked of every call, not only one with a writable argument;
-        // so is a call of a function whose include file records that it reshapes something through
-        // a global ('@reshapes'), which the importer's own globals do not show (row 1196)
-        INode *rfn = call->objfn;
-        if (fstate->shapeglobal
-                || (isNameUseNode(rfn) && ((NameUseNode *)rfn)->dclnode && ((NameUseNode *)rfn)->dclnode->tag == FnDclTag
-                    && ((FnDclNode *)((NameUseNode *)rfn)->dclnode)->nreshapekeys > 0))
+        // A borrow of a 'var' global is asked of every call, not only one with a writable argument
+        if (fstate->shapeglobal)
             fstate->gate |= FlowGateShape;
         else {
             if (!fstate->shapewrite)
