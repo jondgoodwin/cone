@@ -1274,7 +1274,10 @@ borrow (`itypeWritableBorrowDepth`) of something that can hold a borrow, or
 leads to one, is a place the other captures' loans may be stored in, with the
 tail of `pwPartsStore`'s unplaced store (`loanEscape` / `pwStoreApart`, then
 `pwStoreLands`, which makes the borrowed variable, `out`, hold them, so replacing
-`l` while `out`'s borrow is used, or `l` ending before `out`, is refused). A
+`l` while `out`'s borrow is used, or `l` ending before `out`, is refused). The
+marks `pwReachCaptured` finds (what the captures reach, as `pwPartsStore`'s
+unplaced store adds them) are added too, so a store that could change the shape
+of what a capture borrows is refused (`ErrorShapeStore`). A
 closure that stores an owned value, or whose writable captures hold no borrow,
 is not asked; one that only reads a capture is asked only if it also holds a
 writable capture of a borrow-holding type and another borrow, since the body
