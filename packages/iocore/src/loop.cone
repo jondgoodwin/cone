@@ -2083,11 +2083,15 @@ pub struct Loop {
     #if #os == .windows {
       if r.kind == diag.kindWaitChild {
         // The wait's packet is taken back, a signalled one off the port too:
-        // when that succeeds nothing will come for this record, and it is
-        // answered here. When it does not (the packet is already out of the
-        // port, or in this batch), the completion is on its way and answers
+        // status 0 means it cancelled a waiting packet or removed a queued one,
+        // so nothing will come for this record, and it is answered here.
+        // STATUS_CANCELLED (0xC0000120) means the completion is already off
+        // the port (taken in this batch, not yet processed: a remote cancel
+        // earlier in the batch gets here first), so it is NOT "nothing will
+        // come": the completion is on its way and answers, as does any other
+        // failure
         let st = NtCancelWaitCompletionPacket(r.raw, 1u8);
-        if st == 0i32 || (st as u32) == 0xC0000120u32 {
+        if st == 0i32 {
           kernelHeld = kernelHeld - 1u32;
           self.unlinkSide(p);
           CloseHandle(r.raw);
