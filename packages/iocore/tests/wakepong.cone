@@ -1,0 +1,75 @@
+// A wake in a ping-pong with the loop: one poster, one loop, strictly
+// alternating, as aio's callers and its I/O thread do (a job queued, a wake,
+// the loop runs the job and answers, the poster queues the next). Every wake
+// lands in the narrow gap between the loop taking what was made and its next
+// poll. A lost wake shows as a poll that sleeps out its whole timeout with
+// work made and not answered; none may.
+
+mod wakepong;
+
+import testing use *;
+import thread;
+import collections use List;
+import time use Instant, Duration;
+import iocore use *;
+
+const rounds = 3000000u64;
+
+var made: Atomic[u64];
+var answered: Atomic[u64];
+
+fn @initpure init() {
+  made = Atomic[u64].of(0u64);
+  answered = Atomic[u64].of(0u64);
+}
+
+// Make a thing, wake, and wait for the loop's answer; n times. How many
+// answers took more than 3 seconds
+fn poster(w: Waker) u64 {
+  var slow = 0u64;
+  var k = 1u64;
+  while k <= rounds {
+    made.store(k);
+    w.wake();
+    let t = Instant.now();
+    var spins = 0u32;
+    while answered.load() < k {
+      spins = spins + 1u32;
+      if spins % 256u32 == 0u32 {
+        thread.yieldNow();
+        if t.elapsed() >= Duration.fromSeconds(3i64) {
+          slow = slow + 1u64;
+          // Give up the round: the loop owes the answer
+          answered.store(k);
+        }
+      }
+    }
+    k = k + 1u64;
+  }
+  slow
+}
+
+fn main() i32 {
+  {
+    var m = Loop.mustMake();
+    var out = List[Completion]();
+    var lost = 0u64;
+    let t0 = thread.start(m.waker(), &poster);
+    var seen = 0u64;
+    while seen < rounds {
+      let t = Instant.now();
+      m.poll(t + Duration.fromSeconds(2i64), &mut out);
+      let now = made.load();
+      if now > seen {
+        seen = now;
+        answered.store(now);
+      } else if t.elapsed() >= Duration.fromMillis(1900i64) {
+        lost = lost + 1u64;
+      }
+    }
+    let slow = t0.join();
+    expectUInt(slow, 0u64, "no answer waited more than 3 seconds");
+    expectUInt(lost, 0u64, "no poll slept out its timeout with a wake owed");
+  }
+  done()
+}
