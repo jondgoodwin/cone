@@ -10,6 +10,12 @@
 // a streamed one when its last piece has gone, so its body may walk the request's). The drop scenarios answer with a
 // whole response and leave the body untaken. The cause of an Err is printed by the generator, so "err text" comes
 // before the "handler:" line.
+// WAITING ON A ROW (design chat ruling, lane 1575): the last scenario's expected text is the old behaviour (the bytes
+// that arrived are delivered, then an Err naming the closed connection), and it FAILS today: the server answers
+// Err "cancelled" with 0 bytes, because 'clear' and 'failWaiters' (serverexchanges.cone, 181 and 1693) drop the
+// request's unread pieces and answer the waiting read Cancelled when the connection ends. The slow scenario's client
+// stays open until the handler is done: a client that closes right after sending the whole body hits the same loss
+// (the body was cut at 283,528 of 1,000,000 bytes), so its fix is the same row.
 // HTTP/2 and HTTP/3 are covered by reqbody's /answerfirst (this package's and h3driver's).
 mod answerfirst;
 
@@ -197,6 +203,13 @@ actor Raw {
           left = left - k;
         }
         out.send(String.from(if tailOk {"tail written"} else {"tail write failed"}));
+        if t.mode.load() == 1u64 {
+          // a client that has sent everything waits for the response to end (closing at once is the peer leaving)
+          let hold = Instant.now() + Duration.fromMillis(40000i64);
+          while t.done.load() == 0u64 && Instant.now() < hold {
+            let nap = await aio.sleep(Duration.fromMillis(5i64));
+          }
+        }
         if second {
           // a second request on the same connection: answered if the connection was kept
           match IoBuf.tryMake(64usize) {
