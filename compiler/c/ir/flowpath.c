@@ -3937,15 +3937,29 @@ int pwIsOwnedValue(INode *type) {
 // '&mut' the element index handed back), or NULL. Its own flight, and the stand-in that holds what the call's
 // result yields (pwYieldStandIn), are this call's, not another holder's: nothing else holds the reference,
 // so no view of the value it points at is held elsewhere across the call. A variable holding the loan, or any
-// other operand in flight with it, still counts (row 1164 decides a named holder's case)
-static int pwOwnHolder(uint32_t loan, INode *cont, INode *arg, PathSet *set, INode *recvop) {
+// other operand in flight with it, still counts
+// Row 1164: 'argvar' is the variable the argument names ('let e = &mut stack[top]; attach(e, ..)'), or NULL, and it
+// is the one named holder that is not counted: it is the argument itself, handed to this call, and a variable
+// whose last use is this argument is the argument for this rule, as the temporary receiver is. Whether it is
+// the last use is not known here: the caller pends the conflict the call would have been refused with on the
+// variable, so any later use of it fires it (pwShapeCall). '*viavar' is set when the variable held the loan
+// (for a receiver that is a variable, 'recvop' is its name as well, so the receiver's closure test applies)
+static int pwOwnHolder(uint32_t loan, INode *cont, INode *arg, PathSet *set, INode *recvop, VarDclNode *argvar,
+        int *viavar) {
     VarDclNode *own = NULL;
     for (uint32_t i = 0; recvop && i < nyields; ++i) {
         if (yields[i].ref == recvop)
             own = yields[i].var;
     }
-    if (cont == NULL || set == NULL || !pathSetHasLoan(set, loan) || loanShapeHeldElsewhereBut(loan, recvop, own))
+    INode *flight = recvop;
+    if (own == NULL && argvar) {
+        own = argvar;
+        flight = recvop ? recvop : arg;
+    }
+    if (cont == NULL || set == NULL || !pathSetHasLoan(set, loan) || loanShapeHeldElsewhereBut(loan, flight, own))
         return 0;
+    if (viavar && own && own == argvar && pathSetHasLoan(pathVars[pathVar(argvar)].holds, loan))
+        *viavar = 1;
     INode *at = iexpGetTypeDcl(arg);
     if (at == NULL || at->tag != RefTag)
         return 0;
@@ -4081,6 +4095,7 @@ static void pwShapeCall(FnCallNode *call, FnDclNode *meth, Place *recvpl, PathSe
         CallNotes notes;
         memset(&notes, 0, sizeof(notes));
         int noted = 0;
+        int viavar = 0;     // ArgHeldOwn was granted because the argument is the one variable holding the loan (row 1164)
         for (uint32_t j = 0; j < nargs && j < CallNoteArgs; ++j) {
             INode *ba = nodesGet(call->args, j);
             // A '&uni' reference nothing else reaches, the receiver too: no view the caller holds is into it
@@ -4097,9 +4112,11 @@ static void pwShapeCall(FnCallNode *call, FnDclNode *meth, Place *recvpl, PathSe
                     if (argsets[m] && pathSetHasLoan(argsets[m], loan))
                         elsewhere = 1;
                 }
-                if (loan != recvloan && !elsewhere && pwOwnHolder(loan, cont, ba, argsets[0], pwNamedVar(ba) ? NULL : ba)) {
+                int via = 0;
+                if (loan != recvloan && !elsewhere && pwOwnHolder(loan, cont, ba, argsets[0], ba, pwNamedVar(ba), &via)) {
                     notes.arg[0] |= ArgHeldOwn;
                     noted = 1;
+                    viavar |= via;
                 }
                 continue;
             }
@@ -4113,9 +4130,13 @@ static void pwShapeCall(FnCallNode *call, FnDclNode *meth, Place *recvpl, PathSe
                 notes.arg[j] |= ArgPlaceApart;
                 noted = 1;
             }
-            else if (loan != recvloan && pwOwnHolder(loan, cont, nodesGet(call->args, j), argsets[j], NULL)) {
-                notes.arg[j] |= ArgHeldOwn;
-                noted = 1;
+            else if (loan != recvloan) {
+                int via = 0;
+                if (pwOwnHolder(loan, cont, nodesGet(call->args, j), argsets[j], NULL, pwNamedVar(ba), &via)) {
+                    notes.arg[j] |= ArgHeldOwn;
+                    noted = 1;
+                    viavar |= via;
+                }
             }
         }
         // A borrow that points only into locals is reached only through a loan of one of them: an
@@ -4205,6 +4226,31 @@ static void pwShapeCall(FnCallNode *call, FnDclNode *meth, Place *recvpl, PathSe
                 }
             }
         }
+        // Row 1164: the argument is the variable that holds the loan, taken for the argument itself (ArgHeldOwn)
+        // and answered "no". It is the argument for the rule only if the call is the variable's last use: asked
+        // as before, a "yes" is pended on the holders, the variable, and a later use of it fires it (loanUse),
+        // as it does for any variable holding a borrow across a call. No later use, nothing fires
+        int pendonly = 0;
+        if (!answer && viavar) {
+            CallNotes held = notes;
+            int rest = held.calleronly;
+            for (uint32_t j = 0; j < CallNoteArgs; ++j) {
+                held.arg[j] &= (uint8_t)~ArgHeldOwn;
+                rest |= held.arg[j];
+            }
+            ReshapeVerdict hv;
+            uint32_t unsettled = shapeUnsettled;
+            int ask = reshapeCall(call, meth, ru, cont, owner, ro, gv, &hv, mine, nmine, sk, rest ? &held : NULL);
+            if (shapeUnsettled != unsettled && !flowWalkFinal) {
+                flowShapeRetry = 1;
+                ask = 0;
+            }
+            if (ask) {
+                answer = 1;
+                verdict = hv;
+                pendonly = 1;
+            }
+        }
         if (!answer)
             continue;
         // The collection changed through the very name the borrow was taken by is
@@ -4223,7 +4269,7 @@ static void pwShapeCall(FnCallNode *call, FnDclNode *meth, Place *recvpl, PathSe
             if (argsets[j] && pathSetHasLoan(argsets[j], loan))
                 own = 1;
         }
-        if (own || loanShapeInFlight(loan))
+        if (!pendonly && (own || loanShapeInFlight(loan)))
             loanShapeNow((INode *)call, loan, verdict.why, callee);
         else
             loanShapePend((INode *)call, loan, verdict.why, callee);
