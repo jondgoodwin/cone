@@ -2,8 +2,10 @@
 // RESERVE: a client that asks and does not read fills the pool; a plain construction there would panic the process). The
 // pool is the process's, so the client is a second process of this program ('refusedsend client ...') and only the
 // server's pool is emptied: the test actor takes each request from the queue route and, for /fill, holds all but a few
-// of the 16 KiB buffers the try bank will give before writing 1 MiB. HTTP/1.1 (plain TCP) and HTTP/2 (TLS), each:
-// the handler's write answers closed, the client's fetch fails, the refusal is counted and the server answers the next
+// of the 16 KiB buffers the try bank will give before answering with 1 MiB (the reply's whole response; the old
+// Exchange's 'write' that answered closed no longer exists, so the refusal is seen by polling 'refusedBuffers' while the
+// pool is held). HTTP/1.1 (plain TCP) and HTTP/2 (TLS), each:
+// the refusal is counted, the client's fetch fails and the server answers the next
 // request. The server's receive buffers are 32 KiB (the pool's 64 KiB class), so they are left alone. Not checked
 // here: that the HTTP/2 connection lives on (its TLS records need 16 KiB buffers too, which this empties, so now and
 // then it ends as well); h3driver's refusedsend checks that for a stream's reset.
@@ -23,7 +25,8 @@ import httpclient;
 import tls;
 import actors;
 import path use Path;
-import actorhttp use HttpClient, Server, ServerConfig, Exchange, FetchError, HttpRoutes;
+import actorhttp use HttpClient, Server, ServerConfig, FetchError, HttpRoutes, HttpResponse;
+import time use Instant, Duration;
 
 fn certs(name: &str) Path {
   var p = String.from("../../../../../tls/tests/certs/");
@@ -111,6 +114,7 @@ fn clientMain(h2: bool, port: u16) {
 
 actor Taker {
   server: Server;
+  tm: actors.Timer;
 
   pub async fn open(self, cfg: ServerConfig, var ports: Sender[u16]) {
     let r = await actorhttp.listen(SocketAddr.localhost(0u16), cfg);
@@ -123,7 +127,7 @@ actor Taker {
   }
 
   // Takes 'want' requests. /fill is answered with the pool nearly empty; anything else is answered. Reports whether
-  // /fill's write answered closed
+  // the refusal was counted within 5 s, while the pool was held
   pub async fn serve(self, want: u32, var done: OneshotSender[u64]) {
     var left = want;
     var report = 0u64;
@@ -133,12 +137,11 @@ actor Taker {
     match IoBuf.tryMake(65536usize) {case var Some(b) {pins.push(b);} else {}}
     while left > 0u32 {
       left = left - 1u32;
-      match await server.next() {
-        case var Ok(got) {
-          var ex = got;
-          let p = String.from(ex.request.path());
+      match await server.nextRequest() {
+        case var Ok(q) {
+          let request, reply = q.(request, reply);
+          let p = String.from(request.path());
           if p.view() == "/fill" {
-            ex.start(ResponseHead.make(200u16), BodyLength.unsized());
             var held = List[IoBuf]();
             while true {
               match IoBuf.tryMake(16384usize) {
@@ -159,15 +162,18 @@ actor Taker {
               body.appendByte(97u8);
               i = i + 1usize;
             }
-            let w = await ex.write(body);
+            reply.answer(HttpResponse.bytes(200u16, body));
+            var polls = 0u32;
+            while polls < 50u32 && report == 0u64 {
+              tm.set(Instant.now() + Duration.fromMillis(100i64));
+              let ticked = await tm.next();
+              if (await server.refusedBuffers()) == 1u64 {report = 1u64;}
+              polls = polls + 1u32;
+            }
             held = List[IoBuf]();
             flushThread();
-            report = match w {
-              case is Ok {0u64}
-              case is Err {1u64}
-            };
           } else {
-            ex.text(200u16, "hello");
+            reply.answer(HttpResponse.bytes(200u16, String.from("hello")));
           }
         }
         case let Err(e) {break;}
@@ -195,7 +201,7 @@ fn round(h2: bool, want: u32) {
     let keyFile = certs("server.key");
     cfg = cfg.secure(tls.ServerConfig.make(&certFile, &keyFile)).offerHttp2();
   }
-  let taker = Taker(Server.none());
+  let taker = Taker(Server.none(), actors.Timer.make());
   taker.open(cfg, ptx.clone());
   let port = prx.recv() || 0u16;
   var tx: OneshotSender[u64];
@@ -227,7 +233,7 @@ fn round(h2: bool, want: u32) {
     case let Err(e) {printStr("the client did not run\n");}
   }
   print.flush();
-  say("  the write answers closed", (rx.recv() || 0u64) == 1u64);
+  say("  the refusal is seen while the pool is held", (rx.recv() || 0u64) == 1u64);
   var ctx: OneshotSender[u64];
   var crx: OneshotReceiver[u64];
   ctx, crx = Oneshot[u64].make();
