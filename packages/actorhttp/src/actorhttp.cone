@@ -590,26 +590,26 @@
 // setting: the server actor alone waits for the request, so requests in flight finish and no new connection is
 // taken. 'actors.waitForShutdown(grace)' returns true once that is done, so give a grace of at least
 // cfg.shutdownWithin. A listen made after the request is closed as soon as it is up.
-// REQUEST BODIES AS STREAMS. 'cfg.streamBodies()' has the server deliver every request at its head, with
-// 'request.body' empty, and the actor take the body once with 'ex.body()': 'await body.read()' (a String
-// per piece), 'body.to(sink)' (a stages.ChunkSink) or 'await body.readAll(limit)'. The first is the choice,
-// and answers an 'Expect: 100-continue' (a handler that answers 413 without reading sends no 100). The
-// connection's receive buffers are lent to the reader or sink as a client response body's are, and a
-// buffer's credit returns to the connection or stream when it is given back, so the server holds at
-// most the credit window of a body and 'maxBody' means nothing to it; 'readAll' past its limit has the
-// server answer 413 itself and discard the rest. A body whose actor answers without taking it, or drops
+// REQUEST BODIES AS STREAMS. A handler route is always handed its request at its head and reads the body through
+// 'request.body': 'pieces()' (A BODY IN PIECES) or 'await all(limit)', each once. The queue route is gathered whole
+// (up to 'maxBody') unless 'cfg.streamBodies()' is set: then its request too comes at its head, 'request.body' is
+// read live as a handler's is, and 'maxBody' means nothing to it (the limit is 'all(limit)''s, or the walker's own).
+// The first read of the body answers an 'Expect: 100-continue' (a handler that answers 413 without reading sends
+// no 100). A buffer received is handed to the reader as it is, and its flow-control credit returns when the reader
+// gives it back, so the server holds at most the credit window of a body; 'all' past its limit has the
+// server answer 413 itself and discard the rest. A body whose handler answers without taking it, or drops
 // it, is not delivered: its staged bytes are released and the rest is read and dropped as it arrives
 // (an HTTP/1.1 connection reads up to 256 KiB of it past the answer and is kept if the body ends inside that,
 // else it closes; an HTTP/2 or HTTP/3 stream runs on until the
 // client ends it, unless the response is whole and the body is not wanted: then an HTTP/2 stream is reset with
 // NO_ERROR and an HTTP/3 client is asked to stop with STOP_SENDING H3_NO_ERROR, #1075 and #1085). A handler
-// still holding the body is unaffected on every protocol, even HTTP/1.1: its reads deliver every byte and end
-// with End, however late it reads (TCP back-pressure and the body timeout bound the wait); if the connection
-// closes first, its Err names why (the peer left, a deadline). A sink that stops its source
-// ends the request on the wire (HTTP/1.1 closes, HTTP/2 RST_STREAM, HTTP/3 resets). A server without
-// the setting is unchanged. 'read' and 'readAll' copy the bytes into Strings (use 'to(sink)' for a big
-// body); their Err is a BodyError (kind() TooLarge, Cancelled, Failed; isTooLarge()), the server's own,
-// not the client's FetchError. (requestbody.cone; tests/reqbody.cone; h3driver/tests/reqbody.cone)
+// still holding the body is unaffected on every protocol, even HTTP/1.1: its steps deliver every byte and end
+// with None, however late it steps (TCP back-pressure and the body timeout bound the wait); if the connection
+// closes first, its Err names why (the peer left, a deadline). A walk dropped before the body ends (a stage that
+// stopped, say) ends the request on the wire (HTTP/1.1 closes, HTTP/2 RST_STREAM, HTTP/3 resets). 'all' copies
+// the bytes into a String (walk 'pieces()' for a big body); an Err is a BodyError (kind() TooLarge, Cancelled,
+// Failed; isTooLarge()), the server's own, not the client's FetchError. (serverexchanges.cone; tests/reqbody.cone,
+// readersink.cone, bodystop.cone, answerfirst.cone; h3driver/tests/reqbody.cone)
 //
 // 'server.close()' (and the last handle's going) asks the server actor to
 // stop listening, which it does shortly after the call returns: then it answers

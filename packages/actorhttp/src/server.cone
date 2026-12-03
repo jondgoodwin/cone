@@ -1,7 +1,6 @@
-// The server's side the actors hold: the handle of a listening Server, the
-// Exchange each request becomes, and what they are made of (the package's
-// header, A SERVER). What the service thread keeps for them is in
-// serverservice.cone.
+// The server's side the actors hold: the handle of a listening Server, its configuration, and what they are
+// made of (the package's header, A SERVER). What serves the connections is in routedserver.cone and
+// serverexchanges.cone.
 
 // ---------------------------------------------------------------------------
 // Errors
@@ -53,8 +52,8 @@ pub struct ServerConfig {
   pub tlsConfig: Option[tls.ServerConfig];  // Some: every connection is TLS
   pub http2: bool;                          // TLS: HTTP/2 offered (ALPN "h2" before "http/1.1")
   pub http3: Option[&fn(t: &tls.ClientConfig) Uni[httpclient.Http3]];   // TLS: HTTP/3 on UDP, by this plug-in's maker
-  pub bodiesStreamed: bool;                 // every request is delivered at its head, its body taken by 'Exchange.body()' (maxBody applies to none)
-  pub httpRoutes: Option[HttpRoutes];          // Some: a routed server, on connection actors (routedserver.cone); None: today's, on the service thread
+  pub bodiesStreamed: bool;                 // every request is delivered at its head, its body read through 'request.body' (maxBody applies to none)
+  pub httpRoutes: Option[HttpRoutes];          // Some: a routed server, on connection actors (routedserver.cone); None: listen gives it the queue route
   pub shutdownTimeout: Duration;            // a routed server's close: connections still open after it are reset
 
   // The defaults: plain HTTP/1.1, httpconn's bounds, bodies up to 1 MiB, 1024 requests waiting
@@ -87,7 +86,7 @@ pub struct ServerConfig {
   }
 
   // The same delivering every request at its head, with no body gathered: the handler takes the body as a
-  // stream with 'ex.body()' ('read', 'to' a sink, or 'readAll(limit)'), and 'Expect: 100-continue' is
+  // stream with 'request.body' ('pieces()' or 'all(limit)'), and 'Expect: 100-continue' is
   // answered when it first does. 'maxBody' means nothing to such a server (requestbody.cone)
   pub fn streamBodies(self) ServerConfig {
     var c = self;
