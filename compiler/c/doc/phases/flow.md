@@ -2127,8 +2127,13 @@ only a `List[i64]` global). The importer's call-site check
 1339 with the same message ("'poke' changes the shape of a 'List' through a global"). There is no fallback for
 a body-less call whose include file records nothing, and the path for a callee handed a borrow of the
 importer's own global (`reshapeCallWritesGlobal*`) is unchanged. The record is part of the include file's
-version stamp (3). Tests: `collection_reshape_global_link`, `collection_flow_reshape_global_xpkg`,
-`collection_reshape_global_xpkg_mutant`.
+version stamp (3). A recorded key is the importer's knowledge of a global it cannot see, so a type some
+include file records (`shapeRecordKeyAdd`, filled as the parser reads each `@reshapes`; `shapeRecordKeyKnown`)
+counts as reached by a global in `reshapeGlobalsReach`, asked before its memo: without this the questions
+"does a global reach it" that gate a visible callee's body (`q.pokeThen[i64]`, whose body is in the file and
+calls the bodiless `poke`; the importer's own function calling `q.poke()`) answered no in a compile with no
+globals of its own, and the record was never reached. Tests: `collection_reshape_global_link`,
+`collection_flow_reshape_global_xpkg`, `collection_reshape_global_xpkg_mutant`.
 
 **An enum** changes shape when one of its variants holds more than the fields the
 variants share (`siSumHasPayload`), whatever its methods say (those declared on it are
