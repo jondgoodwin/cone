@@ -164,7 +164,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
           self.onData(sc, host, st, bf);
         }
         case let End(e) {any = true; self.onEnd(sc, host, e.stream);}
-        case let Reset(x) {any = true; self.onReset(sc, host, x.stream);}
+        case let Reset(x) {any = true; self.onReset(sc, host, x.stream, x.error.kind == ErrorKind.Overloaded && x.error.scope == ErrorScope.Stream);}
         case let Closed(c) {any = true; protoClosed = true;}
       }
     }
@@ -389,11 +389,15 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
     sc.stopBody(stream);
   }
 
-  fn onReset(self: &mut, sc: &mut C, host: ExchangeHost, stream: u32) {
+  // A stream the protocol reset: the peer did, or HTTP/3 did because the pool refused a buffer for the stream's
+  // output ('refusedHere'): that is counted as refuseSend counts one, if the stream is still known (refuseSend
+  // may have dropped it already)
+  fn onReset(self: &mut, sc: &mut C, host: ExchangeHost, stream: u32, refusedHere: bool) {
     var rid = 0u64;
     var queued = false;
     match streams.remove(&stream) {
       case let Some(r) {
+        if refusedHere {srv.bufferRefused();}
         rid = r.rid;
         queued = r.state == stQueued;
         self.failWaiters(sc, host, r, stream);
