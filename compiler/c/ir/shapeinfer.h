@@ -180,6 +180,13 @@ int shapeEachDeath(INode *type, ShapeDeathFn fn, void *ctx);
 // DeathUnsettled, which every consumer takes as not yet answerable
 void shapeArenaNote(FnDclNode *fn);
 void shapeArenaClose(void);
+// A package's own compile records the types it allocates into an arena, and a program that imports
+// the package never checks those bodies. The package's include file marks each such type whose
+// death runs code ('@arenaheld', incfile.c); the importer reads the marks as it parses the file and
+// records each type here, before shapeArenaClose; the generator reads the completed record
+uint32_t shapeArenaCount(void);
+INode *shapeArenaAt(uint32_t i);
+void shapeArenaImport(INode *type);
 // Does the death of a value of 'type' run any such code?
 int shapeDeathRuns(INode *type);
 // The region methods that making or copying a reference of type 'reftype' runs, which are

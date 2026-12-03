@@ -1905,6 +1905,39 @@ static uint32_t siArenaCap = 0;
 static int siArenaClosed = 0;
 int shapeArenaLate = 0;     // types recorded after the close (debug count)
 
+// Record one type, once: where an arena's methods are checked (shapeArenaNote), and where an
+// importer reads a type its package's include file marks as one the package allocates into an
+// arena (shapeArenaImport)
+static void siArenaAdd(INode *t) {
+    uint32_t k = 0;
+    while (k < siArenaUsed && siArenaTypes[k] != t)
+        ++k;
+    if (k < siArenaUsed)
+        return;
+    if (siArenaUsed == siArenaCap) {
+        INode **old = siArenaTypes;
+        siArenaCap = siArenaCap ? siArenaCap * 2 : 64;
+        siArenaTypes = (INode **)memAllocBlk(siArenaCap * sizeof(INode *));
+        if (old)
+            memcpy(siArenaTypes, old, siArenaUsed * sizeof(INode *));
+    }
+    siArenaTypes[siArenaUsed++] = t;
+    if (siArenaClosed)
+        ++shapeArenaLate;
+}
+
+void shapeArenaImport(INode *type) {
+    siArenaAdd(type);
+}
+
+uint32_t shapeArenaCount(void) {
+    return siArenaUsed;
+}
+
+INode *shapeArenaAt(uint32_t i) {
+    return siArenaTypes[i];
+}
+
 void shapeArenaNote(FnDclNode *fn) {
     if (!(fn->flags & FlagMethFld) || fn->vtype == NULL || fn->vtype->tag != FnSigTag)
         return;
@@ -1923,21 +1956,7 @@ void shapeArenaNote(FnDclNode *fn) {
         t = t ? itypeGetTypeDcl(t) : NULL;
         if (t == NULL || t == unknownType)
             continue;
-        uint32_t k = 0;
-        while (k < siArenaUsed && siArenaTypes[k] != t)
-            ++k;
-        if (k < siArenaUsed)
-            continue;
-        if (siArenaUsed == siArenaCap) {
-            INode **old = siArenaTypes;
-            siArenaCap = siArenaCap ? siArenaCap * 2 : 64;
-            siArenaTypes = (INode **)memAllocBlk(siArenaCap * sizeof(INode *));
-            if (old)
-                memcpy(siArenaTypes, old, siArenaUsed * sizeof(INode *));
-        }
-        siArenaTypes[siArenaUsed++] = t;
-        if (siArenaClosed)
-            ++shapeArenaLate;
+        siArenaAdd(t);
     }
 }
 
