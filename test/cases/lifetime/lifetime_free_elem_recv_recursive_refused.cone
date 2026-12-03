@@ -1,0 +1,77 @@
+// Row 1168 (lane 1533's find, closed by lane 1535): a method called on an inner list through a temporary
+// receiver reference ('kidsOf(o, 0).clear()', the '&mut List[Node]' a call handed back) is not accepted just
+// because the receiver's referent has the container's type. In a recursive type that value is the inner
+// list, not the outer one the view is of, and when the inner value holds a path that can write back up to the
+// outer ('Rc', a virtual reference, a '&mut') the callee frees the outer from within: 'clear' runs a kid's
+// 'final', which clears the outer list through the 'Rc' and frees the very list being cleared (AddressSanitizer,
+// master 5295f585c: heap-use-after-free in List[Node].finalizeAll). A '&' cannot write, so a referent holding
+// only those is still accepted: the cursor of lifetime_free_elem_named_ok ('ListIter' holds a '&List').
+//
+// Verdict: refuse the Rc, the virtual-reference and the '&mut' form (3 errors, 1339); accept the '&' form and
+// the plain recursive node (no diagnostic).
+// Basis: the lifetime invariant, "Lifetimes: one invariant, checked from both sides of a call"
+// (doc\design\references-and-regions.md): the receiver reference is the only holder of the view, but the
+// callee may reach the container it is of through what the referent holds, and nothing in the signature
+// says so. The '&mut' form's back path is to an unrelated list here: the types cannot tell it from the outer,
+// the same conservative answer as without the shortcut.
+// Master 5295f585c: accepted all of them.
+
+mod lifetime_free_elem_recv_recursive_refused;
+
+import collections use *;
+
+// The Rc: a kid holds the outer list
+struct NodeRc {
+  pub kids: List[NodeRc];
+  pub up: Option[Rc[mut, List[NodeRc]]];
+}
+fn kidsRc(l: &mut List[NodeRc], i: usize) &mut List[NodeRc] { return &mut l[i].kids; }
+fn viaRc(o: &mut List[NodeRc]) {
+  kidsRc(o, 0usize).clear();  //~ ErrorShapeReshape
+}
+
+// The virtual reference: a kid holds a trait object that may hold the outer list
+trait Wiper {
+  pub fn wipe(self: &mut);
+}
+struct NodeVirt {
+  pub kids: List[NodeVirt];
+  pub up: Uni[Wiper];
+}
+fn kidsVirt(l: &mut List[NodeVirt], i: usize) &mut List[NodeVirt] { return &mut l[i].kids; }
+fn viaVirt(o: &mut List[NodeVirt]) {
+  kidsVirt(o, 0usize).clear();  //~ ErrorShapeReshape
+}
+
+// The '&mut': a kid holds a shared-mutable reference to a list
+struct NodeMut['a] {
+  pub kids: List[NodeMut['a]];
+  pub log: &'a mut List[i64];
+}
+fn kidsMut(l: &mut List[NodeMut['a]], i: usize) &mut List[NodeMut['a]] { return &mut l[i].kids; }
+fn viaMut(log: &'a mut List[i64]) {
+  var o = List[NodeMut]();
+  o.push(NodeMut(List[NodeMut](), &mut *log));
+  let r = &mut o;
+  kidsMut(r, 0usize).clear();  //~ ErrorShapeReshape
+}
+
+// A '&' reads only: accepted, as is a node holding nothing but itself
+struct NodeRo['a] {
+  pub kids: List[NodeRo['a]];
+  pub look: &'a List[i64];
+}
+fn kidsRo(l: &mut List[NodeRo['a]], i: usize) &mut List[NodeRo['a]] { return &mut l[i].kids; }
+fn viaRo(o: &mut List[NodeRo['a]]) {
+  kidsRo(o, 0usize).clear();
+}
+struct NodePlain {
+  pub kids: List[NodePlain];
+  pub v: i64;
+}
+fn kidsPlain(l: &mut List[NodePlain], i: usize) &mut List[NodePlain] { return &mut l[i].kids; }
+fn viaPlain(o: &mut List[NodePlain]) {
+  kidsPlain(o, 0usize).clear();
+}
+
+fn main() i32 { 0 }
