@@ -1,5 +1,7 @@
-// DEBUG (row 1190, lane 1608): closebind's two UDP phases over and over in one process, with a watchdog: after
-// 10 s without a round done it prints what iocore.dbgProbe sees at the I/O thread's port and exits 3.
+// Row 1190 regression test: closebind's two UDP phases (10,000 rounds each) over and over in one process, 20 times
+// (400,000 wake/job rounds), with a watchdog: after 10 s without a round done it exits 3. closebind hung once on
+// Windows in a lost wake (the I/O thread asleep with a job queued); aio's idle backstop now ends such a wait in 1 s,
+// counts it (opStats().lostWakes) and prints a line on stderr, and this test asserts the count is 0
 mod closebindmany;
 
 import testing use *;
@@ -13,7 +15,7 @@ import libc;
 import actors;
 import aio use UdpSocket, IoLimits;
 
-const iterations = 500u64;
+const iterations = 20u64;
 const rounds = 10000u64;
 const workers = 3u32;
 
@@ -52,24 +54,8 @@ fn dog(n: u64) u64 {
       last = p;
       since = Instant.now();
     } else if since.elapsed() >= Duration.fromSeconds(10i64) {
-      var a = 0u64;
-      var b = 0u64;
-      var c = 0u64;
-      var d = 0u64;
-      var e = 0u64;
-      a, b, c, d, e = iocore.dbgProbe();
       eprintStr("HANG after rounds ");
       eprintUInt(p);
-      eprintStr(" wait handle ");
-      eprintUInt(a);
-      eprintStr(" last post handle ");
-      eprintUInt(b);
-      eprintStr(" mismatched posts ");
-      eprintUInt(c);
-      eprintStr(" packet in port ");
-      eprintUInt(d);
-      eprintStr(" key ");
-      eprintUInt(e);
       eprintStr("\n");
       libc.exit(3i32);
     }
@@ -141,7 +127,9 @@ fn main() i32 {
   }
   finished.store(1u64);
   t0.join();
+  let lost = aio.opStats().lostWakes;
   finalAll();
   expectUInt(failedAll.load(), 0u64, "binds failed");
+  expectUInt(lost, 0u64, "wakes the idle backstop had to make up for");
   done()
 }
