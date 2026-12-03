@@ -1,0 +1,61 @@
+// A program compiled separately from the packages it imports (q and r, compiled on their own first and
+// linked), with the include files their compiles generated (include\q.cone and include\r.cone). q's
+// functions replace the list of a Holder through q's own globals; the program holds a borrow into that list
+// through its own handle of the same shared owner, so such a call under a live borrow is refused
+// (collection_flow_reshape_global_xpkg, which holds what is refused). Here are the controls, which pass: a
+// function recorded to reshape only the Box's owner, one recorded to reshape nothing, and the reshaping
+// calls made once the borrow is no longer used.
+//
+// Each printed value was checked by hand against q's source.
+
+mod prog;
+
+import stdio use *;
+import collections use *;
+import q;
+import r;
+
+fn size(l: &List[i64]) i64 { u64.from(l.len()) as i64 }
+
+fn show(label: &str, n: i64) {
+  printStr(label);
+  printStr(" = ");
+  printInt(n);
+  printStr("\n");
+}
+
+fn main() {
+  let h = Rc[mut, q.Holder](q.Holder(List[i64]()));
+  h.items.push(10); h.items.push(20);
+  q.register(h);
+
+  // A borrow into the list, held across calls that reshape other things, then used
+  let v = &h.items[0usize];
+  q.dropOther();                        // replaces the Box owner: not the list
+  let t = q.tick();                     // 1
+  r.callsTick();                        // 2
+  show("first", *v);                    // 10
+  show("ticks", t);                     // 1
+
+  // The borrow is last used above: reshaping now frees what it pointed at, and nothing reads it
+  show("before", size(&h.items));       // 2
+  q.poke();
+  show("after poke", size(&h.items));   // 0
+  h.items.push(5);
+  r.callsA();
+  show("after callsA", size(&h.items)); // 0
+  h.items.push(6); h.items.push(7);
+  r.callsViaA();
+  show("after callsViaA", size(&h.items)); // 0
+  h.items.push(1);
+  q.viaPoke();
+  show("after viaPoke", size(&h.items));   // 0
+  let k = q.pokeThen[i64](42);
+  show("pokeThen", k);                  // 42
+
+  // A function that makes the Holder, registered, returned shared
+  let g = q.make();
+  show("made", g.items[1usize]);        // 8
+  q.poke();
+  show("made, after poke", size(&g.items)); // 0
+}

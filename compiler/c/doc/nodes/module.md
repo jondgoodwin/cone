@@ -1543,6 +1543,24 @@ keeps one meets the error. Change the version with the record's meaning.
 Tests: `collection_shapekeeping_held_link` (the record the generator writes,
 pinned), `collection_flow_shapekeeping_held_xpkg` (each imported shape refused).
 
+**The reshape record (row 1196, Bug 145).** A cut function whose body, or what it
+runs, replaces a collection or owner reached through a `var` global of its package is
+written with `@reshapes "T" "U" ...` after `fn` (before `@heldwrites` and the other
+records), `shapeReshapeRecord`: the types are the compile's universe (every type
+reachable from every noted global) that `shapeTypeReshapes` finds the body
+reshaping, plus the keys of every include-file function the body runs (a library
+that owns no global carries what its callee records), each as `itypeSpellCat` spells
+it at the top level of the type. The importer, with no body to walk, reads it at the
+call (`siHeldBodiless`, `siRecordHits`): a borrow held across the call into a value of
+a recorded type, through a shared owner, is the 1339 "changes the shape of a 'List'
+through a global" (see [flow](../phases/flow.md), "A library's own globals are stated
+in its include file"). A body the file carries is walked by the importer, and its
+`extern` callees carry their own records. Written by the compiler only (`ErrorHeldRecord`
+in source). The record version is 3. Tests: `collection_reshape_global_link` (the
+record the generator writes, pinned), `collection_flow_reshape_global_xpkg` (refused
+directly, transitively, across libraries, generically and through `make`),
+`collection_reshape_global_xpkg_mutant` (the record dropped, accepted).
+
 `module_build_link`, `module_init_link`, `module_generic_link`,
 `module_include_roundtrip`, `module_include_nested` and
 `module_include_private_reach` compile programs against the include files their
