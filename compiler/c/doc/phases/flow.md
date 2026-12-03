@@ -1263,6 +1263,23 @@ not caught: a closure whose body gives a captured `var` an arena node and stores
 another parameter's borrow in it (both read through the closure's `self`, Bug
 48's exception admits it).
 
+**A closure's call stores between its captures** (`pwClosureStores`, row 1031).
+A closure `[c = &l, o = &mut out]` whose body does `*o = Some(&(*c)[0])` is made
+where the literal is asked (above) only when a capture is already a way to store
+by its own type, and its call has no argument but the closure itself, so
+`pwPartsStore` finds no other argument to ask. `pwCallStores` therefore also
+asks the captures, which the receiver carries as its far loans
+(`pwReachCaptured` reads them the same way): each capture that is a writable
+borrow (`itypeWritableBorrowDepth`) of something that can hold a borrow, or
+leads to one, is a place the other captures' loans may be stored in, with the
+tail of `pwPartsStore`'s unplaced store (`loanEscape` / `pwStoreApart`, then
+`pwStoreLands`, which makes the borrowed variable, `out`, hold them, so replacing
+`l` while `out`'s borrow is used, or `l` ending before `out`, is refused). A
+closure that stores an owned value, or whose writable captures hold no borrow,
+is not asked; one that only reads a capture is asked only if it also holds a
+writable capture of a borrow-holding type and another borrow, since the body
+is not read.
+
 **A call's own argument** (`pwSelfStored`). A callee handed `&mut c` may store
 that very borrow in `c`, where `c` can hold one: `fn link(c: &'a mut Cage['a])
 { c.nest.slot = Some[&mut Cage](c); }` is a legal body, since the signature says

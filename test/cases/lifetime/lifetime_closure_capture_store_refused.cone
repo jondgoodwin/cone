@@ -1,0 +1,41 @@
+// A closure that stores a borrow from one capture into another, called with no
+// argument, is held to what the first borrows: replacing that list while the
+// second's borrow is used, or ending the list before it, is refused. The call
+// passes no argument, so the captures are what it stores between.
+//
+// Verdict: refuse, at the change or at the end of the list.
+// Basis: the lifetime invariant (references-and-regions.md, "Lifetimes: one
+// invariant, checked from both sides of a call"): a closure's captures are
+// handed to every call of it, so a store between captures is checked as a
+// store between arguments is. Row 1031.
+
+mod lifetime_closure_capture_store_refused;
+
+import collections use *;
+import stdio use *;
+
+fn replaced() {
+  var l = List[i32](); l.push(7i32);
+  let al = &mut l;
+  let zero = 0i32;
+  var out = Some[&i32](&zero);
+  var f = fn() [c = &l, o = &mut out] { *o = Some[&i32](&(*c)[0usize]); };
+  f();
+  let v = if let Some(x) = out { x } else { &zero };
+  *al = List[i32]();   //~ ErrorShapeStore "This store could change the shape of a 'List'"
+  printInt(i64.from(*v));
+}
+
+fn ends() {
+  let zero = 0i32;
+  var out = Some[&i32](&zero);
+  {
+    var l = List[i32](); l.push(7i32);   //~ ErrorFrozen "goes out of scope while 'out' still holds"
+    var f = fn() [c = &l, o = &mut out] { *o = Some[&i32](&(*c)[0usize]); };
+    f();
+  }
+  let v = if let Some(x) = out { x } else { &zero };
+  printInt(i64.from(*v));
+}
+
+fn main() {}
