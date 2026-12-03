@@ -1114,20 +1114,34 @@ static void incSeedLifecycle(IncGen *g, DclSpan *span) {
 // own dies running the final of each. So each one the package declares goes in the file, private
 // ones too, marked '@arenaheld' (incRecordShape) for the importer to record. A generic type goes
 // by its body, which the importer instantiates and records itself; an instance (another
-// package's or core's) is not spelled here, and a type declared elsewhere is marked by the file
-// of the package that declares it, which this package's file imports
+// package's or core's) is not spelled here: the file marks, instead, each type the package
+// declares that the instance's death walk reaches (the 'Registry' of an allocated
+// 'Rc[mut, Registry]'), so the importer's arena death counts the finals that death can run. A
+// type declared elsewhere is marked by the file of the package that declares it, which this
+// package's file imports
+static void incMarkReached(INode *type, void *ctx) {
+    IncGen *g = (IncGen *)ctx;
+    if (type == NULL || type->tag != StructTag)
+        return;
+    StructNode *st = (StructNode *)type;
+    IncDcl *dcl = (IncDcl *)incMapGet(&g->dcls, type);
+    if ((st->flags & TraitType) || st->genericinfo != NULL || dclIsInstance(type)
+            || dcl == NULL || (dcl->type && (dcl->type->flags & EnumType)) || !shapeDeathRuns(type))
+        return;
+    incMapPut(&g->arenaheld, type, type);
+    incWant(g, type);
+}
+
 static void incSeedArena(IncGen *g) {
     for (uint32_t i = 0; i < shapeArenaCount(); ++i) {
         INode *type = shapeArenaAt(i);
-        if (type == NULL || type->tag != StructTag)
-            continue;
-        StructNode *st = (StructNode *)type;
-        IncDcl *dcl = (IncDcl *)incMapGet(&g->dcls, type);
-        if ((st->flags & TraitType) || st->genericinfo != NULL || dclIsInstance(type)
-                || dcl == NULL || (dcl->type && (dcl->type->flags & EnumType)) || !shapeDeathRuns(type))
-            continue;
-        incMapPut(&g->arenaheld, type, type);
-        incWant(g, type);
+        // A struct the package declares is marked itself (what its fields hold, the importer sees
+        // in the file's own text); anything else, a reference like 'Rc[mut, T]' or an instance,
+        // by the declared types its death reaches
+        if (type && type->tag == StructTag && !dclIsInstance(type))
+            incMarkReached(type, g);
+        else
+            shapeEachReached(type, incMarkReached, g);
     }
 }
 

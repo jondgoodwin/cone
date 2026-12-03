@@ -189,6 +189,11 @@ INode *shapeArenaAt(uint32_t i);
 void shapeArenaImport(INode *type);
 // Does the death of a value of 'type' run any such code?
 int shapeDeathRuns(INode *type);
+// Call 'visit' on each struct the death walk of a value of 'type' goes through (the type itself if
+// a struct, what a reference, array, tuple or field holds), once each, whether or not its death
+// runs code: the types a library's include file must mark when it allocates a type it cannot spell
+// (an 'Rc[mut, T]') into an arena
+void shapeEachReached(INode *type, void (*visit)(INode *st, void *ctx), void *ctx);
 // The region methods that making or copying a reference of type 'reftype' runs, which are
 // no deaths: 'alloc' and 'init' ('copy' zero), or 'aliasRef' ('copy' nonzero)
 int shapeEachHook(INode *reftype, int copy, ShapeDeathFn fn, void *ctx);

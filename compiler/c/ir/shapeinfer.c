@@ -1876,6 +1876,7 @@ int shapeTypeWritesGlobal(FnDclNode *fn, INode *cont) {
 typedef struct {
     ShapeDeathFn fn;
     void *ctx;
+    void (*visit)(INode *st, void *ctx);    // each struct as it is first walked (shapeEachReached)
     INode *seen[SiDeathSeenCap];    // structs walked: each is asked of once
     int n;
 } SiDeathWalk;
@@ -1973,6 +1974,8 @@ static int siDeathStruct(SiDeathWalk *w, StructNode *st) {
     if (w->n == SiDeathSeenCap)
         return siDeathRun(w, NULL, (INode *)st, DeathVirtual);
     w->seen[w->n++] = (INode *)st;
+    if (w->visit)
+        w->visit((INode *)st, w->ctx);
     INode **nodesp;
     uint32_t cnt;
     // An enum dies as whichever of its variants the value is, each holding its own 'final's
@@ -2070,8 +2073,24 @@ int shapeEachDeath(INode *type, ShapeDeathFn fn, void *ctx) {
     SiDeathWalk w;
     w.fn = fn;
     w.ctx = ctx;
+    w.visit = NULL;
     w.n = 0;
     return siDeathWalkType(&w, type);
+}
+
+static int siDeathNone(ShapeDeath *death, void *ctx) {
+    (void)death;
+    (void)ctx;
+    return 0;
+}
+
+void shapeEachReached(INode *type, void (*visit)(INode *st, void *ctx), void *ctx) {
+    SiDeathWalk w;
+    w.fn = siDeathNone;
+    w.ctx = ctx;
+    w.visit = visit;
+    w.n = 0;
+    siDeathWalkType(&w, type);
 }
 
 static int siDeathAny(ShapeDeath *death, void *ctx) {
@@ -2094,6 +2113,7 @@ int shapeEachHook(INode *reftype, int copy, ShapeDeathFn fn, void *ctx) {
     SiDeathWalk w;
     w.fn = fn;
     w.ctx = ctx;
+    w.visit = NULL;
     w.n = 0;
     INode *region = itypeGetTypeDcl(ref->region);
     if (copy)
