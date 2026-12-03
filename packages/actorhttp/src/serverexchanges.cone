@@ -101,6 +101,14 @@ struct Strm is Move {
   received: usize;           // body bytes given to the generator, counted against 'limit'
 }
 
+// A streamed request body the connection's end cut short: what had arrived and was not yet read, to be read
+// before the read's Err (row 1181)
+struct Orph is Move {
+  rid: u64;
+  ended: bool;           // the body's end had come: after the pieces, the read ends cleanly
+  chunks: Deque[IoBuf];
+}
+
 // A 'write' or a 'finish' that waits for the connection to take its bytes
 struct Pend is Move {
   stream: u32;
@@ -127,6 +135,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
   protoClosed: bool;        // the protocol is over (Closed was given)
   cut: bool;                // HTTP/1.1: a response's buffer was refused and the connection aborted: the owner ends it at once
   streams: Dict[u32, Strm];
+  orphans: Dict[u32, Orph];  // streamed bodies the connection's end cut: read out, then failed
   pends: Deque[Pend];
   full: Deque[HeldAt];      // the walks holding a refused piece, in the order refused
   h1ix: usize;              // the route h1r was made for
@@ -136,7 +145,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
   fn make(id: u64, srv: ServerActor, args: Arc[imm, ListenArgs], peer: SocketAddr, secure: bool, quic: bool,
       altSvc: String) ServerExchanges[C] {
     ServerExchanges[C](id: id, srv: srv, args: args, peer: peer, secure: secure, quic: quic, altSvc: altSvc,
-      h2Rids: Dict[u64, bool](), h2Live: 0u32, protoClosed: false, cut: false, streams: Dict[u32, Strm](), pends: Deque[Pend](),
+      h2Rids: Dict[u64, bool](), h2Live: 0u32, protoClosed: false, cut: false, streams: Dict[u32, Strm](), orphans: Dict[u32, Orph](), pends: Deque[Pend](),
       full: Deque[HeldAt](), h1ix: 0usize, h1r: None[HttpHandler], nextRid: 1u64)
   }
 
@@ -178,7 +187,25 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
     var q = 0usize;
     while q < ids.len() {
       match streams.remove(&ids[q]) {
-        case var Some(r) {self.failWaiters(sc, host, r, ids[q]);}
+        case var Some(r) {
+          if r.streamed && !r.discard && (!r.bodyEnd || !r.chunks.isEmpty()) {
+            // the peer left: what arrived is still read, then the body's end (it had come) or the read's Err
+            // (the peer left in the middle of the body)
+            var o = Orph(r.rid, r.bodyEnd, Deque[IoBuf]());
+            while true {
+              match r.chunks.popFront() {
+                case let Some(b) {o.chunks.push(b);}
+                else {break;}
+              }
+            }
+            match r.waitPiece.take() {
+              case var Some(rp) {rp.answer(Err[Option[IoBuf], BodyError](self.cutBody()));}
+              else {}
+            }
+            orphans.insert(ids[q], o);
+          }
+          self.failWaiters(sc, host, r, ids[q]);
+        }
         else {}
       }
       q = q + 1usize;
@@ -1145,6 +1172,30 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
   fn xBodyPiece(self: &mut, sc: &mut C, host: ExchangeHost, stream: u32, rid: u64,
       rp: actors.ReplyOf[Result[Option[IoBuf], BodyError]]) {
     if !self.live(stream, rid) {
+      var isCut = false;
+      var left: Option[IoBuf] = None;
+      var ended = false;
+      match orphans.getMut(&stream) {
+        case let Some(o) {
+          if o.rid == rid {
+            isCut = true;
+            left = o.chunks.popFront();
+            ended = o.ended;
+          }
+        }
+        else {}
+      }
+      if isCut {
+        match left {
+          case var Some(b) {rp.answer(Ok[Option[IoBuf], BodyError](Some[IoBuf](b)));}
+          else {
+            orphans.remove(&stream);
+            if ended {rp.answer(Ok[Option[IoBuf], BodyError](None));}
+            else {rp.answer(Err[Option[IoBuf], BodyError](self.cutBody()));}
+          }
+        }
+        return;
+      }
       rp.answer(Err[Option[IoBuf], BodyError](BodyError.cancelled()));
       return;
     }
@@ -1364,6 +1415,11 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
       case var Some(r) {self.failWaiters(sc, host, r, stream);}
       else {}
     }
+  }
+
+  fn cutBody(self: &) BodyError {
+    BodyError.failed(httpclient.Failure.make(httpclient.Stage.Http, 0u32, ErrorKind.Closed,
+      "the connection closed in the middle of a body"))
   }
 
   fn failWaiters(self: &mut, sc: &mut C, host: ExchangeHost, rec: Strm, stream: u32) {
