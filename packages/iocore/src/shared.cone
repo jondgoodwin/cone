@@ -262,6 +262,7 @@ struct SEntry {
   worker: u8;              // a socket whose waits are the worker port's, not the Loop's (UDP ON THE WORKER PORT)
   hold: u8;                // tests: datagram sends are answered as if the socket would block (holdSends)
   owner: u8;               // ownCaller, ownLoop or ownMade (WHOSE A HANDLE IS)
+  waited: u8;              // Windows: a child some wait has answered for; a second wait fails errorNoChildren
 }
 
 // The table: the chunk directory, the contended count, and how many hold it
@@ -403,6 +404,7 @@ pub struct Shared is Move, Sendable {
     (*e).hold = 0u8;
     (*e).closing = 0u8;
     (*e).owner = owner;
+    (*e).waited = 0u8;
     (*e).rwait = null;
     (*e).swait = null;
     mem.atomicStore[u32](&(*e).held as *u32, 0u32, MemOrder.Relaxed);
@@ -524,6 +526,19 @@ pub struct Shared is Move, Sendable {
     let raw = (*e).raw;
     let kind = (*e).kind;
     let stream = kind == hSocket;
+    // Windows: a child's waits whose packets can be taken back are answered Cancelled here, as unpublish
+    // answers them on Linux. One that cannot is left listed: the takedown cuts it, and its completion,
+    // finding the generation gone, answers Cancelled and closes its packet
+    #if #os == .windows {
+      if kind == hChild {
+        var q = (*e).rwait;
+        while q as usize != 0usize {
+          let next = (*q).hnext;
+          if self.winCancelChild(e, q, diag.outcomeCancelled) {out.push(q);}
+          q = next;
+        }
+      }
+    }
     self.unpublish(h, out);
     self.unwatch(raw);
     #if #os == .windows {CancelIoEx(raw, null);}
@@ -783,6 +798,101 @@ pub struct Shared is Move, Sendable {
     self.kernelGave(li);
     self.finishAccept(p)
     } #else {issueNot}
+  }
+
+  // CHILDREN ON THE WORKER PORT (Windows). A wait on the worker-side child of e (index i), held exclusive:
+  // a wait completion packet tied to the process handle posts the record to the worker port under keyUdp
+  // when the process ends (one already ended posts at once). issuePending: the kernel holds it, counted on
+  // the entry BEFORE the packet is associated (its completion may be taken before the call returns; it
+  // then waits for the entry's lock, which is held until the record is listed). Else answered here
+  fn winWaitChild(self: &, e: *SEntry, i: u32, p: *OpCore, now: Instant) u32 {
+    #if #os == .windows {
+    let r = p as &mut OpCore;
+    stampIssued(p, now);
+    let port = self.tablePort();
+    if port == 0usize {return answeredHere(p, diag.outcomeFailed, 0usize, errorInvalidHandle);}
+    var packet = 0usize;
+    if NtCreateWaitCompletionPacket(&mut packet, genericAll, null) != 0i32 {
+      return answeredHere(p, diag.outcomeFailed, 0usize, GetLastError());
+    }
+    mem.atomicAdd[u32](&(*e).held as *u32, 1u32, MemOrder.Relaxed);
+    r.raw = packet;
+    var already = 0u8;
+    let st = NtAssociateWaitCompletionPacket(packet, port, (*e).raw, keyUdp as *u8, p as *u8, 0i32, 0usize,
+      &mut already as *u8);
+    if st != 0i32 {
+      r.raw = 0usize;
+      CloseHandle(packet);
+      self.kernelGave(i);
+      return answeredHere(p, diag.outcomeFailed, 0usize, RtlNtStatusToDosError(st as u32));
+    }
+    issuePending
+    } #else {issueNot}
+  }
+
+  // Windows: take back the wait packet of child wait p, listed on e (held exclusive). Success (the
+  // packet is cancelled, or was signalled and its completion removed from the port): no completion will come
+  // for p, so p is unlisted, the entry given its count, the packet closed, and p answered 'outcome' here,
+  // for the caller to answer on, as on Linux. Failure (its completion is out of the port, or in a batch):
+  // p stays listed, and the completion answers it. True: p was answered here
+  fn winCancelChild(self: &, e: *SEntry, p: *OpCore, outcome: u32) bool {
+    #if #os == .windows {
+    let r = p as &mut OpCore;
+    if r.raw == 0usize {return false;}
+    let st = NtCancelWaitCompletionPacket(r.raw, 1u8);
+    // Probed 2 Dec: STATUS_SUCCESS is a waiting packet cancelled or a queued one removed from the port;
+    // STATUS_CANCELLED (0xC0000120) is a packet that is idle, its completion already taken off the port
+    // (a worker has it and is waiting on this entry's lock), so that one is NOT answered here
+    if st == 0i32 {
+      unlistWait(e, p);
+      self.kernelGave(r.handle.index);
+      CloseHandle(r.raw);
+      r.raw = 0usize;
+      answeredHere(p, outcome, 0usize, 0u32);
+      return true;
+    }
+    false
+    } #else {false}
+  }
+
+  // Windows: the worker port's completion of a child's wait packet (r.handle its child). The process has
+  // ended: its exit code is the count, the first wait to ask answers Done and the rest fail errorNoChildren,
+  // as a reaped child's do on Linux. The kernel writes nothing to a wait packet's OVERLAPPED, so
+  // finishCompleted is not used
+  fn childCompleted(self: &, p: *OpCore, out: &mut List[*OpCore]) {
+    #if #os == .windows {
+    let r = p as &mut OpCore;
+    let h = r.handle;
+    let e = self.entry(h.index);
+    self.acquire(e);
+    if mem.atomicLoad[u32](&(*e).gen as *u32, MemOrder.Acquire) == h.gen {
+      unlistWait(e, p);
+      if r.raw != 0usize {
+        CloseHandle(r.raw);
+        r.raw = 0usize;
+      }
+      var ec = 0u32;
+      if (*e).waited != 0u8 {
+        answeredHere(p, diag.outcomeFailed, 0usize, errorNoChildren);
+      } else if GetExitCodeProcess((*e).raw, &mut ec) == 0i32 {
+        answeredHere(p, diag.outcomeFailed, 0usize, GetLastError());
+      } else {
+        (*e).waited = 1u8;
+        answeredHere(p, diag.outcomeDone, usize.from(ec), 0u32);
+      }
+      self.release(e);
+    } else {
+      // Its child was closed under it (the takedown cut the list): no exit code is given
+      self.release(e);
+      if r.raw != 0usize {
+        CloseHandle(r.raw);
+        r.raw = 0usize;
+      }
+      answeredHere(p, diag.outcomeCancelled, 0usize, 0u32);
+    }
+    self.kernelGave(h.index);
+    out.push(p);
+    } #else {}
   }
 
   // Windows: an AcceptEx done: the socket given its listener's context, then
@@ -1144,13 +1254,15 @@ pub struct Shared is Move, Sendable {
     // FILES ON THE WORKER PORT: a read or write on a worker-side file (Windows alone: a file is worker-side
     // nowhere else)
     let file = hk == hFile && (k == diag.kindReadAt || k == diag.kindWriteAt) && (*e).worker != 0u8;
-    if !tcp && !udp && !acc && !conn && !file {return issueNot;}
+    // CHILDREN ON THE WORKER PORT: a wait on a worker-side child
+    let child = hk == hChild && k == diag.kindWaitChild && (*e).worker != 0u8;
+    if !tcp && !udp && !acc && !conn && !file && !child {return issueNot;}
     // An empty gather is the Loop's (its zero-length send answers Done(0)); on a worker-side
     // socket issueWaiting answers it
     if k == diag.kindSend && r.isGather() && r.gatherSegments() == 0usize {return issueNot;}
     if (k == diag.kindRecv || k == diag.kindRecvFrom || k == diag.kindRecvMany || k == diag.kindReadAt)
         && r.bufRoom() == 0usize {return issueNot;}
-    #if #os == .windows { if (*e).skip == 0u8 && !file {return issueNot;} }
+    #if #os == .windows { if (*e).skip == 0u8 && !file && !child {return issueNot;} }
     // TCP ON THE WORKER PORT: a receive or send on a worker-side stream waits behind the ones already
     // waiting on it (a read must not take bytes ahead of an earlier read, nor a send write between an
     // earlier send's): every mode but the edge's own retry of the head. On Windows its kernel operation
@@ -1158,7 +1270,9 @@ pub struct Shared is Move, Sendable {
     // is started under the exclusive lock by issueWaiting alone (tryWaiting)
     let tcpWorker = tcp && (*e).worker != 0u8;
     // A file's operation is started the same way: under the exclusive lock, by issueWaiting alone
-    if tcpWorker || acc || file {
+    // (a child's wait is likewise started under the exclusive lock on Windows; on Linux a second wait on
+    // the child waits behind the first)
+    if tcpWorker || acc || file || child {
       // (Windows: the kernel orders overlapped operations on a socket as they were started, and every
       // one listed there is the kernel's, so none waits unstarted behind another)
       #if #os == .windows {
@@ -1186,6 +1300,7 @@ pub struct Shared is Move, Sendable {
       let started = udp && (*e).worker != 0u8 && mode == tryPublic;
       if started {noteCancels(e, r);}
       if acc {return self.winAccept(e, r.handle.index, p, now);}
+      if child {return self.winWaitChild(e, r.handle.index, p, now);}
       self.winStart(e, r.handle.index, p, now, started)
     } #else {
       if acc {return self.lxAccept(e, p, now);}
@@ -1235,7 +1350,9 @@ pub struct Shared is Move, Sendable {
     let accept = k == diag.kindAccept;
     // FILES ON THE WORKER PORT: a read or write at an offset, on a file entry
     let file = k == diag.kindReadAt || k == diag.kindWriteAt;
-    if !dgram && !stream && !accept && !file {return issueNot;}
+    // CHILDREN ON THE WORKER PORT: a wait on a child entry
+    let child = k == diag.kindWaitChild;
+    if !dgram && !stream && !accept && !file && !child {return issueNot;}
     let h = r.handle;
     let now = Instant.now();
     if !self.lock(h) {
@@ -1244,7 +1361,7 @@ pub struct Shared is Move, Sendable {
     }
     let e = self.entry(h.index);
     if (*e).worker == 0u8
-        || (*e).kind != (if dgram {hDatagram} else if accept {hListener} else if file {hFile} else {hSocket}) {
+        || (*e).kind != (if dgram {hDatagram} else if accept {hListener} else if file {hFile} else if child {hChild} else {hSocket}) {
       self.unlock(h);
       return issueNot;
     }
@@ -1380,6 +1497,10 @@ pub struct Shared is Move, Sendable {
       self.connectCompleted(p, bytes, out);
       return;
     }
+    if r.kind == diag.kindWaitChild {
+      self.childCompleted(p, out);
+      return;
+    }
     // Started and not yet listed: the bytes are stored, and the issuer answers it (the swap decides who)
     r.stashBytes = bytes;
     if swapState(r, usStarted, usCompleted) {
@@ -1504,7 +1625,14 @@ pub struct Shared is Move, Sendable {
     let outcome = if byDeadline {diag.outcomeTimedOut} else {diag.outcomeCancelled};
     #if #os == .windows {
       if r.asked == askedNone {r.asked = if outcome == diag.outcomeTimedOut {askedDeadline} else {askedCancel};}
-      CancelIoEx((*e).raw, p as *u8);
+      if r.kind == diag.kindWaitChild {
+        // A child's wait packet taken back wins: answered here, as on Linux. One that cannot be (its
+        // completion is out of the port or on its way) is left to the completion, and false is not
+        // returned for it: the wait is still pending, its answer coming
+        if self.winCancelChild(e, p, outcome) {out.push(p);}
+      } else {
+        CancelIoEx((*e).raw, p as *u8);
+      }
     } #else {
       unlistWait(e, p);
       answeredHere(p, outcome, 0usize, 0u32);
@@ -1601,7 +1729,9 @@ fn unlistWait(e: *SEntry, p: *OpCore) {
 // hnext, the side marks cleared) is returned for the Loop to answer Cancelled, as 'unpublish' answers
 // what waits on a closed handle; Windows, the kernel is asked to abort each (CancelIoEx on that
 // operation alone), they stay listed, and each abort's completion comes to the worker port and
-// answers it ('udpCompleted'). 'n' is how many were asked. A handle that names nothing: null
+// answers it ('udpCompleted'). A child's wait is the exception: its packet is taken back (winCancelChild),
+// and the ones that came back are answered here, so the chain returned holds them, as on Linux. 'n' is how
+// many were asked. A handle that names nothing: null
 fn askWaiting(sh: &Shared, h: Handle, write: bool, n: &mut usize) *OpCore {
   if !sh.lock(h) {return null;}
   let e = sh.entry(h.index);
@@ -1610,17 +1740,28 @@ fn askWaiting(sh: &Shared, h: Handle, write: bool, n: &mut usize) *OpCore {
     // Counted whether or not anything is listed: a datagram started under the shared lock and not yet
     // listed finds the count changed when 'listStarted' lists it, and asks the kernel to abort it
     if write {(*e).wcancels = (*e).wcancels + 1u32;} else {(*e).rcancels = (*e).rcancels + 1u32;}
+    // A child's wait whose packet is taken back is answered here, as on Linux: those are chained by
+    // hnext and returned
+    var chain = null as *OpCore;
     var q = head;
     while q as usize != 0usize {
       let r = q as &mut OpCore;
+      let next = (*q).hnext;
       if r.asked == askedNone {
         r.asked = askedCancel;
-        CancelIoEx((*e).raw, q as *u8);
+        if r.kind == diag.kindWaitChild {
+          if sh.winCancelChild(e, q, diag.outcomeCancelled) {
+            (*q).hnext = chain;
+            chain = q;
+          }
+        } else {
+          CancelIoEx((*e).raw, q as *u8);
+        }
         *n = *n + 1usize;
       }
-      q = (*q).hnext;
+      q = next;
     }
-    head = null;
+    head = chain;
   } #else {
     if write {(*e).swait = null;} else {(*e).rwait = null;}
     var q = head;
@@ -1985,6 +2126,23 @@ fn lxIssue(p: *OpCore, raw: usize, now: Instant, worker: bool) u32 {
   // A send of a worker-side stream goes on from the byte 'done' reached, once it is in flight (stamped):
   // a try after a partial send, or the edge's retry (TCP ON THE WORKER PORT). The first try starts at 0
   let resumed = r.state == stFlight;
+  if r.kind == diag.kindWaitChild {
+    // CHILDREN ON THE WORKER PORT: the pidfd is readable when the process has ended, and waitid reaps it
+    // and says how (the Loop's lxTry: siginfo_t's si_code at 8, si_pid at 16, si_status at 24; si_pid
+    // stays 0 when nothing has ended yet)
+    var si = Array[i32, 32]() <- fill 0i32;
+    var rc = sysWaitid(pPidfd, u32.from(fd), &mut si as *u8, wExited | wNoHang);
+    while rc < 0i32 && lastErrno() == eintr {rc = sysWaitid(pPidfd, u32.from(fd), &mut si as *u8, wExited | wNoHang);}
+    if rc < 0i32 {
+      stampIssued(p, now);
+      return answeredHere(p, diag.outcomeFailed, 0usize, u32.from(lastErrno()));
+    }
+    if si[4] == 0i32 {return issueNot;}
+    stampIssued(p, now);
+    if si[2] == cldExited {return answeredHere(p, diag.outcomeDone, usize.from(si[6]), 0u32);}
+    // Killed by a signal (dumped or not): no exit code, the signal in 'code'
+    return answeredHere(p, diag.outcomeDone, 0usize, u32.from(si[6]));
+  }
   if r.kind == diag.kindRecvReady {
     // Data to read, or the end of the stream, without taking either
     var probe = 0u8;

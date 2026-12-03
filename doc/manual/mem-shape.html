@@ -1238,6 +1238,24 @@ fn viaParam(h: &amp;Holder, g: &amp;mut Ed) {
   useHolder(h, g.items[0usize].label.view());  // Error 1339: g may be gl, and the closure may write it
 }
 </pre>
+	<p>The same holds across modules. A function of another module was checked without this module's globals, so it
+		cannot tell that a reference it holds may be one. A call of it that is handed a borrow of a <span class="pre">var</span>
+		global of this module (written by the global's name, <span class="pre">lib.show(&amp;names, &amp;writer)</span>, or held in a
+		reference variable you declared, <span class="pre">let r = &amp;names; lib.show(r, &amp;writer)</span>) is refused (error 1425 where
+		the borrow points into an enum, 1339 otherwise) when the function, or something it calls, stores over
+		a global by name, or calls code the compiler cannot read (a function value, a virtual call, an
+		<span class="pre">extern</span> function handed something callable). A function that only stores through the
+		reference it was handed is checked in its own body, and the call is let through; so is a call handed a local, or a
+		global of the function's own module. A function of an include file has no body here, so it counts as code the
+		compiler cannot read, and the call is refused. Only a call that is also handed something callable is asked: a
+		function value or closure (<span class="pre">&amp;writer</span>, <span class="pre">&amp;&lt;fn</span>, a closure literal) or a
+		virtual reference. A call handed the borrow alone (<span class="pre">names.push(x)</span>, <span class="pre">names[0usize]</span>)
+		is let through, since it reaches only what its own body shows. <strong>Known limit:</strong> such a call is not asked
+		about code the function reaches through function references it holds itself (an allocator region's function, the
+		panic hook, a callback kept in a struct field), which could store over the global by name; that is closed when
+		functions' global writes are summarised (lane-queue row 1160). A borrow that reaches the call through a parameter, a
+		field or a call's result, not through a variable you declared, is not followed. The cure is the same: hand it a copy,
+		or a local.</p>
 	<p>A <span class="pre">var</span> global that holds a way to <a href="#owners">an owner</a> is another name for its
 		holder. A function reshapes through that global not only by storing through its name, but by storing through
 		whatever it got from it: a copy of the owner the global holds, a pattern's binding, what a function that names the

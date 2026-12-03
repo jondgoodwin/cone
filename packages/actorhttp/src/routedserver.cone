@@ -531,6 +531,7 @@ pub actor ConnActor is ExchangeHost {
   writeBy: Instant;        // while 'writing': the write has to be done by then (a peer that does not read is let go)
   closing: bool;            // the closing sequence has begun
   closeStarted: bool;       // closeOut is running (it starts once no read is parked)
+  readCancelled: bool;      // 'closing' asked the parked read to end (cancelRead): see closeOut
   ended: bool;              // the connection has ended: nothing more is done
   poked: bool;              // a walk has asked for a turn that has not run
   hx: ServerExchanges[httpconn.ServerConn];
@@ -551,7 +552,7 @@ pub actor ConnActor is ExchangeHost {
     }
     *self = Self(id: id, sc: httpconn.ServerConn.make(args.cfg.conn, layer, now), sock: sock, srv: srv,
       args: args, group: group, tm: actors.Timer.make(), out: Chain.make(noBound),
-      reading: false, writing: false, writeBy: now, closing: false, closeStarted: false, ended: false, poked: false,
+      reading: false, writing: false, writeBy: now, closing: false, closeStarted: false, readCancelled: false, ended: false, poked: false,
       hx: ServerExchanges[httpconn.ServerConn].make(id, srv, args, peer, secure, false, altSvc), guard: LiveGuard(true));
     selfactor.begin();
   }
@@ -708,7 +709,7 @@ pub actor ConnActor is ExchangeHost {
       closing = true;
       // a read parked on the socket is ended first: closeOut reads the socket too, and aio supports one
       // operation at a time per direction (and a socket dropped under a read cancels it)
-      if reading {sock.cancelRead();}
+      if reading {readCancelled = true; sock.cancelRead();}
     }
     if closing && !reading && !closeStarted {
       closeStarted = true;
@@ -825,6 +826,8 @@ pub actor ConnActor is ExchangeHost {
       else {self.finishEnd(); return;}
     }
     let lim = IoLimits(Some[CancelGroup](group), until);
+    var retry = readCancelled;
+    #if #defined("MUT_NO_STRAY_RETRY") {retry = false;}
     while !group.isCancelled() {
       let r = await sock.readIn(buf,lim);
       match r {
@@ -833,7 +836,18 @@ pub actor ConnActor is ExchangeHost {
           b.clear();
           buf = b;
         }
-        case let Err(e) {break;}
+        case let Err(e) {
+          // the read 'closing' asked to end can reach this one, started since (aio's cancel ends every read in flight
+          // when it gets to the I/O thread): the group stands and the peer is still sending, so read on, once
+          if retry && e.isCancelled() && !group.isCancelled() {
+            retry = false;
+            match IoBuf.tryMake(4096usize) {
+              case let Some(b) {buf = b; continue;}
+              else {}
+            }
+          }
+          break;
+        }
       }
     }
     self.finishEnd();
