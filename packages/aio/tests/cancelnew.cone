@@ -119,10 +119,13 @@ fn main() i32 {
     let h = Reader(Socket.none(), Socket.none());
     h.start(150u32, tx);
   }
-  match rx.recv() {
-    case is None[u64] {expect(false, "Reader said it was done");}
-    else {}
+  // A watchdog instead of waiting on 'rx': a lost read ends the test with the counts, not as a hang
+  var waited = 0u32;
+  while got.newTook.load() + got.newWrong.load() < 150u64 && waited < 1000u32 {
+    thread.sleep(Duration.fromMillis(10i64));
+    waited = waited + 1u32;
   }
+  thread.sleep(Duration.fromMillis(50i64));
   finalAll();
   expectUInt(got.oldCancelled.load(), 150u64, "every old read ended Cancelled");
   expectUInt(got.newTook.load(), 150u64, "every new read waited for its byte and took it");
