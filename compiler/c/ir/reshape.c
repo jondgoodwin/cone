@@ -1019,7 +1019,10 @@ static int reshapeCallBody(FnCallNode *call, FnDclNode *meth, int recvunique, IN
             || (reshapeReachOwnerMode(t, cont, owner, 1, nmine > 0) & ReachSharedOwner);
     }
     if (!capable) {
-        if (visible && reshapeGlobalsReach(cont) && shapeTypeReshapes(callee, cont, 0)) {
+        // Through a global: of the body when visible; of the include file's record ('@reshapes') when
+        // it leaves the body out, whose library globals are not visible here
+        if ((visible && reshapeGlobalsReach(cont) && shapeTypeReshapes(callee, cont, 0))
+                || shapeRecordReshapes(callee, cont)) {
             verdict->why = ReshapeGlobal;
             return 1;
         }
@@ -1178,8 +1181,10 @@ static int reshapeCallBody(FnCallNode *call, FnDclNode *meth, int recvunique, IN
         }
         return 0;
     }
-    // Handed nothing that reaches it: only a callee that does so through a global
-    if (visible && reshapeGlobalsReach(cont) && shapeTypeReshapes(callee, cont, 0)) {
+    // Handed nothing that reaches it: only a callee that does so through a global (its body's, when
+    // visible; else its include file's record)
+    if ((visible && reshapeGlobalsReach(cont) && shapeTypeReshapes(callee, cont, 0))
+            || shapeRecordReshapes(callee, cont)) {
         verdict->why = ReshapeGlobal;
         return 1;
     }
@@ -1216,7 +1221,8 @@ static int reshapeDeathChanges(ShapeDeath *death, ReshapeDying *d) {
         return 0;
     if (reshapeDeathReaches(death->self, d->cont, d->owner, d->local))
         return !siVisible(fn) || rcIsVirtualCont(d->cont) || shapeTypeReshapes(fn, d->cont, 1);
-    return siVisible(fn) && reshapeGlobalsReach(d->cont) && shapeTypeReshapes(fn, d->cont, 0);
+    return (siVisible(fn) && reshapeGlobalsReach(d->cont) && shapeTypeReshapes(fn, d->cont, 0))
+        || shapeRecordReshapes(fn, d->cont);
 }
 
 // One piece of code a death runs, asked as a written call of it would be, with the

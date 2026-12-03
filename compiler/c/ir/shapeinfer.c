@@ -997,6 +997,14 @@ static void siCallType(FnCallNode *call, SiCtx *c) {
     }
     if (c->hit)
         return;
+    // A function whose body an include file leaves out states what it reshapes through a global
+    // (its '@reshapes' record, shapeReshapeRecord): the library's own globals, and what it runs, are
+    // not visible here. Only the question p7's path asks, handed nothing that reaches the type
+    // (a callee handed such an argument is taken to reshape below)
+    if (callee && c->cont && shapeRecordReshapes(callee, c->cont)) {
+        c->hit = 1;
+        return;
+    }
     if (anyreach && !visible)
         c->hit = 1;
     else if (visible && (anyreach || reshapeGlobalsReach(c->cont))) {
@@ -1048,6 +1056,62 @@ static int siBodiless(FnDclNode *fn) {
 }
 
 static void siHeldFound(SiHeldWalk *w, INode *site);
+
+// Does the include file record that this bodiless function reshapes a value of type 'cont' through
+// a global ('@reshapes', shapeReshapeRecord)? The key is the type as itypeSpellCat spells it
+// (unqualified), so a same-named type of another module only makes the answer yes, never no
+int shapeRecordReshapes(FnDclNode *callee, INode *cont) {
+    if (callee == NULL || cont == NULL || callee->nreshapekeys == 0 || !siBodiless(callee))
+        return 0;
+    char key[256];
+    itypeSpellCat(key, sizeof(key), cont, 0);
+    for (uint32_t i = 0; i < callee->nreshapekeys; ++i) {
+        if (strcmp(callee->reshapekeys[i], key) == 0)
+            return 1;
+    }
+    return 0;
+}
+
+// What the include file records of 'fn', a function it cuts to 'extern' (incRecordHeld): every
+// type of a value a global of the compile reaches (reshapeGlobalConts) that the body, or what it
+// runs, reshapes through a global when handed nothing (shapeTypeReshapes, p7's question). The keys
+// are allocated here; returns how many
+uint32_t shapeReshapeRecord(FnDclNode *fn, char ***keysp) {
+    *keysp = NULL;
+    fnSigDemand(fn);
+    if (!siVisible(fn) || fn->vtype == NULL || fn->vtype->tag != FnSigTag || !siBodyReady(fn))
+        return 0;
+    INode **all;
+    uint32_t n = reshapeGlobalConts(&all);
+    if (n == 0)
+        return 0;
+    // A copy: asking may note more globals, which rebuilds the list
+    INode **conts = (INode **)memAllocBlk(n * sizeof(INode *));
+    memcpy(conts, all, n * sizeof(INode *));
+    char **keys = (char **)memAllocBlk(n * sizeof(char *));
+    uint32_t nkeys = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        // A body that cannot be read yet counts as reshaping (SiPending), as everywhere
+        if (!shapeTypeReshapes(fn, conts[i], 0))
+            continue;
+        char buf[256];
+        itypeSpellCat(buf, sizeof(buf), conts[i], 0);
+        if (strchr(buf, '"') || strchr(buf, '\n') || strchr(buf, '\\'))
+            continue;
+        int dup = 0;
+        for (uint32_t k = 0; k < nkeys; ++k) {
+            if (strcmp(keys[k], buf) == 0)
+                dup = 1;
+        }
+        if (dup)
+            continue;
+        keys[nkeys] = (char *)memAllocBlk(strlen(buf) + 1);
+        strcpy(keys[nkeys], buf);
+        ++nkeys;
+    }
+    *keysp = keys;
+    return nkeys;
+}
 
 // What the record of a bodiless function says of a call that holds the parameters 'held' (bit k),
 // which the walk would find in its body: bit 0 of the record, whatever is held, bit k+1, parameter k

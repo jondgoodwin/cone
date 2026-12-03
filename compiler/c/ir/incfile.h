@@ -25,7 +25,8 @@
 // The banner's last line: the version of what the file records of the function bodies it leaves
 // out ('@heldwrites', shapeHeldRecord). A generated file without it was written before that
 // record, and an importer refuses it (ErrorIncStale). Change the version with the record's meaning
-#define IncFileRecordStamp "// Held-write records: version 1."
+// (version 2, in open PR 1898 (row 1166): '@arenaheld'; version 3: '@reshapes', row 1196)
+#define IncFileRecordStamp "// Held-write records: version 3."
 
 // Generate the include file of the program's root module, after type check.
 // Returns its text, NUL-terminated, with its length in '*lenp'; or NULL where
