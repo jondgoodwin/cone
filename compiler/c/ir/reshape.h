@@ -176,6 +176,10 @@ int reshapeCallExempt(FnCallNode *call);
 // May this call store over a value of 'cont' through a global: what a borrow into a 'var' global
 // asks of every call (reshapeCall's 'globalview'). Unknown code is taken to
 int reshapeCallWritesGlobal(FnCallNode *call, INode *cont);
+// The same for a call handed a borrow of a global of another module (flowGateGlobalHanded), whose
+// body was checked against its own signature: a store through its own parameter, or the death of
+// what it held, is not counted; a global written by name, or unseen code, is
+int reshapeCallWritesGlobalByName(FnCallNode *call, INode *cont);
 
 // A death of a value of 'type' (a store over it, its scope's end, a temporary's, an owner's
 // last count, 'mem.finalize') runs code no call names: each 'final' is asked what a written
