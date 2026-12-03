@@ -1,19 +1,17 @@
-# Lane 1573 HANDOVER (row 804 B+C), worktree C:\src\cone-wt-1562, branch lane-1562-row804
-Edit tool only (hooks block sed -i / > ); Read a file (limit 1) before Edit. Build: `pwsh -NoProfile -File C:/src/zz-cone-module-tools/loaded-run.ps1 -LrBuild -LrLane 1573 pwsh -NoProfile -File C:/src/cone-wt-1562/build/pkg1562.ps1 <pkg> build|test` (env in build\env1562.ps1), logs build\<pkg>-1573-*.log.
+# Handover (lane 1577 tested row 804), worktree C:\src\cone-wt-1562, branch lane-1562-row804
+Edit tool only. Build/test: `loaded-run.ps1 -LrBuild -LrLane N pwsh -NoProfile -File build\pkg1562.ps1 <pkg> build|test` (env in build\env1562.ps1). Logs build\<pkg>-1577-test.log.
 
 ## State
-- actorhttp src BUILDS (last build before the doc edits and the 0d2eb0426 merge; src logic unchanged since except comments).
-- Merged locally: lane-1574-row804-rename (3f5d7e595), lane-1565-row1175 (0d2eb0426), lane-1564-row1174 (an older head; lane 1575 still working there: merge its newer head when it reports; HANDOVER-1564.md is its handover).
-- Done: HttpClient lazy service record removed; helpers moved to routedserver.cone; Server.id removed; rename sweep (HttpResponder->HttpHandler, nextRequest->next) in all remaining files incl. responder.out, responderh3.out, lazyrec (servicesCreated lines dropped, header notes it); tests/tokens.cone+.out deleted (no congo/cases entry exists); Strm's sink/lend/waitRead removed, lend.cone deleted (ChunkSink KEPT: client API: streamTo, BodyStream.to, stream.cone BodyFeed). pends/Pend/drainPends stay (xRespond uses them). xRespond and the act==3 chunk-queue branch of onBodyData were kept (needed).
-- actorhttp.cone header comments rewritten for Exchange/Service/servicesCreated (lines 35-48, 85-105, 326-390 etc.).
+Merged locally (never pushed): lane-1574-row804-rename, lane-1565-row1175, lane-1564-row1174 (final 53b6381bd), lane-1578-row804-docs (eda6b3fc3).
+Test results (head after the docs merge, one comment edit later): actorhttp 70/73, h3driver 35/35, chatapi 6/6, stages 40/40, httpclient 20/20, httpconn 28/28.
+actorhttp failures:
+- answerfirst: KNOWN, row 1181 (clear/failWaiters drop unread pieces, read answers Cancelled). Both the "Connection: close" scenario and the last (peer leaves mid-body) show it. Not touched.
+- bodypieces: "stopped after one piece" prints `200 '...' NOT WHOLE` and `next on the connection: 0` where the .out has 413. A port-test behaviour change, not fixed (see report).
+- lazyrec: fixed, .out now 9 checks (six servicesCreated checks removed with the Service); passes alone.
+Docs lane 1578 owns actorhttp.cone's "REQUEST BODIES AS STREAMS" comment; its cites (tests/reqbody.cone etc.) exist.
+server.Request (pub struct) is used by nothing in actorhttp now; comment reworded, type kept.
 
-## Left
-1. actorhttp.cone ~590-612 "REQUEST BODIES AS STREAMS" block still describes `ex.body()`, read/readAll/to(sink) (RequestBody is gone): rewrite to what cfg.streamBodies() does now (check tests/answerfirst, readersink; `req.body.all(limit)`). Also grep other src comments: `grep -n "Exchange\|svcHost\|Service" packages/actorhttp/src/*.cone`, and doc\reference\*.html (grep `Exchange|svcHost|nextRequest|HttpResponder|servicesCreated` in HTTP pages) and compiler\c\doc: not started.
-2. Rebuild actorhttp after merging, then `congo test` actorhttp, h3driver, chatapi, stages, httpclient, httpconn. Classify each failure: rename / port / src. h3driver refusedsend failed once in 3 on 1571's branch (refusal not seen): re-run alone and report, don't fix. Behaviour failures in port tests go to design chat with test name and line.
-3. Commit; report.
-
-## Public names removed (for the report)
-Exchange (type and methods), old trait HttpHandler(handle(ex)) and HttpRoutes.handle, RequestBody, Exchange-returning Server.next, servicesCreated, no-router `listen` meaning (now queue route), tokenOf/byToken/tokCell (and the tokens test). Renamed: HttpResponder->HttpHandler, Server.nextRequest->next.
-
-## Judgement calls
-Server.closed()/waiting() on a none server answer true/0; route constructor `respond` kept; Taker has the single variant ForRequest.
+## Public names removed / renamed
+Removed: Exchange (type and methods), old trait HttpHandler(handle(ex)) and HttpRoutes.handle, RequestBody, Exchange-returning Server.next, servicesCreated, no-router `listen` meaning (now queue route), tokenOf/byToken/tokCell (and tests/tokens), Strm sink/lend/waitRead (lend.cone), HttpClient lazy service record, Server.id.
+Renamed: HttpResponder->HttpHandler, Server.nextRequest->next.
+Kept: ChunkSink, xRespond, pends.
