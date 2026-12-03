@@ -2844,15 +2844,20 @@ fields could give it (Error 1064). The marks:
 - A call's result from an argument that reaches a trait object is marked too where neither the
   trait's signature nor the parameter's own type (outside trait objects, `pwShows`) names what
   the result may point at (`pwTraitGivesAll`): the callee narrowed it, as `downcastRef` does.
-  A type the parameter shows is already judged by type at the caller, so it is left alone.
+  A type the parameter shows is left alone only if the trait object cannot hide it
+  (`pwTraitMayHide`: a type that may be the trait, `pwMayBe`); where it can, the type says
+  nothing of what the callee put in that place from the object, so the result is marked.
 - What a call stores through another argument (`pwPartsStore`, a writable borrow or a value that
   holds one) is marked by the same question, asked of what the place stored into holds
   (`pwStoreReach`; `pwReachShared`'s `narrows`): the loans that argument gives the place are
   narrowed, as are the loans reached from it. A callee that downcasts and stores `out` or a
   field of `s` is held as `asHolder` is, through any number of helpers, each being judged by its
-  own signature. A call with one argument stores from nowhere else, so a struct that holds both
-  the trait object and the place (`&mut Slot` with `obj: &<Counter` and `got: Option[&Holder]`)
-  is not marked: its type shows `Holder`.
+  own signature. A call with one argument has no other argument to store from, so a writable
+  `&mut` argument is also asked about itself (`selfnarrow` in `pwPartsStore`): a struct that holds
+  both the trait object and the place (`&mut Both` with `obj: &<Counter` and `got:
+  Option[&Holder]`) has what the place holds marked, since the callee may fill `got` from `obj`
+  (row 1039). Its type shows `Holder`, but the trait object may be a `Holder`, so the type alone
+  no longer exempts; a trait no `Holder` meets (`collection_downcast_leaves_shown_success`) does.
 - A marked borrow whose place dereferences an owner others may write through (`Place.ownwrite`:
   `Rc[mut]`, with no borrowed reference read since but a `&uni`) is hidden. So is the reach loan
   a call's result gets from a marked argument whose parameter type has a shared owner of its own
@@ -2860,7 +2865,8 @@ fields could give it (Error 1064). The marks:
 - Leaving: `pwTraitCouldGive` exempts what the trait's methods could hand out, or what its
   fields reach in the same container.
 Tests: `collection_flow_downcast_leaves`, `collection_flow_downcast_leaves_stored`,
-`collection_downcast_leaves_success`.
+`collection_flow_downcast_leaves_shown`, `collection_downcast_leaves_success`,
+`collection_downcast_leaves_shown_success`.
 
 **A result borrowed from behind a virtual call's receiver** (`pwReachShared`, argument 0 of a
 `FlagVDisp` call: a method called through a virtual reference, a closure behind `&<fn`, a method

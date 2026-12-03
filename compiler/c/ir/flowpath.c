@@ -3151,6 +3151,13 @@ static PathSet *pwPartsStore(INode *node, INode **parts, PathSet **argsets, uint
         PathSet *self = NULL;
         if (how == LoanEscapeCall && !arenaplace && !arenaparm)
             self = pwSelfStored(callsig, sig, at, argtype, argsets[at], globalonly);
+        // A writable borrow of a place that holds both a trait object and a place the callee may
+        // fill from it (row 1039): what the callee stores into the place from the object is
+        // a downcast's value, as when another argument gave it, whatever the place's type shows
+        INode *selfnarrow = NULL;
+        if (callsig && wanted && isref && argtype->tag == RefTag && (permGetFlags(((RefNode *)argtype)->perm) & MayWrite)
+                && !arenaplace && !arenaparm && argsets[at])
+            pwStoreReach((FnCallNode *)node, at, at, callsig, wanted, argsets[at], NULL, &selfnarrow);
         for (uint32_t i = 0; i < nargs; ++i) {
             if (i == at || argsets[i] == NULL || (arenaplace && pwParmBorrowed(arenameth, i)))
                 continue;
@@ -3197,7 +3204,7 @@ static PathSet *pwPartsStore(INode *node, INode **parts, PathSet **argsets, uint
                 given = pwNarrowSet(given, given, narrows);
             others = pathSetUnion(others, given);
         }
-        if (others == NULL && reached == NULL && self == NULL)
+        if (others == NULL && reached == NULL && self == NULL && selfnarrow == NULL)
             continue;
         // The callee may store what it reads through an argument, so which
         // of the loans its borrows point at is not known: every one is both
@@ -3296,6 +3303,9 @@ static PathSet *pwPartsStore(INode *node, INode **parts, PathSet **argsets, uint
                 pwStoreApart(node, pathVars[target.var].holds, reach.far, 0, others, how,
                     pwByParm(pathVars[target.var].var), isref && depth == 1 && !itypeDropReadsBorrow(storedin));
         }
+        // What the place holds now, taken as a downcast's value, may be stored back into it
+        if (selfnarrow && pathVars[target.var].holds)
+            others = pathSetUnion(others, pwNarrowSet(pathVars[target.var].holds, pathVars[target.var].holds, selfnarrow));
         pwHandedOwned(&reach, others);
         pwStoreInto(target.var, from, to > 2 ? 2 : to, others);
         pwStoreSharers(&reach, from, to > 2 ? 2 : to, others);
@@ -5798,11 +5808,19 @@ static int pwShows(INode *type, INode *target, int depth) {
     }
 }
 
+// Could a value behind the trait object be 'target'? A downcast gives a borrow of the
+// concrete type, so a parameter that holds both a place of 'target' and the trait object may
+// fill the place from the object (row 1039): the type shown at the place says nothing of what
+// the caller put there. Asked of the types that may be the trait (pwMayBe)
+static int pwTraitMayHide(INode *trait, INode *target) {
+    return pwMayBe(target, trait);
+}
+
 // Is each thing in 'targets' something the trait's methods or fields can give, or that the
-// type of the parameter shows without it?
+// type of the parameter shows without the trait object being a way to it (pwTraitMayHide)?
 static int pwTraitGivesAll(PwReach *targets, INode *ptype, INode *trait) {
     for (int i = 0; i < targets->ntargets; ++i) {
-        if (pwShows(ptype, targets->targets[i], 0))
+        if (pwShows(ptype, targets->targets[i], 0) && !pwTraitMayHide(trait, targets->targets[i]))
             continue;
         PwReach one;
         memset(&one, 0, sizeof(one));
