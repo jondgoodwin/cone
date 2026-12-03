@@ -7,11 +7,11 @@
 // stream, one for an HTTP/1.1 connection's requests in order. The connection awaits 'handle' and sends what it returns,
 // so a request has one final response, its head before its body, and nothing changes its status afterwards. No deadline
 // limits it: a handler that never answers holds its request until the client, the connection or shutdown ends it
-pub actor trait HttpResponder {
+pub actor trait HttpHandler {
   pub async fn handle(self, req: HttpRequest) HttpResponse;
 }
 
-// A request, as it is handed to 'HttpResponder.handle' or to 'server.nextRequest()': its head, where it came from, the
+// A request, as it is handed to 'HttpHandler.handle' or to 'server.next()': its head, where it came from, the
 // request's cancel group and its body. It is handed over at the request's head (the body may still be arriving). The
 // group is cancelled when the request is given up before its response is whole: the client resets the stream or the
 // connection ends, a body is past its limit (the server's 413), or the server's shutdown deadline passes. The handler
@@ -262,7 +262,7 @@ struct Asking is Move {
 
 // 'handle', sent in the request's cancel group, so that the handler runs in it; its answer is kept for the connection
 // to await in its own group. (What 'withGroup' runs may change nothing it holds, so both pass through a Mutex)
-fn askHandler(h: HttpResponder, req: HttpRequest) actors.Future[HttpResponse] {
+fn askHandler(h: HttpHandler, req: HttpRequest) actors.Future[HttpResponse] {
   let group = req.group;
   let box = Arc[Mutex, Asking](Asking(Some[HttpRequest](req), None));
   actors.withGroup(&group, fn() [box, h] {
@@ -280,7 +280,7 @@ fn askHandler(h: HttpResponder, req: HttpRequest) actors.Future[HttpResponse] {
 }
 
 // Where the response to a request of the queue route goes: 'reply.answer(response)', once. It may be handed to another
-// actor. One let go unanswered answers 500, as a dropped Exchange does
+// actor. One let go unanswered answers 500, as a handler that returns nothing does
 pub struct HttpReply is Sendable {
   to: Option[actors.ReplyOf[HttpResponse]];     // None: answered
 
@@ -303,14 +303,14 @@ pub struct HttpReply is Sendable {
   }
 }
 
-// The queue route's request for a program that answers by a value: 'server.nextRequest()' gives the request, and the
+// The queue route's request for a program that answers by a value: 'server.next()' gives the request, and the
 // reply the response goes into
 pub struct HttpQueuedRequest is Move {
   pub request: HttpRequest;
   pub reply: HttpReply;
 }
 
-// A request on its way to the 'nextRequest()' that takes it (the closure that hands it over runs once, but moves
+// A request on its way to the 'next()' that takes it (the closure that hands it over runs once, but moves
 // nothing out of what it captures, so it takes it from a Mutex)
 struct Offer is Move {
   request: HttpRequest;

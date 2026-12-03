@@ -1,7 +1,8 @@
 // An HTTP server whose requests are taken by actors (the package's header, A
 // SERVER), on loopback, with the package's own client as the other end.
 // Acceptor listens and awaits 'next' in a loop, handing each request's
-// Exchange to a Handler actor of its own that answers it. Checked, in order:
+// request and reply to a Handler actor of its own that answers it (a queue route, 'next'; the streamed
+// responses' bodies are generators). Checked, in order:
 // a GET (the request's method, path, query, field and address as the actor
 // sees them); a POST whose body comes back; a HEAD, whose response has the
 // length but no body; a 204; an error status; an exchange dropped without an
@@ -24,13 +25,15 @@ import stdio use *;
 import libc;
 import thread;
 import sync use Channel, Sender, Receiver, Oneshot, OneshotSender, OneshotReceiver;
-import collections use List, String;
+import collections use List, String, AnyError;
 import time use Instant, Duration;
 import iocore use SocketAddr, CancelGroup;
 import http use *;
 import httpclient use Response, Request;
 import actors;
-import actorhttp use HttpClient, Server, ServerConfig, Exchange, FetchError;
+import iobuf use IoBuf;
+import stages use PieceItem;
+import actorhttp use HttpClient, Server, ServerConfig, FetchError, HttpRoutes, HttpRequest, HttpReply, HttpResponse;
 import aio use IoLimits;
 
 fn yes(b: bool) &str {if b {"yes"} else {"NO"}}
@@ -51,80 +54,99 @@ fn bigBody(n: usize) String {
   b
 }
 
+fn piece(s: &str) IoBuf {
+  var b = IoBuf(s.len);
+  _ = b.append(s as &Array[u8]);
+  b
+}
+
+// The streamed responses' bodies, generators the connection walks once the head has gone. Each tells 'finished' how
+// many bytes it produced, as it yields its last piece (the old exchange's 'finish' told the connection's count).
+async fn threeWords(finished: Sender[u64]) yields fn(back: Option[IoBuf]) PieceItem {
+  yield Ok[IoBuf, AnyError](piece("one "));
+  yield Ok[IoBuf, AnyError](piece("two "));
+  finished.send(13u64);
+  yield Ok[IoBuf, AnyError](piece("three"));
+}
+
+async fn tenDigits(finished: Sender[u64]) yields fn(back: Option[IoBuf]) PieceItem {
+  yield Ok[IoBuf, AnyError](piece("01234"));
+  finished.send(10u64);
+  yield Ok[IoBuf, AnyError](piece("56789"));
+}
+
+// 40 pieces of 64 KiB, the connection taking each as its peer reads
+async fn fortyBlocks() yields fn(back: Option[IoBuf]) PieceItem {
+  var i = 0usize;
+  while i < 40usize {
+    yield Ok[IoBuf, AnyError](piece(bigBody(65536usize).view()));
+    i = i + 1usize;
+  }
+}
+
 // Answers one request
 actor Handler {
-  ex: Exchange;
   finished: Sender[u64];      // told how many body bytes each streamed response ended with
 
-  pub async fn run(self) {
-    let path = String.from(ex.request.path());
+  pub async fn run(self, var request: HttpRequest, var reply: HttpReply) {
+    let path = String.from(request.path());
     let p = path.view();
     if p == "/hello" {
       var t = String.from("hello ");
-      t.append(ex.request.methodName());
-      ex.text(200u16, t.view());
+      t.append(request.methodName());
+      reply.answer(HttpResponse.bytes(200u16, t));
     } else if p == "/info" {
-      var t = String.from(ex.request.methodName());
+      var t = String.from(request.methodName());
       t.append("|");
-      t.append(ex.request.path());
+      t.append(request.path());
       t.append("|");
-      t.append(ex.request.query());
+      t.append(request.query());
       t.append("|");
-      t.appendBytes(ex.request.header("x-test"));
+      t.appendBytes(request.header("x-test"));
       t.append("|");
-      if ex.request.secure {t.append("secure");} else {t.append("plain");}
+      if request.secure {t.append("secure");} else {t.append("plain");}
       t.append("|");
-      if ex.request.peer.port() != 0u16 {t.append("peer");} else {t.append("nopeer");}
-      ex.text(200u16, t.view());
+      if request.peer.port() != 0u16 {t.append("peer");} else {t.append("nopeer");}
+      reply.answer(HttpResponse.bytes(200u16, t));
     } else if p == "/echo" {
-      var t = String.from(ex.request.methodName());
+      var got = String();
+      let r = await request.body.all(10000000usize);
+      match r {
+        case var Ok(s) {got = s;}
+        case let Err(e) {}
+      }
+      var t = String.from(request.methodName());
       t.append("|");
-      t.appendUInt(u64.from(ex.request.body.len()));
+      t.appendUInt(u64.from(got.len()));
       t.append("|");
-      t.append(ex.request.body.view());
-      ex.text(200u16, t.view());
+      t.append(got.view());
+      reply.answer(HttpResponse.bytes(200u16, t));
     } else if p == "/count" {
+      var got = String();
+      let r = await request.body.all(10000000usize);
+      match r {
+        case var Ok(s) {got = s;}
+        case let Err(e) {}
+      }
       var t = String();
-      t.appendUInt(u64.from(ex.request.body.len()));
-      ex.text(200u16, t.view());
+      t.appendUInt(u64.from(got.len()));
+      reply.answer(HttpResponse.bytes(200u16, t));
     } else if p == "/head" {
-      ex.respond(ResponseHead.make(200u16), String.from("hello"));
+      reply.answer(HttpResponse.bytes(200u16, String.from("hello")));
     } else if p == "/nocontent" {
-      ex.respond(ResponseHead.make(204u16), String());
+      reply.answer(HttpResponse.empty(204u16));
     } else if p == "/missing" {
-      ex.text(404u16, "not found");
+      reply.answer(HttpResponse.bytes(404u16, String.from("not found")));
     } else if p == "/stream" {
-      ex.start(ResponseHead.make(200u16), BodyLength.unsized());
-      let a = await ex.write(String.from("one "));
-      let b = await ex.write(String.from("two "));
-      let c = await ex.write(String.from("three"));
-      let f = await ex.finish();
-      match f {
-        case let Ok(n) {finished.send(n);}
-        case let Err(e) {finished.send(0u64);}
-      }
+      reply.answer(HttpResponse.stream(ResponseHead.make(200u16), Uni(threeWords(finished.clone()))));
     } else if p == "/sized" {
-      ex.start(ResponseHead.make(200u16), BodyLength.sized(10u64));
-      let a = await ex.write(String.from("01234"));
-      let b = await ex.write(String.from("56789"));
-      let f = await ex.finish();
-      match f {
-        case let Ok(n) {finished.send(n);}
-        case let Err(e) {finished.send(0u64);}
-      }
+      reply.answer(HttpResponse.sized(ResponseHead.make(200u16), 10u64, Uni(tenDigits(finished.clone()))));
     } else if p == "/big" {
-      ex.respond(ResponseHead.make(200u16), bigBody(600000usize));
+      reply.answer(HttpResponse.bytes(200u16, bigBody(600000usize)));
     } else if p == "/bigstream" {
-      // 40 writes of 64 KiB, each awaited: the connection takes them as its peer reads
-      ex.start(ResponseHead.make(200u16), BodyLength.unsized());
-      var i = 0usize;
-      while i < 40usize {
-        let w = await ex.write(bigBody(65536usize));
-        i = i + 1usize;
-      }
-      let f = await ex.finish();
+      reply.answer(HttpResponse.stream(ResponseHead.make(200u16), Uni(fortyBlocks())));
     } else {
-      ex.text(400u16, "unknown path");
+      reply.answer(HttpResponse.bytes(400u16, String.from("unknown path")));
     }
   }
 }
@@ -150,9 +172,10 @@ actor Acceptor {
     while true {
       let n = await server.next();
       match n {
-        case var Ok(ok) {
+        case var Ok(qr) {
           count = count + 1u64;
-          dispatch(ok, finished.clone());
+          let request, reply = qr.(request, reply);
+          dispatch(request, reply, finished.clone());
         }
         case let Err(e) {break;}
       }
@@ -165,11 +188,15 @@ actor Acceptor {
   }
 }
 
-fn dispatch(ex: Exchange, finished: Sender[u64]) {
-  let path = String.from(ex.request.path());
-  if path.view() == "/none" {return;}       // dropped without an answer
-  let h = Handler(ex, finished);
-  h.run();
+fn dispatch(request: HttpRequest, reply: HttpReply, finished: Sender[u64]) {
+  let path = String.from(request.path());
+  if path.view() == "/none" {return;}       // the reply let go without an answer
+  let h = Handler(finished);
+  h.run(request, reply);
+}
+
+fn queueConfig() ServerConfig {
+  ServerConfig.make().routes(HttpRoutes.make().queue("", "/"))
 }
 
 // ---------------------------------------------------------------------------
@@ -370,7 +397,7 @@ fn main() i32 {
 
   // The main server, and its actors' answers
   let acceptor = Acceptor(Server.none(), ftx.clone());
-  acceptor.open(ServerConfig.make(), ptx.clone());
+  acceptor.open(queueConfig(), ptx.clone());
   let port = take[u16](&mut prx, 0u16);
   acceptor.serve(etx.clone());
   {
@@ -410,7 +437,7 @@ fn main() i32 {
 
   // A body limit
   {
-    var cfg = ServerConfig.make();
+    var cfg = queueConfig();
     cfg.maxBody = 1000usize;
     let small = Acceptor(Server.none(), ftx.clone());
     small.open(cfg, ptx.clone());
@@ -428,7 +455,7 @@ fn main() i32 {
 
   // Requests nobody takes
   {
-    var cfg = ServerConfig.make();
+    var cfg = queueConfig();
     cfg.maxPending = 2usize;
     let busy = Acceptor(Server.none(), ftx.clone());
     busy.open(cfg, ptx.clone());
@@ -513,7 +540,7 @@ actor Holder {
   server: Server;
 
   pub async fn open(self, ports: Sender[u16]) {
-    let r = await actorhttp.listen(SocketAddr.localhost(0u16), ServerConfig.make());
+    let r = await actorhttp.listen(SocketAddr.localhost(0u16), queueConfig());
     var res = r;
     match &mut res {
       case var &mut Ok(ok) {server <-> *ok;}
