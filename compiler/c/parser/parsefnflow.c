@@ -2940,6 +2940,7 @@ INode *parseFn(ParseState *parse, uint16_t mayflags) {
                     memcpy(key, lex->val.strlit, lex->strlen);
                     key[lex->strlen] = '\0';
                     fnnode->reshapekeys[fnnode->nreshapekeys++] = key;
+                    shapeRecordKeyAdd(key);
                 }
                 lexNextToken();
             }

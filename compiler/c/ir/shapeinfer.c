@@ -1079,6 +1079,45 @@ int shapeRecordReshapes(FnDclNode *callee, INode *cont) {
     return 0;
 }
 
+// Every key an include file's '@reshapes' gave, whichever function: the importer's knowledge of
+// globals it cannot see. Filled by the parser as include files are read (they are read at import,
+// before any body is checked, and the answer is not memoised, so it is never stale)
+static char **rkKeys = NULL;
+static uint32_t rkUsed = 0;
+static uint32_t rkCap = 0;
+
+void shapeRecordKeyAdd(const char *key) {
+    for (uint32_t i = 0; i < rkUsed; ++i) {
+        if (strcmp(rkKeys[i], key) == 0)
+            return;
+    }
+    if (rkUsed == rkCap) {
+        char **old = rkKeys;
+        rkCap = rkCap ? rkCap * 2 : 16;
+        rkKeys = (char **)memAllocBlk(rkCap * sizeof(char *));
+        if (old)
+            memcpy(rkKeys, old, rkUsed * sizeof(char *));
+    }
+    size_t len = strlen(key);
+    char *copy = (char *)memAllocBlk(len + 1);
+    memcpy(copy, key, len + 1);
+    rkKeys[rkUsed++] = copy;
+}
+
+// Is 'cont' a type some include file records a reshape of through a global? Then a global of a
+// library reaches it, though no global of this compile does
+int shapeRecordKeyKnown(INode *cont) {
+    if (rkUsed == 0 || cont == NULL)
+        return 0;
+    char key[256] = "";
+    itypeSpellCat(key, sizeof(key), cont, 0);
+    for (uint32_t i = 0; i < rkUsed; ++i) {
+        if (strcmp(rkKeys[i], key) == 0)
+            return 1;
+    }
+    return 0;
+}
+
 // What the include file records of 'fn', a function it cuts to 'extern' (incRecordHeld): every
 // type of a value a global of the compile reaches (reshapeGlobalConts) that the body, or what it
 // runs, reshapes through a global when handed nothing (shapeTypeReshapes, p7's question). The keys

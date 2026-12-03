@@ -485,6 +485,11 @@ static int rgReachAmong(INode *cont, int writable, uint32_t count) {
 }
 
 int reshapeGlobalsReach(INode *cont) {
+    // A key an include file records ('@reshapes') is the importer's knowledge of a global it cannot
+    // see, so a type a library reshapes through its globals counts as reached by a global. Asked
+    // before the memo: keys are added as include files parse, and the memo knows only this compile's
+    if (shapeRecordKeyKnown(cont))
+        return 1;
     if (rgSeen() < rgUsed)
         return rgReachAmong(cont, 0, rgSeen());
     RgMemo *m = NULL;

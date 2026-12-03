@@ -120,6 +120,11 @@ uint32_t shapeHeldRecord(struct FnDclNode *fn);
 // importer's side, where the library's own globals are not visible
 uint32_t shapeReshapeRecord(struct FnDclNode *fn, char ***keysp);
 int shapeRecordReshapes(struct FnDclNode *callee, INode *cont);
+// Every '@reshapes' key any include file parsed gives (shapeRecordKeyAdd, from the parser, deduped),
+// and whether 'cont' is spelled as one of them (shapeRecordKeyKnown; 0 at once when no include file
+// recorded any)
+void shapeRecordKeyAdd(const char *key);
+int shapeRecordKeyKnown(INode *cont);
 
 // '+ ShapeKeeping' on a virtual reference: does a call through '&<Trait' on a value
 // of the struct 'impl' reshape nothing the caller may hold a borrow into? It holds
