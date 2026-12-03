@@ -531,7 +531,8 @@ pub actor ConnActor is ExchangeHost {
   writeBy: Instant;        // while 'writing': the write has to be done by then (a peer that does not read is let go)
   closing: bool;            // the closing sequence has begun
   closeStarted: bool;       // closeOut is running (it starts once no read is parked)
-  ended: bool;              // the connection has ended: nothing more is done
+  readCancelled: bool;      // 'closing' asked the parked read to end (cancelRead): see closeOut
+  ended: bool;             // the connection has ended: nothing more is done
   poked: bool;              // a walk has asked for a turn that has not run
   hx: ServerExchanges[httpconn.ServerConn];
   guard: LiveGuard;
@@ -551,7 +552,7 @@ pub actor ConnActor is ExchangeHost {
     }
     *self = Self(id: id, sc: httpconn.ServerConn.make(args.cfg.conn, layer, now), sock: sock, srv: srv,
       args: args, group: group, tm: actors.Timer.make(), out: Chain.make(noBound),
-      reading: false, writing: false, writeBy: now, closing: false, closeStarted: false, ended: false, poked: false,
+      reading: false, writing: false, writeBy: now, closing: false, closeStarted: false, readCancelled: false, ended: false, poked: false,
       hx: ServerExchanges[httpconn.ServerConn].make(id, srv, args, peer, secure, false, altSvc), guard: LiveGuard(true));
     selfactor.begin();
   }
@@ -708,7 +709,7 @@ pub actor ConnActor is ExchangeHost {
       closing = true;
       // a read parked on the socket is ended first: closeOut reads the socket too, and aio supports one
       // operation at a time per direction (and a socket dropped under a read cancels it)
-      if reading {sock.cancelRead();}
+      if reading {readCancelled = true; sock.cancelRead();}
     }
     if closing && !reading && !closeStarted {
       closeStarted = true;
@@ -828,6 +829,8 @@ pub actor ConnActor is ExchangeHost {
       else {self.finishEnd(); return;}
     }
     let lim = IoLimits(Some[CancelGroup](group), until);
+    var retry = readCancelled;
+    var pRetried = 0u32;
     while !group.isCancelled() {
       let r = await sock.readIn(buf,lim);
       match r {
@@ -837,9 +840,20 @@ pub actor ConnActor is ExchangeHost {
           b.clear();
           buf = b;
         }
-        case let Err(e) {pWhy = 2u32; pCode = e.code; break;}
+        case let Err(e) {
+          if retry && e.isCancelled() && !group.isCancelled() {
+            retry = false;
+            pRetried = 1u32;
+            match IoBuf.tryMake(4096usize) {
+              case let Some(b) {buf = b; continue;}
+              else {}
+            }
+          }
+          pWhy = 2u32; pCode = e.code; break;
+        }
       }
     }
+    if pRetried != 0u32 {stdio.printStr("PROBE retried\n");}
     if pWhy != 1u32 {
       stdio.printStr("PROBE server linger ended why "); stdio.printUInt(u64.from(pWhy));
       stdio.printStr(" code "); stdio.printUInt(u64.from(pCode));
