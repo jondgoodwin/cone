@@ -168,8 +168,16 @@ fn lent() u64 {
 // Every buffer back in the pool, within a few seconds
 fn allHome() bool {
   let limit = Instant.now() + Duration.fromMillis(10000i64);
-  while lent() != 0u64 && Instant.now() < limit {thread.sleep(Duration.fromMillis(5i64));}
-  lent() == 0u64
+  // Read once, with the connection actors: a server connection in its closing sequence holds no buffer between
+  // its half-close and the linger read's buffer (closeOut), so "no buffer lent" alone can be true for a moment
+  // while a connection still lingers, and a second read of it then finds the linger buffer lent
+  var ok = false;
+  while !ok {
+    ok = lent() == 0u64 && actorhttp.liveConnActors() == 0u64;
+    if ok || Instant.now() >= limit {break;}
+    thread.sleep(Duration.fromMillis(5i64));
+  }
+  ok
 }
 
 // ---------------------------------------------------------------------------
