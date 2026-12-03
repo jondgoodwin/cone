@@ -1,0 +1,80 @@
+// A swap of two reference variables moves what each points at to the other name. A view taken through
+// one reference before the swap is then into what the other reference points at, so a store through
+// that other one, or a use of the view after a '&uni' reference was moved by the swap, is the store or
+// reborrow of a place a live borrow is into, and is refused as it is for 'q = p' and for the swap of
+// '&mut' parameters (which were refused already).
+//
+// Verdict: refuse. A '&mut' pair swapped as locals: ErrorShapeStore (1426) at the store through the
+// reference that now points at what the view is into. A '&uni' pair, a '&uni' pair holding a narrowed
+// payload, and a '&uni' swapped through a borrow of the variable: ErrorFrozen (1168) at the swap, which
+// reborrows the '&uni' it moves ('q = p' is refused so, at the reborrow).
+// Basis: references-and-regions.md, "Lifetimes: one invariant": a reference is never used after what it
+// refers to is gone. Row 999 (lane 1624); probes min14/m14_swap_local_refs, m14_swap_uni_vars,
+// min13/m13_swap_repoint_held, seeds2/z1141_q_displaced of row 925's sweep.
+
+mod lifetime_swap_refs_held_refused;
+
+import collections use *;
+import stdio use *;
+
+enum Slot { struct Text { pub s: &str; } struct Num { pub a: usize; pub b: usize; } }
+use Slot;
+
+// Controls, refused before the change: the copy, and the swap of '&mut' parameters
+fn copyControl() {
+  var x = List[i32](); x.push(7i32);
+  var y = List[i32](); y.push(8i32);
+  var p = &mut x;
+  var q = &mut y;
+  let a = &(*p)[0usize];
+  q = p;
+  *q = List[i32]();   //~ ErrorShapeStore
+  printInt(i64.from(*a));
+}
+
+fn mutParamControl(var p: &mut List[i32], var q: &mut List[i32]) {
+  let a = &(*p)[0usize];
+  p <-> q;
+  *q = List[i32]();   //~ ErrorShapeStore
+  printInt(i64.from(*a));
+}
+
+// The row's holes
+fn swapLocalMuts() {
+  var x = List[i32](); x.push(7i32);
+  var y = List[i32](); y.push(8i32);
+  var p = &mut x;
+  var q = &mut y;
+  let a = &(*p)[0usize];
+  p <-> q;
+  *q = List[i32]();   //~ ErrorShapeStore
+  printInt(i64.from(*a));
+}
+
+fn swapUniVars(var p: &uni List[i32], var q: &uni List[i32]) {
+  let a = &(*p)[0usize];
+  p <-> q;   //~ ErrorFrozen
+  *q = List[i32]();
+  printInt(i64.from(*a));
+}
+
+fn swapUniNarrowed(var p: &uni Slot, var q: &uni Slot) {
+  if p is Text {
+    let a = &p.s;
+    p <-> q;   //~ ErrorFrozen
+    *q = Num(4096usize, 8usize);
+    printStr(*a);
+  }
+}
+
+fn swapThroughBorrow(var p: &uni Slot, var q: &uni Slot) {
+  let r = &mut p;
+  if p is Text {
+    let a = &p.s;
+    *r <-> q;   //~ ErrorFrozen
+    *q = Num(4096usize, 8usize);
+    printStr(*a);
+  }
+}
+
+fn main() i32 { 0 }

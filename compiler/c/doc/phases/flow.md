@@ -1959,6 +1959,20 @@ sides are loaded, `swapFlow` sets `dropgate`, and `l <-> ls[take(l)]` is refused
 index that moves the value and gives the variable a new one is accepted. An index that
 moves what its own side indexes (`x <-> a[take(a)]`) is refused by the index itself
 ("An index that moves what it indexes", above).
+Two reference variables swapped move what each points at to the other name, as `q = p`
+does, and are held so. For each side whose type copies a writer (`pwCopiesWriter`: a
+reference whose permission writes, or whose pointee holds a borrow of its own, or a value
+holding one), `pwSwap` marks the loan as copied (`loanCopied`, as `pwPlaceValue` does for
+a copy), so a view taken through the first name is one the shape check holds against a
+store through the other: with `p`, `q` locals of type `&mut List`,
+`let a = &(*p)[0usize]; p <-> q; *q = List[i32]()` with `a` used later is refused
+(`ErrorShapeStore`), as the copy `q = p` is. A side of `&uni` type is also accessed as a
+reborrow of what it points at (`AccessBorrowUni` on the place `pwRefTarget` gives, the
+place `pwThrough` makes of a dereference): the swap moves it to a new name as `q = p`'s
+reborrow does, so a view held through the old name and used after the swap is refused
+(`ErrorFrozen`). A side the compiler made (a stand-in) is not marked: no view is held
+through it by name. A swap of `&mut` parameters was refused already, by the parameter's
+own handling.
 
 
 A borrow a
@@ -3544,7 +3558,7 @@ the record takes its owner's state instead, not the binding's.
 | `ir/stmt/fndcl.c` | `fnDclTypeCheck` | the only entry point; the per-function error-delta gate; `FlowTimer` round `blockFlow` and the path walk under `-V 1`; the path walk on a function either gate marked, or holding an `await`, or on every function on a GPU target, `blockFlow` having found no error in it; each accepted seam split or reported not built (`awaitSplitOrReport`); `flowGateCount` after it |
 | `ir/flowpath.c` | `flowPathWalk`, `flowPathPrint` | the path walk (§6): its entry, for loans, drops or both, and its `-V 2` tallies |
 | | `pathSetFacts`, `pathSetState`, `pathRollback`, `pathDelta`, `pathJoin` | the state per path: set a fact (loans, or a drop state), recording the old one; undo to a fork; what a path changed; join paths |
-| | `pwValue`, `pwPlace`, `pwThrough`, `pwBorrow`, `pwLend`, `pwOwnedLent`, `pwStore`, `pwSwap`, `pwVarDcl` | the walk's dispatch: what each node accesses, which holders it uses, what loans its value carries |
+| | `pwValue`, `pwPlace`, `pwThrough`, `pwBorrow`, `pwLend`, `pwOwnedLent`, `pwStore`, `pwSwap`, `pwRefTarget`, `pwVarDcl` | the walk's dispatch: what each node accesses, which holders it uses, what loans its value carries (`pwRefTarget`: the place a reference points at, for a dereference and for a swap's `&uni` side) |
 | | `pwStoreInto`, `pwStoreLands`, `pwPlaceLevel`, `pwCallStores`, `pwStoreTarget`, `pwLendSite` | a store into a holder or through a reference, the holders where it lands, and what a call may store through a `&mut X` argument or any writable borrow it reaches |
 | | `pathSetLoansAs`, `pathSetUnsure`, `pathSetThrough`, `LoanFar`, `loanOf`, `loanThrough` | near and far loans: a set's loans made all far or all near, or both where it is not known which, or read through a reference; a loan's id from a set's entry; whether a loan borrows through its root |
 | | `pathSetRemake`, `pathSetSlots`, `pathSetUntagged`, `pwSlotStep`, `pwPlaceSlots`, `pwStoreTagged`, `pwCallMoves`, `pwUntagHolder`, `loanTag` | slots: a set's entries remade; the loans of some slots; tags dropped; a field of a struct declaring lifetimes as a place's first step; what a read or a borrow of it carries; a store's tag; a call that may move borrows between slots, after which a holder's tags are dropped |
