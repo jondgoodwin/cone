@@ -532,7 +532,7 @@ pub actor ConnActor is ExchangeHost {
   closing: bool;            // the closing sequence has begun
   closeStarted: bool;       // closeOut is running (it starts once no read is parked)
   readCancelled: bool;      // 'closing' asked the parked read to end (cancelRead): see closeOut
-  ended: bool;             // the connection has ended: nothing more is done
+  ended: bool;              // the connection has ended: nothing more is done
   poked: bool;              // a walk has asked for a turn that has not run
   hx: ServerExchanges[httpconn.ServerConn];
   guard: LiveGuard;
@@ -715,10 +715,6 @@ pub actor ConnActor is ExchangeHost {
       closeStarted = true;
       selfactor.closeOut();
     }
-    // PROBE: this connection's state, last writer wins
-    probeAt.store(u64.from(Instant.now().nanos() / 1000000i64));
-    probeState.store((id << 16u64) | (if reading {1u64} else {0u64}) | (if writing {2u64} else {0u64}) | (if closing {4u64} else {0u64}) |
-      (if closeStarted {8u64} else {0u64}) | (if isDone {16u64} else {0u64}) | (if poked {32u64} else {0u64}) | (if readCancelled {64u64} else {0u64}));
   }
 
   fn setTimer(self) {
@@ -822,9 +818,6 @@ pub actor ConnActor is ExchangeHost {
   // One buffer serves every read: it comes back with each answer and is emptied for the next
   pub async fn closeOut(self) {
     let c = await sock.closeWrite();
-    var pCode = 0u32;
-    var pTotal = 0usize;
-    var pWhy = 0u32;
     let until = Instant.now() + args.cfg.conn.lingerTimeout;
     // a buffer the peer's bytes cause is a tryMake (iobuf, THE RESERVE); a refusal ends without lingering
     var buf = IoBuf();
@@ -835,36 +828,27 @@ pub actor ConnActor is ExchangeHost {
     let lim = IoLimits(Some[CancelGroup](group), until);
     var retry = readCancelled;
     #if #defined("MUT_NO_STRAY_RETRY") {retry = false;}
-    var pRetried = 0u32;
     while !group.isCancelled() {
       let r = await sock.readIn(buf,lim);
       match r {
         case var Ok(b) {
-          if b.len() == 0usize {pWhy = 1u32; break;}
-          pTotal = pTotal + b.len();
+          if b.len() == 0usize {break;}
           b.clear();
           buf = b;
         }
         case let Err(e) {
+          // the read 'closing' asked to end can reach this one, started since (aio's cancel ends every read in flight
+          // when it gets to the I/O thread): the group stands and the peer is still sending, so read on, once
           if retry && e.isCancelled() && !group.isCancelled() {
             retry = false;
-            pRetried = 1u32;
             match IoBuf.tryMake(4096usize) {
               case let Some(b) {buf = b; continue;}
               else {}
             }
           }
-          pWhy = 2u32; pCode = e.code; break;
+          break;
         }
       }
-    }
-    if pRetried != 0u32 {stdio.printStr("PROBE retried\n");}
-    if pWhy != 1u32 {
-      stdio.printStr("PROBE server linger ended why "); stdio.printUInt(u64.from(pWhy));
-      stdio.printStr(" code "); stdio.printUInt(u64.from(pCode));
-      stdio.printStr(" bytes "); stdio.printUInt(u64.from(pTotal));
-      stdio.printStr(" cancelled "); stdio.printUInt(if group.isCancelled() {1u64} else {0u64});
-      stdio.printStr("\n");
     }
     self.finishEnd();
   }
