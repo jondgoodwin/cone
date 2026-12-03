@@ -1454,6 +1454,30 @@ operand's own flight and its yield stand-in (`pwYieldStandIn`); a variable that
 holds the loan (`let c = &mut stack[top]; c.next()`, row 1164) still counts, and
 stays refused (`lifetime_free_elem_recv_holder_refused`).
 
+*Row 1168 (the shortcut's soundness).* `pwOwnHolder` first accepted a receiver
+whose referent has the container's own type by comparing types alone. A
+recursive type (`struct Node { kids: List[Node]; }`, `kidsOf(r, 0).clear()`)
+has an inner value of the container's type that is not the container, and the
+callee may free the outer one from within: a finalizer of an element clearing
+the outer list through an `Rc` made `List[Node].finalizeAll` read a block
+already freed (ASan heap-use-after-free, 5 of 5; `build\probes\pf2.cone`, the
+same program without the clear is clean 5 of 5). The shortcut now fires only
+when the read-only closure of the referent (`pwClosureBy` with `readrefs`)
+finds no write-capable path. Why that is sound: ownership by value is a tree,
+so what the callee frees through the receiver lies below the referent, and the
+outer container, which sits above it, can be reached from the referent only
+through some path that is not by value. A `&` cannot write, so a path through
+one is followed (to its pointee, walked in its turn) and costs nothing, which
+is `ListIter` holding a `&List` (`lifetime_free_elem_named_ok`). Every other
+path may write or lead anywhere and counts as write-capable: `&mut`, `&uni`, a
+lock, a virtual reference, a raw pointer outside the collections' own blocks,
+an `Rc` (a pointer field) and an open trait. A referent holding one falls to the
+ordinary container-in-closure test (`pwValueClosure`), which refuses it when
+the container is in the closure. The `&mut` case is conservative: a type cannot
+tell an unrelated list behind a `&mut` from the outer one. Test:
+`lifetime_free_elem_recv_recursive_refused` (`Rc`, virtual and `&mut` fields
+refused, 3 diagnostics; a `&` field and a plain recursive node accepted).
+
 **`'static` borrows.** A `'static` borrow lends nothing of a caller's, of a
 local or of what a reference points at, at whatever depth of a type it sits
 (a `&'static str` field, an `Option` of a struct holding one). So every
