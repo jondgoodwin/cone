@@ -952,6 +952,12 @@ fn fileHere(w: u32) bool {
   #if #os == .windows {w == opReadAt || w == opWriteAt} #else {false}
 }
 
+// A child's wait, which startRec sends down the worker path on both systems (CHILDREN ON THE WORKER PORT): a child
+// adopted with the worker port on is worker-side, and one that is not falls through to the Loop as ever
+fn childHere(w: u32) bool {
+  w == opWaitChild
+}
+
 // The seam starts the operation: the reply goes into the record. A read into
 // a buffer or a write is issued here first, on the awaiting actor's worker
 // (iocore's WORKER-SIDE ISSUE), its handle's entry locked across the issue and
@@ -979,7 +985,7 @@ fn startRec(ctx: *u8, rp: actors.Reply) {
     return;
   }
   if w == opRecv || w == opSend || w == opRecvFrom || w == opSendTo || w == opRecvMany || w == opAccept
-      || w == opAcceptFrom || fileHere(w) {
+      || w == opAcceptFrom || fileHere(w) || childHere(w) {
     let sh = sharedNow();
     let h = (*(ctx as *OpCore)).handle;
     // A datagram's issue takes the entry SHARED: sends and receives on one UDP
@@ -3950,8 +3956,11 @@ struct AdoptChildJob {
     } #else {
       raw = usize.from(proc.pid());
     }
-    match lp.adoptChild(raw) {
+    // With the worker port on the child is worker-side (CHILDREN ON THE WORKER PORT): let go to the shared table
+    let on = udpOn.load();
+    match lp.adoptChild(raw, on) {
       case let Ok(ok) {
+        if on {lp.release(ok);}
         #if #os != .windows { _ = proc.intoRaw(); }
         actors.answerNow[Result[Child, IoError]](rp, Ok[Child, IoError](Child(ok)));
       }
@@ -4706,7 +4715,9 @@ pub fn adoptStdin(end: process.ChildStdin) actors.Awaitable[Result[Pipe, IoError
 
 // A child process ('process.Child.takeProcess') given to the I/O thread's Loop (iocore's adoptChild: Windows' HANDLE is
 // the Loop's from then on, Linux's pid stays the caller's, the Loop owning a pidfd). If the adopt fails on Linux the
-// ChildProcess drops on the I/O thread, which ends and reaps the child
+// ChildProcess drops on the I/O thread, which ends and reaps the child. With the worker port on (a UDP socket bound or
+// a listener made) the child is worker-side, as a file is: its waits are the worker threads', and it is closed on the
+// caller's thread (CHILDREN ON THE WORKER PORT)
 pub fn adoptChild(proc: process.ChildProcess) actors.Awaitable[Result[Child, IoError]] {
   awaitable[AdoptChildJob, Result[Child, IoError]](AdoptChildJob(proc, actors.Reply()))
 }
