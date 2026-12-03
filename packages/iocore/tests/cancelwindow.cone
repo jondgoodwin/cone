@@ -385,6 +385,26 @@ fn main() i32 {
     out.clear();
   }
 
+  // 4. a cancelled completion that no cancel asked for and that moved bytes is Done with those bytes
+  // (rule 3; Windows only: it is the kernel's abort of a spared receive that races a transfer). The record is
+  // never given to the kernel: the completion is made by hand, so the test is deterministic
+  #if #os == .windows {
+    let cancelledNt = 0xC0000120usize;
+    let q1 = recvOn(&pool, b, 64usize);
+    sh.completedForTest(q1, cancelledNt, 5u32, 0u32);
+    expectUInt(u64.from((q1 as &OpCore).status), u64.from(diag.outcomeDone), "4: Done");
+    expectUInt(u64.from((q1 as &OpCore).count()), 5u64, "4: with its bytes");
+    let g1 = gone(&pool, q1, 5usize);
+    let q2 = recvOn(&pool, b, 64usize);
+    sh.completedForTest(q2, cancelledNt, 0u32, 0u32);
+    expectUInt(u64.from((q2 as &OpCore).status), u64.from(diag.outcomeCancelled), "4: no bytes: Cancelled");
+    let g2 = gone(&pool, q2, 0usize);
+    let q3 = recvOn(&pool, b, 64usize);
+    sh.completedForTest(q3, cancelledNt, 5u32, 1u32);
+    expectUInt(u64.from((q3 as &OpCore).status), u64.from(diag.outcomeCancelled), "4: a cancel asked for it: Cancelled");
+    let g3 = gone(&pool, q3, 0usize);
+  } #else {}
+
   expectUInt(stats().lent, 0u64, "every buffer back in the pool");
   lp.close(a);
   lp.close(b);
