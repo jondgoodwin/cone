@@ -1,17 +1,11 @@
 // A layout fact asked of a type whose layout is in flight through a chain of by-value fields is refused,
-// and the message names the types of the cycle, one holding the next by value. 'Top' holds 'Mid' by value.
-// Mid's layout settles 'Host[Mid]', whose parameter must meet 'Hosted': that fit checks Mid's 'hello', and
-// 'hello' asks for the size of Top, whose layout is in flight because it is waiting on Mid.
+// and the message names the types of the cycle, one holding the next by value. 'Top' holds 'Mid' by value,
+// and Mid's field default asks for the size of Top, whose layout is in flight because it is waiting on Mid.
+// (Until row 1103 the question came from a method of Mid checked inside a bound match, 'Host[Mid]' with a
+// bound 'S: Hosted'; a match now reads only the method's signature. See meta_layout_bound_match.) The
+// default is also refused as not a constant (ErrorNotLit), a separate refusal.
 
 mod meta_layout_reject_chain;
-
-trait Hosted {
-  fn hello(self: &Self) usize;
-}
-
-struct Host[S: Hosted] {
-  pub s: *S;
-}
 
 struct Top {
   pub m: Mid;
@@ -19,12 +13,9 @@ struct Top {
 }
 
 struct Mid {
-  pub h: Host[Mid];
   pub v: i32;
-
-  fn hello(self: &Self) usize {
-    #size(Top)                     //~ ErrorMetaLayout:5 "Top contains Mid"
-  }
+  pub n: usize = #size(Top);       //~ ErrorMetaLayout:18 "Top contains Mid"
+                                   //~^ ErrorNotLit
 }
 
 fn main() {
