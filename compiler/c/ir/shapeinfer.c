@@ -1895,6 +1895,7 @@ int shapeTypeWritesGlobalByName(FnDclNode *fn, INode *cont) {
 typedef struct {
     ShapeDeathFn fn;
     void *ctx;
+    void (*visit)(INode *st, void *ctx);    // each struct as it is first walked (shapeEachReached)
     INode *seen[SiDeathSeenCap];    // structs walked: each is asked of once
     int n;
 } SiDeathWalk;
@@ -1924,6 +1925,39 @@ static uint32_t siArenaCap = 0;
 static int siArenaClosed = 0;
 int shapeArenaLate = 0;     // types recorded after the close (debug count)
 
+// Record one type, once: where an arena's methods are checked (shapeArenaNote), and where an
+// importer reads a type its package's include file marks as one the package allocates into an
+// arena (shapeArenaImport)
+static void siArenaAdd(INode *t) {
+    uint32_t k = 0;
+    while (k < siArenaUsed && siArenaTypes[k] != t)
+        ++k;
+    if (k < siArenaUsed)
+        return;
+    if (siArenaUsed == siArenaCap) {
+        INode **old = siArenaTypes;
+        siArenaCap = siArenaCap ? siArenaCap * 2 : 64;
+        siArenaTypes = (INode **)memAllocBlk(siArenaCap * sizeof(INode *));
+        if (old)
+            memcpy(siArenaTypes, old, siArenaUsed * sizeof(INode *));
+    }
+    siArenaTypes[siArenaUsed++] = t;
+    if (siArenaClosed)
+        ++shapeArenaLate;
+}
+
+void shapeArenaImport(INode *type) {
+    siArenaAdd(type);
+}
+
+uint32_t shapeArenaCount(void) {
+    return siArenaUsed;
+}
+
+INode *shapeArenaAt(uint32_t i) {
+    return siArenaTypes[i];
+}
+
 void shapeArenaNote(FnDclNode *fn) {
     if (!(fn->flags & FlagMethFld) || fn->vtype == NULL || fn->vtype->tag != FnSigTag)
         return;
@@ -1942,21 +1976,7 @@ void shapeArenaNote(FnDclNode *fn) {
         t = t ? itypeGetTypeDcl(t) : NULL;
         if (t == NULL || t == unknownType)
             continue;
-        uint32_t k = 0;
-        while (k < siArenaUsed && siArenaTypes[k] != t)
-            ++k;
-        if (k < siArenaUsed)
-            continue;
-        if (siArenaUsed == siArenaCap) {
-            INode **old = siArenaTypes;
-            siArenaCap = siArenaCap ? siArenaCap * 2 : 64;
-            siArenaTypes = (INode **)memAllocBlk(siArenaCap * sizeof(INode *));
-            if (old)
-                memcpy(siArenaTypes, old, siArenaUsed * sizeof(INode *));
-        }
-        siArenaTypes[siArenaUsed++] = t;
-        if (siArenaClosed)
-            ++shapeArenaLate;
+        siArenaAdd(t);
     }
 }
 
@@ -1973,6 +1993,8 @@ static int siDeathStruct(SiDeathWalk *w, StructNode *st) {
     if (w->n == SiDeathSeenCap)
         return siDeathRun(w, NULL, (INode *)st, DeathVirtual);
     w->seen[w->n++] = (INode *)st;
+    if (w->visit)
+        w->visit((INode *)st, w->ctx);
     INode **nodesp;
     uint32_t cnt;
     // An enum dies as whichever of its variants the value is, each holding its own 'final's
@@ -2070,8 +2092,24 @@ int shapeEachDeath(INode *type, ShapeDeathFn fn, void *ctx) {
     SiDeathWalk w;
     w.fn = fn;
     w.ctx = ctx;
+    w.visit = NULL;
     w.n = 0;
     return siDeathWalkType(&w, type);
+}
+
+static int siDeathNone(ShapeDeath *death, void *ctx) {
+    (void)death;
+    (void)ctx;
+    return 0;
+}
+
+void shapeEachReached(INode *type, void (*visit)(INode *st, void *ctx), void *ctx) {
+    SiDeathWalk w;
+    w.fn = siDeathNone;
+    w.ctx = ctx;
+    w.visit = visit;
+    w.n = 0;
+    siDeathWalkType(&w, type);
 }
 
 static int siDeathAny(ShapeDeath *death, void *ctx) {
@@ -2094,6 +2132,7 @@ int shapeEachHook(INode *reftype, int copy, ShapeDeathFn fn, void *ctx) {
     SiDeathWalk w;
     w.fn = fn;
     w.ctx = ctx;
+    w.visit = NULL;
     w.n = 0;
     INode *region = itypeGetTypeDcl(ref->region);
     if (copy)

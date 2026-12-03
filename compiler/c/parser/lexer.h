@@ -208,7 +208,8 @@ enum TokenTypes {
     CAttrToken,    // '@c': C naming, on a 'mod' line or a 'fn'
     InitPureToken, // '@initpure': after 'fn', a function a module's 'init' may call, 'init' among them
     HeldWritesToken, // '@heldwrites N' after 'fn': what a generated include file records of a body it leaves out (FnDclNode.heldwrites)
-    NoAliasAttrToken, // '@noalias': after 'fn', a function whose returned pointer no other live pointer reaches
+    ArenaHeldToken, // '@arenaheld' after 'struct' or 'enum': a generated include file's record of a type its package allocates into an arena (shapeArenaImport)
+    NoAliasAttrToken,// '@noalias': after 'fn', a function whose returned pointer no other live pointer reaches
     NeedsTrustToken, // '@needstrust': after 'fn', a function its callers must call inside 'trust' (FnDclNode.needstrust)
     IntrinsicAttrToken, // '@intrinsic': after 'fn' in core, a function whose meaning the compiler supplies
     ThreadLocalToken, // '@threadlocal': after a global's let or var, storage each thread has its own copy of

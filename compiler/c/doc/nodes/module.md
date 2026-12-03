@@ -1540,6 +1540,13 @@ record, would read as a package nothing was found in, and is
 (`module_include_record_stale`). Congo's cache key holds the compiler's own
 content, so it never hands a new compiler an old file; a direct `conec` user who
 keeps one meets the error. Change the version with the record's meaning.
+The record is version 2 since row 1166, which added `@arenaheld` after `struct` or `enum` on a type
+the package allocates into an arena (`alloc`, `new a[T]`, `DynArena`) whose death runs code
+(`incSeedArena`; for an `Rc`, instance, array or tuple allocated, the declared structs it reaches,
+`incMarkReached`, a private one written into the file by `incWant`). The importer's parse
+calls `shapeArenaImport`, so the program's arena record holds the type as if the program allocated it
+([flow](../phases/flow.md)). Like `@heldwrites` it is the compiler's own: in source it is
+`ErrorHeldRecord`.
 Tests: `collection_shapekeeping_held_link` (the record the generator writes,
 pinned), `collection_flow_shapekeeping_held_xpkg` (each imported shape refused).
 
