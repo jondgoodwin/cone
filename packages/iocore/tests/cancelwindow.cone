@@ -363,6 +363,28 @@ fn main() i32 {
     out.clear();
   }
 
+  // 3. a read spared by one cancel is reached by a later one, asked before the first was answered
+  {
+    let r1 = recvOn(&pool, b, 64usize);
+    expectUInt(u64.from(begin(&sh, b, r1)), u64.from(issueNot), "3: the first read starts");
+    expectUInt(u64.from(sh.issueWaiting(r1)), u64.from(issuePending), "3: and waits");
+    let epA = askCancel(&sh, b);
+    let r2 = recvOn(&pool, b, 64usize);
+    expectUInt(u64.from(begin(&sh, b, r2)), u64.from(issueNot), "3: a read starts after the first cancel");
+    expectUInt(u64.from(sh.issueWaiting(r2)), u64.from(issuePending), "3: and waits");
+    expectUInt(u64.from(handleCancel(&mut lp, b, epA)), 1u64, "3: the first cancel asks one read");
+    // (the kernel has aborted both; nothing is taken yet) a second cancel, asked now, reaches the later read
+    let epB = askCancel(&sh, b);
+    expectUInt(u64.from(handleCancel(&mut lp, b, epB)), 1u64, "3: the second cancel asks the later read");
+    waitFor(&mut lp, port, &sh, &mut out, 2usize, 3000i64);
+    expectUInt(u64.from(out.len()), 2u64, "3: both ended");
+    expectUInt(u64.from((r1 as &OpCore).status), u64.from(diag.outcomeCancelled), "3: the first Cancelled");
+    expectUInt(u64.from((r2 as &OpCore).status), u64.from(diag.outcomeCancelled), "3: the later Cancelled");
+    let g1 = gone(&pool, r1, 0usize);
+    let g2 = gone(&pool, r2, 0usize);
+    out.clear();
+  }
+
   expectUInt(stats().lent, 0u64, "every buffer back in the pool");
   lp.close(a);
   lp.close(b);

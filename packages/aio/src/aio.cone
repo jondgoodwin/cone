@@ -267,10 +267,17 @@
 // once, or two reads at once on a socket, are all ended. The cancel is a small
 // record of its own queued to the I/O thread (nothing is allocated), which asks
 // iocore's 'cancelHandle'; they may be called from any thread and are
-// idempotent. They reach the operations that have been STARTED (by their
-// 'await') when the cancel reaches the I/O thread: there is nothing yet to end
-// in one that has only been made; a group or a deadline reaches those. With
-// no operation in flight a cancel does nothing.
+// idempotent. They reach the operations that were STARTED (by their 'await')
+// BEFORE the cancel was asked, and none started after it: the cancel is
+// counted when it is asked, each operation notes the count when it starts, and
+// an operation that started after the ask is not ended by it, however late the
+// I/O thread comes to the cancel (a read the caller starts right after
+// cancelRead() is the new read of a new life, not the old one). There is
+// nothing yet to end in an operation that has only been made; a group or a
+// deadline reaches those. With no operation in flight a cancel does nothing.
+// WINDOWS: the kernel aborts every receive (or send) pending on a socket when
+// one is cancelled; the I/O thread starts again, on the same record, each such
+// operation no cancel asked for, so the rule is the same on every system.
 //
 // SOCKET CONTROLS. A connected Socket's half-close, peer address and keepalive,
 // and its abortive close (localAddr, of any socket, is done as these are):
