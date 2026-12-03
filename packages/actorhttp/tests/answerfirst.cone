@@ -5,6 +5,9 @@
 // End); a slow reader of a body of 1,000,000 bytes (held for as long as the handler reads it, past any drain
 // bound); a handler that drops the body (kept under 256 KiB: a second request on the connection is answered;
 // closed over it); and the cause a read's Err names when the peer leaves in the middle of the body.
+// The server is a queue route ('server.nextRequest()'): the handler answers through the reply ('reply.answer'), which
+// the request's body does not wait for, and then reads 'request.body.pieces()'. (A 'handle' that returns its response
+// has nothing left to read the body with, so the queue route is where this behaviour lives.)
 // HTTP/2 and HTTP/3 are covered by reqbody's /answerfirst (this package's and h3driver's).
 mod answerfirst;
 
@@ -19,7 +22,7 @@ import iocore use SocketAddr;
 import http use *;
 import actors;
 import aio use IoLimits;
-import actorhttp use BodyError, Server, ServerConfig, Exchange;
+import actorhttp use BodyError, Server, ServerConfig, HttpRoutes, HttpRequest, HttpReply, HttpResponse;
 
 struct T {
   pub gate: Atomic[u64];
@@ -48,20 +51,19 @@ const modeSlow = 1u32;      // read it slowly
 const modeDrop = 2u32;      // drop it unread
 
 actor Handler {
-  ex: Exchange;
   errText: Sender[String];
   mode: u32;
   idx: u32;
 
-  pub async fn run(self) {
+  pub async fn run(self, var request: HttpRequest, var reply: HttpReply) {
     if idx > 0u32 {
-      ex.text(200u16, "next");
+      reply.answer(HttpResponse.bytes(200u16, String.from("next")));
       return;
     }
-    ex.text(200u16, "ok");
+    reply.answer(HttpResponse.bytes(200u16, String.from("ok")));
     if mode == modeDrop {
       {
-        let body = ex.body();
+        var body = request.body.pieces();
       }
       t.done.add(1u64);
       return;
@@ -71,22 +73,22 @@ actor Handler {
     while t.gate.load() == 0u64 && Instant.now() < limit {
       let s = await aio.sleep(Duration.fromMillis(5i64));
     }
-    let body = ex.body();
+    var body = request.body.pieces();
     var going = true;
     while going {
-      let r = await body.read();
-      match r {
-        case let Ok(o) {
-          match o {
-            case let Some(piece) {t.bytes.add(u64.from(piece.len()));}
-            case is None[String] {t.ends.add(1u64); going = false;}
+      let step = await body.next(None[IoBuf]);
+      match step {
+        case var Some(item) {
+          match item {
+            case var Ok(piece) {t.bytes.add(u64.from(piece.len()));}
+            case let Err(e) {
+              t.errs.add(1u64);
+              errText.send(String() <- e);
+              going = false;
+            }
           }
         }
-        case let Err(e) {
-          t.errs.add(1u64);
-          errText.send(String() <- e);
-          going = false;
-        }
+        case is None {t.ends.add(1u64); going = false;}
       }
       if going && mode == modeSlow {
         let nap = await aio.sleep(Duration.fromMillis(2i64));
@@ -110,9 +112,14 @@ actor Acceptor {
   pub async fn serve(self, errText: Sender[String], mode: u32) {
     var idx = 0u32;
     while true {
-      let n = await server.next();
+      let n = await server.nextRequest();
       match n {
-        case var Ok(ok) {let h = Handler(ok, errText.clone(), mode, idx); h.run(); idx = idx + 1u32;}
+        case var Ok(qr) {
+          let request, reply = qr.(request, reply);
+          let h = Handler(errText.clone(), mode, idx);
+          h.run(request, reply);
+          idx = idx + 1u32;
+        }
         case let Err(e) {break;}
       }
     }
@@ -218,7 +225,7 @@ fn scenario(label: &str, mode: u32, prefix: usize, total: usize, second: bool, l
   otx, orx = Channel[String].make();
   printStr(label);
   printStr("\n");
-  var cfg = ServerConfig.make().streamBodies();
+  var cfg = ServerConfig.make().routes(HttpRoutes.make().queue("", "/"));
   cfg.maxBody = 65536usize;
   let a = Acceptor(Server.none());
   a.open(cfg, ptx.clone());
@@ -227,6 +234,7 @@ fn scenario(label: &str, mode: u32, prefix: usize, total: usize, second: bool, l
   let r = Raw();
   r.run(port, prefix, total, second, leave, otx.clone());
   let reply = orx.recv() || String();
+  printStr(reply.view()); printStr("<<DBG\n");
   printStr("  response to the client: ");
   printStr(if reply.view().startsWith("HTTP/1.1 200") {"200"} else {"other"});
   printStr("\n");

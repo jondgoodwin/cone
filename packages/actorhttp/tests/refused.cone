@@ -36,14 +36,15 @@ import thread;
 import iobuf use *;
 import bufpool;
 import sync use Channel, Sender, Receiver;
-import collections use List, String;
+import collections use List, String, AnyError;
 import time use Instant, Duration;
 import testing use *;
 import iocore use SocketAddr;
 import http use *;
 import httpclient use Response, Request;
 import actors;
-import actorhttp use HttpClient, Server, ServerConfig, Exchange, FetchError;
+import actorhttp use HttpClient, Server, ServerConfig, FetchError, HttpRoutes, HttpRequest, HttpReply, HttpResponse;
+import stages use PieceItem;
 import aio;
 
 let go: Atomic[u64];
@@ -106,36 +107,45 @@ fn settledLent() u64 {
   n
 }
 
-// Answers one request; the paths that wait do so until main has taken the pool
+// The streamed response's generator tells main how its piece fared: 10 when it is walked (the head has gone), then 1 when
+// the connection has taken the piece and asked for more, or 0 when the generator is dropped instead (the connection's
+// write of it was refused and the response ended). The old Exchange's 'ex.write' answered Err; the generator's end is
+// how the handler's side of the new API sees the same thing
+struct Told is Move {
+  report: Sender[u64];
+  ok: bool;
+  fn final(self: &uni) {if !self.ok {self.report.send(0u64);}}
+}
+
+// One piece of 100,000 bytes, made before the pool is taken (a plain IoBuf is not refused, so it must exist first),
+// handed over once main has taken the pool
+async fn pump(var told: Told) yields fn(back: Option[IoBuf]) PieceItem {
+  let text = bigText(100000usize);
+  var piece = IoBuf(text.len());
+  _ = piece.append(text.view());
+  told.report.send(10u64);
+  while go.load() == 0u64 {
+    let s = await aio.sleep(Duration.fromMillis(10i64));
+  }
+  yield Ok[IoBuf, AnyError](piece);
+  told.ok = true;
+  told.report.send(1u64);
+}
+
+// Answers one request; the path that waits does so until main has taken the pool. (The old '/drop' path, a handler let
+// go with no answer, was never asked by main and went with the Exchange.)
 actor Handler {
-  ex: Exchange;
   report: Sender[u64];
 
-  pub async fn run(self) {
-    let path = String.from(ex.request.path());
+  pub async fn run(self, var request: HttpRequest, var reply: HttpReply) {
+    let path = String.from(request.path());
     let p = path.view();
     if p == "/hello" {
-      ex.text(200u16, "hello");
+      reply.answer(HttpResponse.bytes(200u16, String.from("hello")));
     } else if p == "/pump" {
-      ex.start(ResponseHead.make(200u16), BodyLength.unsized());
-      report.send(10u64);
-      while go.load() == 0u64 {
-        let s = await aio.sleep(Duration.fromMillis(10i64));
-      }
-      let w = await ex.write(bigText(100000usize));
-      match w {
-        case let Ok(n) {report.send(1u64);}
-        case let Err(e) {report.send(0u64);}
-      }
-    } else if p == "/drop" {
-      // Dropped with no answer once the pool is taken: the server answers 500
-      // itself, with a text (answerText)
-      report.send(10u64);
-      while go.load() == 0u64 {
-        let s = await aio.sleep(Duration.fromMillis(10i64));
-      }
+      reply.answer(HttpResponse.stream(ResponseHead.make(200u16), Uni(pump(Told(report.clone(), false)))));
     } else {
-      ex.text(200u16, "got");
+      reply.answer(HttpResponse.bytes(200u16, String.from("got")));
     }
   }
 }
@@ -156,11 +166,12 @@ actor Acceptor {
 
   pub async fn serve(self) {
     while true {
-      let n = await server.next();
+      let n = await server.nextRequest();
       match n {
-        case var Ok(ok) {
-          let h = Handler(ok, report.clone());
-          h.run();
+        case var Ok(qr) {
+          let request, reply = qr.(request, reply);
+          let h = Handler(report.clone());
+          h.run(request, reply);
         }
         case let Err(e) {break;}
       }
@@ -232,7 +243,7 @@ fn main() i32 {
   otx, orx = Channel[String].make();
 
   let acceptor = Acceptor(Server.none(), rtx.clone());
-  acceptor.open(ServerConfig.make(), ptx.clone());
+  acceptor.open(ServerConfig.make().routes(HttpRoutes.make().queue("", "/")), ptx.clone());
   let port = prx.recv() || 0u16;
   require(port != 0u16, "the server listens");
   acceptor.serve();
