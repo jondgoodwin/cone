@@ -2308,7 +2308,8 @@ pub actor ClientConnActor is BodyHolder {
   writing: bool;
   calling: bool;            // the layer's pool job is out
   closeStarted: bool;
-  atOnce: bool;             // closed to make room: no half-close and no linger, the socket dropped once what is to be written is
+  readCancelled: bool;      // 'closing' asked the parked read to end (cancelReads): see closeOut
+  atOnce: bool;            // closed to make room: no half-close and no linger, the socket dropped once what is to be written is
   writeBy: Instant;
   guard: ClientGuard;
   pipe: Option[TestPipe];   // the test seam's in-memory wire, in place of the socket
@@ -2322,7 +2323,7 @@ pub actor ClientConnActor is BodyHolder {
       cc: httpconn.ClientConn.make(args.conn, None[Uni[httpconn.Layer]], now),
       ex: ClientExchanges[httpconn.ClientConn].make(client, pc, gen, args.maxBody, false, group), sock: aio.Socket.none(),
       tm: actors.Timer.make(), connected: false, reading: false, writing: false, calling: false, closeStarted: false,
-      atOnce: false, writeBy: now, guard: ClientGuard(true), pipe: pipe, announce: announce, poked: false);
+      readCancelled: false, atOnce: false, writeBy: now, guard: ClientGuard(true), pipe: pipe, announce: announce, poked: false);
     selfactor.begin();
   }
 
@@ -2722,7 +2723,7 @@ pub actor ClientConnActor is BodyHolder {
     }
     if isDone && !writing && !ex.closing {
       ex.closing = true;
-      if reading {self.cancelReads();}
+      if reading {readCancelled = true; self.cancelReads();}
     }
     if ex.closing && !reading && !closeStarted {
       closeStarted = true;
@@ -2741,6 +2742,8 @@ pub actor ClientConnActor is BodyHolder {
       else {self.finishEnd(true, httpclient.Failure.none(), false); return;}
     }
     let lim = IoLimits(Some[CancelGroup](group), until);
+    var retry = readCancelled;
+    #if #defined("MUT_NO_STRAY_RETRY") {retry = false;}
     while !group.isCancelled() {
       let r = await sock.readIn(buf, lim);
       match r {
@@ -2749,7 +2752,18 @@ pub actor ClientConnActor is BodyHolder {
           b.clear();
           buf = b;
         }
-        case let Err(e) {break;}
+        case let Err(e) {
+          // the cancel that ended the parked read can reach aio's I/O thread after this read has started, and end it
+          // too: read on, once (the routed server's closeOut)
+          if retry && e.isCancelled() && !group.isCancelled() {
+            retry = false;
+            match IoBuf.tryMake(4096usize) {
+              case let Some(b) {buf = b; continue;}
+              else {}
+            }
+          }
+          break;
+        }
       }
     }
     self.finishEnd(true, httpclient.Failure.none(), false);
