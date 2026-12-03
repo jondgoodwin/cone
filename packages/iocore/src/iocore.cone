@@ -846,6 +846,9 @@ fn @initpure init() {
   stripeNext = Atomic[u32].of(0u32);
   takeDownHoldMs = Atomic[u32].of(0u32);
   takeDownsHeld = Atomic[u32].of(0u32);
+  dbgWait = Atomic[usize].of(0usize);
+  dbgLastPost = Atomic[usize].of(0usize);
+  dbgMis = Atomic[u64].of(0u64);
   // Winsock started, and the blocking pool's default lanes made, before any
   // thread of the program can reach them
   let ws = startWinsock();
@@ -1382,6 +1385,23 @@ pub struct Completion {
 // it, so a waker never posts to a closed handle's number. It declares
 // Sendable, a promise taken on trust: the port's handle is safe to use from
 // any thread, which is what a port is for
+let dbgWait: Atomic[usize];
+let dbgLastPost: Atomic[usize];
+let dbgMis: Atomic[u64];
+// DEBUG (row 1190): look in the last-made loop's port without waiting: its handle, the last wake post's handle,
+// the posts whose handle was not the port's, whether the look took a packet (1 if so), and that packet's key
+pub fn dbgProbe() u64, u64, u64, u64, u64 {
+  #if #os == .windows {
+    let w = dbgWait.load();
+    var buf = OverlappedEntry(0usize, null, 0usize, 0u32);
+    var got = 0u32;
+    let ok = GetQueuedCompletionStatusEx(w, &mut buf as *OverlappedEntry, 1u32, &mut got, 0u32, 0i32);
+    return u64.from(w), u64.from(dbgLastPost.load()), dbgMis.load(), if ok != 0i32 && got != 0u32 {1u64} else {0u64}, u64.from(buf.key);
+  } #else {
+    0u64, 0u64, 0u64, 0u64, 0u64
+  }
+}
+
 struct Port is Sendable {
   handle: usize;           // Windows: the completion port. Linux: the eventfd that wakes the loop
   closed: Atomic[bool];    // its loop has gone: nobody will take what is posted
@@ -1489,6 +1509,8 @@ struct Port is Sendable {
         // happens when the port cannot take a packet at all
         if wakes.swap(1u32) != 0u32 {return true;}
         posts.addOrdered(1u64, MemOrder.Relaxed);
+        dbgLastPost.store(handle);
+        if dbgWait.load() != handle {dbgMis.addOrdered(1u64, MemOrder.Relaxed);}
         if PostQueuedCompletionStatus(handle, 0u32, key, ov) != 0i32 {return true;}
         wakes.store(0u32);
         return false;
