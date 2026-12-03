@@ -24,6 +24,7 @@
 mod waitchild;
 
 import testing use *;
+import thread;
 import collections use List;
 import time use Instant, Duration;
 import iobuf use *;
@@ -343,6 +344,29 @@ fn main() i32 {
         }
         lp.close(h);
         f = f + 1usize;
+      }
+    }
+    // 10. A cancel in the same batch as the child's exit: the Request's cancel
+    // packet is on the port ahead of the exit's packet, and the loop is not
+    // polling, so one poll takes both. The cancel runs first; the exit's
+    // completion is already off the port, so the wait is answered once, by it
+    {
+      var b = 0usize;
+      while b < 5usize {
+        raw = startChild(0u32, 30u32);
+        h = adopt(&mut lp, raw);
+        let btok = 7000u64 + u64.from(b);
+        let bid = lp.submit(Op.WaitChild(h), Target.Here(btok));
+        var rq = lp.request(bid);
+        rq.cancel();
+        kill(raw);
+        thread.sleep(Duration.fromMillis(300i64));
+        let g = await1(&mut lp, &mut late, btok, 20i64);
+        expect(g.status == diag.outcomeDone || g.status == diag.outcomeCancelled, "10: the wait is answered");
+        expect(quiet(&mut lp, &mut late, btok, 50i64), "10: ...once, not again by the exit's completion");
+        lp.close(h);
+        rq.detach();
+        b = b + 1usize;
       }
     }
     expectUInt(u64.from(answers), 150u64, "9: every wait answered once, Done or cut");

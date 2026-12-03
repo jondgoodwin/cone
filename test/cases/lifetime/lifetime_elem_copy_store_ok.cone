@@ -1,0 +1,65 @@
+// Row 1149: a borrow read out of a list's element ('a[0usize]', a '&'b i64') and pushed onto
+// another list of '&'b i64 is a copy of a borrow whose referent lives for 'b, held by the list
+// but not owned by it. Storing it needs 'b >= 'b only: nothing the push stores points into the
+// list that was read. It is accepted, as a bare element, through a struct field holding the
+// list, through a '&mut' source, through a reference taken and read ('*r'), and with the two
+// lifetimes ordered by a 'where' clause. (Row 1153's element rule made the read carry only the
+// list's near loan, which the store does not take.)
+//
+// Verdict: accept; prints 5 seven times (v8, w2, w3, w4, cp3, cp4, h5), then 10 (5 + 5).
+// Basis: the lifetime invariant, the caller checked against the callee's signature
+// (doc\design\references-and-regions.md, "Lifetimes: one invariant, checked from both sides of a
+// call"): the store is checked against the lifetime the value is held for.
+// Master d403c2878 (with row 1153 merged): accepted. Row 1149 was opened for the refusal before it.
+
+mod lifetime_elem_copy_store_ok;
+
+import stdio use *;
+import collections use *;
+
+struct Bag['a] { pub items: List[&'a i64]; }
+struct H['h] { pub r: &'h i64; }
+
+fn v8(a: &List[&'b i64], b: &mut List[&'b i64]) { b.push(a[0usize]); }
+fn w2(a: &List[&'b i64], b: &mut List[&'c i64]) where 'b >= 'c { b.push(a[0usize]); }
+fn w3(a: &mut List[&'b i64], b: &mut List[&'b i64]) { b.push(a[0usize]); }
+fn w4(a: &List[&'b i64], b: &mut List[&'b i64]) { let r = &a[0usize]; b.push(*r); }
+fn cp3(a: &Bag['b], b: &mut Bag['c]) where 'b >= 'c { let e = a.items[0usize]; b.items.push(e); }
+fn cp4(a: &Bag['b], b: &mut Bag['b]) { let e = a.items[0usize]; b.items.push(e); }
+fn h5(a: &List[H['b]], b: &mut List[&'b i64]) { b.push(a[0usize].r); }
+
+fn show(n: i64) { printInt(n); printStr("\n"); }
+
+fn main() {
+  let x = 5i64;
+  var s1 = List[&i64]();
+  s1.push(&x);
+  var s2 = List[&i64]();
+  s2.push(&x);
+  var d = List[&i64]();
+  v8(&s1, &mut d);
+  show(**d[0usize]);
+  var d2 = List[&i64]();
+  w2(&s1, &mut d2);
+  show(**d2[0usize]);
+  var d3 = List[&i64]();
+  w3(&mut s2, &mut d3);
+  show(**d3[0usize]);
+  var d4 = List[&i64]();
+  w4(&s1, &mut d4);
+  show(**d4[0usize]);
+  var bag = Bag(List[&i64]());
+  bag.items.push(&x);
+  var b3 = Bag(List[&i64]());
+  cp3(&bag, &mut b3);
+  show(**b3.items[0usize]);
+  var b4 = Bag(List[&i64]());
+  cp4(&bag, &mut b4);
+  show(**b4.items[0usize]);
+  var hs = List[H]();
+  hs.push(H(&x));
+  var d5 = List[&i64]();
+  h5(&hs, &mut d5);
+  show(**d5[0usize]);
+  show(**d[0usize] + **d5[0usize]);
+}
