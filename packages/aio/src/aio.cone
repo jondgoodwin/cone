@@ -267,10 +267,17 @@
 // once, or two reads at once on a socket, are all ended. The cancel is a small
 // record of its own queued to the I/O thread (nothing is allocated), which asks
 // iocore's 'cancelHandle'; they may be called from any thread and are
-// idempotent. They reach the operations that have been STARTED (by their
-// 'await') when the cancel reaches the I/O thread: there is nothing yet to end
-// in one that has only been made; a group or a deadline reaches those. With
-// no operation in flight a cancel does nothing.
+// idempotent. They reach the operations that were STARTED (by their 'await')
+// BEFORE the cancel was asked, and none started after it: the cancel is
+// counted when it is asked, each operation notes the count when it starts, and
+// an operation that started after the ask is not ended by it, however late the
+// I/O thread comes to the cancel (a read the caller starts right after
+// cancelRead() is the new read of a new life, not the old one). There is
+// nothing yet to end in an operation that has only been made; a group or a
+// deadline reaches those. With no operation in flight a cancel does nothing.
+// WINDOWS: the kernel aborts every receive (or send) pending on a socket when
+// one is cancelled; the I/O thread starts again, on the same record, each such
+// operation no cancel asked for, so the rule is the same on every system.
 //
 // SOCKET CONTROLS. A connected Socket's half-close, peer address and keepalive,
 // and its abortive close (localAddr, of any socket, is done as these are):
@@ -837,7 +844,9 @@ struct Ask is Sendable {
   stage: u32;                   // a read with no buffer: stageReady ...; a sleep: sleepAt or sleepAfter
   ours: bool;                   // a read with no buffer: its deadline now is the quiet time's, tighter than the caller's
   write: bool;                  // a cancel's direction
-  port: bool;                   // a read with no buffer waiting for room: its socket is worker-side (ROOM)
+  bounded: bool;                // a cancel counted on its entry when it was asked: 'epoch' is its count (THE CANCEL EPOCH, iocore)
+  epoch: u32;
+  port: bool;                  // a read with no buffer waiting for room: its socket is worker-side (ROOM)
   udp: bool;                    // a datagram operation counted as waiting on the worker port (UDP ON THE WORKER PORT): its answer uncounts it
   since: i64;                  // a read with no buffer: when its stage was started (the steady clock)
   arg: u64;                     // a read with no buffer: the room of the buffer it takes; a relative sleep's nanoseconds
@@ -920,7 +929,7 @@ fn setBatch(p: *OpCore, batch: Uni[DatagramBatch]) {
 // handle), what it is doing and the kind of iocore operation, limited by lim:
 // any thread
 fn takeRec(what: u32, kind: u32, h: Handle, lim: IoLimits) *OpRec[Ask] {
-  let p = thePool().take(Ask(actors.Reply(), what, 0u32, false, false, false, false, 0i64, 0u64, forever(), None));
+  let p = thePool().take(Ask(actors.Reply(), what, 0u32, false, false, false, 0u32, false, false, 0i64, 0u64, forever(), None));
   let c = &mut (*p).core;
   c.kind = kind;
   c.handle = h;
@@ -997,6 +1006,9 @@ fn startRec(ctx: *u8, rp: actors.Reply) {
     let dgram = w == opRecvFrom || w == opSendTo || w == opRecvMany;
     let held = if dgram {sh.lockShared(h)} else {sh.lock(h)};
     if held {
+      // The operation starts now: it takes the entry's count of cancels, so a cancel asked after this is
+      // its to end, and one asked before is not (THE CANCEL EPOCH, iocore)
+      sh.noteStart(ctx as *OpCore);
       let got = sh.issue(ctx as *OpCore);
       if got == issueDone {
         if dgram {sh.unlockShared(h);} else {sh.unlock(h);}
@@ -1237,6 +1249,14 @@ fn startedHere(rp: *OpRec[Ask], c: *HereCounts) {
 fn readAnyHere(rp: *OpRec[Ask], c: *HereCounts) bool {
   let core = rp as *OpCore;
   let r = core as &mut OpCore;
+  // The read starts now (THE CANCEL EPOCH): its own start, whichever way it goes, not the second stage's
+  {
+    let sh0 = sharedNow();
+    if sh0.lock(r.handle) {
+      sh0.noteStart(core);
+      sh0.unlock(r.handle);
+    }
+  }
   #if #os != .windows {
     let b = IoBuf.tryMake(usize.from((*rp).ask.arg));
     if b is Some {
@@ -3293,7 +3313,9 @@ fn startOne(lp: &mut Loop, p: *OpCore) {
   let rp = p as *OpRec[Ask];
   let w = (*rp).ask.what;
   if w == opCancel {
-    var n = lp.cancelHandle((*p).handle, (*rp).ask.write);
+    // A cancel counted when it was asked reaches the operations started before then (THE CANCEL EPOCH, iocore)
+    var n = if (*rp).ask.bounded {lp.cancelHandleUpTo((*p).handle, (*rp).ask.write, (*rp).ask.epoch)}
+        else {lp.cancelHandle((*p).handle, (*rp).ask.write)};
     if !(*rp).ask.write {
       n = n + roomEndHandle((*p).handle);
     }
@@ -4214,6 +4236,12 @@ fn cancelSide(h: Handle, write: bool) {
   (*p).ask.write = write;
   let sh = sharedNow();
   let held = sh.lock(h);
+  // The cancel is counted on the entry NOW, under its lock, as asked: it reaches the operations started
+  // before this point and none started after it, however late the I/O thread handles it (THE CANCEL EPOCH)
+  if held {
+    (*p).ask.epoch = sh.askCancelEpoch(h, write);
+    (*p).ask.bounded = true;
+  }
   enqueueRec(p as *OpCore);
   if held {
     sh.unlock(h);
