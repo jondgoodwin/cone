@@ -115,6 +115,17 @@
 // cancelled or passes its deadline closes its socket and retires the handle; one that succeeds names
 // it in 'newHandle'. A waiting accept or connect is ended as any waiting record is ('endWaiting').
 //
+// FILES ON THE WORKER PORT. Windows only. A file the Loop made with 'onWorkers' and a worker port
+// (lp.openFile) is worker-side (kind hFile, 'worker' 1) and joined to the worker port ('joinPort') with its
+// completions NOT skipping the port on success: every ReadAt and WriteAt posts a packet, so a record is
+// answered only when its completion is taken ('udpCompleted'; 'finishCompleted' grows a read's buffer, and
+// the end of the file answers Done 0), never at its start, whatever the call returned but a refusal. Like a
+// stream's, an operation is started by 'issueWaiting' alone, under the entry's exclusive lock, and listed
+// (reads in rwait, writes in swait) before its completion can be taken. The Loop refuses one on such a file.
+// The file's close is the closing thread's, by its kind (CloseHandle: 'closeHeld'), a cancel the entry's
+// ('askWaiting'); a file the Loop made (ownLoop) is refused by 'closeSocket', 'unpublish' and 'retire'
+// until the Loop lets it go (lp.release), as a socket is. Linux: unchanged, a file is the pool's.
+//
 // CONTROLS. A connected socket's half-close, peer address and keepalive, and a
 // socket's own address, are each one system call on its OS handle, which the
 // entry holds. With h's entry locked ('sh.lock(h)', exclusive) a thread other
@@ -457,7 +468,8 @@ pub struct Shared is Move, Sendable {
   // worker-side: Linux, added to the epoll instance, edge-triggered for
   // reading and writing, its datum h's index and generation; Windows,
   // associated with the completion port, its completions skipping the port on
-  // success (a socket that cannot skip is not joined). 0; or the system's
+  // success (a socket that cannot skip is not joined); a file is joined with its completions
+  // NOT skipping the port (FILES ON THE WORKER PORT). 0; or the system's
   // error number, nothing joined; noSuchHandle() for a handle not published,
   // or closing. Takes the entry exclusive
   pub fn joinPort(self: &, h: Handle, port: usize) u32 {
@@ -466,7 +478,11 @@ pub struct Shared is Move, Sendable {
     var code = noSuchHandle();
     if (*e).closing == 0u8 {
       #if #os == .windows {
-        if !skipOnSuccess((*e).raw) {
+        if (*e).kind == hFile {
+          // FILES ON THE WORKER PORT: a file's completions do not skip the port on success (every operation
+          // posts a packet, so it is answered only when that completion is taken); 'skip' stays 0
+          if CreateIoCompletionPort((*e).raw, port, keyUdp, 0u32) == 0usize {code = GetLastError();} else {code = 0u32;}
+        } else if !skipOnSuccess((*e).raw) {
           code = errorInvalidParameter;
         } else if CreateIoCompletionPort((*e).raw, port, keyUdp, 0u32) == 0usize {
           code = GetLastError();
@@ -506,11 +522,13 @@ pub struct Shared is Move, Sendable {
   // last completion the kernel holds for it is taken
   fn closeHeld(self: &, e: *SEntry, h: Handle, abort: bool, out: &mut List[*OpCore]) {
     let raw = (*e).raw;
-    let stream = (*e).kind == hSocket;
+    let kind = (*e).kind;
+    let stream = kind == hSocket;
     self.unpublish(h, out);
     self.unwatch(raw);
     #if #os == .windows {CancelIoEx(raw, null);}
-    if abort && stream {resetSocket(raw);} else {closeRaw(hSocket, raw);}
+    // Closed by its kind: a file is closed with CloseHandle, never closesocket (FILES ON THE WORKER PORT)
+    if abort && stream {resetSocket(raw);} else {closeRaw(kind, raw);}
     self.retireIndex(h);
   }
 
@@ -1123,19 +1141,24 @@ pub struct Shared is Move, Sendable {
     // waiting on its socket
     let acc = hk == hListener && k == diag.kindAccept && (*e).worker != 0u8;
     let conn = hk == hSocket && k == diag.kindConnect && mode == tryRetry;
-    if !tcp && !udp && !acc && !conn {return issueNot;}
+    // FILES ON THE WORKER PORT: a read or write on a worker-side file (Windows alone: a file is worker-side
+    // nowhere else)
+    let file = hk == hFile && (k == diag.kindReadAt || k == diag.kindWriteAt) && (*e).worker != 0u8;
+    if !tcp && !udp && !acc && !conn && !file {return issueNot;}
     // An empty gather is the Loop's (its zero-length send answers Done(0)); on a worker-side
     // socket issueWaiting answers it
     if k == diag.kindSend && r.isGather() && r.gatherSegments() == 0usize {return issueNot;}
-    if (k == diag.kindRecv || k == diag.kindRecvFrom || k == diag.kindRecvMany) && r.bufRoom() == 0usize {return issueNot;}
-    #if #os == .windows { if (*e).skip == 0u8 {return issueNot;} }
+    if (k == diag.kindRecv || k == diag.kindRecvFrom || k == diag.kindRecvMany || k == diag.kindReadAt)
+        && r.bufRoom() == 0usize {return issueNot;}
+    #if #os == .windows { if (*e).skip == 0u8 && !file {return issueNot;} }
     // TCP ON THE WORKER PORT: a receive or send on a worker-side stream waits behind the ones already
     // waiting on it (a read must not take bytes ahead of an earlier read, nor a send write between an
     // earlier send's): every mode but the edge's own retry of the head. On Windows its kernel operation
     // may go pending, which must be listed with no gap in which its completion could come first, so it
     // is started under the exclusive lock by issueWaiting alone (tryWaiting)
     let tcpWorker = tcp && (*e).worker != 0u8;
-    if tcpWorker || acc {
+    // A file's operation is started the same way: under the exclusive lock, by issueWaiting alone
+    if tcpWorker || acc || file {
       // (Windows: the kernel orders overlapped operations on a socket as they were started, and every
       // one listed there is the kernel's, so none waits unstarted behind another)
       #if #os == .windows {
@@ -1210,7 +1233,9 @@ pub struct Shared is Move, Sendable {
     let dgram = k == diag.kindRecvFrom || k == diag.kindRecvMany || k == diag.kindSendTo;
     let stream = k == diag.kindRecv || k == diag.kindRecvReady || k == diag.kindSend;
     let accept = k == diag.kindAccept;
-    if !dgram && !stream && !accept {return issueNot;}
+    // FILES ON THE WORKER PORT: a read or write at an offset, on a file entry
+    let file = k == diag.kindReadAt || k == diag.kindWriteAt;
+    if !dgram && !stream && !accept && !file {return issueNot;}
     let h = r.handle;
     let now = Instant.now();
     if !self.lock(h) {
@@ -1218,7 +1243,8 @@ pub struct Shared is Move, Sendable {
       return answeredHere(p, diag.outcomeFailed, 0usize, noSuchHandle());
     }
     let e = self.entry(h.index);
-    if (*e).worker == 0u8 || (*e).kind != (if dgram {hDatagram} else if accept {hListener} else {hSocket}) {
+    if (*e).worker == 0u8
+        || (*e).kind != (if dgram {hDatagram} else if accept {hListener} else if file {hFile} else {hSocket}) {
       self.unlock(h);
       return issueNot;
     }
@@ -1227,7 +1253,8 @@ pub struct Shared is Move, Sendable {
     if (*e).closing != 0u8 {
       stampIssued(p, now);
       got = answeredHere(p, diag.outcomeFailed, 0usize, noSuchHandle());
-    } else if (k == diag.kindRecv || k == diag.kindRecvFrom || k == diag.kindRecvMany) && r.bufRoom() == 0usize {
+    } else if (k == diag.kindRecv || k == diag.kindRecvFrom || k == diag.kindRecvMany || k == diag.kindReadAt)
+        && r.bufRoom() == 0usize {
       stampIssued(p, now);
       got = answeredHere(p, diag.outcomeFailed, 0usize, noRoom());
     } else if k == diag.kindSend && r.isGather() && r.gatherSegments() == 0usize {
@@ -1435,10 +1462,10 @@ pub struct Shared is Move, Sendable {
       r.bufGrow(n);
       answeredHere(p, diag.outcomeFailed, 0usize, errorMsgSize);
     } else if status == statusSuccess {
-      if r.kind == diag.kindRecvFrom || r.kind == diag.kindRecv {r.bufGrow(n);}
+      if r.kind == diag.kindRecvFrom || r.kind == diag.kindRecv || r.kind == diag.kindReadAt {r.bufGrow(n);}
       answeredHere(p, diag.outcomeDone, n, 0u32);
-    } else if status == statusEndOfFile && (r.kind == diag.kindRecv || r.kind == diag.kindRecvReady) {
-      // The end of the stream, as the Loop's finish answers it
+    } else if status == statusEndOfFile && (r.kind == diag.kindRecv || r.kind == diag.kindRecvReady || r.kind == diag.kindReadAt) {
+      // The end of the stream (or the file), as the Loop's finish answers it
       answeredHere(p, diag.outcomeDone, 0usize, 0u32);
     } else if status == statusCancelled {
       answeredHere(p, if r.asked == askedDeadline {diag.outcomeTimedOut} else {diag.outcomeCancelled}, 0usize, 0u32);
@@ -1531,7 +1558,8 @@ fn swapState(r: &mut OpCore, from: u32, to: u32) bool {
 fn listWait(e: *SEntry, p: *OpCore) {
   let r = p as &mut OpCore;
   // An accept waits with the reads, a connect with the writes
-  let reads = r.kind != diag.kindSendTo && r.kind != diag.kindSend && r.kind != diag.kindConnect;
+  let reads = r.kind != diag.kindSendTo && r.kind != diag.kindSend && r.kind != diag.kindConnect
+      && r.kind != diag.kindWriteAt;
   r.side = if reads {onReads} else {onWrites};
   r.hnext = null;
   let first = if reads {(*e).rwait} else {(*e).swait};
@@ -1759,6 +1787,7 @@ fn answeredHere(p: *OpCore, status: u32, n: usize, code: u32) u32 {
 #if #os == .windows {
 fn winIssue(p: *OpCore, raw: usize, now: Instant, worker: bool, started: bool) u32 {
   let r = p as &mut OpCore;
+  if r.kind == diag.kindReadAt || r.kind == diag.kindWriteAt {return winIssueFile(p, raw, now);}
   if r.kind == diag.kindSend && r.isGather() {return winIssueGather(p, raw, now, worker);}
   var data = null as *u8;
   var len = 0usize;
@@ -1832,6 +1861,45 @@ fn winIssue(p: *OpCore, raw: usize, now: Instant, worker: bool, started: bool) u
     return answeredHere(p, diag.outcomeDone, 1usize, 0u32);
   }
   answeredHere(p, diag.outcomeFailed, 0usize, code)
+}
+}
+
+// Windows: a read or write at an offset on the worker-side file raw (FILES ON THE WORKER PORT), whose completions
+// do not skip the port on success: whatever the kernel call returns but a refusal, a packet for this record
+// WILL come to the worker port, so the record is the table's (issuePending) and answered only when that
+// completion is taken ('udpCompleted'). The call's refusals (no room, a length too long, the end of the file at
+// once) are answered here, no packet either, as the Loop's start answers them
+#if #os == .windows {
+fn winIssueFile(p: *OpCore, raw: usize, now: Instant) u32 {
+  let r = p as &mut OpCore;
+  let write = r.kind == diag.kindWriteAt;
+  stampIssued(p, now);
+  r.raw = raw;
+  r.link = linkNone;
+  // After the stamp, which clears the OVERLAPPED: the offset is the file position the kernel reads
+  r.ov.offset = u32.from(r.at & 0xFFFFFFFFu64);
+  r.ov.offsetHigh = u32.from(r.at >> 32u64);
+  var ok = 0i32;
+  if write {
+    let len = r.bufLen();
+    if len > 0xFFFFFFFFusize {return answeredHere(p, diag.outcomeFailed, 0usize, errorInvalidParameter);}
+    ok = WriteFile(raw, r.bufBase(), u32.from(len), null, p as *u8);
+  } else {
+    let room = r.bufRoom();
+    if room == 0usize {return answeredHere(p, diag.outcomeFailed, 0usize, errorInsufficientBuffer);}
+    let want = if room > 0xFFFFFFFFusize {0xFFFFFFFFu32} else {u32.from(room)};
+    ok = ReadFile(raw, r.bufBase() + r.bufLen(), want, null, p as *u8);
+  }
+  if ok == 0i32 {
+    let code = GetLastError();
+    // Pending: nothing of the record is touched here after (its completion may be taken at once)
+    if code == errorIoPending {return issuePending;}
+    r.dequeued = Instant.now();
+    if code == errorHandleEof {return answeredHere(p, diag.outcomeDone, 0usize, 0u32);}
+    return answeredHere(p, diag.outcomeFailed, 0usize, code);
+  }
+  // Done at once, and its packet still comes (the port is not skipped on success): the completion answers it
+  issuePending
 }
 }
 
