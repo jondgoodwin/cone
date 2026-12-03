@@ -820,8 +820,7 @@ pub const defaultMaxBody = 16777216usize;
 // last handle's going ends the client
 pub struct HttpClient is Move {
   id: u64;
-  ca: Option[ClientActor];   // the client actor that runs the fetches that need no service (clientactor.cone)
-  lazy: Arc[Mutex, LazyRec]; // the service's record of this client, made when a call first needs the service (LazyRec)
+  ca: Option[ClientActor];   // the client actor that runs the fetches (clientactor.cone)
 
   // A client with httpclient's defaults, whose bodies are read up to defaultMaxBody
   pub fn standard() HttpClient {HttpClient.make(httpclient.Config.make(), defaultMaxBody)}
@@ -832,7 +831,7 @@ pub struct HttpClient is Move {
     let id = newId();
     let parts = httpclient.partsOf(&cfg);
     let ca = ClientActor(parts, maxBody, TestTargets.none());
-    HttpClient(id, Some[ClientActor](ca), lazyRec(cfg, maxBody))
+    HttpClient(id, Some[ClientActor](ca))
   }
 
   // A client for tests (testseam.cone): the same, but the origins 'targets' names go where it says (an address, a pipe, a
@@ -842,22 +841,21 @@ pub struct HttpClient is Move {
     let parts = httpclient.partsOf(&cfg);
     if parts.http3 {panic("actorhttp: a test client has no HTTP/3");}
     let ca = ClientActor(parts, maxBody, targets);
-    HttpClient(id, Some[ClientActor](ca), lazyRec(cfg, maxBody))
+    HttpClient(id, Some[ClientActor](ca))
   }
 
   // An HttpClient naming nothing, which ends nothing
-  pub fn none() HttpClient {HttpClient(0u64, None[ClientActor], lazyRec(httpclient.Config.make(), 0usize))}
+  pub fn none() HttpClient {HttpClient(0u64, None[ClientActor])}
 
   pub fn isNone(self: &) bool {id == 0u64}
 
   // Another handle to the same client, its pools and its limits
   pub fn clone(self: &) HttpClient {
-    if id != 0u64 {lazyRef(&lazy, id, true);}
     match &ca {
       case let &Some(a) {a.addRef();}
       else {}
     }
-    HttpClient(id, ca, lazy)
+    HttpClient(id, ca)
   }
 
   // A GET of a URL written as text, answered with the whole response
@@ -1007,45 +1005,11 @@ pub struct HttpClient is Move {
   }
 
   fn final(self: &uni) {
-    if id != 0u64 {lazyRef(&lazy, id, false);}
     match &ca {
       case let &Some(a) {a.dropRef();}
       else {}
     }
   }
-}
-
-// What the handles of one client share: what the service's record of it would be made from. No call of a client's
-// makes the record now (its fetches all go to the client actor), so none makes the service. 'handles' counts the
-// handles now, so a record made late starts with the right count; once 'made', each clone or drop posts its RefJob. The
-// lock is held across each post, so the jobs reach the service in the order the handles changed
-struct LazyRec {
-  cfg: Option[httpclient.Config];   // taken by the job that makes the record
-  maxBody: usize;
-  handles: u32;
-  made: bool;
-}
-
-fn lazyRec(cfg: httpclient.Config, maxBody: usize) Arc[Mutex, LazyRec] {
-  Arc[Mutex, LazyRec](LazyRec(Some[httpclient.Config](cfg), maxBody, 1u32, false))
-}
-
-// The service's record of client id made now if it is not: posted before the job the caller queues next
-fn needRec(lz: &Arc[Mutex, LazyRec], id: u64) {
-  if id == 0u64 {return;}   // HttpClient.none() names no client: its calls are answered as calls on none
-  let st = &mut **lz;
-  if !st.made {
-    st.made = true;
-    let cfg = st.cfg.take().unwrap();
-    post[CreateClientJob](CreateClientJob(id, cfg, st.maxBody, st.handles));
-  }
-}
-
-// A handle made (add) or dropped: counted, and told to the service's record if it has one
-fn lazyRef(lz: &Arc[Mutex, LazyRec], id: u64, add: bool) {
-  let st = &mut **lz;
-  if add {st.handles = st.handles + 1u32;} else {st.handles = st.handles - 1u32;}
-  if st.made {post[RefJob](RefJob(id, add));}
 }
 
 // The group a stream's fetch runs in, put on its request: a child of the request's own

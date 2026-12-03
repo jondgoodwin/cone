@@ -970,6 +970,29 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
     if send {sc.sendContinue(stream);}
   }
 
+  // A whole response given by the handler: its head, then its body as the protocol takes it, then the end (drainPends)
+  fn xRespond(self: &mut, sc: &mut C, host: ExchangeHost, stream: u32, rid: u64, head: ResponseHead, body: String) {
+    if !self.live(stream, rid) {return;}
+    let st = head.status;
+    let isHead = match streams.get(&stream) {
+      case let Some(r) {r.isHead}
+      else {false}
+    };
+    let none = isHead || st == 204u16 || st == 304u16 || body.len() == 0usize;
+    self.fillHead(sc, host, head);
+    sc.respond(stream, BodyLength.sized(u64.from(body.len())));
+    if none {
+      self.completeStream(sc, host, stream);
+    } else {
+      match streams.getMut(&stream) {
+        case let Some(r) {r.state = stStreaming;}
+        else {}
+      }
+      pends.push(Pend(stream, rid, false, body, 0usize, None, None));
+      pends.push(Pend(stream, rid, true, String(), 0usize, None, None));
+    }
+  }
+
   // A body piece arrived for a handler that reads: to the waiting reader, or queued (its credit is held
   // until it is read, so a handler that reads slowly slows the sender)
   fn onBodyData(self: &mut, sc: &mut C, host: ExchangeHost, stream: u32, buf: IoBuf) {
@@ -1032,12 +1055,6 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
       }
       sc.release(stream, n);
       if over {self.allTooLarge(sc, host, stream);}
-    } else if act == 3u32 {
-      match streams.getMut(&stream) {
-        case let Some(r) {r.chunks.push(buf);}
-        else {sc.release(stream, n);}
-      }
-      self.pumpSink(sc, host, stream);
     } else {
       sc.release(stream, n);
     }
@@ -1059,7 +1076,6 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
       }
       else {}
     }
-    self.pumpSink(sc, host, stream);
     match rpP {
       case var Some(w) {w.answer(Ok[Option[IoBuf], BodyError](None));}
       else {}

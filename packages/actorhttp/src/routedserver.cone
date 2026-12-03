@@ -161,7 +161,7 @@ pub actor ServerActor {
           }
           if !again {
             ls <-> sock;
-            let sv = Server(0u64, bound, secure, h3on, Some[ServerActor](selfactor));
+            let sv = Server(bound, secure, h3on, Some[ServerActor](selfactor));
             rp.answer(Ok[Server, ServerError](sv));
             self.kickAccept();
             let own = selfactor;
@@ -908,4 +908,42 @@ fn layerLost(f: &Option[httpconn.Failure]) bool {
     case let &Some(x) {x.stage == httpconn.Stage.Tls}
     else {false}
   }
+}
+
+// ---------------------------------------------------------------------------
+// Helpers kept from the deleted service files
+// ---------------------------------------------------------------------------
+
+// (pub for tests/listenretry.cone, not an API) Whether a refused HTTP/3 bind, on a listen of port 0, is retried on
+// another port: AddressInUse, or the OS refusing the number (WSAEACCES, EACCES), since TCP chose it (Bug 101)
+pub fn listenRetryable(code: u32) bool {
+  let kind = IoError(code).kind();
+  kind == IoErrorKind.AddressInUse || kind == IoErrorKind.PermissionDenied
+}
+
+// How many times a listen on port 0 with HTTP/3 offered starts over, on a fresh port, when the UDP bind finds
+// the TCP port's number taken (a UDP port and a TCP port of one number are separate, and another process may hold the
+// UDP one: Bug 96). With a quarter of the ephemeral UDP ports held, 16 tries all failing is under 1 in 10^9
+const listenAttempts = 16u32;
+
+// A TLS config as the TCP listener takes it: a copy whose ALPN names include the ones the server offers
+fn tcpTls(given: &tls.ServerConfig, http2: bool) tls.ServerConfig {
+  var t = tls.ServerConfig.make(&given.certFile, &given.keyFile);
+  t.alpn = serverAlpn(&given.alpn, http2);
+  t.minVersion = given.minVersion;
+  t.maxVersion = given.maxVersion;
+  t.backend = given.backend;
+  t
+}
+
+// The failure of an exchange whose buffer the pool refused
+fn overloadedFailure() httpclient.Failure {
+  httpclient.Failure.make(httpclient.Stage.Limit, 0u32, ErrorKind.Overloaded,
+    "the buffer pool is full (iobuf maxBytes): no buffer for the request body")
+}
+
+// The failure of an exchange that went over its body limit
+fn limitFailure() httpclient.Failure {
+  httpclient.Failure.make(httpclient.Stage.Limit, 0u32, ErrorKind.TooLarge,
+    "the body is longer than the limit it was fetched with")
 }

@@ -187,16 +187,15 @@ pub struct Request {
 // server: it stops listening and refuses what waits (the exchanges already
 // taken go on)
 pub struct Server is Move {
-  id: u64;
   addr: SocketAddr;
   tlsOn: bool;
   h3On: bool;
-  act: Option[ServerActor];      // a routed server: its actor (id is 0)
+  act: Option[ServerActor];      // its actor (None for a Server naming nothing)
 
   // A Server naming nothing, which closes nothing
-  pub fn none() Server {Server(0u64, SocketAddr.localhost(0u16), false, false, None)}
+  pub fn none() Server {Server(SocketAddr.localhost(0u16), false, false, None)}
 
-  pub fn isNone(self: &) bool {id == 0u64 && act is None}
+  pub fn isNone(self: &) bool {act is None}
 
   // The address it listens on (its port, if it was asked for 0)
   pub fn localAddr(self: &) SocketAddr {addr}
@@ -211,14 +210,11 @@ pub struct Server is Move {
 
   // Another handle to the same server
   pub fn clone(self: &) Server {
-    if id != 0u64 {
-      post[SrvRefJob](SrvRefJob(id, true));
-    }
     match &act {
       case let &Some(a) {a.addRef();}
       else {}
     }
-    Server(id, addr, tlsOn, h3On, act)
+    Server(addr, tlsOn, h3On, act)
   }
 
   // The next request of the queue route (the only route of a server listened without routes), as a value, and the
@@ -235,7 +231,6 @@ pub struct Server is Move {
       }
       else {}
     }
-    if id != 0u64 {die("actorhttp: nextRequest needs a server with routes (ServerConfig.routes)", file, line);}
     actors.Awaitable[Result[HttpQueuedRequest, ServerError]].make(
       fn(rp: actors.ReplyOf[Result[HttpQueuedRequest, ServerError]]) {
         rp.answer(Err[HttpQueuedRequest, ServerError](ServerError.closed()));
@@ -247,9 +242,6 @@ pub struct Server is Move {
   // that no actor took 503, and lets the exchanges taken go on. The handles
   // stay, and name a closed server. 'closed()' says when that has been done
   pub fn close(self: &) {
-    if id != 0u64 {
-      post[SrvCloseJob](SrvCloseJob(id));
-    }
     match &act {
       case let &Some(a) {a.close();}
       else {}
@@ -268,7 +260,7 @@ pub struct Server is Move {
       }
       else {}
     }
-    awaitable[ClosedJob, bool](ClosedJob(id))
+    actors.Awaitable[bool].make(fn(rp: actors.ReplyOf[bool]) {rp.answer(true);})
   }
 
   // How many requests are in the server now, read whole and waiting for an
@@ -283,7 +275,7 @@ pub struct Server is Move {
       }
       else {}
     }
-    awaitable[WaitingJob, u64](WaitingJob(id))
+    actors.Awaitable[u64].make(fn(rp: actors.ReplyOf[u64]) {rp.answer(0u64);})
   }
 
   // How many responses a routed server has given up because the buffer pool
@@ -304,9 +296,6 @@ pub struct Server is Move {
   }
 
   fn final(self: &uni) {
-    if id != 0u64 {
-      post[SrvRefJob](SrvRefJob(id, false));
-    }
     match &act {
       case let &Some(a) {a.dropRef();}
       else {}
