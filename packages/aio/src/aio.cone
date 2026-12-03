@@ -748,6 +748,7 @@
 mod aio;
 
 import libc;
+import env;
 import thread;
 import sync use Mutex, Condvar;
 import collections use List, String;
@@ -3803,6 +3804,13 @@ fn takeOpen(p: *u8, to: *u8) {
 // (0 read, 1 create, 2 update). The handle is made, registered worker-side and joined to the worker port on this pool
 // thread, whose answer then goes to the asker as any pool call's does. A slow open blocks this thread only
 fn openWork(arg: u64, buf: &mut IoBuf) Outcome {
+  // TEST KNOB (row 938's slow-open test): with CONE_AIO_SLOW_OPEN set the open waits 200 ms first, as a slow disk
+  // or a network share would, so the test can see that only this pool thread waits
+  // (env.get, not libc.getenv, so that a test's own 'env.set' is seen: the C runtime's narrow copy is not changed by it)
+  match env.get("CONE_AIO_SLOW_OPEN") {
+    case let Some(v) {thread.sleep(Duration.fromMillis(200i64));}
+    else {}
+  }
   match callerOpenFile(sharedNow(), actors.workerPort(), buf.view(), u32.from(arg)) {
     case let Ok(h) {
       if h.isNone() {return Outcome.Failed(8u32);}     // ERROR_NOT_ENOUGH_MEMORY: no room in the table
