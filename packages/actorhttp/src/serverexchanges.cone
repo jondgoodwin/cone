@@ -85,12 +85,9 @@ struct Strm is Move {
                          // is at most the stream's (HTTP/1.1: the connection's) flow-control window
   bodyEnd: bool;         // the request's end has come
   discard: bool;         // the body is not wanted: bytes are released as they arrive
-  waitRead: Option[actors.ReplyOf[Result[Option[String], BodyError]]];
   waitAll: Option[actors.ReplyOf[Result[String, BodyError]]];
   allLimit: usize;
   gather: String;
-  sink: Option[ChunkSink];   // 'RequestBody.to': the sink the body's buffers are lent to (until its one end)
-  lend: BodyLend;            // the buffers lent to the sink and not yet given back (lend.cone)
   noBody: bool;              // the request's head said it has no body
   old10: bool;               // an HTTP/1.0 request: no interim response
   group: Option[CancelGroup];  // an HttpRequest's: cancelled if the record goes before its response is whole
@@ -283,8 +280,8 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
     let noBody = body.isEmpty() || (body.isSized() && body.length == 0u64);
     let old10 = head.version == Version.Http10;
     var rec = Strm(rid, stream, head, String(), stFresh, false, 0u64, false, 0u64, false, isHead, streamed, expect,
-      Deque[IoBuf](), false, false, None[actors.ReplyOf[Result[Option[String], BodyError]]],
-      None[actors.ReplyOf[Result[String, BodyError]]], 0usize, String(), None[ChunkSink], newLend(), noBody, old10,
+      Deque[IoBuf](), false, false,
+      None[actors.ReplyOf[Result[String, BodyError]]], 0usize, String(), noBody, old10,
       None[CancelGroup], None[actors.ReplyOf[Result[Option[IoBuf], BodyError]]], 0usize, None[PieceGen], false,
       None[IoBuf], None[actors.ReplyOf[bool]], limit, 0usize);
     if !streamed && body.isSized() && body.length > u64.from(args.cfg.maxBody) {
@@ -806,7 +803,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
     if ok {sc.sendInterim(stream, head);}
   }
 
-  // The queue route's request is taken by a 'nextRequest()': the value for it, or None if the request is gone
+  // The queue route's request is taken by a 'next()': the value for it, or None if the request is gone
   fn offer(self: &mut, host: ExchangeHost, stream: u32, rid: u64, ended: bool) Option[HttpRequest] {
     var ok = false;
     match streams.get(&stream) {
@@ -1000,7 +997,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
     var act = 0u32;
     match streams.get(&stream) {
       case let Some(r) {
-        act = if r.discard {0u32} else if r.waitPiece is Some {4u32} else if r.waitRead is Some {1u32}
+        act = if r.discard {0u32} else if r.waitPiece is Some {4u32}
           else if r.waitAll is Some {2u32} else {3u32};
         // MUTANT: the credit released as the data arrives, not as it is read, so nothing holds a fast sender
         #if #defined("MUT_CREDIT_ON_ARRIVAL") {if !r.discard && act != 2u32 {sc.release(stream, n);}}
@@ -1034,17 +1031,6 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
           else {}
         }
       }
-    } else if act == 1u32 {
-      var rp: Option[actors.ReplyOf[Result[Option[String], BodyError]]] = None;
-      match streams.getMut(&stream) {
-        case let Some(r) {rp = r.waitRead.take();}
-        else {}
-      }
-      sc.release(stream, n);
-      match rp {
-        case var Some(w) {w.answer(Ok[Option[String], BodyError](Some[String](String.fromBytes(buf.view()))));}
-        else {}
-      }
     } else if act == 2u32 {
       var over = false;
       match streams.getMut(&stream) {
@@ -1055,6 +1041,12 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
       }
       sc.release(stream, n);
       if over {self.allTooLarge(sc, host, stream);}
+    } else if act == 3u32 {
+      // no reader waiting: the piece is queued, its credit held until it is read
+      match streams.getMut(&stream) {
+        case let Some(r) {r.chunks.push(buf);}
+        else {sc.release(stream, n);}
+      }
     } else {
       sc.release(stream, n);
     }
@@ -1062,7 +1054,6 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
 
   // The request's end, for a handler that reads: a waiting reader is answered
   fn onBodyEnd(self: &mut, sc: &mut C, host: ExchangeHost, stream: u32) {
-    var rpR: Option[actors.ReplyOf[Result[Option[String], BodyError]]] = None;
     var rpA: Option[actors.ReplyOf[Result[String, BodyError]]] = None;
     var all = String();
     var rpP: Option[actors.ReplyOf[Result[Option[IoBuf], BodyError]]] = None;
@@ -1070,7 +1061,6 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
       case let Some(r) {
         r.bodyEnd = true;
         rpP = r.waitPiece.take();
-        rpR = r.waitRead.take();
         rpA = r.waitAll.take();
         if rpA is Some {all <-> r.gather;}
       }
@@ -1078,10 +1068,6 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
     }
     match rpP {
       case var Some(w) {w.answer(Ok[Option[IoBuf], BodyError](None));}
-      else {}
-    }
-    match rpR {
-      case var Some(w) {w.answer(Ok[Option[String], BodyError](None));}
       else {}
     }
     match rpA {
@@ -1175,7 +1161,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
       Some[actors.ReplyOf[Result[Option[IoBuf], BodyError]]](rp);
     match streams.getMut(&stream) {
       case let Some(r) {
-        if r.waitPiece is Some || r.waitRead is Some || r.waitAll is Some || r.sink is Some {busy = true;}
+        if r.waitPiece is Some || r.waitAll is Some {busy = true;}
         else if r.discard {dropped = true;}
         else {
           piece = r.chunks.popFront();
@@ -1394,10 +1380,6 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
       case var Some(rp) {rp.answer(false);}
       else {}
     }
-    match r.waitRead.take() {
-      case var Some(rp) {rp.answer(Err[Option[String], BodyError](BodyError.cancelled()));}
-      else {}
-    }
     match r.waitAll.take() {
       case var Some(rp) {rp.answer(Err[String, BodyError](BodyError.cancelled()));}
       else {}
@@ -1408,12 +1390,6 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
         else {break;}
       }
     }
-    match r.sink.take() {
-      case let Some(sk) {sk.end(Ending.Failed(AnyError.from(BodyError.cancelled())));}
-      else {}
-    }
-    let lentCredit = lendAbandon(&mut r.lend);
-    if lentCredit > 0usize {sc.release(stream, lentCredit);}
     if r.streamed && !r.bodyEnd {sc.stopBody(stream);}
   }
 }
