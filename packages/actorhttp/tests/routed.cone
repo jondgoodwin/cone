@@ -4,7 +4,7 @@
 // route on a second request of the same connection (kept alive: one handler actor serves them in order);
 // a streamed response from a handler (written in three pieces, each awaited, then finished); a longest
 // prefix and a host route (a request with another Host goes to the other handler); the queue route
-// ('server.nextRequest()', an actor answers the reply it takes); a request no route matches (404);
+// ('server.next()', an actor answers the reply it takes); a request no route matches (404);
 // a request body that comes back; a HEAD; and a closed server (the 'closed()' awaited, then every
 // connection actor and the server actor are gone).
 
@@ -23,7 +23,7 @@ import actors;
 import aio;
 import iobuf use IoBuf;
 import stages use PieceItem;
-import actorhttp use HttpClient, Server, ServerConfig, FetchError, HttpRoutes, HttpResponder, HttpRequest, HttpResponse;
+import actorhttp use HttpClient, Server, ServerConfig, FetchError, HttpRoutes, HttpHandler, HttpRequest, HttpResponse;
 
 fn say(s: &str, n: u64) {printStr(s); printStr(" "); printUInt(n); printStr("\n");}
 
@@ -35,7 +35,7 @@ fn url(port: u16, path: &str) String {
 }
 
 // A handler: answers the request with text naming the request, and counts the requests it has served
-actor Hello is HttpResponder {
+actor Hello is HttpHandler {
   served: u64;
   tag: String;
 
@@ -54,15 +54,15 @@ actor Hello is HttpResponder {
   }
 }
 
-fn makeHello() HttpResponder {
+fn makeHello() HttpHandler {
   let h = Hello(String.from("hello"));
-  let r: HttpResponder = h;
+  let r: HttpHandler = h;
   r
 }
 
-fn makeOther() HttpResponder {
+fn makeOther() HttpHandler {
   let h = Hello(String.from("other"));
-  let r: HttpResponder = h;
+  let r: HttpHandler = h;
   r
 }
 
@@ -82,7 +82,7 @@ async fn threePieces() yields fn(back: Option[IoBuf]) PieceItem {
 }
 
 // A streamed response, three pieces
-actor Streamer is HttpResponder {
+actor Streamer is HttpHandler {
   n: u64;
   fn init(self: &new) {*self = Self(n: 0u64);}
 
@@ -91,14 +91,14 @@ actor Streamer is HttpResponder {
   }
 }
 
-fn makeStreamer() HttpResponder {
+fn makeStreamer() HttpHandler {
   let h = Streamer();
-  let r: HttpResponder = h;
+  let r: HttpHandler = h;
   r
 }
 
 // Echoes the request's body
-actor Echo is HttpResponder {
+actor Echo is HttpHandler {
   n: u64;
   fn init(self: &new) {*self = Self(n: 0u64);}
 
@@ -117,9 +117,9 @@ actor Echo is HttpResponder {
   }
 }
 
-fn makeEcho() HttpResponder {
+fn makeEcho() HttpHandler {
   let h = Echo();
-  let r: HttpResponder = h;
+  let r: HttpHandler = h;
   r
 }
 
@@ -140,7 +140,7 @@ actor Acceptor {
   pub async fn serve(self, var done: Sender[u64]) {
     var n = 0u64;
     while true {
-      match await server.nextRequest() {
+      match await server.next() {
         case var Ok(qr) {
           n = n + 1u64;
           let request, reply = qr.(request, reply);
