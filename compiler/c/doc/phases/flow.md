@@ -2455,8 +2455,16 @@ view is left dangling.
   `DeathUnsettled`, which each consumer takes as not yet answerable (`++shapeUnsettled`, a pending
   answer, `ShapeKeepsPending`) and the walk is made again after the close. A type recorded after the
   close (a body a deferred walk makes) is counted in `shapeArenaLate` and is not waited for. A
-  `T` that a separately compiled package allocates into the program's arena is not in the
-  program's record (the package's own compile has its own).
+  `T` that a separately compiled package allocates into an arena reaches the program's record through
+  its include file (row 1166): `incSeedArena` (`ir/incfile.c`) writes `@arenaheld` after `struct`/`enum`
+  on each type the package declares that it allocates and whose death runs code. A type allocated as
+  `Rc[mut, T]`, an instance, an array or a tuple is walked with `shapeEachReached` (the death walk with
+  a visit hook on each struct; `incMarkReached`), and each declared, non-generic, non-instance,
+  non-trait, non-variant struct reached whose death runs code is marked, a private one declared into the
+  file (`incWant`). The importer's parse of the marker calls `shapeArenaImport` (`parser/parsetype.c`),
+  which records the type as `shapeArenaNote` does. A type of another package is marked by that
+  package's own file, which the program loads through the kept `import`. The marker is accepted only
+  where a module block is (`ParseState.generated`); written in source it is `ErrorHeldRecord`.
   Not asked: `:=`, which releases nothing where it stands.
 
 **A reference variable lent writably is a second name** for what the reference borrows. A view through
