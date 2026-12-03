@@ -109,7 +109,7 @@
 //   defaultMaxRequestBody         the most request body bytes a server takes unless configured
 //   HttpRoutes.make()  routes.handle(host, prefix, factory)  routes.queue(host, prefix)   a table of routes   (A ROUTED SERVER)
 //   HttpHandler    an actor trait: handle(self, var ex: Exchange)    cfg.routes(table)  cfg.shutdownWithin(d)
-//   HttpResponder  an actor trait: handle(self, req: HttpRequest) HttpResponse    routes.respond(host, prefix, factory)
+//   HttpHandler  an actor trait: handle(self, req: HttpRequest) HttpResponse    routes.respond(host, prefix, factory)
 //                  routes.bodyLimit(bytes)  routes.unlimitedBody()   the body limit of the route 'respond' just added
 //   req.head  .peer  .secure  .group  path() query() methodName() header(name)  req.interim(head)
 //   await req.body.all(limit)                                       Result[String, BodyError]
@@ -509,7 +509,7 @@
 // routed server: 'bodySink' (the response's sink).
 //
 // A HANDLER THAT RETURNS ITS RESPONSE. A route made with 'routes.respond(host, prefix, factory)' has a handler of
-// the actor trait HttpResponder, 'pub async fn handle(self, req: HttpRequest) HttpResponse' (responder.cone), made
+// the actor trait HttpHandler, 'pub async fn handle(self, req: HttpRequest) HttpResponse' (responder.cone), made
 // as an HttpHandler is. The connection awaits it in a behaviour of its own for each request and sends what it returns,
 // the same for HTTP/1.1, HTTP/2 and HTTP/3. HTTP's rules hold by construction: one return value, so one final
 // response, its head before its body, no status change afterwards; and 'handle' returns on every path or does not
@@ -722,7 +722,6 @@ let programOver: Atomic[bool];
 
 fn @initpure init() {
   nextId = Atomic[u64].of(0u64);
-  servicesMade = Atomic[u64].of(0u64);
   liveConns = Atomic[u64].of(0u64);
   liveServers = Atomic[u64].of(0u64);
   liveClients = Atomic[u64].of(0u64);
@@ -733,7 +732,6 @@ fn @initpure init() {
   manualTls = Arc[Mutex, TlsClients](TlsClients());
   manualReg = Arc[Mutex, ManualRegistry](ManualRegistry(List[ManualConn](), List[u64]()));
   clientReg = Arc[Mutex, ClientRegistry](ClientRegistry(List[ClientActor](), List[u64]()));
-  svcHost = aio.host[Service](&makeService);
 }
 
 // A panic, reported at the line calling 'die'
@@ -781,30 +779,10 @@ pub struct FetchError is Error {
   }
 }
 
-// ---------------------------------------------------------------------------
-// The service, hosted on aio's I/O thread, and its queue
-// ---------------------------------------------------------------------------
-
-// The service: hosted on aio's I/O thread (aio's HOSTED SERVICES), made
-// there by the first job queued for it. Set in 'init'; nothing but its block
-// is made, and no thread started, until a handle or an exchange queues a job
-let svcHost: aio.Host[Service];
-
 // The ids handles carry: never 0
 let nextId: Atomic[u64];
-let servicesMade: Atomic[u64];   // makeService's runs
 
 fn newId() u64 {nextId.add(1u64) + 1u64}
-
-// The service, made on aio's I/O thread
-fn makeService() Service {
-  servicesMade.add(1u64);
-  Service.make()
-}
-
-// How many times the service has been made: 0 until a call that needs it (a probe, as liveClientActors is)
-// (It goes with the Service itself at stage 6; it stays public until then.)
-pub fn servicesCreated() u64 {servicesMade.load()}
 
 // The package's finalizer, run by finalAll() before aio's and the actors
 // package's: once no actor is queued or running, the service ends, and every
@@ -827,24 +805,8 @@ fn final() {
   actors.waitQuiet();
   abandonManual();
   actors.waitQuiet();
-  svcHost.end();
 }
 
-// ---------------------------------------------------------------------------
-// Awaitables
-// ---------------------------------------------------------------------------
-
-// The operation awaited: its job, made now, queued for the service by the
-// 'await', which hands the job's 'run(self, lp &mut Loop, sv &mut Service,
-// rp actors.ReplyOf[R])' the reply its answer goes back in
-fn awaitable[J, R](body: J) actors.Awaitable[R] {
-  svcHost.awaitable[J, R](body)
-}
-
-// A job nothing awaits: it is queued at once
-fn post[J](body: J) {
-  svcHost.post[J](body);
-}
 // ---------------------------------------------------------------------------
 // Clients
 // ---------------------------------------------------------------------------
