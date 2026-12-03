@@ -223,7 +223,13 @@ enum SiMode {
     SiModeNames,
     // Asked of '+ ShapeKeeping': does the function, or one it calls, write through or drop a
     // virtual reference it holds (siHeldWalk)
-    SiModeHeld
+    SiModeHeld,
+    // SiModeOut for a call handed a borrow of another module's global (reshapeCallWritesGlobalByName):
+    // a store through the callee's own parameter, or the death of what it held, is checked in the
+    // callee's own body against its signature, so only what that body cannot see counts: a global
+    // written by name, or code it cannot see (a virtual call, a function value, an extern handed a
+    // callable)
+    SiModeOutN
 };
 #define SiOwnKey 0x10   // a bit of the memo's mode, not a mode: asked under skOwnShared
 #define SiGlobalMax 64
@@ -231,6 +237,7 @@ enum SiMode {
 typedef struct {
     int mode;               // SiMode, SiModeTypeG and SiModeOutG as SiModeType and SiModeOut
     int opaque;             // asked in one of those: a call into unknown code is taken to write a global
+    int opaquecalls;        // opaque, or SiModeOutN: a call into unknown code counts (stores and deaths through parameters count only when opaque)
     int own;                // asked under skOwnShared: a store counts only over a place that changes shape
     INode *cont;            // type modes: the collection's type
     VarDclNode *parm;       // the parameter whose pointee is asked about
@@ -945,7 +952,7 @@ static void siCallType(FnCallNode *call, SiCtx *c) {
     // something callable (a '&fn', a virtual reference, a closure an owner holds), which C may call
     // back (a named function the compiler cannot read is otherwise asked as before: of what it is
     // handed)
-    if (c->opaque && ((call->flags & FlagVDisp) || callee == NULL || shapeExternHandsCallable(call, callee))) {
+    if (c->opaquecalls && ((call->flags & FlagVDisp) || callee == NULL || shapeExternHandsCallable(call, callee))) {
         c->hit = 1;
         return;
     }
@@ -997,6 +1004,7 @@ static void siCallType(FnCallNode *call, SiCtx *c) {
         // Handed nothing that does: only through a global, and only if some global
         // holds one
         int answer = siAsk(callee, 0, c->opaque ? (anyreach ? SiModeTypeG : SiModeOutG)
+            : c->opaquecalls ? (anyreach ? SiModeTypeG : SiModeOutN)
             : anyreach ? SiModeType : SiModeOut, c->cont);
         if (answer == SiYes)
             c->hit = 1;
@@ -1619,7 +1627,7 @@ static int siAsk(FnDclNode *fn, uint32_t k, int mode, INode *cont) {
     if (!siBodyReady(fn))
         return SiPending;
     FnSigNode *sig = (FnSigNode *)fn->vtype;
-    int base = mode == SiModeTypeG ? SiModeType : mode == SiModeOutG ? SiModeOut : mode;
+    int base = mode == SiModeTypeG ? SiModeType : (mode == SiModeOutG || mode == SiModeOutN) ? SiModeOut : mode;
     int ofparm = base < SiModeType;
     // Asked under skOwnShared: its own answers, kept apart (a bit of the memo's mode)
     int own = skOwnShared && !ofparm;
@@ -1650,7 +1658,8 @@ static int siAsk(FnDclNode *fn, uint32_t k, int mode, INode *cont) {
     memset(&ctx, 0, sizeof(ctx));
     ctx.mode = base;
     ctx.own = own;
-    ctx.opaque = (mode & ~SiOwnKey) >= SiModeTypeG;
+    ctx.opaque = (mode & ~SiOwnKey) >= SiModeTypeG && (mode & ~SiOwnKey) != SiModeOutN;
+    ctx.opaquecalls = ctx.opaque || (mode & ~SiOwnKey) == SiModeOutN;
     ctx.cont = cont;
     ctx.releasesknown = fn->releasesknown;
     if (ofparm) {
@@ -1865,6 +1874,16 @@ int shapeExternHandsCallable(FnCallNode *call, FnDclNode *callee) {
 // value) taken to write any
 int shapeTypeWritesGlobal(FnDclNode *fn, INode *cont) {
     int answer = siAsk(fn, 0, SiModeOutG, cont);
+    if (answer == SiPending)
+        ++shapeUnsettled;
+    return answer != SiNo;
+}
+
+// The same, asked only of what the callee's own body cannot have checked: a global it writes by
+// name, or through code it cannot see (a virtual call, a function value, an extern handed a
+// callable). A store through its own parameter, or the death of what that held, is not counted
+int shapeTypeWritesGlobalByName(FnDclNode *fn, INode *cont) {
+    int answer = siAsk(fn, 0, SiModeOutN, cont);
     if (answer == SiPending)
         ++shapeUnsettled;
     return answer != SiNo;

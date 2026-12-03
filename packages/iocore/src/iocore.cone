@@ -198,6 +198,17 @@
 // can have a deadline, and is cancelled by closing the handle, like any other
 // operation.
 //
+// CHILDREN ON THE WORKER PORT. 'lp.adoptChild(raw, true)', with the worker port given (setWorkerPort), makes
+// the child worker-side on both systems, as a file or a UDP socket is: it is the shared table's, its waits
+// are the worker threads' and its close is the caller's, none of them the Loop's, and the Loop refuses a
+// WaitChild on it (a Failed answer, as for any worker-side handle). Windows: each wait has a wait
+// completion packet of its own, associated with the process handle, which posts to the worker port when
+// the process ends; a cancel, a deadline or a close takes the packet back (NtCancelWaitCompletionPacket:
+// only STATUS_SUCCESS means no completion will come; STATUS_CANCELLED is an idle packet, whose completion
+// a worker already holds, and that completion answers the wait) and answers the wait Cancelled or TimedOut
+// here, once. Linux: the pidfd is on the worker port's epoll, and the worker that takes the wake reaps
+// the child (waitid). The first wait to ask answers Done and the later ones fail as above, on both systems.
+//
 // PIPES. 'lp.adoptPipe(raw)' gives the loop one end of a pipe -- on Windows a
 // HANDLE opened FILE_FLAG_OVERLAPPED (a named pipe's end), on Linux a
 // descriptor, made non-blocking -- as a Handle of its own kind, owned by the
