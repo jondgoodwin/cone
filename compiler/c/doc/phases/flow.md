@@ -1451,9 +1451,31 @@ receiver's loan by `pwShapeCall`: the holder rule (`pwOwnHolder`, `ArgHeldOwn`)
 now runs for a method receiver that is a call's result (a temporary reference
 made for this call), when the receiver's referent is the container the view
 is of. "Held elsewhere" (`loanShapeHeldElsewhereBut`) leaves out the receiver
-operand's own flight and its yield stand-in (`pwYieldStandIn`); a variable that
-holds the loan (`let c = &mut stack[top]; c.next()`, row 1164) still counts, and
-stays refused (`lifetime_free_elem_recv_holder_refused`).
+operand's own flight and its yield stand-in (`pwYieldStandIn`).
+
+*Row 1164 (a variable that is the argument).* A variable that holds the loan
+and is itself the argument (`let c = &mut stack[top]; c.next()`,
+`attach(e, &mut keys, v)`) is the call's own argument as `&mut stack[top]`
+would be: `pwOwnHolder` takes `argvar`, the variable the argument names
+(non-convert casts stripped), and leaves it out of "held elsewhere" (its
+flight is excluded through `recvop`, now the name node for a named receiver,
+so the closure shortcut applies to it too); it reports through `viavar` that
+the variable did hold the loan. Any other holder (a second variable, a struct
+or closure holding it, a second argument in flight) still counts and refuses.
+The variable itself stays the one observer after the call, and the last-use
+check is the existing pending conflict: when the call is refused only because
+of `ArgHeldOwn` and `viavar` is set, `pwShapeCall` asks `reshapeCall` again
+without that note and, if it answers yes, pends the conflict on the holders
+(`loanShapePend`, `pendonly`) instead of firing it now. A later use of the
+variable then fires 1339 at the call ("used again at ..."), path-sensitive,
+loop-aware, and dropped when the variable is reassigned or dies; no later use,
+nothing fires. Reading the variable after the call is probably safe too (the
+callee reshapes only below the referent) but stays refused; widening it is a
+separate decision. A `&mut` parameter holds only the caller's borrow, not a
+marked loan, so it is never asked. Tests: `lifetime_holder_var_last_use_ok`,
+`lifetime_holder_var_used_again_refused`, `lifetime_holder_var_param_ok`,
+`lifetime_free_elem_recv_holder_refused` (`named` accepted, `twice` first call
+refused).
 
 *Row 1168 (the shortcut's soundness).* `pwOwnHolder` first accepted a receiver
 whose referent has the container's own type by comparing types alone. A
