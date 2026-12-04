@@ -3272,6 +3272,26 @@ void flowGateLentCall(FlowState *fstate, FnCallNode *call) {
         return;
     INode **argsp;
     uint32_t cnt;
+    // A borrow beside a closure not marked '+ ShapeKeeping' (a call with more than one argument,
+    // one a borrow and another reaching such a closure) is walked: the closure may reshape
+    // what the borrow points at, and no variable holds the borrow to ask for the walk
+    if (call->args->used > 1) {
+        int borrow = 0, closure = 0;
+        for (nodesFor(call->args, cnt, argsp)) {
+            INode *type = ((IExpNode *)*argsp)->vtype;
+            if (type == NULL)
+                continue;
+            INode *named = flowGateTypeDcl(type);
+            if (named->tag == RefTag || named->tag == ArrayRefTag)
+                borrow = 1;
+            if (!closure && reshapeHandsClosure(named))
+                closure = 1;
+        }
+        if (borrow && closure) {
+            fstate->gate |= FlowGateShape;
+            return;
+        }
+    }
     uint32_t i = 0;
     for (nodesFor(call->args, cnt, argsp))
         flowGateLends(fstate, call, i++, *argsp);
