@@ -1571,6 +1571,40 @@ record the generator writes, pinned), `collection_flow_reshape_global_xpkg` (ref
 directly, transitively, across libraries, generically and through `make`),
 `collection_reshape_global_xpkg_mutant` (the record dropped, accepted).
 
+**The holds record (row 1160 part 1, version 4).** A cut function whose body keeps a view of a
+reference parameter alive across code the compile cannot see is written with `@holds N` after `fn`
+(the generator writes `@reshapes`, `@heldwrites`, `@holds` in that order). `shapeHoldRecord` (`shapeinfer.c`) builds `N`, a mask where
+**bit k is parameter k** (an `init` method's `self` is parameter 0, folded at 31). What it records:
+the importer will be able to read, at a call whose argument is a view of a collection or owner, that
+the callee may run unseen code while it still uses that parameter, so the caller must not assume the
+view stays valid through the call. It is built from three parts, all memoised per function:
+- the held walk's own finding (a view derived from the parameter lives across a call the walk cannot
+  see through, probed under a hypothetical global of the pointee's type: `shapeHypoBegin`/`End` keep
+  that probe's memo apart from every other query's);
+- **transitive**: a parameter's bit is set when the body hands the parameter, or a view derived from it,
+  to a call whose callee has that argument's bit set. A callee of this package is computed first (a
+  cycle counts as set); an imported callee is read from its own `@holds`; a callee with no record, a
+  function value, a virtual method and a hand-written extern count as set;
+- **unseen bits**: a reference or array-reference parameter whose pointee is not a modelled container
+  (`str`, arrays, primitives, trait objects) has its bit set when the body runs unseen code at all
+  (a hypothetical reshape through any global, a library callee reaching a global, a bodiless callee
+  carrying a record).
+
+The record may **over-record and never under-records**: a mask can be wider than the parameter that
+matters (an unseen bit on a `&fn` or `&str` parameter beside it, `mkS`; two parameters of one pointee
+type are not told apart; by-value parameters of a struct or enum type are treated as views of it), and
+a later reader (part 2 of the row) admits calls on the strength of the absence of a bit, so a bit is
+dropped only on proof. Two limits are stated, not closed, both the territory of `trust`: **a
+hand-written extern that is handed nothing callable records nothing** (its body is not ours to read),
+and **a number, an enum or a raw pointer is not followed into a callee's bit** (unsafe code and externs
+are where the trust boundary lies). A store of a derived view into a global or through a dereference is
+not followed either (the held walk does not follow it). Like `@heldwrites` it is the compiler's own: in
+source, in a hand-written include file and without its number it is `ErrorHeldRecord`
+(`module_include_holds_source`). Nothing asks the record yet: it is stamped now so that the part that
+does is not also a format change. Tests: `collection_holds_link` (the record the generator writes,
+pinned: direct, struct-handed, hook, transitive, cycle, function value, and the controls with nothing),
+`module_include_holds_source`; the version bump re-blessed every golden include file.
+
 `module_build_link`, `module_init_link`, `module_generic_link`,
 `module_include_roundtrip`, `module_include_nested` and
 `module_include_private_reach` compile programs against the include files their

@@ -2211,8 +2211,12 @@ only a `List[i64]` global). The importer's call-site check
 (`siHeldBodiless`, `siRecordHits`) reads it as it reads a visible body's reshape, so the refusal is the same
 1339 with the same message ("'poke' changes the shape of a 'List' through a global"). There is no fallback for
 a body-less call whose include file records nothing, and the path for a callee handed a borrow of the
-importer's own global (`reshapeCallWritesGlobal*`) is unchanged. The record is part of the include file's
-version stamp (3). A recorded key is the importer's knowledge of a global it cannot see, so a type some
+importer's own global (`reshapeCallWritesGlobal*`) is unchanged. A third record, `@holds N` (row 1160 part 1,
+stamp 4; `shapeHoldRecord`), states by parameter (bit k = parameter k, transitive through calls, over-recording
+allowed, never under-recording) which reference parameters a body holds a view of across code it cannot see; see
+[module](../nodes/module.md), "The holds record", for the two stated limits (a hand-written extern handed nothing
+callable; numbers, enums and raw pointers not followed). Nothing reads it yet. The record is part of the include file's
+version stamp (4). A recorded key is the importer's knowledge of a global it cannot see, so a type some
 include file records (`shapeRecordKeyAdd`, filled as the parser reads each `@reshapes`; `shapeRecordKeyKnown`)
 counts as reached by a global in `reshapeGlobalsReach`, asked before its memo: without this the questions
 "does a global reach it" that gate a visible callee's body (`q.pokeThen[i64]`, whose body is in the file and
