@@ -1,0 +1,44 @@
+// Row 1186: servers a caller keeps in a List, each owning trait objects (httpconn's Driver holds
+// 'Uni[Layer]' and 'Uni[LayerMaker]'), lent one at a time to a function that stores through the
+// Loop (its raw pointers reach 'Cell'). A trait object the argument alone owns is no way to a borrow
+// past the argument's own loan, so the walked function's own signature need not show the 'Srv'
+// (here 'caps(lp: &mut Loop)'): the List may grow beside the lent server. Checked at compile; the
+// refusals where the object is a borrowed view are test/cases collection_flow_downcast_leaves_local.
+// (Reduced from coremodel's originCaps.)
+
+mod ownedlayers;
+import collections use List;
+import iocore use Loop, SocketAddr;
+import httpconn;
+
+struct Srv {
+  pub drv: httpconn.Driver;
+  pub accepted: u64;
+}
+
+fn listen(sv: &mut Srv, lp: &mut Loop) u16 {
+  match sv.drv.listen(lp, SocketAddr.localhost(0u16), httpconn.Sink.Here(100u64)) {
+    case let Ok(r) {}
+    case let Err(e) {}
+  }
+  0u16
+}
+
+fn stopAll(svs: &mut List[Srv], lp: &mut Loop) {
+}
+
+fn caps(lp: &mut Loop) {
+  var held = List[Srv]();
+  var h = 0usize;
+  while h < 40usize {
+    held.push(Srv(drv: httpconn.Driver.make(httpconn.Config.make()), accepted: 0u64));
+    let s = &mut held[h];
+    listen(s, lp);
+    h = h + 1usize;
+  }
+  stopAll(&mut held, lp);
+}
+
+fn main() i32 {
+  0
+}
