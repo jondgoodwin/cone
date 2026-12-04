@@ -4219,6 +4219,10 @@ static void pwShapeCall(FnCallNode *call, FnDclNode *meth, Place *recvpl, PathSe
             notes.sharedpath = 1;
             noted = 1;
         }
+        else if (local) {
+            notes.localview = 1;
+            noted = 1;
+        }
         uint32_t c = 0;
         // The answer is the same for the loans of one type, unless the loan's own locals
         // (or what is noted of it) change what it is

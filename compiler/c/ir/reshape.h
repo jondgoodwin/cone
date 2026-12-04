@@ -239,6 +239,8 @@ typedef struct {
                                 // a unique local lent whole counts only for what is not its own storage
     uint8_t sharedpath;         // the borrow's own path passes through a shared 'mut' owner (loanThroughSharedOwner,
                                 // row 1205): a closure called as the receiver may write by it, held handle or not
+    uint8_t localview;          // the borrow points only into locals and its path passes through no shared 'mut'
+                                // owner (row 1701): a read-only erased closure handed beside it holds no route to write it
 } CallNotes;
 
 // Could this call reshape a value of the struct 'cont'? 'meth' is the method it

@@ -1032,6 +1032,17 @@ static int reshapeCallBody(FnCallNode *call, FnDclNode *meth, int recvunique, IN
         if (at->tag != RefTag && at->tag != ArrayRefTag && at->tag != VirtRefTag && at->tag != PtrTag
                 && pwIsOwnedValue(at))
             continue;
+        // A read-only erased closure handed beside a borrow that points only into locals, by a path through
+        // no shared 'mut' owner: what a closure may hold ('Rc[mut]', a 'Cell') reaches no local that no such
+        // owner holds, and a '&mut' it holds cannot be written through a read-only closure (Error 1397), so
+        // it has no way to store over what the borrow is into ('apply(x => c.s, 1)' with a view 'c' into a
+        // local enum). Row 1066's reach is for a borrow some shared owner holds. A closure called directly
+        // as the receiver is asked as before
+        if (notes && notes->localview && at->tag == VirtRefTag && rcIsClosureTrait(((RefNode *)at)->vtexp)
+                && !(k == 0 && (call->flags & FlagVDisp))
+                && (((RefNode *)at)->perm == unknownType || itypeGetTypeDcl(((RefNode *)at)->perm) == (INode *)roPerm
+                    || itypeGetTypeDcl(((RefNode *)at)->perm) == (INode *)immPerm))
+            continue;
         INode *ba = arg;
         while (ba->tag == CastTag && !(ba->flags & FlagConvert))
             ba = ((CastNode *)ba)->exp;
