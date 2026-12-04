@@ -1,0 +1,43 @@
+// A program compiled separately from the package it imports (q, compiled on its own first and linked),
+// with the include file its compile generated in place of q's source (include\q.cone, which the runner
+// requires to be what that compile generated, byte for byte). The program hands q's pool to 'q.close',
+// which takes it by value, so the arena dies in code the program cannot read, and runs q's private
+// 'Handle.final' (row 1171); the include file marks 'Handle' ('@arenaheld'), so a borrow into the registry
+// held across that call and used after it is refused (collection_flow_arena_close_xpkg). What passes here: a
+// borrow of a list no 'final' reaches, the pool lent by '&', and a borrow taken after the call.
+//
+// Each printed value was checked by hand against q's source.
+
+mod prog;
+
+import stdio use *;
+import collections use *;
+import arena use *;
+import q;
+
+fn main() i32 {
+  var l = List[i32]();
+  l.push(41);
+  let reg = Rc[mut, q.Registry](q.Registry(l));
+  var other = List[i32]();
+  other.push(5);
+
+  var p = q.newPool();
+  p.add(reg);
+
+  // lent by '&': the pool does not die
+  let a = &reg.names[0usize];
+  printInt(i64.from(p.look()));   // 3
+  printInt(i64.from(*a));         // 41
+
+  // a local list no 'final' reaches, held across the call that drops the pool
+  let b = &other[0usize];
+  q.close(p);
+  printInt(i64.from(*b));         // 5
+
+  // 'Handle.final' emptied the registry's list; a borrow taken after is fine
+  reg.names.push(52);
+  let w = &reg.names[0usize];
+  printInt(i64.from(*w));         // 52
+  0
+}
