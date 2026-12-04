@@ -3104,8 +3104,16 @@ every name the trait's vtable has a slot for (`pwMayBe`; a type may be made a vi
 a trait it never names, and then takes none of its defaults), and what a global owns behind a virtual reference
 of its own matches whatever its trait. So a `var` global of `Option[Rc[mut, Tcb]]`, `Tcb` no
 `Error`, is nothing to `Error.report`. A global cannot be dismissed by who names it: the callee
-asked is code behind a virtual reference, which may name any. Tests:
-`collection_flow_reshape_global_behind`, `collection_reshape_global_behind_success`. `flowGateShapeAsk` walks a function that makes a
+asked is code behind a virtual reference, which may name any. **Row 1100:** what a global owns
+through an owning reference (`Rc`, `Uni`, `Arc`, a lock's; not a borrowed one) does not count
+(`pwMayHoldOfTrait`): a borrow into what an owner owns is refused where a caller takes it from the
+global, so it is no way to what a `source` lends in a function made without it. A loan marked
+`noholder` is not asked of the unseen containers either, nor is a reborrow through a reference
+all of whose same-container loans are (`loanHasNoHolder`). A collection container that could
+hold no value of the trait (a String's List beside a `&<Error`) is a `noholder` loan on its own
+(`pwContHoldsNoTarget`). Tests: `collection_reshape_global_behind_held_success`,
+`collection_reshape_global_behind_success`, `collection_reshape_report_{rc,uni}_success`,
+`collection_flow_reshape_report_{rc,uni}_caller`. `flowGateShapeAsk` walks a function that makes a
 virtual call whose result names a borrow. The refusal (`ErrorShapeStore`, `ErrorShapeReshape`)
 names "a value behind a virtual reference": the trait's name says nothing of what is held, and a
 closure's is made up. Its advice is to copy what is needed out of the result before the change,
