@@ -2917,6 +2917,7 @@ static PathSet *pwPartsStore(INode *node, INode **parts, PathSet **argsets, uint
     FnDclNode *arenameth, int arenacall, Place *recvpl, int how);
 static PathSet *pwReachShared(FnCallNode *call, uint32_t argi, INode *parmtype, INode *wanted, PathSet *carried,
     int covered, uint32_t store, PathSet *result, INode **narrows);
+static PathSet *pwReachCaptured(FnCallNode *call, INode *wanted, PathSet *carried, uint32_t store, PathSet *result);
 
 // What a call stores that is borrowed through a shared owner, kept until the call has been
 // asked what it may reshape: stored as returned, what it hands out is not asked of the call
@@ -2975,6 +2976,69 @@ static PathSet *pwStoreReach(FnCallNode *call, uint32_t at, uint32_t i, FnSigNod
         narrows);
 }
 
+// A closure's body may store a borrow it holds into another it holds, a capture
+// written through ('*o = Some(&(*c)[0])'): a call hands the closure's captures
+// to its body as it hands arguments, but the receiver is the only argument a
+// call without one has, so pwPartsStore finds no other argument to ask. Here
+// the captures are the arguments: each capture that is a writable way to
+// something holding a borrow (one of the closure's far loans, as
+// pwReachCaptured reads them) is a place the other captures' loans may be
+// stored in, asked as an unplaced argument's write is (pwPartsStore). 'recv'
+// is what the receiver carries: the closure's own loan, near, and every loan it
+// holds, far. Returns the loans stored, or NULL
+static PathSet *pwClosureStores(FnCallNode *call, PathSet *recv) {
+    FnDclNode *meth = pwMethod(call);
+    if (meth == NULL || !meth->closure || recv == NULL)
+        return NULL;
+    PathSet *stored = NULL;
+    for (uint32_t i = 0; i < recv->cnt; ++i) {
+        if (!(recv->ids[i] & LoanFar))
+            continue;
+        uint32_t base = loanOf(recv->ids[i]);
+        INode *held = loanSiteType(base);
+        if (held == NULL || held->tag != RefTag || !pwIsBorrowed(held)
+                || !(permGetFlags(((RefNode *)held)->perm) & MayWrite))
+            continue;
+        int depth = itypeWritableBorrowDepth(held, 3);
+        if (depth == 0)
+            continue;
+        INode *referent = itypeGetTypeDcl(((RefNode *)held)->vtexp);
+        // A place whose type holds no borrow and leads to none takes only a global's loans
+        if (depth == 1 && (referent == NULL || !itypeCarriesEndingBorrow(referent)))
+            continue;
+        // What the other captures hold: the body may store what it reads
+        // through any of them, so each loan is both near and far
+        PathSet *others = NULL;
+        for (uint32_t j = 0; j < recv->cnt; ++j) {
+            if ((recv->ids[j] & LoanFar) && loanOf(recv->ids[j]) != base)
+                others = pathSetAdd(others, recv->ids[j]);
+        }
+        if (others == NULL)
+            continue;
+        others = pathSetUntagged(pathSetUnsure(others));
+        PathSet *places = pathSetAdd(NULL, base);
+        stored = pathSetUnion(stored, others);
+        int beyond = depth > 1;
+        // That one capture's loans may be stored where another reaches past
+        // this function is reported once, where the closure is made
+        // (pwJoinStores asks the captures as parts, the same pairs): a second
+        // report here would name the same hole again, at the call. What the
+        // literal cannot say is here: the store lands in a place, which holds
+        // what it was given from then on
+        pwNoteReach(others, PwReachStored);
+        pwStoreLands(places, beyond, others, 0);
+        // What the body may hand out of a capture that points past a shared
+        // owner into the place (a borrow into a list's element), marked for the
+        // shape check as a store through an argument is (pwStoreReach), kept
+        // until the call has been asked what it may reshape
+        PathSet *reached = pwReachCaptured(call, referent, recv, 1, NULL);
+        reached = pathSetUntagged(pathSetUnsure(reached));
+        if (reached)
+            pwStoreMarkAdd((PwStoreMark){ reached, places, beyond, 0, 0, 0, 0 });
+    }
+    return stored;
+}
+
 // Returns every loan the call may have stored in a place, which it hands out
 // as it does what it returns (pwCall), or NULL
 static PathSet *pwCallStores(FnCallNode *call, PathSet **argsets, Place *recvpl) {
@@ -2995,8 +3059,9 @@ static PathSet *pwCallStores(FnCallNode *call, PathSet **argsets, Place *recvpl)
         arenacall = pwIsBorrowed(rt) && rt->tag == RefTag && (permGetFlags(((RefNode *)rt)->perm) & MayWrite)
             && pwIsNoLoanMut(((RefNode *)rt)->vtexp);
     }
-    return pwPartsStore((INode *)call, &nodesGet(call->args, 0), argsets, call->args->used, sig, arenameth,
+    PathSet *stored = pwPartsStore((INode *)call, &nodesGet(call->args, 0), argsets, call->args->used, sig, arenameth,
         arenacall, recvpl, LoanEscapeCall);
+    return pathSetUnion(stored, pwClosureStores(call, argsets[0]));
 }
 
 // How many borrows past the argument 'arg' the callee may store through it, from
