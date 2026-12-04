@@ -1620,7 +1620,11 @@ arena holds what is stored in it through raw memory its fields do not show,
 and reads it only when it finalizes it. So a by-value argument to a method of a
 `NoLoanMut` receiver is a *store into the arena* where the value's death may
 read a borrow it holds (`itypeDropReadsBorrow`, which answers yes for a type it
-cannot see all of), wherever the receiver was reached (a local, a `&mut`
+cannot see all of). A value is by-value when its parameter is not a borrow
+(`pwParmBorrowed`: region `borrowRef`): `value: T` instanced with an owning
+reference (`Uni[X]`, `Rc[mut, X]`, `Arc`) is one, since the arena owns and
+finalizes it (row 1203; it was taken for a borrow and no store was recorded).
+This holds wherever the receiver was reached (a local, a `&mut`
 parameter, a struct's field, a closure's capture, `new a[T](...)`):
 `pwCallStores`, with the receiver as the only place (`arenaplace`). Any other
 value is no store: the handle `alloc` returns carries its borrows, as any
