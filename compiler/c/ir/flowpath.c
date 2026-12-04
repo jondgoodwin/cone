@@ -6448,6 +6448,105 @@ static void pwArgsTwice(FnCallNode *call, FnDclNode *meth, PathSet **argsets, ui
     }
 }
 
+// The types a '&uni' held in a value of 'type' points at, up to 'cap' of them
+static uint32_t pwUniReferents(INode *type, INode **out, uint32_t cap, uint32_t n, int depth) {
+    if (type == NULL || depth > 4 || n >= cap)
+        return n;
+    INode *dcl = itypeGetTypeDcl(type);
+    INode **nodesp;
+    uint32_t cnt;
+    switch (dcl->tag) {
+    case RefTag:
+        if (pwIsBorrowed(dcl) && loanBorrowAccess(((RefNode *)dcl)->perm) == AccessBorrowUni) {
+            INode *to = itypeGetTypeDcl(((RefNode *)dcl)->vtexp);
+            if (to->tag == StructTag) {
+                for (uint32_t i = 0; i < n; ++i) {
+                    if (out[i] == to)
+                        return n;
+                }
+                out[n++] = to;
+            }
+        }
+        return n;
+    case TTupleTag:
+        for (nodesFor(((TupleNode *)dcl)->elems, cnt, nodesp))
+            n = pwUniReferents(*nodesp, out, cap, n, depth + 1);
+        return n;
+    case StructTag:
+        if (!pwCarries(dcl))
+            return n;
+        for (nodelistFor(&((StructNode *)dcl)->fields, cnt, nodesp))
+            n = pwUniReferents(((IExpNode *)*nodesp)->vtype, out, cap, n, depth + 1);
+        return n;
+    default:
+        return n;
+    }
+}
+
+// A reference variable lent to a call by a borrow ('peek(&r)', 'r' a '&uni Shape', the
+// parameter a '&&uni Shape') whose result may borrow from it: the result is a view of what 'r'
+// points at, through a name the caller has too ('*r'). The loan the borrow made is of 'r' itself,
+// which a store through '*r' does not meet, so the result also holds a loan of '*r', marked as
+// a view through a reference is when the view is written inline ('&**m', pwNarrowShared). A
+// field, an element or another call's result reached from the result holds it as it holds the
+// result's own loans. Returns the loans made, to add to the result.
+static PathSet *pwViewLoans(FnCallNode *call, uint32_t argi, INode *parmtype, INode *sigrettype, PathSet *into, PathSet *result) {
+    INode *ptype = itypeGetTypeDcl(parmtype);
+    if (into == NULL || ptype->tag != RefTag || !pwIsBorrowed(ptype))
+        return result;
+    // A parameter whose own borrow is unnamed ('a: &&uni Holder') lends nothing to a result
+    // written as a reference with a named lifetime ('&'a Holder'): an unnamed lifetime is one
+    // name for every parameter's, and an implied bound of another parameter ('b: &'a &uni Holder'
+    // makes the unnamed one outlive 'a) would otherwise tie it to the result (lifeCarry)
+    INode *sigret = sigrettype ? itypeGetTypeDcl(sigrettype) : NULL;
+    if (sigret && sigret->tag == RefTag && ((RefNode *)sigret)->lifename != NULL
+            && ((RefNode *)ptype)->lifename == NULL)
+        return result;
+    INode *held = ((RefNode *)ptype)->vtexp;
+    if (!(pwWays(held, 0) & PwWayUni))
+        return result;
+    INode *conts[4];
+    uint32_t nconts = pwUniReferents(held, conts, 4, 0, 0);
+    if (nconts == 0)
+        return result;
+    INode *rettype = iexpGetTypeDcl((INode *)call);
+    INode *perm = rettype->tag == RefTag ? ((RefNode *)rettype)->perm : (INode *)roPerm;
+    INode *site = nodesGet(call->args, argi);
+    uint32_t seen = 0;
+    for (uint32_t i = 0; i < into->cnt; ++i) {
+        uint32_t entry = into->ids[i];
+        if ((entry & LoanFar) || loanFromCaller(loanOf(entry)))
+            continue;
+        Place near = *loanPlaceOf(entry);
+        // The reference variable itself, as a borrow of it lends
+        if (near.deref)
+            continue;
+        near.deref = 1;
+        near.nsteps = 0;
+        near.shared = 0;
+        near.sharedlen = 0;
+        near.shwrite = 0;
+        near.uniway = 0;
+        near.owned = 0;
+        near.ownwrite = 0;
+        near.far = 0;
+        near.ownertype = NULL;
+        near.referent = NULL;
+        near.slotted = NULL;
+        near.slots = 0;
+        near.narrow = 0;
+        near.kept = NULL;
+        for (uint32_t k = 0; k < nconts; ++k) {
+            uint32_t id = loanMakeView(site, &near, perm, seen++);
+            if (id == 0)
+                return result;
+            loanShapeRefView(id, conts[k]);
+            result = pathSetAdd(result, id);
+        }
+    }
+    return result;
+}
+
 static PathSet *pwCall(FnCallNode *call) {
     int errorsAtCall = errors;
     INode *objfn = call->objfn;
@@ -6709,6 +6808,9 @@ static PathSet *pwCall(FnCallNode *call) {
             PathSet *into = pwArgCarriesTo(sig, i, sig ? sig->rettype : NULL,
                 meth && i == 0 ? recvholds : argsets[i], globalonly);
             PathSet *beforeshared = result;
+            if (!(meth && i == 0))
+                result = pwViewLoans(call, i, iexpGetTypeDcl(nodesGet(calleesig->parms, i)), calleesig->rettype,
+                    into, result);
             result = pwReachShared(call, i, iexpGetTypeDcl(nodesGet(calleesig->parms, i)),
                 ((IExpNode *)call)->vtype, into, covered, 0, result, NULL);
             // The loans this call made of what its receiver reaches (row 1042)

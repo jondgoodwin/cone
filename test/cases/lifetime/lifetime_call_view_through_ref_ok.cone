@@ -1,0 +1,66 @@
+// Row 997, beside lifetime_call_view_through_ref_refused: a view a call returns through '&r'
+// whose last use comes before the store through '*r' is accepted, and so is a view taken
+// again after the store; and a view through a reference argument that the call hands a loan of
+// something else. Values worked out by hand.
+//
+// Verdict: accept, each function.
+
+mod lifetime_call_view_through_ref_ok;
+
+import stdio use *;
+import collections use *;
+
+enum Shape {
+    struct Ref { pub p: &'static i64; }
+    struct Num { pub n: u64; }
+}
+use Shape;
+struct Holder { pub pts: List[i32]; }
+
+let seven: i64 = 7;
+fn make() List[i32] { var l = List[i32](); l.push(7i32); l }
+fn make8() List[i32] { var l = List[i32](); l.push(8i32); l }
+fn peek(m: &&uni Shape) &Shape { &**m }
+fn peekH(m: &&uni Holder) &Holder { &**m }
+
+// The view is used up before the store; a fresh view after it reads the new variant
+fn f1() {
+    var s: Shape = Ref(&seven); var r = &uni s;
+    let x = peek(&r);
+    match x { case Ref { printInt(*x.p); } else {} }       // 7
+    *r = Num(1000u64);
+    let y = peek(&r);
+    match y { case Num { printInt(1); } else { printInt(0); } }   // 1
+}
+// An element borrowed, read and dropped before the list is replaced; the new list is read through a new view
+fn f2() {
+    var s = Holder(make()); var r = &uni s;
+    let x = peekH(&r); let v = &x.pts[0usize];
+    printInt(i64.from(*v));                                 // 7
+    *r = Holder(make8());
+    let y = peekH(&r);
+    printInt(i64.from(y.pts[0usize]));                      // 8
+}
+// The view is tied to the second argument only ('&'a Holder', 'b' named 'a, 'a' unnamed): a store
+// through the first argument's reference leaves it alone, and it still reads the second one's list
+fn second(a: &&uni Holder, b: &'a &uni Holder) &'a Holder { &**b }
+fn f3() {
+    var s = Holder(make()); var r = &uni s; var t = Holder(make8()); var u = &uni t;
+    let x = second(&r, &u); let v = &x.pts[0usize];
+    printInt(i64.from(*v));                                 // 8
+    *r = Holder(make());
+    printInt(i64.from(*v));                                 // 8: the view is of t, not s
+}
+// A view in a loop, dropped each time round before the store
+fn f4() {
+    var s: Shape = Ref(&seven); var r = &uni s;
+    var i = 0;
+    while i < 2 {
+        let x = peek(&r);
+        match x { case Ref { printInt(*x.p); } else { printInt(5); } }   // 7, then 5
+        *r = Num(3u64);
+        i = i + 1;
+    }
+}
+
+fn main() { f1(); f2(); f3(); f4(); }
