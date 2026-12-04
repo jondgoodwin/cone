@@ -52,13 +52,14 @@ struct Tally {
   pub wrongProto: Atomic[u64];  // responses that did not come over the protocol asked
   pub keptWhole: Atomic[u64];   // of the 100: kept streams that came whole and right
   pub ended: Atomic[u64];       // of the 100: streams finished with
+  pub moved: Atomic[u64];       // of the 100: pieces and heads that have come (progress, for the wait on them)
 }
 
 let tally: Tally;
 
 fn @initpure init() {
   tally = Tally(Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64),
-    Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64));
+    Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64));
 }
 
 fn lent() u64 {u64.from(iobuf.stats().lentBytes)}
@@ -300,6 +301,7 @@ actor Puller {
     let r = await client.stream(Request.get(u.view()));
     match r {
       case var Ok(bs) {
+        tally.moved.add(1u64);
         if keep {
           var got = 0u64;
           var wrong = 0u64;
@@ -311,6 +313,7 @@ actor Puller {
               case var Some(item) {
                 match item {
                   case var Ok(piece) {
+                    tally.moved.add(1u64);
                     wrong = wrong + wrongIn(piece.view(), got);
                     got = got + u64.from(piece.len());
                   }
@@ -679,6 +682,7 @@ actor Rows {
     tally.left.store(0u64);
     tally.keptWhole.store(0u64);
     tally.ended.store(0u64);
+    tally.moved.store(0u64);
     let warm = await selfactor.plainPort();
     tally.warm.store(warm);
     tally.otherPort.store(0u64);
@@ -689,9 +693,21 @@ actor Rows {
       p.run(self.url(if keep {"/big/262144"} else {"/big/4194304"}), keep);
       k = k + 1u64;
     }
-    let limit = Instant.now() + Duration.fromMillis(30000i64);
-    while tally.ended.load() < 100u64 && Instant.now() < limit {_ = await aio.sleep(Duration.fromMillis(5i64));}
-    let left = await selfactor.gone(50u64);
+    // Both counts are waited on together, and for progress: on a machine starved of CPU the 100 streams were seen
+    // to take over 40 s with pieces still coming (nothing lost), and a fixed 30 s then 8 s judged them too early.
+    // The wait ends when 30 s pass with no head, piece, end or reader gone, or at 120 s in all
+    let hard = Instant.now() + Duration.fromMillis(120000i64);
+    var seen = 0u64;
+    var stall = Instant.now() + Duration.fromMillis(30000i64);
+    while (tally.ended.load() < 100u64 || tally.left.load() < 50u64) && Instant.now() < hard && Instant.now() < stall {
+      _ = await aio.sleep(Duration.fromMillis(5i64));
+      let now = tally.moved.load() + tally.ended.load() + tally.left.load();
+      if now != seen {
+        seen = now;
+        stall = Instant.now() + Duration.fromMillis(30000i64);
+      }
+    }
+    let left = tally.left.load() >= 50u64;
     let next = await selfactor.plainPort();
     printStr("100 streams, 50 dropped: ended ");
     printUInt(tally.ended.load());

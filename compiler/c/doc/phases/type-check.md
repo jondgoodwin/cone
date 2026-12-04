@@ -969,7 +969,7 @@ Kept so that reopening one is a decision rather than a rediscovery.
   (`generic_global_where_member`). A global read in a method its own declared
   type's bound checks still has the generic call it was written as, since the
   instance is stored only once its check returns: `g.at` in Svc's method, with
-  `g: Host[Svc]` and `S: Hosted`, is `ErrorNoMeth`.
+  a program's own `g: Host[Svc]` and `S: Hosted`, is `ErrorNoMeth`.
 - **One declaration's error can silence another's body.** `fnDclTypeCheck` skips a
   body when the error count moved during its signature's check, and demand can
   run other declarations inside that check — a signature naming an enum lays the
