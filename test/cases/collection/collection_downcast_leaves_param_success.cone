@@ -1,0 +1,61 @@
+// Where the walked function's own signature shows the concrete type beside a trait object (row
+// 1186), its callers hold the owners of what they lend it by that type, so what a downcast stores
+// or returns is not held as narrowed: a view past the 'Rc' is read and used as before. 'Wrap'
+// owns a 'Holder', and the function is lent one ('other'), so a caller that frees or changes the
+// shared list is refused by the 'Holder' it passed, whichever 'Holder' the view came from. Beside
+// the refusals in collection_flow_downcast_leaves_local.
+
+mod collection_downcast_leaves_param_success;
+
+import stdio use *;
+import collections use *;
+
+trait Counter { pub fn count(self: &) i32; }
+
+struct Holder {
+  pub rc: Rc[mut, List[i32]];
+  pub n: i32;
+}
+
+struct Wrap {
+  pub inner: Holder;
+  pub fn count(self: &) i32 { return 1i32; }
+}
+
+struct Both { pub obj: &<Counter; pub got: Option[&Holder]; }
+
+fn narrowSelf(b: &mut Both) {
+  if let Wrap(w) = b.obj { b.got = Some[&Holder](&w.inner); }
+}
+
+fn pickSelf(b: Both) Option[&Holder] {
+  if let Wrap(w) = b.obj { return Some[&Holder](&w.inner); }
+  None
+}
+
+fn get(h: &<Counter, other: &Holder, zero: &i32) &i32 {
+  var b = Both(h, Some[&Holder](other));
+  narrowSelf(&mut b);
+  if let Some(c) = b.got { return &(*c.rc)[0usize]; }
+  return zero;
+}
+
+fn getResult(h: &<Counter, other: &Holder, zero: &i32) &i32 {
+  let b = Both(h, Some[&Holder](other));
+  if let Some(c) = pickSelf(b) { return &(*c.rc)[0usize]; }
+  return zero;
+}
+
+fn main() {
+  var l = List[i32]();
+  l.push(7i32);
+  let w = Wrap(Holder(Rc[mut, List[i32]](l), 3i32));
+  var l2 = List[i32]();
+  l2.push(5i32);
+  let oth = Holder(Rc[mut, List[i32]](l2), 1i32);
+  let r: &<Counter = &w;
+  let zero = 0i32;
+  print <- "stored = ", *get(r, &oth, &zero), "\n";
+  print <- "returned = ", *getResult(r, &oth, &zero), "\n";
+  print <- "count = ", w.count(), "\n";
+}

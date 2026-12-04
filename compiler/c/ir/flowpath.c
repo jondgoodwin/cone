@@ -4900,7 +4900,8 @@ typedef struct {
     INode *handed;                  // a trait object met whose methods can hand out a target
     INode *met[PwReachTraits];      // the trait objects met
     int nmet;
-    int offered;                    // asking what a trait offers a downcast: a 'str' and a 'u8' are apart
+    int metuniq[PwReachTraits];     // each only met as an object the argument alone owns (pwTraitGivesAll)
+    int offered;                   // asking what a trait offers a downcast: a 'str' and a 'u8' are apart
     int handedmatched;              // 'handed' hands a target only by a 'str' and a 'u8' being matched
 } PwReach;
 
@@ -5330,15 +5331,21 @@ static void pwReachWalk(PwReach *r, INode *type, INode *cont, int shared, int ow
 
 // A trait object met on the way: its trait's public fields are walked as a struct's are,
 // and its methods are asked whether they hand out what the result could point at
-static void pwReachTrait(PwReach *r, RefNode *ref, INode *cont, int shared, int owner, int depth) {
+static void pwReachTrait(PwReach *r, RefNode *ref, INode *cont, int shared, int owner, int depth, int uniq) {
     INode *trait = itypeGetTypeDcl(ref->vtexp);
     if (trait == NULL || trait->tag != StructTag)
         return;
     int known = 0;
-    for (int i = 0; i < r->nmet; ++i)
-        known |= r->met[i] == trait;
-    if (!known && r->nmet < PwReachTraits)
+    for (int i = 0; i < r->nmet; ++i) {
+        if (r->met[i] == trait) {
+            known = 1;
+            r->metuniq[i] &= uniq;
+        }
+    }
+    if (!known && r->nmet < PwReachTraits) {
+        r->metuniq[r->nmet] = uniq;
         r->met[r->nmet++] = trait;
+    }
     Vtable *vtable = ((StructNode *)trait)->vtable;
     if (vtable) {
         INode **nodesp;
@@ -5591,7 +5598,7 @@ static void pwReachWalkIn(PwReach *r, INode *type, INode *cont, int shared, int 
             if (type->tag != VirtRefTag)
                 pwReachWalk(r, ref->vtexp, NULL, past, owner, depth + 1);
             else
-                pwReachTrait(r, ref, NULL, past, owner, depth);
+                pwReachTrait(r, ref, NULL, past, owner, depth, 0);
             break;
         }
         // An owner: stored over, it frees what it holds
@@ -5604,7 +5611,7 @@ static void pwReachWalkIn(PwReach *r, INode *type, INode *cont, int shared, int 
             r->unseen = itypeGetTypeDcl(ref->vtexp);
             if (inshared && inowner)
                 pwReachFound(r, incont);
-            pwReachTrait(r, ref, incont, inshared, inowner, depth);
+            pwReachTrait(r, ref, incont, inshared, inowner, depth, !inshared);
         }
         else
             pwReachWalk(r, ref->vtexp, incont, inshared, inowner, depth + 1);
@@ -5660,7 +5667,7 @@ static void pwReachByValue(PwReach *r, INode *type, int depth, int shared) {
         break;
     case VirtRefTag:
         if (pwIsBorrowed(type))
-            pwReachTrait(r, (RefNode *)type, NULL, shared || pwMayAliasWritten(type), shared, 0);
+            pwReachTrait(r, (RefNode *)type, NULL, shared || pwMayAliasWritten(type), shared, 0, 0);
         break;
     case ArrayTag:
         pwReachByValue(r, arrayElemType(type), depth + 1, shared);
@@ -5870,7 +5877,7 @@ static INode *pwReachParm(PwReach *r, INode *ptype, int seed) {
         return referent;
     }
     if (ptype->tag == VirtRefTag && pwIsBorrowed(ptype))
-        pwReachTrait(r, (RefNode *)ptype, NULL, seed, seed, 0);
+        pwReachTrait(r, (RefNode *)ptype, NULL, seed, seed, 0, 0);
     else
         pwReachByValue(r, ptype, 0, 0);
     return NULL;
@@ -5927,11 +5934,34 @@ static int pwTraitMayHide(INode *trait, INode *target) {
     return pwMayBe(target, trait);
 }
 
+// Does a parameter of the function being walked show 'target'? A function's callers hold the
+// owners of what they lend it by the types it shows (row 1186): a downcast's value of a shown
+// type is among them, whichever type the trait object is. A type only a local shows (a 'Both'
+// this function built from 'None') says nothing to those callers
+static int pwSigShows(INode *target) {
+    if (pwCurFn == NULL)
+        return 0;
+    FnSigNode *sig = (FnSigNode *)itypeGetTypeDcl(pwCurFn->vtype);
+    if (sig == NULL || sig->tag != FnSigTag)
+        return 0;
+    INode **nodesp;
+    uint32_t cnt;
+    for (nodesFor(sig->parms, cnt, nodesp)) {
+        if (pwShows(((IExpNode *)*nodesp)->vtype, target, 0))
+            return 1;
+    }
+    return 0;
+}
+
 // Is each thing in 'targets' something the trait's methods or fields can give, or that the
-// type of the parameter shows without the trait object being a way to it (pwTraitMayHide)?
-static int pwTraitGivesAll(PwReach *targets, INode *ptype, INode *trait) {
+// type of the parameter shows without the trait object being a way to it (pwTraitMayHide), where
+// the signature of the function being walked shows it too (pwSigShows)? A trait object only
+// met as one the argument alone owns ('uniq') needs no such signature: what a downcast of it
+// gives lies in storage the argument's own loan covers (row 1186)
+static int pwTraitGivesAll(PwReach *targets, INode *ptype, INode *trait, int uniq) {
     for (int i = 0; i < targets->ntargets; ++i) {
-        if (pwShows(ptype, targets->targets[i], 0) && !pwTraitMayHide(trait, targets->targets[i]))
+        if (pwShows(ptype, targets->targets[i], 0) && !pwTraitMayHide(trait, targets->targets[i])
+                && (uniq || pwSigShows(targets->targets[i])))
             continue;
         PwReach one;
         memset(&one, 0, sizeof(one));
@@ -6262,7 +6292,7 @@ static PathSet *pwReachShared(FnCallNode *call, uint32_t argi, INode *parmtype, 
     // parameter's type shows no such thing either: the callee narrowed it, so what this
     // argument gave is held as a downcast's value is
     for (int i = 0; i < r.nmet; ++i) {
-        if (pwTraitGivesAll(&r, ptype, r.met[i]))
+        if (pwTraitGivesAll(&r, ptype, r.met[i], r.metuniq[i]))
             continue;
         if (narrows)
             *narrows = r.met[i];
