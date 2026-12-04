@@ -1349,7 +1349,14 @@ type is reachable *inside* what it borrows (`itypeMayHoldBorrowInside`: the
 type itself, its fields and elements, what it owns through owning references and
 pointers; a type either side shows only in part, such as a type parameter, trait,
 virtual reference, closure or arena, answers "can hold"; a read-only borrow is
-held by no `&mut` slot). A `str` is bytes, so a `&str` slot holds a borrow of
+held by no `&mut` slot). Two narrowings, from what can alias (row 1038): a *borrowed* virtual
+reference inside what is borrowed (a `&<Fig` field, a list of them) is no storage of it, as a
+read-only reference is none (a copy carries the loans it holds), so it no longer makes the
+answer "can hold"; and a borrowed `&<Fig` slot holds a borrow of a part only where some type
+reached may be viewed as `Fig` (`insideMayView`: has its fields and a method for each abstract
+one), so a scratch with no implementer in it takes no borrow of itself into a `&mut Array[&<Fig]`
+handed beside it. A trait with no required member is viewed by any struct, and stays "can hold".
+A `str` is bytes, so a `&str` slot holds a borrow of
 anything with `u8`s inside (a `String`'s, a `List[u8]`'s, an array's), as a
 `&Array[u8]` slot does; and a borrowed type written structurally (a reference,
 a tuple, a pointer: the `&str` of a `&&str` slot) is matched by its parts,
