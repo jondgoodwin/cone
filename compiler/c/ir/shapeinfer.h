@@ -113,6 +113,9 @@ int shapeKeepRecordable(StructNode *st);
 // parameter k points at were in the program, refuses a view held across code the body cannot see
 // (a function value, a virtual method, an extern, a hook). 0: none
 uint32_t shapeHoldRecord(struct FnDclNode *fn);
+// Around a trial under a hypothetical global: the memo of what bodies do is set aside and restored
+void shapeHypoBegin(void);
+void shapeHypoEnd(void);
 
 // What the include file records of a function it cuts to 'extern' (incfile.c, '@heldwrites'):
 // the held walk's findings in its body, as a mask. Bit 0: found whatever the caller hands in;

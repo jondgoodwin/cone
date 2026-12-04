@@ -458,6 +458,16 @@ INode *reshapeHypoGlobal(INode *type) {
     return outer;
 }
 
+// While on, every type counts as reached by a global (an include file's record of a body that runs
+// code it cannot see: shapeHoldRecord). Returns the previous setting
+static int rgHypoAny = 0;
+
+int reshapeHypoAny(int on) {
+    int outer = rgHypoAny;
+    rgHypoAny = on;
+    return outer;
+}
+
 // The globals under way: typed, their note still to come (a layout nests)
 #define RgUnderWayCap 32
 static VarDclNode *rgUnderWay[RgUnderWayCap];
@@ -529,6 +539,8 @@ int reshapeGlobalsReach(INode *cont) {
     // before the memo: keys are added as include files parse, and the memo knows only this compile's
     if (shapeRecordKeyKnown(cont))
         return 1;
+    if (rgHypoAny || (rgHypo && reshapeReach(rgHypo, cont, 0)))
+        return 1;
     if (rgSeen() < rgUsed)
         return rgReachAmong(cont, 0, rgSeen());
     RgMemo *m = NULL;
@@ -560,7 +572,7 @@ static uint32_t rgMutMemoUsed = 0;
 static uint32_t rgMutMemoNext = 0;
 
 int reshapeMutGlobalsReach(INode *cont) {
-    if (rgHypo && reshapeReach(rgHypo, cont, 0))
+    if (rgHypoAny || (rgHypo && reshapeReach(rgHypo, cont, 0)))
         return 1;
     if (rgSeen() < rgUsed)
         return rgReachAmong(cont, 1, rgSeen());

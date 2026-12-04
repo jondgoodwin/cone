@@ -160,6 +160,9 @@ uint32_t reshapeGlobalLimit(uint32_t limit);
 // the type that stood: reshapeMutGlobalsReach says yes of what a value of 'type' reaches. It is the
 // include file's question of a body, "were a global handed in as this parameter" (shapeHoldRecord)
 INode *reshapeHypoGlobal(INode *type);
+// While on, a global of every type is taken as in the program (reshapeGlobalsReach and
+// reshapeMutGlobalsReach say yes); returns the previous setting
+int reshapeHypoAny(int on);
 
 // Why a call could reshape
 enum ReshapeWhy {
