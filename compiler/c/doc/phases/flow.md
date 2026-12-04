@@ -2888,6 +2888,21 @@ fields could give it (Error 1064). The marks:
   Option[&Holder]`) has what the place holds marked, since the callee may fill `got` from `obj`
   (row 1039). Its type shows `Holder`, but the trait object may be a `Holder`, so the type alone
   no longer exempts; a trait no `Holder` meets (`collection_downcast_leaves_shown_success`) does.
+  The exemption also needs the walked function's own signature to show the type (`pwSigShows`:
+  some parameter of `pwCurFn` shows it, row 1186). A function's callers hold the owners of what
+  they lend it by the types its signature shows, so a downcast's value of a shown type is
+  covered whichever type the object is; a type only a local shows (a `Both` the function built
+  from `None`) says nothing to them. This closes row 1039's known limit, a concrete type that
+  owns the shown type and implements the trait (`Wrap` owns a `Holder`, possibly in a package
+  whose include file shows no body to look for it in): no implementer is looked for. Not asked
+  where the trait object was only met as one the argument alone owns (`PwReach.metuniq`: an owner
+  reached with nothing shared on the way, a `Uni`): a downcast of it lies in storage the
+  argument's own loan covers, so a caller that keeps its own servers in a `List` and lends one
+  (`caps(lp)` in httpclient's `ownedlayers`, from coremodel's `originCaps`) is not refused for
+  what the callee could store through `lp`. A borrowed trait reference, or an owner others hold
+  too, still needs the signature.
+  Tests: `collection_flow_downcast_leaves_local`, `collection_flow_downcast_leaves_xpkg`,
+  `collection_downcast_leaves_param_success`.
 - A marked borrow whose place dereferences an owner others may write through (`Place.ownwrite`:
   `Rc[mut]`, with no borrowed reference read since but a `&uni`) is hidden. So is the reach loan
   a call's result gets from a marked argument whose parameter type has a shared owner of its own
