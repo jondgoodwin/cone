@@ -2893,10 +2893,17 @@ fields could give it (Error 1064). The marks:
   a call's result gets from a marked argument whose parameter type has a shared owner of its own
   to pass (`helper(c)`).
 - Leaving: `pwTraitCouldGive` exempts what the trait's methods could hand out, or what its
-  fields reach in the same container.
+  fields reach in the same container. A downcast's value that reaches several containers is asked
+  of each (`pwHiddenStored`, row 1019: a copy of `pwReachConts`, since `pwTraitCouldGive` walks
+  into the same list): one the trait cannot give is refused though another it can is offered.
+  The exemption in `pwShapeCall` (a call that changes the very place the loan was taken by is the
+  loan's own freezing: `pwShapeExempt`) is likewise applied to each container's answer, the
+  loan's own and each of the trait's unseen ones, so one container's exemption does not stop the
+  next from being asked.
 Tests: `collection_flow_downcast_leaves`, `collection_flow_downcast_leaves_stored`,
-`collection_flow_downcast_leaves_shown`, `collection_downcast_leaves_success`,
-`collection_downcast_leaves_shown_success`.
+`collection_flow_downcast_leaves_shown`, `collection_flow_downcast_leaves_two`,
+`collection_downcast_leaves_success`, `collection_downcast_leaves_shown_success`,
+`collection_downcast_leaves_two_success`.
 
 **A result borrowed from behind a virtual call's receiver** (`pwReachShared`, argument 0 of a
 `FlagVDisp` call: a method called through a virtual reference, a closure behind `&<fn`, a method
