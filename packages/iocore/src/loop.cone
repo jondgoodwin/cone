@@ -2028,9 +2028,22 @@ pub struct Loop {
   // again); 0 for a handle that names nothing. On a socket no Loop holds
   // (shared.cone, WHOSE A HANDLE IS), what is asked is what waits in its entry
   pub fn cancelHandle(self: &mut, h: Handle, write: bool) usize {
+    self.cancelHandleAt(h, write, 0u32, false)
+  }
+
+  // 'cancelHandle' for a cancel that was asked EARLIER by another thread, which counted it on the entry
+  // (sh.askCancelEpoch, under the entry's lock) and got 'epoch': on a socket no Loop holds, it reaches the
+  // operations that started before it was asked (sh.noteStart) and no later one (THE CANCEL EPOCH in
+  // shared.cone). The Loop's own operations are ended as cancelHandle ends them: they are started by this
+  // thread, in the order the asks and the starts were queued, so what is in flight here was started before
+  pub fn cancelHandleUpTo(self: &mut, h: Handle, write: bool, epoch: u32) usize {
+    self.cancelHandleAt(h, write, epoch, true)
+  }
+
+  fn cancelHandleAt(self: &mut, h: Handle, write: bool, epoch: u32, asked: bool) usize {
     let i = self.handleIndex(h);
-    if i == noEntry {return self.cancelWaiting(h, write);}
-    if self.isWorker(h) {return self.cancelWaiting(h, write);}
+    if i == noEntry {return self.cancelWaiting(h, write, epoch, asked);}
+    if self.isWorker(h) {return self.cancelWaiting(h, write, epoch, asked);}
     let e = handles.borrowAt(i).unwrap();
     var p = if write {e.writes} else {e.reads};
     var n = 0usize;
@@ -2054,9 +2067,9 @@ pub struct Loop {
   // unpublish answers them; Windows: the kernel is asked, and the abort's completion answers each
   // at the worker port, except a child's wait whose packet is taken back, which is answered here as on
   // Linux (the chain askWaiting returns holds exactly the records to answer, on both systems)
-  fn cancelWaiting(self: &mut, h: Handle, write: bool) usize {
+  fn cancelWaiting(self: &mut, h: Handle, write: bool, epoch: u32, asked: bool) usize {
     var n = 0usize;
-    var p = askWaiting(&shared, h, write, &mut n);
+    var p = askWaiting(&shared, h, write, &mut n, epoch, asked);
     while p as usize != 0usize {
       let next = (*p).hnext;
       (*p).hnext = null;
