@@ -131,6 +131,7 @@ void keywordInit() {
     keyAdd("@initpure", InitPureToken);
     keyAdd("@heldwrites", HeldWritesToken);
     keyAdd("@reshapes", ReshapesToken);
+    keyAdd("@holds", HoldsToken);
     keyAdd("@arenaheld", ArenaHeldToken);
     keyAdd("@noalias", NoAliasAttrToken);
     keyAdd("@needstrust", NeedsTrustToken);

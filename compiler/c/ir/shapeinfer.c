@@ -3407,6 +3407,35 @@ uint32_t shapeHeldRecord(FnDclNode *fn) {
     return record;
 }
 
+// What an include file records of 'fn' about the views it holds (incfile.c, '@holds'): the loan walk
+// of its body made once for each reference parameter, as if a 'var' global of the type that parameter
+// points at were in the program and nothing else were (reshapeHypoGlobal), as a trial. It is refused
+// where a view of that type, reached through a reference the caller lent, is held across a call that
+// runs code the body cannot see, which the global could be reached from by name. The body was
+// checked without the importer's globals, so this is the only time the question is asked of it.
+// Two parameters of one type are not told apart (a view held of one marks both)
+uint32_t shapeHoldRecord(FnDclNode *fn) {
+    fnSigDemand(fn);
+    if (!siVisible(fn) || fn->vtype == NULL || fn->vtype->tag != FnSigTag || !siBodyReady(fn))
+        return 0;
+    FnSigNode *sig = (FnSigNode *)fn->vtype;
+    uint32_t record = 0;
+    uint32_t svglobals = reshapeGlobalLimit(0);
+    for (uint32_t k = 0; k < sig->parms->used; ++k) {
+        INode *type = iexpGetTypeDcl(nodesGet(sig->parms, k));
+        if (type->tag != RefTag && type->tag != ArrayRefTag)
+            continue;
+        INode *pointee = itypeGetTypeDcl(((RefNode *)type)->vtexp);
+        INode *svhypo = reshapeHypoGlobal(pointee);
+        int refused = flowPathProbe(fn);
+        reshapeHypoGlobal(svhypo);
+        if (refused)
+            record |= 1u << (k < 31 ? k : 31);
+    }
+    reshapeGlobalLimit(svglobals);
+    return record;
+}
+
 // Does 'fn' (a method of 'impl', else a plain function), or what it runs, call to write
 // through, or let die, a virtual reference it holds that is not marked '+ ShapeKeeping'?
 static int skHeld(FnDclNode *fn, StructNode *impl, char *why, size_t size, int final) {

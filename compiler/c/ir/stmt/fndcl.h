@@ -41,6 +41,12 @@ typedef struct FnDclNode {
     // of a held virtual reference. Bit 0: whatever the caller hands in; bit k+1: when parameter k is
     // held. 0 for a function with a body, and for a bodiless one nothing was found in
     uint32_t heldwrites;
+    // What a generated include file records of a body it leaves out (shapeHoldRecord, '@holds'): bit k is set
+    // when a view derived from reference parameter k is held across code the body cannot see (a function
+    // value, a virtual method, an extern or a hook), so a caller that hands a reference a 'var' global may
+    // reach is asked of it (parameters past the 31st fold into bit 31). 0 for a function with a body, and for
+    // a bodiless one that holds none so
+    uint32_t holds;
     // What a generated include file records of a body it leaves out (shapeReshapeRecord, '@reshapes'): the
     // types of a value that body, or what it runs, reshapes through a global, each spelled as itypeSpellCat
     // does. NULL and 0 for a function with a body, and for a bodiless one that reshapes nothing so

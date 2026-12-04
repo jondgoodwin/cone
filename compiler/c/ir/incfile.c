@@ -1187,7 +1187,8 @@ static void incRecordHeld(IncGen *g, DclSpan *span, FnDclNode *fn) {
     uint32_t writes = shapeHeldRecord(fn);
     char **rkeys;
     uint32_t nrkeys = shapeReshapeRecord(fn, &rkeys);
-    if (writes == 0 && nrkeys == 0)
+    uint32_t holds = shapeHoldRecord(fn);
+    if (writes == 0 && nrkeys == 0 && holds == 0)
         return;
     // The 'fn' keyword: 'kw' is the declaration's first token, which a qualifier ('trust') may precede
     char *at = span->kw;
@@ -1209,6 +1210,8 @@ static void incRecordHeld(IncGen *g, DclSpan *span, FnDclNode *fn) {
     size_t used = 0;
     if (writes)
         used += snprintf(text + used, size + 16 - used, " @heldwrites %u", writes);
+    if (holds)
+        used += snprintf(text + used, size + 16 - used, " @holds %u", holds);
     if (nrkeys) {
         used += snprintf(text + used, size + 16 - used, " @reshapes");
         for (uint32_t i = 0; i < nrkeys; ++i)

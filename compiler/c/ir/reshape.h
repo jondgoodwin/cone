@@ -156,6 +156,10 @@ VarDclNode *reshapeGlobalAt(uint32_t i);
 // hides none), returning the limit that stood. A body made later is checked
 // against the globals noted when it would have been (ir/stmt/fnbody.c)
 uint32_t reshapeGlobalLimit(uint32_t limit);
+// Add to the globals asked about one 'var' global of 'type' that is not there (NULL: none), returning
+// the type that stood: reshapeMutGlobalsReach says yes of what a value of 'type' reaches. It is the
+// include file's question of a body, "were a global handed in as this parameter" (shapeHoldRecord)
+INode *reshapeHypoGlobal(INode *type);
 
 // Why a call could reshape
 enum ReshapeWhy {

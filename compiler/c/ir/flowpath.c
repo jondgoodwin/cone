@@ -1100,6 +1100,7 @@ static PathCand *pwCands = NULL;
 static uint32_t npwCands = 0;
 static uint32_t pwCandCap = 0;
 static int pwCandOff = 0;       // this walk makes no candidates: a seam, or a generator
+static int pwProbing = 0;       // a probe's walk (flowPathProbe): it changes nothing it walks
 uint32_t pathCandNew = 0;       // candidates failed in this walk
 
 // Walk a counted local's or parameter's read that may be its last use: as a
@@ -9021,6 +9022,24 @@ void flowPathWalk(FnDclNode *fndcl, int loans, int drops, int seams) {
     walking = 0;
 }
 
+// The loan walk of a function already checked, made as a trial for the answer alone: is it refused?
+// Nothing it reports is kept, and nothing it walks is changed (no lock point, move or warning is
+// made). Asked of what a library's include file records of a body (shapeHoldRecord), after type check,
+// where nothing waits to be checked: a verdict that leans on a body not made is taken as yes
+int flowPathProbe(FnDclNode *fndcl) {
+    ErrorTrial trial;
+    errorTrialBegin(&trial, closureSerialNow());
+    int svfinal = flowWalkFinal;
+    int svretry = flowShapeRetry;
+    flowWalkFinal = 1;
+    pwProbing = 1;
+    flowPathWalk(fndcl, 1, 0, 0);
+    pwProbing = 0;
+    flowWalkFinal = svfinal;
+    flowShapeRetry = svretry;
+    return !errorTrialEnd(&trial);
+}
+
 // One walk; true when a candidate failed and the walk is to be made again
 static int flowPathWalkOnce(FnDclNode *fndcl, int loans, int drops, int seams) {
     pathCandNew = 0;
@@ -9077,11 +9096,12 @@ static int flowPathWalkOnce(FnDclNode *fndcl, int loans, int drops, int seams) {
     int again = pathCandNew > 0 && errors == errorsOnEntry;
     if (drops && !again)
         dropWalkEnd(errors == errorsOnEntry);
-    if (nlockpts && errors == errorsOnEntry && !again)
+    // (a probe changes nothing it walks: flowPathProbe)
+    if (nlockpts && errors == errorsOnEntry && !again && !pwProbing)
         pwLockApply();
-    if (!again && errors == errorsOnEntry)
+    if (!again && errors == errorsOnEntry && !pwProbing)
         pwCandApply();
-    if (!again && loans && errors == errorsOnEntry && !flowShapeRetry && !(yieldAny() && yieldGenOf(fndcl) != NULL))
+    if (!again && loans && errors == errorsOnEntry && !flowShapeRetry && !pwProbing && !(yieldAny() && yieldGenOf(fndcl) != NULL))
         pwTieWarn(fndcl, seams);
 
     // A variable's index is the walk's own

@@ -448,6 +448,16 @@ uint32_t reshapeGlobalLimit(uint32_t limit) {
     return outer;
 }
 
+// The type of a 'var' global that does not exist: a library's body asked, for the record its include
+// file keeps (shapeHoldRecord), as if the caller had handed it a reference to such a global
+static INode *rgHypo = NULL;
+
+INode *reshapeHypoGlobal(INode *type) {
+    INode *outer = rgHypo;
+    rgHypo = type;
+    return outer;
+}
+
 // The globals under way: typed, their note still to come (a layout nests)
 #define RgUnderWayCap 32
 static VarDclNode *rgUnderWay[RgUnderWayCap];
@@ -550,6 +560,8 @@ static uint32_t rgMutMemoUsed = 0;
 static uint32_t rgMutMemoNext = 0;
 
 int reshapeMutGlobalsReach(INode *cont) {
+    if (rgHypo && reshapeReach(rgHypo, cont, 0))
+        return 1;
     if (rgSeen() < rgUsed)
         return rgReachAmong(cont, 1, rgSeen());
     RgMemo *m = NULL;
