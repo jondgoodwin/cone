@@ -562,6 +562,12 @@ void loanFlightActivate(uint32_t mark, uint32_t receiver, int access, INode *nod
 int loanArgsTwice(PathSet *a, int aholds, int abeyond, PathSet *b, int bbeyond, int frozen, INode *node,
     uint32_t anum, uint32_t bnum);
 
+// A call handed a borrow through a shared 'mut' owner and an unmarked erased closure (row 1207):
+// the loan 'set' carries that passes through one (0 if none), and the report, at 'node', with
+// the argument numbers counted as loanArgsTwice's
+uint32_t loanSharedView(PathSet *set);
+void loanClosureArgReport(INode *node, uint32_t loan, uint32_t vnum, uint32_t cnum);
+
 // GPU targets (flowGpu). A GPU's pointers are typed by the memory they point
 // into, and SPIR-V's logical addressing, and WGSL, cannot choose one at run
 // time (no select or phi of pointers), nor keep one in memory. Once every

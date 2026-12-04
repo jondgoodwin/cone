@@ -744,6 +744,75 @@ category = "run"
 description = "The same shapes over a trait only a type with no 'Holder' in it meets: the place's type is true, a downcast stores something else or returns what the caller put there, and a view past the 'Rc' is read and used"
 tags = ["flow", "genllvm", "runtime"]
 
+# A downcast's value that reaches two shared owners (row 1019): every owner is asked whether the
+# trait could give a borrow out of it, not the first alone.
+[scenario.collection_flow_downcast_leaves_two]
+category = "reject"
+description = "A downcast's value with an 'Rc' of a list and an 'Rc' of an enum, handed to a call that stores a borrow past the enum where it outlives the function: refused where the trait's field gives only the list, where the trait has no field, and where its field is another list"
+tags = ["flow"]
+diagnostics = 3
+
+[scenario.collection_downcast_leaves_two_success]
+category = "run"
+description = "The same value and call where the trait has a field for each of the two owners: what the callee stores past either is what the trait offers, so it is accepted and read"
+tags = ["flow", "genllvm", "runtime"]
+
+# A call that runs an erased closure (row 1066): an unmarked closure may hold an 'Rc[mut]' the view
+# is into, so it reaches any shared 'mut' owner; '+ ShapeKeeping' on the closure's type promises not to.
+[scenario.collection_flow_closure_holds_owner]
+category = "reject"
+description = "A view of a voice's list live across a call that runs an erased closure holding the voice's 'Rc[mut]' (the closure replaces the list): refused at the call, with the voice lent by a parameter and with the view taken in 'main' from a local 'Rc'; and the call of 'speak' that lends the voice's borrow beside the engine holding the closure (row 1207)"
+tags = ["flow"]
+diagnostics = 3
+
+[scenario.collection_closure_holds_owner_success]
+category = "run"
+description = "The same call where the closure's type is marked '+ ShapeKeeping' (gpuwork's 'Kernel.twin'), and where the unmarked closure's call is made with a view of a plain local list: accepted and read"
+tags = ["flow", "genllvm", "runtime"]
+
+# A closure called directly (row 1205): its call reaches any shared 'mut' owner, for a view whose own path
+# passes through one (the call's receiver, read-only 'self' included)
+[scenario.collection_flow_closure_called_direct]
+category = "reject"
+description = "A view into a voice's list, taken through its 'Rc[mut]', live across a direct call of a closure that holds the 'Rc' and replaces the list: refused at the call, for an owned erased closure ('Uni[imm, Twin]') and a borrowed one ('&<Twin')"
+tags = ["flow"]
+diagnostics = 2
+
+[scenario.collection_flow_closure_held_imm]
+category = "reject"
+description = "The same through an '&imm Engine' holding a borrowed closure that holds the 'Rc': under an 'imm' view only what is past a shared 'mut' owner counts, and the closure is that: refused at the call in 'speak' and at the call of 'speak' in 'main'"
+tags = ["flow"]
+diagnostics = 2
+
+[scenario.collection_closure_called_direct_success]
+category = "run"
+description = "A closure called directly where the view's path passes through no shared 'mut' owner (the manual's 'visit', a closure holding nothing beside a plain local's view) or the closure is marked '+ ShapeKeeping': accepted and read"
+tags = ["flow", "genllvm", "runtime"]
+
+# A closure handed beside a borrow (row 1207): the caller refuses a call that passes a borrow through a
+# shared 'mut' owner beside a closure not marked '+ ShapeKeeping'
+[scenario.collection_flow_closure_arg_beside_borrow]
+category = "reject"
+description = "A call handing a borrow through a shared 'mut' owner (the call's own temporary '&*rv', '&rh.items', 'rv.style()') beside a closure not marked '+ ShapeKeeping' (a borrowed erased closure, one inside an '&Engine'): refused at the call, once each, with no variable holding the borrow"
+tags = ["flow"]
+diagnostics = 4
+
+[scenario.collection_flow_closure_arg_temporary]
+category = "reject"
+description = "The call's own temporary borrow through a shared 'mut' owner ('go(&*rv, &t)', 'visit(&rh.items, &g)') beside a closure not marked '+ ShapeKeeping', each in a function of its own where no variable holds the borrow and nothing else asks for the walk: refused at the call"
+tags = ["flow"]
+diagnostics = 2
+
+[scenario.collection_closure_arg_success]
+category = "run"
+description = "A closure beside a borrow where nothing is shared (the manual's 'visit' over a plain local list) or the closure's type is marked '+ ShapeKeeping' beside a view through a shared 'mut' owner: accepted and read"
+tags = ["flow", "genllvm", "runtime"]
+
+[scenario.collection_closure_arg_sendable_success]
+category = "run"
+description = "A closure whose type is marked '+ Sendable' ('&<fn() + Sendable', 'Uni[fn(ev) + Sendable]', the shape of an actor's generated sender) beside a borrow through a shared 'mut' owner: its captures hold no shared 'mut' owner, so the call is accepted and read"
+tags = ["flow", "genllvm", "runtime"]
+
 [scenario.collection_downcast_leaves_success]
 category = "run"
 description = "After a downcast, a borrow of the concrete value's own field or list returned, a view past the 'Rc' used or copied out first, the value or its 'Rc' handed back, returned or stored through a '&mut' parameter, a view a trait's field or method hands out, and a field of what 'downcastRef' lends"

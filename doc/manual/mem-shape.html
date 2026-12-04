@@ -1050,7 +1050,18 @@ fn visit[T](xs: &amp;List[T], f: &amp;&lt;mut fn(x: &amp;T)) {
 		that take <span class="pre">self: &amp;</span>) can write nothing it reaches, and is not asked. A list lent
 		<span class="pre">&amp;imm</span> is one nothing can write, so <span class="pre">visit(xs: &amp;imm List[T], ...)</span> is
 		Ok (its caller needs a list that is <span class="pre">imm</span>); and the mark below promises the same of the
-		closure.</p>
+		closure. One exception: a closure, even one called through a read-only reference, may have captured an
+		<span class="pre">Rc[mut, ...]</span> and write through it, so a call that runs an unmarked closure is
+		asked of any collection a live borrow reaches through a shared <span class="pre">mut</span> owner (a view of
+		an <span class="pre">Rc[mut, Voice]</span>'s list across <span class="pre">e.say(s)</span>, where
+		<span class="pre">say</span> calls a closure the engine holds, or across <span class="pre">tw()</span> where
+		<span class="pre">tw</span> is a closure called directly), and the caller refuses a call that passes
+		such a borrow (<span class="pre">go(&amp;*rv, &amp;t)</span>) beside a closure not marked
+		<span class="pre">+ ShapeKeeping</span> or <span class="pre">+ Sendable</span> (a closure marked
+		<span class="pre">Sendable</span> holds no <span class="pre">Rc</span> and no shared <span class="pre">mut</span>
+		owner, so it cannot replace what the borrow points into: an actor's message may carry one beside a borrow
+		of the actor's handle). A borrow of a plain local is not affected, nor is
+		<span class="pre">visit(xs: &amp;List, f: &amp;&lt;fn(x: &amp;T))</span> iterating a plain list.</p>
 	<p>The reference can promise otherwise. <span class="pre">ShapeKeeping</span>, the twin of
 		<span class="pre">ShapeChanging</span>, is a marker the compiler finds, like <span class="pre">Shareable</span>, and is
 		written after a <span class="pre">+</span> in the type of the reference or the owner
