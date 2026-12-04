@@ -922,6 +922,64 @@ static void siCountHeldUse(INode *node, SiCtx *c) {
     }
 }
 
+// Is this place a field of a value of the container's type, by value, at any depth of fields
+// ('s.items', 'b.shelf.items' for a 'Shelf')?
+static int siIsFieldOfCont(INode *place, INode *cont) {
+    for (int guard = 0; guard < 16; ++guard) {
+        INode *fo = pwReceiverFieldOwner(place, 0);
+        if (fo == NULL)
+            return 0;
+        if (fo == cont || itypeIsSame(fo, cont))
+            return 1;
+        // The object the field was taken from: the next place to ask of
+        INode *e = reshapeUnborrow(place);
+        while (e->tag == CastTag || e->tag == BorrowTag || e->tag == ArrayBorrowTag) {
+            e = e->tag == CastTag ? ((CastNode *)e)->exp : ((RefNode *)e)->vtexp;
+            e = reshapeUnborrow(e);
+        }
+        if (e->tag != FldAccessTag)
+            return 0;
+        place = ((FnCallNode *)e)->objfn;
+    }
+    return 0;
+}
+
+// A place of the container itself lent writable to a callee ('push(&mut s.items, ..)', a method
+// called on 's.items'), in a body read for what it does to a value of the container's type. The
+// callee reshapes the container if it writes a field of what it is lent, whatever the argument's
+// type says: the container's own storage is that collection. A place that holds no storage (a
+// number field) is no reshape. Returns 1 with the hit (or the pending answer) set, as siCallType
+// reads it
+static int siFieldLentWritable(FnCallNode *call, FnDclNode *callee, int visible, SiCtx *c) {
+    if (c->cont == NULL || c->cont->tag != StructTag || callee == NULL || callee->vtype == NULL
+            || callee->vtype->tag != FnSigTag)
+        return 0;
+    uint32_t nargs = call->args ? call->args->used : 0;
+    for (uint32_t k = 0; k < nargs; ++k) {
+        INode *ba = nodesGet(call->args, k);
+        while (ba->tag == CastTag && !(ba->flags & FlagConvert))
+            ba = ((CastNode *)ba)->exp;
+        if ((ba->tag != BorrowTag && ba->tag != ArrayBorrowTag) || !siParmWritable(callee, k, ba))
+            continue;
+        INode *lent = ((RefNode *)ba)->vtexp;
+        INode *lt = iexpGetTypeDcl(lent);
+        if (lt == NULL || !siTypeHoldsStorage(lt) || !siIsFieldOfCont(ba, c->cont)
+                || reshapeUniqueLocalOf(lent, c->cont))
+            continue;
+        // Asked of what is reached through a global only where the place came from one
+        if (c->mode == SiModeOut && !siRooted(ba, c) && !siFromGlobal(ba, c))
+            continue;
+        int answer = visible ? siAsk(callee, k, SiModeField, NULL) : SiYes;
+        if (answer == SiYes) {
+            c->hit = 1;
+            return 1;
+        }
+        if (answer == SiPending)
+            c->pending = 1;
+    }
+    return 0;
+}
+
 // A call, in a type mode (SiModeType, SiModeOut). Every argument that can reach
 // a value of the collection's type, other than a value the function owns whole, is
 // either that value lent to be written (the callee is asked about that parameter)
@@ -946,6 +1004,12 @@ static void siCallType(FnCallNode *call, SiCtx *c) {
         return;
     }
     int visible = !(call->flags & FlagVDisp) && siVisible(callee);
+    // A place of the container itself ('s.items', 'b.shelf.items') lent writable to a callee: the
+    // callee frees or moves what the container holds, through a collection it holds that no type of
+    // the argument names. The same question reshape.c asks of a callee handed a borrow of a field
+    // of the container: of the callee's parameter, whether it writes a field of what it points at
+    if (siFieldLentWritable(call, callee, visible, c))
+        return;
     // Into a borrow of a 'var' global: a virtual call, or a call of a function value (a '&fn' held in
     // a field, a parameter, a global or a local), runs code that is not known, which may write any
     // global without being handed it; so does an 'extern' function handed anything that can reach
@@ -997,6 +1061,14 @@ static void siCallType(FnCallNode *call, SiCtx *c) {
     }
     if (c->hit)
         return;
+    // A function whose body an include file leaves out states what it reshapes through a global
+    // (its '@reshapes' record, shapeReshapeRecord): the library's own globals, and what it runs, are
+    // not visible here. Only the question p7's path asks, handed nothing that reaches the type
+    // (a callee handed such an argument is taken to reshape below)
+    if (callee && c->cont && shapeRecordReshapes(callee, c->cont)) {
+        c->hit = 1;
+        return;
+    }
     if (anyreach && !visible)
         c->hit = 1;
     else if (visible && (anyreach || reshapeGlobalsReach(c->cont))) {
@@ -1038,6 +1110,11 @@ typedef struct SiHeldWalk {
     FnDclNode *sitefn;      // the function it is in
     int pending;            // a body the walk reaches is not type checked yet
     FnDclNode *imported;    // the function an include file declares without its body, whose record gave 'found'
+    // Collecting (shapeReshapeRecord): the walk finds nothing, goes through every function the body
+    // runs, and gathers the '@reshapes' keys of each function an include file leaves the body out of
+    int collect;
+    const char **keys;
+    uint32_t nkeys, keycap;
 } SiHeldWalk;
 
 // A function a generated include file declares without its body: 'extern', in a file carrying line
@@ -1048,6 +1125,112 @@ static int siBodiless(FnDclNode *fn) {
 }
 
 static void siHeldFound(SiHeldWalk *w, INode *site);
+static void siHeldWalkWith(FnDclNode *fn, uint32_t held, SiHeldWalk *w, int collect);
+
+// Does the include file record that this bodiless function reshapes a value of type 'cont' through
+// a global ('@reshapes', shapeReshapeRecord)? The key is the type as itypeSpellCat spells it
+// (unqualified), so a same-named type of another module only makes the answer yes, never no
+int shapeRecordReshapes(FnDclNode *callee, INode *cont) {
+    if (callee == NULL || cont == NULL || callee->nreshapekeys == 0 || !siBodiless(callee))
+        return 0;
+    // itypeSpellCat appends, so the buffer starts empty
+    char key[256] = "";
+    itypeSpellCat(key, sizeof(key), cont, 0);
+    for (uint32_t i = 0; i < callee->nreshapekeys; ++i) {
+        if (strcmp(callee->reshapekeys[i], key) == 0)
+            return 1;
+    }
+    return 0;
+}
+
+// Every key an include file's '@reshapes' gave, whichever function: the importer's knowledge of
+// globals it cannot see. Filled by the parser as include files are read (they are read at import,
+// before any body is checked, and the answer is not memoised, so it is never stale)
+static char **rkKeys = NULL;
+static uint32_t rkUsed = 0;
+static uint32_t rkCap = 0;
+
+void shapeRecordKeyAdd(const char *key) {
+    for (uint32_t i = 0; i < rkUsed; ++i) {
+        if (strcmp(rkKeys[i], key) == 0)
+            return;
+    }
+    if (rkUsed == rkCap) {
+        char **old = rkKeys;
+        rkCap = rkCap ? rkCap * 2 : 16;
+        rkKeys = (char **)memAllocBlk(rkCap * sizeof(char *));
+        if (old)
+            memcpy(rkKeys, old, rkUsed * sizeof(char *));
+    }
+    size_t len = strlen(key);
+    char *copy = (char *)memAllocBlk(len + 1);
+    memcpy(copy, key, len + 1);
+    rkKeys[rkUsed++] = copy;
+}
+
+// Is 'cont' a type some include file records a reshape of through a global? Then a global of a
+// library reaches it, though no global of this compile does
+int shapeRecordKeyKnown(INode *cont) {
+    if (rkUsed == 0 || cont == NULL)
+        return 0;
+    char key[256] = "";
+    itypeSpellCat(key, sizeof(key), cont, 0);
+    for (uint32_t i = 0; i < rkUsed; ++i) {
+        if (strcmp(rkKeys[i], key) == 0)
+            return 1;
+    }
+    return 0;
+}
+
+// What the include file records of 'fn', a function it cuts to 'extern' (incRecordHeld): every
+// type of a value a global of the compile reaches (reshapeGlobalConts) that the body, or what it
+// runs, reshapes through a global when handed nothing (shapeTypeReshapes, p7's question). The keys
+// are allocated here; returns how many
+uint32_t shapeReshapeRecord(FnDclNode *fn, char ***keysp) {
+    *keysp = NULL;
+    fnSigDemand(fn);
+    if (!siVisible(fn) || fn->vtype == NULL || fn->vtype->tag != FnSigTag || !siBodyReady(fn))
+        return 0;
+    INode **all;
+    uint32_t n = reshapeGlobalConts(&all);
+    // A copy: asking may note more globals, which rebuilds the list
+    INode **conts = (INode **)memAllocBlk((n ? n : 1) * sizeof(INode *));
+    if (n)
+        memcpy(conts, all, n * sizeof(INode *));
+    // What every function this one runs, an include file's among them, records: this module's own
+    // globals may not reach the type that a library's global does (a library that calls another's)
+    SiHeldWalk w;
+    siHeldWalkWith(fn, 0, &w, 1);
+    char **keys = (char **)memAllocBlk((n + w.nkeys + 1) * sizeof(char *));
+    uint32_t nkeys = 0;
+    for (uint32_t i = 0; i < w.nkeys; ++i) {
+        keys[nkeys] = (char *)memAllocBlk(strlen(w.keys[i]) + 1);
+        strcpy(keys[nkeys], w.keys[i]);
+        ++nkeys;
+    }
+    free((void *)w.keys);
+    for (uint32_t i = 0; i < n; ++i) {
+        // A body that cannot be read yet counts as reshaping (SiPending), as everywhere
+        if (!shapeTypeReshapes(fn, conts[i], 0))
+            continue;
+        char buf[256] = "";
+        itypeSpellCat(buf, sizeof(buf), conts[i], 0);
+        if (strchr(buf, '"') || strchr(buf, '\n') || strchr(buf, '\\'))
+            continue;
+        int dup = 0;
+        for (uint32_t k = 0; k < nkeys; ++k) {
+            if (strcmp(keys[k], buf) == 0)
+                dup = 1;
+        }
+        if (dup)
+            continue;
+        keys[nkeys] = (char *)memAllocBlk(strlen(buf) + 1);
+        strcpy(keys[nkeys], buf);
+        ++nkeys;
+    }
+    *keysp = keys;
+    return nkeys;
+}
 
 // What the record of a bodiless function says of a call that holds the parameters 'held' (bit k),
 // which the walk would find in its body: bit 0 of the record, whatever is held, bit k+1, parameter k
@@ -1056,6 +1239,23 @@ static int siRecordHits(FnDclNode *callee, uint32_t held) {
 }
 
 static void siHeldBodiless(FnDclNode *callee, uint32_t held, INode *at, SiHeldWalk *w) {
+    if (w->collect) {
+        for (uint32_t i = 0; i < callee->nreshapekeys; ++i) {
+            uint32_t k = 0;
+            while (k < w->nkeys && strcmp(w->keys[k], callee->reshapekeys[i]) != 0)
+                ++k;
+            if (k < w->nkeys)
+                continue;
+            if (w->nkeys == w->keycap) {
+                w->keycap = w->keycap ? w->keycap * 2 : 16;
+                w->keys = (const char **)realloc((void *)w->keys, w->keycap * sizeof(char *));
+                if (w->keys == NULL)
+                    errorExit(ExitMem, "Error: Out of memory");
+            }
+            w->keys[w->nkeys++] = callee->reshapekeys[i];
+        }
+        return;
+    }
     if (siRecordHits(callee, held)) {
         if (!w->found)
             w->imported = callee;
@@ -1064,7 +1264,7 @@ static void siHeldBodiless(FnDclNode *callee, uint32_t held, INode *at, SiHeldWa
 }
 
 static void siHeldFound(SiHeldWalk *w, INode *site) {
-    if (w->found)
+    if (w->found || w->collect)
         return;
     w->found = 1;
     w->site = site;
@@ -1215,6 +1415,9 @@ static void siHeldCall(FnCallNode *call, SiHeldWalk *w) {
     // are the parameters after its 'self: &new', the memory to fill, which holds no value yet
     if (fnDclIsInit(callee))
         held = (held << 1) | (held & 0x80000000u);
+    // Collecting, what is held does not matter: each function is walked once
+    if (w->collect)
+        held = 0;
     if (tagged)
         siHeldVariants(tagged, callee, held, (INode *)call, w);
     else if (siBodiless(callee))
@@ -1257,8 +1460,9 @@ static int siHeldNode(INode *node, void *vc) {
 
 // Walk 'fn', with the parameters 'held' taken as held, and everything it runs. 'w' says what was
 // found; the caller frees nothing
-static void siHeldWalk(FnDclNode *fn, uint32_t held, SiHeldWalk *w) {
+static void siHeldWalkWith(FnDclNode *fn, uint32_t held, SiHeldWalk *w, int collect) {
     memset(w, 0, sizeof(*w));
+    w->collect = collect;
     siHeldAdd(w, fn, held);
     for (uint32_t i = 0; i < w->n && !w->found; ++i) {
         FnDclNode *f = w->fns[i].fn;
@@ -1289,6 +1493,10 @@ static void siHeldWalk(FnDclNode *fn, uint32_t held, SiHeldWalk *w) {
     }
     free(w->fns);
     w->fns = NULL;
+}
+
+static void siHeldWalk(FnDclNode *fn, uint32_t held, SiHeldWalk *w) {
+    siHeldWalkWith(fn, held, w, 0);
 }
 
 // ---- A death in a body read in a type mode ------------------------------------

@@ -73,8 +73,8 @@ fn callerJoin(sh: &Shared, port: usize, raw: usize, kind: u32, family: u16) Resu
   Err[Handle, IoError](IoError(code))
 }
 
-// A file opened for the caller (access 0 read, 1 create, 2 update): Windows only, where a file is worker-side on the
-// worker port (FILES ON THE WORKER PORT); Linux's files are the Loop's, so Ok(none) there. Blocks for the open: it is
+// A file opened for the caller (access 0 read, 1 create, 2 update), worker-side: Windows, on the worker port (FILES ON
+// THE WORKER PORT), and Linux (FILES ON LINUX). Ok(none) for no room or no port. Blocks for the open: it is
 // run by a blocking-pool thread
 pub fn callerOpenFile(sh: &Shared, port: usize, text: &Array[u8], access: u32) Result[Handle, IoError] {
   #if #os == .windows {
@@ -99,7 +99,22 @@ pub fn callerOpenFile(sh: &Shared, port: usize, text: &Array[u8], access: u32) R
     sh.closeSocket(wh, false, &mut out);
     Err[Handle, IoError](IoError(code))
   } #else {
-    Ok[Handle, IoError](Handle.none())
+    // FILES ON LINUX: the descriptor is the table's own, worker-side but never joined to the port (epoll takes no
+    // regular file); its reads and writes are the files lane's, finding the descriptor here ('sh.fileDup')
+    let p = cstrCopy(text);
+    if p as usize == 0usize {return Err[Handle, IoError](IoError(noMemory()));}
+    var flags = oRdonly;
+    if access == 1u32 {flags = oRdwr | oCreat | oTrunc;}
+    if access == 2u32 {flags = oRdwr | oCreat;}
+    let fd = sysOpen(p, flags | epollCloexec, 438u32);      // 0666, less the umask
+    libc.free(p);
+    if fd < 0i32 {return Err[Handle, IoError](IoError(u32.from(lastErrno())));}
+    let wh = registerMade(sh, usize.from(fd), hFile, 0u16);
+    if wh.isNone() {
+      sysClose(fd);
+      return Ok[Handle, IoError](Handle.none());
+    }
+    Ok[Handle, IoError](wh)
   }
 }
 

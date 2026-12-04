@@ -2919,7 +2919,33 @@ INode *parseFn(ParseState *parse, uint16_t mayflags) {
     // '@heldwrites N' there too, first: what a generated include file records of the body it
     // leaves out (shapeHeldRecord). The compiler's own record, so only a generated include file
     // may carry it, as only one may carry a module block (parse->generated)
-    while (lexIsToken(HeldWritesToken)) {
+    // '@reshapes "T" "U"' beside it: the types it reshapes through a global (shapeReshapeRecord), the same
+    while (lexIsToken(HeldWritesToken) || lexIsToken(ReshapesToken)) {
+        if (lexIsToken(ReshapesToken)) {
+            if (!parse->generated)
+                errorMsgLex(ErrorHeldRecord,
+                    "'@reshapes' is what a generated include file records of a function body it leaves out. It is not written in source: the compiler writes it, and reads it only in a generated include file.");
+            lexNextToken();
+            uint32_t cap = 0;
+            while (lexIsToken(StringLitToken)) {
+                if (parse->generated) {
+                    if (fnnode->nreshapekeys == cap) {
+                        char **old = fnnode->reshapekeys;
+                        cap = cap ? cap * 2 : 4;
+                        fnnode->reshapekeys = (char **)memAllocBlk(cap * sizeof(char *));
+                        if (old)
+                            memcpy(fnnode->reshapekeys, old, fnnode->nreshapekeys * sizeof(char *));
+                    }
+                    char *key = (char *)memAllocBlk(lex->strlen + 1);
+                    memcpy(key, lex->val.strlit, lex->strlen);
+                    key[lex->strlen] = '\0';
+                    fnnode->reshapekeys[fnnode->nreshapekeys++] = key;
+                    shapeRecordKeyAdd(key);
+                }
+                lexNextToken();
+            }
+            continue;
+        }
         if (!parse->generated)
             errorMsgLex(ErrorHeldRecord,
                 "'@heldwrites' is what a generated include file records of a function body it leaves out. It is not written in source: the compiler writes it, and reads it only in a generated include file.");
