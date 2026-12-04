@@ -568,7 +568,21 @@ path and its drop flag, and generation tests and sets that flag, `genlStoreTo`).
 A binding by reference holds a copy of the matched
 reference, and a store over it releases nothing. A guard's binding
 (`case let Circle(c) if g`) is a second binding of the same value, and owns
-nothing either. The match's own variable
+nothing either. The arm's `c` is bound again from the matched value as the same variant
+without testing it, so a guard that changes the variant through another writable path
+(`if retype(q)`, `if { *q = Num(..); true }`) leaves the arm's `c` into a variant the
+value no longer holds, with no use of the guard's own binding after the guard to fire the
+variant check (`ErrorVariantReshape`). `pwGuardArm` (called by `pwIf` before the condition
+is walked) marks the guard's binding (`PathVar.guardlive`) when the arm declares a binding
+of the same name and a later statement of the arm uses it; `pwBlock` then uses that binding
+as the guard's block ends, so the change in the guard is met as the same change in the
+arm's first statement is. A guard that only reads, or a changing guard whose arm never uses
+its binding (nothing in the arm reads the old variant), is not touched. A closure in the
+arm that captures the binding is a use of it: type check has made the capture a borrow of
+the binding written into the closure's construction, which the scan (`siVisit`) reaches as
+it does any borrow in the arm (a closure named, or handed straight to a call; both pinned
+by the guard test). A `List` reshape in a guard is the List's own check (1339), unchanged.
+The match's own variable
 (`_`) is named by one name use that every pattern and binding shares (an arm's own
 by the one binding that reads it), so no
 move of it is marked: a binding's initializer that moves it (a `&uni`
@@ -2004,6 +2018,20 @@ sides are loaded, `swapFlow` sets `dropgate`, and `l <-> ls[take(l)]` is refused
 index that moves the value and gives the variable a new one is accepted. An index that
 moves what its own side indexes (`x <-> a[take(a)]`) is refused by the index itself
 ("An index that moves what it indexes", above).
+Two reference variables swapped move what each points at to the other name, as `q = p`
+does, and are held so. For each side whose type copies a writer (`pwCopiesWriter`: a
+reference whose permission writes, or whose pointee holds a borrow of its own, or a value
+holding one), `pwSwap` marks the loan as copied (`loanCopied`, as `pwPlaceValue` does for
+a copy), so a view taken through the first name is one the shape check holds against a
+store through the other: with `p`, `q` locals of type `&mut List`,
+`let a = &(*p)[0usize]; p <-> q; *q = List[i32]()` with `a` used later is refused
+(`ErrorShapeStore`), as the copy `q = p` is. A side of `&uni` type is also accessed as a
+reborrow of what it points at (`AccessBorrowUni` on the place `pwRefTarget` gives, the
+place `pwThrough` makes of a dereference): the swap moves it to a new name as `q = p`'s
+reborrow does, so a view held through the old name and used after the swap is refused
+(`ErrorFrozen`). A side the compiler made (a stand-in) is not marked: no view is held
+through it by name. A swap of `&mut` parameters was refused already, by the parameter's
+own handling.
 
 
 A borrow a
@@ -2953,6 +2981,21 @@ fields could give it (Error 1064). The marks:
   Option[&Holder]`) has what the place holds marked, since the callee may fill `got` from `obj`
   (row 1039). Its type shows `Holder`, but the trait object may be a `Holder`, so the type alone
   no longer exempts; a trait no `Holder` meets (`collection_downcast_leaves_shown_success`) does.
+  The exemption also needs the walked function's own signature to show the type (`pwSigShows`:
+  some parameter of `pwCurFn` shows it, row 1186). A function's callers hold the owners of what
+  they lend it by the types its signature shows, so a downcast's value of a shown type is
+  covered whichever type the object is; a type only a local shows (a `Both` the function built
+  from `None`) says nothing to them. This closes row 1039's known limit, a concrete type that
+  owns the shown type and implements the trait (`Wrap` owns a `Holder`, possibly in a package
+  whose include file shows no body to look for it in): no implementer is looked for. Not asked
+  where the trait object was only met as one the argument alone owns (`PwReach.metuniq`: an owner
+  reached with nothing shared on the way, a `Uni`): a downcast of it lies in storage the
+  argument's own loan covers, so a caller that keeps its own servers in a `List` and lends one
+  (`caps(lp)` in httpclient's `ownedlayers`, from coremodel's `originCaps`) is not refused for
+  what the callee could store through `lp`. A borrowed trait reference, or an owner others hold
+  too, still needs the signature.
+  Tests: `collection_flow_downcast_leaves_local`, `collection_flow_downcast_leaves_xpkg`,
+  `collection_downcast_leaves_param_success`.
 - A marked borrow whose place dereferences an owner others may write through (`Place.ownwrite`:
   `Rc[mut]`, with no borrowed reference read since but a `&uni`) is hidden. So is the reach loan
   a call's result gets from a marked argument whose parameter type has a shared owner of its own
@@ -3645,7 +3688,7 @@ the record takes its owner's state instead, not the binding's.
 | `ir/stmt/fndcl.c` | `fnDclTypeCheck` | the only entry point; the per-function error-delta gate; `FlowTimer` round `blockFlow` and the path walk under `-V 1`; the path walk on a function either gate marked, or holding an `await`, or on every function on a GPU target, `blockFlow` having found no error in it; each accepted seam split or reported not built (`awaitSplitOrReport`); `flowGateCount` after it |
 | `ir/flowpath.c` | `flowPathWalk`, `flowPathPrint` | the path walk (§6): its entry, for loans, drops or both, and its `-V 2` tallies |
 | | `pathSetFacts`, `pathSetState`, `pathRollback`, `pathDelta`, `pathJoin` | the state per path: set a fact (loans, or a drop state), recording the old one; undo to a fork; what a path changed; join paths |
-| | `pwValue`, `pwPlace`, `pwThrough`, `pwBorrow`, `pwLend`, `pwOwnedLent`, `pwStore`, `pwSwap`, `pwVarDcl` | the walk's dispatch: what each node accesses, which holders it uses, what loans its value carries |
+| | `pwValue`, `pwPlace`, `pwThrough`, `pwBorrow`, `pwLend`, `pwOwnedLent`, `pwStore`, `pwSwap`, `pwRefTarget`, `pwVarDcl` | the walk's dispatch: what each node accesses, which holders it uses, what loans its value carries (`pwRefTarget`: the place a reference points at, for a dereference and for a swap's `&uni` side) |
 | | `pwStoreInto`, `pwStoreLands`, `pwPlaceLevel`, `pwCallStores`, `pwStoreTarget`, `pwLendSite` | a store into a holder or through a reference, the holders where it lands, and what a call may store through a `&mut X` argument or any writable borrow it reaches |
 | | `pathSetLoansAs`, `pathSetUnsure`, `pathSetThrough`, `LoanFar`, `loanOf`, `loanThrough` | near and far loans: a set's loans made all far or all near, or both where it is not known which, or read through a reference; a loan's id from a set's entry; whether a loan borrows through its root |
 | | `pathSetRemake`, `pathSetSlots`, `pathSetUntagged`, `pwSlotStep`, `pwPlaceSlots`, `pwStoreTagged`, `pwCallMoves`, `pwUntagHolder`, `loanTag` | slots: a set's entries remade; the loans of some slots; tags dropped; a field of a struct declaring lifetimes as a place's first step; what a read or a borrow of it carries; a store's tag; a call that may move borrows between slots, after which a holder's tags are dropped |
@@ -3653,7 +3696,7 @@ the record takes its owner's state instead, not the binding's.
 | | `pwStaticOnly`, `pwStoreStatic`, `pwReachesPtr` | a place whose type holds only `'static` borrows given a value carrying a loan that is not global, refused and the loans dropped; a store's field and struct named; a type reaching a raw pointer, not asked whole |
 | | `pwNamedSig`, `pwArgCarries`, `pwArgCarriesTo`, `pwCallerLoans`, `pwStoreApart`, `pwStaticArgs`, `pwBoundHolds` | named lifetimes: the callee's signature where it names them; what of each argument a result or a store through a writable one may carry, only a global's loans into a value holding only `'static` borrows; a parameter's caller loans, part by part; a caller loan stored apart from its lifetime; a `'static` parameter's argument, or one a `'static` bound governs; what a bounded virtual reference holds, returned or stored |
 | | `pwNoteReach`, `pwTieWarn`, `pwTieSpell`, `pwTieMethodBound`, `pwTieBlind`, `pwTiedCallee`, `loanViaVar`, `loanTiedBy`, `loanTiedAt`, `loanTieNote`, `flowOwnDir` | the tie warning: which parameters' caller loans reach a return or a store; the parameter warned of and the signature spelled that separates it; the walks it is silent for; and the loan marked for a caller's refusal to name the signature |
-| | `pwStmts`, `pwBlock`, `pwBlockExits`, `pwLoop`, `pwIf`, `pwJump`, `pwScopeEnd`, `pwScopeEndHanding`, `pwHolderDies`, `pwExit` | forks and joins, loops to a fixed point, jumps, a scope's end as an access (with a block's value in flight), a finalizing holder's death as a use, and an exit's record for the drop-flag client |
+| | `pwStmts`, `pwBlock`, `pwBlockExits`, `pwLoop`, `pwIf`, `pwGuardArm`, `pwJump`, `pwScopeEnd`, `pwScopeEndHanding`, `pwHolderDies`, `pwExit` | forks and joins, loops to a fixed point, jumps, a scope's end as an access (with a block's value in flight), a finalizing holder's death as a use, and an exit's record for the drop-flag client (`pwGuardArm`: a match guard's binding the arm uses again, used where the guard ends) |
 | | `pwDropUse` | a use of a place's root variable, checked by the drop-flag client |
 | | `pwSeam`, `pwSeamVar`, `pwSeamNote`, `pathSeamLive`, `pwGlobalOnly`, `pwIsGuard` | a seam ("A seam"): what is awaited, the loans in flight across it, and each variable in scope -- its borrows ended, its live mark set, what it would do noted on the `AwaitNode` |
 | | `pwYield`, `pwYieldVar`, `pwYieldNote`, `pwGenKept`, `pwYieldCaller`, `pwGenFrameJudge` | a generator's seam ("A yield"): the result handed out, held from there by the stand-in for the generator's caller, and each variable in scope -- the borrows of its own ground that end, its live mark, what it does there noted on the `YieldNode`; at the walk's end, what the frame would keep judged for traced references |
