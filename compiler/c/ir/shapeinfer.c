@@ -922,6 +922,64 @@ static void siCountHeldUse(INode *node, SiCtx *c) {
     }
 }
 
+// Is this place a field of a value of the container's type, by value, at any depth of fields
+// ('s.items', 'b.shelf.items' for a 'Shelf')?
+static int siIsFieldOfCont(INode *place, INode *cont) {
+    for (int guard = 0; guard < 16; ++guard) {
+        INode *fo = pwReceiverFieldOwner(place, 0);
+        if (fo == NULL)
+            return 0;
+        if (fo == cont || itypeIsSame(fo, cont))
+            return 1;
+        // The object the field was taken from: the next place to ask of
+        INode *e = reshapeUnborrow(place);
+        while (e->tag == CastTag || e->tag == BorrowTag || e->tag == ArrayBorrowTag) {
+            e = e->tag == CastTag ? ((CastNode *)e)->exp : ((RefNode *)e)->vtexp;
+            e = reshapeUnborrow(e);
+        }
+        if (e->tag != FldAccessTag)
+            return 0;
+        place = ((FnCallNode *)e)->objfn;
+    }
+    return 0;
+}
+
+// A place of the container itself lent writable to a callee ('push(&mut s.items, ..)', a method
+// called on 's.items'), in a body read for what it does to a value of the container's type. The
+// callee reshapes the container if it writes a field of what it is lent, whatever the argument's
+// type says: the container's own storage is that collection. A place that holds no storage (a
+// number field) is no reshape. Returns 1 with the hit (or the pending answer) set, as siCallType
+// reads it
+static int siFieldLentWritable(FnCallNode *call, FnDclNode *callee, int visible, SiCtx *c) {
+    if (c->cont == NULL || c->cont->tag != StructTag || callee == NULL || callee->vtype == NULL
+            || callee->vtype->tag != FnSigTag)
+        return 0;
+    uint32_t nargs = call->args ? call->args->used : 0;
+    for (uint32_t k = 0; k < nargs; ++k) {
+        INode *ba = nodesGet(call->args, k);
+        while (ba->tag == CastTag && !(ba->flags & FlagConvert))
+            ba = ((CastNode *)ba)->exp;
+        if ((ba->tag != BorrowTag && ba->tag != ArrayBorrowTag) || !siParmWritable(callee, k, ba))
+            continue;
+        INode *lent = ((RefNode *)ba)->vtexp;
+        INode *lt = iexpGetTypeDcl(lent);
+        if (lt == NULL || !siTypeHoldsStorage(lt) || !siIsFieldOfCont(ba, c->cont)
+                || reshapeUniqueLocalOf(lent, c->cont))
+            continue;
+        // Asked of what is reached through a global only where the place came from one
+        if (c->mode == SiModeOut && !siRooted(ba, c) && !siFromGlobal(ba, c))
+            continue;
+        int answer = visible ? siAsk(callee, k, SiModeField, NULL) : SiYes;
+        if (answer == SiYes) {
+            c->hit = 1;
+            return 1;
+        }
+        if (answer == SiPending)
+            c->pending = 1;
+    }
+    return 0;
+}
+
 // A call, in a type mode (SiModeType, SiModeOut). Every argument that can reach
 // a value of the collection's type, other than a value the function owns whole, is
 // either that value lent to be written (the callee is asked about that parameter)
@@ -946,6 +1004,12 @@ static void siCallType(FnCallNode *call, SiCtx *c) {
         return;
     }
     int visible = !(call->flags & FlagVDisp) && siVisible(callee);
+    // A place of the container itself ('s.items', 'b.shelf.items') lent writable to a callee: the
+    // callee frees or moves what the container holds, through a collection it holds that no type of
+    // the argument names. The same question reshape.c asks of a callee handed a borrow of a field
+    // of the container: of the callee's parameter, whether it writes a field of what it points at
+    if (siFieldLentWritable(call, callee, visible, c))
+        return;
     // Into a borrow of a 'var' global: a virtual call, or a call of a function value (a '&fn' held in
     // a field, a parameter, a global or a local), runs code that is not known, which may write any
     // global without being handed it; so does an 'extern' function handed anything that can reach
