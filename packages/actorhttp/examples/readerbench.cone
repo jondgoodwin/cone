@@ -54,8 +54,9 @@ import httpclient use Request;
 import sse;
 import actors;
 import memtrace;       // MEMTRACE_OUT=run.json CONE_TRACE=memory=trace: the memory report (packages/memtrace/README.md)
-import actorhttp use HttpClient, Server, ServerConfig, Exchange;
-import stages use ChunkSink, ChunkSource, Ending, ReaderSink, readSink;
+import aio;
+import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpHandler, HttpRequest, HttpResponse;
+import stages use ChunkSink, ChunkSource, Ending, ReaderSink, readSink, PieceItem;
 // ---- shared counters (the actors report here) ----
 
 let opened: Atomic[u64];
@@ -67,8 +68,10 @@ let lastEnd: Atomic[u64];
 let latP50: Atomic[u64];
 let latP99: Atomic[u64];
 let latN: Atomic[u64];
+let holdGo: Atomic[u64];       // 0 until 'releaseHolds'; then the bytes each held stream sends, plus one
 
 fn @initpure init() {
+  holdGo = Atomic[u64].of(0u64);
   opened = Atomic[u64].of(0u64);
   ended = Atomic[u64].of(0u64);
   failed = Atomic[u64].of(0u64);
@@ -242,99 +245,114 @@ fn filler(n: usize) String {
   String.fromBytes(piece.view())
 }
 
-actor Handler {
-  ex: Exchange;
+// The text as one pool buffer (a piece of a streamed response)
+fn bufOf(s: &str) IoBuf {
+  var b = IoBuf(s.len());
+  _ = b.append(s);
+  b
+}
 
+// The bodies below are generators the connection walks, one piece per write the old Exchange handler made. A client
+// that goes drops the generator, which ends it (as a failed 'ex.write' ended the old loop). 'ms' is the pause
+// between pieces, none before the first
+
+// /big: 'total' bytes in pieces of 'piece' (the response is sized, so no chunking)
+async fn bigBody(total: u64, piece: usize) yields fn(back: Option[IoBuf]) PieceItem {
+  let one = filler(piece);
+  var at = 0u64;
+  while at < total {
+    var w = one.clone();
+    if total - at < u64.from(piece) {
+      w = filler(usize.from(total - at));
+    }
+    yield Ok[IoBuf, AnyError](bufOf(w.view()));
+    at = at + u64.from(piece);
+  }
+}
+
+// /tick: 'count' stamped pieces of 'bytes', one per 'ms'
+async fn tickBody(count: u64, bytes: usize, ms: u64) yields fn(back: Option[IoBuf]) PieceItem {
+  var i = 0u64;
+  while i < count {
+    if i > 0u64 && ms > 0u64 { let z = await aio.sleep(Duration.fromMillis(i64.from(ms))); }
+    yield Ok[IoBuf, AnyError](bufOf(stamp(bytes).view()));
+    i = i + 1u64;
+  }
+}
+
+// /sse: 'count' events with stamped data, one per 'ms'
+async fn sseBody(count: u64, ms: u64) yields fn(back: Option[IoBuf]) PieceItem {
+  var i = 0u64;
+  while i < count {
+    if i > 0u64 && ms > 0u64 { let z = await aio.sleep(Duration.fromMillis(i64.from(ms))); }
+    let e = sse.Event.message(stamp(48usize).view());
+    yield Ok[IoBuf, AnyError](bufOf(e.encode().view()));
+    i = i + 1u64;
+  }
+}
+
+// /hold: a first small piece, then it waits for 'holdGo' (set by 'releaseHolds' to the byte count plus one), then
+// sends that many bytes in 16 KiB pieces
+async fn holdBody() yields fn(back: Option[IoBuf]) PieceItem {
+  yield Ok[IoBuf, AnyError](bufOf(filler(100usize).view()));
+  while holdGo.load() == 0u64 {
+    let z = await aio.sleep(Duration.fromMillis(1i64));
+  }
+  let total = holdGo.load() - 1u64;
+  let one = filler(16384usize);
+  var at = 0u64;
+  while at < total {
+    yield Ok[IoBuf, AnyError](bufOf(one.view()));
+    at = at + 16384u64;
+  }
+}
+
+actor Handler is HttpHandler {
   // /big/TOTAL/PIECE        TOTAL bytes in pieces of PIECE
   // /tick/COUNT/BYTES/MS    COUNT stamped pieces, one per MS ms
   // /sse/COUNT/MS           COUNT events (stamped data), one per MS ms (0: flat out)
-  // /hold/BYTES             a first small piece, then it waits for 'go'
-  pub async fn run(self) {
-    let path = String.from(ex.request.path());
+  // /hold/BYTES             a first small piece, then it waits for 'releaseHolds'
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    let path = String.from(req.path());
     let p = path.view();
     let b = p as &Array[u8];
     let kind = if b.len > 1usize {b[1usize]} else {0u8};
     if kind == 98u8 {            // b
       let total = field(p, 2usize);
       let piece = usize.from(field(p, 3usize));
-      let one = filler(piece);
-      ex.start(ResponseHead.make(200u16), BodyLength.sized(total));
-      var at = 0u64;
-      var going = true;
-      while going && at < total {
-        var w = one.clone();
-        if total - at < u64.from(piece) {
-          w = filler(usize.from(total - at));
-        }
-        let r = await ex.write(w);
-        match r {
-          case is Ok { at = at + u64.from(piece); }
-          case is Err { going = false; }
-        }
-      }
-      if going { let f = await ex.finish(); }
-    } else if kind == 116u8 {    // t
+      return HttpResponse.sized(ResponseHead.make(200u16), total, Uni(bigBody(total, piece)));
+    }
+    if kind == 116u8 {           // t
       let count = field(p, 2usize);
       let bytes = usize.from(field(p, 3usize));
       let ms = field(p, 4usize);
-      ex.start(ResponseHead.make(200u16), BodyLength.unsized());
-      var i = 0u64;
-      var going = true;
-      while going && i < count {
-        if i > 0u64 && ms > 0u64 { thread.sleep(Duration.fromMillis(i64.from(ms))); }
-        let r = await ex.write(stamp(bytes));
-        match r {
-          case is Ok {}
-          case is Err { going = false; }
-        }
-        i = i + 1u64;
-      }
-      if going { let f = await ex.finish(); }
-    } else if kind == 115u8 {    // s
-      let count = field(p, 2usize);
-      let ms = field(p, 3usize);
-      ex.startEvents();
-      var i = 0u64;
-      var going = true;
-      while going && i < count {
-        if i > 0u64 && ms > 0u64 { thread.sleep(Duration.fromMillis(i64.from(ms))); }
-        let e = sse.Event.message(stamp(48usize).view());
-        let r = await ex.sendEvent(&e);
-        match r {
-          case is Ok {}
-          case is Err { going = false; }
-        }
-        i = i + 1u64;
-      }
-      if going { let f = await ex.finish(); }
-    } else if kind == 104u8 {    // h
-      ex.start(ResponseHead.make(200u16), BodyLength.unsized());
-      let r = await ex.write(filler(100usize));
+      return HttpResponse.stream(ResponseHead.make(200u16), Uni(tickBody(count, bytes, ms)));
     }
+    if kind == 115u8 {           // s
+      var head = ResponseHead.make(200u16);
+      head.headers.add("Content-Type", "text/event-stream");
+      head.headers.add("Cache-Control", "no-cache");
+      return HttpResponse.stream(head, Uni(sseBody(field(p, 2usize), field(p, 3usize))));
+    }
+    if kind == 104u8 {           // h
+      return HttpResponse.stream(ResponseHead.make(200u16), Uni(holdBody()));
+    }
+    HttpResponse.empty(404u16)
   }
+}
 
-  // for /hold: send 'total' more bytes in 16 KiB pieces and end
-  pub async fn go(self, total: u64) {
-    let one = filler(16384usize);
-    var at = 0u64;
-    var going = true;
-    while going && at < total {
-      let r = await ex.write(one.clone());
-      match r {
-        case is Ok { at = at + 16384u64; }
-        case is Err { going = false; }
-      }
-    }
-    if going { let f = await ex.finish(); }
-  }
+fn makeHandler() HttpHandler {
+  let h = Handler();
+  let r: HttpHandler = h;
+  r
 }
 
 actor Acceptor {
   server: Server;
-  holds: List[Handler];
 
   pub async fn open(self, ports: Sender[u16]) {
-    let r = await actorhttp.listen(SocketAddr.localhost(0u16), ServerConfig.make());
+    let routes = HttpRoutes.make().respond("", "/", &makeHandler);
+    let r = await actorhttp.listen(SocketAddr.localhost(0u16), ServerConfig.make().routes(routes));
     var res = r;
     match &mut res {
       case var &mut Ok(ok) {server <-> *ok;}
@@ -343,28 +361,9 @@ actor Acceptor {
     ports.send(server.port());
   }
 
-  pub async fn serve(self) {
-    while true {
-      let n = await server.next();
-      match n {
-        case var Ok(ok) {
-          let path = String.from(ok.request.path());
-          let isHold = path.view().len > 5usize && (path.view() as &Array[u8])[1usize] == 104u8;
-          let h = Handler(ok);
-          h.run();
-          if isHold { holds.push(h); }
-        }
-        case let Err(e) {break;}
-      }
-    }
-  }
-
+  // The server answers its requests itself (the route's responders); the held streams go on when this is called
   pub async fn releaseHolds(self, total: u64) {
-    var i = 0usize;
-    while i < holds.len() {
-      holds[i].go(total);
-      i = i + 1usize;
-    }
+    holdGo.store(total + 1u64);
   }
 
   pub async fn stop(self) {
@@ -692,10 +691,9 @@ fn main(argc: i32, argv: **u8) i32 {
   var ptx: Sender[u16];
   var prx: Receiver[u16];
   ptx, prx = Channel[u16].make();
-  let acceptor = Acceptor(Server.none(), List[Handler]());
+  let acceptor = Acceptor(Server.none());
   acceptor.open(ptx);
   let port = prx.recv() || 0u16;
-  acceptor.serve();
   var wrong = false;
 
   if mode == 102u8 {

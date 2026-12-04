@@ -137,6 +137,10 @@ void reshapeNoteGlobal(VarDclNode *var);
 void reshapeGlobalUnderWay(VarDclNode *var);
 void reshapeNoteUnderWay(void);
 int reshapeGlobalsReach(INode *cont);
+// The containers some global reaches that a call could be asked about (a shape-changing struct, an
+// enum, a trait, an owner's type), each once: what an include file records of a function body it
+// leaves out is asked of each (shapeReshapeRecord, '@reshapes'). Valid until the next call
+uint32_t reshapeGlobalConts(INode ***conts);
 int reshapeMutGlobalsReach(INode *cont);
 // The globals noted so far, for a check that must name every type one can reach
 uint32_t reshapeGlobalCount(void);

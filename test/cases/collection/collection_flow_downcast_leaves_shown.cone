@@ -1,0 +1,84 @@
+// A downcast's value a callee stores or hands back where the parameter's own type shows the
+// concrete type beside the trait object (row 1039). The type at the place says nothing of what
+// the caller put there: built with 'None', the place held no 'Holder' the caller knew of, and the
+// downcast fills it with one reached through the trait object. So what the callee stores into
+// that place, or returns, is held as a downcast's value is, and a view past a shared owner reached
+// from it may not leave. Each was accepted and read freed storage (collection_downcast_leaves_shown_success
+// holds what is accepted beside each refusal).
+
+mod collection_flow_downcast_leaves_shown;
+
+import stdio use *;
+import collections use *;
+
+trait Counter { pub fn count(self: &) i32; }
+
+struct Holder {
+  pub rc: Rc[mut, List[i32]];
+  pub n: i32;
+  pub fn count(self: &) i32 { return 1i32; }
+}
+
+struct Both { pub obj: &<Counter; pub got: Option[&Holder]; }
+
+// stored through the parameter
+fn narrowSelf(b: &mut Both) {
+  if let Holder(c) = b.obj { b.got = Some[&Holder](c); }
+}
+
+fn byStore(h: &<Counter, zero: &i32) &i32 {
+  var b = Both(h, None);
+  narrowSelf(&mut b);
+  if let Some(c) = b.got { return &(*c.rc)[0usize]; }       //~ ErrorEscape:43 "past a shared owner"
+  return zero;
+}
+
+// returned
+fn pickSelf(b: Both) Option[&Holder] {
+  if let Holder(c) = b.obj { return Some[&Holder](c); }
+  None
+}
+
+fn byResult(h: &<Counter, zero: &i32) &i32 {
+  let b = Both(h, None);
+  if let Some(c) = pickSelf(b) { return &(*c.rc)[0usize]; }  //~ ErrorEscape:49 "past a shared owner"
+  return zero;
+}
+
+// a method storing into its receiver
+struct Keep { pub obj: &<Counter; pub got: Option[&Holder];
+  pub fn fill(self: &mut) {
+    if let Holder(c) = self.obj { self.got = Some[&Holder](c); }
+  }
+}
+
+fn byMethod(h: &<Counter, zero: &i32) &i32 {
+  var k = Keep(h, None);
+  k.fill();
+  if let Some(c) = k.got { return &(*c.rc)[0usize]; }       //~ ErrorEscape:43 "past a shared owner"
+  return zero;
+}
+
+// two helpers deep
+fn mid(b: &mut Both) { narrowSelf(b); }
+fn outer(b: &mut Both) { mid(b); }
+
+fn byTwoHelpers(h: &<Counter, zero: &i32) &i32 {
+  var b = Both(h, None);
+  outer(&mut b);
+  if let Some(c) = b.got { return &(*c.rc)[0usize]; }       //~ ErrorEscape:43 "past a shared owner"
+  return zero;
+}
+
+fn main() {
+  var l = List[i32]();
+  l.push(7i32);
+  let o = Rc[mut, List[i32]](l);
+  let h = Holder(o, 3i32);
+  let r: &<Counter = &h;
+  let zero = 0i32;
+  printInt(i64.from(*byStore(r, &zero)));
+  printInt(i64.from(*byResult(r, &zero)));
+  printInt(i64.from(*byMethod(r, &zero)));
+  printInt(i64.from(*byTwoHelpers(r, &zero)));
+}

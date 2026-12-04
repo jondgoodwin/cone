@@ -1,0 +1,135 @@
+// A cancel reaches only the operations started BEFORE it was asked (the package's header, ONE DIRECTION OF
+// A HANDLE). Reader holds a loopback pair. Each round: a read is in flight (the old one); Reader asks
+// cancelRead and, in the same behaviour, makes a new read start (the next behaviour) and a byte be sent
+// to it. The old read must end Cancelled and the new one must wait for the byte and take it, however late
+// the I/O thread comes to the cancel (the I/O thread's handling of the cancel races the new read's start;
+// on Windows the kernel also aborts the new receive with the old, and the I/O thread starts it again).
+// Rounds are repeated, so the race is met many times.
+
+mod cancelnew;
+
+import testing use *;
+import stdio use printStr, printUInt;
+import thread;
+import sync use Oneshot, OneshotSender, OneshotReceiver;
+import time use Duration;
+import iobuf use IoBuf;
+import iocore use SocketAddr, IoError;
+import actors;
+import aio use Socket;
+
+struct Got {
+  pub oldCancelled: Atomic[u64];   // old reads that ended Cancelled
+  pub newTook: Atomic[u64];        // new reads that took the one byte
+  pub newWrong: Atomic[u64];       // new reads that ended any other way
+}
+
+let got: Got;
+
+fn @initpure init() {
+  got = Got(Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64));
+}
+
+fn socketOf(r: Result[Socket, IoError]) Socket {
+  var res = r;
+  var s = Socket.none();
+  match &mut res {
+    case var &mut Ok(ok) {s <-> *ok;}
+    case let &mut Err(e) {
+      printStr("socketOf failed: code ");
+      printUInt(u64.from(e.code));
+      printStr("\n");
+      panic("socketOf: the operation failed");
+    }
+  }
+  s
+}
+
+fn oneByte() IoBuf {
+  var b = IoBuf(1usize);
+  b.setLen(1usize);
+  b
+}
+
+actor Reader {
+  a: Socket;
+  b: Socket;
+
+  pub async fn start(self, rounds: u32, done: OneshotSender[u64]) {
+    let ls = socketOf(await aio.listen(SocketAddr.localhost(0u16)));
+    var port = 0u16;
+    match await ls.localAddr() {
+      case let Ok(x) {port = x.port();}
+      else {}
+    }
+    a = socketOf(await aio.connect(SocketAddr.localhost(port)));
+    b = socketOf(await ls.accept());
+    selfactor.round(rounds, done);
+  }
+
+  pub async fn round(self, left: u32, done: OneshotSender[u64]) {
+    if left == 0u32 {
+      var d = done;
+      d.send(1u64);
+      return;
+    }
+    selfactor.old();
+    selfactor.step(left, done);
+  }
+
+  pub async fn old(self) {
+    let r = await b.read(IoBuf(64usize));
+    match r {
+      case let Err(e) {if aio.isCancelled(e) {got.oldCancelled.add(1u64);}}
+      else {}
+    }
+  }
+
+  // No await: the old read has begun; the cancel is asked, and the new read and the byte follow it
+  pub async fn step(self, left: u32, done: OneshotSender[u64]) {
+    thread.sleep(Duration.fromMillis(3i64));
+    b.cancelRead();
+    selfactor.fresh(left, done);
+    selfactor.feed();
+  }
+
+  pub async fn fresh(self, left: u32, done: OneshotSender[u64]) {
+    let r = await b.read(IoBuf(64usize));
+    match r {
+      case let Ok(buf) {
+        if buf.len() == 1usize {got.newTook.add(1u64);} else {got.newWrong.add(1u64);}
+      }
+      else {got.newWrong.add(1u64);}
+    }
+    selfactor.round(left - 1u32, done);
+  }
+
+  pub async fn feed(self) {
+    thread.sleep(Duration.fromMillis(8i64));
+    let w = await a.write(oneByte());
+  }
+}
+
+fn main() i32 {
+  initAll();
+  var tx: OneshotSender[u64];
+  var rx: OneshotReceiver[u64];
+  tx, rx = Oneshot[u64].make();
+  {
+    let h = Reader(Socket.none(), Socket.none());
+    h.start(150u32, tx);
+  }
+  // A watchdog instead of waiting on 'rx': a lost read ends the test with the counts, not as a hang
+  var waited = 0u32;
+  while got.newTook.load() + got.newWrong.load() < 150u64 && waited < 1000u32 {
+    thread.sleep(Duration.fromMillis(10i64));
+    waited = waited + 1u32;
+  }
+  thread.sleep(Duration.fromMillis(50i64));
+  finalAll();
+  expectUInt(got.oldCancelled.load(), 150u64, "every old read ended Cancelled");
+  expectUInt(got.newTook.load(), 150u64, "every new read waited for its byte and took it");
+  expectUInt(got.newWrong.load(), 0u64, "and none ended any other way");
+  expectUInt(iobuf.stats().lent, 0u64, "every buffer is home");
+  done()
+}

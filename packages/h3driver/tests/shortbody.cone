@@ -22,7 +22,7 @@ import actors;
 import aio use IoLimits, sleep;
 import iobuf use IoBuf;
 import stages use PieceItem;
-import actorhttp use HttpClient, Server, ServerConfig, FetchError, HttpRoutes, HttpResponder, HttpRequest, HttpResponse;
+import actorhttp use HttpClient, Server, ServerConfig, FetchError, HttpRoutes, HttpHandler, HttpRequest, HttpResponse;
 import h3driver;
 
 fn certs(name: &str) Path {
@@ -58,33 +58,34 @@ fn client(version: u32, port: u16) HttpClient {
   if version == 3u32 {
     cfg.http3 = Some[&fn(t: &tls.ClientConfig) Uni[httpclient.Http3]](&h3driver.plugin);
     cfg.http3Origins.push(url(port, ""));
+    cfg.http3Timeout = Duration.fromMillis(60000i64);   // a loaded machine must not send the fetch to TCP (default 1 s)
   }
   HttpClient.make(cfg, actorhttp.defaultMaxBody)
 }
 
-actor Hello is HttpResponder {
+actor Hello is HttpHandler {
   pub async fn handle(self, var req: HttpRequest) HttpResponse {
     HttpResponse.bytes(200u16, String.from("hello"))
   }
 }
 
-fn makeHello() HttpResponder {
+fn makeHello() HttpHandler {
   let h = Hello();
-  let r: HttpResponder = h;
+  let r: HttpHandler = h;
   r
 }
 
 // Still unanswered while /short is dropped
-actor Nap is HttpResponder {
+actor Nap is HttpHandler {
   pub async fn handle(self, var req: HttpRequest) HttpResponse {
     _ = await sleep(Duration.fromMillis(1500i64));
     HttpResponse.bytes(200u16, String.from("rested"))
   }
 }
 
-fn makeNap() HttpResponder {
+fn makeNap() HttpHandler {
   let h = Nap();
-  let r: HttpResponder = h;
+  let r: HttpHandler = h;
   r
 }
 
@@ -100,15 +101,15 @@ async fn tenThousand() yields fn(back: Option[IoBuf]) PieceItem {
 }
 
 // Declares 100,000 bytes and has 10,000 to give: the walk breaks the stream rather than finish short
-actor Short is HttpResponder {
+actor Short is HttpHandler {
   pub async fn handle(self, var req: HttpRequest) HttpResponse {
     HttpResponse.sized(ResponseHead.make(200u16), 100000u64, Uni(tenThousand()))
   }
 }
 
-fn makeShort() HttpResponder {
+fn makeShort() HttpHandler {
   let h = Short();
-  let r: HttpResponder = h;
+  let r: HttpHandler = h;
   r
 }
 

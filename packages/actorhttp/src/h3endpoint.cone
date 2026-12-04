@@ -959,97 +959,7 @@ actor H3ConnActor is ExchangeHost {
     ep = None[H3Endpoint];
   }
 
-  // ---- the Exchange's calls: the handler half's, then a drive
-
-  pub async fn xRespond(self, stream: u32, rid: u64, head: ResponseHead, body: String) {
-    var held = self.takeConn();
-    match &mut held {
-      case let &mut Some(a) {
-        match &mut hx {
-          case let &mut Some(h) {h.xRespond(a, selfactor, stream, rid, head, body);}
-          else {}
-        }
-      }
-      else {}
-    }
-    self.putConn(held);
-    selfactor.drive();
-  }
-
-  pub async fn xStart(self, stream: u32, rid: u64, head: ResponseHead, framing: BodyLength) {
-    var held = self.takeConn();
-    match &mut held {
-      case let &mut Some(a) {
-        match &mut hx {
-          case let &mut Some(h) {h.xStart(a, selfactor, stream, rid, head, framing);}
-          else {}
-        }
-      }
-      else {}
-    }
-    self.putConn(held);
-    selfactor.drive();
-  }
-
-  pub async fn xWrite(self, stream: u32, rid: u64, data: String, rp: actors.ReplyOf[Result[usize, ServerError]]) {
-    var held = self.takeConn();
-    match &mut held {
-      case let &mut Some(a) {
-        match &mut hx {
-          case let &mut Some(h) {h.xWrite(a, selfactor, stream, rid, data, rp);}
-          else {rp.answer(Err[usize, ServerError](ServerError.closed()));}
-        }
-      }
-      else {rp.answer(Err[usize, ServerError](ServerError.closed()));}
-    }
-    self.putConn(held);
-    selfactor.drive();
-  }
-
-  pub async fn xFinish(self, stream: u32, rid: u64, rp: actors.ReplyOf[Result[u64, ServerError]]) {
-    var held = self.takeConn();
-    match &mut held {
-      case let &mut Some(a) {
-        match &mut hx {
-          case let &mut Some(h) {h.xFinish(a, selfactor, stream, rid, rp);}
-          else {rp.answer(Err[u64, ServerError](ServerError.closed()));}
-        }
-      }
-      else {rp.answer(Err[u64, ServerError](ServerError.closed()));}
-    }
-    self.putConn(held);
-    selfactor.drive();
-  }
-
-  pub async fn xDrop(self, stream: u32, rid: u64, spare: RequestHead) {
-    var held = self.takeConn();
-    match &mut held {
-      case let &mut Some(a) {
-        match &mut hx {
-          case let &mut Some(h) {h.xDrop(a, selfactor, stream, rid, spare);}
-          else {}
-        }
-      }
-      else {}
-    }
-    self.putConn(held);
-    selfactor.drive();
-  }
-
-  pub async fn xBodyRead(self, stream: u32, rid: u64, rp: actors.ReplyOf[Result[Option[String], BodyError]]) {
-    var held = self.takeConn();
-    match &mut held {
-      case let &mut Some(a) {
-        match &mut hx {
-          case let &mut Some(h) {h.xBodyRead(a, selfactor, stream, rid, rp);}
-          else {rp.answer(Err[Option[String], BodyError](BodyError.cancelled()));}
-        }
-      }
-      else {rp.answer(Err[Option[String], BodyError](BodyError.cancelled()));}
-    }
-    self.putConn(held);
-    selfactor.drive();
-  }
+  // ---- the handler half's calls, then a drive
 
   pub async fn xBodyAll(self, stream: u32, rid: u64, limit: usize, rp: actors.ReplyOf[Result[String, BodyError]]) {
     var held = self.takeConn();
@@ -1061,51 +971,6 @@ actor H3ConnActor is ExchangeHost {
         }
       }
       else {rp.answer(Err[String, BodyError](BodyError.cancelled()));}
-    }
-    self.putConn(held);
-    selfactor.drive();
-  }
-
-  pub async fn xBodyTo(self, stream: u32, rid: u64, sink: ChunkSink, src: ChunkSource) {
-    var held = self.takeConn();
-    match &mut held {
-      case let &mut Some(a) {
-        match &mut hx {
-          case let &mut Some(h) {h.xBodyTo(a, selfactor, stream, rid, sink, src);}
-          else {sink.end(Ending.Failed(AnyError.from(BodyError.cancelled())));}
-        }
-      }
-      else {sink.end(Ending.Failed(AnyError.from(BodyError.cancelled())));}
-    }
-    self.putConn(held);
-    selfactor.drive();
-  }
-
-  pub async fn xBodyBack(self, stream: u32, rid: u64, b: IoBuf) {
-    var held = self.takeConn();
-    match &mut held {
-      case let &mut Some(a) {
-        match &mut hx {
-          case let &mut Some(h) {h.xBodyBack(a, selfactor, stream, rid, b);}
-          else {}
-        }
-      }
-      else {}
-    }
-    self.putConn(held);
-    selfactor.drive();
-  }
-
-  pub async fn xBodyStop(self, stream: u32, rid: u64, why: Ending) {
-    var held = self.takeConn();
-    match &mut held {
-      case let &mut Some(a) {
-        match &mut hx {
-          case let &mut Some(h) {h.xBodyStop(a, selfactor, stream, rid, why);}
-          else {}
-        }
-      }
-      else {}
     }
     self.putConn(held);
     selfactor.drive();
@@ -1167,7 +1032,7 @@ actor H3ConnActor is ExchangeHost {
     self.putConn(held);
   }
 
-  pub async fn xServe(self, stream: u32, rid: u64, h: HttpResponder) {
+  pub async fn xServe(self, stream: u32, rid: u64, h: HttpHandler) {
     match self.takeHttp(stream, rid) {
       case var Some(req) {
         let asked = askHandler(h, req);
@@ -1313,20 +1178,6 @@ actor H3ConnActor is ExchangeHost {
       }
       else {to.staleRequest(rp);}
     }
-  }
-
-  pub async fn handOut(self, stream: u32, rid: u64, rp: actors.ReplyOf[Result[Exchange, ServerError]], to: ServerActor) {
-    var held = self.takeConn();
-    match &mut held {
-      case let &mut Some(a) {
-        match &mut hx {
-          case let &mut Some(h) {h.handOut(a, selfactor, stream, rid, rp, to, ended);}
-          else {to.stale(rp);}
-        }
-      }
-      else {to.stale(rp);}
-    }
-    self.putConn(held);
   }
 
   pub async fn refuse(self, stream: u32, rid: u64) {

@@ -1,0 +1,137 @@
+// HANDLES MADE ON THE CALLER'S THREAD (stage 7, row 938). What the Loop's listen, bindUdp, openFile and adoptChild
+// do for a worker-side handle, done by any thread through the shared table: the OS handle made, 'sh.register'ed
+// worker-side (kind, family, the caller as owner), joined to the worker port ('sh.joinPort'). No Loop, no I/O
+// thread. Such a handle is the table's: it is closed by 'sh.closeSocket' (or 'sh.closeMade' at a program's end), never
+// by the Loop, and the Loop's HEntry table has no entry for it.
+//
+// Each answers Ok(Handle.none()) when it could not make the handle worker-side (no table yet, no room, or Windows'
+// socket that cannot skip the port on success): nothing is left made, and the caller does it the Loop's way. An Err
+// is the system's failure, as the Loop's would give it.
+
+// A listener bound to addr, worker-side, joined to 'port'
+pub fn callerListen(sh: &Shared, port: usize, addr: SocketAddr, backlog: i32) Result[Handle, IoError] {
+  if port == 0usize {return Ok[Handle, IoError](Handle.none());}
+  let s = tcpSocket(addr.family());
+  if s == invalidHandle {return Err[Handle, IoError](IoError(wsaError()));}
+  var a = addr;
+  #if #os != .windows {
+    // A restarted server may bind its port again while old connections linger
+    var one = 1i32;
+    setsockopt(s, solSocketLx, soReuseAddr, &mut one as *u8, 4i32);
+  }
+  if bind(s, &mut a as *u8, a.size) != 0i32 || iocore.listen(s, backlog) != 0i32 {
+    let code = wsaError();
+    closeRaw(hSocket, s);
+    return Err[Handle, IoError](IoError(code));
+  }
+  callerJoin(sh, port, s, hListener, addr.family())
+}
+
+// A UDP socket bound to addr, worker-side, joined to 'port'
+pub fn callerBindUdp(sh: &Shared, port: usize, addr: SocketAddr) Result[Handle, IoError] {
+  if port == 0usize {return Ok[Handle, IoError](Handle.none());}
+  let s = udpSocket(addr.family());
+  if s == invalidHandle {return Err[Handle, IoError](IoError(wsaError()));}
+  var a = addr;
+  if bind(s, &mut a as *u8, a.size) != 0i32 {
+    let code = wsaError();
+    closeRaw(hDatagram, s);
+    return Err[Handle, IoError](IoError(code));
+  }
+  #if #os == .windows {
+    // An ICMP "port unreachable" for a datagram sent earlier must not make a later receive fail
+    var off = 0i32;
+    var got = 0u32;
+    WSAIoctl(s, sioUdpConnReset, &mut off as *u8, 4u32, null, 0u32, &mut got, null, null);
+  }
+  callerJoin(sh, port, s, hDatagram, addr.family())
+}
+
+// raw registered worker-side as the table's own (ownMade, as a handle the Loop lets go: 'sh.closeSocket' closes it, and
+// 'sh.closeMade' at a program's end if nobody did). The owner is set before the handle is told to anyone
+fn registerMade(sh: &Shared, raw: usize, kind: u32, family: u16) Handle {
+  let h = sh.register(raw, kind, family, false, true);
+  if !h.isNone() {(*sh.entry(h.slot())).owner = ownMade;}
+  h
+}
+
+// raw, a socket of kind, registered worker-side and joined to port. A join that cannot (Windows: a socket that does
+// not skip the port on success) leaves nothing made: Ok(none)
+fn callerJoin(sh: &Shared, port: usize, raw: usize, kind: u32, family: u16) Result[Handle, IoError] {
+  let h = registerMade(sh, raw, kind, family);
+  if h.isNone() {
+    closeRaw(kind, raw);
+    return Ok[Handle, IoError](Handle.none());
+  }
+  let code = sh.joinPort(h, port);
+  if code == 0u32 {return Ok[Handle, IoError](h);}
+  var out = List[*OpCore]();
+  sh.closeSocket(h, false, &mut out);
+  #if #os == .windows {
+    if code == errorInvalidParameter {return Ok[Handle, IoError](Handle.none());}
+  }
+  Err[Handle, IoError](IoError(code))
+}
+
+// A file opened for the caller (access 0 read, 1 create, 2 update), worker-side: Windows, on the worker port (FILES ON
+// THE WORKER PORT), and Linux (FILES ON LINUX). Ok(none) for no room or no port. Blocks for the open: it is
+// run by a blocking-pool thread
+pub fn callerOpenFile(sh: &Shared, port: usize, text: &Array[u8], access: u32) Result[Handle, IoError] {
+  #if #os == .windows {
+    if port == 0usize {return Ok[Handle, IoError](Handle.none());}
+    let w = widen(text);
+    if w as usize == 0usize {return Err[Handle, IoError](IoError(errorNoUnicodeTranslation));}
+    var want = genericRead;
+    var how = openExisting;
+    if access == 1u32 {want = genericRead | genericWrite; how = createAlways;}
+    if access == 2u32 {want = genericRead | genericWrite; how = openAlways;}
+    let h = CreateFileW(w, want, shareAll, null, how, flagOverlapped, 0usize);
+    libc.free(w as *u8);
+    if h == invalidHandle {return Err[Handle, IoError](IoError(GetLastError()));}
+    let wh = registerMade(sh, h, hFile, 0u16);
+    if wh.isNone() {
+      CloseHandle(h);
+      return Ok[Handle, IoError](Handle.none());
+    }
+    let code = sh.joinPort(wh, port);
+    if code == 0u32 {return Ok[Handle, IoError](wh);}
+    var out = List[*OpCore]();
+    sh.closeSocket(wh, false, &mut out);
+    Err[Handle, IoError](IoError(code))
+  } #else {
+    // FILES ON LINUX: the descriptor is the table's own, worker-side but never joined to the port (epoll takes no
+    // regular file); its reads and writes are the files lane's, finding the descriptor here ('sh.fileDup')
+    let p = cstrCopy(text);
+    if p as usize == 0usize {return Err[Handle, IoError](IoError(noMemory()));}
+    var flags = oRdonly;
+    if access == 1u32 {flags = oRdwr | oCreat | oTrunc;}
+    if access == 2u32 {flags = oRdwr | oCreat;}
+    let fd = sysOpen(p, flags | epollCloexec, 438u32);      // 0666, less the umask
+    libc.free(p);
+    if fd < 0i32 {return Err[Handle, IoError](IoError(u32.from(lastErrno())));}
+    let wh = registerMade(sh, usize.from(fd), hFile, 0u16);
+    if wh.isNone() {
+      sysClose(fd);
+      return Ok[Handle, IoError](Handle.none());
+    }
+    Ok[Handle, IoError](wh)
+  }
+}
+
+// A child process, worker-side. 'raw' is as Loop.adoptChild's (Windows: the process HANDLE, which is the table's
+// from a made handle; Linux: the pid, of which the pidfd made here is the table's). Ok(none), and 'raw' still the
+// caller's, when none was made
+pub fn callerAdoptChild(sh: &Shared, port: usize, raw: usize) Result[Handle, IoError] {
+  if port == 0usize {return Ok[Handle, IoError](Handle.none());}
+  #if #os == .windows {
+    Ok[Handle, IoError](registerMade(sh, raw, hChild, 0u16))
+  } #else {
+    let fd = sysPidfdOpen(i64.from(raw));
+    if fd < 0i64 {return Err[Handle, IoError](IoError(u32.from(lastErrno())));}
+    callerJoin(sh, port, usize.from(fd), hChild, 0u16)
+  }
+}
+
+// A handle made of its slot and generation, as 'Handle.slot' and 'Handle.generation' told them: for an answer
+// that carries them in a count (aio's file open on the pool)
+pub fn madeHandle(slot: u32, gen: u32) Handle {Handle(slot, gen)}

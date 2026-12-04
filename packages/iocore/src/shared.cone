@@ -252,7 +252,7 @@ struct SEntry {
   rwait: *OpCore;          // under the EXCLUSIVE lock: the receives waiting worker-side, oldest first (hnext, hprev)
   swait: *OpCore;          // likewise the sends: Linux, those the socket would not take, tried in order at an
                            // EPOLLOUT edge; Windows, those the kernel holds
-  rcancels: u32;           // Windows: how many times the handle's reads were asked to end (askWaiting), under the EXCLUSIVE lock
+  rcancels: u32;           // how many times the handle's reads were asked to end (askCancelEpoch, askWaiting), both systems, under the EXCLUSIVE lock; an operation notes it when it starts, and a cancel reaches only those that started before it was asked
   wcancels: u32;           // likewise the writes. A datagram started under the shared lock notes them, and looks again when listed
   kind: u32;               // hSocket, ...
   next: u32;               // while the index is free: the next free one, or noEntry (under 'listLock')
@@ -1080,6 +1080,25 @@ pub struct Shared is Move, Sendable {
     self.releaseShared(self.entry(h.index));
   }
 
+  // Linux: a duplicate descriptor of the worker-side file h names (FILES ON LINUX), made under the entry's
+  // shared lock so a close cannot slip between the lookup and the dup; the caller owns the duplicate. The
+  // number is the system's (0 and the fd on success); noSuchHandle() for a handle that is not a published,
+  // worker-side, unclosing file. Any thread
+  pub fn fileDup(self: &, h: Handle) u32, i32 {
+    #if #os == .windows {noSuchHandle(), -1i32} #else {
+    if !self.lockShared(h) {return noSuchHandle(), -1i32;}
+    let e = self.entry(h.index);
+    var code = noSuchHandle();
+    var fd = -1i32;
+    if (*e).kind == hFile && (*e).closing == 0u8 && (*e).worker != 0u8 {
+      fd = sysFcntl(fdOf((*e).raw), fDupfdCloexec, 0i32);
+      code = if fd < 0i32 {u32.from(lastErrno())} else {0u32};
+    }
+    self.unlockShared(h);
+    code, fd
+    }
+  }
+
   // h's close has been asked: nothing is issued on it from now on. h is
   // locked by this thread
   pub fn markClosing(self: &, h: Handle) {
@@ -1229,6 +1248,34 @@ pub struct Shared is Move, Sendable {
   // (issueNot), and so answers issuePending itself
   pub fn issue(self: &, p: *OpCore) u32 {self.issueAt(p, tryPublic)}
 
+  // THE CANCEL EPOCH. Record p, an operation about to be started on its handle's worker-side entry, takes
+  // the entry's count of cancels of its direction: the cancels asked before it. The caller holds the entry's
+  // lock, shared or exclusive (aio's startRec, before 'issue'), and calls this ONCE per operation, at its
+  // start, whichever way it then goes (tried, listed by issueWaiting, started under the shared lock): a
+  // cancel that was asked after this reaches the operation, however late the I/O thread handles it, and one
+  // asked before never does
+  pub fn noteStart(self: &, p: *OpCore) {
+    let r = p as &mut OpCore;
+    let e = self.entry(r.handle.index);
+    if e as usize != 0usize {noteCancels(e, r);}
+  }
+
+  // THE CANCEL EPOCH. A cancel of h's reads (or writes) asked, now, by the thread that calls (aio's cancelSide,
+  // with the entry locked exclusive): the entry's count moves, and the new count is the cancel's epoch, which
+  // the I/O thread gives to 'lp.cancelHandleUpTo' when it handles the cancel. An operation started before
+  // this call holds a smaller count (noteStart), one started after holds the new count or more. 0: h names
+  // nothing
+  pub fn askCancelEpoch(self: &, h: Handle, write: bool) u32 {
+    let e = self.entry(h.index);
+    if e as usize == 0usize {return 0u32;}
+    if write {
+      (*e).wcancels = (*e).wcancels + 1u32;
+      return (*e).wcancels;
+    }
+    (*e).rcancels = (*e).rcancels + 1u32;
+    (*e).rcancels
+  }
+
   // 'issue' in one of three modes, which differ for a worker-side socket
   // (UDP ON THE WORKER PORT). A datagram send waits behind the sends already
   // waiting on it (Linux: the socket's EPOLLOUT edge tries them in order, and
@@ -1328,6 +1375,29 @@ pub struct Shared is Move, Sendable {
     } #else {issueNot}
   }
 
+  // Windows: spared record p (isSpared), listed, started again on its socket under the entry's lock, which keeps
+  // a later cancel from reaching it between (it asks the record, and this look then finds it asked). issueNot:
+  // not started again (asked, or the handle closing: the caller answers it as it was); issuePending: the kernel
+  // holds it again; else answered by the new start itself
+  fn respare(self: &, p: *OpCore) u32 {
+    #if #os == .windows {
+    let r = p as &mut OpCore;
+    let h = r.handle;
+    let e = self.entry(h.index);
+    self.acquire(e);
+    // A handle closed (its generation gone: closeHeld aborts every operation pending on the socket, and closes
+    // it) is not started on again: the abort is the close's, the operation Cancelled
+    if r.asked != askedNone || (*e).closing != 0u8
+        || mem.atomicLoad[u32](&(*e).gen as *u32, MemOrder.Acquire) != h.gen {
+      self.release(e);
+      return issueNot;
+    }
+    let got = self.winStart(e, h.index, p, Instant.now(), false);
+    self.release(e);
+    got
+    } #else {issueNot}
+  }
+
   // UDP ON THE WORKER PORT. A datagram operation on a socket bound with the
   // Loop's worker port switched on (lp.setWorkerPort) never waits on the
   // Loop: the Loop answers it Failed, invalid handle. A try that finds nothing
@@ -1366,7 +1436,11 @@ pub struct Shared is Move, Sendable {
       return issueNot;
     }
     var got = issueNot;
-    let due = dueOutcome(r, now);
+    var due = dueOutcome(r, now);
+    // THE CANCEL EPOCH: a cancel asked since this operation started (noteStart), whether the I/O thread has
+    // handled it or not, found it unlisted and will not come to it again: it is answered Cancelled here. A
+    // cancel asked after this look finds it listed, because both are under this entry's exclusive lock
+    if due == 0u32 && cancelsOf(e, r) != r.cepoch {due = diag.outcomeCancelled;}
     if (*e).closing != 0u8 {
       stampIssued(p, now);
       got = answeredHere(p, diag.outcomeFailed, 0usize, noSuchHandle());
@@ -1507,6 +1581,23 @@ pub struct Shared is Move, Sendable {
       self.kernelGave(h.index);
       return;
     }
+    // A SPARED OPERATION (a cancel reaches only operations started before it was asked): the kernel aborts
+    // every receive (or send) pending on a socket when one is cancelled, so an operation no cancel asked
+    // for, aborted so, is started again here, on the same record, still listed
+    if isSpared(r, bytes) {
+      let got = self.respare(p);
+      if got == issuePending {
+        self.kernelGave(h.index);
+        return;
+      }
+      if got != issueNot {
+        // Answered at once by its new start (done, or refused): as a completion would have been
+        self.unlistCompleted(h, p);
+        self.kernelGave(h.index);
+        out.push(p);
+        return;
+      }
+    }
     self.unlistCompleted(h, p);
     // Counted on the entry by index, closed or not: the last of a retired one gives its index back
     self.kernelGave(h.index);
@@ -1534,7 +1625,7 @@ pub struct Shared is Move, Sendable {
         var due = dueOutcome(r, Instant.now());
         // A handle-level cancel (askWaiting: cancelRead, cancelWrite) in the gap found the record unlisted, and
         // the socket stays open, so nothing else would end it: the entry's count of cancels moved since the start
-        let now = if r.kind == diag.kindSendTo || r.kind == diag.kindSend {(*e).wcancels} else {(*e).rcancels};
+        let now = cancelsOf(e, r);
         if due == 0u32 && now != r.cepoch {due = diag.outcomeCancelled;}
         if due != 0u32 {
           if r.asked == askedNone {r.asked = if due == diag.outcomeTimedOut {askedDeadline} else {askedCancel};}
@@ -1549,6 +1640,26 @@ pub struct Shared is Move, Sendable {
       return issuePending;
     }
     if mem.atomicLoad[u32](&r.ustate as *u32, MemOrder.Acquire) != usCompleted {return issueNot;}
+    // A spared operation (see 'udpCompleted') whose abort came before it was listed: listed and started again
+    if isSpared(r, r.stashBytes) {
+      let e = self.entry(h.index);
+      self.acquire(e);
+      if r.asked == askedNone && (*e).closing == 0u8
+          && mem.atomicLoad[u32](&(*e).gen as *u32, MemOrder.Acquire) == h.gen {
+        mem.atomicStore[u32](&r.ustate as *u32, usListed, MemOrder.Release);
+        listWait(e, p);
+        let got = self.winStart(e, h.index, p, Instant.now(), false);
+        if got == issuePending {
+          self.release(e);
+          return issuePending;
+        }
+        unlistWait(e, p);
+        mem.atomicStore[u32](&r.ustate as *u32, usNone, MemOrder.Relaxed);
+        self.release(e);
+        return issueDone;
+      }
+      self.release(e);
+    }
     self.finishCompleted(p, r.stashBytes);
     issueDone
     } #else {issueNot}
@@ -1566,6 +1677,19 @@ pub struct Shared is Move, Sendable {
     noteCancels(e, r);
     self.winStart(e, r.handle.index, p, Instant.now(), true)
     } #else {issueNot}
+  }
+
+  // For tests (Windows; nothing on Linux): record p, which the kernel was never given, answered as a completion
+  // with NT status 'status' (0xC0000120 is cancelled) and 'bytes' moved is, with its 'asked' set to the given
+  // value (0: no cancel asked for it here, 1: a cancel did). Pins the rule that a cancelled completion no
+  // cancel asked for, which moved bytes, is Done with them (iocore's cancelwindow test)
+  pub fn completedForTest(self: &, p: *OpCore, status: usize, bytes: u32, asked: u32) {
+    #if #os == .windows {
+    let r = p as &mut OpCore;
+    r.ov.internal = status;
+    r.asked = asked;
+    self.finishCompleted(p, bytes);
+    } #else {}
   }
 
   // Record p, whose completion has been taken (bytes moved; its status in its OVERLAPPED), answered as the Loop
@@ -1588,6 +1712,10 @@ pub struct Shared is Move, Sendable {
     } else if status == statusEndOfFile && (r.kind == diag.kindRecv || r.kind == diag.kindRecvReady || r.kind == diag.kindReadAt) {
       // The end of the stream (or the file), as the Loop's finish answers it
       answeredHere(p, diag.outcomeDone, 0usize, 0u32);
+    } else if status == statusCancelled && r.asked == askedNone && n > 0usize {
+      // Bytes moved in the race with an abort no cancel asked for here (a spared operation): a completion
+      if r.kind == diag.kindRecvFrom || r.kind == diag.kindRecv {r.bufGrow(n);}
+      answeredHere(p, diag.outcomeDone, n, 0u32);
     } else if status == statusCancelled {
       answeredHere(p, if r.asked == askedDeadline {diag.outcomeTimedOut} else {diag.outcomeCancelled}, 0usize, 0u32);
     } else if status == statusInvalidBufferSize && r.kind == diag.kindSendTo {
@@ -1667,7 +1795,15 @@ fn dueOutcome(r: &mut OpCore, now: Instant) u32 {
 // Record r, about to be started under the shared lock on entry e: how many cancels of its direction the entry
 // has had so far (STARTED UNDER THE SHARED LOCK, a handle-level cancel in the gap)
 fn noteCancels(e: *SEntry, r: &mut OpCore) {
-  r.cepoch = if r.kind == diag.kindSendTo || r.kind == diag.kindSend {(*e).wcancels} else {(*e).rcancels};
+  r.cepoch = cancelsOf(e, r);
+}
+
+// Entry e's count of cancels of the direction record r waits in (listWait's: an accept waits with the reads, a
+// connect and a file's write with the writes)
+fn cancelsOf(e: *SEntry, r: &mut OpCore) u32 {
+  let write = r.kind == diag.kindSendTo || r.kind == diag.kindSend || r.kind == diag.kindConnect
+      || r.kind == diag.kindWriteAt;
+  if write {(*e).wcancels} else {(*e).rcancels}
 }
 
 // Record r's 'ustate' compare-and-swapped from one value to another: true if this call made the change
@@ -1732,14 +1868,21 @@ fn unlistWait(e: *SEntry, p: *OpCore) {
 // answers it ('udpCompleted'). A child's wait is the exception: its packet is taken back (winCancelChild),
 // and the ones that came back are answered here, so the chain returned holds them, as on Linux. 'n' is how
 // many were asked. A handle that names nothing: null
-fn askWaiting(sh: &Shared, h: Handle, write: bool, n: &mut usize) *OpCore {
+fn askWaiting(sh: &Shared, h: Handle, write: bool, n: &mut usize, epoch: u32, asked: bool) *OpCore {
   if !sh.lock(h) {return null;}
   let e = sh.entry(h.index);
   var head = if write {(*e).swait} else {(*e).rwait};
+  // THE CANCEL EPOCH. 'asked': the cancel was asked, and counted, by its asker ('askCancelEpoch'), and 'epoch'
+  // is its count: it reaches the operations that started before it was asked, those whose own count (noteStart)
+  // is below it, and no later one. Not 'asked' (cancelHandle): the cancel is asked now, counted here, and
+  // reaches every operation listed
+  var upTo = epoch;
+  if !asked {
+    if write {(*e).wcancels = (*e).wcancels + 1u32; upTo = (*e).wcancels;} else {(*e).rcancels = (*e).rcancels + 1u32; upTo = (*e).rcancels;}
+  }
   #if #os == .windows {
-    // Counted whether or not anything is listed: a datagram started under the shared lock and not yet
-    // listed finds the count changed when 'listStarted' lists it, and asks the kernel to abort it
-    if write {(*e).wcancels = (*e).wcancels + 1u32;} else {(*e).rcancels = (*e).rcancels + 1u32;}
+    // (The count is moved whether or not anything is listed: an operation started and not yet listed finds
+    // it changed when it is listed, 'listStarted' or 'issueWaiting', and ends itself)
     // A child's wait whose packet is taken back is answered here, as on Linux: those are chained by
     // hnext and returned
     var chain = null as *OpCore;
@@ -1747,7 +1890,7 @@ fn askWaiting(sh: &Shared, h: Handle, write: bool, n: &mut usize) *OpCore {
     while q as usize != 0usize {
       let r = q as &mut OpCore;
       let next = (*q).hnext;
-      if r.asked == askedNone {
+      if r.asked == askedNone && r.cepoch < upTo {
         r.asked = askedCancel;
         if r.kind == diag.kindWaitChild {
           if sh.winCancelChild(e, q, diag.outcomeCancelled) {
@@ -1763,14 +1906,22 @@ fn askWaiting(sh: &Shared, h: Handle, write: bool, n: &mut usize) *OpCore {
     }
     head = chain;
   } #else {
-    if write {(*e).swait = null;} else {(*e).rwait = null;}
+    // Those it reaches come off the list, in order, into the chain returned (linked by hnext, for the Loop to
+    // answer Cancelled); the others stay listed
+    var chain = null as *OpCore;
+    var tail = null as *OpCore;
     var q = head;
     while q as usize != 0usize {
-      (*q).side = onNone;
-      (*q).hprev = null;
-      *n = *n + 1usize;
-      q = (*q).hnext;
+      let next = (*q).hnext;
+      if (*q).cepoch < upTo {
+        unlistWait(e, q);
+        if tail as usize == 0usize {chain = q;} else {(*tail).hnext = q;}
+        tail = q;
+        *n = *n + 1usize;
+      }
+      q = next;
     }
+    head = chain;
   }
   sh.unlock(h);
   head
@@ -1910,6 +2061,19 @@ fn stampIssued(p: *OpCore, now: Instant) {
 }
 
 // Record p answered where it was issued: its outcome in it, let go
+// Windows: a completion the kernel gave record r that no cancel of ours asked for, which moved no bytes: an
+// operation a cancel meant for older ones aborted with them (the kernel aborts every receive, or send, pending
+// on a socket when one is cancelled), a spared one. Sockets' receives and sends only; false elsewhere
+fn isSpared(r: &mut OpCore, bytes: u32) bool {
+  #if #os == .windows {
+    let k = r.kind;
+    if bytes != 0u32 || r.asked != askedNone {return false;}
+    if (r.ov.internal & 0xFFFFFFFFusize) != statusCancelled {return false;}
+    k == diag.kindRecv || k == diag.kindRecvReady || k == diag.kindRecvFrom || k == diag.kindRecvMany
+        || k == diag.kindSend || k == diag.kindSendTo
+  } #else {false}
+}
+
 fn answeredHere(p: *OpCore, status: u32, n: usize, code: u32) u32 {
   let r = p as &mut OpCore;
   r.link = linkNone;

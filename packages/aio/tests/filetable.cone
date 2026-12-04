@@ -1,0 +1,139 @@
+// A FILE IS THE SHARED TABLE'S (row 1177, FILES ON LINUX). A file opened with aio.openFile is made by a blocking-pool
+// thread and registered worker-side in the shared table, on Windows with the worker port on and on Linux always; the
+// pool's reads and writes find its descriptor there, not in the Loop's own table.
+//
+// Maker, an actor, creates a file, writes a block at 0, reads it back (4,096 bytes, the bytes it wrote) and sends the
+// File to main. main, a plain thread, asks the file's reads and writes to end (nothing is in flight: no effect) and
+// drops it, so the file is closed on a thread that is no actor's. Maker then opens the same path to read: what it wrote
+// is there (the close lost nothing). Last, Maker opens, reads and drops the file 2,000 times: every one opens and
+// reads, which a descriptor or table entry that a close left behind would end (EMFILE on Linux at its limit of 1,024
+// descriptors). The test removes its file.
+
+mod filetable;
+
+import stdio use *;
+import fs;
+import path use Path;
+import sync use Channel, Sender, Receiver;
+import iobuf use IoBuf;
+import iocore use IoError, Access;
+import actors;
+import aio use File;
+
+const cycles = 2000u64;
+
+fn fileOf(r: Result[File, IoError]) File {
+  var res = r;
+  var f = File.none();
+  match &mut res {
+    case var &mut Ok(ok) {f <-> *ok;}
+    else {}
+  }
+  f
+}
+
+fn countOf(r: Result[IoBuf, IoError]) u64 {
+  match r {
+    case let Ok(b) {u64.from(b.len())}
+    case let Err(e) {1000000u64 + u64.from(e.code)}
+  }
+}
+
+fn bufOf(r: Result[IoBuf, IoError]) IoBuf {
+  var res = r;
+  var b = IoBuf();
+  match &mut res {
+    case var &mut Ok(ok) {b <-> *ok;}
+    else {}
+  }
+  b
+}
+
+// A block of n bytes, byte i being i mod 251 xor seed
+fn block(n: usize, seed: u8) IoBuf {
+  var b = IoBuf(n);
+  let room = b.whole();
+  var i = 0usize;
+  while i < n {
+    room[i] = u8.from(i % 251usize) ^ seed;
+    i = i + 1usize;
+  }
+  b.setLen(n);
+  b
+}
+
+fn isBlock(b: &IoBuf, n: usize, seed: u8) bool {
+  let v = b.view();
+  if v.len != n {return false;}
+  var i = 0usize;
+  while i < n {
+    if v[i] != u8.from(i % 251usize) ^ seed {return false;}
+    i = i + 1usize;
+  }
+  true
+}
+
+actor Maker {
+  out: Sender[File];
+  done: Sender[u64];
+
+  pub async fn first(self) {
+    let name = Path.from("aiofiletable.tmp");
+    let f = fileOf(await aio.openFile(&name, Access.Create));
+    done.send(if f.isNone() {0u64} else {1u64});
+    done.send(countOf(await f.writeAt(0u64, block(4096usize, 7u8))));
+    let b = bufOf(await f.readAt(0u64, IoBuf(4096usize)));
+    done.send(if isBlock(&b, 4096usize, 7u8) {1u64} else {0u64});
+    out.send(f);
+  }
+
+  pub async fn second(self) {
+    let name = Path.from("aiofiletable.tmp");
+    let g = fileOf(await aio.openFile(&name, Access.Read));
+    let b = bufOf(await g.readAt(0u64, IoBuf(4096usize)));
+    done.send(if isBlock(&b, 4096usize, 7u8) {1u64} else {0u64});
+    var ok = 0u64;
+    var i = 0u64;
+    while i < cycles {
+      let h = fileOf(await aio.openFile(&name, Access.Read));
+      let r = bufOf(await h.readAt(16u64, IoBuf(16usize)));
+      if !h.isNone() && r.len() > 0usize {ok = ok + 1u64;}
+      i = i + 1u64;
+    }
+    done.send(ok);
+  }
+}
+
+fn num(what: &str, n: u64) {
+  printStr(what);
+  printStr(": ");
+  printUInt(n);
+  printStr("\n");
+}
+
+fn main() {
+  initAll();
+  var otx: Sender[File];
+  var orx: Receiver[File];
+  otx, orx = Channel[File].make();
+  var dtx: Sender[u64];
+  var drx: Receiver[u64];
+  dtx, drx = Channel[u64].make();
+  let m = Maker(otx.clone(), dtx.clone());
+  m.first();
+  num("opened", drx.recv() || 99u64);
+  num("wrote", drx.recv() || 99u64);
+  num("read back its bytes", drx.recv() || 99u64);
+  {
+    let f = orx.recv() || File.none();
+    f.cancelRead();
+    f.cancelWrite();
+    // dropped here, on this plain thread: the file is closed
+  }
+  m.second();
+  num("after the close from a plain thread, the bytes are there", drx.recv() || 99u64);
+  num("open, read and drop, times of 2000", drx.recv() || 99u64);
+  finalAll();
+  _ = fs.removeFile(&Path.from("aiofiletable.tmp"));
+  printStr("end\n");
+}
