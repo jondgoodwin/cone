@@ -903,7 +903,7 @@ void borrowTypeCheck(TypeCheckState *pstate, RefNode **nodep) {
 // loaded as a value (a pointer) rather than read through: the variable at the
 // root must not be moved out or hollowed. It may be uninitialized, so that a
 // method taking it '&mut' can fill it in.
-static void borrowFlowPlace(FlowState *fstate, INode **placep) {
+static void borrowFlowPlace(FlowState *fstate, INode **placep, int writable) {
     INode *place = *placep;
     if (isNameUseNode(place) && isExpNode(place)) {
         nameuseFlowBorrowed(fstate, (NameUseNode**)placep);
@@ -927,14 +927,14 @@ static void borrowFlowPlace(FlowState *fstate, INode **placep) {
             flowTempRead(&access->objfn);
         }
         else
-            borrowFlowPlace(fstate, &access->objfn);
+            borrowFlowPlace(fstate, &access->objfn, writable);
         if (place->tag == ArrIndexTag)
             flowIndexArgs(fstate, access);
         break;
     }
     case CastTag:
         if (!(place->flags & FlagConvert)) {
-            borrowFlowPlace(fstate, &((CastNode *)place)->exp);
+            borrowFlowPlace(fstate, &((CastNode *)place)->exp, writable);
             break;
         }
         flowLoadValue(fstate, placep);
@@ -942,6 +942,13 @@ static void borrowFlowPlace(FlowState *fstate, INode **placep) {
         break;
     // A temporary borrowed, or a part of one: kept in a slot to its statement's end
     default:
+        // An assignment's value is a copy of what it stored (the manual's left
+        // assignment), so a write through the borrow lands on the copy: nothing
+        // the program sees for a copy type, the target's own storage for a type
+        // that moves. Refused; a read-only borrow of it stays.
+        if (writable && flowGivesStored(place))
+            errorMsgNode(place, ErrorWriteCopy,
+                "The value of an assignment is a copy of what it stored, so writing through a borrow of it would not write to the target. Assign first and then write to the target.");
         flowLoadValue(fstate, placep);
         flowTempBorrowed(placep);
         break;
@@ -951,7 +958,7 @@ static void borrowFlowPlace(FlowState *fstate, INode **placep) {
 // Perform data flow analysis on a borrow: what it borrows must not be moved out.
 // No aliasing of borrows is tracked.
 void borrowFlow(FlowState *fstate, RefNode **nodep) {
-    borrowFlowPlace(fstate, &(*nodep)->vtexp);
+    borrowFlowPlace(fstate, &(*nodep)->vtexp, flowLendWritable((INode *)*nodep));
     // What generation's lending of a local to a call asks (VarFlowLend)
     flowLendNote((*nodep)->vtexp, flowLendWritable((INode *)*nodep));
 }

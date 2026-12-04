@@ -744,6 +744,75 @@ category = "run"
 description = "The same shapes over a trait only a type with no 'Holder' in it meets: the place's type is true, a downcast stores something else or returns what the caller put there, and a view past the 'Rc' is read and used"
 tags = ["flow", "genllvm", "runtime"]
 
+# A downcast's value that reaches two shared owners (row 1019): every owner is asked whether the
+# trait could give a borrow out of it, not the first alone.
+[scenario.collection_flow_downcast_leaves_two]
+category = "reject"
+description = "A downcast's value with an 'Rc' of a list and an 'Rc' of an enum, handed to a call that stores a borrow past the enum where it outlives the function: refused where the trait's field gives only the list, where the trait has no field, and where its field is another list"
+tags = ["flow"]
+diagnostics = 3
+
+[scenario.collection_downcast_leaves_two_success]
+category = "run"
+description = "The same value and call where the trait has a field for each of the two owners: what the callee stores past either is what the trait offers, so it is accepted and read"
+tags = ["flow", "genllvm", "runtime"]
+
+# A call that runs an erased closure (row 1066): an unmarked closure may hold an 'Rc[mut]' the view
+# is into, so it reaches any shared 'mut' owner; '+ ShapeKeeping' on the closure's type promises not to.
+[scenario.collection_flow_closure_holds_owner]
+category = "reject"
+description = "A view of a voice's list live across a call that runs an erased closure holding the voice's 'Rc[mut]' (the closure replaces the list): refused at the call, with the voice lent by a parameter and with the view taken in 'main' from a local 'Rc'; and the call of 'speak' that lends the voice's borrow beside the engine holding the closure (row 1207)"
+tags = ["flow"]
+diagnostics = 3
+
+[scenario.collection_closure_holds_owner_success]
+category = "run"
+description = "The same call where the closure's type is marked '+ ShapeKeeping' (gpuwork's 'Kernel.twin'), and where the unmarked closure's call is made with a view of a plain local list: accepted and read"
+tags = ["flow", "genllvm", "runtime"]
+
+# A closure called directly (row 1205): its call reaches any shared 'mut' owner, for a view whose own path
+# passes through one (the call's receiver, read-only 'self' included)
+[scenario.collection_flow_closure_called_direct]
+category = "reject"
+description = "A view into a voice's list, taken through its 'Rc[mut]', live across a direct call of a closure that holds the 'Rc' and replaces the list: refused at the call, for an owned erased closure ('Uni[imm, Twin]') and a borrowed one ('&<Twin')"
+tags = ["flow"]
+diagnostics = 2
+
+[scenario.collection_flow_closure_held_imm]
+category = "reject"
+description = "The same through an '&imm Engine' holding a borrowed closure that holds the 'Rc': under an 'imm' view only what is past a shared 'mut' owner counts, and the closure is that: refused at the call in 'speak' and at the call of 'speak' in 'main'"
+tags = ["flow"]
+diagnostics = 2
+
+[scenario.collection_closure_called_direct_success]
+category = "run"
+description = "A closure called directly where the view's path passes through no shared 'mut' owner (the manual's 'visit', a closure holding nothing beside a plain local's view) or the closure is marked '+ ShapeKeeping': accepted and read"
+tags = ["flow", "genllvm", "runtime"]
+
+# A closure handed beside a borrow (row 1207): the caller refuses a call that passes a borrow through a
+# shared 'mut' owner beside a closure not marked '+ ShapeKeeping'
+[scenario.collection_flow_closure_arg_beside_borrow]
+category = "reject"
+description = "A call handing a borrow through a shared 'mut' owner (the call's own temporary '&*rv', '&rh.items', 'rv.style()') beside a closure not marked '+ ShapeKeeping' (a borrowed erased closure, one inside an '&Engine'): refused at the call, once each, with no variable holding the borrow"
+tags = ["flow"]
+diagnostics = 4
+
+[scenario.collection_flow_closure_arg_temporary]
+category = "reject"
+description = "The call's own temporary borrow through a shared 'mut' owner ('go(&*rv, &t)', 'visit(&rh.items, &g)') beside a closure not marked '+ ShapeKeeping', each in a function of its own where no variable holds the borrow and nothing else asks for the walk: refused at the call"
+tags = ["flow"]
+diagnostics = 2
+
+[scenario.collection_closure_arg_success]
+category = "run"
+description = "A closure beside a borrow where nothing is shared (the manual's 'visit' over a plain local list) or the closure's type is marked '+ ShapeKeeping' beside a view through a shared 'mut' owner: accepted and read"
+tags = ["flow", "genllvm", "runtime"]
+
+[scenario.collection_closure_arg_sendable_success]
+category = "run"
+description = "A closure whose type is marked '+ Sendable' ('&<fn() + Sendable', 'Uni[fn(ev) + Sendable]', the shape of an actor's generated sender) beside a borrow through a shared 'mut' owner: its captures hold no shared 'mut' owner, so the call is accepted and read"
+tags = ["flow", "genllvm", "runtime"]
+
 [scenario.collection_downcast_leaves_success]
 category = "run"
 description = "After a downcast, a borrow of the concrete value's own field or list returned, a view past the 'Rc' used or copied out first, the value or its 'Rc' handed back, returned or stored through a '&mut' parameter, a view a trait's field or method hands out, and a field of what 'downcastRef' lends"
@@ -969,6 +1038,40 @@ category = "reject"
 description = "Row 1124: a value whose method runs imported code that calls a virtual reference it holds (a function, a method, an enum variant's method, a 'final' of a local, a 'final' run by the value's own death, an init) is refused '+ ShapeKeeping' by the record in the package's include file; the unrecorded ones pass"
 tags = ["flow"]
 diagnostics = 6
+
+# Row 1196 (Bug 145): a library function that replaces a collection reached through the library's own
+# private 'var' global, called by a program holding a borrow into that collection through its own handle of
+# the shared owner, is refused at the call (the same 1339 as when the body is visible), by the record
+# ('@reshapes') the library's compile writes in its include file: followed through the functions it
+# calls (a library with no global of its own carries what it calls). The link scenario builds two packages
+# (q owns the globals, r calls q) and pins both include files byte for byte, and runs the controls that pass;
+# the reject scenario is refused through the record for each shape; the mutant drops the record and the
+# program is accepted (the record is what refuses it).
+[scenario.collection_reshape_global_link]
+category = "run"
+description = "Row 1196: packages q (functions replacing a list reached through its own 'var' globals, directly, through its own function, generically and through a returned shared owner) and r (calling q's) compiled on their own record ('@reshapes') in their include files the types each reshapes through a global, and nothing for 'tick'; the program passes the controls (a function recorded for another type, one recorded for none, reshaping after the borrow's last use) and runs them"
+tags = ["flow", "genllvm", "runtime"]
+link = ["coll/collections.conebuild", "trace/trace.conebuild", "q/q.conebuild", "r/r.conebuild"]
+include = ["include/q.cone", "include/r.cone"]
+
+[scenario.collection_flow_reshape_global_xpkg]
+category = "reject"
+description = "Row 1196: a borrow into the list of a shared Holder held across a call of a function of another package that replaces it through that package's own global (directly, through another function of the package, through a function of a second package that owns no global, a generic function, and the function that makes the Holder, or this module's function calling one) is refused 1339 by the record in the include file; the functions recorded for another type or for none pass"
+tags = ["flow"]
+diagnostics = 7
+
+[scenario.collection_reshape_global_xpkg_mutant]
+category = "compile"
+description = "Row 1196 mutant: the same borrow held across q's 'poke' as collection_flow_reshape_global_xpkg, against an include file with the '@reshapes' record dropped, is accepted: the record is what refuses it"
+tags = ["flow"]
+
+# A KNOWN over-refusal, pinned: the record's key is the type at depth 0, so List[String] and List[i64] both
+# spell "List". Widening the key would make this a compile; then this scenario changes with it.
+[scenario.collection_flow_reshape_global_depth0]
+category = "reject"
+description = "Row 1196, a known over-refusal pinned: a borrow into a List[String] held by an Rc that no global of the library reaches, across the library's 'poke', which replaces a List[i64] through its global, is refused 1339 because the '@reshapes' key spells both 'List'; widening the key would turn this into an accept"
+tags = ["flow"]
+diagnostics = 1
 
 # A '_' target in a body the shape inference reads (shapeinfer.c): it writes no
 # place, and names nothing, so it has no type to ask. Asking one was error 1075,
@@ -1792,10 +1895,11 @@ description = "Row 1042: a view into a collection a struct holds ('v.style()' of
 tags = ["flow"]
 diagnostics = 21
 
-[scenario.collection_flow_view_other_name_gap]
-category = "run"
-description = "Row 1042 / row 1151: KNOWN HOLES, accepted and run today: a view into a Voice's list, then a callee that pushes to the list field of a Voice reached through a reference, holder struct, list, owner, array or Rc (master's gap; row 1151 closes it and this becomes a reject test)"
-tags = ["flow", "genllvm", "runtime"]
+[scenario.collection_flow_view_other_name_gap_reject]
+category = "reject"
+description = "Row 1042 holes closed by row 1035: a view into a Voice's list, then a callee that pushes to the list field of a Voice reached through a holder struct, owner, struct field, Rc or array is refused (six calls)"
+tags = ["flow"]
+diagnostics = 6
 
 [scenario.collection_flow_view_other_name_ok]
 category = "run"
@@ -1923,6 +2027,20 @@ category = "run"
 description = "Row 1095: correct arena code stays accepted when an arena's death is asked what its values' 'final's may change: a view taken after the arena's end, one whose last use precedes it, a 'final' that reshapes nothing, a value with no 'final', a 'final' that reshapes a list no view points into"
 tags = ["flow", "genllvm", "runtime"]
 
+# A function handed a reference to a type that changes shape, that grows or frees a collection
+# held in a field of it, reshapes it (collection_reshape_arg_field_success holds what stays
+# accepted). Row 1035.
+[scenario.collection_flow_reshape_arg_field]
+category = "reject"
+description = "A view a type's own method lends, held while a free function, a static method, another type's method, a generic function, a closure handed the reference or capturing it, a function reaching it through another struct's field, or a function lending its field to a helper, grows the list the field holds"
+tags = ["flow"]
+diagnostics = 8
+
+[scenario.collection_reshape_arg_field_success]
+category = "run"
+description = "A view used up before the same calls, a view taken after, an element set in place, a Shelf the function owns grown, and a number field lent to a helper, held across a call handed what reaches the type"
+tags = ["flow", "genllvm", "runtime"]
+
 [scenario.collection_arena_held_link]
 category = "run"
 description = "Row 1166: a package compiled on its own allocates its private 'Handle', whose 'final' empties a registry, into a program's arena and its own pool: its include file marks the type '@arenaheld', and a type with no 'final' is not marked; a borrow taken after the arena's end passes, as does the borrow past an arena that holds only the type with no 'final'"
@@ -1968,3 +2086,28 @@ category = "reject"
 description = "Row 1166: a three-package chain: a program compiled against b's include file alone, which keeps 'import q', takes q's '@arenaheld' mark on its private 'Handle' into its arena record: a borrow into the registry, used after an arena of the program's ends once b stashed a 'Handle' in it, is refused (ErrorShapeReshape)"
 tags = ["flow"]
 diagnostics = 1
+
+# Row 1186: the shown type must be shown by the walked function's own signature, and a local's type shows nothing to its callers.
+[scenario.collection_flow_downcast_leaves_local]
+category = "reject"
+description = "A downcast's value, through a 'Wrap' that owns the 'Holder' the callee's parameter type shows, stored through a '&mut Both' the function built with 'None', returned from one handed by value, or stored into a method's receiver, and a view past the 'Rc' reached from it returned"
+tags = ["flow"]
+diagnostics = 3
+
+# Row 1186: a trait object the argument alone owns is covered by its loan only where the downcast lies in its own storage; a view past a shared owner in the concrete type is still refused.
+[scenario.collection_flow_downcast_leaves_uni]
+category = "reject"
+description = "A 'Uni[Counter]' in a struct a callee downcasts to a 'Wrap' that owns a 'Holder': a view past the 'Rc' reached from it returned, stored through a '&mut' parameter, or held across a call that frees through the 'Rc', is refused"
+tags = ["flow"]
+diagnostics = 3
+
+[scenario.collection_flow_downcast_leaves_xpkg]
+category = "reject"
+description = "Row 1186: the same through a package compiled on its own, whose include file gives the program no body to look for the 'Counter' that owns a 'Holder' in: a downcast's value stored through a '&mut Both' the function built with 'None', and a view past the 'Rc' reached from it returned, is refused"
+tags = ["flow"]
+diagnostics = 1
+
+[scenario.collection_downcast_leaves_param_success]
+category = "run"
+description = "The same shapes where the function's own signature shows the 'Holder' (a '&Holder' parameter): its callers hold the owners of it by that type, so the view past the 'Rc' is read and used"
+tags = ["flow", "genllvm", "runtime"]

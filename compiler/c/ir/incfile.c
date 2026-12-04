@@ -1185,7 +1185,9 @@ static void incSelect(IncGen *g) {
 // (IncFileRecordStamp), so a file with none of these is told from one written before them
 static void incRecordHeld(IncGen *g, DclSpan *span, FnDclNode *fn) {
     uint32_t writes = shapeHeldRecord(fn);
-    if (writes == 0)
+    char **rkeys;
+    uint32_t nrkeys = shapeReshapeRecord(fn, &rkeys);
+    if (writes == 0 && nrkeys == 0)
         return;
     // The 'fn' keyword: 'kw' is the declaration's first token, which a qualifier ('trust') may precede
     char *at = span->kw;
@@ -1198,8 +1200,20 @@ static void incRecordHeld(IncGen *g, DclSpan *span, FnDclNode *fn) {
         g->failed = 1;
         return;
     }
-    char *text = (char*)memAllocBlk(32);
-    snprintf(text, 32, " @heldwrites %u", writes);
+    // ' @heldwrites N' and/or ' @reshapes "T" ...' (the types it reshapes through a global,
+    // shapeReshapeRecord), one edit
+    size_t size = 32;
+    for (uint32_t i = 0; i < nrkeys; ++i)
+        size += strlen(rkeys[i]) + 3;
+    char *text = (char*)memAllocBlk(size + 16);
+    size_t used = 0;
+    if (writes)
+        used += snprintf(text + used, size + 16 - used, " @heldwrites %u", writes);
+    if (nrkeys) {
+        used += snprintf(text + used, size + 16 - used, " @reshapes");
+        for (uint32_t i = 0; i < nrkeys; ++i)
+            used += snprintf(text + used, size + 16 - used, " \"%s\"", rkeys[i]);
+    }
     incEdit(g, span->lexer, at + 2, at + 2, text);
 }
 

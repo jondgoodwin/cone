@@ -119,6 +119,24 @@ static int rcIsVirtualCont(INode *type) {
     return type && type->tag == StructTag && (type->flags & TraitType) && !reshapeIsSum(type);
 }
 
+// The trait of an erased closure ('fn()', 'fn(x: i32) i32'): the one a value's closure is called through
+static int rcIsClosureTrait(INode *type) {
+    INode *t = itypeGetTypeDcl(type);
+    return t && t->tag == StructTag && (t->flags & TraitType) && ((StructNode *)t)->callsig != NULL;
+}
+
+// The bit a reference to an erased closure adds (row 1207): ReachClosure, unless the reference is
+// marked '+ Sendable'. A value made 'Uni[fn() + Sendable]' (or '&<fn() + Sendable') was held, where it
+// was made, to what Sendable asks of every capture (refMarksUnmet, fnSigMarkRefusal): no 'Rc', no
+// 'Arc[mut]' or other owner a thread may not hold without a race-safe permission, no borrow, no raw
+// pointer. So it holds no shared 'mut' owner to store over what a view lent beside it points into.
+// What Sendable lets a capture hold that writes (an 'Arc[Mutex, T]') is reached only by taking the
+// lock, which the borrow lent beside the closure holds, so a closure that takes it blocks and frees
+// nothing. (Only this bit is narrowed: the rows 1066 and 1205 walks still see the virtual reference)
+static unsigned rcClosureBit(RefNode *ref) {
+    return !(ref->marks & RefMarkSendable) && rcIsClosureTrait(ref->vtexp) ? ReachClosure : 0;
+}
+
 // Asked about an owner: does a reference or pointer point at the collection itself, or at an
 // array of it? Such a reference may point at the very value the borrow is into, whatever struct
 // holds it. A reference to a struct that holds one as a field does not, unless that struct is the
@@ -204,6 +222,12 @@ static void rcWalk(INode *type, int ind) {
             // of a '&mut' parameter), which still reaches a writable path
             if (type->tag != VirtRefTag)
                 rcWalk(ref->vtexp, 1 | 2 | (ind & (8 | 16 | 32)) | (type != rcRoot ? 32 : 0) | (perm == (INode *)immPerm ? 16 : 0));
+            // A read-only reference to an erased closure not marked '+ ShapeKeeping' runs code that
+            // is not known, which may hold an 'Rc[mut]' and write through it, whatever the
+            // read-only way to it (row 1066): reached as past a shared 'mut' owner. Another trait's
+            // read-only reference stays unasked (Error.report's 'self.toText' must compile)
+            else if (!(ref->marks & RefMarkShapeKeeping) && rcIsClosureTrait(ref->vtexp))
+                rcFound(ReachVirtual | ReachBorrowed | rcClosureBit(ref), ind | 8);
             return;
         }
         if (type->tag == VirtRefTag) {
@@ -216,7 +240,8 @@ static void rcWalk(INode *type, int ind) {
             // it cannot reach a local of this function
             if (rcLocalOnly && owning)
                 return;
-            rcFound(ReachVirtual | ReachBorrowed, ind | (sharedown || heldwriter ? 8 : 0));
+            rcFound(ReachVirtual | ReachBorrowed | rcClosureBit(ref),
+                ind | (sharedown || heldwriter ? 8 : 0));
             return;
         }
         // A 'mut' reference or a writable borrow beneath a read-only view can be written through
@@ -403,6 +428,10 @@ unsigned reshapeReach(INode *type, INode *cont, int writable) {
     return reshapeReachMode(type, cont, writable, 0);
 }
 
+int reshapeHandsClosure(INode *type) {
+    return (reshapeReachMode(type, NULL, 1, 0) & ReachClosure) != 0;
+}
+
 // ---- Globals -----------------------------------------------------------------------
 
 static VarDclNode **rgGlobals = NULL;
@@ -485,6 +514,11 @@ static int rgReachAmong(INode *cont, int writable, uint32_t count) {
 }
 
 int reshapeGlobalsReach(INode *cont) {
+    // A key an include file records ('@reshapes') is the importer's knowledge of a global it cannot
+    // see, so a type a library reshapes through its globals counts as reached by a global. Asked
+    // before the memo: keys are added as include files parse, and the memo knows only this compile's
+    if (shapeRecordKeyKnown(cont))
+        return 1;
     if (rgSeen() < rgUsed)
         return rgReachAmong(cont, 0, rgSeen());
     RgMemo *m = NULL;
@@ -544,6 +578,105 @@ int reshapeMutGlobalsReach(INode *cont) {
             m->reaches = 1;
     }
     return m->reaches;
+}
+
+// ---- The types a global reaches ----------------------------------------------------
+
+// Each type a call might be asked about, as the container of a borrow, that some global reaches: a
+// shape-changing struct, an enum, a trait, or an owner's type (reshapeOwnerCont), found by
+// following the global's type through fields, elements, references, pointers and type arguments.
+// What a library's include file records of a function (shapeReshapeRecord) is asked of each
+static INode **rgConts = NULL;
+static uint32_t rgContsUsed = 0;
+static uint32_t rgContsCap = 0;
+static INode **rgSeenTypes = NULL;
+static uint32_t rgSeenUsed = 0;
+static uint32_t rgSeenCap = 0;
+
+static int rgPush(INode ***list, uint32_t *used, uint32_t *cap, INode *node) {
+    for (uint32_t i = 0; i < *used; ++i) {
+        if ((*list)[i] == node)
+            return 0;
+    }
+    if (*used == *cap) {
+        INode **old = *list;
+        *cap = *cap ? *cap * 2 : 64;
+        *list = (INode **)memAllocBlk(*cap * sizeof(INode *));
+        if (old)
+            memcpy(*list, old, *used * sizeof(INode *));
+    }
+    (*list)[(*used)++] = node;
+    return 1;
+}
+
+static void rgContWalk(INode *type) {
+    if (type == NULL)
+        return;
+    switch (type->tag) {
+    case NameUseTag:
+        if (isTypeNode(type))
+            rgContWalk(itypeGetTypeDcl(type));
+        return;
+    case AliasDclTag:
+        rgContWalk(((AliasDclNode *)type)->target);
+        return;
+    case RefTag:
+    case ArrayRefTag:
+    case VirtRefTag:
+    {
+        RefNode *ref = (RefNode *)type;
+        if (type->tag == RefTag && ref->region && itypeGetTypeDcl(ref->region) != borrowRef)
+            rgPush(&rgConts, &rgContsUsed, &rgContsCap, reshapeOwnerCont(type));
+        rgContWalk(ref->vtexp);
+        return;
+    }
+    case PtrTag:
+        rgContWalk(((StarNode *)type)->vtexp);
+        return;
+    case ArrayTag:
+        rgContWalk(arrayElemType(type));
+        return;
+    case TTupleTag:
+    {
+        INode **nodesp;
+        uint32_t cnt;
+        for (nodesFor(((TupleNode *)type)->elems, cnt, nodesp))
+            rgContWalk(*nodesp);
+        return;
+    }
+    case StructTag:
+    {
+        if (!rgPush(&rgSeenTypes, &rgSeenUsed, &rgSeenCap, type))
+            return;
+        if (((StructNode *)type)->genericinfo)
+            return;
+        if (shapeChanging((StructNode *)type) || reshapeIsSum(type) || (type->flags & TraitType))
+            rgPush(&rgConts, &rgContsUsed, &rgContsCap, type);
+        INode **nodesp;
+        uint32_t cnt;
+        for (nodelistFor(&((StructNode *)type)->fields, cnt, nodesp))
+            rgContWalk(((IExpNode *)*nodesp)->vtype);
+        Nodes *args = itypeInstanceTypeArgs(type);
+        if (args) {
+            for (nodesFor(args, cnt, nodesp))
+                rgContWalk(*nodesp);
+        }
+        return;
+    }
+    default:
+        return;
+    }
+}
+
+uint32_t reshapeGlobalConts(INode ***conts) {
+    rgContsUsed = 0;
+    rgSeenUsed = 0;
+    for (uint32_t i = 0; i < rgUsed; ++i) {
+        if (rgGlobals[i]->vtype != NULL && rgGlobals[i]->vtype != unknownType)
+            rgContWalk(rgGlobals[i]->vtype);
+    }
+    *conts = rgConts;
+    return rgContsUsed;
 }
 
 uint32_t reshapeGlobalCount(void) {
@@ -920,7 +1053,10 @@ static int reshapeCallBody(FnCallNode *call, FnDclNode *meth, int recvunique, IN
             || (reshapeReachOwnerMode(t, cont, owner, 1, nmine > 0) & ReachSharedOwner);
     }
     if (!capable) {
-        if (visible && reshapeGlobalsReach(cont) && shapeTypeReshapes(callee, cont, 0)) {
+        // Through a global: of the body when visible; of the include file's record ('@reshapes') when
+        // it leaves the body out, whose library globals are not visible here
+        if ((visible && reshapeGlobalsReach(cont) && shapeTypeReshapes(callee, cont, 0))
+                || shapeRecordReshapes(callee, cont)) {
             verdict->why = ReshapeGlobal;
             return 1;
         }
@@ -1003,6 +1139,17 @@ static int reshapeCallBody(FnCallNode *call, FnDclNode *meth, int recvunique, IN
         if (at->tag != RefTag && at->tag != ArrayRefTag && at->tag != VirtRefTag && at->tag != PtrTag
                 && pwIsOwnedValue(at))
             continue;
+        // A read-only erased closure handed beside a borrow that points only into locals, by a path through
+        // no shared 'mut' owner: what a closure may hold ('Rc[mut]', a 'Cell') reaches no local that no such
+        // owner holds, and a '&mut' it holds cannot be written through a read-only closure (Error 1397), so
+        // it has no way to store over what the borrow is into ('apply(x => c.s, 1)' with a view 'c' into a
+        // local enum). Row 1066's reach is for a borrow some shared owner holds. A closure called directly
+        // as the receiver is asked as before
+        if (notes && notes->localview && at->tag == VirtRefTag && rcIsClosureTrait(((RefNode *)at)->vtexp)
+                && !(k == 0 && (call->flags & FlagVDisp))
+                && (((RefNode *)at)->perm == unknownType || itypeGetTypeDcl(((RefNode *)at)->perm) == (INode *)roPerm
+                    || itypeGetTypeDcl(((RefNode *)at)->perm) == (INode *)immPerm))
+            continue;
         INode *ba = arg;
         while (ba->tag == CastTag && !(ba->flags & FlagConvert))
             ba = ((CastNode *)ba)->exp;
@@ -1012,6 +1159,14 @@ static int reshapeCallBody(FnCallNode *call, FnDclNode *meth, int recvunique, IN
         // asked of the virtual reference it was made through, which may reach any container
         if (k == 0 && (call->flags & FlagVDisp) && at->tag == VirtRefTag && wt->tag == RefTag
                 && (permGetFlags(((RefNode *)wt)->perm) & MayWrite))
+            wt = at;
+        // A closure called directly, whatever its 'self' (the call's receiver, read-only too): it may
+        // hold an 'Rc[mut]' and write through it, so it reaches a borrow whose own path passes through a
+        // shared 'mut' owner (row 1205; rule (a) of rcWalk, for a closure value called here and not
+        // reached through a callee's parameter). Not asked of a borrow reached by no shared owner
+        // ('visit(xs: &List, f: &<fn(x: &T))' iterating a plain list), nor one marked '+ ShapeKeeping'
+        else if (k == 0 && (call->flags & FlagVDisp) && at->tag == VirtRefTag && notes && notes->sharedpath
+                && !(((RefNode *)at)->marks & RefMarkShapeKeeping) && rcIsClosureTrait(((RefNode *)at)->vtexp))
             wt = at;
         // A borrow of a field of the container itself, lent for the callee to write through its
         // parameter ('put(&mut r.items, ..)' while a borrow into 'r' is held): the callee reaches the
@@ -1079,8 +1234,10 @@ static int reshapeCallBody(FnCallNode *call, FnDclNode *meth, int recvunique, IN
         }
         return 0;
     }
-    // Handed nothing that reaches it: only a callee that does so through a global
-    if (visible && reshapeGlobalsReach(cont) && shapeTypeReshapes(callee, cont, 0)) {
+    // Handed nothing that reaches it: only a callee that does so through a global (its body's, when
+    // visible; else its include file's record)
+    if ((visible && reshapeGlobalsReach(cont) && shapeTypeReshapes(callee, cont, 0))
+            || shapeRecordReshapes(callee, cont)) {
         verdict->why = ReshapeGlobal;
         return 1;
     }
@@ -1117,7 +1274,8 @@ static int reshapeDeathChanges(ShapeDeath *death, ReshapeDying *d) {
         return 0;
     if (reshapeDeathReaches(death->self, d->cont, d->owner, d->local))
         return !siVisible(fn) || rcIsVirtualCont(d->cont) || shapeTypeReshapes(fn, d->cont, 1);
-    return siVisible(fn) && reshapeGlobalsReach(d->cont) && shapeTypeReshapes(fn, d->cont, 0);
+    return (siVisible(fn) && reshapeGlobalsReach(d->cont) && shapeTypeReshapes(fn, d->cont, 0))
+        || shapeRecordReshapes(fn, d->cont);
 }
 
 // One piece of code a death runs, asked as a written call of it would be, with the

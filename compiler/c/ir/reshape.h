@@ -77,13 +77,20 @@ enum ReshapeReach {
     ReachVirtual = 4,       // through a virtual reference, which could be anything (not one marked '+ ShapeKeeping': nothing a call through it does reshapes what the caller reaches)
     ReachGaveUp = 8,        // the type graph was too large to follow: taken as reaching
     ReachOwned = 16,        // set beside ReachBorrowed when every reference on the way owns what it points at ('Uni', 'Rc', 'Arc')
-    ReachSharedOwner = 32   // set beside the others when a shared 'mut' owner ('Rc[mut]'), or a writable borrow held within the type asked of, was passed through on the way
+    ReachSharedOwner = 32,  // set beside the others when a shared 'mut' owner ('Rc[mut]'), or a writable borrow held within the type asked of, was passed through on the way
+    ReachClosure = 64       // set beside ReachVirtual when what is reached is an erased closure not marked '+ ShapeKeeping' or '+ Sendable' (row 1207): code a call runs that may write by a shared 'mut' owner it holds
 };
 
 // Can a value of 'type' reach a value of the struct 'cont'? 'writable' asks only
 // of what can be written: a read-only reference (`&`, `&imm`) is followed only to what
 // it holds that can still be written (writable borrows, shared 'mut' owners).
 unsigned reshapeReach(INode *type, INode *cont, int writable);
+
+// Does a value of 'type' hand over code that may write by a shared 'mut' owner it holds, which no
+// call's body names: an erased closure ('&<fn()', 'Box[fn()]') not marked '+ ShapeKeeping' or '+ Sendable' (whose captures hold no shared 'mut' owner), held
+// by reference or by value, or within what is handed over (row 1207, the caller's half of the
+// lifetime rule: a call handed such a closure beside a borrow through a shared 'mut' owner)
+int reshapeHandsClosure(INode *type);
 
 // '*&x' is 'x': what the expression 'e' names once each dereference of a borrow
 // written where it is dereferenced is taken as the place borrowed
@@ -137,6 +144,10 @@ void reshapeNoteGlobal(VarDclNode *var);
 void reshapeGlobalUnderWay(VarDclNode *var);
 void reshapeNoteUnderWay(void);
 int reshapeGlobalsReach(INode *cont);
+// The containers some global reaches that a call could be asked about (a shape-changing struct, an
+// enum, a trait, an owner's type), each once: what an include file records of a function body it
+// leaves out is asked of each (shapeReshapeRecord, '@reshapes'). Valid until the next call
+uint32_t reshapeGlobalConts(INode ***conts);
 int reshapeMutGlobalsReach(INode *cont);
 // The globals noted so far, for a check that must name every type one can reach
 uint32_t reshapeGlobalCount(void);
@@ -230,6 +241,10 @@ typedef struct {
     uint8_t arg[CallNoteArgs];  // CallArgNote bits
     uint8_t calleronly;         // the borrow points only into what a caller lent (loanShapeCallerOnly):
                                 // a unique local lent whole counts only for what is not its own storage
+    uint8_t sharedpath;         // the borrow's own path passes through a shared 'mut' owner (loanThroughSharedOwner,
+                                // row 1205): a closure called as the receiver may write by it, held handle or not
+    uint8_t localview;          // the borrow points only into locals and its path passes through no shared 'mut'
+                                // owner (row 1701): a read-only erased closure handed beside it holds no route to write it
 } CallNotes;
 
 // Could this call reshape a value of the struct 'cont'? 'meth' is the method it

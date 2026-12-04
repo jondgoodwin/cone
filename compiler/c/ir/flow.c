@@ -625,7 +625,7 @@ static void flowMoveSource(INode *node, Nodes **moved, INode *top, MoveParts *pa
 // Does this expression give what a store left in its target: an ordinary
 // assignment, or the block a compound assignment was rewritten as? ':=' gives
 // the value it replaced, which the target no longer holds.
-static int flowGivesStored(INode *node) {
+int flowGivesStored(INode *node) {
     if (node->tag == AssignTag)
         return ((AssignNode *)node)->assignType == NormalAssign;
     return node->tag == BlockTag && (node->flags & FlagOpAssgnBlk);
@@ -3272,6 +3272,26 @@ void flowGateLentCall(FlowState *fstate, FnCallNode *call) {
         return;
     INode **argsp;
     uint32_t cnt;
+    // A borrow beside a closure not marked '+ ShapeKeeping' (a call with more than one argument,
+    // one a borrow and another reaching such a closure) is walked: the closure may reshape
+    // what the borrow points at, and no variable holds the borrow to ask for the walk
+    if (call->args->used > 1) {
+        int borrow = 0, closure = 0;
+        for (nodesFor(call->args, cnt, argsp)) {
+            INode *type = ((IExpNode *)*argsp)->vtype;
+            if (type == NULL)
+                continue;
+            INode *named = flowGateTypeDcl(type);
+            if (named->tag == RefTag || named->tag == ArrayRefTag)
+                borrow = 1;
+            if (!closure && reshapeHandsClosure(named))
+                closure = 1;
+        }
+        if (borrow && closure) {
+            fstate->gate |= FlowGateShape;
+            return;
+        }
+    }
     uint32_t i = 0;
     for (nodesFor(call->args, cnt, argsp))
         flowGateLends(fstate, call, i++, *argsp);
