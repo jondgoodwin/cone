@@ -28,8 +28,13 @@
 // iobuf's maxBytes as it stands then (8 MiB at the default 64 MiB): a program that sets iobuf's limits does so
 // first. One pool, because a pool at its cap slows a stream down where iobuf's own bound fails it: a pool for
 // each stage adds its cap with each stage, and enough of them pass that bound. A stage's window (its n, its
-// budget) is still how far its own stream may run. A pool handed in replaces the default, so that one
-// connection's streams cannot slow another's. 'defaultPool()' is the pool itself, which a source of another
+// budget) is still how far its own stream may run. A pool handed in (ChunkPool.make) replaces the default, so that
+// one connection's streams cannot slow another's, and its cap adds to the default's and to every other such pool's:
+// a program that hands in a pool for each of many connections keeps the process within iobuf's bound only if the
+// caps add up to less. A SHARE of the default ('ChunkPool.shareOf(defaultPool(), cap)') is isolation inside the
+// bound: what it lends counts against its own cap and the default's together, so a connection's streams cannot
+// take more than their cap, and all the shares together cannot pass the default's cap and the floors. At either
+// cap a stream slows; a link holding nothing is lent one buffer past both. 'defaultPool()' is the pool itself, which a source of another
 // package's draws from too (archivestage's: 'ChunkWindow.make(window, defaultPool())');
 // 'ChunkWindow.own' still makes a pool of its own, for a program that wants one.
 //
@@ -53,6 +58,7 @@ pub struct PoolState is Sendable, Move {
   count: Atomic[u64];         // lends, ever
   refusals: Atomic[u64];      // takes refused for the cap
   floors: Atomic[u64];        // takes allowed past the cap
+  up: Option[ChunkPool];      // the pool this one is a share of: what it lends counts there too
 }
 
 let defaultAt: Atomic[usize];     // the default pool, once made: a ChunkPool in a cell never freed
@@ -90,7 +96,17 @@ pub struct ChunkPool {
   // A pool that lends at most 'cap' bytes at once
   pub fn make(cap: usize) ChunkPool {
     ChunkPool(Arc[imm, PoolState](PoolState(cap: cap, out: Atomic[usize].of(0usize), top: Atomic[usize].of(0usize),
-      count: Atomic[u64].of(0u64), refusals: Atomic[u64].of(0u64), floors: Atomic[u64].of(0u64))))
+      count: Atomic[u64].of(0u64), refusals: Atomic[u64].of(0u64), floors: Atomic[u64].of(0u64), up: None[ChunkPool])))
+  }
+
+  // A share of 'parent' (working name): a pool that lends at most 'cap' bytes at once, and whose lends count
+  // against the parent's cap as well, so that what all the shares of a parent lend together stays within the
+  // parent's cap and floors. A connection's or a server's own pool, isolation inside a bound:
+  // 'ChunkPool.shareOf(defaultPool(), cap)'. Its 'lent' and 'peak' are its own; the parent's count all its shares'
+  pub fn shareOf(parent: ChunkPool, cap: usize) ChunkPool {
+    ChunkPool(Arc[imm, PoolState](PoolState(cap: cap, out: Atomic[usize].of(0usize), top: Atomic[usize].of(0usize),
+      count: Atomic[u64].of(0u64), refusals: Atomic[u64].of(0u64), floors: Atomic[u64].of(0u64),
+      up: Some[ChunkPool](parent))))
   }
 
   pub fn cap(self: &) usize { s.cap }
@@ -101,8 +117,27 @@ pub struct ChunkPool {
   pub fn lends(self: &) u64 { s.count.load() }
 
   // Lend 'bytes' if that stays within the cap, or if 'last' (the link has nothing
-  // in flight, see above). True when lent; the caller owes a 'release' of as many
+  // in flight, see above). True when lent; the caller owes a 'release' of as many.
+  // A share lends only what its parent lends too, the floor applying to both
   fn reserve(self: &, bytes: usize, last: bool) bool {
+    if !self.reserveHere(bytes, last) { return false; }
+    #if #defined("MUT_NO_SHARE_UP") { return true; } #else {}
+    match &s.up {
+      case let &Some(parent) {
+        if !parent.reserve(bytes, last) {
+          // the parent's refusal is the cap's: the lend here is undone (a link holding nothing is never refused)
+          s.out.sub(bytes);
+          s.count.sub(1u64);
+          s.refusals.add(1u64);
+          return false;
+        }
+      }
+      case is None {}
+    }
+    true
+  }
+
+  fn reserveHere(self: &, bytes: usize, last: bool) bool {
     var cur = s.out.load();
     var ok = false;
     var go = true;
@@ -130,5 +165,10 @@ pub struct ChunkPool {
   // 'bytes' come home
   fn release(self: &, bytes: usize) {
     s.out.sub(bytes);
+    #if #defined("MUT_NO_SHARE_UP") { return; } #else {}
+    match &s.up {
+      case let &Some(parent) { parent.release(bytes); }
+      case is None {}
+    }
   }
 }

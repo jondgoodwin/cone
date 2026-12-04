@@ -1,0 +1,142 @@
+// A stream whose buffer iobuf refuses fails, and the program goes on (piecegen.cone, THE POOL CAP). iobuf's bound is
+// lowered to 8 MiB first (refusals from 6 MiB of buffers held), and 100 deflate chains of two links, 8 ahead, each with
+// a pool of 256 MiB handed in that lets all of it through, ask for some 100 MiB. The pool's cap does not hold them,
+// iobuf's bound does:
+//
+//   A. every walker comes to an end, some of them with an Err and some whole; at least one chain failed with an
+//      out-of-memory Err, and none panicked the program
+//   B. one more chain, run alone once the others are done, ends whole: what the failed chains held came home
+//
+// Mutant, run as 'congo test piecegenoom --no-cache -D MUT_PLAIN_ALLOC': a stage's output buffer is a plain
+// 'IoBuf(n)' again, which panics at iobuf's bound where tryMake refuses: A panics
+
+mod piecegenoom;
+
+import testing use *;
+import stdio use *;
+import collections use *;
+import iobuf use IoBuf;
+import sync use Arc;
+import time use Duration;
+import actors;
+import aio;
+import deflate;
+import stages use *;
+
+const chains = 100usize;
+const pieces = 20u64;
+
+// 'count' pieces of pseudo-random bytes, which deflate cannot shrink; the buffers are tryMake's, as a peer's would be
+async fn noise(seed: u64, count: u64) yields fn(back: Option[IoBuf]) PieceItem {
+  var pattern = List[u8].withCapacity(linkBytes);
+  var s = seed;
+  while pattern.len() < linkBytes {
+    s = s * 6364136223846793005u64 + 1442695040888963407u64;
+    pattern.push(u8.from((s >> 33u64) & 255u64));
+  }
+  var i = 0u64;
+  while i < count {
+    var b = IoBuf();
+    var given = None[IoBuf];
+    given <-> back;
+    match given {
+      case var Some(x) { x.clear(); b = x; }
+      case is None {}
+    }
+    if b.capacity() < linkBytes {
+      match IoBuf.tryMake(linkBytes) {
+        case var Some(m) { b = m; }
+        case is None { yield Err[IoBuf, AnyError](AnyError.msg("test: out of memory in the source")); return; }
+      }
+    }
+    _ = b.append(pattern.view());
+    yield Ok[IoBuf, AnyError](b);
+    i = i + 1u64;
+  }
+}
+
+struct Tally is Sendable {
+  pub done: Atomic[u64];        // chains that ended whole
+  pub failed: Atomic[u64];      // chains that ended with an Err
+  pub memory: Atomic[u64];      // of those, the ones whose Err says out of memory
+}
+
+actor Walker {
+  pub async fn walk(self, var body: PieceGen, tally: Arc[imm, Tally], over: Arc[imm, Atomic[u64]]) {
+    var back = None[IoBuf];
+    var more = true;
+    var ok = true;
+    while more {
+      var give = None[IoBuf];
+      give <-> back;
+      let step = await body.next(give);
+      match step {
+        case var Some(item) {
+          match item {
+            case var Ok(piece) {
+              _ = await aio.sleep(Duration.fromMillis(10i64));
+              back = Some[IoBuf](piece);
+            }
+            case let Err(e) {
+              var text = String();
+              {
+                var w = text.textOut();
+                e.report(&uni w);
+              }
+              if text.view().contains("out of memory") { tally.memory.add(1u64); }
+              ok = false;
+              more = false;
+            }
+          }
+        }
+        case is None { more = false; }
+      }
+    }
+    if ok { tally.done.add(1u64); } else { tally.failed.add(1u64); }
+    over.add(1u64);
+  }
+}
+
+fn tallied() Arc[imm, Tally] {
+  Arc[imm, Tally](Tally(done: Atomic[u64].of(0u64), failed: Atomic[u64].of(0u64), memory: Atomic[u64].of(0u64)))
+}
+
+fn run(count: usize, tally: &Arc[imm, Tally]) {
+  let over = Arc[imm, Atomic[u64]](Atomic[u64].of(0u64));
+  var i = 0usize;
+  while i < count {
+    let pool = ChunkPool.make(268435456usize);
+    let source = ahead(Uni(noise(u64.from(i) + 1u64, pieces)), 8usize, Some[ChunkPool](pool.clone()));
+    let body = transformed(source, deflate.Deflater.make(deflate.Format.Gzip, 1i32), 8usize, Some[ChunkPool](pool.clone()));
+    let w = Walker();
+    w.walk(body, *tally, over);
+    i = i + 1usize;
+  }
+  expect(actors.waitUntilIdleFor(Duration.fromMillis(180000i64)), "every chain came to rest");
+  expectUInt(over.load(), u64.from(count), "every walker finished");
+}
+
+fn main() i32 {
+  initAll();
+  iobuf.setLimits(8388608usize, 0usize);
+
+  // A. more than iobuf will give
+  {
+    let tally = tallied();
+    run(chains, &tally);
+    expectUInt(tally.done.load() + tally.failed.load(), u64.from(chains), "A: every chain ended, whole or with an Err");
+    expect(tally.failed.load() > 0u64, "A: some chain was refused");
+    expect(tally.memory.load() > 0u64, "A: and said it ran out of memory");
+  }
+
+  // B. what the failed chains held is home
+  {
+    let tally = tallied();
+    run(1usize, &tally);
+    expectUInt(tally.done.load(), 1u64, "B: a chain run alone afterwards ends whole");
+  }
+
+  finalAll();
+  expectUInt(iobuf.stats().lent, 0u64, "every buffer is back in its pool");
+  done()
+}

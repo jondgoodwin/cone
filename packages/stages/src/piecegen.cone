@@ -46,8 +46,11 @@
 //
 // THE POOL CAP. Each piece asked for takes a place in a ChunkPool before it is asked, and gives it up when
 // the walker steps past the piece. So a stage runs at most n ahead; fewer while the default pool (chunkpool.cone),
-// which every stage made without a pool shares, is busy; a pool handed in replaces the default. The first piece
-// asked for when a stage has none is always lent, so a full pool slows a pipeline and never stops it.
+// which every stage made without a pool shares, is busy; a pool handed in replaces the default (a share of it,
+// ChunkPool.shareOf, counts against both). The first piece asked for when a stage has none is always lent, so a full
+// pool slows a pipeline and never stops it. The piece's buffer is made by the stage's step, which cannot wait, so
+// its place is the one taken here; where iobuf refuses the buffer all the same (the process's bound), the stream
+// ends with an Err saying it ran out of memory, and the program goes on.
 //
 // THE END, FAILURE AND EARLY STOP. A failure is yielded as an Err and nothing follows it. A walker that drops
 // the stream (or dies) lets go of the futures it held and cancels the cancel group its requests were sent in:
@@ -110,6 +113,11 @@ pub fn cutError() Option[AnyError] {
     case let Some(why) { Some[AnyError](cutFailure(why)) }
     case is None { None[AnyError] }
   }
+}
+
+// The error of a stream whose buffer iobuf refused
+fn outOfMemory() AnyError {
+  AnyError.msg("stages: out of memory: the buffer pool refused a buffer for this stream")
 }
 
 // The error of a cut for the group here, which is known to be cancelled
@@ -382,16 +390,28 @@ async fn walkTransform[T: Transform](var input: PieceGen, var t: T) yields fn(ba
     var x = None[IoBuf];
     x <-> spare;
     var out = IoBuf();
+    var have = false;
     match x {
       case var Some(b) {
         if b.capacity() == capacityFor(linkBytes) {
           b.clear();
           out = b;
-        } else {
-          out = IoBuf(linkBytes);
+          have = true;
         }
       }
-      case is None { out = IoBuf(linkBytes); }
+      case is None {}
+    }
+    if !have {
+      // the piece's place in the pool was taken when it was asked for (walkAhead's Lease): this is its buffer,
+      // and where iobuf refuses it the stream fails, never the program
+      #if #defined("MUT_PLAIN_ALLOC") {
+        out = IoBuf(linkBytes);
+      } #else {
+        match IoBuf.tryMake(linkBytes) {
+          case var Some(m) { out = m; }
+          case is None { yield Err[IoBuf, AnyError](outOfMemory()); return; }
+        }
+      }
     }
     st = t.pull(&mut out);
     if out.isEmpty() {
