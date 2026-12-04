@@ -119,6 +119,12 @@ static int rcIsVirtualCont(INode *type) {
     return type && type->tag == StructTag && (type->flags & TraitType) && !reshapeIsSum(type);
 }
 
+// The trait of an erased closure ('fn()', 'fn(x: i32) i32'): the one a value's closure is called through
+static int rcIsClosureTrait(INode *type) {
+    INode *t = itypeGetTypeDcl(type);
+    return t && t->tag == StructTag && (t->flags & TraitType) && ((StructNode *)t)->callsig != NULL;
+}
+
 // Asked about an owner: does a reference or pointer point at the collection itself, or at an
 // array of it? Such a reference may point at the very value the borrow is into, whatever struct
 // holds it. A reference to a struct that holds one as a field does not, unless that struct is the
@@ -204,6 +210,12 @@ static void rcWalk(INode *type, int ind) {
             // of a '&mut' parameter), which still reaches a writable path
             if (type->tag != VirtRefTag)
                 rcWalk(ref->vtexp, 1 | 2 | (ind & (8 | 16 | 32)) | (type != rcRoot ? 32 : 0) | (perm == (INode *)immPerm ? 16 : 0));
+            // A read-only reference to an erased closure not marked '+ ShapeKeeping' runs code that
+            // is not known, which may hold an 'Rc[mut]' and write through it, whatever the
+            // read-only way to it (row 1066): reached as past a shared 'mut' owner. Another trait's
+            // read-only reference stays unasked (Error.report's 'self.toText' must compile)
+            else if (!(ref->marks & RefMarkShapeKeeping) && rcIsClosureTrait(ref->vtexp))
+                rcFound(ReachVirtual | ReachBorrowed, ind | 8);
             return;
         }
         if (type->tag == VirtRefTag) {
@@ -1119,6 +1131,14 @@ static int reshapeCallBody(FnCallNode *call, FnDclNode *meth, int recvunique, IN
         // asked of the virtual reference it was made through, which may reach any container
         if (k == 0 && (call->flags & FlagVDisp) && at->tag == VirtRefTag && wt->tag == RefTag
                 && (permGetFlags(((RefNode *)wt)->perm) & MayWrite))
+            wt = at;
+        // A closure called directly, whatever its 'self' (the call's receiver, read-only too): it may
+        // hold an 'Rc[mut]' and write through it, so it reaches a borrow whose own path passes through a
+        // shared 'mut' owner (row 1205; rule (a) of rcWalk, for a closure value called here and not
+        // reached through a callee's parameter). Not asked of a borrow reached by no shared owner
+        // ('visit(xs: &List, f: &<fn(x: &T))' iterating a plain list), nor one marked '+ ShapeKeeping'
+        else if (k == 0 && (call->flags & FlagVDisp) && at->tag == VirtRefTag && notes && notes->sharedpath
+                && !(((RefNode *)at)->marks & RefMarkShapeKeeping) && rcIsClosureTrait(((RefNode *)at)->vtexp))
             wt = at;
         // A borrow of a field of the container itself, lent for the callee to write through its
         // parameter ('put(&mut r.items, ..)' while a borrow into 'r' is held): the callee reaches the

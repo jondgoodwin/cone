@@ -234,6 +234,8 @@ typedef struct {
     uint8_t arg[CallNoteArgs];  // CallArgNote bits
     uint8_t calleronly;         // the borrow points only into what a caller lent (loanShapeCallerOnly):
                                 // a unique local lent whole counts only for what is not its own storage
+    uint8_t sharedpath;         // the borrow's own path passes through a shared 'mut' owner (loanThroughSharedOwner,
+                                // row 1205): a closure called as the receiver may write by it, held handle or not
 } CallNotes;
 
 // Could this call reshape a value of the struct 'cont'? 'meth' is the method it

@@ -1,0 +1,54 @@
+// A call that runs an erased closure while a view into a list is live (row 1066). An 'Engine' owns a
+// 'Uni[imm, Twin]', a closure that captured an 'Rc[mut, Voice]'. 'speak' takes a view of the voice's
+// list and calls 'e.say(s)', whose body calls the closure; the closure replaces the voice's list,
+// freeing what the view points at, and the view is read after the call. Nothing in the types handed
+// to 'say' names a 'Voice': the erased closure alone could hold the 'Rc', so a call that runs an
+// unmarked closure may reach any shared 'mut' owner. Refused at the call, once where the voice is
+// lent by a parameter, once where the view is taken in 'main' from a local 'Rc'.
+// (collection_closure_holds_owner_success holds what is accepted: a closure marked '+ ShapeKeeping'
+// and a view of a plain local that the closure cannot reach.)
+
+mod collection_flow_closure_holds_owner;
+
+import stdio use *;
+import collections use *;
+
+struct Voice {
+  pub pack: List[f32];
+  pub fn style(self: &) &Array[f32] { self.pack.view() }
+}
+
+alias Twin = fn();
+
+struct Engine {
+  pub work: List[i32];
+  pub twin: Uni[imm, Twin];
+  pub fn say(self: &mut, style: &Array[f32]) { self.work.push(i32.from(style[0usize])); self.twin(); }
+}
+
+fn speak(e: &mut Engine, v: &Voice) {
+  let s = v.style();
+  e.say(s);   //~ ErrorShapeReshape
+  print <- i32.from(s[0usize]), "\n";
+}
+
+fn fresh(x: f32) List[f32] {
+  var l = List[f32]();
+  var i = 0;
+  while i < 64 { l.push(x); i = i + 1; }
+  l
+}
+
+fn main() {
+  let rv = Rc[mut, Voice](Voice(fresh(7f32)));
+  let held = rv;
+  var e = Engine(List[i32](), Uni[imm, Twin](fn() [held] {
+    var h = held;
+    h.pack = fresh(9f32);
+  }));
+  speak(&mut e, &*rv);
+  let v = &*rv;
+  let s = v.style();
+  e.say(s);   //~ ErrorShapeReshape
+  print <- i32.from(s[0usize]), "\n";
+}

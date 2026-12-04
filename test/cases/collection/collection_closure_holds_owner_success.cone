@@ -1,0 +1,64 @@
+// What is accepted beside collection_flow_closure_holds_owner (row 1066): a call that runs an erased
+// closure while a view is live is fine when the closure's type says it keeps the shape of what the
+// caller has borrowed ('+ ShapeKeeping', as gpuwork's 'Kernel.twin'), and when the view is of a
+// plain local list that no closure can hold ('Rc' captured or not).
+// Expected output: 7 5 7 (marked engine: the closure reads the voice, prints 5, then the view
+// prints 7), then 5 7 (unmarked engine on a plain local's view).
+
+mod collection_closure_holds_owner_success;
+
+import stdio use *;
+import collections use *;
+
+struct Voice {
+  pub pack: List[f32];
+  pub fn style(self: &) &Array[f32] { self.pack.view() }
+}
+
+alias Twin = fn();
+
+// the closure is marked: a call through it keeps the shape of what the caller borrowed
+struct Marked {
+  pub work: List[i32];
+  pub twin: Uni[imm, Twin + ShapeKeeping];
+  pub fn say(self: &mut, style: &Array[f32]) { self.work.push(i32.from(style[0usize])); self.twin(); }
+}
+
+// the closure is not marked, and holds nothing
+struct Plain {
+  pub work: List[i32];
+  pub twin: Uni[imm, Twin];
+  pub fn say(self: &mut, style: &Array[f32]) { self.work.push(i32.from(style[0usize])); self.twin(); }
+}
+
+fn speak(e: &mut Marked, v: &Voice) {
+  let s = v.style();
+  e.say(s);
+  print <- i32.from(s[0usize]), "\n";
+}
+
+fn fresh(x: f32) List[f32] {
+  var l = List[f32]();
+  var i = 0;
+  while i < 64 { l.push(x); i = i + 1; }
+  l
+}
+
+fn main() {
+  let rv = Rc[mut, Voice](Voice(fresh(7f32)));
+  let held = rv;
+  var m = Marked(List[i32](), Uni[imm, Twin + ShapeKeeping](fn() [held] {
+    print <- i32.from(held.pack[0usize]), "\n";
+    var other = fresh(5f32);
+    print <- i32.from(other[0usize]), "\n";
+  }));
+  speak(&mut m, &*rv);
+  var p = Plain(List[i32](), Uni[imm, Twin](fn() {
+    var other = fresh(5f32);
+    print <- i32.from(other[0usize]), "\n";
+  }));
+  var vv = Voice(fresh(7f32));
+  let s = vv.style();
+  p.say(s);
+  print <- i32.from(s[0usize]), "\n";
+}
