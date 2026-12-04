@@ -511,9 +511,11 @@ static int iexpCoerceShape(INode **from, INode *totype) {
     case EqMatch:
         // A '&mut' or '&uni' read out of a place reached through a '&' is a '&',
         // not handed on as the '&mut' it was declared (a held reference's
-        // viewpoint adaptation, borrowOwnerLendRefused)
+        // viewpoint adaptation, borrowOwnerLendRefused). A '&mut' is shared and
+        // copyable, so it is copied out as 'let q = *r' does: only '&uni' is refused.
         if ((totypedcl->tag == RefTag || totypedcl->tag == ArrayRefTag || totypedcl->tag == VirtRefTag)
-            && itypeGetTypeDcl(((RefNode*)totypedcl)->region) == (INode*)borrowRef)
+            && itypeGetTypeDcl(((RefNode*)totypedcl)->region) == (INode*)borrowRef
+            && itypeGetTypeDcl(((RefNode*)totypedcl)->perm) != (INode*)mutPerm)
             borrowOwnerLendRefused(*from, ((RefNode*)totypedcl)->perm);
         // A '&uni' wanted as a borrowed reference, a '&uni' too, is borrowed
         // from (a fresh, shorter loan), not handed over
