@@ -1,0 +1,68 @@
+// A trait object the argument alone owns ('Uni[Counter]', row 1186): the narrowing that lets a
+// callee downcast it without the walked function's signature showing the type holds only for what lies
+// in the object's own storage, which the argument's loan covers. What the concrete type holds past a
+// shared owner ('Wrap' owns a 'Holder' whose 'Rc' another handle may free) is still refused, wherever
+// the downcast sits: a view past the 'Rc' returned, or stored through a '&mut' parameter, and a call that
+// frees through the 'Rc' while a view held by the caller is still to be used. Each of these was checked
+// by hand with AddressSanitizer on the probes this reduces (lane 1664): none read freed storage once
+// refused, and none was accepted by the fix.
+
+mod collection_flow_downcast_leaves_uni;
+
+import stdio use *;
+import collections use *;
+
+trait Counter { pub fn count(self: &) i32; }
+
+struct Holder {
+  pub rc: Rc[mut, List[i32]];
+  pub n: i32;
+}
+
+struct Wrap {
+  pub inner: Holder;
+  pub fn count(self: &) i32 { return 1i32; }
+}
+
+struct Own { pub obj: Uni[Counter]; }
+
+struct Got { pub got: Option[&Holder]; }
+
+fn narrow(u: &mut Own, g: &mut Got) {
+  if let Wrap(w) = u.obj { g.got = Some[&Holder](&w.inner); }
+}
+
+// the view past the 'Rc', stored through a 'Got' the function built, returned
+fn get(h: &mut Own, zero: &i32) &i32 {
+  var g = Got(None);
+  narrow(h, &mut g);
+  if let Some(c) = g.got { return &(*c.rc)[0usize]; }       //~ ErrorEscape "past a shared owner"
+  return zero;
+}
+
+// the view past the 'Rc' stored through a '&mut' parameter
+fn peek(u: &Own, out: &mut &i32) {
+  if let Wrap(w) = u.obj { *out = &(*w.inner.rc)[0usize]; }  //~ ErrorEscape "past a shared owner"
+}
+
+// a callee frees through the 'Rc' the view was taken past
+fn wipe(u: &mut Own) {
+  if let Wrap(w) = u.obj { *w.inner.rc = List[i32](); }
+}
+
+fn used(h: &mut Own, o2: Rc[mut, List[i32]]) {
+  let v = &(*o2)[0usize];
+  wipe(h);                                                   //~ ErrorShapeReshape "could change the shape"
+  printInt(i64.from(*v));
+}
+
+fn main() {
+  var l = List[i32]();
+  l.push(7i32);
+  let o = Rc[mut, List[i32]](l);
+  let o2 = o;
+  var r = Own(Uni[Wrap](Wrap(Holder(o, 3i32))));
+  let zero = 0i32;
+  print <- *get(&mut r, &zero), "\n";
+  used(&mut r, o2);
+}

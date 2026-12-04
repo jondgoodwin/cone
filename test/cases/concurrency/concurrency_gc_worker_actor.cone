@@ -1,0 +1,45 @@
+// A 'Gc' made while an actor runs lives on the heap of the worker thread it runs on, which
+// every actor that runs on that worker shares (row 993): a later turn of another actor
+// collects it, finalizes it, or reads what it holds on whatever worker it is then on. The
+// compiler's ErrorGcStopgap refuses a 'Gc' written in an actor, but not one a plain helper
+// the actor calls makes. So the collector refuses it at run time: the first 'Gc' made on an
+// actors worker panics, naming ActorGc.
+//
+// The helper below makes a 'Gc' value and drops it, returning a number: nothing in the
+// behaviour's own text makes or holds one, so 1389 passes it (a helper that returned the
+// 'Gc' would be refused in the behaviour). The behaviour calls it, and the allocation
+// panics there, at the helper's line. The test's .err file holds the panic's text. (Before
+// the guard it ran, on the worker's heap that every actor there shares: the unsafe shapes
+// are such a value made holding an actor's reference, or an actor's value holding it.)
+
+mod concurrency_gc_worker_actor;
+
+import stdio use *;
+import actors;
+import collector;
+
+struct Node { pub n: u64; }
+alias Leaf = Gc[mut, Node];
+
+// Plain: nothing in it names an actor
+fn weigh(n: u64) u64 {
+  let leaf = Leaf(Node(n));
+  leaf.n + 1u64
+}
+
+actor Maker {
+  pub async fn go(self) {
+    let w = weigh(7u64);
+    printStr("never printed\n");
+  }
+}
+
+fn main() {
+  initAll();
+  {
+    let m = Maker();
+    m.go();
+    actors.waitQuiet();
+  }
+  finalAll();
+}

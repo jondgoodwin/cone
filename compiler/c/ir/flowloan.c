@@ -2684,6 +2684,47 @@ int loanArgsTwice(PathSet *a, int aholds, int abeyond, PathSet *b, int bbeyond, 
     return 1;
 }
 
+// The near loan in 'set' whose path passes through a shared 'mut' owner (0 if none): the view an
+// argument lends that a closure handed beside it may invalidate (row 1207)
+uint32_t loanSharedView(PathSet *set) {
+    for (uint32_t i = 0; set && i < set->cnt; ++i) {
+        if (set->ids[i] & LoanFar)
+            continue;
+        uint32_t id = loanOf(set->ids[i]);
+        if (loanThroughSharedOwner(id))
+            return id;
+    }
+    return 0;
+}
+
+// The caller's half of the lifetime rule (row 1207): this call is handed a borrow through a shared
+// 'mut' owner (argument 'vnum') and an erased closure not marked '+ ShapeKeeping' (argument 'cnum';
+// 0 is the receiver), which may hold the owner and store over what the borrow is into while the
+// callee holds the borrow. The callee sees only an ordinary borrow and a closure it calls; the
+// caller sees both
+void loanClosureArgReport(INode *node, uint32_t loan, uint32_t vnum, uint32_t cnum) {
+    if (!loanReportOnce(node))
+        return;
+    Loan *l = &loans[loan];
+    char srcname[128];
+    char where[160];
+    char first[24];
+    char second[24];
+    loanSourceName(&l->place, srcname, sizeof(srcname));
+    loanWhere(l, where, sizeof(where));
+    if (vnum)
+        snprintf(first, sizeof(first), "Argument %u", vnum);
+    else
+        snprintf(first, sizeof(first), "The receiver");
+    if (cnum)
+        snprintf(second, sizeof(second), "argument %u", cnum);
+    else
+        snprintf(second, sizeof(second), "the receiver");
+    errorMsgNode(node, ErrorShapeReshape,
+        "%s of this call is a borrow of '%s' (made %s) that passes through a shared 'mut' owner, and %s is a closure not marked '+ ShapeKeeping', which may hold that owner and store over the value the borrow is into while the callee still holds the borrow. Mark the closure's type '+ ShapeKeeping' if it keeps the borrow valid, copy what the callee needs out of the owner before the call, or hand the call one of them.",
+        first, srcname, where, second);
+}
+
 void loanSeamFlight(INode *seam) {
     for (uint32_t f = 0; f < nflights; ++f) {
         PathSet *set = flights[f].loans;

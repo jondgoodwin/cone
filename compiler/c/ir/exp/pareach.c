@@ -470,14 +470,41 @@ static int parCheckWrites(INode *node, void *ctxp) {
 // name the place the items are lent from -- or a place inside it, or one it is
 // inside -- the variable and the fields named from it.
 
-#define ParPathMax 8
+// The fields of a path have no limit: the first ParPathInline are held in the path itself
+// and any more in a block grown with memAllocBlk (a path is copied by value, so it never
+// points into itself). A limit here dropped the fields nearest the variable, and a longer
+// place then overlapped nothing: the walk refused less, never more.
+#define ParPathInline 8
 
 typedef struct {
     VarDclNode *root;
-    Name *fields[ParPathMax];
+    Name *inl[ParPathInline];
+    Name **more;        // The fields from ParPathInline on (a block of 'max')
+    uint32_t max;
     uint32_t nfields;
     int closed;         // An element was picked (an index): what is named after it is that element's
 } ParPath;
+
+static Name *parPathField(ParPath *path, uint32_t i) {
+    return i < ParPathInline ? path->inl[i] : path->more[i - ParPathInline];
+}
+
+static void parPathSetField(ParPath *path, uint32_t i, Name *name) {
+    if (i < ParPathInline) {
+        path->inl[i] = name;
+        return;
+    }
+    i -= ParPathInline;
+    if (i >= path->max) {
+        uint32_t newmax = path->max ? path->max * 2 : 16;
+        Name **grown = (Name **)memAllocBlk(newmax * sizeof(Name *));
+        if (path->max)
+            memcpy(grown, path->more, path->max * sizeof(Name *));
+        path->more = grown;
+        path->max = newmax;
+    }
+    path->more[i] = name;
+}
 
 // The place a node names, from the variable at its root: fields named after it,
 // through references, borrows and a method's receiver. 0 where it names none
@@ -491,9 +518,9 @@ static int parPathOf(INode *node, ParPath *path) {
             path->root = (VarDclNode*)dcl;
             // (the fields were met outermost first: put them in order)
             for (uint32_t i = 0; i < path->nfields / 2; ++i) {
-                Name *swap = path->fields[i];
-                path->fields[i] = path->fields[path->nfields - 1 - i];
-                path->fields[path->nfields - 1 - i] = swap;
+                Name *swap = parPathField(path, i);
+                parPathSetField(path, i, parPathField(path, path->nfields - 1 - i));
+                parPathSetField(path, path->nfields - 1 - i, swap);
             }
             return 1;
         }
@@ -501,8 +528,8 @@ static int parPathOf(INode *node, ParPath *path) {
         case FldAccessTag: {
             INode *field = ((FnCallNode*)node)->methfld;
             // A field after an index names an element's, which the index picked
-            if (field != NULL && isNameUseNode(field) && path->nfields < ParPathMax)
-                path->fields[path->nfields++] = ((NameUseNode*)field)->namesym;
+            if (field != NULL && isNameUseNode(field))
+                parPathSetField(path, path->nfields++, ((NameUseNode*)field)->namesym);
             else
                 path->closed = 1;
             node = ((FnCallNode*)node)->objfn;
@@ -547,21 +574,43 @@ static int parPathsOverlap(ParPath *a, ParPath *b) {
         return 0;
     uint32_t n = a->nfields < b->nfields ? a->nfields : b->nfields;
     for (uint32_t i = 0; i < n; ++i) {
-        if (a->fields[i] != b->fields[i])
+        if (parPathField(a, i) != parPathField(b, i))
             return 0;
     }
     return 1;
 }
 
-#define ParLentMax 8
-
+// (no limit on the sources: the three arrays grow together, with memAllocBlk)
 typedef struct {
-    ParPath lent[ParLentMax];   // The places the items are lent from: those of each source of a zip
-    uint8_t writable[ParLentMax]; // The source it is for lends its items '&mut'
-    INode *place[ParLentMax];   // The place as written, to judge what it is reached through
+    ParPath *lent;              // The places the items are lent from: those of each source of a zip
+    uint8_t *writable;          // The source it is for lends its items '&mut'
+    INode **place;              // The place as written, to judge what it is reached through
     uint32_t nlent;
+    uint32_t maxlent;
     ParSet reported;
 } ParAlias;
+
+static void parAliasAdd(ParAlias *alias, ParPath *path, int writable, INode *place) {
+    if (alias->nlent == alias->maxlent) {
+        uint32_t newmax = alias->maxlent ? alias->maxlent * 2 : 8;
+        ParPath *lent = (ParPath *)memAllocBlk(newmax * sizeof(ParPath));
+        uint8_t *wr = (uint8_t *)memAllocBlk(newmax * sizeof(uint8_t));
+        INode **pl = (INode **)memAllocBlk(newmax * sizeof(INode *));
+        if (alias->nlent) {
+            memcpy(lent, alias->lent, alias->nlent * sizeof(ParPath));
+            memcpy(wr, alias->writable, alias->nlent * sizeof(uint8_t));
+            memcpy(pl, alias->place, alias->nlent * sizeof(INode *));
+        }
+        alias->lent = lent;
+        alias->writable = wr;
+        alias->place = pl;
+        alias->maxlent = newmax;
+    }
+    alias->lent[alias->nlent] = *path;
+    alias->writable[alias->nlent] = (uint8_t)writable;
+    alias->place[alias->nlent] = place;
+    ++alias->nlent;
+}
 
 static void parWrittenElems(INode *type, ParSet *elems);
 
@@ -779,11 +828,8 @@ static void parLentPaths(INode *node, ParAlias *alias, int lends) {
     }
     ParPath path;
     INode *placenode = node;
-    if (parPathOf(node, &path) && alias->nlent < ParLentMax) {
-        alias->writable[alias->nlent] = own || lends;
-        alias->place[alias->nlent] = placenode;
-        alias->lent[alias->nlent++] = path;
-    }
+    if (parPathOf(node, &path))
+        parAliasAdd(alias, &path, own || lends, placenode);
 }
 
 // Walk the arguments of the indexes a place goes through: they are uses too
@@ -1575,7 +1621,9 @@ static int parReachesWritten(INode *type, int behind, int elemlike, ParAliasOute
         return 0;
     }
     case StructTag: {
-        if (!itypeSeenAdd(seen, type))
+        // (a type reached inline is walked again when it is reached behind a reference: what
+        // it reaches is judged differently there, so each case has a set of its own)
+        if (!itypeSeenAdd(&seen[behind ? 1 : 0], type))
             return 0;
         StructNode *strnode = (StructNode *)type;
         INode **nodesp;
@@ -1606,10 +1654,12 @@ static int parReachesWritten(INode *type, int behind, int elemlike, ParAliasOute
 
 // parReachesWritten's walk of all of one type
 static int parTypeReachesWritten(INode *type, int behind, ParAliasOuter *ctx) {
-    ItypeSeen seen;
-    itypeSeenInit(&seen);
-    int reaches = parReachesWritten(type, behind, 0, ctx, &seen);
-    itypeSeenFree(&seen);
+    ItypeSeen seen[2];     // [0] the types reached inline, [1] those reached behind a reference
+    itypeSeenInit(&seen[0]);
+    itypeSeenInit(&seen[1]);
+    int reaches = parReachesWritten(type, behind, 0, ctx, seen);
+    itypeSeenFree(&seen[0]);
+    itypeSeenFree(&seen[1]);
     return reaches;
 }
 
@@ -1783,10 +1833,13 @@ static int parCheckOuterAlias(INode *node, void *ctxp) {
 
 // ---- A Gc in an actor or in a parallel each: refused ---------------------------
 //
-// The collector package's keeps its heap in process globals, without locks, and
-// a 'Gc' held in an actor's state is on no stack between messages, so a traced
-// reference made, held or copied by an actor, or by the passes of a parallel
-// each, corrupts it. They are refused. What counts is what itypeHoldsCollected does (a reference into
+// The collector package's keeps its heap and its chain of roots per thread, and an
+// actors worker thread is shared by every actor that runs on it, so a 'Gc' made
+// during one actor's turn is collected and finalized during others' (and one held in an
+// actor's state is on no stack between messages): a traced reference made, held
+// or copied by an actor, or by the passes of a parallel each, is refused. This is
+// the early, compile-time catch; the collector panics at run time when a 'Gc' is
+// made on an actors worker at all (row 993), which reaches what a call hides. What counts is what itypeHoldsCollected does (a reference into
 // a traced region that is not actor-local, or a tuple, array, struct or enum
 // holding one inline; not what a borrow or a raw pointer reaches): a reference
 // into an actor-local region (the actors package's ActorGc) is the actor's
@@ -1804,7 +1857,7 @@ static void gcRefuse(INode *node, INode *type, const char *what, const char *whe
     char typename[256] = "";
     itypeSpellCat(typename, sizeof(typename), type, 0);
     errorMsgNode(node, ErrorGcStopgap,
-        "A traced reference (a Gc, for example) cannot be used inside an actor or a parallel each: this %s a %s, which a collector traces, inside %s. That collector's one chain of roots and its heap are process globals, not safe on the threads an actor or a parallel each runs on. Use Gc only in code that runs on a single thread; in an actor, allocate with 'new self[T](...)' and hold an ActorGc (the actors package's), which the actor collects between its messages.",
+        "A traced reference (a Gc, for example) cannot be used inside an actor or a parallel each: this %s a %s, which a collector traces, inside %s. A Gc belongs to the thread that made it, and an actor or a parallel each runs on workers that every other actor shares, so a Gc made there would be collected and finalized during other actors' turns, on whatever worker. Use Gc only in code that runs on a plain thread; in an actor, allocate with 'new self[T](...)' and hold an ActorGc (the actors package's), which the actor collects between its messages.",
         what, typename, where);
 }
 
@@ -2229,14 +2282,21 @@ void parallelRangeNameRes(NameResState *pstate, FnCallNode **nodep) {
 
 // The functions whose parallel each bodies are being checked, outermost first (a
 // function checked in the middle of one, called from its body, is another's)
-#define ParBodyMax 64
-static FnDclNode *parBodyFns[ParBodyMax];
+// (no limit on how many: the array grows with memAllocBlk, so none is left out of the search)
+static FnDclNode **parBodyFns = NULL;
+static uint32_t parBodyMax = 0;
 static uint32_t parBodyDepth = 0;
 
 void parallelEachEnter(TypeCheckState *pstate) {
-    if (parBodyDepth < ParBodyMax)
-        parBodyFns[parBodyDepth] = pstate->fn;
-    ++parBodyDepth;
+    if (parBodyDepth == parBodyMax) {
+        uint32_t newmax = parBodyMax ? parBodyMax * 2 : 64;
+        FnDclNode **grown = (FnDclNode **)memAllocBlk(newmax * sizeof(FnDclNode *));
+        if (parBodyDepth)
+            memcpy(grown, parBodyFns, parBodyDepth * sizeof(FnDclNode *));
+        parBodyFns = grown;
+        parBodyMax = newmax;
+    }
+    parBodyFns[parBodyDepth++] = pstate->fn;
 }
 
 void parallelEachLeave() {
@@ -2247,7 +2307,7 @@ void parallelEachLeave() {
 // own, two: a loop inside another's body)
 static uint32_t parBodiesIn(FnDclNode *fn) {
     uint32_t cnt = 0;
-    for (uint32_t i = 0; i < parBodyDepth && i < ParBodyMax; ++i) {
+    for (uint32_t i = 0; i < parBodyDepth; ++i) {
         if (parBodyFns[i] == fn)
             ++cnt;
     }
@@ -2256,7 +2316,7 @@ static uint32_t parBodiesIn(FnDclNode *fn) {
 
 // Is a parallel each's body being checked in this function?
 static int parInBody(FnDclNode *fn) {
-    for (uint32_t i = 0; i < parBodyDepth && i < ParBodyMax; ++i) {
+    for (uint32_t i = 0; i < parBodyDepth; ++i) {
         if (parBodyFns[i] == fn)
             return 1;
     }
