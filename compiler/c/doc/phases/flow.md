@@ -2340,9 +2340,69 @@ view is left dangling.
   reference the call was made through instead (`reshapeReachOwnerMode`), and that reaches any
   container (`ReachVirtual`): the call is handed something that may reach it, and its body is not
   visible. A closure that captured the list by `&mut`, or a struct that holds it, is the case; a
-  read-only virtual reference writes nothing it reaches and is not asked. The same for a
+  read-only virtual reference writes nothing it reaches and is not asked, except that an
+  unmarked read-only reference to an erased closure (`rcIsClosureTrait`: a trait with a
+  `callsig`) reaches `ReachVirtual | ReachBorrowed` as past a shared `mut` owner (bit 8 of
+  `ind`, in `rcWalk`'s read-only early return): the closure may hold an `Rc[mut]` and write
+  through it, so a call that runs one is asked of a borrow reached through a shared owner (row
+  1066: `Engine.say` calling `self.twin()` while a view of an `Rc[mut, Voice]`'s list is live;
+  tests `collection_flow_closure_holds_owner`, `collection_closure_holds_owner_success`). A
+  trait's own `&<Trait` stays unasked (`Error.report` must keep compiling).
+  **A closure called directly** (row 1205: `tw()` for a local `Uni[imm, Twin]` or `&<Twin`, whose
+  `self` is read-only) has the closure as the call's receiver, and `reshapeCallBody`'s argument loop
+  replaced the receiver by its virtual reference only for a `MayWrite` `self`, so the view was never
+  asked. It is now also replaced where the closure is unmarked and the loan's own path passes through
+  a shared `mut` owner (`CallNotes.sharedpath`, set in `pwShapeCall` from `loanThroughSharedOwner`:
+  the loan's place has a `shwrite` step in an owner others hold, or is through a `uni` reference
+  others reach). The walk then finds the closure as the rule above does. A view whose path passes
+  through no shared owner (the manual's `visit(xs: &List, f: &<fn(x: &T))` iterating a plain list, a
+  view of a local) is not asked, since a closure can hold a handle to a shared owner but cannot
+  reach a plain local's list. A view the function was lent by a parameter has no path to read here
+  (its caller checks the call that lent it), so it stays unasked as before. Tests
+  `collection_flow_closure_called_direct` (owned and borrowed closure), `collection_flow_closure_held_imm`
+  (bit 8 of `rcWalk`'s closure branch: under an `&imm` view only what is past a shared owner counts,
+  `rcFound`, and the closure is that), `collection_closure_called_direct_success`. The same for a
   reference narrowed into an enum's variant (a trait pattern's binding), whose call may store
   over the enum.
+  **A read-only erased closure handed as an argument** (`apply(x => { ..c.. }, 1)`, a closure
+  value passed for a `&<fn` parameter) is asked by the same rule of a borrow that passes through a
+  shared owner, and is not asked of one that points only into locals by no such path
+  (`CallNotes.localview`, set beside `sharedpath` in `pwShapeCall`; skipped in `reshapeCallBody`'s
+  argument loop): a closure holds no route to a local no shared owner holds, and a `&mut` it holds
+  cannot be written through a read-only closure (Error 1397). Found when the closure captured a
+  view `c` into a local enum's payload while a `&mut` of the enum was live: the capture made the
+  argument "reached" (not `ArgUnreached`), and the 1066 walk then took `apply`'s call of `f` for a
+  store over the enum (row 1701, test `enum_flow_closure_arg_local_view_accepted`). A closure called
+  directly as the receiver is asked as before.
+- **A closure handed beside a borrow** (row 1207: `go(&*rv, &t)`, `visit(&rh.items, &g)`,
+  `viaView(rv.style(), &t)`, `Eng(t)` by value) is refused at the call, not in the callee, whose body
+  is accepted for a borrow it was lent by a parameter (the callee cannot know the closure holds the
+  owner the borrow passes through). `pwClosureArgs` (`flowpath.c`, in `pwCall` after `pwArgsTwice`)
+  takes each argument with a near loan through a shared `mut` owner (`loanSharedView`) beside
+  another argument whose type `reshapeHandsClosure` (`reshapeReachMode` with the `ReachClosure`
+  bit, set where `rcFound` meets an unmarked closure's virtual reference): `loanClosureArgReport`
+  names both arguments and the borrow's source. The check is call-local: a later use of the borrow is
+  not asked. It runs only if the function is path-walked, and a borrow that is the call's own
+  temporary sets no holder gate, so `flowGateLentCall` sets `FlowGateShape` for a call with more
+  than one argument, one a reference and another reaching a closure (it runs only for calls that
+  already had a borrow-like argument). Concrete closures and generic `F` are caught by the
+  instance's own direct call (`g1`/`g2`/`g3`), not by this check. **A closure marked `+ Sendable`
+  is not asked** (`rcClosureBit`, `reshape.c`: `ReachClosure` is not set for it). A value made
+  `Uni[fn() + Sendable]` or `&<fn() + Sendable` was held where it was made to what Sendable asks of
+  each capture (`fnSigMarkRefusal`), and Sendable refuses a borrow, a raw pointer, a traced
+  reference, an `Rc` and an owner without a race-safe permission (`Arc[mut]`, `Rc[Rwcell]`): the
+  closure holds no shared `mut` owner to store over what the borrow is into (manual,
+  conc-sharing.html, "Sendable"; `refThreadBinds`, references.md). What Sendable lets a capture
+  hold that writes is `Arc[Mutex, T]` and `Arc[Rwlock, T]`, reached only by taking the lock, which
+  a borrow through one holds (it is no 'shared mut owner' path: `loanThroughSharedOwner` is false
+  for it), so such a closure blocks and frees nothing. A global `var` a closure names is not a
+  capture and is not checked by Sendable; the global rules already ask for it (probe `g1`: refused
+  in the callee and at the call). The narrowing is only of this bit: the rows 1066 and 1205 walks
+  still see the virtual reference. It is needed by pegasus3d's `actor NetWalk` (its generated
+  `run` sender: the actor's handle borrowed beside `Msg.run(g, deliver)`, `deliver:
+  Uni[fn(ev) + Sendable]`). Tests `collection_flow_closure_arg_beside_borrow`,
+  `collection_flow_closure_arg_temporary`, `collection_closure_arg_success`,
+  `collection_closure_arg_sendable_success`.
 - **A call through a virtual reference marked `+ ShapeKeeping`** reshapes nothing
   (`shapeKeepingCall`, tested first in `reshapeCall` and in `siCallType`): the value behind the
   reference was held to it where it became one (`shapeKeepsVia`, below), so a borrow into a
@@ -2607,6 +2667,19 @@ view is left dangling.
   which records the type as `shapeArenaNote` does. A type of another package is marked by that
   package's own file, which the program loads through the kept `import`. The marker is accepted only
   where a module block is (`ParseState.generated`); written in source it is `ErrorHeldRecord`.
+  A call is where an arena may die as well (row 1171): `reshapeCallBody` takes an argument handed by
+  value (not a reference or pointer) whose death walk goes through a `NoLoanMut` struct (a pool, a
+  struct holding one, the arena itself, a method's `self`; `shapeOwnsArena`) and asks it as a death
+  (`reshapeArgArenaDeath`: `shapeEachDeath` with `reshapeDeathAsk`, as a local's drop is asked). When
+  the walk reaches the container, the argument counts as capable and writable, so the question the
+  call always had decides: the callee's summary says whether the parameter dies in the callee (a
+  callee that returns it keeps the arena alive and is accepted), and a callee the program cannot
+  read (`extern`, an include file's function) is refused. It over-approximates there: such a callee
+  is refused when a recorded `final` reaches the container even if it hands the arena back. The
+  message is the call's own (`'f' is handed something that reaches a 'List'`). Before this the
+  prefilter dismissed the call, because the arena's recorded types are on no field of the pool.
+  Open: an arena that holds a loan stored into it by a call (`pwCallStores`, Bug 76) is a different
+  mechanism and is not covered (row 1203).
   Not asked: `:=`, which releases nothing where it stands.
 
 **A reference variable lent writably is a second name** for what the reference borrows. A view through
@@ -3005,10 +3078,17 @@ fields could give it (Error 1064). The marks:
   a call's result gets from a marked argument whose parameter type has a shared owner of its own
   to pass (`helper(c)`).
 - Leaving: `pwTraitCouldGive` exempts what the trait's methods could hand out, or what its
-  fields reach in the same container.
+  fields reach in the same container. A downcast's value that reaches several containers is asked
+  of each (`pwHiddenStored`, row 1019: a copy of `pwReachConts`, since `pwTraitCouldGive` walks
+  into the same list): one the trait cannot give is refused though another it can is offered.
+  The exemption in `pwShapeCall` (a call that changes the very place the loan was taken by is the
+  loan's own freezing: `pwShapeExempt`) is likewise applied to each container's answer, the
+  loan's own and each of the trait's unseen ones, so one container's exemption does not stop the
+  next from being asked.
 Tests: `collection_flow_downcast_leaves`, `collection_flow_downcast_leaves_stored`,
-`collection_flow_downcast_leaves_shown`, `collection_downcast_leaves_success`,
-`collection_downcast_leaves_shown_success`.
+`collection_flow_downcast_leaves_shown`, `collection_flow_downcast_leaves_two`,
+`collection_downcast_leaves_success`, `collection_downcast_leaves_shown_success`,
+`collection_downcast_leaves_two_success`.
 
 **A result borrowed from behind a virtual call's receiver** (`pwReachShared`, argument 0 of a
 `FlagVDisp` call: a method called through a virtual reference, a closure behind `&<fn`, a method

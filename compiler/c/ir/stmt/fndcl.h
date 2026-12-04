@@ -109,6 +109,9 @@ void fnDclNameRes(NameResState *pstate, FnDclNode *name);
 // - Perform data flow analysis on variables and references
 void fnDclTypeCheck(TypeCheckState *pstate, FnDclNode *fnnode);
 
+// The signature half of fnDclTypeCheck alone, for a use that only compares signatures
+void fnDclSigDemand(TypeCheckState *pstate, FnDclNode *fnnode);
+
 // The body half of fnDclTypeCheck, once the signature is checked
 void fnDclBodyCheck(TypeCheckState *pstate, FnDclNode *fnnode, int errorsOnEntry);
 
