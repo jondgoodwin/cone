@@ -1,0 +1,29 @@
+// Row 1196 (Bug 145): a KNOWN OVER-REFUSAL, pinned so that a change to it is seen, not an endorsement.
+//
+// p12lib.cone is the include file a compile of this library writes:
+//     pub struct Holder { pub items: List[i64]; }
+//     var reg: Option[Rc[mut, Holder]] = None[Rc[mut, Holder]];
+//     pub fn register(h: Rc[mut, Holder]) { reg = Some(h); }
+//     pub fn poke() { match reg { case let Some(h) { h.items = List[i64](); } else {} } }
+// 'poke' replaces a List[i64] through the library's global, so the record is '@reshapes ... "List"'.
+//
+// 'fine' below is correct code: its borrow points into a List[String] held by an Rc[mut, Other] that no
+// global of the library reaches, so 'poke' cannot free it. It is refused 1339 all the same, because the
+// record's key is the type at depth 0, with its type arguments elided: List[String] and List[i64] both
+// spell "List". A key can only over-refuse, never miss (a same-spelled type makes the answer yes).
+// Widening the key (spelling the type arguments) would turn this refusal into an accept: when that is
+// done, this test changes from a reject into a compile, and the comment above with it. Over the corpus
+// (suite, packages, pegasus3d) the width refused nothing that was correct, so it costs nothing measured.
+
+mod user;
+
+import collections use *;
+import p12lib;
+
+pub struct Other { pub items: List[String]; }
+
+pub fn fine(h: Rc[mut, Other]) usize {
+  let v = &h.items[0usize];
+  p12lib.poke();                        //~ ErrorShapeReshape "'poke' changes the shape of a 'List' through a global"
+  v.len()
+}
