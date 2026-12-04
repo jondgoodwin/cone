@@ -1273,9 +1273,12 @@ asks the captures, which the receiver carries as its far loans
 (`pwReachCaptured` reads them the same way): each capture that is a writable
 borrow (`itypeWritableBorrowDepth`) of something that can hold a borrow, or
 leads to one, is a place the other captures' loans may be stored in, with the
-tail of `pwPartsStore`'s unplaced store (`loanEscape` / `pwStoreApart`, then
-`pwStoreLands`, which makes the borrowed variable, `out`, hold them, so replacing
-`l` while `out`'s borrow is used, or `l` ending before `out`, is refused). The
+tail of `pwPartsStore`'s unplaced store: `pwStoreLands`, which makes the borrowed
+variable, `out`, hold them, so replacing `l` while `out`'s borrow is used, or `l`
+ending before `out`, is refused. That a capture's loans may be stored where
+another reaches past the function is not asked here (no `loanEscape` /
+`pwStoreApart`): the closure literal's join (`pwJoinStores`) asks its captures as
+parts, the same pairs, and reports it once, where the closure is made. The
 marks `pwReachCaptured` finds (what the captures reach, as `pwPartsStore`'s
 unplaced store adds them) are added too, so a store that could change the shape
 of what a capture borrows is refused (`ErrorShapeStore`). A

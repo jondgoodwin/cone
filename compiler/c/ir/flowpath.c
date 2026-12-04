@@ -3019,11 +3019,13 @@ static PathSet *pwClosureStores(FnCallNode *call, PathSet *recv) {
         PathSet *places = pathSetAdd(NULL, base);
         stored = pathSetUnion(stored, others);
         int beyond = depth > 1;
-        uint32_t local = loanLocalIn(others);
-        if (local && loanMayPointOut(places, beyond ? NULL : referent, beyond))
-            loanEscape((INode *)call, local, LoanEscapeCall);
-        else
-            pwStoreApart((INode *)call, places, beyond, 0, others, LoanEscapeCall, 0, 0);
+        // That one capture's loans may be stored where another reaches past
+        // this function is reported once, where the closure is made
+        // (pwJoinStores asks the captures as parts, the same pairs): a second
+        // report here would name the same hole again, at the call. What the
+        // literal cannot say is here: the store lands in a place, which holds
+        // what it was given from then on
+        pwNoteReach(others, PwReachStored);
         pwStoreLands(places, beyond, others, 0);
         // What the body may hand out of a capture that points past a shared
         // owner into the place (a borrow into a list's element), marked for the
