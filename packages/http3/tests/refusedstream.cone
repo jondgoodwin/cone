@@ -1,0 +1,345 @@
+// A refused buffer ends a request stream, not the connection (row 1191; the buffer pool's refusal, iobuf's
+// tryMake, once the pool is at its mark). Each case holds the pool full by taking every 4 KiB block it will
+// give, on a server connection fed by hand:
+//   A. a response head refused: the stream is reset with H3_INTERNAL_ERROR (the program has seen the request),
+//      the program is told 'Overloaded ... (stream)', the connection goes on and answers another stream
+//      once the blocks are given back;
+//   B. a body block refused in sendData, after the head was sent in the tail: the same reset, later sends of
+//      the stream go nowhere, another stream is answered;
+//   C. a request the program never sees (a plain CONNECT, answered 501 by the core) whose answer is refused:
+//      H3_REQUEST_REJECTED, which tells the client it may retry;
+//   D. QPACK: many response heads, each one inserting a field into the dynamic table and naming it, refused
+//      under pressure leave no unacknowledged section and no blocked stream (the encoder releases what a
+//      refused section named, as on a Stream Cancellation, RFC 9204 4.4.2), and the next response still names
+//      the dynamic table.
+
+mod refusedstream;
+
+import testing use *;
+import collections use *;
+import iobuf use IoBuf, Chain, setLimits, flushThread;
+import time use Instant;
+import http use *;
+import http2 use HeaderField;
+import http3 use *;
+
+fn t0() Instant {Instant.fromNanos(1000000000i64)}
+
+fn bufOf(b: &Array[u8]) IoBuf {
+  if b.len == 0usize {return IoBuf();}
+  var x = IoBuf(b.len);
+  x.append(b);
+  x
+}
+
+fn feed(c: &mut Connection, stream: u64, b: &Array[u8], fin: bool) {
+  c.handleStream(stream, bufOf(b), fin, t0());
+}
+
+fn frame(out: &mut List[u8], kind: u64, payload: &Array[u8]) {
+  encodeFrameHead(out, kind, u64.from(payload.len));
+  out.appendSlice(payload);
+}
+
+fn fields(spec: &str) List[HeaderField] {
+  var out = List[HeaderField]();
+  var i = 0usize;
+  while i < spec.len() {
+    var j = i;
+    while j < spec.len() && spec[j] != '|' {j = j + 1usize;}
+    var e = i;
+    while spec[e] != '=' {e = e + 1usize;}
+    out.push(HeaderField.make(&spec[i ..< e], &spec[e + 1usize ..< j]));
+    i = j + 1usize;
+  }
+  out
+}
+
+// A HEADERS frame of these fields, QPACK-coded with no table
+fn headers(out: &mut List[u8], spec: &str) {
+  var enc = QpackEncoder.make(&QpackConfig.make());
+  var sec = List[u8]();
+  let f = fields(spec);
+  enc.encode(0u64, f.view(), &uni sec);
+  frame(out, frameHeaders, sec.view());
+}
+
+fn errorText(e: &HttpError) String {
+  var s = String() <- e.kind;
+  match e.code {
+    case let Some(c) {
+      s.append(" ");
+      s.append(errorName(c));
+    }
+    case is None[u64] {}
+  }
+  s.append(if e.scope == ErrorScope.Stream {" (stream)"} else {" (connection)"});
+  s
+}
+
+// What the program is told, until NeedData or Closed
+fn evs(c: &mut Connection) String {
+  var s = String();
+  var going = true;
+  while going {
+    var t = String();
+    match c.pollEvent() {
+      case let Request(r) {
+        t.append("request ");
+        t.appendUInt(r.stream);
+        t.append(" ");
+        t.append(r.head.methodName());
+        t.append(" ");
+        t.append(r.head.target.view());
+      }
+      case let End(e) {
+        t.append("end ");
+        t.appendUInt(e.stream);
+      }
+      case let Failed(f) {
+        t.append("failed ");
+        t.appendUInt(f.stream);
+        t.append(": ");
+        t.append(errorText(&f.error).view());
+      }
+      case let Closed(x) {
+        t.append("closed");
+        match x.error {
+          case let Some(e) {
+            t.append(": ");
+            t.append(errorText(&e).view());
+          }
+          case is None[HttpError] {}
+        }
+        going = false;
+      }
+      case is NeedData {going = false;}
+      else {}
+    }
+    if t.len() > 0usize {
+      if s.len() > 0usize {s.append("; ");}
+      s.append(t.view());
+    }
+  }
+  s
+}
+
+// What the connection would do, writes to its own unidirectional streams left out
+fn sent(c: &mut Connection) String {
+  var s = String();
+  var going = true;
+  while going {
+    var t = String();
+    match c.pollTransmit(t0()) {
+      case let Write(w) {
+        if (w.stream & 2u64) == 0u64 {
+          t.append("w");
+          t.appendUInt(w.stream);
+          if w.fin {t.append(" fin");}
+        }
+      }
+      case let Reset(r) {
+        t.append("reset ");
+        t.appendUInt(r.stream);
+        t.append(" ");
+        t.append(errorName(r.code));
+      }
+      case let StopSending(r) {
+        t.append("stop ");
+        t.appendUInt(r.stream);
+        t.append(" ");
+        t.append(errorName(r.code));
+      }
+      case let Close(x) {
+        t.append("close ");
+        t.append(errorName(x.code));
+      }
+      case is Nothing {going = false;}
+    }
+    if t.len() > 0usize {
+      if s.len() > 0usize {s.append("; ");}
+      s.append(t.view());
+    }
+  }
+  s
+}
+
+fn server(cfg: Config) Connection {
+  var s = Connection.server(cfg, t0());
+  sent(&mut s);
+  s
+}
+
+const get = ":method=GET|:scheme=https|:authority=example.com|:path=/x";
+
+// A request, whole, on this stream
+fn ask(c: &mut Connection, stream: u64) {
+  var b = List[u8]();
+  headers(&mut b, get);
+  feed(c, stream, b.view(), true);
+}
+
+// Every 4 KiB block the pool will give, held
+fn fill() List[IoBuf] {
+  var held = List[IoBuf]();
+  while true {
+    match IoBuf.tryMake(4096usize) {
+      case var Some(b) {held.push(b);}
+      else {break;}
+    }
+  }
+  held
+}
+
+fn give(held: &mut List[IoBuf]) {
+  *held = List[IoBuf]();
+  flushThread();
+}
+
+// A. a response head refused
+fn headRefused() {
+  var c = server(Config.make());
+  ask(&mut c, 0u64);
+  ask(&mut c, 4u64);
+  expectStr(evs(&mut c).view(), "request 0 GET /x; request 4 GET /x; end 0; end 4", "A: two requests");
+  var held = fill();
+  c.sendResponse(0u64, ResponseHead.make(200u16), BodyLength.sized(5u64));
+  expectStr(sent(&mut c).view(), "reset 0 H3_INTERNAL_ERROR", "A: a refused head resets the stream (the request was seen)");
+  expectStr(evs(&mut c).view(), "failed 0: overloaded H3_INTERNAL_ERROR (stream)", "A: the program is told");
+  expect(!c.isClosed(), "A: the connection goes on");
+  let back = c.sendData(0u64, IoBuf());
+  c.finish(0u64);
+  expectStr(sent(&mut c).view(), "", "A: later writes to the reset stream go nowhere");
+  give(&mut held);
+  c.sendResponse(4u64, ResponseHead.make(204u16), BodyLength());
+  expectStr(sent(&mut c).view(), "w4 fin", "A: another stream is answered once the blocks are back");
+  expectStr(evs(&mut c).view(), "", "A: nothing more");
+}
+
+// B. a body block refused, the head having gone into the tail
+fn tailRefused() {
+  var c = server(Config.make());
+  ask(&mut c, 0u64);
+  ask(&mut c, 4u64);
+  evs(&mut c);
+  var pieces = List[IoBuf]();
+  var k = 0usize;
+  while k < 12usize {
+    var raw = List[u8]();
+    raw.resize(1000usize, 'b');
+    pieces.push(bufOf(raw.view()));
+    k = k + 1usize;
+  }
+  c.sendResponse(0u64, ResponseHead.make(200u16), BodyLength.unsized());
+  var held = fill();
+  var refusedAt = 0usize;
+  k = 0usize;
+  while k < 12usize {
+    let back = c.sendData(0u64, pieces.pop().unwrap());
+    if refusedAt == 0usize {
+      let seen = evs(&mut c);
+      if seen.len() > 0usize {
+        refusedAt = k + 1usize;
+        expectStr(seen.view(), "failed 0: overloaded H3_INTERNAL_ERROR (stream)", "B: the program is told");
+      }
+    }
+    k = k + 1usize;
+  }
+  expectUInt(u64.from(refusedAt), 6u64, "B: the sixth block's frame head needed a new tail; earlier ones fit the first");
+  expectStr(sent(&mut c).view(), "reset 0 H3_INTERNAL_ERROR", "B: the stream is reset, what it held dropped, once");
+  expect(!c.isClosed(), "B: the connection goes on");
+  c.finish(0u64);
+  expectStr(sent(&mut c).view(), "", "B: later writes go nowhere");
+  give(&mut held);
+  c.sendResponse(4u64, ResponseHead.make(204u16), BodyLength());
+  expectStr(sent(&mut c).view(), "w4 fin", "B: another stream is answered");
+}
+
+// C. a request the program never saw
+fn unseenRefused() {
+  var c = server(Config.make());
+  var b = List[u8]();
+  headers(&mut b, ":method=CONNECT|:authority=a:443");
+  var held = fill();
+  feed(&mut c, 0u64, b.view(), false);
+  let told = evs(&mut c);
+  let did = sent(&mut c);
+  give(&mut held);
+  expectStr(told.view(), "", "C: the program never saw the request, and is told nothing");
+  expectStr(did.view(), "stop 0 H3_REQUEST_REJECTED; reset 0 H3_REQUEST_REJECTED", "C: stopped and reset as rejected: the client may retry");
+  expect(!c.isClosed(), "C: the connection goes on");
+}
+
+// D. QPACK
+fn qpackReleased() {
+  var cfg = Config.make();
+  cfg.qpack.encoderTableCapacity = 4096usize;
+  var c = server(cfg);
+  var st = List[u8]();
+  encodeVarint(&mut st, streamControl);
+  var ids = List[u64]();
+  var vals = List[u64]();
+  ids.push(settingQpackMaxTableCapacity);
+  vals.push(4096u64);
+  ids.push(settingQpackBlockedStreams);
+  vals.push(16u64);
+  encodeSettings(&mut st, ids.view(), vals.view());
+  feed(&mut c, 2u64, st.view(), false);
+  sent(&mut c);
+  var n = 0u64;
+  while n < 100u64 {
+    ask(&mut c, n * 4u64);
+    n = n + 1u64;
+  }
+  evs(&mut c);
+  var values = List[String]();
+  n = 0u64;
+  while n <= 99u64 {
+    var v = String.from("a-field-value-long-enough-to-crowd-the-table-");
+    v.appendUInt(n);
+    values.push(v);
+    n = n + 1u64;
+  }
+  var held = fill();
+  n = 0u64;
+  while n < 99u64 {
+    var h =ResponseHead.make(200u16);
+    let ok = h.headers.add("x-crowd", values[usize.from(n)].view());
+    c.sendResponse(n * 4u64, h, BodyLength());
+    n = n + 1u64;
+  }
+  // Nothing is polled while the pool is full: the inserts wait for the encoder stream's buffer, and a refusal
+  // of that one ends the connection
+  expect(!c.isClosed(), "D: the connection goes on");
+  expectUInt(u64.from(c.qpackEncoder().unacknowledgedSections()), 0u64, "D: no unacknowledged section remains");
+  expectUInt(u64.from(c.qpackEncoder().blockingStreams()), 0u64, "D: no stream counts as blocked");
+  give(&mut held);
+  var resets = 0usize;
+  var seen = String();
+  var going = true;
+  while going {
+    match c.pollTransmit(t0()) {
+      case let Reset(r) {resets = resets + 1usize;}
+      case let Write(w) {if (w.stream & 2u64) == 0u64 {seen.append("w");}}
+      case let Close(x) {seen.append("close");}
+      case is Nothing {going = false;}
+      else {}
+    }
+  }
+  expectUInt(u64.from(resets), 99u64, "D: 99 responses refused, each its stream's reset");
+  expectStr(seen.view(), "", "D: nothing else sent");
+  var h = ResponseHead.make(200u16);
+  let ok = h.headers.add("x-crowd", values[99usize].view());
+  c.sendResponse(396u64, h, BodyLength());
+  expectStr(sent(&mut c).view(), "w396 fin", "D: the next response goes out");
+  expectUInt(u64.from(c.qpackEncoder().unacknowledgedSections()), 1u64, "D: and names the dynamic table (one section awaits its acknowledgment)");
+}
+
+fn main() i32 {
+  setLimits(8usize * 1048576usize, 8usize * 1048576usize);
+  headRefused();
+  tailRefused();
+  unseenRefused();
+  qpackReleased();
+  done()
+}
