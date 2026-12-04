@@ -132,6 +132,32 @@ pub fn callerAdoptChild(sh: &Shared, port: usize, raw: usize) Result[Handle, IoE
   }
 }
 
+// One end of a pipe, worker-side (PIPES ON THE WORKER PORT), joined to 'port'. 'raw' is as Loop.adoptPipe's: Windows,
+// a HANDLE opened FILE_FLAG_OVERLAPPED; Linux, a descriptor, made non-blocking here, and from the first one SIGPIPE
+// is ignored process-wide. It is the table's from a made handle, and what the Loop's adopt does (a failed one has
+// closed it) is done: an Err has closed it, and Ok(none) (no worker port, or no room in the table) leaves it the
+// caller's, for the Loop's adopt
+pub fn callerAdoptPipe(sh: &Shared, port: usize, raw: usize) Result[Handle, IoError] {
+  if port == 0usize {return Ok[Handle, IoError](Handle.none());}
+  #if #os != .windows {
+    lxIgnoreSigpipe();
+    let fd = fdOf(raw);
+    let fl = sysFcntl(fd, fGetfl, 0i32);
+    if fl < 0i32 || sysFcntl(fd, fSetfl, fl | nonBlock) < 0i32 {
+      let code = u32.from(lastErrno());
+      sysClose(fd);
+      return Err[Handle, IoError](IoError(code));
+    }
+  }
+  let h = registerMade(sh, raw, hPipe, 0u16);
+  if h.isNone() {return Ok[Handle, IoError](Handle.none());}
+  let code = sh.joinPort(h, port);
+  if code == 0u32 {return Ok[Handle, IoError](h);}
+  var out = List[*OpCore]();
+  sh.closeSocket(h, false, &mut out);
+  Err[Handle, IoError](IoError(code))
+}
+
 // A handle made of its slot and generation, as 'Handle.slot' and 'Handle.generation' told them: for an answer
 // that carries them in a count (aio's file open on the pool)
 pub fn madeHandle(slot: u32, gen: u32) Handle {Handle(slot, gen)}
