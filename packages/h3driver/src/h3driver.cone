@@ -8,8 +8,8 @@
 // http3.Connection over each, feeds QUIC the datagrams that came, HTTP/3 the
 // stream bytes QUIC delivered, QUIC what HTTP/3 writes, and the kernel the
 // datagrams QUIC makes; it wakes each connection at its wake time. It never
-// waits and starts no thread: it is a service the aio package hosts on its
-// I/O thread (aio.Hosted, by its methods), or a lone thread's loop drives.
+// waits and starts no thread: a thread's loop drives it, by its methods
+// (turn, complete, wakeAt, end).
 //
 //   mod get;
 //   import collections use List;
@@ -70,8 +70,8 @@
 // tests/h3value.cone builds them directly (it needs injectStreamSkew; the seam for that is an open question). The
 // actors reach a connection only through Acceptor and Connector. H3Counts and protoFailure are package-private.
 //
-// THE DRIVER. One per Loop, driven by the loop's thread. It is a hosted
-// service by its methods (aio's trait Hosted): 'turn(lp)' moves every
+// THE DRIVER. One per Loop, driven by the loop's thread. It is driven by four
+// methods (once aio's Hosted contract; aio no longer hosts services): 'turn(lp)' moves every
 // connection a completion, a call or its wake time has touched as far as it
 // can go; 'complete(lp, &mut c)' takes a completion whose token is its own
 // (the driver's mark in the top byte, its number in the next; true) and
@@ -79,13 +79,13 @@
 // (now when work or events are ready; else the earliest connection's wake
 // time); 'end(lp)' resets every connection and closes every socket, the Loop
 // still alive. Its events wait in the driver until 'takeEvents(out)' moves
-// them: the service hosting it (actorhttp's, in time) takes them in its own
-// turn, as it pumps httpconn's Drivers. 'pump(lp, out)' is turn then
+// them: whatever drives it takes them in its own turn, as it pumps httpconn's
+// Drivers. 'pump(lp, out)' is turn then
 // takeEvents; 'poll(lp, until, out)' is the whole round for a thread that
 // drives nothing else: pump, poll the loop until the earlier of 'until' and
 // wakeAt, complete each answer (one not the driver's is dropped, counted),
 // pump. Several drivers may share a loop, each completion offered to one
-// after another, as aio's I/O thread offers them to its services: no two live
+// after another: no two live
 // drivers have the same number (256 numbers, taken in turn).
 //
 // CONNECTIONS. 'connect(lp, addr, serverName, token)' binds a UDP socket of
