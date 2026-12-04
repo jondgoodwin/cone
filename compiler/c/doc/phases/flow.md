@@ -2267,6 +2267,16 @@ view is left dangling.
   `rcFound`, and the closure is that), `collection_closure_called_direct_success`. The same for a
   reference narrowed into an enum's variant (a trait pattern's binding), whose call may store
   over the enum.
+  **A read-only erased closure handed as an argument** (`apply(x => { ..c.. }, 1)`, a closure
+  value passed for a `&<fn` parameter) is asked by the same rule of a borrow that passes through a
+  shared owner, and is not asked of one that points only into locals by no such path
+  (`CallNotes.localview`, set beside `sharedpath` in `pwShapeCall`; skipped in `reshapeCallBody`'s
+  argument loop): a closure holds no route to a local no shared owner holds, and a `&mut` it holds
+  cannot be written through a read-only closure (Error 1397). Found when the closure captured a
+  view `c` into a local enum's payload while a `&mut` of the enum was live: the capture made the
+  argument "reached" (not `ArgUnreached`), and the 1066 walk then took `apply`'s call of `f` for a
+  store over the enum (row 1701, test `enum_flow_closure_arg_local_view_accepted`). A closure called
+  directly as the receiver is asked as before.
 - **A call through a virtual reference marked `+ ShapeKeeping`** reshapes nothing
   (`shapeKeepingCall`, tested first in `reshapeCall` and in `siCallType`): the value behind the
   reference was held to it where it became one (`shapeKeepsVia`, below), so a borrow into a
