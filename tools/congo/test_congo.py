@@ -283,6 +283,7 @@ class Scenarios(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.env = dict(os.environ, CONGO_HOME=str(self.root / "home"))
         self.env.pop("CONEC", None)
+        self.env.pop("CONESTD", None)   # a test names its own compiler and library
 
     def tearDown(self):
         self.tmp.cleanup()
