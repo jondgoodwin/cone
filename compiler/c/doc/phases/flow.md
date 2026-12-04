@@ -2267,6 +2267,35 @@ view is left dangling.
   `rcFound`, and the closure is that), `collection_closure_called_direct_success`. The same for a
   reference narrowed into an enum's variant (a trait pattern's binding), whose call may store
   over the enum.
+- **A closure handed beside a borrow** (row 1207: `go(&*rv, &t)`, `visit(&rh.items, &g)`,
+  `viaView(rv.style(), &t)`, `Eng(t)` by value) is refused at the call, not in the callee, whose body
+  is accepted for a borrow it was lent by a parameter (the callee cannot know the closure holds the
+  owner the borrow passes through). `pwClosureArgs` (`flowpath.c`, in `pwCall` after `pwArgsTwice`)
+  takes each argument with a near loan through a shared `mut` owner (`loanSharedView`) beside
+  another argument whose type `reshapeHandsClosure` (`reshapeReachMode` with the `ReachClosure`
+  bit, set where `rcFound` meets an unmarked closure's virtual reference): `loanClosureArgReport`
+  names both arguments and the borrow's source. The check is call-local: a later use of the borrow is
+  not asked. It runs only if the function is path-walked, and a borrow that is the call's own
+  temporary sets no holder gate, so `flowGateLentCall` sets `FlowGateShape` for a call with more
+  than one argument, one a reference and another reaching a closure (it runs only for calls that
+  already had a borrow-like argument). Concrete closures and generic `F` are caught by the
+  instance's own direct call (`g1`/`g2`/`g3`), not by this check. **A closure marked `+ Sendable`
+  is not asked** (`rcClosureBit`, `reshape.c`: `ReachClosure` is not set for it). A value made
+  `Uni[fn() + Sendable]` or `&<fn() + Sendable` was held where it was made to what Sendable asks of
+  each capture (`fnSigMarkRefusal`), and Sendable refuses a borrow, a raw pointer, a traced
+  reference, an `Rc` and an owner without a race-safe permission (`Arc[mut]`, `Rc[Rwcell]`): the
+  closure holds no shared `mut` owner to store over what the borrow is into (manual,
+  conc-sharing.html, "Sendable"; `refThreadBinds`, references.md). What Sendable lets a capture
+  hold that writes is `Arc[Mutex, T]` and `Arc[Rwlock, T]`, reached only by taking the lock, which
+  a borrow through one holds (it is no 'shared mut owner' path: `loanThroughSharedOwner` is false
+  for it), so such a closure blocks and frees nothing. A global `var` a closure names is not a
+  capture and is not checked by Sendable; the global rules already ask for it (probe `g1`: refused
+  in the callee and at the call). The narrowing is only of this bit: the rows 1066 and 1205 walks
+  still see the virtual reference. It is needed by pegasus3d's `actor NetWalk` (its generated
+  `run` sender: the actor's handle borrowed beside `Msg.run(g, deliver)`, `deliver:
+  Uni[fn(ev) + Sendable]`). Tests `collection_flow_closure_arg_beside_borrow`,
+  `collection_flow_closure_arg_temporary`, `collection_closure_arg_success`,
+  `collection_closure_arg_sendable_success`.
 - **A call through a virtual reference marked `+ ShapeKeeping`** reshapes nothing
   (`shapeKeepingCall`, tested first in `reshapeCall` and in `siCallType`): the value behind the
   reference was held to it where it became one (`shapeKeepsVia`, below), so a borrow into a
