@@ -202,6 +202,9 @@ INode *shapeArenaAt(uint32_t i);
 void shapeArenaImport(INode *type);
 // Does the death of a value of 'type' run any such code?
 int shapeDeathRuns(INode *type);
+// Does a value of 'type' own an arena (a 'NoLoanMut' struct its death walk goes through), directly or
+// through what it holds? Its death then runs the 'final' of types no field shows (shapeArenaNote)
+int shapeOwnsArena(INode *type);
 // Call 'visit' on each struct the death walk of a value of 'type' goes through (the type itself if
 // a struct, what a reference, array, tuple or field holds), once each, whether or not its death
 // runs code: the types a library's include file must mark when it allocates a type it cannot spell

@@ -1,0 +1,69 @@
+// Row 1171: correct code stays accepted when a call that takes a pool by value is asked as the death of its
+// arena (collection_flow_arena_close_call holds the refused forms): the pool lent by '&' or '&mut', the pool
+// handed in and handed back (the callee's own summary says it does not die there), a view of a list no
+// recorded 'final' reaches (a local one, a 'List[i64]' where 'Handle.final' empties a 'List[i32]'), and a
+// view taken after the call.
+//
+// Each printed value was checked by hand: 41 41 (the registry's list before the pool dies), 5 8 (the lists
+// 'Handle.final' does not touch, read after it ran), 52 (the list it emptied, pushed to and read again).
+
+mod collection_arena_close_call_success;
+
+import stdio use *;
+import collections use *;
+import arena use *;
+
+struct Registry { pub names: List[i32]; }
+struct Other { pub vals: List[i64]; }
+
+struct Handle {
+  reg: Rc[mut, Registry];
+  fn final(self: &uni) { reg.names = List[i32](); }
+}
+
+struct Pool3 {
+  ar: Arena;
+  pub fn hold[T](self: &mut, v: T) { ar.alloc(v); }
+}
+
+fn close3(p: Pool3) {}
+fn keep(p: Pool3) Pool3 { return p; }
+fn touch(p: &mut Pool3) {}
+fn look(p: &Pool3) {}
+
+fn main() {
+  var l = List[i32]();
+  l.push(41);
+  let reg = Rc[mut, Registry](Registry(l));
+  var m = List[i64]();
+  m.push(8);
+  let oth = Rc[mut, Other](Other(m));
+  var loc = List[i32]();
+  loc.push(5);
+
+  var p = Pool3(Arena());
+  p.hold(Handle(reg));
+
+  // lent: the pool does not die in the callee
+  let a = &reg.names[0usize];
+  touch(&mut p);
+  look(&p);
+  printInt(i64.from(*a));          // 41
+
+  // handed in and handed back: it does not die either
+  let b = &reg.names[0usize];
+  var p2 = keep(p);
+  printInt(i64.from(*b));          // 41
+
+  // handed in and dropped there: a view no recorded 'final' reaches is kept
+  let c = &loc[0usize];
+  let d = &oth.vals[0usize];
+  close3(p2);
+  printInt(i64.from(*c));          // 5
+  printInt(i64.from(*d));          // 8
+
+  // 'Handle.final' emptied the registry's list; a view taken after is fine
+  reg.names.push(52);
+  let w = &reg.names[0usize];
+  printInt(i64.from(*w));          // 52
+}
