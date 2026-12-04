@@ -28,7 +28,8 @@
 // those messages are written in. The only difference between the wires this half knows is 'quic' (the TCP responses of a
 // server that offers HTTP/3 carry its Alt-Svc).
 
-const stFresh = 0u32;         // the request is being read, or routed
+const shareFloor = 32u64;      // the send allowance's share is never more than 1/32 of the pool's three quarters
+const stFresh = 0u32;        // the request is being read, or routed
 const stQueued = 1u32;        // waiting in the server's queue for a 'next()'
 const stHanded = 2u32;        // a handler or an actor has it; no response begun
 const stStreaming = 3u32;     // the response's head is out, its body to come
@@ -164,7 +165,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
           self.onData(sc, host, st, bf);
         }
         case let End(e) {any = true; self.onEnd(sc, host, e.stream);}
-        case let Reset(x) {any = true; self.onReset(sc, host, x.stream);}
+        case let Reset(x) {any = true; self.onReset(sc, host, x.stream, x.error.kind == ErrorKind.Overloaded && x.error.scope == ErrorScope.Stream);}
         case let Closed(c) {any = true; protoClosed = true;}
       }
     }
@@ -389,11 +390,15 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
     sc.stopBody(stream);
   }
 
-  fn onReset(self: &mut, sc: &mut C, host: ExchangeHost, stream: u32) {
+  // A stream the protocol reset: the peer did, or HTTP/3 did because the pool refused a buffer for the stream's
+  // output ('refusedHere'): that is counted as refuseSend counts one, if the stream is still known (refuseSend
+  // may have dropped it already)
+  fn onReset(self: &mut, sc: &mut C, host: ExchangeHost, stream: u32, refusedHere: bool) {
     var rid = 0u64;
     var queued = false;
     match streams.remove(&stream) {
       case let Some(r) {
+        if refusedHere {srv.bufferRefused();}
         rid = r.rid;
         queued = r.state == stQueued;
         self.failWaiters(sc, host, r, stream);
@@ -654,6 +659,32 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
     out
   }
 
+  // A streamed body's piece to the protocol, under THE SEND ALLOWANCE (row 1184, the decision of 17 Nov 2026 'what a write
+  // promises': a write is answered once its bytes are accepted inside the connection's allowance, which is the connection's
+  // share of the buffer pool's bound). The share is three quarters of the bound (a quarter stays for what the program builds
+  // and the buffers a peer's bytes cause: iobuf's THE RESERVE) over the connections alive. The protocol counts what the
+  // queued pieces hold of the pool (their blocks' capacity) against it, and refuses a piece once the connection holds its share: the
+  // piece waits in the record, the generator behind it is not stepped (the walk waits in 'xRoom'), and the write that frees
+  // blocks makes 'drainHeld' offer the piece again. The share is read from the live count at each piece, so it is current
+  // within one piece; it is applied to these pieces only: the owner's other sends (an error text) are never refused by it
+  // (the divisor is never under 'shareFloor' connections, so a burst's first connections cannot take the pool before the rest arrive)
+  fn offerPiece(self: &mut, sc: &mut C, stream: u32, piece: IoBuf) Option[IoBuf] {
+    // a floor on the count: the first connections of a burst are not given the whole pool for the sake of being alone
+    var live = liveConnActors();
+    if live < shareFloor {live = shareFloor;}
+    // what the pool gives the buffers a peer's bytes cause (tryMake): the bound less THE RESERVE, which iobuf's stats() gives
+    // by its own rule. The writes' own buffers are those, so the shares are of this
+    let st = stats();
+    let allowance = ((st.maxBytes - st.reserveBytes) / 4usize) * 3usize / usize.from(live);
+    // the refused piece itself waits in the record and is a block of the pool too, so it counts: refused when the queue plus
+    // the piece would pass the share, but never when nothing is queued (a connection with an empty queue always takes one)
+    let queued = sc.queuedCapacity();
+    if !protoClosed && piece.len() > 0usize && queued > 0usize && queued + piece.capacity() > allowance {
+      return Some[IoBuf](piece);
+    }
+    sc.sendData(stream, piece)
+  }
+
   // One step's answer: the stream looked up again, the piece handed to the protocol, or the body finished or broken.
   // 'cut': the group the walk runs in was cut when the step answered, so whatever it gave is not a whole body's
   fn walkStep(self: &mut, sc: &mut C, host: ExchangeHost, stream: u32, rid: u64, step: Option[PieceItem], cut: bool) u32 {
@@ -702,7 +733,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
               }
               return self.breakBody(sc, host, stream);
             }
-            match sc.sendData(stream, piece) {
+            match self.offerPiece(sc, stream, piece) {
               case var Some(back) {
                 match streams.getMut(&stream) {
                   case let Some(r) {r.held = Some[IoBuf](back);}
@@ -770,7 +801,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
       }
       match piece {
         case var Some(b) {
-          match sc.sendData(at.stream, b) {
+          match self.offerPiece(sc, at.stream, b) {
             case var Some(back) {
               match streams.getMut(&at.stream) {
                 case let Some(r) {r.held = Some[IoBuf](back);}

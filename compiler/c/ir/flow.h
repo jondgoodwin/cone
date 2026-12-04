@@ -379,6 +379,8 @@ void flowTempRead(INode **nodep);
 // slot, and the loan walk a root to end with its statement. One whose death
 // does nothing is 'kept', as nothing finalizes it.
 void flowTempBorrowed(INode **nodep);
+// Does this expression give what a store left in its target (an ordinary or compound assignment)?
+int flowGivesStored(INode *node);
 
 // What a drop flag holds at run time: which value, if any, its variable holds
 enum DropFlagState {

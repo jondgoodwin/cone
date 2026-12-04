@@ -485,6 +485,11 @@ static int rgReachAmong(INode *cont, int writable, uint32_t count) {
 }
 
 int reshapeGlobalsReach(INode *cont) {
+    // A key an include file records ('@reshapes') is the importer's knowledge of a global it cannot
+    // see, so a type a library reshapes through its globals counts as reached by a global. Asked
+    // before the memo: keys are added as include files parse, and the memo knows only this compile's
+    if (shapeRecordKeyKnown(cont))
+        return 1;
     if (rgSeen() < rgUsed)
         return rgReachAmong(cont, 0, rgSeen());
     RgMemo *m = NULL;
@@ -544,6 +549,105 @@ int reshapeMutGlobalsReach(INode *cont) {
             m->reaches = 1;
     }
     return m->reaches;
+}
+
+// ---- The types a global reaches ----------------------------------------------------
+
+// Each type a call might be asked about, as the container of a borrow, that some global reaches: a
+// shape-changing struct, an enum, a trait, or an owner's type (reshapeOwnerCont), found by
+// following the global's type through fields, elements, references, pointers and type arguments.
+// What a library's include file records of a function (shapeReshapeRecord) is asked of each
+static INode **rgConts = NULL;
+static uint32_t rgContsUsed = 0;
+static uint32_t rgContsCap = 0;
+static INode **rgSeenTypes = NULL;
+static uint32_t rgSeenUsed = 0;
+static uint32_t rgSeenCap = 0;
+
+static int rgPush(INode ***list, uint32_t *used, uint32_t *cap, INode *node) {
+    for (uint32_t i = 0; i < *used; ++i) {
+        if ((*list)[i] == node)
+            return 0;
+    }
+    if (*used == *cap) {
+        INode **old = *list;
+        *cap = *cap ? *cap * 2 : 64;
+        *list = (INode **)memAllocBlk(*cap * sizeof(INode *));
+        if (old)
+            memcpy(*list, old, *used * sizeof(INode *));
+    }
+    (*list)[(*used)++] = node;
+    return 1;
+}
+
+static void rgContWalk(INode *type) {
+    if (type == NULL)
+        return;
+    switch (type->tag) {
+    case NameUseTag:
+        if (isTypeNode(type))
+            rgContWalk(itypeGetTypeDcl(type));
+        return;
+    case AliasDclTag:
+        rgContWalk(((AliasDclNode *)type)->target);
+        return;
+    case RefTag:
+    case ArrayRefTag:
+    case VirtRefTag:
+    {
+        RefNode *ref = (RefNode *)type;
+        if (type->tag == RefTag && ref->region && itypeGetTypeDcl(ref->region) != borrowRef)
+            rgPush(&rgConts, &rgContsUsed, &rgContsCap, reshapeOwnerCont(type));
+        rgContWalk(ref->vtexp);
+        return;
+    }
+    case PtrTag:
+        rgContWalk(((StarNode *)type)->vtexp);
+        return;
+    case ArrayTag:
+        rgContWalk(arrayElemType(type));
+        return;
+    case TTupleTag:
+    {
+        INode **nodesp;
+        uint32_t cnt;
+        for (nodesFor(((TupleNode *)type)->elems, cnt, nodesp))
+            rgContWalk(*nodesp);
+        return;
+    }
+    case StructTag:
+    {
+        if (!rgPush(&rgSeenTypes, &rgSeenUsed, &rgSeenCap, type))
+            return;
+        if (((StructNode *)type)->genericinfo)
+            return;
+        if (shapeChanging((StructNode *)type) || reshapeIsSum(type) || (type->flags & TraitType))
+            rgPush(&rgConts, &rgContsUsed, &rgContsCap, type);
+        INode **nodesp;
+        uint32_t cnt;
+        for (nodelistFor(&((StructNode *)type)->fields, cnt, nodesp))
+            rgContWalk(((IExpNode *)*nodesp)->vtype);
+        Nodes *args = itypeInstanceTypeArgs(type);
+        if (args) {
+            for (nodesFor(args, cnt, nodesp))
+                rgContWalk(*nodesp);
+        }
+        return;
+    }
+    default:
+        return;
+    }
+}
+
+uint32_t reshapeGlobalConts(INode ***conts) {
+    rgContsUsed = 0;
+    rgSeenUsed = 0;
+    for (uint32_t i = 0; i < rgUsed; ++i) {
+        if (rgGlobals[i]->vtype != NULL && rgGlobals[i]->vtype != unknownType)
+            rgContWalk(rgGlobals[i]->vtype);
+    }
+    *conts = rgConts;
+    return rgContsUsed;
 }
 
 uint32_t reshapeGlobalCount(void) {
@@ -924,7 +1028,10 @@ static int reshapeCallBody(FnCallNode *call, FnDclNode *meth, int recvunique, IN
             || reshapeArgArenaDeath(t, cont, owner, nmine > 0);
     }
     if (!capable) {
-        if (visible && reshapeGlobalsReach(cont) && shapeTypeReshapes(callee, cont, 0)) {
+        // Through a global: of the body when visible; of the include file's record ('@reshapes') when
+        // it leaves the body out, whose library globals are not visible here
+        if ((visible && reshapeGlobalsReach(cont) && shapeTypeReshapes(callee, cont, 0))
+                || shapeRecordReshapes(callee, cont)) {
             verdict->why = ReshapeGlobal;
             return 1;
         }
@@ -1091,8 +1198,10 @@ static int reshapeCallBody(FnCallNode *call, FnDclNode *meth, int recvunique, IN
         }
         return 0;
     }
-    // Handed nothing that reaches it: only a callee that does so through a global
-    if (visible && reshapeGlobalsReach(cont) && shapeTypeReshapes(callee, cont, 0)) {
+    // Handed nothing that reaches it: only a callee that does so through a global (its body's, when
+    // visible; else its include file's record)
+    if ((visible && reshapeGlobalsReach(cont) && shapeTypeReshapes(callee, cont, 0))
+            || shapeRecordReshapes(callee, cont)) {
         verdict->why = ReshapeGlobal;
         return 1;
     }
@@ -1129,7 +1238,8 @@ static int reshapeDeathChanges(ShapeDeath *death, ReshapeDying *d) {
         return 0;
     if (reshapeDeathReaches(death->self, d->cont, d->owner, d->local))
         return !siVisible(fn) || rcIsVirtualCont(d->cont) || shapeTypeReshapes(fn, d->cont, 1);
-    return siVisible(fn) && reshapeGlobalsReach(d->cont) && shapeTypeReshapes(fn, d->cont, 0);
+    return (siVisible(fn) && reshapeGlobalsReach(d->cont) && shapeTypeReshapes(fn, d->cont, 0))
+        || shapeRecordReshapes(fn, d->cont);
 }
 
 // One piece of code a death runs, asked as a written call of it would be, with the

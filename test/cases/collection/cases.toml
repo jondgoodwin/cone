@@ -965,6 +965,40 @@ description = "Row 1124: a value whose method runs imported code that calls a vi
 tags = ["flow"]
 diagnostics = 6
 
+# Row 1196 (Bug 145): a library function that replaces a collection reached through the library's own
+# private 'var' global, called by a program holding a borrow into that collection through its own handle of
+# the shared owner, is refused at the call (the same 1339 as when the body is visible), by the record
+# ('@reshapes') the library's compile writes in its include file: followed through the functions it
+# calls (a library with no global of its own carries what it calls). The link scenario builds two packages
+# (q owns the globals, r calls q) and pins both include files byte for byte, and runs the controls that pass;
+# the reject scenario is refused through the record for each shape; the mutant drops the record and the
+# program is accepted (the record is what refuses it).
+[scenario.collection_reshape_global_link]
+category = "run"
+description = "Row 1196: packages q (functions replacing a list reached through its own 'var' globals, directly, through its own function, generically and through a returned shared owner) and r (calling q's) compiled on their own record ('@reshapes') in their include files the types each reshapes through a global, and nothing for 'tick'; the program passes the controls (a function recorded for another type, one recorded for none, reshaping after the borrow's last use) and runs them"
+tags = ["flow", "genllvm", "runtime"]
+link = ["coll/collections.conebuild", "trace/trace.conebuild", "q/q.conebuild", "r/r.conebuild"]
+include = ["include/q.cone", "include/r.cone"]
+
+[scenario.collection_flow_reshape_global_xpkg]
+category = "reject"
+description = "Row 1196: a borrow into the list of a shared Holder held across a call of a function of another package that replaces it through that package's own global (directly, through another function of the package, through a function of a second package that owns no global, a generic function, and the function that makes the Holder, or this module's function calling one) is refused 1339 by the record in the include file; the functions recorded for another type or for none pass"
+tags = ["flow"]
+diagnostics = 7
+
+[scenario.collection_reshape_global_xpkg_mutant]
+category = "compile"
+description = "Row 1196 mutant: the same borrow held across q's 'poke' as collection_flow_reshape_global_xpkg, against an include file with the '@reshapes' record dropped, is accepted: the record is what refuses it"
+tags = ["flow"]
+
+# A KNOWN over-refusal, pinned: the record's key is the type at depth 0, so List[String] and List[i64] both
+# spell "List". Widening the key would make this a compile; then this scenario changes with it.
+[scenario.collection_flow_reshape_global_depth0]
+category = "reject"
+description = "Row 1196, a known over-refusal pinned: a borrow into a List[String] held by an Rc that no global of the library reaches, across the library's 'poke', which replaces a List[i64] through its global, is refused 1339 because the '@reshapes' key spells both 'List'; widening the key would turn this into an accept"
+tags = ["flow"]
+diagnostics = 1
+
 # A '_' target in a body the shape inference reads (shapeinfer.c): it writes no
 # place, and names nothing, so it has no type to ask. Asking one was error 1075,
 # a compiler defect, wherever such a body was read: a callee of a call made while
@@ -1785,10 +1819,11 @@ description = "Row 1042: a view into a collection a struct holds ('v.style()' of
 tags = ["flow"]
 diagnostics = 21
 
-[scenario.collection_flow_view_other_name_gap]
-category = "run"
-description = "Row 1042 / row 1151: KNOWN HOLES, accepted and run today: a view into a Voice's list, then a callee that pushes to the list field of a Voice reached through a reference, holder struct, list, owner, array or Rc (master's gap; row 1151 closes it and this becomes a reject test)"
-tags = ["flow", "genllvm", "runtime"]
+[scenario.collection_flow_view_other_name_gap_reject]
+category = "reject"
+description = "Row 1042 holes closed by row 1035: a view into a Voice's list, then a callee that pushes to the list field of a Voice reached through a holder struct, owner, struct field, Rc or array is refused (six calls)"
+tags = ["flow"]
+diagnostics = 6
 
 [scenario.collection_flow_view_other_name_ok]
 category = "run"
@@ -1911,6 +1946,20 @@ diagnostics = 5
 [scenario.collection_arena_death_success]
 category = "run"
 description = "Row 1095: correct arena code stays accepted when an arena's death is asked what its values' 'final's may change: a view taken after the arena's end, one whose last use precedes it, a 'final' that reshapes nothing, a value with no 'final', a 'final' that reshapes a list no view points into"
+tags = ["flow", "genllvm", "runtime"]
+
+# A function handed a reference to a type that changes shape, that grows or frees a collection
+# held in a field of it, reshapes it (collection_reshape_arg_field_success holds what stays
+# accepted). Row 1035.
+[scenario.collection_flow_reshape_arg_field]
+category = "reject"
+description = "A view a type's own method lends, held while a free function, a static method, another type's method, a generic function, a closure handed the reference or capturing it, a function reaching it through another struct's field, or a function lending its field to a helper, grows the list the field holds"
+tags = ["flow"]
+diagnostics = 8
+
+[scenario.collection_reshape_arg_field_success]
+category = "run"
+description = "A view used up before the same calls, a view taken after, an element set in place, a Shelf the function owns grown, and a number field lent to a helper, held across a call handed what reaches the type"
 tags = ["flow", "genllvm", "runtime"]
 
 [scenario.collection_arena_held_link]
