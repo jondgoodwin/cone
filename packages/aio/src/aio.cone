@@ -699,7 +699,7 @@ import sync use Mutex, Condvar;
 import collections use List, String;
 import iobuf use IoBuf, Chain;
 import time use Instant, Duration;
-import iocore use Loop, Waker, Op, OpCore, OpRec, OpPool, Completion, Handle, SocketAddr, KeepAlive, IoError, CancelGroup, Access, Outcome, Lane, WorkFn, FileStat, forever, resolveOp, resolveWork, addressesIn, statOp, fileStatIn, answerError, threadTimes, Shared, issueDone, issuePending, issueStarted, issueNot, DatagramBatch, OpId, holdsOp, noSuchHandleCode, noMemoryCode, Cause, startDirect, takeBackDirect, answerEarlyDirect, setDirectHook, directDone, directLate, directEarly, callerListen, callerBindUdp, callerOpenFile, callerAdoptChild, madeHandle;
+import iocore use Loop, Waker, Op, OpCore, OpRec, OpPool, Completion, Handle, SocketAddr, KeepAlive, IoError, CancelGroup, Access, Outcome, Lane, WorkFn, FileStat, forever, resolveOp, resolveWork, addressesIn, statOp, fileStatIn, answerError, threadTimes, Shared, issueDone, issuePending, issueStarted, issueNot, DatagramBatch, OpId, holdsOp, noSuchHandleCode, noMemoryCode, Cause, startDirect, takeBackDirect, answerEarlyDirect, setDirectHook, directDone, directLate, directEarly, callerListen, callerBindUdp, callerOpenFile, callerAdoptChild, callerAdoptPipe, madeHandle;
 import path use Path;
 import process;
 import actors;
@@ -907,6 +907,12 @@ fn childHere(w: u32) bool {
   w == opWaitChild
 }
 
+// A pipe end's read or write, which startRec sends down the worker path on both systems (PIPES ON THE WORKER PORT): a pipe
+// adopted with the worker port on is worker-side, and one that is not falls through to the Loop as ever
+fn pipeHere(w: u32) bool {
+  w == opPipeRead || w == opPipeWrite
+}
+
 // The seam starts the operation: the reply goes into the record. A read into
 // a buffer or a write is issued here first, on the awaiting actor's worker
 // (iocore's WORKER-SIDE ISSUE), its handle's entry locked across the issue and
@@ -934,7 +940,7 @@ fn startRec(ctx: *u8, rp: actors.Reply) {
     return;
   }
   if w == opRecv || w == opSend || w == opRecvFrom || w == opSendTo || w == opRecvMany || w == opAccept
-      || w == opAcceptFrom || fileHere(w) || childHere(w) {
+      || w == opAcceptFrom || fileHere(w) || childHere(w) || pipeHere(w) {
     let sh = sharedNow();
     let h = (*(ctx as *OpCore)).handle;
     // A datagram's issue takes the entry SHARED: sends and receives on one UDP
@@ -1999,6 +2005,7 @@ struct IoThread {
   pub hot: Atomic[u32];         // workers that have asked for a pass and not gone idle since
   pub asks: Atomic[u64];        // turns ended that asked for a pass: the I/O thread watches it move
   pub workerDone: Atomic[u64];  // records answered by workers' passes (opStats)
+  pub lostWakes: Atomic[u64];   // times the idle backstop found work and no wake taken (opStats; row 1190)
   pub seen: u64;                // the I/O thread's own: 'asks' at its last look,
   pub lookedAt: Instant;        //   and when that was
   pub lastAsk: Atomic[i64];     // while it stands aside, when a turn last asked (Instant's nanoseconds)
@@ -2437,11 +2444,26 @@ fn ioMain(arg: IoArg) u32 {
     var roomNext = Instant.now();           // the next backstop retry of parked reads (ROOM)
     while more {
       var waitTo = if quick {Instant.now()} else {forever()};
+      // IDLE BACKSTOP (row 1190): the poll does not wait past idleBackstopMs. A wake that never comes (row 1190's
+      // closebind hang: a post the system never delivered, the word stuck raised) then costs that long, not the
+      // program's life. 'capped' says that this cap, and no earlier limit, ends the wait
+      var capped = false;
+      if !quick {
+        let cap = Instant.now() + Duration.fromMillis(idleBackstopMs);
+        if cap < waitTo {
+          waitTo = cap;
+          capped = true;
+        }
+      }
       if roomHead.load() != 0usize && roomNext < waitTo {
         waitTo = roomNext;       // the backstop (ROOM): while a read is parked the poll does not wait past it
+        capped = false;
       }
+      var wakesBefore = 0u64;
+      if capped {wakesBefore = lp.counters().wakes;}
       lp.poll(waitTo, out);
       quick = false;
+      let answered = out.len() != 0usize;
       out.clear();
       ioLock.lock();
       let h = (*me).head;
@@ -2452,6 +2474,16 @@ fn ioMain(arg: IoArg) u32 {
       (*me).rtail = nullCore();
       let stop = ended.load();
       ioLock.unlock();
+      // The capped wait ran out with no answer and no wake taken, and there is work: its wake never came. (A wake
+      // posted in the last instant, after the poll gave up, would also read so, and is counted; it needs the
+      // job to be queued within microseconds of the cap, which no loop of back-to-back jobs does)
+      // Not on the stop iteration: shutdown takes the queued work with no wake posted for it, and that is no loss.
+      if capped && !stop && !answered && (h as usize != 0usize || r as usize != 0usize) && Instant.now() >= waitTo
+          && lp.counters().wakes == wakesBefore {
+        (*me).lostWakes.addOrdered(1u64, MemOrder.Relaxed);
+        lp.healWake();
+        sayLostWake();
+      }
       if stop {
         keepCounters(lp.counters(), born);
         dropJobs(h);
@@ -2612,6 +2644,17 @@ fn endUnstarted(first: *OpCore, lp: &mut Loop) {
     }
     p = next;
   }
+}
+
+// The I/O thread's idle backstop (IDLE BACKSTOP, in ioMain): with no service hosted its poll waits at most this long
+const idleBackstopMs = 1000i64;
+
+// One line on stderr each time the idle backstop finds a wake that never came
+fn sayLostWake() {
+  let line = "aio: the I/O thread found work queued after an idle wait with no wake taken (a lost wake, row 1190)\n";
+  let text = line as &Array[u8];
+  libc.fwrite(text as *u8, 1usize, text.len, libc.stderr());
+  libc.fflush(libc.stderr());
 }
 
 // '<program>: ended with N awaited operations pending' on stderr, in one write,
@@ -3312,6 +3355,8 @@ pub struct OpStats {
   pub contended: u64;      // handle entry locks that had to be waited for (iocore's Shared.contended)
   pub recordBytes: u64;    // the size of one record (iocore's OpCore and aio's part)
   pub workerDone: u64;     // of loopDone, those taken back by workers' passes (A WORKER'S PASS)
+  pub lostWakes: u64;      // times the I/O thread's idle backstop (IDLE BACKSTOP) timed out and found work queued with no
+                           // wake taken: a wake that never came (row 1190). Each prints a line on stderr; 0 in a sound run
 }
 
 // The pool's counts, and the two above: zero before the first record is taken
@@ -3323,6 +3368,7 @@ pub fn opStats() OpStats {
   var over = 0u64;
   var contended = 0u64;
   var workerDone = 0u64;
+  var lost = 0u64;
   ioLock.lock();
   let t = io.load() as *IoThread;
   if t as usize != 0usize {
@@ -3330,6 +3376,7 @@ pub fn opStats() OpStats {
     done = mem.atomicLoad[u64](&(*t).loopDone as *u64, MemOrder.Relaxed);
     contended = (*t).shared.contended();
     workerDone = (*t).workerDone.loadOrdered(MemOrder.Relaxed);
+    lost = (*t).lostWakes.loadOrdered(MemOrder.Relaxed);
   }
   var c = countsAt.load() as *HereCounts;
   while c as usize != 0usize {
@@ -3342,11 +3389,11 @@ pub fn opStats() OpStats {
   let at = poolAt.load();
   if at == 0usize {
     return OpStats(0u64, 0u64, cancelsAsked.load(), takenAway.load(), queued, done, started, here, over, contended,
-      u64.from(mem.sizeof[OpRec[Ask]]()), workerDone);
+      u64.from(mem.sizeof[OpRec[Ask]]()), workerDone, 0u64);
   }
   let pl = at as *OpPool[Ask] as &OpPool[Ask];
   OpStats(u64.from(pl.inUse()), u64.from(pl.size()), cancelsAsked.load(), takenAway.load(), queued, done,
-    started, here, over, contended, u64.from(mem.sizeof[OpRec[Ask]]()), workerDone)
+    started, here, over, contended, u64.from(mem.sizeof[OpRec[Ask]]()), workerDone, lost)
 }
 
 // ---------------------------------------------------------------------------
@@ -3453,10 +3500,26 @@ struct OpenFileJob {
   }
 }
 
-// A pipe end adopted on the I/O thread's Loop, which holds it
+// A pipe end adopted: with the worker port on on the caller's thread ('here', PIPES ON THE WORKER PORT), else on the I/O
+// thread's Loop, which holds it. The end's number was given away ('intoRaw') before the job was made, and the table or the
+// Loop owns it from the adopt, whatever the result
 struct AdoptPipeJob {
   pub raw: usize;
   pub reply: actors.Reply;
+
+  // On the caller's thread, with the worker port on, on both systems (row 1178). A refusal (Ok(none): no table, no room)
+  // leaves the number the caller's, for the Loop's way
+  fn here(self: &mut, sh: &Shared) bool {
+    if !udpOn.load() {return false;}
+    match callerAdoptPipe(sh, actors.workerPort(), raw) {
+      case let Ok(ok) {
+        if ok.isNone() {return false;}
+        actors.answerNowIn[Result[Pipe, IoError]](&mut reply, Ok[Pipe, IoError](Pipe(ok)));
+      }
+      case let Err(e) {actors.answerNowIn[Result[Pipe, IoError]](&mut reply, Err[Pipe, IoError](e));}
+    }
+    true
+  }
 
   fn run(self, lp: &mut Loop) {
     let raw, rp = self.(raw, reply);
@@ -3467,18 +3530,29 @@ struct AdoptPipeJob {
   }
 }
 
-// A child process adopted on the I/O thread's Loop. The ChildProcess is let go ('intoRaw') once the Loop holds it: on
-// Windows at once (the Loop owns the HANDLE whatever the result), on Linux only after the pidfd was made, so that a failed
+// A child process adopted: with the worker port on on the caller's thread ('here'), else on the I/O thread's Loop. The
+// ChildProcess is let go ('release' there, 'intoRaw' on the Loop) once the table or the Loop holds it: on the Loop on Windows
+// at once (the Loop owns the HANDLE whatever the result), on Linux only after the pidfd was made, so that a failed
 // adopt drops it here and the child is ended and reaped
 struct AdoptChildJob {
   pub proc: process.ChildProcess;
   pub reply: actors.Reply;
 
-  // STILL THE LOOP'S (row 1179): 'ChildProcess.intoRaw' consumes the process and a job's body is only borrowed here
-  // (Linux's callerAdoptChild is ready: it needs a non-consuming 'intoRaw' on ChildProcess, a process change not made
-  // in this row; Windows' HANDLE is given away on adopting)
+  // On the caller's thread, with the worker port on, on both systems (row 1179). The body is only borrowed here, so the
+  // process is read ('raw') and let go ('release') without being consumed, and only once the table took it: a refusal
+  // (Ok(none)) leaves the ChildProcess owned for the Loop's way, and an Err drops it with the job (the child is ended
+  // and reaped, as on the Loop)
   fn here(self: &mut, sh: &Shared) bool {
-    false
+    if !udpOn.load() {return false;}
+    match callerAdoptChild(sh, actors.workerPort(), proc.raw()) {
+      case let Ok(ok) {
+        if ok.isNone() {return false;}
+        proc.release();
+        actors.answerNowIn[Result[Child, IoError]](&mut reply, Ok[Child, IoError](Child(ok)));
+      }
+      case let Err(e) {actors.answerNowIn[Result[Child, IoError]](&mut reply, Err[Child, IoError](e));}
+    }
+    true
   }
 
   fn run(self, lp: &mut Loop) {
@@ -4240,16 +4314,19 @@ pub struct Child is Move, Sendable {
   }
 }
 
-// A pipe end ('process.Child.takeStdout', 'takeStderr' and 'takeStdin': 'adoptStdout', 'adoptStderr', 'adoptStdin') given to the I/O thread's Loop, which owns it from
-// then on (iocore's adoptPipe); the end gives its number away ('intoRaw') here
+// A pipe end ('process.Child.takeStdout', 'takeStderr' and 'takeStdin': 'adoptStdout', 'adoptStderr', 'adoptStdin') given to
+// the table or the Loop, which owns it from then on; the end gives its number away ('intoRaw') here. With the worker port on
+// (a UDP socket bound or a listener made) the pipe is worker-side, as a file is: its reads and writes are the worker threads',
+// and it closes on the caller's thread (iocore, PIPES ON THE WORKER PORT); else it is the I/O thread's Loop's (iocore's
+// adoptPipe)
 pub fn adoptStdout(end: process.ChildStdout) actors.Awaitable[Result[Pipe, IoError]] {
-  awaitable[AdoptPipeJob, Result[Pipe, IoError]](AdoptPipeJob(end.intoRaw(), actors.Reply()))
+  controlAwaitable[AdoptPipeJob, Result[Pipe, IoError]](AdoptPipeJob(end.intoRaw(), actors.Reply()))
 }
 pub fn adoptStderr(end: process.ChildStderr) actors.Awaitable[Result[Pipe, IoError]] {
-  awaitable[AdoptPipeJob, Result[Pipe, IoError]](AdoptPipeJob(end.intoRaw(), actors.Reply()))
+  controlAwaitable[AdoptPipeJob, Result[Pipe, IoError]](AdoptPipeJob(end.intoRaw(), actors.Reply()))
 }
 pub fn adoptStdin(end: process.ChildStdin) actors.Awaitable[Result[Pipe, IoError]] {
-  awaitable[AdoptPipeJob, Result[Pipe, IoError]](AdoptPipeJob(end.intoRaw(), actors.Reply()))
+  controlAwaitable[AdoptPipeJob, Result[Pipe, IoError]](AdoptPipeJob(end.intoRaw(), actors.Reply()))
 }
 
 // A child process ('process.Child.takeProcess') given to the I/O thread's Loop (iocore's adoptChild: Windows' HANDLE is

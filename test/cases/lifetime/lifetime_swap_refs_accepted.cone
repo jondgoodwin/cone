@@ -1,0 +1,75 @@
+// The safe neighbours of lifetime_swap_refs_held_refused: a swap of two reference variables with no view
+// held through either, and a view whose last use is before the swap, or before the store through the other
+// name. Nothing the swap moves is still borrowed when it is stored over.
+//
+// Verdict: accept; prints what is read. Worked by hand: x = [7], y = [8]. After the swaps, 'p' points at
+// y and 'q' at x; reading through them gives 8 and 7.
+// Basis: references-and-regions.md, "Lifetimes: one invariant". Row 999 (lane 1624).
+
+mod lifetime_swap_refs_accepted;
+
+import collections use *;
+import stdio use *;
+
+fn swapPlain() {
+  var x = List[i32](); x.push(7i32);
+  var y = List[i32](); y.push(8i32);
+  var p = &mut x;
+  var q = &mut y;
+  p <-> q;
+  printInt(i64.from((*p)[0usize]));   // 8
+  printInt(i64.from((*q)[0usize]));   // 7
+}
+
+fn viewDeadBeforeSwap() {
+  var x = List[i32](); x.push(7i32);
+  var y = List[i32](); y.push(8i32);
+  var p = &mut x;
+  var q = &mut y;
+  let a = &(*p)[0usize];
+  printInt(i64.from(*a));             // 7, the view's last use
+  p <-> q;
+  *q = List[i32]();
+  q.push(9i32);
+  printInt(i64.from((*q)[0usize]));   // 9
+}
+
+fn viewDeadBeforeStore() {
+  var x = List[i32](); x.push(7i32);
+  var y = List[i32](); y.push(8i32);
+  var p = &mut x;
+  var q = &mut y;
+  let a = &(*p)[0usize];
+  p <-> q;
+  printInt(i64.from(*a));             // 7: still x's element, read before the store
+  *q = List[i32]();
+  printInt(i64.from(q.len()));        // 0
+}
+
+fn uniNoView(var p: &uni List[i32], var q: &uni List[i32]) {
+  p <-> q;
+  *q = List[i32]();
+  q.push(5i32);
+  printInt(i64.from((*q)[0usize]));   // 5
+  printInt(i64.from((*p)[0usize]));   // 8
+}
+
+fn uniViewDead(var p: &uni List[i32], var q: &uni List[i32]) {
+  let a = &(*p)[0usize];
+  printInt(i64.from(*a));             // 7
+  p <-> q;
+  printInt(i64.from((*p)[0usize]));   // 8
+}
+
+fn main() i32 {
+  swapPlain();
+  viewDeadBeforeSwap();
+  viewDeadBeforeStore();
+  var x = List[i32](); x.push(7i32);
+  var y = List[i32](); y.push(8i32);
+  uniNoView(&uni x, &uni y);
+  var u = List[i32](); u.push(7i32);
+  var v = List[i32](); v.push(8i32);
+  uniViewDead(&uni u, &uni v);
+  0
+}

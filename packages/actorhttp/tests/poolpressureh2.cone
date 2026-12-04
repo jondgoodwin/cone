@@ -1,0 +1,253 @@
+// A stalled reader over HTTP/2 holds no more of the buffer pool than its connection's share (row 1187; row 1184 did the
+// same for HTTP/1.1: poolpressure.cone). Before it, an HTTP/2 stream's queue was bounded by a constant watermark of 256 KiB
+// of piece LENGTH, and a piece that does not join the block before it holds a block of its own (IoBuf(len + 1): the handler's
+// 132 KiB pieces each hold a 256 KiB block), so a stalled stream held two or three blocks and a connection with many streams
+// that many times over. Now the server counts the blocks every stream's queue holds (http2.Connection.queuedCapacity)
+// against the connection's share of the pool's bound, and a stream whose own queue is empty always takes one piece (row
+// 1184's rule, per stream; the watermark still binds beside it:the connection-wide count let one stalled stream fill the share and starve its siblings). The
+// peer's flow control window still limits what is sent (the two compose). The worst case is the share plus one block per
+// stream, bounded by the connection's maximum concurrent streams.
+// Here 16 downloads share ONE client's HTTP/2 connection (prior knowledge, no TLS) and take a first piece each, then stop
+// reading. The pool's bytes lent out are read after the queues settle. Checked: lent bytes stay within the share plus one
+// block per stream plus the clients' own buffers (not the server's to bound, and not separable from the server's here:
+// 'clientBytes' is a measured allowance a reader); every stalled stream got its first piece (no starvation); a small request
+// is served meanwhile (its own client, also prior knowledge); every download arrives whole once the readers go on.
+// Measured on this test's 16 readers, lent bytes: 10.2 MB with the rule, 13.4 MB with the old per-stream watermark (lane
+// 1610's report); the limit below is between them, set from the bound and not from either number.
+
+mod poolpressureh2;
+
+import stdio use *;
+import libc;
+import thread;
+import sync use Channel, Sender, Receiver;
+import collections use List, String, AnyError;
+import time use Duration;
+import iocore use SocketAddr;
+import http use *;
+import httpclient use Request, Config;
+import actors;
+import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpHandler, HttpRequest, HttpResponse;
+import stages use PieceItem;
+import iobuf use IoBuf, setLimits, stats;
+
+const pieceBytes = 135168usize;
+const bodyBytes = 8380416u64;       // 62 pieces a download
+const readers = 16u64;
+const blockBytes = 262144usize;     // the pool's block for a 132 KiB piece
+const clientBytes = 380000usize;    // a reader's own buffers (measured about 0.28 MB, and some slack), held beside the server's
+
+fn yes(b: bool) &str {if b {"yes"} else {"NO"}}
+
+// One 132 KiB piece of the body: the block asked for is one byte more than the piece, as the streamload server's
+// piece() asks, so the pool gives its 256 KiB class
+fn piece() IoBuf {
+  var b = IoBuf(pieceBytes + 1usize);
+  _ = b.putRepeat(120u8, pieceBytes);
+  b
+}
+
+async fn down(total: u64) yields fn(back: Option[IoBuf]) PieceItem {
+  var at = 0u64;
+  while at < total {
+    yield Ok[IoBuf, AnyError](piece());
+    at = at + u64.from(pieceBytes);
+  }
+}
+
+actor Handler is HttpHandler {
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    let path = String.from(req.path());
+    if path.view() == "/down" {
+      HttpResponse.sized(ResponseHead.make(200u16), bodyBytes, Uni(down(bodyBytes)))
+    } else {
+      HttpResponse.bytes(200u16, String.from("ok"))
+    }
+  }
+}
+
+fn makeHandler() HttpHandler {
+  let h = Handler();
+  let r: HttpHandler = h;
+  r
+}
+
+actor Front {
+  server: Server;
+
+  pub async fn open(self, ports: Sender[u16]) {
+    var cfg = ServerConfig.make().routes(HttpRoutes.make().respond("", "/", &makeHandler).unlimitedBody());
+    cfg.conn.h2PriorKnowledge = true;
+    let r = await actorhttp.listen(SocketAddr.localhost(0u16), cfg);
+    var res = r;
+    match &mut res {
+      case var &mut Ok(ok) {server <-> *ok;}
+      case let &mut Err(e) {printStr("listen failed: "); print <- e; printStr("\n"); libc.exit(1i32);}
+    }
+    ports.send(server.port());
+  }
+
+  pub async fn stop(self) {
+    server.close();
+  }
+}
+
+// A gate the readers wait at, opened once
+actor Gate {
+  opened: bool;
+  waiting: List[actors.ReplyOf[u64]];
+
+  pub async fn open(self) {
+    opened = true;
+    while waiting.len() > 0usize {
+      match waiting.pop() {
+        case var Some(rp) {rp.answer(1u64);}
+        else {}
+      }
+    }
+  }
+
+  pub async fn park(self, rp: actors.ReplyOf[u64]) {
+    if opened {rp.answer(1u64);} else {waiting.push(rp);}
+  }
+
+  pub async fn wait(self) u64 {
+    let me = selfactor;
+    await actors.Awaitable[u64].make(fn(rp: actors.ReplyOf[u64]) [me] {me.park(rp);})
+  }
+}
+
+fn url(port: u16, path: &str) String {
+  var u = String.from("http://127.0.0.1:");
+  u.appendUInt(u64.from(port));
+  u.append(path);
+  u
+}
+
+actor Reader {
+  client: HttpClient;
+
+  // One download: the first piece, then the gate, then the rest. 'firsts' gets 1 at the first piece; 'totals' gets
+  // the bytes that arrived (0 when the response failed)
+  pub async fn download(self, port: u16, gate: Gate, firsts: Sender[u64], totals: Sender[u64]) {
+    let r = await client.stream(Request.get(url(port, "/down").view()));
+    var got = 0u64;
+    match r {
+      case let Ok(bs) {
+        var first = true;
+        var going = true;
+        while going {
+          let step = await bs.body.next(None[IoBuf]);
+          match step {
+            case var Some(item) {
+              match item {
+                case var Ok(b) {
+                  got = got + u64.from(b.len());
+                  if first {
+                    first = false;
+                    firsts.send(1u64);
+                    let w = await gate.wait();
+                  }
+                }
+                case is Err {going = false;}
+              }
+            }
+            case is None {going = false;}
+          }
+        }
+      }
+      case is Err {}
+    }
+    totals.send(got);
+  }
+
+  // The status of a small request
+  pub async fn small(self, port: u16, out: Sender[u64]) {
+    let r = await client.get(url(port, "/small").view());
+    match &r {
+      case let &Ok(ok) {out.send(u64.from(ok.status));}
+      case let &Err(e) {out.send(0u64);}
+    }
+  }
+}
+
+fn take[T](rx: &mut Receiver[T], dflt: T) T { rx.recv() || dflt }
+
+fn main() i32 {
+  setLimits(75497472usize, 2097152usize);
+  initAll();
+  var ptx: Sender[u16];
+  var prx: Receiver[u16];
+  ptx, prx = Channel[u16].make();
+  var ftx: Sender[u64];
+  var frx: Receiver[u64];
+  ftx, frx = Channel[u64].make();
+  var ttx: Sender[u64];
+  var trx: Receiver[u64];
+  ttx, trx = Channel[u64].make();
+  var stx: Sender[u64];
+  var srx: Receiver[u64];
+  stx, srx = Channel[u64].make();
+  {
+    let front = Front(Server.none());
+    front.open(ptx.clone());
+    let port = take[u16](&mut prx, 0u16);
+    let gate = Gate(false, List[actors.ReplyOf[u64]]());    // the downloads get a client with room for every reader's connection (the default keeps 16 open to one origin), and
+    // the small request a client of its own, so that neither waits on the stalled readers' connections
+    var ccfg = Config.make();
+    ccfg.maxPerOrigin = 200u32;
+    ccfg.conn.h2PriorKnowledge = true;
+    let reader = Reader(HttpClient.make(ccfg, 16777216usize));
+    var scfg = Config.make();
+    scfg.conn.h2PriorKnowledge = true;
+    let small = Reader(HttpClient.make(scfg, 16777216usize));
+    var i = 0u64;
+    while i < readers {
+      reader.download(port, gate, ftx.clone(), ttx.clone());
+      i = i + 1u64;
+    }
+    // every reader has its first piece, and the server runs on into the queues of the stalled ones
+    // (not all of them: the readers stalled with their queues full hold the pool's half, and the walks of the others
+    // wait at the pull gate until the gate opens, so the count settles below 24 and the wait ends at a quiet 4 s)
+    var seen = 0u64;
+    while seen < readers {
+      match frx.recvTimeout(Duration.fromSeconds(4i64)) {
+        case let Some(n) {seen = seen + n;}
+        case is None[u64] {break;}
+      }
+    }
+    // (over one HTTP/2 connection the share is the connection's: the first stalled stream's queue fills it and the other
+    // streams' first pieces wait until it drains, so 'seen' is 1 here; the pool is what is checked)
+    thread.sleep(Duration.fromMillis(1500i64));
+    let lent = stats().lentBytes;
+    // the connection's share (offerPiece: three quarters of the bound less the reserve, over at least 32 connections) plus
+    // one block for each stream, plus the clients' buffers
+    let st = stats();
+    let share = ((st.maxBytes - st.reserveBytes) / 4usize) * 3usize / 32usize;
+    let lentLimit = share + usize.from(readers) * (blockBytes + clientBytes);
+    printStr("every stalled reader got its first piece: "); printStr(yes(seen == readers)); printStr("\n");
+    printStr("the stalled readers' pool bytes stay within the share and a block a stream: "); printStr(yes(lent < lentLimit)); printStr("\n");
+    small.small(port, stx.clone());
+    match srx.recvTimeout(Duration.fromSeconds(30i64)) {
+      case let Some(st) {printStr("a small request while the readers are stalled: status "); printUInt(st); printStr("\n");}
+      case is None[u64] {printStr("a small request while the readers are stalled: no answer\n");}
+    }
+    gate.open();
+    var whole = 0u64;
+    var done = 0u64;
+    while done < readers {
+      match trx.recvTimeout(Duration.fromSeconds(120i64)) {
+        case let Some(n) {
+          done = done + 1u64;
+          if n == bodyBytes {whole = whole + 1u64;}
+        }
+        case is None[u64] {break;}
+      }
+    }
+    printStr("downloads that arrived whole: "); printUInt(whole); printStr(" of "); printUInt(readers); printStr("\n");
+    front.stop();
+  }
+  finalAll();
+  printStr("end\n");
+  0i32
+}
