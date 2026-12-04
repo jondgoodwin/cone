@@ -2065,6 +2065,7 @@ struct IoThread {
   pub hot: Atomic[u32];         // workers that have asked for a pass and not gone idle since
   pub asks: Atomic[u64];        // turns ended that asked for a pass: the I/O thread watches it move
   pub workerDone: Atomic[u64];  // records answered by workers' passes (opStats)
+  pub lostWakes: Atomic[u64];   // times the idle backstop found work and no wake taken (opStats; row 1190)
   pub seen: u64;                // the I/O thread's own: 'asks' at its last look,
   pub lookedAt: Instant;        //   and when that was
   pub lastAsk: Atomic[i64];     // while it stands aside, when a turn last asked (Instant's nanoseconds)
@@ -2614,11 +2615,26 @@ fn ioMain(arg: IoArg) u32 {
     // services is skipped, one test each
     while more {
       var waitTo = if quick {Instant.now()} else {(*me).until};
+      // IDLE BACKSTOP (row 1190): with no service hosted, the poll does not wait past idleBackstopMs. A wake that
+      // never comes (row 1190's closebind hang: a post the system never delivered, the word stuck raised) then costs
+      // that long, not the program's life. 'capped' says that this cap, and no earlier limit, ends the wait
+      var capped = false;
+      if !quick && (*me).hosts.len() == 0usize {
+        let cap = Instant.now() + Duration.fromMillis(idleBackstopMs);
+        if cap < waitTo {
+          waitTo = cap;
+          capped = true;
+        }
+      }
       if roomHead.load() != 0usize && roomNext < waitTo {
         waitTo = roomNext;       // the backstop (ROOM): while a read is parked the poll does not wait past it
+        capped = false;
       }
+      var wakesBefore = 0u64;
+      if capped {wakesBefore = lp.counters().wakes;}
       lp.poll(waitTo, out);
       quick = false;
+      let answered = out.len() != 0usize;
       if (*me).hosts.len() != 0usize {
         offerAll(&(*me).hosts, lp, out);
       }
@@ -2638,6 +2654,16 @@ fn ioMain(arg: IoArg) u32 {
       }
       let stop = ended.load();
       ioLock.unlock();
+      // The capped wait ran out with no answer and no wake taken, and there is work: its wake never came. (A wake
+      // posted in the last instant, after the poll gave up, would also read so, and is counted; it needs the
+      // job to be queued within microseconds of the cap, which no loop of back-to-back jobs does)
+      // Not on the stop iteration: shutdown takes the queued work with no wake posted for it, and that is no loss.
+      if capped && !stop && !answered && (h as usize != 0usize || r as usize != 0usize) && Instant.now() >= waitTo
+          && lp.counters().wakes == wakesBefore {
+        (*me).lostWakes.addOrdered(1u64, MemOrder.Relaxed);
+        lp.healWake();
+        sayLostWake();
+      }
       if stop {
         keepCounters(lp.counters(), born);
         dropJobs(h);
@@ -2811,6 +2837,17 @@ fn endUnstarted(first: *OpCore, lp: &mut Loop) {
     }
     p = next;
   }
+}
+
+// The I/O thread's idle backstop (IDLE BACKSTOP, in ioMain): with no service hosted its poll waits at most this long
+const idleBackstopMs = 1000i64;
+
+// One line on stderr each time the idle backstop finds a wake that never came
+fn sayLostWake() {
+  let line = "aio: the I/O thread found work queued after an idle wait with no wake taken (a lost wake, row 1190)\n";
+  let text = line as &Array[u8];
+  libc.fwrite(text as *u8, 1usize, text.len, libc.stderr());
+  libc.fflush(libc.stderr());
 }
 
 // '<program>: ended with N awaited operations pending' on stderr, in one write,
@@ -3876,6 +3913,8 @@ pub struct OpStats {
   pub contended: u64;      // handle entry locks that had to be waited for (iocore's Shared.contended)
   pub recordBytes: u64;    // the size of one record (iocore's OpCore and aio's part)
   pub workerDone: u64;     // of loopDone, those taken back by workers' passes (A WORKER'S PASS)
+  pub lostWakes: u64;      // times the I/O thread's idle backstop (IDLE BACKSTOP) timed out and found work queued with no
+                           // wake taken: a wake that never came (row 1190). Each prints a line on stderr; 0 in a sound run
 }
 
 // The pool's counts, and the two above: zero before the first record is taken
@@ -3887,6 +3926,7 @@ pub fn opStats() OpStats {
   var over = 0u64;
   var contended = 0u64;
   var workerDone = 0u64;
+  var lost = 0u64;
   ioLock.lock();
   let t = io.load() as *IoThread;
   if t as usize != 0usize {
@@ -3894,6 +3934,7 @@ pub fn opStats() OpStats {
     done = mem.atomicLoad[u64](&(*t).loopDone as *u64, MemOrder.Relaxed);
     contended = (*t).shared.contended();
     workerDone = (*t).workerDone.loadOrdered(MemOrder.Relaxed);
+    lost = (*t).lostWakes.loadOrdered(MemOrder.Relaxed);
   }
   var c = countsAt.load() as *HereCounts;
   while c as usize != 0usize {
@@ -3906,11 +3947,11 @@ pub fn opStats() OpStats {
   let at = poolAt.load();
   if at == 0usize {
     return OpStats(0u64, 0u64, cancelsAsked.load(), takenAway.load(), queued, done, started, here, over, contended,
-      u64.from(mem.sizeof[OpRec[Ask]]()), workerDone);
+      u64.from(mem.sizeof[OpRec[Ask]]()), workerDone, 0u64);
   }
   let pl = at as *OpPool[Ask] as &OpPool[Ask];
   OpStats(u64.from(pl.inUse()), u64.from(pl.size()), cancelsAsked.load(), takenAway.load(), queued, done,
-    started, here, over, contended, u64.from(mem.sizeof[OpRec[Ask]]()), workerDone)
+    started, here, over, contended, u64.from(mem.sizeof[OpRec[Ask]]()), workerDone, lost)
 }
 
 // ---------------------------------------------------------------------------
