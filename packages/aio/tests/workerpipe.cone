@@ -1,0 +1,446 @@
+// A child's pipes on the worker port through aio (iocore's PIPES ON THE WORKER PORT; row 1178): once a UDP socket has
+// been bound the worker port is on, and a pipe end handed over by 'aio.adoptStdout', 'adoptStderr' or 'adoptStdin' is
+// adopted as a call, answered on the actor's worker; its reads and writes are the worker's too (issued under the entry
+// lock, completions on the worker port on Windows, the epoll on Linux), not the I/O thread's Loop's. The child is this
+// test's own executable started again with '--child' and a mode. (pipechild.cone checks the pipes adopted by the Loop,
+// with the port off.)
+//
+// 0. A UDP socket bound and let go: the worker port is on for the rest of the run.
+// 1. A child writing 3000 bytes to each of its output and error: both adopts are answered here, none handed to the I/O
+//    thread; read to the end of the stream (the end is an answer whose buffer gained nothing), 'a's and 'B's apart.
+// 2. A child counting its standard input to the end: all three ends adopted here; 100 bytes written by the actor, the
+//    input pipe dropped (the child sees the end), the child's count read back: 100, none of them wrong.
+// 3. The same with 1 MiB: the write is far larger than a pipe takes at once (back-pressure; on Linux the write moves
+//    part, would block and goes on from where it stopped); every byte arrives once, in order.
+// 4. A child that reads nothing and writes nothing, its output read and 4 MiB written to its input: a read pending is
+//    ended by cancelRead (Cancelled), the write that cannot finish by cancelWrite (Cancelled); a second read pending
+//    when the child is killed answers the end of the stream (Windows: a broken pipe, Linux: end of file).
+// 5. The same child: a read pending and a write pending when the pipe ends are dropped on another actor (closed): both
+//    answer an error and nothing hangs.
+
+mod workerpipe;
+
+import testing use *;
+import stdio use printStr, printUInt;
+import collections use List, String;
+import path use Path;
+import libc;
+import thread;
+import sync use Channel, Sender, Receiver;
+import time use Instant, Duration;
+import iocore use IoError, SocketAddr;
+import iobuf use IoBuf;
+import process;
+import actors;
+import aio use IoLimits, UdpSocket;
+
+extern {
+  fn @c(system) Sleep(ms: u32);
+  fn @c _setmode(fd: i32, mode: i32) i32;
+}
+extern {
+  fn @c usleep(us: u32) i32;
+}
+
+let answered: Atomic[u64];    // cancelled operations answered, counted by the actor that awaited them
+
+fn @initpure init() {
+  answered = Atomic[u64].of(0u64);
+}
+
+fn take(rx: &mut Receiver[u64]) u64 { rx.recv() || 999u64 }
+
+fn number(s: &String) u64 { u64.parse(s.view()) || 0u64 }
+
+// The owned values a launch gives, unwrapped (every one is there in these tests)
+fn outOf(o: Option[process.ChildStdout]) process.ChildStdout { match o { case var Some(x) { x } case is None { panic("no stdout end") } } }
+fn errOf(o: Option[process.ChildStderr]) process.ChildStderr { match o { case var Some(x) { x } case is None { panic("no stderr end") } } }
+fn inOf(o: Option[process.ChildStdin]) process.ChildStdin { match o { case var Some(x) { x } case is None { panic("no stdin end") } } }
+fn procOf(o: Option[process.ChildProcess]) process.ChildProcess { match o { case var Some(x) { x } case is None { panic("no process") } } }
+
+// The byte at position i of the stream the actor writes
+fn pattern(i: usize) u8 {u8.from(i % 251usize)}
+
+fn filled(size: usize) IoBuf {
+  var b = IoBuf(size);
+  let p = b.base();
+  var i = 0usize;
+  while i < size {
+    *(p + i) = pattern(i);
+    i = i + 1usize;
+  }
+  b.setLen(size);
+  b
+}
+
+// 'streams': n 'a's to the output, n 'B's to the error
+fn childStreams(n: usize) i32 {
+  var chunk = Array[u8, 4096]() <- fill 0u8;
+  let cp: *u8 = &[]chunk as *u8;
+  var done = 0usize;
+  while done < n {
+    let size = if n - done < 4096usize {n - done} else {4096usize};
+    var j = 0usize;
+    while j < 4096usize { chunk[j] = 'a'; j = j + 1usize; }
+    libc.fwrite(cp, 1usize, size, libc.stdout());
+    j = 0usize;
+    while j < 4096usize { chunk[j] = 'B'; j = j + 1usize; }
+    libc.fwrite(cp, 1usize, size, libc.stderr());
+    done = done + size;
+  }
+  libc.fflush(libc.stdout());
+  libc.fflush(libc.stderr());
+  0i32
+}
+
+// 'count': read the standard input to its end; write "<bytes> <wrong>\n", wrong being the bytes that are not the pattern
+fn childCount() i32 {
+  #if #os == .windows {_setmode(0i32, 32768i32);}
+  var chunk = Array[u8, 4096]() <- fill 0u8;
+  let cp: *u8 = &[]chunk as *u8;
+  var total = 0usize;
+  var bad = 0usize;
+  var more = true;
+  while more {
+    let n = libc.fread(cp, 1usize, 4096usize, libc.stdin());
+    if n == 0usize { more = false; }
+    else {
+      var j = 0usize;
+      while j < n {
+        if chunk[j] != pattern(total + j) { bad = bad + 1usize; }
+        j = j + 1usize;
+      }
+      total = total + n;
+    }
+  }
+  printUInt(u64.from(total));
+  printStr(" ");
+  printUInt(u64.from(bad));
+  printStr("\n");
+  libc.fflush(libc.stdout());
+  0i32
+}
+
+fn child(a: &List[String]) i32 {
+  let mode = &a[2usize];
+  if mode.equals("streams") { return childStreams(usize.from(number(&a[3usize]))); }
+  if mode.equals("count") { return childCount(); }
+  if mode.equals("sleep") {
+    #if #os == .windows {Sleep(60000u32);} #else {usleep(60000000u32);};
+    return 0i32;
+  }
+  1i32
+}
+
+fn command(exe: &str, mode: &str, arg: &str) List[String] {
+  var c = List[String]();
+  c.push(String.from(exe));
+  c.push(String.from("--child"));
+  c.push(String.from(mode));
+  if arg.len > 0usize { c.push(String.from(arg)); }
+  c
+}
+
+fn pipeOf(r: Result[aio.Pipe, IoError]) aio.Pipe {
+  var res = r;
+  var p = aio.Pipe.none();
+  match &mut res {
+    case var &mut Ok(ok) { p <-> *ok; }
+    case let &mut Err(e) {
+      printStr("pipeOf failed: code ");
+      printUInt(u64.from(e.code));
+      printStr("\n");
+      panic("pipeOf: the operation failed");
+    }
+  }
+  p
+}
+
+fn childOf(r: Result[aio.Child, IoError]) aio.Child {
+  var res = r;
+  var c = aio.Child.none();
+  match &mut res {
+    case var &mut Ok(ok) { c <-> *ok; }
+    case let &mut Err(e) {
+      printStr("childOf failed: code ");
+      printUInt(u64.from(e.code));
+      printStr("\n");
+      panic("childOf: the operation failed");
+    }
+  }
+  c
+}
+
+// 1 when an answer is a cancelled operation, 2 when it is another error, 0 when it is Ok
+fn cancelled(r: &Result[IoBuf, IoError]) u64 {
+  match r {
+    case let &Err(e) { if e.isCancelled() {1u64} else {2u64} }
+    else {0u64}
+  }
+}
+
+// The other side of the races: each runs on its own actor, so on any worker. An operation is started when it is awaited,
+// and a cancel asked before that does not reach it, so a canceller asks again and again while the operation waits
+actor Canceller {
+  // p's reads (writes) cancelled, every 50 ms, until the main actor has counted the operation's answer ('answered' has
+  // reached 'round')
+  pub async fn cancelFor(self, p: aio.Pipe, write: bool, round: u64) {
+    while answered.load() < round {
+      if write {p.cancelWrite();} else {p.cancelRead();}
+      let z = await aio.sleep(Duration.fromMillis(50i64));
+    }
+  }
+
+  // p closed (dropped) after 300 ms
+  pub async fn dropAfter(self, p: aio.Pipe) {
+    let z = await aio.sleep(Duration.fromMillis(300i64));
+  }
+
+  // The child ended after 300 ms
+  pub async fn killAfter(self, c: process.Child) {
+    let z = await aio.sleep(Duration.fromMillis(300i64));
+    c.kill();
+  }
+}
+
+actor Tester {
+  // 0. Binds a socket and lets it go: the worker port stays on
+  pub async fn port(self, out: Sender[u64]) {
+    match await aio.bindUdp(SocketAddr.localhost(0u16)) {
+      case var Ok(s) { out.send(1u64); }
+      case is Err { out.send(0u64); }
+    }
+  }
+
+  // The bytes through a pipe to its end: how many, the first one, and whether any answer was an error
+  pub async fn drain(self, p: aio.Pipe, out: Sender[u64]) u64 {
+    var total = 0u64;
+    var first = 0u64;
+    var bad = 0u64;
+    var more = true;
+    while more {
+      let r = await p.read(IoBuf(4096usize));
+      var n = 0usize;
+      var b0 = 0u8;
+      match &r {
+        case let &Ok(buf) {
+          n = buf.len();
+          if n > 0usize { b0 = buf.view()[0usize]; }
+        }
+        else { bad = 1u64; }
+      }
+      if n == 0usize { more = false; }
+      else {
+        total = total + u64.from(n);
+        if first == 0u64 { first = u64.from(b0); }
+      }
+    }
+    out.send(total);
+    out.send(first);
+    out.send(bad);
+    0u64
+  }
+
+  // The two numbers of the 'count' child's line, to the end of its output, and whether any answer was an error
+  pub async fn numbers(self, p: aio.Pipe, out: Sender[u64]) u64 {
+    var cur = 0u64;
+    var idx = 0u64;
+    var n1 = 0u64;
+    var n2 = 0u64;
+    var bad = 0u64;
+    var more = true;
+    while more {
+      let r = await p.read(IoBuf(4096usize));
+      match &r {
+        case let &Ok(buf) {
+          let v = buf.view();
+          let n = buf.len();
+          if n == 0usize { more = false; }
+          var j = 0usize;
+          while j < n {
+            let c = v[j];
+            if c >= '0' && c <= '9' { cur = cur * 10u64 + u64.from(c - '0'); }
+            else if c == ' ' { n1 = cur; cur = 0u64; idx = 1u64; }
+            else if c == '\n' && idx == 1u64 { n2 = cur; cur = 0u64; idx = 2u64; }
+            j = j + 1usize;
+          }
+        }
+        else { bad = 1u64; more = false; }
+      }
+    }
+    out.send(n1);
+    out.send(n2);
+    out.send(bad);
+    0u64
+  }
+
+  // The bytes of b written to the pipe, which is dropped (closed) when this is done: how many the answer says
+  pub async fn sendAll(self, p: aio.Pipe, b: IoBuf) u64 {
+    let w = await p.write(b);
+    match &w {
+      case let &Ok(buf) { u64.from(buf.len()) }
+      else { 0u64 }
+    }
+  }
+
+  // 1. both output ends adopted here, read to their ends
+  pub async fn streams(self, cmd: List[String], out: Sender[u64]) {
+    match process.launch(cmd.view()) {
+      case var Ok(c) {
+        let before = aio.opStats();
+        let po = pipeOf(await aio.adoptStdout(outOf(c.takeStdout())));
+        let pe = pipeOf(await aio.adoptStderr(errOf(c.takeStderr())));
+        let after = aio.opStats();
+        out.send(after.answeredHere - before.answeredHere);
+        out.send(after.handedOver - before.handedOver);
+        let ch = childOf(await aio.adoptChild(procOf(c.takeProcess())));
+        let d1 = await self.drain(po, out.clone());
+        let d2 = await self.drain(pe, out.clone());
+        let w = await ch.exited();
+        match &w {
+          case let &Ok(x) { out.send(u64.from(x.code)); }
+          else { out.send(998u64); }
+        }
+      }
+      case is Err { out.send(997u64); }
+    }
+  }
+
+  // 2, 3. size bytes written to the child's input, which is then closed; what the child counted is read back
+  pub async fn feed(self, cmd: List[String], size: usize, out: Sender[u64]) {
+    match process.launch(cmd.view(), process.Options(stdin: true)) {
+      case var Ok(c) {
+        let before = aio.opStats();
+        let pi = pipeOf(await aio.adoptStdin(inOf(c.takeStdin())));
+        let po = pipeOf(await aio.adoptStdout(outOf(c.takeStdout())));
+        let pe = pipeOf(await aio.adoptStderr(errOf(c.takeStderr())));
+        let after = aio.opStats();
+        out.send(after.answeredHere - before.answeredHere);
+        out.send(after.handedOver - before.handedOver);
+        let ch = childOf(await aio.adoptChild(procOf(c.takeProcess())));
+        let sent = await self.sendAll(pi, filled(size));
+        out.send(sent);
+        let d = await self.numbers(po, out.clone());
+        let w = await ch.exited();
+        match &w {
+          case let &Ok(x) { out.send(u64.from(x.code)); }
+          else { out.send(998u64); }
+        }
+      }
+      case is Err { out.send(997u64); }
+    }
+  }
+
+  // 4. reads and a write that cannot finish, cancelled; a read pending when the child dies
+  pub async fn cancels(self, cmd: List[String], out: Sender[u64]) {
+    match process.launch(cmd.view(), process.Options(stdin: true)) {
+      case var Ok(c) {
+        let pi = pipeOf(await aio.adoptStdin(inOf(c.takeStdin())));
+        let po = pipeOf(await aio.adoptStdout(outOf(c.takeStdout())));
+        let pe = pipeOf(await aio.adoptStderr(errOf(c.takeStderr())));
+        let k = Canceller();
+        let reading = po.read(IoBuf(4096usize));
+        k.cancelFor(po, false, 1u64);
+        let r = await reading;
+        answered.store(1u64);
+        out.send(cancelled(&r));
+        let writing = pi.write(filled(4194304usize));
+        k.cancelFor(pi, true, 2u64);
+        let w = await writing;
+        answered.store(2u64);
+        out.send(cancelled(&w));
+        // The error pipe's read pending when the child dies: the end of the stream
+        let again = pe.read(IoBuf(4096usize));
+        k.killAfter(c);
+        let r2 = await again;
+        match &r2 {
+          case let &Ok(buf) { out.send(if buf.len() == 0usize {1u64} else {0u64}); }
+          else { out.send(0u64); }
+        }
+      }
+      case is Err { out.send(997u64); }
+    }
+  }
+
+  // 5. a read and a write pending when their pipe ends are dropped (closed) on another actor
+  pub async fn closes(self, cmd: List[String], d: Canceller, out: Sender[u64]) {
+    match process.launch(cmd.view(), process.Options(stdin: true)) {
+      case var Ok(c) {
+        let pi = pipeOf(await aio.adoptStdin(inOf(c.takeStdin())));
+        let po = pipeOf(await aio.adoptStdout(outOf(c.takeStdout())));
+        let pe = pipeOf(await aio.adoptStderr(errOf(c.takeStderr())));
+        let reading = po.read(IoBuf(4096usize));
+        d.dropAfter(po);
+        let r = await reading;
+        out.send(if cancelled(&r) != 0u64 {1u64} else {0u64});
+        let writing = pi.write(filled(4194304usize));
+        d.dropAfter(pi);
+        let w = await writing;
+        out.send(if cancelled(&w) != 0u64 {1u64} else {0u64});
+        c.kill();
+        out.send(1u64);
+      }
+      case is Err { out.send(997u64); }
+    }
+  }
+}
+
+fn main() i32 {
+  let a = process.args();
+  if a.len() >= 3usize && a[1usize].equals("--child") { return child(&a); }
+  initAll();
+
+  var exe = Path.from("");
+  match process.currentExe() {
+    case var Ok(e) { exe <-> e; }
+    case is Err { require(false, "currentExe"); }
+  }
+  var tx: Sender[u64];
+  var rx: Receiver[u64];
+  tx, rx = Channel[u64].make();
+  let t = Tester();
+
+  t.port(tx.clone());
+  expectUInt(take(&mut rx), 1u64, "0: a UDP socket bound");
+
+  t.streams(command(exe.view(), "streams", "3000"), tx.clone());
+  expectUInt(take(&mut rx), 2u64, "1: both pipe adopts answered here");
+  expectUInt(take(&mut rx), 0u64, "1: ...none handed to the I/O thread");
+  expectUInt(take(&mut rx), 3000u64, "1: 3000 bytes through the output pipe");
+  expectUInt(take(&mut rx), 97u64, "1: ...'a's");
+  expectUInt(take(&mut rx), 0u64, "1: ...no read failed");
+  expectUInt(take(&mut rx), 3000u64, "1: 3000 bytes through the error pipe");
+  expectUInt(take(&mut rx), 66u64, "1: ...'B's, apart");
+  expectUInt(take(&mut rx), 0u64, "1: ...no read failed");
+  expectUInt(take(&mut rx), 0u64, "1: the child's exit code 0");
+
+  t.feed(command(exe.view(), "count", ""), 100usize, tx.clone());
+  expectUInt(take(&mut rx), 3u64, "2: the three pipe adopts answered here");
+  expectUInt(take(&mut rx), 0u64, "2: ...none handed to the I/O thread");
+  expectUInt(take(&mut rx), 100u64, "2: 100 bytes written");
+  expectUInt(take(&mut rx), 100u64, "2: the child counted 100");
+  expectUInt(take(&mut rx), 0u64, "2: ...none of them wrong");
+  expectUInt(take(&mut rx), 0u64, "2: ...no read failed");
+  expectUInt(take(&mut rx), 0u64, "2: the child's exit code 0");
+
+  t.feed(command(exe.view(), "count", ""), 1048576usize, tx.clone());
+  expectUInt(take(&mut rx), 3u64, "3: the three pipe adopts answered here");
+  expectUInt(take(&mut rx), 0u64, "3: ...none handed to the I/O thread");
+  expectUInt(take(&mut rx), 1048576u64, "3: 1 MiB written in one write");
+  expectUInt(take(&mut rx), 1048576u64, "3: the child counted 1 MiB");
+  expectUInt(take(&mut rx), 0u64, "3: ...none of them wrong, in order");
+  expectUInt(take(&mut rx), 0u64, "3: ...no read failed");
+  expectUInt(take(&mut rx), 0u64, "3: the child's exit code 0");
+
+  t.cancels(command(exe.view(), "sleep", ""), tx.clone());
+  expectUInt(take(&mut rx), 1u64, "4: a pending read cancelled: Cancelled");
+  expectUInt(take(&mut rx), 1u64, "4: a write that cannot finish cancelled: Cancelled");
+  expectUInt(take(&mut rx), 1u64, "4: a read pending when the child is killed: the end of the stream");
+
+  let d = Canceller();
+  t.closes(command(exe.view(), "sleep", ""), d, tx.clone());
+  expectUInt(take(&mut rx), 1u64, "5: a pending read, its pipe dropped: an error");
+  expectUInt(take(&mut rx), 1u64, "5: a pending write, its pipe dropped: an error");
+  expectUInt(take(&mut rx), 1u64, "5: nothing hangs");
+  done()
+}
