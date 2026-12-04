@@ -13,6 +13,7 @@
 //    the actor goes on and waits for another child, Done.
 // 5. Eight children of 300 ms each, waited for by eight actors at once: all Done, exit code 5, together in well under
 //    the time one after another would take.
+// 6. An adopt with the port on is a call (row 1179): answered on the actor's worker, none handed to the I/O thread.
 
 mod workerchild;
 
@@ -140,6 +141,23 @@ actor Tester {
         out.send(signalOf(&w));
         let w2 = await ch.exited();
         out.send(if howEnded(&w2) == 4u64 {1u64} else {0u64});
+      }
+      case is Err { out.send(997u64); }
+    }
+  }
+
+  // 6. an adopt with the port on is a call (row 1179): answered on this actor's worker, none handed to the I/O thread;
+  // the child is then waited for as any
+  pub async fn adoptHere(self, cmd: List[String], out: Sender[u64]) {
+    match process.launch(cmd.view()) {
+      case var Ok(c) {
+        let before = aio.opStats();
+        let ch = childOf(await aio.adoptChild(procOf(c.takeProcess())));
+        let after = aio.opStats();
+        out.send(after.answeredHere - before.answeredHere);
+        out.send(after.handedOver - before.handedOver);
+        let w = await ch.exited();
+        out.send(howEnded(&w) * 1000u64 + codeOf(&w));
       }
       case is Err { out.send(997u64); }
     }
@@ -289,5 +307,10 @@ fn main() i32 {
     expectUInt(ok, n, "5: eight children waited together, all Done with exit code 5");
     expect(ms(t0) < 15000u64, "5: ...together");
   }
+
+  t.adoptHere(command(exe.view(), "exit", "4"), tx.clone());
+  expectUInt(take(&mut rx), 1u64, "6: the adopt was answered here");
+  expectUInt(take(&mut rx), 0u64, "6: ...none handed to the I/O thread");
+  expectUInt(take(&mut rx), 1004u64, "6: the child is Done, exit code 4");
   done()
 }
