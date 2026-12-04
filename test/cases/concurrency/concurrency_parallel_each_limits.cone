@@ -1,0 +1,134 @@
+// A 'parallel each's checks have no fixed limit that lets a program through: each refusal
+// stands beside the same one on a small control. Before row 1007 the checks forgot or
+// dropped things past a limit, and the passes of the larger program raced.
+//
+//   - the place the items are lent from, ten fields from its variable: the path kept only
+//     its outermost eight, so naming the place's first field overlapped nothing
+//     (ErrorParWrite, as for the same place two fields deep)
+//   - a source that lends from nine places, the ninth named in the body (ErrorParWrite;
+//     the eight kept before were the only ones searched). The two WarnLifetimeTie are the
+//     helper signatures' (no lifetime named), not the point of the case
+//   - a struct reached inline first and behind a reference after: the second was skipped as
+//     already seen, so what it reaches behind the reference went unjudged, and the program
+//     was accepted or refused by the order of two fields (ErrorParAlias, either order)
+//   - a place read through an outside reference, eighteen fields deep (ErrorParAlias, as
+//     for one field deep). Nothing was lost here: the chain the walk keeps is sixteen
+//     places long, so the walk judges a prefix of the place, whole. The case pins that
+
+mod concurrency_parallel_each_limits;
+
+import collections use *;
+import actors;
+
+// ---- the path from the variable to the place the items are lent from ----
+struct S9 { list: List[u32]; n: u32; }
+struct S8 { f9: S9; }
+struct S7 { f8: S8; }
+struct S6 { f7: S7; }
+struct S5 { f6: S6; }
+struct S4 { f5: S5; }
+struct S3 { f4: S4; }
+struct S2 { f3: S3; }
+struct S1 { f2: S2; }
+struct S0 { f1: S1; }
+
+fn deep(a: &uni S0) {
+  parallel each p in a.f1.f2.f3.f4.f5.f6.f7.f8.f9.list.mutItems() {
+    let r = &a.f1;                                //~ ErrorParWrite "may not name a"
+    *p = r.f2.f3.f4.f5.f6.f7.f8.f9.n;
+  }
+}
+
+// control: two holders
+struct T2 { list: List[u32]; n: u32; }
+struct T1 { f2: T2; }
+struct T0 { f1: T1; }
+
+fn shallow(a: &uni T0) {
+  parallel each p in a.f1.f2.list.mutItems() {
+    let r = &a.f1;                                //~ ErrorParWrite "may not name a"
+    *p = r.f2.n;
+  }
+}
+
+// ---- a source that lends from nine places ----
+fn nine(l: &mut List[u32], b1: &uni List[u64], b2: &uni List[u64], b3: &uni List[u64], b4: &uni List[u64], //~ WarnLifetimeTie
+        b5: &uni List[u64], b6: &uni List[u64], b7: &uni List[u64], b8: &uni List[u64]) ArrayMutItems[u32] {
+  l.mutItems()
+}
+
+fn two(l: &mut List[u32], b1: &uni List[u64]) ArrayMutItems[u32] { //~ WarnLifetimeTie
+  l.mutItems()
+}
+
+// control: the second source named in the body
+fn lentTwo(l: &uni List[u32], b1: &uni List[u64]) {
+  parallel each p in two(l, b1) {
+    if b1.len() > 0usize { *p = 1u32; }          //~ ErrorParWrite "may not name b1"
+  }
+}
+
+// the ninth source named in the body
+fn lentNine(l: &uni List[u32], b1: &uni List[u64], b2: &uni List[u64], b3: &uni List[u64], b4: &uni List[u64],
+            b5: &uni List[u64], b6: &uni List[u64], b7: &uni List[u64], b8: &uni List[u64]) {
+  parallel each p in nine(l, b1, b2, b3, b4, b5, b6, b7, b8) {
+    if b8.len() > 0usize { *p = 1u32; }          //~ ErrorParWrite "may not name b8"
+  }
+}
+
+// ---- a struct reached inline first, then behind a reference ----
+struct Inner { cells: Array[u32, 4]; }
+
+struct RefFirst { r: &Inner; a: Inner; }
+struct InlineFirst { a: Inner; r: &Inner; }
+
+fn peekR(o: RefFirst) u32 { o.r.cells[0usize] }
+fn peekI(o: InlineFirst) u32 { o.r.cells[0usize] }
+
+fn behindControl(x: &uni Inner, o: RefFirst) {
+  parallel each p in x.cells.mutItems() {
+    *p = peekR(o);                                //~ ErrorParAlias
+  }
+}
+
+fn behindProbe(x: &uni Inner, o: InlineFirst) {
+  parallel each p in x.cells.mutItems() {
+    *p = peekI(o);                                //~ ErrorParAlias
+  }
+}
+
+// ---- a place read through an outside reference, past the walk's chain of sixteen ----
+struct Item { n: u32; }
+struct C18 { list: List[Item]; }
+struct C17 { f18: C18; }
+struct C16 { f17: C17; }
+struct C15 { f16: C16; }
+struct C14 { f15: C15; }
+struct C13 { f14: C14; }
+struct C12 { f13: C13; }
+struct C11 { f12: C12; }
+struct C10 { f11: C11; }
+struct C9 { f10: C10; }
+struct C8 { f9: C9; }
+struct C7 { f8: C8; }
+struct C6 { f7: C7; }
+struct C5 { f6: C6; }
+struct C4 { f5: C5; }
+struct C3 { f4: C4; }
+struct C2 { f3: C3; }
+struct C1 { f2: C2; }
+struct C0 { f1: C1; }
+struct D1 { list: List[Item]; }
+struct D0 { f1: D1; }
+
+fn chainShort(items: &uni List[Item], r: &D0) {
+  parallel each p in items.mutItems() {
+    if r.f1.list.len() > 0usize { p.n = 1u32; }                   //~ ErrorParAlias
+  }
+}
+
+fn chainLong(items: &uni List[Item], r: &C0) {
+  parallel each p in items.mutItems() {
+    if r.f1.f2.f3.f4.f5.f6.f7.f8.f9.f10.f11.f12.f13.f14.f15.f16.f17.f18.list.len() > 0usize { p.n = 1u32; }                   //~ ErrorParAlias
+  }
+}
