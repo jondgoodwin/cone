@@ -1752,7 +1752,19 @@ INode *parseStruct(ParseState *parse, uint16_t strflags) {
     int mustuse = 0;
     int reflect = 0;
     int arenaheld = 0;
+    int ownkept = 0;
     while (1) {
+        if (lex->toktype == OwnKeptToken) {
+            // What a generated include file records of a type it also records 'ShapeChanging' and
+            // 'ShapeKeeping': that its methods' '@ownreshapes' say all it reshapes of what it owns
+            if (!parse->generated)
+                errorMsgLex(ErrorHeldRecord,
+                    "'@ownkept' is what a generated include file records of a type whose methods it leaves the bodies out of. It is not written in source: the compiler writes it, and reads it only in a generated include file.");
+            else
+                ownkept = 1;
+            lexNextToken();
+            continue;
+        }
         if (lex->toktype == ArenaHeldToken) {
             // What a generated include file records of a type its package allocates into an arena
             // (shapeArenaImport): the compiler's own, so only a generated include file may carry it
@@ -1837,6 +1849,7 @@ INode *parseStruct(ParseState *parse, uint16_t strflags) {
     strnode->flags |= strflags;
     strnode->mustuse = (uint8_t)mustuse;
     strnode->reflect = (uint8_t)reflect;
+    strnode->ownkept = (uint8_t)ownkept;
     if (arenaheld)
         shapeArenaImport((INode *)strnode);
     parse->typenode = (INsTypeNode *)strnode;

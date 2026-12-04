@@ -64,6 +64,7 @@ typedef struct StructNode {
     uint8_t tagstate;       // Whether 'tagnbr' is settled yet, and whether it is below zero (TagState)
     uint8_t threadbound;    // itypeThreadBound's remembered answer (CarriesBorrow*, read as "bound to its thread"), once the type is checked
     uint8_t reflect;        // Declared '@reflect' (placeholder spelling): '#fields' lists its private fields to code outside its module too (fields.h)
+    uint8_t ownkept;        // '@ownkept' in a generated include file: its '@ownreshapes' records say, method by method, what the type reshapes of what it owns (shapeinfer.c, skAsk)
     uint8_t mustuse;       // Declared '@mustUse': a statement that drops a value of it is warned (discard.h)
     uint8_t callmut;        // On a callable trait (fnSigCallTrait): its '()' takes 'self: &mut', else 'self: &'
     struct FnSigNode *callsig;     // The signature a callable trait stands for; NULL for every other type

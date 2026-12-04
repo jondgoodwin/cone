@@ -39,6 +39,10 @@ typedef struct FnDclNode {
     // of a held virtual reference. Bit 0: whatever the caller hands in; bit k+1: when parameter k is
     // held. 0 for a function with a body, and for a bodiless one nothing was found in
     uint32_t heldwrites;
+    // What a generated include file records of a method whose body it leaves out (shapeOwnReshapes,
+    // '@ownreshapes'): asked as a call through a trait that lends from its receiver asks it, does it
+    // reshape storage its type owns. 0 for a function with a body, and for a bodiless one that does not
+    uint8_t ownreshapes;
     // What a generated include file records of a body it leaves out (shapeReshapeRecord, '@reshapes'): the
     // types of a value that body, or what it runs, reshapes through a global, each spelled as itypeSpellCat
     // does. NULL and 0 for a function with a body, and for a bodiless one that reshapes nothing so

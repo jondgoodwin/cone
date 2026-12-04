@@ -209,6 +209,8 @@ enum TokenTypes {
     InitPureToken, // '@initpure': after 'fn', a function a module's 'init' may call, 'init' among them
     ReshapesToken,   // '@reshapes "T" ...' after 'fn': the types a generated include file records that a body it leaves out reshapes through a global (FnDclNode.reshapekeys)
     HeldWritesToken, // '@heldwrites N' after 'fn': what a generated include file records of a body it leaves out (FnDclNode.heldwrites)
+    OwnReshapesToken, // '@ownreshapes' after 'fn': a generated include file's record that a method it leaves the body out of reshapes storage its type owns (FnDclNode.ownreshapes)
+    OwnKeptToken,    // '@ownkept' after 'struct': a generated include file's record that '@ownreshapes' is complete for the type (StructNode.ownkept)
     ArenaHeldToken, // '@arenaheld' after 'struct' or 'enum': a generated include file's record of a type its package allocates into an arena (shapeArenaImport)
     NoAliasAttrToken,// '@noalias': after 'fn', a function whose returned pointer no other live pointer reaches
     NeedsTrustToken, // '@needstrust': after 'fn', a function its callers must call inside 'trust' (FnDclNode.needstrust)
