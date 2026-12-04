@@ -777,7 +777,13 @@ inside an actor -- a state field, a synchronous method's
 parameter, an allocation, call or literal in any method's body, `init` and
 `final` included -- is `ErrorGcStopgap` (`actorRefuseGc`, from `actorCheckAll`),
 as is one made in a `parallel each` (`parallelEachCheckBody`); a reference into an
-actor-local region (`ActorGc`) is not. A `parallel each` body (or a builder's filter or
+actor-local region (`ActorGc`) is not. The refusal is the early catch only: it sees
+what is written in the actor or the loop, not a helper the actor calls that makes a
+`Gc` and drops it, so the collector package also panics at run time at the first `Gc`
+made on an actors worker thread (row 993: `workerMain` sets conestd's
+`cone_setActorWorker` flag, which `Gc`'s `readEnv` reads once a thread). The message's
+reason is that a worker is shared by every actor that runs on it, not that the
+collector's state is global (it is `@threadlocal`). A `parallel each` body (or a builder's filter or
 `yield`) that names a value from outside, or its item, whose type is not safe to
 share across the passes (it holds an `Rc`-like owner or a traced reference) is
 `ErrorParReach` (`parCheckReach`; a `&mut` held in it counts, and a closure passed in
