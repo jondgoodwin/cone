@@ -532,7 +532,6 @@ static uint32_t pathVar(VarDclNode *var) {
     pv->indexed = 0;
     pv->swapped = 0;
     pv->guardlive = 0;
-    pv->yielded = 0;
     pv->handed = NULL;
     pv->viaparm = 0;
     pv->tracked =pathDrops && flowDropTracked(var) && !flowMatchBound((INode *)var);
@@ -954,7 +953,7 @@ static void pwTempsEnd(uint32_t mark, PathSet *value) {
             continue;
         }
         PathVar *pv = &pathVars[index];
-        if (pv->holder && !pv->yielded && (pv->holds || pv->pending)) {
+        if (pv->holder && (pv->holds || pv->pending)) {
             pwHolderDies(index);
             pathSetFacts(index, NULL, NULL);
         }
@@ -1314,9 +1313,9 @@ static uint32_t pwStandIn(INode *ref, PathSet *holds) {
 // here. Which place it points at the walk does not say, so a dereference of it is read as
 // through a name given that value ('let r = pick(&a, &b); *r'): through every place the
 // value's loans name, a call's being those its signature gives its result.
-// It is a temporary of its statement, but what it holds is not dropped when the statement
-// ends. One variable per dereference, so that a loop's next walk finds the loans of it that
-// the last one made
+// It is a temporary of its statement, and what it holds is dropped when the statement ends: a
+// view made through it keeps what the reference borrowed in its own Loan.way (row 909). One
+// variable per dereference, so that a loop's next walk finds the loans of it that the last one made
 static uint32_t pwYieldStandIn(INode *ref, PathSet *holds) {
     uint32_t i = 0;
     while (i < nyields && yields[i].ref != ref)
@@ -1333,7 +1332,6 @@ static uint32_t pwYieldStandIn(INode *ref, PathSet *holds) {
     }
     uint32_t index = pathVar(yields[i].var);
     PathVar *pv = &pathVars[index];    pv->temp = 1;
-    pv->yielded = 1;
     pv->holder = 1;
     pathSetFacts(index, holds, NULL);
     if (ntemps == tempcap)

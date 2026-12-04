@@ -3088,7 +3088,11 @@ void loanShapeRefView(uint32_t loan, INode *container) {
     Loan *l = &loans[loan];
     if (!l->place.deref)
         return;
-    if (!l->place.shared && l->place.far && loanHoldsUniqMut(pathVars[l->place.var].holds)) {
+    // What the root held as the borrow was made (Loan.way), not what it holds now: an older view
+    // can be reached once the root has been repointed or has left scope. The loan's own way, as
+    // the root is its own place's (a narrowing loan's source has another root)
+    PathSet *held = l->way;
+    if (!l->place.shared && l->place.far && loanHoldsUniqMut(held)) {
         l->refway = 1;
         loanShapeMark(loan, container);
     }
