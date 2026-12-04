@@ -1229,8 +1229,11 @@ is left over after the expression (`{a; b}`). Pointed at the first token the exp
 
 `ErrorGlobalShare` (1626) is a module global that several threads could reach at once, refused
 at its declaration once type check has laid out every type: a plain `var` whatever it holds,
-unless its type is an atomic value or a lock (or an array, tuple or struct holding one inline);
-or a `let` whose type is not Shareable (a counted owner whose count is not atomic, a traced
+unless its type is an atomic value or a lock (or an array, tuple or struct holding one inline,
+a struct's `let` fields judged as a `let` global's type is); an enum never is, its tag being
+written by a plain `=`. Also a whole-value `=` (or swap) into a plain `var` global, or a part of
+one, outside its module's `init`, where the declaration is accepted (`assignGlobalStoreNote`,
+judged with the declarations). Or a `let` whose type is not Shareable (a counted owner whose count is not atomic, a traced
 reference, a reference that writes through a shared path). `@threadlocal` and `@workgroup`
 globals are not judged. A module-level `static` and a static in a struct body are globals and
 are judged; a function's static is not. The remedy is a `let` of a Shareable type, a `var` of

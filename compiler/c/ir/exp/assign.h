@@ -54,4 +54,9 @@ void assignBorrowLifetimeCheck(INode *lval, uint16_t lvalscope, INode *rtype);
 // Answers 0 where refused.
 int assignAtomicStoreCheck(INode *lval);
 
+// Note a whole-value store into a plain 'var' global outside the module's
+// 'init' (assignment, and each side of a swap), for globalShareCheckAll to
+// refuse (ErrorGlobalShare) where the global's declaration is accepted.
+void assignGlobalStoreNote(TypeCheckState *pstate, INode *lval);
+
 #endif
