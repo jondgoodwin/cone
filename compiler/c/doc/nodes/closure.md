@@ -35,7 +35,11 @@ assignment on it, so a comma after it belongs to the list the closure is in.
 
 `&fn(x: i32) i32 { ... }` is not this node: it is an anonymous function lifted to
 module scope as it is parsed (`parseAmper`), a function reference that sees no
-local.
+local. A local it names is Error 1019 as any unknown name is, with a hint added:
+the lifted function keeps `encnames`, the names the function around it had
+declared by then (`ParseState.locnames`, pushed by `parseVarDcl`), and
+`nameUseNameRes` adds "an '&fn' literal is a function reference and sees no
+locals; write 'fn () {...}' to borrow them" when the name is one of them.
 
 ## Shape
 

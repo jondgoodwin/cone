@@ -24,6 +24,8 @@ typedef struct FnDclNode {
     // A compute entry point's workgroup size, '@compute(x, y, z)', each 1 when
     // not written; all 0 for any other function (fnDclIsCompute)
     uint16_t compute[3];
+    Name **encnames;              // An '&fn' literal lifted to module scope: the names the function around it had declared by then (NULL elsewhere); nameUseNameRes says so of a name it cannot find
+    uint32_t encnamecnt;
     struct ClosureInfo *closure;  // The '()' of a closure literal's hidden struct: what its body captured (closure.h), else NULL
     INode *generatedFor;          // The type a function the compiler generated is part of (structSeesPrivate), else NULL
     struct GenName *gen;          // Written in a '#each #f in #fields(T)' in a generic struct's braces, under a name made of the described field's (meta/fields.h): the instance has one of this per field of T. NULL on any other function
