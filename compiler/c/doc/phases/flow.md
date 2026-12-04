@@ -2149,6 +2149,37 @@ the build: a library's body is not asked about the globals of a module that
 imports it, however late it is walked
 (`collection_reshape_report_library_success`).
 
+**A library's own globals are stated in its include file (`@reshapes`, row 1196, Bug 145).** The importer
+does not ask a library about its importer's globals, and it cannot see the library's own: a program holding
+a borrow into a collection through its own handle of the shared owner a library's private `var` global also
+reaches (`Rc[mut, Holder]` in `reg`) would call `lib.poke()`, which replaces the list through `reg`, and use
+the freed memory, though the same two functions in one module are refused at the call. Under the lifetime
+invariant (`doc/design/references-and-regions.md`, "Lifetimes: one invariant, checked from both sides of a
+call") the library is the guarantee side, and its interface must state every way its body can end a borrow
+the caller holds; a reshape through its own global is one. So the library's compile states it, in its
+include file, in the channel `@heldwrites` uses, by the question the body asks where it is visible.
+`shapeReshapeRecord` (`shapeinfer.c`) gives each function the types of its universe (every type reachable
+from every noted global of the compile) that `shapeTypeReshapes` finds it reshaping, and unions the keys of
+every include-file function it runs, found by a walk of the body in the collecting mode of the held walk
+(`SiHeldWalk.collect`): a library with no global of its own (`r` calling `q.poke`) carries what it calls,
+and a function reaching `poke` through another carries `poke`'s keys. The key is the type as `itypeSpellCat`
+spells it, e.g. `@reshapes "Option" "Rc[mut, Holder]" "List"`: a reference or an array is written in full,
+any other type by its name alone, so the arguments of a generic struct or enum are elided and a
+`List[String]` and a `List[i64]` share the key `List` (the record may refuse more than the body would,
+never less: an importer's borrow into an unrelated `List[String]` is refused across a call that reshapes
+only a `List[i64]` global). The importer's call-site check
+(`siHeldBodiless`, `siRecordHits`) reads it as it reads a visible body's reshape, so the refusal is the same
+1339 with the same message ("'poke' changes the shape of a 'List' through a global"). There is no fallback for
+a body-less call whose include file records nothing, and the path for a callee handed a borrow of the
+importer's own global (`reshapeCallWritesGlobal*`) is unchanged. The record is part of the include file's
+version stamp (3). A recorded key is the importer's knowledge of a global it cannot see, so a type some
+include file records (`shapeRecordKeyAdd`, filled as the parser reads each `@reshapes`; `shapeRecordKeyKnown`)
+counts as reached by a global in `reshapeGlobalsReach`, asked before its memo: without this the questions
+"does a global reach it" that gate a visible callee's body (`q.pokeThen[i64]`, whose body is in the file and
+calls the bodiless `poke`; the importer's own function calling `q.poke()`) answered no in a compile with no
+globals of its own, and the record was never reached. Tests: `collection_reshape_global_link`,
+`collection_flow_reshape_global_xpkg`, `collection_reshape_global_xpkg_mutant`.
+
 **An enum** changes shape when one of its variants holds more than the fields the
 variants share (`siSumHasPayload`), whatever its methods say (those declared on it are
 copied into its variants): a reference narrowed into a variant, or a borrow a free
