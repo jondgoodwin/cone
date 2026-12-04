@@ -3936,9 +3936,13 @@ def capture_hang(pid: int, label: str, repo: Path) -> None:
         print(f"congo: hang capture failed: {exc}", file=sys.stderr, flush=True)
 
 
-def hang_windows(pid: int, dump: Path) -> list[str]:
+def hang_windows(pid: int, dump: Path, stacks: bool = True) -> list[str]:
     """Write a full-memory minidump of the process and list its threads (id,
-    start time). A debugger (Visual Studio opens .dmp files) reads the stacks."""
+    start time), then (stacks) each thread's stack with symbols, by dbghelp
+    from the program's .pdb, as text in the record: no debugger is needed to
+    read which thread waits where. The stacks come after the dump, because
+    reading them suspends the threads; if they cannot be read, the record
+    says so and the dump is as before."""
     import ctypes
     from ctypes import wintypes
     bad = ctypes.c_void_p(-1).value
@@ -4006,6 +4010,11 @@ def hang_windows(pid: int, dump: Path) -> list[str]:
                          f"minidump: MiniDumpWriteDump failed ({ctypes.get_last_error()})")
         finally:
             k.CloseHandle(out)
+        if stacks:
+            try:
+                lines += CrashStacks.write_hang(int(process))
+            except Exception as exc:
+                lines.append(f"stacks failed: {exc!r}")
     finally:
         k.CloseHandle(process)
     return lines
@@ -4175,6 +4184,39 @@ class CrashStacks:
         return lines
 
     @classmethod
+    def write_hang(cls, process_handle: int) -> list[str]:
+        """A hung process's threads, each stack with symbols, none faulting.
+        Each thread is suspended as it is read; the caller ends the process."""
+        import ctypes
+        cls.api()
+        k, d = cls.k, cls.d
+        pid = k.GetProcessId(process_handle)
+        h = ctypes.c_void_p(process_handle)
+        d.SymSetOptions(0x2 | 0x10 | 0x4)     # UNDNAME, DEFERRED_LOADS, LOAD_LINES
+        lines = [f"symbols loaded: {bool(d.SymInitialize(h, None, True))}"]
+        snap = k.CreateToolhelp32Snapshot(0x4, 0)
+        tids: list[int] = []
+        entry = cls.Entry()
+        entry.size = ctypes.sizeof(entry)
+        more = k.Thread32First(snap, ctypes.byref(entry))
+        while more:
+            if entry.pid == pid:
+                tids.append(entry.tid)
+            more = k.Thread32Next(snap, ctypes.byref(entry))
+        k.CloseHandle(snap)
+        for tid in tids:
+            th = k.OpenThread(0x1F03FF, False, tid)
+            if not th:
+                lines.append(f"thread {tid}: cannot be opened")
+                continue
+            try:
+                lines += cls.walk(process_handle, th, tid, False)
+            finally:
+                k.CloseHandle(th)
+        d.SymCleanup(h)
+        return lines
+
+    @classmethod
     def walk(cls, process_handle: int, th, tid: int, faulting: bool) -> list[str]:
         import ctypes
         k, d = cls.k, cls.d
@@ -4224,7 +4266,7 @@ def capture_crash(process, tid: int, words, label: str, repo: Path) -> str | Non
             notes += CrashStacks.write(int(process._handle), tid, words, label)
         except Exception as exc:
             notes.append(f"stacks failed: {exc!r}")
-        notes += hang_windows(process.pid, dest / (base + ".dmp"))
+        notes += hang_windows(process.pid, dest / (base + ".dmp"), stacks=False)
         text = dest / (base + ".txt")
         text.write_text("\n".join(notes) + "\n", encoding="utf-8")
         print(f"congo: crash captured to {dest / base}.*", file=sys.stderr, flush=True)
