@@ -1535,7 +1535,22 @@ INode *fnCallFieldAccess(INode *obj, FieldDclNode *fld, INode *lexnode) {
 // or under way and so with its signature checked, is left alone, and so is a
 // method of a number type: corenumber builds those typed, with intrinsic
 // bodies, and nothing ever type checks them.
+static void fnCallDemandCandidatesWith(INode *binding, int sigonly);
+
 void fnCallDemandCandidates(INode *binding) {
+    fnCallDemandCandidatesWith(binding, 0);
+}
+
+// As fnCallDemandCandidates, but a candidate not yet analyzed has its signature
+// checked and no more: matching a type to a trait's requirement compares
+// signatures only, and a body checked from inside that match can read a type
+// whose instantiation the match is part of (row 1103). The body is checked in
+// its own walk, as any function's is.
+void fnCallDemandSignatures(INode *binding) {
+    fnCallDemandCandidatesWith(binding, 1);
+}
+
+static void fnCallDemandCandidatesWith(INode *binding, int sigonly) {
     INode **candp;
     uint32_t cnt;
     if (binding->tag == FnDclTag) {
@@ -1563,7 +1578,10 @@ void fnCallDemandCandidates(INode *binding) {
         tstate.fn = NULL;
         tstate.scope = 0;
         tstate.extend = NULL;
-        inodeTypeCheckAny(&tstate, &cand);
+        if (sigonly && cand->tag == FnDclTag)
+            fnDclSigDemand(&tstate, (FnDclNode*)cand);
+        else
+            inodeTypeCheckAny(&tstate, &cand);
     }
 }
 
