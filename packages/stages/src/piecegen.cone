@@ -46,8 +46,8 @@
 //
 // THE POOL CAP. Each piece asked for takes a place in a ChunkPool before it is asked, and gives it up when
 // the walker steps past the piece. So a stage runs at most n ahead; fewer while the default pool (chunkpool.cone),
-// which every stage made without a pool shares, is busy; a pool handed in replaces the default (a share of it,
-// ChunkPool.shareOf, counts against both). The first piece asked for when a stage has none is always lent, so a full
+// which every stage made without a pool shares, is busy; a pool handed in (ChunkPool.make) is a share of the default
+// and counts against both ('ChunkPool.alone' counts against its own cap only). The first piece asked for when a stage has none is always lent, so a full
 // pool slows a pipeline and never stops it. The piece's buffer is made by the stage's step, which cannot wait, so
 // its place is the one taken here; where iobuf refuses the buffer all the same (the process's bound), the stream
 // ends with an Err saying it ran out of memory, and the program goes on.
@@ -332,7 +332,7 @@ async fn walkAhead(pump: Pump, n: usize, pool: ChunkPool) yields fn(back: Option
 }
 
 // 'g' in an actor of its own, ahead of the walker: at most n ahead; fewer while the default pool is busy; a
-// pool handed in replaces the default
+// pool handed in is a share of the default (a pool of 'alone' counts against its own cap only)
 pub fn ahead(g: PieceGen, n: usize = 2usize, pool: Option[ChunkPool] = None[ChunkPool]) PieceGen {
   var cap: ChunkPool;
   match pool {
@@ -445,7 +445,7 @@ async fn walkTransform[T: Transform](var input: PieceGen, var t: T) yields fn(ba
 }
 
 // 'g' through 't', in an actor of its own: at most n ahead; fewer while the default pool is busy; a pool handed
-// in replaces the default
+// in is a share of the default (a pool of 'alone' counts against its own cap only)
 pub fn transformed[T: Transform](g: PieceGen, t: T, n: usize = 2usize,
     pool: Option[ChunkPool] = None[ChunkPool]) PieceGen {
   ahead(Uni(walkTransform[T](g, t)), n, pool)
@@ -560,7 +560,7 @@ async fn walkDigest[D: Digester](var input: PieceGen, var d: D, var teller: Tell
 // The stream unchanged, and (TEMPORARY, row 1093) a Future of the digest of all of it: Err where the stream
 // failed, was cancelled or was dropped before its end. An Err that holds a Cancelled holds it in the Future's
 // answer too; any other error's type is lost there. At most n ahead; fewer while the default pool is busy; a
-// pool handed in replaces the default
+// pool handed in is a share of the default (a pool of 'alone' counts against its own cap only)
 pub fn digested[D: Digester](g: PieceGen, d: D, n: usize = 2usize,
     pool: Option[ChunkPool] = None[ChunkPool]) PieceGen, actors.Future[Result[D.Out, AnyError]] {
   let box = DigestBox[D.Out]();

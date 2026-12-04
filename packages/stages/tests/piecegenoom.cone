@@ -1,7 +1,7 @@
 // A stream whose buffer iobuf refuses fails, and the program goes on (piecegen.cone, THE POOL CAP). iobuf's bound is
-// lowered to 8 MiB first (refusals from 6 MiB of buffers held), and 100 deflate chains of two links, 8 ahead, each with
-// a pool of 256 MiB handed in that lets all of it through, ask for some 100 MiB. The pool's cap does not hold them,
-// iobuf's bound does:
+// lowered to 32 MiB first (tryMake refuses from 16 MiB of buffers held), and 100 deflate chains of two links, the
+// source's plain buffers 1 ahead and the deflate's 8 ahead, each with a pool of 256 MiB of its own (ChunkPool.alone) that lets all of it
+// through, ask for some 50 MiB beside the source's. The pool's cap does not hold them, iobuf's bound does:
 //
 //   A. every walker comes to an end, some of them with an Err and some whole; at least one chain failed with an
 //      out-of-memory Err, and none panicked the program
@@ -26,7 +26,7 @@ import stages use *;
 const chains = 100usize;
 const pieces = 20u64;
 
-// 'count' pieces of pseudo-random bytes, which deflate cannot shrink; the buffers are tryMake's, as a peer's would be
+// 'count' pieces of pseudo-random bytes, which deflate cannot shrink; the buffers are plain ones, the program's own
 async fn noise(seed: u64, count: u64) yields fn(back: Option[IoBuf]) PieceItem {
   var pattern = List[u8].withCapacity(linkBytes);
   var s = seed;
@@ -43,12 +43,7 @@ async fn noise(seed: u64, count: u64) yields fn(back: Option[IoBuf]) PieceItem {
       case var Some(x) { x.clear(); b = x; }
       case is None {}
     }
-    if b.capacity() < linkBytes {
-      match IoBuf.tryMake(linkBytes) {
-        case var Some(m) { b = m; }
-        case is None { yield Err[IoBuf, AnyError](AnyError.msg("test: out of memory in the source")); return; }
-      }
-    }
+    if b.capacity() < linkBytes { b = IoBuf(linkBytes); }
     _ = b.append(pattern.view());
     yield Ok[IoBuf, AnyError](b);
     i = i + 1u64;
@@ -105,8 +100,8 @@ fn run(count: usize, tally: &Arc[imm, Tally]) {
   let over = Arc[imm, Atomic[u64]](Atomic[u64].of(0u64));
   var i = 0usize;
   while i < count {
-    let pool = ChunkPool.make(268435456usize);
-    let source = ahead(Uni(noise(u64.from(i) + 1u64, pieces)), 8usize, Some[ChunkPool](pool.clone()));
+    let pool = ChunkPool.alone(268435456usize);
+    let source = ahead(Uni(noise(u64.from(i) + 1u64, pieces)), 1usize, Some[ChunkPool](pool.clone()));
     let body = transformed(source, deflate.Deflater.make(deflate.Format.Gzip, 1i32), 8usize, Some[ChunkPool](pool.clone()));
     let w = Walker();
     w.walk(body, *tally, over);
@@ -118,7 +113,7 @@ fn run(count: usize, tally: &Arc[imm, Tally]) {
 
 fn main() i32 {
   initAll();
-  iobuf.setLimits(8388608usize, 0usize);
+  iobuf.setLimits(33554432usize, 0usize);
 
   // A. more than iobuf will give
   {
