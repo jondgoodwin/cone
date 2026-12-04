@@ -724,10 +724,21 @@ static void assignFlowLvalReads(FlowState *fstate, INode **lvalp) {
         if (flowNewSelf(((StarNode *)*lvalp)->vtexp))
             flowNewSelfThrough(fstate, &((StarNode *)*lvalp)->vtexp);
         else
+        {
             flowLoadValue(fstate, &((StarNode *)*lvalp)->vtexp);
+            // A value an 'if' or a block hands on, written through, is a temporary
+            // its source moves into (flowTempTarget)
+            flowTempTarget(&((StarNode *)*lvalp)->vtexp);
+        }
         break;
     case FldAccessTag:
         assignFlowLvalReads(fstate, &((FnCallNode *)*lvalp)->objfn);
+        break;
+    case IfTag:
+    case BlockTag:
+        // The base is a struct an 'if' or a block gives by value
+        flowLoadValue(fstate, lvalp);
+        flowTempTarget(lvalp);
         break;
     default:
         break;
