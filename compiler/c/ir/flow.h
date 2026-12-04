@@ -202,6 +202,10 @@ void flowGateGlobalOwner(FlowState *fstate, Nodes *args);
 // A call with an argument that may be lent from behind an owner (flowgate.h, flowGateLent)
 struct FnCallNode;
 void flowGateLentCall(FlowState *fstate, struct FnCallNode *call);
+// A call of another module's function handed a borrow of a 'var' global that is not that module's
+// (sets *cont to the borrowed type); the walk passes what each argument carries, the gate NULL
+struct PathSet;
+int flowGateGlobalHanded(struct FnCallNode *call, struct PathSet **argsets, INode **cont);
 // Operands of a call or literal one of which may be a borrow a call returned, held
 // while the others are made (flowgate.h, flowGateHeld)
 void flowGateHeldAsk(FlowState *fstate, Nodes *operands, int call);

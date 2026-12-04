@@ -223,7 +223,13 @@ enum SiMode {
     SiModeNames,
     // Asked of '+ ShapeKeeping': does the function, or one it calls, write through or drop a
     // virtual reference it holds (siHeldWalk)
-    SiModeHeld
+    SiModeHeld,
+    // SiModeOut for a call handed a borrow of another module's global (reshapeCallWritesGlobalByName):
+    // a store through the callee's own parameter, or the death of what it held, is checked in the
+    // callee's own body against its signature, so only what that body cannot see counts: a global
+    // written by name, or code it cannot see (a virtual call, a function value, an extern handed a
+    // callable)
+    SiModeOutN
 };
 #define SiOwnKey 0x10   // a bit of the memo's mode, not a mode: asked under skOwnShared
 #define SiGlobalMax 64
@@ -231,6 +237,7 @@ enum SiMode {
 typedef struct {
     int mode;               // SiMode, SiModeTypeG and SiModeOutG as SiModeType and SiModeOut
     int opaque;             // asked in one of those: a call into unknown code is taken to write a global
+    int opaquecalls;        // opaque, or SiModeOutN: a call into unknown code counts (stores and deaths through parameters count only when opaque)
     int own;                // asked under skOwnShared: a store counts only over a place that changes shape
     INode *cont;            // type modes: the collection's type
     VarDclNode *parm;       // the parameter whose pointee is asked about
@@ -945,7 +952,7 @@ static void siCallType(FnCallNode *call, SiCtx *c) {
     // something callable (a '&fn', a virtual reference, a closure an owner holds), which C may call
     // back (a named function the compiler cannot read is otherwise asked as before: of what it is
     // handed)
-    if (c->opaque && ((call->flags & FlagVDisp) || callee == NULL || shapeExternHandsCallable(call, callee))) {
+    if (c->opaquecalls && ((call->flags & FlagVDisp) || callee == NULL || shapeExternHandsCallable(call, callee))) {
         c->hit = 1;
         return;
     }
@@ -997,6 +1004,7 @@ static void siCallType(FnCallNode *call, SiCtx *c) {
         // Handed nothing that does: only through a global, and only if some global
         // holds one
         int answer = siAsk(callee, 0, c->opaque ? (anyreach ? SiModeTypeG : SiModeOutG)
+            : c->opaquecalls ? (anyreach ? SiModeTypeG : SiModeOutN)
             : anyreach ? SiModeType : SiModeOut, c->cont);
         if (answer == SiYes)
             c->hit = 1;
@@ -1619,7 +1627,7 @@ static int siAsk(FnDclNode *fn, uint32_t k, int mode, INode *cont) {
     if (!siBodyReady(fn))
         return SiPending;
     FnSigNode *sig = (FnSigNode *)fn->vtype;
-    int base = mode == SiModeTypeG ? SiModeType : mode == SiModeOutG ? SiModeOut : mode;
+    int base = mode == SiModeTypeG ? SiModeType : (mode == SiModeOutG || mode == SiModeOutN) ? SiModeOut : mode;
     int ofparm = base < SiModeType;
     // Asked under skOwnShared: its own answers, kept apart (a bit of the memo's mode)
     int own = skOwnShared && !ofparm;
@@ -1650,7 +1658,8 @@ static int siAsk(FnDclNode *fn, uint32_t k, int mode, INode *cont) {
     memset(&ctx, 0, sizeof(ctx));
     ctx.mode = base;
     ctx.own = own;
-    ctx.opaque = (mode & ~SiOwnKey) >= SiModeTypeG;
+    ctx.opaque = (mode & ~SiOwnKey) >= SiModeTypeG && (mode & ~SiOwnKey) != SiModeOutN;
+    ctx.opaquecalls = ctx.opaque || (mode & ~SiOwnKey) == SiModeOutN;
     ctx.cont = cont;
     ctx.releasesknown = fn->releasesknown;
     if (ofparm) {
@@ -1870,12 +1879,23 @@ int shapeTypeWritesGlobal(FnDclNode *fn, INode *cont) {
     return answer != SiNo;
 }
 
+// The same, asked only of what the callee's own body cannot have checked: a global it writes by
+// name, or through code it cannot see (a virtual call, a function value, an extern handed a
+// callable). A store through its own parameter, or the death of what that held, is not counted
+int shapeTypeWritesGlobalByName(FnDclNode *fn, INode *cont) {
+    int answer = siAsk(fn, 0, SiModeOutN, cont);
+    if (answer == SiPending)
+        ++shapeUnsettled;
+    return answer != SiNo;
+}
+
 // ---- Deaths -------------------------------------------------------------------
 
 #define SiDeathSeenCap 128
 typedef struct {
     ShapeDeathFn fn;
     void *ctx;
+    void (*visit)(INode *st, void *ctx);    // each struct as it is first walked (shapeEachReached)
     INode *seen[SiDeathSeenCap];    // structs walked: each is asked of once
     int n;
 } SiDeathWalk;
@@ -1905,6 +1925,39 @@ static uint32_t siArenaCap = 0;
 static int siArenaClosed = 0;
 int shapeArenaLate = 0;     // types recorded after the close (debug count)
 
+// Record one type, once: where an arena's methods are checked (shapeArenaNote), and where an
+// importer reads a type its package's include file marks as one the package allocates into an
+// arena (shapeArenaImport)
+static void siArenaAdd(INode *t) {
+    uint32_t k = 0;
+    while (k < siArenaUsed && siArenaTypes[k] != t)
+        ++k;
+    if (k < siArenaUsed)
+        return;
+    if (siArenaUsed == siArenaCap) {
+        INode **old = siArenaTypes;
+        siArenaCap = siArenaCap ? siArenaCap * 2 : 64;
+        siArenaTypes = (INode **)memAllocBlk(siArenaCap * sizeof(INode *));
+        if (old)
+            memcpy(siArenaTypes, old, siArenaUsed * sizeof(INode *));
+    }
+    siArenaTypes[siArenaUsed++] = t;
+    if (siArenaClosed)
+        ++shapeArenaLate;
+}
+
+void shapeArenaImport(INode *type) {
+    siArenaAdd(type);
+}
+
+uint32_t shapeArenaCount(void) {
+    return siArenaUsed;
+}
+
+INode *shapeArenaAt(uint32_t i) {
+    return siArenaTypes[i];
+}
+
 void shapeArenaNote(FnDclNode *fn) {
     if (!(fn->flags & FlagMethFld) || fn->vtype == NULL || fn->vtype->tag != FnSigTag)
         return;
@@ -1923,21 +1976,7 @@ void shapeArenaNote(FnDclNode *fn) {
         t = t ? itypeGetTypeDcl(t) : NULL;
         if (t == NULL || t == unknownType)
             continue;
-        uint32_t k = 0;
-        while (k < siArenaUsed && siArenaTypes[k] != t)
-            ++k;
-        if (k < siArenaUsed)
-            continue;
-        if (siArenaUsed == siArenaCap) {
-            INode **old = siArenaTypes;
-            siArenaCap = siArenaCap ? siArenaCap * 2 : 64;
-            siArenaTypes = (INode **)memAllocBlk(siArenaCap * sizeof(INode *));
-            if (old)
-                memcpy(siArenaTypes, old, siArenaUsed * sizeof(INode *));
-        }
-        siArenaTypes[siArenaUsed++] = t;
-        if (siArenaClosed)
-            ++shapeArenaLate;
+        siArenaAdd(t);
     }
 }
 
@@ -1954,6 +1993,8 @@ static int siDeathStruct(SiDeathWalk *w, StructNode *st) {
     if (w->n == SiDeathSeenCap)
         return siDeathRun(w, NULL, (INode *)st, DeathVirtual);
     w->seen[w->n++] = (INode *)st;
+    if (w->visit)
+        w->visit((INode *)st, w->ctx);
     INode **nodesp;
     uint32_t cnt;
     // An enum dies as whichever of its variants the value is, each holding its own 'final's
@@ -2051,8 +2092,24 @@ int shapeEachDeath(INode *type, ShapeDeathFn fn, void *ctx) {
     SiDeathWalk w;
     w.fn = fn;
     w.ctx = ctx;
+    w.visit = NULL;
     w.n = 0;
     return siDeathWalkType(&w, type);
+}
+
+static int siDeathNone(ShapeDeath *death, void *ctx) {
+    (void)death;
+    (void)ctx;
+    return 0;
+}
+
+void shapeEachReached(INode *type, void (*visit)(INode *st, void *ctx), void *ctx) {
+    SiDeathWalk w;
+    w.fn = siDeathNone;
+    w.ctx = ctx;
+    w.visit = visit;
+    w.n = 0;
+    siDeathWalkType(&w, type);
 }
 
 static int siDeathAny(ShapeDeath *death, void *ctx) {
@@ -2075,6 +2132,7 @@ int shapeEachHook(INode *reftype, int copy, ShapeDeathFn fn, void *ctx) {
     SiDeathWalk w;
     w.fn = fn;
     w.ctx = ctx;
+    w.visit = NULL;
     w.n = 0;
     INode *region = itypeGetTypeDcl(ref->region);
     if (copy)

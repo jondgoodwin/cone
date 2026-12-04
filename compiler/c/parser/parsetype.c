@@ -12,6 +12,7 @@
 #include "../shared/memory.h"
 #include "../shared/error.h"
 #include "../ir/nametbl.h"
+#include "../ir/shapeinfer.h"
 #include "lexer.h"
 
 #include <stdio.h>
@@ -1750,7 +1751,19 @@ INode *parseStruct(ParseState *parse, uint16_t strflags) {
     // Handle attributes
     int mustuse = 0;
     int reflect = 0;
+    int arenaheld = 0;
     while (1) {
+        if (lex->toktype == ArenaHeldToken) {
+            // What a generated include file records of a type its package allocates into an arena
+            // (shapeArenaImport): the compiler's own, so only a generated include file may carry it
+            if (!parse->generated)
+                errorMsgLex(ErrorHeldRecord,
+                    "'@arenaheld' is what a generated include file records of a type its package allocates into an arena. It is not written in source: the compiler writes it, and reads it only in a generated include file.");
+            else
+                arenaheld = 1;
+            lexNextToken();
+            continue;
+        }
         if (lex->toktype == ReflectToken) {
             // Reflection ('#fields') lists this type's private fields to code outside its module (fields.h)
             reflect = 1;
@@ -1824,6 +1837,8 @@ INode *parseStruct(ParseState *parse, uint16_t strflags) {
     strnode->flags |= strflags;
     strnode->mustuse = (uint8_t)mustuse;
     strnode->reflect = (uint8_t)reflect;
+    if (arenaheld)
+        shapeArenaImport((INode *)strnode);
     parse->typenode = (INsTypeNode *)strnode;
     if (named)
         lexNextToken();

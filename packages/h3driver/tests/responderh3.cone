@@ -1,4 +1,4 @@
-// A handler that returns its response (actorhttp's HttpResponder), on a routed server over HTTP/3; actorhttp's
+// A handler that returns its response (actorhttp's HttpHandler), on a routed server over HTTP/3; actorhttp's
 // responder is the same over HTTP/1.1 and HTTP/2. The client is this package's Driver on the main thread, so that it
 // sees interim responses and can send a body at its own pace. Checked:
 // - a status with bytes, a status with no body, a head of the handler's; the request's version, method and head;
@@ -9,7 +9,7 @@
 // - an interim response before the final head reaches the client, and one sent after it is dropped (while a 2 MiB body
 //   is still going out);
 // - a stream the client cancels cancels the request's group;
-// - the queue route by 'nextRequest()', its body past its limit 413, a reply let go unanswered 500, and Closed once
+// - the queue route by 'next()', its body past its limit 413, a reply let go unanswered 500, and Closed once
 //   the server is closed;
 // - a handler that never answers: the server's close ends it within its deadline, the request's group cancelled.
 
@@ -29,7 +29,7 @@ import http use *;
 import tls;
 import actors;
 import aio use IoLimits;
-import actorhttp use Server, ServerConfig, ServerError, HttpRoutes, HttpResponder, HttpRequest, HttpResponse, HttpQueuedRequest, HttpReply,
+import actorhttp use Server, ServerConfig, ServerError, HttpRoutes, HttpHandler, HttpRequest, HttpResponse, HttpQueuedRequest, HttpReply,
   BodyErrorKind;
 import h3driver use *;
 
@@ -89,7 +89,7 @@ fn filled(n: usize, c: &str) String {
   s
 }
 
-actor App is HttpResponder {
+actor App is HttpHandler {
   kept: Option[HttpRequest];
 
   fn init(self: &new) {*self = Self(kept: None[HttpRequest]);}
@@ -169,9 +169,9 @@ actor App is HttpResponder {
   }
 }
 
-fn makeApp() HttpResponder {
+fn makeApp() HttpHandler {
   let a = App();
-  let r: HttpResponder = a;
+  let r: HttpHandler = a;
   r
 }
 
@@ -190,7 +190,7 @@ actor Listening {
   pub async fn takes(self, count: u32, var done: Sender[u64]) {
     var taken = 0u32;
     while true {
-      var res = await server.nextRequest();
+      var res = await server.next();
       match res {
         case var Ok(q) {
           let at = String.from(q.request.path());
@@ -529,5 +529,5 @@ fn run() {
   while ownGroup.load() == 0u64 && waits < 500u32 {thread.sleep(Duration.fromMillis(10i64)); waits = waits + 1u32;}
   printStr("  the handler's group was cancelled "); printStr(yes(cancelled.load() == 1u64 && ownGroup.load() == 1u64));
   printStr("\n");
-  say("nextRequest after the close answers Closed", qrx.recv() || 0u64);
+  say("next after the close answers Closed", qrx.recv() || 0u64);
 }

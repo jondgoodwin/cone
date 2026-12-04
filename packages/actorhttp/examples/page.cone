@@ -1,6 +1,6 @@
 // page [port]: an HTTP server that answers with a page built by the markup package's writer, on 127.0.0.1
-// (this machine only; port 8080 unless one is given). A Front actor listens and gives each request to an
-// Answerer actor of its own:
+// (this machine only; port 8080 unless one is given). A Front actor listens, and the server gives each
+// request to the route's Answerer, an HttpHandler that returns the page as its response:
 //
 //   GET /              a page with a link
 //   GET /hello/<name>  a page that greets <name>, written exactly as it was sent
@@ -26,7 +26,7 @@ import iocore use SocketAddr;
 import http use *;
 import markup use *;
 import actors;
-import actorhttp use Server, ServerConfig, Exchange;
+import actorhttp use Server, ServerConfig, HttpRoutes, HttpHandler, HttpRequest, HttpResponse;
 
 // The page for a visitor: the writer escapes 'who', whatever it holds
 fn greeting(who: &str) String {
@@ -77,34 +77,41 @@ fn homePage() String {
   }
 }
 
-fn html(ex: &mut Exchange, status: u16, body: String) {
+fn html(status: u16, body: String) HttpResponse {
   var h = ResponseHead.make(status);
   h.headers.add("Content-Type", "text/html; charset=utf-8");
-  ex.respond(h, body);
+  HttpResponse.of(h, body)
 }
 
-// Answers one request
-actor Answerer {
-  ex: Exchange;
-
-  pub async fn run(self) {
-    let path = String.from(ex.request.path());
+// Answers requests: each one's response is the value 'handle' returns
+actor Answerer is HttpHandler {
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    let path = String.from(req.path());
     if path.view() == "/" {
-      html(&mut ex, 200u16, homePage());
-    } else if path.view().startsWith("/hello/") {
-      let who = path.view().sliceFrom(7usize);
-      html(&mut ex, 200u16, greeting(who));
-    } else {
-      ex.text(404u16, "not found\n");
+      return html(200u16, homePage());
     }
+    if path.view().startsWith("/hello/") {
+      let who = path.view().sliceFrom(7usize);
+      return html(200u16, greeting(who));
+    }
+    var h = ResponseHead.make(404u16);
+    h.headers.add("Content-Type", "text/plain; charset=utf-8");
+    HttpResponse.of(h, String.from("not found\n"))
   }
+}
+
+fn makeAnswerer() HttpHandler {
+  let a = Answerer();
+  let r: HttpHandler = a;
+  r
 }
 
 actor Front {
   server: Server;
 
   pub async fn run(self, port: u16) {
-    let r = await actorhttp.listen(SocketAddr.localhost(port), ServerConfig.make());
+    let routes = HttpRoutes.make().respond("", "/", &makeAnswerer);
+    let r = await actorhttp.listen(SocketAddr.localhost(port), ServerConfig.make().routes(routes));
     var res = r;
     match &mut res {
       case var &mut Ok(ok) {server <-> *ok;}
@@ -117,16 +124,6 @@ actor Front {
     printStr("listening on 127.0.0.1:");
     printUInt(u64.from(server.port()));
     printStr("\n");
-    while true {
-      let n = await server.next();
-      match n {
-        case var Ok(ok) {
-          let a = Answerer(ok);
-          a.run();
-        }
-        case let Err(e) {break;}
-      }
-    }
   }
 }
 

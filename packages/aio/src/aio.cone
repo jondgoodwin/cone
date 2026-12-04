@@ -267,10 +267,17 @@
 // once, or two reads at once on a socket, are all ended. The cancel is a small
 // record of its own queued to the I/O thread (nothing is allocated), which asks
 // iocore's 'cancelHandle'; they may be called from any thread and are
-// idempotent. They reach the operations that have been STARTED (by their
-// 'await') when the cancel reaches the I/O thread: there is nothing yet to end
-// in one that has only been made; a group or a deadline reaches those. With
-// no operation in flight a cancel does nothing.
+// idempotent. They reach the operations that were STARTED (by their 'await')
+// BEFORE the cancel was asked, and none started after it: the cancel is
+// counted when it is asked, each operation notes the count when it starts, and
+// an operation that started after the ask is not ended by it, however late the
+// I/O thread comes to the cancel (a read the caller starts right after
+// cancelRead() is the new read of a new life, not the old one). There is
+// nothing yet to end in an operation that has only been made; a group or a
+// deadline reaches those. With no operation in flight a cancel does nothing.
+// WINDOWS: the kernel aborts every receive (or send) pending on a socket when
+// one is cancelled; the I/O thread starts again, on the same record, each such
+// operation no cancel asked for, so the rule is the same on every system.
 //
 // SOCKET CONTROLS. A connected Socket's half-close, peer address and keepalive,
 // and its abortive close (localAddr, of any socket, is done as these are):
@@ -748,12 +755,13 @@
 mod aio;
 
 import libc;
+import env;
 import thread;
 import sync use Mutex, Condvar;
 import collections use List, String;
 import iobuf use IoBuf, Chain;
 import time use Instant, Duration;
-import iocore use Loop, Waker, Op, OpCore, OpRec, OpPool, Completion, Handle, SocketAddr, KeepAlive, IoError, CancelGroup, Access, Outcome, Lane, WorkFn, FileStat, forever, resolveOp, resolveWork, addressesIn, statOp, fileStatIn, answerError, threadTimes, Shared, issueDone, issuePending, issueStarted, issueNot, DatagramBatch, OpId, holdsOp, noSuchHandleCode, noMemoryCode, Cause, startDirect, takeBackDirect, answerEarlyDirect, setDirectHook, directDone, directLate, directEarly;
+import iocore use Loop, Waker, Op, OpCore, OpRec, OpPool, Completion, Handle, SocketAddr, KeepAlive, IoError, CancelGroup, Access, Outcome, Lane, WorkFn, FileStat, forever, resolveOp, resolveWork, addressesIn, statOp, fileStatIn, answerError, threadTimes, Shared, issueDone, issuePending, issueStarted, issueNot, DatagramBatch, OpId, holdsOp, noSuchHandleCode, noMemoryCode, Cause, startDirect, takeBackDirect, answerEarlyDirect, setDirectHook, directDone, directLate, directEarly, callerListen, callerBindUdp, callerOpenFile, callerAdoptChild, madeHandle;
 import path use Path;
 import process;
 import actors;
@@ -823,7 +831,8 @@ const opPipeWrite = 17u32;    // a pipe's write: Result[IoBuf, IoError]
 const opWaitChild = 18u32;    // a child's end: Result[ChildExit, IoError]
 const opAcceptFrom = 21u32;   // accept with the peer's address: Result[Accepted, IoError]
 const opRecvMany = 20u32;     // recvMany: Result[Uni[DatagramBatch], RecvFailed]
-const opReset = 19u32;      // a socket's abortive close, its Socket consumed by 'reset': no answer
+const opOpen = 22u32;       // a file opened on the blocking pool (Windows, worker port on): Result[File, IoError]
+const opReset = 19u32;     // a socket's abortive close, its Socket consumed by 'reset': no answer
 
 // What aio keeps in a record with the operation, after iocore's OpCore: the
 // reply the awaiting behaviour's answer goes back in (put in by the 'await';
@@ -835,7 +844,9 @@ struct Ask is Sendable {
   stage: u32;                   // a read with no buffer: stageReady ...; a sleep: sleepAt or sleepAfter
   ours: bool;                   // a read with no buffer: its deadline now is the quiet time's, tighter than the caller's
   write: bool;                  // a cancel's direction
-  port: bool;                   // a read with no buffer waiting for room: its socket is worker-side (ROOM)
+  bounded: bool;                // a cancel counted on its entry when it was asked: 'epoch' is its count (THE CANCEL EPOCH, iocore)
+  epoch: u32;
+  port: bool;                  // a read with no buffer waiting for room: its socket is worker-side (ROOM)
   udp: bool;                    // a datagram operation counted as waiting on the worker port (UDP ON THE WORKER PORT): its answer uncounts it
   since: i64;                  // a read with no buffer: when its stage was started (the steady clock)
   arg: u64;                     // a read with no buffer: the room of the buffer it takes; a relative sleep's nanoseconds
@@ -918,7 +929,7 @@ fn setBatch(p: *OpCore, batch: Uni[DatagramBatch]) {
 // handle), what it is doing and the kind of iocore operation, limited by lim:
 // any thread
 fn takeRec(what: u32, kind: u32, h: Handle, lim: IoLimits) *OpRec[Ask] {
-  let p = thePool().take(Ask(actors.Reply(), what, 0u32, false, false, false, false, 0i64, 0u64, forever(), None));
+  let p = thePool().take(Ask(actors.Reply(), what, 0u32, false, false, false, 0u32, false, false, 0i64, 0u64, forever(), None));
   let c = &mut (*p).core;
   c.kind = kind;
   c.handle = h;
@@ -952,6 +963,12 @@ fn fileHere(w: u32) bool {
   #if #os == .windows {w == opReadAt || w == opWriteAt} #else {false}
 }
 
+// A child's wait, which startRec sends down the worker path on both systems (CHILDREN ON THE WORKER PORT): a child
+// adopted with the worker port on is worker-side, and one that is not falls through to the Loop as ever
+fn childHere(w: u32) bool {
+  w == opWaitChild
+}
+
 // The seam starts the operation: the reply goes into the record. A read into
 // a buffer or a write is issued here first, on the awaiting actor's worker
 // (iocore's WORKER-SIDE ISSUE), its handle's entry locked across the issue and
@@ -975,11 +992,11 @@ fn startRec(ctx: *u8, rp: actors.Reply) {
     return;
   }
   // A pool call, a lookup of a name, a file's metadata: its pool thread answers it (poolHere)
-  if udpOn.load() && (w == opCall || w == opResolve || w == opStat) && poolHere(ctx as *OpRec[Ask], c) {
+  if udpOn.load() && (w == opCall || w == opResolve || w == opStat || w == opOpen) && poolHere(ctx as *OpRec[Ask], c) {
     return;
   }
   if w == opRecv || w == opSend || w == opRecvFrom || w == opSendTo || w == opRecvMany || w == opAccept
-      || w == opAcceptFrom || fileHere(w) {
+      || w == opAcceptFrom || fileHere(w) || childHere(w) {
     let sh = sharedNow();
     let h = (*(ctx as *OpCore)).handle;
     // A datagram's issue takes the entry SHARED: sends and receives on one UDP
@@ -989,6 +1006,9 @@ fn startRec(ctx: *u8, rp: actors.Reply) {
     let dgram = w == opRecvFrom || w == opSendTo || w == opRecvMany;
     let held = if dgram {sh.lockShared(h)} else {sh.lock(h)};
     if held {
+      // The operation starts now: it takes the entry's count of cancels, so a cancel asked after this is
+      // its to end, and one asked before is not (THE CANCEL EPOCH, iocore)
+      sh.noteStart(ctx as *OpCore);
       let got = sh.issue(ctx as *OpCore);
       if got == issueDone {
         if dgram {sh.unlockShared(h);} else {sh.unlock(h);}
@@ -1086,8 +1106,11 @@ fn startRec(ctx: *u8, rp: actors.Reply) {
 // to the shared table (lp.release), and its readAt and writeAt go the way a socket's do (fileHere, waitHere): the
 // file's completions do not skip the port on success, so each is answered when its completion is taken. A file
 // opened before the port was switched on stays the Loop's, and a program that never binds or listens keeps all.
-// Linux: files are the pool's, unchanged. A handle the Loop holds (a file the port was off for, a pipe, a child, and a
-// socket that is not worker-side) closes the Loop's way, by a queued record.
+// Linux: files are the pool's, unchanged. A child (adoptChild) is worker-side on both systems once the port is on:
+// its waits (childHere) are the worker threads' and it closes on the caller's thread (iocore, CHILDREN ON THE WORKER
+// PORT); one adopted before the port was switched on stays the Loop's. A handle the Loop holds (a file the port was
+// off for, a pipe, a child adopted before the port was on, and a socket that is not worker-side) closes the Loop's
+// way, by a queued record.
 // What stays on the I/O thread for a worker-side socket: cancelRead and cancelWrite (queued control
 // records), which the Loop does through the table (lp.cancelHandle). localAddr is a socket control,
 // done on the calling worker, and answers Err for a socket dropped before its 'await'.
@@ -1226,6 +1249,14 @@ fn startedHere(rp: *OpRec[Ask], c: *HereCounts) {
 fn readAnyHere(rp: *OpRec[Ask], c: *HereCounts) bool {
   let core = rp as *OpCore;
   let r = core as &mut OpCore;
+  // The read starts now (THE CANCEL EPOCH): its own start, whichever way it goes, not the second stage's
+  {
+    let sh0 = sharedNow();
+    if sh0.lock(r.handle) {
+      sh0.noteStart(core);
+      sh0.unlock(r.handle);
+    }
+  }
   #if #os != .windows {
     let b = IoBuf.tryMake(usize.from((*rp).ask.arg));
     if b is Some {
@@ -3282,7 +3313,9 @@ fn startOne(lp: &mut Loop, p: *OpCore) {
   let rp = p as *OpRec[Ask];
   let w = (*rp).ask.what;
   if w == opCancel {
-    var n = lp.cancelHandle((*p).handle, (*rp).ask.write);
+    // A cancel counted when it was asked reaches the operations started before then (THE CANCEL EPOCH, iocore)
+    var n = if (*rp).ask.bounded {lp.cancelHandleUpTo((*p).handle, (*rp).ask.write, (*rp).ask.epoch)}
+        else {lp.cancelHandle((*p).handle, (*rp).ask.write)};
     if !(*rp).ask.write {
       n = n + roomEndHandle((*p).handle);
     }
@@ -3555,6 +3588,8 @@ fn answerRec(rp: *OpRec[Ask]) {
     actors.answerLentIn[Result[List[SocketAddr], IoError]](back, rp as *Result[List[SocketAddr], IoError], &takeResolve);
   } else if w == opStat {
     actors.answerLentIn[Result[FileStat, IoError]](back, rp as *Result[FileStat, IoError], &takeStat);
+  } else if w == opOpen {
+    actors.answerLentIn[Result[File, IoError]](back, rp as *Result[File, IoError], &takeOpen);
   } else {
     actors.answerLentIn[Result[usize, IoError]](back, rp as *Result[usize, IoError], &takeCount);
   }
@@ -3590,6 +3625,8 @@ fn answerTimedOut(rp: *OpRec[Ask]) {
     actors.answerNowIn[Result[List[SocketAddr], IoError]](back, Err[List[SocketAddr], IoError](e));
   } else if w == opStat {
     actors.answerNowIn[Result[FileStat, IoError]](back, Err[FileStat, IoError](e));
+  } else if w == opOpen {
+    actors.answerNowIn[Result[File, IoError]](back, Err[File, IoError](e));
   } else {
     actors.answerNowIn[Result[usize, IoError]](back, Err[usize, IoError](e));
   }
@@ -3773,6 +3810,38 @@ fn takeStat(p: *u8, to: *u8) {
   mem.writeRaw[Result[FileStat, IoError]](to as *Result[FileStat, IoError], statResult(status, code, buf));
 }
 
+// A file open's: Done, the handle the pool's thread made, its slot and generation in the count; any other end
+// is an error
+fn takeOpen(p: *u8, to: *u8) {
+  let rec = dissolveTaken(p);
+  let core, ask = rec.(core, ask);
+  var v = Err[File, IoError](errorOf(core.kind, core.status, core.code));
+  if core.status == diag.outcomeDone {
+    v = Ok[File, IoError](newFile(madeHandle(u32.from(core.n >> 32usize), u32.from(core.n & 0xFFFFFFFFusize))));
+  }
+  mem.writeRaw[Result[File, IoError]](to as *Result[File, IoError], v);
+}
+
+// The work of an open on the pool (Windows, worker port on): the path is in the buffer, 'arg' is the access
+// (0 read, 1 create, 2 update). The handle is made, registered worker-side and joined to the worker port on this pool
+// thread, whose answer then goes to the asker as any pool call's does. A slow open blocks this thread only
+fn openWork(arg: u64, buf: &mut IoBuf) Outcome {
+  // TEST KNOB (row 938's slow-open test): with CONE_AIO_SLOW_OPEN set the open waits 200 ms first, as a slow disk
+  // or a network share would, so the test can see that only this pool thread waits
+  // (env.get, not libc.getenv, so that a test's own 'env.set' is seen: the C runtime's narrow copy is not changed by it)
+  match env.get("CONE_AIO_SLOW_OPEN") {
+    case let Some(v) {thread.sleep(Duration.fromMillis(200i64));}
+    else {}
+  }
+  match callerOpenFile(sharedNow(), actors.workerPort(), buf.view(), u32.from(arg)) {
+    case let Ok(h) {
+      if h.isNone() {return Outcome.Failed(8u32);}     // ERROR_NOT_ENOUGH_MEMORY: no room in the table
+      Outcome.Done((usize.from(h.slot()) << 32usize) | usize.from(h.generation()))
+    }
+    case let Err(e) {Outcome.Failed(e.code)}
+  }
+}
+
 // A pool call's: Done, the count the work answered and its buffer; any other
 // end is an error, and the buffer goes home with the rest of the record
 fn takeCall(p: *u8, to: *u8) {
@@ -3870,6 +3939,21 @@ struct ListenJob {
   pub addr: SocketAddr;
   pub reply: actors.Reply;
 
+  // THE JOBS ARE CALLS (row 938): with the worker port on, the listener is made on the caller's thread through the
+  // shared table (iocore's callerListen), no I/O thread; false (the Loop's way, 'run') before the port is on, or if
+  // the table could not make it worker-side
+  fn here(self: &mut, sh: &Shared) bool {
+    if !udpOn.load() {return false;}
+    match callerListen(sh, actors.workerPort(), addr, 128i32) {
+      case let Ok(ok) {
+        if ok.isNone() {return false;}
+        actors.answerNowIn[Result[Socket, IoError]](&mut reply, Ok[Socket, IoError](newSocket(ok)));
+      }
+      case let Err(e) {actors.answerNowIn[Result[Socket, IoError]](&mut reply, Err[Socket, IoError](e));}
+    }
+    true
+  }
+
   fn run(self, lp: &mut Loop) {
     let addr, rp = self.(addr, reply);
     // TCP ON THE WORKER PORT: the listener's accepted sockets wait on the worker port
@@ -3888,6 +3972,19 @@ struct ListenJob {
 struct BindUdpJob {
   pub addr: SocketAddr;
   pub reply: actors.Reply;
+
+  // On the caller's thread, as ListenJob's 'here'
+  fn here(self: &mut, sh: &Shared) bool {
+    if !udpOn.load() {return false;}
+    match callerBindUdp(sh, actors.workerPort(), addr) {
+      case let Ok(ok) {
+        if ok.isNone() {return false;}
+        actors.answerNowIn[Result[UdpSocket, IoError]](&mut reply, Ok[UdpSocket, IoError](newUdp(ok)));
+      }
+      case let Err(e) {actors.answerNowIn[Result[UdpSocket, IoError]](&mut reply, Err[UdpSocket, IoError](e));}
+    }
+    true
+  }
 
   fn run(self, lp: &mut Loop) {
     let addr, rp = self.(addr, reply);
@@ -3942,6 +4039,13 @@ struct AdoptChildJob {
   pub proc: process.ChildProcess;
   pub reply: actors.Reply;
 
+  // STILL THE LOOP'S (row 1179): 'ChildProcess.intoRaw' consumes the process and a job's body is only borrowed here
+  // (Linux's callerAdoptChild is ready: it needs a non-consuming 'intoRaw' on ChildProcess, a process change not made
+  // in this row; Windows' HANDLE is given away on adopting)
+  fn here(self: &mut, sh: &Shared) bool {
+    false
+  }
+
   fn run(self, lp: &mut Loop) {
     let proc, rp = self.(proc, reply);
     var raw = 0usize;
@@ -3950,8 +4054,11 @@ struct AdoptChildJob {
     } #else {
       raw = usize.from(proc.pid());
     }
-    match lp.adoptChild(raw) {
+    // With the worker port on the child is worker-side (CHILDREN ON THE WORKER PORT): let go to the shared table
+    let on = udpOn.load();
+    match lp.adoptChild(raw, on) {
       case let Ok(ok) {
+        if on {lp.release(ok);}
         #if #os != .windows { _ = proc.intoRaw(); }
         actors.answerNow[Result[Child, IoError]](rp, Ok[Child, IoError](Child(ok)));
       }
@@ -4129,6 +4236,12 @@ fn cancelSide(h: Handle, write: bool) {
   (*p).ask.write = write;
   let sh = sharedNow();
   let held = sh.lock(h);
+  // The cancel is counted on the entry NOW, under its lock, as asked: it reaches the operations started
+  // before this point and none started after it, however late the I/O thread handles it (THE CANCEL EPOCH)
+  if held {
+    (*p).ask.epoch = sh.askCancelEpoch(h, write);
+    (*p).ask.bounded = true;
+  }
   enqueueRec(p as *OpCore);
   if held {
     sh.unlock(h);
@@ -4706,26 +4819,48 @@ pub fn adoptStdin(end: process.ChildStdin) actors.Awaitable[Result[Pipe, IoError
 
 // A child process ('process.Child.takeProcess') given to the I/O thread's Loop (iocore's adoptChild: Windows' HANDLE is
 // the Loop's from then on, Linux's pid stays the caller's, the Loop owning a pidfd). If the adopt fails on Linux the
-// ChildProcess drops on the I/O thread, which ends and reaps the child
+// ChildProcess drops on the I/O thread, which ends and reaps the child. With the worker port on (a UDP socket bound or
+// a listener made) the child is worker-side, as a file is: its waits are the worker threads', and it is closed on the
+// caller's thread (CHILDREN ON THE WORKER PORT)
 pub fn adoptChild(proc: process.ChildProcess) actors.Awaitable[Result[Child, IoError]] {
-  awaitable[AdoptChildJob, Result[Child, IoError]](AdoptChildJob(proc, actors.Reply()))
+  controlAwaitable[AdoptChildJob, Result[Child, IoError]](AdoptChildJob(proc, actors.Reply()))
 }
 
 // The file at path, opened as access says (the package's header, A FILE)
 pub fn openFile(path: &Path, access: Access) actors.Awaitable[Result[File, IoError]] {
+  // WINDOWS, worker port on: the open is made by a blocking-pool thread, which registers the file worker-side
+  // (a slow open blocks neither a worker nor the I/O thread). Else the Loop's job: before the port is on, and on
+  // Linux, where a file is the Loop's (its reads and writes go through the Loop's table)
+  #if #os == .windows {
+    if udpOn.load() {
+      var code = 0u64;
+      match access {
+        case is Access.Read {}
+        case is Access.Create {code = 1u64;}
+        case is Access.Update {code = 2u64;}
+      }
+      let text: &Array[u8] = path.view();
+      var b = IoBuf(roomFor(text));
+      b.clear();
+      b.append(text);
+      let p = takeRec(opOpen, diag.kindCall, Handle.none(), IoLimits.none());
+      fillCall(&mut (*p).core, Op.Call(Lane.general(), &openWork, code, b));
+      return recAwaitable[Result[File, IoError]](p);
+    }
+  }
   awaitable[OpenFileJob, Result[File, IoError]](OpenFileJob(path.clone(), access, actors.Reply()))
 }
 
 // A TCP socket listening at addr, for accept; port 0 has the system choose
 // one, which localAddr tells
 pub fn listen(addr: SocketAddr) actors.Awaitable[Result[Socket, IoError]] {
-  awaitable[ListenJob, Result[Socket, IoError]](ListenJob(addr, actors.Reply()))
+  controlAwaitable[ListenJob, Result[Socket, IoError]](ListenJob(addr, actors.Reply()))
 }
 
 // A UDP socket bound to addr, for recvFrom and sendTo; port 0 has the system
 // choose one, which localAddr tells
 pub fn bindUdp(addr: SocketAddr) actors.Awaitable[Result[UdpSocket, IoError]] {
-  awaitable[BindUdpJob, Result[UdpSocket, IoError]](BindUdpJob(addr, actors.Reply()))
+  controlAwaitable[BindUdpJob, Result[UdpSocket, IoError]](BindUdpJob(addr, actors.Reply()))
 }
 
 // A TCP socket connected to addr

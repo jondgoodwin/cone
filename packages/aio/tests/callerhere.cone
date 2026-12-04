@@ -1,0 +1,52 @@
+// THE JOBS ARE CALLS (row 938). 'aio.listen' and 'aio.bindUdp' are made on the asking actor's thread, no I/O
+// thread, once the Loop is on the worker port: the first of them is the Loop's job, which switches it ('udpSwitch'),
+// and after it each is answered here. 'opStats' shows it: 'answeredHere' counts both, 'handedOver' none, 'inUse'
+// goes back to 0 (a handle made on the caller's thread is the table's, closed by whoever drops it). Linux and
+// Windows both. With CONE_AIO_NO_WORKER_PORT the Loop keeps everything, so the test is for the port on.
+
+mod callerhere;
+
+import testing use *;
+import time use Duration;
+import thread;
+import sync use Oneshot, OneshotSender, OneshotReceiver;
+import iocore use SocketAddr;
+import actors;
+import aio;
+
+actor Maker {
+  pub async fn run(self, done: OneshotSender[u64]) {
+    // The first one is the Loop's job, which switches the Loop onto the worker port
+    let first = await aio.bindUdp(SocketAddr.localhost(0u16));
+    let before = aio.opStats();
+    let l = await aio.listen(SocketAddr.localhost(0u16));
+    let u = await aio.bindUdp(SocketAddr.localhost(0u16));
+    let after = aio.opStats();
+    var ok = 0u64;
+    match l {case let Ok(s) {ok = ok + 1u64;} else {}}
+    match u {case let Ok(s) {ok = ok + 1u64;} else {}}
+    expectUInt(ok, 2u64, "the listener and the UDP socket were made");
+    expectUInt(after.answeredHere - before.answeredHere, 2u64, "listen and bindUdp were answered here");
+    expectUInt(after.handedOver - before.handedOver, 0u64, "and none handed to the I/O thread");
+    var d = done;
+    d.send(1u64);
+  }
+}
+
+fn main() i32 {
+  initAll();
+  actors.configure(actors.Options(workers: 4u32));
+  var tx: OneshotSender[u64];
+  var rx: OneshotReceiver[u64];
+  tx, rx = Oneshot[u64].make();
+  let m = Maker();
+  m.run(tx);
+  rx.recv();
+  var waited = 0i64;
+  while aio.opStats().inUse > 0u64 && waited < 10000i64 {
+    thread.sleep(Duration.fromMillis(10i64));
+    waited = waited + 10i64;
+  }
+  expectUInt(aio.opStats().inUse, 0u64, "every record is home");
+  done()
+}

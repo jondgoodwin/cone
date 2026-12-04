@@ -42,7 +42,7 @@ import httpclient use Request, Response;
 import tls;
 import actors;
 import aio use IoLimits;
-import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpResponder, HttpRequest, HttpResponse, FetchError;
+import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpHandler, HttpRequest, HttpResponse, FetchError;
 import stages use ChunkSink, ChunkSource, Ending, ChunkWindow, sinkStream;
 import cancelgroups use Cancelled;
 
@@ -168,8 +168,16 @@ fn lent() u64 {
 // Every buffer back in the pool, within a few seconds
 fn allHome() bool {
   let limit = Instant.now() + Duration.fromMillis(10000i64);
-  while lent() != 0u64 && Instant.now() < limit {thread.sleep(Duration.fromMillis(5i64));}
-  lent() == 0u64
+  // Read once, with the connection actors: a server connection in its closing sequence holds no buffer between
+  // its half-close and the linger read's buffer (closeOut), so "no buffer lent" alone can be true for a moment
+  // while a connection still lingers, and a second read of it then finds the linger buffer lent
+  var ok = false;
+  while !ok {
+    ok = lent() == 0u64 && actorhttp.liveConnActors() == 0u64;
+    if ok || Instant.now() >= limit {break;}
+    thread.sleep(Duration.fromMillis(5i64));
+  }
+  ok
 }
 
 // ---------------------------------------------------------------------------
@@ -275,7 +283,7 @@ actor Gen is ChunkSource {
 // The server: /sink, /r307, /r302 (POSTs, read whole), /get
 // ---------------------------------------------------------------------------
 
-actor Handler is HttpResponder {
+actor Handler is HttpHandler {
   pub async fn handle(self, var req: HttpRequest) HttpResponse {
     let path = String.from(req.path());
     if path.view() == "/get" {
@@ -315,9 +323,9 @@ actor Handler is HttpResponder {
   }
 }
 
-fn makeHandler() HttpResponder {
+fn makeHandler() HttpHandler {
   let h = Handler();
-  let r: HttpResponder = h;
+  let r: HttpHandler = h;
   r
 }
 

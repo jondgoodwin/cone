@@ -22,7 +22,7 @@ import tls;
 import h3driver;
 import actors;
 import aio use IoLimits;
-import actorhttp use BodyError, HttpClient, Server, ServerConfig, FetchError, HttpRoutes, HttpResponder, HttpRequest, HttpResponse;
+import actorhttp use BodyError, HttpClient, Server, ServerConfig, FetchError, HttpRoutes, HttpHandler, HttpRequest, HttpResponse;
 import stages use PieceGen, ChunkSink, ChunkSource, Ending, ChunkWindow, sinkStream;
 
 fn yes(b: bool) &str {if b {"yes"} else {"NO"}}
@@ -197,7 +197,7 @@ fn gatherQ(r: Result[String, BodyError]) Result[String, AnyError] {
 }
 
 // One responder answers every path: it reads the body as the path says
-actor Handler is HttpResponder {
+actor Handler is HttpHandler {
   n: u64;
 
   fn init(self: &new) {*self = Self(n: 0u64);}
@@ -281,9 +281,9 @@ actor Handler is HttpResponder {
   }
 }
 
-fn makeHandler() HttpResponder {
+fn makeHandler() HttpHandler {
   let h = Handler();
-  let r: HttpResponder = h;
+  let r: HttpHandler = h;
   r
 }
 actor Acceptor {
@@ -331,6 +331,7 @@ fn newClient(port: u16) HttpClient {
   cfg.tlsConfig.offline = true;
   cfg.http3 = Some[&fn(t: &tls.ClientConfig) Uni[httpclient.Http3]](&h3driver.plugin);
   cfg.http3Origins.push(url(true, port, ""));
+  cfg.http3Timeout = Duration.fromMillis(60000i64);   // a loaded machine must not send the fetch to TCP (default 1 s)
   HttpClient.make(cfg, actorhttp.defaultMaxBody)
 }
 
