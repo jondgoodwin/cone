@@ -363,6 +363,16 @@ void nameUseLifeCheck(NameUseNode *use) {
     }
 }
 
+FnDclNode *nameUseFn = NULL;
+
+// Did the function around an '&fn' literal declare this name before the literal?
+static int nameUseEnclosingDeclares(FnDclNode *fn, Name *sym) {
+    for (uint32_t i = 0; i < fn->encnamecnt; ++i)
+        if (fn->encnames[i] == sym)
+            return 1;
+    return 0;
+}
+
 // Handle name resolution for name use references: point dclnode at the name's
 // declaration. That is all a use needs -- whether it is a type, a value or a
 // macro is asked of the declaration (nameUseGroup), and a bare field name is
@@ -416,6 +426,10 @@ void nameUseNameRes(NameResState *pstate, NameUseNode **namep) {
         else if (strcmp(&name->namesym->namestr, "So") == 0)
             errorMsgNode((INode*)name, ErrorUnkName,
                 "The name So does not refer to a declared name: So is now Uni, the single-owner region.");
+        else if (nameUseFn && nameUseEnclosingDeclares(nameUseFn, name->namesym))
+            errorMsgNode((INode*)name, ErrorUnkName,
+                "The name %s does not refer to a declared name: an '&fn' literal is a function reference and sees no locals; write 'fn () {...}' to borrow them",
+                &name->namesym->namestr);
         else
             errorMsgNode((INode*)name, ErrorUnkName,
                 "The name %s does not refer to a declared name", &name->namesym->namestr);
