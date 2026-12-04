@@ -978,8 +978,9 @@ Every other question a clause asks is
 - **Fitting it structurally**, only for a trait that requires something of a
   value — a method or a field. `structMatches` under `Monomorph` is the test, the
   one a trait's other uses are made by; `genericDemandMatch` first analyzes each
-  requirement and each candidate the type has for it (`fnCallDemandCandidates`),
-  since signatures compare only once checked. Under `Monomorph` a requirement's
+  requirement and each candidate the type has for it (`fnCallDemandSignatures`:
+  a candidate's signature only, `fnDclSigDemand`, never its body), since
+  signatures compare only once checked. Under `Monomorph` a requirement's
   `Self` is the type asked about (`fnSigVrefEqual`'s `selftype`), since the
   instance calls that type's own method: `o: &Self` is satisfied by its `o: &Self`. The
   match is otherwise exact, and a virtual reference's is exact throughout. A **marker** — a trait requiring
@@ -1126,10 +1127,14 @@ the clauses, and takes the members that fail out of the instance
 (`structRetireMember`: its member list, its namespace, its overload set).
 
 **Members are read before the queue gets there.** A body can be checked inside
-a layout in flight: deciding a bound a type fits structurally checks its methods
-(`genericDemandMatch`), and that happens wherever the instance is made — a
-field's type, a signature, a global's declared type, each held as a layout in
-flight. A program's own `g: Host[Svc]` with `S: Hosted` checks Svc's `turn` there, and a call
+a layout in flight. Deciding a bound a type fits structurally (`genericDemandMatch`) used to
+check its methods' bodies, wherever the instance is made — a field's type, a signature, a
+global's declared type, each held as a layout in flight. It reads each candidate's signature
+only now (`fnCallDemandSignatures`), so `g: Host[Svc]` with `S: Hosted` no longer checks Svc's
+`turn` there (row 1103: a body checked there could call a generic method on a receiver type,
+`Host[Svc]`, still an unmade instantiation, and be refused for it:
+`generic_method_args_in_flight`, `meta_layout_bound_match`). Another read of an instance's
+members can still reach a body in a layout, and a call
 in it on `Cells[Req]`, made while Req was not yet laid out, would select a
 member `V is Copy` leaves out, and check its body at Req
 (`generic_global_where_member`, `generic_field_where_member`). So a read of an

@@ -1903,8 +1903,9 @@ static void genericDemandMatch(StructNode *trait, StructNode *type) {
             inodeTypeCheckAny(&tstate, nodesp);
         }
         INode *binding = namespaceFind(&type->namespace, ((FnDclNode*)*nodesp)->namesym);
+        // Fitting compares signatures, so a candidate's body is not checked from here (row 1103)
         if (binding)
-            fnCallDemandCandidates(binding);
+            fnCallDemandSignatures(binding);
     }
 }
 

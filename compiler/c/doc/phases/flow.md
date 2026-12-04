@@ -2663,6 +2663,19 @@ view is left dangling.
   which records the type as `shapeArenaNote` does. A type of another package is marked by that
   package's own file, which the program loads through the kept `import`. The marker is accepted only
   where a module block is (`ParseState.generated`); written in source it is `ErrorHeldRecord`.
+  A call is where an arena may die as well (row 1171): `reshapeCallBody` takes an argument handed by
+  value (not a reference or pointer) whose death walk goes through a `NoLoanMut` struct (a pool, a
+  struct holding one, the arena itself, a method's `self`; `shapeOwnsArena`) and asks it as a death
+  (`reshapeArgArenaDeath`: `shapeEachDeath` with `reshapeDeathAsk`, as a local's drop is asked). When
+  the walk reaches the container, the argument counts as capable and writable, so the question the
+  call always had decides: the callee's summary says whether the parameter dies in the callee (a
+  callee that returns it keeps the arena alive and is accepted), and a callee the program cannot
+  read (`extern`, an include file's function) is refused. It over-approximates there: such a callee
+  is refused when a recorded `final` reaches the container even if it hands the arena back. The
+  message is the call's own (`'f' is handed something that reaches a 'List'`). Before this the
+  prefilter dismissed the call, because the arena's recorded types are on no field of the pool.
+  Open: an arena that holds a loan stored into it by a call (`pwCallStores`, Bug 76) is a different
+  mechanism and is not covered (row 1203).
   Not asked: `:=`, which releases nothing where it stands.
 
 **A reference variable lent writably is a second name** for what the reference borrows. A view through

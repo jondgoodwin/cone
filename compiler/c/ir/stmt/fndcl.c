@@ -552,6 +552,32 @@ static void fnDclComputeCheck(FnDclNode *fnnode) {
 
 static void fnDclSelfCheck(TypeCheckState *pstate, FnDclNode *fnnode);
 
+// The signature's own check, in a layout held in flight (Rule 3, below). Returns
+// whether it reported errors, counted from 'errorsOnEntry'. A signature node is
+// checked once, so checking it again later (a body check after a demand) repeats nothing.
+static int fnDclSigCheck(TypeCheckState *pstate, FnDclNode *fnnode, int errorsOnEntry) {
+    structLayoutEnter();
+    uint32_t valuebase = structValueHold();
+    uint32_t target = structTargetSuspend();
+    itypeTypeCheck(pstate, &fnnode->vtype);
+    structTargetResume(target);
+    structValueRelease(valuebase);
+    int sigfailed = errors != errorsOnEntry;
+    structLayoutExit();
+    return sigfailed;
+}
+
+// Check only a function's signature, for a use that merely compares signatures
+// (genericDemandMatch fitting a type to a bound). Its body is checked in its own
+// walk: a body checked from here can reach code that reads a type whose
+// instantiation is still under way (row 1103). A generic function waits for its
+// instance, as fnDclTypeCheck has it.
+void fnDclSigDemand(TypeCheckState *pstate, FnDclNode *fnnode) {
+    if (fnnode->genericinfo)
+        return;
+    fnDclSigCheck(pstate, fnnode, errors);
+}
+
 // Type checking a function's logic does more than you might think:
 // - Turn implicit returns into explicit returns
 // - Perform type checking for all statements
@@ -578,14 +604,7 @@ void fnDclTypeCheck(TypeCheckState *pstate, FnDclNode *fnnode) {
     // A signature holds nothing by value, so a reference in it is not checked
     // as inside whatever layout this function was demanded from: what it points
     // at is laid out here, before the signature's lifetimes read it.
-    structLayoutEnter();
-    uint32_t valuebase = structValueHold();
-    uint32_t target = structTargetSuspend();
-    itypeTypeCheck(pstate, &fnnode->vtype);
-    structTargetResume(target);
-    structValueRelease(valuebase);
-    int sigfailed = errors != errorsOnEntry;
-    structLayoutExit();
+    int sigfailed = fnDclSigCheck(pstate, fnnode, errorsOnEntry);
 
     // A body is not checked against a signature that failed: every use of the
     // types that check was supposed to establish would report again, naming

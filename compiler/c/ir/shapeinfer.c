@@ -2330,6 +2330,17 @@ int shapeDeathRuns(INode *type) {
     return shapeEachDeath(type, siDeathAny, NULL);
 }
 
+static void siArenaVisit(INode *st, void *ctx) {
+    if (st->tag == StructTag && ((StructNode *)st)->lends == LendsNoLoanMut)
+        *(int *)ctx = 1;
+}
+
+int shapeOwnsArena(INode *type) {
+    int found = 0;
+    shapeEachReached(type, siArenaVisit, &found);
+    return found;
+}
+
 int shapeEachHook(INode *reftype, int copy, ShapeDeathFn fn, void *ctx) {
     reftype = reftype ? itypeGetTypeDcl(reftype) : NULL;
     if (reftype == NULL || (reftype->tag != RefTag && reftype->tag != ArrayRefTag && reftype->tag != VirtRefTag))

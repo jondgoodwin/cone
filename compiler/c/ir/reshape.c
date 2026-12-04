@@ -1025,6 +1025,8 @@ static int reshapeBeyondOwn(INode *type, INode *cont, INode *owner, int local, I
     return (reshapeReachOwnerMode(type, cont, owner, 1, local) & (ReachBorrowed | ReachVirtual)) != 0;
 }
 
+static int reshapeArgArenaDeath(INode *at, INode *cont, INode *owner, int local);
+
 static int reshapeCallBody(FnCallNode *call, FnDclNode *meth, int recvunique, INode *cont, INode *owner,
         INode *recvowner, ReshapeVerdict *verdict, VarDclNode **mine, int nmine, int skiprecv, const CallNotes *notes) {
     FnDclNode *callee = reshapeCallee(call);
@@ -1050,7 +1052,9 @@ static int reshapeCallBody(FnCallNode *call, FnDclNode *meth, int recvunique, IN
             || (pointee && pointee->tag == StructTag && ((StructNode *)pointee)->carriesborrow != CarriesBorrowNo)
             || (t->tag == StructTag && ((StructNode *)t)->carriesborrow != CarriesBorrowNo)
             || t->tag == PtrTag || t->tag == VirtRefTag
-            || (reshapeReachOwnerMode(t, cont, owner, 1, nmine > 0) & ReachSharedOwner);
+            || (reshapeReachOwnerMode(t, cont, owner, 1, nmine > 0) & ReachSharedOwner)
+            // An arena handed by value may die in the callee (row 1171)
+            || reshapeArgArenaDeath(t, cont, owner, nmine > 0);
     }
     if (!capable) {
         // Through a global: of the body when visible; of the include file's record ('@reshapes') when
@@ -1132,6 +1136,14 @@ static int reshapeCallBody(FnCallNode *call, FnDclNode *meth, int recvunique, IN
             continue;
         INode *arg = nodesGet(call->args, k);
         INode *at = iexpGetTypeDcl(arg);
+        // A value owning an arena, handed by value: the callee owns the arena and may drop it, which runs
+        // the 'final' of every type recorded as allocated into an arena, that no field of the value
+        // shows. If the death of those reaches the container, the call may reshape it as the callee's
+        // own summary says (row 1171: shapeTypeReshapes below reads the by-value parameter's death)
+        if (reshapeArgArenaDeath(at, cont, owner, nmine > 0)) {
+            writable = 1;
+            continue;
+        }
         // An argument handed by value (moved or copied in) whose by-value closure holds no reference,
         // pointer (but a shape-changing struct's own block), virtual reference or open trait is the
         // callee's own storage: a container the caller has lent cannot be it (moving a lent value is
@@ -1303,6 +1315,22 @@ static int reshapeDeathAsk(ShapeDeath *death, void *vd) {
     d->verdict->why = d->globalview == 2 ? ReshapeDeathGlobalMaybe : ReshapeDeathGlobal;
     d->verdict->callee = fn;
     return 1;
+}
+
+// A value handed to a call by value which owns an arena: the call is where the arena may die, and
+// its death runs the 'final' of types no field of the value shows. Asked as a death is (the same
+// walk, reshapeDeathAsk), not through the call's own summary: that is asked next, of the callee, and
+// says whether the parameter dies there. A reference, a pointer or a value with no arena in it is
+// the ordinary question
+static int reshapeArgArenaDeath(INode *at, INode *cont, INode *owner, int local) {
+    if (at == NULL || at == unknownType || at->tag == RefTag || at->tag == ArrayRefTag || at->tag == VirtRefTag
+            || at->tag == PtrTag || !shapeOwnsArena(at))
+        return 0;
+    ReshapeVerdict verdict;
+    verdict.why = ReshapeNot;
+    verdict.callee = NULL;
+    ReshapeDying dying = { cont, owner, local, 0, 0, &verdict };
+    return shapeEachDeath(at, reshapeDeathAsk, &dying);
 }
 
 int reshapeDeath(INode *type, INode *cont, INode *owner, int local, int globalview, ReshapeVerdict *verdict) {
