@@ -275,6 +275,7 @@ VarDclNode *parseBindVarDcl(ParseState *parse, FnCallNode **usingp) {
     // A function's pattern names the variable before 'using'
     if (usingp && lexIsToken(IdentToken) && lexNextIsWord("using")) {
         VarDclNode *varnode = newVarDclNode(lex->val.ident, VarDclTag, perm);
+        parseNoteLocal(parse, lex->val.ident);
         lexNextToken();
         *usingp = parseUsingCall(parse);
         varnode->vtype = *usingp ? parseUsingSome(*usingp) : unknownType;
@@ -319,6 +320,7 @@ VarDclNode *parseBindVarDcl(ParseState *parse, FnCallNode **usingp) {
         return refused;
     }
     VarDclNode *varnode = newVarDclNode(((NameUseNode*)arg)->namesym, VarDclTag, perm);
+    parseNoteLocal(parse, ((NameUseNode*)arg)->namesym);
     inodeLexCopy((INode*)varnode, arg);
     // The pattern's type is the variant alone: the call without its parentheses
     *slot = call->methfld ? (INode*)call : call->objfn;
@@ -1254,6 +1256,7 @@ static INode *parseEachLoop(ParseState *parse, Name *lifesym, int stmtflag, int 
             varname = nametblFind(skipname, (uint32_t)skiplen);
         }
         elemvars[nelems++] = newVarDclNode(varname, VarDclTag, (INode*)immPerm);
+        parseNoteLocal(parse, varname);
         lexNextToken();
         if (!lexIsToken(CommaToken))
             break;
@@ -2900,6 +2903,7 @@ static int parseComputeAttr(FnDclNode *fnnode) {
 // Parse a function block
 INode *parseFn(ParseState *parse, uint16_t mayflags) {
     FnDclNode *fnnode = newFnDclNode(NULL, 0, NULL, NULL);
+    uint32_t locmark = parse->loccnt;   // the locals this function declares end with it
     LifeOrder *bounds = NULL;   // its type parameters' lifetime bounds, '[T + 'a]'
     char *fntparms = NULL, *fntparmsend = NULL;     // where its type parameters are written
 
@@ -3203,6 +3207,7 @@ INode *parseFn(ParseState *parse, uint16_t mayflags) {
             FnDclNode *ctor = parseGenFinish(parse, fnnode, &gensig, genctx, (BlockNode*)fnnode->value);
             parse->bodyp = bodyp;
             parse->bodyendp = bodyendp;
+            parse->loccnt = locmark;
             return (INode*)ctor;
         }
         // In an actor's body, a method holding an 'await' is noted: its
@@ -3257,5 +3262,6 @@ INode *parseFn(ParseState *parse, uint16_t mayflags) {
     // Where the body is, for the span the caller records
     parse->bodyp = bodyp;
     parse->bodyendp = bodyendp;
+    parse->loccnt = locmark;
     return (INode*)fnnode;
 }

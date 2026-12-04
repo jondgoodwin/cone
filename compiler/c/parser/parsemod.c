@@ -2225,6 +2225,8 @@ Nodes *parseIncludeCheck(ProgramNode *pgm, BuildDesc *desc, char *text, char *ur
     parse.genoperand = 0;
     parse.awaitoperand = 0;
     parse.trydepth = 0;
+    parse.locnames = NULL;
+    parse.loccnt = parse.loccap = 0;
     parse.tparms = parse.tparmsend = NULL;
     INode **nodesp;
     uint32_t cnt;
@@ -2318,6 +2320,8 @@ ProgramNode *parsePgm(ConeOptions *opt, BuildDesc *desc) {
     parse.genoperand = 0;
     parse.awaitoperand = 0;
     parse.trydepth = 0;
+    parse.locnames = NULL;
+    parse.loccnt = parse.loccap = 0;
     parse.tparms = parse.tparmsend = NULL;
 
     // Create module node and set up for parsing main source file.
