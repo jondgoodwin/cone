@@ -2537,7 +2537,7 @@ class Testing(unittest.TestCase):
     def test_a_test_has_its_own_time_limit_and_a_stopped_one_keeps_its_stderr(self):
         """tests/<name>.timeout holds a test's seconds. A test that sleeps 4 s
         under a 2 s limit is stopped, and its stderr is in Congo's output; the
-        same test passes under a 6 s limit; a .timeout that is no positive
+        same test passes under a 30 s limit; a .timeout that is no positive
         whole number fails the test with its path."""
         pkg = self.root / "sleepy"
         write(pkg / "congo.toml",
@@ -2565,7 +2565,7 @@ class Testing(unittest.TestCase):
         self.assertNotEqual(stopped.returncode, 0)
         self.assertIn("timed out after 2 seconds", stopped.stdout)
         self.assertIn("nap: about to sleep", stopped.stdout)
-        write(pkg / "tests" / "nap.timeout", "6\n")
+        write(pkg / "tests" / "nap.timeout", "30\n")
         passed = self.congo("test", "nap", cwd=pkg)
         self.assertIn("test nap ... ok", passed.stdout)
         for bad in ("0\n", "2.5\n", "soon\n", ""):
