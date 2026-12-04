@@ -1129,7 +1129,7 @@ the clauses, and takes the members that fail out of the instance
 a layout in flight: deciding a bound a type fits structurally checks its methods
 (`genericDemandMatch`), and that happens wherever the instance is made — a
 field's type, a signature, a global's declared type, each held as a layout in
-flight. `g: Host[Svc]` with `S: Hosted` checks Svc's `turn` there, and a call
+flight. A program's own `g: Host[Svc]` with `S: Hosted` checks Svc's `turn` there, and a call
 in it on `Cells[Req]`, made while Req was not yet laid out, would select a
 member `V is Copy` leaves out, and check its body at Req
 (`generic_global_where_member`, `generic_field_where_member`). So a read of an
