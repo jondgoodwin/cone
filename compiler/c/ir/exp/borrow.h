@@ -61,6 +61,14 @@ int borrowUniReborrows(INode *from, INode *totypedcl);
 // Borrow from such a '&uni' reference by rewriting it to the reborrow '&mut *from'
 void borrowUniReborrow(INode **from, INode *totypedcl);
 
+// The same where the borrowed reference wanted is of another kind or a supertype
+// (a virtual reference, a slice of a '&uni' array): the conversion borrows too
+int borrowUniReborrowsAcross(INode *from, INode *totypedcl);
+
+// Borrow from such a '&uni' reference as the converted reference's permission wants,
+// keeping the type it refers to, for the conversion to be made on the borrow
+void borrowUniReborrowAcross(INode **from, INode *totypedcl);
+
 // A compiler-made holder of a '&uni' that may not be borrowed from as one takes
 // '&mut' or '&' of it, as the path allows
 void borrowUniHeldLook(INode **from);

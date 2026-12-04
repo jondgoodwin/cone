@@ -272,10 +272,24 @@ int borrowUniSharedRefused(INode *from, INode *perm) {
 int borrowUniReborrows(INode *from, INode *totypedcl) {
     RefNode *fromtype = (RefNode*)iexpGetTypeDcl(from);
     RefNode *totype = (RefNode*)totypedcl;
+    return borrowUniReborrowsAcross(from, totypedcl) && totype->tag == fromtype->tag;
+}
+
+// The same, where the borrowed reference wanted is of another kind ('&uni Thing'
+// made a virtual reference '&<imm Named', a '&uni' array made a slice
+// '&imm Array[i32]') or of a supertype: the conversion's result still holds a
+// borrow of what the '&uni' refers to, so it is borrowed from here too, not
+// copied. Copied, it would be a second path to the referent with no loan tying
+// it to the '&uni', and a write through the '&uni' would free or change what it
+// points at (the lifetime invariant, references-and-regions.md, "Lifetimes: one invariant").
+int borrowUniReborrowsAcross(INode *from, INode *totypedcl) {
+    RefNode *fromtype = (RefNode*)iexpGetTypeDcl(from);
+    RefNode *totype = (RefNode*)totypedcl;
     return (fromtype->tag == RefTag || fromtype->tag == ArrayRefTag || fromtype->tag == VirtRefTag)
         && fromtype->region == borrowRef
         && itypeGetTypeDcl(fromtype->perm) == (INode*)uniPerm
-        && totype->tag == fromtype->tag && totype->region == borrowRef
+        && (totype->tag == RefTag || totype->tag == ArrayRefTag || totype->tag == VirtRefTag)
+        && totype->region == borrowRef
         && iexpIsLval(from)
         && !borrowUniHeldShared(from, totype->perm);
 }
@@ -319,6 +333,11 @@ static void borrowDerefOf(INode **from, INode *perm, INode *vtexp) {
 void borrowUniReborrow(INode **from, INode *totypedcl) {
     RefNode *totype = (RefNode*)totypedcl;
     borrowDerefOf(from, totype->perm, totype->vtexp);
+}
+
+void borrowUniReborrowAcross(INode **from, INode *totypedcl) {
+    RefNode *fromtype = (RefNode*)iexpGetTypeDcl(*from);
+    borrowDerefOf(from, ((RefNode*)totypedcl)->perm, fromtype->vtexp);
 }
 
 // A variable the compiler makes to hold what a 'match' or the like looks at

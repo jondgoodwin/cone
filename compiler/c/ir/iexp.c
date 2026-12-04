@@ -526,6 +526,16 @@ static int iexpCoerceShape(INode **from, INode *totype) {
         if ((totypedcl->tag == RefTag || totypedcl->tag == ArrayRefTag || totypedcl->tag == VirtRefTag) && ((RefNode*)totypedcl)->region == borrowRef
             && !borrowOwnerLendRefused(*from, ((RefNode*)totypedcl)->perm))
             borrowUniSharedRefused(*from, ((RefNode*)totypedcl)->perm);
+        // A '&uni' made a '&' or '&imm' of a supertype ('&imm Base' from a '&uni
+        // Enriched') is borrowed from, as when it keeps its type, not copied:
+        // nothing else would tie what the cast reference points at to the '&uni',
+        // which may be written to (borrowUniReborrowsAcross). One made a '&uni' of
+        // the supertype is moved, so no second path to the referent is left.
+        if (borrowUniReborrowsAcross(*from, totypedcl)
+            && itypeGetTypeDcl(((RefNode*)totypedcl)->perm) != (INode*)uniPerm) {
+            borrowUniReborrowAcross(from, totypedcl);
+            return iexpCoerce(from, totype);
+        }
         // A sole owner wanted as a '&uni' borrowed reference is borrowed from,
         // as it is when wanted as a '&' or '&mut', not moved into the borrow
         if (borrowOwnerLendsUni(*from, totypedcl)) {
@@ -561,6 +571,14 @@ static int iexpCoerceShape(INode **from, INode *totype) {
         if ((totypedcl->tag == RefTag || totypedcl->tag == ArrayRefTag || totypedcl->tag == VirtRefTag) && ((RefNode*)totypedcl)->region == borrowRef
             && !(totypedcl->tag == VirtRefTag && borrowOwnerLendRefused(*from, ((RefNode*)totypedcl)->perm)))
             borrowUniSharedRefused(*from, ((RefNode*)totypedcl)->perm);
+        // A '&uni' made a virtual reference or a slice is borrowed from, as when it
+        // keeps its kind, not copied: the virtual reference or slice would otherwise
+        // be a second path to the referent with no loan, which a write through the
+        // '&uni' frees or changes (borrowUniReborrowsAcross)
+        if (borrowUniReborrowsAcross(*from, totypedcl)) {
+            borrowUniReborrowAcross(from, totypedcl);
+            return iexpCoerce(from, totype);
+        }
         // A float literal widened stays a literal, which the positions that
         // require one ask for, and so does a named constant's use
         if (litWidenFloat(from, totypedcl) || litWidenConst(from, totypedcl))

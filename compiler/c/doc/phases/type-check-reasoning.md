@@ -249,12 +249,25 @@ permission: `iexpViewpointPerm` reads a `&uni` held behind a writable reference
 that is not `uni` as `mut`, so `&uni **r` and `&imm **r` are `ErrorBadPerm`,
 while `&mut **r`, `&**r` and a store `**r = v` stay.
 
-Four uses make no reborrow, so each asks the same (`borrowUniSharedPlace`,
+A `&uni` held where the path allows is reborrowed also where the conversion
+changes its kind or type (`borrowUniReborrowsAcross`, `borrowUniReborrowAcross`:
+`borrowUniReborrows` without the same-kind test): a `&uni Thing` made a virtual
+reference `&<imm Named`, a `&uni` array made a slice, a `&uni Derived` made an
+`&imm Base` (`iexpCoerce`'s `ConvSubtype` and `CastSubtype`, after the shared-path
+check below). The reborrow `&perm *p` keeps the type, and the conversion is made on
+it, so the converted reference holds the loan; copied as it was, it was a second
+path to the referent with no loan, and a write through the `&uni` freed or changed
+what it pointed at (`ref_flow_uni_convert_loan`; `ref_uni_convert_success` what
+runs). A `&uni Derived` wanted as `&uni Base` stays a move (`CastSubtype`, wanted
+permission `uni`), so no second `&uni` is left.
+
+Four uses make no reborrow where the path is shared, so each asks the same (`borrowUniSharedPlace`,
 `borrowUniSharedRefused`: `ErrorBadPerm`):
 
 - a coercion that builds a conversion, to a virtual reference, a slice or
   another type of reference (`iexpCoerce`'s `CastSubtype` and `ConvSubtype`),
-  wanting `&uni` or `&imm`;
+  wanting `&uni` or `&imm`, from a `&uni` held in a shared place (one held
+  uniquely is reborrowed, above);
 - a pattern written `&uni` or `&imm`, a variant's (`castIsTypeCheck`) or a
   trait's virtual reference (`castTraitIsCheck`). A pattern that adopts
   the matched reference (`castPatternAdoptRef`) adopts `&mut` or `&`, as the
