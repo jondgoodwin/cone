@@ -257,6 +257,32 @@ int borrowUniSharedRefused(INode *from, INode *perm) {
     return 1;
 }
 
+// A '&uni' reference, slice or virtual reference held in a place reached through a
+// borrow that only reads ('*r' for 'r' a '& &uni Shape'), where a conversion or a
+// pattern asks for a permission that may write ('&mut' pattern): refused. A '&'
+// lends only '&' of the references it holds (mem-permissions.html#view,
+// "Viewpoint Adaptation"), the '&uni' included, so what the read-only path
+// reaches must not be written through it. Narrower than borrowHeldRefLendRefused,
+// which would also refuse a '&mut' held there. 'perm' is the permission asked.
+// Reports it and answers 1 when refused.
+int borrowUniReadPathRefused(INode *from, INode *perm) {
+    if (!isExpNode(from) || !iexpIsLval(from))
+        return 0;
+    INode *type = iexpGetTypeDcl(from);
+    if (type->tag != RefTag && type->tag != ArrayRefTag && type->tag != VirtRefTag)
+        return 0;
+    RefNode *reftype = (RefNode*)type;
+    INode *wanted = itypeGetTypeDcl(perm);
+    if (itypeGetTypeDcl(reftype->region) != (INode*)borrowRef
+        || itypeGetTypeDcl(reftype->perm) != (INode*)uniPerm
+        || wanted->tag != PermTag || !(permGetFlags(wanted) & MayWrite) || permIsLock(wanted)
+        || !iexpPathThroughBorrow(from) || iexpReachWrites(from))
+        return 0;
+    errorMsgNode(from, ErrorBadPerm,
+        "Borrowed reference cannot obtain this permission: the `&uni` it comes from is held in a place reached through a reference that only reads, and a `&` lends only `&` of the references it holds, `&uni` ones included. To change what it points at, reach it through a `&mut`.");
+    return 1;
+}
+
 // Is 'from' a '&uni' reference (or '&uni' slice) held in a place, wanted as a
 // borrowed reference of the same kind: '&', '&mut', '&imm' ... or another
 // '&uni'? Handing it over borrows from it, a fresh and shorter loan, rather than

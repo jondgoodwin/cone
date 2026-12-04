@@ -280,6 +280,15 @@ Four uses make no reborrow where the path is shared, so each asks the same (`bor
   typed `&imm`, which does not move, so flow asks the arm's value itself
   (`flowHandsMoved`) and refuses the move out (`ErrorMoveOut`).
 
+A `&uni` held in a place reached through a borrow that only reads (`*r` for
+`r: & &uni Shape`) lends only `&`, which a pattern written `&mut` or `&<mut` asks
+more than (`borrowUniReadPathRefused`, `ErrorBadPerm`, called beside
+`borrowUniSharedRefused` in `castIsTypeCheck` and `castTraitIsCheck`). `permMatches`
+takes `mut` from `uni` and nothing else applied the viewpoint rule, so the pattern
+wrote through a `&` (row 1048; a permission hole, no use after free found). The
+check is for a held `&uni` only: a `& &mut` and a `&mut &uni` keep their `&mut`
+patterns (`borrowHeldRefLendRefused` is wider, and is not used here for that reason).
+
 An owning reference that is its value's only holder (`borrowOwnerLendsUni`: a
 move-typed owner, a `Uni` or a `Rc` still `uni`, held in a place), wanted as a
 borrowed reference that may not be shared (`&uni`, `&mut1`), is a

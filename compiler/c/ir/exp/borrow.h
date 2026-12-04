@@ -79,6 +79,10 @@ int borrowUniSharedPlace(INode *from, INode *perm);
 // Refuse, with ErrorBadPerm, asking 'perm' of such a '&uni' where no reborrow is made
 int borrowUniSharedRefused(INode *from, INode *perm);
 
+// Refuse, with ErrorBadPerm, a '&uni' held in a place reached through a borrow that only
+// reads, where 'perm' (a pattern's or conversion's) may write
+int borrowUniReadPathRefused(INode *from, INode *perm);
+
 // Is 'from' a sole owning reference in a place, wanted as a '&uni' borrowed reference?
 int borrowOwnerLendsUni(INode *from, INode *totypedcl);
 
