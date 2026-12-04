@@ -1,21 +1,21 @@
 // No allocation per request on a kept-alive HTTP/1 connection of a routed server (S7, spec section 8). The silent
-// failure it guards: the connection actor, the handler's Exchange or the response path allocates (a String, a
+// failure it guards: the connection actor, the responder's request or the response path allocates (a String, a
 // message, a head) on every request, so a busy connection costs the allocator what a new one does.
 // A raw client, in a process of its own (this program run again with "client"), holds one connection and sends
 // 200 requests to warm it, then 5,000 more. The server's program counts its own malloc, calloc and realloc
 // (as sconnalloc and aio's alloc test do), read by the handler at the start of request 200 and of request 5,200.
-// The handler's own answer (head and body, 'ex.text') is measured alone beforehand and taken off.
+// The handler's own answer (head and body, 'HttpResponse.bytes') is measured alone beforehand and taken off.
 // Checked: every reply is the same length; the server's allocations per request, beyond the handler's answer,
 // are no more than today's 10.1.
-// ROW 1136 (the route is now a 'respond' route of an HttpResponder, no longer a 'handle' route of an HttpHandler):
+// ROW 1136 (the route is now a 'respond' route of an HttpHandler, no longer a 'handle' route of an HttpHandler):
 // re-measured on the new path, 10.007 allocations a request beyond the answer (debug build, Windows; the old path was
 // 4.0, pinned at 4.5). The ceiling is raised to 10.1 for the new path's per-request cost: the responder's start and
-// the reply it answers through add messages and the response value the handler returns, where the Exchange was
-// answered in place. The extra allocations are not itemised; they were not there on the old path, and the ceiling pins
+// the reply it answers through add messages and the response value the handler returns, where the old Exchange
+// (since removed) was answered in place. The extra allocations are not itemised; they were not there on the old path, and the ceiling pins
 // today's count so it cannot grow.
 // SPEC SECTION 8 ASKS FOR NONE ("no allocation per request on a kept-alive HTTP/1 connection"), AND IT IS NOT MET:
 // before row 1136, 4 allocations a request (debug build, Windows; the handler's own answer is 4 more). Row 604 took 8 away: the
-// request head moves out and comes back to the core by the Exchange's drop message (a spare, refilled), the route is
+// request head moves out and comes back to the core by the old Exchange's drop message (a spare, refilled), the route is
 // picked from views of the head, and the response head is filled straight into the connection's kept one. What is
 // left is the three messages' payloads (handle, xRespond, xDrop: Cone malloc's region B) and, it seems, one IoBuf
 // the response body is copied into (drainPends). httpconn alone allocates none (sconnalloc). The ceiling pins today's
@@ -36,7 +36,7 @@ import process;
 import http use *;
 import actors;
 import aio;
-import actorhttp use Server, ServerConfig, HttpRoutes, HttpResponder, HttpRequest, HttpResponse;
+import actorhttp use Server, ServerConfig, HttpRoutes, HttpHandler, HttpRequest, HttpResponse;
 
 var mallocs: Atomic[u64];
 var atWarm: Atomic[u64];
@@ -79,7 +79,7 @@ pub fn @c("realloc") countRealloc(p: *u8, size: usize) *u8 {
 
 fn say(s: &str, n: u64) {printStr(s); printStr(" "); printUInt(n); printStr("\n");}
 
-actor Hello is HttpResponder {
+actor Hello is HttpHandler {
   n: u64;
   fn init(self: &new) {*self = Self(n: 0u64);}
 
@@ -92,9 +92,9 @@ actor Hello is HttpResponder {
   }
 }
 
-fn makeHello() HttpResponder {
+fn makeHello() HttpHandler {
   let h = Hello();
-  let r: HttpResponder = h;
+  let r: HttpHandler = h;
   r
 }
 
@@ -182,7 +182,7 @@ fn main() i32 {
   let argv = process.args();
   if argv.len() > 2usize && argv[1usize].view() == "client" {return clientMain(parsePort(argv[2usize].view()));}
   initAll();
-  // what the handler's own answer costs: the head and body that 'ex.text(200, "hello")' builds, alone (before any
+  // what the handler's own answer costs: the head and body that 'HttpResponse.bytes(200, "hello")' builds, alone (before any
   // server thread runs)
   var k = 0u32;
   let c0 = mallocs.load();

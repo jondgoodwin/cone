@@ -544,7 +544,7 @@ represented; this section is what they must add up to.
   of every type the program allocates into any arena (the reshape rule as written,
   applied to what the death really runs; a record kept program-wide, which can only
   refuse more); `phases/flow.md` says how. A type a separately compiled package
-  allocates into the program's arena is not in that record yet.
+  allocates into an arena joins that record through its include file (`@arenaheld`).
 - **Elision is one explicit name, then the normal rules.** An elided signature
   means exactly what it would mean with one explicit lifetime name, otherwise
   unused, written on every unannotated borrow (Jon 11 Nov: the elided form is
@@ -573,6 +573,15 @@ represented; this section is what they must add up to.
 not happen today):
 
 - Bug 76: an `Arena` can be moved while it holds borrows.
+- A call of another module's function handed a borrow of this module's `var` global is
+  asked whether the callee may store over the global by name only when the same call is
+  also handed something callable (a function value, a closure, a virtual reference). The
+  callee's body was checked without this module's globals, so a view it holds across a call
+  that reaches the global through a function reference *it holds itself* (an allocator
+  region's function, the panic hook, a callback in a struct field) is not asked: a hook that
+  writes the global by name, called by a callee that is handed the borrow alone, is accepted
+  (`collection_global_handed_nocallable`). Closed by row 1160 (per-argument summaries of
+  global writes).
 - A value that borrows from what it owns itself (`s.held = s.buf.view()`) can
   still be moved (`var t = s`, or passed by value), after which nothing ties the
   borrow to `t.buf`, which may then be replaced and `held` read. It may not be

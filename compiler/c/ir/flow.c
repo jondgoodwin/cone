@@ -2878,6 +2878,107 @@ void flowGateGlobalOwner(FlowState *fstate, Nodes *args) {
     }
 }
 
+// The 'var' global a place is, or is in: down a borrow, a conversion, a field or an element
+// to its name, which must be a global that can be written. A place reached through a reference
+// is no such name here
+static VarDclNode *flowGateGlobalPlace(INode *place) {
+    while (1) {
+        if (place->tag == BorrowTag || place->tag == ArrayBorrowTag)
+            place = ((RefNode *)place)->vtexp;
+        else if (place->tag == CastTag)
+            place = ((CastNode *)place)->exp;
+        else if (place->tag == FldAccessTag || place->tag == ArrIndexTag)
+            place = ((FnCallNode *)place)->objfn;
+        else
+            break;
+    }
+    if (!isNameUseNode(place) || ((NameUseNode *)place)->dclnode == NULL || ((NameUseNode *)place)->dclnode->tag != VarDclTag)
+        return NULL;
+    VarDclNode *var = (VarDclNode *)((NameUseNode *)place)->dclnode;
+    if (!(var->scope == 0 || (var->flags & FlagStatic)) || var->perm == NULL || !(permGetFlags(var->perm) & MayWrite))
+        return NULL;
+    return var;
+}
+
+// Is this argument type something callable: a function value ('&fn', 'fn'), a closure (a hidden
+// struct, or a reference to one), or a virtual reference ('&<Trait', '&<fn'), which may carry
+// one? Down references only: what a struct holds is not followed (so an allocator region's
+// function, the panic hook, a callback in a field are not seen: a known limit, row 1160)
+static int flowGateCallableType(INode *type, int depth) {
+    if (type == NULL || depth > 4)
+        return 0;
+    type = flowGateTypeDcl(type);
+    switch (type->tag) {
+    case FnSigTag:
+    case VirtRefTag:
+        return 1;
+    case RefTag:
+    case ArrayRefTag:
+    case PtrTag:
+        return flowGateCallableType(((RefNode *)type)->vtexp, depth + 1);
+    case StructTag:
+        return closureOfStruct(type) != NULL;
+    default:
+        return 0;
+    }
+}
+
+// A call of a function of another module, handed a borrow of a 'var' global of a module that is
+// not the function's: the function's body was checked without that module's globals, so it
+// could not know that what it was lent may be one, and a call it makes while it holds a view of
+// it may store over the global by name. The borrow is of a type some 'var' global reaches. Sets
+// '*cont' to that type (what the walk asks the call about). An argument is such a borrow when it
+// is one of the global by name ('&gnames', '&gl.items'), or a reference variable the reader
+// declared that holds one: at the gate ('argsets' NULL) any such variable may, in the walk
+// ('argsets' is what each argument carries) one whose loan is of such a global does
+int flowGateGlobalHanded(FnCallNode *call, struct PathSet **argsets, INode **cont) {
+    if (call->args == NULL || reshapeGlobalCount() == 0 || !isNameUseNode(call->objfn))
+        return 0;
+    INode *callee = ((NameUseNode *)call->objfn)->dclnode;
+    if (callee == NULL || callee->tag != FnDclTag)
+        return 0;
+    ModuleNode *calleemod = dclInfoGetModule(callee);
+    INode **argsp;
+    uint32_t cnt;
+    // Only a call also handed something callable is asked: that is how unseen code reaches the
+    // global by name from inside the callee. A call handed none ('items.push(x)', 'items[i]')
+    // reaches only what its own body shows, which was checked
+    int callable = 0;
+    for (nodesFor(call->args, cnt, argsp)) {
+        if (flowGateCallableType(((IExpNode *)*argsp)->vtype, 0)) {
+            callable = 1;
+            break;
+        }
+    }
+    if (!callable)
+        return 0;
+    for (nodesFor(call->args, cnt, argsp)) {
+        INode *type = ((IExpNode *)*argsp)->vtype;
+        type = type ? flowGateTypeDcl(type) : NULL;
+        if (type == NULL || (type->tag != RefTag && type->tag != ArrayRefTag) || !flowGateIsBorrowRef(type))
+            continue;
+        INode *referent = flowGateTypeDcl(((RefNode *)type)->vtexp);
+        if (!reshapeMutGlobalsReach(referent))
+            continue;
+        VarDclNode *global = flowGateGlobalPlace(*argsp);
+        if (global && dclInfoGetModule((INode *)global) != calleemod) {
+            *cont = referent;
+            return 1;
+        }
+        if (global || !isNameUseNode(*argsp) || ((NameUseNode *)*argsp)->dclnode == NULL
+                || ((NameUseNode *)*argsp)->dclnode->tag != VarDclTag)
+            continue;
+        VarDclNode *var = (VarDclNode *)((NameUseNode *)*argsp)->dclnode;
+        if (var->scope == 0 || !var->userlocal)
+            continue;
+        if (argsets == NULL || loanSetMutGlobalOutside(argsets[call->args->used - cnt], calleemod)) {
+            *cont = referent;
+            return 1;
+        }
+    }
+    return 0;
+}
+
 // Does making this value do no more than read: names, literals, places and the
 // built-in operators on them? Anything else may call, or store
 int flowGateOnlyReads(INode *node) {

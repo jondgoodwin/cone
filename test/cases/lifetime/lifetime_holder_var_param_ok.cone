@@ -1,0 +1,72 @@
+// Row 1164 (lane 1551): a parameter that is a '&mut' is a borrow the caller made, not a loan this function
+// holds, so the holder rule never asks about it: p1 passes its parameter 'c' to a reshaping call and reads it
+// again, p2 passes it as the last use. Both are accepted on master and on the branch. p3 is the case the
+// variable exemption touches: a local 'e' holds a borrow into an element of the parameter list 'l' and
+// hands it to the call as its last use (accepted here, refused on master d403c2878); the same code reading
+// 'e' after the call is refused (lifetime_holder_var_used_again_refused, r7).
+// Verdict: accept; prints 1, 2, 3 (p1 one value in the list, p2 then size 2, p3 a third).
+// Basis: the lifetime invariant (doc\design\references-and-regions.md, "Lifetimes: one invariant, checked from
+// both sides of a call"): the caller of p1/p2/p3 hands a borrow it keeps alive past the call, so the callee's
+// body is only checked against its signature.
+
+mod lifetime_holder_var_param_ok;
+
+import stdio use *;
+import collections use *;
+
+struct Member { pub key: String; pub value: J; }
+enum J {
+  Null;
+  Txt(String);
+  Arr(List[J]);
+  Obj(List[Member]);
+}
+
+fn attach(c: &mut J, keys: &mut List[String], v: J) {
+  match c {
+    case var Arr(a) { a.push(v); }
+    case var Obj(o) { o.push(Member(String(), v)); }
+    else { }
+  }
+}
+
+fn size(c: &mut J) i64 {
+  match c {
+    case var Arr(a) { return i64.from(a.len()); }
+    case var Obj(o) { return i64.from(o.len()); }
+    else { return 0 - 1; }
+  }
+}
+
+// the parameter is the call's argument and is read again afterwards
+fn p1(c: &mut J, keys: &mut List[String], v: J) i64 {
+  attach(c, keys, v);
+  return size(c);
+}
+
+// the parameter is the argument and is not used again
+fn p2(c: &mut J, keys: &mut List[String], v: J) {
+  attach(c, keys, v);
+}
+
+// a parameter holding the list; a local borrows its element, handed on and then read again
+fn p3(l: &mut List[J], keys: &mut List[String], v: J) i64 {
+  let e = &mut l[0usize];
+  attach(e, keys, v);
+  return size(&mut l[0usize]);
+}
+
+fn show(n: i64) {
+  printInt(n);
+  printStr("\n");
+}
+
+fn main() {
+  var stack = List[J]();
+  var keys = List[String]();
+  stack.push(J.Arr(List[J]()));
+  show(p1(&mut stack[0usize], &mut keys, J.Null));
+  p2(&mut stack[0usize], &mut keys, J.Null);
+  show(size(&mut stack[0usize]));
+  show(p3(&mut stack, &mut keys, J.Null));
+}

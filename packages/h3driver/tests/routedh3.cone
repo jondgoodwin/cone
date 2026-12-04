@@ -27,7 +27,7 @@ import actors;
 import iobuf use IoBuf;
 import stages use PieceItem;
 import aio use IoLimits, sleep;
-import actorhttp use HttpClient, Server, ServerConfig, FetchError, HttpRoutes, HttpResponder, HttpRequest, HttpResponse;
+import actorhttp use HttpClient, Server, ServerConfig, FetchError, HttpRoutes, HttpHandler, HttpRequest, HttpResponse;
 import h3driver;
 
 fn yes(b: bool) &str {if b {"yes"} else {"NO"}}
@@ -70,6 +70,7 @@ fn trusting(prior: u16) HttpClient {
   if prior != 0u16 {
     cfg.http3 = Some[&fn(t: &tls.ClientConfig) Uni[httpclient.Http3]](&h3driver.plugin);
     cfg.http3Origins.push(url(prior, ""));
+    cfg.http3Timeout = Duration.fromMillis(60000i64);   // a loaded machine must not send the fetch to TCP (default 1 s)
   }
   HttpClient.make(cfg, actorhttp.defaultMaxBody)
 }
@@ -78,7 +79,7 @@ fn trusting(prior: u16) HttpClient {
 // The server's handlers
 // ---------------------------------------------------------------------------
 
-actor Hello is HttpResponder {
+actor Hello is HttpHandler {
   n: u64;
 
   fn init(self: &new) {*self = Self(n: 0u64);}
@@ -88,9 +89,9 @@ actor Hello is HttpResponder {
   }
 }
 
-fn makeHello() HttpResponder {
+fn makeHello() HttpHandler {
   let h = Hello();
-  let r: HttpResponder = h;
+  let r: HttpHandler = h;
   r
 }
 
@@ -104,7 +105,7 @@ fn @initpure init() {
 }
 
 // Answers after a nap: a client that gave the request up meanwhile has reset its stream, so the answer is made on a dead one
-actor Late is HttpResponder {
+actor Late is HttpHandler {
   n: u64;
 
   fn init(self: &new) {*self = Self(n: 0u64);}
@@ -116,13 +117,13 @@ actor Late is HttpResponder {
   }
 }
 
-fn makeLate() HttpResponder {
+fn makeLate() HttpHandler {
   let h = Late();
-  let r: HttpResponder = h;
+  let r: HttpHandler = h;
   r
 }
 
-actor Counted is HttpResponder {
+actor Counted is HttpHandler {
   n: u64;
 
   fn init(self: &new) {*self = Self(n: made.add(1u64) + 1u64);}
@@ -134,13 +135,13 @@ actor Counted is HttpResponder {
   }
 }
 
-fn makeCounted() HttpResponder {
+fn makeCounted() HttpHandler {
   let h = Counted();
-  let r: HttpResponder = h;
+  let r: HttpHandler = h;
   r
 }
 
-actor Echo is HttpResponder {
+actor Echo is HttpHandler {
   n: u64;
 
   fn init(self: &new) {*self = Self(n: 0u64);}
@@ -156,9 +157,9 @@ actor Echo is HttpResponder {
   }
 }
 
-fn makeEcho() HttpResponder {
+fn makeEcho() HttpHandler {
   let h = Echo();
-  let r: HttpResponder = h;
+  let r: HttpHandler = h;
   r
 }
 
@@ -177,7 +178,7 @@ async fn threePieces() yields fn(back: Option[IoBuf]) PieceItem {
   yield Ok[IoBuf, AnyError](piece("three"));
 }
 
-actor Streamer is HttpResponder {
+actor Streamer is HttpHandler {
   n: u64;
 
   fn init(self: &new) {*self = Self(n: 0u64);}
@@ -187,9 +188,9 @@ actor Streamer is HttpResponder {
   }
 }
 
-fn makeStreamer() HttpResponder {
+fn makeStreamer() HttpHandler {
   let h = Streamer();
-  let r: HttpResponder = h;
+  let r: HttpHandler = h;
   r
 }
 
@@ -207,7 +208,7 @@ fn makeBody(n: usize) String {
 }
 
 // Reads the body piece by piece, checks every byte, answers with the count
-actor Reader is HttpResponder {
+actor Reader is HttpHandler {
   nap: bool;
 
   fn init(self: &new) {*self = Self(nap: false);}
@@ -248,14 +249,14 @@ actor Reader is HttpResponder {
   }
 }
 
-fn makeReader() HttpResponder {
+fn makeReader() HttpHandler {
   let h = Reader();
-  let r: HttpResponder = h;
+  let r: HttpHandler = h;
   r
 }
 
 // Reads the whole body, up to 1,000 bytes
-actor Whole is HttpResponder {
+actor Whole is HttpHandler {
   n: u64;
 
   fn init(self: &new) {*self = Self(n: 0u64);}
@@ -276,9 +277,9 @@ actor Whole is HttpResponder {
   }
 }
 
-fn makeWhole() HttpResponder {
+fn makeWhole() HttpHandler {
   let h = Whole();
-  let r: HttpResponder = h;
+  let r: HttpHandler = h;
   r
 }
 
