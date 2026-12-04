@@ -1,0 +1,60 @@
+// Row 970. What the shareable-globals rule still lets a program hold in a global, beside
+// the refusals of concurrency_global_enum_var_reject and concurrency_global_store_reject:
+//
+// - a 'var' struct global whose fields are each a type the rule names (an atomic) or a
+//   'let' field of a Shareable type (a number), the 'let' field judged as a 'let' global is;
+// - the lazy slot: 'let slot: Arc[Mutex, Option[i64]]' set once in the module's 'init',
+//   which takes a lock to read and to store (a 'var' Option is refused).
+//
+// Worked by hand: 'stats.hits' counts 2 + 3 = 5; 'stats.id' stays 42; the slot starts None
+// (-1), then holds 7, then 9.
+
+mod concurrency_global_let_field_accept;
+
+import stdio use *;
+import sync use Mutex, Arc;
+
+struct Stats {
+  pub let id: i64;
+  pub hits: Atomic[i64];
+}
+
+var stats: Stats;
+let slot: Arc[Mutex, Option[i64]];
+
+fn @initpure init() {
+  stats = Stats(42i64, Atomic[i64].of(0i64));
+  slot = Arc[Mutex, Option[i64]](None);
+}
+
+fn show(label: &str, n: i64) {
+  printStr(label);
+  printStr(" = ");
+  printInt(n);
+  printStr("\n");
+}
+
+fn peek() i64 {
+  let g = &mut *slot;
+  match *g {
+    case let Some(v) { v }
+    else { -1i64 }
+  }
+}
+
+fn put(n: i64) {
+  let g = &mut *slot;
+  *g = Some(n);
+}
+
+fn main() {
+  stats.hits.add(2i64);
+  stats.hits.add(3i64);
+  show("hits", stats.hits.load());
+  show("id", stats.id);
+  show("slot 0", peek());
+  put(7i64);
+  show("slot 1", peek());
+  put(9i64);
+  show("slot 2", peek());
+}

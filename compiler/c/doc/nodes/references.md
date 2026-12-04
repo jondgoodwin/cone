@@ -826,8 +826,10 @@ only reads), so a written `&uni **r` or `&imm **r` is `ErrorBadPerm`. A borrow
 made by being wanted (`borrowUniReborrows`) is not made as `&uni`, nor as
 `&imm` unless the link is `&imm`, so the `&uni` is taken by value, a move out
 through a borrow (`ErrorMoveOut`; [type-check-reasoning](../phases/type-check-reasoning.md)).
-The uses that make no reborrow (a conversion, a pattern, an enum's dispatched
-method, a block's value) ask the same there. `ref_flow_uni_copy_out`,
+The uses that make no reborrow (a pattern, an enum's dispatched
+method, a block's value, and a conversion from a `&uni` held in a shared place; a
+conversion from one held uniquely reborrows, `borrowUniReborrowsAcross`) ask the
+same there. `ref_flow_uni_copy_out`,
 `ref_flow_uni_arm_out`, `ref_typecheck_uni_lend_shared` and
 `ref_typecheck_uni_lend_shared_owner` pin the refusals, `ref_uni_lend_shared`
 and `ref_uni_lend_shared_owner` what runs.

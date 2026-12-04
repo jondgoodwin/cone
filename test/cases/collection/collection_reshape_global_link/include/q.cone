@@ -5,28 +5,34 @@
 
 //#line 1 "q.cone"
 // Package q, compiled on its own: functions that change the shape of a collection reached through q's own
-// private 'var' globals (Bug 145, row 1196). 'reg' holds a shared owner of a Holder, whose list 'poke'
-// replaces; 'other' holds a shared owner of a Box, and 'ticks' a number. The program imports q through its
-// include file, which has no bodies, so q's compile records in it ('@reshapes') the types each function can
-// reshape through a global, followed through the functions it calls: 'poke', 'viaPoke', 'make' and the
-// generic 'pokeThen' carry the list and its owners; 'dropOther' carries only the Box's owner and 'tick'
-// nothing, the planted controls.
+// private globals (Bug 145, row 1196). 'reg' holds, under a lock, a shared owner of a Holder, whose list 'poke'
+// replaces; 'other' holds, under a lock, a shared owner of a Box, and 'ticks' a number. The program imports q
+// through its include file, which has no bodies, so q's compile records in it ('@reshapes') the types each
+// function can reshape through a global, followed through the functions it calls: 'poke', 'viaPoke', 'make' and
+// the generic 'pokeThen' carry the list and its owners; 'dropOther' carries only the Box's owner and 'tick'
+// nothing, the planted controls. The globals are 'let' globals of lock-guarded 'Arc's, the shareable form
+// (a 'var' global of an 'Rc' is refused 1626: every thread may reach a global at once).
 
 mod q;
 
 import collections use *;
+import sync use Mutex, Arc;
 
 pub struct Holder { pub items: List[i64]; }
 pub struct Box { pub n: i64; }
 
 
-//#line 20 "q.cone"
-pub extern fn @reshapes "Option" "Rc[mut, Holder]" "List" register(h: Rc[mut, Holder]);
+//#line 22 "q.cone"
+extern fn @reshapes "Arc[Mutex, Option]" "Option" "Arc[Mutex, Holder]" "List" "Arc[Mutex, Box]" @initpure init();
 
+//#line 27 "q.cone"
+pub extern fn @reshapes "Option" "Arc[Mutex, Holder]" "List" register(h: Arc[Mutex, Holder]);
+
+//#line 32 "q.cone"
 // Replaces the list the registered Holder owns: what a borrow into the list pointed at is freed
 pub extern fn @reshapes "List" poke();
 
-//#line 30 "q.cone"
+//#line 44 "q.cone"
 // Reaches the reshape through a call of q's own function
 pub extern fn @reshapes "List" viaPoke();
 
@@ -37,11 +43,12 @@ pub fn pokeThen[T](x: T) T {
 }
 
 // A new Holder, registered and returned shared: the program holds its own handle of the same owner
-pub extern fn @reshapes "Option" "Rc[mut, Holder]" "List" make() Rc[mut, Holder];
+pub extern fn @reshapes "Option" "Arc[Mutex, Holder]" "List" make() Arc[Mutex, Holder];
 
-//#line 48 "q.cone"
+//#line 63 "q.cone"
 // Replaces the Box owner 'other' holds: no list, no Holder
-pub extern fn @reshapes "Option" "Rc[mut, Box]" dropOther();
+pub extern fn @reshapes "Option" "Arc[Mutex, Box]" dropOther();
 
+//#line 69 "q.cone"
 // Writes a number: nothing to reshape
 pub extern fn tick() i64;
