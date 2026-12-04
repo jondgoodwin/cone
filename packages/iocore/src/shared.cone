@@ -1080,6 +1080,25 @@ pub struct Shared is Move, Sendable {
     self.releaseShared(self.entry(h.index));
   }
 
+  // Linux: a duplicate descriptor of the worker-side file h names (FILES ON LINUX), made under the entry's
+  // shared lock so a close cannot slip between the lookup and the dup; the caller owns the duplicate. The
+  // number is the system's (0 and the fd on success); noSuchHandle() for a handle that is not a published,
+  // worker-side, unclosing file. Any thread
+  pub fn fileDup(self: &, h: Handle) u32, i32 {
+    #if #os == .windows {noSuchHandle(), -1i32} #else {
+    if !self.lockShared(h) {return noSuchHandle(), -1i32;}
+    let e = self.entry(h.index);
+    var code = noSuchHandle();
+    var fd = -1i32;
+    if (*e).kind == hFile && (*e).closing == 0u8 && (*e).worker != 0u8 {
+      fd = sysFcntl(fdOf((*e).raw), fDupfdCloexec, 0i32);
+      code = if fd < 0i32 {u32.from(lastErrno())} else {0u32};
+    }
+    self.unlockShared(h);
+    code, fd
+    }
+  }
+
   // h's close has been asked: nothing is issued on it from now on. h is
   // locked by this thread
   pub fn markClosing(self: &, h: Handle) {

@@ -1,10 +1,9 @@
-// A SLOW FILE OPEN BLOCKS ONE POOL THREAD, AND NOTHING ELSE (row 938). On Windows an open goes to the blocking pool,
-// whose thread waits for it, not the I/O thread or a worker. With CONE_AIO_SLOW_OPEN set (a test knob in 'openWork')
+// A SLOW FILE OPEN BLOCKS ONE POOL THREAD, AND NOTHING ELSE (row 938; Linux too from row 1177). An open goes to the
+// blocking pool, whose thread waits for it, not the I/O thread or a worker. With CONE_AIO_SLOW_OPEN set (a test knob in 'openWork')
 // each open waits 200 ms first. 100 actors ping (each sleeps 10 ms, 100 times, and sends how late the wake was) while
 // another actor opens a file three times. The 99th percentile of the lateness stays under 5 ms in a pass, as a
 // machine that is not otherwise loaded gives (as lonesleep, it is tried in up to 3 passes). The opens took what the
-// knob makes them take, so the test saw the delay: 3 opens of 200 ms each (Windows; on Linux an open is the Loop's job,
-// the knob does nothing there, and the test shows only that pings are on time while files open).
+// knob makes them take, so the test saw the delay: 3 opens of 200 ms each, on both systems.
 
 mod slowopen;
 
@@ -130,9 +129,7 @@ fn main() i32 {
   expect(answered >= pingers * rounds, "every ping was answered");
   expect(p99 <= boundUs, "the 99th percentile of ping lateness is within 5 ms while files open");
   expectUInt(opened, opens, "every open opened");
-  var slow = true;
-  #if #os != .windows {slow = false;}
-  expect(!slow || tookMs >= opens * 190u64, "the opens took the knob's 200 ms each, so the delay was in the way");
+  expect(tookMs >= opens * 190u64, "the opens took the knob's 200 ms each, so the delay was in the way");
   let gone = fs.removeFile(&Path.from("aioslowopen.tmp"));
   var show = false;
   match env.get("CONE_SLOWOPEN_SHOW") {

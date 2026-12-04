@@ -945,7 +945,15 @@ pub struct Loop {
       self.linkSide(p, onLoop);
       return;
     }
-    #if #os != .windows { if k != diag.kindReadAt && k != diag.kindWriteAt {return;} }
+    #if #os != .windows {
+      if k != diag.kindReadAt && k != diag.kindWriteAt {return;}
+      // A file opened worker-side (FILES ON LINUX) has no entry here: its jobs wait on the Loop's own list, which
+      // cancelHandle reaches by handle (cancelUnboundFiles)
+      if self.handleIndex(r.handle) == noEntry {
+        self.linkSide(p, onLoop);
+        return;
+      }
+    }
     self.linkSide(p, if writes(k) {onWrites} else {onReads});
   }
 
@@ -2042,7 +2050,11 @@ pub struct Loop {
 
   fn cancelHandleAt(self: &mut, h: Handle, write: bool, epoch: u32, asked: bool) usize {
     let i = self.handleIndex(h);
-    if i == noEntry {return self.cancelWaiting(h, write, epoch, asked);}
+    if i == noEntry {
+      var n = self.cancelWaiting(h, write, epoch, asked);
+      #if #os != .windows { n = n + self.cancelUnboundFiles(h, write); }
+      return n;
+    }
     if self.isWorker(h) {return self.cancelWaiting(h, write, epoch, asked);}
     let e = handles.borrowAt(i).unwrap();
     var p = if write {e.writes} else {e.reads};
@@ -2057,6 +2069,25 @@ pub struct Loop {
       // An operation may have closed it (Linux: a connect that failed on its
       // try): its lists went with it
       if handles.borrow(HEntryId(h.index, h.gen)) is None {break;}
+      p = next;
+    }
+    n
+  }
+
+  // Linux, FILES ON LINUX: the reads (or writes) in flight on file h, which was opened worker-side and has no
+  // entry here, are on the Loop's unbound list: each is asked to end, as the Loop's own files' are
+  fn cancelUnboundFiles(self: &mut, h: Handle, write: bool) usize {
+    var p = unbound;
+    var n = 0usize;
+    let want = if write {diag.kindWriteAt} else {diag.kindReadAt};
+    while p as usize != 0usize {
+      let next = (*p).hnext;
+      if (*p).kind == want && (*p).handle.index == h.index && (*p).handle.gen == h.gen
+          && (*p).state == stFlight && (*p).asked == askedNone {
+        stats.cancelsAsked = stats.cancelsAsked + 1u64;
+        self.askCancel(p, askedCancel);
+        n = n + 1usize;
+      }
       p = next;
     }
     n

@@ -1120,13 +1120,21 @@ fn lxDequeue(lp: &mut Loop, ms: u32, out: &mut List[Completion]) usize {
 fn lxStartFile(lp: &mut Loop, p: *OpCore, write: bool) u32 {
   #if #os == .windows {errorInvalidParameter} #else {
   let r = p as &mut OpCore;
+  // The descriptor is the Loop's table's, or (FILES ON LINUX) the shared table's, for a file opened worker-side
   let raw = lp.rawOf(r.handle, hFile);
-  if raw == invalidHandle {return noSuchHandle();}
+  if raw == invalidHandle && lp.handleIndex(r.handle) != noEntry {return noSuchHandle();}
   if !write && r.bufRoom() == 0usize {return noRoom();}
   let l = laneAt(filesLane);
   if l as usize == 0usize {return badParameter();}
-  let dup = sysFcntl(fdOf(raw), fDupfdCloexec, 0i32);
-  if dup < 0i32 {return u32.from(lastErrno());}
+  var dup = -1i32;
+  if raw != invalidHandle {
+    dup = sysFcntl(fdOf(raw), fDupfdCloexec, 0i32);
+    if dup < 0i32 {return u32.from(lastErrno());}
+  } else {
+    let code, fd = lp.shared.fileDup(r.handle);
+    if code != 0u32 {return code;}
+    dup = fd;
+  }
   r.jfd = dup;
   r.lane = Lane(filesLane);
   sendAway(p, Waker(lp.port), jobQueued);
