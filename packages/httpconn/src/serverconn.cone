@@ -198,6 +198,10 @@ pub struct ServerConn is Move, ServerProto {
       return;
     }
     if h2 {
+      // The send allowance is the connection's share of the pool's bound, counted by the owner over queuedCapacity (row 1187),
+      // and the core's per-stream byte watermark binds beside it: whichever is reached first refuses. The watermark is what
+      // keeps a stream's walk from building a whole large body at once into a pool that is already held by others (the
+      // share alone, over 1 MiB, never refuses a 1 MiB body: actorhttp's refusedsend hung without it)
       let made = http2.Connection.server(cfg.h2, now);
       h2 = true;
       self.h2 = Some[Uni[http2.Connection]](Uni[http2.Connection](made));
@@ -460,9 +464,22 @@ pub struct ServerConn is Move, ServerProto {
   // The pool bytes the queued output holds: the blocks of the protocol's queue (HTTP/1.1), the layer's and the wire's, and
   // those written but not yet confirmed. A small piece the protocol joined into a block already queued adds none. The
   // owner counts this against the connection's send allowance (row 1184)
-  pub fn queuedCapacity(self: &) usize {
+  // (row 1187) The count is what a piece of this stream would wait behind: on HTTP/2 a stream with nothing of its own queued
+  // has nothing to wait behind (its piece goes out within the peer's window whatever the other streams hold), so it says 0,
+  // and the owner's rule 'a queue that is empty always takes one piece' holds for each stream, not for the connection: one
+  // stalled stream filling the share does not starve its siblings
+  pub fn queuedCapacity(self: &, stream: u32) usize {
     var q = wire.capacity() + tx.capacity() + inflightCapacity;
     if !isH2 {q = q + core.queuedCapacity();}
+    else {
+      match &h2 {
+        case let &Some(h) {
+          if h.queued(stream) == 0usize {return 0usize;}
+          q = q + h.queuedCapacity();
+        }
+        else {}
+      }
+    }
     q
   }
 

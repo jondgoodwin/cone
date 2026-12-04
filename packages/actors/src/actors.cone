@@ -1029,6 +1029,10 @@ extern {
 }
 extern fn @c sched_yield() i32;
 
+// conestd's flag for the collector package (row 993): this thread is a worker, on which a
+// 'Gc' may not be made, since every actor that runs here would share its heap
+extern fn @c cone_setActorWorker(on: u32);
+
 // The memstats shim's actor mark (packages/memstats): which actor runs on this
 // thread, so a block it allocates is tagged with it. In a MEMSTATS build only.
 #if #defined("MEMSTATS") {
@@ -4416,9 +4420,7 @@ pub struct ReplyOf[R] is Sendable {
   }
 
   // The envelope of an R from a raw Reply: nothing but the maker ties the
-  // Reply to the R. This form belongs to 'trust', as Awaitable.of does (the
-  // aio package makes the envelope of a hosted job's reply with it, where
-  // HostReplyJob[S, R] hands the job its 'run')
+  // Reply to the R. This form belongs to 'trust', as Awaitable.of does
   pub fn of(rp: Reply) ReplyOf[R] {
     ReplyOf[R](rp)
   }
@@ -6017,6 +6019,7 @@ struct WorkerArg is Sendable {
 fn workerMain(arg: WorkerArg) u32 {
   let w = arg.w;
   me = w as usize;
+  cone_setActorWorker(1u32);
   cnWorkerBegin();
   let s = (*w).sched;
   while true {
@@ -6065,6 +6068,7 @@ fn workerMain(arg: WorkerArg) u32 {
   entriesRelease();
   keepRelease();
   cnWorkerEnd();
+  cone_setActorWorker(0u32);
   me = 0usize;
   0u32
 }

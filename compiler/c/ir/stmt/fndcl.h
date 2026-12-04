@@ -41,6 +41,11 @@ typedef struct FnDclNode {
     // of a held virtual reference. Bit 0: whatever the caller hands in; bit k+1: when parameter k is
     // held. 0 for a function with a body, and for a bodiless one nothing was found in
     uint32_t heldwrites;
+    // What a generated include file records of a body it leaves out (shapeReshapeRecord, '@reshapes'): the
+    // types of a value that body, or what it runs, reshapes through a global, each spelled as itypeSpellCat
+    // does. NULL and 0 for a function with a body, and for a bodiless one that reshapes nothing so
+    char **reshapekeys;
+    uint32_t nreshapekeys;
 } FnDclNode;
 
 // Syntactic sugar: turn a body's last expression into an explicit return

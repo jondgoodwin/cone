@@ -777,7 +777,13 @@ inside an actor -- a state field, a synchronous method's
 parameter, an allocation, call or literal in any method's body, `init` and
 `final` included -- is `ErrorGcStopgap` (`actorRefuseGc`, from `actorCheckAll`),
 as is one made in a `parallel each` (`parallelEachCheckBody`); a reference into an
-actor-local region (`ActorGc`) is not. A `parallel each` body (or a builder's filter or
+actor-local region (`ActorGc`) is not. The refusal is the early catch only: it sees
+what is written in the actor or the loop, not a helper the actor calls that makes a
+`Gc` and drops it, so the collector package also panics at run time at the first `Gc`
+made on an actors worker thread (row 993: `workerMain` sets conestd's
+`cone_setActorWorker` flag, which `Gc`'s `readEnv` reads once a thread). The message's
+reason is that a worker is shared by every actor that runs on it, not that the
+collector's state is global (it is `@threadlocal`). A `parallel each` body (or a builder's filter or
 `yield`) that names a value from outside, or its item, whose type is not safe to
 share across the passes (it holds an `Rc`-like owner or a traced reference) is
 `ErrorParReach` (`parCheckReach`; a `&mut` held in it counts, and a closure passed in
@@ -1234,9 +1240,17 @@ an atomic or a lock, `@threadlocal`, or state handed down as a value (`globalSha
 `ErrorHeldRecord` is `@heldwrites`, the record a generated include file keeps of a function body it leaves out,
 written anywhere but a generated include file (source, a hand-written include file), or without its number. The
 compiler writes it (`incRecordHeld`) and reads it only where a module block may be written (`ParseState.generated`).
+`@reshapes "T" ...` (row 1196), the types the body reshapes through its package's own globals, is the same error
+in the same places (it is also written by the compiler, `shapeReshapeRecord`); an importer's call of such a
+function is the ordinary `ErrorShapeReshape` (1339), "'poke' changes the shape of a 'List' through a global".
 The same error is a source-written `@arenaheld`, the mark a generated include file puts after `struct` or `enum` on a
 type its package allocates into an arena whose death runs code (`incSeedArena`; row 1166). The include record
-version (`IncFileRecordStamp`) is 2 since that mark; a file with an older stamp is `ErrorIncStale`.
+version (`IncFileRecordStamp`) is 3 since `@reshapes` (2 was `@arenaheld`); a file with an older stamp is `ErrorIncStale`.
 `ErrorIncStale` is a generated include file whose banner carries no record version (`IncFileRecordStamp`), written
 before the record existed: reported where it is imported (`parseModulePosition`), without a position, saying to
 compile the package again. Both: [module](../nodes/module.md), "The held record".
+
+`ErrorWriteCopy` is a writing borrow (`&mut`, `&uni`, or a `&mut self` method call) of the value of an assignment, plain or
+compound: the value is a copy of what the target stored, so a write lands on the copy, or for a type that moves corrupts the
+target's storage (`(b = Box(Uni(2))).refill()`). Read-only borrows of it stay. Reported in `borrowFlowPlace`
+(`ir/exp/borrow.c`), where a borrow's place is an assignment (`flowGivesStored`).

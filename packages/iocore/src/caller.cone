@@ -73,8 +73,8 @@ fn callerJoin(sh: &Shared, port: usize, raw: usize, kind: u32, family: u16) Resu
   Err[Handle, IoError](IoError(code))
 }
 
-// A file opened for the caller (access 0 read, 1 create, 2 update): Windows only, where a file is worker-side on the
-// worker port (FILES ON THE WORKER PORT); Linux's files are the Loop's, so Ok(none) there. Blocks for the open: it is
+// A file opened for the caller (access 0 read, 1 create, 2 update), worker-side: Windows, on the worker port (FILES ON
+// THE WORKER PORT), and Linux (FILES ON LINUX). Ok(none) for no room or no port. Blocks for the open: it is
 // run by a blocking-pool thread
 pub fn callerOpenFile(sh: &Shared, port: usize, text: &Array[u8], access: u32) Result[Handle, IoError] {
   #if #os == .windows {
@@ -99,7 +99,22 @@ pub fn callerOpenFile(sh: &Shared, port: usize, text: &Array[u8], access: u32) R
     sh.closeSocket(wh, false, &mut out);
     Err[Handle, IoError](IoError(code))
   } #else {
-    Ok[Handle, IoError](Handle.none())
+    // FILES ON LINUX: the descriptor is the table's own, worker-side but never joined to the port (epoll takes no
+    // regular file); its reads and writes are the files lane's, finding the descriptor here ('sh.fileDup')
+    let p = cstrCopy(text);
+    if p as usize == 0usize {return Err[Handle, IoError](IoError(noMemory()));}
+    var flags = oRdonly;
+    if access == 1u32 {flags = oRdwr | oCreat | oTrunc;}
+    if access == 2u32 {flags = oRdwr | oCreat;}
+    let fd = sysOpen(p, flags | epollCloexec, 438u32);      // 0666, less the umask
+    libc.free(p);
+    if fd < 0i32 {return Err[Handle, IoError](IoError(u32.from(lastErrno())));}
+    let wh = registerMade(sh, usize.from(fd), hFile, 0u16);
+    if wh.isNone() {
+      sysClose(fd);
+      return Ok[Handle, IoError](Handle.none());
+    }
+    Ok[Handle, IoError](wh)
   }
 }
 
@@ -115,6 +130,32 @@ pub fn callerAdoptChild(sh: &Shared, port: usize, raw: usize) Result[Handle, IoE
     if fd < 0i64 {return Err[Handle, IoError](IoError(u32.from(lastErrno())));}
     callerJoin(sh, port, usize.from(fd), hChild, 0u16)
   }
+}
+
+// One end of a pipe, worker-side (PIPES ON THE WORKER PORT), joined to 'port'. 'raw' is as Loop.adoptPipe's: Windows,
+// a HANDLE opened FILE_FLAG_OVERLAPPED; Linux, a descriptor, made non-blocking here, and from the first one SIGPIPE
+// is ignored process-wide. It is the table's from a made handle, and what the Loop's adopt does (a failed one has
+// closed it) is done: an Err has closed it, and Ok(none) (no worker port, or no room in the table) leaves it the
+// caller's, for the Loop's adopt
+pub fn callerAdoptPipe(sh: &Shared, port: usize, raw: usize) Result[Handle, IoError] {
+  if port == 0usize {return Ok[Handle, IoError](Handle.none());}
+  #if #os != .windows {
+    lxIgnoreSigpipe();
+    let fd = fdOf(raw);
+    let fl = sysFcntl(fd, fGetfl, 0i32);
+    if fl < 0i32 || sysFcntl(fd, fSetfl, fl | nonBlock) < 0i32 {
+      let code = u32.from(lastErrno());
+      sysClose(fd);
+      return Err[Handle, IoError](IoError(code));
+    }
+  }
+  let h = registerMade(sh, raw, hPipe, 0u16);
+  if h.isNone() {return Ok[Handle, IoError](Handle.none());}
+  let code = sh.joinPort(h, port);
+  if code == 0u32 {return Ok[Handle, IoError](h);}
+  var out = List[*OpCore]();
+  sh.closeSocket(h, false, &mut out);
+  Err[Handle, IoError](IoError(code))
 }
 
 // A handle made of its slot and generation, as 'Handle.slot' and 'Handle.generation' told them: for an answer

@@ -113,6 +113,19 @@ int shapeKeepRecordable(StructNode *st);
 // bit k+1: found when parameter k is held. 0: nothing found
 uint32_t shapeHeldRecord(struct FnDclNode *fn);
 
+// What the include file records of a function it cuts to 'extern' about globals ('@reshapes'):
+// shapeReshapeRecord returns the spelled types (itypeSpellCat) of the values a global of the compile
+// reaches that the body, or what it runs, reshapes through a global when handed nothing; the keys
+// are allocated in *keysp. shapeRecordReshapes asks a bodiless callee's record of a type: the
+// importer's side, where the library's own globals are not visible
+uint32_t shapeReshapeRecord(struct FnDclNode *fn, char ***keysp);
+int shapeRecordReshapes(struct FnDclNode *callee, INode *cont);
+// Every '@reshapes' key any include file parsed gives (shapeRecordKeyAdd, from the parser, deduped),
+// and whether 'cont' is spelled as one of them (shapeRecordKeyKnown; 0 at once when no include file
+// recorded any)
+void shapeRecordKeyAdd(const char *key);
+int shapeRecordKeyKnown(INode *cont);
+
 // '+ ShapeKeeping' on a virtual reference: does a call through '&<Trait' on a value
 // of the struct 'impl' reshape nothing the caller may hold a borrow into? It holds
 // when no method the trait dispatches to, in its body or in anything it calls,
