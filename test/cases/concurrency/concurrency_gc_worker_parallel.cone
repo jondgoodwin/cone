@@ -1,0 +1,33 @@
+// The same guard, reached through a 'parallel each' (row 993): its passes run on the actors'
+// workers, so a helper a pass calls that makes a 'Gc' panics on the first one. The compiler
+// refuses a 'Gc' written in the body (ErrorGcStopgap, concurrency_gc_stopgap_parallel); a
+// helper the body calls is out of its sight. Before the guard, row 991's helper that makes
+// and drops 'Gc' values under a loop ran correctly, by luck of each pass finishing with its
+// own worker's heap; it is refused with the rest.
+
+mod concurrency_gc_worker_parallel;
+
+import stdio use *;
+import collections use *;
+import actors;
+import collector;
+
+struct Node { pub n: u64; }
+
+// Plain: makes a 'Gc' value and drops it
+fn weigh(n: u64) u64 {
+  let leaf = Gc[mut, Node](Node(n));
+  leaf.n + 1u64
+}
+
+fn main() {
+  // One worker, so one panic is written (the passes on two would each write theirs)
+  initAll();
+  actors.configure(actors.Options(workers: 1u32));
+  // (enough passes that the workers take pieces, and not the calling thread alone)
+  var out = Array[u64, 20000]() <- fill 0u64;
+  parallel each x in out.mutItems() {
+    *x = weigh(3u64);
+  }
+  printStr("never printed\n");
+}

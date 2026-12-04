@@ -1,0 +1,60 @@
+// A closure called directly while a view into a list is live (row 1205). The closure holds a second
+// handle to the 'Rc[mut, Voice]' the view is taken through, and replaces the voice's list, freeing
+// what the view points at; the view is read after the call. The call's receiver is the closure itself,
+// read-only ('self' of '()'), which no argument loop asked: a closure called directly reaches any shared
+// 'mut' owner, as one reached through a callee's parameter does (collection_flow_closure_holds_owner),
+// when the view's own path passes through such an owner. Refused for an owned erased closure
+// ('Uni[imm, Twin]') and for a borrowed one ('&<Twin' of a local closure).
+// (collection_closure_called_direct_success holds what stays accepted: the same call with a view of a
+// plain local list, the manual's 'visit', and a closure marked '+ ShapeKeeping'.)
+
+mod collection_flow_closure_called_direct;
+
+import stdio use *;
+import collections use *;
+
+struct Voice {
+  pub pack: List[f32];
+  pub fn style(self: &) &Array[f32] { self.pack.view() }
+}
+
+alias Twin = fn();
+
+fn fresh(x: f32) List[f32] {
+  var l = List[f32]();
+  var i = 0;
+  while i < 64 { l.push(x); i = i + 1; }
+  l
+}
+
+fn owned() {
+  let rv = Rc[mut, Voice](Voice(fresh(7f32)));
+  let held = rv;
+  var tw = Uni[imm, Twin](fn() [held] {
+    var h = held;
+    h.pack = fresh(9f32);
+  });
+  let v = &*rv;
+  let s = v.style();
+  tw();   //~ ErrorShapeReshape
+  print <- i32.from(s[0usize]), "\n";
+}
+
+fn borrowed() {
+  let rv = Rc[mut, Voice](Voice(fresh(7f32)));
+  let held = rv;
+  let t = fn() [held] {
+    var h = held;
+    h.pack = fresh(9f32);
+  };
+  let tw: &<Twin = &t;
+  let v = &*rv;
+  let s = v.style();
+  tw();   //~ ErrorShapeReshape
+  print <- i32.from(s[0usize]), "\n";
+}
+
+fn main() {
+  owned();
+  borrowed();
+}
