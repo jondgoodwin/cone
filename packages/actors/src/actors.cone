@@ -56,6 +56,8 @@
 //                                   answer is an R (AWAITING, below)
 //   actors.Future[T]                a behaviour's value kept, to 'await' later
 //                                   (FUTURES, below)
+//   actors.start(op)                an Awaitable started now, its answer kept as a
+//                                   Future[R] (START, after startAwait); the name is a placeholder
 //   actors.liveFutures()            how many futures are not yet freed
 //   actors.workerHooks(after, idle), actors.askAfterTurn()
 //                                   for the I/O package, not for programs: what a worker
@@ -356,6 +358,12 @@
 // package answers a socket's read with no allocation at all. An operation
 // that keeps the envelope itself, in a record of its own, answers it there
 // (answerNowIn, answerLentIn: ANSWERED IN PLACE, below), which leaves it spent.
+// An operation starts at the 'await' that takes it, once; 'start(op)' starts it
+// at once and keeps its answer as a Future[R], so that several are in flight
+// together (START, after startAwait). It does not carry the starter's cancel
+// group to the operation, as a plain 'await' does not: an operation's group is
+// its own (aio's IoLimits), and the starter wakes at a cancel with
+// 'await actors.orCancelled(fut)' on the future.
 //
 // FUTURES. A call of a behaviour returning a T whose value is kept, 'imm fut =
 // peer.count()', sends the request awaited at once and gives a Future[T]: the
@@ -4512,6 +4520,54 @@ pub fn startAwait(a: *u8, rp: Reply) {
     case var &mut Some(f) {(*f)(r);}
     else {}
   }
+}
+
+// START: an operation started now, its answer kept as a Future. An Awaitable
+// starts at the 'await' that takes it, once, so a behaviour can have one in
+// flight at a time; 'start(op)' starts it at once and gives a Future[R] its
+// answer goes into, to be awaited later, here or in an actor it is sent to
+// ('let a = actors.start(f.readAt(0u64, b0)); let b = actors.start(f.readAt(n,
+// b1)); ... await b; await a'): several operations in flight, awaited in any
+// order. The future is made as a behaviour's call that keeps its value makes
+// one (futureOwedBy, owed by the running actor) and the operation is handed its
+// producer's reference as the envelope it answers into (futureReply, through
+// startAwait, as an 'await' hands it the awaiting actor's reply), so the
+// operation answers into the future as it would into an awaited reply, a lent
+// answer included (answerLent moves the value into the future), and knows
+// nothing of who awaits. The operation is counted outstanding from here until
+// it answers (waitUntilIdle), awaited or not. A Future dropped before its
+// operation answers is dropped with the answer: the future lives until the
+// operation's reference to it is let go, the value is finalized there, which
+// gives a buffer back, and the operation never meets a freed cell.
+//
+// It costs one future cell, a malloc and its free (futureFor's), for each
+// operation started this way; an operation awaited at once ('await op') costs
+// none. So start only what must be in flight together.
+//
+// THE CANCEL GROUP is not carried to the operation: a plain 'await' does not
+// hand its group to what it awaits either (an I/O operation's group is the
+// IoLimits it is given; a timer's, Timer.within), so a started operation runs
+// to its answer whatever happens to the starter's group, as an awaited one
+// does. The starter that wants to wake at a cancel does it at the await of
+// the future: 'await actors.orCancelled(fut)'. The await of the future
+// resumes in the group it is made in, as every await does.
+//
+// It is called from a behaviour, the actor that owes the future, as a
+// FutureSet is used; called on any other thread (main, an OS thread) it is a
+// panic, there being no actor to owe it. An Awaitable that dies unawaited is
+// not started and finalizes as ever; once started here it is spent, and its
+// own drop is never run (startAwait takes it out whole)
+pub fn start[R](op: Awaitable[R]) Future[R] {
+  let h = curActor as *Header;
+  if h as usize == 0usize {
+    die("actors: start called outside an actor's behaviour");
+  }
+  var o = op;
+  let f = futureOwedBy[R](h);
+  let rp = futureReply[R](&f);
+  startAwait(&mut o as *Awaitable[R] as *u8, rp);
+  mem.forget[Awaitable[R]](o);
+  f
 }
 
 // ---------------------------------------------------------------------------
