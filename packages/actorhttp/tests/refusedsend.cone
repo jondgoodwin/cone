@@ -10,7 +10,13 @@
 // the refusal is counted, the client's fetch fails and the server answers the next
 // request. The server's receive buffers are 32 KiB (the pool's 64 KiB class), so they are left alone. Not checked
 // here: that the HTTP/2 connection lives on (its TLS records need 16 KiB buffers too, which this empties, so now and
-// then it ends as well); h3driver's refusedsend checks that for a stream's reset.
+// then it ends as well); h3driver's refusedsend checks that for a stream's reset. So the third fetch is tried up to 5
+// times, 200 ms apart (on a fresh connection if the first one ended): the claim is that the server answers the next
+// request, not that this connection lives on. The server takes requests until it is closed, which the round does as
+// soon as the client process has returned, so a request the server never gets fails the test at once and cannot hang
+// it. The count is checked in the HTTP/1.1 round only, as 'at least one': in the HTTP/2 round the response also ends
+// when a refused TLS record ends the connection, which counts no refused response buffer (Bug 130 promises that a
+// refused response buffer is counted, nothing about the other refusals).
 
 mod refusedsend;
 
@@ -30,6 +36,7 @@ import path use Path;
 import actorhttp use HttpClient, Server, ServerConfig, FetchError, HttpRoutes, HttpResponse;
 import stages use PieceItem;
 import time use Instant, Duration;
+import aio;
 
 fn certs(name: &str) Path {
   var p = String.from("../../../../../tls/tests/certs/");
@@ -91,6 +98,21 @@ actor Fetch {
     done.send(if ok {1u64} else {0u64});
   }
 
+  // up to 'tries' attempts, 200 ms apart, until one is answered
+  pub async fn runRetry(self, u: String, want: String, tries: u32, var done: OneshotSender[u64]) {
+    var left = tries;
+    var ok = false;
+    while left > 0u32 && !ok {
+      left = left - 1u32;
+      let r = await client.get(u.view());
+      match &r {
+        case let &Ok(x) {ok = x.status == 200u16 && x.body.view() == want.view();}
+        case let &Err(e) {}
+      }
+      if !ok && left > 0u32 {let nap = await aio.sleep(Duration.fromMillis(200i64));}
+    }
+    done.send(if ok {1u64} else {0u64});
+  }
 }
 
 fn fetch(c: &HttpClient, u: String, want: &str) OneshotReceiver[u64] {
@@ -101,13 +123,21 @@ fn fetch(c: &HttpClient, u: String, want: &str) OneshotReceiver[u64] {
   rx
 }
 
+fn fetchRetry(c: &HttpClient, u: String, want: &str, tries: u32) OneshotReceiver[u64] {
+  var tx: OneshotSender[u64];
+  var rx: OneshotReceiver[u64];
+  tx, rx = Oneshot[u64].make();
+  Fetch(c.clone()).runRetry(u, String.from(want), tries, tx);
+  rx
+}
+
 fn clientMain(h2: bool, port: u16) {
   let c = client(h2);
   var hello = fetch(&c, url(h2, port, "/hello"), "hello");
   say("  a request is answered", (hello.recv() || 0u64) == 1u64);
   var fill = fetch(&c, url(h2, port, "/fill"), "");
   say("  the refused fetch fails", (fill.recv() || 0u64) == 1u64);
-  var again = fetch(&c, url(h2, port, "/hello"), "hello");
+  var again = fetchRetry(&c, url(h2, port, "/hello"), "hello", 5u32);
   say("  the next request is answered", (again.recv() || 0u64) == 1u64);
 }
 
@@ -160,17 +190,15 @@ actor Taker {
     ports.send(server.port());
   }
 
-  // Takes 'want' requests. /fill is answered with the pool nearly empty; anything else is answered. Reports whether
-  // the response's generator was dropped before its last piece within 5 s, while the pool was held
-  pub async fn serve(self, want: u32, streamed: bool, var done: OneshotSender[u64]) {
-    var left = want;
+  // Takes requests until the server is closed. /fill is answered with the pool nearly empty; anything else is answered.
+  // Reports whether the response's generator was dropped before its last piece within 5 s, while the pool was held
+  pub async fn serve(self, streamed: bool, var done: OneshotSender[u64]) {
     var report = 0u64;
     // a buffer of these classes stays in the try bank, so its slab has free blocks while the rest are taken
     var pins = List[IoBuf]();
     match IoBuf.tryMake(4096usize) {case var Some(b) {pins.push(b);} else {}}
     match IoBuf.tryMake(65536usize) {case var Some(b) {pins.push(b);} else {}}
-    while left > 0u32 {
-      left = left - 1u32;
+    while true {
       match await server.next() {
         case var Ok(q) {
           let request, reply = q.(request, reply);
@@ -231,7 +259,7 @@ actor Taker {
 }
 
 // One server and the client process that works it
-fn round(h2: bool, want: u32) {
+fn round(h2: bool) {
   printStr(if h2 {"HTTP/2\n"} else {"HTTP/1.1\n"});
   print.flush();
   var ptx: Sender[u16];
@@ -250,7 +278,7 @@ fn round(h2: bool, want: u32) {
   var tx: OneshotSender[u64];
   var rx: OneshotReceiver[u64];
   tx, rx = Oneshot[u64].make();
-  taker.serve(want, h2, tx);
+  taker.serve(h2, tx);
   var args = List[String]();
   match process.currentExe() {
     case let Ok(exe) {args.push(String.from(exe.view()));}
@@ -276,13 +304,19 @@ fn round(h2: bool, want: u32) {
     case let Err(e) {printStr("the client did not run\n");}
   }
   print.flush();
-  say(if h2 {"  the response is dropped before its last piece"} else {"  the refusal is seen while the pool is held"}, (rx.recv() || 0u64) == 1u64);
+  // The client has returned, so every request it made was taken. The count is read while the server is open (a
+  // closed server answers 0); then closing the server ends 'serve', which reports
   var ctx: OneshotSender[u64];
   var crx: OneshotReceiver[u64];
   ctx, crx = Oneshot[u64].make();
   taker.count(ctx);
-  say("  one refusal counted", (crx.recv() || 0u64) == 1u64);
+  let counted = crx.recv() || 0u64;
   taker.stop();
+  say(if h2 {"  the response is dropped before its last piece"} else {"  the refusal is seen while the pool is held"}, (rx.recv() || 0u64) == 1u64);
+  // HTTP/2 only reports the generator's drop above: it is also dropped when the connection ends on a refused TLS
+  // record, and then no response buffer was refused, so the count can be 0 (seen about 1 run in 100 under load).
+  // The count is checked where the refusal is the one thing that can end the response: HTTP/1.1
+  if !h2 {say("  at least one refusal counted", counted >= 1u64);}
 }
 
 fn main() i32 {
@@ -296,8 +330,8 @@ fn main() i32 {
     }
     clientMain(args[2usize].view() == "h2", port);
   } else {
-    round(false, 3u32);
-    round(true, 3u32);
+    round(false);
+    round(true);
   }
   finalAll();
   0
