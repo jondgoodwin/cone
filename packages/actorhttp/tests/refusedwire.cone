@@ -12,9 +12,10 @@
 //   closes;
 // - client-h2c: HTTP/2 itself fails in 'fill' (no buffer for a second request's frames, a first one waiting for its
 //   answer): the fetch fails, Overloaded;
-// - server-tls-write: nothing is read from a connection whose TLS layer is lost. A handler's write of 48 KiB waits for
-//   room (the write watermark is 40 KiB, so two of its three pieces go) when the wire buffer is refused: it answers
-//   closed, though the room the layer made by taking those two would take the third and answer it as sent. Here the
+// - server-tls-write: nothing is read from a connection whose TLS layer is lost. A response of 48 KiB waits for
+//   room (the write watermark is 40 KiB) when the wire buffer is refused: the response ends and the refusal is
+//   counted (the old handler's 'write' answered closed; a responder cannot see that, and no generator is involved, so
+//   the count is polled). Here the
 //   pool still gives the write's own 16 KiB buffers and refuses the 64 KiB one the wire asks for; the other end is a
 //   TLS client by hand that reads no answer.
 // In the first four, the server listens or the client connects to a socket that never speaks. Every handshake deadline
@@ -28,7 +29,7 @@ import fs;
 import process;
 import thread;
 import sync use Channel, Sender, Receiver, Oneshot, OneshotSender, OneshotReceiver;
-import collections use List, String;
+import collections use List, String, AnyError;
 import iobuf use IoBuf, stats, flushThread, trimAll;
 import iocore use SocketAddr, IoError;
 import time use Instant, Duration;
@@ -38,7 +39,8 @@ import tls;
 import actors;
 import aio use Socket, IoLimits;
 import path use Path;
-import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, Exchange;
+import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpResponse;
+import stages use PieceItem;
 
 fn certs(name: &str) Path {
   var p = String.from("../../../../../tls/tests/certs/");
@@ -163,9 +165,9 @@ actor Opener {
   pub async fn take(self, var done: OneshotSender[u64]) {
     var got = 0u64;
     match await server.next() {
-      case var Ok(taken) {
-        var ex = taken;
-        ex.start(ResponseHead.make(200u16), BodyLength.unsized());
+      case var Ok(q) {
+        let request, reply = q.(request, reply);
+        reply.answer(HttpResponse.bytes(200u16, String.from("ok")));
         got = 1u64;
       }
       case let Err(e) {}
@@ -231,6 +233,17 @@ fn pings() IoBuf {
 // The server's write that waits: a TLS client by hand is the other end
 // ---------------------------------------------------------------------------
 
+// 48 KiB of 'a'
+fn wideText() String {
+  var text = String.withCapacity(49152usize);
+  var i = 0usize;
+  while i < 49152usize {
+    text.appendByte(97u8);
+    i = i + 1usize;
+  }
+  text
+}
+
 actor Writer {
   server: Server;
   tm: actors.Timer;
@@ -245,24 +258,16 @@ actor Writer {
     ports.send(server.port());
   }
 
-  // Takes the request, sends the response's head, and then writes with the pool giving 16 KiB buffers and no 64 KiB one.
-  // Says 1 when the pool then gives 16 KiB and not 64 KiB, 2 more when the write answered closed, 4 more when one
-  // refusal was counted
+  // Takes the request, arranges the pool to give 16 KiB buffers and no 64 KiB one, and then answers with 48 KiB
+  // (HttpResponse.bytes, whose bytes are copied into the pool's buffers). Says 1 when the pool then gives 16 KiB and
+  // not 64 KiB, 2 more when one refusal was counted (polled for up to 5 s). The old handler's 'write' answering closed
+  // is not seen by a responder, and a streamed piece is not copied (nothing of it is refused), so the count is the
+  // signal
   pub async fn serve(self, var done: OneshotSender[u64]) {
     var got = 0u64;
     match await server.next() {
-      case var Ok(taken) {
-        var ex = taken;
-        ex.start(ResponseHead.make(200u16), BodyLength.unsized());
-        // the head is written, and nothing is left under way
-        tm.set(Instant.now() + Duration.fromSeconds(1i64));
-        let ticked = await tm.next();
-        var body = String.withCapacity(49152usize);
-        var i = 0usize;
-        while i < 49152usize {
-          body.appendByte(97u8);
-          i = i + 1usize;
-        }
+      case var Ok(q) {
+        let request, reply = q.(request, reply);
         // Four 16 KiB buffers first, then everything else the try bank will give (no plain buffer past that, so the
         // bound is only just reached), then three of the four given back (the fourth keeps their slab). What the pool
         // now has for tryMake is under 64 KiB: three pieces of 16 KiB, or what a refusal leaves of them
@@ -286,11 +291,18 @@ actor Writer {
         if !large && small.len() == 3usize {got = 1u64;}
         small = List[IoBuf]();
         flushThread();
-        let w = await ex.write(body);
+        reply.answer(HttpResponse.bytes(200u16, wideText()));
+        var polls = 0u32;
+        var counted = false;
+        while polls < 50u32 && !counted {
+          tm.set(Instant.now() + Duration.fromMillis(100i64));
+          let t2 = await tm.next();
+          if (await server.refusedBuffers()) == 1u64 {counted = true;}
+          polls = polls + 1u32;
+        }
         held = List[IoBuf]();
         pin = List[IoBuf]();
-        if w is Err {got = got + 2u64;}
-        if (await server.refusedBuffers()) == 1u64 {got = got + 4u64;}
+        if counted {got = got + 2u64;}
       }
       case let Err(e) {}
     }
@@ -428,8 +440,7 @@ fn serverWriteCase() {
   say("  the request is sent", (crx.recv() || 0u64) == 1u64);
   let got = rx.recv() || 0u64;
   say("  the pool gives 16 KiB buffers and no 64 KiB one", got % 2u64 == 1u64);
-  say("  the waiting write answers closed", (got / 2u64) % 2u64 == 1u64);
-  say("  one refusal counted", got >= 4u64);
+  say("  one refusal counted", got >= 2u64);
   peer.close();
   writer.stop();
 }

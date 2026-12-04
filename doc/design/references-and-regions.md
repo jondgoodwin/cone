@@ -544,7 +544,7 @@ represented; this section is what they must add up to.
   of every type the program allocates into any arena (the reshape rule as written,
   applied to what the death really runs; a record kept program-wide, which can only
   refuse more); `phases/flow.md` says how. A type a separately compiled package
-  allocates into the program's arena is not in that record yet.
+  allocates into an arena joins that record through its include file (`@arenaheld`).
 - **Elision is one explicit name, then the normal rules.** An elided signature
   means exactly what it would mean with one explicit lifetime name, otherwise
   unused, written on every unannotated borrow (Jon 11 Nov: the elided form is

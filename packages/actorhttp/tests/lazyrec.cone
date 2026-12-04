@@ -1,6 +1,7 @@
-// A client makes no service (row 653): its whole-body fetches, with a cancel group or none (row 654), its streamed
-// responses and its uploads (row 803) go straight to its client actor, so 'servicesCreated' stays 0 through them. A client
-// cloned and then one handle dropped lives on.
+// A client's whole-body fetches, with a cancel group or none (row 654), its streamed responses and its uploads (row 803)
+// go straight to its client actor. (The test once checked that 'servicesCreated' stayed 0 through them; the Service is
+// gone (row 804), so there is nothing to count and those checks went with it.) A client cloned and then one handle
+// dropped lives on.
 
 mod lazyrec;
 
@@ -15,13 +16,13 @@ import http use *;
 import actors;
 import httpclient;
 import aio use IoLimits;
-import actorhttp use HttpClient, Server, ServerConfig, Exchange, HttpRoutes, HttpHandler, servicesCreated;
+import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpHandler, HttpRequest, HttpResponse;
 import iobuf use IoBuf;
 import stages use PieceItem;
 
 actor Hello is HttpHandler {
-  pub async fn handle(self, var ex: Exchange) {
-    ex.text(200u16, "ok");
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    HttpResponse.bytes(200u16, String.from("ok"))
   }
 }
 
@@ -35,7 +36,7 @@ actor Starter {
   srv: Server;
 
   pub async fn open(self, ports: Sender[u16]) {
-    let routes = HttpRoutes.make().handle("", "/", &hello);
+    let routes = HttpRoutes.make().respond("", "/", &hello);
     let r = await actorhttp.listen(SocketAddr.localhost(0u16), ServerConfig.make().routes(routes));
     var res = r;
     match &mut res {
@@ -115,32 +116,20 @@ fn main() i32 {
   var otx: Sender[String];
   var orx: Receiver[String];
   otx, orx = Channel[String].make();
-
-  expect(servicesCreated() == 0u64, "no service before a fetch");
   fa.get(u.clone(), false, otx.clone());
   expect(heard(&mut orx) == "ok", "a whole-body fetch with no group is answered");
-  expect(servicesCreated() == 0u64, "...and made no service");
-
   fa.get(u.clone(), true, otx.clone());
   expect(heard(&mut orx) == "ok", "a fetch with a cancel group is answered");
-  expect(servicesCreated() == 0u64, "...and made no service");
-
   fa.stream(u.clone(), otx.clone());
   expect(heard(&mut orx) == "ok", "a stream is answered");
-  expect(servicesCreated() == 0u64, "...and made no service");
-
   fa.upload(u.clone(), otx.clone());
   expect(heard(&mut orx) == "ok", "an upload is answered");
-  expect(servicesCreated() == 0u64, "...and made no service");
-
   fb.release(otx.clone());
   expect(heard(&mut orx) == "released", "the clone's handle is let go");
   fa.upload(u.clone(), otx.clone());
   expect(heard(&mut orx) == "ok", "the client lives on with one handle");
   fa.get(u.clone(), false, otx.clone());
   expect(heard(&mut orx) == "ok", "...and its client actor still answers");
-  expect(servicesCreated() == 0u64, "no call of a client's made the service");
-
   let fn0 = Fetcher(HttpClient.none());
   fn0.stream(u.clone(), otx.clone());
   expect(heard(&mut orx) == "failed", "a stream on HttpClient.none() is answered as a call on no client");

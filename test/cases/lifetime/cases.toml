@@ -3204,12 +3204,71 @@ diagnostics = 1
 
 [scenario.lifetime_free_elem_recv_holder_refused]
 category = "reject"
-description = "Row 1042 x row 1153: a method called on a list's element through a variable holding the receiver reference ('let c = &mut stack[top]; c.next()') is still refused: the variable is a holder of the view besides the call; only a temporary receiver ('stack[top].next()') is not."
+description = "Row 1042 x row 1153, row 1164: a method called on a list's element through a variable holding the receiver reference ('let c = &mut stack[top]; c.next()') is refused when the variable is used again after the call (the first of two calls), and accepted when the call is its last use."
 tags = ["flow"]
-diagnostics = 3
+diagnostics = 1
+
+[scenario.lifetime_holder_var_last_use_ok]
+category = "run"
+description = "Row 1164: a variable holding a list element's loan ('let e = &mut stack[top]; attach(e, &mut keys, v)') handed to a call that is its last use is accepted, as 'attach(&mut stack[top], ..)' is: the variable's own argument is the one holder; in a straight line, two variables in turn, a loop body that makes the variable each round, and an if whose other arm uses it."
+tags = ["flow", "runtime"]
+
+[scenario.lifetime_holder_var_param_ok]
+category = "run"
+description = "Row 1164: a '&mut' parameter handed to a reshaping call is accepted whether or not it is read again (the caller's borrow, not a loan the function holds); a local variable borrowing an element of a parameter list and handed to the call as its last use is accepted."
+tags = ["flow", "runtime"]
+
+[scenario.lifetime_holder_var_used_again_refused]
+category = "reject"
+description = "Row 1164: the same call is refused when the variable is used again after it (a second call, the next round of a loop it is declared outside of), when a second variable holds a reborrow of the reference, when a struct holds it, when a closure captured it and is called afterwards, or when it borrows from a parameter list and is read after the call: the pending conflict fires at that use."
+tags = ["flow"]
+diagnostics = 8
 
 [scenario.lifetime_free_elem_recv_recursive_refused]
 category = "reject"
 description = "Row 1168: a method called on an inner list through a temporary receiver reference ('kidsOf(o, 0).clear()') is refused when the recursive node holds an Rc, a virtual reference or a '&mut' that may lead back to the outer list (the finalizer of a kid clears the outer: use-after-free under AddressSanitizer); a node holding only a '&' or nothing is accepted."
+tags = ["flow"]
+diagnostics = 3
+
+[scenario.lifetime_swap_refs_held_refused]
+category = "reject"
+description = "A swap of two reference variables moves what each points at to the other name: a view held through the first, used after a store through the second (a '&mut' pair) or after the swap reborrowed the '&uni' it moves, is refused; the copy 'q = p' and the swap of '&mut' parameters stay refused"
+tags = ["flow"]
+
+[scenario.lifetime_swap_refs_accepted]
+category = "run"
+description = "A swap of two reference variables with no view held through either, or with the view's last use before the swap or before the store, is accepted and runs"
+tags = ["flow", "runtime"]
+
+[scenario.lifetime_struct_borrow_view_refused]
+category = "reject"
+description = "A view returned through a borrow a plain struct, a tuple or an enum holds ('w.get()', 'get(&w)') is held to what the borrow points at: replacing that list while the view is used is refused (row 1030)"
+tags = ["flow"]
+
+[scenario.lifetime_struct_borrow_view_ok]
+category = "run"
+description = "Beside lifetime_struct_borrow_view_refused: the view's last use comes before the list is replaced, or the list replaced is another one; each value read is worked out by hand (row 1030)"
+tags = ["flow", "runtime"]
+
+[scenario.lifetime_closure_capture_store_refused]
+category = "reject"
+description = "A closure that stores a borrow from one capture into another ('*o = Some(&(*c)[0])'), called with no argument, is held to what the first borrows: replacing the list while the second's borrow is used, or ending the list before it, is refused (row 1031)"
+tags = ["flow"]
+
+[scenario.lifetime_closure_capture_store_ok]
+category = "run"
+description = "Beside lifetime_closure_capture_store_refused: a closure that stores an owned value, or whose stored borrow is no longer used when the list changes, is accepted; values worked out by hand: 7, 8, 0 (row 1031)"
+tags = ["flow", "runtime"]
+
+# -------- an element borrow copied into another list (row 1149) --------
+
+[scenario.lifetime_elem_copy_store_ok]
+category = "run"
+description = "Row 1149: a borrow read out of a list's element and pushed onto another list of the same lifetime (or an ordered one) is accepted: bare element, through a struct field, '&mut' source, a reference read, a struct element's field."
+tags = ["flow", "runtime"]
+
+[scenario.lifetime_elem_copy_store_refused]
+category = "reject"
+description = "Row 1149: the same store with lifetimes that really differ, and a borrow of the list's own storage stored into a list held for 'b, stay refused."
 tags = ["flow"]
 diagnostics = 3

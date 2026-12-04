@@ -225,6 +225,9 @@
 //   pipe takes, Done(len); the answer comes when the last is taken.
 // A pipe operation can be cancelled, can have a deadline and belongs to a
 // cancel group like any other; a cancelled read has taken nothing.
+// PIPES ON THE WORKER PORT: 'callerAdoptPipe(sh, port, raw)' does the same adopt from any thread through the shared
+// table, with the worker port on: the end is worker-side (kind hPipe), joined to the port, and its PipeRead and
+// PipeWrite are issued, listed and answered there as a stream's are, never on the Loop (shared.cone's header).
 //
 // DATAGRAMS. 'lp.bindUdp(addr)' is a UDP socket bound to addr (port 0 has the
 // OS choose one; 'localAddr' tells it), a Handle of its own kind: the stream
@@ -366,7 +369,11 @@
 // cancelled answers Cancelled, decided there and then (so a second cancel
 // of it says false). Closing a handle cancels everything in flight
 // on it; 'lp.cancelHandle(h, write)' asks every operation in flight on h in
-// one direction to end, the old API's and an asker's records alike: its reads
+// one direction to end, the old API's and an asker's records alike (on a worker-side handle the cancel is
+// counted when it is asked, 'sh.askCancelEpoch', and handled by 'lp.cancelHandleUpTo': it reaches only the
+// operations that started before it was asked ('sh.noteStart'); on Windows, where the kernel aborts every
+// receive pending on a socket when one is cancelled, the I/O thread starts again each aborted operation no
+// cancel asked for): its reads
 // (accept, receive, RecvFrom, ReadAt) or its writes (send, SendTo, WriteAt,
 // Linux's connect; Windows' connect has no handle until it has connected),
 // each answering as a cancel's does, and says how many it asked (one asked
@@ -846,6 +853,7 @@ fn @initpure init() {
   stripeNext = Atomic[u32].of(0u32);
   takeDownHoldMs = Atomic[u32].of(0u32);
   takeDownsHeld = Atomic[u32].of(0u32);
+  dropWake = Atomic[u32].of(0u32);
   // Winsock started, and the blocking pool's default lanes made, before any
   // thread of the program can reach them
   let ws = startWinsock();
@@ -1382,6 +1390,12 @@ pub struct Completion {
 // it, so a waker never posts to a closed handle's number. It declares
 // Sendable, a promise taken on trust: the port's handle is safe to use from
 // any thread, which is what a port is for
+let dropWake: Atomic[u32];
+// DEBUG HOOK (row 1190, for aio's lostwake test): the next wake post that would reach the system is counted but not
+// made, as row 1190's dump shows a lost one (the word raised, the post counted, nothing in the port). The loop's
+// next wakes are then swallowed by the raised word until Loop.healWake lowers it
+pub fn dbgDropNextWake() {dropWake.store(1u32);}
+
 struct Port is Sendable {
   handle: usize;           // Windows: the completion port. Linux: the eventfd that wakes the loop
   closed: Atomic[bool];    // its loop has gone: nobody will take what is posted
@@ -1475,6 +1489,13 @@ struct Port is Sendable {
     }
   }
 
+  // Lower the wake words, so that the next wake posts afresh: for a loop that has found a wake did not reach it
+  // (row 1190). A packet that was in fact on its way only makes one spurious wake
+  fn heal(self: &) {
+    wakes.store(0u32);
+    pending.store(0u32);
+  }
+
   fn sendPacket(self: &, key: usize, ov: *u8) bool {
     #if #os == .windows {
       if key == keyWake {
@@ -1489,6 +1510,7 @@ struct Port is Sendable {
         // happens when the port cannot take a packet at all
         if wakes.swap(1u32) != 0u32 {return true;}
         posts.addOrdered(1u64, MemOrder.Relaxed);
+        if dropWake.swap(0u32) != 0u32 {return true;}      // the debug hook: the post is not made
         if PostQueuedCompletionStatus(handle, 0u32, key, ov) != 0i32 {return true;}
         wakes.store(0u32);
         return false;
@@ -1502,6 +1524,7 @@ struct Port is Sendable {
         wakes.store(1u32);
         if pending.swap(1u32) == 0u32 {
           posts.addOrdered(1u64, MemOrder.Relaxed);
+          if dropWake.swap(0u32) != 0u32 {return true;}    // the debug hook: the write is not made
           var one = 1u64;
           sysWrite(fdOf(handle), &mut one as *u8, 8usize);
         }

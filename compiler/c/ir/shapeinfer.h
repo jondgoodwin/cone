@@ -113,6 +113,19 @@ int shapeKeepRecordable(StructNode *st);
 // bit k+1: found when parameter k is held. 0: nothing found
 uint32_t shapeHeldRecord(struct FnDclNode *fn);
 
+// What the include file records of a function it cuts to 'extern' about globals ('@reshapes'):
+// shapeReshapeRecord returns the spelled types (itypeSpellCat) of the values a global of the compile
+// reaches that the body, or what it runs, reshapes through a global when handed nothing; the keys
+// are allocated in *keysp. shapeRecordReshapes asks a bodiless callee's record of a type: the
+// importer's side, where the library's own globals are not visible
+uint32_t shapeReshapeRecord(struct FnDclNode *fn, char ***keysp);
+int shapeRecordReshapes(struct FnDclNode *callee, INode *cont);
+// Every '@reshapes' key any include file parsed gives (shapeRecordKeyAdd, from the parser, deduped),
+// and whether 'cont' is spelled as one of them (shapeRecordKeyKnown; 0 at once when no include file
+// recorded any)
+void shapeRecordKeyAdd(const char *key);
+int shapeRecordKeyKnown(INode *cont);
+
 // '+ ShapeKeeping' on a virtual reference: does a call through '&<Trait' on a value
 // of the struct 'impl' reshape nothing the caller may hold a borrow into? It holds
 // when no method the trait dispatches to, in its body or in anything it calls,
@@ -180,8 +193,20 @@ int shapeEachDeath(INode *type, ShapeDeathFn fn, void *ctx);
 // DeathUnsettled, which every consumer takes as not yet answerable
 void shapeArenaNote(FnDclNode *fn);
 void shapeArenaClose(void);
+// A package's own compile records the types it allocates into an arena, and a program that imports
+// the package never checks those bodies. The package's include file marks each such type whose
+// death runs code ('@arenaheld', incfile.c); the importer reads the marks as it parses the file and
+// records each type here, before shapeArenaClose; the generator reads the completed record
+uint32_t shapeArenaCount(void);
+INode *shapeArenaAt(uint32_t i);
+void shapeArenaImport(INode *type);
 // Does the death of a value of 'type' run any such code?
 int shapeDeathRuns(INode *type);
+// Call 'visit' on each struct the death walk of a value of 'type' goes through (the type itself if
+// a struct, what a reference, array, tuple or field holds), once each, whether or not its death
+// runs code: the types a library's include file must mark when it allocates a type it cannot spell
+// (an 'Rc[mut, T]') into an arena
+void shapeEachReached(INode *type, void (*visit)(INode *st, void *ctx), void *ctx);
 // The region methods that making or copying a reference of type 'reftype' runs, which are
 // no deaths: 'alloc' and 'init' ('copy' zero), or 'aliasRef' ('copy' nonzero)
 int shapeEachHook(INode *reftype, int copy, ShapeDeathFn fn, void *ctx);

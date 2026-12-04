@@ -1,0 +1,135 @@
+// Row 1190 regression test: closebind's two UDP phases (10,000 rounds each) over and over in one process, 20 times
+// (400,000 wake/job rounds), with a watchdog: after 10 s without a round done it exits 3. closebind hung once on
+// Windows in a lost wake (the I/O thread asleep with a job queued); aio's idle backstop now ends such a wait in 1 s,
+// counts it (opStats().lostWakes) and prints a line on stderr, and this test asserts the count is 0
+mod closebindmany;
+
+import testing use *;
+import stdio use printStr, printUInt, eprintStr, eprintUInt;
+import sync use Oneshot, OneshotSender, OneshotReceiver;
+import iobuf use IoBuf;
+import iocore use SocketAddr, IoError;
+import time use Instant, Duration;
+import thread;
+import libc;
+import actors;
+import aio use UdpSocket, IoLimits;
+
+const iterations = 20u64;
+const rounds = 10000u64;
+const workers = 3u32;
+
+let progress: Atomic[u64];
+let finished: Atomic[u64];
+let failedAll: Atomic[u64];
+
+fn @initpure init() {
+  progress = Atomic[u64].of(0u64);
+  finished = Atomic[u64].of(0u64);
+  failedAll = Atomic[u64].of(0u64);
+}
+
+fn portOf(r: Result[SocketAddr, IoError]) u16 {
+  match r {
+    case let Ok(a) {a.port()}
+    else {0u16}
+  }
+}
+
+fn dgram() IoBuf {
+  var b = IoBuf(64usize);
+  let w = b.whole();
+  w[0usize] = 7u8;
+  b.setLen(1usize);
+  b
+}
+
+fn dog(n: u64) u64 {
+  var last = 0u64;
+  var since = Instant.now();
+  while finished.load() == 0u64 {
+    thread.sleep(Duration.fromMillis(200i64));
+    let p = progress.load();
+    if p != last {
+      last = p;
+      since = Instant.now();
+    } else if since.elapsed() >= Duration.fromSeconds(10i64) {
+      eprintStr("HANG after rounds ");
+      eprintUInt(p);
+      eprintStr("\n");
+      libc.exit(3i32);
+    }
+  }
+  0u64
+}
+
+actor Peer {
+  async fn udpRounds(self, used: bool, n: u64) u64 {
+    let first = await aio.bindUdp(SocketAddr.localhost(0u16));
+    var port = 0u16;
+    match first {
+      case let Ok(s) {port = portOf(await s.localAddr());}
+      else {}
+    }
+    let addr = SocketAddr.localhost(port);
+    var failed = 0u64;
+    var i = 0u64;
+    while i < n {
+      var r = await aio.bindUdp(addr);
+      match &mut r {
+        case var &mut Ok(ok) {
+          var s = UdpSocket.none();
+          s <-> *ok;
+          if used {
+            let sent = await s.sendTo(addr, dgram());
+            let back = await s.recvFromIn(IoBuf(64usize), IoLimits.until(Instant.now() + Duration.fromMillis(1000i64)));
+          }
+        }
+        case var &mut Err(er) {failed = failed + 1u64;}
+      }
+      i = i + 1u64;
+      progress.addOrdered(1u64, MemOrder.Relaxed);
+    }
+    failed
+  }
+
+  pub async fn run(self, done: OneshotSender[u64]) {
+    var it = 0u64;
+    while it < iterations {
+      failedAll.addOrdered(await self.udpRounds(false, rounds), MemOrder.Relaxed);
+      failedAll.addOrdered(await self.udpRounds(true, rounds), MemOrder.Relaxed);
+      it = it + 1u64;
+      if it % 10u64 == 0u64 {
+        eprintStr("iteration ");
+        eprintUInt(it);
+        eprintStr("\n");
+      }
+    }
+    var dn = done;
+    dn.send(1u64);
+  }
+}
+
+fn main() i32 {
+  initAll();
+  actors.configure(actors.Options(workers: workers));
+  var tx: OneshotSender[u64];
+  var rx: OneshotReceiver[u64];
+  tx, rx = Oneshot[u64].make();
+  let t0 = thread.start(0u64, &dog);
+  {
+    let peer = Peer();
+    peer.run(tx);
+  }
+  match rx.recv() {
+    case is None[u64] {expect(false, "the peer said it was done");}
+    else {}
+  }
+  finished.store(1u64);
+  t0.join();
+  let lost = aio.opStats().lostWakes;
+  finalAll();
+  expectUInt(failedAll.load(), 0u64, "binds failed");
+  expectUInt(lost, 0u64, "wakes the idle backstop had to make up for");
+  done()
+}

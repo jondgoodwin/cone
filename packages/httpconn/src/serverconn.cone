@@ -33,6 +33,7 @@ pub struct ServerConn is Move, ServerProto {
   wire: Chain;                 // bytes ready for the socket, kept
   tx: Chain;                   // the protocol's bytes on their way into the layer, kept
   inflight: usize;             // bytes taken by takeWire, not yet confirmed by wireSent
+  inflightCapacity: usize;     // the capacity of the blocks those bytes lie in (the pool bytes they hold)
   paused: bool;                // reading paused: the output is over the write watermark
   eofSeen: bool;               // the socket's receiving side ended
   eofFed: bool;                // ...and the protocol has been told
@@ -60,7 +61,7 @@ pub struct ServerConn is Move, ServerProto {
     };
     var c = ServerConn(cfg: cfg, layer: layer, core: http1.Connection.server(cfg.protocol, now),
       h2: None, isH2: false, decided: false, cleartext: cleartext,
-      wire: Chain.make(noBound), tx: Chain.make(noBound), inflight: 0usize, paused: false,
+      wire: Chain.make(noBound), tx: Chain.make(noBound), inflight: 0usize, inflightCapacity: 0usize, paused: false,
       eofSeen: false, eofFed: false, feedHeld: false, closeSent: false, closeAsked: false, h2Shut: false,
       closedGiven: false, failure: None, openBy: now + cfg.handshakeTimeout, lastActive: now,
       head: RequestHead(), headOut: false, reqIsHead: false, resp: ResponseHead(), inFlight: false, readDone: false,
@@ -197,6 +198,10 @@ pub struct ServerConn is Move, ServerProto {
       return;
     }
     if h2 {
+      // The send allowance is the connection's share of the pool's bound, counted by the owner over queuedCapacity (row 1187),
+      // and the core's per-stream byte watermark binds beside it: whichever is reached first refuses. The watermark is what
+      // keeps a stream's walk from building a whole large body at once into a pool that is already held by others (the
+      // share alone, over 1 MiB, never refuses a 1 MiB body: actorhttp's refusedsend hung without it)
       let made = http2.Connection.server(cfg.h2, now);
       h2 = true;
       self.h2 = Some[Uni[http2.Connection]](Uni[http2.Connection](made));
@@ -456,6 +461,28 @@ pub struct ServerConn is Move, ServerProto {
     back
   }
 
+  // The pool bytes the queued output holds: the blocks of the protocol's queue (HTTP/1.1), the layer's and the wire's, and
+  // those written but not yet confirmed. A small piece the protocol joined into a block already queued adds none. The
+  // owner counts this against the connection's send allowance (row 1184)
+  // (row 1187) The count is what a piece of this stream would wait behind: on HTTP/2 a stream with nothing of its own queued
+  // has nothing to wait behind (its piece goes out within the peer's window whatever the other streams hold), so it says 0,
+  // and the owner's rule 'a queue that is empty always takes one piece' holds for each stream, not for the connection: one
+  // stalled stream filling the share does not starve its siblings
+  pub fn queuedCapacity(self: &, stream: u32) usize {
+    var q = wire.capacity() + tx.capacity() + inflightCapacity;
+    if !isH2 {q = q + core.queuedCapacity();}
+    else {
+      match &h2 {
+        case let &Some(h) {
+          if h.queued(stream) == 0usize {return 0usize;}
+          q = q + h.queuedCapacity();
+        }
+        else {}
+      }
+    }
+    q
+  }
+
   // How many more bytes sendData takes before it refuses
   pub fn writeRoom(self: &, stream: u32) usize {
     if isH2 {
@@ -622,7 +649,10 @@ pub struct ServerConn is Move, ServerProto {
     let n = wire.len();
     while true {
       match wire.popFront() {
-        case var Some(b) {dest.push(b);}
+        case var Some(b) {
+          inflightCapacity = inflightCapacity + b.capacity();
+          dest.push(b);
+        }
         else {break;}
       }
     }
@@ -632,7 +662,14 @@ pub struct ServerConn is Move, ServerProto {
 
   // n of the bytes 'takeWire' gave have been written
   pub fn wireSent(self: &mut, n: usize) {
-    inflight = if n >= inflight {0usize} else {inflight - n};
+    if n >= inflight {
+      inflightCapacity = 0usize;
+      inflight = 0usize;
+    } else {
+      // the blocks those bytes lie in go as the bytes do
+      inflightCapacity = inflightCapacity * (inflight - n) / inflight;
+      inflight = inflight - n;
+    }
     self.updatePause();
   }
 

@@ -130,6 +130,8 @@ void keywordInit() {
     keyAdd("@c", CAttrToken);
     keyAdd("@initpure", InitPureToken);
     keyAdd("@heldwrites", HeldWritesToken);
+    keyAdd("@reshapes", ReshapesToken);
+    keyAdd("@arenaheld", ArenaHeldToken);
     keyAdd("@noalias", NoAliasAttrToken);
     keyAdd("@needstrust", NeedsTrustToken);
     keyAdd("@intrinsic", IntrinsicAttrToken);

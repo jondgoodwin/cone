@@ -31,8 +31,8 @@ import httpclient use Request;
 import sse;
 import actors;
 import aio use IoLimits;
-import actorhttp use HttpClient, Server, ServerConfig, Exchange, FetchError;
-import stages use ChunkSink, ChunkSource, Ending, ReaderSink, readSink;
+import actorhttp use HttpClient, Server, ServerConfig, FetchError, HttpRoutes, HttpHandler, HttpRequest, HttpResponse;
+import stages use ChunkSink, ChunkSource, Ending, ReaderSink, readSink, PieceItem;
 import cancelgroups use Cancelled;
 
 fn yes(b: bool) &str {if b {"yes"} else {"NO"}}
@@ -154,94 +154,101 @@ fn waitPeak(c: &Atomic[u64], n: u64) u64 {
 
 fn number(s: &str) u64 { u64.parse(s) || 0u64 }
 
-actor Handler {
-  ex: Exchange;
+// Told ends with a generator's frame: when the client goes away the body never finishes and this is what the server sees
+// (the old server counted a failed write; the response's generator is dropped unfinished instead). Only the 1 GiB body
+// and the 100,000,000-event stream, the ones cut here, are watched
+struct Told is Move {
+  watched: bool;
+  fn final(self: &uni) {if self.watched {tally.serverStopped.add(1u64);}}
+}
 
-  pub async fn run(self) {
-    let path = String.from(ex.request.path());
-    let p = path.view();
-    if p.len > 7usize && &p[0usize ..< 7usize] == "/stall/" {
-      let n = number(&p[7usize ..]);
-      ex.start(ResponseHead.make(200u16), BodyLength.sized(n));
-      let w = await ex.write(pattern(0u64, 1000usize));
-      let s = await aio.sleep(Duration.fromMillis(2000i64));
-      return;
-    }
-    if p.len > 8usize && &p[0usize ..< 8usize] == "/events/" {
-      let n = number(&p[8usize ..]);
-      ex.startEvents();
-      var left = n;
-      var going = true;
-      while going && left > 0u64 {
-        let m = if left < 1000u64 {usize.from(left)} else {1000usize};
-        var s = String();
-        var i = 0usize;
-        while i < m {s.append("data: x\n\n"); i = i + 1usize;}
-        let w = await ex.write(s);
-        match w {
-          case is Ok { left = left - u64.from(m); }
-          case is Err { going = false; }
-        }
-      }
-      if !going {tally.serverStopped.add(1u64);}
-      return;
-    }
-    let n = if p.len > 5usize && &p[0usize ..< 5usize] == "/big/" {number(&p[5usize ..])} else {0u64};
-    ex.start(ResponseHead.make(200u16), BodyLength.sized(n));
-    var at = 0u64;
-    var going = true;
-    while going && at < n {
-      let left = n - at;
-      let m = if left < 65536u64 {usize.from(left)} else {65536usize};
-      let w = await ex.write(pattern(at, m));
-      match w {
-        case is Ok { at = at + u64.from(m); }
-        case is Err { going = false; }
-      }
-    }
-    if going {
-      let f = await ex.finish();
-    } else {
-      tally.serverStopped.add(1u64);
-    }
+// n bytes of the pattern, 64 KiB at a time
+async fn big(told: Told, n: u64) yields fn(back: Option[IoBuf]) PieceItem {
+  var at = 0u64;
+  while at < n {
+    let left = n - at;
+    let m = if left < 65536u64 {usize.from(left)} else {65536usize};
+    let piece = pattern(at, m);
+    at = at + u64.from(m);
+    yield Ok[IoBuf, AnyError](piece);
   }
 }
 
+// 1,000 bytes of the pattern, then the server waits 2 s with the body (declared n) unfinished
+async fn stall() yields fn(back: Option[IoBuf]) PieceItem {
+  yield Ok[IoBuf, AnyError](pattern(0u64, 1000usize));
+  let s = await aio.sleep(Duration.fromMillis(2000i64));
+}
+
+// n events 'data: x', a thousand to a piece
+async fn events(told: Told, n: u64) yields fn(back: Option[IoBuf]) PieceItem {
+  var left = n;
+  while left > 0u64 {
+    let m = if left < 1000u64 {usize.from(left)} else {1000usize};
+    var s = String();
+    var i = 0usize;
+    while i < m {s.append("data: x\n\n"); i = i + 1usize;}
+    left = left - u64.from(m);
+    var b = IoBuf(s.len());
+    _ = b.append(s.view());
+    yield Ok[IoBuf, AnyError](b);
+  }
+}
+
+fn eventHead() ResponseHead {
+  var head = ResponseHead.make(200u16);
+  head.headers.add("Content-Type", "text/event-stream");
+  head.headers.add("Cache-Control", "no-cache");
+  head
+}
+
+actor Handler is HttpHandler {
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    let path = String.from(req.path());
+    let p = path.view();
+    if p.len > 7usize && &p[0usize ..< 7usize] == "/stall/" {
+      let n = number(&p[7usize ..]);
+      return HttpResponse.sized(ResponseHead.make(200u16), n, Uni(stall()));
+    }
+    if p.len > 8usize && &p[0usize ..< 8usize] == "/events/" {
+      let n = number(&p[8usize ..]);
+      return HttpResponse.stream(eventHead(), Uni(events(Told(n == 100000000u64), n)));
+    }
+    let n = if p.len > 5usize && &p[0usize ..< 5usize] == "/big/" {number(&p[5usize ..])} else {0u64};
+    HttpResponse.sized(ResponseHead.make(200u16), n, Uni(big(Told(n == 1073741824u64), n)))
+  }
+}
+
+fn makeHandler() HttpHandler {
+  let h = Handler();
+  let r: HttpHandler = h;
+  r
+}
+
 // m bytes of the pattern from offset 'at'
-fn pattern(at: u64, m: usize) String {
+fn pattern(at: u64, m: usize) IoBuf {
   var piece = List[u8].withCapacity(m);
   var i = 0usize;
   while i < m {
     piece.push(u8.from((at + u64.from(i)) % 251u64));
     i = i + 1usize;
   }
-  String.fromBytes(piece.view())
+  var b = IoBuf(m);
+  _ = b.append(piece.view());
+  b
 }
 
 actor Acceptor {
   server: Server;
 
   pub async fn open(self, ports: Sender[u16]) {
-    let r = await actorhttp.listen(SocketAddr.localhost(0u16), ServerConfig.make());
+    let r = await actorhttp.listen(SocketAddr.localhost(0u16), ServerConfig.make().routes(HttpRoutes.make().respond("", "/", &makeHandler)));
     var res = r;
     match &mut res {
       case var &mut Ok(ok) {server <-> *ok;}
       case let &mut Err(e) {printStr("listen failed\n"); libc.exit(1i32);}
     }
     ports.send(server.port());
-  }
-
-  pub async fn serve(self) {
-    while true {
-      let n = await server.next();
-      match n {
-        case var Ok(ok) {
-          let h = Handler(ok);
-          h.run();
-        }
-        case let Err(e) {break;}
-      }
-    }
   }
 
   pub async fn stop(self) {
@@ -442,7 +449,6 @@ fn main() i32 {
     let acceptor = Acceptor(Server.none());
     acceptor.open(ptx.clone());
     let port = prx.recv() || 0u16;
-    acceptor.serve();
     printStr("the server listens: ");
     printStr(yes(port != 0u16));
     printStr("\n");

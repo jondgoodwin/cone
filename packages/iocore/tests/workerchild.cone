@@ -254,6 +254,7 @@ fn killedSig() u64 {#if #os == .windows {0u64} #else {9u64}}
 fn waitOne(lp: &mut Loop, port: usize, sh: &Shared, pool: &OpPool[Ask], h: Handle, what: &Array[u8]) *OpCore {
   let p = waitOn(pool, h);
   var out = List[*OpCore]();
+  if sh.lock(h) {sh.noteStart(p); sh.unlock(h);}
   let got = sh.issueWaiting(p);
   if got == issuePending {
     waitFor(lp, port, sh, &mut out, 1usize, 20000i64);
@@ -356,6 +357,7 @@ fn main() i32 {
     gone(&pool, p);
     // endWaiting answers Cancelled and TimedOut itself
     let p2 = waitOn(&pool, k.h);
+    if sh.lock(k.h) {sh.noteStart(p2); sh.unlock(k.h);}
     expectUInt(u64.from(sh.issueWaiting(p2)), u64.from(issuePending), "6: it waits again");
     var eo = List[*OpCore]();
     expect(sh.endWaiting(k.h, p2, (p2 as &OpCore).id(), diag.outcomeCancelled, &mut eo), "6: endWaiting Cancelled");
@@ -363,6 +365,7 @@ fn main() i32 {
     expectUInt(st(p2), u64.from(diag.outcomeCancelled), "6: Cancelled");
     gone(&pool, p2);
     let p3 = waitOn(&pool, k.h);
+    if sh.lock(k.h) {sh.noteStart(p3); sh.unlock(k.h);}
     expectUInt(u64.from(sh.issueWaiting(p3)), u64.from(issuePending), "6: it waits a third time");
     var eo3 = List[*OpCore]();
     expect(sh.endWaiting(k.h, p3, (p3 as &OpCore).id(), diag.outcomeTimedOut, &mut eo3), "6: endWaiting TimedOut");
@@ -371,6 +374,7 @@ fn main() i32 {
     gone(&pool, p3);
     // the child is still waitable
     let p4 = waitOn(&pool, k.h);
+    if sh.lock(k.h) {sh.noteStart(p4); sh.unlock(k.h);}
     expectUInt(u64.from(sh.issueWaiting(p4)), u64.from(issuePending), "6: and waits a fourth time");
     kill(k.raw);
     var g4 = List[*OpCore]();
@@ -386,7 +390,8 @@ fn main() i32 {
       let k2 = adoptKid(&mut lp, 0u32, 0u32);
       spin(800i64);
       let w = waitOn(&pool, k2.h);
-      expectUInt(u64.from(sh.issueWaiting(w)), u64.from(issuePending), "6W: a queued packet is pending");
+      if sh.lock(k2.h) {sh.noteStart(w); sh.unlock(k2.h);}
+      expectUInt(u64.from(sh.issueWaiting(w)), u64.from(issuePending), "6W:a queued packet is pending");
       expectUInt(u64.from(lp.cancelHandle(k2.h, false)), 1u64, "6W: one wait asked");
       var g = List[*OpCore]();
       waitFor(&mut lp, port, &sh, &mut g, 1usize, 3000i64);
@@ -417,7 +422,8 @@ fn main() i32 {
       let k2 = adoptKid(&mut lp, 0u32, 0u32);
       spin(800i64);
       let w = waitOn(&pool, k2.h);
-      expectUInt(u64.from(sh.issueWaiting(w)), u64.from(issuePending), "7W: a queued packet is pending");
+      if sh.lock(k2.h) {sh.noteStart(w); sh.unlock(k2.h);}
+      expectUInt(u64.from(sh.issueWaiting(w)), u64.from(issuePending), "7W:a queued packet is pending");
       var bytes = 0u32;
       var key = 0usize;
       var ovp = 0usize;
@@ -427,7 +433,7 @@ fn main() i32 {
       var g = List[*OpCore]();
       drain(&mut lp, port, &sh, &mut g, 100i64);
       expectUInt(u64.from(g.len()), 0u64, "7W: the cancel answered nothing");
-      sh.udpCompleted(ovp as *OpCore, bytes, &mut g);
+      if ovp != 0usize {sh.udpCompleted(ovp as *OpCore, bytes, &mut g);}
       expectUInt(u64.from(g.len()), 1u64, "7W: the completion answers once");
       expectUInt(st(w), u64.from(diag.outcomeDone), "7W: Done");
       drain(&mut lp, port, &sh, &mut g, 100i64);
@@ -449,6 +455,7 @@ fn main() i32 {
       let p = waitOn(&pool, k.h);
       hs.push(k.h);
       ps.push(p);
+      if sh.lock(k.h) {sh.noteStart(p); sh.unlock(k.h);}
       let got = sh.issueWaiting(p);
       expect(got == issuePending || got == issueDone, "8: each wait is taken");
       i = i + 1usize;
@@ -476,6 +483,7 @@ fn main() i32 {
    {
     let k = adoptKid(&mut lp, 0u32, 2u32);
     let p = waitOn(&pool, k.h);
+    if sh.lock(k.h) {sh.noteStart(p); sh.unlock(k.h);}
     expectUInt(u64.from(sh.issueWaiting(p)), u64.from(issuePending), "9: it waits");
     var co = List[*OpCore]();
     expect(sh.closeSocket(k.h, false, &mut co), "9: closeSocket closes the child");
@@ -495,6 +503,7 @@ fn main() i32 {
       let k = adoptKid(&mut lp, 0u32, 0u32);
       let p = waitOn(&pool, k.h);
       var g = List[*OpCore]();
+      if sh.lock(k.h) {sh.noteStart(p); sh.unlock(k.h);}
       let got = sh.issueWaiting(p);
       if got == issuePending {
         drain(&mut lp, port, &sh, &mut g, delay);

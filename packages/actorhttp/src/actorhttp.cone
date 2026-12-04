@@ -32,35 +32,20 @@
 //
 // (tests/manual.cone, the reference manual's example, is this and a server, run.)
 //
-// The other way round, an actor serves: it listens, awaits each request as an
-// Exchange, and answers it, a whole response or a streamed one, including
-// server-sent events; and a client reads a response as it arrives, in chunks
-// or as events (A SERVER and STREAMS, below):
+// The other way round, an actor serves: it listens with a table of routes, each
+// route's handler an actor that returns its response (a whole one or a streamed
+// one, including server-sent events), or it awaits each request of the queue
+// route by value; and a client reads a response as it arrives, in chunks or as
+// events (A SERVER, A HANDLER THAT RETURNS ITS RESPONSE and STREAMS, below):
 //
-//   actor Front {
-//     server Server;
-//     pub async fn run(self) {
-//       imm r = await actorhttp.listen(SocketAddr.localhost(8080u16), ServerConfig.make());
-//       ...                                          // server = the Ok(server)
-//       while true {
-//         match await server.next() {
-//           case mut ok Ok {imm h = Handler(ok); h.run();}   // an actor of its own for each request
-//           case imm e Err {break;}                            // the server was closed
-//         }
-//       }
+//   actor Hello is HttpHandler {
+//     pub async fn handle(self, req: HttpRequest) HttpResponse {
+//       HttpResponse.bytes(200u16, "hello")
 //     }
 //   }
-//   actor Handler {
-//     ex Exchange;
-//     pub async fn run(self) {
-//       ex.startEvents();                              // 200, text/event-stream, chunked
-//       imm w = await ex.sendEvent(&sse.Event.named("tick", "1"));   // Closed once the client has left
-//       ...
-//       imm f = await ex.finish();
-//     }
-//   }
+//   ...  cfg.routes(HttpRoutes.make().respond("", "/", fn() HttpHandler {...}))   // see tests/responder.cone
 //
-// (tests/server.cone and tests/events.cone are these, run; examples/serve.cone is a server to try.)
+// (tests/responder.cone and tests/server.cone are these, run; examples/serve.cone is a server to try.)
 //
 // What there is:
 //
@@ -98,25 +83,18 @@
 //   ServerConfig.make()  cfg.secure(tlsServerConfig)  cfg.offerHttp2()  cfg.maxBody cfg.maxPending cfg.conn
 //   cfg.offerHttp3(maker)   HTTP/3 beside it, through a plug-in (h3driver's)       (HTTP/3)
 //   server.next()  server.close()  server.closed()  server.waiting()  server.refusedBuffers()  server.clone()  server.port() localAddr() isSecure() offersHttp3()
-//   Server.none()  server.isNone()          next(): the next request, an Exchange  Result[Exchange, ServerError]
-//   ex.request (Request: head body peer secure; path() query() methodName() header(name))
-//   ex.respond(head, body)  ex.text(status, text)                  a whole response (not awaited)
-//   ex.start(head, length)  ex.startEvents()  ex.startEventsWith(head)   a streamed one (not awaited)
-//   ex.write(bytes)  ex.sendEvent(event)  ex.sendComment(text)     Result[usize, ServerError]
-//   ex.finish()                                                    Result[u64, ServerError]
-//   ex.bodySink()   after start: a stages.ChunkSink, a pipeline's end, feeds the body   (A SERVER)
+//   Server.none()  server.isNone()
 //   ServerError: e.kind() (ServerErrorKind: Failed, Closed)  e.isClosed()  e.code  String() <- e
 //   defaultMaxRequestBody         the most request body bytes a server takes unless configured
-//   HttpRoutes.make()  routes.handle(host, prefix, factory)  routes.queue(host, prefix)   a table of routes   (A ROUTED SERVER)
-//   HttpHandler    an actor trait: handle(self, var ex: Exchange)    cfg.routes(table)  cfg.shutdownWithin(d)
-//   HttpResponder  an actor trait: handle(self, req: HttpRequest) HttpResponse    routes.respond(host, prefix, factory)
+//   HttpRoutes.make()  routes.queue(host, prefix)   a table of routes   (A ROUTED SERVER)   cfg.routes(table)  cfg.shutdownWithin(d)
+//   HttpHandler  an actor trait: handle(self, req: HttpRequest) HttpResponse    routes.respond(host, prefix, factory)
 //                  routes.bodyLimit(bytes)  routes.unlimitedBody()   the body limit of the route 'respond' just added
 //   req.head  .peer  .secure  .group  path() query() methodName() header(name)  req.interim(head)
 //   await req.body.all(limit)                                       Result[String, BodyError]
 //   HttpResponse.empty(status)  HttpResponse.bytes(status, data)  HttpResponse.of(head, data)  resp.head
 //   HttpResponse.stream(head, pieces)  a body walked by the connection (A STREAMED RESPONSE BODY)
 //   HttpResponse.sized(head, length, pieces)  the same with a declared Content-Length, kept exactly (THE END)
-//   await server.nextRequest()                  Result[HttpQueuedRequest, ServerError] (.request, .reply)
+//   await server.next()                         Result[HttpQueuedRequest, ServerError] (.request, .reply)
 //   reply.answer(response)                      an HttpReply, once
 //                                               (A HANDLER THAT RETURNS ITS RESPONSE)
 //   liveConnActors()  liveServerActors()     the actors of a routed server that exist now
@@ -219,7 +197,7 @@
 // the reply the 'await' is waiting for, which goes to the actor's mailbox as
 // any reply does: one push, and, if the actor was idle, its scheduling. The
 // thread polls no later than the earliest instant a client or driver wants a
-// turn. Nothing of the actor runs on the service thread. An exchange in flight
+// turn. Nothing of the actor runs on the service thread. A request in flight
 // holds a count of the actor that awaits it, in its reply's envelope, as a
 // request to another actor does: the actor lives until the answer comes.
 //
@@ -343,7 +321,7 @@
 // forms limit the whole stream: the deadline ends it TimedOut wherever it is,
 // and httpclient's bodyTimeout (30 s, httpclient.Config.conn.protocol) still
 // ends one that sends nothing for that long, so a server of events sends a
-// comment now and then (Exchange.sendComment).
+// comment now and then (a streamed response's pieces).
 //
 // A SERVER. 'actorhttp.listen(addr, cfg)' answers a Server when it is
 // listening (port 0 takes any free port, 'server.port()' says which; with HTTP/3
@@ -352,15 +330,15 @@
 // port the caller named is never changed), or why it
 // could not: a ServerError of kind Failed (the address in use, a certificate or
 // key that could not be loaded). The listener, its connections and its
-// requests live on the service thread, in an httpconn.Driver of the server's
-// own, so ServerConfig's 'conn' (httpconn.Config: the protocol's bounds and
+// requests live on the server's actors (A ROUTED SERVER), each with an httpconn
+// driver of its own, so ServerConfig's 'conn' (httpconn.Config: the protocol's bounds and
 // timeouts, the buffers, maxConnections) is its own; 'cfg.secure(tls.ServerConfig)'
 // makes every connection TLS, through the same httpconn layer the client uses
 // (tls.Server's stream), with OpenSSL still TLS's only C dependency.
 //
-// A request is READ whole before an actor sees it: 'server.next()' answers an
-// Exchange holding the Request (head, body up to cfg.maxBody, 1 MiB by default,
-// the client's address, whether it came through TLS) once the head and the
+// A request of the queue route is READ whole before an actor sees it: 'server.next()' answers an
+// HttpQueuedRequest holding the Request (head, body up to cfg.maxBody, 1 MiB by default,
+// the client's address, whether it came through TLS) and the reply its response goes into, once the head and the
 // whole body are in. A request past the limit is answered 413 by the server at
 // once (a declared Content-Length over it before a byte of the body is read; a
 // chunked body when it passes it), 'Connection: close', and no actor sees it.
@@ -371,51 +349,20 @@
 // only when it has room awaits 'next' only then). Any number of actors may
 // await 'next' at once, each request going to the one waiting longest. A
 // request whose client left while it waited is dropped, never handed out. HOW
-// A REQUEST REACHES AN ACTOR: by the Exchange, plain data that moves, in the
-// answer to 'next', which the receiving actor passes to the actor that will
-// answer it (an Exchange may be sent in a message or held in a field); this
-// needs no generic actor, and is the shape of aio's 'accept'.
+// A REQUEST REACHES AN ACTOR: through a route's handler (A HANDLER THAT RETURNS
+// ITS RESPONSE), or by value, in the answer to 'next' (the queue route), which the receiving actor
+// passes to the actor that will answer it.
 //
-// The program ANSWERS an Exchange exactly once, by one of: 'respond(head, body)'
-// or 'text(status, body)', a whole response with its Content-Length; 'start(head,
-// length)' then 'write' (any number) and 'finish', a streamed one, its body
-// sized (BodyLength.sized(n): exactly n bytes) or not (BodyLength.unsized():
-// chunked); or 'startEvents()' then 'sendEvent' and 'sendComment' and 'finish',
-// a stream of server-sent events (200, 'Content-Type: text/event-stream',
-// 'Cache-Control: no-cache', chunked, each event one chunk written at once).
-// 'respond' and 'start' are not awaited (they only queue the head; made and
-// not awaited is still done); 'write' and 'finish' are Awaitables and so, as
-// every Awaitable, do nothing unless awaited. A 'write' is answered, with the
-// byte count, when the connection has taken ALL of its bytes (the core's
-// watermark, 256 KiB queued, holds the rest back and the driver says when
-// there is room): an actor that awaits each write is slowed to its peer's
-// speed, the backpressure on a streaming response. 'finish' is answered, with
-// the response's body byte count, when the response has gone to the connection
-// whole. A peer that has left (the connection reset or closed) answers Closed
-// to a write or a finish pending or later, which is how a stream of events
-// learns its reader is gone; the response is then not an error to raise, and
-// nothing more is sent. A call the Exchange's state forbids (a second answer,
-// 'write' before 'start' or after 'finish', a status outside 200 to 599, a
-// Content-Length or Transfer-Encoding field of the program's, more bytes than a
-// sized body's length, 'finish' short of it) is a program error: a panic at
-// the line of the call, as the client's are. A response to a HEAD request, or a
-// 204 or 304, sends the head (with the Content-Length 'respond' computed) and no
-// body: its writes answer 0. After 'start', 'bodySink()' instead of 'write' and
-// 'finish' makes a stages.ChunkSink of the body: a pipeline (a file source, a gzip
-// stage) that ends in it is the response, a chunk at a time, and a large or generated
-// body never sits whole in memory. The credit is owned: the service thread moves
-// each chunk to the connection as it is, and the chunk's death, once the connection is
-// done with it, returns the credit to its source, so a slow client holds the pipeline back at
-// the same watermark as 'write'. The sink's end is 'finish'; Failed resets the
-// exchange; a sized body is counted there, and past or short of its length the
-// exchange is reset and the source stopped Failed; a body the protocol forbids
-// stops the source Finished at its attach; a peer that left stops it Failed
-// (responsesink.cone is the longer account). Dropping the Exchange after
-// 'bodySink()' leaves the body to the sink. Dropping an Exchange without answering answers 500;
-// dropping one that is streaming an unsized body ends the body cleanly (so a
-// stream of events closes), a sized one short of its length is an error: HTTP/2
-// and 3 reset that stream (INTERNAL_ERROR, H3_INTERNAL_ERROR), HTTP/1.1 closes
-// the connection. The Date and Server fields are not added: the program writes the
+// A response is a value, an HttpResponse, returned by the handler or given to the
+// reply of a queued request: a whole one (Content-Length), a streamed one with a
+// generator of pieces ('HttpResponse.stream': chunked, or 'HttpResponse.sized': a declared length), including
+// server-sent events (200, 'Content-Type: text/event-stream', 'Cache-Control: no-cache'). The
+// connection walks a streamed body at the protocol's pace (the core's watermark, 256 KiB queued), so a slow
+// peer holds the generator back. A peer that has left stops the walk. A response the
+// program got wrong (a status outside 200 to 599, a Content-Length or Transfer-Encoding
+// field of the program's) is answered 500. A response to a HEAD request, or a 204 or 304, sends the head
+// (with the Content-Length computed) and no body. A request that is not answered is answered 500 when its
+// handler or reply is dropped. The Date and Server fields are not added: the program writes the
 // fields it wants. HTTP/1.1 keep-alive is the core's: a connection serves one
 // request at a time and the next once the response is whole, until the client or
 // 'Connection: close' ends it.
@@ -432,7 +379,7 @@
 // fails to listen) listens on UDP beside the TCP listener, at its own
 // address and port, through the HTTP/3 plug-in 'maker' makes (h3driver's
 // 'plugin': this package imports no QUIC, so a program that names none links
-// none), with the TLS config's certificate and key, on the service thread
+// none), with the TLS config's certificate and key, on the server actor
 // with the server's driver. Its TCP responses carry 'Alt-Svc: h3=":<port>";
 // ma=86400' unless the program wrote an Alt-Svc of its own, so a client that
 // reads it (httpclient's, with a plug-in) comes back over HTTP/3. Each
@@ -473,8 +420,8 @@
 // 'streamTo', 'events') and uploads go the same way, so a client has one pool. The last handle's
 // going cancels every whole-body fetch, aborts every connection and ends the actors, once no streamed fetch is
 // left: each of those (an upload is one) holds the client open until it is over ('liveClientActors' and
-// 'liveClientConnActors' say how many exist). The fetch goes to
-// the actor directly: no call of a client's makes the service ('servicesCreated' counts what has made it).
+// 'liveClientConnActors' say how many exist). Every fetch goes to
+// the client actor directly.
 // A FAILED SOCKET. Where a receive or a send on a TCP connection fails, the fetch's failure says which (Stage.Read,
 // Stage.Write), with the system's number: "a receive failed: the connection was reset by the peer".
 // THE TEST SEAM (testseam.cone): 'HttpClient.makeTest' takes the origins a test redirects, each to an address (a fake
@@ -499,17 +446,13 @@
 // A request is routed once read whole (up to cfg.maxBody; with cfg.streamBodies, at its head): the longest
 // matching path prefix, a host-exact route before an any-host one of the same length. No route: 404, from
 // the connection. A handler is an actor of the program's, conforming to the actor trait HttpHandler
-// ('pub async fn handle(self, var ex: Exchange)'), made by the route's factory, a plain function that
+// ('pub async fn handle(self, req: HttpRequest) HttpResponse'), made by the route's factory, a plain function that
 // makes the program's own type and returns it as a HttpHandler. One handler serves an HTTP/1.1 connection's
 // requests in order (a request for another route makes another), and an HTTP/2 stream gets one of its own,
-// so a slow request does not hold its connection's others. The Exchange it is given has the methods of A SERVER
-// (respond, text, start, write, sendEvent, finish, request, and body with read, readAll and to(sink)); its calls reach the
-// connection by message, and a write or finish answers Closed once the connection has ended. A body sent 'to' a
-// sink gets the connection's own buffers, and a buffer's credit returns when the sink gives it back. Not on a
-// routed server: 'bodySink' (the response's sink).
+// so a slow request does not hold its connection's others.
 //
 // A HANDLER THAT RETURNS ITS RESPONSE. A route made with 'routes.respond(host, prefix, factory)' has a handler of
-// the actor trait HttpResponder, 'pub async fn handle(self, req: HttpRequest) HttpResponse' (responder.cone), made
+// the actor trait HttpHandler, 'pub async fn handle(self, req: HttpRequest) HttpResponse' (responder.cone), made
 // as an HttpHandler is. The connection awaits it in a behaviour of its own for each request and sends what it returns,
 // the same for HTTP/1.1, HTTP/2 and HTTP/3. HTTP's rules hold by construction: one return value, so one final
 // response, its head before its body, no status change afterwards; and 'handle' returns on every path or does not
@@ -609,9 +552,9 @@
 // client resets the stream, the connection ends, a 413, the server's shutdown deadline); 'handle' is also sent in it,
 // so 'actors.currentGroup()' is it. There is no request deadline: a handler that never answers holds its request until
 // the client, the connection or shutdown ends it.
-// THE QUEUE ROUTE by value: 'await server.nextRequest()' gives an HttpQueuedRequest, '.request' and '.reply' (an
-// HttpReply), answered once with 'reply.answer(response)'; a reply let go unanswered answers 500, as a dropped
-// Exchange does. Takers of 'nextRequest' and of 'next' wait in one line. Its body is the one the queue route gathered
+// THE QUEUE ROUTE by value: 'await server.next()' gives an HttpQueuedRequest, '.request' and '.reply' (an
+// HttpReply), answered once with 'reply.answer(response)'; a reply let go unanswered answers 500, as a handler
+// that returns nothing does. Takers of 'next' wait in one line. Its body is the one the queue route gathered
 // (up to 'maxBody'; with 'cfg.streamBodies()', as it arrives).
 //
 // A RESPONSE THE POOL REFUSES. A client that asks and does not read fills the buffer pool, so the buffers a
@@ -634,7 +577,7 @@
 // and port (on port 0 a UDP bind that finds the number taken starts the listen over on a fresh one) and TCP responses carry
 // 'Alt-Svc: h3=":port"; ma=86400' unless the program wrote one. Each QUIC connection is an H3ConnActor that serves its requests
 // through the same handler half as ConnActor (serverexchanges.cone: routing, the handler of each stream an actor of its own,
-// the Exchange's calls and the request body), so a handler sees no difference but Version.Http3. 'close()' shuts the endpoint
+// and the request body), so a handler sees no difference but Version.Http3. 'close()' shuts the endpoint
 // down too (HTTP/3's GOAWAY on each connection), and 'closed()' answers once it and every connection have ended.
 //
 // 'server.close()' stops accepting, answers every 'next' Closed and every waiting request 503, tells each
@@ -647,31 +590,31 @@
 // setting: the server actor alone waits for the request, so requests in flight finish and no new connection is
 // taken. 'actors.waitForShutdown(grace)' returns true once that is done, so give a grace of at least
 // cfg.shutdownWithin. A listen made after the request is closed as soon as it is up.
-// REQUEST BODIES AS STREAMS. 'cfg.streamBodies()' has the server deliver every request at its head, with
-// 'request.body' empty, and the actor take the body once with 'ex.body()': 'await body.read()' (a String
-// per piece), 'body.to(sink)' (a stages.ChunkSink) or 'await body.readAll(limit)'. The first is the choice,
-// and answers an 'Expect: 100-continue' (a handler that answers 413 without reading sends no 100). The
-// connection's receive buffers are lent to the reader or sink as a client response body's are, and a
-// buffer's credit returns to the connection or stream when it is given back, so the server holds at
-// most the credit window of a body and 'maxBody' means nothing to it; 'readAll' past its limit has the
-// server answer 413 itself and discard the rest. A body whose actor answers without taking it, or drops
+// REQUEST BODIES AS STREAMS. A handler route is always handed its request at its head and reads the body through
+// 'request.body': 'pieces()' (A BODY IN PIECES) or 'await all(limit)', each once. The queue route is gathered whole
+// (up to 'maxBody') unless 'cfg.streamBodies()' is set: then its request too comes at its head, 'request.body' is
+// read live as a handler's is, and 'maxBody' means nothing to it (the limit is 'all(limit)''s, or the walker's own).
+// The first read of the body answers an 'Expect: 100-continue' (a handler that answers 413 without reading sends
+// no 100). A buffer received is handed to the reader as it is, and its flow-control credit returns when the reader
+// gives it back, so the server holds at most the credit window of a body; 'all' past its limit has the
+// server answer 413 itself and discard the rest. A body whose handler answers without taking it, or drops
 // it, is not delivered: its staged bytes are released and the rest is read and dropped as it arrives
 // (an HTTP/1.1 connection reads up to 256 KiB of it past the answer and is kept if the body ends inside that,
 // else it closes; an HTTP/2 or HTTP/3 stream runs on until the
 // client ends it, unless the response is whole and the body is not wanted: then an HTTP/2 stream is reset with
 // NO_ERROR and an HTTP/3 client is asked to stop with STOP_SENDING H3_NO_ERROR, #1075 and #1085). A handler
-// still holding the body is unaffected on every protocol, even HTTP/1.1: its reads deliver every byte and end
-// with End, however late it reads (TCP back-pressure and the body timeout bound the wait); if the connection
-// closes first, its Err names why (the peer left, a deadline). A sink that stops its source
-// ends the request on the wire (HTTP/1.1 closes, HTTP/2 RST_STREAM, HTTP/3 resets). A server without
-// the setting is unchanged. 'read' and 'readAll' copy the bytes into Strings (use 'to(sink)' for a big
-// body); their Err is a BodyError (kind() TooLarge, Cancelled, Failed; isTooLarge()), the server's own,
-// not the client's FetchError. (requestbody.cone; tests/reqbody.cone; h3driver/tests/reqbody.cone)
+// still holding the body is unaffected on every protocol, even HTTP/1.1: its steps deliver every byte and end
+// with None, however late it steps (TCP back-pressure and the body timeout bound the wait); if the connection
+// closes first, its Err names why (the peer left, a deadline). A walk dropped before the body ends (a stage that
+// stopped, say) ends the request on the wire (HTTP/1.1 closes, HTTP/2 RST_STREAM, HTTP/3 resets). 'all' copies
+// the bytes into a String (walk 'pieces()' for a big body); an Err is a BodyError (kind() TooLarge, Cancelled,
+// Failed; isTooLarge()), the server's own, not the client's FetchError. (serverexchanges.cone; tests/reqbody.cone,
+// readersink.cone, bodystop.cone, answerfirst.cone; h3driver/tests/reqbody.cone)
 //
-// 'server.close()' (and the last handle's going) asks the service thread to
+// 'server.close()' (and the last handle's going) asks the server actor to
 // stop listening, which it does shortly after the call returns: then it answers
 // every 'next' waiting Closed and every request still waiting for an actor 503,
-// and lets the exchanges already taken finish; the server's idle connections
+// and lets the requests already taken finish; the server's idle connections
 // are then reset. 'await server.closed()' completes once that is done (the
 // listener shut, so a connect is refused). 'await server.waiting()' is how many
 // requests are in the server waiting for an actor to take them. A Server handle, as an HttpClient, is plain data that moves and
@@ -681,7 +624,7 @@
 // body streamed from a client actor (a request carries its body
 // whole), a client's 'stream' and 'events' reconnecting, SSE's Last-Event-ID
 // resuming on the server (the program reads the field and chooses), WebSocket
-// and other Upgrades, HTTP/3 without TLS, routing on the service thread's server (a routed server has it: A ROUTED SERVER),
+// and other Upgrades, HTTP/3 without TLS, routing (a routed server has it: A ROUTED SERVER),
 // an 'In' form of 'next', a Conn made with its driver's other settings
 // (maxWaiting and the rest are httpconn.Config's defaults), a client's
 // reprioritize and closeIdle, a connect with an 'In' form, and httpclient and
@@ -722,7 +665,6 @@ let programOver: Atomic[bool];
 
 fn @initpure init() {
   nextId = Atomic[u64].of(0u64);
-  servicesMade = Atomic[u64].of(0u64);
   liveConns = Atomic[u64].of(0u64);
   liveServers = Atomic[u64].of(0u64);
   liveClients = Atomic[u64].of(0u64);
@@ -733,7 +675,6 @@ fn @initpure init() {
   manualTls = Arc[Mutex, TlsClients](TlsClients());
   manualReg = Arc[Mutex, ManualRegistry](ManualRegistry(List[ManualConn](), List[u64]()));
   clientReg = Arc[Mutex, ClientRegistry](ClientRegistry(List[ClientActor](), List[u64]()));
-  svcHost = aio.host[Service](&makeService);
 }
 
 // A panic, reported at the line calling 'die'
@@ -781,30 +722,10 @@ pub struct FetchError is Error {
   }
 }
 
-// ---------------------------------------------------------------------------
-// The service, hosted on aio's I/O thread, and its queue
-// ---------------------------------------------------------------------------
-
-// The service: hosted on aio's I/O thread (aio's HOSTED SERVICES), made
-// there by the first job queued for it. Set in 'init'; nothing but its block
-// is made, and no thread started, until a handle or an exchange queues a job
-let svcHost: aio.Host[Service];
-
 // The ids handles carry: never 0
 let nextId: Atomic[u64];
-let servicesMade: Atomic[u64];   // makeService's runs
 
 fn newId() u64 {nextId.add(1u64) + 1u64}
-
-// The service, made on aio's I/O thread
-fn makeService() Service {
-  servicesMade.add(1u64);
-  Service.make()
-}
-
-// How many times the service has been made: 0 until a call that needs it (a probe, as liveClientActors is)
-// (It goes with the Service itself at stage 6; it stays public until then.)
-pub fn servicesCreated() u64 {servicesMade.load()}
 
 // The package's finalizer, run by finalAll() before aio's and the actors
 // package's: once no actor is queued or running, the service ends, and every
@@ -827,24 +748,8 @@ fn final() {
   actors.waitQuiet();
   abandonManual();
   actors.waitQuiet();
-  svcHost.end();
 }
 
-// ---------------------------------------------------------------------------
-// Awaitables
-// ---------------------------------------------------------------------------
-
-// The operation awaited: its job, made now, queued for the service by the
-// 'await', which hands the job's 'run(self, lp &mut Loop, sv &mut Service,
-// rp actors.ReplyOf[R])' the reply its answer goes back in
-fn awaitable[J, R](body: J) actors.Awaitable[R] {
-  svcHost.awaitable[J, R](body)
-}
-
-// A job nothing awaits: it is queued at once
-fn post[J](body: J) {
-  svcHost.post[J](body);
-}
 // ---------------------------------------------------------------------------
 // Clients
 // ---------------------------------------------------------------------------
@@ -858,8 +763,7 @@ pub const defaultMaxBody = 16777216usize;
 // last handle's going ends the client
 pub struct HttpClient is Move {
   id: u64;
-  ca: Option[ClientActor];   // the client actor that runs the fetches that need no service (clientactor.cone)
-  lazy: Arc[Mutex, LazyRec]; // the service's record of this client, made when a call first needs the service (LazyRec)
+  ca: Option[ClientActor];   // the client actor that runs the fetches (clientactor.cone)
 
   // A client with httpclient's defaults, whose bodies are read up to defaultMaxBody
   pub fn standard() HttpClient {HttpClient.make(httpclient.Config.make(), defaultMaxBody)}
@@ -870,7 +774,7 @@ pub struct HttpClient is Move {
     let id = newId();
     let parts = httpclient.partsOf(&cfg);
     let ca = ClientActor(parts, maxBody, TestTargets.none());
-    HttpClient(id, Some[ClientActor](ca), lazyRec(cfg, maxBody))
+    HttpClient(id, Some[ClientActor](ca))
   }
 
   // A client for tests (testseam.cone): the same, but the origins 'targets' names go where it says (an address, a pipe, a
@@ -880,22 +784,21 @@ pub struct HttpClient is Move {
     let parts = httpclient.partsOf(&cfg);
     if parts.http3 {panic("actorhttp: a test client has no HTTP/3");}
     let ca = ClientActor(parts, maxBody, targets);
-    HttpClient(id, Some[ClientActor](ca), lazyRec(cfg, maxBody))
+    HttpClient(id, Some[ClientActor](ca))
   }
 
   // An HttpClient naming nothing, which ends nothing
-  pub fn none() HttpClient {HttpClient(0u64, None[ClientActor], lazyRec(httpclient.Config.make(), 0usize))}
+  pub fn none() HttpClient {HttpClient(0u64, None[ClientActor])}
 
   pub fn isNone(self: &) bool {id == 0u64}
 
   // Another handle to the same client, its pools and its limits
   pub fn clone(self: &) HttpClient {
-    if id != 0u64 {lazyRef(&lazy, id, true);}
     match &ca {
       case let &Some(a) {a.addRef();}
       else {}
     }
-    HttpClient(id, ca, lazy)
+    HttpClient(id, ca)
   }
 
   // A GET of a URL written as text, answered with the whole response
@@ -1045,45 +948,11 @@ pub struct HttpClient is Move {
   }
 
   fn final(self: &uni) {
-    if id != 0u64 {lazyRef(&lazy, id, false);}
     match &ca {
       case let &Some(a) {a.dropRef();}
       else {}
     }
   }
-}
-
-// What the handles of one client share: what the service's record of it would be made from. No call of a client's
-// makes the record now (its fetches all go to the client actor), so none makes the service. 'handles' counts the
-// handles now, so a record made late starts with the right count; once 'made', each clone or drop posts its RefJob. The
-// lock is held across each post, so the jobs reach the service in the order the handles changed
-struct LazyRec {
-  cfg: Option[httpclient.Config];   // taken by the job that makes the record
-  maxBody: usize;
-  handles: u32;
-  made: bool;
-}
-
-fn lazyRec(cfg: httpclient.Config, maxBody: usize) Arc[Mutex, LazyRec] {
-  Arc[Mutex, LazyRec](LazyRec(Some[httpclient.Config](cfg), maxBody, 1u32, false))
-}
-
-// The service's record of client id made now if it is not: posted before the job the caller queues next
-fn needRec(lz: &Arc[Mutex, LazyRec], id: u64) {
-  if id == 0u64 {return;}   // HttpClient.none() names no client: its calls are answered as calls on none
-  let st = &mut **lz;
-  if !st.made {
-    st.made = true;
-    let cfg = st.cfg.take().unwrap();
-    post[CreateClientJob](CreateClientJob(id, cfg, st.maxBody, st.handles));
-  }
-}
-
-// A handle made (add) or dropped: counted, and told to the service's record if it has one
-fn lazyRef(lz: &Arc[Mutex, LazyRec], id: u64, add: bool) {
-  let st = &mut **lz;
-  if add {st.handles = st.handles + 1u32;} else {st.handles = st.handles - 1u32;}
-  if st.made {post[RefJob](RefJob(id, add));}
 }
 
 // The group a stream's fetch runs in, put on its request: a child of the request's own

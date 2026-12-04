@@ -21,7 +21,7 @@ import iocore use SocketAddr;
 import http use *;
 import httpclient use Request;
 import iobuf;
-import actorhttp use HttpClient, Server, ServerConfig, Exchange, HttpRoutes, HttpHandler;
+import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpHandler, HttpRequest, HttpResponse;
 
 fn say(s: &str, ok: bool) {printStr(s); printStr(": "); printStr(if ok {"yes"} else {"NO"}); printStr("\n"); print.flush();}
 
@@ -36,10 +36,13 @@ actor Echo is HttpHandler {
   n: u64;
   fn init(self: &new) {*self = Self(n: 0u64);}
 
-  pub async fn handle(self, var ex: Exchange) {
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
     var t = String.from("got ");
-    t.appendUInt(u64.from(ex.request.body.len()));
-    ex.text(200u16, t.view());
+    match await req.body.all(2000000usize) {
+      case let Ok(b) {t.appendUInt(u64.from(b.len()));}
+      case let Err(e) {t.append("error");}
+    }
+    HttpResponse.bytes(200u16, t)
   }
 }
 
@@ -100,7 +103,7 @@ fn row(srv: usize, cli: usize, h2: bool, bodyLen: usize) bool {
   var prx: Receiver[u16];
   ptx, prx = Channel[u16].make();
   let acceptor = Acceptor(Server.none());
-  var cfg = ServerConfig.make().routes(HttpRoutes.make().handle("", "/echo", &makeEcho));
+  var cfg = ServerConfig.make().routes(HttpRoutes.make().respond("", "/echo", &makeEcho));
   cfg.maxBody = 2000000usize;
   cfg.conn.recvSize = srv;
   cfg.conn.h2PriorKnowledge = h2;
