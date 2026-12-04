@@ -2243,7 +2243,14 @@ view is left dangling.
   reference the call was made through instead (`reshapeReachOwnerMode`), and that reaches any
   container (`ReachVirtual`): the call is handed something that may reach it, and its body is not
   visible. A closure that captured the list by `&mut`, or a struct that holds it, is the case; a
-  read-only virtual reference writes nothing it reaches and is not asked. The same for a
+  read-only virtual reference writes nothing it reaches and is not asked, except that an
+  unmarked read-only reference to an erased closure (`rcIsClosureTrait`: a trait with a
+  `callsig`) reaches `ReachVirtual | ReachBorrowed` as past a shared `mut` owner (bit 8 of
+  `ind`, in `rcWalk`'s read-only early return): the closure may hold an `Rc[mut]` and write
+  through it, so a call that runs one is asked of a borrow reached through a shared owner (row
+  1066: `Engine.say` calling `self.twin()` while a view of an `Rc[mut, Voice]`'s list is live;
+  tests `collection_flow_closure_holds_owner`, `collection_closure_holds_owner_success`). A
+  trait's own `&<Trait` stays unasked (`Error.report` must keep compiling). The same for a
   reference narrowed into an enum's variant (a trait pattern's binding), whose call may store
   over the enum.
 - **A call through a virtual reference marked `+ ShapeKeeping`** reshapes nothing
