@@ -1264,6 +1264,29 @@ not caught: a closure whose body gives a captured `var` an arena node and stores
 another parameter's borrow in it (both read through the closure's `self`, Bug
 48's exception admits it).
 
+**A closure's call stores between its captures** (`pwClosureStores`, row 1031).
+A closure `[c = &l, o = &mut out]` whose body does `*o = Some(&(*c)[0])` is made
+where the literal is asked (above) only when a capture is already a way to store
+by its own type, and its call has no argument but the closure itself, so
+`pwPartsStore` finds no other argument to ask. `pwCallStores` therefore also
+asks the captures, which the receiver carries as its far loans
+(`pwReachCaptured` reads them the same way): each capture that is a writable
+borrow (`itypeWritableBorrowDepth`) of something that can hold a borrow, or
+leads to one, is a place the other captures' loans may be stored in, with the
+tail of `pwPartsStore`'s unplaced store: `pwStoreLands`, which makes the borrowed
+variable, `out`, hold them, so replacing `l` while `out`'s borrow is used, or `l`
+ending before `out`, is refused. That a capture's loans may be stored where
+another reaches past the function is not asked here (no `loanEscape` /
+`pwStoreApart`): the closure literal's join (`pwJoinStores`) asks its captures as
+parts, the same pairs, and reports it once, where the closure is made. The
+marks `pwReachCaptured` finds (what the captures reach, as `pwPartsStore`'s
+unplaced store adds them) are added too, so a store that could change the shape
+of what a capture borrows is refused (`ErrorShapeStore`). A
+closure that stores an owned value, or whose writable captures hold no borrow,
+is not asked; one that only reads a capture is asked only if it also holds a
+writable capture of a borrow-holding type and another borrow, since the body
+is not read.
+
 **A call's own argument** (`pwSelfStored`). A callee handed `&mut c` may store
 that very borrow in `c`, where `c` can hold one: `fn link(c: &'a mut Cage['a])
 { c.nest.slot = Some[&mut Cage](c); }` is a legal body, since the signature says
