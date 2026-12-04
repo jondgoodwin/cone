@@ -1540,7 +1540,7 @@ record, would read as a package nothing was found in, and is
 (`module_include_record_stale`). Congo's cache key holds the compiler's own
 content, so it never hands a new compiler an old file; a direct `conec` user who
 keeps one meets the error. Change the version with the record's meaning.
-The record is version 2 since row 1166, which added `@arenaheld` after `struct` or `enum` on a type
+Version 2 (row 1166) added `@arenaheld` after `struct` or `enum` on a type
 the package allocates into an arena (`alloc`, `new a[T]`, `DynArena`) whose death runs code
 (`incSeedArena`; for an `Rc`, instance, array or tuple allocated, the declared structs it reaches,
 `incMarkReached`, a private one written into the file by `incWant`). The importer's parse
@@ -1549,6 +1549,27 @@ calls `shapeArenaImport`, so the program's arena record holds the type as if the
 `ErrorHeldRecord`.
 Tests: `collection_shapekeeping_held_link` (the record the generator writes,
 pinned), `collection_flow_shapekeeping_held_xpkg` (each imported shape refused).
+
+**The reshape record (row 1196, Bug 145).** A cut function whose body, or what it
+runs, replaces a collection or owner reached through a `var` global of its package is
+written with `@reshapes "T" "U" ...` after `fn` (before `@heldwrites` and the other
+records), `shapeReshapeRecord`: the types are the compile's universe (every type
+reachable from every noted global) that `shapeTypeReshapes` finds the body
+reshaping, plus the keys of every include-file function the body runs (a library
+that owns no global carries what its callee records), each as `itypeSpellCat` spells
+it at the top level of the type. The importer, with no body to walk, reads it at the
+call (`siHeldBodiless`, `siRecordHits`): a borrow held across the call into a value of
+a recorded type, through a shared owner, is the 1339 "changes the shape of a 'List'
+through a global" (see [flow](../phases/flow.md), "A library's own globals are stated
+in its include file"). A body the file carries is walked by the importer, and its
+`extern` callees carry their own records. Written by the compiler only (`ErrorHeldRecord`
+in source). Every key an include file records is also kept by the importer, and a
+type spelled as one counts as reached by a global (`shapeRecordKeyKnown`, asked first in
+`reshapeGlobalsReach`), so a visible body that runs a recorded callee is asked too.
+The record is version 3 since this record (it is version 2 plus `@reshapes`). Tests: `collection_reshape_global_link` (the
+record the generator writes, pinned), `collection_flow_reshape_global_xpkg` (refused
+directly, transitively, across libraries, generically and through `make`),
+`collection_reshape_global_xpkg_mutant` (the record dropped, accepted).
 
 `module_build_link`, `module_init_link`, `module_generic_link`,
 `module_include_roundtrip`, `module_include_nested` and
