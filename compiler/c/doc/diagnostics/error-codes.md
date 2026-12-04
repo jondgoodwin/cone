@@ -1237,6 +1237,9 @@ compiler writes it (`incRecordHeld`) and reads it only where a module block may 
 `@reshapes "T" ...` (row 1196), the types the body reshapes through its package's own globals, is the same error
 in the same places (it is also written by the compiler, `shapeReshapeRecord`); an importer's call of such a
 function is the ordinary `ErrorShapeReshape` (1339), "'poke' changes the shape of a 'List' through a global".
+The same error is a source-written `@arenaheld`, the mark a generated include file puts after `struct` or `enum` on a
+type its package allocates into an arena whose death runs code (`incSeedArena`; row 1166). The include record
+version (`IncFileRecordStamp`) is 3 since `@reshapes` (2 was `@arenaheld`); a file with an older stamp is `ErrorIncStale`.
 `ErrorIncStale` is a generated include file whose banner carries no record version (`IncFileRecordStamp`), written
 before the record existed: reported where it is imported (`parseModulePosition`), without a position, saying to
 compile the package again. Both: [module](../nodes/module.md), "The held record".

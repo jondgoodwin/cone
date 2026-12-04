@@ -228,6 +228,7 @@ typedef struct IncGen {
     IncMod **mods;          // The root first, then its submodules in the program's module order
     uint32_t nmods;
     IncMap dcls;            // Each declaration of the package with a span -> its IncDcl
+    IncMap arenaheld;       // The types the package allocates into an arena that the file marks (incSeedArena)
     IncMap wanted;          // What goes in beyond the root's own rules: every type the file
                             // declares, each submodule declaration, an alias reached
     IncEdit *edits;
@@ -1108,6 +1109,42 @@ static void incSeedLifecycle(IncGen *g, DclSpan *span) {
 
 // Work out what goes in: from the root's own declarations, what each reaches,
 // transitively, in the root and in its submodules
+// The types the package allocates into an arena (shapeinfer.h, shapeArenaNote), whose death runs
+// code: a program that imports the package never checks those allocations, and an arena of its
+// own dies running the final of each. So each one the package declares goes in the file, private
+// ones too, marked '@arenaheld' (incRecordShape) for the importer to record. A generic type goes
+// by its body, which the importer instantiates and records itself; an instance (another
+// package's or core's) is not spelled here: the file marks, instead, each type the package
+// declares that the instance's death walk reaches (the 'Registry' of an allocated
+// 'Rc[mut, Registry]'), so the importer's arena death counts the finals that death can run. A
+// type declared elsewhere is marked by the file of the package that declares it, which this
+// package's file imports
+static void incMarkReached(INode *type, void *ctx) {
+    IncGen *g = (IncGen *)ctx;
+    if (type == NULL || type->tag != StructTag)
+        return;
+    StructNode *st = (StructNode *)type;
+    IncDcl *dcl = (IncDcl *)incMapGet(&g->dcls, type);
+    if ((st->flags & TraitType) || st->genericinfo != NULL || dclIsInstance(type)
+            || dcl == NULL || (dcl->type && (dcl->type->flags & EnumType)) || !shapeDeathRuns(type))
+        return;
+    incMapPut(&g->arenaheld, type, type);
+    incWant(g, type);
+}
+
+static void incSeedArena(IncGen *g) {
+    for (uint32_t i = 0; i < shapeArenaCount(); ++i) {
+        INode *type = shapeArenaAt(i);
+        // A struct the package declares is marked itself (what its fields hold, the importer sees
+        // in the file's own text); anything else, a reference like 'Rc[mut, T]' or an instance,
+        // by the declared types its death reaches
+        if (type && type->tag == StructTag && !dclIsInstance(type))
+            incMarkReached(type, g);
+        else
+            shapeEachReached(type, incMarkReached, g);
+    }
+}
+
 static void incSelect(IncGen *g) {
     IncMod *root = g->mods[0];
     root->emitted = 1;
@@ -1136,6 +1173,7 @@ static void incSelect(IncGen *g) {
                 incSeedLifecycle(g, span);
         }
     }
+    incSeedArena(g);
 }
 
 // ---- Editing the text -------------------------------------------------------
@@ -1229,6 +1267,24 @@ static void incCut(IncGen *g, IncMod *m, DclSpan *span) {
 // ('ShapeKeeping', shapeKeepRecordable), for the same reason. A type whose
 // source says so already, and a generic one, whose methods travel, are as written
 static void incRecordShape(IncGen *g, DclSpan *span) {
+    // A type the package allocates into an arena (incSeedArena) is marked: '@arenaheld' after its
+    // 'struct' or 'enum' keyword, with its other attributes
+    if (incMapGet(&g->arenaheld, span->node)) {
+        char *at = span->kw;
+        char *limit = span->hdrend ? span->hdrend : span->end;
+        while (at < limit && !(((at[0] == 's' && at[1] == 't' && at[2] == 'r' && at[3] == 'u' && at[4] == 'c' && at[5] == 't' && !incIsIdent(at[6]))
+                    || (at[0] == 'e' && at[1] == 'n' && at[2] == 'u' && at[3] == 'm' && !incIsIdent(at[4])))
+                && (at == span->kw || !incIsIdent(at[-1]))))
+            ++at;
+        if (at >= limit) {
+            errorMsgNode(span->node, ErrorIncCheck,
+                "The include file declares %s and must mark it as a type the package allocates into an arena, but the generator cannot find its 'struct' or 'enum' keyword.",
+                &inodeGetName(span->node)->namestr);
+            g->failed = 1;
+        }
+        else
+            incEdit(g, span->lexer, at + (at[0] == 's' ? 6 : 4), at + (at[0] == 's' ? 6 : 4), " @arenaheld");
+    }
     int changing = shapeRecordable((StructNode*)span->node);
     int keeping = shapeKeepRecordable((StructNode*)span->node);
     if (!changing && !keeping)
