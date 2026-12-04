@@ -2336,9 +2336,40 @@ view is left dangling.
   reference the call was made through instead (`reshapeReachOwnerMode`), and that reaches any
   container (`ReachVirtual`): the call is handed something that may reach it, and its body is not
   visible. A closure that captured the list by `&mut`, or a struct that holds it, is the case; a
-  read-only virtual reference writes nothing it reaches and is not asked. The same for a
+  read-only virtual reference writes nothing it reaches and is not asked, except that an
+  unmarked read-only reference to an erased closure (`rcIsClosureTrait`: a trait with a
+  `callsig`) reaches `ReachVirtual | ReachBorrowed` as past a shared `mut` owner (bit 8 of
+  `ind`, in `rcWalk`'s read-only early return): the closure may hold an `Rc[mut]` and write
+  through it, so a call that runs one is asked of a borrow reached through a shared owner (row
+  1066: `Engine.say` calling `self.twin()` while a view of an `Rc[mut, Voice]`'s list is live;
+  tests `collection_flow_closure_holds_owner`, `collection_closure_holds_owner_success`). A
+  trait's own `&<Trait` stays unasked (`Error.report` must keep compiling).
+  **A closure called directly** (row 1205: `tw()` for a local `Uni[imm, Twin]` or `&<Twin`, whose
+  `self` is read-only) has the closure as the call's receiver, and `reshapeCallBody`'s argument loop
+  replaced the receiver by its virtual reference only for a `MayWrite` `self`, so the view was never
+  asked. It is now also replaced where the closure is unmarked and the loan's own path passes through
+  a shared `mut` owner (`CallNotes.sharedpath`, set in `pwShapeCall` from `loanThroughSharedOwner`:
+  the loan's place has a `shwrite` step in an owner others hold, or is through a `uni` reference
+  others reach). The walk then finds the closure as the rule above does. A view whose path passes
+  through no shared owner (the manual's `visit(xs: &List, f: &<fn(x: &T))` iterating a plain list, a
+  view of a local) is not asked, since a closure can hold a handle to a shared owner but cannot
+  reach a plain local's list. A view the function was lent by a parameter has no path to read here
+  (its caller checks the call that lent it), so it stays unasked as before. Tests
+  `collection_flow_closure_called_direct` (owned and borrowed closure), `collection_flow_closure_held_imm`
+  (bit 8 of `rcWalk`'s closure branch: under an `&imm` view only what is past a shared owner counts,
+  `rcFound`, and the closure is that), `collection_closure_called_direct_success`. The same for a
   reference narrowed into an enum's variant (a trait pattern's binding), whose call may store
   over the enum.
+  **A read-only erased closure handed as an argument** (`apply(x => { ..c.. }, 1)`, a closure
+  value passed for a `&<fn` parameter) is asked by the same rule of a borrow that passes through a
+  shared owner, and is not asked of one that points only into locals by no such path
+  (`CallNotes.localview`, set beside `sharedpath` in `pwShapeCall`; skipped in `reshapeCallBody`'s
+  argument loop): a closure holds no route to a local no shared owner holds, and a `&mut` it holds
+  cannot be written through a read-only closure (Error 1397). Found when the closure captured a
+  view `c` into a local enum's payload while a `&mut` of the enum was live: the capture made the
+  argument "reached" (not `ArgUnreached`), and the 1066 walk then took `apply`'s call of `f` for a
+  store over the enum (row 1701, test `enum_flow_closure_arg_local_view_accepted`). A closure called
+  directly as the receiver is asked as before.
 - **A call through a virtual reference marked `+ ShapeKeeping`** reshapes nothing
   (`shapeKeepingCall`, tested first in `reshapeCall` and in `siCallType`): the value behind the
   reference was held to it where it became one (`shapeKeepsVia`, below), so a borrow into a
@@ -3001,10 +3032,17 @@ fields could give it (Error 1064). The marks:
   a call's result gets from a marked argument whose parameter type has a shared owner of its own
   to pass (`helper(c)`).
 - Leaving: `pwTraitCouldGive` exempts what the trait's methods could hand out, or what its
-  fields reach in the same container.
+  fields reach in the same container. A downcast's value that reaches several containers is asked
+  of each (`pwHiddenStored`, row 1019: a copy of `pwReachConts`, since `pwTraitCouldGive` walks
+  into the same list): one the trait cannot give is refused though another it can is offered.
+  The exemption in `pwShapeCall` (a call that changes the very place the loan was taken by is the
+  loan's own freezing: `pwShapeExempt`) is likewise applied to each container's answer, the
+  loan's own and each of the trait's unseen ones, so one container's exemption does not stop the
+  next from being asked.
 Tests: `collection_flow_downcast_leaves`, `collection_flow_downcast_leaves_stored`,
-`collection_flow_downcast_leaves_shown`, `collection_downcast_leaves_success`,
-`collection_downcast_leaves_shown_success`.
+`collection_flow_downcast_leaves_shown`, `collection_flow_downcast_leaves_two`,
+`collection_downcast_leaves_success`, `collection_downcast_leaves_shown_success`,
+`collection_downcast_leaves_two_success`.
 
 **A result borrowed from behind a virtual call's receiver** (`pwReachShared`, argument 0 of a
 `FlagVDisp` call: a method called through a virtual reference, a closure behind `&<fn`, a method

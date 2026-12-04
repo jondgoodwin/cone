@@ -4114,6 +4114,17 @@ static int pwUniqueRefArg(uint32_t loan, INode *arg) {
     return !loanShapeThroughVar(loan, index);
 }
 
+// The collection changed through the very name the borrow was taken by is the loan's own
+// freezing, which reports it; another field of the same struct, through the same reference,
+// is another collection (a borrow narrowed into an enum's variant freezes nothing, so a change
+// of variant through the same name is for this check to report). Asked of each container's
+// verdict alone (row 1019): one container's exemption says nothing of the next
+static int pwShapeExempt(const ReshapeVerdict *verdict, uint32_t loan, Place *recvpl) {
+    return (verdict->why == ReshapeReceiver || verdict->why == ReshapeReceiverUnseen) && recvpl
+        && (((loanShapeFrozen(loan) || (loanUniqAlias(loan) && !loanIsAliased(loan)))
+                && loanShapeSamePlace(loan, recvpl)) || loanShapeDisjoint(loan, recvpl));
+}
+
 // A call is made. Each marked loan is asked whether the call could reshape the
 // collection it points into: reported at once if the borrow is handed to this very
 // call or waits in flight for the call around it; otherwise a pending conflict for
@@ -4275,6 +4286,14 @@ static void pwShapeCall(FnCallNode *call, FnDclNode *meth, Place *recvpl, PathSe
             notes.calleronly = 1;
             noted = 1;
         }
+        if (loanThroughSharedOwner(loan)) {
+            notes.sharedpath = 1;
+            noted = 1;
+        }
+        else if (local) {
+            notes.localview = 1;
+            noted = 1;
+        }
         uint32_t c = 0;
         // The answer is the same for the loans of one type, unless the loan's own locals
         // (or what is noted of it) change what it is
@@ -4313,6 +4332,9 @@ static void pwShapeCall(FnCallNode *call, FnDclNode *meth, Place *recvpl, PathSe
         }
         ReshapeVerdict verdict = verdicts[c];
         int answer = answers[c];
+        // The exemption below is per container (row 1019): an answer it drops goes on to ask the next
+        if (answer && pwShapeExempt(&verdict, loan, recvpl))
+            answer = 0;
         // From behind a trait object: asked too of every collection, enum or owner this call
         // reaches that could hold what the borrow points at
         PwUnseen *unseen = (PwUnseen *)loanUnseen(loan);
@@ -4328,6 +4350,8 @@ static void pwShapeCall(FnCallNode *call, FnDclNode *meth, Place *recvpl, PathSe
                     flowShapeRetry = 1;
                     answer = 0;
                 }
+                if (answer && pwShapeExempt(&verdict, loan, recvpl))
+                    answer = 0;
             }
         }
         // Row 1164: the argument is the variable that holds the loan, taken for the argument itself (ArgHeldOwn)
@@ -4337,7 +4361,7 @@ static void pwShapeCall(FnCallNode *call, FnDclNode *meth, Place *recvpl, PathSe
         int pendonly = 0;
         if (!answer && viavar) {
             CallNotes held = notes;
-            int rest = held.calleronly;
+            int rest = held.calleronly | held.sharedpath;
             for (uint32_t j = 0; j < CallNoteArgs; ++j) {
                 held.arg[j] &= (uint8_t)~ArgHeldOwn;
                 rest |= held.arg[j];
@@ -4362,9 +4386,7 @@ static void pwShapeCall(FnCallNode *call, FnDclNode *meth, Place *recvpl, PathSe
         // struct, through the same reference, is another collection
         // (a borrow narrowed into an enum's variant freezes nothing, so a change of
         // variant through the same name is for this check to report)
-        if ((verdict.why == ReshapeReceiver || verdict.why == ReshapeReceiverUnseen) && recvpl
-                && (((loanShapeFrozen(loan) || (loanUniqAlias(loan) && !loanIsAliased(loan)))
-                        && loanShapeSamePlace(loan, recvpl)) || loanShapeDisjoint(loan, recvpl)))
+        if (pwShapeExempt(&verdict, loan, recvpl))
             continue;
         Name *callee = verdict.callee ? verdict.callee->namesym : NULL;
         // The borrow handed to this very call, beside whatever could reshape its collection
@@ -6044,8 +6066,22 @@ static void pwHiddenStored(INode *node, PathSet *carried, INode *argtype, INode 
     pwReachParm(&r, argtype, 0);
     if (r.nconts == 0 && r.handed == NULL)
         return;
-    if (!pwTraitCouldGive(loanNarrowedIn(carried), stored, r.nconts ? pwReachConts[0] : NULL))
-        loanHiddenLeaves(node, loan, how);
+    INode *trait = loanNarrowedIn(carried);
+    if (r.nconts == 0) {
+        if (!pwTraitCouldGive(trait, stored, NULL))
+            loanHiddenLeaves(node, loan, how);
+        return;
+    }
+    // Every container is asked (row 1019): the trait could give one and not another. The list is
+    // copied first, as pwReachShared does, because pwTraitCouldGive walks into the same list
+    INode **done = (INode **)memAllocBlk((r.nconts + 1) * sizeof(INode *));
+    memcpy(done, pwReachConts, r.nconts * sizeof(INode *));
+    for (uint32_t k = 0; k < r.nconts; ++k) {
+        if (!pwTraitCouldGive(trait, stored, done[k])) {
+            loanHiddenLeaves(node, loan, how);
+            return;
+        }
+    }
 }
 
 // What a trait object's methods may hand out: the loan marked for it is asked of every
