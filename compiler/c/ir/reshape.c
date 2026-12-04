@@ -125,6 +125,18 @@ static int rcIsClosureTrait(INode *type) {
     return t && t->tag == StructTag && (t->flags & TraitType) && ((StructNode *)t)->callsig != NULL;
 }
 
+// The bit a reference to an erased closure adds (row 1207): ReachClosure, unless the reference is
+// marked '+ Sendable'. A value made 'Uni[fn() + Sendable]' (or '&<fn() + Sendable') was held, where it
+// was made, to what Sendable asks of every capture (refMarksUnmet, fnSigMarkRefusal): no 'Rc', no
+// 'Arc[mut]' or other owner a thread may not hold without a race-safe permission, no borrow, no raw
+// pointer. So it holds no shared 'mut' owner to store over what a view lent beside it points into.
+// What Sendable lets a capture hold that writes (an 'Arc[Mutex, T]') is reached only by taking the
+// lock, which the borrow lent beside the closure holds, so a closure that takes it blocks and frees
+// nothing. (Only this bit is narrowed: the rows 1066 and 1205 walks still see the virtual reference)
+static unsigned rcClosureBit(RefNode *ref) {
+    return !(ref->marks & RefMarkSendable) && rcIsClosureTrait(ref->vtexp) ? ReachClosure : 0;
+}
+
 // Asked about an owner: does a reference or pointer point at the collection itself, or at an
 // array of it? Such a reference may point at the very value the borrow is into, whatever struct
 // holds it. A reference to a struct that holds one as a field does not, unless that struct is the
@@ -215,7 +227,7 @@ static void rcWalk(INode *type, int ind) {
             // read-only way to it (row 1066): reached as past a shared 'mut' owner. Another trait's
             // read-only reference stays unasked (Error.report's 'self.toText' must compile)
             else if (!(ref->marks & RefMarkShapeKeeping) && rcIsClosureTrait(ref->vtexp))
-                rcFound(ReachVirtual | ReachBorrowed, ind | 8);
+                rcFound(ReachVirtual | ReachBorrowed | rcClosureBit(ref), ind | 8);
             return;
         }
         if (type->tag == VirtRefTag) {
@@ -228,7 +240,8 @@ static void rcWalk(INode *type, int ind) {
             // it cannot reach a local of this function
             if (rcLocalOnly && owning)
                 return;
-            rcFound(ReachVirtual | ReachBorrowed, ind | (sharedown || heldwriter ? 8 : 0));
+            rcFound(ReachVirtual | ReachBorrowed | rcClosureBit(ref),
+                ind | (sharedown || heldwriter ? 8 : 0));
             return;
         }
         // A 'mut' reference or a writable borrow beneath a read-only view can be written through
@@ -413,6 +426,10 @@ void reshapeDirectPending(INode **set) {
 
 unsigned reshapeReach(INode *type, INode *cont, int writable) {
     return reshapeReachMode(type, cont, writable, 0);
+}
+
+int reshapeHandsClosure(INode *type) {
+    return (reshapeReachMode(type, NULL, 1, 0) & ReachClosure) != 0;
 }
 
 // ---- Globals -----------------------------------------------------------------------

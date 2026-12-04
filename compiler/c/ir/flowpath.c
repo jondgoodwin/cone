@@ -6518,6 +6518,26 @@ static void pwArgsTwice(FnCallNode *call, FnDclNode *meth, PathSet **argsets, ui
     }
 }
 
+// The caller's half of the lifetime rule (row 1207): an argument lends a borrow whose path passes
+// through a shared 'mut' owner, and another is a closure not marked '+ ShapeKeeping' (erased, by
+// reference or by value, or within what is handed over). The closure may hold that owner and store
+// over what the borrow is into, which the callee, seeing an ordinary borrow and an erased closure,
+// cannot say; the caller sees both. Asked of every call, whether the borrow is used after it or not
+static int pwClosureArgs(FnCallNode *call, FnDclNode *meth, PathSet **argsets, uint32_t nargs) {
+    for (uint32_t i = 0; i < nargs; ++i) {
+        uint32_t loan = argsets[i] ? loanSharedView(argsets[i]) : 0;
+        if (!loan)
+            continue;
+        for (uint32_t m = 0; m < nargs; ++m) {
+            if (m == i || !reshapeHandsClosure(iexpGetTypeDcl(nodesGet(call->args, m))))
+                continue;
+            loanClosureArgReport(nodesGet(call->args, m > i ? m : i), loan, meth ? i : i + 1, meth ? m : m + 1);
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static PathSet *pwCall(FnCallNode *call) {
     int errorsAtCall = errors;
     INode *objfn = call->objfn;
@@ -6643,6 +6663,9 @@ static PathSet *pwCall(FnCallNode *call) {
     // that says it, and one fault is reported once
     if (pathLoans && nargs > 1 && errors == errorsAtCall)
         pwArgsTwice(call, meth, argsets, nargs);
+    int closurefault = 0;
+    if (pathLoans && nargs > 1 && errors == errorsAtCall)
+        closurefault = pwClosureArgs(call, meth, argsets, nargs);
     if (pathLoans && (sig || lifeStaticBoundSeen)) {
         // A signature naming no lifetime may still bound one by ''static'
         FnSigNode *callsig = sig ? sig : (FnSigNode *)iexpGetDerefTypeDcl(call->objfn);
@@ -6674,7 +6697,8 @@ static PathSet *pwCall(FnCallNode *call) {
         pwCallMoves(call, sig, recvloan ? &recvpl : NULL);
         if (errors == errorsAtCall)
             pwGlobalHanded(call, argsets);
-        if (loanShapeCount())
+        // (not where pwClosureArgs refused the call already: the same fault is reported once)
+        if (loanShapeCount() && !closurefault)
             pwShapeCall(call, meth, recvloan ? &recvpl : NULL, argsets, nargs, recvloan, fnholds);
         // 'mem.finalize', whose death no call names
         INode *fndcl = isNameUseNode(call->objfn) ? ((NameUseNode *)call->objfn)->dclnode : NULL;
