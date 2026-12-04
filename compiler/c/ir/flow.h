@@ -374,6 +374,8 @@ typedef struct {
 // Wrap the expression at 'nodep', whose value is read or thrown away here, in
 // a TempNode when it is a temporary whose death does something
 void flowTempRead(INode **nodep);
+// The same for the base of an assignment's target, when it is such a value
+void flowTempTarget(INode **nodep);
 // Wrap the expression at 'nodep', a value a borrow points at ('&make()',
 // '&make().x'), in a TempNode whatever its type: the borrow needs it kept in a
 // slot, and the loan walk a root to end with its statement. One whose death
