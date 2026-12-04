@@ -151,7 +151,6 @@ typedef struct {
     uint8_t indexed;    // it is the stand-in for the place an index picks from (pwIndexStandIn)
     uint8_t swapped;    // ... or for one side of a swap, while the other side is made (pwSwap)
     uint8_t guardlive;  // a match guard's binding whose arm binds the same name and uses it: it is used as the guard ends (pwGuardArm)
-    uint8_t yielded;    // a temporary's stand-in that goes on holding what it held when the statement ends (pwYieldStandIn)
     PathSet *handed;    // a parameter: the loans stored past its own storage, which the caller reads after (pwHandedBack)
     uint32_t viaparm;   // a local copy of a shared owner a parameter (or another such copy) holds: that parameter's index, so a store through the copy is a store through the parameter (pwHandedOwned)
 } PathVar;

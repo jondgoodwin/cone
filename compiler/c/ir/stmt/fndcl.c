@@ -29,6 +29,8 @@ FnDclNode *newFnDclNode(Name *namesym, uint16_t flags, INode *type, INode *val) 
     node->where = NULL;
     node->compute[0] = node->compute[1] = node->compute[2] = 0;
     node->closure = NULL;
+    node->encnames = NULL;
+    node->encnamecnt = 0;
     node->generatedFor = NULL;
     node->gen = NULL;
     node->later = NULL;
@@ -305,7 +307,10 @@ void fnDclNameRes(NameResState *nstate, FnDclNode *fndclnode) {
         for (nodesFor(fnsig->parms, cnt, nodesp))
             nametblHookNode(((VarDclNode *)*nodesp)->namesym, *nodesp);
 
+        FnDclNode *svlifted = nameUseFn;
+        nameUseFn = fndclnode;
         inodeNameRes(nstate, &fndclnode->value);
+        nameUseFn = svlifted;
 
         nstate->scope = oldscope;
     }

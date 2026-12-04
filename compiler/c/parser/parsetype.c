@@ -120,6 +120,15 @@ uint16_t parseStorageAttr(int allowed) {
 }
 
 // Parse a variable declaration
+// A local the function being read declares: kept for an '&fn' literal read inside it
+void parseNoteLocal(ParseState *parse, Name *name) {
+    if (parse->loccnt == parse->loccap) {
+        parse->loccap = parse->loccap ? parse->loccap * 2 : 32;
+        parse->locnames = (Name**)realloc(parse->locnames, parse->loccap * sizeof(Name*));
+    }
+    parse->locnames[parse->loccnt++] = name;
+}
+
 VarDclNode *parseVarDcl(ParseState *parse, PermNode *defperm, uint16_t flags) {
     VarDclNode *varnode;
     INode *perm = parseDclPerm(defperm);
@@ -139,6 +148,7 @@ VarDclNode *parseVarDcl(ParseState *parse, PermNode *defperm, uint16_t flags) {
         return newVarDclFull(anonName, VarDclTag, unknownType, perm, NULL);
     }
     varnode = newVarDclNode(lex->val.ident, VarDclTag, perm);
+    parseNoteLocal(parse, lex->val.ident);
     lexNextToken();
     if (storage & DclThreadLocal) {
         varnode->dclinfo.facts |= DclThreadLocal;
