@@ -358,7 +358,8 @@ static int castTraitIsCheck(CastNode *node) {
             return 1;
         }
         // As a variant's pattern: no '&uni' or '&imm' from a '&uni' others reach
-        if (borrowUniSharedRefused(node->exp, to->perm))
+        if (borrowUniSharedRefused(node->exp, to->perm)
+            || borrowUniReadPathRefused(node->exp, to->perm))
             return 1;
     }
     Nodes *variants = castTraitVariants(enumdcl, trait);
@@ -1212,7 +1213,8 @@ void castIsTypeCheck(TypeCheckState *pstate, CastNode *node) {
         }
         // A '&imm' or '&uni' pattern lends from the matched '&uni', which one held
         // where others reach it does not
-        if (borrowUniSharedRefused(node->exp, to->perm))
+        if (borrowUniSharedRefused(node->exp, to->perm)
+            || borrowUniReadPathRefused(node->exp, to->perm))
             return;
 
         // Under the refs should be a structure. Be sure to is a subtype of from
