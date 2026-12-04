@@ -545,6 +545,9 @@ represented; this section is what they must add up to.
   applied to what the death really runs; a record kept program-wide, which can only
   refuse more); `phases/flow.md` says how. A type a separately compiled package
   allocates into an arena joins that record through its include file (`@arenaheld`).
+  The same holds at a call: a value that owns an arena, handed to a call by value, is where
+  the arena may die, so the call is asked as a death when the callee's summary says the
+  parameter dies there (a callee the program cannot read is refused).
 - **Elision is one explicit name, then the normal rules.** An elided signature
   means exactly what it would mean with one explicit lifetime name, otherwise
   unused, written on every unannotated borrow (Jon 11 Nov: the elided form is
