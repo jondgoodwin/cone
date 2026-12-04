@@ -1,4 +1,4 @@
-// A handler that returns its response (HttpResponder), on a routed server, over HTTP/1.1 and HTTP/2 (prior knowledge,
+// A handler that returns its response (HttpHandler), on a routed server, over HTTP/1.1 and HTTP/2 (prior knowledge,
 // no TLS); HTTP/3 is h3driver's responderh3. The client is httpconn's ClientConn driven over a socket by an actor, so
 // that it sees interim responses and can send a body at its own pace. Checked, each over both:
 // - a status with bytes, a status with no body, a head of the handler's; the request's version, method and head;
@@ -12,7 +12,7 @@
 // - an interim response before the final head reaches the client, and one sent after it is dropped (while a 2 MiB body
 //   is still going out); none to an HTTP/1.0 client;
 // - a stream the client resets (HTTP/2) cancels the request's group;
-// - the queue route by 'nextRequest()': the request and its reply, its body taken whole, past its limit 413, and
+// - the queue route by 'next()': the request and its reply, its body taken whole, past its limit 413, and
 //   Closed once the server is closed; a 'next()' route beside it is unchanged; a reply let go unanswered, with its
 //   request or by another actor it was handed to, answers 500 and the connection goes on.
 
@@ -30,7 +30,7 @@ import http use *;
 import httpconn;
 import actors;
 import aio use IoLimits;
-import actorhttp use Server, ServerConfig, ServerError, HttpRoutes, HttpResponder, HttpRequest, HttpResponse, HttpQueuedRequest, HttpReply,
+import actorhttp use Server, ServerConfig, ServerError, HttpRoutes, HttpHandler, HttpRequest, HttpResponse, HttpQueuedRequest, HttpReply,
   BodyErrorKind;
 
 let gate: Atomic[u64];         // the client has sent its whole body
@@ -80,7 +80,7 @@ fn filled(n: usize, c: &str) String {
   s
 }
 
-actor App is HttpResponder {
+actor App is HttpHandler {
   kept: Option[HttpRequest];
 
   fn init(self: &new) {*self = Self(kept: None[HttpRequest]);}
@@ -162,9 +162,9 @@ actor App is HttpResponder {
   }
 }
 
-fn makeApp() HttpResponder {
+fn makeApp() HttpHandler {
   let a = App();
-  let r: HttpResponder = a;
+  let r: HttpHandler = a;
   r
 }
 
@@ -186,7 +186,7 @@ actor Acceptor {
   pub async fn takes(self, count: u32, var done: Sender[u64]) {
     var taken = 0u32;
     while true {
-      var res = await server.nextRequest();
+      var res = await server.next();
       match res {
         case var Ok(q) {
           let at = String.from(q.request.path());
@@ -494,7 +494,7 @@ fn run(h2: bool) {
   show("queue with a body", &exchange(port, h2, ask("POST", "/q/b", 50usize)));
   let over = exchange(port, h2, ask("POST", "/q/c", 500usize));
   printStr("queue past its limit: "); printUInt(u64.from(over.status)); printStr("\n");
-  // a reply let go unanswered is 500, as a dropped Exchange is
+  // a reply let go unanswered is 500, as a dropped Exchange was (the old API)
   var wh = ask("GET", "/q/whole", 0usize);
   wh.again = true;
   let whole = exchange(port, h2, wh);
@@ -538,7 +538,7 @@ fn run(h2: bool) {
   while ownGroup.load() == 0u64 && waits < 500u32 {thread.sleep(Duration.fromMillis(10i64)); waits = waits + 1u32;}
   printStr("  the handler's group was cancelled "); printStr(yes(cancelled.load() == 1u64 && ownGroup.load() == 1u64));
   printStr("\n");
-  say("nextRequest after the close answers Closed", qrx.recv() || 0u64);
+  say("next after the close answers Closed", qrx.recv() || 0u64);
 }
 
 fn main() i32 {

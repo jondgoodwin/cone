@@ -54,8 +54,8 @@ import httpclient use Request;
 import tls;
 import actors;
 import aio use IoLimits;
-import actorhttp use HttpClient, Server, ServerConfig, Exchange, FetchError;
-import stages use ChunkSink, ChunkSource, Ending, PieceGen;
+import actorhttp use HttpClient, Server, ServerConfig, FetchError, HttpRoutes, HttpReply, HttpResponse;
+import stages use ChunkSink, ChunkSource, Ending, PieceGen, PieceItem;
 import httpdecode;
 import archivestage use zipEntries;
 import zipfile;
@@ -319,30 +319,28 @@ fn sample(extra: u64) {
   if l > peak.load() { peak.store(l); }
 }
 
-actor Handler {
-  ex: Exchange;
-  body: List[u8];
-  coding: String;
-
-  pub async fn run(self) {
-    var head = ResponseHead.make(200u16);
-    if coding.len() > 0usize { head.headers.add("Content-Encoding", coding.view()); }
-    ex.start(head, BodyLength.sized(u64.from(body.len())));
-    var at = 0usize;
-    var going = true;
-    while going && at < body.len() {
-      let left = body.len() - at;
-      let m = if left < blockSize { left } else { blockSize };
-      let w = await ex.write(String.fromBytes(&body.view()[at ..< at + m]));
-      match w {
-        case is Ok { at += m; wire.add(u64.from(m)); }
-        case is Err { going = false; }
-      }
-    }
-    if going {
-      let f = await ex.finish();
-    }
+// The body as a generator the connection walks, one block a piece (the old Exchange handler wrote one block a
+// 'ex.write'). 'wire' counts a block when the connection has taken it and asks for the next, as 'write' answering did;
+// a client that goes drops the generator, which ends it
+async fn blocks(var body: List[u8]) yields fn(back: Option[IoBuf]) PieceItem {
+  var at = 0usize;
+  while at < body.len() {
+    let left = body.len() - at;
+    let m = if left < blockSize { left } else { blockSize };
+    var b = IoBuf(m);
+    _ = b.append(&body.view()[at ..< at + m]);
+    yield Ok[IoBuf, AnyError](b);
+    at += m;
+    wire.add(u64.from(m));
   }
+}
+
+// The response to one request: the body sized, with its Content-Encoding if it has one
+fn answerWith(var reply: HttpReply, var body: List[u8], coding: String) {
+  var head = ResponseHead.make(200u16);
+  if coding.len() > 0usize { head.headers.add("Content-Encoding", coding.view()); }
+  let n = u64.from(body.len());
+  reply.answer(HttpResponse.sized(head, n, Uni(blocks(body))));
 }
 
 actor Acceptor {
@@ -367,8 +365,9 @@ actor Acceptor {
     while true {
       let n = await server.next();
       match n {
-        case var Ok(ok) {
-          let path = String.from(ok.request.path());
+        case var Ok(q) {
+          let request, reply = q.(request, reply);
+          let path = String.from(request.path());
           let p = path.view();
           var body = List[u8]();
           var coding = String();
@@ -384,8 +383,7 @@ actor Acceptor {
             body = filesG.view()[i].clone();
             coding = String.from("gzip");
           }
-          let h = Handler(ok, body, coding);
-          h.run();
+          answerWith(reply, body, coding);
         }
         case let Err(e) { break; }
       }
@@ -847,7 +845,8 @@ fn main(argc: i32, argv: **u8) i32 {
     let certFile = certs(certDir.view(), "server.pem");
     let keyFile = certs(certDir.view(), "server.key");
     let acceptor = Acceptor(Server.none(), zipZ, zipG, zipBig, filesZ, filesG);
-    acceptor.open(ServerConfig.make().secure(tls.ServerConfig.make(&certFile, &keyFile)).offerHttp2(), ptx);
+    acceptor.open(ServerConfig.make().secure(tls.ServerConfig.make(&certFile, &keyFile)).offerHttp2()
+      .routes(HttpRoutes.make().queue("", "/")), ptx);
     let port = prx.recv() || 0u16;
     acceptor.serve();
     let client = trusting(certDir.view());
