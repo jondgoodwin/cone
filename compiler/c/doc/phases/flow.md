@@ -918,8 +918,9 @@ and the one an index with `FlagBorrow` is made on is left as it is. A value made
 an element of a tuple carries its neighbours' loans too. The loans of borrows that may write
 are kept on the place too (`pwWritingLoans`, `Place.kept`), as `*&uni x` keeps its own,
 but a borrow copied out through a call's result drops the ones the call made of its receiver
-and lent arguments (`pwSlotRead`). The stand-in is a temporary, but what it holds is not
-dropped at its statement's end (`PathVar.yielded`). A reference that is no borrow and no place (an owner)
+and lent arguments (`pwSlotRead`). The stand-in is a temporary and dies with its
+statement: a view made through it keeps what the reference borrowed in its own `Loan.way`, not in the
+stand-in (row 969 removed `PathVar.yielded`, which kept the holds past the statement). A reference that is no borrow and no place (an owner)
 is not followed this way. `collection_flow_yielded_value_deref` pins the refusals and
 `collection_yielded_value_deref_success` what stays accepted.
 
@@ -2584,7 +2585,7 @@ touch (a place and its dereference are apart). The two meet at whichever comes s
 The view first: `loanShapeRefView` notes the container on the loan (`refcont`), and a borrow that
 writes, of a variable's own storage, of a value that may hold a reference, marks every such view held
 through that variable (`pwLend`, `loanShapeRefLent`). The borrow first: a view through a `uni`
-reference read through a `mut` borrow (`Place.far`, `loanHoldsUniqAlias`) is marked as it is made,
+reference read through a `mut` borrow (`Place.far`, `loanHoldsUniqMut` on what the root held as the borrow was made, `Loan.way`, not on what it holds now) is marked as it is made,
 its roots the locals along the way (`refway`, `loanRootsNote`), so a store through `r` reaches it.
 Such a place is `Place.uniway` too: its roots stay the way's locals, and a view into a collection
 under an owner (`***m`, an `&uni Uni[List]`) takes the collection as its container (`pwShapeLent`),
