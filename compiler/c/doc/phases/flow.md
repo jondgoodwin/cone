@@ -568,7 +568,21 @@ path and its drop flag, and generation tests and sets that flag, `genlStoreTo`).
 A binding by reference holds a copy of the matched
 reference, and a store over it releases nothing. A guard's binding
 (`case let Circle(c) if g`) is a second binding of the same value, and owns
-nothing either. The match's own variable
+nothing either. The arm's `c` is bound again from the matched value as the same variant
+without testing it, so a guard that changes the variant through another writable path
+(`if retype(q)`, `if { *q = Num(..); true }`) leaves the arm's `c` into a variant the
+value no longer holds, with no use of the guard's own binding after the guard to fire the
+variant check (`ErrorVariantReshape`). `pwGuardArm` (called by `pwIf` before the condition
+is walked) marks the guard's binding (`PathVar.guardlive`) when the arm declares a binding
+of the same name and a later statement of the arm uses it; `pwBlock` then uses that binding
+as the guard's block ends, so the change in the guard is met as the same change in the
+arm's first statement is. A guard that only reads, or a changing guard whose arm never uses
+its binding (nothing in the arm reads the old variant), is not touched. A closure in the
+arm that captures the binding is a use of it: type check has made the capture a borrow of
+the binding written into the closure's construction, which the scan (`siVisit`) reaches as
+it does any borrow in the arm (a closure named, or handed straight to a call; both pinned
+by the guard test). A `List` reshape in a guard is the List's own check (1339), unchanged.
+The match's own variable
 (`_`) is named by one name use that every pattern and binding shares (an arm's own
 by the one binding that reads it), so no
 move of it is marked: a binding's initializer that moves it (a `&uni`
@@ -3566,7 +3580,7 @@ the record takes its owner's state instead, not the binding's.
 | | `pwStaticOnly`, `pwStoreStatic`, `pwReachesPtr` | a place whose type holds only `'static` borrows given a value carrying a loan that is not global, refused and the loans dropped; a store's field and struct named; a type reaching a raw pointer, not asked whole |
 | | `pwNamedSig`, `pwArgCarries`, `pwArgCarriesTo`, `pwCallerLoans`, `pwStoreApart`, `pwStaticArgs`, `pwBoundHolds` | named lifetimes: the callee's signature where it names them; what of each argument a result or a store through a writable one may carry, only a global's loans into a value holding only `'static` borrows; a parameter's caller loans, part by part; a caller loan stored apart from its lifetime; a `'static` parameter's argument, or one a `'static` bound governs; what a bounded virtual reference holds, returned or stored |
 | | `pwNoteReach`, `pwTieWarn`, `pwTieSpell`, `pwTieMethodBound`, `pwTieBlind`, `pwTiedCallee`, `loanViaVar`, `loanTiedBy`, `loanTiedAt`, `loanTieNote`, `flowOwnDir` | the tie warning: which parameters' caller loans reach a return or a store; the parameter warned of and the signature spelled that separates it; the walks it is silent for; and the loan marked for a caller's refusal to name the signature |
-| | `pwStmts`, `pwBlock`, `pwBlockExits`, `pwLoop`, `pwIf`, `pwJump`, `pwScopeEnd`, `pwScopeEndHanding`, `pwHolderDies`, `pwExit` | forks and joins, loops to a fixed point, jumps, a scope's end as an access (with a block's value in flight), a finalizing holder's death as a use, and an exit's record for the drop-flag client |
+| | `pwStmts`, `pwBlock`, `pwBlockExits`, `pwLoop`, `pwIf`, `pwGuardArm`, `pwJump`, `pwScopeEnd`, `pwScopeEndHanding`, `pwHolderDies`, `pwExit` | forks and joins, loops to a fixed point, jumps, a scope's end as an access (with a block's value in flight), a finalizing holder's death as a use, and an exit's record for the drop-flag client (`pwGuardArm`: a match guard's binding the arm uses again, used where the guard ends) |
 | | `pwDropUse` | a use of a place's root variable, checked by the drop-flag client |
 | | `pwSeam`, `pwSeamVar`, `pwSeamNote`, `pathSeamLive`, `pwGlobalOnly`, `pwIsGuard` | a seam ("A seam"): what is awaited, the loans in flight across it, and each variable in scope -- its borrows ended, its live mark set, what it would do noted on the `AwaitNode` |
 | | `pwYield`, `pwYieldVar`, `pwYieldNote`, `pwGenKept`, `pwYieldCaller`, `pwGenFrameJudge` | a generator's seam ("A yield"): the result handed out, held from there by the stand-in for the generator's caller, and each variable in scope -- the borrows of its own ground that end, its live mark, what it does there noted on the `YieldNode`; at the walk's end, what the frame would keep judged for traced references |

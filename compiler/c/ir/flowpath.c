@@ -531,6 +531,7 @@ static uint32_t pathVar(VarDclNode *var) {
     pv->compound = 0;
     pv->indexed = 0;
     pv->swapped = 0;
+    pv->guardlive = 0;
     pv->yielded = 0;
     pv->handed = NULL;
     pv->viaparm = 0;
@@ -7536,6 +7537,17 @@ static PathSet *pwBlock(BlockNode *blk, int fnblock, int move) {
         dead = 1;
         return NULL;
     }
+    // A match guard's binding, whose arm reads the same value again as the same variant
+    // without testing it: what the guard did to that variant is met by the arm's use of it
+    if (!dead && !fnblock) {
+        for (uint32_t i = ndecls; i > frames[f].declstart; --i) {
+            PathVar *gv = &pathVars[decls[i - 1]];
+            if (gv->guardlive) {
+                gv->guardlive = 0;
+                loanUse(decls[i - 1], (INode *)gv->var);
+            }
+        }
+    }
     if (!dead && !fnblock)
         pwScopeEndHanding(frames[f].declstart, value);
     int fallthrough = !dead;
@@ -7607,6 +7619,40 @@ static PathSet *pwLoop(BlockNode *blk) {
     return value;
 }
 
+static int pwUsesVarFn(INode *node, void *ctx) {
+    return isNameUseNode(node) && ((NameUseNode *)node)->dclnode == (INode *)ctx;
+}
+
+// A match case with a guard is walked as 'is T && {let x = [T]v; guard}' and then 'let x =
+// [T]v' again in the arm, which does not test the variant a second time. So a guard that changes
+// the variant through another name, which the arm's 'x' (a view into the variant) could not
+// have been told of, is met by the arm's use of 'x': the guard's own binding, made from the
+// same value as the same variant, is marked as used where the guard ends (pwBlock) when the
+// arm uses its 'x'. A binding the arm does not use, or a guard that leaves the variant, is
+// not touched by it
+static void pwGuardArm(INode *cond, INode *arm) {
+    if (cond->tag != AndLogicTag || !(cond->flags & FlagMatchGuard) || arm->tag != BlockTag)
+        return;
+    INode *gblk = ((LogicNode *)cond)->rexp;
+    if (gblk == NULL || gblk->tag != BlockTag || ((BlockNode *)gblk)->stmts->used == 0)
+        return;
+    INode *first = nodesGet(((BlockNode *)gblk)->stmts, 0);
+    if (first->tag != VarDclTag)
+        return;
+    VarDclNode *gvar = (VarDclNode *)first;
+    Nodes *stmts = ((BlockNode *)arm)->stmts;
+    for (uint32_t i = 0; i < stmts->used; ++i) {
+        INode *stmt = nodesGet(stmts, i);
+        if (stmt->tag != VarDclTag || ((VarDclNode *)stmt)->namesym != gvar->namesym)
+            continue;
+        for (uint32_t k = i + 1; k < stmts->used; ++k) {
+            if (siVisit(nodesGet(stmts, k), pwUsesVarFn, stmt))
+                pathVars[pathVar(gvar)].guardlive = 1;
+        }
+        return;
+    }
+}
+
 // An 'if': each branch is a path from the state its conditions leave, and the
 // paths join after it. A missing 'else' is a path that runs no branch.
 static PathSet *pwIf(IfNode *ifnode, int move) {
@@ -7623,6 +7669,8 @@ static PathSet *pwIf(IfNode *ifnode, int move) {
         else {
             // What the condition makes dies once it is decided
             uint32_t tempmark = ntemps;
+            if (cnt > 1)
+                pwGuardArm(*nodesp, nodesp[1]);
             pwValue(nodesp, 0);
             pwTempsEnd(tempmark, NULL);
         }

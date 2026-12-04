@@ -1,0 +1,83 @@
+// A 'match' case with a guard binds the payload for the guard, and binds it again as the arm starts
+// without testing the variant a second time. A guard that changes which variant the value holds,
+// through another writable path (a call handed a '&mut', a store through one, or a second parameter
+// that is the same value), left that second binding a reference into a variant the value no longer
+// holds, and the arm read the new variant's bytes. The change in the guard is met by the arm's use of
+// the binding as the same change in the arm's own statements is.
+//
+// Verdict: refuse. ErrorVariantReshape (1425) at the guard's call or store, "used here after" it,
+// while the arm still uses the binding. The same change as the arm's first statement is refused
+// already (1425), as is the guard assigning the scrutinee by its own name (ErrorFrozen, 1168).
+// enum_flow_guard_variant_accepted holds what stays accepted: a guard that only reads, and a
+// guard that retypes whose binding the arm does not use.
+// Basis: references-and-regions.md, "Lifetimes: one invariant": a reference is never used after what
+// it refers to is gone. Row 1000 (lane 1624); probe min12/m12_guard_alias of row 925's sweep.
+
+mod enum_flow_guard_variant_refused;
+
+import stdio use *;
+import collections use *;
+
+enum Slot { struct Text { pub s: &str; } struct Num { pub a: usize; pub b: usize; } }
+use Slot;
+
+fn retype(r: &mut Slot) bool { *r = Num(4096usize, 8usize); true }
+
+// Controls, refused before the change: the same call as the arm's first statement, and the
+// scrutinee assigned by its own name in the guard
+fn armCall() {
+  var s: Slot = Text("alpha");
+  let q = &mut s;
+  match &s { case let &Text(c) { retype(q); printStr(c.s); } else {} }   //~ ErrorVariantReshape
+}
+
+fn guardAssign() {
+  var s: Slot = Text("alpha");
+  match &s { case let &Text(c) if { s = Num(1usize, 2usize); true } { printStr(c.s); } else {} }   //~ ErrorFrozen
+}
+
+// The row's holes
+fn guardCall() {
+  var s: Slot = Text("alpha");
+  let q = &mut s;
+  match &s { case let &Text(c) if retype(q) { printStr(c.s); } else {} }   //~ ErrorVariantReshape
+}
+
+fn guardStore() {
+  var s: Slot = Text("alpha");
+  let q = &mut s;
+  match &s { case let &Text(c) if { *q = Num(1usize, 2usize); true } { printStr(c.s); } else {} }   //~ ErrorVariantReshape
+}
+
+fn guardTwoParams(r: &Slot, q: &mut Slot) {
+  match r { case let &Text(c) if retype(q) { printStr(c.s); } else {} }   //~ ErrorVariantReshape
+}
+
+// A closure in the arm that captures the binding is a use of it (the capture is a borrow of 'c'),
+// whether it is named or handed straight to a call
+fn guardClosure() {
+  var s: Slot = Text("alpha");
+  let q = &mut s;
+  match &s { case let &Text(c) if retype(q) { let f = fn () { printStr(c.s); }; f(); } else {} }   //~ ErrorVariantReshape
+}
+
+fn apply(f: &<fn(x: i32) i32, x: i32) i32 { f(x) }
+
+fn guardClosureArg() {
+  var s: Slot = Text("alpha");
+  let q = &mut s;
+  match &s { case let &Text(c) if retype(q) { apply(x => { printStr(c.s); x }, 1); } else {} }   //~ ErrorVariantReshape
+}
+
+// A guard that reshapes a 'List' the scrutinee is an element of is refused as before, by the List's
+// own check (1339), and not by this one
+fn clearIt(l: &mut List[Slot]) bool { l.clear(); true }
+
+fn guardListReshape() {
+  var l = List[Slot]();
+  l.push(Text("alpha"));
+  let q = &mut l;
+  match &l[0] { case let &Text(c) if clearIt(q) { printStr(c.s); } else {} }   //~ ErrorShapeReshape
+}
+
+fn main() i32 { 0 }
