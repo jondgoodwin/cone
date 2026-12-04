@@ -1,8 +1,11 @@
-// A function's own 'static var' of an Option type: one copy shared by every
-// call, starting from its initial value. The initial value is built as a
-// global's, so None (a payload-less variant re-typed as its enum), Some of a
-// number, and Some of a struct all start where they say, and later writes
-// stay between calls.
+// An Option-typed 'var' global (a number, a struct) shared by every call, starting
+// from its initial value: None (a payload-less variant re-typed as its enum) starts
+// where it says, and later writes stay between calls. These are '@threadlocal'
+// module globals: a plain 'var' of an enum is refused (ErrorGlobalShare, the
+// shareable-globals rule), and a function's own 'static var' cannot be
+// '@threadlocal' or hold a lock, so an Option cannot be a function's 'static var'
+// (concurrency_global_enum_var_reject pins both refusals). The function statics
+// left are 'static let', beside an Option that starts None and a struct.
 
 mod core_function_static_option;
 
@@ -21,9 +24,12 @@ fn show(label: &str, n: i64) {
   printStr("\n");
 }
 
+var @threadlocal last: Option[i64] = None;
+var @threadlocal flag: Option[i64] = None;
+var @threadlocal at: Option[Point] = None;
+
 // Starts None; each call reports what the last stored, then stores its argument
 fn lastNumber(n: i64) i64 {
-  static var last: Option[i64] = None;
   var seen = -1i64;
   match last {
     case let Some(v) { seen = v; }
@@ -37,7 +43,6 @@ fn lastNumber(n: i64) i64 {
 // beside an immutable numeric static
 fn flip() i64 {
   static let base: i64 = 7i64;
-  static var flag: Option[i64] = None;
   var r = base;
   match flag {
     case let Some(v) { r += v; }
@@ -48,7 +53,6 @@ fn flip() i64 {
 
 // An Option of a struct, starting None
 fn lastPoint(p: Point) i64 {
-  static var at: Option[Point] = None;
   var sum = -1i64;
   match at {
     case let Some(q) { sum = q.x + q.y; }
@@ -58,10 +62,16 @@ fn lastPoint(p: Point) i64 {
   sum
 }
 
-// A struct static built from a literal
+// A struct static built from a literal, and an Option static that starts None
 fn area() i64 {
   static let home: Point = Point(3, 4);
-  home.x * home.y
+  static let none: Option[i64] = None;
+  var extra = 0i64;
+  match none {
+    case let Some(v) { extra = v; }
+    else { }
+  }
+  home.x * home.y + extra
 }
 
 fn main() {

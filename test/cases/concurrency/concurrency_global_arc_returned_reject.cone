@@ -1,0 +1,24 @@
+// Row 970 (closes row 925's group F). A 'var' Option global holding an Arc, a function that
+// returns a borrow of the list the Arc holds, and a later 'gs = None' that frees it under the
+// caller: used after free (ASan: heap-use-after-free on master). The global is refused as a plain
+// 'var' of an enum, and the call that could free what the borrow points into is refused too
+// (ErrorVariantReshape): both stand, either one alone ends the program.
+
+mod concurrency_global_arc_returned_reject;
+
+import collections use *;
+import stdio use *;
+import sync use Arc;
+
+var gs: Option[Arc[imm, List[i32]]] = None;   //~ ErrorGlobalShare "Global gs (Option) is a plain 'var' of an enum"
+
+fn mkA() Arc[imm, List[i32]] { var l = List[i32](); l.push(7i32); Arc[imm, List[i32]](l) }
+
+fn first() &i32 { if let &Some(g) = &gs { return &(*g)[0usize]; } panic("none") }  //~ ErrorVariantReshape "could change which variant a 'Option' value holds"
+
+fn main() {
+  gs = Some[Arc[imm, List[i32]]](mkA());
+  let v = first();
+  gs = None;
+  printInt(i64.from(*v));
+}
