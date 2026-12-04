@@ -769,7 +769,8 @@ void varDclTypeCheck(TypeCheckState *pstate, VarDclNode *name) {
         else if (name->valuechecked)
             matches = iexpCheckedCoerceIn(pstate, name->vtype, &name->value);
         else
-            matches = iexpTypeCheckCoerceStated(pstate, name->vtype, &name->value);
+            matches = name->scope >= 2 ? iexpTypeCheckCoerceLocal(pstate, name->vtype, &name->value)
+                : iexpTypeCheckCoerceStated(pstate, name->vtype, &name->value);
         // A temporary the initializer extends becomes a hidden local of the block
         if (matches && pstate->extend && pstate->extend->var == name && !(name->flags & FlagStatic))
             varDclExtend(pstate->extend, &name->value);

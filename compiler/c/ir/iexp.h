@@ -92,6 +92,12 @@ int iexpTypeCheckCoerce(TypeCheckState *pstate, INode *to, INode **from);
 // target): a generic call whose value is wanted as it may take its brands
 int iexpTypeCheckCoerceStated(TypeCheckState *pstate, INode *to, INode **from);
 
+// iexpTypeCheckCoerceStated for a local's initializer, where a '&mut' read out of
+// a place reached through a '&' is copied, as 'let q = *r' copies it (row 1037),
+// not refused: only the final coercion to the declared type is so, not what the
+// initializer's own calls do. An argument, a self and a return still refuse it.
+int iexpTypeCheckCoerceLocal(TypeCheckState *pstate, INode *to, INode **from);
+
 // iexpTypeCheckCoerce for a node already type checked
 int iexpCheckedCoerce(INode *to, INode **from);
 int iexpCheckedCoerceIn(TypeCheckState *pstate, INode *to, INode **from);
