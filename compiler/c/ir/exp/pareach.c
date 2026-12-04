@@ -1783,10 +1783,13 @@ static int parCheckOuterAlias(INode *node, void *ctxp) {
 
 // ---- A Gc in an actor or in a parallel each: refused ---------------------------
 //
-// The collector package's keeps its heap in process globals, without locks, and
-// a 'Gc' held in an actor's state is on no stack between messages, so a traced
-// reference made, held or copied by an actor, or by the passes of a parallel
-// each, corrupts it. They are refused. What counts is what itypeHoldsCollected does (a reference into
+// The collector package's keeps its heap and its chain of roots per thread, and an
+// actors worker thread is shared by every actor that runs on it, so a 'Gc' made
+// during one actor's turn is collected and finalized during others' (and one held in an
+// actor's state is on no stack between messages): a traced reference made, held
+// or copied by an actor, or by the passes of a parallel each, is refused. This is
+// the early, compile-time catch; the collector panics at run time when a 'Gc' is
+// made on an actors worker at all (row 993), which reaches what a call hides. What counts is what itypeHoldsCollected does (a reference into
 // a traced region that is not actor-local, or a tuple, array, struct or enum
 // holding one inline; not what a borrow or a raw pointer reaches): a reference
 // into an actor-local region (the actors package's ActorGc) is the actor's
@@ -1804,7 +1807,7 @@ static void gcRefuse(INode *node, INode *type, const char *what, const char *whe
     char typename[256] = "";
     itypeSpellCat(typename, sizeof(typename), type, 0);
     errorMsgNode(node, ErrorGcStopgap,
-        "A traced reference (a Gc, for example) cannot be used inside an actor or a parallel each: this %s a %s, which a collector traces, inside %s. That collector's one chain of roots and its heap are process globals, not safe on the threads an actor or a parallel each runs on. Use Gc only in code that runs on a single thread; in an actor, allocate with 'new self[T](...)' and hold an ActorGc (the actors package's), which the actor collects between its messages.",
+        "A traced reference (a Gc, for example) cannot be used inside an actor or a parallel each: this %s a %s, which a collector traces, inside %s. A Gc belongs to the thread that made it, and an actor or a parallel each runs on workers that every other actor shares, so a Gc made there would be collected and finalized during other actors' turns, on whatever worker. Use Gc only in code that runs on a plain thread; in an actor, allocate with 'new self[T](...)' and hold an ActorGc (the actors package's), which the actor collects between its messages.",
         what, typename, where);
 }
 
