@@ -1243,3 +1243,8 @@ version (`IncFileRecordStamp`) is 3 since `@reshapes` (2 was `@arenaheld`); a fi
 `ErrorIncStale` is a generated include file whose banner carries no record version (`IncFileRecordStamp`), written
 before the record existed: reported where it is imported (`parseModulePosition`), without a position, saying to
 compile the package again. Both: [module](../nodes/module.md), "The held record".
+
+`ErrorWriteCopy` is a writing borrow (`&mut`, `&uni`, or a `&mut self` method call) of the value of an assignment, plain or
+compound: the value is a copy of what the target stored, so a write lands on the copy, or for a type that moves corrupts the
+target's storage (`(b = Box(Uni(2))).refill()`). Read-only borrows of it stay. Reported in `borrowFlowPlace`
+(`ir/exp/borrow.c`), where a borrow's place is an assignment (`flowGivesStored`).

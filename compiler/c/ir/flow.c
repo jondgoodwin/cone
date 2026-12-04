@@ -625,7 +625,7 @@ static void flowMoveSource(INode *node, Nodes **moved, INode *top, MoveParts *pa
 // Does this expression give what a store left in its target: an ordinary
 // assignment, or the block a compound assignment was rewritten as? ':=' gives
 // the value it replaced, which the target no longer holds.
-static int flowGivesStored(INode *node) {
+int flowGivesStored(INode *node) {
     if (node->tag == AssignTag)
         return ((AssignNode *)node)->assignType == NormalAssign;
     return node->tag == BlockTag && (node->flags & FlagOpAssgnBlk);
