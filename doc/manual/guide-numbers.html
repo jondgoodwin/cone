@@ -347,11 +347,41 @@ t.abs()                    // 7
 (0.0 / 0.0).isNaN()        // true
 1.0.atan2(1.0)             // 0.785398...: pi / 4
 </pre>
-	<p>The special cases are the C library's (C99 Annex F), as Rust's are. Each is LLVM's intrinsic for the
-		function, except <span class="pre">hypot</span> and <span class="pre">cbrt</span>, which call the C library, so the
-		optimizer can fold and vectorize them; the last digit of a result may differ between systems,
-		though never <span class="pre">trunc</span>'s or <span class="pre">copysign</span>'s, which are exact.
-		<b>In a GPU kernel</b> the methods compile to GLSL.std.450's instructions, except
+	<p>The special cases are the C library's (C99 Annex F), as Rust's are. Which results are the same on every
+		machine is told just below; the rest are LLVM's intrinsic for the function, or, for
+		<span class="pre">hypot</span> and <span class="pre">cbrt</span>, the C library's, so the optimizer can fold and
+		vectorize them.</p>
+	<h4 id="floatbitsame">Which results are the same on every machine</h4>
+	<p>On a CPU, <span class="pre">sin</span>, <span class="pre">cos</span>, <span class="pre">tan</span>,
+		<span class="pre">atan2</span>, <span class="pre">exp</span>, <span class="pre">ln</span> and
+		<span class="pre">pow</span>, on <span class="pre">f32</span> and <span class="pre">f64</span>, are Cone's own
+		functions, written without the C library, so a program gets the same bits from them on every CPU target,
+		with or without FMA instructions: the CPU never fuses a multiply and an add behind your back. They are
+		ports of musl 1.2.5 (<span class="pre">f64</span>) and CORE-MATH (<span class="pre">f32</span>), with a known
+		error, measured against the exact value over 200,000 inputs in each range of a function's domain:</p>
+	<table border="1" cellpadding="4" cellspacing="0">
+		<tr><td></td><td>largest error, in ulp</td><td>results not the nearest float</td></tr>
+		<tr><td><span class="pre">f32</span>: all seven</td><td>0.5: correctly rounded, the nearest float to the exact value</td><td>none</td></tr>
+		<tr><td><span class="pre">f64 sin</span></td><td>0.78</td><td>about 3%</td></tr>
+		<tr><td><span class="pre">f64 cos</span></td><td>0.77</td><td>about 3%</td></tr>
+		<tr><td><span class="pre">f64 tan</span></td><td>0.87</td><td>about 4%</td></tr>
+		<tr><td><span class="pre">f64 atan2</span></td><td>1.41, musl's own error, accepted as the known error for now</td><td>11% to 18%</td></tr>
+		<tr><td><span class="pre">f64 exp</span></td><td>0.507</td><td>under 1%</td></tr>
+		<tr><td><span class="pre">f64 ln</span></td><td>0.517</td><td>under 1%</td></tr>
+		<tr><td><span class="pre">f64 pow</span></td><td>0.506</td><td>under 1%</td></tr>
+	</table>
+	<p>The special cases (zeros, infinities, NaN, overflow) are C99 Annex F's. Left outside the promise:
+		anything a program asks of the C library by name (<span class="pre">libc.sin</span> and the rest of
+		<span class="pre">libc</span>), which is that platform's; the other methods above, so the last digit of
+		<span class="pre">asin</span>, <span class="pre">exp2</span>, <span class="pre">log2</span>,
+		<span class="pre">hypot</span>, <span class="pre">cbrt</span>, <span class="pre">sinh</span> and the rest may
+		differ between systems (never <span class="pre">trunc</span>'s or <span class="pre">copysign</span>'s, which are exact,
+		nor <span class="pre">fma</span>'s, which is correctly rounded wherever the platform's is);
+		<span class="pre">powi</span>, which on x86-64 Windows calls the C library's <span class="pre">powf</span>;
+		a GPU kernel (below); a WebAssembly program, which keeps LLVM's functions; and a sum of many values that the
+		optimizer reorders. A call with literal operands is computed when the program runs, not folded with
+		the build machine's library, which would give another machine's bits.</p>
+	<p><b>In a GPU kernel</b> the methods compile to GLSL.std.450's instructions, except
 		<span class="pre">copysign</span>, which is bit operations giving the same answer, and
 		<span class="pre">hypot</span>, <span class="pre">cbrt</span> and <span class="pre">powi</span>, which are formulas
 		there: <span class="pre">hypot</span> is the square root of x*x + y*y with no protection from overflow,
