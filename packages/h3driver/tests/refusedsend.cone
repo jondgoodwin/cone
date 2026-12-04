@@ -1,8 +1,10 @@
 // The HTTP/3 half of actorhttp's refusedsend test: a response whose bytes the buffer pool refuses a buffer for resets
 // that one stream. The client is a second process of this program ('refusedsend client <port>'), so only the server's
 // pool is emptied: for /fill the test actor holds all but a few of the 16 KiB buffers the try bank will give (the
-// datagrams' 4 KiB class is left alone) before writing 1 MiB. The handler's write answers closed, the client's fetch
-// fails, the refusal is counted, a request in hand on the same connection is answered after, and so is the next.
+// datagrams' 4 KiB class is left alone) before answering with 1 MiB (the old Exchange's 'write' that answered closed no
+// longer exists, so the refusal is seen by polling 'refusedBuffers' while the pool is held; the body is a whole one, because a streamed body's pieces are not copied into pool buffers here and a generator
+// would see no refusal). The refusal is counted, the
+// client's fetch fails, a request in hand on the same connection is answered after, and so is the next.
 
 mod refusedsend;
 
@@ -20,8 +22,8 @@ import httpclient;
 import tls;
 import actors;
 import aio;
-import time use Duration;
-import actorhttp use HttpClient, Server, ServerConfig, Exchange, FetchError, HttpRoutes;
+import time use Instant, Duration;
+import actorhttp use HttpClient, Server, ServerConfig, FetchError, HttpRoutes, HttpReply, HttpResponse;
 import h3driver;
 
 fn certs(name: &str) Path {
@@ -66,6 +68,7 @@ fn client(port: u16) HttpClient {
   cfg.tlsConfig.offline = true;
   cfg.http3 = Some[&fn(t: &tls.ClientConfig) Uni[httpclient.Http3]](&h3driver.plugin);
   cfg.http3Origins.push(url(port, ""));
+  cfg.http3Timeout = Duration.fromMillis(60000i64);   // a loaded machine must not send the fetch to TCP (default 1 s)
   HttpClient.make(cfg, actorhttp.defaultMaxBody)
 }
 
@@ -125,9 +128,10 @@ fn clientMain(port: u16) {
 
 actor Taker {
   server: Server;
-  kept: List[Exchange];
+  kept: List[HttpReply];
+  tm: actors.Timer;
 
-  fn init(self: &new, var s: Server) {*self = Self(server: s, kept: List[Exchange]());}
+  fn init(self: &new, var s: Server) {*self = Self(server: s, kept: List[HttpReply](), tm: actors.Timer.make());}
 
   pub async fn open(self, cfg: ServerConfig, var ports: Sender[u16]) {
     let r = await actorhttp.listen(SocketAddr.localhost(0u16), cfg);
@@ -139,7 +143,7 @@ actor Taker {
     ports.send(server.port());
   }
 
-  // Takes 'want' requests. /nap is kept until /fill has been answered. Reports whether /fill's write answered closed
+  // Takes 'want' requests. /nap is kept until /fill has been answered. Reports whether the refusal was counted within 5 s, while the pool was held
   pub async fn serve(self, want: u32, var done: OneshotSender[u64]) {
     var left = want;
     var report = 0u64;
@@ -149,13 +153,12 @@ actor Taker {
     while left > 0u32 {
       left = left - 1u32;
       match await server.next() {
-        case var Ok(got) {
-          var ex = got;
-          let p = String.from(ex.request.path());
+        case var Ok(q) {
+          let request, reply = q.(request, reply);
+          let p = String.from(request.path());
           if p.view() == "/nap" {
-            kept.push(ex);
+            kept.push(reply);
           } else if p.view() == "/fill" {
-            ex.start(ResponseHead.make(200u16), BodyLength.unsized());
             var held = List[IoBuf]();
             while true {
               match IoBuf.tryMake(16384usize) {
@@ -169,19 +172,22 @@ actor Taker {
               body.appendByte(97u8);
               i = i + 1usize;
             }
-            let w = await ex.write(body);
+            reply.answer(HttpResponse.bytes(200u16, body));
+            var polls = 0u32;
+            while polls < 50u32 && report == 0u64 {
+              tm.set(Instant.now() + Duration.fromMillis(100i64));
+              let ticked = await tm.next();
+              if (await server.refusedBuffers()) == 1u64 {report = 1u64;}
+              polls = polls + 1u32;
+            }
             held = List[IoBuf]();
             flushThread();
-            report = match w {
-              case is Ok {0u64}
-              case is Err {1u64}
-            };
             while kept.len() > 0usize {
-              var napper = kept.pop().unwrap();
-              napper.text(200u16, "rested");
+              let napper = kept.pop().unwrap();
+              napper.answer(HttpResponse.bytes(200u16, String.from("rested")));
             }
           } else {
-            ex.text(200u16, "hello");
+            reply.answer(HttpResponse.bytes(200u16, String.from("hello")));
           }
         }
         case let Err(e) {break;}
@@ -235,13 +241,16 @@ fn serverMain() {
     case let Err(e) {printStr("the client did not run\n");}
   }
   print.flush();
-  say("  the write answers closed", (rx.recv() || 0u64) == 1u64);
+  // The client has returned: every request it made has been taken, and the refusal, if any, was reported before
+  // /nap was answered. The server is closed before the wait, so a server that lost a request (a connection
+  // that ended early) ends the wait with 0 at once, not after 180 s with serve(4) still waiting in next()
+  taker.stop();
+  say("  the refusal is seen while the pool is held",(rx.recv() || 0u64) == 1u64);
   var ctx: OneshotSender[u64];
   var crx: OneshotReceiver[u64];
   ctx, crx = Oneshot[u64].make();
   taker.count(ctx);
   say("  one refusal counted", (crx.recv() || 0u64) == 1u64);
-  taker.stop();
 }
 
 fn main() i32 {

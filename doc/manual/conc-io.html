@@ -383,7 +383,10 @@ actor Reader {
 	<p>One operation can be ended alone, with no group: <span class="pre">conn.cancelRead()</span> ends the read (or
 		accept) in flight on the socket, answered Cancelled with its buffer given back, and
 		<span class="pre">conn.cancelWrite()</span> the write in flight. They work from any actor or thread, and with nothing
-		in flight they do nothing. They reach an operation that has been started by its <span class="pre">await</span> and
+		in flight they do nothing. They reach an operation that was started by its <span class="pre">await</span> before the
+		cancel was asked, and none started after it (a read begun right after <span class="pre">cancelRead()</span> is
+		not ended by it, however late the I/O thread comes to the cancel; on Windows the I/O thread starts again any
+		operation the kernel aborted with a cancel meant for older ones), and
 		is the socket's own on its side (<a href="#await-io-records">next</a>); the same two are on a
 		<span class="pre">UdpSocket</span> and a <span class="pre">File</span>.</p>
 
@@ -737,41 +740,50 @@ actor Weather {
 		stream and the fetch.</p>
 	<p>The other way round, <span class="pre">actorhttp.listen(addr, config)</span> answers a <span class="pre">Server</span>
 		(a handle that moves and <span class="pre">clone()</span>s; its last handle's going closes it), and
-		<span class="pre">await server.next()</span> answers the next request, whole, as an <span class="pre">Exchange</span>: the
-		<span class="pre">Request</span> (method, target, header fields, body, the client's address) and the way to answer it.
-		A server usually has one actor looping on <span class="pre">next()</span> and giving each Exchange, which moves, to an
-		actor of its own. The actor answers once: <span class="pre">ex.respond(head, body)</span>, or
-		<span class="pre">ex.start(head, length)</span> then <span class="pre">await ex.write(bytes)</span> as often as it likes
-		and <span class="pre">await ex.finish()</span> (a body of unknown length goes chunked), or
-		<span class="pre">ex.startEvents()</span> then <span class="pre">await ex.sendEvent(&amp;event)</span> for a stream of
-		server-sent events. A write is answered when the connection has taken the bytes, so an actor that awaits each is
-		slowed to its peer's speed; a peer that has left answers the write <span class="pre">Closed</span>.
-		After <span class="pre">start</span>, <span class="pre">ex.bodySink()</span> instead of <span class="pre">write</span> and
-		<span class="pre">finish</span> gives a <span class="pre">ChunkSink</span>: a pipeline that ends in it
-		(<span class="pre">stages.GenSource</span> walking <span class="pre">stageio.fileSource</span>, a gzip stage, the sink) is the response's body, a chunk at a time, so a large
-		or generated body never sits whole in memory. The service thread copies each chunk into buffers of its own and gives the
-		chunk back to its source once the connection has accepted the copy, so a slow client holds the pipeline back. The sink's
-		end is the finish; a sized body that the pipeline overruns or ends short of resets the exchange and stops the source
-		<span class="pre">Failed</span>; dropping the Exchange leaves the body to the sink; if the sink too is dropped without a source ever attached to it,
-		the response ends as without a sink (an unsized body finished, a sized one reset), so a handler that forgets to wire
-		its sink does not pin the connection.
-		A server made with <span class="pre">ServerConfig.streamBodies()</span> delivers every request at its head, with
-		<span class="pre">request.body</span> empty, and the actor takes the body once with <span class="pre">ex.body()</span>:
-		<span class="pre">await body.read()</span> gives the pieces as they arrive, <span class="pre">body.to(sink)</span> sends them to a
-		<span class="pre">ChunkSink</span>, <span class="pre">await body.readAll(limit)</span> gathers them up to a limit (past it the server
-		answers 413 itself and discards the rest). <span class="pre">read</span> and <span class="pre">readAll</span> copy the bytes into
-			Strings (use <span class="pre">to(sink)</span> for a big body), and their error is a <span class="pre">BodyError</span>
-			(<span class="pre">TooLarge</span>, <span class="pre">Cancelled</span> or <span class="pre">Failed</span>), not the client's
-			<span class="pre">FetchError</span>. The connection's receive buffers are lent to the reader or the sink and their
-		credit returns as they are given back, so a slow reader holds the sender back and the server never holds more than the
-		credit window; <span class="pre">maxBody</span> means nothing to such a server. The first of <span class="pre">read</span>,
-		<span class="pre">to</span> and <span class="pre">readAll</span> answers an <span class="pre">Expect: 100-continue</span>
-		(an actor that answers 413 without reading sends no 100). A body whose actor answers without reading it, or drops it, is
-		not delivered. A sink that stops its source ends the request on the wire (HTTP/1.1 closes, HTTP/2 resets the stream).
-		<span class="pre">ServerConfig.secure(tlsConfig)</span> makes the connections TLS; its other fields bound the request
-		body a server takes (past it, 413) and the requests that may wait for an actor (past it, 503). An Exchange dropped
-		without an answer is answered 500. The package's header lists each choice; <span class="pre">tests/server.cone</span>,
-		<span class="pre">events.cone</span> and <span class="pre">tlsserver.cone</span> are these, run.</p>
+		<span class="pre">await server.next()</span> answers the next request of the server's queue route (a
+		<span class="pre">listen</span> with no routes has only that route) as an <span class="pre">HttpQueuedRequest</span>: its
+		<span class="pre">request</span> (an <span class="pre">HttpRequest</span>: method, target, header fields, the client's address, and
+		<span class="pre">request.body</span>) and its <span class="pre">reply</span> (an <span class="pre">HttpReply</span>).
+		A server usually has one actor looping on <span class="pre">next()</span> and giving each request and reply, which move, to an
+		actor of its own. The actor answers once, with <span class="pre">reply.answer(response)</span>. A response is an
+		<span class="pre">HttpResponse</span>: <span class="pre">HttpResponse.empty(status)</span>,
+		<span class="pre">HttpResponse.bytes(status, text)</span> or <span class="pre">HttpResponse.of(head, text)</span> for a whole body, or
+		<span class="pre">HttpResponse.stream(head, pieces)</span> for a body that is a generator the connection walks (chunked when
+		its length is unknown), or <span class="pre">HttpResponse.sized(head, length, pieces)</span> when the length is known. The
+		generator is a <span class="pre">stages.PieceGen</span> yielding <span class="pre">Result[IoBuf, AnyError]</span>, which is what a
+		program's own generator (wrapped in <span class="pre">Uni</span>), every stage of <span class="pre">stages</span> (a
+		<span class="pre">stages.GenSource</span> walking <span class="pre">stageio.fileSource</span>, a gzip stage) and
+		<span class="pre">request.body.pieces()</span> are, so a large or generated body never sits whole in memory. The connection
+		takes a piece, and steps the generator again only when the protocol has taken it, so a slow client holds the producer back; a
+		client that has left drops the generator. A reply let go without an answer is answered 500.
+		A server may instead route requests to handlers: <span class="pre">HttpRoutes.make().respond(host, prefix, factory)</span> (and <span class="pre">.queue(host, prefix)</span> for the queue route) makes,
+		per request, an actor of the program's own conforming to <span class="pre">HttpHandler</span>, whose
+		<span class="pre">async fn handle(self, req: HttpRequest) HttpResponse</span> returns the response; one return value is one
+		final response, so the head is always before the body. <span class="pre">tests/server.cone</span> and
+		<span class="pre">answerfirst.cone</span> show both forms.</p>
+	<p>The request body is read through <span class="pre">request.body</span>, once: <span class="pre">await request.body.all(limit)</span>
+		gathers it (past the limit the server answers 413 itself and discards the rest), or
+		<span class="pre">request.body.pieces()</span> is a generator of its pieces, which a program walks, or hands to a stage or
+		a response (<span class="pre">HttpResponse.stream(head, request.body.pieces())</span> is an echo). A handler route is given its
+		request at the head, so it reads this way. The queue route's body is gathered whole, up to <span class="pre">maxBody</span>,
+		unless the server is made with <span class="pre">ServerConfig.streamBodies()</span>: then its request too comes at its head,
+		the body is read as it arrives, and <span class="pre">maxBody</span> means nothing to it. A read's error is a
+		<span class="pre">BodyError</span> (<span class="pre">TooLarge</span>, <span class="pre">Cancelled</span>,
+		<span class="pre">Failed</span> or <span class="pre">Taken</span>), not the client's <span class="pre">FetchError</span>.
+		The connection's receive buffers are handed to the reader as they are and their credit returns as they are given back, so
+		a slow reader holds the sender back and the server never holds more than the credit window. The first read answers an
+		<span class="pre">Expect: 100-continue</span> (a handler that answers 413 without reading sends no 100). A body the
+		handler answers without reading, or drops, is not delivered; a walk dropped before the body ends ends the request on the
+		wire (HTTP/1.1 closes, HTTP/2 resets the stream).</p>
+	<p>A streamed response's pieces are written as the program supplies them: they do not pass through the buffer pool, whose
+		limit applies to a whole-body answer (<span class="pre">HttpResponse.bytes</span>), so a large body belongs in a generator. To read
+		the request body while answering (an echo, a transform of an upload), do it inside the response's body generator:
+		the request's exchange lasts until the streamed response's last piece has gone, but ends the moment a whole response is
+		returned, so a body not read by then is discarded.</p>
+	<p><span class="pre">ServerConfig.secure(tlsConfig)</span> makes the connections TLS; its other fields bound the request
+		body a server takes (past it, 413) and the requests that may wait for an actor (past it, 503). The package's header lists
+		each choice; <span class="pre">tests/server.cone</span>, <span class="pre">events.cone</span> and
+		<span class="pre">tlsserver.cone</span> are these, run.</p>
 	<p>A cancel and a completion that race, and a fetch dropped with its client, are settled as an
 		<span class="pre">aio</span> operation's are: exactly one answer. At the program's end, a behaviour still paused on a
 		fetch is abandoned, as one paused on a socket is (<a href="conc-ioloop.html#io-thread">The I/O thread, and the

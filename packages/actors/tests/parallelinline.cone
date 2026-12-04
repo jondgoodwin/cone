@@ -169,19 +169,29 @@ fn main() i32 {
 
   // A trivial loop of 8 items: inline. A loop that pushed a task would be seen:
   // a piece a worker ran sets its bit, and a task a thief took counts as a
-  // steal. 200 loops, none of either, and one body call an item.
+  // steal. 200 loops, one body call an item, and (almost) none on a worker. The
+  // guard is a 2 us wall-clock one, so a caller stalled for 2 us inside the 8
+  // items (about 4% of runs on a 2-vCPU Linux box, row 1182) splits that loop and
+  // a worker runs the rest. A guard that never holds splits all 200 loops, so up
+  // to 5 split loops are tolerated; a failure prints the count of split loops.
   let before = actors.stats().steals;
   var pieces = 0u64;
-  var onWorkers = 0u64;
+  var splitLoops = 0u64;
   var rep = 0usize;
   while rep < 200usize {
     let t = runOf(8usize, 1000usize, "8 trivial items, each once");
     pieces = pieces + t.pieces.load();
-    onWorkers = onWorkers | t.ran.load();
+    if t.ran.load() != 0u64 {
+      splitLoops = splitLoops + 1u64;
+    }
     rep = rep + 1usize;
   }
+  var tooManySplit = 0u64;
+  if splitLoops > 5u64 {
+    tooManySplit = splitLoops;
+  }
   expectUInt(pieces, 1600u64, "8 trivial items: one body call each, on the caller");
-  expectUInt(onWorkers, 0u64, "8 trivial items: none ran on a worker");
+  expectUInt(tooManySplit, 0u64, "8 trivial items: at most 5 of 200 loops ran on a worker");
   expectUInt(actors.stats().steals - before, 0u64, "8 trivial items: no task was stolen");
 
   // Costly items split: the guard's decision is that the loop made more than one

@@ -949,7 +949,15 @@ pub struct Loop {
       self.linkSide(p, onLoop);
       return;
     }
-    #if #os != .windows { if k != diag.kindReadAt && k != diag.kindWriteAt {return;} }
+    #if #os != .windows {
+      if k != diag.kindReadAt && k != diag.kindWriteAt {return;}
+      // A file opened worker-side (FILES ON LINUX) has no entry here: its jobs wait on the Loop's own list, which
+      // cancelHandle reaches by handle (cancelUnboundFiles)
+      if self.handleIndex(r.handle) == noEntry {
+        self.linkSide(p, onLoop);
+        return;
+      }
+    }
     self.linkSide(p, if writes(k) {onWrites} else {onReads});
   }
 
@@ -1571,6 +1579,11 @@ pub struct Loop {
     } else if code == errorMsgSize && r.kind == diag.kindRecvMany {
       r.batchCutAtOnce();
       self.decide(p, diag.outcomeDone, 1usize, 0u32);
+    } else if self.closedUnder(p, code) {
+      // (Linux, FILES ON LINUX) A worker-side file closed by its owner's thread before this start ran, the close
+      // being the caller's own and not queued behind the read: the read ends Cancelled, as a close ends one in flight
+      stats.atSubmit = stats.atSubmit + 1u64;
+      self.decide(p, diag.outcomeCancelled, 0usize, 0u32);
     } else if code != 0u32 {
       stats.atSubmit = stats.atSubmit + 1u64;
       self.decide(p, diag.outcomeFailed, 0usize, code);
@@ -1582,6 +1595,16 @@ pub struct Loop {
       if dl < forever() {
         r.timer = wheel.insert(dl, self.tokenOf(p));
       }
+    }
+  }
+
+  // Linux: a file read or write whose start found its worker-side handle gone from the shared table (code is
+  // noSuchHandle, the Loop holds no entry for it): the file was closed under it. Never true on Windows
+  fn closedUnder(self: &, p: *OpCore, code: u32) bool {
+    #if #os == .windows {false} #else {
+      let r = p as &mut OpCore;
+      code == noSuchHandle() && (r.kind == diag.kindReadAt || r.kind == diag.kindWriteAt)
+        && !r.handle.isNone() && self.handleIndex(r.handle) == noEntry
     }
   }
 
@@ -2032,9 +2055,26 @@ pub struct Loop {
   // again); 0 for a handle that names nothing. On a socket no Loop holds
   // (shared.cone, WHOSE A HANDLE IS), what is asked is what waits in its entry
   pub fn cancelHandle(self: &mut, h: Handle, write: bool) usize {
+    self.cancelHandleAt(h, write, 0u32, false)
+  }
+
+  // 'cancelHandle' for a cancel that was asked EARLIER by another thread, which counted it on the entry
+  // (sh.askCancelEpoch, under the entry's lock) and got 'epoch': on a socket no Loop holds, it reaches the
+  // operations that started before it was asked (sh.noteStart) and no later one (THE CANCEL EPOCH in
+  // shared.cone). The Loop's own operations are ended as cancelHandle ends them: they are started by this
+  // thread, in the order the asks and the starts were queued, so what is in flight here was started before
+  pub fn cancelHandleUpTo(self: &mut, h: Handle, write: bool, epoch: u32) usize {
+    self.cancelHandleAt(h, write, epoch, true)
+  }
+
+  fn cancelHandleAt(self: &mut, h: Handle, write: bool, epoch: u32, asked: bool) usize {
     let i = self.handleIndex(h);
-    if i == noEntry {return self.cancelWaiting(h, write);}
-    if self.isWorker(h) {return self.cancelWaiting(h, write);}
+    if i == noEntry {
+      var n = self.cancelWaiting(h, write, epoch, asked);
+      #if #os != .windows { n = n + self.cancelUnboundFiles(h, write); }
+      return n;
+    }
+    if self.isWorker(h) {return self.cancelWaiting(h, write, epoch, asked);}
     let e = handles.borrowAt(i).unwrap();
     var p = if write {e.writes} else {e.reads};
     var n = 0usize;
@@ -2053,14 +2093,33 @@ pub struct Loop {
     n
   }
 
+  // Linux, FILES ON LINUX: the reads (or writes) in flight on file h, which was opened worker-side and has no
+  // entry here, are on the Loop's unbound list: each is asked to end, as the Loop's own files' are
+  fn cancelUnboundFiles(self: &mut, h: Handle, write: bool) usize {
+    var p = unbound;
+    var n = 0usize;
+    let want = if write {diag.kindWriteAt} else {diag.kindReadAt};
+    while p as usize != 0usize {
+      let next = (*p).hnext;
+      if (*p).kind == want && (*p).handle.index == h.index && (*p).handle.gen == h.gen
+          && (*p).state == stFlight && (*p).asked == askedNone {
+        stats.cancelsAsked = stats.cancelsAsked + 1u64;
+        self.askCancel(p, askedCancel);
+        n = n + 1usize;
+      }
+      p = next;
+    }
+    n
+  }
+
   // The receives (or sends) waiting on h's worker-side socket (shared.cone, UDP ON THE WORKER PORT)
   // asked to end, as cancelHandle asks the Loop's own. Linux: answered Cancelled here, as an
   // unpublish answers them; Windows: the kernel is asked, and the abort's completion answers each
   // at the worker port, except a child's wait whose packet is taken back, which is answered here as on
   // Linux (the chain askWaiting returns holds exactly the records to answer, on both systems)
-  fn cancelWaiting(self: &mut, h: Handle, write: bool) usize {
+  fn cancelWaiting(self: &mut, h: Handle, write: bool, epoch: u32, asked: bool) usize {
     var n = 0usize;
-    var p = askWaiting(&shared, h, write, &mut n);
+    var p = askWaiting(&shared, h, write, &mut n, epoch, asked);
     while p as usize != 0usize {
       let next = (*p).hnext;
       (*p).hnext = null;
@@ -2087,11 +2146,15 @@ pub struct Loop {
     #if #os == .windows {
       if r.kind == diag.kindWaitChild {
         // The wait's packet is taken back, a signalled one off the port too:
-        // when that succeeds nothing will come for this record, and it is
-        // answered here. When it does not (the packet is already out of the
-        // port, or in this batch), the completion is on its way and answers
+        // status 0 means it cancelled a waiting packet or removed a queued one,
+        // so nothing will come for this record, and it is answered here.
+        // STATUS_CANCELLED (0xC0000120) means the completion is already off
+        // the port (taken in this batch, not yet processed: a remote cancel
+        // earlier in the batch gets here first), so it is NOT "nothing will
+        // come": the completion is on its way and answers, as does any other
+        // failure
         let st = NtCancelWaitCompletionPacket(r.raw, 1u8);
-        if st == 0i32 || (st as u32) == 0xC0000120u32 {
+        if st == 0i32 {
           kernelHeld = kernelHeld - 1u32;
           self.unlinkSide(p);
           CloseHandle(r.raw);
