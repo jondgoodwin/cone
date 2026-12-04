@@ -1,0 +1,91 @@
+// What stays accepted beside collection_flow_reshape_arg_field: a view used up before a call
+// changes the list a field holds, a call that writes only a number field of what it is handed, an
+// element set in place, a call that grows a list it owns itself, and one that lends only a number
+// field to a helper.
+
+mod collection_reshape_arg_field_success;
+
+import collections use *;
+import stdio use *;
+
+struct Shelf {
+  pub items: List[i32];
+  pub at: i32;
+  pub fn first(self: &) &i32 { return &self.items[0usize]; }
+}
+
+struct Crate { pub shelf: Shelf; }
+
+fn grow(s: &mut Shelf) { s.items.push(10i32); }
+fn bump(n: &mut i32) { *n = *n + 1i32; }
+fn stepCrate(c: &mut Crate) {
+  bump(&mut c.shelf.at);
+  bump(&mut c.shelf.at);
+}
+fn setFirst(s: &mut Shelf) { s.items[0usize] = 9i32; }
+fn growCrate(c: &mut Crate) { c.shelf.items.push(10i32); }
+
+fn ownShelf(s: &mut Shelf) i32 {
+  var mine = Shelf(List[i32](), 0i32);
+  mine.items.push(5i32);
+  return *s.first() + *mine.first();
+}
+
+fn growOwn() i32 {
+  var mine = Shelf(List[i32](), 0i32);
+  mine.items.push(5i32);
+  grow(&mut mine);
+  return *mine.first();
+}
+
+fn usedFirst(a: &mut Shelf) i32 {
+  let v = a.first();
+  let n = *v;
+  grow(a);
+  return n;
+}
+
+fn takenAfter(a: &mut Shelf) i32 {
+  grow(a);
+  let v = a.first();
+  return *v;
+}
+
+fn numberOnly(c: &mut Crate) i32 {
+  let v = c.shelf.first();
+  stepCrate(c);
+  return *v + c.shelf.at;
+}
+
+fn setInPlace(a: &mut Shelf) i32 {
+  let v = a.first();
+  setFirst(a);
+  return *v;
+}
+
+fn viaCrateUsedFirst(c: &mut Crate) i32 {
+  let n = *c.shelf.first();
+  growCrate(c);
+  return n;
+}
+
+fn show(label: &str, n: i64) {
+  printStr(label);
+  printStr(" = ");
+  printInt(n);
+  printStr("\n");
+}
+
+fn main() {
+  var s = Shelf(List[i32](), 0i32);
+  s.items.push(7i32);
+  show("used-first", i64.from(usedFirst(&mut s)));
+  show("taken-after", i64.from(takenAfter(&mut s)));
+  show("set-in-place", i64.from(setInPlace(&mut s)));
+  show("own-shelf", i64.from(ownShelf(&mut s)));
+  show("grow-own", i64.from(growOwn()));
+  var c = Crate(Shelf(List[i32](), 0i32));
+  c.shelf.items.push(3i32);
+  show("number-only", i64.from(numberOnly(&mut c)));
+  show("crate-used-first", i64.from(viaCrateUsedFirst(&mut c)));
+}

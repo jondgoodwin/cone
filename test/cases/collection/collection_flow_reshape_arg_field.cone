@@ -1,0 +1,82 @@
+// A call handed a reference to a type that already changes shape (its 'first' lends a view into
+// its list) reshapes it when its body, or what it calls, grows or frees a collection held in a
+// field of what it is handed: a function, a static method or another type's method that does so
+// through the reference, a generic one, a closure handed it or capturing it, a function that
+// reaches the type through another struct's field, and one that lends the field to a helper.
+// Each of these was accepted, and the push then moved the list's storage under the view
+// (collection_reshape_arg_field_success holds what stays accepted).
+
+mod collection_flow_reshape_arg_field;
+
+import collections use *;
+
+struct Shelf {
+  pub items: List[i32];
+  pub at: i32;
+  pub fn first(self: &) &i32 { return &self.items[0usize]; }
+  pub fn grow(s: &mut Shelf) { s.items.push(1i32); }
+}
+
+struct Grower {
+  pub n: i32;
+  pub fn grow(self: &, s: &mut Shelf) { s.items.push(self.n); }
+}
+
+struct Crate { pub shelf: Shelf; }
+
+fn grow(s: &mut Shelf) { s.items.push(1i32); }
+fn growAny[T](s: &mut Shelf, t: T) { s.items.push(1i32); }
+fn push(l: &mut List[i32]) { l.push(1i32); }
+fn growVia(s: &mut Shelf) { push(&mut s.items); }
+fn growCrate(c: &mut Crate) { c.shelf.items.push(1i32); }
+
+fn byFunction(a: &mut Shelf) i32 {
+  let v = a.first();
+  grow(a);                              //~ ErrorShapeReshape
+  *v
+}
+
+fn byStatic(a: &mut Shelf) i32 {
+  let v = a.first();
+  Shelf.grow(a);                        //~ ErrorShapeReshape
+  *v
+}
+
+fn byOtherType(a: &mut Shelf) i32 {
+  let v = a.first();
+  let g = Grower(1i32);
+  g.grow(a);                            //~ ErrorShapeReshape
+  *v
+}
+
+fn byGeneric(a: &mut Shelf) i32 {
+  let v = a.first();
+  growAny(a, 1i32);                     //~ ErrorShapeReshape
+  *v
+}
+
+fn byClosureArg(a: &mut Shelf) i32 {
+  let v = a.first();
+  let h = fn(s: &mut Shelf) { s.items.push(1i32); };
+  h(a);                                 //~ ErrorShapeReshape
+  *v
+}
+
+fn byClosureCapture(a: &mut Shelf) i32 {
+  let v = a.first();
+  var h = fn() [c = a] { c.items.push(1i32); };
+  h();                                  //~ ErrorShapeReshape
+  *v
+}
+
+fn byHelper(a: &mut Shelf) i32 {
+  let v = a.first();
+  growVia(a);                           //~ ErrorShapeReshape
+  *v
+}
+
+fn byStruct(c: &mut Crate) i32 {
+  let v = c.shelf.first();
+  growCrate(c);                         //~ ErrorShapeReshape
+  *v
+}
