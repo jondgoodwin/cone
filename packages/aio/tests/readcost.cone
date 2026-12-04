@@ -1,0 +1,52 @@
+// Lane 1646 measurement (the per-op cost of a small file read through aio, to set beside iocore's dupcost): the
+// timing prints, so the blessed output is only the last line.
+mod readcost;
+
+import stdio use *;
+import fs;
+import path use Path;
+import sync use Channel, Sender, Receiver;
+import iobuf use IoBuf;
+import iocore use IoError, Access;
+import actors;
+import aio use File;
+import time use Instant;
+
+const reads = 20000u64;
+
+actor Timer {
+  done: Sender[u64];
+
+  pub async fn run(self) {
+    let name = Path.from("aioreadcost.tmp");
+    var res = await aio.openFile(&name, Access.Create);
+    var f = File.none();
+    match &mut res {
+      case var &mut Ok(ok) {f <-> *ok;}
+      else {}
+    }
+    _ = await f.writeAt(0u64, IoBuf(4096usize));
+    var i = 0u64;
+    let t = Instant.now();
+    while i < reads {
+      _ = await f.readAt(0u64, IoBuf(64usize));
+      i = i + 1u64;
+    }
+    done.send(u64.from(t.elapsed().nanos()) / reads);
+  }
+}
+
+fn main() {
+  initAll();
+  var dtx: Sender[u64];
+  var drx: Receiver[u64];
+  dtx, drx = Channel[u64].make();
+  let m = Timer(dtx.clone());
+  m.run();
+  printStr("aio small read ns/op: ");
+  printUInt(drx.recv() || 0u64);
+  printStr("\n");
+  finalAll();
+  _ = fs.removeFile(&Path.from("aioreadcost.tmp"));
+  printStr("end\n");
+}

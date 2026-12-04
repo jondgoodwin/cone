@@ -1,0 +1,63 @@
+// Cost of Shared.fileDup against a plain dup of the same descriptor, and against a small pread (lane 1646
+// measurement, Linux only; the timings print, so the blessed output is only the last line).
+mod dupcost;
+
+import stdio use *;
+import libc;
+import iobuf use *;
+import iocore use *;
+import time use Instant;
+import collections use List;
+
+extern {
+  fn @c open(path: *u8, flags: i32, mode: u32) i32;
+  fn @c close(fd: i32) i32;
+  fn @c fcntl(fd: i32, cmd: i32, arg: i32) i32;
+  fn @c pread(fd: i32, buf: *u8, n: usize, at: i64) isize;
+}
+
+const n = 200000u64;
+
+fn report(what: &str, t: Instant) {
+  printStr(what);
+  printStr(" ns/op: ");
+  printUInt(u64.from(t.elapsed().nanos()) / n);
+  printStr("\n");
+}
+
+fn main() i32 {
+  initAll();
+  #if #os == .linux {
+    var lp = Loop.mustMake();
+    let sh = lp.share();
+    let text = "/etc/hostname";
+    let cp = libc.malloc(text.len + 1usize);
+    libc.memcpy(cp, text as *u8, text.len);
+    *(cp + text.len) = 0u8;
+    let fd = open(cp, 0i32 | 524288i32, 0u32);
+    libc.free(cp);
+    let h = sh.register(usize.from(fd), hFile, 0u16, false, true);
+    sh.lock(h);
+    sh.unlock(h);
+    var buf = Array[u8, 64]() <- fill 0u8;
+    var k = 0u64;
+    var t = Instant.now();
+    while k < n {close(fcntl(fd, 1030i32, 0i32)); k = k + 1u64;}
+    report("plain dup+close", t);
+    k = 0u64;
+    t = Instant.now();
+    while k < n {let c, d = sh.fileDup(h); close(d); k = k + 1u64;}
+    report("fileDup+close", t);
+    k = 0u64;
+    t = Instant.now();
+    while k < n {pread(fd, &mut buf[0], 64usize, 0i64); k = k + 1u64;}
+    report("pread 64", t);
+    k = 0u64;
+    t = Instant.now();
+    while k < n {let c, d = sh.fileDup(h); pread(d, &mut buf[0], 64usize, 0i64); close(d); k = k + 1u64;}
+    report("fileDup+pread+close", t);
+  }
+  finalAll();
+  printStr("end\n");
+  0i32
+}
