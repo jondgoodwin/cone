@@ -4215,6 +4215,10 @@ static void pwShapeCall(FnCallNode *call, FnDclNode *meth, Place *recvpl, PathSe
             notes.calleronly = 1;
             noted = 1;
         }
+        if (loanThroughSharedOwner(loan)) {
+            notes.sharedpath = 1;
+            noted = 1;
+        }
         uint32_t c = 0;
         // The answer is the same for the loans of one type, unless the loan's own locals
         // (or what is noted of it) change what it is
@@ -4282,7 +4286,7 @@ static void pwShapeCall(FnCallNode *call, FnDclNode *meth, Place *recvpl, PathSe
         int pendonly = 0;
         if (!answer && viavar) {
             CallNotes held = notes;
-            int rest = held.calleronly;
+            int rest = held.calleronly | held.sharedpath;
             for (uint32_t j = 0; j < CallNoteArgs; ++j) {
                 held.arg[j] &= (uint8_t)~ArgHeldOwn;
                 rest |= held.arg[j];

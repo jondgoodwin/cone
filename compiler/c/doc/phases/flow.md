@@ -2250,7 +2250,21 @@ view is left dangling.
   through it, so a call that runs one is asked of a borrow reached through a shared owner (row
   1066: `Engine.say` calling `self.twin()` while a view of an `Rc[mut, Voice]`'s list is live;
   tests `collection_flow_closure_holds_owner`, `collection_closure_holds_owner_success`). A
-  trait's own `&<Trait` stays unasked (`Error.report` must keep compiling). The same for a
+  trait's own `&<Trait` stays unasked (`Error.report` must keep compiling).
+  **A closure called directly** (row 1205: `tw()` for a local `Uni[imm, Twin]` or `&<Twin`, whose
+  `self` is read-only) has the closure as the call's receiver, and `reshapeCallBody`'s argument loop
+  replaced the receiver by its virtual reference only for a `MayWrite` `self`, so the view was never
+  asked. It is now also replaced where the closure is unmarked and the loan's own path passes through
+  a shared `mut` owner (`CallNotes.sharedpath`, set in `pwShapeCall` from `loanThroughSharedOwner`:
+  the loan's place has a `shwrite` step in an owner others hold, or is through a `uni` reference
+  others reach). The walk then finds the closure as the rule above does. A view whose path passes
+  through no shared owner (the manual's `visit(xs: &List, f: &<fn(x: &T))` iterating a plain list, a
+  view of a local) is not asked, since a closure can hold a handle to a shared owner but cannot
+  reach a plain local's list. A view the function was lent by a parameter has no path to read here
+  (its caller checks the call that lent it), so it stays unasked as before. Tests
+  `collection_flow_closure_called_direct` (owned and borrowed closure), `collection_flow_closure_held_imm`
+  (bit 8 of `rcWalk`'s closure branch: under an `&imm` view only what is past a shared owner counts,
+  `rcFound`, and the closure is that), `collection_closure_called_direct_success`. The same for a
   reference narrowed into an enum's variant (a trait pattern's binding), whose call may store
   over the enum.
 - **A call through a virtual reference marked `+ ShapeKeeping`** reshapes nothing

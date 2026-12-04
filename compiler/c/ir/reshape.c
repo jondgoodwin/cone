@@ -1025,6 +1025,14 @@ static int reshapeCallBody(FnCallNode *call, FnDclNode *meth, int recvunique, IN
         if (k == 0 && (call->flags & FlagVDisp) && at->tag == VirtRefTag && wt->tag == RefTag
                 && (permGetFlags(((RefNode *)wt)->perm) & MayWrite))
             wt = at;
+        // A closure called directly, whatever its 'self' (the call's receiver, read-only too): it may
+        // hold an 'Rc[mut]' and write through it, so it reaches a borrow whose own path passes through a
+        // shared 'mut' owner (row 1205; rule (a) of rcWalk, for a closure value called here and not
+        // reached through a callee's parameter). Not asked of a borrow reached by no shared owner
+        // ('visit(xs: &List, f: &<fn(x: &T))' iterating a plain list), nor one marked '+ ShapeKeeping'
+        else if (k == 0 && (call->flags & FlagVDisp) && at->tag == VirtRefTag && notes && notes->sharedpath
+                && !(((RefNode *)at)->marks & RefMarkShapeKeeping) && rcIsClosureTrait(((RefNode *)at)->vtexp))
+            wt = at;
         // A borrow of a field of the container itself, lent for the callee to write through its
         // parameter ('put(&mut r.items, ..)' while a borrow into 'r' is held): the callee reaches the
         // container's own storage through a collection it holds, which no type of the parameter says,
