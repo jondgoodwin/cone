@@ -2451,7 +2451,9 @@ view is left dangling.
   caller borrowed *elsewhere*, not the value's own state, so for a trait with such a method
   `skAsk` asks the receiver's own state as shared (`skOwnShared`): a type whose method reshapes its
   own storage is refused where it becomes the marked reference (1500). An owner lent as the receiver
-  keeps its own owner-lent walk. Tests: `collection_flow_virtual_return_tie`, `_ok`.
+  keeps its own owner-lent walk. For a type of another package the include file narrows this per method
+  (row 1097: `@ownkept` on the type, `@ownreshapes` on the reshaping methods; `nodes/module.md`): only a
+  trait-bound method marked so refuses. Tests: `collection_flow_virtual_return_tie`, `_ok`.
   **Only a store over a place that changes shape counts (row 340, lane 467).** Under `skOwnShared`
   a field of the asked type written (`siTypeWriteHits`, the header branch) is a reshape only if the
   place's type is, or holds by value or through an owning reference, a shape-changing type

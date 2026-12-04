@@ -1571,6 +1571,18 @@ record the generator writes, pinned), `collection_flow_reshape_global_xpkg` (ref
 directly, transitively, across libraries, generically and through `make`),
 `collection_reshape_global_xpkg_mutant` (the record dropped, accepted).
 
+**Own-storage records (row 1097; no version bump).** A type recorded both `ShapeChanging` and `ShapeKeeping` is
+`ShapeChanging` over the union of *all* its methods, so an importer could not tell that a trait it is used through
+(`Error`, which lends `source` from self) never reaches the method that reshapes. The generator now writes, after
+`struct`/`enum`, `@ownkept` when the type's own-mode death walk is clean (`shapeOwnKept`), and `@ownreshapes` after
+`fn` on each self-method of that type that reshapes storage it owns (`shapeOwnReshapes`; non-generic, no `where`,
+not inline). `skAsk`'s recorded branch, when the type is `@ownkept`, walks only the methods the trait dispatches
+to: a bodiless one marked `@ownreshapes` refuses (1500, "whose include file records that its `X` reshapes storage
+it owns"), a visible one is judged by its body. Without `@ownkept` (an older or hand-written file) the old refusal
+stands, so no stale file opens a hole and the stamp stays 3. Tests: `meta_shapekeeping_own_include` (accepted),
+`meta_shapekeeping_own_include_reject` (a trait-bound reshaping method), `meta_shapekeeping_lends_include_reject`
+(its golden has no `@ownkept`: the old refusal).
+
 `module_build_link`, `module_init_link`, `module_generic_link`,
 `module_include_roundtrip`, `module_include_nested` and
 `module_include_private_reach` compile programs against the include files their
