@@ -2077,6 +2077,17 @@ a struct, means **both** hold of its methods (`siInferStruct`):
   result is, so a type whose only lending is `fn put(self &, out &mut Option[&i32])` changes
   shape as one that returns the view does.
 
+A body that reaches the type only through a field also changes it (row 1035). A call in a
+type's own code whose argument is `&mut <place>`, the place being a field of a value of the
+type (at any depth: `s.items`, `b.shelf.items`) whose type holds storage (`siTypeHoldsStorage`),
+lent to a callee parameter that is writable (`siParmWritable`), counts as reshaping the type
+when `siAsk(callee, k, SiModeField)` says the callee reshapes what it is handed (not visible
+is yes, pending is pending). `siFieldLentWritable` and `siIsFieldOfCont` do this, called from
+`siCallType` before the opaque/global block: the type walk saw no argument reaching the type in
+`push(&mut s.items)`, so `s.items.push` while a view into `s` is held was accepted. A function's
+own local of the type is skipped (`reshapeUniqueLocalOf`); in the out mode only where
+`siRooted` or `siFromGlobal`.
+
 The methods are not the only code that lends from a type or changes it: a
 **free function of the type's own module** that takes it by reference counts
 too (`siEachFree`, `siFreeFn`). It is a lender when its result carries a
