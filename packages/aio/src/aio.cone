@@ -1044,7 +1044,11 @@ fn startRec(ctx: *u8, rp: actors.Reply) {
 // to the shared table (lp.release), and its readAt and writeAt go the way a socket's do (fileHere, waitHere): the
 // file's completions do not skip the port on success, so each is answered when its completion is taken. A file
 // opened before the port was switched on stays the Loop's, and a program that never binds or listens keeps all.
-// Linux: files are the pool's, unchanged. A child (adoptChild) is worker-side on both systems once the port is on:
+// FILES ON LINUX (row 1177): a file is opened by a pool thread (openWork, as on Windows) and registered worker-side in
+// the shared table, never joined to the port (epoll takes no regular file). Its reads and writes are still the files
+// lane's jobs, begun on the I/O thread, which finds the descriptor in the shared table (iocore's lxStartFile,
+// sh.fileDup) and keeps the job on its own unbound list, where cancelRead and cancelWrite reach it by handle. It
+// closes on the caller's thread (closeHere), as a socket does. A child (adoptChild) is worker-side on both systems once the port is on:
 // its waits (childHere) are the worker threads' and it closes on the caller's thread (iocore, CHILDREN ON THE WORKER
 // PORT); one adopted before the port was switched on stays the Loop's. A handle the Loop holds (a file the port was
 // off for, a pipe, a child adopted before the port was on, and a socket that is not worker-side) closes the Loop's
@@ -3267,7 +3271,7 @@ fn openWork(arg: u64, buf: &mut IoBuf) Outcome {
   }
   match callerOpenFile(sharedNow(), actors.workerPort(), buf.view(), u32.from(arg)) {
     case let Ok(h) {
-      if h.isNone() {return Outcome.Failed(8u32);}     // ERROR_NOT_ENOUGH_MEMORY: no room in the table
+      if h.isNone() {return Outcome.Failed(noMemoryCode());}     // no room in the table (Windows 8, Linux ENOMEM)
       Outcome.Done((usize.from(h.slot()) << 32usize) | usize.from(h.generation()))
     }
     case let Err(e) {Outcome.Failed(e.code)}
@@ -4259,25 +4263,26 @@ pub fn adoptChild(proc: process.ChildProcess) actors.Awaitable[Result[Child, IoE
 
 // The file at path, opened as access says (the package's header, A FILE)
 pub fn openFile(path: &Path, access: Access) actors.Awaitable[Result[File, IoError]] {
-  // WINDOWS, worker port on: the open is made by a blocking-pool thread, which registers the file worker-side
-  // (a slow open blocks neither a worker nor the I/O thread). Else the Loop's job: before the port is on, and on
-  // Linux, where a file is the Loop's (its reads and writes go through the Loop's table)
-  #if #os == .windows {
-    if udpOn.load() {
-      var code = 0u64;
-      match access {
-        case is Access.Read {}
-        case is Access.Create {code = 1u64;}
-        case is Access.Update {code = 2u64;}
-      }
-      let text: &Array[u8] = path.view();
-      var b = IoBuf(roomFor(text));
-      b.clear();
-      b.append(text);
-      let p = takeRec(opOpen, diag.kindCall, Handle.none(), IoLimits.none());
-      fillCall(&mut (*p).core, Op.Call(Lane.general(), &openWork, code, b));
-      return recAwaitable[Result[File, IoError]](p);
+  // The open is made by a blocking-pool thread, which registers the file worker-side (a slow open blocks neither a
+  // worker nor the I/O thread): on Windows with the worker port on, and on Linux always (FILES ON LINUX: the file
+  // is the shared table's, the files lane's reads and writes find its descriptor there). Else the Loop's job
+  // (Windows, before the port is on)
+  var onPool = udpOn.load();
+  #if #os != .windows { onPool = true; }
+  if onPool {
+    var code = 0u64;
+    match access {
+      case is Access.Read {}
+      case is Access.Create {code = 1u64;}
+      case is Access.Update {code = 2u64;}
     }
+    let text: &Array[u8] = path.view();
+    var b = IoBuf(roomFor(text));
+    b.clear();
+    b.append(text);
+    let p = takeRec(opOpen, diag.kindCall, Handle.none(), IoLimits.none());
+    fillCall(&mut (*p).core, Op.Call(Lane.general(), &openWork, code, b));
+    return recAwaitable[Result[File, IoError]](p);
   }
   awaitable[OpenFileJob, Result[File, IoError]](OpenFileJob(path.clone(), access, actors.Reply()))
 }
