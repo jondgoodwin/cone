@@ -2385,6 +2385,30 @@ void loanSelfLent(INode *site, Place *pl, int access) {
         lent, borrowed, where, loanAttempt(access));
 }
 
+// A value that holds a borrow of a part of itself ('s.held = s.buf.view()'),
+// moved to a new holder (a binding, a by-value argument, a store or push): the
+// borrow came along, but a loan is asked by the name of the place it is made
+// of, so nothing ties it to the new holder's own storage any more, and the new
+// holder may replace what is borrowed and read the borrow. The move itself is
+// the error. 'pl' is the place moved, and it must contain what is borrowed
+void loanSelfMoved(INode *site, Place *pl) {
+    if (pl->deref)
+        return;
+    uint32_t id = loanHeldWithin(pl->var, pl, AccessMove);
+    if (id == 0 || !loanReportOnce(site))
+        return;
+    Loan *loan = &loans[id];
+    char borrowed[160];
+    char moved[160];
+    char where[160];
+    loanPlaceName(&loan->place, borrowed, sizeof(borrowed));
+    loanPlaceName(pl, moved, sizeof(moved));
+    loanWhere(loan, where, sizeof(where));
+    errorMsgNode(site, ErrorFrozen,
+        "'%s' holds a borrow of its own '%s' (made %s), so it may not be moved here: the borrow would go with it but point at the place it left, and the new holder could replace what is borrowed and then use the borrow still held. Keep the borrow in a local of its own, or keep an index or offset instead.",
+        moved, borrowed, where);
+}
+
 // Is this loan the one the read-only borrow '&p' written as the operand made?
 static int loanFlightOwnRo(INode *operand, uint32_t id) {
     for (;;) {

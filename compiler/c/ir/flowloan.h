@@ -304,6 +304,10 @@ void loanAccessBeyond(Place *pl, int access, INode *node);
 // refused where the value there holds a borrow of a part of itself
 void loanSelfLent(INode *site, Place *pl, int access);
 
+// A move of the place 'pl' to a new holder: refused where the value there holds
+// a borrow of a part of itself
+void loanSelfMoved(INode *site, Place *pl);
+
 // A use of a holder: its pending conflicts fire, each reported once
 void loanUse(uint32_t var, INode *usenode);
 

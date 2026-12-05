@@ -1733,6 +1733,14 @@ static PathSet *pwPlaceValue(INode **nodep, int move) {
     int cand = pwCandUse == *nodep;
     int moves = cand || (move && iexpIsMove(*nodep));
     pwAccess(&pl, moves ? AccessMove : AccessRead, cand ? pwCandSite : *nodep);
+    // A value (not a reference to one) holding a borrow of a part of itself,
+    // moved: the new holder names its own storage, not the old place's
+    if (pathLoans && !cand && move && moves && pwCarries(((IExpNode *)*nodep)->vtype)) {
+        INode *movedtype = iexpGetTypeDcl(*nodep);
+        if (movedtype->tag != RefTag && movedtype->tag != VirtRefTag && movedtype->tag != ArrayRefTag
+            && movedtype->tag != PtrTag)
+            loanSelfMoved(*nodep, &pl);
+    }
     PathSet *holds = pwPlaceHolds(&pl, *nodep);
     // A narrowed reference handed on as it is points into the variant
     if (pl.narrow && !pl.deref && pl.nsteps == 0 && pwCarries(((IExpNode *)*nodep)->vtype))
