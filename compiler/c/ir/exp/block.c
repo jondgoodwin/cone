@@ -597,7 +597,7 @@ static void blockResultMove(INode *result) {
     INode *exp = result;
     while (exp->tag == CastTag && flowCastCarries(exp))
         exp = ((CastNode *)exp)->exp;
-    if ((exp->tag == IfTag || (exp->tag == BlockTag && !(exp->flags & FlagLoop))) && flowValueMoves(result))
+    if ((exp->tag == IfTag || exp->tag == BlockTag) && flowValueMoves(result))
         flowHandleMove(result);
     else
         flowResultMove(result);

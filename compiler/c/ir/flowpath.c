@@ -1917,7 +1917,10 @@ static int pwParmBorrowed(FnDclNode *meth, uint32_t i) {
     if (i >= parms->used)
         return 0;
     INode *ptype = ((IExpNode *)nodesGet(parms, i))->vtype;
-    return ptype && (ptype->tag == RefTag || ptype->tag == ArrayRefTag || ptype->tag == VirtRefTag);
+    // Only a borrow: a 'value: T' instanced with an owning reference ('Uni[X]', 'Rc[mut, X]') is a
+    // value the arena owns and finalizes, so it is stored (row 1203)
+    ptype = ptype ? itypeGetTypeDcl(ptype) : NULL;
+    return ptype && pwIsBorrowed(ptype);
 }
 
 // Does a receiver's borrow with this access change it, so that it is

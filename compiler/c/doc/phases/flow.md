@@ -850,11 +850,20 @@ on) its source is moved, so `(if c {a} else {b}).n` leaves `a` and `b` unusable,
 with a drop flag releasing whichever arm did not run; and a tuple literal's
 elements are each moved or copied into it, a counted one gaining its holder.
 `TempNode.takes` says so, and the loan walk then walks the value as a move, so
-a borrow of a source still live is refused (`ErrorFrozen`). A value with nothing
-to finalize makes no temporary here, so nothing is moved (a `&uni` reference a
-branch hands on, a move type with no finalizer read where it stands). A value
-written to where it stands, `(if c {a} else {b}).n = 1`, is no temporary: the
-store goes through whichever owner the arm gave, which stays its source's.
+a borrow of a source still live is refused (`ErrorFrozen`). Three rules (row 982):
+
+1. A branch, block, loop or tuple value that moves is moved into its temporary
+   whether or not anything is finalized: whether a program compiles must not
+   change when a type gains a `final`. With nothing to finalize
+   (`flowTempHold`) the temporary is `kept`, so the loan walk sees the move,
+   generation allocates a slot and finalizes nothing. A non-owning reference
+   an arm hands on, and a compound assignment's block value, move nothing.
+2. A value written to where it stands, `(if c {a} else {b}).n = 5`, is that
+   temporary too (`flowTempTarget`, from `assignFlowLvalReads`): the arm's
+   source moves into it and dies with the statement, a fresh arm included.
+   Only an `if` or block base is covered; a call-result target is untouched.
+3. A loop's value handed back (`blockResultMove`) moves its owners like an
+   `if`'s: each owner is finalized once.
 
 **A value moved out of a temporary.** `flowMoveSource` reaching a `TempNode`
 through a dereference is a move out
@@ -1620,7 +1629,11 @@ arena holds what is stored in it through raw memory its fields do not show,
 and reads it only when it finalizes it. So a by-value argument to a method of a
 `NoLoanMut` receiver is a *store into the arena* where the value's death may
 read a borrow it holds (`itypeDropReadsBorrow`, which answers yes for a type it
-cannot see all of), wherever the receiver was reached (a local, a `&mut`
+cannot see all of). A value is by-value when its parameter is not a borrow
+(`pwParmBorrowed`: region `borrowRef`): `value: T` instanced with an owning
+reference (`Uni[X]`, `Rc[mut, X]`, `Arc`) is one, since the arena owns and
+finalizes it (row 1203; it was taken for a borrow and no store was recorded).
+This holds wherever the receiver was reached (a local, a `&mut`
 parameter, a struct's field, a closure's capture, `new a[T](...)`):
 `pwCallStores`, with the receiver as the only place (`arenaplace`). Any other
 value is no store: the handle `alloc` returns carries its borrows, as any
