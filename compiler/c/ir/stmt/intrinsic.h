@@ -381,6 +381,13 @@ int intrinsicIsAtomicType(INode *type);
 // one the operation allows
 void intrinsicCallCheck(FnCallNode *call, FnDclNode *fndcl);
 
+// The CPU features '@target("...")' and 'mem.cpuHas("...")' know, all x86
+// ones that 'cpuid' answers without a look at the operating system's state
+#define TargetFeatureWords "sse4.1, ssse3, sse4.2, aes, pclmul and sha"
+
+// Is the text (not null ended, len bytes) one of those feature names?
+int targetFeatureKnown(char *name, size_t len);
+
 // The atomic intrinsic a call's lowering expands, or NULL: the callee's
 // instance holds an IntrinsicNode of an atomic kind
 FnDclNode *intrinsicAtomicCallee(FnCallNode *call);

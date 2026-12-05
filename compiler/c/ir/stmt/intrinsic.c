@@ -859,6 +859,15 @@ static int memOrderLoadRank(MemOrderKind order) {
     }
 }
 
+static char *targetFeatureNames[] = {"sse4.1", "ssse3", "sse4.2", "aes", "pclmul", "sha"};
+
+int targetFeatureKnown(char *name, size_t len) {
+    for (size_t i = 0; i < sizeof(targetFeatureNames) / sizeof(targetFeatureNames[0]); ++i)
+        if (strlen(targetFeatureNames[i]) == len && memcmp(targetFeatureNames[i], name, len) == 0)
+            return 1;
+    return 0;
+}
+
 void intrinsicCallCheck(FnCallNode *call, FnDclNode *fndcl) {
     IntrinsicSpec *spec = fndcl->namesym ? intrinsicFind(fndcl->namesym) : NULL;
     if (spec == NULL || call->args == NULL || call->args->used != spec->nparms)

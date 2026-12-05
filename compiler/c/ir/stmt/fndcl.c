@@ -28,6 +28,7 @@ FnDclNode *newFnDclNode(Name *namesym, uint16_t flags, INode *type, INode *val) 
     node->genericinfo = NULL;
     node->where = NULL;
     node->compute[0] = node->compute[1] = node->compute[2] = 0;
+    node->target = NULL;
     node->closure = NULL;
     node->encnames = NULL;
     node->encnamecnt = 0;
