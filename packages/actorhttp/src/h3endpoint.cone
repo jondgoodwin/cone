@@ -245,6 +245,20 @@ pub actor H3Endpoint {
     while slots.len() > 0usize && Instant.now() < limit {
       let z = await aio.sleep(Duration.fromMillis(2i64));
     }
+    // What is left past the deadline is cut, but not silently: each says CONNECTION_CLOSE (H3_NO_ERROR) first, so its
+    // peer sees the close within a round trip instead of waiting out its own idle timeout (row 1090). The sends need a
+    // moment to go before the group ends them
+    if slots.len() > 0usize {
+      i = 0usize;
+      while i < slots.len() {
+        slots[i].conn.abortNow();
+        i = i + 1usize;
+      }
+      let flushed = Instant.now() + Duration.fromMillis(200i64);
+      while slots.len() > 0usize && Instant.now() < flushed {
+        let z = await aio.sleep(Duration.fromMillis(2i64));
+      }
+    }
     let c = group.cancel();
     sock = UdpSocket.none();
     true
@@ -739,6 +753,19 @@ actor H3ConnActor is ExchangeHost {
     var held = self.takeConn();
     match &mut held {
       case let &mut Some(a) {a.shutdown();}
+      else {}
+    }
+    self.putConn(held);
+    selfactor.drive();
+  }
+
+  // The endpoint's shutdown deadline has passed: end the connection now, CONNECTION_CLOSE sent and every request open
+  // failed
+  pub async fn abortNow(self) {
+    if ended {return;}
+    var held = self.takeConn();
+    match &mut held {
+      case let &mut Some(a) {a.abort();}
       else {}
     }
     self.putConn(held);
