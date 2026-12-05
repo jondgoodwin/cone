@@ -282,10 +282,19 @@ fn worker(a: WorkerArg) {
       let signalled = s.ready.condWaitTimeout(&s.lock, s.idleFor);
       s.idle = s.idle - 1u32;
       if s.head as usize == 0usize && !signalled && s.threads > s.minThreads {
-        s.threads = s.threads - 1u32;
+        // Its buffer cache goes back to the stock now (the thread's end would too), and
+        // BEFORE the thread is counted gone: whoever sees 'threads' drop (a test's leak
+        // check, a program trimming the pool) may then rely on the cache being home. The
+        // lock is let go for the flush; if a job came meanwhile, or another thread left
+        // and took this one's place as the lane's least, the thread stays.
         s.lock.unlock();
-        iobuf.flushThread();     // its buffer cache goes back to the stock now (the thread's end would too)
-        return;
+        iobuf.flushThread();
+        s.lock.lock();
+        if s.head as usize == 0usize && s.threads > s.minThreads {
+          s.threads = s.threads - 1u32;
+          s.lock.unlock();
+          return;
+        }
       }
       continue;
     }
