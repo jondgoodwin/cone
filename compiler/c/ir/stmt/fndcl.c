@@ -40,6 +40,7 @@ FnDclNode *newFnDclNode(Name *namesym, uint16_t flags, INode *type, INode *val) 
     node->reachdone = 0;
     node->releasesknown = 0;
     node->heldwrites = 0;
+    node->ownreshapes = 0;
     node->reshapekeys = NULL;
     node->nreshapekeys = 0;
     return node;

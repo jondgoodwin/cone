@@ -2982,7 +2982,17 @@ INode *parseFn(ParseState *parse, uint16_t mayflags) {
     // leaves out (shapeHeldRecord). The compiler's own record, so only a generated include file
     // may carry it, as only one may carry a module block (parse->generated)
     // '@reshapes "T" "U"' beside it: the types it reshapes through a global (shapeReshapeRecord), the same
-    while (lexIsToken(HeldWritesToken) || lexIsToken(ReshapesToken)) {
+    // '@ownreshapes' beside them: the method reshapes storage its type owns (shapeOwnReshapes)
+    while (lexIsToken(HeldWritesToken) || lexIsToken(ReshapesToken) || lexIsToken(OwnReshapesToken)) {
+        if (lexIsToken(OwnReshapesToken)) {
+            if (!parse->generated)
+                errorMsgLex(ErrorHeldRecord,
+                    "'@ownreshapes' is what a generated include file records of a method body it leaves out. It is not written in source: the compiler writes it, and reads it only in a generated include file.");
+            else
+                fnnode->ownreshapes = 1;
+            lexNextToken();
+            continue;
+        }
         if (lexIsToken(ReshapesToken)) {
             if (!parse->generated)
                 errorMsgLex(ErrorHeldRecord,

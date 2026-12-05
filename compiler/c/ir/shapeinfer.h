@@ -108,6 +108,12 @@ int shapeRecordable(StructNode *st);
 // the file records it (shapeKeepsVia)
 int shapeKeepRecordable(StructNode *st);
 
+// What the file records beside both of those (incfile.c, '@ownkept', '@ownreshapes'): whether the
+// type's death reshapes nothing it owns, and whether a method reshapes what its type owns, each asked
+// as a call through a trait that lends from its receiver asks it
+int shapeOwnKept(StructNode *st);
+int shapeOwnReshapes(FnDclNode *meth, StructNode *st);
+
 // What the include file records of a function it cuts to 'extern' (incfile.c, '@heldwrites'):
 // the held walk's findings in its body, as a mask. Bit 0: found whatever the caller hands in;
 // bit k+1: found when parameter k is held. 0: nothing found

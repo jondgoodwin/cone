@@ -236,6 +236,7 @@ typedef struct IncGen {
     int probing;            // Walking only to learn whether a type reaches a submodule
     int probehit;
     int failed;
+    StructNode *ownrec;     // The type being edited, if the file records '@ownkept' of it: each method cut to 'extern' then says '@ownreshapes' (incRecordHeld)
 } IncGen;
 
 static IncEdit *incEdit(IncGen *g, Lexer *lexer, char *from, char *to, char *text) {
@@ -1187,7 +1188,14 @@ static void incRecordHeld(IncGen *g, DclSpan *span, FnDclNode *fn) {
     uint32_t writes = shapeHeldRecord(fn);
     char **rkeys;
     uint32_t nrkeys = shapeReshapeRecord(fn, &rkeys);
-    if (writes == 0 && nrkeys == 0)
+    // A method of a type the file records '@ownkept' of, a trait could dispatch to, that reshapes what its
+    // type owns (shapeOwnReshapes)
+    int ownreshapes = 0;
+    if (g->ownrec && fn->genericinfo == NULL && fn->where == NULL && !(fn->flags & FlagInline)
+            && fn->vtype && fn->vtype->tag == FnSigTag && ((FnSigNode*)fn->vtype)->parms->used > 0
+            && ((VarDclNode*)nodesGet(((FnSigNode*)fn->vtype)->parms, 0))->namesym == selfName)
+        ownreshapes = shapeOwnReshapes(fn, g->ownrec);
+    if (writes == 0 && nrkeys == 0 && !ownreshapes)
         return;
     // The 'fn' keyword: 'kw' is the declaration's first token, which a qualifier ('trust') may precede
     char *at = span->kw;
@@ -1202,11 +1210,13 @@ static void incRecordHeld(IncGen *g, DclSpan *span, FnDclNode *fn) {
     }
     // ' @heldwrites N' and/or ' @reshapes "T" ...' (the types it reshapes through a global,
     // shapeReshapeRecord), one edit
-    size_t size = 32;
+    size_t size = 48;
     for (uint32_t i = 0; i < nrkeys; ++i)
         size += strlen(rkeys[i]) + 3;
     char *text = (char*)memAllocBlk(size + 16);
     size_t used = 0;
+    if (ownreshapes)
+        used += snprintf(text + used, size + 16 - used, " @ownreshapes");
     if (writes)
         used += snprintf(text + used, size + 16 - used, " @heldwrites %u", writes);
     if (nrkeys) {
@@ -1287,8 +1297,23 @@ static void incRecordShape(IncGen *g, DclSpan *span) {
     }
     int changing = shapeRecordable((StructNode*)span->node);
     int keeping = shapeKeepRecordable((StructNode*)span->node);
+    g->ownrec = NULL;
     if (!changing && !keeping)
         return;
+    // Both recorded: an importer behind a trait that lends from its receiver refuses the type unless the
+    // file also says, method by method, which reshape what the type owns (shapeOwnKept, incRecordHeld)
+    if (changing && keeping && shapeOwnKept((StructNode*)span->node)) {
+        char *at = span->kw;
+        char *limit = span->hdrend ? span->hdrend : span->end;
+        while (at < limit && !(((at[0] == 's' && at[1] == 't' && at[2] == 'r' && at[3] == 'u' && at[4] == 'c' && at[5] == 't' && !incIsIdent(at[6]))
+                    || (at[0] == 'e' && at[1] == 'n' && at[2] == 'u' && at[3] == 'm' && !incIsIdent(at[4])))
+                && (at == span->kw || !incIsIdent(at[-1]))))
+            ++at;
+        if (at < limit) {
+            incEdit(g, span->lexer, at + (at[0] == 's' ? 6 : 4), at + (at[0] == 's' ? 6 : 4), " @ownkept");
+            g->ownrec = (StructNode*)span->node;
+        }
+    }
     if (span->isend)
         incEdit(g, span->lexer, span->isend, span->isend,
             changing && keeping ? ", ShapeChanging, ShapeKeeping" : changing ? ", ShapeChanging" : ", ShapeKeeping");
@@ -1300,6 +1325,7 @@ static void incRecordShape(IncGen *g, DclSpan *span) {
 // The members of an included type: each whole, cut to 'extern' or left out
 static void incEditType(IncGen *g, IncMod *m, StructNode *strnode, char *floor) {
     DclSpans *spans = strnode->spans;
+    StructNode *own = g->ownrec;    // set by incRecordShape for this type; a nested type's resets it
     for (uint32_t i = 0; spans && i < spans->count; ++i) {
         DclSpan *span = spans->items[i];
         INode *node = span->node;
@@ -1310,8 +1336,10 @@ static void incEditType(IncGen *g, IncMod *m, StructNode *strnode, char *floor) 
                     break;
                 if (!incMemberFnWanted(g, strnode, node))
                     incDelete(g, span, floor);
-                else if (!(node->flags & FlagExtern))
+                else if (!(node->flags & FlagExtern)) {
+                    g->ownrec = own;
                     incCut(g, m, span);
+                }
                 break;
             case VarDclTag:
                 if (!incMemberVarWanted(g, strnode, node))
@@ -1327,6 +1355,7 @@ static void incEditType(IncGen *g, IncMod *m, StructNode *strnode, char *floor) 
         }
         floor = span->end;
     }
+    g->ownrec = NULL;
 }
 
 // A declaration of the root's: whole, cut to 'extern', or left out

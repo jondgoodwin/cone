@@ -3637,6 +3637,36 @@ static int skAsk(StructNode *impl, StructNode *trait, char *why, size_t size, in
     // records as shape-changing (a method writes storage it owns, one lends a borrow of it) is refused
     // here where the package's own compile refuses it (skOwnShared, below)
     if (siIsRecorded(impl) && structDeclaresTrait(impl, shapeKeepingTrait)) {
+        // A file that also records '@ownkept' says, method by method ('@ownreshapes'), which of the type's
+        // methods reshape storage it owns: only those the trait dispatches to count, as in the package's
+        // own compile (skMethods). A method the file left a body in is read here, as there
+        if (lends && impl->lends == LendsShapeChanging && impl->ownkept) {
+            FnDclNode *ometh[24];
+            int nometh = skMethods(impl, trait, ometh, 24);
+            int opending = 0;
+            int osaved = skOwnShared;
+            skOwnShared = lends;
+            for (int mi = 0; mi < nometh; ++mi) {
+                if (!siVisible(ometh[mi])) {
+                    if (!ometh[mi]->ownreshapes)
+                        continue;
+                    if (why)
+                        snprintf(why, size, "%s is a type of a package whose include file records that its `%s` reshapes storage it owns, which a borrow lent by `%s` of `%s` points into, so a call through it could reshape what the caller holds a borrow into",
+                            &impl->namesym->namestr, &ometh[mi]->namesym->namestr, lender, &trait->namesym->namestr);
+                    skOwnShared = osaved;
+                    return ShapeKeepsNo;
+                }
+                int oa = skMethod(ometh[mi], impl, why, size, final);
+                if (oa == ShapeKeepsNo) {
+                    skOwnShared = osaved;
+                    return oa;
+                }
+                if (oa == ShapeKeepsPending)
+                    opending = 1;
+            }
+            skOwnShared = osaved;
+            return opending ? ShapeKeepsPending : ShapeKeepsYes;
+        }
         if (lends && impl->lends == LendsShapeChanging) {
             if (why)
                 snprintf(why, size, "%s is a type of a package whose include file records it as `ShapeChanging` (a method of it reshapes storage it owns, which a borrow it lends points into), and `%s` of `%s` lends a borrow from its `self`, so a call through it could reshape what the caller holds a borrow into",
@@ -3705,6 +3735,29 @@ int shapeKeepRecordable(StructNode *st) {
             return 0;
     }
     return found && skDeath(st, NULL, 0, 1) == ShapeKeepsYes;
+}
+
+// What an include file records of a type it records both 'ShapeChanging' and 'ShapeKeeping', so an
+// importer can ask it as the package's own compile does (skAsk, with skOwnShared set: the trait lends
+// from its receiver). The package's own compile asks only the methods the trait dispatches to, and the
+// death; the file has no bodies, so it records, of each method it leaves the body out of, whether the
+// question is answered No for it ('@ownreshapes', shapeOwnReshapes), and of the type, whether the death's
+// answer is Yes ('@ownkept', shapeOwnKept). Without '@ownkept' the importer refuses the type behind a
+// lending trait, as before
+int shapeOwnKept(StructNode *st) {
+    int saved = skOwnShared;
+    skOwnShared = 1;
+    int answer = skDeath(st, NULL, 0, 1);
+    skOwnShared = saved;
+    return answer == ShapeKeepsYes;
+}
+
+int shapeOwnReshapes(FnDclNode *meth, StructNode *st) {
+    int saved = skOwnShared;
+    skOwnShared = 1;
+    int answer = skMethod(meth, st, NULL, 0, 1);
+    skOwnShared = saved;
+    return answer != ShapeKeepsYes;
 }
 
 int shapeKeepsVia(StructNode *impl, StructNode *trait, char *why, size_t size) {
