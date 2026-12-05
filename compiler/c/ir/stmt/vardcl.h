@@ -98,6 +98,10 @@ void varDclTypeCheck(TypeCheckState *pstate, VarDclNode *node);
 // has finished
 void globalShareCheckAll();
 
+// Note a whole-value store into the plain 'var' global 'var' (at 'lval') made
+// outside its module's 'init', for globalShareCheckAll to judge
+void globalStoreNote(INode *lval, VarDclNode *var);
+
 // Perform data flow analysis
 void varDclFlow(FlowState *fstate, VarDclNode **vardclnode);
 

@@ -850,11 +850,20 @@ on) its source is moved, so `(if c {a} else {b}).n` leaves `a` and `b` unusable,
 with a drop flag releasing whichever arm did not run; and a tuple literal's
 elements are each moved or copied into it, a counted one gaining its holder.
 `TempNode.takes` says so, and the loan walk then walks the value as a move, so
-a borrow of a source still live is refused (`ErrorFrozen`). A value with nothing
-to finalize makes no temporary here, so nothing is moved (a `&uni` reference a
-branch hands on, a move type with no finalizer read where it stands). A value
-written to where it stands, `(if c {a} else {b}).n = 1`, is no temporary: the
-store goes through whichever owner the arm gave, which stays its source's.
+a borrow of a source still live is refused (`ErrorFrozen`). Three rules (row 982):
+
+1. A branch, block, loop or tuple value that moves is moved into its temporary
+   whether or not anything is finalized: whether a program compiles must not
+   change when a type gains a `final`. With nothing to finalize
+   (`flowTempHold`) the temporary is `kept`, so the loan walk sees the move,
+   generation allocates a slot and finalizes nothing. A non-owning reference
+   an arm hands on, and a compound assignment's block value, move nothing.
+2. A value written to where it stands, `(if c {a} else {b}).n = 5`, is that
+   temporary too (`flowTempTarget`, from `assignFlowLvalReads`): the arm's
+   source moves into it and dies with the statement, a fresh arm included.
+   Only an `if` or block base is covered; a call-result target is untouched.
+3. A loop's value handed back (`blockResultMove`) moves its owners like an
+   `if`'s: each owner is finalized once.
 
 **A value moved out of a temporary.** `flowMoveSource` reaching a `TempNode`
 through a dereference is a move out
@@ -932,8 +941,9 @@ and the one an index with `FlagBorrow` is made on is left as it is. A value made
 an element of a tuple carries its neighbours' loans too. The loans of borrows that may write
 are kept on the place too (`pwWritingLoans`, `Place.kept`), as `*&uni x` keeps its own,
 but a borrow copied out through a call's result drops the ones the call made of its receiver
-and lent arguments (`pwSlotRead`). The stand-in is a temporary, but what it holds is not
-dropped at its statement's end (`PathVar.yielded`). A reference that is no borrow and no place (an owner)
+and lent arguments (`pwSlotRead`). The stand-in is a temporary and dies with its
+statement: a view made through it keeps what the reference borrowed in its own `Loan.way`, not in the
+stand-in (row 969 removed `PathVar.yielded`, which kept the holds past the statement). A reference that is no borrow and no place (an owner)
 is not followed this way. `collection_flow_yielded_value_deref` pins the refusals and
 `collection_yielded_value_deref_success` what stays accepted.
 
@@ -1619,7 +1629,11 @@ arena holds what is stored in it through raw memory its fields do not show,
 and reads it only when it finalizes it. So a by-value argument to a method of a
 `NoLoanMut` receiver is a *store into the arena* where the value's death may
 read a borrow it holds (`itypeDropReadsBorrow`, which answers yes for a type it
-cannot see all of), wherever the receiver was reached (a local, a `&mut`
+cannot see all of). A value is by-value when its parameter is not a borrow
+(`pwParmBorrowed`: region `borrowRef`): `value: T` instanced with an owning
+reference (`Uni[X]`, `Rc[mut, X]`, `Arc`) is one, since the arena owns and
+finalizes it (row 1203; it was taken for a borrow and no store was recorded).
+This holds wherever the receiver was reached (a local, a `&mut`
 parameter, a struct's field, a closure's capture, `new a[T](...)`):
 `pwCallStores`, with the receiver as the only place (`arenaplace`). Any other
 value is no store: the handle `alloc` returns carries its borrows, as any
@@ -2685,7 +2699,7 @@ touch (a place and its dereference are apart). The two meet at whichever comes s
 The view first: `loanShapeRefView` notes the container on the loan (`refcont`), and a borrow that
 writes, of a variable's own storage, of a value that may hold a reference, marks every such view held
 through that variable (`pwLend`, `loanShapeRefLent`). The borrow first: a view through a `uni`
-reference read through a `mut` borrow (`Place.far`, `loanHoldsUniqAlias`) is marked as it is made,
+reference read through a `mut` borrow (`Place.far`, `loanHoldsUniqMut` on what the root held as the borrow was made, `Loan.way`, not on what it holds now) is marked as it is made,
 its roots the locals along the way (`refway`, `loanRootsNote`), so a store through `r` reaches it.
 Such a place is `Place.uniway` too: its roots stay the way's locals, and a view into a collection
 under an owner (`***m`, an `&uni Uni[List]`) takes the collection as its container (`pwShapeLent`),
@@ -2917,6 +2931,29 @@ argument as it does where the result carries borrows. A method's argument that i
 receiver, and an argument of a call through a function reference or a closure, are not lent as
 `pwLentArg` lends, only by place (above). Tests:
 `collection_flow_reshape_stored`, `collection_reshape_stored_success`.
+
+**A result viewing through a reference variable lent to the call** (`pwViewLoans`, `loanMakeView`;
+row 997). `peek(&r)`, `r` a `&uni Shape`, the parameter a `&&uni Shape` returning `&Shape`, hands
+back a view of what `r` points at. The loan the `&r` made is of `r` itself, which a store through
+`*r` does not meet (a place and its dereference are apart), so the inline form `&**m` was refused
+(1425) and the call was not: `*r = Num(1000u64)` freed or replaced what the result was still to
+read. So, for each near loan of the argument that the result may hold (`pwArgCarriesTo`, from
+`lifeCarry`) and that is not a caller loan, the result is also given a loan of `*r` -- the
+loan's place with `deref` set -- with the permission of the result's reference (read-only
+otherwise), and each `&uni` referent struct the parameter holds (`pwUniReferents`) is noted on it
+as a view through a reference (`loanShapeRefView`), so that, once `r` has a writable second name
+(`&mut r`, `**m`), the shape check asks of a store or call by either name. A method's receiver
+(argument 0 of a method call) is not asked: its reach is the receiver rule's. The loans (one per
+view, `loanMakeView`, key `0x20000000 | n`) are carried by the result, so a field, an element or
+another call's result reached from it holds them as it holds the result's own loans; a store
+through `*r` (`ErrorFrozen`), or a store or call by another name of `r` (`ErrorShapeStore`,
+`ErrorShapeReshape`), is refused while any of them is still to be used, and accepted after the
+last use. The tie follows the signature: a parameter whose own borrow is unnamed lends nothing
+to a result written as a reference with a named lifetime. `second(a: &&uni Holder, b: &'a
+&uni Holder) &'a Holder` views through `*b` only, and a store through `*r` of the first
+argument is let through. (`lifeCarry` alone would tie them: the unnamed lifetime is one name for
+every parameter's, and `b`'s type makes it outlive `'a`.) Tests:
+`lifetime_call_view_through_ref_refused`, `lifetime_call_view_through_ref_ok`.
 
 **A result borrowed from what an argument reaches through a shared owner** (`pwReachShared`,
 called from `pwCall` after the lending above). `first(&o)`, `o` an `Rc[mut, List[i32]]`, may
@@ -3782,6 +3819,7 @@ the record takes its owner's state instead, not the binding's.
 | | `pathSetRemake`, `pathSetSlots`, `pathSetUntagged`, `pwSlotStep`, `pwPlaceSlots`, `pwStoreTagged`, `pwCallMoves`, `pwUntagHolder`, `loanTag` | slots: a set's entries remade; the loans of some slots; tags dropped; a field of a struct declaring lifetimes as a place's first step; what a read or a borrow of it carries; a store's tag; a call that may move borrows between slots, after which a holder's tags are dropped |
 | | `pwPlaceOutlives`, `pwStoreEscapes` | whether a place stored into may outlive the function; the store refused when it may and the value carries a local loan, or when it is rooted at a global and the value carries a caller loan |
 | | `pwStaticOnly`, `pwStoreStatic`, `pwReachesPtr` | a place whose type holds only `'static` borrows given a value carrying a loan that is not global, refused and the loans dropped; a store's field and struct named; a type reaching a raw pointer, not asked whole |
+| | `pwViewLoans`, `pwUniReferents`, `loanMakeView` | a call's result viewing through a reference variable lent to it: a loan of `*r` beside the `&r` loan, marked for the shape check |
 | | `pwNamedSig`, `pwArgCarries`, `pwArgCarriesTo`, `pwCallerLoans`, `pwStoreApart`, `pwStaticArgs`, `pwBoundHolds` | named lifetimes: the callee's signature where it names them; what of each argument a result or a store through a writable one may carry, only a global's loans into a value holding only `'static` borrows; a parameter's caller loans, part by part; a caller loan stored apart from its lifetime; a `'static` parameter's argument, or one a `'static` bound governs; what a bounded virtual reference holds, returned or stored |
 | | `pwNoteReach`, `pwTieWarn`, `pwTieSpell`, `pwTieMethodBound`, `pwTieBlind`, `pwTiedCallee`, `loanViaVar`, `loanTiedBy`, `loanTiedAt`, `loanTieNote`, `flowOwnDir` | the tie warning: which parameters' caller loans reach a return or a store; the parameter warned of and the signature spelled that separates it; the walks it is silent for; and the loan marked for a caller's refusal to name the signature |
 | | `pwStmts`, `pwBlock`, `pwBlockExits`, `pwLoop`, `pwIf`, `pwGuardArm`, `pwJump`, `pwScopeEnd`, `pwScopeEndHanding`, `pwHolderDies`, `pwExit` | forks and joins, loops to a fixed point, jumps, a scope's end as an access (with a block's value in flight), a finalizing holder's death as a use, and an exit's record for the drop-flag client (`pwGuardArm`: a match guard's binding the arm uses again, used where the guard ends) |

@@ -55,6 +55,7 @@ int loanBorrowAccess(INode *perm);
 // The loan made by the borrow at 'site' of the place 'pl', with the permission
 // 'perm'. A site walked again (a loop body) makes the same loan.
 uint32_t loanMake(INode *site, Place *pl, INode *perm);
+uint32_t loanMakeView(INode *site, Place *pl, INode *perm, uint32_t n);
 
 // A caller loan of the parameter 'var': a stand-in for whatever the caller
 // lent through it, which no access here conflicts with and which outlives the

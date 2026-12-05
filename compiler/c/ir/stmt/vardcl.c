@@ -594,8 +594,14 @@ static void globalShareNote(VarDclNode *var) {
 // Is a plain 'var' of this type reached only through synchronized operations
 // (WI shareable-globals, rule 3: atomics, locks, actor handles)? An atomic
 // value, a lock and an actor's handle are; an array or tuple is when every
-// element is; a struct is when every field is, or is immutable (a 'let' field),
-// so that a struct with an atomic beside a plain mutable field is not
+// element is; a struct is when every field is, or is an immutable (a 'let')
+// field whose type a 'let' global may have (itypeNotShareableWhy), so that a
+// struct with an atomic beside a plain mutable field is not, nor is one with a
+// 'let' field holding a single-thread owner. An enum never is: its tag is
+// written by a plain '=', which no synchronized operation reaches, so a
+// variant's payload, an atomic's included, would be rewritten under a reader.
+// Its remedy is a lock holding the enum ('Mutex[Option[T]]') or a value set in
+// setup (row 970).
 static int globalSyncType(INode *type) {
     if (type == NULL)
         return 0;
@@ -617,6 +623,8 @@ static int globalSyncType(INode *type) {
     }
     case StructTag: {
         StructNode *strnode = (StructNode *)type;
+        if (strnode->flags & EnumType)
+            return 0;
         if (structDeclaresTrait(strnode, atomicValueTrait) || structDeclaresTrait(strnode, lockPermTrait)
             || actorOfHandle(type) != NULL || actorTraitOfHandle(type) != NULL)
             return 1;
@@ -628,8 +636,12 @@ static int globalSyncType(INode *type) {
                 continue;
             FieldDclNode *field = (FieldDclNode *)*nodesp;
             ++fields;
-            if (itypeGetTypeDcl(field->perm) == (INode *)immPerm)
+            if (itypeGetTypeDcl(field->perm) == (INode *)immPerm) {
+                char path[256];
+                if (itypeNotShareableWhy(field->vtype, 1, path, sizeof(path)))
+                    return 0;
                 continue;
+            }
             if (!globalSyncType(field->vtype))
                 return 0;
         }
@@ -640,7 +652,48 @@ static int globalSyncType(INode *type) {
     }
 }
 
+// A whole-value store into a plain 'var' global, made outside its module's
+// 'init' (assignGlobalStoreNote). Rule 3: a plain '=' on such a global is not
+// one of the synchronized operations it is reached through. Judged only where
+// the declaration is accepted, so a global already refused draws no second error
+typedef struct {
+    INode *lval;
+    VarDclNode *var;
+} GlobalStore;
+static GlobalStore *globalStores = NULL;
+static uint32_t globalStoreCnt = 0;
+static uint32_t globalStoreMax = 0;
+
+void globalStoreNote(INode *lval, VarDclNode *var) {
+    if (globalStoreCnt == globalStoreMax) {
+        uint32_t newmax = globalStoreMax ? globalStoreMax * 2 : 64;
+        GlobalStore *notes = (GlobalStore *)memAllocBlk(newmax * sizeof(GlobalStore));
+        if (globalStoreCnt)
+            memcpy(notes, globalStores, globalStoreCnt * sizeof(GlobalStore));
+        globalStores = notes;
+        globalStoreMax = newmax;
+    }
+    globalStores[globalStoreCnt].lval = lval;
+    globalStores[globalStoreCnt].var = var;
+    ++globalStoreCnt;
+}
+
+static void globalStoreCheckAll() {
+    uint32_t cnt = globalStoreCnt;
+    globalStoreCnt = 0;
+    for (uint32_t i = 0; i < cnt; ++i) {
+        VarDclNode *var = globalStores[i].var;
+        if (var->vtype == NULL || var->vtype == unknownType || var->vtype == errorType
+            || !globalSyncType(var->vtype))
+            continue;
+        errorMsgNode(globalStores[i].lval, ErrorGlobalShare,
+            "This stores a whole value into the 'var' global %s, which every thread may reach at once, and a plain '=' is not one of the synchronized operations (an atomic's own, a lock's) that such a global is reached through. A global is set once, in the module's 'init'; change what it holds through its own operations.",
+            &var->namesym->namestr);
+    }
+}
+
 void globalShareCheckAll() {
+    globalStoreCheckAll();
     uint32_t cnt = globalShareCnt;
     globalShareCnt = 0;
     for (uint32_t i = 0; i < cnt; ++i) {
@@ -654,6 +707,13 @@ void globalShareCheckAll() {
         if (itypeGetTypeDcl(var->perm) != (INode *)immPerm) {
             if (globalSyncType(var->vtype))
                 continue;
+            INode *held = itypeGetTypeDcl(var->vtype);
+            if (held && held->tag == StructTag && (((StructNode *)held)->flags & EnumType)) {
+                errorMsgNode((INode *)var, ErrorGlobalShare,
+                    "Global %s (%s) is a plain 'var' of an enum, and every thread may reach a global at once: an enum's tag is written by a plain '=', which no synchronized operation reaches, whatever its variants hold. Hold it in a lock ('Arc[Mutex, %s]') or set it once in setup as a 'let'; or make it '@threadlocal' (one copy per thread).",
+                    name, typename, typename);
+                continue;
+            }
             errorMsgNode((INode *)var, ErrorGlobalShare,
                 "Global %s (%s) is a plain 'var', and every thread may reach a global at once (every program is taken to have threads). A global is a 'let' of a Shareable type, a 'var' of an atomic or a lock, '@threadlocal' (one copy per thread) or '@workgroup'. A value known only after the program has started belongs to the object it describes, and is handed down as state.",
                 name, typename);

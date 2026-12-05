@@ -578,6 +578,24 @@ struct Delay {
 		compiled, as is any use of an envelope already answered or handed on. If it drops the envelope unanswered, the awaiter is abandoned, as for a
 		behaviour that ended without answering (<a href="#future">Futures</a>).</p>
 
+	<p id="start-op"><b>Starting an operation now.</b> An <span class="pre">Awaitable</span> starts at the
+		<span class="pre">await</span> that takes it, so a behaviour has one in flight at a time.
+		<span class="pre">actors.start(op)</span> starts it at once and gives an <span class="pre">actors.Future[R]</span>
+		its answer goes into, to be awaited later, in any order, or sent to another actor:
+		<span class="pre">let a = actors.start(f.readAt(0u64, b0)); let b = actors.start(f.readAt(4096u64, b1));</span>
+		puts two reads in flight, and <span class="pre">await b</span> then <span class="pre">await a</span> takes their
+		blocks. The operation is handed the future's reference as the envelope it answers into, so it answers as it would an
+		awaited reply (a lent answer, such as a socket read's buffer, included) and knows nothing of who waits. It costs one
+		future cell (a <span class="pre">malloc</span> and its free) for each operation started this way, against none for an
+		operation awaited at once, so start only what must be in flight together. It is called from a behaviour, whose
+		actor owes the future, and stops the program with a message anywhere else. A future dropped before its operation
+		answers is dropped with the answer: the cell lives until the operation lets go of it, the value is finalized
+		there (a buffer goes home), and the operation never meets a freed cell. An <span class="pre">Awaitable</span> that
+		is started this way is spent: its drop is not run as well. The operation does not take the starter's cancel group,
+		as a plain <span class="pre">await</span> does not: an I/O operation's group is the
+		<span class="pre">IoLimits</span> it is given, and the starter wakes at a cancel with
+		<span class="pre">await actors.orCancelled(fut)</span> on the future it holds. (The name is a placeholder.)</p>
+
 	<h2 id="futureset">Waiting on several futures</h2>
 	<p>Futures of one type in flight together can be gathered in an <span class="pre">actors.FutureSet[T]</span> and
 		waited on as a group, instead of one after another. A set belongs to the actor that makes it and stays in it (it

@@ -363,6 +363,12 @@ uint32_t loanMake(INode *site, Place *pl, INode *perm) {
     return loanMakeKeyed(site, pl, perm, 0);
 }
 
+// A loan of the place 'pl' that 'site' makes beside its other loans, one for each 'n': what a
+// call's result views through a reference its argument lent ('peek(&r)', flowpath.c pwViewLoans)
+uint32_t loanMakeView(INode *site, Place *pl, INode *perm, uint32_t n) {
+    return loanMakeKeyed(site, pl, perm, 0x20000000u | n);
+}
+
 // Is the loan's place in what a shared owning reference holds, where others may write?
 // So is one read through a 'uni' reference others may reach ('**o', 'o' an
 // 'Rc[mut, &uni T]': Place.uniway)
@@ -3088,7 +3094,11 @@ void loanShapeRefView(uint32_t loan, INode *container) {
     Loan *l = &loans[loan];
     if (!l->place.deref)
         return;
-    if (!l->place.shared && l->place.far && loanHoldsUniqMut(pathVars[l->place.var].holds)) {
+    // What the root held as the borrow was made (Loan.way), not what it holds now: an older view
+    // can be reached once the root has been repointed or has left scope. The loan's own way, as
+    // the root is its own place's (a narrowing loan's source has another root)
+    PathSet *held = l->way;
+    if (!l->place.shared && l->place.far && loanHoldsUniqMut(held)) {
         l->refway = 1;
         loanShapeMark(loan, container);
     }
