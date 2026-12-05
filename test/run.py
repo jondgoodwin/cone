@@ -36,6 +36,7 @@ import argparse
 import concurrent.futures
 import difflib
 import os
+import platform
 import re
 import shlex
 import subprocess
@@ -71,6 +72,12 @@ IS_WINDOWS = os.name == "nt"
 # what a ``run`` scenario prints on Linux where the C library's spelling of a
 # value differs from the one ``name.out`` pins (see ``expectation_file``)
 HOST_OS = "windows" if IS_WINDOWS else ("macos" if sys.platform == "darwin" else "linux")
+# The host's CPU family: "x86_64" or "arm64" (another machine reports its own
+# lowercase name). A scenario's or run's 'cpus' key names the families it is for.
+_MACHINE = platform.machine().lower()
+HOST_CPU = ("x86_64" if _MACHINE in ("amd64", "x86_64", "x64")
+            else "arm64" if _MACHINE in ("arm64", "aarch64") else _MACHINE)
+CPU_NAMES = ("x86_64", "arm64")
 # The status a program ends with through the C library's 'abort', as a panic
 # does: the Microsoft C library's fail-fast, 0xC0000409, or death by SIGABRT
 ABORT_STATUS = 0xC0000409 if IS_WINDOWS else -6
@@ -193,7 +200,7 @@ SCENARIO_KEYS = {
     "category", "description", "tags", "diagnostics", "exit", "xfail",
     "run", "unlocated", "check", "argv", "link", "include", "program_exit",
     "stderr_mask", "timeout", "compile_timeout", "link_options", "notes",
-    "release_only", "on_demand_only",
+    "release_only", "on_demand_only", "cpus",
 }
 
 # Wall-clock seconds per process (R1.3) where neither the command line nor the
@@ -811,6 +818,13 @@ def _release_only(where: str, table: dict) -> bool:
     return value
 
 
+def _cpus(where: str, table: dict) -> tuple[str, ...]:
+    value = table.get("cpus", [])
+    if not isinstance(value, list) or any(c not in CPU_NAMES for c in value):
+        raise SuiteError(f"{where}: 'cpus' is a list naming 'x86_64' or 'arm64'")
+    return tuple(value)
+
+
 @dataclass(frozen=True)
 class RunSpec:
     name: str
@@ -818,6 +832,8 @@ class RunSpec:
     compile_timeout: float | None = None
     # Skipped under --debug: this run's expectation is a release build's by design
     release_only: bool = False
+    # The CPU families (HOST_CPU names) this run is for; empty means all
+    cpus: tuple[str, ...] = ()
 
 
 @dataclass
@@ -856,6 +872,8 @@ class Scenario:
     program_exit: int = 0
     # Skipped under --debug: every run's expectation is a release build's by design
     release_only: bool = False
+    # The CPU families (HOST_CPU names) the scenario is for; empty means all
+    cpus: tuple[str, ...] = ()
     # Skipped under --allmethods: what it expects is that a method nothing refers
     # to is not made
     on_demand_only: bool = False
@@ -1057,7 +1075,8 @@ def load_group(group_dir: Path, codes: dict[str, int]) -> list[Scenario]:
         runs = tuple(
             RunSpec(entry.get("name", "default"), tuple(entry.get("options", [])),
                     parse_timeout(f"{where} run {entry.get('name', 'default')!r}", entry, "compile_timeout"),
-                    _release_only(f"{where} run {entry.get('name', 'default')!r}", entry))
+                    _release_only(f"{where} run {entry.get('name', 'default')!r}", entry),
+                    _cpus(f"{where} run {entry.get('name', 'default')!r}", entry))
             for entry in table.get("run", [])
         ) or (RunSpec("default", ()),)
         if len({r.name for r in runs}) != len(runs):
@@ -1133,6 +1152,7 @@ def load_group(group_dir: Path, codes: dict[str, int]) -> list[Scenario]:
             link=link,
             link_options=link_options,
             release_only=_release_only(where, table),
+            cpus=_cpus(where, table),
             on_demand_only=table.get("on_demand_only", False) is True,
             includes=includes,
             program_exit=program_exit,
@@ -3064,6 +3084,12 @@ class Runner:
             result.note = "release_only: its expectation is a release build's"
             result.seconds = time.monotonic() - started
             return result
+        for cpus in (scenario.cpus, spec.cpus):
+            if cpus and HOST_CPU not in cpus:
+                result.status = SKIP
+                result.note = f"cpus: for {', '.join(cpus)}, this host is {HOST_CPU}"
+                result.seconds = time.monotonic() - started
+                return result
         if self.args.allmethods and scenario.on_demand_only:
             result.status = SKIP
             result.note = "on_demand_only: it expects an unused method not to be made"
