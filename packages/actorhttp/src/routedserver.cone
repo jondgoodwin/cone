@@ -724,8 +724,10 @@ pub actor ConnActor is ExchangeHost {
       case var Some(body) {
         var going = true;
         while going {
+          probe("walk next>", u64.from(stream));
           let step = await body.next(None[IoBuf]);
           let next = hx.walkStep(&mut sc, selfactor, stream, rid, step, cutError() is Some);
+          probe("walk step ->", u64.from(next));
           // HTTP/1.1, a body that broke: what is queued goes, then the close, with no last chunk
           if next == walkAbort && !ended {
             _ = sc.fill(Instant.now());
@@ -738,6 +740,7 @@ pub actor ConnActor is ExchangeHost {
           // (which may never await) is stepped on. One turn per write, none per piece (row 1134)
           #if #defined("MUT_NO_WRITE_TURN") {} #else {
             if going && started {
+              probe("walk turn wait", 0u64);
               let me = selfactor;
               let grp = group;
               _ = await actors.Awaitable[bool].make(
@@ -755,8 +758,10 @@ pub actor ConnActor is ExchangeHost {
             // MUTANT: stepped again before the protocol took the piece, the watermark ignored
             #if #defined("MUT_NO_ROOM_WAIT") {going = true;} #else {
               let me = selfactor;
+              probe("walk room wait", 0u64);
               going = await actors.Awaitable[bool].make(
                 fn(rp: actors.ReplyOf[bool]) [me, stream, rid] {me.xRoom(stream, rid, rp);});
+              probe("walk room done going", if going {1u64} else {0u64});
             }
           }
         }
