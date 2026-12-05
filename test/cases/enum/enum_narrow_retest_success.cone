@@ -1,0 +1,168 @@
+// A test of a name again at the end of the same condition is a new test, as one nested in
+// the block is: what the first test knew is renewed for the operands after it and for the
+// block. Accepted for each kind of name (a shared reference, '&imm', '&mut', and the enum
+// itself) while a 'mut' borrow made before the first test is held, and with '||' and '!'.
+// enum_flow_narrow_retest refuses what the second test does not renew.
+
+mod enum_narrow_retest_success;
+
+import stdio use *;
+
+enum Slot {
+  struct Text {
+    pub s: &str;
+  }
+
+  struct Num {
+    pub a: usize;
+    pub b: usize;
+  }
+}
+use Slot;
+
+fn setTrue(r: &mut &Slot, o: &Slot) bool {
+  *r = o;
+  return true;
+}
+
+fn setTrueImm(r: &mut &imm Slot, o: &imm Slot) bool {
+  *r = o;
+  return true;
+}
+
+fn setTrueMut(r: &'b mut &'a mut Slot, o: &'a mut Slot) bool {
+  *r = o;
+  return true;
+}
+
+fn bump(r: &mut Slot, o: Slot) bool {
+  *r = o;
+  return true;
+}
+
+fn say(s: &str) {
+  printStr(s);
+  printStr("\n");
+}
+
+fn sharedName(var p: &Slot, o: &Slot) {
+  let r = &mut p;
+  if p is Text && setTrue(r, o) && p is Text {
+    say(p.s);
+  }
+  else {
+    say("shared: not text");
+  }
+}
+
+fn immName(var p: &imm Slot, o: &imm Slot) {
+  let r = &mut p;
+  if p is Text && setTrueImm(r, o) && p is Text {
+    say(p.s);
+  }
+  else {
+    say("imm: not text");
+  }
+}
+
+fn mutName(var p: &'a mut Slot, o: &'a mut Slot) {
+  let r = &mut p;
+  if p is Text && setTrueMut(r, o) && p is Text {
+    say(p.s);
+  }
+  else {
+    say("mut: not text");
+  }
+}
+
+fn ownedName(var s: Slot, o: Slot) {
+  let r = &mut s;
+  if s is Text && bump(r, o) && s is Text {
+    say(s.s);
+  }
+  else {
+    say("owned: not text");
+  }
+}
+
+// The condition goes on after the second test, which a third operand reads through
+fn moreAfter(var p: &Slot, o: &Slot) {
+  let r = &mut p;
+  if p is Text && setTrue(r, o) && p is Text && p.s.len > 0usize {
+    say(p.s);
+  }
+  else {
+    say("after: not text");
+  }
+}
+
+// Three tests, a call between each
+fn thrice(var p: &Slot, o: &Slot) {
+  let r = &mut p;
+  if p is Text && setTrue(r, o) && p is Text && setTrue(r, o) && p is Text {
+    say(p.s);
+  }
+  else {
+    say("thrice: not text");
+  }
+}
+
+// '||' with '!': the block after the 'if' that leaves knows the variant
+fn orLeft(var p: &Slot, o: &Slot) {
+  let r = &mut p;
+  if !(p is Text) || !setTrue(r, o) || !(p is Text) {
+    say("or-left: left");
+    return;
+  }
+  say(p.s);
+}
+
+// '||' with '!': the 'else' knows it
+fn orElse(var p: &Slot, o: &Slot) {
+  let r = &mut p;
+  if !(p is Text) || !setTrue(r, o) || !(p is Text) {
+    say("or-else: not text");
+  }
+  else {
+    say(p.s);
+  }
+}
+
+// '||' with '!', the owned name
+fn orOwned(var s: Slot, o: Slot) {
+  let r = &mut s;
+  if !(s is Text) || !bump(r, o) || !(s is Text) {
+    say("or-owned: left");
+    return;
+  }
+  say(s.s);
+}
+
+fn main() {
+  let first: Slot = Text("first");
+  let second: Slot = Text("second");
+  let num: Slot = Num(40usize, 2usize);
+
+  sharedName(&first, &second);
+  sharedName(&first, &num);
+  immName(&imm first, &imm second);
+  immName(&imm first, &imm num);
+  var a: Slot = Text("mut one");
+  var b: Slot = Text("mut two");
+  mutName(&mut a, &mut b);
+  var c: Slot = Text("mut one");
+  var d: Slot = Num(1usize, 2usize);
+  mutName(&mut c, &mut d);
+  ownedName(Text("owned one"), Text("owned two"));
+  ownedName(Text("owned one"), Num(1usize, 2usize));
+  moreAfter(&first, &second);
+  moreAfter(&first, &num);
+  thrice(&first, &second);
+  thrice(&first, &num);
+  orLeft(&first, &second);
+  orLeft(&first, &num);
+  orElse(&first, &second);
+  orElse(&first, &num);
+  orOwned(Text("or owned one"), Text("or owned two"));
+  orOwned(Text("or owned one"), Num(1usize, 2usize));
+}
