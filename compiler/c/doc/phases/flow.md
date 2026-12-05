@@ -1987,7 +1987,14 @@ through (`r.held = r.buf.view()`). Left to others: an alias loan the shape check
 follows (a `mut` view into a collection, an owner or a variant), which it asks of
 every call and store, and a far loan, of what a borrow field points at. A field
 store ends no loan (`s.held = ""` leaves it held); storing over the whole value
-does. Not asked of a move of the value, which hands the borrow on with it.
+does. A move of the value is refused the same way (`loanSelfMoved`, from
+`pwPlaceValue`, `ErrorFrozen`): `var t = s`, a by-value argument, a store into a
+struct, array or list, or a part move whose part contains the borrowed place,
+since a moved holder keeps a borrow of storage that is no longer its own. The
+loan is held per variable, not per field, so a part move that leaves the
+borrowed place behind is refused too (over-refusal, accepted). Not asked of a
+last-use move (the value dies), a counted type, a reference or pointer (no
+storage of its own), or a move through a deref.
 
 **An index that moves what it indexes.** In a variable's own storage nothing is lent,
 but moving the variable still takes what its elements own while its address is
