@@ -1767,6 +1767,30 @@ same reference (`g(&mut r, &mut r)`, `loanArgsSameWay`), two reborrows of
 different fields of one root, and a `&` beside the way that writes, which
 promises nothing (the callee's own check refuses a body relying on more).
 
+*Two fields of one local told apart (row 1046).* A local holds one set of loans
+for all its fields, so `bm(&mut t.x, &mut *t.y)` for `t: Twice` (two `&uni`
+fields) carried the same loans in both arguments and was refused as two ways.
+`loanArgsFields` runs first in `loanArgsTwice` and excuses the pair (returns 0,
+no refusal) when `loanArgOwn` finds one near loan of each argument on `t`
+itself (every other loan in the set a caller's, or one `t` holds), the two
+arguments place different fields (`loanPlaceField`: the first step of the path
+borrowed, or, for a dereference, of the path the reference was read from, which
+is `Place.via`, set in `pwRefTarget` where a deref'd `Place` otherwise loses its
+steps), and `pwFieldsApart` agrees: `t` is a plain struct (no enum, no tuple)
+whose `pwWays` has no `PwWayBeyond`, so every `&uni` it holds is held by value
+as a field of its own and no other field reaches what it points at; the whole
+beside a field is excused only where that field holds no `&uni`. A loan on `t`
+that `t` holds (a field borrowed into another) is refused, by both `loanArgOwn`
+and a check of `t.holds` in `loanArgsFields` (either alone is enough; the
+mutants of one survive, of both fail `ref_flow_fields_apart`). Only the first
+field step counts: `t.a.x` beside `t.a.y` stays refused. A call that may have
+stored one borrow into another (a callee with elided lifetimes may do
+`*a = &uni **b`) leaves a loan on `t` in `t`'s holds, so after it the fields
+are no longer told apart, and `two(&mut t.x, &mut t.y)` followed by
+`bm(&mut t.x, &mut *t.y)` is refused (the tests lend each struct in one call).
+A struct passed by value is a local of the callee, and is told apart the same
+way.
+
 **How long: the last use, found forward.** At an access that conflicts with a
 loan, each holder that may hold the loan on this path gets a *pending conflict*
 (`loanAccess`; `Loan.mayhold` lists who to ask). It is not reported yet: the
