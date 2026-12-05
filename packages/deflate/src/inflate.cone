@@ -36,7 +36,7 @@ fn commit(hist: &mut List[u8], at: usize, n: usize) {
 // match is longer than its offset, from + ml > at), the last 'at - from' bytes
 // repeat. The caller has checked 0 < at - from and that b has room to at + ml
 // plus 16 bytes of slack, which the last step may write into.
-fn wideMatch(b: *u8, at: usize, from: usize, ml: usize) {
+fn wideMatch(b: *u8, room: &mut Array[u8], at: usize, from: usize, ml: usize) {
   var a = at;
   var f = from;
   var n = ml;
@@ -76,6 +76,16 @@ fn wideMatch(b: *u8, at: usize, from: usize, ml: usize) {
   // reach only those bytes past the match: byte j of a step comes from j - d
   // behind it, so the bytes of the match itself never depend on them).
   var k = 0usize;
+  if a - f >= 16usize {
+    // 16 bytes a step by one vector load and store (unaligned, each checked against 'room', the whole of the
+    // history's reserved room, so no step can reach outside it): the load ends at f + k + 16 <= a + k, bytes
+    // already written, since a - f >= 16. The last step writes up to 15 past the match, into the slack.
+    while k < n {
+      Vector[u8, 16].load(room, f + k).store(room, a + k);
+      k = k + 16usize;
+    }
+    return;
+  }
   while k < n {
     mem.writeRaw[u64]((b + (a + k)) as *u64, mem.readRaw[u64]((b + (f + k)) as *u64));
     mem.writeRaw[u64]((b + (a + (k + 8usize))) as *u64, mem.readRaw[u64]((b + (f + (k + 8usize))) as *u64));
@@ -891,6 +901,8 @@ pub struct Inflater {
     let w0 = hist.len();
     let bp = hist.viewMut() as *u8;
     let sp = src as *u8;
+    // the same room as a slice, for the vector copies of 'wideMatch': w0 + maxOut + 16 bytes from bp
+    let room = mem.sliceFromPartsMut[u8](bp, w0 + maxOut + 16usize);
     while produced + 258usize <= maxOut && pos + 8usize <= inLen {
       // Bit budget: this step takes at most 15 (literal/length code) + 5 (length extra) + 15 (distance code)
       // + 13 (distance extra) = 48 bits. With nbits >= 48 it needs no refill; below that one load tops the
@@ -939,7 +951,7 @@ pub struct Inflater {
         nbits = nb;
         // d >= 1 and d <= w0 + produced - start, so the source starts inside the output; len <= 258 and
         // produced + 258 <= maxOut, so the target ends inside the room (slack aside)
-        wideMatch(bp, w0 + produced, w0 + produced - d, len);
+        wideMatch(bp, room, w0 + produced, w0 + produced - d, len);
         produced = produced + len;
       }
     }
