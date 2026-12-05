@@ -118,8 +118,9 @@ a loop's breaks, an array literal's elements, a closure's returns),
 `itypeFindSuper` finds it. Two thin or virtual references go to
 `refFindSuper`, which refuses different regions. With one permission, the
 pointees join at a base trait (`structRefFindSuper`) only where both are thin
-borrows and each pointee is one of the trait named (the first's immediate base,
-so a type further down another branch of the tree is refused), and the result
+borrows, at the nearest base both pointees have (found by walking up from the
+first, so the order of the arms does not matter and cousins meet at the root they
+share; a pointee that is itself the other's base is the answer), and the result
 is a thin borrow of lifetime 0 with no name. Owners and virtual references of
 two types are not joined: a thin owner of a trait has no way to release the
 value, and the join is never a virtual one. `refNoSuperWhy` words that refusal.
