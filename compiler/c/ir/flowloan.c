@@ -1231,9 +1231,9 @@ void loanCopied(PathSet *holds) {
 }
 
 // Is 'pl' a part of what its root reference points at, reached by value from it (a field of
-// '*self', and fields, tuple elements and array elements of that), whose type has nothing to
-// release or finalize? An owner's referent, a folded field and a path cut short are not told
-static int loanPlaceReleasesNothing(Place *pl) {
+// '*self', and fields, tuple elements and array elements of that)? An owner's referent, a
+// folded field and a path cut short are not told
+static int loanPlaceBesideRoot(Place *pl) {
     if (!pl->deref || pl->far || pl->nsteps == 0 || pl->nsteps >= PlaceMaxSteps || pl->referent == NULL)
         return 0;
     INode *type = pl->referent;
@@ -1261,7 +1261,7 @@ static int loanPlaceReleasesNothing(Place *pl) {
         if (type == NULL)
             return 0;
     }
-    return !itypeNeedsFinal(type);
+    return 1;
 }
 
 // A far loan is of what a borrowed reference read through the root's referent points at
@@ -1271,11 +1271,13 @@ static int loanPlaceReleasesNothing(Place *pl) {
 // - that reference may alias ('mut', 'ro', 'imm', 'mut1'), so handing it out ('&mut
 //   self.text', a swap) gives nobody more than reading it does. A 'uni' one is the only way
 //   to what is borrowed, and whoever is handed the field has it
-// - the part has nothing to release: a value may hold a borrow of what it owns itself, and
-//   storing over that owner would free it
+// The part may hold an owner or a collection, and be released or replaced: a value that
+// borrows from what it owns itself can be neither lent writably (loanSelfLent, row 1049)
+// nor moved (loanSelfMoved, row 1067), so what the loan reads is not freed by changing a
+// part of the referent beside the field
 static int loanBesideFar(Loan *loan, Place *pl) {
     return loan->place.far && loan->place.shared && loan->place.sharedlen == 0
-        && loanPlaceReleasesNothing(pl);
+        && loanPlaceBesideRoot(pl);
 }
 
 // Does this access, of the place 'pl', conflict with this live loan? A

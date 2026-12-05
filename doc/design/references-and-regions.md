@@ -492,8 +492,9 @@ represented; this section is what they must add up to.
 - **A view through a borrow field** (`self.text.slice(..)`) points into what
   the field borrows, which `self` does not own. It is a loan of that referent,
   not of `self`: writing a sibling field, or repointing the borrow field, frees
-  and moves nothing viewed. The sibling must have nothing to release, since a
-  value may borrow from what it owns itself (below).
+  and moves nothing viewed, whatever the sibling holds (`toks.push(word)`). A
+  value that borrows from what it owns itself is the case that would break
+  this, and it can be neither lent writably nor moved (below).
 - **An element reference** (`stack[i]`, `&mut stack[i]`, the list's `[]` and
   `&[]`) points into the list, and, near, that is all the call adds: the borrow
   lends the list's storage, and what the elements hold stays what they hold.

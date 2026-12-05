@@ -39,13 +39,14 @@
 // not promised. The inexact flag and errno of the C source have no counterpart here.
 //
 // What makes the bits the same everywhere:
-//  - Only IEEE + - * / sqrt, comparisons, floor, integer operations and bit casts; no libm call.
+//  - Only IEEE + - * / sqrt, comparisons, floor, integer operations, bit casts and fma (exactly rounded by
+//    definition); no other libm call.
 //  - Cone never fuses a multiply and add, so each 'a*b+c' is two roundings, as C without FMA contraction.
 //  - The C source calls fma where it needs an exact product error or one rounding of a*b+c. Here the error of a
 //    product p = fl(a*b) is Dekker's exact one (Veltkamp split by 2^27+1: no overflow or underflow can arise in
 //    this algorithm's ranges), which is what fma(a, b, -p) equals; and the two other fma calls (z = xd*ix - 1, and
-//    h = l*y + (zt - ia)), and zl's, use m32pFma: the exact product as two doubles by Dekker, a TwoSum, and a
-//    round-to-odd of the low parts before the final add (Boldo and Melquiond), which is the correctly rounded fma.
+//    h = l*y + (zt - ia)), and zl's, use m32pFma, the fma method (one rounding of a*b+c). Until 5 Dec 2026 this
+//    was a software emulation (Dekker product, TwoSum, round to odd, Boldo and Melquiond), 1.7x slower.
 //  - roundeven (the C source's builtin or assembly) is the add-and-subtract of 1.5*2^52, exact for the |x| < 2^51
 //    this code passes it, with the platform's round-to-nearest-even add.
 
@@ -133,23 +134,10 @@ fn m32pProdErr(a: f64, b: f64, p: f64) f64 {
   ((ah * bh - p) + ah * bl + al * bh) + al * bl
 }
 
-// a*b + c with one rounding: the correctly rounded fma (exact product, TwoSum, round to odd, final add)
+// a*b + c with one rounding: the correctly rounded fma, which IEEE and C require of every platform's fma
+// (hardware where the target has it, the platform's exact one otherwise)
 fn m32pFma(a: f64, b: f64, c: f64) f64 {
-  let p = a * b;
-  let pe = m32pProdErr(a, b, p);
-  let th = c + p;
-  let bb = th - c;
-  let tl = (c - (th - bb)) + (p - bb);
-  let v0 = tl + pe;
-  let b2 = v0 - tl;
-  let ve = (tl - (v0 - b2)) + (pe - b2);
-  var v = v0;
-  if ve != 0.0 && (v0.bits() & 1u64) == 0u64 {
-    // the sum v0 + ve is not exact: round to odd, the neighbour of v0 on ve's side (it has an odd last bit)
-    if (ve > 0.0) == (v0 > 0.0) { v = f64.fromBits(v0.bits() + 1u64); }
-    else { v = f64.fromBits(v0.bits() - 1u64); }
-  }
-  th + v
+  a.fma(b, c)
 }
 
 // (xh + xl) * (ch + cl) as a double-double
