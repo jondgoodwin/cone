@@ -260,11 +260,22 @@ struct Asking is Move {
   answer: Option[actors.Future[HttpResponse]];
 }
 
+// An empty box for 'askHandler': a connection actor makes one when it begins
+fn newAsking() Arc[Mutex, Asking] {
+  Arc[Mutex, Asking](Asking(None[HttpRequest], None[actors.Future[HttpResponse]]))
+}
+
 // 'handle', sent in the request's cancel group, so that the handler runs in it; its answer is kept for the connection
 // to await in its own group. (What 'withGroup' runs may change nothing it holds, so both pass through a Mutex)
-fn askHandler(h: HttpHandler, req: HttpRequest) actors.Future[HttpResponse] {
+// The box ('newAsking') is the connection actor's, one kept for its life and reused: it is empty again when this
+// returns, and the use is synchronous inside the actor, so a request makes no box of its own (row 1147)
+fn askHandler(h: HttpHandler, req: HttpRequest, kept: &Arc[Mutex, Asking]) actors.Future[HttpResponse] {
   let group = req.group;
-  let box = Arc[Mutex, Asking](Asking(Some[HttpRequest](req), None));
+  let box = *kept;
+  {
+    let asking = &mut *box;
+    asking.request = Some[HttpRequest](req);
+  }
   actors.withGroup(&group, fn() [box, h] {
     let asking = &mut *box;
     match asking.request.take() {

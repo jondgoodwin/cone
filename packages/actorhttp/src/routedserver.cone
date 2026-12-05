@@ -499,6 +499,7 @@ pub actor ConnActor is ExchangeHost {
   ended: bool;              // the connection has ended: nothing more is done
   poked: bool;              // a walk has asked for a turn that has not run
   hx: ServerExchanges[httpconn.ServerConn];
+  asking: Arc[Mutex, Asking];     // the box askHandler passes a request and its answer through, kept (responder.cone)
   guard: LiveGuard;
 
   fn init(self: &new, id: u64, sock: aio.Socket, peer: SocketAddr, srv: ServerActor, args: Arc[imm, ListenArgs],
@@ -517,7 +518,7 @@ pub actor ConnActor is ExchangeHost {
     *self = Self(id: id, sc: httpconn.ServerConn.make(args.cfg.conn, layer, now), sock: sock, srv: srv,
       args: args, group: group, tm: actors.Timer.make(), out: Chain.make(noBound),
       reading: false, writing: false, writeBy: now, closing: false, closeStarted: false, readCancelled: false, ended: false, poked: false,
-      hx: ServerExchanges[httpconn.ServerConn].make(id, srv, args, peer, secure, false, altSvc), guard: LiveGuard(true));
+      hx: ServerExchanges[httpconn.ServerConn].make(id, srv, args, peer, secure, false, altSvc), asking: newAsking(), guard: LiveGuard(true));
     selfactor.begin();
   }
 
@@ -855,7 +856,7 @@ pub actor ConnActor is ExchangeHost {
   pub async fn xServe(self, stream: u32, rid: u64, h: HttpHandler) {
     match hx.takeHttp(selfactor, stream, rid) {
       case var Some(req) {
-        let asked = askHandler(h, req);
+        let asked = askHandler(h, req, &asking);
         let resp = await asked;
         hx.xAnswer(&mut sc, selfactor, stream, rid, resp);
         self.turn();
