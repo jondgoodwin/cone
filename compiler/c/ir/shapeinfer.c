@@ -987,6 +987,7 @@ static int siFieldLentWritable(FnCallNode *call, FnDclNode *callee, int visible,
 // that can, only a callee that reshapes one without any, through a global, is
 // one that does. A callee the compiler cannot read is taken to reshape what its
 // arguments reach.
+static int siGlobalsReach(FnDclNode *fn, INode *cont, int *pending);
 static void siCallType(FnCallNode *call, SiCtx *c) {
     INode *fnn = call->objfn;
     FnDclNode *callee = isNameUseNode(fnn) && ((NameUseNode *)fnn)->dclnode && ((NameUseNode *)fnn)->dclnode->tag == FnDclTag
@@ -1071,7 +1072,7 @@ static void siCallType(FnCallNode *call, SiCtx *c) {
     }
     if (anyreach && !visible)
         c->hit = 1;
-    else if (visible && (anyreach || reshapeGlobalsReachFor(callee, c->cont))) {
+    else if (visible && (anyreach || siGlobalsReach(callee, c->cont, &c->pending))) {
         // Handed what reaches the type: the callee through any parameter or global.
         // Handed nothing that does: only through a global, and only if some global
         // holds one
@@ -1231,13 +1232,20 @@ static SiRunsMemo *siRunsMemoOf(FnDclNode *fn) {
     return m;
 }
 
-static int siRunsRecordKey(FnDclNode *fn, INode *cont) {
+// A body the walk reaches that is not type checked yet leaves it unsettled: *pending is set and the
+// answer is no, so that no question is asked, and no answer kept, on a guess (a callee asked as
+// reaching a global when it may not, answers yes by what it cannot tell, and the answer is kept)
+static int siRunsRecordKey(FnDclNode *fn, INode *cont, int *pending) {
     if (fn == NULL || !siVisible(fn))
         return 1;
     char key[256] = "";
     itypeSpellCat(key, sizeof(key), cont, 0);
     SiRunsMemo *m = siRunsMemoOf(fn);
-    if (m == NULL || m->opaque)
+    if (m == NULL) {
+        *pending = 1;
+        return 0;
+    }
+    if (m->opaque)
         return 1;
     for (uint32_t i = 0; i < m->nkeys; ++i) {
         if (strcmp(m->keys[i], key) == 0)
@@ -1283,11 +1291,20 @@ void shapeHookRecordCheck(INode *at, INode *val, const char *hook) {
 
 // Does a global reach 'cont' for a question asked of 'fn': a global of this compile
 // (reshapeGlobalsReach), or a library's, known only by what an include file records ('@reshapes'),
-// and then only if 'fn' may run a function that records it (siRunsRecordKey)
-int reshapeGlobalsReachFor(FnDclNode *fn, INode *cont) {
+// and then only if 'fn' may run a function that records it (siRunsRecordKey). A body not checked
+// yet that decides it: not settled, so no (shapeUnsettled: the walk is made again)
+static int siGlobalsReach(FnDclNode *fn, INode *cont, int *pending) {
     if (reshapeGlobalsReach(cont))
         return 1;
-    return shapeRecordKeyKnown(cont) && siRunsRecordKey(fn, cont);
+    return shapeRecordKeyKnown(cont) && siRunsRecordKey(fn, cont, pending);
+}
+
+int reshapeGlobalsReachFor(FnDclNode *fn, INode *cont) {
+    int pending = 0;
+    int reach = siGlobalsReach(fn, cont, &pending);
+    if (pending)
+        ++shapeUnsettled;
+    return reach;
 }
 
 // What the include file records of 'fn', a function it cuts to 'extern' (incRecordHeld): every
@@ -1714,7 +1731,7 @@ static int siDeathAsk(ShapeDeath *death, void *vc) {
             else
                 siDeathAnswer(siAsk(fn, 0, SiModeType, c->cont), c);
         }
-        else if (siVisible(fn) && reshapeGlobalsReachFor(fn, c->cont))
+        else if (siVisible(fn) && siGlobalsReach(fn, c->cont, &c->pending))
             siDeathAnswer(siAsk(fn, 0, SiModeOut, c->cont), c);
         return c->hit;
     }
@@ -1733,7 +1750,7 @@ static int siDeathAsk(ShapeDeath *death, void *vc) {
         return 1;
     }
     int anyreach = reshapeDeathReaches(death->self, c->cont, NULL, 0);
-    if (anyreach || reshapeGlobalsReachFor(fn, c->cont))
+    if (anyreach || siGlobalsReach(fn, c->cont, &c->pending))
         siDeathAnswer(siAsk(fn, 0, anyreach ? SiModeTypeG : SiModeOutG, c->cont), c);
     return c->hit;
 }
@@ -3741,7 +3758,7 @@ static int skDeathAsk(ShapeDeath *death, void *vc) {
     }
     for (int i = 0; i < n; ++i) {
         int beyond = (reshapeReach(death->self, reached[i], 1) & ReachSharedOwner) != 0;
-        if (!beyond && !reshapeGlobalsReachFor(fn, reached[i]))
+        if (!beyond && !siGlobalsReach(fn, reached[i], &pending))
             continue;
         siHitNode = NULL;
         int answer = siAsk(fn, 0, beyond ? SiModeType : SiModeOut, reached[i]);
