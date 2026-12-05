@@ -1071,7 +1071,7 @@ static void siCallType(FnCallNode *call, SiCtx *c) {
     }
     if (anyreach && !visible)
         c->hit = 1;
-    else if (visible && (anyreach || reshapeGlobalsReach(c->cont))) {
+    else if (visible && (anyreach || reshapeGlobalsReachFor(callee, c->cont))) {
         // Handed what reaches the type: the callee through any parameter or global.
         // Handed nothing that does: only through a global, and only if some global
         // holds one
@@ -1115,6 +1115,10 @@ typedef struct SiHeldWalk {
     int collect;
     const char **keys;
     uint32_t nkeys, keycap;
+    // Collecting: the walk met code it cannot read (a virtual call, a function value, a death that
+    // runs what is behind a virtual reference, an extern handed a callable), which may run any
+    // function, an include file's among them
+    int opaque;
 } SiHeldWalk;
 
 // A function a generated include file declares without its body: 'extern', in a file carrying line
@@ -1124,6 +1128,7 @@ static int siBodiless(FnDclNode *fn) {
     return fn != NULL && (fn->flags & FlagExtern) && fn->lexer != NULL && (fn->lexer->flags & LexLineMarks);
 }
 
+#define SI_OPQ(w) do { (w)->opaque = 1; if (getenv("DBG1243")) fprintf(stderr, "DBG opaque line %d in %s\n", __LINE__, &(w)->fn->namesym->namestr); } while (0)
 static void siHeldFound(SiHeldWalk *w, INode *site);
 static void siHeldWalkWith(FnDclNode *fn, uint32_t held, SiHeldWalk *w, int collect);
 
@@ -1180,6 +1185,72 @@ int shapeRecordKeyKnown(INode *cont) {
             return 1;
     }
     return 0;
+}
+
+// What 'fn' runs through visible bodies (row 1243): the '@reshapes' keys of every include-file
+// function it runs, and whether it also runs code that is not read (SiHeldWalk.opaque). Memoised by
+// function once its bodies are all read
+typedef struct {
+    FnDclNode *fn;
+    const char **keys;
+    uint32_t nkeys;
+    int opaque;
+} SiRunsMemo;
+static SiRunsMemo *srMemo = NULL;
+static uint32_t srUsed = 0, srCap = 0;
+
+// May a callee that reshapes a value of type 'cont' only through a global do so through a library's
+// global? Only if it runs, through visible bodies, an include-file function whose record holds the
+// key of 'cont', or may run one (code not read). A recorded key says that some library function
+// reshapes such a value through its own global: it reaches no further than the calls that run it
+static int siRunsRecordKey(FnDclNode *fn, INode *cont) {
+    if (fn == NULL || !siVisible(fn))
+        return 1;
+    char key[256] = "";
+    itypeSpellCat(key, sizeof(key), cont, 0);
+    SiRunsMemo *m = NULL;
+    for (uint32_t i = 0; i < srUsed; ++i) {
+        if (srMemo[i].fn == fn)
+            m = &srMemo[i];
+    }
+    if (m == NULL) {
+        SiHeldWalk w;
+        siHeldWalkWith(fn, 0, &w, 1);
+        if (w.pending) {
+            // A body not read yet may run anything: yes now, asked again later
+            free((void *)w.keys);
+            return 1;
+        }
+        if (srUsed == srCap) {
+            srCap = srCap ? srCap * 2 : 64;
+            srMemo = (SiRunsMemo *)realloc(srMemo, srCap * sizeof(SiRunsMemo));
+            if (srMemo == NULL)
+                errorExit(ExitMem, "Error: Out of memory");
+        }
+        m = &srMemo[srUsed++];
+        m->fn = fn;
+        m->keys = w.keys;
+        m->nkeys = w.nkeys;
+        m->opaque = w.opaque;
+    }
+    if (getenv("DBG1243")) fprintf(stderr, "DBG runs %s key=%s opaque=%d nkeys=%u\n", &fn->namesym->namestr, key, m->opaque, m->nkeys);
+    if (m->opaque)
+        return 1;
+    for (uint32_t i = 0; i < m->nkeys; ++i) {
+        if (getenv("DBG1243")) fprintf(stderr, "   has %s\n", m->keys[i]);
+        if (strcmp(m->keys[i], key) == 0)
+            return 1;
+    }
+    return 0;
+}
+
+// Does a global reach 'cont' for a question asked of 'fn': a global of this compile
+// (reshapeGlobalsReach), or a library's, known only by what an include file records ('@reshapes'),
+// and then only if 'fn' may run a function that records it (siRunsRecordKey)
+int reshapeGlobalsReachFor(FnDclNode *fn, INode *cont) {
+    if (reshapeGlobalsReach(cont))
+        return 1;
+    return shapeRecordKeyKnown(cont) && siRunsRecordKey(fn, cont);
 }
 
 // What the include file records of 'fn', a function it cuts to 'extern' (incRecordHeld): every
@@ -1397,6 +1468,7 @@ static void siHeldCall(FnCallNode *call, SiHeldWalk *w) {
         INode *recv = nodesGet(call->args, 0);
         tagged = siTagReceiver(recv);
         if (tagged == NULL) {
+            SI_OPQ(w);
             if (iexpGetTypeDcl(recv)->tag == VirtRefTag && siHeldExpr(recv, w) && siHeldWrites(callee))
                 siHeldFound(w, (INode *)call);
             return;
@@ -1404,8 +1476,24 @@ static void siHeldCall(FnCallNode *call, SiHeldWalk *w) {
     }
     // A function reference is asked as before, of what it is handed, and a callee with no body here
     // and no record in its include file as well
-    if (callee == NULL || (tagged == NULL && !siVisible(callee) && !siBodiless(callee)))
+    if (callee == NULL || (tagged == NULL && !siVisible(callee) && !siBodiless(callee))) {
+        // A function value, or a function with no body here: what it runs is not read
+        // (a type named as a call, 'Outline(...)', makes a value and runs nothing: not opaque)
+        INode *named = isNameUseNode(fnn) ? ((NameUseNode *)fnn)->dclnode : NULL;
+        if (callee == NULL && named != NULL && isTypeNode(named)) {
+        }
+        else if (callee == NULL || !(callee->flags & FlagExtern)) {
+            if (getenv("DBG1243")) fprintf(stderr, "DBG why callee=%s objfntag=%d vis=%d use=%s dcltag=%d\n", callee ? &callee->namesym->namestr : "NULL", (int)fnn->tag, callee ? siVisible(callee) : -1, isNameUseNode(fnn) && ((NameUseNode *)fnn)->namesym ? &((NameUseNode *)fnn)->namesym->namestr : "-", isNameUseNode(fnn) && ((NameUseNode *)fnn)->dclnode ? (int)((NameUseNode *)fnn)->dclnode->tag : -1);
+            SI_OPQ(w);
+        }
+        else {
+            for (uint32_t k = 0; k < nargs; ++k) {
+                if (shapeExternReachesCallable(iexpGetTypeDcl(nodesGet(call->args, k))))
+                    SI_OPQ(w);
+            }
+        }
         return;
+    }
     uint32_t held = 0;
     for (uint32_t k = 0; k < nargs && k < 32; ++k) {
         if (siHeldExpr(nodesGet(call->args, k), w))
@@ -1432,6 +1520,7 @@ static int siHeldDeath(ShapeDeath *death, SiHeldWalk *w, INode *at) {
     if (death->kind == DeathUnsettled)
         w->pending = 1;
     else if (death->kind == DeathVirtual) {
+        SI_OPQ(w);
         // A generator whose step is not checked yet is read later
         GenInfo *gen = death->self->tag == StructTag && yieldAny() ? yieldGenOfStruct(death->self) : NULL;
         if (gen && (gen->step == NULL || !siBodyReady(gen->step)))
@@ -1538,7 +1627,7 @@ static int siDeathAsk(ShapeDeath *death, void *vc) {
             else
                 siDeathAnswer(siAsk(fn, 0, SiModeType, c->cont), c);
         }
-        else if (siVisible(fn) && reshapeGlobalsReach(c->cont))
+        else if (siVisible(fn) && reshapeGlobalsReachFor(fn, c->cont))
             siDeathAnswer(siAsk(fn, 0, SiModeOut, c->cont), c);
         return c->hit;
     }
@@ -1557,7 +1646,7 @@ static int siDeathAsk(ShapeDeath *death, void *vc) {
         return 1;
     }
     int anyreach = reshapeDeathReaches(death->self, c->cont, NULL, 0);
-    if (anyreach || reshapeGlobalsReach(c->cont))
+    if (anyreach || reshapeGlobalsReachFor(fn, c->cont))
         siDeathAnswer(siAsk(fn, 0, anyreach ? SiModeTypeG : SiModeOutG, c->cont), c);
     return c->hit;
 }
@@ -3565,7 +3654,7 @@ static int skDeathAsk(ShapeDeath *death, void *vc) {
     }
     for (int i = 0; i < n; ++i) {
         int beyond = (reshapeReach(death->self, reached[i], 1) & ReachSharedOwner) != 0;
-        if (!beyond && !reshapeGlobalsReach(reached[i]))
+        if (!beyond && !reshapeGlobalsReachFor(fn, reached[i]))
             continue;
         siHitNode = NULL;
         int answer = siAsk(fn, 0, beyond ? SiModeType : SiModeOut, reached[i]);
