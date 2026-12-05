@@ -1595,6 +1595,11 @@ static void siHeldWalkWith(FnDclNode *fn, uint32_t held, SiHeldWalk *w, int coll
         int dbgop = w->opaque;
         siVisit(f->value, siHeldNode, &ctx);
         if (getenv("DBG1243") && collect && !dbgop && w->opaque) fprintf(stderr, "DBG1243 opaque in %s\n", &f->namesym->namestr);
+        // A region's own functions call the function values it holds (its allocator, resizer, releaser
+        // and sizer): memory management, which takes no part in what a global of a library reaches
+        if (w->opaque && !dbgop && (f->flags & FlagMethFld) && ((FnSigNode *)f->vtype)->parms->used > 0
+                && coreIsRegion(iexpGetDerefTypeDcl(nodesGet(((FnSigNode *)f->vtype)->parms, 0))))
+            w->opaque = 0;
         // A held parameter taken by value dies here, but for 'self', whose death is asked of
         // the value itself (skDeath)
         FnSigNode *sig = (FnSigNode *)f->vtype;
