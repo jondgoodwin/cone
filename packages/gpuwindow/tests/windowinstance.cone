@@ -1,15 +1,18 @@
-// 'Instance.createWithWindow': an instance made by a maker (a headset
+// 'gpuwindow.createWithWindow': an instance made by a maker (a headset
 // runtime's) that also carries the extensions a window's surface needs, for a
 // program that mirrors a headset eye into a window. No window is opened, only
 // SDL's video subsystem started. Only a failure prints.
 //
 // - 'createWith' (no window) and 'createWithWindow' each call their maker once
-//   and make a valid instance.
+//   and make a valid instance, and only the second says 'hasSurfaces'.
 // - The windowed instance's create-info has more extensions than the plain
 //   one's: SDL's names for the platform's surface (two on Windows:
 //   VK_KHR_surface and VK_KHR_win32_surface).
 // - Each instance made so ends cleanly: no Vulkan call failed and the
 //   validation layer, where installed, said nothing.
+// - A window's surface asked of an instance with no surface extensions
+//   ('Instance.create') is refused at once: the Surface is not valid and one
+//   failure is counted (its message names gpuwindow's constructors, on stderr).
 //
 // It needs a GPU driver with Vulkan 1.3 and SDL3.dll; no window, no display of
 // its own, and no Vulkan SDK.
@@ -18,6 +21,7 @@ mod windowinstance;
 
 import testing use *;
 import gpu use *;
+import gpuwindow;
 import vulkan;
 
 struct Counted {
@@ -38,15 +42,27 @@ fn main() i32 {
   {
     var instance = Instance.createWith("windowinstance", &makeInstance, &plain as *u8, true);
     require(instance.isValid(), "an instance made by a maker, for no window");
+    expect(!instance.hasSurfaces(), "no surface extensions on the plain instance");
   }
   {
-    var instance = Instance.createWithWindow("windowinstance", &makeInstance, &windowed as *u8, true);
+    var instance = gpuwindow.createWithWindow("windowinstance", &makeInstance, &windowed as *u8, true);
     require(instance.isValid(), "an instance made by a maker, for a window");
+    expect(instance.hasSurfaces(), "surface extensions on the windowed instance");
   }
   expectUInt(u64.from(plain.calls), 1u64, "the plain instance's maker was called once");
   expectUInt(u64.from(windowed.calls), 1u64, "the windowed instance's maker was called once");
   expect(windowed.extensions >= plain.extensions + 2u32, "the windowed instance asks for the surface's extensions besides the plain one's");
   expectUInt(u64.from(failures()), 0u64, "no Vulkan call failed");
   expectUInt(u64.from(validationMessages()), 0u64, "no validation message");
+
+  // The refusal: an instance with no surface extensions, asked for a window's surface (a made-up handle: SDL is
+  // never asked), fails at once and counts one failure
+  {
+    var instance = Instance.create("windowinstance refusal");
+    require(instance.isValid(), "an instance made with no window");
+    let surface = gpuwindow.createSurfaceOf(&instance, 4096usize);
+    expect(!surface.isValid(), "no surface of an instance made with no surface extensions");
+    expectUInt(u64.from(failures()), 1u64, "the refusal was counted");
+  }
   done()
 }
