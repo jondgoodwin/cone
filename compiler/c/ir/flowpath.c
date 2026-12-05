@@ -1733,6 +1733,14 @@ static PathSet *pwPlaceValue(INode **nodep, int move) {
     int cand = pwCandUse == *nodep;
     int moves = cand || (move && iexpIsMove(*nodep));
     pwAccess(&pl, moves ? AccessMove : AccessRead, cand ? pwCandSite : *nodep);
+    // A value (not a reference to one) holding a borrow of a part of itself,
+    // moved: the new holder names its own storage, not the old place's
+    if (pathLoans && !cand && move && moves && pwCarries(((IExpNode *)*nodep)->vtype)) {
+        INode *movedtype = iexpGetTypeDcl(*nodep);
+        if (movedtype->tag != RefTag && movedtype->tag != VirtRefTag && movedtype->tag != ArrayRefTag
+            && movedtype->tag != PtrTag)
+            loanSelfMoved(*nodep, &pl);
+    }
     PathSet *holds = pwPlaceHolds(&pl, *nodep);
     // A narrowed reference handed on as it is points into the variant
     if (pl.narrow && !pl.deref && pl.nsteps == 0 && pwCarries(((IExpNode *)*nodep)->vtype))
@@ -8744,7 +8752,9 @@ static PathSet *pwValue(INode **nodep, int move) {
 // borrows point at and for anything further on -- whole, or, for a struct
 // declaring lifetimes, one per slot, tagged with it. A part a type
 // parameter's ''static' bound makes global (lifePartStatic) is no loan, as a
-// ''static' parameter's is not.
+// ''static' parameter's is not. What a value holds only ''static' borrows of is
+// held the same (lifeHeldStatic): its loans are global, and exist so that a call
+// handed two ways to a '&'static uni' it holds sees them.
 static PathSet *pwCallerLoans(uint32_t var) {
     INode *parmtype = pathVars[var].var->vtype;
     PathSet *holds = NULL;
@@ -8754,7 +8764,7 @@ static PathSet *pwCallerLoans(uint32_t var) {
             holds = pathSetAdd(holds, loanCaller(var, LifePartOwn));
         byvalue = 0;
     }
-    INode *held = lifeHeld(parmtype);
+    INode *held = lifeHeldStatic(parmtype);
     if (held == NULL)
         return holds;
     StructNode *slotted = lifeSlotted(held);

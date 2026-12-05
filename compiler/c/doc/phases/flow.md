@@ -1026,7 +1026,14 @@ something further on through one that may alias, does not carry it
 own reference is written `'static` holds a global borrow, and so no caller
 loan; nor does a part of a parameter a type parameter's `'static` bound makes
 global (`lifePartStatic`: every lifetime the part holds ordered at least
-`'static`, which only a bound's pair `'+T >= 'static` says). An *access* is
+`'static`, which only a bound's pair `'+T >= 'static` says). A parameter that
+holds only `'static` borrows (a `&uni W` whose field is `&'static uni T`:
+`lifeHeld` is NULL, `lifeHeldStatic` is not) is given the far (and, by value,
+near) *Held* caller loan all the same, so a call handed two ways to the place
+that field points at sees the loan both carry (`loanArgsTwice`, Row 1060). That
+loan stands for global borrows (`loanStaticOnly`): it is global for every check
+that asks (a store into a global or a `'static` field, a return, a bound),
+and `lifePartFlows` lets its part flow anywhere. An *access* is
 what an expression does to a place:
 
 | Access | Conflicts with a live loan that is |
@@ -1987,7 +1994,14 @@ through (`r.held = r.buf.view()`). Left to others: an alias loan the shape check
 follows (a `mut` view into a collection, an owner or a variant), which it asks of
 every call and store, and a far loan, of what a borrow field points at. A field
 store ends no loan (`s.held = ""` leaves it held); storing over the whole value
-does. Not asked of a move of the value, which hands the borrow on with it.
+does. A move of the value is refused the same way (`loanSelfMoved`, from
+`pwPlaceValue`, `ErrorFrozen`): `var t = s`, a by-value argument, a store into a
+struct, array or list, or a part move whose part contains the borrowed place,
+since a moved holder keeps a borrow of storage that is no longer its own. The
+loan is held per variable, not per field, so a part move that leaves the
+borrowed place behind is refused too (over-refusal, accepted). Not asked of a
+last-use move (the value dies), a counted type, a reference or pointer (no
+storage of its own), or a move through a deref.
 
 **An index that moves what it indexes.** In a variable's own storage nothing is lent,
 but moving the variable still takes what its elements own while its address is

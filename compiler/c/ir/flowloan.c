@@ -776,7 +776,7 @@ static INode *loanCallerPlace(uint32_t id) {
     INode *parmtype = loanParm(id)->vtype;
     if (loans[id].part == LifePartOwn)
         return lifePointee(parmtype);
-    INode *held = lifeHeld(parmtype);
+    INode *held = lifeHeldStatic(parmtype);
     if (held == NULL)
         return lifePointee(parmtype);
     return loans[id].part == LifePartHeld ? lifePointee(held) : held;
@@ -1066,20 +1066,29 @@ uint32_t loanStoredApart(FnSigNode *sig, PathSet *stored, PathSet *refholds, int
     return 0;
 }
 
+// A caller loan for a part holding only ''static' borrows (lifeHeldStatic): the
+// borrows it stands for are global, so it is no caller's borrow to escape or
+// to keep out of a ''static' place. It exists only so a call handed two ways
+// through it sees the sharing.
+static int loanStaticOnly(uint32_t id) {
+    return loans[id].kind == LoanCaller && loans[id].part != LifePartOwn
+        && lifeHeld(loanParm(id)->vtype) == NULL;
+}
+
 uint32_t loanNotGlobalIn(PathSet *set) {
     if (set == NULL)
         return 0;
     uint32_t n = set->cnt;
     for (uint32_t i = 0; i < n; ++i) {
         uint32_t id = loanOf(set->ids[i]);
-        if (loans[id].kind == LoanCaller || loanIsLocal(id))
+        if ((loans[id].kind == LoanCaller && !loanStaticOnly(id)) || loanIsLocal(id))
             return id;
     }
     return 0;
 }
 
 int loanIsGlobal(uint32_t id) {
-    return loans[id].kind != LoanCaller && !loanIsLocal(id);
+    return (loans[id].kind != LoanCaller || loanStaticOnly(id)) && !loanIsLocal(id);
 }
 
 uint32_t loanNotBoundIn(FnSigNode *sig, PathSet *set, Name *bound) {
@@ -1091,7 +1100,8 @@ uint32_t loanNotBoundIn(FnSigNode *sig, PathSet *set, Name *bound) {
         uint32_t id = loanOf(set->ids[i]);
         if (loanIsLocal(id))
             return id;
-        if (loans[id].kind == LoanCaller && !lifePartOutlives(sig, loanParm(id)->vtype, loans[id].part, bound))
+        if (loans[id].kind == LoanCaller && !loanStaticOnly(id)
+            && !lifePartOutlives(sig, loanParm(id)->vtype, loans[id].part, bound))
             return id;
     }
     return 0;
@@ -1105,7 +1115,7 @@ uint32_t loanNotStaticIn(FnSigNode *sig, PathSet *set) {
         uint32_t id = loanOf(set->ids[i]);
         if (loanIsLocal(id))
             return id;
-        if (loans[id].kind == LoanCaller
+        if (loans[id].kind == LoanCaller && !loanStaticOnly(id)
             && !lifePartOutlives(sig, loanParm(id)->vtype, loans[id].part, staticLifeName))
             return id;
     }
@@ -1119,7 +1129,7 @@ uint32_t loanNotGlobalInAs(PathSet *set, int near, int far) {
         if ((set->ids[i] & LoanFar) ? !far : !near)
             continue;
         uint32_t id = loanOf(set->ids[i]);
-        if (loans[id].kind == LoanCaller || loanIsLocal(id))
+        if ((loans[id].kind == LoanCaller && !loanStaticOnly(id)) || loanIsLocal(id))
             return id;
     }
     return 0;
@@ -2383,6 +2393,30 @@ void loanSelfLent(INode *site, Place *pl, int access) {
     errorMsgNode(site, ErrorFrozen,
         "'%s' holds a borrow of its own '%s' (made %s), so it may not be %s here: whoever it is lent to could replace what is borrowed and then use the borrow still held. Storing over the field that holds the borrow does not end it; storing over all of the value does. Keep the borrow in a local of its own, or keep an index or offset instead.",
         lent, borrowed, where, loanAttempt(access));
+}
+
+// A value that holds a borrow of a part of itself ('s.held = s.buf.view()'),
+// moved to a new holder (a binding, a by-value argument, a store or push): the
+// borrow came along, but a loan is asked by the name of the place it is made
+// of, so nothing ties it to the new holder's own storage any more, and the new
+// holder may replace what is borrowed and read the borrow. The move itself is
+// the error. 'pl' is the place moved, and it must contain what is borrowed
+void loanSelfMoved(INode *site, Place *pl) {
+    if (pl->deref)
+        return;
+    uint32_t id = loanHeldWithin(pl->var, pl, AccessMove);
+    if (id == 0 || !loanReportOnce(site))
+        return;
+    Loan *loan = &loans[id];
+    char borrowed[160];
+    char moved[160];
+    char where[160];
+    loanPlaceName(&loan->place, borrowed, sizeof(borrowed));
+    loanPlaceName(pl, moved, sizeof(moved));
+    loanWhere(loan, where, sizeof(where));
+    errorMsgNode(site, ErrorFrozen,
+        "'%s' holds a borrow of its own '%s' (made %s), so it may not be moved here: the borrow would go with it but point at the place it left, and the new holder could replace what is borrowed and then use the borrow still held. Keep the borrow in a local of its own, or keep an index or offset instead.",
+        moved, borrowed, where);
 }
 
 // Is this loan the one the read-only borrow '&p' written as the operand made?

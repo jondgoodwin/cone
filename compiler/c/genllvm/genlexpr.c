@@ -334,6 +334,63 @@ static LLVMValueRef genlCallLibm(GenState *gen, const char *cname, LLVMTypeRef t
     return LLVMBuildCall2(gen->builder, fntype, fn, args, nargs, "");
 }
 
+// Cone's own math (conestd's math*.cone): the C name of the function that
+// computes one of the CPU's math methods in the same bits on every platform,
+// or NULL where the method is still LLVM's intrinsic. The name is Cone's own, so
+// LLVM neither folds the call with the host's libm nor rewrites it ('sin' and
+// 'cos' to 'sincos', 'pow(x, 0.5)' to 'sqrt'). A GPU has its own instructions,
+// and a WebAssembly program does not link conestd, so both keep the intrinsic.
+const char *genlConeMathName(GenState *gen, int16_t kind) {
+    if (gen->opt->gpu || gen->opt->wasm)
+        return NULL;
+    switch (kind) {
+    case SinIntrinsic: return "sin";
+    case CosIntrinsic: return "cos";
+    case TanIntrinsic: return "tan";
+    case Atan2Intrinsic: return "atan2";
+    case ExpIntrinsic: return "exp";
+    case LnIntrinsic: return "log";
+    case PowIntrinsic: return "pow";
+    default: return NULL;
+    }
+}
+
+// Call conestd's 'cone_<base>' (an f32's 'cone_<base>f') on a float, or on each
+// lane of a vector of them. The declaration says the function reads and writes
+// no memory, cannot unwind and returns, so a call is hoisted and shared as the
+// intrinsic's was
+LLVMValueRef genlCallConeMath(GenState *gen, const char *base, LLVMTypeRef type, LLVMValueRef *args, unsigned nargs) {
+    if (LLVMGetTypeKind(type) == LLVMVectorTypeKind) {
+        LLVMTypeRef lanetype = LLVMGetElementType(type);
+        LLVMTypeRef i32 = LLVMInt32TypeInContext(gen->context);
+        LLVMValueRef result = LLVMGetUndef(type);
+        for (unsigned lane = 0; lane < LLVMGetVectorSize(type); ++lane) {
+            LLVMValueRef idx = LLVMConstInt(i32, lane, 0);
+            LLVMValueRef laneargs[2];
+            for (unsigned a = 0; a < nargs; ++a)
+                laneargs[a] = LLVMBuildExtractElement(gen->builder, args[a], idx, "");
+            result = LLVMBuildInsertElement(gen->builder, result,
+                genlCallConeMath(gen, base, lanetype, laneargs, nargs), idx, "");
+        }
+        return result;
+    }
+    char name[32];
+    snprintf(name, sizeof(name), "cone_%s%s", base, LLVMGetTypeKind(type) == LLVMFloatTypeKind ? "f" : "");
+    LLVMTypeRef params[2] = { type, type };
+    LLVMTypeRef fntype = LLVMFunctionType(type, params, nargs, 0);
+    LLVMValueRef fn = LLVMGetNamedFunction(gen->module, name);
+    if (!fn) {
+        fn = LLVMAddFunction(gen->module, name, fntype);
+        LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex,
+            LLVMCreateEnumAttribute(gen->context, LLVMGetEnumAttributeKindForName("memory", 6), 0));
+        LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex,
+            LLVMCreateEnumAttribute(gen->context, LLVMGetEnumAttributeKindForName("nounwind", 8), 0));
+        LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex,
+            LLVMCreateEnumAttribute(gen->context, LLVMGetEnumAttributeKindForName("willreturn", 10), 0));
+    }
+    return LLVMBuildCall2(gen->builder, fntype, fn, args, nargs, "");
+}
+
 // An integer value of one width as another, its low bits kept or zeros added
 static LLVMValueRef genlIntResize(GenState *gen, LLVMValueRef val, LLVMTypeRef to) {
     unsigned from = LLVMGetIntTypeWidth(LLVMTypeOf(val));
@@ -493,6 +550,13 @@ static LLVMValueRef genlNumberIntrinsic(GenState *gen, int16_t kind, INode *type
     LLVMTypeRef llvmtype = genlType(gen, type);
     LLVMValueRef args[3];
     args[0] = fnargs[0];
+    const char *conemath = genlConeMathName(gen, kind);
+    if (conemath) {
+        unsigned nargs = (kind == Atan2Intrinsic || kind == PowIntrinsic) ? 2 : 1;
+        if (nargs == 2)
+            args[1] = fnargs[1];
+        return genlCallConeMath(gen, conemath, llvmtype, args, nargs);
+    }
     switch (kind) {
     case AbsIntrinsic:
         if (isfloat)
@@ -1561,12 +1625,20 @@ LLVMValueRef genlFnCallInternal(GenState *gen, int dispatch, INode *objfn, uint3
             case SinIntrinsic:
             {
                 char *fnname = bitwidth == 32 ? "llvm.sin.f32" : "llvm.sin.f64";
+                if (genlConeMathName(gen, SinIntrinsic)) {
+                    fncallret = genlCallConeMath(gen, "sin", LLVMTypeOf(fnargs[0]), fnargs, 1);
+                    break;
+                }
                 fncallret = genlCallIntrinsicFn(gen, fnname, fnuse, fnargs, fnargcnt);
                 break;
             }
             case CosIntrinsic:
             {
                 char *fnname = bitwidth == 32 ? "llvm.cos.f32" : "llvm.cos.f64";
+                if (genlConeMathName(gen, CosIntrinsic)) {
+                    fncallret = genlCallConeMath(gen, "cos", LLVMTypeOf(fnargs[0]), fnargs, 1);
+                    break;
+                }
                 fncallret = genlCallIntrinsicFn(gen, fnname, fnuse, fnargs, fnargcnt);
                 break;
             }

@@ -603,7 +603,9 @@ refused where it is made, so the walk need not tell one. That the borrow lasts
 the whole program is not in the type, which instancing erases, so the mode says
 who vouches: `StaticVouched` for a generic's parameter bounded `+ 'static`
 (`genericStaticHow`; each call is held to hand it only global borrows, by
-`lifePartStatic`), `StaticWritten` for a signature that writes the borrow
+`lifePartStatic`; a part holding only `'static` borrows is global too, and keeps a
+caller loan only so two ways to a `&'static uni` it holds are seen, Row 1060),
+`StaticWritten` for a signature that writes the borrow
 `'static`, the only form an actor's behaviour or initializer takes, in its
 parameters and its reply. `StaticOff`, the strict mode, still lets a borrow
 through that is written `'static` in its type (`ref->lifename == staticLifeName`,

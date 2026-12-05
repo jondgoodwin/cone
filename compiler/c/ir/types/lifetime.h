@@ -146,6 +146,11 @@ Name *lifeSlotName(INode *use, uint32_t k);
 // gathered of a type here pass them too
 INode *lifeHeld(INode *parmtype);
 
+// lifeHeld, or, where it holds only ''static' borrows, what it holds all the same: a
+// '&'static uni' read out of it is one way to its referent, which a call handed two ways
+// to it must see (row 1060). The loans of that part are global: they flow anywhere.
+INode *lifeHeldStatic(INode *parmtype);
+
 // Is this a borrowed reference whose own lifetime a caller lends: no
 // function's, no ''static'?
 int lifeIsOwnBorrow(INode *parmtype);
