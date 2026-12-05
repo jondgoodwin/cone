@@ -95,10 +95,10 @@ struct StreamHold is Move {
   pipe: Pipe;                   // once taken
   told: bool;
 
-  fn over(self: &mut, cut: bool) {
+  fn over(self: &mut) {
     if told { return; }
     told = true;
-    boss.streamOver(which, cut);
+    boss.streamOver(which);
   }
 
   // Dropped before its end: the pipe goes to the owner, to be drained or closed
@@ -124,7 +124,7 @@ async fn childStream(boss: ChildStages, which: u32, var hold: StreamHold) yields
         match cut {
           // a cut is this stream let go of: 'hold' tells the owner it was dropped, as it does for any drop
           case var Some(e) {
-            #if #defined("MUT_CUT_KILLS") { hold.over(true); }
+            #if #defined("MUT_CUT_KILLS") { boss.kill(); }
             yield Err[IoBuf, AnyError](e);
             return;
           }
@@ -139,7 +139,7 @@ async fn childStream(boss: ChildStages, which: u32, var hold: StreamHold) yields
               var after = cutError();
               match after {
                 case var Some(e) {
-                  #if #defined("MUT_CUT_KILLS") { hold.over(true); }
+                  #if #defined("MUT_CUT_KILLS") { boss.kill(); }
                   yield Err[IoBuf, AnyError](e);
                   return;
                 }
@@ -147,7 +147,7 @@ async fn childStream(boss: ChildStages, which: u32, var hold: StreamHold) yields
               }
               // the pipe closed because the child was killed for a cancel: not the end of the stream
               let killed = await boss.wasCut();
-              hold.over(false);
+              hold.over();
               if killed { yield Err[IoBuf, AnyError](AnyError.from(Cancelled(Cause.Cancelled))); }
               return;
             }
@@ -158,7 +158,7 @@ async fn childStream(boss: ChildStages, which: u32, var hold: StreamHold) yields
             let failure = ioFailed(e);
             // a cut is the stream let go of (dropped); a read's own failure is its end
             let isCut = failure.holds[Cancelled]();
-            #if #defined("MUT_CUT_KILLS") { hold.over(isCut); } #else { if !isCut { hold.over(false); } }
+            #if #defined("MUT_CUT_KILLS") { if isCut { boss.kill(); } } #else { if !isCut { hold.over(); } }
             yield Err[IoBuf, AnyError](failure);
             return;
           }
@@ -166,7 +166,7 @@ async fn childStream(boss: ChildStages, which: u32, var hold: StreamHold) yields
       }
     }
     case let Err(e) {
-      hold.over(false);
+      hold.over();
       yield Err[IoBuf, AnyError](e);
     }
 
@@ -398,11 +398,10 @@ pub actor ChildStages {
     cancelled
   }
 
-  // A stream ended at a step ('cut': cut off, which stops the child). For this package's generators
-  pub async fn streamOver(self, which: u32, cut: bool) {
+  // A stream ended (whole, or by a failure of its own). For this package's generators
+  pub async fn streamOver(self, which: u32) {
     self.letGoOf(which);
     ended = ended + 1u32;
-    if cut { self.stopChild(); }
     self.check();
   }
 
