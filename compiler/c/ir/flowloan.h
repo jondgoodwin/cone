@@ -304,6 +304,10 @@ void loanAccessBeyond(Place *pl, int access, INode *node);
 // refused where the value there holds a borrow of a part of itself
 void loanSelfLent(INode *site, Place *pl, int access);
 
+// A move of the place 'pl' to a new holder: refused where the value there holds
+// a borrow of a part of itself
+void loanSelfMoved(INode *site, Place *pl);
+
 // A use of a holder: its pending conflicts fire, each reported once
 void loanUse(uint32_t var, INode *usenode);
 
@@ -414,6 +418,7 @@ int loanShapeGlobalView(uint32_t loan);
 // A call result's loan whose borrows point at values of a trait that no global could hold
 // ('&<Error', beside globals that hold no Error): no global is another way to what it lent
 void loanNoGlobalHolds(uint32_t loan, int noholder);
+int loanHasNoHolder(uint32_t loan);
 int loanShapeReaches(uint32_t loan, const LoanReach *r);
 // A marked loan through references a caller lent and nothing else: never into a value this
 // function owns whole

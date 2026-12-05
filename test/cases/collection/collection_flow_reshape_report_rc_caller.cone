@@ -1,0 +1,39 @@
+// Row 1100: what makes a global's 'Rc' no other way to a 'source' view is that a caller cannot take
+// a borrow from it and call through it: 'c.report' below hands a view into what the global's 'Rc'
+// owns to a call that stores over the global ('Inner.toText' replaces it, freeing 'Chain', its
+// 'inner' and what 'source' lent). Refused at the caller.
+
+mod collection_flow_reshape_report_rc_caller;
+
+import collections use *;
+
+trait MyErr {
+  pub fn toText(self: &, out: &uni TextOut);
+  pub fn source(self: &) Option[&<MyErr] { None }
+  pub fn report(self: &, out: &uni TextOut) {
+    self.toText(out);
+    let cur = self.source();
+    match cur {
+      case let Some(cause) { out <- " <- "; cause.toText(out); }
+      case is None { }
+    }
+  }
+}
+struct Inner is MyErr {
+  line: String;
+  pub fn toText(self: &, out: &uni TextOut) { g = None[Rc[mut, Chain]]; out <- line.view(); }
+}
+struct Chain is MyErr {
+  top: String;
+  inner: Inner;
+  pub fn toText(self: &, out: &uni TextOut) { out <- top.view(); }
+  pub fn source(self: &) Option[&<MyErr] { Some[&<MyErr](&inner) }
+}
+var g: Option[Rc[mut, Chain]] = None[Rc[mut, Chain]];  //~ ErrorGlobalShare "Global g (Option) is a plain 'var'"
+fn main() {
+  var out = TextOut.record(0usize, null, 1u32);
+  match g {
+    case let Some(c) { c.report(&uni out); }   //~ ErrorShapeReshape "a 'var' global reaches"
+    case is None { }
+  }
+}

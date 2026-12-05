@@ -352,3 +352,14 @@ package, and `sliceEqDclNameRes` holds the declaration to that one signature
 | a float's encoding (`bits`, `exponent`, `mantissa`, `signBit`, and the static `f32.fromBits`) | `corenumber.c` `nbrFloatBitMethods` (kinds `FloatBitsIntrinsic` to `FloatSignBitIntrinsic`, built in C, no registry entry, no Cone declaration since the integer type follows the width); `genlexpr.c` `genlFloatBits`; the static path `fncall.c` `fnCallNumberStatic`. The `fromBits` declaration is marked `TypeChecked` because a call by name demands the declaration's check and a number type has no struct or module to check it under |
 | declarations | `packages/core/src/core.cone`, `struct @opaque mem` and `enum MemOrder` |
 | tests | `test/cases/intrinsic/` |
+
+## CPU-feature intrinsics (row 1214)
+
+Declared in `mem` beside the others, with no fallback body, lowered in `genlDeclaredIntrinsic`
+(`genllvm/genlexpr.c`). `@target("...")` on a function (`parseTargetAttr`, `FnDclNode.target`) gives it
+LLVM's `target-features` string (`genlFn`); the names are `targetFeatureKnown`'s.
+
+| Intrinsic | Phase | Lowering |
+|---|---|---|
+| `sha256rnds2[T]`, `sha256msg1[T]`, `sha256msg2[T]` | operation | a call of `llvm.x86.sha256rnds2` / `msg1` / `msg2` on `<4 x i32>`; T is `Vector[u32, 4]` only (`ClassVecU32x4`). A call outside a function whose `@target` names `sha` is `ErrorTargetNeeded` (`intrinsicTargetCheck`, from `fnCallFinalizeArgs`); on a target that is not x86, generation reports `ErrorTargetNeeded` too |
+| `cpuHas(feature: &str)` | operation | the argument must be a string literal naming a known feature (`ErrorTargetFeature`). On x86 a call of the internal function `cone.cpufeatures`, which asks `cpuid` (leaf 1 ecx, leaf 7 ebx, inline asm one register at a time, since the C ABI pass rewrites a struct-returning asm call) once and caches a mask in an internal global; constant false on any other target, a GPU or WebAssembly |

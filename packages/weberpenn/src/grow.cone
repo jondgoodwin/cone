@@ -35,7 +35,7 @@ fn radiusAt(p: &TreeParams, lv: i32, r0: f32, z: f32, flared: bool) f32 {
   var r = r0 * (1. - taper * z * 0.97);
   if lv == 0 && flared {
     let y = (1. - 8. * z).max(0.);
-    r = r * (1. + p.flare * (libc.powf(100., y) - 1.) / 100. * 1.);
+    r = r * (1. + p.flare * ((100.0f32).pow(y) - 1.) / 100. * 1.);
   }
   r.max(p.minRadius)
 }
@@ -97,8 +97,8 @@ fn buildStem(p: &TreeParams, rng: &mut Rng, job: Job, trunk: f32, tree: &mut Tre
       if kinkErr >= 1. {
         kinkErr = kinkErr - 1.;
         let az = rng.unit() * 6.2831853;
-        let kx = lp.kinkAngle * libc.cosf(az);
-        let ky = lp.kinkAngle * libc.sinf(az);
+        let kx = lp.kinkAngle * az.cos();
+        let ky = lp.kinkAngle * az.sin();
         q = yawQ(pitchQ(q, kx), ky);
         frames.set(frames.len() - 1usize, q);
         pend = Vec2(pend.x - kx * p.kinkRecover, pend.y - ky * p.kinkRecover);
@@ -116,7 +116,7 @@ fn buildStem(p: &TreeParams, rng: &mut Rng, job: Job, trunk: f32, tree: &mut Tre
         let steep = libc.sqrtf((1. - a.y * a.y).max(0.));
         let sa = (lp.splitAngle + lp.splitAngleV * rng.signed()).max(0.) * (0.7 + 0.3 * steep);
         let az = rng.unit() * 6.2831853;
-        let ax = v3(libc.cosf(az), 0., libc.sinf(az));
+        let ax = v3(az.cos(), 0., az.sin());
         // the clone: turned by sa about a horizontal-in-frame axis at the azimuth
         let qc = (Quat.angleAxis(radians(sa), (q * ax)) * q).normalize();
         let rem = job.length * (1. - z);
@@ -275,7 +275,7 @@ fn placeChildren(p: &TreeParams, rng: &mut Rng, job: Job, trunk: f32, pts: &List
         if across.length() > 0.2 {
           let f = unitv(across);
           let x0 = qa * v3(1., 0., 0.);
-          let ang = degrees(libc.atan2f(pa.dot(x0.cross(f)), x0.dot(f)));
+          let ang = degrees(pa.dot(x0.cross(f)).atan2(x0.dot(f)));
           rollUsed = ang + 360. / f32.from(per) * f32.from(j) + (1. - cp.flat) * roll;
         }
       }
@@ -293,7 +293,7 @@ fn placeChildren(p: &TreeParams, rng: &mut Rng, job: Job, trunk: f32, pts: &List
       var skipChance = cp.skip;
       if lv == 0 && p.windBias > 0. {
         let a = axisOf(qc);
-        let w = libc.cosf(libc.atan2f(a.z, a.x) - radians(p.windAzimuth));
+        let w = (a.z.atan2(a.x) - radians(p.windAzimuth)).cos();
         cl = cl * (1. + 0.55 * p.windBias * w);
         skipChance = skipChance + 0.3 * p.windBias * (1. - w);
       }
@@ -301,7 +301,7 @@ fn placeChildren(p: &TreeParams, rng: &mut Rng, job: Job, trunk: f32, pts: &List
       let rp = radiusAtT(rad, t);
       let ratio = (cl / L.max(0.001)).clamp(0.01, 1.);
       let rc = if cp.radiusShare > 0. { rp * cp.radiusShare * (1. + 0.15 * rng.signed()) }
-        else { rp.min(rp * libc.powf(ratio, p.ratioPower)) };
+        else { rp.min(rp * ratio.pow(p.ratioPower)) };
       if cl > 0.02 && rc > 0. && !dropped {
         // the radius at the base: radiusAt tapers from 'radius', so start at rc
         jobs.push(Job(c, si, at, qc, cl, rc, 1., Vec2(0., 0.), 0));

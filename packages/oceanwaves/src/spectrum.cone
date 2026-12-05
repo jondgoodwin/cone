@@ -56,7 +56,7 @@ pub struct SeaState {
   // JONSWAP's alpha
   pub fn alpha(self: &) f32 {
     let u = windSpeed.max(0.05);
-    let a = 0.076 * libc.powf(u * u / (fetch * GRAVITY), 0.22);
+    let a = 0.076 * (u * u / (fetch * GRAVITY)).pow(0.22);
     a.max(0.0081)
   }
 
@@ -64,7 +64,7 @@ pub struct SeaState {
   // sea's 0.877 g / U
   pub fn peakFrequency(self: &) f32 {
     let u = windSpeed.max(0.05);
-    let limited = 22. * libc.powf(GRAVITY * GRAVITY / (u * fetch), 1. / 3.);
+    let limited = 22. * (GRAVITY * GRAVITY / (u * fetch)).pow(1. / 3.);
     let developed = 0.877 * GRAVITY / u;
     limited.max(developed)
   }
@@ -74,9 +74,9 @@ pub struct SeaState {
     if w <= 0.0001 { return 0.; }
     let wp = self.peakFrequency();
     let sigma = if w <= wp { 0.07f } else { 0.09 };
-    let r = libc.expf(0. - (w - wp) * (w - wp) / (2. * sigma * sigma * wp * wp));
+    let r = (0. - (w - wp) * (w - wp) / (2. * sigma * sigma * wp * wp)).exp();
     let w5 = w * w * w * w * w;
-    self.alpha() * GRAVITY * GRAVITY / w5 * libc.expf(-1.25 * libc.powf(wp / w, 4.)) * libc.powf(peakEnhancement, r)
+    self.alpha() * GRAVITY * GRAVITY / w5 * (-1.25 * (wp / w).pow(4.)).exp() * peakEnhancement.pow(r)
   }
 
   // The directional exponent s at frequency w
@@ -85,10 +85,10 @@ pub struct SeaState {
     let ratio = w / wp;
     var s: f32 = 0.;
     if ratio < 1.05 {
-      s = 6.97 * libc.powf(ratio, 4.06);
+      s = 6.97 * ratio.pow(4.06);
     } else {
       let mu = -2.33 - 1.45 * (windSpeed.max(0.05) * wp / GRAVITY - 1.17);
-      s = 9.77 * libc.powf(ratio, mu);
+      s = 9.77 * ratio.pow(mu);
     }
     (s * spread).max(0.05)
   }
@@ -96,8 +96,8 @@ pub struct SeaState {
   // The directional factor D(w, theta): integrates to 1 over theta in [-pi, pi)
   pub fn direction(self: &, w: f32, theta: f32) f32 {
     let s = self.spreadExponent(w);
-    let c = libc.fabsf(libc.cosf((theta - windDirection) * 0.5));
-    gammaRatio(s) * libc.powf(c, 2. * s)
+    let c = libc.fabsf(((theta - windDirection) * 0.5).cos());
+    gammaRatio(s) * c.pow(2. * s)
   }
 
   // The significant wave height implied: 4 sqrt(m0), m0 the integral of S(w) over w
@@ -137,13 +137,13 @@ fn lnGamma(x: f64) f64 {
     a = a + c[i] / (xx + f64.from(i));
     i = i + 1usize;
   }
-  0.5 * libc.log(6.283185307179586) + (xx + 0.5) * libc.log(t) - t + libc.log(a)
+  0.5 * (6.283185307179586f64).ln() + (xx + 0.5) * t.ln() - t + a.ln()
 }
 
 // Q(s) = Gamma(s + 1) / (2 sqrt(pi) Gamma(s + 1/2)): what makes cos^(2s)(theta / 2) integrate to 1
 fn gammaRatio(s: f32) f32 {
   let sd = f64.from(s);
-  f32.from(libc.exp(lnGamma(sd + 1.0) - lnGamma(sd + 0.5)) / (2.0 * 1.7724538509055159))
+  f32.from((lnGamma(sd + 1.0) - lnGamma(sd + 0.5)).exp() / (2.0 * 1.7724538509055159))
 }
 
 // The dispersion relation: w for the wavenumber k at depth d
@@ -151,7 +151,7 @@ pub fn angularFrequency(k: f32, depth: f32) f32 {
   let kd = k * depth;
   var th: f32 = 1.;
   if kd < 20. {
-    let e = libc.expf(2. * kd);
+    let e = (2. * kd).exp();
     th = (e - 1.) / (e + 1.);
   }
   (GRAVITY * k * th).sqrt()
@@ -162,7 +162,7 @@ pub fn groupVelocity(k: f32, depth: f32) f32 {
   let kd = k * depth;
   let w = angularFrequency(k, depth);
   if kd >= 20. { return GRAVITY / (2. * w); }
-  let e = libc.expf(2. * kd);
+  let e = (2. * kd).exp();
   let th = (e - 1.) / (e + 1.);
   let sech2 = 1. - th * th;
   GRAVITY * (th + kd * sech2) / (2. * w)

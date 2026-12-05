@@ -143,7 +143,7 @@ fn mapleRadius(th: f32) f32 {
     let w = if k == 0 { 42.f } else { 36. };
     let x = (th - phi).abs() / w;
     if x < 1. {
-      let b = a * libc.powf(libc.cosf(1.5707963 * x), 1.5);
+      let b = a * ((1.5707963 * x).cos()).pow(1.5);
       if b > best { best = b; }
     }
     k = k + 1;
@@ -169,7 +169,7 @@ fn addMapleBlade(m: &mut mesh.Mesh, fp: &FoliageParams, at: Vec3, fy: Vec3, fz: 
     var s = mapleRadius(th);
     if n >= 25 { s = s * (1. + (if k % 2 == 0 { 0.045f } else { -0.045 })); }
     let a = radians(th);
-    pu.push(Vec2(rr * s * libc.sinf(a), cy + rr * s * libc.cosf(a)));
+    pu.push(Vec2(rr * s * a.sin(), cy + rr * s * a.cos()));
     k = k + 1;
   }
   // front-face vertices then back-face vertices
@@ -251,7 +251,7 @@ fn addPlumes(m: &mut mesh.Mesh, tree: &Tree, fp: &FoliageParams, rng: &mut Rng, 
             let edge = unitv(flat.cross(tan));
             let across = if rib == 0 { flat } else { unitv(edge + v3(0., 0.4, 0.)) };
             let u01 = (t - fp.plumeStart) / (1. - fp.plumeStart).max(0.01);
-            let w = half * libc.sinf(pi * libc.sqrtf((u01 * 0.85 + 0.15).clamp(0., 1.))) * (0.35 + 0.65 * (1. - 0.4 * u01));
+            let w = half * (pi * libc.sqrtf((u01 * 0.85 + 0.15).clamp(0., 1.))).sin() * (0.35 + 0.65 * (1. - 0.4 * u01));
             let drop = v3(0., 0. - fp.plumeDroop * w, 0.);
             let radial = unitv(p - centre);
             let nn = unitv(unitv(across.cross(tan)) * (1. - fp.lean) + radial * fp.lean + v3(0., 0.25, 0.));
@@ -288,8 +288,8 @@ fn addPlumes(m: &mut mesh.Mesh, tree: &Tree, fp: &FoliageParams, rng: &mut Rng, 
 
 // 'v' turned 'deg' degrees about the unit vector 'axis' (Rodrigues)
 fn turnAbout(v: Vec3, axis: Vec3, deg: f32) Vec3 {
-  let c = libc.cosf(radians(deg));
-  let s = libc.sinf(radians(deg));
+  let c = radians(deg).cos();
+  let s = radians(deg).sin();
   v * c + axis.cross(v) * s + axis * (axis.dot(v) * (1. - c))
 }
 
@@ -425,8 +425,8 @@ fn addTufts(m: &mut mesh.Mesh, tree: &Tree, fp: &FoliageParams, rng: &mut Rng) {
         } else {
           if rng.unit() < 0.2 { sgn = 0. - sgn; }
           let splay = radians(fp.tuftSplay * (0.7 + 0.6 * rng.unit()));
-          axis = unitv(tan * libc.cosf(splay) + flat * (sgn * libc.sinf(splay)));
-          axis = unitv(axis - up * libc.sinf(radians(fp.tuftDroop)));
+          axis = unitv(tan * splay.cos() + flat * (sgn * splay.sin()));
+          axis = unitv(axis - up * radians(fp.tuftDroop).sin());
           sgn = 0. - sgn;
         }
         let size = fp.tuftSize * (1. + fp.tuftSizeV * rng.signed()) * (if tip { 1.25 } else { 0.8 + 0.3 * t });
@@ -671,7 +671,7 @@ fn addBranchlets(m: &mut mesh.Mesh, tree: &Tree, fp: &FoliageParams, rng: &mut R
         let p1 = stemAt(st, (ta + tb) * 0.5, &mut d1);
         let p2raw = stemAt(st, tb, &mut d2);
         if (p2raw - p0).length() > 0.05 {
-          let lift = up * (libc.sinf(radians(fp.brTipLift)) * cardLen * 0.5);
+          let lift = up * (radians(fp.brTipLift).sin() * cardLen * 0.5);
           let p2 = p2raw + lift;
           let tan = unitv(p2 - p0);
           let w0 = flatAcross(unitv(p2raw - p0));
@@ -750,7 +750,7 @@ pub fn foliageMesh(tree: &Tree, fp: &FoliageParams) mesh.Mesh {
       let size = fp.leafSize * (1. + fp.leafSizeV * rng.signed());
       // the petiole leaves the node across the stem, rising, and the blade runs on flat
       let side = unitv(s.side - s.axis * s.axis.dot(s.side));
-      let pd = unitv(side * libc.cosf(fp.lift) + s.axis * 0.35 + v3(0., libc.sinf(fp.lift), 0.));
+      let pd = unitv(side * fp.lift.cos() + s.axis * 0.35 + v3(0., fp.lift.sin(), 0.));
       let base = s.pos + pd * fp.petiole;
       var fy = unitv(v3(pd.x, pd.y * 0.25, pd.z));
       let fz0 = unitv(v3(0., 1., 0.) - fy * fy.y);
@@ -765,7 +765,7 @@ pub fn foliageMesh(tree: &Tree, fp: &FoliageParams) mesh.Mesh {
         let ang = 6.2831853 * (f32.from(t) + 0.5 * rng.unit()) / f32.from(tf);
         let sideA = unitv(s.side - s.axis * s.axis.dot(s.side));
         let sideB = s.axis.cross(sideA);
-        let out = unitv(sideA * libc.cosf(ang) + sideB * libc.sinf(ang));
+        let out = unitv(sideA * ang.cos() + sideB * ang.sin());
         let dir = unitv(out * 0.9 + s.axis * 0.5 - v3(0., fp.needleDroop, 0.));
         let len = fp.needleLength * (1. + fp.leafSizeV * rng.signed());
         let tip = s.pos + dir * len;

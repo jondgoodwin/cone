@@ -535,7 +535,10 @@ represented; this section is what they must add up to.
 - **Moving a holder.** Moving a value that holds borrows moves the holder, which
   changes how long the borrows it holds must last. So either the holder's type
   carries the bound wherever it goes (a struct's lifetime parameter), or the
-  holder cannot move (a fixed place).
+  holder cannot move (a fixed place). A value that borrows from a part of what it
+  owns itself (`s.held = s.buf.view()`) is the case where the holder cannot move:
+  `var t = s`, a by-value argument or a store of it is refused (`loanSelfMoved`),
+  as lending it writably (`&mut s`) already was.
 - **Arenas** are holders. The borrow of an arena may be shorter than the arena,
   and what is stored inside must outlive the arena, or at least what its
   finalizers read (two lifetimes, handle and insides, 7 Nov; only a finalizer
@@ -587,12 +590,6 @@ not happen today):
   writes the global by name, called by a callee that is handed the borrow alone, is accepted
   (`collection_global_handed_nocallable`). Closed by row 1160 (per-argument summaries of
   global writes).
-- A value that borrows from what it owns itself (`s.held = s.buf.view()`) can
-  still be moved (`var t = s`, or passed by value), after which nothing ties the
-  borrow to `t.buf`, which may then be replaced and `held` read (row 1067). It
-  may not be lent writably (`&mut s`, a `&mut self` method). A view through a
-  borrow field taken in such a `t.m()` is read the same way (row 1051 let a
-  sibling that releases change beside it).
 - Lifetimes are dropped from types when types are compared (`refIsSame`,
   `refFindSuper`), so a generic `T`'s lifetime can be neither named nor checked,
   and `'b + T` cannot yet be written.

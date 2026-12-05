@@ -1,0 +1,459 @@
+// math32pow: cone_powf, the correctly rounded x^y in f32, the same bits on every platform.
+//
+// Source: CORE-MATH, src/binary32/pow/powf.c (Alexei Sibidanov and Paul Zimmermann), commit f1793a3
+// (https://gitlab.inria.fr/core-math/core-math). Its tables are read from that file by gen.py as exact bits;
+// the algorithm and constants are its own: a fast path, x^y = 2^(y log2 x) from a 33-entry table of 1/x and a
+// degree-7 polynomial for log2 and a degree-5 one for 2^h, in double, and, when the result lies near enough to a
+// rounding boundary, the accurate path (as_powf_accurate2: double-double log2 and exp2, 13 and 18 terms).
+// CORE-MATH's licence, kept with the code:
+//
+// Correctly-rounded power function for binary32 values.
+//
+// Copyright (c) 2022-2025 Alexei Sibidanov and Paul Zimmermann
+//
+// This file is part of the CORE-MATH project
+// (https://core-math.gitlabpages.inria.fr/).
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+//
+//
+// Error: CORE-MATH states the result is correctly rounded (error at most 0.5 ulp) for every f32 pair, in all four
+// rounding modes. This port is round-to-nearest only (Cone has no other mode); the special cases of C99 Annex F
+// (zeros, +-1, infinities, NaNs, negative bases) return what the C source returns. A NaN's sign and payload are
+// not promised. The inexact flag and errno of the C source have no counterpart here.
+//
+// What makes the bits the same everywhere:
+//  - Only IEEE + - * / sqrt, comparisons, floor, integer operations and bit casts; no libm call.
+//  - Cone never fuses a multiply and add, so each 'a*b+c' is two roundings, as C without FMA contraction.
+//  - The C source calls fma where it needs an exact product error or one rounding of a*b+c. Here the error of a
+//    product p = fl(a*b) is Dekker's exact one (Veltkamp split by 2^27+1: no overflow or underflow can arise in
+//    this algorithm's ranges), which is what fma(a, b, -p) equals; and the two other fma calls (z = xd*ix - 1, and
+//    h = l*y + (zt - ia)), and zl's, use m32pFma: the exact product as two doubles by Dekker, a TwoSum, and a
+//    round-to-odd of the low parts before the final add (Boldo and Melquiond), which is the correctly rounded fma.
+//  - roundeven (the C source's builtin or assembly) is the add-and-subtract of 1.5*2^52, exact for the |x| < 2^51
+//    this code passes it, with the platform's round-to-nearest-even add.
+
+
+const m32pOIx = 0usize;
+const m32pOLix = 33usize;
+const m32pOC = 99usize;
+const m32pOCe = 107usize;
+const m32pOTb = 113usize;
+const m32pOO = 129usize;
+const m32pOCh = 131usize;
+const m32pOCe2 = 157usize;
+
+// powf.c's tables as the exact bits of each double, written by gen.py (not typed): ix, lix, c, ce, tb, o, ch, ce
+// (the second ce is accurate2's), in that order, each starting at the offset above.
+let m32pT: Array[u64, 193] = [
+  0x3FF0000000000000u64, 0x3FEF07C1F07C0000u64, 0x3FEE1E1E1E1E0000u64, 0x3FED41D41D420000u64,
+  0x3FEC71C71C720000u64, 0x3FEBACF914C20000u64, 0x3FEAF286BCA20000u64, 0x3FEA41A41A420000u64,
+  0x3FE99999999A0000u64, 0x3FE8F9C18F9C0000u64, 0x3FE8618618620000u64, 0x3FE7D05F417D0000u64,
+  0x3FE745D1745D0000u64, 0x3FE6C16C16C10000u64, 0x3FE642C8590B0000u64, 0x3FE5C9882B930000u64,
+  0x3FE5555555550000u64, 0x3FE4E5E0A72F0000u64, 0x3FE47AE147AE0000u64, 0x3FE4141414140000u64,
+  0x3FE3B13B13B10000u64, 0x3FE3521CFB2B0000u64, 0x3FE2F684BDA10000u64, 0x3FE29E4129E40000u64,
+  0x3FE2492492490000u64, 0x3FE1F7047DC10000u64, 0x3FE1A7B9611A0000u64, 0x3FE15B1E5F750000u64,
+  0x3FE1111111110000u64, 0x3FE0C9714FBD0000u64, 0x3FE0842108420000u64, 0x3FE0410410410000u64,
+  0x3FE0000000000000u64, 0x0000000000000000u64, 0x0000000000000000u64, 0xBFA6C00000000000u64,
+  0x3F04B229B87F3F89u64, 0xBFB6600000000000u64, 0xBF0FB7D654235799u64, 0xBFC0800000000000u64,
+  0xBF38B119B2C9C87Bu64, 0xBFC5C00000000000u64, 0xBECA39FA6533294Du64, 0xBFCAC00000000000u64,
+  0xBF3EBC5B663DD4B8u64, 0xBFCFC00000000000u64, 0x3F1F4A37FE0FA46Fu64, 0xBFD2400000000000u64,
+  0xBF301EAC33103E6Bu64, 0xBFD4A00000000000u64, 0x3F361ED0D15725E0u64, 0xBFD6E00000000000u64,
+  0xBF210E6CEB499BA9u64, 0xBFD9200000000000u64, 0x3F3115DB8ADA837Du64, 0xBFDB400000000000u64,
+  0xBF3FAFDCE266D7AEu64, 0xBFDD600000000000u64, 0xBF3D4F80CD19906Fu64, 0xBFDF800000000000u64,
+  0x3F35EA5CCD0A7396u64, 0x3FDE800000000000u64, 0xBF20500D67FE62EBu64, 0x3FDC800000000000u64,
+  0x3F19DC2D41AA4626u64, 0x3FDA800000000000u64, 0x3F4FF2E2FF321344u64, 0x3FD8A00000000000u64,
+  0x3F4130157F4C3A3Eu64, 0x3FD6C00000000000u64, 0x3F461ED0CAD929CCu64, 0x3FD5000000000000u64,
+  0xBF42089A632D7949u64, 0x3FD3200000000000u64, 0x3F47FDC6DFB2D21Au64, 0x3FD1600000000000u64,
+  0x3F4380A6C36088F3u64, 0x3FCF600000000000u64, 0xBED3AB7DC7BA81ACu64, 0x3FCC000000000000u64,
+  0xBF1CC2C0061EF1A2u64, 0x3FC8A00000000000u64, 0x3F3130157C97BBE0u64, 0x3FC5600000000000u64,
+  0x3F1EE14FF34C4128u64, 0x3FC2200000000000u64, 0x3F3B5B854C4FDE69u64, 0x3FBE000000000000u64,
+  0x3F2635D1DF7CB0B5u64, 0x3FB7E00000000000u64, 0xBF23F6D2636C101Eu64, 0x3FB1C00000000000u64,
+  0xBF133567F1B193A4u64, 0x3FA7800000000000u64, 0xBF18D66C5313A71Du64, 0x3F97400000000000u64,
+  0x3EEF7430EE200E00u64, 0x0000000000000000u64, 0x0000000000000000u64, 0x3FF71547652B82FEu64,
+  0xBFE71547652B82FEu64, 0x3FDEC709DC3A2D0Bu64, 0xBFD71547652BC4A9u64, 0x3FD2776C441B72E0u64,
+  0xBFCEC709BDF453ECu64, 0x3FCA6406EFD4B877u64, 0xBFC717D824A520F7u64, 0x3FA62E42FEFA398Bu64,
+  0x3F4EBFBDFF84555Au64, 0x3EEC6B08D4AD86D3u64, 0x3E83B2AD1B1716A2u64, 0x3E15D7472718CE9Du64,
+  0x3DA4A1D7F457AC56u64, 0x3FF0000000000000u64, 0x3FF0B5586CF9890Fu64, 0x3FF172B83C7D517Bu64,
+  0x3FF2387A6E756238u64, 0x3FF306FE0A31B715u64, 0x3FF3DEA64C123422u64, 0x3FF4BFDAD5362A27u64,
+  0x3FF5AB07DD485429u64, 0x3FF6A09E667F3BCDu64, 0x3FF7A11473EB0187u64, 0x3FF8ACE5422AA0DBu64,
+  0x3FF9C49182A3F090u64, 0x3FFAE89F995AD3ADu64, 0x3FFC199BDD85529Cu64, 0x3FFD5818DCFBA487u64,
+  0x3FFEA4AFA2A490DAu64, 0x3FF0000000000000u64, 0x4000000000000000u64, 0x40071547652B82FEu64,
+  0x3C8777D0FFDA2B89u64, 0x3FEEC709DC3A03FDu64, 0x3C8D27F04FF73B3Au64, 0x3FE2776C50EF9BFEu64,
+  0x3C8E4B514251D0ECu64, 0x3FDA61762A7ADED9u64, 0x3C6DE632DC7F6998u64, 0x3FD484B13D7C02AEu64,
+  0x3C7A320EC342DDB3u64, 0x3FD0C9A84993FD48u64, 0xBC6E6425CE9A74A4u64, 0x3FCC68F568D8BEAFu64,
+  0xBC603A175487FEABu64, 0x3FC89F3B14657DFBu64, 0x3C6F04A3ACF0BCF7u64, 0x3FC5B9AD2F2D12A0u64,
+  0xBC568FDFF6815A6Fu64, 0x3FC3702165B88ACBu64, 0x3C345B052ACE6C8Eu64, 0x3FC1998F60F2F005u64,
+  0xBC679A94F62FB524u64, 0x3FBF9BC428E30809u64, 0xBC451F063387E470u64, 0x3FC1AC0AB871296Au64,
+  0x3C62BA6A2E1A625Bu64, 0x3FF0000000000000u64, 0x39DF7D70599926C4u64, 0x3FE62E42FEFA39EFu64,
+  0x3C7ABC9E3B39856Bu64, 0x3FCEBFBDFF82C58Fu64, 0xBC65E43A540C283Du64, 0x3FAC6B08D704A0C0u64,
+  0xBC4D3316277451E6u64, 0x3F83B2AB6FBA4E77u64, 0x3C14E66003BA7F85u64, 0x3F55D87FE78A6731u64,
+  0x3BD07183D46A9697u64, 0x3F2430912F86C787u64, 0x3BCBC81AFCA4C930u64, 0x3EEFFCBFC588B0C7u64,
+  0xBB8E63F6F0116F4Cu64, 0x3EB62C0223A5C826u64, 0xBB530542D98EA4A5u64, 0x3E7B5253D395E7C6u64,
+  0xBAF9285A132CE05Eu64, 0x3E3E4CF5158B7B01u64, 0xBAC9AC1FACAE1B88u64, 0x3DFE8CAC7351A7A8u64,
+  0xBA44FB82ADEBD76Bu64, 0x3DBC3BD65182746Du64, 0x3A484AD0689D30E0u64, 0x3D78161931D765C3u64,
+  0xBA0254C6535279CEu64, 0x3D3314943A26C9E2u64, 0xB9DF4F2FDC14FB82u64, 0x3CEC36E53B459602u64,
+  0x398F0D06A5A63C41u64, 0x3CA397637B3876A4u64, 0xB945632C551AE458u64, 0x3C598FBFEFDDDB51u64,
+  0xB8CFD134923D52B4u64
+];
+
+fn m32pd(b: u64) f64 inline {f64.fromBits(b)}
+fn m32pT_(i: usize) f64 inline {f64.fromBits(m32pT[i])}
+
+// A double-double: h + l
+struct m32pDD {
+  pub h: f64;
+  pub l: f64;
+}
+
+// The exact error of p = a*b rounded (a*b - p), by Dekker's product; equals fma(a, b, -p)
+fn m32pProdErr(a: f64, b: f64, p: f64) f64 {
+  let ta = 134217729.0 * a;
+  let ah = ta - (ta - a);
+  let al = a - ah;
+  let tb = 134217729.0 * b;
+  let bh = tb - (tb - b);
+  let bl = b - bh;
+  ((ah * bh - p) + ah * bl + al * bh) + al * bl
+}
+
+// a*b + c with one rounding: the correctly rounded fma (exact product, TwoSum, round to odd, final add)
+fn m32pFma(a: f64, b: f64, c: f64) f64 {
+  let p = a * b;
+  let pe = m32pProdErr(a, b, p);
+  let th = c + p;
+  let bb = th - c;
+  let tl = (c - (th - bb)) + (p - bb);
+  let v0 = tl + pe;
+  let b2 = v0 - tl;
+  let ve = (tl - (v0 - b2)) + (pe - b2);
+  var v = v0;
+  if ve != 0.0 && (v0.bits() & 1u64) == 0u64 {
+    // the sum v0 + ve is not exact: round to odd, the neighbour of v0 on ve's side (it has an odd last bit)
+    if (ve > 0.0) == (v0 > 0.0) { v = f64.fromBits(v0.bits() + 1u64); }
+    else { v = f64.fromBits(v0.bits() - 1u64); }
+  }
+  th + v
+}
+
+// (xh + xl) * (ch + cl) as a double-double
+fn m32pMuldd(xh: f64, xl: f64, ch: f64, cl: f64) m32pDD {
+  let ahlh = ch * xl;
+  let alhh = cl * xh;
+  let ahhh = ch * xh;
+  var ahhl = m32pProdErr(ch, xh, ahhh);
+  ahhl = ahhl + (alhh + ahlh);
+  let r = ahhh + ahhl;
+  m32pDD(r, (ahhh - r) + ahhl)
+}
+
+// (xh + xl) * ch as a double-double
+fn m32pMulddd(xh: f64, xl: f64, ch: f64) m32pDD {
+  let ahlh = ch * xl;
+  let ahhh = ch * xh;
+  var ahhl = m32pProdErr(ch, xh, ahhh);
+  ahhl = ahhl + ahlh;
+  let r = ahhh + ahhl;
+  m32pDD(r, (ahhh - r) + ahhl)
+}
+
+// Horner in double-double over n pairs of m32pT starting at base
+fn m32pPolydd(xh: f64, xl: f64, base: usize, n: usize) m32pDD {
+  var i = n - 1usize;
+  var ch = m32pT_(base + 2usize * i);
+  var cl = m32pT_(base + 2usize * i + 1usize);
+  while i > 0usize {
+    i = i - 1usize;
+    let r = m32pMuldd(xh, xl, ch, cl);
+    let c0 = m32pT_(base + 2usize * i);
+    let th = r.h + c0;
+    let tl = (c0 - th) + r.h;
+    ch = th;
+    cl = r.l + (tl + m32pT_(base + 2usize * i + 1usize));
+  }
+  m32pDD(ch, cl)
+}
+
+fn m32pIsSignaling(x: f32) bool {
+  // the quiet bit toggled so that it is set for a signaling NaN
+  let u = x.bits() ^ 0x00400000u32;
+  (u & 0x7FFFFFFFu32) > 0x7FC00000u32
+}
+
+fn m32pIsInt(y: f32) bool {
+  let u = y.bits();
+  let ey = i32.from((u >> 23u32) & 0xFFu32) - 127i32;
+  let s = ey + 9i32;
+  if ey >= 0i32 {
+    if s >= 32i32 { return true; }
+    return (u << u32.from(s)) == 0u32;
+  }
+  (u << 1u32) == 0u32
+}
+
+fn m32pIsOdd(y: f32) bool {
+  let u = y.bits();
+  let ey = i32.from((u >> 23u32) & 0xFFu32) - 127i32;
+  let s = ey + 9i32;
+  var odd = false;
+  if ey >= 0i32 {
+    if s < 32i32 && (u << u32.from(s)) == 0u32 { odd = ((u >> u32.from(32i32 - s)) & 1u32) != 0u32; }
+    if s == 32i32 { odd = (u & 1u32) != 0u32; }
+  }
+  odd
+}
+
+// the largest odd m such that m^y fits in 24 bits, for y from 1 to 15
+let m32pXmax: Array[u32, 16] = [0u32, 0xFFFFFFu32, 4095u32, 255u32, 63u32, 27u32, 15u32, 9u32, 7u32, 5u32, 5u32, 3u32, 3u32, 3u32, 3u32, 3u32];
+
+// non-zero if x^y is exact (and exactly representable as an f32): powf.c's is_exact, line for line
+fn m32pIsExact(x: f32, y: f32) bool {
+  let v = x.bits();
+  let w = y.bits();
+  if (v << 1u32) != 0x7F000000u32 && (w << 16u32) != 0u32 { return false; }
+  if (v << 1u32) == 0x7F000000u32 { return true; }
+
+  if y >= 0.0f32 && m32pIsInt(y) {
+    var m = v & 0x7FFFFFu32;
+    var e = i32.from((v << 1u32) >> 24u32) - 0x96i32;
+    if e >= -149i32 { m = m | 0x800000u32; } else { e = e + 1i32; }
+    let t0 = m.trailingZeros();
+    m = m >> t0;
+    e = e + i32.from(t0);
+    if y == 0.0f32 || y == 1.0f32 { return true; }
+    if m == 1u32 {
+      let ye = y * f32.from(e);
+      return -149.0f32 <= ye && ye < 128.0f32;
+    }
+    if y < 0.0f32 || 15.0f32 < y { return false; }
+    let yi = i32.from(y);
+    if m > m32pXmax[usize.from(yi)] { return false; }
+    let t = 32i32 - i32.from(m.leadingZeros());
+    let ez = e * yi + t;
+    if ez <= -149i32 || 128i32 < ez { return false; }
+    return e * yi >= -149i32;
+  }
+
+  var n = w & 0x7FFFFFu32;
+  var f = i32.from((w << 1u32) >> 24u32) - 0x96i32;
+  if f >= -149i32 { n = n | 0x800000u32; } else { f = f + 1i32; }
+  var t = n.trailingZeros();
+  n = n >> t;
+  f = f + i32.from(t);
+  // |y| = n*2^f with n odd
+
+  var m = v & 0x7FFFFFu32;
+  var e = i32.from((v << 1u32) >> 24u32) - 0x96i32;
+  if e >= -149i32 { m = m | 0x800000u32; } else { e = e + 1i32; }
+  t = m.trailingZeros();
+  m = m >> t;
+  e = e + i32.from(t);
+  // |x| = m*2^e with m odd
+
+  if y < 0.0f32 {
+    if m != 1u32 { return false; }
+    var ez = 0i32;
+    if f >= 0i32 {
+      ez = (if e >= 0i32 { -(e << f) } else { (-e) << f }) * i32.from(n);
+    } else {
+      let te = i32.from(e.trailingZeros());
+      if -f > te { return false; }
+      ez = ((-e) >> (-f)) * i32.from(n);
+    }
+    return -149i32 <= ez && ez < 128i32;
+  }
+
+  // y > 0 and not an integer: x must be an exact (2^k)th power, k = -f
+  while f != 0i32 {
+    f = f + 1i32;
+    if (e & 1i32) != 0i32 { return false; }
+    e = e / 2i32;
+    let dm = f32.from(m);
+    let s = (dm.sqrt() + 0.5f32).floor();
+    if s * s != dm { return false; }
+    m = u32.from(s);
+  }
+
+  if m > 1u32 {
+    if 15u32 < n { return false; }
+    if m > m32pXmax[usize.from(n)] { return false; }
+  }
+  var my = m;
+  var n0 = n;
+  if m > 1u32 {
+    while n0 > 1u32 {
+      n0 = n0 - 1u32;
+      my = my * m;
+    }
+  }
+  let tb = 32i32 - i32.from(my.leadingZeros());
+  let en = e * i32.from(n);
+  -149i32 <= en && en + tb <= 128i32
+}
+
+// round to nearest even, for |x| < 2^51
+fn m32pRoundEven(x: f64) f64 {
+  let magic = m32pd(0x4338000000000000u64);
+  (x + magic) - magic
+}
+
+// as_powf_accurate2: double-double evaluation
+fn m32pAccurate(x0: f32, y0: f32, isExact: bool) f32 {
+  let x = f64.from(x0);
+  let y = f64.from(y0);
+  let tb = x.bits();
+  var e = i64.from((tb >> 52u64) & 0x7FFu64) - 0x3ffi64;
+  let xsgn = (tb >> 63u64) != 0u64;
+  let tm = tb & 0x000FFFFFFFFFFFFFu64;
+  let k = if tm > 0x6A09E667F3BCDu64 {1usize} else {0usize};
+  e = e + i64.from(k);
+  let xr = f64.fromBits(tm | (0x3FFu64 << 52u64));
+  let o = m32pT_(m32pOO + k);
+  let xm = xr - o;
+  let xp = xr + o;
+  var zh = xm / xp;
+  var zl = m32pFma(zh, -xp, xm) / xp;
+  let z2 = m32pMuldd(zh, zl, zh, zl);
+  let z3 = m32pPolydd(z2.h, z2.l, m32pOCh, 13usize);
+  let z4 = m32pMuldd(zh, zl, z3.h, z3.l);
+  let z5 = m32pMulddd(z4.h, z4.l, y);
+  zh = z5.h;
+  zl = z5.l;
+  let ey = f64.from(e) * y;
+  var eh = ey + zh;
+  let el = ((ey - eh) + zh) + zl;
+  let ee = m32pRoundEven(eh);
+  eh = eh - ee;
+  let p = m32pPolydd(eh, el, m32pOCe2, 18usize);
+  eh = p.h;
+  let ell = p.l;
+  let r = f64.fromBits(u64.from(0x3FFi64 + i64.from(ee)) << 52u64);
+  var lh = eh.bits();
+  if (!isExact && (lh & 0xFFFFFFFu64) == 0u64) || (isExact && ((lh + 1u64) & 0xFFFFFFFu64) <= 2u64) {
+    if ell.abs() > m32pd(0x3A40000000000000u64) {   // 2^-91
+      if ell < 0.0 { lh = lh - 1u64; } else { lh = lh + 1u64; }
+      eh = f64.fromBits(lh);
+    }
+  }
+  eh = eh * r;
+  if xsgn && m32pIsOdd(y0) { eh = -eh; }
+  f32.from(eh)
+}
+
+pub fn cone_powf(x0: f32, y0: f32) f32 {
+  let nan = f32.fromBits(0x7FC00000u32);
+  let inf = f32.fromBits(0x7F800000u32);
+  var x0v = x0;
+  var x = f64.from(x0);
+  var y = f64.from(y0);
+  let tx = x.bits();
+  let ty = y.bits();
+  var xsgn = false;
+  if (tx << 1u64) == 0x7FE0000000000000u64 {       // |x| = 1
+    if (tx >> 63u64) != 0u64 {                      // x = -1
+      if (ty << 1u64) > 0xFFE0000000000000u64 { return y0 + y0; }
+      if m32pIsInt(y0) { return if m32pIsOdd(y0) {x0} else {-x0}; }
+      return nan;
+    }
+    return if m32pIsSignaling(y0) {x0 + y0} else {x0};
+  }
+  if (ty << 1u64) == 0u64 {
+    return if m32pIsSignaling(x0) {x0 + y0} else {1.0f32};
+  }
+  if ty == 0x3FF0000000000000u64 {
+    return if m32pIsSignaling(x0) {x0 + y0} else {x0};
+  }
+  if (ty << 1u64) >= 0xFFE0000000000000u64 {       // y = Inf or NaN
+    if (tx << 1u64) > 0xFFE0000000000000u64 { return x0 + y0; }
+    if (ty << 1u64) == 0xFFE0000000000000u64 {
+      if ((tx << 1u64) < 0x7FE0000000000000u64) ^ ((ty >> 63u64) != 0u64) { return 0.0f32; }
+      return inf;
+    }
+    return x0 + y0;
+  }
+  if tx >= 0x7FF0000000000000u64 {                  // x is Inf, NaN or negative
+    if (tx << 1u64) == 0xFFE0000000000000u64 {      // x = +-Inf
+      if !m32pIsOdd(y0) { x0v = x0.abs(); }
+      if (ty >> 63u64) != 0u64 { return 1.0f32 / x0v; } else { return x0v; }
+    }
+    if (tx << 1u64) > 0xFFE0000000000000u64 { return x0 + x0; }
+    if tx > 0x7FF0000000000000u64 {                 // x <= 0
+      xsgn = true;
+      if !m32pIsInt(y0) && x != 0.0 { return nan; }
+    }
+  }
+  if (tx << 1u64) == 0u64 {                         // x = +-0
+    let sgn = x0.bits() & 0x80000000u32;
+    if (ty >> 63u64) != 0u64 {                      // y < 0
+      if m32pIsOdd(y0) { return f32.fromBits(0x7F800000u32 | sgn); }
+      return inf;
+    }
+    if m32pIsOdd(y0) { return f32.fromBits(sgn); }
+    return 0.0f32;
+  }
+  let m = tx & 0x000FFFFFFFFFFFFFu64;
+  var e = i64.from((tx >> 52u64) & 0x7FFu64) - 0x3FFi64;
+  let j = usize.from((m + (1u64 << 46u64)) >> 47u64);
+  let k = if j > 13usize {1i64} else {0i64};
+  e = e + k;
+  let xd = f64.fromBits(m | (0x3FFu64 << 52u64));
+  var z = m32pFma(xd, m32pT_(m32pOIx + j), -1.0);
+  let z2 = z * z;
+  let z4 = z2 * z2;
+  var c6 = m32pT_(m32pOC + 6usize) + z * m32pT_(m32pOC + 7usize);
+  var c4 = m32pT_(m32pOC + 4usize) + z * m32pT_(m32pOC + 5usize);
+  var c2 = m32pT_(m32pOC + 2usize) + z * m32pT_(m32pOC + 3usize);
+  var c0 = m32pT_(m32pOC) + z * m32pT_(m32pOC + 1usize);
+  c0 = c0 + z2 * c2;
+  c4 = c4 + z2 * c6;
+  c0 = c0 + z4 * c4;
+  let l = z * c0 - m32pT_(m32pOLix + 2usize * j + 1usize);
+  y = y * 16.0;
+  let zt = (f64.from(e) - m32pT_(m32pOLix + 2usize * j)) * y;
+  z = l * y + zt;
+  if z > 2048.0 {                                   // overflow
+    if m32pIsOdd(y0) { return f32.fromBits(0x7F800000u32 | (x0.bits() & 0x80000000u32)); }
+    return inf;
+  }
+  if z < -2400.0 {                                  // underflow
+    if m32pIsOdd(y0) { return f32.fromBits(x0.bits() & 0x80000000u32); }
+    return 0.0f32;
+  }
+  if z.abs() < m32pd(0x3E50000000000000u64) { return f32.from(1.0 + z); }   // 2^-26
+  let ia = z.floor();
+  let h = m32pFma(l, y, zt - ia);
+  let il = i64.from(ia);
+  let jl = il & 15i64;
+  let el = (il - jl) >> 4i64;
+  var s = m32pT_(m32pOTb + usize.from(jl));
+  s = s * f64.fromBits(u64.from(el + 0x3FFi64) << 52u64);
+  let h2 = h * h;
+  c0 = m32pT_(m32pOCe) + h * m32pT_(m32pOCe + 1usize);
+  c2 = m32pT_(m32pOCe + 2usize) + h * m32pT_(m32pOCe + 3usize);
+  c4 = m32pT_(m32pOCe + 4usize) + h * m32pT_(m32pOCe + 5usize);
+  c0 = c0 + h2 * (c2 + h2 * c4);
+  let w = s * h;
+  var rr = s + w * c0;
+  let off = 468u64;
+  if ((rr.bits() + off) & 0xFFFFFFFu64) <= 2u64 * off {
+    return m32pAccurate(x0, y0, m32pIsExact(x0, y0));
+  }
+  if xsgn && m32pIsOdd(y0) { rr = -rr; }
+  f32.from(rr)
+}

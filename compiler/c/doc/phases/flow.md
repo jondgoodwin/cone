@@ -850,11 +850,20 @@ on) its source is moved, so `(if c {a} else {b}).n` leaves `a` and `b` unusable,
 with a drop flag releasing whichever arm did not run; and a tuple literal's
 elements are each moved or copied into it, a counted one gaining its holder.
 `TempNode.takes` says so, and the loan walk then walks the value as a move, so
-a borrow of a source still live is refused (`ErrorFrozen`). A value with nothing
-to finalize makes no temporary here, so nothing is moved (a `&uni` reference a
-branch hands on, a move type with no finalizer read where it stands). A value
-written to where it stands, `(if c {a} else {b}).n = 1`, is no temporary: the
-store goes through whichever owner the arm gave, which stays its source's.
+a borrow of a source still live is refused (`ErrorFrozen`). Three rules (row 982):
+
+1. A branch, block, loop or tuple value that moves is moved into its temporary
+   whether or not anything is finalized: whether a program compiles must not
+   change when a type gains a `final`. With nothing to finalize
+   (`flowTempHold`) the temporary is `kept`, so the loan walk sees the move,
+   generation allocates a slot and finalizes nothing. A non-owning reference
+   an arm hands on, and a compound assignment's block value, move nothing.
+2. A value written to where it stands, `(if c {a} else {b}).n = 5`, is that
+   temporary too (`flowTempTarget`, from `assignFlowLvalReads`): the arm's
+   source moves into it and dies with the statement, a fresh arm included.
+   Only an `if` or block base is covered; a call-result target is untouched.
+3. A loop's value handed back (`blockResultMove`) moves its owners like an
+   `if`'s: each owner is finalized once.
 
 **A value moved out of a temporary.** `flowMoveSource` reaching a `TempNode`
 through a dereference is a move out
@@ -1017,7 +1026,14 @@ something further on through one that may alias, does not carry it
 own reference is written `'static` holds a global borrow, and so no caller
 loan; nor does a part of a parameter a type parameter's `'static` bound makes
 global (`lifePartStatic`: every lifetime the part holds ordered at least
-`'static`, which only a bound's pair `'+T >= 'static` says). An *access* is
+`'static`, which only a bound's pair `'+T >= 'static` says). A parameter that
+holds only `'static` borrows (a `&uni W` whose field is `&'static uni T`:
+`lifeHeld` is NULL, `lifeHeldStatic` is not) is given the far (and, by value,
+near) *Held* caller loan all the same, so a call handed two ways to the place
+that field points at sees the loan both carry (`loanArgsTwice`, Row 1060). That
+loan stands for global borrows (`loanStaticOnly`): it is global for every check
+that asks (a store into a global or a `'static` field, a return, a bound),
+and `lifePartFlows` lets its part flow anywhere. An *access* is
 what an expression does to a place:
 
 | Access | Conflicts with a live loan that is |
@@ -1623,7 +1639,11 @@ arena holds what is stored in it through raw memory its fields do not show,
 and reads it only when it finalizes it. So a by-value argument to a method of a
 `NoLoanMut` receiver is a *store into the arena* where the value's death may
 read a borrow it holds (`itypeDropReadsBorrow`, which answers yes for a type it
-cannot see all of), wherever the receiver was reached (a local, a `&mut`
+cannot see all of). A value is by-value when its parameter is not a borrow
+(`pwParmBorrowed`: region `borrowRef`): `value: T` instanced with an owning
+reference (`Uni[X]`, `Rc[mut, X]`, `Arc`) is one, since the arena owns and
+finalizes it (row 1203; it was taken for a borrow and no store was recorded).
+This holds wherever the receiver was reached (a local, a `&mut`
 parameter, a struct's field, a closure's capture, `new a[T](...)`):
 `pwCallStores`, with the receiver as the only place (`arenaplace`). Any other
 value is no store: the handle `alloc` returns carries its borrows, as any
@@ -1977,7 +1997,14 @@ through (`r.held = r.buf.view()`). Left to others: an alias loan the shape check
 follows (a `mut` view into a collection, an owner or a variant), which it asks of
 every call and store, and a far loan, of what a borrow field points at. A field
 store ends no loan (`s.held = ""` leaves it held); storing over the whole value
-does. Not asked of a move of the value, which hands the borrow on with it.
+does. A move of the value is refused the same way (`loanSelfMoved`, from
+`pwPlaceValue`, `ErrorFrozen`): `var t = s`, a by-value argument, a store into a
+struct, array or list, or a part move whose part contains the borrowed place,
+since a moved holder keeps a borrow of storage that is no longer its own. The
+loan is held per variable, not per field, so a part move that leaves the
+borrowed place behind is refused too (over-refusal, accepted). Not asked of a
+last-use move (the value dies), a counted type, a reference or pointer (no
+storage of its own), or a move through a deref.
 
 **An index that moves what it indexes.** In a variable's own storage nothing is lent,
 but moving the variable still takes what its elements own while its address is
@@ -3131,8 +3158,16 @@ every name the trait's vtable has a slot for (`pwMayBe`; a type may be made a vi
 a trait it never names, and then takes none of its defaults), and what a global owns behind a virtual reference
 of its own matches whatever its trait. So a `var` global of `Option[Rc[mut, Tcb]]`, `Tcb` no
 `Error`, is nothing to `Error.report`. A global cannot be dismissed by who names it: the callee
-asked is code behind a virtual reference, which may name any. Tests:
-`collection_flow_reshape_global_behind`, `collection_reshape_global_behind_success`. `flowGateShapeAsk` walks a function that makes a
+asked is code behind a virtual reference, which may name any. **Row 1100:** what a global owns
+through an owning reference (`Rc`, `Uni`, `Arc`, a lock's; not a borrowed one) does not count
+(`pwMayHoldOfTrait`): a borrow into what an owner owns is refused where a caller takes it from the
+global, so it is no way to what a `source` lends in a function made without it. A loan marked
+`noholder` is not asked of the unseen containers either, nor is a reborrow through a reference
+all of whose same-container loans are (`loanHasNoHolder`). A collection container that could
+hold no value of the trait (a String's List beside a `&<Error`) is a `noholder` loan on its own
+(`pwContHoldsNoTarget`). Tests: `collection_reshape_global_behind_held_success`,
+`collection_reshape_global_behind_success`, `collection_reshape_report_{rc,uni}_success`,
+`collection_flow_reshape_report_{rc,uni}_caller`. `flowGateShapeAsk` walks a function that makes a
 virtual call whose result names a borrow. The refusal (`ErrorShapeStore`, `ErrorShapeReshape`)
 names "a value behind a virtual reference": the trait's name says nothing of what is held, and a
 closure's is made up. Its advice is to copy what is needed out of the result before the change,

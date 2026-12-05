@@ -547,10 +547,10 @@ static void blockTypeCheckIn(TypeCheckState *pstate, BlockNode *blk, INode *expe
         if (match == ConvSubtype || match == CastSubtype) {
             for (nodesFor(blk->breaks, cnt, nodesp)) {
                 INode **breakexp = &((BreakRetNode *)*nodesp)->exp;
-                iexpCoerce(breakexp, inferredType);
+                iexpCoerceToMeet(breakexp, inferredType);
             }
             if (lastexp)
-                iexpCoerce(lastexp, inferredType);
+                iexpCoerceToMeet(lastexp, inferredType);
         }
     }
 
@@ -597,7 +597,7 @@ static void blockResultMove(INode *result) {
     INode *exp = result;
     while (exp->tag == CastTag && flowCastCarries(exp))
         exp = ((CastNode *)exp)->exp;
-    if ((exp->tag == IfTag || (exp->tag == BlockTag && !(exp->flags & FlagLoop))) && flowValueMoves(result))
+    if ((exp->tag == IfTag || exp->tag == BlockTag) && flowValueMoves(result))
         flowHandleMove(result);
     else
         flowResultMove(result);

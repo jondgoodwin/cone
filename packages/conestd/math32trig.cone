@@ -1,0 +1,447 @@
+// math32trig: cone_sinf, cone_cosf and cone_tanf, the sine, cosine and tangent of an f32, correctly rounded, and the
+// same bits on every platform.
+//
+// This is a port to Cone of CORE-MATH's binary32 sinf, cosf and tanf (src/binary32/{sin,cos,tan}/{sin,cos,tan}f.c,
+// CORE-MATH commit f1793a3, https://core-math.gitlabpages.inria.fr/), the work of Alexei Sibidanov. The licence of the
+// code follows, kept as upstream wrote it:
+//
+//   Correctly-rounded sine of binary32 value (cosine, tangent likewise).
+//
+//   Copyright (c) 2022-2025 Alexei Sibidanov.
+//
+//   This file is part of the CORE-MATH project
+//   (https://core-math.gitlabpages.inria.fr/).
+//
+//   Permission is hereby granted, free of charge, to any person obtaining a copy
+//   of this software and associated documentation files (the "Software"), to deal
+//   in the Software without restriction, including without limitation the rights
+//   to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+//   copies of the Software, and to permit persons to whom the Software is
+//   furnished to do so, subject to the following conditions:
+//
+//   The above copyright notice and this permission notice shall be included in all
+//   copies or substantial portions of the Software.
+//
+//   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+//   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+//   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+//   AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+//   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+//   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+//   SOFTWARE.
+//
+// Error bound: CORE-MATH states each of the three is correctly rounded in all four rounding modes for every f32; here
+// the result is the f32 nearest the true value (round to nearest, ties to even), the only mode Cone has. The few
+// arguments whose true value lies too near a rounding boundary for the polynomial are answered from short tables of
+// their exact results (CORE-MATH's "database"; tables below).
+//
+// Why the bits are the same everywhere: the code uses only IEEE + - * / on f32 and f64 (each correctly rounded, and
+// Cone never fuses a multiply with an add), integer operations, comparisons and bit casts. It calls no libm. The
+// 64x64 to 128-bit products of the large-argument reduction are made from 32-bit halves. The C source's fmaf (in
+// the tiny-argument cases of the three functions) is not used: m32t_fmaf makes the same correctly rounded result from an
+// exact product in an f64 and a rounded-to-odd sum, whatever the processor. The sin/cos reduction rounds to an integer
+// with the 1.5 * 2^52 trick, which is exact round-to-nearest-even for the values it meets.
+//
+// A NaN argument gives a NaN (its sign and payload are not promised), an infinity gives a NaN, and a zero gives the
+// zero of its sign (tan, sin) or 1 (cos).
+
+// ---------------------------------------------------------------------------
+// Tables and constants, written by f32trig/gen.py from the three C files (exact bits, never typed)
+
+// 2/pi to 256 bits, least significant word first (CORE-MATH rbig, ipi[0..3])
+let m32tIpi: Array[u64, 4] = [
+  0xFE5163ABDEBBC562u64, 0xDB6295993C439041u64,
+  0xFC2757D1F534DDC0u64, 0xA2F9836E4E441529u64
+];
+// sine/cosine polynomial a[0..3], exact f64 bits
+let m32tA: Array[u64, 4] = [
+  0x3FC921FB54442D17u64, 0xBF54ABBCE6256A39u64,
+  0x3EC466BC5A518C16u64, 0xBE232BDC61074FF6u64
+];
+// sine/cosine polynomial b[0..3], exact f64 bits
+let m32tB: Array[u64, 4] = [
+  0x3F93BD3CC9BE45DCu64, 0xBF103C1F081B0833u64,
+  0x3E755D3C6FC9AC1Fu64, 0xBDCE1D3FF281B40Du64
+];
+// sin(k*pi/16), k = 0..31 (CORE-MATH sinf tb); cosf.c's own table is this one shifted by 8, which the generator checks
+let m32tTb: Array[u64, 32] = [
+  0x0000000000000000u64, 0x3FC8F8B83C69A60Bu64,
+  0x3FD87DE2A6AEA963u64, 0x3FE1C73B39AE68C8u64,
+  0x3FE6A09E667F3BCDu64, 0x3FEA9B66290EA1A3u64,
+  0x3FED906BCF328D46u64, 0x3FEF6297CFF75CB0u64,
+  0x3FF0000000000000u64, 0x3FEF6297CFF75CB0u64,
+  0x3FED906BCF328D46u64, 0x3FEA9B66290EA1A3u64,
+  0x3FE6A09E667F3BCDu64, 0x3FE1C73B39AE68C8u64,
+  0x3FD87DE2A6AEA963u64, 0x3FC8F8B83C69A60Bu64,
+  0x0000000000000000u64, 0xBFC8F8B83C69A60Bu64,
+  0xBFD87DE2A6AEA963u64, 0xBFE1C73B39AE68C8u64,
+  0xBFE6A09E667F3BCDu64, 0xBFEA9B66290EA1A3u64,
+  0xBFED906BCF328D46u64, 0xBFEF6297CFF75CB0u64,
+  0xBFF0000000000000u64, 0xBFEF6297CFF75CB0u64,
+  0xBFED906BCF328D46u64, 0xBFEA9B66290EA1A3u64,
+  0xBFE6A09E667F3BCDu64, 0xBFE1C73B39AE68C8u64,
+  0xBFD87DE2A6AEA963u64, 0xBFC8F8B83C69A60Bu64
+];
+// tangent numerator polynomial cn[0..3]
+let m32tCn: Array[u64, 4] = [
+  0x3FF921FB54442D18u64, 0xBFDFD226E573289Fu64,
+  0x3F9B7A60C8DAC9F6u64, 0xBF2725BEB40F33E5u64
+];
+// tangent denominator polynomial cd[0..3]
+let m32tCd: Array[u64, 4] = [
+  0x3FF0000000000000u64, 0xBFF2395347FB829Du64,
+  0x3FC2313660F29C36u64, 0xBF69A707AB98D1C1u64
+];
+// sinf hard cases (as_sinf_database): |x| bits
+let m32tSinDbArg: Array[u32, 4] = [
+  0x46199998u32, 0x3F3ADC51u32, 0x3FA7832Au32, 0x4116CBE4u32
+];
+// sinf hard cases (as_sinf_database): rh bits
+let m32tSinDbRh: Array[u32, 4] = [
+  0xBEB1FA5Du32, 0x3F2AB445u32, 0x3F7741B6u32, 0xB2CCDE2Du32
+];
+// sinf hard cases (as_sinf_database): rl bits
+let m32tSinDbRl: Array[u32, 4] = [
+  0xB2000000u32, 0xB2800000u32, 0xB2800000u32, 0xA6000000u32
+];
+// cosf hard cases (as_cosf_database): |x| bits
+let m32tCosDbArg: Array[u32, 5] = [
+  0x4096CBE4u32, 0x5922AA80u32, 0x5AA4542Cu32, 0x5F18B878u32,
+  0x6115CB11u32
+];
+// cosf hard cases (as_cosf_database): rh bits
+let m32tCosDbRh: Array[u32, 5] = [
+  0x324CDE2Eu32, 0x3F08AEBFu32, 0x3EFA40A4u32, 0x3F7F14BBu32,
+  0x3F78142Fu32
+];
+// cosf hard cases (as_cosf_database): rl bits
+let m32tCosDbRl: Array[u32, 5] = [
+  0xA5800000u32, 0xB2800000u32, 0x32000000u32, 0x32800000u32,
+  0xB2800000u32
+];
+// tanf hard cases (st[] in cr_tanf): |x| bits
+let m32tTanDbArg: Array[u32, 8] = [
+  0x3F8A1F62u32, 0x4D56D355u32, 0x57D7B0EDu32, 0x5980445Eu32,
+  0x63FC86FEu32, 0x6A662711u32, 0x6AD36709u32, 0x72B505BBu32
+];
+// tanf hard cases (st[] in cr_tanf): rh bits
+let m32tTanDbRh: Array[u32, 8] = [
+  0x3FEEFCFBu32, 0x3E740182u32, 0x3EB068E4u32, 0x3FE50F68u32,
+  0x3F2CBFCEu32, 0xC0799AC2u32, 0xBF62B097u32, 0xBFF2150Fu32
+];
+// tanf hard cases (st[] in cr_tanf): rl bits
+let m32tTanDbRl: Array[u32, 8] = [
+  0xA5C48E92u32, 0x22A0CFA3u32, 0xA416B61Du32, 0x257B0298u32,
+  0x25492CBCu32, 0x266B92A5u32, 0xA513619Fu32, 0xA58EE483u32
+];
+
+fn m32tIdlS() f64 inline { f64.fromBits(0xBE2B1BBEAD603D8Bu64) } // sin/cos: low part of 2/pi times 2^2 (negated)
+fn m32tIdhS() f64 inline { f64.fromBits(0x40145F306E000000u64) } // sin/cos: high part of 2/pi times 2^2, 28 bits
+fn m32tIdh0S() f64 inline { f64.fromBits(0x40145F306DC9C883u64) } // sin/cos: 2/pi times 2^2 in one f64 (rltl0)
+fn m32tIdlT() f64 inline { f64.fromBits(0xBDFB1BBEAD603D8Bu64) } // tan: low part of 2/pi (negated)
+fn m32tIdhT() f64 inline { f64.fromBits(0x3FE45F306E000000u64) } // tan: high part of 2/pi, 28 bits
+fn m32tMagic() f64 inline { f64.fromBits(0x4338000000000000u64) } // 1.5 * 2^52: adding and taking it away rounds to an integer, ties to even
+fn m32tTwoM64() f64 inline { f64.fromBits(0x3BF0000000000000u64) } // 2^-64
+fn m32tSinC3() f32 inline { f32.fromBits(0xBE2AAAABu32) } // sinf tiny: about -1/6
+fn m32tTanC3() f32 inline { f32.fromBits(0x3EAAAAABu32) } // tanf tiny: about 1/3
+
+// ---------------------------------------------------------------------------
+// Shared pieces
+
+// What a reduction answers: z in [-1/2, 1/2] or so (the argument in units of a quarter or a sixteenth turn, less the
+// whole number q of them); q is the low 32 bits of that whole number
+struct M32tRed {
+  z: f64;
+  q: u32;
+}
+
+// The high 64 bits of the 128-bit product a * b, from 32-bit halves
+fn m32tMulHi(a: u64, b: u64) u64 {
+  let lowMask = 0xFFFFFFFFu64;
+  let a0 = a & lowMask;
+  let a1 = a >> 32u64;
+  let b0 = b & lowMask;
+  let b1 = b >> 32u64;
+  let p00 = a0 * b0;
+  let p01 = a0 * b1;
+  let p10 = a1 * b0;
+  let p11 = a1 * b1;
+  let mid = (p00 >> 32u64) + (p01 & lowMask) + (p10 & lowMask);
+  p11 + (p01 >> 32u64) + (p10 >> 32u64) + (mid >> 32u64)
+}
+
+// fmaf(a, b, c): a * b + c with one rounding to f32, without a fused multiply-add. The product of two f32 is exact in
+// an f64; the sum with c is rounded to odd (the sum rounded to f64, and when that was not exact and its last bit is
+// even, moved one step toward the exact value), and an f64 with a last bit of 1 or exact rounds to f32 the way the
+// exact sum would (53 bits are at least 2 more than 24). No argument here is an infinity or a NaN.
+fn m32tFmaf(a: f32, b: f32, c: f32) f32 {
+  let p = f64.from(a) * f64.from(b);
+  let cd = f64.from(c);
+  let s = p + cd;
+  let bb = s - p;
+  let err = (p - (s - bb)) + (cd - bb);
+  if err == 0.0 {return f32.from(s);}
+  var sb = s.bits();
+  if (sb & 1u64) == 0u64 {
+    if (err > 0.0) == (s > 0.0) {sb = sb + 1u64;} else {sb = sb - 1u64;}
+  }
+  f32.from(f64.fromBits(sb))
+}
+
+// The reduction of the C file's rbig, for e from 153 to 254 (sin and cos, sub = 147) and from 155 (tan, sub = 150):
+// the bits of x times 2/pi (256 bits of it), cut at the quarter turn, a 24-bit mantissa times four 64-bit words
+fn m32tRbig(u: u32, sub: u32) M32tRed {
+  let e = (u >> 23u32) & 0xFFu32;
+  let m = u64.from(u & 0x7FFFFFu32) | 0x800000u64;
+  // p0 = m*ipi0; p1 = m*ipi1 + (p0 >> 64); p2 = m*ipi2 + (p1 >> 64); p3 = m*ipi3 + (p2 >> 64), each as (high, low)
+  let h0 = m32tMulHi(m, m32tIpi[0usize]);
+  let l1a = m * m32tIpi[1usize];
+  let l1 = l1a + h0;
+  let h1 = m32tMulHi(m, m32tIpi[1usize]) + (if l1 < l1a {1u64} else {0u64});
+  let l2a = m * m32tIpi[2usize];
+  let l2 = l2a + h1;
+  let h2 = m32tMulHi(m, m32tIpi[2usize]) + (if l2 < l2a {1u64} else {0u64});
+  let l3a = m * m32tIpi[3usize];
+  let l3 = l3a + h2;
+  let h3 = m32tMulHi(m, m32tIpi[3usize]) + (if l3 < l3a {1u64} else {0u64});
+  let s = u64.from(e - sub);
+  var i = 0u32;
+  var a = 0u64;
+  if s < 64u64 {
+    i = u32.from((h3 << s) | (l3 >> (64u64 - s)));
+    a = (l3 << s) | (l2 >> (64u64 - s));
+  } else if s == 64u64 {
+    i = u32.from(l3);
+    a = l2;
+  } else {
+    let t = s - 64u64;
+    i = u32.from((l3 << t) | (l2 >> (64u64 - t)));
+    a = (l2 << t) | (l1 >> (64u64 - t));
+  }
+  let neg = (u >> 31u32) != 0u32;
+  let mask = if neg {0xFFFFFFFFu32} else {0u32};
+  if (a >> 63u64) != 0u64 {i = i + 1u32;}
+  let az = if neg {~a} else {a};
+  M32tRed(f64.from(i64.from(az)) * m32tTwoM64(), (i ^ mask) - mask)
+}
+
+// x * (high, low parts of the multiple of 2/pi) reduced: the nearest integer q to idh, and (idh - q) + idl
+fn m32tRltl(x: f32, idlK: f64, idhK: f64) M32tRed {
+  let xd = f64.from(x);
+  let idl = idlK * xd;
+  let idh = idhK * xd;
+  let t = idh + m32tMagic();
+  let id = t - m32tMagic();
+  M32tRed((idh - id) + idl, u32.from(t.bits() & 0xFFFFFFFFu64))
+}
+
+// sin and cos for |x| below 0x1.2d97c8p+3 (sin) and 0x1.48p+4 (cos): the whole 2/pi in one f64, no low part
+fn m32tRltl0(x: f32) M32tRed {
+  let idh = m32tIdh0S() * f64.from(x);
+  let t = idh + m32tMagic();
+  let id = t - m32tMagic();
+  M32tRed(idh - id, u32.from(t.bits() & 0xFFFFFFFFu64))
+}
+
+fn m32tTbAt(i: u32) f64 {f64.fromBits(m32tTb[usize.from(i & 31u32)])}
+
+fn m32tPolyA(z2: f64, z4: f64) f64 {
+  let a0 = f64.fromBits(m32tA[0usize]);
+  let a1 = f64.fromBits(m32tA[1usize]);
+  let a2 = f64.fromBits(m32tA[2usize]);
+  let a3 = f64.fromBits(m32tA[3usize]);
+  (a0 + z2 * a1) + z4 * (a2 + z2 * a3)
+}
+
+fn m32tPolyB(z2: f64, z4: f64) f64 {
+  let b0 = f64.fromBits(m32tB[0usize]);
+  let b1 = f64.fromBits(m32tB[1usize]);
+  let b2 = f64.fromBits(m32tB[2usize]);
+  let b3 = f64.fromBits(m32tB[3usize]);
+  (b0 + z2 * b1) + z4 * (b2 + z2 * b3)
+}
+
+fn m32tNan() f32 {f32.fromBits(0x7FC00000u32)}
+
+// ---------------------------------------------------------------------------
+// sinf
+
+fn m32tSinDb(x: f32) f32 {
+  let ax = x.bits() & 0x7FFFFFFFu32;
+  var i = 0usize;
+  while i < 4usize {
+    if m32tSinDbArg[i] == ax {
+      let sgn = 1.0f32.copysign(x);
+      return sgn * f32.fromBits(m32tSinDbRh[i]) + sgn * f32.fromBits(m32tSinDbRl[i]);
+    }
+    i = i + 1usize;
+  }
+  0.0f32
+}
+
+// |x| >= 2^26, or an infinity or a NaN
+fn m32tSinBig(x: f32) f32 {
+  let u = x.bits();
+  if (u << 1u32) >= 0xFF000000u32 {
+    if ((u << 1u32) << 8u32) != 0u32 {return x + x;}
+    return m32tNan();
+  }
+  let red = m32tRbig(u, 147u32);
+  let z = red.z;
+  let z2 = z * z;
+  let z4 = z2 * z2;
+  let aa = m32tPolyA(z2, z4);
+  let bb = m32tPolyB(z2, z4);
+  let s0 = m32tTbAt(red.q);
+  let c0 = m32tTbAt(red.q + 8u32);
+  let r = s0 + z * (aa * c0 - bb * (z * s0));
+  f32.from(r)
+}
+
+pub fn cone_sinf(x: f32) f32 {
+  let u = x.bits();
+  let ax = u << 1u32;
+  if ax > 0x99000000u32 || ax < 0x73000000u32 {
+    if ax < 0x73000000u32 {
+      if ax < 0x66000000u32 {
+        if ax == 0u32 {return x;}
+        return m32tFmaf(-x, x.abs(), x);
+      }
+      return (m32tSinC3() * x) * (x * x) + x;
+    }
+    return m32tSinBig(x);
+  }
+  var red = M32tRed(0.0, 0u32);
+  if ax < 0x822D97C8u32 {
+    if ax == 0x7E75B8A2u32 || ax == 0x7F4F0654u32 {return m32tSinDb(x);}
+    red = m32tRltl0(x);
+  } else {
+    if ax == 0x8C333330u32 {return m32tSinDb(x);}
+    red = m32tRltl(x, m32tIdlS(), m32tIdhS());
+  }
+  let z = red.z;
+  let z2 = z * z;
+  let z4 = z2 * z2;
+  let aa = m32tPolyA(z2, z4);
+  let bb = m32tPolyB(z2, z4);
+  let s0 = m32tTbAt(red.q);
+  let c0 = m32tTbAt(red.q + 8u32);
+  let r = s0 + aa * (z * c0) - bb * (z2 * s0);
+  f32.from(r)
+}
+
+// ---------------------------------------------------------------------------
+// cosf
+
+fn m32tCosDb(x: f32, r: f64) f32 {
+  let ax = x.bits() & 0x7FFFFFFFu32;
+  var i = 0usize;
+  while i < 5usize {
+    if m32tCosDbArg[i] == ax {
+      return f32.fromBits(m32tCosDbRh[i]) + f32.fromBits(m32tCosDbRl[i]);
+    }
+    i = i + 1usize;
+  }
+  f32.from(r)
+}
+
+// |x| >= 2^26, or an infinity or a NaN
+fn m32tCosBig(x: f32) f32 {
+  let u = x.bits();
+  if (u << 1u32) >= 0xFF000000u32 {
+    if ((u << 1u32) << 8u32) != 0u32 {return x + x;}
+    return m32tNan();
+  }
+  let red = m32tRbig(u, 147u32);
+  let z = red.z;
+  let z2 = z * z;
+  let z4 = z2 * z2;
+  let aa = m32tPolyA(z2, z4);
+  let bb = m32tPolyB(z2, z4);
+  // cosf.c's table is the sine table shifted by 8: its entry k is m32tTb(k + 8)
+  let s0 = m32tTbAt(red.q + 16u32);
+  let c0 = m32tTbAt(red.q + 8u32);
+  let r = c0 + z * (aa * s0 - bb * (z * c0));
+  let tail = (r.bits() + 6u64) & (0xFFFFFFFFFFFFFFFFu64 >> 36u64);
+  if tail <= 12u64 {return m32tCosDb(x, r);}
+  f32.from(r)
+}
+
+pub fn cone_cosf(x: f32) f32 {
+  let u = x.bits();
+  let ax = u << 1u32;
+  if ax > 0x99000000u32 || ax < 0x74000000u32 {
+    // |x| < 2^-11: 1 - x^2/2 rounds right; fmaf(x, -x, 2) halved avoids a spurious underflow of x/2
+    if ax < 0x74000000u32 {return 0.5f32 * m32tFmaf(x, -x, 2.0f32);}
+    return m32tCosBig(x);
+  }
+  var red = M32tRed(0.0, 0u32);
+  if ax < 0x82A41896u32 {
+    if ax == 0x812D97C8u32 {return m32tCosDb(x, 0.0);}
+    red = m32tRltl0(x);
+  } else {
+    red = m32tRltl(x, m32tIdlS(), m32tIdhS());
+  }
+  let z = red.z;
+  let z2 = z * z;
+  let z4 = z2 * z2;
+  let aa = m32tPolyA(z2, z4);
+  let bb = m32tPolyB(z2, z4);
+  let c0 = m32tTbAt(red.q + 8u32);
+  let s0 = m32tTbAt(red.q + 16u32);
+  let r = c0 + aa * (z * s0) - bb * (z2 * c0);
+  f32.from(r)
+}
+
+// ---------------------------------------------------------------------------
+// tanf
+
+pub fn cone_tanf(x: f32) f32 {
+  let u = x.bits();
+  let e = (u >> 23u32) & 0xFFu32;
+  var red = M32tRed(0.0, 0u32);
+  if e < 155u32 {
+    // |x| < 2^28
+    if e < 115u32 {
+      // |x| < 2^-13
+      if e < 102u32 {return m32tFmaf(x, x.abs(), x);}
+      let x2 = x * x;
+      return m32tFmaf(x, m32tTanC3() * x2, x);
+    }
+    red = m32tRltl(x, m32tIdlT(), m32tIdhT());
+  } else if e < 0xFFu32 {
+    red = m32tRbig(u, 150u32);
+  } else {
+    if (u << 9u32) != 0u32 {return x + x;}
+    return m32tNan();
+  }
+  let z = red.z;
+  let z2 = z * z;
+  let z4 = z2 * z2;
+  var n = f64.fromBits(m32tCn[0usize]) + z2 * f64.fromBits(m32tCn[1usize]);
+  let n2 = f64.fromBits(m32tCn[2usize]) + z2 * f64.fromBits(m32tCn[3usize]);
+  n = n + z4 * n2;
+  var d = f64.fromBits(m32tCd[0usize]) + z2 * f64.fromBits(m32tCd[1usize]);
+  let d2 = f64.fromBits(m32tCd[2usize]) + z2 * f64.fromBits(m32tCd[3usize]);
+  d = d + z4 * d2;
+  n = n * z;
+  let odd = (red.q & 1u32) != 0u32;
+  let s0 = if odd {1.0} else {0.0};
+  let s1 = if odd {0.0} else {1.0};
+  let r1 = (n * s1 - d * s0) / (n * s0 + d * s1);
+  let tail = (r1.bits() + 7u64) & (0xFFFFFFFFFFFFFFFFu64 >> 35u64);
+  if tail <= 14u64 {
+    let ax = u & 0x7FFFFFFFu32;
+    var j = 0usize;
+    while j < 8usize {
+      if m32tTanDbArg[j] == ax {
+        let rh = f32.fromBits(m32tTanDbRh[j]);
+        let rl = f32.fromBits(m32tTanDbRl[j]);
+        if (u >> 31u32) != 0u32 {return -rh - rl;}
+        return rh + rl;
+      }
+      j = j + 1usize;
+    }
+  }
+  f32.from(r1)
+}

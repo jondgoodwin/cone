@@ -118,8 +118,9 @@ a loop's breaks, an array literal's elements, a closure's returns),
 `itypeFindSuper` finds it. Two thin or virtual references go to
 `refFindSuper`, which refuses different regions. With one permission, the
 pointees join at a base trait (`structRefFindSuper`) only where both are thin
-borrows and each pointee is one of the trait named (the first's immediate base,
-so a type further down another branch of the tree is refused), and the result
+borrows, at the nearest base both pointees have (found by walking up from the
+first, so the order of the arms does not matter and cousins meet at the root they
+share; a pointee that is itself the other's base is the answer), and the result
 is a thin borrow of lifetime 0 with no name. Owners and virtual references of
 two types are not joined: a thin owner of a trait has no way to release the
 value, and the join is never a virtual one. `refNoSuperWhy` words that refusal.
@@ -602,7 +603,9 @@ refused where it is made, so the walk need not tell one. That the borrow lasts
 the whole program is not in the type, which instancing erases, so the mode says
 who vouches: `StaticVouched` for a generic's parameter bounded `+ 'static`
 (`genericStaticHow`; each call is held to hand it only global borrows, by
-`lifePartStatic`), `StaticWritten` for a signature that writes the borrow
+`lifePartStatic`; a part holding only `'static` borrows is global too, and keeps a
+caller loan only so two ways to a `&'static uni` it holds are seen, Row 1060),
+`StaticWritten` for a signature that writes the borrow
 `'static`, the only form an actor's behaviour or initializer takes, in its
 parameters and its reply. `StaticOff`, the strict mode, still lets a borrow
 through that is written `'static` in its type (`ref->lifename == staticLifeName`,
