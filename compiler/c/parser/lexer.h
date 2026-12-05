@@ -215,6 +215,7 @@ enum TokenTypes {
     IntrinsicAttrToken, // '@intrinsic': after 'fn' in core, a function whose meaning the compiler supplies
     ThreadLocalToken, // '@threadlocal': after a global's let or var, storage each thread has its own copy of
     WorkgroupToken, // '@workgroup': after a global's let or var, on a GPU storage each workgroup has its own copy of
+    TargetAttrToken, // '@target("sha,sse4.1")': after 'fn', the CPU features the function may use
     ComputeAttrToken, // '@compute(x, y, z)': after 'fn', a compute entry point and its workgroup's size
     ExtendsToken,  // 'extends'
     MixinToken,    // 'mixin', retired: kept a keyword so the parser can point it at 'is'

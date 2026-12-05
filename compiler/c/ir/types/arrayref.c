@@ -133,7 +133,8 @@ TypeCompare arrayRefMatchesRef(RefNode *to, RefNode *from, SubtypeConstraint con
     }
     else {
         // From type must be a reference to
-        ArrayNode *arraytype = (ArrayNode*)from->vtexp;
+        // An alias names the array it stands for: resolve it before testing the tag
+        ArrayNode *arraytype = (ArrayNode*)itypeGetTypeDcl(from->vtexp);
         if (arraytype->tag != ArrayTag)
             return NoMatch;
         fromelem = arrayElemType((INode*)arraytype);

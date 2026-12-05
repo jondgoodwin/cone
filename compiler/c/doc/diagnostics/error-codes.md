@@ -1257,3 +1257,9 @@ compile the package again. Both: [module](../nodes/module.md), "The held record"
 compound: the value is a copy of what the target stored, so a write lands on the copy, or for a type that moves corrupts the
 target's storage (`(b = Box(Uni(2))).refill()`). Read-only borrows of it stay. Reported in `borrowFlowPlace`
 (`ir/exp/borrow.c`), where a borrow's place is an assignment (`flowGivesStored`).
+
+`ErrorTargetAttr` is `@target` on a function it cannot be on (generic, `inline`, intrinsic, anonymous).
+`ErrorTargetFeature` is a CPU feature name outside the known list (sse4.1, ssse3, sse4.2, aes, pclmul, sha)
+in `@target("...")`, or a `mem.cpuHas` argument that is no string literal naming one. `ErrorTargetNeeded` is a call of
+`mem.sha256rnds2`, `sha256msg1` or `sha256msg2` in a function whose `@target` lacks `sha` (`intrinsicTargetCheck`), or
+one compiled for a target that is not x86.
