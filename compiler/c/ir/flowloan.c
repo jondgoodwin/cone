@@ -3390,13 +3390,39 @@ int loanShapeGlobalView(uint32_t loan) {
     // Storage the function does not own (reached through a reference a caller lent) of a type some
     // 'var' global reaches: the reference may be that global, which a callee cannot tell. Not
     // where what the borrow points at is something no global holds (loanNoGlobalHolds)
-    if (loans[loan].rootsext && !loans[loan].noholder && reshapeMutGlobalsReach(loans[loan].shapecont))
+    if (loans[loan].rootsext && !loanHasNoHolder(loan) && reshapeMutGlobalsReach(loans[loan].shapecont))
         return 2;
     return 0;
 }
 
 void loanNoGlobalHolds(uint32_t loan, int noholder) {
     loans[loan].noholder = (uint8_t)noholder;
+}
+
+// A loan whose borrows point at what no global could hold: one made so (loanNoGlobalHolds), or a
+// reborrow through a reference all of whose loans were ('cause.toText()', 'cause' a '&<Error' that
+// 'source' answered). A reference the caller lent, or any loan not so, is not
+int loanHasNoHolder(uint32_t loan) {
+    if (loans[loan].noholder)
+        return 1;
+    if (!loans[loan].place.deref)
+        return 0;
+    PathSet *holds = pathVars[loans[loan].place.var].holds;
+    if (holds == NULL || holds->cnt == 0)
+        return 0;
+    // (the loans of the same container: a borrow's loans of other containers say what else it may hold)
+    int found = 0;
+    for (uint32_t i = 0; i < holds->cnt; ++i) {
+        Loan *h = &loans[loanOf(holds->ids[i])];
+        if (h == &loans[loan])
+            continue;
+        if (h->shapecont != loans[loan].shapecont)
+            continue;
+        if (!h->noholder)
+            return 0;
+        found = 1;
+    }
+    return found;
 }
 
 int loanShapeRootVars(uint32_t loan, VarDclNode **out) {
