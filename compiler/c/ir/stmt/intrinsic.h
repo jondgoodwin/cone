@@ -235,7 +235,16 @@ enum IntrinsicFn {
     TanhIntrinsic,              // x.tanh()
     IsNanIntrinsic,             // x.isNaN() bool
     IsInfiniteIntrinsic,        // x.isInfinite() bool
-    IsFiniteIntrinsic           // x.isFinite() bool
+    IsFiniteIntrinsic,          // x.isFinite() bool
+    // The x86 SHA-256 instructions, each over a Vector[u32, 4]: two rounds, and
+    // the two steps of the message schedule. Only in a function whose '@target'
+    // names 'sha' (intrinsicTargetCheck); no fallback body
+    Sha256Rnds2Intrinsic,       // sha256rnds2[T](cdgh: T, abef: T, wk: T) T
+    Sha256Msg1Intrinsic,        // sha256msg1[T](a: T, b: T) T
+    Sha256Msg2Intrinsic,        // sha256msg2[T](a: T, b: T) T
+    // Whether the processor running the program has a CPU feature, a name
+    // from the '@target' list written as a constant string
+    CpuHasIntrinsic             // cpuHas(feature: &str) bool
 };
 
 // A MemOrder, core's enum of the orderings an atomic operation promises, in the
@@ -380,6 +389,10 @@ int intrinsicIsAtomicType(INode *type);
 // defaults appended: each ordering it takes must be a constant MemOrder, and
 // one the operation allows
 void intrinsicCallCheck(FnCallNode *call, FnDclNode *fndcl);
+
+// Check a call to a declared intrinsic that needs a CPU feature ('sha' for the
+// SHA-256 ones): the function it is called in must name the feature in its '@target'
+void intrinsicTargetCheck(FnDclNode *incall, FnCallNode *call, FnDclNode *fndcl);
 
 // The CPU features '@target("...")' and 'mem.cpuHas("...")' know, all x86
 // ones that 'cpuid' answers without a look at the operating system's state

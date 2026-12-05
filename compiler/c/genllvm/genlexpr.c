@@ -874,6 +874,30 @@ static LLVMValueRef genlDeclaredIntrinsic(GenState *gen, FnDclNode *fndcl, LLVMV
         return NULL;
     }
 
+    // The x86 SHA-256 instructions, each over four u32 lanes (<4 x i32>), the
+    // arguments in the instruction's own order. They have no meaning on any
+    // other target, so there they are refused, here where the target is known
+    case Sha256Rnds2Intrinsic:
+    case Sha256Msg1Intrinsic:
+    case Sha256Msg2Intrinsic: {
+        const char *triple = gen->opt->triple;
+        const char *name = intrinsic->intrinsicFn == Sha256Rnds2Intrinsic ? "llvm.x86.sha256rnds2"
+            : intrinsic->intrinsicFn == Sha256Msg1Intrinsic ? "llvm.x86.sha256msg1" : "llvm.x86.sha256msg2";
+        unsigned nargs = intrinsic->intrinsicFn == Sha256Rnds2Intrinsic ? 3 : 2;
+        unsigned id = 0;
+        if (!gen->opt->gpu && !gen->opt->wasm
+            && (strncmp(triple, "x86_64", 6) == 0 || strncmp(triple, "i386", 4) == 0
+                || strncmp(triple, "i686", 4) == 0 || strncmp(triple, "amd64", 5) == 0))
+            id = LLVMLookupIntrinsicID(name, strlen(name));
+        if (id == 0) {
+            errorMsgNode((INode*)fndcl, ErrorTargetNeeded,
+                "mem.%s is an x86 SHA instruction, and the target %s has none.", &fndcl->namesym->namestr, triple);
+            return LLVMGetUndef(LLVMTypeOf(fnargs[0]));
+        }
+        LLVMValueRef fn = LLVMGetIntrinsicDeclaration(gen->module, id, NULL, 0);
+        return LLVMBuildCall2(gen->builder, LLVMIntrinsicGetType(gen->context, id, NULL, 0), fn, fnargs, nargs, "sha");
+    }
+
     // A GPU workgroup's barriers (genlgpusync.c): on a GPU an instruction, on
     // the CPU a call to the thread's barrier hook when it has set one.
     // WebAssembly links no conestd, which holds the hook, and runs a kernel one
