@@ -46,6 +46,8 @@ int iexpCharNumberMismatch(INode *from, INode *totypedcl);
 // Coerce from-node's type to 'to' expected type, if needed
 // Return 1 if type "matches", 0 otherwise
 int iexpCoerce(INode **from, INode *totypep);
+// Coerce to the type branches or elements met at; failing is an internal error
+void iexpCoerceToMeet(INode **from, INode *totype);
 // Coerce a condition's operand to bool. Only here, and under '!', does an Option
 // or Result convert to bool (through isTrue). The check state is the one under way:
 // the isTrue it injects borrows a temporary receiver for the statement being checked

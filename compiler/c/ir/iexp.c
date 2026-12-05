@@ -420,6 +420,17 @@ int iexpCoerce(INode **from, INode *totype) {
     return 1;
 }
 
+// Coerce an expression to the type its branches or elements met at, which was
+// found because each converts to it. A failure is the meet naming a type an arm
+// cannot reach, so it is an internal error and never silent. Where an error is
+// already reported, an arm's failure may be that one's echo and is left to it.
+void iexpCoerceToMeet(INode **from, INode *totype) {
+    int before = errors;
+    if (iexpCoerce(from, totype) || before > 0 || errors > 0)
+        return;
+    errorExit(ExitError, "Internal error: a value met its branches' common type but does not convert to it");
+}
+
 static int iexpCoerceShape(INode **from, INode *totype) {
     // From should be a typed expression node
     if (!isExpNode(*from)) {
