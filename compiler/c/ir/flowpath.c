@@ -8731,9 +8731,28 @@ static PathSet *pwValue(INode **nodep, int move) {
         uint32_t tempmark = ntemps;
         pwValue(&logic->rexp, 0);
         pwTempsEnd(tempmark, NULL);
+        // A test of a name that ends the operand ('p is T && f() && p is T') is a new test: the
+        // narrowing the condition leaves is on the path that ran it, so what the name's
+        // stand-in holds there replaces what the path that skipped it held
+        uint32_t stand = 0;
+        PathSet *standholds = NULL, *standpending = NULL;
+        if (pathLoans) {
+            INode *last = logic->rexp;
+            while (last->tag == NotLogicTag)
+                last = ((LogicNode *)last)->lexp;
+            if (last->tag == IsTag && (last->flags & FlagNarrowTest) && !(last->flags & FlagNarrowKeeps)) {
+                VarDclNode *tested = pwNamedVar(((CastNode *)last)->exp);
+                if (tested && (stand = pathVars[pathVar(tested)].narrow)) {
+                    standholds = pathVars[stand].holds;
+                    standpending = pathVars[stand].pending;
+                }
+            }
+        }
         PathDelta *path = pathDelta(mark, NULL);
         pathRollback(mark);
         pathJoin(path, 1);
+        if (stand)
+            pathSetFacts(stand, standholds, standpending);
         return NULL;
     }
     case RefCountTag:

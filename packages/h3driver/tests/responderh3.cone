@@ -508,8 +508,10 @@ fn run() {
   acceptor.stop(ctx);
   let closed = crx.recv() || 0u64;
   let took = Instant.now() - begun;
-  // what the server sent before it was cut, if anything (a cut connection says nothing: the client's idle timeout is
-  // what would end its side)
+  // what the server sent before it was cut: the connection is closed with CONNECTION_CLOSE (row 1090), so the client sees
+  // its request end and the connection close at once, not after its own idle timeout
+  var sawClosed = false;
+  var sawEnded = false;
   let last = Instant.now() + Duration.fromMillis(500i64);
   while Instant.now() < last {
     var events = List[Event]();
@@ -519,12 +521,15 @@ fn run() {
       let e = &events[k];
       k = k + 1usize;
       if e.kind == EventKind.Response {status = e.response.status;}
+      if e.kind == EventKind.Closed {sawClosed = true;}
+      else if e.isTerminal() {sawEnded = true;}
     }
   }
   c.d.end(&mut c.lp);
   printStr("close: closed() answered "); printStr(yes(closed == 1u64));
   printStr(", within 4 s "); printStr(yes(took < Duration.fromSeconds(4i64)));
   printStr(", the client got no response "); printStr(yes(status == 0u16)); printStr("\n");
+  printStr("  the client saw its request end "); printStr(yes(sawEnded)); printStr(" and the connection close "); printStr(yes(sawClosed)); printStr("\n");
   waits = 0u32;
   while ownGroup.load() == 0u64 && waits < 500u32 {thread.sleep(Duration.fromMillis(10i64)); waits = waits + 1u32;}
   printStr("  the handler's group was cancelled "); printStr(yes(cancelled.load() == 1u64 && ownGroup.load() == 1u64));
