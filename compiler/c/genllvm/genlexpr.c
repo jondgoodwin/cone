@@ -2298,7 +2298,8 @@ LLVMValueRef genlConvert(GenState *gen, INode* exp, INode* to, int partial) {
     {
         // Convert ref-to-array into arrayref
         if (fromtype->tag == RefTag) {
-            ArrayNode *arraytype = (ArrayNode*)((RefNode *)fromtype)->vtexp;
+            // The reference may name its array through an alias
+            ArrayNode *arraytype = (ArrayNode*)itypeGetTypeDcl(((RefNode *)fromtype)->vtexp);
             assert(arraytype->tag == ArrayTag);
             LLVMValueRef aref = LLVMGetUndef(genlType(gen, totype));
             LLVMValueRef size = LLVMConstInt(genlUsize(gen), arrayDim1((INode*)arraytype), 0);
