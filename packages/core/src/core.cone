@@ -2083,18 +2083,14 @@ pub struct @opaque Array[T] is GcTraceElements {
   // joined, to be sorted as one; otherwise each is sorted and the two merged. The entries are
   // the run [lo, mid) and the run [mid, hi), 'sortedX' and 'sortedY' saying which are sorted;
   // answers whether the one run they make is. It takes the entries' values, not the stack's
-  // arrays: a '&mut' of a local beside elements the checker cannot see into (virtual
-  // references) is refused, as the callee might store the borrow in them
+  // arrays
   fn collapseRuns[F: fn(a: &T, b: &T) i32](self: &mut, lo: usize, mid: usize, hi: usize, sortedX: bool, sortedY: bool, scratch: *MemRegion, root: &mut SortScratch[T], order: &F) bool {
     if !sortedX && !sortedY && hi - lo <= (if self.len >= 96usize { self.bufElems() } else { self.len / 2usize }) {
       return false;
     }
-    // (handed on through a raw pointer, so that no loan of '*root' goes with it: elements
-    // that are borrows could else be taken to keep one, and none of these stores into them)
-    let held = root as *SortScratch[T];
-    if !sortedX { self.sortUnsorted(lo, mid - lo, scratch, held as &mut SortScratch[T], order); }
-    if !sortedY { self.sortUnsorted(mid, hi - mid, scratch, held as &mut SortScratch[T], order); }
-    self.mergeRuns(lo, mid, hi, scratch, held as &mut SortScratch[T], order);
+    if !sortedX { self.sortUnsorted(lo, mid - lo, scratch, root, order); }
+    if !sortedY { self.sortUnsorted(mid, hi - mid, scratch, root, order); }
+    self.mergeRuns(lo, mid, hi, scratch, root, order);
     true
   }
 
@@ -2111,8 +2107,6 @@ pub struct @opaque Array[T] is GcTraceElements {
     }
     else {
       let p = self as *T;
-      // (as in collapseRuns: handed on with no loan of '*root')
-      let held = root as *SortScratch[T];
       // The shortest run that is kept as it is found, and how much a shorter one takes with
       // it to be left unsorted (more for a large array, so that a stretch with no run is not
       // tracked in thousands of small pieces; a longer piece would swallow nearly sorted input)
@@ -2147,7 +2141,7 @@ pub struct @opaque Array[T] is GcTraceElements {
           while top > 1usize && powers[top - 2usize] > power {
             let x = top - 2usize;
             let y = top - 1usize;
-            sorted[x] = self.collapseRuns(bases[x], bases[y], bases[y] + lens[y], sorted[x], sorted[y], scratch, held as &mut SortScratch[T], order);
+            sorted[x] = self.collapseRuns(bases[x], bases[y], bases[y] + lens[y], sorted[x], sorted[y], scratch, root, order);
             lens[x] = lens[x] + lens[y];
             top = top - 1usize;
           }
@@ -2162,11 +2156,11 @@ pub struct @opaque Array[T] is GcTraceElements {
       while top > 1usize {
         let x = top - 2usize;
         let y = top - 1usize;
-        sorted[x] = self.collapseRuns(bases[x], bases[y], bases[y] + lens[y], sorted[x], sorted[y], scratch, held as &mut SortScratch[T], order);
+        sorted[x] = self.collapseRuns(bases[x], bases[y], bases[y] + lens[y], sorted[x], sorted[y], scratch, root, order);
         lens[x] = lens[x] + lens[y];
         top = top - 1usize;
       }
-      if !sorted[0usize] { self.sortUnsorted(0usize, n, scratch, held as &mut SortScratch[T], order); }
+      if !sorted[0usize] { self.sortUnsorted(0usize, n, scratch, root, order); }
     }
   }
 
@@ -2180,11 +2174,7 @@ pub struct @opaque Array[T] is GcTraceElements {
   pub fn sortBy[F: fn(a: &T, b: &T) i32](self: &mut, order: &F, scratchIn: *MemRegion = null) {
     let scratch = if scratchIn == null { heapRegion() } else { scratchIn };
     var root = SortScratch[T](null, 0usize, null);
-    // The reference is made from a raw pointer, so no loan of the local goes with it: beside
-    // elements the checker cannot see into (virtual references), a '&mut' of a local is refused.
-    // It is sound because 'root' outlives the call, and 'sortRuns' is checked against its own
-    // signature, so its body stores nothing of the scratch in the elements
-    self.sortRuns(order, scratch, true, (&mut root as *SortScratch[T]) as &mut SortScratch[T]);
+    self.sortRuns(order, scratch, true, &mut root);
     if root.buf != null {
       (scratch as &MemRegion).release(root.buf as *u8, self.bufElems() * mem.sizeof[T]());
     }
