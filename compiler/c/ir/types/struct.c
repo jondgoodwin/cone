@@ -6716,15 +6716,22 @@ INode *structRefFindSuper(INode *type1, INode *type2) {
     if (typ1->tag != StructTag || typ2->tag != StructTag)
         return NULL;
 
-    // The only supertype supported with structs is they both use the same base trait
-    if (typ1->basetrait && typ2->basetrait
-        && structGetBaseTrait((StructNode*)itypeGetTypeDcl(typ1->basetrait)) == structGetBaseTrait((StructNode*)itypeGetTypeDcl(typ2->basetrait)))
-        return typ1->basetrait;
-    // ... or one is already the other's base; see structFindSuper.
-    // Size is not a requirement here, because a reference has its own.
-    if (typ2->basetrait && structGetBaseTrait(typ2) == typ1)
-        return type1;
-    if (typ1->basetrait && structGetBaseTrait(typ1) == typ2)
-        return type2;
+    // The nearest base of the first that the second is or has, found by walking up
+    // from the first: so the order of the two does not matter, and two types
+    // sharing only a farther base (cousins) meet at it. The first itself is tried
+    // first, so one already the other's base is the answer. Size is not a
+    // requirement here, because a reference has its own.
+    INode *cand = type1;
+    StructNode *c = typ1;
+    while (c && c->tag == StructTag) {
+        for (StructNode *d = typ2; d && d->tag == StructTag;
+            d = d->basetrait ? (StructNode*)itypeGetTypeDcl(d->basetrait) : NULL)
+            if (d == c)
+                return cand;
+        if (!c->basetrait)
+            break;
+        cand = c->basetrait;
+        c = (StructNode*)itypeGetTypeDcl(cand);
+    }
     return NULL;
 }
