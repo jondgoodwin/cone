@@ -623,9 +623,47 @@ pub struct Deflater {
     false
   }
 
+  // The one-shot path of levels 1 to 9 in the Raw format: 'data' is the whole input, matched where it lies
+  // (not copied into 'buf'), and the stream is appended to 'out' a block at a time as the writer fills,
+  // so the output never sits in the buffer pool. The bytes are the ones feed, finish and pull make.
+  fn wholeInto(self: &mut, data: &Array[u8], out: &mut List[u8]) {
+    finishing = true;
+    inTotal = u64.from(data.len);
+    self.begin();
+    while !done && !failed {
+      var full = false;
+      match &mut prev {
+        case var &mut Some(pv) {
+          full = if level >= 4 {
+            lzScanLazy(data, base, &mut cur, &mut head, &mut **pv, &mut tokens, &mut ntok, chainLimitOf(level), &mut savedLen, &mut savedDist,
+              blockTokens(), true)
+          } else {
+            lzScan(data, base, &mut cur, &mut head, &mut **pv, &mut tokens, &mut ntok, chainLimitOf(level), level > 1,
+              if level == 1 {fixedFlushTokens()} else {blockTokens()}, true)
+          };
+        }
+        else {}
+      }
+      if full { self.flushTokens(); } else { self.endStream(); }
+      if bw.out.starved() { failed = true; break; }
+      var more = true;
+      while more {
+        match bw.out.popFull() {
+          case let Some(b) { out.appendSlice(b.view()); }
+          case is None[IoBuf] { more = false; }
+        }
+      }
+    }
+    // What is left in the block in use
+    let last = bw.out.take();
+    out.appendSlice(last.view());
+  }
+
   // Drop input that is no longer needed: the matcher reaches back 32768
-  // bytes, the stored mode not at all
+  // bytes, the stored mode not at all. Once 'finish' is said the input is
+  // all here, and a slide would only copy it again.
   fn slide(self: &mut) {
+    if finishing { return; }
     let used = usize.from(cur - base);
     if used < 98304usize { return; }
     // Slide only when the used part is at least half of buf, so each slide's
