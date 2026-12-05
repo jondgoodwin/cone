@@ -987,6 +987,34 @@ pub struct Driver {
 // Ethernet frame's payload
 fn recvSizeOf(server: bool, maxUdp: usize) usize {if maxUdp > minRecvSize {maxUdp} else {minRecvSize}}
 
+// What QUIC delivered on a stream, into the stream's chain so that it holds
+// one partly filled block at the most, however small the pieces come (THE
+// BLOCK BUDGET counts a smallest block for each segment less its bytes, and
+// assumes one block a stream in each layer). 'Chain.pushJoin' alone joins a
+// piece only when the whole of it fits the last block, so a piece that does
+// not fit starts a block of its own and the last one stays part empty: with
+// pieces of 1200 bytes, every fourth leaves 496 bytes of room, and on Linux,
+// where pieces come small and of mixed sizes, a stream held about four such
+// blocks (row 1219). Here the first part of such a piece fills the last
+// block and the rest, moved to the front of the piece's own buffer, starts
+// the next. A byte is copied once at the most (a piece that opens a block is
+// not copied at all); a piece that would cross the chain's bound is left to
+// 'push', which refuses it. None once it is in, or Some(buf) back, as 'push'.
+fn pushFilled(ch: &mut Chain, buf: IoBuf) Option[IoBuf] {
+  var plain = false;      // the break switch: one block a piece, no joining
+  #if #defined("MUT_H3_NO_JOIN") {plain = true;}
+  if plain {return ch.push(buf);}
+  let n = buf.len();
+  let room = ch.lastRoom();
+  if room == 0usize || n <= room || ch.len() + n > ch.bound() {return ch.pushJoin(buf);}
+  var rest = buf;
+  let k = ch.appendLast(&rest.view()[0usize ..< room]);
+  let w = rest.whole();
+  w.copyWithin(k, n, 0usize);
+  rest.setLen(n - k);
+  ch.push(rest)
+}
+
 // The first n bytes of a chain, at most: its first buffer moved out whole
 // when it holds no more, else n bytes copied out
 fn takeUpTo(ch: &mut Chain, n: usize) Option[IoBuf] {
