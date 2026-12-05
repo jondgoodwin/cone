@@ -855,6 +855,11 @@ pub actor ConnActor is ExchangeHost {
     self.turn();
   }
 
+  // A request's head given back (HttpRequest's drop): the core reads the next request into it. No turn follows
+  pub async fn xRecycle(self, head: RequestHead) {
+    sc.recycleRequest(head);
+  }
+
   pub async fn xBodyDrop(self, stream: u32, rid: u64) {
     hx.xBodyDrop(&mut sc, selfactor, stream, rid);
     self.turn();
@@ -871,7 +876,7 @@ pub actor ConnActor is ExchangeHost {
   // group (askHandler); this behaviour and the turn after it stay in the connection's own, so its reads and writes do
   // not carry a request's group on
   pub async fn xServe(self, stream: u32, rid: u64, h: HttpHandler) {
-    match hx.takeHttp(selfactor, stream, rid) {
+    match hx.takeHttp(selfactor, stream, rid, !sc.isHttp2()) {
       case var Some(req) {
         let asked = askHandler(h, req, &asking);
         let resp = await asked;
