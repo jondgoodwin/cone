@@ -2295,7 +2295,12 @@ nothing. Nothing row 1196 refused is accepted unless the callee's visible bodies
 and no call that is not read (its 15 probes and p11 stay refused 1339). Tests: `collection_reshape_global_link`,
 `collection_flow_reshape_global_xpkg`, `collection_reshape_global_xpkg_mutant`, and for the scope
 `collection_reshape_global_scope_success`, `_reject` (the callee runs `setName`) and `_mutant` (the callee calls
-a function value).
+a function value). A call through one of core's `MemRegion` hooks (`allocFn`, `resizeFn`, `releaseFn`,
+`sizeFn`, which `MemRegion`'s own methods call through a local) is read as running nothing recorded, in this
+query only; user code installs the hooks (arenas, actors, tests), so `shapeHookRecordCheck` refuses
+(`ErrorRegionHook`, 1427) a function that runs an include-file function with a record stored into one, by a
+`MemRegion(...)` literal or an assignment (`collection_reshape_global_hook_reject`); a hook run through code not
+read is not refused, and a hook value that is not a named function is not read.
 
 **An enum** changes shape when one of its variants holds more than the fields the
 variants share (`siSumHasPayload`), whatever its methods say (those declared on it are

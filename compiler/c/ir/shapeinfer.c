@@ -1202,11 +1202,7 @@ static uint32_t srUsed = 0, srCap = 0;
 // global? Only if it runs, through visible bodies, an include-file function whose record holds the
 // key of 'cont', or may run one (code not read). A recorded key says that some library function
 // reshapes such a value through its own global: it reaches no further than the calls that run it
-static int siRunsRecordKey(FnDclNode *fn, INode *cont) {
-    if (fn == NULL || !siVisible(fn))
-        return 1;
-    char key[256] = "";
-    itypeSpellCat(key, sizeof(key), cont, 0);
+static SiRunsMemo *siRunsMemoOf(FnDclNode *fn) {
     SiRunsMemo *m = NULL;
     for (uint32_t i = 0; i < srUsed; ++i) {
         if (srMemo[i].fn == fn)
@@ -1216,9 +1212,9 @@ static int siRunsRecordKey(FnDclNode *fn, INode *cont) {
         SiHeldWalk w;
         siHeldWalkWith(fn, 0, &w, 1);
         if (w.pending) {
-            // A body not read yet may run anything: yes now, asked again later
+            // A body not read yet may run anything: not memoised, asked again later
             free((void *)w.keys);
-            return 1;
+            return NULL;
         }
         if (srUsed == srCap) {
             srCap = srCap ? srCap * 2 : 64;
@@ -1232,13 +1228,57 @@ static int siRunsRecordKey(FnDclNode *fn, INode *cont) {
         m->nkeys = w.nkeys;
         m->opaque = w.opaque;
     }
-    if (m->opaque)
+    return m;
+}
+
+static int siRunsRecordKey(FnDclNode *fn, INode *cont) {
+    if (fn == NULL || !siVisible(fn))
+        return 1;
+    char key[256] = "";
+    itypeSpellCat(key, sizeof(key), cont, 0);
+    SiRunsMemo *m = siRunsMemoOf(fn);
+    if (m == NULL || m->opaque)
         return 1;
     for (uint32_t i = 0; i < m->nkeys; ++i) {
         if (strcmp(m->keys[i], key) == 0)
             return 1;
     }
     return 0;
+}
+
+// Does 'fn', stored as one of a MemRegion's hooks, run through visible bodies an include-file
+// function with a record (any key)? The record query takes a call through a hook as read (a
+// region's hook is installed by user code), so a function that does is refused where it is
+// installed (reshapeHookRecordCheck). A hook that runs code not read is not refused: an
+// allocator ends in extern memory functions, and refusing those would refuse every region
+int shapeHookRunsRecord(FnDclNode *fn) {
+    if (rkUsed == 0 || fn == NULL || !siVisible(fn))
+        return 0;
+    SiRunsMemo *m = siRunsMemoOf(fn);
+    return m != NULL && m->nkeys > 0;
+}
+
+// A function stored into one of a MemRegion's hooks ('hook' names it: allocFn, resizeFn, releaseFn,
+// sizeFn): refused, at 'at', if it runs an include-file function with a record. The record query
+// reads a call through a hook as running nothing recorded, which holds because of this check. A
+// function named directly ('&fn') is checked; a hook value from anywhere else is not read
+void shapeHookRecordCheck(INode *at, INode *val, const char *hook) {
+    while (val) {
+        if (val->tag == BorrowTag || val->tag == ArrayBorrowTag)
+            val = ((RefNode *)val)->vtexp;
+        else if (val->tag == CastTag)
+            val = ((CastNode *)val)->exp;
+        else
+            break;
+    }
+    if (val == NULL || !isNameUseNode(val) || ((NameUseNode *)val)->dclnode == NULL
+            || ((NameUseNode *)val)->dclnode->tag != FnDclTag)
+        return;
+    FnDclNode *fn = (FnDclNode *)((NameUseNode *)val)->dclnode;
+    if (shapeHookRunsRecord(fn))
+        errorMsgNode(at, ErrorRegionHook,
+            "'%s' is stored as a region's '%s', and runs a function an include file records the reshapes of. A call through a region's hook is not read, so a hook that reshapes a collection through a library's global would reach it unseen. Move that work out of the hook.",
+            &fn->namesym->namestr, hook);
 }
 
 // Does a global reach 'cont' for a question asked of 'fn': a global of this compile
@@ -1449,6 +1489,26 @@ static void siHeldVariants(StructNode *owner, FnDclNode *meth, uint32_t held, IN
     }
 }
 
+int shapeIsRegionHookName(const char *nm) {
+    return strcmp(nm, "allocFn") == 0 || strcmp(nm, "resizeFn") == 0 || strcmp(nm, "releaseFn") == 0
+        || strcmp(nm, "sizeFn") == 0;
+}
+
+// Is 'v', a call's callee, one of core's MemRegion hook fields (allocFn, resizeFn, releaseFn,
+// sizeFn), or a local holding one ('let f = resizeFn; f(...)', as MemRegion's methods call them)?
+// User code installs a hook, so what a hook runs is checked where it is installed
+// (reshapeHookRecordCheck), and the record query takes a call through one as read
+static int siRegionHookField(INode *v) {
+    if (v && isNameUseNode(v) && ((NameUseNode *)v)->dclnode && ((NameUseNode *)v)->dclnode->tag == VarDclTag)
+        v = ((VarDclNode *)((NameUseNode *)v)->dclnode)->value;
+    if (v == NULL || v->tag != FldAccessTag)
+        return 0;
+    FnCallNode *fa = (FnCallNode *)v;
+    if (fa->methfld == NULL || !isNameUseNode(fa->methfld) || !coreIsRegion(iexpGetDerefTypeDcl(fa->objfn)))
+        return 0;
+    return shapeIsRegionHookName(&((NameUseNode *)fa->methfld)->namesym->namestr);
+}
+
 static void siHeldCall(FnCallNode *call, SiHeldWalk *w) {
     INode *fnn = call->objfn;
     FnDclNode *callee = isNameUseNode(fnn) && ((NameUseNode *)fnn)->dclnode && ((NameUseNode *)fnn)->dclnode->tag == FnDclTag
@@ -1507,8 +1567,10 @@ static void siHeldCall(FnCallNode *call, SiHeldWalk *w) {
                     w->opaque = 1;
             }
         }
+        else if (callee == NULL && w->collect && siRegionHookField(fnn)) {
+            // The record query only: what a region's hook runs is checked where it is installed
+        }
         else if (callee == NULL || !(callee->flags & FlagExtern)) {
-            if (getenv("DBG1243") && w->collect) fprintf(stderr, "DBG1243 opq callee=%d objfn tag=%d inner=%d innerdcl=%d type=%d callflags=%llx methfld=%d in %s\n", callee != NULL, (int)fnn->tag, fnn->tag == CastTag ? (int)((CastNode *)fnn)->exp->tag : -1, fnn->tag == CastTag && isNameUseNode(((CastNode *)fnn)->exp) && ((NameUseNode *)((CastNode *)fnn)->exp)->dclnode ? (int)((NameUseNode *)((CastNode *)fnn)->exp)->dclnode->tag : -1, (int)iexpGetDerefTypeDcl(fnn)->tag, (unsigned long long)call->flags, call->methfld != NULL, &w->fn->namesym->namestr);
             w->opaque = 1;
         }
         else {
@@ -1592,14 +1654,7 @@ static void siHeldWalkWith(FnDclNode *fn, uint32_t held, SiHeldWalk *w, int coll
         ctx.mode = SiModeHeld;
         ctx.releasesknown = f->releasesknown;
         ctx.heldwalk = w;
-        int dbgop = w->opaque;
         siVisit(f->value, siHeldNode, &ctx);
-        if (getenv("DBG1243") && collect && !dbgop && w->opaque) fprintf(stderr, "DBG1243 opaque in %s\n", &f->namesym->namestr);
-        // A region's own functions call the function values it holds (its allocator, resizer, releaser
-        // and sizer): memory management, which takes no part in what a global of a library reaches
-        if (w->opaque && !dbgop && (f->flags & FlagMethFld) && ((FnSigNode *)f->vtype)->parms->used > 0
-                && coreIsRegion(iexpGetDerefTypeDcl(nodesGet(((FnSigNode *)f->vtype)->parms, 0))))
-            w->opaque = 0;
         // A held parameter taken by value dies here, but for 'self', whose death is asked of
         // the value itself (skDeath)
         FnSigNode *sig = (FnSigNode *)f->vtype;
