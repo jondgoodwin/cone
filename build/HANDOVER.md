@@ -44,3 +44,30 @@ Checkpoint: C:/src/zz-lane-checkpoints/lane-3008.md. Brief: Incubator/Cone/Brief
 - core.autocrlf true; new generated .cone files are LF on disk (git will warn). Edit tool works on repo files.
 - Cone u32/u64 arithmetic wraps; `tmp as i64` and `x as i32` work; `i64.from(f64)` truncates; `u64.from(i64)`.
 - In PowerShell args `$Fn.cone` is property access: use "${Fn}.cone".
+
+# ADDENDUM by lane 3009 (read this first; supersedes "Left" above where it differs)
+Head after this addendum: see git log. Harness dir C:/src/zz-lane3006-src (musl objs in t/m_*.obj built with mshim/, scripts there).
+## Done
+- f32 exhaustive 2^32 vs CORE-MATH C (MSVC /fp:strict): asin acos atan log2 log10 MATCH (cosh/sinh/tanh/cbrt/hypot results in
+  C:/src/zz-lane3006-src/runall.log; compare "C   :" hash with the hash at end of the "Cone:" line; run was still going at tanh,
+  then cbrt, hypot (2^31 pairs)). exp2 failed in the harness only because CORE-MATH exp2f.c needs /fp:precise (not strict) in
+  the C build: runh.ps1 uses /fp:strict -> change that line to /fp:precise for exp2, run `runh.ps1 exp2 0 4294967296` under loaded-run -LrBuild.
+  tools/genh.py was fixed (u32.from(n & 0xFFFFFFFFu64)).
+- f64 identity vs musl C (strict): ALL 11 fns x 2 ranges x 10^7 inputs hash-identical (runall64.log; tools/genh64.py, runh64.ps1).
+- Test test/cases/intrinsic/intrinsic_math_bits2 (+ cases.toml scenario) 1083 lines, oracle = CORE-MATH C (f32), musl C (f64), C
+  square-and-multiply (powi); passes release+debug on Windows. Generator: zz-lane3006-src/tools/gentest.py then compose.py (t2/ has oracle exes; mbuild3/4.bat).
+  Run tests: `pwsh -NoProfile -File C:\src\zz-cone-module-tools\loaded-run.ps1 -LrBuild -LrLane 3009 cmd /c build\t.bat intrinsic_math_bits2` (build\t.bat sets vcvars then python test/run.py %*).
+- libc.asin/acos/atan call sites (29, 21 files; the other fns had none) migrated by tools/migrate.py, committed. geomath congo test passes.
+  A background package run was started: build/pk-3009-out.txt and build/pk-3009-*.log (buoyancy editgizmo msdftext shapefit splinetrack
+  terraingen weberpenn wheelvehicle render sculpt); READ ITS RESULT (script build/runpk.ps1 <pkgs>).
+- f64 accuracy vs mpmath 200 bits, 100000 inputs per range: running (rundumps.ps1 -> C:/src/zz-lane3006-src/ulp64.log, ends ALLDONE).
+  asin so far: max 0.84 ulp, 5.95% not nearest (range -1..1); small range 0.5 ulp 0%. Needed for manual table + generation.md.
+  f32: identical to CORE-MATH over all 2^32 => correctly rounded (hypot: 2^31 random pairs).
+## Left
+1. Collect ulp64.log, runall.log (f32), packages result. Fix any mismatch (bisect with genh.py dump mode).
+2. Mutant: change one coefficient in one ported fn (e.g. math64inv.cone asin pS0), rebuild via build\cone-build.bat (loaded-run -LrBuild), show intrinsic_math_bits2 fails and genh64 hash (runh64.ps1 asin 0 1000000) differs, then REVERT and rebuild. Do it only when no package run uses the build.
+3. Docs: doc/manual/guide-numbers.html (#floatbitsame ~line 352-385: add the 11 fns + hypot cbrt powi to the promise, new table rows with f64 ulp numbers, delete "powi calls the C library's powf" and the "asin exp2 ... may differ" sentence, say WebAssembly keeps LLVM functions, GPU outside; also line ~355 the "rest are LLVM's intrinsic or the C library's" sentence); compiler/c/doc/phases/generation.md ~2689 (Cone's own math paragraph: extend list and error numbers, powi no longer llvm.powi on CPU); compiler/c/doc/nodes/intrinsic.md ~line 60-66 (powi/hypot/cbrt sentence is now CPU = cone_ calls, GPU as before).
+4. Full suite `python test/run.py --build` via build\t.bat (log build\suite-3009-HHmm.log) vs master baseline (run on master's worktree build too if a failure appears); test_congo.py + Cone Congo (conestd/compiler changed => full reach, but session runs the gate; just suite + touched packages + test_congo).
+5. Push, linuxq: `bash /c/src/zz-cone-module-tools/linuxq.sh "<hash>|conestd|suite"` for intrinsic_math_bits2 (suite incl.), give server load. 217 world hashes: pegasus3d meshhash, say if not done.
+6. Speed table (loaded-run -LrTimed, 7 rounds): benchmark pattern is C:/src/zz-lane1773/run.ps1 + C:/src/zz-lane1700/{benchc.exe,bench/bench.cone} (extend with the new fns; compare cone vs C of the same algorithm (musl/CORE-MATH, MSVC) and UCRT); glibc column needs Linux (say if skipped). If too costly, request a timed run via result.json timed:true (see protocol).
+7. PR (base master, merge origin/master first, rebuild), body per protocol: reach = everything; judgement calls (see above list + new: test oracle for f32 is CORE-MATH C compiled with MSVC rather than mpmath; exp2f oracle built /fp:precise; powi oracle is C replica of the loop); notes for 3D Web (detmath corecheck.cone, row status, W115 rerun); WebAssembly keeps LLVM intrinsics/no conestd (compiler: genlConeMathName returns NULL for wasm/gpu); NaN outside promise; ARM64 untested; asin f64 0.84 ulp etc.
