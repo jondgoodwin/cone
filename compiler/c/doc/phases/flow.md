@@ -2274,11 +2274,28 @@ a body-less call whose include file records nothing, and the path for a callee h
 importer's own global (`reshapeCallWritesGlobal*`) is unchanged. The record is part of the include file's
 version stamp (3). A recorded key is the importer's knowledge of a global it cannot see, so a type some
 include file records (`shapeRecordKeyAdd`, filled as the parser reads each `@reshapes`; `shapeRecordKeyKnown`)
-counts as reached by a global in `reshapeGlobalsReach`, asked before its memo: without this the questions
-"does a global reach it" that gate a visible callee's body (`q.pokeThen[i64]`, whose body is in the file and
-calls the bodiless `poke`; the importer's own function calling `q.poke()`) answered no in a compile with no
-globals of its own, and the record was never reached. Tests: `collection_reshape_global_link`,
-`collection_flow_reshape_global_xpkg`, `collection_reshape_global_xpkg_mutant`.
+counts as reached by a global: without this the questions "does a global reach it" that gate a visible
+callee's body (`q.pokeThen[i64]`, whose body is in the file and calls the bodiless `poke`; the importer's own
+function calling `q.poke()`) answered no in a compile with no globals of its own, and the record was never
+reached. **The recorded key reaches only the callees that may run the recorded function (row 1243).** Row 1196
+first counted it for the whole importer compile, so one include file recording `"String"` refused every
+function of the program that reshapes a String of its own while a borrow was held (pegasus3d's guidebrowser,
+13 times, by another package's `setName`). A recorded key says that some include-file function reshapes such
+a value through its own global; it reaches no further than the calls that run that function. So
+`reshapeGlobalsReach(cont)` answers for the globals of this compile alone, and `reshapeGlobalsReachFor(fn,
+cont)` (`shapeinfer.c`), asked wherever a callee `fn` is judged, answers yes for a real global, else yes only
+if the key is recorded and `siRunsRecordKey(fn, cont)`: a callee reaches a library's global only if it runs,
+through visible bodies, an include-file function whose record holds the key of `cont`, found by the collecting
+held walk and memoised per function. A call the walk cannot read (a virtual call not dispatched by tag, a
+function value or closure, a function with no body that is not in an include file, a hand-written `extern`
+handed a callable, a virtual death) may run any function, so it counts as possibly running one: the answer is
+yes, as it is for a body not yet read (asked again later, not memoised). A type named as a call runs the
+`init` its construction selects, so each declared `init` is read as a named call; a type with none runs
+nothing. Nothing row 1196 refused is accepted unless the callee's visible bodies end in no recorded function
+and no call that is not read (its 15 probes and p11 stay refused 1339). Tests: `collection_reshape_global_link`,
+`collection_flow_reshape_global_xpkg`, `collection_reshape_global_xpkg_mutant`, and for the scope
+`collection_reshape_global_scope_success`, `_reject` (the callee runs `setName`) and `_mutant` (the callee calls
+a function value).
 
 **An enum** changes shape when one of its variants holds more than the fields the
 variants share (`siSumHasPayload`), whatever its methods say (those declared on it are

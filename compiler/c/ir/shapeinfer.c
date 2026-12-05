@@ -1128,7 +1128,6 @@ static int siBodiless(FnDclNode *fn) {
     return fn != NULL && (fn->flags & FlagExtern) && fn->lexer != NULL && (fn->lexer->flags & LexLineMarks);
 }
 
-#define SI_OPQ(w) do { (w)->opaque = 1; if (getenv("DBG1243")) fprintf(stderr, "DBG opaque line %d in %s\n", __LINE__, &(w)->fn->namesym->namestr); } while (0)
 static void siHeldFound(SiHeldWalk *w, INode *site);
 static void siHeldWalkWith(FnDclNode *fn, uint32_t held, SiHeldWalk *w, int collect);
 
@@ -1233,11 +1232,9 @@ static int siRunsRecordKey(FnDclNode *fn, INode *cont) {
         m->nkeys = w.nkeys;
         m->opaque = w.opaque;
     }
-    if (getenv("DBG1243")) fprintf(stderr, "DBG runs %s key=%s opaque=%d nkeys=%u\n", &fn->namesym->namestr, key, m->opaque, m->nkeys);
     if (m->opaque)
         return 1;
     for (uint32_t i = 0; i < m->nkeys; ++i) {
-        if (getenv("DBG1243")) fprintf(stderr, "   has %s\n", m->keys[i]);
         if (strcmp(m->keys[i], key) == 0)
             return 1;
     }
@@ -1468,7 +1465,7 @@ static void siHeldCall(FnCallNode *call, SiHeldWalk *w) {
         INode *recv = nodesGet(call->args, 0);
         tagged = siTagReceiver(recv);
         if (tagged == NULL) {
-            SI_OPQ(w);
+            w->opaque = 1;
             if (iexpGetTypeDcl(recv)->tag == VirtRefTag && siHeldExpr(recv, w) && siHeldWrites(callee))
                 siHeldFound(w, (INode *)call);
             return;
@@ -1477,19 +1474,47 @@ static void siHeldCall(FnCallNode *call, SiHeldWalk *w) {
     // A function reference is asked as before, of what it is handed, and a callee with no body here
     // and no record in its include file as well
     if (callee == NULL || (tagged == NULL && !siVisible(callee) && !siBodiless(callee))) {
-        // A function value, or a function with no body here: what it runs is not read
-        // (a type named as a call, 'Outline(...)', makes a value and runs nothing: not opaque)
+        // A function value, or a function with no body here: what it runs is not read. A type named
+        // as a call makes a value: it runs the 'init' its construction selects, whichever of the
+        // declared ones that is, so each is read as a named call of it; a type declaring none runs
+        // nothing
         INode *named = isNameUseNode(fnn) ? ((NameUseNode *)fnn)->dclnode : NULL;
         if (callee == NULL && named != NULL && isTypeNode(named)) {
+            INode *owner = itypeGetTypeDcl(named);
+            INode *inits = owner && owner->tag == StructTag ? iNsTypeFindFnField((INsTypeNode *)owner, initMethodName) : NULL;
+            INode **candp = NULL;
+            uint32_t ncand = 0;
+            if (inits && inits->tag == FnDclTag) {
+                candp = &inits;
+                ncand = 1;
+            }
+            else if (inits && inits->tag == FnOverloadDclTag) {
+                candp = &nodesGet(((FnOverloadDclNode *)inits)->overloads, 0);
+                ncand = ((FnOverloadDclNode *)inits)->overloads->used;
+            }
+            else if (inits)
+                w->opaque = 1;
+            for (uint32_t k = 0; k < ncand; ++k) {
+                FnDclNode *cand = (FnDclNode *)candp[k];
+                uint32_t allheld = w->collect ? 0 : 0xFFFFFFFFu;
+                if (cand->tag != FnDclTag)
+                    w->opaque = 1;
+                else if (siBodiless(cand))
+                    siHeldBodiless(cand, allheld, (INode *)call, w);
+                else if (siVisible(cand))
+                    siHeldAdd(w, cand, allheld);
+                else if (!(cand->flags & FlagExtern))
+                    w->opaque = 1;
+            }
         }
         else if (callee == NULL || !(callee->flags & FlagExtern)) {
-            if (getenv("DBG1243")) fprintf(stderr, "DBG why callee=%s objfntag=%d vis=%d use=%s dcltag=%d\n", callee ? &callee->namesym->namestr : "NULL", (int)fnn->tag, callee ? siVisible(callee) : -1, isNameUseNode(fnn) && ((NameUseNode *)fnn)->namesym ? &((NameUseNode *)fnn)->namesym->namestr : "-", isNameUseNode(fnn) && ((NameUseNode *)fnn)->dclnode ? (int)((NameUseNode *)fnn)->dclnode->tag : -1);
-            SI_OPQ(w);
+            if (getenv("DBG1243") && w->collect) fprintf(stderr, "DBG1243 opq callee=%d objfn tag=%d inner=%d innerdcl=%d type=%d callflags=%llx methfld=%d in %s\n", callee != NULL, (int)fnn->tag, fnn->tag == CastTag ? (int)((CastNode *)fnn)->exp->tag : -1, fnn->tag == CastTag && isNameUseNode(((CastNode *)fnn)->exp) && ((NameUseNode *)((CastNode *)fnn)->exp)->dclnode ? (int)((NameUseNode *)((CastNode *)fnn)->exp)->dclnode->tag : -1, (int)iexpGetDerefTypeDcl(fnn)->tag, (unsigned long long)call->flags, call->methfld != NULL, &w->fn->namesym->namestr);
+            w->opaque = 1;
         }
         else {
             for (uint32_t k = 0; k < nargs; ++k) {
                 if (shapeExternReachesCallable(iexpGetTypeDcl(nodesGet(call->args, k))))
-                    SI_OPQ(w);
+                    w->opaque = 1;
             }
         }
         return;
@@ -1520,7 +1545,7 @@ static int siHeldDeath(ShapeDeath *death, SiHeldWalk *w, INode *at) {
     if (death->kind == DeathUnsettled)
         w->pending = 1;
     else if (death->kind == DeathVirtual) {
-        SI_OPQ(w);
+        w->opaque = 1;
         // A generator whose step is not checked yet is read later
         GenInfo *gen = death->self->tag == StructTag && yieldAny() ? yieldGenOfStruct(death->self) : NULL;
         if (gen && (gen->step == NULL || !siBodyReady(gen->step)))
@@ -1567,7 +1592,9 @@ static void siHeldWalkWith(FnDclNode *fn, uint32_t held, SiHeldWalk *w, int coll
         ctx.mode = SiModeHeld;
         ctx.releasesknown = f->releasesknown;
         ctx.heldwalk = w;
+        int dbgop = w->opaque;
         siVisit(f->value, siHeldNode, &ctx);
+        if (getenv("DBG1243") && collect && !dbgop && w->opaque) fprintf(stderr, "DBG1243 opaque in %s\n", &f->namesym->namestr);
         // A held parameter taken by value dies here, but for 'self', whose death is asked of
         // the value itself (skDeath)
         FnSigNode *sig = (FnSigNode *)f->vtype;
