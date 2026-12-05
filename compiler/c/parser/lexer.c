@@ -138,6 +138,7 @@ void keywordInit() {
     keyAdd("@threadlocal", ThreadLocalToken);
     keyAdd("@workgroup", WorkgroupToken);
     keyAdd("@compute", ComputeAttrToken);
+    keyAdd("@target", TargetAttrToken);
     keyAdd("extends", ExtendsToken);
     // Retired like 'include', and kept a keyword for the same reason: released
     // to an identifier, 'mixin Meter;' would read as a field named 'mixin' of

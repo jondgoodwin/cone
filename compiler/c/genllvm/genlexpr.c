@@ -640,6 +640,96 @@ static LLVMValueRef genlNumberIntrinsic(GenState *gen, int16_t kind, INode *type
 // (safe-intrinsics.html); this is LLVM's implementation of it. The type it acts on
 // is the Cone type the instance carries, 'typearg', never an argument's LLVM
 // type. Answers NULL for one that gives no value.
+// ---- mem.cpuHas -------------------------------------------------------------
+// The processor's features, asked of 'cpuid' once and kept in an internal
+// global of the module: a function that answers a mask, a bit for each name
+// '@target' knows. Bit 63 is set once answered, so 0 means "not yet asked".
+static const char *cpuFeatureNames[] = {"sse4.1", "ssse3", "sse4.2", "aes", "pclmul", "sha"};
+
+static LLVMValueRef genlCpuid(GenState *gen, LLVMBuilderRef b, unsigned leaf, unsigned reg) {
+    LLVMTypeRef i32 = LLVMInt32TypeInContext(gen->context);
+    // One register back as a plain i32 (a struct of four would be rewritten
+    // by the C ABI pass, which takes the asm for a function): the leaf's
+    // sub-leaf is 0, and the register wanted is moved into eax
+    static const char *templates[3] = {
+        "xorl %ecx, %ecx\n\tcpuid",
+        "xorl %ecx, %ecx\n\tcpuid\n\tmovl %ebx, %eax",
+        "xorl %ecx, %ecx\n\tcpuid\n\tmovl %ecx, %eax"};
+    LLVMTypeRef asmtype = LLVMFunctionType(i32, &i32, 1, 0);
+    static const char constraints[] = "={ax},0,~{bx},~{cx},~{dx},~{dirflag},~{fpsr},~{flags}";
+    LLVMValueRef asmfn = LLVMGetInlineAsm(asmtype, (char *)templates[reg], strlen(templates[reg]),
+        constraints, sizeof(constraints) - 1, 1, 0, LLVMInlineAsmDialectATT, 0);
+    LLVMValueRef arg = LLVMConstInt(i32, leaf, 0);
+    return LLVMBuildCall2(b, asmtype, asmfn, &arg, 1, "cpuid");
+}
+
+static LLVMValueRef genlCpuFeatures(GenState *gen) {
+    LLVMValueRef fn = LLVMGetNamedFunction(gen->module, "cone.cpufeatures");
+    if (fn)
+        return fn;
+    LLVMTypeRef i32 = LLVMInt32TypeInContext(gen->context);
+    LLVMTypeRef i64 = LLVMInt64TypeInContext(gen->context);
+    fn = LLVMAddFunction(gen->module, "cone.cpufeatures", LLVMFunctionType(i64, NULL, 0, 0));
+    LLVMSetLinkage(fn, LLVMInternalLinkage);
+    LLVMValueRef cache = LLVMAddGlobal(gen->module, i64, "cone.cpufeatures.cache");
+    LLVMSetLinkage(cache, LLVMInternalLinkage);
+    LLVMSetInitializer(cache, LLVMConstInt(i64, 0, 0));
+    LLVMBuilderRef b = LLVMCreateBuilderInContext(gen->context);
+    LLVMBasicBlockRef entry = LLVMAppendBasicBlockInContext(gen->context, fn, "entry");
+    LLVMBasicBlockRef known = LLVMAppendBasicBlockInContext(gen->context, fn, "known");
+    LLVMBasicBlockRef ask = LLVMAppendBasicBlockInContext(gen->context, fn, "ask");
+    LLVMPositionBuilderAtEnd(b, entry);
+    LLVMValueRef cached = LLVMBuildLoad2(b, i64, cache, "cached");
+    LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntNE, cached, LLVMConstInt(i64, 0, 0), "isknown"), known, ask);
+    LLVMPositionBuilderAtEnd(b, known);
+    LLVMBuildRet(b, cached);
+    LLVMPositionBuilderAtEnd(b, ask);
+    LLVMValueRef maxleaf = genlCpuid(gen, b, 0, 0);     // leaf 0's eax
+    LLVMValueRef ecx1 = genlCpuid(gen, b, 1, 2);        // leaf 1's ecx
+    LLVMValueRef ebx7 = genlCpuid(gen, b, 7, 1);        // leaf 7's ebx
+    // Leaf 7 only answers where the processor has it
+    ebx7 = LLVMBuildSelect(b, LLVMBuildICmp(b, LLVMIntUGE, maxleaf, LLVMConstInt(i32, 7, 0), "has7"),
+        ebx7, LLVMConstInt(i32, 0, 0), "ebx7ok");
+    // Each name's bit: leaf 1 ecx has pclmul 1, ssse3 9, sse4.1 19, sse4.2 20, aes 25; leaf 7 ebx has sha 29
+    struct { LLVMValueRef src; unsigned bit; unsigned idx; } feats[6] = {
+        {ecx1, 19, 0}, {ecx1, 9, 1}, {ecx1, 20, 2}, {ecx1, 25, 3}, {ecx1, 1, 4}, {ebx7, 29, 5}};
+    LLVMValueRef mask = LLVMConstInt(i64, 1ULL << 63, 0);
+    for (int i = 0; i < 6; ++i) {
+        LLVMValueRef bit = LLVMBuildAnd(b, LLVMBuildLShr(b, feats[i].src, LLVMConstInt(i32, feats[i].bit, 0), "sh"),
+            LLVMConstInt(i32, 1, 0), "bit");
+        bit = LLVMBuildShl(b, LLVMBuildZExt(b, bit, i64, "wide"), LLVMConstInt(i64, feats[i].idx, 0), "place");
+        mask = LLVMBuildOr(b, mask, bit, "mask");
+    }
+    LLVMBuildStore(b, mask, cache);
+    LLVMBuildRet(b, mask);
+    LLVMDisposeBuilder(b);
+    return fn;
+}
+
+// The feature name a constant 'str' value holds ({ptr, len}, the pointer a
+// string's global), or -1 for one that is no constant or no known name
+static int genlCpuFeatureIndex(LLVMValueRef str) {
+    if (!LLVMIsConstant(str))
+        return -1;
+    LLVMValueRef ptr = LLVMGetAggregateElement(str, 0);
+    LLVMValueRef len = LLVMGetAggregateElement(str, 1);
+    if (ptr == NULL || len == NULL || !LLVMIsConstant(len))
+        return -1;
+    while (ptr && LLVMIsAConstantExpr(ptr))
+        ptr = LLVMGetOperand(ptr, 0);
+    if (ptr == NULL || !LLVMIsAGlobalVariable(ptr) || LLVMGetInitializer(ptr) == NULL)
+        return -1;
+    size_t size = 0;
+    const char *text = LLVMGetAsString(LLVMGetInitializer(ptr), &size);
+    size_t n = (size_t)LLVMConstIntGetZExtValue(len);
+    if (text == NULL || n > size)
+        return -1;
+    for (int i = 0; i < 6; ++i)
+        if (strlen(cpuFeatureNames[i]) == n && memcmp(cpuFeatureNames[i], text, n) == 0)
+            return i;
+    return -1;
+}
+
 static LLVMValueRef genlDeclaredIntrinsic(GenState *gen, FnDclNode *fndcl, LLVMValueRef *fnargs) {
     IntrinsicNode *intrinsic = (IntrinsicNode *)fndcl->value;
     INode *type = intrinsic->typearg;
@@ -872,6 +962,51 @@ static LLVMValueRef genlDeclaredIntrinsic(GenState *gen, FnDclNode *fndcl, LLVMV
         LLVMValueRef fn = LLVMGetIntrinsicDeclaration(gen->module, id, NULL, 0);
         LLVMBuildCall2(gen->builder, LLVMIntrinsicGetType(gen->context, id, NULL, 0), fn, args, nargs, "");
         return NULL;
+    }
+
+    // Whether this processor has a CPU feature: cpuid, asked once (genlCpuFeatures).
+    // False on a target that is not x86, and on a GPU or WebAssembly one
+    case CpuHasIntrinsic: {
+        LLVMTypeRef booltype = genlType(gen, (INode*)boolType);
+        const char *triple = gen->opt->triple;
+        int index = genlCpuFeatureIndex(fnargs[0]);
+        if (index < 0) {
+            errorMsgNode((INode*)fndcl, ErrorTargetFeature, "mem.cpuHas takes a constant string, one of %s.", TargetFeatureWords);
+            return LLVMConstInt(booltype, 0, 0);
+        }
+        if (gen->opt->gpu || gen->opt->wasm
+            || !(strncmp(triple, "x86_64", 6) == 0 || strncmp(triple, "i386", 4) == 0
+                || strncmp(triple, "i686", 4) == 0 || strncmp(triple, "amd64", 5) == 0))
+            return LLVMConstInt(booltype, 0, 0);
+        LLVMValueRef fn = genlCpuFeatures(gen);
+        LLVMValueRef mask = LLVMBuildCall2(gen->builder, LLVMGlobalGetValueType(fn), fn, NULL, 0, "cpufeatures");
+        LLVMTypeRef i64 = LLVMInt64TypeInContext(gen->context);
+        LLVMValueRef has = LLVMBuildAnd(gen->builder, mask, LLVMConstInt(i64, 1ULL << index, 0), "cpuhas");
+        return LLVMBuildICmp(gen->builder, LLVMIntNE, has, LLVMConstInt(i64, 0, 0), "cpuhasbit");
+    }
+
+    // The x86 SHA-256 instructions, each over four u32 lanes (<4 x i32>), the
+    // arguments in the instruction's own order. They have no meaning on any
+    // other target, so there they are refused, here where the target is known
+    case Sha256Rnds2Intrinsic:
+    case Sha256Msg1Intrinsic:
+    case Sha256Msg2Intrinsic: {
+        const char *triple = gen->opt->triple;
+        const char *name = intrinsic->intrinsicFn == Sha256Rnds2Intrinsic ? "llvm.x86.sha256rnds2"
+            : intrinsic->intrinsicFn == Sha256Msg1Intrinsic ? "llvm.x86.sha256msg1" : "llvm.x86.sha256msg2";
+        unsigned nargs = intrinsic->intrinsicFn == Sha256Rnds2Intrinsic ? 3 : 2;
+        unsigned id = 0;
+        if (!gen->opt->gpu && !gen->opt->wasm
+            && (strncmp(triple, "x86_64", 6) == 0 || strncmp(triple, "i386", 4) == 0
+                || strncmp(triple, "i686", 4) == 0 || strncmp(triple, "amd64", 5) == 0))
+            id = LLVMLookupIntrinsicID(name, strlen(name));
+        if (id == 0) {
+            errorMsgNode((INode*)fndcl, ErrorTargetNeeded,
+                "mem.%s is an x86 SHA instruction, and the target %s has none.", &fndcl->namesym->namestr, triple);
+            return LLVMGetUndef(LLVMTypeOf(fnargs[0]));
+        }
+        LLVMValueRef fn = LLVMGetIntrinsicDeclaration(gen->module, id, NULL, 0);
+        return LLVMBuildCall2(gen->builder, LLVMIntrinsicGetType(gen->context, id, NULL, 0), fn, fnargs, nargs, "sha");
     }
 
     // A GPU workgroup's barriers (genlgpusync.c): on a GPU an instruction, on
