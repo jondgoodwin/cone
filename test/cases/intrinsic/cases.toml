@@ -143,6 +143,22 @@ options = []
 name = "debug"
 options = ["--debug"]
 
+# sin, cos, tan, atan2, exp, ln and pow give the same bits on every CPU target: Cone's
+# own ports (musl f64, CORE-MATH f32), not the platform's libm. Expected bits worked out
+# against musl built from C (f64) and mpmath's correct rounding (f32).
+[scenario.intrinsic_math_bits]
+category = "run"
+description = "sin, cos, tan, atan2, exp, ln and pow on f64 and f32 at special values (zeros, infinities, NaN, subnormals, overflow and underflow edges, 1e22 and 1e300), exact cases and seeded random values, printed as the bits of the result and equal to musl's (f64) and the correctly rounded value (f32); and with literal operands, which the compiler must not fold with the build machine's libm; the same in a release and a debug build"
+tags = ["typecheck", "genllvm", "runtime"]
+
+[[scenario.intrinsic_math_bits.run]]
+name = "release"
+options = []
+
+[[scenario.intrinsic_math_bits.run]]
+name = "debug"
+options = ["--debug"]
+
 [scenario.intrinsic_typecheck_numbers]
 category = "reject"
 description = "abs of an unsigned integer, floor, ceil, round and fma of an integer, min of a bool and max of a char, which have no such method, a method given the wrong arguments, and core's mem versions called at a type outside their class"
@@ -460,8 +476,9 @@ options = ["--debug"]
 name = "fallback"
 options = ["--intrinsic-fallback", "--debug"]
 
-# A float's math methods are LLVM's intrinsics where it has one; only hypot and cbrt
-# call the C library, and the tests are comparisons
+# A float's math methods are LLVM's intrinsics where it has one, except f64 tan, exp, ln, pow
+# and f32 atan2, which call Cone's own functions (cone_tan, cone_exp, cone_log, cone_pow,
+# cone_atan2f); hypot and cbrt call the C library, and the tests are comparisons
 [scenario.intrinsic_genllvm_floatmath]
 category = "compile"
 description = "A float's trunc, copysign, tan, asin, acos, atan, atan2, exp, exp2, ln, log2, log10, pow, powi, sinh, cosh and tanh are LLVM's intrinsic of each meaning, f64 and f32; hypot and cbrt call the C library (an f32's hypot through the double form); isNaN, isInfinite and isFinite are comparisons with no call"
@@ -475,9 +492,9 @@ options = ["--library"]
 name = "each-is-llvms-intrinsic"
 target = "preir"
 contains = [
-  "@llvm.tan.f64(", "@llvm.asin.f32(", "@llvm.acos.f64(", "@llvm.atan.f64(", "@llvm.atan2.f32(",
-  "@llvm.exp.f64(", "@llvm.exp2.f32(", "@llvm.log.f64(", "@llvm.log2.f32(", "@llvm.log10.f64(",
-  "@llvm.pow.f64(", "@llvm.powi.f32.i32(", "@llvm.sinh.f64(", "@llvm.cosh.f32(", "@llvm.tanh.f64(",
+  "call double @cone_tan(", "@llvm.asin.f32(", "@llvm.acos.f64(", "@llvm.atan.f64(", "call float @cone_atan2f(",
+  "call double @cone_exp(", "@llvm.exp2.f32(", "call double @cone_log(", "@llvm.log2.f32(", "@llvm.log10.f64(",
+  "call double @cone_pow(", "@llvm.powi.f32.i32(", "@llvm.sinh.f64(", "@llvm.cosh.f32(", "@llvm.tanh.f64(",
   "call double @hypot(", "call float @cbrtf(", "call double @cbrt(", "fpext float", "fptrunc double",
   "fcmp une double", "@llvm.fabs.f64(", "@llvm.fabs.f32(", "fcmp oeq double", "fcmp olt float",
   "@llvm.trunc.f64(", "@llvm.trunc.f32(", "@llvm.copysign.f64(", "@llvm.copysign.f32(",
@@ -578,3 +595,74 @@ options = ["--debug"]
 [[scenario.intrinsic_spinhint_run.run]]
 name = "fallback"
 options = ["--intrinsic-fallback", "--debug"]
+
+# '@target("...")' on a function: LLVM's target-features for that function alone
+# (row 1214; the spelling is a placeholder)
+[scenario.intrinsic_target_run]
+category = "run"
+description = "Functions with '@target' (known names in any order, spaces, a repeat) run and are called from one with none"
+tags = ["genllvm", "runtime"]
+
+[[scenario.intrinsic_target_run.run]]
+name = "release"
+options = []
+
+[[scenario.intrinsic_target_run.run]]
+name = "debug"
+options = ["--debug"]
+
+[scenario.intrinsic_genllvm_target]
+category = "compile"
+description = "'@target(\"sse4.1,ssse3\")' is the function attribute target-features \"+sse4.1,+ssse3\" on that function and no other"
+tags = ["genllvm"]
+
+[[scenario.intrinsic_genllvm_target.run]]
+name = "x86"
+options = ["--triple=x86_64-pc-windows-msvc", "--library", "--verify"]
+
+[[scenario.intrinsic_genllvm_target.check]]
+name = "the-features-are-on-the-function"
+target = "preir"
+contains = ["\"target-features\"=\"+sse4.1,+ssse3\""]
+
+[scenario.intrinsic_target_parse]
+category = "reject"
+description = "'@target' with a name outside the list (the message gives the list), with none, without text, on a generic function and on an inline one"
+tags = ["parse"]
+
+[scenario.intrinsic_target_place]
+category = "reject"
+description = "'@target' on a struct, where no attribute of it is written, is refused as a statement that is none"
+tags = ["parse"]
+
+[scenario.intrinsic_typecheck_sha]
+category = "reject"
+description = "mem.sha256rnds2, sha256msg1 and sha256msg2 called in a function with no '@target', in one whose '@target' lacks 'sha', and at a vector that is not Vector[u32, 4]"
+tags = ["typecheck"]
+
+[scenario.intrinsic_sha_run]
+category = "run"
+description = "The three SHA-256 intrinsics against values computed from Intel's pseudocode, inside an '@target(\"sha,sse4.1\")' function guarded by mem.cpuHas(\"sha\"), so it passes on a processor with or without SHA; cpuHas answers the same each time"
+tags = ["genllvm", "runtime"]
+
+[[scenario.intrinsic_sha_run.run]]
+name = "release"
+options = []
+
+[[scenario.intrinsic_sha_run.run]]
+name = "debug"
+options = ["--debug"]
+
+[scenario.intrinsic_genllvm_sha]
+category = "compile"
+description = "On x86 the SHA-256 intrinsics are calls of llvm.x86.sha256rnds2, msg1 and msg2 in a function with target-features +sha,+sse4.1, and cpuHas asks cpuid once through an internal function and a cached mask"
+tags = ["genllvm"]
+
+[[scenario.intrinsic_genllvm_sha.run]]
+name = "x86"
+options = ["--triple=x86_64-pc-windows-msvc", "--library", "--verify"]
+
+[[scenario.intrinsic_genllvm_sha.check]]
+name = "the-instructions-and-the-feature"
+target = "preir"
+contains = ["call <4 x i32> @llvm.x86.sha256rnds2(", "call <4 x i32> @llvm.x86.sha256msg1(", "call <4 x i32> @llvm.x86.sha256msg2(", "\"target-features\"=\"+sha,+sse4.1\"", "cpuid", "@cone.cpufeatures"]

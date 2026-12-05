@@ -2686,6 +2686,25 @@ and emits no `llvm.fmuladd`, and LLVM's target machine fuses only those
 on a CPU with FMA instructions emits `vmulss` and `vaddss`, no `vfmadd`, as
 `generic` does.
 
+Cone's own math (`genlConeMathName`, `genlCallConeMath`, row 1008): on a CPU
+target the `sin`, `cos`, `tan`, `atan2`, `exp`, `ln` and `pow` methods of an
+f32 or f64 (and each lane of a vector) are calls to conestd's `cone_sinf`,
+`cone_sin`, ... `cone_powf`, `cone_pow` (`packages/conestd/math32*.cone` from
+CORE-MATH, `math64*.cone` from musl 1.2.5), declared `memory(none) nounwind
+willreturn`, so a call is still hoisted and shared as the intrinsic's was.
+With no fusing and these functions' own bits, every CPU target gives the same
+bits. The name is Cone's own, so LLVM neither folds a call on literals with the
+build machine's libm (a `sin(1.5)` stays a call) nor rewrites `sin` + `cos` to
+`sincos` or `pow(x, 0.5)` to `sqrt`. The GPU path and `--wasm` keep the LLVM
+intrinsics (a WebAssembly program does not link conestd). The functions' known
+error (`test/cases/intrinsic/intrinsic_math_bits` pins the bits): f32 correctly
+rounded (0.5 ulp); f64 sin 0.78, cos 0.77, tan 0.87, atan2 1.41 (musl's own,
+accepted; a tighter atan2 is a later item), exp 0.507, ln 0.517, pow 0.506, each
+over 200,000 inputs a range against mpmath at 200 bits. Not covered: `fma`
+(`llvm.fma`, a call to the platform's `fmaf`/`fma` on a generic x86-64, correctly
+rounded wherever that is) and `powi` (`llvm.powi`, which x86-64 Windows lowers to
+a `powf` call: the platform's, so outside the promise).
+
 **A signed integer remainder is never `OpSRem`** (`genlGpuSignedRem`, after
 `genlGpuAggregates`). The RTX 4060's driver computes `OpSRem` and `OpSMod`
 unsigned, whatever the signedness of the integer type the module declares:

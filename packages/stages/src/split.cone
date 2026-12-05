@@ -290,13 +290,22 @@ actor SplitHub[H: Sendable, S: StreamSplitter[H]] {
       self.discard(k, false);
       return;
     }
-    var c = IoBuf(n);
-    c.append(b.view());
-    let cost = c.capacity();
+    // the place in the pool first, then the buffer: where iobuf refuses it the part is discarded, as for the cap
+    let cost = capacityFor(n);
     if !sl.pool.reserve(cost, false) {
       self.discard(k, false);
       return;
     }
+    var c = IoBuf();
+    match IoBuf.tryMake(n) {
+      case var Some(m) { c = m; }
+      case is None {
+        sl.pool.release(cost);
+        self.discard(k, false);
+        return;
+      }
+    }
+    c.append(b.view());
     sl.held = sl.held + cost;
     sl.bytes = sl.bytes + n;
     total = total + n;
@@ -336,11 +345,25 @@ actor SplitHub[H: Sendable, S: StreamSplitter[H]] {
         var buf = IoBuf();
         var x = None[IoBuf];
         x <-> spare;
+        var have = false;
         match x {
           case var Some(b) {
-            if b.capacity() == capacityFor(linkBytes) { b.clear(); buf = b; } else { buf = IoBuf(linkBytes); }
+            if b.capacity() == capacityFor(linkBytes) { b.clear(); buf = b; have = true; }
           }
-          case is None { buf = IoBuf(linkBytes); }
+          case is None {}
+        }
+        if !have {
+          // where iobuf refuses the buffer the stream fails, never the program
+          match IoBuf.tryMake(linkBytes) {
+            case var Some(m) { buf = m; }
+            case is None {
+              self.fail(outOfMemory());
+              go = false;
+              if parts { partsSaid = true; }
+              out.err = Some[AnyError](self.badCopy());
+              continue;
+            }
+          }
         }
         let st = s.pull(&mut buf);
         if st == StreamSplitStep.Begin {

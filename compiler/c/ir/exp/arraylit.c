@@ -268,7 +268,7 @@ static void arrayLitSettle(ArrayNode *arrlit) {
     // branches to the type in common for the same reason.
     if (metatsuper) {
         for (nodesFor(arrlit->elems, cnt, nodesp))
-            iexpCoerce(nodesp, matchtype);
+            iexpCoerceToMeet(nodesp, matchtype);
     }
     arrlit->vtype = (INode*)newArrayNodeTyped((INode*)arrlit, arrlit->elems->used, matchtype);
 }

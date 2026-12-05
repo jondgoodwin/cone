@@ -1,25 +1,18 @@
 // A layout fact asked of a type whose layout is still being settled is refused, not answered by the
-// order the declarations are laid out in. 'Svc' holds 'Host[Svc]', whose parameter must meet 'Hosted': that
-// fit is decided inside Svc's own layout, which checks Svc's 'hello', and 'hello' asks Svc for its size.
+// order the declarations are laid out in. 'Svc' asks for its own size in the default of its own field:
+// a field's default is checked inside the layout of the struct that holds it, so the layout is in
+// flight at the question. (Until row 1103 this was asked through a bound: 'Svc' held 'Host[Svc]' with a
+// parameter bound 'S: Hosted', and matching 'Svc' to 'Hosted' checked its method 'hello', which asked.
+// A match now reads only the method's signature, so that route no longer reaches the layout: see
+// meta_layout_bound_match.) The default is also refused as not a constant (ErrorNotLit), a separate refusal.
 // The error is at the question and says which layout is in flight.
 
 mod meta_layout_reject_cycle;
 
-trait Hosted {
-  fn hello(self: &Self) usize;
-}
-
-struct Host[S: Hosted] {
-  pub s: *S;
-}
-
 struct Svc {
-  pub h: Host[Svc];
   pub v: i32;
-
-  fn hello(self: &Self) usize {
-    #size(Svc)                     //~ ErrorMetaLayout:5 "asks about the layout of 'Svc'"
-  }
+  pub n: usize = #size(Svc);       //~ ErrorMetaLayout:18 "asks about the layout of 'Svc'"
+                                   //~^ ErrorNotLit
 }
 
 fn main() {

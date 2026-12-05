@@ -63,6 +63,12 @@ fn check(label: &str, msg: &Array[u8], want: &str) {
   expectStr(got.view(), want, label);
 }
 
+fn checkScalar(label: &str, msg: &Array[u8], want: &str) {
+  let d = cryptohash.sha256Scalar(msg);
+  let got = hexOf(&d);
+  expectStr(got.view(), want, label);
+}
+
 fn checkA(n: usize, want: &str) {
   let msg = repeated(97u8, n);
   var label = String.from("sha256 of 'a' x ");
@@ -114,6 +120,43 @@ fn main() i32 {
   checkA(200usize, "c2a908d98f5df987ade41b5fce213067efbcc21ef2240212a41e54b5e7c28ae5");
   checkA(255usize, "b0f3323e7a3cad8ae6778340cc2a17ae0cb31c818df3767cda7c3dd423725e90");
   checkA(256usize, "02d7160d77e18c6447be80c2e355c7ed4388545271702c50253b0914c65ce5fe");
+
+  // The portable loop alone, on the vectors the default path was checked on
+  // (the default path uses the SHA instructions where the processor has them)
+  checkScalar("scalar empty", "", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+  checkScalar("scalar abc", "abc", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+  checkScalar("scalar 448 bits", "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq",
+              "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
+  checkScalar("scalar one million a", million.view(),
+              "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
+
+  // 2,000 pseudo-random messages of 0 to 300 bytes: both paths must agree.
+  // The bytes come from a fixed linear congruential generator
+  var seed = 0x2545f491u32;
+  var same = 0;
+  var n = 0;
+  while n < 2000 {
+    seed = seed * 1664525u32 + 1013904223u32;
+    let len = usize.from((seed >> 8u32) % 301u32);
+    var msg = List[u8]();
+    var j = 0usize;
+    while j < len {
+      seed = seed * 1664525u32 + 1013904223u32;
+      msg.push(u8.from(seed >> 24u32));
+      j = j + 1usize;
+    }
+    let a = cryptohash.sha256(msg.view());
+    let b = cryptohash.sha256Scalar(msg.view());
+    var eq = true;
+    var q = 0usize;
+    while q < 32usize {
+      if a[q] != b[q] { eq = false; }
+      q = q + 1usize;
+    }
+    if eq { same = same + 1; }
+    n = n + 1;
+  }
+  expectInt(i64.from(same), 2000i64, "2000 random lengths, both paths agree");
 
   done()
 }

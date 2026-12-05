@@ -777,7 +777,13 @@ inside an actor -- a state field, a synchronous method's
 parameter, an allocation, call or literal in any method's body, `init` and
 `final` included -- is `ErrorGcStopgap` (`actorRefuseGc`, from `actorCheckAll`),
 as is one made in a `parallel each` (`parallelEachCheckBody`); a reference into an
-actor-local region (`ActorGc`) is not. A `parallel each` body (or a builder's filter or
+actor-local region (`ActorGc`) is not. The refusal is the early catch only: it sees
+what is written in the actor or the loop, not a helper the actor calls that makes a
+`Gc` and drops it, so the collector package also panics at run time at the first `Gc`
+made on an actors worker thread (row 993: `workerMain` sets conestd's
+`cone_setActorWorker` flag, which `Gc`'s `readEnv` reads once a thread). The message's
+reason is that a worker is shared by every actor that runs on it, not that the
+collector's state is global (it is `@threadlocal`). A `parallel each` body (or a builder's filter or
 `yield`) that names a value from outside, or its item, whose type is not safe to
 share across the passes (it holds an `Rc`-like owner or a traced reference) is
 `ErrorParReach` (`parCheckReach`; a `&mut` held in it counts, and a closure passed in
@@ -1223,8 +1229,11 @@ is left over after the expression (`{a; b}`). Pointed at the first token the exp
 
 `ErrorGlobalShare` (1626) is a module global that several threads could reach at once, refused
 at its declaration once type check has laid out every type: a plain `var` whatever it holds,
-unless its type is an atomic value or a lock (or an array, tuple or struct holding one inline);
-or a `let` whose type is not Shareable (a counted owner whose count is not atomic, a traced
+unless its type is an atomic value or a lock (or an array, tuple or struct holding one inline,
+a struct's `let` fields judged as a `let` global's type is); an enum never is, its tag being
+written by a plain `=`. Also a whole-value `=` (or swap) into a plain `var` global, or a part of
+one, outside its module's `init`, where the declaration is accepted (`assignGlobalStoreNote`,
+judged with the declarations). Or a `let` whose type is not Shareable (a counted owner whose count is not atomic, a traced
 reference, a reference that writes through a shared path). `@threadlocal` and `@workgroup`
 globals are not judged. A module-level `static` and a static in a struct body are globals and
 are judged; a function's static is not. The remedy is a `let` of a Shareable type, a `var` of
@@ -1248,3 +1257,9 @@ compile the package again. Both: [module](../nodes/module.md), "The held record"
 compound: the value is a copy of what the target stored, so a write lands on the copy, or for a type that moves corrupts the
 target's storage (`(b = Box(Uni(2))).refill()`). Read-only borrows of it stay. Reported in `borrowFlowPlace`
 (`ir/exp/borrow.c`), where a borrow's place is an assignment (`flowGivesStored`).
+
+`ErrorTargetAttr` is `@target` on a function it cannot be on (generic, `inline`, intrinsic, anonymous).
+`ErrorTargetFeature` is a CPU feature name outside the known list (sse4.1, ssse3, sse4.2, aes, pclmul, sha)
+in `@target("...")`, or a `mem.cpuHas` argument that is no string literal naming one. `ErrorTargetNeeded` is a call of
+`mem.sha256rnds2`, `sha256msg1` or `sha256msg2` in a function whose `@target` lacks `sha` (`intrinsicTargetCheck`), or
+one compiled for a target that is not x86.

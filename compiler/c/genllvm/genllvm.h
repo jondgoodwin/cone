@@ -491,6 +491,12 @@ LLVMValueRef genlGpuPanic(GenState *gen, LLVMValueRef *args);
 // (GLSL.std.450's instruction), or NULL when the function is no such one
 LLVMValueRef genlGpuMath(GenState *gen, FnDclNode *fndcl, LLVMValueRef *args, unsigned nargs);
 
+// Cone's own math on the CPU (conestd's cone_sinf and the rest): the base name of
+// the one a math method's intrinsic lowers to, or NULL where it stays LLVM's; and
+// the call, on a float or on each lane of a vector of them
+const char *genlConeMathName(GenState *gen, int16_t kind);
+LLVMValueRef genlCallConeMath(GenState *gen, const char *base, LLVMTypeRef type, LLVMValueRef *args, unsigned nargs);
+
 // On a GPU target, note that the body of the inline function 'fndcl' is expanded
 // into the function being generated: it is reached when that one is (genlGpuCalls)
 void genlGpuInlineNote(GenState *gen, FnDclNode *fndcl);

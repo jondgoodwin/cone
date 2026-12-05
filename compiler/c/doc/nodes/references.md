@@ -118,8 +118,9 @@ a loop's breaks, an array literal's elements, a closure's returns),
 `itypeFindSuper` finds it. Two thin or virtual references go to
 `refFindSuper`, which refuses different regions. With one permission, the
 pointees join at a base trait (`structRefFindSuper`) only where both are thin
-borrows and each pointee is one of the trait named (the first's immediate base,
-so a type further down another branch of the tree is refused), and the result
+borrows, at the nearest base both pointees have (found by walking up from the
+first, so the order of the arms does not matter and cousins meet at the root they
+share; a pointee that is itself the other's base is the answer), and the result
 is a thin borrow of lifetime 0 with no name. Owners and virtual references of
 two types are not joined: a thin owner of a trait has no way to release the
 value, and the join is never a virtual one. `refNoSuperWhy` words that refusal.
@@ -602,7 +603,9 @@ refused where it is made, so the walk need not tell one. That the borrow lasts
 the whole program is not in the type, which instancing erases, so the mode says
 who vouches: `StaticVouched` for a generic's parameter bounded `+ 'static`
 (`genericStaticHow`; each call is held to hand it only global borrows, by
-`lifePartStatic`), `StaticWritten` for a signature that writes the borrow
+`lifePartStatic`; a part holding only `'static` borrows is global too, and keeps a
+caller loan only so two ways to a `&'static uni` it holds are seen, Row 1060),
+`StaticWritten` for a signature that writes the borrow
 `'static`, the only form an actor's behaviour or initializer takes, in its
 parameters and its reply. `StaticOff`, the strict mode, still lets a borrow
 through that is written `'static` in its type (`ref->lifename == staticLifeName`,
@@ -826,8 +829,10 @@ only reads), so a written `&uni **r` or `&imm **r` is `ErrorBadPerm`. A borrow
 made by being wanted (`borrowUniReborrows`) is not made as `&uni`, nor as
 `&imm` unless the link is `&imm`, so the `&uni` is taken by value, a move out
 through a borrow (`ErrorMoveOut`; [type-check-reasoning](../phases/type-check-reasoning.md)).
-The uses that make no reborrow (a conversion, a pattern, an enum's dispatched
-method, a block's value) ask the same there. `ref_flow_uni_copy_out`,
+The uses that make no reborrow (a pattern, an enum's dispatched
+method, a block's value, and a conversion from a `&uni` held in a shared place; a
+conversion from one held uniquely reborrows, `borrowUniReborrowsAcross`) ask the
+same there. `ref_flow_uni_copy_out`,
 `ref_flow_uni_arm_out`, `ref_typecheck_uni_lend_shared` and
 `ref_typecheck_uni_lend_shared_owner` pin the refusals, `ref_uni_lend_shared`
 and `ref_uni_lend_shared_owner` what runs.

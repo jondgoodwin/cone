@@ -46,7 +46,7 @@ fn valley(r: f32, a0: f32, a1: f32, step: f32) Track {
   var a = -a0;
   while a <= a1 + 0.001 {
     let t = radians(a);
-    pts.push(pt(r * libc.sinf(t), r - r * libc.cosf(t), 0., 0.));
+    pts.push(pt(r * t.sin(), r - r * t.cos(), 0., 0.));
     a = a + step;
   }
   Track.build(pts, false, z0(), z0())
@@ -57,8 +57,8 @@ fn ring(n: i32, r: f32, vertical: bool, roll: f32) Track {
   var i = 0;
   while i < n {
     let a = 6.28318530718 * f32.from(i) / f32.from(n);
-    if vertical { pts.push(pt(r * libc.sinf(a), r - r * libc.cosf(a), 0., roll)); }
-    else { pts.push(pt(r * libc.cosf(a), 0., r * libc.sinf(a), roll)); }
+    if vertical { pts.push(pt(r * a.sin(), r - r * a.cos(), 0., roll)); }
+    else { pts.push(pt(r * a.cos(), 0., r * a.sin(), roll)); }
     i = i + 1;
   }
   Track.build(pts, true, z0(), z0())
@@ -67,9 +67,9 @@ fn ring(n: i32, r: f32, vertical: bool, roll: f32) Track {
 fn slope(length: f32, degrees: f32) Track {
   let t = radians(degrees);
   var pts = List[TrackPoint]();
-  pts.push(pt(0., length * libc.sinf(t), 0., 0.));
-  pts.push(pt(length * 0.5 * libc.cosf(t), length * 0.5 * libc.sinf(t), 0., 0.));
-  pts.push(pt(length * libc.cosf(t), 0., 0., 0.));
+  pts.push(pt(0., length * t.sin(), 0., 0.));
+  pts.push(pt(length * 0.5 * t.cos(), length * 0.5 * t.sin(), 0., 0.));
+  pts.push(pt(length * t.cos(), 0., 0., 0.));
   Track.build(pts, false, z0(), z0())
 }
 
@@ -144,7 +144,7 @@ fn main() i32 {
   tb.step(&turn, &none, 0.1);
   let gb = tb.gforce(&turn, 0usize);
   expectFloat(f64.from(gb.lateral), 0.0, 0.02, "banked for its speed, a turn has no lateral g");
-  expectFloat(f64.from(gb.vertical), f64.from(1. / libc.cosf(bankAngle)), 0.03, "and 1 / cos(bank) vertical g");
+  expectFloat(f64.from(gb.vertical), f64.from(1. / bankAngle.cos()), 0.03, "and 1 / cos(bank) vertical g");
   let flat = ring(36, 30., false, 0.);
   var tf = Train.uniform(frictionless(), 1usize, 0.);
   tf.v = 15.;
@@ -157,11 +157,11 @@ fn main() i32 {
   var dragOnly = CarSpec(650., 2.4, 1.6, 0.4, 1.1, 0., 0.);
   var td = Train.uniform(dragOnly, 1usize, 1.);
   var tt = 0.;
-  let vTerm = (2. * 650. * g * libc.sinf(radians(20.)) / (1.2 * 1.1)).sqrt();
-  let tau = vTerm / (g * libc.sinf(radians(20.)));
+  let vTerm = (2. * 650. * g * radians(20.).sin() / (1.2 * 1.1)).sqrt();
+  let tau = vTerm / (g * radians(20.).sin());
   while tt < 30. { td.step(&sl, &none, 0.02); tt = tt + 0.02; }
   // from rest the speed is v_t tanh(t / tau)
-  expectFloat(f64.from(td.v), f64.from(vTerm * (1. - libc.expf(-60. / tau)) / (1. + libc.expf(-60. / tau))), 0.005 * f64.from(vTerm), "speed under air drag follows v_t tanh(t / tau)");
+  expectFloat(f64.from(td.v), f64.from(vTerm * (1. - (-60. / tau).exp()) / (1. + (-60. / tau).exp())), 0.005 * f64.from(vTerm), "speed under air drag follows v_t tanh(t / tau)");
   while tt < 70. { td.step(&sl, &none, 0.02); tt = tt + 0.02; }
   expectFloat(f64.from(td.v), f64.from(vTerm), 0.01 * f64.from(vTerm), "terminal speed under air drag");
 
@@ -170,7 +170,7 @@ fn main() i32 {
   var tr6 = Train.uniform(rollOnly, 1usize, 1.);
   tt = 0.;
   while tt < 5. { tr6.step(&sl, &none, 0.01); tt = tt + 0.01; }
-  let a6 = g * (libc.sinf(radians(20.)) - 0.05 * libc.cosf(radians(20.)));
+  let a6 = g * (radians(20.).sin() - 0.05 * radians(20.).cos());
   expectFloat(f64.from(tr6.v), f64.from(a6 * 5.), 0.005 * f64.from(a6 * 5.), "acceleration with rolling resistance");
 
   // 7. chain lift

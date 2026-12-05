@@ -1499,9 +1499,53 @@ static void flowTempTake(INode **nodep) {
     ((TempNode *)*nodep)->takes = takes;
 }
 
+// Is this a value an 'if', a block (a 'match' and a loop included) or a tuple
+// literal hands on, through any carrying conversion?
+static int flowIsBranchValue(INode *node) {
+    while (node->tag == CastTag && flowCastCarries(node))
+        node = ((CastNode *)node)->exp;
+    return node->tag == VTupleTag || node->tag == IfTag || node->tag == BlockTag;
+}
+
+// Such a value with nothing to finalize holds its source as a variable would
+// too: whether a program compiles must not change when a type gains a 'final',
+// so an owner it hands on moves into it all the same. Nothing is released
+// there, so the temporary is 'kept' and only the loan walk sees it (as a
+// move). A borrow the arms hand on (a non-owning reference) is lent again where
+// it is used and moves nothing, nor does a compound assignment's value, which
+// its target keeps. Returns whether it wrapped the value.
+static int flowTempHold(INode **nodep) {
+    INode *node = *nodep;
+    if (!isExpNode(node) || !flowIsBranchValue(node))
+        return 0;
+    if (node->tag == BlockTag && (node->flags & FlagOpAssgnBlk))
+        return 0;
+    INode *vtype = ((IExpNode *)node)->vtype;
+    if (vtype == NULL || vtype == unknownType || !flowValueMoves(node))
+        return 0;
+    INode *type = iexpGetTypeDcl(node);
+    if ((type->tag == RefTag || type->tag == ArrayRefTag || type->tag == VirtRefTag)
+        && !regionIsOwning(((RefNode *)type)->region))
+        return 0;
+    flowHandleMoveOrCopy(nodep);
+    flowTempWrap(nodep);
+    ((TempNode *)*nodep)->takes = 1;
+    ((TempNode *)*nodep)->kept = 1;
+    return 1;
+}
+
 void flowTempRead(INode **nodep) {
     if (flowIsTemp(*nodep))
         flowTempTake(nodep);
+    else
+        flowTempHold(nodep);
+}
+
+// The base of an assignment's target, '(if c {a} else {b}).n = 5': the value
+// is a temporary the store writes into, as when it is read
+void flowTempTarget(INode **nodep) {
+    if (isExpNode(*nodep) && flowIsBranchValue(*nodep))
+        flowTempRead(nodep);
 }
 
 void flowTempBorrowed(INode **nodep) {
@@ -1510,6 +1554,8 @@ void flowTempBorrowed(INode **nodep) {
         flowTempTake(nodep);
         return;
     }
+    if (flowTempHold(nodep))
+        return;
     // A constant literal is kept in a constant global
     if (!isExpNode(node) || flowIsLvalRead(node) || node->tag == TempTag || borrowIsConstLit(node)
         || (node->tag == FnCallTag && fnCallIsNever(node)))
@@ -3272,6 +3318,26 @@ void flowGateLentCall(FlowState *fstate, FnCallNode *call) {
         return;
     INode **argsp;
     uint32_t cnt;
+    // A borrow beside a closure not marked '+ ShapeKeeping' (a call with more than one argument,
+    // one a borrow and another reaching such a closure) is walked: the closure may reshape
+    // what the borrow points at, and no variable holds the borrow to ask for the walk
+    if (call->args->used > 1) {
+        int borrow = 0, closure = 0;
+        for (nodesFor(call->args, cnt, argsp)) {
+            INode *type = ((IExpNode *)*argsp)->vtype;
+            if (type == NULL)
+                continue;
+            INode *named = flowGateTypeDcl(type);
+            if (named->tag == RefTag || named->tag == ArrayRefTag)
+                borrow = 1;
+            if (!closure && reshapeHandsClosure(named))
+                closure = 1;
+        }
+        if (borrow && closure) {
+            fstate->gate |= FlowGateShape;
+            return;
+        }
+    }
     uint32_t i = 0;
     for (nodesFor(call->args, cnt, argsp))
         flowGateLends(fstate, call, i++, *argsp);

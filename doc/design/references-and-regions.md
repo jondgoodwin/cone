@@ -533,7 +533,10 @@ represented; this section is what they must add up to.
 - **Moving a holder.** Moving a value that holds borrows moves the holder, which
   changes how long the borrows it holds must last. So either the holder's type
   carries the bound wherever it goes (a struct's lifetime parameter), or the
-  holder cannot move (a fixed place).
+  holder cannot move (a fixed place). A value that borrows from a part of what it
+  owns itself (`s.held = s.buf.view()`) is the case where the holder cannot move:
+  `var t = s`, a by-value argument or a store of it is refused (`loanSelfMoved`),
+  as lending it writably (`&mut s`) already was.
 - **Arenas** are holders. The borrow of an arena may be shorter than the arena,
   and what is stored inside must outlive the arena, or at least what its
   finalizers read (two lifetimes, handle and insides, 7 Nov; only a finalizer
@@ -545,6 +548,9 @@ represented; this section is what they must add up to.
   applied to what the death really runs; a record kept program-wide, which can only
   refuse more); `phases/flow.md` says how. A type a separately compiled package
   allocates into an arena joins that record through its include file (`@arenaheld`).
+  The same holds at a call: a value that owns an arena, handed to a call by value, is where
+  the arena may die, so the call is asked as a death when the callee's summary says the
+  parameter dies there (a callee the program cannot read is refused).
 - **Elision is one explicit name, then the normal rules.** An elided signature
   means exactly what it would mean with one explicit lifetime name, otherwise
   unused, written on every unannotated borrow (Jon 11 Nov: the elided form is
@@ -582,10 +588,6 @@ not happen today):
   writes the global by name, called by a callee that is handed the borrow alone, is accepted
   (`collection_global_handed_nocallable`). Closed by row 1160 (per-argument summaries of
   global writes).
-- A value that borrows from what it owns itself (`s.held = s.buf.view()`) can
-  still be moved (`var t = s`, or passed by value), after which nothing ties the
-  borrow to `t.buf`, which may then be replaced and `held` read. It may not be
-  lent writably (`&mut s`, a `&mut self` method).
 - Lifetimes are dropped from types when types are compared (`refIsSame`,
   `refFindSuper`), so a generic `T`'s lifetime can be neither named nor checked,
   and `'b + T` cannot yet be written.

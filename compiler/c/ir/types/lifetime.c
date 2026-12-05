@@ -469,6 +469,20 @@ INode *lifeHeld(INode *parmtype) {
     return itypeCarriesEndingBorrow(parmtype) ? parmtype : NULL;
 }
 
+INode *lifeHeldStatic(INode *parmtype) {
+    INode *held = lifeHeld(parmtype);
+    if (held)
+        return held;
+    INode *typedcl = itypeGetTypeDcl(parmtype);
+    if (lifeIsBorrowRef(typedcl)) {
+        if (lifeIsFnBorrow((RefNode *)typedcl))
+            return NULL;
+        INode *pointee = ((RefNode *)typedcl)->vtexp;
+        return itypeCarriesBorrow(pointee) ? pointee : NULL;
+    }
+    return itypeCarriesBorrow(parmtype) ? parmtype : NULL;
+}
+
 int lifeIsOwnBorrow(INode *parmtype) {
     INode *typedcl = itypeGetTypeDcl(parmtype);
     return lifeIsBorrowRef(typedcl) && !lifeIsFnBorrow((RefNode *)typedcl)
@@ -537,6 +551,9 @@ static int lifePartFlowsAs(FnSigNode *sig, INode *parm, uint32_t part, INode *to
     lifeSetInit(&partset);
     lifeSetInit(&toset);
     lifePartGather(parm, part, anon, &partset);
+    // A part holding only ''static' borrows (lifeHeldStatic) is global, and flows anywhere
+    if (part != LifePartOwn && lifeHeld(parm) == NULL && lifeHeldStatic(parm) != NULL)
+        return 1;
     // A parameter's own borrow handed back as a borrowed reference is that
     // reference's outermost borrow: it must outlast the outermost lifetime
     // the result names, not any lifetime named inside the result's type

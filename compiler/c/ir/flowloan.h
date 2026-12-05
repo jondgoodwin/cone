@@ -55,6 +55,7 @@ int loanBorrowAccess(INode *perm);
 // The loan made by the borrow at 'site' of the place 'pl', with the permission
 // 'perm'. A site walked again (a loop body) makes the same loan.
 uint32_t loanMake(INode *site, Place *pl, INode *perm);
+uint32_t loanMakeView(INode *site, Place *pl, INode *perm, uint32_t n);
 
 // A caller loan of the parameter 'var': a stand-in for whatever the caller
 // lent through it, which no access here conflicts with and which outlives the
@@ -303,6 +304,10 @@ void loanAccessBeyond(Place *pl, int access, INode *node);
 // refused where the value there holds a borrow of a part of itself
 void loanSelfLent(INode *site, Place *pl, int access);
 
+// A move of the place 'pl' to a new holder: refused where the value there holds
+// a borrow of a part of itself
+void loanSelfMoved(INode *site, Place *pl);
+
 // A use of a holder: its pending conflicts fire, each reported once
 void loanUse(uint32_t var, INode *usenode);
 
@@ -413,6 +418,7 @@ int loanShapeGlobalView(uint32_t loan);
 // A call result's loan whose borrows point at values of a trait that no global could hold
 // ('&<Error', beside globals that hold no Error): no global is another way to what it lent
 void loanNoGlobalHolds(uint32_t loan, int noholder);
+int loanHasNoHolder(uint32_t loan);
 int loanShapeReaches(uint32_t loan, const LoanReach *r);
 // A marked loan through references a caller lent and nothing else: never into a value this
 // function owns whole
@@ -561,6 +567,12 @@ void loanFlightActivate(uint32_t mark, uint32_t receiver, int access, INode *nod
 // 'bnum' count from 1, 0 being a receiver
 int loanArgsTwice(PathSet *a, int aholds, int abeyond, PathSet *b, int bbeyond, int frozen, INode *node,
     uint32_t anum, uint32_t bnum);
+
+// A call handed a borrow through a shared 'mut' owner and an unmarked erased closure (row 1207):
+// the loan 'set' carries that passes through one (0 if none), and the report, at 'node', with
+// the argument numbers counted as loanArgsTwice's
+uint32_t loanSharedView(PathSet *set);
+void loanClosureArgReport(INode *node, uint32_t loan, uint32_t vnum, uint32_t cnum);
 
 // GPU targets (flowGpu). A GPU's pointers are typed by the memory they point
 // into, and SPIR-V's logical addressing, and WGSL, cannot choose one at run

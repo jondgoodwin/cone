@@ -119,6 +119,24 @@ static int rcIsVirtualCont(INode *type) {
     return type && type->tag == StructTag && (type->flags & TraitType) && !reshapeIsSum(type);
 }
 
+// The trait of an erased closure ('fn()', 'fn(x: i32) i32'): the one a value's closure is called through
+static int rcIsClosureTrait(INode *type) {
+    INode *t = itypeGetTypeDcl(type);
+    return t && t->tag == StructTag && (t->flags & TraitType) && ((StructNode *)t)->callsig != NULL;
+}
+
+// The bit a reference to an erased closure adds (row 1207): ReachClosure, unless the reference is
+// marked '+ Sendable'. A value made 'Uni[fn() + Sendable]' (or '&<fn() + Sendable') was held, where it
+// was made, to what Sendable asks of every capture (refMarksUnmet, fnSigMarkRefusal): no 'Rc', no
+// 'Arc[mut]' or other owner a thread may not hold without a race-safe permission, no borrow, no raw
+// pointer. So it holds no shared 'mut' owner to store over what a view lent beside it points into.
+// What Sendable lets a capture hold that writes (an 'Arc[Mutex, T]') is reached only by taking the
+// lock, which the borrow lent beside the closure holds, so a closure that takes it blocks and frees
+// nothing. (Only this bit is narrowed: the rows 1066 and 1205 walks still see the virtual reference)
+static unsigned rcClosureBit(RefNode *ref) {
+    return !(ref->marks & RefMarkSendable) && rcIsClosureTrait(ref->vtexp) ? ReachClosure : 0;
+}
+
 // Asked about an owner: does a reference or pointer point at the collection itself, or at an
 // array of it? Such a reference may point at the very value the borrow is into, whatever struct
 // holds it. A reference to a struct that holds one as a field does not, unless that struct is the
@@ -204,6 +222,12 @@ static void rcWalk(INode *type, int ind) {
             // of a '&mut' parameter), which still reaches a writable path
             if (type->tag != VirtRefTag)
                 rcWalk(ref->vtexp, 1 | 2 | (ind & (8 | 16 | 32)) | (type != rcRoot ? 32 : 0) | (perm == (INode *)immPerm ? 16 : 0));
+            // A read-only reference to an erased closure not marked '+ ShapeKeeping' runs code that
+            // is not known, which may hold an 'Rc[mut]' and write through it, whatever the
+            // read-only way to it (row 1066): reached as past a shared 'mut' owner. Another trait's
+            // read-only reference stays unasked (Error.report's 'self.toText' must compile)
+            else if (!(ref->marks & RefMarkShapeKeeping) && rcIsClosureTrait(ref->vtexp))
+                rcFound(ReachVirtual | ReachBorrowed | rcClosureBit(ref), ind | 8);
             return;
         }
         if (type->tag == VirtRefTag) {
@@ -216,7 +240,8 @@ static void rcWalk(INode *type, int ind) {
             // it cannot reach a local of this function
             if (rcLocalOnly && owning)
                 return;
-            rcFound(ReachVirtual | ReachBorrowed, ind | (sharedown || heldwriter ? 8 : 0));
+            rcFound(ReachVirtual | ReachBorrowed | rcClosureBit(ref),
+                ind | (sharedown || heldwriter ? 8 : 0));
             return;
         }
         // A 'mut' reference or a writable borrow beneath a read-only view can be written through
@@ -401,6 +426,10 @@ void reshapeDirectPending(INode **set) {
 
 unsigned reshapeReach(INode *type, INode *cont, int writable) {
     return reshapeReachMode(type, cont, writable, 0);
+}
+
+int reshapeHandsClosure(INode *type) {
+    return (reshapeReachMode(type, NULL, 1, 0) & ReachClosure) != 0;
 }
 
 // ---- Globals -----------------------------------------------------------------------
@@ -996,6 +1025,8 @@ static int reshapeBeyondOwn(INode *type, INode *cont, INode *owner, int local, I
     return (reshapeReachOwnerMode(type, cont, owner, 1, local) & (ReachBorrowed | ReachVirtual)) != 0;
 }
 
+static int reshapeArgArenaDeath(INode *at, INode *cont, INode *owner, int local);
+
 static int reshapeCallBody(FnCallNode *call, FnDclNode *meth, int recvunique, INode *cont, INode *owner,
         INode *recvowner, ReshapeVerdict *verdict, VarDclNode **mine, int nmine, int skiprecv, const CallNotes *notes) {
     FnDclNode *callee = reshapeCallee(call);
@@ -1021,7 +1052,9 @@ static int reshapeCallBody(FnCallNode *call, FnDclNode *meth, int recvunique, IN
             || (pointee && pointee->tag == StructTag && ((StructNode *)pointee)->carriesborrow != CarriesBorrowNo)
             || (t->tag == StructTag && ((StructNode *)t)->carriesborrow != CarriesBorrowNo)
             || t->tag == PtrTag || t->tag == VirtRefTag
-            || (reshapeReachOwnerMode(t, cont, owner, 1, nmine > 0) & ReachSharedOwner);
+            || (reshapeReachOwnerMode(t, cont, owner, 1, nmine > 0) & ReachSharedOwner)
+            // An arena handed by value may die in the callee (row 1171)
+            || reshapeArgArenaDeath(t, cont, owner, nmine > 0);
     }
     if (!capable) {
         // Through a global: of the body when visible; of the include file's record ('@reshapes') when
@@ -1103,12 +1136,31 @@ static int reshapeCallBody(FnCallNode *call, FnDclNode *meth, int recvunique, IN
             continue;
         INode *arg = nodesGet(call->args, k);
         INode *at = iexpGetTypeDcl(arg);
+        // A value owning an arena, handed by value: the callee owns the arena and may drop it, which runs
+        // the 'final' of every type recorded as allocated into an arena, that no field of the value
+        // shows. If the death of those reaches the container, the call may reshape it as the callee's
+        // own summary says (row 1171: shapeTypeReshapes below reads the by-value parameter's death)
+        if (reshapeArgArenaDeath(at, cont, owner, nmine > 0)) {
+            writable = 1;
+            continue;
+        }
         // An argument handed by value (moved or copied in) whose by-value closure holds no reference,
         // pointer (but a shape-changing struct's own block), virtual reference or open trait is the
         // callee's own storage: a container the caller has lent cannot be it (moving a lent value is
         // refused), and it reaches nothing else the callee could write the container through
         if (at->tag != RefTag && at->tag != ArrayRefTag && at->tag != VirtRefTag && at->tag != PtrTag
                 && pwIsOwnedValue(at))
+            continue;
+        // A read-only erased closure handed beside a borrow that points only into locals, by a path through
+        // no shared 'mut' owner: what a closure may hold ('Rc[mut]', a 'Cell') reaches no local that no such
+        // owner holds, and a '&mut' it holds cannot be written through a read-only closure (Error 1397), so
+        // it has no way to store over what the borrow is into ('apply(x => c.s, 1)' with a view 'c' into a
+        // local enum). Row 1066's reach is for a borrow some shared owner holds. A closure called directly
+        // as the receiver is asked as before
+        if (notes && notes->localview && at->tag == VirtRefTag && rcIsClosureTrait(((RefNode *)at)->vtexp)
+                && !(k == 0 && (call->flags & FlagVDisp))
+                && (((RefNode *)at)->perm == unknownType || itypeGetTypeDcl(((RefNode *)at)->perm) == (INode *)roPerm
+                    || itypeGetTypeDcl(((RefNode *)at)->perm) == (INode *)immPerm))
             continue;
         INode *ba = arg;
         while (ba->tag == CastTag && !(ba->flags & FlagConvert))
@@ -1119,6 +1171,14 @@ static int reshapeCallBody(FnCallNode *call, FnDclNode *meth, int recvunique, IN
         // asked of the virtual reference it was made through, which may reach any container
         if (k == 0 && (call->flags & FlagVDisp) && at->tag == VirtRefTag && wt->tag == RefTag
                 && (permGetFlags(((RefNode *)wt)->perm) & MayWrite))
+            wt = at;
+        // A closure called directly, whatever its 'self' (the call's receiver, read-only too): it may
+        // hold an 'Rc[mut]' and write through it, so it reaches a borrow whose own path passes through a
+        // shared 'mut' owner (row 1205; rule (a) of rcWalk, for a closure value called here and not
+        // reached through a callee's parameter). Not asked of a borrow reached by no shared owner
+        // ('visit(xs: &List, f: &<fn(x: &T))' iterating a plain list), nor one marked '+ ShapeKeeping'
+        else if (k == 0 && (call->flags & FlagVDisp) && at->tag == VirtRefTag && notes && notes->sharedpath
+                && !(((RefNode *)at)->marks & RefMarkShapeKeeping) && rcIsClosureTrait(((RefNode *)at)->vtexp))
             wt = at;
         // A borrow of a field of the container itself, lent for the callee to write through its
         // parameter ('put(&mut r.items, ..)' while a borrow into 'r' is held): the callee reaches the
@@ -1255,6 +1315,22 @@ static int reshapeDeathAsk(ShapeDeath *death, void *vd) {
     d->verdict->why = d->globalview == 2 ? ReshapeDeathGlobalMaybe : ReshapeDeathGlobal;
     d->verdict->callee = fn;
     return 1;
+}
+
+// A value handed to a call by value which owns an arena: the call is where the arena may die, and
+// its death runs the 'final' of types no field of the value shows. Asked as a death is (the same
+// walk, reshapeDeathAsk), not through the call's own summary: that is asked next, of the callee, and
+// says whether the parameter dies there. A reference, a pointer or a value with no arena in it is
+// the ordinary question
+static int reshapeArgArenaDeath(INode *at, INode *cont, INode *owner, int local) {
+    if (at == NULL || at == unknownType || at->tag == RefTag || at->tag == ArrayRefTag || at->tag == VirtRefTag
+            || at->tag == PtrTag || !shapeOwnsArena(at))
+        return 0;
+    ReshapeVerdict verdict;
+    verdict.why = ReshapeNot;
+    verdict.callee = NULL;
+    ReshapeDying dying = { cont, owner, local, 0, 0, &verdict };
+    return shapeEachDeath(at, reshapeDeathAsk, &dying);
 }
 
 int reshapeDeath(INode *type, INode *cont, INode *owner, int local, int globalview, ReshapeVerdict *verdict) {

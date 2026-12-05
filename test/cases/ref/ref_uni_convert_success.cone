@@ -1,0 +1,123 @@
+// The neighbours of ref_flow_uni_convert_loan that stay accepted: a '&uni' made a virtual reference
+// or a slice, the view done with before the '&uni' is written to or read through again, and a
+// call handed the virtual reference twice with a write between.
+
+mod ref_uni_convert_success;
+
+import collections use *;
+import stdio use *;
+
+trait Named { pub n: i32; pub l: List[i32]; }
+struct Thing is Named { pub n: i32; pub l: List[i32]; }
+
+fn mk() Thing { var l = List[i32](); l.push(7i32); Thing(1i32, l) }
+
+// Prints 7 (read through the view), then 3
+fn virtDone() {
+  var s = mk();
+  var u = &uni s;
+  let q: &<imm Named = u;
+  printInt(i64.from(q.l[0usize]));
+  u.l = List[i32]();
+  u.n = 3i32;
+  printInt(i64.from(u.n));
+}
+
+// Prints 1, then 9
+fn sliceDone() {
+  var a: Array[i32, 3] = [1i32, 2i32, 3i32];
+  var u = &uni a;
+  let q: &imm Array[i32] = u;
+  printInt(i64.from(q[0usize]));
+  u[0usize] = 9i32;
+  printInt(i64.from(u[0usize]));
+}
+
+// The slice written through, then the '&uni': prints 4 + 9 = 13
+fn sliceMutDone() {
+  var a: Array[i32, 3] = [1i32, 2i32, 3i32];
+  var u = &uni a;
+  let q: &mut Array[i32] = u;
+  q[0usize] = 4i32;
+  u[1usize] = 9i32;
+  printInt(i64.from(u[0usize] + u[1usize]));
+}
+
+// The virtual reference written through, then the '&uni': prints 5, then 6
+fn virtMutDone() {
+  var s = mk();
+  var u = &uni s;
+  let q: &<mut Named = u;
+  q.n = 5i32;
+  printInt(i64.from(q.n));
+  u.n = 6i32;
+  printInt(i64.from(u.n));
+}
+
+fn show(x: &<imm Named) { printInt(i64.from(x.n)); }
+
+// Handed to a call twice, with a write between: prints 1, then 8
+fn callTwice() {
+  var s = mk();
+  var u = &uni s;
+  show(u);
+  u.n = 8i32;
+  show(u);
+}
+
+// A '&uni' made a virtual reference through a '&mut' path it owns, as a parameter
+fn viaParam(p: &uni Thing) {
+  let q: &<imm Named = p;
+  printInt(i64.from(q.n));
+  p.n = 2i32;
+  printInt(i64.from(p.n));
+}
+
+fn takeUni(x: &<uni Named) { x.n = 4i32; }
+
+// Handed to a call wanting a '&<uni' virtual reference: lent for the call; prints 5
+fn uniCall() {
+  var s = mk();
+  var u = &uni s;
+  takeUni(u);
+  u.n = u.n + 1i32;
+  printInt(i64.from(u.n));
+}
+
+fn takeSlice(x: &uni Array[i32]) { x[0usize] = 4i32; }
+
+// The same for a '&uni' slice: prints 5
+fn uniSliceCall() {
+  var a: Array[i32, 3] = [1i32, 2i32, 3i32];
+  var u = &uni a;
+  takeSlice(u);
+  u[1usize] = u[0usize] + 1i32;
+  printInt(i64.from(u[1usize]));
+}
+
+struct Noisy { pub n: i32; pub l: List[i32]; }
+struct Louder extends Noisy {}
+
+// A '&uni' made a '&imm' of the base it extends, done with before the write: prints 7, then 1
+fn extendsDone() {
+  var s = Louder(1i32, List[i32]());
+  s.l.push(7i32);
+  var u = &uni s;
+  let q: &imm Noisy = u;
+  printInt(i64.from(q.l[0usize]));
+  u.l = List[i32]();
+  printInt(i64.from(u.n));
+}
+
+fn main() {
+  virtDone();
+  sliceDone();
+  sliceMutDone();
+  virtMutDone();
+  callTwice();
+  var s = mk();
+  viaParam(&uni s);
+  uniCall();
+  uniSliceCall();
+  extendsDone();
+}

@@ -233,14 +233,57 @@ fn discarded(c: bool) {
   after();
 }
 
-// A value written to where it stands is no temporary: the store goes through the
-// owner the arm gave, which stays its source's
+// A value written to where it stands is a temporary the owner the arm gave moves
+// into: the store lands in it, and it is finalized at the end of the statement
 fn written(c: bool) {
   let a = Rc[Noisy](Noisy(1));
   let b = Rc[Noisy](Noisy(10));
   (if c {a} else {b}).n = 5;
-  show(a.n + b.n);
   after();
+}
+
+// An arm made here is finalized as well
+fn writtenFresh(c: bool) {
+  let a = Rc[Noisy](Noisy(1));
+  (if c {a} else {Rc[Noisy](Noisy(10))}).n = 5;
+  after();
+}
+
+// A move struct with nothing to finalize moves into it all the same: read where
+// it stands (the refused uses after are in move_flow_temp_branch)
+struct Plain is Move { pub n: i32; }
+
+fn plainRead(c: bool) {
+  let a = Plain(1);
+  let b = Plain(10);
+  show((if c {a} else {b}).n);
+  after();
+}
+
+fn plainTuple(c: bool) {
+  let a = Plain(1);
+  show((a, 2).0.n);
+  after();
+}
+
+// A borrow the arms hand on is lent again, and moves nothing
+fn reborrow(c: bool, r: &uni Plain) {
+  show((if c {r} else {r}).n);
+  show(r.n);
+}
+
+// A loop's value handed straight back: the owner it does not hand back is
+// finalized, once
+fn loopReturn(c: bool) Rc[Noisy] {
+  let a = Rc[Noisy](Noisy(1));
+  let b = Rc[Noisy](Noisy(10));
+  while { if c { break a; } if !c { break b; } }
+}
+
+fn loopReturned(c: bool) {
+  let x = loopReturn(c);
+  after();
+  show(x.n);
 }
 
 fn run(c: bool) {
@@ -271,9 +314,16 @@ fn run(c: bool) {
   label("lent", c); lent(c);
   label("discarded", c); discarded(c);
   label("written", c); written(c);
+  label("writtenFresh", c); writtenFresh(c);
+  label("plainRead", c); plainRead(c);
+  label("plainTuple", c); plainTuple(c);
+  label("loopReturned", c); loopReturned(c);
 }
 
 fn main() {
   run(true);
   run(false);
+  var p = Plain(3);
+  printStr("reborrow\n");
+  reborrow(true, &uni p);
 }

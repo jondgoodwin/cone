@@ -1663,6 +1663,16 @@ category = "reject"
 description = "A value holding a borrow of a part of itself lent so that it may be written (a '&mut self' method, '&mut s', a function argument, a closure capture, a reference made before or handed on) is refused at the lend, since whoever has it could replace what is borrowed and read the borrow"
 tags = ["flow"]
 
+[scenario.lifetime_self_borrow_moved]
+category = "run"
+description = "Beside the refused move of a self-borrowing value: a value moved before it borrows from itself, storing over the whole value ends the borrow so it may be moved, and a borrow of another value's buffer or of what a borrow field points at goes with the value without being a borrow of it; each value read is worked out by hand"
+tags = ["flow", "runtime"]
+
+[scenario.lifetime_self_borrow_moved_refused]
+category = "reject"
+description = "A value holding a borrow of a part of itself moved to a new holder (a binding, a by-value argument, a push, a field store, an assignment, a larger value holding it, a view of what it owns through an owning pointer) is refused at the move: the borrow would point at the place the value left"
+tags = ["flow"]
+
 [scenario.lifetime_band_self_store_peek_refused]
 category = "reject"
 description = "A generic Peek adapter keeps the line it pulled from a lending reader in its own field, then pulls again before handing it back: the store of a borrow of its own source field is refused in the instance for the reader"
@@ -3230,6 +3240,16 @@ description = "Row 1168: a method called on an inner list through a temporary re
 tags = ["flow"]
 diagnostics = 3
 
+[scenario.lifetime_swap_refs_held_refused]
+category = "reject"
+description = "A swap of two reference variables moves what each points at to the other name: a view held through the first, used after a store through the second (a '&mut' pair) or after the swap reborrowed the '&uni' it moves, is refused; the copy 'q = p' and the swap of '&mut' parameters stay refused"
+tags = ["flow"]
+
+[scenario.lifetime_swap_refs_accepted]
+category = "run"
+description = "A swap of two reference variables with no view held through either, or with the view's last use before the swap or before the store, is accepted and runs"
+tags = ["flow", "runtime"]
+
 [scenario.lifetime_struct_borrow_view_refused]
 category = "reject"
 description = "A view returned through a borrow a plain struct, a tuple or an enum holds ('w.get()', 'get(&w)') is held to what the borrow points at: replacing that list while the view is used is refused (row 1030)"
@@ -3262,3 +3282,46 @@ category = "reject"
 description = "Row 1149: the same store with lifetimes that really differ, and a borrow of the list's own storage stored into a list held for 'b, stay refused."
 tags = ["flow"]
 diagnostics = 3
+
+[scenario.lifetime_arena_refuse_owning_ref_local]
+category = "reject"
+description = "Row 1203: a 'Uni' or 'Rc' value given to a local arena's method (inline, or a variable passed) is a store, as the bare 'Guard' is: a view into what its 'final' reshapes, used after the arena's end, is refused (it was accepted, and the 'final' ran over freed storage)"
+tags = ["flow"]
+diagnostics = 4
+
+[scenario.lifetime_arena_refuse_owning_ref_callee]
+category = "reject"
+description = "Row 1203, the callee form: a function that stores a 'Uni' or 'Rc' of a 'Guard' of its '&mut List' parameter into the arena it was handed is refused where it stores (ErrorCallEscape), the owning reference inline or in a variable"
+tags = ["flow"]
+diagnostics = 3
+
+[scenario.lifetime_arena_ok_owning_ref]
+category = "run"
+description = "Row 1203: an owning reference allocated into an arena stays accepted where its death reads no borrow of the view: 'Uni[i32]', 'Rc[mut, Pt]', a type with no 'final', a 'final' over a list no view points into"
+tags = ["flow", "genllvm", "runtime"]
+
+# -------- a call's result viewing through '&r' (row 997) --------
+
+[scenario.lifetime_call_view_through_ref_refused]
+category = "reject"
+description = "Row 997: a call returning a view of what a '&uni' variable points at, handed '&r' ('peek(&r)'), is held to '*r' while the result or a field, an element or a second call's result reached from it is used: a store through '*r' meanwhile is refused (ErrorFrozen), whether the view is narrowed by 'match', 'is' or a bound case, or an element of a list the store frees."
+tags = ["flow"]
+diagnostics = 11
+
+[scenario.lifetime_call_view_through_ref_ok]
+category = "run"
+description = "Beside lifetime_call_view_through_ref_refused: a view whose last use comes before the store through '*r', a view taken again after it, a view tied to the second argument only (a store through the first argument's reference), and a view in a loop dropped each time round are accepted; values worked out by hand: 7 1 7 8 8 8 7 5."
+tags = ["flow", "runtime"]
+
+# -------- a '&'static uni' field is a '&uni': two ways to its place (row 1060) --------
+
+[scenario.lifetime_static_uni_field_two_ways_refused]
+category = "reject"
+description = "Row 1060: a call handed two writable ways to the place a '&'static uni' struct field points at (the field's address and a reborrow of its target) is refused (ErrorFrozen) as for a field written '&uni': through a '&uni' parameter, through a variable holding the field's borrow, and on a local struct."
+tags = ["flow"]
+diagnostics = 5
+
+[scenario.lifetime_static_uni_field_two_ways_ok]
+category = "run"
+description = "Beside lifetime_static_uni_field_two_ways_refused: reading and returning a struct's 'static fields, one way through a '&'static uni' field (by reborrow or by its own address), and two different '&'static uni' fields reached apart are accepted; values worked out by hand: alpha beta, 5, 0, 1 10, 0 100."
+tags = ["flow", "runtime"]

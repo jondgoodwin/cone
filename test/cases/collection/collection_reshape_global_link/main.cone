@@ -12,6 +12,7 @@ mod prog;
 
 import stdio use *;
 import collections use *;
+import sync use Mutex, Arc;
 import q;
 import r;
 
@@ -24,38 +25,61 @@ fn show(label: &str, n: i64) {
   printStr("\n");
 }
 
-fn main() {
-  let h = Rc[mut, q.Holder](q.Holder(List[i64]()));
-  h.items.push(10); h.items.push(20);
-  q.register(h);
+// The Holder is behind a lock: each helper takes the lock for the length of the call, so no lock is held
+// when q's functions (which take it themselves) run.
+fn sizeOf(h: Arc[Mutex, q.Holder]) i64 {
+  let g = &mut *h;
+  size(&g.items)
+}
 
-  // A borrow into the list, held across calls that reshape other things, then used
-  let v = &h.items[0usize];
+fn push(h: Arc[Mutex, q.Holder], n: i64) {
+  let g = &mut *h;
+  g.items.push(n);
+}
+
+fn at(h: Arc[Mutex, q.Holder], i: usize) i64 {
+  let g = &mut *h;
+  g.items[i]
+}
+
+// A borrow into the list, held across calls that reshape other things, then used. The borrow comes from
+// the lock's guard, which lives to the end of this function.
+fn held(h: Arc[Mutex, q.Holder]) {
+  let g = &mut *h;
+  let v = &g.items[0usize];
   q.dropOther();                        // replaces the Box owner: not the list
   let t = q.tick();                     // 1
   r.callsTick();                        // 2
   show("first", *v);                    // 10
   show("ticks", t);                     // 1
+}
+
+fn main() {
+  let h = Arc[Mutex, q.Holder](q.Holder(List[i64]()));
+  push(h, 10); push(h, 20);
+  q.register(h);
+
+  held(h);
 
   // The borrow is last used above: reshaping now frees what it pointed at, and nothing reads it
-  show("before", size(&h.items));       // 2
+  show("before", sizeOf(h));            // 2
   q.poke();
-  show("after poke", size(&h.items));   // 0
-  h.items.push(5);
+  show("after poke", sizeOf(h));        // 0
+  push(h, 5);
   r.callsA();
-  show("after callsA", size(&h.items)); // 0
-  h.items.push(6); h.items.push(7);
+  show("after callsA", sizeOf(h));      // 0
+  push(h, 6); push(h, 7);
   r.callsViaA();
-  show("after callsViaA", size(&h.items)); // 0
-  h.items.push(1);
+  show("after callsViaA", sizeOf(h));   // 0
+  push(h, 1);
   q.viaPoke();
-  show("after viaPoke", size(&h.items));   // 0
+  show("after viaPoke", sizeOf(h));     // 0
   let k = q.pokeThen[i64](42);
   show("pokeThen", k);                  // 42
 
   // A function that makes the Holder, registered, returned shared
   let g = q.make();
-  show("made", g.items[1usize]);        // 8
+  show("made", at(g, 1usize));          // 8
   q.poke();
-  show("made, after poke", size(&g.items)); // 0
+  show("made, after poke", sizeOf(g));  // 0
 }
