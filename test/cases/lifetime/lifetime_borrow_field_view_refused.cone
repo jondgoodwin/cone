@@ -1,9 +1,9 @@
 // What stays refused beside lifetime_borrow_field_view: a view through a borrow
 // field is still a loan on what the field points at, so a change of that through
 // the field is refused; and a view of what the value itself owns is a loan on
-// the value's own storage, as before. A field beside the borrow field that has
-// something to release is still held too (a value may borrow what it owns), as
-// is the whole value.
+// the value's own storage, as before. The whole value is still held. A field
+// beside the borrow field is not, whatever it holds (see
+// lifetime_borrow_field_view_sibling).
 //
 // Verdict: refuse, at the change.
 
@@ -15,8 +15,15 @@ import collections use *;
 struct Buffered {
   buf: &mut List[i32];
   own: List[i32];
+  more: &mut List[i32];
   pos: usize;
 
+  // The list viewed, reshaped through another borrow field (it may be the same list)
+  pub fn alias(self: &mut) i32 {
+    let cur = &(*buf)[0usize];
+    more.push(2);   //~ ErrorShapeReshape "'push' reshapes the 'List' it is called on"
+    *cur
+  }
   // The list viewed, reshaped through the field: with the element's value
   // copied out there is no loan, with its borrow there is
   pub fn reshape(self: &mut) i32 {
@@ -37,7 +44,6 @@ struct Lexer {
   text: &str;
   pos: usize;
   name: Uni[str];
-  words: List[&str];
 
   pub fn skip(self: &mut) { pos = pos + 1usize; }
 
@@ -45,18 +51,6 @@ struct Lexer {
   pub fn ownName(self: &mut) {
     let v = name.slice(0usize, 1usize);
     name = Uni[str]("qq");   //~ ErrorFrozen "'*self' is borrowed"
-    printStr(v);
-  }
-  // A field with something to release, written while the lent text is viewed
-  pub fn beside(self: &mut) {
-    let v = text.slice(1usize, 4usize);
-    name = Uni[str]("qq");   //~ ErrorFrozen "'*self' is borrowed"
-    printStr(v);
-  }
-  // Or lent '&mut'
-  pub fn kept(self: &mut) {
-    let v = text.slice(1usize, 4usize);
-    words.push(v);   //~ ErrorFrozen "'*self' is borrowed"
     printStr(v);
   }
   // The whole value lent '&mut', or stored over
