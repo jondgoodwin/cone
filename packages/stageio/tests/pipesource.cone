@@ -17,11 +17,15 @@
 //  12. the error stream dropped unwalked while the output runs to its end: the child, which writes 8 MiB of error
 //      first, is not killed and its writes succeed (exit 0), the output whole;
 //  13. the same with the error stream dropped after its first piece;
-//  14. the output dropped when the error stream has already ended: nothing is left reading, the child is killed.
+//  14. the output dropped when the error stream has already ended: nothing is left reading, the child is killed;
+//  15. the error stream walked through stages.transformed and dropped mid-read (the wrapper's cancel is a cut), the
+//      output run to its end: a cut is a drop, so the child is not killed (exit 0, output whole);
+//  16. the output's walker group cut while the error stream's walker, in another group, is live: drained, the child
+//      lives; then that walker lets go, the last held: the child is killed.
 //
 // Mutants: '-D MUT_NO_DROP_KILL' (dropping the last stream does not kill) fails 4, 5 and 14;
 // '-D MUT_NO_CANCEL_WATCH' (no watch on the group) fails 8; '-D MUT_NO_DRAIN' (a dropped stream is closed, not
-// drained) fails 12 and 13.
+// drained) fails 12 and 13; '-D MUT_CUT_KILLS' (a cut kills the child, as before row 1108) fails 15 and 16.
 //
 // Every buffer is back in its pool at the end.
 
@@ -40,6 +44,7 @@ import actors;
 import cancelgroups use *;
 import aio use ChildExit;
 import stages use *;
+import streams use *;
 import stageio use *;
 
 extern {
@@ -90,6 +95,16 @@ fn child(a: &List[String]) i32 {
     return i32.from(number(&a[5usize]));
   }
   if mode.equals("errfirst") {
+    let errGood = writePattern(libc.stderr(), number(&a[4usize]), 7usize) && libc.fflush(libc.stderr()) == 0i32;
+    writePattern(libc.stdout(), number(&a[3usize]), 0usize);
+    libc.fflush(libc.stdout());
+    return if errGood {0i32} else {3i32};
+  }
+  if mode.equals("errpause") {
+    // a little error, then a pause with nothing written (a read of the error waits), then the rest of it and the output
+    writePattern(libc.stderr(), 1000u64, 7usize);
+    libc.fflush(libc.stderr());
+    thread.sleep(Duration.fromMillis(1500i64));
     let errGood = writePattern(libc.stderr(), number(&a[4usize]), 7usize) && libc.fflush(libc.stderr()) == 0i32;
     writePattern(libc.stdout(), number(&a[3usize]), 0usize);
     libc.fflush(libc.stdout());
@@ -277,9 +292,39 @@ struct Plan {
   dropUnwalked: bool;           // the output
   dropErrUnwalked: bool;
   dropErr: u64;
+  wrapErr: bool;                // the error stream is walked through stages.transformed
 }
 
-fn plain() Plan { Plan(false, false, 0u64, false, false, 0u64) }
+fn plain() Plan { Plan(false, false, 0u64, false, false, 0u64, false) }
+
+// A transform that gives its input back unchanged, a KiB a pull
+pub struct PassThrough is Transform, Sendable, Move {
+  held: List[u8];
+  at: usize;
+  over: bool;
+
+  pub fn make() PassThrough { PassThrough(List[u8](), 0usize, false) }
+
+  pub fn feed(self: &mut, input: &Array[u8]) {
+    held.appendSlice(input);
+  }
+
+  pub fn pull(self: &mut, out: &mut IoBuf) Status {
+    if at >= held.len() {
+      held = List[u8]();
+      at = 0usize;
+      return if over {Status.Done} else {Status.NeedInput};
+    }
+    let n = if held.len() - at < 1024usize {held.len() - at} else {1024usize};
+    out.append(&held.view()[at ..< at + n]);
+    at = at + n;
+    Status.MoreOutput
+  }
+
+  pub fn finish(self: &mut) { over = true; }
+
+  pub fn failure(self: &) Option[AnyError] { None[AnyError] }
+}
 
 struct Started is Move {
   rx: OneshotReceiver[Result[ChildExit, AnyError]];
@@ -291,6 +336,12 @@ struct Started is Move {
 // Launches 'cmd' in 'group', its streams walked in 'walkers'' group
 fn begin(cmd: List[String], p: Plan, o: Arc[imm, Tally], e: Arc[imm, Tally], group: &CancelGroup,
     walkers: &CancelGroup) Started {
+  beginIn(cmd, p, o, e, group, walkers, walkers)
+}
+
+// The same, the error stream walked in 'errWalkers'
+fn beginIn(cmd: List[String], p: Plan, o: Arc[imm, Tally], e: Arc[imm, Tally], group: &CancelGroup,
+    walkers: &CancelGroup, errWalkers: &CancelGroup) Started {
   var tx: OneshotSender[Result[ChildExit, AnyError]];
   var rx: OneshotReceiver[Result[ChildExit, AnyError]];
   tx, rx = Oneshot[Result[ChildExit, AnyError]].make();
@@ -301,8 +352,8 @@ fn begin(cmd: List[String], p: Plan, o: Arc[imm, Tally], e: Arc[imm, Tally], gro
   var crx: OneshotReceiver[ChildStages];
   ctx, crx = Oneshot[ChildStages].make();
   launcher.hold(cmd, tx, ctx);
-  actors.withGroup(group, fn() [launcher, p, o, e, wo, we, w = *walkers] {
-    launcher.go(p, o, e, wo, we, w);
+  actors.withGroup(group, fn() [launcher, p, o, e, wo, we, w = *walkers, x = *errWalkers] {
+    launcher.go(p, o, e, wo, we, w, x);
   });
   var child = None[ChildStages];
   match crx.recv() {
@@ -331,7 +382,7 @@ actor Launcher {
   }
 
   pub async fn go(self, p: Plan, o: Arc[imm, Tally], e: Arc[imm, Tally], wo: Walker, we: Walker,
-      walkers: CancelGroup) {
+      walkers: CancelGroup, errWalkers: CancelGroup) {
     var line = None[List[String]];
     line <-> cmd;
     var ex = None[OneshotSender[Result[ChildExit, AnyError]]];
@@ -352,8 +403,12 @@ actor Launcher {
       let d = Dropper();
       d.drop(err);
     } else {
-      we.hold(err);
-      actors.withGroup(&walkers, fn() [we, e, p] { we.walk(e, 7u64, p.holdErr, p.dropErr); });
+      if p.wrapErr {
+        we.hold(transformed(err, PassThrough.make()));
+      } else {
+        we.hold(err);
+      }
+      actors.withGroup(&errWalkers, fn() [we, e, p] { we.walk(e, 7u64, p.holdErr, p.dropErr); });
     }
   }
 }
@@ -544,6 +599,38 @@ fn main() i32 {
     expectUInt(e.ends.load(), 1u64, "14: the error stream ends first");
     s.out.release();
     expectUInt(exitOf(&mut s.rx), killed(), "14: then the output is dropped: nothing is left reading, killed");
+  }
+  {
+    // 15: the error stream walked through stages.transformed and dropped mid-read; the wrapper's cancel is a cut
+    let o = tally();
+    let e = tally();
+    var p = plain();
+    p.wrapErr = true;
+    p.dropErr = 1u64;
+    var s = begin(command(name.view(), "errpause", "1048576", "8388608", ""), p, o, e, &all, &all);
+    expectUInt(exitOf(&mut s.rx), 0u64, "15: error dropped inside transformed: the child is not killed");
+    waitFor(&o.finished, 1u64, 30000i64);
+    expectUInt(o.ends.load() * 10000000u64 + o.bytes.load(), 11048576u64, "15: and the output is whole");
+    expect(e.bytes.load() > 0u64 && e.bytes.load() < 8388608u64, "15: the walker had only part of the error");
+  }
+  {
+    // 16: the output's walker group is cut while the error stream's walker, in another group, is live: the output
+    // is drained and the child lives; the error stream's walker then lets go, the last held, and the child is killed
+    let o = tally();
+    let e = tally();
+    let w = all.child();
+    let x = all.child();
+    var s = beginIn(command(name.view(), "some", "", "", ""), plain(), o, e, &all, &w, &x);
+    waitFor(&o.bytes, 1000u64, 60000i64);
+    _ = w.cancel();
+    waitFor(&o.finished, 1u64, 10000i64);
+    expectUInt(o.cuts.load(), 1u64, "16: the cut output ends in an Err holding Cancelled");
+    thread.sleep(Duration.fromMillis(1500i64));
+    expectUInt(e.finished.load(), 0u64, "16: the error stream is still being read, the child alive");
+    _ = x.cancel();
+    expectUInt(exitOf(&mut s.rx), killed(), "16: the error walker let go, the last held: the child is killed");
+    waitFor(&e.finished, 1u64, 10000i64);
+    expectUInt(e.cuts.load(), 1u64, "16: and its stream ends in an Err holding Cancelled");
   }
 
   finalAll();
