@@ -9,10 +9,14 @@
 // are no more than today's 5.1.
 // ROW 1136 (the route is now a 'respond' route of an HttpHandler, no longer a 'handle' route of an HttpHandler):
 // re-measured on the new path, 10.007 allocations a request beyond the answer (debug build, Windows; the old path was
-// 4.0, pinned at 4.5). The ceiling is raised to 10.1 for the new path's per-request cost: the responder's start and
-// the reply it answers through add messages and the response value the handler returns, where the old Exchange
-// (since removed) was answered in place. The extra allocations are not itemised; they were not there on the old path, and the ceiling pins
-// today's count so it cannot grow.
+// 4.0, pinned at 4.5), and the ceiling was raised to 10.1.
+// ROW 1147 itemised those ten and took five away (counted by a stack recorder; Ruminations\row-1147-report-2026-12-05.md):
+// the per-request Asking box of 'askHandler' (now one kept per connection actor, 10.0 to 9.0, ceiling 9.1), the Chain
+// and its box a one-block write made (now 'ServerConn.takeWireOne' and 'sock.writeIn(IoBuf)', 7.0, ceiling 7.1), and the
+// request head's two allocations (now 'HttpRequest''s drop gives the head back by 'xRecycle', 5.0, ceiling 5.1). What is
+// left, 5.0, is the request's cancel group (GroupState 120 B and TimerGuard 48 B), the handler's Future block (168 B) and
+// the waiter that awaits it (48 B), and the read's watch node (24 B): a design of the group, of the actors runtime and of
+// aio, or a freelist in core's allocator. The ceiling pins today's count so it cannot grow.
 // SPEC SECTION 8 ASKS FOR NONE ("no allocation per request on a kept-alive HTTP/1 connection"), AND IT IS NOT MET:
 // before row 1136, 4 allocations a request (debug build, Windows; the handler's own answer is 4 more). Row 604 took 8 away: the
 // request head moves out and comes back to the core by the old Exchange's drop message (a spare, refilled), the route is
