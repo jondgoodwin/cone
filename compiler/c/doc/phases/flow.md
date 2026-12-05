@@ -1026,7 +1026,14 @@ something further on through one that may alias, does not carry it
 own reference is written `'static` holds a global borrow, and so no caller
 loan; nor does a part of a parameter a type parameter's `'static` bound makes
 global (`lifePartStatic`: every lifetime the part holds ordered at least
-`'static`, which only a bound's pair `'+T >= 'static` says). An *access* is
+`'static`, which only a bound's pair `'+T >= 'static` says). A parameter that
+holds only `'static` borrows (a `&uni W` whose field is `&'static uni T`:
+`lifeHeld` is NULL, `lifeHeldStatic` is not) is given the far (and, by value,
+near) *Held* caller loan all the same, so a call handed two ways to the place
+that field points at sees the loan both carry (`loanArgsTwice`, Row 1060). That
+loan stands for global borrows (`loanStaticOnly`): it is global for every check
+that asks (a store into a global or a `'static` field, a return, a bound),
+and `lifePartFlows` lets its part flow anywhere. An *access* is
 what an expression does to a place:
 
 | Access | Conflicts with a live loan that is |
