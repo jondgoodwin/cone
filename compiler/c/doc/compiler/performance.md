@@ -182,7 +182,8 @@ argument: about 15% more walks on the packages and 2% on the suite), and the
 verdicts on the calls made beside such a borrow. What kept it from being twice that:
 what a type reaches is kept per struct (`RcMemo`), a gate that asks about a call's arguments only once a
 borrow was lent before it, the check of a call made against globals asked only if a global holds the type
-(`reshapeGlobalsReach`), and a body's answer memoised by function, mode and type.
+(`reshapeGlobalsReach`, and for a library's recorded globals `reshapeGlobalsReachFor`, whose one walk of what a
+function runs is memoised by function: `siRunsRecordKey`), and a body's answer memoised by function, mode and type.
 
 For anything finer, instrument and compile the corpus:
 [Measuring](../diagnostics/measuring.md).

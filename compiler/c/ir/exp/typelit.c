@@ -300,8 +300,16 @@ void typeLitFlow(FlowState *fstate, FnCallNode **nodep) {
     uint16_t inflight = fstate->inflightcnt;
     uint8_t keep = flowGateOperandsKeep(fstate);
     uint32_t i = 0;
+    // A MemRegion made here: its four hooks are the first four fields, in this order
+    static const char *hooks[4] = {"allocFn", "resizeFn", "releaseFn", "sizeFn"};
+    int isregion = (*nodep)->vtype && coreIsRegion(itypeGetTypeDcl((*nodep)->vtype));
     for (nodesFor((*nodep)->args, cnt, argsp)) {
         INode **valp = (*argsp)->tag == NamedValTag ? &((NamedValNode *)*argsp)->val : argsp;
+        if (isregion && i < 4 && (*argsp)->tag != NamedValTag)
+            shapeHookRecordCheck(*valp, *valp, hooks[i]);
+        else if (isregion && (*argsp)->tag == NamedValTag && isNameUseNode(((NamedValNode *)*argsp)->name)
+                && shapeIsRegionHookName(&((NameUseNode *)((NamedValNode *)*argsp)->name)->namesym->namestr))
+            shapeHookRecordCheck(*valp, *valp, &((NameUseNode *)((NamedValNode *)*argsp)->name)->namesym->namestr);
         flowGateOperandNext(fstate, *valp);
         flowLoadValue(fstate, valp);
         flowHandleMoveOrCopyLast(valp);

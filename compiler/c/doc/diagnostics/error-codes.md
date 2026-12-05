@@ -256,7 +256,9 @@ type declaring `CarriesRegion` that declares no init, or an init whose last para
 no type, or more than a permission and a type in its brackets is `ErrorRegionNew` (type
 check). One whose head `a` is a value that is not a region (a struct whose first field is a
 public `*MemRegion`) and does not lead to one (a type with an `allocRegion` method giving
-a region value, as an actor's state has) is `ErrorRegionHead`.
+a region value, as an actor's state has) is `ErrorRegionHead`. A function stored into a
+`MemRegion`'s `allocFn`, `resizeFn`, `releaseFn` or `sizeFn` (a literal or an assignment) that runs an
+include-file function with an `@reshapes` record is `ErrorRegionHook` (flow; `shapeHookRecordCheck`).
 
 `ErrorActorLocalUse` and `ErrorActorGcPiece` are about an actor's own region. A type
 declaring `ActorLocal` that is not a traced region ref is `ErrorActorLocalUse`

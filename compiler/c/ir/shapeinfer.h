@@ -125,6 +125,12 @@ int shapeRecordReshapes(struct FnDclNode *callee, INode *cont);
 // recorded any)
 void shapeRecordKeyAdd(const char *key);
 int shapeRecordKeyKnown(INode *cont);
+// A function stored into a region's hook (a MemRegion's allocFn, resizeFn, releaseFn or sizeFn) that runs
+// an include-file function with a record is refused (ErrorRegionHook): the record query reads a call
+// through a hook as running nothing recorded, and this is what makes that so
+void shapeHookRecordCheck(INode *at, INode *val, const char *hook);
+// Is 'name' one of the four hook fields of core's MemRegion
+int shapeIsRegionHookName(const char *name);
 
 // '+ ShapeKeeping' on a virtual reference: does a call through '&<Trait' on a value
 // of the struct 'impl' reshape nothing the caller may hold a borrow into? It holds

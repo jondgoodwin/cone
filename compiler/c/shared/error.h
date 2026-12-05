@@ -679,7 +679,8 @@ enum ErrorCode {
 
     // An enum under the collection rule (ir/reshape.c, ir/flowpath.c, ir/flowloan.c)
     ErrorVariantReshape = 1425,     // A call, or a store through another name, that could change which variant an enum holds while a reference narrowed into one of its variants, through a path other references share, is still to be used
-    ErrorShapeStore = 1426,         // A store through another name that replaces a shape-changing value whole (a list, a string, an owner such as a 'Uni'), or an element of one that owns something, while a borrow into it, through a path other references share, is still to be used
+    ErrorRegionHook = 1427,         // A function stored into a MemRegion's allocFn, resizeFn, releaseFn or sizeFn that runs an include-file function with an '@reshapes' record (ir/shapeinfer.c, shapeHookRecordCheck)
+    ErrorShapeStore = 1426,        // A store through another name that replaces a shape-changing value whole (a list, a string, an owner such as a 'Uni'), or an element of one that owns something, while a borrow into it, through a path other references share, is still to be used
 
     // What a collector reaches in memory a type points to (ir/types/struct.c, region.c)
     ErrorGcTraceElementsShape = 1440,  // A type declaring GcTraceElements whose 'gcTraceElements' is not 'fn gcTraceElements(self: &mut) I', I a cursor declaring 'is Iterator[&mut E]' with E a sized type
