@@ -802,6 +802,13 @@ platform's compiler output holds and the others' cannot: `each_adapters_fused` a
 for the x86 vectorizer's `mul <2 x i64>` on Windows and Linux only, since arm64
 vectorizes the loop into other instructions.
 
+`cpus = ["x86_64", "arm64"]` (either or both) on a scenario, or on a `[[scenario.x.run]]`
+entry, limits it to hosts of those CPU families (`HOST_CPU` in `test/run.py`, from
+`platform.machine()`); on any other host the run reports `skip` with the reason. It is
+for a test that cannot be built on the other family: `intrinsic_sha_run` calls x86 SHA
+intrinsics, which the arm64 compiler rightly refuses (Error 1642). Any other name is a
+suite error, as with `hosts`.
+
 **COMDATs on macOS.** Mach-O has no COMDATs, and conec writes none for an Apple target
 (`genlComdatSupport`), so a `symbols` check that spells `comdat nodeduplicate` or
 `comdat any` would fail there for want of what the platform cannot hold. The checks
