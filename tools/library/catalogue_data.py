@@ -73,8 +73,10 @@ DOMAINS = [
   ("Rendering and the GPU", [
    ("vulkan", "Raw bindings to Vulkan 1.3, written by hand from the specification."),
    ("gpu", "Cone's own thin GPU layer, shaped like WebGPU's objects, with Vulkan underneath."),
+   ("gpuwindow", "The gpu package's window side: an instance with the extensions a window needs, and a Vulkan surface made of an SDL window."),
    ("gpuwork", "Handing wide, repetitive work to the GPU: kernels run per invocation, data moved only when it must."),
    ("render", "Drawing lit 3-D meshes on the GPU: cameras, lights, materials and image-quality passes."),
+   ("renderxr", "The render package's headset side: OpenXR frames drawn into a headset's swapchain, with foveation."),
    ("vfx", "Visual effects drawn by the GPU, beginning with stateless particle emitters."),
    ("effectsfx", "Effects at the standard of the best shooters, defined as data and drawn by the GPU."),
    ("msdftext", "Text for the world, sharp at every size and angle, from TrueType fonts as an MSDF atlas."),
