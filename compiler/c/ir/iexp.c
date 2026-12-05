@@ -67,6 +67,9 @@ int iexpTypeCheckAny(TypeCheckState *pstate, INode **from) {
 // argument, a return) it is refused: ErrorTruthOutsideCondition, from iexpCoerce.
 static int iexpInCondition = 0;
 
+// Set while a local's initializer is coerced to its declared type (iexpTypeCheckCoerceLocal)
+static int iexpCopyMutOut = 0;
+
 // The check state under way where a coercion is asked for with one (iexpCoerceIn,
 // iexpCoerceCondition), which the isTrue a coercion to bool injects is lowered with: it
 // lends a temporary receiver (a returned Option) for the statement being checked
@@ -511,9 +514,12 @@ static int iexpCoerceShape(INode **from, INode *totype) {
     case EqMatch:
         // A '&mut' or '&uni' read out of a place reached through a '&' is a '&',
         // not handed on as the '&mut' it was declared (a held reference's
-        // viewpoint adaptation, borrowOwnerLendRefused)
+        // viewpoint adaptation, borrowOwnerLendRefused). A local's typed
+        // declaration copies the '&mut' out, as 'let q = *r' does; only '&uni'
+        // is refused there. An argument, a self and the like still refuse it.
         if ((totypedcl->tag == RefTag || totypedcl->tag == ArrayRefTag || totypedcl->tag == VirtRefTag)
-            && itypeGetTypeDcl(((RefNode*)totypedcl)->region) == (INode*)borrowRef)
+            && itypeGetTypeDcl(((RefNode*)totypedcl)->region) == (INode*)borrowRef
+            && !(iexpCopyMutOut && itypeGetTypeDcl(((RefNode*)totypedcl)->perm) == (INode*)mutPerm))
             borrowOwnerLendRefused(*from, ((RefNode*)totypedcl)->perm);
         // A '&uni' wanted as a borrowed reference, a '&uni' too, is borrowed
         // from (a fresh, shorter loan), not handed over
@@ -643,6 +649,18 @@ int iexpTypeCheckCoerceStated(TypeCheckState *pstate, INode *totype, INode **fro
     INode *saved = genericStatedType;
     genericStatedType = totype;
     int ok = iexpTypeCheckCoerce(pstate, totype, from);
+    genericStatedType = saved;
+    return ok;
+}
+
+int iexpTypeCheckCoerceLocal(TypeCheckState *pstate, INode *totype, INode **from) {
+    INode *saved = genericStatedType;
+    genericStatedType = totype;
+    inodeTypeCheck(pstate, from, totype);
+    int savedcopy = iexpCopyMutOut;
+    iexpCopyMutOut = 1;
+    int ok = iexpCheckedCoerceIn(pstate, totype, from);
+    iexpCopyMutOut = savedcopy;
     genericStatedType = saved;
     return ok;
 }
