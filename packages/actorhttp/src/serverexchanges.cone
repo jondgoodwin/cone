@@ -65,6 +65,8 @@ actor trait ExchangeHost {
   pub async fn xOffer(self, stream: u32, rid: u64, rp: actors.ReplyOf[Result[HttpQueuedRequest, ServerError]], to: ServerActor);
   // The walk of a streamed response body, sent in the request's cancel group
   pub async fn xWalk(self, stream: u32, rid: u64);
+  // A request's head, given back when its HttpRequest is dropped (HTTP/1.1): the core reads the next request into it
+  pub async fn xRecycle(self, head: RequestHead);
 }
 
 // A request of this connection, from its head to the end of its response
@@ -524,7 +526,8 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
   }
 
   // The request as the value a handler takes, its head moved out of the record; None if the request is gone
-  fn takeHttp(self: &mut, host: ExchangeHost, stream: u32, rid: u64) Option[HttpRequest] {
+  // 'recycle': the request's drop gives its head back to the connection ('xRecycle'; HTTP/1.1 only)
+  fn takeHttp(self: &mut, host: ExchangeHost, stream: u32, rid: u64, recycle: bool) Option[HttpRequest] {
     var found = false;
     var head = RequestHead();
     var hasBody = false;
@@ -541,7 +544,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
     if !found {return None;}
     let group = self.groupOf(stream);
     let from = if hasBody {Some[ExchangeHost](host)} else {None[ExchangeHost]};
-    Some[HttpRequest](HttpRequest(head, peer, secure, group, HttpRequestBody(from, stream, rid, false), host, stream, rid))
+    Some[HttpRequest](HttpRequest(head, peer, secure, group, HttpRequestBody(from, stream, rid, false), host, stream, rid, recycle))
   }
 
   // The handler is done with a stream, however it ended: a multiplexed connection's count of handlers running
@@ -870,7 +873,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
     }
     if !ok {return None;}
     self.setState(stream, stHanded);
-    self.takeHttp(host, stream, rid)
+    self.takeHttp(host, stream, rid, false)
   }
 
   // The queue route is full (or the server is closing): 503

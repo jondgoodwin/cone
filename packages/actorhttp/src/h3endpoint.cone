@@ -673,6 +673,7 @@ actor H3ConnActor is ExchangeHost {
   ended: bool;
   idsSent: u64;                       // the value's idsEpoch the endpoint holds the IDs of
   poked: bool;                        // a walk has sent for a drive that has not run
+  asking: Arc[Mutex, Asking];         // the box askHandler passes a request and its answer through, kept (responder.cone)
   guard: H3LiveGuard;
 
   fn init(self: &new, id: u64, ep: H3Endpoint, acc: Arc[imm, Uni[httpclient.H3Acceptor]], bound: SocketAddr,
@@ -689,7 +690,7 @@ actor H3ConnActor is ExchangeHost {
     *self = Self(id: id, ep: Some[H3Endpoint](ep), acc: acc, bound: bound, peer: peer, tx: tx, group: group,
       backlog: backlog, conn: None[H3ServerAdapter], hx: hx, tm: actors.Timer.within(&group), driving: false,
       again: false, timerDue: false, told: false, ended: false, idsSent: unreadEpoch, poked: false,
-      guard: H3LiveGuard(true));
+      asking: newAsking(), guard: H3LiveGuard(true));
   }
 
   // The value out of its place, for a call that needs it beside the handler half (and 'putConn' to give it back)
@@ -976,6 +977,9 @@ actor H3ConnActor is ExchangeHost {
     selfactor.drive();
   }
 
+  // HTTP/3 keeps no head to lend: a request's head given back is dropped (takeHttp never asks for it)
+  pub async fn xRecycle(self, head: RequestHead) {}
+
   pub async fn xBodyDrop(self, stream: u32, rid: u64) {
     var held = self.takeConn();
     match &mut held {
@@ -1011,7 +1015,7 @@ actor H3ConnActor is ExchangeHost {
   // The request as the value, or None if it is gone (or no server owns the endpoint)
   fn takeHttp(self, stream: u32, rid: u64) Option[HttpRequest] {
     match &mut hx {
-      case let &mut Some(h) {return h.takeHttp(selfactor, stream, rid);}
+      case let &mut Some(h) {return h.takeHttp(selfactor, stream, rid, false);}
       else {}
     }
     None[HttpRequest]
@@ -1035,7 +1039,7 @@ actor H3ConnActor is ExchangeHost {
   pub async fn xServe(self, stream: u32, rid: u64, h: HttpHandler) {
     match self.takeHttp(stream, rid) {
       case var Some(req) {
-        let asked = askHandler(h, req);
+        let asked = askHandler(h, req, &asking);
         let resp = await asked;
         self.answerWith(stream, rid, resp);
         selfactor.drive();

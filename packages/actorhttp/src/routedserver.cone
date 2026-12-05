@@ -499,6 +499,7 @@ pub actor ConnActor is ExchangeHost {
   ended: bool;              // the connection has ended: nothing more is done
   poked: bool;              // a walk has asked for a turn that has not run
   hx: ServerExchanges[httpconn.ServerConn];
+  asking: Arc[Mutex, Asking];     // the box askHandler passes a request and its answer through, kept (responder.cone)
   guard: LiveGuard;
 
   fn init(self: &new, id: u64, sock: aio.Socket, peer: SocketAddr, srv: ServerActor, args: Arc[imm, ListenArgs],
@@ -517,7 +518,7 @@ pub actor ConnActor is ExchangeHost {
     *self = Self(id: id, sc: httpconn.ServerConn.make(args.cfg.conn, layer, now), sock: sock, srv: srv,
       args: args, group: group, tm: actors.Timer.make(), out: Chain.make(noBound),
       reading: false, writing: false, writeBy: now, closing: false, closeStarted: false, readCancelled: false, ended: false, poked: false,
-      hx: ServerExchanges[httpconn.ServerConn].make(id, srv, args, peer, secure, false, altSvc), guard: LiveGuard(true));
+      hx: ServerExchanges[httpconn.ServerConn].make(id, srv, args, peer, secure, false, altSvc), asking: newAsking(), guard: LiveGuard(true));
     selfactor.begin();
   }
 
@@ -581,22 +582,39 @@ pub actor ConnActor is ExchangeHost {
   }
 
   pub async fn writeOnce(self) {
-    var c = Chain.make(noBound);
-    let n = sc.takeWire(&mut c);
-    if n == 0usize {
-      writing = false;
-      self.turn();
-      return;
-    }
-    let r = await sock.writeIn(c, IoLimits.within(group));
-    writing = false;
-    match r {
-      case let Ok(w) {sc.wireSent(n);}
-      case let Err(e) {
-        // the bytes will not be written: the connection is over, and they no longer wait
-        sc.abort();
-        sc.wireSent(n);
+    var n = 0usize;
+    var ok = true;
+    // a wire of one block (a kept-alive request's response) is written as that buffer, with no Chain made for it
+    match sc.takeWireOne() {
+      case var Some(b) {
+        n = b.len();
+        let r = await sock.writeIn(b, IoLimits.within(group));
+        match r {
+          case let Ok(w) {}
+          case let Err(e) {ok = false;}
+        }
       }
+      else {
+        var c = Chain.make(noBound);
+        n = sc.takeWire(&mut c);
+        if n == 0usize {
+          writing = false;
+          self.turn();
+          return;
+        }
+        let r = await sock.writeIn(c, IoLimits.within(group));
+        match r {
+          case let Ok(w) {}
+          case let Err(e) {ok = false;}
+        }
+      }
+    }
+    writing = false;
+    if ok {sc.wireSent(n);}
+    else {
+      // the bytes will not be written: the connection is over, and they no longer wait
+      sc.abort();
+      sc.wireSent(n);
     }
     // the confirmed write freed blocks (row 1184): a walk holding a refused piece is offered it again
     hx.drainHeld(&mut sc);
@@ -837,6 +855,11 @@ pub actor ConnActor is ExchangeHost {
     self.turn();
   }
 
+  // A request's head given back (HttpRequest's drop): the core reads the next request into it. No turn follows
+  pub async fn xRecycle(self, head: RequestHead) {
+    sc.recycleRequest(head);
+  }
+
   pub async fn xBodyDrop(self, stream: u32, rid: u64) {
     hx.xBodyDrop(&mut sc, selfactor, stream, rid);
     self.turn();
@@ -853,9 +876,9 @@ pub actor ConnActor is ExchangeHost {
   // group (askHandler); this behaviour and the turn after it stay in the connection's own, so its reads and writes do
   // not carry a request's group on
   pub async fn xServe(self, stream: u32, rid: u64, h: HttpHandler) {
-    match hx.takeHttp(selfactor, stream, rid) {
+    match hx.takeHttp(selfactor, stream, rid, !sc.isHttp2()) {
       case var Some(req) {
-        let asked = askHandler(h, req);
+        let asked = askHandler(h, req, &asking);
         let resp = await asked;
         hx.xAnswer(&mut sc, selfactor, stream, rid, resp);
         self.turn();
