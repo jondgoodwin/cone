@@ -1,0 +1,582 @@
+// math32aeg: binary32 atan2, exp and log, in Cone, with the same bits on every platform.
+//
+//   cone_atan2f(y, x)   cone_expf(x)   cone_logf(x)
+//
+// Ported from CORE-MATH (https://core-math.gitlabpages.inria.fr/, git f1793a3),
+// src/binary32/atan2/atan2f.c, src/binary32/exp/expf.c and src/binary32/log/logf.c.
+// Stated error bound: correctly rounded (0.5 ulp) in round-to-nearest, for every
+// binary32 input. Only round-to-nearest is ported (the C source also supports the
+// directed modes and errno; neither is here).
+//
+// The upstream notices, kept with the code:
+//   atan2f.c: Copyright (c) 2022-2026 Alexei Sibidanov <sibid@uvic.ca> and Paul Zimmermann.
+//   expf.c:   Copyright (c) 2023-2025 Alexei Sibidanov.
+//   logf.c:   Copyright (c) 2023-2026 Alexei Sibidanov and Paul Zimmermann.
+//   This file is part of the CORE-MATH project (https://core-math.gitlabpages.inria.fr/).
+//
+//   Permission is hereby granted, free of charge, to any person obtaining a copy
+//   of this software and associated documentation files (the "Software"), to deal
+//   in the Software without restriction, including without limitation the rights
+//   to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+//   copies of the Software, and to permit persons to whom the Software is
+//   furnished to do so, subject to the following conditions:
+//
+//   The above copyright notice and this permission notice shall be included in all
+//   copies or substantial portions of the Software.
+//
+//   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+//   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+//   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+//   AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+//   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+//   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+//   SOFTWARE.
+//
+// Why the bits are the same everywhere: only IEEE + - * / and comparisons on
+// f32 and f64, integer operations and bits()/fromBits are used (Cone never fuses
+// a multiply and an add, so 'a*b+c' is two roundings, as in C built without
+// contraction). No libm call. The C atan2f uses a double fma only to get the
+// exact error of a product (muldd) and the exact remainder of a quotient
+// (zl = fma(zh, -zx, zy) / zx, and the same in the tiny-ratio path); here those
+// are Dekker's two-product with Veltkamp's split (m32a_prodErr), which is exact
+// unless the product overflows or underflows. In every call the operands are
+// between 2^-300 and 2^130 and the error term is above 2^-700, so neither
+// happens; the remainder n - q*d of a correctly rounded quotient is a double,
+// and n - fl(q*d) is exact, so (n - p) - err equals the fused result.
+//
+// The tables are generated from the C source's tables (exact bits).
+
+let m32a_atanCn: Array[u64, 7] = [
+  0x3FF0000000000000u64, 0x40040E0698F94C35u64,
+  0x400248C5DA347F0Du64, 0x3FED873386572976u64,
+  0x3FC46FA40B20F1D0u64, 0x3F833F5E041EED0Fu64,
+  0x3F1546BBF28667C5u64
+];
+
+let m32a_atanCd: Array[u64, 7] = [
+  0x3FF0000000000000u64, 0x4006B8B143A3F6DAu64,
+  0x4008421201D18ED5u64, 0x3FF8221D086914EBu64,
+  0x3FD670657E3A07BAu64, 0x3FA0F4951FD1E72Du64,
+  0x3F4B3874B8798286u64
+];
+
+let m32a_atanPoly: Array[u64, 80] = [
+  0x3FF0000000000000u64, 0xB93F54B392023670u64,
+  0xBFD5555555555555u64, 0xBC75555555553C5Bu64,
+  0x3FC999999999999Au64, 0xBC6999999A03B7B1u64,
+  0xBFC2492492492492u64, 0xBC6249243845DA75u64,
+  0x3FBC71C71C71C71Cu64, 0x3C5C71758A0994CFu64,
+  0xBFB745D1745D1746u64, 0x3C4773A136088F0Cu64,
+  0x3FB3B13B13B13B14u64, 0xBC580E1A68002B5Au64,
+  0xBFB111111111110Fu64, 0x3C5509EC760B1712u64,
+  0x3FAE1E1E1E1E1D9Fu64, 0x3C4AC329985F21C6u64,
+  0xBFAAF286BCA1A4FBu64, 0xBC4733F50C077DDAu64,
+  0x3FA861861860DF4Bu64, 0xBC4E3D7BE4C4F7EFu64,
+  0xBFA642C8590271ACu64, 0xBC4F507C4CD57F3Du64,
+  0x3FA47AE1474E5E95u64, 0xBC02A2236F400B31u64,
+  0xBFA2F684BA2DF0D2u64, 0x3C3C8917E625652Eu64,
+  0x3FA1A7B9462444AEu64, 0x3C49F014770BA99Au64,
+  0xBFA08420542DFDF2u64, 0xBC3269B5B87EA3C6u64,
+  0x3F9F07B9D85E9E7Au64, 0xBC0382CB6D9E62AAu64,
+  0xBF9D41ABBAFEE9BCu64, 0xBC3E34ACB821089Au64,
+  0x3F9BAC495A191284u64, 0x3C371C573CB85AC0u64,
+  0xBF9A3F05DA330B5Cu64, 0x3C389F376CC690D7u64,
+  0x3F98F0F71DD71F45u64, 0x3C2D9EC721225064u64,
+  0xBF97B649E65046FBu64, 0xBC28FDDE9C5935EAu64,
+  0x3F967CCAAFE6A94Eu64, 0x3C201ECD1B84B532u64,
+  0xBF9528DF69730B57u64, 0xBC3D8251501B2B70u64,
+  0x3F9396309AAFBD36u64, 0x3C38BBCCE2773E0Cu64,
+  0xBF919FE2FC6DDC6Au64, 0xBC2C40D6F4EEEE8Bu64,
+  0x3F8E624313891FC1u64, 0x3BF20CC7590C1A1Eu64,
+  0xBF88AF3578592D2Fu64, 0x3BFDE3B15C37F067u64,
+  0x3F8296BD710C7F77u64, 0x3C25C3E4434F420Fu64,
+  0xBF798784BA29866Cu64, 0x3C13A6200B2F6DC8u64,
+  0x3F6F768A067C89A6u64, 0xBBFAC1C06C977A74u64,
+  0xBF611F0C2A247746u64, 0x3BED551CFC3D45BDu64,
+  0x3F502E03A233033Du64, 0xBBA23564E0D06DB0u64,
+  0xBF3A0DC69BC309BFu64, 0x3B7F756430F06439u64,
+  0x3F2177DFA90EC884u64, 0xBBCDB3BFC5776783u64,
+  0xBF02EF944B87E2D2u64, 0x3B819318D105A999u64,
+  0x3EDFD49CF4251E6Eu64, 0xBB73BF24AFFEC5ADu64,
+  0xBEB36FAB0B722D3Au64, 0x3B4F3A497841E34Au64,
+  0x3E7EA66B8828C9D9u64, 0xBB07FEFC41E5A088u64,
+  0xBE3767AB6DA14CCFu64, 0x3AB418403C6477F4u64
+];
+
+let m32a_atanOff: Array[u64, 8] = [
+  0x0000000000000000u64, 0x3FF921FB54442D18u64,
+  0x400921FB54442D18u64, 0x3FF921FB54442D18u64,
+  0x8000000000000000u64, 0xBFF921FB54442D18u64,
+  0xC00921FB54442D18u64, 0xBFF921FB54442D18u64
+];
+
+let m32a_atanOffl: Array[u64, 8] = [
+  0x0000000000000000u64, 0x3C91A62633145C07u64,
+  0x3CA1A62633145C07u64, 0x3C91A62633145C07u64,
+  0x8000000000000000u64, 0xBC91A62633145C07u64,
+  0xBCA1A62633145C07u64, 0xBC91A62633145C07u64
+];
+
+let m32a_expC: Array[u64, 6] = [
+  0x3FE62E42FEFA39EFu64, 0x3FCEBFBDFF82C58Fu64,
+  0x3FAC6B08D702E0EDu64, 0x3F83B2AB6FB92E5Eu64,
+  0x3F55D886E6D54203u64, 0x3F2430976B8CE6EFu64
+];
+
+let m32a_expB: Array[u64, 4] = [
+  0x3FF0000000000000u64, 0x3FE62E42FEF4C4E7u64,
+  0x3FCEBFD1B232F475u64, 0x3FAC6B19384ECD93u64
+];
+
+let m32a_expTb: Array[u64, 64] = [
+  0x3FF0000000000000u64, 0x3FF02C9A3E778061u64,
+  0x3FF059B0D3158574u64, 0x3FF0874518759BC8u64,
+  0x3FF0B5586CF9890Fu64, 0x3FF0E3EC32D3D1A2u64,
+  0x3FF11301D0125B51u64, 0x3FF1429AAEA92DE0u64,
+  0x3FF172B83C7D517Bu64, 0x3FF1A35BEB6FCB75u64,
+  0x3FF1D4873168B9AAu64, 0x3FF2063B88628CD6u64,
+  0x3FF2387A6E756238u64, 0x3FF26B4565E27CDDu64,
+  0x3FF29E9DF51FDEE1u64, 0x3FF2D285A6E4030Bu64,
+  0x3FF306FE0A31B715u64, 0x3FF33C08B26416FFu64,
+  0x3FF371A7373AA9CBu64, 0x3FF3A7DB34E59FF7u64,
+  0x3FF3DEA64C123422u64, 0x3FF4160A21F72E2Au64,
+  0x3FF44E086061892Du64, 0x3FF486A2B5C13CD0u64,
+  0x3FF4BFDAD5362A27u64, 0x3FF4F9B2769D2CA7u64,
+  0x3FF5342B569D4F82u64, 0x3FF56F4736B527DAu64,
+  0x3FF5AB07DD485429u64, 0x3FF5E76F15AD2148u64,
+  0x3FF6247EB03A5585u64, 0x3FF6623882552225u64,
+  0x3FF6A09E667F3BCDu64, 0x3FF6DFB23C651A2Fu64,
+  0x3FF71F75E8EC5F74u64, 0x3FF75FEB564267C9u64,
+  0x3FF7A11473EB0187u64, 0x3FF7E2F336CF4E62u64,
+  0x3FF82589994CCE13u64, 0x3FF868D99B4492EDu64,
+  0x3FF8ACE5422AA0DBu64, 0x3FF8F1AE99157736u64,
+  0x3FF93737B0CDC5E5u64, 0x3FF97D829FDE4E50u64,
+  0x3FF9C49182A3F090u64, 0x3FFA0C667B5DE565u64,
+  0x3FFA5503B23E255Du64, 0x3FFA9E6B5579FDBFu64,
+  0x3FFAE89F995AD3ADu64, 0x3FFB33A2B84F15FBu64,
+  0x3FFB7F76F2FB5E47u64, 0x3FFBCC1E904BC1D2u64,
+  0x3FFC199BDD85529Cu64, 0x3FFC67F12E57D14Bu64,
+  0x3FFCB720DCEF9069u64, 0x3FFD072D4A07897Cu64,
+  0x3FFD5818DCFBA487u64, 0x3FFDA9E603DB3285u64,
+  0x3FFDFC97337B9B5Fu64, 0x3FFE502EE78B3FF6u64,
+  0x3FFEA4AFA2A490DAu64, 0x3FFEFA1BEE615A27u64,
+  0x3FFF50765B6E4540u64, 0x3FFFA7C1819E90D8u64
+];
+
+let m32a_logTr: Array[u64, 65] = [
+  0x3FF0000000000000u64, 0x3FEF81F820000000u64,
+  0x3FEF07C1F0000000u64, 0x3FEE9131AC000000u64,
+  0x3FEE1E1E1E000000u64, 0x3FEDAE6077000000u64,
+  0x3FED41D41D000000u64, 0x3FECD85689000000u64,
+  0x3FEC71C71C000000u64, 0x3FEC0E0704000000u64,
+  0x3FEBACF915000000u64, 0x3FEB4E81B5000000u64,
+  0x3FEAF286BD000000u64, 0x3FEA98EF60000000u64,
+  0x3FEA41A41A000000u64, 0x3FE9EC8E95000000u64,
+  0x3FE999999A000000u64, 0x3FE948B0FD000000u64,
+  0x3FE8F9C190000000u64, 0x3FE8ACB90F000000u64,
+  0x3FE8618618000000u64, 0x3FE8181818000000u64,
+  0x3FE7D05F41000000u64, 0x3FE78A4C81000000u64,
+  0x3FE745D174000000u64, 0x3FE702E05C000000u64,
+  0x3FE6C16C17000000u64, 0x3FE6816817000000u64,
+  0x3FE642C859000000u64, 0x3FE6058160000000u64,
+  0x3FE5C9882C000000u64, 0x3FE58ED231000000u64,
+  0x3FE5555555000000u64, 0x3FE51D07EB000000u64,
+  0x3FE4E5E0A7000000u64, 0x3FE4AFD6A0000000u64,
+  0x3FE47AE148000000u64, 0x3FE446F865000000u64,
+  0x3FE4141414000000u64, 0x3FE3E22CBD000000u64,
+  0x3FE3B13B14000000u64, 0x3FE3813814000000u64,
+  0x3FE3521CFB000000u64, 0x3FE323E34A000000u64,
+  0x3FE2F684BE000000u64, 0x3FE2C9FB4E000000u64,
+  0x3FE29E412A000000u64, 0x3FE27350B9000000u64,
+  0x3FE2492492000000u64, 0x3FE21FB781000000u64,
+  0x3FE1F7047E000000u64, 0x3FE1CF06AE000000u64,
+  0x3FE1A7B961000000u64, 0x3FE1811812000000u64,
+  0x3FE15B1E5F000000u64, 0x3FE135C811000000u64,
+  0x3FE1111111000000u64, 0x3FE0ECF56C000000u64,
+  0x3FE0C97150000000u64, 0x3FE0A6810A000000u64,
+  0x3FE0842108000000u64, 0x3FE0624DD3000000u64,
+  0x3FE0410410000000u64, 0x3FE0204081000000u64,
+  0x3FE0000000000000u64
+];
+
+let m32a_logTl: Array[u64, 65] = [
+  0xBD23B40815CD0628u64, 0x3F8FC0A890FBB514u64,
+  0x3F9F829B1E780B98u64, 0x3FA77458F532C948u64,
+  0x3FAF0A30C2114EF2u64, 0x3FB341D793BBC7F7u64,
+  0x3FB6F0D28D256172u64, 0x3FBA926D3A6ACB89u64,
+  0x3FBE2707722AE90Cu64, 0x3FC0D77E7A90896Cu64,
+  0x3FC29552F6FFF036u64, 0x3FC44D2B6C5B7831u64,
+  0x3FC5FF306EE78EE7u64, 0x3FC7AB890410D41Cu64,
+  0x3FC9525A9E3451C7u64, 0x3FCAF3C94ED0BB06u64,
+  0x3FCC8FF7C59A9535u64, 0x3FCE27076D5AEDF9u64,
+  0x3FCFB9186B5E393Eu64, 0x3FD0A324E38B8E6Du64,
+  0x3FD1675CACABA398u64, 0x3FD22941FC0F76EFu64,
+  0x3FD2E8E2BC311ABAu64, 0x3FD3A64C56B14373u64,
+  0x3FD4618BC31C5C4Cu64, 0x3FD51AAD874DF5B7u64,
+  0x3FD5D1BDBEA80754u64, 0x3FD686C81D331238u64,
+  0x3FD739D7F6DBCD90u64, 0x3FD7EAF83C82AD4Du64,
+  0x3FD89A3385813FE4u64, 0x3FD947941AA91484u64,
+  0x3FD9F323EDBF95D5u64, 0x3FDA9CEC9A4205D3u64,
+  0x3FDB44F77C5C8CECu64, 0x3FDBEB4D9EA71905u64,
+  0x3FDC8FF7C69A97ABu64, 0x3FDD32FE7F38E95Fu64,
+  0x3FDDD46A0501C22Au64, 0x3FDE7442617E8511u64,
+  0x3FDF128F5EAF0476u64, 0x3FDFAF588DD8F0A8u64,
+  0x3FE02552A5EDCFC4u64, 0x3FE0723E5C64DE05u64,
+  0x3FE0BE72E3852947u64, 0x3FE109F39D554B5Cu64,
+  0x3FE154C3D2C4D4AEu64, 0x3FE19EE6B38BC834u64,
+  0x3FE1E85F5EF03F95u64, 0x3FE23130D7FABE07u64,
+  0x3FE2795E1219AFE0u64, 0x3FE2C0E9EC9C8D50u64,
+  0x3FE307D7337F0F83u64, 0x3FE34E289CB4E098u64,
+  0x3FE393E0D42E28DEu64, 0x3FE3D9026AD555BFu64,
+  0x3FE41D8FE8667173u64, 0x3FE4618BC1EC5D87u64,
+  0x3FE4A4F85D303D80u64, 0x3FE4E7D8127F5A75u64,
+  0x3FE52A2D26DBC470u64, 0x3FE56BF9D597F25Eu64,
+  0x3FE5AD404CB59DF2u64, 0x3FE5EE02A928153Au64,
+  0x3FE62E42FEFA38B4u64
+];
+
+let m32a_logB: Array[u64, 3] = [
+  0x3FF00000006342EAu64, 0xBFE0001F7FDC3977u64,
+  0x3FD554A4E5CAE9CFu64
+];
+
+let m32a_logC: Array[u64, 7] = [
+  0xBFE0000000000000u64, 0x3FD55555555571CAu64,
+  0xBFD0000000002D85u64, 0x3FC9999987D0C963u64,
+  0xBFC555554059A8BBu64, 0x3FC24AEBCF71A38Fu64,
+  0xBFC001C73915D758u64
+];
+
+// ---------------------------------------------------------------------------
+// Shared double-double helpers (atan2f's rounding-test path)
+
+// Veltkamp's split of a into two halves of at most 26 bits each, a = hi + lo
+// exactly (a * (2^27 + 1) must not overflow: |a| < 2^996)
+fn m32a_split(a: f64) f64, f64 {
+  let c = a * 134217729.0;
+  let hi = c - (c - a);
+  hi, a - hi
+}
+
+// Dekker's two-product error: for p = fl(a * b), a * b = p + the result,
+// exactly, as long as nothing overflows or underflows (the one thing the C
+// source's __builtin_fma(a, b, -p) is used for)
+fn m32a_prodErr(a: f64, b: f64, p: f64) f64 {
+  let ah, al = m32a_split(a);
+  let bh, bl = m32a_split(b);
+  (((ah * bh - p) + ah * bl) + al * bh) + al * bl
+}
+
+// The C source's __builtin_fma(q, -d, n) where q = fl(n / d): n - q * d. The
+// remainder of a correctly rounded quotient is a double, and n - fl(q * d) is
+// exact (Sterbenz), so (n - p) - err is the exact remainder, with no rounding
+fn m32a_resid(q: f64, d: f64, n: f64) f64 {
+  let p = q * d;
+  (n - p) - m32a_prodErr(q, d, p)
+}
+
+fn m32a_fastTwoSum(x: f64, y: f64) f64, f64 {
+  let s = x + y;
+  let z = s - x;
+  s, y - z
+}
+
+fn m32a_fastSum(xh: f64, xl: f64, yh: f64, yl: f64) f64, f64 {
+  let sh, sl = m32a_fastTwoSum(xh, yh);
+  sh, (xl + yl) + sl
+}
+
+fn m32a_mulDD(xh: f64, xl: f64, ch: f64, cl: f64) f64, f64 {
+  let ahhh = ch * xh;
+  ahhh, (ch * xl + cl * xh) + m32a_prodErr(ch, xh, ahhh)
+}
+
+// The 40 double-double coefficients of m32a_atanPoly, from the last, Horner
+fn m32a_polyDD(xh: f64, xl: f64) f64, f64 {
+  var i = 39usize;
+  var ch = f64.fromBits(m32a_atanPoly[2usize * i]);
+  var cl = f64.fromBits(m32a_atanPoly[2usize * i + 1usize]);
+  while i > 0usize {
+    i = i - 1usize;
+    let mh, ml = m32a_mulDD(xh, xl, ch, cl);
+    let sh, sl = m32a_fastSum(f64.fromBits(m32a_atanPoly[2usize * i]), f64.fromBits(m32a_atanPoly[2usize * i + 1usize]), mh, ml);
+    ch = sh;
+    cl = sl;
+  }
+  ch, cl
+}
+
+// ---------------------------------------------------------------------------
+// atan2f
+
+// For y/x tiny, use Taylor approximation z - z^3/3 where z = y/x
+fn m32a_atan2fTiny(y: f32, x: f32) f32 {
+  let dy = f64.from(y);
+  let dx = f64.from(x);
+  let z = dy / dx;
+  // z * x + e = y, thus y/x = z + e/x
+  var e = m32a_resid(z, dx, dy);
+  let c = f64.fromBits(0xBFD5555555555555u64);
+  let zz = z * z;
+  let cz = c * z;
+  e = e / dx + cz * zz;
+  var tb = z.bits();
+  if (tb & 0xFFFFFFFu64) == 0u64 {
+    // boundary case: move off it toward the sign of the correction, to avoid a
+    // double rounding to binary32
+    if z * e > 0.0 {
+      tb = tb + 1u64;
+    } else {
+      tb = tb - 1u64;
+    }
+  }
+  f32.from(f64.fromBits(tb))
+}
+
+// 'force' sends every input through the double-double path (the C source takes
+// it only when the first approximation is within 8 double ulps of a binary32
+// rounding boundary); it is the tests' way to exercise that path on many inputs
+fn m32a_atan2f(y: f32, x: f32, force: bool) f32 {
+  let ux = x.bits();
+  let uy = y.bits();
+  let ax = ux & 0x7FFFFFFFu32;
+  let ay = uy & 0x7FFFFFFFu32;
+  let sx = ux >> 31u32;
+  let sy = uy >> 31u32;
+  let sgy = if sy != 0u32 {-1.0} else {1.0};
+  if ay >= 0x7F800000u32 || ax >= 0x7F800000u32 {
+    // x or y is nan or inf
+    if ay > 0x7F800000u32 { return x + y; }
+    if ax > 0x7F800000u32 { return x + y; }
+    let yinf = ay == 0x7F800000u32;
+    let xinf = ax == 0x7F800000u32;
+    if yinf && xinf {
+      if sx != 0u32 {
+        return f32.from(f64.fromBits(0x4002D97C7F3321D2u64) * sgy);
+      } else {
+        return f32.from(f64.fromBits(0x3FE921FB54442D18u64) * sgy);
+      }
+    }
+    if xinf {
+      if sx != 0u32 {
+        return f32.from(f64.fromBits(0x400921FB54442D18u64) * sgy);
+      } else {
+        return f32.from(0.0 * sgy);
+      }
+    }
+    if yinf {
+      return f32.from(f64.fromBits(0x3FF921FB54442D18u64) * sgy);
+    }
+  }
+  if ay == 0u32 {
+    if ax == 0u32 {
+      let i = usize.from(sy * 4u32 + sx * 2u32);
+      if sx != 0u32 {
+        return f32.from(f64.fromBits(m32a_atanOff[i]) + f64.fromBits(m32a_atanOffl[i]));
+      } else {
+        return f32.from(f64.fromBits(m32a_atanOff[i]));
+      }
+    }
+    if sx == 0u32 { return f32.from(0.0 * sgy); }
+  }
+  let gt = ay > ax;
+  let gti = if gt {1u32} else {0u32};
+  let i = usize.from(sy * 4u32 + sx * 2u32 + gti);
+  let mg = if gt {1.0} else {0.0};
+  let mh = if gt {0.0} else {1.0};
+  let sg = if gt {-1.0} else {1.0};
+
+  let zx = f64.from(x);
+  let zy = f64.from(y);
+  // z = x/y if |y| > |x|, and z = y/x otherwise
+  var z = (mg * zx + mh * zy) / (mg * zy + mh * zx);
+  var r = 1.0;
+  let d = (ax as i32) - (ay as i32);
+  if d < 226492416i32 && d > -226492416i32 {
+    let z2 = z * z;
+    let z4 = z2 * z2;
+    let z8 = z4 * z4;
+    var cn0 = f64.fromBits(m32a_atanCn[0usize]) + z2 * f64.fromBits(m32a_atanCn[1usize]);
+    let cn2 = f64.fromBits(m32a_atanCn[2usize]) + z2 * f64.fromBits(m32a_atanCn[3usize]);
+    var cn4 = f64.fromBits(m32a_atanCn[4usize]) + z2 * f64.fromBits(m32a_atanCn[5usize]);
+    let cn6 = f64.fromBits(m32a_atanCn[6usize]);
+    cn0 = cn0 + z4 * cn2;
+    cn4 = cn4 + z4 * cn6;
+    cn0 = cn0 + z8 * cn4;
+    var cd0 = f64.fromBits(m32a_atanCd[0usize]) + z2 * f64.fromBits(m32a_atanCd[1usize]);
+    let cd2 = f64.fromBits(m32a_atanCd[2usize]) + z2 * f64.fromBits(m32a_atanCd[3usize]);
+    var cd4 = f64.fromBits(m32a_atanCd[4usize]) + z2 * f64.fromBits(m32a_atanCd[5usize]);
+    let cd6 = f64.fromBits(m32a_atanCd[6usize]);
+    cd0 = cd0 + z4 * cd2;
+    cd4 = cd4 + z4 * cd6;
+    cd0 = cd0 + z8 * cd4;
+    r = cn0 / cd0;
+  }
+  z = z * sg;
+  let offi = f64.fromBits(m32a_atanOff[i]);
+  r = z * r + offi;
+  let rb = r.bits();
+  if ((rb + 8u64) & 0xFFFFFFFu64) <= 16u64 || force {
+    // r is within 8 double ulps of a binary32 rounding boundary: tiny y/x, or
+    // the double-double evaluation
+    if ay < ax && ((ax - ay) >> 23u32) >= 25u32 {
+      return m32a_atan2fTiny(y, x);
+    }
+    var zh = 0.0;
+    var zl = 0.0;
+    if !gt {
+      zh = zy / zx;
+      zl = m32a_resid(zh, zx, zy) / zx;
+    } else {
+      zh = zx / zy;
+      zl = m32a_resid(zh, zy, zx) / zy;
+    }
+    let z2h, z2l = m32a_mulDD(zh, zl, zh, zl);
+    let ph0, pl0 = m32a_polyDD(z2h, z2l);
+    zh = zh * sg;
+    zl = zl * sg;
+    let ph, pl = m32a_mulDD(zh, zl, ph0, pl0);
+    var sh = ph + offi;
+    var sl = (((offi - sh) + ph) + pl) + f64.fromBits(m32a_atanOffl[i]);
+    sh, sl = m32a_fastTwoSum(sh, sl);
+    var thb = sh.bits();
+    if sh + sh * f64.fromBits(0x3C30000000000000u64) == sh - sh * f64.fromBits(0x3C30000000000000u64) {
+      if sh * sl < 0.0 {
+        if (thb & 0xFFFFFFFu64) == 0u64 { thb = thb - 1u64; }
+      }
+      if sh * sl > 0.0 { thb = thb | 1u64; }
+    }
+    return f32.from(f64.fromBits(thb));
+  }
+  f32.from(r)
+}
+
+pub fn cone_atan2f(y: f32, x: f32) f32 { m32a_atan2f(y, x, false) }
+
+// ---------------------------------------------------------------------------
+// expf
+
+fn m32a_expf(x: f32) f32 {
+  let t = x.bits();
+  let z = f64.from(x);
+  let a = f64.fromBits(0x3FF71547652B82FEu64) * z;
+  let uf = a + f64.fromBits(0x42D8000000000000u64);
+  let ub = uf.bits();
+  let ux = t << 1u32;
+  if ux > 0x8562E42Eu32 || ux < 0x6F93813Eu32 {
+    // |x| > 0x1.62e42ep+6 or x = nan or |x| < 0x1.93813ep-16
+    if ux < 0x6F93813Eu32 {
+      return f32.from(1.0 + z * (1.0 + z * 0.5));
+    }
+    if ux >= 0xFF000000u32 {
+      // x is inf or nan
+      if ux > 0xFF000000u32 { return x + x; }
+      if (t >> 31u32) != 0u32 { return 0.0f32; }
+      return f32.fromBits(0x7F800000u32);
+    }
+    if t > 0xC2CE8EC0u32 {
+      // x < -0x1.9d1d8p+6
+      var y = f64.fromBits(0x36A0000000000000u64) + (z + f64.fromBits(0x4059D1D9FCCF4770u64)) * f64.fromBits(0x36971547652B82EDu64);
+      if !(y > f64.fromBits(0x3680000000000000u64)) { y = f64.fromBits(0x3680000000000000u64); }
+      return f32.from(y);
+    }
+    if (t >> 31u32) == 0u32 && t > 0x42B17217u32 {
+      // x > 0x1.62e42ep+6: overflow
+      return f32.fromBits(0x7F800000u32);
+    }
+  }
+  let ia = f64.fromBits(0x42D8000000000000u64) - uf;
+  var h = a + ia;
+  let sv = f64.fromBits(m32a_expTb[usize.from(ub & 0x3Fu64)] + ((ub >> 6u64) << 52u64));
+  var h2 = h * h;
+  let b0 = f64.fromBits(m32a_expB[0usize]);
+  let b1 = f64.fromBits(m32a_expB[1usize]);
+  let b2 = f64.fromBits(m32a_expB[2usize]);
+  let b3 = f64.fromBits(m32a_expB[3usize]);
+  var r = ((b0 + h * b1) + h2 * (b2 + h * b3)) * sv;
+  var res = f32.from(r);
+  let lb = f32.from(r - r * f64.fromBits(0x3DE3EDBBE4560327u64));
+  if res != lb {
+    // too close to a rounding boundary for the short polynomial
+    let c0 = f64.fromBits(m32a_expC[0usize]);
+    let c1 = f64.fromBits(m32a_expC[1usize]);
+    let c2 = f64.fromBits(m32a_expC[2usize]);
+    let c3 = f64.fromBits(m32a_expC[3usize]);
+    let c4 = f64.fromBits(m32a_expC[4usize]);
+    let c5 = f64.fromBits(m32a_expC[5usize]);
+    h = (f64.fromBits(0x3FF7154765000000u64) * z + ia) + f64.fromBits(0x3E05C17F0BBBE880u64) * z;
+    let s = sv;
+    h2 = h * h;
+    let w = s * h;
+    r = s + w * ((c0 + h * c1) + h2 * ((c2 + h * c3) + h2 * (c4 + h * c5)));
+    res = f32.from(r);
+  }
+  res
+}
+
+pub fn cone_expf(x: f32) f32 { m32a_expf(x) }
+
+// ---------------------------------------------------------------------------
+// logf
+
+fn m32a_logfSpecial(x: f32) f32 {
+  let ux = x.bits();
+  let ax = ux << 1u32;
+  if ax == 0u32 { return f32.fromBits(0xFF800000u32); }   // +/-0: -inf
+  if ux == 0x7F800000u32 { return x; }                    // +inf
+  if ax > 0xFF000000u32 { return x + x; }                 // nan
+  f32.fromBits(0x7FC00000u32)                             // x < 0 (or -inf): nan
+}
+
+fn m32a_logf(x: f32) f32 {
+  var ux = x.bits();
+  if ux < 0x800000u32 || ux >= 0x7F800000u32 {
+    if ux == 0u32 || ux >= 0x7F800000u32 { return m32a_logfSpecial(x); }
+    // subnormal: normalise (the exponent bits then wrap below the least
+    // normal, and are read back as a signed number)
+    let n = ux.leadingZeros() - 8u32;
+    ux = ux << n;
+    ux = ux - (n << 23u32);
+  }
+  if ux == 0x3F800000u32 { return 0.0f32; }
+  let m = ux & 0x7FFFFFu32;
+  let j = usize.from((m + 0x10000u32) >> 17u32);
+  let e = f64.from((((ux as i32) >> 23i32) - 127i32));
+  let tzb = (u64.from(m) | (1023u64 << 23u64)) << 29u64;
+  let tl0 = f64.fromBits(m32a_logTl[j]);
+  let z = f64.fromBits(tzb) * f64.fromBits(m32a_logTr[j]) - 1.0;
+  let z2 = z * z;
+  let b0 = f64.fromBits(m32a_logB[0usize]);
+  let b1 = f64.fromBits(m32a_logB[1usize]);
+  let b2 = f64.fromBits(m32a_logB[2usize]);
+  var r = ((e * f64.fromBits(0x3FE62E42FEFA39EFu64) + tl0) + z * b0) + z2 * (b1 + z * b2);
+  var res = f32.from(r);
+  let lb = f32.from(r + f64.fromBits(0x3DEF060000000000u64));
+  if res != lb {
+    let c0 = f64.fromBits(m32a_logC[0usize]);
+    let c1 = f64.fromBits(m32a_logC[1usize]);
+    let c2 = f64.fromBits(m32a_logC[2usize]);
+    let c3 = f64.fromBits(m32a_logC[3usize]);
+    let c4 = f64.fromBits(m32a_logC[4usize]);
+    let c5 = f64.fromBits(m32a_logC[5usize]);
+    let c6 = f64.fromBits(m32a_logC[6usize]);
+    var f = z2 * ((c0 + z * c1) + z2 * ((c2 + z * c3) + z2 * ((c4 + z * c5) + z2 * c6)));
+    if (x - 1.0f32).abs() < 0.0009765625f32 {
+      return f32.from(z + f);
+    }
+    f = f - f64.fromBits(0x3CE0CA86C3898D00u64) * e;
+    f = f + z;
+    f = f + (tl0 - f64.fromBits(m32a_logTl[0usize]));
+    let el = e * f64.fromBits(0x3FE62E42FEFA3A00u64);
+    r = el + f;
+    res = f32.from(r);
+    if (r.bits() & 0xFFFFFFFu64) == 0u64 {
+      let dr = (el - r) + f;
+      r = r + dr * 64.0;
+      res = f32.from(r);
+    }
+  }
+  res
+}
+
+pub fn cone_logf(x: f32) f32 { m32a_logf(x) }
