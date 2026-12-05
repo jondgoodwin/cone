@@ -2900,6 +2900,64 @@ static int parseComputeAttr(FnDclNode *fnnode) {
     return 1;
 }
 
+// '@target("sha,sse4.1")' after 'fn': the CPU features the function may use,
+// each one of the known names (targetFeatureKnown). They become LLVM's
+// target-features string, "+sha,+sse4.1", on this function alone. Returns
+// whether the attribute was there; a name refused leaves the function with the
+// names that were known.
+static int parseTargetAttr(FnDclNode *fnnode) {
+    if (!lexIsToken(TargetAttrToken))
+        return 0;
+    lexNextToken();
+    char buf[256];
+    size_t used = 0;
+    buf[0] = '\0';
+    if (!lexIsToken(LParenToken) || (lexNextToken(), !lexIsToken(StringLitToken))) {
+        errorMsgLex(ErrorTargetFeature, "'@target' takes the CPU features the function may use, as text: '@target(\"sha,sse4.1\")'.");
+        fnnode->target = "";
+        while (!lexIsToken(RParenToken) && !lexIsToken(SemiToken) && !lexIsToken(LCurlyToken) && !lexIsToken(EofToken))
+            lexNextToken();
+        if (lexIsToken(RParenToken))
+            lexNextToken();
+        return 1;
+    }
+    char *text = lex->val.strlit;
+    uint32_t len = lex->strlen;
+    uint32_t pos = 0;
+    int bad = 0;
+    while (1) {
+        while (pos < len && text[pos] == ' ')
+            ++pos;
+        uint32_t start = pos;
+        while (pos < len && text[pos] != ',')
+            ++pos;
+        uint32_t end = pos;
+        while (end > start && text[end - 1] == ' ')
+            --end;
+        if (!targetFeatureKnown(text + start, end - start)) {
+            errorMsgLex(ErrorTargetFeature, "'%.*s' is not a CPU feature '@target' knows; they are %s.",
+                (int)(end - start), text + start, TargetFeatureWords);
+            bad = 1;
+        }
+        else if (used + (end - start) + 2 < sizeof(buf)) {
+            if (used)
+                buf[used++] = ',';
+            buf[used++] = '+';
+            memcpy(buf + used, text + start, end - start);
+            used += end - start;
+            buf[used] = '\0';
+        }
+        if (pos >= len)
+            break;
+        ++pos;
+    }
+    lexNextToken();
+    parseCloseTok(RParenToken);
+    (void)bad;
+    fnnode->target = memAllocStr(buf, used);
+    return 1;
+}
+
 // Parse a function block
 INode *parseFn(ParseState *parse, uint16_t mayflags) {
     FnDclNode *fnnode = newFnDclNode(NULL, 0, NULL, NULL);
@@ -2963,6 +3021,9 @@ INode *parseFn(ParseState *parse, uint16_t mayflags) {
             errorMsgLex(ErrorHeldRecord, "'@heldwrites' is followed by the number the generator records.");
     }
     int compute = parseComputeAttr(fnnode);
+    int target = parseTargetAttr(fnnode);
+    if (!compute)
+        compute = parseComputeAttr(fnnode);
     int intrinsic = 0;
     if (lexIsToken(IntrinsicAttrToken)) {
         intrinsic = 1;
@@ -3017,6 +3078,8 @@ INode *parseFn(ParseState *parse, uint16_t mayflags) {
     parseStorageAttr(0);
     if (!compute)
         compute = parseComputeAttr(fnnode);
+    if (!target)
+        target = parseTargetAttr(fnnode);
     if (initpure)
         fnnode->dclinfo.facts |= DclInitPure;
     // An intrinsic's meaning is the compiler's, so its body is optional: the
@@ -3255,6 +3318,25 @@ INode *parseFn(ParseState *parse, uint16_t mayflags) {
             parseEndOfMember();
         else if (!(mayflags&ParseEmbedded))
             parseEndOfStatement();
+    }
+
+    // '@target' makes one function's machine code: a generic is no one function until
+    // instanced, an inline one is expanded into its callers, which may lack the
+    // features, and an anonymous one is a closure, with no function of its own to name
+    if (target) {
+        const char *why = NULL;
+        if (fnnode->namesym == NULL)
+            why = "An anonymous function is a closure made where it is written, so it cannot be '@target'.";
+        else if (intrinsic)
+            why = "An intrinsic's meaning is the compiler's, so it cannot be '@target'.";
+        else if (fnnode->genericinfo)
+            why = "A generic function is no one function until instanced, so it cannot be '@target'.";
+        else if (fnnode->flags & FlagInline)
+            why = "An inline function is expanded into its callers, which may lack the CPU features, so it cannot be '@target'.";
+        if (why) {
+            errorMsgNode((INode*)fnnode, ErrorTargetAttr, "%s", why);
+            fnnode->target = NULL;
+        }
     }
 
     // An entry point is a function of a module's own, called by nothing but a
