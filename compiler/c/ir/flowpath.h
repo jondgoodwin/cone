@@ -178,6 +178,9 @@ void *pathGrow(void *buf, uint32_t *cap, size_t size);
 // (awaitOrder)
 void flowPathWalk(FnDclNode *fndcl, int loans, int drops, int seams);
 
+// The loan walk made as a trial, for whether it is refused (flowpath.c, flowPathProbe)
+int flowPathProbe(FnDclNode *fndcl);
+
 // May 'call', of signature 'sig' (NULL for a function value's), store through
 // another of its arguments what the argument at 'i' reaches: is another one a
 // writable way to something that can hold a borrow? Asked by the types

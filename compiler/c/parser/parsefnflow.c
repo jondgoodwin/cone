@@ -2982,7 +2982,22 @@ INode *parseFn(ParseState *parse, uint16_t mayflags) {
     // leaves out (shapeHeldRecord). The compiler's own record, so only a generated include file
     // may carry it, as only one may carry a module block (parse->generated)
     // '@reshapes "T" "U"' beside it: the types it reshapes through a global (shapeReshapeRecord), the same
-    while (lexIsToken(HeldWritesToken) || lexIsToken(ReshapesToken)) {
+    // '@holds N' beside them: the parameters it holds a view of across code it cannot see (shapeHoldRecord)
+    while (lexIsToken(HeldWritesToken) || lexIsToken(ReshapesToken) || lexIsToken(HoldsToken)) {
+        if (lexIsToken(HoldsToken)) {
+            if (!parse->generated)
+                errorMsgLex(ErrorHeldRecord,
+                    "'@holds' is what a generated include file records of a function body it leaves out. It is not written in source: the compiler writes it, and reads it only in a generated include file.");
+            lexNextToken();
+            if (lexIsToken(IntLitToken)) {
+                if (parse->generated)
+                    fnnode->holds = (uint32_t)lex->val.uintlit;
+                lexNextToken();
+            }
+            else if (parse->generated)
+                errorMsgLex(ErrorHeldRecord, "'@holds' is followed by the number the generator records.");
+            continue;
+        }
         if (lexIsToken(ReshapesToken)) {
             if (!parse->generated)
                 errorMsgLex(ErrorHeldRecord,

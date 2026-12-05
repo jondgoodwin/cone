@@ -1,0 +1,60 @@
+// Package q, compiled on its own: what an include file records ('@holds N') of each function that holds a
+// view derived from a reference parameter across code it cannot see (row 1160, part 1). Bit k is set when
+// parameter k is the one held. The program imports q through its include file, which has no bodies, so the
+// record is what a later compile could use to refuse a call whose argument is borrowed from a collection the
+// unseen code could reshape. Nothing reads the record yet: the program calls only the functions that hold
+// nothing.
+//
+// 'caller', 'callerCb' and 'callerHook' hold nameOf(s) across a callable handed beside, one inside a struct
+// handed beside, and the library's own hook; 'viaCaller' only hands its parameters to 'caller' (the record
+// is followed through the call); 'viaLoop' and 'viaLoop2' are a cycle; 'viaFnValue' hands its parameter to a
+// function value. 'control' takes the length first and calls the hook after, holding nothing; 'pushLike'
+// reshapes a list through its own parameter, as List.push does, and holds nothing across unseen code.
+
+mod q;
+
+import collections use *;
+import stdio use *;
+
+pub fn mkS(s: &str) String { var x = String.from(s); x.append(s); x.append(s); x.append(s); x }
+
+pub fn nameOf(s: &Option[String]) &str {
+  match s {
+    case let &Some(n) { return n.view(); }
+    else { return ""; }
+  }
+}
+
+fn use2(r: &str, f: &fn()) { f(); printStr(r); printStr("; "); }
+
+pub fn caller(s: &Option[String], f: &fn()) { use2(nameOf(s), f); }
+
+pub struct Cb { pub f: &fn(); }
+pub fn callerCb(s: &Option[String], cb: &Cb) { use2Cb(nameOf(s), cb); }
+fn use2Cb(r: &str, cb: &Cb) { cb.f(); printStr(r); printStr("; "); }
+
+var @threadlocal hook: Option[&fn()] = None;
+fn callHook() { match hook { case let Some(h) { h(); } else { } } }
+pub fn setHook(f: &fn()) { hook = Some(f); }
+pub fn callerHook(s: &Option[String]) { use2H(nameOf(s)); }
+fn use2H(r: &str) { callHook(); printStr(r); printStr("; "); }
+
+// Hands its parameters to a function that holds the first across unseen code
+pub fn viaCaller(s: &Option[String], f: &fn()) { caller(s, f); }
+
+// A cycle between two functions, with the hold in one
+pub fn viaLoop(s: &Option[String], f: &fn(), n: i64) { if n > 0 { viaLoop2(s, f, n - 1); } else { caller(s, f); } }
+pub fn viaLoop2(s: &Option[String], f: &fn(), n: i64) { viaLoop(s, f, n); }
+
+// Hands a view of its parameter to a function value
+pub fn viaFnValue(s: &Option[String], g: &fn(&str)) { g(nameOf(s)); }
+
+// Holds nothing across the unseen call: the length is taken first
+pub fn control(s: &Option[String]) i64 {
+  let n = u64.from(nameOf(s).len()) as i64;
+  callHook();
+  n
+}
+
+// Reshapes the list handed in, as List.push does
+pub fn pushLike(l: &mut List[i64], x: i64) { l.push(x); callHook(); }

@@ -25,10 +25,11 @@
 // The banner's last line: the version of what the file records of the function bodies it leaves
 // out ('@heldwrites', shapeHeldRecord), of the types its package allocates into an arena
 // ('@arenaheld', incSeedArena) and of the types its bodies reshape through its globals
-// ('@reshapes', shapeReshapeRecord). A generated file without the current stamp was written before
+// ('@reshapes', shapeReshapeRecord) and of the reference parameters a body holds a view of across code
+// it cannot see ('@holds', shapeHoldRecord). A generated file without the current stamp was written before
 // that record, and an importer refuses it (ErrorIncStale). Change the version with the record's
-// meaning (version 2: '@arenaheld', row 1166; version 3: '@reshapes', row 1196)
-#define IncFileRecordStamp "// Held-write records: version 3."
+// meaning (version 2: '@arenaheld', row 1166; version 3: '@reshapes', row 1196; version 4: '@holds', row 1160)
+#define IncFileRecordStamp "// Held-write records: version 4."
 
 // Generate the include file of the program's root module, after type check.
 // Returns its text, NUL-terminated, with its length in '*lenp'; or NULL where

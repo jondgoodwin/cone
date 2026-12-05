@@ -3407,6 +3407,304 @@ uint32_t shapeHeldRecord(FnDclNode *fn) {
     return record;
 }
 
+// What an include file records of 'fn' about the views it holds (incfile.c, '@holds'): the loan walk
+// of its body made once for each reference parameter, as if a 'var' global of the type that parameter
+// points at were in the program and nothing else were (reshapeHypoGlobal), as a trial. It is refused
+// where a view of that type, reached through a reference the caller lent, is held across a call that
+// runs code the body cannot see, which the global could be reached from by name. The body was
+// checked without the importer's globals, so this is the only time the question is asked of it.
+// Two parameters of one type are not told apart (a view held of one marks both)
+//
+// The record may over-record, never under-record: a caller trusts a function without a bit to hold
+// nothing across code it cannot see. So the record is three things or'd: the walk's bits above; the
+// transitive bits (a parameter, or a view derived from it, handed to a callee whose record has that
+// argument's bit; a callee with no record is all-set); and the unseen bits (a parameter whose
+// pointee is no struct or enum container, so no loan of it is walked, when the body runs code it
+// cannot see at all)
+typedef struct {
+    FnDclNode *fn;
+    uint8_t state;      // 0 free, 1 busy, 2 done
+    uint32_t record;
+} ShHoldMemo;
+static ShHoldMemo *shHoldMemo = NULL;
+static uint32_t shHoldUsed = 0;
+static uint32_t shHoldCap = 0;
+
+// Flow-insensitive taint of a body: which parameters each local derives from
+typedef struct {
+    VarDclNode **vars;
+    uint32_t *masks;
+    uint32_t n, cap;
+    int changed;
+    uint32_t result;
+    int unseen;         // a bodiless callee carrying a record of its own
+} ShTaint;
+
+static int shTaintFind(ShTaint *t, VarDclNode *v) {
+    for (uint32_t i = 0; i < t->n; ++i) {
+        if (t->vars[i] == v)
+            return (int)i;
+    }
+    return -1;
+}
+
+static void shTaintAdd(ShTaint *t, VarDclNode *v, uint32_t mask) {
+    int at = shTaintFind(t, v);
+    if (at < 0) {
+        if (t->n == t->cap) {
+            t->cap = t->cap ? t->cap * 2 : 32;
+            t->vars = (VarDclNode **)realloc((void *)t->vars, t->cap * sizeof(VarDclNode *));
+            t->masks = (uint32_t *)realloc((void *)t->masks, t->cap * sizeof(uint32_t));
+        }
+        t->vars[t->n] = v;
+        t->masks[t->n] = mask;
+        ++t->n;
+        t->changed = 1;
+        return;
+    }
+    if ((t->masks[at] | mask) != t->masks[at]) {
+        t->masks[at] |= mask;
+        t->changed = 1;
+    }
+}
+
+typedef struct {
+    ShTaint *t;
+    uint32_t mask;
+} ShMaskCtx;
+
+static int shMaskNode(INode *node, void *vc) {
+    ShMaskCtx *mc = (ShMaskCtx *)vc;
+    VarDclNode *v = siNamedVar(node);
+    if (v == NULL)
+        return 0;
+    int at = shTaintFind(mc->t, v);
+    if (at >= 0)
+        mc->mask |= mc->t->masks[at];
+    else if (!(v->scope == 0 || (v->flags & FlagStatic)))
+        mc->mask = 0xffffffffu;     // a local not seen made (a pattern's binding): from anywhere
+    return 0;
+}
+
+static uint32_t shExprMask(ShTaint *t, INode *e) {
+    ShMaskCtx mc = {t, 0};
+    siVisit(e, shMaskNode, &mc);
+    return mc.mask;
+}
+
+static VarDclNode *shRootVar(INode *e) {
+    for (;;) {
+        switch (e->tag) {
+        case FldAccessTag:
+        case ArrIndexTag:
+            e = ((FnCallNode *)e)->objfn;
+            continue;
+        case DerefTag:
+            e = ((StarNode *)e)->vtexp;
+            continue;
+        case CastTag:
+            e = ((CastNode *)e)->exp;
+            continue;
+        case BorrowTag:
+            e = ((RefNode *)e)->vtexp;
+            continue;
+        default:
+            return siNamedVar(e);
+        }
+    }
+}
+
+static void shTaintStore(ShTaint *t, INode *lval, INode *rval) {
+    VarDclNode *v = shRootVar(lval);
+    if (v != NULL && !(v->scope == 0 || (v->flags & FlagStatic)))
+        shTaintAdd(t, v, shExprMask(t, rval));
+}
+
+// What the callee's record says of its arguments, or all-set when nothing is known of it
+static uint32_t shCalleeRecord(FnCallNode *call, FnDclNode *callee, ShTaint *t) {
+    if (callee == NULL || (call->flags & FlagVDisp))
+        return 0xffffffffu;
+    if ((callee->dclinfo.facts & DclIntrinsic) || (callee->value && callee->value->tag == IntrinsicTag))
+        return 0;
+    if (siBodiless(callee)) {
+        if (callee->nreshapekeys || callee->heldwrites || callee->holds)
+            t->unseen = 1;
+        return callee->holds;
+    }
+    // A hand-written 'extern' is C: it runs code the body cannot see only if it is handed something
+    // callable (a '&fn', a virtual reference) that it may call back
+    if (callee->flags & FlagExtern)
+        return shapeExternHandsCallable(call, callee) ? 0xffffffffu : 0;
+    if (!siVisible(callee))
+        return 0xffffffffu;
+    fnBodyDemandReach(callee);
+    if (!siBodyReady(callee))
+        return 0xffffffffu;
+    return shapeHoldRecord(callee);
+}
+
+static int shTaintNode(INode *node, void *vc) {
+    ShTaint *t = (ShTaint *)vc;
+    switch (node->tag) {
+    case VarDclTag:
+    {
+        VarDclNode *v = (VarDclNode *)node;
+        shTaintAdd(t, v, v->value ? shExprMask(t, v->value) : 0xffffffffu);
+        break;
+    }
+    case AssignTag:
+        shTaintStore(t, ((AssignNode *)node)->lval, ((AssignNode *)node)->rval);
+        break;
+    case SwapTag:
+        shTaintStore(t, ((SwapNode *)node)->lval, ((SwapNode *)node)->rval);
+        shTaintStore(t, ((SwapNode *)node)->rval, ((SwapNode *)node)->lval);
+        break;
+    case FnCallTag:
+    {
+        FnCallNode *call = (FnCallNode *)node;
+        FnDclNode *callee = siCalleeOf(call);
+        uint32_t rec = shCalleeRecord(call, callee, t);
+        if (rec == 0)
+            break;
+        int init = callee && fnDclIsInit(callee);
+        uint32_t k = 0;
+        INode **argp;
+        uint32_t cnt;
+        for (nodesFor(call->args, cnt, argp)) {
+            uint32_t bit = k + (init ? 1 : 0);
+            // A number, or a raw pointer (the region a collection hands its allocator hook), is no
+            // view of what the reference parameter lent: the check does not follow it, nor does the walk
+            INode *at = iexpGetTypeDcl(*argp);
+            int plain = at && (at->tag == PtrTag || at->tag == IntNbrTag || at->tag == UintNbrTag
+                || at->tag == FloatNbrTag || at->tag == EnumTag);
+            if (((rec >> (bit < 31 ? bit : 31)) & 1) && !plain)
+                t->result |= shExprMask(t, *argp);
+            ++k;
+        }
+        break;
+    }
+    default:
+        break;
+    }
+    return 0;
+}
+
+// A stack of the memo tables set aside by shapeHypoBegin, so a probe under a hypothetical global
+// neither reads what was worked out of the real ones nor leaves its answers for a later asker
+typedef struct {
+    SiMemo *memo;
+    uint32_t cap, used;
+} SiMemoStash;
+static SiMemoStash siStash[4];
+static uint32_t siStashUsed = 0;
+
+void shapeHypoBegin(void) {
+    SiMemoStash *s = &siStash[siStashUsed < 4 ? siStashUsed : 3];
+    ++siStashUsed;
+    s->memo = siMemo;
+    s->cap = siMemoCap;
+    s->used = siMemoUsed;
+    siMemo = NULL;
+    siMemoCap = 0;
+    siMemoUsed = 0;
+}
+
+void shapeHypoEnd(void) {
+    --siStashUsed;
+    SiMemoStash *s = &siStash[siStashUsed < 4 ? siStashUsed : 3];
+    siMemo = s->memo;
+    siMemoCap = s->cap;
+    siMemoUsed = s->used;
+}
+
+static int shModelled(INode *pointee) {
+    return pointee != NULL && pointee->tag == StructTag
+        && !((pointee->flags & TraitType) && !(pointee->flags & EnumType));
+}
+
+static uint32_t shapeHoldRecordMake(FnDclNode *fn) {
+    FnSigNode *sig = (FnSigNode *)fn->vtype;
+    uint32_t record = 0;
+    // The transitive bits first: they ask about other functions' records, outside any trial
+    ShTaint t;
+    memset(&t, 0, sizeof(t));
+    for (uint32_t k = 0; k < sig->parms->used; ++k)
+        shTaintAdd(&t, (VarDclNode *)nodesGet(sig->parms, k), 1u << (k < 31 ? k : 31));
+    uint32_t rounds = 0;
+    do {
+        t.changed = 0;
+        siVisit(fn->value, shTaintNode, &t);
+    } while (t.changed && ++rounds < 16);
+    record |= t.changed ? 0xffffffffu : t.result;
+    free((void *)t.vars);
+    free((void *)t.masks);
+    // The walk's bits: a view held across code the body cannot see, one parameter's type at a time
+    uint32_t svglobals = reshapeGlobalLimit(0);
+    shapeHypoBegin();
+    for (uint32_t k = 0; k < sig->parms->used; ++k) {
+        INode *type = iexpGetTypeDcl(nodesGet(sig->parms, k));
+        if (type->tag != RefTag && type->tag != ArrayRefTag)
+            continue;
+        INode *pointee = itypeGetTypeDcl(((RefNode *)type)->vtexp);
+        INode *svhypo = reshapeHypoGlobal(pointee);
+        int refused = flowPathProbe(fn);
+        reshapeHypoGlobal(svhypo);
+        if (refused)
+            record |= 1u << (k < 31 ? k : 31);
+    }
+    // The unseen bits: a parameter whose pointee is no container the loan walk models
+    int svany = reshapeHypoAny(1);
+    for (uint32_t k = 0; k < sig->parms->used; ++k) {
+        INode *type = iexpGetTypeDcl(nodesGet(sig->parms, k));
+        if (type->tag != RefTag && type->tag != ArrayRefTag)
+            continue;
+        INode *pointee = itypeGetTypeDcl(((RefNode *)type)->vtexp);
+        if (shModelled(pointee))
+            continue;
+        int unseen = t.unseen || siAsk(fn, 0, SiModeOutN, pointee) != SiNo;
+        if (!unseen) {
+            SiHeldWalk w;
+            siHeldWalkWith(fn, 0, &w, 1);
+            unseen = w.nkeys > 0;
+            free((void *)w.keys);
+        }
+        if (unseen)
+            record |= 1u << (k < 31 ? k : 31);
+    }
+    reshapeHypoAny(svany);
+    shapeHypoEnd();
+    reshapeGlobalLimit(svglobals);
+    return record;
+}
+
+uint32_t shapeHoldRecord(FnDclNode *fn) {
+    fnSigDemand(fn);
+    if (!siVisible(fn) || fn->vtype == NULL || fn->vtype->tag != FnSigTag || !siBodyReady(fn))
+        return 0;
+    ShHoldMemo *m = NULL;
+    for (uint32_t i = 0; i < shHoldUsed; ++i) {
+        if (shHoldMemo[i].fn == fn) {
+            m = &shHoldMemo[i];
+            break;
+        }
+    }
+    if (m != NULL)
+        return m->state == 2 ? m->record : 0xffffffffu;
+    if (shHoldUsed == shHoldCap) {
+        shHoldCap = shHoldCap ? shHoldCap * 2 : 256;
+        shHoldMemo = (ShHoldMemo *)realloc((void *)shHoldMemo, shHoldCap * sizeof(ShHoldMemo));
+    }
+    uint32_t at = shHoldUsed++;
+    shHoldMemo[at].fn = fn;
+    shHoldMemo[at].state = 1;
+    shHoldMemo[at].record = 0;
+    uint32_t record = shapeHoldRecordMake(fn);
+    // (the table may have grown)
+    shHoldMemo[at].state = 2;
+    shHoldMemo[at].record = record;
+    return record;
+}
+
 // Does 'fn' (a method of 'impl', else a plain function), or what it runs, call to write
 // through, or let die, a virtual reference it holds that is not marked '+ ShapeKeeping'?
 static int skHeld(FnDclNode *fn, StructNode *impl, char *why, size_t size, int final) {
