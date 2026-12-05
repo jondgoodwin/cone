@@ -429,6 +429,13 @@ static void insideCollect(InsideSet *set, INode *type) {
     case EnumTag:
         return;
     case VirtRefTag:
+        // A borrowed virtual reference is held as a shared reference is: a borrow of the place
+        // that holds it is no borrow of what it points at (a copy carries the loans it holds).
+        // Any other virtual reference, or a writable one, reaches a type that is not seen
+        if (itypeGetTypeDcl(((RefNode *)type)->region) == borrowRef
+                && (set->owned
+                    || (!(permGetFlags(((RefNode *)type)->perm) & MayWrite) && !permIsLock(((RefNode *)type)->perm))))
+            return;
         set->unseen = 1;
         return;
     case RefTag:
@@ -572,6 +579,19 @@ static int insideHolds(InsideSet *set, INode *type) {
         if (set->whole && itypeGetTypeDcl(((RefNode *)type)->region) == borrowRef) {
             INode *trait = itypeGetTypeDcl(((RefNode *)type)->vtexp);
             return trait == NULL || insideMayView(set->whole, (StructNode *)trait);
+        }
+        // Asked of what is reached, a borrowed one holds a borrow of a part only where some
+        // type reached may be viewed as its trait: a borrow through it is of a type that
+        // implements the trait
+        if (itypeGetTypeDcl(((RefNode *)type)->region) == borrowRef) {
+            INode *trait = itypeGetTypeDcl(((RefNode *)type)->vtexp);
+            if (trait == NULL || trait->tag != StructTag || !(trait->flags & TraitType))
+                return 1;
+            for (int i = 0; i < set->cnt; ++i) {
+                if (insideMayView(set->types[i], (StructNode *)trait))
+                    return 1;
+            }
+            return 0;
         }
         return 1;
     case RefTag:
