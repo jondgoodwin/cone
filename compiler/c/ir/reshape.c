@@ -514,11 +514,8 @@ static int rgReachAmong(INode *cont, int writable, uint32_t count) {
 }
 
 int reshapeGlobalsReach(INode *cont) {
-    // A key an include file records ('@reshapes') is the importer's knowledge of a global it cannot
-    // see, so a type a library reshapes through its globals counts as reached by a global. Asked
-    // before the memo: keys are added as include files parse, and the memo knows only this compile's
-    if (shapeRecordKeyKnown(cont))
-        return 1;
+    // Globals of this compile only. A library's, known by the keys an include file records
+    // ('@reshapes'), count through reshapeGlobalsReachFor, for the callee that may run them
     if (rgSeen() < rgUsed)
         return rgReachAmong(cont, 0, rgSeen());
     RgMemo *m = NULL;
@@ -1059,7 +1056,7 @@ static int reshapeCallBody(FnCallNode *call, FnDclNode *meth, int recvunique, IN
     if (!capable) {
         // Through a global: of the body when visible; of the include file's record ('@reshapes') when
         // it leaves the body out, whose library globals are not visible here
-        if ((visible && reshapeGlobalsReach(cont) && shapeTypeReshapes(callee, cont, 0))
+        if ((visible && reshapeGlobalsReachFor(callee, cont) && shapeTypeReshapes(callee, cont, 0))
                 || shapeRecordReshapes(callee, cont)) {
             verdict->why = ReshapeGlobal;
             return 1;
@@ -1248,7 +1245,7 @@ static int reshapeCallBody(FnCallNode *call, FnDclNode *meth, int recvunique, IN
     }
     // Handed nothing that reaches it: only a callee that does so through a global (its body's, when
     // visible; else its include file's record)
-    if ((visible && reshapeGlobalsReach(cont) && shapeTypeReshapes(callee, cont, 0))
+    if ((visible && reshapeGlobalsReachFor(callee, cont) && shapeTypeReshapes(callee, cont, 0))
             || shapeRecordReshapes(callee, cont)) {
         verdict->why = ReshapeGlobal;
         return 1;
@@ -1286,7 +1283,7 @@ static int reshapeDeathChanges(ShapeDeath *death, ReshapeDying *d) {
         return 0;
     if (reshapeDeathReaches(death->self, d->cont, d->owner, d->local))
         return !siVisible(fn) || rcIsVirtualCont(d->cont) || shapeTypeReshapes(fn, d->cont, 1);
-    return (siVisible(fn) && reshapeGlobalsReach(d->cont) && shapeTypeReshapes(fn, d->cont, 0))
+    return (siVisible(fn) && reshapeGlobalsReachFor(fn, d->cont) && shapeTypeReshapes(fn, d->cont, 0))
         || shapeRecordReshapes(fn, d->cont);
 }
 
