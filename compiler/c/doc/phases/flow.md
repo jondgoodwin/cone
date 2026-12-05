@@ -1071,9 +1071,8 @@ the loan is reached through a shared path from the first reference read (`shared
 hands that out. The part may hold an owner or a collection (`toks.push(word)`, `name =
 Uni[str](..)`): a value that borrows from what it owns itself is the case that would make
 storing over the owner free what the view reads, and `loanSelfLent` (row 1049) refuses to
-lend such a value writably, which is the only way code in a method reaches it. (Moving such
-a value is not refused yet, row 1067: `var t = s; t.m()` hands `m` a `self` that borrows
-itself.) So an access of `*self` whole and one made through another borrow field
+lend such a value writably, and `loanSelfMoved` (row 1067) refuses to move one, so code in a
+method cannot reach it (`var t = s; t.m()` is refused). So an access of `*self` whole and one made through another borrow field
 (`self.buf.push(..)`, far too) still meet it. A part reached from a reference
 that was not itself a variable (`*w.r`, its type not on the place) is not told apart, and
 meets it.

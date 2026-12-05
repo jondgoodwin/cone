@@ -494,8 +494,7 @@ represented; this section is what they must add up to.
   not of `self`: writing a sibling field, or repointing the borrow field, frees
   and moves nothing viewed, whatever the sibling holds (`toks.push(word)`). A
   value that borrows from what it owns itself is the case that would break
-  this, and it cannot be lent writably (below); moving one is not yet refused
-  (row 1067).
+  this, and it can be neither lent writably nor moved (below).
 - **An element reference** (`stack[i]`, `&mut stack[i]`, the list's `[]` and
   `&[]`) points into the list, and, near, that is all the call adds: the borrow
   lends the list's storage, and what the elements hold stays what they hold.

@@ -1272,8 +1272,9 @@ static int loanPlaceBesideRoot(Place *pl) {
 //   self.text', a swap) gives nobody more than reading it does. A 'uni' one is the only way
 //   to what is borrowed, and whoever is handed the field has it
 // The part may hold an owner or a collection, and be released or replaced: a value that
-// borrows from what it owns itself cannot be lent writably (loanSelfLent, row 1049), so
-// what the loan reads is not freed by changing a part of the referent beside the field
+// borrows from what it owns itself can be neither lent writably (loanSelfLent, row 1049)
+// nor moved (loanSelfMoved, row 1067), so what the loan reads is not freed by changing a
+// part of the referent beside the field
 static int loanBesideFar(Loan *loan, Place *pl) {
     return loan->place.far && loan->place.shared && loan->place.sharedlen == 0
         && loanPlaceBesideRoot(pl);
