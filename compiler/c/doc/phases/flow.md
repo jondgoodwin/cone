@@ -2289,7 +2289,11 @@ through visible bodies, an include-file function whose record holds the key of `
 held walk and memoised per function. A call the walk cannot read (a virtual call not dispatched by tag, a
 function value or closure, a function with no body that is not in an include file, a hand-written `extern`
 handed a callable, a virtual death) may run any function, so it counts as possibly running one: the answer is
-yes, as it is for a body not yet read (asked again later, not memoised). A type named as a call runs the
+yes. A body not yet read leaves the question unsettled instead: no, so that no callee is asked on a guess and no
+answer kept (`siGlobalsReach` sets the context's `pending`; `reshapeGlobalsReachFor` counts `shapeUnsettled`, and
+the walk is made again). Guessing yes there made guidebrowser's correct calls refuse, because the callee's own
+answer, taken from what it cannot tell of where its values come from, was kept for good; and a body with an
+error is never typed, so what runs it stays unsettled. A type named as a call runs the
 `init` its construction selects, so each declared `init` is read as a named call; a type with none runs
 nothing. Nothing row 1196 refused is accepted unless the callee's visible bodies end in no recorded function
 and no call that is not read (its 15 probes and p11 stay refused 1339). Tests: `collection_reshape_global_link`,
