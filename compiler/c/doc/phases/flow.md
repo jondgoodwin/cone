@@ -2304,7 +2304,10 @@ a function value). A call through one of core's `MemRegion` hooks (`allocFn`, `r
 query only; user code installs the hooks (arenas, actors, tests), so `shapeHookRecordCheck` refuses
 (`ErrorRegionHook`, 1427) a function that runs an include-file function with a record stored into one, by a
 `MemRegion(...)` literal or an assignment (`collection_reshape_global_hook_reject`); a hook run through code not
-read is not refused, and a hook value that is not a named function is not read.
+read is not refused. A hook installed from a function value (a variable, such as the saved hooks audiomixer's
+`noalloc` test restores, or a closure) is not read either, and is not refused: it is treated like an opaque call
+inside a hook (an allocator ends in extern code, so refusing a variable would buy no soundness and only force
+wrappers). The guarantee stops at function values; row 1125's `&fn` plus ShapeKeeping marker is what would close it.
 
 **An enum** changes shape when one of its variants holds more than the fields the
 variants share (`siSumHasPayload`), whatever its methods say (those declared on it are
