@@ -547,10 +547,10 @@ static void blockTypeCheckIn(TypeCheckState *pstate, BlockNode *blk, INode *expe
         if (match == ConvSubtype || match == CastSubtype) {
             for (nodesFor(blk->breaks, cnt, nodesp)) {
                 INode **breakexp = &((BreakRetNode *)*nodesp)->exp;
-                iexpCoerce(breakexp, inferredType);
+                iexpCoerceToMeet(breakexp, inferredType);
             }
             if (lastexp)
-                iexpCoerce(lastexp, inferredType);
+                iexpCoerceToMeet(lastexp, inferredType);
         }
     }
 
