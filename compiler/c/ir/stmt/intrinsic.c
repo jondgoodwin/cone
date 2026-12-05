@@ -230,6 +230,10 @@ static IntrinsicSpec intrinsicRegistry[] = {
         1, 2, {ShapeT, ShapeT}, ShapeT, 0, 0, PhaseOperation, 1, ClassVecU32x4},
     {"sha256msg2", Sha256Msg2Intrinsic, "sha256msg2[T](a: T, b: T) T",
         1, 2, {ShapeT, ShapeT}, ShapeT, 0, 0, PhaseOperation, 1, ClassVecU32x4},
+    // Whether the processor has a CPU feature, named by a constant string
+    // from '@target''s list; false where the target has none. No fallback body
+    {"cpuHas", CpuHasIntrinsic, "cpuHas(feature: &str) bool",
+        0, 1, {ShapeStr}, ShapeBool, 0, 0, PhaseOperation, 1},
 };
 
 #define IntrinsicCount (sizeof(intrinsicRegistry) / sizeof(IntrinsicSpec))
@@ -916,6 +920,16 @@ void intrinsicCallCheck(FnCallNode *call, FnDclNode *fndcl) {
     if (spec == NULL || call->args == NULL || call->args->used != spec->nparms)
         return;
     char *name = &fndcl->namesym->namestr;
+    // The feature is read where the call is written: a string literal naming one
+    if (spec->intrinsicFn == CpuHasIntrinsic) {
+        INode *arg = nodesGet(call->args, 0);
+        while (arg->tag == CastTag && !(arg->flags & FlagConvert))
+            arg = ((CastNode *)arg)->exp;
+        if (arg->tag != StringLitTag || !targetFeatureKnown(((SLitNode *)arg)->strlit, ((SLitNode *)arg)->strlen))
+            errorMsgNode(nodesGet(call->args, 0), ErrorTargetFeature,
+                "mem.cpuHas takes a string literal naming a CPU feature, one of %s.", TargetFeatureWords);
+        return;
+    }
     MemOrderKind orders[2];
     int norders = 0;
     for (uint32_t i = 0; i < spec->nparms; ++i) {
