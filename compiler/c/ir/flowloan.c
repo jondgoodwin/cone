@@ -1066,20 +1066,29 @@ uint32_t loanStoredApart(FnSigNode *sig, PathSet *stored, PathSet *refholds, int
     return 0;
 }
 
+// A caller loan for a part holding only ''static' borrows (lifeHeldStatic): the
+// borrows it stands for are global, so it is no caller's borrow to escape or
+// to keep out of a ''static' place. It exists only so a call handed two ways
+// through it sees the sharing.
+static int loanStaticOnly(uint32_t id) {
+    return loans[id].kind == LoanCaller && loans[id].part != LifePartOwn
+        && lifeHeld(loanParm(id)->vtype) == NULL;
+}
+
 uint32_t loanNotGlobalIn(PathSet *set) {
     if (set == NULL)
         return 0;
     uint32_t n = set->cnt;
     for (uint32_t i = 0; i < n; ++i) {
         uint32_t id = loanOf(set->ids[i]);
-        if (loans[id].kind == LoanCaller || loanIsLocal(id))
+        if ((loans[id].kind == LoanCaller && !loanStaticOnly(id)) || loanIsLocal(id))
             return id;
     }
     return 0;
 }
 
 int loanIsGlobal(uint32_t id) {
-    return loans[id].kind != LoanCaller && !loanIsLocal(id);
+    return (loans[id].kind != LoanCaller || loanStaticOnly(id)) && !loanIsLocal(id);
 }
 
 uint32_t loanNotBoundIn(FnSigNode *sig, PathSet *set, Name *bound) {
@@ -1091,7 +1100,8 @@ uint32_t loanNotBoundIn(FnSigNode *sig, PathSet *set, Name *bound) {
         uint32_t id = loanOf(set->ids[i]);
         if (loanIsLocal(id))
             return id;
-        if (loans[id].kind == LoanCaller && !lifePartOutlives(sig, loanParm(id)->vtype, loans[id].part, bound))
+        if (loans[id].kind == LoanCaller && !loanStaticOnly(id)
+            && !lifePartOutlives(sig, loanParm(id)->vtype, loans[id].part, bound))
             return id;
     }
     return 0;
@@ -1105,7 +1115,7 @@ uint32_t loanNotStaticIn(FnSigNode *sig, PathSet *set) {
         uint32_t id = loanOf(set->ids[i]);
         if (loanIsLocal(id))
             return id;
-        if (loans[id].kind == LoanCaller
+        if (loans[id].kind == LoanCaller && !loanStaticOnly(id)
             && !lifePartOutlives(sig, loanParm(id)->vtype, loans[id].part, staticLifeName))
             return id;
     }
@@ -1119,7 +1129,7 @@ uint32_t loanNotGlobalInAs(PathSet *set, int near, int far) {
         if ((set->ids[i] & LoanFar) ? !far : !near)
             continue;
         uint32_t id = loanOf(set->ids[i]);
-        if (loans[id].kind == LoanCaller || loanIsLocal(id))
+        if ((loans[id].kind == LoanCaller && !loanStaticOnly(id)) || loanIsLocal(id))
             return id;
     }
     return 0;
