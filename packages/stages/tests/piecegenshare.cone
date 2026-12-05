@@ -1,0 +1,161 @@
+// A pool handed in is a share of the default pool (chunkpool.cone, ChunkPool.make), under iobuf's own bound on bytes
+// (64 MiB, never raised here). Each chain is a source of 20 pieces of 64 KiB, deflated and then hashed (SHA-256), the
+// source and each of the two other links 8 ahead, with a walker that takes its time over each piece.
+//
+//   A. 100 chains, each with a pool of 2 MiB (the batch's own-pool row at n = 8, which with 100 independent pools of
+//      2 MiB beside each other panicked the program): every chain ends whole (a stream at the default's cap slows
+//      and finishes), the default pool never lends past its cap and a piece for each of the 300 links, so that the
+//      pools together stay inside the process; each pool stays inside its own cap and its three links' floors; the
+//      default's cap was met (a stream slowed, none failed); and all of it is given back
+//
+// Mutants, run as 'congo test piecegenshare --no-cache -D NAME':
+//   MUT_NO_SHARE_UP   a share counts only against its own cap: A lends past the default's cap by far more than
+//                     the floors
+
+mod piecegenshare;
+
+import testing use *;
+import stdio use *;
+import collections use *;
+import iobuf use IoBuf;
+import sync use Arc;
+import time use Duration;
+import actors;
+import aio;
+import deflate;
+import cryptohash;
+import stages use *;
+
+const pieces = 20u64;
+
+// 'count' pieces of pseudo-random bytes, which deflate cannot shrink
+async fn noise(seed: u64, count: u64) yields fn(back: Option[IoBuf]) PieceItem {
+  var pattern = List[u8].withCapacity(linkBytes);
+  var s = seed;
+  while pattern.len() < linkBytes {
+    s = s * 6364136223846793005u64 + 1442695040888963407u64;
+    pattern.push(u8.from((s >> 33u64) & 255u64));
+  }
+  var i = 0u64;
+  while i < count {
+    var b = IoBuf();
+    var given = None[IoBuf];
+    given <-> back;
+    match given {
+      case var Some(x) { x.clear(); b = x; }
+      case is None {}
+    }
+    if b.capacity() < linkBytes { b = IoBuf(linkBytes); }
+    _ = b.append(pattern.view());
+    yield Ok[IoBuf, AnyError](b);
+    i = i + 1u64;
+  }
+}
+
+// What every walker adds to
+struct Tally is Sendable {
+  pub done: Atomic[u64];        // chains that ended whole
+  pub bytes: Atomic[u64];
+  pub peak: Atomic[usize];      // the most bytes of buffers lent at once, as the walkers saw it
+}
+
+actor Walker {
+  pub async fn walk(self, var body: PieceGen, tally: Arc[imm, Tally], over: Arc[imm, Atomic[u64]]) {
+    var back = None[IoBuf];
+    var ok = true;
+    var more = true;
+    var n = 0u64;
+    while more {
+      var give = None[IoBuf];
+      give <-> back;
+      let step = await body.next(give);
+      match step {
+        case var Some(item) {
+          match item {
+            case var Ok(piece) {
+              n = n + u64.from(piece.len());
+              tally.peak.max(iobuf.stats().lentBytes);
+              _ = await aio.sleep(Duration.fromMillis(10i64));
+              back = Some[IoBuf](piece);
+            }
+            case let Err(e) {
+              var text = String();
+              {
+                var w = text.textOut();
+                e.report(&uni w);
+              }
+              print <- "chain failed after ", n, " bytes: ", text.view(), "\n";
+              ok = false;
+              more = false;
+            }
+          }
+        }
+        case is None { more = false; }
+      }
+    }
+    if ok {
+      tally.done.add(1u64);
+      tally.bytes.add(n);
+    }
+    over.add(1u64);
+  }
+}
+
+fn tallied() Arc[imm, Tally] {
+  Arc[imm, Tally](Tally(done: Atomic[u64].of(0u64), bytes: Atomic[u64].of(0u64), peak: Atomic[usize].of(0usize)))
+}
+
+// 'chains' chains, a pool each (ChunkPool.make(shareCap): a share of the default pool) and three links, a source, a
+// deflate and a hash, n ahead each. Every pool made is kept in 'made' to be asked afterwards
+fn run(chains: usize, n: usize, shareCap: usize, made: &mut List[ChunkPool], tally: &Arc[imm, Tally]) {
+  let over = Arc[imm, Atomic[u64]](Atomic[u64].of(0u64));
+  var i = 0usize;
+  while i < chains {
+    let mine = ChunkPool.make(shareCap);
+    made.push(mine.clone());
+    var source: PieceGen = ahead(Uni(noise(u64.from(i) + 1u64, pieces)), n, Some[ChunkPool](mine.clone()));
+    var deflated = transformed(source, deflate.Deflater.make(deflate.Format.Gzip, 1i32), n, Some[ChunkPool](mine.clone()));
+    var body, digest = digested(deflated, cryptohash.Sha256.make(), n, Some[ChunkPool](mine.clone()));
+    let w = Walker();
+    w.walk(body, *tally, over);
+    i = i + 1usize;
+  }
+  expect(actors.waitUntilIdleFor(Duration.fromMillis(180000i64)), "every chain came to rest");
+  expectUInt(over.load(), u64.from(chains), "every walker finished");
+}
+
+fn main() i32 {
+  initAll();
+
+  // A. the own-pool row at n = 8, as shares of the default pool
+  {
+    let chains = 100usize;
+    let floors = 3usize * chains * linkBytes;     // a piece a link
+    let beside = 3usize * chains * linkBytes;     // a buffer handed back and the one being filled, a link
+    let tally = tallied();
+    let parent = defaultPool();
+    var made = List[ChunkPool]();
+    let shareCap = 2097152usize;
+    run(chains, 8usize, shareCap, &mut made, &tally);
+    expectUInt(tally.done.load(), u64.from(chains), "A: every chain ended whole");
+    expect(tally.bytes.load() > u64.from(chains) * pieces * 60000u64, "A: with its bytes");
+    expect(parent.peak() <= parent.cap() + floors, "A: the default pool lent no more than its cap and a piece a link");
+    expect(tally.peak.load() <= parent.cap() + floors + beside, "A: nor were more buffers lent at once");
+    expect(parent.refused() > 0u64, "A: the default pool's cap was met");
+    expectUInt(u64.from(parent.lent()), 0u64, "A: and all of it given back");
+    var worst = 0usize;
+    var left = 0usize;
+    var k = 0usize;
+    while k < made.len() {
+      if made[k].peak() > worst { worst = made[k].peak(); }
+      left = left + made[k].lent();
+      k = k + 1usize;
+    }
+    expect(worst <= shareCap + 3usize * linkBytes, "A: no share lent past its cap and its three links' floors");
+    expectUInt(u64.from(left), 0u64, "A: every share gave it back");
+  }
+
+  finalAll();
+  expectUInt(iobuf.stats().lent, 0u64, "every buffer is back in its pool");
+  done()
+}
