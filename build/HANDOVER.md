@@ -1,24 +1,30 @@
-# Lane 1641 / row 1176 HANDOVER (worktree C:\src\cone-wt-1641, branch lane-1641-row1176, base 86b41774d)
-Nothing built or tested yet. Compiler/conestd untouched, so (if C:\src\cone HEAD == 86b41774d) copy conec/conestd/conestd-cone per protocol Setup 3, no build.
+# Lane 3006/3007 handover (row 1008 PR 2). Written by lane 3007 at ~122k context.
 
-## Done (committed, unbuilt)
-- packages/aio/src/aio.cone: deleted trait Hosted, HostJob, HostReplyJob, HostHead/HostBlock, Host[S], host[S], newHostBlock/hostMake/Turn/Complete/WakeAt/End, attachHost, takeFresh, takeHostJobs, offerAll, serveHosts, turnHosts, endAllHosts, endHost, removeHost, newHostJob, AwaitJob + newHostAwaitJob/startHostJob/runHostAwaitJob/dropAwaitJob/dropStartedAwaitJob, runHostJob, jobBlock (folded into newJob), nullHost, JobHead.host, run's `at` param (now run(job, lp)), IoThread fields fhead/ftail/hosts/until, ioMain's offerAll/takeFresh/takeHostJobs/endAllHosts/serveHosts/turnHosts and the "no stand-aside with hosts" test; enqueue's host branch; quickPass's fhead test. waitTo is now forever(). dropJobAt kept (aio's own use it). Header comments rewritten (HOSTED SERVICES paragraph replaced by a short NO HOSTED SERVICES note).
-- git rm: aio tests bug69mixedlater, hosted, hostending, hostshareable, seamdrop, seamhollow, seamlater (the seven); and suite cases test/cases/concurrency/concurrency_aio_host_reply_refused.cone and _wrong_service.cone with their cases.toml entries (they used aio.host; not named in the brief, forced by the deletion).
-- h3driver src comments (h3driver.cone, driver.cone) no longer say hosted/aio.Hosted.
+Worktree C:/src/cone-wt-3006, branch lane3006-math2, base 131e03ad1. Work is committed (two "wip:" commits). Baseline compiler build in
+build/x64-release (base, from before my changes; the compiler source has changed since: rebuild needed). Baseline suite NOT yet run.
+Checkpoint: C:/src/zz-lane-checkpoints/lane-3007.md. Result: C:/src/zz-lanes/3007/result.json (outcome checkpoint).
 
-## Users found by grep (Host[/host[/jobs/ioMain host turns)
-- aio tests (7 above) -> deleted. 2 suite cases -> deleted.
-- h3driver/tests/hosted.cone (line ~554 `host: Host[Svc]`, `aio.host[Svc](&makeSvc)`) -> TO DO: rewrite (see below).
-- No other package uses Host/host (actorhttp, httpconn, httpclient: none; only comments).
-- Generic compiler tests (test/cases/generic/*, meta_layout_reject_chain) declare their OWN Host/Hosted: not aio's, leave.
-- Docs mentioning it: compiler/c/doc/nodes/generic.md:1132, compiler/c/doc/phases/type-check.md:972 (use `Host[Svc]`/Hosted as example names: check whether they cite aio; reword to say a user-declared generic), packages/actors/src/actors.cone:4420 (comment "aio package makes the envelope of a hosted job's reply"), kinds.toml 33 "HostJob" label comment in aio.cone ~line 771 (MEMSTATS kind 33 now = aio's jobs; left). Still to grep: doc/design/*.md and packages/aio/README or doc for "hosted"/"Host".
+## Done
+- f32 ports (CORE-MATH, written but NOT yet tested for values; they all COMPILE under `build/x64-release/conec.exe --output=build/probe packages/conestd/conestd.cone`, 1 s):
+  - packages/conestd/math32inv.cone: cone_asinf, cone_acosf, cone_atanf
+  - math32exp.cone: cone_exp2f, cone_log2f, cone_log10f
+  - math32hyp.cone: cone_sinhf, cone_coshf, cone_tanhf, cone_hypotf, cone_cbrtf
+  These .cone files are GENERATED from C:/src/zz-lane3006-src/in/*.in by `python tools/hexconv.py in/X.in OUT.cone` (run in C:/src/zz-lane3006-src; H(..)/F(..) hexfloat literals and `@table` lines read the C arrays from core-math/src/binary32). Edit the .in and regenerate (the committed .cone is the generated output). Python scripts must be written with the Write tool then run (bash hook blocks inline open(...,'w') and sed -i); CRLF repo files: use Edit tool, not PowerShell Replace.
+- Compiler (compiler/c/genllvm/genlexpr.c): genlConeMathName now maps Asin Acos Atan Exp2 Log2 Log10 Sinh Cosh Tanh Hypot Cbrt Powi; nargs=2 for Hypot, Powi; genlCallConeMath's powi has an i32 second parameter (not extracted per lane). NOT yet built or tested. The old Hypot/Cbrt genlCallLibm paths stay for wasm/gpu (gpu has its own formula above).
+- Judgement calls: tiny-argument fmaf paths replaced: atanf/tanhf |x|<2^-13 return x; sinhf |x|<2^-25 returns x; coshf |x|<2^-24 returns 1; sinh/cosh middle-tiny use m32tFmaf (exact fma emulation, math32trig.cone), hypotf's double fma by Dekker m32a_prodErr (math32aeg.cone), roundeven by (a+2^52)-2^52. All to be verified by the exhaustive 2^32 run against the C source (MSVC /fp:strict build of core-math with __builtin shims) AND mpmath sampling in the tiny regions (C may be fused or not; correct rounding is the judge).
 
-## To do
-1. Rewrite packages/h3driver/tests/hosted.cone (554+ lines; read its Svc and what it checks) into a test calling Driver's turn/complete/wakeAt/end directly on a Loop (no aio.host): same checks, driven by a hand loop (poll lp, complete each, turn). Rename file e.g. driven.cone if the test list names it (check h3driver tests dir/congo.toml). Add a mutant: copy that ignores wakeAt (loop waits with a fixed/forever timeout instead of wakeAt) and show the test FAILS on it (build mutant in a scratch folder under build\, not committed, or an env/flag-free second test file not committed). Report that it fails.
-2. Fix docs listed above.
-3. Build (loaded-run.ps1 -LrBuild -LrLane 1641; set LIB with SDL3, C:\src\cone\deps\openssl, C:\src\cone\deps\ngtcp2; CONE_DEPS=C:\src\cone\deps): `congo test` in packages\aio (baseline count first from origin/master worktree or C:\src\cone build), packages\h3driver, then dependents of aio/h3driver (grep imports: actorhttp, httpconn, httpclient, quic?, etc.; tests/examples). aio tests: expect baseline minus 7. Run test/run.py group concurrency (suite minus 2 cases). Gate FULL: aio is not in the "full" reach list literally, but brief says FULL: run suite + packages touched + dependents; the rest is the session's.
-4. Commit, report. No push. Quiet window from 00:55 EST: no build/test after that.
-## Judgement calls
-- Deleted trait Hosted/HostJob/HostReplyJob too (only users were Host and h3driver comments).
-- Removed JobHead.host and run's `at` param (dead without hosts).
-- Deleted the 2 suite reject cases that used aio.host.
+## Left (in order)
+1. f64 from musl (C:/src/zz-lane3006-src/musl/src/math): asin, acos (atan = m64_atan exists in math64.cone line 475; cone_atan pub export missing), exp2, log2, log10, sinh, cosh (need expm1 + exp: musl's expm1 and its own exp (scalar path here: cone_exp exists)), tanh, hypot, cbrt. New files math64inv.cone etc; tables with hexconv `@table NAME f64|u64 file cname`. Idioms: see math64.cone (m64_ helpers: m64_scalbn, m64_hiWord, m64_dbl); musl's fma use must be avoided (hypot uses sq() with Dekker split already in musl, no fma; log2/log10 use split by clearing low bits, no fma).
+   powi: new `pub fn cone_powi(x: f64, n: i32) f64` and `cone_powif(x: f32, n: i32) f32` in conestd, square-and-multiply (exact to multiplies' rounding; negative n = 1/(x^|n|), as compiler-rt __powidf2: `r=1; recip = n<0; loop: if n&1 r*=a; n/=2; if n==0 break; a*=a; return recip ? 1/r : r`). Use the same for f32 in f32 arithmetic. Run the probe C:/src/zz-lane1249/probe.cone first if wanted.
+2. Add all new files to CMakeLists.txt CONESTD_CONE (line ~248) and Conestd.vcxproj (+ .filters: lines 105, 113, 46) — math32inv, math32exp, math32hyp, and the f64 files. (The standalone conec probe compiles the directory without CMake.)
+3. Build: `pwsh -NoProfile -File C:\src\zz-cone-module-tools\loaded-run.ps1 -LrBuild -LrLane 3007 build\cone-build.bat` (build\cone-build.bat exists). Then run the suite baseline-vs-after (`python test/run.py --build 2>&1 | Tee-Object build\suite-3007-HHmm.log`), also record baseline on master first if possible.
+4. Exhaustive f32 check: C harness (MSVC cl via vcvars64) of core-math functions vs Cone program, all 2^32 inputs per function (hash or diff); f64 accuracy vs mpmath (installed) 10^7 random; hard cases; mutant (change one coefficient, show identity test and accuracy check fail).
+5. Extend test/cases/intrinsic/intrinsic_math_bits (.cone, .out; f32 oracle = mpmath 500-bit correct rounding; f64 oracle = musl via MSVC /fp:strict; header describes) with the new functions incl. literal-operand lines (constant folding) and powi.
+6. libc.<fn> call-site migration: `git grep -nE "libc\.(asin|acos|atan|exp2|log2|log10|sinh|cosh|tanh|hypot|cbrt)f?\("` (step 0 found none for most), by script keeping widths.
+7. Docs: doc/manual/guide-numbers.html (ulp table, bounds, WebAssembly keeps LLVM intrinsic/no conestd; GPU outside), compiler/c/doc/phases/generation.md ("The C library's math", "The CPU never fuses"), compiler/c/doc/nodes/intrinsic.md line ~65.
+8. Speed table (loaded-run -LrTimed, 7 rounds), Linux via linuxq, test_congo.py + Cone Congo, PR. Reach = everything (FULL gate; session runs it). Notes for 3D Web: pegasus3d detmath corecheck.cone, row status, W115 re-run.
+9. f64 atan2 1.41 ulp stays documented.
+
+## Gotchas
+- `git config core.autocrlf` true: C and repo files CRLF; Edit tool works; PowerShell .Replace of multi-line strings does not.
+- Cone u32/u64 arithmetic wraps (used deliberately); `x as i32` casts; `n.leadingZeros()`; `f32.from(i32)`, `f64.from(f32)`, `usize.from(u32)` all compile.
