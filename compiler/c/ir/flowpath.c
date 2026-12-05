@@ -8724,7 +8724,9 @@ static PathSet *pwValue(INode **nodep, int move) {
 // borrows point at and for anything further on -- whole, or, for a struct
 // declaring lifetimes, one per slot, tagged with it. A part a type
 // parameter's ''static' bound makes global (lifePartStatic) is no loan, as a
-// ''static' parameter's is not.
+// ''static' parameter's is not. What a value holds only ''static' borrows of is
+// held the same (lifeHeldStatic): its loans are global, and exist so that a call
+// handed two ways to a '&'static uni' it holds sees them.
 static PathSet *pwCallerLoans(uint32_t var) {
     INode *parmtype = pathVars[var].var->vtype;
     PathSet *holds = NULL;
@@ -8734,7 +8736,7 @@ static PathSet *pwCallerLoans(uint32_t var) {
             holds = pathSetAdd(holds, loanCaller(var, LifePartOwn));
         byvalue = 0;
     }
-    INode *held = lifeHeld(parmtype);
+    INode *held = lifeHeldStatic(parmtype);
     if (held == NULL)
         return holds;
     StructNode *slotted = lifeSlotted(held);

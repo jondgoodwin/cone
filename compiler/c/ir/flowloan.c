@@ -776,7 +776,7 @@ static INode *loanCallerPlace(uint32_t id) {
     INode *parmtype = loanParm(id)->vtype;
     if (loans[id].part == LifePartOwn)
         return lifePointee(parmtype);
-    INode *held = lifeHeld(parmtype);
+    INode *held = lifeHeldStatic(parmtype);
     if (held == NULL)
         return lifePointee(parmtype);
     return loans[id].part == LifePartHeld ? lifePointee(held) : held;
