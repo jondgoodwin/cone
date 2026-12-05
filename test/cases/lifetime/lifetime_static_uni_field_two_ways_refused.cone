@@ -1,0 +1,48 @@
+// A struct field typed '&'static uni' is a '&uni': what it points at is reached by it alone. A call handed
+// two writable ways to that place, the field's own address and a reborrow of what it points at, is refused
+// (ErrorFrozen, 1168) as it is for a field written '&uni' (the control). Before row 1060 a parameter that
+// held only 'static' borrows was lent no caller loan for what it holds, so the call saw no loan the two
+// ways share and accepted them: with the callee swapping the reference and then freeing through the
+// other way, a use after free under AddressSanitizer.
+//
+// Verdict: refuse. Basis: references-and-regions.md, "Lifetimes: one invariant": a reference is never used
+// after what it refers to is gone; '&uni' promises to be the only way there, and 'static' says how long the
+// referent lives, not that it has other ways in. Row 1060 (lane 1756); probes k10 and s20 of row 1053's
+// step 0 (lane 1285).
+
+mod lifetime_static_uni_field_two_ways_refused;
+
+import collections use *;
+
+extern fn @c calloc(n: usize, size: usize) &'static uni List[i32];
+
+struct W { pub r: &'static uni List[i32]; }
+struct Plain { pub r: &uni List[i32]; }
+
+fn two(a: &mut &uni List[i32], b: &mut List[i32]) {}
+
+fn takeOut(a: &mut &'x uni List[i32], b: &mut List[i32], spare: &'x uni List[i32]) {
+  var s = spare;
+  *a <-> s;
+  *b = List[i32]();
+}
+
+// Control, refused before the change: the field written '&uni'
+fn control(w: &uni Plain) { two(&mut w.r, &mut *w.r); }
+
+// The field's address beside a reborrow of what it points at
+fn viaParam(w: &uni W) { two(&mut w.r, &mut *w.r); }               //~ ErrorFrozen
+fn viaParamSwap(w: &uni W, spare: &'static uni List[i32]) {
+  takeOut(&mut w.r, &mut *w.r, spare);                             //~ ErrorFrozen
+}
+
+// The same through a variable that holds the borrow of the field
+fn viaLocal(w: &uni W) { let m = &mut w.r; two(m, &mut **m); }     //~ ErrorFrozen
+
+// The struct by value, as a local: the field is reached by its own name
+fn byValue() {
+  var w = W(calloc(1usize, 64usize));
+  two(&mut w.r, &mut *w.r);
+}
+
+fn main() {}
