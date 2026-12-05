@@ -582,22 +582,39 @@ pub actor ConnActor is ExchangeHost {
   }
 
   pub async fn writeOnce(self) {
-    var c = Chain.make(noBound);
-    let n = sc.takeWire(&mut c);
-    if n == 0usize {
-      writing = false;
-      self.turn();
-      return;
-    }
-    let r = await sock.writeIn(c, IoLimits.within(group));
-    writing = false;
-    match r {
-      case let Ok(w) {sc.wireSent(n);}
-      case let Err(e) {
-        // the bytes will not be written: the connection is over, and they no longer wait
-        sc.abort();
-        sc.wireSent(n);
+    var n = 0usize;
+    var ok = true;
+    // a wire of one block (a kept-alive request's response) is written as that buffer, with no Chain made for it
+    match sc.takeWireOne() {
+      case var Some(b) {
+        n = b.len();
+        let r = await sock.writeIn(b, IoLimits.within(group));
+        match r {
+          case let Ok(w) {}
+          case let Err(e) {ok = false;}
+        }
       }
+      else {
+        var c = Chain.make(noBound);
+        n = sc.takeWire(&mut c);
+        if n == 0usize {
+          writing = false;
+          self.turn();
+          return;
+        }
+        let r = await sock.writeIn(c, IoLimits.within(group));
+        match r {
+          case let Ok(w) {}
+          case let Err(e) {ok = false;}
+        }
+      }
+    }
+    writing = false;
+    if ok {sc.wireSent(n);}
+    else {
+      // the bytes will not be written: the connection is over, and they no longer wait
+      sc.abort();
+      sc.wireSent(n);
     }
     // the confirmed write freed blocks (row 1184): a walk holding a refused piece is offered it again
     hx.drainHeld(&mut sc);
