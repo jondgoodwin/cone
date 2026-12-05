@@ -1128,7 +1128,10 @@ pub struct Renderer {
   // The same, its bytes read as they are, not decoded from sRGB: for maps
   // that hold numbers rather than colours (glTF's metallic-roughness and
   // occlusion maps); each level averages the numbers. A normal map is
-  // 'addNormalTexture'.
+  // 'addNormalTexture'. The chain is built inside this call, which for a big
+  // image (1025 x 1025) stalls the frame loop for tens of milliseconds: build
+  // it elsewhere with 'buildMipsCut' (mips.cone, kind MIP_LINEAR) and hand it
+  // to 'addTextureMips', which builds nothing.
   pub fn addLinearTexture(self: &mut, device: &mut Device, img: &Image) TextureHandle {
     self.addTextureAs(device, img, TEXTURE_FORMAT_RGBA8_UNORM, MIP_LINEAR, 0.5)
   }
@@ -1154,17 +1157,53 @@ pub struct Renderer {
       rgba.push(if img.channels == 4 {*img.pixels[at + 3usize]} else {255u8});
       p = p + 1usize;
     }
+    if n > 0usize && mipLevelCount(w, h) > 1u32 {
+      let chain = buildMipsCut(&rgba, w, h, kind, cutoff);
+      return self.uploadMips(device, w, h, format, &chain);
+    }
+    self.uploadMips(device, w, h, format, &rgba)
+  }
+
+  // A texture whose chain the caller built (with 'buildMipsCut', mips.cone,
+  // from the image's RGBA bytes, say off the frame loop on another thread),
+  // handed in as it is: 'chain' holds every level, tightly packed, the
+  // 'width' x 'height' base first, as 'buildMipsCut' returns it. Nothing is
+  // built here, only created and written, so the call costs the upload and
+  // no more. 'linear' reads the bytes as they are (the maps of
+  // 'addLinearTexture' and 'addNormalTexture'); false decodes them as sRGB
+  // colour (the textures of 'addTexture' and 'addCutoutTexture'). A chain
+  // shorter than its levels need gives the white texture, nothing written.
+  pub fn addTextureMips(self: &mut, device: &mut Device, width: u32, height: u32, chain: &List[u8], linear: bool) TextureHandle {
+    let format = if linear { TEXTURE_FORMAT_RGBA8_UNORM } else { TEXTURE_FORMAT_RGBA8_UNORM_SRGB };
+    if width > 0u32 && height > 0u32 {
+      var need = 0usize;
+      var lw = width;
+      var lh = height;
+      var l = mipLevelCount(width, height);
+      while l > 0u32 {
+        need = need + usize.from(lw * lh * 4u32);
+        lw = if lw > 1u32 { lw >> 1u32 } else { 1u32 };
+        lh = if lh > 1u32 { lh >> 1u32 } else { 1u32 };
+        l = l - 1u32;
+      }
+      if chain.len() < need { return white; }
+    }
+    self.uploadMips(device, width, height, format, chain)
+  }
+
+  // The one place a texture is created and its levels written, for the
+  // textures made here and the ones handed in
+  fn uploadMips(self: &mut, device: &mut Device, w: u32, h: u32, format: u32, chain: &List[u8]) TextureHandle {
+    let n = usize.from(w * h);
     let levels = if n > 0usize { mipLevelCount(w, h) } else { 1u32 };
     let desc = TextureDescriptor(w, h, format, TEXTURE_USAGE_TEXTURE_BINDING | TEXTURE_USAGE_COPY_DST, levels);
     var texture = device.createTexture(&desc);
     if n > 0usize {
+      let cv = chain.view();
       if levels > 1u32 {
-        let chain = buildMipsCut(&rgba, w, h, kind, cutoff);
-        let cv = chain.view();
         device.queue.writeTextureLevels(&texture, &cv[0] as *u8);
       } else {
-        let v = rgba.view();
-        device.queue.writeTexture(&texture, &v[0] as *u8, w * 4u32);
+        device.queue.writeTexture(&texture, &cv[0] as *u8, w * 4u32);
       }
     }
     TextureHandle(textures.add(TextureSlot(texture)))

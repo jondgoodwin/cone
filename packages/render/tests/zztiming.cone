@@ -1,0 +1,60 @@
+// TEMPORARY timing probe, not committed
+mod zztiming;
+
+import testing use *;
+import collections use *;
+import time use Instant;
+import gpu use *;
+import render use *;
+
+fn med(v: &List[i64]) i64 {
+  var a = List[i64]();
+  let vv = v.view();
+  var i = 0usize;
+  while i < vv.len() { a.push(vv[i]); i = i + 1usize; }
+  // insertion sort
+  var j = 1usize;
+  while j < a.len() {
+    var k = j;
+    while k > 0usize && *a[k - 1usize] > *a[k] {
+      let t = *a[k]; *a[k] = *a[k - 1usize]; *a[k - 1usize] = t;
+      k = k - 1usize;
+    }
+    j = j + 1usize;
+  }
+  *a[a.len() / 2usize]
+}
+
+fn main() i32 {
+  var instance = Instance.create("timing");
+  require(instance.isValid(), "instance");
+  var none = Surface.none();
+  var adapter = instance.requestAdapter(&none, POWER_PREFERENCE_HIGH_PERFORMANCE);
+  var device = adapter.requestDevice();
+  var renderer = Renderer.create(&mut device, TEXTURE_FORMAT_RGBA8_UNORM, TEXTURE_FORMAT_DEPTH32_FLOAT);
+  var img = Image(1025, 1025, 4, List[u8]());
+  var i = 0u32;
+  while i < 1025u32 * 1025u32 * 4u32 { img.pixels.push(u8.from((i * 7u32 + i / 5u32) % 251u32)); i = i + 1u32; }
+  let rgba = img.pixels;
+  let chain = buildMipsCut(&rgba, 1025u32, 1025u32, MIP_LINEAR, 0.5);
+  var before = List[i64]();
+  var after = List[i64]();
+  var buildT = List[i64]();
+  var r = 0;
+  while r < 9 {
+    let t0 = Instant.now();
+    let a = renderer.addLinearTexture(&mut device, &img);
+    before.push(t0.elapsed().nanos() / 1000i64);
+    let t1 = Instant.now();
+    let b = renderer.addTextureMips(&mut device, 1025u32, 1025u32, &chain, true);
+    after.push(t1.elapsed().nanos() / 1000i64);
+    let t2 = Instant.now();
+    let c = buildMipsCut(&rgba, 1025u32, 1025u32, MIP_LINEAR, 0.5);
+    buildT.push(t2.elapsed().nanos() / 1000i64);
+    r = r + 1;
+  }
+  expectInt(med(&before), -1i64, "median addLinearTexture us");
+  expectInt(med(&after), -1i64, "median addTextureMips us");
+  expectInt(med(&buildT), -1i64, "median buildMipsCut alone us");
+  done()
+}
