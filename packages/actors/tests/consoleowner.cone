@@ -430,12 +430,27 @@ fn emptyOutput() process.Output {
 // The child runs without CONE_BACKTRACE, which Congo sets for the programs it
 // runs: its stderr is checked line by line, so a panic's backtrace block would
 // count as lines out of place.
+//
+// A child that ends in a panic is, on Windows, held by Windows Error Reporting
+// while it writes its report, and one service handles every crash on the
+// machine: with many tests crashing on purpose at once the hold has lasted
+// minutes (rows 1229 and 1231). It has written everything the checks read
+// before it crashes, and a child stopped by the limit ends with exit code 1,
+// which "the program fails" accepts, so a crashing child gets a limit of 60 s,
+// long beside the few seconds it takes; the rest keep the 180 s they need
+// under load.
+fn crashes(mode: &str) bool {
+  mode == "panic" || mode == "heldpanic" || mode == "ceiling" || mode == "starved" || mode == "midbatch"
+    || mode == "hookprint" || mode == "flushwake" || mode == "wedged" || mode == "interleave"
+}
+
 fn ran(exe: &str, mode: &str) process.Output {
   var o = emptyOutput();
   let c = command(exe, mode);
   var gone = List[String]();
   gone.push(String.from("CONE_BACKTRACE"));
-  match process.run(c.view(), process.Options(timeout: Duration.fromMillis(180000i64), removeEnv: Some(gone))) {
+  let limit = if crashes(mode) {Duration.fromMillis(60000i64)} else {Duration.fromMillis(180000i64)};
+  match process.run(c.view(), process.Options(timeout: limit, removeEnv: Some(gone))) {
     case var Ok(ok) { o <-> ok; }
     case let Err(e) {
       let m = String() <- e;
