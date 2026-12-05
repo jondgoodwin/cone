@@ -469,6 +469,7 @@ uint32_t loanMakeReach(INode *site, uint32_t n, uint32_t base) {
     loan->place.referent = NULL;
     loan->place.slotted = NULL;
     loan->place.slots = 0;
+    loan->place.via = 0;
     loan->place.narrow = 0;
     // A caller loan's clone stays the caller's, so a result handed out keeps its lifetime. It
     // is not linked from its parameter: no access here meets it
@@ -2693,9 +2694,82 @@ static uint32_t loanArgsSecond(PathSet *a, int aholds, int abeyond, PathSet *b, 
     return twice;
 }
 
+// The loan of 'set' placed on the local 'var' itself, the borrow the argument makes (0 if there is
+// not exactly one), when everything else the set carries is only what 'var' holds: a struct's
+// loans are one set for all its fields, so each argument made from a field carries those of
+// every field. A loan of the caller's, or one 'var' holds, is that; a loan on 'var' it holds
+// is a field borrowed into another field, and ends the excuse
+static uint32_t loanArgOwn(PathSet *set, uint32_t var) {
+    PathSet *holds = pathVars[var].holds;
+    uint32_t own = 0;
+    for (uint32_t i = 0; i < set->cnt; ++i) {
+        uint32_t id = loanOf(set->ids[i]);
+        Loan *l = &loans[id];
+        if (l->kind == LoanCaller)
+            continue;
+        if (l->place.var == var && !(set->ids[i] & LoanFar) && !pathSetHasLoan(holds, id)) {
+            if (own || l->place.far)
+                return 0;
+            own = id;
+        }
+        else if (l->place.var == var || !pathSetHasLoan(holds, id))
+            return 0;
+    }
+    return own;
+}
+
+// The field a borrow places: the first step of the path it borrows ('&mut t.x', '&mut t.x.n'), or
+// where it is a dereference, of the path the reference was read from ('&mut *t.x'); 0 if it is
+// of the whole local, or of no field ('&mut t[0]', '&mut *t'); 1 if it is of a place this does
+// not follow
+static uintptr_t loanPlaceField(Place *pl) {
+    uintptr_t step = pl->deref ? pl->via : (pl->nsteps ? pl->steps[0] : 0);
+    if ((step & 1) || (pl->deref && step == 0))
+        return 1;
+    return step;
+}
+
+// Are the two arguments borrows of different fields of one local that holds each '&uni' by value
+// ('&mut t.x' beside '&mut *t.y'), or of the whole of it and a field with none ('&mut w' beside
+// '&mut *w.m')? A field a '&uni' of the local is held in is the only way to what it points at,
+// so a borrow of another field does not reach it, though both carry all that the local holds
+// (row 1046). A local that holds a loan on itself (one field borrowed into another) is not so
+static int loanArgsFields(PathSet *a, PathSet *b) {
+    for (uint32_t i = 0; i < a->cnt; ++i) {
+        uint32_t id = loanOf(a->ids[i]);
+        Loan *l = &loans[id];
+        uint32_t var = l->place.var;
+        if ((a->ids[i] & LoanFar) || l->kind == LoanCaller || var == 0 || loans[id].place.far)
+            continue;
+        uint32_t ownb = loanArgOwn(b, var);
+        uint32_t owna = ownb ? loanArgOwn(a, var) : 0;
+        if (!owna)
+            continue;
+        Place *pa = &loans[owna].place;
+        Place *pb = &loans[ownb].place;
+        uintptr_t fa = loanPlaceField(pa);
+        uintptr_t fb = loanPlaceField(pb);
+        if (fa == 1 || fb == 1 || (fa == 0 && fb == 0))
+            return 0;
+        // The whole, beside a field it reads through: the whole by a borrow of it, the field by one past it
+        if ((fa == 0 && (pa->deref || !pb->deref)) || (fb == 0 && (pb->deref || !pa->deref)))
+            return 0;
+        // A holder of a loan on a variable is the variable itself: self-borrow
+        for (uint32_t k = 0; pathVars[var].holds && k < pathVars[var].holds->cnt; ++k) {
+            Loan *h = &loans[loanOf(pathVars[var].holds->ids[k])];
+            if (h->kind != LoanCaller && h->place.var == var)
+                return 0;
+        }
+        return pwFieldsApart(var, fa, fb);
+    }
+    return 0;
+}
+
 int loanArgsTwice(PathSet *a, int aholds, int abeyond, PathSet *b, int bbeyond, int frozen, INode *node,
         uint32_t anum, uint32_t bnum) {
     if (a == NULL || b == NULL)
+        return 0;
+    if (loanArgsFields(a, b))
         return 0;
     uint32_t twice = loanArgsSecond(a, aholds, abeyond, b, bbeyond);
     if (!twice)
