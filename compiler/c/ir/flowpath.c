@@ -5403,11 +5403,6 @@ static int pwPtrHanded(StructNode *st, INode *pointee) {
         int nseen = 0;
         handed = pwHeldWithin(hd.types[i], pointee, seen, &nseen, 0);
     }
-    if (getenv("CONE_PTRTRACE")) { /*TMPTRACE*/
-        fprintf(stderr, "PTR %s -> %s : %s%s [", itypeName((INode *)st), itypeName(pointee), handed ? "FOLLOW" : "skip", hd.all ? " (all)" : "");
-        for (int i = 0; i < hd.n; ++i) fprintf(stderr, "%s%s", i ? ", " : "", itypeName(hd.types[i]));
-        fprintf(stderr, "]\n");
-    }
     if (pwPtrCacheUsed >= pwPtrCacheCap)
         pwPtrCache = (PwPtrAt *)pathGrow(pwPtrCache, &pwPtrCacheCap, sizeof(PwPtrAt));
     pwPtrCache[pwPtrCacheUsed].st = st;
