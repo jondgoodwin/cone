@@ -39,3 +39,6 @@ Package test: in packages\stages, `. ..\..\build\env.ps1; pwsh -NoProfile -File 
 7. Judgement calls so far: error renumber 1634/1635; `...Ending` names; Digested[Out,E] pub struct; Stopped w/o cut -> Err("stopped before its end");
    transformedEnding drain passes input end; HTTP/1.0/non-chunked response silently drops trailers (finish without them) instead of panicking;
    name streamWithTrailers; MUT_END_EARLY, MUT_TRAILERS_DROPPED mutants.
+
+## UPDATE (after handover): piecegenend DONE. tests/piecegenend.out = "46 checks passed" (hand-counted), passes; MUT_END_EARLY (21 fail) and
+MUT_CUT_IS_END (4 fail) both fail it. Mutant flag spelling: `congo test piecegenend --no-cache -D=MUT_X`. Still to run: whole stages `congo test`.
