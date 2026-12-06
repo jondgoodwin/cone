@@ -186,8 +186,8 @@ fn gone(pool: &OpPool[Ask], p: *OpCore, from: usize) Held {
 fn handleOf(c: &Completion) Handle {c.handle}
 
 // A listener on the loop and its port
-fn listenOn(lp: &mut Loop, worker: bool) Handle {
-  match lp.listen(SocketAddr.localhost(0u16), 128i32, worker) {
+fn listenOn(lp: &mut Loop) Handle {
+  match lp.listen(SocketAddr.localhost(0u16), 128i32) {
     case let Ok(h) {h}
     case let Err(e) {panic("tcpworker: listen failed", "", 0u32)}
   }
@@ -304,7 +304,7 @@ fn main() i32 {
   let sh = lp.share();
   let pool = OpPool[Ask].make();
   var out = List[*OpCore]();
-  let l = listenOn(&mut lp, true);
+  let l = listenOn(&mut lp);
   let base = sh.live();
 
   // 1
@@ -464,18 +464,14 @@ fn main() i32 {
 
   // 6
   {
-    let own = listenOn(&mut lp, false);
-    expect(!sh.closeSocket(own, false, &mut out), "6: a socket the Loop holds is not closed");
-    expect(lp.isOpen(own), "6: it is open still");
-    expect(!sh.closeSocket(l, false, &mut out), "6: nor a worker-side one the Loop holds");
-    lp.close(own);
-    expect(!sh.closeSocket(own, false, &mut out), "6: nor a handle that names nothing");
+    expect(!sh.closeSocket(l, false, &mut out), "6: a worker-side one the Loop holds is not closed");
+    expect(!sh.closeSocket(Handle.none(), false, &mut out), "6: nor a handle that names nothing");
     expect(!sh.closeSocket(Handle.none(), true, &mut out), "6: nor none");
   }
 
   // 7
   {
-    let l2 = listenOn(&mut lp, true);
+    let l2 = listenOn(&mut lp);
     let at2 = SocketAddr.localhost(portOf(&mut lp, l2));
     expect(lp.release(l2), "7: the listener let go");
     let acc = pool.take(Ask(8u64));
@@ -484,7 +480,7 @@ fn main() i32 {
     let ap = acc as *OpCore;
     expectUInt(u64.from(start(&sh, l2, ap)), u64.from(issuePending), "7: an accept waits");
     expect(sh.closeSocket(l2, false, &mut out), "7: closed");
-    match lp.listen(at2, 16i32, true) {
+    match lp.listen(at2, 16i32) {
       case let Ok(h) {
         expect(true, "7: its port is listened on again at once");
         lp.close(h);
@@ -498,7 +494,7 @@ fn main() i32 {
     out.clear();
 
     var u = Handle.none();
-    match lp.bindUdp(SocketAddr.localhost(0u16), true) {
+    match lp.bindUdp(SocketAddr.localhost(0u16)) {
       case let Ok(h) {u = h;}
       case let Err(e) {expect(false, "7: a UDP socket is bound");}
     }
@@ -507,7 +503,7 @@ fn main() i32 {
     let r = udpRecvOn(&pool, u);
     expectUInt(u64.from(sh.issueWaiting(r)), u64.from(issuePending), "7: a datagram receive waits");
     expect(sh.closeSocket(u, true, &mut out), "7: closed (a reset of a datagram socket is a close)");
-    match lp.bindUdp(uat, true) {
+    match lp.bindUdp(uat) {
       case let Ok(h) {
         expect(true, "7: its port is bound again at once");
         lp.close(h);
