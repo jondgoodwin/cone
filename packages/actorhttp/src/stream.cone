@@ -63,6 +63,52 @@ actor trait BodyHolder {
   pub async fn discardBody(self, fetch: u64);
   pub async fn failBody(self, fetch: u64, why: FetchError);
   pub async fn readCut(self, fetch: u64);
+  pub async fn watchTrailers(self, fetch: u64, cell: Arc[Mutex, TrailerCell]);
+}
+
+// The trailer fields of a body that ended whole, as its end value (row 1093). A step's answer goes straight into plain
+// functions (see NO GENERATOR IN THIS FILE MOVES A LOCAL OUT): 'trailStep' queues what a read gave and says whether the
+// body goes on (0), failed (1) or is whole (2); 'trailersOf' takes the trailers the connection left in the cell
+fn trailStep(got: Option[PieceItem], out: &mut Deque[PieceItem]) u32 {
+  match got {
+    case var Some(item) {
+      let failed = item is Err;
+      out.push(item);
+      // MUTANT: a failed body ends whole
+      #if #defined("MUT_CLIENT_CUT_WHOLE") {if failed {2u32} else {0u32}} #else {if failed {1u32} else {0u32}}
+    }
+    case is None {2u32}
+  }
+}
+
+fn trailersOf(cell: &Arc[Mutex, TrailerCell]) HttpHeaders {
+  var t = None[HttpHeaders];
+  let c = &mut **cell;
+  t <-> c.trailers;
+  match t {
+    case var Some(h) {h}
+    case is None {HttpHeaders()}
+  }
+}
+
+// A body that ends with the trailers it was sent: the pieces as 'inner' gives them, then, when the body is whole, the
+// trailer fields (none: empty). A body that fails or is cut ends in its Err and stops, never in the end value: a
+// cut-off body is not whole. The first step asks the connection to leave the trailers in 'cell'
+async fn endingTrailers(var inner: PieceGen, conn: BodyHolder, fetch: u64, cell: Arc[Mutex, TrailerCell])
+    yields fn(back: Option[IoBuf]) PieceItem ends HttpHeaders {
+  var give = None[IoBuf];
+  give <-> back;
+  await conn.watchTrailers(fetch, cell);
+  var out = Deque[PieceItem]();
+  var how = 0u32;
+  while how == 0u32 {
+    how = trailStep(await inner.next(takeBuf(&mut give)), &mut out);
+    while out.len() > 0usize {
+      yield out.popFront().unwrap();
+      give <-> back;
+    }
+  }
+  if how == 2u32 {return trailersOf(&cell);}
 }
 
 // The generator's hold on its body: dropped before the body has ended, the connection is told
@@ -186,10 +232,19 @@ pub struct BodyStream is Move {
   pub headers: HttpHeaders;
   pub url: String;          // the URL that answered, after any redirects
   pub body: PieceGen;
+  holder: BodyHolder;       // the connection actor that keeps the body\n  fetch: u64;
   group: CancelGroup;       // the fetch's own: cancelled, the fetch ends
 
   // Whether the status is a 2xx
   pub fn isOk(self: &) bool {status >= 200u16 && status < 300u16}
+
+  // The body with its trailer fields as its end value: the pieces, then the trailers the server sent after them (empty if
+  // none). A body that fails or is cut off ends in its Err and has no end value, so a stream cut short never reads as
+  // whole. It moves the body, so 'body' is gone
+  pub fn bodyWithTrailers(self) PieceGenWithEnd[HttpHeaders] {
+    let body, holder, fetch = self.(body, holder, fetch);
+    Uni(endingTrailers(body, holder, fetch, Arc[Mutex, TrailerCell](TrailerCell(None[HttpHeaders]))))
+  }
 
   // The body sent to a sink instead: the sink is told its source, then gets the
   // body's pieces and the one end, as for 'streamTo'
