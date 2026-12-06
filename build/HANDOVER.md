@@ -14,6 +14,9 @@ Lane 3091's note (merge details, judgement calls) is in `git show 2fbb6fc60:buil
 build\suite-3093-e.log: 3071 runs, 3067 passed, 1 skipped, 3 failed, all program timeouts at 60 s beside gates: core_nullable_literal_first, closure_callable_owner_variance, enum_flow_closure_arg_local_view_accepted. All three pass alone (build\suite-three-3093-f.log, 4 of 4 runs). The suite is done at this head; rerun only after the next merge of master.
 The rows.sh run started by 3093 may still have been waiting on the gate: check for a live one before starting it again.
 
+## HTTP/3 load rows ran (rows.sh, finished; logs C:\src\zz-lanes\3093\{r6,one100,w200x100,w200x100b}.log): INVESTIGATE FIRST
+Server stayed up, refused 0 in all four, but NO request was answered (responded 0): r6 204 of 204 failed "the peer reset the stream", connections closed 0; one100 100 of 100 reset and the 10 probe requests failed too; w200x100 failedConn 80, closed 105 (handshake timeouts); w200x100b closed 194 of 200. Cause not looked at: it may be the rewritten probe server (HttpResponse routes), the client, or a real bug in this branch. Not a pass. First try one request for /hello and /big against h3busysrv-def, and the same probe built from origin/master.
+
 ## Left
 0. Before the PR: restore build/HANDOVER.md to master's (`git checkout origin/master -- build/HANDOVER.md`, or `git rm` if master has none); design chat ruled lane notes do not merge (see commit 164130df5). Keep a copy outside the repo first.
 1. Suite: run build\suite.bat (vcvars, -j 8, long timeouts) through loaded-run -LrBuild, log build\suite-<N>-HHmm.log; takes 30+ min beside gates (run in background). The first run with default jobs had only 20 s compile timeouts in concurrency (load; that group passed with -j 2).
