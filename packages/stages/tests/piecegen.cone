@@ -90,7 +90,7 @@ actor Walker {
     }
     // each link's pool holds the piece the walker has and 'n' beyond it, so that 'n' is what bounds the run-ahead
     let room = (n + 1usize) * linkBytes;
-    var body, digest = digested(
+    var body = digested(
       transformed(Uni(memory(source, Closer(closes))), deflate.Inflater.make(deflate.Format.Gzip), n,
         Some[ChunkPool](ChunkPool.make(room))),
       cryptohash.Sha256.make(), n, Some[ChunkPool](ChunkPool.make(room)));
@@ -98,12 +98,13 @@ actor Walker {
     var at = 0u64;
     var ok = true;
     var more = true;
+    var sum = noOutcome();
     while more {
       var give = None[IoBuf];
       give <-> back;
       let step = await body.next(give);
       match step {
-        case var Some(item) {
+        case var Yielded(item) {
           match item {
             case var Ok(piece) {
               let len = u64.from(piece.len());
@@ -117,17 +118,12 @@ actor Walker {
             case is Err { ok = false; more = false; }
           }
         }
-        case is None { more = false; }
+        case let Ended(h) { sum.digest = h; sum.digestOk = true; more = false; }
+        case is Stopped { ok = false; more = false; }
       }
     }
-    var sum = noOutcome();
     sum.ok = ok;
     sum.bytes = at;
-    let got = await digest;
-    match got {
-      case let Ok(h) { sum.digest = h; sum.digestOk = true; }
-      case is Err {}
-    }
     d.send(sum);
   }
 }
