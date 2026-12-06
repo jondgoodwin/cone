@@ -4815,6 +4815,7 @@ static void pwShapeStore(INode *lval, Place *pl) {
         int local = loanShapeLocal(loan);
         // (a local owning reference is its own place only to a loan into what an owner frees)
         int unique = uniquecont || (reshapeIsOwner(loanShapeContainer(loan)) && reshapeUniqueLocalOf(lval, loanShapeContainer(loan)));
+        if (getenv("DBG3029")) { extern void dbg3029Loan(uint32_t); dbg3029Loan(loan); }
         if (getenv("DBG3029")) fprintf(stderr, "DBG shapestore loan %u local %d unique %d uniquecont %d pl %d reaches %d hits %d over %d disj %d frozen %d same %d\n", loan, local, unique, uniquecont, pl != NULL, pl ? loanShapeReaches(loan, &reach) : -1, reshapeStoreHits(lval, loanShapeContainer(loan)), pwStoreOverField(lval, loanShapeContainer(loan)), pl ? loanShapeDisjoint(loan, pl) : -1, loanShapeFrozen(loan), pl ? loanShapeSamePlace(loan, pl) : -1);
         if (unique && !(local && pl && loanShapeReaches(loan, &reach)))
             continue;
@@ -4825,7 +4826,8 @@ static void pwShapeStore(INode *lval, Place *pl) {
         if (!reshapeStoreHits(lval, loanShapeContainer(loan)) && !pwStoreOverField(lval, loanShapeContainer(loan))
                 && !(unseen && pwUnseenStoreHits(lval, unseen)))
             continue;
-        if (pl && (loanShapeDisjoint(loan, pl) || (loanShapeFrozen(loan) && loanShapeSamePlace(loan, pl))))
+        extern int loanShapeIsCaller(uint32_t);
+        if (pl && (loanShapeDisjoint(loan, pl) || (loanShapeFrozen(loan) && !loanShapeIsCaller(loan) && loanShapeSamePlace(loan, pl))))
             continue;
         if (loanShapeInFlight(loan))
             loanShapeNow(lval, loan, ReshapeStore, NULL);
