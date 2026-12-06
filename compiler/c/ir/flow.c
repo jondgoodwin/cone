@@ -3129,9 +3129,9 @@ static void flowGateLentAsk(FlowState *fstate, FnCallNode *call, uint32_t i, INo
             continue;
         INode *dcl = iexpGetTypeDcl(*argsp);
         if (k == i) {
-            // The lent argument alone. A virtual call's receiver is not asked by the walk;
-            // and under a unique owner, what the value owns below itself is no way back
-            if ((k == 0 && (call->flags & FlagVDisp)) || reshapeOwnerAbove(owner, dcl))
+            // The lent argument alone. Under a unique owner, what the value owns below
+            // itself is no way back
+            if (reshapeOwnerAbove(owner, dcl))
                 continue;
         }
         unsigned bits = reshapeReach(type, owner, 1);

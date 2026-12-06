@@ -132,7 +132,77 @@ fn slotRun(s: Rc[mut, Slot]) i64 {
   *r + s.job.count + s.runs
 }
 
+// An owner in a local's own storage, lent as the receiver where the code cannot be read: a trait
+// object's method, an owned closure in a field, called directly and through a '&mut' of an Option
+// (as an actor starts what it awaits). Only a borrow of the local could replace the owner. Where
+// the local is also held by a 'mut' borrow ('p'), the owner's loan is asked of every call
+trait Adder { pub fn add(self: &mut, x: i64); pub fn sum(self: &) i64; }
+struct Sum is Adder {
+  pub v: i64;
+  pub fn add(self: &mut, x: i64) { v = v + x; }
+  pub fn sum(self: &) i64 { v }
+  fn final(self: &uni) { printStr("final sum "); printInt(v); printStr("\n"); }
+}
+struct Sums { pub tag: i64; pub one: Uni[Adder]; }
+struct Waits { pub start: Option[Uni[fn(x: i64)]]; pub then: Uni[fn(x: i64)]; }
+
+// the sum is 100 + 1 + 2, and 'n' 1: 104; the Sum is finalized with 103 as 'sums' dies
+fn localTrait() i64 {
+  var sums = Sums(0, Uni[Sum](100));
+  var n = 1i64;
+  let r = &n;
+  let p = &mut sums;
+  sums.one.add(1);
+  sums.one.add(2);
+  p.tag = 0;
+  *r + sums.one.sum()
+}
+
+// prints 'then 5', then 'start 6'
+fn localClosure() {
+  var w = Waits(Some[Uni[fn(x: i64)]](Uni[fn(x: i64)](fn(x: i64) { printStr("start "); printInt(x); printStr("\n"); })),
+    Uni[fn(x: i64)](fn(x: i64) { printStr("then "); printInt(x); printStr("\n"); }));
+  var n = 5i64;
+  let r = &n;
+  w.then(*r);
+  match &mut w.start {
+    case var &mut Some(f) { (*f)(*r + 1); }
+    else {}
+  }
+}
+
+// a concrete receiver that holds the way back to some other owner of its type, one others share:
+// storing over that one frees nothing the local holds. The local's count is 1 after, 'n' 1: 2
+struct Clerk {
+  pub count: i64;
+  pub back: Option[Rc[mut, Tray]];
+  pub fn run(self: &mut) {
+    match back {
+      case let Some(t) { t.clerk = Uni[Clerk](40, None[Rc[mut, Tray]]); }
+      else {}
+    }
+    count += 1;
+  }
+}
+struct Tray { pub clerk: Uni[Clerk]; }
+struct Mine { pub tag: i64; pub clerk: Uni[Clerk]; }
+
+fn localConcrete(other: Rc[mut, Tray]) i64 {
+  var mine = Mine(0, Uni[Clerk](0, Some(other)));
+  var n = 1i64;
+  let r = &n;
+  let p = &mut mine;
+  mine.clerk.run();
+  p.tag = 0;
+  *r + mine.clerk.count
+}
+
 fn main() {
+  printInt(localTrait()); printStr("\n");
+  localClosure();
+  let other = Rc[mut, Tray](Uni[Clerk](7, None[Rc[mut, Tray]]));
+  printInt(localConcrete(other)); printStr("\n");
+  printInt(other.clerk.count); printStr("\n");
   readOnly();
   writeThrough();
   writeInPlace();

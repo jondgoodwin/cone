@@ -199,4 +199,69 @@ struct Bay { pub job: Uni[Job]; }
 
 fn selfUni(s: Rc[mut, Bay]) { var n = 1i64;let r = &n; printInt(*r); s.job.run(); }                //~ ErrorShapeReshape
 
+// A method of an owned trait object, and an owned closure called, are asked the same: the code
+// cannot be read, and the owner is reached through one others share
+trait Runner { pub fn run(self: &mut); }
+struct Hand is Runner {
+  pub back: Option[Rc[mut, Desk]];
+  pub fn run(self: &mut) {
+    match back {
+      case let Some(d) { d.hand = Rc[mut, Hand](None[Rc[mut, Desk]]); }
+      else {}
+    }
+  }
+}
+struct Desk { pub hand: Rc[mut, Runner]; }
+struct Bell { pub ring: Uni[fn()]; }
+
+fn virtMethod(d: Rc[mut, Desk]) { var n = 1i64;let r = &n; printInt(*r); d.hand.run(); }            //~ ErrorShapeReshape
+fn virtClosure(b: Rc[mut, Bell]) { var n = 1i64;let r = &n; printInt(*r); b.ring(); }               //~ ErrorShapeReshape
+
+// ... also with the owner lent as the receiver the only thing that asks for a walk
+fn virtAlone(d: Rc[mut, Desk]) { d.hand.run(); }                                                    //~ ErrorShapeReshape
+fn virtClosureAlone(b: Rc[mut, Bell]) { b.ring(); }                                                 //~ ErrorShapeReshape
+
+// An owner in a local's own storage is exempt only where nothing there borrows it back: here the
+// receiver itself holds the local, and its method stores over the owner it is in
+struct Selfish['a] {
+  pub slot: Option[&'a mut Uni[Selfish['a]]];
+  pub fn run(self: &mut) {
+    match slot {
+      case let Some(s) { *s = Uni[Selfish](None[&mut Uni[Selfish]]); }
+      else {}
+    }
+  }
+}
+struct Nest['a] {
+  pub slot: Option[&'a mut Cage['a]];
+  pub fn run(self: &mut) {
+    match slot {
+      case let Some(c) { c.nest = Uni[Nest](None[&mut Cage]); }
+      else {}
+    }
+  }
+}
+struct Cage['a] { pub nest: Uni[Nest['a]]; pub k: i64; }
+fn linkCage(c: &'a mut Cage['a]) { c.nest.slot = Some[&mut Cage](c); }
+
+// ... also where a callee stored the borrow, the local lent beside the call
+fn linkedByCallee() {
+  var c = Cage(Uni[Nest](None[&mut Cage]), 2);
+  linkCage(&mut c);
+  let p = &mut c;
+  c.nest.run();                                                                                     //~ ErrorShapeReshape
+  p.k = 3;
+}
+
+fn ownedByItself() {
+  var t = Uni[Selfish](None[&mut Uni[Selfish]]);
+  t.slot = Some[&mut Uni[Selfish]](&mut t);
+  t.run();                                                                                          //~ ErrorShapeReshape
+}
+fn heldByItsLocal() {
+  var c = Cage(Uni[Nest](None[&mut Cage]), 2);
+  c.nest.slot = Some[&mut Cage](&mut c);
+  c.nest.run();                                                                                     //~ ErrorShapeReshape
+}
+
 fn main() {}

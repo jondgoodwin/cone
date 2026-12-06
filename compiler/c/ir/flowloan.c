@@ -3494,6 +3494,21 @@ int loanShapeApartFrom(uint32_t id, const LoanReach *r) {
     return 1;
 }
 
+int loanShapeOwnStorage(uint32_t loan) {
+    Loan *l = &loans[loan];
+    if (!loanShapeLocal(loan) || l->globalview)
+        return 0;
+    // By type, not by what the local holds now: a callee may store a borrow of the local
+    // into it, which the walk does not follow. (A root that is a '&uni' reference is itself
+    // a borrow: what is behind it is not this function's storage)
+    for (uint8_t i = 0; i < l->nroots; ++i) {
+        INode *type = pathVars[l->roots[i]].var->vtype;
+        if (type == NULL || itypeIsArena(type) || itypeCarriesEndingBorrow(type))
+            return 0;
+    }
+    return 1;
+}
+
 int loanShapeGlobalView(uint32_t loan) {
     if (loans[loan].globalview)
         return 1;

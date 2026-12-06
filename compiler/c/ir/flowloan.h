@@ -407,6 +407,12 @@ void loanReachRoot(LoanReach *r, uint32_t var);
 void loanReachAdd(LoanReach *r, PathSet *set);
 
 int loanShapeLocal(uint32_t loan);
+// Is what a marked loan points into held in this function's own storage alone, with nothing
+// there able to lead back? Reached from locals by what they own uniquely (no shared owner,
+// caller's reference or global on the way), each of a type that can hold no borrow, so none
+// of itself. An owner there is replaced only through a borrow of such a local, which a call
+// is then lent beside it
+int loanShapeOwnStorage(uint32_t loan);
 int loanPlaceInGlobal(Place *pl);
 // The 'var' global a loan of the set borrows by its own name that is not a global of 'notmod'
 // (flowGateGlobalHanded's reference-variable case), or NULL
