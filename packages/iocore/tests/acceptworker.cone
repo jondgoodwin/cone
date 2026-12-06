@@ -182,8 +182,8 @@ fn peerPort(sh: &Shared, h: Handle) u16 {
   }
 }
 
-fn listenOn(lp: &mut Loop, worker: bool) Handle {
-  match lp.listen(SocketAddr.localhost(0u16), 128i32, worker) {
+fn listenOn(lp: &mut Loop) Handle {
+  match lp.listen(SocketAddr.localhost(0u16), 128i32) {
     case let Ok(h) {h}
     case let Err(e) {panic("acceptworker: listen failed", "", 0u32)}
   }
@@ -213,7 +213,7 @@ fn main() i32 {
   let sh = lp.share();
   let pool = OpPool[Ask].make();
   var out = List[*OpCore]();
-  let l = listenOn(&mut lp, true);
+  let l = listenOn(&mut lp);
   let to = SocketAddr.localhost(portOf(&mut lp, l));
   let base = sh.live();
 
@@ -323,9 +323,11 @@ fn main() i32 {
 
   // 4
   {
-    let gl = listenOn(&mut lp, false);
-    let dead = SocketAddr.localhost(portOf(&mut lp, gl));
-    lp.close(gl);
+    // a listener on a Loop with no worker port, closed, for a port nothing listens on
+    var lq = Loop.mustMake();
+    let gl = listenOn(&mut lq);
+    let dead = SocketAddr.localhost(portOf(&mut lq, gl));
+    lq.close(gl);
     let con = connectOn(&pool, dead);
     expect(connected(&mut lp, port, &sh, con), "4: the connect ends");
     expectUInt(statusOf(con), u64.from(diag.outcomeFailed), "4: Failed");
@@ -393,7 +395,7 @@ fn main() i32 {
 
   // 8
   {
-    let l2 = listenOn(&mut lp, true);
+    let l2 = listenOn(&mut lp);
     let acc = acceptOn(&pool, l2);
     expectUInt(u64.from(start(&sh, l2, acc)), u64.from(issuePending), "8: an accept waits");
     expect(lp.close(l2), "8: the listener closed");
@@ -421,10 +423,11 @@ fn main() i32 {
     expect(sh.lock(mine) && sh.unpublish(mine, &mut out) && sh.retire(mine), "9: its registrant lets it go");
     sh.unlock(mine);
 
-    let own = listenOn(&mut lp, false);
-    expect(!lp.release(own), "9: a socket that is not worker-side is not released");
-    lp.close(own);
-    let l3 = listenOn(&mut lp, true);
+    var lq = Loop.mustMake();
+    let own = listenOn(&mut lq);
+    expect(!lq.release(own), "9: a socket that is not worker-side is not released");
+    lq.close(own);
+    let l3 = listenOn(&mut lp);
     let port3 = portOf(&mut lp, l3);
     expect(lp.release(l3), "9: released");
     expect(!lp.release(l3) && !lp.isOpen(l3) && !lp.close(l3), "9: and the Loop holds it no more");
