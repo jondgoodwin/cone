@@ -72,6 +72,7 @@ struct Pair {
   most: usize;             // the most the server has held
   serverClosed: bool;
   requests: usize;
+  newestFirst: bool;       // the server fills the newest response first
 }
 
 fn cAddr() SocketAddr {SocketAddr.localhost(50000u16)}
@@ -115,14 +116,15 @@ fn connectPair(ccfg: quic.Config, size: usize, release: u32) Pair {
   var server = H3Server.make(H3Conn.forServer(sq, http3.Config.make(), 0u64, budget, Duration.fromMillis(1i64),
     4294967296u64, now));
   Pair(client: client, server: server, now: now, outs: List[Out](), ins: List[In](), size: size, release: release,
-    deliverUp: true, most: 0usize, serverClosed: false, requests: 0usize)
+    deliverUp: true, most: 0usize, serverClosed: false, requests: 0usize, newestFirst: false)
 }
 
 // The server's responses, as far as the connection takes them
 fn feedServer(p: &mut Pair) bool {
   var moved = false;
-  var i = 0usize;
-  while i < p.outs.len() {
+  var n = 0usize;
+  while n < p.outs.len() {
+    let i = if p.newestFirst {p.outs.len() - 1usize - n} else {n};
     let stream = p.outs[i].stream;
     while p.outs[i].open && p.outs[i].at < p.outs[i].size {
       let left = p.outs[i].size - p.outs[i].at;
@@ -147,7 +149,7 @@ fn feedServer(p: &mut Pair) bool {
       p.outs[i].open = false;
       moved = true;
     }
-    i = i + 1usize;
+    n = n + 1usize;
   }
   moved
 }
@@ -350,6 +352,8 @@ fn unread() {
 fn inOrder(requests: usize) {
   var p = connectPair(quic.Config.make(), 262144usize, 2u32);
   p.requests = requests;
+  // the later responses take what they can before the one being read
+  p.newestFirst = true;
   run(&mut p, 100000u32, 200u32);
   expectUInt(u64.from(whole(&p)), u64.from(requests), "responses read strictly one after another all complete");
   expect(p.most <= sendShare + 2usize * 20480usize, "...within the server's share");

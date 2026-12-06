@@ -53,6 +53,7 @@ struct Pair {
   most: usize;             // the most the server has held
   closed: bool;
   requests: usize;
+  newestFirst: bool;       // the server fills the newest response first
 }
 
 fn connectPair(ccfg: http2.Config, size: usize, release: u32) Pair {
@@ -62,7 +63,7 @@ fn connectPair(ccfg: http2.Config, size: usize, release: u32) Pair {
   Pair(client: http2.Connection.client(ccfg, now), server: httpconn.ServerConn.make(scfg, None[Uni[httpconn.Layer]], now),
     toServer: Chain.make(0xFFFFFFFFFFFFFFFFusize), toClient: Chain.make(0xFFFFFFFFFFFFFFFFusize), now: now,
     outs: List[Out](), ins: List[In](), size: size, release: release, readsSocket: true, most: 0usize,
-    closed: false, requests: 0usize)
+    closed: false, requests: 0usize, newestFirst: false)
 }
 
 fn note(p: &mut Pair) {
@@ -72,8 +73,9 @@ fn note(p: &mut Pair) {
 
 fn feedServer(p: &mut Pair) bool {
   var moved = false;
-  var i = 0usize;
-  while i < p.outs.len() {
+  var n = 0usize;
+  while n < p.outs.len() {
+    let i = if p.newestFirst {p.outs.len() - 1usize - n} else {n};
     let stream = p.outs[i].stream;
     while p.outs[i].open && p.outs[i].at < p.outs[i].size {
       let left = p.outs[i].size - p.outs[i].at;
@@ -97,7 +99,7 @@ fn feedServer(p: &mut Pair) bool {
       p.outs[i].open = false;
       moved = true;
     }
-    i = i + 1usize;
+    n = n + 1usize;
   }
   moved
 }
@@ -311,6 +313,8 @@ fn unread() {
 fn inOrder(requests: usize) {
   var p = connectPair(http2.Config.make(), 262144usize, 2u32);
   p.requests = requests;
+  // the later responses take what they can before the one being read
+  p.newestFirst = true;
   run(&mut p, 100000u32, 20u32);
   expectUInt(u64.from(whole(&p)), u64.from(requests), "responses read strictly one after another all complete");
   expect(p.most <= budget + 2usize * 20480usize, "...within the server's budget");
