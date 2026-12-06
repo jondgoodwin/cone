@@ -1779,8 +1779,10 @@ argument (`LoanArgFn`), so `c(&imm *r)` with `c` capturing `r` is refused. `PwWa
 lets `loanArgsThrough` look at the held argument's far loans (`c13`, `w9`). One argument
 holding both its own borrow of `r` and another through `*r` (`loanArgHoldsTwo`) is
 refused at the call with its own message, whatever else is passed: the callee may use
-either route. Not seen: a closure or object made elsewhere and returned (the caller sees
-only the signature's loans).
+either route. A reborrow taken through a holder (`W(&mut *w.m)`, `w` holding `&mut *r`; also
+an `Rc[mut]`, a list element, an `Rc` in a struct) is placed on the holder variable, so
+`loanArgsThrough` also reads the loans that variable's own `holds` carry (row 1252).
+Rc, list-element, returned and factory-built holders were already refused (row 1252 probes).
 
 *Two fields of one local told apart (row 1046).* A local holds one set of loans
 for all its fields, so `bm(&mut t.x, &mut *t.y)` for `t: Twice` (two `&uni`
@@ -2974,7 +2976,8 @@ receiver, and an argument of a call through a function value (a function referen
 closure), whose parameter types are the function type's (`pwCalleeSig`): the callee's
 signature is all the caller knows. The loan walk's readiness (`siNeedNode`) settles
 the type of each such argument, as it does a receiver's. A call with several such
-arguments lends each, the first eight arguments only. An operator is not lent from, and
+arguments lends each, whatever their number (the per-argument tables of `pwCallArgs` grow past
+eight, row 1014). An operator is not lent from, and
 a result that cannot hold the borrow (a number, `'static`) lends nothing; where the
 signature names a lifetime for another parameter the loan is made but the result does
 not carry it, so nothing is frozen. Which types are shape-changing counts a type's own
@@ -3004,8 +3007,12 @@ through another argument (`flowCallMayStore`): a free function's, a function val
 method's argument past its receiver. So `pick(s)`, `pick(h.r)`, `pick(rs[0])` and
 `grab(h.r, &mut out)` hand out a loan of what the reference points at. A reference copied
 out of what a call lent (`out.push(src[0])`, `src` a list of them) drops that call's loans,
-as a read of it does (`pwSlotRead`). Only the first eight arguments are lent so; an array
-reference or a virtual reference is not.
+as a read of it does (`pwSlotRead`). Every argument is lent so, a `&mut Array[T]` parameter
+(an unsized array reference, `ArrayRefTag`) lending its elements' type as the container; a virtual
+reference is not. An owner reached through a `&mut` parameter (`pick(h.o)`, `h: &mut Own`, `o: Uni[Ui]`)
+is marked on the caller's loan of `h`, which freezes nothing in this function, so `pwShapeStore` does not
+take a store over `h.o.pads` as covered by that loan's freezing (`loanShapeIsCaller`): it asks the shape
+check, which refuses it while the view is used (row 1014).
 
 **What a call stores is handed out as its result is.** `grab(l, &mut out)`, `grab` storing
 `&(*l)[0]` in `*out`, hands the caller a view of `l` as a return would. So an argument

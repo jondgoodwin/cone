@@ -348,20 +348,23 @@ t.abs()                    // 7
 1.0.atan2(1.0)             // 0.785398...: pi / 4
 </pre>
 	<p>The special cases are the C library's (C99 Annex F), as Rust's are. Which results are the same on every
-		machine is told just below; the rest are LLVM's intrinsic for the function, or, for
-		<span class="pre">hypot</span> and <span class="pre">cbrt</span>, the C library's, so the optimizer can fold and
-		vectorize them.</p>
+		machine is told just below; on a CPU that is every method above except the exact ones
+		(<span class="pre">trunc</span>, <span class="pre">copysign</span> and the like), and on WebAssembly
+		the functions are LLVM's intrinsics.</p>
 	<h4 id="floatbitsame">Which results are the same on every machine</h4>
 	<p>On a CPU, <span class="pre">sin</span>, <span class="pre">cos</span>, <span class="pre">tan</span>,
-		<span class="pre">atan2</span>, <span class="pre">exp</span>, <span class="pre">ln</span> and
-		<span class="pre">pow</span>, on <span class="pre">f32</span> and <span class="pre">f64</span>, are Cone's own
+		<span class="pre">asin</span>, <span class="pre">acos</span>, <span class="pre">atan</span>,
+		<span class="pre">atan2</span>, <span class="pre">sinh</span>, <span class="pre">cosh</span>,
+		<span class="pre">tanh</span>, <span class="pre">exp</span>, <span class="pre">exp2</span>, <span class="pre">ln</span>,
+		<span class="pre">log2</span>, <span class="pre">log10</span>, <span class="pre">pow</span>,
+		<span class="pre">powi</span>, <span class="pre">hypot</span> and <span class="pre">cbrt</span>, on <span class="pre">f32</span> and <span class="pre">f64</span>, are Cone's own
 		functions, written without the C library, so a program gets the same bits from them on every CPU target,
 		with or without FMA instructions: the CPU never fuses a multiply and an add behind your back. They are
 		ports of musl 1.2.5 (<span class="pre">f64</span>) and CORE-MATH (<span class="pre">f32</span>), with a known
 		error, measured against the exact value over 200,000 inputs in each range of a function's domain:</p>
 	<table border="1" cellpadding="4" cellspacing="0">
 		<tr><td></td><td>largest error, in ulp</td><td>results not the nearest float</td></tr>
-		<tr><td><span class="pre">f32</span>: all seven</td><td>0.5: correctly rounded, the nearest float to the exact value</td><td>none</td></tr>
+		<tr><td><span class="pre">f32</span>: all of them except <span class="pre">powi</span></td><td>0.5: correctly rounded, the nearest float to the exact value (CORE-MATH; checked over all 2<sup>32</sup> inputs against its own C, and <span class="pre">hypot</span> over 2<sup>31</sup> random pairs)</td><td>none</td></tr>
 		<tr><td><span class="pre">f64 sin</span></td><td>0.78</td><td>about 3%</td></tr>
 		<tr><td><span class="pre">f64 cos</span></td><td>0.77</td><td>about 3%</td></tr>
 		<tr><td><span class="pre">f64 tan</span></td><td>0.87</td><td>about 4%</td></tr>
@@ -369,15 +372,25 @@ t.abs()                    // 7
 		<tr><td><span class="pre">f64 exp</span></td><td>0.507</td><td>under 1%</td></tr>
 		<tr><td><span class="pre">f64 ln</span></td><td>0.517</td><td>under 1%</td></tr>
 		<tr><td><span class="pre">f64 pow</span></td><td>0.506</td><td>under 1%</td></tr>
+		<tr><td><span class="pre">f64 asin</span></td><td>0.85</td><td>6%</td></tr>
+		<tr><td><span class="pre">f64 acos</span></td><td>0.86</td><td>8%</td></tr>
+		<tr><td><span class="pre">f64 atan</span></td><td>0.75</td><td>7%</td></tr>
+		<tr><td><span class="pre">f64 exp2</span></td><td>0.51</td><td>about 0.1%</td></tr>
+		<tr><td><span class="pre">f64 log2</span></td><td>0.54</td><td>0.3%</td></tr>
+		<tr><td><span class="pre">f64 log10</span></td><td>0.68</td><td>2%</td></tr>
+		<tr><td><span class="pre">f64 sinh</span></td><td>1.75</td><td>28%</td></tr>
+		<tr><td><span class="pre">f64 cosh</span></td><td>0.98</td><td>9%</td></tr>
+		<tr><td><span class="pre">f64 tanh</span></td><td>2.07</td><td>31%</td></tr>
+		<tr><td><span class="pre">f64 hypot</span></td><td>0.82</td><td>under 1%</td></tr>
+		<tr><td><span class="pre">f64 cbrt</span></td><td>0.67</td><td>8%</td></tr>
+		<tr><td><span class="pre">powi</span> (<span class="pre">f32</span>, <span class="pre">f64</span>)</td><td>the rounding of its multiplies: square and multiply, so a few ulp for large exponents</td><td>not measured</td></tr>
 	</table>
 	<p>The special cases (zeros, infinities, NaN, overflow) are C99 Annex F's. Left outside the promise:
 		anything a program asks of the C library by name (<span class="pre">libc.sin</span> and the rest of
-		<span class="pre">libc</span>), which is that platform's; the other methods above, so the last digit of
-		<span class="pre">asin</span>, <span class="pre">exp2</span>, <span class="pre">log2</span>,
-		<span class="pre">hypot</span>, <span class="pre">cbrt</span>, <span class="pre">sinh</span> and the rest may
-		differ between systems (never <span class="pre">trunc</span>'s or <span class="pre">copysign</span>'s, which are exact,
+		<span class="pre">libc</span>), which is that platform's; the last digit of the methods not listed (there are none beyond
+		the exact ones: never <span class="pre">trunc</span>'s or <span class="pre">copysign</span>'s, which are exact,
 		nor <span class="pre">fma</span>'s, which is correctly rounded wherever the platform's is);
-		<span class="pre">powi</span>, which on x86-64 Windows calls the C library's <span class="pre">powf</span>;
+		the sign and payload of a NaN;
 		a GPU kernel (below); a WebAssembly program, which keeps LLVM's functions; and a sum of many values that the
 		optimizer reorders. A call with literal operands is computed when the program runs, not folded with
 		the build machine's library, which would give another machine's bits.</p>

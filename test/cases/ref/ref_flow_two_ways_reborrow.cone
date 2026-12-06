@@ -1,0 +1,65 @@
+// A reborrow made through a holder is the way the holder holds, and a call is not handed it beside
+// another way to what a '&uni' points at (row 1252): the holder is a struct, an 'Rc[mut]', a list
+// element, or a struct made from an 'Rc[mut]'. The loan of the reborrow is placed on the holder, and
+// what the holder holds is the loan of the reference. Each function from 'viaStruct' down is refused
+// at the call.
+
+mod ref_flow_two_ways_reborrow;
+import stdio use *;
+import collections use *;
+
+fn make() List[i32] {
+  var l = List[i32]();
+  l.push(7i32);
+  l
+}
+
+struct W { pub m: &mut List[i32]; }
+fn swapIn(a: &mut &'x uni List[i32], w: &mut W, spare: &'x uni List[i32]) {
+  var s = spare;
+  *a <-> s;
+  let v = &(*s)[0usize];
+  *w.m = List[i32]();
+  printInt(i64.from(*v));
+}
+
+fn viaStruct() {
+  var l = make();
+  var other = make();
+  var r = &uni l;
+  var w = W(&mut *r);
+  var w2 = W(&mut *w.m);
+  swapIn(&mut r, &mut w2, &uni other);                  //~ ErrorFrozen:18 "two writable ways"
+}
+fn viaRc() {
+  var l = make();
+  var other = make();
+  var r = &uni l;
+  let w = Rc[mut, W](W(&mut *r));
+  var w2 = W(&mut *w.m);
+  swapIn(&mut r, &mut w2, &uni other);                  //~ ErrorFrozen:18 "two writable ways"
+}
+fn viaListElement() {
+  var l = make();
+  var other = make();
+  var r = &uni l;
+  var ws = List[W]();
+  ws.push(W(&mut *r));
+  let e = &mut ws[0usize];
+  var w2 = W(&mut *e.m);
+  swapIn(&mut r, &mut w2, &uni other);                  //~ ErrorFrozen:18 "two writable ways"
+}
+struct Box2 { pub w: Rc[mut, W]; }
+fn viaStoredRc() {
+  var l = make();
+  var other = make();
+  var r = &uni l;
+  let w = Rc[mut, W](W(&mut *r));
+  var b = Box2(w);
+  var w2 = W(&mut *b.w.m);
+  swapIn(&mut r, &mut w2, &uni other);                  //~ ErrorFrozen:18 "two writable ways"
+}
+
+fn main() {
+  viaStruct();
+}

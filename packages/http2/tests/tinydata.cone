@@ -34,7 +34,7 @@ fn patterned(seed: u64, from: u64, n: usize) IoBuf {
 
 // The server reads: Data bytes appended to its stream's list in 'bodies' (index
 // by (stream - 1) / 2), released as they come; whether every End arrived is counted
-fn drain(s: &mut Connection, bodies: &mut List[List[u8]], ends: &mut u32) {
+fn drain(s: &uni Connection, bodies: &uni List[List[u8]], ends: &uni u32) {
   var going = true;
   while going {
     match s.pollEvent() {
@@ -69,7 +69,7 @@ fn post(n: usize) RequestHead {
 }
 
 // A chain's bytes, all of them, onto a list
-fn bytesOf(c: &mut Chain, wire: &mut List[u8]) {
+fn bytesOf(c: &uni Chain, wire: &uni List[u8]) {
   while c.len() > 0usize {
     let b = c.popFront();
     match b {
@@ -80,7 +80,7 @@ fn bytesOf(c: &mut Chain, wire: &mut List[u8]) {
 }
 
 // The server takes a wire in pieces of at most 16000 bytes, within its read credit
-fn feed(s: &mut Connection, wire: &List[u8], from: usize) usize {
+fn feed(s: &uni Connection, wire: &List[u8], from: usize) usize {
   var at1 = from;
   while at1 < wire.len() {
     var take = wire.len() - at1;
@@ -99,7 +99,7 @@ fn feed(s: &mut Connection, wire: &List[u8], from: usize) usize {
 }
 
 // One DATA frame header and its payload of 'n' bytes of stream 'id' from offset 'from'
-fn dataFrame(wire: &mut List[u8], id: u32, seed: u64, from: u64, n: usize, end: bool) {
+fn dataFrame(wire: &uni List[u8], id: u32, seed: u64, from: u64, n: usize, end: bool) {
   wire.push(u8.from(n / 65536usize % 256usize));
   wire.push(u8.from(n / 256usize % 256usize));
   wire.push(u8.from(n % 256usize));
@@ -136,13 +136,13 @@ fn main() i32 {
     c.finish(id);
     var out = c.pollTransmit(at(0));
     var wire = List[u8]();
-    bytesOf(&mut out, &mut wire);
+    bytesOf(&uni out, &uni wire);
     var s = Connection.server(Config.make(), at(0));
-    let fed = feed(&mut s, &wire, 0usize);
+    let fed = feed(&uni s, &wire, 0usize);
     var bodies = List[List[u8]]();
     bodies.push(List[u8]());
     var ends = 0u32;
-    drain(&mut s, &mut bodies, &mut ends);
+    drain(&uni s, &uni bodies, &uni ends);
     expectUInt(u64.from(ends), 1u64, "the body ends");
     expect(sameBody(&bodies[0usize], 60000usize, 5u64), "and is the client's 7500 pieces, in order");
   }
@@ -167,13 +167,13 @@ fn main() i32 {
     c.finish(id);
     var out = c.pollTransmit(at(0));
     var wire = List[u8]();
-    bytesOf(&mut out, &mut wire);
+    bytesOf(&uni out, &uni wire);
     var s = Connection.server(Config.make(), at(0));
-    let fed = feed(&mut s, &wire, 0usize);
+    let fed = feed(&uni s, &wire, 0usize);
     var bodies = List[List[u8]]();
     bodies.push(List[u8]());
     var ends = 0u32;
-    drain(&mut s, &mut bodies, &mut ends);
+    drain(&uni s, &uni bodies, &uni ends);
     expectUInt(u64.from(ends), 1u64, "the mixed body ends");
     expect(sameBody(&bodies[0usize], total, 8u64), "and is the client's bytes, in order");
   }
@@ -185,17 +185,17 @@ fn main() i32 {
     let id = c.sendRequest(post(64000usize), BodyLength.sized(64000u64));
     var out = c.pollTransmit(at(0));
     var wire = List[u8]();
-    bytesOf(&mut out, &mut wire);
+    bytesOf(&uni out, &uni wire);
     var k = 0u64;
     while k < 8000u64 {
-      dataFrame(&mut wire, id, 11u64, k * 8u64, 8usize, k == 7999u64);
+      dataFrame(&uni wire, id, 11u64, k * 8u64, 8usize, k == 7999u64);
       k = k + 1u64;
     }
     var s = Connection.server(Config.make(), at(0));
     var from = 0usize;
     var peak = 0u64;
     while from < wire.len() {
-      let to = feed(&mut s, &wire, from);
+      let to = feed(&uni s, &wire, from);
       if to == from {break;}
       from = to;
       let now = stats().lent - lent0;
@@ -206,7 +206,7 @@ fn main() i32 {
     var bodies = List[List[u8]]();
     bodies.push(List[u8]());
     var ends = 0u32;
-    drain(&mut s, &mut bodies, &mut ends);
+    drain(&uni s, &uni bodies, &uni ends);
     expectUInt(u64.from(ends), 1u64, "the received body ends");
     expect(sameBody(&bodies[0usize], 64000usize, 11u64), "and is the frames' bytes, in order");
   }
@@ -220,7 +220,7 @@ fn main() i32 {
     let d = c.sendRequest(post(20000usize), BodyLength.sized(20000u64));
     var out = c.pollTransmit(at(0));
     var wire = List[u8]();
-    bytesOf(&mut out, &mut wire);
+    bytesOf(&uni out, &uni wire);
     var offs = List[u64]();
     offs.push(0u64);
     offs.push(0u64);
@@ -237,19 +237,19 @@ fn main() i32 {
       if u64.from(m) > 20000u64 - offs[w] {m = usize.from(20000u64 - offs[w]);}
       let sid = if w == 0usize {a} else if w == 1usize {b} else {d};
       let last = offs[w] + u64.from(m) >= 20000u64;
-      dataFrame(&mut wire, sid, 30u64 + u64.from(w), offs[w], m, last);
+      dataFrame(&uni wire, sid, 30u64 + u64.from(w), offs[w], m, last);
       offs[w] = offs[w] + u64.from(m);
       if last {left = left - 1u32;}
     }
     var s = Connection.server(Config.make(), at(0));
-    let fed = feed(&mut s, &wire, 0usize);
+    let fed = feed(&uni s, &wire, 0usize);
     expectUInt(u64.from(fed), u64.from(wire.len()), "all of the interleaved wire was taken");
     var bodies = List[List[u8]]();
     bodies.push(List[u8]());
     bodies.push(List[u8]());
     bodies.push(List[u8]());
     var ends = 0u32;
-    drain(&mut s, &mut bodies, &mut ends);
+    drain(&uni s, &uni bodies, &uni ends);
     expectUInt(u64.from(ends), 3u64, "all three streams end");
     expect(sameBody(&bodies[0usize], 20000usize, 30u64), "stream one is its bytes, in order");
     expect(sameBody(&bodies[1usize], 20000usize, 31u64), "stream two is its bytes, in order");

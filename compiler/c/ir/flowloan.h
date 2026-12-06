@@ -446,6 +446,9 @@ int loanShapeRootVars(uint32_t loan, VarDclNode **out);
 // of variant through its own name is for the shape check to report.
 int loanExcludesWriters(uint32_t entry);
 int loanShapeFrozen(uint32_t loan);
+// A loan of what the caller lent through a parameter: frozen by the caller against its own
+// names, not by this function against the names of the place in it
+int loanShapeIsCaller(uint32_t loan);
 // The place a set entry's loan borrows. And the loan of a method's receiver, whose method
 // returned an element out of the receiver's own block ('ls[i]' of a list), so that a borrow the
 // call carries is of that element and of nothing the receiver merely reaches

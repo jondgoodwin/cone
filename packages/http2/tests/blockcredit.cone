@@ -37,7 +37,7 @@ fn post() RequestHead {
   head
 }
 
-fn bytesOf(c: &mut Chain, wire: &mut List[u8]) {
+fn bytesOf(c: &uni Chain, wire: &uni List[u8]) {
   while c.len() > 0usize {
     let b = c.popFront();
     match b {
@@ -48,7 +48,7 @@ fn bytesOf(c: &mut Chain, wire: &mut List[u8]) {
 }
 
 // The server takes wire[from..] in pieces of at most 'piece' bytes, within its read credit: where it got to
-fn feed(s: &mut Connection, wire: &List[u8], from: usize, piece: usize) usize {
+fn feed(s: &uni Connection, wire: &List[u8], from: usize, piece: usize) usize {
   var at1 = from;
   while at1 < wire.len() {
     var take = wire.len() - at1;
@@ -67,7 +67,7 @@ fn feed(s: &mut Connection, wire: &List[u8], from: usize, piece: usize) usize {
 }
 
 // The server takes the next piece of at most 'piece' bytes, no more than its read credit: where it got to
-fn feedOne(s: &mut Connection, wire: &List[u8], from: usize, piece: usize) usize {
+fn feedOne(s: &uni Connection, wire: &List[u8], from: usize, piece: usize) usize {
   var take = wire.len() - from;
   if take > piece {take = piece;}
   if take > s.readCredit() {take = s.readCredit();}
@@ -82,7 +82,7 @@ fn feedOne(s: &mut Connection, wire: &List[u8], from: usize, piece: usize) usize
 }
 
 // A 1-byte DATA frame, the byte 'v'
-fn tiny(wire: &mut List[u8], id: u32, v: u8) {
+fn tiny(wire: &uni List[u8], id: u32, v: u8) {
   wire.push(0u8);
   wire.push(0u8);
   wire.push(1u8);
@@ -97,10 +97,10 @@ fn tiny(wire: &mut List[u8], id: u32, v: u8) {
 
 // 'n' rounds from round 'from', each one tiny frame on each of the streams in order; the byte is the
 // stream's count, mod 251
-fn rounds(wire: &mut List[u8], from: u32, n: u32) {roundsOf(wire, 0u32, streamsN, from, n);}
+fn rounds(wire: &uni List[u8], from: u32, n: u32) {roundsOf(wire, 0u32, streamsN, from, n);}
 
 // The same over streams k0 up to k1 (stream 2k + 1)
-fn roundsOf(wire: &mut List[u8], k0: u32, k1: u32, from: u32, n: u32) {
+fn roundsOf(wire: &uni List[u8], k0: u32, k1: u32, from: u32, n: u32) {
   var r = from;
   while r < from + n {
     var k = k0;
@@ -113,10 +113,10 @@ fn roundsOf(wire: &mut List[u8], k0: u32, k1: u32, from: u32, n: u32) {
 }
 
 // What the client has to say, to the server
-fn carry(c: &mut Connection, s: &mut Connection) {
+fn carry(c: &uni Connection, s: &uni Connection) {
   var out = c.pollTransmit(at(0));
   var w = List[u8]();
-  bytesOf(&mut out, &mut w);
+  bytesOf(&uni out, &uni w);
   let to = feed(s, &w, 0usize, 16000usize);
 }
 
@@ -131,7 +131,7 @@ fn seenNone() Seen {Seen(0u64, 0u64, 0u64, false)}
 
 // The server's events, polled until nothing is left; each stream's next expected byte is in 'next'.
 // Released at once when 'release' says, else the program sits on the buffers ('sat')
-fn poll(s: &mut Connection, seen: &mut Seen, next: &mut List[u32], sat: &mut List[IoBuf], release: bool) {
+fn poll(s: &uni Connection, seen: &uni Seen, next: &uni List[u32], sat: &uni List[IoBuf], release: bool) {
   var going = true;
   while going {
     match s.pollEvent() {
@@ -168,7 +168,7 @@ fn nexts() List[u32] {
 }
 
 // Every stream's unreleased bytes released
-fn releaseAll(s: &mut Connection) {
+fn releaseAll(s: &uni Connection) {
   var k = 0u32;
   while k < streamsN {
     let id = 2u32 * k + 1u32;
@@ -187,13 +187,13 @@ fn start(cfg: Config) Connection {
   }
   var out = c.pollTransmit(at(0));
   var head = List[u8]();
-  bytesOf(&mut out, &mut head);
+  bytesOf(&uni out, &uni head);
   var s = Connection.server(cfg, at(0));
-  let to = feed(&mut s, &head, 0usize, 16000usize);
+  let to = feed(&uni s, &head, 0usize, 16000usize);
   var seen = seenNone();
   var nx = nexts();
   var sat = List[IoBuf]();
-  poll(&mut s, &mut seen, &mut nx, &mut sat, true);
+  poll(&uni s, &uni seen, &uni nx, &uni sat, true);
   s
 }
 
@@ -206,7 +206,7 @@ struct Stall {
   peak: u64;
 }
 
-fn sitting(s: &mut Connection, wire: &List[u8], from: usize, seen: &mut Seen, nx: &mut List[u32], sat: &mut List[IoBuf], lent0: u64) Stall {
+fn sitting(s: &uni Connection, wire: &List[u8], from: usize, seen: &uni Seen, nx: &uni List[u32], sat: &uni List[IoBuf], lent0: u64) Stall {
   let roundBytes = usize.from(streamsN) * 10usize;
   var at1 = from;
   var peak = 0u64;
@@ -235,15 +235,15 @@ fn main() i32 {
   {
     var s = start(cfg);
     var wire = List[u8]();
-    rounds(&mut wire, 0u32, 20u32);
-    let got = feed(&mut s, &wire, 0usize, 16000usize);
+    rounds(&uni wire, 0u32, 20u32);
+    let got = feed(&uni s, &wire, 0usize, 16000usize);
     expectUInt(u64.from(got), u64.from(wire.len()), "join: all the wire was taken");
     let held = stats().lent - lent0;
     expect(held <= 60u64 + 24u64, "join: about one block a stream is lent, not one a frame");
     var seen = seenNone();
     var nx = nexts();
     var sat = List[IoBuf]();
-    poll(&mut s, &mut seen, &mut nx, &mut sat, true);
+    poll(&uni s, &uni seen, &uni nx, &uni sat, true);
     expectUInt(seen.events, u64.from(streamsN), "join: one Data event a stream");
     expectUInt(seen.bytes, u64.from(streamsN) * 20u64, "join: of every byte sent");
     expectUInt(seen.wrong, 0u64, "join: each stream's bytes in order");
@@ -254,11 +254,11 @@ fn main() i32 {
   {
     var s = start(cfg);
     var wire = List[u8]();
-    rounds(&mut wire, 0u32, 40u32);
+    rounds(&uni wire, 0u32, 40u32);
     var seen = seenNone();
     var nx = nexts();
     var sat = List[IoBuf]();
-    let st = sitting(&mut s, &wire, 0usize, &mut seen, &mut nx, &mut sat, lent0);
+    let st = sitting(&uni s, &wire, 0usize, &uni seen, &uni nx, &uni sat, lent0);
     expect(st.from < wire.len(), "credit: the connection stopped reading before the wire was all taken");
     expectUInt(u64.from(s.readCredit()), 0u64, "credit: and gives no read credit");
     expect(st.peak <= limitBlocks + 24u64, "credit: the blocks lent stop at the limit (and the input's)");
@@ -266,17 +266,17 @@ fn main() i32 {
     expectUInt(seen.wrong, 0u64, "credit: the bytes read are in order");
 
     // On again: release everything polled so far; the stalled frames are parsed at the next poll
-    releaseAll(&mut s);
+    releaseAll(&uni s);
     sat.clear();
     expect(s.readCredit() > 0usize, "on again: released bytes give the credit back");
     var from = st.from;
     var guard = 0u32;
     while from < wire.len() && guard < 100000u32 {
-      poll(&mut s, &mut seen, &mut nx, &mut sat, true);
-      from = feedOne(&mut s, &wire, from, roundBytes);
+      poll(&uni s, &uni seen, &uni nx, &uni sat, true);
+      from = feedOne(&uni s, &wire, from, roundBytes);
       guard = guard + 1u32;
     }
-    poll(&mut s, &mut seen, &mut nx, &mut sat, true);
+    poll(&uni s, &uni seen, &uni nx, &uni sat, true);
     expectUInt(u64.from(from), u64.from(wire.len()), "on again: the whole wire arrived");
     expectUInt(seen.bytes, 40u64 * u64.from(streamsN), "on again: every byte was seen once");
     expectUInt(seen.wrong, 0u64, "on again: each stream's bytes in order");
@@ -284,21 +284,21 @@ fn main() i32 {
 
     // A second wave stalls at the same place: the first wave leaked nothing
     var wire2 = List[u8]();
-    rounds(&mut wire2, 40u32, 40u32);
+    rounds(&uni wire2, 40u32, 40u32);
     var seen2 = seenNone();
-    let st2 = sitting(&mut s, &wire2, 0usize, &mut seen2, &mut nx, &mut sat, lent0);
+    let st2 = sitting(&uni s, &wire2, 0usize, &uni seen2, &uni nx, &uni sat, lent0);
     expect(st2.from < wire2.len(), "a second wave: stopped behind the credit too");
     expect(st2.rounds + 2u32 >= st.rounds && st.rounds + 2u32 >= st2.rounds, "a second wave: at the first wave's place");
-    releaseAll(&mut s);
+    releaseAll(&uni s);
     sat.clear();
     var from2 = st2.from;
     var guard2 = 0u32;
     while from2 < wire2.len() && guard2 < 100000u32 {
-      poll(&mut s, &mut seen2, &mut nx, &mut sat, true);
-      from2 = feedOne(&mut s, &wire2, from2, roundBytes);
+      poll(&uni s, &uni seen2, &uni nx, &uni sat, true);
+      from2 = feedOne(&uni s, &wire2, from2, roundBytes);
       guard2 = guard2 + 1u32;
     }
-    poll(&mut s, &mut seen2, &mut nx, &mut sat, true);
+    poll(&uni s, &uni seen2, &uni nx, &uni sat, true);
     expectUInt(seen2.bytes, 40u64 * u64.from(streamsN), "a second wave: every byte seen");
     expectUInt(seen2.wrong, 0u64, "a second wave: in order");
     sat.clear();
@@ -309,19 +309,19 @@ fn main() i32 {
   {
     var s = start(cfg);
     var wire = List[u8]();
-    rounds(&mut wire, 0u32, 40u32);
+    rounds(&uni wire, 0u32, 40u32);
     var seen = seenNone();
     var nx = nexts();
     var sat = List[IoBuf]();
-    let st = sitting(&mut s, &wire, 0usize, &mut seen, &mut nx, &mut sat, lent0);
+    let st = sitting(&uni s, &wire, 0usize, &uni seen, &uni nx, &uni sat, lent0);
     expect(st.from < wire.len(), "the end: stopped behind the credit");
     s.handleInput(IoBuf(), at(2));
     expect(!seen.failed, "the end: not yet reported");
-    releaseAll(&mut s);
+    releaseAll(&uni s);
     sat.clear();
     var guard = 0u32;
     while !seen.failed && guard < 10u32 {
-      poll(&mut s, &mut seen, &mut nx, &mut sat, true);
+      poll(&uni s, &uni seen, &uni nx, &uni sat, true);
       guard = guard + 1u32;
     }
     expect(seen.failed, "the end: reported once the frames were parsed (streams under way)");
@@ -343,11 +343,11 @@ fn main() i32 {
       let id = c.sendRequest(post(), BodyLength.sized(1000000u64));
       k = k + 1u32;
     }
-    carry(&mut c, &mut s);
-    poll(&mut s, &mut seen, &mut nx, &mut sat, true);
+    carry(&uni c, &uni s);
+    poll(&uni s, &uni seen, &uni nx, &uni sat, true);
     var wire = List[u8]();
-    rounds(&mut wire, 0u32, 2u32);
-    let st = sitting(&mut s, &wire, 0usize, &mut seen, &mut nx, &mut sat, lent0);
+    rounds(&uni wire, 0u32, 2u32);
+    let st = sitting(&uni s, &wire, 0usize, &uni seen, &uni nx, &uni sat, lent0);
     expectUInt(u64.from(st.from), u64.from(wire.len()), "ends: 120 blocks are all taken, under the limit");
     expectUInt(seen.events, 2u64 * u64.from(streamsN), "ends: 120 Data events held");
     // The client resets every stream (the one end the streams have without a body sent or an answer)
@@ -356,8 +356,8 @@ fn main() i32 {
       c.cancel(2u32 * j + 1u32);
       j = j + 1u32;
     }
-    carry(&mut c, &mut s);
-    poll(&mut s, &mut seen, &mut nx, &mut sat, true);
+    carry(&uni c, &uni s);
+    poll(&uni s, &uni seen, &uni nx, &uni sat, true);
     sat.clear();
     expectUInt(u64.from(s.liveStreams()), 0u64, "ends: the 60 streams have left the table");
     // 60 more streams (ids 121 on), the first wave's blocks never released
@@ -366,12 +366,12 @@ fn main() i32 {
       let id = c.sendRequest(post(), BodyLength.sized(1000000u64));
       k = k + 1u32;
     }
-    carry(&mut c, &mut s);
-    poll(&mut s, &mut seen, &mut nx, &mut sat, true);
+    carry(&uni c, &uni s);
+    poll(&uni s, &uni seen, &uni nx, &uni sat, true);
     var wire2 = List[u8]();
-    roundsOf(&mut wire2, streamsN, 2u32 * streamsN, 0u32, 40u32);
+    roundsOf(&uni wire2, streamsN, 2u32 * streamsN, 0u32, 40u32);
     var seen2 = seenNone();
-    let st2 = sitting(&mut s, &wire2, 0usize, &mut seen2, &mut nx, &mut sat, lent0);
+    let st2 = sitting(&uni s, &wire2, 0usize, &uni seen2, &uni nx, &uni sat, lent0);
     expect(st2.from < wire2.len(), "ends: the second 60 streams stall too");
     expectUInt(seen2.events, limitBlocks, "ends: at the limit's 164 blocks, as a fresh connection: what the ended streams held was given back");
     sat.clear();
