@@ -10,6 +10,10 @@ Lane 3091's note (merge details, judgement calls) is in `git show 2fbb6fc60:buil
 - Mutants: HTTP/3 credit gate off -> inOrder(20) 0 of 20 (plus 2 checks); HTTP/2 sendCredit unbounded -> inOrder(20) 0 of 20 (plus 1); HTTP/3 send share unbounded -> 5 checks fail, connection lost.
 - Unread streams hold one smallest block (4 KiB, in QUIC) per stalled stream; test checks <= streams x 4096. Say so in the report.
 
+## Suite result (arrived after the handover; replaces item 1 below)
+build\suite-3093-e.log: 3071 runs, 3067 passed, 1 skipped, 3 failed, all program timeouts at 60 s beside gates: core_nullable_literal_first, closure_callable_owner_variance, enum_flow_closure_arg_local_view_accepted. All three pass alone (build\suite-three-3093-f.log, 4 of 4 runs). The suite is done at this head; rerun only after the next merge of master.
+The rows.sh run started by 3093 may still have been waiting on the gate: check for a live one before starting it again.
+
 ## Left
 0. Before the PR: restore build/HANDOVER.md to master's (`git checkout origin/master -- build/HANDOVER.md`, or `git rm` if master has none); design chat ruled lane notes do not merge (see commit 164130df5). Keep a copy outside the repo first.
 1. Suite: run build\suite.bat (vcvars, -j 8, long timeouts) through loaded-run -LrBuild, log build\suite-<N>-HHmm.log; takes 30+ min beside gates (run in background). The first run with default jobs had only 20 s compile timeouts in concurrency (load; that group passed with -j 2).
