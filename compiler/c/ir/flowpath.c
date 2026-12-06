@@ -6442,21 +6442,18 @@ static void pwRecvShapeLent(FnCallNode *call, Place *recvpl, uint32_t recvloan) 
     }
 }
 
-// The borrowed references that write, or that promise no change, which a value of a type
-// may hand a callee. A '&' ('ro') promises neither and is not counted
-enum PwWays {
-    PwWayWrites = 1,    // it holds a borrowed reference that may write
-    PwWayUni = 2,       // it holds a '&uni'
-    PwWayBeyond = 4,    // such a reference it holds, or an '&imm', points at what holds a '&uni', at any depth
-    PwWayImm = 8,       // it holds an '&imm' borrow, written so or by default ('&str')
-};
-
 // Past this many types within types the answer is what was found above them
 #define PwWayDepth 12
 
 // The structs being asked, so a type that reaches itself is asked once on each way down
 static StructNode *pwWaysAsking[PwWayDepth + 1];
 static int pwWaysNest = 0;
+
+static int pwWays(INode *type, int depth);
+
+int pwTypeWays(INode *type) {
+    return pwWays(type, 0);
+}
 
 static int pwWays(INode *type, int depth) {
     if (type == NULL || depth > PwWayDepth || !isTypeNode(type))
@@ -6551,30 +6548,48 @@ int pwFieldsApart(uint32_t var, uintptr_t fa, uintptr_t fb) {
 // both write ('g(&mut r, &mut *r)' for 'r &uni List'), or one writes and the other is
 // '&imm': the callee is checked as if what its '&uni' parameters point at, and what a
 // '&uni' it can read reaches, were reached by no other
-static void pwArgsTwice(FnCallNode *call, FnDclNode *meth, PathSet **argsets, uint32_t nargs) {
-    uint32_t localways[8];
-    uint32_t *ways = nargs <= 8 ? localways : (uint32_t *)memAllocBlk(nargs * sizeof(uint32_t));
+// The function value called counts as one more argument ('fnholds': a closure's borrows), the last.
+// A closure, or a struct or object a reference points at, holds ways its type does not show, and
+// the caller sees them in the loans it carries (row 1059)
+static void pwArgsTwice(FnCallNode *call, FnDclNode *meth, PathSet **argsets, uint32_t nargs, PathSet *fnholds) {
+    uint32_t total = fnholds ? nargs + 1 : nargs;
+    PathSet *localsets[9];
+    uint32_t localways[9];
+    PathSet **sets = total <= 9 ? localsets : (PathSet **)memAllocBlk(total * sizeof(PathSet *));
+    uint32_t *ways = total <= 9 ? localways : (uint32_t *)memAllocBlk(total * sizeof(uint32_t));
     int uni = 0;
-    for (uint32_t i = 0; i < nargs; ++i) {
-        ways[i] = argsets[i] ? pwWays(iexpGetTypeDcl(nodesGet(call->args, i)), 0) : 0;
-        uni |= ways[i] & (PwWayUni | PwWayBeyond);
+    for (uint32_t i = 0; i < total; ++i) {
+        INode *arg = i < nargs ? nodesGet(call->args, i) : call->objfn;
+        sets[i] = i < nargs ? argsets[i] : fnholds;
+        ways[i] = 0;
+        if (sets[i] == NULL)
+            continue;
+        INode *type = iexpGetTypeDcl(arg);
+        ways[i] = pwWays(type, 0);
+        INode *dcl = type ? itypeGetTypeDcl(type) : NULL;
+        int refarg = dcl && (dcl->tag == RefTag || dcl->tag == ArrayRefTag || dcl->tag == VirtRefTag) && pwIsBorrowed(dcl);
+        int held = loanArgHeld(sets[i], refarg);
+        ways[i] |= held | (held ? PwWayHolds : 0);
+        if (loanArgHoldsTwo(sets[i], refarg, arg, i >= nargs ? LoanArgFn : meth ? i : i + 1))
+            return;
+        uni |= ways[i] & (PwWayUni | PwWayBeyond | PwWayHolds);
     }
     if (!uni)
         return;
-    for (uint32_t j = 1; j < nargs; ++j) {
+    for (uint32_t j = 1; j < total; ++j) {
         for (uint32_t i = 0; i < j; ++i) {
             int writes = (ways[i] & ways[j] & PwWayWrites) != 0;
             int frozen = !writes && (((ways[i] & PwWayWrites) && (ways[j] & PwWayImm))
                     || ((ways[j] & PwWayWrites) && (ways[i] & PwWayImm)));
             if (!writes && !frozen)
                 continue;
-            INode *node = nodesGet(call->args, j);
-            uint32_t anum = meth ? i : i + 1;
-            uint32_t bnum = meth ? j : j + 1;
-            if (loanArgsTwice(argsets[i], ways[i] & PwWayUni, ways[i] & PwWayBeyond, argsets[j],
-                    ways[j] & PwWayBeyond, frozen, node, anum, bnum)
-                    || loanArgsTwice(argsets[j], ways[j] & PwWayUni, ways[j] & PwWayBeyond, argsets[i],
-                    ways[i] & PwWayBeyond, frozen, node, bnum, anum))
+            INode *node = j < nargs ? nodesGet(call->args, j) : call->objfn;
+            uint32_t anum = i >= nargs ? LoanArgFn : meth ? i : i + 1;
+            uint32_t bnum = j >= nargs ? LoanArgFn : meth ? j : j + 1;
+            if (loanArgsTwice(sets[i], ways[i] & PwWayUni, ways[i] & (PwWayBeyond | PwWayHolds), sets[j],
+                    ways[j] & (PwWayBeyond | PwWayHolds), frozen, node, anum, bnum)
+                    || loanArgsTwice(sets[j], ways[j] & PwWayUni, ways[j] & (PwWayBeyond | PwWayHolds), sets[i],
+                    ways[i] & (PwWayBeyond | PwWayHolds), frozen, node, bnum, anum))
                 return;
         }
     }
@@ -6823,8 +6838,8 @@ static PathSet *pwCall(FnCallNode *call) {
     }
     // Not where walking the arguments already refused something ('two(&uni s[i], &uni s[j])'):
     // that says it, and one fault is reported once
-    if (pathLoans && nargs > 1 && errors == errorsAtCall)
-        pwArgsTwice(call, meth, argsets, nargs);
+    if (pathLoans && (nargs > 1 || fnholds || nargs) && errors == errorsAtCall)
+        pwArgsTwice(call, meth, argsets, nargs, fnholds);
     int closurefault = 0;
     if (pathLoans && nargs > 1 && errors == errorsAtCall)
         closurefault = pwClosureArgs(call, meth, argsets, nargs);

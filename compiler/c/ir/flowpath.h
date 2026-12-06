@@ -206,6 +206,19 @@ FnDclNode *flowCallMethod(FnCallNode *call);
 // '&uni' by value, so no other field reaches what it points at (row 1046)
 int pwFieldsApart(uint32_t var, uintptr_t fa, uintptr_t fb);
 
+// The borrowed references that write, or that promise no change, which a value of a type
+// may hand a callee. A '&' ('ro') promises neither and is not counted
+enum PwWays {
+    PwWayWrites = 1,    // it holds a borrowed reference that may write
+    PwWayUni = 2,       // it holds a '&uni'
+    PwWayBeyond = 4,    // such a reference it holds, or an '&imm', points at what holds a '&uni', at any depth
+    PwWayImm = 8,       // it holds an '&imm' borrow, written so or by default ('&str')
+    PwWayHolds = 16,    // the loans a value carries give ways its type does not show (row 1059)
+};
+
+// The ways a value of 'type' may hand a callee (PwWays)
+int pwTypeWays(INode *type);
+
 // Print the walk's tallies for -V 2
 void flowPathPrint();
 

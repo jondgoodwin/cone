@@ -1,20 +1,18 @@
-// The readers of a response, now sinks: 'stream' reads through a stages.ReaderSink and
-// 'events' through the package's SseParseStage, against a loopback server of the package's
-// own. Checked, in order:
+// The readers of a response: 'stream' walks the body generator, 'events' the event
+// generator, against a loopback server of the package's own. Checked, in order:
 //   - a body of 24 MiB (ninety times the 256 KiB window) read slowly by 'stream': every
 //     byte arrives, in order, whole; the bytes lent (both ends' buffers) stay far below
-//     the body while the reader sleeps 2 ms a piece, and every buffer is home after.
-//     (A sink that drained by Chain.advance would stop at the window);
-//   - the same body read straight through a ReaderSink with 'streamTo': whole, one end;
-//   - each terminal case read through a ReaderSink: Done (a short body), Cancelled (the
-//     fetch's group cancelled mid-body), TimedOut (a deadline passed while the server
-//     stalls), Failed (a refused connection: the caller's Err and the reader's);
+//     the body while the reader sleeps 2 ms a piece, and every buffer is home after;
+//   - each terminal case walked: Done (a short body: the generator's one None), Cancelled
+//     (the fetch's group cancelled mid-body: the walker's Err), TimedOut (a deadline passed
+//     while the server stalls), Failed (a refused connection: the caller's Err, no walk);
 //   - a BodyStream dropped mid-body (a 1 GiB body, one piece read): the rest of the fetch
 //     is cancelled, the server's writes fail, every buffer home;
 //   - an EventStream dropped mid-stream, the same;
 //   - a flood of tiny events (200,000 of nine bytes) that the reader does not begin to
 //     read for half a second: every event arrives after, and the bytes lent never pass
 //     the bound, which is the window and not the number of events.
+// (The 24 MiB read straight through a ReaderSink was the same walk as the first: dropped.)
 
 mod readersink;
 
@@ -32,7 +30,7 @@ import sse;
 import actors;
 import aio use IoLimits;
 import actorhttp use HttpClient, Server, ServerConfig, FetchError, HttpRoutes, HttpHandler, HttpRequest, HttpResponse;
-import stages use ChunkSink, ChunkSource, Ending, ReaderSink, readSink, PieceItem;
+import stages use PieceItem;
 import cancelgroups use Cancelled;
 
 fn yes(b: bool) &str {if b {"yes"} else {"NO"}}
@@ -291,7 +289,7 @@ fn noteEnd(e: &FetchError) {
 actor Reader {
   client: HttpClient;
 
-  pub async fn run(self, u: String, paceMs: i64, stopAfter: u64, lim: IoLimits) {
+  pub async fn run(self, u: String, paceMs: i64, stopAfter: u64, lim: IoLimits, cancel: CancelGroup, cancelAfter: u64) {
     let r = await client.streamIn(Request.get(u.view()), lim);
     var at = 0u64;
     var pieces = 0u64;
@@ -306,6 +304,7 @@ actor Reader {
                 case let Some(piece) {
                   check(&piece, at);
                   at = at + u64.from(piece.len());
+                  if cancelAfter > 0u64 && at >= cancelAfter {cancel.cancel();}
                   pieces = pieces + 1u64;
                   if stopAfter > 0u64 && pieces >= stopAfter {
                     tally.ended.add(1u64);
@@ -323,75 +322,6 @@ actor Reader {
         }
       }
       case let Err(e) {tally.headErrs.add(1u64);}
-    }
-    tally.ended.add(1u64);
-  }
-}
-
-// A ReaderSink whose answers keep the ending's text
-fn mkText(c: &IoBuf) Result[Option[String], AnyError] {
-  Ok[Option[String], AnyError](Some[String](String.fromBytes(c.view())))
-}
-
-fn mkEnd(how: &Ending) Result[Option[String], AnyError] {
-  match how {
-    case is Finished { Ok[Option[String], AnyError](None[String]) }
-    case let &Failed(e) {
-      match e.downcastRef[FetchError]() {
-        case let Some(fe) {
-          if fe.isCancelled() { Err[Option[String], AnyError](AnyError.msg("cancelled")) }
-          else if fe.isTimedOut() { Err[Option[String], AnyError](AnyError.msg("deadline passed")) }
-          else { Err[Option[String], AnyError](AnyError.msg("failed")) }
-        }
-        else { Err[Option[String], AnyError](AnyError.msg("not a FetchError")) }
-      }
-    }
-  }
-}
-
-// streamTo into a ReaderSink read here; 'cancelAfter' bytes then the group is cancelled (0: never)
-actor SinkReader {
-  client: HttpClient;
-
-  pub async fn run(self, u: String, lim: IoLimits, cancel: CancelGroup, cancelAfter: u64) {
-    let rs = ReaderSink[Result[Option[String], AnyError]](&mkText, &mkEnd);
-    let r = await client.streamToIn(Request.get(u.view()), rs.clone(), lim);
-    var at = 0u64;
-    match r {
-      case is Ok {
-        var going = true;
-        while going {
-          let n = await readSink(&rs);
-          match n {
-            case let Ok(ok) {
-              match ok {
-                case let Some(piece) {
-                  check(&piece, at);
-                  at = at + u64.from(piece.len());
-                  if cancelAfter > 0u64 && at >= cancelAfter {cancel.cancel();}
-                }
-                case is None[String] {tally.clean.add(1u64); going = false;}
-              }
-            }
-            case let Err(e) {
-              let text = (String() <- e);
-              if text.view() == "cancelled" {tally.cancelled.add(1u64);}
-              else if text.view() == "deadline passed" {tally.timedOut.add(1u64);}
-              else {tally.failed.add(1u64);}
-              going = false;
-            }
-          }
-        }
-      }
-      case let Err(e) {
-        tally.headErrs.add(1u64);
-        // the sink's one end, Failed, is read here too
-        let n = await readSink(&rs);
-        match n {
-          case is Err {tally.failed.add(1u64);}
-          else {}
-        }
-      }
     }
     tally.ended.add(1u64);
   }
@@ -461,7 +391,7 @@ fn main() i32 {
     reset();
     {
       let r = Reader(HttpClient.standard());
-      r.run(url(port, "/big/25165824"), 2i64, 0u64, IoLimits.none());
+      r.run(url(port, "/big/25165824"), 2i64, 0u64, IoLimits.none(), none, 0u64);
       let peak = waitPeak(&tally.ended, 1u64);
       printStr("24 MiB read through stream() 2 ms a piece: bytes ");
       printUInt(tally.bytes.load());
@@ -477,29 +407,11 @@ fn main() i32 {
     printStr(yes(allHome()));
     printStr("\n");
 
-    // The same body straight through a ReaderSink
+    // Each terminal case
     reset();
     {
-      let r = SinkReader(HttpClient.standard());
-      r.run(url(port, "/big/25165824"), IoLimits.none(), none, 0u64);
-      waitFor(&tally.ended, 1u64);
-      printStr("24 MiB through a ReaderSink: bytes ");
-      printUInt(tally.bytes.load());
-      printStr(", wrong bytes ");
-      printUInt(tally.bad.load());
-      printStr(", ended clean ");
-      printUInt(tally.clean.load());
-      printStr("\n");
-    }
-    printStr("...every buffer home: ");
-    printStr(yes(allHome()));
-    printStr("\n");
-
-    // Each terminal case through a ReaderSink
-    reset();
-    {
-      let r = SinkReader(HttpClient.standard());
-      r.run(url(port, "/big/5000"), IoLimits.none(), none, 0u64);
+      let r = Reader(HttpClient.standard());
+      r.run(url(port, "/big/5000"), 0i64, 0u64, IoLimits.none(), none, 0u64);
       waitFor(&tally.ended, 1u64);
       printStr("Done: bytes ");
       printUInt(tally.bytes.load());
@@ -512,8 +424,8 @@ fn main() i32 {
     reset();
     {
       let g = CancelGroup.make();
-      let r = SinkReader(HttpClient.standard());
-      r.run(url(port, "/big/1073741824"), IoLimits.within(g.clone()), g, 1048576u64);
+      let r = Reader(HttpClient.standard());
+      r.run(url(port, "/big/1073741824"), 0i64, 0u64, IoLimits.within(g.clone()), g, 1048576u64);
       waitFor(&tally.ended, 1u64);
       printStr("Cancelled mid-body: cancelled ");
       printUInt(tally.cancelled.load());
@@ -527,8 +439,8 @@ fn main() i32 {
     }
     reset();
     {
-      let r = SinkReader(HttpClient.standard());
-      r.run(url(port, "/stall/100000"), IoLimits.until(Instant.now() + Duration.fromMillis(400i64)), none, 0u64);
+      let r = Reader(HttpClient.standard());
+      r.run(url(port, "/stall/100000"), 0i64, 0u64, IoLimits.until(Instant.now() + Duration.fromMillis(400i64)), none, 0u64);
       waitFor(&tally.ended, 1u64);
       printStr("TimedOut mid-body: timed out ");
       printUInt(tally.timedOut.load());
@@ -539,13 +451,11 @@ fn main() i32 {
     reset();
     {
       // port 1 on loopback is closed
-      let r = SinkReader(HttpClient.standard());
-      r.run(url(1u16, "/big/10"), IoLimits.none(), none, 0u64);
+      let r = Reader(HttpClient.standard());
+      r.run(url(1u16, "/big/10"), 0i64, 0u64, IoLimits.none(), none, 0u64);
       waitFor(&tally.ended, 1u64);
       printStr("Failed before the head: the caller's Err ");
       printUInt(tally.headErrs.load());
-      printStr(", the reader's failure ");
-      printUInt(tally.failed.load());
       printStr("\n");
     }
     printStr("...every buffer home: ");
@@ -556,7 +466,7 @@ fn main() i32 {
     reset();
     {
       let r = Reader(HttpClient.standard());
-      r.run(url(port, "/big/1073741824"), 0i64, 3u64, IoLimits.none());
+      r.run(url(port, "/big/1073741824"), 0i64, 3u64, IoLimits.none(), none, 0u64);
       waitFor(&tally.ended, 1u64);
       waitFor(&tally.serverStopped, 1u64);
       printStr("a BodyStream dropped after 3 pieces of 1 GiB: the server's writes failed ");
