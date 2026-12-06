@@ -1,34 +1,32 @@
-// ressinkbench: one large response sent two ways, alternated, to read what
-// 'Exchange.bodySink()' costs against 'write' of Strings (streaming bodies, step 4,
-// the server response). The same loopback server of this package answers both, a
-// body of 'MiB' mebibytes in 64 KiB blocks, and the same client takes it
-// (HttpClient.streamTo into a counting sink), so only the server's side differs:
+// ressinkbench: one large response sent two ways, alternated, to read what a sized
+// body costs against a chunked one (streaming bodies, step 4, the server response).
+// The same loopback server of this package (a respond route) answers both, a body of
+// 'MiB' mebibytes in 64 KiB blocks, and the same client takes it (HttpClient.streamTo
+// into a counting sink), so only the server's side differs:
 //
-//   write   a handler awaiting 'ex.write(String)' for each block: the String is copied
-//           into pool buffers on the service thread, the awaited reply is the credit
-//   sink    a handler that takes 'ex.bodySink()' and wires a ListSource (the block
-//           repeated, lending buffers from a 256 KiB window) to it: each chunk is
-//           moved to the connection as it is (S9 PR 2; before, it was copied on the
-//           service thread into a buffer of its own) and its death returns the credit
+//   write   'HttpResponse.sized': the generator below is the body, with a declared Content-Length
+//   gen     'HttpResponse.stream' of the same generator (chunked: no Content-Length), row 801's
 //
-// 'rounds' rounds, write first then sink in each, in one process, so the two modes
-// alternate on the same machine in the same minute. Each run prints its time from
-// asking for the fetch to the last byte counted, the rate, and the most bytes lent by the
-// buffer pool that the counting side saw (both ends' buffers). A last line gives the
-// median of each mode. This is the measurement that decides whether the sink needs the
-// hand-back instead of the copy; it is not a gate.
+// The generator yields the block in a pool buffer each piece, walked by the connection.
+// NOTE (row 1136): before, 'write' was a handler awaiting 'ex.write(String)' for each block and
+// 'sink' was 'ex.bodySink()' wired to a ListSource; the Exchange API is gone from this
+// server (and the package), so 'write' is now the sized generator and the 'sink' mode is removed.
+//
+// 'rounds' rounds, write and gen in each, in one process, so the modes alternate on the same
+// machine in the same minute. Each run prints its time from asking for the fetch to the last
+// byte counted, the rate, and the most bytes lent by the buffer pool that the counting side
+// saw (both ends' buffers). A last line gives the median of each mode. It is not a gate.
 //
 // The other direction (streaming bodies, step 4, the client upload): the same server also
 // takes POST /up, which reads the body whole and answers its length, and each round then
-// uploads 'MiB' mebibytes two ways, so the copy in the upload sink has its own reading:
+// uploads 'MiB' mebibytes two ways:
 //
 //   upstring   the body one String in the Request (the whole body in memory before it starts)
-//   upsink     'client.upload' with the ListSource of the sink mode writing to 'up.sink()': each
-//              chunk is copied on the service thread into a buffer of its own and the original
-//              goes back to the source once the core has accepted the copy
+//   upsink     'client.upload' with a ListSource writing to a 'stages.sinkStream',
+//              its generator the body: each chunk is moved to the connection
 //
 // Each prints its time from asking for the fetch to the answer, the rate, and (upsink) the most
-// bytes lent. The server reads the whole request body (ServerConfig.maxBody is raised), so the
+// bytes lent. The server reads the whole request body (body.all with a high limit), so the
 // server's memory is the body's size in both modes.
 //
 //   congo run --release packages/actorhttp/examples/ressinkbench.cone -- 256 5
@@ -39,15 +37,15 @@ mod ressinkbench;
 
 import stdio use *;
 import sync use Oneshot, OneshotSender, OneshotReceiver, Channel, Sender, Receiver;
-import collections use List, String;
+import collections use List, String, AnyError;
 import time use Instant;
 import iobuf use IoBuf;
 import iocore use SocketAddr;
 import http use *;
 import httpclient use Request;
 import actors;
-import actorhttp use HttpClient, Server, ServerConfig, Exchange;
-import stages use ChunkSink, ChunkSource, Ending, ChunkWindow;
+import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpHandler, HttpRequest, HttpResponse;
+import stages use ChunkSink, ChunkSource, Ending, ChunkWindow, PieceItem, sinkStream;
 
 const blockSize = 65536usize;
 
@@ -71,7 +69,7 @@ fn blockBytes() List[u8] {
   piece
 }
 
-// ---- the source of the sink mode: the block repeated, a block per chunk ----
+// ---- the source of the upsink mode: the block repeated, a block per chunk ----
 
 actor ListSource is ChunkSource {
   down: ChunkSink;
@@ -124,73 +122,59 @@ actor ListSource is ChunkSource {
   }
 }
 
-// ---- the server: GET /write/N and /sink/N answer N bytes (N a multiple of 64 KiB) ----
+// ---- the server: a respond route. GET /write/N (a sized body, Content-Length N), GET /gen/N (chunked) and POST /up ----
 
 fn number(s: &str) u64 { u64.parse(s) || 0u64 }
 
-actor Handler {
-  ex: Exchange;
-
-  pub async fn run(self) {
-    let path = String.from(ex.request.path());
-    let p = path.view();
-    if p == "/up" {
-      var said = String.from("len=");
-      said.appendUInt(u64.from(ex.request.body.len()));
-      ex.respond(ResponseHead.make(200u16), said);
-      return;
-    }
-    let viaSink = p.len > 6usize && &p[0usize ..< 6usize] == "/sink/";
-    let n = number(&p[if viaSink {6usize} else {7usize} ..]);
-    ex.start(ResponseHead.make(200u16), BodyLength.sized(n));
-    if viaSink {
-      let sink = ex.bodySink();
-      let g = ListSource(sink, blockBytes(), n);
-      g.start();
-      return;
-    }
-    let one = String.fromBytes(blockBytes().view());
-    var at = 0u64;
-    var going = true;
-    while going && at < n {
-      let w = await ex.write(one.clone());
-      match w {
-        case is Ok { at = at + u64.from(blockSize); }
-        case is Err { going = false; }
-      }
-    }
-    if going {
-      let f = await ex.finish();
-    }
+// The block repeated, copied into a pool buffer for each piece
+async fn blocks(var one: List[u8], n: u64) yields fn(back: Option[IoBuf]) PieceItem {
+  var at = 0u64;
+  while at < n {
+    var b = IoBuf(blockSize);
+    _ = b.append(one.view());
+    at = at + u64.from(blockSize);
+    yield Ok[IoBuf, AnyError](b);
   }
+}
+
+actor Responder is HttpHandler {
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    let p = String.from(req.path());
+    if p.view() == "/up" {
+      let r = await req.body.all(1610612736usize);       // the uploads are read whole
+      var said = String.from("len=");
+      match r {
+        case let Ok(s) { said.appendUInt(u64.from(s.len())); }
+        case let Err(e) { said.appendUInt(0u64); }
+      }
+      return HttpResponse.bytes(200u16, said);
+    }
+    let viaWrite = p.view().len > 7usize && &p.view()[0usize ..< 7usize] == "/write/";
+    let n = number(&p.view()[if viaWrite {7usize} else {5usize} ..]);      // after "/write/" or "/gen/"
+    if viaWrite {
+      return HttpResponse.sized(ResponseHead.make(200u16), n, Uni(blocks(blockBytes(), n)));
+    }
+    HttpResponse.stream(ResponseHead.make(200u16), Uni(blocks(blockBytes(), n)))
+  }
+}
+
+fn makeResponder() HttpHandler {
+  let h = Responder();
+  let r: HttpHandler = h;
+  r
 }
 
 actor Acceptor {
   server: Server;
 
   pub async fn open(self, ports: Sender[u16]) {
-    var scfg = ServerConfig.make();
-    scfg.maxBody = 1610612736usize;        // the uploads are read whole
-    let r = await actorhttp.listen(SocketAddr.localhost(0u16), scfg);
-    var res = r;
+    let cfg = ServerConfig.make().routes(HttpRoutes.make().respond("", "/", &makeResponder).unlimitedBody());
+    var res = await actorhttp.listen(SocketAddr.localhost(0u16), cfg);
     match &mut res {
       case var &mut Ok(ok) {server <-> *ok;}
       case let &mut Err(e) {printStr("listen failed\n");}
     }
     ports.send(server.port());
-  }
-
-  pub async fn serve(self) {
-    while true {
-      let n = await server.next();
-      match n {
-        case var Ok(ok) {
-          let h = Handler(ok);
-          h.run();
-        }
-        case let Err(e) {break;}
-      }
-    }
   }
 
   pub async fn stop(self) {
@@ -269,24 +253,25 @@ actor Uploader {
     var said = String();
     var good = false;
     if viaSink {
-      let up = client.upload(Request.make("POST", url.view()), BodyLength.sized(size));
-      let g = ListSource(up.sink(), blockBytes(), size);
+      let sink, pieces = sinkStream();
+      let answer = client.upload(Request.make("POST", url.view()), BodyLength.sized(size), pieces);
+      let g = ListSource(sink, blockBytes(), size);
       g.start();
-      let r = await up.stream();
+      let r = await answer;
       match r {
         case let Ok(bs) {
           good = bs.status == 200u16;
           var going = true;
           while going {
-            let n = await bs.read();
-            match n {
-              case let Ok(ok) {
-                match ok {
-                  case let Some(piece) {said.append(piece.view());}
-                  case is None[String] {going = false;}
+            let step = await bs.body.next(None[IoBuf]);
+            match step {
+              case var Some(item) {
+                match item {
+                  case var Ok(piece) {said.appendBytes(piece.view());}
+                  case is Err {good = false; going = false;}
                 }
               }
-              case let Err(e) {good = false; going = false;}
+              case is None {going = false;}
             }
           }
         }
@@ -356,26 +341,26 @@ fn runUp(sinkMode: bool, port: u16, size: u64) u64 {
   ns / 100000u64
 }
 
-fn url(port: u16, sinkMode: bool, size: u64) String {
+fn url(port: u16, path: &str, size: u64) String {
   var u = String.from("http://127.0.0.1:");
   u.appendUInt(u64.from(port));
-  u.append(if sinkMode {"/sink/"} else {"/write/"});
+  u.append(path);
   u.appendUInt(size);
   u
 }
 
 // One run: its milliseconds-times-ten, or 0 if wrong
-fn run(sinkMode: bool, port: u16, size: u64) u64 {
+fn run(what: &str, path: &str, port: u16, size: u64) u64 {
   peak.store(0u64);
   var tx: OneshotSender[u64];
   var rx: OneshotReceiver[u64];
   tx, rx = Oneshot[u64].make();
   let t0 = Instant.now();
   let f = Fetcher(HttpClient.standard());
-  f.run(url(port, sinkMode, size), Counter(tx));
+  f.run(url(port, path, size), Counter(tx));
   let got = rx.recv() || 0u64;
   let ns = u64.from(t0.elapsed().nanos());
-  printStr(if sinkMode {"sink  "} else {"write "});
+  printStr(what);
   if got != size {
     printStr("WRONG: ");
     printUInt(got);
@@ -423,7 +408,7 @@ fn main(argc: i32, argv: **u8) i32 {
   var prx: Receiver[u16];
   ptx, prx = Channel[u16].make();
   var writes = List[u64]();
-  var sinks = List[u64]();
+  var gens = List[u64]();
   var upStrings = List[u64]();
   var upSinks = List[u64]();
   var wrong = false;
@@ -431,14 +416,13 @@ fn main(argc: i32, argv: **u8) i32 {
     let acceptor = Acceptor(Server.none());
     acceptor.open(ptx);
     let port = prx.recv() || 0u16;
-    acceptor.serve();
     var k = 0u32;
     while k < rounds {
-      let a = run(false, port, size);
-      let b = run(true, port, size);
-      if a == 0u64 || b == 0u64 {wrong = true;}
+      let a = run("write ", "/write/", port, size);
+      let g = run("gen   ", "/gen/", port, size);
+      if a == 0u64 || g == 0u64 {wrong = true;}
       writes.push(a);
-      sinks.push(b);
+      gens.push(g);
       let c = runUp(false, port, size);
       let d = runUp(true, port, size);
       if c == 0u64 || d == 0u64 {wrong = true;}
@@ -450,15 +434,14 @@ fn main(argc: i32, argv: **u8) i32 {
   }
   finalAll();
   let mw = median(&writes);
-  let ms = median(&sinks);
   printStr("median of ");
   printUInt(u64.from(rounds));
   printStr(", ");
   printUInt(u64.from(mib));
   printStr(" MiB: write ");
   printUInt(mw / 10u64);
-  printStr(" ms, sink ");
-  printUInt(ms / 10u64);
+  printStr(" ms, gen ");
+  printUInt(median(&gens) / 10u64);
   printStr(" ms, upload: upstring ");
   printUInt(median(&upStrings) / 10u64);
   printStr(" ms, upsink ");

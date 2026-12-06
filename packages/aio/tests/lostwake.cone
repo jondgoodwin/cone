@@ -1,0 +1,91 @@
+// Row 1190: aio's idle backstop. A wake is dropped on purpose (iocore.dbgDropNextWake: the post is counted and the
+// wake word raised, but nothing reaches the port, as in row 1190's dump) while the I/O thread sleeps with nothing to
+// do. The job the wake was for must still run within about a second (the backstop caps the idle wait at 1 s), the
+// lost-wake counter must read 1 (a line "aio: the I/O thread found work queued ..." goes to stderr), and the loop
+// must be healed: the jobs after it run at once, and the counter stays 1.
+mod lostwake;
+
+import testing use *;
+import sync use Oneshot, OneshotSender, OneshotReceiver;
+import iocore use SocketAddr, IoError;
+import time use Instant, Duration;
+import thread;
+import actors;
+import aio use UdpSocket;
+
+const workers = 2u32;
+
+let lateMs: Atomic[u64];
+let afterMs: Atomic[u64];
+let lostMid: Atomic[u64];
+
+fn @initpure init() {
+  lateMs = Atomic[u64].of(0u64);
+  afterMs = Atomic[u64].of(0u64);
+  lostMid = Atomic[u64].of(0u64);
+}
+
+// The socket names nothing, so the answer is an error; what is counted is that the job ran
+fn answered(r: Result[SocketAddr, IoError]) u64 {
+  match r {
+    case let Ok(a) {0u64}
+    else {1u64}
+  }
+}
+
+actor Peer {
+  pub async fn run(self, done: OneshotSender[u64]) {
+    // Binds, sends and sleeps now run on the caller's worker and queue nothing for the I/O thread (rows 938, 1176). A
+    // control on a handle with no entry in the shared table (here, localAddr of a socket naming nothing) still goes
+    // to the I/O thread as a job, with a wake. The first one starts the I/O thread; then it goes idle
+    var ok = 0u64;
+    let s = UdpSocket.none();
+    ok = ok + answered(await s.localAddr());
+    thread.sleep(Duration.fromMillis(300i64));
+    // The wake for this job is dropped
+    iocore.dbgDropNextWake();
+    let t1 = Instant.now();
+    ok = ok + answered(await s.localAddr());
+    lateMs.store(u64.from((Instant.now() - t1).nanos()) / 1000000u64);
+    lostMid.store(aio.opStats().lostWakes);
+    // The loop is healed: wakes work again, and no second wait is lost
+    thread.sleep(Duration.fromMillis(300i64));
+    let t2 = Instant.now();
+    var i = 0u64;
+    while i < 5u64 {
+      ok = ok + answered(await s.localAddr());
+      i = i + 1u64;
+    }
+    afterMs.store(u64.from((Instant.now() - t2).nanos()) / 1000000u64);
+    var dn = done;
+    dn.send(ok);
+  }
+}
+
+fn main() i32 {
+  initAll();
+  actors.configure(actors.Options(workers: workers));
+  var tx: OneshotSender[u64];
+  var rx: OneshotReceiver[u64];
+  tx, rx = Oneshot[u64].make();
+  {
+    let peer = Peer();
+    peer.run(tx);
+  }
+  var ok = 0u64;
+  match rx.recv() {
+    case let Some(n) {ok = n;}
+    else {expect(false, "the peer said it was done");}
+  }
+  let lost = aio.opStats().lostWakes;
+  finalAll();
+  expectUInt(ok, 7u64, "every job answered");
+  expect(lateMs.load() >= 500u64, "the dropped wake was not made up for at once (the job waited on the backstop)");
+  // The bounds are loose because the package's tests run side by side on a loaded machine; the counters are the
+  // exact checks (an unhealed loop would lose each of the five later wakes too, and read 6 at the end)
+  expect(lateMs.load() < 4000u64, "the job with the dropped wake ran within about a second");
+  expectUInt(lostMid.load(), 1u64, "the lost-wake counter after the dropped wake");
+  expect(afterMs.load() < 4500u64, "the binds after it ran at once (the loop is healed)");
+  expectUInt(lost, 1u64, "the lost-wake counter at the end");
+  done()
+}

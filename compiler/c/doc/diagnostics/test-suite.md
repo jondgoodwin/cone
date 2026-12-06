@@ -796,6 +796,37 @@ runner then compiles that entry with `--llvmir`. It is how a scenario that
 links two objects asserts on both: that a symbol both define has the same
 linkage in each, say.
 
+`hosts = ["windows", "linux", "macos"]` (any of them) limits a check to those hosts
+(`HOST_OS` in `test/run.py`); without it a check runs everywhere. It is for what one
+platform's compiler output holds and the others' cannot: `each_adapters_fused` asks
+for the x86 vectorizer's `mul <2 x i64>` on Windows and Linux only, since arm64
+vectorizes the loop into other instructions.
+
+`cpus = ["x86_64", "arm64"]` (either or both) on a scenario, or on a `[[scenario.x.run]]`
+entry, limits it to hosts of those CPU families (`HOST_CPU` in `test/run.py`, from
+`platform.machine()`); on any other host the run reports `skip` with the reason. It is
+for a test that cannot be built on the other family: `intrinsic_sha_run` calls x86 SHA
+intrinsics, which the arm64 compiler rightly refuses (Error 1642). Any other name is a
+suite error, as with `hosts`.
+
+**COMDATs on macOS.** Mach-O has no COMDATs, and conec writes none for an Apple target
+(`genlComdatSupport`), so a `symbols` check that spells `comdat nodeduplicate` or
+`comdat any` would fail there for want of what the platform cannot hold. The checks
+stay written for the COMDAT platforms, and for a compile whose target is Mach-O the
+runner (`host_needle` in `test/run.py`) removes the COMDAT part from each `contains`
+needle before it reads. The target decides, not the host (`target_has_comdats`): an
+explicit `--triple=` naming apple, darwin or macos is Mach-O on every host, any other
+explicit triple (a `module_c_system` run for `i686-pc-windows-msvc` on a Mac) keeps its
+COMDATs, and with no triple it is the host's format. What stays in the needle: the kind, the linkage and the name must still be present, so a definition that
+is lost, or whose linkage changes, still fails. A needle that asks only for a COMDAT
+(`$f = comdat ...`) is dropped there. What this loses: an `excludes` needle that names
+a COMDAT is true on macOS whatever the code does (nothing can carry one), so it guards
+nothing on that host; it guards Windows and Linux. What keeps a symbol discardable on
+macOS is its linkage plus the assembler's `.subsections_via_symbols` (each non-private
+symbol is an atom `dead_strip` may drop), which `core_genllvm_macho_atoms` pins in the
+assembly for an Apple triple on every host: a vtable turned `private`, or the
+directive lost, is what would make macOS binaries keep every vtable's methods.
+
 The `trust` target (a `compile` or `run` scenario) is the output of a second run
 of the same source with `--report-trust`, which generates no code; its lines are
 `<kind> <file>:<line> <function> [<what>]`, so a check names a site by kind, line

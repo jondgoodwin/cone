@@ -1,28 +1,29 @@
-// A client request fed by a stream: 'HttpClient.upload' (upload.cone), against the package's own server, over
-// HTTP/1.1 in the clear and over HTTP/2 through TLS (the tls package's test certificates). The source is a
-// test actor, Gen, that lends its buffers from a ChunkWindow of 256 KiB and counts what it sent, was given back
-// and was stopped for. The server (maxBody 16 MiB) reads each body whole, checks the pattern and counts. Checked,
-// in each protocol:
+// A client request whose body comes from a stage pipeline: 'HttpClient.upload' given the generator of a
+// 'stages.sinkStream', against the package's own server, over HTTP/1.1 in the clear and over HTTP/2 through TLS (the tls
+// package's test certificates). The source is a test actor, Gen, that lends its buffers from a ChunkWindow of 256 KiB and
+// counts what it sent, was given back and was stopped for. The server (maxBody 16 MiB) reads each body whole, checks the
+// pattern and counts. Checked, in each protocol:
 //   - a sized body of 8 MiB: the server got every byte once, in order; status 200; the source never stopped;
-//   - an unsized body in chunks of 40,000 bytes (each goes to the fetch whole, not in pieces): whole, clean;
-//   - after the sized, the unsized, the past-the-length, the short, the failing-source, the 413, the dropped-Upload
-//     and the never-reads runs, every chunk's credit came back exactly once (the source keeps the block of each
-//     chunk it has out: a return with none out is a double return, a chunk still out is a lost one): the
-//     buffers' deaths return it;
-//   - a sized body the source runs past (50,000 over): the upload fails, the source is stopped once Failed, the
-//     server saw no body; one that ends short (50,000 under): the same;
+//   - an unsized body in chunks of 40,000 bytes (each goes to the connection whole, not in pieces): whole, clean;
+//   - after the sized, the unsized, the past-the-length, the short, the failing-source, the 413, the never-awaited and
+//     the never-reads runs, every chunk's credit came back exactly once (the source keeps the block of each chunk it has
+//     out: a return with none out is a double return, a chunk still out is a lost one): the buffers' deaths return it;
+//   - a sized body the source runs past (2,000,000 over): the upload fails, the source is stopped once Failed, the
+//     server saw no body; one that ends short (50,000 under): the upload fails and the source, which had ended, is not
+//     told;
 //   - a source that fails half way: the upload fails, the source is not stopped;
-//   - a body declared past the server's maxBody (24 MiB): the server's early 413 reaches 'stream', the source is
-//     stopped Finished and has sent a small part of the body;
+//   - a body declared past the server's maxBody (24 MiB): the server's early 413 is the answer, the body is dropped
+//     (the source, whose stream is gone, is stopped Failed) and it has sent a small part of the body;
 //   - a POST answered 307: the 307 is the response, the server saw the body once and nothing followed; answered 302:
 //     followed as a GET (no body), the server saw the body once;
-//   - a connection refused: the upload fails and the source is stopped Failed, whether 'stream' is asked at once or
-//     long after the failure;
-//   - 'stream' asked 400 ms after the whole body went: the response is waiting;
-//   - an Upload dropped without 'stream' while the source runs: the fetch is cancelled, the source stopped Failed;
-//   - (HTTP/1.1) a server that accepts and never reads, 256 MiB offered, a 1.5 s deadline: the source's sent bytes
-//     stop growing far below the body (the server holds the pipeline back), TimedOut, the source stopped Failed;
-// and, after each, every buffer is back in the pool.
+//   - a connection refused: the upload fails and the source is stopped Failed, whether it is awaited at once or long
+//     after its source began;
+//   - an upload awaited 400 ms after its source began: the source fills its window and waits, then all goes;
+//   - an upload never awaited: no request is made, the body is dropped and its source stopped Failed;
+//   - (HTTP/1.1) a server that accepts and never reads: its group cancelled, the upload ends Cancelled and the source
+//     is stopped Failed; and 256 MiB offered with a 1.5 s deadline: the source's sent bytes stop growing far below
+//     the body (the server holds the pipeline back), TimedOut, the source stopped Failed;
+// and, after each, every buffer is back in the pool. 'uploadgen' covers a body that is a generator of its own.
 
 mod upload;
 
@@ -35,16 +36,47 @@ import time use Instant, Duration;
 import sync use Channel, Sender, Receiver;
 import collections use List, String, AnyError;
 import iobuf use IoBuf;
-import iocore use SocketAddr;
+import iocore use SocketAddr, Cause, CancelGroup;
 import http use *;
 import httpclient use Request, Response;
 import tls;
 import actors;
 import aio use IoLimits;
-import actorhttp use HttpClient, Server, ServerConfig, Exchange, FetchError;
-import stages use ChunkSink, ChunkSource, Ending, ChunkWindow;
+import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpHandler, HttpRequest, HttpResponse, FetchError;
+import stages use ChunkSink, ChunkSource, Ending, ChunkWindow, sinkStream;
+import cancelgroups use Cancelled;
 
 fn yes(b: bool) &str {if b {"yes"} else {"NO"}}
+
+// A body's step in the shape the checks here read: its text, None at the end, else why not
+fn asText(step: Option[Result[IoBuf, AnyError]]) Result[Option[String], FetchError] {
+  match step {
+    case var Some(item) {
+      match item {
+        case var Ok(b) {Ok[Option[String], FetchError](Some[String](String.fromBytes(b.view())))}
+        case let Err(e) {Err[Option[String], FetchError](asFetchError(&e))}
+      }
+    }
+    case is None {Ok[Option[String], FetchError](None[String])}
+  }
+}
+
+// The FetchError a step's error holds; a cut walker's Cancelled as the FetchError of its cause
+fn asFetchError(e: &AnyError) FetchError {
+  match e.downcastRef[FetchError]() {
+    case let Some(fe) {
+      if fe.isCancelled() {FetchError.cancelled()}
+      else if fe.isTimedOut() {FetchError.timedOut()}
+      else {FetchError.failed(fe.failure.clone())}
+    }
+    else {
+      match e.downcastRef[Cancelled]() {
+        case let Some(c) {if c.cause == Cause.TimedOut {FetchError.timedOut()} else {FetchError.cancelled()}}
+        else {FetchError.cancelled()}
+      }
+    }
+  }
+}
 
 // ---------------------------------------------------------------------------
 // What the actors tell the main thread
@@ -136,8 +168,16 @@ fn lent() u64 {
 // Every buffer back in the pool, within a few seconds
 fn allHome() bool {
   let limit = Instant.now() + Duration.fromMillis(10000i64);
-  while lent() != 0u64 && Instant.now() < limit {thread.sleep(Duration.fromMillis(5i64));}
-  lent() == 0u64
+  // Read once, with the connection actors: a server connection in its closing sequence holds no buffer between
+  // its half-close and the linger read's buffer (closeOut), so "no buffer lent" alone can be true for a moment
+  // while a connection still lingers, and a second read of it then finds the linger buffer lent
+  var ok = false;
+  while !ok {
+    ok = lent() == 0u64 && actorhttp.liveConnActors() == 0u64;
+    if ok || Instant.now() >= limit {break;}
+    thread.sleep(Duration.fromMillis(5i64));
+  }
+  ok
 }
 
 // ---------------------------------------------------------------------------
@@ -243,18 +283,21 @@ actor Gen is ChunkSource {
 // The server: /sink, /r307, /r302 (POSTs, read whole), /get
 // ---------------------------------------------------------------------------
 
-actor Handler {
-  ex: Exchange;
-
-  pub async fn run(self) {
-    let path = String.from(ex.request.path());
-    let p = path.view();
-    let body = ex.request.body.view();
-    if p == "/get" {
+actor Handler is HttpHandler {
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    let path = String.from(req.path());
+    if path.view() == "/get" {
       tally.srvGet.add(1u64);
-      ex.respond(ResponseHead.make(200u16), String.from("got"));
-      return;
+      return HttpResponse.bytes(200u16, String.from("got"));
     }
+    // a declared length past the limit is answered 413 by the route itself (row 1135), before this handler runs
+    var whole = String.from("");
+    match await req.body.all(16777216usize) {
+      case var Ok(b) {whole = b;}
+      case let Err(e) {return HttpResponse.empty(400u16);}   // past the limit the server has answered 413 itself
+    }
+    let body = whole.view();
+    let p = path.view();
     // a POST: counted, and its body checked
     var bad = 0u64;
     var i = 0usize;
@@ -268,17 +311,22 @@ actor Handler {
       tally.srv307.add(1u64);
       var h = ResponseHead.make(307u16);
       h.headers.add("Location", "/sink");
-      ex.respond(h, String.from("moved"));
+      return HttpResponse.of(h, String.from("moved"));
     } else if p == "/r302" {
       tally.srv302.add(1u64);
       var h = ResponseHead.make(302u16);
       h.headers.add("Location", "/get");
-      ex.respond(h, String.from("moved"));
-    } else {
-      tally.srvSink.add(1u64);
-      ex.respond(ResponseHead.make(200u16), String.from("ok"));
+      return HttpResponse.of(h, String.from("moved"));
     }
+    tally.srvSink.add(1u64);
+    HttpResponse.bytes(200u16, String.from("ok"))
   }
+}
+
+fn makeHandler() HttpHandler {
+  let h = Handler();
+  let r: HttpHandler = h;
+  r
 }
 
 actor Acceptor {
@@ -292,19 +340,6 @@ actor Acceptor {
       case let &mut Err(e) {printStr("listen failed\n"); libc.exit(1i32);}
     }
     ports.send(server.port());
-  }
-
-  pub async fn serve(self) {
-    while true {
-      let n = await server.next();
-      match n {
-        case var Ok(ok) {
-          let h = Handler(ok);
-          h.run();
-        }
-        case let Err(e) {break;}
-      }
-    }
   }
 
   pub async fn stop(self) {
@@ -381,19 +416,22 @@ actor Up {
   pub async fn run(self, u: String, total: u64, chunk: usize, declared: u64, failAt: u64, lateMs: i64, deadlineMs: i64) {
     let framing = if declared > 0u64 {BodyLength.sized(declared)} else {BodyLength.unsized()};
     let lim = if deadlineMs > 0i64 {IoLimits.until(Instant.now() + Duration.fromMillis(deadlineMs))} else {IoLimits.none()};
-    let up = client.uploadIn(Request.make("POST", u.view()), framing, lim);
-    let g = Gen(up.sink(), total, chunk, failAt);
+    // the pipeline's end is the request's body: a sink and the generator of what is sent to it
+    let sink, body = sinkStream();
+    let answer = client.uploadIn(Request.make("POST", u.view()), framing, body, lim);
+    let g = Gen(sink, total, chunk, failAt);
     g.start();
+    // the upload starts when it is awaited: until then the source fills its window and waits
     if lateMs > 0i64 {
       let s = await aio.sleep(Duration.fromMillis(lateMs));
     }
-    let r = await up.stream();
+    let r = await answer;
     match r {
       case let Ok(bs) {
         tally.status.store(u64.from(bs.status));
         var going = true;
         while going {
-          let n = await bs.read();
+          let n = asText(await bs.body.next(None[IoBuf]));
           match n {
             case let Ok(ok) {
               match ok {
@@ -414,17 +452,39 @@ actor Up {
   }
 }
 
-// An Upload dropped while its source runs, without 'stream'
+// An upload made and never awaited, its source running: no fetch is made, and the body's drop tells the source
 actor Drop {
   client: HttpClient;
 
   pub async fn run(self, u: String, total: u64) {
     {
-      let up = client.upload(Request.make("POST", u.view()), BodyLength.sized(total));
-      let g = Gen(up.sink(), total, 65536usize, 0u64);
+      let sink, body = sinkStream();
+      let answer = client.upload(Request.make("POST", u.view()), BodyLength.sized(total), body);
+      let g = Gen(sink, total, 65536usize, 0u64);
       g.start();
     }
     let s = await aio.sleep(Duration.fromMillis(300i64));
+    tally.ended.add(1u64);
+  }
+}
+
+// An upload whose group is cancelled while it is under way (its source slowed by a server that never reads)
+actor Cut {
+  client: HttpClient;
+
+  pub async fn run(self, u: String, total: u64, group: CancelGroup) {
+    let sink, body = sinkStream();
+    let answer = client.uploadIn(Request.make("POST", u.view()), BodyLength.sized(total), body, IoLimits.within(group));
+    let g = Gen(sink, total, 65536usize, 0u64);
+    g.start();
+    let r = await answer;
+    match r {
+      case let Ok(ok) {tally.status.store(u64.from(ok.status));}
+      case let Err(e) {
+        tally.failed.add(1u64);
+        if e.isCancelled() {tally.timedOut.add(1u64);}
+      }
+    }
     tally.ended.add(1u64);
   }
 }
@@ -513,8 +573,8 @@ fn scenarios(secure: bool, port: u16, holePort: u16, dropHolePort: u16, label: &
   creditBack();
   home();
 
-  printStr("sized 1000000, the source runs 50000 past\n");
-  putBody(secure,port, "/sink", 1050000u64, 65536usize, 1000000u64, 0u64, 0i64, 0i64);
+  printStr("sized 1000000, the source runs 2000000 past\n");
+  putBody(secure,port, "/sink", 3000000u64, 65536usize, 1000000u64, 0u64, 0i64, 0i64);
   waitFor(&tally.stops, 1u64);
   server("");
   client();
@@ -523,7 +583,7 @@ fn scenarios(secure: bool, port: u16, holePort: u16, dropHolePort: u16, label: &
 
   printStr("sized 1000000, the source ends 50000 short\n");
   putBody(secure,port, "/sink", 950000u64, 65536usize, 1000000u64, 0u64, 0i64, 0i64);
-  waitFor(&tally.stops, 1u64);
+  waitFor(&tally.endsSent, 1u64);
   server("");
   client();
   creditBack();
@@ -566,31 +626,29 @@ fn scenarios(secure: bool, port: u16, holePort: u16, dropHolePort: u16, label: &
   client();
   home();
 
-  printStr("a connection refused, 'stream' asked at once\n");
+  printStr("a connection refused, awaited at once\n");
   putBody(secure,1u16, "/sink", 1000000u64, 65536usize, 1000000u64, 0u64, 0i64, 0i64);
   waitFor(&tally.endsSent, 1u64);
   client();
   home();
 
-  printStr("a connection refused, 'stream' asked 1.5 s later\n");
+  printStr("a connection refused, awaited 1.5 s later\n");
   putBody(secure,1u16, "/sink", 1000000u64, 65536usize, 1000000u64, 0u64, 1500i64, 0i64);
   waitFor(&tally.endsSent, 1u64);
   client();
   home();
 
-  printStr("'stream' asked 400 ms after the body went\n");
+  printStr("awaited 400 ms after the source began\n");
   putBody(secure,port, "/sink", 1000000u64, 65536usize, 1000000u64, 0u64, 400i64, 0i64);
   server("");
   client();
   home();
 
-  printStr("an Upload dropped without 'stream' while its source runs\n");
+  printStr("an upload never awaited while its source runs\n");
   reset();
   {
     let d = Drop(newClient(secure));
-    // Plain HTTP goes to a never-reads server of its own: /sink answers 413 at the head (maxBody 16 MiB) and can settle the source Finished before the drop (row 524). Its own, because a Hole takes one connection and closes its listener, and the never-reads scenario below needs another.
-    let dropPort = if secure { port } else { dropHolePort };
-    d.run(url(secure, dropPort, "/sink"), 67108864u64);
+    d.run(url(secure, port, "/sink"), 67108864u64);
     waitFor(&tally.ended, 1u64);
     waitFor(&tally.endsSent, 1u64);
   }
@@ -601,6 +659,26 @@ fn scenarios(secure: bool, port: u16, holePort: u16, dropHolePort: u16, label: &
   client();
   creditBack();
   home();
+
+  if !secure {
+    printStr("an upload's group cancelled while a server that never reads holds it\n");
+    reset();
+    {
+      let group = CancelGroup.make();
+      let c = Cut(newClient(secure));
+      c.run(url(secure, dropHolePort, "/sink"), 268435456u64, group);
+      thread.sleep(Duration.fromMillis(500i64));
+      _ = group.cancel();
+      waitFor(&tally.ended, 1u64);
+      waitFor(&tally.endsSent, 1u64);
+    }
+    printStr("  cancelled ");
+    printUInt(tally.timedOut.load());
+    printStr("\n");
+    client();
+    creditBack();
+    home();
+  }
 
   if !secure {
     printStr("a server that never reads: 256 MiB offered, a 1.5 s deadline\n");
@@ -651,18 +729,17 @@ fn main() i32 {
   {
     let certFile = certs("server.pem");
     let keyFile = certs("server.key");
-    var cfg1 = ServerConfig.make();
+    var cfg1 = ServerConfig.make().routes(HttpRoutes.make().respond("", "/", &makeHandler));
     cfg1.maxBody = 16777216usize;
     let plain = Acceptor(Server.none());
     plain.open(cfg1, ptx.clone());
     let port = prx.recv() || 0u16;
-    plain.serve();
-    var cfg2 = ServerConfig.make().secure(tls.ServerConfig.make(&certFile, &keyFile)).offerHttp2();
+    var cfg2 = ServerConfig.make().secure(tls.ServerConfig.make(&certFile, &keyFile)).offerHttp2()
+      .routes(HttpRoutes.make().respond("", "/", &makeHandler));
     cfg2.maxBody = 16777216usize;
     let secure = Acceptor(Server.none());
     secure.open(cfg2, ptx.clone());
     let sport = prx.recv() || 0u16;
-    secure.serve();
     let hole = Hole(None[aio.Socket]);
     hole.open(ptx.clone());
     let hport = prx.recv() || 0u16;

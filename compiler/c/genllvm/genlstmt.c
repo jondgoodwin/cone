@@ -352,5 +352,10 @@ LLVMValueRef genlBlock(GenState *gen, BlockNode *blk) {
     if (ended && lastval == NULL)
         return blk->vtype->tag != VoidTag && blk->vtype->tag != UnknownTag
             ? LLVMGetUndef(genlType(gen, blk->vtype)) : LLVMGetUndef(gen->emptyStructType);
+    // A block that gives nothing may end in a statement that is not its value, such as a swap,
+    // which leaves the value it read in 'lastval'. That is not the block's: handed back, it made
+    // a closure whose body is such a block return it from a function returning nothing
+    if (lastval && blk->vtype->tag == VoidTag)
+        return LLVMGetUndef(gen->emptyStructType);
     return lastval;
 }

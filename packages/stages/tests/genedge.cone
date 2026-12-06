@@ -1,0 +1,433 @@
+// The adapters between generators and the old stage traits (genedge.cone in src).
+//
+//   A. a ChunkSource with a window of two pieces, through sinkStream, walked: all 20 pieces arrive in order, so
+//      each piece's credit came back by its buffer's death, and then the end;
+//   B. the same walker handing each buffer back with its next step;
+//   C. the source ends Failed: the stream gives its pieces, one Err, and no more;
+//   D. the walker drops the stream after one piece: the source is stopped, once;
+//   E. a generator through GenSource into a ChunkSink that keeps its chunks: at most four are out (linkWindow),
+//      and the generator is stepped no further; given back, every piece arrives and one end, Finished;
+//   F. the generator fails: the sink's one end is Failed;
+//   G. the sink stops GenSource: the generator is dropped, told once, and the sink gets one end, with the reason;
+//   H. GenSource's group cancelled with a chunk held: given back, the sink's end is Failed holding Cancelled;
+//   I. sinkStream's stream runs apart from its walker: before anything walks it the source has sent its window
+//      (which is why nothing puts it behind 'ahead': genedge.cone in src).
+//
+//   J. a walker parked on a source whose window is spent (it holds every piece) is woken by the cancel of its
+//      group: the stream's Err holds Cancelled, the source is stopped, and the pieces go home.
+//
+// Mutant, run as 'congo test genedge --no-cache -D MUT_NO_PULL_CUT': the wait for a piece is not woken by the
+// cancel, and J fails (the walker stays parked and never answers 'done').
+//
+// Every buffer is back in its pool at the end.
+
+mod genedge;
+
+import testing use *;
+import collections use *;
+import iobuf use IoBuf;
+import sync use Arc, Oneshot, OneshotSender, OneshotReceiver;
+import actors;
+import cancelgroups use *;
+import stages use *;
+
+struct Seen is Sendable {
+  pub stops: Atomic[u64];       // stops the old source heard
+  pub made: Atomic[u64];        // pieces a generator made
+  pub closes: Atomic[u64];      // generators finalized
+  pub pieces: Atomic[u64];      // pieces the old sink got
+  pub bad: Atomic[u64];         // out of order
+  pub finished: Atomic[u64];    // Finished ends
+  pub failed: Atomic[u64];      // Failed ends
+  pub cut: Atomic[u64];         // ...holding Cancelled
+}
+
+fn seen() Arc[imm, Seen] {
+  Arc[imm, Seen](Seen(Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64),
+    Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64)))
+}
+
+fn piece(k: u64) IoBuf {
+  var b = IoBuf(65536usize);
+  b.setLen(1000usize + usize.from(k));
+  b
+}
+
+// Sends 'total' pieces (piece k is 1000 + k bytes) in a window of two, then ends, Failed if 'fail'
+actor OldSource is ChunkSource {
+  down: ChunkSink;
+  link: ChunkWindow;
+  total: u64;
+  sent: u64;
+  fail: bool;
+  over: bool;
+  seen: Arc[imm, Seen];
+
+  pub fn init(self: &new, down: ChunkSink, total: u64, fail: bool, seen: Arc[imm, Seen]) {
+    *self = Self(down: down, link: ChunkWindow.own(131072usize), total: total, sent: 0u64, fail: fail, over: false,
+      seen: seen);
+    down.attach(selfactor);
+  }
+
+  pub async fn start(self) { self.pump(); }
+
+  fn pump(self) {
+    var more = !over;
+    while more {
+      if sent == total {
+        self.finish();
+        more = false;
+      } else {
+        match link.take(65536usize) {
+          case var Some(b) {
+            b.setLen(1000usize + usize.from(sent));
+            sent = sent + 1u64;
+            seen.made.add(1u64);
+            down <- b;
+          }
+          case is None { more = false; }
+        }
+      }
+    }
+  }
+
+  fn finish(self) {
+    over = true;
+    if fail { down.end(Ending.Failed(AnyError.msg("the old source failed"))); }
+    else { down.end(Ending.Finished); }
+  }
+
+  pub async fn giveBack(self, b: IoBuf) {
+    link.give(b);
+    if !over { self.pump(); }
+  }
+
+  pub async fn stop(self, why: Ending) {
+    seen.stops.add(1u64);
+    if over { return; }
+    over = true;
+    down.end(why);
+  }
+}
+
+// Walks a stream, noting what it sees. 'once': takes one piece and lets the stream go. 'handBack': hands each
+// buffer back
+actor Walker {
+  pub async fn walk(self, var g: PieceGen, s: Arc[imm, Seen], once: bool, handBack: bool, done: OneshotSender[u64]) {
+    var more = true;
+    var k = 0u64;
+    var back = None[IoBuf];
+    while more {
+      var give = None[IoBuf];
+      give <-> back;
+      let step = await g.next(give);
+      match step {
+        case var Some(item) {
+          match item {
+            case var Ok(p) {
+              if p.len() != 1000usize + usize.from(k) { s.bad.add(1u64); }
+              k = k + 1u64;
+              s.pieces.add(1u64);
+              if handBack { back = Some[IoBuf](p); }
+              if once { more = false; }
+            }
+            case let Err(e) {
+              s.failed.add(1u64);
+              let after = await g.next(None[IoBuf]);
+              if after is Some { s.bad.add(1u64); }
+              more = false;
+            }
+          }
+        }
+        case is None { s.finished.add(1u64); more = false; }
+      }
+    }
+    var d = done;
+    d.send(k);
+  }
+}
+
+// Keeps every piece until the stream's end, so the source's window is soon spent and the walker parks on the stream
+actor Holder {
+  kept: Deque[IoBuf];
+  src: Option[PieceGen];
+  done: Option[OneshotSender[u64]];
+
+  pub fn init(self: &new) {
+    *self = Self(kept: Deque[IoBuf](), src: None[PieceGen], done: None[OneshotSender[u64]]);
+  }
+
+  pub async fn hold(self, g: PieceGen, tx: OneshotSender[u64]) {
+    src = Some[PieceGen](g);
+    done = Some[OneshotSender[u64]](tx);
+  }
+
+  // Walks the stream held, in the group this behaviour is sent in
+  pub async fn walk(self, s: Arc[imm, Seen]) {
+    var mine = None[PieceGen];
+    mine <-> src;
+    var tx = None[OneshotSender[u64]];
+    tx <-> done;
+    var g = mine.unwrap();
+    var more = true;
+    while more {
+      let step = await g.next(None[IoBuf]);
+      match step {
+        case var Some(item) {
+          match item {
+            case var Ok(p) {
+              s.pieces.add(1u64);
+              kept.push(p);
+            }
+            case let Err(e) {
+              s.failed.add(1u64);
+              if e.holds[Cancelled]() { s.cut.add(1u64); }
+              more = false;
+            }
+          }
+        }
+        case is None { s.finished.add(1u64); more = false; }
+      }
+    }
+    kept = Deque[IoBuf]();
+    var d = tx.unwrap();
+    d.send(1u64);
+  }
+}
+
+struct Closer is Move {
+  seen: Arc[imm, Seen];
+
+  fn final(self: &uni) { seen.closes.add(1u64); }
+}
+
+async fn made(total: u64, fail: bool, s: Arc[imm, Seen], closer: Closer) yields fn(back: Option[IoBuf]) PieceItem {
+  var k = 0u64;
+  while k < total {
+    s.made.add(1u64);
+    yield Ok[IoBuf, AnyError](piece(k));
+    k = k + 1u64;
+  }
+  if fail { yield Err[IoBuf, AnyError](AnyError.msg("the generator failed")); }
+}
+
+// Keeps its chunks until 'release'; 'stopAt' above 0: stops its source at that chunk
+actor OldSink is ChunkSink {
+  up: Option[ChunkSource];
+  held: Deque[IoBuf];
+  keep: bool;
+  stopAt: u64;
+  k: u64;
+  seen: Arc[imm, Seen];
+
+  pub fn init(self: &new, keep: bool, stopAt: u64, seen: Arc[imm, Seen]) {
+    *self = Self(up: None[ChunkSource], held: Deque[IoBuf](), keep: keep, stopAt: stopAt, k: 0u64, seen: seen);
+  }
+
+  pub async fn attach(self, source: ChunkSource) { up = Some[ChunkSource](source); }
+
+  pub async fn accept(self, c: IoBuf) {
+    if c.len() != 1000usize + usize.from(k) { seen.bad.add(1u64); }
+    k = k + 1u64;
+    seen.pieces.add(1u64);
+    if k == stopAt {
+      match &up {
+        case let &Some(u) { u.stop(Ending.Failed(AnyError.msg("enough"))); }
+        case is None {}
+      }
+    }
+    if keep {
+      held.push(c);
+      return;
+    }
+    match &up {
+      case let &Some(u) { u.giveBack(c); }
+      case is None {}
+    }
+  }
+
+  pub async fn release(self) {
+    keep = false;
+    var more = true;
+    while more {
+      match held.popFront() {
+        case let Some(b) {
+          match &up {
+            case let &Some(u) { u.giveBack(b); }
+            case is None {}
+          }
+        }
+        case is None { more = false; }
+      }
+    }
+  }
+
+  pub async fn end(self, how: Ending) {
+    match how {
+      case is Finished { seen.finished.add(1u64); }
+      case let Failed(e) {
+        seen.failed.add(1u64);
+        if e.holds[Cancelled]() { seen.cut.add(1u64); }
+        var line = String();
+        {
+          var w = line.textOut();
+          e.toText(&uni w);
+        }
+        if line.view() == "enough" { seen.cut.add(100u64); }
+      }
+    }
+    up = None[ChunkSource];
+  }
+}
+
+// Calls 'start' from a behaviour sent in the group under test
+actor Starter {
+  src: Option[PieceGen];
+
+  pub fn init(self: &new) { *self = Self(src: None[PieceGen]); }
+
+  pub async fn hold(self, g: PieceGen) { src = Some[PieceGen](g); }
+
+  pub async fn go(self, to: GenSource) {
+    var g = None[PieceGen];
+    g <-> src;
+    match g {
+      case var Some(x) { to.start(x); }
+      case is None {}
+    }
+  }
+}
+
+fn walked(total: u64, fail: bool, once: bool, handBack: bool, s: Arc[imm, Seen]) u64 {
+  var tx: OneshotSender[u64];
+  var rx: OneshotReceiver[u64];
+  tx, rx = Oneshot[u64].make();
+  let box, g = sinkStream();
+  let w = Walker();
+  w.walk(g, s, once, handBack, tx);
+  let src = OldSource(box, total, fail, s);
+  src.start();
+  let r = rx.recv();
+  actors.waitQuiet();
+  match r {
+    case let Some(n) { n }
+    case is None { 999u64 }
+  }
+}
+
+fn main() i32 {
+  initAll();
+  {
+    let s = seen();
+    expectUInt(walked(20u64, false, false, false, s), 20u64, "A: all 20 pieces");
+    expectUInt(s.finished.load() * 10u64 + s.bad.load(), 10u64, "A: in order, then the end");
+  }
+  {
+    let s = seen();
+    expectUInt(walked(20u64, false, false, true, s), 20u64, "B: all 20 pieces, each handed back");
+    expectUInt(s.finished.load() * 10u64 + s.bad.load(), 10u64, "B: in order, then the end");
+  }
+  {
+    let s = seen();
+    expectUInt(walked(3u64, true, false, false, s), 3u64, "C: the three pieces");
+    expectUInt(s.failed.load() * 10u64 + s.bad.load() + s.finished.load(), 10u64, "C: one Err and no more");
+  }
+  {
+    let s = seen();
+    expectUInt(walked(20u64, false, true, false, s), 1u64, "D: one piece taken");
+    expectUInt(s.stops.load(), 1u64, "D: the dropped stream stopped its source once");
+  }
+  {
+    let s = seen();
+    let sink = OldSink(true, 0u64, s);
+    let src = GenSource(sink);
+    src.start(Uni(made(20u64, false, s, Closer(s))));
+    actors.waitQuiet();
+    expectUInt(s.pieces.load(), 4u64, "E: four pieces out");
+    expectUInt(s.made.load(), 4u64, "E: and the generator stepped no further");
+    sink.release();
+    actors.waitQuiet();
+    expectUInt(s.pieces.load(), 20u64, "E: given back, all 20 arrive");
+    expectUInt(s.finished.load() * 10u64 + s.bad.load() + s.failed.load(), 10u64, "E: in order, one end, Finished");
+    expectUInt(s.closes.load(), 1u64, "E: the generator is gone");
+  }
+  {
+    let s = seen();
+    let sink = OldSink(false, 0u64, s);
+    let src = GenSource(sink);
+    src.start(Uni(made(3u64, true, s, Closer(s))));
+    actors.waitQuiet();
+    expectUInt(s.pieces.load(), 3u64, "F: the three pieces");
+    expectUInt(s.failed.load() * 10u64 + s.finished.load(), 10u64, "F: one end, Failed");
+  }
+  {
+    let s = seen();
+    let sink = OldSink(false, 2u64, s);
+    let src = GenSource(sink);
+    src.start(Uni(made(1000000u64, false, s, Closer(s))));
+    actors.waitQuiet();
+    expect(s.pieces.load() < 100u64, "G: stopped, the pieces stop coming");
+    expectUInt(s.closes.load(), 1u64, "G: the generator is dropped, once");
+    expectUInt(s.failed.load() * 10u64 + s.finished.load(), 10u64, "G: one end");
+    expectUInt(s.cut.load(), 100u64, "G: with the stop's reason");
+  }
+  {
+    let s = seen();
+    let sink = OldSink(true, 0u64, s);
+    let src = GenSource(sink);
+    let starter = Starter();
+    starter.hold(Uni(made(1000000u64, false, s, Closer(s))));
+    let gc = CancelGroup.make();
+    actors.withGroup(&gc, fn() [starter, src] { starter.go(src); });
+    actors.waitQuiet();
+    expectUInt(s.pieces.load(), 4u64, "H: four pieces held");
+    _ = gc.cancel();
+    sink.release();
+    actors.waitQuiet();
+    expectUInt(s.failed.load() * 10u64 + s.cut.load(), 11u64, "H: one end, Failed holding Cancelled");
+    expectUInt(s.closes.load(), 1u64, "H: the generator is gone");
+  }
+
+  {
+    let s = seen();
+    var tx: OneshotSender[u64];
+    var rx: OneshotReceiver[u64];
+    tx, rx = Oneshot[u64].make();
+    let box, g = sinkStream();
+    let src = OldSource(box, 20u64, false, s);
+    src.start();
+    actors.waitQuiet();
+    expectUInt(s.made.load(), 2u64, "I: with nothing walked, the source has sent its window: the stream runs apart");
+    let w = Walker();
+    w.walk(g, s, false, false, tx);
+    _ = rx.recv();
+    actors.waitQuiet();
+    expectUInt(s.made.load() * 100u64 + s.pieces.load(), 2020u64, "I: walked, all 20 are sent and arrive");
+  }
+  {
+    let s = seen();
+    var tx: OneshotSender[u64];
+    var rx: OneshotReceiver[u64];
+    tx, rx = Oneshot[u64].make();
+    let box, g = sinkStream();
+    let src = OldSource(box, 20u64, false, s);
+    let holder = Holder();
+    let gc = CancelGroup.make();
+    holder.hold(g, tx);
+    actors.withGroup(&gc, fn() [holder, s] { holder.walk(s); });
+    src.start();
+    actors.waitQuiet();
+    expectUInt(s.pieces.load(), 2u64, "J: the window spent, two pieces held, and the walker parked on the stream");
+    expectUInt(s.failed.load() + s.finished.load(), 0u64, "J: no end yet");
+    _ = gc.cancel();
+    _ = rx.recv();
+    actors.waitQuiet();
+    expectUInt(s.failed.load() * 10u64 + s.cut.load(), 11u64, "J: the cancel woke it: one Err, holding Cancelled");
+    expectUInt(s.stops.load(), 1u64, "J: and the source was let go, once");
+  }
+
+  finalAll();
+  expectUInt(iobuf.stats().lent, 0u64, "every buffer is back in its pool");
+  expectUInt(u64.from(defaultPool().lent()), 0u64, "and the default pool has everything back");
+  done()
+}

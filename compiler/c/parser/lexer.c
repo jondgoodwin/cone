@@ -129,11 +129,16 @@ void keywordInit() {
     keyAdd("@mustUse", MustUseToken);
     keyAdd("@c", CAttrToken);
     keyAdd("@initpure", InitPureToken);
+    keyAdd("@heldwrites", HeldWritesToken);
+    keyAdd("@reshapes", ReshapesToken);
+    keyAdd("@arenaheld", ArenaHeldToken);
     keyAdd("@noalias", NoAliasAttrToken);
+    keyAdd("@needstrust", NeedsTrustToken);
     keyAdd("@intrinsic", IntrinsicAttrToken);
     keyAdd("@threadlocal", ThreadLocalToken);
     keyAdd("@workgroup", WorkgroupToken);
     keyAdd("@compute", ComputeAttrToken);
+    keyAdd("@target", TargetAttrToken);
     keyAdd("extends", ExtendsToken);
     // Retired like 'include', and kept a keyword for the same reason: released
     // to an identifier, 'mixin Meter;' would read as a field named 'mixin' of
@@ -1379,6 +1384,41 @@ int lexScanIdent(char *srcp) {
                     else
                         errorMsgLex(ErrorUnkAttr, "'%s' is not a Cone attribute",
                             &lex->val.ident->namestr);
+                    // The arguments written directly after the word, '(...)',
+                    // belong to it: skip them as a unit so the parser does not
+                    // meet a stray '(' and report a second error. Parentheses
+                    // nest, and a string or character literal may hold either.
+                    // An unclosed list is left alone for the parser to report.
+                    if (*srcp == '(') {
+                        char *p = srcp + 1;
+                        uint32_t line = lex->linenbr;
+                        char *linep = lex->linep;
+                        int depth = 1;
+                        while (*p && depth > 0) {
+                            if (*p == '(') depth++;
+                            else if (*p == ')') depth--;
+                            else if (*p == '"' || *p == '\'') {
+                                char q = *p++;
+                                while (*p && *p != q && *p != '\n') {
+                                    if (*p == '\\' && p[1] && p[1] != '\n')
+                                        p++;
+                                    p++;
+                                }
+                                if (*p != q)
+                                    continue;
+                            }
+                            else if (*p == '\n') {
+                                ++line;
+                                linep = p + 1;
+                            }
+                            p++;
+                        }
+                        if (depth == 0) {
+                            srcp = p;
+                            lex->linenbr = line;
+                            lex->linep = linep;
+                        }
+                    }
                     lex->srcp = srcp;
                     return 0;
                 }

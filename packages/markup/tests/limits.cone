@@ -1,0 +1,411 @@
+mod limits;
+
+// Notes (one text per kind, the cap, strict), the depth cap, a text cut at every byte, the tree's methods
+// and the entities table.
+
+import testing use *;
+import collections use *;
+import markup use *;
+
+fn opts(mode: MarkupMode, depth: usize, strict: bool, notes: usize) MarkupOptions {
+  var o = MarkupOptions.standard();
+  o.mode = mode;
+  o.maxDepth = depth;
+  o.strict = strict;
+  o.maxNotes = notes;
+  o
+}
+
+fn noteLine(n: &MarkupNote) String {
+  var line = String();
+  {
+    var w = line.textOut();
+    n.toText(&uni w);
+  }
+  line
+}
+
+fn errLine(e: &MarkupError) String {
+  var line = String();
+  {
+    var w = line.textOut();
+    e.toText(&uni w);
+  }
+  line
+}
+
+fn modeAt(i: usize) MarkupMode {
+  if i == 0usize { MarkupMode.Html } else if i == 1usize { MarkupMode.Xml } else { MarkupMode.Auto }
+}
+
+// The note's own one-line text, from a read of `text` in Html mode; its one note
+fn noteText(text: &str) String {
+  var out = String();
+  match parseMarkupWith(text, &opts(MarkupMode.Html, 256usize, false, 1000usize)) {
+    case let Ok(doc) {
+      if doc.notes.len() != 1usize { out.append("notes: "); out.appendUInt(u64.from(doc.notes.len())); }
+      else { out.append(noteLine(&doc.notes[0usize]).view()); }
+    }
+    case let Err(e) { out.append("error"); }
+  }
+  out
+}
+
+fn hexText(s: &str) String {
+  let b: &Array[u8] = s;
+  let hx: &Array[u8] = "0123456789ABCDEF";
+  var out = String();
+  var i = 0usize;
+  while i < b.len {
+    out.appendByte(hx[usize.from(b[i] / 16u8)]);
+    out.appendByte(hx[usize.from(b[i] % 16u8)]);
+    i = i + 1usize;
+  }
+  out
+}
+
+// The text of the one element in `<p>..</p>` as hex bytes
+fn textHex(src: &str) String {
+  match parseMarkup(src) {
+    case let Ok(doc) {
+      match doc.root() {
+        case let Some(r) { hexText(r.text().view()) }
+        case is None { String.from("noroot") }
+      }
+    }
+    case let Err(e) { String.from("error") }
+  }
+}
+
+// Parses; false when it fails
+fn reads(text: &str, o: &MarkupOptions) bool {
+  match parseMarkupWith(text, o) {
+    case let Ok(doc) { true }
+    case let Err(e) { false }
+  }
+}
+
+fn errText(text: &str, o: &MarkupOptions) String {
+  match parseMarkupWith(text, o) {
+    case let Ok(doc) { String.from("ok") }
+    case let Err(e) {
+      var out = String();
+      out.append(errLine(&e).view());
+      out.append(" @");
+      out.appendUInt(u64.from(e.offset));
+      out
+    }
+  }
+}
+
+fn repeat(out: &mut String, s: &str, n: usize) {
+  var i = 0usize;
+  while i < n { out.append(s); i = i + 1usize; }
+}
+
+fn kindIs(n: &MarkupNote, k: MarkupNoteKind) bool { n.kind == k }
+
+fn main() i32 {
+  // ---- one text per kind (Html mode) ----
+  expectStr(noteText("<p>a</p><b>").view(), "markup: line 1, column 12: unclosed element: b", "note unclosed");
+  expectStr(noteText("<p>a</p></b>").view(), "markup: line 1, column 9: end tag with nothing open: b", "note stray end");
+  expectStr(noteText("<p>a<b$>c</b></p>").view(), "markup: line 1, column 7: bad character in a name", "note badname");
+  expectStr(noteText("<p>a < b</p>").view(), "markup: line 1, column 6: '<' that starts nothing", "note stray lt");
+  expectStr(noteText("<p>&zz;</p>").view(), "markup: line 1, column 4: unknown entity: &zz;", "note unknown");
+  expectStr(noteText("<p>&#xD800;</p>").view(), "markup: line 1, column 4: numeric entity out of range", "note numeric");
+  expectStr(noteText("<p>&amp</p>").view(), "markup: line 1, column 4: entity without its ';': &amp", "note semi");
+  expectStr(noteText("<p a=1 a=2></p>").view(), "markup: line 1, column 8: attribute given twice: a", "note dup");
+  expectStr(noteText("<p><!-- a").view(), "markup: line 1, column 4: text ends inside: comment", "note unterminated");
+  expectStr(noteText("hello").view(), "markup: line 1, column 6: no element at the top of the text", "note noroot");
+
+  // ---- notes are in document order and the kinds are what the table says ----
+  match parseMarkup("<p>&zz;</b><i>") {
+    case let Ok(doc) {
+      expectInt(i64.from(doc.notes.len()), 3i64, "three notes");
+      expect(kindIs(&doc.notes[0usize], MarkupNoteKind.UnknownEntity), "kind 0");
+      expect(kindIs(&doc.notes[1usize], MarkupNoteKind.StrayEndTag), "kind 1");
+      expect(kindIs(&doc.notes[2usize], MarkupNoteKind.UnclosedElement), "kind 2");
+      expect(doc.hasNotes(), "hasNotes");
+      expectInt(i64.from(doc.notes[1usize].offset), 7i64, "offset 1");
+      expectInt(i64.from(doc.notes[2usize].column), 15i64, "column 2");
+      expectStr(doc.notes[2usize].detail.view(), "i", "detail 2");
+    }
+    case let Err(e) { expect(false, "three notes err"); }
+  }
+  match parseMarkup("<p>x</p>") {
+    case let Ok(doc) { expect(!doc.hasNotes(), "clean has no notes"); }
+    case let Err(e) { expect(false, "clean err"); }
+  }
+
+  // ---- the notes cap ----
+  var many = String();
+  many.append("<p>");
+  repeat(&mut many, "</b>", 1500usize);
+  match parseMarkup(many.view()) {
+    case let Ok(doc) {
+      expectInt(i64.from(doc.notes.len()), 1001i64, "cap count");
+      expect(kindIs(&doc.notes[999usize], MarkupNoteKind.StrayEndTag), "cap 999");
+      expect(kindIs(&doc.notes[1000usize], MarkupNoteKind.TooManyNotes), "cap 1000");
+      expectInt(i64.from(doc.notes[1000usize].offset), 4003i64, "cap offset");
+      expectInt(i64.from(doc.notes[1000usize].column), 4004i64, "cap column");
+      expectInt(i64.from(doc.notes[1000usize].detail.len()), 0i64, "cap detail");
+    }
+    case let Err(e) { expect(false, "cap err"); }
+  }
+  match parseMarkupWith("<p></b></b></b></b>", &opts(MarkupMode.Html, 256usize, false, 3usize)) {
+    case let Ok(doc) {
+      expectInt(i64.from(doc.notes.len()), 4i64, "cap 3 count");
+      expect(kindIs(&doc.notes[2usize], MarkupNoteKind.StrayEndTag), "cap 3 third");
+      expect(kindIs(&doc.notes[3usize], MarkupNoteKind.TooManyNotes), "cap 3 fourth");
+    }
+    case let Err(e) { expect(false, "cap 3 err"); }
+  }
+  match parseMarkupWith("<p></b></b>", &opts(MarkupMode.Html, 256usize, false, 2usize)) {
+    case let Ok(doc) { expectInt(i64.from(doc.notes.len()), 2i64, "cap exact"); }
+    case let Err(e) { expect(false, "cap exact err"); }
+  }
+  match parseMarkupWith("<p></b></b>", &opts(MarkupMode.Html, 256usize, false, 0usize)) {
+    case let Ok(doc) {
+      expectInt(i64.from(doc.notes.len()), 1i64, "cap zero count");
+      expect(kindIs(&doc.notes[0usize], MarkupNoteKind.TooManyNotes), "cap zero kind");
+    }
+    case let Err(e) { expect(false, "cap zero err"); }
+  }
+
+  // ---- strict: the first note is the error ----
+  let strict = opts(MarkupMode.Html, 256usize, true, 1000usize);
+  expectStr(errText("<p>a</b>x</c>", &strict).view(), "markup: line 1, column 5: end tag with nothing open: b @4", "strict stray");
+  expectStr(errText("<div>", &strict).view(), "markup: line 1, column 6: unclosed element: div @5", "strict unclosed");
+  expectStr(errText("<p>\n\n</b>", &strict).view(), "markup: line 3, column 1: end tag with nothing open: b @5", "strict line");
+  expectStr(errText("<p>&zz;</p>", &strict).view(), "markup: line 1, column 4: unknown entity: &zz; @3", "strict entity");
+  expectStr(errText("", &strict).view(), "markup: line 1, column 1: no element at the top of the text @0", "strict noroot");
+  expectStr(errText("<ul><li>a<li>b</ul>", &strict).view(), "ok", "strict clean optional ends");
+  expectStr(errText("<p>a</p>", &strict).view(), "ok", "strict clean");
+  expectStr(errText("<p>a</b>", &opts(MarkupMode.Html, 256usize, false, 1000usize)).view(), "ok", "not strict");
+  expectStr(errText("<r><a></r>", &opts(MarkupMode.Xml, 256usize, true, 1000usize)).view(),
+            "markup: line 1, column 7: unclosed element: a @6", "strict xml");
+
+  // ---- the depth cap ----
+  let d3 = opts(MarkupMode.Html, 3usize, false, 1000usize);
+  expect(reads("<a><b><c></c></b></a>", &d3), "depth 3 ok");
+  expectStr(errText("<a><b><c><d></d></c></b></a>", &d3).view(),
+            "markup: line 1, column 10: the text is nested deeper than 3 levels @9", "depth 4 err");
+  expect(reads("<a><b><c><br></c></b></a>", &d3), "void is not depth");
+  expect(reads("<a><b><c></c><c></c></b></a>", &d3), "siblings are not depth");
+  expect(reads("<a><b></b><b><c></c></b></a>", &d3), "depth returns");
+  expect(!reads("<a><b><c><d>", &d3), "depth open");
+  expect(reads("<a>", &opts(MarkupMode.Html, 1usize, false, 1000usize)), "depth 1 ok");
+  expect(!reads("<a><b>", &opts(MarkupMode.Html, 1usize, false, 1000usize)), "depth 1 err");
+  expect(!reads("<a>", &opts(MarkupMode.Html, 0usize, false, 1000usize)), "depth 0 err");
+  expect(reads("<a><b><c><d/></c></b></a>", &opts(MarkupMode.Xml, 3usize, false, 1000usize)), "xml self-closing is not depth");
+  expect(!reads("<a><b><c><d></d></c></b></a>", &opts(MarkupMode.Xml, 3usize, false, 1000usize)), "xml depth 4");
+  expect(reads("<a><b><c><d></d></c></b></a>", &MarkupOptions.standard()), "standard depth fine");
+  var deep = String();
+  repeat(&mut deep, "<a>", 255usize);
+  expect(reads(deep.view(), &MarkupOptions.standard()), "standard 255");
+  repeat(&mut deep, "<a>", 1usize);
+  expect(reads(deep.view(), &MarkupOptions.standard()), "standard 256");
+  repeat(&mut deep, "<a>", 1usize);
+  expect(!reads(deep.view(), &MarkupOptions.standard()), "standard 257");
+
+  // ---- a deep text with a large cap ----
+  var tall = String();
+  repeat(&mut tall, "<a>", 2000usize);
+  tall.append("x");
+  match parseMarkupWith(tall.view(), &opts(MarkupMode.Html, 100000usize, false, 1000usize)) {
+    case let Ok(doc) {
+      match doc.root() {
+        case let Some(r) {
+          expectStr(r.text().view(), "x", "deep text");
+          var n = 0usize;
+          var it = r.findAll("a");
+          while true {
+            match it.next() {
+              case let Some(e) { n = n + 1usize; if n >= 50usize { break; } }
+              case is None { break; }
+            }
+          }
+          expectInt(i64.from(n), 50i64, "deep find");
+        }
+        case is None { expect(false, "deep root"); }
+      }
+    }
+    case let Err(e) { expect(false, "deep err"); }
+  }
+
+  // ---- 20000 deep: text() is iterative, and the tree drops without overflowing the stack ----
+  var tower = String();
+  repeat(&mut tower, "<a>", 20000usize);
+  tower.append("x");
+  match parseMarkupWith(tower.view(), &opts(MarkupMode.Html, 100000usize, false, 1000usize)) {
+    case let Ok(doc) {
+      match doc.root() {
+        case let Some(r) { expectStr(r.text().view(), "x", "20000 deep text"); }
+        case is None { expect(false, "20000 deep root"); }
+      }
+    }
+    case let Err(e) { expect(false, "20000 deep err"); }
+  }
+  var towerT = String();
+  repeat(&mut towerT, "<a>t", 20000usize);
+  match parseMarkupWith(towerT.view(), &opts(MarkupMode.Html, 100000usize, false, 1000usize)) {
+    case let Ok(doc) {
+      match doc.root() {
+        case let Some(r) {
+          let t = r.text();
+          expectInt(i64.from(t.len()), 20000i64, "20000 x a-t: length");
+          var allT = true;
+          var k = 0usize;
+          while k < t.len() {
+            if t.view()[k] != 't' { allT = false; }
+            k = k + 1usize;
+          }
+          expect(allT, "20000 x a-t: all t");
+        }
+        case is None { expect(false, "20000 a-t root"); }
+      }
+    }
+    case let Err(e) { expect(false, "20000 a-t err"); }
+  }
+
+  // ---- a text cut at every byte ----
+  var rich = String();
+  rich.append("<?xml version=\"1.0\"?><!DOCTYPE html [<!ENTITY a \"b\">]><!-- c --><html><head><title>t &amp; &#x41;</title>");
+  rich.append("<script>if (a<b) {}</script><style>p{}</style></head><body><p class=\"a b\" id=x hidden>one<p>two &copy; &foo; &#0;");
+  rich.append("<br/><img src='i.png'><ul><li>a<li>b</ul><table><tr><td>1<td>2</table><![CDATA[x]]><div/></b></body></html>");
+  rich.append("<r a=\"1\"><s/><t></r>&; < <-- <!x y> <?q r?> ");
+  rich.appendByte(0xC3u8);
+  rich.appendByte(0xA9u8);
+  let rb: &Array[u8] = rich.view();
+  var cutOk = true;
+  var cutCount = 0usize;
+  var k = 0usize;
+  while k <= rb.len {
+    let part = String.fromBytes(&rb[0..<k]);
+    var m = 0usize;
+    while m < 3usize {
+      // forgiving: a text always reads
+      if !reads(part.view(), &opts(modeAt(m), 256usize, false, 1000usize)) { cutOk = false; }
+      // strict: reads or errors, no panic
+      let sr = reads(part.view(), &opts(modeAt(m), 256usize, true, 1000usize));
+      cutCount = cutCount + 1usize;
+      m = m + 1usize;
+    }
+    k = k + 1usize;
+  }
+  expect(cutOk, "every prefix reads");
+  expectInt(i64.from(cutCount), i64.from((rb.len + 1usize) * 3usize), "every prefix run");
+
+  // ---- the tree ----
+  match parseMarkup("<div id=d><a href=x>1</a><p><a>2</a><span><a href=y>3</a></span></p><b>4</b></div>") {
+    case let Ok(doc) {
+      match doc.root() {
+        case let Some(r) {
+          expectStr(r.name.view(), "div", "root name");
+          expectInt(i64.from(r.len()), 3i64, "children");
+          expect(r.hasAttr("id"), "hasAttr");
+          expect(!r.hasAttr("ID"), "hasAttr case");
+          match r.attr("id") {
+            case let Some(v) { expectStr(v, "d", "attr"); }
+            case is None { expect(false, "attr none"); }
+          }
+          expect(r.attr("zz") is None, "attr missing");
+          var got = String();
+          var it = r.findAll("a");
+          while true {
+            match it.next() {
+              case let Some(e) { got.append(e.text().view()); }
+              case is None { break; }
+            }
+          }
+          expectStr(got.view(), "123", "findAll order");
+          match r.first("span") {
+            case let Some(e) { expectStr(e.text().view(), "3", "first span"); }
+            case is None { expect(false, "first span none"); }
+          }
+          expect(r.first("zz") is None, "first missing");
+          expect(r.first("div") is None, "first excludes itself");
+          expectStr(r.text().view(), "1234", "text");
+          match r.at(0usize) {
+            case let Some(n) { expect(n.isElement(), "at 0 element"); expect(!n.isText(), "at 0 not text"); }
+            case is None { expect(false, "at 0"); }
+          }
+          expect(r.at(3usize) is None, "at 3");
+          expect(!r.isVoid(MarkupMode.Html), "div not void");
+          let c = r.clone();
+          expectStr(c.text().view(), "1234", "clone text");
+          expectInt(i64.from(c.len()), 3i64, "clone len");
+        }
+        case is None { expect(false, "tree root"); }
+      }
+    }
+    case let Err(e) { expect(false, "tree err"); }
+  }
+  var el = MarkupElement.make("br");
+  expect(el.isVoid(MarkupMode.Html), "br void");
+  expect(!el.isVoid(MarkupMode.Xml), "br not void in xml");
+  el.setAttr("a", "1");
+  el.setAttr("b", "2");
+  el.setAttr("a", "3");
+  expectInt(i64.from(el.attrs.len()), 2i64, "setAttr count");
+  match el.attr("a") {
+    case let Some(v) { expectStr(v, "3", "setAttr replace"); }
+    case is None { expect(false, "setAttr none"); }
+  }
+  el.addText("x");
+  el.addText("y");
+  expectInt(i64.from(el.len()), 1i64, "addText joins");
+  expectStr(el.text().view(), "xy", "addText text");
+  el.add(MarkupNode.fromComment("c"));
+  match el.at(1usize) {
+    case let Some(n) { expect(n.isComment(), "comment node"); }
+    case is None { expect(false, "comment node none"); }
+  }
+  match el.at(0usize) {
+    case let Some(n) {
+      match n.asText() {
+        case let Some(s) { expectStr(s, "xy", "asText"); }
+        case is None { expect(false, "asText none"); }
+      }
+      expect(n.asElement() is None, "asElement of text");
+    }
+    case is None { expect(false, "at 0 none"); }
+  }
+  match parseMarkup("<p><i>a</i>b</p>") {
+    case let Ok(doc) {
+      match doc.root() {
+        case let Some(r) {
+          match r.at(0usize) {
+            case let Some(n) { expect(!(n.asElement() is None), "asElement"); }
+            case is None { expect(false, "asElement none"); }
+          }
+        }
+        case is None { expect(false, "asElement root"); }
+      }
+    }
+    case let Err(e) { expect(false, "asElement err"); }
+  }
+
+  // ---- the entities table: some by hand, then the whole table (oracle: Python's html.entities) ----
+  expectStr(textHex("<p>&nbsp;</p>").view(), "C2A0", "nbsp");
+  expectStr(textHex("<p>&copy;</p>").view(), "C2A9", "copy");
+  expectStr(textHex("<p>&Eacute;</p>").view(), "C389", "Eacute");
+  expectStr(textHex("<p>&eacute;</p>").view(), "C3A9", "eacute");
+  expectStr(textHex("<p>&euro;</p>").view(), "E282AC", "euro");
+  expectStr(textHex("<p>&hellip;</p>").view(), "E280A6", "hellip");
+  expectStr(textHex("<p>&mdash;</p>").view(), "E28094", "mdash");
+  expectStr(textHex("<p>&rarr;</p>").view(), "E28692", "rarr");
+  expectStr(textHex("<p>&alpha;</p>").view(), "CEB1", "alpha");
+  expectStr(textHex("<p>&Omega;</p>").view(), "CEA9", "Omega");
+  expectStr(textHex("<p>&hearts;</p>").view(), "E299A5", "hearts");
+  expectStr(textHex("<p>&apos;</p>").view(), "27", "apos");
+  expectStr(textHex("<p>&szlig;</p>").view(), "C39F", "szlig");
+  expectStr(textHex("<p>&#x1F600;</p>").view(), "F09F9880", "numeric 4 bytes");
+  expectStr(textHex("<p>&#233;</p>").view(), "C3A9", "numeric 2 bytes");
+  expectStr(textHex("<p>&#x20AC;</p>").view(), "E282AC", "numeric 3 bytes");
+  expectStr(textHex("<p>&#x10FFFF;</p>").view(), "F48FBFBF", "numeric max");
+  expectStr(textHex("<p>&#x80;</p>").view(), "C280", "numeric 0x80");
+  expectStr(textHex("<p>&#x7FF;&#x800;</p>").view(), "DFBFE0A080", "numeric boundaries");
+  expectStr(textHex("<p>&#xFFFF;&#xE000;&#xD7FF;</p>").view(), "EFBFBFEE8080ED9FBF", "numeric near surrogates");
+  done()
+}

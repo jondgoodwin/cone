@@ -1,0 +1,178 @@
+// actors.start(op) with aio's operations: an operation started now, its answer
+// kept as a Future (actors' package header, START). Runner starts operations
+// in one behaviour and awaits them later:
+//
+// - four 'readAt's of four 4,096-byte blocks of a file, at four offsets,
+//   started at once and awaited in reverse order: each holds its own bytes;
+// - a socket 'read' started, the peer writes 100 bytes, awaited later: the
+//   lent answer arrives whole;
+// - a socket 'read' started and its future dropped, then the peer writes 50
+//   bytes: the read takes them, its answer is dropped with the future, the
+//   buffer goes home and the future is freed (waited for, bounded); a
+//   later read, after the peer writes 30 more, gets exactly those 30;
+// - a timer started (200 ms), the behaviour waits 500 ms on another, then
+//   awaits the first: it has fired already, so the await goes on at once (a
+//   lazy start would take another 200 ms).
+
+mod start;
+
+import testing use *;
+import fs;
+import path use Path;
+import time use Duration, Instant;
+import sync use Oneshot, OneshotSender, OneshotReceiver;
+import iobuf use IoBuf;
+import iocore use SocketAddr, IoError, Access;
+import actors;
+import aio use Socket, File;
+
+fn fileOf(r: Result[File, IoError]) File {
+  var res = r;
+  var f = File.none();
+  match &mut res {
+    case var &mut Ok(ok) {f <-> *ok;}
+    else {}
+  }
+  f
+}
+
+fn socketOf(r: Result[Socket, IoError]) Socket {
+  var res = r;
+  var s = Socket.none();
+  match &mut res {
+    case var &mut Ok(ok) {s <-> *ok;}
+    else {panic("socketOf: the operation failed");}
+  }
+  s
+}
+
+fn bufOf(r: Result[IoBuf, IoError]) IoBuf {
+  var res = r;
+  var b = IoBuf();
+  match &mut res {
+    case var &mut Ok(ok) {b <-> *ok;}
+    else {}
+  }
+  b
+}
+
+// A block of n bytes, byte i being i mod 251 xor seed
+fn block(n: usize, seed: u8) IoBuf {
+  var b = IoBuf(n);
+  let room = b.whole();
+  var i = 0usize;
+  while i < n {
+    room[i] = u8.from(i % 251usize) ^ seed;
+    i = i + 1usize;
+  }
+  b.setLen(n);
+  b
+}
+
+fn isBlock(b: &IoBuf, n: usize, seed: u8) bool {
+  let v = b.view();
+  if v.len != n {return false;}
+  var i = 0usize;
+  while i < n {
+    if v[i] != u8.from(i % 251usize) ^ seed {return false;}
+    i = i + 1usize;
+  }
+  true
+}
+
+fn filled(n: usize) IoBuf {
+  var b = IoBuf(n);
+  b.setLen(n);
+  b
+}
+
+actor Runner {
+  pub async fn run(self, done: OneshotSender[u64]) {
+    // ---- four reads of a file in flight at once, awaited in reverse
+    let name = Path.from("aiostart.tmp");
+    let f = fileOf(await aio.openFile(&name, Access.Create));
+    expect(!f.isNone(), "the file is created");
+    var w = 0u64;
+    w = w + u64.from(bufOf(await f.writeAt(0u64, block(4096usize, 11u8))).len());
+    w = w + u64.from(bufOf(await f.writeAt(4096u64, block(4096usize, 22u8))).len());
+    w = w + u64.from(bufOf(await f.writeAt(8192u64, block(4096usize, 33u8))).len());
+    w = w + u64.from(bufOf(await f.writeAt(12288u64, block(4096usize, 44u8))).len());
+    expectUInt(w, 16384u64, "four blocks are written");
+    let r0 = actors.start(f.readAt(0u64, IoBuf(4096usize)));
+    let r1 = actors.start(f.readAt(4096u64, IoBuf(4096usize)));
+    let r2 = actors.start(f.readAt(8192u64, IoBuf(4096usize)));
+    let r3 = actors.start(f.readAt(12288u64, IoBuf(4096usize)));
+    let b3 = bufOf(await r3);
+    expect(isBlock(&b3, 4096usize, 44u8), "the read started fourth holds its own bytes, awaited first");
+    let b2 = bufOf(await r2);
+    expect(isBlock(&b2, 4096usize, 33u8), "the read started third holds its own bytes");
+    let b1 = bufOf(await r1);
+    expect(isBlock(&b1, 4096usize, 22u8), "the read started second holds its own bytes");
+    let b0 = bufOf(await r0);
+    expect(isBlock(&b0, 4096usize, 11u8), "the read started first holds its own bytes, awaited last");
+
+    // ---- a loopback pair
+    let ls = socketOf(await aio.listen(SocketAddr.localhost(0u16)));
+    var port = 0u16;
+    match await ls.localAddr() {
+      case let Ok(x) {port = x.port();}
+      else {}
+    }
+    let a = socketOf(await aio.connect(SocketAddr.localhost(port)));
+    let b = socketOf(await ls.accept());
+
+    // a read started, then the peer writes 100 bytes, then the read is awaited
+    let sr = actors.start(b.read(IoBuf(4096usize)));
+    let w1 = await a.write(filled(100usize));
+    let got1 = bufOf(await sr);
+    expectUInt(u64.from(got1.len()), 100u64, "a started socket read, awaited later, holds the 100 bytes whole");
+
+    // a read started and its future dropped, then 50 bytes written: the answer is dropped
+    let lent0 = iobuf.stats().lent;
+    let futures0 = actors.liveFutures();
+    {
+      let dropped = actors.start(b.read(IoBuf(4096usize)));
+    }
+    let w2 = await a.write(filled(50usize));
+    var tries = 0u32;
+    while (iobuf.stats().lent != lent0 || actors.liveFutures() != futures0) && tries < 500u32 {
+      let s = await aio.sleep(Duration.fromMillis(10i64));
+      tries = tries + 1u32;
+    }
+    expectUInt(iobuf.stats().lent, lent0, "the dropped read's buffer went home");
+    expectUInt(u64.from(actors.liveFutures()), u64.from(futures0), "... and its future is freed");
+    let w3 = await a.write(filled(30usize));
+    let got3 = bufOf(await b.read(IoBuf(4096usize)));
+    expectUInt(u64.from(got3.len()), 30u64, "the next read gets exactly the 30 bytes after: the 50 went with the dropped read");
+
+    // a timer started, another waited on, the first awaited after it fired
+    let first = actors.start(aio.sleep(Duration.fromMillis(200i64)));
+    let mid = await aio.sleep(Duration.fromMillis(500i64));
+    let t0 = Instant.now();
+    let fired = await first;
+    let late = t0.elapsed().nanos() / 1000000i64;
+    expect(late < 100i64, "a timer started and awaited after it fired goes on at once");
+    var d = done;
+    d.send(1u64);
+  }
+}
+
+fn main() i32 {
+  initAll();
+  var tx: OneshotSender[u64];
+  var rx: OneshotReceiver[u64];
+  tx, rx = Oneshot[u64].make();
+  {
+    let r = Runner();
+    r.run(tx);
+  }
+  match rx.recv() {
+    case is None[u64] {expect(false, "Runner said it was done");}
+    else {}
+  }
+  finalAll();
+  _ = fs.removeFile(&Path.from("aiostart.tmp"));
+  let st = iobuf.stats();
+  expectUInt(st.lent, 0u64, "every buffer is home");
+  done()
+}

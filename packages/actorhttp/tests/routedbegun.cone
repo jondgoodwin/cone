@@ -1,10 +1,11 @@
 // A request body that goes over a read's limit after the response has begun (the "silent failure" this
 // guards: the server answered 413 anyway, a second response head in the middle of the first). The handler
-// calls start(), writes a piece, waits for it to be on the wire, then readAll(1000) over a 5,000-byte body.
-// Checked, over HTTP/1.1 (a raw socket, so the bytes can be counted) and over HTTP/2 (TLS, the package's
-// client): the handler's readAll gets its too-large error; its next write is answered Closed; over HTTP/1.1
-// the client receives exactly one response head and no 413, and the connection ends; the server stays up and
-// answers another request; and at the end the connection actors are freed.
+// returns a streamed response whose generator yields a piece, naps, then reads the request's body whole with
+// a limit of 1,000 over a 5,000-byte body. Checked, over HTTP/1.1 (a raw socket, so the bytes can be counted)
+// and over HTTP/2 (TLS, the package's client): the generator's all(1000) gets its too-large error; over
+// HTTP/1.1 the client receives exactly one response head and no 413, and the connection ends; the server
+// stays up and answers another request; and at the end the connection actors are freed. (resgen's /late
+// covers the reset itself; this keeps the raw one-head count and the server staying up.)
 
 mod routedbegun;
 
@@ -14,7 +15,7 @@ import thread;
 import fs;
 import path use Path;
 import sync use Channel, Sender, Receiver, Oneshot, OneshotSender, OneshotReceiver;
-import collections use List, String;
+import collections use List, String, AnyError;
 import time use Instant, Duration;
 import iocore use SocketAddr;
 import iobuf use IoBuf;
@@ -23,16 +24,15 @@ import httpclient use Response, Request;
 import tls;
 import actors;
 import aio;
-import actorhttp use HttpClient, Server, ServerConfig, Exchange, FetchError, HttpRoutes, HttpHandler;
+import stages use PieceItem;
+import actorhttp use HttpClient, Server, ServerConfig, FetchError, HttpRoutes, HttpHandler, HttpRequest, HttpResponse;
 
 let tooLarge: Atomic[u64];      // handlers whose readAll answered the too-large error
 let otherErr: Atomic[u64];      // handlers whose readAll gave anything else
-let writeClosed: Atomic[u64];   // handlers whose write after it answered Closed
 
 fn @initpure init() {
   tooLarge = Atomic[u64].of(0u64);
   otherErr = Atomic[u64].of(0u64);
-  writeClosed = Atomic[u64].of(0u64);
 }
 
 fn yes(b: bool) &str {if b {"yes"} else {"NO"}}
@@ -70,30 +70,34 @@ fn url(scheme: &str, port: u16, path: &str) String {
   u
 }
 
-// Starts the response, waits for its first piece to go out, then reads the body up to 1,000 bytes
+fn piece(s: &str) IoBuf {
+  var b = IoBuf(s.len());
+  b.append(s);
+  b
+}
+
+// Yields a first piece, naps, then reads the request's body whole up to 1,000 bytes (the response has begun)
+async fn begunGen(var req: HttpRequest) yields fn(back: Option[IoBuf]) PieceItem {
+  yield Ok[IoBuf, AnyError](piece("first piece"));
+  _ = await aio.sleep(Duration.fromMillis(150i64));
+  let r = await req.body.all(1000usize);
+  match r {
+    case let Ok(s) {otherErr.add(1u64);}
+    case let Err(e) {
+      if e.isTooLarge() {tooLarge.add(1u64);} else {otherErr.add(1u64);}
+    }
+  }
+  _ = await aio.sleep(Duration.fromMillis(100i64));
+  yield Ok[IoBuf, AnyError](piece("more"));
+}
+
 actor Begun is HttpHandler {
   n: u64;
 
   fn init(self: &new) {*self = Self(n: 0u64);}
 
-  pub async fn handle(self, var ex: Exchange) {
-    ex.start(ResponseHead.make(200u16), BodyLength.unsized());
-    let a = await ex.write(String.from("first piece"));
-    _ = await aio.sleep(Duration.fromMillis(150i64));
-    var body = ex.body();
-    let r = await body.readAll(1000usize);
-    match r {
-      case let Ok(s) {otherErr.add(1u64);}
-      case let Err(e) {
-        if e.isTooLarge() {tooLarge.add(1u64);} else {otherErr.add(1u64);}
-      }
-    }
-    _ = await aio.sleep(Duration.fromMillis(100i64));
-    let w = await ex.write(String.from("more"));
-    match w {
-      case let Ok(k) {}
-      case let Err(e) {writeClosed.add(1u64);}
-    }
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    HttpResponse.stream(ResponseHead.make(200u16), Uni(begunGen(req)))
   }
 }
 
@@ -108,8 +112,8 @@ actor Ok200 is HttpHandler {
 
   fn init(self: &new) {*self = Self(n: 0u64);}
 
-  pub async fn handle(self, var ex: Exchange) {
-    ex.text(200u16, "still up");
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    HttpResponse.bytes(200u16, String.from("still up"))
   }
 }
 
@@ -233,7 +237,7 @@ fn closeAndWait(acceptor: &Acceptor, what: &str) {
 }
 
 fn makeRoutes() HttpRoutes {
-  HttpRoutes.make().handle("", "/begun", &makeBegun).handle("", "/ok", &makeOk)
+  HttpRoutes.make().respond("", "/begun", &makeBegun).respond("", "/ok", &makeOk)
 }
 
 fn main() i32 {
@@ -244,7 +248,7 @@ fn main() i32 {
     var prx: Receiver[u16];
     ptx, prx = Channel[u16].make();
     let acceptor = Acceptor(Server.none());
-    acceptor.open(ServerConfig.make().streamBodies().routes(makeRoutes()), ptx.clone());
+    acceptor.open(ServerConfig.make().routes(makeRoutes()), ptx.clone());
     let port = prx.recv() || 0u16;
     var dtx: Sender[u64];
     var drx: Receiver[u64];
@@ -258,7 +262,6 @@ fn main() i32 {
     say("h1 413s seen", fours);
     say("h1 connection ended", ended);
     say("h1 readAll too-large", waitAtLeast(&tooLarge, 1u64, 5000i64));
-    say("h1 write answered Closed", waitAtLeast(&writeClosed, 1u64, 5000i64));
     // the server answers another request
     let c = HttpClient.standard();
     match await_get(&c, port) {
@@ -275,7 +278,7 @@ fn main() i32 {
     let certFile = certs("server.pem");
     let keyFile = certs("server.key");
     let acceptor = Acceptor(Server.none());
-    acceptor.open(ServerConfig.make().streamBodies().secure(tls.ServerConfig.make(&certFile, &keyFile)).offerHttp2().routes(makeRoutes()), ptx.clone());
+    acceptor.open(ServerConfig.make().secure(tls.ServerConfig.make(&certFile, &keyFile)).offerHttp2().routes(makeRoutes()), ptx.clone());
     let port = prx.recv() || 0u16;
     var dtx: Sender[u64];
     var drx: Receiver[u64];
@@ -286,7 +289,6 @@ fn main() i32 {
     say("h2 next request over HTTP/2", drx.recv() || 98u64);
     say("both handlers saw too-large", waitAtLeast(&tooLarge, 2u64, 5000i64));
     say("handlers with another error", otherErr.load());
-    say("both writes answered Closed", waitAtLeast(&writeClosed, 2u64, 5000i64));
     closeAndWait(&acceptor, "h2");
   }
   var waited = 0u32;

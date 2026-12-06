@@ -1,0 +1,365 @@
+// A body walked while its group is cut reads as a cut, and is never finished as whole (stream.cone, walkerCut),
+// over HTTP/1.1 and HTTP/2:
+//   1. the response's own body, the walker's group cancelled while a step waits: the step is a Cancelled;
+//   2. a body already whole, the walker's group cancelled before the last step: a Cancelled, not the end;
+//   3. a body whose connection failed, the group cancelled before the step that tells it: a Cancelled, not the
+//      fetch's error;
+//   4. a source walked directly by BodyStream.to (no stage between) that, when its group's deadline cuts its
+//      wait, yields its own I/O error ('own') or simply ends ('end'): the sink's end is Failed with a Cancelled,
+//      which keeps the source's own line where it gave one (3 and 4 'own');
+//   5. the same two sources feeding a server's response sink: the response is reset (HTTP/1.1: closed without
+//      its last chunk), so the client's fetch of it fails and never gets a whole body.
+// Defining MUT_WALKER_CUT_IGNORED takes the rule away: every line of 1 to 4 then says NO, and so does the proxied
+// source that ends when cut (a whole response goes out). The proxied source with its own error resets either way.
+
+mod bodycut;
+
+import stdio use *;
+import libc;
+import thread;
+import time use Instant, Duration;
+import sync use Channel, Sender, Receiver;
+import collections use List, String, AnyError;
+import iobuf use IoBuf;
+import iocore use SocketAddr, Cause;
+import fs;
+import path use Path;
+import http use *;
+import httpclient use Request;
+import tls;
+import actors;
+import aio;
+import cancelgroups use CancelGroup, Cancelled;
+import stages use ChunkSink, ChunkSource, Ending;
+import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpHandler, HttpRequest, HttpResponse;
+
+fn certs(name: &str) Path {
+  var p = String.from("../../../../../tls/tests/certs/");
+  p.append(name);
+  Path.fromString(p)
+}
+
+fn readText(name: &str) String {
+  var out = String();
+  let file = certs(name);
+  match fs.readFile(&file) {
+    case var Ok(r) {out <-> r;}
+    case let Err(e) {printStr("no certificate\n"); libc.exit(1i32);}
+  }
+  out
+}
+
+fn url(port: u16, path: &str) String {
+  var u = String.from("https://127.0.0.1:");
+  u.appendUInt(u64.from(port));
+  u.append(path);
+  u
+}
+
+fn trusting(h2: bool) HttpClient {
+  var cfg = httpclient.Config.make();
+  cfg.tlsConfig.verify = tls.Verifier.roots(readText("ca.pem").view());
+  cfg.tlsConfig.offline = true;
+  cfg.http2 = h2;
+  HttpClient.make(cfg, actorhttp.defaultMaxBody)
+}
+
+fn pause(ms: i64) {thread.sleep(Duration.fromMillis(ms));}
+
+fn bufOf(text: &str) IoBuf {
+  var b = IoBuf(64usize);
+  b.append(text);
+  b
+}
+
+// A source whose wait the cut ends: 'own', it then says its own I/O error, as a socket would; else it ends, as a source
+// cut in its wait may. It moves no local (stream.cone says why)
+async fn cutSource(own: bool) yields fn(back: Option[IoBuf]) Result[IoBuf, AnyError] {
+  yield Ok[IoBuf, AnyError](bufOf("partial"));
+  _ = await aio.sleep(Duration.fromSeconds(10i64));
+  if own {
+    yield Err[IoBuf, AnyError](AnyError.msg("source: the read failed"));
+  }
+}
+
+// The line an error says of itself
+fn lineOf(e: &AnyError) String {
+  var line = String();
+  {
+    var w = line.textOut();
+    e.toText(&uni w);
+  }
+  line
+}
+
+// Whether a cut's line keeps a source's text: ", keeping " and the text, or nothing where the cut says only itself
+fn printKept(e: &AnyError) {
+  let line = lineOf(e);
+  var bare = AnyError.from(Cancelled(Cause.Cancelled));
+  var late = AnyError.from(Cancelled(Cause.TimedOut));
+  let a = lineOf(&bare);
+  let b = lineOf(&late);
+  if line.view() != a.view() && line.view() != b.view() {
+    printStr(" that keeps the source's line: ");
+    printStr(line.view());
+  }
+}
+
+// How a step answered
+fn say(what: &str, step: Option[Result[IoBuf, AnyError]]) {
+  printStr(what);
+  match step {
+    case var Some(item) {
+      match item {
+        case var Ok(b) {printStr("a piece");}
+        case let Err(e) {
+          if e.holds[Cancelled]() {
+            printStr("a cut");
+            printKept(&e);
+          } else {printStr("another failure, NO");}
+        }
+      }
+    }
+    case is None {printStr("the end, NO");}
+  }
+  printStr("\n");
+}
+
+// ---------------------------------------------------------------------------
+// The server: /hold writes 3 bytes and waits, /drop writes 3 bytes and drops the exchange, /done answers 6 bytes whole,
+// /own and /end answer a body fed from a cut source
+// ---------------------------------------------------------------------------
+
+// ROW 1136: on the responder path the response is a value. /hold and /drop are streamed generators (the old 'write'
+// and 'finish'; /drop's dropped exchange is an Err at the end, which breaks the stream as a dropped one did); /done
+// is a whole response. /own and /end are cutSource as the streamed body itself, cut after 300 ms by the request's
+// group (the old proxy ran its sink walker in a group with that deadline, and the sink is gone with the API).
+async fn holdSource(hold: bool) yields fn(back: Option[IoBuf]) Result[IoBuf, AnyError] {
+  yield Ok[IoBuf, AnyError](bufOf("abc"));
+  _ = await aio.sleep(Duration.fromMillis(if hold {3000i64} else {100i64}));
+  if !hold {
+    yield Err[IoBuf, AnyError](AnyError.msg("dropped"));
+  }
+}
+
+actor Canceller {
+  pub async fn after(self, group: CancelGroup, ms: i64) {
+    let z = await aio.sleep(Duration.fromMillis(ms));
+    _ = group.cancel();
+  }
+}
+
+actor Handler is HttpHandler {
+  n: u64;
+  fn init(self: &new) {*self = Self(n: 0u64);}
+
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    let path = String.from(req.path());
+    let p = path.view();
+    if p == "/done" {
+      return HttpResponse.bytes(200u16, String.from("abcdef"));
+    }
+    if p == "/hold" || p == "/drop" {
+      return HttpResponse.stream(ResponseHead.make(200u16), Uni(holdSource(p == "/hold")));
+    }
+    let c = Canceller();
+    c.after(req.group, 300i64);
+    HttpResponse.stream(ResponseHead.make(200u16), Uni(cutSource(p == "/own")))
+  }
+}
+
+fn makeHandler() HttpHandler {
+  let h = Handler();
+  let r: HttpHandler = h;
+  r
+}
+
+actor Acceptor {
+  server: Server;
+
+  pub async fn open(self, cfg: ServerConfig, ports: Sender[u16]) {
+    let r = await actorhttp.listen(SocketAddr.localhost(0u16), cfg);
+    var res = r;
+    match &mut res {
+      case var &mut Ok(ok) {server <-> *ok;}
+      case let &mut Err(e) {printStr("listen failed\n"); libc.exit(1i32);}
+    }
+    ports.send(server.port());
+  }
+
+  pub async fn stop(self) {
+    server.close();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// A sink that says how it was ended
+// ---------------------------------------------------------------------------
+
+actor Told is ChunkSink {
+  from: Option[ChunkSource];
+  done: Sender[u64];
+
+  pub async fn attach(self, source: ChunkSource) {
+    from = Some[ChunkSource](source);
+  }
+
+  pub async fn accept(self, c: IoBuf) {
+    match &from {
+      case let &Some(f) {f.giveBack(c);}
+      else {}
+    }
+  }
+
+  pub async fn end(self, how: Ending) {
+    match &how {
+      case is Finished {printStr("finished as whole, NO\n");}
+      case let &Failed(e) {
+        if e.holds[Cancelled]() {
+          printStr("Failed with a cut");
+          printKept(e);
+          printStr("\n");
+        } else {printStr("Failed, but not as a cut, NO\n");}
+      }
+    }
+    done.send(1u64);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The walkers
+// ---------------------------------------------------------------------------
+
+actor Walker {
+  client: HttpClient;
+  done: Sender[u64];
+
+  // 1: the group is cancelled by main while the second step waits
+  pub async fn waiting(self, u: String) {
+    let r = await client.stream(Request.get(u.view()));
+    match r {
+      case var Ok(bs) {
+        _ = await bs.body.next(None[IoBuf]);
+        let step = await bs.body.next(None[IoBuf]);
+        say("cut while a step waits: ", step);
+      }
+      case let Err(e) {printStr("no head\n");}
+    }
+    done.send(1u64);
+  }
+
+  // 2 and 3: the answer of the next step is already there when the group is cancelled
+  pub async fn after(self, u: String, what: String) {
+    let r = await client.stream(Request.get(u.view()));
+    match r {
+      case var Ok(bs) {
+        _ = await bs.body.next(None[IoBuf]);
+        _ = await aio.sleep(Duration.fromMillis(500i64));
+        _ = actors.currentGroup().cancel();
+        let step = await bs.body.next(None[IoBuf]);
+        say(what.view(), step);
+      }
+      case let Err(e) {printStr("no head\n");}
+    }
+    done.send(1u64);
+  }
+
+  // 4: BodyStream.to is the walker, in the group this message was sent in
+  pub async fn direct(self, u: String, own: bool, sink: ChunkSink) {
+    let r = await client.stream(Request.get(u.view()));
+    match r {
+      case var Ok(got) {
+        var bs = got;
+        bs.body = Uni(cutSource(own));
+        bs.to(sink);
+      }
+      case let Err(e) {printStr("no head\n");}
+    }
+  }
+
+  // 5: the whole of a proxied response
+  pub async fn fetch(self, u: String) {
+    let r = await client.send(Request.get(u.view()));
+    match r {
+      case let Ok(resp) {printStr("a whole response, NO\n");}
+      case let Err(e) {printStr("the fetch failed\n");}
+    }
+    done.send(1u64);
+  }
+}
+
+fn wait(rx: &mut Receiver[u64]) {
+  match rx.recv() {
+    case is Some {}
+    case is None {}
+  }
+}
+
+fn rows(h2: bool) {
+  printStr(if h2 {"HTTP/2\n"} else {"HTTP/1.1\n"});
+  let certFile = certs("server.pem");
+  let keyFile = certs("server.key");
+  var cfg = ServerConfig.make().routes(HttpRoutes.make().respond("", "/", &makeHandler)).secure(tls.ServerConfig.make(&certFile, &keyFile));
+  if h2 {cfg = cfg.offerHttp2();}
+  var ptx: Sender[u16];
+  var prx: Receiver[u16];
+  ptx, prx = Channel[u16].make();
+  var dtx: Sender[u64];
+  var drx: Receiver[u64];
+  dtx, drx = Channel[u64].make();
+  let acceptor = Acceptor(Server.none());
+  acceptor.open(cfg, ptx.clone());
+  let port = prx.recv() || 0u16;
+  if port == 0u16 {printStr("the server did not listen\n"); libc.exit(1i32);}
+  printStr("the server listens\n");
+  let client = trusting(h2);
+
+  {
+    let g = CancelGroup.make();
+    let w = Walker(client.clone(), dtx.clone());
+    let u = url(port, "/hold");
+    actors.withGroup(&g, fn() [w, u] {w.waiting(u.clone());});
+    pause(500i64);
+    _ = g.cancel();
+    wait(&mut drx);
+  }
+  {
+    let g = CancelGroup.make();
+    let w = Walker(client.clone(), dtx.clone());
+    let u = url(port, "/done");
+    actors.withGroup(&g, fn() [w, u] {w.after(u.clone(), String.from("cut after a whole body: "));});
+    wait(&mut drx);
+  }
+  {
+    let g = CancelGroup.make();
+    let w = Walker(client.clone(), dtx.clone());
+    let u = url(port, "/drop");
+    actors.withGroup(&g, fn() [w, u] {w.after(u.clone(), String.from("cut after a broken connection: "));});
+    wait(&mut drx);
+  }
+  each own in 0u64 ..< 2u64 {
+    let g = CancelGroup.until(Instant.now() + Duration.fromMillis(300i64));
+    let w = Walker(client.clone(), dtx.clone());
+    let u = url(port, "/done");
+    let sink: ChunkSink = Told(None[ChunkSource], dtx.clone());
+    printStr(if own == 0u64 {"a source with its own error, walked directly: "}
+      else {"a source that ends when cut, walked directly: "});
+    let mine = own == 0u64;
+    actors.withGroup(&g, fn() [w, u, mine, sink] {w.direct(u.clone(), mine, sink);});
+    wait(&mut drx);
+  }
+  each own in 0u64 ..< 2u64 {
+    let w = Walker(client.clone(), dtx.clone());
+    printStr(if own == 0u64 {"proxied, a source with its own error: "} else {"proxied, a source that ends when cut: "});
+    w.fetch(url(port, if own == 0u64 {"/own"} else {"/end"}));
+    wait(&mut drx);
+  }
+  acceptor.stop();
+  pause(200i64);
+}
+
+fn main() i32 {
+  rows(false);
+  rows(true);
+  0i32
+}

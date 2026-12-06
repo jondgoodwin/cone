@@ -1,0 +1,190 @@
+// An upload's response is bytes, not text: a body holding every byte value, none of it valid UTF-8 where it
+// matters, reaches the caller of 'upload' unchanged, both walked and sent to a sink ('to'). The request's body is a
+// generator of one piece.
+
+mod uploadbinary;
+
+import stdio use *;
+import libc;
+import sync use Channel, Sender, Receiver;
+import collections use List, String, AnyError;
+import iobuf use IoBuf;
+import iocore use SocketAddr;
+import http use *;
+import httpclient use Request;
+import actors;
+import stages use ChunkSink, ChunkSource, Ending, PieceItem;
+import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpHandler, HttpRequest, HttpResponse;
+
+const bodyBytes = 200000u64;
+
+// Byte i of the response's body: every value, in an order that is not text (0xC3 0x28, lone continuations, 0xFF)
+fn byteAt(i: u64) u8 {
+  if i == 0u64 {0xC3u8}
+  else if i == 1u64 {0x28u8}
+  else {u8.from((i * 131u64 + i / 256u64) % 256u64)}
+}
+
+fn wrongIn(v: &Array[u8], at: u64) u64 {
+  var wrong = 0u64;
+  var i = 0usize;
+  while i < v.len() {
+    if v[i] != byteAt(at + u64.from(i)) {wrong = wrong + 1u64;}
+    i = i + 1usize;
+  }
+  wrong
+}
+
+actor Handler is HttpHandler {
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    var bytes = List[u8].withCapacity(usize.from(bodyBytes));
+    var i = 0u64;
+    while i < bodyBytes {
+      bytes.push(byteAt(i));
+      i = i + 1u64;
+    }
+    HttpResponse.bytes(200u16, String.fromBytes(bytes.view()))
+  }
+}
+
+fn makeHandler() HttpHandler {
+  let h = Handler();
+  let r: HttpHandler = h;
+  r
+}
+
+actor Acceptor {
+  server: Server;
+
+  pub async fn open(self, ports: Sender[u16]) {
+    let r = await actorhttp.listen(SocketAddr.localhost(0u16), ServerConfig.make().routes(HttpRoutes.make().respond("", "/", &makeHandler)));
+    var res = r;
+    match &mut res {
+      case var &mut Ok(ok) {server <-> *ok;}
+      case let &mut Err(e) {printStr("listen failed\n"); libc.exit(1i32);}
+    }
+    ports.send(server.port());
+  }
+
+  pub async fn stop(self) {
+    server.close();
+  }
+}
+
+// The upload's body: one piece, then the end
+async fn oneBody() yields fn(back: Option[IoBuf]) PieceItem {
+  var b = IoBuf(8usize);
+  b.append("body");
+  yield Ok[IoBuf, AnyError](b);
+}
+
+fn report(what: &str, got: u64, wrong: u64, whole: bool) {
+  printStr(what);
+  printStr(": bytes ");
+  printUInt(got);
+  printStr(", wrong ");
+  printUInt(wrong);
+  printStr(if whole {", whole\n"} else {", NOT whole\n"});
+}
+
+// Checks what it is sent, and says so at the end
+actor Checker is ChunkSink {
+  from: Option[ChunkSource];
+  got: u64;
+  wrong: u64;
+  done: Sender[u64];
+
+  pub async fn attach(self, source: ChunkSource) {
+    from = Some[ChunkSource](source);
+  }
+
+  pub async fn accept(self, c: IoBuf) {
+    wrong = wrong + wrongIn(c.view(), got);
+    got = got + u64.from(c.len());
+    match &from {
+      case let &Some(f) {f.giveBack(c);}
+      else {}
+    }
+  }
+
+  pub async fn end(self, how: Ending) {
+    report("sent to a sink", got, wrong, how is Finished);
+    done.send(1u64);
+  }
+}
+
+actor Fetcher {
+  client: HttpClient;
+  done: Sender[u64];
+
+  pub async fn walk(self, u: String) {
+    let r = await client.upload(Request.make("POST", u.view()), BodyLength.sized(4u64), Uni(oneBody()));
+    match r {
+      case var Ok(bs) {
+        var got = 0u64;
+        var wrong = 0u64;
+        var whole = false;
+        var going = true;
+        while going {
+          let step = await bs.body.next(None[IoBuf]);
+          match step {
+            case var Some(item) {
+              match item {
+                case var Ok(piece) {
+                  wrong = wrong + wrongIn(piece.view(), got);
+                  got = got + u64.from(piece.len());
+                }
+                case let Err(e) {going = false;}
+              }
+            }
+            case is None {whole = true; going = false;}
+          }
+        }
+        report("walked", got, wrong, whole);
+      }
+      case let Err(e) {printStr("no head\n");}
+    }
+    done.send(1u64);
+  }
+
+  pub async fn toSink(self, u: String, sink: ChunkSink) {
+    let r = await client.upload(Request.make("POST", u.view()), BodyLength.sized(4u64), Uni(oneBody()));
+    match r {
+      case var Ok(bs) {bs.to(sink);}
+      case let Err(e) {printStr("no head\n"); done.send(1u64);}
+    }
+  }
+}
+
+fn wait(rx: &mut Receiver[u64]) {
+  match rx.recv() {
+    case is Some {}
+    case is None {}
+  }
+}
+
+fn main() i32 {
+  var ptx: Sender[u16];
+  var prx: Receiver[u16];
+  ptx, prx = Channel[u16].make();
+  var dtx: Sender[u64];
+  var drx: Receiver[u64];
+  dtx, drx = Channel[u64].make();
+  let acceptor = Acceptor(Server.none());
+  acceptor.open(ptx.clone());
+  let port = prx.recv() || 0u16;
+  if port == 0u16 {printStr("the server did not listen\n"); libc.exit(1i32);}
+  var u = String.from("http://127.0.0.1:");
+  u.appendUInt(u64.from(port));
+  u.append("/");
+  let client = HttpClient.standard();
+  let walker = Fetcher(client.clone(), dtx.clone());
+  walker.walk(u.clone());
+  wait(&mut drx);
+  let sinker = Fetcher(client.clone(), dtx.clone());
+  let sink: ChunkSink = Checker(None[ChunkSource], 0u64, 0u64, dtx.clone());
+  sinker.toSink(u.clone(), sink);
+  wait(&mut drx);
+  acceptor.stop();
+  0i32
+}

@@ -1,0 +1,316 @@
+// A child process on the worker port through aio (iocore's CHILDREN ON THE WORKER PORT; row 937 PR 2b): once a UDP socket
+// has been bound the worker port is on, and a child handed over by 'aio.adoptChild' is worker-side: its wait is a worker
+// thread's (Windows: a wait completion packet of its own on the worker port; Linux: its pidfd on the worker epoll), not
+// the I/O thread's Loop's. The child is this test's own executable started again with '--child' and a mode.
+//
+// 0. A UDP socket bound and let go: the worker port is on for the rest of the run.
+// 1. A child exiting 7: the wait answers Done, code 7, signal 0; a second wait on the same Child fails.
+// 2. A running child: a wait with a deadline answers TimedOut, not before the deadline (the child goes on); 'kill'
+//    ends it and the wait then answers (Windows: exit code 1; Linux: signal 9); a third wait fails.
+// 3. A running child in a cancel group main cancels: the wait answers Cancelled at once; the child goes on, is killed
+//    and its wait then answers Done.
+// 4. A Child let go of with the child still running: it is closed on its own actor's worker with nothing left behind;
+//    the actor goes on and waits for another child, Done.
+// 5. Eight children of 300 ms each, waited for by eight actors at once: all Done, exit code 5, together in well under
+//    the time one after another would take.
+// 6. An adopt with the port on is a call (row 1179): answered on the actor's worker, none handed to the I/O thread.
+
+mod workerchild;
+
+import testing use *;
+import stdio use printStr, printUInt;
+import collections use List, String;
+import path use Path;
+import libc;
+import thread;
+import sync use Channel, Sender, Receiver;
+import time use Instant, Duration;
+import iocore use IoError, CancelGroup, SocketAddr;
+import process;
+import actors;
+import aio use IoLimits, UdpSocket;
+
+extern {
+  fn @c(system) ExitProcess(code: u32);
+  fn @c(system) Sleep(ms: u32);
+}
+extern {
+  fn @c usleep(us: u32) i32;
+  fn @c _exit(code: i32);
+}
+
+// What 'at once' may take: the running children of these checks live 60 s, so an answer that waited for one's end reads
+// that long, and a loaded machine's slow start stays well under
+const promptMs = 20000u64;
+
+fn take(rx: &mut Receiver[u64]) u64 { rx.recv() || 999u64 }
+
+fn number(s: &String) u64 { u64.parse(s.view()) || 0u64 }
+
+fn procOf(o: Option[process.ChildProcess]) process.ChildProcess { match o { case var Some(x) { x } case is None { panic("no process") } } }
+
+fn child(a: &List[String]) i32 {
+  let mode = &a[2usize];
+  if mode.equals("exit") {
+    libc.fflush(libc.stdout());
+    #if #os == .windows {ExitProcess(u32.from(number(&a[3usize])));} #else {_exit(i32.from(number(&a[3usize])));};
+  }
+  if mode.equals("sleep") {
+    #if #os == .windows {Sleep(60000u32);} #else {usleep(60000000u32);};
+    return 0i32;
+  }
+  if mode.equals("nap") {
+    #if #os == .windows {Sleep(u32.from(number(&a[3usize])));} #else {usleep(u32.from(number(&a[3usize])) * 1000u32);};
+    return 5i32;
+  }
+  1i32
+}
+
+fn command(exe: &str, mode: &str, arg: &str) List[String] {
+  var c = List[String]();
+  c.push(String.from(exe));
+  c.push(String.from("--child"));
+  c.push(String.from(mode));
+  if arg.len > 0usize { c.push(String.from(arg)); }
+  c
+}
+
+fn childOf(r: Result[aio.Child, IoError]) aio.Child {
+  var res = r;
+  var c = aio.Child.none();
+  match &mut res {
+    case var &mut Ok(ok) { c <-> *ok; }
+    case let &mut Err(e) {
+      printStr("childOf failed: code ");
+      printUInt(u64.from(e.code));
+      printStr("\n");
+      panic("childOf: the operation failed");
+    }
+  }
+  c
+}
+
+fn ms(since: Instant) u64 {
+  let n = since.elapsed().millis();
+  if n < 0i64 {0u64} else {u64.from(n)}
+}
+
+// How a wait ended, in one number: 1 done, 2 cancelled, 3 timed out, 4 another failure
+fn howEnded(w: &Result[aio.ChildExit, IoError]) u64 {
+  match w {
+    case let &Err(e) {
+      if e.isCancelled() {2u64}
+      else if e.isTimedOut() {3u64}
+      else {4u64}
+    }
+    else {1u64}
+  }
+}
+
+fn codeOf(w: &Result[aio.ChildExit, IoError]) u64 {
+  match w {
+    case let &Ok(x) {u64.from(x.code)}
+    else {999u64}
+  }
+}
+
+fn signalOf(w: &Result[aio.ChildExit, IoError]) u64 {
+  match w {
+    case let &Ok(x) {u64.from(x.signal)}
+    else {999u64}
+  }
+}
+
+actor Tester {
+  // 0. Binds a socket and lets it go: the worker port stays on
+  pub async fn port(self, out: Sender[u64]) {
+    match await aio.bindUdp(SocketAddr.localhost(0u16)) {
+      case var Ok(s) { out.send(1u64); }
+      case is Err { out.send(0u64); }
+    }
+  }
+
+  // 1. exit 7, then a second wait
+  pub async fn exits(self, cmd: List[String], out: Sender[u64]) {
+    match process.launch(cmd.view()) {
+      case var Ok(c) {
+        let ch = childOf(await aio.adoptChild(procOf(c.takeProcess())));
+        let w = await ch.exited();
+        out.send(howEnded(&w));
+        out.send(codeOf(&w));
+        out.send(signalOf(&w));
+        let w2 = await ch.exited();
+        out.send(if howEnded(&w2) == 4u64 {1u64} else {0u64});
+      }
+      case is Err { out.send(997u64); }
+    }
+  }
+
+  // 6. an adopt with the port on is a call (row 1179): answered on this actor's worker, none handed to the I/O thread;
+  // the child is then waited for as any
+  pub async fn adoptHere(self, cmd: List[String], out: Sender[u64]) {
+    match process.launch(cmd.view()) {
+      case var Ok(c) {
+        let before = aio.opStats();
+        let ch = childOf(await aio.adoptChild(procOf(c.takeProcess())));
+        let after = aio.opStats();
+        out.send(after.answeredHere - before.answeredHere);
+        out.send(after.handedOver - before.handedOver);
+        let w = await ch.exited();
+        out.send(howEnded(&w) * 1000u64 + codeOf(&w));
+      }
+      case is Err { out.send(997u64); }
+    }
+  }
+
+  // 2. a deadline, then kill, then a third wait
+  pub async fn sleeper(self, cmd: List[String], out: Sender[u64]) {
+    match process.launch(cmd.view()) {
+      case var Ok(c) {
+        let ch = childOf(await aio.adoptChild(procOf(c.takeProcess())));
+        let t0 = Instant.now();
+        let w1 = await ch.exitedIn(IoLimits.until(t0 + Duration.fromMillis(300i64)));
+        out.send(howEnded(&w1));
+        out.send(if (Instant.now() - t0).millis() >= 280i64 {1u64} else {0u64});
+        c.kill();
+        let w2 = await ch.exited();
+        out.send(howEnded(&w2));
+        out.send(codeOf(&w2));
+        out.send(signalOf(&w2));
+        let w3 = await ch.exited();
+        out.send(if howEnded(&w3) == 4u64 {1u64} else {0u64});
+      }
+      case is Err { out.send(997u64); }
+    }
+  }
+
+  // 3. a wait in a group main cancels; the child goes on, is killed, and its wait answers Done
+  pub async fn cancelee(self, cmd: List[String], g: CancelGroup, out: Sender[u64]) {
+    match process.launch(cmd.view()) {
+      case var Ok(c) {
+        let ch = childOf(await aio.adoptChild(procOf(c.takeProcess())));
+        let t0 = Instant.now();
+        let w1 = await ch.exitedIn(IoLimits.within(g));
+        out.send(howEnded(&w1));
+        out.send(ms(t0));
+        c.kill();
+        let w2 = await ch.exited();
+        out.send(howEnded(&w2));
+      }
+      case is Err { out.send(997u64); }
+    }
+  }
+
+  // 4. a running child let go of, then another child waited for
+  pub async fn letGo(self, slow: List[String], quick: List[String], out: Sender[u64]) {
+    match process.launch(slow.view()) {
+      case var Ok(c) {
+        {
+          let ch = childOf(await aio.adoptChild(procOf(c.takeProcess())));
+        }
+        c.kill();
+        out.send(1u64);
+      }
+      case is Err { out.send(997u64); }
+    }
+    match process.launch(quick.view()) {
+      case var Ok(c) {
+        let ch = childOf(await aio.adoptChild(procOf(c.takeProcess())));
+        let w = await ch.exited();
+        out.send(howEnded(&w));
+        out.send(codeOf(&w));
+      }
+      case is Err { out.send(997u64); out.send(997u64); }
+    }
+  }
+
+  // 5. one child of a crowd
+  pub async fn crowd(self, cmd: List[String], out: Sender[u64]) {
+    match process.launch(cmd.view()) {
+      case var Ok(c) {
+        let ch = childOf(await aio.adoptChild(procOf(c.takeProcess())));
+        let w = await ch.exited();
+        out.send(howEnded(&w) * 1000u64 + codeOf(&w));
+      }
+      case is Err { out.send(997u64); }
+    }
+  }
+}
+
+fn main() i32 {
+  let a = process.args();
+  if a.len() >= 3usize && a[1usize].equals("--child") { return child(&a); }
+  initAll();
+
+  var exe = Path.from("");
+  match process.currentExe() {
+    case var Ok(e) { exe <-> e; }
+    case is Err { require(false, "currentExe"); }
+  }
+  var tx: Sender[u64];
+  var rx: Receiver[u64];
+  tx, rx = Channel[u64].make();
+  let t = Tester();
+
+  t.port(tx.clone());
+  expectUInt(take(&mut rx), 1u64, "0: a UDP socket bound");
+
+  t.exits(command(exe.view(), "exit", "7"), tx.clone());
+  expectUInt(take(&mut rx), 1u64, "1: the wait is Done");
+  expectUInt(take(&mut rx), 7u64, "1: ...exit code 7");
+  expectUInt(take(&mut rx), 0u64, "1: ...no signal");
+  expectUInt(take(&mut rx), 1u64, "1: a second wait fails");
+
+  t.sleeper(command(exe.view(), "sleep", ""), tx.clone());
+  expectUInt(take(&mut rx), 3u64, "2: a wait with a deadline answers TimedOut");
+  expectUInt(take(&mut rx), 1u64, "2: ...not before the deadline");
+  expectUInt(take(&mut rx), 1u64, "2: after kill, the wait is Done");
+  #if #os == .windows {
+    expectUInt(take(&mut rx), 1u64, "2: ...exit code 1");
+    expectUInt(take(&mut rx), 0u64, "2: ...no signal on Windows");
+  } #else {
+    expectUInt(take(&mut rx), 0u64, "2: ...no exit code");
+    expectUInt(take(&mut rx), 9u64, "2: ...the signal 9");
+  }
+  expectUInt(take(&mut rx), 1u64, "2: a third wait fails");
+
+  {
+    let g = CancelGroup.make();
+    t.cancelee(command(exe.view(), "sleep", ""), g, tx.clone());
+    thread.sleep(Duration.fromMillis(400i64));
+    expect(g.cancel(), "3: the group was live");
+    expectUInt(take(&mut rx), 2u64, "3: the wait in a cancelled group: Cancelled");
+    expect(take(&mut rx) < promptMs, "3: ...at once, not when the child ended");
+    expectUInt(take(&mut rx), 1u64, "3: the child goes on: killed, its wait is Done");
+  }
+
+  t.letGo(command(exe.view(), "sleep", ""), command(exe.view(), "exit", "3"), tx.clone());
+  expectUInt(take(&mut rx), 1u64, "4: a running Child let go of");
+  expectUInt(take(&mut rx), 1u64, "4: the next child's wait is Done");
+  expectUInt(take(&mut rx), 3u64, "4: ...exit code 3");
+
+  {
+    let n = 8u64;
+    let t0 = Instant.now();
+    var i = 0u64;
+    while i < n {
+      let c = Tester();
+      c.crowd(command(exe.view(), "nap", "300"), tx.clone());
+      i = i + 1u64;
+    }
+    var ok = 0u64;
+    i = 0u64;
+    while i < n {
+      if take(&mut rx) == 1005u64 {ok = ok + 1u64;}
+      i = i + 1u64;
+    }
+    expectUInt(ok, n, "5: eight children waited together, all Done with exit code 5");
+    expect(ms(t0) < 15000u64, "5: ...together");
+  }
+
+  t.adoptHere(command(exe.view(), "exit", "4"), tx.clone());
+  expectUInt(take(&mut rx), 1u64, "6: the adopt was answered here");
+  expectUInt(take(&mut rx), 0u64, "6: ...none handed to the I/O thread");
+  expectUInt(take(&mut rx), 1004u64, "6: the child is Done, exit code 4");
+  done()
+}

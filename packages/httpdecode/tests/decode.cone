@@ -1,16 +1,16 @@
-// A body decoded as it arrives (httpdecode.to over actorhttp's BodyStream),
+// A body decoded as it arrives (httpdecode.decoded over actorhttp's BodyStream),
 // against a loopback server of the test's own. GET /<coding>/<N> answers N bytes
 // (byte i being i % 251) compressed as 'coding' with Content-Encoding to match;
 // /zeros/<coding>/<N> answers N zero bytes compressed (a bomb); /bad/gzip/<N> is
 // a gzip stream with a byte of its deflate data changed; /xz/<N> claims a coding
 // that cannot be decoded. Brotli has no compressor here, so a br body is a file of
 // tests/data made by the C brotli command (pat<N>.br: N bytes, byte i being i % 251;
-// zeros<N>.br: N zero bytes), and /small/br/<N> sends one in 7-byte writes.
+// zeros<N>.br: N zero bytes), and /small/br/<N> sends one in 7-byte writes. The server is a handler that returns its response, the body streamed.
 // Checked: gzip, deflate, zstd, br and an unencoded body each
-// arrive whole and exact, the sink's one end Finished, every buffer home;
-// a bomb of each codec is refused (Failed, the codec's own message, far short of
-// the zeros); a corrupt gzip or br body ends Failed; an unsupported coding ends Failed;
-// the default Accept-Encoding names br, and a caller's own is left alone.
+// arrive whole and exact, the stream ending None, every buffer home;
+// a bomb of each codec is refused (an Err with the codec's own message, far short of
+// the zeros); a corrupt gzip or br body ends with an Err; an unsupported coding gives one Err
+// and nothing after; the default Accept-Encoding names br, and a caller's own is left alone.
 
 mod decode;
 
@@ -26,8 +26,8 @@ import http use *;
 import httpclient use Request;
 import actors;
 import aio;
-import actorhttp use HttpClient, Server, ServerConfig, Exchange, FetchError, BodyHead;
-import stages use ChunkSink, ChunkSource, Ending, linkWindow;
+import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpHandler, HttpRequest, HttpResponse;
+import stages use linkWindow, PieceItem;
 import fs;
 import path use Path;
 import deflate;
@@ -46,9 +46,9 @@ struct Tally {
   pub finished: Atomic[u64];
   pub failed: Atomic[u64];
   pub heads: Atomic[u64];
-  pub hash: Atomic[u64];   // of every byte the sink saw, in order
+  pub hash: Atomic[u64];   // of every byte the walker saw, in order
   pub sent: Atomic[u64];   // body bytes the server handed to the connection
-  pub attached: Atomic[u64];   // 'attach' calls the sink saw
+  pub after: Atomic[u64];      // pieces a step gave after the stream's Err
   pub peak: Atomic[u64];       // the most bytes lent at once while a fetch ran (fetchLate)
   pub waiting: Atomic[u64];    // the bytes lent when the late choice was made: the body waiting, staged
 }
@@ -111,7 +111,7 @@ fn reset() {
   tally.finished.store(0u64);
   tally.failed.store(0u64);
   tally.heads.store(0u64);
-  tally.attached.store(0u64);
+  tally.after.store(0u64);
   tally.peak.store(0u64);
   tally.waiting.store(0u64);
 }
@@ -183,11 +183,28 @@ fn compress(coding: &str, raw: &Array[u8]) List[u8] {
   }
 }
 
-actor Handler {
-  ex: Exchange;
+// The body, 'piece' bytes at a time (the connection walks it after the head has gone)
+async fn sliced(body: List[u8], piece: usize) yields fn(back: Option[IoBuf]) PieceItem {
+  var at = 0usize;
+  var last = 0usize;
+  while at < body.len() {
+    // asked for the next piece: the connection has taken the last one. The generator awaits nothing: the connection
+    // gives itself a turn after each write it starts, so it sees the client's failure between pieces (row 1134)
+    tally.sent.add(u64.from(last));
+    let left = body.len() - at;
+    let m = if left < piece {left} else {piece};
+    var b = IoBuf(m);
+    _ = b.append(&body.view()[at ..< at + m]);
+    at = at + m;
+    last = m;
+    yield Ok[IoBuf, AnyError](b);
+  }
+  tally.sent.add(u64.from(last));
+}
 
-  pub async fn run(self) {
-    let path = String.from(ex.request.path());
+actor Handler is HttpHandler {
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    let path = String.from(req.path());
     let segs = segments(path.view());
     var zeros = false;
     var bad = false;
@@ -223,23 +240,14 @@ actor Handler {
     }
     var head = ResponseHead.make(200u16);
     if coding.view() != "plain" {head.headers.add("Content-Encoding", coding.view());}
-    ex.start(head, BodyLength.sized(u64.from(body.len())));
-    var at = 0usize;
-    var going = true;
-    while going && at < body.len() {
-      let left = body.len() - at;
-      let piece = if small {7usize} else {65536usize};
-      let m = if left < piece {left} else {piece};
-      let w = await ex.write(String.fromBytes(&body.view()[at ..< at + m]));
-      match w {
-        case is Ok { at = at + m; tally.sent.add(u64.from(m)); }
-        case is Err { going = false; }
-      }
-    }
-    if going {
-      let f = await ex.finish();
-    }
+    HttpResponse.stream(head, Uni(sliced(body, if small {7usize} else {65536usize})))
   }
+}
+
+fn makeHandler() HttpHandler {
+  let h = Handler();
+  let r: HttpHandler = h;
+  r
 }
 
 actor Acceptor {
@@ -255,88 +263,76 @@ actor Acceptor {
     ports.send(server.port());
   }
 
-  pub async fn serve(self) {
-    while true {
-      let n = await server.next();
-      match n {
-        case var Ok(ok) {
-          let h = Handler(ok);
-          h.run();
-        }
-        case let Err(e) {break;}
-      }
-    }
-  }
-
   pub async fn stop(self) {
     server.close();
   }
 }
 
 // ---------------------------------------------------------------------------
-// The sink: counts, checks the pattern (unless it is zeros), gives back at once
+// The walker: fetches, steps the decoded pieces, counts them and checks the pattern (unless it is zeros). After an
+// Err one more step is taken where 'follow' says, and anything it gives is counted
 // ---------------------------------------------------------------------------
 
-actor Count is ChunkSink {
-  up: Option[ChunkSource];
-  check: bool;
-  at: u64;
-  msgs: Sender[String];
-
-  pub fn init(self: &new, check: bool, msgs: Sender[String]) {
-    *self = Self(up: None[ChunkSource], check: check, at: 0u64, msgs: msgs);
-  }
-
-  pub async fn attach(self, source: ChunkSource) { up = Some[ChunkSource](source); tally.attached.add(1u64); }
-
-  pub async fn accept(self, c: IoBuf) {
-    let v = c.view();
-    if check {
-      var bad = 0u64;
-      var i = 0usize;
-      while i < v.len {
-        if v[i] != u8.from((at + u64.from(i)) % 251u64) {bad = bad + 1u64;}
-        i = i + 1usize;
-      }
-      if bad > 0u64 {tally.bad.add(bad);}
+// A piece's bytes: checked against the pattern at 'at', and hashed
+fn take1(v: &Array[u8], at: u64, check: bool) {
+  if check {
+    var bad = 0u64;
+    var i = 0usize;
+    while i < v.len {
+      if v[i] != u8.from((at + u64.from(i)) % 251u64) {bad = bad + 1u64;}
+      i = i + 1usize;
     }
-    var h = tally.hash.load();
-    var j = 0usize;
-    while j < v.len {h = mix(h, v[j]); j = j + 1usize;}
-    tally.hash.store(h);
-    at = at + u64.from(v.len);
-    match &up {
-      case let &Some(u) {u.giveBack(c);}
-      case is None {}
-    }
+    if bad > 0u64 {tally.bad.add(bad);}
   }
-
-  pub async fn end(self, how: Ending) {
-    tally.bytes.add(at);
-    match how {
-      case is Finished { tally.finished.add(1u64); }
-      case let Failed(e) {
-        msgs.send(String.from((String() <- e).view()));
-        tally.failed.add(1u64);
-      }
-    }
-  }
+  var h = tally.hash.load();
+  var j = 0usize;
+  while j < v.len {h = mix(h, v[j]); j = j + 1usize;}
+  tally.hash.store(h);
 }
 
 actor Fetcher {
   client: HttpClient;
+  msgs: Sender[String];
 
-  pub async fn run(self, u: String, sink: ChunkSink, limit: usize, pauseMs: i64) {
+  pub async fn run(self, u: String, check: bool, limit: usize, pauseMs: i64, follow: bool) {
     let r = await client.stream(httpdecode.request(Request.get(u.view())));
     match r {
       case var Ok(body) {
         tally.heads.add(1u64);
-        // the choice comes late: the body waits, staged, with nothing given back
+        // the choice comes late: the body waits in the connection, with no credit released
         if pauseMs > 0i64 {
           let s = await aio.sleep(Duration.fromMillis(pauseMs));
           tally.waiting.store(lent());
         }
-        httpdecode.to(body, sink, limit);
+        var pieces = httpdecode.decoded(body, limit);
+        var at = 0u64;
+        var going = true;
+        var failed = false;
+        while going {
+          let step = await pieces.next(None[IoBuf]);
+          match step {
+            case var Some(item) {
+              match item {
+                case var Ok(c) {
+                  take1(c.view(), at, check);
+                  at = at + u64.from(c.len());
+                }
+                case let Err(e) {
+                  msgs.send(String.from((String() <- e).view()));
+                  failed = true;
+                  going = false;
+                }
+              }
+            }
+            case is None {going = false;}
+          }
+        }
+        if failed && follow {
+          let more = await pieces.next(None[IoBuf]);
+          if more is Some {tally.after.add(1u64);}
+        }
+        tally.bytes.add(at);
+        if failed {tally.failed.add(1u64);} else {tally.finished.add(1u64);}
       }
       case is Err {}
     }
@@ -352,17 +348,17 @@ fn url(port: u16, path: &str) String {
 
 fn take[T](rx: &mut Receiver[T], dflt: T) T { rx.recv() || dflt }
 
-// One fetch of 'path' through httpdecode.to with 'limit': the sink's message, if it failed
+// One fetch of 'path' through httpdecode.decoded with 'limit': the stream's Err as text, if it failed
 fn fetch(port: u16, path: &str, check: bool, limit: usize, msgs: &mut Receiver[String], mtx: Sender[String]) String {
   fetchLate(port, path, check, limit, 0i64, msgs, mtx)
 }
 
-// ...with the choice ('httpdecode.to') made 'pauseMs' late; tally.peak is the most bytes lent at once while it ran
-fn fetchLate(port: u16, path: &str, check: bool, limit: usize, pauseMs: i64, msgs: &mut Receiver[String], mtx: Sender[String]) String {
+// ...with 'httpdecode.decoded' called 'pauseMs' late; tally.peak is the most bytes lent at once while it ran
+fn fetchLate(port: u16, path: &str, check: bool, limit: usize, pauseMs: i64, msgs: &mut Receiver[String], mtx: Sender[String],
+    follow: bool = false) String {
   reset();
-  let sink = Count(check, mtx.clone());
-  let f = Fetcher(HttpClient.standard());
-  f.run(url(port, path), sink, limit, pauseMs);
+  let f = Fetcher(HttpClient.standard(), mtx);
+  f.run(url(port, path), check, limit, pauseMs, follow);
   let limit = Instant.now() + Duration.fromMillis(60000i64);
   while tally.finished.load() + tally.failed.load() < 1u64 && Instant.now() < limit {
     let l = lent();
@@ -385,9 +381,8 @@ fn main() i32 {
   mtx, mrx = Channel[String].make();
   {
     let plain = Acceptor(Server.none());
-    plain.open(ServerConfig.make(), ptx.clone());
+    plain.open(ServerConfig.make().routes(HttpRoutes.make().respond("", "/", &makeHandler)), ptx.clone());
     let port = take[u16](&mut prx, 0u16);
-    plain.serve();
     printStr("a server listens: ");
     printStr(yes(port != 0u16));
     printStr("\n");
@@ -470,21 +465,20 @@ fn main() i32 {
     printStr(", the codec says: ");
     printStr(cb.view());
     printStr("\n");
-    let u = fetch(port, "/xz/1000", false, 16777216usize, &mut mrx, mtx.clone());
+    let u = fetchLate(port, "/xz/1000", false, 16777216usize, 0i64, &mut mrx, mtx.clone(), true);
     printStr("an unsupported coding: ends failed ");
     printUInt(tally.failed.load());
     printStr(" finished ");
     printUInt(tally.finished.load());
-    printStr(" attached ");
-    printUInt(tally.attached.load());
+    printStr(" pieces after its Err ");
+    printUInt(tally.after.load());
     printStr(", ");
     printStr(u.view());
     printStr("\n");
-    // the choice made late: 16 MiB on the wire (sixty-four windows of stages.linkWindow), 'httpdecode.to' called 500 ms
-    // after the head. Until then the pieces wait staged and nothing is given back, so the peer stops at its credit;
-    // after, the sink takes them as it can. What is lent stays at a few windows however long the body (measured:
-    // 1 MiB while it waits, up to about 1.5 MiB with the decoder running; 'bound' is bodychoice.cone's 2 MiB), and the
-    // body arrives whole
+    // decoded late: 16 MiB on the wire (sixty-four windows of stages.linkWindow), 'httpdecode.decoded' called 500 ms
+    // after the head. Until then the pieces wait in the connection and no credit is released, so the peer stops at its
+    // window; after, the walker takes them as it can. What is lent stays at a few windows however long the body
+    // ('bound' is bodychoice.cone's 2 MiB), and the body arrives whole
     names = List[String]();
     names.push(String.from("/plain/16777216"));
     names.push(String.from("/rand/zstd/16777216"));
@@ -509,7 +503,7 @@ fn main() i32 {
     printStr("...every buffer home: ");
     printStr(yes(allHome()));
     printStr("\n");
-    // tiny bodies: the end comes right behind the pieces, before or after the choice; the sink has them all, then one end
+    // tiny bodies: the end comes right behind the pieces; the walker has them all, then the end
     names = List[String]();
     names.push(String.from("/plain/100"));
     names.push(String.from("/gzip/100"));
@@ -531,8 +525,6 @@ fn main() i32 {
       printUInt(tally.finished.load());
       printStr(" failed ");
       printUInt(tally.failed.load());
-      printStr(" attached ");
-      printUInt(tally.attached.load());
       printStr("\n");
     }
     printStr("...every buffer home: ");
@@ -555,7 +547,7 @@ fn main() i32 {
       let m = fetch(port, p.view(), false, 1048576usize, &mut mrx, mtx.clone());
       thread.sleep(Duration.fromMillis(1500i64));
       printStr(p.view());
-      printStr(": sink ends failed ");
+      printStr(": ends failed ");
       printUInt(tally.failed.load());
       printStr(" finished ");
       printUInt(tally.finished.load());
@@ -566,7 +558,7 @@ fn main() i32 {
     printStr("...every buffer home: ");
     printStr(yes(allHome()));
     printStr("\n");
-    // Accept-Encoding: the default names every coding 'to' decodes; a caller's own is kept
+    // Accept-Encoding: the default names every coding 'decoded' decodes; a caller's own is kept
     let dflt = httpdecode.request(Request.get("http://127.0.0.1/"));
     printStr("default Accept-Encoding: ");
     printStr(acceptOf(&dflt.headers).view());

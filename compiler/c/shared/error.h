@@ -679,7 +679,8 @@ enum ErrorCode {
 
     // An enum under the collection rule (ir/reshape.c, ir/flowpath.c, ir/flowloan.c)
     ErrorVariantReshape = 1425,     // A call, or a store through another name, that could change which variant an enum holds while a reference narrowed into one of its variants, through a path other references share, is still to be used
-    ErrorShapeStore = 1426,         // A store through another name that replaces a shape-changing value whole (a list, a string, an owner such as a 'Uni'), or an element of one that owns something, while a borrow into it, through a path other references share, is still to be used
+    ErrorRegionHook = 1427,         // A function stored into a MemRegion's allocFn, resizeFn, releaseFn or sizeFn that runs an include-file function with an '@reshapes' record (ir/shapeinfer.c, shapeHookRecordCheck)
+    ErrorShapeStore = 1426,        // A store through another name that replaces a shape-changing value whole (a list, a string, an owner such as a 'Uni'), or an element of one that owns something, while a borrow into it, through a path other references share, is still to be used
 
     // What a collector reaches in memory a type points to (ir/types/struct.c, region.c)
     ErrorGcTraceElementsShape = 1440,  // A type declaring GcTraceElements whose 'gcTraceElements' is not 'fn gcTraceElements(self: &mut) I', I a cursor declaring 'is Iterator[&mut E]' with E a sized type
@@ -722,7 +723,7 @@ enum ErrorCode {
 
     // A virtual reference that may write sees each field at exactly the trait's type (ir/types/fnsig.c, ir/types/reference.c)
     // A global's type must be Shareable (ir/stmt/vardcl.c)
-    ErrorGlobalShare = 1626,    // A module global that several threads could reach at once: a plain 'var' that is not an atomic or a lock type and not '@threadlocal' or '@workgroup', or a 'let' whose type is not Shareable (it holds a counted owner whose count is not atomic, a traced reference, or a reference that writes through a shared path). A function's static is not judged
+    ErrorGlobalShare = 1626,    // A module global that several threads could reach at once: a plain 'var' that is not an atomic or a lock type and not '@threadlocal' or '@workgroup', or a 'let' whose type is not Shareable (it holds a counted owner whose count is not atomic, a traced reference, or a reference that writes through a shared path). A function's own 'static var' is a global too and is judged the same. Row 970 (WI shareable-globals, rule 3): a plain 'var' of an enum is refused whatever its variants hold, because its tag is written by a plain '=' that no synchronized operation reaches (a lazy slot is 'let slot: Arc[Mutex, Option[T]]' set in 'init', or '@threadlocal'); a 'let' field of a 'var' struct global is judged as a 'let' global is; and a whole-value '=' (or swap) into a 'var' global outside the module's 'init' is refused at the store (one error per problem: not where the declaration is itself refused)
     ErrorVtableField = 1504,   // A struct viewed as a trait behind a virtual reference that may write (`&<mut`, `&<uni`, `Uni[Trait]`) whose field the trait requires has a narrower type than the trait gives it (a `Shape.Circle` where the trait says `Shape`): a store through the trait would leave a value of another type in the field
 
     // 'mut' on an owner of a region with one owner per value (ir/types/permission.c)
@@ -826,9 +827,15 @@ enum ErrorCode {
     ErrorConstPlace = 1621,     // A 'const' in a type body where it is not built: in a trait. The message says which
     ErrorFieldViaType = 1628,   // A field named through its type, 'Shade.count': a field belongs to a value of the type, so naming it through the type asks for a value nothing holds
     ErrorTruthOutsideCondition = 1629, // A value of a type with isTrue (a number, Option, Result, a user type) where a bool is wanted outside a condition: it is tested through isTrue only in an 'if' or 'while' condition and under '!'. Elsewhere write 'x.isTrue()' (for a number 'n != 0')
-    ErrorTrustPlace = 1630,     // 'trust' with nothing to cover: on a bodiless declaration that is not 'extern', on a trait, enum or variant as a whole, on a struct with no body, 'extern trust' with no block, or on a function reference's type
-    ErrorGenNoEnd = 1631,       // A path of a generator that ends with a value ('yields T ends E') runs off the end of its body: each way out says how it ends, 'return value', or 'return' alone to stop without one
-    ErrorEachEnd = 1632,        // The end of a walk handled wrongly: 'else let' on a loop that ends with no value (only an 'each' over a generator that ends with a value binds what it ran out with), or 'yield each src;' with no 'else' over such a source in a generator that itself declares 'ends', which would lose the source's end
+    ErrorGenNoEnd = 1634,       // A path of a generator that ends with a value ('yields T ends E') runs off the end of its body: each way out says how it ends, 'return value', or 'return' alone to stop without one
+    ErrorEachEnd = 1635,        // The end of a walk handled wrongly: 'else let' on a loop that ends with no value (only an 'each' over a generator that ends with a value binds what it ran out with), or 'yield each src;' with no 'else' over such a source in a generator that itself declares 'ends', which would lose the source's end
+    ErrorTrustPlace = 1630,     // 'trust' with nothing to cover: on a bodiless declaration that is not 'extern', on a trait, enum or variant as a whole, on a struct with no body, 'extern trust' with no block, on a function reference's type, or on the 'mod' line of a module of many files (a folder's or a described one)
+    ErrorWriteCopy = 1633,      // A '&mut' or '&uni' borrow, or a '&mut self' method call, on the value of an assignment (`(b = Box(x)).refill()`): the value is a copy of what was stored, so a write lands on the copy, or for a type that moves corrupts the target's storage. The message says to write to the target
+    ErrorTargetAttr = 1640,     // '@target' where it cannot be: on a method, a generic, an inline or intrinsic function, an anonymous one, or one with '@c'
+    ErrorTargetFeature = 1641,  // A CPU feature that is not one of the known ones (sse4.1, ssse3, sse4.2, aes, pclmul, sha) in '@target("...")' or 'mem.cpuHas', or an argument that is no constant string
+    ErrorTargetNeeded = 1642,   // A call of an intrinsic that needs a CPU feature (mem.sha256rnds2, msg1, msg2: 'sha'), in a function whose '@target' does not name it
+    ErrorHeldRecord = 1631,     // '@heldwrites', the record a generated include file keeps of a function body it leaves out, written anywhere but a generated include file (or without its number); or '@arenaheld', the record it keeps of a type its package allocates into an arena, written anywhere but a generated include file
+    ErrorIncStale = 1632,       // A generated include file written before include files recorded what the held walk finds in a body they leave out (it carries no record version): the package is compiled again to write it anew
     ErrorMetaFieldsType = 1590,// A '#fields(T)' that cannot be answered for the type the generic was cloned for: T is no struct (a primitive, reference, enum or trait), or a field has no written permission or region for '#f.perm' or '#f.region' to describe. Pointed at the loop, inside the generic's instance
 
     // Warnings

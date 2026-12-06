@@ -1,0 +1,79 @@
+// ======== Character entities: the names HTML 4 gives, and the numeric forms ========
+//
+// The table is one string of fixed-width entries sorted by name (bytewise): the name padded with
+// spaces to 8 bytes, then the code point in 5 digits. A name is found by binary search, so there is
+// no table to build at start-up and no global that changes. It holds HTML 4's 252 named entities
+// and 'apos'. In Xml mode only the five XML ones are known ('amp', 'lt', 'gt', 'quot', 'apos').
+
+const entityTable: &str = "AElig   00198Aacute  00193Acirc   00194Agrave  00192Alpha   00913Aring   00197Atilde  00195Auml    00196Beta    00914Ccedil  00199Chi     00935Dagger  08225Delta   00916ETH     00208Eacute  00201Ecirc   00202Egrave  00200Epsilon 00917Eta     00919Euml    00203Gamma   00915Iacute  00205Icirc   00206Igrave  00204Iota    00921Iuml    00207Kappa   00922Lambda  00923Mu      00924Ntilde  00209Nu      00925OElig   00338Oacute  00211Ocirc   00212Ograve  00210Omega   00937Omicron 00927Oslash  00216Otilde  00213Ouml    00214Phi     00934Pi      00928Prime   08243Psi     00936Rho     00929Scaron  00352Sigma   00931THORN   00222Tau     00932Theta   00920Uacute  00218Ucirc   00219Ugrave  00217Upsilon 00933Uuml    00220Xi      00926Yacute  00221Yuml    00376Zeta    00918aacute  00225acirc   00226acute   00180aelig   00230agrave  00224alefsym 08501alpha   00945amp     00038and     08743ang     08736apos    00039aring   00229asymp   08776atilde  00227auml    00228bdquo   08222beta    00946brvbar  00166bull    08226cap     08745ccedil  00231cedil   00184cent    00162chi     00967circ    00710clubs   09827cong    08773copy    00169crarr   08629cup     08746curren  00164dArr    08659dagger  08224darr    08595deg     00176delta   00948diams   09830divide  00247eacute  00233ecirc   00234egrave  00232empty   08709emsp    08195ensp    08194epsilon 00949equiv   08801eta     00951eth     00240euml    00235euro    08364exist   08707fnof    00402forall  08704frac12  00189frac14  00188frac34  00190frasl   08260gamma   00947ge      08805gt      00062hArr    08660harr    08596hearts  09829hellip  08230iacute  00237icirc   00238iexcl   00161igrave  00236image   08465infin   08734int     08747iota    00953iquest  00191isin    08712iuml    00239kappa   00954lArr    08656lambda  00955lang    09001laquo   00171larr    08592lceil   08968ldquo   08220le      08804lfloor  08970lowast  08727loz     09674lrm     08206lsaquo  08249lsquo   08216lt      00060macr    00175mdash   08212micro   00181middot  00183minus   08722mu      00956nabla   08711nbsp    00160ndash   08211ne      08800ni      08715not     00172notin   08713nsub    08836ntilde  00241nu      00957oacute  00243ocirc   00244oelig   00339ograve  00242oline   08254omega   00969omicron 00959oplus   08853or      08744ordf    00170ordm    00186oslash  00248otilde  00245otimes  08855ouml    00246para    00182part    08706permil  08240perp    08869phi     00966pi      00960piv     00982plusmn  00177pound   00163prime   08242prod    08719prop    08733psi     00968quot    00034rArr    08658radic   08730rang    09002raquo   00187rarr    08594rceil   08969rdquo   08221real    08476reg     00174rfloor  08971rho     00961rlm     08207rsaquo  08250rsquo   08217sbquo   08218scaron  00353sdot    08901sect    00167shy     00173sigma   00963sigmaf  00962sim     08764spades  09824sub     08834sube    08838sum     08721sup     08835sup1    00185sup2    00178sup3    00179supe    08839szlig   00223tau     00964there4  08756theta   00952thetasym00977thinsp  08201thorn   00254tilde   00732times   00215trade   08482uArr    08657uacute  00250uarr    08593ucirc   00251ugrave  00249uml     00168upsih   00978upsilon 00965uuml    00252weierp  08472xi      00958yacute  00253yen     00165yuml    00255zeta    00950zwj     08205zwnj    08204";
+
+const entityWidth = 13usize;
+const entityCount = 253usize;
+
+// The code point named b[from..<to], or 0 when it is not a known entity name. xml is true in Xml
+// mode, where only the five XML names are known.
+fn entityNamed(b: &Array[u8], from: usize, to: usize, xml: bool) u32 {
+  let n = to - from;
+  if n == 0usize || n > 8usize { return 0u32; }
+  if xml {
+    let s = String.fromBytes(&b[from..<to]);
+    let v = s.view();
+    if v == "amp" { return 38u32; }
+    if v == "lt" { return 60u32; }
+    if v == "gt" { return 62u32; }
+    if v == "quot" { return 34u32; }
+    if v == "apos" { return 39u32; }
+    return 0u32;
+  }
+  let t: &Array[u8] = entityTable;
+  var lo = 0usize;
+  var hi = entityCount;
+  while lo < hi {
+    let mid = (lo + hi) / 2usize;
+    let at = mid * entityWidth;
+    // Compare the name with the entry's 8 bytes (a name shorter than 8 reads as padded with spaces)
+    var order = 0i32;
+    var k = 0usize;
+    while k < 8usize && order == 0i32 {
+      var x = 0x20u8;
+      if k < n { x = b[from + k]; }
+      let y = t[at + k];
+      if x < y { order = -1i32; }
+      else if x > y { order = 1i32; }
+      k = k + 1usize;
+    }
+    if order == 0i32 {
+      var cp = 0u32;
+      k = 0usize;
+      while k < 5usize {
+        cp = cp * 10u32 + u32.from(t[at + 8usize + k] - '0');
+        k = k + 1usize;
+      }
+      return cp;
+    }
+    if order < 0i32 { hi = mid; } else { lo = mid + 1usize; }
+  }
+  0u32
+}
+
+// Appends the code point as UTF-8; cp must be a scalar value (not a surrogate, not past U+10FFFF)
+fn appendCodePoint(out: &mut String, cp: u32) {
+  if cp < 0x80u32 {
+    out.appendByte(u8.from(cp));
+  }
+  else if cp < 0x800u32 {
+    out.appendByte(u8.from(0xC0u32 | (cp >> 6u32)));
+    out.appendByte(u8.from(0x80u32 | (cp & 0x3Fu32)));
+  }
+  else if cp < 0x10000u32 {
+    out.appendByte(u8.from(0xE0u32 | (cp >> 12u32)));
+    out.appendByte(u8.from(0x80u32 | ((cp >> 6u32) & 0x3Fu32)));
+    out.appendByte(u8.from(0x80u32 | (cp & 0x3Fu32)));
+  }
+  else {
+    out.appendByte(u8.from(0xF0u32 | (cp >> 18u32)));
+    out.appendByte(u8.from(0x80u32 | ((cp >> 12u32) & 0x3Fu32)));
+    out.appendByte(u8.from(0x80u32 | ((cp >> 6u32) & 0x3Fu32)));
+    out.appendByte(u8.from(0x80u32 | (cp & 0x3Fu32)));
+  }
+}

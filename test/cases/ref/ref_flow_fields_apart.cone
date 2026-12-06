@@ -1,0 +1,84 @@
+// Two borrows of fields of one local are two places only where the local holds each '&uni' by value,
+// and the two are different fields. Each call below hands the callee a second way to what a '&uni'
+// points at, and is refused: the same field, a field and the whole, a field and one inside it, a field
+// borrowed into another, and a field that holds a borrow of what another reaches.
+
+mod ref_flow_fields_apart;
+import stdio use *;
+import collections use *;
+
+struct Twice { pub x: &uni List[i32]; pub y: &uni List[i32]; }
+struct Holds { pub r: &uni List[i32]; pub m: &mut List[i32]; pub n: i32; }
+struct Nested { pub inner: Twice; pub z: &uni List[i32]; }
+struct SelfB { pub x: &uni List[i32]; pub z: List[i32]; }
+struct Pair { pub a: &mut &uni List[i32]; pub b: &mut List[i32]; }
+
+fn make() List[i32] {
+  var l = List[i32]();
+  l.push(7i32);
+  l
+}
+
+fn bm(a: &mut &uni List[i32], b: &mut List[i32]) { (**a).push(1i32); b.push(2i32); }
+fn two(a: &mut &uni List[i32], b: &mut &uni List[i32]) {}
+fn whole(a: &mut Holds, b: &mut List[i32]) {}
+fn takeInner(a: &mut Twice, b: &mut List[i32]) {}
+fn takeSelf(a: &mut SelfB, b: &mut List[i32]) {}
+fn takePair(a: &mut Pair, b: &mut List[i32]) {}
+
+// One field, by both
+fn sameField() {
+  var l = make();
+  var m = make();
+  var t = Twice(&uni l, &uni m);
+  bm(&mut t.x, &mut *t.x);                          //~ ErrorFrozen:16 "two writable ways"
+}
+
+// The whole of what holds a '&uni', beside what that points at
+fn wholeAndUni() {
+  var l = make();
+  var o = make();
+  var h = Holds(&uni l, &mut o, 0i32);
+  whole(&mut h, &mut *h.r);                         //~ ErrorFrozen:17 "two writable ways"
+}
+
+// A field, and one inside it
+fn fieldAndInside() {
+  var l = make();
+  var m = make();
+  var c = make();
+  var n = Nested(Twice(&uni l, &uni m), &uni c);
+  takeInner(&mut n.inner, &mut *n.inner.x);         //~ ErrorFrozen:27 "two writable ways"
+}
+
+// A field borrowed into another: what 'x' points at is also 'z'
+fn selfBorrowed() {
+  var l = make();
+  var s = SelfB(&uni l, make());
+  s.x = &uni s.z;
+  bm(&mut s.x, &mut s.z);                           //~ ErrorFrozen:16 "is borrowed mutably"
+}
+
+// A field of what a local holds by a borrow of what another reaches
+fn pairHeld() {
+  var l = make();
+  var r = &uni l;
+  var p = Pair(&mut r, &mut *r);
+  takePair(&mut p, &mut *p.b);                      //~ ErrorFrozen:20 "two writable ways"
+}
+
+// A struct passed by value: a field that may now hold a borrow of what another field points at
+// (the first call may have stored one, as its elided lifetimes allow) is not told apart from it
+fn paramHeld(var t: Twice) {
+  bm(&mut t.x, &mut *t.y);
+  bm(&mut t.y, &mut *t.x);                          //~ ErrorFrozen:16 "two writable ways"
+  //~^ ErrorShapeReshape "could change the shape of a 'List'"
+}
+
+// A parameter's field borrowed into another
+fn paramSelfBorrowed(var s: SelfB) {
+  s.x = &uni s.z;
+  bm(&mut s.x, &mut s.z);                           //~ ErrorFrozen:16 "is borrowed mutably"
+}
+
+fn main() {}

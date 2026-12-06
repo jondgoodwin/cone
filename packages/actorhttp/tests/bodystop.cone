@@ -1,4 +1,4 @@
-// A stop from the sink that a body goes to (BodySource.stop, ChunkSource.stop): 'to(sink)' of a 1 GiB body
+// A stop from the sink that a body goes to (BodyFeed.stop, ChunkSource.stop): 'to(sink)' of a 1 GiB body
 // (against a loopback server of the package's own: /big/N answers N bytes), the sink stopping its source
 // at its 2nd chunk:
 //   1. the fetch is cancelled: the server's writes fail, the sink took far fewer than 1 GiB, and it heard
@@ -22,8 +22,8 @@ import http use *;
 import httpclient use Request;
 import actors;
 import aio use IoLimits;
-import actorhttp use HttpClient, Server, ServerConfig, Exchange, FetchError;
-import stages use ChunkSink, ChunkSource, Ending;
+import actorhttp use HttpClient, Server, ServerConfig, FetchError, HttpRoutes, HttpHandler, HttpRequest, HttpResponse;
+import stages use ChunkSink, ChunkSource, Ending, PieceItem;
 
 fn yes(b: bool) &str {if b {"yes"} else {"NO"}}
 
@@ -67,67 +67,62 @@ fn allHome() bool {
 
 fn number(s: &str) u64 { u64.parse(s) || 0u64 }
 
-actor Handler {
-  ex: Exchange;
+// Told ends with the generator's frame: when the peer stops the fetch the body never finishes and this is
+// what the server sees (only the 1 GiB body of section 1 is watched, and the only one cut)
+struct Told is Move {
+  watched: bool;
+  fn final(self: &uni) {if self.watched {tally.serverStopped.add(1u64);}}
+}
 
-  pub async fn run(self) {
-    let path = String.from(ex.request.path());
-    let p = path.view();
-    let n = if p.len > 5usize && &p[0usize ..< 5usize] == "/big/" {number(&p[5usize ..])} else {0u64};
-    ex.start(ResponseHead.make(200u16), BodyLength.sized(n));
-    var at = 0u64;
-    var going = true;
-    while going && at < n {
-      let left = n - at;
-      let m = if left < 65536u64 {usize.from(left)} else {65536usize};
-      let w = await ex.write(block(m));
-      match w {
-        case is Ok { at = at + u64.from(m); }
-        case is Err { going = false; }
-      }
-    }
-    if going {
-      let f = await ex.finish();
-    } else {
-      tally.serverStopped.add(1u64);
-    }
+// n bytes, 64 KiB at a time
+async fn big(told: Told, n: u64) yields fn(back: Option[IoBuf]) PieceItem {
+  var at = 0u64;
+  while at < n {
+    let left = n - at;
+    let m = if left < 65536u64 {usize.from(left)} else {65536usize};
+    at = at + u64.from(m);
+    yield Ok[IoBuf, AnyError](block(m));
   }
 }
 
-fn block(m: usize) String {
+actor Handler is HttpHandler {
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    let path = String.from(req.path());
+    let p = path.view();
+    let n = if p.len > 5usize && &p[0usize ..< 5usize] == "/big/" {number(&p[5usize ..])} else {0u64};
+    HttpResponse.stream(ResponseHead.make(200u16), Uni(big(Told(n == 1073741824u64), n)))
+  }
+}
+
+fn makeHandler() HttpHandler {
+  let h = Handler();
+  let r: HttpHandler = h;
+  r
+}
+
+fn block(m: usize) IoBuf {
   var piece = List[u8].withCapacity(m);
   var i = 0usize;
   while i < m {
     piece.push(u8.from(i % 251usize));
     i = i + 1usize;
   }
-  String.fromBytes(piece.view())
+  var b = IoBuf(m);
+  _ = b.append(piece.view());
+  b
 }
 
 actor Acceptor {
   server: Server;
 
   pub async fn open(self, ports: Sender[u16]) {
-    let r = await actorhttp.listen(SocketAddr.localhost(0u16), ServerConfig.make());
+    let r = await actorhttp.listen(SocketAddr.localhost(0u16), ServerConfig.make().routes(HttpRoutes.make().respond("", "/", &makeHandler)));
     var res = r;
     match &mut res {
       case var &mut Ok(ok) {server <-> *ok;}
       case let &mut Err(e) {printStr("listen failed\n"); libc.exit(1i32);}
     }
     ports.send(server.port());
-  }
-
-  pub async fn serve(self) {
-    while true {
-      let n = await server.next();
-      match n {
-        case var Ok(ok) {
-          let h = Handler(ok);
-          h.run();
-        }
-        case let Err(e) {break;}
-      }
-    }
   }
 
   pub async fn stop(self) {
@@ -219,7 +214,6 @@ fn main() i32 {
     let acceptor = Acceptor(Server.none());
     acceptor.open(ptx.clone());
     let port = prx.recv() || 0u16;
-    acceptor.serve();
     printStr("the server listens: ");
     printStr(yes(port != 0u16));
     printStr("\n");

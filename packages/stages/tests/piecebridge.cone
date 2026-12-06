@@ -7,6 +7,8 @@
 //   C. new producer to old sink (PieceBridge): every byte arrives, one end Finished
 //   D. the old sink says stop at its 3rd chunk: the new producer sees Stop and sends little more, the sink gets
 //      one end carrying the reason, every buffer comes home
+//   E. a bridge in a cancelled group ends its stream Failed with a cancelgroups.Cancelled: ChunkBridge at a chunk
+//      and at a failure of the old source's, PieceBridge at a piece and at the new producer's end
 
 mod piecebridge;
 
@@ -15,6 +17,8 @@ import collections use *;
 import iobuf use IoBuf;
 import sync use Oneshot, OneshotSender, OneshotReceiver;
 import actors;
+import iocore use CancelGroup;
+import cancelgroups use Cancelled;
 import stages use *;
 
 fn textOf(e: &AnyError) String {
@@ -30,7 +34,7 @@ pub struct Took is Sendable {
   pub pieces: u64;
   pub bytes: u64;
   pub ends: u64;
-  pub endKind: u32;            // 1 Finished, 2 Failed
+  pub endKind: u32;            // 1 Finished, 2 Failed, 3 Failed holding Cancelled
   pub endText: String;
 }
 
@@ -141,7 +145,7 @@ pub actor NewSink is PieceSink[IoBuf] {
     ends = ends + 1u64;
     match how {
       case is Finished { endKind = 1u32; }
-      case let Failed(e) { endKind = 2u32; endText = textOf(&e); }
+      case let Failed(e) { endKind = if e.holds[Cancelled]() {3u32} else {2u32}; endText = textOf(&e); }
     }
   }
 
@@ -186,7 +190,7 @@ pub actor OldSink is ChunkSink {
     up = None[ChunkSource];
     match how {
       case is Finished { endKind = 1u32; }
-      case let Failed(e) { endKind = 2u32; endText = textOf(&e); }
+      case let Failed(e) { endKind = if e.holds[Cancelled]() {3u32} else {2u32}; endText = textOf(&e); }
     }
   }
 
@@ -363,6 +367,30 @@ fn main() i32 {
     expectUInt(o.ends, 1u64, "D: the old sink got one end");
     expectStr(o.endText.view(), "old: enough", "D: carrying its reason");
     expectUInt(s.inFlight, 0u64, "D: every piece was answered");
+  }
+  // E
+  {
+    let cut = CancelGroup.make();
+    _ = cut.cancel();
+    let chunked = NewSink(0u64);
+    let a = ChunkBridge(StreamTo[IoBuf].at(chunked, 1u64));
+    actors.withGroup(&cut, fn() [to = a] { to.accept(IoBuf(64usize)); });
+    let failed = NewSink(0u64);
+    let b = ChunkBridge(StreamTo[IoBuf].at(failed, 1u64));
+    actors.withGroup(&cut, fn() [to = b] { to.end(Ending.Failed(AnyError.msg("old: broke off"))); });
+    let pieced = OldSink(0u64);
+    let c = PieceBridge(pieced);
+    actors.withGroup(&cut, fn() [to = c] { _ = to.piece(1u64, IoBuf(64usize)); });
+    let ended = OldSink(0u64);
+    let d = PieceBridge(ended);
+    actors.withGroup(&cut, fn() [to = d] { to.end(1u64, Ending.Failed(AnyError.msg("new: broke off"))); });
+    actors.waitQuiet();
+    expectUInt(u64.from(tookOf(chunked).endKind), 3u64, "E: ChunkBridge, a chunk in a cut group");
+    let f = tookOf(failed);
+    expectUInt(u64.from(f.endKind), 3u64, "E: ChunkBridge, a failure in a cut group");
+    expectBool(bytesFind(f.endText.view(), "old: broke off", 0usize) is Some, true, "E: with its line");
+    expectUInt(u64.from(oldTook(pieced).endKind), 3u64, "E: PieceBridge, a piece in a cut group");
+    expectUInt(u64.from(oldTook(ended).endKind), 3u64, "E: PieceBridge, the end in a cut group");
   }
 
   finalAll();

@@ -27,6 +27,7 @@ StructNode *newStructNode(Name *namesym) {
     snode->traits = NULL;
     snode->siblings = NULL;
     snode->condis = NULL;
+    snode->vouchedis = 0;
     snode->stepnext = 0;
     snode->lifecycle = NULL;
     snode->vtable = NULL;
@@ -666,6 +667,7 @@ int structIsWholeEnumMethod(INode *meth) {
     if (meth == NULL || meth->tag != FnDclTag || !(meth->flags & FlagMethFld))
         return 0;
     FnDclNode *fn = (FnDclNode*)meth;
+    fnSigDemand(fn);    // a generic method of an instance may not have its receiver yet (fnbody.h)
     // An include file declares such a method 'extern', with no body: it is one
     // function, defined in one place
     if ((fn->value == NULL && !(fn->flags & FlagExtern)) || fn->vtype == NULL || fn->vtype->tag != FnSigTag)
@@ -707,6 +709,7 @@ int structTakesSelfByValue(INode *meth) {
     if (meth == NULL || meth->tag != FnDclTag || !(meth->flags & FlagMethFld))
         return 0;
     FnDclNode *fn = (FnDclNode*)meth;
+    fnSigDemand(fn);
     if (fn->value == NULL || fn->vtype == NULL || fn->vtype->tag != FnSigTag)
         return 0;
     Nodes *parms = ((FnSigNode*)fn->vtype)->parms;
@@ -2213,10 +2216,12 @@ static int structLendReceiverClass(INode *dcl) {
     }
     if (dcl->tag != FnDclTag)
         return 0;
-    INode *sig = ((FnDclNode*)dcl)->vtype;
+    // A generic method an instance copied without its signature has the template's receiver
+    // permission, which no type argument changes: read there, the signature not filled (fnbody.h)
+    INode *sig = fnSigPeek((FnDclNode*)dcl)->vtype;
     if (sig == NULL || sig->tag != FnSigTag || ((FnSigNode*)sig)->parms->used == 0)
         return 0;
-    INode *selftype = ((VarDclNode*)nodesGet(((FnSigNode*)sig)->parms, 0))->vtype;
+    INode *selftype =((VarDclNode*)nodesGet(((FnSigNode*)sig)->parms, 0))->vtype;
     if (selftype == NULL || (selftype->tag != RefTag && selftype->tag != ArrayRefTag))
         return 0;
     return structLendClassOfPerm(((RefNode*)selftype)->perm);
@@ -3221,6 +3226,7 @@ static GcTraceState structGcTraceElements(StructNode *node, INode **elem, char *
     if (meth == NULL || meth->tag != FnDclTag || !(meth->flags & FlagMethFld))
         TRACE_FAIL("it declares GcTraceElements, so it declares a method 'fn gcTraceElements(self: &mut) I' giving a cursor over writable references to the values it holds, and it declares none");
     FnDclNode *fn = (FnDclNode*)meth;
+    fnSigDemand(fn);
     FnSigNode *sig = fn->vtype ? (FnSigNode*)itypeGetTypeDcl(fn->vtype) : NULL;
     if (sig == NULL || sig->tag != FnSigTag)
         TRACE_FAIL("its 'gcTraceElements' is not checked yet");
@@ -5166,7 +5172,9 @@ INode *structFieldDefault(StructNode *node, FieldDclNode *field) {
 // Is this method of a type the copy of an 'inline' default of a trait it declares
 // (structInheritTrait)? A copy is the same source as the default it came from; a
 // method the type declares itself under that name replaces the default instead.
-static int structIsInheritedInlineDefault(StructNode *node, FnDclNode *fn) {
+// A default acts on the type only through the type's own methods, so shape inference
+// (shapeinfer.c) reads the type's own and leaves the copies to the calls that reach them.
+int structIsInheritedInlineDefault(StructNode *node, FnDclNode *fn) {
     if ((node->flags & TraitType) || fn->value == NULL || !(fn->flags & FlagInline)
         || fn->genericinfo || node->traits == NULL)
         return 0;
@@ -6708,15 +6716,22 @@ INode *structRefFindSuper(INode *type1, INode *type2) {
     if (typ1->tag != StructTag || typ2->tag != StructTag)
         return NULL;
 
-    // The only supertype supported with structs is they both use the same base trait
-    if (typ1->basetrait && typ2->basetrait
-        && structGetBaseTrait((StructNode*)itypeGetTypeDcl(typ1->basetrait)) == structGetBaseTrait((StructNode*)itypeGetTypeDcl(typ2->basetrait)))
-        return typ1->basetrait;
-    // ... or one is already the other's base; see structFindSuper.
-    // Size is not a requirement here, because a reference has its own.
-    if (typ2->basetrait && structGetBaseTrait(typ2) == typ1)
-        return type1;
-    if (typ1->basetrait && structGetBaseTrait(typ1) == typ2)
-        return type2;
+    // The nearest base of the first that the second is or has, found by walking up
+    // from the first: so the order of the two does not matter, and two types
+    // sharing only a farther base (cousins) meet at it. The first itself is tried
+    // first, so one already the other's base is the answer. Size is not a
+    // requirement here, because a reference has its own.
+    INode *cand = type1;
+    StructNode *c = typ1;
+    while (c && c->tag == StructTag) {
+        for (StructNode *d = typ2; d && d->tag == StructTag;
+            d = d->basetrait ? (StructNode*)itypeGetTypeDcl(d->basetrait) : NULL)
+            if (d == c)
+                return cand;
+        if (!c->basetrait)
+            break;
+        cand = c->basetrait;
+        c = (StructNode*)itypeGetTypeDcl(cand);
+    }
     return NULL;
 }

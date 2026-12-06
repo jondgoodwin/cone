@@ -1,0 +1,200 @@
+// What the reader makes of good text: the core schema's table, nesting (block and flow), comments,
+// quoting, escapes and folding, block scalars, several documents, anchors and aliases, line
+// breaks. Each text is read and its tree written out in one line by 'dump' (null, true, i12, f1.5,
+// "text" with \n and \t shown, [a, b], {k: v}), so a case is one line. Every wanted line was
+// worked out by hand from YAML 1.2, not copied from the reader.
+
+mod reader;
+
+import testing use *;
+import collections use *;
+import yaml use *;
+
+fn dumpText(s: &str) String {
+  var out = String();
+  out.append("\"");
+  var i = 0usize;
+  while i < s.len {
+    let c = s[i];
+    if c == '\n' { out.append("\\n"); }
+    else if c == '\t' { out.append("\\t"); }
+    else { out.appendByte(c); }
+    i = i + 1usize;
+  }
+  out.append("\"");
+  out
+}
+
+fn dump(v: &YamlValue) String {
+  var out = String();
+  match v {
+    case is Null { out.append("null"); }
+    case let Bool(b) { if *b { out.append("true"); } else { out.append("false"); } }
+    case let Int(n) { let s = String() <- *n; out.append("i"); out.append(s.view()); }
+    case let Float(x) { let s = String() <- *x; out.append("f"); out.append(s.view()); }
+    case let Text(t) { let s = dumpText(t.view()); out.append(s.view()); }
+    case let Seq(a) {
+      out.append("[");
+      var i = 0usize;
+      while i < a.len() {
+        if i > 0usize { out.append(", "); }
+        let s = dump(&a[i]);
+        out.append(s.view());
+        i = i + 1usize;
+      }
+      out.append("]");
+    }
+    case let Map(m) {
+      out.append("{");
+      var i = 0usize;
+      while i < m.len() {
+        if i > 0usize { out.append(", "); }
+        let k = m[i].key.clone();
+        out.append(k.view());
+        out.append(": ");
+        let s = dump(&m[i].value);
+        out.append(s.view());
+        i = i + 1usize;
+      }
+      out.append("}");
+    }
+  }
+  out
+}
+
+// The documents of text, written out and joined by " | "; or "ERROR: " and the message
+fn show(text: &Array[u8]) String {
+  var out = String();
+  match parseYaml(text) {
+    case let Ok(docs) {
+      var i = 0usize;
+      while i < docs.len() {
+        if i > 0usize { out.append(" | "); }
+        let d = dump(&docs[i]);
+        out.append(d.view());
+        i = i + 1usize;
+      }
+    }
+    case let Err(e) {
+      out.append("ERROR: ");
+      let m = String() <- e;
+      out.append(m.view());
+    }
+  }
+  out
+}
+
+fn reads(text: &Array[u8], want: &Array[u8], label: &Array[u8]) {
+  let got = show(text);
+  expectStr(got.view(), want, label);
+}
+
+fn main() i32 {
+  // -------- the core schema --------
+  reads("[null, Null, NULL, ~, true, True, TRUE, false, False, FALSE]\n",
+     "[null, null, null, null, true, true, true, false, false, false]", "null and bool spellings");
+  reads("[yes, no, on, off, y, n, nULL, tRUE, 'true']\n",
+     "[\"yes\", \"no\", \"on\", \"off\", \"y\", \"n\", \"nULL\", \"tRUE\", \"true\"]", "other words and quoted stay text");
+  reads("[12, -3, +4, 007, 0, -0]\n", "[i12, i-3, i4, i7, i0, i0]", "decimal integers");
+  reads("[0x1F, 0xff, 0o17, 0o7]\n", "[i31, i255, i15, i7]", "hex and octal");
+  reads("[0x, 0o8, 0b11, 0xG, 1_000, 12abc, 1.2.3, --1]\n",
+     "[\"0x\", \"0o8\", \"0b11\", \"0xG\", \"1_000\", \"12abc\", \"1.2.3\", \"--1\"]", "near misses are text");
+  reads("[1.5, .5, 5., -2.5, +0.25, 1e3, 1.5e2, -2.5E-3, 2E+2]\n",
+     "[f1.5, f0.5, f5.0, f-2.5, f0.25, f1000.0, f150.0, f-0.0025, f200.0]", "floats");
+  reads("[.inf, .Inf, .INF, -.inf, +.inf, -.INF]\n", "[finf, finf, finf, f-inf, finf, f-inf]", "infinities");
+  reads("[.nan, .NaN, .NAN]\n", "[fnan, fnan, fnan]", "not a number");
+  reads("[.NAn, .iNf, +.nan]\n", "[\".NAn\", \".iNf\", \"+.nan\"]", "odd cases are text");
+  reads("[9223372036854775807, -9223372036854775808]\n", "[i9223372036854775807, i-9223372036854775808]", "the i64 ends");
+  reads("[9223372036854775808, 1e400]\n", "[f9.223372036854776e+18, \"1e400\"]", "beyond i64 reads as a float; a float out of range stays text");
+  reads("[0x8000000000000000]\n", "[\"0x8000000000000000\"]", "hex beyond i64 is text");
+  reads("a:\nb: ~\nc: ''\nd: \"12\"\ne: '1.5'\n",
+     "{a: null, b: null, c: \"\", d: \"12\", e: \"1.5\"}", "nothing at all is null; quoted is text");
+  reads("1: a\ntrue: b\nnull: c\n", "{1: \"a\", true: \"b\", null: \"c\"}", "keys are text as written");
+  reads("hello\n", "\"hello\"", "a plain scalar document");
+  reads("42\n", "i42", "an integer document");
+
+  // -------- nesting --------
+  reads("a:\n  b: 1\n  c:\n    - x\n    - y\nd: 2\n", "{a: {b: i1, c: [\"x\", \"y\"]}, d: i2}", "nested block");
+  reads("a:\n- 1\n- 2\nb: 3\n", "{a: [i1, i2], b: i3}", "sequence at its key's indent");
+  reads("- a: 1\n  b: 2\n- - x\n  - y\n- z\n", "[{a: i1, b: i2}, [\"x\", \"y\"], \"z\"]", "compact nesting");
+  reads("-\n  a: 1\n-\n  - x\n- \n", "[{a: i1}, [\"x\"], null]", "a dash alone");
+  reads("a: [1,\n  2, 3,]\nb: {x: 1,\n  y: [a, b]}\n", "{a: [i1, i2, i3], b: {x: i1, y: [\"a\", \"b\"]}}", "multi-line flow");
+  reads("[]\n", "[]", "empty flow sequence");
+  reads("{}\n", "{}", "empty flow mapping");
+  reads("a: []\nb: {}\nc:\n", "{a: [], b: {}, c: null}", "empty collections as values");
+  reads("[a, [b, {c: d}], {e: [f]}]\n", "[\"a\", [\"b\", {c: \"d\"}], {e: [\"f\"]}]", "flow in flow");
+  reads("{a, b: , c: 1}\n", "{a: null, b: null, c: i1}", "flow mapping keys without values");
+  reads("[a b, c  d]\n", "[\"a b\", \"c  d\"]", "flow plain scalars keep inner blanks");
+  reads("u: http://x.y:80/p\nw: a:b\n", "{u: \"http://x.y:80/p\", w: \"a:b\"}", "a colon not before a blank is text");
+  reads("a:    1\nb:\t2\n", "{a: i1, b: i2}", "blanks after the colon");
+
+  // -------- comments --------
+  reads("# top\na: 1 # c\nb: 'x # y'\n  # indented\n# end\n", "{a: i1, b: \"x # y\"}", "comments");
+  reads("a: b#c\nd: \"e\" # f\n", "{a: \"b#c\", d: \"e\"}", "# glued to text is text");
+  reads("# only a comment\n", "", "no documents in a comment");
+  reads("", "", "no documents in nothing");
+
+  // -------- quoting, escapes, folding --------
+  reads("a: \"x\\ty\\u00e9\\x41\\n\"\n", "{a: \"x\\ty\u00e9A\\n\"}", "double-quoted escapes");
+  reads("a: \"\\0\\a\\b\\v\\f\\r\\e\"\n", "{a: \"\u0000\u0007\u0008\u000b\u000c\r\u001b\"}", "control escapes");
+  reads("a: \"\\\" \\/ \\\\ \\ \\N \\_ \\L \\P\"\n",
+     "{a: \"\" / \\ \u0020\u0085 \u00a0 \u2028 \u2029\"}", "more escapes");
+  reads("a: \"\\U0001F600\"\n", "{a: \"😀\"}", "a wide escape");
+  reads("a: 'it''s'\nb: ''''\n", "{a: \"it's\", b: \"'\"}", "single quotes double up");
+  reads("a: 'no \\n escape'\n", "{a: \"no \\n escape\"}", "single quotes have no escapes");
+  reads("a: \"one\n  two\n\n  three\"\n", "{a: \"one two\\nthree\"}", "double-quoted folding");
+  reads("a: 'one\n  two\n\n\n  three'\n", "{a: \"one two\\n\\nthree\"}", "single-quoted folding");
+  reads("a: \"one\\\n   two\"\n", "{a: \"onetwo\"}", "an escaped break joins the lines");
+  reads("a: \"x  \n  y\"\n", "{a: \"x y\"}", "blanks before a break go");
+  reads("a: \"x\\  \n  y\"\n", "{a: \"x  y\"}", "an escaped blank stays");
+  reads("a: one\n  two\n\n  three\nb: 1\n", "{a: \"one two\\nthree\", b: i1}", "plain scalar over lines");
+  reads("\"a b\": 1\n'c': 2\n", "{a b: i1, c: i2}", "quoted keys are decoded");
+  reads("\"a\\tb\": 1\n", "{a\tb: i1}", "an escape in a key");
+  reads("a: \"\"\n", "{a: \"\"}", "an empty double-quoted");
+  reads("a: \"é ü 日本\"\n", "{a: \"é ü 日本\"}", "UTF-8 text");
+
+  // -------- block scalars --------
+  reads("a: |\n  l1\n  l2\nb: 1\n", "{a: \"l1\\nl2\\n\", b: i1}", "literal, clip");
+  reads("a: |-\n  l1\n  l2\nb: 1\n", "{a: \"l1\\nl2\", b: i1}", "literal, strip");
+  reads("a: |+\n  l1\n\nb: 1\n", "{a: \"l1\\n\\n\", b: i1}", "literal, keep");
+  reads("a: |\n  x\n\n\nb: 1\n", "{a: \"x\\n\", b: i1}", "clip drops trailing blank lines");
+  reads("a: |\n  x\n\n  y\n", "{a: \"x\\n\\ny\\n\"}", "literal keeps inner blank lines");
+  reads("a: |\n  # not a comment\n    deeper\n", "{a: \"# not a comment\\n  deeper\\n\"}", "literal keeps # and indentation");
+  reads("a: >\n  a\n  b\n\n  c\n", "{a: \"a b\\nc\\n\"}", "folded, clip");
+  reads("a: >-\n  a\n  b\n\n  c\n", "{a: \"a b\\nc\"}", "folded, strip");
+  reads("a: >+\n  a\n  b\n\n\nb: 1\n", "{a: \"a b\\n\\n\\n\", b: i1}", "folded, keep");
+  reads("a: >\n  a\n    b\n  c\n", "{a: \"a\\n  b\\nc\\n\"}", "folded, a more-indented line keeps its breaks");
+  reads("a: |2\n    x\n  y\n", "{a: \"  x\\ny\\n\"}", "indentation indicator");
+  reads("- |\n  one\n- >\n  two\n  three\n", "[\"one\\n\", \"two three\\n\"]", "block scalars in a sequence");
+  reads("a:\n  b: |\n    deep\n  c: 1\n", "{a: {b: \"deep\\n\", c: i1}}", "block scalar in a nested mapping");
+  reads("--- |\n  hello\n", "\"hello\\n\"", "a block scalar document");
+  reads("a: |\n", "{a: \"\"}", "an empty block scalar");
+  reads("a: | # comment\n  x\n", "{a: \"x\\n\"}", "a comment after the indicator");
+
+  // -------- documents --------
+  reads("a: 1\n---\nb: 2\n...\n---\n- x\n", "{a: i1} | {b: i2} | [\"x\"]", "three documents");
+  reads("--- a\n--- b\n", "\"a\" | \"b\"", "documents of one scalar");
+  reads("---\na: 1\n...\n", "{a: i1}", "one document ended");
+  reads("--- # nothing\n", "null", "an empty document is null");
+  reads("a: 1\n---\n", "{a: i1} | null", "an empty document after one");
+  reads("--- [1, 2]\n", "[i1, i2]", "flow after the marker");
+  reads("a: ---\n", "{a: \"---\"}", "--- inside a line is text");
+
+  // -------- anchors and aliases --------
+  reads("a: &x [1, 2]\nb: *x\nc: &y hi\nd: *y\n", "{a: [i1, i2], b: [i1, i2], c: \"hi\", d: \"hi\"}", "anchors and aliases");
+  reads("- &a 1\n- *a\n- &b\n  k: v\n- *b\n", "[i1, i1, {k: \"v\"}, {k: \"v\"}]", "in a sequence");
+  reads("a: &m\n  k: v\nb: *m\n", "{a: {k: \"v\"}, b: {k: \"v\"}}", "an anchor on a block mapping");
+  reads("a: &x 1\na2: &x 2\nb: *x\n", "{a: i1, a2: i2, b: i2}", "a later anchor of the name wins");
+  reads("a: &s |\n  text\nb: *s\n", "{a: \"text\\n\", b: \"text\\n\"}", "an anchored block scalar");
+  reads("a: &n\nb: *n\n", "{a: null, b: null}", "an anchored empty value");
+  reads("a: &x [1]\n---\nb: *x\n", "ERROR: line 3, column 4: an alias names an anchor that is not defined", "anchors end with the document");
+
+  // -------- line breaks and byte order mark --------
+  reads("a: 1\r\nb: [x,\r\n  y]\r\nc: |\r\n  t\r\n", "{a: i1, b: [\"x\", \"y\"], c: \"t\\n\"}", "CRLF");
+  reads("a: 1\rb: 2\r", "{a: i1, b: i2}", "CR");
+  reads("\xEF\xBB\xBFa: 1\n", "{a: i1}", "a byte order mark");
+  reads("a: 1", "{a: i1}", "no final line break");
+  reads("a: 1   \n\n\n", "{a: i1}", "trailing blanks and blank lines");
+
+  done()
+}

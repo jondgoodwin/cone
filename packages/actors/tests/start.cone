@@ -1,0 +1,306 @@
+// actors.start(op): an operation started now, its answer kept as a Future
+// (the package's header, START). The operations here keep their envelope for
+// the test to answer when it chooses ('hungOp', as awaitspending's), so what
+// is in flight and when it answers are the test's.
+//
+// - Four operations are started at once by one behaviour, which awaits them in
+//   the reverse of the order they were started, while the test answers them in
+//   a third order. Each await gets its own operation's value. Started means
+//   started: all four hold their envelopes before the behaviour has awaited
+//   any, and each counts outstanding (awaitsPending). The future is not an
+//   awaited reply: the mutant, handing the operation an ordinary awaited reply
+//   instead of the future's, breaks this test.
+// - A Future dropped before its operation answers: the answer is taken and its
+//   value finalized once, when the operation answers (a Note counts its own
+//   finalizing), the operation is never answered into a freed cell, and every
+//   future is freed. The same where the answer came before the drop.
+// - An operation made of a context word and two plain functions (Awaitable.of)
+//   that is started has its 'run' called once and its 'drop' never; one that
+//   dies unstarted has its 'drop' called once and its 'run' never.
+// - A started operation answered at once, in 'run' (start's own call), is
+//   awaited later.
+// - The starter's cancel group is not the operation's (the design: a plain
+//   await does not carry the group to what it awaits): the group cancelled,
+//   a plain await of the started future still gets the answer, and
+//   'orCancelled' on it wakes at the cancel.
+//
+// The behaviours' sums are worked out by hand below.
+
+mod start;
+
+import testing use *;
+import libc;
+import actors;
+import cancelgroups use *;
+
+// What the behaviours saw
+let seen: Atomic[u64];
+let heldSeen: Atomic[u64];    // envelopes held when the first await began
+let notes: Atomic[u64];       // Notes finalized
+let runs: Atomic[u64];        // the context-word operation's run calls
+let drops: Atomic[u64];       // and its drop calls
+let hungNote: Atomic[u64];    // address of the Note operation's envelope
+let table: Atomic[u64];       // address of four words, each the address of a held envelope (0 for none)
+let ofCtx: u64;
+
+fn @initpure init() {
+  seen = Atomic[u64].of(0u64);
+  heldSeen = Atomic[u64].of(0u64);
+  notes = Atomic[u64].of(0u64);
+  runs = Atomic[u64].of(0u64);
+  drops = Atomic[u64].of(0u64);
+  hungNote = Atomic[u64].of(0u64);
+  table = Atomic[u64].of(0u64);
+  ofCtx = 41u64;
+}
+
+fn slotPtr(i: usize) *u64 {
+  (usize.from(table.load()) + i * 8usize) as *u64
+}
+
+fn initTable() {
+  let b = libc.malloc(32usize);
+  var i = 0usize;
+  while i < 4usize {
+    *((b as usize + i * 8usize) as *u64) = 0u64;
+    i = i + 1usize;
+  }
+  table.store(u64.from(b as usize));
+}
+
+// An operation that keeps its envelope in slot i, for the test to answer
+fn hungOp(i: usize) actors.Awaitable[u64] {
+  actors.Awaitable[u64].make(fn(rp: actors.ReplyOf[u64]) [i] {
+    let b = libc.malloc(mem.sizeof[actors.ReplyOf[u64]]());
+    mem.writeRaw[actors.ReplyOf[u64]](b as *actors.ReplyOf[u64], rp);
+    mem.atomicStore[u64](slotPtr(i), u64.from(b as usize), MemOrder.SeqCst);
+  })
+}
+
+fn slotHeld(i: usize) bool {mem.atomicLoad[u64](slotPtr(i), MemOrder.SeqCst) != 0u64}
+
+fn slotAnswer(i: usize, v: u64) {
+  let b = usize.from(mem.atomicLoad[u64](slotPtr(i), MemOrder.SeqCst)) as *actors.ReplyOf[u64];
+  mem.atomicStore[u64](slotPtr(i), 0u64, MemOrder.SeqCst);
+  let rp = mem.readRaw[actors.ReplyOf[u64]](b);
+  libc.free(b as *u8);
+  rp.answer(v);
+}
+
+// A value that counts its own finalizing
+struct Note is Move {
+  pub n: u64;
+  fn final(self: &uni) {notes.add(1u64);}
+}
+
+fn noteOp() actors.Awaitable[Note] {
+  actors.Awaitable[Note].make(fn(rp: actors.ReplyOf[Note]) {
+    let b = libc.malloc(mem.sizeof[actors.ReplyOf[Note]]());
+    mem.writeRaw[actors.ReplyOf[Note]](b as *actors.ReplyOf[Note], rp);
+    hungNote.store(u64.from(b as usize));
+  })
+}
+
+fn noteAnswer(n: u64) {
+  let b = usize.from(hungNote.load()) as *actors.ReplyOf[Note];
+  hungNote.store(0u64);
+  let rp = mem.readRaw[actors.ReplyOf[Note]](b);
+  libc.free(b as *u8);
+  rp.answer(Note(n));
+}
+
+fn instantNote() actors.Awaitable[Note] {
+  actors.Awaitable[Note].make(fn(rp: actors.ReplyOf[Note]) {rp.answer(Note(5u64));})
+}
+
+// The context-word form: its context is the address of 'ofCtx' (41); run
+// answers 41 + 1
+fn ofRun(ctx: *u8, rp: actors.Reply) {
+  runs.add(1u64);
+  actors.answerNow[u64](rp, *(ctx as *u64) + 1u64);
+}
+
+fn ofDrop(ctx: *u8) {
+  drops.add(1u64);
+}
+
+fn ofOp() actors.Awaitable[u64] {
+  actors.Awaitable[u64].of(&ofCtx as *u8, &ofRun, &ofDrop)
+}
+
+// An operation answered where it is started
+fn instantOp(v: u64) actors.Awaitable[u64] {
+  actors.Awaitable[u64].make(fn(rp: actors.ReplyOf[u64]) [v] {rp.answer(v);})
+}
+
+actor Tester {
+  // Four at once, awaited in reverse: d, c, b, a, each value 'seen * 1000 +
+  // value'
+  pub async fn reverse(self) {
+    let a = actors.start(hungOp(0usize));
+    let b = actors.start(hungOp(1usize));
+    let c = actors.start(hungOp(2usize));
+    let d = actors.start(hungOp(3usize));
+    var held = 0u64;
+    var i = 0usize;
+    while i < 4usize {
+      if slotHeld(i) {held = held + 1u64;}
+      i = i + 1usize;
+    }
+    heldSeen.store(held);
+    let vd = await d;
+    seen.store(seen.load() * 1000u64 + vd);
+    let vc = await c;
+    seen.store(seen.load() * 1000u64 + vc);
+    let vb = await b;
+    seen.store(seen.load() * 1000u64 + vb);
+    let va = await a;
+    seen.store(seen.load() * 1000u64 + va);
+  }
+
+  // A started future dropped before its operation answers
+  pub async fn dropBefore(self) {
+    {
+      let f = actors.start(noteOp());
+    }
+  }
+
+  // ... and dropped after it answered
+  pub async fn dropAfter(self) {
+    {
+      let f = actors.start(instantNote());
+    }
+  }
+
+  // The context-word operation started and awaited later; one dropped unstarted
+  pub async fn ofForms(self) {
+    let f = actors.start(ofOp());
+    {
+      let unstarted = ofOp();
+    }
+    let v = await f;
+    seen.store(v);
+  }
+
+  // Answered where it is started, awaited after another operation
+  pub async fn instantFirst(self) {
+    let a = actors.start(instantOp(10u64));
+    let b = actors.start(instantOp(20u64));
+    let vb = await b;
+    let va = await a;
+    seen.store(va * 100u64 + vb);
+  }
+
+  // Started in a group that is then cancelled: a plain await still gets the
+  // answer, and sees its group cancelled (seen = value * 10 + 1)
+  pub async fn cancelPlain(self) {
+    let f = actors.start(hungOp(0usize));
+    let v = await f;
+    seen.store(v * 10u64 + if actors.isCancelled() {1u64} else {0u64});
+  }
+
+  // ... and orCancelled on the started future wakes at the cancel (seen = 9);
+  // the answer that comes late is dropped
+  pub async fn cancelOr(self) {
+    let f = actors.start(hungOp(1usize));
+    match await actors.orCancelled(f) {
+      case let Ok(v) {seen.store(v);}
+      case let Err(c) {seen.store(9u64);}
+    }
+  }
+}
+
+fn main() i32 {
+  initAll();
+  initTable();
+  actors.configure(actors.Options(workers: 2u32));
+  let t = Tester();
+
+  // Four started at once, awaited in reverse, answered in the order 2, 0, 3, 1
+  {
+    t.reverse();
+    actors.waitQuiet();
+    expectUInt(heldSeen.load(), 4u64, "four operations hold their envelopes before any is awaited");
+    expectUInt(actors.stats().awaitsPending, 4u64, "... and four are outstanding");
+    slotAnswer(2usize, 3u64);
+    slotAnswer(0usize, 1u64);
+    slotAnswer(3usize, 4u64);
+    slotAnswer(1usize, 2u64);
+    actors.waitQuiet();
+    // d, c, b, a awaited: 4, 3, 2, 1
+    expectUInt(seen.load(), 4003002001u64, "each await has its own operation's value, in the order awaited");
+    expectUInt(actors.stats().awaitsPending, 0u64, "none outstanding after");
+    expectUInt(u64.from(actors.liveFutures()), 0u64, "... every future freed");
+  }
+
+  // Dropped before the answer: the answer's value is finalized when it arrives, once
+  {
+    t.dropBefore();
+    actors.waitQuiet();
+    expectUInt(notes.load(), 0u64, "a dropped future before the answer: nothing finalized yet");
+    expectUInt(actors.stats().awaitsPending, 1u64, "... its operation still outstanding");
+    expectUInt(u64.from(actors.liveFutures()), 1u64, "... and its future kept alive by the operation's reference");
+    noteAnswer(7u64);
+    actors.waitQuiet();
+    expectUInt(notes.load(), 1u64, "... the answer arrives and its value is finalized once");
+    expectUInt(u64.from(actors.liveFutures()), 0u64, "... and the future is freed");
+    expectUInt(actors.stats().awaitsPending, 0u64, "... and the operation is spent");
+  }
+
+  // Dropped after the answer
+  {
+    t.dropAfter();
+    actors.waitQuiet();
+    expectUInt(notes.load(), 2u64, "a future dropped after its answer finalizes the value once");
+    expectUInt(u64.from(actors.liveFutures()), 0u64, "... every future freed");
+  }
+
+  // Context-word operations: started once, dropped never; unstarted, dropped once
+  {
+    t.ofForms();
+    actors.waitQuiet();
+    expectUInt(seen.load(), 42u64, "the context-word operation answers into its future");
+    expectUInt(runs.load(), 1u64, "... its run was called once, by the start");
+    expectUInt(drops.load(), 1u64, "... its drop called once: by the one that died unstarted, not the started one");
+  }
+
+  // Answered where started
+  {
+    t.instantFirst();
+    actors.waitQuiet();
+    expectUInt(seen.load(), 1020u64, "operations answered as they start are awaited later, in either order");
+  }
+
+  // The starter's group cancelled: the started operation is not
+  {
+    let g = CancelGroup.make();
+    actors.withGroup(&g, fn() [t] { t.cancelPlain(); });
+    actors.waitQuiet();
+    expectUInt(actors.stats().awaitsPending, 1u64, "a started operation in a group is outstanding");
+    g.cancel();
+    actors.waitQuiet();
+    expectUInt(actors.stats().awaitsPending, 1u64, "... and the cancel does not end it");
+    slotAnswer(0usize, 5u64);
+    actors.waitQuiet();
+    expectUInt(seen.load(), 51u64, "... a plain await of its future gets the answer, in the cancelled group");
+    expectUInt(actors.stats().awaitsPending, 0u64, "... and it is spent");
+  }
+
+  // orCancelled on the future wakes at the cancel
+  {
+    let g = CancelGroup.make();
+    actors.withGroup(&g, fn() [t] { t.cancelOr(); });
+    actors.waitQuiet();
+    g.cancel();
+    actors.waitQuiet();
+    expectUInt(seen.load(), 9u64, "orCancelled on the started future wakes at the cancel");
+    slotAnswer(1usize, 6u64);
+    actors.waitQuiet();
+    expectUInt(actors.stats().awaitsPending, 0u64, "the late answer is taken, the operation spent");
+    expectUInt(u64.from(actors.liveFutures()), 0u64, "... and every future freed");
+  }
+
+  actors.waitQuiet();
+  expectUInt(u64.from(actors.liveFutures()), 0u64, "every future freed");
+  done()
+}

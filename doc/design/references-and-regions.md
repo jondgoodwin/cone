@@ -428,7 +428,7 @@ generated code (Rust erases lifetimes before code generation for the same
 reason). That is right, and so is ignoring other things that do not change the
 code. **The type:** a lifetime is part of what the checker knows about a value,
 and it must stay in the type. Today `refIsSame` ignores it, and `refFindSuper`
-drops it where two references' pointees meet at a base trait (two differing
+drops it where two references' pointees join at a base trait (two differing
 only in permission keep the shorter), which removes it from the type and not
 only from instancing. That is a gap ("Where it is not yet enforced", below). How long a borrow *freezes* its source is a different question, and is not
 in the type at all: flow's loan walk records which loans each local may hold,
@@ -492,8 +492,24 @@ represented; this section is what they must add up to.
 - **A view through a borrow field** (`self.text.slice(..)`) points into what
   the field borrows, which `self` does not own. It is a loan of that referent,
   not of `self`: writing a sibling field, or repointing the borrow field, frees
-  and moves nothing viewed. The sibling must have nothing to release, since a
-  value may borrow from what it owns itself (below).
+  and moves nothing viewed, whatever the sibling holds (`toks.push(word)`). A
+  value that borrows from what it owns itself is the case that would break
+  this, and it can be neither lent writably nor moved (below).
+- **An element reference** (`stack[i]`, `&mut stack[i]`, the list's `[]` and
+  `&[]`) points into the list, and, near, that is all the call adds: the borrow
+  lends the list's storage, and what the elements hold stays what they hold.
+  Each reference layer's lifetime governs only what is read through it, so a
+  method called on the element whose signature names the element's own lifetime
+  (`stack[i].next()` returning `Option[&'a T]`) hands back what the element
+  holds, which the list's storage does not move, and the result is not tied to
+  the list: it may be returned, held across a push of the list, and stepped
+  through `self` in a method, as the same receiver in a local or in a field of
+  a local is. The compiler reads it so for index calls returning a borrowed
+  reference, where the call cannot have stored a loan of the receiver through
+  another argument; a signature naming no lifetime, or the receiver's own,
+  still ties the result to the list, and a borrow held across a `pop` and a
+  `push` stays refused (Question 58, per-function summaries). Row 1153;
+  `compiler/c/doc/phases/flow.md`, "An element reference's loans".
 - **A return** is a store into the caller's result. The signature names which
   input the result borrows from, and the caller may hold the result no longer
   than that input (decided 5 Nov: lifetimes on the inputs, and the return says
@@ -518,13 +534,24 @@ represented; this section is what they must add up to.
 - **Moving a holder.** Moving a value that holds borrows moves the holder, which
   changes how long the borrows it holds must last. So either the holder's type
   carries the bound wherever it goes (a struct's lifetime parameter), or the
-  holder cannot move (a fixed place).
+  holder cannot move (a fixed place). A value that borrows from a part of what it
+  owns itself (`s.held = s.buf.view()`) is the case where the holder cannot move:
+  `var t = s`, a by-value argument or a store of it is refused (`loanSelfMoved`),
+  as lending it writably (`&mut s`) already was.
 - **Arenas** are holders. The borrow of an arena may be shorter than the arena,
   and what is stored inside must outlive the arena, or at least what its
   finalizers read (two lifetimes, handle and insides, 7 Nov; only a finalizer
   reads at the arena's death, 6 Nov). `Arena`'s type carries no lifetime and an
   `Arena` can move, so moving one breaks the invariant (Bug 76). Which of the two
-  ways above closes it is open, and Jon's.
+  ways above closes it is open, and Jon's. An arena's death also *writes*: each
+  `final` it runs may reshape a collection a view is held into. The compiler asks it
+  of every type the program allocates into any arena (the reshape rule as written,
+  applied to what the death really runs; a record kept program-wide, which can only
+  refuse more); `phases/flow.md` says how. A type a separately compiled package
+  allocates into an arena joins that record through its include file (`@arenaheld`).
+  The same holds at a call: a value that owns an arena, handed to a call by value, is where
+  the arena may die, so the call is asked as a death when the callee's summary says the
+  parameter dies there (a callee the program cannot read is refused).
 - **Elision is one explicit name, then the normal rules.** An elided signature
   means exactly what it would mean with one explicit lifetime name, otherwise
   unused, written on every unannotated borrow (Jon 11 Nov: the elided form is
@@ -553,10 +580,15 @@ represented; this section is what they must add up to.
 not happen today):
 
 - Bug 76: an `Arena` can be moved while it holds borrows.
-- A value that borrows from what it owns itself (`s.held = s.buf.view()`) can
-  still be moved (`var t = s`, or passed by value), after which nothing ties the
-  borrow to `t.buf`, which may then be replaced and `held` read. It may not be
-  lent writably (`&mut s`, a `&mut self` method).
+- A call of another module's function handed a borrow of this module's `var` global is
+  asked whether the callee may store over the global by name only when the same call is
+  also handed something callable (a function value, a closure, a virtual reference). The
+  callee's body was checked without this module's globals, so a view it holds across a call
+  that reaches the global through a function reference *it holds itself* (an allocator
+  region's function, the panic hook, a callback in a struct field) is not asked: a hook that
+  writes the global by name, called by a callee that is handed the borrow alone, is accepted
+  (`collection_global_handed_nocallable`). Closed by row 1160 (per-argument summaries of
+  global writes).
 - Lifetimes are dropped from types when types are compared (`refIsSame`,
   `refFindSuper`), so a generic `T`'s lifetime can be neither named nor checked,
   and `'b + T` cannot yet be written.

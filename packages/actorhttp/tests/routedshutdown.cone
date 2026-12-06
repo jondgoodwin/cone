@@ -1,6 +1,6 @@
 // Closing a routed server under load leaves nothing running (the "silent failure" this guards: a stream
-// actor or a connection outliving its server). The server has a handler route whose handler streams
-// events until its write answers Closed, and a short shutdown deadline (300 ms). Open: three connections
+// actor or a connection outliving its server). The server has a respond route whose response streams
+// events (a local generator, 'eventPiece') until the walk is dropped, and a short shutdown deadline (300 ms). Open: three connections
 // streaming events that nobody reads, two idle connections, one holding half a request. Then the server
 // is closed: 'closed()' must answer within the deadline plus slack (the idle connections end at once, the
 // streaming ones are reset at the deadline), a new connect is refused, every handler actor has ended, and
@@ -13,7 +13,7 @@ import stdio use *;
 import libc;
 import thread;
 import sync use Channel, Sender, Receiver, Oneshot, OneshotSender, OneshotReceiver;
-import collections use List, String;
+import collections use List, String, AnyError;
 import time use Instant, Duration;
 import iocore use SocketAddr;
 import iobuf use IoBuf;
@@ -21,10 +21,11 @@ import http use *;
 import sse;
 import actors;
 import aio;
-import actorhttp use Server, ServerConfig, Exchange, HttpRoutes, HttpHandler;
+import stages use PieceItem;
+import actorhttp use Server, ServerConfig, HttpRoutes, HttpHandler, HttpRequest, HttpResponse;
 
-let handlers: Atomic[u64];      // handler actors alive
-let toldClosed: Atomic[u64];   // handlers whose write answered Closed
+let handlers: Atomic[u64];      // event producers alive
+let toldClosed: Atomic[u64];   // producers told to close (their generator dropped)
 let closedFlag: Atomic[u64];    // 'closed()' has answered
 
 fn @initpure init() {
@@ -37,37 +38,47 @@ fn say(s: &str, n: u64) {printStr(s); printStr(" "); printUInt(n); printStr("\n"
 
 fn yes(b: bool) &str {if b {"yes"} else {"NO"}}
 
-// Counts a handler actor while its state exists
+// Counts a producer while its generator exists: the generator is dropped when the connection is gone, which is how
+// the producer is told to close
 struct HGuard is Move {
-  fn final(self: &uni) {handlers.sub(1u64);}
+  fn final(self: &uni) {
+    handlers.sub(1u64);
+    toldClosed.add(1u64);
+  }
 }
 
-// Streams until a write says the connection is gone
-actor Events is HttpHandler {
-  guard: HGuard;
+fn eventHead() ResponseHead {
+  var head = ResponseHead.make(200u16);
+  head.headers.add("Content-Type", "text/event-stream");
+  head.headers.add("Cache-Control", "no-cache");
+  head
+}
 
-  fn init(self: &new) {
-    handlers.add(1u64);
-    *self = Self(guard: HGuard());
+// One event as one piece
+fn eventPiece(ev: &sse.Event) IoBuf {
+  let s = ev.encode();
+  var b = IoBuf(s.len() + 1usize);
+  _ = b.append(s.view());
+  b
+}
+
+// Events until the connection is gone (the walk is dropped). 64 KiB an event: with no one reading, the connection
+// soon refuses more and the walk waits for room
+async fn events(var guard: HGuard) yields fn(back: Option[IoBuf]) PieceItem {
+  var data = String.withCapacity(65536usize);
+  var k = 0usize;
+  while k < 65536usize {data.appendByte(0x78u8); k = k + 1usize;}
+  while true {
+    let e = sse.Event.message(data.view());
+    yield Ok[IoBuf, AnyError](eventPiece(&e));
+    let z = await aio.sleep(Duration.fromMillis(5i64));
   }
+}
 
-  pub async fn handle(self, var ex: Exchange) {
-    ex.startEvents();
-    while true {
-      // 64 KiB a write: with no one reading, the connection soon refuses more and the write waits
-      var chunk = String.withCapacity(65536usize);
-      var k = 0usize;
-      while k < 65536usize {chunk.appendByte(0x78u8); k = k + 1usize;}
-      let r = await ex.write(chunk);
-      match r {
-        case let Ok(n) {}
-        case let Err(e) {
-          toldClosed.add(1u64);
-          break;
-        }
-      }
-      await aio.sleep(Duration.fromMillis(5i64));
-    }
+actor Events is HttpHandler {
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    handlers.add(1u64);
+    HttpResponse.stream(eventHead(), Uni(events(HGuard())))
   }
 }
 
@@ -167,7 +178,7 @@ fn main() i32 {
   var ptx: Sender[u16];
   var prx: Receiver[u16];
   ptx, prx = Channel[u16].make();
-  let cfg = ServerConfig.make().routes(HttpRoutes.make().handle("", "/events", &makeEvents))
+  let cfg = ServerConfig.make().routes(HttpRoutes.make().respond("", "/events", &makeEvents))
     .shutdownWithin(Duration.fromMillis(300i64));
   let acceptor = Acceptor(Server.none());
   acceptor.open(cfg, ptx.clone());
@@ -201,8 +212,8 @@ fn main() i32 {
   }
   let late, ok = connect(port);
   say("a connect after close is refused", if ok {0u64} else {1u64});
-  say("handlers whose write answered Closed", waitCount(&readTold, 3u64, 5000i64));
-  say("handler actors left", waitCount(&readHandlers, 0u64, 5000i64));
+  say("producers told to close", waitCount(&readTold, 3u64, 5000i64));
+  say("event producers left",waitCount(&readHandlers, 0u64, 5000i64));
   say("connection actors left", waitCount(&readConns, 0u64, 5000i64));
   acceptor.release();
   say("server actors left", waitCount(&readServers, 0u64, 5000i64));

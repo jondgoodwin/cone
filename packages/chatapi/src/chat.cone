@@ -61,18 +61,18 @@ pub actor Chat {
       var body = String();
       var going = true;
       while going {
-        let n = await bs.read();
+        let n = await bs.body.next(None[IoBuf]);
         match n {
-          case let Ok(ok) {
-            match ok {
-              case let Some(piece) {
-                body.append(piece.view());
+          case var Some(item) {
+            match item {
+              case var Ok(piece) {
+                body.appendBytes(piece.view());
                 if body.len() >= 65536usize {going = false;}
               }
-              case is None[String] {going = false;}
+              case is Err {going = false;}
             }
           }
-          case let Err(er) {going = false;}
+          case is None {going = false;}
         }
       }
       if body.len() > 65536usize {
@@ -88,8 +88,9 @@ pub actor Chat {
       return Err[ChatStream, ChatError](ChatError.make(ChatErrorKind.Decode,
         "the server answered a streamed request with something that is not an event stream"));
     }
-    // the body goes to actorhttp's event sink: no pump of our own here
-    let cs = ChatStream(bs.events(), 0u64, false, false);
+    // the events are a generator over the body (BodyStream.events): no pump of our own here
+    let cs = ChatStream(Some[actorhttp.EventStream](bs.events()), 0u64, false, false, false, 0usize, 0usize,
+      Deque[actors.ReplyOf[bool]]());
     Ok[ChatStream, ChatError](cs)
   }
 }
@@ -113,57 +114,91 @@ fn isEventStream(h: &http.HttpHeaders) bool {
 // ---------------------------------------------------------------------------
 
 
-// A streamed reply being read (the package's header, STREAM): the response's
-// body goes to actorhttp's event sink (BodyStream.events), which cuts it into
-// events whatever the pieces' boundaries, and each event's data is a chunk of
-// the reply. 'next' awaits the next delta, one at a time: it answers
-// Ok(Some(delta)), Ok(None) once the reply is whole ('[DONE]'), or an error,
-// after which it answers Ok(None). Dropping the last handle drops the
-// EventStream, which cancels the rest of the exchange
+// A streamed reply being read (the package's header, STREAM): the response read
+// as server-sent events (BodyStream.events), a generator over its body, and each
+// event's data is a chunk of the reply. 'next' awaits the next delta, one at a
+// time: it answers Ok(Some(delta)), Ok(None) once the reply is whole ('[DONE]'),
+// or an error, after which it answers Ok(None). Dropping the last handle drops
+// the EventStream, which cancels the rest of the exchange.
+// The events are out of 'stream' while a 'next' steps them (an actor takes other
+// messages at an await), so a 'next' that finds one in hand waits its turn, in
+// the order it came
 pub actor ChatStream {
-  events: actorhttp.EventStream;
+  stream: Option[actorhttp.EventStream];
   chunks: u64;                // chunks read, for the error that names one
   sawFinish: bool;            // a chunk carried a finish reason
   over: bool;                 // '[DONE]' or an error was answered: nothing more is read
+  busy: bool;                 // a 'next' has the turn
+  queued: usize;              // 'next's waiting for it
+  granted: usize;             // turns handed on to waiters whose envelope has not arrived
+  waiting: Deque[actors.ReplyOf[bool]];
+
+  // The envelope of a 'next' waiting its turn
+  async fn turn(self, rp: actors.ReplyOf[bool]) {
+    if granted > 0usize {
+      granted = granted - 1usize;
+      rp.answer(true);
+    } else {
+      waiting.push(rp);
+    }
+  }
 
   // The next delta of the reply
   pub async fn next(self) Result[Option[Delta], ChatError] {
+    if busy {
+      queued = queued + 1usize;
+      let me = selfactor;
+      _ = await actors.Awaitable[bool].make(fn(rp: actors.ReplyOf[bool]) [me] {me.turn(rp);});
+    } else {
+      busy = true;
+    }
     var out: Result[Option[Delta], ChatError] = Ok[Option[Delta], ChatError](None);
     var going = !over;
-    while going {
-      let n = await events.next();
-      match n {
-        case let Ok(ok) {
-          match ok {
-            case let Some(ev) {
-              let data = ev.data.view().trim();
-              if data.len() == 0usize {continue;}
-              if isDone(data) {
-                over = true;
-                going = false;
-              } else {
-                chunks = chunks + 1u64;
-                match parseChunk(data) {
-                  case let Ok(d) {
-                    if d.finishReason.len() > 0usize {sawFinish = true;}
-                    out = Ok[Option[Delta], ChatError](Some[Delta](d));
-                    going = false;
-                  }
-                  case let Err(e) {
+    var held = None[actorhttp.EventStream];
+    held <-> stream;
+    match held {
+      case var Some(es) {
+        while going {
+          let n = await es.events.next();
+          match n {
+            case var Some(item) {
+              match item {
+                case let Ok(ev) {
+                  let data = ev.data.view().trim();
+                  if data.len() == 0usize {continue;}
+                  if isDone(data) {
                     over = true;
-                    var m = e.detail.clone();
-                    m.append(" (chunk ");
-                    m.appendUInt(chunks);
-                    m.append(")");
-                    var c = e.clone();
-                    c.detail = m;
-                    out = Err[Option[Delta], ChatError](c);
                     going = false;
+                  } else {
+                    chunks = chunks + 1u64;
+                    match parseChunk(data) {
+                      case let Ok(d) {
+                        if d.finishReason.len() > 0usize {sawFinish = true;}
+                        out = Ok[Option[Delta], ChatError](Some[Delta](d));
+                        going = false;
+                      }
+                      case let Err(e) {
+                        over = true;
+                        var m = e.detail.clone();
+                        m.append(" (chunk ");
+                        m.appendUInt(chunks);
+                        m.append(")");
+                        var c = e.clone();
+                        c.detail = m;
+                        out = Err[Option[Delta], ChatError](c);
+                        going = false;
+                      }
+                    }
                   }
+                }
+                case let Err(er) {
+                  over = true;
+                  going = false;
+                  out = Err[Option[Delta], ChatError](eventError(&er));
                 }
               }
             }
-            case is None[sse.Event] {
+            case is None {
               // the body has ended
               over = true;
               going = false;
@@ -174,17 +209,19 @@ pub actor ChatStream {
             }
           }
         }
-        case let Err(er) {
-          over = true;
-          going = false;
-          if isLimit(&er) {
-            out = Err[Option[Delta], ChatError](ChatError.make(ChatErrorKind.Stream,
-              "an event of the stream is longer than the limit"));
-          } else {
-            out = Err[Option[Delta], ChatError](transportError(&er));
-          }
-        }
+        stream = Some[actorhttp.EventStream](es);
       }
+      case is None {}
+    }
+    // the turn is over: handed on to the next waiter, or free
+    if queued > 0usize {
+      queued = queued - 1usize;
+      match waiting.popFront() {
+        case var Some(rp) {rp.answer(true);}
+        case is None {granted = granted + 1usize;}
+      }
+    } else {
+      busy = false;
     }
     out
   }
@@ -215,7 +252,34 @@ pub actor ChatStream {
   }
 }
 
-// Whether a stream's failure is the event sink's limit on one event
+// Whether a stream's failure is the event reader's limit on one event
 fn isLimit(e: &actorhttp.FetchError) bool {
   e.kind() == actorhttp.FetchErrorKind.Failed && e.failure.stage == httpclient.Stage.Limit
+}
+
+// What an event stream's error is to the caller: it holds the FetchError, or a Cancelled for a 'next' whose
+// group was cut
+fn eventError(e: &AnyError) ChatError {
+  match e.downcastRef[actorhttp.FetchError]() {
+    case let Some(fe) {
+      if isLimit(fe) {ChatError.make(ChatErrorKind.Stream, "an event of the stream is longer than the limit")}
+      else {transportError(fe)}
+    }
+    else {
+      match e.downcastRef[Cancelled]() {
+        case let Some(c) {
+          if c.cause == Cause.TimedOut {ChatError.make(ChatErrorKind.TimedOut, "deadline passed")}
+          else {ChatError.make(ChatErrorKind.Cancelled, "cancelled")}
+        }
+        else {
+          var line = String();
+          {
+            var w = line.textOut();
+            e.toText(&uni w);
+          }
+          ChatError.make(ChatErrorKind.Transport, line.view())
+        }
+      }
+    }
+  }
 }

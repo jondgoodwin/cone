@@ -55,6 +55,7 @@ int loanBorrowAccess(INode *perm);
 // The loan made by the borrow at 'site' of the place 'pl', with the permission
 // 'perm'. A site walked again (a loop body) makes the same loan.
 uint32_t loanMake(INode *site, Place *pl, INode *perm);
+uint32_t loanMakeView(INode *site, Place *pl, INode *perm, uint32_t n);
 
 // A caller loan of the parameter 'var': a stand-in for whatever the caller
 // lent through it, which no access here conflicts with and which outlives the
@@ -303,6 +304,10 @@ void loanAccessBeyond(Place *pl, int access, INode *node);
 // refused where the value there holds a borrow of a part of itself
 void loanSelfLent(INode *site, Place *pl, int access);
 
+// A move of the place 'pl' to a new holder: refused where the value there holds
+// a borrow of a part of itself
+void loanSelfMoved(INode *site, Place *pl);
+
 // A use of a holder: its pending conflicts fire, each reported once
 void loanUse(uint32_t var, INode *usenode);
 
@@ -403,10 +408,17 @@ void loanReachAdd(LoanReach *r, PathSet *set);
 
 int loanShapeLocal(uint32_t loan);
 int loanPlaceInGlobal(Place *pl);
+// The 'var' global a loan of the set borrows by its own name that is not a global of 'notmod'
+// (flowGateGlobalHanded's reference-variable case), or NULL
+VarDclNode *loanSetMutGlobalOutside(PathSet *set, struct ModuleNode *notmod);
 // A marked loan into a 'var' global, or into something reached from one (1), or reached through a
 // reference a caller lent where a 'var' global reaches its type (2): every call is asked whether it may
 // write it (reshapeCall's 'globalview')
 int loanShapeGlobalView(uint32_t loan);
+// A call result's loan whose borrows point at values of a trait that no global could hold
+// ('&<Error', beside globals that hold no Error): no global is another way to what it lent
+void loanNoGlobalHolds(uint32_t loan, int noholder);
+int loanHasNoHolder(uint32_t loan);
 int loanShapeReaches(uint32_t loan, const LoanReach *r);
 // A marked loan through references a caller lent and nothing else: never into a value this
 // function owns whole
@@ -466,6 +478,8 @@ int loanShapeMayMark(uint32_t loan);
 
 // Was the loan's borrow taken through a borrow of the variable 'var' itself?
 int loanShapeWayBorrows(uint32_t loan, uint32_t var);
+// Was the loan's view taken through the variable 'var' in any way (its own place, or its way's)?
+int loanShapeThroughVar(uint32_t loan, uint32_t var);
 // A view through a reference ('*r', '**m') not marked as it was made, marked for the shape
 // check once the reference has another name: one loan, or each a value points at; and the
 // call that says a variable's own storage is lent writably
@@ -488,6 +502,11 @@ INode *loanShapeContainer(uint32_t loan);
 void loanShapeOwnerSet(uint32_t loan, INode *owner, int byvalue);
 INode *loanShapeOwner(uint32_t loan);
 int loanShapeOwnerByValue(uint32_t loan);
+// A view into a collection held by value deeper than the lent struct: the interned set (reshapeDirectIntern)
+// of the collection and the structs holding it by value between, which only a reference or pointer at one reaches
+void loanShapeDirectSet(uint32_t loan, INode **set);
+INode **loanShapeDirect(uint32_t loan);
+INode *loanShapeRootType(uint32_t loan, VarDclNode **var);
 // The type of the expression the loan was made at (a borrow's reference type), or NULL
 INode *loanSiteType(uint32_t loan);
 // Is the loan of what the caller lent through a parameter, which has no place here?
@@ -496,12 +515,19 @@ int loanFromCaller(uint32_t loan);
 // every store and call, as it does one of this function's own
 void loanReachAsAlias(uint32_t loan);
 int loanShapeInFlight(uint32_t loan);
+int loanShapeHeldElsewhere(uint32_t loan);
+int loanShapeHeldElsewhereBut(uint32_t loan, INode *operand, VarDclNode *own);
 int loanShapeSamePlace(uint32_t loan, Place *pl);
 int loanShapeDisjoint(uint32_t loan, Place *pl);
 // the borrow expression 'site', whose loan is in 'set', is of a place apart from the shape loan's
 // (an argument that is a sibling field)
 int loanShapeDisjointAt(uint32_t loan, PathSet *set, INode *site);
 void loanShapeNow(INode *call, uint32_t loan, int why, Name *callee);
+// A dying variable's own place is borrowed by a set entry it holds (a value borrowing what it owns),
+// and the order its parts die in makes the borrow's reader run after what reshapes the place:
+// refused (flowpath.c, pwSelfBorrowDeath)
+int loanOwnPlace(uint32_t entry, uint32_t var);
+void loanSelfDeath(INode *site, uint32_t entry, Name *reshaper, Name *reader);
 void loanShapePend(INode *call, uint32_t loan, int why, Name *callee);
 
 // Loans in flight: what the walked operands of a call or literal carry, until
@@ -541,6 +567,12 @@ void loanFlightActivate(uint32_t mark, uint32_t receiver, int access, INode *nod
 // 'bnum' count from 1, 0 being a receiver
 int loanArgsTwice(PathSet *a, int aholds, int abeyond, PathSet *b, int bbeyond, int frozen, INode *node,
     uint32_t anum, uint32_t bnum);
+
+// A call handed a borrow through a shared 'mut' owner and an unmarked erased closure (row 1207):
+// the loan 'set' carries that passes through one (0 if none), and the report, at 'node', with
+// the argument numbers counted as loanArgsTwice's
+uint32_t loanSharedView(PathSet *set);
+void loanClosureArgReport(INode *node, uint32_t loan, uint32_t vnum, uint32_t cnum);
 
 // GPU targets (flowGpu). A GPU's pointers are typed by the memory they point
 // into, and SPIR-V's logical addressing, and WGSL, cannot choose one at run

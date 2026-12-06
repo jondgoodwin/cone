@@ -1,7 +1,7 @@
 // The actor client (actorhttp.HttpClient) over HTTP/3 keeps many requests in flight on its one connection, as it does over
 // HTTP/2 (row 693: H3Client.room() answered 1, so ClientExchanges began one request at a time and twenty GETs to a handler
 // that naps 200 ms took twenty naps). Twenty actors each GET once, through one HttpClient, from an actorhttp.Server whose
-// handler naps 200 ms. Checked:
+// handler (an HttpHandler on a routed server) naps 200 ms. Checked:
 //   - every GET answered 200 over HTTP/3
 //   - the handlers overlapped: all twenty finish well inside ten naps (in one nap when nothing is held up; sequential would
 //     be twenty), so many were in flight on the connection at once. The bound is loose for a loaded machine.
@@ -21,7 +21,7 @@ import tls;
 import actors;
 import aio;
 import httpclient;
-import actorhttp use HttpClient, Server, ServerConfig, Exchange;
+import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpHandler, HttpRequest, HttpResponse;
 import h3driver;
 import testing use *;
 
@@ -54,17 +54,22 @@ fn trusting(port: u16, h3: bool) HttpClient {
   if h3 {
     cfg.http3 = Some[&fn(t: &tls.ClientConfig) Uni[httpclient.Http3]](&h3driver.plugin);
     cfg.http3Origins.push(url(port));
+    cfg.http3Timeout = Duration.fromMillis(60000i64);   // a loaded machine must not send the fetch to TCP (default 1 s)
   }
   HttpClient.make(cfg, actorhttp.defaultMaxBody)
 }
 
-actor Handler {
-  ex: Exchange;
-
-  pub async fn run(self) {
+actor Handler is HttpHandler {
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
     let napped = await aio.sleep(Duration.fromMillis(200i64));
-    ex.text(200u16, "nap");
+    HttpResponse.bytes(200u16, String.from("nap"))
   }
+}
+
+fn makeHandler() HttpHandler {
+  let h = Handler();
+  let r: HttpHandler = h;
+  r
 }
 
 actor Acceptor {
@@ -78,19 +83,6 @@ actor Acceptor {
       case let &mut Err(e) {}
     }
     ports.send(server.port());
-  }
-
-  pub async fn serve(self) {
-    while true {
-      let n = await server.next();
-      match n {
-        case var Ok(ok) {
-          let h = Handler(ok);
-          h.run();
-        }
-        case let Err(e) {break;}
-      }
-    }
   }
 
   pub async fn stop(self) {
@@ -147,11 +139,10 @@ fn main() i32 {
   var h3good = 0u64;
   var h2good = 0u64;
   {
-    var scfg = ServerConfig.make().secure(tls.ServerConfig.make(&certFile, &keyFile)).offerHttp3(&h3driver.plugin);
+    var scfg = ServerConfig.make().routes(HttpRoutes.make().respond("", "/", &makeHandler)).secure(tls.ServerConfig.make(&certFile, &keyFile)).offerHttp3(&h3driver.plugin);
     let acceptor = Acceptor(Server.none());
     acceptor.open(scfg, ptx.clone());
     let port = prx.recv() || 0u16;
-    acceptor.serve();
     expect(port != 0u16, "the server listens");
     let client = trusting(port, true);
     // the connection is made first (a GET that is not counted), so the twenty find it open
@@ -160,11 +151,10 @@ fn main() i32 {
     acceptor.stop();
   }
   {
-    let scfg = ServerConfig.make().secure(tls.ServerConfig.make(&certFile, &keyFile)).offerHttp2();
+    let scfg = ServerConfig.make().routes(HttpRoutes.make().respond("", "/", &makeHandler)).secure(tls.ServerConfig.make(&certFile, &keyFile)).offerHttp2();
     let acceptor = Acceptor(Server.none());
     acceptor.open(scfg, ptx.clone());
     let port = prx.recv() || 0u16;
-    acceptor.serve();
     expect(port != 0u16, "the HTTP/2 server listens");
     let client = trusting(port, false);
     let warm = twenty(&client, port, Version.Http2);

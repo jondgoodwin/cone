@@ -1,5 +1,5 @@
 // A response body sent to a stage as it arrives (HttpClient.streamTo), against a
-// loopback server of the package's own. Checked, in order:
+// loopback server of the package's own (on the new handler: bodies stream, chunked on HTTP/1.1). Checked, in order:
 //   - a 16 MiB body to a counting sink: every byte checked, the head answered,
 //     one 'end' (Finished), the bytes lent (both ends' buffers, the server's
 //     writes too) never past a bound far below the body, every buffer home;
@@ -37,8 +37,8 @@ import httpclient use Request;
 import tls;
 import actors;
 import aio use IoLimits;
-import actorhttp use HttpClient, Server, ServerConfig, Exchange, FetchError;
-import stages use ChunkSink, ChunkSource, Ending, ChunkInbox, Turn;
+import actorhttp use HttpClient, Server, ServerConfig, FetchError, HttpRoutes, HttpHandler, HttpRequest, HttpResponse;
+import stages use ChunkSink, ChunkSource, Ending, ChunkInbox, Turn, PieceItem;
 
 fn yes(b: bool) &str {if b {"yes"} else {"NO"}}
 
@@ -107,61 +107,51 @@ fn allHome() bool {
 
 fn number(s: &str) u64 { u64.parse(s) || 0u64 }
 
-actor Handler {
-  ex: Exchange;
+// The body of GET /big/N: N bytes, 64 KiB at a time (chunked on HTTP/1.1: the handler cannot declare a length)
+async fn big(n: u64) yields fn(back: Option[IoBuf]) PieceItem {
+  var at = 0u64;
+  while at < n {
+    let left = n - at;
+    let m = if left < 65536u64 {usize.from(left)} else {65536usize};
+    var piece = List[u8].withCapacity(m);
+    var i = 0usize;
+    while i < m {
+      piece.push(u8.from((at + u64.from(i)) % 251u64));
+      i = i + 1usize;
+    }
+    var b = IoBuf(m);
+    _ = b.append(piece.view());
+    at = at + u64.from(m);
+    yield Ok[IoBuf, AnyError](b);
+  }
+}
 
-  pub async fn run(self) {
-    let path = String.from(ex.request.path());
+actor Handler is HttpHandler {
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    let path = String.from(req.path());
     let p = path.view();
     let n = if p.len > 5usize && &p[0usize ..< 5usize] == "/big/" {number(&p[5usize ..])} else {0u64};
-    ex.start(ResponseHead.make(200u16), BodyLength.sized(n));
-    var at = 0u64;
-    var going = true;
-    while going && at < n {
-      let left = n - at;
-      let m = if left < 65536u64 {usize.from(left)} else {65536usize};
-      var piece = List[u8].withCapacity(m);
-      var i = 0usize;
-      while i < m {
-        piece.push(u8.from((at + u64.from(i)) % 251u64));
-        i = i + 1usize;
-      }
-      let w = await ex.write(String.fromBytes(piece.view()));
-      match w {
-        case is Ok { at = at + u64.from(m); }
-        case is Err { going = false; }
-      }
-    }
-    if going {
-      let f = await ex.finish();
-    }
+    HttpResponse.stream(ResponseHead.make(200u16), Uni(big(n)))
   }
+}
+
+fn makeHandler() HttpHandler {
+  let h = Handler();
+  let r: HttpHandler = h;
+  r
 }
 
 actor Acceptor {
   server: Server;
 
   pub async fn open(self, cfg: ServerConfig, ports: Sender[u16]) {
-    let r = await actorhttp.listen(SocketAddr.localhost(0u16), cfg);
+    let r = await actorhttp.listen(SocketAddr.localhost(0u16), cfg.routes(HttpRoutes.make().respond("", "/", &makeHandler)));
     var res = r;
     match &mut res {
       case var &mut Ok(ok) {server <-> *ok;}
       case let &mut Err(e) {printStr("listen failed\n"); libc.exit(1i32);}
     }
     ports.send(server.port());
-  }
-
-  pub async fn serve(self) {
-    while true {
-      let n = await server.next();
-      match n {
-        case var Ok(ok) {
-          let h = Handler(ok);
-          h.run();
-        }
-        case let Err(e) {break;}
-      }
-    }
   }
 
   pub async fn stop(self) {
@@ -393,11 +383,9 @@ fn main() i32 {
     let plain = Acceptor(Server.none());
     plain.open(ServerConfig.make(), ptx.clone());
     let port = take[u16](&mut prx, 0u16);
-    plain.serve();
     let secure = Acceptor(Server.none());
     secure.open(ServerConfig.make().secure(tls.ServerConfig.make(&certFile, &keyFile)).offerHttp2(), ptx.clone());
     let sport = take[u16](&mut prx, 0u16);
-    secure.serve();
     printStr("two servers listen: ");
     printStr(yes(port != 0u16 && sport != 0u16));
     printStr("\n");

@@ -1,12 +1,14 @@
-// The streams an actor reads: a response whose body arrives to the actor as
-// it comes, as chunks of bytes (BodyStream) or as server-sent events
-// (EventStream). The handles are plain data that move: each holds the sink its
-// body goes to (a stages.ReaderSink, or a stages.ValueReader fed by this package's SseParseStage) and the
-// cancel group of its fetch, which dropping the handle cancels. The service
-// thread keeps the fetch and sends the pieces (streamservice.cone), and
+// The streams an actor reads: a response whose body arrives to the actor as it
+// comes, as a generator of pieces (BodyStream.body) or of server-sent events
+// (EventStream.events). The client actor runs the fetch, its connection actor keeps
+// each response body's pieces (bodybuffer.cone) and releases the HTTP credit when a
+// piece is read, and a handle's generator holds the connection actor and the
+// exchange's number, so it moves and may be sent to another actor and walked there.
 // actorhttp.cone's header says how the pieces fit (STREAMS).
+//
+// An upload's response is read through the same handles (clientUpload, below).
 
-// How a stream's end, or a chunk of its body, is told to a reader
+// A copy of a FetchError
 fn copyError(e: &FetchError) FetchError {
   let k = e.kind();
   if k == FetchErrorKind.Failed {FetchError.failed(e.failure.clone())}
@@ -22,6 +24,19 @@ fn errorOfEnding(e: &AnyError) FetchError {
   }
 }
 
+// A body piece's error as a FetchError: the FetchError it holds, else what its cut says
+fn fetchErrorOf(e: &AnyError) FetchError {
+  match e.downcastRef[FetchError]() {
+    case let Some(fe) {copyError(fe)}
+    else {
+      match e.downcastRef[Cancelled]() {
+        case let Some(c) {if c.cause == Cause.TimedOut {FetchError.timedOut()} else {FetchError.cancelled()}}
+        else {FetchError.cancelled()}
+      }
+    }
+  }
+}
+
 fn bodyChunk(c: &IoBuf) Result[Option[String], FetchError] {
   Ok[Option[String], FetchError](Some[String](String.fromBytes(c.view())))
 }
@@ -33,101 +48,183 @@ fn bodyEnd(how: &Ending) Result[Option[String], FetchError] {
   }
 }
 
-// A response being read, body chunk by chunk. The status and header fields
-// are known when it is made; 'read' awaits the next piece of the body.
-// Dropping it before the body has ended cancels the rest of the fetch
-pub struct BodyStream is Move {
-  reader: ReaderSink[Result[Option[String], FetchError]];
-  group: CancelGroup;
-  pub status: u16;
-  pub version: Version;     // the protocol that carried it: Http11, or Http2
-  pub headers: HttpHeaders;
-  pub url: String;          // the URL that answered, after any redirects
-  choice: Atomic[u8];       // bodyUnchosen until 'read' or 'to' is the caller's choice
-  client: u64;              // where the stream's record is kept (streamservice.cone)
-  slot: u32;
-  sid: u64;
+// ---------------------------------------------------------------------------
+// A body as its generator reaches it
+// ---------------------------------------------------------------------------
 
-  // The next piece of the body (the bytes of one receive: any size), or None
-  // when the body is whole; or why it ended otherwise. A piece is released to
-  // the connection as it is taken, so a reader that awaits slowly slows the
-  // sender, never fills memory
-  pub fn read(self: &) actors.Awaitable[Result[Option[String], FetchError]] {
-    // the first read is the choice: the reader is attached to the stream, which until now has
-    // kept the body staged (streamservice.cone, BodyChoiceJob). Later reads cost one atomic load
-    if choice.load() == bodyUnchosen {
-      if choice.swap(bodyRead) == bodyUnchosen {
-        post[BodyChoiceJob](BodyChoiceJob(client, slot, sid, Some[ChunkSink](reader.clone())));
+// What a connection actor does for the body of one of its exchanges, named by the fetch's number. 'read' answers the next
+// piece (Err: the fetch failed, was cancelled or timed out), or None when the body is whole, and releases the piece's
+// credit; None too for a read whose walker is cancelled (the generator turns it into the cut's Err). 'dropBody' says the
+// walker wants no more, 'discardBody' that a redirect's body is nobody's, 'failBody' how the fetch ended otherwise than
+// whole, and 'readCut' that a waiting read's group was cancelled
+actor trait BodyHolder {
+  pub async fn read(self, fetch: u64, back: Option[IoBuf]) Option[PieceItem];
+  pub async fn dropBody(self, fetch: u64);
+  pub async fn discardBody(self, fetch: u64);
+  pub async fn failBody(self, fetch: u64, why: FetchError);
+  pub async fn readCut(self, fetch: u64);
+}
+
+// The generator's hold on its body: dropped before the body has ended, the connection is told
+struct BodyHandle is Move {
+  conn: BodyHolder;
+  fetch: u64;
+  done: bool;
+
+  fn final(self: &uni) {
+    if !done {conn.dropBody(fetch);}
+  }
+}
+
+// Why the group a step runs in is cut, or None. A walker asks it when a step answers an Err or the end: either, in a
+// cut group, is the cut, never a whole body (stages' piecegen.cone, AN ERR DURING A CUT IS THE CUT). A deadline's
+// operations may answer before the groups' timer has cancelled the group, so the clock is asked too
+fn walkerCut() Option[Cause] {
+  #if #defined("MUT_WALKER_CUT_IGNORED") {None[Cause]} #else {
+    let g = actors.currentGroup();
+    match g.cause() {
+      case let Some(c) {return Some[Cause](c);}
+      case is None {}
+    }
+    if g.deadline() <= Instant.now() {return Some[Cause](Cause.TimedOut);}
+    None[Cause]
+  }
+}
+
+fn cutItem(why: Cause) PieceItem {
+  Err[IoBuf, AnyError](AnyError.from(Cancelled(why)))
+}
+
+// The error of a cut for 'why' that came as 'e': a Cancelled, with 'e's line over it where that says more than the
+// cut's own (as stages' cutSaying). holds[Cancelled]() answers true either way
+fn cutSaying(why: Cause, e: &AnyError) AnyError {
+  var line = String();
+  {
+    var w = line.textOut();
+    e.toText(&uni w);
+  }
+  var cut = AnyError.from(Cancelled(why));
+  var own = String();
+  {
+    var w = own.textOut();
+    cut.toText(&uni w);
+  }
+  if line.view() == own.view() {cut} else {cut.addContext(line.view())}
+}
+
+// NO GENERATOR IN THIS FILE MOVES A LOCAL OUT, and each yields only a value popped from its queue. A generator dropped
+// while suspended can free a second time what had been moved out of a local (a compiler bug, found by row 803: the heap
+// is corrupted). So a step's answer goes straight into a plain function, which queues what is to be yielded
+
+// What a buffer slot holds, taken
+fn takeBuf(from: &mut Option[IoBuf]) Option[IoBuf] {
+  var b = None[IoBuf];
+  b <-> *from;
+  b
+}
+
+// A read's answer as the pieces to yield, queued; false when the body is over. 'done' is set where the connection has no
+// more of it to be told about
+fn bodyStep(got: Option[PieceItem], done: &mut bool, out: &mut Deque[PieceItem]) bool {
+  match got {
+    case var Some(item) {
+      match item {
+        case var Ok(piece) {
+          out.push(Ok[IoBuf, AnyError](piece));
+          true
+        }
+        case var Err(e) {
+          let cut = walkerCut();
+          if cut is Some {out.push(Err[IoBuf, AnyError](cutSaying(cut.unwrap(), &e)));}
+          else {
+            *done = true;
+            out.push(Err[IoBuf, AnyError](e));
+          }
+          false
+        }
       }
     }
-    readSink[Result[Option[String], FetchError]](&reader)
-  }
-
-  // The body sent to a sink instead: the sink is told its source, then gets the body's pieces
-  // (those that arrived while the caller was choosing first, in order), then the one end, as
-  // for 'streamTo'. The head is already in hand, so the caller has looked at it before choosing.
-  // The sink's buffers are the fetch's own window; a sink that gives them back slowly slows
-  // the connection. A body already read from cannot be sent: the sink is ended Failed
-  pub fn to(self, sink: ChunkSink) {
-    if choice.swap(bodyTo) == bodyUnchosen {
-      post[BodyChoiceJob](BodyChoiceJob(client, slot, sid, Some[ChunkSink](sink)));
-    } else {
-      choice.store(bodyRead);
-      sink.end(Ending.Failed(AnyError.msg("the body was read from, it cannot be sent to a sink")));
+    case is None {
+      let cut = walkerCut();
+      if cut is Some {out.push(cutItem(cut.unwrap()));}
+      else {*done = true;}
+      false
     }
   }
+}
 
-  // The body read as server-sent events instead: this package's SseParseStage is attached as the
-  // body's sink, and the EventStream (the same head, the same cancel group) awaits each event
-  // as 'client.events' gives it. The head is already in hand, so the caller has looked at it
-  // before choosing. A body already read from cannot be read as events: the stream's 'next'
-  // answers a cancel. Dropping the EventStream cancels the rest of the fetch
-  pub fn events(self) EventStream {
-    let rd = eventReader();
-    let sink = SseParseStage(rd.clone());
-    if choice.swap(bodyTo) == bodyUnchosen {
-      post[BodyChoiceJob](BodyChoiceJob(client, slot, sid, Some[ChunkSink](sink.clone())));
-    } else {
-      choice.store(bodyRead);
-      sink.end(Ending.Failed(AnyError.msg("the body was read from, it cannot be read as events")));
+// The body of one exchange. A walker whose group is cut gets the cut, not the end or the fetch's error
+async fn bodyPieces(var h: BodyHandle) yields fn(back: Option[IoBuf]) PieceItem {
+  var give = None[IoBuf];
+  give <-> back;
+  var out = Deque[PieceItem]();
+  var going = true;
+  while going {
+    going = bodyStep(await h.conn.read(h.fetch, takeBuf(&mut give)), &mut h.done, &mut out);
+    while out.len() > 0usize {
+      yield out.popFront().unwrap();
+      give <-> back;
     }
-    EventStream(rd, group, status, version, headers.clone(), url.clone())
   }
+}
+
+// ---------------------------------------------------------------------------
+// The handles
+// ---------------------------------------------------------------------------
+
+// A response being read as it arrives. The status and header fields are known when
+// it is made; 'body' is the rest, a generator of pieces (stages.PieceGen): step it
+// ('await response.body.next(None[IoBuf])'), or move it into a stage. A piece's
+// error holds the FetchError (cancelled, timed out, or failed with httpclient's
+// Failure), or a cancelgroups.Cancelled for a walker that was cut. Dropping it
+// before the body has ended cancels the rest of the fetch: an HTTP/2 or HTTP/3
+// stream is reset; an HTTP/1.1 connection is closed, unless the rest of the body
+// has already arrived
+pub struct BodyStream is Move {
+  pub status: u16;
+  pub version: Version;     // the protocol that carried it
+  pub headers: HttpHeaders;
+  pub url: String;          // the URL that answered, after any redirects
+  pub body: PieceGen;
+  group: CancelGroup;       // the fetch's own: cancelled, the fetch ends
 
   // Whether the status is a 2xx
   pub fn isOk(self: &) bool {status >= 200u16 && status < 300u16}
 
-  fn final(self: &uni) {
-    let c = choice.load();
-    if c != bodyTo {group.cancel();}
-    // never chosen: the service lets go of the body it kept
-    if c == bodyUnchosen {post[BodyChoiceJob](BodyChoiceJob(client, slot, sid, None[ChunkSink]));}
+  // The body sent to a sink instead: the sink is told its source, then gets the
+  // body's pieces and the one end, as for 'streamTo'
+  pub fn to(self, sink: ChunkSink) {
+    let g, body = self.(group, body);
+    let feed = BodyFeed(sink, g);
+    feed.run(body);
+  }
+
+  // The body read as server-sent events instead: the same head, the events a
+  // generator over the body. The sse package's Reader runs in the walker (no
+  // message per event), and an event past its limit is a failure at Stage.Limit
+  pub fn events(self) EventStream {
+    let status, version, headers, url, body = self.(status, version, headers, url, body);
+    EventStream(status, version, headers, url, Uni(sseEvents(body)))
   }
 }
 
-// What a BodyStream's caller has chosen: nothing yet, to 'read', or to send the body 'to' a sink
-const bodyUnchosen = 0u8;
-const bodyRead = 1u8;
-const bodyTo = 2u8;
+// What an EventStream's events are: each Ok is an event, an Err why the stream
+// ended otherwise than whole, and nothing follows it
+alias EventGen = Uni[actors.AsyncIterator[Result[sse.Event, AnyError]] + Sendable];
 
-// A response read as server-sent events (the sse package's): the Reader runs
-// in an SseParseStage actor as the body arrives, and 'next' awaits the next event
-// from the stages.ValueReader that stage feeds
+// A response read as server-sent events (the sse package's): 'await es.events.next()'
+// is None when the stream ends cleanly, Some(Ok(event)) for each event, Some(Err)
+// otherwise. The error is a body piece's: it holds the FetchError (a deadline, a
+// cancel of the fetch, the connection breaking, an event past the reader's limit),
+// or a cancelgroups.Cancelled for a walker that was cut. A comment (": ping") is no
+// event; the stream's 'id' is each event's, as the sse package's Reader keeps it.
+// Dropping it before the stream has ended cancels the rest of the fetch
 pub struct EventStream is Move {
-  reader: ValueReader[sse.Event, Result[Option[sse.Event], FetchError]];
-  group: CancelGroup;
   pub status: u16;
-  pub version: Version;     // the protocol that carried it: Http11, or Http2
+  pub version: Version;
   pub headers: HttpHeaders;
   pub url: String;
-
-  // The next event, or None when the stream has ended cleanly; or why it
-  // ended otherwise (a deadline, a cancel, the connection breaking, an event
-  // past the reader's limit). A comment (": ping") is no event; the stream's
-  // 'id' is each event's, as the sse package's Reader keeps it
-  pub fn next(self: &) actors.Awaitable[Result[Option[sse.Event], FetchError]] {
-    readValue[sse.Event, Result[Option[sse.Event], FetchError]](&reader)
-  }
+  pub events: EventGen;
 
   // Whether the status is a 2xx
   pub fn isOk(self: &) bool {status >= 200u16 && status < 300u16}
@@ -143,165 +240,65 @@ pub struct EventStream is Move {
       case is None[&Array[u8]] {false}
     }
   }
-
-  fn final(self: &uni) {
-    group.cancel();
-  }
 }
 
-// Events that may wait for a reader before the buffers behind them are given back (the
-// bytes of a buffer are not released to the connection until fewer than this many
-// events wait, parsed or sent and not yet read). The bound in bytes is the fetch's window
-const eventQueueHigh = 64usize;
-
-// How an event stream's reads end once its events are all taken
+// How an event stream ends past the sse Reader's limit
 fn limitError() FetchError {
   FetchError.failed(httpclient.Failure.make(httpclient.Stage.Limit, 0u32,
     ErrorKind.TooLarge, "an event is longer than the reader's limit"))
 }
 
-fn eventValue(ev: sse.Event) Result[Option[sse.Event], FetchError] {
-  Ok[Option[sse.Event], FetchError](Some[sse.Event](ev))
-}
+alias EventItems = Deque[Result[sse.Event, AnyError]];
 
-fn eventEnd(how: &Ending) Result[Option[sse.Event], FetchError] {
-  match how {
-    case is Finished {Ok[Option[sse.Event], FetchError](None[sse.Event])}
-    case let &Failed(e) {Err[Option[sse.Event], FetchError](errorOfEnding(e))}
-  }
-}
-
-// The sink an actor reads events through: it holds at most eventQueueHigh events, one
-// unit of credit each, and a read takes one and grants the next
-fn eventReader() ValueReader[sse.Event, Result[Option[sse.Event], FetchError]] {
-  ValueReader[sse.Event, Result[Option[sse.Event], FetchError]](u32.from(eventQueueHigh), &eventValue, &eventEnd)
-}
-
-// A stage from bytes to events: the sse Reader runs over each chunk here, off the service
-// thread, and the events go on to the ValueSink it was made with (an EventStream's reader)
-// as that sink grants credit. A chunk's buffer is given back once the events waiting (parsed
-// here, or sent and not yet credited) are fewer than eventQueueHigh, so a reader that awaits
-// slowly slows the sender: what is held is at most the window of bytes (and the events
-// parsed from them), however small the events
-actor SseParseStage is ChunkSink, ValueSource {
-  down: Option[ValueSink[sse.Event]];
-  up: Option[ChunkSource];
-  rd: sse.Reader;
-  pending: Deque[sse.Event];                 // parsed events, waiting for credit
-  held: Deque[IoBuf];                        // buffers whose bytes are not yet released
-  window: u32;                               // the first credit down granted: what it may hold
-  avail: u32;                                // credit down has granted and not yet been used
-  ended: Option[Ending];                     // the end, until it has gone down
-  limited: bool;                             // an event passed the reader's limit and the source was stopped for it
-
-  pub fn init(self: &new, down: ValueSink[sse.Event]) {
-    *self = Self(down: Some[ValueSink[sse.Event]](down), up: None[ChunkSource], rd: sse.Reader.make(),
-      pending: Deque[sse.Event](), held: Deque[IoBuf](), window: 0u32, avail: 0u32,
-      ended: None[Ending], limited: false);
-    down.attach(selfactor);
-  }
-
-  pub async fn attach(self, source: ChunkSource) {
-    up = Some[ChunkSource](source);
-  }
-
-  pub async fn accept(self, c: IoBuf) {
-    if limited {
-      self.giveOne(c);
-      return;
-    }
-    var got = List[sse.Event]();
-    rd.feed(c.view(), &mut got);
-    each ev in got.drain() {pending.push(ev);}
-    if rd.overflowed() {
-      limited = true;
-      match &up {
-        case let &Some(u) {u.stop(Ending.Failed(AnyError.from(limitError())));}
-        else {}
-      }
-    }
-    held.push(c);
-    self.pump();
-  }
-
-  pub async fn end(self, how: Ending) {
-    up = None[ChunkSource];
-    held = Deque[IoBuf]();
-    ended = Some[Ending](how);
-    self.pump();
-  }
-
-  // The reader has used n events: n more may be sent. Credit saturates at the first window
-  pub async fn credit(self, n: u32) {
-    if window == 0u32 {window = n;}
-    avail = if avail + n > window {window} else {avail + n};
-    self.pump();
-  }
-
-  // The reader wants no more: the fetch is stopped, and the end that follows carries why
-  pub async fn stop(self, why: Ending) {
-    match &up {
-      case let &Some(u) {u.stop(why);}
-      else {}
-    }
-  }
-
-  // Send events while credit lasts, give buffers back while few events wait, and send the
-  // end once every event has gone
-  fn pump(self) {
-    var more = true;
-    while more && avail > 0u32 {
-      match pending.popFront() {
-        case let Some(ev) {
-          match &down {
-            case let &Some(d) {d.accept(ev); avail = avail - 1u32;}
-            else {}
+// A body's step as the events to yield, queued, the piece kept to be given back; false when the stream is over
+fn eventStep(step: Option[PieceItem], rd: &mut sse.Reader, spare: &mut Option[IoBuf], out: &mut EventItems) bool {
+  match step {
+    case var Some(item) {
+      match item {
+        case var Ok(piece) {
+          var got = List[sse.Event]();
+          rd.feed(piece.view(), &mut got);
+          piece.clear();
+          *spare = Some[IoBuf](piece);
+          each ev in got.drain() {out.push(Ok[sse.Event, AnyError](ev));}
+          if rd.overflowed() {
+            out.push(Err[sse.Event, AnyError](AnyError.from(limitError())));
+            false
+          } else {
+            true
           }
         }
-        else {more = false;}
-      }
-    }
-    if pending.len() + usize.from(window - avail) < eventQueueHigh {
-      more = true;
-      while more {
-        match held.popFront() {
-          case let Some(b) {self.giveOne(b);}
-          else {more = false;}
+        case var Err(e) {
+          out.push(Err[sse.Event, AnyError](e));
+          false
         }
       }
     }
-    if pending.len() == 0usize {
-      var e = None[Ending];
-      e <-> ended;
-      match e {
-        case let Some(how) {
-          var why = how;
-          if limited {why = Ending.Failed(AnyError.from(limitError()));}
-          match &down {
-            case let &Some(d) {d.end(why);}
-            else {}
-          }
-          down = None[ValueSink[sse.Event]];
-        }
-        else {}
-      }
-    }
+    case is None {false}
   }
+}
 
-  fn giveOne(self, b: IoBuf) {
-    match &up {
-      case let &Some(u) {u.giveBack(b);}
-      else {}
+// The events of a body. A piece's events are parsed from it at once and given one a step; the next piece is read (and
+// its credit released) only when they are all taken
+async fn sseEvents(var input: PieceGen) yields Result[sse.Event, AnyError] {
+  var rd = sse.Reader.make();
+  var spare = None[IoBuf];
+  var out = EventItems();
+  var going = true;
+  while going {
+    going = eventStep(await input.next(takeBuf(&mut spare)), &mut rd, &mut spare, &mut out);
+    while out.len() > 0usize {
+      yield out.popFront().unwrap();
     }
   }
 }
 
 // The head of a response whose body is going to a sink (HttpClient.streamTo): what
-// BodyStream carries besides the handle. The body is not here: it goes to the
+// BodyStream carries besides the body. The body is not here: it goes to the
 // sink as chunks, and ends there
 pub struct BodyHead is Move {
   pub status: u16;
-  pub version: Version;     // the protocol that carried it: Http11, or Http2
+  pub version: Version;     // the protocol that carried it
   pub headers: HttpHeaders;
   pub url: String;          // the URL that answered, after any redirects
 
@@ -309,37 +306,198 @@ pub struct BodyHead is Move {
   pub fn isOk(self: &) bool {status >= 200u16 && status < 300u16}
 }
 
-// The source end of a body sent to a sink (HttpClient.streamTo): what the sink
-// gives its buffers back to. The credit is the fetch's own window and no other:
-// a buffer coming back releases its bytes to the client ('release', on the
-// service thread), which is what lets the connection read on. The chunks
-// themselves are sent from the service thread as the body arrives
-// (streamservice.cone, onStreamEvent). A buffer given back in a cancelled group
-// ends the fetch, so a consumer that quits stops the download
-actor BodySource is ChunkSource {
-  client: u64;
-  slot: u32;
-  id: u64;
+// ---------------------------------------------------------------------------
+// The awaitables the client's stream calls give
+// ---------------------------------------------------------------------------
 
-  pub fn init(self: &new, client: u64, slot: u32, id: u64) {
-    *self = Self(client: client, slot: slot, id: id);
+alias StreamReply = actors.ReplyOf[Result[BodyStream, FetchError]];
+alias EventReply = actors.ReplyOf[Result[EventStream, FetchError]];
+alias HeadReply = actors.ReplyOf[Result[BodyHead, FetchError]];
+
+// The request waits in a locked cell the closure takes it from when it is started, as clientFetch's does
+fn clientStream(ca: &ClientActor, req: httpclient.Request, group: CancelGroup)
+    actors.Awaitable[Result[BodyStream, FetchError]] {
+  let a = *ca;
+  let cell = Arc[Mutex, Option[httpclient.Request]](Some[httpclient.Request](req));
+  actors.Awaitable[Result[BodyStream, FetchError]].make(
+    fn(rp: StreamReply) [a, cell, group] {
+      let slot = &mut *cell;
+      a.stream(slot.take().unwrap(), group, rp);
+    })
+}
+
+// An upload not yet started: its request and its body, which the awaitable's closure cannot move
+struct UpAsk is Move {
+  req: httpclient.Request;
+  body: PieceGen;
+}
+
+// An upload never started (the awaitable not awaited) drops its body, which tells its producer
+fn clientUpload(ca: &ClientActor, req: httpclient.Request, framing: BodyLength, body: PieceGen, group: CancelGroup)
+    actors.Awaitable[Result[BodyStream, FetchError]] {
+  let a = *ca;
+  let cell = Arc[Mutex, Option[UpAsk]](Some[UpAsk](UpAsk(req, body)));
+  actors.Awaitable[Result[BodyStream, FetchError]].make(
+    fn(rp: StreamReply) [a, cell, framing, group] {
+      let slot = &mut *cell;
+      let ask = slot.take().unwrap();
+      let r, g = ask.(req, body);
+      a.upload(r, framing, g, group, rp);
+    })
+}
+
+fn clientEvents(ca: &ClientActor, req: httpclient.Request, group: CancelGroup)
+    actors.Awaitable[Result[EventStream, FetchError]] {
+  let a = *ca;
+  let cell = Arc[Mutex, Option[httpclient.Request]](Some[httpclient.Request](req));
+  actors.Awaitable[Result[EventStream, FetchError]].make(
+    fn(rp: EventReply) [a, cell, group] {
+      let slot = &mut *cell;
+      a.streamEvents(slot.take().unwrap(), group, rp);
+    })
+}
+
+fn clientStreamTo(ca: &ClientActor, req: httpclient.Request, sink: ChunkSink, group: CancelGroup)
+    actors.Awaitable[Result[BodyHead, FetchError]] {
+  let a = *ca;
+  let cell = Arc[Mutex, Option[httpclient.Request]](Some[httpclient.Request](req));
+  actors.Awaitable[Result[BodyHead, FetchError]].make(
+    fn(rp: HeadReply) [a, cell, sink, group] {
+      let slot = &mut *cell;
+      let feed = BodyFeed(sink, group);
+      feed.open(a, slot.take().unwrap(), rp);
+    })
+}
+
+// ---------------------------------------------------------------------------
+// A body fed to a sink
+// ---------------------------------------------------------------------------
+
+// Walks a body and sends its pieces to a ChunkSink, being the sink's ChunkSource ('streamTo', 'to'). A piece's credit
+// is released when it is read, so what the sink holds is bounded here: past stages.linkWindow bytes of capacity not given
+// back, no piece is read. The sink's 'stop', or a buffer given back in a cancelled group, cancels the fetch's group.
+// It steps the body itself, so it applies the cut's rule: where its own group is cut when a step answers an Err or
+// the end, the sink's end is Failed with a cancelgroups.Cancelled, so a response being written from it is reset (on
+// HTTP/1.1 closed without its last chunk) and never finished as whole
+actor BodyFeed is ChunkSource {
+  down: Option[ChunkSink];
+  lent: usize;                          // capacity sent down and not given back
+  waiting: Option[actors.ReplyOf[bool]];  // 'run', waiting for room
+  why: Option[Ending];                  // the sink's stop
+  group: CancelGroup;
+
+  pub fn init(self: &new, down: ChunkSink, group: CancelGroup) {
+    *self = Self(down: Some[ChunkSink](down), lent: 0usize, waiting: None[actors.ReplyOf[bool]], why: None[Ending],
+      group: group);
+    down.attach(selfactor);
   }
 
-  // A chunk is finished with. The fetch gets back what its own record says it
-  // lent in this buffer (known by its address), never the length the buffer
-  // comes back with: a sink that trims a buffer cannot skew the credit. The
-  // buffer itself goes in the job, and dies on the service thread after the
-  // record is cleared, so its block cannot be reissued while a record of it stands
-  pub async fn giveBack(self, b: IoBuf) {
-    if actors.isCancelled() {
-      post[StreamCancelJob](StreamCancelJob(client, slot, id));
+  // 'streamTo': the head awaited and answered, then the body fed. A failure before the head is the caller's Err and
+  // the sink's one Failed end
+  pub async fn open(self, a: ClientActor, req: httpclient.Request, rp: HeadReply) {
+    let got = await clientStream(&a, req, group);
+    match got {
+      case var Ok(bs) {
+        let status, version, headers, url, body = bs.(status, version, headers, url, body);
+        rp.answer(Ok[BodyHead, FetchError](BodyHead(status, version, headers, url)));
+        selfactor.run(body);
+      }
+      case let Err(e) {
+        let copy = copyError(&e);
+        rp.answer(Err[BodyHead, FetchError](e));
+        var d = None[ChunkSink];
+        d <-> down;
+        match d {
+          case let Some(k) {k.end(Ending.Failed(AnyError.from(copy)));}
+          else {}
+        }
+      }
     }
-    post[StreamReleaseJob](StreamReleaseJob(client, slot, id, b));
   }
 
-  // The consumer wants no more (ChunkSource.stop): the fetch is ended, and the sink's
-  // one end follows carrying 'why'. After the end, or a second stop, nothing happens.
-  pub async fn stop(self, why: Ending) {
-    post[StreamStopJob](StreamStopJob(client, slot, id, Some[Ending](why)));
+  pub async fn run(self, body: PieceGen) {
+    var g = body;
+    var how = Ending.Finished;
+    while why is None {
+      while lent >= linkWindow && why is None {
+        let me = selfactor;
+        _ = await actors.Awaitable[bool].make(fn(rp: actors.ReplyOf[bool]) [me] {me.waitRoom(rp);});
+      }
+      if why is Some {break;}
+      let step = await g.next(None[IoBuf]);
+      match step {
+        case var Some(item) {
+          match item {
+            case var Ok(piece) {
+              if why is None {
+                lent = lent + piece.capacity();
+                match &down {
+                  case let &Some(d) {d.accept(piece);}
+                  else {}
+                }
+              }
+            }
+            case let Err(e) {
+              match walkerCut() {
+                case let Some(cut) {how = Ending.Failed(cutSaying(cut, &e));}
+                case is None {how = Ending.Failed(AnyError.from(fetchErrorOf(&e)));}
+              }
+              break;
+            }
+          }
+        }
+        case is None {
+          match walkerCut() {
+            case let Some(cut) {how = Ending.Failed(AnyError.from(Cancelled(cut)));}
+            case is None {}
+          }
+          break;
+        }
+      }
+    }
+    var w = None[Ending];
+    w <-> why;
+    match w {
+      case var Some(x) {how = x;}
+      case is None {}
+    }
+    var d = None[ChunkSink];
+    d <-> down;
+    match d {
+      case let Some(k) {k.end(how);}
+      else {}
+    }
+  }
+
+  async fn waitRoom(self, rp: actors.ReplyOf[bool]) {
+    if lent < linkWindow || why is Some {
+      rp.answer(true);
+      return;
+    }
+    waiting = Some[actors.ReplyOf[bool]](rp);
+  }
+
+  fn wake(self) {
+    var w = None[actors.ReplyOf[bool]];
+    w <-> waiting;
+    match w {
+      case let Some(rp) {rp.answer(true);}
+      else {}
+    }
+  }
+
+  pub async fn giveBack(self, b: IoBuf) {
+    if actors.isCancelled() {_ = group.cancel();}
+    let cap = b.capacity();
+    lent = if lent > cap {lent - cap} else {0usize};
+    if lent < linkWindow {self.wake();}
+  }
+
+  // The consumer wants no more: the fetch is ended, and the sink's one end follows carrying 'reason'
+  pub async fn stop(self, reason: Ending) {
+    if down is None || why is Some {return;}
+    why = Some[Ending](reason);
+    _ = group.cancel();
+    self.wake();
   }
 }

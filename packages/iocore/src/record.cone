@@ -103,7 +103,6 @@ pub struct OpCore {
   lapses: bool = false;                  // a timer whose wheel entry is its group's deadline, earlier than its own time
   early: bool = false;                   // answered TimedOut past the grace while the kernel or the pool holds it
   late: bool = false;                    // an early one the kernel (or the pool) has now given back
-  viaWorker: bool = false;               // Connect: asked to make a worker-side socket (setPeer); Accept's and Connect's: made so (TCP ON THE WORKER PORT)
   own: bool = false;                     // the Loop's own (the old API's), not an asker's
   inGroup: bool = false;                 // on the Loop's grouped list
   listed: bool = false;                  // on the Loop's done list, not yet handed over by takeDone
@@ -155,13 +154,19 @@ pub struct OpCore {
   jn: usize = 0usize;
   jcode: u32 = 0u32;
   jfd: i32 = 0i32;                       // Linux: a file job's own duplicate of its descriptor, or -1
+  // A job answered by its pool thread itself (pool.cone, A JOB ANSWERED DIRECTLY): 'jdirect' is set
+  // by startDirect; 'jfin' is its arbitration word, (generation << 3) | a state (pool.cone)
+  jdirect: bool = false;
+  jfin: Atomic[u64];
 
   // Its id: the record's index and generation, which moves on when it is
-  // dissolved (and when an early answer goes)
+  // dissolved (and when an early answer goes). For one who holds the record:
+  // one who only remembers it asks 'holdsOp'
   pub fn id(self: &) OpId {OpId(index, gen)}
 
   // Done's count, or 0
   pub fn count(self: &) usize {if status == diag.outcomeDone {n} else {0usize}}
+  pub fn startEpoch(self: &) u32 {cepoch}
   pub fn isDone(self: &) bool {status == diag.outcomeDone}
 
   pub fn outcome(self: &) Outcome {
@@ -197,15 +202,8 @@ pub struct OpCore {
   }
 
   // SendTo's destination, Connect's address
-  // For Connect, 'onWorkers' asks for a socket whose reads and writes wait on the
-  // worker port (TCP ON THE WORKER PORT, shared.cone); the Loop makes it so
-  // only if it was given a port (setWorkerPort).
-  // onWorkers true: the worker threads handle this socket's reads and writes
-  // directly; false: the shared I/O thread does and hands them across.
-  // Temporary: removed once every socket is on the worker port (row 582)
-  pub fn setPeer(self: &mut, a: SocketAddr, onWorkers: bool = false) {
+  pub fn setPeer(self: &mut, a: SocketAddr) {
     *(&mut addr as *SocketAddr) = a;
-    viaWorker = onWorkers;
   }
 
   // The address the answer names: a datagram's sender or destination, a
@@ -577,6 +575,20 @@ fn inFlightAt(p: *OpCore, gen: u32) bool {
   mem.atomicLoad[u32](&(*p).state as *u32, MemOrder.Relaxed) == stFlight
 }
 
+// Whether the record at p still holds the operation 'id' names, asked by one
+// who does not hold the record: a cancel group's watch (aio's), which stays in
+// the group when its operation ends and is asked later whether it is gone, by
+// when the record may be free, or another thread may be filling it for another
+// operation. Safe from any thread, while p's pool lives. False once the record
+// has been dissolved or answered early. p is the record 'id' was read from:
+// it keeps its index for the pool's life, so the generation alone answers, and
+// it alone is read, atomically. Never 'core.id() != id' on such a record:
+// 'id()' reads the generation plainly, and the index, which 'fill' writes
+// plainly (the same value) when the record is taken again
+pub fn holdsOp(p: *OpCore, id: OpId) bool {
+  mem.atomicLoad[u32](&(*p).gen as *u32, MemOrder.Acquire) == id.gen
+}
+
 // size bytes from src to dst, but for the 4 bytes at offset a and the 4 at b
 fn copyAround(dst: *u8, src: *u8, size: usize, a: usize, b: usize) {
   let lo = if a < b {a} else {b};
@@ -736,10 +748,11 @@ pub struct OpPool[A: Sendable] is Move, Sendable {
     var fresh = OpRec[A](OpCore(index: index, gen: gen, home: home, state: stTaken,
       handle: Handle.none(), deadline: forever(), work: &noWork, timer: TimerId.none(),
       newHandle: Handle.none(), jstate: Atomic[u32].of(jobHome), jasked: Atomic[u32].of(0u32),
-      jfd: 0i32 - 1i32), ask);
+      jfin: Atomic[u64].of(0u64), jfd: 0i32 - 1i32), ask);
     // Whole but for the generation word: a stale-id cancel may be loading it
-    // from the Loop's thread, so 'gen' and 'state' are never written plainly
-    // here; the rest is copied around them, then the word is published
+    // from the Loop's thread, or a group's old watch from any thread
+    // ('holdsOp'), so 'gen' and 'state' are never written plainly here; the
+    // rest is copied around them, then the word is published
     let base = &fresh as *u8;
     let og = (&fresh.core.gen as *u8) as usize - base as usize;
     let os = (&fresh.core.state as *u8) as usize - base as usize;

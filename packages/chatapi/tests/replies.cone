@@ -1,5 +1,6 @@
 // Streamed replies, against a mock chat-completions server on actorhttp's
-// server (127.0.0.1 only), the stream a ChatStream actor reads. The mock
+// server (127.0.0.1 only; the queue route, each answer a response whose body is a
+// generator), the stream a ChatStream actor reads. The mock
 // answers by the request's model: 'basic' sends the API's chunks as events
 // (the role, four pieces of text, the finish reason, the usage when the request
 // asked for it, '[DONE]'); 'split' sends the same bytes cut into pieces that end
@@ -21,17 +22,18 @@ import stdio use *;
 import libc;
 import thread;
 import sync use Channel, Sender, Receiver, Oneshot, OneshotSender, OneshotReceiver;
-import collections use List, String;
+import collections use List, String, AnyError;
 import time use Instant, Duration;
 import iocore use SocketAddr, CancelGroup;
-import http use ResponseHead, BodyLength;
+import http use ResponseHead;
 import json;
 import env;
 import sse;
-import iobuf;
+import iobuf use IoBuf;
 import actors;
-import actorhttp use HttpClient, Server, ServerConfig, Exchange;
+import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpRequest, HttpResponse, HttpQueuedRequest;
 import aio use IoLimits;
+import stages use PieceItem;
 import chatapi use *;
 
 fn theKey() &str {"sk-test-chatapi-0002"}
@@ -118,206 +120,216 @@ fn streamBytes(chunks: &List[String], eol: &str, done: bool) String {
   s
 }
 
-// Answers one request
-actor Handler {
-  ex: Exchange;
-  left: Sender[u64];
+fn pieceOf(s: &str) IoBuf {
+  var b = IoBuf(if s.len() > 0usize {s.len()} else {1usize});
+  _ = b.append(s);
+  b
+}
 
-  fn answer(self, status: u16, body: &str) {
-    var head = ResponseHead.make(status);
-    head.headers.add("Content-Type", "application/json");
-    ex.respond(head, String.from(body));
-  }
+// An event as the bytes the stream carries
+fn eventText(data: &str) String {
+  let e = sse.Event.message(data);
+  e.encode()
+}
 
-  pub async fn run(self) {
-    let path = String.from(ex.request.path());
-    if path.view() != "/v1/chat/completions" || ex.request.methodName() != "POST" {
-      ex.text(404u16, "no such path");
-      return;
+// The head of an event stream: 200, text/event-stream, no-cache (the body goes chunked)
+fn eventsHead() ResponseHead {
+  var h = ResponseHead.make(200u16);
+  h.headers.add("Content-Type", "text/event-stream");
+  h.headers.add("Cache-Control", "no-cache");
+  h
+}
+
+fn eventsOf(parts: List[String]) HttpResponse {
+  HttpResponse.stream(eventsHead(), Uni(fixed(parts, 0i64)))
+}
+
+// A body in the pieces given, a pause (if any) before each
+async fn fixed(parts: List[String], pauseMs: i64) yields fn(back: Option[IoBuf]) PieceItem {
+  var at = 0usize;
+  while at < parts.len() {
+    if pauseMs > 0i64 {
+      let z = await aio.sleep(Duration.fromMillis(pauseMs));
     }
-    let auth = String.fromBytes(ex.request.header("authorization"));
-    var want = String.from("Bearer ");
-    want.append(theKey());
-    if auth.view() != want.view() {
-      self.answer(401u16, errorJson("Incorrect API key provided.", "invalid_api_key").view());
-      return;
-    }
-    var doc: json.Json = json.Json.Null;
-    match json.parse(ex.request.body.view()) {
-      case var Ok(ok) {doc <-> ok;}
-      case let Err(e) {
-        self.answer(400u16, errorJson("the body is not JSON", "bad_body").view());
-        return;
-      }
-    }
-    if !doc.boolOr("stream", false) {
-      self.answer(400u16, errorJson("this mock streams only", "not_streamed").view());
-      return;
-    }
-    var withUsage = false;
-    match doc.get("stream_options") {
-      case let Some(so) {withUsage = so.boolOr("include_usage", false);}
-      case is None {}
-    }
-    var model = String();
-    match doc.getText("model") {
-      case let Some(s) {model = String.from(s);}
-      case is None {}
-    }
-    let m = model.view();
-    if m == "basic" {
-      let chunks = standardChunks(withUsage);
-      ex.startEvents();
-      var at = 0usize;
-      while at < chunks.len() {
-        let e = sse.Event.message(chunks[at].view());
-        let w = await ex.sendEvent(&e);
-        at = at + 1usize;
-      }
-      let e = sse.Event.message("[DONE]");
-      let w = await ex.sendEvent(&e);
-      let f = await ex.finish();
-    } else if m == "split" {
-      // The same stream with CRLF line ends, in pieces of 37 bytes
-      let all = streamBytes(&standardChunks(withUsage), "\r\n", true);
-      ex.start(ResponseHead.make(200u16), BodyLength.unsized());
-      var at = 0usize;
-      while at < all.len() {
-        var end = at + 37usize;
-        if end > all.len() {end = all.len();}
-        let w = await ex.write(all.sub(at, end));
-        thread.sleep(Duration.fromMillis(8i64));
-        at = end;
-      }
-      let f = await ex.finish();
-    } else if m == "keepalive" {
-      ex.startEvents();
-      let c1 = await ex.sendComment("ping");
-      let chunks = standardChunks(false);
-      var k = 0usize;
-      while k < chunks.len() {
-        let e = sse.Event.message(chunks[k].view());
-        let w = await ex.sendEvent(&e);
-        let c2 = await ex.sendComment("ping");
-        let empty = sse.Event.message("");
-        let w2 = await ex.sendEvent(&empty);
-        k = k + 1usize;
-      }
-      let e = sse.Event.message("[DONE]");
-      let w = await ex.sendEvent(&e);
-      let f = await ex.finish();
-    } else if m == "badchunk" {
-      ex.startEvents();
-      let a = sse.Event.message(chunkJson("assistant", true, "", "").view());
-      let w1 = await ex.sendEvent(&a);
-      let b = sse.Event.message(chunkJson("", true, "ok", "").view());
-      let w2 = await ex.sendEvent(&b);
-      let bad = sse.Event.message("{this is not json");
-      let w3 = await ex.sendEvent(&bad);
-      let c = sse.Event.message(chunkJson("", true, "never read", "").view());
-      let w4 = await ex.sendEvent(&c);
-      let f = await ex.finish();
-    } else if m == "errorchunk" {
-      ex.startEvents();
-      let a = sse.Event.message(chunkJson("assistant", true, "", "").view());
-      let w1 = await ex.sendEvent(&a);
-      let err = sse.Event.message(errorJson("The context length was exceeded", "context_length_exceeded").view());
-      let w2 = await ex.sendEvent(&err);
-      let f = await ex.finish();
-    } else if m == "truncated" {
-      ex.startEvents();
-      let a = sse.Event.message(chunkJson("assistant", true, "", "").view());
-      let w1 = await ex.sendEvent(&a);
-      let b = sse.Event.message(chunkJson("", true, "Hel", "").view());
-      let w2 = await ex.sendEvent(&b);
-      let f = await ex.finish();
-    } else if m == "nodone" {
-      ex.startEvents();
-      let a = sse.Event.message(chunkJson("assistant", true, "", "").view());
-      let w1 = await ex.sendEvent(&a);
-      let b = sse.Event.message(chunkJson("", true, "Hi", "").view());
-      let w2 = await ex.sendEvent(&b);
-      let c = sse.Event.message(chunkJson("", false, "", "stop").view());
-      let w3 = await ex.sendEvent(&c);
-      let f = await ex.finish();
-    } else if m == "plainjson" {
-      self.answer(200u16, "{\"choices\":[{\"message\":{\"content\":\"not a stream\"}}]}");
-    } else if m == "ratelimit" {
-      self.answer(429u16, errorJson("Rate limit reached", "rate_limit_exceeded").view());
-    } else if m == "bigerror" {
-      // a 500 whose JSON error object is 8 MiB long, written in 16 KiB pieces until a write fails
-      ex.start(ResponseHead.make(500u16), BodyLength.unsized());
-      var filler = String();
-      var k = 0usize;
-      while k < 16384usize {filler.append("a"); k = k + 1usize;}
-      var n = 0u64;
-      var going = true;
-      while going && n < 512u64 {
-        var piece = String();
-        if n == 0u64 {piece.append("{\"error\":{\"message\":\"");}
-        piece.append(filler.view());
-        let w = await ex.write(piece);
-        match w {
-          case is Ok {n = n + 1u64;}
-          case is Err {going = false;}
-        }
-        thread.sleep(Duration.fromMillis(1i64));
-      }
-      left.send(n);
-    } else if m == "flood" {
-      // tiny events as fast as the connection takes them, until a write fails
-      ex.startEvents();
-      var n = 0u64;
-      var going = true;
-      while going && n < 400000u64 {
-        let c = chunkJson("", true, "x", "");
-        let e = sse.Event.message(c.view());
-        let w = await ex.sendEvent(&e);
-        match w {
-          case is Ok {n = n + 1u64;}
-          case is Err {going = false;}
-        }
-      }
-      left.send(n);
-    } else if m == "endless" {
-      ex.startEvents();
-      var n = 0u64;
-      var going = true;
-      while going {
-        var piece = String.from("event ");
-        piece.appendUInt(n);
-        let c = chunkJson("", true, piece.view(), "");
-        let e = sse.Event.message(c.view());
-        let w = await ex.sendEvent(&e);
-        match w {
-          case let Ok(ok) {n = n + 1u64;}
-          case let Err(er) {going = false;}
-        }
-        thread.sleep(Duration.fromMillis(5i64));
-      }
-      left.send(n);
-    } else {
-      self.answer(400u16, errorJson("unknown model", "model_not_found").view());
-    }
+    yield Ok[IoBuf, AnyError](pieceOf(parts[at].view()));
+    at = at + 1usize;
   }
 }
 
-// A stream that says nothing, kept so it is not dropped
-actor Silent {
-  ex: Exchange;
+// A stream that says nothing (for ten minutes, then it ends)
+async fn quiet() yields fn(back: Option[IoBuf]) PieceItem {
+  var rounds = 0u32;
+  while rounds < 600u32 {
+    let z = await aio.sleep(Duration.fromSeconds(1i64));
+    rounds = rounds + 1u32;
+  }
+}
 
-  pub async fn start(self) {
-    ex.startEvents();
+// The pieces that a producer got written. The count goes to 'left' when the generator that holds it is let go: its
+// body ended, or its reader left and the walk was dropped
+struct Tally is Move {
+  left: Sender[u64];
+  n: u64;
+
+  fn final(self: &uni) {left.send(n);}
+}
+
+// A 500 whose JSON error object is 8 MiB long, in 16 KiB pieces
+async fn bigBody(var t: Tally) yields fn(back: Option[IoBuf]) PieceItem {
+  var filler = String();
+  var k = 0usize;
+  while k < 16384usize {filler.append("a"); k = k + 1usize;}
+  while t.n < 512u64 {
+    var piece = String();
+    if t.n == 0u64 {piece.append("{\"error\":{\"message\":\"");}
+    piece.append(filler.view());
+    yield Ok[IoBuf, AnyError](pieceOf(piece.view()));
+    t.n = t.n + 1u64;
+    let z = await aio.sleep(Duration.fromMillis(1i64));
+  }
+}
+
+// Tiny events as fast as the connection takes them
+async fn flood(var t: Tally) yields fn(back: Option[IoBuf]) PieceItem {
+  while t.n < 400000u64 {
+    let c = chunkJson("", true, "x", "");
+    yield Ok[IoBuf, AnyError](pieceOf(eventText(c.view()).view()));
+    t.n = t.n + 1u64;
+  }
+}
+
+// Events without end
+async fn endless(var t: Tally) yields fn(back: Option[IoBuf]) PieceItem {
+  while true {
+    var piece = String.from("event ");
+    piece.appendUInt(t.n);
+    let c = chunkJson("", true, piece.view(), "");
+    yield Ok[IoBuf, AnyError](pieceOf(eventText(c.view()).view()));
+    t.n = t.n + 1u64;
+    let z = await aio.sleep(Duration.fromMillis(5i64));
+  }
+}
+
+fn jsonReply(status: u16, body: &str) HttpResponse {
+  var head = ResponseHead.make(status);
+  head.headers.add("Content-Type", "application/json");
+  HttpResponse.of(head, String.from(body))
+}
+
+// The answer to one request, whose body has been read
+fn respond(req: &HttpRequest, text: &str, left: Sender[u64]) HttpResponse {
+  let path = String.from(req.path());
+  if path.view() != "/v1/chat/completions" || req.methodName() != "POST" {
+    return HttpResponse.bytes(404u16, String.from("no such path"));
+  }
+  let auth = String.fromBytes(req.header("authorization"));
+  var want = String.from("Bearer ");
+  want.append(theKey());
+  if auth.view() != want.view() {
+    return jsonReply(401u16, errorJson("Incorrect API key provided.", "invalid_api_key").view());
+  }
+  var doc: json.Json = json.Json.Null;
+  match json.parse(text) {
+    case var Ok(ok) {doc <-> ok;}
+    case let Err(e) {
+      return jsonReply(400u16, errorJson("the body is not JSON", "bad_body").view());
+    }
+  }
+  if !doc.boolOr("stream", false) {
+    return jsonReply(400u16, errorJson("this mock streams only", "not_streamed").view());
+  }
+  var withUsage = false;
+  match doc.get("stream_options") {
+    case let Some(so) {withUsage = so.boolOr("include_usage", false);}
+    case is None {}
+  }
+  var model = String();
+  match doc.getText("model") {
+    case let Some(s) {model = String.from(s);}
+    case is None {}
+  }
+  let m = model.view();
+  if m == "basic" {
+    let chunks = standardChunks(withUsage);
+    var parts = List[String]();
+    var at = 0usize;
+    while at < chunks.len() {
+      parts.push(eventText(chunks[at].view()));
+      at = at + 1usize;
+    }
+    parts.push(eventText("[DONE]"));
+    eventsOf(parts)
+  } else if m == "split" {
+    // The same stream with CRLF line ends, in pieces of 37 bytes
+    let all = streamBytes(&standardChunks(withUsage), "\r\n", true);
+    var parts = List[String]();
+    var at = 0usize;
+    while at < all.len() {
+      var end = at + 37usize;
+      if end > all.len() {end = all.len();}
+      parts.push(all.sub(at, end));
+      at = end;
+    }
+    HttpResponse.stream(ResponseHead.make(200u16), Uni(fixed(parts, 8i64)))
+  } else if m == "keepalive" {
+    var parts = List[String]();
+    parts.push(sse.comment("ping"));
+    let chunks = standardChunks(false);
+    var k = 0usize;
+    while k < chunks.len() {
+      parts.push(eventText(chunks[k].view()));
+      parts.push(sse.comment("ping"));
+      parts.push(eventText(""));
+      k = k + 1usize;
+    }
+    parts.push(eventText("[DONE]"));
+    eventsOf(parts)
+  } else if m == "badchunk" {
+    var parts = List[String]();
+    parts.push(eventText(chunkJson("assistant", true, "", "").view()));
+    parts.push(eventText(chunkJson("", true, "ok", "").view()));
+    parts.push(eventText("{this is not json"));
+    parts.push(eventText(chunkJson("", true, "never read", "").view()));
+    eventsOf(parts)
+  } else if m == "errorchunk" {
+    var parts = List[String]();
+    parts.push(eventText(chunkJson("assistant", true, "", "").view()));
+    parts.push(eventText(errorJson("The context length was exceeded", "context_length_exceeded").view()));
+    eventsOf(parts)
+  } else if m == "truncated" {
+    var parts = List[String]();
+    parts.push(eventText(chunkJson("assistant", true, "", "").view()));
+    parts.push(eventText(chunkJson("", true, "Hel", "").view()));
+    eventsOf(parts)
+  } else if m == "nodone" {
+    var parts = List[String]();
+    parts.push(eventText(chunkJson("assistant", true, "", "").view()));
+    parts.push(eventText(chunkJson("", true, "Hi", "").view()));
+    parts.push(eventText(chunkJson("", false, "", "stop").view()));
+    eventsOf(parts)
+  } else if m == "plainjson" {
+    jsonReply(200u16, "{\"choices\":[{\"message\":{\"content\":\"not a stream\"}}]}")
+  } else if m == "ratelimit" {
+    jsonReply(429u16, errorJson("Rate limit reached", "rate_limit_exceeded").view())
+  } else if m == "bigerror" {
+    // a 500 whose JSON error object is 8 MiB long, written in 16 KiB pieces until the reader leaves
+    HttpResponse.stream(ResponseHead.make(500u16), Uni(bigBody(Tally(left, 0u64))))
+  } else if m == "flood" {
+    // tiny events as fast as the connection takes them, until the reader leaves
+    HttpResponse.stream(eventsHead(), Uni(flood(Tally(left, 0u64))))
+  } else if m == "endless" {
+    HttpResponse.stream(eventsHead(), Uni(endless(Tally(left, 0u64))))
+  } else {
+    jsonReply(400u16, errorJson("unknown model", "model_not_found").view())
   }
 }
 
 actor Acceptor {
   server: Server;
   left: Sender[u64];
-  held: List[Silent];
 
   pub async fn open(self, ports: Sender[u16]) {
-    let r = await actorhttp.listen(SocketAddr.localhost(0u16), ServerConfig.make());
+    let r = await actorhttp.listen(SocketAddr.localhost(0u16), ServerConfig.make().routes(HttpRoutes.make().queue("", "/")));
     var res = r;
     match &mut res {
       case var &mut Ok(ok) {server <-> *ok;}
@@ -330,7 +342,7 @@ actor Acceptor {
     while true {
       let n = await server.next();
       match n {
-        case var Ok(ok) {self.route(ok);}
+        case var Ok(ok) {_ = await self.route(ok);}
         case let Err(e) {break;}
       }
     }
@@ -340,15 +352,21 @@ actor Acceptor {
     server.close();
   }
 
-  fn route(self, ex: Exchange) {
-    if ex.request.body.view().contains("\"model\":\"silent\"") {
-      let s = Silent(ex);
-      s.start();
-      held.push(s);
-      return;
+  async fn route(self, var q: HttpQueuedRequest) u64 {
+    let request, reply = q.(request, reply);
+    var req = request;
+    var text = String();
+    match await req.body.all(1048576usize) {
+      case var Ok(b) {text <-> b;}
+      case let Err(e) {}
     }
-    let h = Handler(ex, left.clone());
-    h.run();
+    if text.view().contains("\"model\":\"silent\"") {
+      // a stream that says nothing
+      reply.answer(HttpResponse.stream(eventsHead(), Uni(quiet())));
+      return 0u64;
+    }
+    reply.answer(respond(&req, text.view(), left.clone()));
+    0u64
   }
 }
 
@@ -434,8 +452,24 @@ fn request(model: &str, usage: bool) ChatRequest {
   r
 }
 
+fn printDelta(r: &Result[Option[Delta], ChatError]) {
+  match r {
+    case let &Ok(o) {
+      match o {
+        case let &Some(d) {
+          printStr(" [");
+          printStr(d.content.view());
+          printStr("]");
+        }
+        case is &None {printStr(" the end, NO");}
+      }
+    }
+    case let &Err(er) {printStr(" an error, NO");}
+  }
+}
+
 actor Reader {
-  chat: Chat;
+chat: Chat;
 
   // Open a stream and print every delta, then how it ended
   pub async fn read(self, label: String, model: String, usage: bool, ms: i64, done: OneshotSender[u64]) {
@@ -541,6 +575,37 @@ actor Reader {
         }
       }
       case let Err(er) {printStr("  open failed\n");}
+    }
+    var d = done;
+    d.send(1u64);
+  }
+
+  // Three 'next's asked before any is answered: each gets a delta of its own, in the order asked, none the end
+  pub async fn atOnce(self, done: OneshotSender[u64]) {
+    let opened = await chat.stream(request("split", false));
+    match opened {
+      case let Ok(cs) {
+        let a = cs.next();
+        let b = cs.next();
+        let c = cs.next();
+        printStr("three at once:");
+        let ra = await a;
+        printDelta(&ra);
+        let rb = await b;
+        printDelta(&rb);
+        let rc = await c;
+        printDelta(&rc);
+        let rest = await cs.collect();
+        match rest {
+          case let Ok(ok) {
+            printStr(", the rest [");
+            printStr(ok.content.view());
+            printStr("]\n");
+          }
+          case let Err(er) {showError(&er);}
+        }
+      }
+      case let Err(er) {printStr("three at once: open failed\n");}
     }
     var d = done;
     d.send(1u64);
@@ -653,7 +718,7 @@ fn main() i32 {
   var lrx: Receiver[u64];
   ltx, lrx = Channel[u64].make();
   {
-    let acceptor = Acceptor(Server.none(), ltx.clone(), List[Silent]());
+    let acceptor = Acceptor(Server.none(), ltx.clone());
     acceptor.open(ptx.clone());
     let port = take[u16](&mut prx, 0u16);
     acceptor.serve();
@@ -687,6 +752,14 @@ fn main() i32 {
       var rx: OneshotReceiver[u64];
       tx, rx = Oneshot[u64].make();
       reader.whole(tx);
+      rx.recv();
+    }
+
+    {
+      var tx: OneshotSender[u64];
+      var rx: OneshotReceiver[u64];
+      tx, rx = Oneshot[u64].make();
+      reader.atOnce(tx);
       rx.recv();
     }
 

@@ -1,0 +1,133 @@
+// A client connection's side of the bodies its callers walk (stream.cone): what each exchange's response body holds
+// between the protocol and its reader, and when its credit is released. ClientExchanges (clientactor.cone) has the
+// dictionary and the protocol; the connection actors answer the reads.
+//
+// CREDIT. A piece is released to the protocol when a read is answered with it, so a reader that reads slowly holds the
+// origin at its window, and the memory held for a body is about that window. HTTP/1.1 releases what it holds when the
+// exchange ends, since nothing more of it can arrive and the connection takes the next request.
+
+const smallPiece = 4096usize;          // a piece this small joins the one before it, where that has room
+const dropDrain = 65536usize;          // a redirect's body read past this is cut off (httpclient's drainLimit)
+
+alias BodyReply = actors.ReplyOf[Option[PieceItem]];
+
+// A waiting read's watch on its walker's group (as FetchWake): the group's cancel posts the connection one message
+struct ReadCell is Sendable {
+  slot: Arc[Mutex, Option[BodyHolder]];
+
+  fn take(self: &) Option[BodyHolder] {
+    let s = &mut *slot;
+    s.take()
+  }
+
+  fn clear(self: &) {
+    let s = &mut *slot;
+    let gone = s.take();
+  }
+
+  fn isClear(self: &) bool {
+    let s = &mut *slot;
+    *s is None
+  }
+}
+
+struct ReadWake is Sendable {
+  cell: ReadCell;
+  fetch: u64;
+
+  pub fn signal(self: &) bool {
+    match cell.take() {
+      case let Some(a) {
+        a.readCut(fetch);
+        true
+      }
+      else {false}
+    }
+  }
+
+  pub fn isGone(self: &) bool {cell.isClear()}
+}
+
+struct SBody is Move {
+  stream: u32;
+  id: httpclient.FetchId;
+  redirect: bool;                // 'discard' of a redirect's body, which is cut off past dropDrain
+  q: Deque[IoBuf];               // pieces not yet read, in order, ahead of 'tail'
+  tail: Option[IoBuf];           // the newest piece, which small ones may join
+  held: usize;                   // bytes of q and tail not released to the protocol
+  over: bool;                    // no more comes: the exchange ended, or failed
+  fail: Option[FetchError];
+  wait: Option[BodyReply];       // the read waiting for a piece
+  watch: Option[ReadCell];
+  discard: bool;                 // nobody reads it: what comes is dropped and released
+  drained: usize;
+  trailers: HttpHeaders;         // the trailer fields the exchange ended with; nothing reads them yet (row 1093 does)
+
+  fn make(stream: u32, id: httpclient.FetchId) SBody {
+    SBody(stream: stream, id: id, redirect: false, q: Deque[IoBuf](), tail: None[IoBuf], held: 0usize, over: false, fail: None[FetchError],
+      wait: None[BodyReply], watch: None[ReadCell], discard: false, drained: 0usize, trailers: HttpHeaders())
+  }
+
+  // A piece put behind what waits
+  fn put(self: &mut, buf: IoBuf) {
+    var t = None[IoBuf];
+    t <-> tail;
+    match t {
+      case var Some(last) {
+        let n = buf.len();
+        if n <= smallPiece && last.capacity() - last.len() >= n {
+          last.append(buf.view());
+          tail = Some[IoBuf](last);
+          return;
+        }
+        q.push(last);
+      }
+      case is None {}
+    }
+    tail = Some[IoBuf](buf);
+  }
+
+  // The oldest piece waiting
+  fn takeFirst(self: &mut) Option[IoBuf] {
+    match q.popFront() {
+      case var Some(b) {return Some[IoBuf](b);}
+      case is None {}
+    }
+    var t = None[IoBuf];
+    t <-> tail;
+    t
+  }
+
+  fn dropPieces(self: &mut) {
+    q.clear();
+    tail = None[IoBuf];
+  }
+
+  // The waiting read answered, if there is one; the watch on its group let go
+  fn answerWait(self: &mut, item: Option[PieceItem]) bool {
+    match &watch {
+      case let &Some(c) {c.clear();}
+      else {}
+    }
+    watch = None[ReadCell];
+    var w = None[BodyReply];
+    w <-> wait;
+    match w {
+      case let Some(rp) {
+        rp.answer(item);
+        true
+      }
+      else {false}
+    }
+  }
+}
+
+alias SBodies = Dict[u64, SBody];
+
+fn pieceOk(b: IoBuf) Option[PieceItem] {
+  Some[PieceItem](Ok[IoBuf, AnyError](b))
+}
+
+fn pieceErr(e: FetchError) Option[PieceItem] {
+  Some[PieceItem](Err[IoBuf, AnyError](AnyError.from(e)))
+}

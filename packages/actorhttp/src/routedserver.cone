@@ -4,13 +4,13 @@
 // for each accepted connection. A ConnActor owns the socket, its httpconn.ServerConn
 // (the protocol, sans-I/O) and its one Timer, and runs on whatever worker has it, the
 // socket's reads and writes waiting on the shared worker port. Nothing of HTTP runs on
-// the I/O thread. A program's handler is an actor of its own, given an Exchange of the
-// second form: its calls reach the connection by message.
+// the I/O thread. A program's handler is an actor of its own, given its request as an
+// HttpRequest, whose body and interim heads reach the connection by message.
 //
-// A request is routed once it is read whole (up to ServerConfig.maxBody): a handler
-// route gets an Exchange; the queue route's request waits in the connection, named to
+// A request is routed once it is read whole (up to ServerConfig.maxBody), or at its head for a handler route or
+// with streamBodies: a handler route's actor is asked 'handle'; the queue route's request waits in the connection, named to
 // the server by (connection, request); no route answers 404. A route whose handler
-// returns its response (HttpResponder) is routed at the request's head: the
+// returns its response (HttpHandler) is routed at the request's head: the
 // connection awaits the handler in a behaviour of its own ('xServe').
 
 // ---------------------------------------------------------------------------
@@ -44,11 +44,6 @@ struct ListenArgs {
   cfg: ServerConfig;
 }
 
-// The server's Exchange of the second form: its calls go to the connection actor by message
-fn routedExchange(conn: &ExchangeHost, stream: u32, rid: u64, req: Request, streamed: bool) Exchange {
-  Exchange(0u64, 0u32, rid, 0u32, false, 0u64, 0u64, false, streamed, false, req, Some[ExchangeHost](*conn), stream)
-}
-
 // The listen of a routed server: the Server when it is listening, or why not
 fn listenRouted(addr: SocketAddr, cfg: ServerConfig) actors.Awaitable[Result[Server, ServerError]] {
   let args = Arc[imm, ListenArgs](ListenArgs(addr, cfg));
@@ -77,10 +72,8 @@ struct Waiting {
   rid: u64;
 }
 
-// Who waits at the queue route: a 'next()', answered by an Exchange, or a 'nextRequest()', answered by the request
-// and its reply
+// Who waits at the queue route: a 'next()', answered by the request and its reply
 enum Taker {
-  struct ForExchange {rp: actors.ReplyOf[Result[Exchange, ServerError]];}
   struct ForRequest {rp: actors.ReplyOf[Result[HttpQueuedRequest, ServerError]];}
 }
 
@@ -89,6 +82,7 @@ pub actor ServerActor {
   ls: aio.Socket;
   tlsServer: Option[tls.Server];
   acceptGroup: CancelGroup;       // ends the pending accept at close
+  shutdownGroup: CancelGroup;     // withdraws the wait for the program's shutdown request at close
   connGroup: CancelGroup;         // ends every connection's I/O when the shutdown deadline passes
   live: u64;                      // connections alive
   nextConn: u64;
@@ -110,7 +104,7 @@ pub actor ServerActor {
   fn init(self: &new, args: Arc[imm, ListenArgs]) {
     liveServers.add(1u64);
     *self = Self(args: args, ls: aio.Socket.none(), tlsServer: None[tls.Server], acceptGroup: CancelGroup.make(),
-      connGroup: CancelGroup.make(), live: 0u64, nextConn: 1u64, conns: Dict[u64, ConnActor](), h3: None[H3Endpoint], h3Done: true, altSvc: String(),
+      shutdownGroup: CancelGroup.make(), connGroup: CancelGroup.make(), live: 0u64, nextConn: 1u64, conns: Dict[u64, ConnActor](), h3: None[H3Endpoint], h3Done: true, altSvc: String(),
       waiting: Deque[Waiting](), takers: Deque[Taker](),
       closing: false, closedDone: false, closedWaiters: List[actors.ReplyOf[bool]](), accepting: false,
       refs: 1u64, dl: actors.Timer.make(), refusedBufs: 0u64, guard: LiveGuard(false));
@@ -167,9 +161,11 @@ pub actor ServerActor {
           }
           if !again {
             ls <-> sock;
-            let sv = Server(0u64, bound, secure, h3on, Some[ServerActor](selfactor));
+            let sv = Server(bound, secure, h3on, Some[ServerActor](selfactor));
             rp.answer(Ok[Server, ServerError](sv));
             self.kickAccept();
+            let own = selfactor;
+            actors.withGroup(&shutdownGroup, fn() [own] {own.watchShutdown();});
             return;
           }
         }
@@ -269,17 +265,6 @@ pub actor ServerActor {
   // ---- the queue route
 
   // A 'next()': a request takes it at once if one waits
-  pub async fn take(self, rp: actors.ReplyOf[Result[Exchange, ServerError]]) {
-    if closing {
-      rp.answer(Err[Exchange, ServerError](ServerError.closed()));
-      return;
-    }
-    let t: Taker = Taker.ForExchange(rp);
-    takers.push(t);
-    self.matchUp();
-  }
-
-  // A 'nextRequest()', the same
   pub async fn takeRequest(self, rp: actors.ReplyOf[Result[HttpQueuedRequest, ServerError]]) {
     if closing {
       rp.answer(Err[HttpQueuedRequest, ServerError](ServerError.closed()));
@@ -291,16 +276,6 @@ pub actor ServerActor {
   }
 
   // A taker whose request had gone: it goes back to the front of the queue
-  pub async fn stale(self, rp: actors.ReplyOf[Result[Exchange, ServerError]]) {
-    if closing {
-      rp.answer(Err[Exchange, ServerError](ServerError.closed()));
-      return;
-    }
-    let t: Taker = Taker.ForExchange(rp);
-    takers.pushFront(t);
-    self.matchUp();
-  }
-
   pub async fn staleRequest(self, rp: actors.ReplyOf[Result[HttpQueuedRequest, ServerError]]) {
     if closing {
       rp.answer(Err[HttpQueuedRequest, ServerError](ServerError.closed()));
@@ -312,16 +287,12 @@ pub actor ServerActor {
   }
 
   // Each request that waits goes to the taker that has waited longest: the connection is asked to hand it
-  // out, and answers the taker's reply with the Exchange, or sends the reply back if the request is gone
+  // out, and answers the taker's reply with the request, or sends the reply back if the request is gone
   fn matchUp(self) {
     while waiting.len() > 0usize && takers.len() > 0usize {
       let w = waiting.popFront().unwrap();
       var t = takers.popFront().unwrap();
       match t {
-        case var ForExchange(e) {
-          let rp = e.(rp);
-          w.conn.handOut(w.stream, w.rid, rp, selfactor);
-        }
         case var ForRequest(q) {
           let rp = q.(rp);
           w.conn.xOffer(w.stream, w.rid, rp, selfactor);
@@ -368,34 +339,41 @@ pub actor ServerActor {
 
   // ---- shutdown
 
+  // The program asked to end ('actors.requestShutdown'): close. Only this actor waits, never a connection's,
+  // since a parked wait keeps its actor alive; 'close' cancels the wait's group, which withdraws it
+  async fn watchShutdown(self) {
+    let r = await actors.orCancelledOp(actors.shutdownRequested());
+    match r {
+      case is Ok {
+        // this behaviour's group is the one 'close' cancels, so close is sent in a group of its own. A
+        // precaution no test pins: 'close' awaits nothing today that a cancelled group would cut
+        let fresh = CancelGroup.make();
+        let own = selfactor;
+        actors.withGroup(&fresh, fn() [own] {own.close();});
+      }
+      case is Err {}
+    }
+  }
+
   // Stop accepting and listening; refuse what waits; tell every connection to finish; after the deadline
   // the ones still open are reset
   pub async fn close(self) {
     if closing {return;}
     closing = true;
     acceptGroup.cancel();
+    shutdownGroup.cancel();
     var dead = aio.Socket.none();
     dead <-> ls;
     while true {
       match takers.popFront() {
         case var Some(t) {
           match t {
-            case var ForExchange(e) {
-              let rp = e.(rp);
-              rp.answer(Err[Exchange, ServerError](ServerError.closed()));
-            }
             case var ForRequest(q) {
               let rp = q.(rp);
               rp.answer(Err[HttpQueuedRequest, ServerError](ServerError.closed()));
             }
           }
         }
-        else {break;}
-      }
-    }
-    while true {
-      match waiting.popFront() {
-        case let Some(w) {w.conn.refuse(w.stream, w.rid);}
         else {break;}
       }
     }
@@ -416,12 +394,21 @@ pub actor ServerActor {
       all[i].shutdown();
       i = i + 1usize;
     }
+    // after 'shutdown', so a refused request's 503 says 'Connection: close' too
+    while true {
+      match waiting.popFront() {
+        case let Some(w) {w.conn.refuse(w.stream, w.rid);}
+        else {break;}
+      }
+    }
     self.checkClosed();
     if !closedDone {selfactor.deadlineLoop();}
   }
 
   // After the shutdown deadline, whatever is still open is reset
   pub async fn deadlineLoop(self) {
+    // every connection may have ended before this message came: a timer set then would keep the runtime busy
+    if closedDone {return;}
     dl.set(Instant.now() + args.cfg.shutdownTimeout);
     if await dl.next() {
       // the I/O outstanding ends; and a connection with none (parked on its Timer, or holding a request whose
@@ -492,7 +479,7 @@ pub actor ServerActor {
 // ---------------------------------------------------------------------------
 
 // The handler half is serverexchanges.cone's (written once for every wire): this actor is its TCP wire, a socket's reads
-// and writes, the protocol's one Timer and the closing sequence, and the behaviours the Exchange's calls arrive as, each
+// and writes, the protocol's one Timer and the closing sequence, and the behaviours the handler's calls arrive as, each
 // handed to the handler half and followed by a turn
 pub actor ConnActor is ExchangeHost {
   id: u64;
@@ -508,8 +495,11 @@ pub actor ConnActor is ExchangeHost {
   writeBy: Instant;        // while 'writing': the write has to be done by then (a peer that does not read is let go)
   closing: bool;            // the closing sequence has begun
   closeStarted: bool;       // closeOut is running (it starts once no read is parked)
+  readCancelled: bool;      // 'closing' asked the parked read to end (cancelRead): see closeOut
   ended: bool;              // the connection has ended: nothing more is done
+  poked: bool;              // a walk has asked for a turn that has not run
   hx: ServerExchanges[httpconn.ServerConn];
+  asking: Arc[Mutex, Asking];     // the box askHandler passes a request and its answer through, kept (responder.cone)
   guard: LiveGuard;
 
   fn init(self: &new, id: u64, sock: aio.Socket, peer: SocketAddr, srv: ServerActor, args: Arc[imm, ListenArgs],
@@ -527,8 +517,8 @@ pub actor ConnActor is ExchangeHost {
     }
     *self = Self(id: id, sc: httpconn.ServerConn.make(args.cfg.conn, layer, now), sock: sock, srv: srv,
       args: args, group: group, tm: actors.Timer.make(), out: Chain.make(noBound),
-      reading: false, writing: false, writeBy: now, closing: false, closeStarted: false, ended: false,
-      hx: ServerExchanges[httpconn.ServerConn].make(id, srv, args, peer, secure, false, altSvc), guard: LiveGuard(true));
+      reading: false, writing: false, writeBy: now, closing: false, closeStarted: false, readCancelled: false, ended: false, poked: false,
+      hx: ServerExchanges[httpconn.ServerConn].make(id, srv, args, peer, secure, false, altSvc), asking: newAsking(), guard: LiveGuard(true));
     selfactor.begin();
   }
 
@@ -565,22 +555,20 @@ pub actor ConnActor is ExchangeHost {
     // a read fills its buffer, so one is made only when the protocol has credit for a whole recvSize (as the
     // driver does): a smaller read could bring more than the credit, and the protocol panics at that
     // (found by the pipelining test, S7)
-    if room < args.cfg.conn.recvSize {
+    // (recvSize() is the configured size within what the protocol core can hold, else no credit would ever do)
+    let recv = sc.recvSize();
+    if room < recv {
       reading = false;
       return;
     }
-    let buf = match IoBuf.tryMake(args.cfg.conn.recvSize) {
-      case var Some(got) {got}
-      else {
-        // iobuf's THE RESERVE: a peer causes this buffer, so a full pool ends this connection (Overloaded, as
-        // the driver's receive does) rather than a plain IoBuf(...) panicking the whole server
-        reading = false;
-        sc.abort();
-        self.turn();
-        return;
-      }
-    };
-    let r = await sock.readIn(buf, IoLimits.within(group));
+    // A read with no buffer of ours (aio's READS WITH NO BUFFER), as the client's: a connection that waits for its
+    // peer to speak holds none (an idle keep-alive connection pinned a recvSize buffer, which the polled driver's
+    // idle one does not), and aio takes one when bytes have come.
+    // THE RESERVE (iobuf), for this buffer: this read used to be a tryMake whose refusal ended the connection
+    // Overloaded. It now WAITS FOR ROOM under aio's ROOM rule when the pool refuses the buffer, and that is
+    // accepted: an idle connection holds nothing, so its waiting cannot pin the pool, and shedding stays with the
+    // admission and body-limit paths (the buffers a request's own bytes cause), not with this read
+    let r = await sock.readIn(recv,IoLimits.within(group));
     reading = false;
     match r {
       case let Ok(b) {
@@ -594,23 +582,42 @@ pub actor ConnActor is ExchangeHost {
   }
 
   pub async fn writeOnce(self) {
-    var c = Chain.make(noBound);
-    let n = sc.takeWire(&mut c);
-    if n == 0usize {
-      writing = false;
-      self.turn();
-      return;
-    }
-    let r = await sock.writeIn(c, IoLimits.within(group));
-    writing = false;
-    match r {
-      case let Ok(w) {sc.wireSent(n);}
-      case let Err(e) {
-        // the bytes will not be written: the connection is over, and they no longer wait
-        sc.abort();
-        sc.wireSent(n);
+    var n = 0usize;
+    var ok = true;
+    // a wire of one block (a kept-alive request's response) is written as that buffer, with no Chain made for it
+    match sc.takeWireOne() {
+      case var Some(b) {
+        n = b.len();
+        let r = await sock.writeIn(b, IoLimits.within(group));
+        match r {
+          case let Ok(w) {}
+          case let Err(e) {ok = false;}
+        }
+      }
+      else {
+        var c = Chain.make(noBound);
+        n = sc.takeWire(&mut c);
+        if n == 0usize {
+          writing = false;
+          self.turn();
+          return;
+        }
+        let r = await sock.writeIn(c, IoLimits.within(group));
+        match r {
+          case let Ok(w) {}
+          case let Err(e) {ok = false;}
+        }
       }
     }
+    writing = false;
+    if ok {sc.wireSent(n);}
+    else {
+      // the bytes will not be written: the connection is over, and they no longer wait
+      sc.abort();
+      sc.wireSent(n);
+    }
+    // the confirmed write freed blocks (row 1184): a walk holding a refused piece is offered it again
+    hx.drainHeld(&mut sc);
     self.turn();
   }
 
@@ -673,26 +680,121 @@ pub actor ConnActor is ExchangeHost {
         writing = true;
         writeBy = now + args.cfg.conn.protocol.bodyTimeout;
         selfactor.writeOnce();
+        // what 'fill' took left room under the watermark: a walk waiting for it goes on while this is written
+        hx.drainHeld(&mut sc);
       }
     }
-    if !closing && !reading && sc.readRoom() >= args.cfg.conn.recvSize {
+    if !closing && !reading && sc.readRoom() >= sc.recvSize() {
       reading = true;
       selfactor.readOnce();
     }
-    match sc.pollTimeout() {
-      case let Some(t) {tm.set(if writing && writeBy < t {writeBy} else {t});}
-      else {if writing {tm.set(writeBy);} else {tm.clear();}}
-    }
+    self.setTimer();
     if isDone && !writing && !closing {
       closing = true;
       // a read parked on the socket is ended first: closeOut reads the socket too, and aio supports one
       // operation at a time per direction (and a socket dropped under a read cancels it)
-      if reading {sock.cancelRead();}
+      if reading {readCancelled = true; sock.cancelRead();}
     }
     if closing && !reading && !closeStarted {
       closeStarted = true;
       selfactor.closeOut();
     }
+  }
+
+  fn setTimer(self) {
+    match sc.pollTimeout() {
+      case let Some(t) {tm.set(if writing && writeBy < t {writeBy} else {t});}
+      else {if writing {tm.set(writeBy);} else {tm.clear();}}
+    }
+  }
+
+  // ---- a streamed response body (serverexchanges.cone's header)
+  //
+  // The walk runs in its request's cancel group, and what a behaviour sends carries the group it runs in. So the walk
+  // does not turn the connection itself: what it queued goes by a write, or a turn, sent in the connection's group
+
+  // One response's walk
+  pub async fn xWalk(self, stream: u32, rid: u64) {
+    match hx.takeWalk(stream, rid) {
+      case var Some(body) {
+        var going = true;
+        while going {
+          let step = await body.next(None[IoBuf]);
+          let next = hx.walkStep(&mut sc, selfactor, stream, rid, step, cutError() is Some);
+          // HTTP/1.1, a body that broke: what is queued goes, then the close, with no last chunk
+          if next == walkAbort && !ended {
+            _ = sc.fill(Instant.now());
+            sc.abort();
+          }
+          let started = self.poke();
+          going = next == walkAgain;
+          // A write this piece started: the walk gives the connection a turn before it steps again, so a write's
+          // end, a failed write, an HTTP/2 reset or a read that saw the peer leave is handled before the generator
+          // (which may never await) is stepped on. One turn per write, none per piece (row 1134)
+          #if #defined("MUT_NO_WRITE_TURN") {} #else {
+            if going && started {
+              let me = selfactor;
+              let grp = group;
+              _ = await actors.Awaitable[bool].make(
+                fn(rp: actors.ReplyOf[bool]) [me, grp] {
+                  // (what 'withGroup' runs moves nothing out of what it captures, so the reply passes through a Mutex)
+                  let box = Arc[Mutex, Option[actors.ReplyOf[bool]]](Some[actors.ReplyOf[bool]](rp));
+                  actors.withGroup(&grp, fn() [me, box] {
+                    let slot = &mut *box;
+                    me.xTurned(slot.take().unwrap());
+                  });
+                });
+            }
+          }
+          if next == walkWait {
+            // MUTANT: stepped again before the protocol took the piece, the watermark ignored
+            #if #defined("MUT_NO_ROOM_WAIT") {going = true;} #else {
+              let me = selfactor;
+              going = await actors.Awaitable[bool].make(
+                fn(rp: actors.ReplyOf[bool]) [me, stream, rid] {me.xRoom(stream, rid, rp);});
+            }
+          }
+        }
+      }
+      else {}
+    }
+    hx.served(rid);
+  }
+
+  pub async fn xRoom(self, stream: u32, rid: u64, rp: actors.ReplyOf[bool]) {
+    hx.xRoom(stream, rid, rp);
+  }
+
+  // The walk's turn after a write it started (xWalk): sent in the connection's group, so it runs after what is
+  // already in the mailbox
+  pub async fn xTurned(self, rp: actors.ReplyOf[bool]) {
+    rp.answer(true);
+  }
+
+  // A walk has queued something. While a write is out, its end turns the connection and takes it; else it is written
+  // now, or, with nothing for the wire, the connection turns
+  // (true when it started a write)
+  fn poke(self) bool {
+    if ended || writing {return false;}
+    let now = Instant.now();
+    let n = sc.fill(now);
+    let me = selfactor;
+    if n > 0usize {
+      writing = true;
+      writeBy = now + args.cfg.conn.protocol.bodyTimeout;
+      actors.withGroup(&group, fn() [me] {me.writeOnce();});
+      self.setTimer();
+      return true;
+    } else if !poked {
+      poked = true;
+      actors.withGroup(&group, fn() [me] {me.walkTurn();});
+    }
+    false
+  }
+
+  pub async fn walkTurn(self) {
+    poked = false;
+    self.turn();
   }
 
   // The closing sequence: half-close, then read and drop what the peer still sends until it closes, a read fails,
@@ -708,6 +810,8 @@ pub actor ConnActor is ExchangeHost {
       else {self.finishEnd(); return;}
     }
     let lim = IoLimits(Some[CancelGroup](group), until);
+    var retry = readCancelled;
+    #if #defined("MUT_NO_STRAY_RETRY") {retry = false;}
     while !group.isCancelled() {
       let r = await sock.readIn(buf,lim);
       match r {
@@ -716,7 +820,18 @@ pub actor ConnActor is ExchangeHost {
           b.clear();
           buf = b;
         }
-        case let Err(e) {break;}
+        case let Err(e) {
+          // the read 'closing' asked to end can reach this one, started since (aio's cancel ends every read in flight
+          // when it gets to the I/O thread): the group stands and the peer is still sending, so read on, once
+          if retry && e.isCancelled() && !group.isCancelled() {
+            retry = false;
+            match IoBuf.tryMake(4096usize) {
+              case let Some(b) {buf = b; continue;}
+              else {}
+            }
+          }
+          break;
+        }
       }
     }
     self.finishEnd();
@@ -733,60 +848,25 @@ pub actor ConnActor is ExchangeHost {
     srv.connEnded(id);
   }
 
-  // ---- the Exchange's calls: the handler half's, then a turn
-
-  pub async fn xRespond(self, stream: u32, rid: u64, head: ResponseHead, body: String) {
-    hx.xRespond(&mut sc, selfactor, stream, rid, head, body);
-    self.turn();
-  }
-
-  pub async fn xStart(self, stream: u32, rid: u64, head: ResponseHead, framing: BodyLength) {
-    hx.xStart(&mut sc, selfactor, stream, rid, head, framing);
-    self.turn();
-  }
-
-  pub async fn xWrite(self, stream: u32, rid: u64, data: String, rp: actors.ReplyOf[Result[usize, ServerError]]) {
-    hx.xWrite(&mut sc, selfactor, stream, rid, data, rp);
-    self.turn();
-  }
-
-  pub async fn xFinish(self, stream: u32, rid: u64, rp: actors.ReplyOf[Result[u64, ServerError]]) {
-    hx.xFinish(&mut sc, selfactor, stream, rid, rp);
-    self.turn();
-  }
-
-  pub async fn xDrop(self, stream: u32, rid: u64, spare: RequestHead) {
-    hx.xDrop(&mut sc, selfactor, stream, rid, spare);
-    self.turn();
-  }
-
-  pub async fn xBodyRead(self, stream: u32, rid: u64, rp: actors.ReplyOf[Result[Option[String], BodyError]]) {
-    hx.xBodyRead(&mut sc, selfactor, stream, rid, rp);
-    self.turn();
-  }
+  // ---- the handler half's calls, then a turn
 
   pub async fn xBodyAll(self, stream: u32, rid: u64, limit: usize, rp: actors.ReplyOf[Result[String, BodyError]]) {
     hx.xBodyAll(&mut sc, selfactor, stream, rid, limit, rp);
     self.turn();
   }
 
-  pub async fn xBodyTo(self, stream: u32, rid: u64, sink: ChunkSink, src: ChunkSource) {
-    hx.xBodyTo(&mut sc, selfactor, stream, rid, sink, src);
-    self.turn();
-  }
-
-  pub async fn xBodyBack(self, stream: u32, rid: u64, b: IoBuf) {
-    hx.xBodyBack(&mut sc, selfactor, stream, rid, b);
-    self.turn();
-  }
-
-  pub async fn xBodyStop(self, stream: u32, rid: u64, why: Ending) {
-    hx.xBodyStop(&mut sc, selfactor, stream, rid, why);
-    self.turn();
+  // A request's head given back (HttpRequest's drop): the core reads the next request into it. No turn follows
+  pub async fn xRecycle(self, head: RequestHead) {
+    sc.recycleRequest(head);
   }
 
   pub async fn xBodyDrop(self, stream: u32, rid: u64) {
     hx.xBodyDrop(&mut sc, selfactor, stream, rid);
+    self.turn();
+  }
+
+  pub async fn xBodyPiece(self, stream: u32, rid: u64, rp: actors.ReplyOf[Result[Option[IoBuf], BodyError]]) {
+    hx.xBodyPiece(&mut sc, selfactor, stream, rid, rp);
     self.turn();
   }
 
@@ -795,10 +875,10 @@ pub actor ConnActor is ExchangeHost {
   // One request's behaviour: await the handler, send what it returns. 'handle' alone is sent in the request's cancel
   // group (askHandler); this behaviour and the turn after it stay in the connection's own, so its reads and writes do
   // not carry a request's group on
-  pub async fn xServe(self, stream: u32, rid: u64, h: HttpResponder) {
-    match hx.takeHttp(selfactor, stream, rid) {
+  pub async fn xServe(self, stream: u32, rid: u64, h: HttpHandler) {
+    match hx.takeHttp(selfactor, stream, rid, !sc.isHttp2()) {
       case var Some(req) {
-        let asked = askHandler(h, req);
+        let asked = askHandler(h, req, &asking);
         let resp = await asked;
         hx.xAnswer(&mut sc, selfactor, stream, rid, resp);
         self.turn();
@@ -812,7 +892,7 @@ pub actor ConnActor is ExchangeHost {
     self.turn();
   }
 
-  // The queue route's request is taken by a 'nextRequest()': the taker gets the request and its reply, and the
+  // The queue route's request is taken by a 'next()': the taker gets the request and its reply, and the
   // response is awaited here; or the request is gone and the taker goes back to the server
   pub async fn xOffer(self, stream: u32, rid: u64, rp: actors.ReplyOf[Result[HttpQueuedRequest, ServerError]], to: ServerActor) {
     match hx.offer(selfactor, stream, rid, ended) {
@@ -825,12 +905,6 @@ pub actor ConnActor is ExchangeHost {
       }
       else {to.staleRequest(rp);}
     }
-  }
-
-  // The queue route's request is taken by a 'next()': its Exchange answers the taker's reply, or the
-  // request is gone (its connection ended or its stream was reset) and the taker goes back to the server
-  pub async fn handOut(self, stream: u32, rid: u64, rp: actors.ReplyOf[Result[Exchange, ServerError]], to: ServerActor) {
-    hx.handOut(&mut sc, selfactor, stream, rid, rp, to, ended);
   }
 
   // The queue route is full (or the server is closing): 503
@@ -861,5 +935,40 @@ fn layerLost(f: &Option[httpconn.Failure]) bool {
   }
 }
 
-// What a route holds when it has no handler (never called: a queue route has none)
-fn noHandler() HttpHandler {panic("actorhttp: a route with no handler")}
+// ---------------------------------------------------------------------------
+// Helpers kept from the deleted service files
+// ---------------------------------------------------------------------------
+
+// (pub for tests/listenretry.cone, not an API) Whether a refused HTTP/3 bind, on a listen of port 0, is retried on
+// another port: AddressInUse, or the OS refusing the number (WSAEACCES, EACCES), since TCP chose it (Bug 101)
+pub fn listenRetryable(code: u32) bool {
+  let kind = IoError(code).kind();
+  kind == IoErrorKind.AddressInUse || kind == IoErrorKind.PermissionDenied
+}
+
+// How many times a listen on port 0 with HTTP/3 offered starts over, on a fresh port, when the UDP bind finds
+// the TCP port's number taken (a UDP port and a TCP port of one number are separate, and another process may hold the
+// UDP one: Bug 96). With a quarter of the ephemeral UDP ports held, 16 tries all failing is under 1 in 10^9
+const listenAttempts = 16u32;
+
+// A TLS config as the TCP listener takes it: a copy whose ALPN names include the ones the server offers
+fn tcpTls(given: &tls.ServerConfig, http2: bool) tls.ServerConfig {
+  var t = tls.ServerConfig.make(&given.certFile, &given.keyFile);
+  t.alpn = serverAlpn(&given.alpn, http2);
+  t.minVersion = given.minVersion;
+  t.maxVersion = given.maxVersion;
+  t.backend = given.backend;
+  t
+}
+
+// The failure of an exchange whose buffer the pool refused
+fn overloadedFailure() httpclient.Failure {
+  httpclient.Failure.make(httpclient.Stage.Limit, 0u32, ErrorKind.Overloaded,
+    "the buffer pool is full (iobuf maxBytes): no buffer for the request body")
+}
+
+// The failure of an exchange that went over its body limit
+fn limitFailure() httpclient.Failure {
+  httpclient.Failure.make(httpclient.Stage.Limit, 0u32, ErrorKind.TooLarge,
+    "the body is longer than the limit it was fetched with")
+}

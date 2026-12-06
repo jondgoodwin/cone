@@ -1,0 +1,158 @@
+// GenValueSource (valuegen.cone in src): a generator of values walked into an old ValueSink[T].
+//
+//   A. credit 3, one unit granted back per value: all 10 values arrive in order, then one end, Finished, and the
+//      generator is dropped;
+//   B. the generator fails after 3 values: three values, then one end, Failed;
+//   C. the sink stops at its second value: the generator is dropped once, the sink gets one end, holding the
+//      stop's reason, and no value after the stop is stepped for;
+//   D. no credit at all: the generator is never stepped;
+//   E. credit 3 and no more: three values, and the generator is stepped three times, no further.
+
+mod valuegen;
+
+import testing use *;
+import collections use *;
+import sync use Arc;
+import actors;
+import stages use *;
+
+struct Seen is Sendable {
+  pub made: Atomic[u64];        // values a generator made
+  pub closes: Atomic[u64];      // generators finalized
+  pub values: Atomic[u64];      // values the sink got
+  pub bad: Atomic[u64];         // out of order
+  pub finished: Atomic[u64];    // Finished ends
+  pub failed: Atomic[u64];      // Failed ends
+  pub enough: Atomic[u64];      // Failed ends holding the sink's own reason
+}
+
+fn seen() Arc[imm, Seen] {
+  Arc[imm, Seen](Seen(Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64),
+    Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64)))
+}
+
+struct Closer is Move {
+  seen: Arc[imm, Seen];
+
+  fn final(self: &uni) { seen.closes.add(1u64); }
+}
+
+// Value k is k + 100. After 'total' values: an Err if 'fail', else the end
+async fn numbers(total: u64, fail: bool, s: Arc[imm, Seen], closer: Closer) yields Result[u64, AnyError] {
+  var k = 0u64;
+  while k < total {
+    s.made.add(1u64);
+    yield Ok[u64, AnyError](k + 100u64);
+    k = k + 1u64;
+  }
+  if fail { yield Err[u64, AnyError](AnyError.msg("the generator failed")); }
+}
+
+// A sink granting 'window' at 'attach', and one unit more per value if 'regrant'; at value number 'stopAt' (above
+// 0) it stops its source instead
+actor Numbers is ValueSink[u64] {
+  up: Option[ValueSource];
+  window: u32;
+  regrant: bool;
+  stopAt: u64;
+  k: u64;
+  seen: Arc[imm, Seen];
+
+  pub fn init(self: &new, window: u32, regrant: bool, stopAt: u64, seen: Arc[imm, Seen]) {
+    *self = Self(up: None[ValueSource], window: window, regrant: regrant, stopAt: stopAt, k: 0u64, seen: seen);
+  }
+
+  pub async fn attach(self, source: ValueSource) {
+    up = Some[ValueSource](source);
+    if window > 0u32 { source.credit(window); }
+  }
+
+  pub async fn accept(self, v: u64) {
+    if v != 100u64 + k { seen.bad.add(1u64); }
+    k = k + 1u64;
+    seen.values.add(1u64);
+    if k == stopAt {
+      match &up {
+        case let &Some(u) { u.stop(Ending.Failed(AnyError.msg("enough"))); }
+        case is None {}
+      }
+    } else if regrant {
+      match &up {
+        case let &Some(u) { u.credit(1u32); }
+        case is None {}
+      }
+    }
+  }
+
+  pub async fn end(self, how: Ending) {
+    match how {
+      case is Finished { seen.finished.add(1u64); }
+      case let Failed(e) {
+        seen.failed.add(1u64);
+        var line = String();
+        {
+          var w = line.textOut();
+          e.toText(&uni w);
+        }
+        if line.view() == "enough" { seen.enough.add(1u64); }
+      }
+    }
+    up = None[ValueSource];
+  }
+}
+
+fn main() i32 {
+  initAll();
+  {
+    let s = seen();
+    let sink = Numbers(3u32, true, 0u64, s);
+    let src = GenValueSource[u64](sink);
+    src.start(Uni(numbers(10u64, false, s, Closer(s))));
+    actors.waitQuiet();
+    expectUInt(s.values.load(), 10u64, "A: all 10 values");
+    expectUInt(s.finished.load() * 10u64 + s.bad.load() + s.failed.load(), 10u64, "A: in order, one end, Finished");
+    expectUInt(s.closes.load(), 1u64, "A: the generator is gone");
+  }
+  {
+    let s = seen();
+    let sink = Numbers(3u32, true, 0u64, s);
+    let src = GenValueSource[u64](sink);
+    src.start(Uni(numbers(3u64, true, s, Closer(s))));
+    actors.waitQuiet();
+    expectUInt(s.values.load(), 3u64, "B: the three values");
+    expectUInt(s.failed.load() * 10u64 + s.finished.load() + s.bad.load(), 10u64, "B: one end, Failed");
+    expectUInt(s.closes.load(), 1u64, "B: the generator is gone");
+  }
+  {
+    let s = seen();
+    let sink = Numbers(2u32, false, 2u64, s);   // credit 2 and no more: the stop meets a walk waiting for credit
+    let src = GenValueSource[u64](sink);
+    src.start(Uni(numbers(1000000u64, false, s, Closer(s))));
+    actors.waitQuiet();
+    expectUInt(s.values.load(), 2u64, "C: stopped at the second value, no more come");
+    expectUInt(s.made.load(), 2u64, "C: the generator was stepped for the two, no further");
+    expectUInt(s.closes.load(), 1u64, "C: the generator is dropped, once");
+    expectUInt(s.failed.load() * 10u64 + s.finished.load() + s.bad.load(), 10u64, "C: one end, Failed");
+    expectUInt(s.enough.load(), 1u64, "C: with the stop's reason");
+  }
+  {
+    let s = seen();
+    let sink = Numbers(0u32, false, 0u64, s);
+    let src = GenValueSource[u64](sink);
+    src.start(Uni(numbers(10u64, false, s, Closer(s))));
+    actors.waitQuiet();
+    expectUInt(s.made.load() + s.values.load(), 0u64, "D: with no credit the generator is never stepped");
+  }
+  {
+    let s = seen();
+    let sink = Numbers(3u32, false, 0u64, s);
+    let src = GenValueSource[u64](sink);
+    src.start(Uni(numbers(10u64, false, s, Closer(s))));
+    actors.waitQuiet();
+    expectUInt(s.values.load(), 3u64, "E: three values, the credit");
+    expectUInt(s.made.load(), 3u64, "E: and the generator stepped no further");
+  }
+
+  finalAll();
+  done()
+}

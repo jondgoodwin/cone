@@ -60,6 +60,7 @@
 //   OpRec[A] {core, ask}  OpCore: core.kind .handle .at .deadline .buf .bytes .group .lane .work
 //     .setPeer(a) .qnext; .status .n .code .newHandle .submitted .dequeued .peer() .outcome()
 //     .count() .isDone() .isEarly() .isLate() .isLetGo() .id()
+//   holdsOp(core, id)                   whether a record not held is still that operation's  (RECORDS)
 //   lp.start(core)  lp.takeDone(out)    an asker's record started; those answered  (RECORDS)
 //   forever()                           an 'until' that never comes
 //   threadTimes()                       the calling thread's user and kernel nanoseconds (DIAGNOSTICS)
@@ -73,13 +74,16 @@
 //     sh.live()  hSocket hListener hFile hDatagram hPipe hChild
 //                      a handle made and retired by any thread (HANDLES MADE OFF THE LOOP)
 //     core.isIssued()                                    (WORKER-SIDE ISSUE)//
-//   lp.setWorkerPort(port)              sockets made worker-side (listen, bindUdp, Op.Connect: onWorkers=true) wait on the
+//   lp.setWorkerPort(port)              sockets made worker-side (listen, bindUdp: onWorkers=true; sh.connect) wait on the
 //                                       caller's port  (UDP ON THE WORKER PORT, TCP ON THE WORKER PORT)
 //   lp.listen(addr, backlog, onWorkers=false)  lp.bindUdp(addr, onWorkers=false)  lp.mustBindUdp(addr, onWorkers=false)
-//   Op.Connect(addr, onWorkers=false)  OpCore.setPeer(addr, onWorkers=false)   onWorkers: its sockets are worker-side
+//   lp.release(h)                       a worker-side socket the Loop made, let go to the shared table  (TCP ON THE WORKER PORT)
+//     sh.closeSocket(h, abort, out)  sh.closeMade(out)
+//                      a socket no Loop holds, closed or reset on the calling thread
 //     sh.issueWaiting(p)  sh.udpReady(index, gen, events, out)  sh.udpCompleted(p, bytes, out)
 //     sh.endWaiting(h, p, id, why, out)  sh.holdSends(h, on)
 //     sh.listStarted(p)  sh.startedForTest(p)   Windows: a datagram started under the shared lock, listed (or answered) after it
+//   testHoldTakeDown(ms)  testTakeDownsHeld()     TEST-ONLY: debug builds, a close paused with its records still listed
 //   Op.Connect(addr)  Op.Accept(listener)                   (OPERATIONS)
 //   Op.Recv(sock, buf)  Op.RecvReady(sock)  Op.Send(sock, buf)  Op.SendBytes(sock, bytes)
 //   Op.SendChain(sock, bufs)            several buffers, one send (a gather)
@@ -194,6 +198,17 @@
 // can have a deadline, and is cancelled by closing the handle, like any other
 // operation.
 //
+// CHILDREN ON THE WORKER PORT. 'lp.adoptChild(raw, true)', with the worker port given (setWorkerPort), makes
+// the child worker-side on both systems, as a file or a UDP socket is: it is the shared table's, its waits
+// are the worker threads' and its close is the caller's, none of them the Loop's, and the Loop refuses a
+// WaitChild on it (a Failed answer, as for any worker-side handle). Windows: each wait has a wait
+// completion packet of its own, associated with the process handle, which posts to the worker port when
+// the process ends; a cancel, a deadline or a close takes the packet back (NtCancelWaitCompletionPacket:
+// only STATUS_SUCCESS means no completion will come; STATUS_CANCELLED is an idle packet, whose completion
+// a worker already holds, and that completion answers the wait) and answers the wait Cancelled or TimedOut
+// here, once. Linux: the pidfd is on the worker port's epoll, and the worker that takes the wake reaps
+// the child (waitid). The first wait to ask answers Done and the later ones fail as above, on both systems.
+//
 // PIPES. 'lp.adoptPipe(raw)' gives the loop one end of a pipe -- on Windows a
 // HANDLE opened FILE_FLAG_OVERLAPPED (a named pipe's end), on Linux a
 // descriptor, made non-blocking -- as a Handle of its own kind, owned by the
@@ -210,6 +225,9 @@
 //   pipe takes, Done(len); the answer comes when the last is taken.
 // A pipe operation can be cancelled, can have a deadline and belongs to a
 // cancel group like any other; a cancelled read has taken nothing.
+// PIPES ON THE WORKER PORT: 'callerAdoptPipe(sh, port, raw)' does the same adopt from any thread through the shared
+// table, with the worker port on: the end is worker-side (kind hPipe), joined to the port, and its PipeRead and
+// PipeWrite are issued, listed and answered there as a stream's are, never on the Loop (shared.cone's header).
 //
 // DATAGRAMS. 'lp.bindUdp(addr)' is a UDP socket bound to addr (port 0 has the
 // OS choose one; 'localAddr' tells it), a Handle of its own kind: the stream
@@ -351,7 +369,11 @@
 // cancelled answers Cancelled, decided there and then (so a second cancel
 // of it says false). Closing a handle cancels everything in flight
 // on it; 'lp.cancelHandle(h, write)' asks every operation in flight on h in
-// one direction to end, the old API's and an asker's records alike: its reads
+// one direction to end, the old API's and an asker's records alike (on a worker-side handle the cancel is
+// counted when it is asked, 'sh.askCancelEpoch', and handled by 'lp.cancelHandleUpTo': it reaches only the
+// operations that started before it was asked ('sh.noteStart'); on Windows, where the kernel aborts every
+// receive pending on a socket when one is cancelled, the I/O thread starts again each aborted operation no
+// cancel asked for): its reads
 // (accept, receive, RecvFrom, ReadAt) or its writes (send, SendTo, WriteAt,
 // Linux's connect; Windows' connect has no handle until it has connected),
 // each answering as a cancel's does, and says how many it asked (one asked
@@ -442,6 +464,13 @@
 // is a '&Path' (a string literal where one is wanted is made one), as is
 // 'lp.openFile''s. The
 // lanes and their threads live as long as the process.
+//
+// A pool job need not be answered by a loop: a client with a hook of its own
+// ('setDirectHook') starts a record with 'startDirect', and the thread that ends
+// the job answers its asker itself, through the hook (pool.cone, a job answered
+// directly: an arbitration word settles who answers; a job still queued is taken
+// back by 'takeBackDirect', one running is answered early by 'answerEarlyDirect').
+// aio does so with its worker port on.
 //
 // A job is its RECORD (RECORDS), and nothing is allocated for it: the record is
 // queued on its lane, and the lane's thread is handed its address, runs the
@@ -545,7 +574,10 @@
 // 'dissolveHere' (no lock) and pushes those back under one lock with
 // 'flushHere', and 'takeHere' takes them first. A record's index and
 // generation are its OpId ('core.id()'); the generation moves on as it is
-// dissolved, and as an early answer goes. An OpPool is Sendable, on trust:
+// dissolved, and as an early answer goes. One who keeps a record's address and
+// id past its operation (aio's watch in a cancel group) asks 'holdsOp(core,
+// id)' whether it is still that operation's, never 'core.id()': the record may
+// be being filled again on another thread. An OpPool is Sendable, on trust:
 // share it through an Arc, or keep it for the life of the process. Its owner
 // keeps it while a live loop holds a record of it; a record away keeps it
 // itself (THE BLOCKING POOL), so a pool let go of with records away is freed
@@ -643,7 +675,8 @@
 // the caller, then 'sh.retire(h)' and 'sh.unlock(h)'. The index is given back
 // once nothing the kernel holds still names it, so a late completion never
 // finds a reused entry; 'sh.live()' counts those taken. Such a handle is not
-// the loop's: the loop's calls say it names nothing.
+// the loop's: the loop's calls say it names nothing. A handle the loop holds
+// is not unpublished or retired this way: both refuse it.
 //
 // UDP ON THE WORKER PORT (shared.cone), behind a switch that is off. 'lp.setWorkerPort(port)'
 // names a port that is the caller's: Linux, an epoll descriptor; Windows, a completion port.
@@ -678,14 +711,21 @@
 // ended by its deadline ends a record 'endWaiting' ends TimedOut. aio uses all of it (its package
 // header, UDP ON THE WORKER PORT).
 //
-// TCP ON THE WORKER PORT (shared.cone). A stream is worker-side too when it comes from a listener made
-// with 'lp.listen(addr, backlog, true)' (the accepted socket joins the worker port as it is adopted) or from
-// a connect asked with worker (Op.Connect's field, OpCore.setPeer's argument; the socket joins the port
-// before it connects, on Linux when the connect succeeds, and on Windows the connect's completion
-// arrives on the worker port and is posted on to the Loop's). On a worker-side stream a Recv, RecvReady
-// or Send (one buffer or a gather) is tried by 'sh.issue' and listed by 'sh.issueWaiting' exactly as a
-// datagram operation is, and the Loop answers one it is asked to start Failed, invalid handle. Accept,
-// connect, reset and close stay on the Loop. A stream's receives and its sends each keep their order.
+// TCP ON THE WORKER PORT (shared.cone). With a worker port given, 'lp.listen(addr, backlog, true)'
+// makes a worker-side listener (joined to the port as 'sh.joinPort' joins). Its accept is issued as a
+// receive is: 'sh.issue' tries it and 'sh.issueWaiting' lists it (a record of kind Accept), the port's
+// events answer it as below, and the Loop refuses one on it (Failed, invalid handle). A connect is
+// 'sh.connect(p)' (p of kind Connect, its address from 'setPeer'): issueDone, issuePending with the new
+// socket's Handle (also p's 'handle', for 'sh.endWaiting'), or issueNot (no port: the Loop's way).
+// The sockets both make are worker-side, registered and joined on the thread that made them, and named
+// in the answer's 'newHandle'. They are the table's, as is a listener or datagram socket the Loop made
+// worker-side and let go ('lp.release(h)'): whoever has one closes or resets it on its own thread
+// ('sh.closeSocket'), or calls 'sh.closeMade(out)' at a program's end for those left, and
+// 'lp.cancelHandle' and 'lp.localAddr' reach it. The Loop's own Connect and accepts make sockets the
+// Loop holds. 'sh.unpublish', 'sh.retire' and 'sh.closeSocket' refuse a handle the Loop holds. On a
+// worker-side stream a Recv, RecvReady or Send (one buffer or a gather) is tried by 'sh.issue' and
+// listed by 'sh.issueWaiting' exactly as a datagram operation is, and the Loop answers one it is asked
+// to start Failed, invalid handle. A stream's receives and its sends each keep their order.
 //
 // DIAGNOSTICS. 'lp.counters()' copies the loop's counts out, a
 // diag.Counters; submitted = delivered + in flight at every moment. With
@@ -811,6 +851,9 @@ fn @initpure init() {
   poolsLive = Atomic[u32].of(0u32);
   sharedLive = Atomic[u32].of(0u32);
   stripeNext = Atomic[u32].of(0u32);
+  takeDownHoldMs = Atomic[u32].of(0u32);
+  takeDownsHeld = Atomic[u32].of(0u32);
+  dropWake = Atomic[u32].of(0u32);
   // Winsock started, and the blocking pool's default lanes made, before any
   // thread of the program can reach them
   let ws = startWinsock();
@@ -820,6 +863,7 @@ fn @initpure init() {
   laneLock = Mutex.make();
   laneTable = Atomic[*usize].of(libc.calloc(usize.from(maxLanes), 8usize) as *usize);
   laneCount = Atomic[u32].of(0u32);
+  directHookAt = Atomic[usize].of(0usize);
   makeDefaultLanes();
 }
 
@@ -1217,10 +1261,7 @@ fn keepSeconds(d: Duration) i32 {
 // A job for the kernel (see the package's header, OPERATIONS). Every variant
 // that carries bytes takes an owner of them, never a borrow (I2, I3)
 pub enum Op {
-  // onWorkers true: the worker threads handle this socket's reads and writes
-  // directly; false: the shared I/O thread does and hands them across.
-  // Temporary: removed once every socket is on the worker port (row 582)
-  pub struct Connect {pub addr: SocketAddr; pub onWorkers: bool = false;}
+  pub struct Connect {pub addr: SocketAddr;}
   pub struct Accept {pub listener: Handle;}
   pub struct Recv {pub sock: Handle; pub buf: IoBuf;}
   pub struct RecvReady {pub sock: Handle;}
@@ -1349,6 +1390,12 @@ pub struct Completion {
 // it, so a waker never posts to a closed handle's number. It declares
 // Sendable, a promise taken on trust: the port's handle is safe to use from
 // any thread, which is what a port is for
+let dropWake: Atomic[u32];
+// DEBUG HOOK (row 1190, for aio's lostwake test): the next wake post that would reach the system is counted but not
+// made, as row 1190's dump shows a lost one (the word raised, the post counted, nothing in the port). The loop's
+// next wakes are then swallowed by the raised word until Loop.healWake lowers it
+pub fn dbgDropNextWake() {dropWake.store(1u32);}
+
 struct Port is Sendable {
   handle: usize;           // Windows: the completion port. Linux: the eventfd that wakes the loop
   closed: Atomic[bool];    // its loop has gone: nobody will take what is posted
@@ -1442,6 +1489,13 @@ struct Port is Sendable {
     }
   }
 
+  // Lower the wake words, so that the next wake posts afresh: for a loop that has found a wake did not reach it
+  // (row 1190). A packet that was in fact on its way only makes one spurious wake
+  fn heal(self: &) {
+    wakes.store(0u32);
+    pending.store(0u32);
+  }
+
   fn sendPacket(self: &, key: usize, ov: *u8) bool {
     #if #os == .windows {
       if key == keyWake {
@@ -1456,6 +1510,7 @@ struct Port is Sendable {
         // happens when the port cannot take a packet at all
         if wakes.swap(1u32) != 0u32 {return true;}
         posts.addOrdered(1u64, MemOrder.Relaxed);
+        if dropWake.swap(0u32) != 0u32 {return true;}      // the debug hook: the post is not made
         if PostQueuedCompletionStatus(handle, 0u32, key, ov) != 0i32 {return true;}
         wakes.store(0u32);
         return false;
@@ -1469,6 +1524,7 @@ struct Port is Sendable {
         wakes.store(1u32);
         if pending.swap(1u32) == 0u32 {
           posts.addOrdered(1u64, MemOrder.Relaxed);
+          if dropWake.swap(0u32) != 0u32 {return true;}    // the debug hook: the write is not made
           var one = 1u64;
           sysWrite(fdOf(handle), &mut one as *u8, 8usize);
         }

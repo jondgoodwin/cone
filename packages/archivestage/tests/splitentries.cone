@@ -1,0 +1,520 @@
+// The split's bound, seen through zipEntries: what a walker is given when it reads its entries in the order they
+// come, in another order, in another actor, or not at all, and when the archive is corrupt.
+//
+//   in order     each body is read while it is the latest entry: every entry whole, and the pool lent nothing;
+//   reverse      every head is taken first and the bodies are read last to first: what the split read past is
+//                buffered (small entries, within the caps), every entry whole, and the pool lent it back;
+//   another actor  each entry (the Substream, body with it) goes by move to an actor of its own that reads it while
+//                the walker asks for the next: every entry whole, whatever the interleaving;
+//   over the cap an entry past the cap that is left unread while a later one is read is discarded: its walker is
+//                given an Err holding a SubstreamSkipped, once, then the end; the others are whole; nothing
+//                deadlocks (a deadline), and the pool is lent back to 0; the same where the pool, not the cap,
+//                is what is full;
+//   dropped body an entry whose body is dropped unread is discarded at once; the others are whole;
+//   corrupt      the failure is an Err in the generator of entries, an Err to the body of the entry that was open
+//                (after what was read of it), the Future's Err typed (a ZipError); the entries before it, unread
+//                until then, are whole; every buffer comes home.
+
+mod splitentries;
+
+import testing use *;
+import collections use *;
+import iobuf use IoBuf;
+import sync use Oneshot, OneshotSender, OneshotReceiver;
+import time use Instant, Duration;
+import thread;
+import actors;
+import cancelgroups use *;
+import stages use *;
+import archivestage use *;
+import zipfile;
+
+struct Seen {
+  pub begins: Atomic[u64];       // entries given out
+  pub ends: Atomic[u64];         // bodies that ended (None) without an Err
+  pub failedEnds: Atomic[u64];   // bodies that ended with an Err (not a SubstreamSkipped)
+  pub skipped: Atomic[u64];      // bodies that ended with an Err holding a SubstreamSkipped
+  pub endAfterErr: Atomic[u64];  // ...of the Errs, those that were followed by the end
+  pub dropped: Atomic[u64];      // bodies the walker dropped unread
+  pub partErrs: Atomic[u64];     // Errs from the generator of entries
+  pub good: Atomic[u64];         // entries whose bytes and length were the archive's
+  pub bad: Atomic[u64];          // entries that ended with other bytes
+  pub closed: Atomic[u64];       // times the source's frame was finalized
+}
+
+fn newSeen() Seen {
+  Seen(Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64),
+    Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64))
+}
+
+let seen: Seen;
+let hung: Atomic[u64];
+
+fn @initpure init() {
+  seen = newSeen();
+  hung = Atomic[u64].of(0u64);
+}
+
+fn resetSeen() {
+  seen.begins.store(0u64);
+  seen.ends.store(0u64);
+  seen.failedEnds.store(0u64);
+  seen.skipped.store(0u64);
+  seen.endAfterErr.store(0u64);
+  seen.dropped.store(0u64);
+  seen.partErrs.store(0u64);
+  seen.good.store(0u64);
+  seen.bad.store(0u64);
+  seen.closed.store(0u64);
+}
+
+fn mix(h: u64, b: u8) u64 { (h ^ u64.from(b)) * 1099511628211u64 }
+
+// ---------------------------------------------------------------------------
+// The archive: stored entries 'dir/file0', 'dir/file1'..., entry k of sizes[k] bytes, byte j being (7 j + 13 k + 3) mod 251
+// ---------------------------------------------------------------------------
+
+fn fill(k: usize, n: usize) List[u8] {
+  var out = List[u8].withCapacity(n);
+  var j = 0usize;
+  while j < n { out.push(u8.from((j * 7usize + k * 13usize + 3usize) % 251usize)); j += 1usize; }
+  out
+}
+
+// The first 'n' of 'a', as a list of entry sizes
+fn listOf(a: &Array[usize, 8], n: usize) List[usize] {
+  var out = List[usize]();
+  var i = 0usize;
+  while i < n { out.push(a[i]); i += 1usize; }
+  out
+}
+
+fn nameOf(i: usize) String {
+  var s = String.from("dir/file");
+  s.appendUInt(u64.from(i));
+  s
+}
+
+fn build(sizes: &List[usize]) List[u8] {
+  var w = zipfile.ZipWriter.make();
+  var k = 0usize;
+  while k < sizes.len() {
+    let d = fill(k, *sizes[k]);
+    _ = w.add(nameOf(k).view(), d.view(), &zipfile.EntryOptions.stored());
+    k += 1usize;
+  }
+  match w.bytes() {
+    case let Ok(b) { b }
+    case let Err(e) { expect(false, "the archive is made"); List[u8]() }
+  }
+}
+
+struct Plan is Move, Sendable {
+  hashes: List[u64];
+  lens: List[u64];
+}
+
+fn planOf(sizes: &List[usize]) Plan {
+  var p = Plan(List[u64](), List[u64]());
+  var k = 0usize;
+  while k < sizes.len() {
+    let d = fill(k, *sizes[k]);
+    var h = 14695981039346656037u64;
+    var j = 0usize;
+    while j < d.len() { h = mix(h, d[j]); j += 1usize; }
+    p.hashes.push(h);
+    p.lens.push(u64.from(d.len()));
+    k += 1usize;
+  }
+  p
+}
+
+fn copyPlan(p: &Plan) Plan { Plan(p.hashes.clone(), p.lens.clone()) }
+
+// The place of the n-th local header (signature PK 3 4), found from the front
+fn localAt(data: &Array[u8], n: usize) usize {
+  var i = 0usize;
+  var seenN = 0usize;
+  while i + 4usize <= data.len {
+    if data[i] == 0x50u8 && data[i + 1usize] == 0x4Bu8 && data[i + 2usize] == 0x03u8 && data[i + 3usize] == 0x04u8 {
+      if seenN == n { return i; }
+      seenN += 1usize;
+    }
+    i += 1usize;
+  }
+  data.len
+}
+
+// ---------------------------------------------------------------------------
+// The source: the archive in pieces of 16 KiB, made as they are asked for
+// ---------------------------------------------------------------------------
+
+struct Closer is Move {
+  fn final(self: &uni) { seen.closed.add(1u64); }
+}
+
+async fn chunks(data: List[u8], closer: Closer) yields fn(back: Option[IoBuf]) PieceItem {
+  var at = 0usize;
+  while at < data.len() {
+    var n = data.len() - at;
+    if n > 16384usize { n = 16384usize; }
+    var b = IoBuf();
+    var given = None[IoBuf];
+    given <-> back;
+    match given {
+      case var Some(x) { x.clear(); b = x; }
+      case is None {}
+    }
+    if b.capacity() < n { b = IoBuf(n); }
+    let all = data.view();
+    _ = b.append(&all[at ..< at + n]);
+    at = at + n;
+    yield Ok[IoBuf, AnyError](b);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The reader of one entry, an actor of its own: the Substream comes to it by move
+// ---------------------------------------------------------------------------
+
+actor Other {
+  plan: Plan;
+
+  pub fn init(self: &new, plan: Plan) { *self = Self(plan: plan); }
+
+  pub async fn read(self, entry: Substream[zipfile.Local]) bool {
+    var en = entry;
+    let idx = en.index;
+    var h = 14695981039346656037u64;
+    var n = 0u64;
+    var back = None[IoBuf];
+    var fin = false;
+    var errored = false;
+    while !fin {
+      var give = None[IoBuf];
+      give <-> back;
+      let st = await en.body.next(give);
+      match st {
+        case var Some(it) {
+          match it {
+            case var Ok(piece) {
+              let v = piece.view();
+              var k = 0usize;
+              while k < v.len { h = mix(h, v[k]); k += 1usize; }
+              n += u64.from(v.len);
+              piece.clear();
+              back = Some[IoBuf](piece);
+            }
+            case let Err(x) {
+              errored = true;
+              if x.holds[SubstreamSkipped]() { seen.skipped.add(1u64); } else { seen.failedEnds.add(1u64); }
+              let after = await en.body.next(None[IoBuf]);
+              match after {
+                case is None { seen.endAfterErr.add(1u64); }
+                case is Some {}
+              }
+              fin = true;
+            }
+          }
+        }
+        case is None { fin = true; }
+      }
+    }
+    if !errored {
+      seen.ends.add(1u64);
+      var wh = 0u64;
+      var wl = 0u64;
+      if idx < plan.hashes.len() { wh = *plan.hashes[idx]; wl = *plan.lens[idx]; }
+      if h == wh && n == wl { seen.good.add(1u64); } else { seen.bad.add(1u64); }
+    }
+    true
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The walker. 'mode': 0 each entry read as it comes, 1 every head taken first and the bodies read last to first,
+// 2 each entry sent to an actor of its own, 3 entry 0 left unread until the end, 4 entry 2 dropped unread,
+// 5 as 1 (the archive is corrupt)
+// ---------------------------------------------------------------------------
+
+alias Entries = Uni[actors.AsyncIterator[Result[Substream[zipfile.Local], AnyError]] + Sendable];
+
+actor Scn {
+  data: List[u8];
+  plan: Plan;
+  mode: u32;
+  cap: usize;
+  pool: ChunkPool;
+  done: Option[OneshotSender[Result[u64, AnyError]]];
+
+  pub fn init(self: &new, data: List[u8], plan: Plan, mode: u32, cap: usize, pool: ChunkPool,
+      done: OneshotSender[Result[u64, AnyError]]) {
+    *self = Self(data: data, plan: plan, mode: mode, cap: cap, pool: pool,
+      done: Some[OneshotSender[Result[u64, AnyError]]](done));
+  }
+
+  pub async fn run(self) {
+    var d = None[OneshotSender[Result[u64, AnyError]]];
+    d <-> done;
+    var mine = List[u8]();
+    mine <-> data;
+    let input: PieceGen = Uni(chunks(mine, Closer()));
+    var entries, answer = zipEntries(input, 1073741824u64, 16777216usize, cap, Some[ChunkPool](pool.clone()));
+    let me = selfactor;
+    _ = await me.walk(entries);
+    let got = await answer;
+    match d {
+      case var Some(tx) { tx.send(got); }
+      case is None {}
+    }
+  }
+
+  pub async fn walk(self, entries: Entries) bool {
+    var ents = entries;
+    var held = List[Substream[zipfile.Local]]();
+    var i = 0usize;
+    var more = true;
+    while more {
+      let step = await ents.next();
+      match step {
+        case var Some(item) {
+          match item {
+            case var Ok(entry) {
+              seen.begins.add(1u64);
+              if mode == 1u32 || mode == 5u32 || (mode == 3u32 && i == 0usize) {
+                held.push(entry);
+              } else if mode == 4u32 && i == 2usize {
+                seen.dropped.add(1u64);
+              } else if mode == 2u32 {
+                let o = Other(copyPlan(&plan));
+                o.read(entry);
+              } else {
+                let o = Other(copyPlan(&plan));
+                _ = await o.read(entry);
+              }
+              i += 1usize;
+            }
+            case is Err { seen.partErrs.add(1u64); more = false; }
+          }
+        }
+        case is None { more = false; }
+      }
+    }
+    // the entries held, the last first
+    var again = true;
+    while again {
+      match held.pop() {
+        case var Some(e) {
+          let o = Other(copyPlan(&plan));
+          _ = await o.read(e);
+        }
+        case is None { again = false; }
+      }
+    }
+    true
+  }
+}
+
+// ---------------------------------------------------------------------------
+// One run
+// ---------------------------------------------------------------------------
+
+struct Outcome {
+  answer: Option[Result[u64, AnyError]];
+  pool: ChunkPool;
+  settled: bool;                // everything came home within the deadline
+}
+
+fn lentNow() u64 { iobuf.stats().lent }
+
+// Waits, within a deadline, for every body to be accounted for, the pool and every buffer to be home and the
+// source's frame to be finalized
+fn settle(pool: &ChunkPool, base: u64) bool {
+  let limit = Instant.now() + Duration.fromMillis(if hung.load() != 0u64 { 1000i64 } else { 15000i64 });
+  while Instant.now() < limit {
+    if seen.ends.load() + seen.failedEnds.load() + seen.skipped.load() + seen.dropped.load() == seen.begins.load()
+        && seen.closed.load() == 1u64 && pool.lent() == 0usize && lentNow() == base { return true; }
+    thread.yieldNow();
+  }
+  false
+}
+
+fn runMode(mode: u32, data: &List[u8], p: &Plan, cap: usize, poolBytes: usize) Outcome {
+  resetSeen();
+  let base = lentNow();
+  var tx: OneshotSender[Result[u64, AnyError]];
+  var rx: OneshotReceiver[Result[u64, AnyError]];
+  tx, rx = Oneshot[Result[u64, AnyError]].make();
+  let pool = ChunkPool.make(poolBytes);
+  let gs = CancelGroup.make();
+  {
+    let r = Scn(data.clone(), copyPlan(p), mode, cap, pool.clone(), tx);
+    actors.withGroup(&gs, fn() [r] { r.run(); });
+  }
+  let ms = if hung.load() != 0u64 { 2000i64 } else { 30000i64 };
+  let answer = rx.recvTimeout(Duration.fromMillis(ms));
+  if answer is None { hung.add(1u64); }
+  let ok = settle(&pool, base);
+  if !ok { hung.add(1u64); }
+  Outcome(answer, pool, ok)
+}
+
+fn okCount(o: &Outcome) Option[u64] {
+  match &o.answer {
+    case let &Some(r) {
+      match r {
+        case let &Ok(n) { Some[u64](*n) }
+        case is Err { None[u64] }
+      }
+    }
+    case is None { None[u64] }
+  }
+}
+
+fn isErr(o: &Outcome) bool {
+  match &o.answer {
+    case let &Some(r) {
+      match r {
+        case is Ok { false }
+        case is Err { true }
+      }
+    }
+    case is None { false }
+  }
+}
+
+fn hasKind(o: &Outcome, k: zipfile.ErrorKind) bool {
+  match &o.answer {
+    case let &Some(r) {
+      match r {
+        case let &Err(e) {
+          match e.downcastRef[zipfile.ZipError]() {
+            case let Some(z) { z.kind == k }
+            case is None { false }
+          }
+        }
+        case is Ok { false }
+      }
+    }
+    case is None { false }
+  }
+}
+
+// All 'n' entries whole, none failed, skipped, dropped or wrong, the answer Ok(n), everything home
+fn allWhole(o: &Outcome, n: u64) bool {
+  (okCount(o) || 0u64) == n && isOk(o) && seen.begins.load() == n && seen.ends.load() == n && seen.good.load() == n
+    && seen.bad.load() + seen.failedEnds.load() + seen.skipped.load() + seen.dropped.load() + seen.partErrs.load() == 0u64
+    && o.settled
+}
+
+fn isOk(o: &Outcome) bool { okCount(o) is Some }
+
+fn main() i32 {
+  initAll();
+  actors.configure(actors.Options(workers: 4u32));
+
+  let s8: Array[usize, 8] = [0usize, 1usize, 300usize, 5000usize, 30000usize, 65536usize, 150000usize, 12usize];
+  let sizes8 = listOf(&s8, 8usize);
+  let data8 = build(&sizes8);
+  let plan8 = planOf(&sizes8);
+  let big = 8388608usize;
+
+  // ---- in order ----
+  {
+    let o = runMode(0u32, &data8, &plan8, substreamCap, big);
+    expect(allWhole(&o, 8u64), "in order: eight entries, each whole, the answer Ok(8), every buffer home");
+    expectUInt(u64.from(o.pool.peak()), 0u64, "in order: the split kept nothing, the pool lent nothing");
+  }
+
+  // ---- reverse: every head first, the bodies last to first ----
+  {
+    var wrong = 0u64;
+    var peakSeen = true;
+    var round = 0usize;
+    while round < 20usize && hung.load() == 0u64 {
+      let o = runMode(1u32, &data8, &plan8, substreamCap, big);
+      if !allWhole(&o, 8u64) { wrong += 1u64; }
+      if o.pool.peak() == 0usize { peakSeen = false; }
+      round += 1usize;
+    }
+    expectUInt(wrong, 0u64, "reverse: in 20 runs, eight entries whole, read last to first, the answer Ok(8), every buffer home");
+    expect(peakSeen, "reverse: what the split read past was buffered (the pool lent something)");
+  }
+
+  // ---- one body read in another actor, while the walker asks for the next ----
+  {
+    var wrong = 0u64;
+    var round = 0usize;
+    while round < 30usize && hung.load() == 0u64 {
+      let o = runMode(2u32, &data8, &plan8, substreamCap, big);
+      if !allWhole(&o, 8u64) { wrong += 1u64; }
+      round += 1usize;
+    }
+    expectUInt(wrong, 0u64, "another actor: in 30 runs, each entry read by an actor of its own while the walker went on: whole");
+  }
+
+  // ---- over the cap: entry 0 (100,000 bytes, a cap of 64 KiB) left unread while the others are read ----
+  {
+    let sa: Array[usize, 8] = [100000usize, 1000usize, 1000usize, 0usize, 0usize, 0usize, 0usize, 0usize];
+    let sizes = listOf(&sa, 3usize);
+    let data = build(&sizes);
+    let p = planOf(&sizes);
+    let o = runMode(3u32, &data, &p, 65536usize, big);
+    expect(o.answer is Some, "over the cap: the answer came within the deadline (a wait would hang)");
+    expectUInt(okCount(&o) || 0u64, 3u64, "over the cap: the answer is Ok(3)");
+    expectUInt(seen.begins.load(), 3u64, "over the cap: three entries began");
+    expectUInt(seen.good.load(), 2u64, "over the cap: the two small ones are whole");
+    expectUInt(seen.skipped.load(), 1u64, "over the cap: the walker of the big one was given a SubstreamSkipped");
+    expectUInt(seen.endAfterErr.load(), 1u64, "over the cap: ...once, and then the end");
+    expectUInt(seen.failedEnds.load() + seen.bad.load() + seen.partErrs.load(), 0u64, "over the cap: nothing else failed");
+    expect(o.pool.peak() > 0usize && o.pool.peak() < 100000usize, "over the cap: what it held before it was discarded was bounded");
+    expect(o.settled, "over the cap: the pool lent back to 0 and every buffer home");
+    // the same where the pool, not the cap, is what is full: 32 KiB of pool, a cap of 1 MiB
+    let o2 = runMode(3u32, &data, &p, substreamCap, 32768usize);
+    expect(o2.answer is Some, "pool full: the answer came within the deadline (a full pool never makes the split wait)");
+    expectUInt(okCount(&o2) || 0u64, 3u64, "pool full: the answer is Ok(3)");
+    expectUInt(seen.good.load(), 2u64, "pool full: the two small ones are whole");
+    expectUInt(seen.skipped.load(), 1u64, "pool full: the big one was discarded");
+    expect(o2.pool.peak() <= 32768usize, "pool full: the pool never lent past its size");
+    expect(o2.settled, "pool full: the pool lent back to 0 and every buffer home");
+  }
+
+  // ---- a body dropped unread ----
+  {
+    let sa: Array[usize, 8] = [1000usize, 20000usize, 20000usize, 1000usize, 1000usize, 0usize, 0usize, 0usize];
+    let sizes = listOf(&sa, 5usize);
+    let data = build(&sizes);
+    let p = planOf(&sizes);
+    let o = runMode(4u32, &data, &p, substreamCap, big);
+    expectUInt(okCount(&o) || 0u64, 5u64, "dropped body: the answer is Ok(5)");
+    expectUInt(seen.dropped.load(), 1u64, "dropped body: one body was dropped");
+    expectUInt(seen.good.load(), 4u64, "dropped body: the other four are whole");
+    expectUInt(seen.bad.load() + seen.failedEnds.load() + seen.skipped.load(), 0u64, "dropped body: none of them failed");
+    expect(o.settled, "dropped body: the pool lent back to 0 and every buffer home");
+  }
+
+  // ---- a corrupt archive: a byte in the data of entry 3 ----
+  {
+    let sa: Array[usize, 8] = [20000usize, 20000usize, 20000usize, 20000usize, 20000usize, 20000usize, 0usize, 0usize];
+    let sizes = listOf(&sa, 6usize);
+    var data = build(&sizes);
+    let p = planOf(&sizes);
+    let at = localAt(data.view(), 3usize) + 30usize + 9usize + 10000usize;
+    data[at] = data[at] ^ 255u8;
+    let o = runMode(5u32, &data, &p, substreamCap, big);
+    expect(isErr(&o), "corrupt: the Future's answer is an Err");
+    expect(hasKind(&o, zipfile.ErrorKind.BadChecksum), "corrupt: ...typed: a ZipError, BadChecksum");
+    expectUInt(seen.begins.load(), 4u64, "corrupt: four entries began, none after the corrupt one");
+    expectUInt(seen.partErrs.load(), 1u64, "corrupt: the generator of entries gave the Err once");
+    expectUInt(seen.failedEnds.load(), 1u64, "corrupt: the body of the entry that was open was given an Err, once");
+    expectUInt(seen.endAfterErr.load(), 1u64, "corrupt: ...and then the end");
+    expectUInt(seen.good.load(), 3u64, "corrupt: the three entries before it, unread until then, are whole");
+    expectUInt(seen.skipped.load() + seen.bad.load(), 0u64, "corrupt: and none was discarded or wrong");
+    expect(o.settled, "corrupt: the pool lent back to 0 and every buffer home");
+  }
+
+  expectUInt(hung.load(), 0u64, "no run in the file hung or left a buffer out");
+
+  finalAll();
+  done()
+}

@@ -14,15 +14,17 @@ import thread;
 import fs;
 import path use Path;
 import sync use Channel, Sender, Receiver, Oneshot, OneshotSender, OneshotReceiver;
-import collections use List, String;
+import collections use List, String, AnyError;
 import time use Instant, Duration;
 import iocore use SocketAddr;
 import http use *;
 import httpclient use Response, Request;
 import tls;
 import actors;
+import iobuf use IoBuf;
+import stages use PieceItem;
 import aio;
-import actorhttp use HttpClient, Server, ServerConfig, Exchange, FetchError, HttpRoutes, HttpHandler;
+import actorhttp use HttpClient, Server, ServerConfig, FetchError, HttpRoutes, HttpHandler, HttpRequest, HttpResponse;
 
 fn yes(b: bool) &str {if b {"yes"} else {"NO"}}
 
@@ -61,8 +63,8 @@ actor Hello is HttpHandler {
 
   fn init(self: &new) {*self = Self(n: 0u64);}
 
-  pub async fn handle(self, var ex: Exchange) {
-    ex.text(200u16, "hello over a stream actor");
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    HttpResponse.bytes(200u16, String.from("hello over a stream actor"))
   }
 }
 
@@ -77,9 +79,9 @@ actor Nap is HttpHandler {
 
   fn init(self: &new) {*self = Self(n: 0u64);}
 
-  pub async fn handle(self, var ex: Exchange) {
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
     await aio.sleep(Duration.fromMillis(200i64));
-    ex.text(200u16, "rested");
+    HttpResponse.bytes(200u16, String.from("rested"))
   }
 }
 
@@ -94,11 +96,14 @@ actor Echo is HttpHandler {
 
   fn init(self: &new) {*self = Self(n: 0u64);}
 
-  pub async fn handle(self, var ex: Exchange) {
-    var t = String.from(ex.request.methodName());
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    var t = String.from(req.methodName());
     t.append("|");
-    t.append(ex.request.body.view());
-    ex.text(200u16, t.view());
+    match await req.body.all(actorhttp.defaultMaxBody) {
+      case let Ok(b) {t.append(b.view());}
+      case let Err(e) {}
+    }
+    HttpResponse.bytes(200u16, t)
   }
 }
 
@@ -108,17 +113,28 @@ fn makeEcho() HttpHandler {
   r
 }
 
+fn piece(s: &str) IoBuf {
+  var b = IoBuf(s.len() + 1usize);
+  _ = b.append(s);
+  b
+}
+
+// Three pieces, a turn of the connection between them
+async fn threePieces() yields fn(back: Option[IoBuf]) PieceItem {
+  yield Ok[IoBuf, AnyError](piece("one "));
+  let a = await aio.sleep(Duration.fromMillis(1i64));
+  yield Ok[IoBuf, AnyError](piece("two "));
+  let b = await aio.sleep(Duration.fromMillis(1i64));
+  yield Ok[IoBuf, AnyError](piece("three"));
+}
+
 actor Streamer is HttpHandler {
   n: u64;
 
   fn init(self: &new) {*self = Self(n: 0u64);}
 
-  pub async fn handle(self, var ex: Exchange) {
-    ex.start(ResponseHead.make(200u16), BodyLength.unsized());
-    let a = await ex.write(String.from("one "));
-    let b = await ex.write(String.from("two "));
-    let c = await ex.write(String.from("three"));
-    let f = await ex.finish();
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    HttpResponse.stream(ResponseHead.make(200u16), Uni(threePieces()))
   }
 }
 
@@ -200,8 +216,8 @@ fn main() i32 {
   ptx, prx = Channel[u16].make();
   let certFile = certs("server.pem");
   let keyFile = certs("server.key");
-  let router = HttpRoutes.make().handle("", "/hello", &makeHello).handle("", "/nap", &makeNap)
-    .handle("", "/echo", &makeEcho).handle("", "/stream", &makeStreamer);
+  let router = HttpRoutes.make().respond("", "/hello", &makeHello).respond("", "/nap", &makeNap)
+    .respond("", "/echo", &makeEcho).respond("", "/stream", &makeStreamer);
   let acceptor = Acceptor(Server.none());
   acceptor.open(ServerConfig.make().secure(tls.ServerConfig.make(&certFile, &keyFile)).offerHttp2().routes(router), ptx.clone());
   let port = prx.recv() || 0u16;

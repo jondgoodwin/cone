@@ -68,13 +68,21 @@ fn sendAway(p: *OpCore, w: Waker, state: u32) {
 // is closed, and its hold on its pool goes. On the loop's thread
 fn bringHome(p: *OpCore) {
   let r = p as &mut OpCore;
+  homeState(p);
+  releasePool(r.home);
+}
+
+// Record p's job is home in its state, its hold on its pool still held: what
+// bringHome does but for the release (a job answered directly lets go of the
+// hold after its answer is made, so the pool lives until then)
+fn homeState(p: *OpCore) {
+  let r = p as &mut OpCore;
   r.jstate.store(jobHome);
   r.waker = None;
   if (#if #os != .windows {r.jfd >= 0i32} #else {false}) {
     sysClose(r.jfd);
     r.jfd = 0i32 - 1i32;
   }
-  releasePool(r.home);
 }
 
 // ---------------------------------------------------------------------------
@@ -274,10 +282,19 @@ fn worker(a: WorkerArg) {
       let signalled = s.ready.condWaitTimeout(&s.lock, s.idleFor);
       s.idle = s.idle - 1u32;
       if s.head as usize == 0usize && !signalled && s.threads > s.minThreads {
-        s.threads = s.threads - 1u32;
+        // Its buffer cache goes back to the stock now (the thread's end would too), and
+        // BEFORE the thread is counted gone: whoever sees 'threads' drop (a test's leak
+        // check, a program trimming the pool) may then rely on the cache being home. The
+        // lock is let go for the flush; if a job came meanwhile, or another thread left
+        // and took this one's place as the lane's least, the thread stays.
         s.lock.unlock();
-        iobuf.flushThread();     // its buffer cache goes back to the stock now (the thread's end would too)
-        return;
+        iobuf.flushThread();
+        s.lock.lock();
+        if s.head as usize == 0usize && s.threads > s.minThreads {
+          s.threads = s.threads - 1u32;
+          s.lock.unlock();
+          return;
+        }
       }
       continue;
     }
@@ -329,6 +346,10 @@ fn settleJob(p: *OpCore, o: Outcome) {
     case let Failed(f) {r.jstatus = diag.outcomeFailed; r.jcode = f.code;}
     case is Outcome.Cancelled {r.jstatus = diag.outcomeCancelled;}
     case is Outcome.TimedOut {r.jstatus = diag.outcomeTimedOut;}
+  }
+  if r.jdirect {
+    settleDirect(p);
+    return;
   }
   let w = r.waker;
   r.waker = None;
@@ -455,6 +476,195 @@ fn removeJob(p: *OpCore) bool {
   }
   s.lock.unlock();
   taken
+}
+
+// ---------------------------------------------------------------------------
+// A job answered directly: by its pool thread, not the Loop's
+// ---------------------------------------------------------------------------
+//
+// A job started with 'startDirect' is not given to a Loop: the thread that
+// ends it (or the one that takes it back out of the queue, or answers it early)
+// makes its answer itself, through one hook (setDirectHook) that its owner, aio,
+// sets once. Who answers is decided by the record's word 'jfin',
+// (generation << 3) | a state, changed only by compare-and-swap:
+//   open     nobody has answered
+//   settled  the pool thread ended it first and answers it (hook: done)
+//   early    a timer thread is answering TimedOut now (hook: early), the job
+//            still running or queued
+//   back     a timer or cancel thread took the job out of its queue (under the
+//            lane's lock) and answers it (hook: back)
+//   earlyDone the early answer is made, the record left for the pool thread to
+//            dissolve (hook: late)
+//   poolDone the pool thread ended while the early answer was being made: the
+//            early thread dissolves the record (hook: late)
+// The record's hold on its pool is let go last, after the hook, whichever
+// thread answers; 'h' is read before the hook, since the asker's take may
+// dissolve the record at once. While 'early' the record stays away (its job
+// state running or queued): it is the pool thread's until it settles.
+
+// What the hook is told: how the record's answer is to be made
+pub const directDone = 0u32;     // the job ended: answer from jstatus, jn, jcode
+pub const directBack = 1u32;     // the job was taken out of its queue: answer from jstatus (why)
+pub const directEarly = 2u32;    // answer TimedOut now; the record is left
+pub const directLate = 3u32;     // the early answer was made: dissolve the record
+
+const finOpen = 0u64;
+const finSettled = 1u64;
+const finEarly = 2u64;
+const finBack = 3u64;
+const finEarlyDone = 4u64;
+const finPoolDone = 5u64;
+const finMask = 7u64;
+
+struct DirectHook {
+  answer: &fn(p: *OpCore, how: u32);
+}
+let directHookAt: Atomic[usize];
+
+// The hook every direct answer goes to, set once (by aio); a later call
+// changes nothing
+pub fn setDirectHook(f: &fn(p: *OpCore, how: u32)) {
+  if directHookAt.load() != 0usize {return;}
+  let h = libc.malloc(mem.sizeof[DirectHook]()) as *DirectHook;
+  if h as usize == 0usize {panic("iocore: out of memory for the direct hook");}
+  mem.writeRaw[DirectHook](h, DirectHook(f));
+  directHookAt.store(h as usize);
+}
+
+fn callDirectHook(p: *OpCore, how: u32) {
+  let r = p as &mut OpCore;
+  if how == directDone || how == directBack {
+    // How the job went, as the record's answer: a count only for Done, a code only for Failed
+    r.status = r.jstatus;
+    r.n = if how == directDone && r.jstatus == diag.outcomeDone {r.jn} else {0usize};
+    r.code = if r.jstatus == diag.outcomeFailed {r.jcode} else {0u32};
+  }
+  let at = directHookAt.load();
+  let f = (*(at as *DirectHook)).answer;
+  f(p, how);
+}
+
+// Record p's job queued on its lane, to be answered by whoever ends it (no
+// Loop is given it): 0, or an error number when the lane is not there or its
+// queue is full (the record is then as it was, and the caller answers). The
+// record holds its pool until it is answered. After a 0 the record is the
+// pool's: the caller touches it by its id only
+pub fn startDirect(p: *OpCore) u32 {
+  if directHookAt.load() == 0usize {return badParameter();}
+  let r = p as &mut OpCore;
+  let l = laneAt(r.lane.id);
+  if l as usize == 0usize {return badParameter();}
+  r.jdirect = true;
+  r.jfin.store(u64.from(r.gen) << 3u64);
+  r.waker = None;
+  r.jstatus = 0u32;
+  r.jn = 0usize;
+  r.jcode = 0u32;
+  r.jasked.store(0u32);
+  r.submitted = Instant.now();
+  holdPool(r.home);
+  r.jstate.store(jobQueued);
+  if !enqueueJob(p, l) {
+    r.jstate.store(jobHome);
+    r.jdirect = false;
+    releasePool(r.home);
+    return queueFull();
+  }
+  0u32
+}
+
+// Take the direct job of record p, named by id, out of its lane's queue (or
+// waiting list) if no thread has taken it, and answer it through the hook
+// (directBack) with outcome 'why' (diag.outcomeCancelled or outcomeTimedOut):
+// true when it was taken back and answered. False when the id is stale, the job
+// runs or ended, or someone else answers it. Safe from any thread
+pub fn takeBackDirect(p: *OpCore, id: OpId, why: u32) bool {
+  if !holdsOp(p, id) {return false;}
+  let lid = (*p).lane.id;
+  let l = laneAt(lid);
+  if l as usize == 0usize {return false;}
+  let s = l as &mut LaneState;
+  s.lock.lock();
+  // Under the lane's lock: the record is still the same job (a stale id's record may have been refilled)
+  let st = (*p).jstate.load();
+  if !holdsOp(p, id) || (*p).lane.id != lid || !(st == jobQueued || st == jobWaiting) {
+    s.lock.unlock();
+    return false;
+  }
+  let open = (u64.from(id.gen) << 3u64) | finOpen;
+  let seen, ok = (*p).jfin.compareSwap(open, (u64.from(id.gen) << 3u64) | finBack);
+  if !ok {
+    s.lock.unlock();
+    return false;
+  }
+  if st == jobQueued {
+    unlinkJob(s, p);
+    promoteWaiting(s);
+  } else {
+    unlinkWaiting(s, p);
+  }
+  s.cancelled = s.cancelled + 1u64;
+  s.lock.unlock();
+  let r = p as &mut OpCore;
+  let h = r.home;
+  homeState(p);
+  r.jstatus = why;
+  r.jn = 0usize;
+  r.jcode = 0u32;
+  callDirectHook(p, directBack);
+  releasePool(h);
+  true
+}
+
+// Answer the direct job of record p, named by id, TimedOut now, when it has not
+// been answered: true when it was (the hook's directEarly made the answer; the
+// record stays for the pool thread to dissolve, or is dissolved here when the
+// pool thread ended meanwhile). False when the id is stale or the job is
+// answered or being answered by another
+pub fn answerEarlyDirect(p: *OpCore, id: OpId) bool {
+  if !holdsOp(p, id) {return false;}
+  let g = u64.from(id.gen) << 3u64;
+  let seen, ok = (*p).jfin.compareSwap(g | finOpen, g | finEarly);
+  if !ok {return false;}
+  let h = (*p).home;
+  callDirectHook(p, directEarly);
+  let seen2, done = (*p).jfin.compareSwap(g | finEarly, g | finEarlyDone);
+  if done {return true;}
+  // The pool thread ended while the answer was made: the record is ours to dissolve
+  homeState(p);
+  callDirectHook(p, directLate);
+  releasePool(h);
+  true
+}
+
+// A direct job's thread has ended it, its outcome in jstatus, jn and jcode:
+// the arbitration word says who answers
+fn settleDirect(p: *OpCore) {
+  let r = p as &mut OpCore;
+  let h = r.home;
+  while true {
+    let v = r.jfin.load();
+    let base = v - (v & finMask);
+    let st = v & finMask;
+    if st == finOpen {
+      let seen, ok = r.jfin.compareSwap(v, base | finSettled);
+      if ok {
+        homeState(p);
+        callDirectHook(p, directDone);
+        releasePool(h);
+        return;
+      }
+    } else if st == finEarly {
+      let seen, ok = r.jfin.compareSwap(v, base | finPoolDone);
+      if ok {return;}
+    } else {
+      // earlyDone: the early answer is made, the record is ours to dissolve
+      homeState(p);
+      callDirectHook(p, directLate);
+      releasePool(h);
+      return;
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------

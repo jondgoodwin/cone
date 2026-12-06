@@ -12,6 +12,7 @@
 #include "../shared/memory.h"
 #include "../shared/error.h"
 #include "../ir/nametbl.h"
+#include "../ir/shapeinfer.h"
 #include "lexer.h"
 
 #include <stdio.h>
@@ -119,6 +120,15 @@ uint16_t parseStorageAttr(int allowed) {
 }
 
 // Parse a variable declaration
+// A local the function being read declares: kept for an '&fn' literal read inside it
+void parseNoteLocal(ParseState *parse, Name *name) {
+    if (parse->loccnt == parse->loccap) {
+        parse->loccap = parse->loccap ? parse->loccap * 2 : 32;
+        parse->locnames = (Name**)realloc(parse->locnames, parse->loccap * sizeof(Name*));
+    }
+    parse->locnames[parse->loccnt++] = name;
+}
+
 VarDclNode *parseVarDcl(ParseState *parse, PermNode *defperm, uint16_t flags) {
     VarDclNode *varnode;
     INode *perm = parseDclPerm(defperm);
@@ -138,6 +148,7 @@ VarDclNode *parseVarDcl(ParseState *parse, PermNode *defperm, uint16_t flags) {
         return newVarDclFull(anonName, VarDclTag, unknownType, perm, NULL);
     }
     varnode = newVarDclNode(lex->val.ident, VarDclTag, perm);
+    parseNoteLocal(parse, lex->val.ident);
     lexNextToken();
     if (storage & DclThreadLocal) {
         varnode->dclinfo.facts |= DclThreadLocal;
@@ -1750,7 +1761,19 @@ INode *parseStruct(ParseState *parse, uint16_t strflags) {
     // Handle attributes
     int mustuse = 0;
     int reflect = 0;
+    int arenaheld = 0;
     while (1) {
+        if (lex->toktype == ArenaHeldToken) {
+            // What a generated include file records of a type its package allocates into an arena
+            // (shapeArenaImport): the compiler's own, so only a generated include file may carry it
+            if (!parse->generated)
+                errorMsgLex(ErrorHeldRecord,
+                    "'@arenaheld' is what a generated include file records of a type its package allocates into an arena. It is not written in source: the compiler writes it, and reads it only in a generated include file.");
+            else
+                arenaheld = 1;
+            lexNextToken();
+            continue;
+        }
         if (lex->toktype == ReflectToken) {
             // Reflection ('#fields') lists this type's private fields to code outside its module (fields.h)
             reflect = 1;
@@ -1824,6 +1847,8 @@ INode *parseStruct(ParseState *parse, uint16_t strflags) {
     strnode->flags |= strflags;
     strnode->mustuse = (uint8_t)mustuse;
     strnode->reflect = (uint8_t)reflect;
+    if (arenaheld)
+        shapeArenaImport((INode *)strnode);
     parse->typenode = (INsTypeNode *)strnode;
     if (named)
         lexNextToken();
@@ -1915,6 +1940,11 @@ INode *parseStruct(ParseState *parse, uint16_t strflags) {
     while (lexIsToken(IsToken) || lexIsToken(ExtendsToken)) {
         if (lexIsToken(IsToken)) {
             lexNextToken();
+            // 'is trust Sendable': the promise is written as one, for the whole list
+            if (lexIsToken(TrustToken)) {
+                strnode->vouchedis = 1;
+                lexNextToken();
+            }
             if (sawis++) {
                 errorMsgLex(ErrorExtends, "A type names its abstractions in one 'is' list, separated by commas.");
                 parseTypeName(parse);

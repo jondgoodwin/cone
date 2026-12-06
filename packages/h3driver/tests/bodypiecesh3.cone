@@ -1,0 +1,671 @@
+// A request's body read in pieces by a handler that returns its response (actorhttp's 'req.body.pieces()'), over
+// HTTP/3; actorhttp's bodypieces is the same over HTTP/1.1 and HTTP/2. The client is this package's Driver on the main
+// thread. Every body is byte i = i mod 251. Checked:
+// - 8 MiB to a walker that counts and checks every byte; to a walker that hashes it with SHA-256; through stages'
+//   digested; and handed to another actor that writes it to a file;
+// - an unsized body;
+// - a walker that is slow: the peer is held at its window, so the pool's lent bytes stay far below the body;
+// - 'Expect: 100-continue': the 100 comes at the first read, and a handler that answers without reading sends none;
+// - too large mid-body: a walker's own count answering 413, and 'all' past its limit;
+// - stopped early and never stepped: the connection discards the rest and releases its credit, so the client sends it
+//   all, and the next request on the connection is answered;
+// - the client cancelling mid-body: the parked read answers Err (cancelled), and the walk then ends;
+// - a body taken already, and a request with none.
+// '-D SHOW_COUNTS' prints the numbers.
+
+mod bodypiecesh3;
+
+import stdio use *;
+import libc;
+import thread;
+import fs;
+import path use Path;
+import sync use Channel, Sender, Receiver, Oneshot, OneshotSender, OneshotReceiver;
+import collections use List, String, AnyError;
+import time use Instant, Duration;
+import stages use digested;
+import iobuf use IoBuf;
+import iocore use Loop, Completion, SocketAddr, CancelGroup, Access;
+import cryptohash use Sha256;
+import http use *;
+import tls;
+import actors;
+import aio use IoLimits;
+import actorhttp use Server, ServerConfig, ServerError, HttpRoutes, HttpHandler, HttpRequest, HttpResponse,
+  HttpBodyPieces, BodyError, BodyErrorKind;
+import h3driver use *;
+
+const eight = 8388608usize;
+const filePath = "bodypiecesh3.tmp";
+
+let gate: Atomic[u64];          // the client has sent its whole body
+let continued: Atomic[u64];     // 100s the client saw
+let continuedEarly: Atomic[u64];// ...before the handler's first read
+let sawCancel: Atomic[u64];     // walks that got Err (cancelled)
+let sawEnd: Atomic[u64];        // ...and then None
+let perPiece: Atomic[u64];      // messages a piece, in hundredths
+let peakLent: Atomic[u64];      // the most pool bytes lent while a walker waited
+
+fn @initpure init() {
+  gate = Atomic[u64].of(0u64);
+  continued = Atomic[u64].of(0u64);
+  continuedEarly = Atomic[u64].of(0u64);
+  sawCancel = Atomic[u64].of(0u64);
+  sawEnd = Atomic[u64].of(0u64);
+  perPiece = Atomic[u64].of(0u64);
+  peakLent = Atomic[u64].of(0u64);
+}
+
+fn yes(b: bool) &str {if b {"yes"} else {"NO"}}
+
+fn line(what: &str, b: bool) {printStr(what); printStr(": "); printStr(yes(b)); printStr("\n");}
+
+fn lent() u64 {u64.from(iobuf.stats().lentBytes)}
+
+fn certs(name: &str) Path {
+  var p = String.from("../../../../../tls/tests/certs/");
+  p.append(name);
+  Path.fromString(p)
+}
+
+fn readText(name: &str) String {
+  var out = String();
+  let file = certs(name);
+  match fs.readFile(&file) {
+    case var Ok(r) {out <-> r;}
+    case let Err(e) {}
+  }
+  out
+}
+
+// n bytes of the pattern from offset 'at'
+fn pattern(at: usize, n: usize) IoBuf {
+  var b = IoBuf(n);
+  var one = Array[u8, 251]() <- fill 0u8;
+  var i = 0usize;
+  while i < 251usize {one[i] = u8.from(i); i = i + 1usize;}
+  var done = 0usize;
+  while done < n {
+    let from = (at + done) % 251usize;
+    var m = 251usize - from;
+    if m > n - done {m = n - done;}
+    _ = b.append(&one[from ..< from + m]);
+    done = done + m;
+  }
+  b
+}
+
+fn wrong(bytes: &Array[u8], at: usize) usize {
+  var bad = 0usize;
+  var i = 0usize;
+  var k = at % 251usize;
+  while i < bytes.len {
+    if usize.from(bytes[i]) != k {bad = bad + 1usize;}
+    k = k + 1usize;
+    if k == 251usize {k = 0usize;}
+    i = i + 1usize;
+  }
+  bad
+}
+
+fn patternHash(n: usize) String {
+  var h = Sha256.make();
+  var at = 0usize;
+  while at < n {
+    let m = if n - at > 65536usize {65536usize} else {n - at};
+    let b = pattern(at, m);
+    h.update(b.view());
+    at = at + m;
+  }
+  let d = h.finish();
+  String.fromBytes(&d)
+}
+
+fn number(n: u64) String {
+  var s = String();
+  var digits = Array[u8, 20]() <- fill 0u8;
+  var v = n;
+  var k = 20usize;
+  while true {
+    k = k - 1usize;
+    digits[k] = '0' + u8.from(v % 10u64);
+    v = v / 10u64;
+    if v == 0u64 {break;}
+  }
+  s.appendBytes(&digits[k ..< 20usize]);
+  s
+}
+
+fn said(s: &str) HttpResponse {HttpResponse.bytes(200u16, String.from(s))}
+
+struct Walked is Move {
+  bytes: usize;
+  pieces: usize;
+  bad: usize;
+  failed: u32;       // 0 none, 1 cancelled, 2 too large, 3 taken, 4 other
+}
+
+// The body's own error, taken out of the item's AnyError
+fn kindOf(e: &AnyError) u32 {
+  match e.downcastRef[BodyError]() {
+    case let Some(be) {
+      if be.kind() == BodyErrorKind.Cancelled {1u32} else if be.kind() == BodyErrorKind.TooLarge {2u32}
+      else if be.kind() == BodyErrorKind.Taken {3u32} else {4u32}
+    }
+    else {4u32}
+  }
+}
+
+fn tell(w: &Walked) HttpResponse {
+  var s = String.from("got ");
+  s.append(number(u64.from(w.bytes)).view());
+  if w.bad != 0usize {s.append(" BAD BYTES");}
+  if w.failed == 1u32 {s.append(" cancelled");}
+  else if w.failed == 3u32 {s.append(" taken");}
+  else if w.failed != 0u32 {s.append(" failed");}
+  HttpResponse.bytes(200u16, s)
+}
+
+actor Writer {
+  pub async fn save(self, var body: HttpBodyPieces) u64 {
+    var file = aio.File.none();
+    let at = Path.from(filePath);
+    var opened = await aio.openFile(&at, Access.Create);
+    match &mut opened {
+      case var &mut Ok(f) {file <-> *f;}
+      case let &mut Err(e) {return 0u64;}
+    }
+    var written = 0u64;
+    var back = None[IoBuf];
+    while true {
+      var give = None[IoBuf];
+      give <-> back;
+      let step = await body.next(give);
+      match step {
+        case var Some(item) {
+          match item {
+            case var Ok(piece) {
+              let n = u64.from(piece.len());
+              let w = await file.writeAt(written, piece);
+              match w {
+                case var Ok(b) {written = written + n; back = Some[IoBuf](b);}
+                case let Err(e) {return 0u64;}
+              }
+            }
+            case let Err(e) {return 0u64;}
+          }
+        }
+        case is None {break;}
+      }
+    }
+    written
+  }
+}
+
+actor App is HttpHandler {
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    let path = String.from(req.path());
+    if path.view() == "/count" || path.view() == "/slow" || path.view() == "/waiting" || path.view() == "/continue" ||
+        path.view() == "/mine" || path.view() == "/leaving" {
+      let slow = path.view() == "/slow";
+      let waiting = path.view() == "/waiting";
+      let mine = path.view() == "/mine";
+      if path.view() == "/continue" {
+        let z = await aio.sleep(Duration.fromMillis(200i64));
+        if continued.load() != 0u64 {continuedEarly.add(1u64);}
+      }
+      var body = req.body.pieces();
+      var w = Walked(0usize, 0usize, 0usize, 0u32);
+      var started = 0u64;
+      if waiting {
+        let z = await aio.sleep(Duration.fromMillis(300i64));
+        started = actors.stats().messages;
+      }
+      var back = None[IoBuf];
+      while true {
+        var give = None[IoBuf];
+        give <-> back;
+        let step = await body.next(give);
+        match step {
+          case var Some(item) {
+            match item {
+              case var Ok(piece) {
+                w.bad = w.bad + wrong(piece.view(), w.bytes);
+                w.bytes = w.bytes + piece.len();
+                w.pieces = w.pieces + 1usize;
+                back = Some[IoBuf](piece);
+              }
+              case let Err(e) {
+                w.failed = kindOf(&e);
+                if w.failed == 1u32 {sawCancel.add(1u64);}
+              }
+            }
+          }
+          case is None {
+            if w.failed == 1u32 {sawEnd.add(1u64);}
+            break;
+          }
+        }
+        if slow && w.pieces == 1usize && w.failed == 0u32 {
+          var k = 0u32;
+          while k < 40u32 {
+            let z = await aio.sleep(Duration.fromMillis(20i64));
+            let l = lent();
+            if l > peakLent.load() {peakLent.store(l);}
+            k = k + 1u32;
+          }
+        }
+        if mine && w.bytes > 100000usize {return HttpResponse.empty(413u16);}
+      }
+      if waiting && w.pieces > 0usize {
+        let handled = actors.stats().messages - started;
+        perPiece.store(handled * 100u64 / u64.from(w.pieces));
+        #if #defined("SHOW_COUNTS") {
+          printStr("  "); printUInt(u64.from(w.pieces)); printStr(" pieces, "); printUInt(handled); printStr(" messages\n");
+        }
+      }
+      return tell(&w);
+    }
+    if path.view() == "/sha" {
+      var body = req.body.pieces();
+      var h = Sha256.make();
+      var back = None[IoBuf];
+      while true {
+        var give = None[IoBuf];
+        give <-> back;
+        let step = await body.next(give);
+        match step {
+          case var Some(item) {
+            match item {
+              case var Ok(piece) {h.update(piece.view()); back = Some[IoBuf](piece);}
+              case let Err(e) {return said("failed");}
+            }
+          }
+          case is None {break;}
+        }
+      }
+      let d = h.finish();
+      return HttpResponse.bytes(200u16, String.fromBytes(&d));
+    }
+    if path.view() == "/stage" {
+      var walk, digest = digested(req.body.pieces(), Sha256.make());
+      var back = None[IoBuf];
+      while true {
+        var give = None[IoBuf];
+        give <-> back;
+        let step = await walk.next(give);
+        match step {
+          case var Some(item) {
+            match item {
+              case var Ok(piece) {back = Some[IoBuf](piece);}
+              case let Err(e) {return said("failed");}
+            }
+          }
+          case is None {break;}
+        }
+      }
+      let got = await digest;
+      match got {
+        case let Ok(d) {return HttpResponse.bytes(200u16, String.fromBytes(&d));}
+        case let Err(e) {return said("no digest");}
+      }
+    }
+    if path.view() == "/file" {
+      let writer = Writer();
+      let n = await writer.save(req.body.pieces());
+      return HttpResponse.bytes(200u16, number(n));
+    }
+    if path.view() == "/stop" || path.view() == "/unstepped" {
+      {
+        var body = req.body.pieces();
+        if path.view() == "/stop" {let step = await body.next(None[IoBuf]);}
+      }
+      var waits = 0u32;
+      while gate.load() == 0u64 && waits < 1000u32 {
+        let z = await aio.sleep(Duration.fromMillis(10i64));
+        waits = waits + 1u32;
+      }
+      return said(if gate.load() != 0u64 {"the client sent it all"} else {"STALLED"});
+    }
+    if path.view() == "/refuse" {return HttpResponse.empty(413u16);}
+    if path.view() == "/all" {
+      match await req.body.all(100000usize) {
+        case var Ok(b) {return HttpResponse.bytes(200u16, b);}
+        case let Err(e) {return said(if e.isTooLarge() {"too large"} else {"other"});}
+      }
+    }
+    if path.view() == "/twice" {
+      match await req.body.all(100000usize) {
+        case var Ok(b) {}
+        case let Err(e) {}
+      }
+      var body = req.body.pieces();
+      var w = Walked(0usize, 0usize, 0usize, 0u32);
+      var more = true;
+      while more {
+        let step = await body.next(None[IoBuf]);
+        match step {
+          case var Some(item) {
+            match item {
+              case var Ok(piece) {w.bytes = w.bytes + piece.len();}
+              case let Err(e) {w.failed = kindOf(&e);}
+            }
+          }
+          case is None {more = false;}
+        }
+      }
+      return tell(&w);
+    }
+    HttpResponse.empty(404u16)
+  }
+}
+
+fn makeApp() HttpHandler {
+  let a = App();
+  let r: HttpHandler = a;
+  r
+}
+
+actor Listening {
+  server: Server;
+
+  pub async fn open(self, cfg: ServerConfig, var ports: Sender[u16]) {
+    var res = await actorhttp.listen(SocketAddr.localhost(0u16), cfg);
+    match &mut res {
+      case var &mut Ok(ok) {server <-> *ok;}
+      case let &mut Err(e) {printStr("listen failed: "); print <- e; printStr("\n"); libc.exit(1i32);}
+    }
+    ports.send(server.port());
+  }
+
+  pub async fn stop(self, var done: OneshotSender[u64]) {
+    server.close();
+    let closed = await server.closed();
+    done.send(if closed {1u64} else {0u64});
+  }
+}
+
+// ---- the client: a Driver of this package on the main thread
+
+struct Seen is Move {
+  status: u16;
+  body: String;
+  interims: u32;
+  ended: bool;
+  second: u16;
+}
+
+struct Ask is Move {
+  path: String;
+  bytes: usize;
+  expect: bool;          // 'Expect: 100-continue', and no body until the 100
+  leaveAt: usize;        // 0: never; else, once this much is sent, the client cancels the request
+  again: bool;           // then GET /refuse on the same connection
+  unsized: bool;
+}
+
+fn ask(path: &str, bytes: usize) Ask {Ask(String.from(path), bytes, false, 0usize, false, false)}
+
+struct Client is Move {
+  lp: Loop;
+  d: Driver;
+  conn: ConnId;
+}
+
+fn client(port: u16) Client {
+  var lp = Loop.mustMake();
+  var cfg = Config.make();
+  cfg.transport.verify = tls.Verifier.roots(readText("ca.pem").view());
+  var d = Driver.make(cfg);
+  var conn = ConnId.none();
+  match d.connect(&mut lp, SocketAddr.localhost(port), "localhost", 2u64) {
+    case let Ok(c) {conn = c;}
+    case let Err(f) {print <- f; printStr("\n");}
+  }
+  Client(lp, d, conn)
+}
+
+fn pass(c: &mut Client, until: Instant, out: &mut List[Event]) {
+  c.d.turn(&mut c.lp);
+  let n = c.d.takeEvents(out);
+  var limit = until;
+  let a = c.d.wakeAt();
+  if a < limit {limit = a;}
+  let soon = Instant.now() + Duration.fromMillis(20i64);
+  if soon < limit {limit = soon;}
+  if n > 0usize {limit = Instant();}
+  var cs = List[Completion]();
+  c.lp.poll(limit, &mut cs);
+  var k = 0usize;
+  while k < cs.len() {
+    let mine = c.d.complete(&mut c.lp, &mut cs[k]);
+    k = k + 1usize;
+  }
+}
+
+fn exchange(port: u16, what: Ask) Seen {
+  var seen = Seen(0u16, String(), 0u32, false, 0u16);
+  var c = client(port);
+  var head = RequestHead.make("POST", what.path.view(), "localhost");
+  head.scheme.append("https");
+  if what.expect {head.headers.add("Expect", "100-continue");}
+  var req = c.d.request(&mut c.lp, c.conn, head, if what.unsized {BodyLength.unsized()}
+    else if what.bytes > 0usize {BodyLength.sized(u64.from(what.bytes))} else {BodyLength()}, 7u64);
+  let until = Instant.now() + Duration.fromSeconds(60i64);
+  var sent = 0usize;
+  var finished = what.bytes == 0usize;
+  var second = false;
+  var may = !what.expect;
+  var going = true;
+  while going && Instant.now() < until {
+    while may && sent < what.bytes && (what.leaveAt == 0usize || sent < what.leaveAt) {
+      let left = what.bytes - sent;
+      let n = if left > 16384usize {16384usize} else {left};
+      match c.d.sendData(req, pattern(sent, n)) {
+        case let Some(back) {break;}
+        else {sent = sent + n;}
+      }
+    }
+    if !finished && sent == what.bytes {
+      c.d.finish(req);
+      finished = true;
+      gate.add(1u64);
+    }
+    var events = List[Event]();
+    pass(&mut c, until, &mut events);
+    var k = 0usize;
+    while k < events.len() {
+      let e = &mut events[k];
+      k = k + 1usize;
+      if e.kind == EventKind.Response {
+        if second {seen.second = e.response.status;} else {seen.status = e.response.status;}
+      } else if e.kind == EventKind.Interim {
+        seen.interims = seen.interims + 1u32;
+        continued.add(1u64);
+        may = true;
+      } else if e.kind == EventKind.Data {
+        let v = e.buf.view();
+        if !second {seen.body.appendBytes(v);}
+        c.d.release(e.req, v.len);
+      } else if e.kind == EventKind.Closed {
+        going = false;
+      } else if e.isTerminal() {
+        if what.again && !second && e.kind == EventKind.Done {
+          second = true;
+          var next = RequestHead.make("POST", "/refuse", "localhost");
+          next.scheme.append("https");
+          req = c.d.request(&mut c.lp, c.conn, next, BodyLength(), 7u64);
+          sent = what.bytes;
+        } else {
+          seen.ended = e.kind == EventKind.Done;
+          going = false;
+        }
+      }
+    }
+    if going && what.leaveAt != 0usize && sent >= what.leaveAt {
+      // give the handler time to read what was sent and park, then cancel
+      let wait = Instant.now() + Duration.fromMillis(300i64);
+      while Instant.now() < wait {
+        var rest = List[Event]();
+        pass(&mut c, wait, &mut rest);
+      }
+      _ = c.d.cancel(&mut c.lp, req);
+      let flush = Instant.now() + Duration.fromMillis(500i64);
+      while Instant.now() < flush {
+        var rest = List[Event]();
+        pass(&mut c, flush, &mut rest);
+      }
+      going = false;
+    }
+  }
+  // close the connection and let the close go, so the server's end of it ends too
+  _ = c.d.close(&mut c.lp, c.conn);
+  let flush = Instant.now() + Duration.fromMillis(100i64);
+  while Instant.now() < flush {
+    var rest = List[Event]();
+    pass(&mut c, flush, &mut rest);
+  }
+  c.d.end(&mut c.lp);
+  seen
+}
+
+fn show(what: &str, s: &Seen) {
+  printStr(what); printStr(": "); printUInt(u64.from(s.status));
+  if s.body.len() > 0usize && s.body.len() < 60usize {printStr(" '"); printStr(s.body.view()); printStr("'");}
+  if !s.ended {printStr(" NOT WHOLE");}
+  printStr("\n");
+}
+
+fn fileIsPattern(n: usize) bool {
+  let at = Path.from(filePath);
+  match fs.readBytes(&at) {
+    case var Ok(c) {
+      var all = c;
+      var seen = 0usize;
+      var bad = 0usize;
+      while true {
+        match all.popFront() {
+          case var Some(b) {
+            bad = bad + wrong(b.view(), seen);
+            seen = seen + b.len();
+          }
+          else {break;}
+        }
+      }
+      return seen == n && bad == 0usize;
+    }
+    case let Err(e) {return false;}
+  }
+}
+
+fn waitFor(a: &Atomic[u64], n: u64) bool {
+  var waits = 0u32;
+  while a.load() < n && waits < 500u32 {thread.sleep(Duration.fromMillis(10i64)); waits = waits + 1u32;}
+  a.load() == n
+}
+
+// (its own function, so that the server's handle is dropped when it returns)
+fn run() {
+  var ptx: Sender[u16];
+  var prx: Receiver[u16];
+  ptx, prx = Channel[u16].make();
+  let certFile = certs("server.pem");
+  let keyFile = certs("server.key");
+  let routes = HttpRoutes.make().respond("", "/", &makeApp).unlimitedBody();
+  let cfg = ServerConfig.make().secure(tls.ServerConfig.make(&certFile, &keyFile)).offerHttp3(&h3driver.plugin)
+    .routes(routes).shutdownWithin(Duration.fromMillis(300i64));
+  let acceptor = Listening(Server.none());
+  acceptor.open(cfg, ptx.clone());
+  let port = prx.recv() || 0u16;
+
+  show("8 MiB to a counting walker", &exchange(port, ask("/count", eight)));
+  var un = ask("/count", 3000017usize);
+  un.unsized = true;
+  show("unsized, 3000017", &exchange(port, un));
+  let sha = exchange(port, ask("/sha", eight));
+  line("8 MiB hashed as it came", sha.status == 200u16 && sha.body.view() == patternHash(eight).view());
+  let staged = exchange(port, ask("/stage", eight));
+  line("8 MiB through stages' digested",staged.status == 200u16 && staged.body.view() == patternHash(eight).view());
+  let filed = exchange(port, ask("/file", eight));
+  show("8 MiB to a file by another actor", &filed);
+  line("  the file is the body", fileIsPattern(eight));
+
+  let waiting = exchange(port, ask("/waiting", 24000usize));
+  show("waiting pieces", &waiting);
+  #if #defined("SHOW_COUNTS") {printStr("  messages a piece, hundredths: "); printUInt(perPiece.load()); printStr("\n");}
+  // the read and its answer, and the connection's own drive and sends after them (5.5 measured)
+  line("  at most 10 messages a piece", perPiece.swap(0u64) <= 1000u64);
+
+  peakLent.store(0u64);
+  let base = lent();
+  let slow = exchange(port, ask("/slow", 16777216usize));
+  show("a slow walker", &slow);
+  let high = peakLent.load();
+  let held = if high > base {high - base} else {0u64};
+  #if #defined("SHOW_COUNTS") {printStr("  most lent while it waited: "); printUInt(held); printStr("\n");}
+  line("  the peer was held at its window (under 4 MiB lent)", held < 4194304u64);
+
+  continued.store(0u64);
+  continuedEarly.store(0u64);
+  var e = ask("/continue", 200000usize);
+  e.expect = true;
+  let cont = exchange(port, e);
+  show("100-continue", &cont);
+  line("  one 100, at the first read", cont.interims == 1u32 && continuedEarly.load() == 0u64);
+  var r = ask("/refuse", 200000usize);
+  r.expect = true;
+  let refused = exchange(port, r);
+  show("answered unread, expecting", &refused);
+  line("  no 100", refused.interims == 0u32);
+
+  let own = exchange(port, ask("/mine", eight));
+  printStr("a walker's own limit mid-body: "); printUInt(u64.from(own.status)); printStr("\n");
+  let over = exchange(port, ask("/all", eight));
+  printStr("'all' past its limit mid-body: "); printUInt(u64.from(over.status)); printStr("\n");
+
+  var s = ask("/stop", eight);
+  s.again = true;
+  gate.store(0u64);
+  let stopped = exchange(port, s);
+  show("stopped after one piece", &stopped);
+  printStr("  next on the connection: "); printUInt(u64.from(stopped.second)); printStr("\n");
+  var u = ask("/unstepped", eight);
+  u.again = true;
+  gate.store(0u64);
+  let unstepped = exchange(port, u);
+  show("never stepped", &unstepped);
+  printStr("  next on the connection: "); printUInt(u64.from(unstepped.second)); printStr("\n");
+
+  sawCancel.store(0u64);
+  sawEnd.store(0u64);
+  var l = ask("/leaving", eight);
+  l.leaveAt = 200000usize;
+  let left = exchange(port, l);
+  line("the client cancelled mid-body: the read answered cancelled", waitFor(&sawCancel, 1u64));
+  line("  and the walk then ended", waitFor(&sawEnd, 1u64));
+
+  show("taken already", &exchange(port, ask("/twice", 100usize)));
+  show("no body", &exchange(port, ask("/count", 0usize)));
+
+  var ctx: OneshotSender[u64];
+  var crx: OneshotReceiver[u64];
+  ctx, crx = Oneshot[u64].make();
+  acceptor.stop(ctx);
+  line("closed", (crx.recv() || 0u64) == 1u64);
+}
+
+fn main() i32 {
+  initAll();
+  run();
+  var waits = 0u32;
+  while (actorhttp.liveH3ConnActors() > 0u64 || actorhttp.liveServerActors() > 0u64) && waits < 800u32 {
+    thread.sleep(Duration.fromMillis(10i64));
+    waits = waits + 1u32;
+  }
+  printStr("connection actors left "); printUInt(actorhttp.liveH3ConnActors()); printStr("\n");
+  printStr("server actors left "); printUInt(actorhttp.liveServerActors()); printStr("\n");
+  let at = Path.from(filePath);
+  _ = fs.removeFile(&at);
+  finalAll();
+  0i32
+}

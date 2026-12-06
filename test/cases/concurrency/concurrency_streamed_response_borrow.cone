@@ -1,0 +1,32 @@
+mod concurrency_streamed_response_borrow;
+
+// A streamed HTTP response's body (actorhttp, 'HttpResponse.stream') is walked
+// by the connection, after the handler has returned it, so its type says the
+// generator is Sendable, and one that borrows the handler's state is refused.
+// 'Body' is that type, stages.PieceGen, over a plain item; 'respond' stands for
+// 'HttpResponse.stream', so that no package's warnings come with the case.
+
+import actors;
+
+alias Body = Uni[actors.AsyncTwoWayGenerator[u64, u64] + Sendable];
+
+struct Response is Move {
+  body: Body;
+}
+
+fn respond(body: Body) Response {Response(body)}
+
+async fn lines(text: &u64) yields fn(back: u64) u64 {
+  yield *text;
+}
+
+actor App {
+  name: u64;
+
+  pub async fn handle(self) u64 {
+    let r = respond(Uni(lines(&name)));             //~ ErrorNotSendable "no borrow may leave its thread"
+    1u64
+  }
+}
+
+fn main() {}

@@ -1273,6 +1273,13 @@ INode *parseAmper(ParseState *parse) {
         if (fndcl->value) {
             // If we have an implemented function, we need to move it to the module so it gets generated
             // Then refer to it using a nameuse node as part of this reference node
+            // and remember what the function around it declares, so a name it cannot see
+            // can say the literal is a function reference (nameUseNameRes)
+            if (parse->loccnt) {
+                fndcl->encnames = (Name**)memAllocBlk(parse->loccnt * sizeof(Name*));
+                memcpy(fndcl->encnames, parse->locnames, parse->loccnt * sizeof(Name*));
+                fndcl->encnamecnt = parse->loccnt;
+            }
             nodesAdd(&parse->mod->nodes, (INode*)fndcl);
             dclInfoJoin((INode*)fndcl, (INode*)parse->mod);
             NameUseNode *fnname = newNameUseNode(anonName);

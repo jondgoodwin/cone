@@ -213,6 +213,11 @@ contains = [
   "i7viaRead(ptr %0)",
 ]
 
+[scenario.concurrency_streamed_response_borrow]
+category = "reject"
+description = "A generator that borrows its actor's state is refused as a streamed response's body, whose type says Sendable (actorhttp's HttpResponse.stream)"
+tags = ["typecheck"]
+
 [scenario.concurrency_actor_self_uni_reject]
 category = "reject"
 description = "With a behaviour's 'self' '&uni', a borrow of the state made before an 'await' is ended by the seam (ErrorFrozen, unchanged)"
@@ -872,11 +877,6 @@ tags = ["typecheck"]
 [scenario.concurrency_aio_udp_wrong_kind]
 category = "reject"
 description = "The aio package's UdpSocket is a kind of its own beside Socket and File: a stream operation (read, write, accept) on a UdpSocket, a datagram operation (recvFrom, sendTo) on a Socket or a File, and a Socket where a UdpSocket is asked for, do not compile; the right kind does"
-tags = ["typecheck"]
-
-[scenario.concurrency_aio_host_wrong_service]
-category = "reject"
-description = "The aio package's hosted-service seam is typed by the service: a Host[Right] refuses, where it is posted or awaited, a job whose 'run' takes another type of service, and aio.host refuses a service type that does not comply with Hosted; a job for the right service compiles, through a global Host[Right] declared above the service type"
 tags = ["typecheck"]
 
 # -------- futures: a behaviour's value stored, awaited later --------
@@ -1574,11 +1574,6 @@ category = "warn"
 description = "A Result a reader's own statement drops inside an actor, a call to a behaviour that answers one, is still warned, WarnDiscard; the behaviour's own dispatch draws nothing"
 tags = ["typecheck"]
 
-[scenario.concurrency_aio_host_reply_refused]
-category = "reject"
-description = "Bug 46: a hosted job an actor awaits answers through an actors.ReplyOf[R] (HostReplyJob[S, R]), so a job whose 'run' answers another type than the Awaitable's R, takes the envelope of another type, or still takes the untyped actors.Reply, does not compile"
-tags = ["typecheck"]
-
 [scenario.concurrency_actor_const]
 category = "run"
 description = "A const in an actor's braces used bare by a behaviour and through the type from outside"
@@ -1730,6 +1725,12 @@ description = "A parallel each's checks look at all of a type, each refusal besi
 tags = ["typecheck"]
 diagnostics = 8
 
+[scenario.concurrency_parallel_each_limits]
+category = "reject"
+description = "A parallel each's race checks have no fixed limit that lets a program through, each refusal beside a small control: the place the items are lent from ten fields deep, a source lending from nine places with the ninth named in the body, a struct reached inline first and behind a reference after (either field order), and a place read through an outside reference eighteen fields deep"
+tags = ["typecheck"]
+diagnostics = 10
+
 [scenario.concurrency_async_gen]
 category = "run"
 description = "Async generators walked by an actor: a step that waits at each item, one that never waits, one walking another with 'await each', futures awaited in a body, a two-way one, and one held as Uni[actors.AsyncIterator[T]]; values worked out by hand"
@@ -1738,6 +1739,11 @@ tags = ["parse", "typecheck", "flow", "genllvm", "runtime"]
 [scenario.concurrency_async_gen_drop]
 category = "run"
 description = "An async generator's frame finalized when it is dropped mid-walk, and when the actor walking it dies with the walk parked at an await; a Future held across a yield; values and order worked out by hand"
+tags = ["flow", "genllvm", "runtime"]
+
+[scenario.concurrency_async_gen_drop_moved]
+category = "run"
+description = "An async generator dropped at a 'yield' or parked at an 'await' finalizes nothing that moved out before it, including where its loan check is made a second time, and releases a hollow owner without what moved; counted by hand"
 tags = ["flow", "genllvm", "runtime"]
 
 [scenario.concurrency_async_gen_refused]
@@ -1767,6 +1773,11 @@ category = "run"
 description = "An operation awaited in an async generator's body, and a walk in a behaviour that returns a value, answered after every wait; values worked out by hand"
 tags = ["flow", "genllvm", "runtime"]
 
+[scenario.concurrency_start_gen]
+category = "run"
+description = "Futures from actors.start held in an async generator's frame across a yield and awaited after it (one operation answered by another actor, one at once), walked to the end, and dropped mid-walk with the operations' answers still to come; values worked out by hand"
+tags = ["genllvm", "runtime"]
+
 [scenario.concurrency_async_gen_inherited]
 category = "run"
 description = "The async traits reached through a type's own trait that extends one, and through a conditional 'is': each takes the step's hidden wake, held as Uni[actors.AsyncIterator[T]] too"
@@ -1786,3 +1797,77 @@ tags = ["flow"]
 category = "run"
 description = "An async generator that ends with a value: 'await each .. else let end', the manual walk over GeneratorStep, a stage handing on its source's end, 'break' giving no end and finalizing, and a cancelled walk that stops without one"
 tags = ["typecheck", "codegen"]
+
+[scenario.concurrency_flow_actor_state_death]
+category = "reject"
+description = "Row 1157 pin: an actor handle dropped in a callee while main holds a view into a list the actor state's 'final' replaces is refused (Error 1194, with 1225 from the probe's own init), unchanged by the arena record of row 1095: the actor's initializer is not Sendable, so a later change to Sendable cannot reopen the route unseen"
+tags = ["flow"]
+diagnostics = 2
+
+[scenario.concurrency_flow_actor_glob_death]
+category = "reject"
+description = "Row 1157 pin: an actor handle dropped in a callee while main holds a view into a global list the actor's 'final' pushes to is refused (Error 1339, with 1626 for the plain 'var' global), unchanged by the arena record of row 1095"
+tags = ["flow"]
+diagnostics = 2
+
+# Row 970: the shareable-globals rule's rule 3 (WI shareable-globals): a 'var' global of an enum is
+# refused, a whole-value '=' over a 'var' global outside the module's 'init' is refused, a 'let' field
+# is judged as a 'let' global is.
+[scenario.concurrency_global_enum_var_reject]
+category = "reject"
+description = "A plain 'var' global (or a function's static) of an enum is refused whatever its variants hold: an Option of a number, an atomic, an Rc, a user enum, an alias, an array of Options; '@threadlocal', a 'let' Option and 'let slot: Arc[Mutex, Option[i64]]' set in 'init' are accepted"
+tags = ["typecheck"]
+diagnostics = 7
+
+[scenario.concurrency_global_store_reject]
+category = "reject"
+description = "A whole-value '=' (or swap) over a 'var' atomic, lock or struct global outside the module's 'init' is refused (ErrorGlobalShare, at the store); in 'init', over a '@threadlocal', and an atomic's own 'add' are accepted"
+tags = ["typecheck"]
+diagnostics = 6
+
+[scenario.concurrency_global_let_field_accept]
+category = "run"
+description = "A 'var' struct global with a 'let' number field and an atomic, and the lazy slot 'let slot: Arc[Mutex, Option[i64]]' set in 'init', are accepted and work"
+tags = ["typecheck", "genllvm", "runtime"]
+
+[scenario.concurrency_global_arc_returned_reject]
+category = "reject"
+description = "Row 925 group F: a 'var' Option global of an Arc, a function returning a borrow of its list, then 'gs = None' under the caller, is refused (the global's own refusal, and the call that could free the borrow)"
+tags = ["typecheck", "flow"]
+diagnostics = 2
+
+[scenario.concurrency_global_let_field_reject]
+category = "reject"
+description = "Row 970: a 'var' struct global passes only if each field is a type the rule names or a 'let' field of a type a 'let' global may have: a 'let' Rc field is refused, a 'let' number or an atomic field is accepted"
+tags = ["typecheck"]
+diagnostics = 2
+
+# A 'Gc' made on an actors worker panics (row 993): the collector's guard beside ErrorGcStopgap,
+# for what the compiler cannot see through a call. Two shapes that panic, and the control.
+[scenario.concurrency_gc_worker_actor]
+category = "run"
+description = "A plain helper an actor's behaviour calls makes a Gc value: the collector panics at the allocation, naming ActorGc (the worker is shared by every actor that runs on it); the compiler's ErrorGcStopgap does not see through the call"
+tags = ["genllvm", "runtime"]
+program_exit = "abort"
+stderr_mask = ['(?<=panic in thread )\d+']
+
+[[scenario.concurrency_gc_worker_actor.run]]
+name = "release"
+
+[scenario.concurrency_gc_worker_parallel]
+category = "run"
+description = "A plain helper a parallel each's pass calls makes a Gc value: the passes run on the actors' workers, so the collector panics at the first allocation, as for an actor"
+tags = ["genllvm", "runtime"]
+program_exit = "abort"
+stderr_mask = ['(?<=panic in thread )\d+']
+
+[[scenario.concurrency_gc_worker_parallel.run]]
+name = "release"
+
+[scenario.concurrency_gc_worker_plain]
+category = "run"
+description = "The control for the two above: with actors running, the main thread and a thread started with thread.start still make and collect Gc values (the guard is on an actors worker only)"
+tags = ["genllvm", "runtime"]
+
+[[scenario.concurrency_gc_worker_plain.run]]
+name = "release"

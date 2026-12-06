@@ -1,0 +1,126 @@
+// ======== The edge between a generator of values and the old ValueSink ========
+//
+// TRANSITIONAL. GenValueSource is here only while some package still speaks ValueSink, and is deleted with it
+// (row 808). Write no new code that wants to keep it.
+//
+// A package whose values have moved to generators (voiceaudio's AudioBlockGen: 'Uni[actors.AsyncIterator[Result[T,
+// AnyError]] + Sendable]', a failure an Err and the end a None) meets a neighbour that still takes a ValueSink[T]: a
+// thread edge (valueedge.cone's EdgeIn, which row 808 changes). This is the hop between them, the value twin of
+// GenSource (genedge.cone).
+//
+//   let src = GenValueSource[AudioBlock](oldSink);
+//   src.start(gen);                                   // walks 'gen' into the sink
+//
+// It is a ValueSource that steps the generator once per unit of credit the sink grants, and sends each Ok to
+// 'accept'. The sink's first credit comes after 'attach', as the contract has it, and a slow sink slows the walk:
+// with no credit the generator is not stepped. An Err is the sink's one 'end', Failed with it; a None, its one 'end',
+// Finished. A 'stop' from the sink drops the generator (which tells its producer) and ends the sink with the stop's
+// reason; a stop is seen when the step in hand answers, not before it. A unit of credit is spent on every item: a
+// stream with control items would leave its sink fewer units, so none such goes through here (audio's markers are not
+// sent to a speaker).
+
+pub actor GenValueSource[T: Sendable] is ValueSource {
+  down: ValueSink[T];
+  src: Option[Uni[actors.AsyncIterator[Result[T, AnyError]] + Sendable]];
+  credits: u32;
+  pumping: bool;
+  over: bool;
+  halt: bool;
+  why: Option[Ending];
+
+  pub fn init(self: &new, down: ValueSink[T]) {
+    *self = Self(down: down, src: None[Uni[actors.AsyncIterator[Result[T, AnyError]] + Sendable]], credits: 0u32,
+      pumping: false, over: false, halt: false, why: None[Ending]);
+    down.attach(selfactor);
+  }
+
+  // Walks 'g' into the sink
+  pub async fn start(self, g: Uni[actors.AsyncIterator[Result[T, AnyError]] + Sendable]) {
+    if over { return; }
+    src = Some[Uni[actors.AsyncIterator[Result[T, AnyError]] + Sendable]](g);
+    let me = selfactor;
+    me.pump();
+  }
+
+  pub async fn credit(self, n: u32) {
+    credits = credits + n;
+    if !pumping && !over {
+      let me = selfactor;
+      me.pump();
+    }
+  }
+
+  pub async fn stop(self, reason: Ending) {
+    if over || halt { return; }
+    why = Some[Ending](reason);
+    halt = true;
+    if !pumping { self.finishHalted(); }
+  }
+
+  pub async fn pump(self) {
+    if pumping || over { return; }
+    var mine = None[Uni[actors.AsyncIterator[Result[T, AnyError]] + Sendable]];
+    mine <-> src;
+    var keep = false;
+    pumping = true;
+    match mine {
+      case var Some(g) {
+        var more = true;
+        while more {
+          if halt {
+            self.finishHalted();
+            more = false;
+          } else if credits == 0u32 {
+            keep = true;
+            more = false;
+          } else {
+            credits = credits - 1u32;
+            let step = await g.next();
+            if halt || over {
+              self.finishHalted();
+              more = false;
+            } else {
+              match step {
+                case var Some(item) {
+                  match item {
+                    case var Ok(v) { down <- v; }
+                    case var Err(e) {
+                      self.finish(Ending.Failed(e));
+                      more = false;
+                    }
+                  }
+                }
+                case is None {
+                  self.finish(Ending.Finished);
+                  more = false;
+                }
+              }
+            }
+          }
+        }
+        if keep && !over { src = Some[Uni[actors.AsyncIterator[Result[T, AnyError]] + Sendable]](g); }
+      }
+      case is None {}
+    }
+    pumping = false;
+    // a stop that came while the generator was in hand
+    if halt && !over { self.finishHalted(); }
+  }
+
+  fn finishHalted(self) {
+    if over { return; }
+    var w = None[Ending];
+    w <-> why;
+    match w {
+      case let Some(e) { self.finish(e); }
+      case is None { self.finish(Ending.Failed(AnyError.msg("streams: the walk was stopped"))); }
+    }
+  }
+
+  // The generator is dropped (or is dropped as the pump leaves) and the sink told
+  fn finish(self, how: Ending) {
+    over = true;
+    src = None[Uni[actors.AsyncIterator[Result[T, AnyError]] + Sendable]];
+    down.end(how);
+  }
+}

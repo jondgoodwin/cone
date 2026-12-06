@@ -1239,7 +1239,7 @@ void ifTypeCheck(TypeCheckState *pstate, IfNode *ifnode, INode *expectType) {
                 // perform coercion on the last statement
                 BlockNode *blk = (BlockNode *)*nodesp;
                 if (!ifBlockJumps(blk))
-                    iexpCoerce(&nodesLast(blk->stmts), maybeType);
+                    iexpCoerceToMeet(&nodesLast(blk->stmts), maybeType);
             }
         }
     }

@@ -109,5 +109,28 @@ fn main() i32 {
   expect(has(&t2.text, "\r\n\r\nlate"), "the answer given after shutdown went out");
   e.wireSent(t2.n);
   expect(e.done(now), "over once it is answered and written");
+  expect(has(&t2.text, "Connection: close\r\n"), "an answer given after shutdown says close");
+
+  // Shutdown once the head has gone: the head is as it was, and a pipelined request is not taken
+  var f = ServerConn.make(Config.make(), None, now);
+  f.wireIn(piece("GET /three HTTP/1.1\r\nHost: h\r\n\r\nGET /four HTTP/1.1\r\nHost: h\r\n\r\n"), now);
+  match f.next(now) {
+    case is Request {}
+    else {expect(false, "a request, another behind it");}
+  }
+  answer(&mut f, "gone");
+  let t3 = take(&mut f, now);
+  f.wireSent(t3.n);
+  expect(!has(&t3.text, "Connection: close\r\n"), "an answer before shutdown does not say close");
+  f.shutdown();
+  match f.next(now) {
+    case is End {}
+    else {expect(false, "the first request's end");}
+  }
+  match f.next(now) {
+    case is Request {expect(false, "no request is taken after shutdown");}
+    else {}
+  }
+  expect(f.done(now), "over, the second request unanswered");
   done()
 }

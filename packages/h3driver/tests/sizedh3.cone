@@ -1,0 +1,359 @@
+// A streamed response body with a declared length ('HttpResponse.sized', row 1133) over HTTP/3, against actorhttp's
+// client: actorhttp's sized covers HTTP/1.1 and HTTP/2 (that package links no QUIC). Byte i of every body is i mod 251.
+// Checked: an exact body of 100000 bytes comes whole; a body that ends short (60000 of 100000) and one that runs long
+// (120000), each a reset, the walk ending in an Err and never whole; an exact body and one byte more, a reset; a
+// declared length of 0, the empty body whole and the generator dropped unwalked; a HEAD of a sized response, no body
+// and the generator dropped unwalked. (The HTTP/3 core takes Content-Length out of the head it hands the client, so
+// the header is not a row here; the length is enforced by the core and shows as these resets.)
+// Mutants, each making rows say NO: MUT_SIZED_SHORT_WHOLE (the end before the length finishes as whole),
+// MUT_SIZED_SEND_FIT (the fitting part of a long piece is sent).
+
+mod sizedh3;
+
+import stdio use *;
+import libc;
+import thread;
+import fs;
+import path use Path;
+import time use Instant, Duration;
+import sync use Channel, Sender, Receiver;
+import collections use List, String, AnyError;
+import iobuf use IoBuf;
+import iocore use SocketAddr;
+import http use *;
+import httpclient use Request;
+import tls;
+import actors;
+import aio use IoLimits;
+import stages use PieceItem;
+import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpHandler, HttpRequest, HttpResponse;
+import h3driver;
+
+const declared = 100000usize;
+const piece = 16384usize;
+
+let closed: Atomic[u64];             // producers told to close (their generator's frame finalized)
+let yielded: Atomic[u64];            // bytes the producers have yielded
+
+fn @initpure init() {
+  closed = Atomic[u64].of(0u64);
+  yielded = Atomic[u64].of(0u64);
+}
+
+fn yes(b: bool) &str {if b {"yes"} else {"NO"}}
+
+fn line(what: &str, b: bool) {printStr(what); printStr(": "); printStr(yes(b)); printStr("\n");}
+
+fn nap(ms: i64) {thread.sleep(Duration.fromMillis(ms));}
+
+// Waits for 'a' to reach 'want'
+fn reaches(a: &Atomic[u64], want: u64) bool {
+  var i = 0u32;
+  while i < 1000u32 {
+    if a.load() >= want {return true;}
+    nap(5i64);
+    i = i + 1u32;
+  }
+  false
+}
+
+// n bytes of the pattern from offset 'at'
+fn pattern(at: usize, n: usize) IoBuf {
+  var b = IoBuf(n);
+  var one = Array[u8, 251]() <- fill 0u8;
+  var i = 0usize;
+  while i < 251usize {one[i] = u8.from(i); i = i + 1usize;}
+  var done = 0usize;
+  while done < n {
+    let from = (at + done) % 251usize;
+    var m = 251usize - from;
+    if m > n - done {m = n - done;}
+    _ = b.append(&one[from ..< from + m]);
+    done = done + m;
+  }
+  b
+}
+
+// How many of these bytes are not the pattern's from 'at'
+fn wrong(bytes: &Array[u8], at: usize) usize {
+  var bad = 0usize;
+  var i = 0usize;
+  var k = at % 251usize;
+  while i < bytes.len {
+    if bytes[i] != u8.from(k) {bad = bad + 1usize;}
+    k = k + 1usize;
+    if k == 251usize {k = 0usize;}
+    i = i + 1usize;
+  }
+  bad
+}
+
+fn number(n: u64) String {
+  var s = String();
+  var digits = Array[u8, 20]() <- fill 0u8;
+  var v = n;
+  var k = 20usize;
+  while true {
+    k = k - 1usize;
+    digits[k] = '0' + u8.from(v % 10u64);
+    v = v / 10u64;
+    if v == 0u64 {break;}
+  }
+  s.appendBytes(&digits[k ..< 20usize]);
+  s
+}
+
+// ---- producers. Each holds a Told, whose end is the producer being told to close
+
+struct Told is Move {
+  fn final(self: &uni) {closed.add(1u64);}
+}
+
+// 'total' bytes of the pattern, 'size' at a time, awaiting nothing
+async fn made(told: Told, total: usize, size: usize) yields fn(back: Option[IoBuf]) PieceItem {
+  var at = 0usize;
+  while at < total {
+    let n = if total - at < size {total - at} else {size};
+    let b = pattern(at, n);
+    at = at + n;
+    yielded.add(u64.from(n));
+    yield Ok[IoBuf, AnyError](b);
+  }
+}
+
+// ---- the handler
+
+fn plain() ResponseHead {
+  var head = ResponseHead.make(200u16);
+  head.headers.add("Content-Type", "application/octet-stream");
+  head
+}
+
+actor App is HttpHandler {
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    var path = String();
+    path.append(req.path());
+    if path.view() == "/exact" {
+      return HttpResponse.sized(plain(), u64.from(declared), Uni(made(Told(), declared, piece)));
+    }
+    if path.view() == "/short" {
+      return HttpResponse.sized(plain(), u64.from(declared), Uni(made(Told(), 60000usize, piece)));
+    }
+    if path.view() == "/long" {
+      return HttpResponse.sized(plain(), u64.from(declared), Uni(made(Told(), 120000usize, piece)));
+    }
+    if path.view() == "/plusone" {
+      return HttpResponse.sized(plain(), 65536u64, Uni(made(Told(), 65537usize, piece)));
+    }
+    if path.view() == "/zero" {
+      return HttpResponse.sized(plain(), 0u64, Uni(made(Told(), 1000usize, piece)));
+    }
+    HttpResponse.empty(404u16)
+  }
+}
+
+// ---- the server
+
+fn makeApp() HttpHandler {
+  let a = App();
+  let r: HttpHandler = a;
+  r
+}
+
+actor Acceptor {
+  server: Server;
+
+  pub async fn open(self, cfg: ServerConfig, ports: Sender[u16]) {
+    var res = await actorhttp.listen(SocketAddr.localhost(0u16), cfg);
+    match &mut res {
+      case var &mut Ok(ok) {server <-> *ok;}
+      case let &mut Err(e) {printStr("listen failed: "); print <- e; printStr("\n"); libc.exit(1i32);}
+    }
+    ports.send(server.port());
+  }
+
+  pub async fn stop(self, done: Sender[u64]) {
+    server.close();
+    let c = await server.closed();
+    done.send(if c {1u64} else {0u64});
+  }
+}
+
+fn certs(name: &str) Path {
+  var p = String.from("../../../../../tls/tests/certs/");
+  p.append(name);
+  Path.fromString(p)
+}
+
+fn readText(name: &str) String {
+  var out = String();
+  let file = certs(name);
+  match fs.readFile(&file) {
+    case var Ok(r) {out <-> r;}
+    case let Err(e) {}
+  }
+  out
+}
+
+fn routes() HttpRoutes {
+  HttpRoutes.make().respond("", "/", &makeApp)
+}
+
+fn urlOf(secure: bool, port: u16, path: &str) String {
+  var u = String.from(if secure {"https://localhost:"} else {"http://127.0.0.1:"});
+  u.append(number(u64.from(port)).view());
+  u.append(path);
+  u
+}
+
+fn clientFor(port: u16) HttpClient {
+  var cfg = httpclient.Config.make();
+  cfg.tlsConfig.verify = tls.Verifier.roots(readText("ca.pem").view());
+  cfg.tlsConfig.offline = true;
+  cfg.http3 = Some[&fn(t: &tls.ClientConfig) Uni[httpclient.Http3]](&h3driver.plugin);
+  cfg.http3Origins.push(urlOf(true, port, ""));
+  cfg.http3Timeout = Duration.fromMillis(60000i64);   // a loaded machine must not send the fetch to TCP (default 1 s)
+  HttpClient.make(cfg, 33554432usize)
+}
+
+// ---- the client's rows
+
+struct Walked {
+  status: u16;
+  bytes: usize;
+  bad: usize;           // bytes that were not the pattern's
+  failed: bool;         // the walk ended in an Err
+  whole: bool;          // ...or came whole
+}
+
+fn nothing() Walked {Walked(0u16, 0usize, 0usize, true, false)}
+
+actor Rows {
+  c: HttpClient;
+  secure: bool;
+  port: u16;
+
+  // GET 'path' walked to its end; the bytes checked against the pattern
+  async fn get(self, path: String) Walked {
+    let u = urlOf(secure, port, path.view());
+    var w = nothing();
+    let lim = IoLimits.until(Instant.now() + Duration.fromSeconds(60i64));
+    let r = await c.streamIn(Request.get(u.view()), lim);
+    match r {
+      case var Ok(bs) {
+        w.status = bs.status;
+        w.failed = false;
+        var more = true;
+        while more {
+          let step = await bs.body.next(None[IoBuf]);
+          match step {
+            case var Some(item) {
+              match item {
+                case var Ok(b) {
+                  w.bad = w.bad + wrong(b.view(), w.bytes);
+                  w.bytes = w.bytes + b.len();
+                }
+                case is Err {w.failed = true; more = false;}
+              }
+            }
+            case is None {w.whole = true; more = false;}
+          }
+        }
+      }
+      case let Err(e) {}
+    }
+    w
+  }
+
+  async fn exact(self) bool {
+    let w = await self.get(String.from("/exact"));
+    line("  an exact body: whole", w.status == 200u16 && w.whole && w.bytes == declared && w.bad == 0usize);
+    true
+  }
+
+  async fn broken(self, what: String, path: String) bool {
+    let w = await self.get(path);
+    // the reset may reach the client before the head does, so the status is not asked
+    line(what.view(), w.failed && !w.whole);
+    true
+  }
+
+  // An exact body and a piece more: the byte past the length is never sent, and the stream is reset
+  async fn plusOne(self) bool {
+    let w = await self.get(String.from("/plusone"));
+    line("  an exact body and one byte more: not whole", w.status == 200u16 && w.failed && !w.whole);
+    true
+  }
+
+  async fn zero(self) bool {
+    let before = closed.load();
+    let w = await self.get(String.from("/zero"));
+    let told = reaches(&closed, before + 1u64);
+    line("  a declared length of 0: the empty body whole, the producer told", w.status == 200u16 && w.whole &&
+      w.bytes == 0usize && told);
+    true
+  }
+
+  // HEAD of a sized response: its length, no body, the generator dropped unstepped
+  async fn head(self) bool {
+    let before = closed.load();
+    let walkedBefore = yielded.load();
+    let u = urlOf(secure, port, "/exact");
+    var ok = false;
+    let r = await c.send(Request.make("HEAD", u.view()));
+    match r {
+      case let Ok(x) {
+        ok = x.status == 200u16 && x.body.len() == 0usize;
+      }
+      case let Err(e) {}
+    }
+    let told = reaches(&closed, before + 1u64);
+    line("  a HEAD: no body, the producer told, never stepped", ok && told && yielded.load() == walkedBefore);
+    true
+  }
+
+  pub async fn run(self, done: Sender[u64]) {
+    let a = await self.exact();
+    let b = await self.broken(String.from("  a body that ends short: not whole"), String.from("/short"));
+    let c0 = await self.broken(String.from("  a body that runs long: not whole"), String.from("/long"));
+    let d = await self.plusOne();
+    let e = await self.zero();
+    let f = await self.head();
+    done.send(1u64);
+  }
+}
+
+fn wait(drx: &mut Receiver[u64], secs: i64) {
+  match drx.recvTimeout(Duration.fromSeconds(secs)) {
+    case is Some {}
+    case is None {printStr("TIMED OUT\n"); libc.exit(1i32);}
+  }
+}
+
+fn protocol() {
+  printStr("HTTP/3\n");
+  let certFile = certs("server.pem");
+  let keyFile = certs("server.key");
+  let cfg = ServerConfig.make().secure(tls.ServerConfig.make(&certFile, &keyFile)).offerHttp3(&h3driver.plugin)
+    .routes(routes()).shutdownWithin(Duration.fromMillis(300i64));
+  var ptx: Sender[u16];
+  var prx: Receiver[u16];
+  ptx, prx = Channel[u16].make();
+  var dtx: Sender[u64];
+  var drx: Receiver[u64];
+  dtx, drx = Channel[u64].make();
+  let acceptor = Acceptor(Server.none());
+  acceptor.open(cfg, ptx.clone());
+  let port = prx.recv() || 0u16;
+  let rows = Rows(clientFor(port), true, port);
+  rows.run(dtx.clone());
+  wait(&mut drx, 120i64);
+  acceptor.stop(dtx.clone());
+  let x = drx.recvTimeout(Duration.fromSeconds(20i64)) || 0u64;
+  line("  server closed", x == 1u64);
+}
+
+fn main() i32 {
+  protocol();
+  0i32
+}

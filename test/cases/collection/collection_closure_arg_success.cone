@@ -1,0 +1,51 @@
+// A closure handed beside a borrow (row 1207): what stays accepted. The manual's 'visit' over a plain local
+// list (the closure holds nothing that reaches the list), and the same shape through a shared 'mut' owner
+// where the closure's type is marked '+ ShapeKeeping' (a promise not to replace what a view points into).
+// (collection_flow_closure_arg_beside_borrow holds the refused shapes.)
+
+mod collection_closure_arg_success;
+
+import stdio use *;
+import collections use *;
+
+struct Voice {
+  pub pack: List[f32];
+  pub fn style(self: &) &Array[f32] { self.pack.view() }
+}
+
+alias Twin = fn();
+
+fn fresh(x: f32) List[f32] {
+  var l = List[f32]();
+  var i = 0;
+  while i < 64 { l.push(x); i = i + 1; }
+  l
+}
+
+fn visit(xs: &List[i32], f: &<fn(x: &i32)) {
+  each x in xs.iter() { f(x); }
+}
+
+fn go(v: &Voice, tw: &<Twin + ShapeKeeping) {
+  let s = v.style();
+  tw();
+  print <- i32.from(s[0usize]), "\n";
+}
+
+fn main() {
+  var l = List[i32]();
+  l.push(1);
+  l.push(2);
+  let g = fn(x: &i32) { print <- *x, "\n"; };
+  visit(&l, &g);
+  let s = l.view();
+  g(&s[0usize]);
+  print <- s[1usize], "\n";
+
+  let rv = Rc[mut, Voice](Voice(fresh(7f32)));
+  let held = rv;
+  let t = fn() [held] {
+    print <- i32.from(held.pack[0usize]), "\n";
+  };
+  go(&*rv, &t);
+}

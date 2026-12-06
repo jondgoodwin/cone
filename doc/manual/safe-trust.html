@@ -15,7 +15,11 @@
 
 	<p style="margin-left: 40px;"><i>Note: <span class="pre">trust</span> can be written, but nothing yet requires
 		it: the operations it guards (below) compile today without it, and the casts it would allow are refused
-		even inside it. <span class="pre">trust</span> over a whole file or module, and untagged overlays, have no
+		even inside it. <span class="pre">trust</span> over a whole file is written on its <span class="pre">mod</span> line,
+		<span class="pre">mod raw trust;</span>, and covers every operation in that file. A folder module cannot be
+		trusted as a whole: give each file that needs it its own <span class="pre">mod name trust;</span> line (a
+		one-file submodule, as a raw C binding is: <span class="pre">mod cbind trust;</span>), or write
+		<span class="pre">trust</span> on the code that needs it. Untagged overlays have no
 		spelling yet.</i></p>
 
 	<p>The compiler's gift is rigour: it notices, every time, when code breaks one of its rules. But its rules
@@ -72,6 +76,40 @@ extern trust {
 		<span class="pre">trust</span> belongs to where the generic is written, so instantiating it widens nothing.
 		A macro's covers the macro's own text, and not the arguments its caller writes. It turns off only the
 		checks listed below: borrow rules, permissions and type checks stay on inside it.</p>
+
+	<h2 id="needstrust">A function that needs trust</h2>
+	<p>A function can ask its callers for <span class="pre">trust</span> by being marked
+		<span class="pre">@needstrust</span> after <span class="pre">fn</span>. It does nothing the compiler could not
+		check; what it asks is a promise the caller makes, that the call suits what it is called on. Its own body is
+		not trusted: if the body does something the compiler cannot check, it writes <span class="pre">trust</span>
+		there, as any function does.</p>
+<pre>
+// Valid only when 'type' is this kind's: the compiler cannot check which kind the event holds
+pub fn @needstrust windowMut(self: &amp;mut) &amp;mut WindowEvent { trust &amp;mut *(self as *Event as *WindowEvent) }
+
+let w = trust ev.windowMut();
+</pre>
+	<p>A call, or taking the function as a value, outside <span class="pre">trust</span> is listed by
+		<span class="pre">conec --report-trust</span> as a <span class="pre">needstrust</span> site, as an unvouched
+		<span class="pre">extern</span> call is.</p>
+
+	<h2 id="promise">Promises about a type</h2>
+	<p>A type that declares <span class="pre">Sendable</span> or <span class="pre">Shareable</span> is taken at its
+		word. Where its own fields would already make it so, the declaration says only what the compiler concludes
+		itself. Where they would not (a raw pointer in a type declared <span class="pre">Sendable</span>, a counted
+		owner whose count is not atomic in one declared <span class="pre">Shareable</span>), it is a promise the
+		programmer makes, and writing <span class="pre">trust</span> after <span class="pre">is</span> says so. One
+		<span class="pre">trust</span> vouches for the whole <span class="pre">is</span> list.</p>
+<pre>
+struct Handle is trust Sendable {
+  p: *u8;                 // the programmer vouches that only one thread uses it at a time
+}
+</pre>
+	<p><span class="pre">conec --report-trust</span> lists a promise written without <span class="pre">trust</span> as
+		a <span class="pre">promise</span> site, naming the type and the marker. A declaration the compiler could have
+		concluded itself needs no <span class="pre">trust</span>; the report lists it as <span class="pre">provable</span>,
+		which is information and no site. A generic type that declares a marker, whatever its argument holds, is read
+		from its own fields: <span class="pre">struct Box[T] is Sendable { p: *T }</span> is a promise.</p>
 
 	<h2 id="allows">What trust allows</h2>
 	<p>Safety comes from the programmer and the compiler working together, each bringing what the other lacks.

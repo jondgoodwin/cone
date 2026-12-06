@@ -725,7 +725,13 @@ pub struct @opaque Array[T] is GcTraceElements {
   pub fn fillCopy overload fill(self: &mut, v: T) where T is Copy {
     let p = self as *T;
     var i = 0usize;
-    while i < self.len { mem.writeRaw[T](p + i, v); i = i + 1usize; }
+    if mem.needsFinal[T]() {
+      // Each element it replaces is finalized, as 'copyFrom' does
+      while i < self.len { mem.finalize[T](p + i); mem.writeRaw[T](p + i, v); i = i + 1usize; }
+    }
+    else {
+      while i < self.len { mem.writeRaw[T](p + i, v); i = i + 1usize; }
+    }
   }
 
   pub fn fillClone overload fill(self: &mut, v: T) where T is Move && T is Clone {
@@ -2089,18 +2095,14 @@ pub struct @opaque Array[T] is GcTraceElements {
   // joined, to be sorted as one; otherwise each is sorted and the two merged. The entries are
   // the run [lo, mid) and the run [mid, hi), 'sortedX' and 'sortedY' saying which are sorted;
   // answers whether the one run they make is. It takes the entries' values, not the stack's
-  // arrays: a '&mut' of a local beside elements the checker cannot see into (virtual
-  // references) is refused, as the callee might store the borrow in them
+  // arrays
   fn collapseRuns[F: fn(a: &T, b: &T) i32](self: &mut, lo: usize, mid: usize, hi: usize, sortedX: bool, sortedY: bool, scratch: *MemRegion, root: &mut SortScratch[T], order: &F) bool {
     if !sortedX && !sortedY && hi - lo <= (if self.len >= 96usize { self.bufElems() } else { self.len / 2usize }) {
       return false;
     }
-    // (handed on through a raw pointer, so that no loan of '*root' goes with it: elements
-    // that are borrows could else be taken to keep one, and none of these stores into them)
-    let held = root as *SortScratch[T];
-    if !sortedX { self.sortUnsorted(lo, mid - lo, scratch, held as &mut SortScratch[T], order); }
-    if !sortedY { self.sortUnsorted(mid, hi - mid, scratch, held as &mut SortScratch[T], order); }
-    self.mergeRuns(lo, mid, hi, scratch, held as &mut SortScratch[T], order);
+    if !sortedX { self.sortUnsorted(lo, mid - lo, scratch, root, order); }
+    if !sortedY { self.sortUnsorted(mid, hi - mid, scratch, root, order); }
+    self.mergeRuns(lo, mid, hi, scratch, root, order);
     true
   }
 
@@ -2117,8 +2119,6 @@ pub struct @opaque Array[T] is GcTraceElements {
     }
     else {
       let p = self as *T;
-      // (as in collapseRuns: handed on with no loan of '*root')
-      let held = root as *SortScratch[T];
       // The shortest run that is kept as it is found, and how much a shorter one takes with
       // it to be left unsorted (more for a large array, so that a stretch with no run is not
       // tracked in thousands of small pieces; a longer piece would swallow nearly sorted input)
@@ -2153,7 +2153,7 @@ pub struct @opaque Array[T] is GcTraceElements {
           while top > 1usize && powers[top - 2usize] > power {
             let x = top - 2usize;
             let y = top - 1usize;
-            sorted[x] = self.collapseRuns(bases[x], bases[y], bases[y] + lens[y], sorted[x], sorted[y], scratch, held as &mut SortScratch[T], order);
+            sorted[x] = self.collapseRuns(bases[x], bases[y], bases[y] + lens[y], sorted[x], sorted[y], scratch, root, order);
             lens[x] = lens[x] + lens[y];
             top = top - 1usize;
           }
@@ -2168,11 +2168,11 @@ pub struct @opaque Array[T] is GcTraceElements {
       while top > 1usize {
         let x = top - 2usize;
         let y = top - 1usize;
-        sorted[x] = self.collapseRuns(bases[x], bases[y], bases[y] + lens[y], sorted[x], sorted[y], scratch, held as &mut SortScratch[T], order);
+        sorted[x] = self.collapseRuns(bases[x], bases[y], bases[y] + lens[y], sorted[x], sorted[y], scratch, root, order);
         lens[x] = lens[x] + lens[y];
         top = top - 1usize;
       }
-      if !sorted[0usize] { self.sortUnsorted(0usize, n, scratch, held as &mut SortScratch[T], order); }
+      if !sorted[0usize] { self.sortUnsorted(0usize, n, scratch, root, order); }
     }
   }
 
@@ -2186,11 +2186,7 @@ pub struct @opaque Array[T] is GcTraceElements {
   pub fn sortBy[F: fn(a: &T, b: &T) i32](self: &mut, order: &F, scratchIn: *MemRegion = null) {
     let scratch = if scratchIn == null { heapRegion() } else { scratchIn };
     var root = SortScratch[T](null, 0usize, null);
-    // The reference is made from a raw pointer, so no loan of the local goes with it: beside
-    // elements the checker cannot see into (virtual references), a '&mut' of a local is refused.
-    // It is sound because 'root' outlives the call, and 'sortRuns' is checked against its own
-    // signature, so its body stores nothing of the scratch in the elements
-    self.sortRuns(order, scratch, true, (&mut root as *SortScratch[T]) as &mut SortScratch[T]);
+    self.sortRuns(order, scratch, true, &mut root);
     if root.buf != null {
       (scratch as &MemRegion).release(root.buf as *u8, self.bufElems() * mem.sizeof[T]());
     }
@@ -3952,6 +3948,9 @@ pub struct Rwcell is LockPermission {
 // CarriesRegion, made there, is handed when its construction names none. An
 // arena's is a pointer to an object of its own (the arena package), so the region
 // stays put when the arena value is moved.
+// The four hooks are installed by user code (arenas, actors, tests). The collection rule's record query
+// (shapeinfer.c, siRunsRecordKey) reads a call through one as running nothing an include file records,
+// and relies on the compiler refusing (ErrorRegionHook) a function that does, stored into one.
 pub struct MemRegion {
   pub allocFn: &fn(r: *MemRegion, bytes: usize, align: usize) *u8;
   pub resizeFn: &fn(r: *MemRegion, block: *u8, oldBytes: usize, newBytes: usize, align: usize) *u8;
@@ -4316,6 +4315,24 @@ pub struct @opaque mem {
   pub fn @intrinsic ceil[T](x: T) T;
   pub fn @intrinsic round[T](x: T) T;
   pub fn @intrinsic fma[T](x: T, y: T, z: T) T;
+
+  // The x86 SHA-256 instructions, each over a Vector[u32, 4] (T is nothing
+  // else), in the order the instructions take their operands: 'sha256rnds2'
+  // is two rounds (cdgh and abef the state's halves, wk two words with their
+  // round constants added; the new abef), 'sha256msg1' and 'sha256msg2' the
+  // two steps of the message schedule. A call is allowed only in a function
+  // declared '@target("sha,...")' (ErrorTargetNeeded), and guarded by
+  // 'mem.cpuHas("sha")'. No fallback body: they are the hardware's, and on a
+  // target that is not x86 a call is refused
+  pub fn @intrinsic sha256rnds2[T](cdgh: T, abef: T, wk: T) T;
+  pub fn @intrinsic sha256msg1[T](a: T, b: T) T;
+  pub fn @intrinsic sha256msg2[T](a: T, b: T) T;
+
+  // Whether the processor running the program has a CPU feature: a string
+  // literal naming one of '@target''s (sse4.1, ssse3, sse4.2, aes, pclmul, sha),
+  // else ErrorTargetFeature. Answered from 'cpuid' the first time and kept; false
+  // on a target that is not x86. No fallback body
+  pub fn @intrinsic cpuHas(feature: &str) bool;
 }
 
 // ATOMIC VALUES: Atomic[T], an integer, a bool or a raw pointer that several

@@ -640,7 +640,7 @@ the module's own.
    conforming module), so a default's body names another member bare. Done once
    per trait. Its default bodies count as expanded ones (`fnDclIsExpanded`), so
    what they name of the declaring module is marked for a library to export.
-3. **Meet each member.** A member the module has a name for is met by it: a
+3. **Satisfy each member.** A member the module has a name for is satisfied by it: a
    declaration of the module, or a name its folds brought, what it `extends`
    among them — conformance is a question of names and signatures, as a struct
    trait's is. A member it has no name for is a **missing requirement**
@@ -684,8 +684,8 @@ open.
 (`modTraitCheck`, at the start of `modTypeCheck`, once both sides have types): a
 function or an overload name for a function, one candidate with exactly the
 member's signature (`fnSigEqual`), or else the sole candidate whose signature is a
-subtype of it by a recast alone (`fnSigMeets`, as a struct's method meets a trait's:
-nodes/struct.md, "A method meets a requirement as a subtype"; a conversion is no
+subtype of it by a recast alone (`fnSigMeets`, as a struct's method satisfies a trait's:
+nodes/struct.md, "A method satisfies a requirement as a subtype"; a conversion is no
 recast, and no coercion stands in for the signature); a global
 for a global, of the member's type and permission. Each difference is
 `ErrorModTraitMismatch` at the `is`, naming the member, except a function whose
@@ -694,7 +694,7 @@ signature differs by a variant/enum held by value, which is `ErrorFnRefByValue`
 construction and is passed over, and where a difference was reported the copies
 are marked checked rather than analyzed, since their bodies were written against
 the trait's members and would report the difference again. An `extern`
-declaration meets a requirement, as an include file will declare what a
+declaration satisfies a requirement, as an include file will declare what a
 package's object defines. Visibility is not compared.
 
 **A path through a module trait is refused** (`fnCallNameResPath`): `Runner.run`
@@ -1339,7 +1339,7 @@ statement by statement, whether the text goes in whole, goes in cut to an
 
 **Beyond the exported set**, two kinds go in because an importer's compile
 reads them without naming them: a type's `final` and `clone`, which decide what dropping or copying a value
-does; and a method meeting a requirement of a trait its type is, which the
+does; and a method satisfying a requirement of a trait its type is, which the
 importer's type check asks for. The last two are exported too, public or not
 (`fnIsTypeLifecycle`, `fnIsTraitMethod`), since an importer's drop and its
 vtables call them. And **a type goes in whenever an included declaration names
@@ -1517,6 +1517,60 @@ A block is a submodule in every respect a drawn one is (`parseModuleBlock`):
 owned by the module it is written in, bound in its namespace, given `core`,
 parsed with its own namespace hooked, generated when its parent is — never, in an
 include file.
+
+**The held record, and the record version (row 1124).** A function the file cuts
+to `extern` is written with `@heldwrites N` after `fn` when the held walk
+(`siHeldWalk`, [flow](../phases/flow.md), `skHeld`) finds, in its body or what it
+runs, a call that writes through, or a death that drops, a virtual reference it
+holds: `N` is a mask (`shapeHeldRecord`), bit 0 "whatever the caller hands in",
+bit k+1 "when parameter k is held", so the importer, which has no body to walk,
+asks the record at each call, method call dispatched by tag, imported `final` a
+death runs, and a value's own death (`siHeldBodiless`, `skDeathAsk`). Nothing is
+written for a function nothing was found in. A body the file carries (a generic's,
+`inline`, a trait default, an actor's) is walked by the importer, and its `extern`
+callees carry their own records, so the record is transitive. A function the
+walk could not read when the package was compiled is recorded as found. The
+record is the compiler's own: `@heldwrites` is accepted only where a module
+block is (`ParseState.generated`) and is `ErrorHeldRecord` in source, in a
+hand-written include file, and without its number (`module_include_record_source`).
+The banner's last line is the record version (`IncFileRecordStamp`,
+`incFileRecordCurrent`); a generated file without it was written before the
+record, would read as a package nothing was found in, and is
+`ErrorIncStale` where it is imported, "compile the package again"
+(`module_include_record_stale`). Congo's cache key holds the compiler's own
+content, so it never hands a new compiler an old file; a direct `conec` user who
+keeps one meets the error. Change the version with the record's meaning.
+Version 2 (row 1166) added `@arenaheld` after `struct` or `enum` on a type
+the package allocates into an arena (`alloc`, `new a[T]`, `DynArena`) whose death runs code
+(`incSeedArena`; for an `Rc`, instance, array or tuple allocated, the declared structs it reaches,
+`incMarkReached`, a private one written into the file by `incWant`). The importer's parse
+calls `shapeArenaImport`, so the program's arena record holds the type as if the program allocated it
+([flow](../phases/flow.md)). Like `@heldwrites` it is the compiler's own: in source it is
+`ErrorHeldRecord`.
+Tests: `collection_shapekeeping_held_link` (the record the generator writes,
+pinned), `collection_flow_shapekeeping_held_xpkg` (each imported shape refused).
+
+**The reshape record (row 1196, Bug 145).** A cut function whose body, or what it
+runs, replaces a collection or owner reached through a `var` global of its package is
+written with `@reshapes "T" "U" ...` after `fn` (before `@heldwrites` and the other
+records), `shapeReshapeRecord`: the types are the compile's universe (every type
+reachable from every noted global) that `shapeTypeReshapes` finds the body
+reshaping, plus the keys of every include-file function the body runs (a library
+that owns no global carries what its callee records), each as `itypeSpellCat` spells
+it at the top level of the type. The importer, with no body to walk, reads it at the
+call (`siHeldBodiless`, `siRecordHits`): a borrow held across the call into a value of
+a recorded type, through a shared owner, is the 1339 "changes the shape of a 'List'
+through a global" (see [flow](../phases/flow.md), "A library's own globals are stated
+in its include file"). A body the file carries is walked by the importer, and its
+`extern` callees carry their own records. Written by the compiler only (`ErrorHeldRecord`
+in source). Every key an include file records is also kept by the importer, and a
+type spelled as one counts as reached by a global (`shapeRecordKeyKnown`), but only for a callee that may run
+a function recording it (`reshapeGlobalsReachFor`, `siRunsRecordKey`; row 1243), so a visible body that runs a
+recorded callee is asked too and one that does not is not.
+The record is version 3 since this record (it is version 2 plus `@reshapes`). Tests: `collection_reshape_global_link` (the
+record the generator writes, pinned), `collection_flow_reshape_global_xpkg` (refused
+directly, transitively, across libraries, generically and through `make`),
+`collection_reshape_global_xpkg_mutant` (the record dropped, accepted).
 
 `module_build_link`, `module_init_link`, `module_generic_link`,
 `module_include_roundtrip`, `module_include_nested` and
@@ -2129,6 +2183,19 @@ modules, and that is refused. A helper's own assignment to a global does not
 count as `init` setting it (the target of an assignment is not a read, and only
 `init`'s flow records a set), so a helper that sets a global and then reads it,
 called before `init` sets it, is refused.
+
+**`trust`'s declarations, as `--report-trust` reads them** (`ir/trustreport.c`).
+`@needstrust` sets `FnDclNode.needstrust` (`parseFn`); a call or a taking as a value
+of such a function is a `needstrust` site (`walkCall`, `walkName`), and its own body
+is not trusted. `is trust` sets `StructNode.vouchedis`. `reportPromises` lists a
+struct's `is Sendable` or `is Shareable` as a `promise` site where
+`itypeFieldsThreadBound` or `itypeFieldsNotShareable` (a struct's own fields and enum
+variants, not its own declaration) say the type would not have it unasked, and
+as `provable` information where they say it would; it skips generic instances,
+`trust`-covered structs and `is trust`. `mod name trust;` (`parseModuleDcl`, after the
+type parameters) records the file's whole text with `trustAddRange`, once the
+declaration is accepted; a folder module (`foldersym`, or a build of many files) is
+refused there (1630), since the one-file submodule is how a file asks for it.
 
 **Setups: a `let` global given a value written where it is declared** (rule 4;
 `modAddSetup`, `modSetupOrder`, `modSetupBuild`). `varDclTypeCheck` type checks a

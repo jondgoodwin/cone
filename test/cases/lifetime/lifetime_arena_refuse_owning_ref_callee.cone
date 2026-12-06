@@ -1,0 +1,27 @@
+// Row 1203, the callee form. A function handed the caller's arena and a borrow stores a 'Guard' of the
+// borrow into the arena through an owning reference ('Uni', 'Rc'): the arena's death runs 'Guard.final' on a
+// borrow the arena does not hold the lifetime of, so the body is refused where it stores (as it is for 'Guard'
+// held directly). The by-value argument of the arena's method, instanced with an owning reference, was taken
+// for a borrow parameter and no store was recorded.
+
+mod lifetime_arena_refuse_owning_ref_callee;
+
+import stdio use *;
+import collections use *;
+import arena use *;
+
+struct Guard {
+  r: &mut List[i32];
+  fn final(self: &uni) { r.clear(); }
+}
+
+fn stashRc(ar: &mut Arena, o: &mut List[i32]) { ar.alloc(Rc[mut, Guard](Guard(o))); }  //~ ErrorCallEscape "Call could store the borrow the caller lent through 'o'"
+fn stashUni(ar: &mut Arena, o: &mut List[i32]) { ar.alloc(Uni[Guard](Guard(o))); }  //~ ErrorCallEscape "Call could store the borrow the caller lent through 'o'"
+fn stashNamed(ar: &mut Arena, o: &mut List[i32]) { var g = Rc[mut, Guard](Guard(o)); ar.alloc(g); }  //~ ErrorCallEscape "Call could store the borrow the caller lent through 'o'"
+
+fn main() {
+  var d = List[i32]();
+  d.push(7);
+  if true { var ar = Arena(); stashRc(&mut ar, &mut d); stashUni(&mut ar, &mut d); stashNamed(&mut ar, &mut d); }
+  printInt(i64.from(d.len()));
+}

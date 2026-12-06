@@ -134,8 +134,9 @@ fn newStream(id: u64, kind: StreamKind, buffer: usize) H3Stream {
 
 // Append bytes to what a stream is to send, gathering small writes in its
 // tail. False when the buffer pool refused the tail's buffer (iobuf's
-// tryMake, the pool at the reserve of its maxBytes): the connection is to end
-// Overloaded (Connection.starve), and the bytes after are not kept
+// tryMake, the pool at the reserve of its maxBytes): that request stream is to
+// be reset (Connection.refuseStream), not the connection, and the bytes after
+// are not kept
 fn putBytes(s: &mut H3Stream, bytes: &Array[u8]) bool {
   var i = 0usize;
   while i < bytes.len {
@@ -149,6 +150,33 @@ fn putBytes(s: &mut H3Stream, bytes: &Array[u8]) bool {
     i = i + s.tail.append(&bytes[i ..< bytes.len]);
   }
   true
+}
+
+// What the driver handed on, into a stream's input so that it holds one partly
+// filled block at the most (THE BLOCK BUDGET counts a smallest block for each
+// segment less its bytes). 'Chain.pushJoin' alone joins a piece only when the
+// whole of it fits the last block, so a piece that does not fit starts a block
+// of its own and leaves the last one part empty; on Linux, where pieces come
+// small and of mixed sizes, about three quarters of the waste that ended
+// connections sat in this layer (row 1219). Here the first part of such a
+// piece fills the last block and the rest, moved to the front of the piece's
+// own buffer, starts the next. A byte is copied once at the most; a piece that
+// would cross the chain's bound is left to 'push', which refuses it. The same
+// as the driver's own private 'pushFilled'. None once it is in, or Some(buf)
+// back.
+fn pushFilled(ch: &mut Chain, buf: IoBuf) Option[IoBuf] {
+  var plain = false;      // the break switch: one block a piece, no joining
+  #if #defined("MUT_H3_NO_JOIN") {plain = true;}
+  if plain {return ch.push(buf);}
+  let n = buf.len();
+  let room = ch.lastRoom();
+  if room == 0usize || n <= room || ch.len() + n > ch.bound() {return ch.pushJoin(buf);}
+  var rest = buf;
+  let k = ch.appendLast(&rest.view()[0usize ..< room]);
+  let w = rest.whole();
+  w.copyWithin(k, n, 0usize);
+  rest.setLen(n - k);
+  ch.push(rest)
 }
 
 // A body buffer: copied in after what is gathered when small, else queued
@@ -393,7 +421,9 @@ pub struct Connection is Move {
   // The peer asked us to stop sending on a stream (QUIC's STOP_SENDING)
   // with code: its side is reset with that code. H3_NO_ERROR is a server
   // saying it needs no more of a request it has answered (section 4.1);
-  // any other code fails the exchange
+  // any other code fails the exchange. A server's exchange fails so too
+  // with its request read whole and its response still going: the client
+  // has abandoned it, and nothing else would tell the program
   pub fn handleStopSending(self: &mut, stream: u64, code: u64, at: Instant) {
     now = at;
     if closed || gone {return;}
@@ -413,7 +443,8 @@ pub struct Connection is Move {
     s.writeDone = true;
     s.ws = WriteState.Done;
     commands.push(Transmit.Reset(s.id, code));
-    if code != h3NoError && !s.reported && s.rs != ReadState.Done && s.rs != ReadState.Stopped {
+    let reading = s.rs != ReadState.Done && s.rs != ReadState.Stopped;
+    if code != h3NoError && !s.reported && (reading || !clientRole) {
       let e = HttpError(kindOfCode(code), 0u16, clientRole && s.rs == ReadState.Head,
         String.from("the peer asked to stop sending"), Some[u64](code), ErrorScope.Stream);
       self.endStream(s, e, h3RequestCancelled);
@@ -623,7 +654,10 @@ pub struct Connection is Move {
     requestFields(&head, &body, &mut fields, file, line);
     var s = newStream(id, StreamKind.Request, cfg.streamBuffer);
     s.isHead = head.method == Method.Head;
-    self.putSection(&mut s, &fields);
+    // (the stream has no record yet, and no peer has heard of it: a refusal here ends the connection)
+    if !self.putSection(&mut s, &fields) {
+      self.starve("the buffer pool is full (iobuf maxBytes): no buffer for a stream's output");
+    }
     if body.isUnsized() || (body.isSized() && body.length > 0u64) {
       s.ws = WriteState.Body;
       s.wSized = body.isSized();
@@ -668,7 +702,7 @@ pub struct Connection is Move {
     var fields = List[HeaderField]();
     let none = BodyLength();
     responseFields(&head, &none, &mut fields, file, line);
-    self.putSection(r, &fields);
+    if !self.putSection(r, &fields) {self.refuseStream(r);}
   }
 
   // Body bytes on a stream, moved in: None once they are queued (or dropped,
@@ -690,7 +724,7 @@ pub struct Connection is Move {
     var head = List[u8]();
     encodeFrameHead(&mut head, frameData, u64.from(n));
     if !putBytes(s, head.view()) {
-      self.starve("the buffer pool is full (iobuf maxBytes): no buffer for a stream's output");
+      self.refuseStream(s);
       return None;
     }
     putBuf(s, buf);
@@ -718,7 +752,10 @@ pub struct Connection is Move {
     if !trailers.isEmpty() {
       var fields = List[HeaderField]();
       trailerFields(&trailers, &mut fields, file, line);
-      self.putSection(s, &fields);
+      if !self.putSection(s, &fields) {
+        self.refuseStream(s);
+        return;
+      }
     }
     s.ws = WriteState.Done;
     s.fin = true;
@@ -785,7 +822,9 @@ pub struct Connection is Move {
   // no room for a buffer this connection needs. Every exchange open fails
   // Overloaded and the connection closes with H3_INTERNAL_ERROR. The driver
   // calls it for the buffers it makes (a receive's, a copy's); the connection
-  // calls it for its own
+  // calls it for its own shared streams' (control, QPACK) and a client's
+  // first request head. A request stream's output refused a buffer is not
+  // this: that one stream is reset (refuseStream) and the connection goes on
   pub fn starve(self: &mut, why: &str) {
     if closed || gone {return;}
     let e = HttpError.coded(ErrorKind.Overloaded, h3InternalError, ErrorScope.Connection, why);
@@ -872,7 +911,7 @@ pub struct Connection is Move {
 
   // Take bytes into a stream's input. Past its bound is a program error
   fn take(self: &mut, s: &mut H3Stream, buf: IoBuf, file: &Array[u8], line: u32) {
-    match s.input.pushJoin(buf) {
+    match pushFilled(&mut s.input, buf) {
       case let Some(b) {panic("http3: handleStream past the stream's read credit", file, line);}
       case is None[IoBuf] {}
     }
@@ -963,14 +1002,34 @@ pub struct Connection is Move {
   }
 
   // A field list as one field section, in a HEADERS frame, on a stream
-  fn putSection(self: &mut, s: &mut H3Stream, fields: &List[HeaderField]) {
+  // False when the buffer pool refused a buffer for it (iobuf's tryMake): nothing of it is sent, and the caller
+  // is to refuse the stream (refuseStream). QPACK: the encode has already made its inserts, which went to the
+  // encoder stream and stay (the peer has them, so the two tables are in step), and registered the section; the
+  // section is forgotten here, as a Stream Cancellation would, so it holds no table entry and no blocked-stream
+  // slot. Only that newest section: an earlier one on the stream may have gone out and will be acknowledged
+  fn putSection(self: &mut, s: &mut H3Stream, fields: &List[HeaderField]) bool {
     var sec = List[u8]();
-    enc.encode(s.id, fields.view(), &mut sec);
+    let before = enc.unacknowledgedSections();
+    enc.encode(s.id, fields.view(), &uni sec);
     var head = List[u8]();
     encodeFrameHead(&mut head, frameHeaders, u64.from(sec.len()));
     if !putBytes(s, head.view()) || !putBytes(s, sec.view()) {
-      self.starve("the buffer pool is full (iobuf maxBytes): no buffer for a stream's output");
+      enc.forgetNewest(s.id, before);
+      return false;
     }
+    true
+  }
+
+  // The buffer pool refused a buffer for what one request stream is to send (sendData, putSection): that
+  // stream alone is reset and fails Overloaded (a Failed event, if the program knows of it); the connection
+  // goes on, as it does when the driver refuses a body copy (the h3driver package's header). The code is
+  // H3_REQUEST_REJECTED, which tells a client the request is safe to retry, only for a request the program has
+  // not seen; else H3_INTERNAL_ERROR. What the stream held is dropped, so its credit returns
+  fn refuseStream(self: &mut, s: &mut H3Stream) {
+    let code = if !clientRole && !s.requestSeen {h3RequestRejected} else {h3InternalError};
+    let e = HttpError.coded(ErrorKind.Overloaded, code, ErrorScope.Stream,
+      "the buffer pool is full (iobuf maxBytes): no buffer for a stream's output");
+    self.endStream(s, e, code);
   }
 
   // A server's final response, its body to follow (or not)
@@ -980,7 +1039,10 @@ pub struct Connection is Move {
     var fields = List[HeaderField]();
     let said = if status == 204u16 {BodyLength()} else {body};
     responseFields(&head, &said, &mut fields, file, line);
-    self.putSection(s, &fields);
+    if !self.putSection(s, &fields) {
+      self.refuseStream(s);
+      return;
+    }
     if noBody || body.isEmpty() || (body.isSized() && body.length == 0u64) {
       s.ws = WriteState.Done;
       s.fin = true;

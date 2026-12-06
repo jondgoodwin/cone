@@ -1,0 +1,238 @@
+// A completion taken while the socket's close is still taking the records off it
+// (shared.cone, COMPLETIONS AND A CLOSE; row 1109). The test is the waiter on a
+// port of its own, and 'testHoldTakeDown' pauses the close, which runs on a
+// thread of its own, between the handle ceasing to name anything and the records
+// being unmarked. The operation has already ended when the close begins, so on
+// Windows its completion is at the port and is taken inside the pause. The record
+// is let go by the time it is answered (isLetGo, what aio checks before it hands
+// a record to the awaiting actor), and answered once. Linux has no completion to
+// take: the close itself answers what waits, and the record is let go then too.
+//
+// 1. A datagram receive whose datagram has arrived (udpCompleted).
+// 2. An accept whose client has connected (acceptCompleted).
+// 3. A connect that has connected, closed by closeMade (connectCompleted).
+//
+// A mutant is a completion taking the entry's lock only while the handle is
+// published ('if self.lock(h)'): the record is answered still marked as listed,
+// and the case's "let go" check fails.
+
+mod completeclose;
+
+import testing use *;
+import thread;
+import collections use List;
+import sync use *;
+import time use Instant, Duration;
+import iobuf use *;
+import iocore use *;
+import diag;
+
+struct Ask {
+  tag: u64;
+}
+
+// Linux's struct epoll_event: the events and the 64-bit datum as two words
+struct Ev {
+  events: u32;
+  lo: u32;
+  hi: u32;
+}
+
+extern {
+  fn @c epoll_create1(flags: i32) i32;
+  fn @c epoll_wait(epfd: i32, events: *Ev, max: i32, timeout: i32) i32;
+  fn @c(system) CreateIoCompletionPort(h: usize, port: usize, key: usize, threads: u32) usize;
+  fn @c(system) GetQueuedCompletionStatus(port: usize, bytes: *u32, key: *usize, ov: *usize, ms: u32) i32;
+}
+
+fn openPort() usize {
+  #if #os == .windows {
+    CreateIoCompletionPort(0xFFFFFFFFFFFFFFFFusize, 0usize, 0usize, 1u32)
+  } #else {
+    usize.from(epoll_create1(0i32))
+  }
+}
+
+// Wait up to ms for the port's next event and give it to the table
+fn pollPort(port: usize, sh: &Shared, ms: u32, out: &mut List[*OpCore]) bool {
+  #if #os == .windows {
+    var bytes = 0u32;
+    var key = 0usize;
+    var ovp = 0usize;
+    GetQueuedCompletionStatus(port, &mut bytes as *u32, &mut key as *usize, &mut ovp as *usize, ms);
+    if ovp == 0usize {return false;}
+    sh.udpCompleted(ovp as *OpCore, bytes, out);
+    true
+  } #else {
+    var ev = Ev(0u32, 0u32, 0u32);
+    let n = epoll_wait(i32.from(port), &mut ev as *Ev, 1i32, i32.from(ms));
+    if n < 1i32 {return false;}
+    sh.udpReady(ev.lo, ev.hi, ev.events, out);
+    true
+  }
+}
+
+// The closing thread: closeSocket on h, or closeMade when h names nothing; what
+// the close itself answers (Linux) goes on the list 'out' points to
+struct Closer is Sendable {
+  sh: Shared;
+  h: Handle;
+  out: usize;
+}
+
+fn closeIt(c: Closer) u32 {
+  let to = c.out as *List[*OpCore];
+  if c.h.isNone() {
+    c.sh.closeMade(&mut *to);
+  } else {
+    c.sh.closeSocket(c.h, false, &mut *to);
+  }
+  0u32
+}
+
+fn at(l: &List[*OpCore], k: usize) *OpCore {*l[k]}
+
+// Close (h, or closeMade) on another thread, paused; take what the port holds
+// inside the pause; give the records answered either way in 'out'. Record p is
+// looked at as soon as it is answered, before the closing thread is joined: on
+// Windows that is what the thread taking the completion would go on to do
+fn closeAcross(port: usize, sh: &Shared, h: Handle, p: *OpCore, out: &mut List[*OpCore]) {
+  var byClose = List[*OpCore]();
+  let before = testTakeDownsHeld();
+  let t = thread.start(Closer(sh.clone(), h, &mut byClose as *List[*OpCore] as usize), &closeIt);
+  let limit = Instant.now() + Duration.fromSeconds(5i64);
+  while testTakeDownsHeld() == before && Instant.now() < limit {thread.yieldNow();}
+  #if #debug {
+    expect(testTakeDownsHeld() != before, "the close is paused with the record still listed");
+  } #else {
+    expect(true, "the close is paused with the record still listed");
+  }
+  #if #os == .windows {
+    pollPort(port, sh, 3000u32, out);
+    expect(out.len() == 1usize && (p as &OpCore).isLetGo(), "let go as soon as the completion has answered it");
+  } #else {
+    expect(true, "let go as soon as the completion has answered it");
+  }
+  t.join();
+  var k = 0usize;
+  while k < byClose.len() {
+    out.push(at(&byClose, k));
+    k = k + 1usize;
+  }
+  while pollPort(port, sh, 20u32, out) {}
+}
+
+fn checkAnswered(out: &List[*OpCore], p: *OpCore) {
+  expectUInt(u64.from(out.len()), 1u64, "answered once");
+  expect(out.len() == 1usize && at(out, 0usize) as usize == p as usize, "and it is the record");
+  expect((p as &OpCore).isLetGo(), "let go when it is answered");
+}
+
+fn portOf(lp: &mut Loop, h: Handle) u16 {
+  match lp.localAddr(h) {
+    case let Ok(x) {x.port()}
+    case let Err(e) {0u16}
+  }
+}
+
+fn drop(pool: &OpPool[Ask], p: *OpCore) {
+  let rec = pool.dissolve(p as *OpRec[Ask]);
+}
+
+fn main() i32 {
+  initAll();
+  let port = openPort();
+  var lp = Loop.mustMake();
+  lp.setWorkerPort(port);
+  let sh = lp.share();
+  let pool = OpPool[Ask].make();
+  var comps = List[Completion]();
+  var out = List[*OpCore]();
+  testHoldTakeDown(500u32);
+
+  // 1
+  {
+    var u = Handle.none();
+    match lp.bindUdp(SocketAddr.localhost(0u16), true) {
+      case let Ok(h) {u = h;}
+      case let Err(e) {expect(false, "1: a UDP socket is bound");}
+    }
+    let to = SocketAddr.localhost(portOf(&mut lp, u));
+    expect(lp.release(u), "1: let go to the workers");
+    let tx = lp.mustBindUdp(SocketAddr.localhost(0u16));
+    let rec = pool.take(Ask(1u64));
+    (*rec).core.kind = diag.kindRecvFrom;
+    (*rec).core.handle = u;
+    (*rec).core.buf = Some[IoBuf](IoBuf(64usize));
+    let r = rec as *OpCore;
+    expectUInt(u64.from(sh.issueWaiting(r)), u64.from(issuePending), "1: a datagram receive waits");
+    var b = IoBuf(16usize);
+    b.append("ping");
+    lp.submit(Op.SendTo(tx, to, b), Target.Here(1u64));
+    lp.poll(Instant.now() + Duration.fromMillis(50i64), &mut comps);
+    thread.sleep(Duration.fromMillis(50i64));
+    closeAcross(port, &sh, u, r, &mut out);
+    checkAnswered(&out, r);
+    #if #os == .windows {
+      expectUInt(u64.from((r as &OpCore).status), u64.from(diag.outcomeDone), "1: with its datagram");
+    } #else {
+      expectUInt(u64.from((r as &OpCore).status), u64.from(diag.outcomeCancelled), "1: with its datagram");
+    }
+    drop(&pool, r);
+    out.clear();
+    comps.clear();
+    lp.close(tx);
+  }
+
+  // 2
+  {
+    var l = Handle.none();
+    match lp.listen(SocketAddr.localhost(0u16), 16i32, true) {
+      case let Ok(h) {l = h;}
+      case let Err(e) {expect(false, "2: a listener");}
+    }
+    let to = SocketAddr.localhost(portOf(&mut lp, l));
+    expect(lp.release(l), "2: let go to the workers");
+    let rec = pool.take(Ask(2u64));
+    (*rec).core.kind = diag.kindAccept;
+    (*rec).core.handle = l;
+    let r = rec as *OpCore;
+    expectUInt(u64.from(sh.issueWaiting(r)), u64.from(issuePending), "2: an accept waits");
+    lp.submit(Op.Connect(to), Target.Here(2u64));
+    let limit = Instant.now() + Duration.fromSeconds(3i64);
+    while comps.len() == 0usize && Instant.now() < limit {
+      lp.poll(Instant.now() + Duration.fromMillis(5i64), &mut comps);
+    }
+    expectUInt(u64.from(comps.len()), 1u64, "2: the client connected");
+    thread.sleep(Duration.fromMillis(50i64));
+    closeAcross(port, &sh, l, r, &mut out);
+    checkAnswered(&out, r);
+    drop(&pool, r);
+    out.clear();
+    if comps.len() == 1usize {lp.close(comps[0usize].handle);}
+    comps.clear();
+  }
+
+  // 3
+  {
+    let l = match lp.listen(SocketAddr.localhost(0u16), 16i32) {
+      case let Ok(h) {h}
+      case let Err(e) {Handle.none()}
+    };
+    let rec = pool.take(Ask(3u64));
+    (*rec).core.kind = diag.kindConnect;
+    (*rec).core.setPeer(SocketAddr.localhost(portOf(&mut lp, l)));
+    let r = rec as *OpCore;
+    let got, h = sh.connect(r);
+    expectUInt(u64.from(got), u64.from(issuePending), "3: a connect waits");
+    thread.sleep(Duration.fromMillis(50i64));
+    closeAcross(port, &sh, Handle.none(), r, &mut out);
+    checkAnswered(&out, r);
+    drop(&pool, r);
+    out.clear();
+    lp.close(l);
+  }
+
+  testHoldTakeDown(0u32);
+  done()
+}

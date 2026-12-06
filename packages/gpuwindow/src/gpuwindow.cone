@@ -1,0 +1,94 @@
+// The gpuwindow package: the gpu package's window side. The gpu package imports no SDL (a compute program links
+// none of it); a program that shows a window makes its instance and its surface here.
+//
+//   mut win = Window.openVulkan("triangle");                       // the window package
+//   mut instance = gpuwindow.createWindowed("triangle", true);
+//   mut surface = gpuwindow.createSurface(&instance, win.sdlHandle());
+//   mut adapter = instance.requestAdapter(&surface, POWER_PREFERENCE_HIGH_PERFORMANCE);
+//
+// The instance made here starts SDL's video subsystem and has SDL load its Vulkan loader (the OS counts it
+// with the vulkan package's own), asks SDL which instance extensions a window's surface needs on this platform
+// and names them in the instance's creation (gpu's 'Instance.createWithExtensions'). When the instance ends, after
+// everything made from it, the loader is unloaded and the video subsystem ended: each instance made here
+// starts it once and ends it once (SDL counts them). A surface asked of an instance made without those
+// extensions (gpu's 'Instance.create') is refused at once, naming this package's constructors.
+
+mod gpuwindow;
+
+import libc;
+import sdl;
+import vulkan;
+import gpu use Instance, InstanceMaker, Surface;
+import collections use String;
+
+fn logLine(msg: &str) {
+  var m = String.from("gpuwindow: ");
+  m <- msg;
+  m.appendByte('\n');
+  let v: &Array[u8] = m.view();
+  libc.fflush(libc.stdout());
+  libc.fwrite(v as *u8, 1usize, v.len, libc.stderr());
+}
+
+// What makes the Vulkan instance when no runtime does: vkCreateInstance
+fn makeDirect(user: *u8, createInfo: &vulkan.InstanceCreateInfo, instance: &mut vulkan.Instance) i32 {
+  vulkan.createInstance(createInfo, null, instance)
+}
+
+// The end of an instance made here
+fn endWindowing() {
+  sdl.Vulkan_UnloadLibrary();
+  sdl.QuitSubSystem(sdl.INIT_VIDEO);
+}
+
+// An instance for a program with a window, with the Khronos validation layer (and its synchronization checks)
+// asked for or not, where it is installed. The layer costs every Vulkan call, so a program that draws every
+// frame for someone who is not debugging it asks for 'false' and the layer in the runs whose verdict wants it
+// ('instance.validation' says what was made). The loader's and layers' debug messages are reported either way.
+// Check 'isValid'.
+pub fn createWindowed(appName: &str, validation: bool) Instance {
+  createWithWindow(appName, &makeDirect, null, validation)
+}
+
+// The same, made by 'maker' (a headset runtime's, OpenXR's: gpu's InstanceMaker), which adds the extensions
+// a window's surface needs to its own, for a program that mirrors a headset's eye into a window. Check
+// 'isValid'.
+pub fn createWithWindow(appName: &str, maker: InstanceMaker, user: *u8, validation: bool) Instance {
+  if !sdl.InitSubSystem(sdl.INIT_VIDEO) {
+    logLine("SDL's video subsystem did not start");
+    return Instance.none();
+  }
+  if !sdl.Vulkan_LoadLibrary(null) {
+    logLine("SDL could not load the Vulkan loader");
+    sdl.QuitSubSystem(sdl.INIT_VIDEO);
+    return Instance.none();
+  }
+  var count = 0u32;
+  let names = sdl.Vulkan_GetInstanceExtensions(&mut count);
+  if !names || count == 0u32 || count > 10u32 {
+    logLine("SDL could not name the surface extensions");
+    endWindowing();
+    return Instance.none();
+  }
+  // (the instance ends 'endWindowing' from here on, also when it is not made)
+  Instance.createWithExtensions(appName, maker, user, names, count, validation, &endWindowing)
+}
+
+// The surface of a window made for Vulkan (window's 'openVulkan', whose 'sdlHandle' this takes) on an
+// instance made by 'createWindowed' or 'createWithWindow'. Check 'isValid'.
+pub fn createSurface(instance: &Instance, window: *sdl.Window) Surface {
+  var surface = vulkan.SurfaceKHR(0u64);
+  // (an instance made without the surface extensions, or not made, is refused by 'wrapSurface' at once)
+  if instance.isValid() && instance.hasSurfaces() {
+    if !sdl.Vulkan_CreateSurface(window, instance.vulkanHandle() as *u8, null, &mut surface.h) {
+      logLine("SDL could not make a Vulkan surface of the window");
+    }
+  }
+  instance.wrapSurface(surface)
+}
+
+// The same for a window named by its SDL handle as a number (what an actor, which cannot carry a raw pointer,
+// or a package that does not import sdl, has of it)
+pub fn createSurfaceOf(instance: &Instance, window: usize) Surface {
+  createSurface(instance, window as *u8 as *sdl.Window)
+}

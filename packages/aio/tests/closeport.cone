@@ -1,0 +1,659 @@
+// Close and reset on the workers (aio's TCP ON THE WORKER PORT; iocore's shared.cone, CLOSE AND RESET ON THE
+// CLOSING THREAD): a worker-side socket is closed by the thread that drops it, so nothing of a close is queued
+// for the I/O thread (opStats().queued is the check), and the close is done when the drop returns. Run again
+// with the switch off (CONE_AIO_NO_WORKER_PORT) everything but the queued counts holds the same.
+//
+// 1. Close flood: 2,000 connections, each end held by an actor of its own, the accepting end with a read
+//    waiting; all 4,000 actors told to close at once. Every waiting read is answered (Cancelled, or the clean
+//    end where the other end's close came first), no record is queued for the I/O thread, and neither the
+//    flood nor the same flood run a second time takes a handle index past 4,000, the most one needs for its
+//    listener and 4,000 sockets (every index came back). The two floods' highest indices are not compared:
+//    Linux registers a connecting socket after its 'connect', so the listener can be gone, and its index free
+//    again, before the last dialled socket takes one, and the first flood then needs one fewer than the second.
+// 2. A close while a read and a write wait: both Cancelled, the buffers home.
+// 3. A close racing the peer's data: the read waiting on the closed socket is answered once, with the data or
+//    Cancelled.
+// 4. Reset with a read of its own waiting: that Cancelled, the peer's read fails ConnectionReset.
+// 5. A half-close, then the drop: the peer reads what was sent, then the clean end.
+// 6. An operation made before the drop and awaited after it fails (InvalidInput): a socket's read, read with
+//    no buffer, write and accept, and a datagram receive; and localAddr of a socket, a listener and a UDP socket.
+// 7. A listener and a UDP socket: their address, cancelRead and the drop with an accept or a receive waiting;
+//    the port is free as soon as the drop returns.
+// 8. The program ends with a listener, a UDP socket and a connection open, an operation waiting on each.
+
+mod closeport;
+
+import testing use *;
+import stdio use printStr, printUInt;
+import thread;
+import collections use List;
+import time use Duration, Instant;
+import iobuf use IoBuf, stats;
+import iocore use SocketAddr, IoError, CancelGroup;
+import ioerror use IoErrorKind;
+import actors;
+import libc;
+import aio use Socket, UdpSocket, Datagram, IoLimits;
+
+const flood = 2000u32;
+const races = 500u32;
+
+struct Got {
+  pub made: Atomic[u64];           // actors holding their socket
+  pub closed: Atomic[u64];         // actors that have dropped theirs
+  pub waits: Atomic[u64];          // waiting reads answered
+  pub cancelled: Atomic[u64];      // ...Cancelled
+  pub ended: Atomic[u64];          // ...Done with no bytes
+  pub odd: Atomic[u64];            // anything else
+  pub top: Atomic[u64];            // the highest handle index seen
+  pub bits: Atomic[u64];
+  pub phase: Atomic[u64];
+  pub rounds: Atomic[u64];
+}
+
+// Phase 1 holds 4,000 sockets open at once, more than Linux's default descriptor limit: the limit is
+// raised to what the process may have
+struct Rlimit {
+  cur: u64;
+  max: u64;
+}
+
+extern {
+  fn @c getrlimit(resource: i32, limit: *Rlimit) i32;
+  fn @c setrlimit(resource: i32, limit: *Rlimit) i32;
+}
+
+fn moreDescriptors() {
+  #if #os == .linux {
+    var l = Rlimit(0u64, 0u64);
+    if getrlimit(7i32, &mut l as *Rlimit) == 0i32 && l.cur < 65536u64 {
+      l.cur = if l.max < 65536u64 {l.max} else {65536u64};
+      setrlimit(7i32, &mut l as *Rlimit);
+    }
+  }
+}
+
+let got: Got;
+let kept: Atomic[u64];             // phase 8's waits answered: none may be
+
+fn @initpure init() {
+  got = Got(Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64),
+    Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64),
+    Atomic[u64].of(0u64), Atomic[u64].of(0u64));
+  kept = Atomic[u64].of(0u64);
+}
+
+fn socketOf(r: Result[Socket, IoError]) Socket {
+  var res = r;
+  var s = Socket.none();
+  match &mut res {
+    case var &mut Ok(ok) {s <-> *ok;}
+    case let &mut Err(e) {
+      printStr("socketOf failed: code ");
+      printUInt(u64.from(e.code));
+      printStr("\n");
+      panic("socketOf: the operation failed");
+    }
+  }
+  s
+}
+
+fn udpOf(r: Result[UdpSocket, IoError]) UdpSocket {
+  var res = r;
+  var s = UdpSocket.none();
+  match &mut res {
+    case var &mut Ok(ok) {s <-> *ok;}
+    case let &mut Err(e) {panic("udpOf: the bind failed");}
+  }
+  s
+}
+
+fn addrOf(r: Result[SocketAddr, IoError]) u16 {
+  match r {
+    case let Ok(a) {a.port()}
+    case let Err(e) {panic("addrOf: localAddr failed", "", 0u32)}
+  }
+}
+
+// The highest index a socket of the test has had
+fn saw(s: &Socket) {
+  let i = u64.from(s.handle().slot());
+  var v = got.top.load();
+  while i > v {
+    let old, ok = got.top.compareSwap(v, i);
+    if ok {return;}
+    v = old;
+  }
+}
+
+// How a read ended: 1 Cancelled, 2 Done with nothing, 3 Done with bytes, 4 ConnectionReset, 5 InvalidInput, 0 other
+fn howRead(r: Result[IoBuf, IoError]) u32 {
+  var res = r;
+  match &mut res {
+    case var &mut Ok(b) {
+      if (*b).len() == 0usize {return 2u32;}
+      return 3u32;
+    }
+    case let &mut Err(e) {
+      if e.kind() == IoErrorKind.Cancelled {return 1u32;}
+      if e.kind() == IoErrorKind.ConnectionReset {return 4u32;}
+      if e.kind() == IoErrorKind.InvalidInput {return 5u32;}
+      printStr("another read error: ");
+      printUInt(u64.from(e.code));
+      printStr("\n");
+    }
+  }
+  0u32
+}
+
+fn howWrite(r: Result[usize, IoError]) u32 {
+  match r {
+    case let Ok(n) {3u32}
+    case let Err(e) {
+      if e.kind() == IoErrorKind.Cancelled {1u32} else if e.kind() == IoErrorKind.InvalidInput {5u32} else {0u32}
+    }
+  }
+}
+
+fn howAccept(r: Result[Socket, IoError]) u32 {
+  match r {
+    case let Ok(s) {3u32}
+    case let Err(e) {
+      if e.kind() == IoErrorKind.Cancelled {1u32} else if e.kind() == IoErrorKind.InvalidInput {5u32} else {0u32}
+    }
+  }
+}
+
+fn howDatagram(r: Result[Datagram, IoError]) u32 {
+  match r {
+    case let Ok(d) {3u32}
+    case let Err(e) {
+      if e.kind() == IoErrorKind.Cancelled {1u32} else if e.kind() == IoErrorKind.InvalidInput {5u32} else {0u32}
+    }
+  }
+}
+
+// Whether an address was refused as a handle that names nothing is
+fn refused(r: Result[SocketAddr, IoError]) bool {
+  match r {
+    case let Ok(a) {false}
+    case let Err(e) {e.kind() == IoErrorKind.InvalidInput}
+  }
+}
+
+fn bytesOf(text: &str) IoBuf {
+  var b = IoBuf(16usize);
+  b.append(text);
+  b
+}
+
+// One end of one connection, held by an actor of its own
+actor Holder {
+  s: Socket;
+
+  fn init(self: &new) {
+    *self = Self(s: Socket.none());
+  }
+
+  pub async fn dial(self, port: u16) {
+    s = socketOf(await aio.connect(SocketAddr.localhost(port)));
+    saw(&s);
+    got.made.add(1u64);
+  }
+
+  // The accepting end, and a read waiting on it
+  pub async fn take(self, c: Socket) {
+    s = c;
+    saw(&s);
+    selfactor.wait();
+    got.made.add(1u64);
+  }
+
+  pub async fn wait(self) {
+    let how = howRead(await s.read(IoBuf(16usize)));
+    if how == 1u32 {got.cancelled.add(1u64);} else if how == 2u32 {got.ended.add(1u64);} else {got.odd.add(1u64);}
+    got.waits.add(1u64);
+  }
+
+  pub async fn shut(self) {
+    var gone = Socket.none();
+    gone <-> s;
+    {
+      var drop = Socket.none();
+      drop <-> gone;
+    }
+    got.closed.add(1u64);
+  }
+}
+
+// The flood's listener: it accepts n connections, each given to a Holder, and keeps the Holders to tell
+actor Flood {
+  held: List[Holder];
+
+  fn init(self: &new) {
+    *self = Self(held: List[Holder]());
+  }
+
+  pub async fn open(self, n: u32) {
+    let ls = socketOf(await aio.listen(SocketAddr.localhost(0u16)));
+    let port = addrOf(await ls.localAddr());
+    var i = 0u32;
+    while i < n {
+      let d = Holder();
+      d.dial(port);
+      held <- d;
+      let a = Holder();
+      a.take(socketOf(await ls.accept()));
+      held <- a;
+      i = i + 1u32;
+    }
+    got.phase.add(1u64);
+  }
+
+  pub async fn shut(self) {
+    var k = 0usize;
+    while k < held.len() {
+      held[k].shut();
+      k = k + 1usize;
+    }
+    held.clear();
+  }
+}
+
+// A pair of connected sockets, the accepting one in 's', the connecting one in 'c', each phase's own
+actor Pair {
+  s: Socket;
+  c: Socket;
+
+  fn init(self: &new) {
+    *self = Self(s: Socket.none(), c: Socket.none());
+  }
+
+  pub async fn waitRead(self, bit: u64, want: u32) {
+    if howRead(await s.read(IoBuf(16usize))) == want {got.bits.add(bit);}
+    got.waits.add(1u64);
+  }
+
+  pub async fn waitWrite(self, bit: u64) {
+    // More than the buffers take, the peer reading nothing
+    var k = 0u32;
+    var how = 3u32;
+    while how == 3u32 && k < 64u32 {
+      var b = IoBuf(4194304usize);
+      b.setLen(4194304usize);
+      how = howWrite(await s.write(b));
+      k = k + 1u32;
+    }
+    if how == 1u32 {got.bits.add(bit);}
+    got.waits.add(1u64);
+  }
+
+  pub async fn open(self) u32 {
+    let l = socketOf(await aio.listen(SocketAddr.localhost(0u16)));
+    let port = addrOf(await l.localAddr());
+    c = socketOf(await aio.connect(SocketAddr.localhost(port)));
+    s = socketOf(await l.accept());
+    0u32
+  }
+
+  async fn dropS(self) {
+    var gone = Socket.none();
+    gone <-> s;
+  }
+
+  // 2, 4 and 5
+  pub async fn run(self) {
+    // 2
+    let a = await selfactor.open();
+    selfactor.waitRead(1u64, 1u32);
+    selfactor.waitWrite(2u64);
+    let z = await aio.sleep(Duration.fromMillis(500i64));
+    selfactor.dropS();
+    let y = await aio.sleep(Duration.fromMillis(200i64));
+
+    // 4
+    let b = await selfactor.open();
+    selfactor.waitRead(4u64, 1u32);
+    let x = await aio.sleep(Duration.fromMillis(100i64));
+    var gone = Socket.none();
+    gone <-> s;
+    gone.reset();
+    if howRead(await c.read(IoBuf(16usize))) == 4u32 {got.bits.add(8u64);}
+
+    // 5
+    let d = await selfactor.open();
+    let w = await s.write(bytesOf("bye"));
+    let h = await s.closeWrite();
+    selfactor.dropS();
+    var buf = IoBuf(16usize);
+    match await c.read(buf) {
+      case let Ok(r) {
+        if r.len() == 3usize {got.bits.add(16u64);}
+        if howRead(await c.read(IoBuf(16usize))) == 2u32 {got.bits.add(32u64);}
+      }
+      case let Err(e) {printStr("5: the read failed\n");}
+    }
+    got.phase.add(1u64);
+  }
+
+  // 3: rounds of a read waiting on s, the peer's bytes and the drop together
+  pub async fn race(self, n: u32) {
+    let l = socketOf(await aio.listen(SocketAddr.localhost(0u16)));
+    let port = addrOf(await l.localAddr());
+    var i = 0u32;
+    while i < n {
+      c = socketOf(await aio.connect(SocketAddr.localhost(port)));
+      s = socketOf(await l.accept());
+      selfactor.raceRead();
+      // Half the rounds let the bytes be sent before the drop
+      if i % 2u32 == 1u32 {
+        let r = await c.write(bytesOf("race"));
+      } else {
+        selfactor.sendIt();
+      }
+      selfactor.dropS();
+      i = i + 1u32;
+      got.rounds.add(1u64);
+    }
+    got.phase.add(1u64);
+  }
+
+  pub async fn sendIt(self) {
+    let r = await c.write(bytesOf("race"));
+  }
+
+  pub async fn raceRead(self) {
+    let how = howRead(await s.read(IoBuf(16usize)));
+    if how == 1u32 {got.cancelled.add(1u64);} else if how == 3u32 {got.ended.add(1u64);} else if how != 5u32 {got.odd.add(1u64);}
+    got.waits.add(1u64);
+  }
+
+  // 6
+  pub async fn after(self) {
+    let a = await selfactor.open();
+    let read = s.read(IoBuf(16usize));
+    let any = s.read();
+    let write = s.write(bytesOf("late"));
+    let here = s.localAddr();
+    // Dropped here, in this behaviour: the close is done before the awaits below start
+    {
+      var gone = Socket.none();
+      gone <-> s;
+    }
+    if howRead(await read) == 5u32 {got.bits.add(1u64);}
+    if howRead(await any) == 5u32 {got.bits.add(2u64);}
+    if howWrite(await write) == 5u32 {got.bits.add(4u64);}
+    if refused(await here) {got.bits.add(32u64);}
+    var l = socketOf(await aio.listen(SocketAddr.localhost(0u16)));
+    let acc = l.accept();
+    let lat = l.localAddr();
+    {
+      var gone = Socket.none();
+      gone <-> l;
+    }
+    if howAccept(await acc) == 5u32 {got.bits.add(8u64);}
+    if refused(await lat) {got.bits.add(64u64);}
+    var u = udpOf(await aio.bindUdp(SocketAddr.localhost(0u16)));
+    let recv = u.recvFrom(IoBuf(64usize));
+    let uat = u.localAddr();
+    {
+      var gone = UdpSocket.none();
+      gone <-> u;
+    }
+    if howDatagram(await recv) == 5u32 {got.bits.add(16u64);}
+    if refused(await uat) {got.bits.add(128u64);}
+    got.phase.add(1u64);
+  }
+}
+
+// 7: a listener and a UDP socket
+actor Others {
+  l: Socket;
+  u: UdpSocket;
+
+  fn init(self: &new) {
+    *self = Self(l: Socket.none(), u: UdpSocket.none());
+  }
+
+  pub async fn waitAccept(self, bit: u64) {
+    if howAccept(await l.accept()) == 1u32 {got.bits.add(bit);}
+    got.waits.add(1u64);
+  }
+
+  pub async fn waitDatagram(self, bit: u64) {
+    if howDatagram(await u.recvFrom(IoBuf(64usize))) == 1u32 {got.bits.add(bit);}
+    got.waits.add(1u64);
+  }
+
+
+  pub async fn run(self) {
+    l = socketOf(await aio.listen(SocketAddr.localhost(0u16)));
+    u = udpOf(await aio.bindUdp(SocketAddr.localhost(0u16)));
+    let lport = addrOf(await l.localAddr());
+    let uport = addrOf(await u.localAddr());
+    if lport != 0u16 && uport != 0u16 {got.bits.add(1u64);}
+    selfactor.waitAccept(2u64);
+    selfactor.waitDatagram(4u64);
+    let a = await aio.sleep(Duration.fromMillis(100i64));
+    l.cancelRead();
+    u.cancelRead();
+    let b = await aio.sleep(Duration.fromMillis(100i64));
+    selfactor.waitAccept(8u64);
+    selfactor.waitDatagram(16u64);
+    let d = await aio.sleep(Duration.fromMillis(100i64));
+    // Dropped here, in this behaviour: the ports are free as soon as the drop has returned
+    {
+      var gl = Socket.none();
+      gl <-> l;
+      var gu = UdpSocket.none();
+      gu <-> u;
+    }
+    let l2 = await aio.listen(SocketAddr.localhost(lport));
+    match l2 {
+      case let Ok(s) {got.bits.add(32u64);}
+      case let Err(e) {
+        printStr("7: listen again: code ");
+        printUInt(u64.from(e.code));
+        printStr("\n");
+      }
+    }
+    let u2 = await aio.bindUdp(SocketAddr.localhost(uport));
+    match u2 {
+      case let Ok(s) {got.bits.add(64u64);}
+      case let Err(e) {
+        printStr("7: bind again: code ");
+        printUInt(u64.from(e.code));
+        printStr("\n");
+      }
+    }
+    got.phase.add(1u64);
+  }
+}
+
+// 8: what is left open at the program's end, an operation waiting on each: none is ever answered
+actor Keeper {
+  l: Socket;
+  u: UdpSocket;
+  c: Socket;
+  s: Socket;
+
+  fn init(self: &new) {
+    *self = Self(l: Socket.none(), u: UdpSocket.none(), c: Socket.none(), s: Socket.none());
+  }
+
+  pub async fn waitAccept(self) {
+    let r = await l.accept();
+    kept.add(1u64);
+  }
+
+  pub async fn waitDatagram(self) {
+    let r = await u.recvFrom(IoBuf(64usize));
+    kept.add(1u64);
+  }
+
+  pub async fn waitRead(self) {
+    let r = await s.read(IoBuf(16usize));
+    kept.add(1u64);
+  }
+
+  pub async fn run(self) {
+    l = socketOf(await aio.listen(SocketAddr.localhost(0u16)));
+    u = udpOf(await aio.bindUdp(SocketAddr.localhost(0u16)));
+    let port = addrOf(await l.localAddr());
+    c = socketOf(await aio.connect(SocketAddr.localhost(port)));
+    s = socketOf(await l.accept());
+    selfactor.waitRead();
+    selfactor.waitAccept();
+    selfactor.waitDatagram();
+    let a = await aio.sleep(Duration.fromMillis(100i64));
+    got.phase.add(1u64);
+  }
+}
+
+// Waits until a reaches n, for a minute at most
+fn until(a: &Atomic[u64], n: u64) bool {
+  within(a, n, 60i64)
+}
+
+// The same for a wait that holds a flood of connects (parts 1 and 3). Linux retries a dropped SYN for
+// about 130 s before a connect completes or fails, and this test checks closing, not how long a connect
+// takes (closeport.timeout gives the whole program the room)
+fn untilConnected(a: &Atomic[u64], n: u64) bool {
+  within(a, n, 150i64)
+}
+
+fn within(a: &Atomic[u64], n: u64, seconds: i64) bool {
+  let limit = Instant.now() + Duration.fromSeconds(seconds);
+  while a.load() < n && Instant.now() < limit {
+    thread.sleep(Duration.fromMillis(5i64));
+  }
+  a.load() >= n
+}
+
+fn clear() {
+  got.made.store(0u64);
+  got.closed.store(0u64);
+  got.waits.store(0u64);
+  got.cancelled.store(0u64);
+  got.ended.store(0u64);
+  got.odd.store(0u64);
+  got.top.store(0u64);
+  got.bits.store(0u64);
+  got.phase.store(0u64);
+}
+
+// One round of the flood: opened, closed all at once; what was queued by the closes, in 'queued'
+fn floodRound(queued: &mut u64, top: &mut u64) {
+  clear();
+  let f = Flood();
+  f.open(flood);
+  expect(untilConnected(&got.phase, 1u64) && untilConnected(&got.made, u64.from(flood) * 2u64), "1: 2,000 connections, each end held");
+  thread.sleep(Duration.fromMillis(100i64));
+  let before = aio.opStats().queued;
+  f.shut();
+  expect(until(&got.closed, u64.from(flood) * 2u64), "1: 4,000 actors closed theirs");
+  expect(until(&got.waits, u64.from(flood)), "1: every waiting read answered");
+  *queued = aio.opStats().queued - before;
+  *top = got.top.load();
+  expectUInt(got.cancelled.load() + got.ended.load(), u64.from(flood), "1: each Cancelled, or the clean end");
+  expectUInt(got.odd.load(), 0u64, "1: and nothing else");
+}
+
+fn main() i32 {
+  moreDescriptors();
+  initAll();
+  actors.configure(actors.Options(workers: 8u32));
+  let onWorkers = libc.getenv("CONE_AIO_NO_WORKER_PORT") as usize == 0usize;
+
+  // 1
+  var q1 = 0u64;
+  var top1 = 0u64;
+  floodRound(&mut q1, &mut top1);
+  var q2 = 0u64;
+  var top2 = 0u64;
+  floodRound(&mut q2, &mut top2);
+  if onWorkers {
+    expectUInt(q1 + q2, 0u64, "1: no close was queued for the I/O thread");
+    expect(top1 <= u64.from(flood) * 2u64 && top2 <= u64.from(flood) * 2u64, "1: no index past what a flood needs: every index came back");
+  }
+
+  // 2, 4, 5
+  clear();
+  {
+    let p = Pair();
+    p.run();
+  }
+  expect(until(&got.phase, 1u64) && until(&got.waits, 3u64), "2: the pair's phases ended");
+  let b = got.bits.load();
+  expect((b & 1u64) != 0u64, "2: the waiting read is Cancelled by the close");
+  expect((b & 2u64) != 0u64, "2: and the waiting write");
+  expect((b & 4u64) != 0u64, "4: reset: its own waiting read Cancelled");
+  expect((b & 8u64) != 0u64, "4: the peer sees ConnectionReset");
+  expect((b & 16u64) != 0u64, "5: the peer reads what was sent");
+  expect((b & 32u64) != 0u64, "5: then the clean end");
+
+  // 3
+  clear();
+  got.rounds.store(0u64);
+  {
+    let p = Pair();
+    p.race(races);
+  }
+  expect(untilConnected(&got.phase, 1u64) && untilConnected(&got.waits, u64.from(races)), "3: the races ran");
+  expectUInt(got.waits.load(), u64.from(races), "3: each read answered once");
+  expectUInt(got.odd.load(), 0u64, "3: with the bytes, Cancelled, or shut already");
+
+  // 6
+  clear();
+  {
+    let p = Pair();
+    p.after();
+  }
+  expect(until(&got.phase, 1u64), "6: done");
+  let after = got.bits.load();
+  expect((after & 1u64) != 0u64, "6: a read awaited after the drop fails");
+  expect((after & 2u64) != 0u64, "6: a read with no buffer");
+  expect((after & 4u64) != 0u64, "6: a write");
+  expect((after & 8u64) != 0u64, "6: an accept");
+  expect((after & 16u64) != 0u64, "6: a datagram receive");
+  expect((after & 32u64) != 0u64, "6: a socket's localAddr");
+  expect((after & 64u64) != 0u64, "6: a listener's");
+  expect((after & 128u64) != 0u64, "6: a datagram socket's");
+
+  // 7
+  clear();
+  {
+    let o = Others();
+    o.run();
+  }
+  expect(until(&got.phase, 1u64) && until(&got.waits, 4u64), "7: done");
+  let o = got.bits.load();
+  expect((o & 1u64) != 0u64, "7: both addresses told");
+  expect((o & 2u64) != 0u64, "7: cancelRead ends the waiting accept");
+  expect((o & 4u64) != 0u64, "7: and the waiting datagram receive");
+  expect((o & 8u64) != 0u64, "7: the listener's drop ends its accept");
+  expect((o & 16u64) != 0u64, "7: the UDP socket's drop its receive");
+  expect((o & 32u64) != 0u64, "7: the port listens again at once");
+  expect((o & 64u64) != 0u64, "7: and the UDP port binds again");
+
+  var waited = 0i64;
+  while (aio.opStats().inUse > 0u64 || stats().lent > 0u64) && waited < 10000i64 {
+    thread.sleep(Duration.fromMillis(10i64));
+    waited = waited + 10i64;
+  }
+  expectUInt(aio.opStats().inUse, 0u64, "every record is dissolved");
+  expectUInt(stats().lent, 0u64, "every buffer is home");
+
+  // 8
+  clear();
+  {
+    let k = Keeper();
+    k.run();
+  }
+  expect(until(&got.phase, 1u64), "8: open and waiting");
+  finalAll();
+  expectUInt(kept.load(), 0u64, "8: nothing waiting at the end was answered");
+  expectUInt(aio.opStats().inUse, 0u64, "8: every record is dissolved");
+  expectUInt(stats().lent, 0u64, "8: every buffer is home");
+  done()
+}

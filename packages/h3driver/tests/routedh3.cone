@@ -3,10 +3,10 @@
 // ConnActor uses for HTTP/1.1 and HTTP/2 (actorhttp's serverexchanges.cone), each stream's handler an actor of its own. The
 // package's own client, with prior knowledge of the origin (so the first request goes over HTTP/3), against the tls
 // package's test certificates. Checked: a whole response; a request body gathered by the server; a streamed response of
-// three writes (xStart, xWrite, xFinish); a handler that drops its Exchange (500); six requests on the one
+// three pieces of a generator; six requests on the one
 // connection to a route whose factory counts the handlers it makes (six: a handler actor for each stream, not one for the
 // connection as HTTP/1.1 has); with
-// ServerConfig.streamBodies, a request body read in pieces and read whole (and one past its limit: 413); an Alt-Svc on a
+// a request body read in pieces and read whole (and one past its limit: 413); an Alt-Svc on a
 // TCP response; the server closed, its endpoint and its connection actors freed.
 
 mod routedh3;
@@ -17,15 +17,17 @@ import thread;
 import fs;
 import path use Path;
 import sync use Channel, Sender, Receiver, Oneshot, OneshotSender, OneshotReceiver;
-import collections use List, String;
+import collections use List, String, AnyError;
 import time use Instant, Duration;
 import iocore use SocketAddr, CancelGroup;
 import http use *;
 import httpclient use Response, Request;
 import tls;
 import actors;
+import iobuf use IoBuf;
+import stages use PieceItem;
 import aio use IoLimits, sleep;
-import actorhttp use HttpClient, Server, ServerConfig, Exchange, FetchError, HttpRoutes, HttpHandler;
+import actorhttp use HttpClient, Server, ServerConfig, FetchError, HttpRoutes, HttpHandler, HttpRequest, HttpResponse;
 import h3driver;
 
 fn yes(b: bool) &str {if b {"yes"} else {"NO"}}
@@ -68,6 +70,7 @@ fn trusting(prior: u16) HttpClient {
   if prior != 0u16 {
     cfg.http3 = Some[&fn(t: &tls.ClientConfig) Uni[httpclient.Http3]](&h3driver.plugin);
     cfg.http3Origins.push(url(prior, ""));
+    cfg.http3Timeout = Duration.fromMillis(60000i64);   // a loaded machine must not send the fetch to TCP (default 1 s)
   }
   HttpClient.make(cfg, actorhttp.defaultMaxBody)
 }
@@ -81,8 +84,8 @@ actor Hello is HttpHandler {
 
   fn init(self: &new) {*self = Self(n: 0u64);}
 
-  pub async fn handle(self, var ex: Exchange) {
-    ex.text(200u16, "hello over a stream actor");
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    HttpResponse.bytes(200u16, String.from("hello over a stream actor"))
   }
 }
 
@@ -107,10 +110,10 @@ actor Late is HttpHandler {
 
   fn init(self: &new) {*self = Self(n: 0u64);}
 
-  pub async fn handle(self, var ex: Exchange) {
-    await sleep(Duration.fromMillis(400i64));
-    ex.text(200u16, "late");
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    _ = await sleep(Duration.fromMillis(400i64));
     lateDone.add(1u64);
+    HttpResponse.bytes(200u16, String.from("late"))
   }
 }
 
@@ -125,10 +128,10 @@ actor Counted is HttpHandler {
 
   fn init(self: &new) {*self = Self(n: made.add(1u64) + 1u64);}
 
-  pub async fn handle(self, var ex: Exchange) {
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
     var t = String.from("handler ");
     t.appendUInt(n);
-    ex.text(200u16, t.view());
+    HttpResponse.bytes(200u16, t)
   }
 }
 
@@ -143,11 +146,14 @@ actor Echo is HttpHandler {
 
   fn init(self: &new) {*self = Self(n: 0u64);}
 
-  pub async fn handle(self, var ex: Exchange) {
-    var t = String.from(ex.request.methodName());
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    var t = String.from(req.methodName());
     t.append("|");
-    t.append(ex.request.body.view());
-    ex.text(200u16, t.view());
+    match await req.body.all(actorhttp.defaultMaxBody) {
+      case let Ok(b) {t.append(b.view());}
+      case let Err(e) {}
+    }
+    HttpResponse.bytes(200u16, t)
   }
 }
 
@@ -157,39 +163,33 @@ fn makeEcho() HttpHandler {
   r
 }
 
+fn piece(s: &str) IoBuf {
+  var b = IoBuf(s.len() + 1usize);
+  _ = b.append(s);
+  b
+}
+
+// Three pieces, a turn of the connection between them
+async fn threePieces() yields fn(back: Option[IoBuf]) PieceItem {
+  yield Ok[IoBuf, AnyError](piece("one "));
+  let a = await sleep(Duration.fromMillis(1i64));
+  yield Ok[IoBuf, AnyError](piece("two "));
+  let b = await sleep(Duration.fromMillis(1i64));
+  yield Ok[IoBuf, AnyError](piece("three"));
+}
+
 actor Streamer is HttpHandler {
   n: u64;
 
   fn init(self: &new) {*self = Self(n: 0u64);}
 
-  pub async fn handle(self, var ex: Exchange) {
-    ex.start(ResponseHead.make(200u16), BodyLength.unsized());
-    let a = await ex.write(String.from("one "));
-    let b = await ex.write(String.from("two "));
-    let c = await ex.write(String.from("three"));
-    let f = await ex.finish();
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    HttpResponse.stream(ResponseHead.make(200u16), Uni(threePieces()))
   }
 }
 
 fn makeStreamer() HttpHandler {
   let h = Streamer();
-  let r: HttpHandler = h;
-  r
-}
-
-// Answers nothing: its Exchange is dropped
-actor Dropper is HttpHandler {
-  n: u64;
-
-  fn init(self: &new) {*self = Self(n: 0u64);}
-
-  pub async fn handle(self, var ex: Exchange) {
-    let wasted = 1u32;
-  }
-}
-
-fn makeDropper() HttpHandler {
-  let h = Dropper();
   let r: HttpHandler = h;
   r
 }
@@ -213,17 +213,18 @@ actor Reader is HttpHandler {
 
   fn init(self: &new) {*self = Self(nap: false);}
 
-  pub async fn handle(self, var ex: Exchange) {
-    var body = ex.body();
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    var body = req.body.pieces();
     var total = 0usize;
     var pieces = 0usize;
     var bad = 0usize;
-    while true {
-      let r = await body.read();
-      match r {
-        case let Ok(p) {
-          match p {
-            case let Some(s) {
+    var more = true;
+    while more {
+      let step = await body.next(None[IoBuf]);
+      match step {
+        case var Some(item) {
+          match item {
+            case var Ok(s) {
               var k = 0usize;
               let v = s.view() as &Array[u8];
               while k < v.len {
@@ -233,13 +234,10 @@ actor Reader is HttpHandler {
               total = total + s.len();
               pieces = pieces + 1usize;
             }
-            else {break;}
+            case let Err(e) {return HttpResponse.bytes(500u16, String.from("read failed"));}
           }
         }
-        case let Err(e) {
-          ex.text(500u16, "read failed");
-          return;
-        }
+        case is None {more = false;}
       }
     }
     var t = String.from("read ");
@@ -247,7 +245,7 @@ actor Reader is HttpHandler {
     t.append(" bytes, bad ");
     t.appendUInt(u64.from(bad));
     t.append(if pieces > 1usize {", in pieces"} else {", in one piece or none"});
-    ex.text(200u16, t.view());
+    HttpResponse.bytes(200u16, t)
   }
 }
 
@@ -263,17 +261,17 @@ actor Whole is HttpHandler {
 
   fn init(self: &new) {*self = Self(n: 0u64);}
 
-  pub async fn handle(self, var ex: Exchange) {
-    var body = ex.body();
-    let r = await body.readAll(1000usize);
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    let r = await req.body.all(1000usize);
     match r {
       case let Ok(s) {
         var t = String.from("whole ");
         t.appendUInt(u64.from(s.len()));
-        ex.text(200u16, t.view());
+        HttpResponse.bytes(200u16, t)
       }
       case let Err(e) {
-        // e.isTooLarge(): the server has answered 413 itself
+        // e.isTooLarge(): the server has answered 413 itself, and what is returned here is dropped
+        HttpResponse.empty(500u16)
       }
     }
   }
@@ -338,7 +336,6 @@ actor Prober {
     post.body = String.from("body text");
     show("echo", &(await client.send(post)));
     show("stream", &(await client.get(url(port, "/stream").view())));
-    show("dropped", &(await client.get(url(port, "/drop").view())));
     show("no route", &(await client.get(url(port, "/nowhere").view())));
     // a request given up after 100 ms: its handler answers a reset stream (the call does nothing), the server serves on
     let lim = IoLimits(Some[CancelGroup](CancelGroup.make()), Instant.now() + Duration.fromMillis(100i64));
@@ -407,16 +404,16 @@ fn main() i32 {
   ptx, prx = Channel[u16].make();
   let certFile = certs("server.pem");
   let keyFile = certs("server.key");
-  let router = HttpRoutes.make().handle("", "/hello", &makeHello).handle("", "/count", &makeCounted).handle("", "/late", &makeLate)
-    .handle("", "/echo", &makeEcho).handle("", "/stream", &makeStreamer).handle("", "/drop", &makeDropper);
+  let router = HttpRoutes.make().respond("", "/hello", &makeHello).respond("", "/count", &makeCounted).respond("", "/late", &makeLate)
+    .respond("", "/echo", &makeEcho).respond("", "/stream", &makeStreamer);
   let acceptor = Acceptor(Server.none());
   acceptor.open(ServerConfig.make().secure(tls.ServerConfig.make(&certFile, &keyFile)).offerHttp2()
     .offerHttp3(&h3driver.plugin).routes(router), ptx.clone());
   let port = prx.recv() || 0u16;
-  let readRoutes = HttpRoutes.make().handle("", "/read", &makeReader).handle("", "/whole", &makeWhole);
+  let readRoutes = HttpRoutes.make().respond("", "/read", &makeReader).respond("", "/whole", &makeWhole);
   let bodies = Acceptor(Server.none());
   bodies.open(ServerConfig.make().secure(tls.ServerConfig.make(&certFile, &keyFile)).offerHttp3(&h3driver.plugin)
-    .streamBodies().routes(readRoutes), ptx.clone());
+    .routes(readRoutes), ptx.clone());
   let bodyPort = prx.recv() || 0u16;
   let client = trusting(port);
   {

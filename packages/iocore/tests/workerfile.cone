@@ -1,0 +1,261 @@
+// A file on the worker port (shared.cone, FILES ON THE WORKER PORT; row 937 PR 2a), with a
+// port of the test's own and no actors: the test is the waiter on the port, as the actors
+// runtime's poller will be, and hands what it takes to the table ('udpCompleted'). A file
+// opened with 'lp.openFile(path, access, true)' after 'setWorkerPort' joins the worker port
+// on Windows; on Linux it is the Loop's, a pool job's (a file is not epoll's).
+//
+// Windows:
+// 1. The Loop's own: 'closeSocket', 'unpublish' and 'retire' refuse a file the Loop made
+//    (WHOSE A HANDLE IS), and it stays usable.
+// 2. A write at an offset, and reads at offsets, are issued and answered through the table
+//    alone (issueWaiting): the bytes, a read across the end, a read at and past the end
+//    (Done, nothing added, the buffer as it went), a read with no room (InvalidInput). Each
+//    is answered once, and no completion is left over (a record answered at once whose packet
+//    still came would be a second answer on a record already dissolved).
+// 3. The Loop does not start a read of a worker-side file (Failed).
+// 4. 'lp.release' lets the file go: now 'closeSocket' closes it (not the Loop), its index
+//    goes back (the next file takes it with another generation), and what is issued on it
+//    after is answered Failed. The file's bytes were read through the released handle first.
+// Linux: the same call makes a file the Loop owns: 'closeSocket' and 'release' refuse it,
+// the Loop closes it.
+
+mod workerfile;
+
+import testing use *;
+import collections use List;
+import time use Instant, Duration;
+import iobuf use *;
+import iocore use *;
+import ioerror use IoErrorKind;
+import diag;
+import libc;
+
+struct Ask {
+  tag: u64;
+}
+
+extern {
+  fn @c(system) CreateIoCompletionPort(h: usize, port: usize, key: usize, threads: u32) usize;
+  fn @c(system) GetQueuedCompletionStatus(port: usize, bytes: *u32, key: *usize, ov: *usize, ms: u32) i32;
+  fn @c(system) CloseHandle(h: usize) i32;
+}
+
+// Windows: the test's completion port. Linux has none here (the file is the Loop's)
+fn openPort() usize {
+  #if #os == .windows {
+    CreateIoCompletionPort(0xFFFFFFFFFFFFFFFFusize, 0usize, 0usize, 1u32)
+  } #else {
+    1usize
+  }
+}
+
+// Wait up to ms for the port's next event and give it to the table; what it
+// answers is appended to out. False when nothing came
+fn pollPort(port: usize, sh: &Shared, ms: u32, out: &mut List[*OpCore]) bool {
+  #if #os == .windows {
+    var bytes = 0u32;
+    var key = 0usize;
+    var ovp = 0usize;
+    GetQueuedCompletionStatus(port, &mut bytes as *u32, &mut key as *usize, &mut ovp as *usize, ms);
+    if ovp == 0usize {return false;}
+    sh.udpCompleted(ovp as *OpCore, bytes, out);
+    true
+  } #else {
+    false
+  }
+}
+
+// Until out holds n records, taking the port's events and the Loop's own answers; ms at most
+fn waitFor(lp: &mut Loop, port: usize, sh: &Shared, out: &mut List[*OpCore], n: usize, ms: i64) {
+  let limit = Instant.now() + Duration.fromMillis(ms);
+  var comps = List[Completion]();
+  while out.len() < n && Instant.now() < limit {
+    pollPort(port, sh, 2u32, out);
+    lp.poll(Instant.now() + Duration.fromMillis(1i64), &mut comps);
+    lp.takeDone(out);
+    comps.clear();
+  }
+}
+
+// A read at offset 'at' with room for 'room' bytes (0: a buffer with none)
+fn readOn(pool: &OpPool[Ask], h: Handle, at: u64, room: usize) *OpCore {
+  let r = pool.take(Ask(1u64));
+  let c = &mut (*r).core;
+  c.kind = diag.kindReadAt;
+  c.handle = h;
+  c.at = at;
+  c.buf = Some[IoBuf](if room == 0usize {IoBuf()} else {IoBuf(room)});
+  r as *OpCore
+}
+
+// A write at offset 'at' of n bytes, byte i being (base + i) mod 251
+fn writeOn(pool: &OpPool[Ask], h: Handle, at: u64, n: usize, base: usize) *OpCore {
+  let r = pool.take(Ask(2u64));
+  let c = &mut (*r).core;
+  c.kind = diag.kindWriteAt;
+  c.handle = h;
+  c.at = at;
+  var b = IoBuf(n);
+  let room = b.whole();
+  var i = 0usize;
+  while i < n {
+    room[i] = u8.from((base + i) % 251usize);
+    i = i + 1usize;
+  }
+  b.setLen(n);
+  c.buf = Some[IoBuf](b);
+  r as *OpCore
+}
+
+// The record dissolved: its buffer, or an empty one
+fn gone(pool: &OpPool[Ask], p: *OpCore) IoBuf {
+  let rec = pool.dissolve(p as *OpRec[Ask]);
+  let core, ask = rec.(core, ask);
+  let buf, batch = core.(buf, batch);
+  var held = IoBuf();
+  match buf {
+    case var Some(b) {held <-> b;}
+    else {}
+  }
+  held
+}
+
+// Whether the n bytes of b are those of a write's, byte i being (base + i) mod 251
+fn isRun(b: &IoBuf, n: usize, base: usize) bool {
+  let v = b.view();
+  if v.len != n {return false;}
+  var i = 0usize;
+  while i < n {
+    if v[i] != u8.from((base + i) % 251usize) {return false;}
+    i = i + 1usize;
+  }
+  true
+}
+
+// What the table does with p, the way a worker does: issued with issueWaiting, then, if the kernel
+// holds it, the port's completion taken; nothing left over after (a second packet for the same
+// record would be an answer twice)
+fn issueAndAnswer(lp: &mut Loop, port: usize, sh: &Shared, p: *OpCore, what: &Array[u8]) {
+  var out = List[*OpCore]();
+  let got = sh.issueWaiting(p);
+  if got == issuePending {
+    waitFor(lp, port, sh, &mut out, 1usize, 2000i64);
+    expectUInt(u64.from(out.len()), 1u64, what);
+    var spare = List[*OpCore]();
+    // A completion that came twice would come now
+    var k = 0;
+    while k < 10 && !pollPort(port, sh, 20u32, &mut spare) {k = k + 1;}
+    expectUInt(u64.from(spare.len()), 0u64, "no second completion for the same record");
+  } else {
+    expectUInt(u64.from(got), u64.from(issueDone), what);
+  }
+}
+
+fn main() i32 {
+  initAll();
+  let port = openPort();
+  var lp = Loop.mustMake();
+  lp.setWorkerPort(port);
+  let sh = lp.share();
+  let pool = OpPool[Ask].make();
+  var out = List[*OpCore]();
+  var fh = Handle.none();
+  match lp.openFile("workerfile.tmp", Access.Create, true) {
+    case let Ok(r) {fh = r;}
+    case let Err(e) {}
+  }
+  expect(!fh.isNone(), "the file is made");
+
+  // 1. The Loop's own: refused
+  expect(!sh.closeSocket(fh, false, &mut out), "1: closeSocket refuses a file the Loop made");
+  expect(sh.lock(fh), "1: the entry locks");
+  expect(!sh.unpublish(fh, &mut out), "1: unpublish refuses it");
+  expect(!sh.retire(fh), "1: retire refuses it");
+  sh.unlock(fh);
+  expectUInt(u64.from(out.len()), 0u64, "1: nothing answered");
+
+  #if #os == .windows {
+   {
+    // 2. Write and reads through the table
+    // The file is 10,000 bytes; a buffer's room is its capacity, which is rounded up from the 64 asked
+    let cap = IoBuf(64usize).capacity();
+    expect(cap < 9000usize, "2: a buffer's room is less than the file");
+    let w = writeOn(&pool, fh, 0u64, 10000usize, 0usize);
+    issueAndAnswer(&mut lp, port, &sh, w, "2: the write is answered once");
+    expectUInt(u64.from((w as &OpCore).status), u64.from(diag.outcomeDone), "2: the write is Done");
+    expectUInt(u64.from((w as &OpCore).count()), 10000u64, "2: it wrote 10,000 bytes");
+    let wb = gone(&pool, w);
+
+    let r0 = readOn(&pool, fh, 0u64, 64usize);
+    issueAndAnswer(&mut lp, port, &sh, r0, "2: a read at 0 is answered once");
+    expectUInt(u64.from((r0 as &OpCore).status), u64.from(diag.outcomeDone), "2: it is Done");
+    let b0 = gone(&pool, r0);
+    expect(isRun(&b0, cap, 0usize), "2: a buffer's room, the first bytes of the file");
+
+    let r1 = readOn(&pool, fh, 9900u64, 64usize);
+    issueAndAnswer(&mut lp, port, &sh, r1, "2: a read across the end is answered once");
+    let b1 = gone(&pool, r1);
+    expect(isRun(&b1, 100usize, 9900usize), "2: a read across the end gets the 100 bytes there");
+
+    let r2 = readOn(&pool, fh, 10000u64, 64usize);
+    issueAndAnswer(&mut lp, port, &sh, r2, "2: a read at the end is answered once");
+    expectUInt(u64.from((r2 as &OpCore).status), u64.from(diag.outcomeDone), "2: at the end: Done");
+    let b2 = gone(&pool, r2);
+    expect(b2.len() == 0usize, "2: at the end: nothing added");
+
+    let r3 = readOn(&pool, fh, 1000000u64, 64usize);
+    issueAndAnswer(&mut lp, port, &sh, r3, "2: a read past the end is answered once");
+    expectUInt(u64.from((r3 as &OpCore).status), u64.from(diag.outcomeDone), "2: past the end: Done");
+    let b3 = gone(&pool, r3);
+    expect(b3.len() == 0usize, "2: past the end: nothing added");
+
+    let r4 = readOn(&pool, fh, 0u64, 0usize);
+    issueAndAnswer(&mut lp, port, &sh, r4, "2: a read with no room is answered at once");
+    expectUInt(u64.from((r4 as &OpCore).status), u64.from(diag.outcomeFailed), "2: no room: Failed");
+    expect(answerError(diag.kindReadAt, (r4 as &OpCore).status, (r4 as &OpCore).code).kind() == IoErrorKind.InvalidInput, "2: InvalidInput");
+    let b4 = gone(&pool, r4);
+
+    // 3. The Loop does not start a read of a worker-side file
+    let l = readOn(&pool, fh, 0u64, 64usize);
+    lp.start(l);
+    var got = List[*OpCore]();
+    waitFor(&mut lp, port, &sh, &mut got, 1usize, 2000i64);
+    expectUInt(u64.from(got.len()), 1u64, "3: the Loop answers it");
+    expectUInt(u64.from((l as &OpCore).status), u64.from(diag.outcomeFailed), "3: Failed");
+    let lb = gone(&pool, l);
+
+    // 4. Released: closed by closeSocket, the index back
+    expect(lp.release(fh), "4: the Loop lets the file go");
+    let r5 = readOn(&pool, fh, 100u64, 64usize);
+    issueAndAnswer(&mut lp, port, &sh, r5, "4: a released file is read through the table");
+    let b5 = gone(&pool, r5);
+    expect(isRun(&b5, cap, 100usize), "4: its bytes");
+    expect(sh.closeSocket(fh, false, &mut out), "4: closeSocket closes a released file");
+    expect(!sh.closeSocket(fh, false, &mut out), "4: and a second finds it gone");
+    let r6 = readOn(&pool, fh, 0u64, 64usize);
+    let got6 = sh.issueWaiting(r6);
+    expectUInt(u64.from(got6), u64.from(issueDone), "4: a read on a closed file is answered at once");
+    expectUInt(u64.from((r6 as &OpCore).status), u64.from(diag.outcomeFailed), "4: Failed");
+    let b6 = gone(&pool, r6);
+    var again = Handle.none();
+    match lp.openFile("workerfile.tmp", Access.Update, true) {
+      case let Ok(r) {again = r;}
+      case let Err(e) {}
+    }
+    expect(!again.isNone(), "4: the file opens again, so the first was closed");
+    expectUInt(u64.from(again.slot()), u64.from(fh.slot()), "4: the index is taken again");
+    expect(again.generation() != fh.generation(), "4: with another generation");
+    expect(lp.release(again), "4: released");
+    expect(sh.closeSocket(again, false, &mut out), "4: and closed");
+    expectUInt(u64.from(out.len()), 0u64, "4: nothing was waiting");
+   }
+  } #else {
+    expect(!lp.release(fh), "L: release refuses a Loop's file");
+    expect(lp.close(fh), "L: the Loop closes it");
+  }
+
+  expectUInt(stats().lent, 0u64, "every buffer back in the pool");
+  #if #os == .windows {CloseHandle(port);}
+  libc.remove("workerfile.tmp");
+  done()
+}

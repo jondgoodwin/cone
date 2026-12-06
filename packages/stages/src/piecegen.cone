@@ -3,7 +3,7 @@
 // A stream of bytes is an async two-way generator that its consumer walks: each step is handed back the buffer
 // of an earlier piece, to be filled again, and gives the next piece, or the failure that ends the stream:
 //
-//   var body = stages.inflated(source);                        // 'source' is a PieceGen too
+//   var body = stages.transformed(source, deflate.Inflater.make(deflate.Format.Gzip));  // 'source' is a PieceGen
 //   var back = None[IoBuf];
 //   while true {
 //     var give = None[IoBuf];
@@ -13,7 +13,7 @@
 //       case var Some(item) {
 //         match item {
 //           case var Ok(piece) { ...use it...; back = Some[IoBuf](piece); }
-//           case let Err(e) { ...the stream failed, and no more comes... }
+//           case let Err(e) { ...the stream failed or was cut off, and no more comes... }
 //         }
 //       }
 //       case is None { break; }                                // the end: the stream is whole
@@ -24,16 +24,20 @@
 //
 //   PieceItem                     what a step gives: a piece, or the failure that ends the stream
 //   PieceGen                      the stream itself, held without its type
+//   cutError()                     for a source's own code: the error of a cut, where the step here is cut
 //   ahead(g, n, pool)             'g' moved into an actor of its own, kept up to n pieces ahead of its walker
-//   transformed(g, t, n, pool)    'g' through a Transform (a codec), in an actor of its own
-//   inflated(g, ..), deflated(g, ..)          the deflate package's two
-//   digested(g, d, n, pool)       'g' unchanged, through a Digester; with the stream, a Future of the digest
-//   sha256Of(g, n, pool)          SHA-256
+//   transformed(g, t, n, pool)    'g' through a Transform (a codec), in an actor of its own:
+//                                   transformed(g, deflate.Inflater.make(deflate.Format.Gzip))
+//                                   transformed(g, deflate.Deflater.make(deflate.Format.Gzip, 6i32))
+//   digested(g, d, n, pool)       'g' unchanged, through a Digester; with the stream, a Future of the digest:
+//                                   digested(g, cryptohash.Sha256.make())
 //
-// A STAGE IS A GENERATOR. Stages nest by call, 'sha256Of(inflated(file))', and each byte stage runs ahead in an
-// actor of its own, so that the stages overlap on different threads. A cheap step over a generator (a map, a
-// filter) is written as a generator and left where it is: it runs in its walker's actor, and an actor hop
-// would cost more than it buys.
+// The codecs and hashes are not this package's: a program imports the one it wants and hands it in, made.
+//
+// A STAGE IS A GENERATOR. Stages nest by call, 'digested(transformed(file, inflater), hasher)', and each byte
+// stage runs ahead in an actor of its own, so that the stages overlap on different threads. A cheap step over a
+// generator (a map, a filter) is written as a generator and left where it is: it runs in its walker's actor, and
+// an actor hop would cost more than it buys.
 //
 // RUNNING AHEAD. The walker's side asks the stage's actor for pieces before it wants them, keeping the answers
 // as futures: while the walker holds a piece, up to n more are asked for (2 unless said; 0 awaits each one).
@@ -41,16 +45,27 @@
 // pieces are made, and answered, in the order they were asked for.
 //
 // THE POOL CAP. Each piece asked for takes a place in a ChunkPool before it is asked, and gives it up when
-// the walker steps past the piece. A stage's own pool holds 'linkWindow' (and never less than two pieces), so
-// with pieces of 'linkBytes' at most 3 are asked for beyond the one held, whatever n says. A pool handed in is
-// the pipeline's limit and replaces it. The first piece asked for when a stage has none is always lent, so a
-// full pool slows a pipeline and never stops it.
+// the walker steps past the piece. So a stage runs at most n ahead; fewer while the default pool (chunkpool.cone),
+// which every stage made without a pool shares, is busy; a pool handed in (ChunkPool.make) is a share of the default
+// and counts against both ('ChunkPool.alone' counts against its own cap only). The first piece asked for when a stage has none is always lent, so a full
+// pool slows a pipeline and never stops it. The piece's buffer is made by the stage's step, which cannot wait, so
+// its place is the one taken here; where iobuf refuses the buffer all the same (the process's bound), the stream
+// ends with an Err saying it ran out of memory, and the program goes on.
 //
 // THE END, FAILURE AND EARLY STOP. A failure is yielded as an Err and nothing follows it. A walker that drops
 // the stream (or dies) lets go of the futures it held and cancels the cancel group its requests were sent in:
 // the actor's step in hand sees the cancel in what it awaits, the actor drops its generator, whose frame's
-// finalizers tell the producer, and the stages before it follow the same way. A stream cut off by a cancel
-// gives an Err, never the end.
+// finalizers tell the producer, and the stages before it follow the same way. A stream cut off by a cancel or
+// a deadline gives an Err, never the end, and the Err holds a cancelgroups.Cancelled: 'e.holds[Cancelled]()'
+// tells a cut from a failure, and 'e.downcastRef[Cancelled]()' gives its cause, that of the cancelled group (the
+// walker's, TimedOut for a deadline that came; Cancelled where only the stream's drop cancelled). The stages
+// after the cut pass the Err on as it is.
+//
+// AN ERR DURING A CUT IS THE CUT. Where the group a step runs in is cut when it yields an Err (a source's own
+// I/O error from the wait the cut ended, or any failure that came meanwhile), the Err given is the Cancelled,
+// the source's line over it: 'holds[Cancelled]()' is true and 'report()' still says what the source said; the
+// source's error type and its causes are not kept. A body that ends just after its group's deadline is reported
+// as cut: the stage cannot tell whether the deadline ended it.
 //
 // A WALKER steps from a behaviour, or from the body of an async generator. The group a stream's requests are
 // sent in is a child of the group current at its first step.
@@ -58,8 +73,88 @@
 pub alias PieceItem = Result[IoBuf, AnyError];
 pub alias PieceGen = Uni[actors.AsyncTwoWayGenerator[PieceItem, Option[IoBuf]] + Sendable];
 
-fn cutOff() PieceItem {
-  Err[IoBuf, AnyError](AnyError.msg("streams: cancelled"))
+// Why the group a step runs in is cut, or None. Asked wherever a body gives None, which a body whose wait was
+// cut may do. A deadline's own operations answer TimedOut from the deadline itself, which can be before the
+// groups' timer has cancelled the group, so the clock is asked too
+fn cutBy() Option[Cause] {
+  let g = actors.currentGroup();
+  match g.cause() {
+    case let Some(c) { return Some[Cause](c); }
+    case is None {}
+  }
+  #if #defined("MUT_NO_DEADLINE_CUT") {} #else {
+    if g.deadline() <= Instant.now() { return Some[Cause](Cause.TimedOut); }
+  }
+  None[Cause]
+}
+
+// The error of a stream cut off for 'why'
+fn cutFailure(why: Cause) AnyError {
+  #if #defined("MUT_CUT_IS_FAILURE") {
+    AnyError.msg("streams: cancelled")
+  } #else {
+    AnyError.from(Cancelled(why))
+  }
+}
+
+// What a stream cut off gives in place of the end
+fn cutOff(why: Cause) PieceItem {
+  Err[IoBuf, AnyError](cutFailure(why))
+}
+
+// THE CUT, for a source or stage of any package (name a placeholder): None where the step here may go on; where
+// its group is cancelled or its deadline has come, by the clock, the error the stream is to end with, holding
+// cancelgroups.Cancelled with the cause. A source asks before each read, and where a wait ends it:
+//
+//   var cut = cutError();
+//   match cut { case var Some(e) { yield Err[IoBuf, AnyError](e); return; } case is None {} }
+pub fn cutError() Option[AnyError] {
+  match cutBy() {
+    case let Some(why) { Some[AnyError](cutFailure(why)) }
+    case is None { None[AnyError] }
+  }
+}
+
+// The error of a stream whose buffer iobuf refused
+fn outOfMemory() AnyError {
+  AnyError.msg("stages: out of memory: the buffer pool refused a buffer for this stream")
+}
+
+// The error of a cut for the group here, which is known to be cancelled
+fn cutNow() AnyError {
+  match cutBy() {
+    case let Some(why) { cutFailure(why) }
+    case is None { cutFailure(Cause.Cancelled) }
+  }
+}
+
+// The error of a cut for 'why' that came as 'e': 'e's line over it, where that says more than the cut's own
+fn cutSaying(why: Cause, e: &AnyError) AnyError {
+  var line = String();
+  {
+    var w = line.textOut();
+    e.toText(&uni w);
+  }
+  var cut = cutFailure(why);
+  var own = String();
+  {
+    var w = own.textOut();
+    cut.toText(&uni w);
+  }
+  if line.view() == own.view() { cut } else { cut.addContext(line.view()) }
+}
+
+// AN ERR DURING A CUT IS THE CUT: 'item', its Err made the cut's where the group here is cut
+fn asCut(item: PieceItem) PieceItem {
+  match item {
+    case var Ok(piece) { Ok[IoBuf, AnyError](piece) }
+    case let Err(e) {
+      match cutBy() {
+        case let Some(why) { Err[IoBuf, AnyError](cutSaying(why, &e)) }
+        case is None { Err[IoBuf, AnyError](e) }
+      }
+    }
+  }
 }
 
 // ---- the actor a stage runs in ----
@@ -94,19 +189,26 @@ actor Pump {
     match mine {
       case var Some(g) {
         if actors.isCancelled() {
-          out = Some[PieceItem](cutOff());
+          out = Some[PieceItem](Err[IoBuf, AnyError](cutNow()));
         } else {
           var give = back;
           let step = await g.next(give);
           match step {
             case var Some(item) {
               if item is Ok { src = Some[PieceGen](g); }
-              out = Some[PieceItem](item);
+              #if #defined("MUT_CUT_ERR_PASSES") {
+                out = Some[PieceItem](item);
+              } #else {
+                out = Some[PieceItem](asCut(item));
+              }
             }
             case is None {
-              // a body whose wait was cancelled may just return: that is not the end of the stream
+              // a body whose wait was cut may just return: that is not the end of the stream
               #if #defined("MUT_CUT_IS_END") {} #else {
-                if actors.isCancelled() { out = Some[PieceItem](cutOff()); }
+                match cutBy() {
+                  case let Some(why) { out = Some[PieceItem](cutOff(why)); }
+                  case is None {}
+                }
               }
             }
           }
@@ -229,13 +331,13 @@ async fn walkAhead(pump: Pump, n: usize, pool: ChunkPool) yields fn(back: Option
   }
 }
 
-// 'g' in an actor of its own, up to 'n' pieces ahead of the walker. 'pool' is the pipeline's cap, in place of
-// the stage's own
+// 'g' in an actor of its own, ahead of the walker: at most n ahead; fewer while the default pool is busy; a
+// pool handed in is a share of the default (a pool of 'alone' counts against its own cap only)
 pub fn ahead(g: PieceGen, n: usize = 2usize, pool: Option[ChunkPool] = None[ChunkPool]) PieceGen {
-  var cap = ownPool(linkWindow);
+  var cap: ChunkPool;
   match pool {
     case let Some(p) { cap = p; }
-    case is None {}
+    case is None { cap = defaultPool(); }
   }
   Uni(walkAhead(Pump(g), n, cap))
 }
@@ -269,6 +371,11 @@ async fn walkTransform[T: Transform](var input: PieceGen, var t: T) yields fn(ba
             }
           }
           case is None {
+            // an input that returned on a cut has not ended: the transform is not finished over it
+            match cutBy() {
+              case let Some(why) { yield cutOff(why); return; }
+              case is None {}
+            }
             t.finish();
             ended = true;
           }
@@ -283,16 +390,28 @@ async fn walkTransform[T: Transform](var input: PieceGen, var t: T) yields fn(ba
     var x = None[IoBuf];
     x <-> spare;
     var out = IoBuf();
+    var have = false;
     match x {
       case var Some(b) {
         if b.capacity() == capacityFor(linkBytes) {
           b.clear();
           out = b;
-        } else {
-          out = IoBuf(linkBytes);
+          have = true;
         }
       }
-      case is None { out = IoBuf(linkBytes); }
+      case is None {}
+    }
+    if !have {
+      // the piece's place in the pool was taken when it was asked for (walkAhead's Lease): this is its buffer,
+      // and where iobuf refuses it the stream fails, never the program
+      #if #defined("MUT_PLAIN_ALLOC") {
+        out = IoBuf(linkBytes);
+      } #else {
+        match IoBuf.tryMake(linkBytes) {
+          case var Some(m) { out = m; }
+          case is None { yield Err[IoBuf, AnyError](outOfMemory()); return; }
+        }
+      }
     }
     st = t.pull(&mut out);
     if out.isEmpty() {
@@ -325,28 +444,18 @@ async fn walkTransform[T: Transform](var input: PieceGen, var t: T) yields fn(ba
   }
 }
 
+// 'g' through 't', in an actor of its own: at most n ahead; fewer while the default pool is busy; a pool handed
+// in is a share of the default (a pool of 'alone' counts against its own cap only)
 pub fn transformed[T: Transform](g: PieceGen, t: T, n: usize = 2usize,
     pool: Option[ChunkPool] = None[ChunkPool]) PieceGen {
   ahead(Uni(walkTransform[T](g, t)), n, pool)
 }
 
-// Inflate a gzip, zlib or raw deflate stream
-pub fn inflated(g: PieceGen, format: deflate.Format = deflate.Format.Gzip, n: usize = 2usize,
-    pool: Option[ChunkPool] = None[ChunkPool]) PieceGen {
-  transformed[deflate.Inflater](g, deflate.Inflater.make(format), n, pool)
-}
-
-// Compress into one
-pub fn deflated(g: PieceGen, format: deflate.Format = deflate.Format.Gzip, level: i32 = 6i32, n: usize = 2usize,
-    pool: Option[ChunkPool] = None[ChunkPool]) PieceGen {
-  transformed[deflate.Deflater](g, deflate.Deflater.make(format, level), n, pool)
-}
-
 // ---- a stage over a Digester ----
 
 // TEMPORARY (row 1093: a generator may end with a value). Until the hash stage can end with its digest, the
-// digest is put here and its caller holds a Future of it. DigestBox, Teller and the Futures 'digested' and
-// 'sha256Of' give with their streams all go when 1093 is built
+// digest is put here and its caller holds a Future of it. DigestBox, Teller and the Future 'digested' gives
+// with its stream all go when 1093 is built
 actor DigestBox[Out: Sendable] {
   have: Option[Result[Out, AnyError]];
   waiter: Option[actors.ReplyOf[Result[Out, AnyError]]];
@@ -399,6 +508,16 @@ struct Teller[Out: Sendable] is Move {
   }
 }
 
+// TEMPORARY (row 1093). The Err a digest's Future answers for the stream's Err 'e', which goes on to the walker.
+// An AnyError cannot be copied, so the two cannot both have it as received: a Cancelled is made again, with its
+// cause and the line over it; of any other error THE TYPE IS LOST, its message and causes kept as text
+fn digestError(e: &AnyError) AnyError {
+  match e.downcastRef[Cancelled]() {
+    case let Some(c) { cutSaying(c.cause, e) }
+    case is None { textCopy(e) }
+  }
+}
+
 // The pieces go on as they are, and so does the buffer handed back
 async fn walkDigest[D: Digester](var input: PieceGen, var d: D, var teller: Teller[D.Out])
     yields fn(back: Option[IoBuf]) PieceItem {
@@ -411,19 +530,27 @@ async fn walkDigest[D: Digester](var input: PieceGen, var d: D, var teller: Tell
     match step {
       case var Some(item) {
         var failed = false;
-        match &item {
+        var out = asCut(item);          // here too: the Future is told what the walker is
+        match &out {
           case let &Ok(piece) { d.feed(piece.view()); }
           case let &Err(e) {
             failed = true;
-            teller.tell(Err[D.Out, AnyError](textCopy(e)));
+            teller.tell(Err[D.Out, AnyError](digestError(e)));
           }
         }
-        yield item;
+        yield out;
         give <-> back;
         if failed { return; }
       }
       case is None {
-        teller.tell(Ok[D.Out, AnyError](d.finish()));
+        // an input that returned on a cut has not ended: there is no digest of all of it
+        match cutBy() {
+          case let Some(why) {
+            teller.tell(Err[D.Out, AnyError](cutFailure(why)));
+            yield cutOff(why);
+          }
+          case is None { teller.tell(Ok[D.Out, AnyError](d.finish())); }
+        }
         return;
       }
     }
@@ -431,16 +558,13 @@ async fn walkDigest[D: Digester](var input: PieceGen, var d: D, var teller: Tell
 }
 
 // The stream unchanged, and (TEMPORARY, row 1093) a Future of the digest of all of it: Err where the stream
-// failed, was cancelled or was dropped before its end
+// failed, was cancelled or was dropped before its end. An Err that holds a Cancelled holds it in the Future's
+// answer too; any other error's type is lost there. At most n ahead; fewer while the default pool is busy; a
+// pool handed in is a share of the default (a pool of 'alone' counts against its own cap only)
 pub fn digested[D: Digester](g: PieceGen, d: D, n: usize = 2usize,
     pool: Option[ChunkPool] = None[ChunkPool]) PieceGen, actors.Future[Result[D.Out, AnyError]] {
   let box = DigestBox[D.Out]();
   let digest = box.take();
   let walk = ahead(Uni(walkDigest[D](g, d, Teller[D.Out](box, false))), n, pool);
   walk, digest
-}
-
-pub fn sha256Of(g: PieceGen, n: usize = 2usize, pool: Option[ChunkPool] = None[ChunkPool])
-    PieceGen, actors.Future[Result[Array[u8, 32], AnyError]] {
-  digested[cryptohash.Sha256](g, cryptohash.Sha256.make(), n, pool)
 }

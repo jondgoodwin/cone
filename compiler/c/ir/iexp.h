@@ -46,6 +46,8 @@ int iexpCharNumberMismatch(INode *from, INode *totypedcl);
 // Coerce from-node's type to 'to' expected type, if needed
 // Return 1 if type "matches", 0 otherwise
 int iexpCoerce(INode **from, INode *totypep);
+// Coerce to the type branches or elements met at; failing is an internal error
+void iexpCoerceToMeet(INode **from, INode *totype);
 // Coerce a condition's operand to bool. Only here, and under '!', does an Option
 // or Result convert to bool (through isTrue). The check state is the one under way:
 // the isTrue it injects borrows a temporary receiver for the statement being checked
@@ -91,6 +93,12 @@ int iexpTypeCheckCoerce(TypeCheckState *pstate, INode *to, INode **from);
 // iexpTypeCheckCoerce for a type a body states ('let x: T = ..', an assignment's
 // target): a generic call whose value is wanted as it may take its brands
 int iexpTypeCheckCoerceStated(TypeCheckState *pstate, INode *to, INode **from);
+
+// iexpTypeCheckCoerceStated for a local's initializer, where a '&mut' read out of
+// a place reached through a '&' is copied, as 'let q = *r' copies it (row 1037),
+// not refused: only the final coercion to the declared type is so, not what the
+// initializer's own calls do. An argument, a self and a return still refuse it.
+int iexpTypeCheckCoerceLocal(TypeCheckState *pstate, INode *to, INode **from);
 
 // iexpTypeCheckCoerce for a node already type checked
 int iexpCheckedCoerce(INode *to, INode **from);

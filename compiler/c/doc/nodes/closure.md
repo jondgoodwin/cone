@@ -35,7 +35,11 @@ assignment on it, so a comma after it belongs to the list the closure is in.
 
 `&fn(x: i32) i32 { ... }` is not this node: it is an anonymous function lifted to
 module scope as it is parsed (`parseAmper`), a function reference that sees no
-local.
+local. A local it names is Error 1019 as any unknown name is, with a hint added:
+the lifted function keeps `encnames`, the names the function around it had
+declared by then (`ParseState.locnames`, pushed by `parseVarDcl`), and
+`nameUseNameRes` adds "an '&fn' literal is a function reference and sees no
+locals; write 'fn () {...}' to borrow them" when the name is one of them.
 
 ## Shape
 
@@ -205,7 +209,7 @@ trait that already exists.
   target (`parseAlias`). A bare signature held by value (`Applied[fn(i32) i32]`
   with a field `f: F`) is `ErrorNoSize`, a function signature being no value;
   `Uni[F]` and `&<F` with it as the argument are the callable references.
-- **What meets it.** `structMapVtableImpl` maps a struct's `()` as it does any slot
+- **What satisfies it.** `structMapVtableImpl` maps a struct's `()` as it does any slot
   and, for a callable trait, asks `fnSigCallSelfFits`: a reference that only reads
   takes a `self: &` (or `imm`, `opaq`) and one that may write also a `self: &mut`; a
   `self` by value or `&uni` fits neither (call once is later). A `&<mut fn` is not
@@ -217,8 +221,8 @@ trait that already exists.
   words (`ErrorCallablePerm`), at an argument (`fnCallTypeCheck`), an
   initializer (`varDclTypeCheck`) and an owner's making.
 - **A plain function.** `refvirtMatchesRef` accepts a reference to a function
-  whose signature meets the trait's (`fnSigMeets`: the trait's own, or a recast's
-  difference from it, as a method's meets a trait's; struct.md). Generation (`genlConvert`) makes the
+  whose signature satisfies the trait's (`fnSigMeets`: the trait's own, or a recast's
+  difference from it, as a method's satisfies a trait's; struct.md). Generation (`genlConvert`) makes the
   data pointer the function's own code pointer and the vtable (`genlFnStubVtable`,
   once per trait and object, `Vtable.llvmfnvtable`) a one-slot table holding a stub
   of the slot's type that calls its first argument as the function with the rest.
@@ -240,7 +244,7 @@ trait that already exists.
   special at its death. **A plain function** (`Uni[fn(sig)](&f)`) is held by a
   struct of the compiler's, `closureFnHolder`: one field, the function reference,
   and a `()` that calls it, made as a closure's struct is and owned like it; a
-  function whose signature does not meet the callable's (`fnSigMeets`, the one rule:
+  function whose signature does not satisfy the callable's (`fnSigMeets`, the one rule:
   nodes/struct.md) is `ErrorCallableUse`, or `ErrorFnRefByValue` where the reason is
   a variant/enum held by value. Whether the closure may be kept is the loan walk's, as for
   any owning virtual reference: one that borrows a local is refused by the rule
@@ -287,7 +291,7 @@ Borrows: a capture is a borrow the generator was given and lasts across a
 `yield`; a borrow of a state entry or a local of the body ends there
 ([flow](../phases/flow.md), "A yield").
 
-## A literal meets a trait with one required method
+## A literal satisfies a trait with one required method
 
 A closure literal given where a trait is wanted fills the trait's method when the
 trait has exactly one *required* method (a method without a body; private ones
@@ -297,11 +301,11 @@ implementer's are (`structInheritDefaults`, called by `closureBuild` from
 `ClosurePlan.trait`, set by the places below through `closureTrait`), so the
 defaults call the literal's body through the required method. The struct does
 not *declare* the trait (no `traits` entry, so no `structCheckTraitReqs`); it
-meets it structurally, as before. One exception: a body that needs `self: &mut`
+satisfies it structurally, as before. One exception: a body that needs `self: &mut`
 under a trait method that says `self: &` gets no defaults, since the literal is
 refused for that anyway (below) and defaults reading through `self: &` would add
 their own failures to its. Only a literal, at the point the trait is
-expected, so no struct of the author's meets anything differently. The literal is
+expected, so no struct of the author's satisfies anything differently. The literal is
 checked as one given to a signature: the signature is the method's without its
 receiver, and `closureMethod` (beside `closureHint`) says the hidden struct's one
 method is named for the trait's method, not `()` (`ClosurePlan.method`,
@@ -309,7 +313,7 @@ method is named for the trait's method, not `()` (`ClosurePlan.method`,
 
 - **A generic bound by the trait** (`[S: Shape](shape: &S)`): `fnCallClosureArgs`
   asks `genericClosureSig` (a signature bound) and then `genericParmTraitBound`.
-  The instance's `S` is the hidden struct, which meets the bound structurally.
+  The instance's `S` is the hidden struct, which satisfies the bound structurally.
 - **A borrowed reference to the trait** (`&<Shape`, `&<mut Shape`): lent as a
   temporary, as a callable reference is (`fnCallLendParm`).
 - **An owner** (`Uni[Shape](literal)`): `typeLitNewCallable`, the callable's
@@ -327,11 +331,11 @@ the literal's words (`fnSigVrefSelfRefusal`: it needs `self: &mut` because it
 changes state it holds or borrows; declare the trait's method `self: &mut`, or do
 not change it). The vtable cases reach it through `structMapVtableImpl` and
 `fnSigCallRefusal`, the static one through `genericCallablePermCheck`. A literal
-that only reads has `self: &` and meets a trait method of either kind. A callable
+that only reads has `self: &` and satisfies a trait method of either kind. A callable
 (`&<fn`) is different: its kind and the reference's permission decide
 (`fnSigCallSelfFits`; `refvirtMatchesRef` keeps a `&<fn` from taking a changing
 literal when it only reads). Under a trait whose method says `self: &mut`, a
-literal that changes state is met, and called through a reference that only reads
+literal that changes state is satisfied, and called through a reference that only reads
 it is refused at the call, as a struct's is.
 
 **A closure that fails stops its call.** A literal that failed to type check as an

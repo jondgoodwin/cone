@@ -274,6 +274,7 @@ static void awaitMethod(TypeCheckState *pstate, AwaitNode *node) {
     if (found == NULL || found->tag != FnDclTag)
         return;
     FnDclNode *dcl = (FnDclNode *)found;
+    fnSigDemand(dcl);
     if (dcl->vtype == NULL || dcl->vtype->tag != FnSigTag)
         return;
     if (((FnSigNode *)dcl->vtype)->parms->used != 1) {

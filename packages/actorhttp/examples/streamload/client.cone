@@ -39,7 +39,7 @@ import path use Path;
 import actors;
 import aio;
 import actorhttp use HttpClient, FetchError;
-import stages use ChunkSink, ChunkSource, Ending, ChunkWindow;
+import stages use ChunkSink, ChunkSource, Ending, ChunkWindow, sinkStream;
 
 const kinds = 4usize;
 const buckets = 176usize;
@@ -220,18 +220,18 @@ actor Worker {
             var going = true;
             var first = true;
             while going {
-              let n = await es.next();
+              let n = await es.events.next();
               match n {
-                case let Ok(o) {
-                  match o {
-                    case let Some(e) {
+                case var Some(item) {
+                  match item {
+                    case let Ok(e) {
                       if first { record(1usize, t0); first = false; }
                       bytes[1usize].add(1u64);
                     }
-                    case is None[sse.Event] { going = false; ok = true; }
+                    case is Err { going = false; }
                   }
                 }
-                case is Err { going = false; }
+                case is None { going = false; ok = true; }
               }
             }
           }
@@ -242,24 +242,25 @@ actor Worker {
         let total = between(&mut rng, 1048576u64, 16777216u64);
         var url = String.from(base.view());
         url.append("/up");
-        let up = client.upload(Request.make("POST", url.view()), BodyLength.sized(total));
-        let g = Gen(up.sink(), total, 65536usize);
+        let sink, body = sinkStream();
+        let answer = client.upload(Request.make("POST", url.view()), BodyLength.sized(total), body);
+        let g = Gen(sink, total, 65536usize);
         g.start();
-        let r = await up.stream();
+        let r = await answer;
         var ok = false;
         match r {
           case let Ok(bs) {
             var going = true;
             while going {
-              let n = await bs.read();
+              let n = await bs.body.next(None[IoBuf]);
               match n {
-                case let Ok(o) {
-                  match o {
-                    case let Some(piece) {}
-                    case is None[String] { going = false; ok = true; }
+                case var Some(item) {
+                  match item {
+                    case var Ok(piece) {}
+                    case is Err { going = false; }
                   }
                 }
-                case is Err { going = false; }
+                case is None { going = false; ok = true; }
               }
             }
           }
@@ -278,15 +279,15 @@ actor Worker {
           case let Ok(bs) {
             var going = true;
             while going {
-              let n = await bs.read();
+              let n = await bs.body.next(None[IoBuf]);
               match n {
-                case let Ok(o) {
-                  match o {
-                    case let Some(piece) { got = got + u64.from(piece.len()); }
-                    case is None[String] { going = false; ok = got == total; }
+                case var Some(item) {
+                  match item {
+                    case var Ok(piece) { got = got + u64.from(piece.len()); }
+                    case is Err { going = false; }
                   }
                 }
-                case is Err { going = false; }
+                case is None { going = false; ok = got == total; }
               }
             }
           }

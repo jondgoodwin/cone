@@ -3,24 +3,22 @@
 // program builds an HttpRoutes before 'listen', and the server freezes it: one Arc[imm]
 // shared by every connection, read with no lock.
 
-// What a program writes to answer requests on a routed server: an actor trait, so that
-// it may await (a body read, a 'write' past the allowance, a call to a backend). The
-// server makes one by the factory the route holds: for each HTTP/2 stream, and once
-// for an HTTP/1.1 connection (its requests are serial, so one handler serves them in
-// order). 'handle' is called with the request's Exchange, which it answers as any
-// Exchange is answered; the handler ends when 'handle' returns and its Exchange is
-// dropped. It is written once and does not know which version carried the request
-pub actor trait HttpHandler {
-  pub async fn handle(self, ex: Exchange);
-}
-
 // One route: where it applies, and what takes a request that matches
 struct RouteEntry {
   host: String;                       // "" matches any host
   prefix: String;                     // the path begins with it; "/" matches every path
   isQueue: bool;                      // the queue route: 'server.next()' takes the request
-  make: Option[&fn() HttpHandler];        // otherwise: the handler's factory
-  respond: Option[&fn() HttpResponder];   // ...or that of a handler that returns its response
+  respond: Option[&fn() HttpHandler];     // otherwise: the factory of a handler that returns its response
+  options: RouteOptions;
+}
+
+// What a route is told beyond where it applies (the route's own settings: the body limit, and the deadline that row 1091
+// adds). A route that sets nothing takes the server's
+struct RouteOptions {
+  bodyLimit: Option[usize];           // a respond route's body limit; None: the server's maxBody
+  bodyUnlimited: bool;                // said on the route: no limit
+
+  fn make() RouteOptions {RouteOptions(None[usize], false)}
 }
 
 // A table of routes, matched on the request's host (exact, ignoring case and the port, or any) and
@@ -33,27 +31,61 @@ pub struct HttpRoutes is Move {
 
   pub fn make() HttpRoutes {HttpRoutes(List[RouteEntry](), false)}
 
-  // A route to a handler: host "" for any host, a path prefix, and the factory that makes the
-  // handler actor (a plain function that makes the program's own type and returns it as an HttpHandler)
-  pub fn handle(self, host: &str, prefix: &str, make: &fn() HttpHandler) HttpRoutes {
+  // A route to a handler that returns its response (HttpHandler, responder.cone): host "" for any host, a path prefix,
+  // and the factory that makes the handler actor. Its requests come at their head.
+  // The request body has a limit, the server's maxBody unless 'bodyLimit' or 'unlimitedBody' follows
+  pub fn respond(self, host: &str, prefix: &str, make: &fn() HttpHandler) HttpRoutes {
     var r = self;
-    r.routes.push(RouteEntry(String.from(host), String.from(prefix), false, Some[&fn() HttpHandler](make), None));
-    r
-  }
-
-  // A route to a handler that returns its response (HttpResponder, responder.cone): its requests come at their head
-  pub fn respond(self, host: &str, prefix: &str, make: &fn() HttpResponder) HttpRoutes {
-    var r = self;
-    r.routes.push(RouteEntry(String.from(host), String.from(prefix), false, None, Some[&fn() HttpResponder](make)));
+    r.routes.push(RouteEntry(String.from(host), String.from(prefix), false, Some[&fn() HttpHandler](make), RouteOptions.make()));
     r.responders = true;
     r
   }
 
-  // A route to the queue: the requests wait for 'server.next()', today's API
+  // A route to the queue: the requests wait for 'server.next()'
   pub fn queue(self, host: &str, prefix: &str) HttpRoutes {
     var r = self;
-    r.routes.push(RouteEntry(String.from(host), String.from(prefix), true, None, None));
+    r.routes.push(RouteEntry(String.from(host), String.from(prefix), true, None, RouteOptions.make()));
     r
+  }
+
+  // The body limit of the route just added by 'respond': the connection answers 413 to a request whose body is longer
+  // (declared, or counted as it arrives), and the handler is not called for a declared one. Meaningless on a route that
+  // 'queue' added, whose body is the server's ('maxBody', 'streamBodies')
+  pub fn bodyLimit(self, bytes: usize) HttpRoutes {
+    var r = self;
+    match r.routes.pop() {
+      case var Some(e) {
+        e.options.bodyLimit = Some[usize](bytes);
+        e.options.bodyUnlimited = false;
+        r.routes.push(e);
+      }
+      else {}
+    }
+    r
+  }
+
+  // The route just added by 'respond' has no body limit: said where the route is declared, so an unbounded upload route
+  // is seen there
+  pub fn unlimitedBody(self) HttpRoutes {
+    var r = self;
+    match r.routes.pop() {
+      case var Some(e) {
+        e.options.bodyUnlimited = true;
+        r.routes.push(e);
+      }
+      else {}
+    }
+    r
+  }
+
+  // The body limit of route 'ix' ('dflt', the server's maxBody, if it sets none; all ones if it is unlimited)
+  fn bodyLimitAt(self: &, ix: usize, dflt: usize) usize {
+    let o = &routes.get(ix).unwrap().options;
+    if o.bodyUnlimited {return 0xFFFFFFFFFFFFFFFFusize;}
+    match o.bodyLimit {
+      case let Some(n) {n}
+      else {dflt}
+    }
   }
 
   pub fn len(self: &) usize {routes.len()}

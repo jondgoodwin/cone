@@ -93,7 +93,9 @@ fn main() i32 {
   var rxB: Receiver[NetEvent];
   txB, rxB = Channel[NetEvent].make();
   {
-    let pair = pairInProcess(channelHandler(txA), 1u32, channelHandler(txB), 7u32);
+    let pair, pairEvA, pairEvB = pairInProcess(1u32, 7u32);
+    pumpNetEvents(pairEvA, txA);
+    pumpNetEvents(pairEvB, txB);
     expectStr(next(&mut rxA).view(), "J1", "a joined");
     expectStr(next(&mut rxB).view(), "J7", "b joined");
     var w: LatestWriter;
@@ -101,14 +103,18 @@ fn main() i32 {
     w, r = latestCell(64usize);
     pair.a.bindLatest(6u16, r, 1u32);
 
-    // The frame's order: a request, the state, the frame's end
+    // A request, the state, the frame's end. The stream gives the reliable lane first and
+    // the latest-wins lane after it, so the value may follow the message sent after it
     pair.a.sendReliable(bytes("tell"));
     w.put(text("state1").view());
     pair.a.flushCells();
     pair.a.sendReliable(bytes("done"));
     expectStr(next(&mut rxB).view(), "M7:tell", "the message sent before flushCells comes first");
-    expectStr(next(&mut rxB).view(), "U7:6:state1", "then the cell's value");
-    expectStr(next(&mut rxB).view(), "M7:done", "then the message sent after it");
+    let first = next(&mut rxB);
+    let second = next(&mut rxB);
+    let cellFirst = first.view() == "U7:6:state1";
+    expectStr(if cellFirst {first.view()} else {second.view()}, "U7:6:state1", "then the cell's value arrives");
+    expectStr(if cellFirst {second.view()} else {first.view()}, "M7:done", "and the message sent after it");
 
     // Nothing new: nothing delivered
     pair.a.flushCells();
@@ -171,8 +177,9 @@ fn main() i32 {
   var rxD: Receiver[NetEvent];
   txD, rxD = Channel[NetEvent].make();
   {
-    var sp = pairSimulated(NetConfig.defaults(), LinkConfig.perfect(), LinkConfig.perfect(), 3u64,
-      channelHandler(txC), 1u32, channelHandler(txD), 7u32);
+    var sp, spEvA, spEvB = pairSimulated(NetConfig.defaults(), LinkConfig.perfect(), LinkConfig.perfect(), 3u64, 1u32, 7u32);
+    pumpNetEvents(spEvA, txC);
+    pumpNetEvents(spEvB, txD);
     expectStr(next(&mut rxC).view(), "J1", "a joined");
     expectStr(next(&mut rxD).view(), "J7", "b joined");
     var w: LatestWriter;

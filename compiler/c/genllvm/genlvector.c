@@ -314,8 +314,14 @@ LLVMValueRef genlVectorIntrinsic(GenState *gen, INode *site, int16_t kind, LLVMV
 
     // Math, over the vector (LLVM's vector forms of the scalar intrinsics)
     case SqrtIntrinsic: return genlVecCall(gen, "llvm.sqrt", &vectype, 1, &a, 1);
-    case SinIntrinsic: return genlVecCall(gen, "llvm.sin", &vectype, 1, &a, 1);
-    case CosIntrinsic: return genlVecCall(gen, "llvm.cos", &vectype, 1, &a, 1);
+    case SinIntrinsic:
+        if (genlConeMathName(gen, kind))
+            return genlCallConeMath(gen, "sin", vectype, &a, 1);
+        return genlVecCall(gen, "llvm.sin", &vectype, 1, &a, 1);
+    case CosIntrinsic:
+        if (genlConeMathName(gen, kind))
+            return genlCallConeMath(gen, "cos", vectype, &a, 1);
+        return genlVecCall(gen, "llvm.cos", &vectype, 1, &a, 1);
 
     // Reductions. A float sum is the ordered one -- lane 0 plus lane 1, plus
     // lane 2, and so on -- since nothing marks a float operation as

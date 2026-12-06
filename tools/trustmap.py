@@ -32,7 +32,10 @@ sites.txt, by-function.md, generics.txt and summary.md, and prints the summary.
 `--aggregate-only` rebuilds the files from raw.jsonl without running anything.
 The option itself is documented in compiler/c/ir/trustreport.c.
 Site kinds: deref, ref-from-ptr, intrinsic, extern, reinterpret, reinterpret-text,
-each one outside every 'trust'; 'sendable' lines are information, not sites.
+needstrust (a call of a '@needstrust' function) and promise (a declared Sendable or
+Shareable the compiler could not conclude itself), each one outside every 'trust'
+('is trust X' for a promise); 'provable' lines (a declaration the compiler would
+conclude itself) are information, not sites.
 """
 import argparse
 import collections
@@ -50,9 +53,9 @@ PACKAGES = REPO / "packages"
 sys.path.insert(0, str(REPO / "tools" / "congo"))
 import congo  # noqa: E402
 
-SITE_KINDS = ["deref", "ref-from-ptr", "intrinsic", "extern", "reinterpret", "reinterpret-text"]
-KINDS = SITE_KINDS + ["sendable"]        # sendable is information, not a site
-SITE = re.compile(r"^(deref|ref-from-ptr|intrinsic|extern|reinterpret-text|reinterpret|sendable) (.+?):(\d+) (\S+)(?: \[(.*)\])?$")
+SITE_KINDS = ["deref", "ref-from-ptr", "intrinsic", "extern", "reinterpret", "reinterpret-text", "needstrust", "promise"]
+KINDS = SITE_KINDS + ["provable"]        # provable is information, not a site
+SITE = re.compile(r"^(deref|ref-from-ptr|intrinsic|extern|reinterpret-text|reinterpret|needstrust|promise|provable) (.+?):(\d+) (\S+)(?: \[(.*)\])?$")
 GENERIC = re.compile(r"^generic (.+?):(\d+) (\S+) \[(\d+)\]$")
 PTROPS = re.compile(r"^pointer-operations (.+) (\d+)$")
 
@@ -305,12 +308,12 @@ def write_all(out):
     lines = ["# Trust map: sites outside every 'trust'", "",
              f"Packages compiled for the report: {len(compiled)} of {len(all_names)}; conec runs kept: {runs}.",
              "A site is counted once by its source position. A macro's site is counted once for each function",
-             "using it. 'sendable' is information, not a site: 'trust' does not cover it.", ""]
+             "using it. 'provable' is information, not a site: a declaration the compiler would conclude itself.", ""]
     lines += ["## Total by kind", "",
               "| kind | package source | plus tests and examples | reached only by a test or example |",
               "| --- | ---: | ---: | ---: |"]
     for k in KINDS:
-        if k == "sendable":
+        if k == "provable":
             lines.append(f"| all sites | {sum(total_src[s] for s in SITE_KINDS)} | {sum(total[s] for s in SITE_KINDS)} "
                          f"| {sum(total_only[s] for s in SITE_KINDS)} |")
         lines.append(f"| {k} | {total_src[k]} | {total[k]} | {total_only[k]} |")

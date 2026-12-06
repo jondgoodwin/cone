@@ -1,0 +1,373 @@
+// The body limit of a route that returns its response ('HttpRoutes.respond', row 1135), on a routed server over HTTP/1.1
+// and HTTP/2 (prior knowledge, no TLS); the client is httpconn's ClientConn driven over a socket by an actor. Four routes:
+// '/small' with 'bodyLimit(100000)', '/big' with 'bodyLimit(3000000)', '/dflt' with no option (the server's maxBody,
+// 200000 here) and '/free' with 'unlimitedBody()'. Checked, each over both:
+// - a declared length past the limit: 413 at the head, and the handler is not called (calls counted);
+// - the same with 'Expect: 100-continue': 413, and no 100;
+// - a chunked (unsized) body that passes the limit while its pieces are walked: the walker's step is Err (tooLarge) and the
+//   client gets 413;
+// - a route with a higher limit takes the large upload; the default route has maxBody's limit; the unlimited route takes
+//   what the others refuse;
+// - 'all(limit)' above the route's is capped at the route's (a chunked body past it: Err tooLarge, 413); below the
+//   route's, it is the call's; and within both, the body whole.
+
+mod bodylimit;
+
+import stdio use *;
+import libc;
+import thread;
+import sync use Channel, Sender, Receiver, Oneshot, OneshotSender, OneshotReceiver;
+import collections use List, String, AnyError;
+import time use Instant, Duration;
+import iocore use SocketAddr;
+import iobuf use IoBuf, Chain;
+import http use *;
+import httpconn;
+import actors;
+import aio use IoLimits;
+import actorhttp use Server, ServerConfig, HttpRoutes, HttpHandler, HttpRequest, HttpResponse, BodyError, BodyErrorKind;
+
+let calls: Atomic[u64];          // the handler's calls
+let sawTooLarge: Atomic[u64];    // reads (walked or whole) that answered Err (tooLarge)
+
+fn @initpure init() {
+  calls = Atomic[u64].of(0u64);
+  sawTooLarge = Atomic[u64].of(0u64);
+}
+
+fn yes(b: bool) &str {if b {"yes"} else {"NO"}}
+
+fn line(what: &str, b: bool) {printStr(what); printStr(": "); printStr(yes(b)); printStr("\n");}
+
+// n bytes from offset 'at' of a pattern
+fn pattern(at: usize, n: usize) IoBuf {
+  var b = IoBuf(n);
+  var one = Array[u8, 251]() <- fill 0u8;
+  var i = 0usize;
+  while i < 251usize {one[i] = u8.from(i); i = i + 1usize;}
+  var done = 0usize;
+  while done < n {
+    let from = (at + done) % 251usize;
+    var m = 251usize - from;
+    if m > n - done {m = n - done;}
+    _ = b.append(&one[from ..< from + m]);
+    done = done + m;
+  }
+  b
+}
+
+fn number(n: u64) String {
+  var s = String();
+  var digits = Array[u8, 20]() <- fill 0u8;
+  var v = n;
+  var k = 20usize;
+  while true {
+    k = k - 1usize;
+    digits[k] = '0' + u8.from(v % 10u64);
+    v = v / 10u64;
+    if v == 0u64 {break;}
+  }
+  s.appendBytes(&digits[k ..< 20usize]);
+  s
+}
+
+fn isTooLarge(e: &AnyError) bool {
+  match e.downcastRef[BodyError]() {
+    case let Some(be) {be.kind() == BodyErrorKind.TooLarge}
+    else {false}
+  }
+}
+
+fn said(s: &str) HttpResponse {HttpResponse.bytes(200u16, String.from(s))}
+
+actor App is HttpHandler {
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    calls.add(1u64);
+    let path = String.from(req.path());
+    // '/<route>/all<N>': the body whole, asking for N bytes at most
+    let p = path.view() as &Array[u8];
+    var at = 0usize;
+    var found = false;
+    while at + 4usize < p.len && !found {
+      if p[at] == '/' && p[at + 1usize] == 'a' && p[at + 2usize] == 'l' && p[at + 3usize] == 'l' {found = true;} else {at = at + 1usize;}
+    }
+    match if found {Some[usize](at + 4usize)} else {None} {
+      case let Some(from) {
+        var asked = 0usize;
+        var i = from;
+        while i < p.len {asked = asked * 10usize + usize.from(p[i] - '0'); i = i + 1usize;}
+        match await req.body.all(asked) {
+          case var Ok(b) {
+            var s = String.from("got ");
+            s.append(number(u64.from(b.len())).view());
+            return HttpResponse.bytes(200u16, s);
+          }
+          case let Err(e) {
+            if e.isTooLarge() {sawTooLarge.add(1u64);}
+            return said("too large");
+          }
+        }
+      }
+      else {}
+    }
+    var body = req.body.pieces();
+    var bytes = 0usize;
+    var back = None[IoBuf];
+    while true {
+      var give = None[IoBuf];
+      give <-> back;
+      let step = await body.next(give);
+      match step {
+        case var Some(item) {
+          match item {
+            case var Ok(piece) {bytes = bytes + piece.len(); back = Some[IoBuf](piece);}
+            case let Err(e) {
+              if isTooLarge(&e) {sawTooLarge.add(1u64);}
+              return said("walker saw an error");
+            }
+          }
+        }
+        case is None {break;}
+      }
+    }
+    var s = String.from("got ");
+    s.append(number(u64.from(bytes)).view());
+    HttpResponse.bytes(200u16, s)
+  }
+}
+
+fn makeApp() HttpHandler {
+  let a = App();
+  let r: HttpHandler = a;
+  r
+}
+
+// ---- the server
+
+actor Acceptor {
+  server: Server;
+
+  pub async fn open(self, cfg: ServerConfig, var ports: Sender[u16]) {
+    var res = await actorhttp.listen(SocketAddr.localhost(0u16), cfg);
+    match &mut res {
+      case var &mut Ok(ok) {server <-> *ok;}
+      case let &mut Err(e) {printStr("listen failed: "); print <- e; printStr("\n"); libc.exit(1i32);}
+    }
+    ports.send(server.port());
+  }
+
+  pub async fn stop(self, var done: OneshotSender[u64]) {
+    server.close();
+    let closed = await server.closed();
+    done.send(if closed {1u64} else {0u64});
+  }
+}
+
+// ---- the client
+
+struct Seen is Move {
+  status: u16;
+  body: String;
+  interims: u32;
+  ended: bool;           // the response came whole
+  failed: bool;          // reset, closed or timed out first
+}
+
+struct Ask is Move {
+  path: String;
+  bytes: usize;          // the request body, sent in pieces
+  expect: bool;          // 'Expect: 100-continue', and no body until the 100
+  unsized: bool;         // no Content-Length (HTTP/1.1: chunked)
+}
+
+fn ask(path: &str, bytes: usize) Ask {Ask(String.from(path), bytes, false, false)}
+
+fn noAnswer() Seen {Seen(0u16, String(), 0u32, false, true)}
+
+actor Wire {
+  pub async fn run(self, port: u16, h2: bool, what: Ask, var done: Sender[Seen]) {
+    var seen = Seen(0u16, String(), 0u32, false, false);
+    let until = Instant.now() + Duration.fromSeconds(60i64);
+    var sock = aio.Socket.none();
+    match await aio.connect(SocketAddr.localhost(port)) {
+      case var Ok(s) {sock <-> s;}
+      case let Err(e) {seen.failed = true; done.send(seen); return;}
+    }
+    var cfg = httpconn.Config.make();
+    cfg.h2PriorKnowledge = h2;
+    var c = httpconn.ClientConn.make(cfg, None, Instant.now());
+    var head = RequestHead.make("POST", what.path.view(), "localhost");
+    head.scheme.append("http");
+    if what.expect {head.headers.add("Expect", "100-continue");}
+    let stream = c.request(head, if what.unsized {BodyLength.unsized()}
+      else if what.bytes > 0usize {BodyLength.sized(u64.from(what.bytes))} else {BodyLength()}, Instant.now());
+    var sent = 0usize;
+    var finished = what.bytes == 0usize;
+    var may = !what.expect;
+    var allowed = false;
+    var going = true;
+    while going {
+      while may && sent < what.bytes {
+        let left = what.bytes - sent;
+        let n = if left > 65536usize {65536usize} else {left};
+        match c.sendData(stream, pattern(sent, n)) {
+          case let Some(back) {break;}
+          else {sent = sent + n;}
+        }
+      }
+      if !finished && sent == what.bytes {
+        c.finish(stream);
+        finished = true;
+      }
+      var more = true;
+      while more {
+        match c.next(Instant.now()) {
+          case is Nothing {more = false;}
+          case let Response(r) {seen.status = r.head.status;}
+          case let Interim(i) {
+            seen.interims = seen.interims + 1u32;
+            if !may {may = true; allowed = true;}
+          }
+          case let Data(d) {
+            let st, buf = d.(stream, buf);
+            seen.body.appendBytes(buf.view());
+            c.release(st, buf.len());
+          }
+          case let End(e) {seen.ended = true; going = false;}
+          case let Reset(x) {seen.failed = true; going = false;}
+          case let GoAway(g) {}
+          case let Closed(x) {if going {seen.failed = true; going = false;}}
+        }
+      }
+      // the 100 has just let the body go: send it before waiting for anything more
+      if allowed {allowed = false; continue;}
+      let n = c.fill(Instant.now());
+      var chain = Chain.make(1000000000usize);
+      let m = c.takeWire(&mut chain);
+      if m > 0usize {
+        let w = await sock.writeIn(chain, IoLimits.until(until));
+        c.wireSent(m);
+        match w {
+          case let Ok(x) {}
+          case let Err(e) {seen.failed = true; going = false;}
+        }
+        continue;
+      }
+      if !going {break;}
+      if c.readRoom() < cfg.recvSize {seen.failed = true; break;}
+      var inbound = IoBuf(cfg.recvSize);
+      let got = await sock.readIn(inbound, IoLimits.until(until));
+      match got {
+        case var Ok(b) {
+          let eof = b.len() == 0usize;
+          c.wireIn(b, Instant.now());
+          if eof {seen.failed = true; going = false;}
+        }
+        case let Err(e) {seen.failed = true; going = false;}
+      }
+    }
+    done.send(seen);
+  }
+}
+
+fn exchange(port: u16, h2: bool, what: Ask) Seen {
+  var tx: Sender[Seen];
+  var rx: Receiver[Seen];
+  tx, rx = Channel[Seen].make();
+  let w = Wire();
+  w.run(port, h2, what, tx);
+  rx.recv() || noAnswer()
+}
+
+fn show(what: &str, s: &Seen) {
+  printStr(what); printStr(": "); printUInt(u64.from(s.status));
+  if s.body.len() > 0usize && s.body.len() < 60usize {printStr(" '"); printStr(s.body.view()); printStr("'");}
+  printStr("\n");
+}
+
+fn waitFor(a: &Atomic[u64], n: u64) bool {
+  var waits = 0u32;
+  while a.load() < n && waits < 500u32 {thread.sleep(Duration.fromMillis(10i64)); waits = waits + 1u32;}
+  a.load() == n
+}
+
+fn run(h2: bool) {
+  printStr(if h2 {"== HTTP/2\n"} else {"== HTTP/1.1\n"});
+  var ptx: Sender[u16];
+  var prx: Receiver[u16];
+  ptx, prx = Channel[u16].make();
+  let acceptor = Acceptor(Server.none());
+  let table = HttpRoutes.make()
+    .respond("", "/small", &makeApp).bodyLimit(100000usize)
+    .respond("", "/big", &makeApp).bodyLimit(3000000usize)
+    .respond("", "/dflt", &makeApp)
+    .respond("", "/free", &makeApp).unlimitedBody();
+  var cfg = ServerConfig.make().routes(table).shutdownWithin(Duration.fromMillis(300i64));
+  cfg.maxBody = 200000usize;
+  cfg.conn.h2PriorKnowledge = h2;
+  acceptor.open(cfg, ptx.clone());
+  let port = prx.recv() || 0u16;
+
+  calls.store(0u64);
+  let declared = exchange(port, h2, ask("/small", 500000usize));
+  show("declared 500000 to a route limited to 100000", &declared);
+  line("  the handler was not called", calls.load() == 0u64);
+
+  var e = ask("/small", 500000usize);
+  e.expect = true;
+  let expecting = exchange(port, h2, e);
+  show("the same, expecting 100-continue", &expecting);
+  line("  no 100, and the handler was not called", expecting.interims == 0u32 && calls.load() == 0u64);
+
+  show("declared 100000, at the limit", &exchange(port, h2, ask("/small", 100000usize)));
+  calls.store(0u64);
+  sawTooLarge.store(0u64);
+  var un = ask("/small", 500000usize);
+  un.unsized = true;
+  let chunked = exchange(port, h2, un);
+  show("unsized 500000 passing the limit while walked", &chunked);
+  line("  the walker's step was Err (tooLarge)", waitFor(&sawTooLarge, 1u64));
+  line("  and the handler was called", calls.load() == 1u64);
+  var short = ask("/small", 60000usize);
+  short.unsized = true;
+  show("unsized 60000, under the limit", &exchange(port, h2, short));
+
+  show("2000000 to the route limited to 3000000", &exchange(port, h2, ask("/big", 2000000usize)));
+  show("250000 to the route of the server's maxBody (200000)", &exchange(port, h2, ask("/dflt", 250000usize)));
+  show("150000 to the same", &exchange(port, h2, ask("/dflt", 150000usize)));
+  show("6000000 to the unlimited route", &exchange(port, h2, ask("/free", 6000000usize)));
+
+  sawTooLarge.store(0u64);
+  var past = ask("/small/all10000000", 500000usize);
+  past.unsized = true;
+  let capped = exchange(port, h2, past);
+  show("all(10000000) on the limited route, 500000 unsized", &capped);
+  line("  capped at the route's: the read was Err (tooLarge)", waitFor(&sawTooLarge, 1u64));
+  show("all(10000000) on the same, 60000 unsized", &exchange(port, h2, Ask(String.from("/small/all10000000"), 60000usize, false, true)));
+  sawTooLarge.store(0u64);
+  var less = ask("/big/all50000", 200000usize);
+  less.unsized = true;
+  show("all(50000) on the higher route, 200000 unsized", &exchange(port, h2, less));
+  line("  the call's own limit holds", waitFor(&sawTooLarge, 1u64));
+  show("all(50000) on the higher route, 20000", &exchange(port, h2, ask("/big/all50000", 20000usize)));
+
+  var ctx: OneshotSender[u64];
+  var crx: OneshotReceiver[u64];
+  ctx, crx = Oneshot[u64].make();
+  acceptor.stop(ctx);
+  line("closed", (crx.recv() || 0u64) == 1u64);
+}
+
+fn main() i32 {
+  initAll();
+  run(false);
+  run(true);
+  var waits = 0u32;
+  while (actorhttp.liveConnActors() > 0u64 || actorhttp.liveServerActors() > 0u64) && waits < 500u32 {
+    thread.sleep(Duration.fromMillis(10i64));
+    waits = waits + 1u32;
+  }
+  printStr("connection actors left "); printUInt(actorhttp.liveConnActors()); printStr("\n");
+  printStr("server actors left "); printUInt(actorhttp.liveServerActors()); printStr("\n");
+  0i32
+}

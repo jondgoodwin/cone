@@ -1,0 +1,118 @@
+// A value that holds a borrow of a part of itself may not be moved: the borrow goes
+// with it but is asked of the place it left, so the new holder could replace what is
+// borrowed and then read the borrow, and nothing would show it. Each of the first six
+// read freed memory before it was refused (ASan on Linux). The last is the same move
+// of a view into what the value owns through an owning pointer.
+//
+// Verdict: refuse, where the value is moved.
+
+mod lifetime_self_borrow_moved_refused;
+
+import stdio use *;
+import collections use *;
+
+struct Held {
+  pub buf: List[i32];
+  pub held: &Array[i32];
+  pub num: i32;
+
+  pub fn renew(self: &mut) {
+    let v = &held[0usize];
+    buf = List[i32]();
+    var i = 0usize;
+    while i < 200usize { buf.push(7); i = i + 1usize; }
+    printInt(i64.from(*v));
+  }
+}
+
+struct Pair {
+  pub first: Held;
+  pub count: i32;
+}
+
+struct Owned {
+  pub own: Uni[str];
+  pub text: &str;
+  pub fn rewrite(self: &mut) {
+    own = Uni[str]("zz");
+    printStr(text);
+  }
+}
+
+fn fresh() Held {
+  var s = Held(List[i32](), "" as &Array[i32], 0);
+  s.buf.push(41);
+  s
+}
+
+fn consume(h: Held) {
+  var g = h;
+  g.renew();
+}
+
+// A binding
+fn binding() {
+  var s = fresh();
+  s.held = s.buf.view();
+  var t = s;   //~ ErrorFrozen "'s' holds a borrow of its own 's.buf'"
+  t.renew();
+}
+
+// A by-value argument
+fn argument() {
+  var s = fresh();
+  s.held = s.buf.view();
+  consume(s);   //~ ErrorFrozen "'s' holds a borrow of its own 's.buf'"
+}
+
+// A push into a list
+fn pushed() {
+  var s = fresh();
+  s.held = s.buf.view();
+  var l = List[Held]();
+  l.push(s);   //~ ErrorFrozen "'s' holds a borrow of its own 's.buf'"
+  var t = l.remove(0usize);
+  t.renew();
+}
+
+// A store into a field, and over another variable
+fn stored() {
+  var s = fresh();
+  s.held = s.buf.view();
+  var p = Pair(s, 0);   //~ ErrorFrozen "'s' holds a borrow of its own 's.buf'"
+  p.first.renew();
+}
+
+fn assigned() {
+  var s = fresh();
+  s.held = s.buf.view();
+  var t = fresh();
+  t = s;   //~ ErrorFrozen "'s' holds a borrow of its own 's.buf'"
+  t.renew();
+}
+
+// A part of a larger value that holds the borrow, moved with it
+fn wholeWithPart() {
+  var p = Pair(fresh(), 0);
+  p.first.held = p.first.buf.view();
+  var q = p;   //~ ErrorFrozen "'p' holds a borrow of its own 'p.first.buf'"
+  q.first.renew();
+}
+
+// A view of what the value owns through an owning pointer
+fn ownedText() {
+  var s = Owned(Uni[str]("abcdef"), "");
+  s.text = &*s.own;
+  var t = s;   //~ ErrorFrozen "'s' holds a borrow of its own"
+  t.rewrite();
+}
+
+fn main() {
+  binding();
+  argument();
+  pushed();
+  stored();
+  assigned();
+  wholeWithPart();
+  ownedText();
+}

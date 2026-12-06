@@ -249,7 +249,7 @@ fn main() {
 		a pull answers (<span class="pre">NeedInput</span>, <span class="pre">MoreOutput</span>, <span class="pre">Done</span>,
 		<span class="pre">Failed</span>), and <span class="pre">Digester</span> for what only consumes (a hash: <span class="pre">feed</span>,
 		then <span class="pre">finish</span> for the digest). <span class="pre">deflate</span>'s and <span class="pre">zstd</span>'s
-		streams and <span class="pre">cryptohash</span>'s hashers meet them. For the stage that holds the bytes:
+		streams and <span class="pre">cryptohash</span>'s hashers satisfy them. For the stage that holds the bytes:
 			<span class="pre">Reader</span> over the bytes that have arrived (<span class="pre">peek(n)</span> lends the
 			first <span class="pre">n</span> as one slice, in place when they lie in one buffer and copied once when they
 			cross an edge; <span class="pre">consume(n)</span> uses them up, and the checker refuses a
@@ -396,7 +396,7 @@ fn main() i32 {
 	<p><span class="pre">chatapi</span>'s tests run against a mock server on loopback, and
 		<span class="pre">examples/ask.cone</span> takes a base URL, a model, the key's variable and a prompt.</p>
 
-	<h3 id="textpkgs">Text: textdiff, toml, json, csv and regex</h3>
+	<h3 id="textpkgs">Text: textdiff, toml, yaml, json, csv and regex</h3>
 	<table border="1" cellpadding="4" cellspacing="0">
 	<tr><th>Package</th><th>What it is for</th></tr>
 	<tr><td><span class="pre">textdiff</span><br><span class="pre">import textdiff;</span></td>
@@ -411,6 +411,10 @@ fn main() i32 {
 	<tr><td><span class="pre">toml</span><br><span class="pre">import toml;</span></td>
 		<td>A reader for a subset of TOML: tables, and string, integer, boolean and list-of-string values.
 		It reads Congo's manifests, and suits any small configuration file that keeps to the subset.</td></tr>
+	<tr><td><span class="pre">yaml</span><br><span class="pre">import yaml;</span></td>
+		<td>The YAML people write for configuration and CI, read and written: block and flow collections, YAML 1.2's
+		core schema, block scalars, several documents, and anchors with a cap on how much their aliases may copy.
+		Tags, complex keys, directives and merge keys are refused by name. Written in Cone, with no C library.</td></tr>
 	<tr><td><span class="pre">json</span><br><span class="pre">import json;</span></td>
 		<td>JSON (RFC 8259) read and written: a value tree, a streaming reader of events, a writer, numbers kept as
 		written and read as i64 or f64 on request, UTF-8 checked. Written in Cone, with no C library.</td></tr>
@@ -488,6 +492,25 @@ fn main() i32 {
 }
 </pre>
 	<p>prints <span class="pre">hello</span>.</p>
+
+	<h3 id="yaml">yaml</h3>
+	<p><span class="pre">yaml.parseYaml(text)</span> answers a <span class="pre">Result[YamlDocuments, YamlError]</span>:
+		one <span class="pre">YamlValue</span> for each document of the text. A <span class="pre">YamlValue</span>
+		is an enum (<span class="pre">Null</span>, <span class="pre">Bool</span>, <span class="pre">Int</span>,
+		<span class="pre">Float</span>, <span class="pre">Text</span>, <span class="pre">Seq</span>,
+		<span class="pre">Map</span>) that can be matched, and answers the common questions as methods:
+		<span class="pre">get</span> and <span class="pre">at</span> reach a member or an element, and
+		<span class="pre">getText</span>, <span class="pre">getInt</span>, <span class="pre">getFloat</span> and
+		<span class="pre">getBool</span> answer an <span class="pre">Option</span> that is
+		<span class="pre">None</span> when the key is missing or of another kind. A plain scalar is read by the core
+		schema (<span class="pre">true</span>, <span class="pre">12</span>, <span class="pre">1.5</span> and
+		<span class="pre">null</span> are not text; <span class="pre">yes</span> is), and a mapping's keys are always
+		text. <span class="pre">parseYamlWith</span> takes a <span class="pre">YamlOptions</span> that caps how deep
+		collections nest (100) and how much the aliases of one text may copy (a million values and bytes), so a
+		<q>billion laughs</q> text is refused. A tag, a complex key, a directive, a merge key and a duplicate key are
+		each an error naming what is refused, with its line and column. <span class="pre">writeYaml</span> and
+		<span class="pre">writeYamlDocuments</span> write block-style text that the reader reads back to the same tree.
+		The package's header comment lists everything it reads and refuses.</p>
 
 	<h3 id="json">json</h3>
 	<p><span class="pre">json.parse(text)</span> answers a <span class="pre">Result[Json, JsonError]</span>. A
@@ -923,8 +946,9 @@ fn main() i32 {
 		sizes and is refused. Over
 		<span class="pre">deflate</span>, <span class="pre">zstd</span> and <span class="pre">fs</span>. Named <span class="pre">zipfile</span>, not <span class="pre">zip</span>, since
 		a module may not share the name of core's <span class="pre">zip</span> function. It uses no actors; an archive arriving as
-		a stream between actors is read by <span class="pre">ArchiveStage</span> in package <span class="pre">archivestage</span>
-		(over <span class="pre">stages</span> and this package), which hands each entry to a sink of its own; an archive
+		a stream between actors is read by <span class="pre">zipEntries</span> in package <span class="pre">archivestage</span>
+		(a <span class="pre">splitStream</span> of <span class="pre">stages</span> over this package), which hands each entry on as a
+		<span class="pre">Substream</span>, its header and a generator of its data; an archive
 		written to a file without blocking a worker is <span class="pre">saveTo</span> in the same package, over
 		<span class="pre">ZipSource</span> and <span class="pre">stageio</span>.</td></tr>
 	<tr><td><span class="pre">tarfile</span><br><span class="pre">import tarfile;</span></td>
@@ -946,7 +970,7 @@ fn main() i32 {
 		<td>Brotli (RFC 7932) decompressed from a stream held in memory or fed in pieces (every meta-block form:
 		compressed, stored and metadata; block switching, context maps, the static dictionary and its 121
 		transforms), with one call, <span class="pre">decompress</span>, and a <span class="pre">Decompressor</span>
-		that sets a limit on the output and on the window and meets <span class="pre">streams</span>'s
+		that sets a limit on the output and on the window and satisfies <span class="pre">streams</span>'s
 		<span class="pre">Transform</span>. No compression. Written in Cone, with no C library;
 		<a href="#brotli">brotli</a> below.</td></tr>
 	</table>
@@ -974,7 +998,7 @@ fn main() i32 {
 		<span class="pre">out</span>, and a <span class="pre">Status</span> that says what it waits for
 		(<span class="pre">NeedInput</span>, <span class="pre">MoreOutput</span>, <span class="pre">Done</span>, or
 		for an inflater <span class="pre">Failed</span>). <span class="pre">pull(&amp;mut buf)</span> with an
-		<span class="pre">IoBuf</span> writes into the buffer's spare room instead, which makes both meet
+		<span class="pre">IoBuf</span> writes into the buffer's spare room instead, which makes both satisfy
 		<span class="pre">streams</span>'s <span class="pre">Transform</span>, as do <span class="pre">zstd</span>'s two; the
 		<span class="pre">Status</span> is that package's. The state is all in the value, so there is no global; an
 		inflater caps its output at 1 GiB unless <span class="pre">setLimit</span> says otherwise, since a small

@@ -62,11 +62,14 @@ fn main() i32 {
     var cfg = NetConfig.defaults();
     cfg.maxClients = 1usize;
     cfg.connectTimeoutMs = 3000i64;
-    let server = mustListen(SocketAddr.localhost(0u16), cfg, channelHandler(txS));
-    let a = mustConnect(SocketAddr.localhost(server.port), cfg, channelHandler(txA));
+    let server, serverEv = mustListen(SocketAddr.localhost(0u16), cfg);
+    pumpNetEvents(serverEv, txS);
+    let a, aEv = mustConnect(SocketAddr.localhost(server.port), cfg);
+    pumpNetEvents(aEv, txA);
     expectStr(next(&mut rxA, 3000i64, &mut dump).view(), "J1", "the first client joins");
     expectStr(next(&mut rxS, 3000i64, &mut dump).view(), "J1", "the server has it");
-    let b = mustConnect(SocketAddr.localhost(server.port), cfg, channelHandler(txB));
+    let b, bEv = mustConnect(SocketAddr.localhost(server.port), cfg);
+    pumpNetEvents(bEv, txB);
     expectStr(next(&mut rxB, 3000i64, &mut dump).view(), "L1:refused", "the second is refused: the server is full");
     expectStr(next(&mut rxS, 300i64, &mut dump).view(), "none", "and the server hears nothing of it");
     // The server shuts down: its client is told
@@ -87,10 +90,12 @@ fn main() i32 {
     var cfg = NetConfig.defaults();
     cfg.connectTimeoutMs = 700i64;
     cfg.connectRetryMs = 100i64;
-    let gone = mustListen(SocketAddr.localhost(0u16), cfg, channelHandler(txS));
+    let gone, goneEv = mustListen(SocketAddr.localhost(0u16), cfg);
+    pumpNetEvents(goneEv, txS);
     let port = gone.port;
     gone.endpoint.shutdown();
-    let a = mustConnect(SocketAddr.localhost(port), cfg, channelHandler(txA));
+    let a, aEv = mustConnect(SocketAddr.localhost(port), cfg);
+    pumpNetEvents(aEv, txA);
     expectStr(next(&mut rxA, 3000i64, &mut dump).view(), "L1:noanswer", "a client with nobody to answer gives up");
     a.endpoint.shutdown();
   }
@@ -105,9 +110,11 @@ fn main() i32 {
     txA, rxA = Channel[NetEvent].make();
     var cfg = NetConfig.defaults();
     cfg.timeoutMs = 1200i64;
-    let server = mustListen(SocketAddr.localhost(0u16), cfg, channelHandler(txS));
+    let server, serverEv = mustListen(SocketAddr.localhost(0u16), cfg);
+    pumpNetEvents(serverEv, txS);
     var relay = startLossyRelay(SocketAddr.localhost(server.port), LinkConfig.perfect(), LinkConfig.perfect(), 1u64);
-    let a = mustConnect(SocketAddr.localhost(relay.port), cfg, channelHandler(txA));
+    let a, aEv = mustConnect(SocketAddr.localhost(relay.port), cfg);
+    pumpNetEvents(aEv, txA);
     expectStr(next(&mut rxA, 3000i64, &mut dump).view(), "J1", "joined through the relay");
     expectStr(next(&mut rxS, 3000i64, &mut dump).view(), "J1", "the server has it");
     expect(relay.failure() is None, "the relay has no error to keep while it runs well");

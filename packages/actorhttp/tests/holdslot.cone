@@ -1,0 +1,291 @@
+// A streamed response body's handler slot after its client has left (row 1150). On HTTP/2 a handler counts against
+// maxConcurrentStreams until the walk of its response ends (serverexchanges: 'h2Live', until 'served'), and the walk
+// ends when the generator's current step returns. A step's own await is a plain await by design (the manual's
+// generators page: "cancelling does not cut it short, and a body notices a cancel in what it awaits"), so:
+//   - a generator that waits with 'actors.orCancelledOp' is cut at the request's cancel, which the client's leaving
+//     delivers to the walk's group: its slot frees at once, whatever time the wait had left;
+//   - a generator that waits with a plain 'aio.sleep' sleeps it out, and its slot stays taken until the sleep is over.
+// The server has four slots (maxConcurrentStreams 4) and its generators wait 2500 ms. Four streams are opened to one,
+// each read for its first piece and dropped (the client's reset); 300 ms later a request for a plain response is made.
+// Checked, for the cut generator: the four are let go (finalized) in well under a second, and the plain request is
+// answered 200 at once; for the plain sleep: the four are not let go at 300 ms, the plain request is refused 503, and
+// once the sleeps are over the four are let go and a plain request is answered 200.
+// Mutant, making the /cut rows say NO: MUT_CUT_PLAIN (holdCut sleeps with a plain aio.sleep, as holdPlain does).
+
+mod holdslot;
+
+import stdio use *;
+import libc;
+import thread;
+import fs;
+import path use Path;
+import time use Instant, Duration;
+import sync use Channel, Sender, Receiver;
+import collections use List, String, AnyError;
+import iobuf use IoBuf;
+import iocore use SocketAddr;
+import http use *;
+import httpclient use Request;
+import tls;
+import actors;
+import aio use IoLimits;
+import stages use PieceItem;
+import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpHandler, HttpRequest, HttpResponse;
+
+const wait = 2500i64;            // ms a generator waits
+
+let let_go: Atomic[u64];         // generators let go (their Told finalized)
+
+fn @initpure init() {
+  let_go = Atomic[u64].of(0u64);
+}
+
+fn yes(b: bool) &str {if b {"yes"} else {"NO"}}
+
+fn line(what: &str, b: bool) {printStr(what); printStr(": "); printStr(yes(b)); printStr("\n");}
+
+fn count(what: &str, n: u64) {
+  #if #defined("SHOW_COUNTS") {printStr("    "); printStr(what); printStr(": "); printUInt(n); printStr("\n");}
+}
+
+fn nap(ms: i64) {thread.sleep(Duration.fromMillis(ms));}
+
+// ---- the generators; each holds a Told, whose end is the generator being let go
+
+struct Told is Move {
+  fn final(self: &uni) {let_go.add(1u64);}
+}
+
+fn textPiece(s: &str) IoBuf {
+  var b = IoBuf(32usize);
+  _ = b.append(s);
+  b
+}
+
+// A piece, then a wait that a cancel cuts
+async fn holdCut(told: Told) yields fn(back: Option[IoBuf]) PieceItem {
+  yield Ok[IoBuf, AnyError](textPiece("abc"));
+  #if #defined("MUT_CUT_PLAIN") {
+    _ = await aio.sleep(Duration.fromMillis(wait));
+  } #else {
+    _ = await actors.orCancelledOp(aio.sleep(Duration.fromMillis(wait)));
+  }
+}
+
+// A piece, then a plain sleep
+async fn holdPlain(told: Told) yields fn(back: Option[IoBuf]) PieceItem {
+  yield Ok[IoBuf, AnyError](textPiece("abc"));
+  _ = await aio.sleep(Duration.fromMillis(wait));
+}
+
+// ---- the server
+
+actor App is HttpHandler {
+  guard: u32;
+
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    var path = String();
+    path.append(req.path());
+    if path.view() == "/cut" {
+      return HttpResponse.stream(ResponseHead.make(200u16), Uni(holdCut(Told())));
+    }
+    if path.view() == "/plain" {
+      return HttpResponse.stream(ResponseHead.make(200u16), Uni(holdPlain(Told())));
+    }
+    HttpResponse.bytes(200u16, String.from("ok"))
+  }
+}
+
+fn makeApp() HttpHandler {
+  let a = App(0u32);
+  let r: HttpHandler = a;
+  r
+}
+
+actor Acceptor {
+  server: Server;
+
+  pub async fn open(self, cfg: ServerConfig, ports: Sender[u16]) {
+    var res = await actorhttp.listen(SocketAddr.localhost(0u16), cfg);
+    match &mut res {
+      case var &mut Ok(ok) {server <-> *ok;}
+      case let &mut Err(e) {printStr("listen failed: "); print <- e; printStr("\n"); libc.exit(1i32);}
+    }
+    ports.send(server.port());
+  }
+
+  pub async fn stop(self, done: Sender[u64]) {
+    server.close();
+    let c = await server.closed();
+    done.send(if c {1u64} else {0u64});
+  }
+}
+
+fn certs(name: &str) Path {
+  var p = String.from("../../../../../tls/tests/certs/");
+  p.append(name);
+  Path.fromString(p)
+}
+
+fn readText(name: &str) String {
+  var out = String();
+  let file = certs(name);
+  match fs.readFile(&file) {
+    case var Ok(r) {out <-> r;}
+    case let Err(e) {}
+  }
+  out
+}
+
+fn number(n: u64) String {
+  var s = String();
+  var digits = Array[u8, 20]() <- fill 0u8;
+  var v = n;
+  var k = 20usize;
+  while true {
+    k = k - 1usize;
+    digits[k] = '0' + u8.from(v % 10u64);
+    v = v / 10u64;
+    if v == 0u64 {break;}
+  }
+  s.appendBytes(&digits[k ..< 20usize]);
+  s
+}
+
+fn clientFor() HttpClient {
+  var cfg = httpclient.Config.make();
+  cfg.tlsConfig.verify = tls.Verifier.roots(readText("ca.pem").view());
+  cfg.tlsConfig.offline = true;
+  cfg.http2 = true;
+  HttpClient.make(cfg, 33554432usize)
+}
+
+// ---- the client's rows
+
+fn urlOf(port: u16, path: &str) String {
+  var u = String.from("https://localhost:");
+  u.append(number(u64.from(port)).view());
+  u.append(path);
+  u
+}
+
+struct Round {
+  status: u16;       // a plain request's, 300 ms after the four were dropped (0: none)
+  at: u64;           // generators let go by then
+  took: i64;         // ms from the drop until all four were let go (0: not within 5 s)
+  pieces: bool;      // all four first pieces came
+}
+
+actor Rows {
+  c: HttpClient;
+  port: u16;
+
+  // 'path' read for its first piece, then dropped (the client's reset): whether the piece came
+  async fn leave(self, path: String) bool {
+    var got = false;
+    let u = urlOf(port, path.view());
+    let r = await c.streamIn(Request.get(u.view()), IoLimits.until(Instant.now() + Duration.fromSeconds(30i64)));
+    match r {
+      case var Ok(bs) {
+        let step = await bs.body.next(None[IoBuf]);
+        match step {
+          case var Some(item) {
+            match item {
+              case is Ok {got = true;}
+              case is Err {}
+            }
+          }
+          case is None {}
+        }
+      }
+      case let Err(e) {}
+    }
+    got
+  }
+
+  // The status of a plain response (0: none)
+  async fn status(self) u16 {
+    var got = 0u16;
+    let u = urlOf(port, "/ok");
+    let r = await c.send(Request.get(u.view()));
+    match r {
+      case let Ok(x) {got = x.status;}
+      case let Err(e) {}
+    }
+    got
+  }
+
+  // Four streams of 'path' opened and dropped, 'later' ms on a plain request
+  async fn round(self, path: String, later: i64) Round {
+    let base = let_go.load();
+    var out = Round(0u16, 0u64, 0i64, false);
+    var pieces = 0u32;
+    var i = 0u32;
+    while i < 4u32 {
+      let came = await self.leave(path.clone());
+      if came {pieces = pieces + 1u32;}
+      i = i + 1u32;
+    }
+    let dropped = Instant.now();
+    _ = await aio.sleep(Duration.fromMillis(later));
+    out.at = let_go.load() - base;
+    out.status = await self.status();
+    var tries = 0u32;
+    while let_go.load() < base + 4u64 && tries < 1000u32 {
+      _ = await aio.sleep(Duration.fromMillis(5i64));
+      tries = tries + 1u32;
+    }
+    if let_go.load() >= base + 4u64 {out.took = (Instant.now() - dropped).millis();}
+    out.pieces = pieces == 4u32;
+    out
+  }
+
+  pub async fn run(self, done: Sender[u64]) {
+    // a cut generator: the slots free with the cancel
+    let a = await self.round(String.from("/cut"), 300i64);
+    count("cut: status after 300 ms", u64.from(a.status));
+    count("cut: let go at 300 ms", a.at);
+    count("cut: ms until all four let go", u64.from(a.took));
+    line("  a generator's cancel-aware wait: the four are let go with the client's leaving", a.pieces && a.at == 4u64);
+    line("  ...so the slots are free and a plain request is answered 200", a.status == 200u16);
+    line("  ...and well before the wait would end", a.took > 0i64 && a.took < wait / 2i64);
+    // a plain sleep: the slots stay taken until it is over
+    let b = await self.round(String.from("/plain"), 300i64);
+    count("plain: status after 300 ms", u64.from(b.status));
+    count("plain: let go at 300 ms", b.at);
+    count("plain: ms until all four let go", u64.from(b.took));
+    line("  a generator's plain sleep: not let go while it sleeps", b.pieces && b.at == 0u64);
+    line("  ...so the server is busy (503)", b.status == 503u16);
+    line("  ...and let go when the sleep is over", b.took >= wait - 500i64 && b.took < wait + 2000i64);
+    let st3 = await self.status();
+    line("  ...then the slots are free again (200)", st3 == 200u16);
+    done.send(1u64);
+  }
+}
+
+fn main() i32 {
+  let certFile = certs("server.pem");
+  let keyFile = certs("server.key");
+  var cfg = ServerConfig.make().secure(tls.ServerConfig.make(&certFile, &keyFile)).offerHttp2()
+    .routes(HttpRoutes.make().respond("", "/", &makeApp).unlimitedBody()).shutdownWithin(Duration.fromMillis(300i64));
+  cfg.conn.h2.maxConcurrentStreams = 4u32;
+  var ptx: Sender[u16];
+  var prx: Receiver[u16];
+  ptx, prx = Channel[u16].make();
+  var dtx: Sender[u64];
+  var drx: Receiver[u64];
+  dtx, drx = Channel[u64].make();
+  let acceptor = Acceptor(Server.none());
+  acceptor.open(cfg, ptx.clone());
+  let port = prx.recv() || 0u16;
+  let rows = Rows(clientFor(), port);
+  rows.run(dtx.clone());
+  match drx.recvTimeout(Duration.fromSeconds(60i64)) {
+    case is Some {}
+    case is None {printStr("TIMED OUT\n"); libc.exit(1i32);}
+  }
+  acceptor.stop(dtx.clone());
+  let x = drx.recvTimeout(Duration.fromSeconds(20i64)) || 0u64;
+  line("  the server closed", x == 1u64);
+  0i32
+}

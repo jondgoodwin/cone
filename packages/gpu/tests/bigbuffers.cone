@@ -145,8 +145,12 @@ fn main() i32 {
     var device = adapter.requestComputeDevice(&ComputeRequest(largeBuffers: true));
     require(device.isValid(), "a compute device");
     let before = failures();
-    let tooBig = device.createBuffer(has.maxMemoryAllocationSize + 1u64, BUFFER_USAGE_STORAGE);
-    expectBool(tooBig.isValid(), false, "a buffer one byte over maxMemoryAllocationSize is not made");
+    // One byte over the tighter of the two limits; a driver may report a limit of u64 max (NVIDIA 32.0.16.1091
+    // does for maxMemoryAllocationSize), where no size is over it, so the buffer size is the other limit's
+    var limit = has.maxMemoryAllocationSize;
+    if has.maxBufferSize != 0u64 && has.maxBufferSize < limit { limit = has.maxBufferSize; }
+    let tooBig = device.createBuffer(limit + 1u64, BUFFER_USAGE_STORAGE);
+    expectBool(tooBig.isValid(), false, "a buffer one byte over the allocation and buffer limits is not made");
     expectUInt(u64.from(failures() - before), 1u64, "and fails once");
   }
 

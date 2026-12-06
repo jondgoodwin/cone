@@ -2,11 +2,21 @@
 // RESERVE: a client that asks and does not read fills the pool; a plain construction there would panic the process). The
 // pool is the process's, so the client is a second process of this program ('refusedsend client ...') and only the
 // server's pool is emptied: the test actor takes each request from the queue route and, for /fill, holds all but a few
-// of the 16 KiB buffers the try bank will give before writing 1 MiB. HTTP/1.1 (plain TCP) and HTTP/2 (TLS), each:
-// the handler's write answers closed, the client's fetch fails, the refusal is counted and the server answers the next
+// of the 16 KiB buffers the try bank will give before answering with 1 MiB. The old Exchange's 'write' that answered closed no longer exists. HTTP/2 (TLS) answers with
+// a streamed response in 16 KiB pieces, and the handler's side sees the refusal as the response's generator being
+// dropped before its last piece. HTTP/1.1 (plain TCP) answers with the whole body at once (a streamed h1 body's pieces
+// go to the wire as they are, so nothing there asks the pool: no refusal to see) and polls 'refusedBuffers' while the
+// pool is held. Each, in both:
+// the refusal is counted, the client's fetch fails and the server answers the next
 // request. The server's receive buffers are 32 KiB (the pool's 64 KiB class), so they are left alone. Not checked
 // here: that the HTTP/2 connection lives on (its TLS records need 16 KiB buffers too, which this empties, so now and
-// then it ends as well); h3driver's refusedsend checks that for a stream's reset.
+// then it ends as well); h3driver's refusedsend checks that for a stream's reset. So the third fetch is tried up to 5
+// times, 200 ms apart (on a fresh connection if the first one ended): the claim is that the server answers the next
+// request, not that this connection lives on. The server takes requests until it is closed, which the round does as
+// soon as the client process has returned, so a request the server never gets fails the test at once and cannot hang
+// it. The count is checked in the HTTP/1.1 round only, as 'at least one': in the HTTP/2 round the response also ends
+// when a refused TLS record ends the connection, which counts no refused response buffer (Bug 130 promises that a
+// refused response buffer is counted, nothing about the other refusals).
 
 mod refusedsend;
 
@@ -15,7 +25,7 @@ import libc;
 import fs;
 import process;
 import sync use Channel, Sender, Receiver, Oneshot, OneshotSender, OneshotReceiver;
-import collections use List, String;
+import collections use List, String, AnyError;
 import iobuf use IoBuf, flushThread;
 import iocore use SocketAddr;
 import http use *;
@@ -23,7 +33,10 @@ import httpclient;
 import tls;
 import actors;
 import path use Path;
-import actorhttp use HttpClient, Server, ServerConfig, Exchange, FetchError, HttpRoutes;
+import actorhttp use HttpClient, Server, ServerConfig, FetchError, HttpRoutes, HttpResponse;
+import stages use PieceItem;
+import time use Instant, Duration;
+import aio;
 
 fn certs(name: &str) Path {
   var p = String.from("../../../../../tls/tests/certs/");
@@ -85,6 +98,21 @@ actor Fetch {
     done.send(if ok {1u64} else {0u64});
   }
 
+  // up to 'tries' attempts, 200 ms apart, until one is answered
+  pub async fn runRetry(self, u: String, want: String, tries: u32, var done: OneshotSender[u64]) {
+    var left = tries;
+    var ok = false;
+    while left > 0u32 && !ok {
+      left = left - 1u32;
+      let r = await client.get(u.view());
+      match &r {
+        case let &Ok(x) {ok = x.status == 200u16 && x.body.view() == want.view();}
+        case let &Err(e) {}
+      }
+      if !ok && left > 0u32 {let nap = await aio.sleep(Duration.fromMillis(200i64));}
+    }
+    done.send(if ok {1u64} else {0u64});
+  }
 }
 
 fn fetch(c: &HttpClient, u: String, want: &str) OneshotReceiver[u64] {
@@ -95,13 +123,21 @@ fn fetch(c: &HttpClient, u: String, want: &str) OneshotReceiver[u64] {
   rx
 }
 
+fn fetchRetry(c: &HttpClient, u: String, want: &str, tries: u32) OneshotReceiver[u64] {
+  var tx: OneshotSender[u64];
+  var rx: OneshotReceiver[u64];
+  tx, rx = Oneshot[u64].make();
+  Fetch(c.clone()).runRetry(u, String.from(want), tries, tx);
+  rx
+}
+
 fn clientMain(h2: bool, port: u16) {
   let c = client(h2);
   var hello = fetch(&c, url(h2, port, "/hello"), "hello");
   say("  a request is answered", (hello.recv() || 0u64) == 1u64);
   var fill = fetch(&c, url(h2, port, "/fill"), "");
   say("  the refused fetch fails", (fill.recv() || 0u64) == 1u64);
-  var again = fetch(&c, url(h2, port, "/hello"), "hello");
+  var again = fetchRetry(&c, url(h2, port, "/hello"), "hello", 5u32);
   say("  the next request is answered", (again.recv() || 0u64) == 1u64);
 }
 
@@ -109,8 +145,40 @@ fn clientMain(h2: bool, port: u16) {
 // The server
 // ---------------------------------------------------------------------------
 
+let dropped: Atomic[u64];   // 1 once /fill's generator was dropped before its last piece
+
+fn @initpure init() {
+  dropped = Atomic[u64].of(0u64);
+}
+
+// Told ends with the generator's frame: when the connection's write is refused the response ends and the generator is
+// dropped before its last piece, which is what the handler's side sees (the old Exchange's 'write' answered closed)
+struct Told is Move {
+  ok: bool;
+  fn final(self: &uni) {if !self.ok {dropped.store(1u64);}}
+}
+
+// 1 MiB of 'a', 16 KiB a piece
+async fn fillBody(var told: Told) yields fn(back: Option[IoBuf]) PieceItem {
+  var k = 0u32;
+  while k < 64u32 {
+    var b = IoBuf(16384usize);
+    var text = String.withCapacity(16384usize);
+    var i = 0usize;
+    while i < 16384usize {
+      text.appendByte(97u8);
+      i = i + 1usize;
+    }
+    _ = b.append(text.view());
+    yield Ok[IoBuf, AnyError](b);
+    k = k + 1u32;
+  }
+  told.ok = true;
+}
+
 actor Taker {
   server: Server;
+  tm: actors.Timer;
 
   pub async fn open(self, cfg: ServerConfig, var ports: Sender[u16]) {
     let r = await actorhttp.listen(SocketAddr.localhost(0u16), cfg);
@@ -122,23 +190,20 @@ actor Taker {
     ports.send(server.port());
   }
 
-  // Takes 'want' requests. /fill is answered with the pool nearly empty; anything else is answered. Reports whether
-  // /fill's write answered closed
-  pub async fn serve(self, want: u32, var done: OneshotSender[u64]) {
-    var left = want;
+  // Takes requests until the server is closed. /fill is answered with the pool nearly empty; anything else is answered.
+  // Reports whether the response's generator was dropped before its last piece within 5 s, while the pool was held
+  pub async fn serve(self, streamed: bool, var done: OneshotSender[u64]) {
     var report = 0u64;
     // a buffer of these classes stays in the try bank, so its slab has free blocks while the rest are taken
     var pins = List[IoBuf]();
     match IoBuf.tryMake(4096usize) {case var Some(b) {pins.push(b);} else {}}
     match IoBuf.tryMake(65536usize) {case var Some(b) {pins.push(b);} else {}}
-    while left > 0u32 {
-      left = left - 1u32;
+    while true {
       match await server.next() {
-        case var Ok(got) {
-          var ex = got;
-          let p = String.from(ex.request.path());
+        case var Ok(q) {
+          let request, reply = q.(request, reply);
+          let p = String.from(request.path());
           if p.view() == "/fill" {
-            ex.start(ResponseHead.make(200u16), BodyLength.unsized());
             var held = List[IoBuf]();
             while true {
               match IoBuf.tryMake(16384usize) {
@@ -153,21 +218,33 @@ actor Taker {
               back = back + 1u32;
             }
             flushThread();
-            var body = String.withCapacity(1048576usize);
-            var i = 0usize;
-            while i < 1048576usize {
-              body.appendByte(97u8);
-              i = i + 1usize;
+            dropped.store(0u64);
+            if streamed {
+              reply.answer(HttpResponse.stream(ResponseHead.make(200u16), Uni(fillBody(Told(false)))));
+            } else {
+              var body = String.withCapacity(1048576usize);
+              var i = 0usize;
+              while i < 1048576usize {
+                body.appendByte(97u8);
+                i = i + 1usize;
+              }
+              reply.answer(HttpResponse.bytes(200u16, body));
             }
-            let w = await ex.write(body);
+            var polls = 0u32;
+            while polls < 50u32 && report == 0u64 {
+              tm.set(Instant.now() + Duration.fromMillis(100i64));
+              let ticked = await tm.next();
+              if streamed {
+                if dropped.load() == 1u64 {report = 1u64;}
+              } else {
+                if (await server.refusedBuffers()) == 1u64 {report = 1u64;}
+              }
+              polls = polls + 1u32;
+            }
             held = List[IoBuf]();
             flushThread();
-            report = match w {
-              case is Ok {0u64}
-              case is Err {1u64}
-            };
           } else {
-            ex.text(200u16, "hello");
+            reply.answer(HttpResponse.bytes(200u16, String.from("hello")));
           }
         }
         case let Err(e) {break;}
@@ -182,7 +259,7 @@ actor Taker {
 }
 
 // One server and the client process that works it
-fn round(h2: bool, want: u32) {
+fn round(h2: bool) {
   printStr(if h2 {"HTTP/2\n"} else {"HTTP/1.1\n"});
   print.flush();
   var ptx: Sender[u16];
@@ -195,13 +272,13 @@ fn round(h2: bool, want: u32) {
     let keyFile = certs("server.key");
     cfg = cfg.secure(tls.ServerConfig.make(&certFile, &keyFile)).offerHttp2();
   }
-  let taker = Taker(Server.none());
+  let taker = Taker(Server.none(), actors.Timer.make());
   taker.open(cfg, ptx.clone());
   let port = prx.recv() || 0u16;
   var tx: OneshotSender[u64];
   var rx: OneshotReceiver[u64];
   tx, rx = Oneshot[u64].make();
-  taker.serve(want, tx);
+  taker.serve(h2, tx);
   var args = List[String]();
   match process.currentExe() {
     case let Ok(exe) {args.push(String.from(exe.view()));}
@@ -227,13 +304,19 @@ fn round(h2: bool, want: u32) {
     case let Err(e) {printStr("the client did not run\n");}
   }
   print.flush();
-  say("  the write answers closed", (rx.recv() || 0u64) == 1u64);
+  // The client has returned, so every request it made was taken. The count is read while the server is open (a
+  // closed server answers 0); then closing the server ends 'serve', which reports
   var ctx: OneshotSender[u64];
   var crx: OneshotReceiver[u64];
   ctx, crx = Oneshot[u64].make();
   taker.count(ctx);
-  say("  one refusal counted", (crx.recv() || 0u64) == 1u64);
+  let counted = crx.recv() || 0u64;
   taker.stop();
+  say(if h2 {"  the response is dropped before its last piece"} else {"  the refusal is seen while the pool is held"}, (rx.recv() || 0u64) == 1u64);
+  // HTTP/2 only reports the generator's drop above: it is also dropped when the connection ends on a refused TLS
+  // record, and then no response buffer was refused, so the count can be 0 (seen about 1 run in 100 under load).
+  // The count is checked where the refusal is the one thing that can end the response: HTTP/1.1
+  if !h2 {say("  at least one refusal counted", counted >= 1u64);}
 }
 
 fn main() i32 {
@@ -247,8 +330,8 @@ fn main() i32 {
     }
     clientMain(args[2usize].view() == "h2", port);
   } else {
-    round(false, 3u32);
-    round(true, 3u32);
+    round(false);
+    round(true);
   }
   finalAll();
   0

@@ -179,7 +179,11 @@ fn main() {
 		Done(n); Done(0) is the end of the stream, the other end closed and everything it wrote read.
 		<span class="pre">Op.PipeWrite(pipe, buf)</span> writes all the buffer's bytes and answers Done when the last is taken.
 		Deadlines, cancel groups and closing the handle end them as they end a socket's operations. The pipe's own capacity
-		is the back-pressure: a writer's operation stays pending while nobody reads.</p>
+		is the back-pressure: a writer's operation stays pending while nobody reads. With the actor runtime's worker port on,
+		<span class="pre">aio</span>'s <span class="pre">adoptStdout</span>, <span class="pre">adoptStderr</span> and
+		<span class="pre">adoptStdin</span> are answered as a call on the actor's worker, and the pipe's reads and writes are
+		issued and answered there, not on the I/O thread; a pipe adopted with the port off stays on the loop. What a program
+		sees is the same.</p>
 
 	<h2 id="cancel-groups">Cancel groups</h2>
 	<p>Work in flight on the loop can be asked to end. <span class="pre">lp.cancel(id)</span> asks one operation to. A
@@ -383,7 +387,31 @@ fn main() {
 		<span class="pre">main</span> returns. No order between actors is declared or kept: a program that needs its sources
 		stopped in an order does it with ordinary <span class="pre">await</span>s in one actor that hears the request. The
 		call installs no signal handler, so Ctrl-C and a request from the system to terminate end the process as they
-		did.</p>
+		did, unless the program asks otherwise, as below.</p>
+	<p>An <span class="pre">actorhttp</span> server with routes is such an owner: it hears the request itself and closes
+		as its <span class="pre">close()</span> does. It stops accepting, lets the requests in flight finish (an HTTP/1.1
+		answer whose head has not gone says <span class="pre">Connection: close</span>; HTTP/2 and HTTP/3 send GOAWAY),
+		answers the queue route's waiting requests 503 and its <span class="pre">next()</span> calls Closed, and resets
+		what is still open after <span class="pre">ServerConfig.shutdownWithin</span> (10 s unless set). Give
+		<span class="pre">waitForShutdown</span> a grace at least that long.</p>
+	<p><b>From Ctrl-C and terminate.</b> The <span class="pre">signals</span> package's
+		<span class="pre">signals.requestShutdownOn(SignalSet.all())</span> makes them ask for the shutdown. Call it once,
+		from <span class="pre">main</span>; it returns a <span class="pre">Result[void, SignalError]</span>. From then
+		on the first Ctrl-C, or the first request to terminate, calls <span class="pre">actors.requestShutdown()</span>
+		and ends nothing itself, and a second ends the program at once, so a program stuck in its grace can still be
+		stopped from the keyboard. A program that calls it should call <span class="pre">actors.waitForShutdown</span>
+		from <span class="pre">main</span>: one that never looks for the request runs on after the first Ctrl-C.</p>
+	<ul>
+		<li>The first and second are counted across the whole set, so an interrupt followed by a terminate is a second.
+			The set may hold <span class="pre">Signal.Interrupt</span> (Ctrl-C), <span class="pre">Signal.Terminate</span>
+			(SIGTERM on Linux; on Windows the console's close, the user's logoff and the system's shutdown), or both.</li>
+		<li>The second ends the process with exit code 130 for an interrupt, and for a terminate with 143 on Linux and
+			0xC000013A on Windows. Nothing more of the program runs: no finalizer, and no flush of buffered output.</li>
+		<li>On Windows a console close, logoff or shutdown still allows only the system's few seconds, however long the
+			grace given to <span class="pre">waitForShutdown</span>.</li>
+		<li>A program waiting for a signal is not woken meanwhile. On Windows no thread is added; on Linux one thread
+			sleeps in the read of a pipe until the first signal.</li>
+	</ul>
 	<p>A wait for a shutdown is not an operation, so a program whose actors only wait on
 		<span class="pre">shutdownRequested()</span> still goes idle, and it is not in the count of pending awaits. Once a
 		shutdown has been asked for, the line <span class="pre">aio</span> writes about pending operations is not written: a

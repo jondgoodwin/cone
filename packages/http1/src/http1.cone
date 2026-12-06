@@ -51,6 +51,8 @@
 //   c.finish()  c.finishWith(trailers)    the body is whole
 //   c.canSendRequest()  c.queued()  c.writeRoom()
 //   c.isClosed()  c.shouldClose()  c.abort()                         (CLOSING)
+//   c.closeAfterExchange()    a server stopping: this exchange is the last, and a head
+//                             not yet sent says 'Connection: close'
 //   c.exchangeCount()  c.bytesReceived()  c.bytesSent()
 //   Config.make(): the bounds and timeouts, each a field to change   (CONFIG)
 //   Event: NeedData Paused Request Response Interim Data End Failed Closed (EVENTS)
@@ -338,6 +340,7 @@ pub struct Connection is Move {
   peer10: bool;              // ...and was HTTP/1.0
 
   keepAlive: bool;
+  lastExchange: bool;        // closeAfterExchange: whatever the messages say, this exchange is the last
 
   // Deadlines, each an Instant and whether it runs
   headAt: Instant;
@@ -383,7 +386,7 @@ pub struct Connection is Move {
       input: Reader.make(cfg.maxBuffered), eof: false, rs: ReadState.Idle, remaining: 0u64,
       headScan: 0usize, sawBytes: false, outstanding: 0usize, headInFlight: false,
       ws: WriteState.Idle, wremaining: 0u64, out: Chain.make(noBound), held: Chain.make(noBound), holding: false, abandoned: false, requestSeen: false,
-      answeringHead: false, expectUnsent: false, serverClose: false, draining: false, drained: 0u64, peer10: false, keepAlive: true,
+      answeringHead: false, expectUnsent: false, serverClose: false, draining: false, drained: 0u64, peer10: false, keepAlive: true, lastExchange: false,
       headAt: now, headArmed: false, bodyAt: now, bodyArmed: false,
       idleAt: now + cfg.idleTimeout, idleArmed: true, expectAt: now, expectArmed: false,
       armHead: false, armExpect: false,
@@ -629,6 +632,9 @@ pub struct Connection is Move {
   // Bytes waiting to be sent
   pub fn queued(self: &) usize {out.len() + held.len()}
 
+  // The buffer pool bytes those bytes hold: their blocks' capacity (a small piece joined into the last block adds none)
+  pub fn queuedCapacity(self: &) usize {out.capacity() + held.capacity()}
+
   // How many more bytes sendData takes before the watermark refuses
   pub fn writeRoom(self: &) usize {
     let q = self.queued();
@@ -718,6 +724,7 @@ pub struct Connection is Move {
       serverClose = true;
     }
     if !noBody && body.isUnsized() && peer10 {keepAlive = false;}
+    if lastExchange {keepAlive = false;}
     self.putStatusLine(status);
     self.putFields(&head.headers);
     if noBody {
@@ -823,6 +830,11 @@ pub struct Connection is Move {
   // Whether the driver should close the socket now: the connection has
   // ended and everything it had to send has been taken
   pub fn shouldClose(self: &) bool {(closed || failed) && out.len() == 0usize}
+
+  // Close the connection once the exchange in hand is over: a server that is stopping. A response head sent from
+  // now on says 'Connection: close'; one already sent is not changed, and the connection closes all the same.
+  // The request's body is still read for whoever holds it
+  pub fn closeAfterExchange(self: &mut) {lastExchange = true;}
 
   // A server's request body that nobody will read, after the response is whole: the rest of it is read out
   // and discarded (the consumer releases each Data at once), up to maxDrainBytes (256 KiB, Go's
@@ -1286,7 +1298,7 @@ pub struct Connection is Move {
     }
     if rs != ReadState.Done || ws != WriteState.Done {return;}
     exchanges = exchanges + 1u64;
-    if keepAlive && !eof {
+    if keepAlive && !eof && !lastExchange {
       rs = ReadState.Idle;
       ws = WriteState.Idle;
       remaining = 0u64;

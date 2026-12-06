@@ -22,7 +22,7 @@ import iobuf use IoBuf, stats;
 import http use *;
 import actors;
 import aio;
-import actorhttp use Server, ServerConfig, Exchange, HttpRoutes, HttpHandler;
+import actorhttp use Server, ServerConfig, HttpRoutes, HttpHandler, HttpRequest, HttpResponse;
 
 let handled: Atomic[u64];
 
@@ -33,9 +33,17 @@ fn say(s: &str, n: u64) {printStr(s); printStr(" "); printUInt(n); printStr("\n"
 actor Tiny is HttpHandler {
   n: u64;
   fn init(self: &new) {*self = Self(n: 0u64);}
-  pub async fn handle(self, var ex: Exchange) {
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
     handled.add(1u64);
-    ex.text(200u16, "fine");
+    // A 1,000-byte answer, not a few bytes: the kernel holds what the server has written and the client never
+    // reads (Linux's send buffer alone grows to 4 MiB, tcp_wmem), and that, not the server's own watermark, set how
+    // many tiny answers were handled before the write stalled: 64,696 of 65-byte answers on Linux, so the 60,000
+    // bound below failed there on every run. At 1,000 bytes the kernel's few MiB hold about 4,000 answers, and
+    // the bound is the server's stop (its watermark) far below 60,000 on any kernel buffer up to ~60 MB.
+    var body = String.withCapacity(1000usize);
+    var i = 0usize;
+    while i < 1000usize {body.appendByte(0x78u8); i = i + 1usize;}
+    HttpResponse.bytes(200u16, body)
   }
 }
 
@@ -62,9 +70,10 @@ actor Acceptor {
   pub async fn consume(self) {
     while true {
       match await server.next() {
-        case var Ok(ex) {
+        case var Ok(qr) {
           _ = await aio.sleep(Duration.fromMillis(3i64));
-          ex.text(200u16, "taken");
+          let request, reply = qr.(request, reply);
+          reply.answer(HttpResponse.bytes(200u16, String.from("taken")));
         }
         case let Err(e) {break;}
       }
@@ -167,7 +176,7 @@ fn main() i32 {
   var ptx: Sender[u16];
   var prx: Receiver[u16];
   ptx, prx = Channel[u16].make();
-  var cfg = ServerConfig.make().routes(HttpRoutes.make().handle("", "/p", &makeTiny).queue("", "/q"));
+  var cfg = ServerConfig.make().routes(HttpRoutes.make().respond("", "/p", &makeTiny).queue("", "/q"));
   cfg.maxPending = 50usize;
   cfg.conn.protocol.bodyTimeout = Duration.fromMillis(400i64);
   let acceptor = Acceptor(Server.none());

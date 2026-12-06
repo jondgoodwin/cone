@@ -1,0 +1,44 @@
+// Row 1153: a method of a list's element that returns a borrow of the element's own field
+// ('&self.v') is a borrow into the list's storage, though the struct declares a lifetime 'a that
+// the method does not name. The fix drops the list's loan only from what the element holds (its
+// 'a slots), never from a result tied to the element itself.
+//
+// Verdict: refuse, each function (2 errors, at the push where the borrow is held: 1339 for the
+// '&mut self' method, 1168 for the '&self' one).
+// Basis: the lifetime invariant, the caller checked against the callee's signature
+// (doc\design\references-and-regions.md, "Lifetimes: one invariant, checked from both sides of a
+// call"): the result names no lifetime, so it is tied to 'self', the element.
+// Master ded7be7c5: refused every one.
+
+mod lifetime_free_elem_own_field_refused;
+
+import collections use *;
+
+struct Node { pub v: i64; }
+
+struct Cur['a] {
+  r: &'a Node;
+  pub n: i64;
+  pub fn mine(self: &mut) &mut i64 { return &mut n; }
+  pub fn mineRead(self: &) &i64 { return &n; }
+}
+
+// Held across a push of the list, then used
+fn held(x: &'a Node) i64 {
+  var stack = List[Cur]();
+  stack.push(Cur(x, 1));
+  let e = stack[0usize].mine();
+  stack.push(Cur(x, 2));   //~ ErrorShapeReshape:8 "could change the shape of a 'List'"
+  return *e;
+}
+
+// The same through a '&self' method
+fn heldRead(x: &'a Node) i64 {
+  var stack = List[Cur]();
+  stack.push(Cur(x, 1));
+  let e = stack[0usize].mineRead();
+  stack.push(Cur(x, 2));   //~ ErrorFrozen:3 "whose signature names no lifetime"
+  return *e;
+}
+
+fn main() { }

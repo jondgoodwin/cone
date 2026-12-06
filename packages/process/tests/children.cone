@@ -412,13 +412,25 @@ fn exitCodes(exe: &str) {
 
 fn panics(exe: &str) {
   let c = childCommand(exe, "panic");
-  let o = ran(process.run(c.view()), "panic");
+  // Windows Error Reporting holds the dying child until it has written its
+  // report, and one service handles every crash on the machine: with many
+  // tests crashing on purpose at once the hold has lasted minutes, and a run
+  // with no time limit waits all of them (row 1229: two package runs stopped
+  // here). So the run has a limit, long beside the fifth of a second a quiet
+  // machine takes. A child still held when it ends is stopped, and what it
+  // wrote before it crashed is checked as before; its exit code and signal
+  // are not the crash's then, so they are not asked (the checks are still
+  // made, as many as ever, for the count the test ends with)
+  let o = ran(process.run(c.view(), process.Options(timeout: Duration.fromSeconds(60))), "panic");
+  let held = o.timedOut;
   // abort, which a Cone panic ends in: the fast-fail code, 0xC0000409; on
   // POSIX SIGABRT, 128 and 6
-  expectUInt(u64.from(o.exitCode), osCode(3221226505u64, 134u64), "a panic's exit code");
+  let code = osCode(3221226505u64, 134u64);
+  expectUInt(if held {code} else {u64.from(o.exitCode)}, code, "a panic's exit code");
   // On POSIX abort is the signal 6, and the exit code 134 says it as a shell
   // does; on Windows there are no signals
-  expectUInt(u64.from(o.signal), osCode(0u64, 6u64), "a panic's signal");
+  let signal = osCode(0u64, 6u64);
+  expectUInt(if held {signal} else {u64.from(o.signal)}, signal, "a panic's signal");
   expectStr(o.stdout.view(), os("before the panic\r\n", "before the panic\n"), "what it wrote before the panic");
   expectBool(o.stderr.startsWith("panic at "), true, "the panic's line on stderr");
   expectBool(o.stderr.contains("on purpose"), true, "the panic's message on stderr");

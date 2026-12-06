@@ -154,6 +154,11 @@ typedef struct ParseState {
     // Non-zero while the walk written for a 'yield each' with no 'else' is read: its
     // patterns are marked with it (NameUseNode's 'yieldeach', YieldEachDrops or Keeps)
     uint8_t yieldeach;
+    // The names the function being read declared so far (parameters, 'let's, arm
+    // bindings), nested functions' included until each ends. An '&fn' literal
+    // takes a copy, to tell its reader that a name it cannot see is one of these
+    Name **locnames;
+    uint32_t loccnt, loccap;
 } ParseState;
 
 // Record where a field's or a parameter's type and value are written, when an
@@ -339,6 +344,7 @@ INode *parsePerm();
 INode *parseDclWord();
 INode *parseDclPerm(PermNode *defperm);
 VarDclNode *parseVarDcl(ParseState *parse, PermNode *defperm, uint16_t flags);
+void parseNoteLocal(ParseState *parse, Name *name);
 // Consume a '@threadlocal' or '@workgroup', if the lexer is on one, returning
 // the declaration fact it states (DclThreadLocal, DclWorkgroup) where
 // 'allowed' -- a module's global -- else 0. Anywhere else it is reported

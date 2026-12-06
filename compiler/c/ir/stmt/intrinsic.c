@@ -71,7 +71,8 @@ typedef enum {
     ClassBool = 2,      // bool
     ClassPtr = 4,       // a raw pointer, to anything
     ClassFloat = 8,     // f32 or f64
-    ClassSigned = 16    // a signed integer type of 8 to 64 bits (also ClassInt)
+    ClassSigned = 16,   // a signed integer type of 8 to 64 bits (also ClassInt)
+    ClassVecU32x4 = 32  // Vector[u32, 4]
 } IntrinsicClass;
 
 // Where the compiler answers an intrinsic: every one built so far is answered
@@ -221,6 +222,18 @@ static IntrinsicSpec intrinsicRegistry[] = {
         1, 3, {ShapeT, ShapeT, ShapeT}, ShapeT, 0, 0, PhaseOperation, 1, ClassFloat},
     {"clamp", ClampIntrinsic, "clamp[T](x: T, lo: T, hi: T) T",
         1, 3, {ShapeT, ShapeT, ShapeT}, ShapeT, 0, 0, PhaseOperation, 1, ClassInt | ClassFloat},
+    // The x86 SHA-256 instructions over a Vector[u32, 4], callable only in a
+    // function whose '@target' names 'sha' (intrinsicTargetCheck). No fallback body
+    {"sha256rnds2", Sha256Rnds2Intrinsic, "sha256rnds2[T](cdgh: T, abef: T, wk: T) T",
+        1, 3, {ShapeT, ShapeT, ShapeT}, ShapeT, 0, 0, PhaseOperation, 1, ClassVecU32x4},
+    {"sha256msg1", Sha256Msg1Intrinsic, "sha256msg1[T](a: T, b: T) T",
+        1, 2, {ShapeT, ShapeT}, ShapeT, 0, 0, PhaseOperation, 1, ClassVecU32x4},
+    {"sha256msg2", Sha256Msg2Intrinsic, "sha256msg2[T](a: T, b: T) T",
+        1, 2, {ShapeT, ShapeT}, ShapeT, 0, 0, PhaseOperation, 1, ClassVecU32x4},
+    // Whether the processor has a CPU feature, named by a constant string
+    // from '@target''s list; false where the target has none. No fallback body
+    {"cpuHas", CpuHasIntrinsic, "cpuHas(feature: &str) bool",
+        0, 1, {ShapeStr}, ShapeBool, 0, 0, PhaseOperation, 1},
 };
 
 #define IntrinsicCount (sizeof(intrinsicRegistry) / sizeof(IntrinsicSpec))
@@ -754,6 +767,9 @@ static int intrinsicClassOf(INode *type) {
         return ClassFloat;
     if (dcl->tag == PtrTag)
         return ClassPtr;
+    if (dcl->tag == VectorTag && vectorLanes(dcl) == 4
+        && itypeGetTypeDcl(vectorElemType(dcl)) == (INode *)u32Type)
+        return ClassVecU32x4;
     return 0;
 }
 
@@ -765,6 +781,7 @@ static char *intrinsicClassWords(int tclass) {
     case ClassInt | ClassFloat:             return "an integer type of 8 to 64 bits or a float";
     case ClassSigned | ClassFloat:          return "a signed integer type of 8 to 64 bits or a float";
     case ClassFloat:                        return "a float type";
+    case ClassVecU32x4:                     return "a Vector[u32, 4]";
     default:                                return "of another class";
     }
 }
@@ -859,11 +876,60 @@ static int memOrderLoadRank(MemOrderKind order) {
     }
 }
 
+// The feature a declared intrinsic needs the function calling it to have in
+// its '@target', or NULL
+static char *intrinsicFeatureNeeded(int16_t kind) {
+    switch (kind) {
+    case Sha256Rnds2Intrinsic: case Sha256Msg1Intrinsic: case Sha256Msg2Intrinsic:
+        return "sha";
+    default:
+        return NULL;
+    }
+}
+
+void intrinsicTargetCheck(FnDclNode *incall, FnCallNode *call, FnDclNode *fndcl) {
+    IntrinsicSpec *spec = fndcl->namesym ? intrinsicFind(fndcl->namesym) : NULL;
+    char *need = spec ? intrinsicFeatureNeeded(spec->intrinsicFn) : NULL;
+    if (need == NULL)
+        return;
+    // The target is "+a,+b": the feature is one of its names
+    size_t len = strlen(need);
+    char *t = incall ? incall->target : NULL;
+    while (t && *t) {
+        if (*t == '+' && strncmp(t + 1, need, len) == 0 && (t[1 + len] == ',' || t[1 + len] == '\0'))
+            return;
+        char *comma = strchr(t, ',');
+        t = comma ? comma + 1 : NULL;
+    }
+    errorMsgNode((INode *)call, ErrorTargetNeeded,
+        "mem.%s is an instruction of the '%s' CPU feature, so it is called only in a function declared '@target(\"%s\")'; this function does not name it.",
+        &fndcl->namesym->namestr, need, need);
+}
+
+static char *targetFeatureNames[] = {"sse4.1", "ssse3", "sse4.2", "aes", "pclmul", "sha"};
+
+int targetFeatureKnown(char *name, size_t len) {
+    for (size_t i = 0; i < sizeof(targetFeatureNames) / sizeof(targetFeatureNames[0]); ++i)
+        if (strlen(targetFeatureNames[i]) == len && memcmp(targetFeatureNames[i], name, len) == 0)
+            return 1;
+    return 0;
+}
+
 void intrinsicCallCheck(FnCallNode *call, FnDclNode *fndcl) {
     IntrinsicSpec *spec = fndcl->namesym ? intrinsicFind(fndcl->namesym) : NULL;
     if (spec == NULL || call->args == NULL || call->args->used != spec->nparms)
         return;
     char *name = &fndcl->namesym->namestr;
+    // The feature is read where the call is written: a string literal naming one
+    if (spec->intrinsicFn == CpuHasIntrinsic) {
+        INode *arg = nodesGet(call->args, 0);
+        while (arg->tag == CastTag && !(arg->flags & FlagConvert))
+            arg = ((CastNode *)arg)->exp;
+        if (arg->tag != StringLitTag || !targetFeatureKnown(((SLitNode *)arg)->strlit, ((SLitNode *)arg)->strlen))
+            errorMsgNode(nodesGet(call->args, 0), ErrorTargetFeature,
+                "mem.cpuHas takes a string literal naming a CPU feature, one of %s.", TargetFeatureWords);
+        return;
+    }
     MemOrderKind orders[2];
     int norders = 0;
     for (uint32_t i = 0; i < spec->nparms; ++i) {

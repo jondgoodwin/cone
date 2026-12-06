@@ -4,7 +4,7 @@
 // route on a second request of the same connection (kept alive: one handler actor serves them in order);
 // a streamed response from a handler (written in three pieces, each awaited, then finished); a longest
 // prefix and a host route (a request with another Host goes to the other handler); the queue route
-// (today's 'server.next()', an actor answers the Exchange it takes); a request no route matches (404);
+// ('server.next()', an actor answers the reply it takes); a request no route matches (404);
 // a request body that comes back; a HEAD; and a closed server (the 'closed()' awaited, then every
 // connection actor and the server actor are gone).
 
@@ -14,13 +14,16 @@ import stdio use *;
 import libc;
 import thread;
 import sync use Channel, Sender, Receiver, Oneshot, OneshotSender, OneshotReceiver;
-import collections use List, String;
+import collections use List, String, AnyError;
 import time use Instant, Duration;
 import iocore use SocketAddr;
 import http use *;
 import httpclient use Response, Request;
 import actors;
-import actorhttp use HttpClient, Server, ServerConfig, Exchange, FetchError, HttpRoutes, HttpHandler;
+import aio;
+import iobuf use IoBuf;
+import stages use PieceItem;
+import actorhttp use HttpClient, Server, ServerConfig, FetchError, HttpRoutes, HttpHandler, HttpRequest, HttpResponse;
 
 fn say(s: &str, n: u64) {printStr(s); printStr(" "); printUInt(n); printStr("\n");}
 
@@ -38,16 +41,16 @@ actor Hello is HttpHandler {
 
   fn init(self: &new, tag: String) {*self = Self(served: 0u64, tag: tag);}
 
-  pub async fn handle(self, var ex: Exchange) {
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
     served = served + 1u64;
     var t = String.from(tag.view());
     t.append(" ");
-    t.append(ex.request.methodName());
+    t.append(req.methodName());
     t.append(" ");
-    t.append(ex.request.path());
+    t.append(req.path());
     t.append(" #");
     t.appendUInt(served);
-    ex.text(200u16, t.view());
+    HttpResponse.bytes(200u16, t)
   }
 }
 
@@ -63,17 +66,28 @@ fn makeOther() HttpHandler {
   r
 }
 
-// A streamed response, three pieces each awaited
+fn piece(s: &str) IoBuf {
+  var b = IoBuf(s.len() + 1usize);
+  _ = b.append(s);
+  b
+}
+
+// Three pieces, a turn of the connection between them
+async fn threePieces() yields fn(back: Option[IoBuf]) PieceItem {
+  yield Ok[IoBuf, AnyError](piece("one "));
+  let a = await aio.sleep(Duration.fromMillis(1i64));
+  yield Ok[IoBuf, AnyError](piece("two "));
+  let b = await aio.sleep(Duration.fromMillis(1i64));
+  yield Ok[IoBuf, AnyError](piece("three"));
+}
+
+// A streamed response, three pieces
 actor Streamer is HttpHandler {
   n: u64;
   fn init(self: &new) {*self = Self(n: 0u64);}
 
-  pub async fn handle(self, var ex: Exchange) {
-    ex.start(ResponseHead.make(200u16), BodyLength.unsized());
-    let a = await ex.write(String.from("one "));
-    let b = await ex.write(String.from("two "));
-    let c = await ex.write(String.from("three"));
-    let f = await ex.finish();
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    HttpResponse.stream(ResponseHead.make(200u16), Uni(threePieces()))
   }
 }
 
@@ -88,13 +102,18 @@ actor Echo is HttpHandler {
   n: u64;
   fn init(self: &new) {*self = Self(n: 0u64);}
 
-  pub async fn handle(self, var ex: Exchange) {
-    var t = String.from(ex.request.methodName());
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    var t = String.from(req.methodName());
     t.append("|");
-    t.appendUInt(u64.from(ex.request.body.len()));
+    var body = String();
+    match await req.body.all(actorhttp.defaultMaxBody) {
+      case var Ok(b) {body <-> b;}
+      case let Err(e) {}
+    }
+    t.appendUInt(u64.from(body.len()));
     t.append("|");
-    t.append(ex.request.body.view());
-    ex.text(200u16, t.view());
+    t.append(body.view());
+    HttpResponse.bytes(200u16, t)
   }
 }
 
@@ -122,9 +141,10 @@ actor Acceptor {
     var n = 0u64;
     while true {
       match await server.next() {
-        case var Ok(ex) {
+        case var Ok(qr) {
           n = n + 1u64;
-          ex.text(200u16, "from the queue");
+          let request, reply = qr.(request, reply);
+          reply.answer(HttpResponse.bytes(200u16, String.from("from the queue")));
         }
         case let Err(e) {break;}
       }
@@ -194,10 +214,10 @@ fn main() i32 {
   dtx, drx = Channel[u64].make();
 
   let router = HttpRoutes.make()
-    .handle("", "/hello", &makeHello)
-    .handle("", "/stream", &makeStreamer)
-    .handle("", "/echo", &makeEcho)
-    .handle("localhost", "/h", &makeOther)
+    .respond("", "/hello", &makeHello)
+    .respond("", "/stream", &makeStreamer)
+    .respond("", "/echo", &makeEcho)
+    .respond("localhost", "/h", &makeOther)
     .queue("", "/q");
   let acceptor = Acceptor(Server.none());
   acceptor.open(ServerConfig.make().routes(router), ptx.clone());

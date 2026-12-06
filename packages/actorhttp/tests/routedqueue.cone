@@ -3,7 +3,7 @@
 // connect, send a request, wait until the server holds it, and leave; after each leaves the server's
 // waiting count returns to 0 (a dead entry that stayed would count, and the fourth round would be answered
 // 503). Then one client keeps its connection and its request waits; an actor that asks takes that request,
-// not one of the dead, and answers it. The "silent failure" this guards: an Exchange handed to an actor
+// not one of the dead, and answers it. The "silent failure" this guards: a request handed to an actor
 // for a request whose peer has gone.
 
 mod routedqueue;
@@ -19,7 +19,7 @@ import iobuf use IoBuf;
 import http use *;
 import actors;
 import aio use IoLimits;
-import actorhttp use Server, ServerConfig, Exchange, HttpRoutes;
+import actorhttp use Server, ServerConfig, HttpRoutes, HttpResponse;
 
 fn say(s: &str, n: u64) {printStr(s); printStr(" "); printUInt(n); printStr("\n");}
 
@@ -51,9 +51,10 @@ actor Acceptor {
   // Take one request and answer it with its path
   pub async fn takeOne(self, var done: OneshotSender[String]) {
     match await server.next() {
-      case var Ok(ex) {
-        let p = String.from(ex.request.path());
-        ex.text(200u16, "taken");
+      case var Ok(qr) {
+        let p = String.from(qr.request.path());
+        let request, reply = qr.(request, reply);
+        reply.answer(HttpResponse.bytes(200u16, String.from("taken")));
         done.send(p);
       }
       case let Err(e) {done.send(String.from("closed"));}

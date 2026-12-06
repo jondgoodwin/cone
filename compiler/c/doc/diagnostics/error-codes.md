@@ -256,7 +256,9 @@ type declaring `CarriesRegion` that declares no init, or an init whose last para
 no type, or more than a permission and a type in its brackets is `ErrorRegionNew` (type
 check). One whose head `a` is a value that is not a region (a struct whose first field is a
 public `*MemRegion`) and does not lead to one (a type with an `allocRegion` method giving
-a region value, as an actor's state has) is `ErrorRegionHead`.
+a region value, as an actor's state has) is `ErrorRegionHead`. A function stored into a
+`MemRegion`'s `allocFn`, `resizeFn`, `releaseFn` or `sizeFn` (a literal or an assignment) that runs an
+include-file function with an `@reshapes` record is `ErrorRegionHook` (flow; `shapeHookRecordCheck`).
 
 `ErrorActorLocalUse` and `ErrorActorGcPiece` are about an actor's own region. A type
 declaring `ActorLocal` that is not a traced region ref is `ErrorActorLocalUse`
@@ -508,7 +510,7 @@ wrongly in the ordinary way keeps the fold's codes: a name `T` lacks is
 
 A generic's constraints take seven codes. Two are what a clause refuses at an
 instance, and their remedies differ in whose code changes: `ErrorWhereUnmet` is
-an instance of a generic function or type whose arguments do not meet a
+an instance of a generic function or type whose arguments do not satisfy a
 requirement, reported where the program asks for it, whose remedy is the
 argument; `ErrorWhereAbsent` is a method or function an instance of a generic
 type does not have, its `where` clause unmet there, whose remedy is not to call
@@ -555,7 +557,7 @@ move the choice into a `where` clause.
 
 A trait's associated type, `type Cursor: Iterator[T];`, takes two codes of its
 own, each a form not built: `ErrorAssocUnsaid`, the trait named where no type
-meeting it says what its associated types are — a virtual reference to it,
+satisfying it says what its associated types are — a virtual reference to it,
 borrowed or owning (`&<Iterable[i64]`, `Uni[Iterable[i64]]`) — reported at the
 trait's instance; and `ErrorAssocEquality`, one fixed by name in a constraint
 (`C: Iterable[i64, Cursor = u8]`, Rust's equality constraint), reported by the
@@ -745,7 +747,7 @@ from, and is written as the trait or `&<Trait`: a matched value, an owner, or a 
 plain reference `&Trait` is `ErrorPatTraitBind`. Where the matched value is not an enum (a virtual
 reference to an open trait, a tagged trait), a trait named as a pattern is `ErrorPatTrait`: only a
 closed family can say which of its values comply, and a test of one trait value against another trait
-is not built. A downcast of a virtual reference to an open trait names a concrete type that meets the
+is not built. A downcast of a virtual reference to an open trait names a concrete type that satisfies the
 trait; one that does not, or a type that is no struct (`n is i64`), is `ErrorInvType` with a message
 saying the value is never one, not that a tag is missing ([cast](../nodes/cast.md), "`castIsTypeCheck`").
 
@@ -777,7 +779,13 @@ inside an actor -- a state field, a synchronous method's
 parameter, an allocation, call or literal in any method's body, `init` and
 `final` included -- is `ErrorGcStopgap` (`actorRefuseGc`, from `actorCheckAll`),
 as is one made in a `parallel each` (`parallelEachCheckBody`); a reference into an
-actor-local region (`ActorGc`) is not. A `parallel each` body (or a builder's filter or
+actor-local region (`ActorGc`) is not. The refusal is the early catch only: it sees
+what is written in the actor or the loop, not a helper the actor calls that makes a
+`Gc` and drops it, so the collector package also panics at run time at the first `Gc`
+made on an actors worker thread (row 993: `workerMain` sets conestd's
+`cone_setActorWorker` flag, which `Gc`'s `readEnv` reads once a thread). The message's
+reason is that a worker is shared by every actor that runs on it, not that the
+collector's state is global (it is `@threadlocal`). A `parallel each` body (or a builder's filter or
 `yield`) that names a value from outside, or its item, whose type is not safe to
 share across the passes (it holds an `Rc`-like owner or a traced reference) is
 `ErrorParReach` (`parCheckReach`; a `&mut` held in it counts, and a closure passed in
@@ -837,7 +845,7 @@ a C-named function's reference given where a callable `&<fn` is wanted, and `@c`
 written on a callable are all `ErrorFnRefConv`; the message says which side is which.
 A callable given where a signature is wanted whose parameter or result, held by value,
 is not one layout with the wanted one's (a variant for its enum, or the reverse) is
-`ErrorFnRefByValue`, on every route a callable meets a signature by (`fnSigMeets`'
+`ErrorFnRefByValue`, on every route a callable satisfies a signature by (`fnSigMeets`'
 cause, `fnSigLayoutDiff`): a function reference, a callable `&<fn`, an owner `Uni[fn(sig)]`,
 a generic's `fn(sig)` constraint, a trait's method (a virtual reference, a generic
 bound, `is`) and a module trait's function. The message names the position and both
@@ -854,7 +862,8 @@ marker `+ Sendable`, unmet, is `ErrorNotSendable`, the thread check's); and a
 is held by the methods behind the reference rather than by their type: a closure,
 struct or plain function made a virtual reference marked `+ ShapeKeeping` whose method
 reshapes a shape-changing value (a list, a string) it reaches through a shared mutable
-path is `ErrorNotShapeKeeping`, the message naming the call or the store; a type
+path is `ErrorNotShapeKeeping`, the message naming the call or the store, as is one
+that writes through, or lets die, an unmarked virtual reference it holds; a type
 declaring `ShapeKeeping` is `ErrorShapeKeepingDeclared` ([flow](../phases/flow.md),
 `shapeKeepsVia`). An unmarked call through a virtual reference is still
 `ErrorShapeReshape` where a borrow into a collection is held across it, and the
@@ -980,7 +989,7 @@ make. The `from` that converts is an `overload from` or a plain method named `fr
 generic one too), and `ErrorQuesConvert` says so, except where the destination has a `from`
 and the error is bound to its thread: then it says the error is not Sendable, and why
 (AnyError's `from` takes only Sendable errors). A `main` returning a Result prints its
-error through core's `Error` where the type meets it, else with its `report()` where that
+error through core's `Error` where the type satisfies it, else with its `report()` where that
 gives text; a type with neither is `ErrorMainResult`, at the return type (`propagateMainResult`).
 
 A `try` block adds two (`propagateTryFinish`, `propagateTrySite`): one wanted as no Result
@@ -1188,7 +1197,7 @@ method the trait requires over the whole enum (`self: &Two`). Such a method has 
 (`structIsWholeEnumMethod`), so `structMapVtableImpl` finds none and the conversion fails; `fnSigVrefWholeEnumRefusal`
 (reached from `fnSigConvRefusal`, so at an argument, an initializer, a `return` and any other refused coercion) names
 the method and says `self: &` makes the variants comply. The rule of what complies is unchanged; only the message is. A requirement with no slot (a private one, or a
-default `structMakeVtable` passes by) is met by a whole-enum method, so it is skipped, and a conversion refused for
+default `structMakeVtable` passes by) is satisfied by a whole-enum method, so it is skipped, and a conversion refused for
 another reason keeps that reason's message. `fnSigRefusalMsg` reports it at the user's own line, where the outermost
 instantiation began: inside `AnyError.from` or `?` the fix is the caller's, not the library body's.
 
@@ -1196,7 +1205,7 @@ instantiation began: inside `AnyError.from` or `?` the fix is the caller's, not 
 or outside. A constant belongs to the type (Jon, 22 Sep: a name folds on a type, not on a field), so the lookup of a member
 of a value (`fnCallLowerMethodOn`) refuses the `ConstDclTag` it finds, and for a value of an enum's variant the
 one the enum declares, and names the form that works, `Vec3.zero`. `ErrorConstPlace` (1621) is a `const` read in the
-braces of a trait, where it would be a requirement each implementer meets (`parseStructItems`); it is read in full and not added to the type, so the rest of the file is checked.
+braces of a trait, where it would be a requirement each implementer satisfies (`parseStructItems`); it is read in full and not added to the type, so the rest of the file is checked.
 A `const` with no value is `ErrorNoInit`, one with no name `ErrorNoIdent`, a name the type already has `ErrorDupName`,
 and a value that is no constant expression `ErrorNotLit`, as at module level.
 
@@ -1222,10 +1231,37 @@ is left over after the expression (`{a; b}`). Pointed at the first token the exp
 
 `ErrorGlobalShare` (1626) is a module global that several threads could reach at once, refused
 at its declaration once type check has laid out every type: a plain `var` whatever it holds,
-unless its type is an atomic value or a lock (or an array, tuple or struct holding one inline);
-or a `let` whose type is not Shareable (a counted owner whose count is not atomic, a traced
+unless its type is an atomic value or a lock (or an array, tuple or struct holding one inline,
+a struct's `let` fields judged as a `let` global's type is); an enum never is, its tag being
+written by a plain `=`. Also a whole-value `=` (or swap) into a plain `var` global, or a part of
+one, outside its module's `init`, where the declaration is accepted (`assignGlobalStoreNote`,
+judged with the declarations). Or a `let` whose type is not Shareable (a counted owner whose count is not atomic, a traced
 reference, a reference that writes through a shared path). `@threadlocal` and `@workgroup`
 globals are not judged. A module-level `static` and a static in a struct body are globals and
 are judged; a function's static is not. The remedy is a `let` of a Shareable type, a `var` of
 an atomic or a lock, `@threadlocal`, or state handed down as a value (`globalShareCheckAll`,
 `ir/stmt/vardcl.c`, called from `doAnalysis` after `parallelHelperGlobalsCheckAll`).
+
+`ErrorHeldRecord` is `@heldwrites`, the record a generated include file keeps of a function body it leaves out,
+written anywhere but a generated include file (source, a hand-written include file), or without its number. The
+compiler writes it (`incRecordHeld`) and reads it only where a module block may be written (`ParseState.generated`).
+`@reshapes "T" ...` (row 1196), the types the body reshapes through its package's own globals, is the same error
+in the same places (it is also written by the compiler, `shapeReshapeRecord`); an importer's call of such a
+function is the ordinary `ErrorShapeReshape` (1339), "'poke' changes the shape of a 'List' through a global".
+The same error is a source-written `@arenaheld`, the mark a generated include file puts after `struct` or `enum` on a
+type its package allocates into an arena whose death runs code (`incSeedArena`; row 1166). The include record
+version (`IncFileRecordStamp`) is 3 since `@reshapes` (2 was `@arenaheld`); a file with an older stamp is `ErrorIncStale`.
+`ErrorIncStale` is a generated include file whose banner carries no record version (`IncFileRecordStamp`), written
+before the record existed: reported where it is imported (`parseModulePosition`), without a position, saying to
+compile the package again. Both: [module](../nodes/module.md), "The held record".
+
+`ErrorWriteCopy` is a writing borrow (`&mut`, `&uni`, or a `&mut self` method call) of the value of an assignment, plain or
+compound: the value is a copy of what the target stored, so a write lands on the copy, or for a type that moves corrupts the
+target's storage (`(b = Box(Uni(2))).refill()`). Read-only borrows of it stay. Reported in `borrowFlowPlace`
+(`ir/exp/borrow.c`), where a borrow's place is an assignment (`flowGivesStored`).
+
+`ErrorTargetAttr` is `@target` on a function it cannot be on (generic, `inline`, intrinsic, anonymous).
+`ErrorTargetFeature` is a CPU feature name outside the known list (sse4.1, ssse3, sse4.2, aes, pclmul, sha)
+in `@target("...")`, or a `mem.cpuHas` argument that is no string literal naming one. `ErrorTargetNeeded` is a call of
+`mem.sha256rnds2`, `sha256msg1` or `sha256msg2` in a function whose `@target` lacks `sha` (`intrinsicTargetCheck`), or
+one compiled for a target that is not x86.

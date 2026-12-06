@@ -325,6 +325,7 @@ static FnDclNode *eachMethod(INode *type, Name *name) {
 // The type a method answers, its declaration, or NULL where the signature is
 // not settled enough to say
 static INode *eachAnswer(FnDclNode *fn) {
+    fnSigDemand(fn);
     if (fn->vtype == NULL || fn->vtype->tag != FnSigTag)
         return NULL;
     INode *ret = ((FnSigNode*)fn->vtype)->rettype;

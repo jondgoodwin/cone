@@ -1160,8 +1160,10 @@ void fnCallFinalizeArgs(TypeCheckState *pstate, FnCallNode *node) {
     // An atomic intrinsic's orderings are read where it is called, so are
     // checked there, lowered or not
     INode *callee = isNameUseNode(node->objfn) ? ((NameUseNode*)node->objfn)->dclnode : node->objfn;
-    if (callee && callee->tag == FnDclTag && (((FnDclNode*)callee)->dclinfo.facts & DclIntrinsic))
+    if (callee && callee->tag == FnDclTag && (((FnDclNode*)callee)->dclinfo.facts & DclIntrinsic)) {
         intrinsicCallCheck(node, (FnDclNode*)callee);
+        intrinsicTargetCheck(pstate->fn, node, (FnDclNode*)callee);
+    }
 
     // A returned borrowed reference lives as long as the narrowest borrow the
     // call was handed. The declared return type is one node shared by every
@@ -1420,6 +1422,41 @@ static int fnCallRefIndexWantsMut(FnCallNode *callnode, INode *foundnode, Name *
     return 1;
 }
 
+// '(*p).push(x)' and 'p.push(x)' on a raw pointer are refused: the method's
+// receiver is a borrow of '*p', a reference made from a pointer, and a pointer
+// is never borrowed from until 'trust' exists (fnCallBorrowReceiver). That
+// refusal is the rule; this adds the reason and the spellings that work, in
+// place of the bare no-candidate message, where a borrow of '*p' would have
+// been accepted. The probe alters nothing. Answer whether it reported.
+static int fnCallPtrReceiverNotBorrowed(FnCallNode *callnode, INode *foundnode, Name *methsym, enum OverloadMatch status) {
+    if (status != OverloadNone)
+        return 0;
+    INode *obj = callnode->objfn;
+    INode *objtype = iexpGetTypeDcl(obj);
+    INode *pointee;
+    if (obj->tag == DerefTag && iexpGetTypeDcl(((StarNode*)obj)->vtexp)->tag == PtrTag)
+        pointee = objtype;
+    else if (objtype->tag == PtrTag)
+        pointee = itypeGetTypeDcl(((StarNode*)objtype)->vtexp);
+    else
+        return 0;
+    if (!isMethodType(pointee))
+        return 0;
+    PermNode *perms[2] = { roPerm, mutPerm };
+    for (int i = 0; i < 2; ++i) {
+        INode *probe = newBorrowMutRef(obj, pointee, newPermUseNode(perms[i]));
+        enum OverloadMatch probestatus;
+        if (iNsTypeFindMethod(foundnode, &probe, callnode->args, &probestatus) == NULL)
+            continue;
+        errorMsgNode((INode*)callnode, ErrorNoCandidate,
+            "A pointer is never borrowed from until `trust` exists, and `%s` takes a borrow of what the pointer points at. "
+            "Write `(&mut *p).%s(..)` for a method that writes, or `(&*p).%s(..)` for one that only reads.",
+            &methsym->namestr, &methsym->namestr, &methsym->namestr);
+        return 1;
+    }
+    return 0;
+}
+
 // An operator or an index wanting a number, given a bool, which never coerces to
 // one: 'n + b', '1u8 == b' and 'list[b]' select nothing. That refusal is the
 // rule; this reports it as the bool coercion it is, naming the conversion, in
@@ -1500,7 +1537,22 @@ INode *fnCallFieldAccess(INode *obj, FieldDclNode *fld, INode *lexnode) {
 // or under way and so with its signature checked, is left alone, and so is a
 // method of a number type: corenumber builds those typed, with intrinsic
 // bodies, and nothing ever type checks them.
+static void fnCallDemandCandidatesWith(INode *binding, int sigonly);
+
 void fnCallDemandCandidates(INode *binding) {
+    fnCallDemandCandidatesWith(binding, 0);
+}
+
+// As fnCallDemandCandidates, but a candidate not yet analyzed has its signature
+// checked and no more: matching a type to a trait's requirement compares
+// signatures only, and a body checked from inside that match can read a type
+// whose instantiation the match is part of (row 1103). The body is checked in
+// its own walk, as any function's is.
+void fnCallDemandSignatures(INode *binding) {
+    fnCallDemandCandidatesWith(binding, 1);
+}
+
+static void fnCallDemandCandidatesWith(INode *binding, int sigonly) {
     INode **candp;
     uint32_t cnt;
     if (binding->tag == FnDclTag) {
@@ -1516,6 +1568,9 @@ void fnCallDemandCandidates(INode *binding) {
         return;
     while (cnt--) {
         INode *cand = *candp++;
+        // A generic method an instance copied without its signature: a use asks for it
+        if (cand->tag == FnDclTag)
+            fnSigDemand((FnDclNode*)cand);
         INode *owner = inodeGetOwner(cand);
         if ((cand->flags & (TypeChecked | TypeChecking)) || owner == NULL
             || (owner->tag != StructTag && owner->tag != ModuleTag))
@@ -1525,7 +1580,10 @@ void fnCallDemandCandidates(INode *binding) {
         tstate.fn = NULL;
         tstate.scope = 0;
         tstate.extend = NULL;
-        inodeTypeCheckAny(&tstate, &cand);
+        if (sigonly && cand->tag == FnDclTag)
+            fnDclSigDemand(&tstate, (FnDclNode*)cand);
+        else
+            inodeTypeCheckAny(&tstate, &cand);
     }
 }
 
@@ -2592,6 +2650,7 @@ static int fnCallLowerMethodOn(TypeCheckState *pstate, FnCallNode *callnode, INo
             permLockRefused(obj, ((RefNode*)objtype)->perm, "call a method on the value");
         }
         else if (!fnCallRefIndexWantsMut(callnode, foundnode, methsym, status)
+            && !fnCallPtrReceiverNotBorrowed(callnode, foundnode, methsym, status)
             && !fnCallBoolOperandWantsNumber(callnode, foundnode, status)
             && !(objdereftype->tag == VectorTag && status == OverloadNone
                 && vectorNoCandidate(callnode, objdereftype, methsym)))

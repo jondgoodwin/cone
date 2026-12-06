@@ -1,0 +1,146 @@
+// The receive size ('conn.recvSize') against what the protocol core can hold unparsed (http1's and http2's
+// 'maxBuffered', 256 KiB by default). A read fills its buffer, so it is made only while the core has credit for a
+// whole receive; a receive larger than the core's credit once never found that credit and the connection never read
+// (row 1107, lane 1355). Every receive size the pool can give now works: the receive is the smaller of 'recvSize'
+// and what the core can hold. Rows: a plain request and a 600 KB echoed body, over HTTP/1.1 and HTTP/2 prior
+// knowledge, at 16 KiB, the core's own bound, one byte over it, 1 MiB (and 1 MiB with both ends set), and the
+// pool's largest buffer (iobuf.largestClass, which is 1 MiB).
+//
+// Mutant (by hand, not kept): the server's and the client's receive size used whole, as before the fix: every row
+// above the core's bound says NO.
+
+mod recvsize;
+
+import stdio use *;
+import libc;
+import actors;
+import sync use Channel, Sender, Receiver, Oneshot, OneshotSender, OneshotReceiver;
+import collections use List, String;
+import time use Duration;
+import iocore use SocketAddr;
+import http use *;
+import httpclient use Request;
+import iobuf;
+import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpHandler, HttpRequest, HttpResponse;
+
+fn say(s: &str, ok: bool) {printStr(s); printStr(": "); printStr(if ok {"yes"} else {"NO"}); printStr("\n"); print.flush();}
+
+fn url(port: u16, path: &str) String {
+  var u = String.from("http://127.0.0.1:");
+  u.appendUInt(u64.from(port));
+  u.append(path);
+  u
+}
+
+actor Echo is HttpHandler {
+  n: u64;
+  fn init(self: &new) {*self = Self(n: 0u64);}
+
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    var t = String.from("got ");
+    match await req.body.all(2000000usize) {
+      case let Ok(b) {t.appendUInt(u64.from(b.len()));}
+      case let Err(e) {t.append("error");}
+    }
+    HttpResponse.bytes(200u16, t)
+  }
+}
+
+fn makeEcho() HttpHandler {
+  let h = Echo();
+  let r: HttpHandler = h;
+  r
+}
+
+actor Acceptor {
+  server: Server;
+
+  pub async fn open(self, cfg: ServerConfig, var ports: Sender[u16]) {
+    let r = await actorhttp.listen(SocketAddr.localhost(0u16), cfg);
+    var res = r;
+    match &mut res {
+      case var &mut Ok(ok) {server <-> *ok;}
+      case let &mut Err(e) {printStr("listen failed: "); print <- e; printStr("\n"); libc.exit(1i32);}
+    }
+    ports.send(server.port());
+  }
+
+  pub async fn stop(self) {server.close();}
+}
+
+// One request: what came back, as the status, then the length it echoes; 0 for a failure
+actor Prober {
+  client: HttpClient;
+
+  pub async fn run(self, port: u16, bodyLen: usize, var done: OneshotSender[u64]) {
+    var req = Request.get(url(port, "/echo").view());
+    if bodyLen > 0usize {
+      req.method = Method.Post;
+      var b = String();
+      var i = 0usize;
+      while i < bodyLen {b.append("x"); i = i + 1usize;}
+      req.body = b;
+    }
+    let r = await client.send(req);
+    var out = 0u64;
+    match &r {
+      case let &Ok(ok) {
+        if ok.status == 200u16 {
+          var want = String.from("got ");
+          want.appendUInt(u64.from(bodyLen));
+          if ok.body.view() == want.view() {out = 1u64;}
+        }
+      }
+      else {}
+    }
+    done.send(out);
+  }
+}
+
+// A server and a client set to these receive sizes, one request; true when it was answered within 8 s
+fn row(srv: usize, cli: usize, h2: bool, bodyLen: usize) bool {
+  var ptx: Sender[u16];
+  var prx: Receiver[u16];
+  ptx, prx = Channel[u16].make();
+  let acceptor = Acceptor(Server.none());
+  var cfg = ServerConfig.make().routes(HttpRoutes.make().respond("", "/echo", &makeEcho));
+  cfg.maxBody = 2000000usize;
+  cfg.conn.recvSize = srv;
+  cfg.conn.h2PriorKnowledge = h2;
+  acceptor.open(cfg, ptx.clone());
+  let port = prx.recv() || 0u16;
+  var ccfg = httpclient.Config.make();
+  ccfg.maxRetries = 0u32;
+  ccfg.conn.recvSize = cli;
+  ccfg.conn.h2PriorKnowledge = h2;
+  let p = Prober(HttpClient.make(ccfg, actorhttp.defaultMaxBody));
+  var tx: OneshotSender[u64];
+  var rx: OneshotReceiver[u64];
+  tx, rx = Oneshot[u64].make();
+  p.run(port, bodyLen, tx);
+  let got = rx.recvTimeout(Duration.fromSeconds(8i64)) || 0u64;
+  acceptor.stop();
+  got == 1u64
+}
+
+fn sizes(h2: bool) {
+  printStr(if h2 {"== HTTP/2\n"} else {"== HTTP/1.1\n"});
+  say("16 KiB, a plain request", row(16384usize, 16384usize, h2, 0usize));
+  say("16 KiB, a 600000-byte body", row(16384usize, 16384usize, h2, 600000usize));
+  say("256 KiB (the core's bound), a plain request", row(262144usize, 262144usize, h2, 0usize));
+  say("256 KiB + 1, a plain request", row(262145usize, 262145usize, h2, 0usize));
+  say("1 MiB on the server, a plain request", row(1048576usize, 16384usize, h2, 0usize));
+  say("1 MiB on the client, a plain request", row(16384usize, 1048576usize, h2, 0usize));
+  say("1 MiB on both, a plain request", row(1048576usize, 1048576usize, h2, 0usize));
+  say("1 MiB on both, a 600000-byte body", row(1048576usize, 1048576usize, h2, 600000usize));
+  say("the pool's largest buffer on both, a 600000-byte body",
+    row(iobuf.largestClass, iobuf.largestClass, h2, 600000usize));
+}
+
+fn main() i32 {
+  initAll();
+  sizes(false);
+  sizes(true);
+  finalAll();
+  0
+}

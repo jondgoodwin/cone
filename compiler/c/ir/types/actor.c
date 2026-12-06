@@ -297,7 +297,10 @@ static ActorInfo *actorInstance(ActorInfo *tmpl, StructNode *handle) {
     for (uint32_t j = 0; j + 1 < tmpl->crossing->used; j += 2) {
         FnDclNode *tfn = (FnDclNode *)nodesGet(tmpl->crossing, j);
         FnDclNode *fn = actorCounterpart(tmpl->state, state, tfn);
-        if (fn == NULL || fn->vtype == NULL || fn->vtype->tag != FnSigTag)
+        if (fn == NULL)
+            continue;
+        fnSigDemand(fn);
+        if (fn->vtype == NULL || fn->vtype->tag != FnSigTag)
             continue;
         Nodes *tparms = ((FnSigNode *)tfn->vtype)->parms;
         Nodes *parms = ((FnSigNode *)fn->vtype)->parms;

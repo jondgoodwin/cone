@@ -1,0 +1,117 @@
+// Row 1153: a method of a list's element, whose signature names the element's own lifetime 'a
+// ('stack[i].get()', 'stack[i].next()'), hands back a borrow of what the element holds, which
+// the list's storage does not move: the result is not given the list's own loan. The element
+// lent as '&mut stack[i]' or '&stack[i]' (the list's '&[]' and '[]') points into the list, and
+// that, near, is all the call adds: what the elements hold stays what they hold. The same
+// receiver in a local or in a field of a local struct was always accepted, and so is this
+// one: held across a push of the list, returned, stepped through 'self' in a method
+// ('Walk.step', the stack of cursors a tree walk keeps), and through a reference variable.
+//
+// Verdict: accept; prints 7 seven times (g1, g2, g3, a2, a3, a4, a5), then 7 and 8 (the top cursor of
+// the walk, stepped twice), then 7 (the first step's result, held across two pushes of the stack).
+// Basis: the lifetime invariant, the caller checked against the callee's signature
+// (doc\design\references-and-regions.md, "Lifetimes: one invariant, checked from both sides of a
+// call"): each reference layer's lifetime governs only what is read through it, and a named
+// slot 'a is what the element holds.
+// Master ded7be7c5: refused g3, a2, a3, a4, a5 (1064 on return, 1339 or 1168 held across a push) and
+// 'Walk.step' (1064): 8 errors; g1 and g2 were accepted.
+
+mod lifetime_free_elem_named_ok;
+
+import stdio use *;
+import collections use *;
+
+struct Node { pub kids: List[Node]; pub v: i64; }
+
+struct Cur['a] {
+  r: &'a Node;
+  pub fn get(self: &mut) Option[&'a Node] { return Some[&Node](r); }
+  pub fn peek(self: &) Option[&'a Node] { return Some[&Node](r); }
+}
+struct Box2['a] { c: Cur['a]; }
+
+// A local struct, a field of a local struct, a list element: the result returned
+fn g1(n: &'a Node) Option[&'a Node] {
+  var c = Cur(n);
+  let e = c.get();
+  c = Cur(n);
+  return e;
+}
+fn g2(n: &'a Node) Option[&'a Node] {
+  var b = Box2(Cur(n));
+  let e = b.c.get();
+  b.c = Cur(n);
+  return e;
+}
+fn g3(n: &'a Node) Option[&'a Node] {
+  var stack = List[Cur]();
+  stack.push(Cur(n));
+  return stack[0usize].get();
+}
+// '&self' method; held across a push of the list; the same, used; through a reference variable
+fn a2(n: &'a Node) Option[&'a Node] {
+  var stack = List[Cur]();
+  stack.push(Cur(n));
+  return stack[0usize].peek();
+}
+fn a3(n: &'a Node) Option[&'a Node] {
+  var stack = List[Cur]();
+  stack.push(Cur(n));
+  let e = stack[0usize].get();
+  stack.push(Cur(n));
+  return e;
+}
+fn a4(n: &'a Node) i64 {
+  var stack = List[Cur]();
+  stack.push(Cur(n));
+  let e = stack[0usize].peek();
+  stack.push(Cur(n));
+  return e.unwrap().v;
+}
+fn a5(n: &'a Node) Option[&'a Node] {
+  var stack = List[Cur]();
+  stack.push(Cur(n));
+  let c = &mut stack[0usize];
+  let e = c.get();
+  stack.push(Cur(n));
+  return e;
+}
+
+// The stack of cursors a walk of a tree keeps: stepping the top one through 'self'
+struct Walk['a] {
+  stack: List[ListIter['a, Node]];
+
+  pub fn enter(self: &mut, n: &'a Node) { stack.push(n.kids.iter()); }
+
+  pub fn step(self: &mut) Option[&'a Node] {
+    let top = stack.len() - 1usize;
+    return stack[top].next();
+  }
+}
+
+fn show(n: i64) {
+  printInt(n);
+  printStr("\n");
+}
+
+fn main() {
+  var root = Node(List[Node](), 1);
+  root.kids.push(Node(List[Node](), 7));
+  root.kids.push(Node(List[Node](), 8));
+  let leaf = Node(List[Node](), 7);
+  show(g1(&leaf).unwrap().v);
+  show(g2(&leaf).unwrap().v);
+  show(g3(&leaf).unwrap().v);
+  show(a2(&leaf).unwrap().v);
+  show(a3(&leaf).unwrap().v);
+  show(a4(&leaf));
+  show(a5(&leaf).unwrap().v);
+  var w = Walk(List[ListIter[Node]]());
+  w.enter(&root);
+  let first = w.step();
+  w.enter(&root);
+  w.enter(&root);
+  show(w.step().unwrap().v);
+  show(w.step().unwrap().v);
+  show(first.unwrap().v);
+}

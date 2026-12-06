@@ -8,7 +8,9 @@
 //   bigin2, bigraw2   (new only) the same, the producer's pool holding two pieces: bigin's and bigraw's pool is
 //            the window's size, one such piece, and a pool's cap wins over the floor of two, so those send one
 //            at a time; these two show the floor
-//   old      today's SocketSource (or a chunk source of the same window), TransformStage, HashStage, FileSink
+//   old      stageio's connectSource and fileSink behind the adapters (GenSource, sinkStream), or a chunk source of
+//            the same window, with TransformStage and HashStage. NOT the ends this arm had before row 805: to time
+//            those, build this example on an older master
 //   new      SocketFrom (or a producer with a PieceWindow), TransformPass, HashPass, FileTo, all at their defaults
 //
 // It prints the milliseconds from the start to the file written, the rate over the data's bytes, the tail (from
@@ -322,7 +324,8 @@ fn main(argc: i32, argv: **u8) i32 {
     if isNew {
       Wire().run(port, String.from(name), feed, want, mode, poolBytes, fileTx);
     } else {
-      let sink = FileSink(String.from(name), fileTx);
+      let sink, written = sinkStream();
+      fileSink(written, String.from(name), fileTx);
       var wantAgain = List[u8]();
       wantAgain.appendSlice(want.view());
       let hash = HashStage[cryptohash.Sha256](sink, cryptohash.Sha256.make(), Checker(want));
@@ -332,7 +335,8 @@ fn main(argc: i32, argv: **u8) i32 {
       } else {
         let inf = TransformStage[deflate.Inflater](hash, deflate.Inflater.make(deflate.Format.Gzip));
         if mode == 0u32 {
-          SocketSource(inf).start(SocketAddr.localhost(port));
+          let src = GenSource(inf);
+          src.start(connectSource(SocketAddr.localhost(port)));
         } else {
           OldBig(inf, feed).start();
         }

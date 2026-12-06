@@ -1396,15 +1396,15 @@ static void genlSeamResume(GenState *gen, FnDclNode *fnnode, AwaitNode *node) {
     genlRootsRestore(gen, &svroots);
 }
 
-// The moves that hollowed 'var' where this seam stands (flow found them,
-// AwaitNode.hollowed); NULL if it is not hollow there. A move written after
-// the seam is not among them. Where flow met the seam with the variable whole
-// but the path walk found it hollow, every move that hollowed it on any path.
-static Nodes *genlSeamMoves(AwaitNode *node, VarDclNode *var) {
+// The moves that hollowed 'var' where a seam stands (flow found them, the
+// seam's 'hollowed'); NULL if it is not hollow there. A move written after the
+// seam is not among them. Where flow met the seam with the variable whole but
+// the path walk found it hollow, every move that hollowed it on any path.
+Nodes *genlSeamMoves(Nodes *hollowed, VarDclNode *var) {
     INode **nodesp;
     uint32_t cnt;
-    if (node->hollowed) {
-        for (nodesFor(node->hollowed, cnt, nodesp)) {
+    if (hollowed) {
+        for (nodesFor(hollowed, cnt, nodesp)) {
             if (((HollowNode *)*nodesp)->var == var)
                 return ((HollowNode *)*nodesp)->moved;
         }
@@ -1455,7 +1455,7 @@ static void genlSeamDrop(GenState *gen, FnDclNode *fnnode, AwaitNode *node) {
         // An owner hollowed at the seam (flow's SeamHollow) is released as its
         // scope's end releases it: what moved out is left, the allocation goes
         SeamVar *sv = field->kind == GenSeamVar ? genlSeamOfVar(node, field->var) : NULL;
-        Nodes *moved = sv && (sv->flags & SeamHollow) ? genlSeamMoves(node, field->var) : NULL;
+        Nodes *moved = sv && (sv->flags & SeamHollow) ? genlSeamMoves(node->hollowed, field->var) : NULL;
         int hollow = moved != NULL;
         if (field->kind == GenSeamVar && i + 1 < seam->nfields && seam->fields[i + 1].kind == GenSeamFlag
             && seam->fields[i + 1].var == field->var) {

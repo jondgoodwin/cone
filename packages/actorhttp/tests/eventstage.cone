@@ -1,16 +1,15 @@
-// An event stream's parse stage (stream.cone, SseParseStage onto stages.ValueReader), as an actor
-// sees it through HttpClient.events, against a loopback server of the package's own. Nets for the
-// stage's three promises:
+// An event stream's events (stream.cone, EventStream.events: the sse Reader in the walker), as an
+// actor sees them through HttpClient.events, against a loopback server of the package's own:
 //   1. /flood: 100000 events of about 100 bytes, read slowly. After the reader takes one event and
-//      waits, the server's sends stall far short of the whole (the waiting events hold buffers, the
-//      fetch's window is not exceeded), then the reader takes the rest: all 100000 in order, one clean
-//      end, repeated the same at every read after;
+//      waits, the server's sends stall far short of the whole (the fetch's window is not exceeded),
+//      then the reader takes the rest: all 100000 in order, one clean end, and None at every step
+//      after;
 //   2. /limit: 100 events, then one of 1.5 MiB (past the reader's limit of 1 MiB). The reader waits
 //      first, then takes every one of the 100, then a failure at Stage.Limit with the limit's text,
-//      the same at every read after, and the server's writes fail (the source was stopped);
-//   3. /finish: 3 events then a Finished end: the reader sees 3, then the one clean end, repeated;
+//      None after it, and the server's writes fail (the rest of the fetch was cancelled);
+//   3. /finish: 3 events then a clean end: the reader sees 3, then the end;
 //      /hold: 3 events, then silence, read under a deadline: 3 events, then the deadline's
-//      TimedOut, repeated the same.
+//      TimedOut, and None after it.
 // Every buffer is home after each.
 
 mod eventstage;
@@ -20,15 +19,17 @@ import libc;
 import thread;
 import time use Instant, Duration;
 import sync use Channel, Sender, Receiver;
-import collections use List, String;
-import iocore use SocketAddr;
+import collections use List, String, AnyError;
+import iocore use SocketAddr, Cause;
 import http use *;
 import httpclient use Request;
 import sse;
 import actors;
 import aio use IoLimits;
-import iobuf;
-import actorhttp use HttpClient, Server, ServerConfig, Exchange, FetchError;
+import iobuf use IoBuf;
+import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpHandler, HttpRequest, HttpResponse, FetchError;
+import stages use PieceItem;
+import cancelgroups use Cancelled;
 
 fn yes(b: bool) &str {if b {"yes"} else {"NO"}}
 
@@ -73,106 +74,155 @@ fn floodText(i: u64) String {
   s
 }
 
+// An event stream's step in the shape the checks here read
+fn asEvent(step: Option[Result[sse.Event, AnyError]]) Result[Option[sse.Event], FetchError] {
+  match step {
+    case var Some(item) {
+      match item {
+        case var Ok(ev) {Ok[Option[sse.Event], FetchError](Some[sse.Event](ev))}
+        case let Err(e) {Err[Option[sse.Event], FetchError](asFetchError(&e))}
+      }
+    }
+    case is None {Ok[Option[sse.Event], FetchError](None[sse.Event])}
+  }
+}
+
+// The FetchError a step's error holds; a cut walker's Cancelled as the FetchError of its cause
+fn asFetchError(e: &AnyError) FetchError {
+  match e.downcastRef[FetchError]() {
+    case let Some(fe) {
+      if fe.isCancelled() {FetchError.cancelled()}
+      else if fe.isTimedOut() {FetchError.timedOut()}
+      else {FetchError.failed(fe.failure.clone())}
+    }
+    else {
+      match e.downcastRef[Cancelled]() {
+        case let Some(c) {if c.cause == Cause.TimedOut {FetchError.timedOut()} else {FetchError.cancelled()}}
+        else {FetchError.cancelled()}
+      }
+    }
+  }
+}
+
 // ---------------------------------------------------------------------------
 // The server
 // ---------------------------------------------------------------------------
 
-actor Handler {
-  ex: Exchange;
+// A producer's end: told to close, it counts a stop unless its body was whole
+struct Told is Move {
+  whole: bool;
 
-  pub async fn run(self) {
-    let path = String.from(ex.request.path());
+  fn final(self: &uni) {if !whole {stopped.add(1u64);}}
+}
+
+fn eventPiece(ev: &sse.Event) IoBuf {
+  let s = ev.encode();
+  var b = IoBuf(s.len() + 1usize);
+  _ = b.append(s.view());
+  b
+}
+
+fn textPiece(s: &str) IoBuf {
+  var b = IoBuf(s.len() + 1usize);
+  _ = b.append(s);
+  b
+}
+
+// 'sent' counts an event once the walk has come back for the next: the one before it was taken
+async fn flood(var told: Told) yields fn(back: Option[IoBuf]) PieceItem {
+  var i = 0u64;
+  while i < floodCount {
+    let e = sse.Event.message(floodText(i).view());
+    yield Ok[IoBuf, AnyError](eventPiece(&e));
+    i = i + 1u64;
+    sent.add(1u64);
+  }
+  told.whole = true;
+}
+
+async fn limit(var told: Told) yields fn(back: Option[IoBuf]) PieceItem {
+  var i = 0u64;
+  while i < 100u64 {
+    let e = sse.Event.message(eventText(i).view());
+    yield Ok[IoBuf, AnyError](eventPiece(&e));
+    i = i + 1u64;
+  }
+  var big = String();
+  var k = 0usize;
+  while k < 1572864usize {big.append("x"); k = k + 1usize;}
+  let e = sse.Event.message(big.view());
+  yield Ok[IoBuf, AnyError](eventPiece(&e));
+  while true {
+    let e2 = sse.Event.message("after");
+    yield Ok[IoBuf, AnyError](eventPiece(&e2));
+    let z = await aio.sleep(Duration.fromMillis(2i64));
+  }
+}
+
+async fn finish(var told: Told) yields fn(back: Option[IoBuf]) PieceItem {
+  var i = 0u64;
+  while i < 3u64 {
+    let e = sse.Event.message(eventText(i).view());
+    yield Ok[IoBuf, AnyError](eventPiece(&e));
+    i = i + 1u64;
+  }
+  told.whole = true;
+}
+
+// 3 events, then silence but for a comment every 20 ms
+async fn hold(var told: Told) yields fn(back: Option[IoBuf]) PieceItem {
+  var i = 0u64;
+  while i < 3u64 {
+    let e = sse.Event.message(eventText(i).view());
+    yield Ok[IoBuf, AnyError](eventPiece(&e));
+    i = i + 1u64;
+  }
+  while true {
+    let z = await aio.sleep(Duration.fromMillis(20i64));
+    yield Ok[IoBuf, AnyError](textPiece(sse.comment("still here").view()));
+  }
+}
+
+fn eventHead() ResponseHead {
+  var head = ResponseHead.make(200u16);
+  head.headers.add("Content-Type", "text/event-stream");
+  head.headers.add("Cache-Control", "no-cache");
+  head
+}
+
+actor Handler is HttpHandler {
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    let path = String.from(req.path());
     let p = path.view();
-    ex.startEvents();
     if p == "/flood" {
-      var i = 0u64;
-      var going = true;
-      while going && i < floodCount {
-        let e = sse.Event.message(floodText(i).view());
-        let w = await ex.sendEvent(&e);
-        match w {
-          case is Ok {i = i + 1u64; sent.add(1u64);}
-          case is Err {going = false;}
-        }
-      }
-      if going {let f = await ex.finish();}
-      else {stopped.add(1u64);}
+      HttpResponse.stream(eventHead(), Uni(flood(Told(false))))
     } else if p == "/limit" {
-      var i = 0u64;
-      while i < 100u64 {
-        let e = sse.Event.message(eventText(i).view());
-        let w = await ex.sendEvent(&e);
-        i = i + 1u64;
-      }
-      var big = String();
-      var k = 0usize;
-      while k < 1572864usize {big.append("x"); k = k + 1usize;}
-      let e = sse.Event.message(big.view());
-      let w = await ex.sendEvent(&e);
-      var going = true;
-      while going {
-        let e2 = sse.Event.message("after");
-        let w2 = await ex.sendEvent(&e2);
-        match w2 {
-          case is Ok {}
-          case is Err {going = false;}
-        }
-        thread.sleep(Duration.fromMillis(2i64));
-      }
-      stopped.add(1u64);
+      HttpResponse.stream(eventHead(), Uni(limit(Told(false))))
     } else if p == "/finish" {
-      var i = 0u64;
-      while i < 3u64 {
-        let e = sse.Event.message(eventText(i).view());
-        let w = await ex.sendEvent(&e);
-        i = i + 1u64;
-      }
-      let f = await ex.finish();
+      HttpResponse.stream(eventHead(), Uni(finish(Told(false))))
     } else {
-      var i = 0u64;
-      while i < 3u64 {
-        let e = sse.Event.message(eventText(i).view());
-        let w = await ex.sendEvent(&e);
-        i = i + 1u64;
-      }
-      var going = true;
-      while going {
-        thread.sleep(Duration.fromMillis(20i64));
-        let w2 = await ex.sendComment("still here");
-        match w2 {
-          case is Ok {}
-          case is Err {going = false;}
-        }
-      }
-      stopped.add(1u64);
+      HttpResponse.stream(eventHead(), Uni(hold(Told(false))))
     }
   }
+}
+
+fn makeHandler() HttpHandler {
+  let h = Handler();
+  let r: HttpHandler = h;
+  r
 }
 
 actor Acceptor {
   server: Server;
 
   pub async fn open(self, ports: Sender[u16]) {
-    let r = await actorhttp.listen(SocketAddr.localhost(0u16), ServerConfig.make());
+    let r = await actorhttp.listen(SocketAddr.localhost(0u16), ServerConfig.make().routes(HttpRoutes.make().respond("", "/", &makeHandler)));
     var res = r;
     match &mut res {
       case var &mut Ok(ok) {server <-> *ok;}
       case let &mut Err(e) {printStr("listen failed\n"); libc.exit(1i32);}
     }
     ports.send(server.port());
-  }
-
-  pub async fn serve(self) {
-    while true {
-      let n = await server.next();
-      match n {
-        case var Ok(ok) {
-          let h = Handler(ok);
-          h.run();
-        }
-        case let Err(e) {break;}
-      }
-    }
   }
 
   pub async fn stop(self) {
@@ -217,7 +267,7 @@ actor Reader {
     let r = await client.events(Request.get(u.view()));
     match r {
       case let Ok(es) {
-        let first = await es.next();
+        let first = asEvent(await es.events.next());
         // The sends run until the window is full: how long that takes depends on the machine's load
         // (a debug build under load needed over 500 ms), so wait until the count has not moved for
         // 300 ms (at most 10 s), then see it stay put another 300 ms
@@ -257,7 +307,7 @@ actor Reader {
         }
         var end = String.from("none");
         while going {
-          let e = await es.next();
+          let e = asEvent(await es.events.next());
           end = nameOf(&e);
           match e {
             case let Ok(ok) {
@@ -272,16 +322,18 @@ actor Reader {
             case let Err(er) {going = false;}
           }
         }
-        let a1 = await es.next();
-        let a2 = await es.next();
-        let same = nameOf(&a1).view() == end.view() && nameOf(&a2).view() == end.view();
+        let a1 = asEvent(await es.events.next());
+        let a2 = asEvent(await es.events.next());
+        // a generator that has ended gives None at every step after
+        let none = String.from("clean");
+        let same = nameOf(&a1).view() == none.view() && nameOf(&a2).view() == none.view();
         printStr("flood: events read: ");
         printUInt(n);
         printStr(", in order ");
         printStr(yes(inOrder));
         printStr(", end ");
         printStr(end.view());
-        printStr(", the same end after ");
+        printStr(", nothing after ");
         printStr(yes(same));
         printStr("\n");
       }
@@ -302,7 +354,7 @@ actor Reader {
         var end = String.from("none");
         var text = String();
         while going {
-          let e = await es.next();
+          let e = asEvent(await es.events.next());
           end = nameOf(&e);
           match e {
             case let Ok(ok) {
@@ -320,9 +372,11 @@ actor Reader {
             }
           }
         }
-        let a1 = await es.next();
-        let a2 = await es.next();
-        let same = nameOf(&a1).view() == end.view() && nameOf(&a2).view() == end.view();
+        let a1 = asEvent(await es.events.next());
+        let a2 = asEvent(await es.events.next());
+        // a generator that has ended gives None at every step after
+        let none = String.from("clean");
+        let same = nameOf(&a1).view() == none.view() && nameOf(&a2).view() == none.view();
         printStr("limit: events read before the end: ");
         printUInt(n);
         printStr(", in order ");
@@ -333,7 +387,7 @@ actor Reader {
         printStr(", text: ");
         printStr(text.view());
         printStr("\n");
-        printStr("limit: the same failure after: ");
+        printStr("limit: nothing after the failure: ");
         printStr(yes(same));
         printStr("\n");
       }
@@ -351,7 +405,7 @@ actor Reader {
         var going = true;
         var end = String.from("none");
         while going {
-          let e = await es.next();
+          let e = asEvent(await es.events.next());
           end = nameOf(&e);
           match e {
             case let Ok(ok) {
@@ -363,15 +417,17 @@ actor Reader {
             case let Err(er) {going = false;}
           }
         }
-        let a1 = await es.next();
-        let a2 = await es.next();
-        let same = nameOf(&a1).view() == end.view() && nameOf(&a2).view() == end.view();
+        let a1 = asEvent(await es.events.next());
+        let a2 = asEvent(await es.events.next());
+        // a generator that has ended gives None at every step after
+        let none = String.from("clean");
+        let same = nameOf(&a1).view() == none.view() && nameOf(&a2).view() == none.view();
         printStr(name.view());
         printStr(": events ");
         printUInt(n);
         printStr(", end ");
         printStr(end.view());
-        printStr(", the same end after ");
+        printStr(", nothing after ");
         printStr(yes(same));
         printStr("\n");
       }
@@ -390,7 +446,6 @@ fn main() i32 {
     let acceptor = Acceptor(Server.none());
     acceptor.open(ptx.clone());
     let port = prx.recv() || 0u16;
-    acceptor.serve();
     printStr("the server listens: ");
     printStr(yes(port != 0u16));
     printStr("\n");

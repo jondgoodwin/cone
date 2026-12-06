@@ -4,7 +4,7 @@
 //   A. SocketFrom on one shared pool, idle after one piece: ONE a stream, the buffer it waits to fill, though the
 //      piece's answer came in during that wait
 //   B. the same streams, idle after a second piece: one a stream still
-//   C. today's SocketSource: one a stream, after one piece and after two
+//   C. a ChunkSink fed from stageio's connectSource through GenSource: one a stream, after one piece and after two
 //   D. TransformPass on one shared pool, idle after one piece and after two: NONE, as today's TransformStage
 //
 // Mutants, run as 'congo test --no-cache -D NAME':
@@ -24,7 +24,7 @@ import aio use Socket, IoLimits;
 import iocore use SocketAddr, IoError, CancelGroup;
 import streams use *;
 import stages use *;
-import stageio use SocketSource;
+import stageio use connectSource;
 
 const count = 100u32;           // of streams
 const blockBytes = 65536usize;
@@ -208,12 +208,13 @@ fn main() i32 {
     while k < count {
       let port = portOf();
       let sink = OldTakes();
-      SocketSource(sink).start(SocketAddr.localhost(port));
+      let src = GenSource(sink);
+      src.start(connectSource(SocketAddr.localhost(port)));
       sinks.push(sink);
       k = k + 1u32;
     }
     settle(n);
-    expectUInt(iobuf.stats().lent - before, n, "C: today's source, idle after one piece, holds one a stream");
+    expectUInt(iobuf.stats().lent - before, n, "C: the adapted source, idle after one piece, holds one a stream");
     flags.second.store(1u64);
     settle(2u64 * n);
     expectUInt(iobuf.stats().lent - before, n, "C: and one after two");

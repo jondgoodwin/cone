@@ -17,7 +17,8 @@ const quicRecvRoom = 1500usize;        // a receive's buffer: an Ethernet frame'
 const quicRecvBatch = 8u32;            // datagrams one receive takes (netmsg's client size)
 const quicSendDepth = 32usize;         // datagrams taken from the value into the send queue at a time
 
-actor ClientQuicActor {
+actor ClientQuicActor is BodyHolder {
+  poked: bool;                         // a 'turned' is on its way
   args: Arc[imm, ClientArgs];
   group: CancelGroup;                  // this connection's own, a child of the client's: it ends the receive
   host: String;
@@ -36,11 +37,92 @@ actor ClientQuicActor {
   fn init(self: &new, client: ClientActor, pc: u32, gen: u32, host: String, peer: SocketAddr, upBy: Instant,
       args: Arc[imm, ClientArgs], parent: CancelGroup) {
     liveClientConns.add(1u64);
-    *self = Self(args: args, group: parent.child(), host: host, peer: peer, upBy: upBy, cc: None[H3ClientAdapter],
-      ex: ClientExchanges[H3ClientAdapter].make(client, pc, gen, args.maxBody, true), sock: aio.UdpSocket.none(),
+    let own = parent.child();
+    *self = Self(args: args, group: own, host: host, peer: peer, upBy: upBy, cc: None[H3ClientAdapter],
+      ex: ClientExchanges[H3ClientAdapter].make(client, pc, gen, args.maxBody, true, own), sock: aio.UdpSocket.none(),
       tx: aio.UdpSender.none(), tm: actors.Timer.make(), outq: Deque[IoBuf](), sending: false,
-      owing: false, guard: ClientGuard(true));
+      owing: false, guard: ClientGuard(true), poked: false);
     selfactor.begin();
+  }
+
+  // ---- the bodies a walker reads (BodyHolder), as ClientConnActor answers them
+
+  // PACKAGE-INTERNAL: public only so the actors can call it across files; not for programs
+  pub async fn read(self, fetch: u64, back: Option[IoBuf]) Option[PieceItem] {
+    if actors.isCancelled() {return None[PieceItem];}
+    match self.takeBody(fetch) {
+      case var Some(item) {
+        self.poke();
+        return item;
+      }
+      case is None {}
+    }
+    let me = selfactor;
+    await actors.Awaitable[Option[PieceItem]].make(fn(rp: BodyReply) [me, fetch] {me.waitBody(fetch, rp);})
+  }
+
+  async fn waitBody(self, fetch: u64, rp: BodyReply) {
+    match self.takeBody(fetch) {
+      case var Some(item) {
+        rp.answer(item);
+        self.poke();
+        return;
+      }
+      case is None {}
+    }
+    let slot = Arc[Mutex, Option[BodyHolder]](Some[BodyHolder](selfactor));
+    ex.waitPiece(fetch, rp, ReadCell(slot));
+    let w = ReadWake(ReadCell(slot), fetch);
+    let g = actors.currentGroup();
+    g.watch(diag.nextLoopId(), &w);
+    if g.isCancelled() {let ignored = w.signal();}
+  }
+
+  // The connection value is made before any exchange, and is never taken away
+  fn takeBody(self, fetch: u64) Option[Option[PieceItem]] {
+    match cc.asMut() {
+      case let Some(c) {ex.takePiece(c, fetch)}
+      else {None[Option[PieceItem]]}
+    }
+  }
+
+  pub async fn readCut(self, fetch: u64) {ex.cutRead(fetch);}
+
+  pub async fn dropBody(self, fetch: u64) {
+    let me = selfactor;
+    actors.withGroup(&group, fn() [me, fetch] {me.dropNow(fetch);});
+  }
+
+  async fn dropNow(self, fetch: u64) {
+    var did = false;
+    match cc.asMut() {
+      case let Some(c) {did = ex.dropBody(c, fetch);}
+      else {}
+    }
+    if did {self.turn();}
+  }
+
+  pub async fn discardBody(self, fetch: u64) {
+    var did = false;
+    match cc.asMut() {
+      case let Some(c) {did = ex.discardBody(c, fetch);}
+      else {}
+    }
+    if did {self.turn();}
+  }
+
+  pub async fn failBody(self, fetch: u64, why: FetchError) {ex.failBody(fetch, why);}
+
+  fn poke(self) {
+    if poked {return;}
+    poked = true;
+    let me = selfactor;
+    actors.withGroup(&group, fn() [me] {me.turned();});
+  }
+
+  async fn turned(self) {
+    poked = false;
+    self.turn();
   }
 
   // Bind the socket (loopback for a loopback server, else any address), read the address it got, make the connection value with
@@ -120,10 +202,55 @@ actor ClientQuicActor {
 
   // ---- what the client asks
 
-  pub async fn send(self, fetch: httpclient.FetchId, head: RequestHead, body: BodyLength, bytes: String) {
-    if !ex.accept(fetch, head, body, bytes) {return;}
+  pub async fn send(self, fetch: httpclient.FetchId, head: RequestHead, body: BodyLength, bytes: String,
+      streamed: bool = false, bodyGen: Option[PieceGen] = None[PieceGen]) {
+    if !ex.accept(fetch, head, body, bytes, streamed, bodyGen) {return;}
     self.turn();
   }
+
+  // ---- uploads, as ClientConnActor walks them
+
+  fn startWalks(self) {
+    while ex.walks.len() > 0usize {
+      let at: u32 = ex.walks.remove(0usize);
+      match ex.walkGroup(at) {
+        case let Some(w) {
+          let g, fetch = w;
+          let me = selfactor;
+          actors.withGroup(&g, fn() [me, at, fetch] {me.walkBody(at, fetch);});
+        }
+        else {}
+      }
+    }
+  }
+
+  // PACKAGE-INTERNAL: public only so the actors can call it across files; not for programs
+  pub async fn walkBody(self, stream: u32, fetch: u64) {
+    var got = ex.takeWalk(stream, fetch);
+    match got {
+      case var Some(g) {
+        var body = g;
+        while true {
+          let step = await body.next(None[IoBuf]);
+          var more = UpMore.Stop;
+          match cc.asMut() {
+            case let Some(c) {more = ex.upStep(c, stream, fetch, step);}
+            else {}
+          }
+          self.poke();
+          if more is Stop {break;}
+          if more is Room {
+            let me = selfactor;
+            let on = await actors.Awaitable[bool].make(fn(rp: RoomReply) [me, stream, fetch] {me.upRoom(stream, fetch, rp);});
+            if !on {break;}
+          }
+        }
+      }
+      case is None {}
+    }
+  }
+
+  async fn upRoom(self, stream: u32, fetch: u64, rp: RoomReply) {ex.waitRoom(stream, fetch, rp);}
 
   pub async fn cancel(self, fetch: httpclient.FetchId) {
     if ex.ended {return;}
@@ -147,6 +274,7 @@ actor ClientQuicActor {
   pub async fn abort(self) {
     ex.aborted = true;
     ex.hard = true;
+    ex.dropWaits();
     if ex.ended {return;}
     match cc.asMut() {
       case let Some(c) {c.abort();}
@@ -264,6 +392,7 @@ actor ClientQuicActor {
       sending = true;
       selfactor.sendOut();
     }
+    self.startWalks();
     if calling {selfactor.runCall();}
     if owed && !owing {
       owing = true;

@@ -109,7 +109,7 @@ them. `genlIsVoidMain` treats `cone.main` as it does `main`: a `main` returning
 nothing is generated returning `i32 0`. A `main` returning a Result is called
 through the private function type check gave its module, `-mainresult`
 (`propagateMainEntry`, `ir/exp/propagate.h`), which calls it, prints a failure's
-error: for a type meeting core's `Error`, core's `Error.reportFailure(&<Error)` (an `inline` static, so only a program that returns an error carries it) (`Error: `, `report(out)` and a newline into one record handed to conestd's `cone_mainErrorRecord`); for a type with only a `message()`, that through conestd's `cone_mainError`. It answers 1, or 0; the entry calls
+error: for a type satisfying core's `Error`, core's `Error.reportFailure(&<Error)` (an `inline` static, so only a program that returns an error carries it) (`Error: `, `report(out)` and a newline into one record handed to conestd's `cone_mainErrorRecord`); for a type with only a `message()`, that through conestd's `cone_mainError`. It answers 1, or 0; the entry calls
 that in its place and returns what it answers. A panic ends the process through
 `abort`, and a call to C's `exit` leaves it, so neither reaches the final.
 [module](../nodes/module.md), "Init and final".
@@ -267,7 +267,7 @@ answering both is what keeps the object and the include file from disagreeing:
   reference into the region (`fnIsTypeLifecycle` too; `region_traced_link`
   allocates from and traces into a package's region whose methods are all
   private and none inline), or the
-  function meets a requirement of a trait the type is (`fnIsTraitMethod`),
+  function satisfies a requirement of a trait the type is (`fnIsTraitMethod`),
   which a vtable an importer builds calls. That is asked of every trait the
   type took members from (its `traits`), so a later name of its `is` list
   counts as its first does, and so does a trait one of them is
@@ -1755,7 +1755,7 @@ attribute goes on the call that gives the inlined value (`genlFnCallInternal`), 
 is a call. Where it cannot be kept it is refused, `ErrorNoAliasAttr` (1623), never ignored: a function
 whose LLVM return is not a pointer, or an inline one whose value is not a call. The spelling is
 PROVISIONAL (Jon approved it "for now", 9 Nov). `--no-noalias` and the GPU leave it off. The region contract in core (above
-`MemRegion`) is what a user-written region must meet. Arenas, pools and `Arena.alloc` are not
+`MemRegion`) is what a user-written region must satisfy. Arenas, pools and `Arena.alloc` are not
 marked.
 
 ### A split method
@@ -2123,7 +2123,7 @@ resolution appends it, a `*u8` under a name no source spells, to the `next` of t
 `actors` traits `AsyncIterator` and `AsyncTwoWayGenerator` and of every type or
 trait whose `is` list leads to one (`StructNode.stepnext`), a generator's struct
 and a `yields` closure's among them (`actorStepParmAdd`), and of an instance that
-meets a conditional `is` that does (`cloneStructNode`), so that
+satisfies a conditional `is` that does (`cloneStructNode`), so that
 every implementer has the same signature and a call of any is a step
 (`awaitIsStepCall`). A hand-written one ignores it and never waits. Its `await`s
 are seams of the same state machine as its `yield`s: they share the state numbers,
@@ -2154,9 +2154,12 @@ cycle. A generator that holds another of a different kind holds it inline.
 **Dying** is the generator's `final`, an empty method the parser wrote, whose body
 `genlGenBegin` begins with `genlGenDrop`: a generator not yet run holds nothing in
 its frame, a finished one has finalized its locals as their scopes ended, and one
-left at a seam finalizes what the frame holds there, newest first, a local with a
-drop flag only if the flag says it holds its whole value (as `genlSeamDrop`
-does); then the boxes are freed. The parameters, fields of the struct, die after,
+left at a seam finalizes what the frame holds there (the seam's `SeamOpen` and
+`SeamDies` notes), newest first, a local with a drop flag only if the flag says it
+holds its whole value, and a sole owner hollowed by that seam (`SeamHollow`)
+released without what moved, by `genlHollowReleaseRef` over the moves flow listed
+on the seam (`genlSeamMoves`), as `genlSeamDrop` does for a record; then the boxes
+are freed. The parameters, fields of the struct, die after,
 with the struct's own drop. The deepest sub-generator therefore finalizes first.
 
 A generic generator's struct is cloned for each use, and each clone is a generator
@@ -2682,6 +2685,51 @@ and emits no `llvm.fmuladd`, and LLVM's target machine fuses only those
 (`FPOpFusion::Standard`, the default the C API leaves), so `--cpu=native`
 on a CPU with FMA instructions emits `vmulss` and `vaddss`, no `vfmadd`, as
 `generic` does.
+
+Cone's own math (`genlConeMathName`, `genlCallConeMath`, row 1008): on a CPU
+target the `sin`, `cos`, `tan`, `atan2`, `exp`, `ln` and `pow` methods of an
+f32 or f64 (and each lane of a vector) are calls to conestd's `cone_sinf`,
+`cone_sin`, ... `cone_powf`, `cone_pow` (`packages/conestd/math32*.cone` from
+CORE-MATH, `math64*.cone` from musl 1.2.5), declared `memory(none) nounwind
+willreturn`, so a call is still hoisted and shared as the intrinsic's was.
+With no fusing and these functions' own bits, every CPU target gives the same
+bits. The name is Cone's own, so LLVM neither folds a call on literals with the
+build machine's libm (a `sin(1.5)` stays a call) nor rewrites `sin` + `cos` to
+`sincos` or `pow(x, 0.5)` to `sqrt`. The GPU path and `--wasm` keep the LLVM
+intrinsics (a WebAssembly program does not link conestd). The functions' known
+error (`test/cases/intrinsic/intrinsic_math_bits` pins the bits): f32 correctly
+rounded (0.5 ulp); f64 sin 0.78, cos 0.77, tan 0.87, atan2 1.41 (musl's own,
+accepted; a tighter atan2 is a later item), exp 0.507, ln 0.517, pow 0.506, each
+over 200,000 inputs a range against mpmath at 200 bits. Not covered: `fma`
+(`llvm.fma`, a call to the platform's `fmaf`/`fma` on a generic x86-64, correctly
+rounded wherever that is; the one place the port itself uses it is f32 `pow`'s
+`m32pFma`, whose bits are then the platform's exact fma's, equal on every
+conforming platform) and `powi` (`llvm.powi`, which x86-64 Windows lowers to
+a `powf` call: the platform's, so outside the promise).
+
+Speed (row 1210, lane 1773, 5 Dec 2026; ms per 20M calls, median of 5 rounds, min
+to max in brackets, CPU load 2-8% at the end of each round, run under
+`loaded-run -LrTimed`; `C` is the same algorithms in C, musl
+1.2.5 and CORE-MATH built by MSVC `/O2 /fp:strict`, `master` is Cone before this
+change, `now` after it):
+
+| function | C | master | now |
+|---|---|---|---|
+| f64 sin | 108 (107-109) | 279 (274-282) | 110 (108-111) |
+| f64 cos | 109 (108-109) | 277 (275-283) | 106 (104-109) |
+| f32 pow | 289 (276-299) | 487 (475-500) | 338 (336-347) |
+
+Two changes made it. In f64 `sin` and `cos` the reduced argument (a three-field
+struct from `m64_remPio2Near`) was copied to a fresh stack slot for the by-value
+argument of `m64_sinOf` / `m64_cosOf`, a 16-byte load across two 8-byte stores
+(a store-forwarding stall); those two are now `inline`, and the copy is gone. In
+f32 `pow`, `m32pFma` was a software emulation of fma (Dekker product, TwoSum,
+round to odd; called on the fast path); it is now the `fma` method, which on a generic x86-64 is
+a call to the platform's `fma` (hardware fma needs `--cpu` with FMA: compiled
+for the native CPU the same source ran 300, equal to C, but conestd is built for
+a generic x86-64; a function-level `@target("fma")` would give it the
+instruction and is a compiler change, not made here). Every other function was
+already within 10% of C (tan, atan2, exp, ln, f64 pow, the f32 ones).
 
 **A signed integer remainder is never `OpSRem`** (`genlGpuSignedRem`, after
 `genlGpuAggregates`). The RTX 4060's driver computes `OpSRem` and `OpSMod`

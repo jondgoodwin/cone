@@ -139,6 +139,9 @@ pub struct Command {
   pub id: httpconn.ConnId;     // Send, Close
   pub qid: u64;                // Send, Close
   pub quic: bool;              // Send, Close
+  pub room: bool;              // Close: made to make room (connections, origins). The connection carries nothing,
+                               // and a host that opens later has it closed before it opens (maxOrigins and maxTotal
+                               // are the client's promise)
   pub host: String;            // Open
   pub port: u16;               // Open
   pub secure: bool;            // Open
@@ -155,7 +158,7 @@ pub struct Command {
 
   pub fn make(k: CommandKind) Command {
     Command(kind: k, fetch: FetchId.none(), pc: noEntry, gen: 0u32, id: httpconn.ConnId.none(), qid: 0u64, quic: false,
-      host: String(), port: 0u16, secure: false, head: RequestHead(), body: BodyLength(), token: 0u64,
+      room: false, host: String(), port: 0u16, secure: false, head: RequestHead(), body: BodyLength(), token: 0u64,
       deadline: Instant(), group: None, event: Event.make(EventKind.Done, 0u64, FetchId.none()), watch: OpId.none(),
       held: 0usize, req: httpconn.ReqId.none(), qreq: H3Req.none())
   }
@@ -173,6 +176,14 @@ pub enum PoolEventKind {
   Due,             // fetch's timer ran out (timedOut), or its group was cancelled
   Cancel,          // the program cancels fetch
   Reprioritize     // the program changes fetch's intent and score
+}
+
+// What the pool says of a head a host hands on as it arrives (ClientCore.headArrived, the seam to actorhttp). The
+// names are provisional
+pub enum HeadOutcome {
+  Stale,           // not the fetch's current attempt: dropped, as a late event is
+  Answer,          // the head is the fetch's answer, and the fetch is not sent again
+  Redirect         // a redirect the pool follows once Done comes, its body nobody's
 }
 
 pub struct PoolEvent {
@@ -448,7 +459,7 @@ pub struct ClientCore {
       k = k + 1usize;
     }
     each pc in held.drain() {
-      self.retire(pc, true);
+      self.retireForRoom(pc);
       (pconns.borrowMutAt(pc).unwrap()).origin = noEntry;
     }
     self.dropOrigin(oi);
@@ -916,6 +927,33 @@ pub struct ClientCore {
       ft.score = e.score;
       self.rekeyWaiting(fi);
     }
+  }
+
+  // THE SEAM TO actorhttp, NOT FOR PROGRAMS (the name is provisional): a host that hands a response's body on as it
+  // arrives tells the pool of the head first, ahead of the exchange's Done, and is told what the head is (HeadOutcome)
+  pub fn headArrived(self: &mut, id: FetchId, pc: u32, gen: u32, response: &ResponseHead, now: Instant) HeadOutcome {
+    let fi = self.fetchIndex(id);
+    if fi == noEntry || !self.attemptOf(fi, pc, gen) {return HeadOutcome.Stale;}
+    clock = now;
+    let following = self.redirectOf(fi, response);
+    clock = Instant();
+    if following {HeadOutcome.Redirect} else {HeadOutcome.Answer}
+  }
+
+  // THE SEAM TO actorhttp, NOT FOR PROGRAMS: 'ask' for a request whose body the host sends as
+  // it is produced (the request's own is empty; framing says its length). It is queued as a streamed fetch, so A
+  // STREAMED BODY's rules hold: never retried, a 307 or 308 its response, a fresh HTTP/1.1 connection. The Send command
+  // carries the framing as its body; the pieces never pass the pool
+  pub fn askUpload(self: &mut, req: Request, sink: Sink, framing: BodyLength, now: Instant) FetchId {
+    let id = self.ask(req, sink, now);
+    let fi = self.fetchIndex(id);
+    if fi != noEntry {
+      // (not dispatched yet: ask only queues it, so the mode is set before any command is made of it)
+      let f = fetches.borrowMutAt(fi).unwrap();
+      f.streamed = true;
+      f.upLen = framing;
+    }
+    id
   }
 
   // The URL fetch id is at now, after the redirects followed so far, as text (empty when it is no live fetch)
@@ -1521,6 +1559,15 @@ pub struct ClientCore {
   // Connection pc leaves the pool: closed now (politely, a Close command) when 'close', or
   // already ending; its Closed frees its record
   fn retire(self: &mut, pc: u32, close: bool) {
+    self.leave(pc, close, false);
+  }
+
+  // An idle connection closed to make room: its Close says so ('room')
+  fn retireForRoom(self: &mut, pc: u32) {
+    self.leave(pc, true, true);
+  }
+
+  fn leave(self: &mut, pc: u32, close: bool, room: bool) {
     self.forgetUndecided(pc);
     let p = pconns.borrowMutAt(pc).unwrap();
     let og = origins.borrowMutAt(u32.from(p.origin)).unwrap();
@@ -1545,6 +1592,7 @@ pub struct ClientCore {
       c.id = p.id;
       c.qid = p.qid;
       c.quic = p.quic;
+      c.room = room;
       out.push(c);
     }
   }
@@ -1670,7 +1718,7 @@ pub struct ClientCore {
   fn closeAnIdle(self: &mut) bool {
     let pc = self.oldestIdle();
     if pc == noEntry {return false;}
-    self.retire(pc, true);
+    self.retireForRoom(pc);
     true
   }
 
@@ -1778,7 +1826,7 @@ pub struct ClientCore {
               ((origins.borrowAt(o).unwrap()).open >= cfg.maxPerOrigin || total >= cfg.maxTotal) {
             // no room for a new connection: the kept one idle longest makes it
             let oldest = *(origins.borrowAt(o).unwrap()).idle[0usize];
-            self.retire(oldest, true);
+            self.retireForRoom(oldest);
             return true;
           } else {
             useIdle = false;

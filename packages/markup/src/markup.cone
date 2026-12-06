@@ -1,0 +1,497 @@
+// The markup package: HTML and XML text read to a tree, and written, in Cone,
+// with no C library. This part is the tree, the errors and notes, and the
+// options; the reader is in reader.cone, the writer in writer.cone.
+//
+//   mod page;
+//   import stdio use *;
+//   import markup use *;
+//
+//   fn main() i32 {
+//     match parseMarkup("<p class=intro>Fish &amp; chips<br>to go</p>") {
+//       case let Ok(doc) {
+//         match doc.root() {
+//           case let Some(p) {
+//             match p.attr("class") {                 // Some("intro"): borrowed from doc
+//               case let Some(c) { printStr(c); }
+//               case is None { }
+//             }
+//             let t = p.text();                        // "Fish & chipsto go"
+//             printStr(t.view());
+//           }
+//           case is None { }
+//         }
+//       }
+//       case let Err(e) { let m = String() <- e; printStr(m.view()); }
+//     }
+//     0i32
+//   }
+//
+// METHOD CHOICES. Defaults a later design may revisit.
+//
+// - The reader is forgiving, as HTML is written, so it nearly never fails. It
+//   answers a MarkupDocument whose 'notes' say everything it forgave (an
+//   element never closed, a stray end tag, an entity it does not know, ...),
+//   each with its kind, offset, line and column. A MarkupError is answered for
+//   a text nested deeper than 'MarkupOptions.maxDepth', and, with 'strict' set,
+//   for the first note: that is how an XML caller asks for well-formedness.
+// - A MarkupMode says how the text is read, because HTML and XML disagree on
+//   the same text: '<br>' is void in HTML and an unclosed element in XML, '<P>'
+//   is 'p' in HTML and 'P' in XML, '<script>' is raw text in HTML and an
+//   element in XML. 'Auto' (the default) reads a text as XML when it starts,
+//   after a byte order mark and white space, with '<?xml', else as HTML.
+// - HTML's full tree construction (implied 'html', 'head' and 'body', foster
+//   parenting of table content, the adoption agency for mis-nested '<b><i></b></i>')
+//   is not done, so on a broken page the tree can differ from a browser's.
+//   What is done in Html mode is the optional end tags HTML lets authors leave
+//   out ('<li>a<li>b', '<p>a<p>b', table cells and rows, 'dt' and 'dd',
+//   'option'): the next start tag that cannot be inside the open element, or the
+//   end tag of its parent, closes it, and no note is made.
+// - The tree is plain data: text, comment, doctype and instruction nodes, and
+//   elements with attributes and children. Adjacent text is one Text node
+//   (CDATA is text). An element holds the line and column of its start tag.
+//   A valueless attribute has the value "". Names keep their namespace prefix
+//   ('svg:rect'); nothing resolves 'xmlns'.
+// - Only the HTML 4 named entities (and 'apos') are known, in Html mode, and
+//   the five XML ones in Xml mode, plus the numeric forms. An unknown name stays
+//   as written, with a note.
+// - A tree of any depth the reader allows is safe to walk with 'text' and to drop: both are iterative
+//   (a 20000-deep tree needs 'maxDepth' raised, as the default is 256).
+// - Written in Cone with no C call, no global that changes and no thread-local.
+//
+// THE WRITER (writer.cone). 'MarkupWriter' writes markup text: 'open', 'attr', 'text', 'close', 'comment',
+// 'doctype', 'xmlDeclaration', 'element', 'node' (a tree read earlier), 'unescaped', then 'finish', which
+// answers the text or the first failure. Every string the caller gives is escaped by construction, so a
+// page built from untrusted text cannot be broken out of; only 'unescaped' (grep for it) writes a string
+// as it is. Choices a user will meet:
+//
+// - A name (element or attribute) must be letters, digits, '-', '_', '.', ':' and start with a letter,
+//   '_' or ':'; a byte of 0x80 or more counts as a letter, as the reader reads it. Any other name is a
+//   failure, not an escape.
+// - A comment may not hold '--', start with '-' or '>', or end with '-'. A doctype node's text may hold
+//   no '>' outside '[...]'. Control characters other than tab, line feed and carriage return are refused.
+// - In Html mode 'script' and 'style' hold text only, written as it is (escaping would corrupt code), and
+//   refused if it holds '</script' or '</style' (any case). A void element ('br', 'img', ...) is written
+//   with no end tag and refuses children. In Xml mode an empty element is '<name/>' and 'script' is an
+//   ordinary element.
+// - 'Auto' is written as Html: the mode is read from a text, and there is none.
+// - It does not check that an attribute is given once, nor that a value meant as a URL is one
+//   ('href="javascript:..."' is a valid value; escaping stops injection into the markup, not into what
+//   a browser does with a URL).
+// - A call out of order, or a refused string, does not stop the program: the writer keeps the first
+//   failure, writes nothing more, and 'finish' answers it.
+
+mod markup;
+
+import collections use String, List, ListIter;
+
+// -------- how a text is read --------
+
+// HTML or XML
+pub enum MarkupMode {
+  // Xml when the text starts (after a byte order mark and white space) with '<?xml', else Html
+  Auto;
+  Html;
+  Xml;
+}
+
+// What the reader forgave, as a note's kind
+pub enum MarkupNoteKind {
+  // An element was open when the text ended or when an outer element's end tag closed it
+  UnclosedElement;
+  // An end tag with nothing open to close; it is dropped
+  StrayEndTag;
+  // A '<' that starts nothing; it is kept as text
+  StrayLessThan;
+  // '&name;' where the name is not known; kept as written
+  UnknownEntity;
+  // '&#...;' out of range, a surrogate or NUL; read as U+FFFD
+  BadNumericEntity;
+  // '&amp' or '&#65' without its ';'
+  MissingSemicolon;
+  // An attribute name given twice in one tag; the first value is kept
+  DuplicateAttribute;
+  // The text ended inside a tag, comment, CDATA, doctype or instruction
+  UnterminatedConstruct;
+  // A character a name may not hold
+  BadName;
+  // No element at the top of the text
+  NoRoot;
+  // The notes passed 'MarkupOptions.maxNotes'; the rest are dropped
+  TooManyNotes;
+}
+
+// How a text is read
+pub struct MarkupOptions {
+  pub mode: MarkupMode;
+  // The most elements open at once; a text that nests deeper is an error
+  pub maxDepth: usize;
+  // The first note is an error
+  pub strict: bool;
+  // The most notes kept; one more, TooManyNotes, says the rest were dropped
+  pub maxNotes: usize;
+
+  // Auto, 256 levels, forgiving, 1000 notes
+  pub fn standard() MarkupOptions {
+    MarkupOptions(MarkupMode.Auto, 256usize, false, 1000usize)
+  }
+}
+
+// -------- failure and notes --------
+
+// Something the reader forgave, and where: the byte at fault, with its offset
+// in bytes from the start of the text and its line and column (from 1, in
+// bytes). 'detail' says which element or entity, or what.
+pub struct MarkupNote {
+  pub kind: MarkupNoteKind;
+  pub offset: usize;
+  pub line: u32;
+  pub column: u32;
+  pub detail: String;
+
+  // One line for a person: 'markup: line 3, column 9: unclosed element: p'
+  pub fn toText(self: &, out: &uni TextOut) {
+    out <- "markup: line ", line, ", column ", column, ": ";
+    out <- noteWords(kind), detail.view();
+  }
+
+  pub fn clone(self: &) MarkupNote {
+    MarkupNote(kind, offset, line, column, detail.clone())
+  }
+}
+
+// What a note says, before its detail
+fn noteWords(k: MarkupNoteKind) &str {
+  match k {
+    case is UnclosedElement { "unclosed element: " }
+    case is StrayEndTag { "end tag with nothing open: " }
+    case is StrayLessThan { "'<' that starts nothing" }
+    case is UnknownEntity { "unknown entity: " }
+    case is BadNumericEntity { "numeric entity out of range" }
+    case is MissingSemicolon { "entity without its ';': " }
+    case is DuplicateAttribute { "attribute given twice: " }
+    case is UnterminatedConstruct { "text ends inside: " }
+    case is BadName { "bad character in a name" }
+    case is NoRoot { "no element at the top of the text" }
+    case is TooManyNotes { "more notes than kept" }
+  }
+}
+
+// Why a text could not be read or a tree written. A reading failure holds
+// where, in bytes from the start of the text, and the line and column of that
+// byte; a writing one holds line 0.
+pub struct MarkupError is Error {
+  pub offset: usize;
+  pub line: u32;
+  pub column: u32;
+  pub reason: String;
+
+  // One line for a person: 'markup: line 1, column 9: ...'
+  pub fn toText(self: &, out: &uni TextOut) {
+    out <- "markup: ";
+    if line > 0u32 { out <- "line ", line, ", column ", column, ": "; }
+    out <- reason.view();
+  }
+
+  pub fn clone(self: &) MarkupError {
+    MarkupError(offset, line, column, reason.clone())
+  }
+}
+
+// -------- the tree --------
+
+// One attribute; a valueless one has the value ""
+pub struct MarkupAttr {
+  pub name: String;
+  pub value: String;
+
+  pub fn clone(self: &) MarkupAttr { MarkupAttr(name.clone(), value.clone()) }
+}
+
+pub alias MarkupAttrs = List[MarkupAttr];
+pub alias MarkupNotes = List[MarkupNote];
+
+// A piece of a document
+pub enum MarkupNode {
+  Text(String);
+  // Between '<!--' and '-->'
+  Comment(String);
+  // What follows '<!DOCTYPE', without the '>' or the white space around it
+  Doctype(String);
+  // What is between '<?' and '?>'
+  Instruction(String);
+  Element(MarkupElement);
+
+  pub fn fromText(s: &str) MarkupNode { MarkupNode.Text(String.from(s)) }
+  pub fn fromComment(s: &str) MarkupNode { MarkupNode.Comment(String.from(s)) }
+  pub fn fromElement(e: MarkupElement) MarkupNode { MarkupNode.Element(e) }
+
+  pub fn isText(self: &MarkupNode) bool { self is Text }
+  pub fn isElement(self: &MarkupNode) bool { self is Element }
+  pub fn isComment(self: &MarkupNode) bool { self is Comment }
+
+  pub fn asText(self: &MarkupNode) Option[&str] {
+    match self {
+      case let Text(s) { Some[&str](s.view()) }
+      else { None }
+    }
+  }
+
+  pub fn asElement(self: &MarkupNode) Option[&MarkupElement] {
+    match self {
+      case let Element(e) { Some[&MarkupElement](e) }
+      else { None }
+    }
+  }
+
+  pub fn clone(self: &MarkupNode) MarkupNode {
+    match self {
+      case let Text(s) { MarkupNode.Text(s.clone()) }
+      case let Comment(s) { MarkupNode.Comment(s.clone()) }
+      case let Doctype(s) { MarkupNode.Doctype(s.clone()) }
+      case let Instruction(s) { MarkupNode.Instruction(s.clone()) }
+      case let Element(e) { MarkupNode.Element(e.clone()) }
+    }
+  }
+}
+
+pub alias MarkupNodes = List[MarkupNode];
+
+// An element: its name (lower case in Html mode), attributes in the order
+// written, children, and where its start tag is (line and column from 1; 0
+// for an element built by hand)
+pub struct MarkupElement {
+  pub name: String;
+  pub attrs: MarkupAttrs;
+  pub children: MarkupNodes;
+  pub line: u32;
+  pub column: u32;
+
+  // -------- building --------
+
+  // An element with no attributes or children
+  pub fn make(name: &str) MarkupElement {
+    MarkupElement(String.from(name), MarkupAttrs(), MarkupNodes(), 0u32, 0u32)
+  }
+
+  // Replaces the attribute of that name, else adds it
+  pub fn setAttr(self: &mut, name: &str, value: &str) {
+    var i = 0usize;
+    while i < attrs.len() {
+      if attrs[i].name.view() == name {
+        attrs.set(i, MarkupAttr(String.from(name), String.from(value)));
+        return;
+      }
+      i = i + 1usize;
+    }
+    attrs.push(MarkupAttr(String.from(name), String.from(value)));
+  }
+
+  // Adds a child at the end
+  pub fn add(self: &mut, node: MarkupNode) { children.push(node); }
+
+  // Adds text at the end, joining a Text node already last
+  pub fn addText(self: &mut, s: &str) { addTextTo(&mut children, s); }
+
+  // -------- asking --------
+
+  // The value of the first attribute of that name
+  pub fn attr(self: &'a, name: &str) Option[&'a str] {
+    var i = 0usize;
+    while i < attrs.len() {
+      if attrs[i].name.view() == name { return Some[&str](attrs[i].value.view()); }
+      i = i + 1usize;
+    }
+    None
+  }
+
+  pub fn hasAttr(self: &, name: &str) bool {
+    var i = 0usize;
+    while i < attrs.len() {
+      if attrs[i].name.view() == name { return true; }
+      i = i + 1usize;
+    }
+    false
+  }
+
+  // How many children
+  pub fn len(self: &) usize { children.len() }
+
+  pub fn at(self: &, i: usize) Option[&MarkupNode] { children.get(i) }
+
+  // The elements below this one named name, in document order, depth first,
+  // each answered as a borrow of the tree
+  pub fn findAll(self: &, name: &str) MarkupFind {
+    var path = List[usize]();
+    path.push(0usize);
+    MarkupFind(self, path, String.from(name))
+  }
+
+  // The first element below this one named name, in document order
+  pub fn first(self: &, name: &str) Option[&MarkupElement] {
+    var it = self.findAll(name);
+    it.next()
+  }
+
+  // All the text below this element, joined, in document order
+  pub fn text(self: &) String {
+    collectText(self)
+  }
+
+  // Whether this element is one of HTML's void elements (no content, no end
+  // tag): never in Xml mode
+  pub fn isVoid(self: &, mode: MarkupMode) bool {
+    if mode == MarkupMode.Xml { return false; }
+    isVoidName(name.view())
+  }
+
+  // Its death: the elements below it are taken apart from a list, nearest first, each one's children
+  // moved to the list before it goes, so a tree nested as deep as 'maxDepth' allows is freed without a
+  // call for each level (the stack would overflow at some thousands of levels in a debug build)
+  fn final(self: &uni) {
+    if self.children.len() == 0usize { return; }
+    var work = MarkupNodes();
+    work <-> self.children;
+    while work.len() > 0usize {
+      match work.pop() {
+        case var Some(n) {
+          match &mut n {
+            case var &mut Element(e) {
+              var kids = MarkupNodes();
+              kids <-> e.children;
+              work.appendList(kids);
+            }
+            else { }
+          }
+        }
+        case is None { }
+      }
+    }
+  }
+
+  pub fn clone(self: &) MarkupElement {
+    var a = MarkupAttrs();
+    var i = 0usize;
+    while i < attrs.len() { a.push(attrs[i].clone()); i = i + 1usize; }
+    var c = MarkupNodes();
+    i = 0usize;
+    while i < children.len() { c.push(children[i].clone()); i = i + 1usize; }
+    MarkupElement(name.clone(), a, c, line, column)
+  }
+}
+
+// The elements below an element that have a name, one at a time, in document
+// order; what 'MarkupElement.findAll' answers
+pub struct MarkupFind['a] is Iterator[&MarkupElement] {
+  root: &'a MarkupElement;
+  // For each level of the walk, the index of the child to look at next; the
+  // element a level is in is found again from the root through the children
+  // before it, so no borrow is held in the list
+  path: List[usize];
+  name: String;
+
+  pub fn next(self: &mut) Option[&'a MarkupElement] {
+    while self.path.len() > 0usize {
+      let top = self.path.len() - 1usize;
+      var cur = self.root;
+      var j = 0usize;
+      while j < top {
+        match &cur.children[self.path[j] - 1usize] {
+          case let Element(e) { cur = e; }
+          else { return None; }
+        }
+        j = j + 1usize;
+      }
+      let i = self.path[top];
+      if i >= cur.children.len() {
+        self.path.pop();
+        continue;
+      }
+      self.path[top] = i + 1usize;
+      match &cur.children[i] {
+        case let Element(e) {
+          self.path.push(0usize);
+          if e.name.view() == self.name.view() { return Some[&MarkupElement](e); }
+        }
+        else { }
+      }
+    }
+    None
+  }
+}
+
+// What a read gives: the top-level nodes, what was forgiven, and the mode used
+pub struct MarkupDocument {
+  pub nodes: MarkupNodes;
+  pub notes: MarkupNotes;
+  // Html or Xml: what Auto came to
+  pub mode: MarkupMode;
+
+  // The first top-level element
+  pub fn root(self: &) Option[&MarkupElement] {
+    var i = 0usize;
+    while i < nodes.len() {
+      match &nodes[i] {
+        case let Element(e) { return Some[&MarkupElement](e); }
+        else { }
+      }
+      i = i + 1usize;
+    }
+    None
+  }
+
+  pub fn hasNotes(self: &) bool { notes.len() > 0usize }
+}
+
+// -------- helpers --------
+
+// Adds text to the end of a list of nodes, joining it to a Text node already last
+fn addTextTo(nodes: &mut MarkupNodes, s: &str) {
+  if s.len == 0usize { return; }
+  if nodes.len() > 0usize {
+    let last = nodes.len() - 1usize;
+    match &mut nodes[last] {
+      case var Text(t) {
+        t.append(s);
+        return;
+      }
+      else { }
+    }
+  }
+  nodes.push(MarkupNode.Text(String.from(s)));
+}
+
+// The text below an element, in document order. No recursion, so a tree nested as deep as 'maxDepth'
+// allows costs memory, not the stack: a list of the elements being walked and the next child of each.
+fn collectText(root: &MarkupElement) String {
+  var out = String();
+  var open = List[&MarkupElement]();
+  var next = List[usize]();
+  open.push(root);
+  next.push(0usize);
+  while open.len() > 0usize {
+    let top = open.len() - 1usize;
+    let cur = open[top];
+    let i = next[top];
+    if i >= cur.children.len() {
+      open.pop();
+      next.pop();
+      continue;
+    }
+    next[top] = i + 1usize;
+    match &cur.children[i] {
+      case let Text(s) { out.append(s.view()); }
+      case let Element(c) {
+        open.push(c);
+        next.push(0usize);
+      }
+      else { }
+    }
+  }
+  out
+}
+
+// HTML's void elements, which have no content and no end tag
+fn isVoidName(n: &str) bool {
+  n == "area" || n == "base" || n == "br" || n == "col" || n == "embed" || n == "hr" || n == "img"
+    || n == "input" || n == "link" || n == "meta" || n == "param" || n == "source" || n == "track" || n == "wbr"
+}

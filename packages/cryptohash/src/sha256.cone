@@ -8,17 +8,27 @@ pub struct Sha256 {
   buf: Array[u8, 64];
   used: usize;
   total: u64;
+  scalar: bool;
 
   // A hasher that has taken nothing
   pub fn make() Sha256 {
     Sha256([0x6a09e667u32, 0xbb67ae85u32, 0x3c6ef372u32, 0xa54ff53au32,
                 0x510e527fu32, 0x9b05688cu32, 0x1f83d9abu32, 0x5be0cd19u32],
-               Array[u8, 64]() <- fill 0u8, 0usize, 0u64)
+               Array[u8, 64]() <- fill 0u8, 0usize, 0u64, false)
+  }
+
+  // A hasher that has taken nothing and always uses the portable compression
+  // loop, even on a processor with the SHA instructions. It gives the same
+  // digests as 'make'; it is here so a test can compare the two paths
+  pub fn makeScalar() Sha256 {
+    var s = Sha256.make();
+    s.scalar = true;
+    s
   }
 
   // A hasher in exactly this one's state, which goes on to give what this one
   // will
-  pub fn copyOf(self: &) Sha256 { Sha256(h, buf, used, total) }
+  pub fn copyOf(self: &) Sha256 { Sha256(h, buf, used, total, scalar) }
 
   // Back to a hasher that has taken nothing
   pub fn reset(self: &mut) {
@@ -48,14 +58,14 @@ pub struct Sha256 {
       }
       if used == 64usize {
         let block = buf;
-        sha256Blocks(&mut h, &block, 0usize, 1usize);
+        sha256Blocks(&mut h, &block, 0usize, 1usize, scalar);
         used = 0usize;
       }
     }
     // Whole blocks straight from the message
     let whole = (n - at) / 64usize;
     if whole > 0usize {
-      sha256Blocks(&mut h, data, at, whole);
+      sha256Blocks(&mut h, data, at, whole, scalar);
       at = at + whole * 64usize;
     }
     // What is left waits for the next call
@@ -91,7 +101,7 @@ pub struct Sha256 {
     if used > 56usize {
       while used < 64usize { buf[used] = 0u8; used = used + 1usize; }
       let block = buf;
-      sha256Blocks(&mut h, &block, 0usize, 1usize);
+      sha256Blocks(&mut h, &block, 0usize, 1usize, scalar);
       used = 0usize;
     }
     while used < 56usize { buf[used] = 0u8; used = used + 1usize; }
@@ -101,7 +111,7 @@ pub struct Sha256 {
       i = i + 1usize;
     }
     let block = buf;
-    sha256Blocks(&mut h, &block, 0usize, 1usize);
+    sha256Blocks(&mut h, &block, 0usize, 1usize, scalar);
     used = 0usize;
   }
 }
@@ -113,13 +123,99 @@ pub fn sha256(data: &Array[u8]) Array[u8, 32] {
   s.finish()
 }
 
+// The same, always by the portable compression loop (for tests that compare it
+// with the SHA-instruction path)
+pub fn sha256Scalar(data: &Array[u8]) Array[u8, 32] {
+  var s = Sha256.makeScalar();
+  s.update(data);
+  s.finish()
+}
+
 // The compression function over 'count' blocks of 64 bytes that start at
-// 'start' in 'data', folded into the chaining words 'h'. The 64 round
-// constants (the first 32 bits of the fractional parts of the cube roots of
-// the first 64 primes) are a local here: a module-level table would be a
-// global, and globals hold
-fn sha256Blocks(h: &mut Array[u32, 8], data: &Array[u8], start: usize, count: usize) {
-  let k: Array[u32, 64] = [
+// 'start' in 'data', folded into the chaining words 'h'. On an x86-64 processor
+// that has the SHA instructions it is done by them, unless 'scalar' asks for
+// the portable loop
+fn sha256Blocks(h: &mut Array[u32, 8], data: &Array[u8], start: usize, count: usize, scalar: bool) {
+  #if #arch == .x64 {
+    if !scalar && mem.cpuHas("sha") && mem.cpuHas("sse4.1") {
+      sha256BlocksShaNi(h, data, start, count);
+      return;
+    }
+  }
+  sha256BlocksScalar(h, data, start, count);
+}
+
+#if #arch == .x64 {
+// The four words of a message block at 'p', read big-endian
+fn sha256Load(data: &Array[u8], p: usize) Vector[u32, 4] {
+  let b = Vector[u8, 16].load(data, p);
+  (Vector[u32, 4].from(b.(0, 4, 8, 12)) << 24u32) | (Vector[u32, 4].from(b.(1, 5, 9, 13)) << 16u32)
+    | (Vector[u32, 4].from(b.(2, 6, 10, 14)) << 8u32) | Vector[u32, 4].from(b.(3, 7, 11, 15))
+}
+
+// The compression function by the x86 SHA instructions: the chaining words
+// are held as two vectors, A B E F and C D G H (as the instructions want them,
+// lane 0 the lowest), and the 64 rounds go four at a time, two instructions of
+// two rounds each. The message words come four to a vector, X0 to X15 for the
+// block's 16, and X4 to X15 are made from the earlier ones by 'sha256msg1' and
+// 'sha256msg2' as the rounds go: p0 holds the vector for the rounds being done,
+// p1 and p2 those after it, and p3 the one before it, which the schedule still
+// needs
+fn @target("sha,sse4.1") sha256BlocksShaNi(h: &mut Array[u32, 8], data: &Array[u8], start: usize, count: usize) {
+  let k = sha256K();
+  // Words A B C D and E F G H into A B E F and C D G H
+  let lo = Vector[u32, 4].load(h, 0usize);
+  let hi = Vector[u32, 4].load(h, 4usize);
+  let swapped = lo.(1, 0, 3, 2);
+  let rev = hi.(3, 2, 1, 0);
+  var s0 = rev.join(swapped).(2, 3, 4, 5);
+  var s1 = rev.join(swapped).(0, 1, 6, 7);
+  var at = start;
+  var blk = 0usize;
+  while blk < count {
+    let save0 = s0;
+    let save1 = s1;
+    var p0 = sha256Load(data, at);
+    var p1 = sha256Load(data, at + 16usize);
+    var p2 = sha256Load(data, at + 32usize);
+    var p3 = sha256Load(data, at + 48usize);
+    var g = 0usize;
+    while g < 16usize {
+      let msg = p0 + Vector[u32, 4].load(&k, g * 4usize);
+      s1 = mem.sha256rnds2(s1, s0, msg);
+      if g >= 3usize && g <= 14usize {
+        let t = p3.join(p0).(1, 2, 3, 4);
+        p1 = mem.sha256msg2(p1 + t, p0);
+      }
+      s0 = mem.sha256rnds2(s0, s1, msg.(2, 3, 2, 3));
+      if g >= 1usize && g <= 12usize {
+        p3 = mem.sha256msg1(p3, p0);
+      }
+      let n = p0;
+      p0 = p1;
+      p1 = p2;
+      p2 = p3;
+      p3 = n;
+      g = g + 1usize;
+    }
+    s0 = s0 + save0;
+    s1 = s1 + save1;
+    at = at + 64usize;
+    blk = blk + 1usize;
+  }
+  // Back to words A B C D and E F G H
+  let fwd = s0.(3, 2, 1, 0);
+  let sw = s1.(1, 0, 3, 2);
+  fwd.join(sw).(0, 1, 6, 7).store(h, 0usize);
+  fwd.join(sw).(2, 3, 4, 5).store(h, 4usize);
+}
+}
+
+// The 64 round constants (the first 32 bits of the fractional parts of the
+// cube roots of the first 64 primes). They are a local of whoever needs them: a
+// module-level table would be a global, and globals hold
+fn sha256K() Array[u32, 64] {
+  [
     0x428a2f98u32, 0x71374491u32, 0xb5c0fbcfu32, 0xe9b5dba5u32,
     0x3956c25bu32, 0x59f111f1u32, 0x923f82a4u32, 0xab1c5ed5u32,
     0xd807aa98u32, 0x12835b01u32, 0x243185beu32, 0x550c7dc3u32,
@@ -135,8 +231,13 @@ fn sha256Blocks(h: &mut Array[u32, 8], data: &Array[u8], start: usize, count: us
     0x19a4c116u32, 0x1e376c08u32, 0x2748774cu32, 0x34b0bcb5u32,
     0x391c0cb3u32, 0x4ed8aa4au32, 0x5b9cca4fu32, 0x682e6ff3u32,
     0x748f82eeu32, 0x78a5636fu32, 0x84c87814u32, 0x8cc70208u32,
-    0x90befffau32, 0xa4506cebu32, 0xbef9a3f7u32, 0xc67178f2u32];
-  var w = Array[u32, 64]() <- fill 0u32;
+    0x90befffau32, 0xa4506cebu32, 0xbef9a3f7u32, 0xc67178f2u32]
+}
+
+// The compression function by the portable loop
+fn sha256BlocksScalar(h: &mut Array[u32, 8], data: &Array[u8], start: usize, count: usize) {
+  let k = sha256K();
+  var w =Array[u32, 64]() <- fill 0u32;
   var at = start;
   var blk = 0usize;
   while blk < count {

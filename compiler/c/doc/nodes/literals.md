@@ -229,7 +229,7 @@ widened constant, with the edge values above.
 an untyped integer literal against any number type, and for an untyped float literal
 against any float type. `iexpCoerce` adopts before
 it asks, so this answers only the callers that ask without coercing: overload
-resolution, struct field matching and the branch meet. It deliberately ignores
+resolution, struct field matching and the branch join. It deliberately ignores
 subtype direction "for user convenience". Overload resolution has no ranking, so an
 untyped literal that two candidates of different kinds take is ambiguous
 (`print <- 5`, `ErrorAmbigCandidate`), and so is an expression made of them
@@ -275,7 +275,7 @@ and `(2.0).sqrt()` is a call on an `f64`: a method call has no place to ask.
 
 **A branch or an element that is a literal follows the others.** `if` and `match` arms
 that are untyped number literals wait for the others (`ifLiteralArmsFollow`): when the arms
-that are not literals met at one number type they take it (`if c {0.} else {d}` with an
+that are not literals joined at one number type they take it (`if c {0.} else {d}` with an
 `f32` `d` is an `f32`, and `if c {0} else {u}` with a `u8` `u` a `u8`, which was a mismatch),
 and when there are none they are joined as ever and are the default of their kind. A float
 literal beside integer arms, or a type that is no number, is joined as before, and refused
@@ -448,7 +448,7 @@ one constant dimension, forced to `usize`, and exactly one value.
   Where it is a call's argument checked before the callee is chosen, no type is expected yet.
 - **List form**: not empty; the elements settle on one type by folding, the same
   way an `if` folds its branches — the first successfully typed element sets the
-  type in common, and each later one either matches it or meets it at a
+  type in common, and each later one either matches it or joins it at a
   supertype found by `itypeFindSuper`. An element already reported bad
   contributes nothing. Where a supertype was reached, a second pass coerces
   every element to it, because the array's element type and the values in it

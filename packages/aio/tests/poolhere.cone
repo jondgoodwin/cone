@@ -1,0 +1,279 @@
+// A pool job answered by its own thread (the package's header, POOL JOBS ANSWERED BY THEIR THREAD):
+// with the worker port on (a UDP socket bound first), a pool call, a lookup and a stat are not given to the
+// I/O thread; the thread that ends the job answers its asker, and its group's timer thread takes a queued job
+// back or has a running one answered TimedOut.
+//
+// 1. A UDP socket is bound, which switches the port on.
+// 2. 200 lookups and 200 stats, each from an actor of its own, all at once: each answered once, Ok, and no
+//    record handed to the I/O thread (opStats().handedOver as before).
+// 3. A job running when its deadline passes answers TimedOut at the deadline (well before the work ends); the
+//    work then ends and its late answer is dropped: the record dissolved, the buffer home.
+// 4. A lane of one thread held by a job: a queued job in a group cancelled answers Cancelled and never runs; a
+//    queued job with a deadline answers TimedOut at the deadline and never runs; the first, released, answers Ok.
+// 5. A plain thread (main) cancels a queued job's group: the same answer, Cancelled.
+// 6. Every record dissolved, every buffer home (stats().lent), each job answered once (the counts).
+//
+// What each 'await' found is kept in Got, checked by main once Peer is done.
+
+mod poolhere;
+
+import testing use *;
+import thread;
+import path use Path;
+import time use Duration, Instant;
+import sync use Oneshot, OneshotSender, OneshotReceiver;
+import iobuf use IoBuf, stats;
+import iocore use IoError, CancelGroup, Lane, Outcome, addLane, LaneConfig, SocketAddr;
+import actors;
+import aio use IoLimits, CallDone, UdpSocket;
+
+const askers = 200u64;
+
+struct Got {
+  pub udp: Atomic[u64];           // 1 if the UDP socket was bound
+  pub lookOk: Atomic[u64];        // resolves answered Ok with an address
+  pub statOk: Atomic[u64];        // stats answered Ok, a directory
+  pub answers: Atomic[u64];       // every answer of the 400, counted as it arrives
+  pub timed: Atomic[u64];         // the running job's end, as 'first' (3 is TimedOut)
+  pub timedMs: Atomic[u64];       // ...and how long it took to answer, in ms
+  pub endedAtAnswer: Atomic[u64]; // how many jobs had ended when the TimedOut came
+  pub first: Atomic[u64];         // the first holding call's end: 1 Ok, 2 Cancelled, 3 TimedOut, 4 other
+  pub cancelled: Atomic[u64];     // the queued call in the cancelled group's end
+  pub limited: Atomic[u64];       // the queued call with a deadline's end
+  pub limitedMs: Atomic[u64];     // ...and how long it took to answer, in ms
+  pub plain: Atomic[u64];         // the queued call cancelled by main's end
+}
+
+let got: Got;
+
+// The held work's counts: started, ended, and the gate it waits at
+let started: Atomic[u32];
+let ended: Atomic[u32];
+let gate: Atomic[u32];
+
+fn @initpure init() {
+  got = Got(Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64),
+    Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64),
+    Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64));
+  started = Atomic[u32].of(0u32);
+  ended = Atomic[u32].of(0u32);
+  gate = Atomic[u32].of(0u32);
+}
+
+// Says it has started, holds until the gate is opened (or 10 seconds, so a broken test ends), says it has ended
+fn heldWork(arg: u64, buf: &mut IoBuf) Outcome {
+  started.add(1u32);
+  let limit = Instant.now() + Duration.fromSeconds(10i64);
+  while gate.load() == 0u32 && Instant.now() < limit {
+    thread.sleep(Duration.fromMillis(1i64));
+  }
+  buf.append("held");
+  ended.add(1u32);
+  Outcome.Done(4usize)
+}
+
+// 1 Ok, 2 Cancelled, 3 TimedOut, 4 another error
+fn endOf(r: &Result[CallDone, IoError]) u64 {
+  match r {
+    case let &Ok(d) {1u64}
+    case let &Err(e) {
+      if aio.isCancelled(*e) {2u64} else if aio.isTimedOut(*e) {3u64} else {4u64}
+    }
+  }
+}
+
+fn udpOf(r: Result[UdpSocket, IoError]) UdpSocket {
+  var res = r;
+  var s = UdpSocket.none();
+  match &mut res {
+    case var &mut Ok(ok) {s <-> *ok;}
+    else {}
+  }
+  s
+}
+
+fn waitFor(c: &Atomic[u32], n: u32) {
+  var waited = 0i64;
+  while c.load() < n && waited < 5000i64 {
+    thread.sleep(Duration.fromMillis(5i64));
+    waited = waited + 5i64;
+  }
+}
+
+fn waitGot(c: &Atomic[u64]) {
+  var waited = 0i64;
+  while c.load() == 0u64 && waited < 5000i64 {
+    thread.sleep(Duration.fromMillis(5i64));
+    waited = waited + 5i64;
+  }
+}
+
+// One lookup or one stat, from an actor of its own
+actor Asker {
+  pub async fn look(self, numeric: bool) {
+    let name = if numeric {"127.0.0.1"} else {"localhost"};
+    match await aio.resolve(name, 80u16) {
+      case let Ok(l) {if l.len() > 0usize {got.lookOk.add(1u64);}}
+      else {}
+    }
+    got.answers.add(1u64);
+  }
+
+  pub async fn statIt(self) {
+    match await aio.stat(&Path.from(".")) {
+      case let Ok(s) {if s.isDir() {got.statOk.add(1u64);}}
+      else {}
+    }
+    got.answers.add(1u64);
+  }
+}
+
+// A call on a lane that holds its thread, or queues behind it: 'which' picks where its end is kept
+actor Holder {
+  pub async fn hold(self, lane: Lane, lim: IoLimits, which: u64) {
+    let t0 = Instant.now();
+    let r = await aio.onPoolIn(lane, &heldWork, 0u64, IoBuf(64usize), lim);
+    let e = endOf(&r);
+    let ms = u64.from((Instant.now() - t0).millis());
+    if which == 1u64 {
+      got.timedMs.store(ms);
+      got.endedAtAnswer.store(u64.from(ended.load()) + 1u64);
+      got.timed.store(e);
+    } else if which == 2u64 {
+      got.first.store(e);
+    } else if which == 3u64 {
+      got.cancelled.store(e);
+    } else if which == 4u64 {
+      got.limitedMs.store(ms);
+      got.limited.store(e);
+    } else {
+      got.plain.store(e);
+    }
+  }
+}
+
+// Binds the UDP socket and keeps it until told to let it go
+actor Binder {
+  keep: UdpSocket;
+
+  pub async fn bind(self) {
+    keep = udpOf(await aio.bindUdp(SocketAddr.localhost(0u16)));
+    got.udp.store(1u64);
+  }
+
+  pub async fn release(self) {
+    keep = UdpSocket.none();
+  }
+}
+
+fn main() i32 {
+  initAll();
+  // 1. The port on
+  let binder = Binder(UdpSocket.none());
+  binder.bind();
+  waitGot(&got.udp);
+  expectUInt(got.udp.load(), 1u64, "a UDP socket was bound");
+  let handed0 = aio.opStats().handedOver;
+
+  // 2. 400 jobs at once
+  {
+    var k = 0u64;
+    while k < askers {
+      let a = Asker();
+      a.look(k % 2u64 == 0u64);
+      let b = Asker();
+      b.statIt();
+      k = k + 1u64;
+    }
+  }
+  var waited = 0i64;
+  while got.answers.load() < 2u64 * askers && waited < 20000i64 {
+    thread.sleep(Duration.fromMillis(5i64));
+    waited = waited + 5i64;
+  }
+  let handed1 = aio.opStats().handedOver;
+  expectUInt(got.answers.load(), 2u64 * askers, "each of 400 jobs answered once");
+  expectUInt(got.lookOk.load(), askers, "200 lookups Ok, with an address");
+  expectUInt(got.statOk.load(), askers, "200 stats Ok, a directory");
+  expectUInt(handed1 - handed0, 0u64, "none of them handed to the I/O thread");
+
+  // 3. A running job's deadline
+  let lane = addLane(LaneConfig(name: "poolhere", maxThreads: 1u32, queueBound: 4u32));
+  {
+    let h = Holder();
+    h.hold(lane, IoLimits.until(Instant.now() + Duration.fromMillis(50i64)), 1u64);
+  }
+  waitFor(&started, 1u32);
+  waitGot(&got.timed);
+  let timedAt = got.timed.load();
+  gate.store(1u32);
+  waitFor(&ended, 1u32);
+  expectUInt(timedAt, 3u64,"a running job past its deadline answers TimedOut");
+  expect(got.timedMs.load() < 200u64, "...at the deadline, not when the work ends (it holds until released)");
+  expectUInt(got.endedAtAnswer.load(), 1u64, "...while the work was still running");
+  expectUInt(u64.from(ended.load()), 1u64, "the work then ended, its late answer dropped");
+
+  // 4. A queued job's cancel and deadline on a lane of one thread
+  gate.store(0u32);
+  let one = addLane(LaneConfig(name: "poolhere1", maxThreads: 1u32, queueBound: 4u32));
+  let g = CancelGroup.make();
+  {
+    let h = Holder();
+    h.hold(one, IoLimits.none(), 2u64);
+  }
+  waitFor(&started, 2u32);
+  {
+    let q = Holder();
+    q.hold(one, IoLimits.within(g), 3u64);
+    let l = Holder();
+    l.hold(one, IoLimits.until(Instant.now() + Duration.fromMillis(50i64)), 4u64);
+  }
+  waitGot(&got.limited);
+  expectUInt(got.limited.load(), 3u64, "a queued job past its deadline answers TimedOut");
+  expect(got.limitedMs.load() < 200u64, "...at the deadline, while the thread is still held");
+  expectUInt(got.first.load(), 0u64, "the first call is still running");
+  expect(g.cancel(), "the group was live");
+  waitGot(&got.cancelled);
+  expectUInt(got.cancelled.load(), 2u64, "a queued job in a cancelled group answers Cancelled");
+  expectUInt(got.first.load(), 0u64, "the first call is still running");
+  gate.store(1u32);
+  waitGot(&got.first);
+  expectUInt(got.first.load(), 1u64, "the first, released, answers Ok");
+
+  // 5. Cancelled by a plain thread (main) while the lane is held again
+  gate.store(0u32);
+  let two = addLane(LaneConfig(name: "poolhere2", maxThreads: 1u32, queueBound: 4u32));
+  let g2 = CancelGroup.make();
+  got.first.store(0u64);
+  {
+    let h = Holder();
+    h.hold(two, IoLimits.none(), 2u64);
+  }
+  waitFor(&started, 3u32);
+  {
+    let q = Holder();
+    q.hold(two, IoLimits.within(g2), 5u64);
+  }
+  thread.sleep(Duration.fromMillis(50i64));
+  expect(g2.cancel(), "the second group was live");
+  waitGot(&got.plain);
+  expectUInt(got.plain.load(), 2u64, "a queued job cancelled from a plain thread answers Cancelled");
+  gate.store(1u32);
+  waitGot(&got.first);
+  expectUInt(got.first.load(), 1u64, "the held call, released, answers Ok");
+
+  // 6. Nothing left
+  binder.release();
+  waited = 0i64;
+  while aio.opStats().inUse > 0u64 && waited < 5000i64 {
+    thread.sleep(Duration.fromMillis(10i64));
+    waited = waited + 10i64;
+  }
+  let left = aio.opStats().inUse;
+  finalAll();
+  expectUInt(u64.from(started.load()), 3u64, "three jobs ran: the queued ones never did");
+  expectUInt(u64.from(ended.load()), 3u64, "...and all three ended");
+  expectUInt(left, 0u64, "every record is dissolved");
+  expectUInt(stats().lent, 0u64, "every buffer is home");
+  done()
+}

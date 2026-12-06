@@ -1,0 +1,284 @@
+// A value's death runs its 'final' with no call in the source, and a region's 'alloc', 'init' and
+// 'aliasRef' run with none either. Each is asked what a written call of it is asked: one that may
+// store another variant into a global, while a reference narrowed from that global's payload is
+// still used, is refused (enum_flow_narrow_global is the written call). A collection gives its
+// block back through a region's '&fn', code the compiler cannot see. enum_release_global_success
+// holds what is accepted beside each.
+
+mod enum_flow_release_global;
+
+import stdio use *;
+import collections use *;
+import arena use Arena;
+
+let seven: i64 = 7;
+
+struct Poke {
+  pub pad: i64;
+  pub p: &'static i64;
+}
+
+enum Cell {
+  struct Unset {}
+  struct Ptr { pub it: Poke; }
+  struct Raw { pub a: u64; pub b: u64; }
+}
+use Cell;
+
+var @threadlocal gl: Cell = Unset;
+
+fn store() { gl = Raw(1u64, 1000u64); }
+
+struct Fin { pub n: i64; fn final(self: &uni) { gl = Raw(1u64, 1000u64); } }
+struct Calls { fn final(self: &uni) { store(); } }
+struct Wrap { pub f: Fin; }
+struct Two { pub n: i64; pub f: Fin; }
+
+// ---- The borrowing function's own releases -------------------------------------
+
+fn overwritten() {
+  var f = Fin(1);
+  match &gl {
+    case let Ptr(x) {
+      f = Fin(2);
+      printInt(*x.it.p);              //~ ErrorVariantReshape "runs 'Fin.final'"
+    }
+    else {}
+  }
+}
+
+fn discarded() {
+  match &gl {
+    case let Ptr(x) {
+      Fin(1);
+      printInt(*x.it.p);              //~ ErrorVariantReshape "runs 'Fin.final'"
+    }
+    else {}
+  }
+}
+
+fn dropped() {
+  match &gl {
+    case let Ptr(x) {
+      _ = Fin(1);
+      printInt(*x.it.p);              //~ ErrorVariantReshape "runs 'Fin.final'"
+    }
+    else {}
+  }
+}
+
+fn nested() {
+  match &gl {
+    case let Ptr(x) {
+      { let w = Wrap(Fin(1)); }
+      printInt(*x.it.p);              //~ ErrorVariantReshape "releasing 'w' as its scope ends runs 'Fin.final'"
+    }
+    else {}
+  }
+}
+
+fn indirect() {
+  match &gl {
+    case let Ptr(x) {
+      { let c = Calls(); }
+      printInt(*x.it.p);              //~ ErrorVariantReshape "runs 'Calls.final'"
+    }
+    else {}
+  }
+}
+
+fn owned() {
+  match &gl {
+    case let Ptr(x) {
+      { let o = Uni[Fin](1); }
+      printInt(*x.it.p);              //~ ErrorVariantReshape "runs 'Fin.final'"
+    }
+    else {}
+  }
+}
+
+fn counted() {
+  match &gl {
+    case let Ptr(x) {
+      { let o = Rc[mut, Fin](1); }
+      printInt(*x.it.p);              //~ ErrorVariantReshape "runs 'Fin.final'"
+    }
+    else {}
+  }
+}
+
+fn destructured() {
+  match &gl {
+    case let Ptr(x) {
+      let n = Two(2, Fin(1)).(n);
+      printInt(*x.it.p + n);          //~ ErrorVariantReshape "runs 'Fin.final'"
+    }
+    else {}
+  }
+}
+
+fn finalized(p: *Fin) {
+  match &gl {
+    case let Ptr(x) {
+      mem.finalize[Fin](p);
+      printInt(*x.it.p);              //~ ErrorVariantReshape "runs 'Fin.final'"
+    }
+    else {}
+  }
+}
+
+fn listDies() {
+  match &gl {
+    case let Ptr(x) {
+      { var l = List[i64](); }
+      printInt(*x.it.p);              //~ ErrorVariantReshape "releasing 'l' as its scope ends"
+    }
+    else {}
+  }
+}
+
+fn arenaDies() {
+  match &gl {
+    case let Ptr(x) {
+      { let a = Arena(); }
+      printInt(*x.it.p);              //~ ErrorVariantReshape "releasing 'a' as its scope ends"
+    }
+    else {}
+  }
+}
+
+// ---- A callee's releases --------------------------------------------------------
+
+fn atScopeEnd() { let f = Fin(1); }
+fn byValue(f: Fin) {}
+fn assigns(f: &mut Fin) { *f = Fin(2); }
+fn finalizes(p: *Fin) { mem.finalize[Fin](p); }
+
+fn viaScopeEnd(c: &Cell) {
+  match c {
+    case let Ptr(x) {
+      atScopeEnd();
+      printInt(*x.it.p);              //~ ErrorVariantReshape "'atScopeEnd' stores over"
+    }
+    else {}
+  }
+}
+
+fn viaParameter(f: Fin) {
+  match &gl {
+    case let Ptr(x) {
+      byValue(f);
+      printInt(*x.it.p);              //~ ErrorVariantReshape "'byValue' stores over"
+    }
+    else {}
+  }
+}
+
+fn viaStore(f: &mut Fin) {
+  match &gl {
+    case let Ptr(x) {
+      assigns(f);
+      printInt(*x.it.p);              //~ ErrorVariantReshape "'assigns' stores over"
+    }
+    else {}
+  }
+}
+
+fn viaFinalize(p: *Fin) {
+  match &gl {
+    case let Ptr(x) {
+      finalizes(p);
+      printInt(*x.it.p);              //~ ErrorVariantReshape "'finalizes' stores over"
+    }
+    else {}
+  }
+}
+
+// ---- A region's hooks -------------------------------------------------------------
+
+struct AllocStores is RegionRef, Move {
+  fn alloc(size: usize) *u8 { gl = Raw(1u64, 1000u64); RawBlocks.alloc(size, 16usize) }
+  fn free(self: &uni AllocStores) { RawBlocks.release(self as *u8); }
+}
+
+struct InitStores is RegionRef, Move {
+  pad: u64;
+  fn alloc(size: usize) *u8 { RawBlocks.alloc(size, 16usize) }
+  fn init(self: &new) { gl = Raw(1u64, 1000u64); *self = InitStores(pad: 0u64); }
+  fn free(self: &uni InitStores) { RawBlocks.release(self as *u8); }
+}
+
+struct CopyStores is RegionRef {
+  cnt: u64;
+  fn alloc(size: usize) *u8 { RawBlocks.alloc(size, 16usize) }
+  fn init(self: &new) { *self = CopyStores(cnt: 1u64); }
+  fn aliasRef(self: &uni CopyStores) { gl = Raw(1u64, 1000u64); cnt = cnt + 1u64; }
+  fn dealiasRef(self: &uni CopyStores) bool { cnt = cnt - 1u64; cnt == 0u64 }
+  fn free(self: &uni CopyStores) { RawBlocks.release(self as *u8); }
+}
+
+fn allocates() { let b = AllocStores[i64](3); }
+fn inits() { let b = InitStores[i64](3); }
+fn keeps(b: CopyStores[mut, i64]) {}
+fn copies(b: CopyStores[mut, i64]) { keeps(b); keeps(b); }
+
+fn viaAlloc(c: &Cell) {
+  match c {
+    case let Ptr(x) {
+      allocates();
+      printInt(*x.it.p);              //~ ErrorVariantReshape "'allocates' may store over it by its name"
+    }
+    else {}
+  }
+}
+
+fn ownAlloc() {
+  match &gl {
+    case let Ptr(x) {
+      let b = AllocStores[i64](3);
+      printInt(*x.it.p);              //~ ErrorVariantReshape "runs 'AllocStores.alloc'"
+    }
+    else {}
+  }
+}
+
+fn viaInit(c: &Cell) {
+  match c {
+    case let Ptr(x) {
+      inits();
+      printInt(*x.it.p);              //~ ErrorVariantReshape "'inits' may store over it by its name"
+    }
+    else {}
+  }
+}
+
+fn ownInit() {
+  match &gl {
+    case let Ptr(x) {
+      let b = InitStores[i64](3);
+      printInt(*x.it.p);              //~ ErrorVariantReshape "runs 'InitStores.init'"
+    }
+    else {}
+  }
+}
+
+fn viaCopy(c: &Cell, b: CopyStores[mut, i64]) {
+  match c {
+    case let Ptr(x) {
+      copies(b);
+      printInt(*x.it.p);              //~ ErrorVariantReshape "'copies' may store over it by its name"
+    }
+    else {}
+  }
+}
+
+fn ownCopy(b: CopyStores[mut, i64]) {
+  match &gl {
+    case let Ptr(x) {
+      let d = b;
+      printInt(*x.it.p);              //~ ErrorVariantReshape "runs 'CopyStores.aliasRef'"
+    }
+    else {}
+  }
+  keeps(b);
+}

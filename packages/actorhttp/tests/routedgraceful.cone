@@ -1,0 +1,359 @@
+// A routed server and a program asked to end (actors.requestShutdown). Five connections are open when the request
+// comes: one with a slow request in flight; a kept-alive one on its second request; one whose response head and
+// first part have gone; an idle kept-alive one; and one whose request waits at the queue route. Checked: a new
+// connection is refused while requests are still in flight; every one of those finishes, whole; an answer whose head
+// had not gone says 'Connection: close' (the queue route's 503 too); no request sent after the shutdown is answered,
+// whether or not the head had gone; every connection ends cleanly; and 'waitForShutdown(2 s)' returns true, though the
+// server's own deadline is 10 s. Then a listen made after the request: it closes as soon as it is up. Last, the
+// server actors are freed.
+
+mod routedgraceful;
+
+import stdio use *;
+import libc;
+import thread;
+import sync use Channel, Sender, Receiver, Oneshot, OneshotSender, OneshotReceiver;
+import collections use List, String, AnyError;
+import time use Instant, Duration;
+import iocore use SocketAddr;
+import iobuf use IoBuf;
+import http use *;
+import actors;
+import aio;
+import stages use PieceItem;
+import actorhttp use Server, ServerConfig, HttpRoutes, HttpHandler, HttpRequest, HttpResponse;
+
+let entered: Atomic[u64];   // handlers holding a request
+let gate: Atomic[u64];      // 0 while they are to hold it
+
+fn @initpure init() {
+  entered = Atomic[u64].of(0u64);
+  gate = Atomic[u64].of(0u64);
+}
+
+fn yes(b: bool) &str {if b {"yes"} else {"NO"}}
+
+fn line(s: &str, b: bool) {printStr(s); printStr(": "); printStr(yes(b)); printStr("\n");}
+
+// /slow holds the request until the gate opens
+actor App is HttpHandler {
+  unused: u32;
+
+  fn init(self: &new) {*self = Self(unused: 0u32);}
+
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    let path = String.from(req.path());
+    if path.view() == "/slow" {
+      entered.add(1u64);
+      while gate.load() == 0u64 {_ = await aio.sleep(Duration.fromMillis(5i64));}
+      return HttpResponse.bytes(200u16, String.from("slow done"));
+    }
+    HttpResponse.bytes(200u16, String.from("now"))
+  }
+}
+
+fn makeApp() HttpHandler {
+  let a = App();
+  let r: HttpHandler = a;
+  r
+}
+
+// Sends its head and a first part at once, the rest when the gate opens
+fn piece(s: &str) IoBuf {
+  var b = IoBuf(s.len() + 1usize);
+  _ = b.append(s);
+  b
+}
+
+// The first part at once, the second when the gate opens
+async fn twoParts() yields fn(back: Option[IoBuf]) PieceItem {
+  yield Ok[IoBuf, AnyError](piece("part one;"));
+  while gate.load() == 0u64 {_ = await aio.sleep(Duration.fromMillis(5i64));}
+  yield Ok[IoBuf, AnyError](piece("part two"));
+}
+
+actor Streamer is HttpHandler {
+  unused: u32;
+
+  fn init(self: &new) {*self = Self(unused: 0u32);}
+
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    HttpResponse.stream(ResponseHead.make(200u16), Uni(twoParts()))
+  }
+}
+
+fn makeStreamer() HttpHandler {
+  let a = Streamer();
+  let r: HttpHandler = a;
+  r
+}
+
+actor Acceptor {
+  server: Server;
+
+  pub async fn open(self, cfg: ServerConfig, var ports: Sender[u16]) {
+    let r = await actorhttp.listen(SocketAddr.localhost(0u16), cfg);
+    var res = r;
+    match &mut res {
+      case var &mut Ok(ok) {server <-> *ok;}
+      case let &mut Err(e) {printStr("listen failed: "); print <- e; printStr("\n"); libc.exit(1i32);}
+    }
+    ports.send(server.port());
+  }
+
+  pub async fn queued(self, var done: OneshotSender[u64]) {
+    let n = await server.waiting();
+    done.send(n);
+  }
+
+  pub async fn watchClosed(self, var done: OneshotSender[u64]) {
+    let c = await server.closed();
+    done.send(if c {1u64} else {0u64});
+  }
+
+  // The program lets go of the server
+  pub async fn release(self) {
+    var gone = Server.none();
+    gone <-> server;
+  }
+}
+
+// A client on a socket, saying what it has read. It lets go of the socket when the peer has ended
+actor Peer {
+  sock: aio.Socket;
+  said: String;
+
+  pub async fn open(self, port: u16, var done: OneshotSender[u64]) {
+    match await aio.connect(SocketAddr.localhost(port)) {
+      case var Ok(s) {
+        sock <-> s;
+        done.send(1u64);
+      }
+      case let Err(e) {done.send(0u64);}
+    }
+  }
+
+  pub async fn send(self, text: String, var done: OneshotSender[u64]) {
+    var b = IoBuf(text.len());
+    b.append(text.view());
+    match await sock.write(b) {
+      case let Ok(n) {done.send(u64.from(n));}
+      case let Err(e) {done.send(0u64);}
+    }
+  }
+
+  // What has been read once it holds 'mark', which is then forgotten
+  pub async fn readTo(self, mark: String, var done: OneshotSender[String]) {
+    let until = Instant.now() + Duration.fromSeconds(10i64);
+    while !has(&said, mark.view()) {
+      match await sock.readIn(IoBuf(4096usize), aio.IoLimits.until(until)) {
+        case let Ok(b) {
+          if b.len() == 0usize {break;}
+          said.appendBytes(b.view());
+        }
+        case let Err(e) {break;}
+      }
+    }
+    var out = String();
+    out <-> said;
+    done.send(out);
+  }
+
+  // Everything else the peer sends, then "|end" for its orderly close or "|broken"
+  pub async fn readEnd(self, var done: OneshotSender[String]) {
+    let until = Instant.now() + Duration.fromSeconds(10i64);
+    var clean = false;
+    while true {
+      match await sock.readIn(IoBuf(4096usize), aio.IoLimits.until(until)) {
+        case let Ok(b) {
+          if b.len() == 0usize {
+            clean = true;
+            break;
+          }
+          said.appendBytes(b.view());
+        }
+        case let Err(e) {break;}
+      }
+    }
+    var out = String();
+    out <-> said;
+    out.append(if clean {"|end"} else {"|broken"});
+    var dead = aio.Socket.none();
+    dead <-> sock;
+    done.send(out);
+  }
+}
+
+fn count(text: &String, part: &str) u64 {
+  let t = text.view() as &str;
+  var n = 0u64;
+  var i = 0usize;
+  while i + part.len() <= t.len() {
+    if &t[i ..< i + part.len()] == part {n = n + 1u64;}
+    i = i + 1usize;
+  }
+  n
+}
+
+fn has(text: &String, part: &str) bool {count(text, part) > 0u64}
+
+fn connect(port: u16) (Peer, bool) {
+  let peer = Peer(aio.Socket.none(), String());
+  var tx: OneshotSender[u64];
+  var rx: OneshotReceiver[u64];
+  tx, rx = Oneshot[u64].make();
+  peer.open(port, tx);
+  (peer, (rx.recv() || 0u64) == 1u64)
+}
+
+fn sendOn(peer: &Peer, text: &str) {
+  var tx: OneshotSender[u64];
+  var rx: OneshotReceiver[u64];
+  tx, rx = Oneshot[u64].make();
+  peer.send(String.from(text), tx);
+  rx.recv();
+}
+
+fn readTo(peer: &Peer, mark: &str) String {
+  var tx: OneshotSender[String];
+  var rx: OneshotReceiver[String];
+  tx, rx = Oneshot[String].make();
+  peer.readTo(String.from(mark), tx);
+  rx.recv() || String()
+}
+
+fn startEnd(peer: &Peer) OneshotReceiver[String] {
+  var tx: OneshotSender[String];
+  var rx: OneshotReceiver[String];
+  tx, rx = Oneshot[String].make();
+  peer.readEnd(tx);
+  rx
+}
+
+fn queuedNow(acceptor: &Acceptor) u64 {
+  var tx: OneshotSender[u64];
+  var rx: OneshotReceiver[u64];
+  tx, rx = Oneshot[u64].make();
+  acceptor.queued(tx);
+  rx.recv() || 0u64
+}
+
+// How many responses the text holds, whether it says close, whether 'body' is there, how the connection ended
+fn report(name: &str, text: &String, body: &str) {
+  printStr(name);
+  printStr(": responses "); printUInt(count(text, "HTTP/1.1 "));
+  printStr(", close "); printStr(yes(has(text, "Connection: close\r\n")));
+  printStr(", body "); printStr(yes(has(text, body)));
+  printStr(", ended cleanly "); printStr(yes(has(text, "|end")));
+  printStr("\n");
+}
+
+fn waitZero(read: &fn() u64) u64 {
+  let until = Instant.now() + Duration.fromSeconds(5i64);
+  var seen = read();
+  while seen != 0u64 && Instant.now() < until {
+    thread.sleep(Duration.fromMillis(10i64));
+    seen = read();
+  }
+  seen
+}
+
+fn readConns() u64 {actorhttp.liveConnActors()}
+fn readServers() u64 {actorhttp.liveServerActors()}
+
+fn cfg() ServerConfig {
+  let table = HttpRoutes.make()
+    .respond("", "/", &makeApp)
+    .respond("", "/stream", &makeStreamer)
+    .queue("", "/q");
+  ServerConfig.make().routes(table).shutdownWithin(Duration.fromSeconds(10i64))
+}
+
+fn main() i32 {
+  initAll();
+  var ptx: Sender[u16];
+  var prx: Receiver[u16];
+  ptx, prx = Channel[u16].make();
+  let acceptor = Acceptor(Server.none());
+  acceptor.open(cfg(), ptx.clone());
+  let port = prx.recv() || 0u16;
+
+  let slow, ok1 = connect(port);
+  let kept, ok2 = connect(port);
+  let streamed, ok3 = connect(port);
+  let idle, ok4 = connect(port);
+  let queued, ok5 = connect(port);
+  line("five connections", ok1 && ok2 && ok3 && ok4 && ok5);
+
+  sendOn(&kept, "GET /now HTTP/1.1\r\nHost: h\r\n\r\n");
+  let first = readTo(&kept, "\r\n\r\nnow");
+  line("kept-alive, before the shutdown: answered without close",
+    has(&first, "\r\n\r\nnow") && !has(&first, "Connection: close"));
+  sendOn(&idle, "GET /now HTTP/1.1\r\nHost: h\r\n\r\n");
+  let idled = readTo(&idle, "\r\n\r\nnow");
+  line("idle, before the shutdown: answered", has(&idled, "\r\n\r\nnow"));
+
+  sendOn(&slow, "GET /slow HTTP/1.1\r\nHost: h\r\n\r\n");
+  sendOn(&kept, "GET /slow HTTP/1.1\r\nHost: h\r\n\r\n");
+  sendOn(&streamed, "GET /stream HTTP/1.1\r\nHost: h\r\n\r\n");
+  let begun = readTo(&streamed, "part one;");
+  line("streamed head and first part sent before the shutdown, without close",
+    has(&begun, "part one;") && !has(&begun, "Connection: close"));
+  sendOn(&queued, "GET /q HTTP/1.1\r\nHost: h\r\n\r\n");
+  let until = Instant.now() + Duration.fromSeconds(10i64);
+  while (entered.load() < 2u64 || queuedNow(&acceptor) < 1u64) && Instant.now() < until {
+    thread.sleep(Duration.fromMillis(5i64));
+  }
+  line("requests held and queued", entered.load() == 2u64 && queuedNow(&acceptor) == 1u64);
+
+  var slowEnd = startEnd(&slow);
+  var keptEnd = startEnd(&kept);
+  var streamedEnd = startEnd(&streamed);
+  var idleEnd = startEnd(&idle);
+  var queuedEnd = startEnd(&queued);
+
+  actors.requestShutdown();
+
+  // the queue's 503 and the idle connection's end say the connections have been told
+  let q = queuedEnd.recv() || String();
+  let i = idleEnd.recv() || String();
+  var refused = false;
+  let giveUp = Instant.now() + Duration.fromSeconds(10i64);
+  while !refused && Instant.now() < giveUp {
+    let late, ok = connect(port);
+    refused = !ok;
+  }
+  line("a new connection is refused, requests still in flight", refused && gate.load() == 0u64);
+
+  sendOn(&kept, "GET /now HTTP/1.1\r\nHost: h\r\n\r\n");
+  sendOn(&streamed, "GET /now HTTP/1.1\r\nHost: h\r\n\r\n");
+  gate.store(1u64);
+  let idleInTime = actors.waitForShutdown(Duration.fromSeconds(2i64));
+  line("waitForShutdown(2 s)", idleInTime);
+
+  let s = slowEnd.recv() || String();
+  let k = keptEnd.recv() || String();
+  let t = streamedEnd.recv() || String();
+  report("slow request", &s, "\r\n\r\nslow done|end");
+  report("kept-alive, its next", &k, "\r\n\r\nslow done|end");
+  report("head already gone", &t, "part two\r\n0\r\n\r\n|end");
+  line("idle: nothing more, ended cleanly", i.view() == "|end");
+  report("queued, refused 503", &q, "HTTP/1.1 503 ");
+
+  // a listen after the request: closed as soon as it is up
+  let later = Acceptor(Server.none());
+  later.open(cfg(), ptx.clone());
+  let port2 = prx.recv() || 0u16;
+  var tx: OneshotSender[u64];
+  var rx: OneshotReceiver[u64];
+  tx, rx = Oneshot[u64].make();
+  later.watchClosed(tx);
+  line("listened after the request: closed() answers", (rx.recv() || 0u64) == 1u64);
+
+  printStr("connection actors left "); printUInt(waitZero(&readConns)); printStr("\n");
+  acceptor.release();
+  later.release();
+  printStr("server actors left "); printUInt(waitZero(&readServers)); printStr("\n");
+  finalAll();
+  0
+}

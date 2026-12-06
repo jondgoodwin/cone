@@ -881,6 +881,34 @@ options = ["--triple=x86_64-apple-macosx14.0", "--library"]
 name = "wasm"
 options = ["--wasm", "--library"]
 
+# Mach-O has no COMDATs: conec writes none for an Apple target, and the 'symbols'
+# checks on a macOS host drop the COMDAT part of what they expect (test/run.py,
+# host_needle). What keeps a symbol discardable there is its linkage, with the
+# assembler's '.subsections_via_symbols', which makes each non-private symbol an
+# atom the linker's dead_strip may drop. This pins both in the assembly, compiled
+# for an Apple triple so it runs on every host: the directive is present, and each
+# vtable (which names every method, so keeps them all if it cannot be dropped) is
+# a named symbol and not a private 'l_'/'L_' label the linker would fold into its
+# neighbour.
+[scenario.core_genllvm_macho_atoms]
+category = "compile"
+description = "Compiled for macOS, a vtable stays a non-private symbol and the assembly carries .subsections_via_symbols, which is what lets the linker discard it without COMDATs"
+tags = ["genllvm"]
+
+[[scenario.core_genllvm_macho_atoms.run]]
+name = "mach-o"
+options = ["--triple=x86_64-apple-macosx14.4", "--library"]
+
+[[scenario.core_genllvm_macho_atoms.check]]
+name = "each-symbol-is-an-atom-the-linker-may-discard"
+target = "asm"
+contains = [
+  ".subsections_via_symbols",
+  "__CYNtNt5Shape2SqNt5Shape:",
+  "__CYNtNt5Shape4RectNt5Shape:",
+]
+excludes = ["l__CYNt", "L__CYNt"]
+
 [scenario.core_warn_unused_var]
 category = "warn"
 description = "A local let or var nothing reads, or that is only written to, is warned; a name starting with _ is exempt, and reads of every kind count"
@@ -987,3 +1015,21 @@ category = "reject"
 description = "A program's 'main' returning a struct is refused with ErrorInvType"
 tags = ["genllvm"]
 diagnostics = 1
+
+# Row 1159: a function's own 'static var' of an Option type failed generation
+# (Error 1002, "Use of instruction is not an instruction"): its initial value was
+# built inside the function, through a stack slot, instead of as a global's
+# constant. An Option of a number and of a struct, both starting None, and a
+# numeric and a struct 'static let' beside them; each call sees what the last left.
+[scenario.core_function_static_option]
+category = "run"
+description = "A function's own static var of an Option type (a number, a struct) starts as None and keeps what a call stores, beside a numeric and a struct static let"
+tags = ["flow", "genllvm", "runtime"]
+
+[[scenario.core_function_static_option.run]]
+name = "release"
+options = []
+
+[[scenario.core_function_static_option.run]]
+name = "debug"
+options = ["--debug"]

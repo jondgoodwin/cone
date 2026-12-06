@@ -13,15 +13,15 @@ import libc;
 import thread;
 import time use Instant, Duration;
 import sync use Channel, Sender, Receiver;
-import collections use List, Deque, String;
+import collections use List, Deque, String, AnyError;
 import iobuf use IoBuf;
 import iocore use SocketAddr, CancelGroup;
 import http use *;
 import httpclient use Request;
 import actors;
 import aio use IoLimits;
-import actorhttp use HttpClient, Server, ServerConfig, Exchange;
-import stages use ChunkSink, ChunkSource, Ending;
+import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpHandler, HttpRequest, HttpResponse;
+import stages use ChunkSink, ChunkSource, Ending, PieceItem;
 
 fn yes(b: bool) &str {if b {"yes"} else {"NO"}}
 
@@ -54,62 +54,58 @@ fn allHome() bool {
 
 fn number(s: &str) u64 { u64.parse(s) || 0u64 }
 
-// GET /big/N answers N bytes, byte i being i % 251
-actor Handler {
-  ex: Exchange;
+// n bytes of the pattern (byte i being i % 251) from offset 'at'
+fn pattern(at: u64, n: usize) IoBuf {
+  var piece = List[u8].withCapacity(n);
+  var i = 0usize;
+  while i < n {
+    piece.push(u8.from((at + u64.from(i)) % 251u64));
+    i = i + 1usize;
+  }
+  var b = IoBuf(n);
+  _ = b.append(piece.view());
+  b
+}
 
-  pub async fn run(self) {
-    let path = String.from(ex.request.path());
+// The body of GET /big/N: N bytes, 64 KiB at a time (chunked on HTTP/1.1: the handler cannot declare a length)
+async fn big(n: u64) yields fn(back: Option[IoBuf]) PieceItem {
+  var at = 0u64;
+  while at < n {
+    let left = n - at;
+    let m = if left < 65536u64 {usize.from(left)} else {65536usize};
+    let b = pattern(at, m);
+    at = at + u64.from(m);
+    yield Ok[IoBuf, AnyError](b);
+  }
+}
+
+// GET /big/N answers N bytes, byte i being i % 251
+actor Handler is HttpHandler {
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    let path = String.from(req.path());
     let p = path.view();
     let n = if p.len > 5usize && &p[0usize ..< 5usize] == "/big/" {number(&p[5usize ..])} else {0u64};
-    ex.start(ResponseHead.make(200u16), BodyLength.sized(n));
-    var at = 0u64;
-    var going = true;
-    while going && at < n {
-      let left = n - at;
-      let m = if left < 65536u64 {usize.from(left)} else {65536usize};
-      var piece = List[u8].withCapacity(m);
-      var i = 0usize;
-      while i < m {
-        piece.push(u8.from((at + u64.from(i)) % 251u64));
-        i = i + 1usize;
-      }
-      let w = await ex.write(String.fromBytes(piece.view()));
-      match w {
-        case is Ok { at = at + u64.from(m); }
-        case is Err { going = false; }
-      }
-    }
-    if going {
-      let f = await ex.finish();
-    }
+    HttpResponse.stream(ResponseHead.make(200u16), Uni(big(n)))
   }
+}
+
+fn makeHandler() HttpHandler {
+  let h = Handler();
+  let r: HttpHandler = h;
+  r
 }
 
 actor Acceptor {
   server: Server;
 
   pub async fn open(self, cfg: ServerConfig, ports: Sender[u16]) {
-    let r = await actorhttp.listen(SocketAddr.localhost(0u16), cfg);
+    let r = await actorhttp.listen(SocketAddr.localhost(0u16), cfg.routes(HttpRoutes.make().respond("", "/", &makeHandler)));
     var res = r;
     match &mut res {
       case var &mut Ok(ok) {server <-> *ok;}
       case let &mut Err(e) {printStr("listen failed\n"); libc.exit(1i32);}
     }
     ports.send(server.port());
-  }
-
-  pub async fn serve(self) {
-    while true {
-      let n = await server.next();
-      match n {
-        case var Ok(ok) {
-          let h = Handler(ok);
-          h.run();
-        }
-        case let Err(e) {break;}
-      }
-    }
   }
 
   pub async fn stop(self) {
@@ -195,7 +191,6 @@ fn main() i32 {
     let plain = Acceptor(Server.none());
     plain.open(ServerConfig.make(), ptx.clone());
     let port = take[u16](&mut prx, 0u16);
-    plain.serve();
     var k = 0u64;
     while k < fetches {
       let sink = Giver(usize.from(k % 3u64));

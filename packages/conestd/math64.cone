@@ -1,0 +1,884 @@
+// math64: cone_sin, cone_cos, cone_tan, cone_atan2, cone_exp, cone_log and cone_pow, the f64 sine, cosine, tangent,
+// two-argument arctangent, e^x, natural logarithm and power, with the same bits on every platform.
+//
+// Source: musl libc, commit 7813e91 (src/math: sin.c cos.c tan.c __sin.c __cos.c __tan.c __rem_pio2.c
+// __rem_pio2_large.c atan.c atan2.c exp.c log.c pow.c scalbn.c and the tables exp_data.c log_data.c pow_data.c, held
+// in math64tables.cone, generated from musl's own files as exact bits). exp, log and pow are ARM's optimized-routines;
+// sin, cos, tan, atan and atan2 are Sun's fdlibm through FreeBSD. This file started from the 3D Web library detmath
+// (the same musl commit, the same renaming of musl's plain-C code), with tan added. Licences, kept as upstream wrote
+// them:
+//
+// musl as a whole (COPYRIGHT):
+//
+//   Copyright © 2005-2020 Rich Felker, et al.
+//
+//   Permission is hereby granted, free of charge, to any person obtaining
+//   a copy of this software and associated documentation files (the
+//   "Software"), to deal in the Software without restriction, including
+//   without limitation the rights to use, copy, modify, merge, publish,
+//   distribute, sublicense, and/or sell copies of the Software, and to
+//   permit persons to whom the Software is furnished to do so, subject to
+//   the following conditions:
+//
+//   The above copyright notice and this permission notice shall be
+//   included in all copies or substantial portions of the Software.
+//
+//   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+//   EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+//   MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+//   IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+//   CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+//   TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+//   SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+//
+// ARM optimized-routines (musl exp.c, log.c, pow.c and exp_data.c, log_data.c, pow_data.c):
+//   Copyright (c) 2018, Arm Limited.
+//   SPDX-License-Identifier: MIT
+//
+// Sun Microsystems fdlibm via FreeBSD (musl atan.c, atan2.c, sin.c, cos.c, tan.c, __sin.c, __cos.c, __rem_pio2.c,
+// __rem_pio2_large.c):
+//   ====================================================
+//   Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+//
+//   Developed at SunPro, a Sun Microsystems, Inc. business (SunSoft for e_atan2.c, e_rem_pio2.c, k_rem_pio2.c,
+//   k_sin.c, k_cos.c).
+//   Permission to use, copy, modify, and distribute this
+//   software is freely granted, provided that this notice
+//   is preserved.
+//   ====================================================
+// and, for __tan.c (FreeBSD k_tan.c):
+//   ====================================================
+//   Copyright 2004 Sun Microsystems, Inc.  All Rights Reserved.
+//
+//   Permission to use, copy, modify, and distribute this
+//   software is freely granted, provided that this notice
+//   is preserved.
+//   ====================================================
+//
+// Error bounds (measured against a 200-bit reference, see the lane's evidence): exp, log and pow under 1 ulp (ARM's
+// analysis: about 0.51, 0.52 and 0.52 ulp); sin, cos and tan under 1 ulp (fdlibm's: "nearly rounded"); atan2 is
+// fdlibm's, under 2 ulp. These are not correctly rounded.
+//
+// Why the bits are the same everywhere: only IEEE + - * / and bit casts, integer operations and comparisons are used;
+// no libm call and no platform instruction. Cone never fuses a multiply with an add, so each C expression a*b+c is two
+// roundings, as musl compiles on x86-64 without FMA contraction. No fma is used anywhere: musl's fast-FMA branches
+// (__FP_FAST_FMA) of log and pow are not ported, the plain branches are. Overflow, underflow and invalid results are
+// the IEEE values (inf, 0, a quiet NaN of fixed bits).
+
+// The quiet NaN every invalid result returns (fixed bits)
+const M64_NAN_BITS = 0x7ff8000000000000u64;
+const M64_INF_BITS = 0x7ff0000000000000u64;
+
+fn m64_dbl(b: u64) f64 inline {f64.fromBits(b)}
+fn m64_nan() f64 inline {f64.fromBits(M64_NAN_BITS)}
+fn m64_hiWord(x: f64) u64 inline {x.bits() >> 32u64}
+
+// ---- scalbn, floor ------------------------------------------------------------------------------------------------
+
+// x * 2^n, exactly as musl's scalbn
+fn m64_scalbn(x: f64, n0: i64) f64 {
+  var y = x;
+  var n = n0;
+  if n > 1023i64 {
+    y = y * m64_dbl(0x7fe0000000000000u64);
+    n = n - 1023i64;
+    if n > 1023i64 {
+      y = y * m64_dbl(0x7fe0000000000000u64);
+      n = n - 1023i64;
+      if n > 1023i64 { n = 1023i64; }
+    }
+  } else if n < -1022i64 {
+    y = y * (m64_dbl(0x0010000000000000u64) * m64_dbl(0x4340000000000000u64));
+    n = n + 969i64;
+    if n < -1022i64 {
+      y = y * (m64_dbl(0x0010000000000000u64) * m64_dbl(0x4340000000000000u64));
+      n = n + 969i64;
+      if n < -1022i64 { n = -1022i64; }
+    }
+  }
+  y * m64_dbl((u64.from(1023i64 + n)) << 52u64)
+}
+
+// The largest whole number not above x, for |x| below 2^52 (larger numbers are whole already)
+fn m64_floor(x: f64) f64 {
+  if x >= 4503599627370496.0 || x <= -4503599627370496.0 { return x; }
+  let t = f64.from(i64.from(x));
+  if t > x { t - 1.0 } else { t }
+}
+
+// ---- sin and cos --------------------------------------------------------------------------------------------------
+
+// The reduced argument: x = n * pi/2 + (y0 + y1)
+struct M64Reduced {
+  pub n: i64;
+  pub y0: f64;
+  pub y1: f64;
+}
+
+fn m64_kSin(x: f64, y: f64, tail: bool) f64 {
+  let s1 = m64_dbl(m64_ksin[0usize]); let s2 = m64_dbl(m64_ksin[1usize]); let s3 = m64_dbl(m64_ksin[2usize]);
+  let s4 = m64_dbl(m64_ksin[3usize]); let s5 = m64_dbl(m64_ksin[4usize]); let s6 = m64_dbl(m64_ksin[5usize]);
+  let z = x * x;
+  let w = z * z;
+  let r = s2 + z * (s3 + z * s4) + z * w * (s5 + z * s6);
+  let v = z * x;
+  if !tail {
+    x + v * (s1 + z * r)
+  } else {
+    x - ((z * (0.5 * y - v * r) - y) - v * s1)
+  }
+}
+
+fn m64_kCos(x: f64, y: f64) f64 {
+  let c1 = m64_dbl(m64_kcos[0usize]); let c2 = m64_dbl(m64_kcos[1usize]); let c3 = m64_dbl(m64_kcos[2usize]);
+  let c4 = m64_dbl(m64_kcos[3usize]); let c5 = m64_dbl(m64_kcos[4usize]); let c6 = m64_dbl(m64_kcos[5usize]);
+  let z = x * x;
+  var w = z * z;
+  let r = z * (c1 + z * (c2 + z * c3)) + w * w * (c4 + z * (c5 + z * c6));
+  let hz = 0.5 * z;
+  w = 1.0 - hz;
+  w + (((1.0 - w) - hz) + (z * r - x * y))
+}
+
+// musl's __rem_pio2_large for precision 1 (a double result in two parts); tx holds the 24-bit chunks of the argument
+fn m64_remPio2Large(tx: &Array[f64, 3], e0: i64, nx: i64) M64Reduced {
+  let jk = 4i64;
+  let jp = jk;
+  let jx = nx - 1i64;
+  var jv = (e0 - 3i64) / 24i64;
+  if jv < 0i64 { jv = 0i64; }
+  var q0 = e0 - 24i64 * (jv + 1i64);
+  var j = jv - jx;
+  let m = jx + jk;
+  var f = Array[f64, 20]() <- fill 0.0;
+  var q = Array[f64, 20]() <- fill 0.0;
+  var fq = Array[f64, 20]() <- fill 0.0;
+  var iq = Array[i64, 20]() <- fill 0i64;
+  var i = 0i64;
+  while i <= m {
+    f[usize.from(i)] = if j < 0i64 { 0.0 } else { f64.from(m64_ipio2[usize.from(j)]) };
+    i = i + 1i64; j = j + 1i64;
+  }
+  i = 0i64;
+  while i <= jk {
+    var fw = 0.0;
+    j = 0i64;
+    while j <= jx {
+      fw = fw + tx[usize.from(j)] * f[usize.from(jx + i - j)];
+      j = j + 1i64;
+    }
+    q[usize.from(i)] = fw;
+    i = i + 1i64;
+  }
+  var jz = jk;
+  var z = 0.0;
+  var n = 0i64;
+  var ih = 0i64;
+  var again = true;
+  while again {
+    again = false;
+    i = 0i64; j = jz; z = q[usize.from(jz)];
+    while j > 0i64 {
+      let fw = f64.from(i64.from(m64_dbl(0x3e70000000000000u64) * z));
+      iq[usize.from(i)] = i64.from(z - m64_dbl(0x4170000000000000u64) * fw);
+      z = q[usize.from(j - 1i64)] + fw;
+      i = i + 1i64; j = j - 1i64;
+    }
+    z = m64_scalbn(z, q0);
+    z = z - 8.0 * m64_floor(z * 0.125);
+    n = i64.from(z);
+    z = z - f64.from(n);
+    ih = 0i64;
+    if q0 > 0i64 {
+      let ii = iq[usize.from(jz - 1i64)] >> (24i64 - q0);
+      n = n + ii;
+      iq[usize.from(jz - 1i64)] = iq[usize.from(jz - 1i64)] - (ii << (24i64 - q0));
+      ih = iq[usize.from(jz - 1i64)] >> (23i64 - q0);
+    } else if q0 == 0i64 {
+      ih = iq[usize.from(jz - 1i64)] >> 23i64;
+    } else if z >= 0.5 {
+      ih = 2i64;
+    }
+    if ih > 0i64 {
+      n = n + 1i64;
+      var carry = 0i64;
+      i = 0i64;
+      while i < jz {
+        let jj = iq[usize.from(i)];
+        if carry == 0i64 {
+          if jj != 0i64 { carry = 1i64; iq[usize.from(i)] = 0x1000000i64 - jj; }
+        } else {
+          iq[usize.from(i)] = 0xffffffi64 - jj;
+        }
+        i = i + 1i64;
+      }
+      if q0 > 0i64 {
+        if q0 == 1i64 { iq[usize.from(jz - 1i64)] = iq[usize.from(jz - 1i64)] & 0x7fffffi64; }
+        else if q0 == 2i64 { iq[usize.from(jz - 1i64)] = iq[usize.from(jz - 1i64)] & 0x3fffffi64; }
+      }
+      if ih == 2i64 {
+        z = 1.0 - z;
+        if carry != 0i64 { z = z - m64_scalbn(1.0, q0); }
+      }
+    }
+    if z == 0.0 {
+      var jj = 0i64;
+      i = jz - 1i64;
+      while i >= jk { jj = jj | iq[usize.from(i)]; i = i - 1i64; }
+      if jj == 0i64 {
+        var k = 1i64;
+        while iq[usize.from(jk - k)] == 0i64 { k = k + 1i64; }
+        i = jz + 1i64;
+        while i <= jz + k {
+          let ip = jv + i;
+          f[usize.from(jx + i)] = if ip < 66i64 { f64.from(m64_ipio2[usize.from(ip)]) } else { 0.0 };
+          var fw = 0.0;
+          j = 0i64;
+          while j <= jx {
+            fw = fw + tx[usize.from(j)] * f[usize.from(jx + i - j)];
+            j = j + 1i64;
+          }
+          q[usize.from(i)] = fw;
+          i = i + 1i64;
+        }
+        jz = jz + k;
+        again = true;
+      }
+    }
+  }
+  if z == 0.0 {
+    jz = jz - 1i64;
+    q0 = q0 - 24i64;
+    while iq[usize.from(jz)] == 0i64 { jz = jz - 1i64; q0 = q0 - 24i64; }
+  } else {
+    z = m64_scalbn(z, -q0);
+    if z >= m64_dbl(0x4170000000000000u64) {
+      let fw = f64.from(i64.from(m64_dbl(0x3e70000000000000u64) * z));
+      iq[usize.from(jz)] = i64.from(z - m64_dbl(0x4170000000000000u64) * fw);
+      jz = jz + 1i64;
+      q0 = q0 + 24i64;
+      iq[usize.from(jz)] = i64.from(fw);
+    } else {
+      iq[usize.from(jz)] = i64.from(z);
+    }
+  }
+  var fw = m64_scalbn(1.0, q0);
+  i = jz;
+  while i >= 0i64 {
+    q[usize.from(i)] = fw * f64.from(iq[usize.from(i)]);
+    fw = fw * m64_dbl(0x3e70000000000000u64);
+    i = i - 1i64;
+  }
+  i = jz;
+  while i >= 0i64 {
+    var s = 0.0;
+    var k = 0i64;
+    while k <= jp && k <= jz - i {
+      s = s + m64_dbl(m64_pio2[usize.from(k)]) * q[usize.from(i + k)];
+      k = k + 1i64;
+    }
+    fq[usize.from(jz - i)] = s;
+    i = i - 1i64;
+  }
+  var s = 0.0;
+  i = jz;
+  while i >= 0i64 { s = s + fq[usize.from(i)]; i = i - 1i64; }
+  let y0 = if ih == 0i64 { s } else { -s };
+  var t = fq[0usize] - s;
+  i = 1i64;
+  while i <= jz { t = t + fq[usize.from(i)]; i = i + 1i64; }
+  let y1 = if ih == 0i64 { t } else { -t };
+  M64Reduced(n & 7i64, y0, y1)
+}
+
+// musl's __rem_pio2: x = n * pi/2 + (y0 + y1) with the pair small. It is in two parts here (the arithmetic unchanged):
+// the near arguments, |x| below about 2^20 * pi/2 (remPio2Near: straight code, no array indexed at run time), and the
+// rest (remPio2Far: infinity, NaN, and remPio2Large).
+
+// True for an argument remPio2Near takes
+fn m64_nearArg(x: f64) bool { (m64_hiWord(x) & 0x7fffffffu64) < 0x413921fbu64 }
+
+// x must be nearArg
+fn m64_remPio2Near(x: f64) M64Reduced {
+  let invpio2 = m64_dbl(m64_pio2Parts[0usize]);
+  let pio2_1 = m64_dbl(m64_pio2Parts[1usize]);
+  let pio2_1t = m64_dbl(m64_pio2Parts[2usize]);
+  let pio2_2 = m64_dbl(m64_pio2Parts[3usize]);
+  let pio2_2t = m64_dbl(m64_pio2Parts[4usize]);
+  let pio2_3 = m64_dbl(m64_pio2Parts[5usize]);
+  let pio2_3t = m64_dbl(m64_pio2Parts[6usize]);
+  let toint = m64_dbl(0x4338000000000000u64);   // 1.5 / epsilon
+  let pio4 = m64_dbl(0x3fe921fb54442d18u64);
+  let bitsx = x.bits();
+  let sign = (bitsx >> 63u64) != 0u64;
+  let ix = (bitsx >> 32u64) & 0x7fffffffu64;
+  var medium = false;
+  if ix <= 0x400f6a7au64 {
+    if (ix & 0xfffffu64) == 0x921fbu64 {
+      medium = true;
+    } else if ix <= 0x4002d97cu64 {
+      if !sign {
+        let z = x - pio2_1;
+        let y0 = z - pio2_1t;
+        return M64Reduced(1i64, y0, (z - y0) - pio2_1t);
+      } else {
+        let z = x + pio2_1;
+        let y0 = z + pio2_1t;
+        return M64Reduced(-1i64, y0, (z - y0) + pio2_1t);
+      }
+    } else {
+      if !sign {
+        let z = x - 2.0 * pio2_1;
+        let y0 = z - 2.0 * pio2_1t;
+        return M64Reduced(2i64, y0, (z - y0) - 2.0 * pio2_1t);
+      } else {
+        let z = x + 2.0 * pio2_1;
+        let y0 = z + 2.0 * pio2_1t;
+        return M64Reduced(-2i64, y0, (z - y0) + 2.0 * pio2_1t);
+      }
+    }
+  }
+  if !medium && ix <= 0x401c463bu64 {
+    if ix <= 0x4015fdbcu64 {
+      if ix == 0x4012d97cu64 {
+        medium = true;
+      } else if !sign {
+        let z = x - 3.0 * pio2_1;
+        let y0 = z - 3.0 * pio2_1t;
+        return M64Reduced(3i64, y0, (z - y0) - 3.0 * pio2_1t);
+      } else {
+        let z = x + 3.0 * pio2_1;
+        let y0 = z + 3.0 * pio2_1t;
+        return M64Reduced(-3i64, y0, (z - y0) + 3.0 * pio2_1t);
+      }
+    } else {
+      if ix == 0x401921fbu64 {
+        medium = true;
+      } else if !sign {
+        let z = x - 4.0 * pio2_1;
+        let y0 = z - 4.0 * pio2_1t;
+        return M64Reduced(4i64, y0, (z - y0) - 4.0 * pio2_1t);
+      } else {
+        let z = x + 4.0 * pio2_1;
+        let y0 = z + 4.0 * pio2_1t;
+        return M64Reduced(-4i64, y0, (z - y0) + 4.0 * pio2_1t);
+      }
+    }
+  }
+  // the rest of the near arguments (musl's "medium" size)
+  var fnn = x * invpio2 + toint - toint;
+  var n = i64.from(fnn);
+  var r = x - fnn * pio2_1;
+  var w = fnn * pio2_1t;
+  if r - w < -pio4 {
+    n = n - 1i64; fnn = fnn - 1.0;
+    r = x - fnn * pio2_1; w = fnn * pio2_1t;
+  } else if r - w > pio4 {
+    n = n + 1i64; fnn = fnn + 1.0;
+    r = x - fnn * pio2_1; w = fnn * pio2_1t;
+  }
+  var y0 = r - w;
+  var ey = i64.from((y0.bits() >> 52u64) & 0x7ffu64);
+  let ex = i64.from(ix >> 20u64);
+  if ex - ey > 16i64 {
+    let t = r;
+    w = fnn * pio2_2;
+    r = t - w;
+    w = fnn * pio2_2t - ((t - r) - w);
+    y0 = r - w;
+    ey = i64.from((y0.bits() >> 52u64) & 0x7ffu64);
+    if ex - ey > 49i64 {
+      let t2 = r;
+      w = fnn * pio2_3;
+      r = t2 - w;
+      w = fnn * pio2_3t - ((t2 - r) - w);
+      y0 = r - w;
+    }
+  }
+  M64Reduced(n, y0, (r - y0) - w)
+}
+
+// x must not be nearArg
+fn m64_remPio2Far(x: f64) M64Reduced {
+  let bitsx = x.bits();
+  let sign = (bitsx >> 63u64) != 0u64;
+  let ix = (bitsx >> 32u64) & 0x7fffffffu64;
+  if ix >= 0x7ff00000u64 { return M64Reduced(0i64, m64_nan(), m64_nan()); }
+  // all other (large) arguments: z = scalbn(|x|, -ilogb(x) + 23)
+  var z = m64_dbl((bitsx & 0x000fffffffffffffu64) | (u64.from(0x3ffi64 + 23i64) << 52u64));
+  var tx = Array[f64, 3]() <- fill 0.0;
+  var i = 0usize;
+  while i < 2usize {
+    tx[i] = f64.from(i64.from(z));
+    z = (z - tx[i]) * m64_dbl(0x4170000000000000u64);
+    i = i + 1usize;
+  }
+  tx[i] = z;
+  while tx[i] == 0.0 { i = i - 1usize; }
+  let r = m64_remPio2Large(&tx, i64.from(ix >> 20u64) - (0x3ffi64 + 23i64), i64.from(i) + 1i64);
+  if sign { M64Reduced(-r.n, -r.y0, -r.y1) } else { r }
+}
+
+// sin and cos of a reduced argument
+fn m64_sinOf(r: M64Reduced) f64 inline {
+  let q = r.n & 3i64;
+  if q == 0i64 { m64_kSin(r.y0, r.y1, true) }
+  else if q == 1i64 { m64_kCos(r.y0, r.y1) }
+  else if q == 2i64 { -m64_kSin(r.y0, r.y1, true) }
+  else { -m64_kCos(r.y0, r.y1) }
+}
+
+fn m64_cosOf(r: M64Reduced) f64 inline {
+  let q = r.n & 3i64;
+  if q == 0i64 { m64_kCos(r.y0, r.y1) }
+  else if q == 1i64 { -m64_kSin(r.y0, r.y1, true) }
+  else if q == 2i64 { -m64_kCos(r.y0, r.y1) }
+  else { m64_kSin(r.y0, r.y1, true) }
+}
+
+// sin(x) for x that is nearArg
+fn m64_sinNear(x: f64) f64 {
+  let ix = m64_hiWord(x) & 0x7fffffffu64;
+  if ix <= 0x3fe921fbu64 {
+    if ix < 0x3e500000u64 { return x; }
+    return m64_kSin(x, 0.0, false);
+  }
+  m64_sinOf(m64_remPio2Near(x))
+}
+
+// cos(x), likewise
+fn m64_cosNear(x: f64) f64 {
+  let ix = m64_hiWord(x) & 0x7fffffffu64;
+  if ix <= 0x3fe921fbu64 {
+    if ix < 0x3e46a09eu64 { return 1.0; }
+    return m64_kCos(x, 0.0);
+  }
+  m64_cosOf(m64_remPio2Near(x))
+}
+
+pub fn cone_sin(x: f64) f64 {
+  if m64_nearArg(x) { return m64_sinNear(x); }
+  if (m64_hiWord(x) & 0x7fffffffu64) >= 0x7ff00000u64 { return m64_nan(); }
+  m64_sinOf(m64_remPio2Far(x))
+}
+
+pub fn cone_cos(x: f64) f64 {
+  if m64_nearArg(x) { return m64_cosNear(x); }
+  if (m64_hiWord(x) & 0x7fffffffu64) >= 0x7ff00000u64 { return m64_nan(); }
+  m64_cosOf(m64_remPio2Far(x))
+}
+
+// ---- atan2 --------------------------------------------------------------------------------------------------------
+
+fn m64_isNan(x: f64) bool inline {x != x}
+
+fn m64_atan(x0: f64) f64 {
+  var x = x0;
+  let bx = x.bits();
+  let ix = (bx >> 32u64) & 0x7fffffffu64;
+  let sign = (bx >> 63u64) != 0u64;
+  var id = -1i64;
+  if ix >= 0x44100000u64 {
+    if m64_isNan(x) { return x; }
+    let z = m64_dbl(m64_atanHi[3usize]) + m64_dbl(0x3870000000000000u64);
+    return if sign { -z } else { z };
+  }
+  if ix < 0x3fdc0000u64 {
+    if ix < 0x3e400000u64 { return x; }
+  } else {
+    x = if x < 0.0 { -x } else { x };
+    if ix < 0x3ff30000u64 {
+      if ix < 0x3fe60000u64 { id = 0i64; x = (2.0 * x - 1.0) / (2.0 + x); }
+      else { id = 1i64; x = (x - 1.0) / (x + 1.0); }
+    } else {
+      if ix < 0x40038000u64 { id = 2i64; x = (x - 1.5) / (1.0 + 1.5 * x); }
+      else { id = 3i64; x = -1.0 / x; }
+    }
+  }
+  let z = x * x;
+  let w = z * z;
+  let s1 = z * (m64_dbl(m64_atanT[0usize]) + w * (m64_dbl(m64_atanT[2usize]) + w * (m64_dbl(m64_atanT[4usize]) + w * (m64_dbl(m64_atanT[6usize]) + w * (m64_dbl(m64_atanT[8usize]) + w * m64_dbl(m64_atanT[10usize]))))));
+  let s2 = w * (m64_dbl(m64_atanT[1usize]) + w * (m64_dbl(m64_atanT[3usize]) + w * (m64_dbl(m64_atanT[5usize]) + w * (m64_dbl(m64_atanT[7usize]) + w * m64_dbl(m64_atanT[9usize])))));
+  if id < 0i64 { return x - x * (s1 + s2); }
+  let u = usize.from(id);
+  let r = m64_dbl(m64_atanHi[u]) - (x * (s1 + s2) - m64_dbl(m64_atanLo[u]) - x);
+  if sign { -r } else { r }
+}
+
+pub fn cone_atan2(y: f64, x: f64) f64 {
+  let pi = m64_dbl(m64_atan2Pi[0usize]);
+  let piLo = m64_dbl(m64_atan2Pi[1usize]);
+  if m64_isNan(x) || m64_isNan(y) { return m64_nan(); }
+  let bxx = x.bits();
+  let byy = y.bits();
+  let lx = bxx & 0xffffffffu64;
+  let ly = byy & 0xffffffffu64;
+  var ix = bxx >> 32u64;
+  var iy = byy >> 32u64;
+  if ix == 0x3ff00000u64 && lx == 0u64 { return m64_atan(y); }
+  let m = ((iy >> 31u64) & 1u64) | ((ix >> 30u64) & 2u64);
+  ix = ix & 0x7fffffffu64;
+  iy = iy & 0x7fffffffu64;
+  if (iy | ly) == 0u64 {
+    if m == 0u64 || m == 1u64 { return y; }
+    if m == 2u64 { return pi; }
+    return -pi;
+  }
+  if (ix | lx) == 0u64 { return if (m & 1u64) != 0u64 { -pi / 2.0 } else { pi / 2.0 }; }
+  if ix == 0x7ff00000u64 {
+    if iy == 0x7ff00000u64 {
+      if m == 0u64 { return pi / 4.0; }
+      if m == 1u64 { return -pi / 4.0; }
+      if m == 2u64 { return 3.0 * pi / 4.0; }
+      return -3.0 * pi / 4.0;
+    } else {
+      if m == 0u64 { return 0.0; }
+      if m == 1u64 { return -0.0; }
+      if m == 2u64 { return pi; }
+      return -pi;
+    }
+  }
+  if ix + 0x4000000u64 < iy || iy == 0x7ff00000u64 {
+    return if (m & 1u64) != 0u64 { -pi / 2.0 } else { pi / 2.0 };
+  }
+  var z = 0.0;
+  if (m & 2u64) != 0u64 && iy + 0x4000000u64 < ix {
+    z = 0.0;
+  } else {
+    let q = y / x;
+    z = m64_atan(f64.fromBits(q.bits() & 0x7fffffffffffffffu64));
+  }
+  if m == 0u64 { z }
+  else if m == 1u64 { -z }
+  else if m == 2u64 { pi - (z - piLo) }
+  else { (z - piLo) - pi }
+}
+
+// ---- exp ----------------------------------------------------------------------------------------------------------
+
+// The result when exp's table step would go out of the normal range (musl's specialcase)
+fn m64_expSpecial(tmp: f64, sbits0: u64, ki: u64) f64 {
+  var sbits = sbits0;
+  if (ki & 0x80000000u64) == 0u64 {
+    sbits = sbits - (1009u64 << 52u64);
+    let scale = m64_dbl(sbits);
+    return m64_dbl(0x7f00000000000000u64) * (scale + scale * tmp);
+  }
+  sbits = sbits + (1022u64 << 52u64);
+  let scale = m64_dbl(sbits);
+  var y = scale + scale * tmp;
+  if y < 1.0 {
+    var lo = scale - y + scale * tmp;
+    let hi = 1.0 + y;
+    lo = 1.0 - hi + y + lo;
+    y = (hi + lo) - 1.0;
+    if y == 0.0 { y = 0.0; }
+  }
+  m64_dbl(0x0010000000000000u64) * y
+}
+
+pub fn cone_exp(x: f64) f64 {
+  let ix = x.bits();
+  var abstop = (ix >> 52u64) & 0x7ffu64;
+  if abstop < 0x3c9u64 { return 1.0 + x; }
+  if abstop >= 0x408u64 {
+    if abstop >= 0x409u64 {
+      if ix == 0xfff0000000000000u64 { return 0.0; }
+      if abstop >= 0x7ffu64 { return 1.0 + x; }
+      if (ix >> 63u64) != 0u64 { return 0.0; }
+      return m64_dbl(M64_INF_BITS);
+    }
+    abstop = 0u64;
+  }
+  let invln2N = m64_dbl(m64_expSc[0usize]);
+  let negln2hiN = m64_dbl(m64_expSc[1usize]);
+  let negln2loN = m64_dbl(m64_expSc[2usize]);
+  let shift = m64_dbl(m64_expSc[3usize]);
+  let z = invln2N * x;
+  var kd = z + shift;
+  let ki = kd.bits();
+  kd = kd - shift;
+  let r = x + kd * negln2hiN + kd * negln2loN;
+  let idx = usize.from((ki & 127u64) * 2u64);
+  let top = ki << 45u64;
+  let tail = m64_dbl(m64_expTab[idx]);
+  let sbits = m64_expTab[idx + 1usize] + top;
+  let r2 = r * r;
+  let tmp = tail + r + r2 * (m64_dbl(m64_expSc[4usize]) + r * m64_dbl(m64_expSc[5usize]))
+    + r2 * r2 * (m64_dbl(m64_expSc[6usize]) + r * m64_dbl(m64_expSc[7usize]));
+  if abstop == 0u64 { return m64_expSpecial(tmp, sbits, ki); }
+  let scale = m64_dbl(sbits);
+  scale + scale * tmp
+}
+
+// ---- log -----------------------------------------------------------------------------------------------------------
+
+pub fn cone_log(x: f64) f64 {
+  let ln2hi = m64_dbl(m64_logSc[0usize]);
+  let ln2lo = m64_dbl(m64_logSc[1usize]);
+  var ix = x.bits();
+  let top = ix >> 48u64;
+  if ix - 0x3fee000000000000u64 < 0x3ff1090000000000u64 - 0x3fee000000000000u64 {
+    if ix == 0x3ff0000000000000u64 { return 0.0; }
+    let r = x - 1.0;
+    let r2 = r * r;
+    let r3 = r * r2;
+    let b0 = m64_dbl(m64_logSc[2usize]);
+    var y = r3 * (m64_dbl(m64_logSc[3usize]) + r * m64_dbl(m64_logSc[4usize]) + r2 * m64_dbl(m64_logSc[5usize])
+      + r3 * (m64_dbl(m64_logSc[6usize]) + r * m64_dbl(m64_logSc[7usize]) + r2 * m64_dbl(m64_logSc[8usize])
+        + r3 * (m64_dbl(m64_logSc[9usize]) + r * m64_dbl(m64_logSc[10usize]) + r2 * m64_dbl(m64_logSc[11usize]) + r3 * m64_dbl(m64_logSc[12usize]))));
+    var w = r * m64_dbl(0x41a0000000000000u64);
+    let rhi = r + w - w;
+    let rlo = r - rhi;
+    w = rhi * rhi * b0;
+    let hi = r + w;
+    var lo = r - hi + w;
+    lo = lo + b0 * rlo * (rhi + r);
+    y = y + lo;
+    y = y + hi;
+    return y;
+  }
+  if top < 0x0010u64 || top >= 0x7ff0u64 {
+    if (ix << 1u64) == 0u64 { return m64_dbl(0xfff0000000000000u64); }
+    if ix == M64_INF_BITS { return x; }
+    if (top & 0x8000u64) != 0u64 || (top & 0x7ff0u64) == 0x7ff0u64 { return m64_nan(); }
+    ix = (x * m64_dbl(0x4330000000000000u64)).bits();
+    ix = ix - (52u64 << 52u64);
+  }
+  let tmp = ix - 0x3fe6000000000000u64;
+  let i = usize.from((tmp >> 45u64) & 127u64);
+  let k = (tmp as i64) >> 52i64;
+  let iz = ix - (tmp & (0xfffu64 << 52u64));
+  let invc = m64_dbl(m64_logTab[2usize * i]);
+  let logc = m64_dbl(m64_logTab[2usize * i + 1usize]);
+  let z = m64_dbl(iz);
+  let r = (z - m64_dbl(m64_logTab2[2usize * i]) - m64_dbl(m64_logTab2[2usize * i + 1usize])) * invc;
+  let kd = f64.from(k);
+  let w = kd * ln2hi + logc;
+  let hi = w + r;
+  let lo = w - hi + r + kd * ln2lo;
+  let r2 = r * r;
+  let a0 = m64_dbl(m64_logSc[13usize]); let a1 = m64_dbl(m64_logSc[14usize]); let a2 = m64_dbl(m64_logSc[15usize]);
+  let a3 = m64_dbl(m64_logSc[16usize]); let a4 = m64_dbl(m64_logSc[17usize]);
+  lo + r2 * a0 + r * r2 * (a1 + r * a2 + r2 * (a3 + r * a4)) + hi
+}
+
+// ---- pow ----------------------------------------------------------------------------------------------------------
+
+// 0 when y is not a whole number, 1 when odd, 2 when even (y given as bits)
+fn m64_checkint(iy: u64) i64 {
+  let e = i64.from((iy >> 52u64) & 0x7ffu64);
+  if e < 0x3ffi64 { return 0i64; }
+  if e > 0x3ffi64 + 52i64 { return 2i64; }
+  let sh = u64.from(0x3ffi64 + 52i64 - e);
+  if (iy & ((1u64 << sh) - 1u64)) != 0u64 { return 0i64; }
+  if (iy & (1u64 << sh)) != 0u64 { return 1i64; }
+  2i64
+}
+
+fn m64_zeroInfNan(i: u64) bool inline {(i << 1u64) - 1u64 >= (M64_INF_BITS << 1u64) - 1u64}
+
+// musl's pow_log_inline: log(x) as a head and a tail, for the bits of a positive normal x
+struct M64LogPair { hi: f64; lo: f64; }
+
+fn m64_logInline(ix: u64) M64LogPair {
+  let ln2hi = m64_dbl(m64_powSc[0usize]);
+  let ln2lo = m64_dbl(m64_powSc[1usize]);
+  let tmp = ix - 0x3fe6955500000000u64;
+  let i = usize.from((tmp >> 45u64) & 127u64);
+  let k = (tmp as i64) >> 52i64;
+  let iz = ix - (tmp & (0xfffu64 << 52u64));
+  let z = m64_dbl(iz);
+  let kd = f64.from(k);
+  let invc = m64_dbl(m64_powTab[3usize * i]);
+  let logc = m64_dbl(m64_powTab[3usize * i + 1usize]);
+  let logctail = m64_dbl(m64_powTab[3usize * i + 2usize]);
+  let zhi = m64_dbl((iz + (1u64 << 31u64)) & 0xffffffff00000000u64);
+  let zlo = z - zhi;
+  let rhi = zhi * invc - 1.0;
+  let rlo = zlo * invc;
+  let r = rhi + rlo;
+  let t1 = kd * ln2hi + logc;
+  let t2 = t1 + r;
+  let lo1 = kd * ln2lo + logctail;
+  let lo2 = t1 - t2 + r;
+  let a0 = m64_dbl(m64_powSc[2usize]);
+  let ar = a0 * r;
+  let ar2 = r * ar;
+  let ar3 = r * ar2;
+  let arhi = a0 * rhi;
+  let arhi2 = rhi * arhi;
+  let hi = t2 + arhi2;
+  let lo3 = rlo * (ar + arhi);
+  let lo4 = t2 - hi + arhi2;
+  let p = ar3 * (m64_dbl(m64_powSc[3usize]) + r * m64_dbl(m64_powSc[4usize])
+    + ar2 * (m64_dbl(m64_powSc[5usize]) + r * m64_dbl(m64_powSc[6usize]) + ar2 * (m64_dbl(m64_powSc[7usize]) + r * m64_dbl(m64_powSc[8usize]))));
+  let lo = lo1 + lo2 + lo3 + lo4 + p;
+  let y = hi + lo;
+  M64LogPair(y, hi - y + lo)
+}
+
+// musl's pow specialcase: the result when the table step leaves the normal range
+fn m64_powSpecial(tmp: f64, sbits0: u64, ki: u64) f64 {
+  var sbits = sbits0;
+  if (ki & 0x80000000u64) == 0u64 {
+    sbits = sbits - (1009u64 << 52u64);
+    let scale = m64_dbl(sbits);
+    return m64_dbl(0x7f00000000000000u64) * (scale + scale * tmp);
+  }
+  sbits = sbits + (1022u64 << 52u64);
+  let scale = m64_dbl(sbits);
+  var y = scale + scale * tmp;
+  let ay = if y < 0.0 { -y } else { y };
+  if ay < 1.0 {
+    var one = 1.0;
+    if y < 0.0 { one = -1.0; }
+    var lo = scale - y + scale * tmp;
+    let hi = one + y;
+    lo = one - hi + y + lo;
+    y = (hi + lo) - one;
+    if y == 0.0 { y = m64_dbl(sbits & 0x8000000000000000u64); }
+  }
+  m64_dbl(0x0010000000000000u64) * y
+}
+
+// musl's exp_inline: exp(x + xtail), with the sign flipped when signBias is set
+fn m64_expInline(x: f64, xtail: f64, signBias: u64) f64 {
+  var abstop = (x.bits() >> 52u64) & 0x7ffu64;
+  if abstop < 0x3c9u64 {
+    let one = 1.0 + x;
+    return if signBias != 0u64 { -one } else { one };
+  }
+  if abstop >= 0x408u64 {
+    if abstop >= 0x409u64 {
+      if (x.bits() >> 63u64) != 0u64 { return if signBias != 0u64 { -0.0 } else { 0.0 }; }
+      return if signBias != 0u64 { m64_dbl(0xfff0000000000000u64) } else { m64_dbl(M64_INF_BITS) };
+    }
+    abstop = 0u64;
+  }
+  let invln2N = m64_dbl(m64_expSc[0usize]);
+  let negln2hiN = m64_dbl(m64_expSc[1usize]);
+  let negln2loN = m64_dbl(m64_expSc[2usize]);
+  let shift = m64_dbl(m64_expSc[3usize]);
+  let z = invln2N * x;
+  var kd = z + shift;
+  let ki = kd.bits();
+  kd = kd - shift;
+  var r = x + kd * negln2hiN + kd * negln2loN;
+  r = r + xtail;
+  let idx = usize.from((ki & 127u64) * 2u64);
+  let top = (ki + signBias) << 45u64;
+  let tail = m64_dbl(m64_expTab[idx]);
+  let sbits = m64_expTab[idx + 1usize] + top;
+  let r2 = r * r;
+  let tmp = tail + r + r2 * (m64_dbl(m64_expSc[4usize]) + r * m64_dbl(m64_expSc[5usize]))
+    + r2 * r2 * (m64_dbl(m64_expSc[6usize]) + r * m64_dbl(m64_expSc[7usize]));
+  if abstop == 0u64 { return m64_powSpecial(tmp, sbits, ki); }
+  let scale = m64_dbl(sbits);
+  scale + scale * tmp
+}
+
+pub fn cone_pow(x: f64, y: f64) f64 {
+  var signBias = 0u64;
+  var ix = x.bits();
+  let iy = y.bits();
+  var topx = ix >> 52u64;
+  let topy = iy >> 52u64;
+  let one = 0x3ff0000000000000u64;
+  if topx - 0x001u64 >= 0x7ffu64 - 0x001u64 || ((topy & 0x7ffu64) - 0x3beu64) >= 0x43eu64 - 0x3beu64 {
+    if m64_zeroInfNan(iy) {
+      if (iy << 1u64) == 0u64 { return 1.0; }
+      if ix == one { return 1.0; }
+      if (ix << 1u64) > (M64_INF_BITS << 1u64) || (iy << 1u64) > (M64_INF_BITS << 1u64) { return m64_nan(); }
+      if (ix << 1u64) == (one << 1u64) { return 1.0; }
+      if ((ix << 1u64) < (one << 1u64)) == ((iy >> 63u64) == 0u64) { return 0.0; }
+      return y * y;
+    }
+    if m64_zeroInfNan(ix) {
+      var x2 = x * x;
+      if (ix >> 63u64) != 0u64 && m64_checkint(iy) == 1i64 { x2 = -x2; }
+      return if (iy >> 63u64) != 0u64 { 1.0 / x2 } else { x2 };
+    }
+    if (ix >> 63u64) != 0u64 {
+      let yint = m64_checkint(iy);
+      if yint == 0i64 { return m64_nan(); }
+      if yint == 1i64 { signBias = 0x800u64 << 7u64; }
+      ix = ix & 0x7fffffffffffffffu64;
+      topx = topx & 0x7ffu64;
+    }
+    if ((topy & 0x7ffu64) - 0x3beu64) >= 0x43eu64 - 0x3beu64 {
+      if ix == one { return 1.0; }
+      if (topy & 0x7ffu64) < 0x3beu64 {
+        return if ix > one { 1.0 + y } else { 1.0 - y };
+      }
+      return if (ix > one) == (topy < 0x800u64) { m64_dbl(M64_INF_BITS) } else { 0.0 };
+    }
+    if topx == 0u64 {
+      ix = (x * m64_dbl(0x4330000000000000u64)).bits();
+      ix = ix & 0x7fffffffffffffffu64;
+      ix = ix - (52u64 << 52u64);
+    }
+  }
+  let l = m64_logInline(ix);
+  let yhi = m64_dbl(iy & 0xfffffffff8000000u64);
+  let ylo = y - yhi;
+  let lhi = m64_dbl(l.hi.bits() & 0xfffffffff8000000u64);
+  let llo = l.hi - lhi + l.lo;
+  let ehi = yhi * lhi;
+  let elo = ylo * lhi + y * llo;
+  m64_expInline(ehi, elo, signBias)
+}
+
+// ---- tan ----------------------------------------------------------------------------------------------------------
+
+// musl's __tan (kernel tangent on [-pi/4, pi/4]); odd is 0 for tan, 1 for -1/tan
+fn m64_kTan(x0: f64, y0: f64, odd: i64) f64 {
+  let pio4 = m64_dbl(m64_ktanPio4[0usize]);
+  let pio4lo = m64_dbl(m64_ktanPio4[1usize]);
+  var x = x0;
+  var y = y0;
+  let hx = m64_hiWord(x);
+  let big = (hx & 0x7fffffffu64) >= 0x3FE59428u64;
+  var sign = false;
+  if big {
+    sign = (hx >> 31u64) != 0u64;
+    if sign {
+      x = -x;
+      y = -y;
+    }
+    x = (pio4 - x) + (pio4lo - y);
+    y = 0.0;
+  }
+  let z = x * x;
+  let w = z * z;
+  var r = m64_dbl(m64_ktan[1usize]) + w * (m64_dbl(m64_ktan[3usize]) + w * (m64_dbl(m64_ktan[5usize])
+    + w * (m64_dbl(m64_ktan[7usize]) + w * (m64_dbl(m64_ktan[9usize]) + w * m64_dbl(m64_ktan[11usize])))));
+  let v = z * (m64_dbl(m64_ktan[2usize]) + w * (m64_dbl(m64_ktan[4usize]) + w * (m64_dbl(m64_ktan[6usize])
+    + w * (m64_dbl(m64_ktan[8usize]) + w * (m64_dbl(m64_ktan[10usize]) + w * m64_dbl(m64_ktan[12usize]))))));
+  let s = z * x;
+  r = y + z * (s * (r + v) + y) + s * m64_dbl(m64_ktan[0usize]);
+  let w1 = x + r;
+  if big {
+    let s1 = 1.0 - 2.0 * f64.from(odd);
+    let v1 = s1 - 2.0 * (x + (r - w1 * w1 / (w1 + s1)));
+    return if sign { -v1 } else { v1 };
+  }
+  if odd == 0i64 { return w1; }
+  // -1.0/(x+r) has up to 2ulp error, so compute it accurately
+  let w0 = m64_dbl(w1.bits() & 0xffffffff00000000u64);
+  let v2 = r - (w0 - x);
+  let a = -1.0 / w1;
+  let a0 = m64_dbl(a.bits() & 0xffffffff00000000u64);
+  a0 + a * (1.0 + a0 * w0 + a0 * v2)
+}
+
+pub fn cone_tan(x: f64) f64 {
+  let ix = m64_hiWord(x) & 0x7fffffffu64;
+  if ix <= 0x3fe921fbu64 {
+    if ix < 0x3e400000u64 { return x; }
+    return m64_kTan(x, 0.0, 0i64);
+  }
+  if ix >= 0x7ff00000u64 { return m64_nan(); }
+  let r = if m64_nearArg(x) { m64_remPio2Near(x) } else { m64_remPio2Far(x) };
+  m64_kTan(r.y0, r.y1, r.n & 1i64)
+}

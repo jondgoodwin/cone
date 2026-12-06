@@ -81,6 +81,11 @@ support = []
 
 # -------- success --------
 
+[scenario.enum_flow_closure_arg_local_view_accepted]
+category = "run"
+description = "A closure that captures only a view into a local enum's payload, handed to a call that calls it, while a '&mut' of the enum is live (with an 'if true' guard and with none): accepted and run, since nothing a closure holds reaches a local no shared 'mut' owner holds"
+tags = ["flow", "genllvm", "runtime"]
+
 [scenario.enum_success]
 category = "run"
 description = "Enum declaration in both forms, variant construction, common members, a generic enum's static function, equivalence, every form of match built -- a value alone (a literal, a constant, a bool, a field, a string against a slice, a variant named bare), comparison, range and '|' patterns and 'if' guards among them -- a variant named through its enum or folded in with 'use', a variant bare in a pattern, looked up in the matched value's enum, and every name of an enum bare inside its braces, a variant's body included -- a generic enum's variant and an extension's copy among them, and a generic enum's own name and its variants' names meaning this instance's"
@@ -806,6 +811,17 @@ category = "run"
 description = "A reference narrowed from a borrow of a global's payload, accepted: calls that read the global or store another, a method on the payload that only reads, a field of the payload written, and the global stored over once the narrowed reference's last use is past"
 tags = ["flow", "genllvm", "runtime"]
 
+[scenario.enum_flow_release_global]
+category = "reject"
+description = "A reference narrowed from a borrow of a global's payload, used again after a release whose code may store another variant into a global of the type: a 'final' run at a scope's end, by a store over a value, by a temporary, a '_' target or a destructure, by an owner's last count, 'mem.finalize', a collection's or an arena's death, and a parameter taken by value in a callee; and a region's 'alloc', 'init' or 'aliasRef' that stores the global"
+tags = ["flow"]
+diagnostics = 21
+
+[scenario.enum_release_global_success]
+category = "run"
+description = "Releases beside a reference narrowed from a global's payload that are accepted: a 'final' that stores another global, one run after the reference's last use, and owners of plain data"
+tags = ["flow", "genllvm", "runtime"]
+
 [scenario.enum_typecheck_narrow]
 category = "reject"
 description = "Patterns narrowing to a type the matched value could never be, already narrow, or in another region; a pattern written as a reference that disagrees with the matched value (a region, a stronger permission, a value that is no reference); and a binding narrowed from an 'Rc' that could be changed by another owner (Rc[mut]), which stays refused"
@@ -1182,6 +1198,11 @@ description = "AnyError's refusals: a '?' of an error that is not an Error, whos
 tags = ["typecheck"]
 diagnostics = 4
 
+[scenario.enum_typecheck_anyerror_shape]
+category = "reject"
+description = "An AnyError's error is behind a Uni marked '+ ShapeKeeping': an error whose 'final' stores a variant into a global, converted by '?', and one whose 'toText' pushes to a lock-shared list, converted by AnyError.from, are refused at the converting line (ErrorNotShapeKeeping), each naming the error, the method and that it can't become an AnyError"
+tags = ["typecheck"]
+
 [scenario.enum_option_condition]
 category = "run"
 description = "An Option or a Result as a condition through core's isTrue, true when Some or Ok: 'if' on Some, None, Ok and Err, 'while' running while Some and while Ok, a call's value, a variant's value, a payload that moves still held after the test, Some(false) and Ok(false) true, and '!' over them"
@@ -1486,3 +1507,31 @@ diagnostics = 4
 category = "run"
 description = "A copy of a '&mut' borrow of a local enum stores another variant once the narrowed reference is done with, and each name tests it again"
 tags = ["flow", "genllvm", "runtime"]
+
+[scenario.enum_flow_release_shared]
+category = "reject"
+description = "A reference narrowed into a variant of an enum others share (Rc[mut, Cell]), used again after a death whose final may store another variant into it: at a scope end, by a _ target, a struct holding the value, a parameter taken by value and an owner; refused as the written call is"
+tags = ["flow"]
+diagnostics = 6
+
+[scenario.enum_flow_guard_variant_refused]
+category = "reject"
+description = "A 'match' guard that changes which variant the scrutinee holds, through a call handed a '&mut', a store through one, or a second parameter that is the same value, while the arm still uses the payload it bound (a closure in the arm that captures it uses it): refused (1425) as the same change in the arm's first statement is; the guard assigning the scrutinee by its own name (1168) and a guard that reshapes a 'List' the scrutinee is an element of (1339) stay refused"
+tags = ["flow"]
+diagnostics = 8
+
+[scenario.enum_flow_guard_variant_accepted]
+category = "run"
+description = "A 'match' guard that only reads the payload, and a guard that retypes the value whose payload the arm does not use, are accepted and run"
+tags = ["flow", "runtime"]
+
+[scenario.enum_flow_narrow_retest]
+category = "reject"
+description = "A name narrowed by a test while a 'mut' borrow made before it is held, and a later test of the same name in the same condition that does not renew what the first knew: a test of another name, a test before the call, a call after the last test ('&', '&imm', '&mut', the enum itself; '||' with '!') is refused where the name is used as the variant, naming the 'mut' borrow"
+tags = ["flow"]
+diagnostics = 8
+
+[scenario.enum_narrow_retest_success]
+category = "run"
+description = "A test of a name again at the end of the same condition, after a call that changes it ('p is T && f(r) && p is T'), is a new test, as one nested in the block is: accepted for '&', '&imm', '&mut' and the enum itself, with another operand or a third test after it, and with '||' and '!' in the 'else' and after an 'if' that leaves"
+tags = ["flow"]

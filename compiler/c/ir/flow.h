@@ -202,6 +202,10 @@ void flowGateGlobalOwner(FlowState *fstate, Nodes *args);
 // A call with an argument that may be lent from behind an owner (flowgate.h, flowGateLent)
 struct FnCallNode;
 void flowGateLentCall(FlowState *fstate, struct FnCallNode *call);
+// A call of another module's function handed a borrow of a 'var' global that is not that module's
+// (sets *cont to the borrowed type); the walk passes what each argument carries, the gate NULL
+struct PathSet;
+int flowGateGlobalHanded(struct FnCallNode *call, struct PathSet **argsets, INode **cont);
 // Operands of a call or literal one of which may be a borrow a call returned, held
 // while the others are made (flowgate.h, flowGateHeld)
 void flowGateHeldAsk(FlowState *fstate, Nodes *operands, int call);
@@ -370,11 +374,15 @@ typedef struct {
 // Wrap the expression at 'nodep', whose value is read or thrown away here, in
 // a TempNode when it is a temporary whose death does something
 void flowTempRead(INode **nodep);
+// The same for the base of an assignment's target, when it is such a value
+void flowTempTarget(INode **nodep);
 // Wrap the expression at 'nodep', a value a borrow points at ('&make()',
 // '&make().x'), in a TempNode whatever its type: the borrow needs it kept in a
 // slot, and the loan walk a root to end with its statement. One whose death
 // does nothing is 'kept', as nothing finalizes it.
 void flowTempBorrowed(INode **nodep);
+// Does this expression give what a store left in its target (an ordinary or compound assignment)?
+int flowGivesStored(INode *node);
 
 // What a drop flag holds at run time: which value, if any, its variable holds
 enum DropFlagState {

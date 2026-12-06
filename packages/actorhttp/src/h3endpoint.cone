@@ -245,6 +245,20 @@ pub actor H3Endpoint {
     while slots.len() > 0usize && Instant.now() < limit {
       let z = await aio.sleep(Duration.fromMillis(2i64));
     }
+    // What is left past the deadline is cut, but not silently: each says CONNECTION_CLOSE (H3_NO_ERROR) first, so its
+    // peer sees the close within a round trip instead of waiting out its own idle timeout (row 1090). The sends need a
+    // moment to go before the group ends them
+    if slots.len() > 0usize {
+      i = 0usize;
+      while i < slots.len() {
+        slots[i].conn.abortNow();
+        i = i + 1usize;
+      }
+      let flushed = Instant.now() + Duration.fromMillis(200i64);
+      while slots.len() > 0usize && Instant.now() < flushed {
+        let z = await aio.sleep(Duration.fromMillis(2i64));
+      }
+    }
     let c = group.cancel();
     sock = UdpSocket.none();
     true
@@ -672,6 +686,8 @@ actor H3ConnActor is ExchangeHost {
   told: bool;                         // the endpoint has been told the handshake is done
   ended: bool;
   idsSent: u64;                       // the value's idsEpoch the endpoint holds the IDs of
+  poked: bool;                        // a walk has sent for a drive that has not run
+  asking: Arc[Mutex, Asking];         // the box askHandler passes a request and its answer through, kept (responder.cone)
   guard: H3LiveGuard;
 
   fn init(self: &new, id: u64, ep: H3Endpoint, acc: Arc[imm, Uni[httpclient.H3Acceptor]], bound: SocketAddr,
@@ -687,7 +703,8 @@ actor H3ConnActor is ExchangeHost {
     }
     *self = Self(id: id, ep: Some[H3Endpoint](ep), acc: acc, bound: bound, peer: peer, tx: tx, group: group,
       backlog: backlog, conn: None[H3ServerAdapter], hx: hx, tm: actors.Timer.within(&group), driving: false,
-      again: false, timerDue: false, told: false, ended: false, idsSent: unreadEpoch, guard: H3LiveGuard(true));
+      again: false, timerDue: false, told: false, ended: false, idsSent: unreadEpoch, poked: false,
+      asking: newAsking(), guard: H3LiveGuard(true));
   }
 
   // The value out of its place, for a call that needs it beside the handler half (and 'putConn' to give it back)
@@ -742,6 +759,19 @@ actor H3ConnActor is ExchangeHost {
     selfactor.drive();
   }
 
+  // The endpoint's shutdown deadline has passed: end the connection now, CONNECTION_CLOSE sent and every request open
+  // failed
+  pub async fn abortNow(self) {
+    if ended {return;}
+    var held = self.takeConn();
+    match &mut held {
+      case let &mut Some(a) {a.abort();}
+      else {}
+    }
+    self.putConn(held);
+    selfactor.drive();
+  }
+
   // The Timer's deadline, for the connection's life: each time it comes the value handles its timeout. It ends
   // when the Timer does (finishEnd stopped it, or the endpoint's group was cancelled)
   pub async fn timerLoop(self) {
@@ -764,6 +794,7 @@ actor H3ConnActor is ExchangeHost {
   // awaited, and another message may arrive then: it feeds the value and sets 'again'). Every pass awaits
   // 'sends', itself a message to this actor, so the messages already waiting are handled between passes
   pub async fn drive(self) {
+    poked = false;
     if driving {
       again = true;
       return;
@@ -956,97 +987,7 @@ actor H3ConnActor is ExchangeHost {
     ep = None[H3Endpoint];
   }
 
-  // ---- the Exchange's calls: the handler half's, then a drive
-
-  pub async fn xRespond(self, stream: u32, rid: u64, head: ResponseHead, body: String) {
-    var held = self.takeConn();
-    match &mut held {
-      case let &mut Some(a) {
-        match &mut hx {
-          case let &mut Some(h) {h.xRespond(a, selfactor, stream, rid, head, body);}
-          else {}
-        }
-      }
-      else {}
-    }
-    self.putConn(held);
-    selfactor.drive();
-  }
-
-  pub async fn xStart(self, stream: u32, rid: u64, head: ResponseHead, framing: BodyLength) {
-    var held = self.takeConn();
-    match &mut held {
-      case let &mut Some(a) {
-        match &mut hx {
-          case let &mut Some(h) {h.xStart(a, selfactor, stream, rid, head, framing);}
-          else {}
-        }
-      }
-      else {}
-    }
-    self.putConn(held);
-    selfactor.drive();
-  }
-
-  pub async fn xWrite(self, stream: u32, rid: u64, data: String, rp: actors.ReplyOf[Result[usize, ServerError]]) {
-    var held = self.takeConn();
-    match &mut held {
-      case let &mut Some(a) {
-        match &mut hx {
-          case let &mut Some(h) {h.xWrite(a, selfactor, stream, rid, data, rp);}
-          else {rp.answer(Err[usize, ServerError](ServerError.closed()));}
-        }
-      }
-      else {rp.answer(Err[usize, ServerError](ServerError.closed()));}
-    }
-    self.putConn(held);
-    selfactor.drive();
-  }
-
-  pub async fn xFinish(self, stream: u32, rid: u64, rp: actors.ReplyOf[Result[u64, ServerError]]) {
-    var held = self.takeConn();
-    match &mut held {
-      case let &mut Some(a) {
-        match &mut hx {
-          case let &mut Some(h) {h.xFinish(a, selfactor, stream, rid, rp);}
-          else {rp.answer(Err[u64, ServerError](ServerError.closed()));}
-        }
-      }
-      else {rp.answer(Err[u64, ServerError](ServerError.closed()));}
-    }
-    self.putConn(held);
-    selfactor.drive();
-  }
-
-  pub async fn xDrop(self, stream: u32, rid: u64, spare: RequestHead) {
-    var held = self.takeConn();
-    match &mut held {
-      case let &mut Some(a) {
-        match &mut hx {
-          case let &mut Some(h) {h.xDrop(a, selfactor, stream, rid, spare);}
-          else {}
-        }
-      }
-      else {}
-    }
-    self.putConn(held);
-    selfactor.drive();
-  }
-
-  pub async fn xBodyRead(self, stream: u32, rid: u64, rp: actors.ReplyOf[Result[Option[String], BodyError]]) {
-    var held = self.takeConn();
-    match &mut held {
-      case let &mut Some(a) {
-        match &mut hx {
-          case let &mut Some(h) {h.xBodyRead(a, selfactor, stream, rid, rp);}
-          else {rp.answer(Err[Option[String], BodyError](BodyError.cancelled()));}
-        }
-      }
-      else {rp.answer(Err[Option[String], BodyError](BodyError.cancelled()));}
-    }
-    self.putConn(held);
-    selfactor.drive();
-  }
+  // ---- the handler half's calls, then a drive
 
   pub async fn xBodyAll(self, stream: u32, rid: u64, limit: usize, rp: actors.ReplyOf[Result[String, BodyError]]) {
     var held = self.takeConn();
@@ -1063,50 +1004,8 @@ actor H3ConnActor is ExchangeHost {
     selfactor.drive();
   }
 
-  pub async fn xBodyTo(self, stream: u32, rid: u64, sink: ChunkSink, src: ChunkSource) {
-    var held = self.takeConn();
-    match &mut held {
-      case let &mut Some(a) {
-        match &mut hx {
-          case let &mut Some(h) {h.xBodyTo(a, selfactor, stream, rid, sink, src);}
-          else {sink.end(Ending.Failed(AnyError.from(BodyError.cancelled())));}
-        }
-      }
-      else {sink.end(Ending.Failed(AnyError.from(BodyError.cancelled())));}
-    }
-    self.putConn(held);
-    selfactor.drive();
-  }
-
-  pub async fn xBodyBack(self, stream: u32, rid: u64, b: IoBuf) {
-    var held = self.takeConn();
-    match &mut held {
-      case let &mut Some(a) {
-        match &mut hx {
-          case let &mut Some(h) {h.xBodyBack(a, selfactor, stream, rid, b);}
-          else {}
-        }
-      }
-      else {}
-    }
-    self.putConn(held);
-    selfactor.drive();
-  }
-
-  pub async fn xBodyStop(self, stream: u32, rid: u64, why: Ending) {
-    var held = self.takeConn();
-    match &mut held {
-      case let &mut Some(a) {
-        match &mut hx {
-          case let &mut Some(h) {h.xBodyStop(a, selfactor, stream, rid, why);}
-          else {}
-        }
-      }
-      else {}
-    }
-    self.putConn(held);
-    selfactor.drive();
-  }
+  // HTTP/3 keeps no head to lend: a request's head given back is dropped (takeHttp never asks for it)
+  pub async fn xRecycle(self, head: RequestHead) {}
 
   pub async fn xBodyDrop(self, stream: u32, rid: u64) {
     var held = self.takeConn();
@@ -1123,12 +1022,27 @@ actor H3ConnActor is ExchangeHost {
     selfactor.drive();
   }
 
+  pub async fn xBodyPiece(self, stream: u32, rid: u64, rp: actors.ReplyOf[Result[Option[IoBuf], BodyError]]) {
+    var held = self.takeConn();
+    match &mut held {
+      case let &mut Some(a) {
+        match &mut hx {
+          case let &mut Some(h) {h.xBodyPiece(a, selfactor, stream, rid, rp);}
+          else {rp.answer(Err[Option[IoBuf], BodyError](BodyError.cancelled()));}
+        }
+      }
+      else {rp.answer(Err[Option[IoBuf], BodyError](BodyError.cancelled()));}
+    }
+    self.putConn(held);
+    selfactor.drive();
+  }
+
   // ---- a handler that returns its response (responder.cone): as ConnActor's, each followed by a drive
 
   // The request as the value, or None if it is gone (or no server owns the endpoint)
   fn takeHttp(self, stream: u32, rid: u64) Option[HttpRequest] {
     match &mut hx {
-      case let &mut Some(h) {return h.takeHttp(selfactor, stream, rid);}
+      case let &mut Some(h) {return h.takeHttp(selfactor, stream, rid, false);}
       else {}
     }
     None[HttpRequest]
@@ -1149,10 +1063,10 @@ actor H3ConnActor is ExchangeHost {
     self.putConn(held);
   }
 
-  pub async fn xServe(self, stream: u32, rid: u64, h: HttpResponder) {
+  pub async fn xServe(self, stream: u32, rid: u64, h: HttpHandler) {
     match self.takeHttp(stream, rid) {
       case var Some(req) {
-        let asked = askHandler(h, req);
+        let asked = askHandler(h, req, &asking);
         let resp = await asked;
         self.answerWith(stream, rid, resp);
         selfactor.drive();
@@ -1164,6 +1078,104 @@ actor H3ConnActor is ExchangeHost {
         }
       }
     }
+  }
+
+  // ---- a streamed response body (serverexchanges.cone's header). The walk runs in its request's cancel group, so
+  // the drive it asks for is sent in the connection's own
+
+  pub async fn xWalk(self, stream: u32, rid: u64) {
+    var got = None[PieceGen];
+    match &mut hx {
+      case let &mut Some(h) {got = h.takeWalk(stream, rid);}
+      else {}
+    }
+    match got {
+      case var Some(body) {
+        var going = true;
+        while going {
+          let step = await body.next(None[IoBuf]);
+          let next = self.walkStep(stream, rid, step, cutError() is Some);
+          let started = self.poke();
+          going = next == walkAgain;
+          // As ConnActor's: a drive this piece asked for runs, and what is in the mailbox is handled, before the
+          // generator is stepped again (row 1134)
+          #if #defined("MUT_NO_WRITE_TURN") {} #else {
+            if going && started {
+              let me = selfactor;
+              let grp = group;
+              _ = await actors.Awaitable[bool].make(
+                fn(rp: actors.ReplyOf[bool]) [me, grp] {
+                  // (what 'withGroup' runs moves nothing out of what it captures, so the reply passes through a Mutex)
+                  let box = Arc[Mutex, Option[actors.ReplyOf[bool]]](Some[actors.ReplyOf[bool]](rp));
+                  actors.withGroup(&grp, fn() [me, box] {
+                    let slot = &mut *box;
+                    me.xTurned(slot.take().unwrap());
+                  });
+                });
+            }
+          }
+          if next == walkWait {
+            // MUTANT: as ConnActor's
+            #if #defined("MUT_NO_ROOM_WAIT") {going = true;} #else {
+              let me = selfactor;
+              going = await actors.Awaitable[bool].make(
+                fn(rp: actors.ReplyOf[bool]) [me, stream, rid] {me.xRoom(stream, rid, rp);});
+            }
+          }
+        }
+      }
+      else {}
+    }
+    match &mut hx {
+      case let &mut Some(h) {h.served(rid);}
+      else {}
+    }
+  }
+
+  // 'walkStep' with the value beside the handler half; over when either is gone (an HTTP/3 body never answers walkAbort)
+  fn walkStep(self, stream: u32, rid: u64, step: Option[PieceItem], cut: bool) u32 {
+    var next = walkOver;
+    var held = self.takeConn();
+    match &mut held {
+      case let &mut Some(a) {
+        match &mut hx {
+          case let &mut Some(h) {next = h.walkStep(a, selfactor, stream, rid, step, cut);}
+          else {}
+        }
+      }
+      else {}
+    }
+    self.putConn(held);
+    next
+  }
+
+  pub async fn xRoom(self, stream: u32, rid: u64, rp: actors.ReplyOf[bool]) {
+    match &mut hx {
+      case let &mut Some(h) {h.xRoom(stream, rid, rp);}
+      else {rp.answer(false);}
+    }
+  }
+
+  // A walk has queued something: the running drive goes round again, or one is sent for
+  // (true when it asked for a drive, or a running one's another round, that was not asked for already)
+  fn poke(self) bool {
+    if ended {return false;}
+    if driving {
+      let fresh = !again;
+      again = true;
+      return fresh;
+    } else if !poked {
+      poked = true;
+      let me = selfactor;
+      actors.withGroup(&group, fn() [me] {me.drive();});
+      return true;
+    }
+    false
+  }
+
+  // The walk's turn (xWalk): sent in the connection's group, so it runs after what is already in the mailbox
+  pub async fn xTurned(self, rp: actors.ReplyOf[bool]) {
+    rp.answer(true);
   }
 
   pub async fn xInterim(self, stream: u32, rid: u64, head: ResponseHead) {
@@ -1197,20 +1209,6 @@ actor H3ConnActor is ExchangeHost {
       }
       else {to.staleRequest(rp);}
     }
-  }
-
-  pub async fn handOut(self, stream: u32, rid: u64, rp: actors.ReplyOf[Result[Exchange, ServerError]], to: ServerActor) {
-    var held = self.takeConn();
-    match &mut held {
-      case let &mut Some(a) {
-        match &mut hx {
-          case let &mut Some(h) {h.handOut(a, selfactor, stream, rid, rp, to, ended);}
-          else {to.stale(rp);}
-        }
-      }
-      else {to.stale(rp);}
-    }
-    self.putConn(held);
   }
 
   pub async fn refuse(self, stream: u32, rid: u64) {

@@ -35,7 +35,7 @@ import http use *;
 import httpclient use Request;
 import actors;
 import aio;
-import actorhttp use HttpClient, Server, ServerConfig, Exchange;
+import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpRequest, HttpReply, HttpResponse;
 
 extern {
   fn @c(system) GetCurrentProcess() usize;
@@ -219,18 +219,18 @@ fn arrived(g: Gate) actors.Awaitable[u32] {
 }
 
 actor Handler {
-  ex: Exchange;
+  req: HttpRequest;
   idx: u32;
   tally: Tally;
   gate: Gate;
   gated: bool;
 
-  pub async fn run(self) {
-    tally.note(idx, ex.request.peer.port());
+  pub async fn run(self, reply: HttpReply) {
+    tally.note(idx, req.peer.port());
     if gated {
       let w = await arrived(gate);
     }
-    ex.text(200u16, "0123456789012345678901234567890123456789012345678901234567890123");
+    reply.answer(HttpResponse.bytes(200u16, String.from("0123456789012345678901234567890123456789012345678901234567890123")));
   }
 }
 
@@ -243,7 +243,7 @@ actor Acceptor {
 
   // Listens on addr (port 0: any), tells the port as idx * 65536 + port
   pub async fn open(self, addr: SocketAddr, ports: Sender[u32]) {
-    let r = await actorhttp.listen(addr, ServerConfig.make());
+    let r = await actorhttp.listen(addr, ServerConfig.make().routes(HttpRoutes.make().queue("", "/")));
     var res = r;
     var p = 0u32;
     match &mut res {
@@ -258,8 +258,9 @@ actor Acceptor {
       let n = await server.next();
       match n {
         case var Ok(ok) {
-          let h = Handler(ok, idx, tally, gate, gated);
-          h.run();
+          let rq, rp = ok.(request, reply);
+          let h = Handler(rq, idx, tally, gate, gated);
+          h.run(rp);
         }
         case let Err(e) {break;}
       }

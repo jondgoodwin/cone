@@ -14,14 +14,14 @@
     <div class="text">
 
 	<p style="margin-left: 40px;"><i>Note: Built: the codec core (the <span class="pre">streams</span> package, with
-		deflate, zstd and the hashes meeting it), the <span class="pre">Reader</span> and <span class="pre">Writer</span> of
+		deflate, zstd and the hashes satisfying it), the <span class="pre">Reader</span> and <span class="pre">Writer</span> of
 		one actor, and the stages between actors (the <span class="pre">stages</span> package). Not built yet: TLS records
 		and HTTP/1 framing as stages (the sample below starts at the socket), and a stage that serves several streams at
 		once; about thirty packages still have a <span class="pre">feed</span> and <span class="pre">pull</span> of their
 		own, to be refitted onto this.</i></p>
 
 	<p>A file, a socket, a compressed body and a hash all move bytes in pieces, and a program wants to join them without
-		each pair of them meeting in its own way. Cone gives a stream three layers, and one rule that holds in all of them:
+		each pair of them satisfying in its own way. Cone gives a stream three layers, and one rule that holds in all of them:
 		<b>a buffer is owned by exactly one stage at a time, and moves between stages; it is shared only by saying so</b>.
 		This page takes the layers in turn, each with a small example, and ends with how a stream is cancelled.</p>
 
@@ -31,7 +31,7 @@
 		<span class="pre">feed</span> what has arrived, in any pieces; <span class="pre">pull</span> output into a buffer's spare
 		room and learn what it waits for (<span class="pre">NeedInput</span>, <span class="pre">MoreOutput</span>,
 		<span class="pre">Done</span> or <span class="pre">Failed</span>); and <span class="pre">finish</span> when no more input
-		will come. Inflate, deflate, the zstd pair and the hashes meet it, so one loop serves them all:</p>
+		will come. Inflate, deflate, the zstd pair and the hashes satisfy it, so one loop serves them all:</p>
 <pre>
 var inf = deflate.Inflater.make(deflate.Format.Gzip);
 var out = List[u8].withCapacity(size);
@@ -81,20 +81,31 @@ match r.peek(4usize) {                 // the first four bytes, or None (too few
 		<span class="pre">ChunkSource</span> gets emptied ones back (<span class="pre">giveBack</span>) and can be told to
 		<span class="pre">stop(why)</span>. The library's own
 		stages are generic actors: <span class="pre">TransformStage[T]</span> for any transform and
-		<span class="pre">HashStage[D]</span> for a digest that passes the chunk on untouched. The ends of a pipeline in the
-		OS are actors too, in their own package, <span class="pre">stageio</span>;
-		they are over <span class="pre">aio</span>: <span class="pre">FileSink</span> writes the chunks to a
-		file and <span class="pre">FileSource</span> reads a file into a stream, <span class="pre">SocketSource</span>
-		reads a connection into one. Each stops when the cancel group it works in is cancelled. A
-		<span class="pre">FileSink</span> that fails (a write, or a cancel) leaves the partly written file as it is (made with <span class="pre">removeOnFailure</span>, <span class="pre">FileSink(name, done, true)</span>, it closes and removes a file it had opened, and touches nothing if its open failed), and
-		tells its <span class="pre">Oneshot</span> why. A zip archive arriving as a stream is read by
-		<span class="pre">archivestage</span>'s <span class="pre">ArchiveStage</span>, a sink over <span class="pre">zipfile</span>'s
-		<span class="pre">ArchiveStream</span> that calls a function of the caller's at each entry's start for a
-		<span class="pre">ChunkSink</span> and sends that sink the entry's data and its own <span class="pre">end</span>; the archive's
-		verdict, which only the central directory at the archive's end can give, comes apart from the entries, on a
-		<span class="pre">Oneshot</span>. The other way, <span class="pre">archivestage</span>'s <span class="pre">ZipSource</span> is a source
+		<span class="pre">HashStage[D]</span> for a digest that passes the chunk on untouched.
+		The ends of a stream in the OS, in their own package, <span class="pre">stageio</span>, over <span class="pre">aio</span>,
+		have moved on to streams as generators (<span class="pre">stages.PieceGen</span>, an async generator its consumer
+		walks): <span class="pre">fileSource</span>, <span class="pre">socketSource</span>, <span class="pre">connectSource</span>
+		and <span class="pre">pipeSource</span> are generators over their reads, <span class="pre">fileSink</span> and
+		<span class="pre">pipeSink</span> walk one into a file or a pipe, and <span class="pre">runChild</span> gives a child
+		process's output and error as two of them (the child is killed when nothing is left reading it, or when the group it was started in is cancelled; one
+		stream dropped, or cut off in its walker's group, while the other is held is drained and thrown away). A source is inline: it runs only when it is
+		walked, and reads in turn with its walker; <span class="pre">stages.ahead</span> gives overlap, by putting it in an
+		actor of its own. It ends once, gives a failure as one <span class="pre">Err</span>, and a cut as an <span class="pre">Err</span>
+		holding <span class="pre">cancelgroups.Cancelled</span> (<span class="pre">stages.cutError()</span> gives that error
+		to a source of another package). A <span class="pre">fileSink</span> that fails leaves the partly
+		written file as it is (called with <span class="pre">removeOnFailure</span>, <span class="pre">fileSink(g, name, done, true)</span>,
+		it closes and removes a file it had opened, and touches nothing if its open failed), and tells its
+		<span class="pre">Oneshot</span> why. Until the stage traits go, <span class="pre">stages.GenSource</span> walks a generator
+		into a <span class="pre">ChunkSink</span> and <span class="pre">stages.sinkStream</span> gives a
+		<span class="pre">ChunkSink</span> whose chunks are a generator. Both are transitional. The second's stream already runs
+		apart from its walker and must not be put behind <span class="pre">ahead</span>. A zip archive arriving as a stream is read by
+		<span class="pre">archivestage</span>'s <span class="pre">zipEntries</span>, which takes the archive's bytes (a
+		<span class="pre">PieceGen</span>) and gives a generator of entries, each a <span class="pre">zipfile.Local</span> header and a
+		<span class="pre">PieceGen</span> of its data, in the archive's order (a <span class="pre">stages.splitStream</span> over
+		<span class="pre">zipfile</span>'s <span class="pre">ArchiveStream</span>); the archive's verdict, which only the central
+		directory at the archive's end can give, comes apart from the entries, as a <span class="pre">Future</span>. The other way, <span class="pre">archivestage</span>'s <span class="pre">ZipSource</span> is a source
 		that drains a <span class="pre">zipfile</span> <span class="pre">ZipWriter</span> into chunks, and its
-		<span class="pre">saveTo</span> writes a writer to a file through <span class="pre">FileSink</span> and answers a
+		<span class="pre">saveTo</span> writes a writer to a file through <span class="pre">fileSink</span> and answers a
 		<span class="pre">Oneshot</span> once, removing the file if the save failed or was cancelled. A consumer that fails, or needs no more, ends the work feeding it
 		by calling <span class="pre">stop(why)</span> on its source: the first terminal event a source sees decides (a stop after
 		the source's end, or a second stop, does nothing), the source still sends its one <span class="pre">end</span>
@@ -105,7 +116,11 @@ match r.peek(4usize) {                 // the first four bytes, or None (too few
 		cancel a whole scope from above; the two arriving together is harmless. (The library's sinks do not call
 		<span class="pre">stop</span> yet.)</p>
 	<p><b>Credit is the buffers.</b> A stage sends only while its window of bytes (256 KiB by default) has room; the
-		buffers come from a pool, are taken only when there is data, and are sized to it; and the consumer gives the same
+		buffers come from a pool (a <span class="pre">ChunkPool</span> the program shares among a connection's or a
+		pipeline's stages, or else the one default pool of the process, an eighth of <span class="pre">iobuf</span>'s bound on
+		bytes held, which <span class="pre">defaultPool()</span> gives and which <span class="pre">GenSource</span>
+			and <span class="pre">archivestage</span> draw from too), are taken only when there is data, and are sized to
+			it; and the consumer gives the same
 		buffer back when it has <i>finished</i> with the chunk, which is the acknowledgement that lets the next go. A slow
 		consumer therefore holds a fast producer to its window; an idle stream holds almost nothing.
 		<b>The end, and an error, travel forward</b> as the call <span class="pre">end(how)</span> after the last chunk:
@@ -114,15 +129,15 @@ match r.peek(4usize) {                 // the first four bytes, or None (too few
 		(and need not drop it at its own <span class="pre">end</span>) without a reference cycle keeping the pair alive.
 		A stage that awaits in <span class="pre">accept</span> (a file write) keeps its stream's order with an
 		<span class="pre">ChunkInbox</span>, so one stream's chunks are handled in order and a stalled stream holds up no other.</p>
-	<p>A pipeline is built from the sink end back, each stage made with the one after it. Here a gzip stream arrives on a
-		socket, is inflated, hashed and written to a file (<span class="pre">packages/stageio/examples/streamsample.cone</span>,
-		compiled and run):</p>
+	<p>With stage actors a pipeline is built from the sink end back, each stage made with the one after it. As generators
+		it is built from the source on. Here a gzip stream arrives on a socket, is inflated, hashed and written to a file
+		(<span class="pre">packages/stageio/examples/streamsample.cone</span>, compiled and run, in an actor's behaviour):</p>
 <pre>
-let sink = FileSink(String.from(name), fileTx);   // fileTx: OneshotSender[Result[u64, AnyError]]
-let hash = HashStage[cryptohash.Sha256](sink, cryptohash.Sha256.make(), Checker(want));
-let inf = TransformStage[deflate.Inflater](hash, deflate.Inflater.make(deflate.Format.Gzip));
-let src = SocketSource(inf);
-src.start(SocketAddr.localhost(port));
+let body = transformed(ahead(connectSource(SocketAddr.localhost(port))),    // the socket is read while inflating
+  deflate.Inflater.make(deflate.Format.Gzip));
+let walk, digest = digested(body, cryptohash.Sha256.make());
+fileSink(walk, name, done);         // done: OneshotSender[Result[u64, AnyError]]
+let r = await digest;
 </pre>
 	<p>The same job without a stream reads the whole body, inflates it in one call, hashes the result and writes the file
 		in one call (<span class="pre">streamsample.cone</span> runs both, on the same input). The stream holds a few

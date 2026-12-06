@@ -1,6 +1,6 @@
 # run.ps1: the streaming scenario (row 429, work item D2) from one command.
 #
-#   run.ps1 [-Alloc crt|mi|sn|cn] [-Instrument] [-Routed] [-Conns 300] [-Sustain 120] [-Idle 30] [-Burst 60] [-Seed 429]
+#   run.ps1 [-Alloc crt|mi|sn|cn] [-Instrument] [-Conns 300] [-Sustain 120] [-Idle 30] [-Burst 60] [-Seed 429]
 #           [-Mix 70,10,10,10] [-Workers 4] [-Think 100] [-Out <dir>]
 #
 # A server (server.cone, actorhttp) and a load client (client.cone, httpclient) as two processes of their own, so
@@ -14,8 +14,8 @@
 # The defaults are the full scenario. Fewer connections and shorter phases (-Conns 60 -Sustain 20 -Idle 12 -Burst 10)
 # suit a loaded machine; a run on one is marked "loaded" in the JSON when the machine's CPU was over 25% on average.
 #
-# -Routed serves through a router's queue route (the routed server: connections are actors) instead of the I/O
-# thread's server; the result then says routed=true. Either way the JSON carries ioThreadOwnCpu from the server's
+# The server is the router's respond-route server (the I/O thread's own server, which a -Routed switch once compared it
+# with, is gone: the switch went with it). The JSON carries ioThreadOwnCpu from the server's
 # IOTIMES line: the I/O thread's own CPU (user + kernel over its life), not all the CPU spent on I/O.
 #
 # -Alloc swaps the server's allocator at the link (row 428's libraries in C:\src\zz-cnmalloc\alloc; cn waits for row 425). -Instrument is accepted and
@@ -25,7 +25,6 @@
 param(
   [ValidateSet('crt', 'mi', 'sn', 'cn')][string]$Alloc = 'crt',
   [switch]$Instrument,
-  [switch]$Routed,
   [int]$Conns = 300,
   [int]$Sustain = 120,
   [int]$Idle = 30,
@@ -115,7 +114,7 @@ $cpuBefore = Machine-Cpu
 $srvLog = Join-Path $Out 'server.log'
 $cliLog = Join-Path $Out 'client.log'
 if ($Alloc -ne 'crt') { $env:_LINK_ = "`"$allocLib`"" }
-$srv = Start-Congo 'server.cone' "0 $Workers$(if ($Routed) { ' routed' })" $srvLog $srvDir
+$srv = Start-Congo 'server.cone' "0 $Workers" $srvLog $srvDir
 Start-Sleep -Milliseconds 300
 Remove-Item Env:_LINK_ -ErrorAction SilentlyContinue   # the server's process tree has its environment now
 $port = $null
@@ -170,7 +169,6 @@ $wallS = [math]::Max(1, ($client.wallMs / 1000))
 $doc = [ordered]@{
   scenario   = 'streamload'
   alloc      = $Alloc
-  routed     = [bool]$Routed
   ioThreadOwnCpu = $io
   instrument = [ordered]@{ requested = [bool]$Instrument; files = $null; note = 'row 424 tables not landed; an instrumented run is never timed' }
   loaded     = ($avgCpu -gt 25)

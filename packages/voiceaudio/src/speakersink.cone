@@ -1,12 +1,17 @@
 // ======== The speaker as a sink: SpeakerSink ========
 //
 // Playback through the thread edge (stages' ValueEdge, into a thread; Ruminations/design-audio-streaming-2026-11-09.md).
-// A producer in the stage world (a TTS, a sentence splitter) sends `AudioBlock`s to `sink()`; the edge's attendant
-// puts them on the ring; a FEEDER THREAD of ours (a Cone thread; SDL's own audio thread never runs Cone code)
-// takes them with `tryRecv` and hands them to SDL's push stream, keeping `aheadMs` of sound queued there. SDL's stream
-// stays the jitter buffer, so what a late wake-up costs is queue depth, not a glitch.
+// A producer in the stage world (a TTS, a sentence splitter) is an `AudioBlockGen` (micsource.cone) handed to `play`;
+// a walker (stages' GenValueSource, while the edge still speaks ValueSink: row 808) steps it against the edge's credit
+// and the edge's attendant puts the blocks on the ring; a FEEDER THREAD of ours (a Cone thread; SDL's own audio thread
+// never runs Cone code) takes them with `tryRecv` and hands them to SDL's push stream, keeping `aheadMs` of sound queued
+// there. SDL's stream stays the jitter buffer, so what a late wake-up costs is queue depth, not a glitch.
 //
-//   producer -> sink() [attendant] -> ring -> feeder thread -> SDL stream -> SDL's thread -> the device
+//   AudioBlockGen -> play [walker] -> [attendant] -> ring -> feeder thread -> SDL stream -> SDL's thread -> the device
+//
+// ONE GENERATOR PER SINK. `play` is called once; a second would be a second producer on the one stream (its blocks
+// interleaved, two ends). Dropping the generator before its end stops the walk; the sink is ended and the feeder
+// flushes as at any end.
 //
 // THE VOICE WINDOW. `aheadMs` is 60 for voice: the smallest safe value at 24 busy threads in the timing run
 // (packages/audiodevice/examples/feedtiming.cone, window B of 9 Nov, C:\src\zz-cone-module-tools\window-1109b.log:
@@ -165,8 +170,12 @@ pub struct SpeakerSink {
     SpeakerSink(speaker, Some[thread.Thread[i32]](t), stopFlag, shared, handle)
   }
 
-  // The sink to attach a producer to
-  pub fn sink(self: &) ValueSink[AudioBlock] { sinkHandle.clone() }
+  // Plays the blocks of a generator, against the speaker's credit (a slow speaker slows the generator, and nothing
+  // else). Once per sink
+  pub fn play(self: &, blocks: AudioBlockGen) {
+    let walker = GenValueSource[AudioBlock](sinkHandle.clone());
+    walker.start(blocks);
+  }
 
   // The generation to stamp new blocks with (AudioBlock.of); `cutOff` makes it one higher
   pub fn generation(self: &) u32 { shared.generation.load() }
