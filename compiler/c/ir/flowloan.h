@@ -568,8 +568,20 @@ void loanFlightActivate(uint32_t mark, uint32_t receiver, int access, INode *nod
 // where one may write and the other may write or is '&imm' ('frozen' for the latter);
 // 'bbeyond' is 'b's 'abeyond'. Reported once at 'node', the later argument; 'anum' and
 // 'bnum' count from 1, 0 being a receiver
+// 'abeyond' and 'bbeyond' may carry PwWayHolds: the loans the argument carries give it ways its
+// type does not show (loanArgHeld), and 'anum' or 'bnum' LoanArgFn is the function value called
+// (row 1059)
+#define LoanArgFn 0xFFFFFFFFu
 int loanArgsTwice(PathSet *a, int aholds, int abeyond, PathSet *b, int bbeyond, int frozen, INode *node,
     uint32_t anum, uint32_t bnum);
+
+// The PwWays the loans of 'set' give an argument carrying them: for a borrowed reference
+// ('refarg'), those it holds further on
+int loanArgHeld(PathSet *set, int refarg);
+
+// Does the argument carrying 'set' hold its own borrow of a variable holding a '&uni' and another
+// borrow through that reference? Reports at 'node' if so (row 1059)
+int loanArgHoldsTwo(PathSet *set, int refarg, INode *node, uint32_t anum);
 
 // A call handed a borrow through a shared 'mut' owner and an unmarked erased closure (row 1207):
 // the loan 'set' carries that passes through one (0 if none), and the report, at 'node', with

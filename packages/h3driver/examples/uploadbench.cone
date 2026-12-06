@@ -1,6 +1,6 @@
 // uploadbench: one large request body uploaded over loopback by HTTP/1.1 (plain), HTTP/2 (TLS, ALPN)
 // and HTTP/3 (TLS over QUIC), through the path a pipeline's user takes: 'client.upload(req,
-// BodyLength.sized(n), body)', the body a ListSource into a 'stages.sinkStream', against this package's actorhttp
+// BodyLength.sized(n), body)', the body a generator (listSource), against this package's actorhttp
 // server, which reads the whole body and answers its length (and, with 'sum', a position-weighted
 // checksum). It lives here because h3driver is the plug-in actorhttp cannot import.
 //
@@ -39,7 +39,7 @@ import stdio use *;
 import fs;
 import path use Path;
 import sync use Oneshot, OneshotSender, OneshotReceiver, Channel, Sender, Receiver;
-import collections use List, String;
+import collections use List, String, AnyError;
 import time use Instant;
 import iobuf use IoBuf;
 import iocore use SocketAddr;
@@ -48,7 +48,7 @@ import httpclient use Request;
 import tls;
 import actors;
 import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpHandler, HttpRequest, HttpResponse;
-import stages use ChunkSink, ChunkSource, Ending, ChunkWindow, sinkStream;
+import stages use PieceItem;
 import h3driver;
 
 const blockSize = 65536usize;
@@ -95,53 +95,15 @@ fn expectedSum(size: u64) u64 {
   h
 }
 
-// ---- the source: the block repeated, a block per chunk, lent from a 256 KiB window ----
+// ---- the source: the block repeated, a block per chunk, a generator ----
 
-actor ListSource is ChunkSource {
-  down: ChunkSink;
-  link: ChunkWindow;
-  data: List[u8];
-  left: u64;
-  over: bool;
-
-  pub fn init(self: &new, down: ChunkSink, data: List[u8], total: u64) {
-    *self = Self(down: down, link: ChunkWindow.own(262144usize), data: data, left: total, over: false);
-    down.attach(selfactor);
-  }
-
-  pub async fn start(self) { self.pump(); }
-
-  pub async fn giveBack(self, b: IoBuf) {
-    link.give(b);
-    self.pump();
-  }
-
-  pub async fn stop(self, why: Ending) {
-    if !over {
-      over = true;
-      down.end(why);
-    }
-  }
-
-  fn pump(self) {
-    var more = !over;
-    while more {
-      if left == 0u64 {
-        over = true;
-        down.end(Ending.Finished);
-        more = false;
-      } else {
-        match link.take(blockSize) {
-          case is None { more = false; }
-          case let Some(b) {
-            var buf = b;
-            buf.append(data.view());
-            left = left - u64.from(blockSize);
-            down <- buf;
-          }
-        }
-      }
-    }
+async fn listSource(data: List[u8], total: u64) yields fn(back: Option[IoBuf]) PieceItem {
+  var left = total;
+  while left > 0u64 {
+    var buf = IoBuf(blockSize);
+    _ = buf.append(data.view());
+    left = left - u64.from(blockSize);
+    yield Ok[IoBuf, AnyError](buf);
   }
 }
 
@@ -243,15 +205,12 @@ fn versionFor(p: u32) Version {
 actor Uploader {
   client: HttpClient;
 
-  // Sends 'size' bytes from a ListSource through 'client.upload', and sends 'done' the server's answer
+  // Sends 'size' bytes from a generator through 'client.upload', and sends 'done' the server's answer
   // text if the status and the version are right ("" if the upload or the answer went wrong)
   pub async fn run(self, url: String, size: u64, want: Version, done: OneshotSender[String]) {
     var said = String();
     var good = false;
-    let sink, body = sinkStream();
-    let answer = client.upload(Request.make("POST", url.view()), BodyLength.sized(size), body);
-    let g = ListSource(sink, blockBytes(), size);
-    g.start();
+    let answer = client.upload(Request.make("POST", url.view()), BodyLength.sized(size), Uni(listSource(blockBytes(), size)));
     let r = await answer;
     match r {
       case let Ok(bs) {

@@ -1,12 +1,11 @@
-// A stop from the sink that a body goes to (BodyFeed.stop, ChunkSource.stop): 'to(sink)' of a 1 GiB body
-// (against a loopback server of the package's own: /big/N answers N bytes), the sink stopping its source
-// at its 2nd chunk:
-//   1. the fetch is cancelled: the server's writes fail, the sink took far fewer than 1 GiB, and it heard
-//      one end, Failed, carrying the sink's own reason ("enough"); a second stop does nothing;
+// A stop by the walker of a body (it drops the generator): 'bs.body' of a 1 GiB body (against a loopback
+// server of the package's own: /big/N answers N bytes), the walker dropping it at its 2nd piece:
+//   1. the fetch is cancelled: the server's writes fail, the walker took far fewer than 1 GiB, and it saw
+//      no end;
 //   2. every buffer is home (the bytes lent are back to the baseline);
 //   3. the connection is freed: a fetch of 20,000 bytes on the same client afterwards completes;
-//   4. a stop after the body has ended does nothing: a 20,000-byte body, the sink stopping at the end,
-//      hears one clean end, and the buffers are home.
+//   4. a step after the body has ended does nothing: a 20,000-byte body walked to its one None, and
+//      stepped again, answers None again, and the buffers are home.
 
 mod bodystop;
 
@@ -23,15 +22,15 @@ import httpclient use Request;
 import actors;
 import aio use IoLimits;
 import actorhttp use HttpClient, Server, ServerConfig, FetchError, HttpRoutes, HttpHandler, HttpRequest, HttpResponse;
-import stages use ChunkSink, ChunkSource, Ending, PieceItem;
+import stages use PieceItem;
 
 fn yes(b: bool) &str {if b {"yes"} else {"NO"}}
 
 struct Tally {
   pub bytes: Atomic[u64];
-  pub clean: Atomic[u64];      // clean ends at the sink
-  pub failed: Atomic[u64];     // failed ends at the sink
-  pub reasonOk: Atomic[u64];   // ...of them, with the reason "enough"
+  pub clean: Atomic[u64];      // walks that reached the end
+  pub failed: Atomic[u64];     // walks the walker stopped by dropping the generator
+  pub reasonOk: Atomic[u64];   // steps after the end that answered something but None
   pub serverStopped: Atomic[u64];
 }
 
@@ -137,68 +136,43 @@ fn url(port: u16, path: &str) String {
   u
 }
 
-// A sink that gives every buffer back. At its 'stopAt'th chunk (0: never) it stops its source, twice if
-// 'twice'; with 'afterEnd' it stops its source when the end arrives
-actor StopSink is ChunkSink {
-  up: Option[ChunkSource];
-  n: u64;
-  stopAt: u64;
-  twice: bool;
-  afterEnd: bool;
-
-  pub fn init(self: &new, stopAt: u64, twice: bool, afterEnd: bool) {
-    *self = Self(up: None[ChunkSource], n: 0u64, stopAt: stopAt, twice: twice, afterEnd: afterEnd);
-  }
-
-  pub async fn attach(self, source: ChunkSource) {
-    up = Some[ChunkSource](source);
-  }
-
-  pub async fn accept(self, c: IoBuf) {
-    n = n + 1u64;
-    tally.bytes.add(u64.from(c.len()));
-    match &up {
-      case let &Some(u) {
-        u.giveBack(c);
-        if n == stopAt {
-          u.stop(Ending.Failed(AnyError.msg("enough")));
-          if twice {u.stop(Ending.Failed(AnyError.msg("enough again")));}
-        }
-      }
-      else {}
-    }
-  }
-
-  pub async fn end(self, how: Ending) {
-    match how {
-      case is Finished {tally.clean.add(1u64);}
-      case let Failed(e) {
-        var text = String();
-        {
-          var w = text.textOut();
-          e.report(&uni w);
-        }
-        if bytesEqual(text.view(), "enough") {tally.reasonOk.add(1u64);}
-        tally.failed.add(1u64);
-      }
-    }
-    if afterEnd {
-      match &up {
-        case let &Some(u) {u.stop(Ending.Failed(AnyError.msg("too late")));}
-        else {}
-      }
-    }
-  }
-}
-
 actor Chooser {
   client: HttpClient;
 
-  pub async fn run(self, u: String, stopAt: u64, twice: bool, afterEnd: bool) {
+  // Walks the body; at its 'stopAt'th piece (0: never) it stops by returning, which drops the generator. With
+  // 'afterEnd' it steps once more after the end, which must answer None again
+  pub async fn run(self, u: String, stopAt: u64, afterEnd: bool) {
     let r = await client.stream(Request.get(u.view()));
     match r {
-      case var Ok(bs) {
-        bs.to(StopSink(stopAt, twice, afterEnd));
+      case let Ok(bs) {
+        var n = 0u64;
+        var going = true;
+        while going {
+          let step = await bs.body.next(None[IoBuf]);
+          match step {
+            case let Some(item) {
+              match item {
+                case let Ok(piece) {
+                  n = n + 1u64;
+                  tally.bytes.add(u64.from(piece.len()));
+                  if n == stopAt {
+                    tally.failed.add(1u64);
+                    return;
+                  }
+                }
+                case let Err(e) {tally.failed.add(1u64); going = false;}
+              }
+            }
+            case is None {tally.clean.add(1u64); going = false;}
+          }
+        }
+        if afterEnd {
+          let again = await bs.body.next(None[IoBuf]);
+          match again {
+            case is None {}
+            else {tally.reasonOk.add(1u64);}
+          }
+        }
       }
       case let Err(e) {printStr("the head failed\n");}
     }
@@ -223,19 +197,17 @@ fn main() i32 {
     let client = HttpClient.standard();
     {
       let c = Chooser(client.clone());
-      c.run(url(port, "/big/1073741824"), 2u64, true, false);
+      c.run(url(port, "/big/1073741824"), 2u64, false);
       waitFor(&tally.failed, 1u64);
       waitFor(&tally.serverStopped, 1u64);
       printStr("a stopped 1 GiB body: the server's writes failed ");
       printStr(yes(tally.serverStopped.load() == 1u64));
-      printStr(", the sink took far less ");
+      printStr(", the walker took far less ");
       printStr(yes(tally.bytes.load() < 134217728u64));
-      printStr(", one Failed end ");
+      printStr(", one stop ");
       printStr(yes(tally.failed.load() == 1u64));
       printStr(", no clean end ");
       printStr(yes(tally.clean.load() == 0u64));
-      printStr(", its own reason ");
-      printStr(yes(tally.reasonOk.load() == 1u64));
       printStr("\n");
     }
     printStr("...every buffer home: ");
@@ -246,7 +218,7 @@ fn main() i32 {
     reset();
     {
       let c = Chooser(client.clone());
-      c.run(url(port, "/big/20000"), 0u64, false, false);
+      c.run(url(port, "/big/20000"), 0u64, false);
       waitFor(&tally.clean, 1u64);
       printStr("a fetch on the same client after the stop completes: bytes ");
       printStr(yes(tally.bytes.load() == 20000u64));
@@ -262,15 +234,17 @@ fn main() i32 {
     reset();
     {
       let c = Chooser(client.clone());
-      c.run(url(port, "/big/20000"), 0u64, false, true);
+      c.run(url(port, "/big/20000"), 0u64, true);
       waitFor(&tally.clean, 1u64);
       thread.sleep(Duration.fromMillis(300i64));
-      printStr("a stop after the end does nothing: one clean end ");
+      printStr("a step after the end answers None: one clean end ");
       printStr(yes(tally.clean.load() == 1u64));
       printStr(", no failed end ");
       printStr(yes(tally.failed.load() == 0u64));
       printStr(", all the bytes ");
       printStr(yes(tally.bytes.load() == 20000u64));
+      printStr(", the step after answers None ");
+      printStr(yes(tally.reasonOk.load() == 0u64));
       printStr("\n");
     }
     printStr("...every buffer home: ");
