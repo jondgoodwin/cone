@@ -1,0 +1,226 @@
+// math32inv: cone_asinf, cone_acosf and cone_atanf, the inverse sine, cosine and tangent of an f32, correctly
+// rounded (0.5 ulp, round-to-nearest) for every binary32 input, the same bits on every platform.
+//
+// Ported from CORE-MATH (https://core-math.gitlabpages.inria.fr/, git main of 5 Dec 2026),
+// src/binary32/asin/asinf.c, acos/acosf.c and atan/atanf.c. Only round-to-nearest is ported (the C source also
+// supports the directed modes and errno; neither is here).
+//
+// The upstream notices, kept with the code:
+//   asinf.c, acosf.c: Copyright (c) 2022-2025 Alexei Sibidanov and Paul Zimmermann.
+//   atanf.c:          Copyright (c) 2022-2025 Alexei Sibidanov and Paul Zimmermann.
+//   This file is part of the CORE-MATH project (https://core-math.gitlabpages.inria.fr/).
+//
+//   Permission is hereby granted, free of charge, to any person obtaining a copy
+//   of this software and associated documentation files (the "Software"), to deal
+//   in the Software without restriction, including without limitation the rights
+//   to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+//   copies of the Software, and to permit persons to whom the Software is
+//   furnished to do so, subject to the following conditions:
+//
+//   The above copyright notice and this permission notice shall be included in all
+//   copies or substantial portions of the Software.
+//
+//   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+//   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+//   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+//   AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+//   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+//   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+//   SOFTWARE.
+//
+// Why the bits are the same everywhere: only IEEE + - * / sqrt and comparisons on f32 and f64 and integer
+// operations are used (Cone never fuses a multiply and an add). The C sources' fmaf calls are on arguments so
+// small that the result is the argument itself or its neighbour; here each is the same sum in an f64 (the
+// product of two f32 is exact in an f64, and the correction is far below half an ulp of the f32 result, so the
+// f64 sum rounds to the same f32 as the fused one).
+//
+// The tables are generated from the C source's tables (exact bits).
+
+let m32iAsinB: Array[u64, 16] = [
+  0x3FF0000000000005u64, 0x3FC55557AECA105Du64, 0x3FB3314EC3DB7D12u64, 0x3FA775738A5A6F92u64,
+  0x3F75D5F7CE1C8538u64, 0x3FD605C6D58740F0u64, 0xC005728B732D73C6u64, 0x402F152170F151EBu64,
+  0xC04F962EA3CA992Eu64, 0x40671971E17375A0u64, 0xC07860512B4BA230u64, 0x40826A3B8D4BDB14u64,
+  0xC0836F2EA5698B51u64, 0x407B3D722AEBFA2Eu64, 0xC066CF89703B1289u64, 0x4041518AF6A65E2Du64
+];
+let m32iAcosB: Array[u64, 16] = [
+  0x3FEFFFFFFFD9CCB8u64, 0x3FC5555C94838007u64, 0x3FB32DED4B7C20FAu64, 0x3FA8566DF703309Eu64,
+  0xBF9980C959BEC9A3u64, 0x3FE56FBB04998344u64, 0xC01403D8E4C49F52u64, 0x403B06C3E9F311EAu64,
+  0xC059EA97C4E2C21Fu64, 0x407200B8261CC61Bu64, 0xC082274C2799A5C7u64, 0x408A558A59CC19D3u64,
+  0xC08ACA4B6A529FF0u64, 0x408228744703F813u64, 0xC06D7DBB0B322228u64, 0x4045C2018C0C0105u64
+];
+let m32iC1: Array[u64, 12] = [
+  0x3FC555555555529Cu64, 0x3FB333333337E0DDu64, 0x3FA6DB6DB3B4465Eu64, 0x3F9F1C72E13AC306u64,
+  0x3F96E89CEBE06BC4u64, 0x3F91C6DCF5289094u64, 0x3F8C6DBBCC7C6315u64, 0x3F88F8DC2615E996u64,
+  0x3F7A5833B7BF15E8u64, 0x3F943F44ACE1665Cu64, 0xBF90FB17DF881C73u64, 0x3FA07520C026B2D6u64
+];
+let m32iC2: Array[u64, 12] = [
+  0x3FF6A09E667F3BCBu64, 0x3FBE2B7DDDFF2DB9u64, 0x3F9B27247AB42DBCu64, 0x3F802995CC4E0744u64,
+  0x3F65FFB0276EC8EAu64, 0x3F5033885A928DECu64, 0x3F3911F2BE23F8C7u64, 0x3F24C3C55D2437FDu64,
+  0x3F0AF477E1D7B461u64, 0x3F0ABD6BDFF67DCBu64, 0xBEF1717E86D0FA28u64, 0x3EF6FF526DE46023u64
+];
+let m32iC3: Array[u64, 12] = [
+  0x3FC555555555529Cu64, 0x3FB333333337E0DDu64, 0x3FA6DB6DB3B4465Eu64, 0x3F9F1C72E13AC306u64,
+  0x3F96E89CEBE06BC4u64, 0x3F91C6DCF5289094u64, 0x3F8C6DBBCC7C6315u64, 0x3F88F8DC2615E996u64,
+  0x3F7A5833B7BF15E8u64, 0x3F943F44ACE1665Cu64, 0xBF90FB17DF881C73u64, 0x3FA07520C026B2D6u64
+];
+let m32iC4: Array[u64, 12] = [
+  0x3FF6A09E667F3BCBu64, 0x3FBE2B7DDDFF2DB9u64, 0x3F9B27247AB42DBCu64, 0x3F802995CC4E0744u64,
+  0x3F65FFB0276EC8EAu64, 0x3F5033885A928DECu64, 0x3F3911F2BE23F8C7u64, 0x3F24C3C55D2437FDu64,
+  0x3F0AF477E1D7B461u64, 0x3F0ABD6BDFF67DCBu64, 0xBEF1717E86D0FA28u64, 0x3EF6FF526DE46023u64
+];
+let m32iAtanN: Array[u64, 7] = [
+  0x3FD51ECCDE075D67u64, 0x3FEA76BB5637F2F2u64, 0x3FE81E0EED20DE88u64, 0x3FD376C8CA67D11Du64,
+  0x3FAAEC7B69202AC6u64, 0x3F69561899ACC73Eu64, 0x3EFBF9FA5B67E600u64
+];
+let m32iAtanD: Array[u64, 7] = [
+  0x3FD51ECCDE075D66u64, 0x3FEDFBDD7B392D28u64, 0x3FF0000000000000u64, 0x3FDFD22BF0E89B54u64,
+  0x3FBD91FF8B576282u64, 0x3F8653EA99FC9BB0u64, 0x3F31E7FCC202340Au64
+];
+
+fn m32iNan() f32 { f32.fromBits(0x7FC00000u32) }
+fn m32iC(i: usize, w: u32) f64 {
+  if w == 0u32 { f64.fromBits(m32iC1[i]) }
+  else if w == 1u32 { f64.fromBits(m32iC2[i]) }
+  else if w == 2u32 { f64.fromBits(m32iC3[i]) }
+  else { f64.fromBits(m32iC4[i]) }
+}
+
+// The C sources' poly12 on the table m32iC1 .. m32iC4 (w = 0..3: asinf's two, acosf's two)
+fn m32iPoly12(z: f64, w: u32) f64 {
+  let z2 = z * z;
+  let z4 = z2 * z2;
+  var c0 = m32iC(0usize, w) + z * m32iC(1usize, w);
+  let c2 = m32iC(2usize, w) + z * m32iC(3usize, w);
+  var c4 = m32iC(4usize, w) + z * m32iC(5usize, w);
+  let c6 = m32iC(6usize, w) + z * m32iC(7usize, w);
+  var c8 = m32iC(8usize, w) + z * m32iC(9usize, w);
+  let c10 = m32iC(10usize, w) + z * m32iC(11usize, w);
+  c0 = c0 + c2 * z2;
+  c4 = c4 + c6 * z2;
+  c8 = c8 + z2 * c10;
+  c0 + z4 * (c4 + z4 * c8)
+}
+
+// The 16-term polynomial of asinf and acosf's first path, in z = x*x, over a table of 16 coefficients
+fn m32iB(i: usize, acos: bool) f64 {
+  if acos { f64.fromBits(m32iAcosB[i]) } else { f64.fromBits(m32iAsinB[i]) }
+}
+
+fn m32iPoly16(z: f64, acos: bool) f64 {
+  let z2 = z * z;
+  let z4 = z2 * z2;
+  let z8 = z4 * z4;
+  let z16 = z8 * z8;
+  z * ((((m32iB(0usize, acos) + z2 * m32iB(1usize, acos)) + z4 * (m32iB(2usize, acos) + z2 * m32iB(3usize, acos)))
+      + z8 * ((m32iB(4usize, acos) + z2 * m32iB(5usize, acos)) + z4 * (m32iB(6usize, acos) + z2 * m32iB(7usize, acos))))
+    + z16 * (((m32iB(8usize, acos) + z2 * m32iB(9usize, acos)) + z4 * (m32iB(10usize, acos) + z2 * m32iB(11usize, acos)))
+      + z8 * ((m32iB(12usize, acos) + z2 * m32iB(13usize, acos)) + z4 * (m32iB(14usize, acos) + z2 * m32iB(15usize, acos)))))
+}
+
+pub fn cone_asinf(x: f32) f32 {
+  let ax = x.bits() << 1u32;
+  if ax > 0x7F000000u32 {
+    if ax > 0xFF000000u32 { return x + x; }
+    return m32iNan();
+  }
+  let xs = f64.from(x);
+  var r = 0.0;
+  if ax < 0x7EC29000u32 {
+    if ax < 0x73000000u32 {
+      // |x| < 2^-12: x + x*2^-25, which rounds to x (a tie never occurs)
+      return f32.from(xs + xs * f64.fromBits(0x3E60000000000000u64));
+    }
+    let z = xs;
+    let z2 = z * z;
+    let z4 = z2 * z2;
+    let z8 = z4 * z4;
+    let z16 = z8 * z8;
+    r = z * ((((m32iB(0usize, false) + z2 * m32iB(1usize, false)) + z4 * (m32iB(2usize, false) + z2 * m32iB(3usize, false)))
+        + z8 * ((m32iB(4usize, false) + z2 * m32iB(5usize, false)) + z4 * (m32iB(6usize, false) + z2 * m32iB(7usize, false))))
+      + z16 * (((m32iB(8usize, false) + z2 * m32iB(9usize, false)) + z4 * (m32iB(10usize, false) + z2 * m32iB(11usize, false)))
+        + z8 * ((m32iB(12usize, false) + z2 * m32iB(13usize, false)) + z4 * (m32iB(14usize, false) + z2 * m32iB(15usize, false)))));
+    let ub = f32.from(r);
+    let lb = f32.from(r - z * f64.fromBits(0x3E0EFA8EB0000000u64));
+    if ub == lb { return ub; }
+  }
+  if ax < 0x7E000000u32 {
+    let z = xs;
+    let z2 = z * z;
+    return f32.from(z + (z * z2) * m32iPoly12(z2, 0u32));
+  }
+  if ax == 0x7E55688Au32 { return f32.fromBits(0x3F3ADC51u32).copysign(x) + f32.fromBits(0x32800000u32).copysign(x); }
+  if ax == 0x7E107434u32 { return f32.fromBits(0x3F0FA5B2u32).copysign(x) + f32.fromBits(0x32800000u32).copysign(x); }
+  let bx = xs.abs();
+  let z = 1.0 - bx;
+  let s = z.sqrt();
+  r = f64.fromBits(0x3FF921FB54442D18u64) - s * m32iPoly12(z, 1u32);
+  f32.from(r.copysign(xs))
+}
+
+pub fn cone_acosf(x: f32) f32 {
+  let ax = x.bits() << 1u32;
+  if ax >= 0x7F000000u32 {
+    if x.bits() == 0x3F800000u32 { return 0.0f32; }
+    if x.bits() == 0xBF800000u32 { return f32.fromBits(0x40490FDBu32) + f32.fromBits(0xB3800000u32); }
+    if ax > 0xFF000000u32 { return x + x; }
+    return m32iNan();
+  }
+  let xs = f64.from(x);
+  if ax < 0x7EC2A1DCu32 {
+    if ax < 0x40000000u32 {
+      return f32.fromBits(0x3FC90FDBu32) + f32.fromBits(0xB33BBD2Eu32);
+    }
+    let rr = m32iPoly16(xs, true);
+    let ub = f32.from(f64.fromBits(0x3FF921FB54574191u64) - rr);
+    let lb = f32.from(f64.fromBits(0x3FF921FB543118A0u64) - rr);
+    if ub == lb { return ub; }
+  }
+  if ax < 0x7E000000u32 {
+    if x.bits() == 0x328885A3u32 { return f32.fromBits(0x3FC90FDBu32) + f32.fromBits(0x33000000u32); }
+    if x.bits() == 0x39826222u32 { return f32.fromBits(0x3FC907B5u32) + f32.fromBits(0x33000000u32); }
+    let x2 = xs * xs;
+    return f32.from((f64.fromBits(0x3FF921FB54442D18u64) - xs) - (xs * x2) * m32iPoly12(x2, 2u32));
+  }
+  let bx = xs.abs();
+  let z = 1.0 - bx;
+  let s = z.sqrt().copysign(xs);
+  let o = if x.bits() >> 31u32 == 0u32 { 0.0 } else { f64.fromBits(0x400921FB54442D18u64) };
+  f32.from(o + s * m32iPoly12(z, 3u32))
+}
+
+pub fn cone_atanf(x: f32) f32 {
+  let ta = x.bits() & 0x7FFFFFFFu32;
+  if ta >= 0x4C700518u32 {
+    if ta > 0x7F800000u32 { return x + x; }
+    return f32.from(f64.fromBits(0x3FF921FB54442D18u64).copysign(f64.from(x)));
+  }
+  let e = (x.bits() >> 23u32) & 0xFFu32;
+  if e < 114u32 {
+    // |x| < 2^-13: the C source's fmaf(-x*c, x*x, x) is x minus less than a quarter ulp, so x
+    return x;
+  }
+  let gt = e >= 127u32;
+  var z = f64.from(x);
+  if gt { z = 1.0 / z; }
+  let z2 = z * z;
+  let z4 = z2 * z2;
+  let z8 = z4 * z4;
+  var cn0 = f64.fromBits(m32iAtanN[0usize]) + z2 * f64.fromBits(m32iAtanN[1usize]);
+  let cn2 = f64.fromBits(m32iAtanN[2usize]) + z2 * f64.fromBits(m32iAtanN[3usize]);
+  var cn4 = f64.fromBits(m32iAtanN[4usize]) + z2 * f64.fromBits(m32iAtanN[5usize]);
+  let cn6 = f64.fromBits(m32iAtanN[6usize]);
+  cn0 = cn0 + z4 * cn2;
+  cn4 = cn4 + z4 * cn6;
+  cn0 = cn0 + z8 * cn4;
+  cn0 = cn0 * z;
+  var cd0 = f64.fromBits(m32iAtanD[0usize]) + z2 * f64.fromBits(m32iAtanD[1usize]);
+  let cd2 = f64.fromBits(m32iAtanD[2usize]) + z2 * f64.fromBits(m32iAtanD[3usize]);
+  var cd4 = f64.fromBits(m32iAtanD[4usize]) + z2 * f64.fromBits(m32iAtanD[5usize]);
+  let cd6 = f64.fromBits(m32iAtanD[6usize]);
+  cd0 = cd0 + z4 * cd2;
+  cd4 = cd4 + z4 * cd6;
+  cd0 = cd0 + z8 * cd4;
+  let r = cn0 / cd0;
+  if !gt { return f32.from(r); }
+  f32.from((f64.fromBits(0x3F80FDAA22168C23u64).copysign(z) - r) + f64.fromBits(0x3FF9000000000000u64).copysign(z))
+}

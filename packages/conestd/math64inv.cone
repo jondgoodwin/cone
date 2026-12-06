@@ -1,0 +1,125 @@
+// math64inv: cone_asin, cone_acos and cone_atan, the f64 inverse sine, cosine and tangent, with the same bits on
+// every platform. Error: under 1 ulp (fdlibm's: asin and acos "nearly rounded", atan under 1 ulp; not correctly rounded).
+//
+// Ported from musl src/math/asin.c, acos.c (fdlibm e_asin.c, e_acos.c); atan is m64_atan of math64.cone.
+//
+// Source: musl libc, commit 7813e91 (the same as math64.cone). The files named in each file's head are Sun
+// Microsystems' fdlibm through FreeBSD (asin, acos, expm1, sinh, cosh, tanh, hypot, cbrt, log10) or ARM's
+// optimized-routines (exp2, log2). The C code is ported by hand, name for name; where musl uses an fma
+// (__FP_FAST_FMA) the plain branch is ported, none is used. Licences, kept as upstream wrote them:
+//
+// musl as a whole (COPYRIGHT):
+//
+//   Copyright © 2005-2020 Rich Felker, et al.
+//
+//   Permission is hereby granted, free of charge, to any person obtaining
+//   a copy of this software and associated documentation files (the
+//   "Software"), to deal in the Software without restriction, including
+//   without limitation the rights to use, copy, modify, merge, publish,
+//   distribute, sublicense, and/or sell copies of the Software, and to
+//   permit persons to whom the Software is furnished to do so, subject to
+//   the following conditions:
+//
+//   The above copyright notice and this permission notice shall be
+//   included in all copies or substantial portions of the Software.
+//
+//   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+//   EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+//   MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+//   IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+//   CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+//   TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+//   SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+//
+// ARM optimized-routines (musl exp2.c, log2.c, log2_data.c):
+//   Copyright (c) 2018, Arm Limited.
+//   SPDX-License-Identifier: MIT
+//
+// Sun Microsystems fdlibm via FreeBSD:
+//   ====================================================
+//   Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+//
+//   Developed at SunPro, a Sun Microsystems, Inc. business.
+//   Permission to use, copy, modify, and distribute this
+//   software is freely granted, provided that this notice
+//   is preserved.
+//   ====================================================
+// cbrt.c (FreeBSD s_cbrt.c) is "Optimized by Bruce D. Evans" under the same notice; hypot.c is musl's own (MIT, above).
+//
+// Why the bits are the same everywhere: only IEEE + - * / sqrt and bit casts, integer operations and comparisons
+// are used; no libm call and no platform instruction; Cone never fuses a multiply with an add.
+
+
+fn m64iHi(x: f64) u64 inline {x.bits() >> 32u64}
+
+// The rational part shared by asin and acos
+fn m64iR(z: f64) f64 {
+  let p = z * (f64.fromBits(0x3FC5555555555555u64) + z * (f64.fromBits(0xBFD4D61203EB6F7Du64) + z * (f64.fromBits(0x3FC9C1550E884455u64)
+    + z * (f64.fromBits(0xBFA48228B5688F3Bu64) + z * (f64.fromBits(0x3F49EFE07501B288u64) + z * f64.fromBits(0x3F023DE10DFDF709u64))))));
+  let q = 1.0 + z * (f64.fromBits(0xC0033A271C8A2D4Bu64) + z * (f64.fromBits(0x40002AE59C598AC8u64)
+    + z * (f64.fromBits(0xBFE6066C1B8D0159u64) + z * f64.fromBits(0x3FB3B8C5B12E9282u64))));
+  p / q
+}
+
+fn m64iClearLow(x: f64) f64 inline {f64.fromBits(x.bits() & 0xFFFFFFFF00000000u64)}
+
+pub fn cone_asin(x0: f64) f64 {
+  var x = x0;
+  let pio2Hi = f64.fromBits(0x3FF921FB54442D18u64);
+  let pio2Lo = f64.fromBits(0x3C91A62633145C07u64);
+  let hx = m64iHi(x);
+  let ix = hx & 0x7fffffffu64;
+  if ix >= 0x3ff00000u64 {
+    if (x.bits() & 0x7fffffffffffffffu64) == 0x3ff0000000000000u64 {
+      return x * pio2Hi + f64.fromBits(0x3870000000000000u64);
+    }
+    return m64_nan();
+  }
+  if ix < 0x3fe00000u64 {
+    if ix < 0x3e500000u64 && ix >= 0x00100000u64 { return x; }
+    return x + x * m64iR(x * x);
+  }
+  let z = (1.0 - x.abs()) * 0.5;
+  let s = z.sqrt();
+  let r = m64iR(z);
+  if ix >= 0x3fef3333u64 {
+    x = pio2Hi - (2.0 * (s + s * r) - pio2Lo);
+  } else {
+    let f = m64iClearLow(s);
+    let c = (z - f * f) / (s + f);
+    x = 0.5 * pio2Hi - (2.0 * s * r - (pio2Lo - 2.0 * c) - (0.5 * pio2Hi - 2.0 * f));
+  }
+  if (hx >> 31u64) != 0u64 { -x } else { x }
+}
+
+pub fn cone_acos(x: f64) f64 {
+  let pio2Hi = f64.fromBits(0x3FF921FB54442D18u64);
+  let pio2Lo = f64.fromBits(0x3C91A62633145C07u64);
+  let hx = m64iHi(x);
+  let ix = hx & 0x7fffffffu64;
+  if ix >= 0x3ff00000u64 {
+    if (x.bits() & 0x7fffffffffffffffu64) == 0x3ff0000000000000u64 {
+      if (hx >> 31u64) != 0u64 { return 2.0 * pio2Hi + f64.fromBits(0x3870000000000000u64); }
+      return 0.0;
+    }
+    return m64_nan();
+  }
+  if ix < 0x3fe00000u64 {
+    if ix <= 0x3c600000u64 { return pio2Hi + f64.fromBits(0x3870000000000000u64); }
+    return pio2Hi - (x - (pio2Lo - x * m64iR(x * x)));
+  }
+  if (hx >> 31u64) != 0u64 {
+    let z = (1.0 + x) * 0.5;
+    let s = z.sqrt();
+    let w = m64iR(z) * s - pio2Lo;
+    return 2.0 * (pio2Hi - (s + w));
+  }
+  let z = (1.0 - x) * 0.5;
+  let s = z.sqrt();
+  let df = m64iClearLow(s);
+  let c = (z - df * df) / (s + df);
+  let w = m64iR(z) * s + c;
+  2.0 * (df + w)
+}
+
+pub fn cone_atan(x: f64) f64 {m64_atan(x)}
