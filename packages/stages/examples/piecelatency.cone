@@ -217,15 +217,36 @@ actor Wire {
   }
 }
 
-actor Settle {
-  pub async fn run(self, one: actors.Future[Result[Array[u8, 32], AnyError]], want: List[u8], done: OneshotSender[bool]) {
-    var d = done;
-    let a = await one;
-    match a {
-      case let Ok(h) { if sameDigest(&h, &want) { outcome.digestOk.add(1u64); } }
-      case is Err { outcome.failed.add(1u64); }
+// The stream as a plain one for fileSink; the digest it ends with is counted when it comes, and 'done' told once the
+// stream is over. A stream with no end (it failed, or was cut) counts as failed
+fn tell(var d: Option[OneshotSender[bool]]) {
+  match d { case var Some(tx) { tx.send(true); } case is None {} }
+}
+
+async fn settling(var input: PieceGenWithEnd[Array[u8, 32]], want: List[u8], var done: Option[OneshotSender[bool]])
+    yields fn(back: Option[IoBuf]) PieceItem {
+  var d = None[OneshotSender[bool]];
+  d <-> done;
+  var give = None[IoBuf];
+  give <-> back;
+  while true {
+    var b = None[IoBuf];
+    b <-> give;
+    let step = await input.next(b);
+    match step {
+      case var Yielded(item) {
+        let failed = item is Err;
+        yield item;
+        give <-> back;
+        if failed { outcome.failed.add(1u64); tell(d); return; }
+      }
+      case let Ended(h) {
+        if sameDigest(&h, &want) { outcome.digestOk.add(1u64); } else { outcome.failed.add(1u64); }
+        tell(d);
+        return;
+      }
+      case is Stopped { outcome.failed.add(1u64); tell(d); return; }
     }
-    d.send(true);
   }
 }
 
@@ -234,10 +255,9 @@ actor Chain {
       fileTx: OneshotSender[Result[u64, AnyError]], settled: OneshotSender[bool]) {
     var src = connectSource(SocketAddr.localhost(port));
     if gz { src = transformed(src, deflate.Inflater.make(deflate.Format.Gzip), n); }
-    let hashed, d1 = digested(src, cryptohash.Sha256.make(), n);
-    let tapped = transformed(hashed, Tap.make(), n);
-    fileSink(tapped, name, fileTx);
-    Settle().run(d1, want, settled);
+    let hashed = digested(src, cryptohash.Sha256.make(), n);
+    let tapped = transformedEnding[Tap, Array[u8, 32]](hashed, Tap.make(), n);
+    fileSink(Uni(settling(tapped, want, Some[OneshotSender[bool]](settled))), name, fileTx);
   }
 }
 
