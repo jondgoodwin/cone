@@ -238,34 +238,32 @@ pub struct Trailing is Transform, Sendable, Move {
   pub fn failure(self: &) Option[AnyError] { None[AnyError] }
 }
 
-// What a digest's Future answers: 0 a digest; the cause of the Cancelled its Err holds, as 'causeNumber'; 9 an
-// Err that holds none
-actor Asks {
-  pub async fn digest(self, f: actors.Future[Result[Array[u8, 32], AnyError]], done: OneshotSender[u64]) {
-    var d = done;
-    let got = await f;
-    var said = 0u64;
-    match &got {
-      case let &Ok(x) {}
-      case let &Err(e) {
-        said = 9u64;
-        match e.downcastRef[Cancelled]() {
-          case let Some(c) { said = causeNumber(c.cause); }
-          case is None {}
-        }
-      }
-    }
-    d.send(said);
-  }
-}
+// The ends that reached 'plain' below
+let endsSeen: Atomic[u64] = Atomic[u64].of(0u64);
 
-fn answered(f: actors.Future[Result[Array[u8, 32], AnyError]]) u64 {
-  var tx: OneshotSender[u64];
-  var rx: OneshotReceiver[u64];
-  tx, rx = Oneshot[u64].make();
-  let a = Asks();
-  a.digest(f, tx);
-  rx.recv() || 999u64
+// A stream with an end as a plain one for the walker: the pieces as they come; an end is counted and dropped
+async fn plain[E: Sendable](var input: PieceGenWithEnd[E]) yields fn(back: Option[IoBuf]) PieceItem {
+  var give = None[IoBuf];
+  give <-> back;
+  while true {
+    var b = None[IoBuf];
+    b <-> give;
+    let step = await input.next(b);
+    match step {
+      case var Yielded(item) {
+        var failed = false;
+        match &item {
+          case is Err { failed = true; }
+          case is Ok {}
+        }
+        yield item;
+        give <-> back;
+        if failed { return; }
+      }
+      case var Ended(e) { endsSeen.add(1u64); return; }
+      case is Stopped { return; }
+    }
+  }
 }
 
 // What goes through 'withGroup' into the walker's message
@@ -335,11 +333,12 @@ fn main() i32 {
     // a stage over a source that is not behind an actor of its own: it reads the source's return itself, and the
     // digest is not one of all the data
     let whole = CancelGroup.until(Instant.now() + Duration.fromMillis(500i64));
-    var body, digest = digested(Uni(quiet(Closer(closes))), cryptohash.Sha256.make());
-    let s = walked(body, 0u64, &whole, 0u64);
+    let ends = endsSeen.load();
+    let s = walked(Uni(plain[Array[u8, 32]](digested(Uni(quiet(Closer(closes))), cryptohash.Sha256.make()))),
+      0u64, &whole, 0u64);
     expectUInt(s.errs, 1u64, "C: an Err from a digest stage whose source was cut");
     expectUInt(s.cut, 2u64, "C: holding Cancelled, TimedOut");
-    expectUInt(answered(digest), 2u64, "C: and no digest of a cut stream: the Future's Err holds the Cancelled");
+    expectUInt(endsSeen.load(), ends, "C: and no digest of a cut stream: no end");
     actors.waitUntilIdle();
     expectUInt(closes.load(), 7u64, "C: that source was closed once");
   }
@@ -377,11 +376,12 @@ fn main() i32 {
   }
   {
     let whole = CancelGroup.until(Instant.now() + Duration.fromMillis(500i64));
-    var body, digest = digested(Uni(complaining(Closer(closes))), cryptohash.Sha256.make());
-    let s = walked(body, 0u64, &whole, 0u64);
+    let ends = endsSeen.load();
+    let s = walked(Uni(plain[Array[u8, 32]](digested(Uni(complaining(Closer(closes))), cryptohash.Sha256.make()))),
+      0u64, &whole, 0u64);
     expectUInt(s.cut, 2u64, "D: TimedOut through a digest stage right over the source");
     expect(saysOnce(&s), "D: with the source's line");
-    expectUInt(answered(digest), 2u64, "D: and the digest's Future holds the Cancelled, TimedOut");
+    expectUInt(endsSeen.load(), ends, "D: and no digest: no end");
     actors.waitUntilIdle();
     expectUInt(closes.load(), 11u64, "D: that source was closed once");
   }
