@@ -1,33 +1,20 @@
-# Lane 3011 (row 1211) handover
+# Lane 3067 handover (row 1163)
+Worktree C:/src/cone-wt-3067, branch lane-3067-uni-borrow, head 903a3a85c (prototype commit, on base e061e23b5 = master). Probes: C:/src/zz-lanes/3067/p (k4, k4ok, k4b, k4bok, k4d, k4e). Windows probe script build/probe.ps1 <file> (runs a probe through congo with this worktree's conec).
 
-Brief: C:\Users\jondg\MyDrive\Incubator\Cone\Briefs\row-1211.md. Protocol: cone-agent-protocol.md (result file: C:/src/zz-lanes/3011/result.json).
-Worktree C:\src\cone-wt-3011, branch lane-3011-latency, base master 131e03ad1 (conec copied, no compiler change). Scratch: C:\src\zz-lat3011.
+## Findings (ASan, linuxq-lock + ~/zz-sanitize.sh asan, master e061e23b5, server load 0.2-0.4, lock released, server folders deleted)
+- Positive control: heap-use-after-free 3/3.
+- k4 (the brief's probe: direct `Uni[i32]` field before Peek, `b.p.r = &*b.u`): CLEAN 3/3, prints 41. NOT a bug: genlStructDrop (genlalloc.c:218-262) releases fields that finalize first (field order), then owning-ref fields directly held (Uni) AFTER all finals. Brief's "ordered-death" premise is wrong for a direct Uni field. k4ok (swapped): clean 3/3.
+- REAL BUG: Uni nested inside another field: k4b (`struct Wrap{u:Uni[i32]}`, `Both{w:Wrap; p:Peek}`, `b.p.r=&*b.w.u`) and k4d (tuple field `(Uni[i32],i32)`, `&*b.t.0`): accepted by master, ASan heap-use-after-free 3/3 each (Windows prints garbage). k4bok (Peek field first) clean 3/3. Wrap's drop frees u during the finals phase, before p.final.
 
-## Done
-- Part A example `packages/stages/examples/piecelatency.cone` (committed cb49c41a3). Compiles, runs, digest ok on all arms.
-  Args: `<old|new|gen> <gz|raw> <pieces> <MB/s, 0=unpaced> [n] [delayMs]`. One output line:
-  `... | lat p50 p99 max over10ms | late p50 p99 max over10ms | first <us> us | MB/s X | ok` (microseconds).
-  Latency = tap-stage stamp minus SCHEDULED send (base = accept time + k*interval); `late` = actual write call minus scheduled.
-  First 20 pieces are warm-up, excluded. Tap = pass-through Transform between hash and file, in all arms (old: TransformStage, new: TransformPass, gen: transformed).
-  Per-piece gzip members (Deflater has no sync flush; judgement call). Piece = 64 KiB plaintext, wire piece smaller (gz); 32 distinct pieces cycled.
-  "old" = adapters (GenSource/TransformStage/HashStage) and "new" = TransformPass/HashPass/FileTo, both from today's master 131e03ad1 in the same program (not batch 1's f4b535af0 tree).
-- Delay check works: `new gz 3000 40 2 30` -> p99 lat 30 ms, over10ms 221 vs `new gz 3000 40` p99 3.9 ms, over10ms 10. (every 250th piece held 30 ms after its scheduled time; also gen n=2: p99 114 ms.)
-- Unpaced capacity (8000 pieces, 2 passes, MB/s, plain bytes; Windows, loaded-run -LrBuild so not timed): gz: old 843/854, new 758/851, gen n=0 373/454, n=1 731/553, n=2 788/885, n=4 903/907;
-  raw: old 1219/861, new 781/1026, gen n=0 791/721, n=1 951/1308, n=2 1020/1155, n=4 1289/960. Slowest = gen gz n=0 (~400). Plan: rates 40, 200, 360 MB/s (10/50/90 % of 400), 6000 pieces/row.
-  Windows timer looks about 1 ms not 15.6 (late p50 ~0.6 ms at 40 MB/s); verify in timed run.
-- Part B example `packages/h3driver/examples/latreq.cone` WRITTEN, NOT YET COMPILED SUCCESSFULLY (first compile hit name clash cstr -> renamed argText; fix not yet rebuilt/uncommitted).
-  Args: `<h1|h2|h3> <per second, 0=one at a time> <requests> <certs dir> [delayMs]`; certs dir e.g. C:/src/cone-wt-3011/packages/tls/tests/certs/ (needs server.pem, server.key, ca.pem).
-  Design: one Loop, client + server drivers (httpconn for h1/h2 cleartext, h2 by prior knowledge both sides; h3driver as latbench), request = GET with ~1 KiB query URL, answer 1 KiB; open-loop schedule (request k asked at start+k/rate, several at once if behind), latency = event timing.ended minus scheduled; late = ask time minus scheduled.
+## Fix (prototype built, committed): 2 edits, ~10 lines of C
+1. flowloan.c loanOwnPlace: also true when `l->place.ownertype != NULL && !l->place.owned` (a borrow through a Uni, not an Rc).
+2. shapeinfer.c siDeathStruct: walk fields in two passes, non-owning-ref fields first then owning-ref fields (matches genlStructDrop); otherwise the one-line change falsely refuses k4.
+Result on Windows with the rebuilt conec: k4, k4bok, k4e accepted (run prints 41/41/7); k4b, k4d refused Error 1339 "into its own storage".
+Known imprecision (conservative, can only refuse more): the own-place walk ignores WHICH field holds the owner (any region free earlier than a reader counts); Uni[T] death models free before T's death (generation does T's final first).
+Tests added: test/cases/collection/collection_flow_release_order_owner.cone (reject, diagnostics = 2, cases.toml entry), collection_release_order_owner_success.cone/.out (run; output hand-checked: deaths p(44), s(42), d(41) -> "444241"). Docs edited: compiler/c/doc/phases/flow.md (2 places), doc/manual/mem-shape.html.
 
-## Left
-1. Run piece compile: `pwsh -NoProfile -File C:/src/zz-cone-module-tools/loaded-run.ps1 -LrBuild -LrLane 3011 pwsh -NoProfile -File C:/src/zz-lat3011/run1.ps1 packages/h3driver/examples/latreq.cone h1 1000 3000 <certs dir>` (run1.ps1 wraps vcvars + LIB/CONE_DEPS + congo run --release). Fix compile errors, check h1/h2/h3 each give bad 0; do the delay check (delayMs arg); find max rate with rate 0 per protocol; choose 1000/s and 10000/s (or lower). Commit.
-2. Write round scripts in C:\src\zz-lat3011 (model: C:\src\zz-lane1675\round.ps1/batch1.ps1/summarize.ps1): one round = A: 12 rows (old,new,gen n=0,1,2,4 x gz,raw) x rates 40,200,360 with 6000 pieces, rotated per round; B: h1,h2,h3 x two rates; prints one line each with CPU load (`[cpu a/b %]`). 5 Windows rounds each its own `loaded-run.ps1 -LrTimed -LrLane 3011` window (<60 min each), alternated order; summary script giving median/min-max over rounds of p50/p99/max/over10ms/late/first per row. Round est. ~6-8 min.
-   Could use timed-request.json (outcome checkpoint, timed true) if a successor should wait for the dispatcher's quiet window; else run via loaded-run -LrTimed directly.
-3. Linux (3 rounds): commit+push branch (git push origin lane-3011-latency), upload as lane 1675's linux-build.sh does (git archive over ssh to ubuntu@40.87.21.70, key ~/.ssh/id_ed25519_azure_jondgoodwin, build conec with cmake under caps) and run through linuxlock.sh (take exclusive for timed), caps `systemd-run --user --scope -q -p MemoryMax=1200M -p MemorySwapMax=0 nice -n 19 ionice -c3`; report the server's load average. Scripts to copy: C:\src\zz-lane1675\linux-run.sh, linux-remote.sh, linux-build.sh. Rates on Linux: derive from Linux's own slowest throughput (run cap.ps1-like unpaced first); certs path for latreq on Linux = repo packages/tls/tests/certs/.
-4. Results report (a .md in Incubator\Cone\Ruminations, e.g. aio-latency-results-2026-12-05.md): tables p50/p99/max/over10ms per version, rate, protocol; MB/s used; pacer lateness beside each; first-piece latency; delay-check row; CPU load; overlap statement; answers to: does run-ahead cost latency at low rates; do generators add latency vs old; how much of Windows p99 is the send timer (compare late vs lat). Then PR (examples only, no gate beyond suite? brief: "test-only gate if an example lands") or report-only per dispatcher; result.json outcome pr or report.
-
-## Judgement calls so far
-- Per-piece gzip members instead of sync flush (Deflater lacks it; header says "left out"). Piece = 64 KiB of plaintext; the wire piece is smaller.
-- A tap stage (pass-through) sits between hash and file in every arm to stamp the byte count; adds one stage to all.
-- Versions are old/new adapters from today's master plus gen n, not batch 1's f4b535af0 tree.
-- Part B: new example latreq.cone (one file for all three protocols) beside latbench, which is unchanged. "1 KiB request" = ~1 KiB URL query.
+## Left to do
+- Full language suite: `python test/run.py` (through loaded-run.ps1 -LrBuild -LrLane 3067). Two attempts were stuck waiting in loaded-run (machine loaded, empty log); a background run to build/suite-3067-c.log may still be going: check it, or start `... -LrBuild -LrLane 3067 python test/run.py *> build\suite-3067-d.log` in the background with a long timeout. Compare failures to master (e061e23b5) before blaming the change; the 4 release-order scenarios (collection_flow_release_order, _owner, collection_release_order_success, _owner_success) are the ones to see pass.
+- Also run congo test for packages that put a Uni in a struct beside a Peek-like field? (reach is "everything": compiler change, so the session runs test_congo.py, Cone Congo and the full package run.)
+- Then: git fetch/merge origin/master, push, `gh pr create --base master` (body ends with the Claude Code line), report. The server has the master hash built; linux run not needed for the fix (ASan already done on master).
+- Judgement calls: fix is a safety fix to flow analysis (semantics change: previously accepted programs are refused) - the standing rule says stop-and-report for a semantics change; the brief asks "the fix's shape and size", so I built it as a prototype and did not open a PR.
