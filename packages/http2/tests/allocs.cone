@@ -55,7 +55,7 @@ pub fn @c("realloc") countRealloc(p: *u8, size: usize) *u8 {
 fn at(ms: i64) Instant {Instant.fromNanos(ms * 1000000i64)}
 
 // The digits of n into the last bytes of v (so each round's value is new, the length the same)
-fn digits(v: &mut List[u8], n: u64) {
+fn digits(v: &uni List[u8], n: u64) {
   var x = n;
   var i = v.len();
   while i > 0usize {
@@ -81,7 +81,7 @@ fn encoderRounds() {
   var round = 0u64;
   // Warm: past the table's limit (4096 / 240 = about 17 entries)
   while round < 100u64 {
-    digits(&mut value, round);
+    digits(&uni value, round);
     out.clear();
     enc.startBlock(&uni out);
     enc.field("x-custom", value.view(), false, &uni out);
@@ -92,7 +92,7 @@ fn encoderRounds() {
   let before = mallocs.load();
   var k = 0u64;
   while k < 2000u64 {
-    digits(&mut value, round);
+    digits(&uni value, round);
     out.clear();
     enc.startBlock(&uni out);
     enc.field("x-custom", value.view(), false, &uni out);
@@ -104,7 +104,7 @@ fn encoderRounds() {
 }
 
 // ---- the decoder: the same fields kept in the table and not kept
-fn block(indexed: bool, round: u64, value: &mut List[u8]) List[u8] {
+fn block(indexed: bool, round: u64, value: &uni List[u8]) List[u8] {
   digits(value, round);
   var cfg = HpackConfig.make();
   cfg.encoderTableSize = if indexed {4096usize} else {0usize};
@@ -128,19 +128,19 @@ fn decodeRounds(indexed: bool, first: u64, rounds: u64) u64 {
   var blocks = List[List[u8]]();
   var r = 0u64;
   while r < first + rounds {
-    blocks.push(block(indexed, r, &mut value));
+    blocks.push(block(indexed, r, &uni value));
     r = r + 1u64;
   }
   r = 0u64;
   while r < first {
     fields.clear();
-    let ok = dec.decode(blocks[usize.from(r)].view(), &mut fields);
+    let ok = dec.decode(blocks[usize.from(r)].view(), &uni fields);
     r = r + 1u64;
   }
   let before = mallocs.load();
   while r < first + rounds {
     fields.clear();
-    let ok = dec.decode(blocks[usize.from(r)].view(), &mut fields);
+    let ok = dec.decode(blocks[usize.from(r)].view(), &uni fields);
     r = r + 1u64;
   }
   let used = mallocs.load() - before;
@@ -153,14 +153,14 @@ fn decodeRounds(indexed: bool, first: u64, rounds: u64) u64 {
 }
 
 // ---- a server stream, a request and its answer
-fn feedAll(to: &mut Connection, ch: &mut Chain) {
+fn feedAll(to: &uni Connection, ch: &uni Chain) {
   while ch.len() > 0usize {
     var n = ch.len();
     if n > to.readCredit() {n = to.readCredit();}
     if n == 0usize {return;}
     var b = IoBuf(n);
     let room = b.spare();
-    let k = ch.copyOut(0usize, &mut room[0usize ..< n]);
+    let k = ch.copyOut(0usize, &uni room[0usize ..< n]);
     b.setLen(k);
     ch.advance(k);
     to.handleInput(b, at(1));
@@ -174,7 +174,7 @@ fn request(method: &str, path: &str) RequestHead {
 }
 
 // Events polled until none is left; Data is released
-fn pollAll(c: &mut Connection) {
+fn pollAll(c: &uni Connection) {
   var going = true;
   while going {
     match c.pollEvent() {
@@ -190,12 +190,12 @@ fn pollAll(c: &mut Connection) {
 // What the server allocates answering one GET: the request in, then the answer out. With 'body' > 0 the
 // body of that many bytes is queued ('piece', made by the caller) and finished; else the answer is a
 // Content-Length of 0, finished. The client's own calls are not counted
-fn cycle(c: &mut Connection, s: &mut Connection, body: usize, piece: IoBuf, head: ResponseHead) u64 {
+fn cycle(c: &uni Connection, s: &uni Connection, body: usize, piece: IoBuf, head: ResponseHead) u64 {
   let id = c.sendRequest(request("GET", "/a"), BodyLength());
   var wire = c.pollTransmit(at(1));
   var spent = 0u64;
   let before = mallocs.load();
-  feedAll(s, &mut wire);
+  feedAll(s, &uni wire);
   pollAll(s);
   s.sendResponse(id, head, BodyLength.sized(u64.from(body)));
   if body > 0usize {
@@ -205,10 +205,10 @@ fn cycle(c: &mut Connection, s: &mut Connection, body: usize, piece: IoBuf, head
   var out = s.pollTransmit(at(2));
   spent = mallocs.load() - before;
   // The client takes the answer (uncounted), so the stream ends on both sides
-  feedAll(c, &mut out);
+  feedAll(c, &uni out);
   pollAll(c);
   var rest = c.pollTransmit(at(3));
-  feedAll(s, &mut rest);
+  feedAll(s, &uni rest);
   pollAll(s);
   spent
 }
@@ -222,13 +222,13 @@ fn piece(n: usize) IoBuf {
   x
 }
 
-fn settle(c: &mut Connection, s: &mut Connection) {
+fn settle(c: &uni Connection, s: &uni Connection) {
   var k = 0u32;
   while k < 4u32 {
     var a = c.pollTransmit(at(0));
-    feedAll(s, &mut a);
+    feedAll(s, &uni a);
     var b = s.pollTransmit(at(0));
-    feedAll(c, &mut b);
+    feedAll(c, &uni b);
     k = k + 1u32;
   }
   pollAll(c);
@@ -238,11 +238,11 @@ fn settle(c: &mut Connection, s: &mut Connection) {
 fn streamCycles() {
   var c = Connection.client(Config.make(), at(0));
   var s = Connection.server(Config.make(), at(0));
-  settle(&mut c, &mut s);
+  settle(&uni c, &uni s);
   // Warm, alternating the two kinds of answer
   var k = 0u32;
   while k < 30u32 {
-    let n = cycle(&mut c, &mut s, if k % 2u32 == 0u32 {5usize} else {0usize}, piece(5usize), ResponseHead.make(200u16));
+    let n = cycle(&uni c, &uni s, if k % 2u32 == 0u32 {5usize} else {0usize}, piece(5usize), ResponseHead.make(200u16));
     k = k + 1u32;
   }
   // Each kind a few times, the same each time
@@ -250,8 +250,8 @@ fn streamCycles() {
   var without = List[u64]();
   k = 0u32;
   while k < 10u32 {
-    withBody.push(cycle(&mut c, &mut s, 5usize, piece(5usize), ResponseHead.make(200u16)));
-    without.push(cycle(&mut c, &mut s, 0usize, piece(5usize), ResponseHead.make(200u16)));
+    withBody.push(cycle(&uni c, &uni s, 5usize, piece(5usize), ResponseHead.make(200u16)));
+    without.push(cycle(&uni c, &uni s, 0usize, piece(5usize), ResponseHead.make(200u16)));
     k = k + 1u32;
   }
   var steady = true;
@@ -270,7 +270,7 @@ fn streamCycles() {
 fn openStreams() {
   var c = Connection.client(Config.make(), at(0));
   var s = Connection.server(Config.make(), at(0));
-  settle(&mut c, &mut s);
+  settle(&uni c, &uni s);
   var first = 0u64;
   var second = 0u64;
   var k = 0u32;
@@ -278,8 +278,8 @@ fn openStreams() {
     let id = c.sendRequest(request("POST", "/up"), BodyLength.sized(10u64));
     var wire = c.pollTransmit(at(1));
     let before = mallocs.load();
-    feedAll(&mut s, &mut wire);
-    pollAll(&mut s);
+    feedAll(&uni s, &uni wire);
+    pollAll(&uni s);
     let used = mallocs.load() - before;
     if k >= 1u32 && k < 41u32 {first = first + used;}
     if k >= 41u32 {second = second + used;}
