@@ -1,8 +1,8 @@
 // ressinkbench: one large response sent two ways, alternated, to read what a sized
 // body costs against a chunked one (streaming bodies, step 4, the server response).
 // The same loopback server of this package (a respond route) answers both, a body of
-// 'MiB' mebibytes in 64 KiB blocks, and the same client takes it (HttpClient.streamTo
-// into a counting sink), so only the server's side differs:
+// 'MiB' mebibytes in 64 KiB blocks, and the same client takes it (a walk of the body
+// counting it), so only the server's side differs:
 //
 //   write   'HttpResponse.sized': the generator below is the body, with a declared Content-Length
 //   gen     'HttpResponse.stream' of the same generator (chunked: no Content-Length), row 801's
@@ -22,7 +22,7 @@
 // uploads 'MiB' mebibytes two ways:
 //
 //   upstring   the body one String in the Request (the whole body in memory before it starts)
-//   upsink     'client.upload' with a ListSource writing to a 'stages.sinkStream',
+//   upsink     'client.upload' with a generator (listSource),
 //              its generator the body: each chunk is moved to the connection
 //
 // Each prints its time from asking for the fetch to the answer, the rate, and (upsink) the most
@@ -45,7 +45,7 @@ import http use *;
 import httpclient use Request;
 import actors;
 import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpHandler, HttpRequest, HttpResponse;
-import stages use ChunkSink, ChunkSource, Ending, ChunkWindow, PieceItem, sinkStream;
+import stages use PieceItem;
 
 const blockSize = 65536usize;
 
@@ -69,56 +69,18 @@ fn blockBytes() List[u8] {
   piece
 }
 
-// ---- the source of the upsink mode: the block repeated, a block per chunk ----
+// ---- the source of the upsink mode: the block repeated, a block per chunk, a generator ----
 
-actor ListSource is ChunkSource {
-  down: ChunkSink;
-  link: ChunkWindow;
-  data: List[u8];
-  left: u64;
-  over: bool;
-  k: u32;
-
-  pub fn init(self: &new, down: ChunkSink, data: List[u8], total: u64) {
-    *self = Self(down: down, link: ChunkWindow.own(262144usize), data: data, left: total, over: false, k: 0u32);
-    down.attach(selfactor);
-  }
-
-  pub async fn start(self) { self.pump(); }
-
-  pub async fn giveBack(self, b: IoBuf) {
-    link.give(b);
-    self.pump();
-  }
-
-  pub async fn stop(self, why: Ending) {
-    if !over {
-      over = true;
-      down.end(why);
-    }
-  }
-
-  fn pump(self) {
-    var more = !over;
-    while more {
-      if left == 0u64 {
-        over = true;
-        down.end(Ending.Finished);
-        more = false;
-      } else {
-        match link.take(blockSize) {
-          case is None { more = false; }
-          case let Some(b) {
-            var buf = b;
-            buf.append(data.view());
-            left = left - u64.from(blockSize);
-            k = k + 1u32;
-            if k % 16u32 == 0u32 {sample();}
-            down <- buf;
-          }
-        }
-      }
-    }
+async fn listSource(data: List[u8], total: u64) yields fn(back: Option[IoBuf]) PieceItem {
+  var left = total;
+  var k = 0u32;
+  while left > 0u64 {
+    var buf = IoBuf(blockSize);
+    _ = buf.append(data.view());
+    left = left - u64.from(blockSize);
+    k = k + 1u32;
+    if k % 16u32 == 0u32 {sample();}
+    yield Ok[IoBuf, AnyError](buf);
   }
 }
 
@@ -195,68 +157,58 @@ fn sample() {
   if l > peak.load() {peak.store(l);}
 }
 
-actor Counter is ChunkSink {
-  up: Option[ChunkSource];
-  at: u64;
-  badFirst: u64;
-  k: u32;
-  done: OneshotSender[u64];
-
-  pub fn init(self: &new, done: OneshotSender[u64]) {
-    *self = Self(up: None[ChunkSource], at: 0u64, badFirst: 0u64, k: 0u32, done: done);
-  }
-
-  pub async fn attach(self, source: ChunkSource) { up = Some[ChunkSource](source); }
-
-  pub async fn accept(self, c: IoBuf) {
-    if c.len() > 0usize && c.view()[0usize] != u8.from((at % u64.from(blockSize)) % 251u64) {badFirst = badFirst + 1u64;}
-    at = at + u64.from(c.len());
-    k = k + 1u32;
-    if k % 16u32 == 0u32 {sample();}
-    match &up {
-      case let &Some(u) { u.giveBack(c); }
-      case is None {}
-    }
-  }
-
-  pub async fn end(self, how: Ending) {
-    var good = true;
-    match how {
-      case is Finished {}
-      case is Failed {good = false;}
-    }
-    if badFirst > 0u64 {good = false;}
-    done.send(if good {at} else {0u64});
-  }
-}
-
+// The fetch's walker: counts the bytes and checks each piece's first byte; sends 'done' the count (0 if wrong)
 actor Fetcher {
   client: HttpClient;
 
-  pub async fn run(self, url: String, sink: ChunkSink) {
-    let r = await client.streamTo(Request.get(url.view()), sink);
+  pub async fn run(self, url: String, done: OneshotSender[u64]) {
+    var at = 0u64;
+    var badFirst = 0u64;
+    var k = 0u32;
+    var good = false;
+    let r = await client.stream(Request.get(url.view()));
     match r {
-      case is Ok {}
+      case let Ok(bs) {
+        good = true;
+        var going = true;
+        while going {
+          let step = await bs.body.next(None[IoBuf]);
+          match step {
+            case var Some(item) {
+              match item {
+                case var Ok(c) {
+                  if c.len() > 0usize && c.view()[0usize] != u8.from((at % u64.from(blockSize)) % 251u64) {badFirst = badFirst + 1u64;}
+                  at = at + u64.from(c.len());
+                  k = k + 1u32;
+                  if k % 16u32 == 0u32 {sample();}
+                }
+                case is Err {good = false; going = false;}
+              }
+            }
+            case is None {going = false;}
+          }
+        }
+      }
       case is Err {}
     }
+    if badFirst > 0u64 {good = false;}
+    var tell = done;
+    tell.send(if good {at} else {0u64});
   }
 }
 
-// ---- the client's upload: a String body, or 'client.upload' fed by a ListSource ----
+// ---- the client's upload: a String body, or 'client.upload' fed by a generator ----
 
 actor Uploader {
   client: HttpClient;
 
-  // Sends the body ('body' whole, or 'size' bytes from a ListSource when 'viaSink'), and sends 'done' the
+  // Sends the body ('body' whole, or 'size' bytes from a generator when 'viaSink'), and sends 'done' the
   // server's count of the bytes it read (0 if the upload or the answer went wrong)
   pub async fn run(self, url: String, body: String, size: u64, viaSink: bool, done: OneshotSender[u64]) {
     var said = String();
     var good = false;
     if viaSink {
-      let sink, pieces = sinkStream();
-      let answer = client.upload(Request.make("POST", url.view()), BodyLength.sized(size), pieces);
-      let g = ListSource(sink, blockBytes(), size);
-      g.start();
+      let answer = client.upload(Request.make("POST", url.view()), BodyLength.sized(size), Uni(listSource(blockBytes(), size)));
       let r = await answer;
       match r {
         case let Ok(bs) {
@@ -357,7 +309,7 @@ fn run(what: &str, path: &str, port: u16, size: u64) u64 {
   tx, rx = Oneshot[u64].make();
   let t0 = Instant.now();
   let f = Fetcher(HttpClient.standard());
-  f.run(url(port, path, size), Counter(tx));
+  f.run(url(port, path, size), tx);
   let got = rx.recv() || 0u64;
   let ns = u64.from(t0.elapsed().nanos());
   printStr(what);

@@ -1767,6 +1767,21 @@ same reference (`g(&mut r, &mut r)`, `loanArgsSameWay`), two reborrows of
 different fields of one root, and a `&` beside the way that writes, which
 promises nothing (the callee's own check refuses a body relying on more).
 
+*Ways held where the type does not say (row 1059).* A closure, a `&<Trait` object or a
+struct behind a reference holds borrows its type does not show, so `pwWays` of the type is
+no answer for it. The caller sees them in the loans an argument carries: `loanArgHeld`
+reads each loan (`loanHeldWay`: `Loan.writes`/`Loan.imm`, a reborrow through a reference
+is `PwWayHolds`, a closure's own capture of a variable whose type holds a `&uni` is a
+writer of what it points at, `Writes|Beyond|Holds`, even where its body only reads) and
+adds the bits to the argument's `ways`; for a borrowed reference only its far loans count,
+its near ones being what its type says. The function value called (`fnholds`) is one more
+argument (`LoanArgFn`), so `c(&imm *r)` with `c` capturing `r` is refused. `PwWayHolds`
+lets `loanArgsThrough` look at the held argument's far loans (`c13`, `w9`). One argument
+holding both its own borrow of `r` and another through `*r` (`loanArgHoldsTwo`) is
+refused at the call with its own message, whatever else is passed: the callee may use
+either route. Not seen: a closure or object made elsewhere and returned (the caller sees
+only the signature's loans).
+
 *Two fields of one local told apart (row 1046).* A local holds one set of loans
 for all its fields, so `bm(&mut t.x, &mut *t.y)` for `t: Twice` (two `&uni`
 fields) carried the same loans in both arguments and was refused as two ways.

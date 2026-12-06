@@ -1,5 +1,5 @@
 // An upload's response is bytes, not text: a body holding every byte value, none of it valid UTF-8 where it
-// matters, reaches the caller of 'upload' unchanged, both walked and sent to a sink ('to'). The request's body is a
+// matters, reaches the caller of 'upload' unchanged, walked as a generator. The request's body is a
 // generator of one piece.
 
 mod uploadbinary;
@@ -13,7 +13,7 @@ import iocore use SocketAddr;
 import http use *;
 import httpclient use Request;
 import actors;
-import stages use ChunkSink, ChunkSource, Ending, PieceItem;
+import stages use PieceItem;
 import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpHandler, HttpRequest, HttpResponse;
 
 const bodyBytes = 200000u64;
@@ -87,32 +87,6 @@ fn report(what: &str, got: u64, wrong: u64, whole: bool) {
   printStr(if whole {", whole\n"} else {", NOT whole\n"});
 }
 
-// Checks what it is sent, and says so at the end
-actor Checker is ChunkSink {
-  from: Option[ChunkSource];
-  got: u64;
-  wrong: u64;
-  done: Sender[u64];
-
-  pub async fn attach(self, source: ChunkSource) {
-    from = Some[ChunkSource](source);
-  }
-
-  pub async fn accept(self, c: IoBuf) {
-    wrong = wrong + wrongIn(c.view(), got);
-    got = got + u64.from(c.len());
-    match &from {
-      case let &Some(f) {f.giveBack(c);}
-      else {}
-    }
-  }
-
-  pub async fn end(self, how: Ending) {
-    report("sent to a sink", got, wrong, how is Finished);
-    done.send(1u64);
-  }
-}
-
 actor Fetcher {
   client: HttpClient;
   done: Sender[u64];
@@ -146,14 +120,6 @@ actor Fetcher {
     }
     done.send(1u64);
   }
-
-  pub async fn toSink(self, u: String, sink: ChunkSink) {
-    let r = await client.upload(Request.make("POST", u.view()), BodyLength.sized(4u64), Uni(oneBody()));
-    match r {
-      case var Ok(bs) {bs.to(sink);}
-      case let Err(e) {printStr("no head\n"); done.send(1u64);}
-    }
-  }
 }
 
 fn wait(rx: &mut Receiver[u64]) {
@@ -180,10 +146,6 @@ fn main() i32 {
   let client = HttpClient.standard();
   let walker = Fetcher(client.clone(), dtx.clone());
   walker.walk(u.clone());
-  wait(&mut drx);
-  let sinker = Fetcher(client.clone(), dtx.clone());
-  let sink: ChunkSink = Checker(None[ChunkSource], 0u64, 0u64, dtx.clone());
-  sinker.toSink(u.clone(), sink);
   wait(&mut drx);
   acceptor.stop();
   0i32
