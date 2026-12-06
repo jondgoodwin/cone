@@ -1,6 +1,6 @@
-// ZipSource and saveTo: an archive written from an actor (zipsource.cone in src).
+// saveTo: an archive written from an actor (zipsave.cone in src).
 //
-// First what they do. A round trip, ZipWriter -> ZipSource -> FileSink, then the file read back with
+// First what it does. A round trip, ZipWriter -> generator -> fileSink, then the file read back with
 // zipfile.Archive and every entry hashed against what was added:
 //
 //   1. one entry of 100 MiB (stored);
@@ -9,13 +9,12 @@
 //
 // Then how it fails, each with a check that would see it:
 //
-//   4. a sink that fails after its second chunk (a stand-in for a write error, which runs on every system:
-//      it stops the source the way FileSink does): the source ends its stream Failed once and sends no
-//      more, and the pool holds no buffer at the end;
 //   5. a save cancelled mid-write (a 64 MiB archive, the group cancelled once the file is there): 'done'
 //      says Err and no file is left;
 //   6. a file that cannot be opened (its folder is not there): 'done' says Err and no file is made.
-
+//
+// (A pool with no room is saveoom.cone's: iobuf's bound is lowered for the whole program there. The old 4,
+// a sink that stops a ZipSource, went with ZipSource: a walker that drops the stream ends it, which 5 sees.)
 mod writetest;
 
 import testing use *;
@@ -164,61 +163,6 @@ fn checkFile(name: &str, m: &Made, label: &str) {
   }
 }
 
-// ---------------------------------------------------------------------------
-// A sink that fails after its second chunk: it stops the source, as FileSink does on a failed write
-// ---------------------------------------------------------------------------
-
-struct Counts {
-  pub ends: Atomic[u64];
-  pub failedEnds: Atomic[u64];
-  pub chunks: Atomic[u64];
-  pub afterStop: Atomic[u64];
-}
-
-let counts: Counts;
-
-fn @initpure init() {
-  counts = Counts(Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64));
-}
-
-actor FailSink is ChunkSink {
-  up: Option[ChunkSource];
-  n: u64;
-  stopped: bool;
-
-  pub fn init(self: &new) {
-    *self = Self(up: None[ChunkSource], n: 0u64, stopped: false);
-  }
-
-  pub async fn attach(self, source: ChunkSource) { up = Some[ChunkSource](source); }
-
-  pub async fn accept(self, c: IoBuf) {
-    counts.chunks.add(1u64);
-    if stopped { counts.afterStop.add(1u64); }
-    n += 1u64;
-    if n == 2u64 && !stopped {
-      stopped = true;
-      match &up {
-        case let &Some(u) { u.stop(Ending.Failed(AnyError.msg("the disk is full"))); }
-        case is None {}
-      }
-    }
-    match &up {
-      case let &Some(u) { u.giveBack(c); }
-      case is None {}
-    }
-  }
-
-  pub async fn end(self, how: Ending) {
-    counts.ends.add(1u64);
-    match how {
-      case is Finished {}
-      case is Failed { counts.failedEnds.add(1u64); }
-    }
-    up = None[ChunkSource];
-  }
-}
-
 fn main() i32 {
   initAll();
   actors.configure(actors.Options(workers: 4u32));
@@ -263,24 +207,6 @@ fn main() i32 {
     gone("ztest_fin.zip");
   }
 
-  // ---- 4. a sink that fails after its second chunk ----
-  {
-    var m = made(1usize, 8388608usize, &zipfile.EntryOptions.stored(), 77u64);
-    let sink = FailSink();
-    let src = ZipSource(sink, takeZip(&mut m));
-    src.start();
-    // the end arrives once the buffers lent are back; wait for it
-    var waited = 0u32;
-    while counts.ends.load() == 0u64 && waited < 500u32 {
-      thread.sleep(Duration.fromMillis(10i64));
-      waited += 1u32;
-    }
-    thread.sleep(Duration.fromMillis(100i64));
-    expectUInt(counts.ends.load(), 1u64, "4: the stream ends once");
-    expectUInt(counts.failedEnds.load(), 1u64, "4: and Failed");
-    expect(counts.chunks.load() <= 6u64, "4: and the source stopped sending (an 8 MiB archive is 33 chunks)");
-  }
-
   // ---- 5. a save cancelled once the file is there ----
   {
     var m = made(1usize, 67108864usize, &zipfile.EntryOptions.stored(), 31u64);
@@ -318,7 +244,5 @@ fn main() i32 {
 
   finalAll();
   expectUInt(iobuf.stats().lent, 0u64, "every buffer is back in its pool");
-  expect(defaultPool().lends() > 0u64, "ZipSource drew from the default pool");
-  expectUInt(u64.from(defaultPool().lent()), 0u64, "and it has everything back");
   done()
 }

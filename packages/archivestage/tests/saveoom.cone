@@ -1,0 +1,102 @@
+// saveTo under a pool with no room ends Err, and the program goes on (zipsave.cone). iobuf's bound is lowered to
+// 32 MiB, and every buffer tryMake will give is taken, so that the generator's first buffer is refused:
+//
+//   A. the save's 'done' says Err, the error says it ran out of memory, and no file is made (nothing was opened)
+//   B. the buffers are given back, and the same archive saved again is whole: Ok, and the file reads back
+
+mod saveoom;
+
+import testing use *;
+import collections use *;
+import iobuf use IoBuf;
+import fs;
+import path use Path;
+import sync use Oneshot, OneshotSender, OneshotReceiver;
+import actors;
+import archivestage use *;
+import zipfile;
+
+fn corpus(n: usize, seed: u64) List[u8] {
+  var d = List[u8].withCapacity(n);
+  var s = seed;
+  while d.len() < n {
+    s = s * 6364136223846793005u64 + 1442695040888963407u64;
+    d.push(97u8 + u8.from((s >> 40u64) % 26u64));
+  }
+  d
+}
+
+fn writer() zipfile.ZipWriter {
+  var w = zipfile.ZipWriter.make();
+  var i = 0usize;
+  while i < 3usize {
+    let data = corpus(300000usize, 7u64 + u64.from(i));
+    var name = String.from("entry");
+    name.appendUInt(u64.from(i));
+    _ = w.add(name.view(), data.view(), &zipfile.EntryOptions.stored());
+    i += 1usize;
+  }
+  w
+}
+
+fn saved(zip: zipfile.ZipWriter, name: &str) Result[u64, AnyError] {
+  var tx: OneshotSender[Result[u64, AnyError]];
+  var rx: OneshotReceiver[Result[u64, AnyError]];
+  tx, rx = Oneshot[Result[u64, AnyError]].make();
+  saveTo(zip, String.from(name), tx);
+  match rx.recv() {
+    case let Some(r) { r }
+    case is None { Err[u64, AnyError](AnyError.msg("no answer")) }
+  }
+}
+
+fn main() i32 {
+  initAll();
+  actors.configure(actors.Options(workers: 2u32));
+  iobuf.setLimits(33554432usize, 0usize);
+  let first = writer();
+  let second = writer();
+
+  // A. no room
+  var held = List[IoBuf]();
+  var more = true;
+  while more && held.len() < 1000usize {
+    match IoBuf.tryMake(262144usize) {
+      case var Some(b) { held.push(b); }
+      case is None { more = false; }
+    }
+  }
+  expect(!more, "A: tryMake runs out of room");
+  let r = saved(first, "saveoom_a.zip");
+  match r {
+    case let Err(e) {
+      var text = String();
+      {
+        var w = text.textOut();
+        e.report(&uni w);
+      }
+      expect(text.view().contains("out of memory"), "A: done says Err, out of memory");
+    }
+    case is Ok { expect(false, "A: done says Err"); }
+  }
+  expect(!fs.exists(&Path.from("saveoom_a.zip")), "A: and no file is made");
+
+  // B. the room is back
+  held = List[IoBuf]();
+  let r2 = saved(second, "saveoom_b.zip");
+  match r2 {
+    case let Ok(n) {
+      match fs.stat(&Path.from("saveoom_b.zip")) {
+        case let Ok(info) { expectUInt(u64.from(info.size), n, "B: the file is as long as done says"); }
+        case is Err { expect(false, "B: the file is there"); }
+      }
+      expect(n > 900000u64, "B: with the archive's bytes");
+    }
+    case is Err { expect(false, "B: saved again, done says Ok"); }
+  }
+  _ = fs.removeFile(&Path.from("saveoom_b.zip"));
+
+  finalAll();
+  expectUInt(iobuf.stats().lent, 0u64, "every buffer is back in its pool");
+  done()
+}

@@ -1,0 +1,104 @@
+// ======== Writing an archive to a file: saveTo, over a generator of the archive's bytes ========
+//
+// The archive of a zipfile.ZipWriter is given to a stream as a generator (a PieceGen): it finishes the writer (if
+// the caller has not), then pulls the archive's bytes a piece at a time, 256 KiB each, into buffers made with
+// IoBuf.tryMake (at stages' 64 KiB the write to a file ran 15 to 25 percent over today's sync saveTo, at these
+// sizes it runs under it). One copy of each byte, from the writer's own bytes into the piece's buffer
+// (ZipWriter.pull). The buffer a walker hands back is filled again. The stream ends (None) when the writer says
+// Done, so a walker that sees the end has seen every byte of the archive.
+//
+// WHEN IT STOPS. A walker that drops the stream ends it; a cancelled group ends it with the cut's Err (see
+// stages' cutError); a writer that cannot be finished ends it with the writer's error; a buffer iobuf refuses
+// ends it with an Err saying it ran out of memory (the program goes on).
+//
+// saveTo writes the archive to a file through stageio's fileSink and answers the caller's 'done' once:
+//
+//   var tx: OneshotSender[Result[u64, AnyError]];
+//   var rx: OneshotReceiver[Result[u64, AnyError]];
+//   tx, rx = Oneshot[Result[u64, AnyError]].make();
+//   saveTo(writer, String.from("out.zip"), tx);
+//   rx.recv();                                    // Some(Ok(n)): n bytes, the whole archive, are in out.zip
+//
+// Ok(n) means the archive is whole in the file. Anything else (the file cannot be opened, a write fails,
+// the group is cancelled, the archive cannot be made) is an Err. saveTo hands the caller's 'done' to a
+// fileSink made with removeOnFailure: once fileSink has opened (made or emptied) the file the file is ours,
+// and any failure after closes and removes it before 'done' is told. If the open itself fails, or the save
+// ends before anything was opened (a group cancelled at the start), the file is not touched: one already
+// there stays. The sync ZipWriter.saveTo, which stays, leaves a partial file.
+//
+// saveTo works in the cancel group of the caller (the group its messages carry); cancel that group and the
+// save ends Err (a stream cut off, stages' cutError). It blocks no worker beyond fileSink's one removal on
+// failure: the pulls, the open and the writes are actors and aio's.
+
+
+// The size of a piece the archive is given in
+const zipChunk = 262144usize;
+
+// The error of a stream whose buffer iobuf refused
+fn outOfMemory() AnyError {
+  AnyError.msg("archivestage: out of memory: the buffer pool refused a buffer for this archive")
+}
+
+// The archive in 'zip' (finished first, if the caller has not) as a stream, 256 KiB a piece
+async fn walkArchive(var zip: zipfile.ZipWriter) yields fn(back: Option[IoBuf]) PieceItem {
+  var spare = None[IoBuf];
+  spare <-> back;
+  if !zip.isFinished() {
+    match zip.finish() {
+      case is Ok {}
+      case let Err(e) { yield Err[IoBuf, AnyError](AnyError.from(e)); return; }
+    }
+  }
+  while true {
+    var cut = cutError();
+    match cut {
+      case var Some(e) { yield Err[IoBuf, AnyError](e); return; }
+      case is None {}
+    }
+    var buf = IoBuf();
+    var have = false;
+    var x = None[IoBuf];
+    x <-> spare;
+    match x {
+      case var Some(b) {
+        if b.capacity() >= zipChunk {
+          b.clear();
+          buf = b;
+          have = true;
+        }
+      }
+      case is None {}
+    }
+    if !have {
+      match IoBuf.tryMake(zipChunk) {
+        case var Some(m) { buf = m; }
+        case is None { yield Err[IoBuf, AnyError](outOfMemory()); return; }
+      }
+    }
+    let s = zip.pull(&mut buf, zipChunk);
+    if buf.isEmpty() {
+      spare = Some[IoBuf](buf);
+    } else {
+      yield Ok[IoBuf, AnyError](buf);
+      spare <-> back;
+    }
+    if s == zipfile.Status.Done { return; }
+    if s == zipfile.Status.NeedInput {
+      // finished, so this cannot be: do not hang on it
+      yield Err[IoBuf, AnyError](AnyError.msg("archivestage: the archive stopped short"));
+      return;
+    }
+  }
+}
+
+// The archive in 'zip' (moved in; finished if it is not) as a stream of pieces
+fn archiveStream(zip: zipfile.ZipWriter) PieceGen {
+  Uni(walkArchive(zip))
+}
+
+// Writes the archive in 'zip' (moved in; finished if it is not) to the file 'name', as the actors of
+// this package do, and answers 'done' once: Ok(bytes written), or Err(why) with no file of ours left
+// (fileSink's removeOnFailure: see stageio)
+pub fn saveTo(zip: zipfile.ZipWriter, name: String, done: OneshotSender[Result[u64, AnyError]]) {
+  fileSink(archiveStream(zip), name, done, true);
+}
