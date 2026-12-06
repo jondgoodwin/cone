@@ -1,24 +1,20 @@
-# Lane 1641 / row 1176 HANDOVER (worktree C:\src\cone-wt-1641, branch lane-1641-row1176, base 86b41774d)
-Nothing built or tested yet. Compiler/conestd untouched, so (if C:\src\cone HEAD == 86b41774d) copy conec/conestd/conestd-cone per protocol Setup 3, no build.
-
-## Done (committed, unbuilt)
-- packages/aio/src/aio.cone: deleted trait Hosted, HostJob, HostReplyJob, HostHead/HostBlock, Host[S], host[S], newHostBlock/hostMake/Turn/Complete/WakeAt/End, attachHost, takeFresh, takeHostJobs, offerAll, serveHosts, turnHosts, endAllHosts, endHost, removeHost, newHostJob, AwaitJob + newHostAwaitJob/startHostJob/runHostAwaitJob/dropAwaitJob/dropStartedAwaitJob, runHostJob, jobBlock (folded into newJob), nullHost, JobHead.host, run's `at` param (now run(job, lp)), IoThread fields fhead/ftail/hosts/until, ioMain's offerAll/takeFresh/takeHostJobs/endAllHosts/serveHosts/turnHosts and the "no stand-aside with hosts" test; enqueue's host branch; quickPass's fhead test. waitTo is now forever(). dropJobAt kept (aio's own use it). Header comments rewritten (HOSTED SERVICES paragraph replaced by a short NO HOSTED SERVICES note).
-- git rm: aio tests bug69mixedlater, hosted, hostending, hostshareable, seamdrop, seamhollow, seamlater (the seven); and suite cases test/cases/concurrency/concurrency_aio_host_reply_refused.cone and _wrong_service.cone with their cases.toml entries (they used aio.host; not named in the brief, forced by the deletion).
-- h3driver src comments (h3driver.cone, driver.cone) no longer say hosted/aio.Hosted.
-
-## Users found by grep (Host[/host[/jobs/ioMain host turns)
-- aio tests (7 above) -> deleted. 2 suite cases -> deleted.
-- h3driver/tests/hosted.cone (line ~554 `host: Host[Svc]`, `aio.host[Svc](&makeSvc)`) -> TO DO: rewrite (see below).
-- No other package uses Host/host (actorhttp, httpconn, httpclient: none; only comments).
-- Generic compiler tests (test/cases/generic/*, meta_layout_reject_chain) declare their OWN Host/Hosted: not aio's, leave.
-- Docs mentioning it: compiler/c/doc/nodes/generic.md:1132, compiler/c/doc/phases/type-check.md:972 (use `Host[Svc]`/Hosted as example names: check whether they cite aio; reword to say a user-declared generic), packages/actors/src/actors.cone:4420 (comment "aio package makes the envelope of a hosted job's reply"), kinds.toml 33 "HostJob" label comment in aio.cone ~line 771 (MEMSTATS kind 33 now = aio's jobs; left). Still to grep: doc/design/*.md and packages/aio/README or doc for "hosted"/"Host".
-
-## To do
-1. Rewrite packages/h3driver/tests/hosted.cone (554+ lines; read its Svc and what it checks) into a test calling Driver's turn/complete/wakeAt/end directly on a Loop (no aio.host): same checks, driven by a hand loop (poll lp, complete each, turn). Rename file e.g. driven.cone if the test list names it (check h3driver tests dir/congo.toml). Add a mutant: copy that ignores wakeAt (loop waits with a fixed/forever timeout instead of wakeAt) and show the test FAILS on it (build mutant in a scratch folder under build\, not committed, or an env/flag-free second test file not committed). Report that it fails.
-2. Fix docs listed above.
-3. Build (loaded-run.ps1 -LrBuild -LrLane 1641; set LIB with SDL3, C:\src\cone\deps\openssl, C:\src\cone\deps\ngtcp2; CONE_DEPS=C:\src\cone\deps): `congo test` in packages\aio (baseline count first from origin/master worktree or C:\src\cone build), packages\h3driver, then dependents of aio/h3driver (grep imports: actorhttp, httpconn, httpclient, quic?, etc.; tests/examples). aio tests: expect baseline minus 7. Run test/run.py group concurrency (suite minus 2 cases). Gate FULL: aio is not in the "full" reach list literally, but brief says FULL: run suite + packages touched + dependents; the rest is the session's.
-4. Commit, report. No push. Quiet window from 00:55 EST: no build/test after that.
-## Judgement calls
-- Deleted trait Hosted/HostJob/HostReplyJob too (only users were Host and h3driver comments).
-- Removed JobHead.host and run's `at` param (dead without hosts).
-- Deleted the 2 suite reject cases that used aio.host.
+# HANDOVER lane 3046 (row 1223)
+Worktree C:\src\cone-wt-fuse3046, branch lane3046-inline-stage, base 131e03ad1. Compiler copied into build\x64-release (same as master at base).
+Scripts (mine, outside repo): C:\src\zz-lane3046\t.ps1 (-Test <name> -Extra "--bless"; one test), pk.ps1 <pkg> (whole `congo test` in a package, log in build\pkg-<pkg>-3046-<HHmm>.log), b5run.ps1 <piece> <stages> <cores> <mode> <ahead> (B5 harness against the worktree).
+## Done
+- packages/stages/src/piecegen.cone: ahead(g,0) returns g; transformed/digested at 0 therefore inline (no code change there, comments); header paragraph "A STAGE THAT RUNS WHERE IT IS WALKED"; MUT_INLINE_FRESH_BUF mutant in walkTransform. Committed (59f66e3d6).
+- tests/piecegeninline.cone + .out (49 checks): A mixes 0/2,0/0,2/0,2/2 same bytes+digest; B buffer-count (150 pieces: 39 takes; mutant 189) via iobuf.stats().takes; C drop; D walker death; E deadline cut -> Err holds Cancelled; F out of memory (300 chains). Passed 5/5 at the end. Earlier 180s timeouts were F too slow in debug (20 pieces/chain); now 4 pieces.
+- Mutant verified: `congo test piecegeninline --no-cache -DMUT_INLINE_FRESH_BUF` (flag is -D<NAME> joined) fails B.
+- Existing piecegenstop C ("no run-ahead", n=0) still passes, now inline (no message-count test changed; nothing in repo passed 0 before).
+- `congo test` in packages/stages: 43 passed, 0 failed, 6 examples built (log build\pkg-stages-3046-*.log).
+- Names page appended: Ruminations\public-names-2026-12-01.md (new section for row 1223).
+## Left
+1. `pk.ps1` for stageio, archivestage, httpdecode, actorhttp (and h3driver imports stages: digested/ahead). Report failures by test name. Also python test/run.py --build suite (log build\suite-3046-<HHmm>.log) and compare to master baseline (not recorded yet).
+2. Step 4 untimed B5 direction: `pwsh -NoProfile -File C:\src\zz-lane3046\b5run.ps1 1024 4 1 a 0` and `... 64 4 1 a 0` (and `a 2` for comparison, `g 2` for the in-actor column); B5 refs: sweep.csv in C:\src\zz-bets-B5 (cone,64,4,1,997 = g mode). Report what it shows; use loaded-run.ps1 -LrBuild? it is untimed so run via pwsh normally but mention load.
+3. Timed-window script for the report (step 5): B5 one.ps1 sweep at ahead 2 and 0 (C:\src\zz-bets-B5\sweep.ps1 / one.ps1 take Mode and Ahead args), plus the 100-stream hash/deflate rows and socket row at 2/2, 0/2, 0/0 and small-streams row, messages per piece: write script into C:\src\zz-lane3046\ or the repo and give its command. (Not run in this lane.)
+4. git fetch, merge origin/master, push, gh pr create --base master (body ends with the Generated-with line); result.json outcome "pr".
+## Judgement calls so far
+- `ahead(g, 0)` returns g itself (brief: "ahead and the stage functions take the n==0 branch").
+- digested n=0 inline: its Teller/DigestBox unchanged; the Future still answers via DigestBox.
+- Test F pressure uses plain `noise` source buffers + inline Deflater; fails counted not printed (nondeterministic).
+- No .exit file kept for the test (blessed only after a passing run).
