@@ -1031,7 +1031,7 @@ fn startRec(ctx: *u8, rp: actors.Reply) {
 // hook made meanwhile.
 //
 // TCP ON THE WORKER PORT (iocore's shared.cone, the same name, and ACCEPT AND CONNECT). With the port
-// on, a listener (ListenJob) is made with 'onWorkers', and it and the sockets it accepts are
+// on, a listener (ListenJob) is made worker-side, and it and the sockets it accepts are
 // worker-side, as are the sockets a connect makes and a UDP socket bound here (BindUdpJob). An
 // accept, a read (with a buffer, or with none: opRecvAny), a write and a half-close on such a socket
 // then go the way a datagram's does: tried on the caller's worker, and if it cannot finish, listed in
@@ -3472,7 +3472,7 @@ struct ListenJob {
     let addr, rp = self.(addr, reply);
     // TCP ON THE WORKER PORT: the listener's accepted sockets wait on the worker port
     udpSwitch(lp);
-    match lp.listen(addr, 128i32, true) {
+    match lp.listen(addr, 128i32) {
       case let Ok(ok) {
         lp.release(ok);
         actors.answerNow[Result[Socket, IoError]](rp, Ok[Socket, IoError](newSocket(ok)));
@@ -3503,7 +3503,7 @@ struct BindUdpJob {
   fn run(self, lp: &mut Loop) {
     let addr, rp = self.(addr, reply);
     udpSwitch(lp);
-    match lp.bindUdp(addr, true) {
+    match lp.bindUdp(addr) {
       case let Ok(ok) {
         lp.release(ok);
         actors.answerNow[Result[UdpSocket, IoError]](rp, Ok[UdpSocket, IoError](newUdp(ok)));
@@ -3522,7 +3522,7 @@ struct OpenFileJob {
 
   fn run(self, lp: &mut Loop) {
     let path, access, rp = self.(path, access, reply);
-    match lp.openFile(&path, access, udpOn.load()) {
+    match lp.openFile(&path, access) {
       case let Ok(ok) {
         lp.release(ok);
         actors.answerNow[Result[File, IoError]](rp, Ok[File, IoError](newFile(ok)));
@@ -3597,7 +3597,7 @@ struct AdoptChildJob {
     }
     // With the worker port on the child is worker-side (CHILDREN ON THE WORKER PORT): let go to the shared table
     let on = udpOn.load();
-    match lp.adoptChild(raw, on) {
+    match lp.adoptChild(raw) {
       case let Ok(ok) {
         if on {lp.release(ok);}
         #if #os != .windows { _ = proc.intoRaw(); }

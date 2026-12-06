@@ -18,6 +18,51 @@ pub struct Huffman is Default {
   pub count: List[u16];
   pub symbols: List[u16];
   pub maxLen: u32;
+  // The hot loop's table, 'fast' repacked into 32-bit entries by 'packLit' or 'packDist' (empty until then)
+  pub fast32: List[u32];
+
+  // 'fast32' for a literal/length code. An entry is 0 where the loop must stop (no short code here, the end of
+  // block, a symbol of 286 or more); else bits 0-3 the code's length, bits 4-7 the extra bits of a length symbol,
+  // bit 8 set for a literal, bit 9 for a length, and bits 16-31 the literal or the length's base.
+  pub fn packLit(self: &mut) {
+    fast32.clear();
+    var i = 0usize;
+    while i < (1usize << usize.from(FastBits)) {
+      let e = *fast[i];
+      var v = 0u32;
+      if e != 0u16 {
+        let sym = usize.from(e >> 4u16);
+        let l = u32.from(e & 15u16);
+        if sym < 256usize {
+          v = l | 256u32 | (u32.from(sym) << 16u32);
+        } else if sym > 256usize && sym < 286usize {
+          let li = sym - 257usize;
+          v = l | (u32.from(lenExtra[li]) << 4u32) | 512u32 | (u32.from(lenBase[li]) << 16u32);
+        }
+      }
+      fast32.push(v);
+      i = i + 1usize;
+    }
+  }
+
+  // 'fast32' for a distance code: 0 where the loop must stop (no short code, a symbol of 30 or more); else bits
+  // 0-3 the code's length, bits 4-7 the extra bits, bits 16-31 the base distance.
+  pub fn packDist(self: &mut) {
+    fast32.clear();
+    var i = 0usize;
+    while i < (1usize << usize.from(FastBits)) {
+      let e = *fast[i];
+      var v = 0u32;
+      if e != 0u16 {
+        let ds = usize.from(e >> 4u16);
+        if ds < 30usize {
+          v = u32.from(e & 15u16) | (u32.from(distExtra[ds]) << 4u32) | (u32.from(distBase[ds]) << 16u32);
+        }
+      }
+      fast32.push(v);
+      i = i + 1usize;
+    }
+  }
 
   // A table from the code lengths of symbols 0 to n - 1 (0: unused). false
   // when the lengths are over-subscribed (more codes than bits allow).

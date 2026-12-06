@@ -7,13 +7,12 @@
 // the stream world as a generator, an `AudioBlockGen` a `VadStage` (or any walker) steps. Nothing on SDL's thread
 // allocates or locks.
 //
-//   mic -> capture thread -> [ring] -> attendant -> cell -> AudioBlockGen -> VadStage -> utterances
+//   mic -> capture thread -> [ring] -> attendant -> AudioBlockGen -> VadStage -> utterances
 //
 // THE GENERATOR. `AudioBlockGen` is a one-way async generator of `Result[AudioBlock, AnyError]`: an Ok is a block, the
 // end is None, and an Err is a failure (the microphone's stream never gives one; a producer upstream of a speaker
 // may). One `next()` is the one outstanding request: it asks the attendant for one block, and is answered when
-// the block comes. A walker is never ahead of the attendant, so what is in the cell is at most what arrived with its
-// request. Dropping the generator before the end stops the attendant, once (the capture thread goes on and its blocks
+// the block comes (`ValueEdge.values()` is that generator). A walker is never ahead of the attendant. Dropping the generator before the end stops the attendant, once (the capture thread goes on and its blocks
 // are dropped, counted).
 //
 // WHEN THE CONSUMER IS SLOW (the policy the edge always had, now behind `next()`: a LATEST-CELL of `keep` blocks).
@@ -158,142 +157,6 @@ fn captureLoop(job: CaptureJob) i32 {
 // Err a failure, the end None
 pub alias AudioBlockGen = Uni[actors.AsyncIterator[Result[AudioBlock, AnyError]] + Sendable];
 
-// ---- the cell between the attendant and the generator ----
-
-// The attendant's sink, and what a generator's `next()` asks. It grants the attendant credit(1) ONLY when a read
-// waits and nothing is held, so the attendant's own policy (keep the newest `keep` blocks, drop the oldest beyond,
-// a marker before the next) is the latest-cell. At most one data block is ever held: it came behind a marker that
-// answered the waiting read.
-actor FrameCell is ValueSink[AudioBlock] {
-  up: Option[ValueSource];
-  owed: bool;                     // a read asked for credit before 'attach' came
-  held: Deque[AudioBlock];
-  waiting: Option[actors.ReplyOf[Option[Result[AudioBlock, AnyError]]]];
-  ended: bool;
-  failure: Option[AnyError];
-  dropped: bool;                  // the walker has let the stream go
-
-  pub fn init(self: &new) {
-    *self = Self(up: None[ValueSource], owed: false, held: Deque[AudioBlock](),
-      waiting: None[actors.ReplyOf[Option[Result[AudioBlock, AnyError]]]], ended: false, failure: None[AnyError],
-      dropped: false);
-  }
-
-  pub async fn attach(self, source: ValueSource) {
-    if dropped {
-      source.stop(Ending.Finished);
-      return;
-    }
-    up = Some[ValueSource](source);
-    if owed {
-      owed = false;
-      source.credit(1u32);
-    }
-  }
-
-  pub async fn accept(self, b: AudioBlock) {
-    if dropped { return; }
-    held.push(b);
-    self.serve();
-  }
-
-  pub async fn end(self, how: Ending) {
-    ended = true;
-    match how {
-      case is Finished {}
-      case let Failed(e) { failure = Some[AnyError](e); }
-    }
-    up = None[ValueSource];
-    self.serve();
-  }
-
-  // The walker's next block
-  pub async fn pull(self) Option[Result[AudioBlock, AnyError]] {
-    let me = selfactor;
-    await actors.Awaitable[Option[Result[AudioBlock, AnyError]]].make(
-      fn(rp: actors.ReplyOf[Option[Result[AudioBlock, AnyError]]]) [me] { me.want(rp); })
-  }
-
-  async fn want(self, rp: actors.ReplyOf[Option[Result[AudioBlock, AnyError]]]) {
-    waiting = Some[actors.ReplyOf[Option[Result[AudioBlock, AnyError]]]](rp);
-    self.serve();
-    // still waiting, nothing held and the stream not ended: one block's credit
-    if waiting is Some && !ended && held.len() == 0usize {
-      match &up {
-        case let &Some(u) { u.credit(1u32); }
-        case is None { owed = true; }
-      }
-    }
-  }
-
-  // Answers the walker, if it waits and there is something to say
-  fn serve(self) {
-    if held.len() == 0usize && !ended { return; }
-    var w = None[actors.ReplyOf[Option[Result[AudioBlock, AnyError]]]];
-    w <-> waiting;
-    match w {
-      case var Some(rp) {
-        match held.popFront() {
-          case let Some(b) { rp.answer(Some[Result[AudioBlock, AnyError]](Ok[AudioBlock, AnyError](b))); }
-          case is None {
-            var f = None[AnyError];
-            f <-> failure;
-            match f {
-              case let Some(e) { rp.answer(Some[Result[AudioBlock, AnyError]](Err[AudioBlock, AnyError](e))); }
-              case is None { rp.answer(None[Result[AudioBlock, AnyError]]); }
-            }
-          }
-        }
-      }
-      case is None {}
-    }
-  }
-
-  // The walker let the stream go before its end: the attendant is stopped, once
-  pub async fn letGo(self) {
-    if dropped { return; }
-    dropped = true;
-    held = Deque[AudioBlock]();
-    match &up {
-      case let &Some(u) { u.stop(Ending.Finished); }
-      case is None {}
-    }
-  }
-}
-
-// Tells the cell when the walk dies
-struct CellGuard is Move {
-  cell: FrameCell;
-  seen: bool;                     // the end or the failure has been given
-
-  fn final(self: &uni) {
-    if !seen && actors.isRunning() { cell.letGo(); }
-  }
-}
-
-fn passItem(item: Result[AudioBlock, AnyError]) Result[AudioBlock, AnyError] { item }
-
-async fn frames(cell: FrameCell, var guard: CellGuard) yields Result[AudioBlock, AnyError] {
-  while true {
-    let step = await cell.pull();
-    match step {
-      case var Some(item) {
-        var failed = false;
-        if item is Err {
-          failed = true;
-          guard.seen = true;
-        }
-        yield passItem(item);
-        if failed { return; }
-      }
-      case is None {
-        guard.seen = true;
-        return;
-      }
-    }
-  }
-}
-
 // A microphone as a stream of AudioBlocks. `start` takes the opened Microphone and answers the MicSource and the
 // stream of its blocks (an `AudioBlockGen`, walked by one consumer). `stop` ends the capture thread and closes the
 // microphone.
@@ -310,12 +173,10 @@ pub struct MicSource {
     if chunk > BLOCK_SAMPLES { chunk = BLOCK_SAMPLES; }
     if chunk == 0usize { chunk = 1usize; }
     let edge = ValueEdge[AudioBlock].fromThread(ringBlocks, keep, &gapMarker);
-    let cell = FrameCell();
-    edge.connect(cell.clone());
+    let g = edge.values();
     let stopFlag = Arc[imm, Atomic[u32]](Atomic[u32].of(0u32));
     let counts = Arc[imm, MicCounts](MicCounts(Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64)));
     let t = thread.start(CaptureJob(mic, edge, stopFlag, counts, chunk), &captureLoop);
-    let g = Uni(frames(cell.clone(), CellGuard(cell.clone(), false)));
     MicSource(Some[thread.Thread[i32]](t), stopFlag, counts), g
   }
 

@@ -26,10 +26,12 @@
 //   PieceGen                      the stream itself, held without its type
 //   cutError()                     for a source's own code: the error of a cut, where the step here is cut
 //   ahead(g, n, pool)             'g' moved into an actor of its own, kept up to n pieces ahead of its walker
-//   transformed(g, t, n, pool)    'g' through a Transform (a codec), in an actor of its own:
+//                                   (n = 0: 'g' itself, left in its walker's actor)
+//   transformed(g, t, n, pool)    'g' through a Transform (a codec), in an actor of its own (n = 0: in its walker's):
 //                                   transformed(g, deflate.Inflater.make(deflate.Format.Gzip))
 //                                   transformed(g, deflate.Deflater.make(deflate.Format.Gzip, 6i32))
-//   digested(g, d, n, pool)       'g' unchanged, through a Digester; the stream ends with the digest (piecegenend.cone):
+//   digested(g, d, n, pool)       'g' unchanged, through a Digester (n = 0: in its walker's actor); the stream ends
+//                                 with the digest (piecegenend.cone):
 //                                   digested(g, cryptohash.Sha256.make())
 //
 // The codecs and hashes are not this package's: a program imports the one it wants and hands it in, made.
@@ -39,8 +41,19 @@
 // generator (a map, a filter) is written as a generator and left where it is: it runs in its walker's actor, and
 // an actor hop would cost more than it buys.
 //
+// A STAGE THAT RUNS WHERE IT IS WALKED (n = 0). 'transformed(g, t, 0)' and 'digested(g, d, 0)' are the stage's
+// generator and nothing more: no actor, no request in flight, no message for a piece. The walker's step runs the
+// stage's step, and the stage's awaits are the walker's (its group, so a cut reaches it as below), and dropping
+// the walker drops the stage's frame, whose finalizers run in order. A piece takes one step through the fused
+// stages, never a run of pieces. The stage takes no place in a pool: it fills again the buffer its walker hands
+// back, and its first buffer is made by IoBuf.tryMake (refused: the out-of-memory Err). Choose 0 for many streams,
+// small pieces or a cheap stage (a message costs about 410 ns a piece against about 40 ns in the walker's actor,
+// bets study B5); keep a stage ahead (2) for one large stream with an expensive stage, which then overlaps with
+// the rest. A stage ahead of a 0 stage runs the 0 stage in its own actor:
+// 'digested(transformed(src, inflater, 0), sha256)' inflates inside the hash stage's actor.
+//
 // RUNNING AHEAD. The walker's side asks the stage's actor for pieces before it wants them, keeping the answers
-// as futures: while the walker holds a piece, up to n more are asked for (2 unless said; 0 awaits each one).
+// as futures: while the walker holds a piece, up to n more are asked for (2 unless said; 0 is not ahead at all: see above).
 // The actor steps its generator ONE STEP AT A TIME: a request that arrives during a step waits its turn, so
 // pieces are made, and answered, in the order they were asked for.
 //
@@ -334,6 +347,8 @@ async fn walkAhead(pump: Pump, n: usize, pool: ChunkPool) yields fn(back: Option
 // 'g' in an actor of its own, ahead of the walker: at most n ahead; fewer while the default pool is busy; a
 // pool handed in is a share of the default (a pool of 'alone' counts against its own cap only)
 pub fn ahead(g: PieceGen, n: usize = 2usize, pool: Option[ChunkPool] = None[ChunkPool]) PieceGen {
+  // 0: nothing runs ahead, so there is nothing to move: 'g' runs where it is walked
+  if n == 0usize { return g; }
   var cap: ChunkPool;
   match pool {
     case let Some(p) { cap = p; }
@@ -389,6 +404,7 @@ async fn walkTransform[T: Transform](var input: PieceGen, var t: T) yields fn(ba
     }
     var x = None[IoBuf];
     x <-> spare;
+    #if #defined("MUT_INLINE_FRESH_BUF") { x = None[IoBuf]; }
     var out = IoBuf();
     var have = false;
     match x {
