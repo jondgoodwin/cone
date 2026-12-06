@@ -4107,7 +4107,7 @@ void loanShapeNow(INode *call, uint32_t loan, int why, Name *callee) {
 int loanOwnPlace(uint32_t entry, uint32_t var) {
     Loan *l = &loans[loanOf(entry)];
     return !(entry & LoanFar) && l->kind != LoanCaller && l->place.var == var && !l->place.deref && !l->place.far
-        && l->by != NULL;
+        && (l->by != NULL || (l->place.ownertype != NULL && !l->place.owned));
 }
 
 // 'who' dies with a borrow into its own storage (made at the loan's place), and its parts die in

@@ -2707,8 +2707,8 @@ view is left dangling.
     stored through a parameter (`pwReturnReleases`). At a scope's end and a `return`, a local or
     parameter the walk does not track and flow lists no release of (`VarLendReleased`) was handed
     on at every exit and is not asked (`pwDiesAtExit`); a store over one is still asked.
-    **The deaths of one value come in order** (row 1162): its own `final`, then each field as declared
-    (the order generation emits them). `pwDeathOrderFn` marks each death a reshaper or a reader
+    **The deaths of one value come in order** (row 1162): its own `final`, then each field that finalizes as
+    declared, then each owning reference it holds directly (the order generation emits them). `pwDeathOrderFn` marks each death a reshaper or a reader
     (`shapeParamReshapes` on its `final`; `itypeDropReadsBorrow` on the dying subtree, `DeathVirtual`
     always a reader), and `reshapeDeathOne` asks one death alone. A reader that dies after a
     reshaper, while a loan the reshaper's death would invalidate is still held, is refused (1339):
@@ -2721,8 +2721,11 @@ view is left dangling.
     (any reshaping of self), so `b.p.r = &b.g.names[0]` is refused when `g` dies before `p` and
     accepted with the fields swapped. A by-value parameter is such a variable, but is not on the
     scope stack: `pwParmSelfDeaths` runs the same at every `return`, the implicit one included.
-    Not covered: a borrow through an owner field (`&*b.u`, `Uni`), which is no own-place loan
-    (row 1163);
+    A borrow through a `Uni` a field holds (`&*b.w.u`: `ownertype` set, `owned` not) is an own-place
+    loan as well. The model follows generation: the fields that finalize come first, then each owning
+    reference a struct holds directly (`genlStructDrop`, `siDeathStruct`), so a borrow through a
+    direct owner field is never freed before a later field's `final`, and one through an owner held
+    inside a struct or tuple field is, with that field;
   - the callee's record, in the type modes (`siDeathNode`, and a parameter taken by value, at the
     body's end). A local or parameter that flow lists no release of (handed on at every exit:
     `Option.take`'s `out`) releases nothing (`VarLendReleased`, read once `releasesknown` says the
