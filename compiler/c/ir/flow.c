@@ -3135,7 +3135,7 @@ static void flowGateLentAsk(FlowState *fstate, FnCallNode *call, uint32_t i, INo
                 continue;
         }
         // A read-only virtual receiver (not a closure, which rcWalk asks already) is asked as a mutable one
-        int ro = k == 0 && (call->flags & FlagVDisp) && type->tag == VirtRefTag && !getenv("CONE_968NORO") // TEMP
+        int ro = k == 0 && (call->flags & FlagVDisp) && type->tag == VirtRefTag
             && !(((RefNode *)type)->marks & RefMarkShapeKeeping);
         if (ro)
             rcRecvRO = type;

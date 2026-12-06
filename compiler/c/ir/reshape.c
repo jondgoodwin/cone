@@ -1179,7 +1179,7 @@ static int reshapeCallBody(FnCallNode *call, FnDclNode *meth, int recvunique, IN
         else if (k == 0 && (call->flags & FlagVDisp) && at->tag == VirtRefTag && notes && notes->sharedpath
                 && !(((RefNode *)at)->marks & RefMarkShapeKeeping)) {
             wt = at;
-            if (!rcIsClosureTrait(((RefNode *)at)->vtexp) && !getenv("CONE_968NORO")) // TEMP
+            if (!rcIsClosureTrait(((RefNode *)at)->vtexp))
                 rcRecvRO = at;
         }
         // A borrow of a field of the container itself, lent for the callee to write through its

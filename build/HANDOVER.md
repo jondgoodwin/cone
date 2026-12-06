@@ -1,67 +1,33 @@
-# HANDOVER, lane 3038, row 968 (Sat 5 Dec 2026, 22:50). Written by lane 3038 at ~125k context.
-Worktree C:\src\cone-wt-3038, branch lane-3038-row968. (build/HANDOVER.md is tracked on master, lane 1641's: restore it
-with `git checkout origin/master -- build/HANDOVER.md` before any PR.) Scratch/lane folder C:\src\zz-lanes\3038.
-Brief: Briefs\row-968.md (read the "Design chat Sat 28 Nov 22:3x" and "Sun 29 Nov 00:0x" sections: they rule). Prior
-reports: Ruminations\row-968-report-2026-11-28.md (lane 1256), row-968-rework-report-2026-11-28.md (lane 1265).
+# Lane 3011 (row 1211) handover
 
-## State found
-- Row 958 (#?), 957, 984 (#1783) are on master (131e03ad1 at start). Row 1064 is merged but "Nothing is refused yet":
-  a hand-declared `Sendable` is still not refused without `trust`, so the **Sendable exemption stays HELD** (brief,
-  Sun 29 Nov item 2). Do not build it; if you count it, count it as a hypothetical extra column.
-- Master moved a lot since lane 1256: rows 1066, 1205, 1207 added read-only closure-reference rules in reshape.c
-  (`rcWalk` read-only branch: `rcIsClosureTrait`, `rcClosureBit`, `RefMarkSendable`, reshapeCallBody's `wt = at` for a
-  closure called as receiver with `notes->sharedpath`). Another trait's read-only reference "stays unasked
-  (Error.report's self.toText must compile)" (rcWalk comment). Read these before step 2 below.
-- Merging lane 1256's branch conflicted in flowloan.c/flow.md/mem-shape.html, so I reset my branch to origin/master and
-  applied lane 1256's code diff (`C:\src\zz-lanes\3038\lane1256.diff`, `git apply --3way`). Applied: flow.c (lone-call
-  gate: the `k == 0 && FlagVDisp` skip removed in `flowGateLentAsk`), flowloan.c/.h (`loanShapeOwnStorage`),
-  flowpath.c (`pwShapeCall`: `sk = ownrecv && meth && nargs>0 && (loanShapeOwnStorage(loan) || reshapeOwnerAbove(..))`,
-  the old `FlagVDisp ||` skip gone), reshape.h comment, tests (`region_flow_owner_replace` +7 rejects,
-  `region_owner_replace_success` + local trait object/closures). **flow.md and mem-shape.html NOT carried over** (I took
-  master's): redo them: `lane1256.diff` has the paragraph and the example (`struct Job {step: Uni[fn()]}`), to rewrite for
-  the final rule (local exemption; ShapeKeeping receiver exempt; read-only virtual receivers asked; Sendable held).
-  `git status` shows the code changes staged/committed in the first commit of this branch.
-- Compiler built: `build\x64-release\conec.exe` (this tree, with the diff above). The log is `build\build-3038-a.log`.
-- Master baseline compiler copy: `C:\src\zz-lanes\3038\master-bin` (conec.exe, conestd.lib, conestd-cone).
+Brief: C:\Users\jondg\MyDrive\Incubator\Cone\Briefs\row-1211.md. Protocol: cone-agent-protocol.md (result file: C:/src/zz-lanes/3011/result.json).
+Worktree C:\src\cone-wt-3011, branch lane-3011-latency, base master 131e03ad1 (conec copied, no compiler change). Scratch: C:\src\zz-lat3011.
 
-## Running in the background when I stopped (check, do not duplicate)
-1. Language suite with this tree's conec, through loaded-run: `build\suite-3038-2228.log` (and `.err`). Compare with
-   the failures lane 1256 saw (closure_dynamic, closure_field_call, ref_owner_field, trait_vref_owner_nested,
-   region_flow_owner_kinds, concurrency_* via iocore.cone Sink.give): those were the unexempted-virtual refusals.
-2. Master-compiler ASan probes, output `C:\src\zz-lanes\3038\master-probes.log` (virtself_run, virtalone_run, closrun,
-   closalone_run, virtro_run, selfown_run, skbehind_run, skro_run, skother_run, skclos_run, skok_run, trust_run,
-   trusttrait_run, acth_run, chansend_run, roconc_run, selfcallee_run), via `runmaster.ps1`. Harness: `asanrun.ps1
-   -Names a,b -Bin <bin dir> -Tag <tag>` in `C:\src\zz-lanes\3038` (probes in `p\`, copied from zz-lane1203/1256/1265;
-   run it under `loaded-run.ps1 -LrBuild -LrLane 3038 pwsh -NoProfile -File ...`). First run is slow (builds its own
-   congo home `home-<tag>`). If the processes are dead, rerun.
+## Done
+- Part A example `packages/stages/examples/piecelatency.cone` (committed cb49c41a3). Compiles, runs, digest ok on all arms.
+  Args: `<old|new|gen> <gz|raw> <pieces> <MB/s, 0=unpaced> [n] [delayMs]`. One output line:
+  `... | lat p50 p99 max over10ms | late p50 p99 max over10ms | first <us> us | MB/s X | ok` (microseconds).
+  Latency = tap-stage stamp minus SCHEDULED send (base = accept time + k*interval); `late` = actual write call minus scheduled.
+  First 20 pieces are warm-up, excluded. Tap = pass-through Transform between hash and file, in all arms (old: TransformStage, new: TransformPass, gen: transformed).
+  Per-piece gzip members (Deflater has no sync flush; judgement call). Piece = 64 KiB plaintext, wire piece smaller (gz); 32 distinct pieces cycled.
+  "old" = adapters (GenSource/TransformStage/HashStage) and "new" = TransformPass/HashPass/FileTo, both from today's master 131e03ad1 in the same program (not batch 1's f4b535af0 tree).
+- Delay check works: `new gz 3000 40 2 30` -> p99 lat 30 ms, over10ms 221 vs `new gz 3000 40` p99 3.9 ms, over10ms 10. (every 250th piece held 30 ms after its scheduled time; also gen n=2: p99 114 ms.)
+- Unpaced capacity (8000 pieces, 2 passes, MB/s, plain bytes; Windows, loaded-run -LrBuild so not timed): gz: old 843/854, new 758/851, gen n=0 373/454, n=1 731/553, n=2 788/885, n=4 903/907;
+  raw: old 1219/861, new 781/1026, gen n=0 791/721, n=1 951/1308, n=2 1020/1155, n=4 1289/960. Slowest = gen gz n=0 (~400). Plan: rates 40, 200, 360 MB/s (10/50/90 % of 400), 6000 pieces/row.
+  Windows timer looks about 1 ms not 15.6 (late p50 ~0.6 ms at 40 MB/s); verify in timed run.
+- Part B example `packages/h3driver/examples/latreq.cone` WRITTEN, NOT YET COMPILED SUCCESSFULLY (first compile hit name clash cstr -> renamed argText; fix not yet rebuilt/uncommitted).
+  Args: `<h1|h2|h3> <per second, 0=one at a time> <requests> <certs dir> [delayMs]`; certs dir e.g. C:/src/cone-wt-3011/packages/tls/tests/certs/ (needs server.pem, server.key, ca.pem).
+  Design: one Loop, client + server drivers (httpconn for h1/h2 cleartext, h2 by prior knowledge both sides; h3driver as latbench), request = GET with ~1 KiB query URL, answer 1 KiB; open-loop schedule (request k asked at start+k/rate, several at once if behind), latency = event timing.ended minus scheduled; late = ask time minus scheduled.
 
-## Next steps (brief, in order)
-1. Probes, ASan master vs this tree, for each of: virtself, virtalone, closrun, virtro, selfown_run, actshape (accepted),
-   owned closure in a local's field (accepted), `sk*` (the ShapeKeeping hole: master has row 984's fix, `siStoredShaping`;
-   check skbehind/skro/skother/skclos are now refused by master; brief: if still UAF, design chat writes a row and the
-   exemption for ShapeKeeping is wrong for that case: stop and report), Sendable ones (acth, chansend, armutex: expect
-   no UAF), trust_run (UAF on master: the held-Sendable reason).
-2. Read-only virtual receivers (`self: &`, FlagVDisp, k == 0): ask them as the mutable ones, under the same exemptions
-   (local storage; `+ ShapeKeeping` already exempt via `reshapeExempt`/`shapeKeepingCall`). Sketch: in
-   `reshapeCallBody` (reshape.c ~1169) the `wt = at` for a virtual receiver is only for `MayWrite` self; do it for a
-   read-only one too; in `rcWalk`'s read-only branch (reshape.c ~225) a read-only VirtRefTag that is the call's receiver
-   (`type == rcRoot` and a receiver flag you add) and not `RefMarkShapeKeeping` should `rcFound(ReachVirtual |
-   ReachBorrowed, ind | 8)` as the closure case does. Also the gate: `flowGateLentAsk`'s `reshapeReach(type, owner, 1)` on
-   a lone `&` virtual receiver returns 0 today (same rcWalk branch), so the flow gate must trigger for it (the
-   rework report's "for whoever resumes"). Add reject tests (virtro as a reject, lone-`&` gate) and an ASan probe.
-   Use an env switch (temporary, remove before commit for PR) for counting columns: neither exemption / ShapeKeeping +
-   local / + read-only.
-3. Count, three columns, all packages' source and tests, pegasus3d `browser`, `guidebrowser`, `pegasus`, Cone Congo.
-   Lane 1203's sweep scripts (`C:\src\zz-lane1203\sweep.ps1`, `check_all.py`, `tally`) are the model (check mode, `--check`
-   per test); count unique `Error 1339/1425` sites. For remaining sites in iocore, actors, actorhttp, httpclient: say
-   the receiver's type and whether "take it out, call it, put it back" (local-storage exemption) would serve.
-4. **Migrate nothing, mark nothing.** Docs: `compiler/c/doc/phases/flow.md` (the "FlowGateShape ... lent" row says "or the
-   lent argument is a virtual call's receiver, which the walk does not ask": fix), the paragraph near "A virtual call's
-   receiver (FlagVDisp)" in flow.md ~line 2150, `doc/manual/mem-shape.html` (exemption; and correct "a read-only virtual
-   reference can write nothing it reaches" where the hidden value holds a shared owner: grep mem-shape/doc/manual).
-5. Finish: push the branch (no PR unless the count is small; with many new refusals it cannot merge: outcome `report`,
-   report to `Ruminations\row-968-report-<date>.md`), result.json in `C:\src\zz-lanes\3038`.
+## Left
+1. Run piece compile: `pwsh -NoProfile -File C:/src/zz-cone-module-tools/loaded-run.ps1 -LrBuild -LrLane 3011 pwsh -NoProfile -File C:/src/zz-lat3011/run1.ps1 packages/h3driver/examples/latreq.cone h1 1000 3000 <certs dir>` (run1.ps1 wraps vcvars + LIB/CONE_DEPS + congo run --release). Fix compile errors, check h1/h2/h3 each give bad 0; do the delay check (delayMs arg); find max rate with rate 0 per protocol; choose 1000/s and 10000/s (or lower). Commit.
+2. Write round scripts in C:\src\zz-lat3011 (model: C:\src\zz-lane1675\round.ps1/batch1.ps1/summarize.ps1): one round = A: 12 rows (old,new,gen n=0,1,2,4 x gz,raw) x rates 40,200,360 with 6000 pieces, rotated per round; B: h1,h2,h3 x two rates; prints one line each with CPU load (`[cpu a/b %]`). 5 Windows rounds each its own `loaded-run.ps1 -LrTimed -LrLane 3011` window (<60 min each), alternated order; summary script giving median/min-max over rounds of p50/p99/max/over10ms/late/first per row. Round est. ~6-8 min.
+   Could use timed-request.json (outcome checkpoint, timed true) if a successor should wait for the dispatcher's quiet window; else run via loaded-run -LrTimed directly.
+3. Linux (3 rounds): commit+push branch (git push origin lane-3011-latency), upload as lane 1675's linux-build.sh does (git archive over ssh to ubuntu@40.87.21.70, key ~/.ssh/id_ed25519_azure_jondgoodwin, build conec with cmake under caps) and run through linuxlock.sh (take exclusive for timed), caps `systemd-run --user --scope -q -p MemoryMax=1200M -p MemorySwapMax=0 nice -n 19 ionice -c3`; report the server's load average. Scripts to copy: C:\src\zz-lane1675\linux-run.sh, linux-remote.sh, linux-build.sh. Rates on Linux: derive from Linux's own slowest throughput (run cap.ps1-like unpaced first); certs path for latreq on Linux = repo packages/tls/tests/certs/.
+4. Results report (a .md in Incubator\Cone\Ruminations, e.g. aio-latency-results-2026-12-05.md): tables p50/p99/max/over10ms per version, rate, protocol; MB/s used; pacer lateness beside each; first-piece latency; delay-check row; CPU load; overlap statement; answers to: does run-ahead cost latency at low rates; do generators add latency vs old; how much of Windows p99 is the send timer (compare late vs lat). Then PR (examples only, no gate beyond suite? brief: "test-only gate if an example lands") or report-only per dispatcher; result.json outcome pr or report.
 
 ## Judgement calls so far
-- Restarted the branch from master + lane 1256's diff, instead of merging its branch (conflicts; docs redone).
-- Sendable exemption not built (held).
+- Per-piece gzip members instead of sync flush (Deflater lacks it; header says "left out"). Piece = 64 KiB of plaintext; the wire piece is smaller.
+- A tap stage (pass-through) sits between hash and file in every arm to stamp the byte count; adds one stage to all.
+- Versions are old/new adapters from today's master plus gen n, not batch 1's f4b535af0 tree.
+- Part B: new example latreq.cone (one file for all three protocols) beside latbench, which is unchanged. "1 KiB request" = ~1 KiB URL query.
