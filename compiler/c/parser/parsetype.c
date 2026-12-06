@@ -2385,6 +2385,17 @@ INode *parseFnSig(ParseState *parse, int reftype) {
         }
         else
             isgen = 1;
+        // 'yields T ends E': the generator ends with a value of type E
+        if (isgen && lexIsToken(IdentToken) && lex->val.ident == endsName) {
+            lexNextToken();
+            gensig.etype = lex->tokp;
+            INode *etype = parseType(parse);
+            gensig.etypeend = lex->prevend;
+            if (etype == unknownType) {
+                errorMsgLex(ErrorInvType, "Expected the type of the value a generator ends with after 'ends', as in 'yields u8 ends u64'.");
+                gensig.etype = NULL;
+            }
+        }
     }
     // (a generator's 'yields' type is no return type: the generator's body ends in a ';')
     // A '+' and a marker's name after the parameters of a function-reference type,

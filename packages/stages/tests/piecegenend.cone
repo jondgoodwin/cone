@@ -1,0 +1,373 @@
+// Streams that end with a value (piecegenend.cone): aheadEnding, transformedEnding, digested and digestedEnding give the
+// end once, after every piece, and a cut-off stream never reads as ended.
+//
+//   A. aheadEnding over a source that ends with 4242, walked 1, 2 and 8 ahead by a walker that is slow now and then
+//      (so requests stand): 60 pieces in their places, then the end once, holding 4242, after the 60th piece
+//   B. the same under a transform stage that adds a trailer byte: 11 pieces, the end after the last
+//   C. digestedEnding: the digest is the digest of the pieces and the end is the source's; 'digested' over a plain
+//      source ends with the digest alone; both match a digest taken directly
+//   D. the walker's group is cancelled while a step is parked, over a source that returns a value when its wait is
+//      cut: an Err holding Cancelled (cause Cancelled), and never an end value; and at a deadline, through a
+//      transform stage and a digest stage
+//
+// Mutants, run as 'congo test piecegenend --no-cache -D NAME':
+//   MUT_END_EARLY      the newest answer is taken first (piecegenend.cone, walkAheadEnd): A fails (the end, or the
+//                      stop behind it, arrives before a piece)
+//   MUT_CUT_IS_END     a body that returns on a cancel is taken at its word: D fails (the cut-off stream ends)
+
+mod piecegenend;
+
+import testing use *;
+import collections use *;
+import iobuf use IoBuf;
+import sync use Arc, Mutex, Oneshot, OneshotSender, OneshotReceiver;
+import time use Duration, Instant;
+import thread;
+import actors;
+import aio use IoLimits;
+import iocore use CancelGroup;
+import cancelgroups use Cancelled, Cause;
+import streams use *;
+import stages use *;
+import deflate;
+import cryptohash;
+
+let theEnd: u64 = 4242u64;
+
+// A piece that says which it is
+fn numbered(i: u64) IoBuf {
+  var b = IoBuf(64usize);
+  var one = [u8.from(i % 251u64)];
+  _ = b.append(&one);
+  b
+}
+
+// 'count' pieces, parking (i * 7) % 5 ms before the i-th, then the end 4242
+async fn counted(count: u64) yields fn(back: Option[IoBuf]) PieceItem ends u64 {
+  var i = 0u64;
+  while i < count {
+    _ = await aio.sleep(Duration.fromMillis(i64.from((i * 7u64) % 5u64)));
+    yield Ok[IoBuf, AnyError](numbered(i));
+    i = i + 1u64;
+  }
+  return 4242u64;
+}
+
+// As 'counted', no end
+async fn countedPlain(count: u64) yields fn(back: Option[IoBuf]) PieceItem {
+  var i = 0u64;
+  while i < count {
+    yield Ok[IoBuf, AnyError](numbered(i));
+    i = i + 1u64;
+  }
+}
+
+// Two pieces, then it waits in its group, and returns 7 when that wait is cut: a body that says it ended
+async fn quiet() yields fn(back: Option[IoBuf]) PieceItem ends u64 {
+  yield Ok[IoBuf, AnyError](numbered(0u64));
+  yield Ok[IoBuf, AnyError](numbered(1u64));
+  _ = await aio.sleepIn(Duration.fromMillis(20000i64), IoLimits.within(actors.currentGroup()));
+  return 7u64;
+}
+
+pub struct Seen is Sendable {
+  pub pieces: u64;
+  pub wrong: u64;         // pieces out of their place
+  pub ends: u64;          // ends given
+  pub endValue: u64;
+  pub endAfter: u64;      // the pieces taken when the end came
+  pub stops: u64;         // Stopped answers
+  pub errs: u64;
+  pub cut: u64;           // the cause of the Err's Cancelled, as 'causeNumber'; 0 where it holds none
+  pub cancelled: bool;    // the Err holds a Cancelled
+}
+
+fn noSeen() Seen { Seen(999u64, 999u64, 999u64, 999u64, 999u64, 999u64, 999u64, 999u64, false) }
+
+fn causeNumber(c: Cause) u64 {
+  match c {
+    case Cause.Cancelled { 1u64 }
+    case Cause.TimedOut { 2u64 }
+    case Cause.SiblingFinished { 3u64 }
+    case Cause.Shutdown { 4u64 }
+  }
+}
+
+// The pieces every walker has taken
+let taken: Atomic[u64] = Atomic[u64].of(0u64);
+
+actor Walker {
+  pub async fn walk(self, var body: PieceGenWithEnd[u64], slowEvery: u64, done: OneshotSender[Seen]) {
+    var d = done;
+    var s = Seen(0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, false);
+    var more = true;
+    while more {
+      let step = await body.next(None[IoBuf]);
+      match step {
+        case var Yielded(item) {
+          match item {
+            case var Ok(piece) {
+              if piece.len() != 1usize || piece.view()[0usize] != u8.from(s.pieces % 251u64) {
+                s.wrong = s.wrong + 1u64;
+              }
+              s.pieces = s.pieces + 1u64;
+              taken.add(1u64);
+              if slowEvery > 0u64 && s.pieces % slowEvery == 0u64 {
+                _ = await aio.sleep(Duration.fromMillis(15i64));
+              }
+            }
+            case let Err(e) {
+              s.errs = s.errs + 1u64;
+              if e.holds[Cancelled]() {
+                s.cancelled = true;
+                match e.downcastRef[Cancelled]() {
+                  case let Some(c) { s.cut = causeNumber(c.cause); }
+                  case is None {}
+                }
+              }
+              more = false;
+            }
+          }
+        }
+        case let Ended(e) {
+          s.ends = s.ends + 1u64;
+          s.endValue = e;
+          s.endAfter = s.pieces;
+          // once the end is given, a request gets Stopped
+          let after = await body.next(None[IoBuf]);
+          match after {
+            case is Stopped { s.stops = s.stops + 1u64; }
+            case is Yielded {}
+            case is Ended { s.ends = s.ends + 1u64; }
+          }
+          more = false;
+        }
+        case is Stopped { s.stops = s.stops + 1u64; more = false; }
+      }
+    }
+    d.send(s);
+  }
+}
+
+// What goes through 'withGroup' into the walker's message
+struct Handed is Move {
+  body: Option[PieceGenWithEnd[u64]];
+  done: Option[OneshotSender[Seen]];
+}
+
+// Walks 'body' in 'group', which is cancelled once the walker has taken 'cancelAt' pieces more (0: never)
+fn walked(var body: PieceGenWithEnd[u64], slowEvery: u64, group: &CancelGroup, cancelAt: u64) Seen {
+  let before = taken.load();
+  var tx: OneshotSender[Seen];
+  var rx: OneshotReceiver[Seen];
+  tx, rx = Oneshot[Seen].make();
+  let w = Walker();
+  {
+    let cell = Arc[Mutex, Handed](Handed(Some[PieceGenWithEnd[u64]](body), Some[OneshotSender[Seen]](tx)));
+    actors.withGroup(group, fn() [c = cell, to = w, slow = slowEvery] {
+      let h = &mut *c;
+      var g = None[PieceGenWithEnd[u64]];
+      g <-> h.body;
+      var t = None[OneshotSender[Seen]];
+      t <-> h.done;
+      match g {
+        case var Some(b) {
+          match t {
+            case var Some(done) { to.walk(b, slow, done); }
+            case is None {}
+          }
+        }
+        case is None {}
+      }
+    });
+  }
+  if cancelAt > 0u64 {
+    var waited = 0u64;
+    while taken.load() < before + cancelAt && waited < 20000u64 {
+      thread.sleep(Duration.fromMillis(5i64));
+      waited = waited + 5u64;
+    }
+    thread.sleep(Duration.fromMillis(100i64));      // the next step is parked on the source's wait
+    _ = group.cancel();
+  }
+  rx.recv() || noSeen()
+}
+
+
+fn digestWord(h: &Array[u8, 32]) u64 {
+  var w = 0u64;
+  var i = 0usize;
+  while i < 8usize { w = w * 256u64 + u64.from((*h)[i]); i = i + 1usize; }
+  w
+}
+
+fn digestOfPieces(n: u64) u64 {
+  var d = cryptohash.Sha256.make();
+  var i = 0u64;
+  while i < n {
+    let one = [u8.from(i % 251u64)];
+    d.feed(&one);
+    i = i + 1u64;
+  }
+  let h = d.finish();
+  digestWord(&h)
+}
+
+// Passes its input on a byte at a time (each input here is one byte), and ends with a trailer of its own
+pub struct Trailing is Transform, Sendable, Move {
+  held: u8;
+  has: bool;
+  over: bool;
+
+  pub fn make() Trailing { Trailing(0u8, false, false) }
+
+  pub fn feed(self: &mut, input: &Array[u8]) {
+    held = input[0usize];
+    has = true;
+  }
+
+  pub fn pull(self: &mut, out: &mut IoBuf) Status {
+    if has {
+      var one = [held];
+      _ = out.append(&one);
+      has = false;
+    }
+    if !over { return Status.NeedInput; }
+    var last = [255u8];
+    _ = out.append(&last);
+    Status.Done
+  }
+
+  pub fn finish(self: &mut) { over = true; }
+
+  pub fn failure(self: &) Option[AnyError] { None[AnyError] }
+}
+
+// The end of a digest stage as a number, for the walker: the digest's first 8 bytes ('digest'), or the end it carried
+// ('end')
+async fn digestWordOf(var input: PieceGenWithEnd[Array[u8, 32]])
+    yields fn(back: Option[IoBuf]) PieceItem ends u64 {
+  var give = None[IoBuf];
+  give <-> back;
+  while true {
+    var b = None[IoBuf];
+    b <-> give;
+    let step = await input.next(b);
+    match step {
+      case var Yielded(item) {
+        var failed = item is Err;
+        yield item;
+        give <-> back;
+        if failed { return; }
+      }
+      case var Ended(h) { return digestWord(&h); }
+      case is Stopped { return; }
+    }
+  }
+}
+
+async fn carriedEnd(var input: PieceGenWithEnd[Digested[Array[u8, 32], u64]])
+    yields fn(back: Option[IoBuf]) PieceItem ends u64 {
+  var give = None[IoBuf];
+  give <-> back;
+  while true {
+    var b = None[IoBuf];
+    b <-> give;
+    let step = await input.next(b);
+    match step {
+      case var Yielded(item) {
+        var failed = item is Err;
+        yield item;
+        give <-> back;
+        if failed { return; }
+      }
+      case var Ended(h) { return h.end; }
+      case is Stopped { return; }
+    }
+  }
+}
+
+fn main() i32 {
+  initAll();
+
+  // A. order, with requests outstanding
+  {
+    let ns: Array[usize, 3] = [1usize, 2usize, 8usize];
+    var i = 0usize;
+    while i < 3usize {
+      let whole = CancelGroup.make();
+      let s = walked(aheadEnding[u64](Uni(counted(60u64)), ns[i]), 9u64, &whole, 0u64);
+      expectUInt(s.pieces, 60u64, "A: every piece arrived");
+      expectUInt(s.wrong, 0u64, "A: each in its place");
+      expectUInt(s.ends, 1u64, "A: the end once");
+      expectUInt(s.endValue, 4242u64, "A: holding the source's value");
+      expectUInt(s.endAfter, 60u64, "A: after the last piece");
+      expectUInt(s.stops, 1u64, "A: and a request after it is Stopped");
+      expectUInt(s.errs, 0u64, "A: and no failure");
+      i = i + 1usize;
+    }
+  }
+
+  // B. a transform stage passes the end on, after its last byte
+  {
+    let whole = CancelGroup.make();
+    let s = walked(transformedEnding[Trailing, u64](Uni(counted(10u64)), Trailing.make()), 0u64, &whole, 0u64);
+    expectUInt(s.pieces, 11u64, "B: ten pieces and the trailer byte");
+    expectUInt(s.ends, 1u64, "B: the end once");
+    expectUInt(s.endValue, 4242u64, "B: the source's value");
+    expectUInt(s.endAfter, 11u64, "B: after the trailer byte");
+    expectUInt(s.errs, 0u64, "B: no failure");
+  }
+
+  // C. digests
+  {
+    let whole = CancelGroup.make();
+    let s = walked(Uni(carriedEnd(
+      digestedEnding[cryptohash.Sha256, u64](Uni(counted(20u64)), cryptohash.Sha256.make()))), 0u64, &whole, 0u64);
+    expectUInt(s.pieces, 20u64, "C: every piece through the digest stage");
+    expectUInt(s.ends, 1u64, "C: the end once");
+    expectUInt(s.endValue, 4242u64, "C: with the source's end");
+    expectUInt(s.endAfter, 20u64, "C: after the last piece");
+  }
+  {
+    let whole = CancelGroup.make();
+    let s = walked(Uni(digestWordOf(
+      digested[cryptohash.Sha256](Uni(countedPlain(20u64)), cryptohash.Sha256.make()))), 0u64, &whole, 0u64);
+    expectUInt(s.pieces, 20u64, "C: every piece through 'digested'");
+    expectUInt(s.ends, 1u64, "C: the digest once");
+    expectUInt(s.endAfter, 20u64, "C: after the last piece");
+    expectUInt(s.endValue, digestOfPieces(20u64), "C: it is the digest of the 20 pieces");
+  }
+
+  // D. a cut-off stream is not a whole one
+  {
+    let whole = CancelGroup.make();
+    let s = walked(aheadEnding[u64](Uni(quiet()), 4usize), 0u64, &whole, 2u64);
+    expectUInt(s.pieces, 2u64, "D: the pieces before the cancel");
+    expectUInt(s.errs, 1u64, "D: an Err");
+    expect(s.cancelled, "D: holding Cancelled");
+    expectUInt(s.cut, 1u64, "D: with the cause Cancelled");
+    expectUInt(s.ends, 0u64, "D: and never the end");
+  }
+  {
+    let whole = CancelGroup.until(Instant.now() + Duration.fromMillis(500i64));
+    let body = transformedEnding[Trailing, u64](aheadEnding[u64](Uni(quiet()), 4usize), Trailing.make());
+    let s = walked(body, 0u64, &whole, 0u64);
+    expectUInt(s.errs, 1u64, "D: an Err at a deadline, through a transform stage");
+    expectUInt(s.cut, 2u64, "D: TimedOut");
+    expectUInt(s.ends, 0u64, "D: never the end");
+  }
+  {
+    let whole = CancelGroup.until(Instant.now() + Duration.fromMillis(500i64));
+    let s = walked(Uni(carriedEnd(
+      digestedEnding[cryptohash.Sha256, u64](Uni(quiet()), cryptohash.Sha256.make()))), 0u64, &whole, 0u64);
+    expectUInt(s.errs, 1u64, "D: an Err at a deadline, through a digest stage right over the source");
+    expectUInt(s.cut, 2u64, "D: TimedOut");
+    expectUInt(s.ends, 0u64, "D: no digest, no end");
+  }
+
+  actors.waitUntilIdle();
+  finalAll();
+  expectUInt(iobuf.stats().lent, 0u64, "every buffer is back in its pool");
+  done()
+}

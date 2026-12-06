@@ -136,12 +136,32 @@ actor Pipeline {
     // 'ahead': the socket is read while the inflater works
     let body = transformed(ahead(connectSource(SocketAddr.localhost(port))),
       deflate.Inflater.make(deflate.Format.Gzip));
-    let walk, digest = digested(body, cryptohash.Sha256.make());
-    fileSink(walk, name, done);
-    let r = await digest;
-    match r {
-      case let Ok(d) { if same(&d, want.view()) { outcome.digestOk.add(1u64); } }
-      case is Err { outcome.digestErr.add(1u64); }
+    fileSink(Uni(checked(digested(body, cryptohash.Sha256.make()), want)), name, done);
+  }
+}
+
+// The stream as a plain one for fileSink; the digest it ends with is counted, right or wrong, when it comes. A stream
+// that has no end (it failed, or was cut) counts as no digest
+async fn checked(var input: PieceGenWithEnd[Array[u8, 32]], want: List[u8])
+    yields fn(back: Option[IoBuf]) PieceItem {
+  var give = None[IoBuf];
+  give <-> back;
+  while true {
+    var b = None[IoBuf];
+    b <-> give;
+    let step = await input.next(b);
+    match step {
+      case var Yielded(item) {
+        let failed = item is Err;
+        yield item;
+        give <-> back;
+        if failed { outcome.digestErr.add(1u64); return; }
+      }
+      case var Ended(d) {
+        if same(&d, want.view()) { outcome.digestOk.add(1u64); } else { outcome.digestErr.add(1u64); }
+        return;
+      }
+      case is Stopped { outcome.digestErr.add(1u64); return; }
     }
   }
 }
