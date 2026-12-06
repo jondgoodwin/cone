@@ -2,7 +2,7 @@
 // memory (no socket or clock). The server cuts its bodies as actorhttp's handler half does, into pieces no longer than
 // sendCredit.
 //
-// - A client whose streams' windows start at 1 KiB downloads 64 KiB: it completes, waiting on credit again and again.
+// - A client whose streams' windows start at 2 KiB downloads 64 KiB: it completes, waiting on credit again and again.
 // - A client that does not release leaves the server holding nothing once the windows are used up.
 // - A client that asks for 20 responses of 256 KiB and reads them strictly one after another gets them all.
 // - A client with large windows that reads the socket and never releases, and one that does not read the socket at all:
@@ -11,7 +11,7 @@
 mod h2credit;
 
 import stdio use *;
-import collections use List;
+import collections use List, String;
 import time use Instant, Duration;
 import iobuf use IoBuf, Chain, setLimits;
 import http use *;
@@ -187,7 +187,9 @@ fn takeUp(c: &mut Chain, n: usize) IoBuf {
 fn step(p: &mut Pair) bool {
   var moved = false;
   while p.ins.len() < p.requests && p.client.canSendRequest() {
-    let stream = p.client.sendRequest(RequestHead.get("/", "localhost"), BodyLength());
+    var head = RequestHead.get("/", "localhost");
+    head.scheme = String.from("http");
+    let stream = p.client.sendRequest(head, BodyLength());
     p.ins.push(In(stream, 0usize, 0usize, false, false, true));
     moved = true;
   }
@@ -274,7 +276,7 @@ fn received(p: &Pair) usize {
 
 fn smallWindows() http2.Config {
   var cfg = http2.Config.make();
-  cfg.streamWindow = 1024u32;
+  cfg.creditBudget = 1024u64;       // every stream announces its floor of 2 KiB, and nothing is left to grow by
   cfg
 }
 
@@ -292,7 +294,7 @@ fn smallCredit() {
   var p = connectPair(smallWindows(), 65536usize, 1u32);
   p.requests = 1usize;
   run(&mut p, 20000u32, 20u32);
-  expectUInt(u64.from(whole(&p)), 1u64, "1 KiB windows: the 64 KiB download completes");
+  expectUInt(u64.from(whole(&p)), 1u64, "2 KiB windows: the 64 KiB download completes");
 }
 
 fn unread() {

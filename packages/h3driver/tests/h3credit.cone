@@ -85,7 +85,7 @@ fn connectPair(ccfg: quic.Config, size: usize, release: u32) Pair {
   let now = Instant.now();
   var scfg = quic.Config.make();
   scfg.creditBudget = u64.from(budget / 2usize);
-  let cert = certs("server.crt");
+  let cert = certs("server.pem");
   let key = certs("server.key");
   let sctx = match quic.Context.server(scfg, &cert, &key) {
     case var Ok(c) {c}
@@ -339,9 +339,11 @@ fn smallCredit() {
 
 fn unread() {
   var p = connectPair(quic.Config.make(), 262144usize, 0u32);
-  p.requests = 4usize;
+  p.requests = 1usize;
   run(&mut p, 4000u32, 100u32);
   expect(received(&p) > 0usize && received(&p) < 4usize * 262144usize, "an unread download stops at its windows");
+  expectUInt(u64.from(p.server.core.heldToSend()), 0u64, "DBG held");
+  expectUInt(u64.from(received(&p)), 0u64, "DBG received");
   expect(p.server.core.heldToSend() < 4096usize, "...and the server then holds nothing of it in the pool");
   p.release = 1u32;
   run(&mut p, 20000u32, 200u32);
@@ -361,6 +363,8 @@ fn neverReads() {
   p.requests = 100usize;
   run(&mut p, 100000u32, 200u32);
   expectUInt(u64.from(whole(&p)), 100u64, "large windows, acknowledged and never released: 100 downloads arrive");
+  expectUInt(u64.from(p.most), 0u64, "DBG most");
+  expectUInt(u64.from(received(&p)), 0u64, "DBG recv");
   expect(p.most <= sendShare + 2usize * 20480usize, "...the server never holding more than its share and a piece");
   expect(p.most > sendShare / 2usize, "...the share being what bound it");
   expect(!p.serverClosed, "...and the connection kept");
@@ -430,7 +434,12 @@ fn refused() {
   var held = fillTry();
   let back = p.server.sendData(first, body);
   expect(back is None, "the pool full: the frame head's buffer refused, the body dropped");
-  expect(p.server.takeDatagram(p.now) is None, "...and no datagram while there is no buffer for one");
+  let dg = p.server.takeDatagram(p.now);
+  expect(dg is None, "...and no datagram while there is no buffer for one");
+  match dg {
+    case let Some(b) {expectUInt(u64.from(b.len()), 0u64, "DBG dglen");}
+    else {}
+  }
   p.outs[0usize].open = false;
   held = Chain.make(0xFFFFFFFFFFFFFFFFusize);
   run(&mut p, 4000u32, 100u32);

@@ -86,6 +86,7 @@ struct Strm {
   bodyOpen: bool;           // a client's: the program is still sending the request's body
   readDone: bool;           // the message read on it is whole (End)
   wantWritable: bool;       // sendData refused a buffer: Writable when there is room
+  bodyGiven: bool;          // a body buffer was taken: the next may wait for credit (the first never does)
   timing: Timing;
 }
 
@@ -93,7 +94,7 @@ fn newStrm(id: u64, ours: bool, opened: bool) Strm {
   Strm(id: id, ours: ours, opened: opened, inbound: Chain.make(noBound), inFin: false,
     inDone: false, pendingOut: Chain.make(noBound), pendingFin: false, pendingReset: false,
     resetCode: 0u64, pendingStop: false, stopCode: 0u64, finWritten: false, req: false, token: 0u64,
-    wrote: false, bodyOpen: false, readDone: false, wantWritable: false, timing: Timing.zero())
+    wrote: false, bodyOpen: false, readDone: false, wantWritable: false, bodyGiven: false, timing: Timing.zero())
 }
 
 // What a connection's turns counted, for its host's DriverStats; 'takeCounts' moves them out
@@ -468,17 +469,17 @@ pub struct H3Conn is Move {
 
   // Body bytes of a request (a client's) or a response (a server's), moved in: None once taken (or
   // dropped, the request having gone), or Some(buf) back when the stream holds sendWatermark bytes in
-  // QUIC or writeWatermark in HTTP/3, or when it holds bytes already and either the peer's credit is
+  // QUIC or writeWatermark in HTTP/3, or when it was given body bytes already and either the peer's credit is
   // used up or the connection holds its share of the pool (Writable follows when there is room). A
-  // stream that holds nothing takes one buffer whatever the credit
+  // stream given no body yet takes one buffer whatever the credit (a handler that ignores the return, as a
+  // short answer's does, loses nothing)
   pub fn sendBody(self: &mut, slot: RecId, buf: IoBuf, file: &Array[u8], line: u32) Option[IoBuf] {
     if !self.live(slot) {return None;}
     var hold = false;
     match streams.borrow(slot) {
       case let Some(s) {
         let inQuic = heldInQuic(self, s);
-        hold = inQuic >= sendWatermark || ((inQuic > 0u64 || h.queued(s.id) > 0usize) &&
-          (heldByConn(self) >= sendShare || creditOf(self, s) == 0u64));
+        hold = inQuic >= sendWatermark || (s.bodyGiven && (heldByConn(self) >= sendShare || creditOf(self, s) == 0u64));
       }
       else {}
     }
@@ -494,7 +495,7 @@ pub struct H3Conn is Move {
         streams.borrowMut(slot).unwrap().wantWritable = true;
         return Some[IoBuf](b);
       }
-      case is None[IoBuf] {}
+      case is None[IoBuf] {streams.borrowMut(slot).unwrap().bodyGiven = true;}
     }
     None
   }
