@@ -1,24 +1,41 @@
-# Lane 1641 / row 1176 HANDOVER (worktree C:\src\cone-wt-1641, branch lane-1641-row1176, base 86b41774d)
-Nothing built or tested yet. Compiler/conestd untouched, so (if C:\src\cone HEAD == 86b41774d) copy conec/conestd/conestd-cone per protocol Setup 3, no build.
+# HANDOVER, row 1093 (lane 3018 -> next). Read lane-3014's notes below too (items 1-7 there; done ones marked here).
+Worktree C:/src/cone-wt-3014, branch lane-3014-row1093. NOT pushed, no PR yet. Env: `. build\env.ps1`. Hooks block sed/python writes:
+use Edit/Write or pwsh scripts (I used C:/src/zz-lane3018/edit*.ps1 with CRLF-safe Rep() function: files are often CRLF).
+Package test: in packages\stages, `. ..\..\build\env.ps1; pwsh -NoProfile -File C:\src\zz-cone-module-tools\loaded-run.ps1 -LrBuild -LrLane 3018 python ..\..\tools\congo\congo.py test <name>`
+(it can WAIT 20+ min for another lane's timing window: run in background with long timeout, log build\pkg-*-3018-*.log).
 
-## Done (committed, unbuilt)
-- packages/aio/src/aio.cone: deleted trait Hosted, HostJob, HostReplyJob, HostHead/HostBlock, Host[S], host[S], newHostBlock/hostMake/Turn/Complete/WakeAt/End, attachHost, takeFresh, takeHostJobs, offerAll, serveHosts, turnHosts, endAllHosts, endHost, removeHost, newHostJob, AwaitJob + newHostAwaitJob/startHostJob/runHostAwaitJob/dropAwaitJob/dropStartedAwaitJob, runHostJob, jobBlock (folded into newJob), nullHost, JobHead.host, run's `at` param (now run(job, lp)), IoThread fields fhead/ftail/hosts/until, ioMain's offerAll/takeFresh/takeHostJobs/endAllHosts/serveHosts/turnHosts and the "no stand-aside with hosts" test; enqueue's host branch; quickPass's fhead test. waitTo is now forever(). dropJobAt kept (aio's own use it). Header comments rewritten (HOSTED SERVICES paragraph replaced by a short NO HOSTED SERVICES note).
-- git rm: aio tests bug69mixedlater, hosted, hostending, hostshareable, seamdrop, seamhollow, seamlater (the seven); and suite cases test/cases/concurrency/concurrency_aio_host_reply_refused.cone and _wrong_service.cone with their cases.toml entries (they used aio.host; not named in the brief, forced by the deletion).
-- h3driver src comments (h3driver.cone, driver.cone) no longer say hosted/aio.Hosted.
-
-## Users found by grep (Host[/host[/jobs/ioMain host turns)
-- aio tests (7 above) -> deleted. 2 suite cases -> deleted.
-- h3driver/tests/hosted.cone (line ~554 `host: Host[Svc]`, `aio.host[Svc](&makeSvc)`) -> TO DO: rewrite (see below).
-- No other package uses Host/host (actorhttp, httpconn, httpclient: none; only comments).
-- Generic compiler tests (test/cases/generic/*, meta_layout_reject_chain) declare their OWN Host/Hosted: not aio's, leave.
-- Docs mentioning it: compiler/c/doc/nodes/generic.md:1132, compiler/c/doc/phases/type-check.md:972 (use `Host[Svc]`/Hosted as example names: check whether they cite aio; reword to say a user-declared generic), packages/actors/src/actors.cone:4420 (comment "aio package makes the envelope of a hosted job's reply"), kinds.toml 33 "HostJob" label comment in aio.cone ~line 771 (MEMSTATS kind 33 now = aio's jobs; left). Still to grep: doc/design/*.md and packages/aio/README or doc for "hosted"/"Host".
-
-## To do
-1. Rewrite packages/h3driver/tests/hosted.cone (554+ lines; read its Svc and what it checks) into a test calling Driver's turn/complete/wakeAt/end directly on a Loop (no aio.host): same checks, driven by a hand loop (poll lp, complete each, turn). Rename file e.g. driven.cone if the test list names it (check h3driver tests dir/congo.toml). Add a mutant: copy that ignores wakeAt (loop waits with a fixed/forever timeout instead of wakeAt) and show the test FAILS on it (build mutant in a scratch folder under build\, not committed, or an env/flag-free second test file not committed). Report that it fails.
-2. Fix docs listed above.
-3. Build (loaded-run.ps1 -LrBuild -LrLane 1641; set LIB with SDL3, C:\src\cone\deps\openssl, C:\src\cone\deps\ngtcp2; CONE_DEPS=C:\src\cone\deps): `congo test` in packages\aio (baseline count first from origin/master worktree or C:\src\cone build), packages\h3driver, then dependents of aio/h3driver (grep imports: actorhttp, httpconn, httpclient, quic?, etc.; tests/examples). aio tests: expect baseline minus 7. Run test/run.py group concurrency (suite minus 2 cases). Gate FULL: aio is not in the "full" reach list literally, but brief says FULL: run suite + packages touched + dependents; the rest is the session's.
-4. Commit, report. No push. Quiet window from 00:55 EST: no build/test after that.
-## Judgement calls
-- Deleted trait Hosted/HostJob/HostReplyJob too (only users were Host and h3driver comments).
-- Removed JobHead.host and run's `at` param (dead without hosts).
-- Deleted the 2 suite reject cases that used aio.host.
+## Done by lane 3018 (committed unless noted)
+- stages tests/piecegenorder.cone migrated (adapter `plain`, `endsSeen`); PASSES (build/pkg-stages-3018-a.log).
+- NEW stages/tests/piecegenend.cone (A ahead n=1,2,8 order+end once+Stopped after; B transformedEnding; C digests vs direct sha256;
+  D cancel never an end, deadline through transform and digest) + MUT_END_EARLY in walkAheadEnd (piecegenend.cone, `flying.pop()`).
+  FIRST RUN NOT YET SEEN: queued in background as build/pkg-stages-3018-c.log (waiting on timing window; may be dead: re-run).
+  Then run mutants `congo test piecegenend --no-cache -D MUT_END_EARLY` and `-D MUT_CUT_IS_END` (each must FAIL), then whole `congo test` in stages.
+  Edit-by-script to piecegenend.cone: walker is non-generic (PieceGenWithEnd[u64]); adapters digestWordOf/carriedEnd map digest ends to u64.
+- UNCOMMITTED (commit first thing): callers migrated off the old Future `digested`: actorhttp/tests/bodypieces.cone and
+  h3driver/tests/bodypiecesh3.cone (/stage handler walks Yielded/Ended/Stopped), stageio/examples/streamsample.cone (stage `checked`).
+  Still to grep for old uses: comments in actorhttp.cone (265, 531), stages.cone (93), piecegen.cone header (25-33 describe the Future),
+  genedge.cone (6, 364), stageio.cone, pipesource.cone; manual conc-streams.html.
+- UNCOMMITTED, NOT COMPILED, SERVER TRAILERS (item 4 server): http1.cone `writingChunked()`; httpconn ServerProto.finishWith (protos.cone),
+  ServerConn.finishWith (H1: trailers only if chunked else plain finish; H2 via h2.finishWith); h3driver H3Server.finishWith;
+  httpclient H3ServerConn.finishWith; actorhttp H3ServerAdapter.finishWith; fakes in actorhttp/tests h3endpointfake.cone, h3owed.cone (no-op);
+  actorhttp: HttpBody.Trailed, `HttpResponse.streamWithTrailers(head, PieceGenWithEnd[HttpHeaders])` (responder.cone), serverexchanges.cone:
+  Strm.trailers cell, TrailerCell, `trailedWalk` adapter (Stopped -> Err, never whole), xAnswer/startWalk pass the cell, walkStep None branch
+  calls sc.finishWith(stream, t) when the cell holds trailers; MUT_TRAILERS_DROPPED mutant. Any other ServerProto implementor must get
+  finishWith (grep found: ServerConn, H3Server, H3ServerAdapter, 2 fakes). Need compile + fix.
+## Left
+1. Commit; compile actorhttp/h3driver/httpclient/httpconn/http1 tests; fix errors.
+2. CLIENT trailers (item 4 client), NOT STARTED. Findings: BodyStream.body is plain PieceGen built by `bodyPieces(BodyHandle)` in actorhttp/src/stream.cone
+   from `BodyHolder.read(fetch, back) Option[PieceItem]` (clientactor.cone:2334 -> ex.takePiece; None = end). Trailers are kept in
+   SBody.trailers (bodybuffer.cone:64; set in endBody clientactor.cone:1916). Smallest idea: new BodyHolder behaviour or read variant answering
+   the end WITH trailers (answerWait/takePiece carry them), and a `BodyStream` method (e.g. `bodyWithTrailers()`) that consumes the stream and
+   gives PieceGenWithEnd[HttpHeaders]; keep `body: PieceGen` unchanged (many callers: events(), to(), HttpResponse.stream). Judgement call: name.
+   Cut-off must give Err/Stopped never Ended. Comment to update: actorhttp.cone:286 "no call to read them yet"; bodybuffer.cone:64.
+3. Trailer test: gRPC-shaped (body then grpc-status trailer) over HTTP/1.1 (chunked), 2, 3 read by the client, and through transformedEnding
+   (Gzip/Trailing) with the trailer after the last byte; mutant MUT_TRAILERS_DROPPED must fail it. Model on actorhttp/tests/bodypieces.cone and h3driver/tests/bodypiecesh3.cone.
+4. Manual: conc-streams.html (digested with Future -> end), http pages; rec-generators already has genends.
+5. Item 5 of brief for PR body (yield each vs else sources): unanswered. Per-element timing / IR check of plain generator (numbers).
+6. Suites: language suite (44 concurrency compile timeouts at baseline build/suite-3014-0000.log: re-run alone with --compile-timeout 120 and on master C:\src\cone build),
+   test_congo.py, Cone Congo, actors, stages, actorhttp, h3driver, httpclient, stageio, httpconn, http2, http1 (touched); Linux via linuxq (push first). Then merge origin/master, open PR (do not merge).
+7. Judgement calls so far: error renumber 1634/1635; `...Ending` names; Digested[Out,E] pub struct; Stopped w/o cut -> Err("stopped before its end");
+   transformedEnding drain passes input end; HTTP/1.0/non-chunked response silently drops trailers (finish without them) instead of panicking;
+   name streamWithTrailers; MUT_END_EARLY, MUT_TRAILERS_DROPPED mutants.
