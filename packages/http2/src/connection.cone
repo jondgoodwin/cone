@@ -207,7 +207,7 @@ struct Budget {
 }
 
 // One more event: whether that passes the budget
-fn spend(b: &uni Budget, now: Instant, interval: Duration, max: u32) bool {
+fn spend(b: &mut Budget, now: Instant, interval: Duration, max: u32) bool {
   if now - b.since >= interval {
     b.count = 0u32;
     b.since = now;
@@ -664,7 +664,7 @@ pub struct Connection is Move {
     let noBody = s.headRequest || status == 204u16 || status == 304u16;
     let length = if body.isSized() && status != 204u16 && status != 304u16 {Some[u64](body.length)} else {None[u64]};
     fields.clear();
-    responseFields(head, length, &uni fields, file, line);
+    responseFields(head, length, &mut fields, file, line);
     let end = noBody || body.isEmpty() || (body.isSized() && body.length == 0u64);
     self.writeBlock(stream, end);
     s.responded = true;
@@ -940,7 +940,7 @@ pub struct Connection is Move {
   // The connection's receive window takes n bytes of DATA (section 6.9.1),
   // its credit given back at once: false, and the connection failed, when
   // the peer has sent past it
-  fn takeConnection(self: &uni, n: usize) bool {
+  fn takeConnection(self: &mut, n: usize) bool {
     if i64.from(n) > connRecv {
       self.connError(ErrorCode.FlowControlError, "DATA past the connection's window");
       return false;
@@ -984,7 +984,7 @@ pub struct Connection is Move {
     s.unacked = 0usize;
   }
 
-  fn onData(self: &uni, id: u32, endStream: bool, data: IoBuf, flow: usize) {
+  fn onData(self: &mut, id: u32, endStream: bool, data: IoBuf, flow: usize) {
     if !self.takeConnection(flow) {return;}
     let slot = self.slotOf(id);
     if slot.isNone() {
@@ -1294,7 +1294,7 @@ pub struct Connection is Move {
     }
     if s.sendDone && s.recvDone {return;}
     // Rapid reset (CVE-2023-44487): the peer's streams it resets are counted
-    if !s.ours && spend(&uni peerResets, now, cfg.resetInterval, cfg.maxPeerResets) {
+    if !s.ours && spend(&mut peerResets, now, cfg.resetInterval, cfg.maxPeerResets) {
       self.connError(ErrorCode.EnhanceYourCalm, "more streams reset by the peer than maxPeerResets in resetInterval");
       return;
     }
@@ -1461,7 +1461,7 @@ pub struct Connection is Move {
   // A frame on a stream no longer in the table but not idle: ignored when
   // this end reset it (section 5.4.2: frames in flight), else
   // STREAM_CLOSED for that stream (section 5.1)
-  fn onClosed(self: &uni, id: u32, why: &'static str) {
+  fn onClosed(self: &mut, id: u32, why: &'static str) {
     if self.goneOf(id) == 1u32 {return;}
     self.streamError(id, ErrorCode.StreamClosed, why);
   }
@@ -1495,7 +1495,7 @@ pub struct Connection is Move {
   // failed, past maxLocalResets in resetInterval (MadeYouReset,
   // CVE-2025-8671)
   fn spendLocal(self: &mut) bool {
-    if spend(&uni localResets, now, cfg.resetInterval, cfg.maxLocalResets) {
+    if spend(&mut localResets, now, cfg.resetInterval, cfg.maxLocalResets) {
       self.connError(ErrorCode.EnhanceYourCalm, "more streams reset for the peer's faults than maxLocalResets in resetInterval");
       return false;
     }
@@ -1624,7 +1624,7 @@ pub struct Connection is Move {
   // program that polls each Data and holds it until End, from a peer whose
   // frames are under 1 KiB, can reach the limit, and reading then waits on its
   // releases (until the request's timeout)
-  fn emitData(self: &uni, s: &mut Stream, id: u32, data: IoBuf) {
+  fn emitData(self: &mut, s: &mut Stream, id: u32, data: IoBuf) {
     let n = data.len();
     var joined = false;
     if s.hasData && s.lastData >= popped {
