@@ -47,6 +47,8 @@ static INode **rcPendingSet;
 // The argument's own type: its permission says what the callee may do with it, and the
 // writable borrows it holds are the ones that can be copied out of it
 static INode *rcRoot;
+// A read-only virtual reference that is a call's receiver, asked as a closure is (row 968)
+INode *rcRecvRO;
 
 // What one struct reaches, kept: asked of nearly every call made while a borrow is
 // held, and the same types come round. Kept only where the answer was settled
@@ -226,7 +228,7 @@ static void rcWalk(INode *type, int ind) {
             // is not known, which may hold an 'Rc[mut]' and write through it, whatever the
             // read-only way to it (row 1066): reached as past a shared 'mut' owner. Another trait's
             // read-only reference stays unasked (Error.report's 'self.toText' must compile)
-            else if (!(ref->marks & RefMarkShapeKeeping) && rcIsClosureTrait(ref->vtexp))
+            else if (!(ref->marks & RefMarkShapeKeeping) && (rcIsClosureTrait(ref->vtexp) || (INode *)ref == rcRecvRO))
                 rcFound(ReachVirtual | ReachBorrowed | rcClosureBit(ref), ind | 8);
             return;
         }
@@ -1175,8 +1177,11 @@ static int reshapeCallBody(FnCallNode *call, FnDclNode *meth, int recvunique, IN
         // reached through a callee's parameter). Not asked of a borrow reached by no shared owner
         // ('visit(xs: &List, f: &<fn(x: &T))' iterating a plain list), nor one marked '+ ShapeKeeping'
         else if (k == 0 && (call->flags & FlagVDisp) && at->tag == VirtRefTag && notes && notes->sharedpath
-                && !(((RefNode *)at)->marks & RefMarkShapeKeeping) && rcIsClosureTrait(((RefNode *)at)->vtexp))
+                && !(((RefNode *)at)->marks & RefMarkShapeKeeping)) {
             wt = at;
+            if (!rcIsClosureTrait(((RefNode *)at)->vtexp) && !getenv("CONE_968NORO")) // TEMP
+                rcRecvRO = at;
+        }
         // A borrow of a field of the container itself, lent for the callee to write through its
         // parameter ('put(&mut r.items, ..)' while a borrow into 'r' is held): the callee reaches the
         // container's own storage through a collection it holds, which no type of the parameter says,
@@ -1227,6 +1232,7 @@ static int reshapeCallBody(FnCallNode *call, FnDclNode *meth, int recvunique, IN
             bits = reshapeReachOwnerMode(wt, cont, owner, 1, nmine > 0) & (ReachBorrowed | ReachVirtual);
         else
             bits = reshapeReachOwnerMode(wt, cont, owner, 1, nmine > 0);
+        rcRecvRO = NULL;
         if (bits)
             writable = 1;
     }

@@ -85,6 +85,8 @@ enum ReshapeReach {
 // of what can be written: a read-only reference (`&`, `&imm`) is followed only to what
 // it holds that can still be written (writable borrows, shared 'mut' owners).
 unsigned reshapeReach(INode *type, INode *cont, int writable);
+// A read-only virtual reference that is a call's receiver: reshapeReach asks it as a closure is (row 968)
+extern INode *rcRecvRO;
 
 // Does a value of 'type' hand over code that may write by a shared 'mut' owner it holds, which no
 // call's body names: an erased closure ('&<fn()', 'Box[fn()]') not marked '+ ShapeKeeping' or '+ Sendable' (whose captures hold no shared 'mut' owner), held

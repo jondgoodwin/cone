@@ -3496,6 +3496,8 @@ int loanShapeApartFrom(uint32_t id, const LoanReach *r) {
 
 int loanShapeOwnStorage(uint32_t loan) {
     Loan *l = &loans[loan];
+    if (getenv("CONE_968NOLOCAL")) // TEMP for counting columns
+        return 0;
     if (!loanShapeLocal(loan) || l->globalview)
         return 0;
     // By type, not by what the local holds now: a callee may store a borrow of the local
