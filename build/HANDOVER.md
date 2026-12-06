@@ -18,3 +18,9 @@ Tests added: test/cases/collection/collection_flow_release_order_owner.cone (rej
 - Also run congo test for packages that put a Uni in a struct beside a Peek-like field? (reach is "everything": compiler change, so the session runs test_congo.py, Cone Congo and the full package run.)
 - Then: git fetch/merge origin/master, push, `gh pr create --base master` (body ends with the Claude Code line), report. The server has the master hash built; linux run not needed for the fix (ASan already done on master).
 - Judgement calls: fix is a safety fix to flow analysis (semantics change: previously accepted programs are refused) - the standing rule says stop-and-report for a semantics change; the brief asks "the fix's shape and size", so I built it as a prototype and did not open a PR.
+
+## Suite result (added after handover; log build/suite-3067-c.log, 758 s, machine loaded beside a gate)
+`2912 scenarios, 3067 runs: 1619 passed, 1331 skipped, 117 FAILED`. NOT a clean verdict:
+- 1331 skipped = every `run` scenario ("not linked: no Microsoft link.exe in the Visual Studio environment": the run came from a shell without the VS environment). So collection_release_order_owner_success and collection_release_order_success did NOT run. Re-run from a VS environment (wrap in vcvars64.bat as build/cone-build.bat does) or via `--build`.
+- 117 failures: 114 are "compiler timed out after 20s" (load), the other 3 are include-link `.conebuild` scenarios (collection_arena_held_rc_link, meta_shapekeeping_lends_include, meta_text_interp_include) and concurrency_await_manual/reply[release]: not looked at, probably the same timeouts. Re-run just the failed names alone, and on master for any that still fail.
+- Passed: collection_flow_release_order (1478 ms) and collection_flow_release_order_owner (the new reject scenario). No reject-scenario failure other than timeouts is visible.
