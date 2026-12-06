@@ -16,6 +16,7 @@
 
 #include <stdio.h>
 #include <assert.h>
+#include <string.h>
 
 // Parse a name use: one identifier, bound to nothing until name resolution.
 // A path through namespaces is written with periods and parses as a chain of
@@ -286,8 +287,14 @@ static INode *parseClosureArrow(ParseState *parse, Nodes *names, INode *at) {
 // type), an optional return type and the block. A parameter's type, and the
 // return type, are left out where the signature the closure is given to
 // supplies them.
-static INode *parseClosureFn(ParseState *parse) {
+// 'yields T' (or 'yields fn(x: In) T') in the return type's place makes it an
+// inline generator, 'async fn' one whose body may 'await' ('isasync'): it takes
+// no parameter but a two-way one's step.
+static INode *parseClosureFn(ParseState *parse, int isasync) {
     ClosureNode *clo = newClosureNode();
+    GenSig gensig;
+    memset(&gensig, 0, sizeof(gensig));
+    int isgen = 0;
     lexNextToken();   // past 'fn'
     if (lexIsToken(IdentToken)) {
         errorMsgLex(WarnName, "Unnecessary function name is ignored");
@@ -353,25 +360,50 @@ static INode *parseClosureFn(ParseState *parse) {
         parseCloseTok(RBracketToken);
     }
 
-    // The return type, if one is written: a '{' opens the body
+    // The return type, if one is written: a '{' opens the body. Or 'yields'
     int svinrettype = parse->inrettype;
     parse->inrettype = 1;
-    INode *rettype = parseType(parse);
+    if (lexIsToken(IdentToken) && lex->val.ident == yieldsName) {
+        lexNextToken();
+        if (clo->sig->parms->used > 0)
+            errorMsgNode((INode*)nodesGet(clo->sig->parms, 0), ErrorGenForm,
+                "A closure written with 'yields' is an iterator, walked and not called, so it takes no parameters: put what it starts from in its state list, 'fn () [i = from] yields T'. A two-way one's step parameter is written after 'yields', 'yields fn(x: T) Y'.");
+        if (lexIsToken(FnToken))
+            parseGenStepParm(parse, &gensig);
+        gensig.ytype = lex->tokp;
+        INode *ytype = parseType(parse);
+        gensig.ytypeend = lex->prevend;
+        if (ytype == unknownType)
+            errorMsgLex(ErrorInvType, "Expected the type a generator yields after 'yields', as in 'fn () yields i64'.");
+        else
+            isgen = 1;
+    }
+    else {
+        INode *rettype = parseType(parse);
+        clo->sig->rettype = rettype;
+        clo->sig->retwritten = rettype != unknownType;
+    }
     parse->inrettype = svinrettype;
-    clo->sig->rettype = rettype;
-    clo->sig->retwritten = rettype != unknownType;
 
-    // Its body is its own: a generator's seams and the code around do not reach into it
+    // Its body is its own: a generator's seams and the code around do not reach into it,
+    // and its 'await's are not its actor's
     GenCtx *svgenctx = parse->genctx;
     int svgenoperand = parse->genoperand;
     int svtrydepth = parse->trydepth;
-    parse->genctx = NULL;
+    uint32_t svawaits = parse->dcltexts ? parse->dcltexts->awaits : 0;
+    parse->genctx = isgen ? parseGenClosureBegin(parse, &gensig) : NULL;
+    GenCtx *genctx = parse->genctx;
     parse->genoperand = 0;
     parse->trydepth = 0;
     clo->body = parseExprBlock(parse, 0);
     // A closure that writes its return type is judged as a function is. Without it the type is
     // read off the body (or the place it is given to), and the last line may go either way
-    parseTailCheck(clo->body, clo->sig->retwritten ? TailUsed : TailFree);
+    // (a generator's body ends as a named one's does, its last line used by nothing)
+    parseTailCheck(clo->body, isgen ? TailUnused : clo->sig->retwritten ? TailUsed : TailFree);
+    if (isgen)
+        clo->gen = parseGenClosureFinish(parse, clo, &gensig, genctx, (BlockNode*)clo->body, isasync);
+    if (parse->dcltexts)
+        parse->dcltexts->awaits = svawaits;
     parse->genctx = svgenctx;
     parse->genoperand = svgenoperand;
     parse->trydepth = svtrydepth;
@@ -482,7 +514,7 @@ INode *parseTerm(ParseState *parse) {
         // type of 'Uni[fn(i32) i32]' and of a type argument
         if (parse->intype)
             return parseFnBound(parse);
-        return parseClosureFn(parse);
+        return parseClosureFn(parse, 0);
     case LParenToken:
         {
             INode *node;
@@ -546,9 +578,14 @@ INode *parseTerm(ParseState *parse) {
         parseTailCheck(node, TailUsed);
         return node;
     }
-    // 'async fn' declares an actor's behaviour, in an actor's body: reported,
-    // as 'async' alone is, and the declaration passed over
+    // 'async fn () .. yields T' is an async generator's closure. Else 'async fn'
+    // declares an actor's behaviour, in an actor's body: reported, as 'async'
+    // alone is, and the declaration passed over
     case AsyncToken:
+        if (parseAsyncGenAhead() && !parse->intype) {
+            lexNextToken();   // past 'async'
+            return parseClosureFn(parse, 1);
+        }
         parseBehaviourWords("a function's body");
         return NULL;
     case HashSizeToken:
@@ -570,6 +607,20 @@ INode *parseTerm(ParseState *parse) {
     // A meta variable stands for what the layer holds of it: a loop's item or a number
     case MetaVarToken:
         return parseMetaTerm(parse);
+    // 'yield' gives no value back, in a two-way generator either: each input
+    // is read in the step's parameter
+    case YieldToken:
+        if (parse->genctx && parse->genctx->stepname) {
+            errorMsgLex(ErrorYieldPlace,
+                "'yield' is a statement and gives no value back: in a two-way generator the next input is read in the step's parameter, '%s', after the 'yield'.",
+                &parse->genctx->stepname->namestr);
+            lexNextToken();
+            // The value written after it is read and dropped, so the statement ends where it does
+            if (!parseIsEndOfStatement())
+                return parseAnyExpr(parse);
+            return NULL;
+        }
+        // fall through: anywhere else it is no term
     default:
         errorMsgLex(ErrorBadTerm, "Invalid term: expected name, literal, etc.");
         if (!lexIsToken(SemiToken))
@@ -1212,6 +1263,13 @@ INode *parseAmper(ParseState *parse) {
         if (fndcl->value) {
             // If we have an implemented function, we need to move it to the module so it gets generated
             // Then refer to it using a nameuse node as part of this reference node
+            // and remember what the function around it declares, so a name it cannot see
+            // can say the literal is a function reference (nameUseNameRes)
+            if (parse->loccnt) {
+                fndcl->encnames = (Name**)memAllocBlk(parse->loccnt * sizeof(Name*));
+                memcpy(fndcl->encnames, parse->locnames, parse->loccnt * sizeof(Name*));
+                fndcl->encnamecnt = parse->loccnt;
+            }
             nodesAdd(&parse->mod->nodes, (INode*)fndcl);
             dclInfoJoin((INode*)fndcl, (INode*)parse->mod);
             NameUseNode *fnname = newNameUseNode(anonName);

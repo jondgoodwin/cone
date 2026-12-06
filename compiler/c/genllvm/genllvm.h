@@ -234,6 +234,14 @@ typedef struct GenState {
     LLVMValueRef genself;
     LLVMValueRef genswitch;
     LLVMBasicBlockRef gendone;
+    // An async generator's 'next': the wake it was handed, its last parameter
+    LLVMValueRef genwake;
+    // An 'await' that steps an async generator (genlawait.c): the wake the
+    // step being generated is handed; and, while the step is taken again
+    // after the wait, the seam it is of and where the reply's data waits
+    LLVMValueRef stepwake;
+    struct AwaitNode *restep;
+    LLVMValueRef restepdata;
 
     // The type records this object has built (genlTypeRecord): each value type,
     // and its record's constant, in the same order
@@ -483,6 +491,12 @@ LLVMValueRef genlGpuPanic(GenState *gen, LLVMValueRef *args);
 // (GLSL.std.450's instruction), or NULL when the function is no such one
 LLVMValueRef genlGpuMath(GenState *gen, FnDclNode *fndcl, LLVMValueRef *args, unsigned nargs);
 
+// Cone's own math on the CPU (conestd's cone_sinf and the rest): the base name of
+// the one a math method's intrinsic lowers to, or NULL where it stays LLVM's; and
+// the call, on a float or on each lane of a vector of them
+const char *genlConeMathName(GenState *gen, int16_t kind);
+LLVMValueRef genlCallConeMath(GenState *gen, const char *base, LLVMTypeRef type, LLVMValueRef *args, unsigned nargs);
+
 // On a GPU target, note that the body of the inline function 'fndcl' is expanded
 // into the function being generated: it is reached when that one is (genlGpuCalls)
 void genlGpuInlineNote(GenState *gen, FnDclNode *fndcl);
@@ -556,6 +570,8 @@ void genlHollowRelease(GenState *gen, HollowNode *hnode);
 // 'held' is its drop flag's value, for a variable with VarPartFlag: which of
 // 'moved' happened is then told by it at run time
 void genlHollowReleaseRef(GenState *gen, LLVMValueRef ref, VarDclNode *var, Nodes *moved, LLVMValueRef held);
+// The moves that hollowed 'var' where a seam stands, of those flow listed there
+Nodes *genlSeamMoves(Nodes *hollowed, VarDclNode *var);
 // Temporaries: one kept in its slot as it is made; those made since 'mark'
 // finalized, newest first, and forgotten (the end of their statement); and
 // finalized without being forgotten, before a jump out past them
@@ -741,5 +757,11 @@ int genlGenFrameFlag(GenState *gen, VarDclNode *var);
 // The generator's death, in place: what its frame holds at the seam it was left
 // at is finalized, newest first, and its boxes freed; 'self' points at it
 void genlGenDrop(GenState *gen, StructNode *strnode, LLVMValueRef self);
+// Leave an async generator's body at the seam numbered 'no', handing the caller
+// None, and answer the block the next call resumes it at, where what follows
+// is generated
+LLVMBasicBlockRef genlGenSuspend(GenState *gen, SeamVar *seamvars, uint32_t nseamvars, uint32_t no, LLVMValueRef result);
+// The None a generator's 'next' answers where it has no value to give
+LLVMValueRef genlGenNoneValue(GenState *gen);
 
 #endif

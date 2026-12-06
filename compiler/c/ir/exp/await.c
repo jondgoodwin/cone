@@ -28,6 +28,7 @@ AwaitNode *newAwaitNode() {
     node->awaitable = NULL;
     node->future = NULL;
     node->par = 0;
+    node->step = 0;
     node->walked = 0;
     node->genpar = NULL;
     return node;
@@ -65,6 +66,7 @@ INode *cloneAwaitNode(CloneState *cstate, AwaitNode *node) {
     newnode->awaitable = NULL;
     newnode->future = NULL;
     newnode->walked = 0;
+    newnode->step = 0;
     newnode->genpar = NULL;
     return (INode *)newnode;
 }
@@ -107,6 +109,11 @@ static char *awaitNotPlaced(FnDclNode *fn, char *buf, size_t size) {
         return "This one is outside any function.";
     if (actorOfBehaviour(fn))
         return NULL;
+    GenInfo *gen = yieldAny() ? yieldGenOf(fn) : NULL;
+    if (gen && gen->isasync)
+        return NULL;
+    if (gen)
+        return "This one is in a generator not declared 'async': only 'async fn ... yields' may 'await' in its body.";
     ActorInfo *info = (fn->flags & FlagMethFld) ? actorOfState(inodeGetOwner((INode *)fn)) : NULL;
     if (info == NULL)
         return "This one is in a function that is not an actor's behaviour.";
@@ -127,8 +134,10 @@ static char *awaitNotPlaced(FnDclNode *fn, char *buf, size_t size) {
 // demanded, so that it is checked and generated. False, reported, where the
 // package lacks one
 static int awaitDemandRuntime(TypeCheckState *pstate, AwaitNode *node) {
-    ActorInfo *awaiter = actorOfState(inodeGetOwner((INode *)pstate->fn));
-    if (awaiter == NULL || awaiter->replyfn == NULL || awaiter->replyidfn == NULL) {
+    // An async generator's await makes its envelope as the walker's wake says
+    GenInfo *gen = yieldAny() ? yieldGenOf(pstate->fn) : NULL;
+    ActorInfo *awaiter = gen ? NULL : actorOfState(inodeGetOwner((INode *)pstate->fn));
+    if (!gen && (awaiter == NULL || awaiter->replyfn == NULL || awaiter->replyidfn == NULL)) {
         errorUnreachable((INode *)node, "an 'await' in an actor generated no functions for its seams");
         return 0;
     }
@@ -141,8 +150,10 @@ static int awaitDemandRuntime(TypeCheckState *pstate, AwaitNode *node) {
         }
         fnCallDemandCandidates((INode *)actorRuntime[i]);
     }
-    fnCallDemandCandidates((INode *)awaiter->replyfn);
-    fnCallDemandCandidates((INode *)awaiter->replyidfn);
+    if (awaiter) {
+        fnCallDemandCandidates((INode *)awaiter->replyfn);
+        fnCallDemandCandidates((INode *)awaiter->replyidfn);
+    }
     return 1;
 }
 
@@ -263,6 +274,7 @@ static void awaitMethod(TypeCheckState *pstate, AwaitNode *node) {
     if (found == NULL || found->tag != FnDclTag)
         return;
     FnDclNode *dcl = (FnDclNode *)found;
+    fnSigDemand(dcl);
     if (dcl->vtype == NULL || dcl->vtype->tag != FnSigTag)
         return;
     if (((FnSigNode *)dcl->vtype)->parms->used != 1) {
@@ -312,6 +324,50 @@ AwaitNode *awaitParNew(TypeCheckState *pstate, INode *lexnode) {
     return node;
 }
 
+// The type of the hidden last parameter of the function a call is of, where it
+// is an async generator's step (actor.h, actorStepWakeName)
+static INode *awaitStepParm(FnCallNode *call) {
+    if (call->objfn == NULL || !isExpNode(call->objfn) || ((IExpNode *)call->objfn)->vtype == NULL)
+        return NULL;
+    INode *type = itypeGetTypeDcl(((IExpNode *)call->objfn)->vtype);
+    if (type->tag == RefTag || type->tag == PtrTag || type->tag == VirtRefTag)
+        type = itypeGetTypeDcl(((RefNode *)type)->vtexp);
+    if (type->tag != FnSigTag)
+        return NULL;
+    Nodes *parms = ((FnSigNode *)type)->parms;
+    if (parms->used < 2)
+        return NULL;
+    VarDclNode *last = (VarDclNode *)nodesGet(parms, parms->used - 1);
+    if (last->tag != VarDclTag || last->namesym != actorStepWakeName())
+        return NULL;
+    return last->vtype;
+}
+
+int awaitIsStepCall(FnCallNode *call) {
+    return call->args && call->args->used >= 2 && awaitStepParm(call) != NULL;
+}
+
+// 'await g.next()', or with a two-way generator's input: the call's last
+// argument, its parameter's default so far, is the wake the seam hands the step
+static int awaitStep(TypeCheckState *pstate, AwaitNode *node) {
+    if (node->step) {
+        node->vtype = ((IExpNode *)node->exp)->vtype;
+        return 1;
+    }
+    if (node->exp->tag != FnCallTag || !awaitIsStepCall((FnCallNode *)node->exp))
+        return 0;
+    FnCallNode *call = (FnCallNode *)node->exp;
+    if (!awaitDemandRuntime(pstate, node)) {
+        node->vtype = errorType;
+        return 1;
+    }
+    INode **wakep = &nodesGet(call->args, call->args->used - 1);
+    *wakep = (INode *)newAwaitReplyNode(node, awaitStepParm(call));
+    node->step = 1;
+    node->vtype = call->vtype;
+    return 1;
+}
+
 // Type check await
 void awaitTypeCheck(TypeCheckState *pstate, AwaitNode *node, INode *expectType) {
     char buf[600];
@@ -346,6 +402,8 @@ void awaitTypeCheck(TypeCheckState *pstate, AwaitNode *node, INode *expectType) 
         return;
     }
     node->vtype = ((IExpNode *)node->exp)->vtype;
+    if (awaitStep(pstate, node))
+        return;
     awaitMessage(pstate, node);
     if (node->message == NULL)
         awaitOperation(pstate, node);
@@ -1098,6 +1156,176 @@ uint32_t awaitOrder(Nodes *nodes, uint32_t *order) {
     return lead;
 }
 
+// The generator an 'await' steps is reached again after the seam, by the step
+// taken once more: so it is a local or a parameter, or what one owns alone,
+// which nothing else steps while this walk waits
+static int awaitStepPlace(FnDclNode *fn, AwaitNode *node) {
+    GenInfo *gen = yieldAny() ? yieldGenOf(fn) : NULL;
+    INode *place = nodesGet(((FnCallNode *)node->exp)->args, 0);
+    while (!isNameUseNode(place)) {
+        switch (place->tag) {
+        case FldAccessTag: place = ((FnCallNode *)place)->objfn; break;
+        case DerefTag:
+        {
+            INode *type = iexpGetTypeDcl(((StarNode *)place)->vtexp);
+            if (type && (type->tag == RefTag || type->tag == VirtRefTag)
+                && itypeGetTypeDcl(((RefNode *)type)->region) != borrowRef
+                && (permGetFlags(((RefNode *)type)->perm) & MayAlias))
+                return 0;
+            place = ((StarNode *)place)->vtexp;
+            break;
+        }
+        case BorrowTag: case ArrayBorrowTag: place = ((RefNode *)place)->vtexp; break;
+        case CastTag: place = ((CastNode *)place)->exp; break;
+        default: return 0;
+        }
+    }
+    INode *dcl = ((NameUseNode *)place)->dclnode;
+    if (dcl == NULL || dcl->tag != VarDclTag || ((VarDclNode *)dcl)->scope == 0)
+        return 0;
+    // An actor's state is other messages' too; a generator's own 'self' is not
+    return gen != NULL || ((VarDclNode *)dcl)->namesym != selfName;
+}
+
+static int awaitStepPlaces(FnDclNode *fn, Nodes *awaits) {
+    INode **nodesp;
+    uint32_t cnt;
+    int ok = 1;
+    for (nodesFor(awaits, cnt, nodesp)) {
+        AwaitNode *node = (AwaitNode *)*nodesp;
+        if (node->step && !awaitStepPlace(fn, node)) {
+            errorMsgNode((INode *)node, ErrorStepPlace,
+                "The generator an 'await' steps is reached again when the wait ends, so it is a local or a parameter, or what one of them alone owns ('Uni[..]'): not a field of the actor's state, which other messages reach meanwhile, nor anything shared or made by a call. Move it into a local first.");
+            ok = 0;
+        }
+    }
+    return ok;
+}
+
+// An async generator's body is left at an 'await' and entered again by a jump,
+// and only what the frame keeps is there to find: no value an expression has
+// made already. So an 'await' stands where nothing of its statement has been
+// made before it
+static void awaitGenWalk(INode *node, int clean, uint32_t *bad);
+
+static void awaitGenNodes(Nodes *nodes, int clean, uint32_t *bad) {
+    INode **nodesp;
+    uint32_t cnt;
+    if (nodes == NULL)
+        return;
+    for (nodesFor(nodes, cnt, nodesp))
+        awaitGenWalk(*nodesp, clean, bad);
+}
+
+// The operands of one operation, made in the order written
+static void awaitGenOperands(Nodes *nodes, int clean, uint32_t *bad) {
+    INode **nodesp;
+    uint32_t cnt;
+    if (nodes == NULL)
+        return;
+    for (nodesFor(nodes, cnt, nodesp)) {
+        awaitGenWalk(*nodesp, clean, bad);
+        uint16_t tag = (*nodesp)->tag;
+        if (tag != ULitTag && tag != FLitTag && tag != NilLitTag && tag != NullLitTag)
+            clean = 0;
+    }
+}
+
+static void awaitGenWalk(INode *node, int clean, uint32_t *bad) {
+    if (node == NULL)
+        return;
+    switch (node->tag) {
+    case AwaitTag:
+        if (!clean) {
+            errorMsgNode(node, ErrorGenFrame,
+                "This 'await' follows a value its expression has made already, which the generator's frame does not keep while the body waits. Await into a variable first, and use the variable here.");
+            ++*bad;
+        }
+        awaitGenWalk(((AwaitNode *)node)->exp, 1, bad);
+        return;
+    case FnCallTag: case TypeLitTag: case FldAccessTag: case ArrIndexTag:
+    {
+        FnCallNode *call = (FnCallNode *)node;
+        awaitGenWalk(call->objfn, clean, bad);
+        awaitGenOperands(call->args, clean, bad);
+        return;
+    }
+    case VTupleTag:
+        awaitGenOperands(((TupleNode *)node)->elems, clean, bad); return;
+    case ArrayLitTag:
+        awaitGenOperands(((ArrayNode *)node)->elems, clean, bad); return;
+    case VarDclTag:
+        awaitGenWalk(((VarDclNode *)node)->value, clean, bad); return;
+    case BlockTag:
+        awaitGenNodes(((BlockNode *)node)->stmts, clean, bad); return;
+    case IfTag:
+        awaitGenNodes(((IfNode *)node)->condblk, clean, bad); return;
+    case BreakTag: case ContinueTag: case BlockRetTag: case ReturnTag:
+        awaitGenWalk(((BreakRetNode *)node)->exp, clean, bad); return;
+    case YieldTag:
+        awaitGenWalk(((YieldNode *)node)->exp, clean, bad); return;
+    case AssignTag:
+        awaitGenWalk(((AssignNode *)node)->rval, clean, bad);
+        awaitGenWalk(((AssignNode *)node)->lval, 0, bad);
+        return;
+    case SwapTag:
+        awaitGenWalk(((SwapNode *)node)->lval, 0, bad);
+        awaitGenWalk(((SwapNode *)node)->rval, 0, bad);
+        return;
+    case CastTag: case IsTag:
+        awaitGenWalk(((CastNode *)node)->exp, clean, bad); return;
+    case DerefTag:
+        awaitGenWalk(((StarNode *)node)->vtexp, clean, bad); return;
+    case BorrowTag: case ArrayBorrowTag: case AllocateTag:
+        awaitGenWalk(((RefNode *)node)->vtexp, clean, bad); return;
+    case NotLogicTag:
+        awaitGenWalk(((LogicNode *)node)->lexp, clean, bad); return;
+    case OrLogicTag: case AndLogicTag:
+        awaitGenWalk(((LogicNode *)node)->lexp, clean, bad);
+        awaitGenWalk(((LogicNode *)node)->rexp, clean, bad);
+        return;
+    case DestructTag:
+        awaitGenWalk(((DestructNode *)node)->exp, clean, bad); return;
+    case NamedValTag:
+        awaitGenWalk(((NamedValNode *)node)->val, clean, bad); return;
+    case OfEntryTag: case FillEntryTag: case PairEntryTag: case EachEntryTag: case YieldEntryTag:
+        awaitGenWalk(((EntryNode *)node)->first, 0, bad);
+        awaitGenWalk(((EntryNode *)node)->val, 0, bad);
+        return;
+    case RefCountTag:
+        awaitGenWalk(((RefCountNode *)node)->exp, clean, bad); return;
+    case HollowTag:
+        awaitGenWalk(((HollowNode *)node)->exp, clean, bad); return;
+    case DropFlagTag:
+        awaitGenWalk(((DropFlagNode *)node)->release, clean, bad); return;
+    case TempTag:
+        awaitGenWalk(((TempNode *)node)->exp, clean, bad); return;
+    default:
+        return;
+    }
+}
+
+int awaitGenCheck(FnDclNode *fn, Nodes *awaits) {
+    INode **nodesp;
+    uint32_t cnt;
+    Nodes *unbuilt = NULL;
+    for (nodesFor(awaits, cnt, nodesp)) {
+        AwaitNode *node = (AwaitNode *)*nodesp;
+        if (!awaitParks(node) || node->par) {
+            if (unbuilt == NULL)
+                unbuilt = newNodes(4);
+            nodesAdd(&unbuilt, (INode *)node);
+        }
+    }
+    if (unbuilt) {
+        awaitReportSeams(unbuilt, 1);
+        return 0;
+    }
+    uint32_t bad = 0;
+    awaitGenWalk(fn->value, 1, &bad);
+    return bad == 0 && awaitStepPlaces(fn, awaits);
+}
+
 void awaitSplitOrReport(FnDclNode *fn, Nodes *awaits) {
     if (!awaitIsMessage(fn)) {
         awaitReportUnbuilt(awaits);
@@ -1123,7 +1351,7 @@ void awaitSplitOrReport(FnDclNode *fn, Nodes *awaits) {
     }
     uint32_t bad = 0;
     awaitWalk(fn->value, 1, &bad);
-    if (bad)
+    if (bad || !awaitStepPlaces(fn, awaits))
         return;
     // Each seam numbered in the order written, and each lock's guard a seam
     // gives back followed by a flag (VarSeamHeld): the code after the seam

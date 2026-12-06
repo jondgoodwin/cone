@@ -57,10 +57,13 @@ static void heapRelease(struct ConeRegion *r, void *block, size_t bytes) {
 // core's 'size' promise: at least 'bytes', stable, idempotent (a class size is its own class's size) and never
 // falling. cnmalloc exports 'cnmalloc_sizeFor' from the executable (shim/cn_shim.c), found by GetProcAddress (Windows) or
 // dlsym(RTLD_DEFAULT) (Linux, row 550) as the actors runtime finds its worker calls; a program without cnmalloc finds nothing and stays exact (row 451).
+//
+// What was found is one word, 'sizeFn': null until looked up, then the function to answer with ('exactSize' when there
+// is nothing else), published with release and read with acquire. Being one word, no thread can see "looked up" without
+// the answer (two flags, unordered, let it on arm64). Threads that find it null together each look, and store the same.
 #ifdef _WIN32
-__declspec(dllimport) void *__stdcall GetModuleHandleA(const char *name);
-__declspec(dllimport) void *__stdcall GetProcAddress(void *module, const char *name);
-__declspec(dllimport) unsigned long __stdcall GetEnvironmentVariableA(const char *name, char *buf, unsigned long n);
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
 #else
 // Linux (cnmalloc row 550): the same lookup as dlsym(RTLD_DEFAULT = 0, ...), which finds the executable's own export when
 // congo's link exports the shim's cnmalloc_* names (--dynamic-list). Looked up only when the setting is on, and the name
@@ -69,29 +72,42 @@ __declspec(dllimport) unsigned long __stdcall GetEnvironmentVariableA(const char
 #include <stdlib.h>
 void *dlsym(void *handle, const char *name);
 #endif
-static volatile int sizeState;                       // 0 not looked yet, 1 settled
-static size_t (*volatile classSizeFn)(size_t);
+typedef size_t (*SizeFn)(size_t);
+
+static size_t exactSize(size_t bytes) { return bytes; }
+
+static SizeFn findSizeFn(void) {
+    SizeFn found = 0;
+#ifdef _WIN32
+    char v[8];
+    if (GetEnvironmentVariableA("CONE_HEAP_CLASS_SIZE", v, sizeof v) == 1 && v[0] == '1')
+        found = (SizeFn)(void (*)(void))GetProcAddress(GetModuleHandleA(0), "cnmalloc_sizeFor");
+#else
+    const char *v = getenv("CONE_HEAP_CLASS_SIZE");
+    if (v && v[0] == '1' && v[1] == 0)
+        found = (SizeFn)dlsym(0, "cnmalloc_sizeFor");
+#endif
+    return found ? found : exactSize;
+}
+
+#ifdef _WIN32
+static void *volatile sizeFn;
+static SizeFn loadSizeFn(void) { return (SizeFn)ReadPointerAcquire(&sizeFn); }
+static void publishSizeFn(SizeFn f) { WritePointerRelease(&sizeFn, (void *)f); }
+#else
+static SizeFn sizeFn;
+static SizeFn loadSizeFn(void) { return __atomic_load_n(&sizeFn, __ATOMIC_ACQUIRE); }
+static void publishSizeFn(SizeFn f) { __atomic_store_n(&sizeFn, f, __ATOMIC_RELEASE); }
+#endif
 
 static size_t heapSize(struct ConeRegion *r, size_t bytes, size_t align) {
     (void)r; (void)align;
-#ifdef _WIN32
-    if (!sizeState) {
-        char v[8];
-        if (GetEnvironmentVariableA("CONE_HEAP_CLASS_SIZE", v, sizeof v) == 1 && v[0] == '1')
-            classSizeFn = (size_t (*)(size_t))GetProcAddress(GetModuleHandleA(0), "cnmalloc_sizeFor");
-        sizeState = 1;
+    SizeFn f = loadSizeFn();
+    if (!f) {
+        f = findSizeFn();
+        publishSizeFn(f);
     }
-    if (classSizeFn) return classSizeFn(bytes);
-#else
-    if (!sizeState) {
-        const char *v = getenv("CONE_HEAP_CLASS_SIZE");
-        if (v && v[0] == '1' && v[1] == 0)
-            classSizeFn = (size_t (*)(size_t))dlsym(0, "cnmalloc_sizeFor");
-        sizeState = 1;
-    }
-    if (classSizeFn) return classSizeFn(bytes);
-#endif
-    return bytes;
+    return f(bytes);
 }
 
 // core's `extern mut cone_heapRegion MemRegion` is this object. A Cone module that

@@ -1,5 +1,5 @@
-// A sized response dropped short (row 868): a handler sets Content-Length 100,000, writes 10,000 bytes and drops its
-// Exchange. Over HTTP/2 and HTTP/3 that one stream is reset with INTERNAL_ERROR: the client's fetch fails with it,
+// A sized response that ends short (row 868, moved to 'HttpResponse.sized' in row 1133): a handler declares 100,000
+// bytes and its generator gives 10,000. Over HTTP/2 and HTTP/3 that one stream is reset with INTERNAL_ERROR: the client's fetch fails with it,
 // within a second of asking and never whole, and the connection lives (a request in hand on it meanwhile is answered,
 // and so is the next, with no second connection made). Over HTTP/1.1 the connection closes with the body short.
 // The client's words name the code over HTTP/2 only; over HTTP/3 'reset' says it is not H3_REQUEST_REJECTED (Refused).
@@ -12,7 +12,7 @@ import thread;
 import fs;
 import path use Path;
 import sync use Channel, Sender, Receiver, Oneshot, OneshotSender, OneshotReceiver;
-import collections use List, String;
+import collections use List, String, AnyError;
 import time use Instant, Duration;
 import iocore use SocketAddr, CancelGroup;
 import http use *;
@@ -20,7 +20,9 @@ import httpclient use Response, Request;
 import tls;
 import actors;
 import aio use IoLimits, sleep;
-import actorhttp use HttpClient, Server, ServerConfig, Exchange, FetchError, HttpRoutes, HttpHandler;
+import iobuf use IoBuf;
+import stages use PieceItem;
+import actorhttp use HttpClient, Server, ServerConfig, FetchError, HttpRoutes, HttpHandler, HttpRequest, HttpResponse;
 import h3driver;
 
 fn certs(name: &str) Path {
@@ -56,17 +58,14 @@ fn client(version: u32, port: u16) HttpClient {
   if version == 3u32 {
     cfg.http3 = Some[&fn(t: &tls.ClientConfig) Uni[httpclient.Http3]](&h3driver.plugin);
     cfg.http3Origins.push(url(port, ""));
+    cfg.http3Timeout = Duration.fromMillis(60000i64);   // a loaded machine must not send the fetch to TCP (default 1 s)
   }
   HttpClient.make(cfg, actorhttp.defaultMaxBody)
 }
 
 actor Hello is HttpHandler {
-  n: u64;
-
-  fn init(self: &new) {*self = Self(n: 0u64);}
-
-  pub async fn handle(self, var ex: Exchange) {
-    ex.text(200u16, "hello");
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    HttpResponse.bytes(200u16, String.from("hello"))
   }
 }
 
@@ -78,13 +77,9 @@ fn makeHello() HttpHandler {
 
 // Still unanswered while /short is dropped
 actor Nap is HttpHandler {
-  n: u64;
-
-  fn init(self: &new) {*self = Self(n: 0u64);}
-
-  pub async fn handle(self, var ex: Exchange) {
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
     _ = await sleep(Duration.fromMillis(1500i64));
-    ex.text(200u16, "rested");
+    HttpResponse.bytes(200u16, String.from("rested"))
   }
 }
 
@@ -94,21 +89,21 @@ fn makeNap() HttpHandler {
   r
 }
 
-// Declares 100,000 bytes, writes 10,000 and drops its Exchange
+// 10,000 bytes, then the end
+async fn tenThousand() yields fn(back: Option[IoBuf]) PieceItem {
+  var b = IoBuf(10000usize);
+  var i = 0usize;
+  while i < 10000usize {
+    _ = b.append("a");
+    i = i + 1usize;
+  }
+  yield Ok[IoBuf, AnyError](b);
+}
+
+// Declares 100,000 bytes and has 10,000 to give: the walk breaks the stream rather than finish short
 actor Short is HttpHandler {
-  n: u64;
-
-  fn init(self: &new) {*self = Self(n: 0u64);}
-
-  pub async fn handle(self, var ex: Exchange) {
-    ex.start(ResponseHead.make(200u16), BodyLength.sized(100000u64));
-    var body = String.withCapacity(10000usize);
-    var i = 0usize;
-    while i < 10000usize {
-      body.appendByte(97u8);
-      i = i + 1usize;
-    }
-    let w = await ex.write(body);
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    HttpResponse.sized(ResponseHead.make(200u16), 100000u64, Uni(tenThousand()))
   }
 }
 
@@ -217,8 +212,8 @@ fn main() i32 {
     ptx, prx = Channel[u16].make();
     let certFile = certs("server.pem");
     let keyFile = certs("server.key");
-    let routes = HttpRoutes.make().handle("", "/hello", &makeHello).handle("", "/nap", &makeNap)
-      .handle("", "/short", &makeShort);
+    let routes = HttpRoutes.make().respond("", "/hello", &makeHello).respond("", "/nap", &makeNap)
+      .respond("", "/short", &makeShort);
     // a server for each protocol, so the connection actors counted are this client's
     var cfg = ServerConfig.make().secure(tls.ServerConfig.make(&certFile, &keyFile)).routes(routes);
     if version == 2u32 {cfg = cfg.offerHttp2();}

@@ -29,6 +29,7 @@ struct FnBodyLater {
     FnBodyContext *context;
     CloneDclMap *map;       // What the signature's clone mapped: the parameters
     uint32_t nmap;
+    FnDclNode *sigfrom;     // The method whose signature to copy, while 'sigdeferred' (fndcl.h)
     INode *tmpl;            // The body to copy: a template's, or a trait's default
     FnDclNode *source;      // Instead, a default whose own body is not made either:
                             // that one is given a body first, and it is copied
@@ -122,6 +123,20 @@ void fnBodyCloneLater(CloneState *cstate, FnBodyContext *context, FnDclNode *new
     later->queued = 0;
     later->sigfailed = 0;
     later->globals = UINT32_MAX;
+    later->sigfrom = NULL;
+
+    // A generic method's copy waits for its signature too: nothing instantiates most of
+    // them, and each would clone every type its signature names (fnbody.h, fnSigFill)
+    if (newnode->genericinfo != NULL) {
+        later->sigfrom = oldfn;
+        later->map = NULL;
+        later->nmap = 0;
+        newnode->vtype = NULL;
+        newnode->sigdeferred = 1;
+        newnode->value = oldfn->value;
+        newnode->later = later;
+        return;
+    }
 
     uint32_t dclpos = cloneDclPush();
     int generic = newnode->genericinfo != NULL;
@@ -206,8 +221,45 @@ void fnBodyNoteCheckable(FnDclNode *fn, int sigfailed) {
     fn->later->globals = reshapeGlobalCount();
 }
 
+FnDclNode *fnSigPeek(FnDclNode *fn) {
+    while (fn->sigdeferred && fn->later->sigfrom != NULL)
+        fn = fn->later->sigfrom;
+    return fn;
+}
+
+void fnSigFill(FnDclNode *fn) {
+    if (!fn->sigdeferred)
+        return;
+    FnBodyLater *later = fn->later;
+    fn->sigdeferred = 0;
+    FnDclNode *from = later->sigfrom;
+    later->sigfrom = NULL;
+    // Copied from a copy that waits as well: its signature first
+    fnSigDemand(from);
+    FnBodyContext *context = later->context;
+    CloneState cstate;
+    clonePushState(&cstate, context->instnode, context->selftype, context->scope, context->parms, context->args);
+    uint32_t pos = cloneDclPush();
+    for (uint32_t i = 0; i < context->nmap; ++i)
+        cloneDclSetMap(context->map[i].original, context->map[i].clone);
+    uint32_t dclpos = cloneDclPush();
+    nametblHookPush();
+    INode **nodesp;
+    uint32_t cnt;
+    for (nodesFor(fn->genericinfo->parms, cnt, nodesp))
+        nametblHookNode(((GenVarDclNode *)*nodesp)->namesym, *nodesp);
+    fn->vtype = cloneNode(&cstate, from->vtype);
+    if (from->where)
+        fn->where = cloneNodes(&cstate, from->where);
+    later->map = fnBodyMapCopy(dclpos, &later->nmap);
+    nametblHookPop();
+    cloneDclPop(pos);
+    clonePopState();
+}
+
 // A new copy of the body 'fn' waits for
 static INode *fnBodyClone(FnDclNode *fn, FnBodyLater *later) {
+    fnSigDemand(fn);
     FnBodyContext *context = later->context;
     // A default copied from a default not made: that one's body first
     INode *tmpl = later->source ? fnBodySource(later->source) : later->tmpl;
@@ -239,6 +291,7 @@ void fnBodyMake(FnDclNode *fn) {
     FnBodyLater *later = fn->later;
     if (later == NULL)
         return;
+    fnSigDemand(fn);
     fn->later = NULL;
     fn->value = fnBodyClone(fn, later);
 }
@@ -329,7 +382,13 @@ static void reachAdd(ReachSet *set, FnDclNode *fn) {
     set->fns[set->used++] = fn;
 }
 
+static void reachDying(FnDclNode *fn, void *ctx) {
+    reachAdd((ReachSet *)ctx, fn);
+}
+
 static int reachNode(INode *node, void *ctx) {
+    // What a release runs is reached too, though no name says so
+    shapeDeathFns(node, reachDying, ctx);
     if (isNameUseNode(node)) {
         INode *dcl = ((NameUseNode *)node)->dclnode;
         if (dcl && dcl->tag == FnDclTag)
@@ -356,6 +415,9 @@ void fnBodyDemandReach(FnDclNode *fn) {
             continue;
         }
         siVisit(next->value, reachNode, &set);
+        FnSigNode *sig = (FnSigNode *)next->vtype;
+        for (uint32_t p = 0; p < sig->parms->used; ++p)
+            shapeDeathFns(nodesGet(sig->parms, p), reachDying, &set);
     }
     // Everything reachable was read: nothing beyond these needs looking at again
     if (complete) {

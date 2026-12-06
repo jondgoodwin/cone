@@ -1,0 +1,369 @@
+// ======== The edge between generators and the old stage traits ========
+//
+// TRANSITIONAL. GenSource and sinkStream are here only while some package still speaks ChunkSink and ChunkSource,
+// and are deleted with those traits (row 808). Write no new code that wants to keep them.
+//
+// DO NOT PUT sinkStream's STREAM BEHIND 'ahead' OR 'digested'. It already runs apart from its walker: the source is
+// its own actor and sends up to its window whatever the walker is doing. A stage that runs ahead sends its next
+// requests, each with a buffer handed back, while a step is in hand, and they wait for that step; here the step
+// waits on the source and the source on those buffers. With a window of one or two pieces (a ChunkWindow is down
+// to one when its pool is busy) the stream stops for ever.
+//
+// A package that has moved to streams as generators (piecegen.cone) meets neighbours that still speak ChunkSink
+// and ChunkSource. These are the two adapters, one for each direction. Each is a hop: one more actor than the
+// stream needs. (names are placeholders)
+//
+//   GenSource(down)      a ChunkSource over a generator: 'start(g)' walks 'g' into the sink 'down'
+//   sinkStream()         a ChunkSink and the PieceGen of what is sent to it
+//
+//   let src = GenSource(oldSink);
+//   src.start(stageio.socketSource(conn));           // a generator into an old sink
+//
+//   var sink, g = stages.sinkStream();
+//   stageio.fileSink(g, name, done);                  // an old source into a walk
+//   OldSource(sink).start();
+//
+// GENSOURCE has at most linkWindow bytes of pieces in its sink's hands (one piece at least), each charged to the
+// default pool, and steps 'g' only when there is room: a slow sink holds the generator back. A buffer given back
+// while no step is in hand is handed to the next step, else dropped. The sink gets its one end: Finished, or Failed with the stream's Err.
+// A 'stop' from the sink, or a cancel of the group (seen in the step in hand, or on a buffer given back), drops
+// the generator, which tells its producer, and ends the sink Failed: with the stop's reason, or with a
+// cancelgroups.Cancelled.
+//
+// SINKSTREAM queues what its source sends, bounded by the source's own window: a piece's credit goes back when its
+// buffer dies (chunkHome), so a walker may hand it back with its next step, drop it or keep it. Its source's
+// Failed end is the stream's Err. A generator dropped before the end stops the source, once, with no reason of
+// the walker's own. A cut is seen at a step, and ends a step's wait for a piece: a walker parked on a source whose
+// window is spent (it sends again when buffers die) is woken by the cancel, gets the stream's Err holding
+// Cancelled, and lets the stream go, which stops the source.
+
+// ---- a generator into a ChunkSink ----
+
+// The pieces out with the sink, and their places in the pool
+struct OutBytes is Move {
+  pool: ChunkPool;
+  held: usize;
+  count: usize;
+
+  fn final(self: &uni) { pool.release(held); }
+}
+
+pub actor GenSource is ChunkSource {
+  down: ChunkSink;
+  src: Option[PieceGen];
+  lent: OutBytes;
+  group: Option[CancelGroup];     // the walk's own, which a stop cancels
+  back: Option[IoBuf];            // given back, for the next step
+  pumping: bool;
+  over: bool;
+  halt: bool;
+  why: Option[Ending];            // the stop's reason
+
+  pub fn init(self: &new, down: ChunkSink) {
+    *self = Self(down: down, src: None[PieceGen], lent: OutBytes(defaultPool(), 0usize, 0usize),
+      group: None[CancelGroup], back: None[IoBuf], pumping: false, over: false, halt: false, why: None[Ending]);
+    down.attach(selfactor);
+  }
+
+  // Walks 'g' into the sink
+  pub async fn start(self, g: PieceGen) {
+    if over { return; }
+    src = Some[PieceGen](g);
+    group = Some[CancelGroup](actors.currentGroup().child());
+    self.kick();
+  }
+
+  // The next pump, in the walk's group
+  fn kick(self) {
+    let me = selfactor;
+    match &group {
+      case let &Some(g) { actors.withGroup(g, fn() [me] { me.pump(); }); }
+      case is None {}
+    }
+  }
+
+  pub async fn pump(self) {
+    if pumping || over { return; }
+    var mine = None[PieceGen];
+    mine <-> src;
+    var keep = false;
+    pumping = true;
+    match mine {
+      case var Some(g) {
+        var more = true;
+        while more {
+          let cost = capacityFor(linkBytes);
+          if halt || actors.isCancelled() {
+            self.finishHalted();
+            more = false;
+          } else if (lent.count > 0usize && lent.held + cost > linkWindow)
+              || !lent.pool.reserve(cost, lent.count == 0usize) {
+            keep = true;
+            more = false;
+          } else {
+            var give = None[IoBuf];
+            give <-> back;
+            let step = await g.next(give);
+            lent.pool.release(cost);
+            if halt || over {
+              self.finishHalted();
+              more = false;
+            } else {
+              match step {
+                case var Some(item) {
+                  match item {
+                    case var Ok(piece) {
+                      let n = piece.capacity();
+                      _ = lent.pool.reserve(n, true);
+                      lent.held = lent.held + n;
+                      lent.count = lent.count + 1usize;
+                      down <- piece;
+                    }
+                    case let Err(e) {
+                      self.finish(Ending.Failed(e));
+                      more = false;
+                    }
+                  }
+                }
+                case is None {
+                  match cutBy() {
+                    case let Some(cause) { self.finish(Ending.Failed(cutFailure(cause))); }
+                    case is None { self.finish(Ending.Finished); }
+                  }
+                  more = false;
+                }
+              }
+            }
+          }
+        }
+        if keep && !over { src = Some[PieceGen](g); }
+      }
+      case is None {}
+    }
+    pumping = false;
+    // a buffer that came back, or a stop that came, while the generator was in hand
+    if halt && !over { self.finishHalted(); }
+  }
+
+  pub async fn giveBack(self, b: IoBuf) {
+    let n = b.capacity();
+    if lent.count == 0usize || n > lent.held { panic("streams: GenSource was given back a buffer it did not send"); }
+    lent.held = lent.held - n;
+    lent.count = lent.count - 1usize;
+    lent.pool.release(n);
+    if over { return; }
+    // kept for the next step only where none is in hand: a step in hand has a buffer, and a spare beside it
+    // would make an idle stream hold two
+    if !pumping { back = Some[IoBuf](b); }
+    if actors.isCancelled() {
+      self.halted();
+    } else if !pumping {
+      self.kick();
+    }
+  }
+
+  pub async fn stop(self, reason: Ending) {
+    if over || halt { return; }
+    why = Some[Ending](reason);
+    self.halted();
+  }
+
+  // The walk is to end: a step in hand is cancelled and the pump ends the sink; else it ends here
+  fn halted(self) {
+    halt = true;
+    if pumping {
+      match &group {
+        case let &Some(g) { _ = g.cancel(); }
+        case is None {}
+      }
+    } else {
+      self.finishHalted();
+    }
+  }
+
+  fn finishHalted(self) {
+    if over { return; }
+    var w = None[Ending];
+    w <-> why;
+    match w {
+      case let Some(e) { self.finish(e); }
+      case is None { self.finish(Ending.Failed(cutNow())); }
+    }
+  }
+
+  // The generator is dropped (or is dropped as the pump leaves) and the sink told
+  fn finish(self, how: Ending) {
+    over = true;
+    src = None[PieceGen];
+    down.end(how);
+  }
+}
+
+// ---- a ChunkSink as a generator ----
+
+actor SinkInbox is ChunkSink {
+  up: Option[ChunkSource];
+  home: Option[IoHome];           // gives a piece's credit back to 'up' when the buffer dies
+  queue: Deque[IoBuf];
+  ended: bool;
+  failure: Option[AnyError];
+  waiting: Option[actors.ReplyOf[Option[PieceItem]]];
+  dropped: bool;                  // the walker has let the stream go
+
+  pub fn init(self: &new) {
+    *self = Self(up: None[ChunkSource], home: None[IoHome], queue: Deque[IoBuf](), ended: false,
+      failure: None[AnyError], waiting: None[actors.ReplyOf[Option[PieceItem]]], dropped: false);
+  }
+
+  pub async fn attach(self, source: ChunkSource) {
+    if dropped {
+      source.stop(Ending.Failed(AnyError.msg("streams: the stream was dropped before its end")));
+      return;
+    }
+    home = Some[IoHome](chunkHome(source.clone()));
+    up = Some[ChunkSource](source);
+  }
+
+  pub async fn accept(self, c: IoBuf) {
+    var piece = c;
+    if dropped {
+      match &up {
+        case let &Some(u) { u.giveBack(piece); }
+        case is None {}
+      }
+      return;
+    }
+    match &home {
+      case let &Some(h) { piece.setHome(h); }
+      case is None {}
+    }
+    queue.push(piece);
+    self.serve();
+  }
+
+  pub async fn end(self, how: Ending) {
+    ended = true;
+    match how {
+      case is Finished {}
+      case let Failed(e) { failure = Some[AnyError](e); }
+    }
+    up = None[ChunkSource];
+    home = None[IoHome];
+    self.serve();
+  }
+
+  // The walker's next piece
+  pub async fn pull(self) Option[PieceItem] {
+    let me = selfactor;
+    await actors.Awaitable[Option[PieceItem]].make(fn(rp: actors.ReplyOf[Option[PieceItem]]) [me] { me.want(rp); })
+  }
+
+  async fn want(self, rp: actors.ReplyOf[Option[PieceItem]]) {
+    waiting = Some[actors.ReplyOf[Option[PieceItem]]](rp);
+    self.serve();
+  }
+
+  // Answers the walker, if it waits and there is something to say
+  fn serve(self) {
+    if queue.len() == 0usize && !ended { return; }
+    var w = None[actors.ReplyOf[Option[PieceItem]]];
+    w <-> waiting;
+    match w {
+      case var Some(rp) {
+        match queue.popFront() {
+          case let Some(piece) { rp.answer(Some[PieceItem](Ok[IoBuf, AnyError](piece))); }
+          case is None {
+            var f = None[AnyError];
+            f <-> failure;
+            match f {
+              case let Some(e) { rp.answer(Some[PieceItem](Err[IoBuf, AnyError](e))); }
+              case is None { rp.answer(None[PieceItem]); }
+            }
+          }
+        }
+      }
+      case is None {}
+    }
+  }
+
+  // The walker let the stream go before its end
+  pub async fn letGo(self) {
+    if dropped { return; }
+    dropped = true;
+    queue = Deque[IoBuf]();
+    match &up {
+      case let &Some(u) { u.stop(Ending.Failed(AnyError.msg("streams: the stream was dropped before its end"))); }
+      case is None {}
+    }
+  }
+}
+
+// Tells the inbox when the walk dies
+struct LetGo is Move {
+  box: SinkInbox;
+  seen: bool;                     // the end or the failure has been given
+
+  fn final(self: &uni) {
+    if !seen && actors.isRunning() { box.letGo(); }
+  }
+}
+
+async fn walkInbox(box: SinkInbox, var guard: LetGo) yields fn(back: Option[IoBuf]) PieceItem {
+  while true {
+    // a buffer handed back is dropped at once: its death is the source's credit
+    {
+      var spent = None[IoBuf];
+      spent <-> back;
+    }
+    if actors.isCancelled() {
+      yield Err[IoBuf, AnyError](cutNow());
+      return;
+    }
+    // the wait for a piece ends at the cancel too: a source with its window spent sends nothing until a buffer
+    // dies, and the walker is the one that lets them go
+    var got = Ok[Option[PieceItem], Cancelled](None[PieceItem]);
+    #if #defined("MUT_NO_PULL_CUT") {
+      got = Ok[Option[PieceItem], Cancelled](await box.pull());
+    } #else {
+      got = await actors.orCancelled(box.pull());
+    }
+    var cut = false;
+    var step = None[PieceItem];
+    match got {
+      case var Ok(s) { step = s; }
+      case is Err { cut = true; }
+    }
+    if cut {
+      // not 'seen': the walk's death lets the stream go and stops the source
+      yield Err[IoBuf, AnyError](cutNow());
+      return;
+    }
+    match step {
+      case var Some(item) {
+        var failed = false;
+        if item is Err {
+          failed = true;
+          guard.seen = true;
+        }
+        yield asCut(item);
+        if failed { return; }
+      }
+      case is None {
+        guard.seen = true;
+        match cutBy() {
+          case let Some(why) { yield cutOff(why); }
+          case is None {}
+        }
+        return;
+      }
+    }
+  }
+}
+
+// A ChunkSink, and the stream of what is sent to it.
+// DO NOT wrap the stream in 'ahead' or 'digested': it hangs, their waiting requests holding the buffers the source needs.
+pub fn sinkStream() ChunkSink, PieceGen {
+  let box = SinkInbox();
+  let g = Uni(walkInbox(box.clone(), LetGo(box.clone(), false)));
+  box, g
+}

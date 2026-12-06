@@ -300,8 +300,16 @@ void typeLitFlow(FlowState *fstate, FnCallNode **nodep) {
     uint16_t inflight = fstate->inflightcnt;
     uint8_t keep = flowGateOperandsKeep(fstate);
     uint32_t i = 0;
+    // A MemRegion made here: its four hooks are the first four fields, in this order
+    static const char *hooks[4] = {"allocFn", "resizeFn", "releaseFn", "sizeFn"};
+    int isregion = (*nodep)->vtype && coreIsRegion(itypeGetTypeDcl((*nodep)->vtype));
     for (nodesFor((*nodep)->args, cnt, argsp)) {
         INode **valp = (*argsp)->tag == NamedValTag ? &((NamedValNode *)*argsp)->val : argsp;
+        if (isregion && i < 4 && (*argsp)->tag != NamedValTag)
+            shapeHookRecordCheck(*valp, *valp, hooks[i]);
+        else if (isregion && (*argsp)->tag == NamedValTag && isNameUseNode(((NamedValNode *)*argsp)->name)
+                && shapeIsRegionHookName(&((NameUseNode *)((NamedValNode *)*argsp)->name)->namesym->namestr))
+            shapeHookRecordCheck(*valp, *valp, &((NameUseNode *)((NamedValNode *)*argsp)->name)->namesym->namestr);
         flowGateOperandNext(fstate, *valp);
         flowLoadValue(fstate, valp);
         flowHandleMoveOrCopyLast(valp);
@@ -702,6 +710,36 @@ static void typeLitNewCallable(TypeCheckState *pstate, FnCallNode **nodep, RefNo
     }
 }
 
+// 'Uni(v)', 'Rc(v)', 'Arc(v)': a non-generic region struct called with one
+// unnamed argument makes an owner of that value, in that region, of the value's
+// own type: exactly 'Uni[T](v)' for a 'v' of type T, with the permission that
+// form defaults to. The expected type says nothing of T; an owner of a trait is
+// made of this one by coercion, where one is wanted. The same text means this
+// wherever it is written, the region struct's own methods included, so a
+// one-field header is written with its field named, 'Arc(cnt: 1usize)'.
+static void typeLitNewOwner(TypeCheckState *pstate, FnCallNode **nodep, INode *option) {
+    FnCallNode *node = *nodep;
+    INode **argp = &nodesGet(node->args, 0);
+    if (!iexpTypeCheckCoerce(pstate, unknownType, argp) || inodeIsError(*argp))
+        return;
+    INode *owner = (INode*)newRefNodeFull(RefTag, (INode*)node, node->objfn, unknownType,
+        ((IExpNode*)*argp)->vtype);
+    refNewTypeWritten = 1;
+    int ownerok = itypeTypeCheck(pstate, &owner);
+    refNewTypeWritten = 0;
+    if (ownerok)
+        typeLitNewAllocate(pstate, nodep, (RefNode*)owner, option, *argp);
+}
+
+// Is this construction one that makes an owner of its one argument
+// (typeLitNewOwner)? A generic region, 'Pooled[T]', and its instances are not:
+// theirs are literals of their fields.
+static int typeLitNewIsOwnerOf(FnCallNode *node, INode *typedcl) {
+    return typedcl->tag == StructTag && !(typedcl->flags & TraitType)
+        && regionIsRegionRef(typedcl) && typedcl->instnode == NULL && genericGetInfo(typedcl) == NULL
+        && node->args != NULL && node->args->used == 1 && nodesGet(node->args, 0)->tag != NamedValTag;
+}
+
 // 'Rc[mut, Node](1)': an allocation in the region a managed reference type
 // names, written out or through an alias of it ('Node(1)' for 'alias Node
 // = Gc[mut, NodeValue]'). The parentheses are the value's (typeLitAllocValue):
@@ -1063,6 +1101,12 @@ static void typeLitNewChecked(TypeCheckState *pstate, FnCallNode **nodep, int ar
     Name *written = isNameUseNode(node->objfn) ? ((NameUseNode*)node->objfn)->namesym : NULL;
     if (typedcl->tag == RefTag || typedcl->tag == VirtRefTag) {
         typeLitNewAllocate(pstate, nodep, (RefNode*)typedcl, option, NULL);
+        return;
+    }
+    // Arguments already checked are a construction the compiler or an
+    // allocation made, never the written call
+    if (!argschecked && typeLitNewIsOwnerOf(node, typedcl)) {
+        typeLitNewOwner(pstate, nodep, option);
         return;
     }
     if (option) {

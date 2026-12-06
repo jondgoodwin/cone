@@ -38,6 +38,7 @@
 
 #include "ir.h"
 #include "incfile.h"
+#include "shapeinfer.h"
 #include "../shared/fileio.h"
 
 #include <string.h>
@@ -227,6 +228,7 @@ typedef struct IncGen {
     IncMod **mods;          // The root first, then its submodules in the program's module order
     uint32_t nmods;
     IncMap dcls;            // Each declaration of the package with a span -> its IncDcl
+    IncMap arenaheld;       // The types the package allocates into an arena that the file marks (incSeedArena)
     IncMap wanted;          // What goes in beyond the root's own rules: every type the file
                             // declares, each submodule declaration, an alias reached
     IncEdit *edits;
@@ -264,6 +266,10 @@ static int incWanted(IncGen *g, INode *node) {
 
 static int incIsBlank(char c) {
     return c == ' ' || c == '\t' || c == '\r';
+}
+
+static int incIsIdent(char c) {
+    return c == '_' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (unsigned char)c >= 0x80;
 }
 
 // Past a block comment's end, from just inside its '/*': they nest
@@ -1103,6 +1109,42 @@ static void incSeedLifecycle(IncGen *g, DclSpan *span) {
 
 // Work out what goes in: from the root's own declarations, what each reaches,
 // transitively, in the root and in its submodules
+// The types the package allocates into an arena (shapeinfer.h, shapeArenaNote), whose death runs
+// code: a program that imports the package never checks those allocations, and an arena of its
+// own dies running the final of each. So each one the package declares goes in the file, private
+// ones too, marked '@arenaheld' (incRecordShape) for the importer to record. A generic type goes
+// by its body, which the importer instantiates and records itself; an instance (another
+// package's or core's) is not spelled here: the file marks, instead, each type the package
+// declares that the instance's death walk reaches (the 'Registry' of an allocated
+// 'Rc[mut, Registry]'), so the importer's arena death counts the finals that death can run. A
+// type declared elsewhere is marked by the file of the package that declares it, which this
+// package's file imports
+static void incMarkReached(INode *type, void *ctx) {
+    IncGen *g = (IncGen *)ctx;
+    if (type == NULL || type->tag != StructTag)
+        return;
+    StructNode *st = (StructNode *)type;
+    IncDcl *dcl = (IncDcl *)incMapGet(&g->dcls, type);
+    if ((st->flags & TraitType) || st->genericinfo != NULL || dclIsInstance(type)
+            || dcl == NULL || (dcl->type && (dcl->type->flags & EnumType)) || !shapeDeathRuns(type))
+        return;
+    incMapPut(&g->arenaheld, type, type);
+    incWant(g, type);
+}
+
+static void incSeedArena(IncGen *g) {
+    for (uint32_t i = 0; i < shapeArenaCount(); ++i) {
+        INode *type = shapeArenaAt(i);
+        // A struct the package declares is marked itself (what its fields hold, the importer sees
+        // in the file's own text); anything else, a reference like 'Rc[mut, T]' or an instance,
+        // by the declared types its death reaches
+        if (type && type->tag == StructTag && !dclIsInstance(type))
+            incMarkReached(type, g);
+        else
+            shapeEachReached(type, incMarkReached, g);
+    }
+}
+
 static void incSelect(IncGen *g) {
     IncMod *root = g->mods[0];
     root->emitted = 1;
@@ -1131,9 +1173,49 @@ static void incSelect(IncGen *g) {
                 incSeedLifecycle(g, span);
         }
     }
+    incSeedArena(g);
 }
 
 // ---- Editing the text -------------------------------------------------------
+
+// A function whose body the file leaves out is recorded with what the held walk
+// (shapeinfer.c, "A write through, or a death of, a virtual reference held") finds in it,
+// for the importer, which cannot read the body: '@heldwrites N' after 'fn', N a bit mask
+// (shapeHeldRecord). Only where something is found; the file carries the record version
+// (IncFileRecordStamp), so a file with none of these is told from one written before them
+static void incRecordHeld(IncGen *g, DclSpan *span, FnDclNode *fn) {
+    uint32_t writes = shapeHeldRecord(fn);
+    char **rkeys;
+    uint32_t nrkeys = shapeReshapeRecord(fn, &rkeys);
+    if (writes == 0 && nrkeys == 0)
+        return;
+    // The 'fn' keyword: 'kw' is the declaration's first token, which a qualifier ('trust') may precede
+    char *at = span->kw;
+    while (at < span->body && !(at[0] == 'f' && at[1] == 'n' && !incIsIdent(at[2]) && (at == span->kw || !incIsIdent(at[-1]))))
+        ++at;
+    if (at >= span->body) {
+        errorMsgNode((INode*)fn,  ErrorIncCheck,
+            "The include file declares %s 'extern', without its body, and must record what the held walk finds in it, but the generator cannot find its 'fn' keyword.",
+            &inodeGetName((INode*)fn)->namestr);
+        g->failed = 1;
+        return;
+    }
+    // ' @heldwrites N' and/or ' @reshapes "T" ...' (the types it reshapes through a global,
+    // shapeReshapeRecord), one edit
+    size_t size = 32;
+    for (uint32_t i = 0; i < nrkeys; ++i)
+        size += strlen(rkeys[i]) + 3;
+    char *text = (char*)memAllocBlk(size + 16);
+    size_t used = 0;
+    if (writes)
+        used += snprintf(text + used, size + 16 - used, " @heldwrites %u", writes);
+    if (nrkeys) {
+        used += snprintf(text + used, size + 16 - used, " @reshapes");
+        for (uint32_t i = 0; i < nrkeys; ++i)
+            used += snprintf(text + used, size + 16 - used, " \"%s\"", rkeys[i]);
+    }
+    incEdit(g, span->lexer, at + 2, at + 2, text);
+}
 
 // Declare a definition 'extern' in place of its body or value: 'extern' written
 // in before its keyword, and its body -- a function's from its '{', a global's
@@ -1152,6 +1234,8 @@ static void incCut(IncGen *g, IncMod *m, DclSpan *span) {
     }
     else
         incEdit(g, lexer, span->kw, span->kw, "extern ");
+    if (node->tag == FnDclTag && span->body)
+        incRecordHeld(g, span, (FnDclNode*)node);
     if (node->tag == VarDclTag && !span->typed) {
         IncBuf type;
         memset(&type, 0, sizeof(type));
@@ -1183,6 +1267,24 @@ static void incCut(IncGen *g, IncMod *m, DclSpan *span) {
 // ('ShapeKeeping', shapeKeepRecordable), for the same reason. A type whose
 // source says so already, and a generic one, whose methods travel, are as written
 static void incRecordShape(IncGen *g, DclSpan *span) {
+    // A type the package allocates into an arena (incSeedArena) is marked: '@arenaheld' after its
+    // 'struct' or 'enum' keyword, with its other attributes
+    if (incMapGet(&g->arenaheld, span->node)) {
+        char *at = span->kw;
+        char *limit = span->hdrend ? span->hdrend : span->end;
+        while (at < limit && !(((at[0] == 's' && at[1] == 't' && at[2] == 'r' && at[3] == 'u' && at[4] == 'c' && at[5] == 't' && !incIsIdent(at[6]))
+                    || (at[0] == 'e' && at[1] == 'n' && at[2] == 'u' && at[3] == 'm' && !incIsIdent(at[4])))
+                && (at == span->kw || !incIsIdent(at[-1]))))
+            ++at;
+        if (at >= limit) {
+            errorMsgNode(span->node, ErrorIncCheck,
+                "The include file declares %s and must mark it as a type the package allocates into an arena, but the generator cannot find its 'struct' or 'enum' keyword.",
+                &inodeGetName(span->node)->namestr);
+            g->failed = 1;
+        }
+        else
+            incEdit(g, span->lexer, at + (at[0] == 's' ? 6 : 4), at + (at[0] == 's' ? 6 : 4), " @arenaheld");
+    }
     int changing = shapeRecordable((StructNode*)span->node);
     int keeping = shapeKeepRecordable((StructNode*)span->node);
     if (!changing && !keeping)
@@ -1606,7 +1708,9 @@ static void incBanner(IncBuf *out, ModuleNode *root, Lexer **files, uint32_t nfi
     incBufPuts(out, name);
     incBufPuts(out, "'s source and compile ");
     incBufPuts(out, name);
-    incBufPuts(out, " again.\n\n");
+    incBufPuts(out, " again.\n");
+    incBufPuts(out, IncFileRecordStamp);
+    incBufPuts(out, "\n\n");
 }
 
 // ---- Line marks -------------------------------------------------------------
@@ -1755,6 +1859,25 @@ int incFileIsGenerated(char *text) {
     if ((unsigned char)text[0] == 0xEF && (unsigned char)text[1] == 0xBB && (unsigned char)text[2] == 0xBF)
         text += 3;
     return strncmp(text, IncFileBanner, strlen(IncFileBanner)) == 0;
+}
+
+// Whether a generated include file carries the record version this compiler writes and
+// reads (IncFileRecordStamp): a line of its banner, which is the comment lines it opens with
+int incFileRecordCurrent(char *text) {
+    if (text == NULL)
+        return 0;
+    if ((unsigned char)text[0] == 0xEF && (unsigned char)text[1] == 0xBB && (unsigned char)text[2] == 0xBF)
+        text += 3;
+    size_t stamplen = strlen(IncFileRecordStamp);
+    while (text[0] == '/' && text[1] == '/') {
+        if (strncmp(text, IncFileRecordStamp, stamplen) == 0)
+            return 1;
+        while (*text && *text != '\n')
+            ++text;
+        if (*text == '\n')
+            ++text;
+    }
+    return 0;
 }
 
 // ---- The instances the package uses -----------------------------------------

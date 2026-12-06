@@ -1,28 +1,27 @@
-// A client request fed by a stream: 'HttpClient.upload' (upload.cone), against the package's own server, over
-// HTTP/1.1 in the clear and over HTTP/2 through TLS (the tls package's test certificates). The source is a
-// test actor, Gen, that lends its buffers from a ChunkWindow of 256 KiB and counts what it sent, was given back
-// and was stopped for. The server (maxBody 16 MiB) reads each body whole, checks the pattern and counts. Checked,
-// in each protocol:
+// A client request whose body is a generator of its own: 'HttpClient.upload' given a test generator, 'gen', against
+// the package's own server, over HTTP/1.1 in the clear and over HTTP/2 through TLS (the tls package's test
+// certificates). The generator counts what it sent, and its frame counts its end and whether it was dropped before
+// its own end (a stop). The server (maxBody 16 MiB) reads each body whole, checks the pattern and counts. Checked, in
+// each protocol:
 //   - a sized body of 8 MiB: the server got every byte once, in order; status 200; the source never stopped;
-//   - an unsized body in chunks of 40,000 bytes (each goes to the fetch whole, not in pieces): whole, clean;
-//   - after the sized, the unsized, the past-the-length, the short, the failing-source, the 413, the dropped-Upload
-//     and the never-reads runs, every chunk's credit came back exactly once (the source keeps the block of each
-//     chunk it has out: a return with none out is a double return, a chunk still out is a lost one): the
-//     buffers' deaths return it;
-//   - a sized body the source runs past (50,000 over): the upload fails, the source is stopped once Failed, the
-//     server saw no body; one that ends short (50,000 under): the same;
-//   - a source that fails half way: the upload fails, the source is not stopped;
-//   - a body declared past the server's maxBody (24 MiB): the server's early 413 reaches 'stream', the source is
-//     stopped Finished and has sent a small part of the body;
+//   - an unsized body in chunks of 40,000 bytes (each goes to the connection whole, not in pieces): whole, clean;
+//   - a sized body the source runs past (2,000,000 over): the upload fails, the source is dropped (a stop), the
+//     server saw no body; one that ends short (50,000 under): the upload fails and the source, which had ended, is not
+//     stopped;
+//   - a source that fails half way (the generator yields an Err): the upload fails, the source is not stopped;
+//   - a body declared past the server's maxBody (24 MiB): the server's early 413 is the answer, the body is dropped
+//     (the source is stopped) and it has sent a small part of the body;
 //   - a POST answered 307: the 307 is the response, the server saw the body once and nothing followed; answered 302:
 //     followed as a GET (no body), the server saw the body once;
-//   - a connection refused: the upload fails and the source is stopped Failed, whether 'stream' is asked at once or
-//     long after the failure;
-//   - 'stream' asked 400 ms after the whole body went: the response is waiting;
-//   - an Upload dropped without 'stream' while the source runs: the fetch is cancelled, the source stopped Failed;
-//   - (HTTP/1.1) a server that accepts and never reads, 256 MiB offered, a 1.5 s deadline: the source's sent bytes
-//     stop growing far below the body (the server holds the pipeline back), TimedOut, the source stopped Failed;
-// and, after each, every buffer is back in the pool.
+//   - a connection refused: the upload fails and the source is stopped, whether it is awaited at once or long
+//     after its source began;
+//   - an upload awaited 400 ms after its source began: the source runs ahead as far as the body allows, then all goes;
+//   - an upload never awaited: no request is made, the body is dropped and its source stopped;
+//   - (HTTP/1.1) a server that accepts and never reads: its group cancelled, the upload ends Cancelled and the source
+//     is stopped; and 256 MiB offered with a 1.5 s deadline: the source's sent bytes stop growing far below
+//     the body (the server holds the pipeline back), TimedOut, the source stopped;
+// and, after each, every buffer is back in the pool. (The old credit check, that every chunk of a sink's window came
+// back exactly once, went with the window; 'every buffer home' covers the buffers.)
 
 mod upload;
 
@@ -35,16 +34,47 @@ import time use Instant, Duration;
 import sync use Channel, Sender, Receiver;
 import collections use List, String, AnyError;
 import iobuf use IoBuf;
-import iocore use SocketAddr;
+import iocore use SocketAddr, Cause, CancelGroup;
 import http use *;
 import httpclient use Request, Response;
 import tls;
 import actors;
 import aio use IoLimits;
-import actorhttp use HttpClient, Server, ServerConfig, Exchange, FetchError;
-import stages use ChunkSink, ChunkSource, Ending, ChunkWindow;
+import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpHandler, HttpRequest, HttpResponse, FetchError;
+import stages use PieceItem;
+import cancelgroups use Cancelled;
 
 fn yes(b: bool) &str {if b {"yes"} else {"NO"}}
+
+// A body's step in the shape the checks here read: its text, None at the end, else why not
+fn asText(step: Option[Result[IoBuf, AnyError]]) Result[Option[String], FetchError] {
+  match step {
+    case var Some(item) {
+      match item {
+        case var Ok(b) {Ok[Option[String], FetchError](Some[String](String.fromBytes(b.view())))}
+        case let Err(e) {Err[Option[String], FetchError](asFetchError(&e))}
+      }
+    }
+    case is None {Ok[Option[String], FetchError](None[String])}
+  }
+}
+
+// The FetchError a step's error holds; a cut walker's Cancelled as the FetchError of its cause
+fn asFetchError(e: &AnyError) FetchError {
+  match e.downcastRef[FetchError]() {
+    case let Some(fe) {
+      if fe.isCancelled() {FetchError.cancelled()}
+      else if fe.isTimedOut() {FetchError.timedOut()}
+      else {FetchError.failed(fe.failure.clone())}
+    }
+    else {
+      match e.downcastRef[Cancelled]() {
+        case let Some(c) {if c.cause == Cause.TimedOut {FetchError.timedOut()} else {FetchError.cancelled()}}
+        else {FetchError.cancelled()}
+      }
+    }
+  }
+}
 
 // ---------------------------------------------------------------------------
 // What the actors tell the main thread
@@ -53,8 +83,6 @@ fn yes(b: bool) &str {if b {"yes"} else {"NO"}}
 struct Tally {
   pub sent: Atomic[u64];       // body bytes the source sent
   pub stops: Atomic[u64];      // stops the source was told
-  pub stopFin: Atomic[u64];    // ...of them Finished
-  pub stopFail: Atomic[u64];   // ...Failed
   pub endsSent: Atomic[u64];   // ends the source sent its sink
   pub srvSink: Atomic[u64];    // POSTs the server read whole at /sink
   pub srvBytes: Atomic[u64];   // body bytes of every POST it read
@@ -68,10 +96,6 @@ struct Tally {
   pub failed: Atomic[u64];     // uploads whose 'stream' was an Err
   pub timedOut: Atomic[u64];   // ...of them, deadline
   pub ended: Atomic[u64];      // scenarios run to their end
-  pub chunks: Atomic[u64];     // chunks the source sent
-  pub back: Atomic[u64];       // buffers given back to the source
-  pub out: Atomic[u64];        // chunks sent and not yet returned (each returns exactly once, so 0 at quiet)
-  pub dup: Atomic[u64];        // returns of a block the source had no chunk out on: a chunk returned twice
 }
 
 let tally: Tally;
@@ -80,16 +104,12 @@ fn @initpure init() {
   tally = Tally(Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64),
     Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64),
     Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64),
-    Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64),
-    Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64),
-    Atomic[u64].of(0u64));
+    Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64));
 }
 
 fn reset() {
   tally.sent.store(0u64);
   tally.stops.store(0u64);
-  tally.stopFin.store(0u64);
-  tally.stopFail.store(0u64);
   tally.endsSent.store(0u64);
   tally.srvSink.store(0u64);
   tally.srvBytes.store(0u64);
@@ -103,25 +123,8 @@ fn reset() {
   tally.failed.store(0u64);
   tally.timedOut.store(0u64);
   tally.ended.store(0u64);
-  tally.chunks.store(0u64);
-  tally.back.store(0u64);
-  tally.out.store(0u64);
-  tally.dup.store(0u64);
 }
 
-// The sent chunks' credit all returned by the buffers' deaths (the chunks go to the fetch as they are, with
-// the source's home on them; nothing gives them back by hand), each chunk exactly once: the source keeps the
-// block of every chunk it has out, so a return of a block with no chunk out is counted (dup) and a chunk
-// never returned stays out. A double return paired with a lost one cannot cancel. After the count is reached
-// a short settle lets a late second return show
-fn creditBack() {
-  waitFor(&tally.back, tally.chunks.load());
-  thread.sleep(Duration.fromMillis(100i64));
-  printStr("  every chunk's credit came back exactly once: ");
-  printStr(yes(tally.chunks.load() > 0u64 && tally.back.load() == tally.chunks.load()
-    && tally.dup.load() == 0u64 && tally.out.load() == 0u64));
-  printStr("\n");
-}
 
 fn waitFor(c: &Atomic[u64], n: u64) {
   let limit = Instant.now() + Duration.fromMillis(60000i64);
@@ -136,105 +139,60 @@ fn lent() u64 {
 // Every buffer back in the pool, within a few seconds
 fn allHome() bool {
   let limit = Instant.now() + Duration.fromMillis(10000i64);
-  while lent() != 0u64 && Instant.now() < limit {thread.sleep(Duration.fromMillis(5i64));}
-  lent() == 0u64
+  // Read once, with the connection actors: a server connection in its closing sequence holds no buffer between
+  // its half-close and the linger read's buffer (closeOut), so "no buffer lent" alone can be true for a moment
+  // while a connection still lingers, and a second read of it then finds the linger buffer lent
+  var ok = false;
+  while !ok {
+    ok = lent() == 0u64 && actorhttp.liveConnActors() == 0u64;
+    if ok || Instant.now() >= limit {break;}
+    thread.sleep(Duration.fromMillis(5i64));
+  }
+  ok
 }
 
 // ---------------------------------------------------------------------------
-// The source: byte i of the body is i % 251
+// The source: byte i of the body is i % 251, a generator
 // ---------------------------------------------------------------------------
 
-const window = 262144usize;
-
-actor Gen is ChunkSource {
-  down: ChunkSink;
-  link: ChunkWindow;
-  table: List[u8];             // the pattern, so a chunk is one slice of it
-  total: u64;                  // bytes to send
-  sent: u64;
-  chunk: usize;
-  failAt: u64;                 // end Failed once this many are sent (0: never)
-  over: bool;                  // its one end has gone
-  out: List[usize];            // the blocks of the chunks sent and not yet returned
-
-  pub fn init(self: &new, down: ChunkSink, total: u64, chunk: usize, failAt: u64) {
-    var t = List[u8].withCapacity(chunk + 251usize);
-    var i = 0usize;
-    while i < chunk + 251usize {
-      t.push(u8.from(u64.from(i) % 251u64));
-      i = i + 1usize;
-    }
-    *self = Self(down: down, link: ChunkWindow.own(window), table: t, total: total, sent: 0u64, chunk: chunk,
-      failAt: failAt, over: false, out: List[usize]());
-    down.attach(selfactor);
+// What the generator's frame tells when it ends, finished or dropped: its one end is counted, and a frame dropped
+// before the generator's own end is a stop
+struct Ends is Move {
+  finished: bool;
+  fn final(self: &uni) {
+    tally.endsSent.add(1u64);
+    if !self.finished {tally.stops.add(1u64);}
   }
+}
 
-  pub async fn start(self) { self.pump(); }
-
-  pub async fn giveBack(self, b: IoBuf) {
-    let at = b.base() as usize;
-    var found = false;
-    var i = 0usize;
-    while i < out.len() && !found {
-      if out[i] == at {
-        out.swapRemove(i);
-        found = true;
-      } else {
-        i = i + 1usize;
-      }
-    }
-    if found {tally.out.sub(1u64);} else {tally.dup.add(1u64);}
-    link.give(b);
-    tally.back.add(1u64);
-    self.pump();
+// 'total' bytes in chunks of 'chunk'; once 'failAt' are sent (0: never) it yields an Err and ends
+async fn gen(var ends: Ends, total: u64, chunk: usize, failAt: u64) yields fn(back: Option[IoBuf]) PieceItem {
+  var table = List[u8].withCapacity(chunk + 251usize);
+  var i = 0usize;
+  while i < chunk + 251usize {
+    table.push(u8.from(u64.from(i) % 251u64));
+    i = i + 1usize;
   }
-
-  // The first stop decides: the one end carries its reason. After the end, a stop does nothing
-  pub async fn stop(self, why: Ending) {
-    tally.stops.add(1u64);
-    match &why {
-      case is Finished {tally.stopFin.add(1u64);}
-      else {tally.stopFail.add(1u64);}
-    }
-    if !over {
-      over = true;
-      tally.endsSent.add(1u64);
-      down.end(why);
-    }
-  }
-
-  fn pump(self) {
-    var more = !over;
-    while more {
-      if failAt > 0u64 && sent >= failAt {
-        over = true;
-        tally.endsSent.add(1u64);
-        down.end(Ending.Failed(AnyError.msg("the source failed")));
-        more = false;
-      } else if sent >= total {
-        over = true;
-        tally.endsSent.add(1u64);
-        down.end(Ending.Finished);
-        more = false;
-      } else {
-        let left = total - sent;
-        let n = if left < u64.from(chunk) {usize.from(left)} else {chunk};
-        match link.take(n) {
-          case is None { more = false; }
-          case let Some(b) {
-            var buf = b;
-            let off = usize.from(sent % 251u64);
-            let all = table.view();
-            buf.append(&all[off ..< off + n]);
-            sent = sent + u64.from(n);
-            tally.sent.add(u64.from(n));
-            tally.chunks.add(1u64);
-            tally.out.add(1u64);
-            out.push(buf.base() as usize);
-            down <- buf;
-          }
-        }
-      }
+  var sent = 0u64;
+  var going = true;
+  while going {
+    if failAt > 0u64 && sent >= failAt {
+      ends.finished = true;
+      going = false;
+      yield Err[IoBuf, AnyError](AnyError.msg("the source failed"));
+    } else if sent >= total {
+      ends.finished = true;
+      going = false;
+    } else {
+      let left = total - sent;
+      let n = if left < u64.from(chunk) {usize.from(left)} else {chunk};
+      var buf = IoBuf(n);
+      let off = usize.from(sent % 251u64);
+      let all = table.view();
+      _ = buf.append(&all[off ..< off + n]);
+      sent = sent + u64.from(n);
+      tally.sent.add(u64.from(n));
+      yield Ok[IoBuf, AnyError](buf);
     }
   }
 }
@@ -243,18 +201,21 @@ actor Gen is ChunkSource {
 // The server: /sink, /r307, /r302 (POSTs, read whole), /get
 // ---------------------------------------------------------------------------
 
-actor Handler {
-  ex: Exchange;
-
-  pub async fn run(self) {
-    let path = String.from(ex.request.path());
-    let p = path.view();
-    let body = ex.request.body.view();
-    if p == "/get" {
+actor Handler is HttpHandler {
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    let path = String.from(req.path());
+    if path.view() == "/get" {
       tally.srvGet.add(1u64);
-      ex.respond(ResponseHead.make(200u16), String.from("got"));
-      return;
+      return HttpResponse.bytes(200u16, String.from("got"));
     }
+    // a declared length past the limit is answered 413 by the route itself (row 1135), before this handler runs
+    var whole = String.from("");
+    match await req.body.all(16777216usize) {
+      case var Ok(b) {whole = b;}
+      case let Err(e) {return HttpResponse.empty(400u16);}   // past the limit the server has answered 413 itself
+    }
+    let body = whole.view();
+    let p = path.view();
     // a POST: counted, and its body checked
     var bad = 0u64;
     var i = 0usize;
@@ -268,17 +229,22 @@ actor Handler {
       tally.srv307.add(1u64);
       var h = ResponseHead.make(307u16);
       h.headers.add("Location", "/sink");
-      ex.respond(h, String.from("moved"));
+      return HttpResponse.of(h, String.from("moved"));
     } else if p == "/r302" {
       tally.srv302.add(1u64);
       var h = ResponseHead.make(302u16);
       h.headers.add("Location", "/get");
-      ex.respond(h, String.from("moved"));
-    } else {
-      tally.srvSink.add(1u64);
-      ex.respond(ResponseHead.make(200u16), String.from("ok"));
+      return HttpResponse.of(h, String.from("moved"));
     }
+    tally.srvSink.add(1u64);
+    HttpResponse.bytes(200u16, String.from("ok"))
   }
+}
+
+fn makeHandler() HttpHandler {
+  let h = Handler();
+  let r: HttpHandler = h;
+  r
 }
 
 actor Acceptor {
@@ -292,19 +258,6 @@ actor Acceptor {
       case let &mut Err(e) {printStr("listen failed\n"); libc.exit(1i32);}
     }
     ports.send(server.port());
-  }
-
-  pub async fn serve(self) {
-    while true {
-      let n = await server.next();
-      match n {
-        case var Ok(ok) {
-          let h = Handler(ok);
-          h.run();
-        }
-        case let Err(e) {break;}
-      }
-    }
   }
 
   pub async fn stop(self) {
@@ -381,19 +334,19 @@ actor Up {
   pub async fn run(self, u: String, total: u64, chunk: usize, declared: u64, failAt: u64, lateMs: i64, deadlineMs: i64) {
     let framing = if declared > 0u64 {BodyLength.sized(declared)} else {BodyLength.unsized()};
     let lim = if deadlineMs > 0i64 {IoLimits.until(Instant.now() + Duration.fromMillis(deadlineMs))} else {IoLimits.none()};
-    let up = client.uploadIn(Request.make("POST", u.view()), framing, lim);
-    let g = Gen(up.sink(), total, chunk, failAt);
-    g.start();
+    // the pipeline's end is the request's body: a sink and the generator of what is sent to it
+    let answer = client.uploadIn(Request.make("POST", u.view()), framing, Uni(gen(Ends(false), total, chunk, failAt)), lim);
+    // the upload starts when it is awaited: until then the source fills its window and waits
     if lateMs > 0i64 {
       let s = await aio.sleep(Duration.fromMillis(lateMs));
     }
-    let r = await up.stream();
+    let r = await answer;
     match r {
       case let Ok(bs) {
         tally.status.store(u64.from(bs.status));
         var going = true;
         while going {
-          let n = await bs.read();
+          let n = asText(await bs.body.next(None[IoBuf]));
           match n {
             case let Ok(ok) {
               match ok {
@@ -414,17 +367,33 @@ actor Up {
   }
 }
 
-// An Upload dropped while its source runs, without 'stream'
+// An upload made and never awaited, its source running: no fetch is made, and the body's drop tells the source
 actor Drop {
   client: HttpClient;
 
   pub async fn run(self, u: String, total: u64) {
     {
-      let up = client.upload(Request.make("POST", u.view()), BodyLength.sized(total));
-      let g = Gen(up.sink(), total, 65536usize, 0u64);
-      g.start();
+      let answer = client.upload(Request.make("POST", u.view()), BodyLength.sized(total), Uni(gen(Ends(false), total, 65536usize, 0u64)));
     }
     let s = await aio.sleep(Duration.fromMillis(300i64));
+    tally.ended.add(1u64);
+  }
+}
+
+// An upload whose group is cancelled while it is under way (its source slowed by a server that never reads)
+actor Cut {
+  client: HttpClient;
+
+  pub async fn run(self, u: String, total: u64, group: CancelGroup) {
+    let answer = client.uploadIn(Request.make("POST", u.view()), BodyLength.sized(total), Uni(gen(Ends(false), total, 65536usize, 0u64)), IoLimits.within(group));
+    let r = await answer;
+    match r {
+      case let Ok(ok) {tally.status.store(u64.from(ok.status));}
+      case let Err(e) {
+        tally.failed.add(1u64);
+        if e.isCancelled() {tally.timedOut.add(1u64);}
+      }
+    }
     tally.ended.add(1u64);
   }
 }
@@ -483,11 +452,7 @@ fn client() {
   printUInt(tally.failed.load());
   printStr("; source: stops ");
   printUInt(tally.stops.load());
-  printStr(" (Finished ");
-  printUInt(tally.stopFin.load());
-  printStr(", Failed ");
-  printUInt(tally.stopFail.load());
-  printStr("), ends sent ");
+  printStr(", ends sent ");
   printUInt(tally.endsSent.load());
   printStr("\n");
 }
@@ -502,7 +467,6 @@ fn scenarios(secure: bool, port: u16, holePort: u16, dropHolePort: u16, label: &
   waitFor(&tally.endsSent, 1u64);
   server("");
   client();
-  creditBack();
   home();
 
   printStr("unsized 3000017 in chunks of 40000\n");
@@ -510,23 +474,20 @@ fn scenarios(secure: bool, port: u16, holePort: u16, dropHolePort: u16, label: &
   waitFor(&tally.endsSent, 1u64);
   server("");
   client();
-  creditBack();
   home();
 
-  printStr("sized 1000000, the source runs 50000 past\n");
-  putBody(secure,port, "/sink", 1050000u64, 65536usize, 1000000u64, 0u64, 0i64, 0i64);
+  printStr("sized 1000000, the source runs 2000000 past\n");
+  putBody(secure,port, "/sink", 3000000u64, 65536usize, 1000000u64, 0u64, 0i64, 0i64);
   waitFor(&tally.stops, 1u64);
   server("");
   client();
-  creditBack();
   home();
 
   printStr("sized 1000000, the source ends 50000 short\n");
   putBody(secure,port, "/sink", 950000u64, 65536usize, 1000000u64, 0u64, 0i64, 0i64);
-  waitFor(&tally.stops, 1u64);
+  waitFor(&tally.endsSent, 1u64);
   server("");
   client();
-  creditBack();
   home();
 
   printStr("the server went on: sized 100000\n");
@@ -540,7 +501,6 @@ fn scenarios(secure: bool, port: u16, holePort: u16, dropHolePort: u16, label: &
   waitFor(&tally.endsSent, 1u64);
   server("");
   client();
-  creditBack();
   home();
 
   printStr("declared 24 MiB, past the server's maxBody: an early 413\n");
@@ -551,7 +511,6 @@ fn scenarios(secure: bool, port: u16, holePort: u16, dropHolePort: u16, label: &
   printStr("\n");
   server("");
   client();
-  creditBack();
   home();
 
   printStr("a 307: the response, not followed\n");
@@ -566,31 +525,29 @@ fn scenarios(secure: bool, port: u16, holePort: u16, dropHolePort: u16, label: &
   client();
   home();
 
-  printStr("a connection refused, 'stream' asked at once\n");
+  printStr("a connection refused, awaited at once\n");
   putBody(secure,1u16, "/sink", 1000000u64, 65536usize, 1000000u64, 0u64, 0i64, 0i64);
   waitFor(&tally.endsSent, 1u64);
   client();
   home();
 
-  printStr("a connection refused, 'stream' asked 1.5 s later\n");
+  printStr("a connection refused, awaited 1.5 s later\n");
   putBody(secure,1u16, "/sink", 1000000u64, 65536usize, 1000000u64, 0u64, 1500i64, 0i64);
   waitFor(&tally.endsSent, 1u64);
   client();
   home();
 
-  printStr("'stream' asked 400 ms after the body went\n");
+  printStr("awaited 400 ms after the source began\n");
   putBody(secure,port, "/sink", 1000000u64, 65536usize, 1000000u64, 0u64, 400i64, 0i64);
   server("");
   client();
   home();
 
-  printStr("an Upload dropped without 'stream' while its source runs\n");
+  printStr("an upload never awaited while its source runs\n");
   reset();
   {
     let d = Drop(newClient(secure));
-    // Plain HTTP goes to a never-reads server of its own: /sink answers 413 at the head (maxBody 16 MiB) and can settle the source Finished before the drop (row 524). Its own, because a Hole takes one connection and closes its listener, and the never-reads scenario below needs another.
-    let dropPort = if secure { port } else { dropHolePort };
-    d.run(url(secure, dropPort, "/sink"), 67108864u64);
+    d.run(url(secure, port, "/sink"), 67108864u64);
     waitFor(&tally.ended, 1u64);
     waitFor(&tally.endsSent, 1u64);
   }
@@ -599,8 +556,26 @@ fn scenarios(secure: bool, port: u16, holePort: u16, dropHolePort: u16, label: &
   printStr("\n");
   server("");
   client();
-  creditBack();
   home();
+
+  if !secure {
+    printStr("an upload's group cancelled while a server that never reads holds it\n");
+    reset();
+    {
+      let group = CancelGroup.make();
+      let c = Cut(newClient(secure));
+      c.run(url(secure, dropHolePort, "/sink"), 268435456u64, group);
+      thread.sleep(Duration.fromMillis(500i64));
+      _ = group.cancel();
+      waitFor(&tally.ended, 1u64);
+      waitFor(&tally.endsSent, 1u64);
+    }
+    printStr("  cancelled ");
+    printUInt(tally.timedOut.load());
+    printStr("\n");
+    client();
+    home();
+  }
 
   if !secure {
     printStr("a server that never reads: 256 MiB offered, a 1.5 s deadline\n");
@@ -624,7 +599,6 @@ fn scenarios(secure: bool, port: u16, holePort: u16, dropHolePort: u16, label: &
     printUInt(tally.timedOut.load());
     printStr("\n");
     client();
-    creditBack();
     home();
   }
 
@@ -651,18 +625,17 @@ fn main() i32 {
   {
     let certFile = certs("server.pem");
     let keyFile = certs("server.key");
-    var cfg1 = ServerConfig.make();
+    var cfg1 = ServerConfig.make().routes(HttpRoutes.make().respond("", "/", &makeHandler));
     cfg1.maxBody = 16777216usize;
     let plain = Acceptor(Server.none());
     plain.open(cfg1, ptx.clone());
     let port = prx.recv() || 0u16;
-    plain.serve();
-    var cfg2 = ServerConfig.make().secure(tls.ServerConfig.make(&certFile, &keyFile)).offerHttp2();
+    var cfg2 = ServerConfig.make().secure(tls.ServerConfig.make(&certFile, &keyFile)).offerHttp2()
+      .routes(HttpRoutes.make().respond("", "/", &makeHandler));
     cfg2.maxBody = 16777216usize;
     let secure = Acceptor(Server.none());
     secure.open(cfg2, ptx.clone());
     let sport = prx.recv() || 0u16;
-    secure.serve();
     let hole = Hole(None[aio.Socket]);
     hole.open(ptx.clone());
     let hport = prx.recv() || 0u16;

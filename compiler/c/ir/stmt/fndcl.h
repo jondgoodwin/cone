@@ -24,13 +24,31 @@ typedef struct FnDclNode {
     // A compute entry point's workgroup size, '@compute(x, y, z)', each 1 when
     // not written; all 0 for any other function (fnDclIsCompute)
     uint16_t compute[3];
+    // '@target("sha,sse4.1")': the CPU features the function may use, as LLVM's
+    // target-features string ("+sha,+sse4.1"), or NULL
+    char *target;
+    Name **encnames;              // An '&fn' literal lifted to module scope: the names the function around it had declared by then (NULL elsewhere); nameUseNameRes says so of a name it cannot find
+    uint32_t encnamecnt;
     struct ClosureInfo *closure;  // The '()' of a closure literal's hidden struct: what its body captured (closure.h), else NULL
     INode *generatedFor;          // The type a function the compiler generated is part of (structSeesPrivate), else NULL
     struct GenName *gen;          // Written in a '#each #f in #fields(T)' in a generic struct's braces, under a name made of the described field's (meta/fields.h): the instance has one of this per field of T. NULL on any other function
     FnBodyLater *later;           // A generic type instance's method whose body is not made: 'value' is still the template's, which nothing may read (fnbody.h). NULL once made, and on every other function
+    uint8_t sigdeferred;          // A generic method of an instance whose signature is not copied yet: 'vtype' is NULL until fnSigFill (fnbody.h). 0 on every other function
     uint32_t reachmark;           // fnBodyDemandReach's traversal that last reached this function
     uint8_t reachdone;            // Everything it reaches is made and has been read
+    uint8_t needstrust;           // '@needstrust': a call outside every 'trust' is reported (--report-trust kind 'needstrust'); its own body is not trusted (parser)
     uint8_t vouched;              // Written 'trust', or declared in a 'trust' block or struct: an 'extern' one is vouched safe to call (parser)
+    uint8_t releasesknown;        // Flow's lists of what each exit releases are final: each local and parameter dropped somewhere carries VarLendReleased
+    // What a generated include file records of a body it leaves out (shapeHeldRecord, '@heldwrites'):
+    // does the held walk (shapeinfer.c) find, in that body or what it runs, a write through or a drop
+    // of a held virtual reference. Bit 0: whatever the caller hands in; bit k+1: when parameter k is
+    // held. 0 for a function with a body, and for a bodiless one nothing was found in
+    uint32_t heldwrites;
+    // What a generated include file records of a body it leaves out (shapeReshapeRecord, '@reshapes'): the
+    // types of a value that body, or what it runs, reshapes through a global, each spelled as itypeSpellCat
+    // does. NULL and 0 for a function with a body, and for a bodiless one that reshapes nothing so
+    char **reshapekeys;
+    uint32_t nreshapekeys;
 } FnDclNode;
 
 // Syntactic sugar: turn a body's last expression into an explicit return
@@ -95,6 +113,9 @@ void fnDclNameRes(NameResState *pstate, FnDclNode *name);
 // - Perform type checking for all statements
 // - Perform data flow analysis on variables and references
 void fnDclTypeCheck(TypeCheckState *pstate, FnDclNode *fnnode);
+
+// The signature half of fnDclTypeCheck alone, for a use that only compares signatures
+void fnDclSigDemand(TypeCheckState *pstate, FnDclNode *fnnode);
 
 // The body half of fnDclTypeCheck, once the signature is checked
 void fnDclBodyCheck(TypeCheckState *pstate, FnDclNode *fnnode, int errorsOnEntry);

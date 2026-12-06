@@ -1,0 +1,94 @@
+// The neighbours of ref_flow_reborrow_through that stay accepted: the view taken
+// through a reborrow of '*r' is done with before '*r' is changed through another path,
+// or the path changes only 'r' itself, or only reads.
+
+mod ref_reborrow_through_success;
+
+import collections use *;
+import stdio use *;
+
+fn make() List[i32] { var l = List[i32](); l.push(7i32); l }
+fn drop1(a: &mut &uni List[i32]) { **a = List[i32](); }
+fn run(a: &mut &uni List[i32], v: i32) {
+  **a = List[i32]();
+  printInt(i64.from(v));
+}
+fn runValue[F](a: &mut &uni List[i32], f: F) {
+  **a = List[i32]();
+  f();
+}
+fn look(a: & &uni List[i32]) { printInt(i64.from((**a)[0usize])); }
+
+// The view is dead before the write, though 'm' is made while it lives
+fn viewFirst() {
+  var l = make();
+  var r = &uni l;
+  let x = &imm *r;
+  let v = &(*x)[0usize];
+  let m = &mut r;
+  printInt(i64.from(*v));
+  **m = List[i32]();
+  printInt(i64.from((*r).len()));
+}
+
+fn handedAfter() {
+  var l = make();
+  var r = &uni l;
+  let x = &imm *r;
+  let v = &(*x)[0usize];
+  printInt(i64.from(*v));
+  drop1(&mut r);
+  printInt(i64.from((*r).len()));
+}
+
+// The callee is handed the element by value, not a borrow of it
+fn copied() {
+  var l = make();
+  var r = &uni l;
+  let x = &imm *r;
+  let v = &(*x)[0usize];
+  run(&mut r, *v);
+}
+
+fn closureDone() {
+  var l = make();
+  var r = &uni l;
+  let x = &imm *r;
+  let v = &(*x)[0usize];
+  let c = fn() { printInt(i64.from(*v)); };
+  c();
+  runValue(&mut r, fn() { printInt(3i64); });
+}
+
+// Repointing 'r' through 'm' leaves what 'r' pointed at where it is
+fn repointed() {
+  var l = make();
+  var other = List[i32]();
+  other.push(9i32);
+  var r = &uni l;
+  let x = &imm *r;
+  let v = &(*x)[0usize];
+  let m = &mut r;
+  *m = &uni other;
+  printInt(i64.from(*v));
+  printInt(i64.from((**m)[0usize]));
+}
+
+// A read through another path changes nothing
+fn looked() {
+  var l = make();
+  var r = &uni l;
+  let x = &imm *r;
+  let v = &(*x)[0usize];
+  look(&r);
+  printInt(i64.from(*v));
+}
+
+fn main() {
+  viewFirst();
+  handedAfter();
+  copied();
+  closureDone();
+  repointed();
+  looked();
+}

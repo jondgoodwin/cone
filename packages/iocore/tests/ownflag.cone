@@ -1,0 +1,96 @@
+// WHOSE A HANDLE IS (row 938, the owner flag row 934 asked a test of). A handle a caller made worker-side
+// ('callerListen', the table's own: ownMade) is closed by 'closeSocket' or 'closeMade' and by nothing of the
+// Loop's. A file the Loop made (ownLoop) is refused by 'closeSocket', 'unpublish' and 'retire', and is
+// not closed by 'closeMade'; once the Loop lets it go ('release', Windows) it is the table's and 'closeMade'
+// closes it. closeMade twice does nothing the second time.
+
+mod ownflag;
+
+import testing use *;
+import collections use List;
+import iobuf use *;
+import iocore use *;
+import diag;
+import libc;
+
+extern {
+  fn @c epoll_create1(flags: i32) i32;
+  fn @c(system) CreateIoCompletionPort(h: usize, port: usize, key: usize, threads: u32) usize;
+  fn @c(system) CloseHandle(h: usize) i32;
+}
+
+fn openPort() usize {
+  #if #os == .windows {
+    CreateIoCompletionPort(0xFFFFFFFFFFFFFFFFusize, 0usize, 0usize, 1u32)
+  } #else {
+    usize.from(epoll_create1(0i32))
+  }
+}
+
+fn madeOf(r: Result[Handle, IoError]) Handle {
+  match r {
+    case let Ok(h) {h}
+    case let Err(e) {Handle.none()}
+  }
+}
+
+fn main() i32 {
+  initAll();
+  let port = openPort();
+  var lp = Loop.mustMake();
+  lp.setWorkerPort(port);
+  let sh = lp.share();
+  var out = List[*OpCore]();
+  let base = sh.live();
+
+  // A file the Loop made: its own
+  var fh = Handle.none();
+  match lp.openFile("ownflag.tmp", Access.Create) {
+    case let Ok(r) {fh = r;}
+    case let Err(e) {}
+  }
+  expect(!fh.isNone(), "the file is made");
+  let withFile = sh.live();
+  expectUInt(u64.from(withFile - base), 1u64, "the file is one entry");
+
+  // Two the caller made
+  let a = madeOf(callerListen(&sh, port, SocketAddr.localhost(0u16), 8i32));
+  let b = madeOf(callerListen(&sh, port, SocketAddr.localhost(0u16), 8i32));
+  expect(!a.isNone() && !b.isNone(), "two caller-made listeners");
+  expectUInt(u64.from(sh.live() - withFile), 2u64, "they are two more entries");
+
+  // 1. The table closes a made one; a second close finds nothing
+  expect(sh.closeSocket(a, false, &mut out), "1: closeSocket closes a caller-made handle");
+  expect(!sh.closeSocket(a, false, &mut out), "1: and finds nothing the second time");
+  expectUInt(u64.from(sh.live() - withFile), 1u64, "1: one of the two is gone");
+
+  // 2. The Loop's own is refused by all three, and closeMade leaves it
+  expect(!sh.closeSocket(fh, false, &mut out), "2: closeSocket refuses the Loop's file");
+  expect(sh.lock(fh), "2: it locks");
+  expect(!sh.unpublish(fh, &mut out), "2: unpublish refuses it");
+  expect(!sh.retire(fh), "2: retire refuses it");
+  sh.unlock(fh);
+
+  // 3. closeMade closes the made one and not the Loop's
+  sh.closeMade(&mut out);
+  expectUInt(u64.from(sh.live() - base), 1u64, "3: closeMade closed the caller-made one only");
+  expect(!sh.lock(b), "3: the made handle is gone");
+  expect(sh.lock(fh), "3: the Loop's file stays");
+  sh.unlock(fh);
+  sh.closeMade(&mut out);
+  expectUInt(u64.from(sh.live() - base), 1u64, "3: a second closeMade changes nothing");
+  expectUInt(u64.from(out.len()), 0u64, "3: nothing was waiting");
+
+  // 4. Let go by the Loop, the file is the table's: closeMade closes it (Windows; Linux's file is the Loop's to close)
+  #if #os == .windows {
+    expect(lp.release(fh), "4: the Loop lets the file go");
+    sh.closeMade(&mut out);
+    expectUInt(u64.from(sh.live() - base), 0u64, "4: closeMade closes a handle the Loop let go");
+    CloseHandle(port);
+  } #else {
+    expect(lp.close(fh), "4: the Loop closes its file");
+    expectUInt(u64.from(sh.live() - base), 0u64, "4: nothing left");
+  }
+  libc.remove("ownflag.tmp");
+  done()
+}

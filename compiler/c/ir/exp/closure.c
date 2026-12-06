@@ -94,6 +94,7 @@ ClosureNode *newClosureNode() {
     node->outer = NULL;
     node->outerscope = 0;
     node->isarrow = 0;
+    node->gen = NULL;
     return node;
 }
 
@@ -120,6 +121,18 @@ INode *cloneClosureNode(CloneState *cstate, ClosureNode *node) {
     if (node->outerself)
         newnode->outerself = (VarDclNode*)cloneDclFix((INode*)node->outerself);
     newnode->outer = NULL;
+    if (node->gen) {
+        ClosureGen *gen = (ClosureGen*)memAllocBlk(sizeof(ClosureGen));
+        memcpy(gen, node->gen, sizeof(ClosureGen));
+        if (gen->isa)
+            gen->isa = cloneNode(cstate, gen->isa);
+        gen->ytype = cloneNode(cstate, gen->ytype);
+        gen->nonetype = cloneNode(cstate, gen->nonetype);
+        gen->none = cloneNode(cstate, gen->none);
+        if (gen->steptype)
+            gen->steptype = cloneNode(cstate, gen->steptype);
+        newnode->gen = gen;
+    }
     cloneDclPop(dclpos);
     return (INode*)newnode;
 }
@@ -185,6 +198,16 @@ void closureNameRes(NameResState *pstate, ClosureNode *node) {
         inodeNameRes(pstate, &ent->value);
     }
     inodeNameRes(pstate, (INode**)&node->sig);
+    // So are a generator's types (parsegen.c)
+    if (node->gen) {
+        if (node->gen->isa)
+            inodeNameRes(pstate, &node->gen->isa);
+        inodeNameRes(pstate, &node->gen->ytype);
+        inodeNameRes(pstate, &node->gen->nonetype);
+        inodeNameRes(pstate, &node->gen->none);
+        if (node->gen->steptype)
+            inodeNameRes(pstate, &node->gen->steptype);
+    }
 
     // A closure's names must differ from each other
     INode **otherp;
@@ -427,6 +450,80 @@ int closureGpuVirtRefused(INode *from, INode *totypedcl) {
     return 1;
 }
 
+// The name of the field holding what 'name' names. A generator's struct declares
+// Iterator, whose defaults ('map', 'count', ...) a capture of that name would
+// collide with, as 'next' and 'final' would: its fields are named apart, by a
+// Name no source spells that reads as the author's
+static Name *closureFieldName(ClosureNode *clo, StructNode *st, Name *name) {
+    if (clo->gen)
+        return nametblPrivate(&name->namestr, name->namesz);
+    if (namespaceFind(&st->namespace, name)) {
+        char dup[300];
+        snprintf(dup, sizeof(dup), "%s'", &name->namestr);
+        return nametblFind(dup, strlen(dup));
+    }
+    return name;
+}
+
+// What a generator's struct has beside a closure's fields and its 'next', as a
+// named generator's has (parsegen.c): the field saying where the body resumes,
+// an empty 'final' its frame's drop hangs on, and a function giving the 'None'
+// its end hands the caller. It declares what it is, and its generator record is
+// made before it is checked, since checking asks of it
+static void closureBuildGen(ClosureNode *clo, StructNode *st, FnDclNode *step) {
+    ClosureGen *cg = clo->gen;
+    INode *at = (INode*)clo;
+
+    FieldDclNode *state = newFieldDclNode(nametblPrivate("state'", 6), (INode*)newPermUseNode(mutPerm));
+    inodeLexCopy((INode*)state, at);
+    state->vtype = (INode*)u32Type;
+    state->flags |= FlagMethFld;
+    state->index = (uint16_t)st->fields.used;
+    structAddField(st, state);
+
+    FnSigNode *finsig = newFnSigNode();
+    inodeLexCopy((INode*)finsig, at);
+    VarDclNode *self = newVarDclNode(selfName, VarDclTag, (INode*)immPerm);
+    inodeLexCopy((INode*)self, at);
+    self->vtype = (INode*)newRefNodeFull(RefTag, at, borrowRef,
+        (INode*)newPermUseNode(uniPerm), newNameUseFromDclNode((INode*)st, at));
+    self->scope = 1;
+    self->index = 0;
+    self->flowtempflags |= VarInitialized;
+    nodesAdd(&finsig->parms, (INode*)self);
+    finsig->rettype = (INode*)newVoidNode();
+    inodeLexCopy(finsig->rettype, at);
+    BlockNode *finbody = newBlockNode();
+    inodeLexCopy((INode*)finbody, at);
+    finbody->stmts = newNodes(2);
+    FnDclNode *finfn = newFnDclNode(finalName, FlagMethFld, (INode*)finsig, (INode*)finbody);
+    inodeLexCopy((INode*)finfn, at);
+    iNsTypeAddFn((INsTypeNode*)st, finfn);
+
+    FnSigNode *nonesig = newFnSigNode();
+    inodeLexCopy((INode*)nonesig, at);
+    nonesig->rettype = cg->nonetype;
+    BlockNode *nonebody = newBlockNode();
+    inodeLexCopy((INode*)nonebody, at);
+    nonebody->stmts = newNodes(2);
+    nodesAdd(&nonebody->stmts, cg->none);
+    FnDclNode *nonefn = newFnDclNode(nametblPrivate("none'", 5), 0, (INode*)nonesig, (INode*)nonebody);
+    inodeLexCopy((INode*)nonefn, at);
+    iNsTypeAddFn((INsTypeNode*)st, nonefn);
+
+    st->basetrait = cg->isa;
+    // An async one's 'next' takes the wake, as a type declaring the trait does
+    if (cg->isasync) {
+        st->stepnext = 1;
+        actorStepParmAdd(st, 1);
+    }
+
+    GenInfo *info = yieldGenNew(step, st, nonefn);
+    info->twoway = cg->twoway;
+    info->isasync = cg->isasync;
+    info->state = state;
+}
+
 // Make the hidden struct for a literal under a guess at its permissions, and
 // check it. 'statetypes' are the state entries' types, from their values.
 // Answers the struct, whose '()' is checked by the time it returns unless a
@@ -462,7 +559,7 @@ static StructNode *closureBuild(TypeCheckState *pstate, ClosureNode *clo, Closur
     uint32_t cnt;
     for (nodesFor(clo->state, cnt, nodesp)) {
         VarDclNode *ent = (VarDclNode*)*nodesp;
-        FieldDclNode *fld = newFieldDclNode(ent->namesym, ent->perm);
+        FieldDclNode *fld = newFieldDclNode(closureFieldName(clo, st, ent->namesym), ent->perm);
         inodeLexCopy((INode*)fld, (INode*)ent);
         fld->vtype = statetypes[k];
         fld->flags |= FlagMethFld;
@@ -476,12 +573,7 @@ static StructNode *closureBuild(TypeCheckState *pstate, ClosureNode *clo, Closur
     uint32_t ci = 0;
     for (nodesFor(clo->captures, cnt, nodesp)) {
         VarDclNode *var = (VarDclNode*)*nodesp;
-        Name *fname = var->namesym;
-        if (namespaceFind(&st->namespace, fname)) {
-            char dup[300];
-            snprintf(dup, sizeof(dup), "%s'", &fname->namestr);
-            fname = nametblFind(dup, strlen(dup));
-        }
+        Name *fname = closureFieldName(clo, st, var->namesym);
         FieldDclNode *fld = newFieldDclNode(fname, (INode*)newPermUseNode(immPerm));
         inodeLexCopy((INode*)fld, (INode*)clo);
         fld->vtype = (INode*)newRefNodeFull(RefTag, (INode*)clo, borrowRef,
@@ -527,6 +619,8 @@ static StructNode *closureBuild(TypeCheckState *pstate, ClosureNode *clo, Closur
     inodeLexCopy((INode*)fn, (INode*)clo);
     fn->closure = info;
     iNsTypeAddFn((INsTypeNode*)st, fn);
+    if (clo->gen)
+        closureBuildGen(clo, st, fn);
     // The default methods of the trait it fills, which any implementer inherits.
     // Not when the body needs a 'self: &mut' the trait's method does not give: the
     // literal is refused for that (ErrorVtableSelf), and defaults that read through
@@ -763,6 +857,36 @@ void closureTypeCheck(TypeCheckState *pstate, ClosureNode **nodep, INode *expect
     closureMethod = NULL;
     closureTrait = NULL;
     FnSigNode *exsig = closureExpectedSig(expected, &isref);
+    // A generator closure's signature is its own, 'next''s: it takes none from where it is
+    // given. A trait wanted there is for the coercion of its struct to meet; a signature
+    // is nothing it can be
+    if (clo->gen) {
+        if (isref || (exsig && filltrait == NULL)) {
+            errorMsgNode((INode*)clo, ErrorClosureForm,
+                "This closure is written with 'yields', so it is an iterator, walked and stepped with 'next', and cannot be called: it is not given where a callable is wanted.");
+            *nodep = (ClosureNode*)newErrorNode((INode*)clo);
+            return;
+        }
+        exsig = NULL;
+        method = NULL;
+        filltrait = NULL;
+        // A step's input and a yielded value that hold a borrow are refused: each input is
+        // kept past the call that lent it, and the struct declares no lifetime to tie a
+        // yielded borrow to
+        if (clo->gen->steptype && itypeTypeCheck(pstate, &clo->gen->steptype)
+            && itypeCarriesBorrow(clo->gen->steptype)) {
+            errorMsgNode((INode*)clo, ErrorGenForm,
+                "A two-way generator's step parameter cannot hold a borrow: the generator keeps each input across its 'yield's, past the call of 'next' that lent it. Pass a value it owns.");
+            *nodep = (ClosureNode*)newErrorNode((INode*)clo);
+            return;
+        }
+        if (itypeTypeCheck(pstate, &clo->gen->ytype) && itypeCarriesBorrow(clo->gen->ytype)) {
+            errorMsgNode((INode*)clo, ErrorGenForm,
+                "A generator closure cannot yet yield a value holding a borrow: its struct declares no lifetime to say what the borrow is of. Yield a value it owns, or declare a named generator, 'fn walk(t: &T) yields &U'.");
+            *nodep = (ClosureNode*)newErrorNode((INode*)clo);
+            return;
+        }
+    }
     char methtext[300] = "";
     if (method && method != parensName)
         snprintf(methtext, sizeof(methtext), "the trait's `%s`", &method->namestr);
@@ -895,9 +1019,10 @@ void closureTypeCheck(TypeCheckState *pstate, ClosureNode **nodep, INode *expect
     // What the body does with what it names decides the permissions
     uint32_t ncap = clo->captures->used;
     ClosurePlan plan;
-    plan.method = method ? method : parensName;
+    plan.method = clo->gen ? nextName : method ? method : parensName;
     plan.trait = method ? filltrait : NULL;
-    plan.selfmut = 0;
+    // A generator's 'next' moves its own state on, so it is always 'self: &mut'
+    plan.selfmut = clo->gen != NULL;
     plan.capmut = memAllocBlk((ncap ? ncap : 1) * sizeof(uint8_t));
     memset(plan.capmut, 0, ncap ? ncap : 1);
     if (!closureTry(pstate, tmpl, &plan, statetypes, exsig)) {
@@ -918,7 +1043,7 @@ void closureTypeCheck(TypeCheckState *pstate, ClosureNode **nodep, INode *expect
             int anymut = 0;
             for (i = 0; i < ncap; ++i)
                 anymut |= plan.capmut[i];
-            if (!anymut) {
+            if (!anymut && !clo->gen) {
                 plan.selfmut = 0;
                 if (!closureTry(pstate, tmpl, &plan, statetypes, exsig))
                     plan.selfmut = 1;
@@ -954,6 +1079,12 @@ void closureTypeCheck(TypeCheckState *pstate, ClosureNode **nodep, INode *expect
         ((RefNode*)borrow)->capture = 1;
         inodeTypeCheck(pstate, &borrow, unknownType);
         nodesAdd(&call->args, borrow);
+    }
+    // A generator is made unstarted (closureBuildGen's 'state')
+    if (clo->gen) {
+        ULitNode *start = newULitNodeTC(0, (INode*)u32Type);
+        inodeLexCopy((INode*)start, (INode*)clo);
+        nodesAdd(&call->args, (INode*)start);
     }
     INode *callnode = (INode*)call;
     typeLitNewArgsChecked(pstate, (FnCallNode**)&callnode);

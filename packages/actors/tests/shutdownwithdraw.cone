@@ -1,0 +1,139 @@
+// A shutdown wait woken by a cancel is withdrawn then (row 863). Ten thousand
+// actors wait under orCancelledOp in one group that is cancelled once they are
+// all parked, and ten thousand more in a group cancelled while they are still
+// starting, and some under two wrappers. Before any request: nothing is left of
+// the waits (their futures, the answers owed) and every actor has died and been
+// finalized. A plain wait beside them stays, holding its actor, and the request
+// reaches it.
+
+mod shutdownwithdraw;
+
+import testing use *;
+import actors;
+import time use Duration;
+import thread;
+import cancelgroups use CancelGroup;
+
+let heard: Atomic[u64];
+let woken: Atomic[u64];
+let finalized: Atomic[u64];
+
+fn @initpure init() {
+  heard = Atomic[u64].of(0u64);
+  woken = Atomic[u64].of(0u64);
+  finalized = Atomic[u64].of(0u64);
+}
+
+struct Mark is Move {
+  one: u64;
+  fn final(self: &uni) {
+    finalized.add(one);
+  }
+}
+
+actor Waiter {
+  mark: Mark;
+
+  pub async fn plain(self) {
+    await actors.shutdownRequested();
+    heard.add(1u64);
+  }
+
+  pub async fn wrapped(self) {
+    match await actors.orCancelledOp(actors.shutdownRequested()) {
+      case let Ok(v) {heard.add(1u64);}
+      case let Err(c) {woken.add(1u64);}
+    }
+  }
+
+  pub async fn twiceWrapped(self) {
+    match await actors.orCancelledOp(actors.orCancelledOp(actors.shutdownRequested())) {
+      case let Ok(v) {heard.add(1u64);}
+      case let Err(c) {woken.add(1u64);}
+    }
+  }
+}
+
+fn startWaiters(group: &CancelGroup, count: u64) {
+  var i = 0u64;
+  while i < count {
+    // the Waiter's handle goes with this turn of the loop: only its wait holds it
+    let w = Waiter(Mark(1u64));
+    actors.withGroup(group, fn() [w] {
+      w.wrapped();
+    });
+    i = i + 1u64;
+  }
+}
+
+fn startTwice(group: &CancelGroup, count: u64) {
+  var i = 0u64;
+  while i < count {
+    let w = Waiter(Mark(1u64));
+    actors.withGroup(group, fn() [w] {
+      w.twiceWrapped();
+    });
+    i = i + 1u64;
+  }
+}
+
+fn startPlain() {
+  let w = Waiter(Mark(1u64));
+  w.plain();
+}
+
+fn settled(total: u64) {
+  expect(actors.waitUntilIdleFor(Duration.fromSeconds(40i64)), "idle after the cancel");
+  actors.waitQuiet();
+  expectUInt(woken.load(), total, "each cancel woke its wait");
+  expectUInt(u64.from(actors.liveFutures()), 0u64, "no wait is left in the list");
+  expectUInt(u64.from(actors.lateAnswersOwed()), 0u64, "and no answer is owed");
+  expectUInt(finalized.load(), total, "every actor was let go");
+  expectUInt(actors.stats().awaitsPending, 0u64, "nothing pending");
+}
+
+fn main() i32 {
+  initAll();
+  startPlain();
+
+  let parked = CancelGroup.make();
+  startWaiters(&parked, 10000u64);
+  actors.waitQuiet();
+  expectUInt(u64.from(actors.liveFutures()), 10000u64, "all parked");
+  expectUInt(finalized.load(), 0u64, "and held by their waits");
+  parked.cancel();
+  settled(10000u64);
+
+  let racing = CancelGroup.make();
+  startWaiters(&racing, 10000u64);
+  racing.cancel();
+  // an actor that had not run by the cancel takes the group's answer without
+  // starting a wait
+  settled(20000u64);
+
+  let nested = CancelGroup.make();
+  startTwice(&nested, 100u64);
+  actors.waitQuiet();
+  nested.cancel();
+  settled(20100u64);
+
+  // a cancel that comes between the await and the wait's parking: the start is
+  // held there by the seam, and the wait is then never parked
+  actors.testHoldWait(300i64);
+  let held = CancelGroup.make();
+  startWaiters(&held, 1u64);
+  while !actors.testWaitHeld() {
+    thread.sleep(Duration.fromMillis(1i64));
+  }
+  held.cancel();
+  settled(20101u64);
+
+  expect(!actors.isShutdownRequested(), "never asked");
+  actors.requestShutdown();
+  expect(actors.waitUntilIdleFor(Duration.fromSeconds(40i64)), "idle after the request");
+  actors.waitQuiet();
+  expectUInt(heard.load(), 1u64, "the plain wait stayed and was answered");
+  expectUInt(finalized.load(), 20102u64, "and then its actor was let go");
+  finalAll();
+  done()
+}

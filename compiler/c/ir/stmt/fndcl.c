@@ -21,18 +21,27 @@ FnDclNode *newFnDclNode(Name *namesym, uint16_t flags, INode *type, INode *val) 
     node->namesym = namesym;
     node->overloadsym = NULL;
     node->vouched = 0;
+    node->needstrust = 0;
     node->value = val;
     node->llvmvar = NULL;
     dclInfoInit(&node->dclinfo);
     node->genericinfo = NULL;
     node->where = NULL;
     node->compute[0] = node->compute[1] = node->compute[2] = 0;
+    node->target = NULL;
     node->closure = NULL;
+    node->encnames = NULL;
+    node->encnamecnt = 0;
     node->generatedFor = NULL;
     node->gen = NULL;
     node->later = NULL;
+    node->sigdeferred = 0;
     node->reachmark = 0;
     node->reachdone = 0;
+    node->releasesknown = 0;
+    node->heldwrites = 0;
+    node->reshapekeys = NULL;
+    node->nreshapekeys = 0;
     return node;
 }
 
@@ -88,8 +97,10 @@ FnDclNode *cloneFnDclShell(FnDclNode *oldfn) {
     newnode->flags &= 0xffff - (TypeChecked | TypeChecking);
     newnode->dclinfo.facts &= 0xffff - DclBodyTyped;
     newnode->later = NULL;
+    newnode->sigdeferred = 0;
     newnode->reachmark = 0;
     newnode->reachdone = 0;
+    newnode->releasesknown = 0;
     // A generic method copied with its type -- into a generic type's instance,
     // or a trait's default into an implementer -- is still generic there, with
     // its own instances. It shares the original's type parameters, so its
@@ -111,6 +122,7 @@ FnDclNode *cloneFnDclShell(FnDclNode *oldfn) {
 // enclosing generic's, never these, and a name hooked to nothing would be
 // read as a substitution of nothing.
 void cloneFnDclFill(CloneState *cstate, FnDclNode *newnode, FnDclNode *oldfn) {
+    fnSigDemand(oldfn);
     // A copy made from a method whose body is not made asks for one to copy (fnbody.h)
     INode *body = oldfn->later ? fnBodySource(oldfn) : oldfn->value;
     uint32_t dclpos = cloneDclPush();
@@ -295,7 +307,10 @@ void fnDclNameRes(NameResState *nstate, FnDclNode *fndclnode) {
         for (nodesFor(fnsig->parms, cnt, nodesp))
             nametblHookNode(((VarDclNode *)*nodesp)->namesym, *nodesp);
 
+        FnDclNode *svlifted = nameUseFn;
+        nameUseFn = fndclnode;
         inodeNameRes(nstate, &fndclnode->value);
+        nameUseFn = svlifted;
 
         nstate->scope = oldscope;
     }
@@ -315,8 +330,10 @@ void fnDclNameRes(NameResState *nstate, FnDclNode *fndclnode) {
 }
 
 // Does this signature's first parameter, 'self', take '&new'?
+// (A generic method of an instance that has no signature yet takes it from its template's:
+// no type argument changes the permission 'self' is taken with, fnSigPeek)
 static int fnDclHasNewSelf(FnDclNode *fn) {
-    FnSigNode *sig = (FnSigNode*)fn->vtype;
+    FnSigNode *sig = (FnSigNode*)fnSigPeek(fn)->vtype;
     if (sig == NULL || sig->tag != FnSigTag || sig->parms->used == 0)
         return 0;
     VarDclNode *self = (VarDclNode*)nodesGet(sig->parms, 0);
@@ -541,6 +558,32 @@ static void fnDclComputeCheck(FnDclNode *fnnode) {
 
 static void fnDclSelfCheck(TypeCheckState *pstate, FnDclNode *fnnode);
 
+// The signature's own check, in a layout held in flight (Rule 3, below). Returns
+// whether it reported errors, counted from 'errorsOnEntry'. A signature node is
+// checked once, so checking it again later (a body check after a demand) repeats nothing.
+static int fnDclSigCheck(TypeCheckState *pstate, FnDclNode *fnnode, int errorsOnEntry) {
+    structLayoutEnter();
+    uint32_t valuebase = structValueHold();
+    uint32_t target = structTargetSuspend();
+    itypeTypeCheck(pstate, &fnnode->vtype);
+    structTargetResume(target);
+    structValueRelease(valuebase);
+    int sigfailed = errors != errorsOnEntry;
+    structLayoutExit();
+    return sigfailed;
+}
+
+// Check only a function's signature, for a use that merely compares signatures
+// (genericDemandMatch fitting a type to a bound). Its body is checked in its own
+// walk: a body checked from here can reach code that reads a type whose
+// instantiation is still under way (row 1103). A generic function waits for its
+// instance, as fnDclTypeCheck has it.
+void fnDclSigDemand(TypeCheckState *pstate, FnDclNode *fnnode) {
+    if (fnnode->genericinfo)
+        return;
+    fnDclSigCheck(pstate, fnnode, errors);
+}
+
 // Type checking a function's logic does more than you might think:
 // - Turn implicit returns into explicit returns
 // - Perform type checking for all statements
@@ -567,14 +610,7 @@ void fnDclTypeCheck(TypeCheckState *pstate, FnDclNode *fnnode) {
     // A signature holds nothing by value, so a reference in it is not checked
     // as inside whatever layout this function was demanded from: what it points
     // at is laid out here, before the signature's lifetimes read it.
-    structLayoutEnter();
-    uint32_t valuebase = structValueHold();
-    uint32_t target = structTargetSuspend();
-    itypeTypeCheck(pstate, &fnnode->vtype);
-    structTargetResume(target);
-    structValueRelease(valuebase);
-    int sigfailed = errors != errorsOnEntry;
-    structLayoutExit();
+    int sigfailed = fnDclSigCheck(pstate, fnnode, errorsOnEntry);
 
     // A body is not checked against a signature that failed: every use of the
     // types that check was supposed to establish would report again, naming
@@ -585,6 +621,9 @@ void fnDclTypeCheck(TypeCheckState *pstate, FnDclNode *fnnode) {
     // declarations, so the count starts again after it.
     if (sigfailed)
         return;
+    // A method of an arena that takes a value by value: its type may be finalized by the arena's
+    // death (ir/shapeinfer.h, shapeArenaNote)
+    shapeArenaNote(fnnode);
     if (fnDclIsCompute(fnnode))
         fnDclComputeCheck(fnnode);
     errorsOnEntry = errors;
@@ -716,6 +755,17 @@ void fnDclBodyCheck(TypeCheckState *pstate, FnDclNode *fnnode, int errorsOnEntry
     // flow analysis relies on the types that check was supposed to establish.
     if (errors != errorsOnEntry || errorsPassedOver != passedOverOnEntry)
         return;
+    // A two-way generator keeps each input across its 'yield's as it keeps any
+    // local, and a borrow one brought would outlive the call that lent it
+    GenInfo *twoway = yieldAny() ? yieldGenOf(fnnode) : NULL;
+    if (twoway && twoway->twoway) {
+        VarDclNode *in = (VarDclNode *)nodesGet(((FnSigNode *)fnnode->vtype)->parms, 1);
+        if (itypeCarriesBorrow(in->vtype)) {
+            errorMsgNode((INode *)fnnode, ErrorGenForm,
+                "A two-way generator's step parameter cannot hold a borrow: the generator keeps each input across its 'yield's, past the call of 'next' that lent it. Pass a value it owns.");
+            return;
+        }
+    }
     FlowState fstate;
     // Flow asks whether a 'var' global is another way to what a borrow points into,
     // of the globals type checked so far (reshape.h). So the globals this function
@@ -727,6 +777,8 @@ void fnDclBodyCheck(TypeCheckState *pstate, FnDclNode *fnnode, int errorsOnEntry
     errorsOnEntry += errors - errorsBefore;
     flowStateInit(&fstate, (FnSigNode *)fnnode->vtype);
     fstate.intrinsic = (fnnode->dclinfo.facts & DclIntrinsic) != 0;
+    if (twoway && twoway->twoway)
+        fstate.stepin = (VarDclNode *)nodesGet(((FnSigNode *)fnnode->vtype)->parms, 1);
     // An init's 'self: &new' holds no value until '*self = value' fills it
     VarDclNode *newself = fnDclIsInit(fnnode) ? (VarDclNode *)nodesGet(((FnSigNode *)fnnode->vtype)->parms, 0) : NULL;
     if (newself)
@@ -764,6 +816,9 @@ void fnDclBodyCheck(TypeCheckState *pstate, FnDclNode *fnnode, int errorsOnEntry
     // are the loan walk's as well (flowpath.c, pwYield)
     int seams = fstate.awaits != NULL;
     int yields = fstate.yields != NULL;
+    // What each exit releases is settled now, unless a path walk is still to decide it
+    if (!fstate.dropgate && !seams && !yields)
+        fnnode->releasesknown = 1;
     // A name narrowed by a test is followed where a 'mut' borrow of it is held, which only
     // a marked function can hold: its callees are checked first, as for any followed narrowing
     if (fstate.narrowname && fstate.gate)
@@ -793,6 +848,8 @@ void fnDclBodyCheck(TypeCheckState *pstate, FnDclNode *fnnode, int errorsOnEntry
             ++fnBodyFlowing;
             flowPathWalk(fnnode, loans, fstate.dropgate || seams || yields, seams);
             --fnBodyFlowing;
+            if (fstate.dropgate || seams || yields)
+                fnnode->releasesknown = 1;
             // A call the walk could not judge, for a body not checked yet: made
             // again at the end of type check, for that verdict alone
             if (flowShapeRetry && errors == errorsOnEntry)
@@ -804,14 +861,20 @@ void fnDclBodyCheck(TypeCheckState *pstate, FnDclNode *fnnode, int errorsOnEntry
     // The seams every rule accepted: a message's are split, where the split is
     // built (generation makes its halves); any other is reported not built
     // yet where it stands, with what its continuation would carry
-    if (seams && errors == errorsOnEntry)
-        awaitSplitOrReport(fnnode, fstate.awaits);
+    // An async generator's are seams of its own state machine, not split
+    if (seams && errors == errorsOnEntry) {
+        GenInfo *gen = yieldAny() ? yieldGenOf(fnnode) : NULL;
+        if (gen && gen->isasync)
+            awaitGenCheck(fnnode, fstate.awaits);
+        else
+            awaitSplitOrReport(fnnode, fstate.awaits);
+    }
     // A generator's seams, numbered and kept for generation (the walk noted
     // what each variable does at each)
     if (yieldAny() && errors == errorsOnEntry) {
         GenInfo *geninfo = yieldGenOf(fnnode);
         if (geninfo)
-            yieldSplitRegister(geninfo, fstate.yields);
+            yieldSplitRegister(geninfo, fstate.yields, geninfo->isasync ? fstate.awaits : NULL);
     }
     if (timerFine)
         timerBegin(svTimer);

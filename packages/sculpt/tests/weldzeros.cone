@@ -1,0 +1,120 @@
+// weld at distance 0: only vertices at the same point merge, whatever the
+// size of the mesh or of its coordinates.
+//
+// - A grid of 60 x 60 quads, 0.0125 across, from (-0.375, -0.375), each quad
+//   with 4 vertices of its own (14400): welded at 0 it is 61 x 61 = 3721
+//   vertices, 3600 faces, 4 x 60 = 240 open edges. Vertices keep the order of
+//   their first appearance and its values: quad 0 gives 0 to 3, quad 1 adds
+//   its second and third (vertices 5 and 6, new numbers 4 and 5), and the
+//   last quad's third vertex (14398) is the last, 3720.
+// - Two triangles whose shared edge has one end at the same point and the
+//   other one f32 step away: only the exact pair merges, 6 vertices to 5.
+//   Done near the origin, with negative coordinates, and at 2000000, -4000000
+//   and 1000000000000, where the hash's cell index is held to its limit.
+// - 0 and -0 are the same point.
+
+mod weldzeros;
+
+import testing use *;
+import collections use *;
+import geomath use *;
+import mesh use *;
+import sculpt use *;
+
+fn boundaryEdges(m: &PolyMesh) i64 {
+  var n = 0i64;
+  var e = 0u32;
+  while usize.from(e) < m.edgeCount() {
+    if m.isBoundaryEdge(e) { n = n + 1; }
+    e = e + 1u32;
+  }
+  n
+}
+
+fn at(m: &PolyMesh, v: usize, x: f32, y: f32, label: &Array[u8]) {
+  let p = *m.positions[v];
+  expectInt(if p.x == x && p.y == y {1i64} else {0i64}, 1, label);
+}
+
+fn coord(i: u32) f32 {f32.from(i) * 0.0125 - 0.375}
+
+fn grid() {
+  let k = 60u32;
+  var pts = List[Vec3].withCapacity(14400usize);
+  var counts = List[u32].withCapacity(3600usize);
+  var faces = List[u32].withCapacity(14400usize);
+  var j = 0u32;
+  while j < k {
+    var i = 0u32;
+    while i < k {
+      pts.push(Vec3(coord(i), coord(j), 0.));
+      pts.push(Vec3(coord(i + 1u32), coord(j), 0.));
+      pts.push(Vec3(coord(i + 1u32), coord(j + 1u32), 0.));
+      pts.push(Vec3(coord(i), coord(j + 1u32), 0.));
+      var c = 0u32;
+      while c < 4u32 {
+        faces.push(u32.from(faces.len()));
+        c = c + 1u32;
+      }
+      counts.push(4u32);
+      i = i + 1u32;
+    }
+    j = j + 1u32;
+  }
+  var problems = List[String]();
+  var m = PolyMesh.fromPolygons(pts.view(), counts.view(), faces.view(), &mut problems);
+  let id = m.addFloatChannel(VertexDomain, "id", 0.);
+  var v = 0u32;
+  while v < 14400u32 {
+    m.setFloat(id, v, f32.from(v));
+    v = v + 1u32;
+  }
+  let w = weld(&m, 0.);
+  expectInt(i64.from(w.validate().len()), 0, "grid: validates");
+  expectInt(i64.from(w.vertexCount()), 3721, "grid: 3721 vertices");
+  expectInt(i64.from(w.faceCount()), 3600, "grid: 3600 faces");
+  expectInt(boundaryEdges(&w), 240, "grid: 240 open edges");
+  let ch = w.findFloatChannel(VertexDomain, "id");
+  expectFloat(w.float(ch, 4u32), 5., 0., "grid: vertex 4 was 5");
+  expectFloat(w.float(ch, 5u32), 6., 0., "grid: vertex 5 was 6");
+  expectFloat(w.float(ch, 3720u32), 14398., 0., "grid: the last vertex was 14398");
+  at(&w, 0usize, coord(0u32), coord(0u32), "grid: the first corner");
+  at(&w, 3720usize, coord(k), coord(k), "grid: the far corner");
+}
+
+// Triangles (a, b, c) and (b2, d, c2): c2 is c, b2 one step from b
+fn pair(a: Vec3, b: Vec3, c: Vec3, b2: Vec3, d: Vec3, label: &Array[u8]) {
+  let pts: Array[Vec3, 6] = [a, b, c, b2, d, c];
+  let counts: Array[u32, 2] = [3u32, 3u32];
+  let faces: Array[u32, 6] = [0u32, 1u32, 2u32,  3u32, 4u32, 5u32];
+  var problems = List[String]();
+  let m = PolyMesh.fromPolygons(&pts, &counts, &faces, &mut problems);
+  expectInt(i64.from(m.vertexCount()), 6, label);
+  let w = weld(&m, 0.);
+  expectInt(i64.from(w.vertexCount()), 5, label);
+  expectInt(i64.from(w.faceCount()), 2, label);
+}
+
+fn main() i32 {
+  grid();
+  pair(Vec3(0., 0., 0.), Vec3(1., 0., 0.), Vec3(0., 1., 0.),
+    Vec3(1.0000001, 0., 0.), Vec3(1., 1., 0.), "near the origin");
+  pair(Vec3(-2., -2., -2.), Vec3(-1., -2., -2.), Vec3(-2., -1., -2.),
+    Vec3(-1.0000001, -2., -2.), Vec3(-1., -1., -2.), "negative");
+  pair(Vec3(2000000., 0., 0.), Vec3(2000001., 0., 0.), Vec3(2000000., 1., 0.),
+    Vec3(2000001.125, 0., 0.), Vec3(2000001., 1., 0.), "at 2000000");
+  pair(Vec3(-4000000., -4000000., 0.), Vec3(-3999998., -4000000., 0.), Vec3(-4000000., -3999998., 0.),
+    Vec3(-3999998.25, -4000000., 0.), Vec3(-3999998., -3999998., 0.), "at -4000000");
+  pair(Vec3(1000000000000., 0., 0.), Vec3(2000000000000., 0., 0.), Vec3(1000000000000., 1000000000000., 0.),
+    Vec3(2000000200000., 0., 0.), Vec3(2000000000000., 1000000000000., 0.), "at 1000000000000");
+
+  let pts: Array[Vec3, 6] = [Vec3(0., 0., 0.), Vec3(1., 0., 0.), Vec3(0., 1., 0.),
+    Vec3(-0., 1., -0.), Vec3(1., 0., 0.), Vec3(1., 1., 0.)];
+  let counts: Array[u32, 2] = [3u32, 3u32];
+  let faces: Array[u32, 6] = [0u32, 1u32, 2u32,  3u32, 4u32, 5u32];
+  var problems = List[String]();
+  let m = PolyMesh.fromPolygons(&pts, &counts, &faces, &mut problems);
+  let w = weld(&m, 0.);
+  expectInt(i64.from(w.vertexCount()), 4, "0 and -0 are one point");
+  done()
+}

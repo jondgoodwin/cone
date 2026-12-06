@@ -285,8 +285,9 @@
 //                                      itself may also fail in 'fill' (no buffer for its frames): an owner
 //                                      whose 'fill' gave nothing asks 'next' again for what it says
 //   pollTimeout() handleTimeout(now)   its deadlines: the cores', the handshake's, HTTP/2's idle
-//   shutdown() done(now) abort()       its ending: finish the request in hand (HTTP/2: GOAWAY),
-//                                      the layer's goodbye written, then 'done' is true
+//   shutdown() done(now) abort()       its ending: finish the request in hand (HTTP/2: GOAWAY;
+//                                      HTTP/1.1: 'Connection: close' on a head not yet sent), the
+//                                      layer's goodbye written, then 'done' is true
 //   wantsCall() takeCall() callDone()  a layer's work for the blocking pool, as the Layer says
 // Back-pressure: the bytes it holds to send (the protocol's, the layer's, the wire Chain's, and
 // those taken and not yet confirmed written) pause its reading at the write watermark
@@ -347,6 +348,10 @@
 //   empty scheme is filled in ("https" over TLS, "http" without).
 // - The core's own bounds are 'h2' (http2.Config): its windows, its stream
 //   limit, its watermark ('h2.writeWatermark' is what Writable waits for).
+//   A server connection's send allowance is also the connection's share of the pool (the watermark still
+//   binds), counted over 'ServerConn.queuedCapacity(stream)', which says 0 for an
+//   HTTP/2 stream with nothing of its own queued (so every stream may always queue one piece). The queued
+//   blocks are at most the share plus one block a stream, at most 'h2.maxConcurrentStreams' (row 1187).
 //
 // DIAGNOSTICS. 'stats()' counts connections made, accepted, refused and
 // closed, requests by their final answer, events delivered, and bytes; Done carries the request's Timing (submitted,
@@ -391,7 +396,7 @@ import pools use GenPool;
 import collections use List, Deque, Dict, String;
 import time use Instant, Duration;
 import sync use Mutex;
-import iobuf use IoBuf, Chain, page;
+import iobuf use IoBuf, Chain, page, classCount, classSize, largestClass;
 import iocore use Loop, Op, Target, Completion, Outcome, Lane, Handle, OpId, SocketAddr, CancelGroup, IoError, KeepAlive, forever, resolveOp, addressesIn;
 import ioerror use IoErrorKind, noAddress;
 import http use *;
@@ -499,6 +504,20 @@ pub struct ListenerId {
 // Configuration
 // ---------------------------------------------------------------------------
 
+// The capacity of the buffer 'IoBuf(size)' is: the smallest size class that holds it, or whole pages over 1 MiB
+fn bufferFor(size: usize) usize {
+  if size > largestClass {
+    return (size + page - 1usize) / page * page;
+  }
+  var c = 0u32;
+  while c < classCount {
+    let s = classSize(c);
+    if s >= size {return s;}
+    c = c + 1u32;
+  }
+  largestClass
+}
+
 // A driver's bounds and timeouts (see the package's header). Every
 // HTTP/1.1 connection's core takes 'protocol', http1's own Config; every
 // HTTP/2 connection's 'h2', http2's (see HTTP/2)
@@ -519,6 +538,37 @@ pub struct Config {
   pub lingerTimeout: Duration;    // after its FIN, how long a closing connection waits for the peer's
   pub acceptDepth: u32;           // accepts outstanding per listener
   pub idleRecvReady: bool;        // an idle connection waits with a zero-byte receive
+
+  // The size of each receive's buffer for a connection speaking HTTP/2 (speaksH2) or HTTP/1.1: 'recvSize', but never
+  // more than the protocol core can hold unparsed ('maxBuffered') beyond the most it may keep unparsed between
+  // receives: an HTTP/1.1 head, or a partial HTTP/2 frame. A receive is made only when the core has credit for all of
+  // it, so a larger one would wait for credit the core never has (row 1107), and one that left no room for that
+  // residue would wait for the residue to go, which it does only when more bytes come
+  pub fn recvFor(self: &, speaksH2: bool) usize {
+    var held = 0usize;
+    var residue = 0usize;
+    if speaksH2 {
+      held = h2.maxBuffered;
+      residue = http2.frameHeaderLen + h2.frames.maxFrameSize;
+    } else {
+      held = protocol.maxBuffered;
+      residue = if protocol.maxHeadBytes > protocol.maxResponseHeadBytes {protocol.maxHeadBytes} else {protocol.maxResponseHeadBytes};
+    }
+    let room = if held > residue {held - residue} else {held};
+    // A read fills the buffer it is given, and the pool gives a size class (4 KiB, 16 KiB, 64 KiB, 256 KiB, 1 MiB;
+    // over that, whole pages), so the receive is the size of the buffer that holds 'recvSize', or when that is more
+    // than 'room', of the largest that fits in it
+    let want = bufferFor(recvSize);
+    if want <= room {return want;}
+    var fit = page;
+    var c = 0u32;
+    while c < classCount {
+      let s = classSize(c);
+      if s <= room {fit = s;}
+      c = c + 1u32;
+    }
+    fit
+  }
 
   // The defaults
   pub fn make() Config {

@@ -1,0 +1,38 @@
+// Row 1038: the narrowing keeps a real store refused. A scratch that holds a 'Sq' (which
+// implements 'Fig') can have a borrow of it kept in a '&<Fig' element, and the scratch also holds
+// virtual references, so a call handed both could store the element back into it: refused (1409)
+// over an array and over a list.
+//
+// Verdict: refuse (2 errors, 1409 at each second call). Basis: the lifetime invariant, a value may
+// not keep a borrow of its own storage after the call (doc\design\references-and-regions.md).
+// Master 14002ec0a: refused both.
+mod collection_virtual_scratch_store_refused;
+import stdio use *;
+import collections use *;
+
+trait Fig { pub fn size(self: &) i32; }
+struct Sq is Fig { w: i32; pub fn size(self: &) i32 { self.w } }
+struct Scratch { spare: Sq; buf: List[&<Fig]; n: i32; }
+
+fn step(part: &mut Array[&<Fig], s: &mut Scratch) { s.n = s.n + 1i32; }
+fn stepL(part: &mut List[&<Fig], s: &mut Scratch) { s.n = s.n + 1i32; }
+
+fn run(part: &mut Array[&<Fig], s: &mut Scratch) {
+  part[0usize] = &s.spare;
+  step(part, s);   //~ ErrorSelfStore:7 "may not keep a borrow of its own storage"
+}
+
+fn runL(part: &mut List[&<Fig], s: &mut Scratch) {
+  part[0usize] = &s.spare;
+  stepL(part, s);   //~ ErrorSelfStore:8 "may not keep a borrow of its own storage"
+}
+
+fn main() {
+  var a = Sq(1i32);
+  var l = List[&<Fig]();
+  l.push(&a);
+  var s = Scratch(Sq(2i32), List[&<Fig](), 0i32);
+  run(l.viewMut(), &mut s);
+  runL(&mut l, &mut s);
+  printInt(i64.from(s.n));
+}

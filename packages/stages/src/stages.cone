@@ -23,10 +23,15 @@
 //                  'src.giveBack' when it dies, wherever (chunkhome.cone)
 //   DigestSink[Out] an actor trait: digest(r), where a hash stage sends its digest (Ok)
 //                  or the failure that ended the stream (Err): one answer, always
+//   StreamSplitter[H], StreamSplitStep, Substream[H], splitStream, SubstreamSkipped, substreamCap, substreamTotalCap
+//                  a stream of parts one after another (an archive's entries) split into a generator of
+//                  parts, each a head and a body generator of its own, with a bound on what is kept for a
+//                  part nobody is reading (split.cone; archivestage.zipEntries is the zip instance)
 //   ChunkWindow    a stream's window of bytes in flight, its buffers from a ChunkPool: the
 //                  credit, the sending half (chunkwindow.cone)
 //   ChunkPool      the buffers a connection or pipeline may hold, a cap shared by its
-//                  links (chunkpool.cone)
+//                  links (chunkpool.cone). A stage made without one draws from the process's
+//                  default pool, which 'defaultPool()' gives (a placeholder name)
 //   ChunkInbox, Turn  the receiving half of a link, in a sink whose 'accept' awaits: keeps
 //                  one stream's chunks in order and its 'end' after the last (chunkinbox.cone)
 //   ReaderSink[R]  a generic actor, the sink an actor reads: holds each chunk until a
@@ -80,6 +85,16 @@
 //   (a producer's run-ahead, in piecewindow.cone: transitional, inside this package only)
 //   SocketFrom, TransformPass[T], HashPass[D], FileTo   stages on the core (piecestages.cone)
 //   ChunkBridge, PieceBridge   the two bridges, old to new and new to old (piecebridge.cone)
+//
+// STREAMS AS GENERATORS, what the stages move to next (piecegen.cone, whose header is the account; its names
+// are placeholders):
+//
+//   PieceGen, PieceItem   a stream of bytes is an async two-way generator its consumer walks
+//   ahead, transformed, digested   stages over one, each running ahead in an actor of its own; the codec or
+//                  hash is made by the program and handed in
+//   cutError       the error of a cut, for a source of another package
+//   GenSource, sinkStream   TRANSITIONAL: the adapters between generators and the old traits, which go when the
+//                  traits do (genedge.cone)
 
 mod stages;
 
@@ -89,9 +104,11 @@ import collections use AnyError, List, Deque, String;
 import actors;
 import pools use GenPool, Handle;
 import streams use *;
-import sync use Arc, Channel, Receiver, SoloSender, OneshotSender;
+import sync use Arc, Mutex, Channel, Receiver, SoloSender, OneshotSender;
 import iocore use SocketAddr, CancelGroup;
 import aio use Socket, File, IoLimits;
+import cancelgroups use Cancelled, Cause;    // piecegen.cone's cut
+import time use Instant;
 
 // How far ahead a stream's link may run by default (its window, in bytes), and the
 // size a stage makes its chunks at most

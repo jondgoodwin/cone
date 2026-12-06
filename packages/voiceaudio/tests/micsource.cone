@@ -1,14 +1,19 @@
 // MicSource: the microphone as a stream of 20 ms blocks through the thread edge, on SDL's disk driver (a raw file
 // is the "microphone"; the driver is named, so no real device opens).
 //
-// 1. A MicSource at 16 kHz into a VadStage into a collecting sink finds the same two utterances in the file
-//    that Microphone.pump + Vad do (tests/diskmic): the same landmarks, 1.0 s to 2.5 s and 3.5 s to 4.5 s.
-// 2. A SLOW CONSUMER: the sink gives no credit while the file plays at 20 times real time into a ring of 8 blocks
-//    with keep 4. The capture thread never waits; the attendant drops the oldest whole blocks, counted, and when
-//    credit comes it sends ONE discontinuity marker carrying how many were lost, then the kept blocks. Nothing is
+// 1. A MicSource's block generator at 16 kHz walked by a VadStage into a collecting walker finds the same two
+//    utterances in the file that Microphone.pump + Vad do (tests/diskmic): the same landmarks, 1.0 s to 2.5 s and
+//    3.5 s to 4.5 s.
+// 2. A SLOW CONSUMER: nothing walks the generator while the file plays at 20 times real time into a ring of 8 blocks
+//    with keep 4. The capture thread never waits; the attendant drops the oldest whole blocks, counted, and when the
+//    walk comes it sends ONE discontinuity marker carrying how many were lost, then the kept blocks. Nothing is
 //    unaccounted: blocks captured = blocks received + blocks lost at the attendant.
-// 3. STOP: a stop sent to the VadStage mid-stream reaches the edge's attendant (EdgeOut.stop), the sink is ended
-//    once, nothing arrives after the end, and the attendant takes no more blocks from the thread.
+// 3. STOP: a stop sent to the VadStage mid-stream lets the block generator go, which stops the attendant; the
+//    utterance stream ends once, nothing arrives after the end, and the attendant takes no more blocks from the thread.
+// 4. THE LATEST CELL: keep 1, the capture over before any walk: one block (the latest) and one marker, and the blocks
+//    received + lost = captured, as in 2.
+// 5. A walker that lets the generator go after 3 blocks: the attendant has passed on three, and every other block was
+//    dropped, counted.
 mod micsource;
 
 import testing use *;
@@ -50,67 +55,75 @@ fn reset() {
   seen.markLost.store(0u64);
 }
 
-// The utterances arrive here; each is credited back
-actor Collect is ValueSink[Utterance] {
-  up: Option[ValueSource];
-  ended: bool;
-
-  pub fn init(self: &new) { *self = Self(up: None[ValueSource], ended: false); }
-
-  pub async fn attach(self, source: ValueSource) {
-    up = Some[ValueSource](source);
-    source.credit(4u32);
-  }
-
-  pub async fn accept(self, u: Utterance) {
-    if ended { seen.afterEnd.add(1u64); }
-    let n = seen.utts.add(1u64);
-    if n == 0u64 { seen.s0.store(u64.from(u.start)); seen.e0.store(u64.from(u.end)); }
-    if n == 1u64 { seen.s1.store(u64.from(u.start)); seen.e1.store(u64.from(u.end)); }
-    match &up {
-      case let &Some(s) { s.credit(1u32); }
-      else {}
-    }
-  }
-
-  pub async fn end(self, how: Ending) {
-    ended = true;
-    seen.ends.add(1u64);
-  }
-}
-
-// A raw block sink with credit only when told
-actor Stuck is ValueSink[AudioBlock] {
-  up: Option[ValueSource];
-  ended: bool;
-
-  pub fn init(self: &new) { *self = Self(up: None[ValueSource], ended: false); }
-
-  pub async fn attach(self, source: ValueSource) { up = Some[ValueSource](source); }
-
-  pub async fn accept(self, b: AudioBlock) {
-    if ended { seen.afterEnd.add(1u64); }
-    if b.lost > 0u64 {
-      seen.markers.add(1u64);
-      seen.markLost.store(b.lost);
-    } else {
-      seen.blocks.add(1u64);
-      match &up {
-        case let &Some(s) { s.credit(1u32); }
-        else {}
+// Walks the utterances of a stream, noting each and the end
+actor Collect {
+  pub async fn walk(self, var g: UtteranceGen) {
+    var ended = false;
+    var more = true;
+    while more {
+      let step = await g.next();
+      match step {
+        case var Some(item) {
+          match item {
+            case var Ok(u) {
+              if ended { seen.afterEnd.add(1u64); }
+              let n = seen.utts.add(1u64);
+              if n == 0u64 { seen.s0.store(u64.from(u.start)); seen.e0.store(u64.from(u.end)); }
+              if n == 1u64 { seen.s1.store(u64.from(u.start)); seen.e1.store(u64.from(u.end)); }
+            }
+            case var Err(e) {
+              ended = true;
+              seen.ends.add(1u64);
+              more = false;
+            }
+          }
+        }
+        case is None {
+          ended = true;
+          seen.ends.add(1u64);
+          more = false;
+        }
       }
     }
   }
+}
 
-  pub async fn end(self, how: Ending) {
-    ended = true;
-    seen.ends.add(1u64);
-  }
-
-  pub async fn grant(self, n: u32) {
-    match &up {
-      case let &Some(s) { s.credit(n); }
-      else {}
+// A walker of raw blocks, which takes none until it is told to walk (so it takes no credit); 'most' blocks, then it
+// lets the generator go (0: to the end)
+actor Stuck {
+  pub async fn walk(self, var g: AudioBlockGen, most: u64) {
+    var ended = false;
+    var got = 0u64;
+    var more = true;
+    while more {
+      let step = await g.next();
+      match step {
+        case var Some(item) {
+          match item {
+            case var Ok(b) {
+              if ended { seen.afterEnd.add(1u64); }
+              if b.lost > 0u64 {
+                seen.markers.add(1u64);
+                seen.markLost.store(b.lost);
+              } else {
+                seen.blocks.add(1u64);
+                got = got + 1u64;
+                if got == most { more = false; }
+              }
+            }
+            case var Err(e) {
+              ended = true;
+              seen.ends.add(1u64);
+              more = false;
+            }
+          }
+        }
+        case is None {
+          ended = true;
+          seen.ends.add(1u64);
+          more = false;
+        }
+      }
     }
   }
 }
@@ -158,9 +171,11 @@ fn main() i32 {
     let drv = Driver.disk("voiceaudio-test-micsrc.raw", "voiceaudio-test-micsrc-out.raw", "0.05");
     match Microphone.open(&drv, S) {
       case var Ok(mic) {
+        let stage, utts = vadStream(VadConfig.standard(S));
         let collect = Collect();
-        let stage = VadStage(VadConfig.standard(S), 8u32, collect);
-        var src = MicSource.start(mic, 20u32, 64u32, 32u32, stage);
+        collect.walk(utts);
+        var src, let blocks = MicSource.start(mic, 20u32, 64u32, 32u32);
+        stage.start(blocks);
         // the converter holds back a little of the end: wait for 5.4 s of the 5.7
         expect(waitBlocks(&src, 270u64, false, 20000i64), "1: 5.4 s of blocks were captured");
         let status = src.stop();
@@ -186,12 +201,12 @@ fn main() i32 {
     match Microphone.open(&drv, S) {
       case var Ok(mic) {
         let stuck = Stuck();
-        var src = MicSource.start(mic, 20u32, 8u32, 4u32, stuck);
-        expect(waitBlocks(&src, 300u64, true, 20000i64), "2: the file played into a consumer with no credit");
+        var src, let blocks = MicSource.start(mic, 20u32, 8u32, 4u32);
+        expect(waitBlocks(&src, 300u64, true, 20000i64), "2: the file played into a consumer that took nothing");
         thread.sleep(Duration.fromMillis(100i64));
         actors.waitQuiet();
-        expectUInt(seen.blocks.load(), 0u64, "2: the consumer got nothing while it had no credit");
-        stuck.grant(1000u32);
+        expectUInt(seen.blocks.load(), 0u64, "2: the consumer got nothing while it took nothing");
+        stuck.walk(blocks, 0u64);
         let status = src.stop();
         expect(waitFor(fn() bool { seen.ends.load() == 1u64 }, 10000i64), "2: the stream ended after the last block");
         actors.waitQuiet();
@@ -211,9 +226,11 @@ fn main() i32 {
     let drv = Driver.disk("voiceaudio-test-micsrc.raw", "voiceaudio-test-micsrc-out.raw", "0.2");
     match Microphone.open(&drv, S) {
       case var Ok(mic) {
+        let stage, utts = vadStream(VadConfig.standard(S));
         let collect = Collect();
-        let stage = VadStage(VadConfig.standard(S), 8u32, collect);
-        var src = MicSource.start(mic, 20u32, 64u32, 32u32, stage);
+        collect.walk(utts);
+        var src, let blocks = MicSource.start(mic, 20u32, 64u32, 32u32);
+        stage.start(blocks);
         expect(waitBlocks(&src, 20u64, false, 20000i64), "3: blocks are flowing");
         stage.stop(Ending.Finished);
         expect(waitFor(fn() bool { seen.ends.load() == 1u64 }, 10000i64), "3: the sink was ended by the stop");
@@ -230,6 +247,52 @@ fn main() i32 {
         expectUInt(seen.afterEnd.load(), 0u64, "3: nothing arrived after the end");
       }
       case let Err(e) { require(false, "3: the disk microphone opens"); }
+    }
+  }
+
+  // ---- 4. the latest cell: keep 1, the capture over before anything is walked
+  reset();
+  {
+    let drv = Driver.disk("voiceaudio-test-micsrc.raw", "voiceaudio-test-micsrc-out.raw", "0.05");
+    match Microphone.open(&drv, S) {
+      case var Ok(mic) {
+        let stuck = Stuck();
+        var src, let blocks = MicSource.start(mic, 20u32, 8u32, 1u32);
+        expect(waitBlocks(&src, 300u64, true, 20000i64), "4: the file played into a consumer that took nothing");
+        let status = src.stop();
+        thread.sleep(Duration.fromMillis(100i64));
+        actors.waitQuiet();
+        stuck.walk(blocks, 0u64);
+        expect(waitFor(fn() bool { seen.ends.load() == 1u64 }, 10000i64), "4: the stream ended after the one kept block");
+        actors.waitQuiet();
+        expectUInt(seen.blocks.load(), 1u64, "4: one block was kept: the latest");
+        expectUInt(seen.markers.load(), 1u64, "4: one marker");
+        expectUInt(seen.blocks.load() + seen.markLost.load(), src.captured(), "4: the block + the lost = blocks captured");
+        expectUInt(seen.afterEnd.load(), 0u64, "4: nothing after the end");
+      }
+      case let Err(e) { require(false, "4: the disk microphone opens"); }
+    }
+  }
+
+  // ---- 5. a walker that lets the generator go after 3 blocks stops the attendant, once
+  reset();
+  {
+    let drv = Driver.disk("voiceaudio-test-micsrc.raw", "voiceaudio-test-micsrc-out.raw", "0.2");
+    match Microphone.open(&drv, S) {
+      case var Ok(mic) {
+        let stuck = Stuck();
+        var src, let blocks = MicSource.start(mic, 20u32, 64u32, 32u32);
+        stuck.walk(blocks, 3u64);
+        expect(waitFor(fn() bool { seen.blocks.load() == 3u64 }, 20000i64), "5: three blocks were walked");
+        actors.waitQuiet();
+        thread.sleep(Duration.fromMillis(150i64));
+        let status = src.stop();
+        expectUInt(seen.blocks.load(), 3u64, "5: no block after the generator was let go");
+        expectUInt(src.passed(), 3u64, "5: the attendant passed on three");
+        expect(src.passed() + src.dropped() >= src.captured(), "5: and the rest were dropped, counted");
+        expectUInt(seen.ends.load(), 0u64, "5: the walker saw no end: it left");
+      }
+      case let Err(e) { require(false, "5: the disk microphone opens"); }
     }
   }
 

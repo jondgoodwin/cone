@@ -13,15 +13,16 @@ src/device.cone      Driver, Microphone, Speaker
 src/vad.cone         VadConfig, Vad, Utterance
 src/interrupt.cone   Interrupt: Ctrl-C for a loop of the program's own (SDL's audio swallows it; the header says why)
 src/files.cone       raw f32 and WAV files, linear resampling, channel and span helpers
-src/voicewait.cone   Bell, VadProbe, Heard, SpeechSource: a loop of one thread beside the streams, with no sleep loop
+src/micsource.cone   AudioBlock, AudioBlockGen, MicSource (capture thread and attendant), VadStage (vadStream), UtteranceGen
+src/speakersink.cone SpeakerSink: plays an AudioBlockGen through a feeder thread
+src/voicewait.cone   Bell, VadProbe, Heard, SpeechSource (speechStream): a loop of one thread beside the streams, with no sleep loop
 src/signals.cone     noise, a speech-like voice and a tone with known edges (for tests)
 examples/echo.cone   listen, print each utterance, play it back, barge in (needs a named driver)
 ```
 
 ## Dependencies
 
-`sdl` (the audio stream calls), `audiomixer` (its WAV decoder, `Rng` and `TAU`), `fs`, `path`, `thread`, `time`,
-`collections`, `libc`. Windows alone for now, because `sdl` is.
+`sdl` (the audio stream calls), `audiomixer` (its WAV decoder, `Rng` and `TAU`), `stages` (the thread edge), `actors`, `fs`, `path`, `thread`, `time`, `collections`, `libc`. Windows alone for now, because `sdl` is.
 
 ## NO SOUND UNLESS ASKED: the driver is always named
 
@@ -61,6 +62,31 @@ thread; the stream's lock makes `queue` on one thread and `cutOff` on another sa
   that is in progress; `speaking()` and `speechStartSample()` let a caller react to speech starting (barge-in)
   without waiting for it to end; `setThresholdScale(k)` multiplies both thresholds while the speaker plays and
   bleeds into the microphone.
+
+## Streams of blocks and utterances
+
+Between the threads and the loop the audio moves as value generators (an `Uni` of `actors.AsyncIterator[Result[T,
+AnyError]]`: an `Err` is a failure, the end is a `None`), walked by whoever takes the values.
+
+```
+let stage, utts = vadStream(cfg);                          // VadStage and an UtteranceGen
+var heard = Heard.make(bell, utts);                        // a walker that holds the utterances for a plain thread
+stage.watch(probe);                                        // the detector's state, before 'start'
+var mic, let blocks = MicSource.start(micDev, 20u32, 64u32, 16u32);   // MicSource and an AudioBlockGen
+stage.start(blocks);                                       // the stage walks the blocks
+var sink = SpeakerSink.start(spk, 60u32, 2000u32);
+let speech, voice = speechStream();                        // SpeechSource.speak(x, gen) feeds the AudioBlockGen
+sink.play(voice);                                          // once per sink
+```
+
+`MicSource` keeps the latest blocks only: the capture thread never waits; when the walker is slow the attendant keeps
+the newest `keep` blocks and tells the walker, once, in a marker block (`lost > 0`), how many it dropped. A frame can
+be lost in four places, all counted: the ring full at the capture thread (the newest is refused: `dropped`); the
+attendant trimming the oldest beyond `keep` while no `next()` waits (`dropped`, one marker before the next block); a
+dropped block generator, after which the attendant discards what the thread still pushes (`dropped`); and a stop
+sent to a `VadStage`, which is seen only when the step in hand answers. `VadStage` reads blocks continuously and
+queues its utterances without a bound (they come seconds apart). The thread edge speaks generators on both
+sides: `edge.values()` is the microphone's block generator, and `feed(g)` walks the speaker's.
 
 ## The detector
 

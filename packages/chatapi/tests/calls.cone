@@ -28,7 +28,7 @@ import httpclient;
 import json;
 import env;
 import actors;
-import actorhttp use HttpClient, Server, ServerConfig, Exchange;
+import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpRequest, HttpResponse, HttpQueuedRequest;
 import aio use IoLimits;
 import chatapi use *;
 
@@ -85,83 +85,69 @@ fn completion(content: json.Json, finish: &str) String {
   textOf(&o)
 }
 
-// Answers one request
-actor Handler {
-  ex: Exchange;
-  hits: Sender[u64];
-
-  fn answer(self, status: u16, body: &str) {
-    var head = ResponseHead.make(status);
-    head.headers.add("Content-Type", "application/json");
-    ex.respond(head, String.from(body));
-  }
-
-  pub async fn run(self) {
-    hits.send(1u64);
-    let path = String.from(ex.request.path());
-    if path.view() != "/v1/chat/completions" {
-      ex.text(404u16, "no such path");
-      return;
-    }
-    if ex.request.methodName() != "POST" {
-      ex.text(405u16, "POST only");
-      return;
-    }
-    let auth = String.fromBytes(ex.request.header("authorization"));
-    var want = String.from("Bearer ");
-    want.append(theKey());
-    if auth.view() != want.view() {
-      self.answer(401u16, errorBody("Incorrect API key provided.", "invalid_request_error", "invalid_api_key").view());
-      return;
-    }
-    var doc: json.Json = json.Json.Null;
-    match json.parse(ex.request.body.view()) {
-      case var Ok(ok) {doc <-> ok;}
-      case let Err(e) {
-        self.answer(400u16, errorBody("the body is not JSON", "invalid_request_error", "bad_body").view());
-        return;
-      }
-    }
-    var model = String();
-    match doc.getText("model") {
-      case let Some(s) {model = String.from(s);}
-      case is None {}
-    }
-    let m = model.view();
-    if m == "echo" {
-      self.answer(200u16, completion(json.Json.fromText(ex.request.body.view()), "stop").view());
-    } else if m == "nullcontent" {
-      self.answer(200u16, completion(json.Json.Null, "tool_calls").view());
-    } else if m == "ratelimit" {
-      self.answer(429u16, errorBody("Rate limit reached", "rate_limit_error", "rate_limit_exceeded").view());
-    } else if m == "html502" {
-      var head = ResponseHead.make(502u16);
-      head.headers.add("Content-Type", "text/html");
-      ex.respond(head, String.from("<html><body>Bad Gateway</body></html>"));
-    } else if m == "garbage" {
-      self.answer(200u16, "this is not json");
-    } else if m == "nochoices" {
-      self.answer(200u16, "{\"id\":\"x\",\"choices\":[]}");
-    } else if m == "errorin200" {
-      self.answer(200u16, "{\"error\":{\"message\":\"The server is overloaded\",\"type\":\"server_error\"}}");
-    } else {
-      self.answer(400u16, errorBody("unknown model", "invalid_request_error", "model_not_found").view());
-    }
-  }
+fn jsonReply(status: u16, body: &str) HttpResponse {
+  var head = ResponseHead.make(status);
+  head.headers.add("Content-Type", "application/json");
+  HttpResponse.of(head, String.from(body))
 }
 
-// A request that is never answered, and kept so that it is not dropped (a dropped exchange is answered 500)
-actor Silent {
-  ex: Exchange;
+// The answer to one request, whose body has been read
+fn answerTo(req: &HttpRequest, body: &str) HttpResponse {
+  let path = String.from(req.path());
+  if path.view() != "/v1/chat/completions" {
+    return HttpResponse.bytes(404u16, String.from("no such path"));
+  }
+  if req.methodName() != "POST" {
+    return HttpResponse.bytes(405u16, String.from("POST only"));
+  }
+  let auth = String.fromBytes(req.header("authorization"));
+  var want = String.from("Bearer ");
+  want.append(theKey());
+  if auth.view() != want.view() {
+    return jsonReply(401u16, errorBody("Incorrect API key provided.", "invalid_request_error", "invalid_api_key").view());
+  }
+  var doc: json.Json = json.Json.Null;
+  match json.parse(body) {
+    case var Ok(ok) {doc <-> ok;}
+    case let Err(e) {
+      return jsonReply(400u16, errorBody("the body is not JSON", "invalid_request_error", "bad_body").view());
+    }
+  }
+  var model = String();
+  match doc.getText("model") {
+    case let Some(s) {model = String.from(s);}
+    case is None {}
+  }
+  let m = model.view();
+  if m == "echo" {
+    jsonReply(200u16, completion(json.Json.fromText(body), "stop").view())
+  } else if m == "nullcontent" {
+    jsonReply(200u16, completion(json.Json.Null, "tool_calls").view())
+  } else if m == "ratelimit" {
+    jsonReply(429u16, errorBody("Rate limit reached", "rate_limit_error", "rate_limit_exceeded").view())
+  } else if m == "html502" {
+    var head = ResponseHead.make(502u16);
+    head.headers.add("Content-Type", "text/html");
+    HttpResponse.of(head, String.from("<html><body>Bad Gateway</body></html>"))
+  } else if m == "garbage" {
+    jsonReply(200u16, "this is not json")
+  } else if m == "nochoices" {
+    jsonReply(200u16, "{\"id\":\"x\",\"choices\":[]}")
+  } else if m == "errorin200" {
+    jsonReply(200u16, "{\"error\":{\"message\":\"The server is overloaded\",\"type\":\"server_error\"}}")
+  } else {
+    jsonReply(400u16, errorBody("unknown model", "invalid_request_error", "model_not_found").view())
+  }
 }
 
 actor Acceptor {
   server: Server;
   hits: Sender[u64];
-  held: List[Silent];
+  // Requests that are never answered, and kept so that they are not dropped (a dropped reply is answered 500)
+  held: List[HttpQueuedRequest];
 
   pub async fn open(self, ports: Sender[u16]) {
-    let r = await actorhttp.listen(SocketAddr.localhost(0u16), ServerConfig.make());
+    let r = await actorhttp.listen(SocketAddr.localhost(0u16), ServerConfig.make().routes(HttpRoutes.make().queue("", "/")));
     var res = r;
     match &mut res {
       case var &mut Ok(ok) {server <-> *ok;}
@@ -174,7 +160,7 @@ actor Acceptor {
     while true {
       let n = await server.next();
       match n {
-        case var Ok(ok) {self.route(ok);}
+        case var Ok(ok) {_ = await self.route(ok);}
         case let Err(e) {break;}
       }
     }
@@ -192,14 +178,21 @@ actor Acceptor {
     d.send(1u64);
   }
 
-  fn route(self, ex: Exchange) {
-    if ex.request.body.view().contains("\"model\":\"hang\"") {
-      hits.send(1u64);
-      held.push(Silent(ex));
-      return;
+  async fn route(self, var q: HttpQueuedRequest) u64 {
+    hits.send(1u64);
+    let request, reply = q.(request, reply);
+    var req = request;
+    var text = String();
+    match await req.body.all(1048576usize) {
+      case var Ok(b) {text <-> b;}
+      case let Err(e) {}
     }
-    let h = Handler(ex, hits.clone());
-    h.run();
+    if text.view().contains("\"model\":\"hang\"") {
+      held.push(HttpQueuedRequest(req, reply));
+      return 0u64;
+    }
+    reply.answer(answerTo(&req, text.view()));
+    0u64
   }
 }
 
@@ -373,7 +366,7 @@ fn main() i32 {
   var hrx: Receiver[u64];
   htx, hrx = Channel[u64].make();
   {
-    let acceptor = Acceptor(Server.none(), htx.clone(), List[Silent]());
+    let acceptor = Acceptor(Server.none(), htx.clone(), List[HttpQueuedRequest]());
     acceptor.open(ptx.clone());
     let port = take[u16](&mut prx, 0u16);
     acceptor.serve();
@@ -422,7 +415,7 @@ fn main() i32 {
     var ptx2: Sender[u16];
     var prx2: Receiver[u16];
     ptx2, prx2 = Channel[u16].make();
-    let gone = Acceptor(Server.none(), htx.clone(), List[Silent]());
+    let gone = Acceptor(Server.none(), htx.clone(), List[HttpQueuedRequest]());
     gone.open(ptx2.clone());
     let deadPort = take[u16](&mut prx2, 0u16);
     var stx: OneshotSender[u64];

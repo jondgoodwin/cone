@@ -74,7 +74,7 @@ ignores the parameter and is coerced *after* it has been checked.
 type, the function's return type, and a call's parameter or a struct literal's
 field when the callee is already known (section 7, stage 1). An `if` or block
 given one coerces each branch to it, so `"orbit"` and `"flight"`, arrays of two
-lengths, meet as the `&Array[u8]` wanted; given none, they must meet on their own
+lengths, join as the `&Array[u8]` wanted; given none, they must join on their own
 (section 6), and do not.
 
 So the normal path is `iexpTypeCheckCoerce`:
@@ -151,7 +151,7 @@ for anything else.
    `refMatches`, `arrayMatches`, `fnSigMatches` and the rest. `nbrMatches`
    widens within one kind of number, and leaves `bool` out on both sides: a
    1-bit unsigned to the compiler, it is no number to the language, so it
-   neither widens to an unsigned type nor meets one in a branch
+   neither widens to an unsigned type nor joins one in a branch
    (`nbrFindSuper`). `iexpCoerce` reports a `bool` wanted as a number itself,
    `ErrorBoolNotNbr` naming `T.from(b)`, and injects the conversion so nothing
    that uses the value reports again; an operator or an index that selected no
@@ -188,13 +188,13 @@ for anything else.
    check — a literal goes wherever the author wrote it. `iexpCoerce` retypes
    such a literal before it asks, so this answers only the callers that ask
    without coercing: overload resolution, struct field matching and the branch
-   meet.
+   join.
 4. **Auto-borrow** (`borrowAutoMatches`): can a borrow of the source produce the
    target reference? The borrow `borrowAuto` then injects carries the source
    lval's scope, as `&[]arr` written out would.
 5. **A plain value into an `Option`** (`iexpOptWrapApplies`; Jon, Question 20, 23 Nov
-   2026): where the target is core's `Option[T]` and the source does not meet it as it
-   is but meets `T`, the verdict is `ConvSubtype` and `iexpCoerceShape` builds
+   2026): where the target is core's `Option[T]` and the source does not satisfy it as it
+   is but satisfies `T`, the verdict is `ConvSubtype` and `iexpCoerceShape` builds
    `Some(value)` (`propagateWrap`) and type checks it, so a return, a tail, an
    initializer, a store and an argument all take it. One level: `??i32` takes
    `Some(5)` and refuses `5`, and `None` is the outer `None`. Never a `Result`:
@@ -249,12 +249,25 @@ permission: `iexpViewpointPerm` reads a `&uni` held behind a writable reference
 that is not `uni` as `mut`, so `&uni **r` and `&imm **r` are `ErrorBadPerm`,
 while `&mut **r`, `&**r` and a store `**r = v` stay.
 
-Four uses make no reborrow, so each asks the same (`borrowUniSharedPlace`,
+A `&uni` held where the path allows is reborrowed also where the conversion
+changes its kind or type (`borrowUniReborrowsAcross`, `borrowUniReborrowAcross`:
+`borrowUniReborrows` without the same-kind test): a `&uni Thing` made a virtual
+reference `&<imm Named`, a `&uni` array made a slice, a `&uni Derived` made an
+`&imm Base` (`iexpCoerce`'s `ConvSubtype` and `CastSubtype`, after the shared-path
+check below). The reborrow `&perm *p` keeps the type, and the conversion is made on
+it, so the converted reference holds the loan; copied as it was, it was a second
+path to the referent with no loan, and a write through the `&uni` freed or changed
+what it pointed at (`ref_flow_uni_convert_loan`; `ref_uni_convert_success` what
+runs). A `&uni Derived` wanted as `&uni Base` stays a move (`CastSubtype`, wanted
+permission `uni`), so no second `&uni` is left.
+
+Four uses make no reborrow where the path is shared, so each asks the same (`borrowUniSharedPlace`,
 `borrowUniSharedRefused`: `ErrorBadPerm`):
 
 - a coercion that builds a conversion, to a virtual reference, a slice or
   another type of reference (`iexpCoerce`'s `CastSubtype` and `ConvSubtype`),
-  wanting `&uni` or `&imm`;
+  wanting `&uni` or `&imm`, from a `&uni` held in a shared place (one held
+  uniquely is reborrowed, above);
 - a pattern written `&uni` or `&imm`, a variant's (`castIsTypeCheck`) or a
   trait's virtual reference (`castTraitIsCheck`). A pattern that adopts
   the matched reference (`castPatternAdoptRef`) adopts `&mut` or `&`, as the
@@ -266,6 +279,15 @@ Four uses make no reborrow, so each asks the same (`borrowUniSharedPlace`,
 - a value given by a block, an `if` or a `match` arm. What receives it may be
   typed `&imm`, which does not move, so flow asks the arm's value itself
   (`flowHandsMoved`) and refuses the move out (`ErrorMoveOut`).
+
+A `&uni` held in a place reached through a borrow that only reads (`*r` for
+`r: & &uni Shape`) lends only `&`, which a pattern written `&mut` or `&<mut` asks
+more than (`borrowUniReadPathRefused`, `ErrorBadPerm`, called beside
+`borrowUniSharedRefused` in `castIsTypeCheck` and `castTraitIsCheck`). `permMatches`
+takes `mut` from `uni` and nothing else applied the viewpoint rule, so the pattern
+wrote through a `&` (row 1048; a permission hole, no use after free found). The
+check is for a held `&uni` only: a `& &mut` and a `&mut &uni` keep their `&mut`
+patterns (`borrowHeldRefLendRefused` is wider, and is not used here for that reason).
 
 An owning reference that is its value's only holder (`borrowOwnerLendsUni`: a
 move-typed owner, a `Uni` or a `Rc` still `uni`, held in a place), wanted as a
@@ -295,11 +317,11 @@ dispatched through, is reborrowed (`borrowUniReborrows`, and `fnCallLendVirtOwne
 for the receiver, with the permission `self` declares), so a second call is no use
 after a move (Bug 19). The written spelling `&uni *v` is still refused (1031).
 
-**One rule, spelled once, for a callable meeting a signature** (`fnSigMeetKind`):
+**One rule, spelled once, for a callable satisfying a signature** (`fnSigMeetKind`):
 a function reference's type (`fnSigMatches`), a callable made of a plain function
 (`&<fn`, `refvirtMatchesRef`), an owner `Uni[fn(sig)]` (`typelit.c`), a generic's
-`fn(sig)` constraint (`genericSigMeets`), a module meeting a module trait
-(`modtrait.c`) and a method meeting a trait's (`fnSigVrefMeets`) all ask it, and
+`fn(sig)` constraint (`genericSigMeets`), a module satisfying a module trait
+(`modtrait.c`) and a method satisfying a trait's (`fnSigVrefMeets`) all ask it, and
 the variance is easy to get backwards:
 **parameters are contravariant** (`itypeMatches` is asked from the implementation's
 to the requirement's), **the return type is covariant**, and the verdict is the
@@ -307,21 +329,21 @@ most expensive of all the parts. A part that is a `CastSubtype` must also be one
 layout (`fnSigRecastSameLayout`): a call through the requirement passes and reads
 the value as the requirement has it, so a reference or an enrichment and its base
 recasts, and a variant held by value for its enum (or the reverse), or an array
-of them, does not: it would be read as another value, so it does not meet, and the
+of them, does not: it would be read as another value, so it does not satisfy, and the
 mismatch is `ErrorFnRefByValue` on every route (`fnSigLayoutDiff` finds the
 position, `fnSigLayoutSpell` words it; each route puts it in its own message),
 naming the position. A conversion (`ConvSubtype`: a wider number, a value made an
-`Option`, a reference made a virtual one) never meets. The calling convention each
+`Option`, a reference made a virtual one) never satisfies. The calling convention each
 is marked for must be the same (`ccall`), except for a method's. The lifetimes
-named on the two signatures meet as a method's do (`lifeSigMeets`, below), on
+named on the two signatures satisfy as a method's do (`lifeSigMeets`, below), on
 every route: a plain function reference once demanded that they agree
 exactly (`lifeSigsAgree`), so a function whose result holds fewer borrows than
 the type says was refused where the same function standing as a trait's method
 was not. Two signatures that promise differently are still two types
 (`fnSigEqual` includes `lifeSigsAgree`, spelled apart by `lifeSigSpell`).
-A module's or a struct's method meets a
+A module's or a struct's method satisfies a
 trait's requirement (`fnSigVrefEqual`, or `fnSigVrefMeets` where its types are
-a recast's difference from the requirement's: nodes/struct.md, "A method meets a
+a recast's difference from the requirement's: nodes/struct.md, "A method satisfies a
 requirement as a subtype"; every other route above asks the same test,
 `fnSigMeets`) where it promises at least what the
 requirement does (`lifeSigMeets`), digit by digit of the same promises: its
@@ -330,12 +352,12 @@ the requirement's may not; a parameter is `'static` only where the
 requirement's is; a struct's slots are named apart wherever the requirement's
 are. A parameter is stored through only where another parameter could lend
 something to store, so a lone `self: &mut` is not (`lifeSigPromises`): a
-cursor's `next(self: &mut) Option[&'a T]` meets `Iterator[&T]`'s `next`, which
+cursor's `next(self: &mut) Option[&'a T]` satisfies `Iterator[&T]`'s `next`, which
 names no lifetime and whose `Self` holds no borrow. Where a method has another
 parameter, the requirement's receiver stands as the implementor's in deciding
 that it is stored through (a trait's `&mut Self` holds no borrow to say so), and
 what may flow into it stays what the requirement writes: a lifetime-generic
-struct's method with an `i32` parameter meets the trait's, and one that stores
+struct's method with an `i32` parameter satisfies the trait's, and one that stores
 its parameter does not meet one that stores nothing. So a method may return `'static`, or a longer lifetime, where the trait's
 result may hold its receiver, and take any borrow where the trait asks for a
 `'static` one, as Rust's more general impl may. What a signature promises is read part by part of each
@@ -388,14 +410,14 @@ case or `else` that can never run is `ErrorMatchUnreachable`.
   have widened the type in common to their trait, a third is asked for a
   supertype of *the trait and a variant*, not of two variants. `structFindSuper`
   and `structRefFindSuper` answer both shapes. Answering only the first unifies
-  two branches and fails on three. Two references of one permission meet only
+  two branches and fails on three. Two references of one permission join only
   through their pointees, and only struct pointees have a supertype: `&i32` and
   `&i64`, or a `&Point` and an `&i64`, have none. `structRefFindSuper` is handed
   any two pointees, so it is the one that checks both are structs. A writing
-  reference meets at a base only where each branch coerces to it, so `&mut` stays
+  reference joins at a base only where each branch coerces to it, so `&mut` stays
   invariant (`refFindSuper`). Two
-  references or slices differing only in permission meet at the least permission
-  both coerce to (`refPermJoin`; [References](../nodes/references.md), "Meeting
+  references or slices differing only in permission join at the least permission
+  both coerce to (`refPermJoin`; [References](../nodes/references.md), "Joining
   two reference types").
 - **a real type**: every branch is matched against it directly, and the type in
   common becomes the expected supertype as soon as two branches differ.
@@ -707,7 +729,7 @@ renamed by its first occurrence (`lifeCanonBrands`): `List[&'=a Node['=a]]` is
 `List[&'=1 Node['=1]]` and `List[&'=a Node['=b]]` is `List[&'=1 Node['=2]]`,
 one instance per pattern of equal brands (not per brand), and the memo
 compares those names too (`lifeBrandsEqual`). A call through it binds each
-place afresh. A trait method's requirement is met by an instance at that
+place afresh. A trait method's requirement is satisfied by an instance at that
 pattern: its receiver is the implementor, whatever the trait spells it as,
 so `lifeSigBrandsAgree` reads the requirement's first parameter as the
 implementation's when the two are a method and its requirement

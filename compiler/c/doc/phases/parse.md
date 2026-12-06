@@ -1031,8 +1031,8 @@ parameters are judged where each actor that conforms is, not at the trait.
 **A bound may name an actor trait.** `fn connect[S: ChunkSink](s: S)` and
 `[S: Subscriber[Click]]` read as a type, not a trait, since an actor trait's name is
 its handle, a struct (`genericNamedActorTrait`, so the bound is kept as a condition
-and not refused as `ErrorGenParmConstr`). A type is met by itself alone, and an
-actor's handle that conforms meets it too (`actorTraitMeets`, the same check as the
+and not refused as `ErrorGenParmConstr`). A type is satisfied by itself alone, and an
+actor's handle that conforms satisfies it too (`actorTraitMeets`, the same check as the
 conversion's, silent); a generic body is cloned at its arguments, so it calls the
 actor's own methods directly, and no handle and no table are made.
 An actor that does not conform is `ErrorWhereUnmet`, as for any bound.

@@ -1,49 +1,58 @@
 // An HTTP body decoded as it arrives: two plain functions over actorhttp's BodyStream.
-// 'request' asks for the encodings this can decode; 'to' reads the response's head
-// and sends the body to the caller's sink, with the stage the head's Content-Encoding
-// names (gzip, deflate, zstd or br: 'TransformStage[deflate.Inflater]',
-// 'TransformStage[zstd.Decompressor]' or 'TransformStage[brotli.Decompressor]') put between the body and the sink, or none for a
-// body that is not encoded. What reaches the caller's sink is the decoded bytes, chunk
-// by chunk, and the one 'end'.
+// 'request' asks for the encodings this can decode; 'decoded' reads the response's head
+// and gives its body as a generator of decoded pieces (stages.PieceGen): the body
+// through the codec the head's Content-Encoding names (gzip, deflate, zstd or br:
+// stages.transformed with deflate.Inflater, zstd.Decompressor or brotli.Decompressor),
+// or the body itself when it is not encoded.
 //
-//   let sink = MySink();                                           // a ChunkSink
-//   let body = await client.stream(httpdecode.request(req))?;     // Result[BodyStream, FetchError]
-//   httpdecode.to(body, sink, actorhttp.defaultMaxBody);          // reads the head, sends the body on
+//   var req = httpdecode.request(Request.get(url));
+//   let r = await client.stream(req);                              // Result[BodyStream, FetchError]
+//   ...match r to 'body', read body.status and body.headers...
+//   var pieces = httpdecode.decoded(body, actorhttp.defaultMaxBody);
+//   let step = await pieces.next(None[IoBuf]);                     // Some(Ok(bytes)), Some(Err(why)), None at the end
+//
+// 'decoded' takes the BodyStream: what a caller wants of its status and headers is
+// read first. The generator may be walked here, or moved into a stage or another actor.
 //
 // WHY A PACKAGE OF ITS OWN. A codec stage needs its codec, and a program that
 // imports actorhttp should not link deflate, zstd and brotli (whose static dictionary is 122 KB)
 // unless it decodes. So this
 // package, which imports both, sits over actorhttp and stages; neither imports it.
 //
-// THE CREDIT is still the fetch's one window: 'body.to' attaches the decoder stage
-// as the body's sink, and the stage gives its input chunk back once it has fed it and
-// pulled its output out, so a slow sink slows the stage, the stage the fetch.
+// WHAT IS HELD. An encoded body's codec runs in a stage of its own, a bounded
+// number of pieces ahead of the walker (stages.transformed). The stage steps the
+// body only when it has room, so a slow walker slows the stage and the stage the
+// fetch: what is held is the fetch's window and the stage's few buffers.
 //
 // THE LIMIT bounds bytes OUT, the DECODED output: 'limit' is what the
 // decompression may produce (past it the decoder fails with the codec's own
-// TooLarge error, and the sink's one end is Failed). This differs from
+// TooLarge error, and the stream ends with that Err). A body that is not encoded
+// is not held to it. This differs from
 // fetchWhole (and get/send), whose limit counts bytes ON THE WIRE, the
 // undecoded body. Use actorhttp.defaultMaxBody, the same number, so that a
 // decoded body is held to the same bound as an undecoded one; the wire side of
 // a compressed body is not bounded by it.
 //
-// HOW IT ENDS. The caller's sink gets exactly one 'end' on every path 'to' takes. A
-// corrupt or oversized stream ends the sink Failed (the codec's own error, message
-// and typed error intact), and the failed stage's stop ends the fetch, so the
-// server's remaining bytes are not read. A Content-Encoding this package cannot
-// decode (several codings listed, or one not named here) ends the sink Failed("httpdecode: unsupported
-// Content-Encoding") at once, with no 'attach' and no chunk, and the body is dropped,
-// which cancels the fetch. A failure before the head is the caller's Err from
-// 'client.stream': the caller still has the sink and 'to' was never called, so the
-// sink is untouched. 'Content-Encoding' stays in the head as the server sent it.
+// HOW IT ENDS. A whole body ends with None. A corrupt or oversized stream gives one
+// Err (the codec's own, message and typed error intact) and ends; the body is
+// dropped, which cancels the fetch, so the server's remaining bytes are not read.
+// A Content-Encoding this package cannot decode (several codings listed, or one not
+// named here) gives one Err("httpdecode: unsupported Content-Encoding") and ends, the
+// body dropped at once. A body that fails on the way gives its own Err (the
+// FetchError, as BodyStream.body's), and a walker whose group is cut gets a
+// cancelgroups.Cancelled. Dropping the generator before its end cancels the fetch.
+// A failure before the head is the caller's Err from 'client.stream': there is no
+// body to decode then. 'Content-Encoding' stays in the head as the server sent it.
 
 mod httpdecode;
 
-import collections use AnyError;
+import actors;
+import collections use Deque, AnyError;
+import iobuf use IoBuf;
 import http use *;
 import httpclient;
 import actorhttp use BodyStream;
-import stages use ChunkSink, Ending, TransformStage;
+import stages use PieceGen, PieceItem, transformed;
 import deflate;
 import zstd;
 import brotli;
@@ -80,41 +89,47 @@ fn codingOf(h: &HttpHeaders) Coding {
   }
 }
 
-// The request with Accept-Encoding for the encodings 'to' can decode, unless it names its own
+// The request with Accept-Encoding for the encodings 'decoded' can decode, unless it names its own
 pub fn request(req: httpclient.Request) httpclient.Request {
   var r = req;
   if !r.headers.has("Accept-Encoding") {r.headers.add("Accept-Encoding", acceptEncoding);}
   r
 }
 
-// The body sent to 'sink', decoded as its head's Content-Encoding says; 'limit' bounds the
-// decoded bytes. The sink gets exactly one 'end' (see HOW IT ENDS). Before the head there is no
-// body, so there is nothing to call this with: when 'client.stream(httpdecode.request(req))'
-// answers Err, the sink was never handed over and was never touched, and it is still the
-// caller's to end (or drop)
-pub fn to(body: BodyStream, sink: ChunkSink, limit: usize) {
-  let c = codingOf(&body.headers);
+// The stream of a body this package cannot decode: one Err. It yields a value popped from a queue and moves no local
+// (actorhttp's stream.cone says why: a compiler bug)
+async fn unsupported() yields fn(back: Option[IoBuf]) PieceItem {
+  var out = Deque[PieceItem]();
+  out.push(Err[IoBuf, AnyError](AnyError.msg("httpdecode: unsupported Content-Encoding")));
+  yield out.popFront().unwrap();
+}
+
+// The response's body, decoded as its head's Content-Encoding says; 'limit' bounds the
+// decoded bytes (see THE LIMIT and HOW IT ENDS)
+pub fn decoded(resp: BodyStream, limit: usize) PieceGen {
+  let c = codingOf(&resp.headers);
   let lim = u64.from(limit);
+  let status, body = resp.(status, body);
   if c == Coding.Gzip {
     var t = deflate.Inflater.make(deflate.Format.Gzip);
     t.setLimit(lim);
-    body.to(TransformStage[deflate.Inflater](sink, t));
+    transformed(body, t)
   } else if c == Coding.Zlib {
     var t = deflate.Inflater.make(deflate.Format.Zlib);
     t.setLimit(lim);
-    body.to(TransformStage[deflate.Inflater](sink, t));
+    transformed(body, t)
   } else if c == Coding.Zstd {
     var t = zstd.Decompressor.make();
     t.setLimit(lim);
-    body.to(TransformStage[zstd.Decompressor](sink, t));
+    transformed(body, t)
   } else if c == Coding.Brotli {
     var t = brotli.Decompressor.make();
     t.setLimit(lim);
-    body.to(TransformStage[brotli.Decompressor](sink, t));
+    transformed(body, t)
   } else if c == Coding.Identity {
-    body.to(sink);
+    body
   } else {
-    // 'body' is dropped on return, unchosen: its final cancels the fetch
-    sink.end(Ending.Failed(AnyError.msg("httpdecode: unsupported Content-Encoding")));
+    // 'body' is dropped on return, unwalked: its finalizer cancels the fetch
+    Uni(unsupported())
   }
 }

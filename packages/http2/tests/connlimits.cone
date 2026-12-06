@@ -58,7 +58,7 @@ fn req(method: &str, path: &str) RequestHead {
 // Moving bytes
 // ---------------------------------------------------------------------------
 
-fn feed(to: &mut Connection, c: &mut Chain, piece: usize, now: Instant) usize {
+fn feed(to: &uni Connection, c: &uni Chain, piece: usize, now: Instant) usize {
   var total = 0usize;
   while c.len() > 0usize && !to.isClosed() {
     var n = c.len();
@@ -77,12 +77,12 @@ fn feed(to: &mut Connection, c: &mut Chain, piece: usize, now: Instant) usize {
   total
 }
 
-fn pass(from: &mut Connection, to: &mut Connection, piece: usize, now: Instant) usize {
+fn pass(from: &uni Connection, to: &uni Connection, piece: usize, now: Instant) usize {
   var out = from.pollTransmit(now);
-  feed(to, &mut out, piece, now)
+  feed(to, &uni out, piece, now)
 }
 
-fn settle(a: &mut Connection, b: &mut Connection, now: Instant) {
+fn settle(a: &uni Connection, b: &uni Connection, now: Instant) {
   var rounds = 0u32;
   while rounds < 100000u32 {
     let x = pass(a, b, 1048576usize, now);
@@ -111,7 +111,7 @@ fn errText(e: &HttpError) String {
   s
 }
 
-fn drain(c: &mut Connection, release: bool) String {
+fn drain(c: &uni Connection, release: bool) String {
   var log = String();
   var going = true;
   while going {
@@ -190,53 +190,53 @@ fn peerWith(fc: FrameConfig, client: bool) Peer {
 }
 
 // A test client, its preface and empty SETTINGS handed to the server
-fn rawClient(s: &mut Connection, now: Instant) Peer {
+fn rawClient(s: &uni Connection, now: Instant) Peer {
   var p = peerWith(FrameConfig.make(), true);
   s.handleInput(buf("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"), now);
   let w = p.w.settings(List[Setting]().view());
-  send(&mut p, s, now);
+  send(&uni p, s, now);
   p
 }
 
 fn rawServer() Peer {peerWith(FrameConfig.make(), false)}
 
-fn send(p: &mut Peer, c: &mut Connection, now: Instant) {
+fn send(p: &uni Peer, c: &uni Connection, now: Instant) {
   var out = p.w.take();
-  let n = feed(c, &mut out, 1048576usize, now);
+  let n = feed(c, &uni out, 1048576usize, now);
 }
 
 // Bytes handed to c as they are: a frame written by hand
-fn sendRaw(c: &mut Connection, kind: u8, flags: u8, stream: u32, payload: &'p Array[u8], now: Instant) {
+fn sendRaw(c: &uni Connection, kind: u8, flags: u8, stream: u32, payload: &'p Array[u8], now: Instant) {
   var b = IoBuf(frameHeaderLen + payload.len);
   FrameHeader(payload.len, kind, flags, stream).write(&mut b.spare()[0usize ..< frameHeaderLen]);
   b.setLen(frameHeaderLen);
   let n = b.append(payload);
   var ch = Chain.make(67108864usize);
   let over = ch.push(b);
-  let fed = feed(c, &mut ch, 1048576usize, now);
+  let fed = feed(c, &uni ch, 1048576usize, now);
 }
 
-fn requestBlock(p: &mut Peer, path: &str) List[u8] {
+fn requestBlock(p: &uni Peer, path: &str) List[u8] {
   var f = List[HeaderField]();
   f.push(HeaderField.make(":method", "GET"));
   f.push(HeaderField.make(":scheme", "https"));
   f.push(HeaderField.make(":authority", "example.com"));
   f.push(HeaderField.make(":path", path));
   var out = List[u8]();
-  p.enc.encode(f.view(), &mut out);
+  p.enc.encode(f.view(), &uni out);
   out
 }
 
-fn statusBlock(p: &mut Peer, status: &str) List[u8] {
+fn statusBlock(p: &uni Peer, status: &str) List[u8] {
   var f = List[HeaderField]();
   f.push(HeaderField.make(":status", status));
   var out = List[u8]();
-  p.enc.encode(f.view(), &mut out);
+  p.enc.encode(f.view(), &uni out);
   out
 }
 
 // What c sends, read by the peer, as text
-fn heard(p: &mut Peer, c: &mut Connection, now: Instant) String {
+fn heard(p: &uni Peer, c: &uni Connection, now: Instant) String {
   var out = c.pollTransmit(now);
   while out.segments() > 0usize {
     match out.popFront() {
@@ -253,7 +253,7 @@ fn heard(p: &mut Peer, c: &mut Connection, now: Instant) String {
   var log = String();
   var going = true;
   while going {
-    match p.r.next(&mut p.inbox) {
+    match p.r.next(&uni p.inbox) {
       case is NeedData {going = false;}
       case let Failed(f) {
         log.append("ERR ");
@@ -261,13 +261,13 @@ fn heard(p: &mut Peer, c: &mut Connection, now: Instant) String {
         log.append(";");
         going = false;
       }
-      case let Got(g) {frameText(p, g.frame, &mut log);}
+      case let Got(g) {frameText(p, g.frame, &uni log);}
     }
   }
   log
 }
 
-fn frameText(p: &mut Peer, f: Frame, log: &mut String) {
+fn frameText(p: &uni Peer, f: Frame, log: &uni String) {
   match f {
     case let Data(d) {
       log.append("DATA ");
@@ -281,7 +281,7 @@ fn frameText(p: &mut Peer, f: Frame, log: &mut String) {
       log.appendUInt(u64.from(h.stream));
       if h.endStream {log.append(" end");}
       var fields = List[HeaderField]();
-      match p.dec.decode(h.block.view(), &mut fields) {
+      match p.dec.decode(h.block.view(), &uni fields) {
         case let Ok(n) {
           var i = 0usize;
           while i < fields.len() {
@@ -370,30 +370,30 @@ fn serverStreamLimit() {
   var cfg = Config.make();
   cfg.maxConcurrentStreams = 2u32;
   var s = Connection.server(cfg, at(0));
-  var p = rawClient(&mut s, at(0));
-  let h0 = heard(&mut p, &mut s, at(0));
+  var p = rawClient(&uni s, at(0));
+  let h0 = heard(&uni p, &uni s, at(0));
   expect(has(&h0, "SETTINGS 3=2 "), "the server advertises SETTINGS_MAX_CONCURRENT_STREAMS 2");
-  let b1 = requestBlock(&mut p, "/1");
+  let b1 = requestBlock(&uni p, "/1");
   p.w.headers(1u32, b1.view(), false);
-  let b3 = requestBlock(&mut p, "/3");
+  let b3 = requestBlock(&uni p, "/3");
   p.w.headers(3u32, b3.view(), false);
-  let b5 = requestBlock(&mut p, "/5");
+  let b5 = requestBlock(&uni p, "/5");
   p.w.headers(5u32, b5.view(), true);
-  send(&mut p, &mut s, at(1));
-  expectStr(heard(&mut p, &mut s, at(1)).view(), "WU 1 11142;WU 3 11142;RST 5 REFUSED_STREAM;", "the first two streams are raised from their floor 5242 to 16384 on open; the third is refused, safe to retry");
-  expectStr(drain(&mut s, true).view(), "req 1;req 3;", "the first two are taken");
+  send(&uni p, &uni s, at(1));
+  expectStr(heard(&uni p, &uni s, at(1)).view(), "WU 1 11142;WU 3 11142;RST 5 REFUSED_STREAM;", "the first two streams are raised from their floor 5242 to 16384 on open; the third is refused, safe to retry");
+  expectStr(drain(&uni s, true).view(), "req 1;req 3;", "the first two are taken");
   // A stream the peer resets still counts until its events are taken
   let r3 = p.w.rstStream(3u32, ErrorCode.Cancel);
-  let b7 = requestBlock(&mut p, "/7");
+  let b7 = requestBlock(&uni p, "/7");
   p.w.headers(7u32, b7.view(), true);
-  send(&mut p, &mut s, at(2));
-  expectStr(heard(&mut p, &mut s, at(2)).view(), "RST 7 REFUSED_STREAM;", "a reset stream whose event is untaken still counts (R14)");
-  expectStr(drain(&mut s, true).view(), "reset 3 reset CANCEL stream;", "the program hears of the reset");
-  let b9 = requestBlock(&mut p, "/9");
+  send(&uni p, &uni s, at(2));
+  expectStr(heard(&uni p, &uni s, at(2)).view(), "RST 7 REFUSED_STREAM;", "a reset stream whose event is untaken still counts (R14)");
+  expectStr(drain(&uni s, true).view(), "reset 3 reset CANCEL stream;", "the program hears of the reset");
+  let b9 = requestBlock(&uni p, "/9");
   p.w.headers(9u32, b9.view(), true);
-  send(&mut p, &mut s, at(3));
-  expectStr(heard(&mut p, &mut s, at(3)).view(), "", "once it is taken, the next stream is accepted");
-  expectStr(drain(&mut s, true).view(), "req 9;end 9;", "and read");
+  send(&uni p, &uni s, at(3));
+  expectStr(heard(&uni p, &uni s, at(3)).view(), "", "once it is taken, the next stream is accepted");
+  expectStr(drain(&uni s, true).view(), "req 9;end 9;", "and read");
 }
 
 fn clientQueue() {
@@ -403,7 +403,7 @@ fn clientQueue() {
   scfg.maxConcurrentStreams = 2u32;
   var c = Connection.client(cfg, at(0));
   var s = Connection.server(scfg, at(0));
-  settle(&mut c, &mut s, at(0));
+  settle(&uni c, &uni s, at(0));
   expectUInt(u64.from(c.peerMaxConcurrentStreams()), 2u64, "the client has the server's limit");
   var sent = 0u32;
   while c.canSendRequest() {
@@ -417,7 +417,7 @@ fn clientQueue() {
   var most = 0u32;
   var rounds = 0u32;
   while done < 5u32 && rounds < 50u32 {
-    settle(&mut c, &mut s, at(1));
+    settle(&uni c, &uni s, at(1));
     if c.openLocalStreams() > most {most = c.openLocalStreams();}
     var going = true;
     while going {
@@ -427,7 +427,7 @@ fn clientQueue() {
         else {going = false;}
       }
     }
-    settle(&mut c, &mut s, at(1));
+    settle(&uni c, &uni s, at(1));
     going = true;
     while going {
       match c.pollEvent() {
@@ -449,7 +449,7 @@ fn clientQueue() {
 
 // Open a stream and reset it, n times, the server's program taking its
 // events each time
-fn openAndReset(p: &mut Peer, s: &mut Connection, first: u32, n: u32, now: Instant) u32 {
+fn openAndReset(p: &uni Peer, s: &uni Connection, first: u32, n: u32, now: Instant) u32 {
   var id = first;
   var k = 0u32;
   while k < n {
@@ -467,53 +467,53 @@ fn openAndReset(p: &mut Peer, s: &mut Connection, first: u32, n: u32, now: Insta
 
 fn rapidReset() {
   var s = Connection.server(Config.make(), at(0));
-  var p = rawClient(&mut s, at(0));
-  let h0 = heard(&mut p, &mut s, at(0));
-  var next = openAndReset(&mut p, &mut s, 1u32, 200u32, at(1));
+  var p = rawClient(&uni s, at(0));
+  let h0 = heard(&uni p, &uni s, at(0));
+  var next = openAndReset(&uni p, &uni s, 1u32, 200u32, at(1));
   expect(!s.isClosed(), "200 streams reset by the peer in one interval: the default maxPeerResets, allowed");
   // A new interval starts the count again
-  next = openAndReset(&mut p, &mut s, next, 200u32, at(31000));
+  next = openAndReset(&uni p, &uni s, next, 200u32, at(31000));
   expect(!s.isClosed(), "200 more, 30 s later: allowed");
-  let b = requestBlock(&mut p, "/r");
+  let b = requestBlock(&uni p, "/r");
   p.w.headers(next, b.view(), false);
   let r = p.w.rstStream(next, ErrorCode.Cancel);
-  send(&mut p, &mut s, at(31001));
-  expect(has(&heard(&mut p, &mut s, at(31001)), "GOAWAY " ), "the 201st in the interval: GOAWAY");
+  send(&uni p, &uni s, at(31001));
+  expect(has(&heard(&uni p, &uni s, at(31001)), "GOAWAY " ), "the 201st in the interval: GOAWAY");
   expect(s.isClosed(), "and the connection ends");
-  expect(has(&drain(&mut s, true), "failed too large ENHANCE_YOUR_CALM conn;"), "ENHANCE_YOUR_CALM, a bound passed");
+  expect(has(&drain(&uni s, true), "failed too large ENHANCE_YOUR_CALM conn;"), "ENHANCE_YOUR_CALM, a bound passed");
 }
 
 fn rapidResetSmall() {
   var cfg = Config.make();
   cfg.maxPeerResets = 3u32;
   var s = Connection.server(cfg, at(0));
-  var p = rawClient(&mut s, at(0));
-  let h0 = heard(&mut p, &mut s, at(0));
-  let next = openAndReset(&mut p, &mut s, 1u32, 3u32, at(1));
+  var p = rawClient(&uni s, at(0));
+  let h0 = heard(&uni p, &uni s, at(0));
+  let next = openAndReset(&uni p, &uni s, 1u32, 3u32, at(1));
   expect(!s.isClosed(), "maxPeerResets 3: three allowed");
-  let b = requestBlock(&mut p, "/r");
+  let b = requestBlock(&uni p, "/r");
   p.w.headers(next, b.view(), false);
   let r = p.w.rstStream(next, ErrorCode.Cancel);
-  send(&mut p, &mut s, at(2));
-  let h = heard(&mut p, &mut s, at(2));
+  send(&uni p, &uni s, at(2));
+  let h = heard(&uni p, &uni s, at(2));
   expect(has(&h, "GOAWAY 7 ENHANCE_YOUR_CALM"), "the fourth: GOAWAY ENHANCE_YOUR_CALM, naming the last stream taken");
 }
 
 // MadeYouReset: frames that make the server reset the stream itself
 fn madeYouReset() {
   var s = Connection.server(Config.make(), at(0));
-  var p = rawClient(&mut s, at(0));
-  let h0 = heard(&mut p, &mut s, at(0));
+  var p = rawClient(&uni s, at(0));
+  let h0 = heard(&uni p, &uni s, at(0));
   var id = 1u32;
   var k = 0u32;
   var rsts = 0usize;
   while k < 201u32 {
-    let b = requestBlock(&mut p, "/m");
+    let b = requestBlock(&uni p, "/m");
     p.w.headers(id, b.view(), false);
-    send(&mut p, &mut s, at(1));
-    sendRaw(&mut s, typeWindowUpdate, 0u8, id, buf("\x00\x00\x00\x00").view(), at(1));
-    let log = drain(&mut s, true);
-    let h = heard(&mut p, &mut s, at(1));
+    send(&uni p, &uni s, at(1));
+    sendRaw(&uni s, typeWindowUpdate, 0u8, id, buf("\x00\x00\x00\x00").view(), at(1));
+    let log = drain(&uni s, true);
+    let h = heard(&uni p, &uni s, at(1));
     rsts = rsts + count(&h, "RST ");
     if k < 200u32 {expect(!s.isClosed(), "a WINDOW_UPDATE of 0, reset by the server: allowed up to maxLocalResets");}
     else {expect(has(&h, "GOAWAY ") && has(&h, "ENHANCE_YOUR_CALM"), "the 201st reset the server would send: GOAWAY ENHANCE_YOUR_CALM instead");}
@@ -529,33 +529,33 @@ fn madeYouReset() {
 
 fn continuationFlood() {
   var s = Connection.server(Config.make(), at(0));
-  var p = rawClient(&mut s, at(0));
-  let h0 = heard(&mut p, &mut s, at(0));
-  let b = requestBlock(&mut p, "/c");
-  sendRaw(&mut s, typeHeaders, 0u8, 1u32, b.view(), at(1));
+  var p = rawClient(&uni s, at(0));
+  let h0 = heard(&uni p, &uni s, at(0));
+  let b = requestBlock(&uni p, "/c");
+  sendRaw(&uni s, typeHeaders, 0u8, 1u32, b.view(), at(1));
   var k = 0u32;
   while k < 8u32 {
-    sendRaw(&mut s, typeContinuation, 0u8, 1u32, buf("\x40\x01a\x01b").view(), at(1));
+    sendRaw(&uni s, typeContinuation, 0u8, 1u32, buf("\x40\x01a\x01b").view(), at(1));
     k = k + 1u32;
   }
   expect(!s.isClosed(), "eight CONTINUATIONs (maxContinuations) held");
-  sendRaw(&mut s, typeContinuation, 0u8, 1u32, buf("\x40\x01a\x01b").view(), at(1));
-  expect(has(&heard(&mut p, &mut s, at(1)), "GOAWAY 0 ENHANCE_YOUR_CALM"), "the ninth: GOAWAY ENHANCE_YOUR_CALM before its block is decoded");
-  expectStr(drain(&mut s, true).view(), "failed too large ENHANCE_YOUR_CALM conn;closed;", "the program hears the connection fail");
+  sendRaw(&uni s, typeContinuation, 0u8, 1u32, buf("\x40\x01a\x01b").view(), at(1));
+  expect(has(&heard(&uni p, &uni s, at(1)), "GOAWAY 0 ENHANCE_YOUR_CALM"), "the ninth: GOAWAY ENHANCE_YOUR_CALM before its block is decoded");
+  expectStr(drain(&uni s, true).view(), "failed too large ENHANCE_YOUR_CALM conn;closed;", "the program hears the connection fail");
 }
 
 fn emptyFrames() {
   var s = Connection.server(Config.make(), at(0));
-  var p = rawClient(&mut s, at(0));
-  let h0 = heard(&mut p, &mut s, at(0));
-  let b = requestBlock(&mut p, "/e");
+  var p = rawClient(&uni s, at(0));
+  let h0 = heard(&uni p, &uni s, at(0));
+  let b = requestBlock(&uni p, "/e");
   p.w.headers(1u32, b.view(), false);
   p.w.data(1u32, IoBuf(), false);
-  send(&mut p, &mut s, at(1));
+  send(&uni p, &uni s, at(1));
   expect(!s.isClosed(), "one empty DATA (maxEmptyFrames) passes");
   p.w.data(1u32, IoBuf(), false);
-  send(&mut p, &mut s, at(1));
-  expect(has(&heard(&mut p, &mut s, at(1)), "GOAWAY 1 ENHANCE_YOUR_CALM"), "a second in a row: GOAWAY ENHANCE_YOUR_CALM");
+  send(&uni p, &uni s, at(1));
+  expect(has(&heard(&uni p, &uni s, at(1)), "GOAWAY 1 ENHANCE_YOUR_CALM"), "a second in a row: GOAWAY ENHANCE_YOUR_CALM");
 }
 
 // SETTINGS (or PINGs) whose answers queue while the peer does not read them
@@ -563,36 +563,36 @@ fn controlFlood(ping: bool) {
   var cfg = Config.make();
   cfg.frames.maxQueuedControlFrames = 100usize;
   var s = Connection.server(cfg, at(0));
-  var p = rawClient(&mut s, at(0));
-  let h0 = heard(&mut p, &mut s, at(0));       // what the server had queued is taken
+  var p = rawClient(&uni s, at(0));
+  let h0 = heard(&uni p, &uni s, at(0));       // what the server had queued is taken
   var k = 0u32;
   while k < 100u32 {
     if ping {let w = p.w.ping(u64.from(k), false);} else {let w = p.w.settings(List[Setting]().view());}
     k = k + 1u32;
   }
-  send(&mut p, &mut s, at(1));
+  send(&uni p, &uni s, at(1));
   expect(!s.isClosed(), "100 answers queued untaken: maxQueuedControlFrames, allowed");
   if ping {let w = p.w.ping(999u64, false);} else {let w = p.w.settings(List[Setting]().view());}
-  send(&mut p, &mut s, at(1));
+  send(&uni p, &uni s, at(1));
   expect(s.isClosed(), "the 101st: the connection ends");
-  let h = heard(&mut p, &mut s, at(1));
+  let h = heard(&uni p, &uni s, at(1));
   expect(has(&h, "GOAWAY 0 ENHANCE_YOUR_CALM"), "GOAWAY ENHANCE_YOUR_CALM, which is never refused");
   expectUInt(u64.from(count(&h, if ping {"PING ACK;"} else {"SETTINGS ACK;"})), 100u64, "after the 100 answers");
 }
 
 fn frameSize() {
   var s = Connection.server(Config.make(), at(0));
-  var p = rawClient(&mut s, at(0));
-  let h0 = heard(&mut p, &mut s, at(0));
-  let b = requestBlock(&mut p, "/f");
+  var p = rawClient(&uni s, at(0));
+  let h0 = heard(&uni p, &uni s, at(0));
+  let b = requestBlock(&uni p, "/f");
   p.w.headers(1u32, b.view(), false);
-  send(&mut p, &mut s, at(1));
+  send(&uni p, &uni s, at(1));
   let big = zeros(16385usize);
-  sendRaw(&mut s, typeData, 0u8, 1u32, big.view(), at(1));
-  expect(has(&heard(&mut p, &mut s, at(1)), "RST 1 FRAME_SIZE_ERROR"), "a DATA of 16385: the stream's FRAME_SIZE_ERROR");
+  sendRaw(&uni s, typeData, 0u8, 1u32, big.view(), at(1));
+  expect(has(&heard(&uni p, &uni s, at(1)), "RST 1 FRAME_SIZE_ERROR"), "a DATA of 16385: the stream's FRAME_SIZE_ERROR");
   expect(!s.isClosed(), "the connection goes on");
-  sendRaw(&mut s, typeHeaders, flagEndHeaders, 3u32, big.view(), at(2));
-  expect(has(&heard(&mut p, &mut s, at(2)), "GOAWAY 1 FRAME_SIZE_ERROR"), "a HEADERS of 16385: the connection's");
+  sendRaw(&uni s, typeHeaders, flagEndHeaders, 3u32, big.view(), at(2));
+  expect(has(&heard(&uni p, &uni s, at(2)), "GOAWAY 1 FRAME_SIZE_ERROR"), "a HEADERS of 16385: the connection's");
 }
 
 // Our DATA follows the peer's SETTINGS_MAX_FRAME_SIZE
@@ -605,20 +605,20 @@ fn peerFrameSize() {
   v.push(Setting(settingInitialWindowSize, 1048576u32));
   let w0 = p.w.settings(v.view());
   let w1 = p.w.windowUpdate(0u32, 1000000u32);
-  send(&mut p, &mut c, at(0));
+  send(&uni p, &uni c, at(0));
   let id = c.sendRequest(req("POST", "/p"), BodyLength.sized(40000u64));
   let d = c.sendData(id, zeros(40000usize));
   c.finish(id);
-  let h1 = heard(&mut p, &mut c, at(1));
+  let h1 = heard(&uni p, &uni c, at(1));
   expect(has(&h1, "DATA 1 16384;DATA 1 16384;DATA 1 7232 end;"), "cut at the default 16384");
   var v2 = List[Setting]();
   v2.push(Setting(settingMaxFrameSize, 32768u32));
   let w2 = p.w.settings(v2.view());
-  send(&mut p, &mut c, at(2));
+  send(&uni p, &uni c, at(2));
   let id2 = c.sendRequest(req("POST", "/p"), BodyLength.sized(40000u64));
   let d2 = c.sendData(id2, zeros(40000usize));
   c.finish(id2);
-  let h2 = heard(&mut p, &mut c, at(2));
+  let h2 = heard(&uni p, &uni c, at(2));
   expect(has(&h2, "DATA 3 32768;DATA 3 7232 end;"), "cut at the peer's 32768");
 }
 
@@ -628,8 +628,8 @@ fn peerFrameSize() {
 
 fn headerList() {
   var s = Connection.server(Config.make(), at(0));
-  var p = rawClient(&mut s, at(0));
-  let h0 = heard(&mut p, &mut s, at(0));
+  var p = rawClient(&uni s, at(0));
+  let h0 = heard(&uni p, &uni s, at(0));
   var f = List[HeaderField]();
   f.push(HeaderField.make(":method", "GET"));
   f.push(HeaderField.make(":scheme", "https"));
@@ -643,15 +643,15 @@ fn headerList() {
   }
   f.push(HeaderField.make("x-big", big.view()));
   var blk = List[u8]();
-  p.enc.encode(f.view(), &mut blk);
+  p.enc.encode(f.view(), &uni blk);
   p.w.headers(1u32, blk.view(), true);
-  send(&mut p, &mut s, at(1));
-  expectStr(heard(&mut p, &mut s, at(1)).view(), "HEADERS 1 end :status=431;", "past maxHeaderListSize (16 KiB): answered 431");
-  expectStr(drain(&mut s, true).view(), "", "the program never sees it");
-  let b3 = requestBlock(&mut p, "/ok");
+  send(&uni p, &uni s, at(1));
+  expectStr(heard(&uni p, &uni s, at(1)).view(), "HEADERS 1 end :status=431;", "past maxHeaderListSize (16 KiB): answered 431");
+  expectStr(drain(&uni s, true).view(), "", "the program never sees it");
+  let b3 = requestBlock(&uni p, "/ok");
   p.w.headers(3u32, b3.view(), true);
-  send(&mut p, &mut s, at(2));
-  expectStr(drain(&mut s, true).view(), "req 3;end 3;", "the connection goes on, its HPACK tables in step");
+  send(&uni p, &uni s, at(2));
+  expectStr(drain(&uni s, true).view(), "req 3;end 3;", "the connection goes on, its HPACK tables in step");
 
   // The HPACK bomb: a 4 KB entry referred to again and again
   var g = List[HeaderField]();
@@ -671,11 +671,11 @@ fn headerList() {
     k = k + 1usize;
   }
   var bomb = List[u8]();
-  p.enc.encode(g.view(), &mut bomb);
+  p.enc.encode(g.view(), &uni bomb);
   expect(bomb.len() < 4200usize, "the bomb's block is small");
   p.w.headers(5u32, bomb.view(), true);
-  send(&mut p, &mut s, at(3));
-  expect(has(&heard(&mut p, &mut s, at(3)), "GOAWAY 3 ENHANCE_YOUR_CALM"), "past headerListAbortSize (64 KiB) decoded: the connection ends");
+  send(&uni p, &uni s, at(3));
+  expect(has(&heard(&uni p, &uni s, at(3)), "GOAWAY 3 ENHANCE_YOUR_CALM"), "past headerListAbortSize (64 KiB) decoded: the connection ends");
 }
 
 // A client given a response head past its maxHeaderListSize gives the
@@ -684,9 +684,9 @@ fn clientHeaderList() {
   var c = Connection.client(Config.make(), at(0));
   var p = rawServer();
   let w0 = p.w.settings(List[Setting]().view());
-  send(&mut p, &mut c, at(0));
+  send(&uni p, &uni c, at(0));
   let id = c.sendRequest(req("GET", "/x"), BodyLength());
-  let h1 = heard(&mut p, &mut c, at(1));
+  let h1 = heard(&uni p, &uni c, at(1));
   var f = List[HeaderField]();
   f.push(HeaderField.make(":status", "200"));
   var big = String();
@@ -697,11 +697,11 @@ fn clientHeaderList() {
   }
   f.push(HeaderField.make("x-big", big.view()));
   var blk = List[u8]();
-  p.enc.encode(f.view(), &mut blk);
+  p.enc.encode(f.view(), &uni blk);
   p.w.headers(1u32, blk.view(), true);
-  send(&mut p, &mut c, at(2));
-  expectStr(drain(&mut c, true).view(), "reset 1 too large CANCEL stream noresp;", "the client gives the stream up, too large");
-  expect(has(&heard(&mut p, &mut c, at(2)), "RST 1 CANCEL"), "and resets it");
+  send(&uni p, &uni c, at(2));
+  expectStr(drain(&uni c, true).view(), "reset 1 too large CANCEL stream noresp;", "the client gives the stream up, too large");
+  expect(has(&heard(&uni p, &uni c, at(2)), "RST 1 CANCEL"), "and resets it");
   expect(!c.isClosed(), "the connection goes on");
 }
 
@@ -714,20 +714,20 @@ fn streamWindow() {
   cfg.streamWindow = 65535u32;
   cfg.creditBudget = 2u64 * 100u64 * 65535u64;     // the floor is the whole window: a stream starts at 65535, as before budgets
   var s = Connection.server(cfg, at(0));
-  var p = rawClient(&mut s, at(0));
-  let h0 = heard(&mut p, &mut s, at(0));
-  let b = requestBlock(&mut p, "/w");
+  var p = rawClient(&uni s, at(0));
+  let h0 = heard(&uni p, &uni s, at(0));
+  let b = requestBlock(&uni p, "/w");
   p.w.headers(1u32, b.view(), false);
   p.w.data(1u32, zeros(16384usize), false);
   p.w.data(1u32, zeros(16384usize), false);
   p.w.data(1u32, zeros(16384usize), false);
   p.w.data(1u32, zeros(16383usize), false);
-  send(&mut p, &mut s, at(1));
-  let unread = drain(&mut s, false);         // read, not released
-  expect(!has(&heard(&mut p, &mut s, at(1)), "RST"), "65535 bytes, the whole stream window: allowed");
+  send(&uni p, &uni s, at(1));
+  let unread = drain(&uni s, false);         // read, not released
+  expect(!has(&heard(&uni p, &uni s, at(1)), "RST"), "65535 bytes, the whole stream window: allowed");
   p.w.data(1u32, zeros(1usize), false);
-  send(&mut p, &mut s, at(2));
-  expect(has(&heard(&mut p, &mut s, at(2)), "RST 1 FLOW_CONTROL_ERROR"), "one byte past it: the stream's FLOW_CONTROL_ERROR");
+  send(&uni p, &uni s, at(2));
+  expect(has(&heard(&uni p, &uni s, at(2)), "RST 1 FLOW_CONTROL_ERROR"), "one byte past it: the stream's FLOW_CONTROL_ERROR");
   expect(!s.isClosed(), "the connection goes on");
 }
 
@@ -744,42 +744,42 @@ fn connectionWindow() {
   var p = peerWith(fc, true);
   s.handleInput(buf("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"), at(0));
   let w0 = p.w.settings(List[Setting]().view());
-  send(&mut p, &mut s, at(0));
-  let h0 = heard(&mut p, &mut s, at(0));
+  send(&uni p, &uni s, at(0));
+  let h0 = heard(&uni p, &uni s, at(0));
   expect(has(&h0, "SETTINGS 3=100 4=1048576 5=65536 6=16384;"), "the server advertises its windows and frame size");
   p.w.setPeerMaxFrameSize(65536usize);
-  let b = requestBlock(&mut p, "/w");
+  let b = requestBlock(&uni p, "/w");
   p.w.headers(1u32, b.view(), false);
   p.w.data(1u32, zeros(65535usize), false);
-  send(&mut p, &mut s, at(1));
-  let h1 = heard(&mut p, &mut s, at(1));
+  send(&uni p, &uni s, at(1));
+  let h1 = heard(&uni p, &uni s, at(1));
   expect(!s.isClosed() && has(&h1, "WU 0 65535;"), "the connection's whole window, given back as it arrives");
   var s2 = Connection.server(cfg, at(0));
   var p2 = peerWith(fc, true);
   s2.handleInput(buf("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"), at(0));
   let w1 = p2.w.settings(List[Setting]().view());
-  send(&mut p2, &mut s2, at(0));
-  let h2 = heard(&mut p2, &mut s2, at(0));
+  send(&uni p2, &uni s2, at(0));
+  let h2 = heard(&uni p2, &uni s2, at(0));
   p2.w.setPeerMaxFrameSize(65536usize);
-  let b2 = requestBlock(&mut p2, "/w");
+  let b2 = requestBlock(&uni p2, "/w");
   p2.w.headers(1u32, b2.view(), false);
   p2.w.data(1u32, zeros(65536usize), false);
-  send(&mut p2, &mut s2, at(1));
-  expect(has(&heard(&mut p2, &mut s2, at(1)), "GOAWAY 1 FLOW_CONTROL_ERROR"), "a byte past the connection's window: the connection's FLOW_CONTROL_ERROR");
+  send(&uni p2, &uni s2, at(1));
+  expect(has(&heard(&uni p2, &uni s2, at(1)), "GOAWAY 1 FLOW_CONTROL_ERROR"), "a byte past the connection's window: the connection's FLOW_CONTROL_ERROR");
 }
 
 fn windowOverflow() {
   var s = Connection.server(Config.make(), at(0));
-  var p = rawClient(&mut s, at(0));
-  let h0 = heard(&mut p, &mut s, at(0));
-  let b = requestBlock(&mut p, "/o");
+  var p = rawClient(&uni s, at(0));
+  let h0 = heard(&uni p, &uni s, at(0));
+  let b = requestBlock(&uni p, "/o");
   p.w.headers(1u32, b.view(), false);
   let w = p.w.windowUpdate(1u32, 2147483647u32);
-  send(&mut p, &mut s, at(1));
-  expect(has(&heard(&mut p, &mut s, at(1)), "RST 1 FLOW_CONTROL_ERROR"), "a stream's window past 2^31-1: its FLOW_CONTROL_ERROR");
+  send(&uni p, &uni s, at(1));
+  expect(has(&heard(&uni p, &uni s, at(1)), "RST 1 FLOW_CONTROL_ERROR"), "a stream's window past 2^31-1: its FLOW_CONTROL_ERROR");
   let w2 = p.w.windowUpdate(0u32, 2147483647u32);
-  send(&mut p, &mut s, at(2));
-  expect(has(&heard(&mut p, &mut s, at(2)), "GOAWAY 1 FLOW_CONTROL_ERROR"), "the connection's past 2^31-1: the connection's");
+  send(&uni p, &uni s, at(2));
+  expect(has(&heard(&uni p, &uni s, at(2)), "GOAWAY 1 FLOW_CONTROL_ERROR"), "the connection's past 2^31-1: the connection's");
 }
 
 // Sending is held to the peer's windows, which SETTINGS_INITIAL_WINDOW_SIZE
@@ -790,37 +790,37 @@ fn peerWindows() {
   var v = List[Setting]();
   v.push(Setting(settingInitialWindowSize, 100u32));
   let w0 = p.w.settings(v.view());
-  send(&mut p, &mut c, at(0));
+  send(&uni p, &uni c, at(0));
   let id = c.sendRequest(req("POST", "/w"), BodyLength.sized(1000u64));
   let d = c.sendData(id, zeros(1000usize));
   c.finish(id);
-  let h1 = heard(&mut p, &mut c, at(1));
+  let h1 = heard(&uni p, &uni c, at(1));
   expect(has(&h1, "DATA 1 100;") && !has(&h1, "DATA 1 900"), "100 bytes, the peer's stream window, and no more");
   expect(c.streamSendWindow(id) == 0i64, "the window is spent");
   var v2 = List[Setting]();
   v2.push(Setting(settingInitialWindowSize, 50u32));
   let w1 = p.w.settings(v2.view());
-  send(&mut p, &mut c, at(2));
+  send(&uni p, &uni c, at(2));
   expect(c.streamSendWindow(id) == -50i64, "a smaller SETTINGS_INITIAL_WINDOW_SIZE takes the window below zero");
-  expect(!has(&heard(&mut p, &mut c, at(2)), "DATA"), "nothing more goes");
+  expect(!has(&heard(&uni p, &uni c, at(2)), "DATA"), "nothing more goes");
   let w2 = p.w.windowUpdate(1u32, 100u32);
-  send(&mut p, &mut c, at(3));
-  expect(has(&heard(&mut p, &mut c, at(3)), "DATA 1 50;"), "a WINDOW_UPDATE of 100 lets 50 go");
+  send(&uni p, &uni c, at(3));
+  expect(has(&heard(&uni p, &uni c, at(3)), "DATA 1 50;"), "a WINDOW_UPDATE of 100 lets 50 go");
   let w3 = p.w.windowUpdate(1u32, 1000u32);
-  send(&mut p, &mut c, at(4));
-  expect(has(&heard(&mut p, &mut c, at(4)), "DATA 1 850 end;"), "and the rest, ending the stream");
+  send(&uni p, &uni c, at(4));
+  expect(has(&heard(&uni p, &uni c, at(4)), "DATA 1 850 end;"), "and the rest, ending the stream");
   // The connection's window: 65535 until the peer raises it
   let id2 = c.sendRequest(req("POST", "/w2"), BodyLength.sized(70000u64));
   let w4 = p.w.windowUpdate(3u32, 1000000u32);
-  send(&mut p, &mut c, at(5));
+  send(&uni p, &uni c, at(5));
   let r1 = c.sendData(id2, zeros(65536usize));
   let r2 = c.sendData(id2, zeros(4464usize));
   c.finish(id2);
-  let h5 = heard(&mut p, &mut c, at(5));
+  let h5 = heard(&uni p, &uni c, at(5));
   expect(c.connectionSendWindow() == 0i64, "the connection's 65535 spent (1000 by stream 1, the rest by stream 3)");
   let w5 = p.w.windowUpdate(0u32, 10000u32);
-  send(&mut p, &mut c, at(6));
-  expect(has(&heard(&mut p, &mut c, at(6)), "end;"), "raised, the rest goes");
+  send(&uni p, &uni c, at(6));
+  expect(has(&heard(&uni p, &uni c, at(6)), "end;"), "raised, the rest goes");
 }
 
 fn watermark() {
@@ -840,7 +840,7 @@ fn watermark() {
 fn settingsTimeout() {
   var c = Connection.client(Config.make(), at(0));
   var p = rawServer();
-  let h0 = heard(&mut p, &mut c, at(0));
+  let h0 = heard(&uni p, &uni c, at(0));
   match c.pollTimeout() {
     case let Some(t) {expect(t == at(10000), "the client waits 10 s for its SETTINGS's ACK");}
     case is None[Instant] {expect(false, "a deadline while the ACK is awaited");}
@@ -848,12 +848,12 @@ fn settingsTimeout() {
   c.handleTimeout(at(9999));
   expect(!c.isClosed(), "not before");
   c.handleTimeout(at(10000));
-  expect(has(&heard(&mut p, &mut c, at(10000)), "GOAWAY 0 SETTINGS_TIMEOUT"), "then GOAWAY SETTINGS_TIMEOUT");
-  expectStr(drain(&mut c, true).view(), "failed timed out SETTINGS_TIMEOUT conn;closed;", "timed out");
+  expect(has(&heard(&uni p, &uni c, at(10000)), "GOAWAY 0 SETTINGS_TIMEOUT"), "then GOAWAY SETTINGS_TIMEOUT");
+  expectStr(drain(&uni c, true).view(), "failed timed out SETTINGS_TIMEOUT conn;closed;", "timed out");
   // Acknowledged, no deadline
   var c2 = Connection.client(Config.make(), at(0));
   var s2 = Connection.server(Config.make(), at(0));
-  settle(&mut c2, &mut s2, at(1));
+  settle(&uni c2, &uni s2, at(1));
   expect(c2.pollTimeout() is None && s2.pollTimeout() is None, "once acknowledged, nothing to wake for");
 }
 

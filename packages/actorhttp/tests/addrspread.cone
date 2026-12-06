@@ -16,7 +16,7 @@ import http use *;
 import actors;
 import httpclient;
 import aio;
-import actorhttp use HttpClient, Server, ServerConfig, Exchange, HttpRoutes, HttpHandler, TestTarget, TestTargets;
+import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpHandler, HttpRequest, HttpResponse, TestTarget, TestTargets;
 
 struct Gate {
   pub arrived: Atomic[u64];
@@ -32,7 +32,7 @@ actor Tagged is HttpHandler {
 
   fn init(self: &new, id: u64) {*self = Self(id: id);}
 
-  pub async fn handle(self, var ex: Exchange) {
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
     // hold every answer until all sixteen requests are open (10 s at most), so no connection is reused
     gate.arrived.add(1u64);
     let limit = Instant.now() + Duration.fromSeconds(10i64);
@@ -41,7 +41,7 @@ actor Tagged is HttpHandler {
     }
     var t = String.from("s");
     t.appendUInt(id);
-    ex.text(200u16, t.view());
+    HttpResponse.bytes(200u16, t)
   }
 }
 
@@ -60,10 +60,10 @@ actor Starter {
 
   pub async fn open(self, id: u64, ports: Sender[u16]) {
     var routes = HttpRoutes.make();
-    if id == 0u64 {routes = routes.handle("", "/", &mk0);}
-    else if id == 1u64 {routes = routes.handle("", "/", &mk1);}
-    else if id == 2u64 {routes = routes.handle("", "/", &mk2);}
-    else {routes = routes.handle("", "/", &mk3);}
+    if id == 0u64 {routes = routes.respond("", "/", &mk0);}
+    else if id == 1u64 {routes = routes.respond("", "/", &mk1);}
+    else if id == 2u64 {routes = routes.respond("", "/", &mk2);}
+    else {routes = routes.respond("", "/", &mk3);}
     let r = await actorhttp.listen(SocketAddr.localhost(0u16), ServerConfig.make().routes(routes));
     var res = r;
     match &mut res {

@@ -74,7 +74,7 @@ fn main() {
 		<span class="pre">yield</span> and <span class="pre">yield each</span>, among a module's functions or as a method of
 		a struct, generic or not. A generator may not be <span class="pre">inline</span>, have a
 		<span class="pre">where</span> clause, or be a method of a trait, an enum, an actor or a type that declares an
-		invariant lifetime. Two-way <span class="pre">yield</span> is an idea that is not built.</i></p>
+		invariant lifetime.</i></p>
 	<p>A generator is a function that hands its caller values one at a time. It runs until it reaches a
 		<span class="pre">yield</span>, gives the caller the value written there, and waits. When the caller asks for the
 		next value it goes on from that <span class="pre">yield</span>, with its local variables as they were. It is a
@@ -110,7 +110,10 @@ each x in count(4i64) { print &lt;- x, " "; }        // the same, 0 1 2 3
 		suspended, and it dies there (<a href="#dying">When a generator dies</a>).</p>
 	<p>The value a generator gives is a struct made for it, of a type no source names; a message that has to spell it
 		writes <span class="pre">count.Gen</span>. Since no source can write that type, a function cannot declare a generator
-		as its result, nor a struct as a field. It is a move type: it is moved, not copied
+		as its result, nor a struct as a field. Behind an owner it can:
+		<a href="mem-regions.html#ofvalue"><span class="pre">Uni(count(3))</span></a> takes the generator's type from
+		the value and coerces to <span class="pre">Uni[Iterator[i64]]</span>, which a function may return, a struct may
+		hold and <span class="pre">each</span> walks. It is a move type: it is moved, not copied
 		(<a href="rec-moves.html">Moves</a>), so two walks of one generator never run. Having
 		<span class="pre">next(self: &amp;mut) Option[i64]</span>, it complies with core's
 		<span class="pre">Iterator[i64]</span> as any cursor does, so it is passed to generic code bounded by that trait, or
@@ -150,6 +153,164 @@ fn joined(a: i64, b: i64) yields i64 {
 		begins and freed when the generator dies. A value handed on is the sub-generator's own
 		<span class="pre">Some(value)</span>: it is moved up, not copied. Each value costs a step through every generator that
 		hands it on.</p>
+
+	<h2 id="gentwoway">Two-way generators</h2>
+	<p>A generator may take a value from its caller each time it is asked for the next one. It declares its step after
+		<span class="pre">yields</span>, a parameter and the type it gives back:</p>
+	<pre>fn smoother(k: f32) yields fn(x: f32) f32 {
+    var avg = 0.0f32;
+    while true {
+        avg = avg + k * (x - avg);
+        yield avg;
+    }
+}
+
+var s = smoother(0.5f32);
+let a = s.next(10.0f32);    // Some(5.0)
+let b = s.next(10.0f32);    // Some(7.5)</pre>
+	<p>Each call of <span class="pre">next</span> passes one value, the first call included, and gives back an
+		<span class="pre">Option</span> of the type yielded. In the body, the step's parameter
+		(<span class="pre">x</span>) is a local holding the value of the call being served: it is filled when the body
+		starts and again after each <span class="pre">yield</span>. <span class="pre">yield</span> stays a statement; it
+		gives no value back. A borrow of <span class="pre">x</span> ends at a <span class="pre">yield</span>, as a borrow
+		of any local of the body does, and an owned value left in <span class="pre">x</span> dies when the next one fills
+		it. A value passed to a generator that has already ended is dropped. The step's type may not hold a borrow.</p>
+	<p>A two-way generator is not an <span class="pre">Iterator</span>: its <span class="pre">next</span> needs an input,
+		so <span class="pre">each</span> and the Iterator adapters do not walk it.</p>
+	<p>A generator is <span class="pre">Sendable</span> when its parameters are and so is every local it keeps across a
+		<span class="pre">yield</span>.</p>
+
+	<h2 id="genasync">Async generators</h2>
+	<p>A generator declared <span class="pre">async fn</span> may <span class="pre">await</span> in its body: a reply,
+		a future or an operation, as an actor's behaviour does. It is a value like any generator, and the actor that
+		owns it steps it, one <span class="pre">await</span> at a time. Its module imports
+		<span class="pre">actors</span>.</p>
+<pre>
+async fn pages(src: Source, n: u64) yields u64 {
+  var i = 0u64;
+  while i &lt; n {
+    let page = await src.get(i);
+    yield page;
+    i = i + 1u64;
+  }
+}
+
+actor Reader {
+  pub async fn read(self, src: Source) {
+    await each page in pages(src, 3u64) {
+      print &lt;- page, "\n";
+    }
+  }
+}
+</pre>
+	<p>Each step is taken with <span class="pre">await g.next()</span>, which gives <span class="pre">Option[T]</span>,
+		in an actor's behaviour or in another async generator's body; <span class="pre">await each</span> is the loop
+		over it. A call of <span class="pre">next</span> without <span class="pre">await</span> is refused. The
+		behaviour returns to its dispatcher only when the generator's own body is waiting for an answer, and the actor
+		runs other messages meanwhile; a step whose value needs no wait is an ordinary call. The
+		<span class="pre">await</span> of a step is a plain <span class="pre">await</span>: cancelling does not cut it
+		short, and a body notices a cancel in what it awaits. A generator that should give its handler's slot back
+		when the client leaves waits with <span class="pre">actors.orCancelledOp(...)</span>.</p>
+	<p>The generator a behaviour steps is a local or a parameter of it, or what one of them alone owns
+		(<span class="pre">Uni</span>): not a field of the actor's state, which other messages reach during the wait.
+		Every borrow ends at the <span class="pre">await</span>, so a generator that holds a borrow cannot be walked
+		past it, and the body may not keep a borrow of its own locals or a lock across one. In the body, an
+		<span class="pre">await</span> follows no value its expression has already made: await into a variable first.
+		A <span class="pre">?</span> is refused there, as in any generator's body.</p>
+	<p>A generator left unfinished finalizes what it holds when it dies, including when the actor walking it dies
+		while the walk waits.</p>
+	<p>An async generator is <span class="pre">actors.AsyncIterator[T]</span>, so one can be held without naming its
+		type, as <span class="pre">Uni[actors.AsyncIterator[T]]</span>. A two-way one,
+		<span class="pre">async fn adder() yields fn(x: u64) u64</span>, is
+		<span class="pre">actors.AsyncTwoWayGenerator[T, In]</span> and is stepped with
+		<span class="pre">await g.next(x)</span>; <span class="pre">await each</span> does not walk it. A generator
+		that is not <span class="pre">async</span> is neither.</p>
+	<p>A type of your own may declare either one, writing the method as the trait does,
+		<span class="pre">pub fn next(self: &amp;mut) Option[T]</span> (a two-way one's with
+		<span class="pre">x: In</span> after <span class="pre">self</span>). Such a <span class="pre">next</span> never waits,
+		and it is still stepped with <span class="pre">await</span>. The type must say which it is, in its
+		<span class="pre">is</span> list: a method of that shape alone makes no async generator. The list may reach the trait
+		through a trait of your own that declares it, or through a conditional entry,
+		<span class="pre">is actors.AsyncIterator[T] if T is Copy</span>, whose instances satisfying the condition are async
+		generators and whose others have a plain <span class="pre">next</span>.</p>
+
+	<h2 id="genclosures">Generator closures</h2>
+	<p style="margin-left: 40px;"><i>Note: A generator closure may not yield a value holding a borrow, and its state
+		list's entries and captures are all its starting values: it takes no parameter.</i></p>
+	<p>A closure written with <span class="pre">yields</span> where a return type would go is a generator with no name,
+		made where it is walked. Its state list holds what it starts from and what it changes, and it borrows the
+		variables around it that its body names, as any <a href="mod-functions.html#closures">closure</a> does. The value
+		is the generator itself, unstarted, an <span class="pre">Iterator</span> with no wrapper around it:</p>
+<pre>
+var evens = fn() [var i = 0i64] yields i64 {
+  while true {
+    yield i;
+    i = i + 2i64;
+  }
+};
+each e in evens {
+  if e &gt; 6i64 { break; }
+  print &lt;- e, " ";          // 0 2 4 6
+}
+</pre>
+	<p>In its body, <span class="pre">yield</span>, <span class="pre">yield each</span> and a bare
+		<span class="pre">return</span> mean what they do in any generator, and <span class="pre">?</span> is refused. It
+		takes no parameter: what it starts from is written in its state list,
+		<span class="pre">fn() [var i = from] yields i64</span>. It is not callable, so it cannot be given where a
+		<span class="pre">fn(..)</span> is wanted; it goes where an <span class="pre">Iterator[T]</span> is, to a generic
+		bounded by it, or held as <span class="pre">Uni[Iterator[T]]</span>.</p>
+<pre>
+fn from(start: i64) Uni[Iterator[i64]] {
+  Uni(fn() [var i = start, end = start + 3i64] yields i64 {
+    while i &lt; end {
+      yield i;
+      i = i + 1i64;
+    }
+  })
+}
+</pre>
+	<p>Its borrows follow the closure's rules: a generator that borrows a variable cannot outlive it, so
+		<span class="pre">from</span> above would be refused if its body named <span class="pre">start</span> rather
+		than copies taken into its list. A borrow it holds lasts across a <span class="pre">yield</span>; a borrow of its own
+		state or locals ends there, as in any generator.</p>
+	<p>A closure cannot yet yield a value holding a borrow: the hidden struct made for it declares no lifetime for the
+		borrow to name. To hand out borrows, write a named generator, which can:</p>
+<pre>
+fn evensIn(l: &amp;List[i64]) yields &amp;i64 {
+  var i = 0usize;
+  while i &lt; l.len {
+    match l.get(i) { case let Some(v) { if *v % 2i64 == 0i64 { yield v; } } case is None {} }
+    i = i + 1usize;
+  }
+}
+
+var nums = List[i64]();
+nums.push(1i64); nums.push(2i64); nums.push(4i64);
+each v in evensIn(&amp;nums) { print &lt;- *v, " "; }   // 2 4
+</pre>
+	<p>A two-way one declares its step after <span class="pre">yields</span> as a named one does, and
+		<span class="pre">async fn()</span> makes an async one, walked with <span class="pre">await each</span> or stepped
+		with <span class="pre">await g.next()</span>:</p>
+<pre>
+let k = 0.5f32;
+var smooth = fn() [var avg = 0.0f32] yields fn(x: f32) f32 {
+  while true {
+    avg = avg + k * (x - avg);
+    yield avg;
+  }
+};
+let a = smooth.next(10.0f32);     // Some(5.0)
+
+var pages = async fn() [var i = 0u64] yields u64 {
+  while i &lt; 3u64 {
+    yield await src.get(i);       // src is an actor's handle, captured
+    i = i + 1u64;
+  }
+};
+</pre>
+	<p>An async closure that borrows a variable holds the borrow, and no borrow lasts past an
+		<span class="pre">await</span>, so it cannot be walked past one: list what it needs, an actor's handle among
+		them, <span class="pre">async fn() [from = src] yields u64</span>.</p>
 
 	<h2 id="genmethods">Generator methods</h2>
 	<p>A method may be a generator, called as any method is. In its body <span class="pre">self</span> is the receiver,

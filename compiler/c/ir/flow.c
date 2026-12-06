@@ -160,7 +160,7 @@ static uint32_t flowLoopN = 0;
 static uint32_t flowLoopCap = 0;
 
 static int flowNodesHas(Nodes *nodes, INode *node);
-static void flowSeamHollow(FlowState *fstate, AwaitNode *await);
+static void flowSeamHollow(FlowState *fstate, Nodes **hollowed);
 
 void flowVarSetFlags(VarDclNode *var, uint16_t flags, Nodes *hollowed) {
     // Inside a loop a store that changes nothing is logged too: a loop's end
@@ -625,7 +625,7 @@ static void flowMoveSource(INode *node, Nodes **moved, INode *top, MoveParts *pa
 // Does this expression give what a store left in its target: an ordinary
 // assignment, or the block a compound assignment was rewritten as? ':=' gives
 // the value it replaced, which the target no longer holds.
-static int flowGivesStored(INode *node) {
+int flowGivesStored(INode *node) {
     if (node->tag == AssignTag)
         return ((AssignNode *)node)->assignType == NormalAssign;
     return node->tag == BlockTag && (node->flags & FlagOpAssgnBlk);
@@ -1499,9 +1499,53 @@ static void flowTempTake(INode **nodep) {
     ((TempNode *)*nodep)->takes = takes;
 }
 
+// Is this a value an 'if', a block (a 'match' and a loop included) or a tuple
+// literal hands on, through any carrying conversion?
+static int flowIsBranchValue(INode *node) {
+    while (node->tag == CastTag && flowCastCarries(node))
+        node = ((CastNode *)node)->exp;
+    return node->tag == VTupleTag || node->tag == IfTag || node->tag == BlockTag;
+}
+
+// Such a value with nothing to finalize holds its source as a variable would
+// too: whether a program compiles must not change when a type gains a 'final',
+// so an owner it hands on moves into it all the same. Nothing is released
+// there, so the temporary is 'kept' and only the loan walk sees it (as a
+// move). A borrow the arms hand on (a non-owning reference) is lent again where
+// it is used and moves nothing, nor does a compound assignment's value, which
+// its target keeps. Returns whether it wrapped the value.
+static int flowTempHold(INode **nodep) {
+    INode *node = *nodep;
+    if (!isExpNode(node) || !flowIsBranchValue(node))
+        return 0;
+    if (node->tag == BlockTag && (node->flags & FlagOpAssgnBlk))
+        return 0;
+    INode *vtype = ((IExpNode *)node)->vtype;
+    if (vtype == NULL || vtype == unknownType || !flowValueMoves(node))
+        return 0;
+    INode *type = iexpGetTypeDcl(node);
+    if ((type->tag == RefTag || type->tag == ArrayRefTag || type->tag == VirtRefTag)
+        && !regionIsOwning(((RefNode *)type)->region))
+        return 0;
+    flowHandleMoveOrCopy(nodep);
+    flowTempWrap(nodep);
+    ((TempNode *)*nodep)->takes = 1;
+    ((TempNode *)*nodep)->kept = 1;
+    return 1;
+}
+
 void flowTempRead(INode **nodep) {
     if (flowIsTemp(*nodep))
         flowTempTake(nodep);
+    else
+        flowTempHold(nodep);
+}
+
+// The base of an assignment's target, '(if c {a} else {b}).n = 5': the value
+// is a temporary the store writes into, as when it is read
+void flowTempTarget(INode **nodep) {
+    if (isExpNode(*nodep) && flowIsBranchValue(*nodep))
+        flowTempRead(nodep);
 }
 
 void flowTempBorrowed(INode **nodep) {
@@ -1510,6 +1554,8 @@ void flowTempBorrowed(INode **nodep) {
         flowTempTake(nodep);
         return;
     }
+    if (flowTempHold(nodep))
+        return;
     // A constant literal is kept in a constant global
     if (!isExpNode(node) || flowIsLvalRead(node) || node->tag == TempTag || borrowIsConstLit(node)
         || (node->tag == FnCallTag && fnCallIsNever(node)))
@@ -1705,7 +1751,7 @@ void flowLoadValue(FlowState *fstate, INode **nodep) {
         if (fstate->awaits == NULL)
             fstate->awaits = newNodes(4);
         nodesAdd(&fstate->awaits, (INode *)await);
-        flowSeamHollow(fstate, await);
+        flowSeamHollow(fstate, &await->hollowed);
         break;
     }
     // A generator's seam: the result 'next' gives is made, as a return's value
@@ -1718,6 +1764,9 @@ void flowLoadValue(FlowState *fstate, INode **nodep) {
         if (fstate->yields == NULL)
             fstate->yields = newNodes(4);
         nodesAdd(&fstate->yields, (INode *)yield);
+        flowSeamHollow(fstate, &yield->hollowed);
+        if (fstate->stepin)
+            flowVarSetFlags(fstate->stepin, fstate->stepin->flowtempflags & (0xFFFF - (VarMoved | VarHollow)), NULL);
         break;
     }
     case NotLogicTag:
@@ -2007,10 +2056,10 @@ HollowNode *flowNewHollow(VarDclNode *var) {
 }
 
 // What a seam finds hollow: each variable hollowed on some path to it, with the
-// moves that reach it. A record's drop releases such an owner without those
-// alone; a move written after the seam has not happened there. A seam met
-// again (a loop's second walk) keeps the moves of both.
-static void flowSeamHollow(FlowState *fstate, AwaitNode *await) {
+// moves that reach it. A record's drop, and a generator's, releases such an
+// owner without those alone; a move written after the seam has not happened
+// there. A seam met again (a loop's second walk) keeps the moves of both.
+static void flowSeamHollow(FlowState *fstate, Nodes **hollowed) {
     INode **nodesp;
     uint32_t cnt;
     if (fstate->hollowvars == NULL)
@@ -2020,18 +2069,18 @@ static void flowSeamHollow(FlowState *fstate, AwaitNode *await) {
         if (!(var->flowtempflags & VarHollow))
             continue;
         HollowNode *seen = NULL;
-        if (await->hollowed) {
+        if (*hollowed) {
             INode **hp;
             uint32_t hcnt;
-            for (nodesFor(await->hollowed, hcnt, hp)) {
+            for (nodesFor(*hollowed, hcnt, hp)) {
                 if (((HollowNode *)*hp)->var == var)
                     seen = (HollowNode *)*hp;
             }
         }
         if (seen == NULL) {
-            if (await->hollowed == NULL)
-                await->hollowed = newNodes(2);
-            nodesAdd(&await->hollowed, (INode *)flowNewHollow(var));
+            if (*hollowed == NULL)
+                *hollowed = newNodes(2);
+            nodesAdd(hollowed, (INode *)flowNewHollow(var));
             continue;
         }
         INode **mp;
@@ -2071,6 +2120,7 @@ void flowVarRelease(VarDclNode *var, INode *dropat, int whole, int hollow, Nodes
     int test, Nodes **varlist) {
     INode **nodesp;
     uint32_t cnt;
+    var->flowlend |= VarLendReleased;
     if (hollow) {
         // A local owning reference out of whose referent a part was moved, or
         // is handed back here, is released without what moved
@@ -2258,6 +2308,7 @@ void flowStateInit(FlowState *fstate, FnSigNode *fnsig) {
     fstate->jumped = 0;
     fstate->intrinsic = 0;
     fstate->awaits = NULL;
+    fstate->stepin = NULL;
     fstate->hollowvars = NULL;
     fstate->yields = NULL;
     fstate->shapelend = 0;
@@ -2873,6 +2924,107 @@ void flowGateGlobalOwner(FlowState *fstate, Nodes *args) {
     }
 }
 
+// The 'var' global a place is, or is in: down a borrow, a conversion, a field or an element
+// to its name, which must be a global that can be written. A place reached through a reference
+// is no such name here
+static VarDclNode *flowGateGlobalPlace(INode *place) {
+    while (1) {
+        if (place->tag == BorrowTag || place->tag == ArrayBorrowTag)
+            place = ((RefNode *)place)->vtexp;
+        else if (place->tag == CastTag)
+            place = ((CastNode *)place)->exp;
+        else if (place->tag == FldAccessTag || place->tag == ArrIndexTag)
+            place = ((FnCallNode *)place)->objfn;
+        else
+            break;
+    }
+    if (!isNameUseNode(place) || ((NameUseNode *)place)->dclnode == NULL || ((NameUseNode *)place)->dclnode->tag != VarDclTag)
+        return NULL;
+    VarDclNode *var = (VarDclNode *)((NameUseNode *)place)->dclnode;
+    if (!(var->scope == 0 || (var->flags & FlagStatic)) || var->perm == NULL || !(permGetFlags(var->perm) & MayWrite))
+        return NULL;
+    return var;
+}
+
+// Is this argument type something callable: a function value ('&fn', 'fn'), a closure (a hidden
+// struct, or a reference to one), or a virtual reference ('&<Trait', '&<fn'), which may carry
+// one? Down references only: what a struct holds is not followed (so an allocator region's
+// function, the panic hook, a callback in a field are not seen: a known limit, row 1160)
+static int flowGateCallableType(INode *type, int depth) {
+    if (type == NULL || depth > 4)
+        return 0;
+    type = flowGateTypeDcl(type);
+    switch (type->tag) {
+    case FnSigTag:
+    case VirtRefTag:
+        return 1;
+    case RefTag:
+    case ArrayRefTag:
+    case PtrTag:
+        return flowGateCallableType(((RefNode *)type)->vtexp, depth + 1);
+    case StructTag:
+        return closureOfStruct(type) != NULL;
+    default:
+        return 0;
+    }
+}
+
+// A call of a function of another module, handed a borrow of a 'var' global of a module that is
+// not the function's: the function's body was checked without that module's globals, so it
+// could not know that what it was lent may be one, and a call it makes while it holds a view of
+// it may store over the global by name. The borrow is of a type some 'var' global reaches. Sets
+// '*cont' to that type (what the walk asks the call about). An argument is such a borrow when it
+// is one of the global by name ('&gnames', '&gl.items'), or a reference variable the reader
+// declared that holds one: at the gate ('argsets' NULL) any such variable may, in the walk
+// ('argsets' is what each argument carries) one whose loan is of such a global does
+int flowGateGlobalHanded(FnCallNode *call, struct PathSet **argsets, INode **cont) {
+    if (call->args == NULL || reshapeGlobalCount() == 0 || !isNameUseNode(call->objfn))
+        return 0;
+    INode *callee = ((NameUseNode *)call->objfn)->dclnode;
+    if (callee == NULL || callee->tag != FnDclTag)
+        return 0;
+    ModuleNode *calleemod = dclInfoGetModule(callee);
+    INode **argsp;
+    uint32_t cnt;
+    // Only a call also handed something callable is asked: that is how unseen code reaches the
+    // global by name from inside the callee. A call handed none ('items.push(x)', 'items[i]')
+    // reaches only what its own body shows, which was checked
+    int callable = 0;
+    for (nodesFor(call->args, cnt, argsp)) {
+        if (flowGateCallableType(((IExpNode *)*argsp)->vtype, 0)) {
+            callable = 1;
+            break;
+        }
+    }
+    if (!callable)
+        return 0;
+    for (nodesFor(call->args, cnt, argsp)) {
+        INode *type = ((IExpNode *)*argsp)->vtype;
+        type = type ? flowGateTypeDcl(type) : NULL;
+        if (type == NULL || (type->tag != RefTag && type->tag != ArrayRefTag) || !flowGateIsBorrowRef(type))
+            continue;
+        INode *referent = flowGateTypeDcl(((RefNode *)type)->vtexp);
+        if (!reshapeMutGlobalsReach(referent))
+            continue;
+        VarDclNode *global = flowGateGlobalPlace(*argsp);
+        if (global && dclInfoGetModule((INode *)global) != calleemod) {
+            *cont = referent;
+            return 1;
+        }
+        if (global || !isNameUseNode(*argsp) || ((NameUseNode *)*argsp)->dclnode == NULL
+                || ((NameUseNode *)*argsp)->dclnode->tag != VarDclTag)
+            continue;
+        VarDclNode *var = (VarDclNode *)((NameUseNode *)*argsp)->dclnode;
+        if (var->scope == 0 || !var->userlocal)
+            continue;
+        if (argsets == NULL || loanSetMutGlobalOutside(argsets[call->args->used - cnt], calleemod)) {
+            *cont = referent;
+            return 1;
+        }
+    }
+    return 0;
+}
+
 // Does making this value do no more than read: names, literals, places and the
 // built-in operators on them? Anything else may call, or store
 int flowGateOnlyReads(INode *node) {
@@ -3166,6 +3318,26 @@ void flowGateLentCall(FlowState *fstate, FnCallNode *call) {
         return;
     INode **argsp;
     uint32_t cnt;
+    // A borrow beside a closure not marked '+ ShapeKeeping' (a call with more than one argument,
+    // one a borrow and another reaching such a closure) is walked: the closure may reshape
+    // what the borrow points at, and no variable holds the borrow to ask for the walk
+    if (call->args->used > 1) {
+        int borrow = 0, closure = 0;
+        for (nodesFor(call->args, cnt, argsp)) {
+            INode *type = ((IExpNode *)*argsp)->vtype;
+            if (type == NULL)
+                continue;
+            INode *named = flowGateTypeDcl(type);
+            if (named->tag == RefTag || named->tag == ArrayRefTag)
+                borrow = 1;
+            if (!closure && reshapeHandsClosure(named))
+                closure = 1;
+        }
+        if (borrow && closure) {
+            fstate->gate |= FlowGateShape;
+            return;
+        }
+    }
     uint32_t i = 0;
     for (nodesFor(call->args, cnt, argsp))
         flowGateLends(fstate, call, i++, *argsp);

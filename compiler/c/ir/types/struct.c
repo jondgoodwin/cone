@@ -27,6 +27,8 @@ StructNode *newStructNode(Name *namesym) {
     snode->traits = NULL;
     snode->siblings = NULL;
     snode->condis = NULL;
+    snode->vouchedis = 0;
+    snode->stepnext = 0;
     snode->lifecycle = NULL;
     snode->vtable = NULL;
     snode->genericinfo = NULL;
@@ -368,6 +370,7 @@ INode *cloneStructNode(CloneState *cstate, StructNode *node) {
     // so that a type asking before this one is laid out is answered. The entry
     // can only add Move: whatever else makes the instance move still does.
     // A copy still generic keeps its entries for its own instances to decide.
+    int condstep = 0;   // One taken leads to an async generator's trait
     newnode->condis = NULL;
     if (node->condis && keepgeneric)
         newnode->condis = cloneNodes(cstate, node->condis);
@@ -381,6 +384,7 @@ INode *cloneStructNode(CloneState *cstate, StructNode *node) {
             placeholder->flags |= IsMixin | FlagMethFld;
             placeholder->vtype = cloneNode(cstate, entry->vtype);
             nodelistAdd(&newnode->fields, (INode*)placeholder);
+            condstep |= actorNamesStepTrait(entry->vtype);
             StructNode *trait = structNameResTrait(entry->vtype);
             if (trait == NULL)
                 continue;   // an instance of a generic trait, recorded when type check takes it in
@@ -537,6 +541,13 @@ INode *cloneStructNode(CloneState *cstate, StructNode *node) {
             fieldEachPassEnd(run);
         }
     }
+    // A conditional 'is' this instance meets that leads to an async generator's
+    // trait gives the instance's 'next' its wake; the generic's has none, since
+    // another instance may be no generator (actor.h)
+    if (condstep) {
+        newnode->stepnext = 1;
+        actorStepParmAdd(newnode, 1);
+    }
     cloneDclPop(dclpos);
     if (keepgeneric)
         nametblHookPop();
@@ -656,6 +667,7 @@ int structIsWholeEnumMethod(INode *meth) {
     if (meth == NULL || meth->tag != FnDclTag || !(meth->flags & FlagMethFld))
         return 0;
     FnDclNode *fn = (FnDclNode*)meth;
+    fnSigDemand(fn);    // a generic method of an instance may not have its receiver yet (fnbody.h)
     // An include file declares such a method 'extern', with no body: it is one
     // function, defined in one place
     if ((fn->value == NULL && !(fn->flags & FlagExtern)) || fn->vtype == NULL || fn->vtype->tag != FnSigTag)
@@ -697,6 +709,7 @@ int structTakesSelfByValue(INode *meth) {
     if (meth == NULL || meth->tag != FnDclTag || !(meth->flags & FlagMethFld))
         return 0;
     FnDclNode *fn = (FnDclNode*)meth;
+    fnSigDemand(fn);
     if (fn->value == NULL || fn->vtype == NULL || fn->vtype->tag != FnSigTag)
         return 0;
     Nodes *parms = ((FnSigNode*)fn->vtype)->parms;
@@ -2203,10 +2216,12 @@ static int structLendReceiverClass(INode *dcl) {
     }
     if (dcl->tag != FnDclTag)
         return 0;
-    INode *sig = ((FnDclNode*)dcl)->vtype;
+    // A generic method an instance copied without its signature has the template's receiver
+    // permission, which no type argument changes: read there, the signature not filled (fnbody.h)
+    INode *sig = fnSigPeek((FnDclNode*)dcl)->vtype;
     if (sig == NULL || sig->tag != FnSigTag || ((FnSigNode*)sig)->parms->used == 0)
         return 0;
-    INode *selftype = ((VarDclNode*)nodesGet(((FnSigNode*)sig)->parms, 0))->vtype;
+    INode *selftype =((VarDclNode*)nodesGet(((FnSigNode*)sig)->parms, 0))->vtype;
     if (selftype == NULL || (selftype->tag != RefTag && selftype->tag != ArrayRefTag))
         return 0;
     return structLendClassOfPerm(((RefNode*)selftype)->perm);
@@ -2721,6 +2736,16 @@ static int structRefuseClosedIs(StructNode *node, FieldDclNode *field, StructNod
     return 1;
 }
 
+// Does this 'is' entry, name resolved, lead to an async generator's trait
+// (actor.h)? The trait it names says so once its own names are resolved, so
+// one written with arguments is demanded for that here
+static int structStepEntry(NameResState *pstate, INode *typeexp) {
+    INode *dcl = actorIsEntryDcl(typeexp);
+    if (dcl && dcl->tag == StructTag && (dcl->flags & TraitType))
+        structNameResDemand(pstate, (StructNode*)dcl);
+    return actorNamesStepTrait(typeexp);
+}
+
 // Resolve and vet each 'is' entry with a condition, 'is Move if T is Move',
 // keeping in 'condis' only those an instance may take: the entry names a
 // trait, it is not Copy, and the condition asks about the type's own type
@@ -2770,6 +2795,7 @@ static void structCondIsNameRes(NameResState *pstate, StructNode *node, StructNo
             continue;
         if (!genericIsConditionNameRes(pstate, node->genericinfo->parms, entry->value))
             continue;
+        structStepEntry(pstate, entry->vtype);
         if (trait && !structNameResDemand(pstate, trait)) {
             errorMsgNode(entry->vtype, ErrorCircular,
                 "Cannot take in %s here: %s is not complete until %s is, so each depends on the other.",
@@ -2965,12 +2991,15 @@ void structNameRes(NameResState *pstate, StructNode *node) {
     // list that turns out to be a closed type is refused here and its
     // placeholder dropped, so nothing of the enum is spliced in.
     uint32_t fldi = 0;
+    // Whether its 'is' list leads to an async generator's trait (actor.h)
+    int stepimpl = node->basetrait && structStepEntry(pstate, node->basetrait);
     while (fldi < node->fields.used) {
         nodesp = &nodelistGet(&node->fields, fldi);
         FieldDclNode *field = (FieldDclNode*)*nodesp;
         if (field->flags & IsMixin) {
             inodeNameRes(pstate, (INode**)nodesp);
             genericAssocBareUse(&field->vtype);
+            stepimpl |= structStepEntry(pstate, field->vtype);
             StructNode *trait = structNameResTrait(field->vtype);
             if (trait && structRefuseClosedIs(node, field, trait, enclosing)) {
                 nodelistMakeSpace(&node->fields, fldi, -1);
@@ -3084,6 +3113,9 @@ void structNameRes(NameResState *pstate, StructNode *node) {
     for (cnt = 0; cnt < ownmethods; ++cnt) {
         inodeNameRes(pstate, &nodelistGet(&node->nodelist, cnt));
     }
+    // An async generator's trait, and a type or trait declaring it, take the hidden wake
+    node->stepnext = (uint8_t)stepimpl;
+    actorStepParmAdd(node, stepimpl);
     if (clonecopies)
         structEnumCloneOwnMethods(node, ownmethods);
     // Every abstraction is taken in. A type declaring 'is Move' moves whatever
@@ -3194,6 +3226,7 @@ static GcTraceState structGcTraceElements(StructNode *node, INode **elem, char *
     if (meth == NULL || meth->tag != FnDclTag || !(meth->flags & FlagMethFld))
         TRACE_FAIL("it declares GcTraceElements, so it declares a method 'fn gcTraceElements(self: &mut) I' giving a cursor over writable references to the values it holds, and it declares none");
     FnDclNode *fn = (FnDclNode*)meth;
+    fnSigDemand(fn);
     FnSigNode *sig = fn->vtype ? (FnSigNode*)itypeGetTypeDcl(fn->vtype) : NULL;
     if (sig == NULL || sig->tag != FnSigTag)
         TRACE_FAIL("its 'gcTraceElements' is not checked yet");
@@ -5139,7 +5172,9 @@ INode *structFieldDefault(StructNode *node, FieldDclNode *field) {
 // Is this method of a type the copy of an 'inline' default of a trait it declares
 // (structInheritTrait)? A copy is the same source as the default it came from; a
 // method the type declares itself under that name replaces the default instead.
-static int structIsInheritedInlineDefault(StructNode *node, FnDclNode *fn) {
+// A default acts on the type only through the type's own methods, so shape inference
+// (shapeinfer.c) reads the type's own and leaves the copies to the calls that reach them.
+int structIsInheritedInlineDefault(StructNode *node, FnDclNode *fn) {
     if ((node->flags & TraitType) || fn->value == NULL || !(fn->flags & FlagInline)
         || fn->genericinfo || node->traits == NULL)
         return 0;
@@ -6681,15 +6716,22 @@ INode *structRefFindSuper(INode *type1, INode *type2) {
     if (typ1->tag != StructTag || typ2->tag != StructTag)
         return NULL;
 
-    // The only supertype supported with structs is they both use the same base trait
-    if (typ1->basetrait && typ2->basetrait
-        && structGetBaseTrait((StructNode*)itypeGetTypeDcl(typ1->basetrait)) == structGetBaseTrait((StructNode*)itypeGetTypeDcl(typ2->basetrait)))
-        return typ1->basetrait;
-    // ... or one is already the other's base; see structFindSuper.
-    // Size is not a requirement here, because a reference has its own.
-    if (typ2->basetrait && structGetBaseTrait(typ2) == typ1)
-        return type1;
-    if (typ1->basetrait && structGetBaseTrait(typ1) == typ2)
-        return type2;
+    // The nearest base of the first that the second is or has, found by walking up
+    // from the first: so the order of the two does not matter, and two types
+    // sharing only a farther base (cousins) meet at it. The first itself is tried
+    // first, so one already the other's base is the answer. Size is not a
+    // requirement here, because a reference has its own.
+    INode *cand = type1;
+    StructNode *c = typ1;
+    while (c && c->tag == StructTag) {
+        for (StructNode *d = typ2; d && d->tag == StructTag;
+            d = d->basetrait ? (StructNode*)itypeGetTypeDcl(d->basetrait) : NULL)
+            if (d == c)
+                return cand;
+        if (!c->basetrait)
+            break;
+        cand = c->basetrait;
+        c = (StructNode*)itypeGetTypeDcl(cand);
+    }
     return NULL;
 }

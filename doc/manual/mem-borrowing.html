@@ -555,24 +555,27 @@ fn keep(list: &amp;mut List[i32], out: &amp;mut Option[&amp;i32]) {
 		(<a href="mem-shape.html#enums">an enum's variant</a>).</p>
 	<p>A borrow taken through a field that is itself a borrow is a borrow of what the field points at, which the
 		struct does not own. So while it is still to be used, the borrow field may be repointed, and a field beside it
-		that has nothing to release (a number, another borrow) may be written or borrowed:</p>
+		may be written or borrowed, whatever it holds (a number, another borrow, a <span class="pre">List</span> to push
+		the word to):</p>
 <pre>
 struct Lexer {
   text: &amp;str;
   cur: &amp;str;
   pos: usize;
+  words: List[&amp;str];
 
   fn advance(self: &amp;mut) {
     let word = text.slice(pos, pos + 2usize);
     pos = pos + 2usize;   // Ok: 'word' points into the text, not into 'self'
+    words.push(word);     // Ok: so is changing the list beside it
     cur = word;
   }
 }
 </pre>
-	<p>What is viewed is still held against a change made through the field. A field beside it that has something to
-		release (an owner, a <span class="pre">List</span>) stays held, and so does the struct as a whole, since a
-		value may borrow from what it owns itself. A <span class="pre">uni</span> borrow field is the only way to what
-		it borrows, so it and the fields beside it stay held too.</p>
+	<p>What is viewed is still held against a change made through the field, or through another borrow field that
+		may point at the same thing. The struct as a whole stays held, since changing it whole could replace the
+		borrow field. A <span class="pre">uni</span> borrow field is the only way to what it borrows, so it and the
+		fields beside it stay held too.</p>
 	<p>A value that holds a borrow of a part of itself may be read, and lent for reading, but it may not be lent so
 		that it may be written: whoever had the reference could replace what is borrowed and then read the borrow.</p>
 <pre>
@@ -580,6 +583,11 @@ var s = Held(buf, "" as &amp;Array[i32]);
 s.held = s.buf.view();
 s.renew();    // Error: 'renew' takes 'self: &amp;mut', and 's' borrows its own 'buf'
 </pre>
+	<p>Nor may the value be moved while it holds that borrow (<span class="pre">var t = s;</span>, passing
+		<span class="pre">s</span> by value, storing it in a struct, an array or a list): the move would leave the borrow
+		nothing to tie it to the part it borrows. Where the value must go elsewhere, end the borrow first by storing over
+		the whole value. A value whose type is a reference or a pointer, a reference-counted value, and a value
+		moved for the last time are not asked.</p>
 	<p>A known limit: storing over the field that holds the borrow does not end the borrow
 		(<span class="pre">s.held = "" as &amp;Array[i32];</span> leaves <span class="pre">s</span> held as before); storing
 		over the whole value does. Where the value must be changed, keep the borrow in a local beside it, or keep an
@@ -678,7 +686,13 @@ al.pads = List[f32]();         // Error 1426: v is used again below
 		is accepted, since it promises neither: the function's own body is refused where it relies on more. The same
 		reference lent twice, <span class="pre">g(&amp;mut r, &amp;mut r)</span>, is two ways to the reference rather
 		than a second way past it, and two different fields, <span class="pre">f(&amp;uni p.a, &amp;uni p.b)</span>,
-		are two values: both are accepted.</p>
+		are two values: both are accepted. So are two borrows of different fields of one local that holds each
+		<span class="pre">&amp;uni</span> in a field of its own, <span class="pre">g(&amp;mut t.x, &amp;mut *t.y)</span> for
+		<span class="pre">t</span> a struct of two <span class="pre">&amp;uni</span> fields (a struct passed by value too):
+		nothing else reaches what a <span class="pre">&amp;uni</span> field points at. The same field twice, the
+		whole beside a field that holds a <span class="pre">&amp;uni</span>, a field and one inside it, and a field that
+		holds a borrow of what another reaches are refused. Once a call has had the chance to store one field's
+		borrow in another (a call that takes both), the two are no longer told apart.</p>
 <pre>
 fn grow(r: &amp;str, w: &amp;mut String) u8 { w.append("more"); r[0usize] }
 fn count(n: usize, w: &amp;mut String) { w.append("more"); }
@@ -728,6 +742,12 @@ fn twice(p: &amp;uni Point) {
   p.y = 1;       // allowed: q's last use is behind us
 }
 </pre>
+	<p>A <span class="pre">&amp;uni</span> made into another kind of borrowed reference is borrowed from too: passed
+		where a virtual reference (<span class="pre">&amp;&lt;imm Named</span>), a slice of the array it refers to or
+		the <span class="pre">&amp;imm</span> of a type it extends is wanted, the converted reference is a loan of
+		<span class="pre">*r</span>, so a write through <span class="pre">r</span> while the view is used is refused
+		(it would free or change what the view points at). A <span class="pre">&amp;uni</span> made a
+		<span class="pre">&amp;uni</span> of a type it extends is still moved.</p>
 	<p>A part of a <span class="pre">&amp;uni</span> slice is borrowed from in the same way:
 		<span class="pre">&amp;uni s[a..&lt;b]</span>, <span class="pre">&amp;uni s[a..]</span> and
 		<span class="pre">&amp;uni s[i]</span> are loans of part of what <span class="pre">s</span> reaches, so
@@ -864,7 +884,10 @@ if let Some(text) = maybe {       // a place: the binding moves the String out
 		<span class="pre">case Circle</span> or <span class="pre">s is Circle</span>, asks only whether the value is that
 		variant. A pattern may still be written as the reference, <span class="pre">case let &amp;Circle(c)</span>, which then
 		checks that the matched value is one: it is an error where the value is no reference, or is in another region, or
-		has a weaker permission than the pattern asks for. A managed reference is never spelled in a pattern, and the older
+		has a weaker permission than the pattern asks for. A <span class="pre">&amp;uni</span> held under a read-only
+		<span class="pre">&amp;</span> (<span class="pre">r: &amp; &amp;uni Shape</span>, matched as <span class="pre">*r</span>)
+		lends only <span class="pre">&amp;</span>, so a pattern that may write, <span class="pre">case let &amp;mut Circle(c)</span>,
+		is refused there; through a <span class="pre">&amp;mut</span> it is allowed. A managed reference is never spelled in a pattern, and the older
 		<span class="pre">+Rc-mut Circle</span> is refused.</p>
 	<p>The matched value's enum is asked first. A bare name in a pattern means that enum's variant whenever the enum has
 		one of that name, whatever the name means elsewhere in the module, so a <span class="pre">use Colors;</span> whose

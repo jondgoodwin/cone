@@ -276,6 +276,14 @@ void genlFn(GenState *gen, FnDclNode *fnnode) {
     FnSigNode *fnsig = (FnSigNode*)fnnode->vtype;
     assert(fnnode->value->tag == BlockTag);
     gen->fn = fnnode->llvmvar;
+    // '@target("...")': this function alone may use those CPU features. LLVM then
+    // refuses to inline it into a caller without them. The names are x86's, so
+    // on another target there is nothing to say
+    if (fnnode->target && fnnode->target[0] && !gen->opt->gpu && !gen->opt->wasm
+        && (strncmp(gen->opt->triple, "x86_64", 6) == 0 || strncmp(gen->opt->triple, "i386", 4) == 0
+            || strncmp(gen->opt->triple, "i686", 4) == 0 || strncmp(gen->opt->triple, "amd64", 5) == 0))
+        LLVMAddAttributeAtIndex(fnnode->llvmvar, LLVMAttributeFunctionIndex,
+            LLVMCreateStringAttribute(gen->context, "target-features", 15, fnnode->target, (unsigned)strlen(fnnode->target)));
     gen->fnblock = fnnode->value;
     gen->fndcl = fnnode;
     size_t namelen;
@@ -2097,8 +2105,9 @@ static void genlImportedInstances(GenState *gen, INode *node) {
         }
         // A generator's struct is made again by every object that uses it, from
         // the text of the declaration an include file carries, so its methods
-        // are defined here whoever's module it is in (dclIsInstance)
-        if (yieldAny() && yieldGenOfStruct(node)) {
+        // are defined here whoever's module it is in (dclIsInstance). A 'yields'
+        // closure's struct is a closure's, below
+        if (yieldAny() && yieldGenOfStruct(node) && !closureOfStruct(node)) {
             genlGenericInstanceSyms(gen, node);
             genlGlobalImpl(gen, node);
             return;
@@ -3775,6 +3784,10 @@ void genSetup(GenState *gen, ConeOptions *opt) {
     gen->genself = NULL;
     gen->genswitch = NULL;
     gen->gendone = NULL;
+    gen->genwake = NULL;
+    gen->stepwake = NULL;
+    gen->restep = NULL;
+    gen->restepdata = NULL;
 
     gen->comdats = genlComdatSupport(opt->triple);   // genlCreateMachine filled in the default
     gen->cabi = genlCAbiTarget(opt->triple);

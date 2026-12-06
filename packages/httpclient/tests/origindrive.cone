@@ -24,13 +24,14 @@ struct Rig {
   pub ids: List[FetchId];
   pub sendPcs: List[u32];       // each Send's connection, in the order given
   pub closePcs: List[u32];      // each Close's connection, in the order given
+  pub room: u64;                // ...and how many said they were made to make room
 }
 
 fn newRig(maxOrigins: u32) Rig {
   let lim = Limits(2u32, 256u32, Duration.fromHours(1i64), 10000u32, 2u32, 5u32, String.from("t"), false,
     List[String](), Duration.fromSeconds(1i64), 100u32);
   Rig(core: ClientCore.make(lim, maxOrigins, false), fk: Fake(), ids: List[FetchId](), sendPcs: List[u32](),
-    closePcs: List[u32]())
+    closePcs: List[u32](), room: 0u64)
 }
 
 fn pump(r: &mut Rig) {
@@ -49,6 +50,7 @@ fn pump(r: &mut Rig) {
             r.sendPcs.push(c.pc);
           } else if c.kind == CommandKind.Close {
             r.closePcs.push(c.pc);
+            if c.room {r.room = r.room + 1u64;}
           }
         }
         else {break;}
@@ -101,6 +103,7 @@ fn flood() {
   expectUInt(u64.from(r.core.originCount()), 3u64, "flood: three origins kept");
   expectUInt(u64.from(r.sendPcs.len()), 10u64, "flood: each fetch went out on a connection of its own");
   expectUInt(u64.from(r.closePcs.len()), 7u64, "flood: seven connections closed");
+  expectUInt(r.room, 7u64, "flood: each made to make room ('Command.room': a host closes it before it opens another)");
   var k = 0usize;
   var inOrder = true;
   while k < r.closePcs.len() {

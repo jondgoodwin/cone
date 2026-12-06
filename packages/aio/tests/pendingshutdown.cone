@@ -1,0 +1,79 @@
+// As pendingline, but a shutdown is asked for before the end (row 863): aio's
+// finalizer writes no line, though both reads are pending still. The listener
+// that waited for the request has been answered.
+
+mod pendingshutdown;
+
+import stdio use *;
+import sync use Oneshot, OneshotSender, OneshotReceiver;
+import iobuf use IoBuf;
+import iocore use SocketAddr, IoError;
+import actors;
+import aio use Socket;
+
+fn socketOf(r: Result[Socket, IoError]) Socket {
+  var res = r;
+  var s = Socket.none();
+  match &mut res {
+    case var &mut Ok(ok) {s <-> *ok;}
+    case let &mut Err(e) {panic("socketOf: the operation failed");}
+  }
+  s
+}
+
+actor Listener {
+  pub async fn hear(self) {
+    await actors.shutdownRequested();
+    printStr("heard\n");
+  }
+}
+
+actor Reader {
+
+  pub async fn go(self, wake: bool, ready: OneshotSender[u64]) {
+    let l = await aio.listen(SocketAddr.localhost(0u16));
+    let ls = socketOf(l);
+    let a = await ls.localAddr();
+    var port = 0u16;
+    match a {
+      case let Ok(addr) {port = addr.port();}
+      else {}
+    }
+    let c = await aio.connect(SocketAddr.localhost(port));
+    let conn = socketOf(c);
+    var r = ready;
+    r.send(1u64);
+    if wake {
+      match await actors.orCancelledOp(conn.read(IoBuf(4096usize))) {
+        case let Ok(got) {printStr("read\n");}
+        case let Err(e) {printStr("woken\n");}
+      }
+    } else {
+      let got = await conn.read(IoBuf(4096usize));
+      printStr("read\n");
+    }
+  }
+}
+
+fn start(wake: bool) {
+  var tx: OneshotSender[u64];
+  var rx: OneshotReceiver[u64];
+  tx, rx = Oneshot[u64].make();
+  let t = Reader();
+  t.go(wake, tx);
+  rx.recv();
+}
+
+fn main() {
+  initAll();
+  start(false);
+  start(true);
+  let l = Listener();
+  l.hear();
+  actors.waitQuiet();
+  actors.requestShutdown();
+  actors.waitQuiet();
+  printStr("both connected\n");
+  finalAll();
+  printStr("end\n");
+}

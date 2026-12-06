@@ -1,0 +1,287 @@
+// What a client's fetch says of a server that resets or refuses it, against a socket of the test's own, over HTTP/1.1
+// in the clear:
+//   - a peer that resets the connection after reading the request: a whole fetch and a stream fail at the Read stage,
+//     saying the connection was reset by the peer (not "aborted"); an upload the same, or at the Write stage with the
+//     system's number where its send saw it first;
+//   - a peer that answers 413 after 1 MiB of an upload, reading no more or reading on: the answer is the response, and
+//     the generator is dropped long before its end.
+
+mod uploadreset;
+
+import stdio use *;
+import libc;
+import time use Instant, Duration;
+import sync use Channel, Sender, Receiver;
+import collections use List, String, AnyError;
+import iobuf use IoBuf;
+import iocore use SocketAddr, IoError;
+import http use *;
+import httpclient use Request, Stage;
+import actors;
+import thread;
+import aio use Socket, IoLimits;
+import stages use PieceItem;
+import actorhttp use HttpClient, FetchError;
+
+fn yes(b: bool) &str {if b {"yes"} else {"NO"}}
+
+struct Tally {
+  pub made: Atomic[u64];        // bytes the generator has made
+  pub dropped: Atomic[u64];     // generators gone
+  pub reset: Atomic[u64];       // failures at the Read stage that say the peer reset
+  pub other: Atomic[u64];       // any other failure
+  pub status: Atomic[u64];
+}
+
+let tally: Tally;
+
+fn @initpure init() {
+  tally = Tally(Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64),
+    Atomic[u64].of(0u64));
+}
+
+// ---------------------------------------------------------------------------
+// The server: a socket of the test's own
+// ---------------------------------------------------------------------------
+
+fn socketOf(r: Result[Socket, IoError]) Socket {
+  var res = r;
+  var s = Socket.none();
+  match &mut res {
+    case var &mut Ok(ok) {s <-> *ok;}
+    case let &mut Err(e) {panic("uploadreset: a socket operation failed");}
+  }
+  s
+}
+
+const resets = 0u32;           // one receive, then a reset
+const refuses = 1u32;          // 1 MiB read, a 413 written, nothing more read
+const drains = 2u32;           // 1 MiB read, a 413 written, the rest read and dropped
+
+// One connection
+actor Peer {
+  sock: Socket;
+  mode: u32;
+
+  pub async fn run(self) {
+    var buf = IoBuf(65536usize);
+    var got = 0usize;
+    var going = true;
+    while going {
+      let r = await sock.readIn(buf, IoLimits.until(Instant.now() + Duration.fromSeconds(30i64)));
+      match r {
+        case var Ok(b) {
+          got = got + b.len();
+          if b.len() == 0usize || mode == resets || got >= 1048576usize {going = false;}
+          b.clear();
+          buf = b;
+        }
+        case let Err(e) {return;}
+      }
+    }
+    if mode != resets {
+      var text = String.from("HTTP/1.1 413 Too Large\r\nContent-Length: 2\r\nConnection: close\r\n\r\nno");
+      var out = IoBuf(text.len());
+      let n = out.append(text.view());
+      _ = await sock.write(out);
+      if mode == drains {
+        var more = true;
+        while more {
+          let r = await sock.readIn(buf, IoLimits.until(Instant.now() + Duration.fromSeconds(5i64)));
+          match r {
+            case var Ok(b) {
+              if b.len() == 0usize {more = false;}
+              b.clear();
+              buf = b;
+            }
+            case let Err(e) {return;}
+          }
+        }
+      } else {
+        // the connection stays open, and nothing more is read, while the client takes the answer
+        _ = await aio.sleep(Duration.fromMillis(1500i64));
+      }
+    }
+    var dead = Socket.none();
+    dead <-> sock;
+    dead.reset();
+  }
+}
+
+actor Listener {
+  listener: Socket;
+  mode: u32;
+
+  pub async fn open(self, ports: Sender[u16]) {
+    var s = socketOf(await aio.listen(SocketAddr.localhost(0u16)));
+    listener <-> s;
+    var p = 0u16;
+    match await listener.localAddr() {
+      case let Ok(a) {p = a.port();}
+      else {}
+    }
+    ports.send(p);
+    while true {
+      var r = await listener.accept();
+      match &r {
+        case is &Err {break;}
+        else {}
+      }
+      let peer = Peer(socketOf(r), mode);
+      peer.run();
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The client
+// ---------------------------------------------------------------------------
+
+struct Gone is Move {
+  n: u32;
+
+  fn final(self: &uni) {tally.dropped.add(1u64);}
+}
+
+fn zeros(m: usize) IoBuf {
+  var b = IoBuf(m);
+  while b.len() < m {_ = b.append("0123456789abcdef");}
+  b
+}
+
+async fn source(total: u64, var gone: Gone) yields fn(back: Option[IoBuf]) PieceItem {
+  var at = 0u64;
+  while at < total {
+    let piece = zeros(65536usize);
+    at = at + u64.from(piece.len());
+    tally.made.add(u64.from(piece.len()));
+    yield Ok[IoBuf, AnyError](piece);
+  }
+}
+
+// Whether the failure says the peer reset: at the Read stage, or (where 'orSend', a request still being sent) the Write
+// stage, whichever saw it first
+fn note(e: &FetchError, orSend: bool = false) {
+  let failed = !e.isCancelled() && !e.isTimedOut();
+  if failed && e.failure.stage == Stage.Read &&
+      e.failure.error.detail.view() == "a receive failed: the connection was reset by the peer" {
+    tally.reset.add(1u64);
+  } else if failed && orSend && e.failure.stage == Stage.Write && e.failure.code != 0u32 {
+    tally.reset.add(1u64);
+  } else {
+    tally.other.add(1u64);
+    var line = String();
+    {
+      var w = line.textOut();
+      e.toText(&uni w);
+    }
+    printStr("    other failure: ");
+    printStr(line.view());
+    printStr("\n");
+  }
+}
+
+actor Fetcher {
+  client: HttpClient;
+
+  pub async fn whole(self, u: String, done: Sender[u64]) {
+    let r = await client.get(u.view());
+    match r {
+      case let Ok(ok) {tally.status.store(u64.from(ok.status));}
+      case let Err(e) {note(&e);}
+    }
+    done.send(1u64);
+  }
+
+  pub async fn stream(self, u: String, done: Sender[u64]) {
+    let r = await client.stream(Request.get(u.view()));
+    match r {
+      case let Ok(bs) {tally.status.store(u64.from(bs.status));}
+      case let Err(e) {note(&e);}
+    }
+    done.send(1u64);
+  }
+
+  // A small upload to the resetting server, or a large one to the refusing one
+  pub async fn put(self, u: String, total: u64, done: Sender[u64]) {
+    let r = await client.upload(Request.make("POST", u.view()), BodyLength.sized(total), Uni(source(total, Gone(0u32))));
+    match r {
+      case let Ok(bs) {tally.status.store(u64.from(bs.status));}
+      case let Err(e) {note(&e, true);}
+    }
+    done.send(1u64);
+  }
+}
+
+fn take(rx: &mut Receiver[u64]) {
+  match rx.recvTimeout(Duration.fromSeconds(30i64)) {
+    case is Some {}
+    case is None {printStr("TIMED OUT\n"); libc.exit(1i32);}
+  }
+}
+
+fn urlOf(port: u16) String {
+  var u = String.from("http://127.0.0.1:");
+  u.appendUInt(u64.from(port));
+  u.append("/");
+  u
+}
+
+fn said(label: &str, ok: bool) {
+  printStr(label);
+  printStr(": ");
+  printStr(yes(ok));
+  printStr("\n");
+}
+
+fn main() i32 {
+  var ptx: Sender[u16];
+  var prx: Receiver[u16];
+  ptx, prx = Channel[u16].make();
+  var dtx: Sender[u64];
+  var drx: Receiver[u64];
+  dtx, drx = Channel[u64].make();
+  let resetting = Listener(Socket.none(), resets);
+  resetting.open(ptx.clone());
+  let rport = prx.recv() || 0u16;
+  let refusing = Listener(Socket.none(), refuses);
+  refusing.open(ptx.clone());
+  let fport = prx.recv() || 0u16;
+  let draining = Listener(Socket.none(), drains);
+  draining.open(ptx.clone());
+  let gport = prx.recv() || 0u16;
+  said("the servers listen", rport != 0u16 && fport != 0u16 && gport != 0u16);
+
+  let a = Fetcher(HttpClient.standard());
+  a.whole(urlOf(rport), dtx.clone());
+  take(&mut drx);
+  said("a whole fetch says the peer reset", tally.reset.load() == 1u64 && tally.other.load() == 0u64);
+  let b = Fetcher(HttpClient.standard());
+  b.stream(urlOf(rport), dtx.clone());
+  take(&mut drx);
+  said("a stream says the peer reset", tally.reset.load() == 2u64 && tally.other.load() == 0u64);
+  let c = Fetcher(HttpClient.standard());
+  c.put(urlOf(rport), 65536u64, dtx.clone());
+  take(&mut drx);
+  said("an upload says the peer reset", tally.reset.load() == 3u64 && tally.other.load() == 0u64);
+
+  refused("an early 413 from a server that reads no more", fport, &dtx, &mut drx);
+  refused("an early 413 from a server that reads on", gport, &dtx, &mut drx);
+  0i32
+}
+
+fn refused(label: &str, port: u16, dtx: &Sender[u64], drx: &mut Receiver[u64]) {
+  printStr(label);
+  printStr("\n");
+  tally.made.store(0u64);
+  tally.dropped.store(0u64);
+  tally.status.store(0u64);
+  let d = Fetcher(HttpClient.standard());
+  d.put(urlOf(port), 268435456u64, dtx.clone());
+  take(drx);
+  let limit = Instant.now() + Duration.fromMillis(10000i64);
+  while tally.dropped.load() == 0u64 && Instant.now() < limit {thread.sleep(Duration.fromMillis(2i64));}
+  said("  is the response", tally.status.load() == 413u64);
+  said("  the generator was dropped", tally.dropped.load() == 1u64);
+  said("  long before its end", tally.made.load() < 67108864u64);
+}

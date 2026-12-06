@@ -56,6 +56,8 @@
 //                                   answer is an R (AWAITING, below)
 //   actors.Future[T]                a behaviour's value kept, to 'await' later
 //                                   (FUTURES, below)
+//   actors.start(op)                an Awaitable started now, its answer kept as a
+//                                   Future[R] (START, after startAwait); the name is a placeholder
 //   actors.liveFutures()            how many futures are not yet freed
 //   actors.workerHooks(after, idle), actors.askAfterTurn()
 //                                   for the I/O package, not for programs: what a worker
@@ -96,6 +98,14 @@
 //   actors.waitUntilIdleFor(limit)  the same with a deadline (a time.Duration): true if
 //                                   idle in time, false if not; what is unfinished
 //                                   goes on, and finalAll abandons it as usual
+//   actors.requestShutdown()        ask the program to end: the first call answers
+//                                   every await of shutdownRequested() (SHUTTING
+//                                   DOWN GRACEFULLY, below)
+//   actors.shutdownRequested()      an Awaitable[void], answered when the request
+//                                   is made, or at once if it has been
+//   actors.isShutdownRequested()    whether it has been made, one relaxed load
+//   actors.waitForShutdown(grace)   for main or a plain thread: block until the
+//                                   request, then waitUntilIdleFor(grace)
 //   actors.parallelRange(lo, hi, grain, body)
 //                                   run body, a callable taking (lo, hi), over
 //                                   [lo, hi) in pieces spread over the workers,
@@ -348,6 +358,12 @@
 // package answers a socket's read with no allocation at all. An operation
 // that keeps the envelope itself, in a record of its own, answers it there
 // (answerNowIn, answerLentIn: ANSWERED IN PLACE, below), which leaves it spent.
+// An operation starts at the 'await' that takes it, once; 'start(op)' starts it
+// at once and keeps its answer as a Future[R], so that several are in flight
+// together (START, after startAwait). It does not carry the starter's cancel
+// group to the operation, as a plain 'await' does not: an operation's group is
+// its own (aio's IoLimits), and the starter wakes at a cancel with
+// 'await actors.orCancelled(fut)' on the future.
 //
 // FUTURES. A call of a behaviour returning a T whose value is kept, 'imm fut =
 // peer.count()', sends the request awaited at once and gives a Future[T]: the
@@ -460,7 +476,13 @@
 // call may then change or go. A program that does not call it ends as it did.
 // An operation is counted from the seam that starts it (startAwait) until its
 // reply is spent, answered or dropped (Reply's finalizer), so any
-// Awaitable's maker is counted without doing anything.
+// Awaitable's maker is counted without doing anything; a wait for a shutdown
+// (shutdownRequested) is the one that is not.
+//
+// SHUTTING DOWN GRACEFULLY. A program asked to end ('actors.requestShutdown()')
+// tells whoever awaits 'actors.shutdownRequested()', each of whom stops its own
+// source of work, and 'main', blocked in 'actors.waitForShutdown(grace)', then
+// waits for idle within the grace and returns (GRACEFUL SHUTDOWN, below).
 //
 // Quiescence is judged on the assumption that, once the finalizer has begun,
 // every message is sent by an actor: a thread other than main that goes on
@@ -1014,6 +1036,10 @@ extern {
   fn @c(system) SwitchToThread() i32;
 }
 extern fn @c sched_yield() i32;
+
+// conestd's flag for the collector package (row 993): this thread is a worker, on which a
+// 'Gc' may not be made, since every actor that runs here would share its heap
+extern fn @c cone_setActorWorker(on: u32);
 
 // The memstats shim's actor mark (packages/memstats): which actor runs on this
 // thread, so a block it allocates is tagged with it. In a MEMSTATS build only.
@@ -4042,7 +4068,9 @@ fn abandonParked(s: *Sched) {
     // step (4): the flag clear, the generation kept, before any finalizer runs: what they start (messages, new
     // parks at the new generation) resumes as ever, and an answer owed to a record just taken stays dropped
     guardWord.store((gen + idGenStep) & idGenMask);
-    if used == 0usize {
+    // The waits for a shutdown still parked (GRACEFUL SHUTDOWN), taken with the records and never answered
+    let waits = shutTakeWaits();
+    if used == 0usize && waits as usize == 0usize {
       return;
     }
     var i = 0usize;
@@ -4055,6 +4083,8 @@ fn abandonParked(s: *Sched) {
       i = i + 3usize;
     }
     libc.free(lists as *u8);
+    // Their replies are dropped after the records, which lets go of the hold each has on its actor
+    shutDropWaits(waits, round > abandonRounds);
     quiesce(s);
   }
 }
@@ -4355,6 +4385,28 @@ pub fn parkBlocks() ParkBlocks {
     keepsMade.loadOrdered(MemOrder.Acquire), keepsFreed.loadOrdered(MemOrder.Acquire))
 }
 
+// ASYNC GENERATORS ('async fn name(..) yields T'; the reference manual,
+// "Generators"). One is a value, as a generator is, whose body may 'await': its
+// owner steps it with 'await g.next()', in an actor's behaviour or in another
+// async generator's body, and that await returns to the dispatcher only where
+// the body's own did not have its answer. The generated code does all of it;
+// what is here is what the two kinds of one are called, so that one may be held
+// without naming its type ('Uni[AsyncIterator[T]]'). A type of your own that
+// declares one of the two writes 'next' as the trait does, and never waits; a
+// call of such a 'next' is still an 'await's alone.
+
+// What 'async fn ... yields T' declares: each 'await g.next()' gives the next
+// value, and None once there are no more
+pub trait AsyncIterator[T] {
+  pub fn next(self: &mut) Option[T];
+}
+
+// What a two-way one, 'async fn ... yields fn(x: In) T', declares: each
+// 'await g.next(input)' fills the step's parameter and gives the next value
+pub trait AsyncTwoWayGenerator[T, In] {
+  pub fn next(self: &mut, input: In) Option[T];
+}
+
 // The envelope of a reply that is to be answered with an R, and nothing else:
 // what Awaitable.make hands its closure, so that the closure cannot answer
 // another type than the Awaitable promises (the compiler refuses it at the
@@ -4376,9 +4428,7 @@ pub struct ReplyOf[R] is Sendable {
   }
 
   // The envelope of an R from a raw Reply: nothing but the maker ties the
-  // Reply to the R. This form belongs to 'trust', as Awaitable.of does (the
-  // aio package makes the envelope of a hosted job's reply with it, where
-  // HostReplyJob[S, R] hands the job its 'run')
+  // Reply to the R. This form belongs to 'trust', as Awaitable.of does
   pub fn of(rp: Reply) ReplyOf[R] {
     ReplyOf[R](rp)
   }
@@ -4406,6 +4456,7 @@ pub struct Awaitable[R] is Move {
   ctx: *u8;
   run: &fn(ctx: *u8, rp: Reply);
   drop: &fn(ctx: *u8);
+  uncounted: bool;      // not an outstanding operation (waitUntilIdle): shutdownRequested's, and orCancelledOp's of one
 
   // An operation from the closure that starts it (a closure literal, or any
   // callable of that signature). The closure is a block of its own, and is
@@ -4415,7 +4466,7 @@ pub struct Awaitable[R] is Move {
   pub fn make[F: fn(rp: ReplyOf[R])](start: F) Awaitable[R] {
     Awaitable[R](Some[Uni[fn(rp: Reply)]](Uni[fn(rp: Reply)](fn(rp: Reply) [start] {
       start(ReplyOf[R](rp));
-    })), null, &noRun, &noDrop)
+    })), null, &noRun, &noDrop, false)
   }
 
   // An operation that allocates nothing to be an Awaitable: a context word and
@@ -4429,7 +4480,7 @@ pub struct Awaitable[R] is Move {
     if ctx as usize == 0usize {
       die("actors: Awaitable.of given a null context");
     }
-    Awaitable[R](None, ctx, run, drop)
+    Awaitable[R](None, ctx, run, drop, false)
   }
 
   // Dying unawaited: the context's owner is told (the closure form lets go of
@@ -4452,8 +4503,11 @@ fn noDrop(ctx: *u8) {}
 pub fn startAwait(a: *u8, rp: Reply) {
   var aw = mem.readRaw[Awaitable[u8]](a as *Awaitable[u8]);
   var r = rp;
-  r.meta = r.meta | replyOp;
-  opsStarted.addOrdered(1u64, MemOrder.SeqCst);
+  // an uncounted one (shutdownRequested's) is parked as any, its reply no operation's
+  if !aw.uncounted {
+    r.meta = r.meta | replyOp;
+    opsStarted.addOrdered(1u64, MemOrder.SeqCst);
+  }
   if aw.ctx as usize != 0usize {
     // The context-word form: handed on to 'run', so that dying does not drop it
     let c = aw.ctx;
@@ -4466,6 +4520,54 @@ pub fn startAwait(a: *u8, rp: Reply) {
     case var &mut Some(f) {(*f)(r);}
     else {}
   }
+}
+
+// START: an operation started now, its answer kept as a Future. An Awaitable
+// starts at the 'await' that takes it, once, so a behaviour can have one in
+// flight at a time; 'start(op)' starts it at once and gives a Future[R] its
+// answer goes into, to be awaited later, here or in an actor it is sent to
+// ('let a = actors.start(f.readAt(0u64, b0)); let b = actors.start(f.readAt(n,
+// b1)); ... await b; await a'): several operations in flight, awaited in any
+// order. The future is made as a behaviour's call that keeps its value makes
+// one (futureOwedBy, owed by the running actor) and the operation is handed its
+// producer's reference as the envelope it answers into (futureReply, through
+// startAwait, as an 'await' hands it the awaiting actor's reply), so the
+// operation answers into the future as it would into an awaited reply, a lent
+// answer included (answerLent moves the value into the future), and knows
+// nothing of who awaits. The operation is counted outstanding from here until
+// it answers (waitUntilIdle), awaited or not. A Future dropped before its
+// operation answers is dropped with the answer: the future lives until the
+// operation's reference to it is let go, the value is finalized there, which
+// gives a buffer back, and the operation never meets a freed cell.
+//
+// It costs one future cell, a malloc and its free (futureFor's), for each
+// operation started this way; an operation awaited at once ('await op') costs
+// none. So start only what must be in flight together.
+//
+// THE CANCEL GROUP is not carried to the operation: a plain 'await' does not
+// hand its group to what it awaits either (an I/O operation's group is the
+// IoLimits it is given; a timer's, Timer.within), so a started operation runs
+// to its answer whatever happens to the starter's group, as an awaited one
+// does. The starter that wants to wake at a cancel does it at the await of
+// the future: 'await actors.orCancelled(fut)'. The await of the future
+// resumes in the group it is made in, as every await does.
+//
+// It is called from a behaviour, the actor that owes the future, as a
+// FutureSet is used; called on any other thread (main, an OS thread) it is a
+// panic, there being no actor to owe it. An Awaitable that dies unawaited is
+// not started and finalizes as ever; once started here it is spent, and its
+// own drop is never run (startAwait takes it out whole)
+pub fn start[R](op: Awaitable[R]) Future[R] {
+  let h = curActor as *Header;
+  if h as usize == 0usize {
+    die("actors: start called outside an actor's behaviour");
+  }
+  var o = op;
+  let f = futureOwedBy[R](h);
+  let rp = futureReply[R](&f);
+  startAwait(&mut o as *Awaitable[R] as *u8, rp);
+  mem.forget[Awaitable[R]](o);
+  f
 }
 
 // ---------------------------------------------------------------------------
@@ -4612,7 +4714,8 @@ let running: Atomic[usize];
 // end), the wake of opSpent, and orcancelled.signal. Each refusal of a reply or a push is counted with the
 // refused sends. Gated too: startActor from such a thread, which queues the actor its init sent to (only the
 // queueing is the gated unit, not the init, which is user code; refused once the stop has begun: the actor is left
-// unrun, counted once in refused). NOT YET GATED: parallelEach/parallelRange from a
+// unrun, counted once in refused). Gated too: requestShutdown from such a thread, which does nothing once the gate
+// is closed (GRACEFUL SHUTDOWN). NOT YET GATED: parallelEach/parallelRange from a
 // plain thread; a thread that calls them must be joined before the stop.
 let gateClosed: Atomic[u32];
 let gateInflight: Atomic[usize];
@@ -5321,25 +5424,46 @@ pub fn releasePark() {
 
 // Every sleeping worker woken to look once more and sleep again: it finds no work, and its 'idle' hook runs
 // before it publishes itself a sleeper (WORKER HOOKS), which is all this is for (aio's flush of the
-// pool's cache for a read waiting for room). The workers are chosen by wakeOne, as a send's notify
-// chooses one, each marked NOTIFIED, so no park rule changes. A worker that has gone past its hook and
-// not yet published itself sleeps through this call: the caller asks again later. Nothing on the paths
-// of a send or a park; costs a sleeper count's load when nobody sleeps
+// pool's cache for a read waiting for room). Each worker whose bit is set in the sleepers' bitmap as it
+// is read here is claimed once, by wakeClaim as wakeOne claims it, and marked NOTIFIED, so no park rule
+// changes: the bitmap is walked, not asked for its lowest bit again (a worker woken early parks again and
+// sets its bit, and would be chosen again while the higher ones slept on, their caches unflushed). A bit
+// another notify cleared first, or a worker that unparked meanwhile, is passed over, as in wakeOne. The
+// poller (THE POLLER ROLE) is claimed last. A worker that has gone past its hook and not yet published
+// itself sleeps through this call: the caller asks again later. Nothing on the paths of a send or a park;
+// costs a sleeper count's load when nobody sleeps
 pub fn wakeIdle() {
   let s = running.load() as *Sched;
   if s as usize == 0usize {
     return;
   }
-  var k = (*s).sleepers.load();
-  if k == 0u32 {
+  if (*s).sleepers.load() == 0u32 {
     return;
   }
   (*s).searching.store(1u32);
-  while k > 0u32 {
-    if !wakeOne(s, 0u32) {
-      break;
+  let port = portHere();
+  let pa = if port as usize == 0usize {0u32} else {(*port).pollerAt.load()};
+  var pollerAsleep = false;
+  var k = 0u32;
+  while k < (*s).parkedWords {
+    let wp = parkedWord(s, k);
+    var v = mem.atomicLoad[u64](wp, MemOrder.SeqCst);
+    if pa != 0u32 && (pa - 1u32) / 64u32 == k {
+      let pbit = 1u64 << u64.from((pa - 1u32) % 64u32);
+      pollerAsleep = (v & pbit) != 0u64;
+      v = v & ~pbit;
     }
-    k = k - 1u32;
+    while v != 0u64 {
+      let b = mem.trailingZeros[u64](v);
+      let bit = 1u64 << u64.from(b);
+      v = v & ~bit;
+      wakeClaim(s, wp, bit, k * 64u32 + b, 0u32);
+    }
+    k = k + 1u32;
+  }
+  if pollerAsleep {
+    let i = pa - 1u32;
+    wakeClaim(s, parkedWord(s, i / 64u32), 1u64 << u64.from(i % 64u32), i, 0u32);
   }
 }
 
@@ -5951,6 +6075,7 @@ struct WorkerArg is Sendable {
 fn workerMain(arg: WorkerArg) u32 {
   let w = arg.w;
   me = w as usize;
+  cone_setActorWorker(1u32);
   cnWorkerBegin();
   let s = (*w).sched;
   while true {
@@ -5999,6 +6124,7 @@ fn workerMain(arg: WorkerArg) u32 {
   entriesRelease();
   keepRelease();
   cnWorkerEnd();
+  cone_setActorWorker(0u32);
   me = 0usize;
   0u32
 }
@@ -6125,6 +6251,12 @@ fn @initpure init() {
   opsStarted = Atomic[u64].of(0u64);
   opsEnded = Atomic[u64].of(0u64);
   opsDoubled = Atomic[u64].of(0u64);
+  shutPhase = Atomic[u32].of(0u32);
+  shutLock = sync.Mutex.make();
+  shutWaits = Atomic[usize].of(0usize);
+  answersHoldMs = Atomic[i64].of(0i64);
+  waitHoldMs = Atomic[i64].of(0i64);
+  waitHeld = Atomic[u64].of(0u64);
   startOnce = sync.Once.make();
   envOnce = sync.Once.make();
   floorBytes = Atomic[usize].of(defaultFloor);
@@ -6502,6 +6634,312 @@ pub fn waitUntilIdleFor(limit: time.Duration) bool {
   ok
 }
 
+// GRACEFUL SHUTDOWN. A program asked to end hears of it and gets time to
+// finish: the runtime says so and refuses nothing. Each source of new work is
+// stopped by its owner (a timer, a listener, a connection that could take a
+// next request), every actor takes every message meanwhile, and an actor that
+// does not listen is cut off by the stop. No order between actors is kept.
+//
+// The phase word is static, so nothing the stop frees is read by a request, a
+// look or a wait. Its bits: shutRequested, set by the first requestShutdown;
+// shutAnswered, once every wait parked at that request has been answered, which
+// is when waitForShutdown goes on (a wait woken before the answers were pushed
+// could find the runtime idle before any actor had heard); shutStopping, set as
+// the stop's gate closes, so that a thread asleep for a request that never came
+// returns.
+//
+// A wait is a reply parked in a list of the runtime's own. It is no
+// outstanding operation (Awaitable's 'uncounted'), so a program whose actors
+// only wait for a shutdown goes idle and aio's line does not count it. As any
+// reply, it holds its actor alive. One still parked at the stop is never
+// answered: abandonParked takes the list in each of its rounds and drops it.
+//
+// A WAIT WOKEN BY A CANCEL (orCancelledOp) is withdrawn then. A shutdown wait
+// normally never ends, so one left parked would keep its entry and its actor
+// for the life of the program, one for each cancelled connection of a server.
+// The entry names the cell of the wrapper a cancel reaches (the outermost,
+// shutOwner while the operation under it is started), and the cell names the
+// entry (OrCell's shut). The cancel unlinks the entry and drops its reply, which
+// abandons the wrapper's future: the cell's waiter is told, and lets go of the
+// actor. A cancel that comes before the wait is parked is seen by shutStart,
+// under the lock, and the wait is never parked. A plain wait names no cell and
+// stays until the request or the end.
+//
+// A REQUEST AGAINST THE STOP. Once the gate is closed a request does nothing.
+// One that passed the check before is pushed before the parked records are
+// taken: a worker's activation is waited for by the quiesce that follows the
+// gate's closing, and a plain thread or a worker's hook, which that quiesce
+// does not count, holds the gate while it answers, so the stop waits for it
+const shutRequested = 1u32;
+const shutAnswered = 2u32;
+const shutStopping = 4u32;
+
+// OrCell's shut: 0 for a wrapper of no shutdown wait; shutOut for one whose
+// wait is not in the list (not yet parked, or taken out); else its *ShutWait
+const shutOut = 1usize;
+
+let shutPhase: Atomic[u32];
+let shutLock: sync.Mutex;       // guards shutWaits and every change of shutPhase
+let shutWaits: Atomic[usize];   // the newest parked wait, a *ShutWait; touched only under shutLock
+
+struct ShutWait {
+  next: *ShutWait;
+  prev: *ShutWait;
+  owner: *OrCell;        // the cell whose cancel withdraws the wait, or null
+  reply: Reply;
+}
+
+// The cell (a *OrCell) of the outermost orCancelledOp now starting a shutdown
+// wait on this thread, or 0
+var @threadlocal shutOwner: usize = 0usize;
+
+// Ask the program to end, from any actor, thread or hook. The first call
+// answers every wait parked on shutdownRequested() and wakes waitForShutdown;
+// later calls, and any call once the stop has begun, do nothing. It ends
+// nothing itself: 'main' returning does
+pub fn requestShutdown() {
+  if stopperHere != 0usize || gateClosed.load() != 0u32 {
+    return;
+  }
+  let outside = me == 0usize || inHook;
+  if outside && !gateEnter() {
+    return;
+  }
+  var list = usize.from(0u32) as *ShutWait;
+  shutLock.lock();
+  let phase = shutPhase.load();
+  let first = (phase & shutRequested) == 0u32;
+  if first {
+    shutPhase.store(phase | shutRequested);
+    list = shutTakeList();
+  }
+  shutLock.unlock();
+  if first {
+    answersHold();
+    while list as usize != 0usize {
+      let next = (*list).next;
+      var rp = mem.readRaw[Reply](&(*list).reply as *Reply);
+      libc.free(list as *u8);
+      list = next;
+      answerVoid(&mut rp);
+    }
+    shutMark(shutAnswered);
+  }
+  if outside {
+    gateLeave();
+  }
+}
+
+// Wait, in a behaviour, for the program to be asked to end: answered when
+// requestShutdown is called, or at once if it has been already
+pub fn shutdownRequested() Awaitable[void] {
+  // 'ctx' only has to be non-null
+  var wait = Awaitable[void].of(&shutPhase as *Atomic[u32] as *u8, &shutStart, &noDrop);
+  wait.uncounted = true;
+  wait
+}
+
+// Whether the program has been asked to end, for a loop deciding whether to
+// arm its source again: one relaxed load
+pub fn isShutdownRequested() bool {
+  (shutPhase.loadOrdered(MemOrder.Relaxed) & shutRequested) != 0u32
+}
+
+// For 'main' or a plain thread: block until the program is asked to end, then
+// wait at most 'grace' for the runtime to go idle, as waitUntilIdleFor does,
+// and say whether it did. It sleeps until the request, however long that is.
+// It returns, too, when the stop begins. A panic on one of the workers
+pub fn waitForShutdown(grace: time.Duration) bool {
+  if me != 0usize {
+    die("actors: waitForShutdown called on one of the runtime's own workers, which would wait for itself");
+  }
+  while true {
+    let phase = shutPhase.load();
+    if (phase & (shutAnswered | shutStopping)) != 0u32 {
+      break;
+    }
+    sync.futexWait(&shutPhase, phase);
+  }
+  waitUntilIdleFor(grace)
+}
+
+// TEST-ONLY seam (row 863), not for programs (public only because Cone has no test-only visibility): the next
+// first request is held for 'ms' milliseconds once it is marked and before it answers any wait, as a requester
+// descheduled there would be, once
+let answersHoldMs: Atomic[i64];
+
+pub fn testHoldAnswers(ms: i64) {
+  answersHoldMs.store(ms);
+}
+
+fn answersHold() {
+  let ms = answersHoldMs.load();
+  if ms != 0i64 {
+    answersHoldMs.store(0i64);
+    thread.sleep(time.Duration.fromMillis(ms));
+  }
+}
+
+// TEST-ONLY seam (row 863), not for programs (public only because Cone has no test-only visibility): the next
+// wait's start is held for 'ms' milliseconds before it parks, as a worker descheduled there would be, once.
+// testWaitHeld says it has reached the hold
+let waitHoldMs: Atomic[i64];
+let waitHeld: Atomic[u64];
+
+pub fn testHoldWait(ms: i64) {
+  waitHoldMs.store(ms);
+}
+
+pub fn testWaitHeld() bool {
+  waitHeld.load() != 0u64
+}
+
+fn waitHold() {
+  let ms = waitHoldMs.load();
+  if ms != 0i64 {
+    waitHoldMs.store(0i64);
+    waitHeld.store(1u64);
+    thread.sleep(time.Duration.fromMillis(ms));
+  }
+}
+
+// A wait's start: parked in the list; or, the request made, answered at once;
+// or, its wrapper woken by a cancel already, dropped
+fn shutStart(ctx: *u8, rp: Reply) {
+  var r = rp;
+  waitHold();
+  shutLock.lock();
+  if (shutPhase.load() & shutRequested) != 0u32 {
+    shutLock.unlock();
+    answerVoid(&mut r);
+    return;
+  }
+  let owner = shutOwner as *OrCell;
+  if shutOwner != 0usize && (*owner).state.load() != orOpen {
+    // the reply is dropped as this returns, the lock let go
+    shutLock.unlock();
+    return;
+  }
+  let w = libc.malloc(mem.sizeof[ShutWait]()) as *ShutWait;
+  if w as usize == 0usize {
+    die("actors: out of memory to wait for a shutdown");
+  }
+  let head = shutWaits.load() as *ShutWait;
+  mem.writeRaw[ShutWait](w, ShutWait(head, usize.from(0u32) as *ShutWait, owner, r));
+  if head as usize != 0usize {
+    (*head).prev = w;
+  }
+  shutWaits.store(w as usize);
+  if shutOwner != 0usize {
+    (*owner).shut.store(w as usize);
+  }
+  shutLock.unlock();
+}
+
+// The list taken whole, by a request or by the stop, under shutLock. No cancel
+// withdraws from it after, so each cell forgets its entry here (the cell is
+// there: its wrapper cannot end while the entry holds the reply)
+fn shutTakeList() *ShutWait {
+  let list = shutWaits.load() as *ShutWait;
+  shutWaits.store(0usize);
+  var w = list;
+  while w as usize != 0usize {
+    let owner = (*w).owner;
+    if owner as usize != 0usize {
+      (*owner).shut.store(shutOut);
+    }
+    w = (*w).next;
+  }
+  list
+}
+
+// The cancel's side: the wait under 'cell', if it is parked, is unlinked and its
+// reply dropped (A WAIT WOKEN BY A CANCEL). A thread the stop's quiesce does not
+// count holds the gate meanwhile; the gate shut, the stop drops the wait itself
+fn shutWithdraw(cell: &OrCell) {
+  let outside = me == 0usize || inHook;
+  if outside && !gateEnter() {
+    return;
+  }
+  shutLock.lock();
+  let at = cell.shut.load();
+  let w = at as *ShutWait;
+  let parked = at > shutOut;
+  if parked {
+    let next = (*w).next;
+    let prev = (*w).prev;
+    if prev as usize != 0usize {
+      (*prev).next = next;
+    } else {
+      shutWaits.store(next as usize);
+    }
+    if next as usize != 0usize {
+      (*next).prev = prev;
+    }
+    cell.shut.store(shutOut);
+  }
+  shutLock.unlock();
+  if parked {
+    // its reply is dropped here, outside the lock
+    let wait = mem.readRaw[ShutWait](w);
+    libc.free(w as *u8);
+  }
+  if outside {
+    gateLeave();
+  }
+}
+
+// A bit of the phase word set, and every thread asleep on it woken to look
+fn shutMark(bit: u32) {
+  shutLock.lock();
+  shutPhase.store(shutPhase.load() | bit);
+  shutLock.unlock();
+  sync.futexWakeAll(&shutPhase);
+}
+
+fn shutStopBegun() {
+  shutMark(shutStopping);
+}
+
+// The parked waits, taken whole by the stop (abandonParked)
+fn shutTakeWaits() *ShutWait {
+  shutLock.lock();
+  let list = shutTakeList();
+  shutLock.unlock();
+  list
+}
+
+// Each taken wait let go unanswered, as a reply that is dropped; past the
+// round cap, forgotten, as freeRecords drops a record without its finalizers
+fn shutDropWaits(waits: *ShutWait, forget: bool) {
+  var list = waits;
+  while list as usize != 0usize {
+    let w = mem.readRaw[ShutWait](list);
+    libc.free(list as *u8);
+    list = w.next;
+    if forget {
+      mem.forget[ShutWait](w);
+    }
+  }
+}
+
+// answerNowIn for a wait, whose value has no size. The gate is the caller's: it
+// is a worker's activation, or it holds the gate already, so the stop waits for
+// the push and no answer is refused part way through a request's list. (A wait
+// under orCancelledOp answers a future, whose push to its waiter is gated again
+// and may be refused once the stop has begun, as any future's is)
+fn answerVoid(rp: &mut Reply) {
+  if rp.cell as usize != 0usize {
+    post(rp);
+    spend(rp);
+    return;
+  }
+  let h = rp.to;
+  let p = replyPrep(rp);
+  spend(rp);
+  replyFinish(h, p);
+}
+
 // Wait until quiescent, then stop and join the workers, keeping their totals
 fn stopWorkers() {
   if me != 0usize {
@@ -6531,6 +6969,8 @@ fn stopWorkers() {
   (*s).quiet.add(1u32);
   // All: every wait inside the gate must be woken for the spin below to end
   sync.futexWakeAll(&(*s).quiet);
+  // A thread asleep in waitForShutdown, no request having come, is woken to return
+  shutStopBegun();
   while gateInflight.load() != 0usize {
     yieldProcessor();
   }

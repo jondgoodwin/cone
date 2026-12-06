@@ -1,0 +1,109 @@
+// '+ ShapeKeeping' and a virtual reference the value holds (what passes is in
+// collection_shapekeeping_held_success). A call of a method declared to write through
+// its 'self', on a virtual reference held and not itself marked, runs code that is not
+// read, and so does the death of such a reference: the value is refused, whatever else
+// it reaches, since what is behind the reference has captured what no type shows. So an
+// error whose 'final' calls such a hook, or that only holds one, does not become an
+// 'AnyError'. The call is found in the method, in what the method calls with what it
+// holds, and in each variant a call dispatched by tag may run.
+
+mod collection_flow_shapekeeping_held;
+
+import collections use *;
+
+trait Hook { pub fn fire(self: &mut); }
+
+struct Flip is Hook, Sendable {
+  pub n: i64;
+  pub fn fire(self: &mut) { n += 1; }
+}
+
+// A 'final' that calls what it holds
+struct Hooked is Error, Sendable {
+  hook: Uni[Hook + Sendable];
+
+  fn final(self: &uni) { hook.fire(); }
+  pub fn toText(self: &, out: &uni TextOut) { out <- "hooked"; }
+}
+
+// No 'final' written: the reference's death runs the 'final' of what is behind it
+struct Holding is Error, Sendable {
+  hook: Uni[Hook + Sendable];
+
+  pub fn toText(self: &, out: &uni TextOut) { out <- "holding"; }
+}
+
+fn erase() {
+  let a = AnyError.from(Hooked(Uni[Flip](1i64)));   //~ ErrorNotShapeKeeping "calls `Hook.fire`"
+  let b = AnyError.from(Holding(Uni[Flip](1i64)));   //~ ErrorNotShapeKeeping "Holding holds a virtual reference"
+}
+
+trait Run { pub fn run(self: &mut); }
+
+fn runs(r: &<mut Run + ShapeKeeping) { r.run(); }
+
+struct Caller is Run {
+  hook: Uni[Hook];
+  pub fn run(self: &mut) { hook.fire(); }
+}
+
+// The call is in a function handed what holds the reference
+struct Handing is Run {
+  pub hook: Uni[Hook];
+  pub fn run(self: &mut) { poke(self); }
+}
+
+fn poke(h: &mut Handing) { h.hook.fire(); }
+
+// Storing over the held reference runs the death of the one that was there
+struct Replacing is Run {
+  hook: Uni[Hook];
+  pub fn run(self: &mut) { hook = Uni[Flip](2i64); }
+}
+
+enum State {
+  pub fn step(self: &mut);
+  struct Off { pub fn step(self: &mut) {} }
+  struct On {
+    pub hook: Uni[Hook];
+    pub fn step(self: &mut) { hook.fire(); }
+  }
+}
+
+// The call is in one variant's method, reached by tag
+struct Dispatching is Run {
+  state: State;
+  pub fn run(self: &mut) { state.step(); }
+}
+
+// The enum's method only reads, and a variant's runs what lets an owning reference die
+enum Look {
+  pub fn look(self: &);
+  struct Nil { pub fn look(self: &) {} }
+  struct Has { pub fn look(self: &) { makes(); } }
+}
+
+fn makes() { let h: Uni[Hook] = Uni[Flip](1i64); }
+
+struct Reading is Run {
+  state: Look;
+  pub fn run(self: &mut) { state.look(); }
+}
+
+fn passes() {
+  var a = Caller(Uni[Flip](1i64));
+  runs(&mut a);   //~ ErrorNotShapeKeeping "Caller's `run` calls `Hook.fire`"
+  var b = Handing(Uni[Flip](1i64));
+  runs(&mut b);   //~ ErrorNotShapeKeeping "in `poke`"
+  var c = Replacing(Uni[Flip](1i64));
+  runs(&mut c);   //~ ErrorNotShapeKeeping "Replacing's `run` lets a virtual reference"
+  var d = Dispatching(State.Off);
+  runs(&mut d);   //~ ErrorNotShapeKeeping "in `step`, calls `Hook.fire`"
+  var e = Reading(Look.Nil);
+  runs(&mut e);   //~ ErrorNotShapeKeeping "Reading's `run`, in `makes`, lets a virtual reference"
+}
+
+fn main() {
+  erase();
+  passes();
+}

@@ -1,0 +1,63 @@
+// A request that races the stop (row 863; the shape of Bug 108): the stop is
+// held, by testHoldTake, after its gate has closed and its last quiesce, before
+// it takes the parked records. A request made then does nothing: it marks
+// nothing, answers nothing and touches no table. A thread blocked in
+// waitForShutdown, with no request, is woken by the stop and returns. The waits
+// parked are dropped by the stop.
+
+mod shutdownrace;
+
+import testing use *;
+import time use Duration;
+import thread;
+import actors;
+
+const waiters = 50u64;
+
+let answered: Atomic[u64];
+
+fn @initpure init() {
+  answered = Atomic[u64].of(0u64);
+}
+
+actor Waiter {
+  pub async fn wait(self) {
+    await actors.shutdownRequested();
+    answered.add(1u64);
+  }
+}
+
+// A plain thread blocked for a request that never comes: 1 once it returns
+fn waitThread(seconds: u64) u64 {
+  if actors.waitForShutdown(Duration.fromSeconds(i64.from(seconds))) {1u64} else {0u64}
+}
+
+// A plain thread, which asks once the stop is held
+fn askAtHold(ms: u64) u64 {
+  while !actors.testTakeHeld() {
+    thread.sleep(Duration.fromMillis(i64.from(ms)));
+  }
+  actors.requestShutdown();
+  1u64
+}
+
+fn main() i32 {
+  initAll();
+  actors.configure(actors.Options(workers: 4u32));
+  var i = 0u64;
+  while i < waiters {
+    let w = Waiter();
+    w.wait();
+    i = i + 1u64;
+  }
+  expect(actors.waitUntilIdleFor(Duration.fromSeconds(20i64)), "all parked");
+  let blocked = thread.start(20u64, &waitThread);
+  actors.testHoldTake(500i64);
+  let asker = thread.start(1u64, &askAtHold);
+  finalAll();
+  expectUInt(asker.join(), 1u64, "the request was made while the stop was held");
+  expectUInt(blocked.join(), 1u64, "the thread waiting for a request that never came returned");
+  expect(!actors.isShutdownRequested(), "a request once the stop has begun does nothing");
+  expectUInt(answered.load(), 0u64, "and answers nothing");
+  done()
+}

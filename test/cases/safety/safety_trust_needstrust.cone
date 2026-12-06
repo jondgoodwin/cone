@@ -1,0 +1,45 @@
+// '@needstrust' and 'conec --report-trust': a function marked '@needstrust' is
+// listed, as kind 'needstrust', at each call or taking as a value outside every
+// 'trust'. cases.toml pins that every function named 'out*' is listed and that
+// nothing in one named 'in*' is. A '@needstrust' function's own body is not
+// trusted: it writes 'trust' around its risky part (outBody is listed, inBody is
+// not). A mutant that trusts the body fails on outBody.
+
+mod safety_trust_needstrust;
+
+extern fn rawFn(n: i32);
+
+fn @needstrust danger(n: i32) i32 { n + 1 }
+
+struct Ev {
+  pub n: i32;
+  pub fn @needstrust poke(self: &) i32 { self.n }
+}
+
+// The marked function's own body
+fn @needstrust outBody(p: *i32) i32 { *p }
+fn @needstrust inBody(p: *i32) i32 { trust { *p } }
+
+// A marked 'extern' function is both a needstrust site and an extern one
+extern fn @needstrust markedExtern(n: i32);
+
+// Each way of reaching it, outside
+fn outCall() i32 { danger(1) }
+fn outMethod(e: &Ev) i32 { e.poke() }
+fn outValue() { let f = &danger; f(2); }
+fn outExtern() { markedExtern(3); }
+fn outNarrow(a: i32) i32 { trust a + danger(4) }
+
+// Inside
+fn inCall() i32 { trust danger(1) }
+fn inMethod(e: &Ev) i32 { trust e.poke() }
+fn inValue() { let f = trust &danger; f(2); }
+fn inBlock() i32 { trust { danger(2) + danger(3) } }
+fn inFn() i32 trust { danger(5) }
+fn inExtern() { trust markedExtern(3); }
+
+// Not marked, so no site
+fn okPlain(a: i32) i32 { a + 1 }
+fn okCaller() i32 { okPlain(1) }
+
+fn main() {}

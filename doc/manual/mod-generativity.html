@@ -249,11 +249,27 @@ var string: Buffer[u8];
 var pointers: Buffer[Uni[Node]];
 </pre>
 	<p>A generic type's functions are reached through an instance, as any type's are through its name:
-		<span class="pre">List[u8]()</span> calls <span class="pre">List[u8]</span>'s own
-		<span class="pre">empty</span>. A function or static variable of the generic itself cannot be named, as
-		<span class="pre">List()</span>: only each instance has them. Reaching a static variable through an
-		instance is not yet implemented. A <a href="mod-globals.html#typeconst">const</a> is not built in a
-		generic type.</p>
+		<span class="pre">List[u8].withCapacity(8usize)</span> calls <span class="pre">List[u8]</span>'s own. Reaching a
+		static variable through an instance is not yet implemented. A
+		<a href="mod-globals.html#typeconst">const</a> is not built in a generic type.</p>
+
+	<h3 id="staticinfer">A function called through the generic type: List.from(it)</h3>
+	<p>A call of a function that takes no <span class="pre">self</span>, written through the generic type with no type
+		arguments, infers them, together with the function's own, by the rules a generic function's call uses: from the
+		arguments, then from the bounds (<span class="pre">I: Iterator[T]</span> says <span class="pre">T</span> from what
+		<span class="pre">I</span> gives), then from where the value goes. The call then means the one through the
+		instance:</p>
+<pre>
+let numbers = List.from(count(3i64));       // List[i64].from(...), count a generator of i64
+let empty: Bag[i64] = Bag.zero();           // said by where the value goes
+</pre>
+	<p>A return type written as the type's bare name or as <span class="pre">Self</span> stands for the type with its
+		parameters when it is matched against what is expected. A parameter that nothing says is an error naming it,
+		answered by writing the arguments, <span class="pre">Bag[i64].zero()</span> (<i>Error 1013</i>). With several
+		functions of an <a href="mod-namespaces.html">overload name</a>, each infers for itself: one that cannot drops
+		out, those left must agree on the instance (<i>Error 1057</i> otherwise), and the ordinary choice is made among
+		them. Giving only some of the type's arguments is not built. A method taking <span class="pre">self</span>, and a
+		function named without being called (<span class="pre">let f = Bag.zero;</span>), still name an instance.</p>
 
 	<h3 id="ondemand">Which of an instance's methods are compiled</h3>
 	<p>An instance's method is compiled only if something refers to it. Its signature and its
@@ -474,11 +490,11 @@ fn total[T: Measured](a: &amp;T, b: &amp;T) i64 {
 		(<a href="mod-substitution.html#isa">Traits</a>). It is answered once the type arguments are
 		known, by asking it of them; it is never used to work out a type argument the call did not supply.</p>
 	<ul>
-		<li><b>A trait with members</b> is met by any type that fits it, whether or not it declares
+		<li><b>A trait with members</b> is satisfied by any type that fits it, whether or not it declares
 			<span class="pre">is Measured</span>: a struct with a <span class="pre">size</span> method of that
 			signature is <span class="pre">Measured</span>. A type declaring it is one too.</li>
 		<li><b>A <a href="mod-substitution.html#marker">marker trait</a></b>, one requiring nothing of a value, is
-			met only by a type that declares it with <span class="pre">is</span>, or that the compiler grants it to:
+			satisfied only by a type that declares it with <span class="pre">is</span>, or that the compiler grants it to:
 			every type is exactly one of <span class="pre">Move</span> and <span class="pre">Copy</span>;
 			<span class="pre">Integer</span> is granted to the integer types, <span class="pre">i8</span> to
 			<span class="pre">i64</span>, <span class="pre">u8</span> to <span class="pre">u64</span>,
@@ -492,7 +508,7 @@ fn total[T: Measured](a: &amp;T, b: &amp;T) i64 {
 			Shareable</a>); and <span class="pre">Sized</span> and <span class="pre">DynSized</span> to a type by its
 			size (below). <span class="pre">Immutable</span> is declared, never granted: <span class="pre">str</span>
 			declares it, and a struct may (<a href="mem-permissions.html#immutable">Immutable</a>). A struct identical to
-			one declaring a marker, but not declaring it, does not meet it.</li>
+			one declaring a marker, but not declaring it, does not satisfy it.</li>
 	</ul>
 	<p><b>Size.</b> <span class="pre">Sized</span> is granted to a type whose size is known when the program is
 		compiled, which a value may be, and which a reference reaches by one pointer. <span class="pre">DynSized</span>
@@ -508,7 +524,7 @@ fn total[T: Measured](a: &amp;T, b: &amp;T) i64 {
 		from inside the template. <span class="pre">twice(2.5)</span> says "twice requires T is Integer, and f32 is not
 		Integer." A generic type is refused the same way, wherever an instance of it is named:
 		<span class="pre">Num[f32]</span> for a <span class="pre">struct Num[T: Integer]</span>.</p>
-	<p>In a trait's requirement, <span class="pre">Self</span> stands for the type meeting it
+	<p>In a trait's requirement, <span class="pre">Self</span> stands for the type satisfying it
 		(<a href="mod-substitution.html#self">Self in a trait</a>), so a trait can ask for a method taking another value
 		of the same type:</p>
 <pre>
@@ -531,21 +547,21 @@ max(&amp;low, &amp;high).cents;   // 475
 </pre>
 	<p><span class="pre">Money</span> is <span class="pre">Comparable</span>: its <span class="pre">&gt;</span> takes a
 		<span class="pre">&amp;Money</span> where the trait's takes a <span class="pre">&amp;Self</span>. A number type
-		meets a trait the same way, by its built-in methods (<span class="pre">&gt;</span>, <span class="pre">==</span>,
+		satisfies a trait the same way, by its built-in methods (<span class="pre">&gt;</span>, <span class="pre">==</span>,
 		<span class="pre">+</span>, the three-way <span class="pre">&lt;=&gt;</span> and its method form
 		<span class="pre">cmp</span>), so this <span class="pre">max</span> is called on two
 		<span class="pre">i32</span> values as it is on two <span class="pre">Money</span>. A number's methods take the
 		number by value where a trait writes <span class="pre">&amp;Self</span>; the call reads the referent. A number
 		that lacks the method is refused as a struct is ("greetOf requires T is Greeter, and i32 is not Greeter"), and a
 		<span class="pre">bool</span> has no ordering. Core's <span class="pre">Eq</span> asks for
-		<span class="pre">==</span> and is met by every number type and <span class="pre">bool</span>
+		<span class="pre">==</span> and is satisfied by every number type and <span class="pre">bool</span>
 		(<a href="mod-substitution.html#eqtrait">Eq</a>). Core's <span class="pre">Ordered</span> asks for
-		<span class="pre">&lt;=&gt;</span> and is met by every number type but <span class="pre">bool</span>, by
+		<span class="pre">&lt;=&gt;</span> and is satisfied by every number type but <span class="pre">bool</span>, by
 		<span class="pre">str</span> and by <span class="pre">String</span>. A trait's static function is not yet called
 		through a type parameter whose argument is a number (except <span class="pre">from</span>).</p>
 
 	<h3 id="combining">Combining traits</h3>
-	<p>Several traits may constrain one type parameter, joined with <span class="pre">+</span>; the type must meet
+	<p>Several traits may constrain one type parameter, joined with <span class="pre">+</span>; the type must satisfy
 		them all:</p>
 <pre>
 fn fill[T: Integer + Copy](dst: &amp;mut Array[T], v: T) {
@@ -605,8 +621,8 @@ push(self: &amp;mut, v: bool), but Stack[i64] requires push(self: &amp;mut, v: i
 	<h3 id="sigbound">A function signature as a constraint</h3>
 	<p>A function signature written bare, <span class="pre">fn(a: &amp;T, b: &amp;T) i32</span>, is a constraint too, one
 		that needs no trait declared: the type has a <span class="pre">pub</span> <span class="pre">()</span> method whose
-		parameters after its receiver, and whose return type, meet those (the parameters' names do not matter, and a
-		parameter may be written as its type alone, <span class="pre">fn(&amp;T, &amp;T) i32</span>). A signature is met
+		parameters after its receiver, and whose return type, satisfy those (the parameters' names do not matter, and a
+		parameter may be written as its type alone, <span class="pre">fn(&amp;T, &amp;T) i32</span>). A signature is satisfied
 		as a <a href="mod-subtyping.html#variance">function reference's</a> is: by its own types, or by parameters that are
 		supertypes of the signature's and a result that is a subtype, where the difference is a recast with no
 		conversion. It is written
@@ -629,7 +645,7 @@ fn launch[F: fn() + Sendable](work: &amp;mut F) {}
 fn byAge(a: &amp;Person, b: &amp;Person) i32 { a.age &lt;=&gt; b.age }
 struct Descending { pub fn `()`(self: &amp;, a: &amp;Person, b: &amp;Person) i32 { b.age &lt;=&gt; a.age } }
 
-sortBy(&amp;mut people, &amp;byAge);                     // a plain function, referenced, meets it as it is
+sortBy(&amp;mut people, &amp;byAge);                     // a plain function, referenced, satisfies it as it is
 sortBy(&amp;mut people, &amp;Descending());          // so does a struct with that '()'
 sortBy(&amp;mut people, (a, b) =&gt; a.age &lt;=&gt; b.age); // so does a closure written there
 </pre>
@@ -646,11 +662,11 @@ sortBy(&amp;mut people, (a, b) =&gt; a.age &lt;=&gt; b.age); // so does a closur
 	<p>A type parameter that only the signature names is read off the argument's function or
 		<span class="pre">()</span>, as a generic trait's is: <span class="pre">fn make[T, F: fn() T](f: &amp;F) T</span>
 		given <span class="pre">&amp;seven</span> finds the <span class="pre">T</span> that <span class="pre">seven</span>
-		returns. A type that does not meet the signature is refused where the generic is used, naming the signature as
+		returns. A type that does not satisfy the signature is refused where the generic is used, naming the signature as
 		written and as it comes to at those arguments, and what the argument has instead: a function of another
 		signature, no <span class="pre">()</span>, one that is not <span class="pre">pub</span>, or one with other
 		parameters or another return type. The constraint is no <span class="pre">&amp;fn(sig)</span> pointer: that stays
-		the one-word address of a function, and a function referenced meets the constraint by its signature alone:
+		the one-word address of a function, and a function referenced satisfies the constraint by its signature alone:
 		through <span class="pre">&amp;F</span>, <span class="pre">F</span> is the function's type, and taken by value
 		(<span class="pre">f F</span>) it is the reference itself, <span class="pre">&amp;fn(i32) i32</span>. A plain
 		function has no state to change, so <span class="pre">&amp;mut F</span> is for a struct or a closure. A signature
@@ -680,13 +696,13 @@ taper(2, t =&gt; t * k);          // taperOne: 6
 taper(2, (a, b) =&gt; a + b);     // taperTwo: 4
 taper(2, &amp;Doubler());      // a struct whose '()' is (u f32) f32: taperOne, 4
 </pre>
-	<p>A closure literal is matched in steps. It can meet only the overloads whose parameter there is a callable (a
+	<p>A closure literal is matched in steps. It can satisfy only the overloads whose parameter there is a callable (a
 		number never takes it). Of those, the generics the call's other arguments leave viable, then the ones that take
 		as many parameters as the literal writes, then, if several remain, the ones whose signature has exactly the
 		parameter types the literal writes. One left is chosen; none or more than one is an error that names the
 		candidates and says to write the parameter's types, <span class="pre">taper(2, fn(u: f32) f32 { u })</span>. The
 		body is never tried against the candidates to see which fits. A function reference or a struct is matched by its
-		exact signature, and two generics it meets are an ambiguity error naming both.</p>
+		exact signature, and two generics it satisfies are an ambiguity error naming both.</p>
 	<p>A generic with a type parameter that is not bound by a signature, such as <span class="pre">[T]</span> or
 		<span class="pre">[T: Comparable]</span>, may not declare an overload name; the error names the unbound
 		parameter. Once the overload is chosen it stands: if its instance then fails to type check, the call does not fall
@@ -712,10 +728,10 @@ struct Num[T] where T is Integer {
 }
 </pre>
 	<p>A <span class="pre">where</span> clause may also offer a choice, which the square brackets cannot: clauses
-		joined with <span class="pre">||</span> are met when any of them is. <span class="pre">&amp;&amp;</span> binds tighter
+		joined with <span class="pre">||</span> are satisfied when any of them is. <span class="pre">&amp;&amp;</span> binds tighter
 		than <span class="pre">||</span>, as in an expression, and parentheses group. A clause may name a type instead of
-		a trait, <span class="pre">T is bool</span>, met by that type alone, and the type may be written out as an
-		instance: <span class="pre">K is Uni[str]</span>, or <span class="pre">U is Option[T]</span> (met when
+		a trait, <span class="pre">T is bool</span>, satisfied by that type alone, and the type may be written out as an
+		instance: <span class="pre">K is Uni[str]</span>, or <span class="pre">U is Option[T]</span> (satisfied when
 		<span class="pre">U</span> is the <span class="pre">Option</span> of whatever <span class="pre">T</span> is). Core
 		declares its atomic values so: <span class="pre">pub struct Atomic[T] is AtomicValue, Move where T is Integer ||
 		T is bool || T is Pointer</span>. With three traits of your own, <span class="pre">A</span>,
@@ -762,7 +778,7 @@ fn post[T](d: &amp;mut &amp;'a R, x: T) where T is Show + 'a {}
 
 	<h3 id="methodwhere">A method that exists only for some instances</h3>
 	<p>On a method of a generic type, a <span class="pre">where</span> clause over the type's parameters is not a
-		requirement but a condition for the method existing. An instance whose type arguments do not meet it is a
+		requirement but a condition for the method existing. An instance whose type arguments do not satisfy it is a
 		perfectly good type that lacks the method: nothing of the method is checked or generated for it, and calling it
 		is the error.</p>
 <pre>
@@ -798,10 +814,10 @@ Error 1187: No method add for Cell[bool]: it exists only where T is Integer, and
 		so an <span class="pre">Atomic[bool]</span> has <span class="pre">bitOr</span> and no <span class="pre">add</span>,
 		and an <span class="pre">Atomic[*Node]</span> has neither.</p>
 
-	<h3 id="conditionalis">A type that meets a trait for some instances</h3>
+	<h3 id="conditionalis">A type that satisfies a trait for some instances</h3>
 	<p>One entry of a generic type's <span class="pre">is</span> list may carry a condition, written after the word
-		<span class="pre">if</span>. Each instance decides it with its own type arguments: an instance meeting the
-		condition has the entry, as if it had been written without one, and an instance not meeting it lacks the entry.
+		<span class="pre">if</span>. Each instance decides it with its own type arguments: an instance satisfying the
+		condition has the entry, as if it had been written without one, and an instance not satisfying it lacks the entry.
 		The condition is written as a <span class="pre">where</span> clause's is, and asks only about the type's own type
 		parameters. The plainest use is a future, which must move when what it holds moves, and copy when that copies
 		(<a href="rec-moves.html#conditional">Move for some instances</a>):</p>
@@ -824,7 +840,7 @@ that is false for T = i32.
 </pre>
 	<p>In plain words: <span class="pre">Future[T]</span> is a move type exactly when <span class="pre">T</span> is,
 		and a generic function asking <span class="pre">where X is Move</span> gets the answer for the instance it is
-		given. The same works for any trait. A marker trait, one requiring nothing of a value, is met only by a type
+		given. The same works for any trait. A marker trait, one requiring nothing of a value, is satisfied only by a type
 		declaring it, so a wrapper passes it on by declaring it under the same condition:</p>
 <pre>
 trait Checked {}
@@ -832,7 +848,7 @@ struct Wrapper[T] is Checked if T is Checked {
   pub v: T;
 }
 </pre>
-	<p>A trait with methods is met where the instance has them. Its methods are written with the same condition as a
+	<p>A trait with methods is satisfied where the instance has them. Its methods are written with the same condition as a
 		<span class="pre">where</span> clause (<a href="#methodwhere">A method that exists only for some instances</a>),
 		so an instance lacking the entry lacks them too:</p>
 <pre>
@@ -846,7 +862,7 @@ struct Labelled[T] is Show if T is Show {
   }
 }
 </pre>
-	<p>Such a trait is still met structurally as well: an instance that has every method it requires fits it
+	<p>Such a trait is still satisfied structurally as well: an instance that has every method it requires fits it
 		whatever its <span class="pre">is</span> list says, as any type does. <span class="pre">is Sendable if T is
 		Sendable</span> declares an instance safe to send to another thread, on the type's word, only where its argument
 		is.</p>

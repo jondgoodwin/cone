@@ -244,7 +244,10 @@ fn cellGrow(a: &amp;mut Cell, b: &amp;mut Cell) i64 {
 		<li>moves an element that owns something out of the storage and does not put it back;</li>
 		</ul></li>
 	<li>it is handed a value that can reach a collection of that type (as a field, an element, a variant, a pointer, a
-		reference or an owner) by a path it may write, and its body, or what it calls, reshapes one; or</li>
+		reference or an owner) by a path it may write, and its body, or what it calls, reshapes one. A callee handed
+		<span class="pre">&amp;mut</span> of a <em>field</em> of the collection that itself holds storage
+		(<span class="pre">push(&amp;mut s.items)</span>, <span class="pre">b.shelf.items</span> at any depth) counts
+		when the callee writes that parameter in a way that reshapes; a number field lent to a helper does not; or</li>
 	<li>it is handed nothing that reaches one and reshapes one through a global; or</li>
 	<li>the borrow points into a <span class="pre">var</span> global, or into anything reached from one, or is reached
 		through a reference some <span class="pre">var</span> global of that type could be, and the call,
@@ -597,7 +600,12 @@ fn through() i32 {
 	<p>The order does not matter. A writable borrow of the variable holding a reference is a second name for what that
 		reference borrows, so a borrow taken before <span class="pre">m</span> was made, and one taken through
 		<span class="pre">**m</span>, are both refused a change made by the other name while they are still to be used.
-		A read-only borrow of the variable (<span class="pre">&amp;r</span>) can change nothing, and refuses nothing.</p>
+		A read-only borrow of the variable (<span class="pre">&amp;r</span>) can change nothing, and refuses nothing.
+			Handed to a function whose result is a view of what <span class="pre">r</span> points at
+			(<span class="pre">let x = peek(&amp;r)</span>, <span class="pre">peek(m: &amp;&amp;uni Shape) &amp;Shape</span>), it
+			lends that view too: a store through <span class="pre">*r</span> is refused (Error 1168) while
+			<span class="pre">x</span>, or an element or field taken from it, is still to be used, and let through after.
+			Only the parameters the result's lifetime ties to lend it.</p>
 <pre>
 fn before() i32 {
   var l = List[i32]();
@@ -638,6 +646,45 @@ fn fieldOfElem(l: &amp;mut List[Pt]) i64 {
 		<span class="pre">g &amp;mut Log</span>, is refused too while the view of a list's String element is held (error
 		1426), though a call in the same position is told that a field of another struct is another value
 		(<a href="#reshape">above</a>).</p>
+
+	<h3 id="releases">A <span class="pre">final</span> that runs with no call</h3>
+	<p>A value's death runs its <span class="pre">final</span>, and those of what it holds, with no call in the source. It is
+		asked what a written call of that <span class="pre">final</span> would be asked, handed the dying value: where the
+		value is stored over (<span class="pre">=</span>; not <span class="pre">:=</span>, which hands it back, nor a swap), where
+		its scope ends, where a temporary or a <span class="pre">_</span> target dies, where a parameter taken by value ends in
+		a callee, where an owner's last count goes, and at <span class="pre">mem.finalize</span>, as a collection's
+		<span class="pre">clear</span> and its own death run over its elements. What the dying value holds by value, or owns
+		uniquely, and a collection's own block, are its own; what it reaches through a borrow, a shared owner or a virtual
+		reference is asked. A collection's own death reshapes nothing by itself, a <span class="pre">final</span> that only
+		reads is accepted, and so is a death after the borrow's last use. An owning virtual reference's finalizer is not
+		known, and is asked as a mutable virtual call is:</p>
+<pre>
+struct Guard {
+  r: &amp;mut List[i32];
+  fn final(self: &amp;uni) { r.push(7); }
+}
+struct Ctx {
+  items: &amp;mut List[i32];
+  other: &amp;mut List[i32];
+  g: Guard;
+
+  fn peek(self: &amp;mut) {
+    let v = &amp;(*items)[0usize];
+    g = Guard(other);       // Error 1339: releasing the old Guard runs its final, which pushes
+    printInt(i64.from(*v));
+  }
+}
+</pre>
+	<p>A value's parts are released in order: its own <span class="pre">final</span> first, then its fields as declared. So
+		declare the field that holds a borrow before the field that owns what it points into: with the owner first, it is
+		freed before the borrower's <span class="pre">final</span> reads it, and the compiler refuses (Error 1339).</p>
+	<p>An arena's death runs the <span class="pre">final</span> of every value it holds, though none of its types shows
+		them, so the compiler asks it of every type the program allocates into an arena (<span class="pre">alloc</span>,
+		<span class="pre">new a[T]</span>, <span class="pre">DynArena</span>), whichever arena it went into. A view
+		into a list that such a <span class="pre">final</span> reshapes, used after the arena ends, is refused
+		(Error 1339); take the view after the arena's end. This holds for a type a library allocates into an
+		arena as well: the library's include file marks the types it allocates whose death runs code, so they join
+		the program's record when it imports the library.</p>
 
 	<h3 id="owners">An owner stored over</h3>
 	<p>The same rule covers what an owning reference (<span class="pre">Uni</span>, <span class="pre">Rc</span>,
@@ -1008,7 +1055,18 @@ fn visit[T](xs: &amp;List[T], f: &amp;&lt;mut fn(x: &amp;T)) {
 		that take <span class="pre">self: &amp;</span>) can write nothing it reaches, and is not asked. A list lent
 		<span class="pre">&amp;imm</span> is one nothing can write, so <span class="pre">visit(xs: &amp;imm List[T], ...)</span> is
 		Ok (its caller needs a list that is <span class="pre">imm</span>); and the mark below promises the same of the
-		closure.</p>
+		closure. One exception: a closure, even one called through a read-only reference, may have captured an
+		<span class="pre">Rc[mut, ...]</span> and write through it, so a call that runs an unmarked closure is
+		asked of any collection a live borrow reaches through a shared <span class="pre">mut</span> owner (a view of
+		an <span class="pre">Rc[mut, Voice]</span>'s list across <span class="pre">e.say(s)</span>, where
+		<span class="pre">say</span> calls a closure the engine holds, or across <span class="pre">tw()</span> where
+		<span class="pre">tw</span> is a closure called directly), and the caller refuses a call that passes
+		such a borrow (<span class="pre">go(&amp;*rv, &amp;t)</span>) beside a closure not marked
+		<span class="pre">+ ShapeKeeping</span> or <span class="pre">+ Sendable</span> (a closure marked
+		<span class="pre">Sendable</span> holds no <span class="pre">Rc</span> and no shared <span class="pre">mut</span>
+		owner, so it cannot replace what the borrow points into: an actor's message may carry one beside a borrow
+		of the actor's handle). A borrow of a plain local is not affected, nor is
+		<span class="pre">visit(xs: &amp;List, f: &amp;&lt;fn(x: &amp;T))</span> iterating a plain list.</p>
 	<p>The reference can promise otherwise. <span class="pre">ShapeKeeping</span>, the twin of
 		<span class="pre">ShapeChanging</span>, is a marker the compiler finds, like <span class="pre">Shareable</span>, and is
 		written after a <span class="pre">+</span> in the type of the reference or the owner
@@ -1068,6 +1126,31 @@ struct Tcb { pub task: Rc[mut, Runner + ShapeKeeping]; }          // Error 1500 
 			<span class="pre">String</span> or a list it owns (<span class="pre">self.buf = String()</span>). Writing a number or a
 			flag of its own (a cursor, <span class="pre">self.pos = self.pos + 1</span>) is free, as everywhere. An unmarked reference ends such a view at the
 		next call through it: the view cannot be used after one that may reshape the value.</p>
+	<p>A virtual reference that the closure or the struct itself <i>holds</i>, in a field, a captured variable or a
+		global, hides code as well, and what is behind it may have captured anything. So the value is refused, whatever else
+		it reaches, where a method (or what it calls, or a <span class="pre">final</span> its death runs) calls on such a
+		reference a method declared to write through its <span class="pre">self</span> (<span class="pre">self: &amp;mut</span>),
+		or lets an owning one die, as the value's own death or a store over it does. An <span class="pre">init</span> a
+		method calls to make a value is read the same way. Marking that reference
+		<span class="pre">+ ShapeKeeping</span> keeps the value's marker: the promise is then held where that reference is
+		made. A virtual reference a method is <i>handed</i> counts the same way, since a call through the marked
+		reference does not say what the caller passes in: a method that calls one it is handed, passes it to a function
+		that does, or lets an owning one it is handed die, refuses the value the marker, unless that parameter's type
+		is itself marked <span class="pre">+ ShapeKeeping</span>.</p>
+<pre>
+trait Hook { pub fn fire(self: &amp;mut); }
+trait Clicked { pub fn click(self: &amp;mut); }
+
+struct Button is Clicked {
+  hook: Uni[Hook];                  // Error 1500 for a Button behind + ShapeKeeping
+  pub fn click(self: &amp;mut) { hook.fire(); }
+}
+
+struct Quiet is Clicked {
+  hook: Uni[Hook + ShapeKeeping];   // Ok
+  pub fn click(self: &amp;mut) { hook.fire(); }
+}
+</pre>
 	<p>The check is as coarse as the one for a call, for the same reasons. A closure that pushes to a list of
 		<span class="pre">log</span>'s type is refused even if the caller borrowed from some other list of that type, and so
 		is a method that pushes to a list the struct owns when a parameter reaches a list of that type. Owners are asked by
@@ -1083,6 +1166,21 @@ struct Tcb { pub task: Rc[mut, Runner + ShapeKeeping]; }          // Error 1500 
 		struct as the file says. One method that does reshape, even one the trait never calls, leaves the marker off, and the
 		whole struct is refused. A function of another package named with <span class="pre">&amp;</span> has no body to
 		read, and is refused.</p>
+	<p>The same file also says what the package's own compile found in each function, method and
+		<span class="pre">final</span> whose body it leaves out: whether it, or anything it calls, calls a method declared to
+		write through its <span class="pre">self</span> on a virtual reference it holds, or lets one die. A value of your own
+		whose method calls such an imported function, or whose <span class="pre">final</span> runs as it dies, is refused
+		<span class="pre">+ ShapeKeeping</span> as if the body were here. The compiler writes that record and reads it only
+		in the file it generated; an include file written before it existed is refused, and the package is compiled
+		again.</p>
+	<p>The standard use is <a href="lib-errors.html#anyerror"><span class="pre">AnyError</span></a>, which holds its error as a
+		<span class="pre">Uni[Error + Sendable + ShapeKeeping]</span>. An AnyError's <a href="#releases">death</a> therefore
+		ends no borrow, and an error whose <span class="pre">final</span> reshapes what others share, or calls to write
+		through a virtual reference it holds, is refused where it becomes one.</p>
+	<p><i>Not yet checked, so a value may keep the marker and still reshape: a call of a function reference, held or
+		passed in; a function named with <span class="pre">&amp;</span> that a method passes to another function; and a
+		call through a held virtual reference of a method declared <span class="pre">self: &amp;</span> whose code stores
+		into a global.</i></p>
 
 	<h2 id="globalview">A borrow into a var global</h2>
 	<p>A function may write a global by its name, whatever it is handed, and the check does not keep a summary of which
@@ -1100,6 +1198,10 @@ struct Tcb { pub task: Rc[mut, Runner + ShapeKeeping]; }          // Error 1500 
 		marked <a href="#shapekeeping"><span class="pre">+ ShapeKeeping</span></a>. A method called on the borrow itself (an
 		element, or the payload of an <a href="#enums">enum's variant</a>, of a global) is asked as any call is. A global
 		that is <span class="pre">let</span> cannot change, so a borrow into it is not asked.</p>
+<p>A <a href="#releases"><span class="pre">final</span> that runs with no call</a> in the source is asked as a call is, and
+		so are a region's <span class="pre">alloc</span>, <span class="pre">init</span> and <span class="pre">aliasRef</span> where a
+		reference is made or copied. A collection gives its block back through its region's function reference, which the
+		compiler cannot see into, so a collection that dies while a borrow into a global is still to be used is refused.</p>
 <pre>
 struct Item { label: String; }
 struct Ed {
@@ -1155,6 +1257,24 @@ fn viaParam(h: &amp;Holder, g: &amp;mut Ed) {
   useHolder(h, g.items[0usize].label.view());  // Error 1339: g may be gl, and the closure may write it
 }
 </pre>
+	<p>The same holds across modules. A function of another module was checked without this module's globals, so it
+		cannot tell that a reference it holds may be one. A call of it that is handed a borrow of a <span class="pre">var</span>
+		global of this module (written by the global's name, <span class="pre">lib.show(&amp;names, &amp;writer)</span>, or held in a
+		reference variable you declared, <span class="pre">let r = &amp;names; lib.show(r, &amp;writer)</span>) is refused (error 1425 where
+		the borrow points into an enum, 1339 otherwise) when the function, or something it calls, stores over
+		a global by name, or calls code the compiler cannot read (a function value, a virtual call, an
+		<span class="pre">extern</span> function handed something callable). A function that only stores through the
+		reference it was handed is checked in its own body, and the call is let through; so is a call handed a local, or a
+		global of the function's own module. A function of an include file has no body here, so it counts as code the
+		compiler cannot read, and the call is refused. Only a call that is also handed something callable is asked: a
+		function value or closure (<span class="pre">&amp;writer</span>, <span class="pre">&amp;&lt;fn</span>, a closure literal) or a
+		virtual reference. A call handed the borrow alone (<span class="pre">names.push(x)</span>, <span class="pre">names[0usize]</span>)
+		is let through, since it reaches only what its own body shows. <strong>Known limit:</strong> such a call is not asked
+		about code the function reaches through function references it holds itself (an allocator region's function, the
+		panic hook, a callback kept in a struct field), which could store over the global by name; that is closed when
+		functions' global writes are summarised (lane-queue row 1160). A borrow that reaches the call through a parameter, a
+		field or a call's result, not through a variable you declared, is not followed. The cure is the same: hand it a copy,
+		or a local.</p>
 	<p>A <span class="pre">var</span> global that holds a way to <a href="#owners">an owner</a> is another name for its
 		holder. A function reshapes through that global not only by storing through its name, but by storing through
 		whatever it got from it: a copy of the owner the global holds, a pattern's binding, what a function that names the

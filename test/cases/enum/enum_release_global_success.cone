@@ -1,0 +1,102 @@
+// Releases beside a reference narrowed from a global's payload that are accepted: a 'final' that
+// stores another global, one that runs after the reference's last use or once its value has moved
+// away, owners of plain data, and a value with nothing to run. enum_flow_release_global holds the
+// refusals.
+
+mod enum_release_global_success;
+
+import stdio use *;
+
+let seven: i64 = 7;
+
+struct Poke {
+  pub pad: i64;
+  pub p: &'static i64;
+}
+
+enum Cell {
+  struct Unset {}
+  struct Ptr { pub it: Poke; }
+  struct Raw { pub a: u64; pub b: u64; }
+}
+use Cell;
+
+var @threadlocal gl: Cell = Unset;
+var @threadlocal other: i64 = 0;
+
+struct Fin { pub n: i64; fn final(self: &uni) { gl = Raw(1u64, 1000u64); } }
+struct Quiet { pub n: i64; fn final(self: &uni) { other = other + n; } }
+struct Plain { pub n: i64; }
+
+fn quiet() {
+  match &gl {
+    case let Ptr(x) {
+      { let q = Quiet(1); }
+      var r = Quiet(2);
+      r = Quiet(3);
+      printInt(*x.it.p);
+    }
+    else {}
+  }
+}
+
+fn quietCallee() { let q = Quiet(4); }
+
+fn viaQuiet(c: &Cell) {
+  match c {
+    case let Ptr(x) {
+      quietCallee();
+      printInt(*x.it.p);
+    }
+    else {}
+  }
+}
+
+fn plainOwners() {
+  match &gl {
+    case let Ptr(x) {
+      {
+        let u = Uni[Plain](1);
+        let c = Rc[mut, Plain](2);
+        let d = c;
+        let p = Plain(3);
+      }
+      printInt(*x.it.p);
+    }
+    else {}
+  }
+}
+
+fn afterLastUse() {
+  match &gl {
+    case let Ptr(x) {
+      printInt(*x.it.p);
+      let f = Fin(1);
+    }
+    else {}
+  }
+}
+
+fn afterMatch() {
+  match &gl {
+    case let Ptr(x) {
+      printInt(*x.it.p);
+    }
+    else {}
+  }
+  let f = Fin(1);
+}
+
+fn reset() { gl = Ptr(Poke(0, &seven)); }
+
+fn main() {
+  reset();
+  quiet();
+  viaQuiet(&gl);
+  plainOwners();
+  afterLastUse();
+  reset();
+  afterMatch();
+  reset();
+  printInt(other);
+}

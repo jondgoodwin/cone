@@ -429,6 +429,13 @@ static void insideCollect(InsideSet *set, INode *type) {
     case EnumTag:
         return;
     case VirtRefTag:
+        // A borrowed virtual reference is held as a shared reference is: a borrow of the place
+        // that holds it is no borrow of what it points at (a copy carries the loans it holds).
+        // Any other virtual reference, or a writable one, reaches a type that is not seen
+        if (itypeGetTypeDcl(((RefNode *)type)->region) == borrowRef
+                && (set->owned
+                    || (!(permGetFlags(((RefNode *)type)->perm) & MayWrite) && !permIsLock(((RefNode *)type)->perm))))
+            return;
         set->unseen = 1;
         return;
     case RefTag:
@@ -572,6 +579,19 @@ static int insideHolds(InsideSet *set, INode *type) {
         if (set->whole && itypeGetTypeDcl(((RefNode *)type)->region) == borrowRef) {
             INode *trait = itypeGetTypeDcl(((RefNode *)type)->vtexp);
             return trait == NULL || insideMayView(set->whole, (StructNode *)trait);
+        }
+        // Asked of what is reached, a borrowed one holds a borrow of a part only where some
+        // type reached may be viewed as its trait: a borrow through it is of a type that
+        // implements the trait
+        if (itypeGetTypeDcl(((RefNode *)type)->region) == borrowRef) {
+            INode *trait = itypeGetTypeDcl(((RefNode *)type)->vtexp);
+            if (trait == NULL || trait->tag != StructTag || !(trait->flags & TraitType))
+                return 1;
+            for (int i = 0; i < set->cnt; ++i) {
+                if (insideMayView(set->types[i], (StructNode *)trait))
+                    return 1;
+            }
+            return 0;
         }
         return 1;
     case RefTag:
@@ -1065,6 +1085,24 @@ static int itypeStructThreadBound(StructNode *type) {
                 break;
             }
         }
+        // A generator also holds what its frame keeps across a 'yield', which
+        // is known once its step is walked: until then it is not settled, and
+        // is asked again at the end of type check (genericSendableCheckAll,
+        // actorCheckAll)
+        GenInfo *gen = !bound && yieldAny() ? yieldGenOfStruct((INode *)type) : NULL;
+        if (gen) {
+            Nodes *vars = yieldFrameVars(gen);
+            if (vars == NULL)
+                itypeBoundProvisional = 1;
+            else {
+                for (nodesFor(vars, cnt, nodesp)) {
+                    if (itypeThreadBoundAt(((VarDclNode *)*nodesp)->vtype)) {
+                        bound = 1;
+                        break;
+                    }
+                }
+            }
+        }
         // An enum holds whichever of its variants the value is
         if (!bound && type->derived) {
             for (nodesFor(type->derived, cnt, nodesp)) {
@@ -1148,6 +1186,37 @@ int itypeThreadBoundHow(INode *type, int *settled, StaticBorrow how) {
 
 int itypeThreadBound(INode *type, int *settled) {
     return itypeThreadBoundHow(type, settled, StaticOff);
+}
+
+// Do a struct's own fields, or an enum's variants, bind it to its thread, as
+// they would if it did not declare Sendable? What --report-trust asks of a
+// declared Sendable: where nothing binds it, the declaration says only what
+// the compiler would conclude itself
+int itypeFieldsThreadBound(INode *strnode) {
+    StructNode *type = (StructNode *)strnode;
+    int svprovisional = itypeBoundProvisional;
+    StaticBorrow svhow = itypeStaticHow;
+    itypeStaticHow = StaticOff;
+    int bound = 0;
+    INode **nodesp;
+    uint32_t cnt;
+    for (nodelistFor(&type->fields, cnt, nodesp)) {
+        if (itypeThreadBoundAt(((IExpNode *)*nodesp)->vtype)) {
+            bound = 1;
+            break;
+        }
+    }
+    if (!bound && type->derived) {
+        for (nodesFor(type->derived, cnt, nodesp)) {
+            if (itypeThreadBoundAt(*nodesp)) {
+                bound = 1;
+                break;
+            }
+        }
+    }
+    itypeBoundProvisional = svprovisional;
+    itypeStaticHow = svhow;
+    return bound;
 }
 
 // Append to 'buf' a type as the thread check's message spells it: a reference
@@ -1356,6 +1425,21 @@ static INode *itypeThreadBoundCulprit(INode *type, char *path, size_t size,
                 return culprit;
             path[used] = '\0';
         }
+        // What a generator's frame keeps, named by the local that holds it
+        GenInfo *gen = yieldAny() ? yieldGenOfStruct((INode *)strnode) : NULL;
+        Nodes *kept = gen ? yieldFrameVars(gen) : NULL;
+        if (kept) {
+            for (nodesFor(kept, cnt, nodesp)) {
+                VarDclNode *var = (VarDclNode *)*nodesp;
+                if (!itypeThreadBoundHow(var->vtype, NULL, itypeStaticHow))
+                    continue;
+                snprintf(path + used, size - used, "'s local '%s' (kept across a 'yield')", &var->namesym->namestr);
+                INode *culprit = itypeThreadBoundCulprit(var->vtype, path, size, seen, nseen);
+                if (culprit)
+                    return culprit;
+                path[used] = '\0';
+            }
+        }
         // An enum's variant is named by itself
         if (strnode->derived) {
             for (nodesFor(strnode->derived, cnt, nodesp)) {
@@ -1555,6 +1639,37 @@ INode *itypeNotShareableWhy(INode *type, int mutrule, char *path, size_t size) {
 int itypeNotShareable(INode *type) {
     char path[256];
     return itypeNotShareableWhy(type, 1, path, sizeof(path)) != NULL;
+}
+
+// Do a struct's own fields, or an enum's variants, make it not Shareable, as
+// they would if it did not declare Shareable? (--report-trust's question of a
+// declared Shareable: see itypeFieldsThreadBound)
+int itypeFieldsNotShareable(INode *strnode) {
+    StructNode *type = (StructNode *)strnode;
+    ItypeSeen seen;
+    itypeSeenInit(&seen);
+    char path[256];
+    int not = 0;
+    INode **nodesp;
+    uint32_t cnt;
+    for (nodelistFor(&type->fields, cnt, nodesp)) {
+        path[0] = '\0';
+        if (itypeShareCulprit(((FieldDclNode *)*nodesp)->vtype, 1, &seen, path, sizeof(path))) {
+            not = 1;
+            break;
+        }
+    }
+    if (!not && type->derived) {
+        for (nodesFor(type->derived, cnt, nodesp)) {
+            path[0] = '\0';
+            if (itypeShareCulprit(*nodesp, 1, &seen, path, sizeof(path))) {
+                not = 1;
+                break;
+            }
+        }
+    }
+    itypeSeenFree(&seen);
+    return not;
 }
 
 // Set when an answer reached a struct not yet type checked, whose fields may
@@ -2171,8 +2286,8 @@ int itypeRefuseBareGeneric(INode *type) {
         return 0;
     INode *dcl = ((NameUseNode*)type)->dclnode;
     // A generic alias is a type only with its arguments, 'Items[i64]'
-    if (dcl && dcl->tag == AliasDclTag && ((AliasDclNode*)dcl)->genericinfo) {
-        AliasDclNode *alias = (AliasDclNode*)dcl;
+    AliasDclNode *alias = aliasDclGeneric(dcl);
+    if (alias) {
         uint32_t expected = alias->genericinfo->parms->used;
         errorMsgNode(type, ErrorArgCount, "The alias %s takes %u type argument%s, and this gives 0.",
             &alias->namesym->namestr, expected, expected == 1 ? "" : "s");
@@ -2916,8 +3031,7 @@ int itypeIsGenericType(INode *type) {
     if (!isNameUseNode(gentype->objfn) || (gentype->flags & FlagNew))
         return 0;
     // 'Items[i64]' over a generic alias is the type its target comes to
-    INode *named = ((NameUseNode*)gentype->objfn)->dclnode;
-    int genalias = named && named->tag == AliasDclTag && ((AliasDclNode*)named)->genericinfo != NULL;
+    int genalias = aliasDclGeneric(((NameUseNode*)gentype->objfn)->dclnode) != NULL;
     INode *dclnode = nameUseGetDcl((NameUseNode*)gentype->objfn);
     if (!genalias && (dclnode == NULL || dclnode->tag != StructTag || genericGetInfo(dclnode) == NULL))
         return 0;

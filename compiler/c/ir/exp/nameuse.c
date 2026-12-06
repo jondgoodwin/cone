@@ -363,6 +363,16 @@ void nameUseLifeCheck(NameUseNode *use) {
     }
 }
 
+FnDclNode *nameUseFn = NULL;
+
+// Did the function around an '&fn' literal declare this name before the literal?
+static int nameUseEnclosingDeclares(FnDclNode *fn, Name *sym) {
+    for (uint32_t i = 0; i < fn->encnamecnt; ++i)
+        if (fn->encnames[i] == sym)
+            return 1;
+    return 0;
+}
+
 // Handle name resolution for name use references: point dclnode at the name's
 // declaration. That is all a use needs -- whether it is a type, a value or a
 // macro is asked of the declaration (nameUseGroup), and a bare field name is
@@ -416,6 +426,10 @@ void nameUseNameRes(NameResState *pstate, NameUseNode **namep) {
         else if (strcmp(&name->namesym->namestr, "So") == 0)
             errorMsgNode((INode*)name, ErrorUnkName,
                 "The name So does not refer to a declared name: So is now Uni, the single-owner region.");
+        else if (nameUseFn && nameUseEnclosingDeclares(nameUseFn, name->namesym))
+            errorMsgNode((INode*)name, ErrorUnkName,
+                "The name %s does not refer to a declared name: an '&fn' literal is a function reference and sees no locals; write 'fn () {...}' to borrow them",
+                &name->namesym->namestr);
         else
             errorMsgNode((INode*)name, ErrorUnkName,
                 "The name %s does not refer to a declared name", &name->namesym->namestr);
@@ -583,10 +597,11 @@ void nameUseTypeCheck(TypeCheckState *pstate, NameUseNode **namep) {
     // on: everything below reads the declaration's type and tag
     AliasDclNode *alias = name->dclnode->tag == AliasDclTag ? (AliasDclNode*)name->dclnode : NULL;
     if (alias) {
-        if (alias->genericinfo) {
-            uint32_t expected = alias->genericinfo->parms->used;
+        AliasDclNode *genalias = aliasDclGeneric((INode*)alias);
+        if (genalias) {
+            uint32_t expected = genalias->genericinfo->parms->used;
             errorMsgNode((INode*)name, ErrorArgCount, "The alias %s takes %u type argument%s, and this gives 0.",
-                &alias->namesym->namestr, expected, expected == 1 ? "" : "s");
+                &genalias->namesym->namestr, expected, expected == 1 ? "" : "s");
             name->vtype = errorType;
             return;
         }
@@ -756,8 +771,10 @@ void nameUseTypeCheckType(TypeCheckState *pstate, NameUseNode **namep) {
     // of its own to check. The type it stands for is what has to be analyzed, as
     // it is when the type is named directly. An 'alias' statement checks its own
     // target, which is a type expression and reaches here by itself.
+    // A generic alias it folded in is a template, checked where a use gives its
+    // arguments (genericAliasExpand), so there is nothing here to check
     if (name->dclnode->tag == AliasDclTag && !(name->dclnode->flags & FlagTypeAlias)) {
-        INode *dcl = aliasDclResolve(name->dclnode);
+        INode *dcl = aliasDclGeneric(name->dclnode) ? NULL : aliasDclResolve(name->dclnode);
         if (dcl)
             inodeTypeCheckAny(pstate, &dcl);
     }

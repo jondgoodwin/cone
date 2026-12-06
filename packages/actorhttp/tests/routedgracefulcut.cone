@@ -1,0 +1,128 @@
+// A program asked to end with a request in flight that does not finish: the server closes with its own deadline
+// (ServerConfig.shutdownWithin, here 300 ms), as 'close()' does. The request's group is cancelled, the connection ends
+// with no response, and 'waitForShutdown' returns true, which it can only once the handler and the connection have
+// ended. The cut comes no sooner than the deadline.
+
+mod routedgracefulcut;
+
+import stdio use *;
+import libc;
+import thread;
+import sync use Channel, Sender, Receiver, Oneshot, OneshotSender, OneshotReceiver;
+import collections use String;
+import time use Instant, Duration;
+import iocore use SocketAddr;
+import iobuf use IoBuf;
+import actors;
+import aio;
+import actorhttp use Server, ServerConfig, HttpRoutes, HttpHandler, HttpRequest, HttpResponse;
+
+let entered: Atomic[u64];     // handlers holding a request
+let cancelled: Atomic[u64];   // handlers that saw their request's group cancelled
+
+fn @initpure init() {
+  entered = Atomic[u64].of(0u64);
+  cancelled = Atomic[u64].of(0u64);
+}
+
+fn yes(b: bool) &str {if b {"yes"} else {"NO"}}
+
+fn line(s: &str, b: bool) {printStr(s); printStr(": "); printStr(yes(b)); printStr("\n");}
+
+// Holds its request until the server gives it up (or 20 s, if it never does)
+actor App is HttpHandler {
+  unused: u32;
+
+  fn init(self: &new) {*self = Self(unused: 0u32);}
+
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    let group = req.group;
+    entered.add(1u64);
+    let until = Instant.now() + Duration.fromSeconds(20i64);
+    while !group.isCancelled() && Instant.now() < until {_ = await aio.sleep(Duration.fromMillis(5i64));}
+    if group.isCancelled() {cancelled.add(1u64);}
+    HttpResponse.bytes(200u16, String.from("too late"))
+  }
+}
+
+fn makeApp() HttpHandler {
+  let a = App();
+  let r: HttpHandler = a;
+  r
+}
+
+actor Acceptor {
+  server: Server;
+
+  pub async fn open(self, cfg: ServerConfig, var ports: Sender[u16]) {
+    let r = await actorhttp.listen(SocketAddr.localhost(0u16), cfg);
+    var res = r;
+    match &mut res {
+      case var &mut Ok(ok) {server <-> *ok;}
+      case let &mut Err(e) {printStr("listen failed: "); print <- e; printStr("\n"); libc.exit(1i32);}
+    }
+    ports.send(server.port());
+  }
+}
+
+// Sends one request, and says how many bytes came back before the connection ended
+actor Peer {
+  sock: aio.Socket;
+
+  pub async fn run(self, port: u16, var done: OneshotSender[u64]) {
+    match await aio.connect(SocketAddr.localhost(port)) {
+      case var Ok(s) {sock <-> s;}
+      case let Err(e) {done.send(999u64); return;}
+    }
+    let text = "GET /held HTTP/1.1\r\nHost: h\r\n\r\n";
+    var b = IoBuf(text.len());
+    b.append(text);
+    match await sock.write(b) {
+      case let Ok(n) {}
+      case let Err(e) {}
+    }
+    var got = 0u64;
+    let until = Instant.now() + Duration.fromSeconds(10i64);
+    while true {
+      match await sock.readIn(IoBuf(4096usize), aio.IoLimits.until(until)) {
+        case let Ok(r) {
+          if r.len() == 0usize {break;}
+          got = got + u64.from(r.len());
+        }
+        case let Err(e) {break;}
+      }
+    }
+    var dead = aio.Socket.none();
+    dead <-> sock;
+    done.send(got);
+  }
+}
+
+fn main() i32 {
+  initAll();
+  var ptx: Sender[u16];
+  var prx: Receiver[u16];
+  ptx, prx = Channel[u16].make();
+  let table = HttpRoutes.make().respond("", "/", &makeApp);
+  let acceptor = Acceptor(Server.none());
+  acceptor.open(ServerConfig.make().routes(table).shutdownWithin(Duration.fromMillis(300i64)), ptx.clone());
+  let port = prx.recv() || 0u16;
+
+  var tx: OneshotSender[u64];
+  var rx: OneshotReceiver[u64];
+  tx, rx = Oneshot[u64].make();
+  let peer = Peer(aio.Socket.none());
+  peer.run(port, tx);
+  let giveUp = Instant.now() + Duration.fromSeconds(10i64);
+  while entered.load() < 1u64 && Instant.now() < giveUp {thread.sleep(Duration.fromMillis(5i64));}
+  line("request in flight", entered.load() == 1u64);
+
+  let t0 = Instant.now();
+  actors.requestShutdown();
+  line("waitForShutdown(5 s)", actors.waitForShutdown(Duration.fromSeconds(5i64)));
+  line("not before the deadline", t0.elapsed().nanos() >= 250000000i64);
+  line("the request's group was cancelled", cancelled.load() == 1u64);
+  line("no response, connection ended", (rx.recv() || 999u64) == 0u64);
+  finalAll();
+  0
+}

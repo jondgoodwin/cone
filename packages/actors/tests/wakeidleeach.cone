@@ -1,0 +1,69 @@
+// actors.wakeIdle wakes every worker that is asleep as it is called, once each (row 1140). Eight workers sleep; a
+// thread calls wakeIdle, and every worker's 'idle' hook (the one aio flushes its cache in, before the worker parks)
+// must run exactly once. A worker woken early finds nothing, runs its hook and parks again, setting its bit in the
+// sleepers' bitmap: a wake that took the lowest set bit again and again (the first form: wakeOne, once for each
+// sleeper counted) chose it again while the higher workers slept on, so their hooks never ran. The hook adds one
+// to its worker's byte of a word, so a worker that missed its wake or ran twice shows. Many rounds, the workers
+// let to sleep between them.
+
+mod wakeidleeach;
+
+import testing use *;
+import time use Duration, Instant;
+import thread;
+import actors;
+
+const workers = 8u32;
+const rounds = 300u64;
+const once = 0x0101010101010101u64;      // one in each worker's byte
+
+let hooks: Atomic[u64];
+
+fn @initpure init() {
+  hooks = Atomic[u64].of(0u64);
+}
+
+fn after() {}
+
+fn idle() bool {
+  let i = actors.workerIndex();
+  if i < workers {
+    hooks.add(1u64 << u64.from(i * 8u32));
+  }
+  false
+}
+
+actor Start {
+  pub async fn go(self) {}
+}
+
+fn main() i32 {
+  initAll();
+  actors.configure(actors.Options(workers: workers));
+  actors.workerHooks(&after, &idle);
+  let st = Start();
+  st.go();
+  actors.waitUntilIdle();
+  var bad = 0u64;
+  var r = 0u64;
+  while r < rounds {
+    thread.sleep(Duration.fromMillis(20i64));        // every worker asleep
+    hooks.store(0u64);
+    actors.wakeIdle();
+    let t0 = Instant.now();
+    while hooks.load() != once && (Instant.now() - t0).millis() < 1000i64 {
+      thread.sleep(Duration.fromMillis(1i64));
+    }
+    thread.sleep(Duration.fromMillis(10i64));        // and the extra runs, if any, to show
+    if hooks.load() != once {
+      bad = bad + 1u64;
+      if bad == 1u64 {
+        expectUInt(hooks.load(), once, "each worker's hook ran once (first bad round)");
+      }
+    }
+    r = r + 1u64;
+  }
+  expectUInt(bad, 0u64, "every round woke every worker once");
+  finalAll();
+  done()
+}

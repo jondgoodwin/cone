@@ -1,0 +1,83 @@
+// A '&uni' held in a place reached through a '&' lends only '&' of itself, as every
+// reference held under a '&' does (the viewpoint rule, mem-permissions.html#view). A
+// pattern that names a permission that may write ('&mut', '&<mut') on it asks for more,
+// and is refused: the match would write, through a read-only path, a variant that one
+// holding the '&uni' may be reading. A '& &mut' and a '&mut &uni' with the same pattern
+// stay allowed (ref_uni_read_path_success), and the read-only patterns too.
+
+mod ref_typecheck_uni_read_path_pattern;
+
+import collections use *;
+
+trait Meas {
+  pub fn size(self: &) i32;
+}
+
+enum Shape {
+  struct Circle is Meas {
+    pub r: i32;
+    pub l: List[i32];
+    pub fn size(self: &) i32 { r }
+  }
+  struct Square is Meas {
+    pub s: i32;
+    pub fn size(self: &) i32 { s }
+  }
+}
+use Shape;
+
+// A field of the variant, here a list, replaced through the read-only path
+fn replace(r: & &uni Shape) {
+  match *r {                                 //~ ErrorBadPerm "reached through a reference that only reads"
+    case let &mut Circle(c) {
+      c.l = List[i32]();
+    }
+    else {}
+  }
+}
+
+// A scalar field written
+fn write(r: & &uni Shape) {
+  match *r {                                 //~ ErrorBadPerm "reached through a reference that only reads"
+    case let &mut Circle(c) {
+      c.r = 1i32;
+    }
+    else {}
+  }
+}
+
+// One more '&' above the '&uni'
+fn deeper(r: & & &uni Shape) {
+  match **r {                                //~ ErrorBadPerm "reached through a reference that only reads"
+    case let &mut Circle(c) {
+      c.r = 1i32;
+    }
+    else {}
+  }
+}
+
+// As an 'if let'
+fn iflet(r: & &uni Shape) {
+  if let &mut Circle(c) = *r {               //~ ErrorBadPerm "reached through a reference that only reads"
+    c.r = 1i32;
+  }
+}
+
+// A trait pattern written as a virtual '&mut'
+fn viaTrait(r: & &uni Shape) {
+  match *r {                                 //~ ErrorBadPerm "reached through a reference that only reads"
+    case let &<mut Meas(m) { }
+  }
+}
+
+// The pattern for a '&uni' is refused by the shared-place rule, and stays refused
+fn uniPattern(r: & &uni Shape) {
+  match *r {                                 //~ ErrorBadPerm "held where others reach it"
+    case let &uni Circle(c) {
+      c.r = 1i32;
+    }
+    else {}
+  }
+}
+
+fn main() {}

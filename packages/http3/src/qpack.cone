@@ -592,6 +592,18 @@ pub struct QpackEncoder {
   // How many sections wait for the peer's acknowledgment
   pub fn unacknowledgedSections(self: &) usize {sections.len()}
 
+  // Forget the section 'encode' just made for streamId, when the stream it was for was reset before a byte of it
+  // went out: its references and its blocked-stream slot are released as a Stream Cancellation would (RFC 9204
+  // 4.4.2), but only that newest section, since an earlier one on the stream may have gone out and will be
+  // acknowledged. The inserts it made stay: they went out on the encoder stream. 'before' is
+  // unacknowledgedSections() from before the encode: if unchanged, no section was made (it named nothing
+  // dynamic) and nothing is forgotten
+  pub fn forgetNewest(self: &mut, streamId: u64, before: usize) {
+    if sections.len() > before && sections[sections.len() - 1usize].streamId == streamId {
+      sections.truncate(sections.len() - 1usize);
+    }
+  }
+
   // Append the encoder-stream bytes not yet taken to out
   pub fn pollTransmit(self: &mut, out: &mut List[u8]) {
     var i = 0usize;
@@ -610,7 +622,7 @@ pub struct QpackEncoder {
   // otherwise sent as a literal naming a table's entry for the name where
   // there is one. A sensitive field (by its flag or its name) is a literal
   // never indexed, and is never inserted
-  pub fn encode(self: &mut, streamId: u64, fields: &Array[HeaderField], out: &mut List[u8]) {
+  pub fn encode(self: &mut, streamId: u64, fields: &Array[HeaderField], out: &uni List[u8]) {
     plan.clear();
     // Past maxUnacknowledgedSections the peer is not acknowledging what it
     // reads: name only the static table, so no more sections are held

@@ -1,0 +1,106 @@
+// What an async generator and its walk are refused.
+
+mod concurrency_async_gen_refused;
+
+import stdio use *;
+import actors;
+import collector;
+
+actor Source {
+  pub async fn get(self, i: u64) u64 { i + 100u64 }
+}
+
+async fn one(src: Source) yields u64 {
+  yield await src.get(1u64);
+}
+
+fn plain(src: Source) {
+  var g = one(src);
+  let v = g.next();                       //~ ErrorStepAwait
+}
+
+fn each_without(src: Source) {
+  each v in one(src) {}                   //~ ErrorStepAwait
+}
+
+fn sync_gen(src: Source) yields u64 {
+  yield await src.get(1u64);              //~ ErrorAwaitPlace
+}
+
+fn two(a: u64, b: u64) u64 { a + b }
+
+async fn between(src: Source) yields u64 {
+  let v = two(2u64 * 3u64, await src.get(1u64));    //~ ErrorGenFrame
+  yield v;
+}
+
+async fn borrows(src: Source) yields u64 {
+  var n = 1u64;
+  let r = &n;
+  let v = await src.get(1u64);            //~ ErrorFrozen
+  yield v + *r;
+}
+
+// A type of its own that declares the trait is stepped by 'await' too
+struct Fixed is actors.AsyncIterator[u64] {
+  n: u64;
+
+  pub fn next(self: &mut) Option[u64] { Some[u64](n) }
+}
+
+fn by_hand() {
+  var f = Fixed(1u64);
+  let v = f.next();                       //~ ErrorStepAwait
+}
+
+struct Log { pub n: u64; }
+
+// What the frame keeps across a 'yield' decides what may cross threads
+async fn counted(src: Source) yields u64 {
+  let r = Rc[mut, Log](Log(5u64));
+  let v = await src.get(1u64);
+  yield v;
+  yield r.n;
+}
+
+fn crosses[G: Sendable](g: G) {}
+
+fn send(src: Source) {
+  crosses(counted(src));                  //~ ErrorNotSendable "local 'r' (kept across a 'yield')"
+}
+
+// A lock a borrow holds may not be kept while the body waits
+struct Point { pub x: u64; }
+alias Cell = Rc[Rwcell, Point];
+
+async fn locked(src: Source, p: Cell) yields u64 {
+  let g = &mut *p;
+  let v = await src.get(1u64);            //~ ErrorGenFrame "'g' holds a lock"
+                                          //~^ ErrorFrozen
+  g.x = g.x + v;
+  yield g.x;                              //~ ErrorGenFrame "'g' holds a lock"
+}
+
+// A traced reference may not be kept while the body waits
+struct V { pub n: u64; }
+alias G = Gc[mut, V];
+
+async fn traced(src: Source) yields u64 {
+  let g = G(V(7u64));
+  let v = await src.get(1u64);            //~ ErrorGenFrame "'g' holds a traced reference"
+  yield v + g.n;
+}
+
+actor Walker {
+  held: Uni[actors.AsyncIterator[u64] + Sendable];
+
+  fn init(self: &new, held: Uni[actors.AsyncIterator[u64] + Sendable]) {
+    *self = Self(held: held);
+  }
+
+  pub async fn field(self) {
+    let v = await held.next();            //~ ErrorStepPlace
+  }
+}
+
+fn main() {}

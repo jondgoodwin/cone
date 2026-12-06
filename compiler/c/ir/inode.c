@@ -558,6 +558,11 @@ static void inodeTypeCheckWalkNode(TypeCheckState *pstate, INode **node, INode *
     {
         int awaited = *node == actorAwaitOperand;
         fnCallTypeCheck(pstate, (FnCallNode **)node, expectType);
+        // An async generator's step is taken by an 'await' alone
+        if (!awaited && (*node)->tag == FnCallTag && awaitIsStepCall((FnCallNode *)*node)
+            && nodesLast(((FnCallNode *)*node)->args)->tag != AwaitReplyTag)
+            errorMsgNode(*node, ErrorStepAwait,
+                "This is an async generator's step, which only an 'await' takes: write 'await g.next()', in an actor's behaviour or an async generator's body, or walk it with 'await each'.");
         if (!awaited && expectType != noCareType && (*node)->tag == FnCallTag
             && (expectType == NULL || !isTypeNode(expectType) || itypeGetTypeDcl(expectType)->tag != VoidTag))
             actorFutureCall(pstate, (FnCallNode *)*node);

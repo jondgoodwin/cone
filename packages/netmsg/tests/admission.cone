@@ -88,7 +88,9 @@ fn dial(to: SocketAddr, cfg: NetConfig, held: &mut List[BoundEndpoint]) String {
   var tx: Sender[NetEvent];
   var rx: Receiver[NetEvent];
   tx, rx = Channel[NetEvent].make();
-  held.push(mustConnect(to, cfg, channelHandler(tx)));
+  let c, cEv = mustConnect(to, cfg);
+  pumpNetEvents(cEv, tx);
+  held.push(c);
   next(&mut rx, 3000i64)
 }
 
@@ -220,7 +222,8 @@ fn main() i32 {
     expectUInt(u64.from(cfg.maxPerAddress), 32u64, "the default is 32 connections from one address (carrier-grade NAT, proxies)");
     expectUInt(u64.from(cfg.admitRate), 50u64, "and 50 admissions a second");
     cfg.maxPerAddress = 4usize;
-    let server = mustListen(SocketAddr.localhost(0u16), cfg, channelHandler(txS));
+    let server, serverEv = mustListen(SocketAddr.localhost(0u16), cfg);
+    pumpNetEvents(serverEv, txS);
     let to = SocketAddr.localhost(server.port);
     var held = List[BoundEndpoint]();
     var i = 0usize;
@@ -255,7 +258,8 @@ fn main() i32 {
     txS, rxS = Channel[NetEvent].make();
     var cfg = NetConfig.defaults();
     cfg.maxPerAddress = 4usize;
-    let server = mustListen(SocketAddr.v6Localhost(0u16), cfg, channelHandler(txS));
+    let server, serverEv = mustListen(SocketAddr.v6Localhost(0u16), cfg);
+    pumpNetEvents(serverEv, txS);
     let to = SocketAddr.v6Localhost(server.port);
     var held = List[BoundEndpoint]();
     var i = 0usize;
@@ -277,7 +281,8 @@ fn main() i32 {
     var cfg = NetConfig.defaults();
     cfg.maxPerAddress = 100usize;
     cfg.admitRate = 1u32;
-    let server = mustListen(SocketAddr.localhost(0u16), cfg, channelHandler(txS));
+    let server, serverEv = mustListen(SocketAddr.localhost(0u16), cfg);
+    pumpNetEvents(serverEv, txS);
     let to = SocketAddr.localhost(server.port);
     var held = List[BoundEndpoint]();
     let began = Instant.now();
@@ -312,7 +317,8 @@ fn main() i32 {
     txS, rxS = Channel[NetEvent].make();
     var cfg = NetConfig.defaults();
     cfg.admitRate = 1u32;
-    let server = mustListen(SocketAddr.localhost(0u16), cfg, channelHandler(txS));
+    let server, serverEv = mustListen(SocketAddr.localhost(0u16), cfg);
+    pumpNetEvents(serverEv, txS);
     let to = SocketAddr.localhost(server.port);
     let raw = newRaw();
     let s1 = handshakeWith(raw, to, 0x1111111111111111u64);
@@ -362,7 +368,8 @@ fn main() i32 {
     var cfg = NetConfig.defaults();
     cfg.maxPerAddress = 100usize;
     cfg.admitRate = 0u32;
-    let server = mustListen(SocketAddr.localhost(0u16), cfg, channelHandler(txS));
+    let server, serverEv = mustListen(SocketAddr.localhost(0u16), cfg);
+    pumpNetEvents(serverEv, txS);
     let to = SocketAddr.localhost(server.port);
     var held = List[BoundEndpoint]();
     var joined = 0u32;
@@ -383,7 +390,8 @@ fn main() i32 {
     var rxS: Receiver[NetEvent];
     txS, rxS = Channel[NetEvent].make();
     let cfg = NetConfig.defaults();
-    let server = mustListen(SocketAddr.localhost(0u16), cfg, channelHandler(txS));
+    let server, serverEv = mustListen(SocketAddr.localhost(0u16), cfg);
+    pumpNetEvents(serverEv, txS);
     let to = SocketAddr.localhost(server.port);
     let rawA = newRaw();
     let rawB = newRaw();
@@ -410,7 +418,8 @@ fn main() i32 {
     txS, rxS = Channel[NetEvent].make();
     var cfg = NetConfig.defaults();
     cfg.maxClients = 2usize;
-    let server = mustListen(SocketAddr.localhost(0u16), cfg, channelHandler(txS));
+    let server, serverEv = mustListen(SocketAddr.localhost(0u16), cfg);
+    pumpNetEvents(serverEv, txS);
     let to = SocketAddr.localhost(server.port);
     var held = List[BoundEndpoint]();
     expectStr(dial(to, cfg, &mut held).view(), "J1", "the first client joins");
@@ -429,7 +438,8 @@ fn main() i32 {
     txS, rxS = Channel[NetEvent].make();
     var cfg = NetConfig.defaults();
     cfg.maxClients = 1usize << 40usize;
-    let server = mustListen(SocketAddr.localhost(0u16), cfg, channelHandler(txS));
+    let server, serverEv = mustListen(SocketAddr.localhost(0u16), cfg);
+    pumpNetEvents(serverEv, txS);
     let to = SocketAddr.localhost(server.port);
     var held = List[BoundEndpoint]();
     expectStr(dial(to, cfg, &mut held).view(), "J1", "a client joins a server whose limit is 1 << 40");
@@ -447,8 +457,10 @@ fn main() i32 {
     var rxB: Receiver[NetEvent];
     txB, rxB = Channel[NetEvent].make();
     let cfg = NetConfig.defaults();
-    let a = mustListen(SocketAddr.localhost(0u16), cfg, channelHandler(txA));
-    let b = mustListen(SocketAddr.localhost(0u16), cfg, channelHandler(txB));
+    let a, aEv = mustListen(SocketAddr.localhost(0u16), cfg);
+    pumpNetEvents(aEv, txA);
+    let b, bEv = mustListen(SocketAddr.localhost(0u16), cfg);
+    pumpNetEvents(bEv, txB);
     let raw = newRaw();
     let sa = handshakeWith(raw, SocketAddr.localhost(a.port), 0x5555555555555555u64);
     let sb = handshakeWith(raw, SocketAddr.localhost(b.port), 0x5555555555555555u64);

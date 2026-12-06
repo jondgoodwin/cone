@@ -1,0 +1,455 @@
+// A client's upload whose body is a generator, walked by its connection (actorhttp, row 803), over HTTP/1.1, HTTP/2 and
+// HTTP/3 on loopback with TLS (the tls package's test certificates), each against an actorhttp server of the test's own
+// (a routed one, whose handler returns its response) that takes request bodies as streams ('req.body.pieces()'). It is here because this package is the one that links all three. Checked in each
+// protocol:
+//   - 8 MiB, sized and unsized, the generator made in another actor and walked by the connection: every byte once;
+//   - a server that does not read for 1.5 s, 32 MiB offered: the generator is stepped only while there is room (what it
+//     has made, and what the pool lends, stay bounded), then the body is whole;
+//   - a server that reads 1 MiB and refuses the rest (413): the answer is the response, and the generator is dropped
+//     (on every protocol long before its end);
+//   - an Err from the generator after 1 MiB: the server finds the body broken, never whole; the fetch fails, saying so;
+//   - a walker cut when a step answers the end (the generator cancels the group it is stepped in, after 1 MiB): the
+//     same, never finished as whole, and the fetch ends cancelled;
+// and, after each, a request is served.
+// Defining MUT_UPLOAD_PAST_WINDOW (a step taken while the protocol still holds a piece) makes the bounded checks say NO;
+// MUT_WALKER_CUT_IGNORED makes the server read the cut body as whole.
+
+mod uploadwalk;
+
+import stdio use *;
+import libc;
+import thread;
+import time use Instant, Duration;
+import sync use Channel, Sender, Receiver;
+import collections use List, String, AnyError;
+import iobuf use IoBuf;
+import iocore use SocketAddr;
+import http use *;
+import httpclient use Request;
+import tls;
+import fs;
+import path use Path;
+import actors;
+import aio;
+import stages use PieceGen, PieceItem;
+import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpHandler, HttpRequest, HttpResponse, FetchError;
+import h3driver;
+
+fn yes(b: bool) &str {if b {"yes"} else {"NO"}}
+
+const bound = 8388608u64;       // what may be lent while the server does not read: far under the 32 MiB offered
+
+struct Tally {
+  pub made: Atomic[u64];        // bytes the generator has made
+  pub dropped: Atomic[u64];     // generators gone
+  pub got: Atomic[u64];         // body bytes the server read
+  pub wrong: Atomic[u64];       // ...that were not the pattern
+  pub whole: Atomic[u64];       // bodies the server read to their end
+  pub broken: Atomic[u64];      // bodies whose read gave an Err
+  pub status: Atomic[u64];      // the response's status (0: none)
+  pub failed: Atomic[u64];      // fetches that ended an Err
+  pub cancelled: Atomic[u64];   // ...of them cancelled
+  pub said: Atomic[u64];        // ...of them saying the source's own line
+  pub wrongProto: Atomic[u64];
+}
+
+let tally: Tally;
+
+fn @initpure init() {
+  tally = Tally(Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64),
+    Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64),
+    Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64));
+}
+
+fn reset() {
+  tally.made.store(0u64);
+  tally.dropped.store(0u64);
+  tally.got.store(0u64);
+  tally.wrong.store(0u64);
+  tally.whole.store(0u64);
+  tally.broken.store(0u64);
+  tally.status.store(0u64);
+  tally.failed.store(0u64);
+  tally.cancelled.store(0u64);
+  tally.said.store(0u64);
+}
+
+fn lent() u64 {u64.from(iobuf.stats().lentBytes)}
+
+// ---------------------------------------------------------------------------
+// The body: byte i is i % 251
+// ---------------------------------------------------------------------------
+
+const chunk = 65536usize;
+
+const whole = 0u32;             // every piece, then the end
+const fails = 1u32;             // an Err after 1 MiB
+const cuts = 2u32;              // after 1 MiB the group it is stepped in is cancelled, and the generator ends
+
+// Counted when its generator is gone
+struct Gone is Move {
+  n: u32;
+
+  fn final(self: &uni) {tally.dropped.add(1u64);}
+}
+
+fn pieceAt(table: &List[u8], at: u64, m: usize) IoBuf {
+  var b = IoBuf(m);
+  let off = usize.from(at % 251u64);
+  let all = table.view();
+  b.append(&all[off ..< off + m]);
+  b
+}
+
+fn cancelHere() {
+  var g = actors.currentGroup();
+  _ = g.cancel();
+}
+
+async fn source(total: u64, mode: u32, var gone: Gone) yields fn(back: Option[IoBuf]) PieceItem {
+  var table = List[u8].withCapacity(chunk + 251usize);
+  var i = 0usize;
+  while i < chunk + 251usize {
+    table.push(u8.from(u64.from(i) % 251u64));
+    i = i + 1usize;
+  }
+  var at = 0u64;
+  while at < total {
+    if mode == fails && at >= 1048576u64 {
+      yield Err[IoBuf, AnyError](AnyError.msg("boom"));
+      return;
+    }
+    if mode == cuts && at >= 1048576u64 {
+      cancelHere();
+      return;
+    }
+    let m = if total - at < u64.from(chunk) {usize.from(total - at)} else {chunk};
+    let piece = pieceAt(&table, at, m);
+    at = at + u64.from(m);
+    tally.made.add(u64.from(m));
+    yield Ok[IoBuf, AnyError](piece);
+  }
+}
+
+fn body(total: u64, mode: u32) PieceGen {
+  Uni(source(total, mode, Gone(0u32)))
+}
+
+// ---------------------------------------------------------------------------
+// The server
+// ---------------------------------------------------------------------------
+
+fn wrongIn(v: &Array[u8], at: u64) u64 {
+  var wrong = 0u64;
+  var i = 0usize;
+  while i < v.len() {
+    if v[i] != u8.from((at + u64.from(i)) % 251u64) {wrong = wrong + 1u64;}
+    i = i + 1usize;
+  }
+  wrong
+}
+
+actor Handler is HttpHandler {
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    let path = String.from(req.path());
+    let hold = path.view() == "/hold";
+    let refuse = path.view() == "/refuse";
+    let sink = path.view() == "/sink";
+    if hold {
+      _ = await aio.sleep(Duration.fromMillis(1500i64));
+    } else if !refuse && !sink {
+      return HttpResponse.bytes(200u16, String.from("ok"));
+    }
+    // Reads the body to its end, or (/refuse) to 1 MiB
+    let upTo = if refuse {1048576u64} else {0u64};
+    var rb = req.body.pieces();
+    var pos = 0u64;
+    var going = true;
+    while going {
+      let r = await rb.next(None[IoBuf]);
+      match r {
+        case var Some(item) {
+          match item {
+            case var Ok(piece) {
+              tally.got.add(u64.from(piece.len()));
+              tally.wrong.add(wrongIn(piece.view() as &Array[u8], pos));
+              pos = pos + u64.from(piece.len());
+              if upTo > 0u64 && pos >= upTo {going = false;}
+            }
+            case is Err {tally.broken.add(1u64); going = false;}
+          }
+        }
+        case is None {tally.whole.add(1u64); going = false;}
+      }
+    }
+    if refuse {HttpResponse.bytes(413u16, String.from("no more"))}
+    else {HttpResponse.bytes(200u16, String.from("ok"))}
+  }
+}
+
+fn makeHandler() HttpHandler {
+  let h = Handler();
+  let r: HttpHandler = h;
+  r
+}
+
+actor Acceptor {
+  server: Server;
+
+  pub async fn open(self, cfg: ServerConfig, ports: Sender[u16]) {
+    let r = await actorhttp.listen(SocketAddr.localhost(0u16), cfg);
+    var res = r;
+    match &mut res {
+      case var &mut Ok(ok) {server <-> *ok;}
+      case let &mut Err(e) {printStr("listen failed\n"); libc.exit(1i32);}
+    }
+    ports.send(server.port());
+  }
+
+  pub async fn stop(self) {
+    server.close();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The client
+// ---------------------------------------------------------------------------
+
+actor Fetcher {
+  client: HttpClient;
+  want: Version;
+
+  pub async fn go(self, u: String, g: PieceGen, framing: BodyLength, done: Sender[u64]) {
+    let r = await client.upload(Request.make("POST", u.view()), framing, g);
+    match r {
+      case var Ok(bs) {
+        tally.status.store(u64.from(bs.status));
+        if bs.version != want {tally.wrongProto.add(1u64);}
+        var going = true;
+        while going {
+          let step = await bs.body.next(None[IoBuf]);
+          match step {
+            case var Some(item) {if item is Err {tally.failed.add(1u64); going = false;}}
+            case is None {going = false;}
+          }
+        }
+      }
+      case let Err(e) {
+        tally.failed.add(1u64);
+        if e.isCancelled() {tally.cancelled.add(1u64);}
+        else if e.failure.error.detail.view() == "the upload's source ended Failed: boom" {tally.said.add(1u64);}
+      }
+    }
+    done.send(1u64);
+  }
+
+  pub async fn get(self, u: String, done: Sender[u64]) {
+    let r = await client.get(u.view());
+    match r {
+      case let Ok(ok) {done.send(u64.from(ok.status));}
+      case let Err(e) {done.send(0u64);}
+    }
+  }
+}
+
+// Makes a body here and sends it to the actor that fetches
+actor Maker {
+  pub async fn start(self, to: Fetcher, u: String, total: u64, mode: u32, sized: bool, done: Sender[u64]) {
+    let framing = if sized {BodyLength.sized(total)} else {BodyLength.unsized()};
+    to.go(u, body(total, mode), framing, done);
+  }
+}
+
+fn waitFor(c: &Atomic[u64], n: u64) bool {
+  let limit = Instant.now() + Duration.fromMillis(30000i64);
+  while c.load() < n && Instant.now() < limit {thread.sleep(Duration.fromMillis(2i64));}
+  c.load() >= n
+}
+
+fn take(rx: &mut Receiver[u64]) u64 {
+  match rx.recvTimeout(Duration.fromSeconds(60i64)) {
+    case let Some(v) {return v;}
+    case is None {printStr("TIMED OUT\n"); libc.exit(1i32);}
+  }
+  0u64
+}
+
+fn urlOf(port: u16, path: &str) String {
+  var u = String.from("https://127.0.0.1:");
+  u.appendUInt(u64.from(port));
+  u.append(path);
+  u
+}
+
+fn certs(name: &str) Path {
+  var p = String.from("../../../../../tls/tests/certs/");
+  p.append(name);
+  Path.fromString(p)
+}
+
+fn readText(name: &str) String {
+  var out = String();
+  let file = certs(name);
+  match fs.readFile(&file) {
+    case var Ok(r) {out <-> r;}
+    case let Err(e) {printStr("no certificate\n"); libc.exit(1i32);}
+  }
+  out
+}
+
+fn clientFor(proto: u32, port: u16) HttpClient {
+  var cfg = httpclient.Config.make();
+  cfg.tlsConfig.verify = tls.Verifier.roots(readText("ca.pem").view());
+  cfg.tlsConfig.offline = true;
+  cfg.http2 = proto == 2u32;
+  if proto == 3u32 {
+    cfg.http3 = Some[&fn(t: &tls.ClientConfig) Uni[httpclient.Http3]](&h3driver.plugin);
+    cfg.http3Origins.push(urlOf(port, ""));
+    cfg.http3Timeout = Duration.fromMillis(60000i64);   // a loaded machine must not send the fetch to TCP (default 1 s)
+  }
+  HttpClient.make(cfg, actorhttp.defaultMaxBody)
+}
+
+fn said(label: &str, ok: bool) {
+  printStr("  ");
+  printStr(label);
+  printStr(": ");
+  printStr(yes(ok));
+  printStr("\n");
+}
+
+fn counts() {
+  printStr("    server: bytes ");
+  printUInt(tally.got.load());
+  printStr(", wrong ");
+  printUInt(tally.wrong.load());
+  printStr(", whole ");
+  printUInt(tally.whole.load());
+  printStr(", broken ");
+  printUInt(tally.broken.load());
+  printStr("; client: status ");
+  printUInt(tally.status.load());
+  printStr(", failed ");
+  printUInt(tally.failed.load());
+  printStr(" (cancelled ");
+  printUInt(tally.cancelled.load());
+  printStr(", the source's line ");
+  printUInt(tally.said.load());
+  printStr("); generators gone ");
+  printUInt(tally.dropped.load());
+  printStr("\n");
+}
+
+fn protocol(proto: u32) {
+  printStr(if proto == 1u32 {"HTTP/1.1\n"} else if proto == 2u32 {"HTTP/2\n"} else {"HTTP/3\n"});
+  let certFile = certs("server.pem");
+  let keyFile = certs("server.key");
+  var cfg = ServerConfig.make().routes(HttpRoutes.make().respond("", "/", &makeHandler)).secure(tls.ServerConfig.make(&certFile, &keyFile));
+  cfg.maxBody = 67108864usize;   // the route's limit (row 1135) is maxBody, 1 MiB by default; these uploads are 8 and 32 MiB
+  if proto == 2u32 {cfg = cfg.offerHttp2();}
+  if proto == 3u32 {cfg = cfg.offerHttp3(&h3driver.plugin);}
+  var ptx: Sender[u16];
+  var prx: Receiver[u16];
+  ptx, prx = Channel[u16].make();
+  var dtx: Sender[u64];
+  var drx: Receiver[u64];
+  dtx, drx = Channel[u64].make();
+  let acceptor = Acceptor(Server.none());
+  acceptor.open(cfg, ptx.clone());
+  let port = prx.recv() || 0u16;
+  if port == 0u16 {printStr("the server did not listen\n"); libc.exit(1i32);}
+  tally.wrongProto.store(0u64);
+  let want = if proto == 1u32 {Version.Http11} else if proto == 2u32 {Version.Http2} else {Version.Http3};
+  let fetcher = Fetcher(clientFor(proto, port), want);
+  let maker = Maker();
+
+  printStr("  8 MiB, sized\n");
+  reset();
+  maker.start(fetcher, urlOf(port, "/sink"), 8388608u64, whole, true, dtx.clone());
+  _ = take(&mut drx);
+  _ = waitFor(&tally.dropped, 1u64);
+  counts();
+
+  printStr("  8 MiB, unsized\n");
+  reset();
+  maker.start(fetcher, urlOf(port, "/sink"), 8388608u64, whole, false, dtx.clone());
+  _ = take(&mut drx);
+  _ = waitFor(&tally.dropped, 1u64);
+  counts();
+
+  printStr("  a server that does not read for 1.5 s, 32 MiB offered\n");
+  reset();
+  thread.sleep(Duration.fromMillis(200i64));
+  let before = lent();
+  maker.start(fetcher, urlOf(port, "/hold"), 33554432u64, whole, true, dtx.clone());
+  thread.sleep(Duration.fromMillis(900i64));
+  let made = tally.made.load();
+  let held = lent();
+  said("the generator was stepped only while there was room", made > 0u64 && made < 16777216u64);
+  said("what the pool lends stayed bounded", held < before + bound);
+  _ = take(&mut drx);
+  _ = waitFor(&tally.dropped, 1u64);
+  counts();
+
+  printStr("  a server that reads 1 MiB and refuses the rest\n");
+  reset();
+  maker.start(fetcher, urlOf(port, "/refuse"), 33554432u64, whole, true, dtx.clone());
+  _ = take(&mut drx);
+  said("the generator was dropped", waitFor(&tally.dropped, 1u64));
+  // (over HTTP/1.1 the server reads 256 KiB past its answer and closes, and the client, reading while it sends, sees
+  // the answer at once: row 1120)
+  said("long before its end", tally.made.load() < 25165824u64);
+  printStr("    status ");
+  printUInt(tally.status.load());
+  printStr(", failed ");
+  printUInt(tally.failed.load());
+  printStr("\n");
+  fetcher.get(urlOf(port, "/ok"), dtx.clone());
+  said("then a request is served", take(&mut drx) == 200u64);
+
+  printStr("  an Err from the generator after 1 MiB\n");
+  reset();
+  maker.start(fetcher, urlOf(port, "/sink"), 8388608u64, fails, false, dtx.clone());
+  _ = take(&mut drx);
+  _ = waitFor(&tally.broken, 1u64);
+  _ = waitFor(&tally.dropped, 1u64);
+  said("the server found it broken, never whole", tally.broken.load() == 1u64 && tally.whole.load() == 0u64);
+  printStr("    client: failed ");
+  printUInt(tally.failed.load());
+  printStr(", the source's line ");
+  printUInt(tally.said.load());
+  printStr("; generators gone ");
+  printUInt(tally.dropped.load());
+  printStr("\n");
+  fetcher.get(urlOf(port, "/ok"), dtx.clone());
+  said("then a request is served", take(&mut drx) == 200u64);
+
+  printStr("  the walker cut when the generator ends, after 1 MiB\n");
+  reset();
+  maker.start(fetcher, urlOf(port, "/sink"), 8388608u64, cuts, false, dtx.clone());
+  _ = take(&mut drx);
+  _ = waitFor(&tally.dropped, 1u64);
+  let limit = Instant.now() + Duration.fromMillis(10000i64);
+  while tally.broken.load() + tally.whole.load() == 0u64 && Instant.now() < limit {thread.sleep(Duration.fromMillis(2i64));}
+  said("the server found it broken, never whole", tally.broken.load() == 1u64 && tally.whole.load() == 0u64);
+  printStr("    client: failed ");
+  printUInt(tally.failed.load());
+  printStr(", cancelled ");
+  printUInt(tally.cancelled.load());
+  printStr("; generators gone ");
+  printUInt(tally.dropped.load());
+  printStr("\n");
+  fetcher.get(urlOf(port, "/ok"), dtx.clone());
+  said("then a request is served", take(&mut drx) == 200u64);
+
+  said("every response over the protocol asked", tally.wrongProto.load() == 0u64);
+  acceptor.stop();
+  thread.sleep(Duration.fromMillis(200i64));
+}
+
+fn main() i32 {
+  protocol(1u32);
+  protocol(2u32);
+  protocol(3u32);
+  0i32
+}

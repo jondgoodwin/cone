@@ -1160,8 +1160,10 @@ void fnCallFinalizeArgs(TypeCheckState *pstate, FnCallNode *node) {
     // An atomic intrinsic's orderings are read where it is called, so are
     // checked there, lowered or not
     INode *callee = isNameUseNode(node->objfn) ? ((NameUseNode*)node->objfn)->dclnode : node->objfn;
-    if (callee && callee->tag == FnDclTag && (((FnDclNode*)callee)->dclinfo.facts & DclIntrinsic))
+    if (callee && callee->tag == FnDclTag && (((FnDclNode*)callee)->dclinfo.facts & DclIntrinsic)) {
         intrinsicCallCheck(node, (FnDclNode*)callee);
+        intrinsicTargetCheck(pstate->fn, node, (FnDclNode*)callee);
+    }
 
     // A returned borrowed reference lives as long as the narrowest borrow the
     // call was handed. The declared return type is one node shared by every
@@ -1420,6 +1422,41 @@ static int fnCallRefIndexWantsMut(FnCallNode *callnode, INode *foundnode, Name *
     return 1;
 }
 
+// '(*p).push(x)' and 'p.push(x)' on a raw pointer are refused: the method's
+// receiver is a borrow of '*p', a reference made from a pointer, and a pointer
+// is never borrowed from until 'trust' exists (fnCallBorrowReceiver). That
+// refusal is the rule; this adds the reason and the spellings that work, in
+// place of the bare no-candidate message, where a borrow of '*p' would have
+// been accepted. The probe alters nothing. Answer whether it reported.
+static int fnCallPtrReceiverNotBorrowed(FnCallNode *callnode, INode *foundnode, Name *methsym, enum OverloadMatch status) {
+    if (status != OverloadNone)
+        return 0;
+    INode *obj = callnode->objfn;
+    INode *objtype = iexpGetTypeDcl(obj);
+    INode *pointee;
+    if (obj->tag == DerefTag && iexpGetTypeDcl(((StarNode*)obj)->vtexp)->tag == PtrTag)
+        pointee = objtype;
+    else if (objtype->tag == PtrTag)
+        pointee = itypeGetTypeDcl(((StarNode*)objtype)->vtexp);
+    else
+        return 0;
+    if (!isMethodType(pointee))
+        return 0;
+    PermNode *perms[2] = { roPerm, mutPerm };
+    for (int i = 0; i < 2; ++i) {
+        INode *probe = newBorrowMutRef(obj, pointee, newPermUseNode(perms[i]));
+        enum OverloadMatch probestatus;
+        if (iNsTypeFindMethod(foundnode, &probe, callnode->args, &probestatus) == NULL)
+            continue;
+        errorMsgNode((INode*)callnode, ErrorNoCandidate,
+            "A pointer is never borrowed from until `trust` exists, and `%s` takes a borrow of what the pointer points at. "
+            "Write `(&mut *p).%s(..)` for a method that writes, or `(&*p).%s(..)` for one that only reads.",
+            &methsym->namestr, &methsym->namestr, &methsym->namestr);
+        return 1;
+    }
+    return 0;
+}
+
 // An operator or an index wanting a number, given a bool, which never coerces to
 // one: 'n + b', '1u8 == b' and 'list[b]' select nothing. That refusal is the
 // rule; this reports it as the bool coercion it is, naming the conversion, in
@@ -1500,7 +1537,22 @@ INode *fnCallFieldAccess(INode *obj, FieldDclNode *fld, INode *lexnode) {
 // or under way and so with its signature checked, is left alone, and so is a
 // method of a number type: corenumber builds those typed, with intrinsic
 // bodies, and nothing ever type checks them.
+static void fnCallDemandCandidatesWith(INode *binding, int sigonly);
+
 void fnCallDemandCandidates(INode *binding) {
+    fnCallDemandCandidatesWith(binding, 0);
+}
+
+// As fnCallDemandCandidates, but a candidate not yet analyzed has its signature
+// checked and no more: matching a type to a trait's requirement compares
+// signatures only, and a body checked from inside that match can read a type
+// whose instantiation the match is part of (row 1103). The body is checked in
+// its own walk, as any function's is.
+void fnCallDemandSignatures(INode *binding) {
+    fnCallDemandCandidatesWith(binding, 1);
+}
+
+static void fnCallDemandCandidatesWith(INode *binding, int sigonly) {
     INode **candp;
     uint32_t cnt;
     if (binding->tag == FnDclTag) {
@@ -1516,6 +1568,9 @@ void fnCallDemandCandidates(INode *binding) {
         return;
     while (cnt--) {
         INode *cand = *candp++;
+        // A generic method an instance copied without its signature: a use asks for it
+        if (cand->tag == FnDclTag)
+            fnSigDemand((FnDclNode*)cand);
         INode *owner = inodeGetOwner(cand);
         if ((cand->flags & (TypeChecked | TypeChecking)) || owner == NULL
             || (owner->tag != StructTag && owner->tag != ModuleTag))
@@ -1525,7 +1580,10 @@ void fnCallDemandCandidates(INode *binding) {
         tstate.fn = NULL;
         tstate.scope = 0;
         tstate.extend = NULL;
-        inodeTypeCheckAny(&tstate, &cand);
+        if (sigonly && cand->tag == FnDclTag)
+            fnDclSigDemand(&tstate, (FnDclNode*)cand);
+        else
+            inodeTypeCheckAny(&tstate, &cand);
     }
 }
 
@@ -2592,6 +2650,7 @@ static int fnCallLowerMethodOn(TypeCheckState *pstate, FnCallNode *callnode, INo
             permLockRefused(obj, ((RefNode*)objtype)->perm, "call a method on the value");
         }
         else if (!fnCallRefIndexWantsMut(callnode, foundnode, methsym, status)
+            && !fnCallPtrReceiverNotBorrowed(callnode, foundnode, methsym, status)
             && !fnCallBoolOperandWantsNumber(callnode, foundnode, status)
             && !(objdereftype->tag == VectorTag && status == OverloadNone
                 && vectorNoCandidate(callnode, objdereftype, methsym)))
@@ -3810,6 +3869,106 @@ static int fnCallTypeInstancePath(TypeCheckState *pstate, FnCallNode **nodep) {
     return 0;
 }
 
+// The static functions of a generic type that a call names through the type
+// itself, 'List.from(it)': the one function, or the candidates of an overload
+// name that take no 'self'. NULL for any other call. Inside the type's own
+// braces the clone has pointed the name at the instance's member, so a call
+// there is not one of these.
+static Nodes *fnCallGenericStatics(FnCallNode *node) {
+    if (node->methfld != NULL || node->args == NULL || (node->flags & (FlagIndex | FlagOperator | FlagNew))
+        || !isNameUseNode(node->objfn) || !(node->objfn->flags & FlagQualified))
+        return NULL;
+    INode *dcl = nameUseGetDcl((NameUseNode*)node->objfn);
+    if (dcl == NULL || (dcl->tag != FnDclTag && dcl->tag != FnOverloadDclTag))
+        return NULL;
+    Nodes *statics = newNodes(2);
+    INode **candp = &dcl;
+    uint32_t cnt = 1;
+    if (dcl->tag == FnOverloadDclTag) {
+        candp = &nodesGet(((FnOverloadDclNode*)dcl)->overloads, 0);
+        cnt = ((FnOverloadDclNode*)dcl)->overloads->used;
+    }
+    for (; cnt; --cnt, ++candp) {
+        INode *owner = (*candp)->tag == FnDclTag ? inodeGetOwner(*candp) : NULL;
+        if (owner && owner->tag == StructTag && ((StructNode*)owner)->genericinfo
+            && !((*candp)->flags & FlagMethFld))
+            nodesAdd(&statics, *candp);
+    }
+    return statics->used ? statics : NULL;
+}
+
+// 'List.from(it)' is 'List[T].from(it)', its T inferred from the arguments,
+// already checked, the bounds and the expected type (genericInferOwner): the
+// node is rewritten to the path through the instance, which goes on as one
+// written out does. Of an overload name only the candidates that inferred the
+// instance compete. Returns 0 once refused.
+static int fnCallInferOwner(TypeCheckState *pstate, FnCallNode **nodep, Nodes *statics, INode *expectType) {
+    FnCallNode *node = *nodep;
+    INode **argsp;
+    uint32_t cnt;
+    node->vtype = errorType;    // until a value is known to come of it
+    if (namedValRefuseArgs(node->args, "a call"))
+        return 0;
+    for (nodesFor(node->args, cnt, argsp)) {
+        if (!isExpNode(*argsp)) {
+            errorMsgNode(*argsp, ErrorNotTyped, "Expected a typed expression.");
+            return 0;
+        }
+        if (inodeIsError(*argsp))
+            return 0;
+    }
+    NameUseNode *fnuse = (NameUseNode*)node->objfn;
+    Name *membername = inodeGetName(nameUseGetDcl(fnuse));
+    Nodes *inferred;
+    INode *instance = genericInferOwner(pstate, node, statics, expectType, &inferred);
+    if (instance == NULL)
+        return 0;
+    INode *member = (INode*)newMemberUseNode(membername);
+    inodeLexCopy(member, (INode*)fnuse);
+    node->objfn = instance;
+    node->methfld = member;
+    node->vtype = unknownType;
+    if (fnCallTypeInstancePath(pstate, nodep))
+        return 0;
+    // The instance's own members of those candidates: a clone keeps where its
+    // source is written
+    INode *dcl = node->methfld == NULL ? nameUseGetDcl((NameUseNode*)node->objfn) : NULL;
+    Nodes *kept = newNodes(inferred->used);
+    if (dcl && dcl->tag == FnOverloadDclTag) {
+        INode **memberp, **candp;
+        uint32_t membercnt, candcnt;
+        for (nodesFor(((FnOverloadDclNode*)dcl)->overloads, membercnt, memberp)) {
+            for (nodesFor(inferred, candcnt, candp)) {
+                if ((*memberp)->srcp == (*candp)->srcp)
+                    nodesAdd(&kept, *memberp);
+            }
+        }
+    }
+    else if (dcl)
+        nodesAdd(&kept, dcl);
+    if (kept->used == 0) {
+        // The instance was made without it, its 'where' clause unmet
+        if (!genericReportAbsent(member, itypeGetTypeDcl(instance), membername))
+            errorMsgNode(member, ErrorUnkName, "The type this call infers has no %s.", &membername->namestr);
+        node->vtype = errorType;
+        return 0;
+    }
+    NameUseNode *bound = (NameUseNode*)node->objfn;
+    if (kept->used == 1) {
+        INode *only = nodesGet(kept, 0);
+        bound->dclnode = only;
+        if (only->tag == FnDclTag)
+            bound->namesym = ((FnDclNode*)only)->namesym;
+    }
+    else if (kept->used < ((FnOverloadDclNode*)dcl)->overloads->used) {
+        FnOverloadDclNode *competing = newFnOverloadDclNode(((FnOverloadDclNode*)dcl)->namesym);
+        inodeLexCopy((INode*)competing, dcl);
+        competing->overloads = kept;
+        bound->dclnode = (INode*)competing;
+    }
+    return 1;
+}
+
 // 'u64.from(count)': a number type's conversion, the method of the type that
 // takes the value to convert. Every number type has one, taking any number
 // (bool's also a reference or a pointer). Lowered here,
@@ -4568,11 +4727,17 @@ static int fnCallClosureArgs(TypeCheckState *pstate, FnCallNode *node, FnDclNode
             Name *method = NULL;
             StructNode *filled = NULL;
             FnSigNode *sig = genericClosureSig(pstate, generic, node->args, firstparm, argi, &refperm);
+            // A generator closure's type is its own, with nothing to take from the bound,
+            // which it meets or not as any type does: only a lending parameter's borrow
+            // is made for it
+            int isgen = ((ClosureNode*)*argsp)->gen != NULL;
             // A parameter bound by a trait with one method: the literal fills that method
             if (sig == NULL) {
                 INode *traitperm;
                 StructNode *trait = genericParmTraitBound(generic, firstparm + argi, &traitperm);
-                if (trait) {
+                if (trait && isgen)
+                    refperm = traitperm;
+                else if (trait) {
                     uint32_t count;
                     sig = closureTraitSig(trait, &method, &count);
                     if (sig == NULL) {
@@ -5798,7 +5963,10 @@ static void fnCallTypeCheckNode(TypeCheckState *pstate, FnCallNode **nodep, INod
     // the other arguments are checked (closure.c)
     FnDclNode *gengeneric = NULL;
     INode *overloadset = NULL;
-    if (calleeIsOverload && node->methfld == NULL && !(node->flags & FlagIndex))
+    // 'List.from(it)': a generic type's static function, its type inferred once
+    // the arguments are checked
+    Nodes *ownerstatics = fnCallGenericStatics(node);
+    if (calleeIsOverload && node->methfld == NULL && !(node->flags & FlagIndex) && !ownerstatics)
         overloadset = nameUseGetDcl((NameUseNode*)node->objfn);
     // An operator whose method is a macro expands it, its operands unchecked
     // (fnCallOperatorMacro). One that is not goes on with its receiver checked.
@@ -5918,6 +6086,12 @@ static void fnCallTypeCheckNode(TypeCheckState *pstate, FnCallNode **nodep, INod
     // A function named directly, one declaration and not generic, is checked
     // ahead of its arguments, so its parameters are what they are wanted as. A
     // method's name written bare is 'self.method', whose 'self' is not written.
+    // One such function is checked for as the generic it is with the type's
+    // parameters before its own, so closures and branches get their types
+    else if (ownerstatics) {
+        if (ownerstatics->used == 1)
+            gengeneric = genericOwnerProxy((FnDclNode*)nodesGet(ownerstatics, 0));
+    }
     else if (node->methfld == NULL && !(node->flags & FlagIndex) && !calleeIsOverload
         && nameUseNames(node->objfn, FnDclTag)) {
         INode *dcl = nameUseGetDcl((NameUseNode*)node->objfn);
@@ -6117,6 +6291,13 @@ static void fnCallTypeCheckNode(TypeCheckState *pstate, FnCallNode **nodep, INod
                 return;
             }
         }
+    }
+
+    if (ownerstatics) {
+        if (!fnCallInferOwner(pstate, nodep, ownerstatics, expectType))
+            return;
+        calleeIsOverload = nameUseNames(node->objfn, FnOverloadDclTag);
+        objfnChecked = 0;
     }
 
     // Perform generic substitution (if requested) and quit if that finishes processing

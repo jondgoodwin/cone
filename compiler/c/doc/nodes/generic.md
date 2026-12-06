@@ -357,7 +357,7 @@ generic type, or a region applied to a type, `Uni[str]`, whose declaration is as
 by what its `is` list wrote, `regionStructWritesRegionRef`, since it need not be
 resolved yet), in a `where` clause and not in a condition on an `is` entry. The inline slot takes the
 same, `[T, S: Stack[T]]`, and a name or instance that is an actor trait's handle
-(`genericNamedActorTrait`), which an actor's handle that conforms meets as well as
+(`genericNamedActorTrait`), which an actor's handle that conforms satisfies as well as
 the handle itself (`actorTraitMeets`, in `genericConditionValue`'s last two cases). The arguments are resolved with every parameter hooked
 (`genericParmsNameRes` hooks them all, then resolves what follows each), so a
 bound names a parameter written after it as well as before: `[S: Stack[T], T]`. A generic trait named
@@ -598,7 +598,7 @@ false diagnostic. The cost is silent acceptance — see Hazards.
    first pass, as an untyped `null` does not: it is whichever number type is
    wanted. `genericInferFnParms` runs in three steps: the receiver, if one is
    given, and every other argument, then
-   the bounds (`genericInferFromBounds`), then the literals. A literal meets a
+   the bounds (`genericInferFromBounds`), then the literals. A literal satisfies a
    slot already given by taking it, where `iexpMatches` accepts it as that type
    (the call's own check then converts it and judges its range,
    `ErrorLitRange`), else `ErrorInvType` "Inconsistent type"; it fills an empty slot
@@ -709,7 +709,7 @@ repointed at the instance being made (`Step`).
 An `inline` default of a trait with a body is a template too, as a generic one is:
 it is not type checked for the trait (`structCheckMembers`: `Self` is the trait there,
 which holds nothing by value, so a default taking `self` by value and naming `Self` in
-its result, `Iterator`'s `indexed`, would be refused), not compared when a type meets
+its result, `Iterator`'s `indexed`, would be refused), not compared when a type satisfies
 the trait structurally (`genericDemandMatch`), and its copy in a type that declares the
 trait is type checked when a call reaches it (`structIsInheritedInlineDefault`,
 `fnCallDemandCandidates`), not with the type. Made for every type it would make a cursor of
@@ -717,7 +717,17 @@ every cursor's items (`IterIndexed[T, Self]`, whose own `indexed` is a cursor of
 without end, and would refuse a cursor whose items hold a brand (a `List` of
 `&'=a mut R`) for a method nobody called. A method the type declares itself under the
 name still replaces the default, as for a generic one.
-A trait's public generic method is met by a generic method the type declares
+Shape inference (`siInferStruct`, `siDemandMethods`, `siMakeWriters`) leaves such a copy
+alone too: it does not demand or read it until a call reaches it, because a default acts on
+the type only through the type's own methods, which are read. Before this (row 1141), a
+`List[Uni[..]]` cursor made inference build `ListIter.indexed` and `IterIndexed.count` for
+nobody's call, and `IterIndexed.count`'s body was refused (1339), so `each x in u.iter()` was
+refused. Known limit: a call that does reach one, `u.iter().indexed().count()` or
+`each i, x in u.iter().indexed()` over `Uni` elements, is still refused (1339): the item's
+borrow of the cursor stays in the tuple, and telling it from an item borrowing the cursor's own
+field (`each_indexed_shared_refused`) needs a per-function summary of what a result borrows
+from (design question 58; `collection_iter_uni_indexed_refused`).
+A trait's public generic method is satisfied by a generic method the type declares
 itself where the two have as many type parameters and each place agrees in its
 bound (names aside; a different bound or number is `ErrorInvType`, "none of what
 it declares has the signature"). `structCheckTraitReqs` compares the requirement
@@ -786,6 +796,30 @@ only, since the discriminant node and the tag values are shared by every
 instance, and measuring each would report a declared type's overflow once per
 instance.
 
+### A static function named through its generic type
+
+`List.from(it)` reaches `fnCallTypeCheck` as a call of a qualified name use
+bound to the template's member (`fnCallGenericStatics`: a function, or an
+overload name's candidates, of a generic struct, taking no `self`). The type's
+parameters are inferred with the function's own: `genericOwnerProxy` is a
+shallow copy of the function whose generic parameters are the type's followed by
+its own, with both `where` lists, over the same signature. One candidate is the
+call's `gengeneric`, so its closures, branches and variant constructions get
+their types from it as a generic function's do. Once the arguments are checked,
+`genericInferOwner` runs `genericInferFnParms` per candidate (arguments, bounds,
+expected type, literals), with the type written bare or as `Self` in the return
+type standing for `List[T]` (`genericOwnerResult`). One candidate reports its own
+failure; several are tried quietly, and those that fill every parameter of the
+type stay. Candidates filling them differently are `ErrorAmbigCandidate`; a
+parameter nothing fills is `ErrorInvType`, naming it. The type's instance is
+made, and `fnCallInferOwner` rewrites the node into the path `List[X].from`, bound
+by `fnCallTypeInstancePath` as a written one is. Of an overload name only the
+instance's copies of the candidates that inferred it are kept (matched by where
+their source is written), so one that names no type parameter does not compete.
+The function's own generics are then inferred from the instance's signature as
+any generic method's are. A method taking `self`, a use that is no call, and a
+name inside the type's own braces are not this.
+
 ### Value parameters
 
 **`[N: usize]` is a generic parameter whose argument is a number.** Name
@@ -848,11 +882,11 @@ parameters, creating the trait's `GenericInfo` if it had none, its bound in
 the trait's `where` (`Cursor is Iterator[T]`); a bound is optional (`type
 Piece;`). Inside the trait it is used as any parameter is. Every instance of
 the trait is made at all its arguments, `Iterable[i64, ListIter[i64]]`, and a
-type meets it, as ever, by fitting that instance (`structMatches`); its name in
+type satisfies it, as ever, by fitting that instance (`structMatches`); its name in
 a message leaves the associated ones out (`genericTypeNameCat`).
 
 **A use writes the other arguments alone** (`genericWrittenCount`), `C:
-Iterable[T]`, and **what it leaves out is read off the type meeting the trait**
+Iterable[T]`, and **what it leaves out is read off the type satisfying the trait**
 (`genericAssocRead`): an alias the type declares under the name, `alias Cursor
 = Up;` in its body (an `AliasDclNode` in its namespace and member list, checked
 where it is asked for), else the type's methods matched with the trait's as a
@@ -860,7 +894,7 @@ bound's are (`genericInferTraitMethods`, the loop `genericInferFromBounds` uses)
 the method mentioning it says it, `iter`'s return type. Nothing is built: it is
 the alias's target or what the method gives, a type the program declares. The
 trait's own constraints are then decided at the full arguments, silently, so a
-cursor that is no `Iterator[T]` is a type that does not meet the trait, and
+cursor that is no `Iterator[T]` is a type that does not satisfy the trait, and
 `genericAssocWhy` holds why. A trait whose every parameter is associated is
 written bare, `C: Holder`, which `genericAssocBareUse` turns into its use with
 no written arguments wherever it is resolved as a bound or an `is` entry.
@@ -898,7 +932,7 @@ is resolved per instance, as cloning substitutes for name resolution.
 ### Constraints
 
 **Evaluated, never solved** (Principles). A clause naming a type, `T is bool`,
-is met by that type alone (`itypeIsSame`); so is one written as an instance,
+is satisfied by that type alone (`itypeIsSame`); so is one written as an instance,
 `K is Uni[str]` or `U is Option[T]`, made at the arguments first, as a generic
 trait's is (`genericClauseCloneChecked`), so that it is the type the program's
 other uses of the spelling name (`Uni[imm, str]`, its default permission given).
@@ -944,10 +978,11 @@ Every other question a clause asks is
 - **Fitting it structurally**, only for a trait that requires something of a
   value — a method or a field. `structMatches` under `Monomorph` is the test, the
   one a trait's other uses are made by; `genericDemandMatch` first analyzes each
-  requirement and each candidate the type has for it (`fnCallDemandCandidates`),
-  since signatures compare only once checked. Under `Monomorph` a requirement's
+  requirement and each candidate the type has for it (`fnCallDemandSignatures`:
+  a candidate's signature only, `fnDclSigDemand`, never its body), since
+  signatures compare only once checked. Under `Monomorph` a requirement's
   `Self` is the type asked about (`fnSigVrefEqual`'s `selftype`), since the
-  instance calls that type's own method: `o: &Self` is met by its `o: &Self`. The
+  instance calls that type's own method: `o: &Self` is satisfied by its `o: &Self`. The
   match is otherwise exact, and a virtual reference's is exact throughout. A **marker** — a trait requiring
   nothing of a value, the compiler's own built-in traits among them — is never
   fitted: every type would fit it, so fitting it would say nothing.
@@ -973,18 +1008,18 @@ vetted by `genericConditionNameRes` (refused in a condition on an `is` entry,
 signature as an instance written out is made (`genericClauseCloneChecked`: the
 parameters substituted, the copy checked) and asks `genericSigMeets`: a function
 type, or a reference to one (`genericFnTypeSig`: what a plain function referenced
-is the argument as through `&F`, and by value), is met by a signature that meets the
-bound's (`fnSigMeets`: the one rule every callable meets a signature by, nodes/struct.md,
-"A method meets a requirement as a subtype"), a struct by a `pub` `()` method that is not
-generic and whose signature after the receiver meets it (`genericParensMethod`,
+is the argument as through `&F`, and by value), is satisfied by a signature that satisfies the
+bound's (`fnSigMeets`: the one rule every callable satisfies a signature by, nodes/struct.md,
+"A method satisfies a requirement as a subtype"), a struct by a `pub` `()` method that is not
+generic and whose signature after the receiver satisfies it (`genericParensMethod`,
 `genericMethodTakesSig`, `fnSigMeetsMethod`). A value held by value that is not one
 layout with the bound's (a variant for its enum) is the reason given under
 `ErrorFnRefByValue` (`genericSigMeetWhy`). Nothing else
-meets it, and the receiver's permission is not asked there: where the generic takes
+satisfies it, and the receiver's permission is not asked there: where the generic takes
 the parameter as `&F`, the call asks (`genericCallablePermCheck`, after the type
 arguments are inferred and before the instance is made), and a `()` taking `self
 &mut` is refused at the caller's argument, in the author's words
-(`ErrorCallablePerm`); a `&mut F` meets both, and the instance's own body does the
+(`ErrorCallablePerm`); a `&mut F` satisfies both, and the instance's own body does the
 rest when it calls the parameter. A parameter written `&<fn(sig)` names the
 signature itself, and `genericParmBound` answers it too. A closure literal given to such a
 parameter takes its parameter types from the bound instead: `genericClosureSig`
@@ -1049,7 +1084,7 @@ instance is never memoized, so each use asking for it is refused where it is.
 **An argument that is `errorType` is refused without a report.** A type
 parameter inferred from a value whose initializer was already refused
 (`let f = (a, b) => false;`, `ErrorClosureParm`, then `viaGen(f)` with
-`[F: fn(a: i64, b: i64) bool]`) is bound to `errorType`, which meets no clause and
+`[F: fn(a: i64, b: i64) bool]`) is bound to `errorType`, which satisfies no clause and
 has no name to say so with: the message asked `inodeGetName` of it and ended in
 `ErrorUnreachable`. `genericRequirementsMetIn` answers 0 for it with nothing
 printed, the report that made the value bad being the one (`closure_typecheck_cascade_imm`).
@@ -1092,10 +1127,14 @@ the clauses, and takes the members that fail out of the instance
 (`structRetireMember`: its member list, its namespace, its overload set).
 
 **Members are read before the queue gets there.** A body can be checked inside
-a layout in flight: deciding a bound a type fits structurally checks its methods
-(`genericDemandMatch`), and that happens wherever the instance is made — a
-field's type, a signature, a global's declared type, each held as a layout in
-flight. `g: Host[Svc]` with `S: Hosted` checks Svc's `turn` there, and a call
+a layout in flight. Deciding a bound a type fits structurally (`genericDemandMatch`) used to
+check its methods' bodies, wherever the instance is made — a field's type, a signature, a
+global's declared type, each held as a layout in flight. It reads each candidate's signature
+only now (`fnCallDemandSignatures`), so `g: Host[Svc]` with `S: Hosted` no longer checks Svc's
+`turn` there (row 1103: a body checked there could call a generic method on a receiver type,
+`Host[Svc]`, still an unmade instantiation, and be refused for it:
+`generic_method_args_in_flight`, `meta_layout_bound_match`). Another read of an instance's
+members can still reach a body in a layout, and a call
 in it on `Cells[Req]`, made while Req was not yet laid out, would select a
 member `V is Copy` leaves out, and check its body at Req
 (`generic_global_where_member`, `generic_field_where_member`). So a read of an
@@ -1129,7 +1168,7 @@ would be a field holding a trait by value. A
 trait that is a declaration is recorded in the instance's `traits` at once, and
 `Move` or `AtomicValue` marks it `MoveType` at once, as name resolution marks a
 declared one, so a type or a constraint asking before the instance is laid out
-is answered. An entry not met leaves the instance without it, and so, for Move,
+is answered. An entry not satisfied leaves the instance without it, and so, for Move,
 copying unless another rule makes it move: the entry can add Move, never remove
 it. `genericConditioned` counts a `condis` as reading the arguments' layouts, so
 an instance made as a reference's target settles its arguments first. When only
@@ -1193,8 +1232,9 @@ instance is always eager.
 
 ### Method bodies on demand
 
-A generic type instance's method is cloned with its signature and `where` only
-(`fnBodyCloneLater`, from `cloneStructNode` when `CloneState.waitbodies` is set by
+A generic type instance's method is cloned with its signature and `where` only (a generic
+method of it without even those, see "A generic method of an instance waits for its signature
+too" below; `fnBodyCloneLater`, from `cloneStructNode` when `CloneState.waitbodies` is set by
 `genericClone`). So is a trait's default copied into a type, whatever the type
 (`fnBodyCopyDefault`, from `structInheritTrait`, `structInheritDefaults` for a closure's
 struct, and `structEnumCloneOwnMethods`). The body is cloned, checked and generated when
@@ -1233,6 +1273,26 @@ the type's taking of the trait added, an enum's fields), the map the signature's
 made from an unmade method (a generic method's instance, a variant copied into an extension)
 asks it for a body (`cloneFnDclFill`, `fnBodySource`).
 
+**A generic method of an instance waits for its signature too** (row 1111; `FnDclNode.sigdeferred`).
+A generic method (`genericinfo` set) of an instance or a default's copy is made by
+`fnBodyCloneLater` as a shell: its `value`, `later` and `where` are the template's, but `vtype`
+is NULL and `sigdeferred` is 1. The method is a family of functions that only a call with type
+arguments uses, and a library's types hold hundreds that no program calls; the signature is the
+part of its copy that clones every type it names, which is what the shell saves. `fnSigFill`
+makes the signature from the instance's clone context as `fnBodyClone` does (the template's
+`vtype` and `where`, cloned with the instance's map) and sets the method's declaration map.
+**`vtype` is NULL, and not the template's signature, so that a reader that forgets to demand it
+crashes on a NULL and does not answer with the template's types.** What reads the signature of a
+method it did not just copy calls `fnSigDemand(fn)` first (a macro: nothing when `sigdeferred` is
+0): `fnBodyClone` and `fnBodyMake`; `cloneFnDclFill` (a copy made from a shell); every candidate of
+an overload name (`fnCallDemandCandidates`, `iNsTypeCandidates` for the conformance checks);
+`genericMethodInstance`, `genericParmBound`, `genericParmTraitBound`, `genericCallablePermCheck`,
+`genericClosureSig`, `genericFnArgExpect`, `genericOverloadViable`, `genericMethodTakesSig` and
+`genericMatchMethod`; and the shape analysis's walks of a type's methods (`siMakeWriters`,
+`siMethod`, `siAsk`, `shapeHeldRecord`). What only asks whether a method is generic or has a
+`where` or a body reads `genericinfo`, `where` and `value`, which the shell has. `--allmethods`
+never makes a shell (it makes every body as the method is copied, signature first).
+
 **A body made later is flow checked against the globals its member check saw.** A walk asks
 whether a `var` global could be another way to what a borrow points into, of the globals type
 checked so far (`ir/reshape.h`). `fnBodyNoteCheckable` checks the method's module's globals
@@ -1261,7 +1321,7 @@ actors' methods, and a field loop's generated methods (`fnBodyMayWait`).
   body it names, transitively (`fnBodyDemandReach`), before answering. These are the shape
   questions (`siDemandMethods`, `shapeDemandCallees`, `skMethod`), `parFnWritesGlobal`, the
   module's init-order walk (`modReadsFollow`) and an `init`'s own flow;
-- before a loan walk (`siPrepareWalk`), for every type the function could meet that declares
+- before a loan walk (`siPrepareWalk`), for every type the function could satisfy that declares
   nothing about its shape, the bodies its shape-changing answer reads: those of the methods
   that may write it, where a method lends from it.
 
@@ -1497,7 +1557,7 @@ allowed is open).
 generic function, a method, or the braces of a generic struct) reuses the `where` machinery:
 a condition is the same `IsTag` clauses joined by `&&` and `||`, plus `NotLogicTag` for `!` and `!=`
 (`genericConditionValue`, `genericConditionNameRes` and `genericConditionCat` handle it; `T == U` is
-`T is U` for a type `U`, met by that type alone). The template is name resolved once, every branch
+`T is U` for a type `U`, satisfied by that type alone). The template is name resolved once, every branch
 included, so a name in any branch must exist; it is never type checked.
 
 - **In a body**, the chain is an `IfNode` with `FlagIfHash`. `cloneIfNode` → `ifHashClone` clones each
@@ -1639,12 +1699,12 @@ are [Names and Namespaces](../../../../doc/design/names-and-namespaces.md), "Sym
   by its built-in ones** (`genericNumberFits`, `iNsTypeNumberMeets`): `<=>`,
   `cmp`, `==`, `+` and the rest in corenumber.c. The number's methods hold the
   number by value and a trait must write `&Self` (Error 1069 refuses `Self` by
-  value), so for number types only a by-value parameter meets a requirement's
+  value), so for number types only a by-value parameter satisfies a requirement's
   reference to `Self`, and the call reads the referent. This is interim: the
   general fix is a by-value `Self` in traits (which `Digester.finish` also
   wants), and the branch can then go. It is not widened to Copy structs. A
   trait that requires no method of a value (a marker, or only static functions)
-  is met by a number only by the compiler's grant, so `T.make(x)` through a
+  is satisfied by a number only by the compiler's grant, so `T.make(x)` through a
   type parameter whose argument is a number (other than `from`) is still
   refused (fncall.c, "a number type has 'from'"). `fnSigReqTypeSame` also reads
   a requirement's default-permission `&Self` as `imm` where `Self` declares

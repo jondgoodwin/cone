@@ -1,0 +1,486 @@
+// Accept and connect through the shared table (shared.cone, ACCEPT AND CONNECT), with a worker port of the
+// test's own and no actors: the test is the waiter on the port, as the actors runtime's poller is (the same
+// helpers as tcpworker).
+//
+// 1. An accept on a worker listener waits (issue: issueNot; issueWaiting: issuePending); sh.connect answers
+//    at once or waits in its socket's entry; both are Done, with worker-side sockets, whose peer addresses
+//    are each other's.
+// 2. A connection that comes between the first try and the listing, its readiness already taken by the port,
+//    is still accepted: issueWaiting tries once more before it lists (Linux; Windows' AcceptEx finds it).
+// 3. Two accepts wait on one listener; two connects: each accept answered once, two sockets.
+// 4. A connect to a port where nothing listens: Failed, ConnectionRefused, no handle left.
+// 5. A waiting accept ended as a cancel and as a deadline (endWaiting): Cancelled, TimedOut; one whose
+//    deadline had passed is answered at once.
+// 6. A connect that nothing answers, ended as a deadline: TimedOut (or, with no route, Failed at once),
+//    no handle left.
+// 7. The Loop does not start an accept on a worker listener (Failed, InvalidInput).
+// 8. The listener closed with an accept waiting: Cancelled, once.
+// 9. Whose a handle is: unpublish, retire and closeSocket refuse the Loop's, and closeSocket one that is
+//    not worker-side; release lets a worker-side listener of the Loop's go to the table, where the Loop's
+//    localAddr and cancelHandle still reach it and closeSocket closes it, and nothing else; the Loop's
+//    cancelHandle and localAddr reach a made socket; closeMade closes the sockets no Loop holds that
+//    nobody closed, answering what waits on them.
+// At the end the table holds nothing and every buffer is home.
+
+mod acceptworker;
+
+import testing use *;
+import collections use List;
+import time use Instant, Duration;
+import iobuf use *;
+import iocore use *;
+import ioerror use IoErrorKind;
+import diag;
+
+struct Ask {
+  tag: u64;
+}
+
+// Linux's struct epoll_event: the events and the 64-bit datum as two words
+struct Ev {
+  events: u32;
+  lo: u32;
+  hi: u32;
+}
+
+extern {
+  fn @c epoll_create1(flags: i32) i32;
+  fn @c epoll_wait(epfd: i32, events: *Ev, max: i32, timeout: i32) i32;
+  fn @c close(fd: i32) i32;
+  fn @c(system) CreateIoCompletionPort(h: usize, port: usize, key: usize, threads: u32) usize;
+  fn @c(system) GetQueuedCompletionStatus(port: usize, bytes: *u32, key: *usize, ov: *usize, ms: u32) i32;
+  fn @c(system) CloseHandle(h: usize) i32;
+}
+
+// The test's port: Linux's epoll instance, Windows' completion port
+fn openPort() usize {
+  #if #os == .windows {
+    CreateIoCompletionPort(0xFFFFFFFFFFFFFFFFusize, 0usize, 0usize, 1u32)
+  } #else {
+    usize.from(epoll_create1(0i32))
+  }
+}
+
+fn closePort(port: usize) {
+  #if #os == .windows {
+    CloseHandle(port);
+  } #else {
+    close(i32.from(port));
+  }
+}
+
+// Wait up to ms for the port's next event and give it to the table; what it
+// answers is appended to out. False when nothing came
+fn pollPort(port: usize, sh: &Shared, ms: u32, out: &mut List[*OpCore]) bool {
+  #if #os == .windows {
+    var bytes = 0u32;
+    var key = 0usize;
+    var ovp = 0usize;
+    GetQueuedCompletionStatus(port, &mut bytes as *u32, &mut key as *usize, &mut ovp as *usize, ms);
+    if ovp == 0usize {return false;}
+    sh.udpCompleted(ovp as *OpCore, bytes, out);
+    true
+  } #else {
+    var ev = Ev(0u32, 0u32, 0u32);
+    let n = epoll_wait(i32.from(port), &mut ev as *Ev, 1i32, i32.from(ms));
+    if n < 1i32 {return false;}
+    sh.udpReady(ev.lo, ev.hi, ev.events, out);
+    true
+  }
+}
+
+// Until out holds n records, taking the port's events, and the Loop's own
+// answers (a close answers on the Loop on Linux); ms at most
+fn waitFor(lp: &mut Loop, port: usize, sh: &Shared, out: &mut List[*OpCore], n: usize, ms: i64) {
+  let limit = Instant.now() + Duration.fromMillis(ms);
+  var comps = List[Completion]();
+  while out.len() < n && Instant.now() < limit {
+    pollPort(port, sh, 2u32, out);
+    lp.poll(Instant.now() + Duration.fromMillis(1i64), &mut comps);
+    lp.takeDone(out);
+    comps.clear();
+  }
+}
+
+// What the port holds now, taken (an edge with nothing waiting does nothing)
+fn drain(port: usize, sh: &Shared, out: &mut List[*OpCore]) {
+  var k = 0u32;
+  while k < 100u32 && pollPort(port, sh, 20u32, out) {
+    k = k + 1u32;
+  }
+}
+
+fn at(l: &List[*OpCore], k: usize) *OpCore {*l[k]}
+
+fn holds(l: &List[*OpCore], p: *OpCore) bool {
+  var k = 0usize;
+  while k < l.len() {
+    if at(l, k) as usize == p as usize {return true;}
+    k = k + 1usize;
+  }
+  false
+}
+
+fn acceptOn(pool: &OpPool[Ask], l: Handle) *OpCore {
+  let r = pool.take(Ask(1u64));
+  (*r).core.kind = diag.kindAccept;
+  (*r).core.handle = l;
+  r as *OpCore
+}
+
+fn connectOn(pool: &OpPool[Ask], to: SocketAddr) *OpCore {
+  let r = pool.take(Ask(2u64));
+  (*r).core.kind = diag.kindConnect;
+  (*r).core.setPeer(to);
+  r as *OpCore
+}
+
+fn recvOn(pool: &OpPool[Ask], h: Handle) *OpCore {
+  let r = pool.take(Ask(3u64));
+  let c = &mut (*r).core;
+  c.kind = diag.kindRecv;
+  c.handle = h;
+  c.buf = Some[IoBuf](IoBuf(64usize));
+  r as *OpCore
+}
+
+// What a worker does with an accept or a receive: the shared try, then the waiting one
+fn start(sh: &Shared, h: Handle, p: *OpCore) u32 {
+  if !sh.lock(h) {return 99u32;}
+  sh.noteStart(p);
+  let got = sh.issue(p);
+  sh.unlock(h);
+  if got == issueNot {return sh.issueWaiting(p);}
+  got
+}
+
+fn gone(pool: &OpPool[Ask], p: *OpCore) {
+  let rec = pool.dissolve(p as *OpRec[Ask]);
+}
+
+fn statusOf(p: *OpCore) u64 {u64.from((p as &OpCore).status)}
+fn kindOf(p: *OpCore) IoErrorKind {
+  let r = p as &OpCore;
+  answerError(r.kind, r.status, r.code).kind()
+}
+fn madeBy(p: *OpCore) Handle {(p as &OpCore).newHandle}
+
+fn portOf(lp: &mut Loop, h: Handle) u16 {
+  match lp.localAddr(h) {
+    case let Ok(x) {x.port()}
+    case let Err(e) {0u16}
+  }
+}
+
+fn peerPort(sh: &Shared, h: Handle) u16 {
+  if !sh.lock(h) {return 0u16;}
+  let r = sh.peerAddr(h);
+  sh.unlock(h);
+  match r {
+    case let Ok(x) {x.port()}
+    case let Err(e) {0u16}
+  }
+}
+
+fn listenOn(lp: &mut Loop) Handle {
+  match lp.listen(SocketAddr.localhost(0u16), 128i32) {
+    case let Ok(h) {h}
+    case let Err(e) {panic("acceptworker: listen failed", "", 0u32)}
+  }
+}
+
+// A made socket closed by its user, on its own thread
+fn shut(sh: &Shared, h: Handle) {
+  var out = List[*OpCore]();
+  sh.closeSocket(h, false, &mut out);
+}
+
+// sh.connect of p, waited for: false if it never ended
+fn connected(lp: &mut Loop, port: usize, sh: &Shared, p: *OpCore) bool {
+  let got, h = sh.connect(p);
+  if got == issueDone {return true;}
+  if got != issuePending {return false;}
+  var out = List[*OpCore]();
+  waitFor(lp, port, sh, &mut out, 1usize, 8000i64);
+  holds(&out, p)
+}
+
+fn main() i32 {
+  initAll();
+  let port = openPort();
+  var lp = Loop.mustMake();
+  lp.setWorkerPort(port);
+  let sh = lp.share();
+  let pool = OpPool[Ask].make();
+  var out = List[*OpCore]();
+  let l = listenOn(&mut lp);
+  let to = SocketAddr.localhost(portOf(&mut lp, l));
+  let base = sh.live();
+
+  // 1
+  {
+    let acc = acceptOn(&pool, l);
+    expect(sh.lock(l), "1: the listener is published");
+    expectUInt(u64.from(sh.issue(acc)), u64.from(issueNot), "1: nothing to accept: the try leaves it");
+    sh.unlock(l);
+    expectUInt(u64.from(sh.issueWaiting(acc)), u64.from(issuePending), "1: and it waits");
+    let con = connectOn(&pool, to);
+    let got, ch = sh.connect(con);
+    expect(got == issueDone || got == issuePending, "1: the connect is done or waits");
+    expect(!ch.isNone(), "1: with a handle");
+    if got == issueDone {out.push(con);}
+    waitFor(&mut lp, port, &sh, &mut out, 2usize, 3000i64);
+    expectUInt(u64.from(out.len()), 2u64, "1: both are answered, once");
+    expect(holds(&out, acc) && holds(&out, con), "1: each");
+    expect((acc as &OpCore).isDone() && (con as &OpCore).isDone(), "1: Done");
+    let a = madeBy(con);
+    let b = madeBy(acc);
+    expect(a == ch && !b.isNone() && a != b, "1: the connect's socket is the one it named; another was accepted");
+    expectUInt(u64.from(sh.live() - base), 2u64, "1: two more handles");
+    expectUInt(u64.from(peerPort(&sh, a)), u64.from(to.port()), "1: the connected socket's peer is the listener");
+    expect((acc as &OpCore).peer().port() != 0u16 && (acc as &OpCore).peer().port() == peerPort(&sh, b), "1: the accept names the peer");
+    let r = recvOn(&pool, b);
+    expectUInt(u64.from(start(&sh, b, r)), u64.from(issuePending), "1: the accepted socket is worker-side");
+    let r2 = recvOn(&pool, a);
+    expectUInt(u64.from(start(&sh, a, r2)), u64.from(issuePending), "1: so is the connected one");
+    gone(&pool, acc);
+    gone(&pool, con);
+    out.clear();
+    // Linux answers what waits into the list the close is given; Windows at the port
+    sh.closeSocket(a, false, &mut out);
+    sh.closeSocket(b, false, &mut out);
+    waitFor(&mut lp, port, &sh, &mut out, 2usize, 3000i64);
+    expectUInt(u64.from(out.len()), 2u64, "1: closing answers the receives");
+    gone(&pool, r);
+    gone(&pool, r2);
+    out.clear();
+    drain(port, &sh, &mut out);
+    expectUInt(u64.from(sh.live()), u64.from(base), "1: the handles are back");
+  }
+
+  // 2
+  {
+    let acc = acceptOn(&pool, l);
+    expect(sh.lock(l), "2: locked");
+    expectUInt(u64.from(sh.issue(acc)), u64.from(issueNot), "2: the first try finds nothing");
+    sh.unlock(l);
+    // The connection comes now, and the port is told, and takes it, before the record is listed
+    let con = connectOn(&pool, to);
+    expect(connected(&mut lp, port, &sh, con), "2: a connection arrives");
+    drain(port, &sh, &mut out);
+    expectUInt(u64.from(out.len()), 0u64, "2: nothing was listed to answer");
+    let got = sh.issueWaiting(acc);
+    if got == issueDone {out.push(acc);}
+    waitFor(&mut lp, port, &sh, &mut out, 1usize, 3000i64);
+    expect(holds(&out, acc) && (acc as &OpCore).isDone(), "2: the connection is accepted");
+    if !holds(&out, acc) {
+      // (it is listed still: end it, so the rest can run)
+      sh.endWaiting(l, acc, (acc as &OpCore).id(), diag.outcomeCancelled, &mut out);
+      waitFor(&mut lp, port, &sh, &mut out, 1usize, 3000i64);
+    }
+    let a = madeBy(con);
+    let b = madeBy(acc);
+    gone(&pool, acc);
+    gone(&pool, con);
+    out.clear();
+    shut(&sh, a);
+    shut(&sh, b);
+    drain(port, &sh, &mut out);
+  }
+
+  // 3
+  {
+    let a1 = acceptOn(&pool, l);
+    let a2 = acceptOn(&pool, l);
+    expectUInt(u64.from(start(&sh, l, a1)), u64.from(issuePending), "3: one accept waits");
+    expectUInt(u64.from(start(&sh, l, a2)), u64.from(issuePending), "3: a second waits");
+    let c1 = connectOn(&pool, to);
+    let c2 = connectOn(&pool, to);
+    let got1, h1 = sh.connect(c1);
+    let got2, h2 = sh.connect(c2);
+    if got1 == issueDone {out.push(c1);}
+    if got2 == issueDone {out.push(c2);}
+    waitFor(&mut lp, port, &sh, &mut out, 4usize, 3000i64);
+    drain(port, &sh, &mut out);
+    expectUInt(u64.from(out.len()), 4u64, "3: four answers, each once");
+    expect(holds(&out, a1) && holds(&out, a2), "3: both accepts");
+    expect((a1 as &OpCore).isDone() && (a2 as &OpCore).isDone(), "3: Done");
+    expect(madeBy(a1) != madeBy(a2), "3: two sockets");
+    let s1 = madeBy(a1);
+    let s2 = madeBy(a2);
+    gone(&pool, a1);
+    gone(&pool, a2);
+    gone(&pool, c1);
+    gone(&pool, c2);
+    out.clear();
+    shut(&sh, s1);
+    shut(&sh, s2);
+    shut(&sh, h1);
+    shut(&sh, h2);
+    drain(port, &sh, &mut out);
+    expectUInt(u64.from(sh.live()), u64.from(base), "3: the handles are back");
+  }
+
+  // 4
+  {
+    // a listener on a Loop with no worker port, closed, for a port nothing listens on
+    var lq = Loop.mustMake();
+    let gl = listenOn(&mut lq);
+    let dead = SocketAddr.localhost(portOf(&mut lq, gl));
+    lq.close(gl);
+    let con = connectOn(&pool, dead);
+    expect(connected(&mut lp, port, &sh, con), "4: the connect ends");
+    expectUInt(statusOf(con), u64.from(diag.outcomeFailed), "4: Failed");
+    expect(kindOf(con) == IoErrorKind.ConnectionRefused, "4: ConnectionRefused");
+    expect(madeBy(con).isNone(), "4: no socket");
+    gone(&pool, con);
+    drain(port, &sh, &mut out);
+    out.clear();
+    expectUInt(u64.from(sh.live()), u64.from(base), "4: no handle left");
+  }
+
+  // 5
+  {
+    let acc = acceptOn(&pool, l);
+    expectUInt(u64.from(start(&sh, l, acc)), u64.from(issuePending), "5: an accept waits");
+    expect(sh.endWaiting(l, acc, (acc as &OpCore).id(), diag.outcomeCancelled, &mut out), "5: cancelled");
+    waitFor(&mut lp, port, &sh, &mut out, 1usize, 3000i64);
+    expectUInt(u64.from(out.len()), 1u64, "5: answered once");
+    expectUInt(statusOf(acc), u64.from(diag.outcomeCancelled), "5: Cancelled");
+    expect(madeBy(acc).isNone(), "5: no socket");
+    gone(&pool, acc);
+    out.clear();
+    let a2 = acceptOn(&pool, l);
+    expectUInt(u64.from(start(&sh, l, a2)), u64.from(issuePending), "5: another waits");
+    expect(sh.endWaiting(l, a2, (a2 as &OpCore).id(), diag.outcomeTimedOut, &mut out), "5: ended by a deadline");
+    waitFor(&mut lp, port, &sh, &mut out, 1usize, 3000i64);
+    expectUInt(statusOf(a2), u64.from(diag.outcomeTimedOut), "5: TimedOut");
+    gone(&pool, a2);
+    out.clear();
+    let a3 = acceptOn(&pool, l);
+    (*(a3 as *OpRec[Ask])).core.deadline = Instant.now() - Duration.fromMillis(1i64);
+    expectUInt(u64.from(start(&sh, l, a3)), u64.from(issueDone), "5: a deadline already passed answers at once");
+    expectUInt(statusOf(a3), u64.from(diag.outcomeTimedOut), "5: TimedOut");
+    gone(&pool, a3);
+  }
+
+  // 6
+  {
+    let con = connectOn(&pool, SocketAddr.v4(10u8, 255u8, 255u8, 1u8, 9u16));
+    let got, h = sh.connect(con);
+    var ended = got == issueDone && statusOf(con) == u64.from(diag.outcomeFailed);
+    if got == issuePending {
+      sh.endWaiting(h, con, (con as &OpCore).id(), diag.outcomeTimedOut, &mut out);
+      waitFor(&mut lp, port, &sh, &mut out, 1usize, 3000i64);
+      ended = out.len() == 1usize && statusOf(con) == u64.from(diag.outcomeTimedOut);
+    }
+    expect(ended, "6: ended by its deadline, or refused a route at once");
+    expect(madeBy(con).isNone(), "6: no socket");
+    gone(&pool, con);
+    out.clear();
+    drain(port, &sh, &mut out);
+    expectUInt(u64.from(sh.live()), u64.from(base), "6: no handle left");
+  }
+
+  // 7
+  {
+    let acc = acceptOn(&pool, l);
+    lp.start(acc);
+    waitFor(&mut lp, port, &sh, &mut out, 1usize, 3000i64);
+    expectUInt(statusOf(acc), u64.from(diag.outcomeFailed), "7: the Loop refuses it");
+    expect(kindOf(acc) == IoErrorKind.InvalidInput, "7: InvalidInput");
+    gone(&pool, acc);
+    out.clear();
+  }
+
+  // 8
+  {
+    let l2 = listenOn(&mut lp);
+    let acc = acceptOn(&pool, l2);
+    expectUInt(u64.from(start(&sh, l2, acc)), u64.from(issuePending), "8: an accept waits");
+    expect(lp.close(l2), "8: the listener closed");
+    waitFor(&mut lp, port, &sh, &mut out, 1usize, 3000i64);
+    drain(port, &sh, &mut out);
+    expectUInt(u64.from(out.len()), 1u64, "8: answered, once");
+    expectUInt(statusOf(acc), u64.from(diag.outcomeCancelled), "8: Cancelled");
+    gone(&pool, acc);
+    out.clear();
+    expectUInt(u64.from(sh.live()), u64.from(base), "8: its index is back");
+  }
+
+  // 9
+  {
+    expect(sh.lock(l), "9: the listener locked");
+    expect(!sh.unpublish(l, &mut out), "9: the Loop's handle is not unpublished");
+    expect(!sh.retire(l), "9: nor retired");
+    sh.unlock(l);
+    expect(!sh.closeSocket(l, false, &mut out), "9: nor closed");
+    expect(sh.lock(l), "9: it is published still");
+    sh.unlock(l);
+    let mine = sh.register(1usize, hSocket, 2u16, false, false);
+    expect(!sh.closeSocket(mine, false, &mut out), "9: a handle that is not worker-side is not closed");
+    expect(!lp.release(mine), "9: nor a registrant's released");
+    expect(sh.lock(mine) && sh.unpublish(mine, &mut out) && sh.retire(mine), "9: its registrant lets it go");
+    sh.unlock(mine);
+
+    var lq = Loop.mustMake();
+    let own = listenOn(&mut lq);
+    expect(!lq.release(own), "9: a socket that is not worker-side is not released");
+    lq.close(own);
+    let l3 = listenOn(&mut lp);
+    let port3 = portOf(&mut lp, l3);
+    expect(lp.release(l3), "9: released");
+    expect(!lp.release(l3) && !lp.isOpen(l3) && !lp.close(l3), "9: and the Loop holds it no more");
+    expectUInt(u64.from(portOf(&mut lp, l3)), u64.from(port3), "9: its address is still told");
+    let a3 = acceptOn(&pool, l3);
+    expectUInt(u64.from(start(&sh, l3, a3)), u64.from(issuePending), "9: an accept waits on it");
+    expectUInt(u64.from(lp.cancelHandle(l3, false)), 1u64, "9: the Loop's cancel asks it to end");
+    waitFor(&mut lp, port, &sh, &mut out, 1usize, 3000i64);
+    expectUInt(statusOf(a3), u64.from(diag.outcomeCancelled), "9: Cancelled");
+    gone(&pool, a3);
+    out.clear();
+    let a4 = acceptOn(&pool, l3);
+    expectUInt(u64.from(start(&sh, l3, a4)), u64.from(issuePending), "9: another waits");
+    expect(sh.closeSocket(l3, false, &mut out), "9: closed on this thread");
+    expect(!sh.lock(l3), "9: it names nothing");
+    expect(!sh.closeSocket(l3, false, &mut out), "9: nor is it closed twice");
+    waitFor(&mut lp, port, &sh, &mut out, 1usize, 3000i64);
+    expectUInt(statusOf(a4), u64.from(diag.outcomeCancelled), "9: the waiting accept is Cancelled");
+    gone(&pool, a4);
+    out.clear();
+
+    let a1 = acceptOn(&pool, l);
+    expectUInt(u64.from(start(&sh, l, a1)), u64.from(issuePending), "9: an accept waits");
+    let c1 = connectOn(&pool, to);
+    let got1, h1 = sh.connect(c1);
+    if got1 == issueDone {out.push(c1);}
+    waitFor(&mut lp, port, &sh, &mut out, 2usize, 3000i64);
+    expectUInt(u64.from(out.len()), 2u64, "9: a pair");
+    let s1 = madeBy(a1);
+    out.clear();
+    gone(&pool, a1);
+    gone(&pool, c1);
+    expect(!lp.isOpen(s1), "9: a made socket is not the Loop's");
+    expect(portOf(&mut lp, s1) == to.port(), "9: its address is told");
+    // closeMade: the connected one, with a receive waiting on it, and the accepted one
+    let r = recvOn(&pool, h1);
+    expectUInt(u64.from(start(&sh, h1, r)), u64.from(issuePending), "9: a receive waits on the other");
+    sh.closeMade(&mut out);
+    waitFor(&mut lp, port, &sh, &mut out, 1usize, 3000i64);
+    expect(holds(&out, r), "9: closeMade answers it");
+    expect(!sh.lock(h1) && !sh.lock(s1), "9: and closes both sockets");
+    expect(sh.lock(l), "9: the Loop's listener is left to the Loop");
+    sh.unlock(l);
+    gone(&pool, r);
+    out.clear();
+    drain(port, &sh, &mut out);
+    expectUInt(u64.from(sh.live()), u64.from(base), "9: the handles are back");
+  }
+
+  lp.close(l);
+  drain(port, &sh, &mut out);
+  expectUInt(u64.from(sh.live()), 0u64, "the table holds nothing");
+  expectUInt(stats().lent, 0u64, "every buffer back in the pool");
+  closePort(port);
+  done()
+}

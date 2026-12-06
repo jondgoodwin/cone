@@ -2,16 +2,20 @@
 // in that turn and does not wait for the other end to speak (it never would: it waits for the connection). Each case is
 // its own process of this program ('refusedwire <case>') with one actor worker, so no thread's cache holds a block the
 // next take could have. In the first four the whole of the pool's try bank is held, so every tryMake is refused:
-// - server-tls: the server has its receive buffer and gets a ClientHello; its handshake's wire buffer is refused: the
-//   connection closes and the refusal is counted;
+// - server-tls: the server's read holds no buffer while it waits (aio's read with no buffer: an idle connection pins
+//   none), so when the pool is held and a ClientHello comes, aio's refused buffer WAITS FOR ROOM (its ROOM rule) and the
+//   connection neither closes nor panics; when the hold is released the handshake completes and the request is served.
+//   (The handshake's wire buffer refused in 'fill' is covered by server-tls-write below.) This case is not "refused
+//   and closed" as the others are; a TLS peer by hand is the other end;
 // - client-tls: the client's ClientHello is refused: the fetch fails, Overloaded at Stage.Tls;
 // - server-h2c: HTTP/2 itself fails in 'fill' (no buffer for its frames, here the answers to 1000 PINGs): the connection
 //   closes;
 // - client-h2c: HTTP/2 itself fails in 'fill' (no buffer for a second request's frames, a first one waiting for its
 //   answer): the fetch fails, Overloaded;
-// - server-tls-write: nothing is read from a connection whose TLS layer is lost. A handler's write of 48 KiB waits for
-//   room (the write watermark is 40 KiB, so two of its three pieces go) when the wire buffer is refused: it answers
-//   closed, though the room the layer made by taking those two would take the third and answer it as sent. Here the
+// - server-tls-write: nothing is read from a connection whose TLS layer is lost. A response of 48 KiB waits for
+//   room (the write watermark is 40 KiB) when the wire buffer is refused: the response ends and the refusal is
+//   counted (the old handler's 'write' answered closed; a responder cannot see that, and no generator is involved, so
+//   the count is polled). Here the
 //   pool still gives the write's own 16 KiB buffers and refuses the 64 KiB one the wire asks for; the other end is a
 //   TLS client by hand that reads no answer.
 // In the first four, the server listens or the client connects to a socket that never speaks. Every handshake deadline
@@ -25,8 +29,8 @@ import fs;
 import process;
 import thread;
 import sync use Channel, Sender, Receiver, Oneshot, OneshotSender, OneshotReceiver;
-import collections use List, String;
-import iobuf use IoBuf, stats, flushThread;
+import collections use List, String, AnyError;
+import iobuf use IoBuf, stats, flushThread, trimAll;
 import iocore use SocketAddr, IoError;
 import time use Instant, Duration;
 import http use *;
@@ -35,7 +39,8 @@ import tls;
 import actors;
 import aio use Socket, IoLimits;
 import path use Path;
-import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, Exchange;
+import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpResponse;
+import stages use PieceItem;
 
 fn certs(name: &str) Path {
   var p = String.from("../../../../../tls/tests/certs/");
@@ -111,7 +116,12 @@ actor Holder {
     done.send(1u64);
   }
 
-  pub async fn release(self) {held = List[IoBuf]();}
+  // The plain buffers that took the pool's held bytes past the line where tryMake may take more must go back to the
+  // OS as well as be freed, or tryMake refuses for ever: so the worker's cache and every idle slab go back (trimAll)
+  pub async fn release(self) {
+    held = List[IoBuf]();
+    trimAll();
+  }
 }
 
 fn holdOnWorker(h: &Holder) {
@@ -151,6 +161,20 @@ actor Opener {
 
   pub async fn count(self, var done: OneshotSender[u64]) {done.send(await server.refusedBuffers());}
 
+  // Takes the next request: 1 when one came
+  pub async fn take(self, var done: OneshotSender[u64]) {
+    var got = 0u64;
+    match await server.next() {
+      case var Ok(q) {
+        let request, reply = q.(request, reply);
+        reply.answer(HttpResponse.bytes(200u16, String.from("ok")));
+        got = 1u64;
+      }
+      case let Err(e) {}
+    }
+    done.send(got);
+  }
+
   pub async fn stop(self) {server.close();}
 }
 
@@ -187,26 +211,6 @@ actor Raw {
   }
 }
 
-// A TLS client's first flight, in a plain buffer
-fn clientHello() IoBuf {
-  var cfg = tls.ClientConfig.make();
-  cfg.verify = tls.Verifier.roots(readText("ca.pem").view());
-  cfg.offline = true;
-  var hello = IoBuf(8192usize);
-  match tls.Client.make(cfg) {
-    case var Ok(c) {
-      var s = c.stream("localhost");
-      while true {
-        let b = s.wireOut(Instant.now());
-        if b.len() == 0usize {break;}
-        let n = hello.append(b.view());
-      }
-    }
-    case is Err {panic("refusedwire: no TLS client");}
-  }
-  hello
-}
-
 // The HTTP/2 preface, an empty SETTINGS and 1000 PINGs: each PING asks for an answer, far more than one buffer holds
 fn pings() IoBuf {
   var s = String.from("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
@@ -229,6 +233,17 @@ fn pings() IoBuf {
 // The server's write that waits: a TLS client by hand is the other end
 // ---------------------------------------------------------------------------
 
+// 48 KiB of 'a'
+fn wideText() String {
+  var text = String.withCapacity(49152usize);
+  var i = 0usize;
+  while i < 49152usize {
+    text.appendByte(97u8);
+    i = i + 1usize;
+  }
+  text
+}
+
 actor Writer {
   server: Server;
   tm: actors.Timer;
@@ -243,24 +258,16 @@ actor Writer {
     ports.send(server.port());
   }
 
-  // Takes the request, sends the response's head, and then writes with the pool giving 16 KiB buffers and no 64 KiB one.
-  // Says 1 when the pool then gives 16 KiB and not 64 KiB, 2 more when the write answered closed, 4 more when one
-  // refusal was counted
+  // Takes the request, arranges the pool to give 16 KiB buffers and no 64 KiB one, and then answers with 48 KiB
+  // (HttpResponse.bytes, whose bytes are copied into the pool's buffers). Says 1 when the pool then gives 16 KiB and
+  // not 64 KiB, 2 more when one refusal was counted (polled for up to 5 s). The old handler's 'write' answering closed
+  // is not seen by a responder, and a streamed piece is not copied (nothing of it is refused), so the count is the
+  // signal
   pub async fn serve(self, var done: OneshotSender[u64]) {
     var got = 0u64;
     match await server.next() {
-      case var Ok(taken) {
-        var ex = taken;
-        ex.start(ResponseHead.make(200u16), BodyLength.unsized());
-        // the head is written, and nothing is left under way
-        tm.set(Instant.now() + Duration.fromSeconds(1i64));
-        let ticked = await tm.next();
-        var body = String.withCapacity(49152usize);
-        var i = 0usize;
-        while i < 49152usize {
-          body.appendByte(97u8);
-          i = i + 1usize;
-        }
+      case var Ok(q) {
+        let request, reply = q.(request, reply);
         // Four 16 KiB buffers first, then everything else the try bank will give (no plain buffer past that, so the
         // bound is only just reached), then three of the four given back (the fourth keeps their slab). What the pool
         // now has for tryMake is under 64 KiB: three pieces of 16 KiB, or what a refusal leaves of them
@@ -284,11 +291,18 @@ actor Writer {
         if !large && small.len() == 3usize {got = 1u64;}
         small = List[IoBuf]();
         flushThread();
-        let w = await ex.write(body);
+        reply.answer(HttpResponse.bytes(200u16, wideText()));
+        var polls = 0u32;
+        var counted = false;
+        while polls < 50u32 && !counted {
+          tm.set(Instant.now() + Duration.fromMillis(100i64));
+          let t2 = await tm.next();
+          if (await server.refusedBuffers()) == 1u64 {counted = true;}
+          polls = polls + 1u32;
+        }
         held = List[IoBuf]();
         pin = List[IoBuf]();
-        if w is Err {got = got + 2u64;}
-        if (await server.refusedBuffers()) == 1u64 {got = got + 4u64;}
+        if counted {got = got + 2u64;}
       }
       case let Err(e) {}
     }
@@ -347,6 +361,59 @@ actor TlsPeer {
   pub async fn close(self) {sock = Socket.none();}
 }
 
+// A TLS client by hand that connects and makes its ClientHello at once, sends it 'pause' later (the test holds the
+// pool in between, so the hello is made before the hold: the pool then refuses every buffer, this process's own
+// included), and goes on to the request. Its reads take no buffer of their own. 1 when the request went
+actor HelloPeer {
+  sock: Socket;
+
+  pub async fn ask(self, port: u16, pause: Duration, var done: OneshotSender[u64]) {
+    var s = socketOf(await aio.connect(SocketAddr.localhost(port)));
+    sock <-> s;
+    var cfg = tls.ClientConfig.make();
+    cfg.verify = tls.Verifier.roots(readText("ca.pem").view());
+    cfg.offline = true;
+    var up = 0u64;
+    match tls.Client.make(cfg) {
+      case var Ok(c) {
+        var stream = c.stream("localhost");
+        var hello = stream.wireOut(Instant.now());
+        let slept = await aio.sleep(pause);
+        let lim = IoLimits.until(Instant.now() + Duration.fromSeconds(15i64));
+        let w = await sock.writeIn(hello, lim);
+        var asked = false;
+        while true {
+          while true {
+            let b = stream.wireOut(Instant.now());
+            if b.len() == 0usize {break;}
+            let w2 = await sock.writeIn(b, lim);
+          }
+          if asked {up = 1u64; break;}
+          if stream.isOpen() {
+            var request = IoBuf(256usize);
+            let n = request.append("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
+            stream.plainIn(request);
+            asked = true;
+            continue;
+          }
+          let r = await sock.readIn(16384usize, lim);
+          match r {
+            case var Ok(b) {
+              if b.len() == 0usize {break;}
+              stream.wireIn(b, Instant.now());
+            }
+            case let Err(e) {break;}
+          }
+        }
+      }
+      case is Err {}
+    }
+    done.send(up);
+  }
+
+  pub async fn close(self) {sock = Socket.none();}
+}
+
 fn serverWriteCase() {
   var ptx: Sender[u16];
   var prx: Receiver[u16];
@@ -373,26 +440,79 @@ fn serverWriteCase() {
   say("  the request is sent", (crx.recv() || 0u64) == 1u64);
   let got = rx.recv() || 0u64;
   say("  the pool gives 16 KiB buffers and no 64 KiB one", got % 2u64 == 1u64);
-  say("  the waiting write answers closed", (got / 2u64) % 2u64 == 1u64);
-  say("  one refusal counted", got >= 4u64);
+  say("  one refusal counted", got >= 2u64);
   peer.close();
   writer.stop();
 }
 
-fn serverCase(secure: bool) {
+// The server's read holds no buffer while it waits for its peer (aio's read with no buffer), so a pool held from
+// then on does not end the connection: the read WAITS FOR ROOM (aio's ROOM rule), nothing panics, and when the
+// hold is released the handshake completes and the request is served. The wire buffer's refusal in 'fill' is not
+// reached here; it is in server-tls-write (the 64 KiB wire buffer refused) and server-h2c ('fill' itself failing)
+fn serverTlsCase() {
   var ptx: Sender[u16];
   var prx: Receiver[u16];
   ptx, prx = Channel[u16].make();
   var cfg = ServerConfig.make().routes(HttpRoutes.make().queue("", "/"));
   cfg.conn.recvSize = 65536usize;
   cfg.conn.handshakeTimeout = Duration.fromSeconds(60i64);
-  if secure {
-    let certFile = certs("server.pem");
-    let keyFile = certs("server.key");
-    cfg = cfg.secure(tls.ServerConfig.make(&certFile, &keyFile));
-  } else {
-    cfg.conn.h2PriorKnowledge = true;
+  let certFile = certs("server.pem");
+  let keyFile = certs("server.key");
+  cfg = cfg.secure(tls.ServerConfig.make(&certFile, &keyFile));
+  let opener = Opener(Server.none());
+  opener.open(cfg, ptx.clone());
+  let port = prx.recv() || 0u16;
+  var ttx: OneshotSender[u64];
+  var trx: OneshotReceiver[u64];
+  ttx, trx = Oneshot[u64].make();
+  opener.take(ttx);
+  // the peer connects and makes its ClientHello now, and sends it 1.5 s on, when the pool is held (the server's read
+  // is under way with no buffer by then)
+  let peer = HelloPeer(Socket.none());
+  var ctx: OneshotSender[u64];
+  var crx: OneshotReceiver[u64];
+  ctx, crx = Oneshot[u64].make();
+  peer.ask(port, Duration.fromMillis(1500i64), ctx);
+  thread.sleep(Duration.fromSeconds(1i64));
+  let holder = Holder(List[IoBuf]());
+  holdOnWorker(&holder);
+  let refusedAtHold = stats().refused;
+  // the ClientHello is sent at 1.5 s; the server's read waits for room, so the handshake cannot go on
+  let early = crx.recvTimeout(Duration.fromSeconds(2i64)) || 99u64;
+  say("  the handshake waits while the pool is held", early == 99u64);
+  holder.release();
+  let asked = if early == 99u64 {crx.recv() || 0u64} else {early};
+  say("  the hold released, the handshake completes and the request is sent", asked == 1u64);
+  say("  the request is served", (trx.recvTimeout(Duration.fromSeconds(15i64)) || 0u64) == 1u64);
+  var ntx: OneshotSender[u64];
+  var nrx: OneshotReceiver[u64];
+  ntx, nrx = Oneshot[u64].make();
+  opener.count(ntx);
+  let refused = nrx.recv() || 99u64;
+  // the pool refused the read's buffer (it is in the pool's count) and the connection itself was refused none: the
+  // wait is aio's, not an ending of the connection
+  say("  the pool counted the refused read buffer", stats().refused > refusedAtHold);
+  say("  none counted as the connection's own", refused == 0u64);
+  peer.close();
+  opener.stop();
+  var settled = false;
+  var waited = 0u32;
+  while !settled && waited < 500u32 {
+    settled = stats().lentBytes == 0usize;
+    if !settled {thread.sleep(Duration.fromMillis(10i64));}
+    waited = waited + 1u32;
   }
+  say("  nothing stays lent", settled);
+}
+
+fn serverCase() {
+  var ptx: Sender[u16];
+  var prx: Receiver[u16];
+  ptx, prx = Channel[u16].make();
+  var cfg = ServerConfig.make().routes(HttpRoutes.make().queue("", "/"));
+  cfg.conn.recvSize = 65536usize;
+  cfg.conn.handshakeTimeout = Duration.fromSeconds(60i64);
+  cfg.conn.h2PriorKnowledge = true;
   let opener = Opener(Server.none());
   opener.open(cfg, ptx.clone());
   let port = prx.recv() || 0u16;
@@ -402,9 +522,9 @@ fn serverCase(secure: bool) {
   tx, rx = Oneshot[u64].make();
   raw.connect(port, tx);
   let up = rx.recv() || 0u64;
-  let bytes = if secure {clientHello()} else {pings()};
+  let bytes = pings();
   let room = IoBuf(4096usize);
-  // the server's read is under way, its buffer taken, and its own first bytes (HTTP/2's SETTINGS) gone
+  // the server's read is under way, and its own first bytes (HTTP/2's SETTINGS) gone
   thread.sleep(Duration.fromSeconds(1i64));
   let holder = Holder(List[IoBuf]());
   holdOnWorker(&holder);
@@ -415,13 +535,6 @@ fn serverCase(secure: bool) {
   let closed = srx.recv() || 0u64;
   holder.release();
   say("  the connection closes", closed == 1u64);
-  if secure {
-    var ctx: OneshotSender[u64];
-    var crx: OneshotReceiver[u64];
-    ctx, crx = Oneshot[u64].make();
-    opener.count(ctx);
-    say("  one refusal counted", (crx.recv() || 0u64) == 1u64);
-  }
   opener.stop();
 }
 
@@ -570,8 +683,8 @@ fn main() i32 {
   if args.len() > 1usize {
     actors.configure(actors.Options(workers: 1u32));
     let which = args[1usize].view();
-    if which == "server-tls" {serverCase(true);}
-    else if which == "server-h2c" {serverCase(false);}
+    if which == "server-tls" {serverTlsCase();}
+    else if which == "server-h2c" {serverCase();}
     else if which == "client-tls" {clientCase(true);}
     else if which == "client-h2c" {clientCase(false);}
     else if which == "server-tls-write" {serverWriteCase();}

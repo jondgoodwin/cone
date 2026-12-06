@@ -90,7 +90,7 @@ reported at parse. At most `MatchMaxColumns` values.
 
 **An `if` or `match` whose value has no place to give its type lets the arms that are
 untyped number literals follow the others.** `ifLiteralArmsFollow` runs after the
-arms are joined: they were left out of the join, and take the number type the others met at,
+arms are joined: they were left out of the join, and take the number type the others joined at,
 or are joined as ever when it is none (see [literals](literals.md)).
 
 **With no expected type, an arm whose value is a `None`, `Ok(v)` or `Err(e)` waits for

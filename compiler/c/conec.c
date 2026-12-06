@@ -28,6 +28,9 @@
 static void settleBodies(void) {
     do {
         fnBodyDrain();
+        // Every method of an arena the program's bodies call has been checked: the types an
+        // arena may finalize are known (a body a walk makes after this is counted, not waited for)
+        shapeArenaClose();
         shapeWalkDeferred();
     } while (fnBodyPending());
 }

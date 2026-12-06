@@ -1,5 +1,5 @@
 // aio.ioCounters: the I/O thread's Loop counters, read after finalAll(). Before
-// any I/O is awaited they are zero; after a loopback ping-pong of 64 bytes
+// any I/O is awaited they are zero; after a file's write and a loopback ping-pong of 64 bytes
 // (two actors, 200 round trips, each end awaiting a write and a read a round)
 // they show the operations the rounds made: at least four answers a round,
 // every submission delivered or in flight, and the Loop having polled and
@@ -14,9 +14,11 @@ import testing use *;
 import stdio use printStr, printUInt;
 import sync use Oneshot, OneshotSender, OneshotReceiver;
 import iobuf use IoBuf;
-import iocore use SocketAddr, IoError;
+import iocore use SocketAddr, IoError, Access;
+import fs;
+import path use Path;
 import actors;
-import aio use Socket;
+import aio use Socket, File;
 
 const rounds = 200u64;
 
@@ -54,6 +56,19 @@ actor Client {
 actor Server {
 
   pub async fn serve(self, client: Client, done: OneshotSender[u64]) {
+    // One record the Loop takes back answered (the sockets' are all the workers', and with the port on a
+    // stat is answered by its pool thread, and so, on Windows, is a file's write if the file was opened with
+    // the port on: FILES ON THE WORKER PORT). So the file is opened and written before the first listen,
+    // the port still off, and the Loop answers its write
+    let name = Path.from("aioioctrs.tmp");
+    var f = File.none();
+    match await aio.openFile(&name, Access.Create) {
+      case var Ok(ok) {f <-> ok;}
+      else {}
+    }
+    var wb = IoBuf(16usize);
+    wb.append("one record");
+    let here = await f.writeAt(0u64, wb);
     let l = await aio.listen(SocketAddr.localhost(0u16));
     let ls = socketOf(l);
     let a = await ls.localAddr();
@@ -102,6 +117,7 @@ fn main() i32 {
   }
   expectUInt(aio.ioCounters().submitted, 0u64, "the counters are kept when the program ends, not before");
   finalAll();
+  _ = fs.removeFile(&Path.from("aioioctrs.tmp"));
   let c = aio.ioCounters();
   let o = aio.opStats();
   // An operation answered where it was issued, on its worker, never reaches the

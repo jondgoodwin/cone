@@ -1,0 +1,171 @@
+// The other forms a generator takes, async and two-way.
+//
+// - 'Shelf.all' is an async generator that is a struct's method.
+// - 'repeated[T]' is a generic async one.
+// - 'Shelf.run' is a two-way method, 'running[T]' a generic two-way one, and
+//   'spill' a two-way one whose body has 'yield each'.
+// - 'Maker' builds an async generator and sends it to 'Reader', which walks it
+//   in its own behaviour: it is Sendable, what its frame keeps being so.
+//
+// Worked out by hand. The source answers 'get(i)' with i + 100. 'all' of a
+// Shelf of 7 gives get(7) = 107 and get(8) = 108. 'repeated' of 5u64 twice
+// gives 5 5. 'run' starts at the shelf's 7 and adds each input: 8, 10.
+// 'running' keeps the last input and answers the one before: 0, 4, 5.
+// 'spill' answers each input once, then 1 and 2 from the array it spills, then
+// its next input: 9, 1, 2, 11. The sent generator gives get(1) and get(2):
+// 101 102.
+//
+// 'Countdown' and 'Adder' are written by hand, declaring the async traits with
+// 'next' as the traits write it: they are stepped by 'await' and never wait.
+// Countdown(2) gives 2 1, one held as Uni[actors.AsyncIterator[u64]] gives 1,
+// and Adder's two steps of 3 and 4 give 3 and 7.
+
+mod concurrency_async_gen_forms;
+
+import stdio use *;
+import actors;
+
+actor Source {
+  pub async fn get(self, i: u64) u64 { i + 100u64 }
+}
+
+struct Shelf {
+  at: u64;
+
+  async fn all(self, src: Source) yields u64 {
+    var i = at;
+    while i < at + 2u64 {
+      let v = await src.get(i);
+      yield v;
+      i = i + 1u64;
+    }
+  }
+
+  fn run(self: &) yields fn(x: u64) u64 {
+    var total = at;
+    while true {
+      total = total + x;
+      yield total;
+    }
+  }
+}
+
+async fn repeated[T](v: T, times: u64) yields T {
+  var i = 0u64;
+  while i < times {
+    yield v;
+    i = i + 1u64;
+  }
+}
+
+fn running[T](first: T) yields fn(x: T) T {
+  var last = first;
+  while true {
+    let out = last;
+    last = x;
+    yield out;
+  }
+}
+
+fn pair() yields u64 {
+  yield 1u64;
+  yield 2u64;
+}
+
+fn spill() yields fn(x: u64) u64 {
+  yield x;
+  yield each pair();
+  yield x;
+}
+
+struct Countdown is actors.AsyncIterator[u64] {
+  n: u64;
+
+  pub fn next(self: &mut) Option[u64] {
+    if n == 0u64 {
+      return None[u64];
+    }
+    let out = n;
+    n = n - 1u64;
+    Some[u64](out)
+  }
+}
+
+struct Adder is actors.AsyncTwoWayGenerator[u64, u64] {
+  total: u64;
+
+  pub fn next(self: &mut, x: u64) Option[u64] {
+    total = total + x;
+    Some[u64](total)
+  }
+}
+
+async fn fetched(src: Source) yields u64 {
+  yield await src.get(1u64);
+  yield await src.get(2u64);
+}
+
+fn boxed[G: actors.AsyncIterator[u64] + Sendable + 'static](g: G) Uni[actors.AsyncIterator[u64] + Sendable] {
+  Uni[G](g)
+}
+
+actor Reader {
+  pub async fn read(self, body: Uni[actors.AsyncIterator[u64] + Sendable]) {
+    var b = body;
+    await each v in b {
+      print <- "sent ", v, "\n";
+    }
+  }
+}
+
+fn say(got: Option[u64]) {
+  match got {
+    case let Some(v) { print <- "got ", v, "\n"; }
+    case is None { print <- "end\n"; }
+  }
+}
+
+actor Maker {
+  pub async fn run(self, src: Source, reader: Reader) {
+    let shelf = Shelf(7u64);
+    let from = src;
+    await each v in shelf.all(from) {
+      print <- "all ", v, "\n";
+    }
+    await each v in repeated(5u64, 2u64) {
+      print <- "repeated ", v, "\n";
+    }
+    var count = Countdown(2u64);
+    await each v in count {
+      print <- "hand ", v, "\n";
+    }
+    var held = boxed(Countdown(1u64));
+    await each v in held {
+      print <- "held ", v, "\n";
+    }
+    var adder = Adder(0u64);
+    say(await adder.next(3u64));
+    say(await adder.next(4u64));
+    var r = shelf.run();
+    say(r.next(1u64));
+    say(r.next(2u64));
+    var g = running(0u64);
+    say(g.next(4u64));
+    say(g.next(5u64));
+    say(g.next(6u64));
+    var s = spill();
+    say(s.next(9u64));
+    say(s.next(10u64));
+    say(s.next(10u64));
+    say(s.next(11u64));
+    let from2 = src;
+    reader.read(boxed(fetched(from2)));
+  }
+}
+
+fn main() {
+  let src = Source();
+  let reader = Reader();
+  let m = Maker();
+  m.run(src, reader);
+}

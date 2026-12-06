@@ -9,9 +9,11 @@
 //   GET  /_phase?name=X  the client's phase mark: prints "PHASE X <ms since start>" and answers ok
 //   GET  /_quit          answers ok and ends the process
 //
-// Arguments: [port [workers [routed]]]: "routed" serves through a router's queue route (the routed server's
-// connection actors) instead of the I/O thread's server. At the end it prints "IOTIMES user_ms U kernel_ms K wall_ms W":
-// the I/O thread's own CPU (aio.ioThreadTimes), not all the CPU spent on I/O.
+// It serves through a router's respond route (HttpRoutes.respond: the connections are actors, each handler returns its
+// response). Arguments: [port [workers]]. (run.ps1's -Routed
+// switch, which once chose between the I/O thread's own server and this one, went with the old server: nothing is left
+// to compare this with.) At the end it prints "IOTIMES user_ms U kernel_ms K
+// wall_ms W": the I/O thread's own CPU (aio.ioThreadTimes), not all the CPU spent on I/O.
 //
 // Run by run.ps1; by hand: congo run --release packages/actorhttp/examples/streamload/server.cone -- <port>
 // (port 0: it picks one; the line "LISTENING <port>" says which). Never a test: congo builds only the
@@ -21,15 +23,16 @@ mod streamserver;
 
 import stdio use *;
 import thread;
-import collections use List, String;
+import collections use List, String, AnyError;
 import time use Instant, Duration;
 import iocore use SocketAddr;
+import iobuf use IoBuf;
 import process;
 import http use *;
 import sse;
 import actors;
 import aio;
-import actorhttp use Server, ServerConfig, Exchange, HttpRoutes;
+import actorhttp use Server, ServerConfig, HttpRoutes, HttpHandler, HttpRequest, HttpResponse;
 
 let quit: Atomic[u64];
 let started: Atomic[u64];
@@ -69,98 +72,110 @@ fn filler(n: usize) String {
   String.fromBytes(piece.view())
 }
 
-actor Handler {
-  ex: Exchange;
+fn piece(s: String) IoBuf {
+  var b = IoBuf(s.len());
+  _ = b.append(s.view());
+  b
+}
 
-  pub async fn run(self) {
-    let path = String.from(ex.request.path());
+// N events of about 100 bytes, flat out, then the end. A reader that leaves drops the generator
+async fn events(count: u64) yields fn(back: Option[IoBuf]) Result[IoBuf, AnyError] {
+  var i = 0u64;
+  while i < count {
+    var text = String.from("event ");
+    text.appendUInt(i);
+    text.append(" 0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz");
+    let e = sse.Event.message(text.view());
+    let s = e.encode();
+    yield Ok[IoBuf, AnyError](piece(String.from(s.view())));
+    i = i + 1u64;
+  }
+}
+
+// BYTES of filler in 64 KiB pieces
+async fn down(total: u64) yields fn(back: Option[IoBuf]) Result[IoBuf, AnyError] {
+  let one = filler(65536usize);
+  var at = 0u64;
+  while at < total {
+    let left = total - at;
+    if left < 65536u64 {
+      yield Ok[IoBuf, AnyError](piece(filler(usize.from(left))));
+      at = total;
+    } else {
+      yield Ok[IoBuf, AnyError](piece(one.clone()));
+      at = at + 65536u64;
+    }
+  }
+}
+
+fn eventHead() ResponseHead {
+  var head = ResponseHead.make(200u16);
+  head.headers.add("Content-Type", "text/event-stream");
+  head.headers.add("Cache-Control", "no-cache");
+  head
+}
+
+actor Handler is HttpHandler {
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    let path = String.from(req.path());
     let p = path.view();
     let b = p as &Array[u8];
     let kind = if b.len > 1usize {b[1usize]} else {0u8};
     let kind2 = if b.len > 2usize {b[2usize]} else {0u8};
     let n2 = field(p, 2usize);
     if kind == 115u8 && kind2 == 109u8 {       // /small/N
-      var rb = ex.body();
-      let r = await rb.readAll(1048576usize);
-      ex.respond(ResponseHead.make(200u16), filler(usize.from(n2)));
+      let r = await req.body.all(1048576usize);
+      HttpResponse.bytes(200u16, filler(usize.from(n2)))
     } else if kind == 115u8 {                                         // /sse/N
-      let count = n2;
-      ex.startEvents();
-      var i = 0u64;
-      var going = true;
-      while going && i < count {
-        var text = String.from("event ");
-        text.appendUInt(i);
-        text.append(" 0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz");
-        let e = sse.Event.message(text.view());
-        let r = await ex.sendEvent(&e);
-        match r {
-          case is Ok {}
-          case is Err { going = false; }
-        }
-        i = i + 1u64;
-      }
-      if going { let f = await ex.finish(); }
+      HttpResponse.stream(eventHead(), Uni(events(n2)))
     } else if kind == 117u8 {                                         // /up
-      var rb = ex.body();
+      var rb = req.body.pieces();
       var total = 0u64;
       var going = true;
       while going {
-        let n = await rb.read();
-        match n {
-          case let Ok(ok) {
-            match ok {
-              case let Some(piece) { total = total + u64.from(piece.len()); }
-              case is None[String] { going = false; }
+        let step = await rb.next(None[IoBuf]);
+        match step {
+          case var Some(item) {
+            match item {
+              case var Ok(piece) { total = total + u64.from(piece.len()); }
+              case is Err { going = false; }
             }
           }
-          case is Err { going = false; }
+          case is None { going = false; }
         }
       }
       var text = String.from("ok ");
       text.appendUInt(total);
-      ex.respond(ResponseHead.make(200u16), text);
+      HttpResponse.bytes(200u16, text)
     } else if kind == 100u8 {                                         // /down/BYTES
-      let total = n2;
-      let piece = 65536usize;
-      let one = filler(piece);
-      ex.start(ResponseHead.make(200u16), BodyLength.sized(total));
-      var at = 0u64;
-      var going = true;
-      while going && at < total {
-        var w = one.clone();
-        if total - at < u64.from(piece) { w = filler(usize.from(total - at)); }
-        let r = await ex.write(w);
-        match r {
-          case is Ok { at = at + u64.from(piece); }
-          case is Err { going = false; }
-        }
-      }
-      if going { let f = await ex.finish(); }
+      HttpResponse.sized(ResponseHead.make(200u16), n2, Uni(down(n2)))
     } else if kind == 95u8 && kind2 == 112u8 {   // /_phase?name=X
       printStr("PHASE ");
-      printStr(ex.request.query());
+      printStr(req.query());
       printStr(" ");
       printUInt(nowMs() - started.load());
       printStr("\n");
-      ex.text(200u16, "ok\n");
+      HttpResponse.bytes(200u16, String.from("ok\n"))
     } else if kind == 95u8 {                                          // /_quit
-      ex.text(200u16, "ok\n");
       quit.store(1u64);
+      HttpResponse.bytes(200u16, String.from("ok\n"))
     } else {
-      ex.text(404u16, "not found\n");
+      HttpResponse.bytes(404u16, String.from("not found\n"))
     }
   }
+}
+
+fn makeHandler() HttpHandler {
+  let h = Handler();
+  let r: HttpHandler = h;
+  r
 }
 
 actor Front {
   server: Server;
 
-  pub async fn run(self, port: u16, routed: bool) {
-    var cfg = ServerConfig.make().streamBodies();
-    // routed: the connections are actors that route to the same queue ('server.next()' below), so the run measures the
-    // routed server's path (row 562, S7) against the same load
-    if routed {cfg = cfg.routes(HttpRoutes.make().queue("", "/"));}
+  pub async fn run(self, port: u16) {
+    let cfg = ServerConfig.make().routes(HttpRoutes.make().respond("", "/", &makeHandler).unlimitedBody());
     let r = await actorhttp.listen(SocketAddr.localhost(port), cfg);
     var res = r;
     match &mut res {
@@ -175,16 +190,6 @@ actor Front {
     printStr("LISTENING ");
     printUInt(u64.from(server.port()));
     printStr("\n");
-    while true {
-      let n = await server.next();
-      match n {
-        case var Ok(ok) {
-          let h = Handler(ok);
-          h.run();
-        }
-        case let Err(e) {break;}
-      }
-    }
   }
 }
 
@@ -209,11 +214,9 @@ fn main() i32 {
       case is Err {}
     }
   }
-  var routed = false;
-  if args.len() >= 4usize && args[3usize].view() == "routed" {routed = true;}
   actors.configure(actors.Options(workers: workers));
   let front = Front(Server.none());
-  front.run(port, routed);
+  front.run(port);
   while quit.load() == 0u64 { thread.sleep(Duration.fromMillis(50i64)); }
   thread.sleep(Duration.fromMillis(200i64));
   finalAll();

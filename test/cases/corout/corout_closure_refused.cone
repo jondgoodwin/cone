@@ -1,0 +1,38 @@
+mod corout_closure_refused;
+
+// What a closure written with 'yields' refuses once parsed.
+
+fn walk[I: Iterator[i64]](i: I) {}
+
+fn call(f: &fn() i64) {}
+
+fn sent[G: Iterator[i64] + Sendable](g: G) {}
+
+fn borrowing() {
+  var y = 1i64;
+  sent(fn() yields i64 { yield y; });                    //~ ErrorNotSendable "it borrows 'y'"
+}
+
+fn dangling() Uni[Iterator[i64]] {
+  var n = 1i64;
+  Uni(fn() yields i64 {                                  //~ ErrorLifetimeBound "holds a borrow"
+    yield n;
+  })
+}
+
+fn main() {
+  var x = 0i64;
+  let a = fn() yields &i64 { yield &x; };                //~ ErrorGenForm "cannot yet yield a value holding a borrow"
+  let b = fn() yields fn(v: &i64) i64 { yield *v; };     //~ ErrorGenForm "step parameter cannot hold a borrow"
+  call(fn() yields i64 { yield 1i64; });                 //~ ErrorClosureForm "cannot be called"
+  var echo = fn() yields fn(v: i64) i64 { yield v; };
+  echo.next();                                           //~ ErrorNoCandidate "next"
+  walk(echo);                                            //~ ErrorWhereUnmet "is not Iterator[i64]"
+  each v in echo {}                                      //~ ErrorEachItem "'next' needs one"
+  let held = fn() yields i64 {
+    var own = 1i64;
+    let r = &own;
+    yield 1i64;                                          //~ ErrorFrozen "cannot last across this 'yield'"
+    yield *r;
+  };
+}

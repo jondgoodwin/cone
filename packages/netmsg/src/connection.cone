@@ -1,5 +1,5 @@
 // A connection, as the application sees it: an actor it sends messages to and
-// whose events arrive at its EventHandler. The same actor serves the three ways a
+// whose events it walks as a stream (events.cone, NetEventGen). The same actor serves the three ways a
 // connection can be made, so an application is written once:
 //
 //   over UDP        a ConnectionCore drives the protocol; its packets go out through its
@@ -17,11 +17,11 @@ const connUdp = 0u32;
 const connDirect = 1u32;
 const connSim = 2u32;
 
-// How many reliable messages may wait for the application's credit before the
+// How many reliable messages may wait for the application's next step before the
 // connection gives up on it (CloseReason.Overflow)
 const outboxBound = 256usize;
 
-// A latest-wins value waiting for credit: only the newest of its stream is kept.
+// A latest-wins value waiting for the application's next step: only the newest of its stream is kept.
 // The Connection keeps one for each stream position, 'waiting' when the data is
 // a value not yet sent
 struct PendingUpdate {
@@ -30,22 +30,25 @@ struct PendingUpdate {
   waiting: bool;
 }
 
-// A Connection is a ValueSource of NetEvents: it sends them to its handler (a
-// ValueSink[NetEvent]) only against the credit the handler has granted. Two lanes
-// wait for credit, and a control event (Joined, Left, Refused) needs none:
-//  - reliable: an ordered queue of Messages with Refused and Left behind them, so a
-//    Left follows every message. Past outboxBound waiting messages the application
-//    is not keeping up, and the connection ends with CloseReason.Overflow.
+// A Connection is a source of NetEvents for a stream the application walks
+// (events.cone, NetEventGen): it gives an event only to answer a step, the one
+// outstanding request the walker keeps. Two lanes wait for a step:
+//  - reliable: an ordered queue of Messages with Refused and Left among them in the
+//    order they happened, so a Left follows every message. Past outboxBound waiting
+//    messages the application is not keeping up, and the connection ends with
+//    CloseReason.Overflow.
 //  - latest-wins: one slot for each stream (at most maxStreams, in a fixed table),
-//    sent in the order the streams began waiting; a newer value replaces the one
-//    waiting and keeps its turn, and the replaced one is counted in
-//    ConnectionStats.latestStale.
-// The credit it holds never exceeds the first grant (the window), so a unit the
-// handler returns for a control event cannot inflate it. The handler's 'stop' closes
-// the connection (CloseReason.Local). A connection shares its handler with the
-// others of its server, so it sends no 'end' to it: Left is the end of a
-// connection's events. The handler's one 'end' (Ending.Finished) comes from the
-// Endpoint at its shutdown, after the Left of every connection it held.
+//    given in the order the streams began waiting, after the reliable lane; a newer
+//    value replaces the one waiting and keeps its turn, and the replaced one is
+//    counted in ConnectionStats.latestStale.
+// A connection shares its EventHub (the merger of its endpoint's connections' events)
+// with the others of its endpoint, and tells the hub once when it has something to
+// give; the hub forwards a step's envelope to it and it answers the walker directly
+// ('serve'). Dropping the stream closes the connection (CloseReason.Local,
+// 'abandoned'). Left is the end of a connection's events; the stream's own end
+// (None) comes from the Endpoint at its shutdown, after the Left of every
+// connection it held, or, for the connection of an in-process pair (which has a hub
+// of its own), after its Left.
 // A full send buffer: the kind NoBufferSpace (WSAENOBUFS, ENOBUFS), or the
 // system's number for a full non-blocking socket, which has no kind: Winsock's
 // WSAEWOULDBLOCK, Linux's EAGAIN
@@ -69,16 +72,16 @@ struct InBind {
   cell: Option[LatestWriter];
 }
 
-pub actor Connection is ValueSource {
+pub actor Connection {
   kind: u32;
   id: u32;
-  handler: EventHandler;
-  window: u32;                  // the first credit granted; 0 before it
-  avail: u32;                   // credit held
-  outbox: Deque[NetEvent];      // the reliable lane, waiting for credit
+  hub: EventHub;                // the merger of this connection's events into its endpoint's one stream
+  ownHub: bool;                 // the hub is this connection's alone (a pair's end): its stream ends with Left
+  reported: bool;               // the hub has been told there is an event, and has not yet sent for it
+  outbox: Deque[NetEvent];      // the reliable lane, waiting for a step
   waiting: usize;               // the data events (Message) in outbox
   // The latest-wins lane, in two tables of maxStreams (64) entries: the value
-  // waiting for credit of each stream, by the stream's position in the core's
+  // waiting for a step of each stream, by the stream's position in the core's
   // table of incoming streams (fixed for the connection's life, see ConnectionCore), and a
   // ring of the positions that wait, in the order they began waiting, so a
   // stream with a high position is not starved by one with a low one
@@ -116,9 +119,9 @@ pub actor Connection is ValueSource {
   partner: Option[Connection];
   sim: LinkSim;                 // simulated: the link to the partner
 
-  fn init(self: &new, kind: u32, id: u32, handler: EventHandler, cfg: NetConfig, session: u64, addr: SocketAddr,
+  fn init(self: &new, kind: u32, id: u32, hub: EventHub, ownHub: bool, cfg: NetConfig, session: u64, addr: SocketAddr,
       ep: Option[Endpoint], tx: UdpSender, parent: CancelGroup, link: LinkConfig, seed: u64) {
-    *self = Self(kind: kind, id: id, handler: handler, window: 0u32, avail: 0u32,
+    *self = Self(kind: kind, id: id, hub: hub, ownHub: ownHub, reported: false,
       outbox: Deque[NetEvent](), waiting: 0usize,
       pend: Array[PendingUpdate, 64]() <- fill PendingUpdate(0u16, None[Bytes], false),
       ring: Array[usize, 64]() <- fill 0usize, ringHead: 0usize, ringLen: 0usize,
@@ -140,9 +143,9 @@ pub actor Connection is ValueSource {
 
   // A reliable message: it arrives once, in order. At most maxReliableBytes
   // (1173 with the default packet size). A larger one is refused: nothing is
-  // sent and this connection's handler hears NetEvent.Refused (fragmentation
+  // sent and this connection's stream gives NetEvent.Refused (fragmentation
   // is not built; the connection goes on). The same on every kind of
-  // connection. If so many messages are waiting that the window is full, the
+  // connection. If so many messages are waiting that outboxBound is reached, the
   // peer is not keeping up and the connection ends with CloseReason.Overflow.
   pub async fn sendReliable(self, data: Bytes) {
     if !open {return;}
@@ -261,13 +264,13 @@ pub actor Connection is ValueSource {
     }
   }
 
-  // This stream's newest incoming value goes into the cell, not to the handler
+  // This stream's newest incoming value goes into the cell, not to the events
   // (no Update event): the receiver reads it from the cell's reader. A value
   // longer than the cell's capacity is dropped and counted in
   // ConnectionStats.cellRefused. A stream already bound is rebound: the old cell
   // is let go and keeps what it held, the new cell gets only values that arrive
   // from now on. A value that arrived before the bind was an Update and stays
-  // one, even when it still waits for the handler's credit. The stream's
+  // one, even when it still waits for the walker's step. The stream's
   // sequence is the protocol's, so an older value never follows a newer one.
   pub async fn bindIncoming(self, stream: u16, cell: LatestWriter) {
     if !open {return;}
@@ -352,19 +355,25 @@ pub actor Connection is ValueSource {
     self.sendFailed(IoError(code));
   }
 
-  // The handler has used n events: n more may be sent (ValueSource)
-  pub async fn credit(self, n: u32) {
-    if window == 0u32 {window = n;}
-    if n >= window - avail {
-      avail = window;
-    } else {
-      avail = avail + n;
+  // The walker's step, forwarded by the hub: answer it with the next event this connection
+  // has, then tell the hub it is served (before the answer, so the walker's next step finds the
+  // hub ready for it), and whether another event waits. If there is none after all, the envelope
+  // goes back to the hub
+  pub async fn serve(self, rp: actors.ReplyOf[Option[NetEvent]]) {
+    reported = false;
+    match self.nextEvent() {
+      case let Some(ev) {
+        let more = outbox.len() > 0usize || ringLen > 0usize;
+        reported = more;
+        hub.served(selfactor, more);
+        rp.answer(Some[NetEvent](ev));
+      }
+      case is None { hub.again(rp); }
     }
-    self.flush();
   }
 
-  // The handler wants no more events: end the connection (ValueSource)
-  pub async fn stop(self, why: Ending) {
+  // The stream was dropped: end the connection (CloseReason.Local)
+  pub async fn abandoned(self) {
     self.closeNow();
     while true {
       match outq.popFront() {
@@ -457,7 +466,7 @@ pub actor Connection is ValueSource {
       var pos = 0usize;
       while pos < nDirect && directIds[pos] != stream {pos = pos + 1usize;}
       if pos == nDirect {
-        // One entry a stream, and at most maxStreams of them: a handler that
+        // One entry a stream, and at most maxStreams of them: a walker that
         // takes no updates holds at most that many buffers. The core keeps an
         // incoming stream to the same limit; this bounds the in-process kind
         if nDirect >= maxStreams {
@@ -485,14 +494,14 @@ pub actor Connection is ValueSource {
   }
 
   fn announce(self) {
-    handler.attach(selfactor);
+    hub.join(id, selfactor);
     self.emit(NetEvent.Joined(id, selfactor));
     if kind == connUdp {selfactor.clock();}
     self.reschedule();
   }
 
-  // An event for the application: control events go at once or behind the
-  // messages before them, data waits for credit (see the actor's comment)
+  // An event for the application: it waits in its lane for the walker's step (see the
+  // actor's comment), control events in order with the messages
   fn emit(self, ev: NetEvent) {
     match ev {
       case is Update {
@@ -510,7 +519,7 @@ pub actor Connection is ValueSource {
       }
       else { outbox.push(ev); }
     }
-    self.flush();
+    self.report();
   }
 
   // The newest value of a stream, at its position: it replaces the value
@@ -528,7 +537,7 @@ pub actor Connection is ValueSource {
       ring[(ringHead + ringLen) % 64usize] = pos;
       ringLen = ringLen + 1usize;
     }
-    self.flush();
+    self.report();
   }
 
   // An incoming value on a stream bound to a cell goes into it (true), or is
@@ -551,44 +560,39 @@ pub actor Connection is ValueSource {
     false
   }
 
-  // Send what the credit allows: the reliable lane in order, a control event
-  // needing none, then the newest value of each stream
-  fn flush(self) {
-    while true {
-      match outbox.popFront() {
-        case let Some(ev) {
-          let control = match ev {
-            case is Message { false }
-            else { true }
-          };
-          if control {
-            handler.accept(ev);
-          } else if avail > 0u32 {
-            avail = avail - 1u32;
-            waiting = waiting - 1usize;
-            handler.accept(ev);
-          } else {
-            outbox.pushFront(ev);
-            break;
-          }
+  // Tell the hub there is an event to give, once until it has asked for it (serve)
+  fn report(self) {
+    if reported || (outbox.len() == 0usize && ringLen == 0usize) {return;}
+    reported = true;
+    hub.ready(selfactor);
+  }
+
+  // The next event for the walker: the reliable lane in order (Messages, and the
+  // control events among them), then the newest value of each stream; None when
+  // nothing waits
+  fn nextEvent(self) Option[NetEvent] {
+    match outbox.popFront() {
+      case let Some(ev) {
+        match ev {
+          case is Message { waiting = waiting - 1usize; }
+          else {}
         }
-        else { break; }
+        return Some[NetEvent](ev);
       }
+      else {}
     }
-    while outbox.len() == 0usize && avail > 0u32 && ringLen > 0usize {
+    while ringLen > 0usize {
       let pos = ring[ringHead];
       ringHead = (ringHead + 1usize) % 64usize;
       ringLen = ringLen - 1usize;
       let s = &mut pend[pos];
       s.waiting = false;
       match s.data.take() {
-        case let Some(d) {
-          avail = avail - 1u32;
-          handler.accept(NetEvent.Update(id, s.stream, d));
-        }
+        case let Some(d) { return Some[NetEvent](NetEvent.Update(id, s.stream, d)); }
         else {}
       }
     }
+    None[NetEvent]
   }
 
   // In-process: deliver each bound cell's newest, if newer than the last
@@ -714,7 +718,7 @@ pub actor Connection is ValueSource {
   }
 
   // Give the application the events the protocol produced
-  // A packet's input cells are written first, so a handler hearing its message
+  // A packet's input cells are written first, so a walker getting its message
   // reads this packet's value, as it does in-process
   fn dispatch(self, var evs: List[CoreEvent]) {
     var rest = List[CoreEvent]();
@@ -773,7 +777,7 @@ pub actor Connection is ValueSource {
       inBinds[ib].cell = None[LatestWriter];
       ib = ib + 1usize;
     }
-    // A value still waiting for credit is dropped: nothing follows Left
+    // A value still waiting for a step is dropped: nothing follows Left
     while ringLen > 0usize {
       let s = &mut pend[ring[ringHead]];
       ringHead = (ringHead + 1usize) % 64usize;
@@ -783,6 +787,10 @@ pub actor Connection is ValueSource {
       staleOut = staleOut + 1u64;
     }
     self.emit(NetEvent.Left(id, reason));
+    hub.gone(id);
+    // A pair's end has a stream of its own: it ends with its Left (after it, since the hub gets
+    // the Left's report first)
+    if ownHub { hub.finish(); }
     match &ep {
       case let &Some[Endpoint](e) { e.gone(id, addr); }
       else {}
@@ -800,19 +808,24 @@ pub struct ConnectionPair {
 
 // Two connections joined in this process, delivering messages directly: no
 // socket and no packets, so nothing is lost or late and the order is the
-// order sent. Each handler hears Joined (with the Connection to send through),
-// then the other end's messages. This is single player: the server actor and
-// the player talk through the same messages they would over UDP. 'idA' is the
-// id a's events carry (the server numbers its clients; a server's handler
-// shared by several pairs gives each a different id), 'idB' b's.
-pub fn pairInProcess(ha: EventHandler, idA: u32, hb: EventHandler, idB: u32) ConnectionPair {
+// order sent. Each end's stream (the pair's second and third values) gives Joined (with the Connection to
+// send through), then the other end's messages, and ends after its Left. This
+// is single player: the server actor and the player talk through the same
+// messages they would over UDP. 'idA' is the id a's events carry (the server
+// numbers its clients; a walker of several pairs' streams tells them apart by
+// it, so each gets a different id), 'idB' b's.
+pub fn pairInProcess(idA: u32, idB: u32) (ConnectionPair, NetEventGen, NetEventGen) {
   let cfg = NetConfig.defaults();
   let none = SocketAddr.localhost(0u16);
-  let a = Connection(connDirect, idA, ha, cfg, 0u64, none, None[Endpoint], UdpSender.none(), CancelGroup.make(), LinkConfig.perfect(), 0u64);
-  let b = Connection(connDirect, idB, hb, cfg, 0u64, none, None[Endpoint], UdpSender.none(), CancelGroup.make(), LinkConfig.perfect(), 0u64);
+  let hubA = EventHub();
+  let hubB = EventHub();
+  let eventsA = eventsOf(&hubA);
+  let eventsB = eventsOf(&hubB);
+  let a = Connection(connDirect, idA, hubA, true, cfg, 0u64, none, None[Endpoint], UdpSender.none(), CancelGroup.make(), LinkConfig.perfect(), 0u64);
+  let b = Connection(connDirect, idB, hubB, true, cfg, 0u64, none, None[Endpoint], UdpSender.none(), CancelGroup.make(), LinkConfig.perfect(), 0u64);
   a.link(b);
   b.link(a);
-  ConnectionPair(a, b)
+  (ConnectionPair(a, b), eventsA, eventsB)
 }
 
 // The driver of a simulated pair: a thread that ticks both ends every
@@ -857,11 +870,15 @@ fn simMain(var x: SimArgs) u32 {
 // b's do. The packets are real; only the socket is missing. A thread ticks
 // both ends, so the link's delays are real time (millisecond resolution).
 // Call stop() when done.
-pub fn pairSimulated(cfg: NetConfig, toB: LinkConfig, toA: LinkConfig, seed: u64, ha: EventHandler, idA: u32, hb: EventHandler, idB: u32) SimulatedPair {
+pub fn pairSimulated(cfg: NetConfig, toB: LinkConfig, toA: LinkConfig, seed: u64, idA: u32, idB: u32) (SimulatedPair, NetEventGen, NetEventGen) {
   let none = SocketAddr.localhost(0u16);
   let session = 0x5151515151515151u64;
-  let a = Connection(connSim, idA, ha, cfg, session, none, None[Endpoint], UdpSender.none(), CancelGroup.make(), toB, seed);
-  let b = Connection(connSim, idB, hb, cfg, session, none, None[Endpoint], UdpSender.none(), CancelGroup.make(), toA, seed ^ 0xA5A5A5A5A5A5A5A5u64);
+  let hubA = EventHub();
+  let hubB = EventHub();
+  let eventsA = eventsOf(&hubA);
+  let eventsB = eventsOf(&hubB);
+  let a = Connection(connSim, idA, hubA, true, cfg, session, none, None[Endpoint], UdpSender.none(), CancelGroup.make(), toB, seed);
+  let b = Connection(connSim, idB, hubB, true, cfg, session, none, None[Endpoint], UdpSender.none(), CancelGroup.make(), toA, seed ^ 0xA5A5A5A5A5A5A5A5u64);
   a.link(b);
   b.link(a);
   var stopTx: Sender[u32];
@@ -872,5 +889,5 @@ pub fn pairSimulated(cfg: NetConfig, toB: LinkConfig, toA: LinkConfig, seed: u64
   doneTx, doneRx = Channel[u32].make();
   let th = thread.start(SimArgs(a, b, stopRx, doneTx), &simMain);
   th.detach();
-  SimulatedPair(a, b, stopTx, doneRx)
+  (SimulatedPair(a, b, stopTx, doneRx), eventsA, eventsB)
 }

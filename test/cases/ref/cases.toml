@@ -659,6 +659,17 @@ description = "A '&uni' behind a '&mut' lent as '&uni' or '&imm' written out, as
 tags = ["typecheck"]
 diagnostics = 8
 
+[scenario.ref_typecheck_uni_typed_copy]
+category = "reject"
+description = "A '&uni' behind a '&' copied out by a typed declaration"
+tags = ["typecheck"]
+diagnostics = 1
+
+[scenario.ref_mut_copy_typed]
+category = "run"
+description = "A '&mut' behind a '&' copied out by 'let q = *r' and by a typed declaration, as a plain reference, a slice and a virtual reference"
+tags = ["typecheck", "flow", "genllvm", "runtime"]
+
 [scenario.ref_uni_lend_shared]
 category = "run"
 description = "A '&uni' behind a '&' lent as '&', behind a '&mut' lent as '&mut' and stored over, behind a '&uni' lent as '&uni', and a '&mut' copied out of a '&'"
@@ -696,6 +707,46 @@ diagnostics = 26
 [scenario.ref_flow_two_ways_to_uni_success]
 category = "run"
 description = "Two lists, one reference lent twice, two '&' readers, two 'mut', two fields as '&uni', an '&imm' of another value, two '&imm', and a '&' beside the way that writes"
+tags = ["flow", "genllvm", "runtime"]
+
+# A way to a '&uni' target held in a closure's captures or a struct's field, which the type does not
+# show, is seen by the loans the argument carries (row 1059). The success scenario runs the neighbours.
+[scenario.ref_flow_two_ways_held]
+category = "reject"
+description = "A way to a '&uni' target held in a closure capture, a closure's reborrow, or a struct field, beside another way; one closure holding both"
+tags = ["flow"]
+diagnostics = 5
+
+[scenario.ref_flow_two_ways_held_success]
+category = "run"
+description = "A closure or an object holding an unrelated borrow beside a '&uni' reference, and a closure writing through it called alone"
+tags = ["flow", "genllvm", "runtime"]
+
+# A reborrow made through a holder ('&mut *w.m', the holder a struct, an Rc[mut], a list element) is the way
+# the holder holds, and a call is not handed it beside another way to a '&uni' target (row 1252). The
+# success scenario runs holders of an unrelated borrow.
+[scenario.ref_flow_two_ways_reborrow]
+category = "reject"
+description = "A reborrow through a struct, an Rc[mut] or a list element holding '&mut *r', beside '&mut r' at one call"
+tags = ["flow"]
+diagnostics = 4
+
+[scenario.ref_flow_two_ways_reborrow_success]
+category = "run"
+description = "A reborrow through a struct, an Rc[mut] or a list element holding an unrelated borrow, beside a '&uni' reference"
+tags = ["flow", "genllvm", "runtime"]
+
+# Two borrows of different fields of one local are two places where the local holds each '&uni' by
+# value (row 1046). The success scenario runs them accepted, a struct passed by value included.
+[scenario.ref_flow_fields_apart]
+category = "reject"
+description = "Two borrows of one local that are not two places: the same field, the whole beside a field it holds a '&uni' in, a field and one inside it, a field borrowed into another, a field holding a borrow of what another reaches, and the same of a struct passed by value"
+tags = ["flow"]
+diagnostics = 8
+
+[scenario.ref_flow_fields_apart_success]
+category = "run"
+description = "Two borrows of different fields of one local, a struct passed by value included: two fields as '&uni', a field beside what another points at, the whole beside a field that holds no '&uni', and fields at two depths"
 tags = ["flow", "genllvm", "runtime"]
 
 # 'as' between references is only a legal coercion (safe-trust.html#reinterpret, "Reinterpretations that need trust");
@@ -926,8 +977,69 @@ category = "run"
 description = "A method called on a written dereference of '&S' and '&mut S', '(*r).get()' and '(*r).set(2)', borrows the place and runs"
 tags = ["typecheck", "genllvm", "runtime"]
 
+[scenario.ref_deref_pointer_receiver_borrowed]
+category = "run"
+description = "A method called through a raw pointer with the borrow spelled out, '(&mut *p).push(1)' and '(&*p).len()', runs"
+tags = ["typecheck", "genllvm", "runtime"]
+
 [scenario.ref_typecheck_deref_pointer_receiver]
 category = "reject"
 description = "A method called on a written dereference of a raw pointer, '(*p).get()', is ErrorNoCandidate until 'trust' exists"
 tags = ["typecheck"]
 diagnostics = 1
+
+# A borrow of '*r', and anything taken through it, is a loan on what 'r' points at, met
+# by a change through any path that reaches there. ref_reborrow_through_success runs
+# what stays accepted.
+[scenario.ref_flow_reborrow_through]
+category = "reject"
+description = "A change through '&mut r' or '&uni r' while a borrow of '*r', or one taken through it, is still used: a store, a push, a swap, a callee, a closure, a struct holding both ways, and a reference held in a field"
+tags = ["flow"]
+diagnostics = 14
+
+[scenario.ref_reborrow_through_success]
+category = "run"
+description = "A view through a reborrow of '*r' done with before '*r' is changed through another path, 'r' repointed through '&mut r', and '*r' read through '&r'"
+tags = ["flow", "genllvm", "runtime"]
+
+# A view into a collection taken through a borrow of a variable holding a '&uni' is
+# held against a change made by that variable's name. ref_uni_view_through_success
+# runs what stays accepted.
+[scenario.ref_flow_uni_view_through]
+category = "reject"
+description = "A view through 'r = &u' of a '&uni', then a push or clear through 'u': direct, through '&**r', a parameter, three deep, a struct holding 'r', a field's reference, an owned list and a loop; and a push through a second '&uni' field, refused until loans are per field"
+tags = ["flow"]
+diagnostics = 10
+
+[scenario.ref_uni_view_through_success]
+category = "run"
+description = "The view through 'r = &u' done with before the push, a push of another list, and reads beside the view"
+tags = ["flow", "genllvm", "runtime"]
+
+# A '&uni' made a virtual reference or a slice is borrowed from, as when handed on as the plain
+# reference: a write through it while the view is used is refused. ref_uni_convert_success
+# runs what stays accepted. Row 1047.
+[scenario.ref_flow_uni_convert_loan]
+category = "reject"
+description = "A '&uni' made a virtual reference ('&<imm Named') or a slice ('&imm Array[i32]'), then written to through the '&uni' while the view is used: a list replaced, a field written, an element written, a call's result held, a '&<uni' and a '&uni' slice written beside it, a base it extends (a cast, not a conversion); beside the plain '&imm' controls"
+tags = ["flow"]
+diagnostics = 9
+
+[scenario.ref_uni_convert_success]
+category = "run"
+description = "A '&uni' made a virtual reference or a slice, the view done with before the '&uni' is written to or read through again: '&<imm', '&imm' slice, '&mut' slice, '&<mut', a call twice with a write between, and a '&uni' parameter; values checked"
+tags = ["flow", "genllvm", "runtime"]
+
+# A '&uni' held under a read-only '&' lends only '&' of itself (the viewpoint rule): a pattern
+# naming a permission that may write on it is refused. A '& &mut', a '&mut &uni' and a '&uni' in a
+# local keep their '&mut' patterns (ref_uni_read_path_success). Row 1048.
+[scenario.ref_typecheck_uni_read_path_pattern]
+category = "reject"
+description = "A '&mut' pattern, written as a variant ('&mut Circle(c)', in a 'match' and an 'if let') or a trait ('&<mut Meas(m)'), on a '&uni' held under a '&' (one '&' or two); the '&uni' pattern there stays refused as a shared place"
+tags = ["typecheck"]
+diagnostics = 6
+
+[scenario.ref_uni_read_path_success]
+category = "run"
+description = "'&mut' patterns on a '&mut &uni', a '& &mut' and a local '&uni', and the plain, '&' and '&<' patterns on a '& &uni': values checked"
+tags = ["typecheck", "genllvm", "runtime"]

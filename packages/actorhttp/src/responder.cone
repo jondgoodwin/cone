@@ -1,0 +1,348 @@
+// The handler that returns its response (the package's header, A HANDLER THAT RETURNS ITS RESPONSE): the request and
+// response values, the actor trait a program writes, and the queue route's pair. The connection's side of it is in
+// serverexchanges.cone, the same for HTTP/1.1, HTTP/2 and HTTP/3.
+
+// What a program writes to answer requests by returning a response: an actor trait, so that 'handle' may await. A route
+// names its factory ('HttpRoutes.respond'), and one handler is made as HttpHandler's are: one for each HTTP/2 or HTTP/3
+// stream, one for an HTTP/1.1 connection's requests in order. The connection awaits 'handle' and sends what it returns,
+// so a request has one final response, its head before its body, and nothing changes its status afterwards. No deadline
+// limits it: a handler that never answers holds its request until the client, the connection or shutdown ends it
+pub actor trait HttpHandler {
+  pub async fn handle(self, req: HttpRequest) HttpResponse;
+}
+
+// A request, as it is handed to 'HttpHandler.handle' or to 'server.next()': its head, where it came from, the
+// request's cancel group and its body. It is handed over at the request's head (the body may still be arriving). The
+// group is cancelled when the request is given up before its response is whole: the client resets the stream or the
+// connection ends, a body is past its limit (the server's 413), or the server's shutdown deadline passes. The handler
+// passes it to what it awaits ('IoLimits.within(req.group)'); 'handle' is also sent in it, so 'actors.currentGroup()' is it
+pub struct HttpRequest is Move {
+  pub head: RequestHead;
+  pub peer: SocketAddr;          // the client's address
+  pub secure: bool;              // it came through TLS
+  pub group: CancelGroup;
+  pub body: HttpRequestBody;
+  conn: ExchangeHost;
+  stream: u32;
+  rid: u64;
+  recycles: bool;               // HTTP/1.1 'respond' route: the head's storage goes back to the connection when this is dropped
+
+  // The request is done with: its head's storage goes back to the connection, which lends it to the core to read
+  // the next request into (as the old Exchange's drop did, until row 1136), so a kept-alive request allocates no head
+  fn final(self: &uni) {
+    if recycles {
+      var spare = RequestHead();
+      spare <-> head;
+      conn.xRecycle(spare);
+    }
+  }
+
+  // The target's path: everything before a '?'
+  pub fn path(self: &) &str {pathOf(head.target.view())}
+
+  // The target's query: everything after the '?', or "" if there is none
+  pub fn query(self: &) &str {
+    let t = head.target.view() as &Array[u8];
+    var i = 0usize;
+    while i < t.len && t[i] != '?' {i = i + 1usize;}
+    if i >= t.len {return "";}
+    &t[i + 1usize ..] as &str
+  }
+
+  // The method's token: 'GET', or an extension's spelling
+  pub fn methodName(self: &) &str {head.methodName()}
+
+  // The first value of a header field, as text, or "" when there is none
+  pub fn header(self: &, name: &str) &Array[u8] {
+    head.headers.get(name) || "" as &Array[u8]
+  }
+
+  // An interim response (a 1xx other than 101, such as 103 Early Hints), sent to the client before the final one. Not
+  // awaited. It is a message to the connection: one that arrives after the final head, or after the request is gone,
+  // is dropped there, and an HTTP/1.0 client is sent none
+  pub fn interim(self: &, head: ResponseHead, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
+    if head.status < 100u16 || head.status > 199u16 || head.status == 101u16 {
+      die("actorhttp: an interim response takes a 1xx status other than 101", file, line);
+    }
+    if head.headers.has("Content-Length") || head.headers.has("Transfer-Encoding") {
+      die("actorhttp: an interim response has no body, so no framing fields", file, line);
+    }
+    conn.xInterim(stream, rid, head);
+  }
+}
+
+// A request's body read in pieces, as 'req.body.pieces()' gives it: an async two-way generator. Each
+// 'await g.next(back)' gives the next piece, 'back' being the buffer of an earlier one (or None), then None once the body
+// is whole. A failure is yielded as the Err, a BodyError in its AnyError, and nothing follows it. It is a stages.PieceGen,
+// so a stage or whatever else walks a byte stream takes it as it is
+pub alias HttpBodyPieces = PieceGen;
+
+// What the generator holds of its connection. Dropped before the body's end (the generator dropped, never stepped, or
+// its walker gone) it tells the connection to discard what arrives
+struct BodyTap is Move {
+  conn: Option[ExchangeHost];    // None: nothing left to read
+  stream: u32;
+  rid: u64;
+
+  fn final(self: &uni) {
+    #if #defined("MUT_NO_DROP") {} #else {
+      match &conn {
+        case let &Some(c) {c.xBodyDrop(stream, rid);}
+        else {}
+      }
+    }
+  }
+}
+
+// The read of one piece: a behaviour of the connection, which answers it when it has one
+fn readPiece(cc: ExchangeHost, sid: u32, rid: u64) actors.Awaitable[Result[Option[IoBuf], BodyError]] {
+  actors.Awaitable[Result[Option[IoBuf], BodyError]].make(
+    fn(rp: actors.ReplyOf[Result[Option[IoBuf], BodyError]]) [cc, sid, rid] {cc.xBodyPiece(sid, rid, rp);})
+}
+
+// The generator itself. 'taken': the body was taken already, which is all it says. The buffer handed back goes home to
+// its pool before the next read is made, so a stream holds none while it waits
+async fn walkBody(var tap: BodyTap, taken: bool) yields fn(back: Option[IoBuf]) PieceItem {
+  if taken {
+    yield Err[IoBuf, AnyError](AnyError.from(BodyError.taken()));
+    return;
+  }
+  while true {
+    {
+      var home = None[IoBuf];
+      home <-> back;
+    }
+    var host = None[ExchangeHost];
+    match &tap.conn {
+      case let &Some(c) {host = Some[ExchangeHost](*c);}
+      else {}
+    }
+    match host {
+      case let Some(c) {
+        let got = await readPiece(c, tap.stream, tap.rid);
+        match got {
+          case var Ok(more) {
+            match more {
+              case var Some(piece) {yield Ok[IoBuf, AnyError](piece);}
+              case is None {tap.conn = None;}
+            }
+          }
+          case var Err(e) {
+            tap.conn = None;
+            yield Err[IoBuf, AnyError](AnyError.from(e));
+          }
+        }
+      }
+      case is None {return;}
+    }
+  }
+}
+
+// A request's body: the connection holds it until it is taken, whole by 'all' or in pieces by 'pieces'. A request
+// dropped with its body not taken declines it: the connection discards what arrives and releases its flow-control
+// credit, so the peer does not stall
+pub struct HttpRequestBody is Move {
+  conn: Option[ExchangeHost];    // None: there is nothing to take (the request has no body)
+  stream: u32;
+  rid: u64;
+  taken: bool;
+
+  // The whole body, once: answered when it has all arrived, an 'Expect: 100-continue' answered at the call. Past 'limit'
+  // bytes the answer is Err (BodyError.tooLarge) and the server answers 413 itself, if no response head has gone, so
+  // what 'handle' returns is then dropped. Err (cancelled) if the request is gone. A second call gets nothing and
+  // answers Err (BodyError.taken)
+  pub fn all(self: &mut, limit: usize) actors.Awaitable[Result[String, BodyError]] {
+    if taken {
+      return actors.Awaitable[Result[String, BodyError]].make(
+        fn(rp: actors.ReplyOf[Result[String, BodyError]]) {rp.answer(Err[String, BodyError](BodyError.taken()));});
+    }
+    taken = true;
+    match &conn {
+      case let &Some(c) {
+        let cc = *c;
+        let sid = stream;
+        let r = rid;
+        let most = limit;
+        return actors.Awaitable[Result[String, BodyError]].make(
+          fn(rp: actors.ReplyOf[Result[String, BodyError]]) [cc, sid, r, most] {cc.xBodyAll(sid, r, most, rp);});
+      }
+      else {}
+    }
+    actors.Awaitable[Result[String, BodyError]].make(
+      fn(rp: actors.ReplyOf[Result[String, BodyError]]) {rp.answer(Ok[String, BodyError](String()));})
+  }
+
+  // The body in pieces, once: a generator that the handler may walk, or hand to whatever walks it (another actor, a
+  // stage, a response). The connection keeps what has arrived, up to the stream's flow-control window, and releases a
+  // piece's credit as it answers the read of it, so a walker that is slow holds the peer back. The first read answers an
+  // 'Expect: 100-continue'. A walker with a limit of its own counts the pieces and returns a 413; dropping the
+  // generator, read or not, discards the rest. A request that is gone yields Err (BodyError.cancelled, in the item's
+  // AnyError), and so does a body given up because its exchange ended before it was read (when 'handle' returns a
+  // whole response; a streamed one, when its last piece has gone or its stream is reset). A body already taken yields
+  // Err (BodyError.taken)
+  pub fn pieces(self: &mut) HttpBodyPieces {
+    let again = taken;
+    taken = true;
+    var from = None[ExchangeHost];
+    if !again {
+      match &conn {
+        case let &Some(c) {from = Some[ExchangeHost](*c);}
+        else {}
+      }
+    }
+    Uni(walkBody(BodyTap(from, stream, rid), again))
+  }
+
+  fn final(self: &uni) {
+    if !taken {
+      match &conn {
+        case let &Some(c) {c.xBodyDrop(stream, rid);}
+        else {}
+      }
+    }
+  }
+}
+
+// What a response's body is: nothing, bytes, or a generator of pieces that the connection walks
+enum HttpBody {
+  struct Empty {}
+  struct Bytes {data: String;}
+  struct Streamed {pieces: Option[PieceGen];}
+  struct Sized {length: u64; pieces: Option[PieceGen];}
+}
+
+// A response: its head (status 200 to 599; the framing fields are the core's to write) and its body: none, whole, or a
+// generator of pieces ('stream'). The head is the program's to change until the response is returned
+// ('head.headers.add'). A handler that returns a response with a status or framing field that is not allowed is
+// answered 500 in its place, and a streamed body is then dropped unwalked.
+//
+// A HANDLER THAT RETURNS ITS RESPONSE CANNOT SEND TRAILERS YET
+pub struct HttpResponse is Move {
+  pub head: ResponseHead;
+  body: HttpBody;
+
+  // A response of 'status' with no body
+  pub fn empty(status: u16, file: &Array[u8] = srcFile(), line: u32 = srcLine()) HttpResponse {
+    let head = ResponseHead.make(status);
+    checkResponseHead(&head, file, line);
+    let body: HttpBody = HttpBody.Empty;
+    HttpResponse(head, body)
+  }
+
+  // A response of 'status' with these bytes, sent with their Content-Length
+  pub fn bytes(status: u16, data: String, file: &Array[u8] = srcFile(), line: u32 = srcLine()) HttpResponse {
+    let head = ResponseHead.make(status);
+    checkResponseHead(&head, file, line);
+    let body: HttpBody = HttpBody.Bytes(data);
+    HttpResponse(head, body)
+  }
+
+  // A response with a head of the program's and these bytes ('' for none)
+  pub fn of(head: ResponseHead, data: String, file: &Array[u8] = srcFile(), line: u32 = srcLine()) HttpResponse {
+    checkResponseHead(&head, file, line);
+    let body: HttpBody = HttpBody.Bytes(data);
+    HttpResponse(head, body)
+  }
+
+  // A response whose body is 'pieces', walked by the connection after the head has gone (the package's header, A
+  // STREAMED RESPONSE BODY). The generator is a stages.PieceGen, so 'req.body.pieces()', a stage's output or an
+  // HttpClient's 'BodyStream.body' goes in as it is, and a program's own is wrapped: 'Uni(feed(source))'. It must be
+  // Sendable: one that borrows the handler's state does not compile
+  pub fn stream(head: ResponseHead, pieces: PieceGen, file: &Array[u8] = srcFile(), line: u32 = srcLine()) HttpResponse {
+    checkResponseHead(&head, file, line);
+    let body: HttpBody = HttpBody.Streamed(Some[PieceGen](pieces));
+    HttpResponse(head, body)
+  }
+
+  // 'stream' with a declared length: the connection sends it as the Content-Length (on HTTP/1.1 too, which then does
+  // not go chunked) and counts the bytes it walks. The length is a promise the body keeps exactly: a piece that would
+  // pass it is not sent, not even the part that fits, and the generator's end before it is reached, are both a broken
+  // body, as an Err is (the package's header, A STREAMED RESPONSE BODY, THE END). A proxy may pass a back end's length on
+  pub fn sized(head: ResponseHead, length: u64, pieces: PieceGen, file: &Array[u8] = srcFile(), line: u32 = srcLine()) HttpResponse {
+    checkResponseHead(&head, file, line);
+    let body: HttpBody = HttpBody.Sized(length, Some[PieceGen](pieces));
+    HttpResponse(head, body)
+  }
+}
+
+// A request on its way into 'handle', and the answer it is to give
+struct Asking is Move {
+  request: Option[HttpRequest];
+  answer: Option[actors.Future[HttpResponse]];
+}
+
+// An empty box for 'askHandler': a connection actor makes one when it begins
+fn newAsking() Arc[Mutex, Asking] {
+  Arc[Mutex, Asking](Asking(None[HttpRequest], None[actors.Future[HttpResponse]]))
+}
+
+// 'handle', sent in the request's cancel group, so that the handler runs in it; its answer is kept for the connection
+// to await in its own group. (What 'withGroup' runs may change nothing it holds, so both pass through a Mutex)
+// The box ('newAsking') is the connection actor's, one kept for its life and reused: it is empty again when this
+// returns, and the use is synchronous inside the actor, so a request makes no box of its own (row 1147)
+fn askHandler(h: HttpHandler, req: HttpRequest, kept: &Arc[Mutex, Asking]) actors.Future[HttpResponse] {
+  let group = req.group;
+  let box = *kept;
+  {
+    let asking = &mut *box;
+    asking.request = Some[HttpRequest](req);
+  }
+  actors.withGroup(&group, fn() [box, h] {
+    let asking = &mut *box;
+    match asking.request.take() {
+      case var Some(r) {
+        let f: actors.Future[HttpResponse] = h.handle(r);
+        asking.answer = Some[actors.Future[HttpResponse]](f);
+      }
+      else {}
+    }
+  });
+  let asking = &mut *box;
+  asking.answer.take().unwrap()
+}
+
+// Where the response to a request of the queue route goes: 'reply.answer(response)', once. It may be handed to another
+// actor. One let go unanswered answers 500, as a handler that returns nothing does
+pub struct HttpReply is Sendable {
+  to: Option[actors.ReplyOf[HttpResponse]];     // None: answered
+
+  pub fn answer(var self: HttpReply, response: HttpResponse) {
+    match self.to.take() {
+      case var Some(rp) {rp.answer(response);}
+      else {}
+    }
+  }
+
+  fn final(self: &uni) {
+    match to.take() {
+      case var Some(rp) {
+        var head = ResponseHead.make(500u16);
+        head.headers.add("Content-Type", "text/plain; charset=utf-8");
+        rp.answer(HttpResponse.of(head, String.from("the handler gave no answer")));
+      }
+      else {}
+    }
+  }
+}
+
+// The queue route's request for a program that answers by a value: 'server.next()' gives the request, and the
+// reply the response goes into
+pub struct HttpQueuedRequest is Move {
+  pub request: HttpRequest;
+  pub reply: HttpReply;
+}
+
+// A request on its way to the 'next()' that takes it (the closure that hands it over runs once, but moves
+// nothing out of what it captures, so it takes it from a Mutex)
+struct Offer is Move {
+  request: HttpRequest;
+  taker: actors.ReplyOf[Result[HttpQueuedRequest, ServerError]];
+}
+
+fn handOver(box: &Arc[Mutex, Option[Offer]], reply: actors.ReplyOf[HttpResponse]) {
+  let slot = &mut **box;
+  let o = slot.take().unwrap();
+  let request, taker = o.(request, taker);
+  let to = HttpReply(Some[actors.ReplyOf[HttpResponse]](reply));
+  taker.answer(Ok[HttpQueuedRequest, ServerError](HttpQueuedRequest(request, to)));
+}

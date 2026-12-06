@@ -8,7 +8,7 @@
 //   3. /over: an event of 1.5 MiB (past the reader's limit of 1 MiB), then more: the events() reader
 //      is answered a failure at Stage.Limit, the source is stopped (the server's writes fail), every
 //      buffer is home;
-//   4. a body already read from cannot be read as events: 'next' answers a cancel.
+//   4. a body already read from may still be read as events: they carry on with the rest.
 
 mod bodyevents;
 
@@ -17,15 +17,16 @@ import libc;
 import thread;
 import time use Instant, Duration;
 import sync use Channel, Sender, Receiver;
-import collections use List, String;
-import iocore use SocketAddr;
+import collections use List, String, AnyError;
+import iocore use SocketAddr, Cause;
 import http use *;
 import httpclient use Request;
 import sse;
 import actors;
 import aio;
-import iobuf;
-import actorhttp use HttpClient, Server, ServerConfig, Exchange, FetchError;
+import iobuf use IoBuf;
+import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpHandler, HttpRequest, HttpResponse, FetchError;
+import cancelgroups use Cancelled;
 
 fn yes(b: bool) &str {if b {"yes"} else {"NO"}}
 
@@ -48,6 +49,49 @@ fn allHome() bool {
   u64.from(iobuf.stats().lentBytes) == 0u64
 }
 
+// A body's step in the shape the checks here read: its text, None at the end, else why not
+fn asText(step: Option[Result[IoBuf, AnyError]]) Result[Option[String], FetchError] {
+  match step {
+    case var Some(item) {
+      match item {
+        case var Ok(b) {Ok[Option[String], FetchError](Some[String](String.fromBytes(b.view())))}
+        case let Err(e) {Err[Option[String], FetchError](asFetchError(&e))}
+      }
+    }
+    case is None {Ok[Option[String], FetchError](None[String])}
+  }
+}
+
+// An event stream's step in the shape the checks here read
+fn asEvent(step: Option[Result[sse.Event, AnyError]]) Result[Option[sse.Event], FetchError] {
+  match step {
+    case var Some(item) {
+      match item {
+        case var Ok(ev) {Ok[Option[sse.Event], FetchError](Some[sse.Event](ev))}
+        case let Err(e) {Err[Option[sse.Event], FetchError](asFetchError(&e))}
+      }
+    }
+    case is None {Ok[Option[sse.Event], FetchError](None[sse.Event])}
+  }
+}
+
+// The FetchError a step's error holds; a cut walker's Cancelled as the FetchError of its cause
+fn asFetchError(e: &AnyError) FetchError {
+  match e.downcastRef[FetchError]() {
+    case let Some(fe) {
+      if fe.isCancelled() {FetchError.cancelled()}
+      else if fe.isTimedOut() {FetchError.timedOut()}
+      else {FetchError.failed(fe.failure.clone())}
+    }
+    else {
+      match e.downcastRef[Cancelled]() {
+        case let Some(c) {if c.cause == Cause.TimedOut {FetchError.timedOut()} else {FetchError.cancelled()}}
+        else {FetchError.cancelled()}
+      }
+    }
+  }
+}
+
 // ---------------------------------------------------------------------------
 // The server
 // ---------------------------------------------------------------------------
@@ -58,80 +102,101 @@ fn eventText(i: u64) String {
   s
 }
 
-actor Handler {
-  ex: Exchange;
+// ROW 1136: the old handler wrote events with startEvents/sendEvent and learned of a departed reader from a failed
+// write. On the responder path the events are a streamed generator (eventPiece, as events.cone's, until the SSE helper
+// is built), and the departure is the generator being dropped: 'Leaving's final counts it in 'stopped'.
+struct Leaving is Move {
+  n: u64;
 
-  pub async fn run(self) {
-    let path = String.from(ex.request.path());
+  fn final(self: &uni) {stopped.add(1u64);}
+}
+
+fn piece(s: &str) IoBuf {
+  var b = IoBuf(s.len() + 1usize);
+  _ = b.append(s);
+  b
+}
+
+fn eventPiece(ev: &sse.Event) IoBuf {
+  let s = ev.encode();
+  piece(s.view())
+}
+
+fn eventHead() ResponseHead {
+  var head = ResponseHead.make(200u16);
+  head.headers.add("Content-Type", "text/event-stream");
+  head.headers.add("Cache-Control", "no-cache");
+  head
+}
+
+// 300 events, then the end
+async fn threeHundred() yields fn(back: Option[IoBuf]) Result[IoBuf, AnyError] {
+  var i = 0u64;
+  while i < 300u64 {
+    let e = sse.Event.message(eventText(i).view());
+    yield Ok[IoBuf, AnyError](eventPiece(&e));
+    i = i + 1u64;
+  }
+}
+
+// Events every 2 ms until the reader has gone (the generator dropped)
+async fn endless(var gone: Leaving) yields fn(back: Option[IoBuf]) Result[IoBuf, AnyError] {
+  while true {
+    let e = sse.Event.message(eventText(gone.n).view());
+    yield Ok[IoBuf, AnyError](eventPiece(&e));
+    gone.n = gone.n + 1u64;
+    let z = await aio.sleep(Duration.fromMillis(2i64));
+  }
+}
+
+// An event of 1.5 MiB, then events until the reader has gone
+async fn over(var gone: Leaving) yields fn(back: Option[IoBuf]) Result[IoBuf, AnyError] {
+  var big = String();
+  var k = 0usize;
+  while k < 1572864usize {big.append("x"); k = k + 1usize;}
+  let e = sse.Event.message(big.view());
+  yield Ok[IoBuf, AnyError](eventPiece(&e));
+  while true {
+    let e2 = sse.Event.message("after");
+    yield Ok[IoBuf, AnyError](eventPiece(&e2));
+    let z = await aio.sleep(Duration.fromMillis(2i64));
+  }
+}
+
+actor Handler is HttpHandler {
+  n: u64;
+  fn init(self: &new) {*self = Self(n: 0u64);}
+
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    let path = String.from(req.path());
     let p = path.view();
-    ex.startEvents();
     if p == "/events/300" {
-      var i = 0u64;
-      while i < 300u64 {
-        let e = sse.Event.message(eventText(i).view());
-        let w = await ex.sendEvent(&e);
-        i = i + 1u64;
-      }
-      let f = await ex.finish();
+      HttpResponse.stream(eventHead(), Uni(threeHundred()))
     } else if p == "/endless" {
-      var going = true;
-      var i = 0u64;
-      while going {
-        let e = sse.Event.message(eventText(i).view());
-        let w = await ex.sendEvent(&e);
-        match w {
-          case is Ok {i = i + 1u64;}
-          case is Err {going = false;}
-        }
-        thread.sleep(Duration.fromMillis(2i64));
-      }
-      stopped.add(1u64);
+      HttpResponse.stream(eventHead(), Uni(endless(Leaving(0u64))))
     } else {
-      // an event of 1.5 MiB, then events until a write fails
-      var big = String();
-      var k = 0usize;
-      while k < 1572864usize {big.append("x"); k = k + 1usize;}
-      let e = sse.Event.message(big.view());
-      let w = await ex.sendEvent(&e);
-      var going = true;
-      while going {
-        let e2 = sse.Event.message("after");
-        let w2 = await ex.sendEvent(&e2);
-        match w2 {
-          case is Ok {}
-          case is Err {going = false;}
-        }
-        thread.sleep(Duration.fromMillis(2i64));
-      }
-      stopped.add(1u64);
+      HttpResponse.stream(eventHead(), Uni(over(Leaving(0u64))))
     }
   }
+}
+
+fn makeHandler() HttpHandler {
+  let h = Handler();
+  let r: HttpHandler = h;
+  r
 }
 
 actor Acceptor {
   server: Server;
 
   pub async fn open(self, ports: Sender[u16]) {
-    let r = await actorhttp.listen(SocketAddr.localhost(0u16), ServerConfig.make());
+    let r = await actorhttp.listen(SocketAddr.localhost(0u16), ServerConfig.make().routes(HttpRoutes.make().respond("", "/", &makeHandler)));
     var res = r;
     match &mut res {
       case var &mut Ok(ok) {server <-> *ok;}
       case let &mut Err(e) {printStr("listen failed\n"); libc.exit(1i32);}
     }
     ports.send(server.port());
-  }
-
-  pub async fn serve(self) {
-    while true {
-      let n = await server.next();
-      match n {
-        case var Ok(ok) {
-          let h = Handler(ok);
-          h.run();
-        }
-        case let Err(e) {break;}
-      }
-    }
   }
 
   pub async fn stop(self) {
@@ -170,7 +235,7 @@ actor Reader {
         var going = true;
         var clean = false;
         while going {
-          let e = await es.next();
+          let e = asEvent(await es.events.next());
           match e {
             case let Ok(ok) {
               match ok {
@@ -206,7 +271,7 @@ actor Reader {
           let es = bs.events();
           var got = 0u64;
           while got < 2u64 {
-            let e = await es.next();
+            let e = asEvent(await es.events.next());
             match e {
               case let Ok(ok) {got = got + 1u64;}
               case let Err(er) {got = 100u64;}
@@ -228,7 +293,7 @@ actor Reader {
     match r {
       case var Ok(bs) {
         let es = bs.events();
-        let e = await es.next();
+        let e = asEvent(await es.events.next());
         match e {
           case let Ok(ok) {printStr("over: an event arrived, NO\n");}
           case let Err(er) {
@@ -248,16 +313,12 @@ actor Reader {
     let r = await client.stream(Request.get(u.view()));
     match r {
       case var Ok(bs) {
-        let p = await bs.read();
+        let p = asText(await bs.body.next(None[IoBuf]));
         let es = bs.events();
-        let e = await es.next();
+        let e = asEvent(await es.events.next());
         match e {
-          case let Ok(ok) {printStr("read first: events arrived, NO\n");}
-          case let Err(er) {
-            printStr("read first: events() answers a cancel: ");
-            printStr(yes(er.isCancelled()));
-            printStr("\n");
-          }
+          case let Ok(ok) {printStr("read first: events() carries on with the rest: yes\n");}
+          case let Err(er) {printStr("read first: events() answers a failure, NO\n");}
         }
       }
       case let Err(er) {printStr("no head\n");}
@@ -275,7 +336,6 @@ fn main() i32 {
     let acceptor = Acceptor(Server.none());
     acceptor.open(ptx.clone());
     let port = prx.recv() || 0u16;
-    acceptor.serve();
     printStr("the server listens: ");
     printStr(yes(port != 0u16));
     printStr("\n");

@@ -8,8 +8,8 @@
 // http3.Connection over each, feeds QUIC the datagrams that came, HTTP/3 the
 // stream bytes QUIC delivered, QUIC what HTTP/3 writes, and the kernel the
 // datagrams QUIC makes; it wakes each connection at its wake time. It never
-// waits and starts no thread: it is a service the aio package hosts on its
-// I/O thread (aio.Hosted, by its methods), or a lone thread's loop drives.
+// waits and starts no thread: a thread's loop drives it, by its methods
+// (turn, complete, wakeAt, end).
 //
 //   mod get;
 //   import collections use List;
@@ -72,8 +72,8 @@
 // tests/h3value.cone builds them directly (it needs injectStreamSkew; the seam for that is an open question). The
 // actors reach a connection only through Acceptor and Connector. H3Counts and protoFailure are package-private.
 //
-// THE DRIVER. One per Loop, driven by the loop's thread. It is a hosted
-// service by its methods (aio's trait Hosted): 'turn(lp)' moves every
+// THE DRIVER. One per Loop, driven by the loop's thread. It is driven by four
+// methods (once aio's Hosted contract; aio no longer hosts services): 'turn(lp)' moves every
 // connection a completion, a call or its wake time has touched as far as it
 // can go; 'complete(lp, &mut c)' takes a completion whose token is its own
 // (the driver's mark in the top byte, its number in the next; true) and
@@ -81,13 +81,13 @@
 // (now when work or events are ready; else the earliest connection's wake
 // time); 'end(lp)' resets every connection and closes every socket, the Loop
 // still alive. Its events wait in the driver until 'takeEvents(out)' moves
-// them: the service hosting it (actorhttp's, in time) takes them in its own
-// turn, as it pumps httpconn's Drivers. 'pump(lp, out)' is turn then
+// them: whatever drives it takes them in its own turn, as it pumps httpconn's
+// Drivers. 'pump(lp, out)' is turn then
 // takeEvents; 'poll(lp, until, out)' is the whole round for a thread that
 // drives nothing else: pump, poll the loop until the earlier of 'until' and
 // wakeAt, complete each answer (one not the driver's is dropped, counted),
 // pump. Several drivers may share a loop, each completion offered to one
-// after another, as aio's I/O thread offers them to its services: no two live
+// after another: no two live
 // drivers have the same number (256 numbers, taken in turn).
 //
 // CONNECTIONS. 'connect(lp, addr, serverName, token)' binds a UDP socket of
@@ -142,21 +142,20 @@
 // THE BUFFER POOL FULL. Every buffer the stack makes for a peer's bytes (a
 // receive's, a datagram's, a body piece's, HTTP/3's stream output) is made
 // with iobuf's tryMake. A refusal (the pool within its reserve of maxBytes)
-// that one request stream met gives that stream up, and the connection goes on:
-// an exchange refused a buffer for its HTTP/3 output, for a body piece or for
-// a copy of its stream's bytes fails Overloaded, its stream reset
-// (H3_INTERNAL_ERROR, or H3_REQUEST_REJECTED for a request the program has not
-// had); a datagram refused is sent a few milliseconds later. What every stream
-// depends on (a client socket's receive, the control and QPACK streams, a copy
-// of a stream's bytes in the events) ends the connection that needed it,
-// Overloaded, and its buffers go back: the requests on it fail Overloaded
-// ('unsent' as before), and its Closed carries Overloaded. Its CONNECTION_CLOSE
-// goes only if a buffer is to be had. Two places end nothing: connect and
-// listen answer Overloaded and make nothing; a listener's receive serves every
-// connection, so one refused a buffer is owed, and the next turn (and a
-// wakeStep later while it is still refused) makes it again.
-// stats().bufferRefused counts the refusals. tests/refused.cone and
-// tests/h3credit.cone fill the pool.
+// ends the connection that needed it, Overloaded, and its buffers go back: the
+// requests on it fail Overloaded ('unsent' as before), and its Closed carries
+// Overloaded. Its CONNECTION_CLOSE goes only if a buffer is to be had. On
+// HTTP/3 a refused REQUEST stream (its response's head, trailers or a body
+// block, a body copy of the program's) is reset alone, H3_REQUEST_REJECTED if
+// the program has not seen the request else H3_INTERNAL_ERROR, and fails
+// Overloaded; the connection ends only for its shared streams (control,
+// QPACK) or a receive. The encoder forgets the refused section's references
+// as a Stream Cancellation would. Two
+// places end no connection: connect and listen answer Overloaded and make
+// nothing; a listener's receive serves every connection, so one refused a
+// buffer is owed, and the next turn (and a wakeStep later while it is still
+// refused) makes it again. stats().bufferRefused counts the refusals.
+// tests/refused.cone fills the pool.
 //
 // WAKE TIMES. QUIC has no handleTimeout: a connection's wake time
 // (quic's wakeAt) that has come is acted on by the next pollTransmit, which
@@ -307,7 +306,8 @@
 // enough connections, fills it; the pool's refusal then ends whichever
 // connection asks next, honest ones included. So the cost lands on the
 // connection that causes it, as for HTTP/1.1 and HTTP/2 (a refusal ends the
-// connection that asked), in two parts. (1) Each connection has a budget for
+// connection that asked; on HTTP/3 a refused request stream is reset, see THE
+// BUFFER POOL FULL), in two parts. (1) Each connection has a budget for
 // the blocks its streams hold BEYOND their bytes: in the driver's records and
 // HTTP/3's, a smallest block per buffer less the bytes in it, counted after
 // each round of its turn. Over it, the connection ends Overloaded

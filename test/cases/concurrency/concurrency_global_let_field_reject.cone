@@ -1,0 +1,29 @@
+// Row 970. A 'var' global struct passes the shareable-globals rule only if each field is reached
+// through synchronized operations, or is a 'let' field of a type a 'let' global may have. A 'let'
+// field is not skipped: one holding a single-thread owner (an Rc) is refused, since two
+// threads reading the global would both touch its count (row 970's probe race_letfield: ASan on
+// master, heap-use-after-free). A 'let' field of a Shareable type, and a struct whose fields are
+// all atomics, are accepted.
+
+mod concurrency_global_let_field_reject;
+
+struct Tcb { pub n: i64; }
+
+struct HoldsRc { pub let t: Rc[mut, Tcb]; }
+struct HoldsImmRc { pub let t: Rc[imm, Tcb]; }
+struct Plain { pub let n: i64; pub hits: Atomic[i64]; }
+struct Counters { pub hits: Atomic[i64]; pub misses: Atomic[i64]; }
+
+var rcHolder: HoldsRc;                  //~ ErrorGlobalShare "Global rcHolder (HoldsRc) is a plain 'var'"
+var immHolder: HoldsImmRc;              //~ ErrorGlobalShare "Global immHolder (HoldsImmRc) is a plain 'var'"
+var plain: Plain;
+var counters: Counters;
+
+fn @initpure init() {
+  rcHolder = HoldsRc(Rc[mut, Tcb](Tcb(0i64)));
+  immHolder = HoldsImmRc(Rc[imm, Tcb](Tcb(0i64)));
+  plain = Plain(1i64, Atomic[i64].of(0i64));
+  counters = Counters(Atomic[i64].of(0i64), Atomic[i64].of(0i64));
+}
+
+fn main() {}

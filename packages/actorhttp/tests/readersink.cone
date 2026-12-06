@@ -1,20 +1,18 @@
-// The readers of a response, now sinks: 'stream' reads through a stages.ReaderSink and
-// 'events' through the package's SseParseStage, against a loopback server of the package's
-// own. Checked, in order:
+// The readers of a response: 'stream' walks the body generator, 'events' the event
+// generator, against a loopback server of the package's own. Checked, in order:
 //   - a body of 24 MiB (ninety times the 256 KiB window) read slowly by 'stream': every
 //     byte arrives, in order, whole; the bytes lent (both ends' buffers) stay far below
-//     the body while the reader sleeps 2 ms a piece, and every buffer is home after.
-//     (A sink that drained by Chain.advance would stop at the window);
-//   - the same body read straight through a ReaderSink with 'streamTo': whole, one end;
-//   - each terminal case read through a ReaderSink: Done (a short body), Cancelled (the
-//     fetch's group cancelled mid-body), TimedOut (a deadline passed while the server
-//     stalls), Failed (a refused connection: the caller's Err and the reader's);
+//     the body while the reader sleeps 2 ms a piece, and every buffer is home after;
+//   - each terminal case walked: Done (a short body: the generator's one None), Cancelled
+//     (the fetch's group cancelled mid-body: the walker's Err), TimedOut (a deadline passed
+//     while the server stalls), Failed (a refused connection: the caller's Err, no walk);
 //   - a BodyStream dropped mid-body (a 1 GiB body, one piece read): the rest of the fetch
 //     is cancelled, the server's writes fail, every buffer home;
 //   - an EventStream dropped mid-stream, the same;
 //   - a flood of tiny events (200,000 of nine bytes) that the reader does not begin to
 //     read for half a second: every event arrives after, and the bytes lent never pass
 //     the bound, which is the window and not the number of events.
+// (The 24 MiB read straight through a ReaderSink was the same walk as the first: dropped.)
 
 mod readersink;
 
@@ -25,16 +23,60 @@ import time use Instant, Duration;
 import sync use Channel, Sender, Receiver;
 import collections use List, String, AnyError;
 import iobuf use IoBuf;
-import iocore use SocketAddr, CancelGroup;
+import iocore use SocketAddr, CancelGroup, Cause;
 import http use *;
 import httpclient use Request;
 import sse;
 import actors;
 import aio use IoLimits;
-import actorhttp use HttpClient, Server, ServerConfig, Exchange, FetchError;
-import stages use ChunkSink, ChunkSource, Ending, ReaderSink, readSink;
+import actorhttp use HttpClient, Server, ServerConfig, FetchError, HttpRoutes, HttpHandler, HttpRequest, HttpResponse;
+import stages use PieceItem;
+import cancelgroups use Cancelled;
 
 fn yes(b: bool) &str {if b {"yes"} else {"NO"}}
+
+// A body's step in the shape the checks here read: its text, None at the end, else why not
+fn asText(step: Option[Result[IoBuf, AnyError]]) Result[Option[String], FetchError] {
+  match step {
+    case var Some(item) {
+      match item {
+        case var Ok(b) {Ok[Option[String], FetchError](Some[String](String.fromBytes(b.view())))}
+        case let Err(e) {Err[Option[String], FetchError](asFetchError(&e))}
+      }
+    }
+    case is None {Ok[Option[String], FetchError](None[String])}
+  }
+}
+
+// An event stream's step in the shape the checks here read
+fn asEvent(step: Option[Result[sse.Event, AnyError]]) Result[Option[sse.Event], FetchError] {
+  match step {
+    case var Some(item) {
+      match item {
+        case var Ok(ev) {Ok[Option[sse.Event], FetchError](Some[sse.Event](ev))}
+        case let Err(e) {Err[Option[sse.Event], FetchError](asFetchError(&e))}
+      }
+    }
+    case is None {Ok[Option[sse.Event], FetchError](None[sse.Event])}
+  }
+}
+
+// The FetchError a step's error holds; a cut walker's Cancelled as the FetchError of its cause
+fn asFetchError(e: &AnyError) FetchError {
+  match e.downcastRef[FetchError]() {
+    case let Some(fe) {
+      if fe.isCancelled() {FetchError.cancelled()}
+      else if fe.isTimedOut() {FetchError.timedOut()}
+      else {FetchError.failed(fe.failure.clone())}
+    }
+    else {
+      match e.downcastRef[Cancelled]() {
+        case let Some(c) {if c.cause == Cause.TimedOut {FetchError.timedOut()} else {FetchError.cancelled()}}
+        else {FetchError.cancelled()}
+      }
+    }
+  }
+}
 
 // ---------------------------------------------------------------------------
 // What the actors tell the main thread
@@ -110,94 +152,101 @@ fn waitPeak(c: &Atomic[u64], n: u64) u64 {
 
 fn number(s: &str) u64 { u64.parse(s) || 0u64 }
 
-actor Handler {
-  ex: Exchange;
+// Told ends with a generator's frame: when the client goes away the body never finishes and this is what the server sees
+// (the old server counted a failed write; the response's generator is dropped unfinished instead). Only the 1 GiB body
+// and the 100,000,000-event stream, the ones cut here, are watched
+struct Told is Move {
+  watched: bool;
+  fn final(self: &uni) {if self.watched {tally.serverStopped.add(1u64);}}
+}
 
-  pub async fn run(self) {
-    let path = String.from(ex.request.path());
-    let p = path.view();
-    if p.len > 7usize && &p[0usize ..< 7usize] == "/stall/" {
-      let n = number(&p[7usize ..]);
-      ex.start(ResponseHead.make(200u16), BodyLength.sized(n));
-      let w = await ex.write(pattern(0u64, 1000usize));
-      let s = await aio.sleep(Duration.fromMillis(2000i64));
-      return;
-    }
-    if p.len > 8usize && &p[0usize ..< 8usize] == "/events/" {
-      let n = number(&p[8usize ..]);
-      ex.startEvents();
-      var left = n;
-      var going = true;
-      while going && left > 0u64 {
-        let m = if left < 1000u64 {usize.from(left)} else {1000usize};
-        var s = String();
-        var i = 0usize;
-        while i < m {s.append("data: x\n\n"); i = i + 1usize;}
-        let w = await ex.write(s);
-        match w {
-          case is Ok { left = left - u64.from(m); }
-          case is Err { going = false; }
-        }
-      }
-      if !going {tally.serverStopped.add(1u64);}
-      return;
-    }
-    let n = if p.len > 5usize && &p[0usize ..< 5usize] == "/big/" {number(&p[5usize ..])} else {0u64};
-    ex.start(ResponseHead.make(200u16), BodyLength.sized(n));
-    var at = 0u64;
-    var going = true;
-    while going && at < n {
-      let left = n - at;
-      let m = if left < 65536u64 {usize.from(left)} else {65536usize};
-      let w = await ex.write(pattern(at, m));
-      match w {
-        case is Ok { at = at + u64.from(m); }
-        case is Err { going = false; }
-      }
-    }
-    if going {
-      let f = await ex.finish();
-    } else {
-      tally.serverStopped.add(1u64);
-    }
+// n bytes of the pattern, 64 KiB at a time
+async fn big(told: Told, n: u64) yields fn(back: Option[IoBuf]) PieceItem {
+  var at = 0u64;
+  while at < n {
+    let left = n - at;
+    let m = if left < 65536u64 {usize.from(left)} else {65536usize};
+    let piece = pattern(at, m);
+    at = at + u64.from(m);
+    yield Ok[IoBuf, AnyError](piece);
   }
 }
 
+// 1,000 bytes of the pattern, then the server waits 2 s with the body (declared n) unfinished
+async fn stall() yields fn(back: Option[IoBuf]) PieceItem {
+  yield Ok[IoBuf, AnyError](pattern(0u64, 1000usize));
+  let s = await aio.sleep(Duration.fromMillis(2000i64));
+}
+
+// n events 'data: x', a thousand to a piece
+async fn events(told: Told, n: u64) yields fn(back: Option[IoBuf]) PieceItem {
+  var left = n;
+  while left > 0u64 {
+    let m = if left < 1000u64 {usize.from(left)} else {1000usize};
+    var s = String();
+    var i = 0usize;
+    while i < m {s.append("data: x\n\n"); i = i + 1usize;}
+    left = left - u64.from(m);
+    var b = IoBuf(s.len());
+    _ = b.append(s.view());
+    yield Ok[IoBuf, AnyError](b);
+  }
+}
+
+fn eventHead() ResponseHead {
+  var head = ResponseHead.make(200u16);
+  head.headers.add("Content-Type", "text/event-stream");
+  head.headers.add("Cache-Control", "no-cache");
+  head
+}
+
+actor Handler is HttpHandler {
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    let path = String.from(req.path());
+    let p = path.view();
+    if p.len > 7usize && &p[0usize ..< 7usize] == "/stall/" {
+      let n = number(&p[7usize ..]);
+      return HttpResponse.sized(ResponseHead.make(200u16), n, Uni(stall()));
+    }
+    if p.len > 8usize && &p[0usize ..< 8usize] == "/events/" {
+      let n = number(&p[8usize ..]);
+      return HttpResponse.stream(eventHead(), Uni(events(Told(n == 100000000u64), n)));
+    }
+    let n = if p.len > 5usize && &p[0usize ..< 5usize] == "/big/" {number(&p[5usize ..])} else {0u64};
+    HttpResponse.sized(ResponseHead.make(200u16), n, Uni(big(Told(n == 1073741824u64), n)))
+  }
+}
+
+fn makeHandler() HttpHandler {
+  let h = Handler();
+  let r: HttpHandler = h;
+  r
+}
+
 // m bytes of the pattern from offset 'at'
-fn pattern(at: u64, m: usize) String {
+fn pattern(at: u64, m: usize) IoBuf {
   var piece = List[u8].withCapacity(m);
   var i = 0usize;
   while i < m {
     piece.push(u8.from((at + u64.from(i)) % 251u64));
     i = i + 1usize;
   }
-  String.fromBytes(piece.view())
+  var b = IoBuf(m);
+  _ = b.append(piece.view());
+  b
 }
 
 actor Acceptor {
   server: Server;
 
   pub async fn open(self, ports: Sender[u16]) {
-    let r = await actorhttp.listen(SocketAddr.localhost(0u16), ServerConfig.make());
+    let r = await actorhttp.listen(SocketAddr.localhost(0u16), ServerConfig.make().routes(HttpRoutes.make().respond("", "/", &makeHandler)));
     var res = r;
     match &mut res {
       case var &mut Ok(ok) {server <-> *ok;}
       case let &mut Err(e) {printStr("listen failed\n"); libc.exit(1i32);}
     }
     ports.send(server.port());
-  }
-
-  pub async fn serve(self) {
-    while true {
-      let n = await server.next();
-      match n {
-        case var Ok(ok) {
-          let h = Handler(ok);
-          h.run();
-        }
-        case let Err(e) {break;}
-      }
-    }
   }
 
   pub async fn stop(self) {
@@ -240,7 +289,7 @@ fn noteEnd(e: &FetchError) {
 actor Reader {
   client: HttpClient;
 
-  pub async fn run(self, u: String, paceMs: i64, stopAfter: u64, lim: IoLimits) {
+  pub async fn run(self, u: String, paceMs: i64, stopAfter: u64, lim: IoLimits, cancel: CancelGroup, cancelAfter: u64) {
     let r = await client.streamIn(Request.get(u.view()), lim);
     var at = 0u64;
     var pieces = 0u64;
@@ -248,13 +297,14 @@ actor Reader {
       case let Ok(bs) {
         var going = true;
         while going {
-          let n = await bs.read();
+          let n = asText(await bs.body.next(None[IoBuf]));
           match n {
             case let Ok(ok) {
               match ok {
                 case let Some(piece) {
                   check(&piece, at);
                   at = at + u64.from(piece.len());
+                  if cancelAfter > 0u64 && at >= cancelAfter {cancel.cancel();}
                   pieces = pieces + 1u64;
                   if stopAfter > 0u64 && pieces >= stopAfter {
                     tally.ended.add(1u64);
@@ -277,75 +327,6 @@ actor Reader {
   }
 }
 
-// A ReaderSink whose answers keep the ending's text
-fn mkText(c: &IoBuf) Result[Option[String], AnyError] {
-  Ok[Option[String], AnyError](Some[String](String.fromBytes(c.view())))
-}
-
-fn mkEnd(how: &Ending) Result[Option[String], AnyError] {
-  match how {
-    case is Finished { Ok[Option[String], AnyError](None[String]) }
-    case let &Failed(e) {
-      match e.downcastRef[FetchError]() {
-        case let Some(fe) {
-          if fe.isCancelled() { Err[Option[String], AnyError](AnyError.msg("cancelled")) }
-          else if fe.isTimedOut() { Err[Option[String], AnyError](AnyError.msg("deadline passed")) }
-          else { Err[Option[String], AnyError](AnyError.msg("failed")) }
-        }
-        else { Err[Option[String], AnyError](AnyError.msg("not a FetchError")) }
-      }
-    }
-  }
-}
-
-// streamTo into a ReaderSink read here; 'cancelAfter' bytes then the group is cancelled (0: never)
-actor SinkReader {
-  client: HttpClient;
-
-  pub async fn run(self, u: String, lim: IoLimits, cancel: CancelGroup, cancelAfter: u64) {
-    let rs = ReaderSink[Result[Option[String], AnyError]](&mkText, &mkEnd);
-    let r = await client.streamToIn(Request.get(u.view()), rs.clone(), lim);
-    var at = 0u64;
-    match r {
-      case is Ok {
-        var going = true;
-        while going {
-          let n = await readSink(&rs);
-          match n {
-            case let Ok(ok) {
-              match ok {
-                case let Some(piece) {
-                  check(&piece, at);
-                  at = at + u64.from(piece.len());
-                  if cancelAfter > 0u64 && at >= cancelAfter {cancel.cancel();}
-                }
-                case is None[String] {tally.clean.add(1u64); going = false;}
-              }
-            }
-            case let Err(e) {
-              let text = (String() <- e);
-              if text.view() == "cancelled" {tally.cancelled.add(1u64);}
-              else if text.view() == "deadline passed" {tally.timedOut.add(1u64);}
-              else {tally.failed.add(1u64);}
-              going = false;
-            }
-          }
-        }
-      }
-      case let Err(e) {
-        tally.headErrs.add(1u64);
-        // the sink's one end, Failed, is read here too
-        let n = await readSink(&rs);
-        match n {
-          case is Err {tally.failed.add(1u64);}
-          else {}
-        }
-      }
-    }
-    tally.ended.add(1u64);
-  }
-}
-
 // events(): counts the events; 'delayMs' asleep before the first; 'stopAfter' events then the handle is dropped (0: to the end)
 actor EvReader {
   client: HttpClient;
@@ -360,7 +341,7 @@ actor EvReader {
         var count = 0u64;
         var going = true;
         while going {
-          let n = await es.next();
+          let n = asEvent(await es.events.next());
           match n {
             case let Ok(ok) {
               match ok {
@@ -398,7 +379,6 @@ fn main() i32 {
     let acceptor = Acceptor(Server.none());
     acceptor.open(ptx.clone());
     let port = prx.recv() || 0u16;
-    acceptor.serve();
     printStr("the server listens: ");
     printStr(yes(port != 0u16));
     printStr("\n");
@@ -411,7 +391,7 @@ fn main() i32 {
     reset();
     {
       let r = Reader(HttpClient.standard());
-      r.run(url(port, "/big/25165824"), 2i64, 0u64, IoLimits.none());
+      r.run(url(port, "/big/25165824"), 2i64, 0u64, IoLimits.none(), none, 0u64);
       let peak = waitPeak(&tally.ended, 1u64);
       printStr("24 MiB read through stream() 2 ms a piece: bytes ");
       printUInt(tally.bytes.load());
@@ -427,29 +407,11 @@ fn main() i32 {
     printStr(yes(allHome()));
     printStr("\n");
 
-    // The same body straight through a ReaderSink
+    // Each terminal case
     reset();
     {
-      let r = SinkReader(HttpClient.standard());
-      r.run(url(port, "/big/25165824"), IoLimits.none(), none, 0u64);
-      waitFor(&tally.ended, 1u64);
-      printStr("24 MiB through a ReaderSink: bytes ");
-      printUInt(tally.bytes.load());
-      printStr(", wrong bytes ");
-      printUInt(tally.bad.load());
-      printStr(", ended clean ");
-      printUInt(tally.clean.load());
-      printStr("\n");
-    }
-    printStr("...every buffer home: ");
-    printStr(yes(allHome()));
-    printStr("\n");
-
-    // Each terminal case through a ReaderSink
-    reset();
-    {
-      let r = SinkReader(HttpClient.standard());
-      r.run(url(port, "/big/5000"), IoLimits.none(), none, 0u64);
+      let r = Reader(HttpClient.standard());
+      r.run(url(port, "/big/5000"), 0i64, 0u64, IoLimits.none(), none, 0u64);
       waitFor(&tally.ended, 1u64);
       printStr("Done: bytes ");
       printUInt(tally.bytes.load());
@@ -462,8 +424,8 @@ fn main() i32 {
     reset();
     {
       let g = CancelGroup.make();
-      let r = SinkReader(HttpClient.standard());
-      r.run(url(port, "/big/1073741824"), IoLimits.within(g.clone()), g, 1048576u64);
+      let r = Reader(HttpClient.standard());
+      r.run(url(port, "/big/1073741824"), 0i64, 0u64, IoLimits.within(g.clone()), g, 1048576u64);
       waitFor(&tally.ended, 1u64);
       printStr("Cancelled mid-body: cancelled ");
       printUInt(tally.cancelled.load());
@@ -477,8 +439,8 @@ fn main() i32 {
     }
     reset();
     {
-      let r = SinkReader(HttpClient.standard());
-      r.run(url(port, "/stall/100000"), IoLimits.until(Instant.now() + Duration.fromMillis(400i64)), none, 0u64);
+      let r = Reader(HttpClient.standard());
+      r.run(url(port, "/stall/100000"), 0i64, 0u64, IoLimits.until(Instant.now() + Duration.fromMillis(400i64)), none, 0u64);
       waitFor(&tally.ended, 1u64);
       printStr("TimedOut mid-body: timed out ");
       printUInt(tally.timedOut.load());
@@ -489,13 +451,11 @@ fn main() i32 {
     reset();
     {
       // port 1 on loopback is closed
-      let r = SinkReader(HttpClient.standard());
-      r.run(url(1u16, "/big/10"), IoLimits.none(), none, 0u64);
+      let r = Reader(HttpClient.standard());
+      r.run(url(1u16, "/big/10"), 0i64, 0u64, IoLimits.none(), none, 0u64);
       waitFor(&tally.ended, 1u64);
       printStr("Failed before the head: the caller's Err ");
       printUInt(tally.headErrs.load());
-      printStr(", the reader's failure ");
-      printUInt(tally.failed.load());
       printStr("\n");
     }
     printStr("...every buffer home: ");
@@ -506,7 +466,7 @@ fn main() i32 {
     reset();
     {
       let r = Reader(HttpClient.standard());
-      r.run(url(port, "/big/1073741824"), 0i64, 3u64, IoLimits.none());
+      r.run(url(port, "/big/1073741824"), 0i64, 3u64, IoLimits.none(), none, 0u64);
       waitFor(&tally.ended, 1u64);
       waitFor(&tally.serverStopped, 1u64);
       printStr("a BodyStream dropped after 3 pieces of 1 GiB: the server's writes failed ");

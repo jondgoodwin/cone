@@ -170,7 +170,8 @@
 // holds fewer plain constructions than its slabs suggest (measured: a third
 // back-to-back mix of classes panicked at 8 slabs with 8 MiB idle in them).
 //
-// 'stats()' copies the pool's counters out: the two bounds; the bytes held from
+// 'stats()' copies the pool's counters out: the two bounds, and the reserve in
+// bytes (THE RESERVE, by the rule above); the bytes held from
 // the OS, and of them the bytes idle (held and not lent: cached, idle in the
 // stock, or in a slab's part not yet used) and in threads' caches; buffers
 // lent now, ever taken, and served from the taking thread's own cache; slabs
@@ -333,6 +334,7 @@ pub fn setLimits(maxBytes: usize, keepBytes: usize) {bufpool.setLimits(maxBytes,
 // The pool's counters, as 'stats' copies them out
 pub struct Stats {
   pub maxBytes: usize;     // the bound on bytes held from the OS
+  pub reserveBytes: usize; // THE RESERVE in bytes: a quarter of maxBytes, at least five slabs, at most half (what tryMake leaves)
   pub keepBytes: usize;    // the bound on idle bytes kept
   pub heldBytes: usize;    // bytes held from the OS: lent out and idle
   pub idleBytes: usize;    // bytes held and not lent: cached, idle in the stock, or not yet carved
@@ -351,7 +353,7 @@ pub struct Stats {
 // The counters, as they are now
 pub fn stats() Stats {
   let s = bufpool.blockStats();
-  Stats(s.maxBytes, s.keepBytes, s.heldBytes, s.idleBytes, s.lent, s.takes, s.reuses,
+  Stats(s.maxBytes, s.reserveBytes, s.keepBytes, s.heldBytes, s.idleBytes, s.lent, s.takes, s.reuses,
     s.osAllocs, s.osFrees, s.refused, s.cachedBytes, s.stockBytes, s.slabs, s.lentBytes)
 }
 
@@ -707,16 +709,19 @@ pub struct Chain is Move, Sendable {
   skip: usize;      // bytes of the first segment already consumed
   total: usize;     // bytes not yet consumed
   limit: usize;     // the most unconsumed bytes it holds
+  blockBytes: usize;    // the capacity of the segments held: what they hold of the pool (a joined or consumed one is not counted)
 
   // An empty chain holding at most limit unconsumed bytes
   pub fn make(limit: usize) Chain {
-    Chain(null, 0usize, 0usize, 0usize, 0usize, 0usize, limit)
+    Chain(null, 0usize, 0usize, 0usize, 0usize, 0usize, limit, 0usize)
   }
 
   pub fn len(self: &) usize {total}
   pub fn isEmpty(self: &) bool {total == 0usize}
   pub fn segments(self: &) usize {count}
   pub fn bound(self: &) usize {limit}
+  // The pool bytes the segments hold: their blocks' capacities ('len' is their bytes)
+  pub fn capacity(self: &) usize {blockBytes}
 
   // How many unconsumed bytes the first segment holds: what 'popFront'
   // would hand over; 0 when the chain is empty
@@ -749,6 +754,7 @@ pub struct Chain is Move, Sendable {
     if count == slots {
       self.grow();
     }
+    blockBytes = blockBytes + buf.capacity();
     mem.writeRaw[IoBuf](self.at(count), buf);
     count = count + 1usize;
     total = total + n;
@@ -960,6 +966,7 @@ pub struct Chain is Move, Sendable {
         break;
       }
       // Wholly consumed: it dies here
+      blockBytes = blockBytes - (self.at(0usize) as &IoBuf).cap;
       mem.finalize[IoBuf](self.at(0usize));
       left = left - used;
       head = (head + 1usize) & (slots - 1usize);
@@ -990,6 +997,7 @@ pub struct Chain is Move, Sendable {
       skip = 0usize;
     }
     total = total - b.used;
+    blockBytes = blockBytes - b.cap;
     Some[IoBuf](b)
   }
 

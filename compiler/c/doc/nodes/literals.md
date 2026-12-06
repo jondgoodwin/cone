@@ -229,7 +229,7 @@ widened constant, with the edge values above.
 an untyped integer literal against any number type, and for an untyped float literal
 against any float type. `iexpCoerce` adopts before
 it asks, so this answers only the callers that ask without coercing: overload
-resolution, struct field matching and the branch meet. It deliberately ignores
+resolution, struct field matching and the branch join. It deliberately ignores
 subtype direction "for user convenience". Overload resolution has no ranking, so an
 untyped literal that two candidates of different kinds take is ambiguous
 (`print <- 5`, `ErrorAmbigCandidate`), and so is an expression made of them
@@ -275,7 +275,7 @@ and `(2.0).sqrt()` is a call on an `f64`: a method call has no place to ask.
 
 **A branch or an element that is a literal follows the others.** `if` and `match` arms
 that are untyped number literals wait for the others (`ifLiteralArmsFollow`): when the arms
-that are not literals met at one number type they take it (`if c {0.} else {d}` with an
+that are not literals joined at one number type they take it (`if c {0.} else {d}` with an
 `f32` `d` is an `f32`, and `if c {0} else {u}` with a `u8` `u` a `u8`, which was a mismatch),
 and when there are none they are joined as ever and are the default of their kind. A float
 literal beside integer arms, or a type that is no number, is joined as before, and refused
@@ -448,7 +448,7 @@ one constant dimension, forced to `usize`, and exactly one value.
   Where it is a call's argument checked before the callee is chosen, no type is expected yet.
 - **List form**: not empty; the elements settle on one type by folding, the same
   way an `if` folds its branches — the first successfully typed element sets the
-  type in common, and each later one either matches it or meets it at a
+  type in common, and each later one either matches it or joins it at a
   supertype found by `itypeFindSuper`. An element already reported bad
   contributes nothing. Where a supertype was reached, a second pass coerces
   every element to it, because the array's element type and the values in it
@@ -468,7 +468,16 @@ untyped.
 **Construction** — `typeLitNewCheck` takes a `FlagNew` call. A managed
 reference type makes it an allocation, an `AllocateTag` node holding the
 construction of its value type or a finished value of it
-([references](references.md), "Allocation"); `trynew` on any other type is
+([references](references.md), "Allocation"). So does a non-generic struct
+declaring `is RegionRef` written with one unnamed argument, `Uni(v)`
+(`typeLitNewIsOwnerOf`, `typeLitNewOwner`): the argument is checked with no
+expected type, the reference type is built from the region and the argument's
+type with its permission unsaid, and the checked value is allocated as it is,
+so the node is exactly what `Uni[T](v)` makes of a finished `v`. A construction
+whose arguments the compiler has already checked is not one. Which struct it is
+goes by the declaration, not the name, and holds inside the region's own
+braces, where a one-field header is written named. `trynew` on any other type is
+`ErrorTryNewValue`. `trynew` on any other type is
 `ErrorTryNewValue`. A head that is a value, `new a[Node](1)` or `new a[mut, Node](1)`
 (a variable, or a field reached through one, with the type in the brackets and a
 `mut` before it if one is written), is an allocation in an arena

@@ -1,0 +1,145 @@
+// A SLOW FILE OPEN BLOCKS ONE POOL THREAD, AND NOTHING ELSE (row 938; Linux too from row 1177). An open goes to the
+// blocking pool, whose thread waits for it, not the I/O thread or a worker. With CONE_AIO_SLOW_OPEN set (a test knob in 'openWork')
+// each open waits 200 ms first. 100 actors ping (each sleeps 10 ms, 100 times, and sends how late the wake was) while
+// another actor opens a file three times. The 99th percentile of the lateness stays under 5 ms in a pass, as a
+// machine that is not otherwise loaded gives (as lonesleep, it is tried in up to 3 passes). The opens took what the
+// knob makes them take, so the test saw the delay: 3 opens of 200 ms each, on both systems.
+
+mod slowopen;
+
+import testing use *;
+import env;
+import fs;
+import thread;
+import path use Path;
+import time use Duration, Instant;
+import sync use Channel, Sender, Receiver;
+import iocore use Access, SocketAddr;
+import actors;
+import aio;
+import collections use List;
+
+const pingers = 100u64;
+const rounds = 100u64;
+const passes = 3u32;
+const bucketUs = 500u64;
+const nBuckets = 40usize;       // 0 to 20 ms in 500 us; the last one holds anything later
+const boundUs = 5000u64;
+const opens = 3u64;
+
+actor Pinger {
+  seed: u64;
+  out: Sender[u64];
+
+  pub async fn run(self) {
+    var i = 0u64;
+    while i < rounds {
+      let d = Duration.fromMillis(10i64);
+      let t = Instant.now();
+      let r = await aio.sleep(d);
+      let late = (t.elapsed() - d).nanos() / 1000i64;
+      out.send(if late < 0i64 {0u64} else {u64.from(late)});
+      i = i + 1u64;
+    }
+  }
+}
+
+actor Opener {
+  took: Sender[u64];
+
+  pub async fn run(self) {
+    let name = Path.from("aioslowopen.tmp");
+    // The first socket switches the Loop onto the worker port (the opens go to the pool only from then on)
+    let warm = await aio.bindUdp(SocketAddr.localhost(0u16));
+    var n = 0u64;
+    var oks = 0u64;
+    let t = Instant.now();
+    while n < opens {
+      let r = await aio.openFile(&name, if n == 0u64 {Access.Create} else {Access.Read});
+      match r {
+        case let Ok(f) {oks = oks + 1u64;}
+        else {}
+      }
+      n = n + 1u64;
+    }
+    // The time the opens took in ms, and how many opened, in the millions
+    took.send(u64.from(t.elapsed().nanos() / 1000000i64) + oks * 1000000u64);
+  }
+}
+
+fn main() i32 {
+  initAll();
+  env.set("CONE_AIO_SLOW_OPEN", "1");
+  actors.configure(actors.Options(workers: 4u32));
+  var tx: Sender[u64];
+  var rx: Receiver[u64];
+  tx, rx = Channel[u64].make();
+  var ttx: Sender[u64];
+  var trx: Receiver[u64];
+  ttx, trx = Channel[u64].make();
+  var all = List[Pinger]();
+  var k = 0u64;
+  while k < pingers {
+    all.push(Pinger(k, tx.clone()));
+    k = k + 1u64;
+  }
+  let op = Opener(ttx.clone());
+  // Let the other workers park, and the I/O thread come up, before the first ping
+  thread.sleep(Duration.fromMillis(50i64));
+  var p99 = 0u64;
+  var worst = 0u64;
+  var pass = 0u32;
+  var tookMs = 0u64;
+  var opened = 0u64;
+  var answered = 0u64;
+  while pass < passes {
+    var i = 0usize;
+    while i < all.len() {all[i].run(); i = i + 1usize;}
+    op.run();
+    var hist: Array[u64, 40] = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64,
+      0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64,
+      0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64,
+      0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+    worst = 0u64;
+    let total = pingers * rounds;
+    var n = 0u64;
+    while n < total {
+      let l = rx.recv() || 999999u64;
+      var b = usize.from(l / bucketUs);
+      if b >= nBuckets {b = nBuckets - 1usize;}
+      hist[b] = hist[b] + 1u64;
+      if l > worst {worst = l;}
+      n = n + 1u64;
+    }
+    answered = answered + n;
+    let got = trx.recv() || 0u64;
+    tookMs = got % 1000000u64;
+    opened = got / 1000000u64;
+    p99 = 0u64;
+    var seen = 0u64;
+    var j = 0usize;
+    while j < nBuckets {
+      seen = seen + hist[j];
+      if p99 == 0u64 && seen >= total - total / 100u64 {p99 = (u64.from(j) + 1u64) * bucketUs;}
+      j = j + 1usize;
+    }
+    if p99 <= boundUs {break;}
+    pass = pass + 1u32;
+  }
+  expect(answered >= pingers * rounds, "every ping was answered");
+  expect(p99 <= boundUs, "the 99th percentile of ping lateness is within 5 ms while files open");
+  expectUInt(opened, opens, "every open opened");
+  expect(tookMs >= opens * 190u64, "the opens took the knob's 200 ms each, so the delay was in the way");
+  let gone = fs.removeFile(&Path.from("aioslowopen.tmp"));
+  var show = false;
+  match env.get("CONE_SLOWOPEN_SHOW") {
+    case let Some(v) {show = true;}
+    else {}
+  }
+  if show {
+    expectUInt(p99, 0u64, "p99 lateness, us (upper bucket edge)");
+    expectUInt(worst, 0u64, "worst lateness, us");
+    expectUInt(tookMs, 0u64, "the opens took, ms");
+  }
+  done()
+}

@@ -1,215 +1,215 @@
-// ======== Layer 3, the pipe end: PipeSource reads a child's output into a stream, ChildStages runs the child ========
+// ======== The pipe ends for output: pipeSource reads a pipe as a stream, runChild runs a child ========
 //
-// A ChunkSource over package aio's Pipe, the edge where iocore's Op.PipeRead moves an IoBuf (PR 5 of the pipe op): each read
-// is into a buffer the window lends, so the bytes arrive where the stage will use them, with no copy, and no thread of the
-// pool is parked on the pipe. It is SocketSource's shape over a pipe.
+//   var g = pipeSource(pipe);       // a pipe the program already has (a child's end, adopted by aio.adoptPipe)
 //
-//   PipeSource(down)          made with the sink after it, as every source is
-//   src.startOn(pipe)         reads a pipe the program already has (a child's end, adopted by aio.adoptPipe)
+// A generator over package aio's Pipe, the edge where iocore's Op.PipeRead moves an IoBuf: each read is into the
+// buffer the step was handed back, with no copy, and no thread of the pool is parked on the pipe. It reads only
+// when walked, so a slow walker holds the writer back, through the pipe's own capacity. The stream ends when the
+// other end closes (all that was written has been read); a read's error is an Err. The pipe is closed when the
+// stream ends or is dropped. A cut ends a read in flight, as in socketSource; the group's deadline is looked at
+// before each read.
 //
-// It reads 64 KiB at a time (linkBytes) into a window of 256 KiB (linkWindow), and reads on only while a buffer is free: a slow
-// consumer holds the child back, through the pipe's own capacity (the child blocks writing). The stream ends Finished when the
-// other end closes (all that was written has been read), or Failed with the read's error. The pipe is closed when the stream
-// ends. A stop or a cancel ends a read in flight, as in SocketSource.
-//
-// CHILDSTAGES. A child's standard output and standard error as two streams, and its exit as a value:
+// RUNCHILD. A child's standard output and standard error as two streams, and its exit as a value:
 //
 //   let done: OneshotSender[Result[ChildExit, AnyError]] ...
-//   let c = ChildStages(outSink, errSink, done);       // each sink is a ChunkSink, as after any source
-//   c.start(args, dir);                                // launches the child (process.launch) and reads both
+//   let child, out, err = runChild(args, dir, done);   // launches args[0] (process.launch) in dir ("" here)
+//   // walk 'out' and 'err', each as any source; 'child.kill()' ends it
 //
-// The two streams are read independently (a consumer that holds one back does not stop the other, and a child that fills its
-// error pipe is not deadlocked by our reading its output), each into its own window. The exit is told on 'done' once, and only
-// after BOTH streams have reached their end, whichever way each ended: so when it arrives every byte the child wrote has been
-// given to the sinks, and the sinks have had their ends. An Err on 'done' is a child that could not be started or whose pipes
-// or wait could not be set up; the sinks are then ended Failed with the same reason. A sink that stops its source Failed (it
-// wants no more), or a cancel of the group the streams run in (a change: it used to leave the child running), has the child
-// killed, with the programs it started; 'kill' does the same on request. The standard input of the
-// child is NUL, unless a PipeSink is given as the fourth argument (pipesink.cone): ChildStages(out, err, done, Some[PipeSink](s))
-// launches the child with a pipe for its input and hands it to 's' once the child runs (or Pipe.none() if it could not be set
-// up, which fails 's'). The input is the sink's own stream: its end or failure does not stop the child, and the exit on 'done'
-// does not wait for it. The ChildStages holds the process.Child until the exit is told (it is the child's owner and reaps it
-// as it drops; no raw pid is passed about). 'inherit' is not offered, as the sources have nothing to read.
+// The two streams are independent (one held back does not stop the other, and a child that fills its error pipe
+// is not deadlocked by our reading its output). The exit is told on 'done' once, and only after BOTH streams have
+// ended, whichever way each did: so BOTH ARE WALKED TO THEIR END, OR DROPPED. An Err on 'done' is a child that
+// could not be started or whose pipes or wait could not be set up; both streams are then an Err.
 //
-// THE EXIT WAITS FOR THE PIPES. The exit is told only once both streams reach their end, and a stream ends when every holder
-// of the write end has closed it. A grandchild the child started and left holding the pipe (a daemon, a background job)
-// therefore delays 'done' until it exits or closes it, even after the child itself is gone. A 'kill' ends the programs the
-// child started as well (a job object on Windows, a process group on Linux), which releases the pipes.
+// KILL WHEN NOTHING IS LEFT READING, OR ON A CANCEL. A stream is HELD until it ends or is dropped.
+//   - A stream dropped before its end, walked or not, while the other is still held, is read on to its end and
+//     thrown away, so the child cannot block on a full pipe: wanting only the output is no reason to end it.
+//   - Dropping the last stream still held, before its end, has the child killed, with the programs it started.
+//   - So does a cancel (or the deadline) of the group 'runChild' was called in, whether or not anything is
+//     walking then: a stream whose child was killed so ends in an Err holding cancelgroups.Cancelled, never as whole.
+//   - A stream cut off at a step (its walker's group cancelled, or its wrapper in stages.ahead, transformed or
+//     digested dropped with a read in flight) is a stream let go of, and counts as dropped: read on and thrown
+//     away while the other is held, the child killed when it was the last held. The two cuts are not told apart.
+// 'kill' ends the child on request, and the streams then end as whole.
 //
-// KILL ON STOP OR CANCEL. A sink that stops its source has the child killed. So does a cancel of the group the streams run in,
-// on every path: a read in flight, a buffer coming back, or the source idle with its window full (a consumer holding chunks).
-// This CHANGES the earlier behaviour, in which a group cancel left the child running. The likely later option is to close
-// our read end and let
-// the writer notice (EPIPE/SIGPIPE, Windows' broken pipe), which is what Rust's std and a shell pipeline do; the kill stays
-// the default for now.
+// THE INPUT is NUL, unless 'input' is given (ChildInput(from, done)): the child is launched with a pipe for its
+// input and 'from' is walked into it (pipeSink, with 'done'). Its end or failure does not stop the child, and the
+// exit does not wait for it.
 //
-// A KILL AFTER THE EXIT. Once the exit is known the child is not killed again (its pid may belong to another process by then);
-// a 'kill' that arrives in the short time between the loop's reaping and this actor's learning of it is the one case left, as in
-// process.Child's note.
+// A KILL AFTER THE EXIT. Once the exit is known the child is not killed again (its pid may belong to another
+// process by then); a 'kill' that arrives in the short time between the loop's reaping and this actor's learning
+// of it is the one case left, as in process.Child's note.
+//
+// THE EXIT WAITS FOR THE PIPES. A grandchild the child left holding a pipe delays the stream's end and so 'done',
+// even after the child itself is gone. A kill ends the programs the child started as well (a job object on
+// Windows, a process group on Linux), which releases the pipes.
 
-// Reads a pipe, 64 KiB at a time, into a window of 256 KiB
-pub actor PipeSource is ChunkSource {
-  down: ChunkSink;
-  link: ChunkWindow;
-  pipe: Pipe;
-  pumping: bool;
-  over: bool;
-  halt: bool;                   // cancelled or stopped while a read was in flight
-  why: Option[Ending];          // the stop's reason, kept for the end when a read was in flight
-  reading: Option[CancelGroup]; // the read in flight's own child group, which a stop cancels
-  owner: Option[ChildStages];   // told when the stream ends (a ChildStages' source), then let go
-  stopped: bool;               // the end was a stop: the consumer wants no more
-
-  pub fn init(self: &new, down: ChunkSink) {
-    *self = Self(down: down, link: ChunkWindow.own(linkWindow), pipe: Pipe.none(), pumping: false,
-      over: false, halt: false, why: None[Ending], reading: None[CancelGroup], owner: None[ChildStages],
-      stopped: false);
-    down.attach(selfactor);
-  }
-
-  // Reads the stream of a pipe that is already made
-  pub async fn startOn(self, p: Pipe) {
-    pipe = p;
-    selfactor.pump();
-  }
-
-  // As startOn, for a ChildStages' own source: it is told when the stream ends
-  pub async fn startFor(self, p: Pipe, boss: ChildStages) {
-    owner = Some[ChildStages](boss);
-    pipe = p;
-    selfactor.pump();
-  }
-
-  // Reads while there is a buffer to read into
-  pub async fn pump(self) {
-    if pumping || over { return; }
-    pumping = true;
-    var more = true;
-    while more {
-      if halt || actors.isCancelled() {
-        self.finishHalted();
-        more = false;
-      } else {
-        match link.take(linkBytes) {
-          case is None { more = false; }
-          case let Some(b) {
-            // the read runs in a child group of ours, so a stop can end it
-            let g = actors.currentGroup().child();
-            reading = Some[CancelGroup](g);
-            let r = await pipe.readIn(b, IoLimits.within(g));
-            reading = None[CancelGroup];
-            match r {
-              case let Ok(buf) {
-                if halt {
-                  link.give(buf);
-                  self.finishHalted();
-                  more = false;
-                } else if buf.isEmpty() {
-                  link.give(buf);
-                  self.finish(Ending.Finished);
-                  more = false;
-                } else {
-                  down <- buf;
-                }
-              }
-              case let Err(e) {
-                // a read ended by its group's cancel is a halt too: a ChildStages kills its child for it (sourceEnded)
-                if actors.isCancelled() { halt = true; }
-                if halt { self.finishHalted(); }
-                else { self.finish(Ending.Failed(AnyError.from(e))); }
-                more = false;
-              }
-            }
+async fn readPipe(pipe: Pipe) yields fn(back: Option[IoBuf]) PieceItem {
+  var give = None[IoBuf];
+  give <-> back;
+  while true {
+    var cut = cutError();
+    match cut {
+      case var Some(e) { yield Err[IoBuf, AnyError](e); return; }
+      case is None {}
+    }
+    var b = None[IoBuf];
+    b <-> give;
+    let r = await pipe.readIn(readBuf(b), IoLimits.within(actors.currentGroup()));
+    match r {
+      case let Ok(buf) {
+        if buf.isEmpty() {
+          var after = cutError();
+          match after {
+            case var Some(e) { yield Err[IoBuf, AnyError](e); }
+            case is None {}
           }
+          return;
         }
+        yield Ok[IoBuf, AnyError](buf);
+        give <-> back;
       }
-    }
-    pumping = false;
-  }
-
-  pub async fn giveBack(self, b: IoBuf) {
-    link.give(b);
-    if over { return; }
-    if actors.isCancelled() {
-      // a read in flight ends by its group's cancel: the pump sees 'halt' when it resumes
-      if pumping { halt = true; } else { self.finishHalted(); }
-    } else if !pumping {
-      selfactor.pump();
-    }
-  }
-
-  // The consumer wants no more (ChunkSource.stop): a read in flight is cancelled (its own child group), then the pipe is
-  // closed and the sink gets its one end, Failed(reason). After the end, or a second stop, nothing happens. Buffers still
-  // out come back through giveBack.
-  pub async fn stop(self, reason: Ending) {
-    if over || halt { return; }
-    stopped = true;
-    if pumping {
-      halt = true;
-      why = Some[Ending](reason);
-      match &reading {
-        case let &Some(g) { g.cancel(); }
-        case is None {}
+      case let Err(e) {
+        yield Err[IoBuf, AnyError](ioFailed(e));
+        return;
       }
-    } else {
-      self.finish(reason);
-    }
-  }
-
-  // A halted source ends: with the stop's reason, or as cancelled
-  fn finishHalted(self) {
-    // every path here is a halt (a stop, or a cancel seen idle in giveBack or at the pump's top): a ChildStages kills
-    halt = true;
-    var w = None[Ending];
-    w <-> why;
-    var how = Ending.Failed(AnyError.msg("streams: cancelled"));
-    match w {
-      case let Some(e) { how = e; }
-      case is None {}
-    }
-    self.finish(how);
-  }
-
-  // The stream is over: the pipe is closed, the sink told, then the owner if there is one
-  fn finish(self, how: Ending) {
-    over = true;
-    var old = Pipe.none();
-    old <-> pipe;
-    let failed = stopped || halt;
-    down.end(how);
-    var o = None[ChildStages];
-    o <-> owner;
-    match o {
-      case let Some(boss) { boss.sourceEnded(failed); }
-      case is None {}
     }
   }
 }
 
-// A child's output and error as two streams, and its exit as a value (the header, CHILDSTAGES)
+pub fn pipeSource(pipe: Pipe) PieceGen {
+  Uni(readPipe(pipe))
+}
+
+// ---- a child ----
+
+// A child's standard input: 'from' is walked into it, and 'done' told as pipeSink tells it
+pub struct ChildInput is Move, Sendable {
+  pub from: PieceGen;
+  pub done: OneshotSender[Result[u64, AnyError]];
+}
+
+// One of a child's two streams, as its walker holds it: its owner is told once, at its end or at its drop
+struct StreamHold is Move {
+  boss: ChildStages;
+  which: u32;                   // 0 the output, 1 the error
+  pipe: Pipe;                   // once taken
+  told: bool;
+
+  fn over(self: &mut) {
+    if told { return; }
+    told = true;
+    boss.streamOver(which);
+  }
+
+  // Dropped before its end: the pipe goes to the owner, to be drained or closed
+  fn final(self: &uni) {
+    if !told && actors.isRunning() {
+      var p = Pipe.none();
+      p <-> pipe;
+      boss.streamDropped(which, p);
+    }
+  }
+}
+
+// The child's output (which: 0) or error (1)
+async fn childStream(boss: ChildStages, which: u32, var hold: StreamHold) yields fn(back: Option[IoBuf]) PieceItem {
+  var give = None[IoBuf];
+  give <-> back;
+  var got = await boss.take(which);
+  match got {
+    case var Ok(pipe) {
+      hold.pipe <-> pipe;
+      while true {
+        var cut = cutError();
+        match cut {
+          // a cut is this stream let go of: 'hold' tells the owner it was dropped, as it does for any drop
+          case var Some(e) {
+            #if #defined("MUT_CUT_KILLS") { boss.kill(); }
+            yield Err[IoBuf, AnyError](e);
+            return;
+          }
+          case is None {}
+        }
+        var b = None[IoBuf];
+        b <-> give;
+        let r = await hold.pipe.readIn(readBuf(b), IoLimits.within(actors.currentGroup()));
+        match r {
+          case let Ok(buf) {
+            if buf.isEmpty() {
+              var after = cutError();
+              match after {
+                case var Some(e) {
+                  #if #defined("MUT_CUT_KILLS") { boss.kill(); }
+                  yield Err[IoBuf, AnyError](e);
+                  return;
+                }
+                case is None {}
+              }
+              // the pipe closed because the child was killed for a cancel: not the end of the stream
+              let killed = await boss.wasCut();
+              hold.over();
+              if killed { yield Err[IoBuf, AnyError](AnyError.from(Cancelled(Cause.Cancelled))); }
+              return;
+            }
+            yield Ok[IoBuf, AnyError](buf);
+            give <-> back;
+          }
+          case let Err(e) {
+            let failure = ioFailed(e);
+            // a cut is the stream let go of (dropped); a read's own failure is its end
+            let isCut = failure.holds[Cancelled]();
+            #if #defined("MUT_CUT_KILLS") { if isCut { boss.kill(); } } #else { if !isCut { hold.over(); } }
+            yield Err[IoBuf, AnyError](failure);
+            return;
+          }
+        }
+      }
+    }
+    case let Err(e) {
+      hold.over();
+      yield Err[IoBuf, AnyError](e);
+    }
+
+  }
+}
+
+// A child process, its pipes and its exit. 'runChild' makes one
 pub actor ChildStages {
-  outSrc: Option[PipeSource];
-  errSrc: Option[PipeSource];
   done: Option[OneshotSender[Result[ChildExit, AnyError]]];
+  input: Option[ChildInput];
   proc: Option[process.Child];
+  out: Pipe;
+  err: Pipe;
+  settled: bool;                // the child has been launched, or could not be
+  failed: bool;                 // it could not be
+  waitingOut: Option[actors.ReplyOf[bool]];
+  waitingErr: Option[actors.ReplyOf[bool]];
   ended: u32;                   // streams over
-  consumerStopped: bool;        // one of them was stopped: the child was asked to end
+  unwanted: bool;               // nothing is left reading, or a stream was cut: the child is to end
+  cancelled: bool;              // the group was cancelled: the child was killed for it
+  heldOut: bool;                // the stream has neither ended nor been dropped
+  heldErr: bool;
+  drainOut: bool;               // dropped before the launch, the other held: to be drained once launched
+  drainErr: bool;
+  draining: Option[CancelGroup];  // what a drain's reads are limited by: the child of runChild's group
+  watching: Option[CancelGroup];
   exit: Option[Result[ChildExit, AnyError]];
   exitKnown: bool;
   told: bool;
-  stdinSink: Option[PipeSink];  // the sink that writes the child's standard input, given its pipe once the child runs
 
-  pub fn init(self: &new, out: ChunkSink, err: ChunkSink, done: OneshotSender[Result[ChildExit, AnyError]],
-    stdin: Option[PipeSink] = None[PipeSink]) {
-    *self = Self(outSrc: Some[PipeSource](PipeSource(out)), errSrc: Some[PipeSource](PipeSource(err)),
-      done: Some[OneshotSender[Result[ChildExit, AnyError]]](done), proc: None[process.Child], ended: 0u32,
-      consumerStopped: false, exit: None[Result[ChildExit, AnyError]], exitKnown: false, told: false, stdinSink: stdin);
+  pub fn init(self: &new, done: OneshotSender[Result[ChildExit, AnyError]], input: Option[ChildInput]) {
+    *self = Self(done: Some[OneshotSender[Result[ChildExit, AnyError]]](done), input: input,
+      proc: None[process.Child], out: Pipe.none(), err: Pipe.none(), settled: false, failed: false,
+      waitingOut: None[actors.ReplyOf[bool]], waitingErr: None[actors.ReplyOf[bool]], ended: 0u32, unwanted: false,
+      cancelled: false, heldOut: true, heldErr: true, drainOut: false, drainErr: false, draining: None[CancelGroup],
+      watching: None[CancelGroup], exit: None[Result[ChildExit, AnyError]], exitKnown: false, told: false);
   }
 
-  // Launches args (args[0] the program) in dir ("" the current folder) and reads its streams
+  // Launches args (args[0] the program) in dir and waits for its exit
   pub async fn start(self, args: List[String], dir: Path) {
+    let held = selfactor.clone();     // the child is reaped and its exit told even if nothing else holds this actor
     var wantsIn = false;
-    match &stdinSink {
+    match &input {
       case let &Some(_) { wantsIn = true; }
       case is None {}
     }
@@ -217,9 +217,9 @@ pub actor ChildStages {
       case var Ok(c) {
         // The pipes are adopted first and the process last: a failure before 'takeProcess' leaves the child with 'c', whose
         // drop kills it and waits for it (no handle leaked on Windows, no zombie on Linux). The loop closes the raw end of
-        // a pipe whose adopt failed (iocore's adoptPipe), and the ends adopted close as 'out' and 'err' drop.
-        var out = Pipe.none();
-        var err = Pipe.none();
+        // a pipe whose adopt failed (iocore's adoptPipe), and the ends adopted close as 'o' and 'e' drop.
+        var o = Pipe.none();
+        var e = Pipe.none();
         var inp = Pipe.none();
         var child = aio.Child.none();
         var bad = None[IoError];
@@ -231,8 +231,8 @@ pub actor ChildStages {
           case var Some(x) {
             let po = await aio.adoptStdout(x);
             match po {
-              case var Ok(p) { out <-> p; }
-              case let Err(e) { bad = Some[IoError](e); }
+              case var Ok(p) { o <-> p; }
+              case let Err(why) { bad = Some[IoError](why); }
             }
           }
           case is None {}
@@ -241,8 +241,8 @@ pub actor ChildStages {
           case var Some(x) {
             let pe = await aio.adoptStderr(x);
             match pe {
-              case var Ok(p) { err <-> p; }
-              case let Err(e) { bad = Some[IoError](e); }
+              case var Ok(p) { e <-> p; }
+              case let Err(why) { bad = Some[IoError](why); }
             }
           }
           case is None {}
@@ -253,7 +253,7 @@ pub actor ChildStages {
               let pi = await aio.adoptStdin(x);
               match pi {
                 case var Ok(p) { inp <-> p; }
-                case let Err(e) { bad = Some[IoError](e); }
+                case let Err(why) { bad = Some[IoError](why); }
               }
             }
             case is None {}
@@ -275,45 +275,84 @@ pub actor ChildStages {
               let ch = await aio.adoptChild(x);
               match ch {
                 case var Ok(y) { child <-> y; }
-                case let Err(e) { bad = Some[IoError](e); }
+                case let Err(why) { bad = Some[IoError](why); }
               }
             }
             case is None {}
           }
         }
         match bad {
-          case let Some(e) {
+          case let Some(why) {
             // Killed here; waited for as 'c' drops when the process was not taken
             if !taken { c.kill(); }
-            self.fail(AnyError.from(e));
+            self.notStarted(AnyError.from(why));
             return;
           }
           case is None {}
         }
+        // both streams dropped while the child was being launched asked for its end
+        if unwanted { c.kill(); }
         proc = Some[process.Child](c);
-        var a = None[PipeSource];
-        a <-> outSrc;
-        var b = None[PipeSource];
-        b <-> errSrc;
-        match a { case let Some(s) { s.startFor(out, selfactor.clone()); } case is None {} }
-        match b { case let Some(s) { s.startFor(err, selfactor.clone()); } case is None {} }
-        var si = None[PipeSink];
-        si <-> stdinSink;
-        match si { case let Some(s) { s.startOn(inp); } case is None {} }
+        o <-> out;
+        e <-> err;
+        let drains = actors.currentGroup().child();
+        draining = Some[CancelGroup](drains);
+        self.settle();
+        if drainOut { self.drainOwn(0u32); }
+        if drainErr { self.drainOwn(1u32); }
+        self.feed(inp);
+        // a cancel of this group kills the child, whatever is or is not being walked
+        let g = actors.currentGroup().child();
+        watching = Some[CancelGroup](g);
+        #if #defined("MUT_NO_CANCEL_WATCH") {} #else { selfactor.watch(g); }
         let w = await child.exited();
         exitKnown = true;
         match w {
           case let Ok(x) { exit = Some[Result[ChildExit, AnyError]](Ok[ChildExit, AnyError](x)); }
-          case let Err(e) { exit = Some[Result[ChildExit, AnyError]](Err[ChildExit, AnyError](AnyError.from(e))); }
+          case let Err(why) { exit = Some[Result[ChildExit, AnyError]](Err[ChildExit, AnyError](AnyError.from(why))); }
+        }
+        match &watching {
+          case let &Some(w) { _ = w.cancel(); }
+          case is None {}
         }
         self.check();
       }
-      case let Err(e) { self.fail(AnyError.from(e)); }
+      case let Err(why) { self.notStarted(AnyError.from(why)); }
+    }
+  }
+
+  // The input's walk, started once the child runs (or with Pipe.none(), which fails it)
+  fn feed(self, p: Pipe) {
+    var asked = None[ChildInput];
+    asked <-> input;
+    match asked {
+      case var Some(x) {
+        let from, done = x.(from, done);
+        pipeSink(from, p, done);
+      }
+      case is None {}
+    }
+  }
+
+  // Waits on 'g' until it is cancelled: by the child's exit, or by a cancel of the group above it
+  async fn watch(self, g: CancelGroup) {
+    var waiting = true;
+    while waiting {
+      let r = await aio.sleepIn(Duration.fromMillis(86400000i64), IoLimits.within(g));
+      waiting = r is Ok;
+    }
+    if !exitKnown {
+      cancelled = true;
+      self.end();
     }
   }
 
   // End the child and every program it started, if it is running
   pub async fn kill(self) {
+    self.end();
+  }
+
+  fn end(self) {
     if exitKnown { return; }
     match &proc {
       case let &Some(c) { c.kill(); }
@@ -321,19 +360,119 @@ pub actor ChildStages {
     }
   }
 
-  // A stream is over (failed: its sink stopped it, wanting no more): that stops the child
-  pub async fn sourceEnded(self, failed: bool) {
+  // The child's output (0) or error (1) pipe, once it is launched. For this package's own generators, not for
+  // users, as are 'wasCut', 'streamOver' and 'streamDropped': public only so that they can send them
+  pub async fn take(self, which: u32) Result[Pipe, AnyError] {
+    if !settled {
+      let me = selfactor;
+      _ = await actors.Awaitable[bool].make(fn(rp: actors.ReplyOf[bool]) [me, which] { me.park(which, rp); });
+    }
+    if failed { return Err[Pipe, AnyError](AnyError.msg("the child could not be started")); }
+    var p = Pipe.none();
+    if which == 0u32 { p <-> out; } else { p <-> err; }
+    Ok[Pipe, AnyError](p)
+  }
+
+  async fn park(self, which: u32, rp: actors.ReplyOf[bool]) {
+    if settled {
+      rp.answer(true);
+    } else if which == 0u32 {
+      waitingOut = Some[actors.ReplyOf[bool]](rp);
+    } else {
+      waitingErr = Some[actors.ReplyOf[bool]](rp);
+    }
+  }
+
+  fn settle(self) {
+    settled = true;
+    var a = None[actors.ReplyOf[bool]];
+    a <-> waitingOut;
+    match a { case var Some(rp) { rp.answer(true); } case is None {} }
+    var b = None[actors.ReplyOf[bool]];
+    b <-> waitingErr;
+    match b { case var Some(rp) { rp.answer(true); } case is None {} }
+  }
+
+  // Whether the child was killed for a cancel of the group. For this package's generators
+  pub async fn wasCut(self) bool {
+    cancelled
+  }
+
+  // A stream ended (whole, or by a failure of its own). For this package's generators
+  pub async fn streamOver(self, which: u32) {
+    self.letGoOf(which);
     ended = ended + 1u32;
-    if failed && !consumerStopped {
-      consumerStopped = true;
-      if !exitKnown {
-        // kill on stop (header, KILL ON STOP): later, perhaps close our read end and let the writer notice instead
-        match &proc {
-          case let &Some(c) { c.kill(); }
-          case is None {}
+    self.check();
+  }
+
+  // A stream dropped before its end, with its pipe if it had taken it. While the other is held the pipe is
+  // drained; else nothing is left reading, and the child is stopped. For this package's generators
+  pub async fn streamDropped(self, which: u32, p: Pipe) {
+    self.letGoOf(which);
+    if failed { return; }
+    let otherHeld = if which == 0u32 {heldErr} else {heldOut};
+    if otherHeld {
+      if !p.isNone() {
+        self.drainWith(p);
+      } else if settled {
+        self.drainOwn(which);
+      } else if which == 0u32 {
+        drainOut = true;
+      } else {
+        drainErr = true;
+      }
+    } else {
+      #if #defined("MUT_NO_DROP_KILL") {} #else { self.stopChild(); }
+      ended = ended + 1u32;
+    }
+    self.check();
+  }
+
+  fn letGoOf(self, which: u32) {
+    if which == 0u32 { heldOut = false; } else { heldErr = false; }
+  }
+
+  fn stopChild(self) {
+    if unwanted { return; }
+    unwanted = true;
+    self.end();
+  }
+
+  // Drains a pipe that was never taken
+  fn drainOwn(self, which: u32) {
+    var p = Pipe.none();
+    if which == 0u32 { p <-> out; } else { p <-> err; }
+    self.drainWith(p);
+  }
+
+  fn drainWith(self, p: Pipe) {
+    match &draining {
+      case let &Some(g) { selfactor.drain(p, *g); }
+      case is None {}
+    }
+  }
+
+  // Reads a stream nobody wants to its end, throwing it away, so the child cannot block on it
+  async fn drain(self, p: Pipe, g: CancelGroup) {
+    let held = selfactor.clone();
+    {
+      var pipe = p;
+      var spare = None[IoBuf];
+      var more = true;
+      #if #defined("MUT_NO_DRAIN") { more = false; }      // the pipe is only closed
+      while more {
+        var b = None[IoBuf];
+        b <-> spare;
+        let r = await pipe.readIn(readBuf(b), IoLimits.within(g));
+        match r {
+          case var Ok(buf) {
+            if buf.isEmpty() { more = false; } else { spare = Some[IoBuf](buf); }
+          }
+          case is Err { more = false; }
         }
       }
     }
+    ended = ended + 1u32;
     self.check();
   }
 
@@ -357,20 +496,25 @@ pub actor ChildStages {
     proc = None[process.Child];
   }
 
-  // The child could not be set up: the sources end Failed, and the oneshot says why
-  fn fail(self, e: AnyError) {
+  // The child could not be set up: its streams are an Err, its input's walk fails, and the oneshot says why
+  fn notStarted(self, why: AnyError) {
+    failed = true;
     exitKnown = true;
-    exit = Some[Result[ChildExit, AnyError]](Err[ChildExit, AnyError](e));
-    var a = None[PipeSource];
-    a <-> outSrc;
-    var b = None[PipeSource];
-    b <-> errSrc;
+    exit = Some[Result[ChildExit, AnyError]](Err[ChildExit, AnyError](why));
+    self.settle();
+    self.feed(Pipe.none());
     ended = 2u32;
-    var si = None[PipeSink];
-    si <-> stdinSink;
-    match si { case let Some(s) { s.startOn(Pipe.none()); } case is None {} }
-    match a { case let Some(s) { s.stop(Ending.Failed(AnyError.msg("the child could not be started"))); } case is None {} }
-    match b { case let Some(s) { s.stop(Ending.Failed(AnyError.msg("the child could not be started"))); } case is None {} }
+    // no stream is left to wait for
     self.check();
   }
+}
+
+// A child process, launched in the group of this call: its handle, its standard output and its standard error
+pub fn runChild(args: List[String], dir: Path, done: OneshotSender[Result[ChildExit, AnyError]],
+    input: Option[ChildInput] = None[ChildInput]) ChildStages, PieceGen, PieceGen {
+  let child = ChildStages(done, input);
+  child.start(args, dir);
+  let out = Uni(childStream(child.clone(), 0u32, StreamHold(child.clone(), 0u32, Pipe.none(), false)));
+  let err = Uni(childStream(child.clone(), 1u32, StreamHold(child.clone(), 1u32, Pipe.none(), false)));
+  child, out, err
 }

@@ -1,0 +1,64 @@
+// 'fill' over elements with something to do at their death: each element it
+// writes over is finalized by the fill, and each new element is a counted owner
+// of its own. 'Leaf' counts its finalizations in 'gone', which each line prints
+// as the number since its own case began.
+
+mod collection_fill_counted;
+
+import stdio use *;
+import collections use List;
+
+let gone: Atomic[u64];
+
+fn @initpure init() { gone = Atomic[u64].of(0u64); }
+
+struct Leaf {
+  pub n: i64;
+  fn final(self: &uni) { gone.add(1u64); }
+}
+
+fn leaf(n: i64) Rc[imm, Leaf] { Rc[imm, Leaf](Leaf(n)) }
+
+fn since(label: &str, before: u64) {
+  print <- label, ": gone ", gone.load() - before, "\n";
+}
+
+fn show(l: &Array[Rc[imm, Leaf]]) {
+  print <- "  read";
+  var i = 0usize;
+  while i < l.len {
+    print <- " ", l[i].n;
+    i = i + 1usize;
+  }
+  print <- "\n";
+}
+
+// The three old leaves are finalized at the fill; the one written is shared
+fn arrays() {
+  let before = gone.load();
+  {
+    var a: Array[Rc[imm, Leaf], 3] = [leaf(1i64), leaf(2i64), leaf(3i64)];
+    (&mut a).fill(leaf(9i64));
+    since("array fill", before);
+    show(&a);
+  }
+  since("array dead", before);
+}
+
+fn lists() {
+  let before = gone.load();
+  {
+    var l = List[Rc[imm, Leaf]]();
+    l.append(leaf(4i64));
+    l.append(leaf(5i64));
+    l.viewMut().fill(leaf(8i64));
+    since("list fill", before);
+    show(l.view());
+  }
+  since("list dead", before);
+}
+
+fn main() {
+  arrays();
+  lists();
+}

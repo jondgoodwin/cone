@@ -53,20 +53,78 @@ fn writes(k: u32) bool {
     || k == diag.kindPipeWrite
 }
 
-// What a handle is (a free cell of the handle table holds no entry at all)
-const hSocket = 1u32;
-const hListener = 2u32;
-const hFile = 3u32;
-const hDatagram = 4u32;       // a bound UDP socket
-const hPipe = 5u32;           // one end of a pipe (adoptPipe)
-const hChild = 6u32;          // a child process (adoptChild)
+// What a handle is ('sh.register's kind, shared.cone)
+pub const hSocket = 1u32;
+pub const hListener = 2u32;
+pub const hFile = 3u32;
+pub const hDatagram = 4u32;       // a bound UDP socket
+pub const hPipe = 5u32;           // one end of a pipe (adoptPipe)
+pub const hChild = 6u32;          // a child process (adoptChild)
 
-// The handle table, and the id of one entry in it (the pool's handle: its
-// cell's number and generation). The pool kind is spelled here only
-alias HEntries = GenPool[HEntry];
-alias HEntryId = PoolHandle;
+// One index of the Loop's own storage: the entry it holds and that entry's
+// generation, or generation 0 and nothing (free, or another thread's handle)
+struct HCell {
+  pub gen: u32;
+  pub e: HEntry;
+}
 
-// An entry of the handle table (see HEntries)
+alias HCells = List[HCell];
+
+// The Loop's own state for the handles it holds, indexed by the index the shared
+// table gave each (shared.cone, INDICES: the table owns the index space), and
+// grown to the highest it has held. A handle another thread registered has no
+// entry here
+struct HEntries {
+  cells: HCells;
+
+  // v held at h's index, which holds nothing
+  fn put(self: &mut, h: Handle, v: HEntry) {
+    let i = usize.from(h.index);
+    while cells.len() <= i {cells.push(HCell(0u32, HEntry(0usize, 0u32, 0u16, 0u32, null, null, null, null, 0u32)));}
+    cells[i] = HCell(h.gen, v);
+  }
+
+  // Whether cell i holds an entry, and one past the highest index ever held
+  fn isLive(self: &, i: u32) bool {usize.from(i) < cells.len() && cells[usize.from(i)].gen != 0u32}
+  fn bound(self: &) usize {cells.len()}
+
+  // The Handle of the entry in cell i, or Handle.none()
+  fn handleAt(self: &, i: u32) Handle {
+    if !self.isLive(i) {return Handle.none();}
+    Handle(i, cells[usize.from(i)].gen)
+  }
+
+  // The entry h names, if the Loop holds it
+  fn borrow(self: &, h: Handle) Option[&HEntry] {
+    if h.gen == 0u32 || usize.from(h.index) >= cells.len() || cells[usize.from(h.index)].gen != h.gen {return None;}
+    Some[&HEntry](&cells[usize.from(h.index)].e)
+  }
+
+  fn borrowMut(self: &mut, h: Handle) Option[&mut HEntry] {
+    if h.gen == 0u32 || usize.from(h.index) >= cells.len() || cells[usize.from(h.index)].gen != h.gen {return None;}
+    Some[&mut HEntry](&mut cells[usize.from(h.index)].e)
+  }
+
+  // The entry in cell i, if it holds one
+  fn borrowAt(self: &, i: u32) Option[&HEntry] {
+    if !self.isLive(i) {return None;}
+    Some[&HEntry](&cells[usize.from(i)].e)
+  }
+
+  fn borrowMutAt(self: &mut, i: u32) Option[&mut HEntry] {
+    if !self.isLive(i) {return None;}
+    Some[&mut HEntry](&mut cells[usize.from(i)].e)
+  }
+
+  // Cell i holds nothing from now on
+  fn removeAt(self: &mut, i: u32) {
+    if usize.from(i) < cells.len() {cells[usize.from(i)].gen = 0u32;}
+  }
+}
+
+alias HEntryId = Handle;
+
+// An entry of the Loop's storage (see HEntries)
 struct HEntry {
   pub raw: usize;          // the OS's: Windows' handle or socket, Linux's descriptor
   pub kind: u32;
@@ -81,10 +139,8 @@ struct HEntry {
   pub writesTail: *OpCore;
   pub skip: u32;           // Windows: a socket whose completions skip the port on success: one done at once posts none
   pub waited: u32 = 0u32;  // Windows: a child some WaitChild has answered for (a second fails, as Linux's reaping makes it)
-  // 0: this Loop's. 1: a UDP socket bound onto the worker port, or a TCP socket whose reads and writes wait
-  // there: its waits are not this Loop's (shared.cone, UDP ON THE WORKER PORT, TCP ON THE WORKER PORT).
-  // 2: a listener whose accepted sockets are worker-side, or a socket still connecting that will be (one
-  // the Loop holds the operation on); never published as worker-side
+  // 0: this Loop's. 1: a UDP socket bound onto the worker port, or a TCP socket or listener joined to it: its
+  // waits are not this Loop's (shared.cone, UDP ON THE WORKER PORT, TCP ON THE WORKER PORT)
   pub worker: u32 = 0u32;
 }
 
@@ -148,7 +204,7 @@ pub struct Loop {
   stats: diag.Counters;
   sub: diag.Subscriber;
   subscribed: bool;
-  shared: Shared;          // the handles as other threads see them, once share() has made it (shared.cone)
+  shared: Shared;          // the handle table, as other threads see it too: made at the first handle or share() (shared.cone)
   workerPort: usize;       // the port UDP sockets are bound onto (setWorkerPort); 0: none, the switch is off
 
   // A new loop for the calling thread, or the reason there is none
@@ -205,7 +261,7 @@ pub struct Loop {
       grouped: 0u32, groupHead: null, groupsDirty: false, unbound: null, unboundTail: null,
       decided: List[*OpCore](), done: List[*OpCore](), cancels: List[Asked](),
       held: Deque[Held](),
-      handles: HEntries(64usize),
+      handles: HEntries(HCells()),
       wheel: Wheel.make(Instant.now()), expiries: List[Expiry](),
       entries: entries, events: events, timer: timer, packet: packet, associated: false,
       armedFor: Instant(), woken: false, dying: false, grace: Duration.fromMillis(1i64),
@@ -246,6 +302,10 @@ pub struct Loop {
   // A Waker for this loop: Sendable; copied to share
   pub fn waker(self: &) Waker {Waker(port)}
 
+  // For the loop's thread, when a wait it capped ended with work waiting and no wake taken (row 1190's backstop):
+  // lowers the wake words, so that a wake lost with the word raised does not swallow every wake after it
+  pub fn healWake(self: &) {port.heal();}
+
   // How long after an operation's deadline the loop waits for the kernel
   // (or the pool) to answer its cancel and give the buffer back, before it
   // answers TimedOut without the buffer (see the package's header,
@@ -266,14 +326,13 @@ pub struct Loop {
   // -------------------------------------------------------------------------
 
   // A TCP socket listening at addr, for Accept; addr's port 0 has the OS
-  // choose one, which localAddr tells. With 'onWorkers' (and a worker port given:
-  // setWorkerPort) every socket this one accepts is worker-side: its reads and
-  // writes wait on the worker port, not on this Loop (shared.cone, TCP ON THE
-  // WORKER PORT); the accept itself is still this Loop's. Without it, as ever.
-  // onWorkers true: the worker threads handle this socket's reads and writes
-  // directly; false: the shared I/O thread does and hands them across.
-  // Temporary: removed once every socket is on the worker port (row 582)
-  pub fn listen(self: &mut, addr: SocketAddr, backlog: i32 = 128i32, onWorkers: bool = false) Result[Handle, IoError] {
+  // choose one, which localAddr tells. With a worker port given (setWorkerPort)
+  // the listener is worker-side: its accepts are issued through the shared table
+  // (the Loop refuses one), and every socket it accepts is worker-side
+  // (shared.cone, ACCEPT AND CONNECT): the worker threads handle its accepts,
+  // reads and writes directly. Without a port, or (Windows) on a socket that
+  // cannot skip the port on success, the shared I/O thread does and hands them across.
+  pub fn listen(self: &mut, addr: SocketAddr, backlog: i32 = 128i32) Result[Handle, IoError] {
     let s = tcpSocket(addr.family());
     if s == invalidHandle {return Err[Handle, IoError](IoError(wsaError()));}
     var a = addr;
@@ -289,52 +348,37 @@ pub struct Loop {
       closeRaw(hSocket, s);
       return Err[Handle, IoError](IoError(code));
     }
+    // A worker-side listener joins the worker port ('joinPort'), not this
+    // Loop's; one that cannot (Windows: it cannot skip the port) is the Loop's.
+    // Marked before it joins: the port's first event, taken by another thread
+    // under the entry's lock, then finds it worker-side
+    let h = self.register(s, hListener, addr.family());
+    if workerPort != 0usize {
+      self.markWorker(h);
+      if shared.joinPort(h, workerPort) == 0u32 {return Ok[Handle, IoError](h);}
+      self.unmarkWorker(h);
+    }
+    var code = 0u32;
     #if #os == .windows {
-      if CreateIoCompletionPort(s, portHandle, keyIo, 0u32) == 0usize {
-        let code = GetLastError();
-        closesocket(s);
-        return Err[Handle, IoError](IoError(code));
-      }
-      let h = self.register(s, hListener, addr.family());
-      if onWorkers && workerPort != 0usize {self.markInherit(h);}
-      Ok[Handle, IoError](h)
+      if CreateIoCompletionPort(s, portHandle, keyIo, 0u32) == 0usize {code = GetLastError();}
     } #else {
-      // Linux: epoll is told of it once it is a handle
-      var code = 0u32;
-      var h = Handle.none();
-      code, h = lxAdopt(self, s, hListener, addr.family());
-      if code != 0u32 {return Err[Handle, IoError](IoError(code));}
-      if onWorkers && workerPort != 0usize {self.markInherit(h);}
-      Ok[Handle, IoError](h)
+      code = lxWatch(portHandle, s, h.index, h.gen);
     }
-  }
-
-  // h, a listener, makes worker-side sockets (or a socket still connecting
-  // will be one): its entry says so, here only (never published as worker-side)
-  fn markInherit(self: &mut, h: Handle) {
-    let e = handles.borrowMut(HEntryId(h.index, h.gen)).unwrap();
-    e.worker = 2u32;
-  }
-
-  // Whether h is a listener whose accepts make worker-side sockets
-  fn inherits(self: &, h: Handle) bool {
-    match handles.borrow(HEntryId(h.index, h.gen)) {
-      case let Some(e) {e.worker == 2u32}
-      case None {false}
+    if code != 0u32 {
+      self.close(h);
+      return Err[Handle, IoError](IoError(code));
     }
+    Ok[Handle, IoError](h)
   }
 
   // A UDP socket bound to addr, for RecvFrom and SendTo; addr's port 0 has
   // the OS choose one, which localAddr tells. It is not connected: every
   // datagram it sends names its destination, and every one it receives
-  // names its sender. With 'onWorkers' (and a worker port given: setWorkerPort) the
-  // socket is worker-side (UDP ON THE WORKER PORT, shared.cone). Without it the
-  // socket is this Loop's, whatever port the Loop was given: a hosted service's
-  // sockets stay on the Loop, as the TCP ones do.
-  // onWorkers true: the worker threads handle this socket's reads and writes
-  // directly; false: the shared I/O thread does and hands them across.
-  // Temporary: removed once every socket is on the worker port (row 582)
-  pub fn bindUdp(self: &mut, addr: SocketAddr, onWorkers: bool = false) Result[Handle, IoError] {
+  // names its sender. With a worker port given (setWorkerPort) the socket is
+  // worker-side (UDP ON THE WORKER PORT, shared.cone): the worker threads handle
+  // its reads and writes directly. Without a port the socket is this Loop's:
+  // the shared I/O thread handles them and hands them across.
+  pub fn bindUdp(self: &mut, addr: SocketAddr) Result[Handle, IoError] {
     let s = udpSocket(addr.family());
     if s == invalidHandle {return Err[Handle, IoError](IoError(wsaError()));}
     var a = addr;
@@ -352,7 +396,7 @@ pub struct Loop {
       // With the worker port switched on, the socket's completions go there, if
       // it skips the port on success (as a worker-side socket must); else to this
       // Loop's port as ever
-      if onWorkers && workerPort != 0usize && skipOnSuccess(s) {
+      if workerPort != 0usize && skipOnSuccess(s) {
         if CreateIoCompletionPort(s, workerPort, keyUdp, 0u32) == 0usize {
           let code = GetLastError();
           closesocket(s);
@@ -371,7 +415,7 @@ pub struct Loop {
     } #else {
       var code = 0u32;
       var h = Handle.none();
-      code, h = lxAdopt(self, s, hDatagram, addr.family(), if onWorkers {workerPort} else {0usize});
+      code, h = lxAdopt(self, s, hDatagram, addr.family(), workerPort);
       if code != 0u32 {return Err[Handle, IoError](IoError(code));}
       Ok[Handle, IoError](h)
     }
@@ -383,7 +427,25 @@ pub struct Loop {
   // operations are issued and answered through the shared table alone. 0
   // switches it off, which is the default. The port is the caller's: it
   // outlives every socket bound onto it, and it waits on it. On the Loop's thread
-  pub fn setWorkerPort(self: &mut, port: usize) {workerPort = port;}
+  pub fn setWorkerPort(self: &mut, port: usize) {
+    workerPort = port;
+    // The table keeps it for the threads that accept and connect
+    self.makeTable();
+    setTablePort(&shared, port);
+  }
+
+  // h, a worker-side socket this Loop made (listen or bindUdp, with a
+  // worker port), let go to the shared table: the Loop holds it no more, any
+  // thread closes it ('sh.closeSocket'), and 'sh.closeMade' closes it at a
+  // program's end if nobody has. 'cancelHandle' and 'localAddr' still reach it.
+  // False, and h stays as it is, for any other handle. On the Loop's thread
+  pub fn release(self: &mut, h: Handle) bool {
+    if !self.isWorker(h) || !shared.lock(h) {return false;}
+    (*shared.entry(h.index)).owner = ownMade;
+    shared.unlock(h);
+    handles.removeAt(h.index);
+    true
+  }
 
   // h, just made, is a worker-side socket: its entry and the shared table's
   // say so, before any other thread knows h
@@ -393,12 +455,16 @@ pub struct Loop {
     if !shared.isNone() {markWorkerEntry(&shared, h.index);}
   }
 
+  // h, marked worker-side but never joined to the port, the Loop's after all
+  fn unmarkWorker(self: &mut, h: Handle) {
+    let e = handles.borrowMut(HEntryId(h.index, h.gen)).unwrap();
+    e.worker = 0u32;
+    (*shared.entry(h.index)).worker = 0u8;
+  }
+
   // A bound UDP socket; a panic, at the caller's line, if there can be none.
-  // onWorkers true: the worker threads handle this socket's reads and writes
-  // directly; false: the shared I/O thread does and hands them across.
-  // Temporary: removed once every socket is on the worker port (row 582)
-  pub fn mustBindUdp(self: &mut, addr: SocketAddr, onWorkers: bool = false, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Handle {
-    let Ok(r) = self.bindUdp(addr, onWorkers) else {panic("iocore: bindUdp failed", file, line);};
+  pub fn mustBindUdp(self: &mut, addr: SocketAddr, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Handle {
+    let Ok(r) = self.bindUdp(addr) else {panic("iocore: bindUdp failed", file, line);};
     r
   }
 
@@ -408,18 +474,16 @@ pub struct Loop {
     r
   }
 
-  // The address a socket is bound to
+  // The address a socket is bound to: one this Loop holds, or a worker-side one
+  // no Loop holds (shared.cone, WHOSE A HANDLE IS)
   pub fn localAddr(self: &, h: Handle) Result[SocketAddr, IoError] {
     let i = self.handleIndex(h);
-    if i == noEntry {return Err[SocketAddr, IoError](IoError(noSuchHandle()));}
-    let e = handles.borrowAt(i).unwrap();
-    var a = SocketAddr(Array[u8, 28]() <- fill 0u8, 28i32);
-    var len = 28i32;
-    if getsockname(e.raw, &mut a as *u8, &mut len) != 0i32 {
-      return Err[SocketAddr, IoError](IoError(wsaError()));
-    }
-    a.size = len;
-    Ok[SocketAddr, IoError](a)
+    if i != noEntry {return rawLocalAddr((handles.borrowAt(i).unwrap()).raw);}
+    if !shared.lock(h) {return Err[SocketAddr, IoError](IoError(noSuchHandle()));}
+    let raw = shared.heldRaw(h);
+    let got = if raw == invalidHandle {Err[SocketAddr, IoError](IoError(noSuchHandle()))} else {rawLocalAddr(raw)};
+    shared.unlock(h);
+    got
   }
 
   // The address of a connected socket's peer
@@ -446,7 +510,13 @@ pub struct Loop {
     rawKeepAlive(raw)
   }
 
-  // A file, for ReadAt and WriteAt
+  // A file, for ReadAt and WriteAt. With a worker port given (setWorkerPort) the file is worker-side, Windows only: its completions come
+  // to the worker port, not to this Loop's, and its ReadAt and WriteAt are issued
+  // and answered through the shared table (shared.cone, FILES ON THE WORKER PORT),
+  // the Loop refusing one. It then joins the port with its completions NOT skipping
+  // the port on success, so every operation is answered when its completion is
+  // taken. Without a port, or if the file cannot join, it is the Loop's, as ever.
+  // Linux: a file is read and written by the pool's threads, whatever the port
   pub fn openFile(self: &mut, path: &Path, access: Access) Result[Handle, IoError] {
     let text: &Array[u8] = path.view();
     #if #os == .windows {
@@ -462,6 +532,21 @@ pub struct Loop {
       let h = CreateFileW(w, want, shareAll, null, how, flagOverlapped, 0usize);
       libc.free(w as *u8);
       if h == invalidHandle {return Err[Handle, IoError](IoError(GetLastError()));}
+      // A worker-side file joins the worker port ('joinPort'), not this Loop's; marked before it joins, as a
+      // listener is (the port's first event, taken by another thread, then finds it worker-side)
+      if workerPort != 0usize {
+        let wh = self.register(h, hFile, 0u16);
+        self.markWorker(wh);
+        if shared.joinPort(wh, workerPort) == 0u32 {return Ok[Handle, IoError](wh);}
+        // Not joined: the Loop's after all. The entry stays, the handle is not yet associated with any port
+        self.unmarkWorker(wh);
+        if CreateIoCompletionPort(h, portHandle, keyIo, 0u32) == 0usize {
+          let code = GetLastError();
+          self.close(wh);
+          return Err[Handle, IoError](IoError(code));
+        }
+        return Ok[Handle, IoError](wh);
+      }
       if CreateIoCompletionPort(h, portHandle, keyIo, 0u32) == 0usize {
         let code = GetLastError();
         CloseHandle(h);
@@ -495,15 +580,21 @@ pub struct Loop {
   //   caller's, and the child is reaped by the WaitChild that answers with its
   //   end (a child never waited for stays a zombie until the caller reaps it).
   //   Failed (the system's error number) if the pidfd cannot be made.
+  // With a worker port given (setWorkerPort): the child is worker-side, as a file or a
+  // UDP socket is: its waits are the worker threads' (shared.cone, CHILDREN ON THE WORKER PORT), never
+  // the Loop's. Windows: a process handle cannot join a port (each wait has a packet of its own, which
+  // posts to the worker port); Linux: its pidfd is on the worker port's epoll
   pub fn adoptChild(self: &mut, raw: usize) Result[Handle, IoError] {
     #if #os == .windows {
-      Ok[Handle, IoError](self.register(raw, hChild, 0u16))
+      let h = self.register(raw, hChild, 0u16);
+      if workerPort != 0usize {self.markWorker(h);}
+      Ok[Handle, IoError](h)
     } #else {
       let fd = sysPidfdOpen(i64.from(raw));
       if fd < 0i64 {return Err[Handle, IoError](IoError(u32.from(lastErrno())));}
       var code = 0u32;
       var h = Handle.none();
-      code, h = lxAdopt(self, usize.from(fd), hChild, 0u16);
+      code, h = lxAdopt(self, usize.from(fd), hChild, 0u16, workerPort);
       if code != 0u32 {return Err[Handle, IoError](IoError(code));}
       Ok[Handle, IoError](h)
     }
@@ -585,7 +676,7 @@ pub struct Loop {
         }
       }
     }
-    self.unpublish(i);
+    self.unpublish(h);
     #if #os == .windows {CancelIoEx(e.raw, null);}
     self.detachLists(i);
     // Linux: a worker-side socket leaves the worker port's epoll before it is closed. Closing alone can leave a
@@ -618,7 +709,7 @@ pub struct Loop {
     if (handles.borrowAt(i).unwrap()).kind != hSocket {return false;}
     lxCancelAll(self, i);
     let e = handles.borrowAt(i).unwrap();
-    self.unpublish(i);
+    self.unpublish(h);
     #if #os == .windows {CancelIoEx(e.raw, null);}
     self.detachLists(i);
     resetSocket(e.raw);
@@ -631,9 +722,17 @@ pub struct Loop {
     // (its start answers it then: 'finishNow'), where the system allows it
     var skip = 0u32;
     #if #os == .windows { if kind != hFile && kind != hChild && kind != hPipe && skipOnSuccess(raw) {skip = 1u32;} }
-    let s = handles.add(HEntry(raw, kind, family, 0u32, null, null, null, null, skip));
-    self.publish(s.index);
-    Handle(s.index, s.gen)
+    self.makeTable();
+    let h = shared.registerAs(raw, kind, family, skip != 0u32, false, ownLoop);
+    if h.isNone() {panic("iocore: no room in the handle table");}
+    handles.put(h, HEntry(raw, kind, family, 0u32, null, null, null, null, skip));
+    h
+  }
+
+  // The shared table, made if there is none yet (none still if there is no
+  // memory for it)
+  fn makeTable(self: &mut) {
+    if shared.isNone() {shared = makeShared();}
   }
 
   // Whether h is a worker-side UDP socket (setWorkerPort)
@@ -659,47 +758,31 @@ pub struct Loop {
   }
 
   // The handles as other threads see them (shared.cone, WORKER-SIDE ISSUE):
-  // made at the first call, every live handle published then and each one
-  // registered after; the same table at every call, each call another holder of
-  // it. The loop is one holder itself, and lets go in its death (final), after
-  // unpublishing every handle: the table is freed by the last holder to let go,
-  // a thread that holds one may look at it after the loop has died. On the
-  // loop's thread
+  // the table every handle is registered in, the same at every call, each call
+  // another holder of it. The loop is one holder itself, and lets go in its
+  // death (final), after unpublishing every handle of its own: the table is
+  // freed by the last holder to let go, a thread that holds one may look at it
+  // after the loop has died. On the loop's thread
   pub fn share(self: &mut) Shared {
-    if shared.isNone() {
-      shared = makeShared();
-      #if #os == .windows {setLoopPort(&shared, portHandle);}
-      var i = 0u32;
-      while usize.from(i) < handles.bound() {
-        if handles.isLive(i) {self.publish(i);}
-        i = i + 1u32;
-      }
-    }
+    self.makeTable();
     shared.clone()
   }
 
-  // Cell i's handle published in the shared table, if there is one
-  fn publish(self: &, i: u32) {
-    if shared.isNone() {return;}
-    let e = match handles.borrowAt(i) {
-      case let Some(v) {v}
-      case None {return;}
-    };
-    publishEntry(&shared, i, handles.slotAt(i).gen, e.raw, e.kind, e.skip, if e.worker == 1u32 {1u32} else {0u32});
-  }
-
-  // Cell i's handle no longer published: under its entry's lock, so no thread
-  // is issuing on it once this returns. Before its OS handle is closed.
+  // The handle h, which the loop holds, no longer published: under its entry's
+  // lock, so no thread is issuing on it once this returns. Before its OS handle
+  // is closed. Its index is retired (shared.cone, INDICES), and the loop's own
+  // entry is the caller's to remove after.
   // Linux: a receive or send still waiting worker-side on it (shared.cone) is
   // answered Cancelled here, as what waits on the Loop's own lists is by
   // lxCancelAll (its asker has had its chance to end them first). Windows: the
   // kernel holds them; closing the socket aborts them, and their completions
   // reach the worker port's waiter, which answers them Cancelled. On both
-  // systems the chain's 'hnext' links are cut here, so no record keeps a stale
-  // one into a list that is gone
-  fn unpublish(self: &mut, i: u32) {
-    if shared.isNone() {return;}
-    var p = unpublishEntry(&shared, i);
+  // systems the chain's 'hnext' links are cut, so no record keeps a stale one
+  // into a list that is gone: Linux here; Windows inside the takedown, under
+  // the entry's lock, because a completion answers the record once it is let go
+  // (shared.cone, COMPLETIONS AND A CLOSE)
+  fn unpublish(self: &mut, h: Handle) {
+    var p = retireEntry(&shared, h);
     while p as usize != 0usize {
       let next = (*p).hnext;
       (*p).hnext = null;
@@ -854,7 +937,15 @@ pub struct Loop {
       self.linkSide(p, onLoop);
       return;
     }
-    #if #os != .windows { if k != diag.kindReadAt && k != diag.kindWriteAt {return;} }
+    #if #os != .windows {
+      if k != diag.kindReadAt && k != diag.kindWriteAt {return;}
+      // A file opened worker-side (FILES ON LINUX) has no entry here: its jobs wait on the Loop's own list, which
+      // cancelHandle reaches by handle (cancelUnboundFiles)
+      if self.handleIndex(r.handle) == noEntry {
+        self.linkSide(p, onLoop);
+        return;
+      }
+    }
     self.linkSide(p, if writes(k) {onWrites} else {onReads});
   }
 
@@ -1271,7 +1362,7 @@ pub struct Loop {
     match op {
       case let Connect(o) {
         r.kind = diag.kindConnect;
-        r.setPeer(o.addr, o.onWorkers);
+        r.setPeer(o.addr);
       }
       case let Accept(o) {
         r.kind = diag.kindAccept;
@@ -1461,9 +1552,11 @@ pub struct Loop {
     }
     // A datagram operation on a worker-side socket is never the Loop's: its
     // waits are the worker port's (shared.cone). Answered as on a handle that names nothing
-    // (so is a TCP receive or send on a worker-side socket)
+    // (so is a TCP receive or send on a worker-side socket, and an accept on a worker-side listener)
     if (r.kind == diag.kindRecvFrom || r.kind == diag.kindSendTo || r.kind == diag.kindRecvMany
-        || r.kind == diag.kindRecv || r.kind == diag.kindRecvReady || r.kind == diag.kindSend) && self.isWorker(r.handle) {
+        || r.kind == diag.kindRecv || r.kind == diag.kindRecvReady || r.kind == diag.kindSend
+        || r.kind == diag.kindAccept || r.kind == diag.kindReadAt || r.kind == diag.kindWriteAt
+        || r.kind == diag.kindWaitChild) && self.isWorker(r.handle) {
       stats.atSubmit = stats.atSubmit + 1u64;
       self.decide(p, diag.outcomeFailed, 0usize, noSuchHandle());
       return;
@@ -1474,6 +1567,11 @@ pub struct Loop {
     } else if code == errorMsgSize && r.kind == diag.kindRecvMany {
       r.batchCutAtOnce();
       self.decide(p, diag.outcomeDone, 1usize, 0u32);
+    } else if self.closedUnder(p, code) {
+      // (Linux, FILES ON LINUX) A worker-side file closed by its owner's thread before this start ran, the close
+      // being the caller's own and not queued behind the read: the read ends Cancelled, as a close ends one in flight
+      stats.atSubmit = stats.atSubmit + 1u64;
+      self.decide(p, diag.outcomeCancelled, 0usize, 0u32);
     } else if code != 0u32 {
       stats.atSubmit = stats.atSubmit + 1u64;
       self.decide(p, diag.outcomeFailed, 0usize, code);
@@ -1485,6 +1583,16 @@ pub struct Loop {
       if dl < forever() {
         r.timer = wheel.insert(dl, self.tokenOf(p));
       }
+    }
+  }
+
+  // Linux: a file read or write whose start found its worker-side handle gone from the shared table (code is
+  // noSuchHandle, the Loop holds no entry for it): the file was closed under it. Never true on Windows
+  fn closedUnder(self: &, p: *OpCore, code: u32) bool {
+    #if #os == .windows {false} #else {
+      let r = p as &mut OpCore;
+      code == noSuchHandle() && (r.kind == diag.kindReadAt || r.kind == diag.kindWriteAt)
+        && !r.handle.isNone() && self.handleIndex(r.handle) == noEntry
     }
   }
 
@@ -1568,14 +1676,8 @@ pub struct Loop {
         closesocket(s);
         return code;
       }
-      // A worker-side socket (TCP ON THE WORKER PORT) is on the worker port from its
-      // first operation, its connect's completion with it: the worker that takes
-      // it posts it on to this Loop's port, which finishes the connect as ever
-      // (a socket's port cannot change once chosen)
       let skip = skipOnSuccess(s);
-      let toWorker = r.viaWorker && workerPort != 0usize && skip;
-      r.viaWorker = toWorker;
-      if CreateIoCompletionPort(s, if toWorker {workerPort} else {portHandle}, if toWorker {keyUdp} else {keyIo}, 0u32) == 0usize {
+      if CreateIoCompletionPort(s, portHandle, keyIo, 0u32) == 0usize {
         let code = GetLastError();
         closesocket(s);
         return code;
@@ -1615,8 +1717,6 @@ pub struct Loop {
       r.family = e.family;
       let acceptEx = acceptExAddr as *u8 as AcceptExFn;
       let skip = e.skip != 0u32;
-      // A worker-side listener's accepted socket joins the worker port at adopt
-      r.viaWorker = e.worker == 2u32;
       if acceptEx(e.raw, s, &mut r.addr as *u8, 0u32, acceptAddrLen, acceptAddrLen, null, p as *u8) == 0i32 {
         let code = wsaError();
         if code != errorIoPending {
@@ -1940,11 +2040,29 @@ pub struct Loop {
   // (accept, receive, RecvFrom, ReadAt) or its writes (send, SendTo, WriteAt,
   // Linux's connect), old API and new alike. Each still answers once, as a
   // cancel's does. How many were asked (one asked already is not asked
-  // again); 0 for a handle that names nothing
+  // again); 0 for a handle that names nothing. On a socket no Loop holds
+  // (shared.cone, WHOSE A HANDLE IS), what is asked is what waits in its entry
   pub fn cancelHandle(self: &mut, h: Handle, write: bool) usize {
+    self.cancelHandleAt(h, write, 0u32, false)
+  }
+
+  // 'cancelHandle' for a cancel that was asked EARLIER by another thread, which counted it on the entry
+  // (sh.askCancelEpoch, under the entry's lock) and got 'epoch': on a socket no Loop holds, it reaches the
+  // operations that started before it was asked (sh.noteStart) and no later one (THE CANCEL EPOCH in
+  // shared.cone). The Loop's own operations are ended as cancelHandle ends them: they are started by this
+  // thread, in the order the asks and the starts were queued, so what is in flight here was started before
+  pub fn cancelHandleUpTo(self: &mut, h: Handle, write: bool, epoch: u32) usize {
+    self.cancelHandleAt(h, write, epoch, true)
+  }
+
+  fn cancelHandleAt(self: &mut, h: Handle, write: bool, epoch: u32, asked: bool) usize {
     let i = self.handleIndex(h);
-    if i == noEntry {return 0usize;}
-    if self.isWorker(h) {return self.cancelWaiting(h, write);}
+    if i == noEntry {
+      var n = self.cancelWaiting(h, write, epoch, asked);
+      #if #os != .windows { n = n + self.cancelUnboundFiles(h, write); }
+      return n;
+    }
+    if self.isWorker(h) {return self.cancelWaiting(h, write, epoch, asked);}
     let e = handles.borrowAt(i).unwrap();
     var p = if write {e.writes} else {e.reads};
     var n = 0usize;
@@ -1963,21 +2081,39 @@ pub struct Loop {
     n
   }
 
+  // Linux, FILES ON LINUX: the reads (or writes) in flight on file h, which was opened worker-side and has no
+  // entry here, are on the Loop's unbound list: each is asked to end, as the Loop's own files' are
+  fn cancelUnboundFiles(self: &mut, h: Handle, write: bool) usize {
+    var p = unbound;
+    var n = 0usize;
+    let want = if write {diag.kindWriteAt} else {diag.kindReadAt};
+    while p as usize != 0usize {
+      let next = (*p).hnext;
+      if (*p).kind == want && (*p).handle.index == h.index && (*p).handle.gen == h.gen
+          && (*p).state == stFlight && (*p).asked == askedNone {
+        stats.cancelsAsked = stats.cancelsAsked + 1u64;
+        self.askCancel(p, askedCancel);
+        n = n + 1usize;
+      }
+      p = next;
+    }
+    n
+  }
+
   // The receives (or sends) waiting on h's worker-side socket (shared.cone, UDP ON THE WORKER PORT)
   // asked to end, as cancelHandle asks the Loop's own. Linux: answered Cancelled here, as an
   // unpublish answers them; Windows: the kernel is asked, and the abort's completion answers each
-  // at the worker port
-  fn cancelWaiting(self: &mut, h: Handle, write: bool) usize {
+  // at the worker port, except a child's wait whose packet is taken back, which is answered here as on
+  // Linux (the chain askWaiting returns holds exactly the records to answer, on both systems)
+  fn cancelWaiting(self: &mut, h: Handle, write: bool, epoch: u32, asked: bool) usize {
     var n = 0usize;
-    var p = askWaiting(&shared, h, write, &mut n);
+    var p = askWaiting(&shared, h, write, &mut n, epoch, asked);
     while p as usize != 0usize {
       let next = (*p).hnext;
       (*p).hnext = null;
-      #if #os != .windows {
-        stats.cancelsAsked = stats.cancelsAsked + 1u64;
-        stats.submit();
-        self.decide(p, diag.outcomeCancelled, 0usize, 0u32);
-      }
+      stats.cancelsAsked = stats.cancelsAsked + 1u64;
+      stats.submit();
+      self.decide(p, diag.outcomeCancelled, 0usize, 0u32);
       p = next;
     }
     n
@@ -1998,11 +2134,15 @@ pub struct Loop {
     #if #os == .windows {
       if r.kind == diag.kindWaitChild {
         // The wait's packet is taken back, a signalled one off the port too:
-        // when that succeeds nothing will come for this record, and it is
-        // answered here. When it does not (the packet is already out of the
-        // port, or in this batch), the completion is on its way and answers
+        // status 0 means it cancelled a waiting packet or removed a queued one,
+        // so nothing will come for this record, and it is answered here.
+        // STATUS_CANCELLED (0xC0000120) means the completion is already off
+        // the port (taken in this batch, not yet processed: a remote cancel
+        // earlier in the batch gets here first), so it is NOT "nothing will
+        // come": the completion is on its way and answers, as does any other
+        // failure
         let st = NtCancelWaitCompletionPacket(r.raw, 1u8);
-        if st == 0i32 || (st as u32) == 0xC0000120u32 {
+        if st == 0i32 {
           kernelHeld = kernelHeld - 1u32;
           self.unlinkSide(p);
           CloseHandle(r.raw);
@@ -2234,10 +2374,7 @@ pub struct Loop {
       if r.kind == diag.kindAccept {
         var listener = r.raw;
         rc = setsockopt(s, solSocket, soUpdateAcceptContext, &mut listener as *u8, 8i32);
-        // From a worker-side listener, a socket whose completions skip the port on
-        // success joins the worker port (TCP ON THE WORKER PORT); else this Loop's
-        if r.viaWorker && !skipOnSuccess(s) {r.viaWorker = false;}
-        if rc == 0i32 && CreateIoCompletionPort(s, if r.viaWorker {workerPort} else {portHandle}, if r.viaWorker {keyUdp} else {keyIo}, 0u32) == 0usize {
+        if rc == 0i32 && CreateIoCompletionPort(s, portHandle, keyIo, 0u32) == 0usize {
           let code = GetLastError();
           closesocket(s);
           return code;
@@ -2252,7 +2389,6 @@ pub struct Loop {
       }
       noDelay(s);
       r.newHandle = self.register(s, hSocket, r.family);
-      if r.viaWorker && workerPort != 0usize {self.markWorker(r.newHandle);}
       if r.kind == diag.kindAccept {setAcceptPeer(r, s);}
       0u32
     } #else {
@@ -2509,7 +2645,7 @@ pub struct Loop {
     while usize.from(h) < handles.bound() {
       if handles.isLive(h) {
         // Unpublished first: nothing is issued on it from another thread after
-        self.unpublish(h);
+        self.unpublish(handles.handleAt(h));
         #if #os == .windows {
           CancelIoEx((handles.borrowAt(h).unwrap()).raw, null);
         } #else {
@@ -2632,6 +2768,17 @@ pub struct Loop {
 fn rawShutdownSend(raw: usize) u32 {
   if iocore.shutdown(raw, sdSend) != 0i32 {return wsaError();}
   0u32
+}
+
+// The address the socket is bound to
+fn rawLocalAddr(raw: usize) Result[SocketAddr, IoError] {
+  var a = SocketAddr(Array[u8, 28]() <- fill 0u8, 28i32);
+  var len = 28i32;
+  if getsockname(raw, &mut a as *u8, &mut len) != 0i32 {
+    return Err[SocketAddr, IoError](IoError(wsaError()));
+  }
+  a.size = len;
+  Ok[SocketAddr, IoError](a)
 }
 
 // The address of the socket's peer

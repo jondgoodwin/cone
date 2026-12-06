@@ -1,0 +1,87 @@
+// The basic shape of a graceful shutdown (row 863). A worker ticks on a
+// repeating timer, a requester has a request to it in flight, and another actor
+// asks the program to end. The worker hears it, stops its timer and answers
+// the request, and 'main', blocked in waitForShutdown, is told the runtime went
+// idle within its grace: the requester has its answer, and nothing ticks on.
+
+mod shutdownbasic;
+
+import testing use *;
+import time use Instant, Duration;
+import actors use Timer;
+
+let ticks: Atomic[u64];
+let heard: Atomic[u64];
+let answer: Atomic[u64];
+
+fn @initpure init() {
+  ticks = Atomic[u64].of(0u64);
+  heard = Atomic[u64].of(0u64);
+  answer = Atomic[u64].of(0u64);
+}
+
+actor Worker {
+  ticker: Timer;
+  work: Timer;
+
+  // The source of work that its owner stops
+  pub async fn run(self) {
+    while true {
+      ticker.set(Instant.now() + Duration.fromMillis(5i64));
+      if !(await ticker.next()) {break;}
+      ticks.add(1u64);
+    }
+  }
+
+  // A request, still in flight when the shutdown is asked for
+  pub async fn serve(self) u64 {
+    work.set(Instant.now() + Duration.fromMillis(150i64));
+    let came = await work.next();
+    42u64
+  }
+
+  pub async fn listen(self) {
+    await actors.shutdownRequested();
+    if actors.isShutdownRequested() {heard.add(1u64);}
+    ticker.stop();
+  }
+}
+
+actor Requester {
+  pub async fn ask(self, w: Worker) {
+    let v = await w.serve();
+    answer.add(v);
+  }
+}
+
+actor Boss {
+  pause: Timer;
+
+  pub async fn ask(self) {
+    pause.set(Instant.now() + Duration.fromMillis(40i64));
+    let came = await pause.next();
+    expect(!actors.isShutdownRequested(), "not asked yet");
+    actors.requestShutdown();
+    expect(actors.isShutdownRequested(), "asked");
+  }
+}
+
+fn main() i32 {
+  initAll();
+  expect(!actors.isShutdownRequested(), "not asked before anything starts");
+  let w = Worker(Timer.make(), Timer.make());
+  w.listen();
+  w.run();
+  let r = Requester();
+  r.ask(w);
+  let b = Boss(Timer.make());
+  b.ask();
+  let from = Instant.now();
+  expect(actors.waitForShutdown(Duration.fromSeconds(20i64)), "idle within the grace");
+  expect(from.elapsed() < Duration.fromSeconds(15i64), "well within the grace");
+  expectUInt(heard.load(), 1u64, "the worker heard the request, and saw it as made");
+  expectUInt(answer.load(), 42u64, "the request in flight was answered");
+  expect(ticks.load() > 0u64, "the timer had ticked before it was stopped");
+  finalAll();
+  done()
+}

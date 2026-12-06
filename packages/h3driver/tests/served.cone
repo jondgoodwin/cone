@@ -8,8 +8,8 @@
 // handler seeing Version.Http3; a body past the limit answered 413 over
 // HTTP/3 and the next request answered; twenty GETs awaited at once by four
 // actors through one client, every one over HTTP/3; a server asked for
-// HTTP/3 without TLS refuses to listen; a sized body fed by a stream through
-// 'Exchange.bodySink()' arriving whole over HTTP/3.
+// HTTP/3 without TLS refuses to listen; a body fed by a stream (chunked: a streamed response declares no length)
+// arriving whole over HTTP/3. The servers are routed ('respond' routes, handlers that return their responses).
 
 mod served;
 
@@ -18,16 +18,17 @@ import libc;
 import fs;
 import path use Path;
 import sync use Channel, Sender, Receiver, Oneshot, OneshotSender, OneshotReceiver;
-import collections use List, String;
+import collections use List, String, AnyError;
 import iocore use SocketAddr;
+import time use Duration;
 import http use *;
 import httpclient use Response, Request;
 import tls;
 import sse;
 import actors;
-import actorhttp use HttpClient, Server, ServerConfig, Exchange, FetchError, EventStream;
+import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpHandler, HttpRequest, HttpResponse, FetchError;
 import iobuf use IoBuf;
-import stages use ChunkSink, ChunkSource, Ending, ChunkWindow;
+import stages use PieceItem;
 import h3driver;
 
 fn yes(b: bool) &str {if b {"yes"} else {"NO"}}
@@ -43,87 +44,77 @@ fn versionName(v: Version) &str {
 // The server's side
 // ---------------------------------------------------------------------------
 
-// A source of three chunks, "alpha-" "beta-" and "gamma-gamma-gamma!" (29 bytes together)
-actor ThreeChunks is ChunkSource {
-  down: ChunkSink;
-  link: ChunkWindow;
-  at: u32;
-  over: bool;
-
-  pub fn init(self: &new, down: ChunkSink) {
-    *self = Self(down: down, link: ChunkWindow.own(262144usize), at: 0u32, over: false);
-    down.attach(selfactor);
-  }
-
-  pub async fn start(self) { self.pump(); }
-
-  pub async fn giveBack(self, b: IoBuf) {
-    link.give(b);
-    self.pump();
-  }
-
-  pub async fn stop(self, why: Ending) {
-    if !over {
-      over = true;
-      down.end(why);
-    }
-  }
-
-  fn pump(self) {
-    var more = !over;
-    while more {
-      if at == 3u32 {
-        over = true;
-        down.end(Ending.Finished);
-        more = false;
-      } else {
-        let text = if at == 0u32 {"alpha-"} else if at == 1u32 {"beta-"} else {"gamma-gamma-gamma!"};
-        match link.take(text.len) {
-          case is None { more = false; }
-          case let Some(b) {
-            var buf = b;
-            buf.append(text as &Array[u8]);
-            at = at + 1u32;
-            down <- buf;
-          }
-        }
-      }
-    }
+// The pieces of a body fed by a stream: "alpha-", "beta-" and "gamma-gamma-gamma!" (29 bytes together)
+async fn threeChunks() yields fn(back: Option[IoBuf]) PieceItem {
+  var at = 0u32;
+  while at < 3u32 {
+    let text = if at == 0u32 {"alpha-"} else if at == 1u32 {"beta-"} else {"gamma-gamma-gamma!"};
+    var buf = IoBuf(text.len);
+    _ = buf.append(text);
+    at = at + 1u32;
+    yield Ok[IoBuf, AnyError](buf);
   }
 }
 
-actor Handler {
-  ex: Exchange;
+// Two server-sent events, each one piece
+async fn twoEvents() yields fn(back: Option[IoBuf]) PieceItem {
+  let a = sse.Event.named("h3", "one");
+  let b = sse.Event.message("two");
+  let ta = a.encode();
+  var ba = IoBuf(ta.len);
+  _ = ba.append(ta.view());
+  yield Ok[IoBuf, AnyError](ba);
+  let tb = b.encode();
+  var bb = IoBuf(tb.len);
+  _ = bb.append(tb.view());
+  yield Ok[IoBuf, AnyError](bb);
+}
 
-  pub async fn run(self) {
-    let path = String.from(ex.request.path());
+// 'limit': the most request body bytes this server takes (past it, 413 from 'all')
+actor Handler is HttpHandler {
+  limit: usize;
+
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    let path = String.from(req.path());
     let p = path.view();
     if p == "/events" {
-      ex.startEvents();
-      let a = sse.Event.named("h3", "one");
-      let b = sse.Event.message("two");
-      let r1 = await ex.sendEvent(&a);
-      let r2 = await ex.sendEvent(&b);
-      let f = await ex.finish();
+      var head = ResponseHead.make(200u16);
+      head.headers.add("Content-Type", "text/event-stream");
+      head.headers.add("Cache-Control", "no-cache");
+      return HttpResponse.stream(head, Uni(twoEvents()));
     } else if p == "/sink" {
-      // a body fed by a stream: three chunks through bodySink, sized
-      ex.start(ResponseHead.make(200u16), BodyLength.sized(29u64));
-      let sink = ex.bodySink();
-      let g = ThreeChunks(sink);
-      g.start();
-    } else {
-      var t = String.from(ex.request.methodName());
-      t.append(" ");
-      t.append(path.view());
-      t.append(" ");
-      t.append(versionName(ex.request.head.version));
-      if ex.request.body.len() > 0usize {
-        t.append(" ");
-        t.append(ex.request.body.view());
-      }
-      ex.text(200u16, t.view());
+      // a body fed by a stream: three chunks (chunked here: a streamed response declares no length)
+      return HttpResponse.stream(ResponseHead.make(200u16), Uni(threeChunks()));
     }
+    var t = String.from(req.methodName());
+    t.append(" ");
+    t.append(path.view());
+    t.append(" ");
+    t.append(versionName(req.head.version));
+    let got = await req.body.all(limit);
+    match got {
+      case let Ok(body) {
+        if body.len() > 0usize {
+          t.append(" ");
+          t.append(body.view());
+        }
+      }
+      case let Err(e) {return HttpResponse.empty(400u16);}
+    }
+    HttpResponse.bytes(200u16, t)
   }
+}
+
+fn makeHandler() HttpHandler {
+  let h = Handler(1048576usize);
+  let r: HttpHandler = h;
+  r
+}
+
+fn makeSmallHandler() HttpHandler {
+  let h = Handler(16usize);
+  let r: HttpHandler = h;
+  r
 }
 
 actor Acceptor {
@@ -141,19 +132,6 @@ actor Acceptor {
       }
     }
     ports.send(if server.offersHttp3() {server.port()} else {0u16});
-  }
-
-  pub async fn serve(self) {
-    while true {
-      let n = await server.next();
-      match n {
-        case var Ok(ok) {
-          let h = Handler(ok);
-          h.run();
-        }
-        case let Err(e) {break;}
-      }
-    }
   }
 
   pub async fn stop(self) {
@@ -195,6 +173,7 @@ fn trusting(prior: u16) HttpClient {
   cfg.tlsConfig.verify = tls.Verifier.roots(readText("ca.pem").view());
   cfg.tlsConfig.offline = true;
   cfg.http3 = Some[&fn(t: &tls.ClientConfig) Uni[httpclient.Http3]](&h3driver.plugin);
+  cfg.http3Timeout = Duration.fromMillis(60000i64);   // a loaded machine must not send the fetch to TCP (default 1 s)
   if prior != 0u16 {cfg.http3Origins.push(url(prior, ""));}
   HttpClient.make(cfg, actorhttp.defaultMaxBody)
 }
@@ -256,28 +235,8 @@ actor Prober {
     post.body = String.from("over h3");
     say("post", await client.send(post));
 
-    // Events over HTTP/3. A response stream is the service's, and the service's pool learns an origin's HTTP/3 from its own
-    // first response (the client actor's pool, which the requests above went through, is another): one stream is read over
-    // TCP first, for it to learn
-    let first = await client.events(Request.get(url(port, "/events").view()));
-    match first {
-      case let Ok(es) {
-        var more = true;
-        while more {
-          let n = await es.next();
-          match n {
-            case let Ok(ok) {
-              match ok {
-                case let Some(ev) {}
-                case is None[sse.Event] {more = false;}
-              }
-            }
-            case let Err(er) {more = false;}
-          }
-        }
-      }
-      case let Err(e) {}
-    }
+    // Events over HTTP/3: a response stream goes through the client actor, so its pool has learned the origin's
+    // HTTP/3 from the requests above
     let r = await client.events(Request.get(url(port, "/events").view()));
     match r {
       case let Ok(es) {
@@ -290,24 +249,24 @@ actor Prober {
         printStr("\n");
         var going = true;
         while going {
-          let n = await es.next();
+          let n = await es.events.next();
           match n {
-            case let Ok(ok) {
-              match ok {
-                case let Some(ev) {
+            case var Some(item) {
+              match item {
+                case let Ok(ev) {
                   printStr("  ");
                   printStr(ev.kind());
                   printStr(": ");
                   printStr(ev.data.view());
                   printStr("\n");
                 }
-                case is None[sse.Event] {going = false;}
+                case is Err {
+                  printStr("  error\n");
+                  going = false;
+                }
               }
             }
-            case let Err(er) {
-              printStr("  error\n");
-              going = false;
-            }
+            case is None {going = false;}
           }
         }
       }
@@ -353,15 +312,13 @@ fn main() i32 {
     let keyFile = certs("server.key");
     let acceptor = Acceptor(Server.none());
     acceptor.open(ServerConfig.make().secure(tls.ServerConfig.make(&certFile, &keyFile)).offerHttp2()
-      .offerHttp3(&h3driver.plugin), ptx.clone());
+      .offerHttp3(&h3driver.plugin).routes(HttpRoutes.make().respond("", "/", &makeHandler)), ptx.clone());
     let port = take[u16](&mut prx, 0u16);
-    acceptor.serve();
-    var smallCfg = ServerConfig.make().secure(tls.ServerConfig.make(&certFile, &keyFile)).offerHttp3(&h3driver.plugin);
-    smallCfg.maxBody = 16usize;
+    let smallCfg = ServerConfig.make().secure(tls.ServerConfig.make(&certFile, &keyFile)).offerHttp3(&h3driver.plugin)
+      .routes(HttpRoutes.make().respond("", "/", &makeSmallHandler));
     let small = Acceptor(Server.none());
     small.open(smallCfg, ptx.clone());
     let smallPort = take[u16](&mut prx, 0u16);
-    small.serve();
     // The plain server below is meant to fail; these two are not (Bug 96): a failed listen ends the test at once
     if port == 0u16 || smallPort == 0u16 {printStr("listen failed\n"); libc.exit(1i32);}
     printStr("two servers listen, TCP and UDP: ");

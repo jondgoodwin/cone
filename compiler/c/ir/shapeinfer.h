@@ -108,6 +108,30 @@ int shapeRecordable(StructNode *st);
 // the file records it (shapeKeepsVia)
 int shapeKeepRecordable(StructNode *st);
 
+// What the include file records of a function it cuts to 'extern' (incfile.c, '@heldwrites'):
+// the held walk's findings in its body, as a mask. Bit 0: found whatever the caller hands in;
+// bit k+1: found when parameter k is held. 0: nothing found
+uint32_t shapeHeldRecord(struct FnDclNode *fn);
+
+// What the include file records of a function it cuts to 'extern' about globals ('@reshapes'):
+// shapeReshapeRecord returns the spelled types (itypeSpellCat) of the values a global of the compile
+// reaches that the body, or what it runs, reshapes through a global when handed nothing; the keys
+// are allocated in *keysp. shapeRecordReshapes asks a bodiless callee's record of a type: the
+// importer's side, where the library's own globals are not visible
+uint32_t shapeReshapeRecord(struct FnDclNode *fn, char ***keysp);
+int shapeRecordReshapes(struct FnDclNode *callee, INode *cont);
+// Every '@reshapes' key any include file parsed gives (shapeRecordKeyAdd, from the parser, deduped),
+// and whether 'cont' is spelled as one of them (shapeRecordKeyKnown; 0 at once when no include file
+// recorded any)
+void shapeRecordKeyAdd(const char *key);
+int shapeRecordKeyKnown(INode *cont);
+// A function stored into a region's hook (a MemRegion's allocFn, resizeFn, releaseFn or sizeFn) that runs
+// an include-file function with a record is refused (ErrorRegionHook): the record query reads a call
+// through a hook as running nothing recorded, and this is what makes that so
+void shapeHookRecordCheck(INode *at, INode *val, const char *hook);
+// Is 'name' one of the four hook fields of core's MemRegion
+int shapeIsRegionHookName(const char *name);
+
 // '+ ShapeKeeping' on a virtual reference: does a call through '&<Trait' on a value
 // of the struct 'impl' reshape nothing the caller may hold a borrow into? It holds
 // when no method the trait dispatches to, in its body or in anything it calls,
@@ -142,6 +166,60 @@ void shapeKeepFnRef(INode *from, INode *to);
 // Does a call of 'call' go through a virtual reference marked '+ ShapeKeeping'?
 int shapeKeepingCall(FnCallNode *call);
 
+// ---- Deaths -------------------------------------------------------------------
+// A value's death runs code no call node names: its 'final', its enum's, those of
+// what it holds, and an owner's release of what it points at. A check of calls
+// reaches it only by asking each of these as a written call of it would be asked.
+
+enum ShapeDeathKind {
+    DeathFinal,     // 'final' is a 'final', or a method of a region or a lock, handed a '&uni' of 'self'
+    DeathVirtual,   // code the type does not show: what an owning virtual reference ('self') frees
+    DeathFrame,     // a generator ('self') left at a seam: what its frame holds
+    DeathUnsettled  // an arena ('self') dying while the types it may hold are not all known yet (shapeArenaClose)
+};
+
+typedef struct {
+    FnDclNode *final;   // DeathFinal alone
+    INode *self;        // the type whose value it runs on
+    uint8_t kind;       // ShapeDeathKind
+} ShapeDeath;
+
+typedef int (*ShapeDeathFn)(ShapeDeath *death, void *ctx);
+
+// Call 'fn' on each piece of code the death of a value of 'type' may run, as
+// generation emits it (genlFinalizeAt, genlRegionDealias, genlGenDrop), until one
+// answers nonzero (returned). A raw pointer and a borrowed reference die with
+// nothing run; a collection's elements die in its own 'final' (mem.finalize)
+int shapeEachDeath(INode *type, ShapeDeathFn fn, void *ctx);
+// An arena ('NoLoanMut' struct) finalizes the values it holds, which enter through a method that
+// takes them by value ('alloc[T]'), and no field shows their type. shapeArenaNote records, as a
+// method of such a struct is type checked, the types it takes by value; the death of any
+// 'NoLoanMut' struct runs the 'final' of each (shapeEachDeath). Until shapeArenaClose says the
+// record is complete (the bodies generic instances left have been made) that death is
+// DeathUnsettled, which every consumer takes as not yet answerable
+void shapeArenaNote(FnDclNode *fn);
+void shapeArenaClose(void);
+// A package's own compile records the types it allocates into an arena, and a program that imports
+// the package never checks those bodies. The package's include file marks each such type whose
+// death runs code ('@arenaheld', incfile.c); the importer reads the marks as it parses the file and
+// records each type here, before shapeArenaClose; the generator reads the completed record
+uint32_t shapeArenaCount(void);
+INode *shapeArenaAt(uint32_t i);
+void shapeArenaImport(INode *type);
+// Does the death of a value of 'type' run any such code?
+int shapeDeathRuns(INode *type);
+// Does a value of 'type' own an arena (a 'NoLoanMut' struct its death walk goes through), directly or
+// through what it holds? Its death then runs the 'final' of types no field shows (shapeArenaNote)
+int shapeOwnsArena(INode *type);
+// Call 'visit' on each struct the death walk of a value of 'type' goes through (the type itself if
+// a struct, what a reference, array, tuple or field holds), once each, whether or not its death
+// runs code: the types a library's include file must mark when it allocates a type it cannot spell
+// (an 'Rc[mut, T]') into an arena
+void shapeEachReached(INode *type, void (*visit)(INode *st, void *ctx), void *ctx);
+// The region methods that making or copying a reference of type 'reftype' runs, which are
+// no deaths: 'alloc' and 'init' ('copy' zero), or 'aliasRef' ('copy' nonzero)
+int shapeEachHook(INode *reftype, int copy, ShapeDeathFn fn, void *ctx);
+
 // Reading a typed body, shared with reshape.c. siVisit calls 'fn' on every node
 // of an expression tree, each before what it holds, and stops when 'fn' answers
 // nonzero (returned). siVisible: the compiler can read what this function does
@@ -165,9 +243,17 @@ int shapeTypeReshapes(FnDclNode *fn, INode *cont, int viaparams);
 // a virtual call or a call of a function value in the body (or in what it calls) is taken to
 // write any global, whatever it is handed
 int shapeTypeWritesGlobal(FnDclNode *fn, INode *cont);
+// The same asked only of what the callee's own body cannot see (a global written by name, unseen code);
+// a store through its own parameter, or the death of what it held, is not counted
+int shapeTypeWritesGlobalByName(FnDclNode *fn, INode *cont);
 // An 'extern' function handed an argument whose type can reach something callable (a '&fn', a virtual
 // reference, a closure or trait object an owner holds): C may call it back into Cone code that writes
 // a global
 int shapeExternHandsCallable(FnCallNode *call, FnDclNode *callee);
+// Can a value of this type reach anything callable?
+int shapeExternReachesCallable(INode *type);
+// Call 'add' on each function a release at 'node' (a node of a typed body, or a
+// parameter) may run, so that it and what it calls are demanded before it is asked about
+void shapeDeathFns(INode *node, void (*add)(FnDclNode *fn, void *ctx), void *ctx);
 
 #endif

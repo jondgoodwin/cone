@@ -1,4 +1,4 @@
-// SpeakerSink: the speaker as a sink of 320-sample blocks through the thread edge, on SDL's disk driver (playback
+// SpeakerSink: the speaker as a player of a stream of 320-sample blocks through the thread edge, on SDL's disk driver (playback
 // lands in a raw file, which is checked). aheadMs is 60, the voice window the timing run found (packages/audiodevice/
 // examples/feedtiming.cone). Nothing here waits a fixed time for something to happen: every wait is a poll with a
 // deadline.
@@ -33,57 +33,112 @@ fn @initpure init() {
   sent = Atomic[u64].of(0u64);
 }
 
-// A source of blocks under credit, stamped with the current generation
-actor Voice is ValueSource {
-  down: ValueSink[AudioBlock];
+// A producer of blocks, stamped with the current generation: it holds the sentence it has been given and cuts it into
+// blocks as the walker's next() asks, one block per ask (the credit is the walker's and the edge's)
+actor Voice {
   x: List[f32];
   pos: usize;
-  credits: u32;
-  out: u32;
+  waiting: Option[actors.ReplyOf[Option[Result[AudioBlock, AnyError]]]];
   finishing: bool;
-  over: bool;
+  dropped: bool;
 
-  pub fn init(self: &new, down: ValueSink[AudioBlock], x: List[f32]) {
-    *self = Self(down: down, x: x, pos: 0usize, credits: 0u32, out: 0u32, finishing: false, over: false);
-    down.attach(selfactor);
+  pub fn init(self: &new, x: List[f32]) {
+    *self = Self(x: x, pos: 0usize, waiting: None[actors.ReplyOf[Option[Result[AudioBlock, AnyError]]]],
+      finishing: false, dropped: false);
   }
-
-  pub async fn credit(self, n: u32) {
-    credits = credits + n;
-    if out >= n { out = out - n; } else { out = 0u32; }
-    self.pump();
-  }
-
-  pub async fn stop(self, why: Ending) {}
 
   // a new sentence
   pub async fn speak(self, y: List[f32]) {
     x = y;
     pos = 0usize;
-    self.pump();
+    self.serve();
   }
 
   // no more sentences
   pub async fn finish(self) {
     finishing = true;
-    self.pump();
+    self.serve();
   }
 
-  fn pump(self) {
-    while credits > 0u32 && pos < x.len() {
+  pub async fn pull(self) Option[Result[AudioBlock, AnyError]] {
+    let me = selfactor;
+    await actors.Awaitable[Option[Result[AudioBlock, AnyError]]].make(
+      fn(rp: actors.ReplyOf[Option[Result[AudioBlock, AnyError]]]) [me] { me.want(rp); })
+  }
+
+  async fn want(self, rp: actors.ReplyOf[Option[Result[AudioBlock, AnyError]]]) {
+    waiting = Some[actors.ReplyOf[Option[Result[AudioBlock, AnyError]]]](rp);
+    self.serve();
+  }
+
+  pub async fn letGo(self) {
+    dropped = true;
+    waiting = None[actors.ReplyOf[Option[Result[AudioBlock, AnyError]]]];
+  }
+
+  fn serve(self) {
+    if waiting is None || dropped { return; }
+    var answer = None[Option[Result[AudioBlock, AnyError]]];
+    if pos < x.len() {
       let b = AudioBlock.of(x.view(), pos, curGen.load());
       pos = pos + usize.from(b.len);
-      down.accept(b);
-      credits = credits - 1u32;
-      out = out + 1u32;
-      if u64.from(out) > maxOut.load() { maxOut.store(u64.from(out)); }
       sent.add(1u64);
+      answer = Some[Option[Result[AudioBlock, AnyError]]](Some[Result[AudioBlock, AnyError]](Ok[AudioBlock, AnyError](b)));
+    } else if finishing {
+      answer = Some[Option[Result[AudioBlock, AnyError]]](None[Result[AudioBlock, AnyError]]);
     }
-    if finishing && pos >= x.len() && !over {
-      over = true;
-      down.end(Ending.Finished);
+    match answer {
+      case var Some(a) {
+        var w = None[actors.ReplyOf[Option[Result[AudioBlock, AnyError]]]];
+        w <-> waiting;
+        match w {
+          case var Some(rp) { rp.answer(a); }
+          case is None {}
+        }
+      }
+      case is None {}
     }
   }
+}
+
+struct VoiceGuard is Move {
+  src: Voice;
+  seen: bool;
+
+  fn final(self: &uni) { if !seen && actors.isRunning() { src.letGo(); } }
+}
+
+fn passBlock(item: Result[AudioBlock, AnyError]) Result[AudioBlock, AnyError] { item }
+
+async fn voiceBlocks(src: Voice, var guard: VoiceGuard) yields Result[AudioBlock, AnyError] {
+  while true {
+    let step = await src.pull();
+    match step {
+      case var Some(item) { yield passBlock(item); }
+      case is None {
+        guard.seen = true;
+        return;
+      }
+    }
+  }
+}
+
+fn voiceStream(x: List[f32]) Voice, AudioBlockGen {
+  let v = Voice(x);
+  let g = Uni(voiceBlocks(v.clone(), VoiceGuard(v.clone(), false)));
+  v, g
+}
+
+// While the sink plays: the most blocks the producer has made that had not yet played
+fn waitPlayedMax(sp: &SpeakerSink, ms: i64) bool {
+  let limit = Instant.now() + Duration.fromMillis(ms);
+  while !sp.played() && Instant.now() < limit {
+    let p = sp.blocksPlayed();
+    let s = sent.load();
+    if s > p && s - p > maxOut.load() { maxOut.store(s - p); }
+    thread.sleep(Duration.fromMillis(1i64));
+  }
+  sp.played()
 }
 
 fn deadline(ms: i64) Instant { Instant.now() + Duration.fromMillis(ms) }
@@ -137,7 +192,8 @@ fn main() i32 {
     match Speaker.open(&drv, R) {
       case var Ok(spk) {
         var sp = SpeakerSink.start(spk, 200u32, 300u32);
-        let voice = Voice(sp.sink(), toneMs(500u32, R, 440., 0.5));
+        let voice, blocks = voiceStream(toneMs(500u32, R, 440., 0.5));
+        sp.play(blocks);
         voice.finish();
         expect(waitPlayed(&sp, 20000i64), "1: played() became true: the stream ended and everything left SDL's stream");
         expectUInt(sp.blocksPlayed(), sp.blocksPut(), "1: every block put has played");
@@ -172,9 +228,10 @@ fn main() i32 {
       case var Ok(spk) {
         // 100 ms outstanding: 13 blocks of 320 at 44.1 kHz
         var sp = SpeakerSink.start(spk, 60u32, 100u32);
-        let voice = Voice(sp.sink(), toneMs(2000u32, R, 440., 0.5));
+        let voice, blocks = voiceStream(toneMs(2000u32, R, 440., 0.5));
+        sp.play(blocks);
         voice.finish();
-        expect(waitPlayed(&sp, 30000i64), "2: the two seconds played out");
+        expect(waitPlayedMax(&sp, 30000i64), "2: the two seconds played out");
         expectUInt(sent.load(), 276u64, "2: 88,200 samples are 276 blocks");
         // credit returns when blocks play, in batches that include what the feeder took meanwhile (about aheadMs
         // of sound, 9 blocks): outstanding stays within the window plus that, far under the 276
@@ -195,7 +252,8 @@ fn main() i32 {
     match Speaker.open(&drv, R) {
       case var Ok(spk) {
         var sp = SpeakerSink.start(spk, 60u32, 300u32);
-        let voice = Voice(sp.sink(), toneMs(3000u32, R, 440., 0.5));
+        let voice, blocks = voiceStream(toneMs(3000u32, R, 440., 0.5));
+        sp.play(blocks);
         expect(waitPut(&sp, 20u64, 10000i64), "3: the first sentence is playing");
         sp.cutOff();
         curGen.store(sp.generation());
@@ -224,7 +282,8 @@ fn main() i32 {
     match Speaker.open(&drv, R) {
       case var Ok(spk) {
         var sp = SpeakerSink.start(spk, 60u32, 300u32);
-        let voice = Voice(sp.sink(), toneMs(40u32, R, 440., 0.5));
+        let voice, blocks = voiceStream(toneMs(40u32, R, 440., 0.5));
+        sp.play(blocks);
         expect(waitPlayedCount(&sp, 5u64, 20000i64), "4: the first words played");
         // the producer says nothing now; the stream empties
         let limit = deadline(5000i64);

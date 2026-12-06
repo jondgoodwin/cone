@@ -19,6 +19,12 @@
 // child, its captured output): those two are counted and, run with -D
 // ALLOC_REPORT, printed with the rest, not checked. The counter counts: a
 // malloc of the test's own.
+//
+// Because those two are not checked, a run without ALLOC_REPORT does one of
+// each per round (four of each, and each answered Ok), not fifty: 'run' starts
+// a child process, 200 of them took 3 s of this test's 3.1 s alone and 60 s
+// or more beside load, which in the post-merge package run once passed the
+// 180 s limit (row 1172: the dump of 3 Dec showed the worker in CreateProcess)
 
 mod alloc;
 
@@ -41,6 +47,7 @@ var mallocs: Atomic[u64];
 fn @initpure init() {
   mallocs = Atomic[u64].of(0u64);
   wrong = Atomic[u64].of(0u64);
+  heavy = Atomic[u64].of(0u64);
   counted = Array[Atomic[u64], 15]() <- fill Atomic[u64].of(0u64);
 }
 
@@ -97,6 +104,15 @@ const kBase = 14usize;
 const kinds = 15usize;
 
 const perRound = 50u64;
+
+// How many operations of a kind a round does: 'resolve' and 'run' are only reported, so only with ALLOC_REPORT are
+// they done perRound times (a child process each, for 'run', which load makes slow)
+fn opsIn(k: usize) u64 {
+  #if #defined("ALLOC_REPORT") {perRound} #else {if k == kResolve || k == kRun {1u64} else {perRound}}
+}
+
+// How many resolves and runs were done, to pin that rule
+var heavy: Atomic[u64];
 
 fn kindName(k: usize) &str {
   if k == kRead {return "read(buf)";}
@@ -208,8 +224,10 @@ actor Counter {
       while round < 4u32 {
         var n = 0u64;
         var i = 0u64;
-        while i < perRound {
+        let ops = opsIn(k);
+        while i < ops {
           var before = 0u64;
+          if k == kResolve || k == kRun {heavy.add(1u64);}
           if k == kRead || k == kReadAny || k == kReadRoom {
             let w = await a.write(filled(100usize));
             before = allocs();
@@ -333,6 +351,10 @@ fn main() i32 {
   finalAll();
   _ = fs.removeFile(&Path.from("aioalloc.tmp"));
   expectUInt(wrong.load(), 0u64, "every operation answered Ok");
+  #if #defined("ALLOC_REPORT") {} #else {
+    // Each of the two kinds does four rounds (the warm-up and three counted) of one
+    expectUInt(heavy.load(), 8u64, "a resolve and a run are done once a round, not fifty");
+  }
   let base = counted[kBase].load();
   var k = 0usize;
   while k < kinds {

@@ -1,0 +1,824 @@
+// A client's response body walked as a generator (actorhttp, row 803), over HTTP/1.1, HTTP/2 and HTTP/3 on loopback
+// with TLS (the tls package's test certificates), each against an actorhttp server of the test's own. It is here
+// because this package is the one that links all three. Checked in each protocol:
+//   - 8 MiB walked through a stage (stages.ahead) into a file, the file's bytes right;
+//   - a slow reader: with 16 MiB coming and the reader asleep after one piece, what the pool lends stays bounded
+//     (credit is released on the read, not on arrival); then the body is whole;
+//   - a body never read: bounded the same; dropped, the server finds its reader gone, and nothing stays lent;
+//   - dropped part-way: the server finds its reader gone. HTTP/1.1 closes the connection (the next request comes on
+//     another); HTTP/2 and 3 reset the stream alone (the next comes on the same one);
+//   - dropped with the rest of the body already arrived: the connection is kept, in every protocol;
+//   - server-sent events with the server leaving midway: the events, then one error, then nothing;
+//   - the body moved to another actor and walked there;
+//   - a redirect then the stream, and a redirect whose own body is past 64 KiB (httpclient's drainLimit);
+//   - the fetch's deadline, and a cancel of its group, while a step waits: timed out, cancelled;
+//   - the client let go while its stream is walked: the stream still comes whole;
+//   - (HTTP/2 and 3) 100 streams at once, 50 of them dropped after a piece: the other 50 whole, the server finds all
+//     50 readers gone, and everything was on the one connection.
+// Defining MUT_BODY_CREDIT_ON_ARRIVAL makes the slow and never-read rows say NO; MUT_BODY_DROP_NO_RESET makes the
+// server find no dropped reader gone.
+
+mod bodywalk;
+
+import stdio use *;
+import libc;
+import thread;
+import time use Instant, Duration;
+import sync use Channel, Sender, Receiver;
+import collections use List, String, AnyError;
+import iobuf use IoBuf;
+import iocore use SocketAddr, CancelGroup;
+import http use *;
+import httpclient use Request;
+import tls;
+import sse;
+import fs;
+import path use Path;
+import actors;
+import aio use IoLimits;
+import stages use PieceGen, PieceItem, ahead;
+import actorhttp use HttpClient, Server, ServerConfig, FetchError, BodyStream, HttpRoutes, HttpHandler, HttpRequest, HttpResponse;
+import h3driver;
+
+fn yes(b: bool) &str {if b {"yes"} else {"NO"}}
+
+const bound = 4194304u64;       // what may be lent while a reader sleeps: far under the 16 MiB coming
+
+struct Tally {
+  pub left: Atomic[u64];        // server writes that found their reader gone
+  pub lastPort: Atomic[u64];    // the client's port of the newest request
+  pub warm: Atomic[u64];        // ...of the request the 100 streams are held to
+  pub otherPort: Atomic[u64];   // requests that came on another port than 'warm'
+  pub wrongProto: Atomic[u64];  // responses that did not come over the protocol asked
+  pub keptWhole: Atomic[u64];   // of the 100: kept streams that came whole and right
+  pub ended: Atomic[u64];       // of the 100: streams finished with
+  pub moved: Atomic[u64];       // of the 100: pieces and heads that have come (progress, for the wait on them)
+}
+
+let tally: Tally;
+
+fn @initpure init() {
+  tally = Tally(Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64),
+    Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64));
+}
+
+fn lent() u64 {u64.from(iobuf.stats().lentBytes)}
+
+// Byte i of every body
+fn gen(i: u64) u8 {u8.from((i * 131u64 + i / 128u64 * 17u64 + i / 32768u64) % 251u64)}
+
+fn pattern(at: u64, m: usize) String {
+  var piece = List[u8].withCapacity(m);
+  var i = 0usize;
+  while i < m {
+    piece.push(gen(at + u64.from(i)));
+    i = i + 1usize;
+  }
+  String.fromBytes(piece.view())
+}
+
+fn wrongIn(v: &Array[u8], at: u64) u64 {
+  var wrong = 0u64;
+  var i = 0usize;
+  while i < v.len() {
+    if v[i] != gen(at + u64.from(i)) {wrong = wrong + 1u64;}
+    i = i + 1usize;
+  }
+  wrong
+}
+
+fn startsWith(p: &Array[u8], pre: &str) bool {
+  p.len >= pre.len && &p[0usize ..< pre.len] == pre
+}
+
+// ---------------------------------------------------------------------------
+// The server
+// ---------------------------------------------------------------------------
+
+// A producer's end is the connection letting its generator go. One let go before the generator reached its own end is a
+// reader that left (a generator sees no failed write, so this is what the server's "found its reader gone" count is)
+struct Told is Move {
+  pub done: bool;
+
+  fn final(self: &uni) {
+    if !done {tally.left.add(1u64);}
+  }
+}
+
+fn pieceOf(s: &str) IoBuf {
+  // exactly the length: 'IoBuf(n)' takes the smallest size class holding n, so one byte more than a 64 KiB piece is a
+  // 256 KiB block, and a hundred streams each holding their watermark of them pass the pool's 64 MiB
+  var b = IoBuf(s.len());
+  _ = b.append(s);
+  b
+}
+
+// 'n' bytes of the pattern, 64 KiB at a time
+async fn big(var told: Told, n: u64) yields fn(back: Option[IoBuf]) PieceItem {
+  var at = 0u64;
+  while at < n {
+    let m = if n - at < 65536u64 {usize.from(n - at)} else {65536usize};
+    let s = pattern(at, m);
+    yield Ok[IoBuf, AnyError](pieceOf(s.view()));
+    at = at + u64.from(m);
+  }
+  told.done = true;
+}
+
+// Never ends of itself (128 MiB at most)
+async fn endless(var told: Told) yields fn(back: Option[IoBuf]) PieceItem {
+  var at = 0u64;
+  while at < 134217728u64 {
+    let s = pattern(at, 65536usize);
+    yield Ok[IoBuf, AnyError](pieceOf(s.view()));
+    at = at + 65536u64;
+  }
+  told.done = true;
+}
+
+async fn paced(var told: Told) yields fn(back: Option[IoBuf]) PieceItem {
+  var k = 0u64;
+  while k < 20u64 {
+    let s = pattern(k * 4096u64, 4096usize);
+    yield Ok[IoBuf, AnyError](pieceOf(s.view()));
+    k = k + 1u64;
+    _ = await aio.sleep(Duration.fromMillis(20i64));
+  }
+  told.done = true;
+}
+
+// A /hold generator waits with 'actors.orCancelledOp', so the walk's cancel (the client leaving) cuts the wait and frees the
+// response's slot on its connection (HTTP/2 and 3's cap of 100 live handlers) at once (row 1150's ruling)
+async fn hold() yields fn(back: Option[IoBuf]) PieceItem {
+  yield Ok[IoBuf, AnyError](pieceOf("abc"));
+  _ = await actors.orCancelledOp(aio.sleep(Duration.fromMillis(2500i64)));
+}
+
+// Three events, then it ends: the declared length is far past them, so the response is cut off
+async fn events() yields fn(back: Option[IoBuf]) PieceItem {
+  var k = 0u64;
+  while k < 3u64 {
+    var data = String.from("event ");
+    data.appendUInt(k);
+    let e = sse.Event.message(data.view());
+    let s = e.encode();
+    yield Ok[IoBuf, AnyError](pieceOf(s.view()));
+    k = k + 1u64;
+  }
+  _ = await aio.sleep(Duration.fromMillis(200i64));
+}
+
+actor Handler is HttpHandler {
+  n: u64;
+
+  fn init(self: &new) {*self = Self(n: 0u64);}
+
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    let from = u64.from(req.peer.port());
+    tally.lastPort.store(from);
+    if from != tally.warm.load() {tally.otherPort.add(1u64);}
+    let path = String.from(req.path());
+    let p = path.view();
+    if startsWith(p, "/big/") {
+      let n = u64.parse(&p[5usize ..< p.len] as &str) || 0u64;
+      return HttpResponse.sized(ResponseHead.make(200u16), n, Uni(big(Told(false), n)));
+    }
+    if p == "/endless" {
+      return HttpResponse.stream(ResponseHead.make(200u16), Uni(endless(Told(false))));
+    }
+    if p == "/short" {
+      return HttpResponse.sized(ResponseHead.make(200u16), 3000u64, Uni(big(Told(false), 3000u64)));
+    }
+    if p == "/paced" {
+      return HttpResponse.sized(ResponseHead.make(200u16), 81920u64, Uni(paced(Told(false))));
+    }
+    if p == "/hold" {
+      return HttpResponse.stream(ResponseHead.make(200u16), Uni(hold()));
+    }
+    if p == "/sse/drop" {
+      var head = ResponseHead.make(200u16);
+      head.headers.add("Content-Type", "text/event-stream");
+      return HttpResponse.sized(head, 100000u64, Uni(events()));
+    }
+    if p == "/redir" || p == "/redirbig" {
+      var h = ResponseHead.make(302u16);
+      h.headers.add("Location", "/big/100000");
+      return HttpResponse.of(h, if p == "/redirbig" {pattern(0u64, 204800usize)} else {String.from("moved")});
+    }
+    HttpResponse.bytes(200u16, String.from("ok"))
+  }
+}
+
+fn makeHandler() HttpHandler {
+  let h = Handler();
+  let r: HttpHandler = h;
+  r
+}
+
+actor Acceptor {
+  server: Server;
+
+  pub async fn open(self, cfg: ServerConfig, ports: Sender[u16]) {
+    let r = await actorhttp.listen(SocketAddr.localhost(0u16), cfg);
+    var res = r;
+    match &mut res {
+      case var &mut Ok(ok) {server <-> *ok;}
+      case let &mut Err(e) {printStr("listen failed\n"); libc.exit(1i32);}
+    }
+    ports.send(server.port());
+  }
+
+  pub async fn stop(self) {
+    server.close();
+  }
+}
+// ---------------------------------------------------------------------------
+// The client's side
+// ---------------------------------------------------------------------------
+
+// What walking a body to its end found
+struct Walked {
+  pub got: u64;
+  pub wrong: u64;
+  pub whole: bool;
+  pub kind: u32;       // 0 no error, 1 cancelled, 2 timed out, 3 failed, 4 another
+}
+
+fn kindOf(e: &AnyError) u32 {
+  match e.downcastRef[FetchError]() {
+    case let Some(fe) {
+      if fe.isCancelled() {1u32} else if fe.isTimedOut() {2u32} else {3u32}
+    }
+    else {4u32}
+  }
+}
+
+// Walks a body it is handed, checking the pattern
+actor Taker {
+  pub async fn drain(self, var g: PieceGen, from: u64) Walked {
+    var w = Walked(0u64, 0u64, false, 0u32);
+    var going = true;
+    while going {
+      let step = await g.next(None[IoBuf]);
+      match step {
+        case var Some(item) {
+          match item {
+            case var Ok(piece) {
+              w.wrong = w.wrong + wrongIn(piece.view(), from + w.got);
+              w.got = w.got + u64.from(piece.len());
+            }
+            case let Err(e) {w.kind = kindOf(&e); going = false;}
+          }
+        }
+        case is None {w.whole = true; going = false;}
+      }
+    }
+    w
+  }
+}
+
+fn say(w: &Walked) {
+  printStr("bytes ");
+  printUInt(w.got);
+  printStr(", wrong ");
+  printUInt(w.wrong);
+  printStr(", whole ");
+  printStr(yes(w.whole));
+}
+
+fn urlOf(port: u16, path: &str) String {
+  var u = String.from("https://127.0.0.1:");
+  u.appendUInt(u64.from(port));
+  u.append(path);
+  u
+}
+
+// One of the 100: 'keep', a 256 KiB body walked whole; else 4 MiB, dropped after a piece
+actor Puller {
+  client: HttpClient;
+
+  pub async fn run(self, u: String, keep: bool) {
+    let r = await client.stream(Request.get(u.view()));
+    match r {
+      case var Ok(bs) {
+        tally.moved.add(1u64);
+        if keep {
+          var got = 0u64;
+          var wrong = 0u64;
+          var going = true;
+          var whole = false;
+          while going {
+            let step = await bs.body.next(None[IoBuf]);
+            match step {
+              case var Some(item) {
+                match item {
+                  case var Ok(piece) {
+                    tally.moved.add(1u64);
+                    wrong = wrong + wrongIn(piece.view(), got);
+                    got = got + u64.from(piece.len());
+                  }
+                  case is Err {going = false;}
+                }
+              }
+              case is None {whole = true; going = false;}
+            }
+          }
+          if whole && wrong == 0u64 && got == 262144u64 {tally.keptWhole.add(1u64);}
+        } else {
+          _ = await bs.body.next(None[IoBuf]);
+        }
+      }
+      case is Err {}
+    }
+    tally.ended.add(1u64);
+  }
+}
+
+actor Rows {
+  client: HttpClient;
+  other: HttpClient;      // let go while its stream is walked
+  port: u16;
+  want: Version;
+  one: bool;              // HTTP/1.1: a connection for each request at a time
+  base: u64;              // lent after one plain request, with its connection open
+
+  fn url(self: &, path: &str) String {urlOf(port, path)}
+
+  fn check(self: &, v: Version) {
+    if v != want {tally.wrongProto.add(1u64);}
+  }
+
+  // The server's count of readers gone has reached 'n' within a few seconds
+  async fn gone(self, n: u64) bool {
+    let limit = Instant.now() + Duration.fromMillis(8000i64);
+    while tally.left.load() < n && Instant.now() < limit {_ = await aio.sleep(Duration.fromMillis(5i64));}
+    tally.left.load() >= n
+  }
+
+  // No more lent than 'base', within a few seconds
+  async fn home(self) bool {
+    let limit = Instant.now() + Duration.fromMillis(8000i64);
+    while lent() > base && Instant.now() < limit {_ = await aio.sleep(Duration.fromMillis(5i64));}
+    lent() <= base
+  }
+
+  // The port a plain request comes from
+  async fn plainPort(self) u64 {
+    tally.lastPort.store(0u64);
+    let r = await client.get(self.url("/ok").view());
+    match r {
+      case let Ok(resp) {self.check(resp.version); tally.lastPort.load()}
+      case is Err {0u64}
+    }
+  }
+
+  // Each row answers true when it is over, so 'run' can await them in turn
+  async fn largeToFile(self) bool {
+    printStr("8 MiB through a stage to a file: ");
+    let r = await client.stream(Request.get(self.url("/big/8388608").view()));
+    match r {
+      case var Ok(bs) {
+        self.check(bs.version);
+        let status, body = bs.(status, body);
+        var pieces = ahead(body, 4usize);
+        let name = Path.fromString(String.from("large.bin"));
+        var whole = false;
+        var written = true;
+        match fs.create(&name) {
+          case var Ok(f) {
+            var going = true;
+            while going {
+              let step = await pieces.next(None[IoBuf]);
+              match step {
+                case var Some(item) {
+                  match item {
+                    case var Ok(piece) {
+                      match f.write(piece.view()) {
+                        case is Ok {}
+                        case is Err {written = false;}
+                      }
+                    }
+                    case is Err {going = false;}
+                  }
+                }
+                case is None {whole = true; going = false;}
+              }
+            }
+          }
+          case is Err {written = false;}
+        }
+        var got = 0u64;
+        var wrong = 0u64;
+        match fs.readFile(&name) {
+          case let Ok(text) {
+            got = u64.from(text.len());
+            wrong = wrongIn(text.view() as &Array[u8], 0u64);
+          }
+          case is Err {written = false;}
+        }
+        _ = fs.removeFile(&name);
+        let w = Walked(got, wrong, whole && written, 0u32);
+        say(&w);
+        printStr("\n");
+      }
+      case is Err {printStr("no head\n");}
+    }
+    true
+  }
+
+  // 'read' pieces taken first (0: never read), then asleep; the most lent meanwhile. Then the body walked whole, or
+  // dropped. The dropped body must be longer than what the TCP buffers can swallow: over HTTP/1.1 nothing but the
+  // sockets' buffers stops the server's generator (Linux's receive buffer grows to 30 MiB, its send buffer to 4 MiB), and
+  // a 16 MiB body sometimes went wholly in before the drop, so the generator ended whole and no reader was found gone
+  // (row 1227). 64 MiB cannot go in; a body that is read is walked whole, so it stays 16 MiB
+  async fn asleep(self, read: bool) bool {
+    tally.left.store(0u64);
+    printStr(if read {"a slow reader: "} else {"a body never read: "});
+    let r = await client.stream(Request.get(self.url(if read {"/big/16777216"} else {"/big/67108864"}).view()));
+    match r {
+      case var Ok(bs) {
+        self.check(bs.version);
+        let status, body = bs.(status, body);
+        var pieces = body;
+        var got = 0u64;
+        var wrong = 0u64;
+        if read {
+          let step = await pieces.next(None[IoBuf]);
+          match step {
+            case var Some(item) {
+              match item {
+                case var Ok(piece) {
+                  wrong = wrongIn(piece.view(), 0u64);
+                  got = u64.from(piece.len());
+                }
+                case is Err {}
+              }
+            }
+            case is None {}
+          }
+        }
+        var peak = 0u64;
+        var t = 0;
+        while t < 140 {
+          let l = lent();
+          if l > peak {peak = l;}
+          _ = await aio.sleep(Duration.fromMillis(5i64));
+          t = t + 1;
+        }
+        printStr("lent while asleep under 4 MiB: ");
+        printStr(yes(peak < bound));
+        if read {
+          let taker = Taker();
+          let w = await taker.drain(pieces, got);
+          let all = Walked(got + w.got, wrong + w.wrong, w.whole, w.kind);
+          printStr("; then ");
+          say(&all);
+        }
+      }
+      case is Err {printStr("no head");}
+    }
+    if read {
+      printStr("\n");
+    } else {
+      // the body was dropped with the block above
+      let left = await selfactor.gone(1u64);
+      printStr("; dropped, the server found its reader gone: ");
+      printStr(yes(left));
+      printStr("\n");
+    }
+    true
+  }
+
+  // The body dropped after two pieces; answers the port the request came from
+  async fn dropAfterTwo(self) u64 {
+    tally.lastPort.store(0u64);
+    let r = await client.stream(Request.get(self.url("/endless").view()));
+    var from = 0u64;
+    match r {
+      case var Ok(bs) {
+        self.check(bs.version);
+        from = tally.lastPort.load();
+        _ = await bs.body.next(None[IoBuf]);
+        _ = await bs.body.next(None[IoBuf]);
+      }
+      case is Err {}
+    }
+    from
+  }
+
+  async fn dropPartWay(self) bool {
+    tally.left.store(0u64);
+    let first = await selfactor.dropAfterTwo();
+    let left = await selfactor.gone(1u64);
+    _ = await aio.sleep(Duration.fromMillis(100i64));
+    let next = await selfactor.plainPort();
+    printStr("dropped part-way: the server found its reader gone: ");
+    printStr(yes(left));
+    printStr("; the next request on the same connection: ");
+    printStr(yes(first != 0u64 && first == next));
+    printStr("\n");
+    true
+  }
+
+  // The body dropped unread once all of it has arrived
+  async fn dropBuffered(self) u64 {
+    tally.lastPort.store(0u64);
+    let r = await client.stream(Request.get(self.url("/short").view()));
+    var from = 0u64;
+    match r {
+      case var Ok(bs) {
+        self.check(bs.version);
+        from = tally.lastPort.load();
+        _ = await aio.sleep(Duration.fromMillis(300i64));
+      }
+      case is Err {}
+    }
+    from
+  }
+
+  async fn dropWithAllHere(self) bool {
+    let first = await selfactor.dropBuffered();
+    _ = await aio.sleep(Duration.fromMillis(100i64));
+    let next = await selfactor.plainPort();
+    printStr("dropped with the rest already here: the next request on the same connection: ");
+    printStr(yes(first != 0u64 && first == next));
+    printStr("\n");
+    true
+  }
+
+  async fn serverLeaves(self) bool {
+    printStr("events, the server leaving midway: ");
+    let r = await client.events(Request.get(self.url("/sse/drop").view()));
+    match r {
+      case var Ok(es) {
+        self.check(es.version);
+        var count = 0u64;
+        var failed = false;
+        var going = true;
+        while going {
+          let step = await es.events.next();
+          match step {
+            case var Some(item) {
+              match item {
+                case is Ok {count = count + 1u64;}
+                case is Err {failed = true; going = false;}
+              }
+            }
+            case is None {going = false;}
+          }
+        }
+        var nothingAfter = false;
+        if failed {
+          let more = await es.events.next();
+          nothingAfter = more is None;
+        }
+        printStr("events ");
+        printUInt(count);
+        printStr(", then an error: ");
+        printStr(yes(failed));
+        printStr(", then nothing: ");
+        printStr(yes(nothingAfter));
+        printStr("\n");
+      }
+      case is Err {printStr("no head\n");}
+    }
+    true
+  }
+
+  async fn elsewhere(self) bool {
+    printStr("walked by another actor: ");
+    let r = await client.stream(Request.get(self.url("/big/1000000").view()));
+    match r {
+      case var Ok(bs) {
+        self.check(bs.version);
+        let status, body = bs.(status, body);
+        let taker = Taker();
+        let w = await taker.drain(body, 0u64);
+        say(&w);
+        printStr("\n");
+      }
+      case is Err {printStr("no head\n");}
+    }
+    true
+  }
+
+  async fn redirected(self, path: String) bool {
+    printStr(if path.view() == "/redir" {"a redirect then the stream: "} else {"a redirect with a 200 KiB body: "});
+    let r = await client.stream(Request.get(self.url(path.view()).view()));
+    match r {
+      case var Ok(bs) {
+        self.check(bs.version);
+        printStr("status ");
+        printUInt(u64.from(bs.status));
+        printStr(", the URL that answered ends /big/100000: ");
+        printStr(yes(bs.url.view().endsWith("/big/100000")));
+        printStr(", ");
+        let status, body = bs.(status, body);
+        let taker = Taker();
+        let w = await taker.drain(body, 0u64);
+        say(&w);
+        printStr("\n");
+      }
+      case is Err {printStr("no head\n");}
+    }
+    true
+  }
+
+  // The second step waits while the fetch's deadline passes, or its group is cancelled
+  async fn cutWhileWaiting(self, deadline: bool) bool {
+    printStr(if deadline {"the fetch's deadline while a step waits: "} else {"the fetch's group cancelled while a step waits: "});
+    let g = CancelGroup.make();
+    let lim = if deadline {IoLimits.until(Instant.now() + Duration.fromMillis(1200i64))} else {IoLimits.within(g.clone())};
+    let r = await client.streamIn(Request.get(self.url("/hold").view()), lim);
+    match r {
+      case var Ok(bs) {
+        self.check(bs.version);
+        _ = await bs.body.next(None[IoBuf]);
+        if !deadline {
+          let me = selfactor;
+          me.cancelSoon(g);
+        }
+        let step = await bs.body.next(None[IoBuf]);
+        var kind = 0u32;
+        match step {
+          case var Some(item) {
+            match item {
+              case is Ok {}
+              case let Err(e) {kind = kindOf(&e);}
+            }
+          }
+          case is None {}
+        }
+        printStr(if kind == 1u32 {"cancelled"} else if kind == 2u32 {"timed out"} else if kind == 3u32 {"failed, NO"}
+          else {"no error, NO"});
+        printStr("\n");
+      }
+      case is Err {printStr("no head\n");}
+    }
+    true
+  }
+
+  async fn cancelSoon(self, g: CancelGroup) {
+    _ = await aio.sleep(Duration.fromMillis(200i64));
+    _ = g.cancel();
+  }
+
+  async fn letGo(self) bool {
+    printStr("the client let go while its stream is walked: ");
+    let r = await other.stream(Request.get(self.url("/paced").view()));
+    match r {
+      case var Ok(bs) {
+        self.check(bs.version);
+        let status, body = bs.(status, body);
+        other = HttpClient.none();
+        let taker = Taker();
+        let w = await taker.drain(body, 0u64);
+        say(&w);
+        printStr("\n");
+      }
+      case is Err {printStr("no head\n");}
+    }
+    true
+  }
+
+  async fn manyWithDrops(self) bool {
+    tally.left.store(0u64);
+    tally.keptWhole.store(0u64);
+    tally.ended.store(0u64);
+    tally.moved.store(0u64);
+    let warm = await selfactor.plainPort();
+    tally.warm.store(warm);
+    tally.otherPort.store(0u64);
+    var k = 0u64;
+    while k < 100u64 {
+      let keep = k % 2u64 == 1u64;
+      let p = Puller(client.clone());
+      p.run(self.url(if keep {"/big/262144"} else {"/big/4194304"}), keep);
+      k = k + 1u64;
+    }
+    // Both counts are waited on together, and for progress: on a machine starved of CPU the 100 streams were seen
+    // to take over 40 s with pieces still coming (nothing lost), and a fixed 30 s then 8 s judged them too early.
+    // The wait ends when 30 s pass with no head, piece, end or reader gone, or at 120 s in all
+    let hard = Instant.now() + Duration.fromMillis(120000i64);
+    var seen = 0u64;
+    var stall = Instant.now() + Duration.fromMillis(30000i64);
+    while (tally.ended.load() < 100u64 || tally.left.load() < 50u64) && Instant.now() < hard && Instant.now() < stall {
+      _ = await aio.sleep(Duration.fromMillis(5i64));
+      let now = tally.moved.load() + tally.ended.load() + tally.left.load();
+      if now != seen {
+        seen = now;
+        stall = Instant.now() + Duration.fromMillis(30000i64);
+      }
+    }
+    let left = tally.left.load() >= 50u64;
+    let next = await selfactor.plainPort();
+    printStr("100 streams, 50 dropped: ended ");
+    printUInt(tally.ended.load());
+    printStr(", the kept ones whole ");
+    printUInt(tally.keptWhole.load());
+    printStr(", the server found 50 readers gone: ");
+    printStr(yes(left));
+    printStr("; all on one connection: ");
+    printStr(yes(warm != 0u64 && next == warm && tally.otherPort.load() == 0u64));
+    printStr("\n");
+    true
+  }
+
+  pub async fn run(self, done: Sender[u64]) {
+    // what an open connection holds by itself, after one plain request (an HTTP/3 connection holds some)
+    _ = await selfactor.plainPort();
+    _ = await aio.sleep(Duration.fromMillis(500i64));
+    base = lent();
+    _ = await selfactor.largeToFile();
+    _ = await selfactor.asleep(true);
+    _ = await selfactor.asleep(false);
+    _ = await selfactor.dropPartWay();
+    _ = await selfactor.dropWithAllHere();
+    _ = await selfactor.serverLeaves();
+    _ = await selfactor.elsewhere();
+    _ = await selfactor.redirected(String.from("/redir"));
+    _ = await selfactor.redirected(String.from("/redirbig"));
+    _ = await selfactor.cutWhileWaiting(true);
+    _ = await selfactor.cutWhileWaiting(false);
+    _ = await selfactor.letGo();
+    if !one {_ = await selfactor.manyWithDrops();}
+    // the handlers of /hold end on their own
+    _ = await aio.sleep(Duration.fromMillis(2800i64));
+    let home = await selfactor.home();
+    printStr("...no more lent than after one plain request: ");
+    printStr(yes(home));
+    printStr("\n");
+    done.send(1u64);
+  }
+}
+
+// ---------------------------------------------------------------------------
+
+fn certs(name: &str) Path {
+  var p = String.from("../../../../../tls/tests/certs/");
+  p.append(name);
+  Path.fromString(p)
+}
+
+fn readText(name: &str) String {
+  var out = String();
+  let file = certs(name);
+  match fs.readFile(&file) {
+    case var Ok(r) {out <-> r;}
+    case let Err(e) {printStr("no certificate\n"); libc.exit(1i32);}
+  }
+  out
+}
+
+fn clientFor(proto: u32, port: u16) HttpClient {
+  var cfg = httpclient.Config.make();
+  cfg.tlsConfig.verify = tls.Verifier.roots(readText("ca.pem").view());
+  cfg.tlsConfig.offline = true;
+  cfg.http2 = proto == 2u32;
+  if proto == 3u32 {
+    cfg.http3 = Some[&fn(t: &tls.ClientConfig) Uni[httpclient.Http3]](&h3driver.plugin);
+    cfg.http3Origins.push(urlOf(port, ""));
+    cfg.http3Timeout = Duration.fromMillis(60000i64);   // a loaded machine must not send the fetch to TCP (default 1 s)
+  }
+  HttpClient.make(cfg, actorhttp.defaultMaxBody)
+}
+
+fn protocol(proto: u32) {
+  printStr(if proto == 1u32 {"HTTP/1.1\n"} else if proto == 2u32 {"HTTP/2\n"} else {"HTTP/3\n"});
+  let certFile = certs("server.pem");
+  let keyFile = certs("server.key");
+  var cfg = ServerConfig.make().secure(tls.ServerConfig.make(&certFile, &keyFile))
+    .routes(HttpRoutes.make().respond("", "/", &makeHandler));
+  if proto == 2u32 {cfg = cfg.offerHttp2();}
+  if proto == 3u32 {cfg = cfg.offerHttp3(&h3driver.plugin);}
+  var ptx: Sender[u16];
+  var prx: Receiver[u16];
+  ptx, prx = Channel[u16].make();
+  var dtx: Sender[u64];
+  var drx: Receiver[u64];
+  dtx, drx = Channel[u64].make();
+  let acceptor = Acceptor(Server.none());
+  acceptor.open(cfg, ptx.clone());
+  let port = prx.recv() || 0u16;
+  if port == 0u16 {printStr("the server did not listen\n"); libc.exit(1i32);}
+  tally.wrongProto.store(0u64);
+  let want = if proto == 1u32 {Version.Http11} else if proto == 2u32 {Version.Http2} else {Version.Http3};
+  let rows = Rows(clientFor(proto, port), clientFor(proto, port), port, want, proto == 1u32, 0u64);
+  rows.run(dtx.clone());
+  match drx.recvTimeout(Duration.fromSeconds(120i64)) {
+    case is Some {}
+    case is None {printStr("TIMED OUT\n"); libc.exit(1i32);}
+  }
+  printStr("every response over the protocol asked: ");
+  printStr(yes(tally.wrongProto.load() == 0u64));
+  printStr("\n");
+  acceptor.stop();
+  thread.sleep(Duration.fromMillis(200i64));
+}
+
+fn main() i32 {
+  protocol(1u32);
+  protocol(2u32);
+  protocol(3u32);
+  0i32
+}

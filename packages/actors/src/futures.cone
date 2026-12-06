@@ -83,7 +83,7 @@ struct Futures is RegionRef, ThreadSafe {
       libc.malloc(size)
     }
   }
-  fn init(self: &new) inline {*self = Futures(1usize);}
+  fn init(self: &new) inline {*self = Futures(cnt: 1usize);}
   fn aliasRef(self: &uni Futures) inline {
     mem.atomicAdd[usize](self as *usize, 1usize, MemOrder.Relaxed);
   }
@@ -171,6 +171,12 @@ fn cellOffset[T]() usize {
 // A new future, Pending, owed by the actor whose Mailbox mb is: its one
 // count the consumer's reference this answers
 pub fn futureFor[T, M: Sendable](mb: &opaq Mailbox[M]) Future[T] {
+  futureOwedBy[T](mb as *Header)
+}
+
+// The same, for the actor whose Header is h: futureFor's body, and 'start''s,
+// which has the running actor's Header (curActor) and no Mailbox of its type
+fn futureOwedBy[T](h: *Header) Future[T] {
   let off = cellOffset[T]();
   let voff = roundUp(mem.sizeof[FutureCell[T]](), mem.alignof[T]());
   #if #defined("MEMSTATS") { msAsk(17u32, off + voff + mem.sizeof[T]()); }
@@ -185,7 +191,7 @@ pub fn futureFor[T, M: Sendable](mb: &opaq Mailbox[M]) Future[T] {
   (*c).state = futPending;
   (*c).waiters = null;
   (*c).value = block + off + voff;
-  (*c).owesActor = mb as *Header as usize;
+  (*c).owesActor = h as usize;
   (*c).owesId = futuresMade.addOrdered(1u64, MemOrder.Relaxed) + 1u64;
   (*c).release = &futureRelease[T];
   Future[T]((block as usize + off) as Futures[opaq, FutureCell[T]])

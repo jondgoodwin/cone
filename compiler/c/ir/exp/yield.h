@@ -43,6 +43,7 @@ typedef struct YieldNode {
     uint32_t seamcap;
     uint32_t yieldno;   // The generator's seams are numbered from 1 in the order written: the state resumed from
     uint8_t walked;     // The loan walk reached it on some path
+    Nodes *hollowed;    // Flow: the sole owners hollowed on some path here, each a HollowNode
 } YieldNode;
 
 YieldNode *newYieldNode();
@@ -70,8 +71,11 @@ typedef struct GenInfo {
     StructNode *gen;        // The hidden struct
     FnDclNode *none;        // The function giving 'None', the result when the body ends
     FnDclNode *ctor;        // The function that makes the generator: the one the author wrote, 'walk'
-    Nodes *yields;          // Each seam (YieldNode) the loan walk reached, numbered from 1 in the order written
+    Nodes *yields;          // Each seam (YieldNode, or an async one's AwaitNode) the loan walk reached, numbered from 1
     FieldDclNode *state;    // The field holding where the body resumes: 0 unstarted, a seam's number, GenDone
+    uint8_t flowed;         // Its step has passed the loan walk: its seams, and so its frame, are known
+    uint8_t twoway;         // A two-way generator: 'next' takes an input, its second parameter
+    uint8_t isasync;        // 'async fn ... yields': its body may 'await', and 'next' takes a wake, its last parameter
     Name *recv;             // A method's receiver, as the struct names the field that holds it; else NULL
     StructNode *recvtype;   // The type the method belongs to, whose fields a bare name in the body may name
     // The parameters (not a method's receiver) as the struct holds them: each
@@ -124,8 +128,23 @@ void yieldGenCloned(StructNode *template, StructNode *copy);
 // where the generator has no such parameter (a method's receiver is not one)
 Name *yieldGenParmHidden(GenInfo *info, Name *user);
 
+// A generator's seam, a 'yield' or an async one's 'await': what is noted of the
+// variables at it, and the state the body is left in there
+SeamVar *yieldSeamVars(INode *seam, uint32_t *nseamvars);
+uint32_t yieldSeamNo(INode *seam);
+
+// Does a seam keep this variable in the generator's frame: it holds its value
+// there, is used after or does something as it dies, and is no temporary,
+// lock's guard or parameter of 'next'
+#define yieldFrameKeeps(sv) (!((sv)->flags & (SeamTemp | SeamGuard | SeamParm)) \
+    && ((sv)->flags & SeamOpen) && ((sv)->flags & (SeamLive | SeamDies)))
+
+// The variables a generator's frame keeps, each once, for what is asked of its
+// type: NULL until its step is walked (yieldSplitRegister)
+Nodes *yieldFrameVars(GenInfo *info);
+
 // A generator's seams, once its step is checked and walked
-void yieldSplitRegister(GenInfo *info, Nodes *yields);
+void yieldSplitRegister(GenInfo *info, Nodes *yields, Nodes *awaits);
 
 // Whether any generator was made: lets generation skip its lookups
 int yieldAny();

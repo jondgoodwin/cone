@@ -24,7 +24,7 @@ import httpclient use Response, Request;
 import tls;
 import actors;
 import aio use IoLimits;
-import actorhttp use HttpClient, Server, ServerConfig, Exchange, FetchError, liveClientActors, liveClientConnActors;
+import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpRequest, HttpResponse, HttpReply, FetchError, liveClientActors, liveClientConnActors;
 import h3driver;
 
 fn yes(b: bool) &str {if b {"yes"} else {"NO"}}
@@ -141,30 +141,30 @@ actor Hole {
 // UDP). A site that 'hangs' tells 'hung' it has a request for "/hang" and never answers it. A site with an 'alt' port says,
 // in an Alt-Svc field, that HTTP/3 is on that port
 actor Handler {
-  ex: Exchange;
   owner: Site;
   hung: Sender[u64];
   hangs: bool;
   alt: u16;
 
-  pub async fn run(self) {
+  // 'reply' is answered once; a "/hang" is never answered (the request and its reply are held for the nap, then dropped)
+  pub async fn run(self, var req: HttpRequest, var reply: HttpReply) {
     owner.hit();
-    let p = String.from(ex.request.path());
+    let p = String.from(req.path());
     if hangs && p.view() == "/hang" {
       hung.send(1u64);
       let z = await aio.sleep(Duration.fromSeconds(30i64));
     } else {
-      let t = String.from(versionName(ex.request.head.version));
+      let t = String.from(versionName(req.head.version));
       let body = if t.view() == "HTTP/3" {"h3"} else {"tcp"};
       if alt == 0u16 {
-        ex.text(200u16, body);
+        reply.answer(HttpResponse.bytes(200u16, String.from(body)));
       } else {
         var head = ResponseHead.make(200u16);
         var v = String.from("h3=\":");
         v.appendUInt(u64.from(alt));
         v.append("\"; ma=3600");
         head.headers.add("Alt-Svc", v.view());
-        ex.respond(head, String.from(body));
+        reply.answer(HttpResponse.of(head, String.from(body)));
       }
     }
   }
@@ -181,7 +181,7 @@ actor Site {
   pub async fn open(self, port: u16, h3: bool, ports: Sender[u16]) {
     let certFile = certs("server.pem");
     let keyFile = certs("server.key");
-    var cfg = ServerConfig.make().secure(tls.ServerConfig.make(&certFile, &keyFile)).offerHttp2();
+    var cfg = ServerConfig.make().routes(HttpRoutes.make().queue("", "/")).secure(tls.ServerConfig.make(&certFile, &keyFile)).offerHttp2();
     if h3 {cfg = cfg.offerHttp3(&h3driver.plugin);}
     let r = await actorhttp.listen(SocketAddr.localhost(port), cfg);
     var res = r;
@@ -204,8 +204,9 @@ actor Site {
       let n = await server.next();
       match n {
         case var Ok(ok) {
-          let h = Handler(ok, selfactor, hung.clone(), hangs, alt);
-          h.run();
+          let request, reply = ok.(request, reply);
+          let h = Handler(selfactor, hung.clone(), hangs, alt);
+          h.run(request, reply);
         }
         case let Err(e) {break;}
       }

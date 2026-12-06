@@ -1,0 +1,54 @@
+// An actor that does not listen keeps taking new work until the deadline (row
+// 863): its timer is never stopped, so waitForShutdown(200 ms) answers false,
+// once the grace is up and not before, and finalAll then cuts it off.
+
+mod shutdownstuck;
+
+import testing use *;
+import time use Instant, Duration;
+import actors use Timer;
+import thread;
+
+let ticks: Atomic[u64];
+
+fn @initpure init() {
+  ticks = Atomic[u64].of(0u64);
+}
+
+// A plain thread, which asks after a moment
+fn askLater(ms: u64) u64 {
+  thread.sleep(Duration.fromMillis(i64.from(ms)));
+  actors.requestShutdown();
+  1u64
+}
+
+actor Stuck {
+  ticker: Timer;
+
+  pub async fn run(self) {
+    while true {
+      ticker.set(Instant.now() + Duration.fromMillis(5i64));
+      if !(await ticker.next()) {break;}
+      ticks.add(1u64);
+    }
+  }
+}
+
+fn main() i32 {
+  initAll();
+  let s = Stuck(Timer.make());
+  s.run();
+  let asker = thread.start(50u64, &askLater);
+  let from = Instant.now();
+  expect(!actors.waitForShutdown(Duration.fromMillis(200i64)), "not idle within the grace");
+  let took = from.elapsed();
+  expect(took >= Duration.fromMillis(200i64), "the grace was given");
+  expect(took < Duration.fromMillis(4000i64), "and the wait ended soon after it");
+  expect(ticks.load() > 0u64, "the timer was ticking");
+  expectUInt(asker.join(), 1u64, "the asking thread ran");
+  finalAll();
+  let after = ticks.load();
+  thread.sleep(Duration.fromMillis(100i64));
+  expectUInt(ticks.load(), after, "cut off: nothing ticks after finalAll");
+  done()
+}

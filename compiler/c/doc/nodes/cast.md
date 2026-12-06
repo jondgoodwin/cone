@@ -484,10 +484,10 @@ first, and `ifExhaustCheck` returns on it rather than ask a type for its variant
   enum, so the comparison had nothing to find and failed at link. (A trait is
   `ErrorPatTrait`: a trait pattern is for an enum, [Trait patterns](#trait-patterns);
   a test of one trait value against another trait would need tables of which traits
-  each type meets, which are not built.) A type that does not meet the trait, or
+  each type satisfies, which are not built.) A type that does not satisfy the trait, or
   something that is no struct (`n is i64`), is no type a virtual reference to an
   untagged trait can have been made from, and is refused as that (`ErrorInvType`,
-  "Plain does not meet Named, so no value seen through Named is one")
+  "Plain does not satisfy Named, so no value seen through Named is one")
   rather than as a missing tag.
 - **Struct to struct**: needs `HasTagField`, then `structMatches` under
   `Coercion`.

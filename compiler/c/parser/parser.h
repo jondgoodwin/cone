@@ -48,6 +48,9 @@ typedef struct GenSig {
     char *ytype, *ytypeend;     // The type after 'yields'
     char *tparms, *tparmsend;   // The function's own type parameters, between its '[' and ']'; NULL where none
     Nodes *tnames;              // Their names (GenVarDclNode)
+    Name *stepname;             // A two-way generator's step parameter, 'yields fn(x: T) Y'; NULL for a one-way one
+    char *steptype, *steptypeend;   // and its type, as written
+    int isasync;                // 'async fn ... yields': an async generator
 } GenSig;
 
 // The generator whose body is being read: the names of the functions that make
@@ -59,6 +62,9 @@ typedef struct GenCtx {
     Name *recv;             // A method's receiver as the generator holds it, which 'self' in its body names; else NULL
     INsTypeNode *type;      // The type whose method it is, which 'Self' in its body names; else NULL
     int yields;             // How many 'yield's the body holds so far
+    Name *stepname;         // A two-way generator's step parameter as the body names it, else NULL
+    Name *stepin;           // and the name of 'next''s parameter that carries each input into it
+    char *ytype, *ytypeend; // A 'yields' closure's, which has no 'some' or 'none' of its own: the type after 'yields', as written
 } GenCtx;
 
 // Where a field's or a parameter's type and default value are written, which
@@ -129,7 +135,8 @@ typedef struct ParseState {
     int isgen;
     GenSig gensig;
     GenCtx *genctx;
-    int library;            // The package is being compiled as a library, whose include file declares what it exports
+    int asyncgen;           // 'async' was read before the 'fn' about to be parsed: an async generator
+    int library;           // The package is being compiled as a library, whose include file declares what it exports
     int genoperand;         // How many 'if', 'match', loop or block terms enclose what is being read: expression operands
     int awaitoperand;       // Non-zero as the operand of 'await' is begun: its suffixes stop before a '?', which
                             // applies to what the wait gives, 'await x?' being '(await x)?' (parsePrefix)
@@ -138,6 +145,11 @@ typedef struct ParseState {
     // The struct being read: where its type parameters are written, between its
     // '[' and ']', which a generator method copies (parsegen.c); NULL where none
     char *tparms, *tparmsend;
+    // The names the function being read declared so far (parameters, 'let's, arm
+    // bindings), nested functions' included until each ends. An '&fn' literal
+    // takes a copy, to tell its reader that a name it cannot see is one of these
+    Name **locnames;
+    uint32_t loccnt, loccap;
 } ParseState;
 
 // Record where a field's or a parameter's type and value are written, when an
@@ -153,6 +165,10 @@ void parseActor(ParseState *parse, uint16_t pubflag);
 // reported and the declaration passed over. Returns whether parseFn should
 // read one (parseactor.c)
 int parseBehaviourWords(char *where);
+// With the lexer on 'async': is it an async generator's header?
+int parseAsyncGenAhead();
+// The actors package, bound under 'bound' for an async generator's module
+int parseActorForGenerator(ParseState *parse, INode *at, Name *bound);
 
 // parsegen.c: generators, 'fn walk(t: &Tree) yields &Node { ... yield n; ... }'
 //
@@ -160,7 +176,7 @@ int parseBehaviourWords(char *where);
 // generator's context set (parseGenBegin), and then parseGenFinish makes the
 // declarations the generator stands for, returning the one that takes its name,
 // the function that makes the generator, in place of the one parseFn read
-GenCtx *parseGenBegin(ParseState *parse, FnDclNode *fn);
+GenCtx *parseGenBegin(ParseState *parse, FnDclNode *fn, GenSig *sig);
 FnDclNode *parseGenFinish(ParseState *parse, FnDclNode *fn, GenSig *sig, GenCtx *ctx, BlockNode *body);
 // Does a type declare an invariant lifetime, which a generator method of it cannot yet hold?
 int parseGenTypeInvariant(StructNode *type);
@@ -171,6 +187,13 @@ INode *parseGenName(ParseState *parse, NameUseNode *use);
 INode *parseYield(ParseState *parse);
 // The call giving a generator's 'None', which its 'return' and the end of its body hand the caller
 INode *parseGenNone(ParseState *parse);
+// The step of a two-way generator, 'fn(x: T)' after 'yields', with the lexer on 'fn' (parsetype.c)
+void parseGenStepParm(ParseState *parse, GenSig *gensig);
+// A closure written 'fn () [..] yields T { .. }', an inline generator (closure.h): the
+// context its body is read in, and then, the body read, the declarations its type check
+// makes its struct from, made from text and kept on the literal
+GenCtx *parseGenClosureBegin(ParseState *parse, GenSig *sig);
+struct ClosureGen *parseGenClosureFinish(ParseState *parse, ClosureNode *clo, GenSig *sig, GenCtx *ctx, BlockNode *body, int isasync);
 
 // When parsing a variable definition, what syntax is allowed?
 enum ParseFlags {
@@ -308,6 +331,7 @@ INode *parsePerm();
 INode *parseDclWord();
 INode *parseDclPerm(PermNode *defperm);
 VarDclNode *parseVarDcl(ParseState *parse, PermNode *defperm, uint16_t flags);
+void parseNoteLocal(ParseState *parse, Name *name);
 // Consume a '@threadlocal' or '@workgroup', if the lexer is on one, returning
 // the declaration fact it states (DclThreadLocal, DclWorkgroup) where
 // 'allowed' -- a module's global -- else 0. Anywhere else it is reported

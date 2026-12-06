@@ -143,8 +143,12 @@ pub struct ClientConn is Move, ClientProto {
       case let &Some(l) {gives = l.givesRecords();}
       else {}
     }
-    if cfg.recvSize > feedRecord || !gives {cfg.recvSize} else {feedRecord}
+    let rs = self.recvSize();
+    if rs > feedRecord || !gives {rs} else {feedRecord}
   }
+
+  // Each receive's buffer for this connection: 'recvSize' within what its protocol core can hold (Config.recvFor)
+  pub fn recvSize(self: &) usize {cfg.recvFor(isH2)}
 
   fn layerFailed(self: &mut) {
     if failure is Some {return;}
@@ -585,9 +589,19 @@ pub struct ClientConn is Move, ClientProto {
     q
   }
 
-  // Reading pauses when the output is at the write watermark and resumes below
-  // half of it
+  // HTTP/2: reading pauses when the output is at the write watermark and resumes
+  // below half of it (what it reads can make output: acknowledgements, window
+  // updates). HTTP/1.1 never pauses: what it reads makes no output, and a
+  // client stopped from reading while its request body goes out never sees the
+  // response that says to stop (an early 413), and deadlocks against a server
+  // that does not read until its own response is taken (an echo)
   fn updatePause(self: &mut) {
+    var h1 = !isH2;
+    #if #defined("MUT_CLIENT_H1_PAUSES") {h1 = false;}
+    if h1 {
+      paused = false;
+      return;
+    }
     let wm = if isH2 {cfg.h2.writeWatermark} else {cfg.protocol.writeWatermark};
     let q = self.queued();
     if !paused && q >= wm {paused = true;}

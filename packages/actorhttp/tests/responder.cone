@@ -1,0 +1,556 @@
+// A handler that returns its response (HttpHandler), on a routed server, over HTTP/1.1 and HTTP/2 (prior knowledge,
+// no TLS); HTTP/3 is h3driver's responderh3. The client is httpconn's ClientConn driven over a socket by an actor, so
+// that it sees interim responses and can send a body at its own pace. Checked, each over both:
+// - a status with bytes, a status with no body, a head of the handler's; the request's version, method and head;
+// - a request body read whole; past the limit 'all' answers too large and the client gets 413; a second 'all' answers
+//   Err (Taken);
+// - a body never taken: a handler that drops its request while a 16 MiB body is still coming, and answers only once the
+//   client has sent it all (the connection discards what arrives and releases its credit, so the client does not
+//   stall), then the next request on the same connection;
+// - a handler that never answers: nothing is sent, and the server's close ends it within its deadline, the request's
+//   cancel group cancelled, and 'actors.currentGroup()' in 'handle' that group;
+// - an interim response before the final head reaches the client, and one sent after it is dropped (while a 2 MiB body
+//   is still going out); none to an HTTP/1.0 client;
+// - a stream the client resets (HTTP/2) cancels the request's group;
+// - the queue route by 'next()': the request and its reply, its body taken whole, past its limit 413, and
+//   Closed once the server is closed; a 'next()' route beside it is unchanged; a reply let go unanswered, with its
+//   request or by another actor it was handed to, answers 500 and the connection goes on.
+
+mod responder;
+
+import stdio use *;
+import libc;
+import thread;
+import sync use Channel, Sender, Receiver, Oneshot, OneshotSender, OneshotReceiver;
+import collections use List, String;
+import time use Instant, Duration;
+import iocore use SocketAddr, CancelGroup;
+import iobuf use IoBuf, Chain;
+import http use *;
+import httpconn;
+import actors;
+import aio use IoLimits;
+import actorhttp use Server, ServerConfig, ServerError, HttpRoutes, HttpHandler, HttpRequest, HttpResponse, HttpQueuedRequest, HttpReply,
+  BodyErrorKind;
+
+let gate: Atomic[u64];         // the client has sent its whole body
+let cancelled: Atomic[u64];    // handlers that saw their request's group cancelled
+let ownGroup: Atomic[u64];     // ...and 'actors.isCancelled()' with it
+let tooLarge: Atomic[u64];     // 'all' answered too large
+let hanging: Atomic[u64];      // handlers in /hang
+
+fn @initpure init() {
+  gate = Atomic[u64].of(0u64);
+  cancelled = Atomic[u64].of(0u64);
+  ownGroup = Atomic[u64].of(0u64);
+  tooLarge = Atomic[u64].of(0u64);
+  hanging = Atomic[u64].of(0u64);
+}
+
+fn yes(b: bool) &str {if b {"yes"} else {"NO"}}
+
+fn say(s: &str, n: u64) {printStr(s); printStr(" "); printUInt(n); printStr("\n");}
+
+fn versionName(v: Version) &str {
+  if v == Version.Http2 {"HTTP/2"}
+  else if v == Version.Http11 {"HTTP/1.1"}
+  else if v == Version.Http10 {"HTTP/1.0"}
+  else {"other"}
+}
+
+fn earlyHints() ResponseHead {
+  var h = ResponseHead.make(103u16);
+  h.headers.add("Link", "</a.css>; rel=preload");
+  h
+}
+
+fn drop1(var r: HttpRequest) {}
+
+fn lose(var q: HttpQueuedRequest) {}
+
+// Another actor, which is handed a reply and lets it go
+actor Elsewhere {
+  pub async fn letGo(self, var reply: HttpReply) {}
+}
+
+fn filled(n: usize, c: &str) String {
+  var s = String();
+  var i = 0usize;
+  while i < n {s.append(c); i = i + 1usize;}
+  s
+}
+
+actor App is HttpHandler {
+  kept: Option[HttpRequest];
+
+  fn init(self: &new) {*self = Self(kept: None[HttpRequest]);}
+
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    let path = String.from(req.path());
+    if path.view() == "/hello" {
+      var s = String.from("hello ");
+      s.append(versionName(req.head.version));
+      s.append(" ");
+      s.append(req.methodName());
+      return HttpResponse.bytes(200u16, s);
+    }
+    if path.view() == "/empty" {return HttpResponse.empty(204u16);}
+    if path.view() == "/head" {
+      var h = ResponseHead.make(201u16);
+      h.headers.add("X-Test", "yes");
+      return HttpResponse.of(h, String.from("made"));
+    }
+    if path.view() == "/echo" {
+      match await req.body.all(1048576usize) {
+        case var Ok(b) {return HttpResponse.bytes(200u16, b);}
+        case let Err(e) {return HttpResponse.empty(500u16);}
+      }
+    }
+    if path.view() == "/twice" {
+      var first = 0usize;
+      match await req.body.all(1000usize) {
+        case var Ok(b) {first = b.len();}
+        case let Err(e) {}
+      }
+      var s = String.from("first 'all' ");
+      s.append(if first == 100usize {"had the body"} else {"WRONG"});
+      match await req.body.all(1000usize) {
+        case var Ok(b) {s.append(", second Ok");}
+        case let Err(e) {s.append(if e.kind() == BodyErrorKind.Taken {", second Taken"} else {", second other"});}
+      }
+      return HttpResponse.bytes(200u16, s);
+    }
+    if path.view() == "/limit" {
+      match await req.body.all(1000usize) {
+        case var Ok(b) {return HttpResponse.bytes(200u16, b);}
+        case let Err(e) {if e.isTooLarge() {tooLarge.add(1u64);}}
+      }
+      return HttpResponse.empty(200u16);      // dropped: the server has answered 413
+    }
+    if path.view() == "/drop" {
+      drop1(req);
+      var waits = 0u32;
+      while gate.load() == 0u64 && waits < 1500u32 {
+        let z = await aio.sleep(Duration.fromMillis(10i64));
+        waits = waits + 1u32;
+      }
+      return HttpResponse.bytes(200u16, String.from(if gate.load() != 0u64 {"the client sent it all"} else {"STALLED"}));
+    }
+    if path.view() == "/ignore" {return HttpResponse.bytes(200u16, String.from("ignored"));}
+    if path.view() == "/hang" {
+      hanging.add(1u64);
+      let z = await aio.sleepIn(Duration.fromSeconds(60i64), IoLimits.within(req.group));
+      if req.group.isCancelled() {cancelled.add(1u64);}
+      if actors.isCancelled() {ownGroup.add(1u64);}
+      return HttpResponse.bytes(200u16, String.from("too late"));
+    }
+    if path.view() == "/interim" {
+      req.interim(earlyHints());
+      kept = Some[HttpRequest](req);
+      selfactor.late();
+      return HttpResponse.bytes(200u16, filled(2097152usize, "x"));
+    }
+    HttpResponse.empty(404u16)
+  }
+
+  // After 'handle' has returned: an interim response for a request whose final head has gone
+  pub async fn late(self) {
+    match kept.take() {
+      case var Some(r) {r.interim(earlyHints());}
+      else {}
+    }
+  }
+}
+
+fn makeApp() HttpHandler {
+  let a = App();
+  let r: HttpHandler = a;
+  r
+}
+
+// ---- the server
+
+actor Acceptor {
+  server: Server;
+
+  pub async fn open(self, cfg: ServerConfig, var ports: Sender[u16]) {
+    var res = await actorhttp.listen(SocketAddr.localhost(0u16), cfg);
+    match &mut res {
+      case var &mut Ok(ok) {server <-> *ok;}
+      case let &mut Err(e) {printStr("listen failed: "); print <- e; printStr("\n"); libc.exit(1i32);}
+    }
+    ports.send(server.port());
+  }
+
+  // Take 'count' requests of the queue route by value, then one more, which the close answers
+  pub async fn takes(self, count: u32, var done: Sender[u64]) {
+    var taken = 0u32;
+    while true {
+      var res = await server.next();
+      match res {
+        case var Ok(q) {
+          let at = String.from(q.request.path());
+          if at.view() == "/q/whole" {
+            lose(q);                      // the request and its reply go unused
+          } else if at.view() == "/q/elsewhere" {
+            let request, reply = q.(request, reply);
+            let other = Elsewhere();
+            other.letGo(reply);
+          } else {
+            let request, reply = q.(request, reply);
+            var req = request;
+            var said = String.from("queued ");
+            said.append(req.path());
+            said.append(" ");
+            match await req.body.all(100usize) {
+              case var Ok(b) {said.append(b.view()); reply.answer(HttpResponse.bytes(200u16, said));}
+              case let Err(e) {reply.answer(HttpResponse.empty(200u16));}
+            }
+          }
+          taken = taken + 1u32;
+          if taken == count {done.send(u64.from(taken));}
+        }
+        case let Err(e) {
+          done.send(if e.isClosed() {1u64} else {0u64});
+          return;
+        }
+      }
+    }
+  }
+
+  pub async fn stop(self, var done: OneshotSender[u64]) {
+    server.close();
+    let closed = await server.closed();
+    done.send(if closed {1u64} else {0u64});
+  }
+}
+
+// ---- the client
+
+struct Seen is Move {
+  status: u16;
+  body: String;
+  header: bool;          // the response had X-Test: yes
+  interims: u32;         // 1xx before the final head
+  after: u32;            // 1xx after it
+  ended: bool;           // the response came whole
+  failed: bool;          // reset, closed or timed out first
+  second: u16;           // the next request's status on the same connection (0: none asked)
+}
+
+struct Ask is Move {
+  method: String;
+  path: String;
+  bytes: usize;          // the request body, sent in pieces
+  cancelAfter: bool;     // the stream is cancelled 300 ms after the request
+  again: bool;           // then GET /hello on the same connection
+  waitMillis: i64;
+}
+
+fn ask(method: &str, path: &str, bytes: usize) Ask {
+  Ask(String.from(method), String.from(path), bytes, false, false, 20000i64)
+}
+
+actor Wire {
+  pub async fn run(self, port: u16, h2: bool, what: Ask, var done: Sender[Seen]) {
+    var seen = Seen(0u16, String(), false, 0u32, 0u32, false, false, 0u16);
+    let until = Instant.now() + Duration.fromMillis(what.waitMillis);
+    var sock = aio.Socket.none();
+    match await aio.connect(SocketAddr.localhost(port)) {
+      case var Ok(s) {sock <-> s;}
+      case let Err(e) {seen.failed = true; done.send(seen); return;}
+    }
+    var cfg = httpconn.Config.make();
+    cfg.h2PriorKnowledge = h2;
+    var c = httpconn.ClientConn.make(cfg, None, Instant.now());
+    var head = RequestHead.make(what.method.view(), what.path.view(), "localhost");
+    head.scheme.append("http");
+    var stream = c.request(head, if what.bytes > 0usize {BodyLength.sized(u64.from(what.bytes))} else {BodyLength()},
+      Instant.now());
+    var sent = 0usize;
+    var finished = what.bytes == 0usize;
+    var second = false;
+    var cancelDue = what.cancelAfter;
+    var going = true;
+    while going {
+      while sent < what.bytes {
+        let left = what.bytes - sent;
+        let n = if left > 65536usize {65536usize} else {left};
+        var b = IoBuf(n);
+        var k = 0usize;
+        while k < n {b.append("a"); k = k + 1usize;}
+        match c.sendData(stream, b) {
+          case let Some(back) {break;}
+          else {sent = sent + n;}
+        }
+      }
+      if !finished && sent == what.bytes {
+        c.finish(stream);
+        finished = true;
+        gate.add(1u64);
+      }
+      var more = true;
+      while more {
+        match c.next(Instant.now()) {
+          case is Nothing {more = false;}
+          case let Response(r) {
+            if second {seen.second = r.head.status;} else {
+              seen.status = r.head.status;
+              match r.head.headers.get("X-Test") {
+                case let Some(v) {seen.header = true;}
+                else {}
+              }
+            }
+          }
+          case let Interim(i) {
+            if seen.status == 0u16 {seen.interims = seen.interims + 1u32;} else {seen.after = seen.after + 1u32;}
+          }
+          case let Data(d) {
+            let st, buf = d.(stream, buf);
+            if !second {seen.body.appendBytes(buf.view());}
+            c.release(st, buf.len());
+          }
+          case let End(e) {
+            if what.again && !second {
+              second = true;
+              stream = c.request(RequestHead.get("/hello", "localhost"), BodyLength(), Instant.now());
+              sent = what.bytes;
+            } else {
+              seen.ended = true;
+              going = false;
+            }
+          }
+          case let Reset(x) {seen.failed = true; going = false;}
+          case let GoAway(g) {}
+          case let Closed(x) {if going {seen.failed = true; going = false;}}
+        }
+      }
+      let n = c.fill(Instant.now());
+      var chain = Chain.make(1000000000usize);
+      let m = c.takeWire(&mut chain);
+      if m > 0usize {
+        let w = await sock.writeIn(chain, IoLimits.until(until));
+        c.wireSent(m);
+        match w {
+          case let Ok(x) {}
+          case let Err(e) {seen.failed = true; going = false;}
+        }
+        continue;
+      }
+      if !going {break;}
+      if cancelDue {
+        // the request is on the wire: give the handler time to take it, then reset the stream
+        let z = await aio.sleep(Duration.fromMillis(300i64));
+        c.cancel(stream);
+        cancelDue = false;
+        let f = c.fill(Instant.now());
+        var rst = Chain.make(1000000000usize);
+        let r = c.takeWire(&mut rst);
+        if r > 0usize {
+          let w = await sock.writeIn(rst, IoLimits.until(until));
+          c.wireSent(r);
+        }
+        let y = await aio.sleep(Duration.fromMillis(300i64));
+        break;
+      }
+      // no more may be fed than the connection has room for, and a read fills its buffer: a whole receive's room,
+      // as the server's connection asks
+      if c.readRoom() < cfg.recvSize {seen.failed = true; break;}
+      var inbound = IoBuf(cfg.recvSize);
+      let got = await sock.readIn(inbound, IoLimits.until(until));
+      match got {
+        case var Ok(b) {
+          let eof = b.len() == 0usize;
+          c.wireIn(b, Instant.now());
+          if eof {seen.failed = true; going = false;}
+        }
+        case let Err(e) {seen.failed = true; going = false;}
+      }
+    }
+    done.send(seen);
+  }
+}
+
+fn exchange(port: u16, h2: bool, what: Ask) Seen {
+  var tx: Sender[Seen];
+  var rx: Receiver[Seen];
+  tx, rx = Channel[Seen].make();
+  let w = Wire();
+  w.run(port, h2, what, tx);
+  rx.recv() || Seen(0u16, String(), false, 0u32, 0u32, false, true, 0u16)
+}
+
+fn show(what: &str, s: &Seen) {
+  printStr(what); printStr(": "); printUInt(u64.from(s.status));
+  printStr(" "); printUInt(u64.from(s.body.len())); printStr(" bytes");
+  if s.body.len() > 0usize && s.body.len() < 60usize {printStr(" '"); printStr(s.body.view()); printStr("'");}
+  if !s.ended {printStr(" NOT WHOLE");}
+  printStr("\n");
+}
+
+// A raw HTTP/1.0 request, read to the connection's end: whether it saw a 103, and a 200
+actor Old {
+  pub async fn run(self, port: u16, var done: Sender[u64]) {
+    var text = String();
+    match await aio.connect(SocketAddr.localhost(port)) {
+      case var Ok(s) {
+        let req = "GET /interim HTTP/1.0\r\nHost: h\r\n\r\n";
+        var b = IoBuf(req.len());
+        b.append(req);
+        let w = await s.write(b);
+        let until = Instant.now() + Duration.fromSeconds(10i64);
+        var going = true;
+        while going {
+          let r = await s.readIn(IoBuf(65536usize), IoLimits.until(until));
+          match r {
+            case var Ok(x) {if x.len() == 0usize {going = false;} else if text.len() < 200usize {text.appendBytes(x.view());}}
+            case let Err(e) {going = false;}
+          }
+        }
+      }
+      case let Err(e) {}
+    }
+    var flags = 0u64;
+    let v = text.view();
+    if v.len() > 12usize && &v[0usize ..< 12usize] == "HTTP/1.1 200" {flags = 1u64;}
+    if v.len() > 12usize && &v[0usize ..< 12usize] == "HTTP/1.0 200" {flags = 1u64;}
+    done.send(flags);
+  }
+}
+
+fn cfgFor(h2: bool) ServerConfig {
+  let table = HttpRoutes.make()
+    .respond("", "/", &makeApp).unlimitedBody()
+    .queue("", "/q");
+  var cfg = ServerConfig.make().routes(table).shutdownWithin(Duration.fromMillis(300i64));
+  cfg.conn.h2PriorKnowledge = h2;
+  cfg
+}
+
+fn run(h2: bool) {
+  printStr(if h2 {"== HTTP/2\n"} else {"== HTTP/1.1\n"});
+  var ptx: Sender[u16];
+  var prx: Receiver[u16];
+  ptx, prx = Channel[u16].make();
+  let acceptor = Acceptor(Server.none());
+  acceptor.open(cfgFor(h2), ptx.clone());
+  let port = prx.recv() || 0u16;
+
+  show("hello", &exchange(port, h2, ask("GET", "/hello", 0usize)));
+  show("empty", &exchange(port, h2, ask("GET", "/empty", 0usize)));
+  let h = exchange(port, h2, ask("GET", "/head", 0usize));
+  show("head", &h);
+  printStr("  its header: "); printStr(yes(h.header)); printStr("\n");
+  show("HEAD", &exchange(port, h2, ask("HEAD", "/hello", 0usize)));
+  let e = exchange(port, h2, ask("POST", "/echo", 100000usize));
+  show("echo 100000", &e);
+  let large = exchange(port, h2, ask("POST", "/limit", 5000usize));
+  printStr("limit: "); printUInt(u64.from(large.status));
+  printStr(", 'all' answered too large: "); printStr(yes(tooLarge.swap(0u64) == 1u64)); printStr("\n");
+  show("limit within", &exchange(port, h2, ask("POST", "/limit", 1000usize)));
+  show("taken twice", &exchange(port, h2, ask("POST", "/twice", 100usize)));
+
+  var d = ask("POST", "/drop", 16777216usize);
+  d.again = true;
+  gate.store(0u64);
+  let never = exchange(port, h2, d);
+  show("never read", &never);
+  printStr("  next on the connection: "); printUInt(u64.from(never.second)); printStr("\n");
+  var ig = ask("POST", "/ignore", 3000usize);
+  ig.again = true;
+  let ignored = exchange(port, h2, ig);
+  show("answered unread", &ignored);
+  printStr("  next on the connection: "); printUInt(u64.from(ignored.second)); printStr("\n");
+
+  var i = ask("GET", "/interim", 0usize);
+  i.again = true;
+  let interim = exchange(port, h2, i);
+  printStr("interim: "); printUInt(u64.from(interim.status)); printStr(", "); printUInt(u64.from(interim.body.len()));
+  printStr(" bytes, "); printUInt(u64.from(interim.interims)); printStr(" before, "); printUInt(u64.from(interim.after));
+  printStr(" after, next on the connection "); printUInt(u64.from(interim.second)); printStr("\n");
+  if !h2 {
+    var otx: Sender[u64];
+    var orx: Receiver[u64];
+    otx, orx = Channel[u64].make();
+    let old = Old();
+    old.run(port, otx.clone());
+    printStr("HTTP/1.0 gets a 200 first, no 103: "); printStr(yes((orx.recv() || 0u64) == 1u64)); printStr("\n");
+  } else {
+    var gone = ask("GET", "/hang", 0usize);
+    gone.cancelAfter = true;
+    cancelled.store(0u64);
+    ownGroup.store(0u64);
+    let g = exchange(port, h2, gone);
+    printStr("reset by the client: group cancelled "); printStr(yes(cancelled.load() == 1u64));
+    printStr(", and the handler's current group "); printStr(yes(ownGroup.load() == 1u64)); printStr("\n");
+  }
+
+  // the queue route, by value
+  var qtx: Sender[u64];
+  var qrx: Receiver[u64];
+  qtx, qrx = Channel[u64].make();
+  acceptor.takes(5u32, qtx.clone());
+  show("queue", &exchange(port, h2, ask("GET", "/q/a", 0usize)));
+  show("queue with a body", &exchange(port, h2, ask("POST", "/q/b", 50usize)));
+  let over = exchange(port, h2, ask("POST", "/q/c", 500usize));
+  printStr("queue past its limit: "); printUInt(u64.from(over.status)); printStr("\n");
+  // a reply let go unanswered is 500, as a dropped Exchange was (the old API)
+  var wh = ask("GET", "/q/whole", 0usize);
+  wh.again = true;
+  let whole = exchange(port, h2, wh);
+  show("queue, request and reply let go", &whole);
+  printStr("  next on the connection: "); printUInt(u64.from(whole.second)); printStr("\n");
+  var el = ask("POST", "/q/elsewhere", 3000usize);
+  el.again = true;
+  let elsewhere = exchange(port, h2, el);
+  show("queue, reply let go by another actor", &elsewhere);
+  printStr("  next on the connection: "); printUInt(u64.from(elsewhere.second)); printStr("\n");
+  say("queue requests taken", qrx.recv() || 0u64);
+
+  // a handler that never answers, last: the server's close is what ends it
+  hanging.store(0u64);
+  cancelled.store(0u64);
+  ownGroup.store(0u64);
+  var htx: Sender[Seen];
+  var hrx: Receiver[Seen];
+  htx, hrx = Channel[Seen].make();
+  var hang = ask("GET", "/hang", 0usize);
+  hang.waitMillis = 10000i64;
+  let w = Wire();
+  w.run(port, h2, hang, htx);
+  var waits = 0u32;
+  while hanging.load() == 0u64 && waits < 500u32 {thread.sleep(Duration.fromMillis(10i64)); waits = waits + 1u32;}
+  thread.sleep(Duration.fromMillis(500i64));
+  printStr("never answered: handler holds it "); printStr(yes(hanging.load() == 1u64));
+  printStr(", group live "); printStr(yes(cancelled.load() == 0u64)); printStr("\n");
+  var ctx: OneshotSender[u64];
+  var crx: OneshotReceiver[u64];
+  ctx, crx = Oneshot[u64].make();
+  let begun = Instant.now();
+  acceptor.stop(ctx);
+  let closed = crx.recv() || 0u64;
+  let took = Instant.now() - begun;
+  let h1 = hrx.recv() || Seen(0u16, String(), false, 0u32, 0u32, false, true, 0u16);
+  printStr("close: closed() answered "); printStr(yes(closed == 1u64));
+  printStr(", within 3 s "); printStr(yes(took < Duration.fromSeconds(3i64)));
+  printStr(", the client got no response "); printStr(yes(h1.status == 0u16)); printStr("\n");
+  waits = 0u32;
+  while ownGroup.load() == 0u64 && waits < 500u32 {thread.sleep(Duration.fromMillis(10i64)); waits = waits + 1u32;}
+  printStr("  the handler's group was cancelled "); printStr(yes(cancelled.load() == 1u64 && ownGroup.load() == 1u64));
+  printStr("\n");
+  say("next after the close answers Closed", qrx.recv() || 0u64);
+}
+
+fn main() i32 {
+  initAll();
+  run(false);
+  run(true);
+  var waits = 0u32;
+  while (actorhttp.liveConnActors() > 0u64 || actorhttp.liveServerActors() > 0u64) && waits < 500u32 {
+    thread.sleep(Duration.fromMillis(10i64));
+    waits = waits + 1u32;
+  }
+  say("connection actors left", actorhttp.liveConnActors());
+  say("server actors left", actorhttp.liveServerActors());
+  0i32
+}

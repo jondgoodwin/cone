@@ -1,45 +1,47 @@
-// The stageio package: the ends of a pipeline in the OS, for the stages of package stages.
-// A pipeline of stages (layer 3) starts at a source and finishes at a sink; the stages
-// between them do no I/O, and the ends here do, over package aio. They are a package
-// apart so that stages imports no I/O, and a program that only inflates and hashes does
-// not import the OS. This package holds the ends aio can reach (a pipe or console end
-// can join these); a device end gets a package of its own, or it would bring its library
-// to every program that only wants a file.
+// The stageio package: the ends of a stream in the OS, over package aio. A stream is a stages.PieceGen, an async
+// generator its consumer walks (stages' piecegen.cone): a source here is a generator over its reads, a sink here
+// a walk of a generator, and the stages between them (stages.transformed, digested) do no I/O. They are a package
+// apart so that stages imports no I/O, and a program that only inflates and hashes does not import the OS. This
+// package holds the ends aio can reach; a device end gets a package of its own, or it would bring its library to
+// every program that only wants a file.
 //
 //   mod squash;
-//   import actors;
-//   import stages use *;
+//   import stages;
 //   import stageio use *;
 //
-//   let sink = FileSink(String.from("out.bin"), done);   // done: OneshotSender[Result[u64, AnyError]]
-//   let inf  = TransformStage[deflate.Inflater](sink, deflate.Inflater.make(deflate.Format.Gzip));
-//   let src  = FileSource(inf, String.from("in.gz"));
-//   src.start();
+//   var body = stages.transformed(fileSource(String.from("in.gz")),
+//     deflate.Inflater.make(deflate.Format.Gzip));
+//   fileSink(body, String.from("out.bin"), done);   // done: OneshotSender[Result[u64, AnyError]]
 //
-// WHAT IS HERE
+// WHAT IS HERE (names are placeholders)
 //
-//   FileSink(name, done, removeOnFailure = false)
-//                  a ChunkSink that writes the chunks to the file 'name', in order, and tells
-//                  'done' (a OneshotSender[Result[u64, AnyError]]) the bytes written, or why not;
-//                  with 'removeOnFailure' a failure after the file was opened removes it first
-//   FileSource(down, name)  a ChunkSource that reads the file 'name' into the stream, 64 KiB a chunk
-//                  (both in filestages.cone, over package aio's File)
-//   SocketSource(down)  a ChunkSource that reads a TCP connection into the stream, 64 KiB a chunk:
-//                  'start(addr)' connects first, 'startOn(conn)' reads one the program has
-//                  (socketsource.cone, over package aio's Socket)
-//   PipeSource(down)  a ChunkSource that reads a pipe (a child's end) into the stream, 64 KiB a chunk:
-//                  'startOn(pipe)'; a ChildStages' own sources are started by 'startFor(pipe, owner)' and
-//                  tell their owner of their end by 'sourceEnded(failed)'
-//   PipeSink(done)  a ChunkSink that writes the stream to a pipe (a child's standard input), and tells 'done' the
-//                  bytes written or why not; it closes the pipe at the stream's end (pipesink.cone)
-//   ChildStages(out, err, done, stdin = None)  a child's standard output and error as two streams (PipeSources into
-//                  the sinks out and err), and its exit, told on 'done' (a OneshotSender[Result[ChildExit,
-//                  AnyError]]) only after both streams have ended (a grandchild still holding a pipe delays it):
-//                  'start(args, dir)', 'kill()'; a sink that stops a stream, or a cancel of the group, kills the child
-//                  (both in pipesource.cone, over package aio's Pipe and Child and package process)
+//   fileSource(name)        the file 'name', read through
+//   fileSink(g, name, done, removeOnFailure = false)
+//                           walks 'g' into the file 'name'; tells 'done' the bytes written, or why not
+//                           (both in filestages.cone)
+//   socketSource(conn)      a connection's reads, until the peer closes
+//   connectSource(addr)     connects at its first step, then as socketSource (socketsource.cone)
+//   pipeSource(pipe)        a pipe's reads, until the other end closes
+//   runChild(args, dir, done, input = None)
+//                           a child process: gives a ChildStages ('kill()') and its standard output and error as
+//                           two sources; 'done' is told its exit after both streams have ended. The child is
+//                           killed when nothing is left reading it, or on a cut (pipesource.cone)
+//   pipeSink(g, pipe, done) walks 'g' into a pipe (a child's standard input), then closes it (pipesink.cone)
 //
-// The types they plug into, ChunkSink, ChunkSource, ChunkInbox, ChunkWindow, Ending and the
-// constants linkWindow and linkBytes, are package stages'.
+// A SOURCE IS INLINE and reads only when it is walked: one read at a time, 64 KiB (stages.linkBytes) at most,
+// into the buffer it was handed back or a new one, so it holds one buffer besides what its walker keeps. It
+// reads, and its walker works, in turn. 'ahead' gives overlap, by putting the source in an actor of its own:
+// 'fileSink(stages.ahead(socketSource(conn)), name, done)'. A transform or digest stage runs ahead of its walker,
+// not of its own input. (Not over stages.sinkStream: see stages' genedge.cone.)
+//
+// THE END AND FAILURE. None is the end: the stream is whole. A failure is one Err (the I/O error, typed) and
+// nothing follows. A step in a cancelled group, or past its deadline (looked at by the clock before each read:
+// stages.cutError), gives an Err holding cancelgroups.Cancelled
+// ('e.holds[Cancelled]()'), never the end; a read in flight is ended by the cut. Dropping a source closes its file,
+// connection or pipe.
+//
+// A SINK walks in the group of the call. It drops the generator, which tells the producer, as soon as it fails,
+// and only then tells 'done'. 'done' is told once.
 
 mod stageio;
 
@@ -47,10 +49,43 @@ import iobuf use IoBuf;
 import collections use AnyError, String, List;
 import process;
 import actors;
-import streams use *;
-import stages use *;
+import stages use PieceGen, PieceItem, linkBytes, cutError;
 import sync use OneshotSender;
 import path use Path;
 import fs;
+import cancelgroups use Cancelled, Cause;
+import time use Duration;
 import iocore use Access, SocketAddr, CancelGroup, IoError;
 import aio use File, Socket, Pipe, ChildExit, IoLimits;
+
+// An operation's error: the cut (stages.cutError), with the error's line over it, where the step here is cut
+fn ioFailed(e: IoError) AnyError {
+  let failure = AnyError.from(e);
+  var cut = cutError();
+  match cut {
+    case var Some(c) {
+      var line = String();
+      {
+        var w = line.textOut();
+        failure.toText(&uni w);
+      }
+      c.addContext(line.view())
+    }
+    case is None { failure }
+  }
+}
+
+// An empty buffer for a read: the one handed back, if it is big enough
+fn readBuf(back: Option[IoBuf]) IoBuf {
+  match back {
+    case var Some(b) {
+      if b.capacity() >= linkBytes {
+        b.clear();
+        b
+      } else {
+        IoBuf(linkBytes)
+      }
+    }
+    case is None { IoBuf(linkBytes) }
+  }
+}

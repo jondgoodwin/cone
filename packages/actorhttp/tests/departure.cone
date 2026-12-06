@@ -1,0 +1,177 @@
+// A reader that leaves is seen within bounded work (row 1134). A response body of 64 MiB from a generator that awaits
+// nothing, 16 KiB a piece, over HTTP/1.1. A raw client reads one chunk of it and goes: once by closing its socket (the
+// bytes it has not read make the system reset the connection), once by a reset of its own. The test counts the pieces
+// the generator yielded AFTER the client's close, and that count must stay small, however far ahead the walk had run. It
+// does not count messages. SHOW_COUNTS prints the numbers and the milliseconds from the close to the generator's end.
+//
+// MEASURED (SHOW_COUNTS; the milliseconds from the close to the generator's end are about 50 either way): a close
+// has the walk stop after 16 more pieces (one 256 KiB write), a reset after 31. What each mutant does here:
+// - MUT_NO_CLOSED_CHECK (the walk not stopping at a step when the protocol is over): the generator runs on to its end,
+//   4080 pieces after the close. THE MUTANT THIS TEST CATCHES. The connection saw the departure at once (its read
+//   was posted and its next write failed); the walk, which never awaits, did not look.
+// - MUT_NO_WRITE_TURN (the turn after each started write left out): 31 pieces after the close, passes. The walk
+//   waits for room under the 256 KiB watermark, and each wait is a turn; the write's turn is not what bounds this.
+
+mod departure;
+
+import stdio use *;
+import libc;
+import thread;
+import sync use Channel, Sender, Receiver;
+import collections use List, String, AnyError;
+import time use Instant, Duration;
+import iocore use SocketAddr;
+import iobuf use IoBuf;
+import http use *;
+import actors;
+import aio use IoLimits;
+import stages use PieceItem;
+import actorhttp use Server, ServerConfig, HttpRoutes, HttpHandler, HttpRequest, HttpResponse;
+
+fn yes(b: bool) &str {if b {"yes"} else {"NO"}}
+
+fn line(what: &str, b: bool) {printStr(what); printStr(": "); printStr(yes(b)); printStr("\n");}
+
+fn count(what: &str, n: u64) {
+  #if #defined("SHOW_COUNTS") {printStr("    "); printStr(what); printStr(": "); printUInt(n); printStr("\n");}
+}
+
+const size = 16384usize;
+const pieces = 4096u64;              // 64 MiB
+const bound = 64u64;                 // pieces after the close: 1 MiB, against 4096 when nothing stops the walk
+
+let yielded: Atomic[u64];            // pieces the generators have yielded
+let ended: Atomic[u64];              // generators finalized
+
+fn @initpure init() {
+  yielded = Atomic[u64].of(0u64);
+  ended = Atomic[u64].of(0u64);
+}
+
+struct Told is Move {
+  fn final(self: &uni) {ended.add(1u64);}
+}
+
+// 64 MiB in 16 KiB pieces, awaiting nothing
+async fn flood(told: Told) yields fn(back: Option[IoBuf]) PieceItem {
+  var text = String.withCapacity(size);
+  var i = 0usize;
+  while i < size {text.append("abcdefghijklmnopqrstuvwxyz"); i = i + 26usize;}
+  var n = 0u64;
+  while n < pieces {
+    var b = IoBuf(size);
+    _ = b.append(text.view());
+    n = n + 1u64;
+    yielded.add(1u64);
+    yield Ok[IoBuf, AnyError](b);
+  }
+}
+
+actor Big is HttpHandler {
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    HttpResponse.stream(ResponseHead.make(200u16), Uni(flood(Told())))
+  }
+}
+
+fn makeBig() HttpHandler {
+  let h = Big();
+  let r: HttpHandler = h;
+  r
+}
+
+actor Acceptor {
+  server: Server;
+
+  pub async fn open(self, var ports: Sender[u16]) {
+    let r = await actorhttp.listen(SocketAddr.localhost(0u16), ServerConfig.make().routes(HttpRoutes.make().respond("", "/", &makeBig)));
+    var res = r;
+    match &mut res {
+      case var &mut Ok(ok) {server <-> *ok;}
+      case let &mut Err(e) {printStr("listen failed: "); print <- e; printStr("\n"); libc.exit(1i32);}
+    }
+    ports.send(server.port());
+  }
+
+  pub async fn stop(self) {server.close();}
+}
+
+actor Raw {
+  // One request, one read of the response, then the client goes (by 'reset' or by closing). Answers the pieces the
+  // generator yielded when it went, and when it was dropped
+  pub async fn run(self, port: u16, reset: bool, var done: Sender[u64]) {
+    var sock = aio.Socket.none();
+    match await aio.connect(SocketAddr.localhost(port)) {
+      case var Ok(x) {sock <-> x;}
+      case let Err(e) {done.send(0u64); done.send(0u64); done.send(0u64); return;}
+    }
+    let endedBefore = ended.load();
+    var out = IoBuf(256usize);
+    _ = out.append("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    let w = await sock.write(out);
+    var got = 0usize;
+    // the head and a first chunk or so
+    while got < 16384usize {
+      var b = IoBuf(65536usize);
+      let r = await sock.readIn(b, IoLimits.until(Instant.now() + Duration.fromSeconds(30i64)));
+      match r {
+        case var Ok(x) {
+          if x.len() == 0usize {break;}
+          got = got + x.len();
+        }
+        case let Err(e) {break;}
+      }
+    }
+    let atClose = yielded.load();
+    let t0 = Instant.now();
+    #if #defined("SHOW_COUNTS") {printStr("  @"); printUInt(u64.from(t0.nanos() / 1000000i64) % 1000000u64); printStr(" C client goes, pieces "); printUInt(atClose); printStr("\n");}
+    if reset {sock.reset();} else {var dead = aio.Socket.none(); dead <-> sock;}
+    // until the generator is dropped, or its pieces stop coming (two seconds with no piece)
+    var last = yielded.load();
+    var idle = 0u32;
+    while idle < 40u32 && ended.load() == endedBefore {
+      let z = await aio.sleep(Duration.fromMillis(50i64));
+      let now = yielded.load();
+      if now == last {idle = idle + 1u32;} else {idle = 0u32; last = now;}
+    }
+    count("read before it went", u64.from(got));
+    count("pieces yielded when the client went", atClose);
+    count("pieces yielded in all", yielded.load());
+    count("ms until the generator was dropped (or 2000 idle)", u64.from((Instant.now() - t0).millis()));
+    done.send(1u64);
+    done.send(atClose);
+    done.send(yielded.load());
+  }
+}
+
+fn one(port: u16, reset: bool, what: &str) {
+  var dtx: Sender[u64];
+  var drx: Receiver[u64];
+  dtx, drx = Channel[u64].make();
+  let before = yielded.load();
+  let endedBefore = ended.load();
+  let raw = Raw();
+  raw.run(port, reset, dtx.clone());
+  let ok = drx.recv() || 0u64;
+  let atClose = (drx.recv() || 0u64) - before;
+  let all = (drx.recv() || 0u64) - before;
+  // the walk is dropped, its generator finalized: later pieces do not come
+  thread.sleep(Duration.fromMillis(200i64));
+  let after = yielded.load() - before;
+  line(what, ok == 1u64 && after - atClose <= bound && ended.load() > endedBefore);
+  count("pieces yielded after the close", after - atClose);
+}
+
+fn main() i32 {
+  initAll();
+  var ptx: Sender[u16];
+  var prx: Receiver[u16];
+  ptx, prx = Channel[u16].make();
+  let acceptor = Acceptor(Server.none());
+  acceptor.open(ptx.clone());
+  let port = prx.recv() || 0u16;
+  one(port, false, "a client that reads a chunk and closes: the walk stops within 64 pieces");
+  one(port, true, "a client that reads a chunk and resets: the walk stops within 64 pieces");
+  acceptor.stop();
+  finalAll();
+  0
+}

@@ -1,0 +1,211 @@
+// ======== The writer: a YamlValue to block-style YAML text ========
+//
+// 'writeYaml' answers the text of one value, 'writeYamlDocuments' the text of several, each after
+// a '---' line. The text is what the reader reads back to the same tree: block mappings and
+// sequences nested by two spaces (a collection inside a sequence starts on the dash's line, as in
+// '- a: 1'), an empty collection as '[]' or '{}'. A text is written plain only when it is made of
+// letters, digits, '_', '/', '.', '-' and single inner spaces, starts with a letter, digit, '_' or '/',
+// and would read back as text (so 'yes' stays plain, as the core schema reads it as text, while
+// 'true', '12' and 'null' are quoted); every other text, and every key that is not that, is in
+// double quotes with the escapes the reader knows. A float always has a '.' or an exponent ('5.0'),
+// and '.inf', '-.inf' and '.nan' are written as YAML spells them.
+//
+// A value that cannot be written is refused with a YamlError whose line is 0: a mapping holding one
+// key twice (the reader refuses that text), and a nesting deeper than 100 (the reader's default cap).
+
+fn isLetter(c: u8) bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+fn isDigit(c: u8) bool { c >= '0' && c <= '9' }
+
+// Whether s can be written bare, and read back as the same text
+fn plainOk(s: &Array[u8]) bool {
+  if s.len == 0usize { return false; }
+  let c0 = s[0usize];
+  var ok = isLetter(c0) || isDigit(c0) || c0 == '_' || c0 == '/';
+  var i = 0usize;
+  while ok && i < s.len {
+    let c = s[i];
+    if c == ' ' { ok = i > 0usize && i + 1usize < s.len && s[i + 1usize] != ' '; }
+    else { ok = isLetter(c) || isDigit(c) || c == '_' || c == '/' || c == '.' || c == '-'; }
+    i = i + 1usize;
+  }
+  if !ok { return false; }
+  resolvePlain(s).isText()
+}
+
+fn hexDigit(n: u8) u8 { if n < 10u8 { 48u8 + n } else { 87u8 + n } }
+
+fn quoteText(s: &Array[u8]) String {
+  var out = String();
+  out.appendByte('"');
+  var i = 0usize;
+  while i < s.len {
+    let c = s[i];
+    if c == '"' { out.append("\\\""); }
+    else if c == '\\' { out.append("\\\\"); }
+    else if c == '\n' { out.append("\\n"); }
+    else if c == '\t' { out.append("\\t"); }
+    else if c == '\r' { out.append("\\r"); }
+    else if c < 32u8 || c == 127u8 {
+      out.append("\\x");
+      out.appendByte(hexDigit(c >> 4u8));
+      out.appendByte(hexDigit(c & 15u8));
+    }
+    else { out.appendByte(c); }
+    i = i + 1usize;
+  }
+  out.appendByte('"');
+  out
+}
+
+fn scalarText(s: &Array[u8]) String {
+  if plainOk(s) { String.fromBytes(s) } else { quoteText(s) }
+}
+
+fn floatText(x: f64) String {
+  if x != x { return String.from(".nan"); }
+  if x - x != 0.0 { return String.from(if x > 0.0 { ".inf" } else { "-.inf" }); }
+  var out = String() <- x;
+  var plain = true;
+  var i = 0usize;
+  while i < out.len() {
+    let c = out[i];
+    if c == '.' || c == 'e' || c == 'E' { plain = false; }
+    i = i + 1usize;
+  }
+  if plain { out.append(".0"); }
+  out
+}
+
+// A value that sits on one line: a scalar, or an empty collection
+fn inlineText(v: &YamlValue) String {
+  match v {
+    case is Null { String.from("null") }
+    case let Bool(b) { String.from(if *b { "true" } else { "false" }) }
+    case let Int(n) { String() <- *n }
+    case let Float(x) { floatText(*x) }
+    case let Text(t) { scalarText(t.view()) }
+    case let Seq(a) { String.from("[]") }
+    case let Map(m) { String.from("{}") }
+  }
+}
+
+fn isInline(v: &YamlValue) bool { v.len() == 0usize || !(v.isSeq() || v.isMap()) }
+
+fn pad(out: &mut String, n: usize) {
+  var i = 0usize;
+  while i < n { out.appendByte(' '); i = i + 1usize; }
+}
+
+// The reason a value cannot be written, or an empty text
+fn problem(v: &YamlValue, depth: usize) String {
+  match v {
+    case let Seq(a) {
+      if depth >= 100usize { return String.from("the collections nest deeper than the cap"); }
+      var i = 0usize;
+      while i < a.len() {
+        let p = problem(&a[i], depth + 1usize);
+        if p.len() > 0usize { return p; }
+        i = i + 1usize;
+      }
+      String()
+    }
+    case let Map(m) {
+      if depth >= 100usize { return String.from("the collections nest deeper than the cap"); }
+      var i = 0usize;
+      while i < m.len() {
+        var j = 0usize;
+        while j < i {
+          if m[j].key.view() == m[i].key.view() { return String.from("a key is used twice in one mapping"); }
+          j = j + 1usize;
+        }
+        let p = problem(&m[i].value, depth + 1usize);
+        if p.len() > 0usize { return p; }
+        i = i + 1usize;
+      }
+      String()
+    }
+    else { String() }
+  }
+}
+
+// The lines of a non-empty collection, every line indented by at least indent
+fn block(v: &YamlValue, indent: usize) String {
+  var out = String();
+  match v {
+    case let Seq(a) {
+      var i = 0usize;
+      while i < a.len() {
+        pad(&mut out, indent);
+        out.append("- ");
+        if isInline(&a[i]) {
+          let t = inlineText(&a[i]);
+          out.append(t.view());
+          out.append("\n");
+        }
+        else {
+          // the child's first line starts at indent + 2, which is where the dash's text goes
+          let child = block(&a[i], indent + 2usize);
+          let cv = child.view();
+          out.appendBytes(&cv[(indent + 2usize)..]);
+        }
+        i = i + 1usize;
+      }
+    }
+    case let Map(m) {
+      var i = 0usize;
+      while i < m.len() {
+        pad(&mut out, indent);
+        let k = scalarText(m[i].key.view());
+        out.append(k.view());
+        out.append(":");
+        if isInline(&m[i].value) {
+          let t = inlineText(&m[i].value);
+          out.append(" ");
+          out.append(t.view());
+          out.append("\n");
+        }
+        else {
+          out.append("\n");
+          let child = block(&m[i].value, indent + 2usize);
+          out.append(child.view());
+        }
+        i = i + 1usize;
+      }
+    }
+    else { }
+  }
+  out
+}
+
+fn documentText(v: &YamlValue) String {
+  if isInline(v) {
+    var t = inlineText(v);
+    t.append("\n");
+    t
+  }
+  else { block(v, 0usize) }
+}
+
+fn refusal(reason: String) YamlError { YamlError(0usize, 0u32, 0u32, reason) }
+
+// The text of one value
+pub fn writeYaml(v: &YamlValue) Result[String, YamlError] {
+  let p = problem(v, 0usize);
+  if p.len() > 0usize { return Err[String, YamlError](refusal(p)); }
+  Ok[String, YamlError](documentText(v))
+}
+
+// The text of several documents, each after a '---' line; nothing for none
+pub fn writeYamlDocuments(docs: &YamlDocuments) Result[String, YamlError] {
+  var out = String();
+  var i = 0usize;
+  while i < docs.len() {
+    let p = problem(&docs[i], 0usize);
+    if p.len() > 0usize { return Err[String, YamlError](refusal(p)); }
+    out.append("---\n");
+    let t = documentText(&docs[i]);
+    out.append(t.view());
+    i = i + 1usize;
+  }
+  Ok[String, YamlError](out)
+}

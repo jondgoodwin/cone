@@ -1,0 +1,538 @@
+// A handler that returns its response (actorhttp's HttpHandler), on a routed server over HTTP/3; actorhttp's
+// responder is the same over HTTP/1.1 and HTTP/2. The client is this package's Driver on the main thread, so that it
+// sees interim responses and can send a body at its own pace. Checked:
+// - a status with bytes, a status with no body, a head of the handler's; the request's version, method and head;
+// - a request body read whole; past the limit 'all' answers too large and the client gets 413; a second 'all' answers
+//   Err (Taken);
+// - a body never taken: a handler that drops its request while a 16 MiB body is still coming, and answers only once the
+//   client has sent it all, then the next request on the same connection;
+// - an interim response before the final head reaches the client, and one sent after it is dropped (while a 2 MiB body
+//   is still going out);
+// - a stream the client cancels cancels the request's group;
+// - the queue route by 'next()', its body past its limit 413, a reply let go unanswered 500, and Closed once
+//   the server is closed;
+// - a handler that never answers: the server's close ends it within its deadline, the request's group cancelled.
+
+mod responderh3;
+
+import stdio use *;
+import libc;
+import thread;
+import fs;
+import path use Path;
+import sync use Channel, Sender, Receiver, Oneshot, OneshotSender, OneshotReceiver;
+import collections use List, String;
+import time use Instant, Duration;
+import iobuf use IoBuf;
+import iocore use Loop, Completion, SocketAddr, CancelGroup;
+import http use *;
+import tls;
+import actors;
+import aio use IoLimits;
+import actorhttp use Server, ServerConfig, ServerError, HttpRoutes, HttpHandler, HttpRequest, HttpResponse, HttpQueuedRequest, HttpReply,
+  BodyErrorKind;
+import h3driver use *;
+
+let gate: Atomic[u64];         // the client has sent its whole body
+let cancelled: Atomic[u64];    // handlers that saw their request's group cancelled
+let ownGroup: Atomic[u64];     // ...and 'actors.isCancelled()' with it
+let tooLarge: Atomic[u64];     // 'all' answered too large
+let hanging: Atomic[u64];      // handlers in /hang
+
+fn @initpure init() {
+  gate = Atomic[u64].of(0u64);
+  cancelled = Atomic[u64].of(0u64);
+  ownGroup = Atomic[u64].of(0u64);
+  tooLarge = Atomic[u64].of(0u64);
+  hanging = Atomic[u64].of(0u64);
+}
+
+fn yes(b: bool) &str {if b {"yes"} else {"NO"}}
+
+fn say(s: &str, n: u64) {printStr(s); printStr(" "); printUInt(n); printStr("\n");}
+
+fn certs(name: &str) Path {
+  var p = String.from("../../../../../tls/tests/certs/");
+  p.append(name);
+  Path.fromString(p)
+}
+
+fn readText(name: &str) String {
+  var out = String();
+  let file = certs(name);
+  match fs.readFile(&file) {
+    case var Ok(r) {out <-> r;}
+    case let Err(e) {}
+  }
+  out
+}
+
+fn earlyHints() ResponseHead {
+  var h = ResponseHead.make(103u16);
+  h.headers.add("Link", "</a.css>; rel=preload");
+  h
+}
+
+fn drop1(var r: HttpRequest) {}
+
+fn lose(var q: HttpQueuedRequest) {}
+
+// Another actor, which is handed a reply and lets it go
+actor Elsewhere {
+  pub async fn letGo(self, var reply: HttpReply) {}
+}
+
+fn filled(n: usize, c: &str) String {
+  var s = String();
+  var i = 0usize;
+  while i < n {s.append(c); i = i + 1usize;}
+  s
+}
+
+actor App is HttpHandler {
+  kept: Option[HttpRequest];
+
+  fn init(self: &new) {*self = Self(kept: None[HttpRequest]);}
+
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    let path = String.from(req.path());
+    if path.view() == "/hello" {
+      var s = String.from("hello ");
+      s.append(if req.head.version == Version.Http3 {"HTTP/3"} else {"other"});
+      s.append(" ");
+      s.append(req.methodName());
+      return HttpResponse.bytes(200u16, s);
+    }
+    if path.view() == "/empty" {return HttpResponse.empty(204u16);}
+    if path.view() == "/head" {
+      var h = ResponseHead.make(201u16);
+      h.headers.add("X-Test", "yes");
+      return HttpResponse.of(h, String.from("made"));
+    }
+    if path.view() == "/echo" {
+      match await req.body.all(1048576usize) {
+        case var Ok(b) {return HttpResponse.bytes(200u16, b);}
+        case let Err(e) {return HttpResponse.empty(500u16);}
+      }
+    }
+    if path.view() == "/twice" {
+      var first = 0usize;
+      match await req.body.all(1000usize) {
+        case var Ok(b) {first = b.len();}
+        case let Err(e) {}
+      }
+      var s = String.from("first 'all' ");
+      s.append(if first == 100usize {"had the body"} else {"WRONG"});
+      match await req.body.all(1000usize) {
+        case var Ok(b) {s.append(", second Ok");}
+        case let Err(e) {s.append(if e.kind() == BodyErrorKind.Taken {", second Taken"} else {", second other"});}
+      }
+      return HttpResponse.bytes(200u16, s);
+    }
+    if path.view() == "/limit" {
+      match await req.body.all(1000usize) {
+        case var Ok(b) {return HttpResponse.bytes(200u16, b);}
+        case let Err(e) {if e.isTooLarge() {tooLarge.add(1u64);}}
+      }
+      return HttpResponse.empty(200u16);      // dropped: the server has answered 413
+    }
+    if path.view() == "/drop" {
+      drop1(req);
+      var waits = 0u32;
+      while gate.load() == 0u64 && waits < 1500u32 {
+        let z = await aio.sleep(Duration.fromMillis(10i64));
+        waits = waits + 1u32;
+      }
+      return HttpResponse.bytes(200u16, String.from(if gate.load() != 0u64 {"the client sent it all"} else {"STALLED"}));
+    }
+    if path.view() == "/hang" {
+      hanging.add(1u64);
+      let z = await aio.sleepIn(Duration.fromSeconds(60i64), IoLimits.within(req.group));
+      if req.group.isCancelled() {cancelled.add(1u64);}
+      if actors.isCancelled() {ownGroup.add(1u64);}
+      return HttpResponse.bytes(200u16, String.from("too late"));
+    }
+    if path.view() == "/interim" {
+      req.interim(earlyHints());
+      kept = Some[HttpRequest](req);
+      selfactor.late();
+      return HttpResponse.bytes(200u16, filled(2097152usize, "x"));
+    }
+    HttpResponse.empty(404u16)
+  }
+
+  pub async fn late(self) {
+    match kept.take() {
+      case var Some(r) {r.interim(earlyHints());}
+      else {}
+    }
+  }
+}
+
+fn makeApp() HttpHandler {
+  let a = App();
+  let r: HttpHandler = a;
+  r
+}
+
+actor Listening {
+  server: Server;
+
+  pub async fn open(self, cfg: ServerConfig, var ports: Sender[u16]) {
+    var res = await actorhttp.listen(SocketAddr.localhost(0u16), cfg);
+    match &mut res {
+      case var &mut Ok(ok) {server <-> *ok;}
+      case let &mut Err(e) {printStr("listen failed: "); print <- e; printStr("\n"); libc.exit(1i32);}
+    }
+    ports.send(server.port());
+  }
+
+  pub async fn takes(self, count: u32, var done: Sender[u64]) {
+    var taken = 0u32;
+    while true {
+      var res = await server.next();
+      match res {
+        case var Ok(q) {
+          let at = String.from(q.request.path());
+          if at.view() == "/q/whole" {
+            lose(q);                      // the request and its reply go unused
+          } else if at.view() == "/q/elsewhere" {
+            let request, reply = q.(request, reply);
+            let other = Elsewhere();
+            other.letGo(reply);
+          } else {
+            let request, reply = q.(request, reply);
+            var req = request;
+            var said = String.from("queued ");
+            said.append(req.path());
+            said.append(" ");
+            match await req.body.all(100usize) {
+              case var Ok(b) {said.append(b.view()); reply.answer(HttpResponse.bytes(200u16, said));}
+              case let Err(e) {reply.answer(HttpResponse.empty(200u16));}
+            }
+          }
+          taken = taken + 1u32;
+          if taken == count {done.send(u64.from(taken));}
+        }
+        case let Err(e) {
+          done.send(if e.isClosed() {1u64} else {0u64});
+          return;
+        }
+      }
+    }
+  }
+
+  pub async fn stop(self, var done: OneshotSender[u64]) {
+    server.close();
+    let closed = await server.closed();
+    done.send(if closed {1u64} else {0u64});
+  }
+}
+
+// ---- the client: a Driver of this package on the main thread
+
+struct Seen is Move {
+  status: u16;
+  body: String;
+  header: bool;
+  interims: u32;
+  after: u32;
+  ended: bool;
+  second: u16;
+  cancelled: bool;       // the client cancelled it
+}
+
+struct Ask is Move {
+  method: String;
+  path: String;
+  bytes: usize;
+  cancelAfter: bool;
+  again: bool;
+  waitMillis: i64;
+}
+
+fn ask(method: &str, path: &str, bytes: usize) Ask {
+  Ask(String.from(method), String.from(path), bytes, false, false, 20000i64)
+}
+
+struct Client is Move {
+  lp: Loop;
+  d: Driver;
+  conn: ConnId;
+}
+
+fn client(port: u16) Client {
+  var lp = Loop.mustMake();
+  var cfg = Config.make();
+  cfg.transport.verify = tls.Verifier.roots(readText("ca.pem").view());
+  var d = Driver.make(cfg);
+  var conn = ConnId.none();
+  match d.connect(&mut lp, SocketAddr.localhost(port), "localhost", 2u64) {
+    case let Ok(c) {conn = c;}
+    case let Err(f) {print <- f; printStr("\n");}
+  }
+  Client(lp, d, conn)
+}
+
+fn start(c: &mut Client, method: &str, path: &str, bytes: usize) ReqId {
+  var head = RequestHead.make(method, path, "localhost");
+  head.scheme.append("https");
+  c.d.request(&mut c.lp, c.conn, head, if bytes > 0usize {BodyLength.sized(u64.from(bytes))} else {BodyLength()}, 7u64)
+}
+
+// One pass of the loop, its events moved to 'out'
+fn pass(c: &mut Client, until: Instant, out: &mut List[Event]) {
+  c.d.turn(&mut c.lp);
+  let n = c.d.takeEvents(out);
+  var limit = until;
+  let a = c.d.wakeAt();
+  if a < limit {limit = a;}
+  let soon = Instant.now() + Duration.fromMillis(20i64);
+  if soon < limit {limit = soon;}
+  if n > 0usize {limit = Instant();}
+  var cs = List[Completion]();
+  c.lp.poll(limit, &mut cs);
+  var k = 0usize;
+  while k < cs.len() {
+    let mine = c.d.complete(&mut c.lp, &mut cs[k]);
+    k = k + 1usize;
+  }
+}
+
+fn exchange(port: u16, what: Ask) Seen {
+  var seen = Seen(0u16, String(), false, 0u32, 0u32, false, 0u16, false);
+  var c = client(port);
+  var req = start(&mut c, what.method.view(), what.path.view(), what.bytes);
+  let until = Instant.now() + Duration.fromMillis(what.waitMillis);
+  let cancelAt = Instant.now() + Duration.fromMillis(500i64);
+  var sent = 0usize;
+  var finished = what.bytes == 0usize;
+  var second = false;
+  var going = true;
+  while going && Instant.now() < until {
+    while sent < what.bytes {
+      let left = what.bytes - sent;
+      let n = if left > 16384usize {16384usize} else {left};
+      var b = IoBuf(n);
+      var k = 0usize;
+      while k < n {b.append("a"); k = k + 1usize;}
+      match c.d.sendData(req, b) {
+        case let Some(back) {break;}
+        else {sent = sent + n;}
+      }
+    }
+    if !finished && sent == what.bytes {
+      c.d.finish(req);
+      finished = true;
+      gate.add(1u64);
+    }
+    var events = List[Event]();
+    pass(&mut c, until, &mut events);
+    var k = 0usize;
+    while k < events.len() {
+      let e = &mut events[k];
+      k = k + 1usize;
+      if e.kind == EventKind.Response {
+        if second {seen.second = e.response.status;} else {
+          seen.status = e.response.status;
+          match e.response.headers.get("X-Test") {
+            case let Some(v) {seen.header = true;}
+            else {}
+          }
+        }
+      } else if e.kind == EventKind.Interim {
+        if seen.status == 0u16 {seen.interims = seen.interims + 1u32;} else {seen.after = seen.after + 1u32;}
+      } else if e.kind == EventKind.Data {
+        let v = e.buf.view();
+        if !second {seen.body.appendBytes(v);}
+        c.d.release(e.req, v.len);
+      } else if e.kind == EventKind.Closed {
+        going = false;
+      } else if e.isTerminal() {
+        if what.again && !second && e.kind == EventKind.Done {
+          second = true;
+          req = start(&mut c, "GET", "/hello", 0usize);
+          sent = what.bytes;
+        } else {
+          seen.ended = e.kind == EventKind.Done;
+          going = false;
+        }
+      }
+    }
+    if what.cancelAfter && !seen.cancelled && Instant.now() >= cancelAt {
+      seen.cancelled = c.d.cancel(&mut c.lp, req);
+      // let the reset and the STOP_SENDING go
+      let flush = Instant.now() + Duration.fromMillis(500i64);
+      while Instant.now() < flush {
+        var rest = List[Event]();
+        pass(&mut c, flush, &mut rest);
+      }
+      going = false;
+    }
+  }
+  hangUp(&mut c);
+  seen
+}
+
+// Close the connection and let the close go, so the server's end of it ends too, then end the Driver
+fn hangUp(c: &mut Client) {
+  let asked = c.d.close(&mut c.lp, c.conn);
+  let flush = Instant.now() + Duration.fromMillis(100i64);
+  while Instant.now() < flush {
+    var rest = List[Event]();
+    pass(c, flush, &mut rest);
+  }
+  c.d.end(&mut c.lp);
+}
+
+fn show(what: &str, s: &Seen) {
+  printStr(what); printStr(": "); printUInt(u64.from(s.status));
+  printStr(" "); printUInt(u64.from(s.body.len())); printStr(" bytes");
+  if s.body.len() > 0usize && s.body.len() < 60usize {printStr(" '"); printStr(s.body.view()); printStr("'");}
+  if !s.ended {printStr(" NOT WHOLE");}
+  printStr("\n");
+}
+
+fn main() i32 {
+  initAll();
+  run();
+  var waits = 0u32;
+  while (actorhttp.liveH3ConnActors() > 0u64 || actorhttp.liveServerActors() > 0u64) && waits < 800u32 {
+    thread.sleep(Duration.fromMillis(10i64));
+    waits = waits + 1u32;
+  }
+  say("connection actors left", actorhttp.liveH3ConnActors());
+  say("server actors left", actorhttp.liveServerActors());
+  finalAll();
+  0i32
+}
+
+// (its own function, so that the server's handle is dropped when it returns)
+fn run() {
+  var ptx: Sender[u16];
+  var prx: Receiver[u16];
+  ptx, prx = Channel[u16].make();
+  let certFile = certs("server.pem");
+  let keyFile = certs("server.key");
+  let routes = HttpRoutes.make().respond("", "/", &makeApp).unlimitedBody().queue("", "/q");
+  let cfg = ServerConfig.make().secure(tls.ServerConfig.make(&certFile, &keyFile)).offerHttp3(&h3driver.plugin)
+    .routes(routes).shutdownWithin(Duration.fromMillis(300i64));
+  let acceptor = Listening(Server.none());
+  acceptor.open(cfg, ptx.clone());
+  let port = prx.recv() || 0u16;
+
+  show("hello", &exchange(port, ask("GET", "/hello", 0usize)));
+  show("empty", &exchange(port, ask("GET", "/empty", 0usize)));
+  let h = exchange(port, ask("GET", "/head", 0usize));
+  show("head", &h);
+  printStr("  its header: "); printStr(yes(h.header)); printStr("\n");
+  show("HEAD", &exchange(port, ask("HEAD", "/hello", 0usize)));
+  show("echo 100000", &exchange(port, ask("POST", "/echo", 100000usize)));
+  let large = exchange(port, ask("POST", "/limit", 5000usize));
+  printStr("limit: "); printUInt(u64.from(large.status));
+  printStr(", 'all' answered too large: "); printStr(yes(tooLarge.swap(0u64) == 1u64)); printStr("\n");
+  show("limit within", &exchange(port, ask("POST", "/limit", 1000usize)));
+  show("taken twice", &exchange(port, ask("POST", "/twice", 100usize)));
+
+  var d = ask("POST", "/drop", 16777216usize);
+  d.again = true;
+  gate.store(0u64);
+  let never = exchange(port, d);
+  show("never read", &never);
+  printStr("  next on the connection: "); printUInt(u64.from(never.second)); printStr("\n");
+
+  var i = ask("GET", "/interim", 0usize);
+  i.again = true;
+  let interim = exchange(port, i);
+  printStr("interim: "); printUInt(u64.from(interim.status)); printStr(", "); printUInt(u64.from(interim.body.len()));
+  printStr(" bytes, "); printUInt(u64.from(interim.interims)); printStr(" before, "); printUInt(u64.from(interim.after));
+  printStr(" after, next on the connection "); printUInt(u64.from(interim.second)); printStr("\n");
+
+  var gone = ask("GET", "/hang", 0usize);
+  gone.cancelAfter = true;
+  cancelled.store(0u64);
+  ownGroup.store(0u64);
+  let g = exchange(port, gone);
+  var waits = 0u32;
+  while ownGroup.load() == 0u64 && waits < 500u32 {thread.sleep(Duration.fromMillis(10i64)); waits = waits + 1u32;}
+  printStr("cancelled by the client "); printStr(yes(g.cancelled));
+  printStr(": group cancelled "); printStr(yes(cancelled.load() == 1u64));
+  printStr(", and the handler's current group "); printStr(yes(ownGroup.load() == 1u64)); printStr("\n");
+
+  var qtx: Sender[u64];
+  var qrx: Receiver[u64];
+  qtx, qrx = Channel[u64].make();
+  acceptor.takes(5u32, qtx.clone());
+  show("queue", &exchange(port, ask("GET", "/q/a", 0usize)));
+  show("queue with a body", &exchange(port, ask("POST", "/q/b", 50usize)));
+  let over = exchange(port, ask("POST", "/q/c", 500usize));
+  printStr("queue past its limit: "); printUInt(u64.from(over.status)); printStr("\n");
+  // a reply let go unanswered is 500, as a dropped Exchange is
+  var wh = ask("GET", "/q/whole", 0usize);
+  wh.again = true;
+  let whole = exchange(port, wh);
+  show("queue, request and reply let go", &whole);
+  printStr("  next on the connection: "); printUInt(u64.from(whole.second)); printStr("\n");
+  var el = ask("POST", "/q/elsewhere", 3000usize);
+  el.again = true;
+  let elsewhere = exchange(port, el);
+  show("queue, reply let go by another actor", &elsewhere);
+  printStr("  next on the connection: "); printUInt(u64.from(elsewhere.second)); printStr("\n");
+  say("queue requests taken", qrx.recv() || 0u64);
+
+  // a handler that never answers, last: the server's close is what ends it
+  hanging.store(0u64);
+  cancelled.store(0u64);
+  ownGroup.store(0u64);
+  var c = client(port);
+  let req = start(&mut c, "GET", "/hang", 0usize);
+  var status = 0u16;
+  let first = Instant.now() + Duration.fromSeconds(10i64);
+  var held = Instant.now();
+  var seenHolding = false;
+  while Instant.now() < first {
+    var events = List[Event]();
+    pass(&mut c, first, &mut events);
+    if !seenHolding && hanging.load() == 1u64 {
+      seenHolding = true;
+      held = Instant.now() + Duration.fromMillis(500i64);
+    }
+    if seenHolding && Instant.now() >= held {break;}
+  }
+  printStr("never answered: handler holds it "); printStr(yes(seenHolding));
+  printStr(", group live "); printStr(yes(cancelled.load() == 0u64)); printStr("\n");
+  var ctx: OneshotSender[u64];
+  var crx: OneshotReceiver[u64];
+  ctx, crx = Oneshot[u64].make();
+  let begun = Instant.now();
+  acceptor.stop(ctx);
+  let closed = crx.recv() || 0u64;
+  let took = Instant.now() - begun;
+  // what the server sent before it was cut: the connection is closed with CONNECTION_CLOSE (row 1090), so the client sees
+  // its request end and the connection close at once, not after its own idle timeout
+  var sawClosed = false;
+  var sawEnded = false;
+  let last = Instant.now() + Duration.fromMillis(500i64);
+  while Instant.now() < last {
+    var events = List[Event]();
+    pass(&mut c, last, &mut events);
+    var k = 0usize;
+    while k < events.len() {
+      let e = &events[k];
+      k = k + 1usize;
+      if e.kind == EventKind.Response {status = e.response.status;}
+      if e.kind == EventKind.Closed {sawClosed = true;}
+      else if e.isTerminal() {sawEnded = true;}
+    }
+  }
+  c.d.end(&mut c.lp);
+  printStr("close: closed() answered "); printStr(yes(closed == 1u64));
+  printStr(", within 4 s "); printStr(yes(took < Duration.fromSeconds(4i64)));
+  printStr(", the client got no response "); printStr(yes(status == 0u16)); printStr("\n");
+  printStr("  the client saw its request end "); printStr(yes(sawEnded)); printStr(" and the connection close "); printStr(yes(sawClosed)); printStr("\n");
+  waits = 0u32;
+  while ownGroup.load() == 0u64 && waits < 500u32 {thread.sleep(Duration.fromMillis(10i64)); waits = waits + 1u32;}
+  printStr("  the handler's group was cancelled "); printStr(yes(cancelled.load() == 1u64 && ownGroup.load() == 1u64));
+  printStr("\n");
+  say("next after the close answers Closed", qrx.recv() || 0u64);
+}

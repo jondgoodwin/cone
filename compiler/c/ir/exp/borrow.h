@@ -61,6 +61,14 @@ int borrowUniReborrows(INode *from, INode *totypedcl);
 // Borrow from such a '&uni' reference by rewriting it to the reborrow '&mut *from'
 void borrowUniReborrow(INode **from, INode *totypedcl);
 
+// The same where the borrowed reference wanted is of another kind or a supertype
+// (a virtual reference, a slice of a '&uni' array): the conversion borrows too
+int borrowUniReborrowsAcross(INode *from, INode *totypedcl);
+
+// Borrow from such a '&uni' reference as the converted reference's permission wants,
+// keeping the type it refers to, for the conversion to be made on the borrow
+void borrowUniReborrowAcross(INode **from, INode *totypedcl);
+
 // A compiler-made holder of a '&uni' that may not be borrowed from as one takes
 // '&mut' or '&' of it, as the path allows
 void borrowUniHeldLook(INode **from);
@@ -70,6 +78,10 @@ int borrowUniSharedPlace(INode *from, INode *perm);
 
 // Refuse, with ErrorBadPerm, asking 'perm' of such a '&uni' where no reborrow is made
 int borrowUniSharedRefused(INode *from, INode *perm);
+
+// Refuse, with ErrorBadPerm, a '&uni' held in a place reached through a borrow that only
+// reads, where 'perm' (a pattern's or conversion's) may write
+int borrowUniReadPathRefused(INode *from, INode *perm);
 
 // Is 'from' a sole owning reference in a place, wanted as a '&uni' borrowed reference?
 int borrowOwnerLendsUni(INode *from, INode *totypedcl);

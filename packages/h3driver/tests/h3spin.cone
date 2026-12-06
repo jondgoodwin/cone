@@ -24,7 +24,7 @@ import thread;
 import actors;
 import quic;
 import actorhttp use H3Endpoint, H3EndpointConfig, H3BoundEndpoint, startH3Endpoint, HttpClient, Server, ServerConfig,
-  HttpRoutes, Exchange, liveClientConnActors;
+  HttpRoutes, HttpResponse, liveClientConnActors;
 import http use *;
 import httpclient;
 import aio;
@@ -352,14 +352,6 @@ fn filled(n: usize) String {
   s
 }
 
-actor Handler {
-  ex: Exchange;
-
-  pub async fn run(self) {
-    ex.respond(ResponseHead.make(200u16), filled(bodySize));
-  }
-}
-
 actor Honest {
   server: Server;
 
@@ -377,9 +369,9 @@ actor Honest {
     while true {
       let n = await server.next();
       match n {
-        case var Ok(ok) {
-          let h = Handler(ok);
-          h.run();
+        case var Ok(qr) {
+          let request, reply = qr.(request, reply);
+          reply.answer(HttpResponse.bytes(200u16, filled(bodySize)));
         }
         case let Err(e) {break;}
       }
@@ -450,6 +442,7 @@ fn honest() {
   var origin = String.from("https://127.0.0.1:");
   origin.appendUInt(u64.from(port));
   cfg.http3Origins.push(origin);
+  cfg.http3Timeout = Duration.fromMillis(60000i64);   // a loaded machine must not send the fetch to TCP (default 1 s)
   let client = HttpClient.make(cfg, 8000000usize);
   fetch(&client, port, 0usize);
   fetch(&client, port, 0usize);

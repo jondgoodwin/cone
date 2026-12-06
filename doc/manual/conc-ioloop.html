@@ -179,7 +179,11 @@ fn main() {
 		Done(n); Done(0) is the end of the stream, the other end closed and everything it wrote read.
 		<span class="pre">Op.PipeWrite(pipe, buf)</span> writes all the buffer's bytes and answers Done when the last is taken.
 		Deadlines, cancel groups and closing the handle end them as they end a socket's operations. The pipe's own capacity
-		is the back-pressure: a writer's operation stays pending while nobody reads.</p>
+		is the back-pressure: a writer's operation stays pending while nobody reads. With the actor runtime's worker port on,
+		<span class="pre">aio</span>'s <span class="pre">adoptStdout</span>, <span class="pre">adoptStderr</span> and
+		<span class="pre">adoptStdin</span> are answered as a call on the actor's worker, and the pipe's reads and writes are
+		issued and answered there, not on the I/O thread; a pipe adopted with the port off stays on the loop. What a program
+		sees is the same.</p>
 
 	<h2 id="cancel-groups">Cancel groups</h2>
 	<p>Work in flight on the loop can be asked to end. <span class="pre">lp.cancel(id)</span> asks one operation to. A
@@ -291,15 +295,17 @@ cancel again
 <pre>
 kitchen: ended with 2 awaited operations pending
 </pre>
-	<p>The line changes nothing else: the exit status is the same, and it appears only when the number is above zero. A
-		program that does not use <span class="pre">aio</span> never prints it.</p>
+	<p>The line changes nothing else: the exit status is the same, and it appears only when the number is above zero and
+		no <a href="#shutdown">shutdown was asked for</a>. A program that does not use <span class="pre">aio</span> never
+		prints it.</p>
 	<ul>
 		<li><b>Counted:</b> an <span class="pre">await</span> of an operation, a timer, a
 			<span class="pre">FutureSet</span> or <span class="pre">actors.orCancelled</span>, once each. After a cancel has
 			woken an <span class="pre">actors.orCancelledOp</span> await, the operation it was waiting for is still counted
 			until it is answered.</li>
-		<li><b>Not counted:</b> an actor awaiting another actor's behaviour, and anything started without
-			<span class="pre">await</span>. So no line does not prove that every actor finished its work.</li>
+		<li><b>Not counted:</b> an actor awaiting another actor's behaviour, an <span class="pre">await</span> of
+			<span class="pre">actors.shutdownRequested()</span> (under <span class="pre">orCancelledOp</span> too), and anything
+			started without <span class="pre">await</span>. So no line does not prove that every actor finished its work.</li>
 		<li>The finals of packages that import <span class="pre">aio</span> run before its own, and what they abandon first
 			is not counted: <span class="pre">actorhttp</span>'s abandons the fetches and server requests still waiting on
 			it, so a program cut short in one of those prints no line for it.</li>
@@ -344,11 +350,138 @@ fn main() {
 			panic.</li>
 		<li>Call it only as <span class="pre">main</span>'s last statement: a message another thread sends while it
 			waits may arrive after it returns.</li>
-		<li>Every <span class="pre">await</span> counts, so it covers <span class="pre">aio</span>,
-			<span class="pre">actorhttp</span> and any other package that hands an actor something to await.</li>
+		<li>Every <span class="pre">await</span> of an operation counts, so it covers <span class="pre">aio</span>,
+			<span class="pre">actorhttp</span> and any other package that hands an actor something to await. The one
+			exception is <a href="#shutdown">a wait for a shutdown</a>.</li>
 	</ul>
 	<p style="margin-left: 40px;"><i>Interim: how a program ends with I/O in flight is to be designed again. This call
 		stands in until then.</i></p>
+
+	<h2 id="shutdown">Graceful shutdown</h2>
+	<p>A program that must not be cut off in the middle of its work, such as a server or anything holding unsaved state,
+		can be asked to end and given time to finish. The runtime tells whoever asked to hear of it, waits, and then ends
+		the program as above.</p>
+	<ul>
+		<li><span class="pre">actors.requestShutdown()</span> asks the program to end. Any actor, plain thread or worker
+			hook may call it. The first call counts: later calls do nothing, and so does a call made once the runtime has
+			begun to stop. It ends nothing itself.</li>
+		<li><span class="pre">await actors.shutdownRequested()</span>, in a behaviour, waits for that call. It answers at
+			once if the program has been asked already. An actor waiting on it is kept alive until it is answered, or until
+			the program ends: a wait never answered is dropped at the end with the other paused behaviours. So wait from one
+			long-lived actor rather than from one per connection. (A wait under <span class="pre">actors.orCancelledOp</span> that
+			a cancel has woken is withdrawn then, and keeps its actor no longer.)</li>
+		<li><span class="pre">actors.isShutdownRequested()</span> says whether the program has been asked, for a loop that
+			decides whether to start its source again, such as an accept loop between accepts. It costs one relaxed load.</li>
+		<li><span class="pre">actors.waitForShutdown(grace)</span> is for <span class="pre">main</span> or a plain thread.
+			It blocks, using no CPU, until the program is asked to end, however long that takes; then it waits as
+			<span class="pre">actors.waitUntilIdleFor(grace)</span> does, and returns <span class="pre">true</span> if every
+			actor finished within the grace. The grace is a <span class="pre">time.Duration</span> with no default: the right
+			value depends on the program. Called from a worker, it is a panic. It also returns if the runtime begins to
+			stop.</li>
+	</ul>
+	<p><b>What the runtime does not do.</b> It refuses nothing. Every actor goes on taking every message during the grace
+		period, so a request in flight can still be answered, and the logger and the writer are still there. New work stops
+		only because the owner of each source of it (a repeating timer, a listener, a connection that could take a next
+		request) stops that source when it hears the request. An actor that does not listen keeps working until the grace is
+		up, <span class="pre">waitForShutdown</span> returns <span class="pre">false</span>, and the end cuts it off when
+		<span class="pre">main</span> returns. No order between actors is declared or kept: a program that needs its sources
+		stopped in an order does it with ordinary <span class="pre">await</span>s in one actor that hears the request. The
+		call installs no signal handler, so Ctrl-C and a request from the system to terminate end the process as they
+		did, unless the program asks otherwise, as below.</p>
+	<p>An <span class="pre">actorhttp</span> server with routes is such an owner: it hears the request itself and closes
+		as its <span class="pre">close()</span> does. It stops accepting, lets the requests in flight finish (an HTTP/1.1
+		answer whose head has not gone says <span class="pre">Connection: close</span>; HTTP/2 and HTTP/3 send GOAWAY),
+		answers the queue route's waiting requests 503 and its <span class="pre">next()</span> calls Closed, and resets
+		what is still open after <span class="pre">ServerConfig.shutdownWithin</span> (10 s unless set). Give
+		<span class="pre">waitForShutdown</span> a grace at least that long.</p>
+	<p><b>From Ctrl-C and terminate.</b> The <span class="pre">signals</span> package's
+		<span class="pre">signals.requestShutdownOn(SignalSet.all())</span> makes them ask for the shutdown. Call it once,
+		from <span class="pre">main</span>; it returns a <span class="pre">Result[void, SignalError]</span>. From then
+		on the first Ctrl-C, or the first request to terminate, calls <span class="pre">actors.requestShutdown()</span>
+		and ends nothing itself, and a second ends the program at once, so a program stuck in its grace can still be
+		stopped from the keyboard. A program that calls it should call <span class="pre">actors.waitForShutdown</span>
+		from <span class="pre">main</span>: one that never looks for the request runs on after the first Ctrl-C.</p>
+	<ul>
+		<li>The first and second are counted across the whole set, so an interrupt followed by a terminate is a second.
+			The set may hold <span class="pre">Signal.Interrupt</span> (Ctrl-C), <span class="pre">Signal.Terminate</span>
+			(SIGTERM on Linux; on Windows the console's close, the user's logoff and the system's shutdown), or both.</li>
+		<li>The second ends the process with exit code 130 for an interrupt, and for a terminate with 143 on Linux and
+			0xC000013A on Windows. Nothing more of the program runs: no finalizer, and no flush of buffered output.</li>
+		<li>On Windows a console close, logoff or shutdown still allows only the system's few seconds, however long the
+			grace given to <span class="pre">waitForShutdown</span>.</li>
+		<li>A program waiting for a signal is not woken meanwhile. On Windows no thread is added; on Linux one thread
+			sleeps in the read of a pipe until the first signal.</li>
+	</ul>
+	<p>A wait for a shutdown is not an operation, so a program whose actors only wait on
+		<span class="pre">shutdownRequested()</span> still goes idle, and it is not in the count of pending awaits. Once a
+		shutdown has been asked for, the line <span class="pre">aio</span> writes about pending operations is not written: a
+		program that ends this way has chosen to end.</p>
+	<p>Here the kitchen has a repeating timer and a request in flight when it is asked to end. It stops its timer, answers
+		the request, and then has nothing left to do:</p>
+<pre>
+mod orderly;
+
+import stdio use *;
+import time use Instant, Duration;
+import actors use Timer;
+
+actor Kitchen {
+  clock: Timer;   // the repeating timer: the kitchen's own source of work
+  oven: Timer;
+
+  pub async fn serve(self) {
+    await actors.shutdownRequested();
+    print &lt;- "asked to end\n";
+    clock.stop();   // its own source, which only the kitchen can stop
+  }
+
+  pub async fn tick(self) {
+    while true {
+      clock.set(Instant.now() + Duration.fromMillis(20i64));
+      if !(await clock.next()) {break;}
+    }
+    print &lt;- "clock stopped\n";
+  }
+
+  pub async fn bake(self) u64 {
+    oven.set(Instant.now() + Duration.fromMillis(200i64));
+    let baked = await oven.next();
+    12u64
+  }
+}
+
+actor Shop {
+  closing: Timer;
+
+  pub async fn order(self, kitchen: Kitchen) {
+    let loaves = await kitchen.bake();
+    print &lt;- "got ", loaves, " loaves\n";
+  }
+
+  pub async fn closeSoon(self) {
+    closing.set(Instant.now() + Duration.fromMillis(50i64));
+    let came = await closing.next();
+    actors.requestShutdown();
+  }
+}
+
+fn main() {
+  let kitchen = Kitchen(Timer.make(), Timer.make());
+  kitchen.serve();
+  kitchen.tick();
+  let shop = Shop(Timer.make());
+  shop.order(kitchen);
+  shop.closeSoon();
+  let clean = actors.waitForShutdown(Duration.fromSeconds(2i64));
+  print &lt;- "clean: ", clean, "\n";
+}
+</pre>
+<pre>
+asked to end
+clock stopped
+got 12 loaves
+clean: true
+</pre>
 
 	<p>You can now drive the <span class="pre">iocore</span> loop from a plain thread, send datagrams on it, cancel its
 		work in groups, and say what happens to I/O still waiting when a program ends. The I/O thread answers the actors;

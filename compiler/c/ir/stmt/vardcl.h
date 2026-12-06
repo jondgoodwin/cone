@@ -67,7 +67,12 @@ enum VarFlowLend {
     // Something borrows it, or a part of it, with a permission other than
     // 'imm' or 'ro', or makes a raw pointer of a borrow of it: a way for code
     // other than its own assignments to change it
-    VarLendWritable = 0x04
+    VarLendWritable = 0x04,
+    // Flow listed a release of its value somewhere (flowVarRelease): a scope's end
+    // or a jump that drops it. One never listed was handed on everywhere, so the
+    // callee record asks nothing of its death (shapeinfer.c), once FnDclNode's
+    // 'releasesknown' says the lists are final
+    VarLendReleased = 0x08
 };
 
 VarDclNode *newVarDclNode(Name *namesym, uint16_t tag, INode *perm);
@@ -92,6 +97,10 @@ void varDclTypeCheck(TypeCheckState *pstate, VarDclNode *node);
 // Shareable), now that every type is laid out; called once, when type check
 // has finished
 void globalShareCheckAll();
+
+// Note a whole-value store into the plain 'var' global 'var' (at 'lval') made
+// outside its module's 'init', for globalShareCheckAll to judge
+void globalStoreNote(INode *lval, VarDclNode *var);
 
 // Perform data flow analysis
 void varDclFlow(FlowState *fstate, VarDclNode **vardclnode);

@@ -4,13 +4,13 @@
 // are served by a loopback HTTPS server that offers HTTP/2, and fetched three ways, each file reaching a
 // counting sink that checks every byte (size and a running hash):
 //
-//   zip-stream   ONE archive (zipfile, entries in zstd or deflate) fetched with HttpClient.streamTo into an
-//                archivestage.ArchiveStage: each file is out of the archive, decompressed, as its bytes
-//                arrive, and reaches a counting sink of its own
+//   zip-stream   ONE archive (zipfile, entries in zstd or deflate) fetched with HttpClient.streamIn and walked
+//                with archivestage.zipEntries (over stages.splitStream): each file is out of the archive,
+//                decompressed, as its bytes arrive, and is hashed and counted as it is read
 //   zip-whole    the same archive fetched whole (HttpClient.get), then opened and read (what a program does
 //                without a stream)
 //   files        every file a fetch of its own over the ONE HTTP/2 connection of the client (and so its one
-//                shared buffer ChunkPool), each with Content-Encoding zstd or gzip, decoded by httpdecode.to
+//                shared buffer ChunkPool), each with Content-Encoding zstd or gzip, decoded by httpdecode.decoded
 //
 // for the two codecs, 'zstd' (entries of method 93 / Content-Encoding zstd) and 'gzip' (entries of method 8 /
 // Content-Encoding gzip). A run of each is timed from asking for the fetch to
@@ -54,10 +54,10 @@ import httpclient use Request;
 import tls;
 import actors;
 import aio use IoLimits;
-import actorhttp use HttpClient, Server, ServerConfig, Exchange, FetchError;
-import stages use ChunkSink, ChunkSource, Ending;
+import actorhttp use HttpClient, Server, ServerConfig, FetchError, HttpRoutes, HttpReply, HttpResponse;
+import stages use ChunkSink, ChunkSource, Ending, PieceGen, PieceItem;
 import httpdecode;
-import archivestage use ArchiveStage;
+import archivestage use zipEntries;
 import zipfile;
 import deflate;
 import zstd;
@@ -319,30 +319,28 @@ fn sample(extra: u64) {
   if l > peak.load() { peak.store(l); }
 }
 
-actor Handler {
-  ex: Exchange;
-  body: List[u8];
-  coding: String;
-
-  pub async fn run(self) {
-    var head = ResponseHead.make(200u16);
-    if coding.len() > 0usize { head.headers.add("Content-Encoding", coding.view()); }
-    ex.start(head, BodyLength.sized(u64.from(body.len())));
-    var at = 0usize;
-    var going = true;
-    while going && at < body.len() {
-      let left = body.len() - at;
-      let m = if left < blockSize { left } else { blockSize };
-      let w = await ex.write(String.fromBytes(&body.view()[at ..< at + m]));
-      match w {
-        case is Ok { at += m; wire.add(u64.from(m)); }
-        case is Err { going = false; }
-      }
-    }
-    if going {
-      let f = await ex.finish();
-    }
+// The body as a generator the connection walks, one block a piece (the old Exchange handler wrote one block a
+// 'ex.write'). 'wire' counts a block when the connection has taken it and asks for the next, as 'write' answering did;
+// a client that goes drops the generator, which ends it
+async fn blocks(var body: List[u8]) yields fn(back: Option[IoBuf]) PieceItem {
+  var at = 0usize;
+  while at < body.len() {
+    let left = body.len() - at;
+    let m = if left < blockSize { left } else { blockSize };
+    var b = IoBuf(m);
+    _ = b.append(&body.view()[at ..< at + m]);
+    yield Ok[IoBuf, AnyError](b);
+    at += m;
+    wire.add(u64.from(m));
   }
+}
+
+// The response to one request: the body sized, with its Content-Encoding if it has one
+fn answerWith(var reply: HttpReply, var body: List[u8], coding: String) {
+  var head = ResponseHead.make(200u16);
+  if coding.len() > 0usize { head.headers.add("Content-Encoding", coding.view()); }
+  let n = u64.from(body.len());
+  reply.answer(HttpResponse.sized(head, n, Uni(blocks(body))));
 }
 
 actor Acceptor {
@@ -367,8 +365,9 @@ actor Acceptor {
     while true {
       let n = await server.next();
       match n {
-        case var Ok(ok) {
-          let path = String.from(ok.request.path());
+        case var Ok(q) {
+          let request, reply = q.(request, reply);
+          let path = String.from(request.path());
           let p = path.view();
           var body = List[u8]();
           var coding = String();
@@ -384,8 +383,7 @@ actor Acceptor {
             body = filesG.view()[i].clone();
             coding = String.from("gzip");
           }
-          let h = Handler(ok, body, coding);
-          h.run();
+          answerWith(reply, body, coding);
         }
         case let Err(e) { break; }
       }
@@ -460,42 +458,6 @@ actor Collector {
 // The sinks
 // ---------------------------------------------------------------------------
 
-// The archive's files go to a CheckSink each, made by this function for the n-th entry: the n-th file's
-// hash and size, or ones that no file has when the archive holds more entries than the corpus
-fn entryOpener(hashes: List[u64], sizes: List[u64], col: Collector) Uni[fn(e: &zipfile.Local) ChunkSink + Sendable] {
-  Uni[fn(e: &zipfile.Local) ChunkSink + Sendable](fn(e: &zipfile.Local) [hashes, sizes, col, var next = 0usize] ChunkSink {
-    let k = next;
-    next += 1usize;
-    if k < hashes.len() {
-      asSink(CheckSink(*hashes[k], *sizes[k], col.clone()))
-    } else {
-      asSink(CheckSink(1u64, 1u64, col.clone()))
-    }
-  })
-}
-
-fn asSink(s: ChunkSink) ChunkSink { s }
-
-// Waits, on a thread, for the archive stage's one answer: an archive that failed leaves the run
-// abandoned (its remaining files will never come)
-struct Watch {
-  rx: OneshotReceiver[Result[u64, AnyError]];
-  col: Collector;
-}
-
-fn watch(var w: Watch) u64 {
-  match w.rx.recv() {
-    case let Some(r) {
-      match r {
-        case is Ok {}
-        case is Err { w.col.abandoned(); }
-      }
-    }
-    case is None { w.col.abandoned(); }
-  }
-  0u64
-}
-
 // One file's chunks, checked
 actor CheckSink is ChunkSink {
   want: u64;
@@ -540,11 +502,69 @@ actor CheckSink is ChunkSink {
 actor ZipStreamer {
   client: HttpClient;
 
-  pub async fn run(self, url: String, sink: ChunkSink, g: CancelGroup, lim: bool, col: Collector) {
+  // The archive's entries are walked in order, the n-th entry's bytes checked against the n-th file (an archive
+  // holding more entries than the corpus has files meets a hash and size no file has); an archive that fails
+  // leaves the run abandoned
+  pub async fn run(self, url: String, g: CancelGroup, lim: bool, hashes: List[u64], sizes: List[u64], col: Collector) {
     var req = Request.get(url.view());
-    let r = await client.streamToIn(req, sink, if lim { IoLimits.within(g) } else { IoLimits.none() });
+    let r = await client.streamIn(req, if lim { IoLimits.within(g) } else { IoLimits.none() });
     match r {
-      case is Ok {}
+      case var Ok(bs) {
+        let status, input = bs.(status, body);
+        var entries, answer = zipEntries(input);
+        var k = 0usize;
+        var more = true;
+        while more {
+          let step = await entries.next();
+          match step {
+            case var Some(item) {
+              match item {
+                case var Ok(entry) {
+                  var want = 1u64;
+                  var size = 1u64;
+                  if k < hashes.len() { want = *hashes[k]; size = *sizes[k]; }
+                  k += 1usize;
+                  var h = 0u64;
+                  var n = 0u64;
+                  var ok = true;
+                  var back = None[IoBuf];
+                  var fin = false;
+                  while !fin {
+                    var give = None[IoBuf];
+                    give <-> back;
+                    let st = await entry.body.next(give);
+                    match st {
+                      case var Some(it) {
+                        match it {
+                          case var Ok(piece) {
+                            let v = piece.view();
+                            var i = 0usize;
+                            while i < v.len { h = mix(h, v[i]); i += 1usize; }
+                            n += u64.from(v.len);
+                            sample(0u64);
+                            piece.clear();
+                            back = Some[IoBuf](piece);
+                          }
+                          case is Err { ok = false; fin = true; more = false; }
+                        }
+                      }
+                      case is None { fin = true; }
+                    }
+                  }
+                  col.file(ok && n == size && h == want, n);
+                }
+                case is Err { col.abandoned(); more = false; }
+              }
+            }
+            case is None { more = false; }
+          }
+        }
+        let got = await answer;
+        match got {
+          case is Ok {}
+          case is Err { col.abandoned(); }
+        }
+      }
       case is Err { col.abandoned(); }
     }
   }
@@ -587,8 +607,26 @@ actor FileFetcher {
     if lim { req.group = Some[CancelGroup](g); }
     let r = await client.stream(httpdecode.request(req));
     match r {
-      case var Ok(body) { httpdecode.to(body, sink, limit); }
-      // no head: the sink is still ours, so we end it (a cancelled run counts the file as missing)
+      case var Ok(body) {
+        // the decoded pieces walked into the sink, then its one end
+        var pieces = httpdecode.decoded(body, limit);
+        var how = Ending.Finished;
+        var going = true;
+        while going {
+          let step = await pieces.next(None[IoBuf]);
+          match step {
+            case var Some(item) {
+              match item {
+                case var Ok(piece) { sink.accept(piece); }
+                case var Err(e) { how = Ending.Failed(e); going = false; }
+              }
+            }
+            case is None { going = false; }
+          }
+        }
+        sink.end(how);
+      }
+      // no head: we end the sink all the same (a cancelled run counts the file as missing)
       case is Err { sink.end(Ending.Failed(AnyError.msg("arrival: the fetch failed before its head"))); }
     }
   }
@@ -640,16 +678,10 @@ fn runOnce(client: &HttpClient, port: u16, mode: u32, z: bool, hashes: &List[u64
   let n = hashes.len();
   let col = Collector(n, if cancelAt > 0usize { Some[CancelGroup](g) } else { None[CancelGroup] }, cancelAt, tx);
   if mode == 0u32 {
-    var atx: OneshotSender[Result[u64, AnyError]];
-    var arx: OneshotReceiver[Result[u64, AnyError]];
-    atx, arx = Oneshot[Result[u64, AnyError]].make();
-    // The watcher's thread starts before the clock: the timed window holds the stage, as the other modes hold their fetch
-    let th = thread.start(Watch(arx, col.clone()), &watch);
-    th.detach();
     col.start(Instant.now());
-    let sink = ArchiveStage(entryOpener(hashes.clone(), sizes.clone(), col.clone()), atx);
     let f = ZipStreamer(client.clone());
-    f.run(url(port, if cancelAt > 0usize { "/zip/big" } else if z { "/zip/z" } else { "/zip/g" }), sink, g, cancelAt > 0usize, col);
+    f.run(url(port, if cancelAt > 0usize { "/zip/big" } else if z { "/zip/z" } else { "/zip/g" }), g, cancelAt > 0usize,
+      hashes.clone(), sizes.clone(), col);
   } else if mode == 1u32 {
     let f = ZipWhole(client.clone());
     f.run(url(port, if z { "/zip/z" } else { "/zip/g" }), hashes.clone(), sizes.clone(), col);
@@ -813,7 +845,8 @@ fn main(argc: i32, argv: **u8) i32 {
     let certFile = certs(certDir.view(), "server.pem");
     let keyFile = certs(certDir.view(), "server.key");
     let acceptor = Acceptor(Server.none(), zipZ, zipG, zipBig, filesZ, filesG);
-    acceptor.open(ServerConfig.make().secure(tls.ServerConfig.make(&certFile, &keyFile)).offerHttp2(), ptx);
+    acceptor.open(ServerConfig.make().secure(tls.ServerConfig.make(&certFile, &keyFile)).offerHttp2()
+      .routes(HttpRoutes.make().queue("", "/")), ptx);
     let port = prx.recv() || 0u16;
     acceptor.serve();
     let client = trusting(certDir.view());

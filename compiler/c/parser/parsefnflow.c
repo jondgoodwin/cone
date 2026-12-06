@@ -275,6 +275,7 @@ VarDclNode *parseBindVarDcl(ParseState *parse, FnCallNode **usingp) {
     // A function's pattern names the variable before 'using'
     if (usingp && lexIsToken(IdentToken) && lexNextIsWord("using")) {
         VarDclNode *varnode = newVarDclNode(lex->val.ident, VarDclTag, perm);
+        parseNoteLocal(parse, lex->val.ident);
         lexNextToken();
         *usingp = parseUsingCall(parse);
         varnode->vtype = *usingp ? parseUsingSome(*usingp) : unknownType;
@@ -319,6 +320,7 @@ VarDclNode *parseBindVarDcl(ParseState *parse, FnCallNode **usingp) {
         return refused;
     }
     VarDclNode *varnode = newVarDclNode(((NameUseNode*)arg)->namesym, VarDclTag, perm);
+    parseNoteLocal(parse, ((NameUseNode*)arg)->namesym);
     inodeLexCopy((INode*)varnode, arg);
     // The pattern's type is the variant alone: the call without its parentheses
     *slot = call->methfld ? (INode*)call : call->objfn;
@@ -1010,6 +1012,8 @@ INode *parseWhile(ParseState *parse, Name *lifesym, int stmtflag) {
 // clears it before it parses anything else, so that an 'each' in the body is
 // not taken for a parallel one
 static int parseEachParallel = 0;
+// The same for 'await each', an async generator's walk
+static int parseEachAwait = 0;
 
 // The variable of a drain, '<- each src', which no name reaches
 static Name *parseDrainName() {
@@ -1213,6 +1217,8 @@ static INode *parseRangeStepCall(INode *lexnode, VarDclNode *counter, VarDclNode
 static INode *parseEachLoop(ParseState *parse, Name *lifesym, int stmtflag, int build) {
     int parallel = parseEachParallel;
     parseEachParallel = 0;
+    int awaited = parseEachAwait;
+    parseEachAwait = 0;
     // In an actor's body, a 'parallel each' may be cut like an 'await' (a seam,
     // pareach.c), so the method holding one is noted as holding one: its actor
     // is given a pending table and the rest a seam needs (parseactor.c)
@@ -1250,6 +1256,7 @@ static INode *parseEachLoop(ParseState *parse, Name *lifesym, int stmtflag, int 
             varname = nametblFind(skipname, (uint32_t)skiplen);
         }
         elemvars[nelems++] = newVarDclNode(varname, VarDclTag, (INode*)immPerm);
+        parseNoteLocal(parse, varname);
         lexNextToken();
         if (!lexIsToken(CommaToken))
             break;
@@ -1548,6 +1555,10 @@ static INode *parseEachLoop(ParseState *parse, Name *lifesym, int stmtflag, int 
         outerblk->flags |= FlagEach;
         if (parallel)
             outerblk->flags |= FlagParallel;
+        if (awaited) {
+            outerblk->flags |= FlagEachAwait;
+            awaited = 0;
+        }
         VarDclNode *srcdcl = newVarDclFull(anonName, VarDclTag, unknownType, (INode*)mutPerm, iter);
         inodeLexCopy((INode*)srcdcl, iter);
         nodesAdd(&outerblk->stmts, (INode*)srcdcl);
@@ -1564,6 +1575,8 @@ static INode *parseEachLoop(ParseState *parse, Name *lifesym, int stmtflag, int 
             nodesInsert(&loopnode->stmts, (INode*)blockElseFinish(elseblk, loopnode, iter), 0);
         nodesAdd(&outerblk->stmts, (INode*)loopnode);
     }
+    if (awaited)
+        errorMsgNode(iter, ErrorEachItem, "'await each' walks an async generator, and this is a number range: write 'each'.");
     return (INode *)outerblk;
 }
 
@@ -1946,6 +1959,20 @@ static void parseBlockStmts(ParseState *parse, BlockNode *blk, BlockTail *tail) 
 
         case EachToken:
             nodesAdd(&blk->stmts, parseEach(parse, NULL, 1));
+            break;
+
+        // 'await each x in g': an async generator walked, each step awaited
+        case AwaitToken:
+            if (lexNextIsWord("each")) {
+                if (parse->dcltexts)
+                    ++parse->dcltexts->awaits;
+                lexNextToken();
+                parseEachAwait = 1;
+                nodesAdd(&blk->stmts, parseEach(parse, NULL, 1));
+                break;
+            }
+            expstmt = parseBlockExpStmt(parse, &expsemi, &expopen);
+            nodesAdd(&blk->stmts, expstmt);
             break;
 
         // 'parallel' is a word only directly before 'each'; anywhere else it is
@@ -2873,9 +2900,68 @@ static int parseComputeAttr(FnDclNode *fnnode) {
     return 1;
 }
 
+// '@target("sha,sse4.1")' after 'fn': the CPU features the function may use,
+// each one of the known names (targetFeatureKnown). They become LLVM's
+// target-features string, "+sha,+sse4.1", on this function alone. Returns
+// whether the attribute was there; a name refused leaves the function with the
+// names that were known.
+static int parseTargetAttr(FnDclNode *fnnode) {
+    if (!lexIsToken(TargetAttrToken))
+        return 0;
+    lexNextToken();
+    char buf[256];
+    size_t used = 0;
+    buf[0] = '\0';
+    if (!lexIsToken(LParenToken) || (lexNextToken(), !lexIsToken(StringLitToken))) {
+        errorMsgLex(ErrorTargetFeature, "'@target' takes the CPU features the function may use, as text: '@target(\"sha,sse4.1\")'.");
+        fnnode->target = "";
+        while (!lexIsToken(RParenToken) && !lexIsToken(SemiToken) && !lexIsToken(LCurlyToken) && !lexIsToken(EofToken))
+            lexNextToken();
+        if (lexIsToken(RParenToken))
+            lexNextToken();
+        return 1;
+    }
+    char *text = lex->val.strlit;
+    uint32_t len = lex->strlen;
+    uint32_t pos = 0;
+    int bad = 0;
+    while (1) {
+        while (pos < len && text[pos] == ' ')
+            ++pos;
+        uint32_t start = pos;
+        while (pos < len && text[pos] != ',')
+            ++pos;
+        uint32_t end = pos;
+        while (end > start && text[end - 1] == ' ')
+            --end;
+        if (!targetFeatureKnown(text + start, end - start)) {
+            errorMsgLex(ErrorTargetFeature, "'%.*s' is not a CPU feature '@target' knows; they are %s.",
+                (int)(end - start), text + start, TargetFeatureWords);
+            bad = 1;
+        }
+        else if (used + (end - start) + 2 < sizeof(buf)) {
+            if (used)
+                buf[used++] = ',';
+            buf[used++] = '+';
+            memcpy(buf + used, text + start, end - start);
+            used += end - start;
+            buf[used] = '\0';
+        }
+        if (pos >= len)
+            break;
+        ++pos;
+    }
+    lexNextToken();
+    parseCloseTok(RParenToken);
+    (void)bad;
+    fnnode->target = memAllocStr(buf, used);
+    return 1;
+}
+
 // Parse a function block
 INode *parseFn(ParseState *parse, uint16_t mayflags) {
     FnDclNode *fnnode = newFnDclNode(NULL, 0, NULL, NULL);
+    uint32_t locmark = parse->loccnt;   // the locals this function declares end with it
     LifeOrder *bounds = NULL;   // its type parameters' lifetime bounds, '[T + 'a]'
     char *fntparms = NULL, *fntparmsend = NULL;     // where its type parameters are written
 
@@ -2892,7 +2978,52 @@ INode *parseFn(ParseState *parse, uint16_t mayflags) {
     // be and what it must say is checked by intrinsicDclNameRes
     // '@compute(x, y, z)' there too, first or after the others: a compute
     // entry point (fnDclComputeCheck checks its signature)
+    // '@heldwrites N' there too, first: what a generated include file records of the body it
+    // leaves out (shapeHeldRecord). The compiler's own record, so only a generated include file
+    // may carry it, as only one may carry a module block (parse->generated)
+    // '@reshapes "T" "U"' beside it: the types it reshapes through a global (shapeReshapeRecord), the same
+    while (lexIsToken(HeldWritesToken) || lexIsToken(ReshapesToken)) {
+        if (lexIsToken(ReshapesToken)) {
+            if (!parse->generated)
+                errorMsgLex(ErrorHeldRecord,
+                    "'@reshapes' is what a generated include file records of a function body it leaves out. It is not written in source: the compiler writes it, and reads it only in a generated include file.");
+            lexNextToken();
+            uint32_t cap = 0;
+            while (lexIsToken(StringLitToken)) {
+                if (parse->generated) {
+                    if (fnnode->nreshapekeys == cap) {
+                        char **old = fnnode->reshapekeys;
+                        cap = cap ? cap * 2 : 4;
+                        fnnode->reshapekeys = (char **)memAllocBlk(cap * sizeof(char *));
+                        if (old)
+                            memcpy(fnnode->reshapekeys, old, fnnode->nreshapekeys * sizeof(char *));
+                    }
+                    char *key = (char *)memAllocBlk(lex->strlen + 1);
+                    memcpy(key, lex->val.strlit, lex->strlen);
+                    key[lex->strlen] = '\0';
+                    fnnode->reshapekeys[fnnode->nreshapekeys++] = key;
+                    shapeRecordKeyAdd(key);
+                }
+                lexNextToken();
+            }
+            continue;
+        }
+        if (!parse->generated)
+            errorMsgLex(ErrorHeldRecord,
+                "'@heldwrites' is what a generated include file records of a function body it leaves out. It is not written in source: the compiler writes it, and reads it only in a generated include file.");
+        lexNextToken();
+        if (lexIsToken(IntLitToken)) {
+            if (parse->generated)
+                fnnode->heldwrites = (uint32_t)lex->val.uintlit;
+            lexNextToken();
+        }
+        else if (parse->generated)
+            errorMsgLex(ErrorHeldRecord, "'@heldwrites' is followed by the number the generator records.");
+    }
     int compute = parseComputeAttr(fnnode);
+    int target = parseTargetAttr(fnnode);
+    if (!compute)
+        compute = parseComputeAttr(fnnode);
     int intrinsic = 0;
     if (lexIsToken(IntrinsicAttrToken)) {
         intrinsic = 1;
@@ -2904,9 +3035,14 @@ INode *parseFn(ParseState *parse, uint16_t mayflags) {
         lexNextToken();
     }
     // '@noalias' too, before or after '@c': the pointer the function returns is a
-    // fresh allocation, which no other live pointer reaches
+    // fresh allocation, which no other live pointer reaches. '@needstrust' too, in
+    // either place: its callers write 'trust' (its own body is not trusted)
     if (lexIsToken(NoAliasAttrToken)) {
         fnnode->dclinfo.facts |= DclNoAlias;
+        lexNextToken();
+    }
+    if (lexIsToken(NeedsTrustToken)) {
+        fnnode->needstrust = 1;
         lexNextToken();
     }
     // After '&fn' the '@c' marks the function-reference type, '&fn @c (Vec3) f32',
@@ -2930,7 +3066,11 @@ INode *parseFn(ParseState *parse, uint16_t mayflags) {
         fnnode->dclinfo.facts |= DclNoAlias;
         lexNextToken();
     }
-    if (!intrinsic && lexIsToken(IntrinsicAttrToken)) {
+    if (lexIsToken(NeedsTrustToken)) {
+        fnnode->needstrust = 1;
+        lexNextToken();
+    }
+    if (!intrinsic &&lexIsToken(IntrinsicAttrToken)) {
         intrinsic = 1;
         lexNextToken();
     }
@@ -2938,6 +3078,8 @@ INode *parseFn(ParseState *parse, uint16_t mayflags) {
     parseStorageAttr(0);
     if (!compute)
         compute = parseComputeAttr(fnnode);
+    if (!target)
+        target = parseTargetAttr(fnnode);
     if (initpure)
         fnnode->dclinfo.facts |= DclInitPure;
     // An intrinsic's meaning is the compiler's, so its body is optional: the
@@ -3019,12 +3161,15 @@ INode *parseFn(ParseState *parse, uint16_t mayflags) {
     // unless a body follows, and its parameters are settled once that is known
     int reftype = (mayflags & ParseEmbedded) != 0;
     int errorsAtSig = errors;
+    int asyncgen = !reftype && parse->asyncgen;
+    parse->asyncgen = 0;
     fnnode->vtype = parseFnSig(parse, reftype);
     // 'yields': a generator (parsegen.c). Its signature, read from the text
     // the parameters and the yielded type are written in
     int isgen = !reftype && parse->isgen;
     GenSig gensig = parse->gensig;
     gensig.tparms = fntparms;
+    gensig.isasync = asyncgen;
     gensig.tparmsend = fntparmsend;
     gensig.tnames = fnnode->genericinfo ? fnnode->genericinfo->parms : NULL;
 
@@ -3128,7 +3273,7 @@ INode *parseFn(ParseState *parse, uint16_t mayflags) {
             if (why)
                 errorMsgNode((INode*)fnnode, ErrorGenForm, "%s", why);
         }
-        GenCtx *genctx = isgen ? parseGenBegin(parse, fnnode) : NULL;
+        GenCtx *genctx = isgen ? parseGenBegin(parse, fnnode, &gensig) : NULL;
         GenCtx *svgenctx = parse->genctx;
         int svgenoperand = parse->genoperand;
         int svtrydepth = parse->trydepth;
@@ -3151,6 +3296,7 @@ INode *parseFn(ParseState *parse, uint16_t mayflags) {
             FnDclNode *ctor = parseGenFinish(parse, fnnode, &gensig, genctx, (BlockNode*)fnnode->value);
             parse->bodyp = bodyp;
             parse->bodyendp = bodyendp;
+            parse->loccnt = locmark;
             return (INode*)ctor;
         }
         // In an actor's body, a method holding an 'await' is noted: its
@@ -3172,6 +3318,25 @@ INode *parseFn(ParseState *parse, uint16_t mayflags) {
             parseEndOfMember();
         else if (!(mayflags&ParseEmbedded))
             parseEndOfStatement();
+    }
+
+    // '@target' makes one function's machine code: a generic is no one function until
+    // instanced, an inline one is expanded into its callers, which may lack the
+    // features, and an anonymous one is a closure, with no function of its own to name
+    if (target) {
+        const char *why = NULL;
+        if (fnnode->namesym == NULL)
+            why = "An anonymous function is a closure made where it is written, so it cannot be '@target'.";
+        else if (intrinsic)
+            why = "An intrinsic's meaning is the compiler's, so it cannot be '@target'.";
+        else if (fnnode->genericinfo)
+            why = "A generic function is no one function until instanced, so it cannot be '@target'.";
+        else if (fnnode->flags & FlagInline)
+            why = "An inline function is expanded into its callers, which may lack the CPU features, so it cannot be '@target'.";
+        if (why) {
+            errorMsgNode((INode*)fnnode, ErrorTargetAttr, "%s", why);
+            fnnode->target = NULL;
+        }
     }
 
     // An entry point is a function of a module's own, called by nothing but a
@@ -3205,5 +3370,6 @@ INode *parseFn(ParseState *parse, uint16_t mayflags) {
     // Where the body is, for the span the caller records
     parse->bodyp = bodyp;
     parse->bodyendp = bodyendp;
+    parse->loccnt = locmark;
     return (INode*)fnnode;
 }

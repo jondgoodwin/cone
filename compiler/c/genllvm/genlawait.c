@@ -479,7 +479,10 @@ static GenSeam *genlSeamLayout(GenState *gen, AwaitNode *node, uint32_t nflights
     parms[nparms++] = genlType(gen, genlSplitSelf(fnnode)->vtype);
     if (seam->record)
         parms[nparms++] = seam->record;
-    if (genlSeamHasResult(node))
+    // A step's second half is handed the reply's data, which the step reads
+    if (node->step)
+        parms[nparms++] = LLVMPointerTypeInContext(gen->context, 0);
+    else if (genlSeamHasResult(node))
         parms[nparms++] = genlType(gen, node->vtype);
     INode *rettype = ((FnSigNode *)itypeGetTypeDcl(fnnode->vtype))->rettype;
     LLVMTypeRef halftype = LLVMFunctionType(genlType(gen, rettype), parms, nparms, 0);
@@ -579,9 +582,317 @@ static LLVMValueRef genlSeamRecord(GenState *gen, GenSeam *seam) {
 // the dispatcher, which runs its actor's messages one at a time, so the
 // record is in its slot by then
 static LLVMValueRef genlSeamReply(GenState *gen, AwaitNode *await, GenSeam *seam);
+static void genlSeamResumeHere(GenState *gen, GenSeam *seam, LLVMBasicBlockRef resume);
+static LLVMValueRef genlFutureOpen(GenState *gen, AwaitNode *node, LLVMValueRef fut);
+static LLVMValueRef genlTruth(GenState *gen, LLVMValueRef b);
+
+// ---- An async generator's steps ----------------------------------------------
+//
+// 'await g.next()' hands the step a wake, and an 'await' in the step's body
+// makes its envelope from it, so that the reply wakes the walker's seam and
+// not the generator, which no dispatcher knows. The walker's seam is a loop:
+// the step is taken; where the body waits for an answer, the step says so in
+// the wake, and the walker parks its record, the generator in it; the seam's
+// second half takes the step again with the reply's data in the wake, and
+// parks again as often as the body waits. In another async generator's body
+// the same loop hands on the wake it was handed, and where the inner one
+// waits, the outer is left at this seam, as at an 'await' of its own.
+
+// The wake's fields
+enum {
+    WakeState,      // The walking actor's state
+    WakePending,    // Its pending table
+    WakeRun,        // Its seam's resume function
+    WakeMake,       // Its actor's function making an envelope naming a record
+    WakeSize,       // Its record: its size, drop and trace functions
+    WakeDrop,
+    WakeTrace,
+    WakeId,         // The slot in the pending table the step's await reserved
+    WakeData,       // The reply's data, when the step is taken again
+    WakeWaiting,    // The step is waiting for an answer, and has no value
+    WakeCount
+};
+
+static LLVMTypeRef genlWakeType(GenState *gen) {
+    LLVMTypeRef ptr = LLVMPointerTypeInContext(gen->context, 0);
+    LLVMTypeRef usize = genlUsize(gen);
+    LLVMTypeRef fields[WakeCount] = {ptr, ptr, ptr, ptr, usize, ptr, ptr,
+        LLVMInt64TypeInContext(gen->context), ptr, LLVMInt8TypeInContext(gen->context)};
+    return LLVMStructTypeInContext(gen->context, fields, WakeCount, 0);
+}
+
+static LLVMValueRef genlWakeAt(GenState *gen, LLVMValueRef wake, int field) {
+    return LLVMBuildStructGEP2(gen->builder, genlWakeType(gen), wake, field, "wakefield");
+}
+
+static LLVMValueRef genlWakeLoad(GenState *gen, LLVMValueRef wake, int field) {
+    return LLVMBuildLoad2(gen->builder, LLVMStructGetTypeAtIndex(genlWakeType(gen), field),
+        genlWakeAt(gen, wake, field), "woken");
+}
+
+static void genlWakeStore(GenState *gen, LLVMValueRef wake, int field, LLVMValueRef val) {
+    LLVMBuildStore(gen->builder, val, genlWakeAt(gen, wake, field));
+}
+
+// The wake a step is handed, the last argument of its call: in a generator,
+// the one it was handed; in a behaviour, one made for this seam
+static LLVMValueRef genlStepWake(GenState *gen, AwaitNode *await) {
+    if (gen->genstep)
+        return gen->stepwake = gen->genwake;
+    if (gen->seams == NULL || await->seamno == 0 || await->seamno == UINT32_MAX) {
+        errorUnreachable((INode *)await, "a generator's step taken where no seam is split");
+        return NULL;
+    }
+    GenSeam *seam = await->genseam;
+    if (seam == NULL)
+        seam = await->genseam = genlSeamLayout(gen, await, gen->awaitflights - gen->flightbase);
+    if (seam->record == NULL) {
+        errorUnreachable((INode *)await, "a generator's step whose seam keeps no generator");
+        return NULL;
+    }
+    ActorInfo *info = genlSplitActor(gen->fndcl);
+    LLVMValueRef st = genlSplitState(gen);
+    LLVMTypeRef ptr = LLVMPointerTypeInContext(gen->context, 0);
+    if (info->replyidfn->llvmvar == NULL)
+        genlGloFnName(gen, info->replyidfn);
+    LLVMValueRef wake = genlAlloca(gen, genlWakeType(gen), "stepwake");
+    genlWakeStore(gen, wake, WakeState, st);
+    genlWakeStore(gen, wake, WakePending, genlStateField(gen, info, st, info->pending));
+    genlWakeStore(gen, wake, WakeRun, seam->resume);
+    genlWakeStore(gen, wake, WakeMake, info->replyidfn->llvmvar);
+    genlWakeStore(gen, wake, WakeSize, LLVMConstInt(genlUsize(gen), LLVMABISizeOfType(gen->datalayout, seam->record), 0));
+    genlWakeStore(gen, wake, WakeDrop, seam->drop);
+    genlWakeStore(gen, wake, WakeTrace, seam->trace ? seam->trace : LLVMConstNull(ptr));
+    genlWakeStore(gen, wake, WakeId, LLVMConstInt(LLVMInt64TypeInContext(gen->context), 0, 0));
+    genlWakeStore(gen, wake, WakeData, gen->restep == await
+        ? LLVMBuildLoad2(gen->builder, ptr, gen->restepdata, "replydata") : LLVMConstNull(ptr));
+    genlWakeStore(gen, wake, WakeWaiting, LLVMConstInt(LLVMInt8TypeInContext(gen->context), 0, 0));
+    return gen->stepwake = wake;
+}
+
+// The size and alignment of what a seam's reply carries
+static void genlReplyShape(GenState *gen, AwaitNode *await, LLVMValueRef *size, LLVMValueRef *align) {
+    // A future's waiter is the reply's data: the future's reference, the next
+    // waiter, the actor awaiting and the node (the actors package's Waiter)
+    LLVMTypeRef ptr = LLVMPointerTypeInContext(gen->context, 0);
+    LLVMTypeRef waiter[4] = {ptr, ptr, ptr, ptr};
+    LLVMTypeRef rtype = await->future ? LLVMStructTypeInContext(gen->context, waiter, 4, 0) : genlType(gen, await->vtype);
+    *size = LLVMConstInt(genlUsize(gen), LLVMABISizeOfType(gen->datalayout, rtype), 0);
+    *align = LLVMConstInt(genlUsize(gen), LLVMABIAlignmentOfType(gen->datalayout, rtype), 0);
+}
+
+// The envelope of the reply an async generator's own 'await' waits for: a slot
+// reserved for the walker's record, and the walker's actor's envelope naming
+// the walker's resume function and that slot
+static LLVMValueRef genlGenReply(GenState *gen, AwaitNode *await) {
+    LLVMValueRef wake = gen->genwake;
+    LLVMValueRef rargs[4] = {genlWakeLoad(gen, wake, WakePending), genlWakeLoad(gen, wake, WakeSize),
+        genlWakeLoad(gen, wake, WakeDrop), genlWakeLoad(gen, wake, WakeTrace)};
+    LLVMValueRef id = genlCallFn(gen, actorRuntime[ActorRtParkReserve], rargs, 4, "id");
+    genlWakeStore(gen, wake, WakeId, id);
+    LLVMValueRef size, align;
+    genlReplyShape(gen, await, &size, &align);
+    // The envelope's type is that startAwait takes
+    FnDclNode *start = actorRuntime[ActorRtStartAwait];
+    if (start->llvmvar == NULL)
+        genlGloFnName(gen, start);
+    LLVMTypeRef startparms[2];
+    LLVMGetParamTypes(LLVMGlobalGetValueType(start->llvmvar), startparms);
+    LLVMTypeRef ptr = LLVMPointerTypeInContext(gen->context, 0);
+    LLVMTypeRef usize = genlUsize(gen);
+    LLVMTypeRef mparms[5] = {ptr, ptr, LLVMInt64TypeInContext(gen->context), usize, usize};
+    LLVMTypeRef maketype = LLVMFunctionType(startparms[1], mparms, 5, 0);
+    LLVMValueRef margs[5] = {genlWakeLoad(gen, wake, WakeState), genlWakeLoad(gen, wake, WakeRun), id, size, align};
+    return LLVMBuildCall2(gen->builder, maketype, genlWakeLoad(gen, wake, WakeMake), margs, 5, "reply");
+}
+
+// An 'await' in an async generator's body: a seam of its own state machine
+static LLVMValueRef genlGenAwait(GenState *gen, AwaitNode *node) {
+    LLVMValueRef value = genlExpr(gen, node->exp);
+    if (node->seamno == 0) {
+        errorUnreachable((INode *)node, "an 'await' in a generator given no state");
+        return NULL;
+    }
+    if (gen->tempcnt != gen->tempbase) {
+        errorMsgNode((INode *)node, ErrorGenFrame,
+            "An 'await' here would leave a temporary of the statement still to be dropped while the generator waits, which its frame does not keep. Bind the value that made the temporary to a variable before the statement.");
+        return LLVMGetUndef(gen->emptyStructType);
+    }
+    int hasresult = genlSeamHasResult(node);
+    LLVMTypeRef ptr = LLVMPointerTypeInContext(gen->context, 0);
+    LLVMValueRef slot = hasresult ? genlAlloca(gen, genlType(gen, node->vtype), "awaited") : NULL;
+    LLVMValueRef fut = NULL;
+    LLVMBasicBlockRef park = genlInsertBlock(gen, "genpark");
+    LLVMBasicBlockRef cont = genlInsertBlock(gen, "genawaited");
+    LLVMMoveBasicBlockBefore(park, cont);
+
+    if (node->future) {
+        // It has its ending already, or gets it while the envelope is parked
+        // on it: opened here, and the body goes on
+        fut = genlAlloca(gen, genlType(gen, node->future), "future");
+        LLVMBuildStore(gen->builder, value, fut);
+        LLVMBasicBlockRef arrived = genlInsertBlock(gen, "arrived");
+        LLVMBasicBlockRef pending = genlInsertBlock(gen, "pending");
+        LLVMBasicBlockRef notparked = genlInsertBlock(gen, "notparked");
+        LLVMValueRef ready = genlCallFn(gen, actorRuntime[ActorRtFutureReady], &fut, 1, "ready");
+        LLVMBuildCondBr(gen->builder, genlTruth(gen, ready), arrived, pending);
+        LLVMPositionBuilderAtEnd(gen->builder, pending);
+        LLVMValueRef reply = genlGenReply(gen, node);
+        LLVMValueRef rargs[2] = {fut, reply};
+        LLVMValueRef parked = genlCallFn(gen, actorRuntime[ActorRtFutureRegister], rargs, 2, "parked");
+        LLVMBuildCondBr(gen->builder, genlTruth(gen, parked), park, notparked);
+        LLVMPositionBuilderAtEnd(gen->builder, notparked);
+        LLVMValueRef uargs[2] = {genlWakeLoad(gen, gen->genwake, WakePending), genlWakeLoad(gen, gen->genwake, WakeId)};
+        LLVMValueRef block = genlCallFn(gen, actorRuntime[ActorRtUnpark], uargs, 2, "block");
+        genlCallFn(gen, actorRuntime[ActorRtRecordFree], &block, 1, "");
+        LLVMBuildBr(gen->builder, arrived);
+        LLVMPositionBuilderAtEnd(gen->builder, arrived);
+        LLVMValueRef opened = genlFutureOpen(gen, node, fut);
+        if (hasresult)
+            LLVMBuildStore(gen->builder, opened, slot);
+        LLVMBuildBr(gen->builder, cont);
+    }
+    else {
+        if (node->awaitable) {
+            LLVMValueRef reply = genlGenReply(gen, node);
+            LLVMValueRef awaitable = genlAlloca(gen, genlType(gen, node->awaitable), "awaitable");
+            LLVMBuildStore(gen->builder, value, awaitable);
+            LLVMValueRef sargs[2] = {awaitable, reply};
+            genlCallFn(gen, actorRuntime[ActorRtStartAwait], sargs, 2, "");
+        }
+        LLVMBuildBr(gen->builder, park);
+    }
+
+    // Left to wait: the wake says so, and the call gives None, which no one reads
+    LLVMPositionBuilderAtEnd(gen->builder, park);
+    genlWakeStore(gen, gen->genwake, WakeWaiting, LLVMConstInt(LLVMInt8TypeInContext(gen->context), 1, 0));
+    LLVMBasicBlockRef resume = genlGenSuspend(gen, node->seamvars, node->nseamvars, node->seamno, genlGenNoneValue(gen));
+
+    // Taken again: the value is in the reply's data
+    LLVMPositionBuilderAtEnd(gen->builder, resume);
+    if (hasresult) {
+        LLVMValueRef data = LLVMBuildLoad2(gen->builder, ptr, genlWakeAt(gen, gen->genwake, WakeData), "replydata");
+        LLVMValueRef got = node->future ? genlFutureOpen(gen, node, data)
+            : LLVMBuildLoad2(gen->builder, genlType(gen, node->vtype), data, "returned");
+        LLVMBuildStore(gen->builder, got, slot);
+    }
+    else if (node->future)
+        genlFutureOpen(gen, node, LLVMBuildLoad2(gen->builder, ptr, genlWakeAt(gen, gen->genwake, WakeData), "replydata"));
+    LLVMBuildBr(gen->builder, cont);
+
+    LLVMPositionBuilderAtEnd(gen->builder, cont);
+    return hasresult ? LLVMBuildLoad2(gen->builder, genlType(gen, node->vtype), slot, "awaited")
+        : LLVMGetUndef(gen->emptyStructType);
+}
+
+// 'await g.next()', in a behaviour or an async generator's body
+static LLVMValueRef genlStepAwait(GenState *gen, AwaitNode *node) {
+    int ingen = gen->genstep != NULL;
+    if (!ingen && (gen->seams == NULL || node->seamno == 0 || node->seamno == UINT32_MAX)) {
+        errorUnreachable((INode *)node, "an 'await' generated in a method that is not split");
+        return NULL;
+    }
+    LLVMTypeRef ptr = LLVMPointerTypeInContext(gen->context, 0);
+    LLVMTypeRef i8 = LLVMInt8TypeInContext(gen->context);
+    uint32_t svflights = gen->awaitflights;
+    gen->awaitflights = gen->flightcnt;
+    LLVMValueRef value = genlExpr(gen, node->exp);
+    LLVMValueRef wake = gen->stepwake;
+    gen->awaitflights = svflights;
+    if (ingen && gen->tempcnt != gen->tempbase) {
+        errorMsgNode((INode *)node, ErrorGenFrame,
+            "An 'await' here would leave a temporary of the statement still to be dropped while the generator waits, which its frame does not keep. Bind the value that made the temporary to a variable before the statement.");
+        return LLVMGetUndef(gen->emptyStructType);
+    }
+    LLVMValueRef slot = genlAlloca(gen, genlType(gen, node->vtype), "stepped");
+    LLVMValueRef data = genlAlloca(gen, ptr, "stepdata");
+    LLVMBuildStore(gen->builder, value, slot);
+    LLVMBasicBlockRef check = genlInsertBlock(gen, "stepcheck");
+    LLVMBasicBlockRef park = genlInsertBlock(gen, "steppark");
+    LLVMBasicBlockRef done = genlInsertBlock(gen, "stepdone");
+    LLVMBasicBlockRef again = genlInsertBlock(gen, "stepagain");
+    LLVMMoveBasicBlockBefore(check, done);
+    LLVMMoveBasicBlockBefore(park, done);
+    LLVMMoveBasicBlockBefore(again, done);
+    LLVMBuildBr(gen->builder, check);
+
+    // Whether the step has its value, or waits
+    LLVMPositionBuilderAtEnd(gen->builder, check);
+    if (!ingen)
+        genlSeamGiveBack(gen, node);
+    LLVMValueRef waiting = genlWakeLoad(gen, wake, WakeWaiting);
+    LLVMBuildCondBr(gen->builder, LLVMBuildICmp(gen->builder, LLVMIntNE, waiting, LLVMConstInt(i8, 0, 0), "waits"), park, done);
+
+    // It waits: the walker parks, or the generator is left at this seam
+    LLVMPositionBuilderAtEnd(gen->builder, park);
+    GenSeam *seam = node->genseam;
+    if (ingen) {
+        // (the wake is the one this call was handed, and says so already)
+        LLVMBasicBlockRef resume = genlGenSuspend(gen, node->seamvars, node->nseamvars, node->seamno, genlGenNoneValue(gen));
+        LLVMPositionBuilderAtEnd(gen->builder, resume);
+        LLVMBuildStore(gen->builder, LLVMBuildLoad2(gen->builder, ptr, genlWakeAt(gen, gen->genwake, WakeData), "replydata"), data);
+        LLVMBuildBr(gen->builder, again);
+    }
+    else {
+        ActorInfo *info = genlSplitActor(gen->fndcl);
+        LLVMValueRef record = genlSeamRecord(gen, seam);
+        LLVMValueRef pargs[2] = {genlStateField(gen, info, genlSplitState(gen), info->pending), genlWakeLoad(gen, wake, WakeId)};
+        LLVMValueRef block = genlCallFn(gen, actorRuntime[ActorRtParked], pargs, 2, "parked");
+        LLVMBuildStore(gen->builder, record, block);
+        INode *rettype = ((FnSigNode *)itypeGetTypeDcl(gen->fndcl->vtype))->rettype;
+        genlFnDclReturn(gen, gen->fndcl, LLVMGetUndef(genlType(gen, rettype)));
+        // Where the seam's second half enters: the record's values back where
+        // they were, the reply's data in its slot, and the step taken again
+        LLVMPositionBuilderAtEnd(gen->builder, again);
+        if (gen->resumeat == node) {
+            genlSeamResumeHere(gen, seam, again);
+            gen->resumeslot = data;
+        }
+    }
+
+    // The step again: its receiver reached again and nothing else made, since
+    // the body is mid-way and reads no argument
+    LLVMPositionBuilderAtEnd(gen->builder, again);
+    AwaitNode *svrestep = gen->restep;
+    LLVMValueRef svrestepdata = gen->restepdata;
+    gen->restep = node;
+    gen->restepdata = data;
+    gen->awaitflights = gen->flightcnt;
+    LLVMValueRef value2 = genlExpr(gen, node->exp);
+    gen->awaitflights = svflights;
+    gen->restep = svrestep;
+    gen->restepdata = svrestepdata;
+    // (a generator's wake carries the reply's data already)
+    wake = gen->stepwake;
+    LLVMBuildStore(gen->builder, value2, slot);
+    if (ingen)
+        LLVMBuildBr(gen->builder, check);
+    else {
+        // The behaviour's wake is a new one: its own check, parking as above
+        LLVMValueRef waits = genlWakeLoad(gen, wake, WakeWaiting);
+        LLVMBasicBlockRef repark = genlInsertBlock(gen, "steprepark");
+        LLVMMoveBasicBlockBefore(repark, done);
+        LLVMBuildCondBr(gen->builder, LLVMBuildICmp(gen->builder, LLVMIntNE, waits, LLVMConstInt(i8, 0, 0), "waits"), repark, done);
+        LLVMPositionBuilderAtEnd(gen->builder, repark);
+        ActorInfo *info = genlSplitActor(gen->fndcl);
+        LLVMValueRef record = genlSeamRecord(gen, seam);
+        LLVMValueRef pargs[2] = {genlStateField(gen, info, genlSplitState(gen), info->pending), genlWakeLoad(gen, wake, WakeId)};
+        LLVMValueRef block = genlCallFn(gen, actorRuntime[ActorRtParked], pargs, 2, "parked");
+        LLVMBuildStore(gen->builder, record, block);
+        INode *rettype = ((FnSigNode *)itypeGetTypeDcl(gen->fndcl->vtype))->rettype;
+        genlFnDclReturn(gen, gen->fndcl, LLVMGetUndef(genlType(gen, rettype)));
+    }
+
+    LLVMPositionBuilderAtEnd(gen->builder, done);
+    return LLVMBuildLoad2(gen->builder, genlType(gen, node->vtype), slot, "stepped");
+}
 
 LLVMValueRef genlAwaitReply(GenState *gen, AwaitReplyNode *node) {
     AwaitNode *await = node->await;
+    if (await->step)
+        return genlStepWake(gen, await);
+    if (gen->genstep && await->message)
+        return genlGenReply(gen, await);
     if (gen->seams == NULL || await->seamno == 0 || await->seamno == UINT32_MAX || await->message == NULL) {
         errorUnreachable((INode *)node, "a request's envelope generated where no message seam is split");
         return NULL;
@@ -742,6 +1053,10 @@ static LLVMValueRef genlAwaitFuture(GenState *gen, AwaitNode *node, GenSeam *sea
 }
 
 LLVMValueRef genlAwait(GenState *gen, AwaitNode *node) {
+    if (node->step)
+        return genlStepAwait(gen, node);
+    if (gen->genstep)
+        return genlGenAwait(gen, node);
     // What is awaited runs before the seam
     uint32_t svflights = gen->awaitflights;
     LLVMValueRef svid = gen->awaitid;
@@ -895,7 +1210,7 @@ static void genlSeamEntry(GenState *gen, AwaitNode *node, GenSeam *seam) {
     for (uint32_t i = 0; i < gen->resumeheldcnt; ++i)
         LLVMBuildStore(gen->builder, LLVMConstInt(i8, 0, 0), gen->resumeheld[i]);
     // A future's value waits in a slot, which the arrived path fills too
-    if (node->future)
+    if (node->future || node->step)
         LLVMBuildStore(gen->builder, LLVMGetParam(gen->fn, seam->record ? 2 : 1), gen->resumeslot);
     LLVMBuildBr(gen->builder, gen->resumeblk);
 }
@@ -1030,7 +1345,9 @@ static void genlSeamResume(GenState *gen, FnDclNode *fnnode, AwaitNode *node) {
     }
     // A future's waiter holds the future's reference, first, which the value
     // is opened out of
-    if (node->future)
+    if (node->step)
+        args[nargs++] = data;
+    else if (node->future)
         args[nargs++] = genlFutureOpen(gen, node, data);
     else if (genlSeamHasResult(node))
         args[nargs++] = LLVMBuildLoad2(gen->builder, genlType(gen, node->vtype), data, "returned");
@@ -1079,15 +1396,15 @@ static void genlSeamResume(GenState *gen, FnDclNode *fnnode, AwaitNode *node) {
     genlRootsRestore(gen, &svroots);
 }
 
-// The moves that hollowed 'var' where this seam stands (flow found them,
-// AwaitNode.hollowed); NULL if it is not hollow there. A move written after
-// the seam is not among them. Where flow met the seam with the variable whole
-// but the path walk found it hollow, every move that hollowed it on any path.
-static Nodes *genlSeamMoves(AwaitNode *node, VarDclNode *var) {
+// The moves that hollowed 'var' where a seam stands (flow found them, the
+// seam's 'hollowed'); NULL if it is not hollow there. A move written after the
+// seam is not among them. Where flow met the seam with the variable whole but
+// the path walk found it hollow, every move that hollowed it on any path.
+Nodes *genlSeamMoves(Nodes *hollowed, VarDclNode *var) {
     INode **nodesp;
     uint32_t cnt;
-    if (node->hollowed) {
-        for (nodesFor(node->hollowed, cnt, nodesp)) {
+    if (hollowed) {
+        for (nodesFor(hollowed, cnt, nodesp)) {
             if (((HollowNode *)*nodesp)->var == var)
                 return ((HollowNode *)*nodesp)->moved;
         }
@@ -1138,7 +1455,7 @@ static void genlSeamDrop(GenState *gen, FnDclNode *fnnode, AwaitNode *node) {
         // An owner hollowed at the seam (flow's SeamHollow) is released as its
         // scope's end releases it: what moved out is left, the allocation goes
         SeamVar *sv = field->kind == GenSeamVar ? genlSeamOfVar(node, field->var) : NULL;
-        Nodes *moved = sv && (sv->flags & SeamHollow) ? genlSeamMoves(node, field->var) : NULL;
+        Nodes *moved = sv && (sv->flags & SeamHollow) ? genlSeamMoves(node->hollowed, field->var) : NULL;
         int hollow = moved != NULL;
         if (field->kind == GenSeamVar && i + 1 < seam->nfields && seam->fields[i + 1].kind == GenSeamFlag
             && seam->fields[i + 1].var == field->var) {

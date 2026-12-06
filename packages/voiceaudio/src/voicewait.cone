@@ -5,11 +5,11 @@
 // cannot be an actor; what it does instead is wait on a BELL that the streams ring when something happened that it
 // cares about, and then read what they left:
 //
-//   mic -> MicSource -> VadStage --> Heard (an actor; ValueSink[Utterance]) --> the loop's `take`
+//   mic -> MicSource -> VadStage --> Heard (walks an UtteranceGen into a channel) --> the loop's `take`
 //                          |  \-- VadProbe: the detector's state, read by the loop with no message
 //                          \----- rings the bell when speech begins
-//   the loop --> SpeechSource (an actor; ValueSource[AudioBlock]) --> SpeakerSink --> rings the bell when all it was
-//                                                                                     given has played
+//   the loop --> SpeechSource (an actor; its stream is an AudioBlockGen) --> SpeakerSink.play --> rings the bell when
+//                                                                            all it was given has played
 //
 // A bell is a counter and a futex: `ring` adds one and wakes the waiter; `waitFor(seen, d)` returns at once if the count
 // has moved from `seen`, else sleeps until it does or `d` passes. A ring is never lost (the count moves), and a
@@ -89,57 +89,60 @@ pub struct VadProbe is Sendable {
 
 // ---- Heard: utterances for the loop's thread ----
 
-actor HeardSink is ValueSink[Utterance] {
+// Walks a stream of utterances into a channel, one at a time, and rings the bell for each (and at the end)
+actor HeardWalk {
   tx: Sender[Utterance];
   bell: Bell;
-  window: u32;
-  up: Option[ValueSource];
 
-  pub fn init(self: &new, tx: Sender[Utterance], bell: Bell, window: u32) {
-    *self = Self(tx: tx, bell: bell, window: window, up: None[ValueSource]);
+  pub fn init(self: &new, tx: Sender[Utterance], bell: Bell) {
+    *self = Self(tx: tx, bell: bell);
   }
 
-  pub async fn attach(self, source: ValueSource) {
-    up = Some[ValueSource](source);
-    source.credit(window);
-  }
-
-  pub async fn accept(self, u: Utterance) {
-    _ = tx.send(u);
-    bell.ring();
-    match &up {
-      case let &Some(s) { s.credit(1u32); }
-      else {}
+  pub async fn walk(self, var g: UtteranceGen) {
+    var more = true;
+    while more {
+      let step = await g.next();
+      match step {
+        case var Some(item) {
+          match item {
+            case var Ok(u) {
+              _ = tx.send(u);
+              bell.ring();
+            }
+            case var Err(e) {
+              bell.ring();
+              more = false;
+            }
+          }
+        }
+        case is None {
+          bell.ring();
+          more = false;
+        }
+      }
     }
-  }
-
-  pub async fn end(self, how: Ending) {
-    up = None[ValueSource];
-    bell.ring();
   }
 }
 
-// Where a VadStage sends utterances so that a plain thread can take them: `sink` to hand to the stage, `take` for
-// the thread, and the bell rung for each utterance that arrives
+// Where a stream of utterances (a VadStage's, from `vadStream`) goes so that a plain thread can take them: `take` for
+// the thread, and the bell rung for each utterance that arrives and at the stream's end
 pub struct Heard {
   rx: Receiver[Utterance];
-  handle: ValueSink[Utterance];
 
-  pub fn make(bell: Bell) Heard {
+  pub fn make(bell: Bell, utterances: UtteranceGen) Heard {
     var tx: Sender[Utterance];
     var rx: Receiver[Utterance];
     tx, rx = Channel[Utterance].make();
-    let h = HeardSink(tx, bell, 4u32);
-    Heard(rx, h)
+    let h = HeardWalk(tx, bell);
+    h.walk(utterances);
+    Heard(rx)
   }
-
-  pub fn sink(self: &) ValueSink[Utterance] { handle.clone() }
 
   // The next utterance, if one has arrived; never waits
   pub fn take(self: &mut) Option[Utterance] { rx.tryRecv() }
 }
 
-// ---- SpeechSource: samples in, blocks out under the speaker's credit ----
+// ---- SpeechSource: samples in, blocks out as a stream ----
 
 struct Piece {
   x: List[f32];
@@ -148,66 +151,120 @@ struct Piece {
 }
 
 // A producer for a SpeakerSink that the loop's thread can hand whole sentences to without waiting: it holds what it
-// has not yet been credit for and cuts it into blocks as credit arrives. Each sentence ends with a FLUSH POINT, an
-// empty block (len 0, lost 0): the SpeakerSink flushes SDL's converter there, and it counts as played when the sentence
-// before it has, so `blocks(sentence)` is the count to wait for. `gen` is the SpeakerSink's `generation()` when the
-// sentence began.
-pub actor SpeechSource is ValueSource {
-  down: ValueSink[AudioBlock];
+// has not yet been asked for and cuts it into blocks as its stream's `next()` asks (the speaker's credit is spent
+// by the walker that plays the stream). Each sentence ends with a FLUSH POINT, an empty block (len 0, lost 0): the
+// SpeakerSink flushes SDL's converter there, and it counts as played when the sentence before it has, so
+// `speechBlocks(sentence)` is the count to wait for. `gen` is the SpeakerSink's `generation()` when the sentence
+// began. `speechStream` makes it and the `AudioBlockGen` to hand to `SpeakerSink.play`; the stream ends once `finish`
+// has been called and everything is through. Dropping the stream before then forgets what is pending.
+pub actor SpeechSource {
   pending: Deque[Piece];
-  credits: u32;
+  waiting: Option[actors.ReplyOf[Option[Result[AudioBlock, AnyError]]]];
   finishing: bool;
-  over: bool;
+  dropped: bool;
 
-  pub fn init(self: &new, down: ValueSink[AudioBlock]) {
-    *self = Self(down: down, pending: Deque[Piece](), credits: 0u32, finishing: false, over: false);
-    down.attach(selfactor);
+  pub fn init(self: &new) {
+    *self = Self(pending: Deque[Piece](), waiting: None[actors.ReplyOf[Option[Result[AudioBlock, AnyError]]]],
+      finishing: false, dropped: false);
   }
-
-  pub async fn credit(self, n: u32) {
-    credits = credits + n;
-    self.pump();
-  }
-
-  pub async fn stop(self, why: Ending) {}
 
   // A sentence: its samples, then a flush point
   pub async fn speak(self, x: List[f32], gen: u32) {
+    if dropped { return; }
     pending.push(Piece(x, 0usize, gen));
-    self.pump();
+    self.serve();
   }
 
-  // No more sentences: the sink is ended once everything is through
+  // No more sentences: the stream ends once everything is through
   pub async fn finish(self) {
     finishing = true;
-    self.pump();
+    self.serve();
   }
 
-  fn pump(self) {
-    var more = true;
-    while more && credits > 0u32 {
-      match pending.popFront() {
-        case var Some(p) {
-          if p.pos < p.x.len() {
-            let b = AudioBlock.of(p.x.view(), p.pos, p.gen);
-            p.pos = p.pos + usize.from(b.len);
-            down.accept(b);
-            credits = credits - 1u32;
-            pending.pushFront(p);
-          } else {
-            // all its samples are through: the flush point, and the piece is done
-            down.accept(AudioBlock.flushPoint(p.gen));
-            credits = credits - 1u32;
-          }
+  // The walker's next block
+  pub async fn pull(self) Option[Result[AudioBlock, AnyError]] {
+    let me = selfactor;
+    await actors.Awaitable[Option[Result[AudioBlock, AnyError]]].make(
+      fn(rp: actors.ReplyOf[Option[Result[AudioBlock, AnyError]]]) [me] { me.want(rp); })
+  }
+
+  async fn want(self, rp: actors.ReplyOf[Option[Result[AudioBlock, AnyError]]]) {
+    waiting = Some[actors.ReplyOf[Option[Result[AudioBlock, AnyError]]]](rp);
+    self.serve();
+  }
+
+  // The walker let the stream go before its end
+  pub async fn letGo(self) {
+    dropped = true;
+    pending = Deque[Piece]();
+    waiting = None[actors.ReplyOf[Option[Result[AudioBlock, AnyError]]]];
+  }
+
+  // Answers the walker, if it waits and there is a block to give, or the end
+  fn serve(self) {
+    if waiting is None { return; }
+    var answer = None[Option[Result[AudioBlock, AnyError]]];
+    match pending.popFront() {
+      case var Some(p) {
+        if p.pos < p.x.len() {
+          let b = AudioBlock.of(p.x.view(), p.pos, p.gen);
+          p.pos = p.pos + usize.from(b.len);
+          pending.pushFront(p);
+          answer = Some[Option[Result[AudioBlock, AnyError]]](Some[Result[AudioBlock, AnyError]](Ok[AudioBlock, AnyError](b)));
+        } else {
+          // all its samples are through: the flush point, and the piece is done
+          answer = Some[Option[Result[AudioBlock, AnyError]]](
+            Some[Result[AudioBlock, AnyError]](Ok[AudioBlock, AnyError](AudioBlock.flushPoint(p.gen))));
         }
-        else { more = false; }
+      }
+      case is None {
+        if finishing { answer = Some[Option[Result[AudioBlock, AnyError]]](None[Result[AudioBlock, AnyError]]); }
       }
     }
-    if finishing && pending.len() == 0usize && !over {
-      over = true;
-      down.end(Ending.Finished);
+    match answer {
+      case var Some(a) {
+        var w = None[actors.ReplyOf[Option[Result[AudioBlock, AnyError]]]];
+        w <-> waiting;
+        match w {
+          case var Some(rp) { rp.answer(a); }
+          case is None {}
+        }
+      }
+      case is None {}
     }
   }
+}
+
+// Tells the source when the walk dies
+struct SpeechGuard is Move {
+  src: SpeechSource;
+  seen: bool;                     // the end has been given
+
+  fn final(self: &uni) {
+    if !seen && actors.isRunning() { src.letGo(); }
+  }
+}
+
+fn passBlock(item: Result[AudioBlock, AnyError]) Result[AudioBlock, AnyError] { item }
+
+async fn speechBlockGen(src: SpeechSource, var guard: SpeechGuard) yields Result[AudioBlock, AnyError] {
+  while true {
+    let step = await src.pull();
+    match step {
+      case var Some(item) { yield passBlock(item); }
+      case is None {
+        guard.seen = true;
+        return;
+      }
+    }
+  }
+}
+
+// A SpeechSource and the stream of its blocks, for `SpeakerSink.play`
+pub fn speechStream() SpeechSource, AudioBlockGen {
+  let src = SpeechSource();
+  let g = Uni(speechBlockGen(src.clone(), SpeechGuard(src.clone(), false)));
+  src, g
 }
 
 // How many blocks a sentence of `samples` samples becomes in a SpeechSource: its blocks and the flush point

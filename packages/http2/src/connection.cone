@@ -33,7 +33,7 @@ pub struct Config {
   pub creditBudget: u64;              // bytes of receive credit the connection's streams share: the most it holds unread
   pub connectionWindowSize: u32;      // the connection's receive window
   pub maxBuffered: usize;             // input held unparsed: at least frameHeaderLen + frames.maxFrameSize
-  pub writeWatermark: usize;          // a stream's body bytes queued before sendData hands a buffer back
+  pub writeWatermark: usize;          // a stream's body bytes queued before sendData hands a buffer back (a server's owner also counts queuedCapacity against the connection's share of the pool; the first limit reached refuses)
   pub maxQueuedRequests: usize;       // a client's requests waiting for the peer's stream limit
   pub maxPeerResets: u32;             // streams the peer resets, in one resetInterval (rapid reset)
   pub maxLocalResets: u32;            // streams reset for the peer's faults, in one resetInterval (MadeYouReset)
@@ -362,7 +362,7 @@ pub struct Connection is Move {
 
   // Our SETTINGS (section 3.4: the first frame either end sends), and the
   // connection's window raised to connectionWindowSize
-  fn start(self: &mut) {
+  fn start(self: &uni) {
     var values = List[Setting]();
     if cfg.hpack.headerTableSize != defaultHeaderTableSize {
       values.push(Setting(settingHeaderTableSize, u32.from(cfg.hpack.headerTableSize)));
@@ -568,6 +568,25 @@ pub struct Connection is Move {
     (streams.borrow(slot).unwrap()).outBytes
   }
 
+  // The buffer-pool bytes the streams' queued bodies hold: their blocks' capacity (a piece joined into the last block adds
+  // none). A server counts it against the connection's share of the pool (row 1187)
+  pub fn queuedCapacity(self: &) usize {
+    var total = 0usize;
+    var i = 0u32;
+    while usize.from(i) < streams.bound() {
+      if streams.isLive(i) {
+        let s = streams.borrowAt(i).unwrap();
+        var k = 0usize;
+        while k < s.outQ.len() {
+          total = total + s.outQ[k].capacity();
+          k = k + 1usize;
+        }
+      }
+      i = i + 1u32;
+    }
+    total
+  }
+
   pub fn writeRoom(self: &, stream: u32) usize {
     let q = self.queued(stream);
     if q >= cfg.writeWatermark || self.sendCredit(stream) == 0usize {0usize} else {cfg.writeWatermark - q}
@@ -648,7 +667,7 @@ pub struct Connection is Move {
     if !clientRole {panic("http2: sendRequest on a server's connection", file, line);}
     if !self.canSendRequest() {panic("http2: sendRequest when canSendRequest() is false", file, line);}
     var f = List[HeaderField]();
-    requestFields(&head, &body, &mut f, file, line);
+    requestFields(&head, &body, &uni f, file, line);
     let id = nextLocal;
     nextLocal = nextLocal + 2u32;
     let slot = streams.add(newStream(id, true, peerWindow, i64.from(floor), self.takeLists()));
@@ -1845,8 +1864,11 @@ pub struct Connection is Move {
     localOpen = localOpen + 1u32;
     lastLocal = s.id;
     streamsOpened = streamsOpened + 1u64;
-    block.clear();
-    encoder.encode(s.fields.view(), &mut block);
+    var tmpb = List[u8]();
+    tmpb <-> block;
+    tmpb.clear();
+    encoder.encode(s.fields.view(), &uni tmpb);
+    tmpb <-> block;
     s.fields.clear();
     let end = !s.bodyFollows;
     writer.headers(s.id, block.view(), end);
@@ -1858,8 +1880,11 @@ pub struct Connection is Move {
   // The fields in 'fields', encoded and sent as one HEADERS (and its
   // CONTINUATIONs)
   fn writeBlock(self: &mut, id: u32, endStream: bool) {
-    block.clear();
-    encoder.encode(fields.view(), &mut block);
+    var tmpb = List[u8]();
+    tmpb <-> block;
+    tmpb.clear();
+    encoder.encode(fields.view(), &uni tmpb);
+    tmpb <-> block;
     writer.headers(id, block.view(), endStream);
   }
 
@@ -1942,8 +1967,11 @@ pub struct Connection is Move {
     }
     if s.finishing {
       if s.hasTrailers {
-        block.clear();
-        encoder.encode(s.trailerFields.view(), &mut block);
+        var tmpb = List[u8]();
+        tmpb <-> block;
+        tmpb.clear();
+        encoder.encode(s.trailerFields.view(), &uni tmpb);
+        tmpb <-> block;
         s.trailerFields.clear();
         writer.headers(id, block.view(), true);
       } else {

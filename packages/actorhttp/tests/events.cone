@@ -1,5 +1,5 @@
 // Server-sent events both ways on loopback (the package's header, A SERVER and
-// STREAMS): a Feed actor writes a stream of events from the server side, and a
+// STREAMS): a handler on the queue route answers with streamed bodies of events, and a
 // Reader actor reads them with the package's client, an EventStream. Checked:
 // the first event reaches the reader while the response is still open (the
 // rest is not sent until the reader has the first, so a response held back
@@ -7,8 +7,8 @@
 // arrive, a comment between them dropped, the stream ending cleanly; a
 // Last-Event-ID the client sent, and the Accept it asks for; a response that
 // is no event stream ('isEventStream' says so) and an error status; a stream
-// whose reader leaves (its EventStream dropped), which the server finds by a
-// write answering Closed; the same body read as raw chunks (BodyStream); and
+// whose reader leaves (its EventStream dropped), which the server finds by its
+// producer being told to close; the same body read as raw chunks (BodyStream); and
 // a stream that stays silent, read under a deadline.
 
 mod events;
@@ -17,117 +17,168 @@ import stdio use *;
 import libc;
 import thread;
 import sync use Channel, Sender, Receiver, Oneshot, OneshotSender, OneshotReceiver;
-import collections use List, String;
+import collections use List, String, AnyError;
 import time use Instant, Duration;
-import iocore use SocketAddr;
+import iocore use SocketAddr, Cause;
 import http use *;
 import httpclient use Request;
 import sse;
 import actors;
-import actorhttp use HttpClient, Server, ServerConfig, Exchange, FetchError, EventStream, BodyStream;
+import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpResponse, HttpQueuedRequest, FetchError, EventStream, BodyStream;
+import stages use PieceItem;
 import aio use IoLimits;
+import cancelgroups use Cancelled;
+import iobuf use IoBuf;
 
 fn say(s: &str, n: u64) {printStr(s); printStr(" "); printUInt(n); printStr("\n");}
 
 fn yes(b: bool) &str {if b {"yes"} else {"NO"}}
 
+// A body's step in the shape the checks here read: its text, None at the end, else why not
+fn asText(step: Option[Result[IoBuf, AnyError]]) Result[Option[String], FetchError] {
+  match step {
+    case var Some(item) {
+      match item {
+        case var Ok(b) {Ok[Option[String], FetchError](Some[String](String.fromBytes(b.view())))}
+        case let Err(e) {Err[Option[String], FetchError](asFetchError(&e))}
+      }
+    }
+    case is None {Ok[Option[String], FetchError](None[String])}
+  }
+}
+
+// An event stream's step in the shape the checks here read
+fn asEvent(step: Option[Result[sse.Event, AnyError]]) Result[Option[sse.Event], FetchError] {
+  match step {
+    case var Some(item) {
+      match item {
+        case var Ok(ev) {Ok[Option[sse.Event], FetchError](Some[sse.Event](ev))}
+        case let Err(e) {Err[Option[sse.Event], FetchError](asFetchError(&e))}
+      }
+    }
+    case is None {Ok[Option[sse.Event], FetchError](None[sse.Event])}
+  }
+}
+
+// The FetchError a step's error holds; a cut walker's Cancelled as the FetchError of its cause
+fn asFetchError(e: &AnyError) FetchError {
+  match e.downcastRef[FetchError]() {
+    case let Some(fe) {
+      if fe.isCancelled() {FetchError.cancelled()}
+      else if fe.isTimedOut() {FetchError.timedOut()}
+      else {FetchError.failed(fe.failure.clone())}
+    }
+    else {
+      match e.downcastRef[Cancelled]() {
+        case let Some(c) {if c.cause == Cause.TimedOut {FetchError.timedOut()} else {FetchError.cancelled()}}
+        else {FetchError.cancelled()}
+      }
+    }
+  }
+}
+
 // ---------------------------------------------------------------------------
 // The server's side
 // ---------------------------------------------------------------------------
 
-// Writes the events of "/events": the first at once, the rest when told
-actor Feed {
-  ex: Exchange;
+// A gate a body waits at: 'wait' is answered when the gate is opened (at once if it already was)
+actor Gate {
+  opened: bool;
+  waiting: Option[actors.ReplyOf[u64]];
 
-  pub async fn start(self) {
-    ex.startEvents();
-    let e1 = sse.Event.named("hello", "first").withId("1");
-    let r = await ex.sendEvent(&e1);
-  }
-
-  pub async fn rest(self) {
-    let e2 = sse.Event.message("two\nlines").withId("2");
-    let r2 = await ex.sendEvent(&e2);
-    let r3 = await ex.sendComment("ping");
-    let e3 = sse.Event.named("done", "last").withId("3").withRetry(1000i64);
-    let r4 = await ex.sendEvent(&e3);
-    let f = await ex.finish();
-  }
-}
-
-// Writes events every few milliseconds until its reader has gone
-actor Endless {
-  ex: Exchange;
-
-  pub async fn run(self, left: Sender[u64]) {
-    ex.startEvents();
-    var n = 0u64;
-    var going = true;
-    while going {
-      var line = String.from("event ");
-      line.appendUInt(n);
-      let e = sse.Event.message(line.view());
-      let w = await ex.sendEvent(&e);
-      match w {
-        case let Ok(ok) {n = n + 1u64;}
-        case let Err(er) {going = false;}
-      }
-      thread.sleep(Duration.fromMillis(5i64));
+  pub async fn open(self) {
+    opened = true;
+    match waiting.take() {
+      case var Some(rp) {rp.answer(1u64);}
+      else {}
     }
-    left.send(n);
+  }
+
+  pub async fn park(self, rp: actors.ReplyOf[u64]) {
+    if opened {rp.answer(1u64);} else {waiting = Some[actors.ReplyOf[u64]](rp);}
+  }
+
+  pub async fn wait(self) u64 {
+    let me = selfactor;
+    await actors.Awaitable[u64].make(fn(rp: actors.ReplyOf[u64]) [me] {me.park(rp);})
   }
 }
 
-// One event: the request's Last-Event-ID and Accept, as data
-actor Resumer {
-  ex: Exchange;
+fn newGate() Gate {Gate(false, None[actors.ReplyOf[u64]])}
 
-  pub async fn run(self) {
-    var body = String.from("Last-Event-ID=");
-    body.appendBytes(ex.request.header("last-event-id"));
-    body.append(" Accept=");
-    body.appendBytes(ex.request.header("accept"));
-    ex.startEvents();
-    let e = sse.Event.message(body.view()).withId("42");
-    let w = await ex.sendEvent(&e);
-    let f = await ex.finish();
+// The end of a producer, with the pieces it yielded: the number goes to 'left' when the producer is told to close
+struct Leaving is Move {
+  left: Sender[u64];
+  n: u64;
+
+  fn final(self: &uni) {self.left.send(self.n);}
+}
+
+fn piece(s: &str) IoBuf {
+  var b = IoBuf(s.len() + 1usize);
+  _ = b.append(s);
+  b
+}
+
+fn eventHead() ResponseHead {
+  var head = ResponseHead.make(200u16);
+  head.headers.add("Content-Type", "text/event-stream");
+  head.headers.add("Cache-Control", "no-cache");
+  head
+}
+
+fn eventPiece(ev: &sse.Event) IoBuf {
+  let s = ev.encode();
+  piece(s.view())
+}
+
+// The events of "/events": the first at once, the rest when the gate is opened
+async fn feed(gate: Gate) yields fn(back: Option[IoBuf]) PieceItem {
+  let e1 = sse.Event.named("hello", "first").withId("1");
+  yield Ok[IoBuf, AnyError](eventPiece(&e1));
+  let w = await gate.wait();
+  let e2 = sse.Event.message("two\nlines").withId("2");
+  yield Ok[IoBuf, AnyError](eventPiece(&e2));
+  yield Ok[IoBuf, AnyError](piece(sse.comment("ping").view()));
+  let e3 = sse.Event.named("done", "last").withId("3").withRetry(1000i64);
+  yield Ok[IoBuf, AnyError](eventPiece(&e3));
+}
+
+// Events every few milliseconds until its reader has gone (the walk is dropped: 'Leaving' says how many were yielded)
+async fn endless(var gone: Leaving) yields fn(back: Option[IoBuf]) PieceItem {
+  while true {
+    var line = String.from("event ");
+    line.appendUInt(gone.n);
+    let e = sse.Event.message(line.view());
+    yield Ok[IoBuf, AnyError](eventPiece(&e));
+    gone.n = gone.n + 1u64;
+    let z = await aio.sleep(Duration.fromMillis(5i64));
   }
 }
 
-// A stream that says nothing
-actor Silent {
-  ex: Exchange;
-
-  pub async fn run(self) {
-    ex.startEvents();
-  }
+// A stream that says nothing: it waits at a gate that is never opened
+async fn silent(gate: Gate) yields fn(back: Option[IoBuf]) PieceItem {
+  let w = await gate.wait();
+  yield Ok[IoBuf, AnyError](piece("never"));
 }
 
-// Three chunks of a body: the first at once, the others when told
-actor Chunker {
-  ex: Exchange;
-
-  pub async fn start(self) {
-    ex.start(ResponseHead.make(200u16), BodyLength.unsized());
-    let a = await ex.write(String.from("alpha "));
-  }
-
-  pub async fn rest(self) {
-    let b = await ex.write(String.from("beta "));
-    let c = await ex.write(String.from("gamma"));
-    let f = await ex.finish();
-  }
+// Three chunks of a body: the first at once, the others when the gate is opened
+async fn chunked(gate: Gate) yields fn(back: Option[IoBuf]) PieceItem {
+  yield Ok[IoBuf, AnyError](piece("alpha "));
+  let w = await gate.wait();
+  yield Ok[IoBuf, AnyError](piece("beta "));
+  yield Ok[IoBuf, AnyError](piece("gamma"));
 }
 
 actor Acceptor {
   server: Server;
-  feeds: List[Feed];
-  chunkers: List[Chunker];
-  silents: List[Silent];
+  feeds: List[Gate];
+  chunkers: List[Gate];
+  silents: List[Gate];
   left: Sender[u64];
 
   pub async fn open(self, ports: Sender[u16]) {
-    let r = await actorhttp.listen(SocketAddr.localhost(0u16), ServerConfig.make());
+    let r = await actorhttp.listen(SocketAddr.localhost(0u16), ServerConfig.make().routes(HttpRoutes.make().queue("", "/")));
     var res = r;
     match &mut res {
       case var &mut Ok(ok) {server <-> *ok;}
@@ -138,12 +189,12 @@ actor Acceptor {
 
   // The "/events" stream may go on
   pub async fn release(self) {
-    if feeds.len() > 0usize {feeds[0usize].rest();}
+    if feeds.len() > 0usize {feeds[0usize].open();}
   }
 
   // The "/chunks" body may go on
   pub async fn releaseChunks(self) {
-    if chunkers.len() > 0usize {chunkers[0usize].rest();}
+    if chunkers.len() > 0usize {chunkers[0usize].open();}
   }
 
   pub async fn serve(self) {
@@ -160,36 +211,39 @@ actor Acceptor {
     server.close();
   }
 
-  fn route(self, ex: Exchange) {
-    let path = String.from(ex.request.path());
+  fn route(self, qr: HttpQueuedRequest) {
+    let request, reply = qr.(request, reply);
+    let path = String.from(request.path());
     let p = path.view();
     if p == "/events" {
-      let f = Feed(ex);
-      f.start();
-      feeds.push(f);
+      let g = newGate();
+      feeds.push(g);
+      reply.answer(HttpResponse.stream(eventHead(), Uni(feed(g))));
     } else if p == "/resume" {
-      let r = Resumer(ex);
-      r.run();
+      var body = String.from("Last-Event-ID=");
+      body.appendBytes(request.header("last-event-id"));
+      body.append(" Accept=");
+      body.appendBytes(request.header("accept"));
+      let e = sse.Event.message(body.view()).withId("42");
+      reply.answer(HttpResponse.of(eventHead(), e.encode()));
     } else if p == "/endless" {
-      let e = Endless(ex);
-      e.run(left.clone());
+      reply.answer(HttpResponse.stream(eventHead(), Uni(endless(Leaving(left.clone(), 0u64)))));
     } else if p == "/silent" {
-      let s = Silent(ex);
-      s.run();
-      silents.push(s);          // kept: an exchange dropped would end its stream
+      let g = newGate();
+      silents.push(g);          // kept: the gate stays closed
+      reply.answer(HttpResponse.stream(eventHead(), Uni(silent(g))));
     } else if p == "/chunks" {
-      let c = Chunker(ex);
-      c.start();
-      chunkers.push(c);
+      let g = newGate();
+      chunkers.push(g);
+      reply.answer(HttpResponse.stream(ResponseHead.make(200u16), Uni(chunked(g))));
     } else if p == "/plain" {
-      var ex2 = ex;
-      ex2.text(200u16, "just text");
+      reply.answer(HttpResponse.bytes(200u16, String.from("just text")));
     } else {
-      var ex2 = ex;
-      ex2.text(404u16, "not here");
+      reply.answer(HttpResponse.bytes(404u16, String.from("not here")));
     }
   }
 }
+
 
 // ---------------------------------------------------------------------------
 // The client's side
@@ -240,7 +294,7 @@ actor Reader {
         var count = 0u64;
         var going = true;
         while going {
-          let n = await es.next();
+          let n = asEvent(await es.events.next());
           match n {
             case let Ok(ok) {
               match ok {
@@ -275,7 +329,7 @@ actor Reader {
     let r = await client.events(req);
     match r {
       case let Ok(es) {
-        let n = await es.next();
+        let n = asEvent(await es.events.next());
         match n {
           case let Ok(ok) {
             match ok {
@@ -302,7 +356,7 @@ actor Reader {
         printStr(", event stream: ");
         printStr(yes(es.isEventStream()));
         printStr("\n");
-        let n = await es.next();
+        let n = asEvent(await es.events.next());
         match n {
           case let Ok(ok) {
             match ok {
@@ -340,7 +394,7 @@ actor Reader {
         case let Ok(es) {
           var got = 0u64;
           while got < 2u64 {
-            let n = await es.next();
+            let n = asEvent(await es.events.next());
             match n {
               case let Ok(ok) {got = got + 1u64;}
               case let Err(er) {got = 100u64;}
@@ -369,7 +423,7 @@ actor Reader {
         var pieces = 0u64;
         var going = true;
         while going {
-          let n = await bs.read();
+          let n = asText(await bs.body.next(None[IoBuf]));
           match n {
             case let Ok(ok) {
               match ok {
@@ -407,7 +461,7 @@ actor Reader {
     match r {
       case let Ok(es) {
         printStr("silent: opened, ");
-        let n = await es.next();
+        let n = asEvent(await es.events.next());
         match n {
           case let Ok(ok) {printStr("something arrived or it ended\n");}
           case let Err(er) {printStr(why(&er)); printStr("\n");}
@@ -431,7 +485,7 @@ fn main() i32 {
   var lrx: Receiver[u64];
   ltx, lrx = Channel[u64].make();
   {
-    let acceptor = Acceptor(Server.none(), List[Feed](), List[Chunker](), List[Silent](), ltx.clone());
+    let acceptor = Acceptor(Server.none(), List[Gate](), List[Gate](), List[Gate](), ltx.clone());
     acceptor.open(ptx.clone());
     let port = take[u16](&mut prx, 0u16);
     acceptor.serve();

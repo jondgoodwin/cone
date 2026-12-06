@@ -1,0 +1,55 @@
+// Row 1105 (a hole in row 1096's rule: the held walk skipped every 'init'). An 'init' is a body like
+// another, run where a value is made: a method that constructs a value with an init that calls a
+// virtual reference it is handed, a held one, runs code that is not read, so the value is refused
+// '+ ShapeKeeping'. The init's arguments are the parameters after its 'self: &new', which holds no value
+// yet. The controls construct with an init that does nothing with the reference and pass, and with the
+// same init handed a reference that is not held.
+
+mod collection_flow_shapekeeping_init;
+
+import collections use *;
+
+trait Hook { pub fn fire(self: &mut); }
+
+struct Kick {
+  pub n: i64;
+  fn init(self: &new, h: &<mut Hook) { *self = Kick(n: 1i64); h.fire(); }
+}
+
+struct Calm {
+  pub n: i64;
+  fn init(self: &new, h: &<mut Hook) { *self = Calm(n: 1i64); }
+}
+
+trait Run { pub fn run(self: &mut); }
+
+// Hands the hook it holds to an init that calls it
+struct Kicking is Run {
+  hook: &<mut Hook;
+  pub fn run(self: &mut) { let k = Kick(hook); }
+}
+
+// An init that does nothing with what it is handed
+struct Calming is Run {
+  hook: &<mut Hook;
+  pub fn run(self: &mut) { let k = Calm(hook); }
+}
+
+// Hands the init the hook its caller passed in, which every parameter of the method counts as held
+trait RunWith { pub fn run(self: &mut, h: &<mut Hook); }
+struct KickingParam is RunWith {
+  pub n: i64;
+  pub fn run(self: &mut, h: &<mut Hook) { let k = Kick(h); }
+}
+
+fn through(r: &<mut Run + ShapeKeeping) { r.run(); }
+fn throughWith(r: &<mut RunWith + ShapeKeeping, h: &<mut Hook) { r.run(h); }
+
+fn refused(a: &mut Kicking, b: &mut KickingParam, h: &<mut Hook) {
+  through(a);          //~ ErrorNotShapeKeeping "Kicking's `run`, in `init`, calls `Hook.fire`"
+  throughWith(b, h);   //~ ErrorNotShapeKeeping "KickingParam's `run`, in `init`, calls `Hook.fire`"
+}
+
+fn passes(c: &mut Calming) {
+  through(c);
+}

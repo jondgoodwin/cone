@@ -1,0 +1,928 @@
+// A streamed response body ('HttpResponse.stream', row 801) over HTTP/3, against actorhttp's client: actorhttp's
+// resgen, which covers HTTP/1.1 and HTTP/2 (that package links no QUIC). Byte i of every sized body is i mod 251.
+// Checked:
+//   - 8 MiB from a generator that awaits nothing, and from one that awaits a source actor for every piece;
+//   - a live feed (a source that answers one outstanding request when an event comes): the events arrive; the client
+//     leaves midway, and the producer is told to close, one that heeds no cancel too;
+//   - a producer failing after the head: one status, then a body that does not end whole;
+//   - the request's group cancelled while the walk waits, the source then ending, or yielding its own error: reset,
+//     never finished as whole;
+//   - a generator never walked (a response replaced, a response answered 500, a HEAD, a 204): its producer is told;
+//   - a request body too large after the head: a reset, never a second status;
+//   - a reader asleep after one piece of 32 MiB: the walk is held, what the pool lends stays bounded, then all comes;
+//   - a proxy: the handler returns the back end's body (an HttpClient's BodyStream) and is gone before it ends; the
+//     client leaving midway has the back end's exchange cancelled;
+//   - echo: the response is the request's body generator, of 8 MiB, as it is and through a 'transformed' stage;
+//   - 100 streams on one connection, one dropped while the others' walks are parked.
+// (The proxy's back end is HTTP/1.1 in the clear.) The mutants are resgen's.
+
+mod resgenh3;
+
+import stdio use *;
+import libc;
+import thread;
+import fs;
+import path use Path;
+import time use Instant, Duration;
+import sync use Channel, Sender, Receiver;
+import collections use List, String, AnyError, Deque;
+import iobuf use IoBuf;
+import iocore use SocketAddr, CancelGroup;
+import http use *;
+import httpclient use Request;
+import tls;
+import actors;
+import aio use IoLimits;
+import streams use Transform, Status;
+import stages use PieceItem, transformed;
+import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpHandler, HttpRequest, HttpResponse;
+import h3driver;
+
+const eight = 8388608usize;
+const piece = 16384usize;
+const slowBytes = 33554432usize;
+const floodBytes = 67108864usize;    // what /flood would yield if its reader never left
+const bound = 6291456u64;            // what may be lent while a reader sleeps: far under the 32 MiB coming
+
+// ---- what the server's side saw
+
+let closed: Atomic[u64];             // producers told to close (their generator's frame finalized)
+let yielded: Atomic[u64];            // bytes the producers have yielded
+let sourceCancelled: Atomic[u64];    // a source's wait that was cancelled
+let handlersGone: Atomic[u64];       // proxy handlers finalized
+let firstAt: Atomic[u64];            // messages when a counted body was first stepped
+let lastAt: Atomic[u64];             // ...and when it ended
+let backPort: Atomic[u64];           // the back end's port, for the proxy
+
+fn @initpure init() {
+  closed = Atomic[u64].of(0u64);
+  yielded = Atomic[u64].of(0u64);
+  sourceCancelled = Atomic[u64].of(0u64);
+  handlersGone = Atomic[u64].of(0u64);
+  firstAt = Atomic[u64].of(0u64);
+  lastAt = Atomic[u64].of(0u64);
+  backPort = Atomic[u64].of(0u64);
+}
+
+fn yes(b: bool) &str {if b {"yes"} else {"NO"}}
+
+fn line(what: &str, b: bool) {printStr(what); printStr(": "); printStr(yes(b)); printStr("\n");}
+
+fn count(what: &str, n: u64) {
+  #if #defined("SHOW_COUNTS") {printStr("    "); printStr(what); printStr(": "); printUInt(n); printStr("\n");}
+}
+
+fn lent() u64 {u64.from(iobuf.stats().lentBytes)}
+
+fn nap(ms: i64) {thread.sleep(Duration.fromMillis(ms));}
+
+// Waits for 'a' to reach 'want'
+fn reaches(a: &Atomic[u64], want: u64) bool {
+  var i = 0u32;
+  while i < 1000u32 {
+    if a.load() >= want {return true;}
+    nap(5i64);
+    i = i + 1u32;
+  }
+  false
+}
+
+// n bytes of the pattern from offset 'at'
+fn pattern(at: usize, n: usize) IoBuf {
+  var b = IoBuf(n);
+  var one = Array[u8, 251]() <- fill 0u8;
+  var i = 0usize;
+  while i < 251usize {one[i] = u8.from(i); i = i + 1usize;}
+  var done = 0usize;
+  while done < n {
+    let from = (at + done) % 251usize;
+    var m = 251usize - from;
+    if m > n - done {m = n - done;}
+    _ = b.append(&one[from ..< from + m]);
+    done = done + m;
+  }
+  b
+}
+
+// How many of these bytes are not the pattern's from 'at', each XORed with 'mask'
+fn wrong(bytes: &Array[u8], at: usize, mask: u8) usize {
+  var bad = 0usize;
+  var i = 0usize;
+  var k = at % 251usize;
+  while i < bytes.len {
+    if bytes[i] != (u8.from(k) ^ mask) {bad = bad + 1usize;}
+    k = k + 1usize;
+    if k == 251usize {k = 0usize;}
+    i = i + 1usize;
+  }
+  bad
+}
+
+// ---- producers. Each holds a Told, whose end is the producer being told to close
+
+struct Told is Move {
+  fn final(self: &uni) {closed.add(1u64);}
+}
+
+fn textPiece(s: &str) IoBuf {
+  var b = IoBuf(32usize);
+  _ = b.append(s);
+  b
+}
+
+// 'total' bytes of the pattern, 'size' at a time, awaiting nothing
+async fn made(told: Told, total: usize, size: usize) yields fn(back: Option[IoBuf]) PieceItem {
+  var at = 0usize;
+  while at < total {
+    let n = if total - at < size {total - at} else {size};
+    let b = pattern(at, n);
+    at = at + n;
+    yielded.add(u64.from(n));
+    yield Ok[IoBuf, AnyError](b);
+  }
+}
+
+// ...the same with the runtime's message count noted at its first step and at its end
+async fn countedInline(pieces: usize, size: usize) yields fn(back: Option[IoBuf]) PieceItem {
+  firstAt.store(actors.stats().messages);
+  var i = 0usize;
+  while i < pieces {
+    yield Ok[IoBuf, AnyError](pattern(i * size, size));
+    i = i + 1usize;
+  }
+  lastAt.store(actors.stats().messages);
+}
+
+// 'pieces' of 64 bytes, a pause before each, so that each crosses a proxy on its own
+async fn paced(pieces: usize) yields fn(back: Option[IoBuf]) PieceItem {
+  var i = 0usize;
+  while i < pieces {
+    let z = await aio.sleep(Duration.fromMillis(10i64));
+    yield Ok[IoBuf, AnyError](pattern(i * 64usize, 64usize));
+    i = i + 1usize;
+  }
+}
+
+// A source of pieces: one request, one answer
+actor Source {
+  pub async fn piece(self, at: usize, n: usize) IoBuf {pattern(at, n)}
+}
+
+async fn fetched(told: Told, src: Source, total: usize, size: usize) yields fn(back: Option[IoBuf]) PieceItem {
+  var at = 0usize;
+  while at < total {
+    let n = if total - at < size {total - at} else {size};
+    let b = await src.piece(at, n);
+    at = at + n;
+    yield Ok[IoBuf, AnyError](b);
+  }
+}
+
+async fn countedFetched(src: Source, pieces: usize, size: usize) yields fn(back: Option[IoBuf]) PieceItem {
+  var i = 0usize;
+  while i < pieces {
+    let b = await src.piece(i * size, size);
+    if i == 0usize {firstAt.store(actors.stats().messages);}
+    yield Ok[IoBuf, AnyError](b);
+    i = i + 1usize;
+  }
+  lastAt.store(actors.stats().messages);
+}
+
+// A live feed: one outstanding request, answered when an event comes (every 'every' ms; 0: never). A cancel of the
+// request's group ends the wait
+actor Feed {
+  every: i64;
+  waiting: Option[actors.ReplyOf[u64]];
+
+  async fn beat(self) {
+    let z = await aio.sleep(Duration.fromMillis(every));
+    match waiting.take() {
+      case var Some(rp) {rp.answer(1u64);}
+      else {}
+    }
+  }
+
+  pub async fn park(self, rp: actors.ReplyOf[u64]) {
+    waiting = Some[actors.ReplyOf[u64]](rp);
+    if every > 0i64 {
+      // in a group of its own, so that the beat goes on whoever's request asked
+      let g = CancelGroup.make();
+      let me = selfactor;
+      actors.withGroup(&g, fn() [me] {me.beat();});
+    }
+  }
+
+  // The next event, paying no heed to a cancel
+  pub async fn regardless(self) u64 {
+    let me = selfactor;
+    await actors.Awaitable[u64].make(fn(rp: actors.ReplyOf[u64]) [me] {me.park(rp);})
+  }
+
+  // The next event: 0 where the wait was cancelled
+  pub async fn event(self) u64 {
+    let me = selfactor;
+    let r = await actors.orCancelledOp(actors.Awaitable[u64].make(fn(rp: actors.ReplyOf[u64]) [me] {me.park(rp);}));
+    match r {
+      case let Ok(v) {v}
+      case is Err {
+        sourceCancelled.add(1u64);
+        0u64
+      }
+    }
+  }
+}
+
+fn newFeed(every: i64) Feed {Feed(every, None[actors.ReplyOf[u64]])}
+
+// The feed as a body: "event\n" for each. 'mode' at a cancelled wait: 0 end, 1 yield an error of its own
+async fn feed(told: Told, src: Feed, mode: u32) yields fn(back: Option[IoBuf]) PieceItem {
+  while true {
+    let v = await src.event();
+    if v == 0u64 {
+      if mode == 1u32 {yield Err[IoBuf, AnyError](AnyError.msg("feed: its wait failed"));}
+      return;
+    }
+    yield Ok[IoBuf, AnyError](textPiece("event\n"));
+  }
+}
+
+// A producer that pays no heed to its group's cancel: it goes on asking its source and yielding
+async fn heedless(told: Told, src: Feed) yields fn(back: Option[IoBuf]) PieceItem {
+  while true {
+    let v = await src.regardless();
+    yield Ok[IoBuf, AnyError](textPiece("event\n"));
+  }
+}
+
+async fn failing(told: Told) yields fn(back: Option[IoBuf]) PieceItem {
+  yield Ok[IoBuf, AnyError](textPiece("first\n"));
+  let z = await aio.sleep(Duration.fromMillis(60i64));
+  yield Ok[IoBuf, AnyError](textPiece("second\n"));
+  let y = await aio.sleep(Duration.fromMillis(60i64));
+  yield Err[IoBuf, AnyError](AnyError.msg("producer: the disk went away"));
+  yield Ok[IoBuf, AnyError](textPiece("never\n"));
+}
+
+// One of 100: 'rounds' pieces of its number, a pause before each
+async fn numbered(told: Told, id: usize, rounds: usize) yields fn(back: Option[IoBuf]) PieceItem {
+  var i = 0usize;
+  while i < rounds {
+    let z = await aio.sleep(Duration.fromMillis(10i64));
+    var b = IoBuf(1000usize);
+    var j = 0usize;
+    var one = Array[u8, 1]() <- fill u8.from(id);
+    while j < 1000usize {_ = b.append(&one); j = j + 1usize;}
+    yield Ok[IoBuf, AnyError](b);
+    i = i + 1usize;
+  }
+}
+
+// The echo's transform: every byte XORed with 0x5A
+struct Xor is Move, Transform {
+  held: Deque[u8];
+  over: bool;
+
+  pub fn feed(self: &mut, input: &Array[u8]) {
+    var i = 0usize;
+    while i < input.len {held.push(input[i] ^ 90u8); i = i + 1usize;}
+  }
+
+  pub fn pull(self: &mut, out: &mut IoBuf) Status {
+    var one = Array[u8, 1]() <- fill 0u8;
+    while out.room() > 0usize {
+      match held.popFront() {
+        case let Some(b) {one[0] = b; _ = out.append(&one);}
+        else {break;}
+      }
+    }
+    if !held.isEmpty() {Status.MoreOutput}
+    else if over {Status.Done}
+    else {Status.NeedInput}
+  }
+
+  pub fn finish(self: &mut) {over = true;}
+
+  pub fn failure(self: &) Option[AnyError] {None[AnyError]}
+}
+
+// ---- the handler
+
+fn plain(status: u16) ResponseHead {
+  var head = ResponseHead.make(status);
+  head.headers.add("Content-Type", "application/octet-stream");
+  head
+}
+
+fn said(s: &str) HttpResponse {HttpResponse.bytes(200u16, String.from(s))}
+
+fn number(n: u64) String {
+  var s = String();
+  var digits = Array[u8, 20]() <- fill 0u8;
+  var v = n;
+  var k = 20usize;
+  while true {
+    k = k - 1usize;
+    digits[k] = '0' + u8.from(v % 10u64);
+    v = v / 10u64;
+    if v == 0u64 {break;}
+  }
+  s.appendBytes(&digits[k ..< 20usize]);
+  s
+}
+
+actor Canceller {
+  pub async fn after(self, group: CancelGroup, ms: i64) {
+    let z = await aio.sleep(Duration.fromMillis(ms));
+    _ = group.cancel();
+  }
+}
+
+actor Reader {
+  // Reads the request's body whole with a limit it is past, once the response has begun
+  pub async fn tooMuch(self, var req: HttpRequest) {
+    let z = await aio.sleep(Duration.fromMillis(100i64));
+    let r = await req.body.all(10usize);
+  }
+}
+
+actor App is HttpHandler {
+  guard: u32;               // 1: a proxy's handler, to say when it is gone
+  source: Source;
+  client: HttpClient;
+
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    var path = String();
+    path.append(req.path());
+    var query = String();
+    query.append(req.query());
+    if path.view() == "/export" {
+      return HttpResponse.stream(plain(200u16), Uni(made(Told(), eight, piece)));
+    }
+    if path.view() == "/flood" {
+      return HttpResponse.stream(plain(200u16), Uni(made(Told(), floodBytes, piece)));
+    }
+    if path.view() == "/async" {
+      return HttpResponse.stream(plain(200u16), Uni(fetched(Told(), source, eight, piece)));
+    }
+    if path.view() == "/countinline" {
+      return HttpResponse.stream(plain(200u16), Uni(countedInline(200usize, 64usize)));
+    }
+    if path.view() == "/countasync" {
+      return HttpResponse.stream(plain(200u16), Uni(countedFetched(source, 100usize, 64usize)));
+    }
+    if path.view() == "/onebytes" {return said("x");}
+    if path.view() == "/onepiece" {
+      return HttpResponse.stream(plain(200u16), Uni(made(Told(), 1usize, piece)));
+    }
+    if path.view() == "/feed" {
+      return HttpResponse.stream(plain(200u16), Uni(feed(Told(), newFeed(15i64), 0u32)));
+    }
+    if path.view() == "/heedless" {
+      return HttpResponse.stream(plain(200u16), Uni(heedless(Told(), newFeed(15i64))));
+    }
+    if path.view() == "/cutend" || path.view() == "/cutown" {
+      let c = Canceller();
+      c.after(req.group, 150i64);
+      let mode = if path.view() == "/cutown" {1u32} else {0u32};
+      return HttpResponse.stream(plain(200u16), Uni(feed(Told(), newFeed(0i64), mode)));
+    }
+    if path.view() == "/fail" {return HttpResponse.stream(plain(200u16), Uni(failing(Told())));}
+    if path.view() == "/replaced" {
+      var resp = HttpResponse.stream(plain(200u16), Uni(made(Told(), eight, piece)));
+      resp = said("replaced");
+      return resp;
+    }
+    if path.view() == "/badhead" {
+      var resp = HttpResponse.stream(plain(200u16), Uni(made(Told(), eight, piece)));
+      resp.head.headers.add("Content-Length", "5");
+      return resp;
+    }
+    if path.view() == "/unwalked" {
+      return HttpResponse.stream(plain(200u16), Uni(made(Told(), eight, piece)));
+    }
+    if path.view() == "/none" {
+      return HttpResponse.stream(ResponseHead.make(204u16), Uni(made(Told(), eight, piece)));
+    }
+    if path.view() == "/slow" {
+      return HttpResponse.stream(plain(200u16), Uni(made(Told(), slowBytes, piece)));
+    }
+    if path.view() == "/many" {
+      var id = 0usize;
+      let q = query.view() as &Array[u8];
+      var i = 0usize;
+      while i < q.len {id = id * 10usize + usize.from(q[i] - '0'); i = i + 1usize;}
+      return HttpResponse.stream(plain(200u16), Uni(numbered(Told(), id, 30usize)));
+    }
+    if path.view() == "/late" {
+      let r = Reader();
+      var resp = HttpResponse.stream(plain(200u16), Uni(feed(Told(), newFeed(0i64), 0u32)));
+      r.tooMuch(req);
+      return resp;
+    }
+    if path.view() == "/echo" {
+      return HttpResponse.stream(plain(200u16), req.body.pieces());
+    }
+    if path.view() == "/xorecho" {
+      return HttpResponse.stream(plain(200u16), transformed(req.body.pieces(), Xor(Deque[u8](), false)));
+    }
+    if path.view() == "/paced" {return HttpResponse.stream(plain(200u16), Uni(paced(50usize)));}
+    if path.view() == "/proxy" || path.view() == "/proxyfeed" || path.view() == "/proxypaced" {
+      guard = 1u32;
+      var u = String.from("http://127.0.0.1:");
+      u.append(number(backPort.load()).view());
+      u.append(if path.view() == "/proxy" {"/export"} else if path.view() == "/proxyfeed" {"/feed"} else {"/paced"});
+      // the fetch is in the request's group: the client leaving cancels the back end's exchange
+      let r = await client.streamIn(Request.get(u.view()), IoLimits.within(req.group));
+      match r {
+        case var Ok(bs) {
+          let status, body = bs.(status, body);
+          return HttpResponse.stream(plain(status), body);
+        }
+        case let Err(e) {return said("no back end");}
+      }
+    }
+    HttpResponse.empty(404u16)
+  }
+
+  fn final(self: &uni) {
+    if guard == 1u32 {handlersGone.add(1u64);}
+  }
+}
+
+// ---- the server
+
+fn makeApp() HttpHandler {
+  let a = App(0u32, Source(), HttpClient.standard());
+  let r: HttpHandler = a;
+  r
+}
+
+actor Acceptor {
+  server: Server;
+
+  pub async fn open(self, cfg: ServerConfig, ports: Sender[u16]) {
+    var res = await actorhttp.listen(SocketAddr.localhost(0u16), cfg);
+    match &mut res {
+      case var &mut Ok(ok) {server <-> *ok;}
+      case let &mut Err(e) {printStr("listen failed: "); print <- e; printStr("\n"); libc.exit(1i32);}
+    }
+    ports.send(server.port());
+  }
+
+  pub async fn stop(self, done: Sender[u64]) {
+    server.close();
+    let c = await server.closed();
+    done.send(if c {1u64} else {0u64});
+  }
+}
+
+fn certs(name: &str) Path {
+  var p = String.from("../../../../../tls/tests/certs/");
+  p.append(name);
+  Path.fromString(p)
+}
+
+fn readText(name: &str) String {
+  var out = String();
+  let file = certs(name);
+  match fs.readFile(&file) {
+    case var Ok(r) {out <-> r;}
+    case let Err(e) {}
+  }
+  out
+}
+
+fn routes() HttpRoutes {
+  HttpRoutes.make().respond("", "/", &makeApp).unlimitedBody()
+}
+
+fn clientFor(port: u16) HttpClient {
+  var cfg = httpclient.Config.make();
+  cfg.tlsConfig.verify = tls.Verifier.roots(readText("ca.pem").view());
+  cfg.tlsConfig.offline = true;
+  cfg.http3 = Some[&fn(t: &tls.ClientConfig) Uni[httpclient.Http3]](&h3driver.plugin);
+  cfg.http3Origins.push(urlOf(true, port, ""));
+  cfg.http3Timeout = Duration.fromMillis(60000i64);   // a loaded machine must not send the fetch to TCP (default 1 s)
+  HttpClient.make(cfg, 33554432usize)
+}
+
+fn urlOf(secure: bool, port: u16, path: &str) String {
+  var u = String.from(if secure {"https://localhost:"} else {"http://127.0.0.1:"});
+  u.append(number(u64.from(port)).view());
+  u.append(path);
+  u
+}
+
+// ---- the client's rows
+
+struct Walked {
+  status: u16;
+  bytes: usize;
+  bad: usize;           // bytes that were not the pattern's
+  failed: bool;         // the walk ended in an Err
+  whole: bool;          // ...or came whole
+}
+
+fn nothing() Walked {Walked(0u16, 0usize, 0usize, true, false)}
+
+actor Rows {
+  c: HttpClient;
+  secure: bool;
+  port: u16;
+
+  // GET 'path' walked to its end; the bytes checked against the pattern
+  async fn get(self, path: String) Walked {
+    let u = urlOf(secure, port, path.view());
+    var w = nothing();
+    let lim = IoLimits.until(Instant.now() + Duration.fromSeconds(60i64));
+    let r = await c.streamIn(Request.get(u.view()), lim);
+    match r {
+      case var Ok(bs) {
+        w.status = bs.status;
+        w.failed = false;
+        var more = true;
+        while more {
+          let step = await bs.body.next(None[IoBuf]);
+          match step {
+            case var Some(item) {
+              match item {
+                case var Ok(b) {
+                  w.bad = w.bad + wrong(b.view(), w.bytes, 0u8);
+                  w.bytes = w.bytes + b.len();
+                }
+                case is Err {w.failed = true; more = false;}
+              }
+            }
+            case is None {w.whole = true; more = false;}
+          }
+        }
+      }
+      case let Err(e) {}
+    }
+    w
+  }
+
+  async fn whole(self, what: String, path: String, n: usize) bool {
+    let w = await self.get(path);
+    line(what.view(), w.status == 200u16 && w.whole && w.bytes == n && w.bad == 0usize);
+    true
+  }
+
+  async fn broken(self, what: String, path: String) bool {
+    let w = await self.get(path);
+    line(what.view(), w.status == 200u16 && w.failed && !w.whole);
+    true
+  }
+
+  // 'path' answered 'status', and the producer of the body never walked told to close
+  async fn unwalked(self, what: String, path: String, status: u16, head: bool) bool {
+    let before = closed.load();
+    let walkedBefore = yielded.load();
+    let u = urlOf(secure, port, path.view());
+    var got = 0u16;
+    var req = if head {Request.make("HEAD", u.view())} else {Request.get(u.view())};
+    let r = await c.send(req);
+    match r {
+      case let Ok(x) {got = x.status;}
+      case let Err(e) {}
+    }
+    let told = reaches(&closed, before + 1u64);
+    line(what.view(), got == status && told && yielded.load() == walkedBefore);
+    true
+  }
+
+  // A generator that awaits nothing, 64 MiB of it, its reader gone after two pieces (row 1134): the connection sees the
+  // departure within a write or two, so the walk is dropped long before the end
+  async fn flood(self, what: String) bool {
+    let before = closed.load();
+    let yieldedBefore = yielded.load();
+    var got = 0u32;
+    {
+      let u = urlOf(secure, port, "/flood");
+      let r = await c.streamIn(Request.get(u.view()), IoLimits.until(Instant.now() + Duration.fromSeconds(30i64)));
+      match r {
+        case var Ok(bs) {
+          while got < 2u32 {
+            let step = await bs.body.next(None[IoBuf]);
+            match step {
+              case var Some(item) {
+                match item {
+                  case is Ok {got = got + 1u32;}
+                  case is Err {break;}
+                }
+              }
+              case is None {break;}
+            }
+          }
+        }
+        case let Err(e) {}
+      }
+    }
+    let told = reaches(&closed, before + 1u64);
+    let walked = yielded.load() - yieldedBefore;
+    count("bytes the generator yielded before it was dropped", walked);
+    line(what.view(), got == 2u32 && told && walked < u64.from(floodBytes) / 2u64);
+    true
+  }
+
+  // 'path' read for two events and dropped: the producer is told ('cancels': its parked wait cancelled too)
+  async fn leave(self, what: String, path: String, cancels: bool) bool {
+    let before = closed.load();
+    let cancelledBefore = sourceCancelled.load();
+    var got = 0u32;
+    {
+      let u = urlOf(secure, port, path.view());
+      let r = await c.streamIn(Request.get(u.view()), IoLimits.until(Instant.now() + Duration.fromSeconds(30i64)));
+      match r {
+        case var Ok(bs) {
+          while got < 2u32 {
+            let step = await bs.body.next(None[IoBuf]);
+            match step {
+              case var Some(item) {
+                match item {
+                  case is Ok {got = got + 1u32;}
+                  case is Err {break;}
+                }
+              }
+              case is None {break;}
+            }
+          }
+        }
+        case let Err(e) {}
+      }
+    }
+    // (HTTP/1.1 learns that its client has gone when a write of the next event fails)
+    var told = false;
+    var tries = 0u32;
+    while !told && tries < 400u32 {
+      let z = await aio.sleep(Duration.fromMillis(10i64));
+      told = closed.load() > before;
+      tries = tries + 1u32;
+    }
+    line(what.view(), got == 2u32 && told && (!cancels || sourceCancelled.load() > cancelledBefore));
+    true
+  }
+
+  async fn slow(self) bool {
+    let before = yielded.load();
+    let base = lent();
+    var peak = 0u64;
+    var held = 0u64;
+    var w = nothing();
+    let u = urlOf(secure, port, "/slow");
+    let r = await c.streamIn(Request.get(u.view()), IoLimits.until(Instant.now() + Duration.fromSeconds(60i64)));
+    match r {
+      case var Ok(bs) {
+        w.status = bs.status;
+        var first = true;
+        var more = true;
+        while more {
+          let step = await bs.body.next(None[IoBuf]);
+          match step {
+            case var Some(item) {
+              match item {
+                case var Ok(b) {
+                  w.bad = w.bad + wrong(b.view(), w.bytes, 0u8);
+                  w.bytes = w.bytes + b.len();
+                }
+                case is Err {more = false;}
+              }
+            }
+            case is None {w.whole = true; more = false;}
+          }
+          if first {
+            first = false;
+            var i = 0u32;
+            while i < 100u32 {
+              let z = await aio.sleep(Duration.fromMillis(10i64));
+              let now = lent();
+              if now > base && now - base > peak {peak = now - base;}
+              i = i + 1u32;
+            }
+            held = yielded.load() - before;
+          }
+        }
+      }
+      case let Err(e) {}
+    }
+    count("yielded while the reader slept, KiB", held / 1024u64);
+    count("peak lent while the reader slept, KiB", peak / 1024u64);
+    line("  a reader asleep: the walk held", held < u64.from(slowBytes) / 2u64);
+    line("  ...what the pool lends bounded", peak < bound);
+    line("  ...then every byte", w.whole && w.bytes == slowBytes && w.bad == 0usize);
+    true
+  }
+
+  async fn echo(self, what: String, path: String, mask: u8) bool {
+    var data = String();
+    {
+      var at = 0usize;
+      while at < eight {
+        let b = pattern(at, 65536usize);
+        data.appendBytes(b.view());
+        at = at + 65536usize;
+      }
+    }
+    let u = urlOf(secure, port, path.view());
+    var ok = false;
+    var post = Request.make("POST", u.view());
+    post.body <-> data;
+    let r = await c.sendIn(post, IoLimits.until(Instant.now() + Duration.fromSeconds(60i64)));
+    match r {
+      case let Ok(x) {ok = x.status == 200u16 && x.body.len() == eight && wrong(x.body.view(), 0usize, mask) == 0usize;}
+      case let Err(e) {print <- "    "; print <- e; print <- "\n";}
+    }
+    line(what.view(), ok);
+    true
+  }
+
+  async fn proxied(self) bool {
+    let before = handlersGone.load();
+    var gone = false;
+    var w = nothing();
+    let u = urlOf(secure, port, "/proxy");
+    let r = await c.streamIn(Request.get(u.view()), IoLimits.until(Instant.now() + Duration.fromSeconds(60i64)));
+    match r {
+      case var Ok(bs) {
+        w.status = bs.status;
+        var more = true;
+        var first = true;
+        while more {
+          let step = await bs.body.next(None[IoBuf]);
+          if first {
+            first = false;
+            // the body is far from over: the walk waits on this reader
+            var i = 0u32;
+            while !gone && i < 100u32 {
+              let z = await aio.sleep(Duration.fromMillis(10i64));
+              gone = handlersGone.load() > before;
+              i = i + 1u32;
+            }
+          }
+          match step {
+            case var Some(item) {
+              match item {
+                case var Ok(b) {
+                  w.bad = w.bad + wrong(b.view(), w.bytes, 0u8);
+                  w.bytes = w.bytes + b.len();
+                }
+                case is Err {more = false;}
+              }
+            }
+            case is None {w.whole = true; more = false;}
+          }
+        }
+      }
+      case let Err(e) {}
+    }
+    line("  a proxy: 8 MiB from the back end", w.status == 200u16 && w.whole && w.bytes == eight && w.bad == 0usize);
+    // HTTP/1.1 keeps one handler for its connection, so only a stream's handler can be seen to go
+    if secure {line("  ...the handler gone while the body was coming", gone);}
+    true
+  }
+
+  async fn late(self) bool {
+    let u = urlOf(secure, port, "/late");
+    var status = 0u16;
+    var failed = false;
+    var post = Request.make("POST", u.view());
+    post.body = String.from("a body that is far past the limit of ten");
+    let r = await c.sendIn(post, IoLimits.until(Instant.now() + Duration.fromSeconds(10i64)));
+    match r {
+      case let Ok(x) {status = x.status;}
+      case let Err(e) {failed = !e.isTimedOut();}
+    }
+    line("  too large after the head: a reset, no second status", failed && status == 0u16);
+    true
+  }
+
+  // One of the 100, dropped after a piece when 'drop'
+  pub async fn one(self, id: usize, drop: bool) bool {
+    var u = urlOf(secure, port, "/many?");
+    u.append(number(u64.from(id)).view());
+    var good = false;
+    let r = await c.streamIn(Request.get(u.view()), IoLimits.until(Instant.now() + Duration.fromSeconds(60i64)));
+    match r {
+      case var Ok(bs) {
+        var bytes = 0usize;
+        var bad = 0usize;
+        var more = true;
+        while more {
+          let step = await bs.body.next(None[IoBuf]);
+          match step {
+            case var Some(item) {
+              match item {
+                case var Ok(b) {
+                  let v = b.view();
+                  var i = 0usize;
+                  while i < v.len {if usize.from(v[i]) != id {bad = bad + 1usize;} i = i + 1usize;}
+                  bytes = bytes + b.len();
+                  if drop {
+                    good = bad == 0usize;
+                    more = false;
+                  }
+                }
+                case is Err {more = false;}
+              }
+            }
+            case is None {good = bytes == 30000usize && bad == 0usize; more = false;}
+          }
+        }
+      }
+      case let Err(e) {}
+    }
+    good
+  }
+
+  async fn many(self) bool {
+    let before = closed.load();
+    var all = List[actors.Future[bool]]();
+    var i = 0usize;
+    while i < 100usize {
+      let me = selfactor;
+      let f: actors.Future[bool] = me.one(i, i == 37usize);
+      all.push(f);
+      i = i + 1usize;
+    }
+    var good = 0u32;
+    while all.len() > 0usize {
+      let f = all.pop().unwrap();
+      let ok = await f;
+      if ok {good = good + 1u32;}
+    }
+    let told = reaches(&closed, before + 100u64);
+    count("of 100 streams, whole or rightly dropped", u64.from(good));
+    line("  100 streams on one connection, one dropped: the rest whole", good == 100u32);
+    line("  ...and every producer told to close", told);
+    true
+  }
+
+  pub async fn run(self, done: Sender[u64]) {
+    let a = await self.whole(String.from("  8 MiB, a generator that awaits nothing"), String.from("/export"), eight);
+    let b = await self.whole(String.from("  8 MiB, a generator that awaits a source"), String.from("/async"), eight);
+    let c0 = await self.leave(String.from("  a live feed, the client leaving: the producer told"),
+      String.from("/feed"), secure);
+    let c1 = await self.leave(String.from("  ...a producer that heeds no cancel: told all the same"),
+      String.from("/heedless"), false);
+    let d =await self.broken(String.from("  a failure after the head: one status, no whole body"), String.from("/fail"));
+    let e = await self.broken(String.from("  cut, the source then ending: not whole"), String.from("/cutend"));
+    let f = await self.broken(String.from("  cut, the source then failing: not whole"), String.from("/cutown"));
+    let g = await self.unwalked(String.from("  a response replaced: the producer told"), String.from("/replaced"),
+      200u16, false);
+    let h = await self.unwalked(String.from("  a response answered 500: the producer told"), String.from("/badhead"),
+      500u16, false);
+    let i = await self.unwalked(String.from("  a HEAD: the producer told"), String.from("/unwalked"), 200u16, true);
+    let j = await self.unwalked(String.from("  a 204: the producer told"), String.from("/none"), 204u16, false);
+    let k = await self.late();
+    let l = await self.slow();
+    // (over HTTP/1.1 echo is Duplex's, below: the client of this package does not read while its upload backs up)
+    if secure {
+      let m = await self.echo(String.from("  echo, 8 MiB"), String.from("/echo"), 0u8);
+      let n = await self.echo(String.from("  echo, 8 MiB through a transformed stage"), String.from("/xorecho"), 90u8);
+    }
+    let o = await self.proxied();
+    let p = await self.leave(String.from("  a proxy, the client leaving: the back end told"),
+      String.from("/proxyfeed"), secure);
+    let r = await self.flood(String.from("  64 MiB from a generator that awaits nothing, the client leaving: dropped before half"));
+    if secure {let q = await self.many();}
+    done.send(1u64);
+  }
+}
+
+fn protocol() {
+  printStr("HTTP/3\n");
+  let certFile = certs("server.pem");
+  let keyFile = certs("server.key");
+  let cfg = ServerConfig.make().secure(tls.ServerConfig.make(&certFile, &keyFile)).offerHttp3(&h3driver.plugin)
+    .routes(routes()).shutdownWithin(Duration.fromMillis(300i64));
+  var ptx: Sender[u16];
+  var prx: Receiver[u16];
+  ptx, prx = Channel[u16].make();
+  var dtx: Sender[u64];
+  var drx: Receiver[u64];
+  dtx, drx = Channel[u64].make();
+  // the back end of the proxy: a server of its own, in the clear
+  let back = Acceptor(Server.none());
+  back.open(ServerConfig.make().routes(routes()).shutdownWithin(Duration.fromMillis(300i64)), ptx.clone());
+  backPort.store(u64.from(prx.recv() || 0u16));
+  let acceptor = Acceptor(Server.none());
+  acceptor.open(cfg, ptx.clone());
+  let port = prx.recv() || 0u16;
+  let rows = Rows(clientFor(port), true, port);
+  rows.run(dtx.clone());
+  match drx.recvTimeout(Duration.fromSeconds(150i64)) {
+    case is Some {}
+    case is None {printStr("TIMED OUT\n"); libc.exit(1i32);}
+  }
+  acceptor.stop(dtx.clone());
+  let x = drx.recvTimeout(Duration.fromSeconds(20i64)) || 0u64;
+  back.stop(dtx.clone());
+  let y = drx.recvTimeout(Duration.fromSeconds(20i64)) || 0u64;
+  line("  both servers closed", x == 1u64 && y == 1u64);
+}
+
+fn main() i32 {
+  protocol();
+  0i32
+}

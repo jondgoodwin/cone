@@ -42,7 +42,8 @@ typedef struct StructNode {
     Nodes *derived;         // If a closed, base trait, this lists all structs derived from it
     Nodes *traits;          // Every trait whose members were taken in (NULL if none)
     Nodes *siblings;        // A field-like node per type-body 'use': its 'vtype' the sibling named, its 'fold' what the clause admits (NULL if none)
-    Nodes *condis;          // A generic type's 'is' entries with a condition, 'is Move if T is Move': a placeholder per entry, its 'vtype' the trait, its 'value' the condition; an instance meeting it takes the entry (NULL if none)
+    uint8_t vouchedis;      // Written 'is trust Sendable': the 'is' list is vouched for, so --report-trust lists no promise for it (parser)
+    Nodes *condis;        // A generic type's 'is' entries with a condition, 'is Move if T is Move': a placeholder per entry, its 'vtype' the trait, its 'value' the condition; an instance meeting it takes the entry (NULL if none)
     Nodes *lifecycle;       // Unlowered copies of its 'final' and 'clone', set aside as its layout settles and before its methods are type checked, for an enrichment taken after that (NULL if none)
     NodeList fields;        // Ordered list of all fields
     Vtable *vtable;         // Pointer to vtable info (may be NULL)
@@ -72,6 +73,7 @@ typedef struct StructNode {
     uint32_t instdepth;            // How many instances' member checks lie between it and the first of its chain
     int32_t memerrbase;            // The error count when its member check began, while one is running, else -1: the instances made while it has reported an error wait unchecked (structMembersRelease)
     uint8_t memlazy;             // Its members are not checked yet: a nested instance of a template already in its chain waits for a use (structMembersUse)
+    uint8_t stepnext;            // Its 'is' list leads to an async generator's trait (actor.h)
 } StructNode;
 
 // What a borrow one of its methods returns costs a container (StructNode.lends),
@@ -215,6 +217,10 @@ void structLendView(TypeCheckState *pstate, StructNode *type, INode **objp, INod
 // over the whole enum, not a default copied into each variant: a receiver written
 // 'self: &' or 'self: &Self' is the variant's.
 int structIsWholeEnumMethod(INode *meth);
+
+// Is this method of a type the copy of an 'inline' default of a trait it declares?
+// It is type checked when a call reaches it, not with the type.
+int structIsInheritedInlineDefault(StructNode *node, FnDclNode *fn);
 
 // Is this a method with a body that takes 'self' by value ('self', 'var self')?
 // An enum's such method is copied into each variant and requires nothing of it.

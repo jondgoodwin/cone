@@ -1249,6 +1249,12 @@ pub struct Connection is Move {
         } else if r.kind == recClose {
           let p = self.cellOf(r.stream);
           if p != noStream {
+            // Closed with this end's half neither finished nor reset here: the peer's STOP_SENDING, answered by
+            // ngtcp2, closed the stream before this end next had bytes for it
+            if self.canSend(r.stream) && !self.stRef(p).finSent && !self.stRef(p).writeShut {
+              self.st(p).writeShut = true;
+              events.push(Event.WriteStopped(r.stream));
+            }
             self.st(p).gone = true;
             if self.st(p).unreleased == 0u64 {self.retire(r.stream);}
           }

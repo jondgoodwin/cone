@@ -1,16 +1,22 @@
-// Events as a stream of values with credit: a connection sends its handler an event
-// only against credit the handler has granted. A handler that is slow slows the
-// connection, or ends it. Over in-process pairs, so no socket and no packets:
-//  (a) a sink that grants only a window gets reliable messages in order, and the
-//      connection ends Overflow when more wait than the bound (256)
-//  (b) a latest-wins stream at zero credit: of 1000 values exactly the newest
-//      is sent once credit comes, and the rest are counted in latestStale
-//  (c) Left follows every queued message
-//  (d) Joined and Left pass with no credit
-//  (e) two connections into one sink: credit goes to the right one, by id
-//  (f) the sink's stop closes the connection with CloseReason.Local
-//  (g) an endpoint's shutdown sends its sink one end, after the Lefts (this one
-//      goes over a UDP socket on loopback)
+// Events as a stream of values: a connection's events are walked as a NetEventGen,
+// and each step of the walker is the one request an event answers. A walker that
+// is slow slows the connection, or ends it. Over in-process pairs, so no socket and
+// no packets, the walker stepped by hand:
+//  (a) a walker that does not step: 256 reliable messages wait, in order, and the
+//      257th ends the connection Overflow, which comes after them
+//  (b) a latest-wins stream with no step outstanding: of 1000 values exactly the
+//      newest is sent at the next step, and the rest are counted in latestStale
+//  (c) Left follows every queued message, and ends the stream
+//  (d) control events take their turn, one a step: Refused after the Joined, then
+//      the message behind it; Left with nothing before it
+//  (e) one endpoint, two clients over loopback UDP: the one stream carries both,
+//      each in its own order, 200 messages each (past the 256 waiting bound in all)
+//  (f) dropping the stream closes the connection, once (the other end hears one
+//      Left)
+//  (g) an endpoint's shutdown ends its stream (None) after the Lefts (this one goes
+//      over a UDP socket on loopback)
+//  (h) 25 events arrive in order
+//  (i) 1000 messages, a burst at a time, none lost
 
 mod valuestream;
 
@@ -20,7 +26,6 @@ import sync use *;
 import time use Duration;
 import iocore use SocketAddr;
 import actors;
-import stages use ValueSink, ValueSource, Ending;
 import iobuf use Bytes;
 import netmsg use *;
 
@@ -78,82 +83,53 @@ fn numbered(prefix: &str, n: usize) String {
   s
 }
 
-// A sink that grants credit only as told: 'first' units when attached (none if 0),
-// 'give(n)' more on request, one per event once 'auto' is on. Events go to a channel.
-actor ManualSink is ValueSink[NetEvent] {
-  tx: Sender[NetEvent];
-  first: u32;
-  auto: bool;
-  up: Option[ValueSource];
-
-  pub fn init(self: &new, tx: Sender[NetEvent], first: u32) {
-    *self = Self(tx: tx, first: first, auto: false, up: None[ValueSource]);
-  }
-
-  pub async fn attach(self, source: ValueSource) {
-    up = Some[ValueSource](source);
-    if first > 0u32 { source.credit(first); }
-  }
-
-  pub async fn accept(self, ev: NetEvent) {
-    tx.send(ev);
-    if auto { self.give(1u32); }
-  }
-
-  pub async fn end(self, how: Ending) {}
-
-  // n more events may come
-  pub async fn give(self, n: u32) {
-    match &up {
-      case let &Some(u) { u.credit(n); }
-      else {}
+// A walker the test steps by hand. An async generator cannot be awaited as an
+// actor's field, so the generator comes in as a parameter, takes 'n' steps, and
+// goes back to the test through 'back' for the next burst
+actor Stepper {
+  pub async fn steps(self, g: NetEventGen, n: u32, out: Sender[NetEvent], back: Sender[NetEventGen]) {
+    var src = g;
+    var k = 0u32;
+    while k < n {
+      let step = await src.next();
+      match step {
+        case var Some(ev) { out.send(ev); }
+        case is None { k = n; }
+      }
+      k = k + 1u32;
     }
-  }
-
-  // From now on, one unit back for each event
-  pub async fn autoOn(self) {
-    auto = true;
-    self.give(first);
-  }
-
-  // The sink wants no more
-  pub async fn quit(self) {
-    match &up {
-      case let &Some(u) { u.stop(Ending.Finished); }
-      else {}
-    }
+    back.send(src);
   }
 }
 
-// A sink that writes each event, and its end, as text to a channel
-actor TextSink is ValueSink[NetEvent] {
-  tx: Sender[String];
-
-  pub fn init(self: &new, tx: Sender[String]) {
-    *self = Self(tx: tx);
+// 'n' steps of 'g', their events on 'out'; the generator comes back
+fn steps(g: NetEventGen, n: u32, out: Sender[NetEvent]) NetEventGen {
+  var tx: Sender[NetEventGen];
+  var rx: Receiver[NetEventGen];
+  tx, rx = Channel[NetEventGen].make();
+  Stepper().steps(g, n, out, tx);
+  match rx.recvTimeout(Duration.fromMillis(5000i64)) {
+    case var Some(back) { return back; }
+    else {}
   }
+  panic("the walker took fewer events than the steps asked")
+}
 
-  pub async fn attach(self, source: ValueSource) {
-    source.credit(8u32);
-  }
-
-  pub async fn accept(self, ev: NetEvent) {
-    tx.send(describe(ev));
-  }
-
-  pub async fn end(self, how: Ending) {
+// A walker that writes each event as text to a channel, and "END" when its stream ends
+actor TextWalker {
+  pub async fn run(self, g: NetEventGen, tx: Sender[String]) {
+    let keep = selfactor.clone();       // the walk is finished even if nothing else holds this actor
+    var src = g;
+    var more = true;
+    while more {
+      let step = await src.next();
+      match step {
+        case var Some(ev) { tx.send(describe(ev)); }
+        case is None { more = false; }
+      }
+    }
     tx.send(String.from("END"));
   }
-}
-
-fn manual(tx: Sender[NetEvent], first: u32) EventHandler {
-  let s: EventHandler = ManualSink(tx, first);
-  s
-}
-
-// The sink itself, for calls that are not the handler's
-fn makeSink(tx: Sender[NetEvent], first: u32) ManualSink {
-  ManualSink(tx, first)
 }
 
 // Reads a connection's measurements, with 'await'
@@ -165,8 +141,7 @@ actor Prober {
 }
 
 fn main() i32 {
-  // (a) a sink that grants a window of 4 and then waits: 260 messages wait, the 261st
-  // is too many
+  // (a) a walker that does not step: 256 messages wait, the 257th is too many
   {
     var txA: Sender[NetEvent];
     var rxA: Receiver[NetEvent];
@@ -174,39 +149,43 @@ fn main() i32 {
     var txB: Sender[NetEvent];
     var rxB: Receiver[NetEvent];
     txB, rxB = Channel[NetEvent].make();
-    let sink = makeSink(txB, 4u32);
-    let h: EventHandler = sink;
-    let pair = pairInProcess(channelHandler(txA), 1u32, h, 7u32);
-    expectStr(next(&mut rxB, 1000i64).view(), "J7", "a control event passes");
+    let pair, pairEvA, pairEvB = pairInProcess(1u32, 7u32);
+    pumpNetEvents(pairEvA, txA);
+    var g = steps(pairEvB, 1u32, txB.clone());
+    expectStr(next(&mut rxB, 1000i64).view(), "J7", "a control event is the first step");
     var i = 1usize;
     while i <= 300usize {
       pair.a.sendReliable(bytes(numbered("m", i).view()));
       i = i + 1usize;
     }
     actors.waitQuiet();
+    expectStr(next(&mut rxB, 200i64).view(), "none", "nothing arrives without a step");
+    g = steps(g, 4u32, txB.clone());
     var inOrder = true;
     i = 1usize;
     while i <= 4usize {
       if next(&mut rxB, 1000i64).view() != numbered("M7:m", i).view() { inOrder = false; }
       i = i + 1usize;
     }
-    expect(inOrder, "the credited four arrive, in order");
-    expectStr(next(&mut rxB, 200i64).view(), "none", "and nothing more without credit");
-    sink.autoOn();
+    expect(inOrder, "four steps bring the first four, in order");
+    expectStr(next(&mut rxB, 200i64).view(), "none", "and nothing more without a step");
+    g = steps(g, 252u32, txB.clone());
     inOrder = true;
     i = 5usize;
-    while i <= 260usize {
+    while i <= 256usize {
       if next(&mut rxB, 1000i64).view() != numbered("M7:m", i).view() { inOrder = false; }
       i = i + 1usize;
     }
-    expect(inOrder, "the 256 that waited arrive in order once credit comes");
+    expect(inOrder, "the 256 that waited arrive in order, no more");
+    g = steps(g, 1u32, txB.clone());
     expectStr(next(&mut rxB, 1000i64).view(), "L7:overflow", "then the connection ended Overflow, after them");
     expectStr(next(&mut rxA, 1000i64).view(), "J1", "the other end joined");
     expectStr(next(&mut rxA, 1000i64).view(), "L1:remote", "and was told it ended");
-    expectStr(next(&mut rxB, 200i64).view(), "none", "nothing after Left");
+    g = steps(g, 1u32, txB.clone());
+    expectStr(next(&mut rxB, 200i64).view(), "none", "nothing after Left: the stream ends");
   }
 
-  // (b) latest-wins at zero credit: 1000 values, one is delivered
+  // (b) latest-wins with no step outstanding: 1000 values, one is delivered
   {
     var txA: Sender[NetEvent];
     var rxA: Receiver[NetEvent];
@@ -214,19 +193,20 @@ fn main() i32 {
     var txB: Sender[NetEvent];
     var rxB: Receiver[NetEvent];
     txB, rxB = Channel[NetEvent].make();
-    let sink = makeSink(txB, 1u32);
-    let h: EventHandler = sink;
-    let pair = pairInProcess(channelHandler(txA), 1u32, h, 7u32);
+    let pair, pairEvA, pairEvB = pairInProcess(1u32, 7u32);
+    pumpNetEvents(pairEvA, txA);
+    var g = steps(pairEvB, 1u32, txB.clone());
     expectStr(next(&mut rxB, 1000i64).view(), "J7", "joined");
     pair.a.sendLatest(5u16, bytes("v0"));
-    expectStr(next(&mut rxB, 1000i64).view(), "U7:5:v0", "the one credit sends the first value");
+    g = steps(g, 1u32, txB.clone());
+    expectStr(next(&mut rxB, 1000i64).view(), "U7:5:v0", "the first step brings the first value");
     var i = 1usize;
     while i <= 1000usize {
       pair.a.sendLatest(5u16, bytes(numbered("v", i).view()));
       i = i + 1usize;
     }
     actors.waitQuiet();
-    expectStr(next(&mut rxB, 200i64).view(), "none", "none arrives while there is no credit");
+    expectStr(next(&mut rxB, 200i64).view(), "none", "none arrives while there is no step");
     var txP: Sender[ConnectionStats];
     var rxP: Receiver[ConnectionStats];
     txP, rxP = Channel[ConnectionStats].make();
@@ -237,12 +217,13 @@ fn main() i32 {
       case is None[ConnectionStats] {}
     }
     expectUInt(stale, 999u64, "999 of the 1000 were replaced in the slot, and counted");
-    sink.give(1u32);
-    expectStr(next(&mut rxB, 1000i64).view(), "U7:5:v1000", "credit comes: exactly the newest arrives");
+    g = steps(g, 1u32, txB.clone());
+    expectStr(next(&mut rxB, 1000i64).view(), "U7:5:v1000", "a step comes: exactly the newest arrives");
     expectStr(next(&mut rxB, 200i64).view(), "none", "and no other");
+    pair.a.close();         // so the pump of a's stream ends
   }
 
-  // (c) and (d) Left follows every queued message; Joined and Left need no credit
+  // (c) Left follows every queued message
   {
     var txA: Sender[NetEvent];
     var rxA: Receiver[NetEvent];
@@ -250,58 +231,71 @@ fn main() i32 {
     var txB: Sender[NetEvent];
     var rxB: Receiver[NetEvent];
     txB, rxB = Channel[NetEvent].make();
-    let sink = makeSink(txB, 1u32);
-    let h: EventHandler = sink;
-    let pair = pairInProcess(channelHandler(txA), 1u32, h, 7u32);
+    let pair, pairEvA, pairEvB = pairInProcess(1u32, 7u32);
+    pumpNetEvents(pairEvA, txA);
+    var g = steps(pairEvB, 1u32, txB.clone());
     expectStr(next(&mut rxB, 1000i64).view(), "J7", "joined");
     pair.a.sendReliable(bytes("one"));
-    expectStr(next(&mut rxB, 1000i64).view(), "M7:one", "the credited message arrives");
+    g = steps(g, 1u32, txB.clone());
+    expectStr(next(&mut rxB, 1000i64).view(), "M7:one", "the stepped message arrives");
     pair.a.sendReliable(bytes("two"));
     pair.a.sendReliable(bytes("three"));
     pair.a.close();
     actors.waitQuiet();
     expectStr(next(&mut rxB, 200i64).view(), "none", "two messages wait, and the Left behind them");
-    sink.autoOn();
+    g = steps(g, 3u32, txB.clone());
     expectStr(next(&mut rxB, 1000i64).view(), "M7:two", "the waiting arrive in order");
     expectStr(next(&mut rxB, 1000i64).view(), "M7:three", "all of them");
     expectStr(next(&mut rxB, 1000i64).view(), "L7:remote", "and Left follows them");
-  }
-  {
-    var txA: Sender[NetEvent];
-    var rxA: Receiver[NetEvent];
-    txA, rxA = Channel[NetEvent].make();
-    var txB: Sender[NetEvent];
-    var rxB: Receiver[NetEvent];
-    txB, rxB = Channel[NetEvent].make();
-    let sink = makeSink(txB, 0u32);
-    let h: EventHandler = sink;
-    let pair = pairInProcess(channelHandler(txA), 1u32, h, 7u32);
-    expectStr(next(&mut rxB, 1000i64).view(), "J7", "Joined passes with no credit ever granted");
-    pair.b.sendReliable(bytes("x"));
-    pair.b.sendReliable(filledTooLarge());
-    pair.a.sendReliable(bytes("held"));
-    expectStr(next(&mut rxB, 1000i64).view(), "R7", "Refused passes with no credit");
-    expectStr(next(&mut rxB, 200i64).view(), "none", "the message waits");
-    pair.a.close();
-    actors.waitQuiet();
-    expectStr(next(&mut rxB, 200i64).view(), "none", "Left waits behind the message");
-  }
-  {
-    var txA: Sender[NetEvent];
-    var rxA: Receiver[NetEvent];
-    txA, rxA = Channel[NetEvent].make();
-    var txB: Sender[NetEvent];
-    var rxB: Receiver[NetEvent];
-    txB, rxB = Channel[NetEvent].make();
-    let sink = makeSink(txB, 0u32);
-    let h: EventHandler = sink;
-    let pair = pairInProcess(channelHandler(txA), 1u32, h, 7u32);
-    expectStr(next(&mut rxB, 1000i64).view(), "J7", "Joined passes with no credit ever granted");
-    pair.a.close();
-    expectStr(next(&mut rxB, 1000i64).view(), "L7:remote", "so does Left, with nothing before it");
+    g = steps(g, 1u32, txB.clone());
+    expectStr(next(&mut rxB, 200i64).view(), "none", "and then the stream ends");
   }
 
-  // (e) two connections, one sink: each is credited by its id, so both run past the window
+  // (d) control events take their turn, one a step
+  {
+    var txA: Sender[NetEvent];
+    var rxA: Receiver[NetEvent];
+    txA, rxA = Channel[NetEvent].make();
+    var txB: Sender[NetEvent];
+    var rxB: Receiver[NetEvent];
+    txB, rxB = Channel[NetEvent].make();
+    let pair, pairEvA, pairEvB = pairInProcess(1u32, 7u32);
+    pumpNetEvents(pairEvA, txA);
+    var g = steps(pairEvB, 1u32, txB.clone());
+    expectStr(next(&mut rxB, 1000i64).view(), "J7", "Joined is the first step");
+    pair.b.sendReliable(bytes("x"));
+    pair.b.sendReliable(filledTooLarge());
+    actors.waitQuiet();
+    pair.a.sendReliable(bytes("held"));
+    actors.waitQuiet();
+    expectStr(next(&mut rxB, 200i64).view(), "none", "nothing arrives without a step");
+    g = steps(g, 1u32, txB.clone());
+    expectStr(next(&mut rxB, 1000i64).view(), "R7", "Refused is the next step");
+    expectStr(next(&mut rxB, 200i64).view(), "none", "the message waits for its own step");
+    pair.a.close();
+    actors.waitQuiet();
+    g = steps(g, 1u32, txB.clone());
+    expectStr(next(&mut rxB, 1000i64).view(), "M7:held", "the message is the step after it");
+    g = steps(g, 1u32, txB.clone());
+    expectStr(next(&mut rxB, 1000i64).view(), "L7:remote", "and Left waits behind the message");
+  }
+  {
+    var txA: Sender[NetEvent];
+    var rxA: Receiver[NetEvent];
+    txA, rxA = Channel[NetEvent].make();
+    var txB: Sender[NetEvent];
+    var rxB: Receiver[NetEvent];
+    txB, rxB = Channel[NetEvent].make();
+    let pair, pairEvA, pairEvB = pairInProcess(1u32, 7u32);
+    pumpNetEvents(pairEvA, txA);
+    var g = steps(pairEvB, 1u32, txB.clone());
+    expectStr(next(&mut rxB, 1000i64).view(), "J7", "Joined is the first step");
+    pair.a.close();
+    g = steps(g, 1u32, txB.clone());
+    expectStr(next(&mut rxB, 1000i64).view(), "L7:remote", "Left is the next, with nothing before it");
+  }
+
+  // (e) one endpoint, two clients: the one stream carries both
   {
     var txS: Sender[NetEvent];
     var rxS: Receiver[NetEvent];
@@ -312,40 +306,87 @@ fn main() i32 {
     var txY: Sender[NetEvent];
     var rxY: Receiver[NetEvent];
     txY, rxY = Channel[NetEvent].make();
-    let server = channelHandler(txS);
-    let p1 = pairInProcess(server, 1u32, channelHandler(txX), 1u32);
-    let p2 = pairInProcess(server, 2u32, channelHandler(txY), 1u32);
-    var i = 1usize;
-    while i <= 200usize {
-      p1.b.sendReliable(bytes(numbered("a", i).view()));
-      p2.b.sendReliable(bytes(numbered("b", i).view()));
-      i = i + 1usize;
+    let cfg = NetConfig.defaults();
+    let server, serverEv = mustListen(SocketAddr.localhost(0u16), cfg);
+    pumpNetEvents(serverEv, txS);
+    let clientX, clientXEv = mustConnect(SocketAddr.localhost(server.port), cfg);
+    pumpNetEvents(clientXEv, txX);
+    let clientY, clientYEv = mustConnect(SocketAddr.localhost(server.port), cfg);
+    pumpNetEvents(clientYEv, txY);
+    var cx = None[Connection];
+    var cy = None[Connection];
+    match rxX.recvTimeout(Duration.fromSeconds(5i64)) {
+      case let Some(e) { match e { case let Joined(j) { cx = Some[Connection](j.conn); } else {} } }
+      case is None[NetEvent] {}
     }
+    match rxY.recvTimeout(Duration.fromSeconds(5i64)) {
+      case let Some(e) { match e { case let Joined(j) { cy = Some[Connection](j.conn); } else {} } }
+      case is None[NetEvent] {}
+    }
+    var sent = 0usize;
+    match &cx {
+      case let &Some[Connection](c) {
+        match &cy {
+          case let &Some[Connection](d) {
+            var i = 1usize;
+            while i <= 200usize {
+              c.sendReliable(bytes(numbered("a", i).view()));
+              d.sendReliable(bytes(numbered("b", i).view()));
+              i = i + 1usize;
+              sent = sent + 2usize;
+            }
+          }
+          else {}
+        }
+      }
+      else {}
+    }
+    expectUInt(u64.from(sent), 400u64, "both clients joined, and sent 200 each");
     var n1 = 0usize;
     var n2 = 0usize;
     var ok = true;
+    var idA = 0u32;
+    var idB = 0u32;
+    var joined = 0usize;
     var got = 0usize;
     while got < 402usize {
-      let s = next(&mut rxS, 2000i64);
-      if s.view() == "none" { break; }
-      got = got + 1usize;
-      if s.view() == "J1" || s.view() == "J2" { continue; }
-      if s.view().startsWith("M1:") {
-        n1 = n1 + 1usize;
-        if s.view() != numbered("M1:a", n1).view() { ok = false; }
-      } else if s.view().startsWith("M2:") {
-        n2 = n2 + 1usize;
-        if s.view() != numbered("M2:b", n2).view() { ok = false; }
-      } else {
-        ok = false;
+      match rxS.recvTimeout(Duration.fromMillis(2000i64)) {
+        case let Some(e) {
+          got = got + 1usize;
+          match &e {
+            case let &Joined(j) { joined = joined + 1usize; }
+            case let &Message(m) {
+              let text = String.fromBytes(m.data.view());
+              if text.view().startsWith("a") {
+                n1 = n1 + 1usize;
+                if text.view() != numbered("a", n1).view() { ok = false; }
+                if idA == 0u32 { idA = m.id; }
+                if m.id != idA { ok = false; }
+              } else if text.view().startsWith("b") {
+                n2 = n2 + 1usize;
+                if text.view() != numbered("b", n2).view() { ok = false; }
+                if idB == 0u32 { idB = m.id; }
+                if m.id != idB { ok = false; }
+              } else {
+                ok = false;
+              }
+            }
+            else { ok = false; }
+          }
+        }
+        case is None[NetEvent] { break; }
       }
     }
-    expectUInt(u64.from(n1), 200u64, "all 200 of id 1 arrive, past the window of 64");
-    expectUInt(u64.from(n2), 200u64, "and all 200 of id 2");
-    expect(ok, "each in its own order");
+    expectUInt(u64.from(joined), 2u64, "the one stream joined both");
+    expectUInt(u64.from(n1), 200u64, "all 200 of one client arrive");
+    expectUInt(u64.from(n2), 200u64, "and all 200 of the other");
+    expect(ok && idA != idB, "each in its own order, under its own id");
+    clientX.endpoint.shutdown();
+    clientY.endpoint.shutdown();
+    server.endpoint.shutdown();
   }
 
-  // (f) the sink's stop closes the connection, Local
+  // (f) dropping the stream closes the connection, once
   {
     var txA: Sender[NetEvent];
     var rxA: Receiver[NetEvent];
@@ -353,18 +394,19 @@ fn main() i32 {
     var txB: Sender[NetEvent];
     var rxB: Receiver[NetEvent];
     txB, rxB = Channel[NetEvent].make();
-    let sink = makeSink(txB, 8u32);
-    let h: EventHandler = sink;
-    let pair = pairInProcess(channelHandler(txA), 1u32, h, 7u32);
-    expectStr(next(&mut rxB, 1000i64).view(), "J7", "joined");
-    sink.quit();
-    expectStr(next(&mut rxB, 1000i64).view(), "L7:local", "the sink's stop ends its connection Local");
+    let pair, pairEvA, pairEvB = pairInProcess(1u32, 7u32);
+    pumpNetEvents(pairEvA, txA);
+    {
+      var g = steps(pairEvB, 1u32, txB.clone());
+      expectStr(next(&mut rxB, 1000i64).view(), "J7", "joined");
+    }
     expectStr(next(&mut rxA, 1000i64).view(), "J1", "the other end joined");
-    expectStr(next(&mut rxA, 1000i64).view(), "L1:remote", "and hears the other end closed");
+    expectStr(next(&mut rxA, 1000i64).view(), "L1:remote", "and hears the other end closed, once the stream is dropped");
+    expectStr(next(&mut rxA, 300i64).view(), "none", "and hears nothing more");
   }
 
-  // (g) the server's sink hears Joined, then Left when its endpoint shuts down with a
-  // client connected, then one end: after the Left, and once however often shutdown is called
+  // (g) the server's stream hears Joined, then Left when its endpoint shuts down with a
+  // client connected, then its end: after the Left, and once however often shutdown is called
   {
     var txT: Sender[String];
     var rxT: Receiver[String];
@@ -373,17 +415,79 @@ fn main() i32 {
     var rxC: Receiver[NetEvent];
     txC, rxC = Channel[NetEvent].make();
     let cfg = NetConfig.defaults();
-    let h: EventHandler = TextSink(txT);
-    let server = mustListen(SocketAddr.localhost(0u16), cfg, h);
-    let client = mustConnect(SocketAddr.localhost(server.port), cfg, channelHandler(txC));
-    expectStr(nextText(&mut rxT, 3000i64).view(), "J1", "the server's sink heard the client join");
+    let server, serverEv = mustListen(SocketAddr.localhost(0u16), cfg);
+    TextWalker().run(serverEv, txT);
+    let client, clientEv = mustConnect(SocketAddr.localhost(server.port), cfg);
+    pumpNetEvents(clientEv, txC);
+    expectStr(nextText(&mut rxT, 3000i64).view(), "J1", "the server's stream heard the client join");
     expectStr(next(&mut rxC, 3000i64).view(), "J1", "and the client joined");
     server.endpoint.shutdown();
     expectStr(nextText(&mut rxT, 3000i64).view(), "L1:local", "the shutdown ends the connection first");
-    expectStr(nextText(&mut rxT, 3000i64).view(), "END", "and then the sink hears its one end");
+    expectStr(nextText(&mut rxT, 3000i64).view(), "END", "and then the stream ends");
     server.endpoint.shutdown();
     expectStr(nextText(&mut rxT, 300i64).view(), "none", "a second shutdown sends no other");
     client.endpoint.shutdown();
+  }
+
+  // (h) 25 events, in order
+  {
+    var txA: Sender[NetEvent];
+    var rxA: Receiver[NetEvent];
+    txA, rxA = Channel[NetEvent].make();
+    var txB: Sender[NetEvent];
+    var rxB: Receiver[NetEvent];
+    txB, rxB = Channel[NetEvent].make();
+    let pair, pairEvA, pairEvB = pairInProcess(1u32, 7u32);
+    pumpNetEvents(pairEvA, txA);
+    pumpNetEvents(pairEvB, txB);
+    expectStr(next(&mut rxB, 1000i64).view(), "J7", "joined");
+    var i = 1usize;
+    while i <= 25usize {
+      pair.a.sendReliable(bytes(numbered("e", i).view()));
+      i = i + 1usize;
+    }
+    var inOrder = true;
+    i = 1usize;
+    while i <= 25usize {
+      if next(&mut rxB, 1000i64).view() != numbered("M7:e", i).view() { inOrder = false; }
+      i = i + 1usize;
+    }
+    expect(inOrder, "25 events arrive in the order they were sent");
+    pair.a.close();         // so the pumps end
+  }
+
+  // (i) 1000 messages, 100 at a time (the walker is paced by the test, as a slow one would be): none lost
+  {
+    var txA: Sender[NetEvent];
+    var rxA: Receiver[NetEvent];
+    txA, rxA = Channel[NetEvent].make();
+    var txB: Sender[NetEvent];
+    var rxB: Receiver[NetEvent];
+    txB, rxB = Channel[NetEvent].make();
+    let pair, pairEvA, pairEvB = pairInProcess(1u32, 7u32);
+    pumpNetEvents(pairEvA, txA);
+    pumpNetEvents(pairEvB, txB);
+    expectStr(next(&mut rxB, 1000i64).view(), "J7", "joined");
+    var inOrder = true;
+    var seen = 0usize;
+    var sent = 0usize;
+    while sent < 1000usize {
+      var k = 0usize;
+      while k < 100usize {
+        sent = sent + 1usize;
+        pair.a.sendReliable(bytes(numbered("n", sent).view()));
+        k = k + 1usize;
+      }
+      k = 0usize;
+      while k < 100usize {
+        seen = seen + 1usize;
+        if next(&mut rxB, 2000i64).view() != numbered("M7:n", seen).view() { inOrder = false; }
+        k = k + 1usize;
+      }
+    }
+    expect(inOrder, "all 1000 arrive, in order");
+    expectStr(next(&mut rxB, 200i64).view(), "none", "and no more");
+    pair.a.close();         // so the pumps end
   }
   done()
 }

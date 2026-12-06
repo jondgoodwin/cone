@@ -153,6 +153,15 @@ void actorFutureCall(TypeCheckState *pstate, FnCallNode *call);
 // a future's: the 'await' takes the reply itself
 extern INode *actorAwaitOperand;
 
+// The hidden last parameter of the 'next' of what declares the actors
+// package's AsyncIterator or AsyncTwoWayGenerator, which an 'await' alone fills.
+// So is that of what declares a trait whose own 'is' list leads to one, and of
+// an instance meeting the condition of a conditional 'is' that does
+Name *actorStepWakeName();
+INode *actorIsEntryDcl(INode *typeexp);
+int actorNamesStepTrait(INode *typeexp);
+void actorStepParmAdd(StructNode *node, int implements);
+
 // The actors package's Awaitable[R], the generic an 'await' on an operation
 // (an I/O operation) awaits an instance of, found where the parser bound the
 // package; NULL until then

@@ -383,6 +383,33 @@ static int assignTargetsTypeCheck(TypeCheckState *pstate, INode **lvalp) {
     return allok;
 }
 
+// A plain 'var' global is reached through synchronized operations only (rule 3,
+// globalSyncType in stmt/vardcl.c): an atomic's own operations, a lock's. A
+// whole-value '=' on it (or on part of it) is none of them, and races a thread
+// using the synchronized ones, so it is refused outside the module's 'init',
+// which sets a global once as the program starts. '@threadlocal' and
+// '@workgroup' globals are one copy per thread or per workgroup, and a 'let'
+// has its own rules. The store is noted here and judged with the global's
+// declaration (globalStoreNote, globalShareCheckAll), once every type is laid
+// out: a global whose declaration is already refused draws no second error.
+void assignGlobalStoreNote(TypeCheckState *pstate, INode *lval) {
+    if (assignIsAnon(lval) || !isExpNode(lval))
+        return;
+    INode *perm = (INode*)immPerm;
+    uint16_t scope = 0;
+    INode *root = iexpGetStoreLvalInfo(lval, &perm, &scope);
+    if (root == NULL || root->tag != VarDclTag)
+        return;
+    VarDclNode *var = (VarDclNode*)root;
+    if (!(var->scope == 0 || (var->flags & FlagStatic))
+        || (var->dclinfo.facts & (DclThreadLocal | DclWorkgroup))
+        || itypeGetTypeDcl(var->perm) == (INode*)immPerm)
+        return;
+    if (pstate->fn && modInitOf(pstate->fn))
+        return;
+    globalStoreNote(lval, var);
+}
+
 // Type checking for assignment node
 void assignTypeCheck(TypeCheckState *pstate, AssignNode *node) {
     // 'let a, b = values;': the names declared with no type take their values' types first
@@ -396,6 +423,14 @@ void assignTypeCheck(TypeCheckState *pstate, AssignNode *node) {
     }
     if (assignTargetsTypeCheck(pstate, &node->lval) == 0)
         return;
+    if (node->lval->tag == VTupleTag) {
+        INode **elemp;
+        uint32_t cnt;
+        for (nodesFor(((TupleNode*)node->lval)->elems, cnt, elemp))
+            assignGlobalStoreNote(pstate, *elemp);
+    }
+    else
+        assignGlobalStoreNote(pstate, node->lval);
     // A plain '=' to a bare local name stores to it and reads nothing of it
     // (WarnUnusedVar counts those uses apart)
     if (node->assignType == NormalAssign && isNameUseNode(node->lval)) {
@@ -724,10 +759,21 @@ static void assignFlowLvalReads(FlowState *fstate, INode **lvalp) {
         if (flowNewSelf(((StarNode *)*lvalp)->vtexp))
             flowNewSelfThrough(fstate, &((StarNode *)*lvalp)->vtexp);
         else
+        {
             flowLoadValue(fstate, &((StarNode *)*lvalp)->vtexp);
+            // A value an 'if' or a block hands on, written through, is a temporary
+            // its source moves into (flowTempTarget)
+            flowTempTarget(&((StarNode *)*lvalp)->vtexp);
+        }
         break;
     case FldAccessTag:
         assignFlowLvalReads(fstate, &((FnCallNode *)*lvalp)->objfn);
+        break;
+    case IfTag:
+    case BlockTag:
+        // The base is a struct an 'if' or a block gives by value
+        flowLoadValue(fstate, lvalp);
+        flowTempTarget(lvalp);
         break;
     default:
         break;
@@ -738,6 +784,14 @@ void assignFlow(FlowState *fstate, AssignNode **nodep) {
     AssignNode *node = *nodep;
 
     flowAssignValue(fstate, node->lval, &node->rval);
+
+    // A store into one of a region's hooks: what the function runs is checked (shapeHookRecordCheck)
+    if (node->lval->tag == FldAccessTag) {
+        FnCallNode *fa = (FnCallNode *)node->lval;
+        if (fa->methfld && isNameUseNode(fa->methfld) && coreIsRegion(iexpGetDerefTypeDcl(fa->objfn))
+                && shapeIsRegionHookName(&((NameUseNode *)fa->methfld)->namesym->namestr))
+            shapeHookRecordCheck((INode *)node, node->rval, &((NameUseNode *)fa->methfld)->namesym->namestr);
+    }
 
     if (node->lval->tag == VTupleTag) {
         INode **lvalp;

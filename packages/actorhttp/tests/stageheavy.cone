@@ -1,4 +1,4 @@
-// A sink holds about its window (streamservice.cone's Data arm, 'sinkHeld' and the staging
+// A sink holds about its window (bodybuffer.cone's window and the staging
 // buffers). Against a loopback server of the package's own, 'stream' reading:
 //   - 8-byte writes (a megabyte of them) to a reader that does not read for 700 ms: the bytes
 //     the pool holds from the OS grow by about the window and the connection's credit, not
@@ -10,9 +10,8 @@
 //     three paces, the reader hashing what it gets against the hash of the bytes sent, so a
 //     piece sent past a non-empty staging buffer (out of order) is a wrong hash; each ends
 //     whole, before a deadline, with every buffer back in the pool (the window reopened by
-//     the capacity recorded when a buffer was sent);
-//   - the pool taken (hoarded) while a stream is staging: the fetch ends with an Overloaded
-//     failure, the process lives, and a new fetch is served.
+//     the capacity recorded when a buffer was sent).
+// What a stream does while the pool is full is streamshort.cone's.
 // What each stream's reader does is told to the main thread in atomics; 'lentBytes' and
 // 'heldBytes' are the pool's.
 
@@ -26,13 +25,45 @@ import sync use Channel, Sender, Receiver;
 import collections use List, String, AnyError;
 import iobuf use IoBuf, Chain;
 import bufpool;
-import iocore use SocketAddr;
+import iocore use SocketAddr, Cause;
 import http use *;
 import httpclient use Request;
 import actors;
 import aio use IoLimits;
-import actorhttp use HttpClient, Server, ServerConfig, Exchange, FetchError;
+import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpHandler, HttpRequest, HttpResponse, FetchError;
+import stages use PieceItem;
 import testing use *;
+import cancelgroups use Cancelled;
+
+// A body's step in the shape the checks here read: its text, None at the end, else why not
+fn asText(step: Option[Result[IoBuf, AnyError]]) Result[Option[String], FetchError] {
+  match step {
+    case var Some(item) {
+      match item {
+        case var Ok(b) {Ok[Option[String], FetchError](Some[String](String.fromBytes(b.view())))}
+        case let Err(e) {Err[Option[String], FetchError](asFetchError(&e))}
+      }
+    }
+    case is None {Ok[Option[String], FetchError](None[String])}
+  }
+}
+
+// The FetchError a step's error holds; a cut walker's Cancelled as the FetchError of its cause
+fn asFetchError(e: &AnyError) FetchError {
+  match e.downcastRef[FetchError]() {
+    case let Some(fe) {
+      if fe.isCancelled() {FetchError.cancelled()}
+      else if fe.isTimedOut() {FetchError.timedOut()}
+      else {FetchError.failed(fe.failure.clone())}
+    }
+    else {
+      match e.downcastRef[Cancelled]() {
+        case let Some(c) {if c.cause == Cause.TimedOut {FetchError.timedOut()} else {FetchError.cancelled()}}
+        else {FetchError.cancelled()}
+      }
+    }
+  }
+}
 
 struct Tally {
   pub good: Atomic[u64];       // streams that ran whole, the hash right
@@ -135,48 +166,83 @@ fn startsWith(p: &Array[u8], pre: &str) bool {
   p.len >= pre.len && &p[0usize ..< pre.len] == pre
 }
 
-actor Handler {
-  ex: Exchange;
+// m bytes of the body from 'at', taken from the pool with tryMake: None when the pool refuses (the stream then
+// ends in an error, as the old server's write did)
+fn piece(at: u64, m: usize) Option[IoBuf] {
+  let s = pattern(at, m);
+  match IoBuf.tryMake(m) {
+    case var Some(b) {
+      _ = b.append(s.view());
+      Some[IoBuf](b)
+    }
+    else {None[IoBuf]}
+  }
+}
 
-  pub async fn run(self) {
-    let path = String.from(ex.request.path());
+async fn paced(c: u64) yields fn(back: Option[IoBuf]) PieceItem {
+  var k = 0u64;
+  while k < c {
+    match piece(k * 300u64, 300usize) {
+      case var Some(b) {yield Ok[IoBuf, AnyError](b);}
+      else {yield Err[IoBuf, AnyError](AnyError.msg("pool refused")); return;}
+    }
+    let s = await aio.sleep(Duration.fromMillis(3i64));
+    k = k + 1u64;
+  }
+}
+
+// C rounds of: 20 writes of 8 bytes, a write of 40,000, 20 writes of 8 bytes, each 2 ms apart, so that
+// each arrives as a piece of its own: a reader behind has its window full of small pieces, the big
+// piece is staged in a block larger than a small piece, and the small pieces after it find room
+async fn alt(c: u64) yields fn(back: Option[IoBuf]) PieceItem {
+  var at = 0u64;
+  var k = 0u64;
+  while k < c * 41u64 {
+    let m = if k % 41u64 == 20u64 {40000usize} else {8usize};
+    match piece(at, m) {
+      case var Some(b) {yield Ok[IoBuf, AnyError](b); at = at + u64.from(m);}
+      else {yield Err[IoBuf, AnyError](AnyError.msg("pool refused")); return;}
+    }
+    let s = await aio.sleep(Duration.fromMillis(2i64));
+    k = k + 1u64;
+  }
+}
+
+async fn mixed(n: u64, seed: u64, tiny: bool) yields fn(back: Option[IoBuf]) PieceItem {
+  var at = 0u64;
+  var rng = seed + 1u64;
+  while at < n {
+    var m = 8usize;
+    var pause = false;
+    if !tiny {
+      rng = (rng * 1103515245u64 + 12345u64) % 2147483648u64;
+      let c = rng / 256u64 % 6u64;
+      m = if c < 3u64 {8usize} else if c == 3u64 {300usize} else if c == 4u64 {5000usize} else {40000usize};
+      pause = rng / 65536u64 % 11u64 == 0u64;
+    }
+    if u64.from(m) > n - at {m = usize.from(n - at);}
+    match piece(at, m) {
+      case var Some(b) {yield Ok[IoBuf, AnyError](b); at = at + u64.from(m);}
+      else {yield Err[IoBuf, AnyError](AnyError.msg("pool refused")); return;}
+    }
+    if pause {
+      let s = await aio.sleep(Duration.fromMillis(1i64));
+    }
+  }
+}
+
+actor Handler is HttpHandler {
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    let path = String.from(req.path());
     let p = path.view();
+    let head = ResponseHead.make(200u16);
     if startsWith(p, "/paced/") {
       let c = numberAt(p, 7usize).0;
-      ex.start(ResponseHead.make(200u16), BodyLength.sized(c * 300u64));
-      var k = 0u64;
-      while k < c {
-        let w = await ex.write(pattern(k * 300u64, 300usize));
-        match w {
-          case is Ok {}
-          case is Err { return; }
-        }
-        let s = await aio.sleep(Duration.fromMillis(3i64));
-        k = k + 1u64;
-      }
-      let f = await ex.finish();
-      return;
+      return HttpResponse.stream(head, Uni(paced(c)));
     }
     if startsWith(p, "/alt/") {
-      // C rounds of: 20 writes of 8 bytes, a write of 40,000, 20 writes of 8 bytes, each 2 ms apart, so that
-      // each arrives as a piece of its own: a reader behind has its window full of small pieces, the big
-      // piece is staged in a block larger than a small piece, and the small pieces after it find room
       let c = numberAt(p, 5usize).0;
-      ex.start(ResponseHead.make(200u16), BodyLength.sized(c * 40320u64));
-      var at = 0u64;
-      var k = 0u64;
-      while k < c * 41u64 {
-        let m = if k % 41u64 == 20u64 {40000usize} else {8usize};
-        let w = await ex.write(pattern(at, m));
-        match w {
-          case is Ok { at = at + u64.from(m); }
-          case is Err { return; }
-        }
-        let s = await aio.sleep(Duration.fromMillis(2i64));
-        k = k + 1u64;
-      }
-      let f = await ex.finish();
-      return;
+      return HttpResponse.stream(head, Uni(alt(c)));
     }
     var n = 0u64;
     var seed = 0u64;
@@ -189,59 +255,27 @@ actor Handler {
       n = a.0;
       seed = numberAt(p, a.1 + 1usize).0;
     }
-    ex.start(ResponseHead.make(200u16), BodyLength.sized(n));
-    var at = 0u64;
-    var rng = seed + 1u64;
-    var going = true;
-    while going && at < n {
-      var m = 8usize;
-      var pause = false;
-      if !tiny {
-        rng = (rng * 1103515245u64 + 12345u64) % 2147483648u64;
-        let c = rng / 256u64 % 6u64;
-        m = if c < 3u64 {8usize} else if c == 3u64 {300usize} else if c == 4u64 {5000usize} else {40000usize};
-        pause = rng / 65536u64 % 11u64 == 0u64;
-      }
-      if u64.from(m) > n - at {m = usize.from(n - at);}
-      let w = await ex.write(pattern(at, m));
-      match w {
-        case is Ok { at = at + u64.from(m); }
-        case is Err { going = false; }
-      }
-      if pause {
-        let s = await aio.sleep(Duration.fromMillis(1i64));
-      }
-    }
-    if going {
-      let f = await ex.finish();
-    }
+    HttpResponse.stream(head, Uni(mixed(n, seed, tiny)))
   }
+}
+
+fn makeHandler() HttpHandler {
+  let h = Handler();
+  let r: HttpHandler = h;
+  r
 }
 
 actor Acceptor {
   server: Server;
 
   pub async fn open(self, ports: Sender[u16]) {
-    let r = await actorhttp.listen(SocketAddr.localhost(0u16), ServerConfig.make());
+    let r = await actorhttp.listen(SocketAddr.localhost(0u16), ServerConfig.make().routes(HttpRoutes.make().respond("", "/", &makeHandler)));
     var res = r;
     match &mut res {
       case var &mut Ok(ok) {server <-> *ok;}
       case let &mut Err(e) {printStr("listen failed\n"); libc.exit(1i32);}
     }
     ports.send(server.port());
-  }
-
-  pub async fn serve(self) {
-    while true {
-      let n = await server.next();
-      match n {
-        case var Ok(ok) {
-          let h = Handler(ok);
-          h.run();
-        }
-        case let Err(e) {break;}
-      }
-    }
   }
 }
 
@@ -273,7 +307,7 @@ actor Reader {
         }
         var going = true;
         while going {
-          let x = await bs.read();
+          let x = asText(await bs.body.next(None[IoBuf]));
           match x {
             case let Ok(ok) {
               match ok {
@@ -347,7 +381,6 @@ fn main() i32 {
   acceptor.open(ptx.clone());
   let port = prx.recv() || 0u16;
   require(port != 0u16, "the server listens");
-  acceptor.serve();
 
   let wantTiny = expected(tinyBytes);
   let wantMix = expected(393216u64);

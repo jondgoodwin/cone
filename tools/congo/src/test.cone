@@ -32,10 +32,13 @@ struct Tally {
   pub absent: List[String];   // why each example skipped was not built
   pub broken: u64;            // packages that did not build, so nothing of theirs ran
   pub failures: List[String];
+  pub testsBuilt: u64;        // --no-run: tests built, not run
+  pub noRun: bool;            // --no-run given: the summary counts what built
 
   pub fn add(self: &mut, other: &Tally) {
     passed = passed + other.passed;
     failed = failed + other.failed;
+    testsBuilt = testsBuilt + other.testsBuilt;
     skipped = skipped + other.skipped;
     var u = 0usize;
     while u < other.unrun.len() {
@@ -60,12 +63,23 @@ struct Tally {
   pub fn ok(self: &) bool { failed == 0u64 && unbuilt == 0u64 && broken == 0u64 }
 
   pub fn summary(self: &) String {
-    var text = counted(passed + failed + skipped + u64.from(unrun.len()), "test");
-    text <- ": ";
-    text <- passed;
-    text <- " passed, ";
-    text <- failed;
-    text <- " failed";
+    var text = String();
+    if noRun {
+      text = counted(testsBuilt + failed + skipped + u64.from(unrun.len()), "test");
+      text <- ": ";
+      text <- testsBuilt;
+      text <- " built, ";
+      text <- failed;
+      text <- " failed to build";
+    }
+    else {
+      text = counted(passed + failed + skipped + u64.from(unrun.len()), "test");
+      text <- ": ";
+      text <- passed;
+      text <- " passed, ";
+      text <- failed;
+      text <- " failed";
+    }
     // Said only where a test was skipped, so a report without one reads as
     // it always has
     if skipped > 0u64 {
@@ -109,11 +123,12 @@ struct Tally {
       let packages = counted(broken, "package");
       text <- "; ", packages.view(), " did not build";
     }
+    if noRun { text <- "; nothing ran (--no-run)"; }
     text
   }
 }
 
-fn emptyTally() Tally { Tally(0u64, 0u64, 0u64, List[String](), 0u64, 0u64, List[String](), 0u64, List[String]()) }
+fn emptyTally(noRun: bool) Tally { Tally(0u64, 0u64, 0u64, List[String](), 0u64, 0u64, List[String](), 0u64, List[String](), 0u64, noRun) }
 
 // '1 test', '2 tests'
 fn counted(n: u64, word: &str) String {
@@ -574,9 +589,9 @@ fn report(line: &str, detail: &str) {
 // phase 0 runs everything, the package's quiet tests (its manifest's [package]
 // quiet) last; 1 leaves the quiet tests out, and 2 runs only them, for cmdTest
 // to run alone after every package's other tests
-fn testPackage(repo: &Path, pkg: Package, mode: &str, filter: &str, hasFilter: bool, bless: bool,
+fn testPackage(repo: &Path, pkg: Package, mode: &str, filter: &str, hasFilter: bool, bless: bool, noRun: bool,
     defines: &List[String], useCache: bool, strip: bool, lto: bool, phase: i32) Tally {
-  var tally = emptyTally();
+  var tally = emptyTally(noRun);
   if !claimsHost(&pkg) {
     let line = cat(pkg.name.view(), ": skipped, [package] os is ", osList(&pkg).view(), " and this is ", hostSystem());
     say("Result", line.view());
@@ -617,7 +632,7 @@ fn testPackage(repo: &Path, pkg: Package, mode: &str, filter: &str, hasFilter: b
   // Its kernels, where it has them, checked by the Vulkan SDK's validator for
   // Vulkan 1.3, counted as a test; where the SDK is not installed they are
   // only built, and that is said
-  if s.spvs.contains(name.view()) && !hasFilter && phase != 2i32 {
+  if s.spvs.contains(name.view()) && !hasFilter && !noRun && phase != 2i32 {
     let spv = s.spvs[name.view()].clone();
     let spvName = spv.name();
     let v = validateKernels(&spv);
@@ -706,6 +721,37 @@ fn testPackage(repo: &Path, pkg: Package, mode: &str, filter: &str, hasFilter: b
       i = i + 1usize;
       continue;
     }
+    if noRun {
+      // --no-run: built as a run builds it, never run
+      var builtOk = true;
+      var builtDetail = String();
+      let builtDest = s.out.join("tests").join(stem);
+      match buildProgram(&mut s, file, &builtDest) {
+        case is Ok {}
+        case let Err(e) {
+          if !s.missing.isEmpty() {
+            let skippedLine = cat("        test ", stem, " ... skipped (", s.missing.view(), ")");
+            report(skippedLine.view(), "");
+            tally.unrun.push(s.missing.clone());
+            i = i + 1usize;
+            continue;
+          }
+          builtOk = false;
+          builtDetail = e.clone();
+        }
+      }
+      var builtOutcome: &str = "built";
+      if !builtOk { builtOutcome = "FAILED to build"; }
+      let builtLine = cat("        test ", stem, " ... ", builtOutcome);
+      report(builtLine.view(), builtDetail.view());
+      if builtOk { tally.testsBuilt = tally.testsBuilt + 1u64; }
+      else {
+        tally.failed = tally.failed + 1u64;
+        tally.failures.push(cat(name.view(), ": test ", stem));
+      }
+      i = i + 1usize;
+      continue;
+    }
     let verdict = runTest(&mut s, file, bless);
     if verdict.skipped {
       let skippedLine = cat("        test ", stem, " ... skipped (", verdict.detail.view(), ")");
@@ -785,7 +831,7 @@ fn packageManifests(folder: &Path) List[Path] {
 
 // Test the current package; or, in a folder of packages that is not a
 // package itself (a registry folder such as packages/), each package in it
-fn cmdTest(filter: &str, hasFilter: bool, release: bool, bless: bool, defines: &List[String], noCache: bool, strip: bool, lto: bool) i32 {
+fn cmdTest(filter: &str, hasFilter: bool, release: bool, bless: bool, noRun: bool, defines: &List[String], noCache: bool, strip: bool, lto: bool) i32 {
   var mode: &str = "debug";
   if release { mode = "release"; }
   let repo = findRepo();
@@ -798,7 +844,7 @@ fn cmdTest(filter: &str, hasFilter: bool, release: bool, bless: bool, defines: &
   var manifests = List[Path]();
   if !fs.isFile(&own) { manifests = packageManifests(&here); }
   if manifests.len() == 0usize { manifests.push(currentManifest()); }
-  var total = emptyTally();
+  var total = emptyTally(noRun);
   // Over several packages, each package's quiet tests wait (phase 1) and run
   // after all of them, one at a time with nothing else running (phase 2)
   let several = manifests.len() > 1usize;
@@ -813,7 +859,7 @@ fn cmdTest(filter: &str, hasFilter: bool, release: bool, bless: bool, defines: &
       case let Err(e) { fail(e.clone()); }
     }
     if several && pkg.quiet.len() > 0usize && claimsHost(&pkg) { withQuiet.push(i); }
-    let tally = testPackage(&repo, pkg, mode, filter, hasFilter, bless, defines, !noCache, strip, lto, phase);
+    let tally = testPackage(&repo, pkg, mode, filter, hasFilter, bless, noRun, defines, !noCache, strip, lto, phase);
     total.add(&tally);
     i = i + 1usize;
   }
@@ -826,12 +872,12 @@ fn cmdTest(filter: &str, hasFilter: bool, release: bool, bless: bool, defines: &
         case var Ok(ok) { pkg <-> ok; }
         case let Err(e) { fail(e.clone()); }
       }
-      let tally = testPackage(&repo, pkg, mode, filter, hasFilter, bless, defines, !noCache, strip, lto, 2i32);
+      let tally = testPackage(&repo, pkg, mode, filter, hasFilter, bless, noRun, defines, !noCache, strip, lto, 2i32);
       total.add(&tally);
       j = j + 1usize;
     }
   }
-  if hasFilter && total.passed + total.failed + total.skipped + u64.from(total.unrun.len()) + total.built + total.unbuilt + u64.from(total.absent.len()) + total.broken == 0u64 {
+  if hasFilter && total.passed + total.testsBuilt + total.failed + total.skipped + u64.from(total.unrun.len()) + total.built + total.unbuilt + u64.from(total.absent.len()) + total.broken == 0u64 {
     fail(cat("no test or example has '", filter, "' in its name"));
   }
   if manifests.len() > 1usize {

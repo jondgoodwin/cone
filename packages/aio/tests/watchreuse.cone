@@ -1,0 +1,197 @@
+// A cancel group's watch left behind by a datagram receive, asked about while
+// the record it names is taken again for other operations (row 1119).
+//
+// A receive that waits on its worker hooks a watch in its group. The watch stays
+// when the receive ends; a later receive's watch in the same group asks it
+// whether it is gone and drops it. By then the record is free, or another thread
+// has it for its own operation. Two actors pass one datagram back and forth, each
+// receive under one group (a watch each, each dropping the ones before), while
+// two more send without pause to a socket nobody reads, taking and refilling the
+// records the receives gave back. Then the group is cancelled with a receive
+// waiting: that receive alone answers Cancelled, and every send, before and
+// after, answers its count, so no old watch ended another's operation.
+//
+// What this run cannot show is a data race between the question and the refill:
+// ThreadSanitizer does (the question reads the record's generation alone,
+// atomically: iocore's holdsOp).
+//
+// At the end every buffer is home and every record dissolved.
+
+mod watchreuse;
+
+import testing use *;
+import iobuf use IoBuf, stats;
+import iocore use SocketAddr, IoError, CancelGroup;
+import time use Duration;
+import thread;
+import actors;
+import aio use UdpSocket, UdpSender, IoLimits;
+
+const rounds = 2000u64;
+const noiseMost = 200000u64;
+const noisy = 2u64;
+
+struct Got {
+  pub rounds: Atomic[u64];        // receives answered with the datagram sent them
+  pub sends: Atomic[u64];         // the pair's sends answered with their count
+  pub cancelled: Atomic[u64];     // 1 if the waiting receive answered Cancelled at the group's cancel
+  pub noise: Atomic[u64];         // noise sends made
+  pub noiseBad: Atomic[u64];      // noise sends not answered with their count
+  pub stop: Atomic[u64];          // 1 once the noise is to end
+  pub waiting: Atomic[u64];       // 1 once the first of the pair is at its last receive
+  pub pairDone: Atomic[u64];      // how many of the pair have ended
+  pub noiseDone: Atomic[u64];     // how many noise actors have ended
+}
+
+let got: Got;
+
+fn @initpure init() {
+  got = Got(Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64),
+    Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64),
+    Atomic[u64].of(0u64));
+}
+
+fn udpOf(r: Result[UdpSocket, IoError]) UdpSocket {
+  var res = r;
+  var s = UdpSocket.none();
+  match &mut res {
+    case var &mut Ok(ok) {s <-> *ok;}
+    case let &mut Err(e) {panic("udpOf: the operation failed");}
+  }
+  s
+}
+
+fn portOf(r: Result[SocketAddr, IoError]) u16 {
+  match r {
+    case let Ok(a) {a.port()}
+    else {0u16}
+  }
+}
+
+// 8 bytes, each i
+fn datagram(i: u8) IoBuf {
+  var b = IoBuf(64usize);
+  let w = b.whole();
+  var j = 0usize;
+  while j < 8usize {
+    w[j] = i;
+    j = j + 1usize;
+  }
+  b.setLen(8usize);
+  b
+}
+
+actor Noise {
+  pub async fn run(self, s: UdpSender, sink: SocketAddr) {
+    var i = 0u64;
+    while got.stop.load() == 0u64 && i < noiseMost {
+      let r = await s.sendTo(sink, datagram(7u8));
+      var ok = false;
+      match r {
+        case let Ok(n) {ok = n == 8usize;}
+        else {}
+      }
+      if !ok {got.noiseBad.add(1u64);}
+      i = i + 1u64;
+    }
+    got.noise.add(i);
+    got.noiseDone.add(1u64);
+  }
+}
+
+// One of the pair. The first sends before it receives, the other after
+actor Side {
+  pub async fn run(self, s: UdpSocket, to: SocketAddr, g: CancelGroup, first: bool) {
+    var i = 0u64;
+    while i < rounds {
+      let mark = u8.from(i % 251u64);
+      if first {
+        let sent = await s.sendTo(to, datagram(mark));
+        match sent {
+          case let Ok(n) {if n == 8usize {got.sends.add(1u64);}}
+          else {}
+        }
+      }
+      var r = await s.recvFromIn(IoBuf(64usize), IoLimits.within(g));
+      match &mut r {
+        case var &mut Ok(ok) {
+          if ok.buf.len() == 8usize && ok.buf.view()[0usize] == mark {got.rounds.add(1u64);}
+        }
+        else {}
+      }
+      if !first {
+        let sent = await s.sendTo(to, datagram(mark));
+        match sent {
+          case let Ok(n) {if n == 8usize {got.sends.add(1u64);}}
+          else {}
+        }
+      }
+      i = i + 1u64;
+    }
+    // The first waits for a datagram nobody sends, until the group is cancelled
+    if first {
+      got.waiting.store(1u64);
+      let last = await s.recvFromIn(IoBuf(64usize), IoLimits.within(g));
+      match last {
+        case let Err(e) {if aio.isCancelled(e) {got.cancelled.store(1u64);}}
+        else {}
+      }
+    }
+    got.pairDone.add(1u64);
+  }
+}
+
+actor Setup {
+  pub async fn run(self, g: CancelGroup) {
+    let a = udpOf(await aio.bindUdp(SocketAddr.localhost(0u16)));
+    let b = udpOf(await aio.bindUdp(SocketAddr.localhost(0u16)));
+    let out = udpOf(await aio.bindUdp(SocketAddr.localhost(0u16)));
+    let sink = udpOf(await aio.bindUdp(SocketAddr.localhost(0u16)));
+    let pa = portOf(await a.localAddr());
+    let pb = portOf(await b.localAddr());
+    let ps = portOf(await sink.localAddr());
+    var k = 0u64;
+    while k < noisy {
+      let n = Noise();
+      n.run(out.sender(), SocketAddr.localhost(ps));
+      k = k + 1u64;
+    }
+    let one = Side();
+    one.run(a, SocketAddr.localhost(pb), g, true);
+    let two = Side();
+    two.run(b, SocketAddr.localhost(pa), g, false);
+    // 'out' and 'sink' stay open until the noise has ended
+    while got.noiseDone.load() < noisy {
+      let pause = await aio.sleep(Duration.fromMillis(5i64));
+    }
+  }
+}
+
+// Wait for the count to reach n
+fn waitFor(count: &Atomic[u64], n: u64) {
+  while count.load() < n {thread.sleep(Duration.fromMillis(1i64));}
+}
+
+fn main() i32 {
+  initAll();
+  let g = CancelGroup.make();
+  {
+    let setup = Setup();
+    setup.run(g);
+    waitFor(&got.waiting, 1u64);
+    thread.sleep(Duration.fromMillis(100i64));
+    expect(g.cancel(), "the group was live");
+    waitFor(&got.pairDone, 2u64);
+    got.stop.store(1u64);
+    waitFor(&got.noiseDone, noisy);
+  }
+  finalAll();
+  expectUInt(got.rounds.load(), rounds * 2u64, "every receive answered with the datagram sent it");
+  expectUInt(got.sends.load(), rounds * 2u64, "every send of the pair answered its count");
+  expectUInt(got.cancelled.load(), 1u64, "the waiting receive answered Cancelled at the group's cancel");
+  expect(got.noise.load() >= noisy * 100u64, "the noise sends ran beside the pair");
+  expectUInt(got.noiseBad.load(), 0u64, "no noise send was ended by another operation's watch");
+  expectUInt(stats().lent, 0u64, "every buffer came home");
+  expectUInt(aio.opStats().inUse, 0u64, "every record dissolved");
+  done()
+}

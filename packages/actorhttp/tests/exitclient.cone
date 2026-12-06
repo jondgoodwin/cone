@@ -11,7 +11,7 @@ import collections use String;
 import iocore use SocketAddr, IoError;
 import actors;
 import aio use Socket;
-import actorhttp use HttpClient, Server, ServerConfig;
+import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpResponse;
 
 fn socketOf(r: Result[Socket, IoError]) Socket {
   var res = r;
@@ -23,12 +23,12 @@ fn socketOf(r: Result[Socket, IoError]) Socket {
   s
 }
 
-// Answers every request until the program ends: one 'next' awaited at all times
+// Answers every request until the program ends: one 'next' (the queue route) awaited at all times
 actor Front {
   server: Server;
 
   pub async fn run(self, port: OneshotSender[u16]) {
-    var res = await actorhttp.listen(SocketAddr.localhost(0u16), ServerConfig.make());
+    var res = await actorhttp.listen(SocketAddr.localhost(0u16), ServerConfig.make().routes(HttpRoutes.make().queue("", "/")));
     match &mut res {
       case var &mut Ok(ok) {server <-> *ok;}
       else {panic("listen failed");}
@@ -39,8 +39,8 @@ actor Front {
       let n = await server.next();
       match n {
         case var Ok(ok) {
-          var ex = ok;
-          ex.text(200u16, "hi\n");
+          let request, reply = ok.(request, reply);
+          reply.answer(HttpResponse.bytes(200u16, String.from("hi\n")));
         }
         case let Err(e) {break;}
       }

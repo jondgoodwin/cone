@@ -1,0 +1,241 @@
+// The writer: the exact text of a built tree, texts and keys that need quotes, floats, several
+// documents, what it refuses, and round trips (a text read, written and read again gives the same
+// tree, and every text and key of a tricky list comes back as itself).
+
+mod writer;
+
+import testing use *;
+import collections use *;
+import yaml use *;
+
+fn dumpText(s: &str) String {
+  var out = String();
+  out.append("\"");
+  var i = 0usize;
+  while i < s.len {
+    let c = s[i];
+    if c == '\n' { out.append("\\n"); }
+    else if c == '\t' { out.append("\\t"); }
+    else { out.appendByte(c); }
+    i = i + 1usize;
+  }
+  out.append("\"");
+  out
+}
+
+fn dump(v: &YamlValue) String {
+  var out = String();
+  match v {
+    case is Null { out.append("null"); }
+    case let Bool(b) { if *b { out.append("true"); } else { out.append("false"); } }
+    case let Int(n) { let s = String() <- *n; out.append("i"); out.append(s.view()); }
+    case let Float(x) { let s = String() <- *x; out.append("f"); out.append(s.view()); }
+    case let Text(t) { let s = dumpText(t.view()); out.append(s.view()); }
+    case let Seq(a) {
+      out.append("[");
+      var i = 0usize;
+      while i < a.len() {
+        if i > 0usize { out.append(", "); }
+        let s = dump(&a[i]);
+        out.append(s.view());
+        i = i + 1usize;
+      }
+      out.append("]");
+    }
+    case let Map(m) {
+      out.append("{");
+      var i = 0usize;
+      while i < m.len() {
+        if i > 0usize { out.append(", "); }
+        let k = dumpText(m[i].key.view());
+        out.append(k.view());
+        out.append(": ");
+        let s = dump(&m[i].value);
+        out.append(s.view());
+        i = i + 1usize;
+      }
+      out.append("}");
+    }
+  }
+  out
+}
+
+fn dumpAll(text: &Array[u8]) String {
+  var out = String();
+  match parseYaml(text) {
+    case let Ok(docs) {
+      var i = 0usize;
+      while i < docs.len() {
+        if i > 0usize { out.append(" | "); }
+        let d = dump(&docs[i]);
+        out.append(d.view());
+        i = i + 1usize;
+      }
+    }
+    case let Err(e) { out.append("ERROR: "); let m = String() <- e; out.append(m.view()); }
+  }
+  out
+}
+
+// The one value of text, or Null
+fn one(text: &Array[u8]) YamlValue {
+  match parseYaml(text) {
+    case let Ok(docs) { if docs.len() > 0usize { docs[0usize].clone() } else { YamlValue.Null } }
+    case let Err(e) { YamlValue.Null }
+  }
+}
+
+fn written(v: &YamlValue) String {
+  match writeYaml(v) {
+    case let Ok(t) { t }
+    case let Err(e) { String() <- e }
+  }
+}
+
+fn says(v: &YamlValue, want: &Array[u8], label: &Array[u8]) {
+  let got = written(v);
+  expectStr(got.view(), want, label);
+}
+
+// text read, written, and read again: the same tree
+fn roundTrips(text: &Array[u8], label: &Array[u8]) {
+  let v = one(text);
+  let w = written(&v);
+  let back = one(w.view());
+  let a = dump(&v);
+  let b = dump(&back);
+  expectStr(b.view(), a.view(), label);
+}
+
+fn main() i32 {
+  // -------- exact text --------
+  var m = YamlValue.newMap();
+  m.set("name", YamlValue.fromText("demo"));
+  m.set("count", YamlValue.fromInt(3i64));
+  m.set("on", YamlValue.fromBool(true));
+  m.set("ratio", YamlValue.fromFloat(0.5));
+  m.set("none", YamlValue.Null);
+  var ports = YamlValue.newSeq();
+  ports.push(YamlValue.fromInt(80i64));
+  ports.push(YamlValue.fromInt(443i64));
+  m.set("ports", ports);
+  var inner = YamlValue.newMap();
+  inner.set("a", YamlValue.fromText("x y"));
+  inner.set("b", YamlValue.newSeq());
+  inner.set("c", YamlValue.newMap());
+  m.set("inner", inner);
+  var items = YamlValue.newSeq();
+  var item = YamlValue.newMap();
+  item.set("k", YamlValue.fromInt(1i64));
+  item.set("l", YamlValue.fromInt(2i64));
+  items.push(item);
+  var pair = YamlValue.newSeq();
+  pair.push(YamlValue.fromText("p"));
+  pair.push(YamlValue.fromText("q"));
+  items.push(pair);
+  items.push(YamlValue.fromText("z"));
+  m.set("items", items);
+  says(&m, "name: demo\ncount: 3\non: true\nratio: 0.5\nnone: null\nports:\n  - 80\n  - 443\ninner:\n  a: x y\n  b: []\n  c: {}\nitems:\n  - k: 1\n    l: 2\n  - - p\n    - q\n  - z\n", "a mapping");
+  says(&YamlValue.fromText("hello"), "hello\n", "a plain text document");
+  says(&YamlValue.fromInt(42i64), "42\n", "an integer document");
+  says(&YamlValue.newSeq(), "[]\n", "an empty sequence document");
+  says(&YamlValue.Null, "null\n", "a null document");
+
+  // -------- quoting --------
+  var q = YamlValue.newSeq();
+  q.push(YamlValue.fromText("true"));
+  q.push(YamlValue.fromText("12"));
+  q.push(YamlValue.fromText("null"));
+  q.push(YamlValue.fromText(""));
+  q.push(YamlValue.fromText("a: b"));
+  q.push(YamlValue.fromText(" lead"));
+  q.push(YamlValue.fromText("x#y"));
+  q.push(YamlValue.fromText("two\nlines"));
+  q.push(YamlValue.fromText("tab\there"));
+  q.push(YamlValue.fromText("say \"hi\" \\"));
+  q.push(YamlValue.fromText("yes"));
+  q.push(YamlValue.fromText("v1.2.3"));
+  q.push(YamlValue.fromText("é"));
+  q.push(YamlValue.fromText("two  spaces"));
+  q.push(YamlValue.fromText("trail "));
+  q.push(YamlValue.fromText("\x01"));
+  says(&q, "- \"true\"\n- \"12\"\n- \"null\"\n- \"\"\n- \"a: b\"\n- \" lead\"\n- \"x#y\"\n- \"two\\nlines\"\n- \"tab\\there\"\n- \"say \\\"hi\\\" \\\\\"\n- yes\n- v1.2.3\n- \"é\"\n- \"two  spaces\"\n- \"trail \"\n- \"\\x01\"\n", "texts that need quotes");
+
+  var km = YamlValue.newMap();
+  km.set("plain", YamlValue.fromInt(1i64));
+  km.set("with space", YamlValue.fromInt(2i64));
+  km.set("true", YamlValue.fromInt(3i64));
+  km.set("1", YamlValue.fromInt(4i64));
+  km.set("", YamlValue.fromInt(5i64));
+  km.set("<<", YamlValue.fromInt(6i64));
+  km.set("a: b", YamlValue.fromInt(7i64));
+  says(&km, "plain: 1\nwith space: 2\n\"true\": 3\n\"1\": 4\n\"\": 5\n\"<<\": 6\n\"a: b\": 7\n", "keys that need quotes");
+
+  // -------- floats --------
+  var fl = YamlValue.newSeq();
+  fl.push(YamlValue.fromFloat(5.0));
+  fl.push(YamlValue.fromFloat(-2.5));
+  fl.push(YamlValue.fromFloat(1.0e100));
+  fl.push(YamlValue.fromFloat(1.0 / 0.0));
+  fl.push(YamlValue.fromFloat(-1.0 / 0.0));
+  fl.push(YamlValue.fromFloat(0.0 / 0.0));
+  let flw = written(&fl);
+  let flb = dump(&one(flw.view()));
+  expectStr(flb.view(), "[f5.0, f-2.5, f1e+100, finf, f-inf, fnan]", "floats read back");
+  expectBool(flw.view().len > 0usize && one(flw.view()).len() == 6usize, true, "six floats");
+
+  // -------- several documents --------
+  var docs = YamlDocuments();
+  docs.push(one("a: 1\n"));
+  docs.push(one("- x\n- y\n"));
+  docs.push(YamlValue.fromText("s"));
+  docs.push(YamlValue.Null);
+  match writeYamlDocuments(&docs) {
+    case let Ok(t) {
+      expectStr(t.view(), "---\na: 1\n---\n- x\n- y\n---\ns\n---\nnull\n", "documents written");
+      let back = dumpAll(t.view());
+      expectStr(back.view(), "{\"a\": i1} | [\"x\", \"y\"] | \"s\" | null", "documents read back");
+    }
+    case let Err(e) { expect(false, "documents refused"); }
+  }
+  match writeYamlDocuments(&YamlDocuments()) {
+    case let Ok(t) { expectStr(t.view(), "", "no documents, no text"); }
+    case let Err(e) { expect(false, "none refused"); }
+  }
+
+  // -------- what it refuses --------
+  var es = List[YamlEntry]();
+  es.push(YamlEntry(String.from("k"), YamlValue.fromInt(1i64)));
+  es.push(YamlEntry(String.from("k"), YamlValue.fromInt(2i64)));
+  let dup = YamlValue.Map(es);
+  says(&dup, "a key is used twice in one mapping", "a key twice");
+  var deep = YamlValue.fromInt(1i64);
+  var d = 0usize;
+  while d < 101usize {
+    var s = YamlValue.newSeq();
+    s.push(deep);
+    deep = s;
+    d = d + 1usize;
+  }
+  says(&deep, "the collections nest deeper than the cap", "101 levels");
+  var ok100 = YamlValue.fromInt(1i64);
+  d = 0usize;
+  while d < 100usize {
+    var s = YamlValue.newSeq();
+    s.push(ok100);
+    ok100 = s;
+    d = d + 1usize;
+  }
+  expectBool(writeYaml(&ok100) is Ok, true, "100 levels are written");
+
+  // -------- round trips --------
+  roundTrips("a: 1\nb: [x, 2.5, true, null, 'q: r']\nc:\n  - d: e\n    f: [1, 2]\n  - - g\n    - h\n", "a mixed document");
+  roundTrips("t: \"tab\\there\\nnew\"\nu: |\n  one\n  two\nv: >\n  fold\n  me\n", "escapes and block scalars");
+  roundTrips("[0x1F, 0o17, 007, 1e3, .inf, -.inf, 9223372036854775808, yes, '12', '', ~]\n", "scalars");
+  roundTrips("a: &x [1, 2]\nb: *x\n", "anchors become copies");
+  roundTrips("{a: {b: {c: []}}, d: {}}\n", "empty collections");
+  roundTrips("\"a b\": 1\n'1': 2\n\"\": 3\n", "quoted keys");
+  roundTrips("- 'é ü 日本'\n- \"\\U0001F600\"\n", "UTF-8");
+
+  done()
+}

@@ -915,6 +915,7 @@ static int genericTraitInstanceVet(INode *node) {
 // against. NULL where the type has none, or has several, which say nothing.
 static FnDclNode *genericMatchMethodArity(INode *binding, uint32_t wanted);
 static FnDclNode *genericMatchMethod(INode *binding, FnDclNode *traitmeth) {
+    fnSigDemand(traitmeth);
     return genericMatchMethodArity(binding, ((FnSigNode*)itypeGetTypeDcl(traitmeth->vtype))->parms->used);
 }
 
@@ -943,6 +944,7 @@ static FnDclNode *genericMatchMethodArity(INode *binding, uint32_t wanted) {
     FnDclNode *found = NULL;
     while (cnt--) {
         FnDclNode *cand = (FnDclNode*)*candp++;
+        fnSigDemand(cand);
         if (cand->vtype == NULL || ((FnSigNode*)itypeGetTypeDcl(cand->vtype))->parms->used != wanted)
             continue;
         if (found)
@@ -1901,8 +1903,9 @@ static void genericDemandMatch(StructNode *trait, StructNode *type) {
             inodeTypeCheckAny(&tstate, nodesp);
         }
         INode *binding = namespaceFind(&type->namespace, ((FnDclNode*)*nodesp)->namesym);
+        // Fitting compares signatures, so a candidate's body is not checked from here (row 1103)
         if (binding)
-            fnCallDemandCandidates(binding);
+            fnCallDemandSignatures(binding);
     }
 }
 
@@ -2241,6 +2244,7 @@ static void genericSigCat(char *buf, size_t size, FnDclNode *fn);
 
 // Does this method meet the signature, after its receiver?
 static int genericMethodTakesSig(FnDclNode *meth, FnSigNode *sig) {
+    fnSigDemand(meth);
     if (meth->vtype == NULL || meth->genericinfo || !(meth->flags & FlagMethFld))
         return 0;
     FnSigNode *msig = (FnSigNode*)itypeGetTypeDcl(meth->vtype);
@@ -4499,10 +4503,9 @@ int genericAliasExpand(TypeCheckState *pstate, FnCallNode **nodep) {
     FnCallNode *node = *nodep;
     if (!(node->flags & FlagIndex) || node->methfld != NULL || !isNameUseNode(node->objfn))
         return 0;
-    INode *dcl = ((NameUseNode*)node->objfn)->dclnode;
-    if (dcl == NULL || dcl->tag != AliasDclTag || ((AliasDclNode*)dcl)->genericinfo == NULL)
+    AliasDclNode *alias = aliasDclGeneric(((NameUseNode*)node->objfn)->dclnode);
+    if (alias == NULL)
         return 0;
-    AliasDclNode *alias = (AliasDclNode*)dcl;
     GenericInfo *info = alias->genericinfo;
     uint32_t expected = info->parms->used;
     uint32_t given = node->args ? node->args->used : 0;
@@ -4578,6 +4581,8 @@ int genericSubstitute(TypeCheckState *pstate, FnCallNode **srcgencallp, INode *e
     GenericInfo *genericinfo = genericGetInfo(nodetoclone);
     if (!genericinfo)
         return 0;
+    if (nodetoclone->tag == FnDclTag)
+        fnSigDemand((FnDclNode*)nodetoclone);
     Name *name = inodeGetName(nodetoclone);
 
     // Decide whether generic requires inference of type parameters
@@ -4696,6 +4701,226 @@ int genericSubstitute(TypeCheckState *pstate, FnCallNode **srcgencallp, INode *e
     return 0;
 }
 
+FnDclNode *genericOwnerProxy(FnDclNode *method) {
+    fnSigDemand(method);
+    StructNode *owner = (StructNode*)inodeGetOwner((INode*)method);
+    FnDclNode *proxy = (FnDclNode*)memAllocBlk(sizeof(FnDclNode));
+    *proxy = *method;
+    GenericInfo *info = (GenericInfo*)memAllocBlk(sizeof(GenericInfo));
+    *info = *owner->genericinfo;
+    info->parms = newNodes(4);
+    INode **nodesp;
+    uint32_t cnt;
+    for (nodesFor(owner->genericinfo->parms, cnt, nodesp))
+        nodesAdd(&info->parms, *nodesp);
+    if (method->genericinfo) {
+        for (nodesFor(method->genericinfo->parms, cnt, nodesp))
+            nodesAdd(&info->parms, *nodesp);
+    }
+    // Both sets of bounds say what a parameter is
+    info->where = NULL;
+    Nodes *wheres[2] = {owner->genericinfo->where, method->where};
+    for (int i = 0; i < 2; ++i) {
+        if (wheres[i] == NULL)
+            continue;
+        if (info->where == NULL)
+            info->where = newNodes(4);
+        for (nodesFor(wheres[i], cnt, nodesp))
+            nodesAdd(&info->where, *nodesp);
+    }
+    proxy->genericinfo = info;
+    proxy->where = info->where;
+    return proxy;
+}
+
+// What the signature of a generic type's own function means by the type written
+// bare, or 'Self', in its return type: the type with its parameters, 'Bag[T]',
+// so that where the value goes can say what they are. 'Bag', 'Option[Bag]' and
+// '&Self' are copied that far; any other part is as written.
+static INode *genericOwnerResult(StructNode *owner, INode *type) {
+    if (type == NULL)
+        return type;
+    if (isNameUseNode(type))
+        return ((NameUseNode*)type)->dclnode && itypeGetTypeDcl(type) == (INode*)owner
+            ? genericResultTemplate(owner, owner->genericinfo) : type;
+    if (type->tag == FnCallTag && ((FnCallNode*)type)->args) {
+        FnCallNode *copy = (FnCallNode*)memAllocBlk(sizeof(FnCallNode));
+        *copy = *(FnCallNode*)type;
+        copy->args = newNodes(((FnCallNode*)type)->args->used);
+        INode **argsp;
+        uint32_t cnt;
+        for (nodesFor(((FnCallNode*)type)->args, cnt, argsp))
+            nodesAdd(&copy->args, genericOwnerResult(owner, *argsp));
+        return (INode*)copy;
+    }
+    if (type->tag == RefTag || type->tag == ArrayRefTag || type->tag == VirtRefTag) {
+        RefNode *copy = (RefNode*)memAllocBlk(sizeof(RefNode));
+        *copy = *(RefNode*)type;
+        copy->vtexp = genericOwnerResult(owner, copy->vtexp);
+        return (INode*)copy;
+    }
+    return type;
+}
+
+// What one candidate's arguments, bounds and expected type say of the type's
+// parameters: the type arguments, in the parameters' order, NULL for one that
+// nothing says. NULL when the arguments disagree or are too many; 'report' asks
+// for that to be said.
+static FnCallNode *genericOwnerArgs(TypeCheckState *pstate, FnCallNode *node, FnDclNode *method,
+        INode *expectType, int report) {
+    fnSigDemand(method);
+    StructNode *owner = (StructNode*)inodeGetOwner((INode*)method);
+    FnDclNode *proxy = genericOwnerProxy(method);
+    Nodes *parms = proxy->genericinfo->parms;
+    FnCallNode *inferred = newFnCallNode(newNameUseFromDclNode((INode*)owner, (INode*)node), parms->used);
+    inodeLexCopy((INode*)inferred, (INode*)node);
+    for (uint32_t i = 0; i < parms->used; ++i)
+        nodesAdd(&inferred->args, (INode*)NULL);
+    FnSigNode sig = *(FnSigNode*)itypeGetTypeDcl(method->vtype);
+    sig.rettype = genericOwnerResult(owner, sig.rettype);
+    uint32_t nargs = node->args ? node->args->used : 0;
+    ErrorTrial trial;
+    if (!report) {
+        // A candidate this call cannot be for says nothing
+        if (nargs > sig.parms->used || (nargs < sig.parms->used
+            && ((VarDclNode*)nodesGet(sig.parms, nargs))->value == NULL))
+            return NULL;
+        errorTrialBegin(&trial, closureSerialNow());
+    }
+    int ok = genericInferFnParms(pstate, parms, &sig, NULL, node->args, 0, (INode*)node, inferred,
+        proxy->where, expectType, "generic function");
+    if (!report) {
+        ok = errorTrialEnd(&trial) && ok;
+        genericTrialPurge();
+    }
+    if (!ok)
+        return NULL;
+    // The type's own arguments; the function's are inferred again from its
+    // instance's signature, as any generic method's are
+    inferred->args->used = owner->genericinfo->parms->used;
+    return inferred;
+}
+
+// Does every parameter have its argument?
+static int genericOwnerArgsSaid(FnCallNode *inferred) {
+    INode **argsp;
+    uint32_t cnt;
+    for (nodesFor(inferred->args, cnt, argsp))
+        if (*argsp == NULL)
+            return 0;
+    return 1;
+}
+
+// 'Bag[i64]', for a message
+static void genericOwnerSpell(char *buf, size_t size, FnCallNode *inferred) {
+    StructNode *owner = (StructNode*)nameUseGetDcl((NameUseNode*)inferred->objfn);
+    size_t used = snprintf(buf, size, "%s[", &owner->namesym->namestr);
+    INode **argsp;
+    uint32_t cnt;
+    int first = 1;
+    for (nodesFor(inferred->args, cnt, argsp)) {
+        if (used + 2 >= size)
+            break;
+        if ((*argsp)->tag == ULitTag)
+            used += snprintf(buf + used, size - used, "%s%llu", first ? "" : ", ",
+                (unsigned long long)((ULitNode*)*argsp)->uintlit);
+        else {
+            // Spelled with its own arguments, 'Option[i64]'
+            char argname[160];
+            genericTypeSpell(argname, sizeof(argname), *argsp);
+            used += snprintf(buf + used, size - used, "%s%s", first ? "" : ", ", argname);
+        }
+        first = 0;
+    }
+    if (used + 2 < size)
+        snprintf(buf + used, size - used, "]");
+}
+
+// Nothing says what one of the type's parameters is
+static void genericOwnerMissing(FnCallNode *node, FnDclNode *method, FnCallNode *inferred) {
+    StructNode *owner = (StructNode*)inodeGetOwner((INode*)method);
+    Nodes *genparms = owner->genericinfo->parms;
+    char missing[200] = "";
+    char all[200] = "";
+    size_t mused = 0, aused = 0;
+    uint32_t nmissing = 0;
+    for (uint32_t j = 0; j < genparms->used; ++j) {
+        char *pname = &((GenVarDclNode*)nodesGet(genparms, j))->namesym->namestr;
+        if (aused + 40 < sizeof(all))
+            aused += snprintf(all + aused, sizeof(all) - aused, "%s%s", j ? ", " : "", pname);
+        if (inferred == NULL || nodesGet(inferred->args, j) == NULL) {
+            if (mused + 40 < sizeof(missing))
+                mused += snprintf(missing + mused, sizeof(missing) - mused, "%s%s", nmissing ? ", " : "", pname);
+            ++nmissing;
+        }
+    }
+    char *ownername = &owner->namesym->namestr;
+    // The name written: an overload name's where one is
+    char *written = &(isNameUseNode(node->objfn) ? ((NameUseNode*)node->objfn)->namesym : method->namesym)->namestr;
+    errorMsgNode((INode*)node, ErrorInvType,
+        "Could not infer the type parameter%s %s of %s, since neither the arguments of %s.%s nor where its value goes say %s. Write the type arguments out: %s[%s].%s(...).",
+        nmissing == 1 ? "" : "s", missing, ownername, ownername, written,
+        nmissing == 1 ? "what it is" : "what they are", ownername, all, written);
+}
+
+INode *genericInferOwner(TypeCheckState *pstate, FnCallNode *node, Nodes *candidates, INode *expectType,
+        Nodes **inferredcands) {
+    INode **candp;
+    uint32_t cnt;
+    FnCallNode *chosen = NULL;
+    *inferredcands = newNodes(candidates->used);
+
+    // One candidate is judged as a generic function named alone is, with its
+    // own reports; several drop out quietly
+    if (candidates->used == 1) {
+        FnDclNode *method = (FnDclNode*)nodesGet(candidates, 0);
+        chosen = genericOwnerArgs(pstate, node, method, expectType, 1);
+        if (chosen == NULL)
+            return NULL;
+        if (!genericOwnerArgsSaid(chosen)) {
+            genericOwnerMissing(node, method, chosen);
+            return NULL;
+        }
+        nodesAdd(inferredcands, (INode*)method);
+    }
+    else {
+        for (nodesFor(candidates, cnt, candp)) {
+            FnCallNode *inferred = genericOwnerArgs(pstate, node, (FnDclNode*)*candp, expectType, 0);
+            if (inferred == NULL || !genericOwnerArgsSaid(inferred))
+                continue;
+            if (chosen == NULL)
+                chosen = inferred;
+            else {
+                for (uint32_t i = 0; i < chosen->args->used; ++i) {
+                    if (!genericArgSame(nodesGet(chosen->args, i), nodesGet(inferred->args, i))) {
+                        char one[200], other[200];
+                        genericOwnerSpell(one, sizeof(one), chosen);
+                        genericOwnerSpell(other, sizeof(other), inferred);
+                        errorMsgNode((INode*)node, ErrorAmbigCandidate,
+                            "The candidates of %s infer different instances for this call, %s and %s: write the type arguments out.",
+                            isNameUseNode(node->objfn) ? &((NameUseNode*)node->objfn)->namesym->namestr
+                                : &((FnDclNode*)*candp)->namesym->namestr,
+                            one, other);
+                        return NULL;
+                    }
+                }
+            }
+            nodesAdd(inferredcands, *candp);
+        }
+        if (chosen == NULL) {
+            genericOwnerMissing(node, (FnDclNode*)nodesGet(candidates, 0), NULL);
+            return NULL;
+        }
+    }
+
+    StructNode *owner = (StructNode*)nameUseGetDcl((NameUseNode*)chosen->objfn);
+    INode *instance = genericMemoize(pstate, chosen, (INode*)owner, owner->genericinfo, owner->namesym);
+    if (inodeIsError(instance))
+        return NULL;
+    inodeTypeCheckAny(pstate, &instance);
+    return inodeIsError(instance) ? NULL : instance;
+}
+
 // The instance of generic method 'genmeth' that a call on a receiver names:
 // 'h.pick(6)', or 'h.pick[i32](6)' with 'typeargs' written. Unwritten, the type
 // arguments are inferred from the receiver, matched against 'self', and the
@@ -4704,6 +4929,7 @@ int genericSubstitute(TypeCheckState *pstate, FnCallNode **srcgencallp, INode *e
 // once an error is reported.
 FnDclNode *genericMethodInstance(TypeCheckState *pstate, FnCallNode *callnode, FnDclNode *genmeth, Nodes *typeargs,
         INode *expectType) {
+    fnSigDemand(genmeth);
     GenericInfo *genericinfo = genmeth->genericinfo;
     uint32_t nparms = genericinfo->parms->used;
     FnCallNode *gencall = newFnCallNode(newNameUseFromDclNode((INode*)genmeth, callnode->methfld), nparms);
@@ -4780,6 +5006,7 @@ static int genericTypeArgsKnown(INode *type, Nodes *parms, Nodes *args) {
 // bound is as written, in terms of the generic's parameters.
 FnSigNode *genericParmBound(FnDclNode *generic, uint32_t pos, INode **refperm) {
     *refperm = NULL;
+    fnSigDemand(generic);
     FnSigNode *gsig = (FnSigNode*)itypeGetTypeDcl(generic->vtype);
     if (generic->genericinfo == NULL || pos >= gsig->parms->used)
         return NULL;
@@ -4821,6 +5048,7 @@ FnSigNode *genericParmBound(FnDclNode *generic, uint32_t pos, INode **refperm) {
 // that parameter fills the trait's one method. NULL otherwise.
 StructNode *genericParmTraitBound(FnDclNode *generic, uint32_t pos, INode **refperm) {
     *refperm = NULL;
+    fnSigDemand(generic);
     FnSigNode *gsig = (FnSigNode*)itypeGetTypeDcl(generic->vtype);
     if (generic->genericinfo == NULL || pos >= gsig->parms->used || generic->where == NULL)
         return NULL;
@@ -4855,6 +5083,7 @@ StructNode *genericParmTraitBound(FnDclNode *generic, uint32_t pos, INode **refp
 // author's terms, before an instance is made whose body would be refused at
 // the call, far from what was written. Answers 0 once reported.
 int genericCallablePermCheck(FnDclNode *generic, Nodes *valueargs, uint32_t firstparm) {
+    fnSigDemand(generic);
     FnSigNode *gsig = (FnSigNode*)itypeGetTypeDcl(generic->vtype);
     for (uint32_t j = 0; valueargs && j < valueargs->used; ++j) {
         uint32_t pos = firstparm + j;
@@ -4938,6 +5167,7 @@ int genericCallablePermCheck(FnDclNode *generic, Nodes *valueargs, uint32_t firs
 // when it takes it by value.
 FnSigNode *genericClosureSig(TypeCheckState *pstate, FnDclNode *generic, Nodes *args, uint32_t firstparm,
         uint32_t argi, INode **refperm) {
+    fnSigDemand(generic);
     GenericInfo *info = generic->genericinfo;
     FnSigNode *gsig = (FnSigNode*)itypeGetTypeDcl(generic->vtype);
     INode *bound = (INode*)genericParmBound(generic, firstparm + argi, refperm);
@@ -5051,6 +5281,7 @@ static INode *genericArgExpect(TypeCheckState *pstate, GenericInfo *info, Nodes 
 // wanted of the call's value; 'firstparm' is 1 for a method called on a receiver.
 INode *genericFnArgExpect(TypeCheckState *pstate, FnDclNode *generic, Nodes *args, uint32_t argi,
         uint32_t firstparm, INode *expectType) {
+    fnSigDemand(generic);
     FnSigNode *gsig = (FnSigNode*)itypeGetTypeDcl(generic->vtype);
     if (gsig == NULL || gsig->tag != FnSigTag || firstparm + args->used > gsig->parms->used)
         return NULL;
@@ -5120,6 +5351,7 @@ int genericVariantParmUnnamed(StructNode *variant) {
 // inserted into the call and no instance is made: that waits for the one
 // candidate the call selects.
 int genericOverloadViable(FnDclNode *generic, INode **self, Nodes *args, uint32_t firstparm) {
+    fnSigDemand(generic);
     GenericInfo *info = generic->genericinfo;
     FnSigNode *gsig = (FnSigNode*)itypeGetTypeDcl(generic->vtype);
     uint32_t nargs = args ? args->used : 0;

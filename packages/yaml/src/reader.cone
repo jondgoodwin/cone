@@ -1,0 +1,1181 @@
+// ======== The reader: YAML text to a list of YamlValue ========
+//
+// One pass over the bytes with recursive descent: a block collection is told its column, a flow
+// collection its brackets, and a node is told the column of the collection that holds it (its
+// 'parent', -1 at the top), which is what decides where a plain scalar or a block scalar ends.
+// Nesting is capped, so the recursion is too. Every failure sets 'failed' and the first one is
+// kept; each function then returns at once with a Null.
+
+// What the reader holds: where it has got to, the first failure, how deep it is, what the
+// aliases have copied, and the anchors of the document being read. Its fields are public only so
+// that the functions below, which are not its methods, can reach them.
+struct Reader {
+  pub pos: usize;
+  pub failed: bool;
+  pub errPos: usize;
+  pub reason: String;
+  pub depth: usize;
+  pub maxDepth: usize;
+  pub copied: usize;
+  pub maxExpanded: usize;
+  pub anchors: List[Anchor];
+}
+
+// A name given to a value, and its size
+struct Anchor {
+  pub name: String;
+  pub value: YamlValue;
+  pub size: usize;
+}
+
+// Where a plain scalar's first line stops: 'end' is the end of its text, 'stop' where scanning
+// stopped, and 'key' whether it stopped at the ':' that makes it a mapping's key
+struct Scan {
+  pub end: usize;
+  pub stop: usize;
+  pub key: bool;
+}
+
+// -------- entry --------
+
+// Read text as YAML with the standard caps: the documents it holds, or why it cannot be read.
+// The text is taken as bytes, since 'parseYaml' checks for itself that they are UTF-8 (a '&str' is
+// also accepted: it is bytes where bytes are wanted).
+pub fn parseYaml(text: &Array[u8]) Result[YamlDocuments, YamlError] {
+  parseYamlWith(text, &YamlOptions.standard())
+}
+
+// The same, with the caps in opts
+pub fn parseYamlWith(text: &Array[u8], opts: &YamlOptions) Result[YamlDocuments, YamlError] {
+  // Line breaks are made '\n' and a byte order mark dropped, so that the reader sees one kind
+  // of break; offsets in an error count bytes of that text
+  var src = String();
+  var from = 0usize;
+  if text.len >= 3usize && text[0usize] == 0xEFu8 && text[1usize] == 0xBBu8 && text[2usize] == 0xBFu8 {
+    from = 3usize;
+  }
+  var i = from;
+  while i < text.len {
+    let c = text[i];
+    if c == '\r' {
+      src.appendByte('\n');
+      if i + 1usize < text.len && text[i + 1usize] == '\n' { i = i + 1usize; }
+    }
+    else { src.appendByte(c); }
+    i = i + 1usize;
+  }
+  var r = Reader(0usize, false, 0usize, String(), 0usize, opts.maxDepth, 0usize, opts.maxExpanded, List[Anchor]());
+  let view = src.view();
+  checkBytes(view, &mut r);
+  var docs = YamlDocuments();
+  if !r.failed { readStream(view, &mut r, &mut docs); }
+  if r.failed {
+    // The line and column of the failing byte, from 1
+    var line = 1u32;
+    var col = 1u32;
+    var k = 0usize;
+    while k < r.errPos && k < view.len {
+      if view[k] == '\n' { line = line + 1u32; col = 1u32; }
+      else { col = col + 1u32; }
+      k = k + 1usize;
+    }
+    let reason = r.reason.clone();
+    return Err[YamlDocuments, YamlError](YamlError(r.errPos, line, col, reason));
+  }
+  Ok[YamlDocuments, YamlError](docs)
+}
+
+fn failAt(r: &mut Reader, pos: usize, reason: &str) {
+  if r.failed { return; }
+  r.failed = true;
+  r.errPos = pos;
+  r.reason = String.from(reason);
+}
+
+fn fail(r: &mut Reader, reason: &str) { failAt(r, r.pos, reason); }
+
+// Text that is not UTF-8, or holds a control character, is refused at the byte
+fn checkBytes(t: &Array[u8], r: &mut Reader) {
+  var i = 0usize;
+  while i < t.len && !r.failed {
+    let c = t[i];
+    if c < 0x20u8 && c != '\n' && c != '\t' {
+      failAt(r, i, "a control character is not allowed");
+      return;
+    }
+    if c == 0x7Fu8 {
+      failAt(r, i, "a control character is not allowed");
+      return;
+    }
+    if c < 0x80u8 { i = i + 1usize; continue; }
+    var need = 0usize;
+    var lo = 0x80u8;
+    var hi = 0xBFu8;
+    if c >= 0xC2u8 && c <= 0xDFu8 { need = 1usize; }
+    else if c == 0xE0u8 { need = 2usize; lo = 0xA0u8; }
+    else if c == 0xEDu8 { need = 2usize; hi = 0x9Fu8; }
+    else if c >= 0xE1u8 && c <= 0xEFu8 { need = 2usize; }
+    else if c == 0xF0u8 { need = 3usize; lo = 0x90u8; }
+    else if c == 0xF4u8 { need = 3usize; hi = 0x8Fu8; }
+    else if c >= 0xF1u8 && c <= 0xF3u8 { need = 3usize; }
+    if need == 0usize || i + need >= t.len {
+      failAt(r, i, "the text is not UTF-8");
+      return;
+    }
+    var k = 1usize;
+    while k <= need {
+      let b = t[i + k];
+      var l = 0x80u8;
+      var h = 0xBFu8;
+      if k == 1usize { l = lo; h = hi; }
+      if b < l || b > h {
+        failAt(r, i, "the text is not UTF-8");
+        return;
+      }
+      k = k + 1usize;
+    }
+    i = i + need + 1usize;
+  }
+}
+
+// -------- bytes --------
+
+fn isWs(c: u8) bool { c == ' ' || c == '\t' }
+
+fn isSpaceOrEnd(t: &Array[u8], i: usize) bool {
+  i >= t.len || t[i] == ' ' || t[i] == '\t' || t[i] == '\n'
+}
+
+fn skipSpaces(t: &Array[u8], r: &mut Reader) {
+  while r.pos < t.len && isWs(t[r.pos]) { r.pos = r.pos + 1usize; }
+}
+
+fn colOf(t: &Array[u8], pos: usize) i64 {
+  var i = pos;
+  while i > 0usize && t[i - 1usize] != '\n' { i = i - 1usize; }
+  i64.from(pos - i)
+}
+
+// Whether, at the cursor, only blanks and a comment remain on the line
+fn restIsEmpty(t: &Array[u8], r: &mut Reader) bool {
+  skipSpaces(t, r);
+  if r.pos >= t.len || t[r.pos] == '\n' { return true; }
+  t[r.pos] == '#' && r.pos > 0usize && (isWs(t[r.pos - 1usize]) || t[r.pos - 1usize] == '\n')
+}
+
+// The line must end here; anything else is an error
+fn endLine(t: &Array[u8], r: &mut Reader) {
+  if !restIsEmpty(t, r) { fail(r, "unexpected text after the value"); }
+}
+
+// Move to the first character of the next line that holds anything but blanks and comments,
+// and answer its column; -1 at the end of the text
+fn nextContent(t: &Array[u8], r: &mut Reader) i64 {
+  var result = -1i64;
+  var more = true;
+  while more {
+    let atStart = r.pos == 0usize || t[r.pos - 1usize] == '\n';
+    var tab = false;
+    while r.pos < t.len && isWs(t[r.pos]) {
+      if t[r.pos] == '\t' { tab = true; }
+      r.pos = r.pos + 1usize;
+    }
+    if r.pos >= t.len { more = false; }
+    else {
+      let c = t[r.pos];
+      if c == '\n' { r.pos = r.pos + 1usize; }
+      else if c == '#' && (r.pos == 0usize || isWs(t[r.pos - 1usize]) || t[r.pos - 1usize] == '\n') {
+        while r.pos < t.len && t[r.pos] != '\n' { r.pos = r.pos + 1usize; }
+      }
+      else {
+        more = false;
+        if tab && atStart { fail(r, "a tab cannot indent a line"); }
+        else { result = colOf(t, r.pos); }
+      }
+    }
+  }
+  result
+}
+
+// Whether a document marker ('---' or '...') starts at pos
+fn markerAt(t: &Array[u8], pos: usize, c: u8) bool {
+  if pos + 3usize > t.len { return false; }
+  if pos > 0usize && t[pos - 1usize] != '\n' { return false; }
+  t[pos] == c && t[pos + 1usize] == c && t[pos + 2usize] == c && isSpaceOrEnd(t, pos + 3usize)
+}
+
+fn anyMarkerAt(t: &Array[u8], pos: usize) bool { markerAt(t, pos, '-') || markerAt(t, pos, '.') }
+
+// -------- scalars --------
+
+fn appendCodepoint(out: &mut String, cp: u32) {
+  if cp < 0x80u32 { out.appendByte(u8.from(cp)); }
+  else if cp < 0x800u32 {
+    out.appendByte(u8.from(0xC0u32 | (cp >> 6u32)));
+    out.appendByte(u8.from(0x80u32 | (cp & 0x3Fu32)));
+  }
+  else if cp < 0x10000u32 {
+    out.appendByte(u8.from(0xE0u32 | (cp >> 12u32)));
+    out.appendByte(u8.from(0x80u32 | ((cp >> 6u32) & 0x3Fu32)));
+    out.appendByte(u8.from(0x80u32 | (cp & 0x3Fu32)));
+  }
+  else {
+    out.appendByte(u8.from(0xF0u32 | (cp >> 18u32)));
+    out.appendByte(u8.from(0x80u32 | ((cp >> 12u32) & 0x3Fu32)));
+    out.appendByte(u8.from(0x80u32 | ((cp >> 6u32) & 0x3Fu32)));
+    out.appendByte(u8.from(0x80u32 | (cp & 0x3Fu32)));
+  }
+}
+
+fn hexValue(c: u8) i32 {
+  if c >= '0' && c <= '9' { return i32.from(c) - 48i32; }
+  if c >= 'a' && c <= 'f' { return i32.from(c) - 87i32; }
+  if c >= 'A' && c <= 'F' { return i32.from(c) - 55i32; }
+  -1i32
+}
+
+// Remove the blanks a line break leaves at the end of out, but none that an escape wrote
+fn trimTail(out: &mut String, keep: usize) {
+  while out.len() > keep && isWs(out[out.len() - 1usize]) { out.truncate(out.len() - 1usize); }
+}
+
+// A line break inside a quoted scalar, at t[i]: one break is a space, k breaks are k-1 newlines.
+// Answers where the text goes on, after the next line's leading blanks.
+fn foldBreak(t: &Array[u8], i0: usize, out: &mut String, keep: usize) usize {
+  trimTail(out, keep);
+  var i = i0;
+  var breaks = 0usize;
+  while i < t.len {
+    if t[i] == '\n' { breaks = breaks + 1usize; i = i + 1usize; }
+    else if isWs(t[i]) { i = i + 1usize; }
+    else { break; }
+  }
+  if breaks <= 1usize { out.appendByte(' '); }
+  else {
+    var k = 1usize;
+    while k < breaks { out.appendByte('\n'); k = k + 1usize; }
+  }
+  i
+}
+
+// A double-quoted scalar, the cursor on its opening quote; the cursor ends after the closing one
+fn readDouble(t: &Array[u8], r: &mut Reader) String {
+  var out = String();
+  let start = r.pos;
+  var i = r.pos + 1usize;
+  var keep = 0usize;
+  while true {
+    if i >= t.len {
+      failAt(r, start, "the double-quoted string is not closed");
+      return out;
+    }
+    let c = t[i];
+    if c == '"' {
+      r.pos = i + 1usize;
+      return out;
+    }
+    if c == '\n' {
+      i = foldBreak(t, i, &mut out, keep);
+      continue;
+    }
+    if c != '\\' {
+      out.appendByte(c);
+      i = i + 1usize;
+      continue;
+    }
+    // an escape
+    if i + 1usize >= t.len {
+      failAt(r, start, "the double-quoted string is not closed");
+      return out;
+    }
+    let e = t[i + 1usize];
+    var width = 0usize;
+    if e == 'x' { width = 2usize; }
+    else if e == 'u' { width = 4usize; }
+    else if e == 'U' { width = 8usize; }
+    if width > 0usize {
+      var cp = 0u32;
+      var k = 0usize;
+      while k < width {
+        let h = if i + 2usize + k < t.len { hexValue(t[i + 2usize + k]) } else { -1i32 };
+        if h < 0i32 {
+          failAt(r, i, "a bad escape: \\x, \\u and \\U take 2, 4 and 8 hex digits");
+          return out;
+        }
+        cp = cp * 16u32 + u32.from(h);
+        k = k + 1usize;
+      }
+      if cp > 0x10FFFFu32 || (cp >= 0xD800u32 && cp <= 0xDFFFu32) {
+        failAt(r, i, "a bad escape: not a Unicode character");
+        return out;
+      }
+      appendCodepoint(&mut out, cp);
+      keep = out.len();
+      i = i + 2usize + width;
+      continue;
+    }
+    if e == '\n' {
+      // an escaped break joins the lines, dropping the next line's leading blanks
+      i = i + 2usize;
+      while i < t.len && isWs(t[i]) { i = i + 1usize; }
+      continue;
+    }
+    if e == '0' { out.appendByte(0u8); }
+    else if e == 'a' { out.appendByte(7u8); }
+    else if e == 'b' { out.appendByte(8u8); }
+    else if e == 't' || e == '\t' { out.appendByte('\t'); }
+    else if e == 'n' { out.appendByte('\n'); }
+    else if e == 'v' { out.appendByte(11u8); }
+    else if e == 'f' { out.appendByte(12u8); }
+    else if e == 'r' { out.appendByte(13u8); }
+    else if e == 'e' { out.appendByte(27u8); }
+    else if e == ' ' { out.appendByte(' '); }
+    else if e == '"' { out.appendByte('"'); }
+    else if e == '/' { out.appendByte('/'); }
+    else if e == '\\' { out.appendByte('\\'); }
+    else if e == 'N' { appendCodepoint(&mut out, 0x85u32); }
+    else if e == '_' { appendCodepoint(&mut out, 0xA0u32); }
+    else if e == 'L' { appendCodepoint(&mut out, 0x2028u32); }
+    else if e == 'P' { appendCodepoint(&mut out, 0x2029u32); }
+    else {
+      failAt(r, i, "a bad escape in a double-quoted string");
+      return out;
+    }
+    keep = out.len();
+    i = i + 2usize;
+  }
+  out
+}
+
+// A single-quoted scalar, the cursor on its opening quote; the cursor ends after the closing one
+fn readSingle(t: &Array[u8], r: &mut Reader) String {
+  var out = String();
+  let start = r.pos;
+  var i = r.pos + 1usize;
+  while true {
+    if i >= t.len {
+      failAt(r, start, "the single-quoted string is not closed");
+      return out;
+    }
+    let c = t[i];
+    if c == '\'' {
+      if i + 1usize < t.len && t[i + 1usize] == '\'' {
+        out.appendByte('\'');
+        i = i + 2usize;
+        continue;
+      }
+      r.pos = i + 1usize;
+      return out;
+    }
+    if c == '\n' {
+      i = foldBreak(t, i, &mut out, 0usize);
+      continue;
+    }
+    out.appendByte(c);
+    i = i + 1usize;
+  }
+  out
+}
+
+// Whether the ':' at i is a mapping's key indicator
+fn keyColon(t: &Array[u8], i: usize, inFlow: bool) bool {
+  if i >= t.len || t[i] != ':' { return false; }
+  if isSpaceOrEnd(t, i + 1usize) { return true; }
+  if inFlow {
+    let n = t[i + 1usize];
+    return n == ',' || n == '[' || n == ']' || n == '{' || n == '}';
+  }
+  false
+}
+
+// The first line of a plain scalar that starts at start
+fn scanPlain(t: &Array[u8], start: usize, inFlow: bool) Scan {
+  var i = start;
+  var last = start;
+  while i < t.len {
+    let c = t[i];
+    if c == '\n' { break; }
+    if isWs(c) { i = i + 1usize; continue; }
+    if c == '#' && i > start && isWs(t[i - 1usize]) { break; }
+    if c == ':' && keyColon(t, i, inFlow) { return Scan(last, i, true); }
+    if inFlow && (c == ',' || c == '[' || c == ']' || c == '{' || c == '}') { break; }
+    i = i + 1usize;
+    last = i;
+  }
+  Scan(last, i, false)
+}
+
+// A plain scalar over several lines, the cursor at its first character, the first line known not
+// to be a key. Lines more indented than parent go on the scalar: one break is a space, a blank
+// line a newline.
+fn plainBlock(t: &Array[u8], r: &mut Reader, parent: i64) String {
+  let first = scanPlain(t, r.pos, false);
+  var out = String.fromBytes(&t[r.pos..<first.end]);
+  r.pos = first.stop;
+  while true {
+    if r.pos >= t.len || t[r.pos] != '\n' { break; }
+    var q = r.pos;
+    var blanks = 0usize;
+    var lineStart = q + 1usize;
+    var s = lineStart;
+    var more = true;
+    while more {
+      while s < t.len && isWs(t[s]) { s = s + 1usize; }
+      if s < t.len && t[s] == '\n' {
+        blanks = blanks + 1usize;
+        lineStart = s + 1usize;
+        s = lineStart;
+      }
+      else { more = false; }
+    }
+    if s >= t.len { break; }
+    if t[s] == '#' { break; }
+    if i64.from(s - lineStart) <= parent { break; }
+    if anyMarkerAt(t, s) { break; }
+    let next = scanPlain(t, s, false);
+    if next.key {
+      failAt(r, next.stop, "a mapping value is not allowed here");
+      return out;
+    }
+    if blanks == 0usize { out.appendByte(' '); }
+    else {
+      var k = 0usize;
+      while k < blanks { out.appendByte('\n'); k = k + 1usize; }
+    }
+    out.appendBytes(&t[s..<next.end]);
+    r.pos = next.stop;
+  }
+  out
+}
+
+fn digitCount(s: &Array[u8], from: usize) usize {
+  var i = from;
+  while i < s.len && s[i] >= '0' && s[i] <= '9' { i = i + 1usize; }
+  i - from
+}
+
+// A float by the core schema's pattern, if s is one
+fn floatOf(s: &Array[u8], dest: &mut f64) bool {
+  var i = 0usize;
+  var clean = String();
+  if s.len > 0usize && (s[0usize] == '+' || s[0usize] == '-') {
+    if s[0usize] == '-' { clean.appendByte('-'); }
+    i = 1usize;
+  }
+  let body = &s[i..];
+  if body == ".inf" || body == ".Inf" || body == ".INF" {
+    clean.append("inf");
+  }
+  else if (body == ".nan" || body == ".NaN" || body == ".NAN") && i == 0usize {
+    clean.append("nan");
+  }
+  else {
+    let a = digitCount(s, i);
+    var j = i + a;
+    var b = 0usize;
+    var frac = j;
+    if j < s.len && s[j] == '.' {
+      b = digitCount(s, j + 1usize);
+      frac = j + 1usize;
+      j = j + 1usize + b;
+    }
+    if a == 0usize && b == 0usize { return false; }
+    if a == 0usize && frac == i { return false; }
+    if a > 0usize { clean.appendBytes(&s[i..<i + a]); } else { clean.appendByte('0'); }
+    clean.appendByte('.');
+    if b > 0usize { clean.appendBytes(&s[frac..<frac + b]); } else { clean.appendByte('0'); }
+    if j < s.len && (s[j] == 'e' || s[j] == 'E') {
+      var k = j + 1usize;
+      clean.appendByte('e');
+      if k < s.len && (s[k] == '+' || s[k] == '-') { clean.appendByte(s[k]); k = k + 1usize; }
+      let d = digitCount(s, k);
+      if d == 0usize { return false; }
+      clean.appendBytes(&s[k..<k + d]);
+      j = k + d;
+    }
+    if j != s.len { return false; }
+  }
+  match f64.parse(clean.view()) {
+    case let Ok(x) { *dest = x; true }
+    case is Err { false }
+  }
+}
+
+// Integer reading: 0 not an integer, 1 an integer (in dest), 2 a decimal integer past i64
+fn intOf(s: &Array[u8], dest: &mut i64) i32 {
+  if s.len == 0usize { return 0i32; }
+  var i = 0usize;
+  var neg = false;
+  var base = 10u64;
+  if s[0usize] == '+' || s[0usize] == '-' {
+    neg = s[0usize] == '-';
+    i = 1usize;
+  }
+  else if s.len > 2usize && s[0usize] == '0' && (s[1usize] == 'x' || s[1usize] == 'o') {
+    base = if s[1usize] == 'x' { 16u64 } else { 8u64 };
+    i = 2usize;
+  }
+  if i >= s.len { return 0i32; }
+  var acc = 0u64;
+  var over = false;
+  while i < s.len {
+    let c = s[i];
+    var d = -1i32;
+    if c >= '0' && c <= '9' { d = i32.from(c) - 48i32; }
+    else if base == 16u64 { d = hexValue(c); }
+    if d < 0i32 || u64.from(d) >= base { return 0i32; }
+    if acc > (0xFFFFFFFFFFFFFFFFu64 - u64.from(d)) / base { over = true; }
+    else { acc = acc * base + u64.from(d); }
+    i = i + 1usize;
+  }
+  let limit = if neg { 9223372036854775808u64 } else { 9223372036854775807u64 };
+  if over || acc > limit {
+    if base == 10u64 { return 2i32; }
+    return 0i32;
+  }
+  if neg { *dest = if acc == 9223372036854775808u64 { -9223372036854775807i64 - 1i64 } else { -i64.from(acc) }; }
+  else { *dest = i64.from(acc); }
+  1i32
+}
+
+// The value of a plain scalar by YAML 1.2's core schema
+fn resolvePlain(s: &Array[u8]) YamlValue {
+  if s.len == 0usize { return YamlValue.Null; }
+  if s == "~" || s == "null" || s == "Null" || s == "NULL" { return YamlValue.Null; }
+  if s == "true" || s == "True" || s == "TRUE" { return YamlValue.Bool(true); }
+  if s == "false" || s == "False" || s == "FALSE" { return YamlValue.Bool(false); }
+  let c = s[0usize];
+  if (c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.' {
+    var n = 0i64;
+    let k = intOf(s, &mut n);
+    if k == 1i32 { return YamlValue.Int(n); }
+    var x = 0.0f64;
+    if floatOf(s, &mut x) { return YamlValue.Float(x); }
+  }
+  YamlValue.Text(String.fromBytes(s))
+}
+
+// -------- block scalars --------
+
+// One line of a block scalar: where its text is, and whether it is blank
+struct BLine {
+  pub s: usize;
+  pub e: usize;
+  pub blank: bool;
+}
+
+// A '|' or '>' scalar, the cursor on the indicator, parent the column of the collection holding it
+fn blockScalar(t: &Array[u8], r: &mut Reader, parent: i64) String {
+  let folded = t[r.pos] == '>';
+  r.pos = r.pos + 1usize;
+  var chomp = 0i32;
+  var explicit = 0i64;
+  var k = 0usize;
+  while k < 2usize && r.pos < t.len {
+    let c = t[r.pos];
+    if (c == '-' || c == '+') && chomp == 0i32 { chomp = if c == '-' { 1i32 } else { 2i32 }; r.pos = r.pos + 1usize; }
+    else if c >= '1' && c <= '9' && explicit == 0i64 { explicit = i64.from(c) - 48i64; r.pos = r.pos + 1usize; }
+    else { break; }
+    k = k + 1usize;
+  }
+  if !restIsEmpty(t, r) {
+    fail(r, "unexpected text after the block scalar's header");
+    return String();
+  }
+  // a comment on the header's line is skipped; r.pos is then at the end of that line
+  while r.pos < t.len && t[r.pos] != '\n' { r.pos = r.pos + 1usize; }
+  var indent = if explicit > 0i64 { parent + explicit } else { -1i64 };
+  var lines = List[BLine]();
+  var i = r.pos;
+  var end = r.pos;
+  while i < t.len {
+    // t[i] is the '\n' that ends the previous line
+    let ls = i + 1usize;
+    if ls > t.len { break; }
+    var e = ls;
+    while e < t.len && t[e] != '\n' { e = e + 1usize; }
+    if ls >= t.len { break; }
+    var sp = ls;
+    while sp < e && t[sp] == ' ' { sp = sp + 1usize; }
+    var ws = sp;
+    while ws < e && isWs(t[ws]) { ws = ws + 1usize; }
+    if ws >= e {
+      // blank line
+      lines.push(BLine(e, e, true));
+      end = e;
+      i = e;
+      continue;
+    }
+    let ind = i64.from(sp - ls);
+    if indent < 0i64 {
+      if ind <= parent { break; }
+      indent = ind;
+    }
+    if ind < indent { break; }
+    if indent == 0i64 && anyMarkerAt(t, ls) { break; }
+    lines.push(BLine(ls + usize.from(indent), e, false));
+    end = e;
+    i = e;
+  }
+  r.pos = end;
+  // the last line with text
+  var last = lines.len();
+  var j = lines.len();
+  while j > 0usize {
+    j = j - 1usize;
+    if !lines[j].blank { last = j; break; }
+  }
+  var out = String();
+  if last == lines.len() {
+    if chomp == 2i32 {
+      var q = 0usize;
+      while q < lines.len() { out.appendByte('\n'); q = q + 1usize; }
+    }
+    return out;
+  }
+  var blanks = 0usize;
+  var prevMore = false;
+  var q = 0usize;
+  while q <= last {
+    let ln = &lines[q];
+    if ln.blank {
+      blanks = blanks + 1usize;
+    }
+    else {
+      let more = ln.s < ln.e && isWs(t[ln.s]);
+      if q == firstText(&lines) {
+        var z = 0usize;
+        while z < blanks { out.appendByte('\n'); z = z + 1usize; }
+      }
+      else if !folded {
+        out.appendByte('\n');
+        var z = 0usize;
+        while z < blanks { out.appendByte('\n'); z = z + 1usize; }
+      }
+      else if prevMore || more {
+        out.appendByte('\n');
+        var z = 0usize;
+        while z < blanks { out.appendByte('\n'); z = z + 1usize; }
+      }
+      else if blanks == 0usize { out.appendByte(' '); }
+      else {
+        var z = 0usize;
+        while z < blanks { out.appendByte('\n'); z = z + 1usize; }
+      }
+      out.appendBytes(&t[ln.s..<ln.e]);
+      prevMore = more;
+      blanks = 0usize;
+    }
+    q = q + 1usize;
+  }
+  if chomp == 1i32 { return out; }
+  out.appendByte('\n');
+  if chomp == 2i32 {
+    var z = last + 1usize;
+    while z < lines.len() { out.appendByte('\n'); z = z + 1usize; }
+  }
+  out
+}
+
+// The index of the first line that has text
+fn firstText(lines:&List[BLine]) usize {
+  var i = 0usize;
+  while i < lines.len() && lines[i].blank { i = i + 1usize; }
+  i
+}
+
+// -------- anchors and aliases --------
+
+fn sizeOf(v: &YamlValue) usize {
+  match v {
+    case let Text(s) { 1usize + s.len() }
+    case let Seq(a) {
+      var n = 1usize;
+      each x in &*a { n = n + sizeOf(x); }
+      n
+    }
+    case let Map(m) {
+      var n = 1usize;
+      each e in &*m { n = n + e.key.len() + sizeOf(&e.value); }
+      n
+    }
+    else { 1usize }
+  }
+}
+
+fn isNameByte(c: u8) bool {
+  c != ' ' && c != '\t' && c != '\n' && c != ',' && c != '[' && c != ']' && c != '{' && c != '}'
+}
+
+// The name after '&' or '*', the cursor on that mark; the cursor ends after the name
+fn readName(t: &Array[u8], r: &mut Reader) String {
+  let mark = r.pos;
+  var i = r.pos + 1usize;
+  while i < t.len && isNameByte(t[i]) { i = i + 1usize; }
+  if i == mark + 1usize {
+    failAt(r, mark, "an anchor or alias needs a name");
+    return String();
+  }
+  r.pos = i;
+  String.fromBytes(&t[mark + 1usize..<i])
+}
+
+fn defineAnchor(r: &mut Reader, name: String, v: &YamlValue) {
+  if r.failed { return; }
+  r.anchors.push(Anchor(name, v.clone(), sizeOf(v)));
+}
+
+fn expandAlias(t: &Array[u8], r: &mut Reader) YamlValue {
+  let mark = r.pos;
+  let name = readName(t, r);
+  if r.failed { return YamlValue.Null; }
+  var i = r.anchors.len();
+  while i > 0usize {
+    i = i - 1usize;
+    if r.anchors[i].name == name {
+      let size = r.anchors[i].size;
+      if size > r.maxExpanded || r.copied > r.maxExpanded - size {
+        failAt(r, mark, "the aliases copy more than the cap on expanded size allows");
+        return YamlValue.Null;
+      }
+      r.copied = r.copied + size;
+      return r.anchors[i].value.clone();
+    }
+  }
+  failAt(r, mark, "an alias names an anchor that is not defined");
+  YamlValue.Null
+}
+
+fn enter(r: &mut Reader) bool {
+  if r.depth >= r.maxDepth {
+    fail(r, "the collections nest deeper than the cap");
+    return false;
+  }
+  r.depth = r.depth + 1usize;
+  true
+}
+
+// -------- flow collections --------
+
+fn skipFlowSpace(t: &Array[u8], r: &mut Reader) {
+  while r.pos < t.len {
+    let c = t[r.pos];
+    if isWs(c) || c == '\n' { r.pos = r.pos + 1usize; }
+    else if c == '#' && (r.pos == 0usize || isWs(t[r.pos - 1usize]) || t[r.pos - 1usize] == '\n') {
+      while r.pos < t.len && t[r.pos] != '\n' { r.pos = r.pos + 1usize; }
+    }
+    else { break; }
+  }
+}
+
+fn addKey(m: &mut List[YamlEntry], key: String, v: YamlValue, r: &mut Reader, keyPos: usize, plain: bool) {
+  if plain && key.view() == "<<" {
+    failAt(r, keyPos, "merge keys ('<<') are not supported");
+    return;
+  }
+  var i = 0usize;
+  while i < m.len() {
+    if m[i].key == key {
+      failAt(r, keyPos, "a key is used twice in one mapping");
+      return;
+    }
+    i = i + 1usize;
+  }
+  m.push(YamlEntry(key, v));
+}
+
+// A value inside a flow collection
+fn flowNode(t: &Array[u8], r: &mut Reader) YamlValue {
+  if r.pos >= t.len {
+    fail(r, "the flow collection is not closed");
+    return YamlValue.Null;
+  }
+  let c = t[r.pos];
+  if c == '[' || c == '{' { return flowCollection(t, r); }
+  if c == '"' || c == '\'' {
+    let s = if c == '"' { readDouble(t, r) } else { readSingle(t, r) };
+    if r.failed { return YamlValue.Null; }
+    var q = r.pos;
+    while q < t.len && isWs(t[q]) { q = q + 1usize; }
+    if keyColon(t, q, true) {
+      failAt(r, q, "a pair inside a flow sequence is not supported: write it as a mapping in '{...}'");
+      return YamlValue.Null;
+    }
+    return YamlValue.Text(s);
+  }
+  if c == '*' { return expandAlias(t, r); }
+  if c == '&' {
+    let name = readName(t, r);
+    skipFlowSpace(t, r);
+    let v = flowNode(t, r);
+    defineAnchor(r, name, &v);
+    return v;
+  }
+  if c == '!' {
+    fail(r, "tags are not supported");
+    return YamlValue.Null;
+  }
+  let sc = scanPlain(t, r.pos, true);
+  if sc.key {
+    failAt(r, sc.stop, "a pair inside a flow sequence is not supported: write it as a mapping in '{...}'");
+    return YamlValue.Null;
+  }
+  if sc.end == r.pos {
+    fail(r, "a value was expected here");
+    return YamlValue.Null;
+  }
+  let v = resolvePlain(&t[r.pos..<sc.end]);
+  r.pos = sc.stop;
+  v
+}
+
+// A key inside '{...}'
+fn flowKey(t: &Array[u8], r: &mut Reader, plain: &mut bool) String {
+  let c = t[r.pos];
+  *plain = false;
+  if c == '"' { return readDouble(t, r); }
+  if c == '\'' { return readSingle(t, r); }
+  if c == '*' || c == '&' {
+    fail(r, "an anchor or alias on a key is not supported");
+    return String();
+  }
+  if c == '!' {
+    fail(r, "tags are not supported");
+    return String();
+  }
+  if c == '[' || c == '{' {
+    fail(r, "complex keys are not supported");
+    return String();
+  }
+  if c == '?' && isSpaceOrEnd(t, r.pos + 1usize) {
+    fail(r, "complex keys ('? ') are not supported");
+    return String();
+  }
+  let sc = scanPlain(t, r.pos, true);
+  if sc.end == r.pos {
+    fail(r, "a key was expected here");
+    return String();
+  }
+  *plain = true;
+  let key = String.fromBytes(&t[r.pos..<sc.end]);
+  r.pos = sc.stop;
+  key
+}
+
+// '[...]' or '{...}', the cursor on the opening bracket
+fn flowCollection(t: &Array[u8], r: &mut Reader) YamlValue {
+  if !enter(r) { return YamlValue.Null; }
+  let open = t[r.pos];
+  let start = r.pos;
+  r.pos = r.pos + 1usize;
+  var result = YamlValue.Null;
+  if open == '[' {
+    var items = List[YamlValue]();
+    while !r.failed {
+      skipFlowSpace(t, r);
+      if r.pos >= t.len {
+        failAt(r, start, "the flow sequence is not closed");
+        break;
+      }
+      if t[r.pos] == ']' { r.pos = r.pos + 1usize; break; }
+      let v = flowNode(t, r);
+      if r.failed { break; }
+      items.push(v);
+      skipFlowSpace(t, r);
+      if r.pos < t.len && t[r.pos] == ',' { r.pos = r.pos + 1usize; }
+      else if r.pos < t.len && t[r.pos] == ']' { }
+      else if r.pos >= t.len { failAt(r, start, "the flow sequence is not closed"); }
+      else { fail(r, "expected ',' or ']' in a flow sequence"); }
+    }
+    result = YamlValue.Seq(items);
+  }
+  else {
+    var entries = List[YamlEntry]();
+    while !r.failed {
+      skipFlowSpace(t, r);
+      if r.pos >= t.len {
+        failAt(r, start, "the flow mapping is not closed");
+        break;
+      }
+      if t[r.pos] == '}' { r.pos = r.pos + 1usize; break; }
+      let keyPos = r.pos;
+      var plain = false;
+      let key = flowKey(t, r, &mut plain);
+      if r.failed { break; }
+      skipFlowSpace(t, r);
+      var v = YamlValue.Null;
+      if r.pos < t.len && t[r.pos] == ':' {
+        r.pos = r.pos + 1usize;
+        skipFlowSpace(t, r);
+        if r.pos < t.len && t[r.pos] != ',' && t[r.pos] != '}' { v = flowNode(t, r); }
+      }
+      if r.failed { break; }
+      addKey(&mut entries, key, v, r, keyPos, plain);
+      if r.failed { break; }
+      skipFlowSpace(t, r);
+      if r.pos < t.len && t[r.pos] == ',' { r.pos = r.pos + 1usize; }
+      else if r.pos < t.len && t[r.pos] == '}' { }
+      else if r.pos >= t.len { failAt(r, start, "the flow mapping is not closed"); }
+      else { fail(r, "expected ',' or '}' in a flow mapping"); }
+    }
+    result = YamlValue.Map(entries);
+  }
+  r.depth = r.depth - 1usize;
+  result
+}
+
+// -------- block collections --------
+
+// A node that starts on a later line: the cursor is at the end of the line that introduced it.
+// parent is the column of the collection holding it; mapValue lets a sequence start in the
+// parent's own column (a mapping's 'key:' followed by '- ').
+fn nodeBelow(t: &Array[u8], r: &mut Reader, parent: i64, mapValue: bool) YamlValue {
+  let col = nextContent(t, r);
+  if r.failed || col < 0i64 || anyMarkerAt(t, r.pos) { return YamlValue.Null; }
+  if col <= parent {
+    let dash = t[r.pos] == '-' && isSpaceOrEnd(t, r.pos + 1usize);
+    if !(mapValue && col == parent && dash) { return YamlValue.Null; }
+  }
+  nodeHere(t, r, parent, false, false)
+}
+
+// A node whose first character is at the cursor. 'inlineValue' is true after 'key: ' on the
+// same line, where a collection cannot start; 'anchored' that an anchor came before it on this
+// line, where a key would take the anchor.
+fn nodeHere(t: &Array[u8], r: &mut Reader, parent: i64, inlineValue: bool, anchored: bool) YamlValue {
+  if r.failed { return YamlValue.Null; }
+  if r.pos >= t.len { return YamlValue.Null; }
+  let c = t[r.pos];
+  let col = colOf(t, r.pos);
+  if c == '&' {
+    let name = readName(t, r);
+    if r.failed { return YamlValue.Null; }
+    var v = YamlValue.Null;
+    if restIsEmpty(t, r) { v = nodeBelow(t, r, parent, inlineValue); }
+    else { v = nodeHere(t, r, parent, inlineValue, true); }
+    defineAnchor(r, name, &v);
+    return v;
+  }
+  if c == '!' {
+    fail(r, "tags are not supported");
+    return YamlValue.Null;
+  }
+  if c == '*' {
+    let mark = r.pos;
+    let v = expandAlias(t, r);
+    if r.failed { return v; }
+    var q = r.pos;
+    while q < t.len && isWs(t[q]) { q = q + 1usize; }
+    if keyColon(t, q, false) {
+      failAt(r, mark, "an alias as a mapping key is not supported");
+      return YamlValue.Null;
+    }
+    endLine(t, r);
+    return v;
+  }
+  if c == '-' && isSpaceOrEnd(t, r.pos + 1usize) {
+    if inlineValue {
+      fail(r, "a block sequence cannot start on the line of a key");
+      return YamlValue.Null;
+    }
+    if anchored {
+      fail(r, "an anchor before a block sequence on the same line is not supported");
+      return YamlValue.Null;
+    }
+    return blockSeq(t, r, col);
+  }
+  if c == '?' && isSpaceOrEnd(t, r.pos + 1usize) {
+    fail(r, "complex keys ('? ') are not supported");
+    return YamlValue.Null;
+  }
+  if c == '|' || c == '>' {
+    let s = blockScalar(t, r, parent);
+    return YamlValue.Text(s);
+  }
+  if c == '[' || c == '{' {
+    let mark = r.pos;
+    let v = flowCollection(t, r);
+    if r.failed { return v; }
+    var q = r.pos;
+    while q < t.len && isWs(t[q]) { q = q + 1usize; }
+    if keyColon(t, q, false) {
+      failAt(r, mark, "complex keys are not supported");
+      return YamlValue.Null;
+    }
+    endLine(t, r);
+    return v;
+  }
+  if c == '"' || c == '\'' {
+    let mark = r.pos;
+    let s = if c == '"' { readDouble(t, r) } else { readSingle(t, r) };
+    if r.failed { return YamlValue.Null; }
+    var q = r.pos;
+    while q < t.len && isWs(t[q]) { q = q + 1usize; }
+    if keyColon(t, q, false) {
+      if inlineValue {
+        failAt(r, q, "a mapping value is not allowed here");
+        return YamlValue.Null;
+      }
+      if anchored {
+        failAt(r, mark, "an anchor on a mapping's key is not supported");
+        return YamlValue.Null;
+      }
+      r.pos = q;
+      return blockMap(t, r, col, s, false, mark);
+    }
+    endLine(t, r);
+    return YamlValue.Text(s);
+  }
+  if c == '%' || c == '@' || c == '`' {
+    fail(r, if c == '%' { "directives (%YAML, %TAG) are not supported" } else { "a reserved indicator cannot start a value" });
+    return YamlValue.Null;
+  }
+  if c == ',' || c == ']' || c == '}' {
+    fail(r, "an unexpected indicator");
+    return YamlValue.Null;
+  }
+  // a plain scalar, or a plain key
+  let sc = scanPlain(t, r.pos, false);
+  if sc.end == r.pos {
+    fail(r, "an unexpected ':'");
+    return YamlValue.Null;
+  }
+  if sc.key {
+    if inlineValue {
+      failAt(r, sc.stop, "a mapping value is not allowed here");
+      return YamlValue.Null;
+    }
+    if anchored {
+      fail(r, "an anchor on a mapping's key is not supported");
+      return YamlValue.Null;
+    }
+    let mark = r.pos;
+    let key = String.fromBytes(&t[r.pos..<sc.end]);
+    r.pos = sc.stop;
+    return blockMap(t, r, col, key, true, mark);
+  }
+  let s = plainBlock(t, r, parent);
+  if r.failed { return YamlValue.Null; }
+  resolvePlain(s.view())
+}
+
+// '- ' items at column col, the cursor on the first dash
+fn blockSeq(t: &Array[u8], r: &mut Reader, col: i64) YamlValue {
+  if !enter(r) { return YamlValue.Null; }
+  var items = List[YamlValue]();
+  while !r.failed {
+    r.pos = r.pos + 1usize;
+    var v = YamlValue.Null;
+    if restIsEmpty(t, r) { v = nodeBelow(t, r, col, false); }
+    else { v = nodeHere(t, r, col, false, false); }
+    if r.failed { break; }
+    items.push(v);
+    let c2 = nextContent(t, r);
+    if r.failed || c2 < 0i64 || anyMarkerAt(t, r.pos) || c2 < col { break; }
+    if c2 > col {
+      fail(r, "bad indentation of a sequence entry");
+      break;
+    }
+    if !(t[r.pos] == '-' && isSpaceOrEnd(t, r.pos + 1usize)) { break; }
+  }
+  r.depth = r.depth - 1usize;
+  YamlValue.Seq(items)
+}
+
+// A key at the start of an entry that goes on a mapping; the cursor ends on its ':'
+fn readKey(t: &Array[u8], r: &mut Reader, plain: &mut bool) String {
+  let c = t[r.pos];
+  *plain = false;
+  if c == '"' || c == '\'' {
+    let s = if c == '"' { readDouble(t, r) } else { readSingle(t, r) };
+    if r.failed { return s; }
+    skipSpaces(t, r);
+    if !keyColon(t, r.pos, false) { fail(r, "expected ':' after a mapping key"); }
+    return s;
+  }
+  if c == '?' && isSpaceOrEnd(t, r.pos + 1usize) {
+    fail(r, "complex keys ('? ') are not supported");
+    return String();
+  }
+  if c == '!' { fail(r, "tags are not supported"); return String(); }
+  if c == '&' || c == '*' {
+    fail(r, "an anchor or alias on a mapping's key is not supported");
+    return String();
+  }
+  if c == '[' || c == '{' { fail(r, "complex keys are not supported"); return String(); }
+  if c == '%' { fail(r, "directives (%YAML, %TAG) are not supported"); return String(); }
+  let sc = scanPlain(t, r.pos, false);
+  if !sc.key || sc.end == r.pos {
+    fail(r, "expected a 'key:' here");
+    return String();
+  }
+  *plain = true;
+  let key = String.fromBytes(&t[r.pos..<sc.end]);
+  r.pos = sc.stop;
+  key
+}
+
+// 'key: value' entries at column col; the first key is read, the cursor on its ':'
+fn blockMap(t: &Array[u8], r: &mut Reader, col: i64, firstKey: String, firstPlain: bool, firstPos: usize) YamlValue {
+  if !enter(r) { return YamlValue.Null; }
+  var entries = List[YamlEntry]();
+  var key = firstKey;
+  var plain = firstPlain;
+  var keyPos = firstPos;
+  while !r.failed {
+    r.pos = r.pos + 1usize;
+    var v = YamlValue.Null;
+    if restIsEmpty(t, r) { v = nodeBelow(t, r, col, true); }
+    else { v = nodeHere(t, r, col, true, false); }
+    if r.failed { break; }
+    addKey(&mut entries, key, v, r, keyPos, plain);
+    if r.failed { break; }
+    let c2 = nextContent(t, r);
+    if r.failed || c2 < 0i64 || anyMarkerAt(t, r.pos) || c2 < col { break; }
+    if c2 > col {
+      fail(r, "bad indentation of a mapping entry");
+      break;
+    }
+    keyPos = r.pos;
+    key = readKey(t, r, &mut plain);
+  }
+  r.depth = r.depth - 1usize;
+  YamlValue.Map(entries)
+}
+
+// -------- documents --------
+
+fn readStream(t: &Array[u8], r: &mut Reader, docs: &mut YamlDocuments) {
+  while !r.failed {
+    let col = nextContent(t, r);
+    if r.failed || col < 0i64 { return; }
+    if markerAt(t, r.pos, '.') {
+      r.pos = r.pos + 3usize;
+      endLine(t, r);
+      continue;
+    }
+    r.anchors.clear();
+    r.copied = 0usize;
+    var v = YamlValue.Null;
+    if markerAt(t, r.pos, '-') {
+      r.pos = r.pos + 3usize;
+      if restIsEmpty(t, r) { v = nodeBelow(t, r, -1i64, false); }
+      else { v = nodeHere(t, r, -1i64, false, false); }
+    }
+    else {
+      if col == 0i64 && t[r.pos] == '%' {
+        fail(r, "directives (%YAML, %TAG) are not supported");
+        return;
+      }
+      v = nodeHere(t, r, -1i64, false, false);
+    }
+    if r.failed { return; }
+    docs.push(v);
+    let c2 = nextContent(t, r);
+    if r.failed || c2 < 0i64 { return; }
+    if !anyMarkerAt(t, r.pos) {
+      fail(r, "unexpected text after the value: bad indentation, or a value that is already complete");
+      return;
+    }
+  }
+}

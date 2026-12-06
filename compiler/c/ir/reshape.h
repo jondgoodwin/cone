@@ -77,13 +77,20 @@ enum ReshapeReach {
     ReachVirtual = 4,       // through a virtual reference, which could be anything (not one marked '+ ShapeKeeping': nothing a call through it does reshapes what the caller reaches)
     ReachGaveUp = 8,        // the type graph was too large to follow: taken as reaching
     ReachOwned = 16,        // set beside ReachBorrowed when every reference on the way owns what it points at ('Uni', 'Rc', 'Arc')
-    ReachSharedOwner = 32   // set beside the others when a shared 'mut' owner ('Rc[mut]'), or a writable borrow held within the type asked of, was passed through on the way
+    ReachSharedOwner = 32,  // set beside the others when a shared 'mut' owner ('Rc[mut]'), or a writable borrow held within the type asked of, was passed through on the way
+    ReachClosure = 64       // set beside ReachVirtual when what is reached is an erased closure not marked '+ ShapeKeeping' or '+ Sendable' (row 1207): code a call runs that may write by a shared 'mut' owner it holds
 };
 
 // Can a value of 'type' reach a value of the struct 'cont'? 'writable' asks only
 // of what can be written: a read-only reference (`&`, `&imm`) is followed only to what
 // it holds that can still be written (writable borrows, shared 'mut' owners).
 unsigned reshapeReach(INode *type, INode *cont, int writable);
+
+// Does a value of 'type' hand over code that may write by a shared 'mut' owner it holds, which no
+// call's body names: an erased closure ('&<fn()', 'Box[fn()]') not marked '+ ShapeKeeping' or '+ Sendable' (whose captures hold no shared 'mut' owner), held
+// by reference or by value, or within what is handed over (row 1207, the caller's half of the
+// lifetime rule: a call handed such a closure beside a borrow through a shared 'mut' owner)
+int reshapeHandsClosure(INode *type);
 
 // '*&x' is 'x': what the expression 'e' names once each dereference of a borrow
 // written where it is dereferenced is taken as the place borrowed
@@ -137,6 +144,13 @@ void reshapeNoteGlobal(VarDclNode *var);
 void reshapeGlobalUnderWay(VarDclNode *var);
 void reshapeNoteUnderWay(void);
 int reshapeGlobalsReach(INode *cont);
+// ... and a global of a library, known by an include file's '@reshapes' key, for a question asked of 'fn':
+// only if 'fn' runs, or may run, an include-file function that records the key (row 1243)
+int reshapeGlobalsReachFor(FnDclNode *fn, INode *cont);
+// The containers some global reaches that a call could be asked about (a shape-changing struct, an
+// enum, a trait, an owner's type), each once: what an include file records of a function body it
+// leaves out is asked of each (shapeReshapeRecord, '@reshapes'). Valid until the next call
+uint32_t reshapeGlobalConts(INode ***conts);
 int reshapeMutGlobalsReach(INode *cont);
 // The globals noted so far, for a check that must name every type one can reach
 uint32_t reshapeGlobalCount(void);
@@ -156,7 +170,12 @@ enum ReshapeWhy {
     ReshapeGlobal,      // a callee that reshapes one through a global, handed nothing that reaches it
     ReshapeStore,       // a store through another name (not a call): reshapeStoreHits
     ReshapeGlobalView,  // a callee that may write a 'var' global the borrow points into: code the compiler cannot read, or one that reshapes the type through a global
-    ReshapeGlobalMaybe  // the same, the borrow reached through a reference a caller lent that may be a 'var' global (one reaches the type)
+    ReshapeGlobalMaybe, // the same, the borrow reached through a reference a caller lent that may be a 'var' global (one reaches the type)
+    // A release (a death, or a region's hook), whose code no call node names. The callee
+    // is the function run, NULL for code the type does not show
+    ReshapeDeath,       // it changes a value the dying one reaches, or one through a global
+    ReshapeDeathGlobal, // it may write a 'var' global the borrow points into
+    ReshapeDeathGlobalMaybe     // the same, the borrow reached through a reference a caller lent
 };
 
 typedef struct {
@@ -171,6 +190,36 @@ int reshapeCallExempt(FnCallNode *call);
 // May this call store over a value of 'cont' through a global: what a borrow into a 'var' global
 // asks of every call (reshapeCall's 'globalview'). Unknown code is taken to
 int reshapeCallWritesGlobal(FnCallNode *call, INode *cont);
+// The same for a call handed a borrow of a global of another module (flowGateGlobalHanded), whose
+// body was checked against its own signature: a store through its own parameter, or the death of
+// what it held, is not counted; a global written by name, or unseen code, is
+int reshapeCallWritesGlobalByName(FnCallNode *call, INode *cont);
+
+// A death of a value of 'type' (a store over it, its scope's end, a temporary's, an owner's
+// last count, 'mem.finalize') runs code no call names: each 'final' is asked what a written
+// call of it would be asked (shapeEachDeath). reshapeHook asks the same of a region's
+// 'alloc' and 'init', or ('copy') its 'aliasRef'. The other parameters are reshapeCall's;
+// 'local' says the borrow points into locals ('mine')
+int reshapeDeath(INode *type, INode *cont, INode *owner, int local, int globalview, ReshapeVerdict *verdict);
+// The same asked of one death alone, so a walk of a value's deaths in the order they run
+// (shapeEachDeath) can ask which of them reshapes a collection and which later one reads
+// a borrow into it
+int reshapeDeathOne(ShapeDeath *death, INode *cont, INode *owner, int local, int globalview, ReshapeVerdict *verdict);
+// Does this one death reshape the value's own storage (its own 'final' changing what its 'self'
+// holds)? Asked where the borrow into that storage is not marked for the shape check (a local's
+// own place, frozen against writes by its name) and so names no container
+int reshapeDeathOwn(ShapeDeath *death);
+int reshapeHook(INode *reftype, int copy, INode *cont, int globalview, ReshapeVerdict *verdict);
+// A loan that carries a direct set (loanShapeDirect: the collection and the structs holding it by value
+// between the lent struct and it) is asked of references and pointers at those alone: the caller hands
+// the set here just before reshapeCall, reshapeDeath or reshapeHook, which takes it for that one ask.
+// reshapeDirectIntern keeps one copy of each set, 'n' types long, so its address is its identity
+INode **reshapeDirectIntern(INode **members, int n);
+void reshapeDirectPending(INode **set);
+// Does the dying value 'self' reach a 'cont' that is not its own storage? A value that dies
+// is held by nobody else, so what it holds by value, what it owns uniquely and a collection's
+// own block are its own
+int reshapeDeathReaches(INode *self, INode *cont, INode *owner, int local);
 
 // What the loan walk knows of one borrow at one call, beyond the types: per argument (the
 // first 16; any past them is asked as the types say), and of the borrow itself
@@ -180,14 +229,25 @@ enum CallArgNote {
                         // loanShapeDisjointAt): a value this function owns whole, as a unique local is
     ArgUnreached = 2,   // the borrow points only into locals, and neither this argument nor the function
                         // value called carries a loan that reaches one of them: not asked
-    ArgHeldAlone = 4    // the receiver, a reference holding only the exclusive borrow of locals the
+    ArgHeldAlone = 4,   // the receiver, a reference holding only the exclusive borrow of locals the
                         // borrow does not point into (the temporary 'text <- a, b' borrows 'text'
                         // through): asked as '&mut text' is
+    ArgPlaceApart = 8,  // a borrow of a field place held by value whose chain of owners (its root's type,
+                        // each struct down to it) is not in the view's by-value closure and does not
+                        // contain the view's entry (pwPlaceApart): no value it lends is the viewed one
+    ArgHeldOwn = 64,    // a reference nothing but this call's argument holds the loan of, whose referent holds the
+                        // container by value (pwOwnHolder): what a callee reshapes through it is below the referent
+    ArgUniqueRef = 16  // the argument is a '&uni' reference nothing else reaches, which the view the caller
+                        // holds was not taken through (pwUniqueRefArg): the view is not into what it points at
 };
 typedef struct {
     uint8_t arg[CallNoteArgs];  // CallArgNote bits
     uint8_t calleronly;         // the borrow points only into what a caller lent (loanShapeCallerOnly):
                                 // a unique local lent whole counts only for what is not its own storage
+    uint8_t sharedpath;         // the borrow's own path passes through a shared 'mut' owner (loanThroughSharedOwner,
+                                // row 1205): a closure called as the receiver may write by it, held handle or not
+    uint8_t localview;          // the borrow points only into locals and its path passes through no shared 'mut'
+                                // owner (row 1701): a read-only erased closure handed beside it holds no route to write it
 } CallNotes;
 
 // Could this call reshape a value of the struct 'cont'? 'meth' is the method it
@@ -214,5 +274,8 @@ int reshapeCall(FnCallNode *call, FnDclNode *meth, int recvunique, INode *cont, 
 // 'notes' (or NULL): what the loan walk knows of this borrow and these arguments (CallNotes)
 // The struct a field access (through borrows and conversions) is a field of, held by value; else NULL (flowpath.c)
 INode *pwReceiverFieldOwner(INode *recv, int owning);
+// A value of this type owns all it holds by value and holds no reference, pointer (but a shape-changing
+// struct's own block), virtual reference or open trait (flowpath.c, pwValueClosure): 1 if so, else 0
+int pwIsOwnedValue(INode *type);
 
 #endif

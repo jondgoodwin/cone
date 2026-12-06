@@ -1,13 +1,12 @@
 // uploadbench: one large request body uploaded over loopback by HTTP/1.1 (plain), HTTP/2 (TLS, ALPN)
-// and HTTP/3 (TLS over QUIC), through the path a user takes: 'client.upload(req, BodyLength.sized(n))'
-// fed by a ListSource into 'up.sink()' (actorhttp's upload.cone), against this package's actorhttp
+// and HTTP/3 (TLS over QUIC), through the path a pipeline's user takes: 'client.upload(req,
+// BodyLength.sized(n), body)', the body a generator (listSource), against this package's actorhttp
 // server, which reads the whole body and answers its length (and, with 'sum', a position-weighted
 // checksum). It lives here because h3driver is the plug-in actorhttp cannot import.
 //
-// WHAT IT IS FOR. Today the upload sink copies each chunk into a fresh pool buffer (upload.cone's
-// upPump: IoBuf.tryMake, append, pushBody) and gives the original back to the source at once. Option
-// (c), a lent send, would remove that copy. The decision needs one figure: the copy's cost against the
-// whole send (send hand-back step 0, sections 5 and 6). So per protocol and round this prints
+// WHAT IT IS FOR. The upload's time per protocol, against the cost of one copy of its chunks: a chunk is
+// moved from the source to the connection, so this says what a copy on the way would add (send hand-back
+// step 0, sections 5 and 6). So per protocol and round this prints
 //
 //   upload h1|h2|h3   N ms, M MB/s          (from asking for the upload to the server's answer)
 //
@@ -18,8 +17,7 @@
 //   copy alone        P ns a piece, C ms for K pieces
 //
 // A last line per protocol gives the median upload time (ms), the copy time for the same bytes (us), and the copy
-// as a percentage of the upload. The copy on the real path runs on the service thread beside everything
-// else, so the percentage is the bound of what (c) can save, not a prediction.
+// as a percentage of the upload.
 //
 // Arguments: MiB (default 64), protocols (1, 2, 3, or all; default all), rounds (default 3), then
 // optionally 'sum' to have the server checksum the body (a correctness check; it adds server time, so
@@ -41,7 +39,7 @@ import stdio use *;
 import fs;
 import path use Path;
 import sync use Oneshot, OneshotSender, OneshotReceiver, Channel, Sender, Receiver;
-import collections use List, String;
+import collections use List, String, AnyError;
 import time use Instant;
 import iobuf use IoBuf;
 import iocore use SocketAddr;
@@ -49,8 +47,8 @@ import http use *;
 import httpclient use Request;
 import tls;
 import actors;
-import actorhttp use HttpClient, Server, ServerConfig, Exchange;
-import stages use ChunkSink, ChunkSource, Ending, ChunkWindow;
+import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpHandler, HttpRequest, HttpResponse;
+import stages use PieceItem;
 import h3driver;
 
 const blockSize = 65536usize;
@@ -97,68 +95,33 @@ fn expectedSum(size: u64) u64 {
   h
 }
 
-// ---- the source: the block repeated, a block per chunk, lent from a 256 KiB window ----
+// ---- the source: the block repeated, a block per chunk, a generator ----
 
-actor ListSource is ChunkSource {
-  down: ChunkSink;
-  link: ChunkWindow;
-  data: List[u8];
-  left: u64;
-  over: bool;
-
-  pub fn init(self: &new, down: ChunkSink, data: List[u8], total: u64) {
-    *self = Self(down: down, link: ChunkWindow.own(262144usize), data: data, left: total, over: false);
-    down.attach(selfactor);
-  }
-
-  pub async fn start(self) { self.pump(); }
-
-  pub async fn giveBack(self, b: IoBuf) {
-    link.give(b);
-    self.pump();
-  }
-
-  pub async fn stop(self, why: Ending) {
-    if !over {
-      over = true;
-      down.end(why);
-    }
-  }
-
-  fn pump(self) {
-    var more = !over;
-    while more {
-      if left == 0u64 {
-        over = true;
-        down.end(Ending.Finished);
-        more = false;
-      } else {
-        match link.take(blockSize) {
-          case is None { more = false; }
-          case let Some(b) {
-            var buf = b;
-            buf.append(data.view());
-            left = left - u64.from(blockSize);
-            down <- buf;
-          }
-        }
-      }
-    }
+async fn listSource(data: List[u8], total: u64) yields fn(back: Option[IoBuf]) PieceItem {
+  var left = total;
+  while left > 0u64 {
+    var buf = IoBuf(blockSize);
+    _ = buf.append(data.view());
+    left = left - u64.from(blockSize);
+    yield Ok[IoBuf, AnyError](buf);
   }
 }
 
 // ---- the server: POST /up answers the body's length, POST /upsum also its checksum ----
 
-actor Handler {
-  ex: Exchange;
-
-  pub async fn run(self) {
-    let path = String.from(ex.request.path());
+actor Handler is HttpHandler {
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    let path = String.from(req.path());
+    var whole = String();
+    match await req.body.all(1099511627776usize) {
+      case var Ok(s) {whole <-> s;}
+      case let Err(e) {return HttpResponse.empty(413u16);}
+    }
     var said = String.from("len=");
-    said.appendUInt(u64.from(ex.request.body.len()));
+    said.appendUInt(u64.from(whole.len()));
     if path.view() == "/upsum" {
       var h = 0u64;
-      let v = ex.request.body.view();
+      let v = whole.view();
       var i = 0usize;
       while i < v.len {
         h = hashStep(h, v[i]);
@@ -167,8 +130,14 @@ actor Handler {
       said.append(" sum=");
       said.appendUInt(h);
     }
-    ex.respond(ResponseHead.make(200u16), said);
+    HttpResponse.of(ResponseHead.make(200u16), said)
   }
+}
+
+fn makeHandler() HttpHandler {
+  let h = Handler();
+  let r: HttpHandler = h;
+  r
 }
 
 actor Acceptor {
@@ -183,19 +152,6 @@ actor Acceptor {
       case let &mut Err(e) {printStr("listen failed\n");}
     }
     ports.send(if wantH3 && !server.offersHttp3() {0u16} else {server.port()});
-  }
-
-  pub async fn serve(self) {
-    while true {
-      let n = await server.next();
-      match n {
-        case var Ok(ok) {
-          let h = Handler(ok);
-          h.run();
-        }
-        case let Err(e) {break;}
-      }
-    }
   }
 
   pub async fn stop(self) {
@@ -249,29 +205,27 @@ fn versionFor(p: u32) Version {
 actor Uploader {
   client: HttpClient;
 
-  // Sends 'size' bytes from a ListSource through 'client.upload', and sends 'done' the server's answer
+  // Sends 'size' bytes from a generator through 'client.upload', and sends 'done' the server's answer
   // text if the status and the version are right ("" if the upload or the answer went wrong)
   pub async fn run(self, url: String, size: u64, want: Version, done: OneshotSender[String]) {
     var said = String();
     var good = false;
-    let up = client.upload(Request.make("POST", url.view()), BodyLength.sized(size));
-    let g = ListSource(up.sink(), blockBytes(), size);
-    g.start();
-    let r = await up.stream();
+    let answer = client.upload(Request.make("POST", url.view()), BodyLength.sized(size), Uni(listSource(blockBytes(), size)));
+    let r = await answer;
     match r {
       case let Ok(bs) {
         good = bs.status == 200u16 && bs.version == want;
         var going = true;
         while going {
-          let n = await bs.read();
+          let n = await bs.body.next(None[IoBuf]);
           match n {
-            case let Ok(ok) {
-              match ok {
-                case let Some(piece) {said.append(piece.view());}
-                case is None[String] {going = false;}
+            case var Some(item) {
+              match item {
+                case var Ok(piece) {said.appendBytes(piece.view());}
+                case is Err {good = false; going = false;}
               }
             }
-            case let Err(e) {good = false; going = false;}
+            case is None {going = false;}
           }
         }
       }
@@ -376,7 +330,7 @@ fn bench(p: u32, mib: u32, rounds: u32, sum: bool) bool {
   let name = if p == 1u32 {"h1"} else if p == 2u32 {"h2"} else {"h3"};
   let size = u64.from(mib) * 1048576u64;
   let count = size / u64.from(upPiece);
-  var cfg = ServerConfig.make();
+  var cfg = ServerConfig.make().routes(HttpRoutes.make().respond("", "/", &makeHandler));
   if p != 1u32 {
     let certFile = certs("server.pem");
     let keyFile = certs("server.key");
@@ -400,7 +354,6 @@ fn bench(p: u32, mib: u32, rounds: u32, sum: bool) bool {
       printStr(": the server could not listen (run it from its build folder, for the certificates)\n");
       return false;
     }
-    acceptor.serve();
     let client = clientFor(p, port);
     var k = 0u32;
     while k < rounds {

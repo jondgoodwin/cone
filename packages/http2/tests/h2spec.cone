@@ -39,7 +39,7 @@ fn buf(b: &Array[u8]) IoBuf {
   x
 }
 
-fn feed(to: &mut Connection, c: &mut Chain, now: Instant) usize {
+fn feed(to: &uni Connection, c: &uni Chain, now: Instant) usize {
   var total = 0usize;
   while c.len() > 0usize && !to.isClosed() {
     var n = c.len();
@@ -75,17 +75,17 @@ fn open() Pair {
     HpackEncoder.make(&hc), HpackDecoder.make(hc), Chain.make(67108864usize));
   x.s.handleInput(buf("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"), at(0));
   let w = x.w.settings(List[Setting]().view());
-  send(&mut x);
-  let h = heard(&mut x);
+  send(&uni x);
+  let h = heard(&uni x);
   x
 }
 
-fn send(x: &mut Pair) {
+fn send(x: &uni Pair) {
   var out = x.w.take();
-  let n = feed(&mut x.s, &mut out, at(1));
+  let n = feed(&uni x.s, &uni out, at(1));
 }
 
-fn sendRaw(x: &mut Pair, kind: u8, flags: u8, stream: u32, payload: &'p Array[u8]) {
+fn sendRaw(x: &uni Pair, kind: u8, flags: u8, stream: u32, payload: &'p Array[u8]) {
   send(x);
   var b = IoBuf(frameHeaderLen + payload.len);
   FrameHeader(payload.len, kind, flags, stream).write(&mut b.spare()[0usize ..< frameHeaderLen]);
@@ -93,11 +93,11 @@ fn sendRaw(x: &mut Pair, kind: u8, flags: u8, stream: u32, payload: &'p Array[u8
   let n = b.append(payload);
   var ch = Chain.make(67108864usize);
   let over = ch.push(b);
-  let fed = feed(&mut x.s, &mut ch, at(1));
+  let fed = feed(&uni x.s, &uni ch, at(1));
 }
 
 // A request's block: these fields, each "name=value"
-fn blockOf(x: &mut Pair, fields: &'f Array[&'s str]) List[u8] {
+fn blockOf(x: &uni Pair, fields: &'f Array[&'s str]) List[u8] {
   var f = List[HeaderField]();
   var i = 0usize;
   while i < fields.len {
@@ -115,11 +115,11 @@ fn blockOf(x: &mut Pair, fields: &'f Array[&'s str]) List[u8] {
     i = i + 1usize;
   }
   var out = List[u8]();
-  x.enc.encode(f.view(), &mut out);
+  x.enc.encode(f.view(), &uni out);
   out
 }
 
-fn getBlock(x: &mut Pair) List[u8] {
+fn getBlock(x: &uni Pair) List[u8] {
   var f = List[&str]();
   f.push(":method=GET");
   f.push(":scheme=https");
@@ -128,7 +128,7 @@ fn getBlock(x: &mut Pair) List[u8] {
   blockOf(x, f.view())
 }
 
-fn heard(x: &mut Pair) String {
+fn heard(x: &uni Pair) String {
   var out = x.s.pollTransmit(at(1));
   while out.segments() > 0usize {
     match out.popFront() {
@@ -141,7 +141,7 @@ fn heard(x: &mut Pair) String {
   var log = String();
   var going = true;
   while going {
-    match x.r.next(&mut x.inbox) {
+    match x.r.next(&uni x.inbox) {
       case is NeedData {going = false;}
       case let Failed(f) {
         log.append("ERR;");
@@ -159,7 +159,7 @@ fn heard(x: &mut Pair) String {
             log.append("HEADERS ");
             log.appendUInt(u64.from(h.stream));
             var fields = List[HeaderField]();
-            match x.dec.decode(h.block.view(), &mut fields) {
+            match x.dec.decode(h.block.view(), &uni fields) {
               case let Ok(n) {
                 if fields.len() > 0usize {
                   log.append(" ");
@@ -209,7 +209,7 @@ fn has(log: &String, part: &str) bool {
 }
 
 // The server ended the connection with this code
-fn connErr(x: &mut Pair, code: &str, label: &str) {
+fn connErr(x: &uni Pair, code: &str, label: &str) {
   let h = heard(x);
   var want = String.from("GOAWAY ");
   want.append(code);
@@ -221,7 +221,7 @@ fn connErr(x: &mut Pair, code: &str, label: &str) {
 }
 
 // The server reset one stream with this code, the connection going on
-fn streamErr(x: &mut Pair, id: u32, code: &str, label: &str) {
+fn streamErr(x: &uni Pair, id: u32, code: &str, label: &str) {
   let h = heard(x);
   var want = String.from("RST ");
   want.appendUInt(u64.from(id));
@@ -235,7 +235,7 @@ fn streamErr(x: &mut Pair, id: u32, code: &str, label: &str) {
 }
 
 // The program's events, as a count
-fn events(x: &mut Pair) usize {
+fn events(x: &uni Pair) usize {
   var n = 0usize;
   var going = true;
   while going {
@@ -266,19 +266,19 @@ fn preface() {
     HpackDecoder.make(HpackConfig.make()), Chain.make(1048576usize));
   y.s.handleInput(buf("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"), at(0));
   let p = y.w.ping(1u64, false);
-  send(&mut y);
-  connErr(&mut y, "PROTOCOL_ERROR", "3.5: a first frame that is not SETTINGS: PROTOCOL_ERROR");
+  send(&uni y);
+  connErr(&uni y, "PROTOCOL_ERROR", "3.5: a first frame that is not SETTINGS: PROTOCOL_ERROR");
 }
 
 fn unknownAndHpack() {
   var x = open();
-  sendRaw(&mut x, 0x20u8, 0xFFu8, 0u32, "abc");
+  sendRaw(&uni x, 0x20u8, 0xFFu8, 0u32, "abc");
   let p = x.w.ping(7u64, false);
-  send(&mut x);
-  expect(has(&heard(&mut x), "PING ACK 7"), "4.1/5.5: an unknown frame type is ignored, the connection goes on");
+  send(&uni x);
+  expect(has(&heard(&uni x), "PING ACK 7"), "4.1/5.5: an unknown frame type is ignored, the connection goes on");
   var y = open();
-  sendRaw(&mut y, typeHeaders, flagEndHeaders | flagEndStream, 1u32, "\x80");
-  connErr(&mut y, "COMPRESSION_ERROR", "4.3: a field block HPACK cannot decode: COMPRESSION_ERROR");
+  sendRaw(&uni y, typeHeaders, flagEndHeaders | flagEndStream, 1u32, "\x80");
+  connErr(&uni y, "COMPRESSION_ERROR", "4.3: a field block HPACK cannot decode: COMPRESSION_ERROR");
   expect(y.s.shouldClose(), "5.4.1: GOAWAY taken, the connection is to be closed");
 }
 
@@ -289,116 +289,116 @@ fn unknownAndHpack() {
 fn idle() {
   var x = open();
   x.w.data(1u32, buf("hi"), false);
-  send(&mut x);
-  connErr(&mut x, "PROTOCOL_ERROR", "5.1 idle: DATA, PROTOCOL_ERROR");
+  send(&uni x);
+  connErr(&uni x, "PROTOCOL_ERROR", "5.1 idle: DATA, PROTOCOL_ERROR");
   var y = open();
   let r = y.w.rstStream(1u32, ErrorCode.Cancel);
-  send(&mut y);
-  connErr(&mut y, "PROTOCOL_ERROR", "5.1 idle, 6.4: RST_STREAM, PROTOCOL_ERROR");
+  send(&uni y);
+  connErr(&uni y, "PROTOCOL_ERROR", "5.1 idle, 6.4: RST_STREAM, PROTOCOL_ERROR");
   var z = open();
   let w = z.w.windowUpdate(1u32, 10u32);
-  send(&mut z);
-  connErr(&mut z, "PROTOCOL_ERROR", "5.1 idle: WINDOW_UPDATE, PROTOCOL_ERROR");
+  send(&uni z);
+  connErr(&uni z, "PROTOCOL_ERROR", "5.1 idle: WINDOW_UPDATE, PROTOCOL_ERROR");
   var q = open();
   let pr = q.w.priority(5u32, PrioritySpec(false, 0u32, 10u8));
   let pg = q.w.ping(3u64, false);
-  send(&mut q);
-  expect(has(&heard(&mut q), "PING ACK 3") && !q.s.isClosed(), "5.1 idle: PRIORITY is allowed");
+  send(&uni q);
+  expect(has(&heard(&uni q), "PING ACK 3") && !q.s.isClosed(), "5.1 idle: PRIORITY is allowed");
 }
 
 fn halfClosedRemote() {
   var x = open();
-  let b = getBlock(&mut x);
+  let b = getBlock(&uni x);
   x.w.headers(1u32, b.view(), true);
   x.w.data(1u32, buf("late"), false);
-  send(&mut x);
-  streamErr(&mut x, 1u32, "STREAM_CLOSED", "5.1 half-closed (remote): DATA, STREAM_CLOSED");
+  send(&uni x);
+  streamErr(&uni x, 1u32, "STREAM_CLOSED", "5.1 half-closed (remote): DATA, STREAM_CLOSED");
   var y = open();
-  let b2 = getBlock(&mut y);
+  let b2 = getBlock(&uni y);
   y.w.headers(1u32, b2.view(), true);
-  let b3 = getBlock(&mut y);
+  let b3 = getBlock(&uni y);
   y.w.headers(1u32, b3.view(), true);
-  send(&mut y);
-  streamErr(&mut y, 1u32, "STREAM_CLOSED", "5.1 half-closed (remote): HEADERS, STREAM_CLOSED");
+  send(&uni y);
+  streamErr(&uni y, 1u32, "STREAM_CLOSED", "5.1 half-closed (remote): HEADERS, STREAM_CLOSED");
 }
 
 fn closed() {
   // After the peer's RST_STREAM
   var x = open();
-  let b = getBlock(&mut x);
+  let b = getBlock(&uni x);
   x.w.headers(1u32, b.view(), false);
   let r = x.w.rstStream(1u32, ErrorCode.Cancel);
-  send(&mut x);
-  let e = events(&mut x);
+  send(&uni x);
+  let e = events(&uni x);
   x.w.data(1u32, buf("late"), false);
-  send(&mut x);
-  streamErr(&mut x, 1u32, "STREAM_CLOSED", "5.1 closed: DATA after RST_STREAM, STREAM_CLOSED");
+  send(&uni x);
+  streamErr(&uni x, 1u32, "STREAM_CLOSED", "5.1 closed: DATA after RST_STREAM, STREAM_CLOSED");
   // After END_STREAM both ways
   var y = open();
-  let b2 = getBlock(&mut y);
+  let b2 = getBlock(&uni y);
   y.w.headers(1u32, b2.view(), true);
-  send(&mut y);
-  let e2 = events(&mut y);
+  send(&uni y);
+  let e2 = events(&uni y);
   y.s.sendResponse(1u32, ResponseHead.make(200u16), BodyLength());
-  let h = heard(&mut y);
+  let h = heard(&uni y);
   y.w.data(1u32, buf("late"), false);
-  send(&mut y);
-  streamErr(&mut y, 1u32, "STREAM_CLOSED", "5.1 closed: DATA after END_STREAM both ways, STREAM_CLOSED");
+  send(&uni y);
+  streamErr(&uni y, 1u32, "STREAM_CLOSED", "5.1 closed: DATA after END_STREAM both ways, STREAM_CLOSED");
   var z = open();
-  let b3 = getBlock(&mut z);
+  let b3 = getBlock(&uni z);
   z.w.headers(1u32, b3.view(), true);
-  send(&mut z);
-  let e3 = events(&mut z);
+  send(&uni z);
+  let e3 = events(&uni z);
   z.s.sendResponse(1u32, ResponseHead.make(200u16), BodyLength());
-  let h3 = heard(&mut z);
-  let b4 = getBlock(&mut z);
+  let h3 = heard(&uni z);
+  let b4 = getBlock(&uni z);
   z.w.headers(1u32, b4.view(), true);
-  send(&mut z);
-  streamErr(&mut z, 1u32, "STREAM_CLOSED", "5.1 closed: HEADERS after END_STREAM both ways, STREAM_CLOSED");
+  send(&uni z);
+  streamErr(&uni z, 1u32, "STREAM_CLOSED", "5.1 closed: HEADERS after END_STREAM both ways, STREAM_CLOSED");
   // After this end's own RST_STREAM, frames in flight are ignored
   var q = open();
-  let b5 = getBlock(&mut q);
+  let b5 = getBlock(&uni q);
   q.w.headers(1u32, b5.view(), false);
-  send(&mut q);
-  let e5 = events(&mut q);
+  send(&uni q);
+  let e5 = events(&uni q);
   q.s.cancel(1u32);
-  let h5 = heard(&mut q);
+  let h5 = heard(&uni q);
   q.w.data(1u32, buf("in flight"), false);
   let pg = q.w.ping(9u64, false);
-  send(&mut q);
-  let h6 = heard(&mut q);
+  send(&uni q);
+  let h6 = heard(&uni q);
   expect(!has(&h6, "RST") && has(&h6, "PING ACK 9"), "5.1 closed: frames after our own RST_STREAM are ignored (section 5.4.2)");
 }
 
 fn ids() {
   var x = open();
-  let b = getBlock(&mut x);
+  let b = getBlock(&uni x);
   x.w.headers(2u32, b.view(), true);
-  send(&mut x);
-  connErr(&mut x, "PROTOCOL_ERROR", "5.1.1: an even stream id from a client, PROTOCOL_ERROR");
+  send(&uni x);
+  connErr(&uni x, "PROTOCOL_ERROR", "5.1.1: an even stream id from a client, PROTOCOL_ERROR");
   var y = open();
-  let b2 = getBlock(&mut y);
+  let b2 = getBlock(&uni y);
   y.w.headers(5u32, b2.view(), true);
-  let b3 = getBlock(&mut y);
+  let b3 = getBlock(&uni y);
   y.w.headers(3u32, b3.view(), true);
-  send(&mut y);
-  connErr(&mut y, "PROTOCOL_ERROR", "5.1.1: an id below one already used, PROTOCOL_ERROR");
+  send(&uni y);
+  connErr(&uni y, "PROTOCOL_ERROR", "5.1.1: an id below one already used, PROTOCOL_ERROR");
 }
 
 fn selfDependency() {
   var x = open();
-  let b = getBlock(&mut x);
+  let b = getBlock(&uni x);
   x.w.headers(1u32, b.view(), true, Some[PrioritySpec](PrioritySpec(false, 1u32, 15u8)));
-  send(&mut x);
-  streamErr(&mut x, 1u32, "PROTOCOL_ERROR", "5.3.1: HEADERS depending on its own stream, PROTOCOL_ERROR");
-  let b2 = getBlock(&mut x);
+  send(&uni x);
+  streamErr(&uni x, 1u32, "PROTOCOL_ERROR", "5.3.1: HEADERS depending on its own stream, PROTOCOL_ERROR");
+  let b2 = getBlock(&uni x);
   x.w.headers(3u32, b2.view(), true);
-  send(&mut x);
-  expect(events(&mut x) == 2usize, "and the connection goes on: its HPACK table in step");
+  send(&uni x);
+  expect(events(&uni x) == 2usize, "and the connection goes on: its HPACK table in step");
   var y = open();
   let p = y.w.priority(1u32, PrioritySpec(false, 1u32, 15u8));
-  send(&mut y);
-  streamErr(&mut y, 1u32, "PROTOCOL_ERROR", "5.3.1: PRIORITY depending on its own stream, PROTOCOL_ERROR");
+  send(&uni y);
+  streamErr(&uni y, 1u32, "PROTOCOL_ERROR", "5.3.1: PRIORITY depending on its own stream, PROTOCOL_ERROR");
 }
 
 // ---------------------------------------------------------------------------
@@ -408,19 +408,19 @@ fn selfDependency() {
 fn control() {
   var x = open();
   let w = x.w.settings(List[Setting]().view());
-  send(&mut x);
-  expect(has(&heard(&mut x), "SETTINGS ACK"), "6.5.3: SETTINGS acknowledged");
+  send(&uni x);
+  expect(has(&heard(&uni x), "SETTINGS ACK"), "6.5.3: SETTINGS acknowledged");
   let p = x.w.ping(0x1122334455667788u64, false);
-  send(&mut x);
-  expect(has(&heard(&mut x), "PING ACK 1234605616436508552"), "6.7: PING answered with its data");
+  send(&uni x);
+  expect(has(&heard(&uni x), "PING ACK 1234605616436508552"), "6.7: PING answered with its data");
   let p2 = x.w.ping(5u64, true);
-  send(&mut x);
-  expect(!has(&heard(&mut x), "PING"), "6.7: a PING ACK is not answered");
+  send(&uni x);
+  expect(!has(&heard(&uni x), "PING"), "6.7: a PING ACK is not answered");
   var v = List[Setting]();
   v.push(Setting(0x99u16, 1u32));
   let w2 = x.w.settings(v.view());
-  send(&mut x);
-  expect(has(&heard(&mut x), "SETTINGS ACK") && !x.s.isClosed(), "6.5.2: an unknown setting is ignored");
+  send(&uni x);
+  expect(has(&heard(&uni x), "SETTINGS ACK") && !x.s.isClosed(), "6.5.2: an unknown setting is ignored");
 }
 
 fn smallWindow() {
@@ -428,14 +428,14 @@ fn smallWindow() {
   var v = List[Setting]();
   v.push(Setting(settingInitialWindowSize, 1u32));
   let w = x.w.settings(v.view());
-  let b = getBlock(&mut x);
+  let b = getBlock(&uni x);
   x.w.headers(1u32, b.view(), true);
-  send(&mut x);
-  let e = events(&mut x);
+  send(&uni x);
+  let e = events(&uni x);
   x.s.sendResponse(1u32, ResponseHead.make(200u16), BodyLength.sized(5u64));
   let d = x.s.sendData(1u32, buf("hello"));
   x.s.finish(1u32);
-  let h = heard(&mut x);
+  let h = heard(&uni x);
   expect(has(&h, "DATA 1 1;") && !has(&h, "DATA 1 4"), "6.9.2: a SETTINGS_INITIAL_WINDOW_SIZE of 1, DATA of 1 byte");
 }
 
@@ -447,11 +447,11 @@ fn smallWindow() {
 // program never sees it
 fn malformed(fields: &'f Array[&'s str], label: &str) {
   var x = open();
-  let b = blockOf(&mut x, fields);
+  let b = blockOf(&uni x, fields);
   x.w.headers(1u32, b.view(), true);
-  send(&mut x);
-  streamErr(&mut x, 1u32, "PROTOCOL_ERROR", label);
-  expect(events(&mut x) == 0usize, "the program never sees it");
+  send(&uni x);
+  streamErr(&uni x, 1u32, "PROTOCOL_ERROR", label);
+  expect(events(&uni x) == 0usize, "the program never sees it");
 }
 
 fn messages() {
@@ -534,21 +534,21 @@ fn messages() {
 
   // Trailers that do not end the stream, or hold a pseudo-header
   var x = open();
-  let b = getBlock(&mut x);
+  let b = getBlock(&uni x);
   x.w.headers(1u32, b.view(), false);
-  let t = getBlock(&mut x);
+  let t = getBlock(&uni x);
   x.w.headers(1u32, t.view(), false);
-  send(&mut x);
-  streamErr(&mut x, 1u32, "PROTOCOL_ERROR", "8.1: a second HEADERS without END_STREAM");
+  send(&uni x);
+  streamErr(&uni x, 1u32, "PROTOCOL_ERROR", "8.1: a second HEADERS without END_STREAM");
   var y = open();
-  let b2 = getBlock(&mut y);
+  let b2 = getBlock(&uni y);
   y.w.headers(1u32, b2.view(), false);
   var tf = List[&str]();
   tf.push(":path=/x");
-  let t2 = blockOf(&mut y, tf.view());
+  let t2 = blockOf(&uni y, tf.view());
   y.w.headers(1u32, t2.view(), true);
-  send(&mut y);
-  streamErr(&mut y, 1u32, "PROTOCOL_ERROR", "8.1: a pseudo-header in trailers");
+  send(&uni y);
+  streamErr(&uni y, 1u32, "PROTOCOL_ERROR", "8.1: a pseudo-header in trailers");
 
   // Content-Length
   var z = open();
@@ -557,30 +557,30 @@ fn messages() {
   cf.push(":scheme=https");
   cf.push(":path=/");
   cf.push("content-length=10");
-  let b3 = blockOf(&mut z, cf.view());
+  let b3 = blockOf(&uni z, cf.view());
   z.w.headers(1u32, b3.view(), false);
   z.w.data(1u32, buf("12345"), true);
-  send(&mut z);
-  streamErr(&mut z, 1u32, "PROTOCOL_ERROR", "8.1.1: a body shorter than its Content-Length");
+  send(&uni z);
+  streamErr(&uni z, 1u32, "PROTOCOL_ERROR", "8.1.1: a body shorter than its Content-Length");
   var q = open();
-  let b4 = blockOf(&mut q, cf.view());
+  let b4 = blockOf(&uni q, cf.view());
   q.w.headers(1u32, b4.view(), false);
   q.w.data(1u32, buf("123456"), false);
   q.w.data(1u32, buf("123456"), false);
-  send(&mut q);
-  streamErr(&mut q, 1u32, "PROTOCOL_ERROR", "8.1.1: a body longer than its Content-Length");
+  send(&uni q);
+  streamErr(&uni q, 1u32, "PROTOCOL_ERROR", "8.1.1: a body longer than its Content-Length");
 
   // CONNECT, answered 501 by the core itself
   var c = open();
   var kf = List[&str]();
   kf.push(":method=CONNECT");
   kf.push(":authority=example.com:443");
-  let b5 = blockOf(&mut c, kf.view());
+  let b5 = blockOf(&uni c, kf.view());
   c.w.headers(1u32, b5.view(), false);
-  send(&mut c);
-  let h = heard(&mut c);
+  send(&uni c);
+  let h = heard(&uni c);
   expect(has(&h, "HEADERS 1 501;RST 1 NO_ERROR"), "CONNECT: answered 501, its tunnel stopped (as http1)");
-  expect(events(&mut c) == 0usize, "the program never sees it");
+  expect(events(&uni c) == 0usize, "the program never sees it");
 
   // Host moved into the authority; the two disagreeing refused
   var hst = open();
@@ -589,9 +589,9 @@ fn messages() {
   hf.push(":scheme=https");
   hf.push(":path=/");
   hf.push("host=example.org");
-  let b6 = blockOf(&mut hst, hf.view());
+  let b6 = blockOf(&uni hst, hf.view());
   hst.w.headers(1u32, b6.view(), true);
-  send(&mut hst);
+  send(&uni hst);
   var authority = String();
   match hst.s.pollEvent() {
     case let Request(r) {authority.append(r.head.authority.view());}
@@ -614,7 +614,7 @@ fn push() {
   var w = FrameWriter.make(&fc);
   let s = w.settings(List[Setting]().view());
   var out = w.take();
-  let n = feed(&mut c, &mut out, at(0));
+  let n = feed(&uni c, &uni out, at(0));
   var h = RequestHead.make("GET", "/", "example.com");
   h.scheme = String.from("https");
   let id = c.sendRequest(h, BodyLength());
@@ -622,10 +622,10 @@ fn push() {
   var blk = List[u8]();
   var f = List[HeaderField]();
   f.push(HeaderField.make(":method", "GET"));
-  enc.encode(f.view(), &mut blk);
+  enc.encode(f.view(), &uni blk);
   w.pushPromise(1u32, 2u32, blk.view());
   var out2 = w.take();
-  let n2 = feed(&mut c, &mut out2, at(1));
+  let n2 = feed(&uni c, &uni out2, at(1));
   expect(c.isClosed(), "8.4: a PUSH_PROMISE to a client with push off ends the connection (PROTOCOL_ERROR)");
 }
 

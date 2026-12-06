@@ -1,0 +1,135 @@
+// A region struct's name called with one unnamed argument makes an owner of
+// that value in that region, of the value's own type: 'Uni(v)' is 'Uni[T](v)'
+// for a 'v' of type T, with the permission that form defaults to. It reaches a
+// value whose type cannot be written, a generator's or a closure's, which the
+// owner is then viewed through by the ordinary coercions: 'Uni(count(n))' as a
+// 'Uni[Iterator[i64]]'.
+//
+// It holds for every non-generic struct declaring 'is RegionRef' (core's 'Uni'
+// and 'Rc', sync's 'Arc', a program's own) and wherever it is written, a
+// region's own methods included, so a one-field header is written with its
+// field named. Named and multi-argument calls are the struct's literal, and the
+// bracketed form is as it was.
+//
+// Every value prints as it is finalized, "[drop n]", so each owner is seen to
+// release its value as the value's own type.
+
+mod region_owner_of_value;
+
+import stdio use *;
+import libc;
+import sync use Arc;
+
+struct Fin {
+  pub n: i64;
+  fn final(self: &uni) { printStr("[drop "); printInt(self.n); printStr("]"); }
+}
+
+// A region of this program's own, with a one-field header
+struct Mine is RegionRef {
+  cnt: usize;
+  fn alloc(size: usize) *u8 { printStr("(alloc)"); libc.malloc(size) }
+  fn init(self: &new) { *self = Mine(cnt: 1usize); }
+  fn aliasRef(self: &uni Mine) inline { cnt = cnt + 1usize; }
+  fn dealiasRef(self: &uni Mine) bool inline { cnt = cnt - 1usize; cnt == 0usize }
+  fn free(self: &uni Mine) { printStr("(free)"); libc.free(self as *u8); }
+}
+
+fn count(n: i64) yields i64 {
+  let f = Fin(n + 100i64);
+  var i = 0i64;
+  while i < n {
+    yield i;
+    i += 1i64;
+  }
+}
+
+// A generator returned behind an owner of its trait
+fn made(n: i64) Uni[Iterator[i64]] { Uni(count(n)) }
+
+// ... and held in a struct's field of that type
+struct Holder {
+  pub it: Uni[Iterator[i64]];
+}
+
+fn line() { printStr("\n"); }
+
+fn generators() {
+  each v in made(3i64) { printInt(v); printStr(" "); }
+  line();
+
+  var held = Holder(Uni(count(2i64)));
+  each v in &mut *held.it {printInt(v); printStr(" "); }
+  line();
+
+  // Left suspended, the owner releases the generator's frame with it
+  var part = made(4i64);
+  match part.next() {
+    case let Some(v) { printInt(v); printStr(" "); }
+    case is None {}
+  }
+}
+
+fn values() {
+  let a = Rc(Fin(1i64));
+  printInt(a.n);
+  printStr(" ");
+  let c = Arc(Fin(2i64));
+  printInt(c.n);
+  printStr(" ");
+  let d = Mine(Fin(3i64));
+  let e = d;
+  printInt(e.n);
+  printStr(" ");
+  let u: Uni[Fin] = Uni(Fin(4i64));
+  printInt(u.n);
+  printStr(" ");
+  // The bracketed form, as it was
+  let w = Uni[Fin](Fin(5i64));
+  printInt(w.n);
+  printStr(" ");
+}
+
+fn closures() {
+  let k = 10i64;
+  let r: Rc[fn(x: i64) i64] = Rc(fn (x: i64) [k] i64 { x + k });
+  let s = Arc(fn (x: i64) [k] i64 { x * k });
+  let u: Uni[fn(x: i64) i64] = Uni(fn (x: i64) [k] i64 { x - k });
+  printInt(r(1i64)); printStr(" ");
+  printInt((*s)(2i64)); printStr(" ");
+  printInt(u(25i64));
+  line();
+}
+
+fn others() {
+  // An untyped number literal takes its default type
+  let n = Uni(5);
+  let sum: i32 = *n + 1;
+  printInt(i64.from(sum));
+  printStr(" ");
+
+  // A variant is owned as itself, the value's own type
+  let o: Uni[Some[i64]] = Uni(Some(6i64));
+  printStr("variant ");
+
+  // An owner of a borrow is an owner of the reference, as ever
+  let text: &str = "view";
+  let t: Uni[&str] = Uni(text);
+  printStr(*t);
+  printStr(" ");
+
+  // Fallible, as the bracketed form
+  let f: Option[Uni[Fin]] = trynew Uni(Fin(7i64));
+  printStr(if f is Some {"some"} else {"none"});
+  line();
+}
+
+fn main() {
+  generators();
+  line();
+  values();
+  line();
+  closures();
+  others();
+  line();
+}

@@ -1,0 +1,142 @@
+// An async generator, 'async fn ... yields T': its body 'await's, and the actor
+// that walks it takes each step with 'await g.next()', parking its behaviour
+// only where the body's own wait had no answer yet.
+//
+// - 'counted' awaits a reply of another actor before each yield, so the walker
+//   parks at every step and the step is taken again with the reply.
+// - 'ready' yields without ever waiting, so the walker never parks.
+// - 'tenfold' walks 'counted' from its own body with 'await each', so its step
+//   waits where the inner one does.
+// - 'later' awaits a future made before another reply, so it has its ending
+//   already by then: no park for it. 'sooner' awaits one still pending.
+// - 'adder' is two-way: each 'await g.next(x)' fills 'x'.
+// - 'boxed' walks one held without its type, a 'Uni[actors.AsyncIterator[u64]]'.
+//
+// Worked out by hand. The source answers 'get(i)' with i + 100. 'counted' of 3
+// gives 100 101 102; 'ready' of 2 gives 0 1; 'tenfold' of 2 gives 1000 1010.
+// 'later' awaits get(5) after get(1) answered it: 105 + 101 = 206. 'sooner'
+// gives 107. 'adder' starts its total at get(0) = 100 and adds each input:
+// 101, 103, 106. 'boxed' of 'counted' 2 gives 100 101.
+
+mod concurrency_async_gen;
+
+import stdio use *;
+import actors;
+
+actor Source {
+  asked: u64;
+
+  fn init(self: &new) {*self = Self(asked: 0u64);}
+
+  pub async fn get(self, i: u64) u64 {
+    asked = asked + 1u64;
+    i + 100u64
+  }
+}
+
+async fn counted(src: Source, n: u64) yields u64 {
+  var i = 0u64;
+  while i < n {
+    let v = await src.get(i);
+    yield v;
+    i = i + 1u64;
+  }
+}
+
+async fn ready(n: u64) yields u64 {
+  var i = 0u64;
+  while i < n {
+    yield i;
+    i = i + 1u64;
+  }
+}
+
+async fn tenfold(src: Source, n: u64) yields u64 {
+  await each v in counted(src, n) {
+    yield v * 10u64;
+  }
+}
+
+async fn later(src: Source) yields u64 {
+  let f = src.get(5u64);
+  let a = await src.get(1u64);
+  let b = await f;
+  yield a + b;
+}
+
+async fn sooner(src: Source) yields u64 {
+  let f = src.get(7u64);
+  let b = await f;
+  yield b;
+}
+
+async fn adder(src: Source) yields fn(x: u64) u64 {
+  var total = await src.get(0u64);
+  while true {
+    total = total + x;
+    yield total;
+  }
+}
+
+// A generator's type cannot be written, so a generic function boxes it
+fn boxed[G: actors.AsyncIterator[u64] + 'static](g: G) Uni[actors.AsyncIterator[u64]] {
+  Uni[G](g)
+}
+
+actor Walker {
+  src: Source;
+
+  fn init(self: &new, src: Source) {*self = Self(src: src);}
+
+  pub async fn run(self) {
+    let from = src;
+    var g = counted(from, 3u64);
+    while true {
+      match await g.next() {
+        case let Some(v) { print <- "counted ", v, "\n"; }
+        case is None { break; }
+      }
+    }
+    await each v in ready(2u64) {
+      print <- "ready ", v, "\n";
+    }
+    let from2 = src;
+    await each v in tenfold(from2, 2u64) {
+      print <- "tenfold ", v, "\n";
+    }
+    let from3 = src;
+    await each v in later(from3) {
+      print <- "later ", v, "\n";
+    }
+    let from4 = src;
+    await each v in sooner(from4) {
+      print <- "sooner ", v, "\n";
+    }
+    let from5 = src;
+    var a = adder(from5);
+    var k = 1u64;
+    while k <= 3u64 {
+      match await a.next(k) {
+        case let Some(v) { print <- "adder ", v, "\n"; }
+        case is None { break; }
+      }
+      k = k + 1u64;
+    }
+    let from6 = src;
+    var held = boxed(counted(from6, 2u64));
+    while true {
+      let got = await held.next();
+      match got {
+        case let Some(v) { print <- "boxed ", v, "\n"; }
+        case is None { break; }
+      }
+    }
+    print <- "done\n";
+  }
+}
+
+fn main() {
+  let s = Source();
+  let w = Walker(s);
+  w.run();
+}

@@ -111,26 +111,27 @@ occupies no bytes.
 **Neither identity test compares `scope`**, so lifetime is not part of type
 identity.
 
-## Meeting two reference types
+## Joining two reference types
 
 Where several values must settle on one type (the arms of an `if` or `match`,
 a loop's breaks, an array literal's elements, a closure's returns),
 `itypeFindSuper` finds it. Two thin or virtual references go to
 `refFindSuper`, which refuses different regions. With one permission, the
-pointees meet at a base trait (`structRefFindSuper`) only where both are thin
-borrows and each pointee is one of the trait named (the first's immediate base,
-so a type further down another branch of the tree is refused), and the result
+pointees join at a base trait (`structRefFindSuper`) only where both are thin
+borrows, at the nearest base both pointees have (found by walking up from the
+first, so the order of the arms does not matter and cousins meet at the root they
+share; a pointee that is itself the other's base is the answer), and the result
 is a thin borrow of lifetime 0 with no name. Owners and virtual references of
 two types are not joined: a thin owner of a trait has no way to release the
 value, and the join is never a virtual one. `refNoSuperWhy` words that refusal.
-**Writing borrows meet only where each arm coerces to the join as to a written
+**Writing borrows join only where each arm coerces to the join as to a written
 type** (`itypeMatches` with `Coercion`, as `refPermJoin` asks). A store through
 the join writes whichever value was taken, so `&mut`, `&uni` and any other
 permission that writes stay invariant: two variants of a padded enum, two types
 at a trait, or one arm already the base beside one of its types are refused. What
 passes is what `refMatches` lets a writing reference widen: a `mut` or `uni`
 borrow of a variant as its `@unsized` enum, and an enrichment and its base. A
-read-only meet is not asked. With two permissions, `refPermJoin` joins
+read-only join is not asked. With two permissions, `refPermJoin` joins
 them only if they are of one region (two borrows, or two owners of one region
 ref) and nothing else differs: the same pointee, the same virtual marks and
 bound, and neither a key. Two slices (`ArrayRefTag`) go to `refPermJoin`
@@ -518,7 +519,7 @@ another enum, an extension's variant and another generic instance out. The
 referent's lifetimes and type arguments are held as for any recast. It
 answers `CastSubtype`. Being a coercion of the reference type, it also reaches
 what asks for one: an inferred join of two variants' references
-(`refFindSuper`), and a function's signature met by another's.
+(`refFindSuper`), and a function's signature satisfied by another's.
 
 **Covariance stops at a reference held behind one that would stop moving.**
 `refHeldMoveSeenAsCopy`, asked by the covariant arm of `refMatches` and of
@@ -602,7 +603,9 @@ refused where it is made, so the walk need not tell one. That the borrow lasts
 the whole program is not in the type, which instancing erases, so the mode says
 who vouches: `StaticVouched` for a generic's parameter bounded `+ 'static`
 (`genericStaticHow`; each call is held to hand it only global borrows, by
-`lifePartStatic`), `StaticWritten` for a signature that writes the borrow
+`lifePartStatic`; a part holding only `'static` borrows is global too, and keeps a
+caller loan only so two ways to a `&'static uni` it holds are seen, Row 1060),
+`StaticWritten` for a signature that writes the borrow
 `'static`, the only form an actor's behaviour or initializer takes, in its
 parameters and its reply. `StaticOff`, the strict mode, still lets a borrow
 through that is written `'static` in its type (`ref->lifename == staticLifeName`,
@@ -826,8 +829,10 @@ only reads), so a written `&uni **r` or `&imm **r` is `ErrorBadPerm`. A borrow
 made by being wanted (`borrowUniReborrows`) is not made as `&uni`, nor as
 `&imm` unless the link is `&imm`, so the `&uni` is taken by value, a move out
 through a borrow (`ErrorMoveOut`; [type-check-reasoning](../phases/type-check-reasoning.md)).
-The uses that make no reborrow (a conversion, a pattern, an enum's dispatched
-method, a block's value) ask the same there. `ref_flow_uni_copy_out`,
+The uses that make no reborrow (a pattern, an enum's dispatched
+method, a block's value, and a conversion from a `&uni` held in a shared place; a
+conversion from one held uniquely reborrows, `borrowUniReborrowsAcross`) ask the
+same there. `ref_flow_uni_copy_out`,
 `ref_flow_uni_arm_out`, `ref_typecheck_uni_lend_shared` and
 `ref_typecheck_uni_lend_shared_owner` pin the refusals, `ref_uni_lend_shared`
 and `ref_uni_lend_shared_owner` what runs.
@@ -1118,7 +1123,7 @@ type is lowered (`itypeIsMarkedType` lets `itypeIsManagedRefType` see it as a
 type). A mark on a reference that is not virtual is `ErrorMarkUse`. A mark makes a
 type of its own (`refIsSame`, `refHash`, `nameType`); a reference with more
 converts to one with fewer (`refvirtMatches`, a `CastSubtype`) and not the other
-way; a thin reference to a struct becomes one only if the struct meets each mark
+way; a thin reference to a struct becomes one only if the struct satisfies each mark
 (`refvirtMatchesRef`, `refMarksUnmet`), and when it does not `fnSigCallRefusal`
 says which and what in the value fails it (`fnSigMarkRefusal`: for a closure the
 variable it holds or borrows, and what to list). The thread check

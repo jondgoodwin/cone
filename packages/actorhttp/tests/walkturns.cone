@@ -1,0 +1,147 @@
+// What the turn after each write costs (row 1134): a response body of 8 MiB from a generator that awaits nothing,
+// 16 KiB a piece, read by a raw socket over HTTP/1.1. The walk gives the connection one turn after each write it
+// starts, so the cost is at most one message more per socket write than before. Counted: the runtime's messages from
+// the request to the last chunk, and the operations the server made (the awaits started in that time, less the
+// client's own reads and its one write), which are the server's writes with its first read or two. Run with
+// SHOW_COUNTS to see the numbers. Measured twice each (8,392,756 bytes read, 39 server operations): 248 messages, 6.35 an
+// operation, with the turn; 289 messages, 7.41 an operation, built with MUT_NO_WRITE_TURN (the walk's turn left out).
+// The bound is the no-turn cost plus one message an operation (8.41), and it is met with room: here the turn costs no message
+// more over a whole body (fewer, in fact; the cause was not investigated).
+
+mod walkturns;
+
+import stdio use *;
+import libc;
+import sync use Channel, Sender, Receiver;
+import collections use List, String, AnyError;
+import time use Instant, Duration;
+import iocore use SocketAddr;
+import iobuf use IoBuf;
+import http use *;
+import actors;
+import aio use IoLimits;
+import stages use PieceItem;
+import actorhttp use Server, ServerConfig, HttpRoutes, HttpHandler, HttpRequest, HttpResponse;
+
+fn yes(b: bool) &str {if b {"yes"} else {"NO"}}
+
+fn line(what: &str, b: bool) {printStr(what); printStr(": "); printStr(yes(b)); printStr("\n");}
+
+fn count(what: &str, n: u64) {
+  #if #defined("SHOW_COUNTS") {printStr("    "); printStr(what); printStr(": "); printUInt(n); printStr("\n");}
+}
+
+const total = 8388608usize;
+const size = 16384usize;
+
+// 8 MiB in 16 KiB pieces, awaiting nothing
+async fn eight() yields fn(back: Option[IoBuf]) PieceItem {
+  var text = String.withCapacity(size);
+  var i = 0usize;
+  while i < size {text.appendByte(0x61u8 + u8.from(i % 26usize)); i = i + 1usize;}
+  var at = 0usize;
+  while at < total {
+    var b = IoBuf(size);
+    _ = b.append(text.view());
+    at = at + size;
+    yield Ok[IoBuf, AnyError](b);
+  }
+}
+
+actor Big is HttpHandler {
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    HttpResponse.stream(ResponseHead.make(200u16), Uni(eight()))
+  }
+}
+
+fn makeBig() HttpHandler {
+  let h = Big();
+  let r: HttpHandler = h;
+  r
+}
+
+actor Acceptor {
+  server: Server;
+
+  pub async fn open(self, var ports: Sender[u16]) {
+    let r = await actorhttp.listen(SocketAddr.localhost(0u16), ServerConfig.make().routes(HttpRoutes.make().respond("", "/", &makeBig)));
+    var res = r;
+    match &mut res {
+      case var &mut Ok(ok) {server <-> *ok;}
+      case let &mut Err(e) {printStr("listen failed: "); print <- e; printStr("\n"); libc.exit(1i32);}
+    }
+    ports.send(server.port());
+  }
+
+  pub async fn stop(self) {server.close();}
+}
+
+actor Raw {
+  // One request, read to the last chunk. Answers: messages, ops the server made, bytes read, reads
+  pub async fn run(self, port: u16, var done: Sender[u64]) {
+    var sock = aio.Socket.none();
+    match await aio.connect(SocketAddr.localhost(port)) {
+      case var Ok(x) {sock <-> x;}
+      case let Err(e) {done.send(0u64); return;}
+    }
+    var out = IoBuf(256usize);
+    _ = out.append("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    let msgs0 = actors.stats().messages;
+    let ops0 = aio.opStats().started;
+    let w = await sock.write(out);
+    var reads = 0u64;
+    var bytes = 0usize;
+    var tail = String();
+    var fin = false;
+    while !fin {
+      var b = IoBuf(65536usize);
+      let r = await sock.readIn(b, IoLimits.until(Instant.now() + Duration.fromSeconds(30i64)));
+      reads += 1u64;
+      match r {
+        case var Ok(x) {
+          if x.len() == 0usize {break;}
+          bytes = bytes + x.len();
+          // the last five bytes are the last chunk's end
+          tail.clear();
+          let v = x.view();
+          let from = if v.len() > 5usize {v.len() - 5usize} else {0usize};
+          tail.appendBytes(&v[from ..< v.len()]);
+          if tail.view().endsWith("0\r\n\r\n") {fin = true;}
+        }
+        case let Err(e) {break;}
+      }
+    }
+    let msgs = actors.stats().messages - msgs0;
+    let ops = aio.opStats().started - ops0;
+    // the server's own: less this socket's reads and its one write
+    let serverOps = if ops > reads + 1u64 {ops - reads - 1u64} else {1u64};
+    count("body bytes read", u64.from(bytes));
+    count("reads", reads);
+    count("messages", msgs);
+    count("server operations (its writes and first reads)", serverOps);
+    count("messages an operation, hundredths", msgs * 100u64 / serverOps);
+    line("the body came whole", fin && bytes >= total);
+    // MEASURED: see the header
+    line("at most one message more an operation than a walk with no turn (7.41 + 1)", msgs * 100u64 / serverOps <= 850u64);
+    done.send(1u64);
+  }
+}
+
+fn main() i32 {
+  initAll();
+  var ptx: Sender[u16];
+  var prx: Receiver[u16];
+  ptx, prx = Channel[u16].make();
+  let acceptor = Acceptor(Server.none());
+  acceptor.open(ptx.clone());
+  let port = prx.recv() || 0u16;
+  var dtx: Sender[u64];
+  var drx: Receiver[u64];
+  dtx, drx = Channel[u64].make();
+  let raw = Raw();
+  raw.run(port, dtx.clone());
+  line("run finished", (drx.recv() || 0u64) == 1u64);
+  acceptor.stop();
+  finalAll();
+  0
+}

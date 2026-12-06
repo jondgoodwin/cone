@@ -1,0 +1,48 @@
+// Hand tracking in the render package's headset, without OpenXR or a headset.
+// Only a failure prints.
+//
+// - 'HeadsetOptions.handTracking' is off unless asked for.
+// - A headset not opened has hands off ('handTracked' false), and 'hands'
+//   answers 'HandJoints.none()' for both, of a frame that is not active and of
+//   one that says it is: no joint of either is valid.
+// - Neither asks the OS for the OpenXR loader.
+//
+// The path with a runtime (the extensions enabled, the trackers made, the
+// joints located, the trackers ended before the session) is not run here: it
+// needs a headset.
+
+mod hands;
+
+import testing use *;
+import render use *;
+import renderxr use *;
+import openxr;
+
+fn frameOf(active: bool) HeadsetFrame {
+  HeadsetFrame(active, active, active, 1000i64, 11000000i64, [openxr.emptyView(), openxr.emptyView()],
+    [HeadsetHand.none(), HeadsetHand.none()])
+}
+
+fn expectNone(headset: &Headset, active: bool, what: &str) {
+  let frame = frameOf(active);
+  let joints = headset.hands(&frame);
+  expectBool(joints[0].active, false, what);
+  expectBool(joints[1].active, false, what);
+  expectUInt(u64.from(joints[0].validCount() + joints[1].validCount()), 0u64, what);
+  expectBool(joints[0].hasAim || joints[1].hasAim, false, what);
+}
+
+fn main() i32 {
+  var options = HeadsetOptions();
+  expectBool(options.handTracking, false, "hand tracking is not asked for unless set");
+  options.handTracking = true;
+  expectBool(options.handTracking, true, "and can be");
+
+  var headset = Headset.none();
+  expectBool(headset.handTracked, false, "no headset, no hands");
+  expectNone(&headset, false, "no headset, an inactive frame");
+  expectNone(&headset, true, "no headset, a frame that says it is active");
+
+  expectBool(openxr.loadAttempted(), false, "and nothing has tried the OpenXR loader");
+  done()
+}

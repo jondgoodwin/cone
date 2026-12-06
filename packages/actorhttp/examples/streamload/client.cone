@@ -39,11 +39,10 @@ import path use Path;
 import actors;
 import aio;
 import actorhttp use HttpClient, FetchError;
-import stages use ChunkSink, ChunkSource, Ending, ChunkWindow;
+import stages use PieceItem;
 
 const kinds = 4usize;
 const buckets = 176usize;
-const window = 262144usize;
 
 let hist: Array[Atomic[u64], 704];        // kinds * buckets
 let count: Array[Atomic[u64], 4];         // requests answered
@@ -126,64 +125,24 @@ fn filler(n: usize) String {
   String.fromBytes(piece.view())
 }
 
-// ---- the upload source: a body of 'total' bytes in 64 KiB chunks, lent from a window ----
+// ---- the upload source: a body of 'total' bytes in 64 KiB chunks, a generator ----
 
-actor Gen is ChunkSource {
-  down: ChunkSink;
-  link: ChunkWindow;
-  table: List[u8];
-  total: u64;
-  sent: u64;
-  chunk: usize;
-  over: bool;
-
-  pub fn init(self: &new, down: ChunkSink, total: u64, chunk: usize) {
-    var t = List[u8].withCapacity(chunk);
-    var i = 0usize;
-    while i < chunk {
-      t.push(u8.from(u64.from(i) % 251u64));
-      i = i + 1usize;
-    }
-    *self = Self(down: down, link: ChunkWindow.own(window), table: t, total: total, sent: 0u64, chunk: chunk, over: false);
-    down.attach(selfactor);
+async fn gen(total: u64, chunk: usize) yields fn(back: Option[IoBuf]) PieceItem {
+  var table = List[u8].withCapacity(chunk);
+  var i = 0usize;
+  while i < chunk {
+    table.push(u8.from(u64.from(i) % 251u64));
+    i = i + 1usize;
   }
-
-  pub async fn start(self) { self.pump(); }
-
-  pub async fn giveBack(self, b: IoBuf) {
-    link.give(b);
-    self.pump();
-  }
-
-  pub async fn stop(self, why: Ending) {
-    if !over {
-      over = true;
-      down.end(why);
-    }
-  }
-
-  fn pump(self) {
-    var more = !over;
-    while more {
-      if sent >= total {
-        over = true;
-        down.end(Ending.Finished);
-        more = false;
-      } else {
-        let left = total - sent;
-        let n = if left < u64.from(chunk) {usize.from(left)} else {chunk};
-        match link.take(n) {
-          case is None { more = false; }
-          case let Some(b) {
-            var buf = b;
-            let all = table.view();
-            buf.append(&all[0usize ..< n]);
-            sent = sent + u64.from(n);
-            down <- buf;
-          }
-        }
-      }
-    }
+  var sent = 0u64;
+  while sent < total {
+    let left = total - sent;
+    let n = if left < u64.from(chunk) {usize.from(left)} else {chunk};
+    var buf = IoBuf(n);
+    let all = table.view();
+    _ = buf.append(&all[0usize ..< n]);
+    sent = sent + u64.from(n);
+    yield Ok[IoBuf, AnyError](buf);
   }
 }
 
@@ -220,18 +179,18 @@ actor Worker {
             var going = true;
             var first = true;
             while going {
-              let n = await es.next();
+              let n = await es.events.next();
               match n {
-                case let Ok(o) {
-                  match o {
-                    case let Some(e) {
+                case var Some(item) {
+                  match item {
+                    case let Ok(e) {
                       if first { record(1usize, t0); first = false; }
                       bytes[1usize].add(1u64);
                     }
-                    case is None[sse.Event] { going = false; ok = true; }
+                    case is Err { going = false; }
                   }
                 }
-                case is Err { going = false; }
+                case is None { going = false; ok = true; }
               }
             }
           }
@@ -242,24 +201,22 @@ actor Worker {
         let total = between(&mut rng, 1048576u64, 16777216u64);
         var url = String.from(base.view());
         url.append("/up");
-        let up = client.upload(Request.make("POST", url.view()), BodyLength.sized(total));
-        let g = Gen(up.sink(), total, 65536usize);
-        g.start();
-        let r = await up.stream();
+        let answer = client.upload(Request.make("POST", url.view()), BodyLength.sized(total), Uni(gen(total, 65536usize)));
+        let r = await answer;
         var ok = false;
         match r {
           case let Ok(bs) {
             var going = true;
             while going {
-              let n = await bs.read();
+              let n = await bs.body.next(None[IoBuf]);
               match n {
-                case let Ok(o) {
-                  match o {
-                    case let Some(piece) {}
-                    case is None[String] { going = false; ok = true; }
+                case var Some(item) {
+                  match item {
+                    case var Ok(piece) {}
+                    case is Err { going = false; }
                   }
                 }
-                case is Err { going = false; }
+                case is None { going = false; ok = true; }
               }
             }
           }
@@ -278,15 +235,15 @@ actor Worker {
           case let Ok(bs) {
             var going = true;
             while going {
-              let n = await bs.read();
+              let n = await bs.body.next(None[IoBuf]);
               match n {
-                case let Ok(o) {
-                  match o {
-                    case let Some(piece) { got = got + u64.from(piece.len()); }
-                    case is None[String] { going = false; ok = got == total; }
+                case var Some(item) {
+                  match item {
+                    case var Ok(piece) { got = got + u64.from(piece.len()); }
+                    case is Err { going = false; }
                   }
                 }
-                case is Err { going = false; }
+                case is None { going = false; ok = got == total; }
               }
             }
           }

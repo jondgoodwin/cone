@@ -1,0 +1,133 @@
+// A view into a collection is a loan on it however it was reached. One taken through a
+// borrow of a variable holding a '&uni' ('&(**r)[0]' for 'r = &u') is into what 'u'
+// points at, so a method called through the name 'u' that could move that storage is
+// refused while the view is still to be used. 'u' being 'uni' does not make it the
+// only name here: 'r' is a second one. Each case below was accepted, and reads storage
+// the push or the clear gave up, except 'otherField', which says why it is refused.
+// ref_uni_view_through_success runs what stays accepted.
+
+mod ref_flow_uni_view_through;
+
+import collections use *;
+import stdio use *;
+
+struct Holder {
+  pub p: &uni List[i32];
+}
+struct Pair {
+  pub p: &uni List[i32];
+  pub q: &uni List[i32];
+}
+struct Keeper['a] {
+  pub r: &'a &'a uni List[i32];
+}
+
+fn make() List[i32] { var l = List[i32](); l.push(7i32); l }
+
+fn pushed() {
+  var o = make();
+  let u = &uni o;
+  let r = &u;
+  let v = &(**r)[0usize];
+  (*u).push(1i32); //~ ErrorShapeReshape
+  printInt(i64.from(*v));
+}
+
+// The reference reborrowed first, and the view taken through the reborrow
+fn reborrowed() {
+  var o = make();
+  let u = &uni o;
+  let r = &u;
+  let q = &**r;
+  let v = &(*q)[0usize];
+  (*u).push(1i32); //~ ErrorShapeReshape
+  printInt(i64.from(*v));
+}
+
+fn cleared() {
+  var o = make();
+  let u = &uni o;
+  let r = &u;
+  let v = &(**r)[0usize];
+  u.clear(); //~ ErrorShapeReshape
+  printInt(i64.from(*v));
+}
+
+fn param(u: &uni List[i32]) {
+  let r = &u;
+  let v = &(**r)[0usize];
+  (*u).push(1i32); //~ ErrorShapeReshape
+  printInt(i64.from(*v));
+}
+
+fn threeDeep() {
+  var o = make();
+  let u = &uni o;
+  let r = &u;
+  let s = &r;
+  let v = &(***s)[0usize];
+  (*u).push(1i32); //~ ErrorShapeReshape
+  printInt(i64.from(*v));
+}
+
+fn heldByStruct() {
+  var o = make();
+  let u = &uni o;
+  let k = Keeper(&u);
+  let v = &(**k.r)[0usize];
+  (*u).push(1i32); //~ ErrorShapeReshape
+  printInt(i64.from(*v));
+}
+
+fn fieldHeld() {
+  var o = make();
+  var h = Holder(&uni o);
+  let r = &h.p;
+  let v = &(**r)[0usize];
+  (*h.p).push(1i32); //~ ErrorShapeReshape
+  printInt(i64.from(*v));
+}
+
+// The list owned by what 'u' points at
+fn owned() {
+  var uo = Uni[List[i32]](make());
+  let u = &uni uo;
+  let r = &u;
+  let v = &(***r)[0usize];
+  (**u).push(1i32); //~ ErrorShapeReshape
+  printInt(i64.from(*v));
+}
+
+// A view taken in a loop and used after the push
+fn looped() {
+  var o = make();
+  let u = &uni o;
+  let r = &u;
+  var v = &(**r)[0usize];
+  var i = 0i32;
+  while i < 3i32 {
+    (*u).push(1i32); //~ ErrorShapeReshape
+    printInt(i64.from(*v));
+    v = &(**r)[0usize];
+    i = i + 1i32;
+  }
+}
+
+// A false refusal. The view is into what 'h.p' points at and the push is into what
+// 'h.q' points at, two lists, so the push gives up nothing the view reads. It is
+// refused because the loans do not tell what one field points at from what another
+// does. Per-field loans should accept this program: whoever builds them moves it to
+// ref_uni_view_through_success.
+fn otherField() {
+  var a = make();
+  var b = make();
+  var h = Pair(&uni a, &uni b);
+  let r = &h.p;
+  let v = &(**r)[0usize];
+  (*h.q).push(1i32); //~ ErrorShapeReshape
+  printInt(i64.from(*v));
+}
+
+fn main() {
+  pushed();
+}

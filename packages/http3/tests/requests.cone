@@ -67,7 +67,7 @@ fn headers(out: &mut List[u8], spec: &str) {
   var enc = QpackEncoder.make(&QpackConfig.make());
   var sec = List[u8]();
   let f = fields(spec);
-  enc.encode(0u64, f.view(), &mut sec);
+  enc.encode(0u64, f.view(), &uni sec);
   frame(out, frameHeaders, sec.view());
 }
 
@@ -542,6 +542,18 @@ fn resets() {
   let back = s.sendData(0u64, bufOf("late"));
   s.finish(0u64);
   expectStr(sent(&mut s).view(), "", "the program's late writes go nowhere");
+  // The request read whole and the response still going: the client's STOP_SENDING fails the exchange all the same
+  var g = server();
+  var gb = List[u8]();
+  headers(&mut gb, postHead);
+  feed(&mut g, 0u64, gb.view(), true);
+  expectStr(evs(&mut g).view(), "request 0 POST /p empty @example.com; end 0", "a request whole");
+  g.sendResponse(0u64, ResponseHead.make(200u16), BodyLength.unsized());
+  sent(&mut g);
+  g.handleStopSending(0u64, h3RequestCancelled, t0());
+  expectStr(evs(&mut g).view(), "failed 0: reset H3_REQUEST_CANCELLED (stream)", "the response abandoned: Reset");
+  expectStr(sent(&mut g).view(), "reset 0 H3_REQUEST_CANCELLED", "its response reset");
+  expectUInt(u64.from(g.requestStreamRecords()), 0u64, "the stream's record gone");
   // A client's request rejected by the server: Refused, safe to retry
   var c = requested(RequestHead.make("GET", "/", "a"));
   c.handleStopSending(0u64, h3RequestRejected, t0());

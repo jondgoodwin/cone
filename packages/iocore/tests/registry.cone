@@ -1,0 +1,456 @@
+// The handle table registering and retiring (shared.cone, INDICES): a handle
+// made with 'sh.register' and let go with 'sh.unpublish' and 'sh.retire', from
+// any thread, with a port of the test's own and no actors.
+//
+// 1. A retired index is taken again with another generation, and the old
+//    Handle is refused by both locks. What is not retired is not given back.
+// 2. The Loop takes its indices from the same table: its handles and the
+//    registered ones never share one, and the Loop's calls say a registered
+//    handle names nothing.
+// 3. Registered sockets joined to the port (joinPort) work with no Loop entry:
+//    a receive waits, a send answers it.
+// 4. A retire while a receive waits: Windows, the kernel holds the record, and
+//    the index is kept until its completion is taken; Linux, unpublish answers
+//    it Cancelled and the index goes back at once. The same for a socket of the
+//    Loop's, closed by the Loop.
+// 5. Windows: what the kernel does not hold is not counted: a send done at
+//    once, and a receive whose completion is taken before its issuer lists it.
+// 6. Eight threads register and retire 100,000 handles each: no index is held
+//    by two at once, every retired Handle is refused, and none is left.
+
+mod registry;
+
+import testing use *;
+import thread;
+import libc;
+import collections use List;
+import time use Instant, Duration;
+import iobuf use *;
+import iocore use *;
+import diag;
+
+struct Ask {
+  tag: u64;
+}
+
+// Linux's struct epoll_event: the events and the 64-bit datum as two words
+struct Ev {
+  events: u32;
+  lo: u32;
+  hi: u32;
+}
+
+// A sockaddr_in
+struct In4 {
+  family: u16;
+  port: u16;
+  addr: u32;
+  zero: u64;
+}
+
+extern {
+  fn @c epoll_create1(flags: i32) i32;
+  fn @c epoll_wait(epfd: i32, events: *Ev, max: i32, timeout: i32) i32;
+  fn @c close(fd: i32) i32;
+  fn @c(system) CreateIoCompletionPort(h: usize, port: usize, key: usize, threads: u32) usize;
+  fn @c(system) GetQueuedCompletionStatus(port: usize, bytes: *u32, key: *usize, ov: *usize, ms: u32) i32;
+  fn @c(system) CloseHandle(h: usize) i32;
+  fn @c(system) closesocket(s: usize) i32;
+  #if #os == .windows {
+    fn @c(system) socket(family: i32, kind: i32, protocol: i32) usize;
+    fn @c(system) bind(s: usize, a: *u8, len: i32) i32;
+    fn @c(system) getsockname(s: usize, a: *u8, len: *i32) i32;
+  } #else {
+    fn @c socket(family: i32, kind: i32, protocol: i32) i32;
+    fn @c bind(s: i32, a: *u8, len: u32) i32;
+    fn @c getsockname(s: i32, a: *u8, len: *u32) i32;
+  }
+}
+
+fn openPort() usize {
+  #if #os == .windows {
+    CreateIoCompletionPort(0xFFFFFFFFFFFFFFFFusize, 0usize, 0usize, 1u32)
+  } #else {
+    usize.from(epoll_create1(0i32))
+  }
+}
+
+fn closePort(port: usize) {
+  #if #os == .windows {
+    CloseHandle(port);
+  } #else {
+    close(i32.from(port));
+  }
+}
+
+// A UDP socket of the test's own, bound on loopback, non-blocking (Linux)
+fn udpRaw() usize {
+  var a = In4(2u16, 0u16, 0x0100007Fu32, 0u64);
+  #if #os == .windows {
+    let s = socket(2i32, 2i32, 17i32);
+    bind(s, &mut a as *In4 as *u8, 16i32);
+    s
+  } #else {
+    // SOCK_DGRAM | SOCK_NONBLOCK
+    let s = socket(2i32, 2i32 | 0x800i32, 0i32);
+    bind(s, &mut a as *In4 as *u8, 16u32);
+    usize.from(s)
+  }
+}
+
+fn closeSock(s: usize) {
+  #if #os == .windows {
+    closesocket(s);
+  } #else {
+    close(i32.from(s));
+  }
+}
+
+fn portOfRaw(s: usize) u16 {
+  var a = In4(0u16, 0u16, 0u32, 0u64);
+  #if #os == .windows {
+    var len = 16i32;
+    getsockname(s, &mut a as *In4 as *u8, &mut len);
+  } #else {
+    var len = 16u32;
+    getsockname(i32.from(s), &mut a as *In4 as *u8, &mut len);
+  }
+  let p = u32.from(a.port);
+  u16.from(((p & 0xFFu32) << 8u32) | (p >> 8u32))
+}
+
+// Wait up to ms for the port's next event and give it to the table
+fn pollPort(port: usize, sh: &Shared, ms: u32, out: &mut List[*OpCore]) bool {
+  #if #os == .windows {
+    var bytes = 0u32;
+    var key = 0usize;
+    var ovp = 0usize;
+    GetQueuedCompletionStatus(port, &mut bytes as *u32, &mut key as *usize, &mut ovp as *usize, ms);
+    if ovp == 0usize {return false;}
+    sh.udpCompleted(ovp as *OpCore, bytes, out);
+    true
+  } #else {
+    var ev = Ev(0u32, 0u32, 0u32);
+    let n = epoll_wait(i32.from(port), &mut ev as *Ev, 1i32, i32.from(ms));
+    if n < 1i32 {return false;}
+    sh.udpReady(ev.lo, ev.hi, ev.events, out);
+    true
+  }
+}
+
+fn waitFor(port: usize, sh: &Shared, out: &mut List[*OpCore], n: usize) {
+  let limit = Instant.now() + Duration.fromSeconds(5i64);
+  while out.len() < n && Instant.now() < limit {pollPort(port, sh, 5u32, out);}
+}
+
+fn recvFromOn(pool: &OpPool[Ask], h: Handle) *OpCore {
+  let r = pool.take(Ask(1u64));
+  let c = &mut (*r).core;
+  c.kind = diag.kindRecvFrom;
+  c.handle = h;
+  c.buf = Some[IoBuf](IoBuf(64usize));
+  r as *OpCore
+}
+
+fn sendToOn(pool: &OpPool[Ask], h: Handle, port: u16, text: &Array[u8]) *OpCore {
+  let r = pool.take(Ask(2u64));
+  let c = &mut (*r).core;
+  c.kind = diag.kindSendTo;
+  c.handle = h;
+  c.setPeer(SocketAddr.localhost(port));
+  var b = IoBuf(64usize);
+  b.append(text);
+  c.buf = Some[IoBuf](b);
+  r as *OpCore
+}
+
+// What a worker does with a datagram operation
+fn start(sh: &Shared, h: Handle, p: *OpCore) u32 {
+  if !sh.lockShared(h) {return 99u32;}
+  sh.noteStart(p);
+  var got = sh.issue(p);
+  sh.unlockShared(h);
+  if got == issueStarted {got = sh.listStarted(p);}
+  if got == issueNot {got = sh.issueWaiting(p);}
+  got
+}
+
+fn gone(pool: &OpPool[Ask], p: *OpCore) {
+  let rec = pool.dissolve(p as *OpRec[Ask]);
+}
+
+// h unpublished and retired under its lock, its OS handle (raw, or 0 for
+// none) closed between: what unpublish answered is appended to out
+fn letGo(sh: &Shared, h: Handle, raw: usize, out: &mut List[*OpCore]) bool {
+  if !sh.lock(h) {return false;}
+  let down = sh.unpublish(h, out);
+  if raw != 0usize {closeSock(raw);}
+  let back = sh.retire(h);
+  sh.unlock(h);
+  down && back
+}
+
+fn refused(sh: &Shared, h: Handle) bool {
+  if sh.lock(h) {
+    sh.unlock(h);
+    return false;
+  }
+  if sh.lockShared(h) {
+    sh.unlockShared(h);
+    return false;
+  }
+  true
+}
+
+// -- 6: the threads -----------------------------------------------------------
+
+const threads = 8usize;
+const rounds = 100000u32;
+const window = 16u32;              // handles each thread keeps live
+const indices = 4096usize;         // more than are ever live at once
+
+struct Work is Sendable {
+  sh: Shared;
+  owners: usize;                   // a u32 for each index: 1 while a thread holds it
+  tag: u32;
+}
+
+// One of this thread's handles retired: false if anything about it was wrong
+fn drop1(w: &Work, h: Handle) bool {
+  let sh = &w.sh;
+  if !sh.lock(h) {return false;}
+  var out = List[*OpCore]();
+  let down = sh.unpublish(h, &mut out);
+  // Given up before the index can be taken again
+  mem.atomicStore[u32]((w.owners as *u32) + usize.from(h.slot()), 0u32, MemOrder.Release);
+  let back = sh.retire(h);
+  sh.unlock(h);
+  down && back
+}
+
+// How many things went wrong
+fn churn(w: Work) u32 {
+  let owners = w.owners as *u32;
+  var mine = Array[Handle, 16]() <- fill Handle.none();
+  var stale = List[Handle]();
+  var wrong = 0u32;
+  var k = 0u32;
+  while k < rounds {
+    let slot = usize.from(k % window);
+    let old = mine[slot];
+    if !old.isNone() {
+      if !drop1(&w, old) {wrong = wrong + 1u32;}
+      stale.push(old);
+    }
+    let h = w.sh.register(usize.from(w.tag), hSocket, 2u16, false, false);
+    if h.isNone() || usize.from(h.slot()) >= indices {
+      wrong = wrong + 1u32;
+      mine[slot] = Handle.none();
+    } else {
+      let was, ok = mem.atomicCompareSwap[u32](owners + usize.from(h.slot()), 0u32, 1u32, MemOrder.AcqRel, MemOrder.Relaxed);
+      if !ok {wrong = wrong + 1u32;}      // the index was another's, still live
+      mine[slot] = h;
+      if !w.sh.lock(h) {wrong = wrong + 1u32;} else {w.sh.unlock(h);}
+    }
+    // Retired just now, its index likely taken again already
+    if !old.isNone() && !refused(&w.sh, old) {wrong = wrong + 1u32;}
+    k = k + 1u32;
+  }
+  var s = 0usize;
+  while s < usize.from(window) {
+    let old = mine[s];
+    if !old.isNone() {
+      if !drop1(&w, old) {wrong = wrong + 1u32;}
+      stale.push(old);
+    }
+    s = s + 1usize;
+  }
+  var j = 0usize;
+  while j < stale.len() {
+    if !refused(&w.sh, *stale[j]) {wrong = wrong + 1u32;}
+    j = j + 1usize;
+  }
+  if stale.len() != usize.from(rounds) {wrong = wrong + 1u32;}
+  wrong
+}
+
+fn main() i32 {
+  initAll();
+  let port = openPort();
+  var lp = Loop.mustMake();
+  lp.setWorkerPort(port);
+  let sh = lp.share();
+  let pool = OpPool[Ask].make();
+  var out = List[*OpCore]();
+  expectUInt(u64.from(sh.live()), 0u64, "a new table holds nothing");
+  expect(Shared.none().register(1usize, hSocket, 0u16, false, false).isNone(), "no table, no handle");
+
+  // 1. Registered, retired, taken again
+  {
+    let a = sh.register(1usize, hSocket, 2u16, false, false);
+    expect(!a.isNone() && a.generation() != 0u32, "1: registered");
+    expectUInt(u64.from(sh.live()), 1u64, "1: one handle");
+    expect(sh.lock(a), "1: published");
+    expect(!sh.retire(a), "1: a published handle is not retired");
+    expect(sh.unpublish(a, &mut out), "1: unpublished");
+    expect(!sh.unpublish(a, &mut out), "1: once");
+    expect(sh.retire(a), "1: retired");
+    expect(!sh.retire(a), "1: once");
+    sh.unlock(a);
+    expectUInt(u64.from(sh.live()), 0u64, "1: the index is back");
+    expect(refused(&sh, a), "1: the retired Handle is refused");
+    let b = sh.register(2usize, hSocket, 2u16, false, false);
+    expectUInt(u64.from(b.slot()), u64.from(a.slot()), "1: the index is taken again");
+    expect(b.generation() != a.generation() && b.generation() != 0u32, "1: with another generation");
+    expect(refused(&sh, a), "1: the old Handle is refused while the index is another's");
+    expect(!sh.retire(a), "1: and retires nothing");
+    expect(letGo(&sh, b, 0usize, &mut out), "1: let go");
+    expectUInt(u64.from(out.len()), 0u64, "1: nothing waited");
+  }
+
+  // 2. One index space with the Loop's own handles
+  {
+    let a = sh.register(1usize, hSocket, 2u16, false, false);
+    let l = lp.mustListen(SocketAddr.localhost(0u16));
+    let b = sh.register(2usize, hSocket, 2u16, false, false);
+    expect(a.slot() != l.slot() && l.slot() != b.slot() && a.slot() != b.slot(), "2: three indices");
+    expectUInt(u64.from(sh.live()), 3u64, "2: three handles");
+    expect(lp.isOpen(l), "2: the Loop holds its own");
+    expect(!lp.isOpen(a) && !lp.isOpen(b), "2: and not the registered ones");
+    expect(!lp.close(a), "2: its close of one names nothing");
+    expect(sh.lock(a), "2: which stays published");
+    sh.unlock(a);
+    expect(lp.close(l), "2: the Loop closes its own");
+    expectUInt(u64.from(sh.live()), 2u64, "2: its index is back");
+    expect(letGo(&sh, a, 0usize, &mut out) && letGo(&sh, b, 0usize, &mut out), "2: let go");
+    expectUInt(u64.from(sh.live()), 0u64, "2: none left");
+  }
+
+  // 3. Registered sockets on the port, with no Loop entry
+  let rxRaw = udpRaw();
+  let txRaw = udpRaw();
+  let rxPort = portOfRaw(rxRaw);
+  expect(rxPort != 0u16, "3: bound");
+  let rx = sh.register(rxRaw, hDatagram, 2u16, false, true);
+  let tx = sh.register(txRaw, hDatagram, 2u16, false, true);
+  expectUInt(u64.from(sh.joinPort(rx, port)), 0u64, "3: the receiver joins the port");
+  expectUInt(u64.from(sh.joinPort(tx, port)), 0u64, "3: the sender joins the port");
+  {
+    let r = recvFromOn(&pool, rx);
+    expectUInt(u64.from(start(&sh, rx, r)), u64.from(issuePending), "3: a receive that finds nothing waits");
+    let s = sendToOn(&pool, tx, rxPort, "hello");
+    expectUInt(u64.from(start(&sh, tx, s)), u64.from(issueDone), "3: the send is done where it is issued");
+    gone(&pool, s);
+    waitFor(port, &sh, &mut out, 1usize);
+    expect(out.len() == 1usize && (*out[0usize]) as usize == r as usize, "3: the datagram answers the receive");
+    expect((r as &OpCore).isDone() && (r as &OpCore).count() == 5usize, "3: Done, five bytes");
+    gone(&pool, r);
+    out.clear();
+  }
+
+  // 4. Retired while a receive waits
+  {
+    let r = recvFromOn(&pool, rx);
+    expectUInt(u64.from(start(&sh, rx, r)), u64.from(issuePending), "4: a receive waits");
+    expect(letGo(&sh, rx, rxRaw, &mut out), "4: retired with it waiting");
+    expectUInt(u64.from(sh.joinPort(rx, port)), u64.from(noSuchHandleCode()), "4: a retired handle joins nothing");
+    #if #os == .windows {
+      expectUInt(u64.from(out.len()), 0u64, "4: the kernel holds the record");
+      expectUInt(u64.from(sh.live()), 2u64, "4: and its index is kept");
+      let other = sh.register(3usize, hSocket, 2u16, false, false);
+      expect(other.slot() != rx.slot(), "4: no one is given the index while the record is held");
+      waitFor(port, &sh, &mut out, 1usize);
+      expect(out.len() == 1usize && (*out[0usize]) as usize == r as usize, "4: the completion answers the old record");
+      expectUInt(u64.from(sh.live()), 2u64, "4: and the index is back");
+      expect(sh.lock(other), "4: the newer handle untouched");
+      sh.unlock(other);
+      let again = sh.register(4usize, hSocket, 2u16, false, false);
+      expectUInt(u64.from(again.slot()), u64.from(rx.slot()), "4: taken again once the completion is");
+      expect(again.generation() != rx.generation(), "4: with another generation");
+      expect(letGo(&sh, again, 0usize, &mut out) && letGo(&sh, other, 0usize, &mut out), "4: let go");
+    } #else {
+      expect(out.len() == 1usize && (*out[0usize]) as usize == r as usize, "4: unpublish answers the record");
+      expectUInt(u64.from(sh.live()), 1u64, "4: nothing holds the index");
+      let again = sh.register(4usize, hSocket, 2u16, false, false);
+      expectUInt(u64.from(again.slot()), u64.from(rx.slot()), "4: taken again at once");
+      expect(again.generation() != rx.generation(), "4: with another generation");
+      expect(letGo(&sh, again, 0usize, &mut out), "4: let go");
+    }
+    expect(!(r as &OpCore).isDone(), "4: not Done");
+    gone(&pool, r);
+    out.clear();
+  }
+
+  // 4, a socket of the Loop's, closed by the Loop with a receive waiting
+  {
+    let before = sh.live();
+    let u = lp.mustBindUdp(SocketAddr.localhost(0u16));
+    let r = recvFromOn(&pool, u);
+    expectUInt(u64.from(start(&sh, u, r)), u64.from(issuePending), "4: a receive waits on the Loop's socket");
+    expect(lp.close(u), "4: closed");
+    #if #os == .windows {
+      expectUInt(u64.from(sh.live()), u64.from(before + 1u32), "4: the Loop's index is kept too");
+      waitFor(port, &sh, &mut out, 1usize);
+    } #else {
+      var comps = List[Completion]();
+      lp.poll(Instant.now() + Duration.fromMillis(1i64), &mut comps);
+      lp.takeDone(&mut out);
+    }
+    expectUInt(u64.from(out.len()), 1u64, "4: the record is answered");
+    expectUInt(u64.from(sh.live()), u64.from(before), "4: the index is back");
+    gone(&pool, r);
+    out.clear();
+  }
+
+  // 5. What the kernel does not hold is not counted
+  #if #os == .windows {
+    let aRaw = udpRaw();
+    let aPort = portOfRaw(aRaw);
+    let a = sh.register(aRaw, hDatagram, 2u16, false, true);
+    expectUInt(u64.from(sh.joinPort(a, port)), 0u64, "5: joined");
+    // A receive whose completion is taken before its issuer lists it
+    let r = recvFromOn(&pool, a);
+    expect(sh.lockShared(a), "5: locked");
+    expectUInt(u64.from(sh.startedForTest(r)), u64.from(issueStarted), "5: started, not listed");
+    sh.unlockShared(a);
+    let s = sendToOn(&pool, tx, aPort, "gap");
+    expectUInt(u64.from(start(&sh, tx, s)), u64.from(issueDone), "5: a send done at once");
+    gone(&pool, s);
+    expect(pollPort(port, &sh, 5000u32, &mut out), "5: the completion is taken first");
+    expectUInt(u64.from(sh.listStarted(r)), u64.from(issueDone), "5: and the issuer answers it");
+    gone(&pool, r);
+    let before = sh.live();
+    expect(letGo(&sh, a, aRaw, &mut out), "5: retired");
+    expectUInt(u64.from(sh.live()), u64.from(before - 1u32), "5: the receiver's index is back at once");
+    expect(letGo(&sh, tx, txRaw, &mut out), "5: retired");
+    expectUInt(u64.from(sh.live()), u64.from(before - 2u32), "5: the sender's too");
+    out.clear();
+  } #else {
+    expect(letGo(&sh, tx, txRaw, &mut out), "5: the sender retired");
+  }
+  expectUInt(u64.from(sh.live()), 0u64, "5: none left");
+
+  // 6. Eight threads
+  {
+    let owners = libc.calloc(indices, 4usize) as usize;
+    var ts = List[thread.Thread[u32]]();
+    var t = 0usize;
+    while t < threads {
+      ts.push(thread.start(Work(sh.clone(), owners, u32.from(t) + 1u32), &churn));
+      t = t + 1usize;
+    }
+    var wrong = 0u32;
+    while ts.len() > 0usize {
+      match ts.pop() {
+        case var Some(th) {wrong = wrong + th.join();}
+        else {}
+      }
+    }
+    expectUInt(u64.from(wrong), 0u64, "6: no index held twice, every retired Handle refused");
+    expectUInt(u64.from(sh.live()), 0u64, "6: none left");
+    libc.free(owners as *u8);
+  }
+
+  closePort(port);
+  done()
+}

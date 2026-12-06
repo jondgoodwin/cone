@@ -167,6 +167,8 @@ LTO = [False]
 # '--allmethods' given to build, run or test: every compile makes and checks every
 # method of every generic type's instance, referred to or not (conec --allmethods)
 ALL_METHODS = [False]
+# '--no-run' given to test: tests are built as a run builds them, and never run
+NO_RUN = [False]
 
 NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 VERSION_RE = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z")
@@ -3637,7 +3639,8 @@ SKIP_STATUS = 77      # the status a test exits with when it ran no checks (test
 class Tally:
     passed: int = 0
     failed: int = 0
-    skipped: int = 0      # debug-only tests, not built or run in a release test
+    tests_built: int = 0  # --no-run: tests built, not run
+    skipped: int = 0     # debug-only tests, not built or run in a release test
     unrun: list[str] = field(default_factory=list)  # why each test that skipped itself ran no checks
     built: int = 0
     unbuilt: int = 0
@@ -3648,6 +3651,7 @@ class Tally:
     def add(self, other: "Tally") -> None:
         self.passed += other.passed
         self.failed += other.failed
+        self.tests_built += other.tests_built
         self.skipped += other.skipped
         self.unrun += other.unrun
         self.built += other.built
@@ -3662,8 +3666,12 @@ class Tally:
     def summary(self) -> str:
         def count(n: int, word: str) -> str:
             return f"{n} {word}{'' if n == 1 else 's'}"
-        text = (f"{count(self.passed + self.failed + self.skipped + len(self.unrun), 'test')}:"
-                f" {self.passed} passed, {self.failed} failed")
+        if NO_RUN[0]:
+            text = (f"{count(self.tests_built + self.failed + self.skipped + len(self.unrun), 'test')}:"
+                    f" {self.tests_built} built, {self.failed} failed to build")
+        else:
+            text = (f"{count(self.passed + self.failed + self.skipped + len(self.unrun), 'test')}:"
+                    f" {self.passed} passed, {self.failed} failed")
         # Said only where a test was skipped, so a report without one reads
         # as it always has
         if self.skipped:
@@ -3677,6 +3685,8 @@ class Tally:
             text += f", {len(self.absent)} skipped ({'; '.join(dict.fromkeys(self.absent))})"
         if self.broken:
             text += f"; {count(self.broken, 'package')} did not build"
+        if NO_RUN[0]:
+            text += "; nothing ran (--no-run)"
         return text
 
 
@@ -3926,9 +3936,13 @@ def capture_hang(pid: int, label: str, repo: Path) -> None:
         print(f"congo: hang capture failed: {exc}", file=sys.stderr, flush=True)
 
 
-def hang_windows(pid: int, dump: Path) -> list[str]:
+def hang_windows(pid: int, dump: Path, stacks: bool = True) -> list[str]:
     """Write a full-memory minidump of the process and list its threads (id,
-    start time). A debugger (Visual Studio opens .dmp files) reads the stacks."""
+    start time), then (stacks) each thread's stack with symbols, by dbghelp
+    from the program's .pdb, as text in the record: no debugger is needed to
+    read which thread waits where. The stacks come after the dump, because
+    reading them suspends the threads; if they cannot be read, the record
+    says so and the dump is as before."""
     import ctypes
     from ctypes import wintypes
     bad = ctypes.c_void_p(-1).value
@@ -3996,6 +4010,11 @@ def hang_windows(pid: int, dump: Path) -> list[str]:
                          f"minidump: MiniDumpWriteDump failed ({ctypes.get_last_error()})")
         finally:
             k.CloseHandle(out)
+        if stacks:
+            try:
+                lines += CrashStacks.write_hang(int(process))
+            except Exception as exc:
+                lines.append(f"stacks failed: {exc!r}")
     finally:
         k.CloseHandle(process)
     return lines
@@ -4165,6 +4184,39 @@ class CrashStacks:
         return lines
 
     @classmethod
+    def write_hang(cls, process_handle: int) -> list[str]:
+        """A hung process's threads, each stack with symbols, none faulting.
+        Each thread is suspended as it is read; the caller ends the process."""
+        import ctypes
+        cls.api()
+        k, d = cls.k, cls.d
+        pid = k.GetProcessId(process_handle)
+        h = ctypes.c_void_p(process_handle)
+        d.SymSetOptions(0x2 | 0x10 | 0x4)     # UNDNAME, DEFERRED_LOADS, LOAD_LINES
+        lines = [f"symbols loaded: {bool(d.SymInitialize(h, None, True))}"]
+        snap = k.CreateToolhelp32Snapshot(0x4, 0)
+        tids: list[int] = []
+        entry = cls.Entry()
+        entry.size = ctypes.sizeof(entry)
+        more = k.Thread32First(snap, ctypes.byref(entry))
+        while more:
+            if entry.pid == pid:
+                tids.append(entry.tid)
+            more = k.Thread32Next(snap, ctypes.byref(entry))
+        k.CloseHandle(snap)
+        for tid in tids:
+            th = k.OpenThread(0x1F03FF, False, tid)
+            if not th:
+                lines.append(f"thread {tid}: cannot be opened")
+                continue
+            try:
+                lines += cls.walk(process_handle, th, tid, False)
+            finally:
+                k.CloseHandle(th)
+        d.SymCleanup(h)
+        return lines
+
+    @classmethod
     def walk(cls, process_handle: int, th, tid: int, faulting: bool) -> list[str]:
         import ctypes
         k, d = cls.k, cls.d
@@ -4214,7 +4266,7 @@ def capture_crash(process, tid: int, words, label: str, repo: Path) -> str | Non
             notes += CrashStacks.write(int(process._handle), tid, words, label)
         except Exception as exc:
             notes.append(f"stacks failed: {exc!r}")
-        notes += hang_windows(process.pid, dest / (base + ".dmp"))
+        notes += hang_windows(process.pid, dest / (base + ".dmp"), stacks=False)
         text = dest / (base + ".txt")
         text.write_text("\n".join(notes) + "\n", encoding="utf-8")
         print(f"congo: crash captured to {dest / base}.*", file=sys.stderr, flush=True)
@@ -4509,6 +4561,26 @@ def run_one_test(pkg: Package, session: Session, file: Path, mode: str, bless: b
         print(f"        test {file.stem} ... skipped (debug only)", flush=True)
         tally.skipped += 1
         return
+    if NO_RUN[0]:
+        # --no-run: built as a run builds it, never run
+        try:
+            build_program(session, file, session.out / TESTS / file.stem)
+            passed, detail = True, ""
+        except MissingLibrary as exc:
+            print(f"        test {file.stem} ... skipped ({exc.needs})", flush=True)
+            tally.unrun.append(exc.needs)
+            return
+        except CongoError as exc:
+            passed, detail = False, str(exc)
+        print(f"        test {file.stem} ... {'built' if passed else 'FAILED to build'}", flush=True)
+        if detail:
+            print(indent(detail), flush=True)
+        if passed:
+            tally.tests_built += 1
+        else:
+            tally.failed += 1
+            tally.failures.append(f"{pkg.name}: test {file.stem}")
+        return
     try:
         passed, detail = run_test(session, file, bless, pkg)
     except CongoError as exc:
@@ -4586,7 +4658,7 @@ def run_package(pkg: Package, session: Session, mode: str, name_filter: str | No
     # for Vulkan 1.3, counted as a test; where the SDK is not installed they
     # are only built, and that is said
     spv = session.spvs.get(pkg.name)
-    if spv is not None and name_filter is None:
+    if spv is not None and name_filter is None and not NO_RUN[0]:
         valid, said = validate_kernels(spv)
         if valid is None:
             print(f"     kernels {spv.name} ... built, not validated: spirv-val, the Vulkan"
@@ -4815,7 +4887,7 @@ def cmd_test(args: argparse.Namespace) -> int:
             print(f"     {pkg.name}:", flush=True)
             run_one_test(pkg, session, file, mode, args.bless, total)
     if args.name is not None and not (total.passed + total.failed + total.skipped + len(total.unrun)
-                                      + total.built + total.unbuilt + len(total.absent)
+                                      + total.tests_built + total.built + total.unbuilt + len(total.absent)
                                       + total.broken):
         raise CongoError(f"no test or example has '{args.name}' in its name")
     if len(manifests) > 1:
@@ -4921,6 +4993,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                       help="over a folder of packages, test only these packages (by folder"
                            " name, comma-separated), run as the whole folder is run;"
                            " an unknown name is an error")
+    test.add_argument("--no-run", action="store_true",
+                      help="build the tests and examples as a test does, and run none:"
+                           " the result counts what built and what failed to build")
     test.add_argument("--bless", action="store_true",
                       help="write the expected output of a test that has none, from a"
                            " run; check it by hand against the source")
@@ -4974,6 +5049,7 @@ def main(argv: list[str] | None = None) -> int:
     STRIP_DEBUG[0] = getattr(args, "strip", False)
     LTO[0] = getattr(args, "lto", False)
     ALL_METHODS[0] = getattr(args, "allmethods", False)
+    NO_RUN[0] = getattr(args, "no_run", False)
     if LTO[0] and not args.release:
         print("congo: error: --lto optimises a release build: add --release", file=sys.stderr)
         return 1

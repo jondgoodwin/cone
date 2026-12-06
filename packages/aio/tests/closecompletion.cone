@@ -1,0 +1,105 @@
+// Row 1109: a datagram receive's completion taken while the socket's close is
+// still taking its records off, in the program's final drain.
+//
+// Holder awaits a datagram and, in a later behaviour, drops its socket; a
+// debug build's hold (iocore's testHoldTakeDown) pauses that close, for 500 ms,
+// between the handle ceasing to name anything and the receive's record being
+// unmarked. Main then has a datagram sent to the socket and goes on to
+// finalAll(), so that on Windows the receive's completion is taken by a worker
+// while the close is paused and aio's end is waiting. Before the fix that
+// worker went on without the entry's lock and answered a record still marked
+// as listed: "aio: a record lent while its Loop still holds it" (exit
+// 0xC0000409). The completion now waits the close out, and the receive is
+// answered. (Linux takes no completion: the close answers the receive itself.)
+// netmsg's udploopback met this at its endpoints' shutdown, where the receive
+// is cancelled and the socket dropped at once.
+//
+// A release build ignores the hold; the same text prints.
+
+mod closecompletion;
+
+import stdio use *;
+import sync use Oneshot, OneshotSender, OneshotReceiver;
+import iobuf use IoBuf;
+import iocore use SocketAddr, IoError, testHoldTakeDown, testTakeDownsHeld;
+import time use Instant, Duration;
+import thread;
+import actors;
+import aio use UdpSocket;
+
+fn udpOf(r: Result[UdpSocket, IoError]) UdpSocket {
+  var res = r;
+  var s = UdpSocket.none();
+  match &mut res {
+    case var &mut Ok(ok) {s <-> *ok;}
+    case let &mut Err(e) {
+      panic("udpOf: the operation failed");
+    }
+  }
+  s
+}
+
+fn portOf(r: Result[SocketAddr, IoError]) u16 {
+  match r {
+    case let Ok(a) {a.port()}
+    else {0u16}
+  }
+}
+
+actor Later {
+  pub async fn send(self, port: u16) {
+    let s = udpOf(await aio.bindUdp(SocketAddr.localhost(0u16)));
+    var b = IoBuf(64usize);
+    b.append("ping");
+    let sent = await s.sendTo(SocketAddr.localhost(port), b);
+  }
+}
+
+actor Holder {
+  sock: UdpSocket;
+
+  fn init(self: &new) {
+    *self = Self(sock: UdpSocket.none());
+  }
+
+  pub async fn receive(self, ready: OneshotSender[u16]) {
+    sock = udpOf(await aio.bindUdp(SocketAddr.localhost(0u16)));
+    let port = portOf(await sock.localAddr());
+    var r = ready;
+    r.send(port);
+    let got = await sock.recvFrom(IoBuf(4096usize));
+    printStr("receive answered\n");
+  }
+
+  pub async fn close(self) {
+    sock = UdpSocket.none();
+    printStr("closed\n");
+  }
+}
+
+fn main() {
+  initAll();
+  testHoldTakeDown(500u32);
+  var tx: OneshotSender[u16];
+  var rx: OneshotReceiver[u16];
+  tx, rx = Oneshot[u16].make();
+  {
+    let holder = Holder();
+    holder.receive(tx);
+    var port = 0u16;
+    match rx.recv() {
+      case let Some(p) {port = p;}
+      case is None[u16] {panic("closecompletion: no port");}
+    }
+    // The receive is waiting by the time this runs: it is a later message
+    holder.close();
+    let limit = Instant.now() + Duration.fromSeconds(5i64);
+    while testTakeDownsHeld() == 0u32 && Instant.now() < limit {
+      thread.sleep(Duration.fromMillis(1i64));
+    }
+    let later = Later();
+    later.send(port);
+  }
+  finalAll();
+  printStr("end\n");
+}

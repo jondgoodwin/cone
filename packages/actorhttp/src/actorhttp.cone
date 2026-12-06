@@ -32,35 +32,20 @@
 //
 // (tests/manual.cone, the reference manual's example, is this and a server, run.)
 //
-// The other way round, an actor serves: it listens, awaits each request as an
-// Exchange, and answers it, a whole response or a streamed one, including
-// server-sent events; and a client reads a response as it arrives, in chunks
-// or as events (A SERVER and STREAMS, below):
+// The other way round, an actor serves: it listens with a table of routes, each
+// route's handler an actor that returns its response (a whole one or a streamed
+// one, including server-sent events), or it awaits each request of the queue
+// route by value; and a client reads a response as it arrives, in chunks or as
+// events (A SERVER, A HANDLER THAT RETURNS ITS RESPONSE and STREAMS, below):
 //
-//   actor Front {
-//     server Server;
-//     pub async fn run(self) {
-//       imm r = await actorhttp.listen(SocketAddr.localhost(8080u16), ServerConfig.make());
-//       ...                                          // server = the Ok(server)
-//       while true {
-//         match await server.next() {
-//           case mut ok Ok {imm h = Handler(ok); h.run();}   // an actor of its own for each request
-//           case imm e Err {break;}                            // the server was closed
-//         }
-//       }
+//   actor Hello is HttpHandler {
+//     pub async fn handle(self, req: HttpRequest) HttpResponse {
+//       HttpResponse.bytes(200u16, "hello")
 //     }
 //   }
-//   actor Handler {
-//     ex Exchange;
-//     pub async fn run(self) {
-//       ex.startEvents();                              // 200, text/event-stream, chunked
-//       imm w = await ex.sendEvent(&sse.Event.named("tick", "1"));   // Closed once the client has left
-//       ...
-//       imm f = await ex.finish();
-//     }
-//   }
+//   ...  cfg.routes(HttpRoutes.make().respond("", "/", fn() HttpHandler {...}))   // see tests/responder.cone
 //
-// (tests/server.cone and tests/events.cone are these, run; examples/serve.cone is a server to try.)
+// (tests/responder.cone and tests/server.cone are these, run; examples/serve.cone is a server to try.)
 //
 // What there is:
 //
@@ -83,31 +68,33 @@
 //   defaultMaxBody                the most body bytes a client takes unless made with another limit
 //   c.stream(request)  c.streamIn(request, lim)     a response read as it arrives, in chunks   (STREAMS)
 //                                                               Result[BodyStream, FetchError]
-//   c.streamTo(request, sink)  c.streamToIn(request, sink, lim)   a response body sent to a ChunkSink     (STREAMS)
-//                                                               Result[BodyHead, FetchError]
-//   c.upload(request, framing)  c.uploadIn(request, framing, lim)   a request body fed by a stream  (UPLOADS)
-//                                                               Upload: up.sink() ChunkSink  up.stream() Result[BodyStream, FetchError]
+//   c.upload(request, framing, body)  c.uploadIn(request, framing, body, lim)   a request whose body is a generator
+//                                                               (stages.PieceGen)  Result[BodyStream, FetchError]  (UPLOADS)
 //   c.events(request)  c.eventsIn(request, lim)     a response read as server-sent events      (STREAMS)
 //                                                               Result[EventStream, FetchError]
-//   bs.read()   BodyStream: bs.status bs.version bs.headers bs.url bs.isOk()    Result[Option[String], FetchError]
-//   es.next()   EventStream: es.status es.version es.headers es.url es.isOk() es.isEventStream()
-//                                                               Result[Option[sse.Event], FetchError]
+//   BodyStream: bs.status bs.version bs.headers bs.url bs.isOk()    bs.events()
+//     bs.body.next(None[IoBuf])                                 Option[Result[IoBuf, AnyError]]
+//   EventStream: es.status es.version es.headers es.url es.isOk() es.isEventStream()
+//     es.events.next()                                          Option[Result[sse.Event, AnyError]]
 //   actorhttp.listen(addr, cfg)                          a listening server                   (A SERVER)
 //                                                               Result[Server, ServerError]
 //   ServerConfig.make()  cfg.secure(tlsServerConfig)  cfg.offerHttp2()  cfg.maxBody cfg.maxPending cfg.conn
 //   cfg.offerHttp3(maker)   HTTP/3 beside it, through a plug-in (h3driver's)       (HTTP/3)
 //   server.next()  server.close()  server.closed()  server.waiting()  server.refusedBuffers()  server.clone()  server.port() localAddr() isSecure() offersHttp3()
-//   Server.none()  server.isNone()          next(): the next request, an Exchange  Result[Exchange, ServerError]
-//   ex.request (Request: head body peer secure; path() query() methodName() header(name))
-//   ex.respond(head, body)  ex.text(status, text)                  a whole response (not awaited)
-//   ex.start(head, length)  ex.startEvents()  ex.startEventsWith(head)   a streamed one (not awaited)
-//   ex.write(bytes)  ex.sendEvent(event)  ex.sendComment(text)     Result[usize, ServerError]
-//   ex.finish()                                                    Result[u64, ServerError]
-//   ex.bodySink()   after start: a stages.ChunkSink, a pipeline's end, feeds the body   (A SERVER)
+//   Server.none()  server.isNone()
 //   ServerError: e.kind() (ServerErrorKind: Failed, Closed)  e.isClosed()  e.code  String() <- e
 //   defaultMaxRequestBody         the most request body bytes a server takes unless configured
-//   HttpRoutes.make()  routes.handle(host, prefix, factory)  routes.queue(host, prefix)   a table of routes   (A ROUTED SERVER)
-//   HttpHandler    an actor trait: handle(self, var ex: Exchange)    cfg.routes(table)  cfg.shutdownWithin(d)
+//   HttpRoutes.make()  routes.queue(host, prefix)   a table of routes   (A ROUTED SERVER)   cfg.routes(table)  cfg.shutdownWithin(d)
+//   HttpHandler  an actor trait: handle(self, req: HttpRequest) HttpResponse    routes.respond(host, prefix, factory)
+//                  routes.bodyLimit(bytes)  routes.unlimitedBody()   the body limit of the route 'respond' just added
+//   req.head  .peer  .secure  .group  path() query() methodName() header(name)  req.interim(head)
+//   await req.body.all(limit)                                       Result[String, BodyError]
+//   HttpResponse.empty(status)  HttpResponse.bytes(status, data)  HttpResponse.of(head, data)  resp.head
+//   HttpResponse.stream(head, pieces)  a body walked by the connection (A STREAMED RESPONSE BODY)
+//   HttpResponse.sized(head, length, pieces)  the same with a declared Content-Length, kept exactly (THE END)
+//   await server.next()                         Result[HttpQueuedRequest, ServerError] (.request, .reply)
+//   reply.answer(response)                      an HttpReply, once
+//                                               (A HANDLER THAT RETURNS ITS RESPONSE)
 //   liveConnActors()  liveServerActors()     the actors of a routed server that exist now
 //
 // Each of the first four and the two of a connection makes an OPERATION, an
@@ -191,9 +178,9 @@
 // has started: the group's state, not the order of the calls, decides. A client or a Conn
 // dropped while an exchange of it is in flight ends it Cancelled.
 //
-/// THE SERVICE THREAD is aio's I/O thread. The package's service -- every
-// client's httpclient.Client, one httpconn.Driver for the connections made
-// here, and a Driver for each server -- is a service HOSTED there (aio.cone's
+/// THE SERVICE THREAD is aio's I/O thread. The package's service -- one
+// httpconn.Driver for the connections made here and a Driver for each server
+// (a client's calls make none of it) -- is a service HOSTED there (aio.cone's
 // header, HOSTED SERVICES), made by the first job queued for it, on the Loop
 // aio's own operations use; the I/O thread is the one thread that touches
 // them, as iocore asks. The actors' workers never wait on I/O. An 'await' on
@@ -208,7 +195,7 @@
 // the reply the 'await' is waiting for, which goes to the actor's mailbox as
 // any reply does: one push, and, if the actor was idle, its scheduling. The
 // thread polls no later than the earliest instant a client or driver wants a
-// turn. Nothing of the actor runs on the service thread. An exchange in flight
+// turn. Nothing of the actor runs on the service thread. A request in flight
 // holds a count of the actor that awaits it, in its reply's envelope, as a
 // request to another actor does: the actor lives until the answer comes.
 //
@@ -233,77 +220,82 @@
 // package's registries are still there; once the program is over, those actors
 // record nothing in them, since nothing would end it.
 //
-// UPLOADS. 'client.upload(request, framing)' (or 'uploadIn' with a lim) sends a request whose
-// body is a stream: the request's own body must be empty, 'framing' is BodyLength.sized(n) or
-// .unsized() (chunked on HTTP/1.1, plain DATA on HTTP/2 and HTTP/3). The fetch starts at once; the
-// Upload it returns has 'sink()', a stages.ChunkSink the body's pipeline ends in
-// ('FileSource(up.sink(), name).start()'), and 'stream()', answered like 'client.stream' with the
-// response's BodyStream (a response, or a failure, that comes first waits for it; once only).
-// The credit is owned (a chunk is moved to the fetch, its death returns the credit), the length counted by the sink, a streamed fetch never retried and a 307
-// or 308 its response; a response before the body is all sent stops the source Finished; the fetch
-// failing, cancelled or timing out stops it Failed(the FetchError); an Upload dropped without
-// 'stream' cancels the fetch (upload.cone is the longer account).
+// UPLOADS. 'client.upload(request, framing, body)' (or 'uploadIn' with a lim) sends a request whose body is 'body',
+// a stages.PieceGen the caller gives: the request's own body must be empty, 'framing' is BodyLength.sized(n) or
+// .unsized() (chunked on HTTP/1.1, plain DATA on HTTP/2 and HTTP/3). It is answered like 'client.stream', when the
+// response's head arrives, with the response's BodyStream. The fetch starts when it is awaited, as every Awaitable's
+// call does; one never awaited drops the body unsent.
+// THE CLIENT CONNECTION WALKS IT (clientactor.cone): a step at a time, each piece moved to the protocol uncopied
+// (an empty one is skipped), and where the protocol holds a piece at its watermark, the peer not taking it, no step is
+// taken until it has gone. So the producer runs at the peer's speed and what is held is about the connection's window.
+// The step is handed no buffer back. A piece's death returns whatever credit it carries.
+// ENDINGS. The generator's end ends the request. A sized body that runs past its length, or ends short of it, fails the
+// fetch (Stage.Limit), as does an Err piece, whose line the failure keeps; the request is never sent as whole: HTTP/2
+// and 3 reset the stream, HTTP/1.1 closes the connection with no last chunk. A step that answers an Err or the end in a
+// cut group (stages' AN ERR DURING A CUT IS THE CUT) ends the fetch Cancelled, the same way. A response that comes
+// before the body is all sent (an early 413, say) is the answer and the body is dropped; HTTP/2 and 3 reset the stream
+// once the response is whole, HTTP/1.1 closes the connection after it. The fetch failing, cancelled or timing out drops
+// the body too, and cancels the group its step runs in. Dropped before its end is how a producer learns: its frame's
+// finalizers run. A step waiting on something no cancel reaches holds the generator until it answers.
+// A streamed body cannot be sent twice: the fetch is never retried, a 307 or 308 is its response (a 301, 302 or 303
+// that makes the next request a GET drops the body), and on HTTP/1.1 it takes a connection nothing was sent on.
+// A PIPELINE OF GENERATORS is a body as it is: a source generator put through 'stages.transformed' or 'digested' is a
+// PieceGen, and goes to 'upload' so. Dropped before its end (a response included), its frame's finalizers run and the
+// pipeline's source learns it; one that has sent its end is told nothing.
 //
 // STREAMS. 'client.stream(request)' and 'client.events(request)' are answered
-// when the response's HEAD arrives (not its body) with a handle that moves, a
-// BodyStream or an EventStream, which carries the status, the header fields
-// and the answering URL. An HTTP error status is an answer, as for 'get': the
-// program reads 'isOk()' (a 2xx) and, for events, 'isEventStream()' (a 200 of
-// Content-Type text/event-stream). Then 'bs.read()' awaits the next piece of
-// the body (the bytes of one receive, any size) and 'es.next()' the next event;
-// each answers Ok(Some(piece or event)), Ok(None) when the body is whole, or an
-// Err, a FetchError (cancelled, timed out, or failed with httpclient's
-// Failure), once the pieces already taken are read. Both are streamTo, below, into
-// a sink the handle reads: a stages.ReaderSink for a body (each buffer held until
-// the piece is read, a String made of it, the buffer given back), and for events
-// this package's SseParseStage, which runs the sse package's Reader over each buffer
-// off the service thread (its comments and unknown fields dropped, its limit of
-// 1 MiB for one event a fetch failure at Stage.Limit) and sends the events on, against
-// the credit of a stages.ValueReader; the events wait there for the actor. The stream outlives the last HttpClient handle that made it;
-// dropping the handle cancels its fetch's group, so the rest of the fetch is
-// cancelled and the connection let go. CREDIT (invariant I9): a buffer's bytes are
-// released to the connection when the piece is read (an event stream: when fewer
-// than 64 events wait), so a reader that awaits slowly slows the sender through TCP,
-// and what is held is bounded by the fetch's window, in bytes, however small the pieces.
-// THE BODY WAITS FOR THE CALLER'S CHOICE. A BodyStream is answered with the head only: until the
-// caller's first 'read()' (which attaches a ReaderSink), 'bs.to(sink)' (which attaches the caller's
-// ChunkSink, as streamTo does, and consumes the BodyStream) or 'bs.events()' (which attaches an
-// SseParseStage and consumes the BodyStream into the EventStream 'client.events' gives), the pieces that arrive are staged in
-// the stream's record (the staging buffers below), nothing is given back so the peer stops at its
-// credit window, and past the pool's limit the fetch ends Overloaded. The choice is one job to the
-// service thread (BodyChoiceJob): the sink is attached, the staged pieces go to it in order, then
-// the end if one was kept. A BodyStream dropped unchosen cancels the fetch and its record is let go.
-// A BODY TO A STAGE. 'client.streamTo(request, sink)' (and 'streamToIn' with an
-// IoLimits) sends the body to a stages.ChunkSink instead: it is answered, as
-// 'stream' is, when the head arrives, with a BodyHead (status, version, headers,
-// url, isOk()), and the sink gets, in this order, 'attach(source)' (the source is
-// a small actor of this package's, BodySource), then each piece the connection
-// received as an IoBuf MOVED to 'accept' (the same buffer the client read into,
-// not copied), then one 'end': Finished when the body is whole, Failed(AnyError)
-// otherwise (the AnyError holds a FetchError: cancelled, timed out, or failed
-// with httpclient's Failure). A failure before the head is both: the caller's Err
-// and the sink's one Failed end. A 4xx or 5xx body goes to the sink too: read
-// 'isOk()' of the head. THERE IS ONE CREDIT: the buffers are the client's, not a
-// ChunkWindow's, and the HTTP window is the window. A buffer's bytes are released to the
-// connection when the sink gives that buffer back (giveBack, on the BodySource), so
-// a sink that holds buffers or gives them back slowly slows the connection, and
-// through TCP or its HTTP/2 stream the server, and nothing else. The credit is
-// what the service's own record says was lent in that buffer (kept by the buffer's
-// address), never the length it comes back with, so a sink may trim a buffer
-// first; a buffer the record does not hold releases nothing. A SINK HOLDS ABOUT ITS
-// WINDOW, in memory: the capacities of the buffers sent and not given back are held
-// to 'stages.linkWindow'. A piece goes at once while there is room; with none, its
-// bytes join staging buffers (64 KiB, 'tryMake'; a refusal ends the fetch Failed,
-// Overloaded) and the piece's own block is freed, and they go to the sink first, in
-// order, as buffers come back (while anything is staged, a piece joins it). The
-// connection's credit is not released until the staged buffer is given back. The end
-// sends what is still staged first. A body to be decoded
-// (Content-Encoding) goes through package httpdecode ('httpdecode.to', over a
-// BodyStream's 'to'). A fetch's group (lim's, or the
-// request's) cancels it at the client as for any fetch, ending the sink Failed once;
-// and a buffer given back in a cancelled group (a TransformStage that has seen its consumer
-// quit gives its input back so) cancels it too. 'read()' stays, for text and for
-// small bodies; it is the same fetch with a String copy per piece.
+// when the response's HEAD arrives (not its body), redirects followed first,
+// with a handle that moves, a BodyStream or an EventStream, which carries the
+// status, the header fields and the answering URL. An HTTP error status is an
+// answer, as for 'get': the program reads 'isOk()' (a 2xx) and, for events,
+// 'isEventStream()' (a 200 of Content-Type text/event-stream). The fetch runs
+// on the client actor, its body kept by its connection (bodybuffer.cone).
+// THE BODY IS A GENERATOR. 'bs.body' is a stages.PieceGen: a step,
+// 'await bs.body.next(None[IoBuf])', is Some(Ok(bytes)) for each piece (the
+// bytes of one receive or a few small ones joined, any size), None when the
+// body is whole, or Some(Err(why)), after which it is None. 'why' is an
+// AnyError holding the FetchError (cancelled, timed out, or failed with
+// httpclient's Failure), once the pieces already taken are read; or a
+// cancelgroups.Cancelled where the walker's own group was cut ('holds
+// [Cancelled]()'), which keeps the source's line where the source gave one: a
+// cut walker never reads the body as whole. The generator may be walked by the
+// caller, or moved into a stage ('stages.ahead', 'transformed', 'digested') or
+// another actor. A struct cannot step a generator held in its own 'self':
+// move it out for the step.
+// EVENTS. 'es.events' is a generator over the body that runs the sse package's
+// Reader in the walker (no message per event): Some(Ok(event)), None at the
+// clean end, or one Some(Err(why)) as above. The Reader drops comments and
+// unknown fields, and an event past its limit of 1 MiB is a FetchError at
+// Stage.Limit. 'bs.events()' makes an EventStream of a BodyStream, carrying on
+// from whatever was not yet read.
+// CREDIT (invariant I9): a piece's bytes are released to the connection when
+// its step is answered (an event stream: the next piece is read only when the
+// events of the last are all taken), so a reader that awaits slowly holds the
+// origin at its window, and what is held is about that window, however small the
+// pieces. HTTP/1.1 releases what it still holds when the exchange ends, so a
+// slow reader does not hold up the connection's next request. Past
+// httpclient's bodyTimeout a body nothing arrives on ends TimedOut.
+// DROPPING. A stream outlives the last HttpClient handle that made it. A
+// BodyStream, its generator or an EventStream dropped before the body's end,
+// walked or not, gives the fetch up: HTTP/2 and 3 reset the stream, the other
+// streams untouched; HTTP/1.1 closes the connection, unless the rest of the
+// body has already arrived, when it is dropped and the connection kept.
+// TRAILERS received are kept by the connection; there is no call to read them
+// yet.
+// A SHORT POOL. A client connection over TCP reads with no buffer of its own
+// (aio's READS WITH NO BUFFER), so a receive the buffer pool refuses is not a
+// failure: it waits for room, the bytes left in the socket, and the fetch's
+// deadline or cancel group ends it while it waits (tests/streamshort.cone).
+// A buffer the client needs for itself and is refused still fails the fetch,
+// Overloaded: its request body's, and those TLS and HTTP/2 take for records and
+// frames (an HTTP/2 connection begun while the pool is full ends so). HTTP/3,
+// over UDP, does not read this way, and what a fetch over it does while the
+// pool is full is not tested.
+// A body to be decoded (Content-Encoding) goes through package httpdecode
+// ('httpdecode.decoded', which gives a generator of the decoded pieces). A
+// fetch's group (lim's, or the request's) cancels it at the client as for any
+// fetch: a walker's step then answers Err holding cancelgroups.Cancelled, never
+// the end as whole.
 //
 // 'events' asks for 'Accept: text/event-stream' and 'Cache-Control: no-cache'
 // unless the request has them; a 'Last-Event-ID' is a field the request
@@ -312,7 +304,7 @@
 // forms limit the whole stream: the deadline ends it TimedOut wherever it is,
 // and httpclient's bodyTimeout (30 s, httpclient.Config.conn.protocol) still
 // ends one that sends nothing for that long, so a server of events sends a
-// comment now and then (Exchange.sendComment).
+// comment now and then (a streamed response's pieces).
 //
 // A SERVER. 'actorhttp.listen(addr, cfg)' answers a Server when it is
 // listening (port 0 takes any free port, 'server.port()' says which; with HTTP/3
@@ -321,15 +313,15 @@
 // port the caller named is never changed), or why it
 // could not: a ServerError of kind Failed (the address in use, a certificate or
 // key that could not be loaded). The listener, its connections and its
-// requests live on the service thread, in an httpconn.Driver of the server's
-// own, so ServerConfig's 'conn' (httpconn.Config: the protocol's bounds and
+// requests live on the server's actors (A ROUTED SERVER), each with an httpconn
+// driver of its own, so ServerConfig's 'conn' (httpconn.Config: the protocol's bounds and
 // timeouts, the buffers, maxConnections) is its own; 'cfg.secure(tls.ServerConfig)'
 // makes every connection TLS, through the same httpconn layer the client uses
 // (tls.Server's stream), with OpenSSL still TLS's only C dependency.
 //
-// A request is READ whole before an actor sees it: 'server.next()' answers an
-// Exchange holding the Request (head, body up to cfg.maxBody, 1 MiB by default,
-// the client's address, whether it came through TLS) once the head and the
+// A request of the queue route is READ whole before an actor sees it: 'server.next()' answers an
+// HttpQueuedRequest holding the Request (head, body up to cfg.maxBody, 1 MiB by default,
+// the client's address, whether it came through TLS) and the reply its response goes into, once the head and the
 // whole body are in. A request past the limit is answered 413 by the server at
 // once (a declared Content-Length over it before a byte of the body is read; a
 // chunked body when it passes it), 'Connection: close', and no actor sees it.
@@ -340,51 +332,20 @@
 // only when it has room awaits 'next' only then). Any number of actors may
 // await 'next' at once, each request going to the one waiting longest. A
 // request whose client left while it waited is dropped, never handed out. HOW
-// A REQUEST REACHES AN ACTOR: by the Exchange, plain data that moves, in the
-// answer to 'next', which the receiving actor passes to the actor that will
-// answer it (an Exchange may be sent in a message or held in a field); this
-// needs no generic actor, and is the shape of aio's 'accept'.
+// A REQUEST REACHES AN ACTOR: through a route's handler (A HANDLER THAT RETURNS
+// ITS RESPONSE), or by value, in the answer to 'next' (the queue route), which the receiving actor
+// passes to the actor that will answer it.
 //
-// The program ANSWERS an Exchange exactly once, by one of: 'respond(head, body)'
-// or 'text(status, body)', a whole response with its Content-Length; 'start(head,
-// length)' then 'write' (any number) and 'finish', a streamed one, its body
-// sized (BodyLength.sized(n): exactly n bytes) or not (BodyLength.unsized():
-// chunked); or 'startEvents()' then 'sendEvent' and 'sendComment' and 'finish',
-// a stream of server-sent events (200, 'Content-Type: text/event-stream',
-// 'Cache-Control: no-cache', chunked, each event one chunk written at once).
-// 'respond' and 'start' are not awaited (they only queue the head; made and
-// not awaited is still done); 'write' and 'finish' are Awaitables and so, as
-// every Awaitable, do nothing unless awaited. A 'write' is answered, with the
-// byte count, when the connection has taken ALL of its bytes (the core's
-// watermark, 256 KiB queued, holds the rest back and the driver says when
-// there is room): an actor that awaits each write is slowed to its peer's
-// speed, the backpressure on a streaming response. 'finish' is answered, with
-// the response's body byte count, when the response has gone to the connection
-// whole. A peer that has left (the connection reset or closed) answers Closed
-// to a write or a finish pending or later, which is how a stream of events
-// learns its reader is gone; the response is then not an error to raise, and
-// nothing more is sent. A call the Exchange's state forbids (a second answer,
-// 'write' before 'start' or after 'finish', a status outside 200 to 599, a
-// Content-Length or Transfer-Encoding field of the program's, more bytes than a
-// sized body's length, 'finish' short of it) is a program error: a panic at
-// the line of the call, as the client's are. A response to a HEAD request, or a
-// 204 or 304, sends the head (with the Content-Length 'respond' computed) and no
-// body: its writes answer 0. After 'start', 'bodySink()' instead of 'write' and
-// 'finish' makes a stages.ChunkSink of the body: a pipeline (a file source, a gzip
-// stage) that ends in it is the response, a chunk at a time, and a large or generated
-// body never sits whole in memory. The credit is owned: the service thread moves
-// each chunk to the connection as it is, and the chunk's death, once the connection is
-// done with it, returns the credit to its source, so a slow client holds the pipeline back at
-// the same watermark as 'write'. The sink's end is 'finish'; Failed resets the
-// exchange; a sized body is counted there, and past or short of its length the
-// exchange is reset and the source stopped Failed; a body the protocol forbids
-// stops the source Finished at its attach; a peer that left stops it Failed
-// (responsesink.cone is the longer account). Dropping the Exchange after
-// 'bodySink()' leaves the body to the sink. Dropping an Exchange without answering answers 500;
-// dropping one that is streaming an unsized body ends the body cleanly (so a
-// stream of events closes), a sized one short of its length is an error: HTTP/2
-// and 3 reset that stream (INTERNAL_ERROR, H3_INTERNAL_ERROR), HTTP/1.1 closes
-// the connection. The Date and Server fields are not added: the program writes the
+// A response is a value, an HttpResponse, returned by the handler or given to the
+// reply of a queued request: a whole one (Content-Length), a streamed one with a
+// generator of pieces ('HttpResponse.stream': chunked, or 'HttpResponse.sized': a declared length), including
+// server-sent events (200, 'Content-Type: text/event-stream', 'Cache-Control: no-cache'). The
+// connection walks a streamed body at the protocol's pace (the core's watermark, 256 KiB queued), so a slow
+// peer holds the generator back. A peer that has left stops the walk. A response the
+// program got wrong (a status outside 200 to 599, a Content-Length or Transfer-Encoding
+// field of the program's) is answered 500. A response to a HEAD request, or a 204 or 304, sends the head
+// (with the Content-Length computed) and no body. A request that is not answered is answered 500 when its
+// handler or reply is dropped. The Date and Server fields are not added: the program writes the
 // fields it wants. HTTP/1.1 keep-alive is the core's: a connection serves one
 // request at a time and the next once the response is whole, until the client or
 // 'Connection: close' ends it.
@@ -401,7 +362,7 @@
 // fails to listen) listens on UDP beside the TCP listener, at its own
 // address and port, through the HTTP/3 plug-in 'maker' makes (h3driver's
 // 'plugin': this package imports no QUIC, so a program that names none links
-// none), with the TLS config's certificate and key, on the service thread
+// none), with the TLS config's certificate and key, on the server actor
 // with the server's driver. Its TCP responses carry 'Alt-Svc: h3=":<port>";
 // ma=86400' unless the program wrote an Alt-Svc of its own, so a client that
 // reads it (httpclient's, with a plug-in) comes back over HTTP/3. Each
@@ -438,13 +399,14 @@
 // HTTP/3 plug-in has the same actor: an origin known to speak HTTP/3 (prior knowledge, or an Alt-Svc field the actor's pool
 // read on a TCP response) is fetched over its one QUIC connection, a ClientQuicActor (clientquic.cone) that binds its own UDP
 // socket on its worker and shares the TCP actor's exchange half (ClientExchanges, written once); an attempt that does not
-// connect within 'http3Timeout' falls back to TCP, as httpclient's header says. 'stream', 'streamTo', 'events',
-// and 'upload' keep the service thread's client, so a handle holds two
-// pools, each with its own Alt-Svc knowledge, and the per-origin limits are not shared between them. The last handle's going cancels every fetch, aborts every
-// connection and ends the actors ('liveClientActors' and 'liveClientConnActors' say how many exist). The fetch goes to
-// the actor directly, and the service's own record of the client (and the service itself) is made only when a call that
-// keeps the service's client first runs: a program of whole-body fetches, with a cancel group or none, never makes the service
-// ('servicesCreated' counts it; LazyRec says how the record is made late with the handles there are).
+// connect within 'http3Timeout' falls back to TCP, as httpclient's header says. The streamed responses ('stream',
+// 'events') and uploads go the same way, so a client has one pool. The last handle's
+// going cancels every whole-body fetch, aborts every connection and ends the actors, once no streamed fetch is
+// left: each of those (an upload is one) holds the client open until it is over ('liveClientActors' and
+// 'liveClientConnActors' say how many exist). Every fetch goes to
+// the client actor directly.
+// A FAILED SOCKET. Where a receive or a send on a TCP connection fails, the fetch's failure says which (Stage.Read,
+// Stage.Write), with the system's number: "a receive failed: the connection was reset by the peer".
 // THE TEST SEAM (testseam.cone): 'HttpClient.makeTest' takes the origins a test redirects, each to an address (a fake
 // server on a local port), an in-memory pipe (the test is the server, on the bytes of the wire) or an in-process HttpRoutes
 // handler, and the client actor's pool (limits, scheduling, retries, redirects, deadlines) stays real: only the connection's
@@ -467,14 +429,116 @@
 // A request is routed once read whole (up to cfg.maxBody; with cfg.streamBodies, at its head): the longest
 // matching path prefix, a host-exact route before an any-host one of the same length. No route: 404, from
 // the connection. A handler is an actor of the program's, conforming to the actor trait HttpHandler
-// ('pub async fn handle(self, var ex: Exchange)'), made by the route's factory, a plain function that
+// ('pub async fn handle(self, req: HttpRequest) HttpResponse'), made by the route's factory, a plain function that
 // makes the program's own type and returns it as a HttpHandler. One handler serves an HTTP/1.1 connection's
 // requests in order (a request for another route makes another), and an HTTP/2 stream gets one of its own,
-// so a slow request does not hold its connection's others. The Exchange it is given has the methods of A SERVER
-// (respond, text, start, write, sendEvent, finish, request, and body with read, readAll and to(sink)); its calls reach the
-// connection by message, and a write or finish answers Closed once the connection has ended. A body sent 'to' a
-// sink gets the connection's own buffers, and a buffer's credit returns when the sink gives it back. Not on a
-// routed server: HTTP/3, and 'bodySink' (the response's sink).
+// so a slow request does not hold its connection's others.
+//
+// A HANDLER THAT RETURNS ITS RESPONSE. A route made with 'routes.respond(host, prefix, factory)' has a handler of
+// the actor trait HttpHandler, 'pub async fn handle(self, req: HttpRequest) HttpResponse' (responder.cone), made
+// as an HttpHandler is. The connection awaits it in a behaviour of its own for each request and sends what it returns,
+// the same for HTTP/1.1, HTTP/2 and HTTP/3. HTTP's rules hold by construction: one return value, so one final
+// response, its head before its body, no status change afterwards; and 'handle' returns on every path or does not
+// compile. 'req.interim(head)' sends a 1xx before it (a message to the connection: one that arrives after the final
+// head is dropped; an HTTP/1.0 client gets none). The request is handed over at its head, whatever
+// 'cfg.streamBodies()' says. THE ROUTE'S BODY LIMIT bounds the body: 'maxBody' unless the route says otherwise
+// ('routes.respond(host, prefix, factory).bodyLimit(n)', or '.unlimitedBody()' for none, said where the route is
+// declared). The connection enforces it, so no handler has to remember: a declared Content-Length past it is answered
+// 413 at the head (the handler is not called; with 'Expect: 100-continue' the 413 goes instead of the 100; HTTP/1.1
+// closes after it, HTTP/2 and HTTP/3 end the stream); a chunked or unsized body that passes it while walked gives the
+// walker Err (BodyError.tooLarge) and the server answers 413 if no head has gone, else the response's framing breaks.
+//   - 'await req.body.all(limit)' takes the body whole, once ('var req: HttpRequest'), and answers an
+//     'Expect: 100-continue'. Past 'limit', or the route's limit if that is smaller, it answers too large, the server
+//     answers 413 (if no head has gone) and what 'handle' returns is dropped. A second call answers Err (BodyError.taken).
+//   - 'req.body.pieces()' takes it in pieces, once (A BODY IN PIECES, below).
+//   - A request dropped with its body not taken declines it: what arrives is discarded and its credit released,
+//     so the peer does not stall; once the response is whole the rest is treated as a body not taken is below.
+// A response is 'HttpResponse.empty(status)', 'HttpResponse.bytes(status, data)' or 'HttpResponse.of(head, data)',
+// its 'head' the handler's to change; a returned head with a status outside 200..599 or a framing field is answered
+// 500. IT CANNOT SEND TRAILERS YET.
+// A STREAMED RESPONSE BODY. 'HttpResponse.stream(head, pieces)' is a response whose body is a generator the connection
+// walks once the head has gone: a stages.PieceGen, two-way async, yielding Result[IoBuf, AnyError], which is what
+// 'req.body.pieces()', every stage of 'stages' and an HttpClient's 'BodyStream.body' are. A program's own is wrapped:
+//
+//   async fn lines(feed: Feed) yields fn(back: Option[IoBuf]) stages.PieceItem { ... yield Ok[IoBuf, AnyError](buf); }
+//   HttpResponse.stream(head, Uni(lines(feed)))
+//
+// The generator must be Sendable, so one that borrows the handler's state does not compile. The connection steps it
+// with None each time ('back' hands back no buffer: the protocol keeps each piece it takes, and a buffer with an
+// IoHome of its own goes home when it has been sent). One walk is parked for a stream at a time.
+//   - PACE. A piece the protocol refuses at its write watermark waits, and the generator is not stepped again until it
+//     has been taken: a peer that reads slowly slows the producer. A generator that awaits nothing costs no message
+//     for a piece.
+//   - THE END. The generator's end finishes the body (chunked on HTTP/1.1: no Content-Length is sent). An Err, or a
+//     step that answers once the request's group is cut (cancelled, or its deadline passed), breaks the framing: HTTP/2
+//     and 3 reset the stream (INTERNAL_ERROR), HTTP/1.1 closes with no last chunk. The status never changes. (An
+//     HTTP/1.0 client's body ends with the close, so it cannot tell a broken one.)
+//     'HttpResponse.sized(head, length, pieces)' declares the body's length: it goes as the Content-Length on every
+//     protocol (HTTP/1.1 does not go chunked) and the walk counts the bytes. A piece that would pass the length is not
+//     sent, not even the part that fits, and the generator's end before the length is reached, are both a broken body
+//     as an Err is. An exact body finishes as above. A HEAD, a 204, a 304 and a length of 0 never walk the generator.
+//     A proxy may pass a back end's Content-Length on: 'sized(head, len, body)'.
+//   - THE CLIENT LEAVING, or anything else that ends the request, cancels 'req.group', which the walk runs in: what a
+//     step awaits is sent in that group, and ENDS ITS WAIT when it is cancelled (an I/O operation, a stages stage or an
+//     HttpClient's stream does; a source of the program's own does it with 'actors.orCancelledOp'). The generator is
+//     then dropped, whose frame's finalizers tell its producer. One that waits on something that heeds no cancel is
+//     dropped when that next answers. HTTP/1.1 learns that a client has gone when the read it keeps on the
+//     socket ends or fails (the client's end of its stream, once its request is whole and taken: a client that only
+//     stops sending is not answered further, as Go's server does), or when a write to it fails; so a feed with rare
+//     events is told at once.
+//   - NEVER WALKED. A HEAD, a 204, a 304, a response answered 500 or dropped for a request that is gone: the generator
+//     is dropped unstepped.
+//   - A PROXY hands the back end's body on: await 'client.streamIn(request, IoLimits.within(req.group))', then return
+//     'HttpResponse.stream(head, body)' of its BodyStream's body. The handler is out of the path from then on, and the
+//     client's leaving cancels the back end's exchange.
+// A BODY IN PIECES. 'var body = req.body.pieces();' is an async two-way generator (HttpBodyPieces), which may be
+// walked where it is or handed to whatever walks it, another actor included:
+//
+//   var back = None[IoBuf];
+//   while true {
+//     var give = None[IoBuf];
+//     give <-> back;
+//     let step = await body.next(give);
+//     match step {
+//       case var Some(item) {
+//         match item {
+//           case var Ok(piece) { ...use it...; back = Some[IoBuf](piece); }
+//           case let Err(e) { ...an AnyError holding a BodyError, and no more comes... }
+//         }
+//       }
+//       case is None { break; }                                // the body is whole
+//     }
+//   }
+//
+// An item is a stages.PieceItem, Result[IoBuf, AnyError], the same as every byte stream's, so the body goes as it is
+// into a stage ('stages.digested(req.body.pieces(), Sha256.make())'), a file writer or a response (echo is
+// 'HttpResponse.stream(head, req.body.pieces())'). A handler that cares which kind of
+// error it was takes the BodyError out: 'e.downcastRef[BodyError]()', or 'e.holds[BodyError]()'.
+//
+// Each step asks the connection for one piece and gets one answer: one of the buffers it received, not copied (the
+// queue route's gathered body alone is copied out). What arrives and is not asked for stays in the connection,
+// its flow-control credit not released, so a walker that is slow holds the peer at the stream's window (HTTP/1.1:
+// the connection stops reading). The first step answers an 'Expect: 100-continue'. The buffer handed back goes home
+// to its pool. A walker with a limit of its own counts, and the handler returns a 413. Dropping the generator,
+// stepped or not, or the actor walking it dying, has the connection discard the rest and release its credit. A
+// request that is gone (the client left, the stream reset) yields Err (BodyError.cancelled). Of a body already taken,
+// Err (BodyError.taken).
+// THE BODY IS GIVEN UP WHEN THE EXCHANGE ENDS. A request's body cannot be read after its exchange is over: what is
+// unread then is discarded, and a walker still on it gets Err (BodyError.cancelled), never a body that ends short as
+// though whole. A whole response ends the exchange the moment 'handle' returns: read the body before returning, or
+// await whatever it was handed to (a file writer, a logger). A streamed one ends it when its last piece has gone to
+// the protocol or its stream is reset, so its body may walk the request's (echo, a transform of an upload). A request
+// that asked for '100 Continue' and has not had it is sent it before a streamed response's head. Over HTTP/1.1 a
+// client has to read while it sends for echo to move: this package's HttpClient reads nothing while its own upload
+// is backed up, so a large echo to it stalls until bodyTimeout.
+// 'req.group' is the request's cancel group, cancelled when the request is given up before its response is whole (the
+// client resets the stream, the connection ends, a 413, the server's shutdown deadline); 'handle' is also sent in it,
+// so 'actors.currentGroup()' is it. There is no request deadline: a handler that never answers holds its request until
+// the client, the connection or shutdown ends it.
+// THE QUEUE ROUTE by value: 'await server.next()' gives an HttpQueuedRequest, '.request' and '.reply' (an
+// HttpReply), answered once with 'reply.answer(response)'; a reply let go unanswered answers 500, as a handler
+// that returns nothing does. Takers of 'next' wait in one line. Its body is the one the queue route gathered
+// (up to 'maxBody'; with 'cfg.streamBodies()', as it arrives).
 //
 // A RESPONSE THE POOL REFUSES. A client that asks and does not read fills the buffer pool, so the buffers a
 // response's bytes are copied into are tryMake (iobuf, THE RESERVE), never a plain construction, which would panic
@@ -485,8 +549,7 @@
 // bounds the harm, not the pile-up: nothing yet bounds what one connection may have queued, and while the pool is
 // full other buffers a connection needs (a TLS record's, an HTTP/2 or HTTP/3 frame head's) can be refused too, which ends
 // that connection. A TLS record's or an HTTP/2 frame's ends it in the turn that asked, nothing the other end sends being
-// waited for; a TLS record's is counted so. A client's request body refused so, or its TLS record's buffer, fails the
-// fetch, Overloaded.
+// waited for; a TLS record's is counted so. The client's side of a full pool is A SHORT POOL, under STREAMS.
 //
 // The queue route's waiting requests are named to the server by (connection, request) and their bytes stay in
 // the connection. Only live ones count against maxPending: a request whose peer has gone (its connection
@@ -497,39 +560,44 @@
 // and port (on port 0 a UDP bind that finds the number taken starts the listen over on a fresh one) and TCP responses carry
 // 'Alt-Svc: h3=":port"; ma=86400' unless the program wrote one. Each QUIC connection is an H3ConnActor that serves its requests
 // through the same handler half as ConnActor (serverexchanges.cone: routing, the handler of each stream an actor of its own,
-// the Exchange's calls and the request body), so a handler sees no difference but Version.Http3. 'close()' shuts the endpoint
+// and the request body), so a handler sees no difference but Version.Http3. 'close()' shuts the endpoint
 // down too (HTTP/3's GOAWAY on each connection), and 'closed()' answers once it and every connection have ended.
 //
 // 'server.close()' stops accepting, answers every 'next' Closed and every waiting request 503, tells each
-// connection to finish (HTTP/1.1 ends after the request in hand; HTTP/2 sends GOAWAY), and after
+// connection to finish (HTTP/1.1 ends after the request in hand, and an answer whose head has not gone says
+// 'Connection: close'; HTTP/2 sends GOAWAY), and after
 // cfg.shutdownWithin (default 10 s) resets what is still open. 'closed()' answers when every connection has
 // ended. liveConnActors() and liveServerActors() count the actors that exist, for programs that check a
 // server has left nothing behind.
-// REQUEST BODIES AS STREAMS. 'cfg.streamBodies()' has the server deliver every request at its head, with
-// 'request.body' empty, and the actor take the body once with 'ex.body()': 'await body.read()' (a String
-// per piece), 'body.to(sink)' (a stages.ChunkSink) or 'await body.readAll(limit)'. The first is the choice,
-// and answers an 'Expect: 100-continue' (a handler that answers 413 without reading sends no 100). The
-// connection's receive buffers are lent to the reader or sink as a client response body's are, and a
-// buffer's credit returns to the connection or stream when it is given back, so the server holds at
-// most the credit window of a body and 'maxBody' means nothing to it; 'readAll' past its limit has the
-// server answer 413 itself and discard the rest. A body whose actor answers without taking it, or drops
+// A PROGRAM ASKED TO END ('actors.requestShutdown()') closes every routed server as 'close()' does, with no
+// setting: the server actor alone waits for the request, so requests in flight finish and no new connection is
+// taken. 'actors.waitForShutdown(grace)' returns true once that is done, so give a grace of at least
+// cfg.shutdownWithin. A listen made after the request is closed as soon as it is up.
+// REQUEST BODIES AS STREAMS. A handler route is always handed its request at its head and reads the body through
+// 'request.body': 'pieces()' (A BODY IN PIECES) or 'await all(limit)', each once. The queue route is gathered whole
+// (up to 'maxBody') unless 'cfg.streamBodies()' is set: then its request too comes at its head, 'request.body' is
+// read live as a handler's is, and 'maxBody' means nothing to it (the limit is 'all(limit)''s, or the walker's own).
+// The first read of the body answers an 'Expect: 100-continue' (a handler that answers 413 without reading sends
+// no 100). A buffer received is handed to the reader as it is, and its flow-control credit returns when the reader
+// gives it back, so the server holds at most the credit window of a body; 'all' past its limit has the
+// server answer 413 itself and discard the rest. A body whose handler answers without taking it, or drops
 // it, is not delivered: its staged bytes are released and the rest is read and dropped as it arrives
 // (an HTTP/1.1 connection reads up to 256 KiB of it past the answer and is kept if the body ends inside that,
 // else it closes; an HTTP/2 or HTTP/3 stream runs on until the
 // client ends it, unless the response is whole and the body is not wanted: then an HTTP/2 stream is reset with
 // NO_ERROR and an HTTP/3 client is asked to stop with STOP_SENDING H3_NO_ERROR, #1075 and #1085). A handler
-// still holding the body is unaffected on every protocol, even HTTP/1.1: its reads deliver every byte and end
-// with End, however late it reads (TCP back-pressure and the body timeout bound the wait); if the connection
-// closes first, its Err names why (the peer left, a deadline). A sink that stops its source
-// ends the request on the wire (HTTP/1.1 closes, HTTP/2 RST_STREAM, HTTP/3 resets). A server without
-// the setting is unchanged. 'read' and 'readAll' copy the bytes into Strings (use 'to(sink)' for a big
-// body); their Err is a BodyError (kind() TooLarge, Cancelled, Failed; isTooLarge()), the server's own,
-// not the client's FetchError. (requestbody.cone; tests/reqbody.cone; h3driver/tests/reqbody.cone)
+// still holding the body is unaffected on every protocol, even HTTP/1.1: its steps deliver every byte and end
+// with None, however late it steps (TCP back-pressure and the body timeout bound the wait); if the connection
+// closes first, its Err names why (the peer left, a deadline). A walk dropped before the body ends (a stage that
+// stopped, say) ends the request on the wire (HTTP/1.1 closes, HTTP/2 RST_STREAM, HTTP/3 resets). 'all' copies
+// the bytes into a String (walk 'pieces()' for a big body); an Err is a BodyError (kind() TooLarge, Cancelled,
+// Failed; isTooLarge()), the server's own, not the client's FetchError. (serverexchanges.cone; tests/reqbody.cone,
+// readersink.cone, bodystop.cone, answerfirst.cone; h3driver/tests/reqbody.cone)
 //
-// 'server.close()' (and the last handle's going) asks the service thread to
+// 'server.close()' (and the last handle's going) asks the server actor to
 // stop listening, which it does shortly after the call returns: then it answers
 // every 'next' waiting Closed and every request still waiting for an actor 503,
-// and lets the exchanges already taken finish; the server's idle connections
+// and lets the requests already taken finish; the server's idle connections
 // are then reset. 'await server.closed()' completes once that is done (the
 // listener shut, so a connect is refused). 'await server.waiting()' is how many
 // requests are in the server waiting for an actor to take them. A Server handle, as an HttpClient, is plain data that moves and
@@ -539,7 +607,7 @@
 // body streamed from a client actor (a request carries its body
 // whole), a client's 'stream' and 'events' reconnecting, SSE's Last-Event-ID
 // resuming on the server (the program reads the field and chooses), WebSocket
-// and other Upgrades, HTTP/3 without TLS, routing on the service thread's server (a routed server has it: A ROUTED SERVER),
+// and other Upgrades, HTTP/3 without TLS, routing (a routed server has it: A ROUTED SERVER),
 // an 'In' form of 'next', a Conn made with its driver's other settings
 // (maxWaiting and the rest are httpconn.Config's defaults), a client's
 // reprioritize and closeIdle, a connect with an 'In' form, and httpclient and
@@ -561,9 +629,9 @@ import tls;
 import sse;
 import aio use IoLimits, UdpSocket, UdpSender;
 import actors;
-import cancelgroups use Wakeup;
+import cancelgroups use Wakeup, Cancelled;
 import diag;
-import stages use ChunkSink, ChunkSource, Ending, chunkHome, ReaderSink, readSink, linkWindow, ValueSink, ValueSource, ValueReader, readValue;
+import stages use PieceGen, PieceItem, cutError;
 import streams;
 let liveConns: Atomic[u64];      // routedserver.cone: ConnActors alive
 let liveServers: Atomic[u64];    // ...and ServerActors
@@ -580,7 +648,6 @@ let programOver: Atomic[bool];
 
 fn @initpure init() {
   nextId = Atomic[u64].of(0u64);
-  servicesMade = Atomic[u64].of(0u64);
   liveConns = Atomic[u64].of(0u64);
   liveServers = Atomic[u64].of(0u64);
   liveClients = Atomic[u64].of(0u64);
@@ -591,7 +658,6 @@ fn @initpure init() {
   manualTls = Arc[Mutex, TlsClients](TlsClients());
   manualReg = Arc[Mutex, ManualRegistry](ManualRegistry(List[ManualConn](), List[u64]()));
   clientReg = Arc[Mutex, ClientRegistry](ClientRegistry(List[ClientActor](), List[u64]()));
-  svcHost = aio.host[Service](&makeService);
 }
 
 // A panic, reported at the line calling 'die'
@@ -639,30 +705,10 @@ pub struct FetchError is Error {
   }
 }
 
-// ---------------------------------------------------------------------------
-// The service, hosted on aio's I/O thread, and its queue
-// ---------------------------------------------------------------------------
-
-// The service: hosted on aio's I/O thread (aio's HOSTED SERVICES), made
-// there by the first job queued for it. Set in 'init'; nothing but its block
-// is made, and no thread started, until a handle or an exchange queues a job
-let svcHost: aio.Host[Service];
-
 // The ids handles carry: never 0
 let nextId: Atomic[u64];
-let servicesMade: Atomic[u64];   // makeService's runs
 
 fn newId() u64 {nextId.add(1u64) + 1u64}
-
-// The service, made on aio's I/O thread
-fn makeService() Service {
-  servicesMade.add(1u64);
-  Service.make()
-}
-
-// How many times the service has been made: 0 until a call that needs it (a probe, as liveClientActors is)
-// (It goes with the Service itself at stage 6; it stays public until then.)
-pub fn servicesCreated() u64 {servicesMade.load()}
 
 // The package's finalizer, run by finalAll() before aio's and the actors
 // package's: once no actor is queued or running, the service ends, and every
@@ -685,23 +731,6 @@ fn final() {
   actors.waitQuiet();
   abandonManual();
   actors.waitQuiet();
-  svcHost.end();
-}
-
-// ---------------------------------------------------------------------------
-// Awaitables
-// ---------------------------------------------------------------------------
-
-// The operation awaited: its job, made now, queued for the service by the
-// 'await', which hands the job's 'run(self, lp &mut Loop, sv &mut Service,
-// rp actors.ReplyOf[R])' the reply its answer goes back in
-fn awaitable[J, R](body: J) actors.Awaitable[R] {
-  svcHost.awaitable[J, R](body)
-}
-
-// A job nothing awaits: it is queued at once
-fn post[J](body: J) {
-  svcHost.post[J](body);
 }
 
 // ---------------------------------------------------------------------------
@@ -717,8 +746,7 @@ pub const defaultMaxBody = 16777216usize;
 // last handle's going ends the client
 pub struct HttpClient is Move {
   id: u64;
-  ca: Option[ClientActor];   // the client actor that runs the fetches that need no service (clientactor.cone)
-  lazy: Arc[Mutex, LazyRec]; // the service's record of this client, made when a call first needs the service (LazyRec)
+  ca: Option[ClientActor];   // the client actor that runs the fetches (clientactor.cone)
 
   // A client with httpclient's defaults, whose bodies are read up to defaultMaxBody
   pub fn standard() HttpClient {HttpClient.make(httpclient.Config.make(), defaultMaxBody)}
@@ -729,33 +757,31 @@ pub struct HttpClient is Move {
     let id = newId();
     let parts = httpclient.partsOf(&cfg);
     let ca = ClientActor(parts, maxBody, TestTargets.none());
-    HttpClient(id, Some[ClientActor](ca), lazyRec(cfg, maxBody))
+    HttpClient(id, Some[ClientActor](ca))
   }
 
   // A client for tests (testseam.cone): the same, but the origins 'targets' names go where it says (an address, a pipe, a
-  // handler). The fetches the client actor runs (get, getIn, send, sendIn) use them; the others keep the
-  // real network. A config with HTTP/3 is refused
+  // handler). Its fetches use them. A config with HTTP/3 is refused
   pub fn makeTest(cfg: httpclient.Config, maxBody: usize, targets: TestTargets) HttpClient {
     let id = newId();
     let parts = httpclient.partsOf(&cfg);
     if parts.http3 {panic("actorhttp: a test client has no HTTP/3");}
     let ca = ClientActor(parts, maxBody, targets);
-    HttpClient(id, Some[ClientActor](ca), lazyRec(cfg, maxBody))
+    HttpClient(id, Some[ClientActor](ca))
   }
 
   // An HttpClient naming nothing, which ends nothing
-  pub fn none() HttpClient {HttpClient(0u64, None[ClientActor], lazyRec(httpclient.Config.make(), 0usize))}
+  pub fn none() HttpClient {HttpClient(0u64, None[ClientActor])}
 
   pub fn isNone(self: &) bool {id == 0u64}
 
   // Another handle to the same client, its pools and its limits
   pub fn clone(self: &) HttpClient {
-    if id != 0u64 {lazyRef(&lazy, id, true);}
     match &ca {
       case let &Some(a) {a.addRef();}
       else {}
     }
-    HttpClient(id, ca, lazy)
+    HttpClient(id, ca)
   }
 
   // A GET of a URL written as text, answered with the whole response
@@ -812,27 +838,16 @@ pub struct HttpClient is Move {
       actors.Awaitable[Result[BodyStream, FetchError]] {
     var r = limitedRequest(req, lim, file, line);
     let group = streamGroup(&mut r);
-    let reader = ReaderSink[Result[Option[String], FetchError]](&bodyChunk, &bodyEnd);
-    needRec(&lazy, id);
-    awaitable[StreamOpenJob, Result[BodyStream, FetchError]](StreamOpenJob(id, r, reader, group))
+    match &ca {
+      case let &Some(a) {return clientStream(a, r, group);}
+      else {}
+    }
+    actors.Awaitable[Result[BodyStream, FetchError]].make(
+      fn(rp: actors.ReplyOf[Result[BodyStream, FetchError]]) {
+        rp.answer(Err[BodyStream, FetchError](FetchError.cancelled()));
+      })
   }
 
-  // A request whose response body goes to a sink as it arrives (the package's
-  // header, STREAMS): answered when the head arrives, with its BodyHead; the
-  // body then reaches 'sink' as chunks (IoBufs moved on, uncopied), and the
-  // end, or a failure, as its one 'end(how)'
-  pub fn streamTo(self: &, req: httpclient.Request, sink: ChunkSink, file: &Array[u8] = srcFile(), line: u32 = srcLine())
-      actors.Awaitable[Result[BodyHead, FetchError]] {
-    self.streamToIn(req, sink, IoLimits.none(), file, line)
-  }
-
-  // The same, the whole fetch ended if lim says so (its group's cancel too), and the request's own deadline and group too
-  pub fn streamToIn(self: &, req: httpclient.Request, sink: ChunkSink, lim: IoLimits, file: &Array[u8] = srcFile(), line: u32 = srcLine())
-      actors.Awaitable[Result[BodyHead, FetchError]] {
-    let r = limitedRequest(req, lim, file, line);
-    needRec(&lazy, id);
-    awaitable[StreamToJob, Result[BodyHead, FetchError]](StreamToJob(id, r, sink))
-  }
 
   // A request whose response is read as server-sent events (STREAMS): it asks
   // for 'Accept: text/event-stream' and 'Cache-Control: no-cache' unless the
@@ -850,77 +865,53 @@ pub struct HttpClient is Move {
     if !r.headers.has("Accept") {r.headers.add("Accept", "text/event-stream");}
     if !r.headers.has("Cache-Control") {r.headers.add("Cache-Control", "no-cache");}
     let group = streamGroup(&mut r);
-    let reader = eventReader();
-    let stage = SseParseStage(reader.clone());
-    needRec(&lazy, id);
-    awaitable[EventOpenJob, Result[EventStream, FetchError]](EventOpenJob(id, r, stage, reader, group))
+    match &ca {
+      case let &Some(a) {return clientEvents(a, r, group);}
+      else {}
+    }
+    actors.Awaitable[Result[EventStream, FetchError]].make(
+      fn(rp: actors.ReplyOf[Result[EventStream, FetchError]]) {
+        rp.answer(Err[EventStream, FetchError](FetchError.cancelled()));
+      })
   }
 
-  // A request whose body is fed by a stream (the package's header, UPLOADS): the request's own body must be
-  // empty (a panic otherwise), 'framing' says the body's length, sized or unsized. The fetch starts at
-  // once, its head going out as a connection is chosen. The Upload's 'sink' is where a pipeline ends
-  // ('FileSource(up.sink(), name).start()'), and its 'stream' awaits the response. A streamed body
-  // cannot be sent twice: the fetch is never retried, and a 307 or 308 is the response
-  pub fn upload(self: &, req: httpclient.Request, framing: BodyLength, file: &Array[u8] = srcFile(), line: u32 = srcLine())
-      Upload {
-    self.uploadIn(req, framing, IoLimits.none(), file, line)
+  // A request whose body is a generator of pieces, walked as the peer takes it (the package's header, UPLOADS): the
+  // request's own body must be empty (a panic otherwise), 'framing' says the body's length, sized or unsized. Answered,
+  // as 'stream' is, when the response's head arrives, with a BodyStream. A streamed body cannot be sent twice: the fetch
+  // is never retried, and a 307 or 308 is the response
+  pub fn upload(self: &, req: httpclient.Request, framing: BodyLength, body: PieceGen, file: &Array[u8] = srcFile(),
+      line: u32 = srcLine()) actors.Awaitable[Result[BodyStream, FetchError]] {
+    self.uploadIn(req, framing, body, IoLimits.none(), file, line)
   }
 
   // The same, the whole fetch ended if lim says so, and the request's own deadline and group too
-  pub fn uploadIn(self: &, req: httpclient.Request, framing: BodyLength, lim: IoLimits, file: &Array[u8] = srcFile(), line: u32 = srcLine())
-      Upload {
-    if req.body.len() > 0usize {die("actorhttp: an upload's request body must be empty: its body is the Upload's sink", file, line);}
+  pub fn uploadIn(self: &, req: httpclient.Request, framing: BodyLength, body: PieceGen, lim: IoLimits,
+      file: &Array[u8] = srcFile(), line: u32 = srcLine()) actors.Awaitable[Result[BodyStream, FetchError]] {
+    if req.body.len() > 0usize {die("actorhttp: an upload's request body must be empty: its body is the generator given to upload", file, line);}
     if framing.isEmpty() {die("actorhttp: an upload's framing must be sized or unsized", file, line);}
     var r = limitedRequest(req, lim, file, line);
     let group = streamGroup(&mut r);
-    let reader = ReaderSink[Result[Option[String], FetchError]](&bodyChunk, &bodyEnd);
-    let sid = newId();
-    needRec(&lazy, id);
-    post[UploadOpenJob](UploadOpenJob(id, sid, r, reader, group, framing));
-    Upload(id, sid, UploadSink(id, sid), Atomic[u8].of(0u8))
+    var to = None[ClientActor];
+    match &ca {
+      case let &Some(a) {to = Some[ClientActor](*a);}
+      else {}
+    }
+    match to {
+      case let Some(a) {return clientUpload(&a, r, framing, body, group);}
+      else {}
+    }
+    actors.Awaitable[Result[BodyStream, FetchError]].make(
+      fn(rp: actors.ReplyOf[Result[BodyStream, FetchError]]) {
+        rp.answer(Err[BodyStream, FetchError](FetchError.cancelled()));
+      })
   }
 
   fn final(self: &uni) {
-    if id != 0u64 {lazyRef(&lazy, id, false);}
     match &ca {
       case let &Some(a) {a.dropRef();}
       else {}
     }
   }
-}
-
-// What the handles of one client share: what the service's record of it will be made from, until it is made. The record
-// is made by the first call that needs the service (a stream, events, an upload), so a
-// program whose fetches all go to the client actor never makes the service. 'handles' counts the
-// handles now, so a record made late starts with the right count; once 'made', each clone or drop posts its RefJob. The
-// lock is held across each post, so the jobs reach the service in the order the handles changed
-struct LazyRec {
-  cfg: Option[httpclient.Config];   // taken by the job that makes the record
-  maxBody: usize;
-  handles: u32;
-  made: bool;
-}
-
-fn lazyRec(cfg: httpclient.Config, maxBody: usize) Arc[Mutex, LazyRec] {
-  Arc[Mutex, LazyRec](LazyRec(Some[httpclient.Config](cfg), maxBody, 1u32, false))
-}
-
-// The service's record of client id made now if it is not: posted before the job the caller queues next
-fn needRec(lz: &Arc[Mutex, LazyRec], id: u64) {
-  if id == 0u64 {return;}   // HttpClient.none() names no client: its calls are answered as calls on none
-  let st = &mut **lz;
-  if !st.made {
-    st.made = true;
-    let cfg = st.cfg.take().unwrap();
-    post[CreateClientJob](CreateClientJob(id, cfg, st.maxBody, st.handles));
-  }
-}
-
-// A handle made (add) or dropped: counted, and told to the service's record if it has one
-fn lazyRef(lz: &Arc[Mutex, LazyRec], id: u64, add: bool) {
-  let st = &mut **lz;
-  if add {st.handles = st.handles + 1u32;} else {st.handles = st.handles - 1u32;}
-  if st.made {post[RefJob](RefJob(id, add));}
 }
 
 // The group a stream's fetch runs in, put on its request: a child of the request's own

@@ -1,0 +1,414 @@
+// The cancel window (row 1169; shared.cone, THE CANCEL EPOCH). A read on a worker-side TCP socket is started on
+// its worker (the shared try, entry locked, finding nothing) and listed a moment later (issueWaiting); a
+// cancelRead from another thread, handled by the I/O thread in that gap, finds nothing listed. The cancel
+// reaches only the operations started before it was asked, and must reach those wherever they are:
+//
+// 1. A read started, a cancel asked and handled in the gap, then the read listed: answered Cancelled, once, at
+//    the listing (or the port), never left waiting. Many tries.
+// 2. The other side: a read started AFTER a cancel was asked, but before the I/O thread handled it, is not
+//    ended by it; a read started before is. The later read is then answered by the bytes sent.
+
+mod cancelwindow;
+
+import testing use *;
+import thread;
+import collections use List;
+import time use Instant, Duration;
+import iobuf use *;
+import iocore use *;
+import ioerror use IoErrorKind;
+import diag;
+
+struct Ask {
+  tag: u64;
+}
+
+// Linux's struct epoll_event: the events and the 64-bit datum as two words
+struct Ev {
+  events: u32;
+  lo: u32;
+  hi: u32;
+}
+
+extern {
+  fn @c epoll_create1(flags: i32) i32;
+  fn @c epoll_wait(epfd: i32, events: *Ev, max: i32, timeout: i32) i32;
+  fn @c close(fd: i32) i32;
+  fn @c(system) CreateIoCompletionPort(h: usize, port: usize, key: usize, threads: u32) usize;
+  fn @c(system) GetQueuedCompletionStatus(port: usize, bytes: *u32, key: *usize, ov: *usize, ms: u32) i32;
+  fn @c(system) CloseHandle(h: usize) i32;
+}
+
+// The test's port: Linux's epoll instance, Windows' completion port
+fn openPort() usize {
+  #if #os == .windows {
+    CreateIoCompletionPort(0xFFFFFFFFFFFFFFFFusize, 0usize, 0usize, 1u32)
+  } #else {
+    usize.from(epoll_create1(0i32))
+  }
+}
+
+fn closePort(port: usize) {
+  #if #os == .windows {
+    CloseHandle(port);
+  } #else {
+    close(i32.from(port));
+  }
+}
+
+// Wait up to ms for the port's next event and give it to the table; what it
+// answers is appended to out. False when nothing came
+fn pollPort(port: usize, sh: &Shared, ms: u32, out: &mut List[*OpCore]) bool {
+  #if #os == .windows {
+    var bytes = 0u32;
+    var key = 0usize;
+    var ovp = 0usize;
+    GetQueuedCompletionStatus(port, &mut bytes as *u32, &mut key as *usize, &mut ovp as *usize, ms);
+    if ovp == 0usize {return false;}
+    sh.udpCompleted(ovp as *OpCore, bytes, out);
+    true
+  } #else {
+    var ev = Ev(0u32, 0u32, 0u32);
+    let n = epoll_wait(i32.from(port), &mut ev as *Ev, 1i32, i32.from(ms));
+    if n < 1i32 {return false;}
+    sh.udpReady(ev.lo, ev.hi, ev.events, out);
+    true
+  }
+}
+
+// Until out holds n records, taking the port's events, and the Loop's own
+// answers (a close answers on the Loop on Linux); ms at most
+fn waitFor(lp: &mut Loop, port: usize, sh: &Shared, out: &mut List[*OpCore], n: usize, ms: i64) {
+  let limit = Instant.now() + Duration.fromMillis(ms);
+  var comps = List[Completion]();
+  while out.len() < n && Instant.now() < limit {
+    pollPort(port, sh, 2u32, out);
+    lp.poll(Instant.now() + Duration.fromMillis(1i64), &mut comps);
+    lp.takeDone(out);
+    comps.clear();
+  }
+}
+
+fn at(l: &List[*OpCore], k: usize) *OpCore {*l[k]}
+
+fn recvOn(pool: &OpPool[Ask], h: Handle, room: usize) *OpCore {
+  let r = pool.take(Ask(1u64));
+  let c = &mut (*r).core;
+  c.kind = diag.kindRecv;
+  c.handle = h;
+  c.buf = Some[IoBuf](IoBuf(room));
+  r as *OpCore
+}
+
+fn readyOn(pool: &OpPool[Ask], h: Handle) *OpCore {
+  let r = pool.take(Ask(2u64));
+  let c = &mut (*r).core;
+  c.kind = diag.kindRecvReady;
+  c.handle = h;
+  r as *OpCore
+}
+
+fn sendOn(pool: &OpPool[Ask], h: Handle, text: &Array[u8]) *OpCore {
+  let r = pool.take(Ask(3u64));
+  let c = &mut (*r).core;
+  c.kind = diag.kindSend;
+  c.handle = h;
+  var b = IoBuf(64usize);
+  b.append(text);
+  c.buf = Some[IoBuf](b);
+  r as *OpCore
+}
+
+// A send of n bytes, the byte at i being i mod 251
+fn bigSendOn(pool: &OpPool[Ask], h: Handle, n: usize) *OpCore {
+  let r = pool.take(Ask(4u64));
+  let c = &mut (*r).core;
+  c.kind = diag.kindSend;
+  c.handle = h;
+  var b = IoBuf(n);
+  let w = b.whole();
+  var i = 0usize;
+  while i < n {
+    w[i] = u8.from(i % 251usize);
+    i = i + 1usize;
+  }
+  b.setLen(n);
+  c.buf = Some[IoBuf](b);
+  r as *OpCore
+}
+
+// What a worker does with a stream operation: the shared try (the entry exclusive), then, if it
+// found nothing to do, the waiting one
+fn start(sh: &Shared, h: Handle, p: *OpCore) u32 {
+  if !sh.lock(h) {return 99u32;}
+  let got = sh.issue(p);
+  sh.unlock(h);
+  if got == issueNot {return sh.issueWaiting(p);}
+  got
+}
+
+// The record, dissolved: how many bytes its buffer holds, the first of them, and whether the
+// pattern (byte i is i mod 251, from 'from') held in all of them
+struct Held {
+  bytes: usize;
+  first: u8;
+  pattern: bool;
+}
+
+fn gone(pool: &OpPool[Ask], p: *OpCore, from: usize) Held {
+  let rec = pool.dissolve(p as *OpRec[Ask]);
+  let core, ask = rec.(core, ask);
+  var held = Held(0usize, 0u8, true);
+  let buf, batch = core.(buf, batch);
+  match buf {
+    case var Some(b) {
+      held.bytes = b.len();
+      let v = b.view();
+      var i = 0usize;
+      while i < b.len() {
+        if i == 0usize {held.first = v[0usize];}
+        if v[i] != u8.from((from + i) % 251usize) {held.pattern = false;}
+        i = i + 1usize;
+      }
+    }
+    else {}
+  }
+  held
+}
+
+fn handleOf(c: &Completion) Handle {c.handle}
+
+// A listener on the loop and its port
+fn listenOn(lp: &mut Loop) Handle {
+  match lp.listen(SocketAddr.localhost(0u16), 128i32) {
+    case let Ok(h) {h}
+    case let Err(e) {panic("tcpworker: listen failed", "", 0u32)}
+  }
+}
+
+fn portOf(lp: &mut Loop, h: Handle) u16 {
+  match lp.localAddr(h) {
+    case let Ok(x) {x.port()}
+    case let Err(e) {0u16}
+  }
+}
+
+// A connected pair: a connect to l's port and an accept of l. 'worker': the connect is the table's
+// (sh.connect), else the Loop's. 'workerList': l is a worker-side listener, whose accept is the table's,
+// else the Loop's
+fn pairOn(lp: &mut Loop, port: usize, sh: &Shared, pool: &OpPool[Ask], l: Handle, workerList: bool, worker: bool) Handle, Handle {
+  let to = SocketAddr.localhost(portOf(lp, l));
+  var a = Handle.none();
+  var b = Handle.none();
+  var done = List[*OpCore]();
+  let acc = pool.take(Ask(5u64));
+  let ap = acc as *OpCore;
+  (*acc).core.kind = diag.kindAccept;
+  (*acc).core.handle = l;
+  let con = pool.take(Ask(6u64));
+  let cp = con as *OpCore;
+  (*con).core.kind = diag.kindConnect;
+  (*con).core.setPeer(to);
+  var accDone = false;
+  var conDone = false;
+  if workerList {accDone = start(sh, l, ap) == issueDone;} else {lp.submit(Op.Accept(l), Target.Here(2u64));}
+  if worker {
+    let got, h = sh.connect(cp);
+    conDone = got == issueDone;
+  } else {
+    lp.submit(Op.Connect(to), Target.Here(1u64));
+  }
+  var comps = List[Completion]();
+  let limit = Instant.now() + Duration.fromMillis(3000i64);
+  while Instant.now() < limit
+      && ((workerList && !accDone) || (!workerList && b == Handle.none())
+        || (worker && !conDone) || (!worker && a == Handle.none())) {
+    pollPort(port, sh, 2u32, &mut done);
+    lp.poll(Instant.now() + Duration.fromMillis(2i64), &mut comps);
+    var k = 0usize;
+    while k < comps.len() {
+      let c = &comps[k];
+      if c.token == 1u64 {a = c.handle;}
+      if c.token == 2u64 {b = c.handle;}
+      k = k + 1usize;
+    }
+    comps.clear();
+    var j = 0usize;
+    while j < done.len() {
+      if at(&done, j) as usize == ap as usize {accDone = true;}
+      if at(&done, j) as usize == cp as usize {conDone = true;}
+      j = j + 1usize;
+    }
+    done.clear();
+  }
+  if accDone && (ap as &OpCore).isDone() {
+    b = (ap as &OpCore).newHandle;
+  }
+  if conDone && (cp as &OpCore).isDone() {
+    a = (cp as &OpCore).newHandle;
+  }
+  if accDone || !workerList {let g = gone(pool, ap, 0usize);}
+  if conDone || !worker {let g = gone(pool, cp, 0usize);}
+  a, b
+}
+
+// h closed as whoever holds it closes it: the table's here and now (sh.closeSocket, what waits on it
+// appended to out on Linux), else the Loop's
+fn shut(lp: &mut Loop, sh: &Shared, h: Handle, out: &mut List[*OpCore]) bool {
+  sh.closeSocket(h, false, out) || lp.close(h)
+}
+
+// A worker's start of a read: the entry locked, the shared try, which a worker-side stream declines on Windows
+// and finds nothing to take on Linux (issueNot). The entry is let go before issueWaiting lists it: the window
+fn begin(sh: &Shared, h: Handle, p: *OpCore) u32 {
+  if !sh.lock(h) {return 99u32;}
+  sh.noteStart(p);
+  let got = sh.issue(p);
+  sh.unlock(h);
+  got
+}
+
+// The asker's cancelRead: counted now, under the entry's lock, and handled later by the I/O thread (aio's
+// cancelSide, then startOne)
+fn askCancel(sh: &Shared, h: Handle) u32 {
+  if !sh.lock(h) {return 0u32;}
+  let ep = sh.askCancelEpoch(h, false);
+  sh.unlock(h);
+  ep
+}
+
+fn handleCancel(lp: &mut Loop, h: Handle, epoch: u32) usize {
+  lp.cancelHandleUpTo(h, false, epoch)
+}
+
+fn main() i32 {
+  initAll();
+  let port = openPort();
+  var lp = Loop.mustMake();
+  lp.setWorkerPort(port);
+  let sh = lp.share();
+  let pool = OpPool[Ask].make();
+  var out = List[*OpCore]();
+  let l = listenOn(&mut lp);
+  var a = Handle.none();
+  var b = Handle.none();
+  a, b = pairOn(&mut lp, port, &sh, &pool, l, true, true);
+  expect(a != Handle.none() && b != Handle.none(), "0: the worker-side pair");
+
+  // 1. a cancel handled between the start and the listing
+  {
+    var tries = 0u32;
+    var failed = false;
+    while tries < 40u32 && !failed {
+      let r = recvOn(&pool, b, 64usize);
+      let began = begin(&sh, b, r);
+      expectUInt(u64.from(began), u64.from(issueNot), "1: the shared try leaves the read");
+      let ep = askCancel(&sh, b);
+      handleCancel(&mut lp, b, ep);
+      let got = sh.issueWaiting(r);
+      if got == issuePending {
+        waitFor(&mut lp, port, &sh, &mut out, 1usize, 1500i64);
+      } else {
+        out.push(r);
+      }
+      let answered = out.len() == 1usize && at(&out, 0usize) as usize == r as usize;
+      expect(answered, "1: the cancel in the gap ended the read (it was left waiting)");
+      if answered {
+        expectUInt(u64.from((r as &OpCore).status), u64.from(diag.outcomeCancelled), "1: Cancelled");
+        let g = gone(&pool, r, 0usize);
+      } else {
+        failed = true;
+      }
+      out.clear();
+      tries = tries + 1u32;
+    }
+    if failed {
+      // clean up: the read left waiting is answered by the close
+      shut(&mut lp, &sh, b, &mut out);
+      waitFor(&mut lp, port, &sh, &mut out, 1usize, 1500i64);
+      out.clear();
+      let b2 = Handle.none();
+      lp.close(a);
+      lp.close(l);
+      closePort(port);
+      return done();
+    }
+  }
+
+  // 2. a read started after a cancel was asked is not ended by it; one started before is
+  {
+    let r1 = recvOn(&pool, b, 64usize);
+    expectUInt(u64.from(begin(&sh, b, r1)), u64.from(issueNot), "2: the first read starts");
+    expectUInt(u64.from(sh.issueWaiting(r1)), u64.from(issuePending), "2: and waits");
+    let ep = askCancel(&sh, b);
+    let r2 = recvOn(&pool, b, 64usize);
+    expectUInt(u64.from(begin(&sh, b, r2)), u64.from(issueNot), "2: a read starts after the cancel was asked");
+    expectUInt(u64.from(sh.issueWaiting(r2)), u64.from(issuePending), "2: and waits");
+    let nask = handleCancel(&mut lp, b, ep);
+    expectUInt(u64.from(nask), 1u64, "2: one read asked");
+    waitFor(&mut lp, port, &sh, &mut out, 1usize, 3000i64);
+    expect(out.len() == 1usize && at(&out, 0usize) as usize == r1 as usize, "2: the cancel ended the read started before it");
+    expectUInt(u64.from((r1 as &OpCore).status), u64.from(diag.outcomeCancelled), "2: Cancelled");
+    pollPort(port, &sh, 100u32, &mut out);
+    expectUInt(u64.from(out.len()), 1u64, "2: and not the one started after it (it was ended too)");
+    let g1 = gone(&pool, r1, 0usize);
+    out.clear();
+    let s = sendOn(&pool, a, "z");
+    expectUInt(u64.from(start(&sh, a, s)), u64.from(issueDone), "2: a send");
+    let sg = gone(&pool, s, 0usize);
+    waitFor(&mut lp, port, &sh, &mut out, 1usize, 3000i64);
+    expect(out.len() == 1usize && at(&out, 0usize) as usize == r2 as usize, "2: the later read waits for the bytes");
+    expectUInt(u64.from((r2 as &OpCore).count()), 1u64, "2: and takes them");
+    let g2 = gone(&pool, r2, 0usize);
+    out.clear();
+  }
+
+  // 3. a read spared by one cancel is reached by a later one, asked before the first was answered
+  {
+    let r1 = recvOn(&pool, b, 64usize);
+    expectUInt(u64.from(begin(&sh, b, r1)), u64.from(issueNot), "3: the first read starts");
+    expectUInt(u64.from(sh.issueWaiting(r1)), u64.from(issuePending), "3: and waits");
+    let epA = askCancel(&sh, b);
+    let r2 = recvOn(&pool, b, 64usize);
+    expectUInt(u64.from(begin(&sh, b, r2)), u64.from(issueNot), "3: a read starts after the first cancel");
+    expectUInt(u64.from(sh.issueWaiting(r2)), u64.from(issuePending), "3: and waits");
+    expectUInt(u64.from(handleCancel(&mut lp, b, epA)), 1u64, "3: the first cancel asks one read");
+    // (the kernel has aborted both; nothing is taken yet) a second cancel, asked now, reaches the later read
+    let epB = askCancel(&sh, b);
+    expectUInt(u64.from(handleCancel(&mut lp, b, epB)), 1u64, "3: the second cancel asks the later read");
+    waitFor(&mut lp, port, &sh, &mut out, 2usize, 3000i64);
+    expectUInt(u64.from(out.len()), 2u64, "3: both ended");
+    expectUInt(u64.from((r1 as &OpCore).status), u64.from(diag.outcomeCancelled), "3: the first Cancelled");
+    expectUInt(u64.from((r2 as &OpCore).status), u64.from(diag.outcomeCancelled), "3: the later Cancelled");
+    let g1 = gone(&pool, r1, 0usize);
+    let g2 = gone(&pool, r2, 0usize);
+    out.clear();
+  }
+
+  // 4. a cancelled completion that no cancel asked for and that moved bytes is Done with those bytes
+  // (rule 3; Windows only: it is the kernel's abort of a spared receive that races a transfer). The record is
+  // never given to the kernel: the completion is made by hand, so the test is deterministic
+  #if #os == .windows {
+    let cancelledNt = 0xC0000120usize;
+    let q1 = recvOn(&pool, b, 64usize);
+    sh.completedForTest(q1, cancelledNt, 5u32, 0u32);
+    expectUInt(u64.from((q1 as &OpCore).status), u64.from(diag.outcomeDone), "4: Done");
+    expectUInt(u64.from((q1 as &OpCore).count()), 5u64, "4: with its bytes");
+    let g1 = gone(&pool, q1, 5usize);
+    let q2 = recvOn(&pool, b, 64usize);
+    sh.completedForTest(q2, cancelledNt, 0u32, 0u32);
+    expectUInt(u64.from((q2 as &OpCore).status), u64.from(diag.outcomeCancelled), "4: no bytes: Cancelled");
+    let g2 = gone(&pool, q2, 0usize);
+    let q3 = recvOn(&pool, b, 64usize);
+    sh.completedForTest(q3, cancelledNt, 5u32, 1u32);
+    expectUInt(u64.from((q3 as &OpCore).status), u64.from(diag.outcomeCancelled), "4: a cancel asked for it: Cancelled");
+    let g3 = gone(&pool, q3, 0usize);
+  } #else {}
+
+  expectUInt(stats().lent, 0u64, "every buffer back in the pool");
+  lp.close(a);
+  lp.close(b);
+  lp.close(l);
+  closePort(port);
+  done()
+}

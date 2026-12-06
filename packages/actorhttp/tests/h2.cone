@@ -16,14 +16,17 @@ import libc;
 import fs;
 import path use Path;
 import sync use Channel, Sender, Receiver, Oneshot, OneshotSender, OneshotReceiver;
-import collections use List, String;
-import iocore use SocketAddr;
+import collections use List, String, AnyError;
+import iocore use SocketAddr, Cause;
 import http use *;
 import httpclient use Response, Request;
 import tls;
 import sse;
 import actors;
-import actorhttp use HttpClient, Server, ServerConfig, Exchange, FetchError, EventStream;
+import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpHandler, HttpRequest, HttpResponse, FetchError, EventStream;
+import stages use PieceItem;
+import cancelgroups use Cancelled;
+import iobuf use IoBuf;
 
 fn yes(b: bool) &str {if b {"yes"} else {"NO"}}
 
@@ -33,35 +36,95 @@ fn versionName(v: Version) &str {
   else {"other"}
 }
 
+// An event stream's step in the shape the checks here read
+fn asEvent(step: Option[Result[sse.Event, AnyError]]) Result[Option[sse.Event], FetchError] {
+  match step {
+    case var Some(item) {
+      match item {
+        case var Ok(ev) {Ok[Option[sse.Event], FetchError](Some[sse.Event](ev))}
+        case let Err(e) {Err[Option[sse.Event], FetchError](asFetchError(&e))}
+      }
+    }
+    case is None {Ok[Option[sse.Event], FetchError](None[sse.Event])}
+  }
+}
+
+// The FetchError a step's error holds; a cut walker's Cancelled as the FetchError of its cause
+fn asFetchError(e: &AnyError) FetchError {
+  match e.downcastRef[FetchError]() {
+    case let Some(fe) {
+      if fe.isCancelled() {FetchError.cancelled()}
+      else if fe.isTimedOut() {FetchError.timedOut()}
+      else {FetchError.failed(fe.failure.clone())}
+    }
+    else {
+      match e.downcastRef[Cancelled]() {
+        case let Some(c) {if c.cause == Cause.TimedOut {FetchError.timedOut()} else {FetchError.cancelled()}}
+        else {FetchError.cancelled()}
+      }
+    }
+  }
+}
+
 // ---------------------------------------------------------------------------
 // The server's side
 // ---------------------------------------------------------------------------
 
-actor Handler {
-  ex: Exchange;
+fn textPiece(s: &str) IoBuf {
+  var b = IoBuf(s.len() + 1usize);
+  _ = b.append(s);
+  b
+}
 
-  pub async fn run(self) {
-    let path = String.from(ex.request.path());
+// Two server-sent events
+async fn twoEvents() yields fn(back: Option[IoBuf]) PieceItem {
+  let a = sse.Event.named("h2", "one");
+  let b = sse.Event.message("two");
+  yield Ok[IoBuf, AnyError](textPiece(a.encode().view()));
+  yield Ok[IoBuf, AnyError](textPiece(b.encode().view()));
+}
+
+// One handler for each HTTP/2 stream (each HTTP/1.1 connection): 'limit' is the most body bytes it takes
+actor Handler is HttpHandler {
+  limit: usize;
+
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    let path = String.from(req.path());
     let p = path.view();
     if p == "/events" {
-      ex.startEvents();
-      let a = sse.Event.named("h2", "one");
-      let b = sse.Event.message("two");
-      let r1 = await ex.sendEvent(&a);
-      let r2 = await ex.sendEvent(&b);
-      let f = await ex.finish();
-    } else {
-      var t = String.from(ex.request.methodName());
-      t.append(" ");
-      t.append(path.view());
-      if ex.request.head.version == Version.Http2 {t.append(" h2");} else {t.append(" h1");}
-      if ex.request.body.len() > 0usize {
-        t.append(" ");
-        t.append(ex.request.body.view());
-      }
-      ex.text(200u16, t.view());
+      var head = ResponseHead.make(200u16);
+      head.headers.add("Content-Type", "text/event-stream");
+      head.headers.add("Cache-Control", "no-cache");
+      return HttpResponse.stream(head, Uni(twoEvents()));
     }
+    var t = String.from(req.methodName());
+    t.append(" ");
+    t.append(path.view());
+    if req.head.version == Version.Http2 {t.append(" h2");} else {t.append(" h1");}
+    match await req.body.all(limit) {
+      case var Ok(b) {
+        if b.len() > 0usize {
+          t.append(" ");
+          t.append(b.view());
+        }
+      }
+      case let Err(e) {return HttpResponse.bytes(413u16, String.from("too large"));}
+    }
+    HttpResponse.bytes(200u16, t)
   }
+}
+
+fn makeHandler() HttpHandler {
+  let h = Handler(1048576usize);
+  let r: HttpHandler = h;
+  r
+}
+
+// ...one that takes 16 body bytes at most
+fn makeSmall() HttpHandler {
+  let h = Handler(16usize);
+  let r: HttpHandler = h;
+  r
 }
 
 actor Acceptor {
@@ -75,19 +138,6 @@ actor Acceptor {
       case let &mut Err(e) {printStr("listen failed\n"); libc.exit(1i32);}
     }
     ports.send(server.port());
-  }
-
-  pub async fn serve(self) {
-    while true {
-      let n = await server.next();
-      match n {
-        case var Ok(ok) {
-          let h = Handler(ok);
-          h.run();
-        }
-        case let Err(e) {break;}
-      }
-    }
   }
 
   pub async fn stop(self) {
@@ -197,7 +247,7 @@ actor Prober {
         printStr("\n");
         var going = true;
         while going {
-          let n = await es.next();
+          let n = asEvent(await es.events.next());
           match n {
             case let Ok(ok) {
               match ok {
@@ -276,19 +326,15 @@ fn main() i32 {
     let keyFile = certs("server.key");
     // A server offering h2, one that does not, and one offering h2 that takes 16 body bytes at most
     let acceptor = Acceptor(Server.none());
-    acceptor.open(ServerConfig.make().secure(tls.ServerConfig.make(&certFile, &keyFile)).offerHttp2(), ptx.clone());
+    acceptor.open(ServerConfig.make().secure(tls.ServerConfig.make(&certFile, &keyFile)).offerHttp2().routes(HttpRoutes.make().respond("", "/", &makeHandler)), ptx.clone());
     let port = take[u16](&mut prx, 0u16);
-    acceptor.serve();
     let h1 = Acceptor(Server.none());
-    h1.open(ServerConfig.make().secure(tls.ServerConfig.make(&certFile, &keyFile)), ptx.clone());
+    h1.open(ServerConfig.make().secure(tls.ServerConfig.make(&certFile, &keyFile)).routes(HttpRoutes.make().respond("", "/", &makeHandler)), ptx.clone());
     let h1port = take[u16](&mut prx, 0u16);
-    h1.serve();
-    var smallCfg = ServerConfig.make().secure(tls.ServerConfig.make(&certFile, &keyFile)).offerHttp2();
-    smallCfg.maxBody = 16usize;
+    let smallCfg = ServerConfig.make().secure(tls.ServerConfig.make(&certFile, &keyFile)).offerHttp2().routes(HttpRoutes.make().respond("", "/", &makeSmall));
     let small = Acceptor(Server.none());
     small.open(smallCfg, ptx.clone());
     let smallPort = take[u16](&mut prx, 0u16);
-    small.serve();
     printStr("three servers listen: ");
     printStr(yes(port != 0u16 && h1port != 0u16 && smallPort != 0u16));
     printStr("\n");
