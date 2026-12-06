@@ -427,11 +427,14 @@ actor Rows {
   }
 
   // 'read' pieces taken first (0: never read), then asleep; the most lent meanwhile. Then the body walked whole, or
-  // dropped
+  // dropped. The dropped body must be longer than what the TCP buffers can swallow: over HTTP/1.1 nothing but the
+  // sockets' buffers stops the server's generator (Linux's receive buffer grows to 30 MiB, its send buffer to 4 MiB), and
+  // a 16 MiB body sometimes went wholly in before the drop, so the generator ended whole and no reader was found gone
+  // (row 1227). 64 MiB cannot go in; a body that is read is walked whole, so it stays 16 MiB
   async fn asleep(self, read: bool) bool {
     tally.left.store(0u64);
     printStr(if read {"a slow reader: "} else {"a body never read: "});
-    let r = await client.stream(Request.get(self.url("/big/16777216").view()));
+    let r = await client.stream(Request.get(self.url(if read {"/big/16777216"} else {"/big/67108864"}).view()));
     match r {
       case var Ok(bs) {
         self.check(bs.version);

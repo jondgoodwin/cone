@@ -1064,14 +1064,16 @@ reference read from a field of what a root points at (`self.text`) makes a place
 `*self` and `far`: somewhere a borrow or more past it, with no path back to the field. Such a
 loan (`text.slice(..)`, `&(*self.view)[0]`) is not met by an access of a part of `*self`
 (`pos`, `text` itself, a field of an inline field), whatever the access, since what `*self`
-points at is not its own and nothing done to that part frees or moves it. Two conditions:
+points at is not its own and nothing done to that part frees or moves it. One condition:
 the loan is reached through a shared path from the first reference read (`shared`, no
 `sharedlen`: `imm` or `ro`, or `mut`, whose alias loan a write passes anyway), because a
 `uni` reference is the only way to its referent and handing out the field (`<->`, `&mut`)
-hands that out; and the part has nothing to release (`!itypeNeedsFinal`), because a value
-may borrow from what it owns itself, which storing over the owner would free. So an access
-of `*self` whole, of a part holding an owner or a collection, and one made through another
-borrow field (`self.buf.push(..)`, far too) still meet it. A part reached from a reference
+hands that out. The part may hold an owner or a collection (`toks.push(word)`, `name =
+Uni[str](..)`): a value that borrows from what it owns itself is the case that would make
+storing over the owner free what the view reads, and `loanSelfLent` (row 1049) refuses to
+lend such a value writably, and `loanSelfMoved` (row 1067) refuses to move one, so code in a
+method cannot reach it (`var t = s; t.m()` is refused). So an access of `*self` whole and one made through another borrow field
+(`self.buf.push(..)`, far too) still meet it. A part reached from a reference
 that was not itself a variable (`*w.r`, its type not on the place) is not told apart, and
 meets it.
 
@@ -1765,6 +1767,30 @@ same reference (`g(&mut r, &mut r)`, `loanArgsSameWay`), two reborrows of
 different fields of one root, and a `&` beside the way that writes, which
 promises nothing (the callee's own check refuses a body relying on more).
 
+*Two fields of one local told apart (row 1046).* A local holds one set of loans
+for all its fields, so `bm(&mut t.x, &mut *t.y)` for `t: Twice` (two `&uni`
+fields) carried the same loans in both arguments and was refused as two ways.
+`loanArgsFields` runs first in `loanArgsTwice` and excuses the pair (returns 0,
+no refusal) when `loanArgOwn` finds one near loan of each argument on `t`
+itself (every other loan in the set a caller's, or one `t` holds), the two
+arguments place different fields (`loanPlaceField`: the first step of the path
+borrowed, or, for a dereference, of the path the reference was read from, which
+is `Place.via`, set in `pwRefTarget` where a deref'd `Place` otherwise loses its
+steps), and `pwFieldsApart` agrees: `t` is a plain struct (no enum, no tuple)
+whose `pwWays` has no `PwWayBeyond`, so every `&uni` it holds is held by value
+as a field of its own and no other field reaches what it points at; the whole
+beside a field is excused only where that field holds no `&uni`. A loan on `t`
+that `t` holds (a field borrowed into another) is refused, by both `loanArgOwn`
+and a check of `t.holds` in `loanArgsFields` (either alone is enough; the
+mutants of one survive, of both fail `ref_flow_fields_apart`). Only the first
+field step counts: `t.a.x` beside `t.a.y` stays refused. A call that may have
+stored one borrow into another (a callee with elided lifetimes may do
+`*a = &uni **b`) leaves a loan on `t` in `t`'s holds, so after it the fields
+are no longer told apart, and `two(&mut t.x, &mut t.y)` followed by
+`bm(&mut t.x, &mut *t.y)` is refused (the tests lend each struct in one call).
+A struct passed by value is a local of the callee, and is told apart the same
+way.
+
 **How long: the last use, found forward.** At an access that conflicts with a
 loan, each holder that may hold the loan on this path gets a *pending conflict*
 (`loanAccess`; `Loan.mayhold` lists who to ask). It is not reported yet: the
@@ -2248,11 +2274,40 @@ a body-less call whose include file records nothing, and the path for a callee h
 importer's own global (`reshapeCallWritesGlobal*`) is unchanged. The record is part of the include file's
 version stamp (3). A recorded key is the importer's knowledge of a global it cannot see, so a type some
 include file records (`shapeRecordKeyAdd`, filled as the parser reads each `@reshapes`; `shapeRecordKeyKnown`)
-counts as reached by a global in `reshapeGlobalsReach`, asked before its memo: without this the questions
-"does a global reach it" that gate a visible callee's body (`q.pokeThen[i64]`, whose body is in the file and
-calls the bodiless `poke`; the importer's own function calling `q.poke()`) answered no in a compile with no
-globals of its own, and the record was never reached. Tests: `collection_reshape_global_link`,
-`collection_flow_reshape_global_xpkg`, `collection_reshape_global_xpkg_mutant`.
+counts as reached by a global: without this the questions "does a global reach it" that gate a visible
+callee's body (`q.pokeThen[i64]`, whose body is in the file and calls the bodiless `poke`; the importer's own
+function calling `q.poke()`) answered no in a compile with no globals of its own, and the record was never
+reached. **The recorded key reaches only the callees that may run the recorded function (row 1243).** Row 1196
+first counted it for the whole importer compile, so one include file recording `"String"` refused every
+function of the program that reshapes a String of its own while a borrow was held (pegasus3d's guidebrowser,
+13 times, by another package's `setName`). A recorded key says that some include-file function reshapes such
+a value through its own global; it reaches no further than the calls that run that function. So
+`reshapeGlobalsReach(cont)` answers for the globals of this compile alone, and `reshapeGlobalsReachFor(fn,
+cont)` (`shapeinfer.c`), asked wherever a callee `fn` is judged, answers yes for a real global, else yes only
+if the key is recorded and `siRunsRecordKey(fn, cont)`: a callee reaches a library's global only if it runs,
+through visible bodies, an include-file function whose record holds the key of `cont`, found by the collecting
+held walk and memoised per function. A call the walk cannot read (a virtual call not dispatched by tag, a
+function value or closure, a function with no body that is not in an include file, a hand-written `extern`
+handed a callable, a virtual death) may run any function, so it counts as possibly running one: the answer is
+yes. A body not yet read leaves the question unsettled instead: no, so that no callee is asked on a guess and no
+answer kept (`siGlobalsReach` sets the context's `pending`; `reshapeGlobalsReachFor` counts `shapeUnsettled`, and
+the walk is made again). Guessing yes there made guidebrowser's correct calls refuse, because the callee's own
+answer, taken from what it cannot tell of where its values come from, was kept for good; and a body with an
+error is never typed, so what runs it stays unsettled. A type named as a call runs the
+`init` its construction selects, so each declared `init` is read as a named call; a type with none runs
+nothing. Nothing row 1196 refused is accepted unless the callee's visible bodies end in no recorded function
+and no call that is not read (its 15 probes and p11 stay refused 1339). Tests: `collection_reshape_global_link`,
+`collection_flow_reshape_global_xpkg`, `collection_reshape_global_xpkg_mutant`, and for the scope
+`collection_reshape_global_scope_success`, `_reject` (the callee runs `setName`) and `_mutant` (the callee calls
+a function value). A call through one of core's `MemRegion` hooks (`allocFn`, `resizeFn`, `releaseFn`,
+`sizeFn`, which `MemRegion`'s own methods call through a local) is read as running nothing recorded, in this
+query only; user code installs the hooks (arenas, actors, tests), so `shapeHookRecordCheck` refuses
+(`ErrorRegionHook`, 1427) a function that runs an include-file function with a record stored into one, by a
+`MemRegion(...)` literal or an assignment (`collection_reshape_global_hook_reject`); a hook run through code not
+read is not refused. A hook installed from a function value (a variable, such as the saved hooks audiomixer's
+`noalloc` test restores, or a closure) is not read either, and is not refused: it is treated like an opaque call
+inside a hook (an allocator ends in extern code, so refusing a variable would buy no soundness and only force
+wrappers). The guarantee stops at function values; row 1125's `&fn` plus ShapeKeeping marker is what would close it.
 
 **An enum** changes shape when one of its variants holds more than the fields the
 variants share (`siSumHasPayload`), whatever its methods say (those declared on it are

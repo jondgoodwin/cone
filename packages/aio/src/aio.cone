@@ -1323,9 +1323,6 @@ let roomWoke: Atomic[u32];        // 1: room may have come back since the I/O th
 // actors worker (a program's own) keeps its cache until it spills, flushes or ends
 const roomBackstopMs = 100i64;
 
-// A watch key for a parked record's group, clear of the Loop's ids, the worker's bit and udpWatchBit
-const roomWatchBit = 0x1000000000000000u64;
-
 // The pool's room wake: any thread, no lock of the pool held; it may only post or set a flag
 fn @c roomWake() {
   roomWoke.store(1u32);
@@ -1516,7 +1513,7 @@ fn roomPark(lp: &mut Loop, rp: *OpRec[Ask]) {
   match reg {
     case let Some(g) {
       let w = RoomWatch(core as usize, id);
-      g.watch(roomWatchBit | id.number(), &w);
+      g.watch(watchKey(watchKindRoom, id), &w);
       if g.isCancelled() {
         w.signal();
       }
@@ -1601,7 +1598,7 @@ fn udpWatch(reg: Option[CancelGroup], core: *OpCore, id: OpId, h: Handle) {
   match reg {
     case let Some(g) {
       let w = UdpWake(core as usize, id, h);
-      g.watch(udpWatchBit | id.number(), &w);
+      g.watch(watchKey(watchKindUdp, id), &w);
       if g.isCancelled() {
         w.signal();
       }
@@ -1655,9 +1652,6 @@ struct UdpWake is Sendable {
 //
 // Nothing of the record is touched after startDirect but through its id: the pool thread may answer and
 // dissolve it at once. A program that never switches the port on (udpOn) keeps these jobs on the Loop.
-
-// Watch keys of the two groups' PoolWakes, clear of the other watch bits
-const poolWatchBit = 0x0800000000000000u64;
 
 // A direct job's Wakeup in one of its two groups. 'grace': the grace group's. 'due': the first group's
 // deadline in nanoseconds (the cause is told from it: holding the group here would make a cycle in the
@@ -1733,7 +1727,7 @@ fn poolHere(rp: *OpRec[Ask], c: *HereCounts) bool {
   match g1 {
     case let Some(g) {
       let w = PoolWake(at, id, false, firstDue);
-      g.watch(poolWatchBit | id.number(), &w);
+      g.watch(watchKey(watchKindPool, id), &w);
       if g.isCancelled() {
         w.signal();
       }
@@ -1743,7 +1737,7 @@ fn poolHere(rp: *OpRec[Ask], c: *HereCounts) bool {
   match g2 {
     case let Some(g) {
       let w = PoolWake(at, id, true, firstDue);
-      g.watch(poolWatchBit | id.number(), &w);
+      g.watch(watchKey(watchKindPool, id), &w);
       if g.isCancelled() {
         w.signal();
       }
@@ -2057,9 +2051,47 @@ pub fn testHoldAnswer(ms: i64) {
   holdAnswerMs.store(ms);
 }
 
-// A waiting record's group wake is registered under an id of its own (cancelgroups' watch, once per
-// loop id): this bit, over the record's id, keeps clear of every loop's id and of a worker's
-const udpWatchBit = 0x4000000000000000u64;
+// WATCH KEYS. A record's group wake is registered under a key of its own (cancelgroups' watch, once per
+// key), and the key is identity only: it says which record and which of its occupants, so that one watch is
+// taken once however often it is asked. Whether a watch still matters is not in the key: holdsOp (isGone)
+// and the wake's own checks go by the record's generation. The key must stay clear of what else a group's
+// list holds: a Loop's id (diag.nextLoopId, small), orcancelled's (bit 62 over a ticket) and a worker's
+// (cancelgroups' workerIdBit, bit 61, whose entries the sweep never drops). So a key is, from the top:
+// bit 63, always set (no loop's id or ticket has it); bits 62 and 60, the kind (kindBits); bit 61, clear;
+// bits 32-59, the low 28 bits of the record's generation; bits 0-31, its index. The generation is folded,
+// not carried whole: 32 bits of it reach the kind bits and the worker's bit (bit 29 of it is bit 61), as
+// the old key, the kind a bit over 'id.number()', did from generation 2^29, an hour or two of a hot
+// record. Two occupants of one record whose generations differ by a multiple of 2^28 now name the same key;
+// that matters only if both are in one group's list at once.
+const watchGenMask = 0x0FFFFFFFu64;
+const watchKindPool = 0u32;
+const watchKindRoom = 1u32;
+const watchKindUdp = 2u32;
+
+fn kindBits(kind: u32) u64 {
+  if kind == watchKindPool {return 0x9000000000000000u64;}
+  if kind == watchKindRoom {return 0xC000000000000000u64;}
+  0xD000000000000000u64
+}
+
+// The key of the record 'number' (OpId.number: generation over index), of kind 'kind'
+fn watchKeyOf(kind: u32, number: u64) u64 {
+  #if #defined("MUT_OLD_WATCH_KEY") {
+    // The key before row 1123: the kind a bit over the number whole
+    if kind == watchKindPool {return 0x0800000000000000u64 | number;}
+    if kind == watchKindRoom {return 0x1000000000000000u64 | number;}
+    return 0x4000000000000000u64 | number;
+  } #else {
+    let gen = (number >> 32u64) & watchGenMask;
+    kindBits(kind) | (gen << 32u64) | (number & 0xFFFFFFFFu64)
+  }
+}
+
+fn watchKey(kind: u32, id: OpId) u64 {watchKeyOf(kind, id.number())}
+
+// A test's way to the key a record's watch is registered under: kind 0 a pool job's, 1 a parked read's,
+// 2 a waiting datagram's; 'number' as OpId.number gives it
+pub fn testWatchKey(kind: u32, number: u64) u64 {watchKeyOf(kind, number)}
 
 // The Loop's counters as they stood when the I/O thread was told to end: a
 // block the thread allocates then and nothing frees, 0 until it does. An

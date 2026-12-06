@@ -1,0 +1,145 @@
+// The keys a record's group watch is registered under (row 1123). A key is identity only, and must stay
+// clear of the bits cancelgroups reserves: the worker's bit (61) makes its sweep skip an entry for ever, so a
+// watch kept past its record stays in a long-lived group's list and every later registration walks it. The old
+// key was the kind's bit over the record's number whole, so a record whose generation reached 2^29 (bit 29 of
+// the generation is bit 61 of the key) was never swept, and 2^30, 2^31 reach the kind and marker bits.
+//
+// 1. For each kind, and generations either side of 2^28, 2^29, 2^30 and 2^31 (and the last): a group is given
+//    20 watches that are gone, each under the key of a record of that generation, then two live ones; a cancel
+//    then tells every entry the list holds: the two live ones, the 20 having been swept as they came. (The old
+//    key: 22 told for a generation with bit 29 set, and the live ones' own entries skipped by a sweep too.)
+// 2. A live watch under the key of a record of generation 2^29+5 is told once by a cancel; the gone ones never.
+// 3. Every key has bit 63 set and bit 61 clear (no Loop's id, no worker's and no orcancelled's); the three
+//    kinds of one record, and records of one kind whose generations differ by less than 2^28, are told apart.
+
+mod watchkeys;
+
+import testing use *;
+import stdio use printStr, printUInt;
+import sync use Arc;
+import collections use List;
+import cancelgroups use CancelGroup;
+import aio use testWatchKey;
+
+// A waker for the test: counts its signals and the times it is asked whether it has gone
+struct Probe is Sendable {
+  pub signals: Arc[imm, Atomic[u32]];
+  pub asked: Arc[imm, Atomic[u32]];
+  pub gone: bool;
+  pub fn signal(self: &) bool {
+    signals.add(1u32);
+    !gone
+  }
+  pub fn isGone(self: &) bool {
+    asked.add(1u32);
+    gone
+  }
+}
+
+fn counter() Arc[imm, Atomic[u32]] {Arc[imm, Atomic[u32]](Atomic[u32].of(0u32))}
+
+fn number(gen: u64, index: u64) u64 {(gen << 32u64) | index}
+
+fn generations() List[u64] {
+  var g = List[u64]();
+  g.push(1u64);
+  g.push(0x0FFFFFFFu64);
+  g.push(0x10000000u64);
+  g.push(0x1FFFFFFFu64);
+  g.push(0x20000000u64);
+  g.push(0x20000005u64);
+  g.push(0x40000000u64);
+  g.push(0x60000000u64);
+  g.push(0x80000000u64);
+  g.push(0xA0000007u64);
+  g.push(0xFFFFFFFFu64);
+  g
+}
+
+fn main() i32 {
+  let gens = generations();
+  var kind = 0u32;
+  while kind < 3u32 {
+    var i = 0usize;
+    while i < gens.len() {
+      let gen = gens[i];
+      // 1. The gone ones are swept as they come
+      let g = CancelGroup.make();
+      let told = counter();
+      let asked = counter();
+      var n = 1u64;
+      while n <= 20u64 {
+        let gone = Probe(told, asked, true);
+        g.watch(testWatchKey(kind, number(gen, n)), &gone);
+        n = n + 1u64;
+      }
+      let live = Probe(told, asked, false);
+      g.watch(testWatchKey(kind, number(gen, 100u64)), &live);
+      let last = Probe(told, asked, false);
+      g.watch(testWatchKey(kind, number(gen, 101u64)), &last);
+      // The list's length: a cancel tells every entry in it
+      g.cancel();
+      let listed = u64.from(told.load());
+      if listed != 2u64 {
+        printStr("kind ");
+        printUInt(u64.from(kind));
+        printStr(", generation ");
+        printUInt(gen);
+        printStr(": ");
+      }
+      expectUInt(listed, 2u64, "the list holds the two live watches alone, the gone ones having been swept");
+      i = i + 1usize;
+    }
+    kind = kind + 1u32;
+  }
+
+  // 2. Past 2^29, a cancel tells the live watch once and the gone one never
+  {
+    let g = CancelGroup.make();
+    let told = counter();
+    let toldGone = counter();
+    let asked = counter();
+    let gone = Probe(toldGone, asked, true);
+    let live = Probe(told, asked, false);
+    let other = Probe(told, asked, false);
+    g.watch(testWatchKey(2u32, number(0x20000005u64, 7u64)), &gone);
+    g.watch(testWatchKey(2u32, number(0x20000005u64, 8u64)), &live);
+    g.watch(testWatchKey(2u32, number(0x20000005u64, 8u64)), &live);
+    g.watch(testWatchKey(1u32, number(0x20000005u64, 9u64)), &other);
+    g.cancel();
+    expectUInt(u64.from(told.load()), 2u64, "the live watches, the one under two kinds' keys and the repeat once, told once each");
+    expectUInt(u64.from(toldGone.load()), 0u64, "the gone watch swept, never told");
+  }
+
+  // 3. The shape of the keys, and that they tell records and kinds apart
+  {
+    var clash = 0u64;
+    var bad = 0u64;
+    var i = 0usize;
+    while i < gens.len() {
+      let gen = gens[i];
+      var k = 0u32;
+      while k < 3u32 {
+        let key = testWatchKey(k, number(gen, 5u64));
+        if (key >> 63u64) != 1u64 || (key & 0x2000000000000000u64) != 0u64 {bad = bad + 1u64;}
+        let o = testWatchKey(k, number(gen + 1u64, 5u64));
+        if gen < 0xFFFFFFFFu64 && key == o {clash = clash + 1u64;}
+        let p = testWatchKey(k, number(gen, 6u64));
+        if key == p {clash = clash + 1u64;}
+        var m = k + 1u32;
+        while m < 3u32 {
+          if key == testWatchKey(m, number(gen, 5u64)) {clash = clash + 1u64;}
+          m = m + 1u32;
+        }
+        k = k + 1u32;
+      }
+      i = i + 1usize;
+    }
+    expectUInt(bad, 0u64, "every key has bit 63 set and bit 61 clear");
+    expectUInt(clash, 0u64, "kinds, neighbouring generations and neighbouring indexes are told apart");
+    // The generations that differ by 2^28 name one key: the one folding
+    expectUInt(testWatchKey(2u32, number(5u64, 3u64)), testWatchKey(2u32, number(0x10000005u64, 3u64)), "a generation is held modulo 2^28");
+  }
+
+  done()
+}

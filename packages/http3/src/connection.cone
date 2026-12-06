@@ -152,6 +152,33 @@ fn putBytes(s: &mut H3Stream, bytes: &Array[u8]) bool {
   true
 }
 
+// What the driver handed on, into a stream's input so that it holds one partly
+// filled block at the most (THE BLOCK BUDGET counts a smallest block for each
+// segment less its bytes). 'Chain.pushJoin' alone joins a piece only when the
+// whole of it fits the last block, so a piece that does not fit starts a block
+// of its own and leaves the last one part empty; on Linux, where pieces come
+// small and of mixed sizes, about three quarters of the waste that ended
+// connections sat in this layer (row 1219). Here the first part of such a
+// piece fills the last block and the rest, moved to the front of the piece's
+// own buffer, starts the next. A byte is copied once at the most; a piece that
+// would cross the chain's bound is left to 'push', which refuses it. The same
+// as the driver's own private 'pushFilled'. None once it is in, or Some(buf)
+// back.
+fn pushFilled(ch: &mut Chain, buf: IoBuf) Option[IoBuf] {
+  var plain = false;      // the break switch: one block a piece, no joining
+  #if #defined("MUT_H3_NO_JOIN") {plain = true;}
+  if plain {return ch.push(buf);}
+  let n = buf.len();
+  let room = ch.lastRoom();
+  if room == 0usize || n <= room || ch.len() + n > ch.bound() {return ch.pushJoin(buf);}
+  var rest = buf;
+  let k = ch.appendLast(&rest.view()[0usize ..< room]);
+  let w = rest.whole();
+  w.copyWithin(k, n, 0usize);
+  rest.setLen(n - k);
+  ch.push(rest)
+}
+
 // A body buffer: copied in after what is gathered when small, else queued
 // whole after it, never copied
 fn putBuf(s: &mut H3Stream, buf: IoBuf) {
@@ -884,7 +911,7 @@ pub struct Connection is Move {
 
   // Take bytes into a stream's input. Past its bound is a program error
   fn take(self: &mut, s: &mut H3Stream, buf: IoBuf, file: &Array[u8], line: u32) {
-    match s.input.pushJoin(buf) {
+    match pushFilled(&mut s.input, buf) {
       case let Some(b) {panic("http3: handleStream past the stream's read credit", file, line);}
       case is None[IoBuf] {}
     }

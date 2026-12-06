@@ -1564,8 +1564,9 @@ through a global" (see [flow](../phases/flow.md), "A library's own globals are s
 in its include file"). A body the file carries is walked by the importer, and its
 `extern` callees carry their own records. Written by the compiler only (`ErrorHeldRecord`
 in source). Every key an include file records is also kept by the importer, and a
-type spelled as one counts as reached by a global (`shapeRecordKeyKnown`, asked first in
-`reshapeGlobalsReach`), so a visible body that runs a recorded callee is asked too.
+type spelled as one counts as reached by a global (`shapeRecordKeyKnown`), but only for a callee that may run
+a function recording it (`reshapeGlobalsReachFor`, `siRunsRecordKey`; row 1243), so a visible body that runs a
+recorded callee is asked too and one that does not is not.
 The record is version 3 since this record (it is version 2 plus `@reshapes`). Tests: `collection_reshape_global_link` (the
 record the generator writes, pinned), `collection_flow_reshape_global_xpkg` (refused
 directly, transitively, across libraries, generically and through `make`),

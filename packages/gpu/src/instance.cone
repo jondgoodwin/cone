@@ -3,10 +3,17 @@
 struct InstanceBackend {
   handle: vulkan.Instance;
   messenger: vulkan.DebugUtilsMessengerEXT;
-  loaded: bool;             // SDL loaded the Vulkan loader for it
   fns: InstFns;             // the instance's functions, found when it was made
-  usesSdl: bool = true;     // made for windows: SDL's video subsystem was started for it
+  surfaces: bool;           // made with surface extensions: a window's surface can be made of it
+  atEnd: InstanceEnd;       // what its maker asked to be called when it ends
 }
+
+// What 'createWithExtensions' calls when the instance ends (after vkDestroyInstance), for whatever the maker of
+// the extension list started for it (the gpuwindow package ends SDL's video subsystem and unloads the loader
+// it started)
+pub alias InstanceEnd = &fn();
+
+fn noEnd() {}
 
 // What makes the Vulkan instance from the create-info the layer assembled
 // (the layer's extensions, validation layer and debug messenger, chained):
@@ -21,30 +28,32 @@ fn makeInstanceDirect(user: *u8, createInfo: &vulkan.InstanceCreateInfo, instanc
   vulkan.createInstance(createInfo, nullp(), instance)
 }
 
-// The entry point: Vulkan loaded, an instance made with what a window's
-// surface needs, and validation and debug messages on where they are offered
+// The entry point: Vulkan loaded, an instance made, and validation and debug messages on where they are offered
 pub struct Instance {
   backend: InstanceBackend;
   pub validation: bool;         // the Khronos validation layer is on
   pub syncValidation: bool;     // and its synchronization validation
   pub debugMessages: bool;      // the loader's and layers' warnings and errors are reported
 
-  // Make an instance for 'appName'. The vulkan package found the Vulkan
-  // loader when the program started; SDL loads its own copy (the OS counts
-  // both) to name the surface extensions and make surfaces. Check
-  // 'isValid': without a Vulkan 1.3 loader it is not, and why has gone to
-  // stderr.
+  // Make an instance for 'appName', for a program with no window (one that draws offscreen, or computes): the
+  // Khronos validation layer (and its synchronization checks) on where it is installed, and the loader's and
+  // layers' debug messages reported. The vulkan package found the Vulkan loader when the program started; no SDL
+  // is involved, and no surface can be made of the instance (a program with a window makes its instance with
+  // the gpuwindow package's 'createWindowed'). Check 'isValid': without a Vulkan 1.3 loader it is not, and why
+  // has gone to stderr.
   pub fn create(appName: &str) Instance {
-    Instance.createWindowed(appName, true)
+    Instance.createHeadless(appName, true)
   }
 
-  // The same, with the Khronos validation layer (and its synchronization checks) asked for or not, where it is
-  // installed: 'create' always asks. The layer costs every Vulkan call, so a program that draws every frame for
-  // someone who is not debugging it makes its instance with 'false' and asks for the layer in the runs whose
-  // verdict wants it ('validation' says what was made). The loader's and layers' debug messages are
-  // reported either way. Check 'isValid'.
-  pub fn createWindowed(appName: &str, validation: bool) Instance {
-    Instance.build(appName, &makeInstanceDirect, nullp(), true, validation)
+  // An instance made by 'maker' (see InstanceMaker; 'user' is passed to it) whose creation also names the
+  // instance extensions in 'extensions' ('count' C strings, at most 10; the layer adds its own beside them): what
+  // a package that makes surfaces of its own kind of window needs (the gpuwindow package names the extensions
+  // SDL says a window's surface needs). A 'count' above 0 makes an instance that surfaces can be made of
+  // ('hasSurfaces', 'wrapSurface'). 'atEnd' is called when the instance ends, after Vulkan's instance is
+  // destroyed, even if it was never made. Check 'isValid'.
+  pub fn createWithExtensions(appName: &str, maker: InstanceMaker, user: *u8, extensions: **u8, count: u32,
+      validation: bool, atEnd: InstanceEnd) Instance {
+    Instance.build(appName, maker, user, extensions, count, validation, atEnd)
   }
 
   // An instance made by 'maker' (a runtime's, OpenXR's: see InstanceMaker),
@@ -55,29 +64,22 @@ pub struct Instance {
   // Vulkan's types, since the runtime that makes the instance does. Check
   // 'isValid'.
   pub fn createWith(appName: &str, maker: InstanceMaker, user: *u8, validation: bool) Instance {
-    Instance.build(appName, maker, user, false, validation)
-  }
-
-  // The same, for a program that also shows a window (a headset program that
-  // mirrors an eye into one): SDL's video subsystem and Vulkan loader are
-  // started and the instance carries the extensions a window's surface needs,
-  // which a runtime that makes the instance (OpenXR's
-  // XR_KHR_vulkan_enable2) adds to its own, so 'createSurface' works on it.
-  // Check 'isValid'.
-  pub fn createWithWindow(appName: &str, maker: InstanceMaker, user: *u8, validation: bool) Instance {
-    Instance.build(appName, maker, user, true, validation)
+    Instance.build(appName, maker, user, null, 0u32, validation, &noEnd)
   }
 
   // An instance for a program with no window, made directly (vkCreateInstance): no SDL, no surface
-  // extensions, so no surface can be made of it (request the adapter with 'Surface.none()'). Whether the
-  // Khronos validation layer is on, where it is installed, is the caller's choice: 'create' always asks for
-  // it, and a compute program that runs for its results pays for it in every Vulkan call (a language model's
-  // 722 dispatches a token took 11 ms to record with it and 1 to 3 ms without). The layer finds fault with
-  // a device made on such an instance (the device enables VK_KHR_swapchain, whose instance extension
-  // VK_KHR_surface is not here): a program that wants validation uses 'create'. Check 'isValid'.
+  // extensions, so no surface can be made of it (request the adapter with 'Surface.none()'; a device made on
+  // it does not enable VK_KHR_swapchain). Whether the Khronos validation layer is on, where it is installed,
+  // is the caller's choice: 'create' always asks for it, and a compute program that runs for its results
+  // pays for it in every Vulkan call (a language model's 722 dispatches a token took 11 ms to record with
+  // it and 1 to 3 ms without). Check 'isValid'.
   pub fn createHeadless(appName: &str, validation: bool) Instance {
-    Instance.build(appName, &makeInstanceDirect, nullp(), false, validation)
+    Instance.build(appName, &makeInstanceDirect, nullp(), null, 0u32, validation, &noEnd)
   }
+
+  // Whether the instance was made with surface extensions ('createWithExtensions' with a count above 0): a
+  // surface can be made of it
+  pub fn hasSurfaces(self: &) bool { backend.surfaces }
 
   // The instance's Vulkan handle, for a runtime that is told it (OpenXR's
   // session binding); 0 for an instance that is not valid
@@ -85,27 +87,18 @@ pub struct Instance {
 
   // No instance: what a field holds before one is made for it (not valid)
   pub fn none() Instance {
-    Instance(InstanceBackend(0usize as vulkan.Instance, vulkan.DebugUtilsMessengerEXT(0u64), false, noInstFns(), false),
+    Instance(InstanceBackend(0usize as vulkan.Instance, vulkan.DebugUtilsMessengerEXT(0u64), noInstFns(), false, &noEnd),
       false, false, false)
   }
 
-  fn build(appName: &str, maker: InstanceMaker, user: *u8, window: bool, wantValidation: bool) Instance {
-    var result = Instance(InstanceBackend(0usize as vulkan.Instance, vulkan.DebugUtilsMessengerEXT(0u64), false,
-      noInstFns(), window), false, false, false);
+  fn build(appName: &str, maker: InstanceMaker, user: *u8, extensions: **u8, extensionCount: u32, wantValidation: bool,
+      atEnd: InstanceEnd) Instance {
+    let window = extensionCount > 0u32;
+    var result = Instance(InstanceBackend(0usize as vulkan.Instance, vulkan.DebugUtilsMessengerEXT(0u64),
+      noInstFns(), window, atEnd), false, false, false);
     if !vulkan.available() {
       fail("no Vulkan loader (vulkan-1.dll) was found, or it lacks its global functions");
       return result;
-    }
-    if window {
-      if !sdl.InitSubSystem(sdl.INIT_VIDEO) {
-        fail("SDL's video subsystem did not start");
-        return result;
-      }
-      if !sdl.Vulkan_LoadLibrary(nullp()) {
-        fail("SDL could not load the Vulkan loader");
-        return result;
-      }
-      result.backend.loaded = true;
     }
     var version = 0u32;
     if !check(vulkan.enumerateInstanceVersion(&mut version), "vkEnumerateInstanceVersion") { return result; }
@@ -114,21 +107,18 @@ pub struct Instance {
       return result;
     }
 
-    // The extensions a surface needs (SDL's answer for this platform; none
-    // when there is no window), and debug utils if the loader has them
+    // The extensions the caller named (a window's surface's, from gpuwindow; none for a program with no window),
+    // and debug utils if the loader has them
     var exts = Array[*u8, 12]() <- fill null;
-    var count = 0u32;
+    let count = extensionCount;
     var next = 0u32;
-    if window {
-      let surfaceExts = sdl.Vulkan_GetInstanceExtensions(&mut count);
-      if !surfaceExts || count > 10u32 {
-        fail("SDL could not name the surface extensions");
-        return result;
-      }
-      while next < count {
-        exts[usize.from(next)] = *(surfaceExts + usize.from(next));
-        next = next + 1u32;
-      }
+    if count > 10u32 || (count > 0u32 && !extensions) {
+      fail("an instance is made with at most 10 named extensions");
+      return result;
+    }
+    while next < count {
+      exts[usize.from(next)] = *(extensions + usize.from(next));
+      next = next + 1u32;
     }
     result.debugMessages = hasInstanceExtension(nullp(), "VK_EXT_debug_utils");
     if result.debugMessages {
@@ -197,23 +187,22 @@ pub struct Instance {
   // Whether the instance was made
   pub fn isValid(self: &) bool { (backend.handle as *u8 as usize) != 0usize }
 
-  // The surface of a window made for Vulkan (window's 'openVulkan', whose
-  // 'sdlHandle' this takes). Check 'isValid'.
-  pub fn createSurface(self: &, window: *sdl.Window) Surface {
-    var surface = vulkan.SurfaceKHR(0u64);
-    if self.isValid() {
-      if !sdl.Vulkan_CreateSurface(window, backend.handle as *u8, nullp(), &mut surface.h) {
-        fail("SDL could not make a Vulkan surface of the window");
-      }
+  // A Surface of 'surface', a Vulkan surface of this instance that the caller made (the gpuwindow package makes
+  // a window's with SDL); the Surface destroys it, as it ends, before the instance. Refuses at once (a failure
+  // is counted and reported, and the Surface is not valid) when the instance was made without surface
+  // extensions ('hasSurfaces'; a program with a window makes its instance with gpuwindow.createWindowed), or
+  // 'surface' is the null handle (the maker of it failed). Check 'isValid'.
+  pub fn wrapSurface(self: &, surface: vulkan.SurfaceKHR) Surface {
+    if !self.isValid() { return Surface.none(); }
+    if !backend.surfaces {
+      fail("this instance was made with no surface extensions, so no window's surface can be made of it: make the instance with gpuwindow.createWindowed or gpuwindow.createWithWindow");
+      return Surface.none();
+    }
+    if surface.h == 0u64 {
+      fail("no Vulkan surface was made of the window");
+      return Surface.none();
     }
     Surface(SurfaceBackend(backend.handle, surface, backend.fns))
-  }
-
-  // The same for a window named by its SDL handle as a number (what an
-  // actor, which cannot carry a raw pointer, or a package that does not
-  // import sdl, has of it)
-  pub fn createSurfaceOf(self: &, window: usize) Surface {
-    self.createSurface(window as *u8 as *sdl.Window)
   }
 
   // The GPU to draw to 'surface' with: one supporting Vulkan 1.3, dynamic
@@ -310,7 +299,7 @@ pub struct Instance {
     if props.deviceType == vulkan.PHYSICAL_DEVICE_TYPE_DISCRETE_GPU { kind = ADAPTER_TYPE_DISCRETE_GPU; }
     if props.deviceType == vulkan.PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU { kind = ADAPTER_TYPE_INTEGRATED_GPU; }
     if props.deviceType == vulkan.PHYSICAL_DEVICE_TYPE_CPU { kind = ADAPTER_TYPE_CPU; }
-    Adapter(AdapterBackend(chosen, chosenFamily, backend.fns), name, kind, version, props.vendorID, props.deviceID)
+    Adapter(AdapterBackend(chosen, chosenFamily, backend.fns, backend.surfaces), name, kind, version, props.vendorID, props.deviceID)
   }
 
   // Its end, after every object made from it
@@ -319,8 +308,7 @@ pub struct Instance {
       if backend.messenger.h != 0u64 { backend.fns.destroyDebugUtilsMessengerEXT(backend.handle, backend.messenger, nullp()); }
       backend.fns.destroyInstance(backend.handle, nullp());
     }
-    if backend.loaded { sdl.Vulkan_UnloadLibrary(); }
-    if backend.usesSdl { sdl.QuitSubSystem(sdl.INIT_VIDEO); }
+    backend.atEnd();
   }
 }
 
@@ -397,6 +385,7 @@ struct AdapterBackend {
   physical: vulkan.PhysicalDevice;
   queueFamily: u32;
   fns: InstFns;                 // its instance's functions
+  surfaces: bool = false;       // its instance has surface extensions: a device made on it enables VK_KHR_swapchain
 }
 
 // What makes the Vulkan device from the create-info the layer assembled (its
@@ -524,10 +513,13 @@ pub struct Adapter {
   // 'external': the device is made by 'maker'. 'swapchain': VK_KHR_swapchain is enabled (always, for a device the layer makes
   // itself; asked for, for a runtime's, whose own extensions are the runtime's to add)
   fn makeDevice(self: &, rayTracing: bool, request: &ComputeRequest, maker: DeviceMaker, user: *u8, external: bool,
-      swapchain: bool, rateWanted: bool) Device {
+      swapchainAsked: bool, rateWanted: bool) Device {
     var result = Device(DeviceBackend(0usize as vulkan.Device, noDevFns(), backend.fns, backend.physical, backend.queueFamily,
       vulkan.RayFns()), CommandQueue(zeroed[QueueBackend](), noDevFns()), 0u64);
     if !self.isValid() { return result; }
+    // (a device the layer makes enables VK_KHR_swapchain only on an instance with surface extensions: the
+    // validation layer finds fault with it otherwise; a runtime's device asks for it with 'window')
+    let swapchain = if external { swapchainAsked } else { swapchainAsked && backend.surfaces };
 
     let priorities: Array[f32, 1] = [1.];
     let qci = vulkan.DeviceQueueCreateInfo(queueFamilyIndex: backend.queueFamily, queueCount: 1u32,

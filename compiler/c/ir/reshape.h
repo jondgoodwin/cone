@@ -144,6 +144,9 @@ void reshapeNoteGlobal(VarDclNode *var);
 void reshapeGlobalUnderWay(VarDclNode *var);
 void reshapeNoteUnderWay(void);
 int reshapeGlobalsReach(INode *cont);
+// ... and a global of a library, known by an include file's '@reshapes' key, for a question asked of 'fn':
+// only if 'fn' runs, or may run, an include-file function that records the key (row 1243)
+int reshapeGlobalsReachFor(FnDclNode *fn, INode *cont);
 // The containers some global reaches that a call could be asked about (a shape-changing struct, an
 // enum, a trait, an owner's type), each once: what an include file records of a function body it
 // leaves out is asked of each (shapeReshapeRecord, '@reshapes'). Valid until the next call
