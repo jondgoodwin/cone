@@ -699,7 +699,7 @@ import sync use Mutex, Condvar;
 import collections use List, String;
 import iobuf use IoBuf, Chain;
 import time use Instant, Duration;
-import iocore use Loop, Waker, Op, OpCore, OpRec, OpPool, Completion, Handle, SocketAddr, KeepAlive, IoError, CancelGroup, Access, Outcome, Lane, WorkFn, FileStat, forever, resolveOp, resolveWork, addressesIn, statOp, fileStatIn, answerError, threadTimes, Shared, issueDone, issuePending, issueStarted, issueNot, DatagramBatch, OpId, holdsOp, noSuchHandleCode, noMemoryCode, Cause, startDirect, takeBackDirect, answerEarlyDirect, setDirectHook, directDone, directLate, directEarly, callerListen, callerBindUdp, callerOpenFile, callerAdoptChild, callerAdoptPipe, madeHandle;
+import iocore use Loop, Waker, Op, OpCore, OpRec, OpPool, Completion, Handle, SocketAddr, KeepAlive, IoError, CancelGroup, Access, Outcome, Lane, WorkFn, FileStat, forever, resolveOp, resolveWork, addressesIn, statOp, fileStatIn, answerError, threadTimes, Shared, issueDone, issuePending, issueStarted, issueNot, DatagramBatch, OpId, holdsOp, noSuchHandleCode, noMemoryCode, Cause, startDirect, takeBackDirect, answerEarlyDirect, setDirectHook, startDirectFile, directDone, directLate, directEarly, callerListen, callerBindUdp, callerOpenFile, callerAdoptChild, callerAdoptPipe, madeHandle;
 import path use Path;
 import process;
 import actors;
@@ -713,6 +713,9 @@ import bufpool;
 
 fn @initpure init() {
   ioLock = Mutex.make();
+  fileLock = Mutex.make();
+  fileList = Atomic[usize].of(0usize);
+  filesOut = Atomic[u64].of(0u64);
   noShared = Shared.none();
   io = Atomic[usize].of(0usize);
   ended = Atomic[bool].of(false);
@@ -936,7 +939,8 @@ fn startRec(ctx: *u8, rp: actors.Reply) {
     return;
   }
   // A pool call, a lookup of a name, a file's metadata: its pool thread answers it (poolHere)
-  if udpOn.load() && (w == opCall || w == opResolve || w == opStat || w == opOpen) && poolHere(ctx as *OpRec[Ask], c) {
+  if udpOn.load() && (w == opCall || w == opResolve || w == opStat || w == opOpen || fileJob(w))
+      && poolHere(ctx as *OpRec[Ask], c) {
     return;
   }
   if w == opRecv || w == opSend || w == opRecvFrom || w == opSendTo || w == opRecvMany || w == opAccept
@@ -1681,11 +1685,97 @@ struct PoolWake is Sendable {
   }
 }
 
-// Start record rp's pool job so that its thread answers it. False for a record that is not a pool call
-// (the Loop's). Everything but the start itself is arranged before it, the watches after it
+// LINUX FILES. A file's read or write is a job of the blocking pool's files lane (iocore's startDirectFile),
+// answered by its pool thread as a call is. A cancel of one marks it, and the read answers Cancelled when the pool
+// thread returns, its buffer home: one already in the kernel is not interrupted. So aio lists the jobs in flight
+// (fileList, under fileLock; the mark is the record's ask.bounded), and counts them for the program's end
+// (filesOut)
+let fileLock: Mutex;
+let fileList: Atomic[usize];      // a List[*OpCore], made at the first file job, under fileLock
+let filesOut: Atomic[u64];
+
+// Whether this operation is a file's job on the pool: Linux's reads and writes of a file
+fn fileJob(w: u32) bool {
+  #if #os == .windows {false} #else {w == opReadAt || w == opWriteAt}
+}
+
+// Under fileLock: the list of file jobs in flight
+fn fileJobs() &mut List[*OpCore] {
+  var at = fileList.load();
+  if at == 0usize {
+    let cell = libc.malloc(mem.sizeof[List[*OpCore]]()) as *List[*OpCore];
+    if cell as usize == 0usize {
+      die("aio: out of memory for the file jobs");
+    }
+    mem.writeRaw[List[*OpCore]](cell, List[*OpCore]());
+    at = cell as usize;
+    fileList.store(at);
+  }
+  at as *List[*OpCore] as &mut List[*OpCore]
+}
+
+// Record p taken out of the list; true if a cancel marked it
+fn fileUnlist(p: *OpCore) bool {
+  fileLock.lock();
+  let l = fileJobs();
+  var k = 0usize;
+  while k < l.len() {
+    if *l[k] == p {
+      let gone = l.swapRemove(k);
+      break;
+    }
+    k = k + 1usize;
+  }
+  let marked = (*(p as *OpRec[Ask])).ask.bounded;
+  fileLock.unlock();
+  marked
+}
+
+// A cancelRead or cancelWrite of h: its file jobs of that side marked. How many
+fn fileCancel(h: Handle, write: bool) usize {
+  if filesOut.load() == 0u64 {
+    return 0usize;
+  }
+  var n = 0usize;
+  let side = if write {opWriteAt} else {opReadAt};
+  fileLock.lock();
+  let l = fileJobs();
+  var k = 0usize;
+  while k < l.len() {
+    let rp = *l[k] as *OpRec[Ask];
+    if (*rp).ask.what == side && (*rp).core.handle == h && !(*rp).ask.bounded {
+      (*rp).ask.bounded = true;
+      n = n + 1usize;
+    }
+    k = k + 1usize;
+  }
+  fileLock.unlock();
+  n
+}
+
+// Start a file's job: listed and counted before it can end
+fn startFile(rp: *OpRec[Ask]) u32 {
+  let p = rp as *OpCore;
+  let write = (*rp).ask.what == opWriteAt;
+  (*rp).ask.bounded = false;
+  fileLock.lock();
+  fileJobs().push(p);
+  filesOut.add(1u64);
+  fileLock.unlock();
+  let rc = startDirectFile(sharedNow(), p, write);
+  if rc != 0u32 {
+    fileUnlist(p);
+    filesOut.sub(1u64);
+  }
+  rc
+}
+
+// Start record rp's pool job so that its thread answers it. False for a record that is not a pool call or a
+// file's job (the Loop's). Everything but the start itself is arranged before it, the watches after it
 fn poolHere(rp: *OpRec[Ask], c: *HereCounts) bool {
   let core = &mut (*rp).core;
-  if core.kind != diag.kindCall {
+  let file = fileJob((*rp).ask.what);
+  if core.kind != diag.kindCall && !file {
     return false;
   }
   bump(&mut (*c).here as *u64);
@@ -1714,7 +1804,7 @@ fn poolHere(rp: *OpRec[Ask], c: *HereCounts) bool {
     }
     else {}
   }
-  let rc = startDirect(core as *OpCore);
+  let rc = if file {startFile(rp)} else {startDirect(core as *OpCore)};
   if rc != 0u32 {
     // Refused (no such lane, its queue full): answered Failed at once, the buffer back with the answer
     core.status = diag.outcomeFailed;
@@ -1751,9 +1841,14 @@ fn poolHere(rp: *OpRec[Ask], c: *HereCounts) bool {
 // timed it (how: iocore's directDone, directBack, directEarly, directLate)
 fn directAnswer(p: *OpCore, how: u32) {
   let rp = p as *OpRec[Ask];
+  // A file's job that has ended leaves the list; its count ends after the last touch of the record
+  let file = how != directEarly && fileJob((*rp).ask.what);
+  var marked = false;
+  if file {marked = fileUnlist(p);}
   if how == directLate {
     // Answered early, and now the job has ended: the record dissolved, its buffer home, the spent reply dropped
     let gone = dissolveAt(p as *u8);
+    if file {filesOut.sub(1u64);}
     return;
   }
   if how == directEarly {
@@ -1764,6 +1859,11 @@ fn directAnswer(p: *OpCore, how: u32) {
     return;
   }
   let core = &mut (*rp).core;
+  if marked {
+    core.status = diag.outcomeCancelled;
+    core.n = 0usize;
+    core.code = 0u32;
+  }
   // The job's outcome is in status, n and code (iocore); Cancelled by a group that ended by its deadline is TimedOut
   if core.status == diag.outcomeCancelled {
     match core.group {
@@ -1778,6 +1878,7 @@ fn directAnswer(p: *OpCore, how: u32) {
   } else {
     answerRec(rp);
   }
+  if file {filesOut.sub(1u64);}
 }
 
 // The port's entry for a UDP socket, taken by the worker that waited in it (actors' workerEvents; under
@@ -1902,7 +2003,7 @@ fn udpBusy() bool {
   #if #os == .windows {
     hookBusy.load() != 0u64 || udpWaiting.load() != 0u64
   } #else {
-    hookBusy.load() != 0u64
+    hookBusy.load() != 0u64 || filesOut.load() != 0u64
   }
 }
 
@@ -3772,6 +3873,10 @@ fn newUdp(h: Handle) UdpSocket {
 fn cancelSide(h: Handle, write: bool) {
   if h.isNone() {
     return;
+  }
+  let marked = fileCancel(h, write);
+  if marked != 0usize {
+    cancelsAsked.add(u64.from(marked));
   }
   let p = takeRec(opCancel, 0u32, h, IoLimits.none());
   (*p).ask.write = write;
