@@ -1443,8 +1443,6 @@ void loanAccess(Place *pl, int access, INode *node) {
     }
     if (met)
         loanAliasMet(pl->var);
-    if (getenv("DBG3029")) { fprintf(stderr, "DBG access %d pl var %u deref %d n %d:", access, pl->var, pl->deref, pl->nsteps); for (int q = 0; q < pl->nsteps; ++q) fprintf(stderr, " %llx", (unsigned long long)pl->steps[q]); fprintf(stderr, "\n");
-      for (uint32_t id = pathVars[pl->var].loans; id; id = loans[id].next) { Loan *lo = &loans[id]; fprintf(stderr, "DBG   loan %u kind %d deref %d n %d:", id, lo->kind, lo->place.deref, lo->place.nsteps); for (int q = 0; q < lo->place.nsteps; ++q) fprintf(stderr, " %llx", (unsigned long long)lo->place.steps[q]); fprintf(stderr, "\n"); } }
     for (uint32_t id = pathVars[pl->var].loans; id; id = loans[id].next) {
         Loan *loan = &loans[id];
         if (loan->place.deref != pl->deref || !placeOverlaps(&loan->place, pl)
@@ -4170,16 +4168,6 @@ int loanShapeDisjointAt(uint32_t loan, PathSet *set, INode *site) {
             return !l->source && !l->place.far && loanShapeDisjoint(loan, &l->place);
     }
     return 0;
-}
-
-void dbg3029Loan(uint32_t id) {
-    Loan *l = &loans[id];
-    Place *p = loanShapePlace(l);
-    int inchain = 0;
-    for (uint32_t k = pathVars[l->place.var].loans; k; k = loans[k].next) if (k == id) inchain = 1;
-    fprintf(stderr, "DBG   L%u kind %d own.var %u shp.var %u inchain %d shp.deref %d n %d:", id, l->kind, l->place.var, p->var, inchain, p->deref, p->nsteps);
-    for (int q = 0; q < p->nsteps; ++q) fprintf(stderr, " %llx", (unsigned long long)p->steps[q]);
-    fprintf(stderr, "\n");
 }
 
 // Is the loan what the caller lent through a parameter? Frozen by the caller, so the caller's
