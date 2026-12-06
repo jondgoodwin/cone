@@ -63,7 +63,7 @@ actor trait BodyHolder {
   pub async fn discardBody(self, fetch: u64);
   pub async fn failBody(self, fetch: u64, why: FetchError);
   pub async fn readCut(self, fetch: u64);
-  pub async fn watchTrailers(self, fetch: u64, cell: Arc[Mutex, TrailerCell]);
+  pub async fn watchTrailers(self, fetch: u64, cell: Arc[Mutex, TrailerCell]) bool;
 }
 
 // The trailer fields of a body that ended whole, as its end value (row 1093). A step's answer goes straight into plain
@@ -98,7 +98,7 @@ async fn endingTrailers(var inner: PieceGen, conn: BodyHolder, fetch: u64, cell:
     yields fn(back: Option[IoBuf]) PieceItem ends HttpHeaders {
   var give = None[IoBuf];
   give <-> back;
-  await conn.watchTrailers(fetch, cell);
+  _ = await conn.watchTrailers(fetch, cell);
   var out = Deque[PieceItem]();
   var how = 0u32;
   while how == 0u32 {
@@ -109,6 +109,7 @@ async fn endingTrailers(var inner: PieceGen, conn: BodyHolder, fetch: u64, cell:
     }
   }
   if how == 2u32 {return trailersOf(&cell);}
+  return;
 }
 
 // The generator's hold on its body: dropped before the body has ended, the connection is told
@@ -232,7 +233,8 @@ pub struct BodyStream is Move {
   pub headers: HttpHeaders;
   pub url: String;          // the URL that answered, after any redirects
   pub body: PieceGen;
-  holder: BodyHolder;       // the connection actor that keeps the body\n  fetch: u64;
+  holder: BodyHolder;       // the connection actor that keeps the body
+  fetch: u64;
   group: CancelGroup;       // the fetch's own: cancelled, the fetch ends
 
   // Whether the status is a 2xx
