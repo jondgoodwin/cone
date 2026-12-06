@@ -22,8 +22,7 @@ examples/echo.cone   listen, print each utterance, play it back, barge in (needs
 
 ## Dependencies
 
-`sdl` (the audio stream calls), `audiomixer` (its WAV decoder, `Rng` and `TAU`), `stages` (the thread edge,
-`GenValueSource`), `actors`, `fs`, `path`, `thread`, `time`, `collections`, `libc`. Windows alone for now, because `sdl` is.
+`sdl` (the audio stream calls), `audiomixer` (its WAV decoder, `Rng` and `TAU`), `stages` (the thread edge), `actors`, `fs`, `path`, `thread`, `time`, `collections`, `libc`. Windows alone for now, because `sdl` is.
 
 ## NO SOUND UNLESS ASKED: the driver is always named
 
@@ -86,8 +85,8 @@ be lost in four places, all counted: the ring full at the capture thread (the ne
 attendant trimming the oldest beyond `keep` while no `next()` waits (`dropped`, one marker before the next block); a
 dropped block generator, after which the attendant discards what the thread still pushes (`dropped`); and a stop
 sent to a `VadStage`, which is seen only when the step in hand answers. `VadStage` reads blocks continuously and
-queues its utterances without a bound (they come seconds apart). `stages`' `GenValueSource` still carries the
-speaker's blocks into the thread edge, until the stages package's own edge takes generators.
+queues its utterances without a bound (they come seconds apart). The thread edge speaks generators on both
+sides: `edge.values()` is the microphone's block generator, and `feed(g)` walks the speaker's.
 
 ## The detector
 

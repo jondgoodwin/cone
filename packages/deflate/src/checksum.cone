@@ -8,6 +8,42 @@ pub fn adler32(data: &Array[u8]) u32 {
   a.value()
 }
 
+#if #arch == .x64 {
+// 'groups' groups of 16 bytes from data[at]: the sums x and y taken through them, with no modulo (the caller
+// keeps them to 5552 bytes). For a group of bytes d0..d15 the scalar loop gives x += sum(d) and
+// y += 16 * x(before) + sum((16 - k) * dk). Lanewise: 'acc' sums the widened bytes of the groups so far and
+// 'before' sums 'acc' as it stood before each group (so the 16 * x(before) of every group is 16 * sum(before)
+// plus 16 * groups * x(start)); 'wsum' sums the bytes times their weights 16..1, four lanes of four bytes.
+// No lane overflows: a lane of 'wsum' gains at most 4 * 255 * 16 a group and one of 'before' at most
+// 347 * 4 * 255, over at most 347 groups.
+fn @target("ssse3,sse4.1") adlerGroups(data: &Array[u8], at: usize, groups: usize, x: &mut u32, y: &mut u32) {
+  let w0 = Vector[u32, 4]() <- 16u32, 15u32, 14u32, 13u32;
+  let w1 = Vector[u32, 4]() <- 12u32, 11u32, 10u32, 9u32;
+  let w2 = Vector[u32, 4]() <- 8u32, 7u32, 6u32, 5u32;
+  let w3 = Vector[u32, 4]() <- 4u32, 3u32, 2u32, 1u32;
+  var acc = Vector[u32, 4]() <- fill 0u32;
+  var before = Vector[u32, 4]() <- fill 0u32;
+  var wsum = Vector[u32, 4]() <- fill 0u32;
+  var g = 0usize;
+  var p = at;
+  while g < groups {
+    let v = Vector[u8, 16].load(data, p);
+    let e0 = Vector[u32, 4].from(v.(0, 1, 2, 3));
+    let e1 = Vector[u32, 4].from(v.(4, 5, 6, 7));
+    let e2 = Vector[u32, 4].from(v.(8, 9, 10, 11));
+    let e3 = Vector[u32, 4].from(v.(12, 13, 14, 15));
+    before = before + acc;
+    acc = acc + (e0 + e1 + e2 + e3);
+    wsum = wsum + (e0 * w0 + e1 * w1 + e2 * w2 + e3 * w3);
+    p = p + 16usize;
+    g = g + 1usize;
+  }
+  let a0 = *x;
+  *y = *y + 16u32 * (u32.from(groups) * a0 + before.sum()) + wsum.sum();
+  *x = a0 + acc.sum();
+}
+}
+
 // An Adler-32 in progress: feed it pieces, ask 'value' at any point. The
 // value of no data is 1.
 pub struct Adler32 {
@@ -16,14 +52,36 @@ pub struct Adler32 {
 
   pub fn start() Adler32 { Adler32(1u32, 0u32) }
 
-  // Takes in data[from, to)
+  // Takes in data[from, to): by 16-byte vectors where the processor has the instructions for a good
+  // vector loop (x86-64 with SSSE3 and SSE4.1), else a byte at a time
   pub fn update(self: &mut, data: &Array[u8], from: usize, to: usize) {
+    self.run(data, from, to, false);
+  }
+
+  // The same, always the portable byte-at-a-time loop (for tests that compare it with the vector path)
+  pub fn updateScalar(self: &mut, data: &Array[u8], from: usize, to: usize) {
+    self.run(data, from, to, true);
+  }
+
+  fn run(self: &mut, data: &Array[u8], from: usize, to: usize, scalar: bool) {
     var x = a;
     var y = b;
     var i = from;
+    var vec = false;
+    #if #arch == .x64 {
+      vec = !scalar && mem.cpuHas("ssse3") && mem.cpuHas("sse4.1");
+    }
     while i < to {
       // 5552 bytes cannot overflow 32 bits before the modulo
       let stop = if i + 5552usize < to {i + 5552usize} else {to};
+      #if #arch == .x64 {
+        if vec && stop - i >= 32usize {
+          // whole 16-byte groups; the bytes after them go through the loop below
+          let groups = (stop - i) / 16usize;
+          adlerGroups(data, i, groups, &mut x, &mut y);
+          i = i + groups * 16usize;
+        }
+      }
       while i < stop {
         x = x + u32.from(data[i]);
         y = y + x;

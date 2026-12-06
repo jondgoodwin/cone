@@ -1,0 +1,436 @@
+// A stage with n = 0 runs in its walker's actor (piecegen.cone, A STAGE THAT RUNS WHERE IT IS WALKED).
+//
+//   A. 'digested(transformed(source, inflater, a), sha256, b)' at (a, b) = (0, 2), (0, 0), (2, 0) and (2, 2) gives the
+//      same bytes (the walker's own hash of what it was handed) and the same digest, and the source closes once
+//   B. with both stages at 0 and the walker handing buffers back, a stream of many pieces makes a handful of buffers,
+//      not one a piece: the inline stage fills again the buffer it is handed back
+//   C. the walker takes 3 pieces and drops the stream (both stages at 0): the source's finalizer runs once, the
+//      digest's Future answers an Err, every buffer is back
+//   D. the walker dies with the walk unfinished and the stages at 0: the same counts
+//   E. the walker's group is cut while a step waits in the source: the walker is given an Err holding Cancelled
+//      (never the end), the source is closed
+//   F. an inline stage whose buffer iobuf refuses ends its stream with an out-of-memory Err, the program goes on,
+//      and what the failed chains held comes home
+//
+// Mutant, run as 'congo test piecegeninline --no-cache -D MUT_INLINE_FRESH_BUF': a stage makes a fresh buffer for
+// each piece in place of filling again the one it is handed back; B fails (and F's pressure changes)
+
+mod piecegeninline;
+
+import testing use *;
+import stdio use *;
+import collections use *;
+import iobuf use IoBuf;
+import sync use Arc, Oneshot, OneshotSender, OneshotReceiver;
+import time use Duration, Instant;
+import actors;
+import aio use IoLimits;
+import iocore use CancelGroup;
+import deflate;
+import cryptohash;
+import cancelgroups use Cancelled;
+import stages use *;
+
+struct Closer is Move {
+  count: Arc[imm, Atomic[u64]];
+
+  fn final(self: &uni) { count.add(1u64); }
+}
+
+// 'data' in pieces of up to linkBytes, in the buffer handed back where there is one; with 'quiet', then a wait in
+// its group, from which a cut only returns, after 3 pieces
+async fn source(data: List[u8], closer: Closer, quiet: bool) yields fn(back: Option[IoBuf]) PieceItem {
+  var at = 0usize;
+  var given = 0usize;
+  while at < data.len() && (!quiet || given < 3usize) {
+    var n = data.len() - at;
+    if n > linkBytes { n = linkBytes; }
+    var b = IoBuf();
+    var g = None[IoBuf];
+    g <-> back;
+    match g {
+      case var Some(x) { x.clear(); b = x; }
+      case is None {}
+    }
+    if b.capacity() < n { b = IoBuf(linkBytes); }
+    let all = data.view();
+    _ = b.append(&all[at ..< at + n]);
+    at = at + n;
+    given = given + 1usize;
+    yield Ok[IoBuf, AnyError](b);
+  }
+  if quiet {
+    match await aio.sleepIn(Duration.fromMillis(30000i64), IoLimits.within(actors.currentGroup())) {
+      case is Ok { yield Err[IoBuf, AnyError](AnyError.msg("the wait ran out")); }
+      case is Err {}
+    }
+  }
+}
+
+fn corpus(n: usize) List[u8] {
+  let w: Array[&str, 5] = ["alpha ", "beta ", "gamma ", "delta ", "epsilon "];
+  var d = List[u8].withCapacity(n + 16usize);
+  var s = 7u64;
+  while d.len() < n {
+    s = s * 6364136223846793005u64 + 1442695040888963407u64;
+    let word = w[usize.from((s >> 40u64) % 5u64)];
+    var i = 0usize;
+    while i < word.len { d.push(word[i]); i += 1usize; }
+  }
+  d.truncate(n);
+  d
+}
+
+// 'count' pieces of pseudo-random bytes, which deflate cannot shrink; the buffers are plain ones, the program's own
+async fn noise(seed: u64, count: u64) yields fn(back: Option[IoBuf]) PieceItem {
+  var pattern = List[u8].withCapacity(linkBytes);
+  var s = seed;
+  while pattern.len() < linkBytes {
+    s = s * 6364136223846793005u64 + 1442695040888963407u64;
+    pattern.push(u8.from((s >> 33u64) & 255u64));
+  }
+  var i = 0u64;
+  while i < count {
+    var b = IoBuf();
+    var given = None[IoBuf];
+    given <-> back;
+    match given {
+      case var Some(x) { x.clear(); b = x; }
+      case is None {}
+    }
+    if b.capacity() < linkBytes { b = IoBuf(linkBytes); }
+    _ = b.append(pattern.view());
+    yield Ok[IoBuf, AnyError](b);
+    i = i + 1u64;
+  }
+}
+
+pub struct Got is Sendable {
+  pub pieces: u64;
+  pub bytes: u64;
+  pub ok: bool;                 // the stream ended whole
+  pub cut: bool;                // it ended with an Err holding Cancelled
+  pub memory: bool;             // it ended with an out-of-memory Err
+  pub digestOk: bool;
+  pub digest: Array[u8, 32];
+  pub own: Array[u8, 32];       // the walker's own hash of what it was handed
+}
+
+fn noGot() Got {
+  Got(0u64, 0u64, false, false, false, false, Array[u8, 32]() <- fill 0u8, Array[u8, 32]() <- fill 0u8)
+}
+
+fn sayMemory(e: &AnyError) bool {
+  var text = String();
+  {
+    var w = text.textOut();
+    e.report(&uni w);
+  }
+  text.view().contains("out of memory")
+}
+
+fn nothing() actors.Awaitable[bool] {
+  actors.Awaitable[bool].make(fn(rp: actors.ReplyOf[bool]) { })
+}
+
+actor Walker {
+  // Walks the whole chain, handing every buffer back, the stages at 'a' and 'b'
+  pub async fn run(self, gz: List[u8], closes: Arc[imm, Atomic[u64]], a: usize, b: usize, done: OneshotSender[Got]) {
+    var d = done;
+    var got = noGot();
+    var own = cryptohash.Sha256.make();
+    var body, digest = digested(
+      transformed(Uni(source(gz, Closer(closes), false)), deflate.Inflater.make(deflate.Format.Gzip), a),
+      cryptohash.Sha256.make(), b);
+    var back = None[IoBuf];
+    var more = true;
+    while more {
+      var give = None[IoBuf];
+      give <-> back;
+      let step = await body.next(give);
+      match step {
+        case var Some(item) {
+          match item {
+            case var Ok(piece) {
+              own.feed(piece.view());
+              got.pieces = got.pieces + 1u64;
+              got.bytes = got.bytes + u64.from(piece.len());
+              piece.clear();
+              back = Some[IoBuf](piece);
+            }
+            case let Err(e) { more = false; got.memory = sayMemory(&e); }
+          }
+        }
+        case is None { more = false; got.ok = true; }
+      }
+    }
+    got.own = own.finish();
+    let sum = await digest;
+    match sum {
+      case let Ok(h) { got.digest = h; got.digestOk = true; }
+      case is Err {}
+    }
+    d.send(got);
+  }
+
+  // Takes 'count' pieces, drops the stream, and waits for the digest's answer
+  pub async fn drops(self, gz: List[u8], closes: Arc[imm, Atomic[u64]], count: u64, done: OneshotSender[Got]) {
+    var d = done;
+    var got = noGot();
+    var digest = None[actors.Future[Result[Array[u8, 32], AnyError]]];
+    {
+      var body, sum = digested(
+        transformed(Uni(source(gz, Closer(closes), true)), deflate.Inflater.make(deflate.Format.Gzip), 0usize),
+        cryptohash.Sha256.make(), 0usize);
+      digest = Some[actors.Future[Result[Array[u8, 32], AnyError]]](sum);
+      while got.pieces < count {
+        let step = await body.next(None[IoBuf]);
+        match step {
+          case var Some(item) { if item is Err { got.cut = true; } got.pieces = got.pieces + 1u64; }
+          case is None { got.cut = true; got.pieces = count; }
+        }
+      }
+    }
+    var sum = None[actors.Future[Result[Array[u8, 32], AnyError]]];
+    sum <-> digest;
+    match sum {
+      case var Some(f) {
+        let r = await f;
+        got.digestOk = r is Err;      // here: "the digest's Future answered an Err"
+      }
+      case is None {}
+    }
+    d.send(got);
+  }
+
+  // Takes 'count' pieces, says so, and waits on what is never answered: the walker dies with the walk unfinished
+  pub async fn dies(self, gz: List[u8], closes: Arc[imm, Atomic[u64]], count: u64, done: OneshotSender[Got]) {
+    var d = done;
+    var got = noGot();
+    var body, sum = digested(
+      transformed(Uni(source(gz, Closer(closes), true)), deflate.Inflater.make(deflate.Format.Gzip), 0usize),
+      cryptohash.Sha256.make(), 0usize);
+    while got.pieces < count {
+      let step = await body.next(None[IoBuf]);
+      match step {
+        case var Some(item) { if item is Err { got.cut = true; } got.pieces = got.pieces + 1u64; }
+        case is None { got.cut = true; got.pieces = count; }
+      }
+    }
+    d.send(got);
+    _ = await nothing();
+    _ = await body.next(None[IoBuf]);
+  }
+
+  // A deflate stage at 0 over noise, a slow walker: counts how it ended
+  pub async fn pressed(self, seed: u64, tally: Arc[imm, Tally], over: Arc[imm, Atomic[u64]]) {
+    var body = transformed(Uni(noise(seed, 4u64)), deflate.Deflater.make(deflate.Format.Gzip, 1i32), 0usize);
+    var back = None[IoBuf];
+    var more = true;
+    var ok = true;
+    while more {
+      var give = None[IoBuf];
+      give <-> back;
+      let step = await body.next(give);
+      match step {
+        case var Some(item) {
+          match item {
+            case var Ok(piece) {
+              _ = await aio.sleep(Duration.fromMillis(10i64));
+              back = Some[IoBuf](piece);
+            }
+            case let Err(e) {
+              if sayMemory(&e) { tally.memory.add(1u64); }
+              ok = false;
+              more = false;
+            }
+          }
+        }
+        case is None { more = false; }
+      }
+    }
+    if ok { tally.done.add(1u64); } else { tally.failed.add(1u64); }
+    over.add(1u64);
+  }
+}
+
+// Walks the quiet source's chain until its group is cut (it is sent in a group with a deadline)
+actor Cutter {
+  gz: Option[List[u8]];
+  closes: Arc[imm, Atomic[u64]];
+  done: Option[OneshotSender[Got]];
+
+  pub fn init(self: &new, gz: List[u8], closes: Arc[imm, Atomic[u64]], done: OneshotSender[Got]) {
+    *self = Self(gz: Some[List[u8]](gz), closes: closes, done: Some[OneshotSender[Got]](done));
+  }
+
+  pub async fn go(self) {
+    var data = None[List[u8]];
+    data <-> gz;
+    var d = None[OneshotSender[Got]];
+    d <-> done;
+    var got = noGot();
+    var list = List[u8]();
+    match data { case var Some(l) { list = l; } case is None {} }
+    var body = transformed(Uni(source(list, Closer(closes), true)), deflate.Inflater.make(deflate.Format.Gzip), 0usize);
+    var more = true;
+    while more {
+      let step = await body.next(None[IoBuf]);
+      match step {
+        case var Some(item) {
+          match item {
+            case is Ok { got.pieces = got.pieces + 1u64; }
+            case let Err(e) { more = false; got.cut = e.holds[Cancelled](); }
+          }
+        }
+        case is None { more = false; got.ok = true; }
+      }
+    }
+    match d { case var Some(tx) { tx.send(got); } case is None {} }
+  }
+}
+
+struct Tally is Sendable {
+  pub done: Atomic[u64];
+  pub failed: Atomic[u64];
+  pub memory: Atomic[u64];
+}
+
+fn tallied() Arc[imm, Tally] {
+  Arc[imm, Tally](Tally(done: Atomic[u64].of(0u64), failed: Atomic[u64].of(0u64), memory: Atomic[u64].of(0u64)))
+}
+
+fn copyOf(l: &List[u8]) List[u8] {
+  var c = List[u8].withCapacity(l.len());
+  c.appendSlice(l.view());
+  c
+}
+
+fn same(a: &Array[u8, 32], b: &Array[u8, 32]) bool {
+  var i = 0usize;
+  while i < 32usize {
+    if (*a)[i] != (*b)[i] { return false; }
+    i = i + 1usize;
+  }
+  true
+}
+
+fn ran(gz: &List[u8], closes: &Arc[imm, Atomic[u64]], a: usize, b: usize) Got {
+  var tx: OneshotSender[Got];
+  var rx: OneshotReceiver[Got];
+  tx, rx = Oneshot[Got].make();
+  let w = Walker();
+  w.run(copyOf(gz), *closes, a, b, tx);
+  rx.recv() || noGot()
+}
+
+fn diedAt(gz: &List[u8], closes: &Arc[imm, Atomic[u64]], count: u64) Got {
+  var tx: OneshotSender[Got];
+  var rx: OneshotReceiver[Got];
+  tx, rx = Oneshot[Got].make();
+  let w = Walker();
+  w.dies(copyOf(gz), *closes, count, tx);
+  rx.recv() || noGot()
+}                              // the walker's last handle goes here
+
+fn main() i32 {
+  initAll();
+  let size = 8000000usize;
+  let data = corpus(size);
+  let gz = deflate.gzipCompress(data.view(), 1);
+  let want = cryptohash.sha256(data.view());
+  let closes = Arc[imm, Atomic[u64]](Atomic[u64].of(0u64));
+  let before = iobuf.stats().lent;
+
+  // A. the mixes
+  let aa: Array[usize, 4] = [0usize, 0usize, 2usize, 2usize];
+  let bb: Array[usize, 4] = [2usize, 0usize, 0usize, 2usize];
+  var i = 0usize;
+  while i < 4usize {
+    let g = ran(&gz, &closes, aa[i], bb[i]);
+    expect(g.ok, "A: the walk ended whole");
+    expectUInt(g.bytes, u64.from(size), "A: every byte was walked");
+    expect(same(&g.own, &want), "A: the bytes walked are the data's");
+    expect(g.digestOk && same(&g.digest, &want), "A: the digest is the data's");
+    expect(actors.waitUntilIdleFor(Duration.fromMillis(10000i64)), "A: quiet");
+    expectUInt(closes.load(), u64.from(i + 1usize), "A: the source was closed once");
+    i = i + 1usize;
+  }
+  expectUInt(iobuf.stats().lent, before, "A: every buffer is back");
+
+  // B. buffers made: a handful, not one a piece
+  {
+    let takes0 = iobuf.stats().takes;
+    let g = ran(&gz, &closes, 0usize, 0usize);
+    let made = iobuf.stats().takes - takes0;
+    expect(g.ok && g.pieces > 100u64, "B: a stream of more than 100 pieces");
+    // 150 pieces made 39 takes (the walker's and the source's own among them); a fresh buffer a piece made 189
+    expect(made < g.pieces / 2u64,"B: the inline stages fill again the buffer handed back");
+    expect(actors.waitUntilIdleFor(Duration.fromMillis(10000i64)), "B: quiet");
+  }
+  let closed = 5u64;
+
+  // C. dropped
+  {
+    var tx: OneshotSender[Got];
+    var rx: OneshotReceiver[Got];
+    tx, rx = Oneshot[Got].make();
+    let w = Walker();
+    w.drops(copyOf(&gz), closes, 3u64, tx);
+    let g = rx.recv() || noGot();
+    expectUInt(g.pieces, 3u64, "C: three pieces were taken");
+    expect(!g.cut, "C: none a failure");
+    expect(g.digestOk, "C: the digest's Future answers an Err");
+    expect(actors.waitUntilIdleFor(Duration.fromMillis(10000i64)), "C: quiet");
+    expectUInt(closes.load(), closed + 1u64, "C: the source was closed once");
+    expectUInt(iobuf.stats().lent, before, "C: every buffer is back");
+  }
+
+  // D. the walker dies
+  {
+    let g = diedAt(&gz, &closes, 3u64);
+    expectUInt(g.pieces, 3u64, "D: three pieces were taken");
+    expect(actors.waitUntilIdleFor(Duration.fromMillis(10000i64)), "D: quiet");
+    expectUInt(closes.load(), closed + 2u64, "D: the source was closed once");
+    expectUInt(iobuf.stats().lent, before, "D: every buffer is back");
+  }
+
+  // E. a cut through the inline stage
+  {
+    var tx: OneshotSender[Got];
+    var rx: OneshotReceiver[Got];
+    tx, rx = Oneshot[Got].make();
+    let w = Cutter(copyOf(&gz), closes, tx);
+    let whole = CancelGroup.until(Instant.now() + Duration.fromMillis(400i64));
+    actors.withGroup(&whole, fn() [w] { w.go(); });
+    let g = rx.recv() || noGot();
+    expect(!g.ok, "E: the cut is not the end");
+    expect(g.cut, "E: the Err holds Cancelled");
+    expect(g.pieces >= 1u64, "E: pieces came before the cut");
+    expect(actors.waitUntilIdleFor(Duration.fromMillis(10000i64)), "E: quiet");
+    expectUInt(closes.load(), closed + 3u64, "E: the source was closed once");
+    expectUInt(iobuf.stats().lent, before, "E: every buffer is back");
+  }
+
+  // F. out of memory
+  {
+    iobuf.setLimits(33554432usize, 0usize);
+    let tally = tallied();
+    let over = Arc[imm, Atomic[u64]](Atomic[u64].of(0u64));
+    let chains = 300usize;
+    var k = 0usize;
+    while k < chains {
+      let w = Walker();
+      w.pressed(u64.from(k) + 1u64, tally, over);
+      k = k + 1usize;
+    }
+    expect(actors.waitUntilIdleFor(Duration.fromMillis(180000i64)), "F: every chain came to rest");
+    expectUInt(over.load(), u64.from(chains), "F: every walker finished");
+    expect(tally.failed.load() > 0u64, "F: some chain was refused");
+    expect(tally.memory.load() > 0u64, "F: and said it ran out of memory");
+  }
+
+  finalAll();
+  expectUInt(iobuf.stats().lent, 0u64, "every buffer is back in its pool");
+  done()
+}
