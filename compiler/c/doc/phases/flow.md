@@ -3103,6 +3103,21 @@ loan's own report (`loanShapeFrozen`, in `pwShapeCall` and `pwShapeStore`). A re
 with no such `mut` borrow, and an `&uni` borrow, need nothing here: their loans refuse the store
 themselves. Nothing in a signature says that two references are distinct, or whether a result
 points inline or into a list, so the type alone decides.
+
+*Narrowed by what can alias the container (row 1041).* Where the argument is a `&` (a borrowed
+reference, `pwIsBorrowed`) lent through a shared path, and the struct lent holds the container
+by value in a field of its own and no other field reaches one (`pwFieldsAloneHold`: no field of
+the lent struct, and no field of the container, reaches a container of that type another
+way; not for a trait or a type with a base), the loan is given the lent struct as its owner
+(`loanShapeOwnerSet`), as a view taken through the field is (`x.label.view()`). `reshapeCall`
+then asks it by what `owner` asks: a call reshapes it by reaching the lent struct, or by a
+reference or pointer that points at the container itself. A `List[f32]` that another struct
+holds (an `Engine`'s `work`) is another value, and a call writing it is accepted while a view of
+the lent `Voice` is held (`v.style()` of `v.pack`); a `&mut List[f32]` handed to the call may be
+the viewed field itself, and is still refused. Row 1042's lending that follows the referent
+(`followed`) sets the owner first, and is not overwritten. Tests:
+`collection_flow_view_lent_other_struct_ok` and `_reject`.
+
 **An owner is asked further.** What an owner (`Uni`, `Rc`, `Arc`, a program's region) points at
 is freed by a store over the owner however deep the owner is held, as for a borrow written in
 place (`pwOwnerLent`), so each owner the walk finds is also given such a loan:
