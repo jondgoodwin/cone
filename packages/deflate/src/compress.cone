@@ -281,6 +281,51 @@ fn writeTokenCodes(w: &mut BitWriter, tokens: &Array[u32], from: usize, to: usiz
   var n = u64.from(w.n);
   var i = from;
   while i < to {
+    // With room for a run of tokens in the buffer in use, each token is stored whole into the room: the
+    // accumulator (under 8 bits left over, and a token is at most 48 bits) goes out as one 8-byte store, and
+    // the whole bytes of it count. A token takes at most 6 bytes of the room, and the store reaches 8 past the
+    // count, so 'k' tokens need at most 6k + 8 bytes. Near the buffer's end the single-token path below
+    // goes on (and rolls to a new buffer).
+    let room = w.out.room();
+    if room >= 256usize {
+      while n >= 8u64 {
+        w.out.putByte(u8.from(acc & 255u64));
+        acc = acc >> 8u64; n -= 8u64;
+      }
+      let k = (room - 16usize - 8usize) / 7usize;
+      let stop = if to - i < k {to} else {i + k};
+      let sp = w.out.spare() as *u8;
+      var o = 0usize;
+      while i < stop {
+        let t = tokens[i];
+        if (t & 0x80000000u32) == 0u32 {
+          let e = lc[usize.from(t) & 511usize];
+          acc = acc | (u64.from(e & 0xFFFFu32) << n);
+          n += u64.from(e >> 16u32);
+        } else {
+          let len = usize.from((t >> 16u32) & 0x7FFFu32);
+          let d = usize.from(t & 0xFFFFu32);
+          let e = lt[len & 511usize];
+          acc = acc | (u64.from(e & 0xFFFFFFu32) << n);
+          n += u64.from(e >> 24u32);
+          let di = (if d <= 256usize {d - 1usize} else {256usize + ((d - 1usize) >> 7u32)}) & 511usize;
+          let ds = usize.from(dsym[di]) & 63usize;
+          let f = dc[ds];
+          acc = acc | (u64.from(f & 0xFFFFu32) << n);
+          n += u64.from((f >> 16u32) & 0xFFu32);
+          acc = acc | (u64.from(u32.from(d) - dbase[di]) << n);
+          n += u64.from(f >> 24u32);
+        }
+        // Bounds: o + 8 <= 6k + 8 <= room
+        mem.writeRaw[u64]((sp + o) as *u64, acc);
+        o += usize.from(n >> 3u64);
+        acc = acc >> (n & 56u64);
+        n = n & 7u64;
+        i += 1usize;
+      }
+      w.out.advance(o);
+      continue;
+    }
     let t = tokens[i];
     if n >= 32u64 {
       w.out.putLE[u32](u32.from(acc & 0xFFFFFFFFu64));

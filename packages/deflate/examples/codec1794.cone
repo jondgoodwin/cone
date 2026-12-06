@@ -1,0 +1,87 @@
+// Lane 1794 (row 1232): one-shot zlib compress speed and size at chosen levels on the word corpus or a file.
+//   args: corpus ("w32" = 32 MiB word corpus, or a file path), levels as digits ("16" = levels 1 and 6), passes
+// Prints "cone L<level> size <n> comp <MB/s> sum <hash of the output>" for the last pass; round-trips each output untimed.
+mod codec1794;
+
+import collections use *;
+import deflate use *;
+import time use *;
+import fs;
+import path use Path;
+import process;
+import stdio use *;
+
+fn mbps(bytes: usize, ns: i64) i64 {
+  if ns <= 0i64 { return 0i64; }
+  i64.from(bytes) * 1000i64 / ns
+}
+
+fn words(n: usize) List[u8] {
+  let w = ["alpha ", "beta ", "gamma ", "delta ", "epsilon "];
+  var data = List[u8]();
+  data.reserve(n + 16usize);
+  var s = 7u64;
+  while data.len() < n {
+    s = s * 6364136223846793005u64 + 1442695040888963407u64;
+    let x = w[usize.from((s >> 40u64) % 5u64)];
+    var k = 0usize;
+    while k < x.len { data.push(x[k]); k += 1usize; }
+  }
+  data
+}
+
+fn run(data: &Array[u8], levels: &str, passes: i64) {
+  var li = 0usize;
+  while li < levels.len {
+    let level = i32.from(levels[li] - 48u8);
+    var pass = 0i64;
+    while pass < passes {
+      let t0 = Instant.now();
+      let z = zlibCompress(data, level);
+      let ns = t0.elapsed().nanos();
+      if pass == passes - 1i64 {
+        var sum = 0u64;
+        var j = 0usize;
+        while j < z.len() { sum = sum * 31u64 + u64.from(z[j]); j += 1usize; }
+        var ok = false;
+        match zlibDecompress(z.view(), data.len) {
+          case let Ok(o) { ok = o.view() == data; }
+          case let Err(e) { printStr(e.reason.view()); }
+        }
+        printStr("cone L"); printInt(i64.from(level));
+        printStr(" size "); printInt(i64.from(z.len()));
+        printStr(" comp "); printInt(mbps(data.len, ns));
+        printStr(" sum "); printInt(i64.from(sum & 0xFFFFFFFFu64));
+        printStr(" ok="); printStr(if ok {"1"} else {"0"}); printStr("\n");
+      }
+      pass += 1i64;
+    }
+    li += 1usize;
+  }
+}
+
+fn main() i32 {
+  let args = process.args();
+  let spec = args[1usize].view();
+  let levels = args[2usize].view();
+  var passes = 2i64;
+  if args.len() > 3usize { passes = i64.from(args[3usize].view()[0usize] - 48u8); }
+  if spec[0usize] == 119u8 {
+    var mib = 0usize;
+    var j = 1usize;
+    while j < spec.len { mib = mib * 10usize + usize.from(spec[j] - 48u8); j += 1usize; }
+    let data = words(mib * 1048576usize);
+    run(data.view(), levels, passes);
+  } else {
+    let p = Path.from(spec);
+    match fs.readFile(&p) {
+      case var Ok(ok) {
+        var s = String();
+        s <-> ok;
+        run(s.view(), levels, passes);
+      }
+      case let Err(e) { printStr("cannot read\n"); return 1i32; }
+    }
+  }
+  0i32
+}
