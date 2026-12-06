@@ -1,5 +1,5 @@
 // Request bodies on a respond route: 'req.body.pieces()' and 'req.body.all(limit)', uploaded by the real HttpClient
-// from a test source (Gen), over HTTP/1.1 in the clear and over HTTP/2 through TLS (the tls package's test
+// from a test generator (gen), over HTTP/1.1 in the clear and over HTTP/2 through TLS (the tls package's test
 // certificates). Checked, in each protocol, with a body of byte i = i % 251:
 //   - 'pieces' walked to the end, 8 MiB sized and 3,000,017 bytes unsized: every byte once, in order;
 //   - 'all(200000)' of 100,000 bytes: the whole body; of a 1 MiB body: Err TooLarge, the handler answers 413 and
@@ -35,7 +35,7 @@ import actors;
 import aio use IoLimits;
 import actorhttp use BodyError, HttpClient, Server, ServerConfig, FetchError, HttpRoutes, HttpHandler, HttpRequest,
   HttpResponse;
-import stages use ChunkSink, ChunkSource, Ending, ChunkWindow, sinkStream;
+import stages use PieceItem;
 import cancelgroups use Cancelled;
 
 fn yes(b: bool) &str {if b {"yes"} else {"NO"}}
@@ -76,7 +76,6 @@ fn asFetchError(e: &AnyError) FetchError {
 
 struct Tally {
   pub sent: Atomic[u64];       // body bytes the source sent
-  pub stops: Atomic[u64];      // stops the source was told
   pub endsSent: Atomic[u64];   // ends the source sent its sink
   pub srvBytes: Atomic[u64];   // body bytes the server's handler got
   pub srvBad: Atomic[u64];     // ...that were not the pattern
@@ -98,12 +97,11 @@ fn @initpure init() {
   tally = Tally(Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64),
     Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64),
     Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64),
-    Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64));
+    Atomic[u64].of(0u64), Atomic[u64].of(0u64));
 }
 
 fn reset() {
   tally.sent.store(0u64);
-  tally.stops.store(0u64);
   tally.endsSent.store(0u64);
   tally.srvBytes.store(0u64);
   tally.srvBad.store(0u64);
@@ -151,69 +149,30 @@ fn badBytes(s: &Array[u8], pos: u64) u64 {
 // The source: byte i of the body is i % 251
 // ---------------------------------------------------------------------------
 
-const window = 262144usize;
+// What the generator's frame tells when it ends, finished or dropped: the source's end, as the tally counts it
+struct Ends is Move {
+  fn final(self: &uni) {tally.endsSent.add(1u64);}
+}
 
-actor Gen is ChunkSource {
-  down: ChunkSink;
-  link: ChunkWindow;
-  table: List[u8];
-  total: u64;
-  sent: u64;
-  chunk: usize;
-  over: bool;
-
-  pub fn init(self: &new, down: ChunkSink, total: u64, chunk: usize) {
-    var t = List[u8].withCapacity(chunk + 251usize);
-    var i = 0usize;
-    while i < chunk + 251usize {
-      t.push(u8.from(u64.from(i) % 251u64));
-      i = i + 1usize;
-    }
-    *self = Self(down: down, link: ChunkWindow.own(window), table: t, total: total, sent: 0u64, chunk: chunk, over: false);
-    down.attach(selfactor);
+// The source: 'total' bytes, byte i being i % 251, in chunks of 'chunk'
+async fn gen(ends: Ends, total: u64, chunk: usize) yields fn(back: Option[IoBuf]) PieceItem {
+  var table = List[u8].withCapacity(chunk + 251usize);
+  var i = 0usize;
+  while i < chunk + 251usize {
+    table.push(u8.from(u64.from(i) % 251u64));
+    i = i + 1usize;
   }
-
-  pub async fn start(self) { self.pump(); }
-
-  pub async fn giveBack(self, b: IoBuf) {
-    link.give(b);
-    self.pump();
-  }
-
-  pub async fn stop(self, why: Ending) {
-    tally.stops.add(1u64);
-    if !over {
-      over = true;
-      tally.endsSent.add(1u64);
-      down.end(why);
-    }
-  }
-
-  fn pump(self) {
-    var more = !over;
-    while more {
-      if sent >= total {
-        over = true;
-        tally.endsSent.add(1u64);
-        down.end(Ending.Finished);
-        more = false;
-      } else {
-        let left = total - sent;
-        let n = if left < u64.from(chunk) {usize.from(left)} else {chunk};
-        match link.take(n) {
-          case is None { more = false; }
-          case let Some(b) {
-            var buf = b;
-            let off = usize.from(sent % 251u64);
-            let all = table.view();
-            buf.append(&all[off ..< off + n]);
-            sent = sent + u64.from(n);
-            tally.sent.add(u64.from(n));
-            down <- buf;
-          }
-        }
-      }
-    }
+  var sent = 0u64;
+  while sent < total {
+    let left = total - sent;
+    let n = if left < u64.from(chunk) {usize.from(left)} else {chunk};
+    var buf = IoBuf(n);
+    let off = usize.from(sent % 251u64);
+    let all = table.view();
+    _ = buf.append(&all[off ..< off + n]);
+    sent = sent + u64.from(n);
+    tally.sent.add(u64.from(n));
+    yield Ok[IoBuf, AnyError](buf);
   }
 }
 
@@ -393,10 +352,8 @@ actor Up {
 
   pub async fn run(self, u: String, total: u64, chunk: usize, sized: bool) {
     let framing = if sized {BodyLength.sized(total)} else {BodyLength.unsized()};
-    let sink, body = sinkStream();
-    let answer = client.upload(Request.make("POST", u.view()), framing, body);
-    let g = Gen(sink, total, chunk);
-    g.start();
+    
+    let answer = client.upload(Request.make("POST", u.view()), framing, Uni(gen(Ends(), total, chunk)));
     let r = await answer;
     match r {
       case let Ok(bs) {
