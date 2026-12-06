@@ -60,7 +60,7 @@ struct Tally is Sendable {
 }
 
 actor Walker {
-  pub async fn walk(self, var body: PieceGen, tally: Arc[imm, Tally], over: Arc[imm, Atomic[u64]]) {
+  pub async fn walk(self, var body: PieceGenWithEnd[Array[u8, 32]], tally: Arc[imm, Tally], over: Arc[imm, Atomic[u64]]) {
     var back = None[IoBuf];
     var ok = true;
     var more = true;
@@ -70,7 +70,7 @@ actor Walker {
       give <-> back;
       let step = await body.next(give);
       match step {
-        case var Some(item) {
+        case var Yielded(item) {
           match item {
             case var Ok(piece) {
               n = n + u64.from(piece.len());
@@ -90,7 +90,8 @@ actor Walker {
             }
           }
         }
-        case is None { more = false; }
+        case is Ended { more = false; }       // whole: the digest comes with it
+        case is Stopped { ok = false; more = false; }
       }
     }
     if ok {
@@ -115,7 +116,7 @@ fn run(chains: usize, n: usize, shareCap: usize, made: &mut List[ChunkPool], tal
     made.push(mine.clone());
     var source: PieceGen = ahead(Uni(noise(u64.from(i) + 1u64, pieces)), n, Some[ChunkPool](mine.clone()));
     var deflated = transformed(source, deflate.Deflater.make(deflate.Format.Gzip, 1i32), n, Some[ChunkPool](mine.clone()));
-    var body, digest = digested(deflated, cryptohash.Sha256.make(), n, Some[ChunkPool](mine.clone()));
+    var body = digested(deflated, cryptohash.Sha256.make(), n, Some[ChunkPool](mine.clone()));
     let w = Walker();
     w.walk(body, *tally, over);
     i = i + 1usize;
