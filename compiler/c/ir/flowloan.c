@@ -2641,6 +2641,19 @@ static uint32_t loanArgsThrough(PathSet *a, PathSet *b, int bfar) {
                 m = loanArgPlaced(b, j, 1);
             if (m && loans[m].place.deref && !loans[m].place.shared && loans[m].place.var == loans[l].place.var)
                 return m;
+            // A reborrow made through a holder ('&mut *w.m', 'w' a struct, a 'Rc[mut]' or a list
+            // element holding '&mut *r') points where the holder's own borrows do: those are the way
+            // it holds, which 'loanArgBehind' set aside as placed by the reborrow (row 1252)
+            if (m && bfar && loans[m].place.deref && loans[m].place.var && loans[m].kind != LoanCaller) {
+                PathSet *kept = pathVars[loans[m].place.var].holds;
+                for (uint32_t k = 0; kept && k < kept->cnt; ++k) {
+                    uint32_t root = loanOf(kept->ids[k]);
+                    Loan *rl = &loans[root];
+                    if (rl->kind != LoanCaller && !rl->clone && rl->site && rl->site->tag == BorrowTag && rl->place.deref
+                            && !rl->place.shared && rl->place.var == loans[l].place.var)
+                        return root;
+                }
+            }
         }
     }
     return 0;

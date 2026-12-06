@@ -1779,8 +1779,10 @@ argument (`LoanArgFn`), so `c(&imm *r)` with `c` capturing `r` is refused. `PwWa
 lets `loanArgsThrough` look at the held argument's far loans (`c13`, `w9`). One argument
 holding both its own borrow of `r` and another through `*r` (`loanArgHoldsTwo`) is
 refused at the call with its own message, whatever else is passed: the callee may use
-either route. Not seen: a closure or object made elsewhere and returned (the caller sees
-only the signature's loans).
+either route. A reborrow taken through a holder (`W(&mut *w.m)`, `w` holding `&mut *r`; also
+an `Rc[mut]`, a list element, an `Rc` in a struct) is placed on the holder variable, so
+`loanArgsThrough` also reads the loans that variable's own `holds` carry (row 1252).
+Rc, list-element, returned and factory-built holders were already refused (row 1252 probes).
 
 *Two fields of one local told apart (row 1046).* A local holds one set of loans
 for all its fields, so `bm(&mut t.x, &mut *t.y)` for `t: Twice` (two `&uni`
