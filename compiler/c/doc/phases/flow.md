@@ -982,9 +982,10 @@ what the result or another argument now views can say so (`put(o, &mut out)`, `g
 `Rc[mut, &uni List]` and `Rc[mut, &mut List]`). A plain `Rc[mut, List]` by value holds no
 borrow and is not walked. A borrow made through a lock (`g`, `&mut *shared`) is not such a way: no
 other holder reaches the value while the lock is held. A view through `&mut *shared`'s guard is
-still one read through a `mut` borrow of the reference (`refway`, under "A reference variable lent
-writably"), so it is marked, and a call handed some other writable `List` is refused under it,
-though nothing else reaches what it views.
+one read through a `mut` borrow of the reference, but not through one that is a lock's guard's:
+`loanShapeRefView` leaves the borrow of a guard out of what makes a view `refway`
+(`loanHoldsUniqMutOffLock`), so it is the shared-path view the `&*shared` borrow gives, and a
+call handed some other writable `List` is asked nothing under it.
 
 A *loan* is one borrow (`BorrowTag`, `ArrayBorrowTag`) of a place, the same
 loan each time a loop walks it again. Its kind comes from the borrow's
@@ -2790,7 +2791,7 @@ touch (a place and its dereference are apart). The two meet at whichever comes s
 The view first: `loanShapeRefView` notes the container on the loan (`refcont`), and a borrow that
 writes, of a variable's own storage, of a value that may hold a reference, marks every such view held
 through that variable (`pwLend`, `loanShapeRefLent`). The borrow first: a view through a `uni`
-reference read through a `mut` borrow (`Place.far`, `loanHoldsUniqMut` on what the root held as the borrow was made, `Loan.way`, not on what it holds now) is marked as it is made,
+reference read through a `mut` borrow (`Place.far`, `loanHoldsUniqMutOffLock` on what the root held as the borrow was made, `Loan.way`, not on what it holds now; the borrow of a lock's guard is not counted) is marked as it is made,
 its roots the locals along the way (`refway`, `loanRootsNote`), so a store through `r` reaches it.
 Such a place is `Place.uniway` too: its roots stay the way's locals, and a view into a collection
 under an owner (`***m`, an `&uni Uni[List]`) takes the collection as its container (`pwShapeLent`),

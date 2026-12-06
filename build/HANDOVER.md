@@ -1,33 +1,65 @@
-# Lane 3011 (row 1211) handover
+# HANDOVER lane 3073 (row 897) -> successor
 
-Brief: C:\Users\jondg\MyDrive\Incubator\Cone\Briefs\row-1211.md. Protocol: cone-agent-protocol.md (result file: C:/src/zz-lanes/3011/result.json).
-Worktree C:\src\cone-wt-3011, branch lane-3011-latency, base master 131e03ad1 (conec copied, no compiler change). Scratch: C:\src\zz-lat3011.
+Worktree C:/src/cone-wt-row897, branch row-897-lock-refway, base origin/master 4abaf56ee. Read the brief
+(Briefs/row-897.md) and the protocol, then this.
 
-## Done
-- Part A example `packages/stages/examples/piecelatency.cone` (committed cb49c41a3). Compiles, runs, digest ok on all arms.
-  Args: `<old|new|gen> <gz|raw> <pieces> <MB/s, 0=unpaced> [n] [delayMs]`. One output line:
-  `... | lat p50 p99 max over10ms | late p50 p99 max over10ms | first <us> us | MB/s X | ok` (microseconds).
-  Latency = tap-stage stamp minus SCHEDULED send (base = accept time + k*interval); `late` = actual write call minus scheduled.
-  First 20 pieces are warm-up, excluded. Tap = pass-through Transform between hash and file, in all arms (old: TransformStage, new: TransformPass, gen: transformed).
-  Per-piece gzip members (Deflater has no sync flush; judgement call). Piece = 64 KiB plaintext, wire piece smaller (gz); 32 distinct pieces cycled.
-  "old" = adapters (GenSource/TransformStage/HashStage) and "new" = TransformPass/HashPass/FileTo, both from today's master 131e03ad1 in the same program (not batch 1's f4b535af0 tree).
-- Delay check works: `new gz 3000 40 2 30` -> p99 lat 30 ms, over10ms 221 vs `new gz 3000 40` p99 3.9 ms, over10ms 10. (every 250th piece held 30 ms after its scheduled time; also gen n=2: p99 114 ms.)
-- Unpaced capacity (8000 pieces, 2 passes, MB/s, plain bytes; Windows, loaded-run -LrBuild so not timed): gz: old 843/854, new 758/851, gen n=0 373/454, n=1 731/553, n=2 788/885, n=4 903/907;
-  raw: old 1219/861, new 781/1026, gen n=0 791/721, n=1 951/1308, n=2 1020/1155, n=4 1289/960. Slowest = gen gz n=0 (~400). Plan: rates 40, 200, 360 MB/s (10/50/90 % of 400), 6000 pieces/row.
-  Windows timer looks about 1 ms not 15.6 (late p50 ~0.6 ms at 40 MB/s); verify in timed run.
-- Part B example `packages/h3driver/examples/latreq.cone` WRITTEN, NOT YET COMPILED SUCCESSFULLY (first compile hit name clash cstr -> renamed argText; fix not yet rebuilt/uncommitted).
-  Args: `<h1|h2|h3> <per second, 0=one at a time> <requests> <certs dir> [delayMs]`; certs dir e.g. C:/src/cone-wt-3011/packages/tls/tests/certs/ (needs server.pem, server.key, ca.pem).
-  Design: one Loop, client + server drivers (httpconn for h1/h2 cleartext, h2 by prior knowledge both sides; h3driver as latbench), request = GET with ~1 KiB query URL, answer 1 KiB; open-loop schedule (request k asked at start+k/rate, several at once if behind), latency = event timing.ended minus scheduled; late = ask time minus scheduled.
+## Done (committed in the branch head)
+- Fix: compiler/c/ir/flowloan.c, new static `loanHoldsUniqMutOffLock` (before `loanShapeRefView`): like
+  `loanHoldsUniqMut` but a uniq/frozen near loan whose place var is a lock guard (hidden local of Ref type with
+  `permHeldKind` perm; same test as flowpath.c `pwIsGuard`) is not counted. `loanShapeRefView` calls it, so a view
+  through `&mut *o` guard is no longer `refway`/marked; it takes the `else l->refcont = container` path as the `&*o` view does.
+- Tests: `collection_store_uni_held_shared_success` (`locked` now `&mut *o`, plus `lockedRead`, `lockedBoth` run from main,
+  `.out` gets `16` = 7+7+2 pushes, hand-checked); new reject scenario `collection_flow_lock_guard_view`
+  (4 x ErrorFrozen, cases.toml entry appended at the end, diagnostics = 4).
+- Docs: compiler/c/doc/phases/flow.md (two passages: ~985 and ~2794) updated. Manual sentence in mem-shape.html:575 already
+  says it; no change needed.
+- Results with the fix (all pass): `collection_flow_lock_guard_view`, `collection_flow_store_ref_second_name`,
+  `collection_flow_store_uni_held_shared` (reject), `collection_store_uni_held_shared_success` and
+  `collection_store_ref_second_name_success` (run). Log build/coll-3073-0912.log, build/coll-3073-0925.log.
+- Probe table (C:/src/zz-row897/p, cmp.sh; base = baseline conec at C:/src/zz-row897/base/conec.exe):
+  newly accepted only: s1 (`*k = lst()`, was 1426), s2 (`k.clear()`), s3 (`w=&mut *k; w.push`), s7 (`(**k).push` through a
+  `&mut &uni List` parameter k — NOTE see Question below), ok.cone (the brief's program, was 1339).
+  Still refused (same code as base): u1 `**g = ..`, u2 `*g = ..`, u6, u7 (still 1168; base also gave 1339), u8, s5, s6 (`g.push`), bad.cone (`(**g).push`) = 1168.
+  s4 (`let x = &**g; let v = &x[0]; k.push`) is 1339 on both: a still-false refusal, via another path; out of scope, report.
+  u3/u4/u5/bad2 (a second guard `&mut *o`/`&mut *o2` then push, while v live): accepted on base AND fix (pre-existing; a re-lock is a
+  deadlock, not memory unsafety; report as noticed).
+- ASan (assumption A, accepted forms): C:/src/zz-row897/asan/asanok.cone, run through asan.py (my copy; added synchronization.lib):
+  the brief's program and a used-then-pushed-through-the-guard form run clean, output 7 / 1 / 11 (hand-checked), exit 0.
+  Compiled with the fixed conec; `congo run asanok.cone` also prints 7 1 11.
+
+## Question to check before the PR (assumption A/B)
+s7 newly accepted: `k: &mut &uni List[i32]` and `(**k).push(1)` while a lock-guard view `v` is live. Is that sound? `k`'s `&uni`
+cannot point at the list behind the lock's `&uni` (two `&uni` to one list are impossible), so it should be. If you doubt it,
+ASan it, or stop and ask design chat per the brief.
 
 ## Left
-1. Run piece compile: `pwsh -NoProfile -File C:/src/zz-cone-module-tools/loaded-run.ps1 -LrBuild -LrLane 3011 pwsh -NoProfile -File C:/src/zz-lat3011/run1.ps1 packages/h3driver/examples/latreq.cone h1 1000 3000 <certs dir>` (run1.ps1 wraps vcvars + LIB/CONE_DEPS + congo run --release). Fix compile errors, check h1/h2/h3 each give bad 0; do the delay check (delayMs arg); find max rate with rate 0 per protocol; choose 1000/s and 10000/s (or lower). Commit.
-2. Write round scripts in C:\src\zz-lat3011 (model: C:\src\zz-lane1675\round.ps1/batch1.ps1/summarize.ps1): one round = A: 12 rows (old,new,gen n=0,1,2,4 x gz,raw) x rates 40,200,360 with 6000 pieces, rotated per round; B: h1,h2,h3 x two rates; prints one line each with CPU load (`[cpu a/b %]`). 5 Windows rounds each its own `loaded-run.ps1 -LrTimed -LrLane 3011` window (<60 min each), alternated order; summary script giving median/min-max over rounds of p50/p99/max/over10ms/late/first per row. Round est. ~6-8 min.
-   Could use timed-request.json (outcome checkpoint, timed true) if a successor should wait for the dispatcher's quiet window; else run via loaded-run -LrTimed directly.
-3. Linux (3 rounds): commit+push branch (git push origin lane-3011-latency), upload as lane 1675's linux-build.sh does (git archive over ssh to ubuntu@40.87.21.70, key ~/.ssh/id_ed25519_azure_jondgoodwin, build conec with cmake under caps) and run through linuxlock.sh (take exclusive for timed), caps `systemd-run --user --scope -q -p MemoryMax=1200M -p MemorySwapMax=0 nice -n 19 ionice -c3`; report the server's load average. Scripts to copy: C:\src\zz-lane1675\linux-run.sh, linux-remote.sh, linux-build.sh. Rates on Linux: derive from Linux's own slowest throughput (run cap.ps1-like unpaced first); certs path for latreq on Linux = repo packages/tls/tests/certs/.
-4. Results report (a .md in Incubator\Cone\Ruminations, e.g. aio-latency-results-2026-12-05.md): tables p50/p99/max/over10ms per version, rate, protocol; MB/s used; pacer lateness beside each; first-piece latency; delay-check row; CPU load; overlap statement; answers to: does run-ahead cost latency at low rates; do generators add latency vs old; how much of Windows p99 is the send timer (compare late vs lat). Then PR (examples only, no gate beyond suite? brief: "test-only gate if an example lands") or report-only per dispatcher; result.json outcome pr or report.
+1. Full language suite with the fix: `pwsh -NoProfile -File C:\src\zz-cone-module-tools\loaded-run.ps1 -LrBuild -LrLane 3073 build\suite.bat`
+   (build\suite.bat sets VS env + `--compile-timeout 300 -j 4`; without VS env the run tests skip, and with the default 20 s
+   compile timeout the loaded machine fails ~41 tests: 2910 scenarios, 41 failed from "compiler timed out after 20s" in the baseline
+   attempt, build/suite-3073-base.log). A fix run was started in the background (build/suite-3073-fix.log): it may have been
+   killed with the lane; check its tail, re-run if it has no summary line. Run it with `Tee-Object`/`*>` to a NEW log file
+   per run. Baseline for comparison needs the same flags: `build\suite.bat --allow-stale --conec C:\src\zz-row897\base\conec.exe --conestd C:\src\zz-row897\base\conestd.lib`
+   (conec in the worktree build dir is the FIX build; the base copy is the baseline).
+2. B: newly-refused count: `pwsh C:\src\zz-row897\count.ps1 fix` (copies the build compiler, runs check_all.py over the Cone Congo and
+   all package tests/examples with --check, then pegasus-check.ps1). Expect 0 errors (baseline 1804 programs checked, 177 packages, 0 failed
+   in lane 1147's run). Run it in the background with a long timeout (one run is long).
+3. Matrix: `python C:\src\zz-row897\matrix.py` (paths already set: master and h881 = baseline, merged = worktree build). The original has no lock
+   forms, so also add lock ways or state that it shows zero change (nothing there reads through a lock); report "nothing refused by master accepted
+   except the lock family" from the probe table above plus the matrix result.
+4. Mutant: temporarily change `loanHoldsUniqMutOffLock(held)` back to `loanHoldsUniqMut(held)` in `loanShapeRefView`, rebuild
+   (`loaded-run.ps1 -LrBuild -LrLane 3073 build\cone-build.bat`, run from PowerShell), run
+   `build\suite.bat collection_store_uni_held_shared_success` -> expect it to fail with 1339 (compile error); then restore and rebuild. Do the
+   mutant LAST, after steps 1-3 (the build dir's conec.exe is shared by them).
+5. `test_congo.py`, the Cone Congo (`python congo.py build` in tools\congo, then `test_congo.py` with CONGO_EXE) — the compiler changed; the packages gate is
+   FULL = the session's (list that reach in the report).
+6. `git fetch origin`, merge origin/master, rebuild, re-run collection tests, `git status --ignored test/ packages/`, commit
+   (message ends `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>`), push, `gh pr create --base master` (body ends with
+   the Claude Code line); report must contain A (ASan, probe table), B (count, matrix), phase start/end times (started 08:30, fix built ~09:05,
+   ASan done 09:35), CPU load: the machine ran a gate (gate-train, gate-test) beside every run; nothing timed.
+7. Write C:/src/zz-lanes/3073/result.json (see protocol, "Result file").
 
 ## Judgement calls so far
-- Per-piece gzip members instead of sync flush (Deflater lacks it; header says "left out"). Piece = 64 KiB of plaintext; the wire piece is smaller.
-- A tap stage (pass-through) sits between hash and file in every arm to stamp the byte count; adds one stage to all.
-- Versions are old/new adapters from today's master plus gen n, not batch 1's f4b535af0 tree.
-- Part B: new example latreq.cone (one file for all three protocols) beside latbench, which is unchanged. "1 KiB request" = ~1 KiB URL query.
+- Exempt on the loan's place var being a lock guard, only near (non-`LoanFar`) loans, mirroring `pwWayWritten`; `loanHoldsUniqMut` (also used at
+  flowpath.c:3531) left unchanged, so nothing else moves.
+- New reject test name `collection_flow_lock_guard_view` (the brief named none).
+- Added `lockedRead` and `lockedBoth` to the success test: the `&*o` form stays covered and the program is run.
