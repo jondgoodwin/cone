@@ -246,9 +246,15 @@ set(CONESTD_CONE
 	${CMAKE_SOURCE_DIR}/packages/conestd/floattables.cone
 	${CMAKE_SOURCE_DIR}/packages/conestd/hash.cone
 	${CMAKE_SOURCE_DIR}/packages/conestd/math32aeg.cone
+	${CMAKE_SOURCE_DIR}/packages/conestd/math32exp.cone
+	${CMAKE_SOURCE_DIR}/packages/conestd/math32hyp.cone
+	${CMAKE_SOURCE_DIR}/packages/conestd/math32inv.cone
 	${CMAKE_SOURCE_DIR}/packages/conestd/math32pow.cone
 	${CMAKE_SOURCE_DIR}/packages/conestd/math32trig.cone
 	${CMAKE_SOURCE_DIR}/packages/conestd/math64.cone
+	${CMAKE_SOURCE_DIR}/packages/conestd/math64exp.cone
+	${CMAKE_SOURCE_DIR}/packages/conestd/math64hyp.cone
+	${CMAKE_SOURCE_DIR}/packages/conestd/math64inv.cone
 	${CMAKE_SOURCE_DIR}/packages/conestd/math64tables.cone
 	${CMAKE_SOURCE_DIR}/packages/conestd/panic.cone
 	${CMAKE_SOURCE_DIR}/packages/conestd/rawblocks.cone
