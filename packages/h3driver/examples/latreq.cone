@@ -1,0 +1,316 @@
+// Latency of a small request on HTTP/1.1, HTTP/2 and HTTP/3 over loopback, paced (row 1211; beside latbench, which
+// times 100 responses one after another on HTTP/3). One client, one connection, a GET whose URL carries about 1 KiB
+// of query, answered 200 with 1 KiB. Server and client are on one Loop and one thread (as latbench and httpclient's
+// bench), cleartext for HTTP/1.1 and HTTP/2 (by prior knowledge), QUIC for HTTP/3.
+//
+//   congo run --release packages/h3driver/examples/latreq.cone -- <h1|h2|h3> <per second, 0 = one at a time> <requests> <certs dir> [delayMs]
+//
+// Request k is asked for at its SCHEDULED time (start + k / rate), however late the loop is (several at once when it
+// is behind), and its latency is the client's 'ended' stamp for its whole 1 KiB answer minus that scheduled time, so
+// a loop held up by the timer, the server or the client shows in the latency: no coordinated omission. "late" is
+// when the program asked for it minus the scheduled time (the pacing timer's own lateness, which is lp.poll's wait
+// on a timer). The first 200 requests (warm: one at a time) and the first 50 paced ones are not counted. With a
+// rate of 0 the requests go one at a time as fast as they will: that is the most a protocol sustains on this loop.
+// delayMs (the check): every 250th request is asked for that long after its time; its latency must show it.
+// The certs dir holds the tls package's server.pem, server.key and ca.pem (packages/tls/tests/certs/).
+// Figures in microseconds, one line.
+
+mod latreq;
+
+import stdio use *;
+import fs;
+import path use Path;
+import collections use List, String;
+import time use Instant, Duration;
+import iobuf use *;
+import iocore use Loop, SocketAddr, Completion, forever;
+import http use *;
+import httpconn;
+import tls;
+import quic;
+import h3driver;
+import httpclient use *;
+
+const bodySize = 1024usize;
+const skipPaced = 50usize;
+
+fn readText(dir: &str, name: &str) String {
+  var p = String.from(dir);
+  p.append(name);
+  var out = String();
+  match fs.readFile(&Path.fromString(p)) {
+    case var Ok(r) {out <-> r;}
+    case let Err(e) {}
+  }
+  out
+}
+
+fn digits(p: *u8) u64 {
+  var n = 0u64;
+  var q = p;
+  while *q >= 48u8 && *q <= 57u8 {
+    n = n * 10u64 + u64.from(*q - 48u8);
+    q = q + 1usize;
+  }
+  n
+}
+
+fn argText(p: *u8) String {
+  var s = String();
+  var q = p;
+  while *q != 0u8 { s.appendByte(*q); q = q + 1usize; }
+  s
+}
+
+fn portOf(drv: &mut httpconn.Driver, lp: &Loop, r: Result[httpconn.ListenerId, iocore.IoError]) u16 {
+  var port = 0u16;
+  match r {
+    case let Ok(l) {
+      match drv.localAddr(lp, l) {
+        case let Ok(a) {port = a.port();}
+        case let Err(e) {}
+      }
+    }
+    case let Err(e) {}
+  }
+  port
+}
+
+// The HTTP/3 server's side of one request: 200 with bodySize bytes, whole
+fn serve3(h3: &mut h3driver.Driver, lp: &mut Loop) {
+  var evs = List[h3driver.Event]();
+  h3.pump(lp, &mut evs);
+  var k = 0usize;
+  while k < evs.len() {
+    let e = &mut evs[k];
+    k = k + 1usize;
+    if e.kind == h3driver.EventKind.Data {
+      h3.release(e.req, e.buf.len());
+    } else if e.kind == h3driver.EventKind.End {
+      h3.respond(e.req, ResponseHead.make(200u16), BodyLength.sized(u64.from(bodySize)));
+      var b = IoBuf(bodySize);
+      b.setLen(bodySize);
+      match h3.sendData(e.req, b) {
+        case let Some(back) {}
+        case is None[IoBuf] {}
+      }
+      h3.finish(e.req);
+    }
+  }
+}
+
+fn serve1(sdrv: &mut httpconn.Driver, lp: &mut Loop, sevs: &uni List[httpconn.Event]) {
+  sdrv.pump(lp, sevs);
+  var k = 0usize;
+  while k < sevs.len() {
+    let e = &mut sevs[k];
+    if e.kind == httpconn.EventKind.Request {
+      sdrv.respond(e.req, ResponseHead.make(200u16), BodyLength.sized(u64.from(bodySize)));
+      var b = IoBuf(bodySize);
+      b.setLen(bodySize);
+      sdrv.sendData(e.req, b);
+      sdrv.finish(e.req);
+    }
+    k = k + 1usize;
+  }
+  sevs.clear();
+}
+
+fn pct(v: &List[u64], p: usize) u64 {
+  if v.len() == 0usize { return 0u64; }
+  var i = v.len() * p / 100usize;
+  if i >= v.len() { i = v.len() - 1usize; }
+  v[i]
+}
+
+fn report(label: &str, v: &List[u64]) {
+  var s = List[u64]();
+  s.appendSlice(v.view());
+  s.sort();
+  var over = 0u64;
+  var i = 0usize;
+  while i < s.len() { if s[i] > 10000u64 { over += 1u64; } i += 1usize; }
+  printStr(label);
+  printStr(" p50 "); printUInt(pct(&s, 50usize));
+  printStr(" p99 "); printUInt(pct(&s, 99usize));
+  printStr(" max "); printUInt(if s.len() > 0usize {s[s.len() - 1usize]} else {0u64});
+  printStr(" over10ms "); printUInt(over);
+}
+
+fn main(argc: i32, argv: **u8) i32 {
+  var proto = 1u32;
+  var rate = 1000u64;
+  var total = 4000u64;
+  var certs = String.from("../../../../../tls/tests/certs/");
+  var delayMs = 0u64;
+  if argc > 1i32 { let c = *(*(argv + 1usize) + 1usize); proto = if c == '2' {2u32} else if c == '3' {3u32} else {1u32}; }
+  if argc > 2i32 { rate = digits(*(argv + 2usize)); }
+  if argc > 3i32 { total = digits(*(argv + 3usize)); }
+  if argc > 4i32 { certs = argText(*(argv + 4usize)); }
+  if argc > 5i32 { delayMs = digits(*(argv + 5usize)); }
+  let interval = if rate == 0u64 {0u64} else {1000000000u64 / rate};
+
+  var lp = Loop.mustMake();
+  var sdrv = httpconn.Driver.make(httpconn.Config.make());
+  var h3 = h3driver.Driver.make(h3driver.Config.make());
+  var cfg = Config.make();
+  var base = String();
+  if proto == 3u32 {
+    var up = 0u16;
+    var cp = certs.clone();
+    cp.append("server.pem");
+    var kp = certs.clone();
+    kp.append("server.key");
+    let cert = Path.fromString(cp);
+    let key = Path.fromString(kp);
+    match quic.Context.server(quic.Config.make(), &cert, &key) {
+      case let Ok(ctx) {
+        match h3.listen(&mut lp, SocketAddr.localhost(0u16), ctx, 7u64) {
+          case let Ok(l) {
+            match h3.localAddr(&lp, l) {
+              case let Ok(a) {up = a.port();}
+              case let Err(e) {}
+            }
+          }
+          case let Err(f) {}
+        }
+      }
+      case let Err(e) {}
+    }
+    if up == 0u16 { printStr("the HTTP/3 server could not listen (certs dir?)\n"); return 1i32; }
+    cfg.tlsConfig.verify = tls.Verifier.roots(readText(certs.view(), "ca.pem").view());
+    cfg.tlsConfig.offline = true;
+    cfg.http3 = Some[&fn(t: &tls.ClientConfig) Uni[Http3]](&h3driver.plugin);
+    base = String.from("https://127.0.0.1:");
+    base.appendUInt(u64.from(up));
+    cfg.http3Origins.push(base.clone());
+  } else {
+    var scfg = httpconn.Config.make();
+    if proto == 2u32 { scfg.h2PriorKnowledge = true; cfg.conn.h2PriorKnowledge = true; }
+    sdrv = httpconn.Driver.make(scfg);
+    let port = portOf(&mut sdrv, &lp, sdrv.listen(&mut lp, SocketAddr.localhost(0u16), httpconn.Sink.Here(1u64)));
+    base = String.from("http://127.0.0.1:");
+    base.appendUInt(u64.from(port));
+  }
+  base.append("/x?p=");
+  var pad = 0usize;
+  while pad < 1000usize { base.append("a"); pad += 1usize; }
+  var cl = Client.make(cfg);
+
+  var out = List[Event]();
+  var sevs = List[httpconn.Event]();
+  var comps = List[Completion]();
+  var asked = List[u64]();       // when request k was asked for (steady ns)
+  var ended = List[u64]();       // when its answer ended, 0 until then
+  var got = List[u64]();
+  var good = List[bool]();
+  var k0 = 0u64;
+  while k0 < total + 300u64 { asked.push(0u64); ended.push(0u64); got.push(0u64); good.push(false); k0 += 1u64; }
+  let warm = 200u64;
+  var issued = 0u64;             // requests asked for
+  var finished = 0u64;
+  var start = Instant.now();
+  var late = List[u64]();
+  var wait = Instant();
+  let all = warm + total;
+  while finished < all {
+    var due = false;
+    if issued < all {
+      if issued < warm || rate == 0u64 {
+        due = issued == finished;          // one at a time
+        if issued == warm && rate != 0u64 { start = Instant.now() + Duration.fromMillis(2i64); }
+      } else {
+        if issued == warm { start = Instant.now() + Duration.fromMillis(2i64); }
+        let sched = start + Duration.fromNanos(i64.from(interval * (issued - warm)));
+        due = Instant.now() >= sched;
+        wait = sched;
+      }
+    }
+    while due {
+      if delayMs > 0u64 && issued >= warm && (issued - warm) % 250u64 == 5u64 && rate != 0u64 {
+        lp.poll(Instant.now() + Duration.fromMillis(i64.from(delayMs)), &mut comps);
+        var q = 0usize;
+        while q < comps.len() { if !cl.complete(&mut lp, &mut comps[q]) { if proto == 3u32 { h3.complete(&mut lp, &mut comps[q]); } else { sdrv.complete(&mut lp, &mut comps[q]); } } q += 1usize; }
+        comps.clear();
+      }
+      let at = u64.from(Instant.now().nanos());
+      asked[usize.from(issued)] = at;
+      cl.get(&mut lp, base.view(), Sink.Here(issued + 1u64));
+      if issued >= warm && rate != 0u64 {
+        let sched = u64.from(start.nanos()) + interval * (issued - warm);
+        late.push((if at > sched {at - sched} else {0u64}) / 1000u64);
+      }
+      issued += 1u64;
+      due = false;
+      if issued < all && issued >= warm && rate != 0u64 {
+        let sched = start + Duration.fromNanos(i64.from(interval * (issued - warm)));
+        due = Instant.now() >= sched;
+        wait = sched;
+      }
+    }
+    cl.pump(&mut lp, &uni out);
+    if proto == 3u32 { serve3(&mut h3, &mut lp); } else { serve1(&mut sdrv, &mut lp, &uni sevs); }
+    var limit = Instant.now() + Duration.fromMillis(100i64);
+    let a = cl.wakeAt();
+    if a < limit { limit = a; }
+    let b = if proto == 3u32 {h3.wakeAt()} else {sdrv.wakeAt()};
+    if b < limit { limit = b; }
+    if issued < all && issued >= warm && rate != 0u64 && wait < limit { limit = wait; }
+    if out.len() > 0usize { limit = Instant(); }
+    lp.poll(limit, &mut comps);
+    var k = 0usize;
+    while k < comps.len() {
+      let c = &mut comps[k];
+      if !cl.complete(&mut lp, c) {
+        if proto == 3u32 { h3.complete(&mut lp, c); } else { sdrv.complete(&mut lp, c); }
+      }
+      k = k + 1usize;
+    }
+    comps.clear();
+    if proto == 3u32 { serve3(&mut h3, &mut lp); } else { serve1(&mut sdrv, &mut lp, &uni sevs); }
+    cl.pump(&mut lp, &uni out);
+    k = 0usize;
+    while k < out.len() {
+      let e = &mut out[k];
+      k = k + 1usize;
+      let i = usize.from(e.token - 1u64);
+      if e.kind == EventKind.Data {
+        got[i] = got[i] + u64.from(e.buf.len());
+        cl.release(e.id, e.buf.len());
+      } else if e.isTerminal() {
+        ended[i] = u64.from(e.timing.ended.nanos());
+        good[i] = e.kind == EventKind.Done && got[i] == u64.from(bodySize);
+        finished += 1u64;
+      }
+    }
+    out.clear();
+  }
+  var lat = List[u64]();
+  var bad = 0u64;
+  var i = usize.from(warm);
+  let n0 = usize.from(warm);
+  while i < usize.from(all) {
+    if !good[i] { bad += 1u64; }
+    let sched = u64.from(start.nanos()) + interval * u64.from(i - n0);
+    if i >= n0 + skipPaced || rate == 0u64 {
+      let from = if rate == 0u64 {asked[i]} else {sched};
+      lat.push((if ended[i] > from {ended[i] - from} else {0u64}) / 1000u64);
+    }
+    i += 1usize;
+  }
+  var lateKept = List[u64]();
+  var j = skipPaced;
+  while j < late.len() { lateKept.push(late[j]); j += 1usize; }
+  cl.abortAll(&mut lp);
+  if proto == 3u32 { h3.abortAll(&mut lp); } else { sdrv.abortAll(&mut lp); }
+  printStr("h"); printUInt(u64.from(proto)); printStr(" rate "); printUInt(rate); printStr("/s requests "); printUInt(total);
+  printStr(" | lat "); report("", &lat);
+  printStr(" | late "); report("", &lateKept);
+  printStr(" | bad "); printUInt(bad);
+  if rate == 0u64 {
+    let ns = u64.from((Instant.now() - start).nanos());
+    printStr(" | per second "); printUInt(all * 1000000000u64 / (if ns > 0u64 {ns} else {1u64}));
+  }
+  printStr("\n");
+  if bad == 0u64 {0i32} else {1i32}
+}

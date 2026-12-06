@@ -1,5 +1,5 @@
-// A plain stress test, not a guard: many streamTo fetches at once to sinks that
-// give buffers back as hard as they can (some a buffer or two late); every byte
+// A plain stress test, not a guard: many walked fetches at once by walkers that
+// let each piece go as hard as they can (some a buffer or two late); every byte
 // is checked and every buffer must come home. It was written to show address
 // reuse in the per-buffer 'lent' records (a block given back being issued to the
 // service thread's next receive before its release job ran). Seven runs on the
@@ -21,7 +21,7 @@ import httpclient use Request;
 import actors;
 import aio use IoLimits;
 import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpHandler, HttpRequest, HttpResponse;
-import stages use ChunkSink, ChunkSource, Ending, PieceItem;
+import stages use PieceItem;
 
 fn yes(b: bool) &str {if b {"yes"} else {"NO"}}
 
@@ -113,60 +113,47 @@ actor Acceptor {
   }
 }
 
-// A sink that checks each chunk and gives it back, 'behind' buffers late
-// (0: at once)
-actor Giver is ChunkSink {
-  up: Option[ChunkSource];
-  behind: usize;
-  held: Deque[IoBuf];
-  at: u64;
-
-  pub fn init(self: &new, behind: usize) {
-    *self = Self(up: None[ChunkSource], behind: behind, held: Deque[IoBuf](), at: 0u64);
-  }
-
-  pub async fn attach(self, source: ChunkSource) {
-    up = Some[ChunkSource](source);
-  }
-
-  fn giveNow(self: &mut, b: IoBuf) {
-    match &up {
-      case let &Some(u) { u.giveBack(b); }
-      case is None {}
-    }
-  }
-
-  pub async fn accept(self, c: IoBuf) {
-    let v = c.view();
-    var bad = 0u64;
-    var i = 0usize;
-    while i < v.len {
-      if v[i] != u8.from((at + u64.from(i)) % 251u64) {bad = bad + 1u64;}
-      i = i + 1usize;
-    }
-    at = at + u64.from(v.len);
-    if bad > 0u64 {tally.bad.add(bad);}
-    held.push(c);
-    while held.len() > behind {
-      match held.popFront() {
-        case let Some(b) {self.giveNow(b);}
-        case is None {}
-      }
-    }
-  }
-
-  pub async fn end(self, how: Ending) {
-    each b in held.drain() { self.giveNow(b); }
-    tally.bytes.add(at);
-    tally.finished.add(1u64);
-  }
-}
-
+// A walker that checks each piece and lets it go (drops it), 'behind' pieces late (0: at once)
 actor Fetcher {
   client: HttpClient;
 
-  pub async fn run(self, u: String, sink: ChunkSink) {
-    let r = await client.streamToIn(Request.get(u.view()), sink, IoLimits.none());
+  pub async fn run(self, u: String, behind: usize) {
+    let r = await client.streamIn(Request.get(u.view()), IoLimits.none());
+    match r {
+      case let Ok(bs) {
+        var held = Deque[IoBuf]();
+        var at = 0u64;
+        var going = true;
+        while going {
+          let step = await bs.body.next(None[IoBuf]);
+          match step {
+            case let Some(item) {
+              match item {
+                case let Ok(c) {
+                  let v = c.view();
+                  var bad = 0u64;
+                  var i = 0usize;
+                  while i < v.len {
+                    if v[i] != u8.from((at + u64.from(i)) % 251u64) {bad = bad + 1u64;}
+                    i = i + 1usize;
+                  }
+                  at = at + u64.from(v.len);
+                  if bad > 0u64 {tally.bad.add(bad);}
+                  held.push(c);
+                  while held.len() > behind {_ = held.popFront();}
+                }
+                case let Err(e) {going = false;}
+              }
+            }
+            case is None {going = false;}
+          }
+        }
+        each b in held.drain() {}
+        tally.bytes.add(at);
+        tally.finished.add(1u64);
+      }
+      case let Err(e) {}
+    }
   }
 }
 
@@ -193,13 +180,13 @@ fn main() i32 {
     let port = take[u16](&mut prx, 0u16);
     var k = 0u64;
     while k < fetches {
-      let sink = Giver(usize.from(k % 3u64));
+      
       let f = Fetcher(HttpClient.standard());
-      f.run(url(port, "/big/2097152"), sink);
+      f.run(url(port, "/big/2097152"), usize.from(k % 3u64));
       k = k + 1u64;
     }
     waitFor(&tally.finished, fetches);
-    printStr("24 concurrent 2 MiB fetches, sinks giving back at once or a buffer or two late: all ended ");
+    printStr("24 concurrent 2 MiB fetches, walkers letting go at once or a buffer or two late: all ended ");
     printStr(yes(tally.finished.load() == fetches));
     printStr(", every byte ");
     printStr(yes(tally.bytes.load() == fetches * each_ && tally.bad.load() == 0u64));
