@@ -3,7 +3,8 @@
 // The one-shot helpers: the data in memory, the stream out. Each runs a
 // Deflater to the end of its input; and if the compressed form comes out
 // bigger than storing the data would be, they store it instead (the
-// streaming Deflater cannot, see compress.cone).
+// streaming Deflater cannot, see compress.cone). If the buffer pool's bound is reached while compressing,
+// they panic with iobuf's out-of-memory message and never return a cut-short stream.
 
 // Compress to a raw DEFLATE stream at 'level' (0 stored; 1 fixed Huffman and
 // the fastest; 2 to 9 dynamic Huffman, slower and smaller the higher; negative
@@ -24,6 +25,7 @@ fn rawInto(data: &Array[u8], level: i32, out: &mut List[u8]) {
     out.reserve(data.len / 4usize + 1024usize);
     var d = Deflater.make(Format.Raw, level);
     d.wholeInto(data, out);
+    if d.failure().isTrue() { poolRefused(); }
     // Data that does not compress is stored, as zlib does
     if out.len() - start <= data.len + 5usize * (data.len / 65535usize + 1usize) { return; }
     out.truncate(start);
@@ -40,6 +42,13 @@ fn rawInto(data: &Array[u8], level: i32, out: &mut List[u8]) {
     st = d.pull(&mut buf);
     out.appendSlice(&buf.view()[pre ..< buf.len()]);
   }
+  if st == Status.Failed { poolRefused(); }
+}
+
+// The buffer pool refused a block while compressing: a one-shot function has no way to answer that, and
+// must not return a stream cut short, so it stops the program with iobuf's own message
+fn poolRefused() {
+  panic("iobuf: out of memory: the buffer pool's bound on bytes held from the OS (maxBytes, 64 MiB unless set) is reached, or the OS refused; a program that needs more raises the bound at start-up with iobuf.setLimits(maxBytes, keepBytes)");
 }
 
 // Compress to a zlib stream (header, DEFLATE, Adler-32), 32 KiB window,
