@@ -36,9 +36,10 @@
 // THE LIMITS. An entry that declares no size is bounded by 'entryLimit' (1 GiB at first) and the central
 // directory by 'maxDirectory' (16 MiB at first), as ArchiveStream's own setEntryLimit and setMaxDirectory.
 //
-// THE OTHER WAY, an archive written from an actor, is in zipsource.cone: ZipSource, a ChunkSource over a
-// zipfile.ZipWriter, and saveTo, which writes one to a file through stageio's fileSink. An archive in memory
-// extracted to a folder from an actor is in extractor.cone: Extractor, and extract over zipfile.planExtract.
+// THE OTHER WAY, an archive written from an actor, is in zipsource.cone: saveTo, which walks a generator over a
+// zipfile.ZipWriter into a file through stageio's fileSink. An archive in memory extracted to a folder from an
+// actor is in extractor.cone: extract, over zipfile.planExtract, a fileSink walking a generator over each large
+// entry.
 
 mod archivestage;
 
@@ -49,21 +50,11 @@ import fs;
 import iocore use Access;
 import aio use File;
 import actors;
-import sync use Oneshot, OneshotSender, OneshotReceiver;
-import stages use ChunkSink, ChunkSource, Ending, ChunkWindow, ChunkPool, defaultPool, linkWindow, linkBytes, sinkStream,
-  PieceGen, Substream, StreamSplitter, StreamSplitStep, splitStream, substreamCap;
+import sync use Arc, Oneshot, OneshotSender, OneshotReceiver;
+import stages use ChunkPool, PieceGen, PieceItem, cutError, Substream, StreamSplitter, StreamSplitStep, splitStream,
+  substreamCap;
 import stageio use fileSink;
 import zipfile;
-
-// An error's text as an error of its own (an AnyError cannot be copied)
-fn textOf(e: &AnyError) AnyError {
-  var text = String();
-  {
-    var w = text.textOut();
-    e.report(&uni w);
-  }
-  AnyError.msg(text.view())
-}
 
 // zipfile's ArchiveStream as a stages Splitter
 struct ZipSplitter is StreamSplitter[zipfile.Local], Move {
