@@ -1,33 +1,33 @@
-# Lane 3011 (row 1211) handover
+# Row 1041 handover (lane 3072)
 
-Brief: C:\Users\jondg\MyDrive\Incubator\Cone\Briefs\row-1211.md. Protocol: cone-agent-protocol.md (result file: C:/src/zz-lanes/3011/result.json).
-Worktree C:\src\cone-wt-3011, branch lane-3011-latency, base master 131e03ad1 (conec copied, no compiler change). Scratch: C:\src\zz-lat3011.
+Brief: C:\Users\jondg\MyDrive\Incubator\Cone\Briefs\row-1041.md. Worktree C:\src\cone-wt-row1041, branch lane-3072-row1041,
+head b6b0f8910719ca8324dffac1bafda26730cd6195 (pushed, no PR yet). Base master 4abaf56ee. Checkpoint: C:\src\zz-lane-checkpoints\lane-3072.md.
 
 ## Done
-- Part A example `packages/stages/examples/piecelatency.cone` (committed cb49c41a3). Compiles, runs, digest ok on all arms.
-  Args: `<old|new|gen> <gz|raw> <pieces> <MB/s, 0=unpaced> [n] [delayMs]`. One output line:
-  `... | lat p50 p99 max over10ms | late p50 p99 max over10ms | first <us> us | MB/s X | ok` (microseconds).
-  Latency = tap-stage stamp minus SCHEDULED send (base = accept time + k*interval); `late` = actual write call minus scheduled.
-  First 20 pieces are warm-up, excluded. Tap = pass-through Transform between hash and file, in all arms (old: TransformStage, new: TransformPass, gen: transformed).
-  Per-piece gzip members (Deflater has no sync flush; judgement call). Piece = 64 KiB plaintext, wire piece smaller (gz); 32 distinct pieces cycled.
-  "old" = adapters (GenSource/TransformStage/HashStage) and "new" = TransformPass/HashPass/FileTo, both from today's master 131e03ad1 in the same program (not batch 1's f4b535af0 tree).
-- Delay check works: `new gz 3000 40 2 30` -> p99 lat 30 ms, over10ms 221 vs `new gz 3000 40` p99 3.9 ms, over10ms 10. (every 250th piece held 30 ms after its scheduled time; also gen n=2: p99 114 ms.)
-- Unpaced capacity (8000 pieces, 2 passes, MB/s, plain bytes; Windows, loaded-run -LrBuild so not timed): gz: old 843/854, new 758/851, gen n=0 373/454, n=1 731/553, n=2 788/885, n=4 903/907;
-  raw: old 1219/861, new 781/1026, gen n=0 791/721, n=1 951/1308, n=2 1020/1155, n=4 1289/960. Slowest = gen gz n=0 (~400). Plan: rates 40, 200, 360 MB/s (10/50/90 % of 400), 6000 pieces/row.
-  Windows timer looks about 1 ms not 15.6 (late p50 ~0.6 ms at 40 MB/s); verify in timed run.
-- Part B example `packages/h3driver/examples/latreq.cone` WRITTEN, NOT YET COMPILED SUCCESSFULLY (first compile hit name clash cstr -> renamed argText; fix not yet rebuilt/uncommitted).
-  Args: `<h1|h2|h3> <per second, 0=one at a time> <requests> <certs dir> [delayMs]`; certs dir e.g. C:/src/cone-wt-3011/packages/tls/tests/certs/ (needs server.pem, server.key, ca.pem).
-  Design: one Loop, client + server drivers (httpconn for h1/h2 cleartext, h2 by prior knowledge both sides; h3driver as latbench), request = GET with ~1 KiB query URL, answer 1 KiB; open-loop schedule (request k asked at start+k/rate, several at once if behind), latency = event timing.ended minus scheduled; late = ask time minus scheduled.
+- narrow.patch did NOT apply (flowpath.c moved: row 1042 added `followed`/`parent`/`dsets` in `pwReachOwned`). Ported by hand:
+  `pwFieldsAloneHold` (before `pwReachOwned`) and, in the `for k` loop, `root = ptype is RefTag && pwIsBorrowed(ptype) && !loanUniqAlias(base) ? lent : NULL`
+  then after the row-1042 block: `if (id && loanShapeOwner(id) == NULL && pwFieldsAloneHold(root, found[k])) loanShapeOwnerSet(id, root, 1);`
+  (so row 1042's owner, where set, is not overwritten).
+- Compilers: build/base/conec.exe (master 4abaf56ee), build/new/conec.exe (patched). Built through loaded-run -LrBuild (build\cone-build.bat; do not write it with printf, backslashes get mangled).
+- Probes (C:\src\zz-lane1271\probes, `conec --check --path=C:/src/cone-wt-row1041/packages`): accept_gen 4 x 1339 -> 0 (accepted);
+  reject_ptr 26 x 1339 + 2 x 1426 = 28 unchanged (diagnostic lines identical base vs new); erased 2 unchanged (still refused);
+  reject_gen 25 unchanged; lentshaping, mini, narrow_* unchanged; erased_sk: the 1339 at line 26 goes (1500 on the closure stays; base also gave 1013).
+- Tests added: test/cases/collection/collection_flow_view_lent_other_struct_ok.cone (compile) and ..._reject.cone (28 diagnostics) + cases.toml entries. NOT YET RUN through run.py.
+- Doc: compiler/c/doc/phases/flow.md paragraph "Narrowed by what can alias the container (row 1041)".
+- ASan on the Linux server (linuxlock taken and released; load 0.2-1.7): files in C:\src\zz-lane3072-asan (drive.out has the log).
+  Branch b6b0f89: runnable accept program zz3072_accept 5/5 clean; zz3072_ptr (reject_ptr's two_push, run) and zz3072_erased refused by the branch.
+  Control (pre-1006 compiler 0cd86299d): zz3072_ptr and zz3072_erased each 5/5 heap-use-after-free. So the refused programs are real UAFs and the narrowing accepts only the clean ones.
 
 ## Left
-1. Run piece compile: `pwsh -NoProfile -File C:/src/zz-cone-module-tools/loaded-run.ps1 -LrBuild -LrLane 3011 pwsh -NoProfile -File C:/src/zz-lat3011/run1.ps1 packages/h3driver/examples/latreq.cone h1 1000 3000 <certs dir>` (run1.ps1 wraps vcvars + LIB/CONE_DEPS + congo run --release). Fix compile errors, check h1/h2/h3 each give bad 0; do the delay check (delayMs arg); find max rate with rate 0 per protocol; choose 1000/s and 10000/s (or lower). Commit.
-2. Write round scripts in C:\src\zz-lat3011 (model: C:\src\zz-lane1675\round.ps1/batch1.ps1/summarize.ps1): one round = A: 12 rows (old,new,gen n=0,1,2,4 x gz,raw) x rates 40,200,360 with 6000 pieces, rotated per round; B: h1,h2,h3 x two rates; prints one line each with CPU load (`[cpu a/b %]`). 5 Windows rounds each its own `loaded-run.ps1 -LrTimed -LrLane 3011` window (<60 min each), alternated order; summary script giving median/min-max over rounds of p50/p99/max/over10ms/late/first per row. Round est. ~6-8 min.
-   Could use timed-request.json (outcome checkpoint, timed true) if a successor should wait for the dispatcher's quiet window; else run via loaded-run -LrTimed directly.
-3. Linux (3 rounds): commit+push branch (git push origin lane-3011-latency), upload as lane 1675's linux-build.sh does (git archive over ssh to ubuntu@40.87.21.70, key ~/.ssh/id_ed25519_azure_jondgoodwin, build conec with cmake under caps) and run through linuxlock.sh (take exclusive for timed), caps `systemd-run --user --scope -q -p MemoryMax=1200M -p MemorySwapMax=0 nice -n 19 ionice -c3`; report the server's load average. Scripts to copy: C:\src\zz-lane1675\linux-run.sh, linux-remote.sh, linux-build.sh. Rates on Linux: derive from Linux's own slowest throughput (run cap.ps1-like unpaced first); certs path for latreq on Linux = repo packages/tls/tests/certs/.
-4. Results report (a .md in Incubator\Cone\Ruminations, e.g. aio-latency-results-2026-12-05.md): tables p50/p99/max/over10ms per version, rate, protocol; MB/s used; pacer lateness beside each; first-piece latency; delay-check row; CPU load; overlap statement; answers to: does run-ahead cost latency at low rates; do generators add latency vs old; how much of Windows p99 is the send timer (compare late vs lat). Then PR (examples only, no gate beyond suite? brief: "test-only gate if an example lands") or report-only per dispatcher; result.json outcome pr or report.
+1. Suite: `python test/run.py` with loaded-run -LrBuild -LrLane <N>, output `*> build\suite-<N>-<HHmm>.log` (a Tee pipe or a >10 min foreground timeout gets killed; use run_in_background with timeout 3000000). The machine was very loaded with gates (a suite that takes 15 s normally had run 20+ min at BelowNormal). Needs the two new tests to pass and counts to equal master's (no baseline recorded; run `build\base` is not suite-capable, so compare against failures only: any failure must be shown on master).
+2. Package/pegasus3d count of newly accepted / newly refused: `python C:\src\zz-lane1247\checkall2.py C:\src\cone-wt-row1041 C:\src\cone-wt-row1041\build\base\conec.exe C:\src\cone-wt-row1041\build\new\conec.exe none`
+   (the `none` stops it reading a stale only.txt). It caches per compiler in build\{base,new}\conec.exe.cache.jsonl, so it resumes. 2136 files; I killed it (my pid) at ~25 files done because under load it ran 1.5 files/min. Run it when the machine is quieter, possibly with `-LrBuild` dropped for normal priority if gates idle, or split. By construction the patch only gives more owners (narrower asks), so expect 0 newly refused.
+   Then `pwsh C:\src\zz-cone-module-tools\pegasus-check.ps1 C:\src\cone-wt-row1041` (reports refusals against the stored list; a drop is not reported, compare the printed total with the stored list's count).
+3. test_congo.py + Cone Congo (`python congo.py build` in tools\congo, then test_congo.py with CONGO_EXE) since the compiler changed; reach = everything (the session runs the full package gate).
+4. Merge origin/master, rebuild, rerun suite; `git status --ignored test/ packages/`; PR (`gh pr create --base master`), body ends with the Claude Code line; report to Ruminations\row-1041-report-2026-12-06.md (brief says so).
 
 ## Judgement calls so far
-- Per-piece gzip members instead of sync flush (Deflater lacks it; header says "left out"). Piece = 64 KiB of plaintext; the wire piece is smaller.
-- A tap stage (pass-through) sits between hash and file in every arm to stamp the byte count; adds one stage to all.
-- Versions are old/new adapters from today's master plus gen n, not batch 1's f4b535af0 tree.
-- Part B: new example latreq.cone (one file for all three protocols) beside latbench, which is unchanged. "1 KiB request" = ~1 KiB URL query.
+- Patch ported by hand (not applied); owner set only where none is set already (`loanShapeOwner(id) == NULL`), so row 1042's `followed` path wins.
+- erased_sk: lane 1271's marker variant; 1339 vanishes with the narrowing, 1500 on the lying closure still refuses (not in the brief; noted).
+- Two new tests named collection_flow_view_lent_other_struct_{ok,reject}; the reject one pins reject_ptr's 28 diagnostics (copied from the probe).
+- ASan positive control used 0cd86299d (pre-1006) as lane 1247 did, since 'refused programs cannot run' on the branch.
