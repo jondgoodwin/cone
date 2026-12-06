@@ -1113,6 +1113,26 @@ fn lxDequeue(lp: &mut Loop, ms: u32, out: &mut List[Completion]) usize {
 // Files, as jobs of the blocking pool
 // ---------------------------------------------------------------------------
 
+// Linux: a ReadAt or WriteAt of a worker-side file as a direct job on the files lane (no Loop): the record holds a
+// duplicate of the descriptor, and its pool thread answers it through the direct hook. 0, or the error number,
+// with the record as it was. After a 0 the record is the pool's
+pub fn startDirectFile(sh: &Shared, p: *OpCore, write: bool) u32 {
+  #if #os == .windows {errorInvalidParameter} #else {
+  let r = p as &mut OpCore;
+  if !write && r.bufRoom() == 0usize {return noRoom();}
+  let code, fd = sh.fileDup(r.handle);
+  if code != 0u32 {return code;}
+  r.jfd = fd;
+  r.lane = Lane(filesLane);
+  let rc = startDirect(p);
+  if rc != 0u32 {
+    sysClose(fd);
+    r.jfd = -1i32;
+  }
+  rc
+  }
+}
+
 /// A ReadAt or WriteAt: a job on the files lane, the record holding a
 // duplicate of the descriptor ('jfd', closed when the job is home), so that
 // closing the handle while it runs is harmless. The record goes away, its
