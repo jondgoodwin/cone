@@ -5161,39 +5161,199 @@ static int pwReachMatch(PwReach *r, INode *type) {
     return 0;
 }
 
-// Does 'type' name one of 'args', itself or in what it is made of?
-static int pwNamesArg(INode *type, Nodes *args, int depth) {
+// What a type's public methods hand out
+//
+// Safe code outside a type reaches what its private storage holds only through the type's public
+// methods, and a call is judged by its signature. So a raw pointer a struct holds is followed,
+// by the walk of what a parameter reaches and by what a trait's methods hand out (pwHands), only
+// as far as those methods hand out what it points at: a public method that returns, or writes
+// through a '&mut' parameter, a borrowed reference to the pointer's type or to something within
+// it, a value holding one, or a view that carries a raw pointer of its own. 'List''s methods
+// return '&T' and slices of 'T', never a '&MemRegion', so its 'region' is not followed; a
+// struct's second block of Strings that a method lends is. Code in the type's own module reads
+// the private fields, and is checked by its own body.
+
+#define PwHandedMax 32
+#define PwHandedSeen 24
+
+typedef struct {
+    INode *types[PwHandedMax];      // the types a borrow or view handed out may point at
+    int n;
+    int all;                        // a borrow of a trait, more than are kept, or a signature not read: anything
+    INode *seen[PwHandedSeen];      // the structs entered, so that a type that holds itself ends
+    int nseen;
+} PwHanded;
+
+static void pwHandedAdd(PwHanded *hd, INode *type) {
+    if (type == NULL)
+        return;
+    // A '&str' views bytes, as a '&Array[u8]' does
+    if (type == (INode *)strTypeDcl)
+        type = (INode *)u8Type;
+    for (int i = 0; i < hd->n; ++i) {
+        if (itypeIsSame(hd->types[i], type))
+            return;
+    }
+    if (hd->n == PwHandedMax)
+        hd->all = 1;
+    else
+        hd->types[hd->n++] = type;
+}
+
+// Add what a value of 'type' hands out: where it is a borrowed reference, its referent; and
+// a raw pointer's, when 'byval' (reached by value, not through a borrow: the pointer is the
+// value's own, and not the borrowed referent's)
+static void pwHandedType(PwHanded *hd, INode *type, int byval, int depth) {
     type = type ? itypeGetTypeDcl(type) : NULL;
-    if (type == NULL || depth > 8)
-        return 0;
-    INode **nodesp;
-    uint32_t cnt;
-    for (nodesFor(args, cnt, nodesp)) {
-        if (isTypeNode(*nodesp) && itypeIsSame(itypeGetTypeDcl(*nodesp), type))
-            return 1;
+    if (type == NULL || hd->all)
+        return;
+    if (depth > 12) {
+        hd->all = 1;
+        return;
     }
     switch (type->tag) {
     case RefTag:
     case ArrayRefTag:
-    case VirtRefTag:
-        return pwNamesArg(((RefNode *)type)->vtexp, args, depth + 1);
-    case PtrTag:
-        return pwNamesArg(((StarNode *)type)->vtexp, args, depth + 1);
+    case VirtRefTag: {
+        INode *to = itypeGetTypeDcl(((RefNode *)type)->vtexp);
+        if (to == NULL)
+            return;
+        if (pwIsBorrowed(type)) {
+            // A trait: whatever implements it
+            if (type->tag == VirtRefTag || (to->tag == StructTag && (to->flags & TraitType) && !reshapeIsSum(to))) {
+                hd->all = 1;
+                return;
+            }
+            pwHandedAdd(hd, to);
+            if (to->tag == ArrayTag)
+                pwHandedAdd(hd, itypeGetTypeDcl(arrayElemType(to)));
+            pwHandedType(hd, to, 0, depth + 1);
+        }
+        else
+            pwHandedType(hd, to, byval, depth + 1);
+        return;
+    }
+    case PtrTag: {
+        if (!byval)
+            return;
+        INode *to = itypeGetTypeDcl(((StarNode *)type)->vtexp);
+        pwHandedAdd(hd, to);
+        pwHandedType(hd, to, 1, depth + 1);
+        return;
+    }
     case ArrayTag:
-        return pwNamesArg(arrayElemType(type), args, depth + 1);
+        pwHandedType(hd, arrayElemType(type), byval, depth + 1);
+        return;
+    case TTupleTag: {
+        INode **nodesp;
+        uint32_t cnt;
+        for (nodesFor(((TupleNode *)type)->elems, cnt, nodesp))
+            pwHandedType(hd, *nodesp, byval, depth + 1);
+        return;
+    }
+    case StructTag: {
+        // (a value that carries no borrow holds nothing a result borrows from)
+        if (!pwCarries(type))
+            return;
+        for (int i = 0; i < hd->nseen; ++i) {
+            if (hd->seen[i] == type)
+                return;
+        }
+        if (hd->nseen == PwHandedSeen) {
+            hd->all = 1;
+            return;
+        }
+        hd->seen[hd->nseen++] = type;
+        StructNode *st = (StructNode *)type;
+        INode **nodesp;
+        uint32_t cnt;
+        if (reshapeIsSum(type)) {
+            if (st->derived) {
+                for (nodesFor(st->derived, cnt, nodesp))
+                    pwHandedType(hd, *nodesp, byval, depth + 1);
+            }
+            return;
+        }
+        for (nodelistFor(&st->fields, cnt, nodesp))
+            pwHandedType(hd, ((IExpNode *)*nodesp)->vtype, byval, depth + 1);
+        return;
+    }
+    default:
+        return;
+    }
+}
+
+// What a public method hands out: what it returns, or writes through a reference it is handed
+static void pwHandedFn(PwHanded *hd, StructNode *st, FnDclNode *fn) {
+    if (!(fn->flags & FlagPub) || structIsInheritedInlineDefault(st, fn))
+        return;
+    fnSigDemand(fn);
+    FnSigNode *sig = fn->vtype ? (FnSigNode *)itypeGetTypeDcl(fn->vtype) : NULL;
+    if (sig == NULL || sig->tag != FnSigTag) {
+        hd->all = 1;
+        return;
+    }
+    pwHandedType(hd, sig->rettype, 1, 0);
+    for (uint32_t i = 0; i < sig->parms->used; ++i) {
+        VarDclNode *parm = (VarDclNode *)nodesGet(sig->parms, i);
+        if (i == 0 && parm->namesym == selfName)
+            continue;
+        INode *ptype = itypeGetTypeDcl(parm->vtype);
+        if (ptype && (ptype->tag == RefTag || ptype->tag == ArrayRefTag) && pwIsBorrowed(ptype)
+                && (permGetFlags(((RefNode *)ptype)->perm) & MayWrite))
+            pwHandedType(hd, ((RefNode *)ptype)->vtexp, 1, 0);
+    }
+}
+
+// Is 'find' the type 'type' is, or one it holds by value, in an owned reference, an array, a
+// tuple, a variant or behind a raw pointer?
+static int pwHeldWithin(INode *find, INode *type, INode **seen, int *nseen, int depth) {
+    type = type ? itypeGetTypeDcl(type) : NULL;
+    if (type == NULL)
+        return 0;
+    if (depth > 8)
+        return 1;
+    if (itypeIsSame(find, type))
+        return 1;
+    INode **nodesp;
+    uint32_t cnt;
+    switch (type->tag) {
+    case RefTag:
+    case ArrayRefTag:
+    case VirtRefTag:
+        // (a borrow's referent is another value's)
+        return !pwIsBorrowed(type) && pwHeldWithin(find, ((RefNode *)type)->vtexp, seen, nseen, depth + 1);
+    case PtrTag:
+        return pwHeldWithin(find, ((StarNode *)type)->vtexp, seen, nseen, depth + 1);
+    case ArrayTag:
+        return pwHeldWithin(find, arrayElemType(type), seen, nseen, depth + 1);
     case TTupleTag:
         for (nodesFor(((TupleNode *)type)->elems, cnt, nodesp)) {
-            if (pwNamesArg(*nodesp, args, depth + 1))
+            if (pwHeldWithin(find, *nodesp, seen, nseen, depth + 1))
                 return 1;
         }
         return 0;
     case StructTag: {
-        Nodes *typeargs = itypeInstanceTypeArgs(type);
-        if (typeargs) {
-            for (nodesFor(typeargs, cnt, nodesp)) {
-                if (isTypeNode(*nodesp) && pwNamesArg(*nodesp, args, depth + 1))
-                    return 1;
+        for (int i = 0; i < *nseen; ++i) {
+            if (seen[i] == type)
+                return 0;
+        }
+        if (*nseen == PwHandedSeen)
+            return 1;
+        seen[(*nseen)++] = type;
+        StructNode *st = (StructNode *)type;
+        if (reshapeIsSum(type)) {
+            if (st->derived) {
+                for (nodesFor(st->derived, cnt, nodesp)) {
+                    if (pwHeldWithin(find, *nodesp, seen, nseen, depth + 1))
+                        return 1;
+                }
             }
+            return 0;
+        }
+        for (nodelistFor(&st->fields, cnt, nodesp)) {
+            if (pwHeldWithin(find, ((IExpNode *)*nodesp)->vtype, seen, nseen, depth + 1))
+                return 1;
         }
         return 0;
     }
@@ -5202,25 +5362,53 @@ static int pwNamesArg(INode *type, Nodes *args, int depth) {
     }
 }
 
-// Asking what a trait's methods hand out: is a struct's raw pointer, one to 'pointee', a
-// way safe code reaches what the struct holds? Safe code dereferences no raw pointer: only a collection's elements are reached
-// by one, and those its type's arguments name ('List[T]''s '*T', 'Dict[K, V]''s
-// '*DictEntry[K, V]'). Where one of a struct's pointers names an argument, its others are
-// not followed ('List''s 'region'). A struct where none does has nothing to tell by, and
-// each of its pointers is taken as the way to its elements. (The walk of what a
-// parameter reaches follows every pointer of a shape-changing type)
-static int pwElementPtr(StructNode *st, INode *pointee) {
-    Nodes *args = itypeInstanceTypeArgs((INode *)st);
-    if (args == NULL || pwNamesArg(pointee, args, 0))
+typedef struct {
+    StructNode *st;
+    INode *pointee;
+    uint8_t handed;
+} PwPtrAt;
+
+static PwPtrAt *pwPtrCache = NULL;
+static uint32_t pwPtrCacheCap = 0;
+static uint32_t pwPtrCacheUsed = 0;
+
+// Do 'st''s public methods hand out what its raw pointer to 'pointee' points at?
+static int pwPtrHanded(StructNode *st, INode *pointee) {
+    pointee = pointee ? itypeGetTypeDcl(pointee) : NULL;
+    if (pointee == NULL || st->memlazy)
         return 1;
+    for (uint32_t i = 0; i < pwPtrCacheUsed; ++i) {
+        if (pwPtrCache[i].st == st && pwPtrCache[i].pointee == pointee)
+            return pwPtrCache[i].handed;
+    }
+    PwHanded hd;
+    memset(&hd, 0, sizeof(hd));
     INode **nodesp;
     uint32_t cnt;
-    for (nodelistFor(&st->fields, cnt, nodesp)) {
-        INode *ftype = itypeGetTypeDcl(((IExpNode *)*nodesp)->vtype);
-        if (ftype && ftype->tag == PtrTag && pwNamesArg(((StarNode *)ftype)->vtexp, args, 0))
-            return 0;
+    for (nodelistFor(&st->nodelist, cnt, nodesp)) {
+        if ((*nodesp)->tag == FnDclTag)
+            pwHandedFn(&hd, st, (FnDclNode *)*nodesp);
+        else if ((*nodesp)->tag == FnOverloadDclTag) {
+            INode **op;
+            uint32_t oc;
+            for (nodesFor(((FnOverloadDclNode *)*nodesp)->overloads, oc, op)) {
+                if ((*op)->tag == FnDclTag)
+                    pwHandedFn(&hd, st, (FnDclNode *)*op);
+            }
+        }
     }
-    return 1;
+    int handed = hd.all;
+    INode *seen[PwHandedSeen];
+    for (int i = 0; i < hd.n && !handed; ++i) {
+        int nseen = 0;
+        handed = pwHeldWithin(hd.types[i], pointee, seen, &nseen, 0);
+    }
+    if (pwPtrCacheUsed >= pwPtrCacheCap)
+        pwPtrCache = (PwPtrAt *)pathGrow(pwPtrCache, &pwPtrCacheCap, sizeof(PwPtrAt));
+    pwPtrCache[pwPtrCacheUsed].st = st;
+    pwPtrCache[pwPtrCacheUsed].pointee = pointee;
+    pwPtrCache[pwPtrCacheUsed++].handed = (uint8_t)handed;
+    return handed;
 }
 
 // What one asking of a trait's methods may walk. Each type is walked once for how it was
@@ -5317,7 +5505,7 @@ static int pwHands(PwReach *r, INode *type, int lent, PwHands *h, int depth) {
                 continue;
             // A raw pointer: a collection's block, or the view a borrow-carrying struct holds
             if (ftype->tag == PtrTag) {
-                if ((lent || pwCarries(type)) && pwElementPtr(st, ((StarNode *)ftype)->vtexp)
+                if ((lent || pwCarries(type)) && pwPtrHanded(st, ((StarNode *)ftype)->vtexp)
                         && pwHands(r, ((StarNode *)ftype)->vtexp, 1, h, depth + 1))
                     return 1;
             }
@@ -5612,7 +5800,7 @@ static void pwReachWalkIn(PwReach *r, INode *type, INode *cont, int shared, int 
                 continue;
             // A collection's block, reached by its own raw pointer
             if (ftype->tag == PtrTag) {
-                if (changing)
+                if (changing && pwPtrHanded(st, ((StarNode *)ftype)->vtexp))
                     pwReachWalk(r, ((StarNode *)ftype)->vtexp, shared ? type : cont, shared, owner, depth + 1);
             }
             else
