@@ -59,7 +59,8 @@
 //   actors.start(op)                an Awaitable started now, its answer kept as a
 //                                   Future[R] (START, after startAwait); the name is a placeholder
 //   actors.liveFutures()            how many futures are not yet freed
-//   actors.workerHooks(after, idle), actors.askAfterTurn()
+//   actors.workerHooks(after, idle), actors.askAfterTurn(),
+//   actors.workerWatch(ms), actors.workerKick()
 //                                   for the I/O package, not for programs: what a worker
 //                                   runs between turns (WORKER HOOKS, at 'me')
 //   actors.wakeIdle()               for the I/O package, not for programs: every sleeping worker
@@ -4811,6 +4812,32 @@ pub fn askAfterTurn() bool {
   true
 }
 
+// WORKER WATCH, substrate for the I/O package too: while 'ms' is not 0 every
+// worker runs 'after' after each turn, asked or not, and a worker that parks
+// sleeps at most 'ms', then looks again (and so runs 'idle' before it parks
+// again). 0 ends it. aio sets it while a read waits for room (aio's ROOM).
+// A worker already asleep keeps the sleep it began: wakeIdle ends it
+let hookWatch: Atomic[u32];
+
+pub fn workerWatch(ms: u32) {
+  hookWatch.store(ms);
+}
+
+// Any thread: one sleeping worker is woken, and runs 'idle' before it parks
+// again. Nothing when no worker sleeps (WORKER WATCH covers the busy ones)
+pub fn workerKick() {
+  let s = running.load() as *Sched;
+  if s as usize != 0usize {
+    notify(s);
+  }
+}
+
+// The instant a park begun now ends by under the watch; noDue without one
+fn watchDue() i64 {
+  let ms = hookWatch.load();
+  if ms == 0u32 {noDue} else {time.Instant.now().nanos() + i64.from(ms) * 1000000i64}
+}
+
 fn runAfterHook() {
   let at = workerHooksAt.load();
   if at != 0usize {
@@ -5623,14 +5650,19 @@ fn idle(w: *Worker) bool {
   if parkMs == 0u32 {
     cnWorkerPark();
   }
+  let watch = watchDue();
   if poller {
-    return pollerPark(s, w, port, parkMs);
+    return pollerPark(s, w, port, parkMs, watch);
   }
   let timed = parkMs != 0u32;
   let cnUntil = if timed {time.Instant.now().nanos() + i64.from(parkMs) * 1000000i64} else {0i64};
   // With a port the poller keeps this worker's time (KEEPING TIME); without
   // one the sleep is bounded by its own cell, as row 483 had it
-  futexPark(s, w, if port as usize == 0usize {due} else {noDue}, parkMs, timed, cnUntil)
+  var bound = if port as usize == 0usize {due} else {noDue};
+  if watch < bound {
+    bound = watch;
+  }
+  futexPark(s, w, bound, parkMs, timed, cnUntil)
 }
 
 // The park on the worker's own futex word, published and looked: until it is
@@ -6083,7 +6115,7 @@ fn workerMain(arg: WorkerArg) u32 {
     // worker's queue, then the pieces of a loop begun off the workers, then
     // its actors and the inject queue's, and only with all of those empty
     // another worker's pieces, and then another's actors
-    if turnAsked {
+    if turnAsked || hookWatch.load() != 0u32 {
       turnAsked = false;
       runAfterHook();
     }
@@ -6263,6 +6295,7 @@ fn @initpure init() {
   stressOn = Atomic[bool].of(false);
   running = Atomic[usize].of(0usize);
   workerHooksAt = Atomic[usize].of(0usize);
+  hookWatch = Atomic[u32].of(0u32);
   chosenWorkers = Atomic[u32].of(0u32);
   chosenBatch = Atomic[u32].of(defaultBatch);
   chosenSpinMicros = Atomic[u32].of(defaultSpinMicros);
