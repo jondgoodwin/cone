@@ -2055,7 +2055,7 @@ static PathSet *pwLendRef(INode **recvp, INode *selftype, int lvalop, int reserv
         *access = lvalop ? AccessWrite : loanBorrowAccess(perm);
         return pwElemBorrowAfter(recv, pl, pwLend(site, pl, perm, reserve ? pwReserved(*access) : *access, loan));
     }
-    if (!pwIsBorrowed(iexpGetTypeDcl(recv)) || selftype->tag != RefTag)
+    if (!pwIsBorrowed(iexpGetTypeDcl(recv)) || (selftype->tag != RefTag && selftype->tag != ArrayRefTag))
         return pwValue(recvp, 1);
     if (!pwThrough(recvp, pl, &base, 0))
         return base;
@@ -2088,7 +2088,7 @@ static FnSigNode *pwCalleeSig(FnCallNode *call) {
 // way always (pwReceiver); this is any other argument, of a function, a method or
 // a call through a function value. NULL where it is not one.
 static StructNode *pwLentArg(FnCallNode *call, uint32_t i, INode **parmtype) {
-    if ((call->flags & FlagLvalOp) || i >= 8)
+    if (call->flags & FlagLvalOp)
         return NULL;
     FnSigNode *callsig = pwCalleeSig(call);
     if (callsig == NULL || i >= callsig->parms->used)
@@ -2096,10 +2096,13 @@ static StructNode *pwLentArg(FnCallNode *call, uint32_t i, INode **parmtype) {
     // The parameter's type decides what is lent: a '&' parameter lends for reading
     // whatever the reference passed to it may write
     INode *argtype = iexpGetTypeDcl(nodesGet(callsig->parms, i));
-    if (argtype->tag != RefTag)
+    if (argtype->tag != RefTag && argtype->tag != ArrayRefTag)
         return NULL;
     *parmtype = argtype;
     INode *container = itypeGetTypeDcl(((RefNode *)argtype)->vtexp);
+    // A reference to an array ('&mut Array[T]') lends the elements it points at
+    if (container->tag == ArrayTag)
+        container = itypeGetTypeDcl(arrayElemType(container));
     if (container->tag != StructTag || !shapeChanging((StructNode *)container))
         return NULL;
     return (StructNode *)container;
@@ -2134,16 +2137,17 @@ static INode *pwReadPlace(INode *arg) {
 // borrow of its own storage unseen. Sets 'parmtype' to the parameter's type; 0
 // where the argument is not such a reference.
 static int pwLentByName(FnCallNode *call, uint32_t i, INode **parmtype) {
-    if ((call->flags & FlagLvalOp) || i >= 8)
+    if (call->flags & FlagLvalOp)
         return 0;
     INode *arg = nodesGet(call->args, i);
-    if (!pwReadPlace(arg) || !pwIsBorrowed(iexpGetTypeDcl(arg)) || iexpGetTypeDcl(arg)->tag != RefTag)
+    if (!pwReadPlace(arg) || !pwIsBorrowed(iexpGetTypeDcl(arg))
+            || (iexpGetTypeDcl(arg)->tag != RefTag && iexpGetTypeDcl(arg)->tag != ArrayRefTag))
         return 0;
     FnSigNode *callsig = pwCalleeSig(call);
     if (callsig == NULL || i >= callsig->parms->used)
         return 0;
     INode *argtype = iexpGetTypeDcl(nodesGet(callsig->parms, i));
-    if (argtype->tag != RefTag)
+    if (argtype->tag != RefTag && argtype->tag != ArrayRefTag)
         return 0;
     *parmtype = argtype;
     return 1;
@@ -6735,14 +6739,31 @@ static PathSet *pwCall(FnCallNode *call) {
     uint32_t *flight = nargs <= 8 ? localflight : (uint32_t *)memAllocBlk(nargs * sizeof(uint32_t));
     // The arguments other than a receiver lent to what the call hands out as a
     // receiver is (pwLentArg): the place, the loan and the container of each
-    Place lentpl[8];
-    uint32_t lentloan[8];
-    StructNode *lentcnt[8];
-    memset(lentloan, 0, sizeof(lentloan));
-    memset(lentcnt, 0, sizeof(lentcnt));
+    // (as many as the call has arguments: none is left unlent past an eighth)
+    Place locallentpl[8];
+    uint32_t locallentloan[8];
+    StructNode *locallentcnt[8];
+    uint8_t localstoring[8];
+    uint8_t locallentstored[8];
+    Place *lentpl = locallentpl;
+    uint32_t *lentloan = locallentloan;
+    StructNode **lentcnt = locallentcnt;
+    uint8_t *storingv = localstoring;
+    uint8_t *lentstoredv = locallentstored;
+    if (nargs > 8) {
+        lentpl = (Place *)memAllocBlk(nargs * sizeof(Place));
+        lentloan = (uint32_t *)memAllocBlk(nargs * sizeof(uint32_t));
+        lentcnt = (StructNode **)memAllocBlk(nargs * sizeof(StructNode *));
+        storingv = (uint8_t *)memAllocBlk(nargs);
+        lentstoredv = (uint8_t *)memAllocBlk(nargs);
+    }
+    memset(lentloan, 0, nargs * sizeof(uint32_t));
+    memset(lentcnt, 0, nargs * sizeof(StructNode *));
     // The arguments a borrow into which the call may store through another
-    // (flowCallMayStore), a bit each
-    uint32_t storing = 0;
+    // (flowCallMayStore), a byte each
+    memset(storingv, 0, nargs);
+    memset(lentstoredv, 0, nargs);
+    int anystoring = 0;
     // In the order generation makes them: a receiver or a borrow of a plain
     // path before a seam another argument holds is made after it (awaitOrder)
     uint32_t localorder[8];
@@ -6762,8 +6783,10 @@ static PathSet *pwCall(FnCallNode *call) {
         // result, or stored through another argument?
         int maystore = pathLoans && flowCallMayStore(call, sig, argi);
         int handsout = carries || maystore;
-        if (argi < 8 && maystore)
-            storing |= 1u << argi;
+        if (maystore) {
+            storingv[argi] = 1;
+            anystoring = 1;
+        }
         if (meth && argi == 0) {
             carried = pwReceiver(call, meth, &recvpl, &recvloan, &recvaccess);
             if (carries && pathLoans && recvloan && !sig) {
@@ -6877,11 +6900,10 @@ static PathSet *pwCall(FnCallNode *call) {
     // What is stored is handed out as a result is (below), and so followed once
     // the call itself has been asked what it may reshape: the receiver's loan
     // and each lent argument's that is among it
-    int recvstored = meth && recvloan && (storing & 1) && pathSetHasLoan(stored, recvloan);
-    uint32_t lentstored = 0;
-    for (uint32_t i = 0; i < nargs && i < 8; ++i) {
-        if (lentloan[i] && lentcnt[i] && (storing & (1u << i)) && pathSetHasLoan(stored, lentloan[i])) {
-            lentstored |= 1u << i;
+    int recvstored = meth && recvloan && storingv[0] && pathSetHasLoan(stored, recvloan);
+    for (uint32_t i = 0; i < nargs; ++i) {
+        if (lentloan[i] && lentcnt[i] && storingv[i] && pathSetHasLoan(stored, lentloan[i])) {
+            lentstoredv[i] = 1;
             // A function value called by no name (a field's, a result's) names none
             if (isNameUseNode(call->objfn))
                 loanReturnedBy(lentloan[i], ((NameUseNode *)call->objfn)->namesym);
@@ -6892,8 +6914,8 @@ static PathSet *pwCall(FnCallNode *call) {
             loanReturnedBy(recvloan, ((NameUseNode *)call->objfn)->namesym);
             pwRecvShapeLent(call, &recvpl, recvloan);
         }
-        for (uint32_t i = 0; i < nargs && i < 8; ++i) {
-            if (lentstored & (1u << i))
+        for (uint32_t i = 0; i < nargs; ++i) {
+            if (lentstoredv[i])
                 pwShapeLent(&lentpl[i], lentloan[i], (INode *)lentcnt[i], 1);
         }
         return NULL;
@@ -6937,10 +6959,10 @@ static PathSet *pwCall(FnCallNode *call) {
     // (shapeinfer.h): the path it was reached through is frozen while that is
     // used, and a change through another name is asked of every call made
     // meanwhile
-    for (uint32_t i = 0; i < nargs && i < 8; ++i) {
+    for (uint32_t i = 0; i < nargs; ++i) {
         if (lentloan[i] && lentcnt[i]
                 && (pathSetHasLoan(pwArgCarriesTo(sig, i, rettype, argsets[i], globalonly), lentloan[i])
-                    || (lentstored & (1u << i)))) {
+                    || lentstoredv[i])) {
             // A method is named for what it hands out of an argument, as of its receiver
             if (meth)
                 loanReturnedBy(lentloan[i], ((NameUseNode *)call->objfn)->namesym);
@@ -6953,8 +6975,8 @@ static PathSet *pwCall(FnCallNode *call) {
     pwOwnCnt = 0;
     if (recvloan)
         pwOwnLoans[pwOwnCnt++] = recvloan;
-    for (uint32_t i = 0; i < nargs && i < 8; ++i) {
-        if (lentloan[i])
+    for (uint32_t i = 0; i < nargs; ++i) {
+        if (lentloan[i] && pwOwnCnt < sizeof(pwOwnLoans) / sizeof(pwOwnLoans[0]))
             pwOwnLoans[pwOwnCnt++] = lentloan[i];
     }
     // What an argument reaches through a shared owner, which its result may borrow
@@ -6965,7 +6987,7 @@ static PathSet *pwCall(FnCallNode *call) {
             // An arena's method lends what never moves
             if (meth && i == 0 && recvown && recvholds != argsets[0])
                 continue;
-            int covered = (meth && i == 0 && recvown) || (i < 8 && lentloan[i] && lentcnt[i]);
+            int covered = (meth && i == 0 && recvown) || (lentloan[i] && lentcnt[i]);
             PathSet *into = pwArgCarriesTo(sig, i, sig ? sig->rettype : NULL,
                 meth && i == 0 ? recvholds : argsets[i], globalonly);
             PathSet *beforeshared = result;
@@ -6997,7 +7019,7 @@ static PathSet *pwCall(FnCallNode *call) {
     // (Row 1042: the loans this call made of what its receiver reaches, 'reachrecv', are fresh
     // too, and where the receiver points the same way)
     if (meth && recvloan && (call->flags & FlagIndex) && !(call->flags & FlagRange) && nargs <= 8
-            && storing == 0 && pathSetHas(result, recvloan)) {
+            && !anystoring && pathSetHas(result, recvloan)) {
         INode *elemtype = iexpGetTypeDcl((INode *)call);
         if (elemtype->tag == RefTag && pwIsBorrowed(elemtype)) {
             PathSet *pointsat = NULL;
