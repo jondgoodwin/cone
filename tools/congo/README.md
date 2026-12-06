@@ -529,7 +529,7 @@ never asks for it, every function is found through `xrGetInstanceProcAddr`,
 and `openxr.available()` is false on a machine without the loader. No loader,
 header or runtime is in the repository. Its tests (`layout`, checked against
 the C compiler's layout of Khronos's own headers, `constants`, `loader`,
-`noruntime`, `lazy`) need neither a loader nor a runtime. `render` imports it
+`noruntime`, `lazy`) need neither a loader nor a runtime. `renderxr` imports it
 for `Headset`, which draws into a headset's swapchain images and can mirror
 the left eye into a window; that and `openxr`'s `probe` example need a runtime
 to run, so `congo test` only builds them: run them by hand, for Meta's PC

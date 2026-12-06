@@ -154,7 +154,12 @@ tested again after a change is accepted. Where what is known past a test rests o
 too (`FlagNarrowKeeps`: two tests leaving one of three variants), their loans are kept beside
 its own, except in the arm of a test that establishes the variant alone
 (`FlagNarrowArmAlone`). A test inside a larger condition whose other path rests on earlier
-tests keeps them on both paths, which can refuse a change that came before the test.
+tests keeps them on both paths, which can refuse a change that came before the test. The
+exception is a test of the name that ends the right operand of `&&` or `||`
+(`p is T && f(r) && p is T`, or `!(p is T)`): it is a new test, as a nested one is, and what
+the stand-in holds after the operand is what that test left, taken from the path that ran it
+(the `AndLogicTag` and `OrLogicTag` case of `pwValue`). A test in the middle of the operand's
+own larger expression is not taken that way.
 
 ## A compound assignment
 

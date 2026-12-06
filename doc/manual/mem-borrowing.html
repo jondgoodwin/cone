@@ -555,24 +555,27 @@ fn keep(list: &amp;mut List[i32], out: &amp;mut Option[&amp;i32]) {
 		(<a href="mem-shape.html#enums">an enum's variant</a>).</p>
 	<p>A borrow taken through a field that is itself a borrow is a borrow of what the field points at, which the
 		struct does not own. So while it is still to be used, the borrow field may be repointed, and a field beside it
-		that has nothing to release (a number, another borrow) may be written or borrowed:</p>
+		may be written or borrowed, whatever it holds (a number, another borrow, a <span class="pre">List</span> to push
+		the word to):</p>
 <pre>
 struct Lexer {
   text: &amp;str;
   cur: &amp;str;
   pos: usize;
+  words: List[&amp;str];
 
   fn advance(self: &amp;mut) {
     let word = text.slice(pos, pos + 2usize);
     pos = pos + 2usize;   // Ok: 'word' points into the text, not into 'self'
+    words.push(word);     // Ok: so is changing the list beside it
     cur = word;
   }
 }
 </pre>
-	<p>What is viewed is still held against a change made through the field. A field beside it that has something to
-		release (an owner, a <span class="pre">List</span>) stays held, and so does the struct as a whole, since a
-		value may borrow from what it owns itself. A <span class="pre">uni</span> borrow field is the only way to what
-		it borrows, so it and the fields beside it stay held too.</p>
+	<p>What is viewed is still held against a change made through the field, or through another borrow field that
+		may point at the same thing. The struct as a whole stays held, since changing it whole could replace the
+		borrow field. A <span class="pre">uni</span> borrow field is the only way to what it borrows, so it and the
+		fields beside it stay held too.</p>
 	<p>A value that holds a borrow of a part of itself may be read, and lent for reading, but it may not be lent so
 		that it may be written: whoever had the reference could replace what is borrowed and then read the borrow.</p>
 <pre>
@@ -683,7 +686,13 @@ al.pads = List[f32]();         // Error 1426: v is used again below
 		is accepted, since it promises neither: the function's own body is refused where it relies on more. The same
 		reference lent twice, <span class="pre">g(&amp;mut r, &amp;mut r)</span>, is two ways to the reference rather
 		than a second way past it, and two different fields, <span class="pre">f(&amp;uni p.a, &amp;uni p.b)</span>,
-		are two values: both are accepted.</p>
+		are two values: both are accepted. So are two borrows of different fields of one local that holds each
+		<span class="pre">&amp;uni</span> in a field of its own, <span class="pre">g(&amp;mut t.x, &amp;mut *t.y)</span> for
+		<span class="pre">t</span> a struct of two <span class="pre">&amp;uni</span> fields (a struct passed by value too):
+		nothing else reaches what a <span class="pre">&amp;uni</span> field points at. The same field twice, the
+		whole beside a field that holds a <span class="pre">&amp;uni</span>, a field and one inside it, and a field that
+		holds a borrow of what another reaches are refused. Once a call has had the chance to store one field's
+		borrow in another (a call that takes both), the two are no longer told apart.</p>
 <pre>
 fn grow(r: &amp;str, w: &amp;mut String) u8 { w.append("more"); r[0usize] }
 fn count(n: usize, w: &amp;mut String) { w.append("more"); }

@@ -1,0 +1,80 @@
+// A view taken through a borrow field ('text: &str') is a loan on what the field
+// points at, which the value holding the field does not own: so a field beside it
+// that has something to release may change while the view lives. A tokenizer's
+// 'word = text.slice(..); toks.push(word);' is the shape: the list grows and is
+// stored into, an owned string is stored over, and another list is replaced and
+// written, each with the view read after. None of it frees or moves the text,
+// which is the caller's, on the heap, so a freed one would be seen.
+//
+// Verdict: accept; prints the lines below.
+// Basis: doc/design/references-and-regions.md, "Lifetimes": a reference is never
+// used after what it refers to is gone. Beside it, lifetime_borrow_field_view
+// (fields with nothing to release) and lifetime_borrow_field_view_refused.
+
+mod lifetime_borrow_field_view_sibling;
+
+import stdio use *;
+import collections use *;
+
+struct Lexer {
+  text: &str;
+  pos: usize;
+  toks: List[&str];
+  name: Uni[str];
+  nums: List[usize];
+
+  pub fn word(self: &mut, from: usize, to: usize) {
+    let w = text.slice(from, to);
+    toks.push(w);
+    pos = to;
+    nums.push(to - from);
+    name = Uni[str]("renamed");
+    nums = List[usize]();
+    nums.push(to);
+    show(w);
+    printStr(&*name);
+    printStr(" ");
+  }
+}
+
+// A read-only borrow field's view, beside an owned list pushed to and replaced
+struct Both {
+  items: &imm List[i32];
+  own: List[i32];
+
+  pub fn first(self: &mut) i32 {
+    let v = &(*items)[0usize];
+    own.push(7);
+    own = List[i32]();
+    own.push(8);
+    *v + own[0usize]
+  }
+}
+
+fn show(s: &str) { printStr(s); printStr(" "); }
+
+fn main() {
+  let a = Uni[str]("abcdefghij");
+
+  var x = Lexer(&*a, 0usize, List[&str](), Uni[str]("first"), List[usize]());
+  x.word(0usize, 3usize);
+  x.word(3usize, 7usize);
+  printStr("\n");
+  printUInt(u64.from(x.toks.len()));
+  printStr(" ");
+  show(x.toks[0usize]);
+  show(x.toks[1usize]);
+  printUInt(u64.from(x.pos));
+  printStr(" ");
+  printUInt(u64.from(x.nums.len()));
+  printStr(" ");
+  printUInt(u64.from(x.nums[0usize]));
+  printStr("\n");
+
+  var list = List[i32]();
+  list.push(41);
+  let owned = Uni[imm, List[i32]](list);
+  var b = Both(&imm *owned, List[i32]());
+  printInt(i64.from(b.first()));
+  printStr("\n");
+}

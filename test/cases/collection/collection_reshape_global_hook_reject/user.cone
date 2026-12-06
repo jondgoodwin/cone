@@ -1,0 +1,25 @@
+mod user;
+
+// A region whose allocator runs 'scopelib.setName', the function the include file records as replacing a
+// String through scopelib's own global. The record query reads a call through a region's hook as running
+// nothing recorded, so what a hook runs is checked where it is installed: storing 'badAlloc' into a
+// MemRegion is refused 1427, which is what keeps that reading sound (the sibling _scope_success scenario
+// holds a borrow across 'parse', whose collections allocate through hooks, and is accepted).
+import collections use *;
+import scopelib;
+
+fn badAlloc(r: *MemRegion, bytes: usize, align: usize) *u8 {
+  scopelib.setName("x");
+  null
+}
+fn okResize(r: *MemRegion, block: *u8, oldBytes: usize, newBytes: usize, align: usize) *u8 { block }
+fn okRelease(r: *MemRegion, block: *u8, bytes: usize) {}
+fn okSize(r: *MemRegion, bytes: usize, align: usize) usize { bytes }
+
+pub fn swap(r: &mut MemRegion) {
+  r.allocFn = &badAlloc;       //~ ErrorRegionHook "'badAlloc' is stored as a region's 'allocFn'"
+}
+
+pub fn make() MemRegion {
+  MemRegion(&badAlloc, &okResize, &okRelease, &okSize)   //~ ErrorRegionHook "'badAlloc' is stored as a region's 'allocFn'"
+}

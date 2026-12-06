@@ -785,6 +785,14 @@ void assignFlow(FlowState *fstate, AssignNode **nodep) {
 
     flowAssignValue(fstate, node->lval, &node->rval);
 
+    // A store into one of a region's hooks: what the function runs is checked (shapeHookRecordCheck)
+    if (node->lval->tag == FldAccessTag) {
+        FnCallNode *fa = (FnCallNode *)node->lval;
+        if (fa->methfld && isNameUseNode(fa->methfld) && coreIsRegion(iexpGetDerefTypeDcl(fa->objfn))
+                && shapeIsRegionHookName(&((NameUseNode *)fa->methfld)->namesym->namestr))
+            shapeHookRecordCheck((INode *)node, node->rval, &((NameUseNode *)fa->methfld)->namesym->namestr);
+    }
+
     if (node->lval->tag == VTupleTag) {
         INode **lvalp;
         uint32_t cnt;

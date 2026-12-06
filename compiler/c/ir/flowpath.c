@@ -1373,6 +1373,7 @@ static void pwRefTarget(Place *pl, Place *refpl, INode *reftype) {
     pl->use = refpl->use;
     pl->deref = 1;
     pl->nsteps = 0;
+    pl->via = refpl->nsteps > 0 && !refpl->deref && !refpl->far ? refpl->steps[0] : 0;
     pl->shared = pwMayAlias(reftype);
     pl->sharedlen = 0;
     pl->shwrite = pwMayAliasWritten(reftype)
@@ -1434,6 +1435,7 @@ static int pwThrough(INode **refp, Place *pl, PathSet **base, int gives) {
         refpl.referent = NULL;
         refpl.slotted = NULL;
         refpl.slots = 0;
+        refpl.via = 0;
         refpl.narrow = 0;
         refpl.kept = pwWritingLoans(*base);
     }
@@ -1551,6 +1553,7 @@ static int pwPlace(INode **nodep, Place *pl, PathSet **base) {
         pl->referent = NULL;
         pl->slotted = NULL;
         pl->slots = 0;
+        pl->via = 0;
         pl->narrow = narrow;
         return 1;
     }
@@ -1571,6 +1574,7 @@ static int pwPlace(INode **nodep, Place *pl, PathSet **base) {
         pl->referent = NULL;
         pl->slotted = NULL;
         pl->slots = 0;
+        pl->via = 0;
         return 1;
     case CastTag:
         if (node->flags & FlagConvert)
@@ -6518,6 +6522,31 @@ static int pwWays(INode *type, int depth) {
     }
 }
 
+// Can two borrows of different fields of the local 'var', or one of the whole 'var' and one
+// through a field, which 'fa' and 'fb' name (a field's name; 0 for the whole), be told apart
+// though what 'var' holds is one set of loans for all its fields (row 1046)? Only if 'var' holds
+// each '&uni' by value, as a field of its own: then no other field can reach what it points at,
+// and a field 'fa' or 'fb' that holds none, beside the whole, cannot either
+int pwFieldsApart(uint32_t var, uintptr_t fa, uintptr_t fb) {
+    PathVar *pv = &pathVars[var];
+    if (pv->temp || pv->var == NULL || (fa == 0 && fb == 0) || fa == fb)
+        return 0;
+    INode *dcl = itypeGetTypeDcl(pv->var->vtype);
+    if (dcl == NULL || dcl->tag != StructTag || ((StructNode *)dcl)->derived || (pwWays(dcl, 0) & PwWayBeyond))
+        return 0;
+    if (fa && fb)
+        return 1;
+    // The whole beside a field: the field must hold no '&uni', which the whole holds
+    uintptr_t field = fa ? fa : fb;
+    INode **nodesp;
+    uint32_t cnt;
+    for (nodelistFor(&((StructNode *)dcl)->fields, cnt, nodesp)) {
+        if ((uintptr_t)((FieldDclNode *)*nodesp)->namesym == field)
+            return !(pwWays(((IExpNode *)*nodesp)->vtype, 0) & (PwWayUni | PwWayBeyond));
+    }
+    return 0;
+}
+
 // Refuse a call handed two ways to one value where one of them is by a '&uni' and they
 // both write ('g(&mut r, &mut *r)' for 'r &uni List'), or one writes and the other is
 // '&imm': the callee is checked as if what its '&uni' parameters point at, and what a
@@ -6637,6 +6666,7 @@ static PathSet *pwViewLoans(FnCallNode *call, uint32_t argi, INode *parmtype, IN
         near.referent = NULL;
         near.slotted = NULL;
         near.slots = 0;
+        near.via = 0;
         near.narrow = 0;
         near.kept = NULL;
         for (uint32_t k = 0; k < nconts; ++k) {
@@ -7261,6 +7291,7 @@ static void pwSwap(SwapNode *node) {
             pl->referent = NULL;
             pl->slotted = NULL;
             pl->slots = 0;
+            pl->via = 0;
             pl->narrow = 0;
             pl->kept = NULL;
             found[i] = 1;
@@ -8700,9 +8731,28 @@ static PathSet *pwValue(INode **nodep, int move) {
         uint32_t tempmark = ntemps;
         pwValue(&logic->rexp, 0);
         pwTempsEnd(tempmark, NULL);
+        // A test of a name that ends the operand ('p is T && f() && p is T') is a new test: the
+        // narrowing the condition leaves is on the path that ran it, so what the name's
+        // stand-in holds there replaces what the path that skipped it held
+        uint32_t stand = 0;
+        PathSet *standholds = NULL, *standpending = NULL;
+        if (pathLoans) {
+            INode *last = logic->rexp;
+            while (last->tag == NotLogicTag)
+                last = ((LogicNode *)last)->lexp;
+            if (last->tag == IsTag && (last->flags & FlagNarrowTest) && !(last->flags & FlagNarrowKeeps)) {
+                VarDclNode *tested = pwNamedVar(((CastNode *)last)->exp);
+                if (tested && (stand = pathVars[pathVar(tested)].narrow)) {
+                    standholds = pathVars[stand].holds;
+                    standpending = pathVars[stand].pending;
+                }
+            }
+        }
         PathDelta *path = pathDelta(mark, NULL);
         pathRollback(mark);
         pathJoin(path, 1);
+        if (stand)
+            pathSetFacts(stand, standholds, standpending);
         return NULL;
     }
     case RefCountTag:

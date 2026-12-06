@@ -2702,8 +2702,34 @@ rounded (0.5 ulp); f64 sin 0.78, cos 0.77, tan 0.87, atan2 1.41 (musl's own,
 accepted; a tighter atan2 is a later item), exp 0.507, ln 0.517, pow 0.506, each
 over 200,000 inputs a range against mpmath at 200 bits. Not covered: `fma`
 (`llvm.fma`, a call to the platform's `fmaf`/`fma` on a generic x86-64, correctly
-rounded wherever that is) and `powi` (`llvm.powi`, which x86-64 Windows lowers to
+rounded wherever that is; the one place the port itself uses it is f32 `pow`'s
+`m32pFma`, whose bits are then the platform's exact fma's, equal on every
+conforming platform) and `powi` (`llvm.powi`, which x86-64 Windows lowers to
 a `powf` call: the platform's, so outside the promise).
+
+Speed (row 1210, lane 1773, 5 Dec 2026; ms per 20M calls, median of 5 rounds, min
+to max in brackets, CPU load 2-8% at the end of each round, run under
+`loaded-run -LrTimed`; `C` is the same algorithms in C, musl
+1.2.5 and CORE-MATH built by MSVC `/O2 /fp:strict`, `master` is Cone before this
+change, `now` after it):
+
+| function | C | master | now |
+|---|---|---|---|
+| f64 sin | 108 (107-109) | 279 (274-282) | 110 (108-111) |
+| f64 cos | 109 (108-109) | 277 (275-283) | 106 (104-109) |
+| f32 pow | 289 (276-299) | 487 (475-500) | 338 (336-347) |
+
+Two changes made it. In f64 `sin` and `cos` the reduced argument (a three-field
+struct from `m64_remPio2Near`) was copied to a fresh stack slot for the by-value
+argument of `m64_sinOf` / `m64_cosOf`, a 16-byte load across two 8-byte stores
+(a store-forwarding stall); those two are now `inline`, and the copy is gone. In
+f32 `pow`, `m32pFma` was a software emulation of fma (Dekker product, TwoSum,
+round to odd; called on the fast path); it is now the `fma` method, which on a generic x86-64 is
+a call to the platform's `fma` (hardware fma needs `--cpu` with FMA: compiled
+for the native CPU the same source ran 300, equal to C, but conestd is built for
+a generic x86-64; a function-level `@target("fma")` would give it the
+instruction and is a compiler change, not made here). Every other function was
+already within 10% of C (tan, atan2, exp, ln, f64 pow, the f32 ones).
 
 **A signed integer remainder is never `OpSRem`** (`genlGpuSignedRem`, after
 `genlGpuAggregates`). The RTX 4060's driver computes `OpSRem` and `OpSMod`
