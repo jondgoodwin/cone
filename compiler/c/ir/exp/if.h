@@ -70,6 +70,10 @@ int ifBlockJumps(BlockNode *blk);
 // and each of its blocks does?
 int ifAllPathsJump(IfNode *ifnode);
 
+// Does a path through the type-checked body of a generator that ends with a value
+// ('ends E') run off its end, having said neither 'return value' nor 'return'?
+int ifBodyRunsOff(BlockNode *body);
+
 // Perform data flow analysis on an if expression
 void ifFlow(FlowState *fstate, IfNode **ifnodep);
 

@@ -168,6 +168,35 @@ static void castPatternAdoptLifetimes(NameUseNode *name, INode *exp) {
 //
 // Returns 0 when the pattern names nothing to narrow to, reported, and there is
 // no type to check.
+//
+// The 'Some' of the walk written for 'yield each src' (NameUseNode's 'yieldeach')
+// is read against what the source's 'next' answers: of a generator that ends with
+// a value, its 'Yielded', the walk leaving on anything else. Anything else that
+// answers has to be an Option, with its 'None'
+static void castPatternYieldEach(NameUseNode *name, StructNode *enumdcl, int report) {
+    if (enumdcl == NULL)
+        return;     // no enum at all, which the pattern's own binding reports
+    if (!eachIsCore((INode*)enumdcl, "GeneratorStep", 13)) {
+        if (report && !castEnumVariant(enumdcl, noneName))
+            errorMsgNode((INode*)name, ErrorEachItem,
+                "'yield each' hands on what its source's 'next' gives, an Option, 'Some' item or 'None' when there are no more, and this one answers %s.",
+                itypeName((INode*)enumdcl));
+        return;
+    }
+    if (report && name->yieldeach == YieldEachKeeps) {
+        char endtype[128];
+        endtype[0] = '\0';
+        INode *ended = castEnumVariant(enumdcl, nametblFind("Ended", 5));
+        FieldDclNode *held = ended ? structTypeVariantField((StructNode*)ended) : NULL;
+        if (held)
+            itypeSpellCat(endtype, sizeof(endtype), held->vtype, 0);
+        errorMsgNode((INode*)name, ErrorEachEnd,
+            "This source ends with a value of type %s, and this generator ends with its own ('ends'), so the end would be lost here: write 'yield each src else let end {...}' to hand it on, or 'else {}' to drop it on purpose.",
+            endtype);
+    }
+    name->namesym = nametblFind("Yielded", 7);
+}
+
 static int castPatternBindName(CastNode *node, int report) {
     int hasargs;
     NameUseNode *name = castPatternName(node->typ, &hasargs);
@@ -176,6 +205,8 @@ static int castPatternBindName(CastNode *node, int report) {
     if (name->flags & FlagPattern) {
         name->flags &= 0xFFFF - FlagPattern;
         StructNode *enumdcl = castMatchedEnum(node->exp);
+        if (name->yieldeach)
+            castPatternYieldEach(name, enumdcl, report);
         INode *variant = castEnumVariant(enumdcl, name->namesym);
         if (variant && !hasargs) {
             name->dclnode = variant;
