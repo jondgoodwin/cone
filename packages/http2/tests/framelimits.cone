@@ -177,7 +177,7 @@ fn describe(f: Frame) String {
 // Feed the bytes to the reader 'piece' at a time, each piece its own
 // segment, reading after each until it needs more: what it made, one item
 // a line, ending at a connection error
-fn readIn(r: &mut FrameReader, bytes: &'b Array[u8], piece: usize) String {
+fn readIn(r: &uni FrameReader, bytes: &'b Array[u8], piece: usize) String {
   var input = Chain.make(1048576usize);
   var out = String();
   var at = 0usize;
@@ -186,7 +186,7 @@ fn readIn(r: &mut FrameReader, bytes: &'b Array[u8], piece: usize) String {
     _ = input.push(buf(&bytes[at ..< at + n]));
     at = at + n;
     while true {
-      match r.next(&mut input) {
+      match r.next(&uni input) {
         case is NeedData {break;}
         case let Got(g) {
           out.append(describe(g.frame).view());
@@ -207,7 +207,7 @@ fn server() FrameReader {FrameReader.server(FrameConfig.make())}
 fn client() FrameReader {FrameReader.client(FrameConfig.make())}
 
 // What a writer queued, as bytes
-fn written(w: &mut FrameWriter) List[u8] {
+fn written(w: &uni FrameWriter) List[u8] {
   let c = w.take();
   var b = List[u8]();
   b.resize(c.len(), 0u8);
@@ -272,7 +272,7 @@ fn brief(f: Frame) String {
 }
 
 // As readIn, briefly
-fn readBrief(r: &mut FrameReader, bytes: &'b Array[u8], piece: usize) String {
+fn readBrief(r: &uni FrameReader, bytes: &'b Array[u8], piece: usize) String {
   var input = Chain.make(1048576usize);
   var out = String();
   var at = 0usize;
@@ -281,7 +281,7 @@ fn readBrief(r: &mut FrameReader, bytes: &'b Array[u8], piece: usize) String {
     _ = input.push(buf(&bytes[at ..< at + n]));
     at = at + n;
     while true {
-      match r.next(&mut input) {
+      match r.next(&uni input) {
         case is NeedData {break;}
         case let Got(g) {
           out.append(brief(g.frame).view());
@@ -324,50 +324,50 @@ fn frameSize() {
   var w = FrameWriter.make(&FrameConfig.make());
   w.data(1u32, dataOf(16384usize), false);
   var r = server();
-  expectStr(readBrief(&mut r, written(&mut w).view(), 1000usize).view(), "DATA s1 16384\n", "DATA of 16384, the default");
+  expectStr(readBrief(&uni r, written(&uni w).view(), 1000usize).view(), "DATA s1 16384\n", "DATA of 16384, the default");
   w.setPeerMaxFrameSize(16385usize);
   w.data(1u32, dataOf(16385usize), false);
-  let over = withPing(written(&mut w).view());
+  let over = withPing(written(&uni w).view());
   r = server();
   var want = String.from(big);
   want.append(" (flow 16385)\nPING\n");
-  expectStr(readBrief(&mut r, over.view(), 1000usize).view(), want.view(), "DATA of 16385: the stream's error");
+  expectStr(readBrief(&uni r, over.view(), 1000usize).view(), want.view(), "DATA of 16385: the stream's error");
   // ...given with the header alone, none of the payload there
   r = server();
   var wantHead = String.from(big);
   wantHead.append(" (flow 16385)\n");
-  expectStr(readBrief(&mut r, &over.view()[0usize ..< frameHeaderLen], 9usize).view(), wantHead.view(),
+  expectStr(readBrief(&uni r, &over.view()[0usize ..< frameHeaderLen], 9usize).view(), wantHead.view(),
     "DATA of 16385: refused at its header");
 
   // A field block's frame, SETTINGS, and anything on stream 0: the
   // connection's
   w.headers(1u32, filled(16385usize).view(), false);
   r = server();
-  expectStr(readBrief(&mut r, written(&mut w).view(), 1000usize).view(),
+  expectStr(readBrief(&uni r, written(&uni w).view(), 1000usize).view(),
     "FRAME_SIZE_ERROR on the connection: a frame longer than SETTINGS_MAX_FRAME_SIZE\n", "HEADERS of 16385");
   r = server();
-  expectStr(readBrief(&mut r, header(16386usize, typeSettings, 0u8, 0u32).view(), 9usize).view(),
+  expectStr(readBrief(&uni r, header(16386usize, typeSettings, 0u8, 0u32).view(), 9usize).view(),
     "FRAME_SIZE_ERROR on the connection: a frame longer than SETTINGS_MAX_FRAME_SIZE\n", "SETTINGS of 16386");
   r = server();
-  expectStr(readBrief(&mut r, header(16385usize, 0xbbu8, 0u8, 0u32).view(), 9usize).view(),
+  expectStr(readBrief(&uni r, header(16385usize, 0xbbu8, 0u8, 0u32).view(), 9usize).view(),
     "FRAME_SIZE_ERROR on the connection: a frame longer than SETTINGS_MAX_FRAME_SIZE\n", "an unknown type of 16385 on stream 0");
   // A frame of unknown type on a stream: the stream's, skipped, no flow
   r = server();
   let unknown = withPing(join(header(16385usize, 0xbbu8, 0u8, 1u32).view(), filled(16385usize).view()).view());
   var wantUnknown = String.from(big);
   wantUnknown.append("\nPING\n");
-  expectStr(readBrief(&mut r, unknown.view(), 4096usize).view(), wantUnknown.view(), "an unknown type of 16385 on a stream");
+  expectStr(readBrief(&uni r, unknown.view(), 4096usize).view(), wantUnknown.view(), "an unknown type of 16385 on a stream");
   // ...and of 16384, skipped without a word
   r = server();
   let fits = withPing(join(header(16384usize, 0xbbu8, 0u8, 1u32).view(), filled(16384usize).view()).view());
-  expectStr(readBrief(&mut r, fits.view(), 4096usize).view(), "PING\n", "an unknown type of 16384, skipped");
+  expectStr(readBrief(&uni r, fits.view(), 4096usize).view(), "PING\n", "an unknown type of 16384, skipped");
 
   // maxFrameSize set to 20000: 20000 read, 20001 refused
   w.setPeerMaxFrameSize(20001usize);
   w.data(1u32, dataOf(20000usize), false);
   w.data(3u32, dataOf(20001usize), true);
   r = FrameReader.server(cfgFrame(20000usize));
-  expectStr(readBrief(&mut r, withPing(written(&mut w).view()).view(), 3000usize).view(),
+  expectStr(readBrief(&uni r, withPing(written(&uni w).view()).view(), 3000usize).view(),
     "DATA s1 20000\nFRAME_SIZE_ERROR on stream 3: a frame longer than SETTINGS_MAX_FRAME_SIZE (flow 20001)\nPING\n",
     "maxFrameSize 20000");
 }
@@ -380,11 +380,11 @@ fn headerBlock() {
   var w = FrameWriter.make(&FrameConfig.make());
   w.headers(1u32, filled(65536usize).view(), true);
   var r = server();
-  expectStr(readBrief(&mut r, written(&mut w).view(), 5000usize).view(), "HEADERS s1 65536\n", "a block of 65536");
+  expectStr(readBrief(&uni r, written(&uni w).view(), 5000usize).view(), "HEADERS s1 65536\n", "a block of 65536");
   w.headers(1u32, filled(65537usize).view(), true);
-  let five = written(&mut w);
+  let five = written(&uni w);
   r = server();
-  expectStr(readBrief(&mut r, &five.view()[0usize ..< 4usize * (frameHeaderLen + 16384usize) + frameHeaderLen], 5000usize).view(),
+  expectStr(readBrief(&uni r, &five.view()[0usize ..< 4usize * (frameHeaderLen + 16384usize) + frameHeaderLen], 5000usize).view(),
     calm, "a block of 65537: refused at the fifth frame's header");
 
   // Set to 100: one frame of 100; 60 and a CONTINUATION of 40; 101 alone;
@@ -393,25 +393,25 @@ fn headerBlock() {
   cfg.maxHeaderBlockSize = 100usize;
   w.headers(1u32, filled(100usize).view(), false);
   r = FrameReader.server(cfg);
-  expectStr(readBrief(&mut r, written(&mut w).view(), 7usize).view(), "HEADERS s1 100\n", "100 in one frame, maxHeaderBlockSize 100");
+  expectStr(readBrief(&uni r, written(&uni w).view(), 7usize).view(), "HEADERS s1 100\n", "100 in one frame, maxHeaderBlockSize 100");
   w.setPeerMaxFrameSize(60usize);
   w.headers(1u32, filled(100usize).view(), false);
   r = FrameReader.server(cfg);
-  expectStr(readBrief(&mut r, written(&mut w).view(), 7usize).view(), "HEADERS s1 100\n", "60 and 40");
+  expectStr(readBrief(&uni r, written(&uni w).view(), 7usize).view(), "HEADERS s1 100\n", "60 and 40");
   w.headers(1u32, filled(101usize).view(), false);
   r = FrameReader.server(cfg);
-  expectStr(readBrief(&mut r, written(&mut w).view(), 7usize).view(), calm, "60 and 41");
+  expectStr(readBrief(&uni r, written(&uni w).view(), 7usize).view(), calm, "60 and 41");
   w.setPeerMaxFrameSize(16384usize);
   w.headers(1u32, filled(101usize).view(), false);
   r = FrameReader.server(cfg);
-  expectStr(readBrief(&mut r, written(&mut w).view(), 7usize).view(), calm, "101 in one frame");
+  expectStr(readBrief(&uni r, written(&uni w).view(), 7usize).view(), calm, "101 in one frame");
   // Padding counts: 90 and 9 of padding (a payload of 100), then 10 (101)
   w.headers(1u32, filled(90usize).view(), false, None, 9usize);
   r = FrameReader.server(cfg);
-  expectStr(readBrief(&mut r, written(&mut w).view(), 7usize).view(), "HEADERS s1 90\n", "90 and 9 of padding");
+  expectStr(readBrief(&uni r, written(&uni w).view(), 7usize).view(), "HEADERS s1 90\n", "90 and 9 of padding");
   w.headers(1u32, filled(90usize).view(), false, None, 10usize);
   r = FrameReader.server(cfg);
-  expectStr(readBrief(&mut r, written(&mut w).view(), 7usize).view(), calm, "90 and 10 of padding");
+  expectStr(readBrief(&uni r, written(&uni w).view(), 7usize).view(), calm, "90 and 10 of padding");
 }
 
 fn continuations() {
@@ -423,11 +423,11 @@ fn continuations() {
   w.setPeerMaxFrameSize(10usize);
   w.headers(1u32, filled(90usize).view(), true);
   var r = server();
-  expectStr(readBrief(&mut r, written(&mut w).view(), 13usize).view(), "HEADERS s1 90\n", "HEADERS and 8 CONTINUATIONs");
+  expectStr(readBrief(&uni r, written(&uni w).view(), 13usize).view(), "HEADERS s1 90\n", "HEADERS and 8 CONTINUATIONs");
   w.headers(1u32, filled(91usize).view(), true);
-  let ten = written(&mut w);
+  let ten = written(&uni w);
   r = server();
-  expectStr(readBrief(&mut r, &ten.view()[0usize ..< 9usize * (frameHeaderLen + 10usize) + frameHeaderLen], 13usize).view(),
+  expectStr(readBrief(&uni r, &ten.view()[0usize ..< 9usize * (frameHeaderLen + 10usize) + frameHeaderLen], 13usize).view(),
     calm, "HEADERS and 9 CONTINUATIONs");
 
   // Set to 2
@@ -435,10 +435,10 @@ fn continuations() {
   cfg.maxContinuations = 2usize;
   w.headers(1u32, filled(30usize).view(), true);
   r = FrameReader.server(cfg);
-  expectStr(readBrief(&mut r, written(&mut w).view(), 13usize).view(), "HEADERS s1 30\n", "2 CONTINUATIONs, maxContinuations 2");
+  expectStr(readBrief(&uni r, written(&uni w).view(), 13usize).view(), "HEADERS s1 30\n", "2 CONTINUATIONs, maxContinuations 2");
   w.headers(1u32, filled(31usize).view(), true);
   r = FrameReader.server(cfg);
-  expectStr(readBrief(&mut r, written(&mut w).view(), 13usize).view(), calm, "3 CONTINUATIONs, maxContinuations 2");
+  expectStr(readBrief(&uni r, written(&uni w).view(), 13usize).view(), calm, "3 CONTINUATIONs, maxContinuations 2");
 
   // Zero-byte CONTINUATIONs add nothing to the block, and are still counted
   // (Netty's CVE-2026-33871 let them past its size check)
@@ -452,10 +452,10 @@ fn continuations() {
   var lax = FrameConfig.make();
   lax.maxEmptyFrames = 100usize;
   r = FrameReader.server(lax);
-  expectStr(readBrief(&mut r, empties.view(), 9usize).view(), calm, "nine empty CONTINUATIONs");
+  expectStr(readBrief(&uni r, empties.view(), 9usize).view(), calm, "nine empty CONTINUATIONs");
   // ...and at the default maxEmptyFrames, the second is refused as empty
   r = server();
-  expectStr(readBrief(&mut r, empties.view(), 9usize).view(),
+  expectStr(readBrief(&uni r, empties.view(), 9usize).view(),
     "ENHANCE_YOUR_CALM on the connection: more empty frames in a row than maxEmptyFrames\n", "empty CONTINUATIONs, as empty frames");
 }
 
@@ -465,29 +465,29 @@ fn emptyFrames() {
   let ends = header(0usize, typeData, flagEndStream, 1u32);
   var w = FrameWriter.make(&FrameConfig.make());
   w.data(1u32, dataOf(1usize), false);
-  let one = written(&mut w);
+  let one = written(&uni w);
 
   // The default, 1: one empty DATA is read; two in a row are refused
   var r = server();
-  expectStr(readBrief(&mut r, withPing(empty.view()).view(), 9usize).view(), "DATA s1 0\nPING\n", "one empty DATA");
+  expectStr(readBrief(&uni r, withPing(empty.view()).view(), 9usize).view(), "DATA s1 0\nPING\n", "one empty DATA");
   r = server();
-  expectStr(readBrief(&mut r, join(empty.view(), empty.view()).view(), 9usize).view(), cat("DATA s1 0\n", calm).view(),
+  expectStr(readBrief(&uni r, join(empty.view(), empty.view()).view(), 9usize).view(), cat("DATA s1 0\n", calm).view(),
     "two empty DATA in a row");
   // A DATA with a byte between them starts the count again; one with
   // END_STREAM ends something, and is not counted; a frame of another kind
   // between them does not start it again
   r = server();
-  expectStr(readBrief(&mut r, join(join(empty.view(), one.view()).view(), empty.view()).view(), 9usize).view(),
+  expectStr(readBrief(&uni r, join(join(empty.view(), one.view()).view(), empty.view()).view(), 9usize).view(),
     "DATA s1 0\nDATA s1 1\nDATA s1 0\n", "empty, one byte, empty");
   r = server();
-  expectStr(readBrief(&mut r, join(join(ends.view(), ends.view()).view(), ends.view()).view(), 9usize).view(),
+  expectStr(readBrief(&uni r, join(join(ends.view(), ends.view()).view(), ends.view()).view(), 9usize).view(),
     "DATA s1 0\nDATA s1 0\nDATA s1 0\n", "three empty DATA with END_STREAM");
   r = server();
-  expectStr(readBrief(&mut r, join(withPing(empty.view()).view(), empty.view()).view(), 9usize).view(),
+  expectStr(readBrief(&uni r, join(withPing(empty.view()).view(), empty.view()).view(), 9usize).view(),
     cat("DATA s1 0\nPING\n", calm).view(), "empty, PING, empty");
   // An empty HEADERS ending nothing counts as well
   r = server();
-  expectStr(readBrief(&mut r, join(header(0usize, typeHeaders, flagEndHeaders, 1u32).view(), empty.view()).view(), 9usize).view(),
+  expectStr(readBrief(&uni r, join(header(0usize, typeHeaders, flagEndHeaders, 1u32).view(), empty.view()).view(), 9usize).view(),
     cat("HEADERS s1 0\n", calm).view(), "an empty HEADERS, then an empty DATA");
 
   // Set to 3
@@ -495,10 +495,10 @@ fn emptyFrames() {
   cfg.maxEmptyFrames = 3usize;
   let three = join(join(empty.view(), empty.view()).view(), empty.view());
   r = FrameReader.server(cfg);
-  expectStr(readBrief(&mut r, withPing(three.view()).view(), 9usize).view(), "DATA s1 0\nDATA s1 0\nDATA s1 0\nPING\n",
+  expectStr(readBrief(&uni r, withPing(three.view()).view(), 9usize).view(), "DATA s1 0\nDATA s1 0\nDATA s1 0\nPING\n",
     "three empty DATA, maxEmptyFrames 3");
   r = FrameReader.server(cfg);
-  expectStr(readBrief(&mut r, join(three.view(), empty.view()).view(), 9usize).view(),
+  expectStr(readBrief(&uni r, join(three.view(), empty.view()).view(), 9usize).view(),
     cat("DATA s1 0\nDATA s1 0\nDATA s1 0\n", calm).view(), "four empty DATA, maxEmptyFrames 3");
 }
 
