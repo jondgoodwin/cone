@@ -565,7 +565,7 @@ pub struct FrameReader {
   // all arrived (nothing is consumed but what a refused frame leaves to
   // skip); Failed for a frame refused. The chain must be able to hold
   // frameHeaderLen + maxFrameSize bytes
-  pub fn next(self: &uni, input: &uni Chain) Parsed {
+  pub fn next(self: &mut, input: &mut Chain) Parsed {
     match failed {
       case let Some(e) {return Parsed.Failed(e);}
       case is None[FrameError] {}
@@ -680,7 +680,7 @@ pub struct FrameReader {
       // A CONTINUATION's payload is all fragment, copied straight onto the
       // block's
       if h.kind == typeContinuation {
-        match &uni pending {
+        match &mut pending {
           case let Some(b) {
             let old = b.fragments.len();
             b.fragments.resize(old + h.length, 0u8);
@@ -741,7 +741,7 @@ pub struct FrameReader {
 
   // A whole DATA frame, its header consumed: the data copied into a buffer
   // of its own, the padding checked and dropped (section 6.1)
-  fn data(self: &mut, input: &uni Chain, h: FrameHeader) Parsed {
+  fn data(self: &mut, input: &mut Chain, h: FrameHeader) Parsed {
     var at = 0usize;
     var pad = 0usize;
     if h.has(flagPadded) {
@@ -767,7 +767,7 @@ pub struct FrameReader {
   // A stream error from the frame's header alone: the header consumed and
   // the payload skipped as it arrives. A DATA frame's length still counts
   // against the connection's window
-  fn refuse(self: &uni, input: &uni Chain, h: FrameHeader, code: ErrorCode, why: &'static str) Parsed {
+  fn refuse(self: &mut, input: &mut Chain, h: FrameHeader, code: ErrorCode, why: &'static str) Parsed {
     input.advance(frameHeaderLen);
     discard = h.length;
     let flow = if h.kind == typeData {h.length} else {0usize};
@@ -849,7 +849,7 @@ pub struct FrameWriter {
   pub fn isStarved(self: &) bool {w.starved()}
 
   // The peer's SETTINGS_MAX_FRAME_SIZE arrived (the reader has checked it)
-  pub fn setPeerMaxFrameSize(self: &uni, n: usize) {peerMax = n;}
+  pub fn setPeerMaxFrameSize(self: &mut, n: usize) {peerMax = n;}
   pub fn peerMaxFrameSize(self: &) usize {peerMax}
 
   // The bytes queued, and the control frames among them
@@ -860,7 +860,7 @@ pub struct FrameWriter {
   // gather write; an empty Chain when none, and when the pool has refused a
   // buffer (the frames are not all there: they go back to the pool and the
   // connection can only end)
-  pub fn take(self: &uni) Chain {
+  pub fn take(self: &mut) Chain {
     control = 0usize;
     match w.tryFinish() {
       case let Some(all) {all}
@@ -975,13 +975,13 @@ pub struct FrameWriter {
     true
   }
 
-  pub fn settingsAck(self: &uni) bool {
+  pub fn settingsAck(self: &mut) bool {
     if !self.controlRoom() {return false;}
     self.header(0usize, typeSettings, flagAck, 0u32);
     true
   }
 
-  pub fn ping(self: &uni, data: u64, ack: bool) bool {
+  pub fn ping(self: &mut, data: u64, ack: bool) bool {
     if !self.controlRoom() {return false;}
     self.header(8usize, typePing, if ack {flagAck} else {0u8}, 0u32);
     self.u32be(u32.from(data >> 32u64));
