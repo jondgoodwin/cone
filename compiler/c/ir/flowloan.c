@@ -4169,3 +4169,9 @@ int loanShapeDisjointAt(uint32_t loan, PathSet *set, INode *site) {
     }
     return 0;
 }
+
+// Is the loan what the caller lent through a parameter? Frozen by the caller, so the caller's
+// other names are shut out, but a name in this function is stopped by no freezing of its own
+int loanShapeIsCaller(uint32_t loan) {
+    return loans[loan].kind == LoanCaller;
+}
