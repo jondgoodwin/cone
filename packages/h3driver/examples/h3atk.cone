@@ -101,7 +101,7 @@ fn newRaw(lp: &uni Loop, cctx: &quic.Context, port: u16, i: usize) Option[Raw] {
   None
 }
 
-fn post(lp: &uni Loop, r: &uni Raw, i: usize) {
+fn post(lp: &mut Loop, r: &mut Raw, i: usize) {
   var k = 0u32;
   while k < 4u32 {
     match IoBuf.tryMake(2048usize) {
@@ -112,12 +112,12 @@ fn post(lp: &uni Loop, r: &uni Raw, i: usize) {
   }
 }
 
-fn write1(r: &uni Raw, id: i64, b: u8) {
+fn write1(r: &mut Raw, id: i64, b: u8) {
   var a = Array[u8, 1]() <- fill b;
   if r.q.writeBytes(id, &a[0usize ..< 1usize]) {r.writes = r.writes + 1u64;}
 }
 
-fn writeAll(r: &uni Raw, id: i64, bytes: &Array[u8]) {
+fn writeAll(r: &mut Raw, id: i64, bytes: &Array[u8]) {
   if r.q.writeBytes(id, bytes) {r.writes = r.writes + 1u64;}
 }
 
@@ -132,7 +132,7 @@ fn rnd(x: &uni u64) u64 {
 }
 
 // The stream setup, once the handshake is done and the peer allows streams
-fn openStreams(r: &uni Raw, row: &str) {
+fn openStreams(r: &mut Raw, row: &str) {
   let isData = row == "data" || row == "ctl" || row == "fuzz" || row == "dgram";
   // the control stream: type 0, an empty SETTINGS frame
   match r.q.openUni() {
@@ -199,7 +199,7 @@ fn openStreams(r: &uni Raw, row: &str) {
   r.opened = true;
 }
 
-fn events(r: &uni Raw) {
+fn events(r: &mut Raw) {
   var going = true;
   while going {
     match r.q.pollEvent() {
@@ -219,7 +219,7 @@ fn events(r: &uni Raw) {
   }
 }
 
-fn transmit(lp: &uni Loop, r: &uni Raw, i: usize, now: Instant) usize {
+fn transmit(lp: &mut Loop, r: &mut Raw, i: usize, now: Instant) usize {
   var n = 0usize;
   while r.sends < 16u32 && !r.closed {
     let b = r.q.pollTransmit(now);
@@ -251,7 +251,7 @@ fn main() i32 {
           case var Some(r) {
             raws.push(r);
             let at = raws.len() - 1usize;
-            post(&uni lp, &uni raws[at], at);
+            post(&mut lp, &mut raws[at], at);
           }
           case is None[Raw] {printStr("ATK no connection\n");}
         }
@@ -269,7 +269,7 @@ fn main() i32 {
         var ups = 0usize;
         var downs = 0usize;
         while k < raws.len() {
-          let r = &uni raws[k];
+          let r = &mut raws[k];
           if !r.closed {
             events(r);
             if r.up {ups = ups + 1usize;}
@@ -344,7 +344,7 @@ fn main() i32 {
                 busy = true;
               }
             }
-            if transmit(&uni lp, r, k, now) > 0usize {busy = true;}
+            if transmit(&mut lp, r, k, now) > 0usize {busy = true;}
           } else {
             downs = downs + 1usize;
           }

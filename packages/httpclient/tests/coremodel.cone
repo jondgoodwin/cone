@@ -146,7 +146,7 @@ fn findStream(sv: &Srv, req: httpconn.ReqId) usize {
 }
 
 // The answer to request k, read whole
-fn answer(sv: &uni Srv, lp: &uni Loop, k: usize) {
+fn answer(sv: &mut Srv, lp: &mut Loop, k: usize) {
   let req = *sv.reqs[k];
   let full = sv.targets[k].clone();
   let t = full.view();
@@ -306,7 +306,7 @@ fn step(cl: &uni Client, sv: &uni Srv, lp: &uni Loop, out: &uni List[Event], unt
   sv.drv.pump(lp, &uni sevs);
   k = 0usize;
   while k < sevs.len() {
-    serve(sv, lp, &uni sevs[k]);
+    serve(sv, lp, &mut sevs[k]);
     k = k + 1usize;
   }
   cl.pump(lp, out);
@@ -376,7 +376,7 @@ fn finishOf(cl: &uni Client, sv: &uni Srv, lp: &uni Loop, id: FetchId, s: &uni S
     step(cl, sv, lp, &uni out, giveUp);
     var k = 0usize;
     while k < out.len() {
-      let e = &uni out[k];
+      let e = &mut out[k];
       if e.id == id {note(cl, s, e);}
       k = k + 1usize;
     }
@@ -599,7 +599,7 @@ fn stepN(cl: &uni Client, svs: &uni List[Srv], lp: &uni Loop, out: &uni List[Eve
     s.drv.pump(lp, &uni evs);
     var e = 0usize;
     while e < evs.len() {
-      serve(&uni s, lp, &uni evs[e]);
+      serve(&mut s, lp, &mut evs[e]);
       e = e + 1usize;
     }
     svs.insert(j, s);
@@ -934,7 +934,7 @@ fn originCaps(lp: &uni Loop) {
     var h = 0usize;
     while h < 40usize {
       held.push(server());
-      let s = &uni held[h];
+      let s = &mut held[h];
       dead.push(listen(s, lp));
       h = h + 1usize;
     }
@@ -962,7 +962,7 @@ fn originCaps(lp: &uni Loop) {
   var k = 0usize;
   while k < 7usize {
     live.push(server());
-    let s = &uni live[k];
+    let s = &mut live[k];
     ports.push(listen(s, lp));
     k = k + 1usize;
   }
@@ -996,7 +996,7 @@ fn capSparesBusy(lp: &uni Loop) {
   var k = 0usize;
   while k < 3usize {
     svs.push(server());
-    let s = &uni svs[k];
+    let s = &mut svs[k];
     ports.push(listen(s, lp));
     k = k + 1usize;
   }
@@ -1037,7 +1037,7 @@ fn idleOrder(lp: &uni Loop) {
   var k = 0usize;
   while k < 4usize {
     svs.push(server());
-    let s = &uni svs[k];
+    let s = &mut svs[k];
     ports.push(listen(s, lp));
     k = k + 1usize;
   }
@@ -1075,7 +1075,7 @@ fn streamLimit(lp: &uni Loop, perOrigin: u32, wantPeak: u64, wantQueued: u64, wa
   scfg.h2PriorKnowledge = true;
   var svs = List[Srv]();
   svs.push(serverWith(scfg));
-  let port = listen(&uni svs[0usize], lp);
+  let port = listen(&mut svs[0usize], lp);
   var cfg = Config.make();
   cfg.conn.h2PriorKnowledge = true;
   cfg.maxStreamsPerConnection = 4u32;
@@ -1114,7 +1114,7 @@ fn streamNoLimit(lp: &uni Loop) {
   scfg.h2.maxConcurrentStreams = 150u32;
   var svs = List[Srv]();
   svs.push(serverWith(scfg));
-  let port = listen(&uni svs[0usize], lp);
+  let port = listen(&mut svs[0usize], lp);
   var cfg = Config.make();
   cfg.conn.h2PriorKnowledge = true;
   cfg.maxStreamsPerConnection = 0u32;
@@ -1149,8 +1149,8 @@ fn main() i32 {
   var svs = List[Srv]();
   svs.push(server());
   svs.push(server());
-  let pa = listen(&uni svs[0usize], &uni lp);
-  let pb = listen(&uni svs[1usize], &uni lp);
+  let pa = listen(&mut svs[0usize], &mut lp);
+  let pb = listen(&mut svs[1usize], &mut lp);
   require(pa != 0u16 && pb != 0u16, "the servers listen");
 
   // ---- The order under a full pool, against the reference ----
@@ -1159,11 +1159,11 @@ fn main() i32 {
   var cl = Client.make(cfg);
   var seed = 1u64;
   while seed <= 12u64 {
-    modelRound(&uni cl, &uni svs[0usize], &uni lp, pa, seed, 60usize, 70usize, "a round: the survivors in the reference order");
+    modelRound(&mut cl, &mut svs[0usize], &mut lp, pa, seed, 60usize, 70usize, "a round: the survivors in the reference order");
     seed = seed + 1u64;
   }
   // 3,000 waiting, nearly all cancelled: the queue holds far more stale entries than live ones
-  modelRound(&uni cl, &uni svs[0usize], &uni lp, pa, 99u64, 3000usize, 6000usize, "3,000 waiting, most cancelled: the survivors in the reference order");
+  modelRound(&mut cl, &mut svs[0usize], &mut lp, pa, 99u64, 3000usize, 6000usize, "3,000 waiting, most cancelled: the survivors in the reference order");
   cl.abortAll(&uni lp);
   idleN(&uni cl, &uni svs, &uni lp, Duration.fromMillis(30i64));
 

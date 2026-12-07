@@ -157,7 +157,7 @@ fn jobOf(sv: &Server, r: ReqId) usize {
 }
 
 // Send what a job's body has room for: up to 'limit' bytes in all
-fn pushBody(d: &uni Driver, j: &uni Job, limit: u64) {
+fn pushBody(d: &mut Driver, j: &mut Job, limit: u64) {
   while j.sent < limit {
     let left = limit - j.sent;
     let n = if left > 16384u64 {16384usize} else {usize.from(left)};
@@ -172,10 +172,10 @@ fn pushBody(d: &uni Driver, j: &uni Job, limit: u64) {
   }
 }
 
-fn serverEvents(d: &uni Driver, sv: &uni Server, events: &uni List[Event]) {
+fn serverEvents(d: &mut Driver, sv: &mut Server, events: &mut List[Event]) {
   var k = 0usize;
   while k < events.len() {
-    let e = &uni events[k];
+    let e = &mut events[k];
     k = k + 1usize;
     if e.kind == EventKind.Accepted {
       sv.accepted = sv.accepted + 1u64;
@@ -201,9 +201,9 @@ fn serverEvents(d: &uni Driver, sv: &uni Server, events: &uni List[Event]) {
       if kind == jGet || kind == jReset {
         d.respond(e.req, ResponseHead.make(200u16), BodyLength.sized(size));
         if kind == jGet {
-          pushBody(d, &uni sv.jobs[n], size);
+          pushBody(d, &mut sv.jobs[n], size);
         } else {
-          pushBody(d, &uni sv.jobs[n], size / 2u64);
+          pushBody(d, &mut sv.jobs[n], size / 2u64);
         }
       }
     } else if e.kind == EventKind.Data {
@@ -239,10 +239,10 @@ fn serverEvents(d: &uni Driver, sv: &uni Server, events: &uni List[Event]) {
       let j = jobOf(sv, e.req);
       if j < sv.jobs.len() && sv.jobs[j].kind == jGet {
         let size = sv.jobs[j].size;
-        pushBody(d, &uni sv.jobs[j], size);
+        pushBody(d, &mut sv.jobs[j], size);
       } else if j < sv.jobs.len() && sv.jobs[j].kind == jReset {
         let half = sv.jobs[j].size / 2u64;
-        pushBody(d, &uni sv.jobs[j], half);
+        pushBody(d, &mut sv.jobs[j], half);
       }
     } else if e.isTerminal() {
       let j = jobOf(sv, e.req);
@@ -256,14 +256,14 @@ fn serverEvents(d: &uni Driver, sv: &uni Server, events: &uni List[Event]) {
 }
 
 // Answer every held request with n bytes
-fn answerHeld(d: &uni Driver, sv: &uni Server, n: u64) {
+fn answerHeld(d: &mut Driver, sv: &mut Server, n: u64) {
   var k = 0usize;
   while k < sv.jobs.len() {
     if sv.jobs[k].kind == jHold && sv.jobs[k].outcome == 0u32 {
       sv.jobs[k].kind = jGet;
       sv.jobs[k].size = n;
       d.respond(sv.jobs[k].req, ResponseHead.make(200u16), BodyLength.sized(n));
-      pushBody(d, &uni sv.jobs[k], n);
+      pushBody(d, &mut sv.jobs[k], n);
     }
     k = k + 1usize;
   }
@@ -345,19 +345,19 @@ fn get(d: &uni Driver, lp: &uni Loop, conn: ConnId, cl: &uni Client, path: &str,
   cl.asks.len() - 1usize
 }
 
-fn post(d: &uni Driver, lp: &uni Loop, conn: ConnId, cl: &uni Client, size: u64, cutAt: u64) usize {
+fn post(d: &mut Driver, lp: &mut Loop, conn: ConnId, cl: &mut Client, size: u64, cutAt: u64) usize {
   let r = d.request(lp, conn, RequestHead.make("POST", "/post", "localhost"), BodyLength.sized(size), 7u64);
   var a = newAsk(r, size, true);
   a.cutAt = cutAt;
   cl.asks.push(a);
   let n = cl.asks.len() - 1usize;
-  pushPost(d, lp, &uni cl.asks[n]);
+  pushPost(d, lp, &mut cl.asks[n]);
   n
 }
 
 // Send what a POST's body has room for; one with a cut stops there (and is
 // cancelled once the server has read some of it: resetMidBody)
-fn pushPost(d: &uni Driver, lp: &uni Loop, a: &uni Ask) {
+fn pushPost(d: &mut Driver, lp: &mut Loop, a: &mut Ask) {
   if a.req.isNone() || a.outcome != 0u32 {return;}
   let limit = if a.cutAt > 0u64 {a.cutAt} else {a.size};
   while a.sent < limit {
@@ -374,10 +374,10 @@ fn pushPost(d: &uni Driver, lp: &uni Loop, a: &uni Ask) {
   }
 }
 
-fn clientEvents(d: &uni Driver, lp: &uni Loop, cl: &uni Client, events: &uni List[Event]) {
+fn clientEvents(d: &mut Driver, lp: &mut Loop, cl: &mut Client, events: &mut List[Event]) {
   var k = 0usize;
   while k < events.len() {
-    let e = &uni events[k];
+    let e = &mut events[k];
     k = k + 1usize;
     if e.kind == EventKind.Connected {
       cl.connected = cl.connected + 1u64;
@@ -423,7 +423,7 @@ fn clientEvents(d: &uni Driver, lp: &uni Loop, cl: &uni Client, events: &uni Lis
         d.release(e.req, v.len);
       }
     } else if e.kind == EventKind.Writable {
-      pushPost(d, lp, &uni cl.asks[a]);
+      pushPost(d, lp, &mut cl.asks[a]);
     } else if e.isTerminal() {
       cl.asks[a].outcome = if e.kind == EventKind.Done {1u32} else if e.kind == EventKind.Failed {2u32} else {3u32};
       if e.kind == EventKind.Failed {
