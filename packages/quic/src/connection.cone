@@ -243,6 +243,20 @@ pub struct Connection is Move {
   // is refused
   pub fn accept(ctx: &Context, packet: &Array[u8], localAddr: &Addr, remoteAddr: &Addr,
       now: Instant) Result[Connection, QuicError] {
+    Connection.serve(ctx, packet, localAddr, remoteAddr, None[OriginalId], now)
+  }
+
+  // 'accept' for the Initial a client sent after a Retry, whose token
+  // 'RetryKey.check' found good: 'original' is what it gave. The transport
+  // parameters name that ID and the Retry's source ID (this packet's
+  // Destination Connection ID), which the client checks (RFC 9000, 7.3)
+  pub fn acceptRetried(ctx: &Context, packet: &Array[u8], localAddr: &Addr, remoteAddr: &Addr,
+      original: OriginalId, now: Instant) Result[Connection, QuicError] {
+    Connection.serve(ctx, packet, localAddr, remoteAddr, Some[OriginalId](original), now)
+  }
+
+  fn serve(ctx: &Context, packet: &Array[u8], localAddr: &Addr, remoteAddr: &Addr,
+      original: Option[OriginalId], now: Instant) Result[Connection, QuicError] {
     if !ctx.isServer() {return Err[Connection, QuicError](QuicError.make(0i32, "a server needs a server's Context"));}
     if packet.len == 0usize {return Err[Connection, QuicError](QuicError.make(0i32, "an empty packet"));}
     let cfg = ctx.config();
@@ -277,6 +291,18 @@ pub struct Connection is Move {
     var tp = paramsFor(cfg);
     tp.originalDcid = hd.dcid;
     tp.originalDcidPresent = 1u8;
+    match original {
+      case let Some(o) {
+        tp.originalDcid = o.cid();
+        tp.retryScid = hd.dcid;
+        tp.retryScidPresent = 1u8;
+        // The token showed the address receives: no amplification limit
+        settings.token = hd.token;
+        settings.tokenLen = hd.tokenLen;
+        settings.tokenType = tokenTypeRetry;
+      }
+      case is None {}
+    }
     var conn = null as *u8;
     let rv = ngtcp2_conn_server_new_versioned(&mut conn, &hd.scid, &scid, &(*(ps as *PathStorage)).path,
       hd.version, callbacksV3, &cb, settingsV3, &settings, transportParamsV1, &tp, null, b);
@@ -320,7 +346,7 @@ pub struct Connection is Move {
       self.fail(rv, "the connection was dropped");
       self.ended(false, false, 0u64, false);
     } else if rv == errRetry {
-      self.fail(rv, "the client must retry with an address validation token, which this package does not send yet");
+      self.fail(rv, "the client must retry with an address validation token (see RetryKey)");
       self.ended(false, false, 0u64, false);
     } else {
       self.fail(rv, "a packet could not be processed");
@@ -1275,6 +1301,85 @@ fn pathMake(localAddr: &Addr, remoteAddr: &Addr) *u8 {
   ngtcp2_path_storage_init(&mut *(p as *PathStorage), &localAddr.raw as *u8, localAddr.size,
     &remoteAddr.raw as *u8, remoteAddr.size, null);
   p
+}
+
+// ---------------------------------------------------------------------------
+// Retry: a client's address validated before anything is kept for it
+// ---------------------------------------------------------------------------
+
+// ngtcp2_token_type: a token a Retry carried
+const tokenTypeRetry = 1i32;
+// How old a token may be: it is for the next Initial, one round trip later
+const retryTokenNanos = 5000000000u64;
+
+// The Destination Connection ID of a client's first Initial, out of its
+// Retry token
+pub struct OriginalId {
+  pub bytes: Array[u8, 20];
+  pub len: usize;
+
+  fn cid(self: &) Cid {Cid(len, bytes)}
+}
+
+// What a client's Initial carries by way of a token
+pub enum RetryCheck {
+  pub struct NoToken {}
+  // Not sealed with this key, made for another address or connection, or too old
+  pub struct Refused {}
+  pub struct Retried {pub original: OriginalId;}
+}
+
+// The secret a server seals its Retry tokens with: 32 random bytes, to be
+// held in memory only
+pub struct RetryKey {
+  secret: Array[u8, 32];
+
+  // None: no random bytes to be had
+  pub fn make() Option[RetryKey] {
+    var s = Array[u8, 32]() <- fill 0u8;
+    if RAND_bytes(&mut s as *u8, 32i32) != 1i32 {return None[RetryKey];}
+    Some[RetryKey](RetryKey(s))
+  }
+
+  // The Retry that answers a client's first packet from 'remote', to be sent
+  // back to it; nothing is kept. None: 'packet' is not a client's first
+  // Initial, or the Retry could not be made
+  pub fn retry(self: &, packet: &Array[u8], remote: &Addr, now: Instant) Option[IoBuf] {
+    if packet.len == 0usize {return None[IoBuf];}
+    var hd = PktHd(Cid.none(), Cid.none(), 0i64, null, 0usize, 0usize, 0usize, 0u32, 0u8, 0u8);
+    if ngtcp2_accept(&mut hd, &packet[0usize] as *u8, packet.len) != 0i32 {return None[IoBuf];}
+    var scid = randomCid(localIdLen);
+    var token = Array[u8, 90]() <- fill 0u8;   // NGTCP2_CRYPTO_MAX_RETRY_TOKENLEN2
+    let n = ngtcp2_crypto_generate_retry_token2(&mut token as *u8, &secret as *u8, 32usize, hd.version,
+      &remote.raw as *u8, remote.size, &scid, &hd.dcid, tsOf(now));
+    if n <= 0isize {return None[IoBuf];}
+    match IoBuf.tryMake(256usize) {
+      case let Some(b) {
+        var out = b;
+        let w = ngtcp2_crypto_write_retry(out.base(), out.capacity(), hd.version, &hd.scid, &scid,
+          &hd.dcid, &token as *u8, usize.from(n));
+        if w <= 0isize {return None[IoBuf];}
+        out.setLen(usize.from(w));
+        Some[IoBuf](out)
+      }
+      case is None {None[IoBuf]}
+    }
+  }
+
+  // The token of a client's first packet from 'remote'. A packet that is no
+  // Initial reads as NoToken, which 'accept' then refuses
+  pub fn check(self: &, packet: &Array[u8], remote: &Addr, now: Instant) RetryCheck {
+    if packet.len == 0usize {return RetryCheck.NoToken;}
+    var hd = PktHd(Cid.none(), Cid.none(), 0i64, null, 0usize, 0usize, 0usize, 0u32, 0u8, 0u8);
+    if ngtcp2_accept(&mut hd, &packet[0usize] as *u8, packet.len) != 0i32 {return RetryCheck.NoToken;}
+    if hd.tokenLen == 0usize {return RetryCheck.NoToken;}
+    var odcid = Cid.none();
+    if ngtcp2_crypto_verify_retry_token2(&mut odcid, hd.token, hd.tokenLen, &secret as *u8, 32usize,
+        hd.version, &remote.raw as *u8, remote.size, &hd.dcid, retryTokenNanos, tsOf(now)) != 0i32 {
+      return RetryCheck.Refused;
+    }
+    RetryCheck.Retried(OriginalId(odcid.data, odcid.datalen))
+  }
 }
 
 // A connection ID of n random bytes

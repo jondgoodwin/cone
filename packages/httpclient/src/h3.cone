@@ -257,6 +257,29 @@ pub trait H3ClientConn {
   pub fn wantsTurn(self: &) bool;
 }
 
+// The Destination Connection ID of a client's first Initial, as a Retry token carried it back
+pub struct H3Original {
+  pub bytes: Array[u8, 20];
+  pub len: usize;
+}
+
+// What a new connection's Initial carries by way of a token
+pub enum H3Token {
+  pub struct NoToken {}
+  // Not sealed by this H3Retry, made for another address or connection, or too old
+  pub struct Refused {}
+  pub struct Retried {pub original: H3Original;}
+}
+
+// A server socket's address validation (QUIC's Retry), held by the actor that owns the socket: it keeps the key
+// its tokens are sealed with, and nothing of any client
+pub trait H3Retry is Sendable {
+  // The Retry to send back to 'peer' for its first datagram, or None if none can be made
+  pub fn retry(self: &, first: &Array[u8], peer: SocketAddr, now: Instant) Option[IoBuf];
+  // The token of the Initial 'first' from 'peer'
+  pub fn token(self: &, first: &Array[u8], peer: SocketAddr, now: Instant) H3Token;
+}
+
 // A server socket's acceptor, shared by every actor of the server (Sendable: held behind an Arc[imm], its
 // methods read only what is fixed when it is made: the QUIC context and the bounds). The endpoint reads a
 // datagram's header to route it; a new connection's actor makes the value from the connection's first datagram
@@ -266,9 +289,12 @@ pub trait H3Acceptor is Sendable {
   // Whether the datagram begins a new connection (a QUIC version 1 Initial)
   pub fn isInitial(self: &, d: &Array[u8]) bool;
   // The value for the connection the first datagram begins, the datagram given to it already, or why not
-  // (an address that is not IPv4, a first packet that is not a client's, a limit)
-  pub fn accept(self: &, first: &Array[u8], bound: SocketAddr, peer: SocketAddr, now: Instant)
-    Result[Uni[H3ServerConn], Failure];
+  // (an address that is not IPv4, a first packet that is not a client's, a limit). 'original' is what
+  // H3Retry.token gave for a datagram that answered a Retry, and None for any other
+  pub fn accept(self: &, first: &Array[u8], bound: SocketAddr, peer: SocketAddr, original: Option[H3Original],
+    now: Instant) Result[Uni[H3ServerConn], Failure];
+  // A socket's own address validation, with a key made now; None: this plug-in sends no Retry
+  pub fn retrier(self: &) Option[Uni[H3Retry]];
 }
 
 // A client's connector, shared by every actor of the client (Sendable, as the acceptor is)

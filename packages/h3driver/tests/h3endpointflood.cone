@@ -1,10 +1,9 @@
-// The HTTP/3 endpoint's hostile-input tests (actorhttp's h3endpoint.cone; stage 5, row Q3). With no Retry (it went to
-// the backlog, Jon 21 Nov), a flood of Initials is bounded by the endpoint's own caps alone; these show the caps
-// hold, plainly, with real Initials (a client value's first datagram) sent from many sources:
-//   A. an Initial flood from many addresses (150 sources, each on an address of its own, 127.1.x.y): the handshaking
-//      cap holds (16 connections are admitted, the rest refused and counted by reason), live connection actors
-//      stay at the bound, and the buffers the endpoint holds stay bounded. The sources are real sockets, since an
-//      address cannot be forged on loopback; the cap on handshaking places is what such a flood meets
+// The HTTP/3 endpoint's hostile-input tests (actorhttp's h3endpoint.cone; stage 5, row Q3; Retry, row 945): the
+// caps and the Retry hold, with real Initials (a client value's first datagram) sent from many sources:
+//   A. an Initial flood from many addresses (150 sources, each on an address of its own, 127.1.x.y) that answer
+//      nothing, as forged ones cannot: half the handshaking places (8 of 16) are taken, every Initial past that is
+//      answered with a Retry and nothing kept, live connection actors stay at the bound, and the buffers the
+//      endpoint holds stay bounded
 //   B. many connections from one address (20 sources on one IP, 3 allowed): the per-address cap holds
 //   C. the admission rate (10 a second, a burst of 1 s) holds against 40 Initials at once
 //   D. THE HANDSHAKE DEADLINE: 4 half-open connections fill the 4 handshaking places, their peers pinging in Initial
@@ -13,6 +12,14 @@
 //      server Context's handshake timeout unset (ngtcp2's own default is none): the places stay held (the peers' packets
 //      keep QUIC's 30 s idle timer restarting) and the client never gets in
 //   E. the shutdown after a flood frees every connection actor
+//   F. a flood of 150, then of 2,000, such Initials against the default 64 places, then a real client: answered
+//      within 1 s (through a Retry), the places never past 32 from the flood. The mutant sends no Retry: the flood
+//      holds all 64 until the 10 s handshake deadline
+//   G. a token is good from its own address only, and for 5 s only
+//   H. a quiet server sends no Retry
+//   I. our client through a Retry is answered, so its check of the transport parameters (the original ID and the
+//      Retry's source ID) passes. The mutant omits the Retry's source ID: the client refuses the connection
+// (D's pingers answer a Retry, as peers at real addresses do, and nothing else.)
 
 mod h3endpointflood;
 
@@ -276,6 +283,24 @@ actor Pinger {
       case let Err(f) {done.send(0u32); return;}
     };
     let until = Instant.now() + Duration.fromMillis(ms);
+    // The Initial, then the server's first answer: a Retry is taken (the next Initial carries its token), and
+    // anything else is left unread
+    match client.takeDatagram(Instant.now()) {
+      case var Some(b) {
+        let r = await sock.sendTo(to, b);
+        sent = sent + 1u32;
+        match await sock.recvFrom(IoBuf(2048usize)) {
+          case let Ok(d) {
+            if isRetry(d.buf.view()) {
+              client.datagramIn(d.buf.view(), Instant.now());
+              client.startTurn(false);
+            }
+          }
+          case let Err(e) {}
+        }
+      }
+      case is None[IoBuf] {}
+    }
     while Instant.now() < until {
       let now = Instant.now();
       match client.pollTimeout() {
@@ -296,6 +321,108 @@ actor Pinger {
     }
     done.send(sent);
   }
+}
+
+// A long header of type 3
+fn isRetry(d: &Array[u8]) bool {d.len > 0usize && (d[0usize] & 0xF0u8) == 0xF0u8}
+
+// A client that takes a Retry and sends its Initial with the token once: from the socket it first used, or from
+// another, after waiting ms. True: a Retry came and the Initial was sent
+actor TokenSender {
+  socks: List[aio.UdpSocket];
+
+  fn init(self: &new) {*self = Self(socks: List[aio.UdpSocket]());}
+
+  pub async fn send(self, con: Arc[imm, Uni[H3Connector]], to: SocketAddr, other: bool, ms: i64, var done: OneshotSender[bool]) {
+    var first = aio.UdpSocket.none();
+    var second = aio.UdpSocket.none();
+    match await aio.bindUdp(SocketAddr.localhost(0u16)) {
+      case let Ok(s) {first = s;}
+      case let Err(e) {done.send(false); return;}
+    }
+    match await aio.bindUdp(SocketAddr.localhost(0u16)) {
+      case let Ok(s) {second = s;}
+      case let Err(e) {done.send(false); return;}
+    }
+    var bound = SocketAddr.localhost(0u16);
+    match await first.localAddr() {
+      case let Ok(a) {bound = a;}
+      case let Err(e) {}
+    }
+    var client = match con.connect("localhost", bound, to, Instant.now()) {
+      case var Ok(c) {c}
+      case let Err(f) {done.send(false); return;}
+    };
+    var retried = false;
+    match client.takeDatagram(Instant.now()) {
+      case var Some(b) {
+        let r = await first.sendTo(to, b);
+        match await first.recvFrom(IoBuf(2048usize)) {
+          case let Ok(d) {
+            if isRetry(d.buf.view()) {
+              retried = true;
+              client.datagramIn(d.buf.view(), Instant.now());
+              client.startTurn(false);
+            }
+          }
+          case let Err(e) {}
+        }
+      }
+      case is None[IoBuf] {}
+    }
+    var ok = false;
+    if retried {
+      if ms > 0i64 {let z = await aio.sleep(Duration.fromMillis(ms));}
+      match client.takeDatagram(Instant.now()) {
+        case var Some(b) {
+          if other {
+            let r = await second.sendTo(to, b);
+          } else {
+            let r = await first.sendTo(to, b);
+          }
+          ok = true;
+        }
+        case is None[IoBuf] {}
+      }
+    }
+    socks.push(first);
+    socks.push(second);
+    done.send(ok);
+  }
+}
+
+fn sendToken(con: &Arc[imm, Uni[H3Connector]], to: SocketAddr, other: bool, ms: i64, t: &TokenSender) bool {
+  var tx: OneshotSender[bool];
+  var rx: OneshotReceiver[bool];
+  tx, rx = Oneshot[bool].make();
+  t.send(*con, to, other, ms, tx);
+  rx.recv() || false
+}
+
+// F: 'count' unanswering Initials against the default places, then a real client
+fn floodThenClient(con: &Arc[imm, Uni[H3Connector]], count: u32, hsMs: i64) {
+  var cfg = H3EndpointConfig.make();
+  cfg.shutdownTimeout = Duration.fromMillis(300i64);
+  let ep = startEndpoint(cfg, 0i64);
+  let f = Flooder();
+  let sent = floodFrom(con, SocketAddr.localhost(ep.port), count, true, &f);
+  settle(500i64);
+  let s = snap(&ep.endpoint);
+  expectUInt(u64.from(s.hs), 32u64, "F: the flood holds half the places and no more");
+  expectUInt(s.stats.admitted, 32u64, "F: half the places' worth admitted");
+  expect(s.stats.retriesSent > 0u64, "F: the rest answered with a Retry");
+  var c = makeClient(true);
+  let began = Instant.now();
+  dialClient(&mut c, ep.port);
+  runClient(&mut c, 2u32, 15000i64);
+  expectUInt(u64.from(c.status), 503u64, "F: the real client is answered");
+  expect(Instant.now() < began + Duration.fromMillis(1000i64), "F: within 1 s");
+  let after = snap(&ep.endpoint);
+  expect(after.stats.tokensAccepted >= 1u64, "F: through a Retry's token");
+  closeClient(&mut c);
+  f.release();
+  ep.endpoint.shutdown();
+  let gone = waitConns(&ep.endpoint, 0u32, 6000i64);
 }
 
 fn floodFrom(con: &Arc[imm, Uni[H3Connector]], to: SocketAddr, count: u32, distinct: bool, f: &Flooder) u32 {
@@ -338,13 +465,13 @@ fn main() i32 {
     expectUInt(u64.from(sent), 150u64, "A: 150 Initials sent, each from an address of its own");
     settle(800i64);
     let s = snap(&ep.endpoint);
-    expectUInt(s.stats.admitted, 16u64, "A: exactly the handshaking cap's worth of connections admitted");
-    expectUInt(s.stats.refusedHandshaking, 134u64, "A: every other Initial refused at maxHandshaking, counted");
-    expectUInt(s.stats.refusedFull + s.stats.refusedPerAddress + s.stats.refusedRate, 0u64, "A: and by no other reason");
-    expectUInt(u64.from(s.conns), 16u64, "A: live connections stay at the bound");
-    expectUInt(u64.from(s.hs), 16u64, "A: all of them handshaking");
-    expect(liveH3ConnActors() <= 16u64, "A: live connection actors stay at the bound");
-    expect(s.table <= 16u64 * 17u64, "A: the table stays bounded");
+    expectUInt(s.stats.admitted, 8u64, "A: half the handshaking cap's worth of connections admitted");
+    expectUInt(s.stats.retriesSent, 142u64, "A: every other Initial answered with a Retry, counted");
+    expectUInt(s.stats.refusedHandshaking + s.stats.refusedFull + s.stats.refusedPerAddress + s.stats.refusedRate, 0u64, "A: and none refused");
+    expectUInt(u64.from(s.conns), 8u64, "A: nothing is kept for a Retry");
+    expectUInt(u64.from(s.hs), 8u64, "A: and no place is held for one");
+    expect(liveH3ConnActors() <= 8u64, "A: live connection actors stay at the bound");
+    expect(s.table <= 8u64 * 17u64, "A: the table stays bounded");
     expect(stats().lentBytes < lentBefore + 4194304usize, "A: the buffers lent stay bounded (a block or two a connection, not a flood's worth)");
     f.release();
     ep.endpoint.shutdown();
@@ -426,6 +553,63 @@ fn main() i32 {
     let after = snap(&ep.endpoint);
     expect(after.stats.refusedHandshaking >= 1u64, "D: its first Initial was refused for want of a place");
     expectUInt(u64.from(after.conns), 1u64, "D: only the real client's connection is held: the half-open ones ended at the deadline");
+    closeClient(&mut c);
+    ep.endpoint.shutdown();
+    let gone = waitConns(&ep.endpoint, 0u32, 6000i64);
+  }
+
+  // F. Row 812's flood
+  floodThenClient(&con, 150u32, 0i64);
+  // (2,000 take longer to make than the 10 s deadline, so here the places are held for a minute)
+  floodThenClient(&con, 2000u32, 60000i64);
+
+  // G, H and I: one endpoint with one place (so it is always busy), and one quiet one
+  {
+    var cfg = H3EndpointConfig.make();
+    cfg.maxHandshaking = 1usize;
+    cfg.shutdownTimeout = Duration.fromMillis(300i64);
+    let ep = startEndpoint(cfg, 1000i64);
+    let to = SocketAddr.localhost(ep.port);
+    let t = TokenSender();
+    expect(sendToken(&con, to, true, 0i64, &t), "G: a Retry came, and its token was sent from a second socket");
+    settle(200i64);
+    let a = snap(&ep.endpoint);
+    expectUInt(a.stats.tokensRefused, 1u64, "G: a token from another address is refused");
+    expectUInt(a.stats.admitted + a.stats.tokensAccepted, 0u64, "G: and nothing is admitted for it");
+    expect(sendToken(&con, to, false, 5300i64, &t), "G: a token sent after 5.3 s");
+    settle(200i64);
+    let b = snap(&ep.endpoint);
+    expectUInt(b.stats.tokensRefused, 2u64, "G: a token older than 5 s is refused");
+    expectUInt(b.stats.admitted, 0u64, "G: and nothing is admitted for it");
+    expect(sendToken(&con, to, false, 0i64, &t), "G: a token sent at once from its own address");
+    settle(200i64);
+    let g = snap(&ep.endpoint);
+    expectUInt(g.stats.tokensAccepted, 1u64, "G: is accepted");
+    expectUInt(g.stats.admitted, 1u64, "G: and admitted");
+    // (that half-open connection holds the one place until its 1 s handshake deadline)
+    let freed = waitConns(&ep.endpoint, 0u32, 4000i64);
+    var c = makeClient(true);
+    dialClient(&mut c, ep.port);
+    runClient(&mut c, 2u32, 5000i64);
+    expect(c.connected, "I: our client connects through a Retry");
+    expectUInt(u64.from(c.status), 503u64, "I: and its request is answered");
+    let i = snap(&ep.endpoint);
+    expect(i.stats.retriesSent > quietened.stats.retriesSent, "I: it was sent a Retry");
+    expectUInt(i.stats.tokensAccepted, 2u64, "I: and its token accepted");
+    closeClient(&mut c);
+    ep.endpoint.shutdown();
+    let gone = waitConns(&ep.endpoint, 0u32, 6000i64);
+  }
+  {
+    var cfg = H3EndpointConfig.make();
+    cfg.shutdownTimeout = Duration.fromMillis(300i64);
+    let ep = startEndpoint(cfg, 0i64);
+    var c = makeClient(true);
+    dialClient(&mut c, ep.port);
+    runClient(&mut c, 2u32, 5000i64);
+    expectUInt(u64.from(c.status), 503u64, "H: a quiet server answers the client");
+    let h = snap(&ep.endpoint);
+    expectUInt(h.stats.retriesSent + h.stats.tokensAccepted + h.stats.tokensRefused, 0u64, "H: and sends no Retry");
     closeClient(&mut c);
     ep.endpoint.shutdown();
     let gone = waitConns(&ep.endpoint, 0u32, 6000i64);

@@ -31,12 +31,21 @@
 // ID reaches the client before the endpoint can route the client's answer to it. The client's own first ID is
 // registered by the endpoint at admission (it is the Initial's own).
 //
-// ADMISSION, for an Initial with an unknown ID, in this order, the first limit met refusing it as a drop
-// counted by reason: 'accepting' (the endpoint has not been shut down), 'maxConnections', 'maxHandshaking'
-// (connections whose handshake is not done), 'maxPerAddress' (by IP address: the source address is forged
-// freely for an Initial, so with no Retry this cap holds only for honest sources, and 'maxHandshaking' is the
-// bound a flood meets), then an admission rate (a token bucket: 'admitRate' a second, a burst of
-// 'admitBurst' seconds of it). The bucket is taken from only when the others pass.
+// ADMISSION, for an Initial with an unknown ID. First its token, if it has one (the plug-in's H3Retry, which
+// holds a key made when the endpoint starts and never written anywhere): one that fails is dropped and counted
+// (tokensRefused). Then, in this order, the first limit met refusing it as a drop counted by reason:
+// 'accepting' (the endpoint has not been shut down), 'maxConnections', RETRY (below), 'maxHandshaking'
+// (connections whose handshake is not done), 'maxPerAddress' (by IP address), then an admission rate (a token
+// bucket: 'admitRate' a second, a burst of 'admitBurst' seconds of it). The bucket is taken from only when the
+// others pass.
+//
+// RETRY, WHILE BUSY. An Initial's source address is forged freely. While half the handshaking places or more
+// are held ('handshaking >= maxHandshaking / 2'), an Initial with no token is answered with a QUIC Retry and
+// nothing is kept or counted for it: not a place, not a slot, not its address. A client that receives it sends
+// its Initial again with the token, which is good only from that address and for 5 s, and is then admitted by
+// the limits above. So forged Initials hold at most half the places, and 'maxPerAddress' and the rate bound
+// what a flood from real addresses holds. Each Retry (smaller than the Initial) is sent by the endpoint before
+// it takes the next datagram, so a flood queues none.
 //
 // A HANDSHAKING PLACE is held from admission until the connection tells the endpoint 'established' (its
 // handshake is done) or 'gone' (it ended). The handshake's own deadline is quic.Config.handshakeTimeout
@@ -127,8 +136,11 @@ pub struct H3EndpointStats {
   pub recvRefused: u64;           // receive buffers the buffer pool refused (IoBuf.tryMake): the slot is owed
   pub acceptFailed: u64;          // admitted Initials the acceptor then refused (not a client's first packet, an address that is not IPv4)
   pub tooLong: u64;               // datagrams cut at the receive buffer's size, dropped
+  pub retriesSent: u64;           // Initials with no token answered with a Retry while busy
+  pub tokensAccepted: u64;        // Initials whose Retry token was good (then met the limits)
+  pub tokensRefused: u64;         // Initials dropped for a bad token: seal, address or age
 
-  fn none() H3EndpointStats {H3EndpointStats(0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64)}
+  fn none() H3EndpointStats {H3EndpointStats(0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64)}
 }
 
 // The most IDs one connection has registered besides its client's first (a peer's active_connection_id_limit
@@ -198,14 +210,16 @@ pub actor H3Endpoint {
   refused: H3EndpointStats;
   serving: Option[H3Serving];       // the server that owns this endpoint (its routes serve the requests), or None
   guard: H3LiveGuard;
+  retrier: Option[Uni[httpclient.H3Retry]];   // the Retry key's holder, made here; None: the plug-in sends none
 
   fn init(self: &new, acc: Arc[imm, Uni[httpclient.H3Acceptor]], cfg: H3EndpointConfig, serving: Option[H3Serving]) {
     liveH3Endpoints.add(1u64);
+    let retrier = acc.retrier();
     *self = Self(acc: acc, cfg: cfg, sock: UdpSocket.none(), bound: SocketAddr.localhost(0u16), group: CancelGroup.make(),
       slots: H3Slots(), table: H3Table(), byConn: H3ByConn(), byIp: H3ByIp(), handshaking: 0usize,
       tokens: i64.from(cfg.admitBurst) * 1000i64 * i64.from(cfg.admitRate), refilled: Instant.now().nanos(),
       nextConn: 1u64, accepting: true, stopped: false, idsDelayMs: 0i64, refused: H3EndpointStats.none(), serving: serving,
-      guard: H3LiveGuard(false));
+      guard: H3LiveGuard(false), retrier: retrier);
   }
 
   // How many connections are held now
@@ -356,7 +370,15 @@ pub actor H3Endpoint {
             if batch.wasCut(k) {
               refused.tooLong = refused.tooLong + 1u64;
             } else {
-              self.onDatagram(from, buf);
+              match self.onDatagram(from, buf) {
+                case var Some(back) {
+                  // A Retry: sent before the next datagram is taken, so a flood queues none (a send that
+                  // fails is a lost datagram)
+                  let sent = await sock.sender().sendToIn(from, back, IoLimits.within(group));
+                  if stopped && sock.isNone() {return;}
+                }
+                case is None {}
+              }
             }
             k = k + 1u32;
           }
@@ -441,26 +463,26 @@ pub actor H3Endpoint {
   // Inside
   // ------------------------------------------------------------------
 
-  // A datagram arrived, from 'from'
-  fn onDatagram(self, from: SocketAddr, buf: IoBuf) {
+  // A datagram arrived, from 'from'. What it gives back is to be sent to 'from' (a Retry)
+  fn onDatagram(self, from: SocketAddr, buf: IoBuf) Option[IoBuf] {
     // (after a shutdown has begun, a known connection's datagrams still go to it so it can finish closing, and an
     // Initial is refused by 'accepting')
     let Some(key) = acc.connectionId(buf.view()) else {
       refused.unknownId = refused.unknownId + 1u64;
-      return;
+      return None[IoBuf];
     };
     match table.getCopy(&key) {
       case let Some(k) {
         self.deliver(k, buf);
-        return;
+        return None[IoBuf];
       }
       else {}
     }
     if !acc.isInitial(buf.view()) {
       refused.unknownId = refused.unknownId + 1u64;
-      return;
+      return None[IoBuf];
     }
-    self.admit(from, key, buf);
+    self.admit(from, key, buf)
   }
 
   // The datagram to slot k's connection, unless it has maxBacklog waiting
@@ -473,28 +495,56 @@ pub actor H3Endpoint {
     slots[k].conn.datagram(buf);
   }
 
-  // An Initial with an unknown ID: the limits in order, then a connection actor that accepts it
-  fn admit(self, from: SocketAddr, key: httpclient.H3Cid, first: IoBuf) {
+  // An Initial with an unknown ID: its token, the limits in order (a Retry given back while busy), then a
+  // connection actor that accepts it
+  fn admit(self, from: SocketAddr, key: httpclient.H3Cid, first: IoBuf) Option[IoBuf] {
+    var original = None[httpclient.H3Original];
+    match &retrier {
+      case let &Some(r) {
+        match r.token(first.view(), from, Instant.now()) {
+          case is NoToken {}
+          case is Refused {
+            refused.tokensRefused = refused.tokensRefused + 1u64;
+            return None[IoBuf];
+          }
+          case let Retried(t) {
+            refused.tokensAccepted = refused.tokensAccepted + 1u64;
+            original = Some[httpclient.H3Original](t.original);
+          }
+        }
+      }
+      else {}
+    }
     if !accepting {
       refused.refusedNotAccepting = refused.refusedNotAccepting + 1u64;
-      return;
+      return None[IoBuf];
     }
     if slots.len() >= cfg.maxConnections {
       refused.refusedFull = refused.refusedFull + 1u64;
-      return;
+      return None[IoBuf];
+    }
+    if original is None && handshaking >= cfg.maxHandshaking / 2usize {
+      match &retrier {
+        case let &Some(r) {
+          let back = r.retry(first.view(), from, Instant.now());
+          if back is Some {refused.retriesSent = refused.retriesSent + 1u64;}
+          return back;
+        }
+        else {}
+      }
     }
     if handshaking >= cfg.maxHandshaking {
       refused.refusedHandshaking = refused.refusedHandshaking + 1u64;
-      return;
+      return None[IoBuf];
     }
     let ip = ipOf(&from);
     if self.connsOf(ip.view()) >= cfg.maxPerAddress {
       refused.refusedPerAddress = refused.refusedPerAddress + 1u64;
-      return;
+      return None[IoBuf];
     }
     if !self.takeToken(Instant.now().nanos()) {
       refused.refusedRate = refused.refusedRate + 1u64;
-      return;
+      return None[IoBuf];
     }
     refused.admitted = refused.admitted + 1u64;
     let id = nextConn;
@@ -509,7 +559,8 @@ pub actor H3Endpoint {
     byConn.insert(id, k);
     handshaking = handshaking + 1usize;
     self.joinIp(ip.view());
-    conn.begin(first);
+    conn.begin(first, original);
+    None[IoBuf]
   }
 
   // Take slot k out: its keys leave the table, the last slot moves into the gap and its entries are pointed there
@@ -720,9 +771,9 @@ actor H3ConnActor is ExchangeHost {
   }
 
   // The connection's first message: its Initial, accepted here (the endpoint does no protocol work)
-  pub async fn begin(self, first: IoBuf) {
+  pub async fn begin(self, first: IoBuf, original: Option[httpclient.H3Original]) {
     let now = Instant.now();
-    match acc.accept(first.view(), bound, peer, now) {
+    match acc.accept(first.view(), bound, peer, original, now) {
       case var Ok(c) {conn = Some[H3ServerAdapter](H3ServerAdapter.make(c));}
       case let Err(f) {
         self.finishEnd(true);

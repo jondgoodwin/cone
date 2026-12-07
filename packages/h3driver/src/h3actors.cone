@@ -24,18 +24,52 @@ pub struct Acceptor is httpclient.H3Acceptor {
 
   pub fn isInitial(self: &, d: &Array[u8]) bool {isInitialPacket(d)}
 
-  pub fn accept(self: &, first: &Array[u8], bound: SocketAddr, peer: SocketAddr, now: Instant)
+  pub fn retrier(self: &) Option[Uni[httpclient.H3Retry]] {
+    match quic.RetryKey.make() {
+      case let Some(key) {Some[Uni[httpclient.H3Retry]](Uni[Retrier](Retrier(key)))}
+      case is None {None[Uni[httpclient.H3Retry]]}
+    }
+  }
+
+  pub fn accept(self: &, first: &Array[u8], bound: SocketAddr, peer: SocketAddr,
+      original: Option[httpclient.H3Original], now: Instant)
       Result[Uni[httpclient.H3ServerConn], httpclient.Failure] {
     let Some(localQ) = quicAddr(&bound) else {return Err[Uni[httpclient.H3ServerConn], httpclient.Failure](addrFailure());};
     let Some(peerQ) = quicAddr(&peer) else {return Err[Uni[httpclient.H3ServerConn], httpclient.Failure](addrFailure());};
     // (accept hands the first datagram to the connection itself)
-    match quic.Connection.accept(&ctx, first, &localQ, &peerQ, now) {
+    let made = match original {
+      case let Some(o) {quic.Connection.acceptRetried(&ctx, first, &localQ, &peerQ, quic.OriginalId(o.bytes, o.len), now)}
+      case is None {quic.Connection.accept(&ctx, first, &localQ, &peerQ, now)}
+    };
+    match made {
       case let Ok(q) {
         var core = H3Conn.forServer(q, h3cfg, 0u64, budget, wakeStep, ctx.config().streamIdLimit, now);
         core.sendWatermark = sendWatermark;
         Ok[Uni[httpclient.H3ServerConn], httpclient.Failure](Uni[H3Server](H3Server.make(core)))
       }
       case let Err(e) {Err[Uni[httpclient.H3ServerConn], httpclient.Failure](serverFailure(e))}
+    }
+  }
+}
+
+// A server socket's Retry: the key its tokens are sealed with
+struct Retrier is httpclient.H3Retry {
+  key: quic.RetryKey;
+
+  pub fn retry(self: &, first: &Array[u8], peer: SocketAddr, now: Instant) Option[IoBuf] {
+    let Some(peerQ) = quicAddr(&peer) else {return None[IoBuf];};
+    key.retry(first, &peerQ, now)
+  }
+
+  // (an address that is not IPv4 has no Retry, and 'accept' refuses it)
+  pub fn token(self: &, first: &Array[u8], peer: SocketAddr, now: Instant) httpclient.H3Token {
+    let Some(peerQ) = quicAddr(&peer) else {return httpclient.H3Token.NoToken;};
+    match key.check(first, &peerQ, now) {
+      case is NoToken {httpclient.H3Token.NoToken}
+      case is Refused {httpclient.H3Token.Refused}
+      case let Retried(r) {
+        httpclient.H3Token.Retried(httpclient.H3Original(r.original.bytes, r.original.len))
+      }
     }
   }
 }
