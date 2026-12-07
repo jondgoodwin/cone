@@ -1958,6 +1958,20 @@ static int genericIsTextOwner(RefNode *ref) {
 
 static int genericArgsUnsettled(Nodes *args);
 
+// Does a method of 'strnode' meeting one of 'trait' ask more of 'self'?
+static int genericDeclaredSelfRefused(StructNode *trait, StructNode *strnode) {
+    INode **nodesp;
+    uint32_t cnt;
+    for (nodelistFor(&trait->nodelist, cnt, nodesp)) {
+        if ((*nodesp)->tag != FnDclTag || !((*nodesp)->flags & FlagMethFld))
+            continue;
+        INode *binding = namespaceFind(&strnode->namespace, ((FnDclNode*)*nodesp)->namesym);
+        if (binding)
+            fnCallDemandCandidates(binding);
+    }
+    return fnSigVrefSelfRefusal(trait, strnode) != NULL;
+}
+
 // Is the type 'trait', a borrow that lives for the whole program let cross as
 // 'how' says where the trait is Sendable?
 static int genericTypeIsHow(INode *type, StructNode *trait, StaticBorrow how) {
@@ -2060,8 +2074,13 @@ static int genericTypeIsHow(INode *type, StructNode *trait, StaticBorrow how) {
     if (dcl->tag != StructTag)
         return 0;
     StructNode *strnode = (StructNode*)dcl;
-    if (strnode == trait || genericDeclares(strnode, trait, 0))
+    if (strnode == trait)
         return 1;
+    // A declaration is taken on its word, unless it is one refused where written
+    // for a method asking more of 'self' than the trait's (ErrorVtableSelf): the
+    // type does not meet the bound, so no instance is made to fail inside
+    if (genericDeclares(strnode, trait, 0))
+        return structLayoutInFlight() || !genericDeclaredSelfRefused(trait, strnode);
     // An instance's entry for an instance of a generic trait joins its trait list only when its
     // type check takes the placeholder in, so an instance not yet checked is answered from its
     // generic's 'is' entries instead, by declaration

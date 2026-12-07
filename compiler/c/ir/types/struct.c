@@ -3545,7 +3545,15 @@ static void structCheckTraitReqs(StructNode *node) {
             // through its tag's vtable from a reference to any of its variants,
             // and so must be met by exactly its signature
             INode *selftype = (trait->flags & (HasTagField | SameSize)) && !byvalue ? NULL : (INode*)node;
-            if (iNsTypeFindVrefMethod(binding, traitmeth, selftype) == NULL) {
+            FnDclNode *implmeth = iNsTypeFindVrefMethod(binding, traitmeth, selftype);
+            // The method meeting it may ask no more of 'self' than the trait's
+            // does, as behind a virtual reference. A trait's own 'is' passes the
+            // requirement on, to be asked of the types that declare that trait
+            if (implmeth && (!(node->flags & TraitType) || (node->flags & EnumType))
+                && !fnSigVrefSelfFits(traitmeth, implmeth, binding->tag == AliasDclTag))
+                errorMsgNode((INode*)node, ErrorVtableSelf, "%s",
+                    fnSigSelfRefusalMsg(trait, node, traitmeth, implmeth));
+            if (implmeth == NULL) {
                 FnSigLayoutDiff layout;
                 if (byvalue && !iNsTypeVrefLayoutDiff(binding, traitmeth, selftype, &layout)) {
                     char want[400];
@@ -6077,7 +6085,7 @@ static VtableImpl *structMapVtableImpl(StructNode *basenode, StructNode *strnode
             // a closure's included: its 'self' is what its body needs, and a literal
             // that changes state does not meet a trait whose method says 'self: &'.
             if (basenode->callsig ? !fnSigCallSelfFits(basenode, strmeth)
-                : !fnSigVrefSelfFits(meth, strmeth))
+                : !fnSigVrefSelfFits(meth, strmeth, strbinding->tag == AliasDclTag))
                 return NULL;
             // it matches, add the method to the implementation. A method the
             // type holds by folding satisfies the slot too, and the fields its

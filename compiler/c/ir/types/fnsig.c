@@ -974,14 +974,36 @@ INode *fnSigSelfBorrowPerm(FnDclNode *meth) {
     return itypeGetTypeDcl(((RefNode*)selftype)->perm);
 }
 
+// The declared type of a method's 'self' when it is no borrow at all (held by
+// value, or by an owning reference), or NULL
+static INode *fnSigSelfOwned(FnDclNode *meth) {
+    FnSigNode *msig = (FnSigNode*)itypeGetTypeDcl(meth->vtype);
+    if (msig->tag != FnSigTag || msig->parms->used == 0)
+        return NULL;
+    VarDclNode *parm = (VarDclNode*)nodesGet(msig->parms, 0);
+    if (parm->namesym != selfName)
+        return NULL;
+    INode *selftype = iexpGetTypeDcl((INode*)parm);
+    if (selftype->tag == RefTag)
+        return itypeGetTypeDcl(((RefNode*)selftype)->region) == (INode*)borrowRef ? NULL : parm->vtype;
+    return selftype->tag == StructTag ? parm->vtype : NULL;
+}
+
 // Whether a type's method may fill the slot of a trait's method behind a
-// virtual reference. A call through the trait lends the permission the trait's
-// 'self' declares, and that borrow is all the caller holds, so the
-// implementation may ask for no more of it: a trait's 'self: &' met by 'self: &mut'
-// would change what the caller was only allowed to read. Anything but a borrow
-// on both sides is not compared here.
-int fnSigVrefSelfFits(FnDclNode *traitmeth, FnDclNode *implmeth) {
+// virtual reference, and so meet it where the type declares 'is'. A call through
+// the trait lends the permission the trait's 'self' declares, and that borrow is
+// all the caller holds, so the implementation may ask for no more of it: a
+// trait's 'self: &' met by 'self: &mut' would change what the caller was only
+// allowed to read, and one met by a 'self' held by value or by an owning
+// reference would take the value itself. The exception is a method held by
+// folding ('folded') whose 'self' is a value that copies: its slot's thunk reads
+// the value through the borrow and passes it (genlVtableThunk). A trait's 'self'
+// that is no borrow is not compared here.
+int fnSigVrefSelfFits(FnDclNode *traitmeth, FnDclNode *implmeth, int folded) {
     INode *tperm = fnSigSelfBorrowPerm(traitmeth);
+    INode *owned = tperm ? fnSigSelfOwned(implmeth) : NULL;
+    if (owned && (!folded || itypeIsMove(itypeGetTypeDcl(owned))))
+        return 0;
     INode *iperm = fnSigSelfBorrowPerm(implmeth);
     if (tperm == NULL || iperm == NULL || tperm->tag != PermTag || iperm->tag != PermTag)
         return 1;
@@ -990,10 +1012,44 @@ int fnSigVrefSelfFits(FnDclNode *traitmeth, FnDclNode *implmeth) {
 
 // A 'self' as it is written, for a message: 'self: &', 'self: &mut', 'self: &uni'
 static char *fnSigSelfSpell(FnDclNode *meth, char *buf, size_t size) {
+    INode *owned = fnSigSelfOwned(meth);
+    if (owned) {
+        if (itypeGetTypeDcl(owned)->tag != RefTag)
+            snprintf(buf, size, "self");
+        else {
+            snprintf(buf, size, "self ");
+            itypeSpellCat(buf, size, owned, 0);
+        }
+        return buf;
+    }
     INode *perm = fnSigSelfBorrowPerm(meth);
     char *name = perm && perm->tag == PermTag ? &inodeGetName(perm)->namestr : "";
     snprintf(buf, size, "self: &%s", strcmp(name, "ro") == 0 ? "" : name);
     return buf;
+}
+
+// The refusal of 'implmeth', the method of 'impl' meeting the method 'meth' of
+// 'trait', for asking more of 'self' than 'meth' does (fnSigVrefSelfFits)
+char *fnSigSelfRefusalMsg(StructNode *trait, StructNode *impl, FnDclNode *meth, FnDclNode *implmeth) {
+    static char msg[900];
+    char wanted[100], has[100], other[130];
+    fnSigSelfSpell(meth, wanted, sizeof(wanted));
+    fnSigSelfSpell(implmeth, has, sizeof(has));
+    // No trait method can be rewritten to take an owned 'Self'
+    other[0] = '\0';
+    if (!fnSigSelfOwned(implmeth))
+        snprintf(other, sizeof(other), ", or the trait's with `%s`", has);
+    if (closureOfStruct((INode*)impl))
+        snprintf(msg, sizeof(msg),
+            "This closure's `%s` needs `%s` (it changes state it holds or borrows), but %s's `%s` takes `%s`: a call through the trait lends only what the trait declares, so the closure would have more of the value than the caller allowed. Declare the method `%s` in the trait, or don't change that state.",
+            &meth->namesym->namestr, has, &trait->namesym->namestr, &meth->namesym->namestr, wanted, has);
+    else
+        snprintf(msg, sizeof(msg),
+            "%s's `%s` takes `%s`, but %s's `%s` takes `%s`: a call through the trait lends only what the trait declares, so %s would have more of the value than the caller allowed. Declare `%s` with `%s`%s.",
+            &impl->namesym->namestr, &meth->namesym->namestr, has,
+            &trait->namesym->namestr, &meth->namesym->namestr, wanted,
+            &impl->namesym->namestr, &meth->namesym->namestr, wanted, other);
+    return msg;
 }
 
 // Why the struct 'impl' cannot be viewed as the trait 'trait' behind a virtual
@@ -1001,9 +1057,8 @@ static char *fnSigSelfSpell(FnDclNode *meth, char *buf, size_t size) {
 // method declares; NULL when it is not that
 char *fnSigVrefSelfRefusal(StructNode *trait, StructNode *impl) {
     if (trait->tag != StructTag || impl->tag != StructTag || trait->callsig || !(trait->flags & TraitType)
-        || (impl->flags & TraitType))
+        || ((impl->flags & TraitType) && !(impl->flags & EnumType)))
         return NULL;
-    ClosureInfo *closure = closureOfStruct((INode*)impl);
     INode **nodesp;
     uint32_t cnt;
     for (nodelistFor(&trait->nodelist, cnt, nodesp)) {
@@ -1013,24 +1068,11 @@ char *fnSigVrefSelfRefusal(StructNode *trait, StructNode *impl) {
         INode *binding = namespaceFind(&impl->namespace, meth->namesym);
         if (binding == NULL)
             continue;
-        FnDclNode *implmeth = iNsTypeFindVrefMethod(binding, meth, NULL);
-        if (implmeth == NULL || fnSigVrefSelfFits(meth, implmeth))
+        // 'Self' is read as the implementer, as the declared 'is' reads it
+        FnDclNode *implmeth = iNsTypeFindVrefMethod(binding, meth, (INode*)impl);
+        if (implmeth == NULL || fnSigVrefSelfFits(meth, implmeth, binding->tag == AliasDclTag))
             continue;
-        static char msg[900];
-        char wanted[40], has[40];
-        fnSigSelfSpell(meth, wanted, sizeof(wanted));
-        fnSigSelfSpell(implmeth, has, sizeof(has));
-        if (closure)
-            snprintf(msg, sizeof(msg),
-                "This closure's `%s` needs `%s` (it changes state it holds or borrows), but %s's `%s` takes `%s`: a call through the trait lends only what the trait declares, so the closure would have more of the value than the caller allowed. Declare the method `%s` in the trait, or don't change that state.",
-                &meth->namesym->namestr, has, &trait->namesym->namestr, &meth->namesym->namestr, wanted, has);
-        else
-            snprintf(msg, sizeof(msg),
-                "%s's `%s` takes `%s`, but %s's `%s` takes `%s`: a call through the trait lends only what the trait declares, so %s would have more of the value than the caller allowed. Declare `%s` with `%s`, or the trait's with `%s`.",
-                &impl->namesym->namestr, &meth->namesym->namestr, has,
-                &trait->namesym->namestr, &meth->namesym->namestr, wanted,
-                &impl->namesym->namestr, &meth->namesym->namestr, wanted, has);
-        return msg;
+        return fnSigSelfRefusalMsg(trait, impl, meth, implmeth);
     }
     return NULL;
 }
