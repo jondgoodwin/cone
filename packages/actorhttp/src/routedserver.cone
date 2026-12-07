@@ -872,6 +872,11 @@ pub actor ConnActor is ExchangeHost {
 
   // ---- a handler that returns its response (responder.cone)
 
+  // Answered when the connection reaches it, so after every message queued before it was sent. A handler's answer can
+  // be in before 'await' looks, which then goes on at once, ahead of the 'xBodyDrop' the handler sent first; a request
+  // still asking for '100 Continue' waits here, so that 'startWalk' sees the handler's choice about the body
+  pub async fn xHeard(self) bool {true}
+
   // One request's behaviour: await the handler, send what it returns. 'handle' alone is sent in the request's cancel
   // group (askHandler); this behaviour and the turn after it stay in the connection's own, so its reads and writes do
   // not carry a request's group on
@@ -879,7 +884,10 @@ pub actor ConnActor is ExchangeHost {
     match hx.takeHttp(selfactor, stream, rid, !sc.isHttp2()) {
       case var Some(req) {
         let asked = askHandler(h, req, &asking);
+        // FORCE (a test's): the handler's answer is in before the await looks
+        #if #defined("FORCE_ANSWER_READY") {holdForAnswer();}
         let resp = await asked;
+        if hx.continueOpen(stream, rid) {let heard = await selfactor.xHeard();}
         hx.xAnswer(&mut sc, selfactor, stream, rid, resp);
         self.turn();
       }
@@ -900,6 +908,7 @@ pub actor ConnActor is ExchangeHost {
         let box = Arc[Mutex, Option[Offer]](Some[Offer](Offer(req, rp)));
         let resp = await actors.Awaitable[HttpResponse].make(
           fn(reply: actors.ReplyOf[HttpResponse]) [box] {handOver(&box, reply);});
+        if hx.continueOpen(stream, rid) {let heard = await selfactor.xHeard();}
         hx.xAnswer(&mut sc, selfactor, stream, rid, resp);
         self.turn();
       }
