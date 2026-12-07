@@ -151,7 +151,7 @@ are not marked, since its dispatcher, not a caller, runs it (the reference
 manual's "Awaiting a reply"). A call whose value is kept gives a future
 instead, which any holder may await later, in this actor or another, so
 several requests can be in flight at once ("Storing a future"). A socket's operation, made by the `aio`
-package, is awaited the same way: the runtime's I/O thread does it, and its
+package, is awaited the same way: the runtime's workers do it, and its
 answer comes back as a reply does ("Awaiting I/O").
 
 ## The evidence offered that expressiveness pays

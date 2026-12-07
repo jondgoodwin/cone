@@ -56,7 +56,21 @@
 // request's group that finished in time leaves nothing behind. The timer is
 // the wheel's (package timewheel), up to a millisecond late and never early.
 // 'deadline()' stays the tighter of the group's own and its parent's, for
-// the loops that apply it to their own operations. The actors runtime stops
+// the loops that apply it to their own operations.
+//
+// A TimedOut ANSWER MARKS FIRST. A loop that applies a group's deadline to its
+// own operations (a worker's timer cell, an I/O loop's wheel, an HTTP
+// driver) can reach it before the timer thread has run, which is on another
+// thread and up to a millisecond late. So whoever is about to answer TimedOut
+// for an operation in a group calls 'lapse' on it before the answer goes: each
+// group up to a shield whose own deadline has come is marked cancelled with
+// TimedOut. Whoever receives the answer then reads 'isCancelled' true and the
+// cause TimedOut (unless an earlier cancel gave another cause): the mark is a
+// SeqCst compare-and-swap, made, or found made, by the answering thread before
+// it publishes the answer, and the flag is read with Acquire. 'lapse' tells no
+// loop: it is called under the loops' locks. The mark is its own code,
+// codeLapsed, and the first 'cancelWith' to find it (the timer's, or a
+// program's, which still answers false) tells them. The actors runtime stops
 // the timer thread, joined, as it stops (stopTimer): a timer armed at or after
 // the runtime's stop does not fire, and timers still armed then are dropped
 // unfired.
@@ -209,6 +223,8 @@ const codeCancelled = 1u32;
 const codeTimedOut = 2u32;
 const codeSibling = 3u32;
 const codeShutdown = 4u32;
+// TimedOut, marked by 'lapse': the loops are not yet told
+const codeLapsed = 5u32;
 
 fn codeOf(c: Cause) u32 {
   match c {
@@ -221,7 +237,7 @@ fn codeOf(c: Cause) u32 {
 
 fn causeOf(code: u32) Option[Cause] {
   if code == codeCancelled {return Some[Cause](Cause.Cancelled);}
-  if code == codeTimedOut {return Some[Cause](Cause.TimedOut);}
+  if code == codeTimedOut || code == codeLapsed {return Some[Cause](Cause.TimedOut);}
   if code == codeSibling {return Some[Cause](Cause.SiblingFinished);}
   if code == codeShutdown {return Some[Cause](Cause.Shutdown);}
   None
@@ -249,7 +265,7 @@ pub trait Wakeup {
 // word and the first loop's id are atomics; the lists change only under
 // 'lock'; 'up' points at a state a handle in 'parent' keeps alive
 pub struct GroupState is Sendable, Move {
-  state: Atomic[u32];        // 0 live, else the cause's code: flag and cause in one word
+  state: Atomic[u32];        // 0 live, else the cause's code (or codeLapsed): flag and cause in one word
   up: *GroupState;           // the parent's state while its cancel reaches this group, else null
   first: Atomic[u64];        // the first loop registered: the fast path
   deadline: Instant;         // the tighter of its own and its parent's (a shield: its own)
@@ -332,10 +348,14 @@ pub struct GroupState is Sendable, Move {
     st.lock.unlock();
   }
 
-  // Cancel with a cause: true if this call did it. The first cause is kept
+  // Cancel with a cause: true if this call did it. The first cause is kept. A
+  // group marked by 'lapse' is cancelled already, but its loops are told here
   fn cancelWith(self: &, code: u32) bool {
     let was, ok = state.compareSwap(codeLive, code);
-    if !ok {return false;}
+    if !ok {
+      if was != codeLapsed {return false;}
+      if !state.compareSwap(codeLapsed, codeTimedOut).1 {return false;}
+    }
     let st = self.lists();
     st.lock.lock();
     if st.reg as usize != 0usize {
@@ -347,7 +367,7 @@ pub struct GroupState is Sendable, Move {
       }
     }
     st.lock.unlock();
-    true
+    ok
   }
 
   fn final(self: &uni) {
@@ -490,6 +510,29 @@ pub struct CancelGroup {
       p = q.up;
     }
     false
+  }
+
+  // THE RUNTIME'S, not for programs (as 'watchHere'). An operation in this
+  // group is about to answer TimedOut: mark every group, from this one up to a
+  // shield, whose own deadline has come (see A TimedOut ANSWER MARKS FIRST).
+  // Nothing where the deadline has not come: the operation's own limit ended
+  // it. No lock is taken and no loop is told, so it may be called under any
+  // lock. Reads the clock when the group has a deadline
+  pub fn lapse(self: &) {
+    #if #defined("MUT_ANSWER_BEFORE_MARK") {} #else {
+      if s.deadline >= forever() {return;}
+      let now = Instant.now();
+      var p = s as *GroupState;
+      while p as usize != 0usize {
+        let q = p as &GroupState;
+        if q.timed && q.deadline <= now {
+          // A failed swap reads the mark of whoever was first, which this
+          // thread's answer then follows
+          _ = q.state.compareSwap(codeLive, codeLapsed).1;
+        }
+        p = q.up;
+      }
+    }
   }
 
   // Why it is cancelled: the cause of the nearest group, from this one up to
