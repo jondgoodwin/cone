@@ -358,7 +358,7 @@ void destructTypeCheck(TypeCheckState *pstate, INode **nodep) {
         return;
     }
     int isvalue = type->tag == TTupleTag
-        ||(type->tag == StructTag && !(type->flags & (TraitType | EnumType)));
+        || (type->tag == StructTag && !(type->flags & (TraitType | EnumType)));
     int take = isvalue && !(destructIsPlace(node->exp) && !iexpIsMove(node->exp));
     // What the names are looked up in: a struct or a tuple, itself or what a
     // reference or a pointer points at. Other types answer as 'x.a' does.

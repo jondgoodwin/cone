@@ -1945,14 +1945,14 @@ static int genlDeferCall(GenState *gen, FnCallNode *fncall, int dispatch, LLVMVa
 // (generation.md, "Lending a place to a call"). A wrong lend is a miscompile,
 // so every doubt answers no.
 
+static int genlIsUnioncField(FnCallNode *fncall);
+
 // Is every part of an expression evaluated alongside a lent argument unable
 // to assign a variable? Only what is built of names, literals, reads,
 // borrows, casts, calls and literals of them is; an assignment, a swap, a
 // block, an 'if', or anything not listed here is not. A call cannot reach
 // the variable: genlLendable lends a variable that may be assigned only
 // where nothing in its function borrows it to write (VarLendWritable)
-static int genlIsUnioncField(FnCallNode *fncall);
-
 static int genlLendQuiet(INode *node) {
     if (isNameUseNode(node))
         return 1;

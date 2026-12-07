@@ -763,7 +763,6 @@ static void genlPointeeLater(INode *pointee) {
     nodesAdd(&genlPointees, pointee);
 }
 
-// Generate a LLVMTypeRef from a basic type definition node
 // Lay out a 'unionc', a C-style union, as C does: every member at offset 0, the
 // size the largest member's rounded to the largest alignment. The body is not the
 // members' types, whose padding an aggregate copy would drop.
@@ -793,6 +792,7 @@ static LLVMTypeRef genlUnionc(GenState *gen, StructNode *strnode) {
     return strnode->llvmtype;
 }
 
+// Generate a LLVMTypeRef from a basic type definition node
 LLVMTypeRef _genlType(GenState *gen, char *name, INode *typ) {
     switch (typ->tag) {
     case IntNbrTag: case UintNbrTag:
