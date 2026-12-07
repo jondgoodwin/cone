@@ -886,32 +886,31 @@ fn recAwaitable[R](p: *OpRec[Ask]) actors.Awaitable[R] {
 fn startRec(ctx: *u8, rp: actors.Reply) {
   let a = &mut (*(ctx as *OpRec[Ask])).ask;
   a.reply = rp;
-  let c = hereCounts();
-  bump(&mut (*c).started as *u64);
   firstUse();
   if ended.load() {
     dropRec(ctx);
     return;
   }
+  // Counted once, here: a read with no buffer goes round again with the same record, uncounted
+  let c = hereCounts();
+  bump(&mut (*c).started as *u64);
+  bump(&mut (*c).here as *u64);
   let w = a.what;
   let rec = ctx as *OpRec[Ask];
   // A sleep made off a worker (a worker's is a timer cell)
   if w == opSleep {
-    bump(&mut (*c).here as *u64);
     sleepHere(rec);
     return;
   }
   // A read with no buffer: its own flow (readAnyHere)
   if w == opRecvAny {
-    if !readAnyHere(rec, c) {
-      bump(&mut (*c).here as *u64);
+    if !readAnyHere(rec) {
       failNow(rec, noSuchHandleCode());
     }
     return;
   }
   // A connect has no handle yet: made on this thread (connectHere)
   if w == opConnect {
-    bump(&mut (*c).here as *u64);
     if !connectHere(rec) {
       failNow(rec, refusedCode());
     }
@@ -919,8 +918,7 @@ fn startRec(ctx: *u8, rp: actors.Reply) {
   }
   // A pool call, a lookup of a name, a file's metadata: its pool thread answers it (poolHere)
   if w == opCall || w == opResolve || w == opStat || w == opOpen || fileJob(w) {
-    if !poolHere(rec, c) {
-      bump(&mut (*c).here as *u64);
+    if !poolHere(rec) {
       failNow(rec, noSuchHandleCode());
     }
     return;
@@ -940,22 +938,20 @@ fn startRec(ctx: *u8, rp: actors.Reply) {
     let got = sh.issue(ctx as *OpCore);
     if dgram {sh.unlockShared(h);} else {sh.unlock(h);}
     if got == issueDone {
-      bump(&mut (*c).here as *u64);
       answerRec(rec);
       return;
     }
     // Windows: a datagram started under the shared lock that the kernel keeps is listed (or answered, if its
     // completion came first)
     if got == issueStarted {
-      startedHere(rec, c);
+      startedHere(rec);
       return;
     }
     // Left by the try: it waits in its entry
-    if waitHere(rec, c) {
+    if waitHere(rec) {
       return;
     }
   }
-  bump(&mut (*c).here as *u64);
   failNow(rec, noSuchHandleCode());
 }
 
@@ -1105,7 +1101,7 @@ fn connectHere(rp: *OpRec[Ask]) bool {
 // worker-side: listed, or answered at once, or the Loop's way. True when it was handled here, listed
 // or answered; false: not worker-side, the record untouched and uncounted, to go to the Loop. Nothing
 // of the record is touched once it is listed: another thread may answer it
-fn waitHere(rp: *OpRec[Ask], c: *HereCounts) bool {
+fn waitHere(rp: *OpRec[Ask]) bool {
   let core = rp as *OpCore;
   let r = core as &mut OpCore;
   let reg = udpGroupOf(r);
@@ -1116,7 +1112,6 @@ fn waitHere(rp: *OpRec[Ask], c: *HereCounts) bool {
   actors.workerPortWaits(true);
   let got = sharedNow().issueWaiting(core);
   if got == issueDone {
-    bump(&mut (*c).here as *u64);
     if !readAnyNext(rp) {
       readAnyClosed(rp);
       answerRec(rp);
@@ -1124,7 +1119,6 @@ fn waitHere(rp: *OpRec[Ask], c: *HereCounts) bool {
     return true;
   }
   if got == issuePending {
-    bump(&mut (*c).here as *u64);
     udpWatch(reg, core, id, h);
     return true;
   }
@@ -1137,7 +1131,7 @@ fn waitHere(rp: *OpRec[Ask], c: *HereCounts) bool {
 // answered, by this thread or another), then listed by 'listStarted' (its completion answers it), or answered
 // here when its completion came first. Nothing of the record is touched once it is listed: another thread may
 // answer it
-fn startedHere(rp: *OpRec[Ask], c: *HereCounts) {
+fn startedHere(rp: *OpRec[Ask]) {
   let core = rp as *OpCore;
   let r = core as &mut OpCore;
   let reg = udpGroupOf(r);
@@ -1150,7 +1144,6 @@ fn startedHere(rp: *OpRec[Ask], c: *HereCounts) {
   if got == issueNot {
     die("aio: a datagram answered started that was not started");
   }
-  bump(&mut (*c).here as *u64);
   if got == issueDone {
     if !readAnyNext(rp) {
       readAnyClosed(rp);
@@ -1168,7 +1161,7 @@ fn startedHere(rp: *OpRec[Ask], c: *HereCounts) {
 // gives its buffer back, and the read waits as a zero-byte one (a record of kind RecvReady, holding none),
 // as an idle connection does on the Loop. Windows waits so at once (its zero-byte receive answers at once
 // when bytes are there). Bytes there, the same record takes them (readAnyNext)
-fn readAnyHere(rp: *OpRec[Ask], c: *HereCounts) bool {
+fn readAnyHere(rp: *OpRec[Ask]) bool {
   let core = rp as *OpCore;
   let r = core as &mut OpCore;
   // The read starts now (THE CANCEL EPOCH): its own start, whichever way it goes, not the second stage's
@@ -1190,7 +1183,6 @@ fn readAnyHere(rp: *OpRec[Ask], c: *HereCounts) bool {
         let got = sh.issue(core);
         sh.unlock(h);
         if got == issueDone {
-          bump(&mut (*c).here as *u64);
           answerRec(rp);
           return true;
         }
@@ -1200,7 +1192,7 @@ fn readAnyHere(rp: *OpRec[Ask], c: *HereCounts) bool {
   }
   r.kind = diag.kindRecvReady;
   (*rp).ask.stage = stageReady();
-  waitHere(rp, c)
+  waitHere(rp)
 }
 
 // Record rp, a read with no buffer whose zero-byte receive a worker has answered (portEvents, or a cancel's
@@ -1237,7 +1229,6 @@ fn readAnyTake(rp: *OpRec[Ask], got: Option[IoBuf]) bool {
   setBuf(core, got);
   r.kind = diag.kindRecv;
   (*rp).ask.stage = stageTake();
-  let c = hereCounts();
   #if #os != .windows {
     let sh = sharedNow();
     let h = r.handle;
@@ -1245,14 +1236,13 @@ fn readAnyTake(rp: *OpRec[Ask], got: Option[IoBuf]) bool {
       let issued = sh.issue(core);
       sh.unlock(h);
       if issued == issueDone {
-        bump(&mut (*c).here as *u64);
         udpGiveBack(rp, was);
         answerRec(rp);
         return true;
       }
     }
   }
-  if waitHere(rp, c) {
+  if waitHere(rp) {
     udpHome(was);
     return true;
   }
@@ -1771,13 +1761,12 @@ fn startFile(rp: *OpRec[Ask]) u32 {
 
 // Start record rp's pool job so that its thread answers it. False for a record that is not a pool call or a
 // file's job (the Loop's). Everything but the start itself is arranged before it, the watches after it
-fn poolHere(rp: *OpRec[Ask], c: *HereCounts) bool {
+fn poolHere(rp: *OpRec[Ask]) bool {
   let core = &mut (*rp).core;
   let file = fileJob((*rp).ask.what);
   if core.kind != diag.kindCall && !file {
     return false;
   }
-  bump(&mut (*c).here as *u64);
   // Ended before it began: answered now, the job never started
   let due = roomDue(core);
   if due != 0u32 {
@@ -2867,13 +2856,13 @@ struct KeepAliveJob {
 fn startControl[J](ctx: *u8, rp: actors.Reply) {
   let p = ctx as *Job[J];
   (*p).body.reply = rp;
-  let c = hereCounts();
-  bump(&mut (*c).started as *u64);
   firstUse();
   if ended.load() {
     dropHead(ctx as *JobHead);
     return;
   }
+  let c = hereCounts();
+  bump(&mut (*c).started as *u64);
   (*p).body.here(sharedNow());
   bump(&mut (*c).here as *u64);
   dropHead(ctx as *JobHead);
