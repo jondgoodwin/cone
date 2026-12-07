@@ -2,7 +2,7 @@
 // spec, 18 Nov 2026). A scheduler service: a timer awaited on a worker is a
 // CELL in that worker's own store, armed in that worker's own timewheel, and
 // fired by that worker between its turns, its answer going to its own queue.
-// Nothing crosses to aio's I/O thread and nothing is locked across workers on
+// Nothing crosses to another thread and nothing is locked across workers on
 // the common path. aio's sleeps are its first user (timerAwaitable); the
 // re-armable Timer holds one of the same cells for its life (THE HELD TIMER,
 // below).
@@ -92,8 +92,9 @@
 // system gave none) a parked worker bounds its own futex wait by its cell, as
 // row 483 had it. A runtime of one worker takes cells too: its one worker
 // always holds the role. A runtime of several workers with no monitor
-// (Options.monitorMicros 0) takes none: timerAwaitable says None, and aio keeps
-// its I/O thread's timer.
+// (Options.monitorMicros 0) takes cells too: a cell of a worker parked while
+// nobody holds the role, or one fired by a deputy that is in a long turn, may
+// then be late by that turn.
 //
 // THE STOP. stopWorkers sets timersStopped first: from then no cell fires, no
 // cancel answers one, and a timer started is let go unanswered at once, as aio
@@ -368,6 +369,15 @@ fn cellRetire(c: *TimerCell) {
   }
 }
 
+// Cell c is about to answer TimedOut on a deadline its wheel kept: its group
+// is marked first (cancelgroups, A TimedOut ANSWER MARKS FIRST)
+fn cellLapse(c: *TimerCell) {
+  match (*c).group {
+    case let Some(g) {g.lapse();}
+    else {}
+  }
+}
+
 // What a cancel answers: TimedOut when the cause is the group's deadline, else Cancelled
 fn cancelOutcome(g: &Option[CancelGroup]) u32 {
   match *g {
@@ -419,6 +429,7 @@ struct CellWake is Sendable {
     let o = cancelOutcome(&(*c).group);
     var r = cellReply(c);
     let f = (*c).answer;
+    if o == timerTimedOut {cellLapse(c);}
     f(&mut r, o);
     cellRetire(c);
     true
@@ -488,8 +499,7 @@ fn wakeNamed(s: *Sched, w: *Worker) {
 // from the await; 'group' and 'limit' are the IoLimits' (copied); 'answer' is
 // called once with the await's Reply and timerDone (0), timerCancelled (1) or
 // timerTimedOut (2), on the thread that decides it, and answers R through
-// answerNowIn. None, the caller to keep its own timer, off the workers, in a
-// runtime of several workers with no monitor (Options.monitorMicros 0), and
+// answerNowIn. None, the caller to keep its own timer, off the workers and
 // once the stop has begun. A runtime of one worker has cells (row 493 (b)): its
 // one worker always holds the poller's role when it parks, and keeps its own
 // time in the port
@@ -497,10 +507,6 @@ pub fn timerAwaitable[R](when: i64, relative: bool, group: &Option[CancelGroup],
     answer: &fn(rp: &mut Reply, outcome: u32)) Option[Awaitable[R]] {
   let w = me as *Worker;
   if w as usize == 0usize || timersStopped.load() != 0u32 {
-    return None;
-  }
-  let s = (*w).sched;
-  if (*s).monitorMicros == 0u32 && (*s).nworkers != 1u32 {
     return None;
   }
   let ts = timersHere();
@@ -588,6 +594,7 @@ fn timerStart(ctx: *u8, rp: Reply) {
     return;
   }
   if due <= now {
+    if lapses {cellLapse(c);}
     cellFree(ts, c);
     f(&mut r, if lapses {timerTimedOut} else {timerDone});
     return;
@@ -726,6 +733,7 @@ fn timersFire(ts: *TimerStore, now: time.Instant) bool {
     let o = if ((*c).flags & cellLapses) != 0u32 {timerTimedOut} else {timerDone};
     var r = cellReply(c);
     let f = (*c).answer;
+    if o == timerTimedOut {cellLapse(c);}
     cellRecycle(ts, c);
     f(&mut r, o);
     any = true;
@@ -801,6 +809,7 @@ fn timersDeputy(ts: *TimerStore, now: time.Instant, sc: &mut DeputyScratch, park
     let o = if ((*c).flags & cellLapses) != 0u32 {timerTimedOut} else {timerDone};
     var r = cellReply(c);
     let f = (*c).answer;
+    if o == timerTimedOut {cellLapse(c);}
     f(&mut r, o);
     cellRetire(c);
   }

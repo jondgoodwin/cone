@@ -1,0 +1,250 @@
+// HTTP/2: a handler that answers first can still read its whole body (row 1266; HTTP/1.1 is answerfirst, HTTP/3 is
+// h3driver's answerfirsth3). The client is httpconn's ClientConn on a socket, in the clear with prior knowledge: it
+// sends 5,000 bytes of a sized body of 20,000, and only when the response's head has arrived sends the rest and
+// finishes. So the handler cannot have the tail before it has answered, and no clock decides the order. (HttpClient
+// can't do this: it drops an upload when the response head arrives.) The handler must get every byte, in order, and a
+// clean End.
+mod answerfirsth2;
+
+import stdio use *;
+import libc;
+import thread;
+import time use Instant, Duration;
+import sync use Channel, Sender, Receiver;
+import collections use List, String, AnyError;
+import iobuf use IoBuf, Chain;
+import iocore use SocketAddr;
+import http use *;
+import httpconn;
+import actors;
+import aio use IoLimits;
+import actorhttp use Server, ServerConfig, HttpRoutes, HttpHandler, HttpRequest, HttpResponse, HttpBodyPieces;
+import stages use PieceItem;
+
+const total = 20000usize;
+const prefix = 5000usize;
+
+struct T {
+  pub bytes: Atomic[u64];
+  pub bad: Atomic[u64];
+  pub ends: Atomic[u64];
+  pub errs: Atomic[u64];
+  pub done: Atomic[u64];
+}
+let t: T;
+
+fn @initpure init() {
+  t = T(Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64));
+}
+
+// The body pattern: byte i of the request body
+fn byteAt(i: usize) u8 {u8.from(i % 251usize)}
+
+fn piece(from: usize, n: usize) IoBuf {
+  var b = IoBuf(n);
+  let w = b.spare();
+  var k = 0usize;
+  while k < n {
+    w[k] = byteAt(from + k);
+    k = k + 1usize;
+  }
+  b.setLen(n);
+  b
+}
+
+// The response is a streamed one: its generator yields "ok", then reads the request's body ('body.pieces()', which a
+// streamed response may do: the exchange ends with the response's last piece). The body cannot all be there when "ok"
+// is yielded: the client holds its tail until the head arrives.
+async fn answerThenRead(var body: HttpBodyPieces) yields fn(back: Option[IoBuf]) PieceItem {
+  var ok = IoBuf(2usize);
+  _ = ok.append("ok");
+  yield Ok[IoBuf, AnyError](ok);
+  var pos = 0usize;
+  var going = true;
+  while going {
+    let step = await body.next(None[IoBuf]);
+    match step {
+      case var Some(item) {
+        match item {
+          case var Ok(got) {
+            let v = got.view();
+            var i = 0usize;
+            while i < v.len {
+              if v[i] != byteAt(pos + i) {t.bad.add(1u64);}
+              i = i + 1usize;
+            }
+            pos = pos + v.len;
+            t.bytes.add(u64.from(v.len));
+          }
+          case let Err(e) {
+            t.errs.add(1u64);
+            printStr("  err text: ");
+            printStr((String() <- e).view());
+            printStr("\n");
+            going = false;
+          }
+        }
+      }
+      case is None {t.ends.add(1u64); going = false;}
+    }
+  }
+  t.done.add(1u64);
+}
+
+actor Handler is HttpHandler {
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    HttpResponse.stream(ResponseHead.make(200u16), Uni(answerThenRead(req.body.pieces())))
+  }
+}
+
+fn makeHandler() HttpHandler {
+  let h = Handler();
+  let r: HttpHandler = h;
+  r
+}
+
+actor Acceptor {
+  server: Server;
+  pub async fn open(self, cfg: ServerConfig, ports: Sender[u16]) {
+    let r = await actorhttp.listen(SocketAddr.localhost(0u16), cfg);
+    var res = r;
+    match &mut res {
+      case var &mut Ok(ok) {server <-> *ok;}
+      case let &mut Err(e) {printStr("listen failed\n"); libc.exit(1i32);}
+    }
+    ports.send(server.port());
+  }
+  pub async fn stop(self) {server.close();}
+}
+
+actor Wire {
+  pub async fn run(self, port: u16, var out: Sender[String]) {
+    let until = Instant.now() + Duration.fromSeconds(30i64);
+    var sock = aio.Socket.none();
+    match await aio.connect(SocketAddr.localhost(port)) {
+      case var Ok(s) {sock <-> s;}
+      case let Err(e) {out.send(String.from("connect failed")); return;}
+    }
+    var cfg = httpconn.Config.make();
+    cfg.h2PriorKnowledge = true;
+    var c = httpconn.ClientConn.make(cfg, None, Instant.now());
+    var head = RequestHead.make("POST", "/x", "localhost");
+    head.scheme.append("http");
+    let stream = c.request(head, BodyLength.sized(u64.from(total)), Instant.now());
+    var sent = 0usize;
+    var may = prefix;          // how much of the body may be sent: all of it once the head is in
+    var finished = false;
+    var status = 0u16;
+    var sentAtHead = 0usize;
+    var answer = String();
+    var ended = false;
+    var going = true;
+    while going {
+      if sent < may {
+        match c.sendData(stream, piece(sent, may - sent)) {
+          case let Some(back) {}
+          else {sent = may;}
+        }
+      }
+      if !finished && sent == total {
+        c.finish(stream);
+        finished = true;
+      }
+      var headNow = false;
+      var more = true;
+      while more {
+        match c.next(Instant.now()) {
+          case is Nothing {more = false;}
+          case let Response(r) {
+            status = r.head.status;
+            sentAtHead = sent;
+            may = total;
+            headNow = true;
+          }
+          case let Interim(i) {}
+          case let Data(d) {
+            let st, buf = d.(stream, buf);
+            answer.appendBytes(buf.view());
+            c.release(st, buf.len());
+          }
+          case let End(e) {ended = true;}
+          case let Reset(x) {going = false;}
+          case let GoAway(g) {}
+          case let Closed(x) {going = false;}
+        }
+      }
+      // the head has just let the tail go: send it before waiting for anything more
+      if headNow {continue;}
+      let n = c.fill(Instant.now());
+      var chain = Chain.make(1000000000usize);
+      let m = c.takeWire(&mut chain);
+      if m > 0usize {
+        let w = await sock.writeIn(chain, IoLimits.until(until));
+        c.wireSent(m);
+        match w {
+          case let Ok(x) {}
+          case let Err(e) {going = false;}
+        }
+        continue;
+      }
+      if (ended && finished) || !going {break;}
+      var inbound = IoBuf(cfg.recvSize);
+      let got = await sock.readIn(inbound, IoLimits.until(until));
+      match got {
+        case var Ok(b) {
+          let eof = b.len() == 0usize;
+          c.wireIn(b, Instant.now());
+          if eof {going = false;}
+        }
+        case let Err(e) {going = false;}
+      }
+    }
+    var line = String.from("response head ");
+    line.appendUInt(u64.from(status));
+    line.append(" with ");
+    line.appendUInt(u64.from(sentAtHead));
+    line.append(" bytes sent; then sent ");
+    line.appendUInt(u64.from(sent));
+    line.append(if finished {" and finished"} else {", not finished"});
+    line.append("; answer '");
+    line.append(answer.view());
+    line.append(if ended {"', ended"} else {"', not ended"});
+    out.send(line);
+  }
+}
+
+fn main() i32 {
+  initAll();
+  var ptx: Sender[u16];
+  var prx: Receiver[u16];
+  ptx, prx = Channel[u16].make();
+  var otx: Sender[String];
+  var orx: Receiver[String];
+  otx, orx = Channel[String].make();
+  printStr("HTTP/2: handler reads the body after its answer (prefix 5000 of 20000)\n");
+  var cfg = ServerConfig.make().routes(HttpRoutes.make().respond("", "/", &makeHandler).unlimitedBody());
+  cfg.conn.h2PriorKnowledge = true;
+  let a = Acceptor(Server.none());
+  a.open(cfg, ptx.clone());
+  let port = prx.recv() || 0u16;
+  let w = Wire();
+  w.run(port, otx.clone());
+  let said = orx.recv() || String();
+  printStr("  client: ");
+  printStr(said.view());
+  printStr("\n");
+  let limit = Instant.now() + Duration.fromMillis(40000i64);
+  while t.done.load() == 0u64 && Instant.now() < limit {thread.sleep(Duration.fromMillis(5i64));}
+  printStr("  handler: bytes ");
+  printUInt(t.bytes.load());
+  printStr(", wrong ");
+  printUInt(t.bad.load());
+  printStr(", clean ends ");
+  printUInt(t.ends.load());
+  printStr(", errs ");
+  printUInt(t.errs.load());
+  printStr("\n");
+  a.stop();
+  actors.waitQuiet();
+  0
+}

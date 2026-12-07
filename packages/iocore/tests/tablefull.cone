@@ -1,0 +1,172 @@
+// A full handle table (1,048,576 handles, shared.cone, INDICES) fails the
+// operation that needed a handle with ERROR_TOO_MANY_OPEN_FILES (EMFILE),
+// and the Loop goes on serving what it holds. The table is filled with
+// 'sh.register', and the client is a second Loop, with a table of its own.
+//
+// 1. Full: listen, bindUdp, openFile and connect fail with the error, an
+//    accept is answered Failed with it and the peer's connection is closed,
+//    and a connection made before still carries bytes both ways.
+// 2. A handle freed: the next open succeeds, and the next accept.
+// 3. A generation run out: an index used at generation 0xFFFFFFFF is never
+//    taken again.
+
+mod tablefull;
+
+import testing use *;
+import collections use List;
+import time use Instant, Duration;
+import iobuf use *;
+import iocore use *;
+import diag;
+
+const tableSize = 1048576u64;
+
+fn tooMany() u32 {#if #os == .windows {4u32} #else {24u32}}    // ERROR_TOO_MANY_OPEN_FILES, EMFILE
+
+fn waitFor(lp: &mut Loop, out: &mut List[Completion], n: usize) {
+  let limit = Instant.now() + Duration.fromSeconds(5i64);
+  while out.len() < n && Instant.now() < limit {
+    lp.poll(limit, out);
+  }
+}
+
+// An entry of the test's own, let go
+fn letGo(sh: &Shared, h: Handle) bool {
+  var out = List[*OpCore]();
+  if !sh.lock(h) {return false;}
+  let down = sh.unpublish(h, &mut out);
+  let back = sh.retire(h);
+  sh.unlock(h);
+  down && back
+}
+
+fn register(sh: &Shared) Handle {sh.register(0usize, hSocket, 0u16, false, false)}
+
+fn failedFull(r: Result[Handle, IoError]) bool {
+  match r {
+    case let Ok(h) {false}
+    case let Err(e) {e.code == tooMany()}
+  }
+}
+
+fn opened(r: Result[Handle, IoError]) Handle {
+  match r {
+    case let Ok(h) {h}
+    case let Err(e) {Handle.none()}
+  }
+}
+
+// One message from 'from' (on 'a') to 'to' (on 'b')
+fn carries(a: &mut Loop, from: Handle, b: &mut Loop, to: Handle) bool {
+  var out = List[Completion]();
+  var got = List[Completion]();
+  var hello = IoBuf(5usize);
+  hello.append("hello");
+  a.submit(Op.Send(from, hello), Target.Here(1u64));
+  b.submit(Op.Recv(to, IoBuf(16usize)), Target.Here(2u64));
+  waitFor(a, &mut out, 1usize);
+  waitFor(b, &mut got, 1usize);
+  if out.len() != 1usize || got.len() != 1usize {return false;}
+  out[0usize].isDone() && got[0usize].isDone() && got[0usize].buf.view() == "hello"
+}
+
+fn main() i32 {
+  var lp = Loop.mustMake();
+  var peer = Loop.mustMake();
+  var out = List[Completion]();
+  var theirs = List[Completion]();
+
+  let listener = lp.mustListen(SocketAddr.localhost(0u16));
+  var port = 0u16;
+  match lp.localAddr(listener) {
+    case let Ok(a) {port = a.port();}
+    case let Err(e) {}
+  }
+  require(port != 0u16, "the OS chose a port");
+
+  // A connection made while there is room
+  lp.submit(Op.Accept(listener), Target.Here(10u64));
+  peer.submit(Op.Connect(SocketAddr.localhost(port)), Target.Here(11u64));
+  waitFor(&mut lp, &mut out, 1usize);
+  waitFor(&mut peer, &mut theirs, 1usize);
+  requireUInt(u64.from(out.len() + theirs.len()), 2u64, "connected");
+  let server = out[0usize].handle;
+  let client = theirs[0usize].handle;
+  require(lp.isOpen(server) && peer.isOpen(client), "both ends are handles");
+  out.clear();
+  theirs.clear();
+
+  // Fill the table: the listener and the server's end hold two of it
+  let sh = lp.share();
+  var mine = List[Handle]();
+  while true {
+    let h = register(&sh);
+    if h.isNone() {break;}
+    mine.push(h);
+  }
+  expectUInt(u64.from(mine.len()), tableSize - 2u64, "filled to its size");
+
+  // 1. Full
+  expect(failedFull(lp.listen(SocketAddr.localhost(0u16))), "1: listen fails");
+  expect(failedFull(lp.bindUdp(SocketAddr.localhost(0u16))), "1: bindUdp fails");
+  expect(failedFull(lp.openFile("tablefull.tmp", Access.Create)), "1: openFile fails");
+
+  lp.submit(Op.Connect(SocketAddr.localhost(port)), Target.Here(20u64));
+  waitFor(&mut lp, &mut out, 1usize);
+  requireUInt(u64.from(out.len()), 1u64, "1: connect answered");
+  expectUInt(u64.from(out[0usize].status), u64.from(diag.outcomeFailed), "1: connect Failed");
+  expectUInt(u64.from(out[0usize].code), u64.from(tooMany()), "1: ...with the error");
+  out.clear();
+
+  // The connect just refused may have left a connection in the listener's
+  // backlog: the accept takes the oldest, and every one is refused alike
+  lp.submit(Op.Accept(listener), Target.Here(21u64));
+  peer.submit(Op.Connect(SocketAddr.localhost(port)), Target.Here(22u64));
+  waitFor(&mut lp, &mut out, 1usize);
+  waitFor(&mut peer, &mut theirs, 1usize);
+  requireUInt(u64.from(out.len()), 1u64, "1: accept answered");
+  expectUInt(u64.from(out[0usize].status), u64.from(diag.outcomeFailed), "1: accept Failed");
+  expectUInt(u64.from(out[0usize].code), u64.from(tooMany()), "1: ...with the error");
+  out.clear();
+  theirs.clear();
+
+  expect(carries(&mut peer, client, &mut lp, server), "1: the old connection receives");
+  expect(carries(&mut lp, server, &mut peer, client), "1: ...and sends");
+
+  // 2. One freed
+  require(letGo(&sh, mine[0usize]), "2: one freed");
+  let file = opened(lp.openFile("tablefull.tmp", Access.Create));
+  expect(lp.isOpen(file), "2: the next open succeeds");
+  expect(failedFull(lp.openFile("tablefull.tmp", Access.Read)), "2: and the table is full again");
+  expect(lp.close(file), "2: closed");
+
+  // The accepts refused above may have left connections waiting, so whichever
+  // is oldest is the one taken
+  lp.submit(Op.Accept(listener), Target.Here(30u64));
+  peer.submit(Op.Connect(SocketAddr.localhost(port)), Target.Here(31u64));
+  waitFor(&mut lp, &mut out, 1usize);
+  waitFor(&mut peer, &mut theirs, 1usize);
+  requireUInt(u64.from(out.len()), 1u64, "2: accept answered");
+  expect(out[0usize].isDone() && lp.isOpen(out[0usize].handle), "2: the next accept succeeds");
+  expect(lp.close(out[0usize].handle), "2: closed");
+  out.clear();
+
+  // 3. The index just given back, one generation short of the last
+  let old = register(&sh);
+  require(!old.isNone(), "3: the one free index");
+  let i = old.slot();
+  require(letGo(&sh, old), "3: freed");
+  testSetGeneration(&sh, i, 0xFFFFFFFEu32);
+  let atLast = register(&sh);
+  expect(atLast.slot() == i && atLast.generation() == 0xFFFFFFFFu32, "3: taken at the last generation");
+  expect(letGo(&sh, atLast), "3: and let go");
+  expect(register(&sh).isNone(), "3: it is never taken again");
+  expect(failedFull(lp.openFile("tablefull.tmp", Access.Read)), "3: ...nor by the Loop");
+  expect(!sh.lock(atLast),"3: and the last Handle is refused");
+  expect(letGo(&sh, mine[1usize]), "3: another index freed");
+  let next = register(&sh);
+  expect(!next.isNone() && next.slot() != i, "3: another index is still given out");
+
+  expect(carries(&mut peer, client, &mut lp, server), "3: the old connection still serves");
+  done()
+}

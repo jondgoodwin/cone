@@ -1,0 +1,46 @@
+// Row 917: a struct's raw pointer is followed only as far as its public methods hand out what it
+// points at. 'Table2''s 'names' block of Strings is private and no method returns a String (or
+// anything within one), so safe code cannot borrow from it: a '&String' a function returns from
+// its other argument is no view of that block, and the table may be stored over while it is held,
+// directly and behind a trait method that returns the table. 'List''s 'region' is the same
+// (no method returns a '&MemRegion'; collection_reshape_handed_trait_success).
+//
+// Verdict: accept both stores.
+// Master: refused the first (the reach walk followed every raw pointer of a shape-changing type).
+
+mod lifetime_ptr_unhanded_ok;
+
+import collections use *;
+import stdio use *;
+
+struct Table2[T] is ShapeChanging {
+  items: *T;
+  names: *String;
+  pub fn get(self: &, i: usize) &T { return &mem.sliceFromParts(items, 1usize)[i]; }
+  pub fn rename(self: &mut, block: *String) { names = block; }
+}
+
+fn pick(o: &Rc[mut, Table2[i32]], s: &String) &String { return s; }   //~ WarnLifetimeTie
+
+fn direct(o: Rc[mut, Table2[i32]], o2: Rc[mut, Table2[i32]], t: Table2[i32], s: &String) {
+  let v = pick(&o, s);
+  *o2 = t;
+  print <- *v;
+}
+
+trait Tabler { pub fn table(self: &) &Table2[i32]; }
+
+struct TableHolder {
+  pub t: Rc[mut, Table2[i32]];
+  pub fn table(self: &) &Table2[i32] { return &(*t); }
+}
+
+fn other(h: &<Tabler, s: &String) &String { let t = h.table(); return s; }   //~ WarnLifetimeTie
+
+fn behindTrait(h: &<Tabler, o2: Rc[mut, Table2[i32]], t: Table2[i32], s: &String) {
+  let v = other(h, s);
+  *o2 = t;
+  print <- *v;
+}
+
+fn main() { print <- "compiled\n"; }
