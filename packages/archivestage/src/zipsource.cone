@@ -15,6 +15,8 @@
 // ran 15 to 25 percent over the sync saveTo, at this size it runs under it). The buffer is the one fileSink
 // hands back, and the first is made with IoBuf.tryMake: refused, the stream is an Err, never a panic. The
 // stream ends when the writer says Done, so a file saveTo answers Ok for has every byte of the archive.
+// The generator runs in an actor of its own, up to two pieces ahead of fileSink (stages.ahead), so that the
+// next piece is pulled while the last one is written.
 //
 // Ok(n) means the archive is whole in the file. Anything else (the writer cannot be finished, no buffer, the
 // file cannot be opened, a write fails, the group is cancelled) is an Err. saveTo hands the caller's 'done'
@@ -94,5 +96,5 @@ async fn zipStream(var zip: zipfile.ZipWriter) yields fn(back: Option[IoBuf]) Pi
 // this package do, and answers 'done' once: Ok(bytes written), or Err(why) with no file of ours left
 // (fileSink's removeOnFailure: see stageio)
 pub fn saveTo(zip: zipfile.ZipWriter, name: String, done: OneshotSender[Result[u64, AnyError]]) {
-  fileSink(Uni(zipStream(zip)), name, done, true);
+  fileSink(ahead(Uni(zipStream(zip))), name, done, true);
 }

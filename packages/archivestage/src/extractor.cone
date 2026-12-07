@@ -21,7 +21,9 @@
 // a fileSink made with removeOnFailure (the file is made when the first piece arrives, and removed, before
 // 'done' is told, if the entry comes out wrong: a bad CRC, data that does not inflate, no buffer, a failed
 // write, a cancel), and the entry's time and mode are set (the plan's 'written') once fileSink has told its
-// answer. The archive's bytes are shared, read only, with that generator. The short metadata calls of the
+// answer. The archive's bytes are shared, read only, with that generator, which runs in an actor of its own
+// up to two pieces ahead of fileSink (stages.ahead): the next piece inflates while the last is written. The
+// short metadata calls of the
 // plan (makeDirAll, isLink, exists, utime, chmod) stay sync, as fileSink's removal does; they are what a
 // worker waits for, the data is not. The plan is made by 'extract', on the caller's thread: a refusal comes
 // through 'done' all the same, with nothing made.
@@ -59,7 +61,7 @@ enum Phase {
 // An entry declaring less than this is written by the extractor's own aio calls, one buffer, no fileSink
 const smallEntry = 65536usize;
 
-// Held by an entry's generator: dropped with it, it tells the extractor that fileSink asks for no more
+// Held by the stream a fileSink walks: dropped with it, it tells the extractor that fileSink asks for no more
 struct Drained is Move {
   to: Extractor;
 
@@ -67,7 +69,7 @@ struct Drained is Move {
 }
 
 // The data of one entry as a stream, a piece of at most zipChunk bytes at a time
-async fn entryStream(data: Arc[imm, List[u8]], var reader: zipfile.EntryReader, drained: Drained)
+async fn entryStream(data: Arc[imm, List[u8]], var reader: zipfile.EntryReader)
     yields fn(back: Option[IoBuf]) PieceItem {
   var give = None[IoBuf];
   give <-> back;
@@ -103,6 +105,25 @@ async fn entryStream(data: Arc[imm, List[u8]], var reader: zipfile.EntryReader, 
         }
         if s == zipfile.Status.Done { return; }
       }
+    }
+  }
+}
+
+// 'g' as it is, holding 'drained': what a fileSink walks, so the extractor hears when fileSink lets go, not
+// when the entry's generator, which runs ahead in its own actor, has made its last piece
+async fn heldStream(var g: PieceGen, drained: Drained) yields fn(back: Option[IoBuf]) PieceItem {
+  var give = None[IoBuf];
+  give <-> back;
+  while true {
+    var b = None[IoBuf];
+    b <-> give;
+    let step = await g.next(b);
+    match step {
+      case var Some(item) {
+        yield item;
+        give <-> back;
+      }
+      case is None { return; }
     }
   }
 }
@@ -286,7 +307,8 @@ actor Extractor {
         phase = Phase.Streaming;
         let name = String.from(p.view());
         file = Some[Path](p);
-        fileSink(Uni(entryStream(data, r, Drained(selfactor.clone()))), name, tx, true);
+        let g = ahead(Uni(entryStream(data, r)));
+        fileSink(Uni(heldStream(g, Drained(selfactor.clone()))), name, tx, true);
       }
     }
   }
