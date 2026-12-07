@@ -4,9 +4,10 @@
 // thread. Such a handle is the table's: it is closed by 'sh.closeSocket' (or 'sh.closeMade' at a program's end), never
 // by the Loop, and the Loop's HEntry table has no entry for it.
 //
-// Each answers Ok(Handle.none()) when it could not make the handle worker-side (no table yet, no room, or Windows'
-// socket that cannot skip the port on success): nothing is left made, and the caller does it the Loop's way. An Err
-// is the system's failure, as the Loop's would give it.
+// Each answers Ok(Handle.none()) only for no worker port ('port' 0): nothing is left made. A handle that cannot be
+// made worker-side (a full table, or Windows' socket that cannot skip the port on success) is an Err with the
+// system's number, and what was made is closed, an adopted pipe's 'raw' included. KNOWN LIMIT: a Windows machine
+// whose layered network provider refuses skip-on-success gets no sockets this way (rare since Windows 8).
 
 // A listener bound to addr, worker-side, joined to 'port'
 pub fn callerListen(sh: &Shared, port: usize, addr: SocketAddr, backlog: i32) Result[Handle, IoError] {
@@ -56,25 +57,22 @@ fn registerMade(sh: &Shared, raw: usize, kind: u32, family: u16) Handle {
 }
 
 // raw, a socket of kind, registered worker-side and joined to port. A join that cannot (Windows: a socket that does
-// not skip the port on success) leaves nothing made: Ok(none)
+// not skip the port on success) leaves nothing made: Err
 fn callerJoin(sh: &Shared, port: usize, raw: usize, kind: u32, family: u16) Result[Handle, IoError] {
   let h = registerMade(sh, raw, kind, family);
   if h.isNone() {
     closeRaw(kind, raw);
-    return Ok[Handle, IoError](Handle.none());
+    return Err[Handle, IoError](IoError(tooManyHandles()));
   }
   let code = sh.joinPort(h, port);
   if code == 0u32 {return Ok[Handle, IoError](h);}
   var out = List[*OpCore]();
   sh.closeSocket(h, false, &mut out);
-  #if #os == .windows {
-    if code == errorInvalidParameter {return Ok[Handle, IoError](Handle.none());}
-  }
   Err[Handle, IoError](IoError(code))
 }
 
 // A file opened for the caller (access 0 read, 1 create, 2 update), worker-side: Windows, on the worker port (FILES ON
-// THE WORKER PORT), and Linux (FILES ON LINUX). Ok(none) for no room or no port. Blocks for the open: it is
+// THE WORKER PORT), and Linux (FILES ON LINUX). Ok(none) for no port. Blocks for the open: it is
 // run by a blocking-pool thread
 pub fn callerOpenFile(sh: &Shared, port: usize, text: &Array[u8], access: u32) Result[Handle, IoError] {
   #if #os == .windows {
@@ -91,7 +89,7 @@ pub fn callerOpenFile(sh: &Shared, port: usize, text: &Array[u8], access: u32) R
     let wh = registerMade(sh, h, hFile, 0u16);
     if wh.isNone() {
       CloseHandle(h);
-      return Ok[Handle, IoError](Handle.none());
+      return Err[Handle, IoError](IoError(tooManyHandles()));
     }
     let code = sh.joinPort(wh, port);
     if code == 0u32 {return Ok[Handle, IoError](wh);}
@@ -112,19 +110,21 @@ pub fn callerOpenFile(sh: &Shared, port: usize, text: &Array[u8], access: u32) R
     let wh = registerMade(sh, usize.from(fd), hFile, 0u16);
     if wh.isNone() {
       sysClose(fd);
-      return Ok[Handle, IoError](Handle.none());
+      return Err[Handle, IoError](IoError(tooManyHandles()));
     }
     Ok[Handle, IoError](wh)
   }
 }
 
 // A child process, worker-side. 'raw' is as Loop.adoptChild's (Windows: the process HANDLE, which is the table's
-// from a made handle; Linux: the pid, of which the pidfd made here is the table's). Ok(none), and 'raw' still the
-// caller's, when none was made
+// from a made handle; Linux: the pid, of which the pidfd made here is the table's). Ok(none) (no port), or on
+// Windows an Err for a full table, leaves 'raw' the caller's
 pub fn callerAdoptChild(sh: &Shared, port: usize, raw: usize) Result[Handle, IoError] {
   if port == 0usize {return Ok[Handle, IoError](Handle.none());}
   #if #os == .windows {
-    Ok[Handle, IoError](registerMade(sh, raw, hChild, 0u16))
+    let h = registerMade(sh, raw, hChild, 0u16);
+    if h.isNone() {return Err[Handle, IoError](IoError(tooManyHandles()));}
+    Ok[Handle, IoError](h)
   } #else {
     let fd = sysPidfdOpen(i64.from(raw));
     if fd < 0i64 {return Err[Handle, IoError](IoError(u32.from(lastErrno())));}
@@ -135,8 +135,7 @@ pub fn callerAdoptChild(sh: &Shared, port: usize, raw: usize) Result[Handle, IoE
 // One end of a pipe, worker-side (PIPES ON THE WORKER PORT), joined to 'port'. 'raw' is as Loop.adoptPipe's: Windows,
 // a HANDLE opened FILE_FLAG_OVERLAPPED; Linux, a descriptor, made non-blocking here, and from the first one SIGPIPE
 // is ignored process-wide. It is the table's from a made handle, and what the Loop's adopt does (a failed one has
-// closed it) is done: an Err has closed it, and Ok(none) (no worker port, or no room in the table) leaves it the
-// caller's, for the Loop's adopt
+// closed it) is done: an Err (a full table too) has closed it, and Ok(none) (no worker port) leaves it the caller's
 pub fn callerAdoptPipe(sh: &Shared, port: usize, raw: usize) Result[Handle, IoError] {
   if port == 0usize {return Ok[Handle, IoError](Handle.none());}
   #if #os != .windows {
@@ -150,7 +149,10 @@ pub fn callerAdoptPipe(sh: &Shared, port: usize, raw: usize) Result[Handle, IoEr
     }
   }
   let h = registerMade(sh, raw, hPipe, 0u16);
-  if h.isNone() {return Ok[Handle, IoError](Handle.none());}
+  if h.isNone() {
+    closeRaw(hPipe, raw);
+    return Err[Handle, IoError](IoError(tooManyHandles()));
+  }
   let code = sh.joinPort(h, port);
   if code == 0u32 {return Ok[Handle, IoError](h);}
   var out = List[*OpCore]();

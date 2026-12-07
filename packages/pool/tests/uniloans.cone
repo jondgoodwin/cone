@@ -1,0 +1,69 @@
+// pool.Pool's '&uni' accessor (getUni), through an owner and a '&uni' path, and the
+// by-value read and write (getCopy, set) through a shared path.
+
+mod uniloans;
+
+import testing use *;
+import pool use *;
+
+struct Pt {
+  pub x: u64;
+}
+
+let deaths: Atomic[u64];
+
+fn @initpure init() {
+  deaths = Atomic[u64].of(0u64);
+}
+
+struct Mortal is Move {
+  pub id: u64;
+
+  fn final(self: &uni) {
+    deaths.add(1u64);
+  }
+}
+
+fn path(p: &uni Pool[Pt], r: Ref[Pt]) {
+  match p.getUni(r) {
+    case let Some(e) { e.x = e.x + 100u64; }
+    case is None {}
+  }
+}
+
+fn loans() {
+  var p = Pool[Pt]();
+  let a = p.add(Pt(1u64));
+  // owner: 1 -> 11; path: 11 -> 111
+  match p.getUni(a) {
+    case let Some(e) { e.x = e.x + 10u64; }
+    case is None {}
+  }
+  path(&uni p, a);
+  let s = &mut p;
+  expectUInt((s.getCopy(a) || Pt(0u64)).x, 111, "getUni");
+  expect(s.set(a, Pt(5u64)), "set a live value");
+  expectUInt((s.getCopy(a) || Pt(0u64)).x, 5, "set wrote it");
+  p.remove(a);
+  expect(!s.set(a, Pt(9u64)), "set of a removed value is false");
+  expect(s.getCopy(a) is None, "getCopy of a removed value");
+  expect(p.getUni(a) is None, "getUni of a removed value");
+}
+
+// set finalizes the value replaced; a refused set finalizes the value offered
+fn setFinalizes() {
+  var p = Pool[Mortal]();
+  let a = p.add(Mortal(1u64));
+  let before = deaths.load();
+  p.set(a, Mortal(2u64));
+  expectUInt(deaths.load() - before, 1, "set finalizes the replaced value once");
+  p.remove(a);
+  p.set(a, Mortal(3u64));
+  expectUInt(deaths.load() - before, 3, "removal, then the refused value");
+}
+
+fn main() i32 {
+  loans();
+  setFinalizes();
+  done()
+}
