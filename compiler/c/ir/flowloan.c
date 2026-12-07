@@ -3306,6 +3306,25 @@ static void loanShapePromote() {
     }
 }
 
+// As loanHoldsUniqMut, but not counting a borrow of a lock's guard (the hidden local a borrow
+// through a lock permission reads through): while the lock is held no other holder reaches what
+// the guard's borrow reads, as flowpath.c's pwWayWritten knows for a view through a shared path
+static int loanHoldsUniqMutOffLock(PathSet *holds) {
+    if (holds == NULL)
+        return 0;
+    for (uint32_t i = 0; i < holds->cnt; ++i) {
+        Loan *h = &loans[loanOf(holds->ids[i])];
+        if (!h->uniq && !h->frozen)
+            continue;
+        VarDclNode *var = pathVars[h->place.var].var;
+        INode *type = var->vtype ? itypeGetTypeDcl(var->vtype) : NULL;
+        if (!(holds->ids[i] & LoanFar) && type && type->tag == RefTag && permHeldKind(((RefNode *)type)->perm))
+            continue;
+        return 1;
+    }
+    return 0;
+}
+
 // A view through a reference, frozen rather than followed by the shape check -- through
 // a 'uni' one, or a 'mut' one nothing else writes by yet -- is frozen against the name it
 // was taken by alone. Once the reference has another name, a writable borrow of where it
@@ -3323,7 +3342,7 @@ void loanShapeRefView(uint32_t loan, INode *container) {
     // can be reached once the root has been repointed or has left scope. The loan's own way, as
     // the root is its own place's (a narrowing loan's source has another root)
     PathSet *held = l->way;
-    if (!l->place.shared && l->place.far && loanHoldsUniqMut(held)) {
+    if (!l->place.shared && l->place.far && loanHoldsUniqMutOffLock(held)) {
         l->refway = 1;
         loanShapeMark(loan, container);
     }
