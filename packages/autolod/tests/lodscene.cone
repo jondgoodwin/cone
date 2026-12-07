@@ -47,9 +47,9 @@ struct Rig {
   readback: Buffer;
 }
 
-fn shoot(device: &mut Device, renderer: &mut Renderer, rig: &Rig, camera: &Camera, light: &Light, list: &DrawList) Image {
+fn shoot(device: &uni Device, renderer: &uni Renderer, rig: &Rig, camera: &Camera, light: &Light, list: &DrawList) Image {
   var encoder = device.createCommandEncoder();
-  renderer.render(device, &mut encoder, &rig.color, &rig.depth, camera, light, list);
+  renderer.render(device, &uni encoder, &rig.color, &rig.depth, camera, light, list);
   encoder.copyTextureToBuffer(&rig.color, &rig.readback);
   device.queue.submit(encoder.finish());
   device.endFrame();
@@ -102,25 +102,25 @@ fn main() i32 {
   let depthDesc = TextureDescriptor(SIZE, SIZE, TEXTURE_FORMAT_DEPTH32_FLOAT, TEXTURE_USAGE_RENDER_ATTACHMENT | TEXTURE_USAGE_TEXTURE_BINDING);
   let rig = Rig(device.createTexture(&target), device.createTexture(&depthDesc),
     device.createBuffer(u64.from(SIZE) * u64.from(SIZE) * 4u64, BUFFER_USAGE_MAP_READ | BUFFER_USAGE_COPY_DST));
-  var renderer = Renderer.create(&mut device, TEXTURE_FORMAT_RGBA8_UNORM_SRGB, TEXTURE_FORMAT_DEPTH32_FLOAT);
+  var renderer = Renderer.create(&uni device, TEXTURE_FORMAT_RGBA8_UNORM_SRGB, TEXTURE_FORMAT_DEPTH32_FLOAT);
   require(renderer.isValid(), "a renderer");
 
   let material = Material.plain(Color(0.8, 0.5, 0.3, 1.));
   let subjectMesh = subject();
-  let mesh = renderer.addMesh(&mut device, &subjectMesh);
-  let matHandle = renderer.addMaterial(&mut device, &material);
-  var baker = ImpostorBaker.create(&mut device, 64u32);
+  let mesh = renderer.addMesh(&uni device, &subjectMesh);
+  let matHandle = renderer.addMaterial(&uni device, &material);
+  var baker = ImpostorBaker.create(&uni device, 64u32);
   var parts = List[BakePart]();
   parts.push(BakePart(subject(), material, Image()));
   var center = Vec3(0., 0., 0.);
   var radius = 0.f;
-  boundingSphereOf(&subjectMesh, &mut center, &mut radius);
+  boundingSphereOf(&subjectMesh, &uni center, &uni radius);
   var settings = ImpostorSettings();
   settings.frameSize = 64u32;
   settings.grid = 6u32;
-  let atlas = baker.bake(&mut device, &parts, center, radius, &settings);
-  let pipe = makeImpostorPipeline(&mut renderer, &mut device);
-  let impostor = makeImpostor(&mut renderer, &mut device, &pipe, &atlas, &settings);
+  let atlas = baker.bake(&uni device, &parts, center, radius, &settings);
+  let pipe = makeImpostorPipeline(&uni renderer, &uni device);
+  let impostor = makeImpostor(&uni renderer, &uni device, &pipe, &atlas, &settings);
 
   // The chain: the mesh to 60 pixels, then the card
   var chain = LodChain.empty(0.1);
@@ -149,12 +149,12 @@ fn main() i32 {
 
   // near: the mesh
   camera.lookAt(center + dir * nearDistance, center, Vec3(0., 1., 0.));
-  let nearScene = shoot(&mut device, &mut renderer, &rig, &camera, &light, &empty);
+  let nearScene = shoot(&uni device, &uni renderer, &rig, &camera, &light, &empty);
   expectUInt(u64.from(renderer.vis.stats.drawn), 1u64, "near: one item drawn");
   var meshList = DrawList();
   meshList.add(mesh, matHandle, Mat4.identity());
   renderer.clearScene();
-  let nearList = shoot(&mut device, &mut renderer, &rig, &camera, &light, &meshList);
+  let nearList = shoot(&uni device, &uni renderer, &rig, &camera, &light, &meshList);
   expectInt(i64.from(differing(&nearScene, &nearList)), 0i64, "near: the scene's picture is the mesh's, bit for bit");
   expect(coveredCount(&nearScene) > 1500, "near: the subject is on screen");
 
@@ -162,25 +162,25 @@ fn main() i32 {
   item = renderer.addSceneItem(mesh, matHandle, Mat4.identity(), Color(1., 1., 1., 1.));
   renderer.setSceneLod(item, &chain);
   camera.lookAt(center + dir * farDistance, center, Vec3(0., 1., 0.));
-  let farScene = shoot(&mut device, &mut renderer, &rig, &camera, &light, &empty);
+  let farScene = shoot(&uni device, &uni renderer, &rig, &camera, &light, &empty);
   expectUInt(u64.from(renderer.vis.stats.drawn), 1u64, "far: one item drawn");
   renderer.clearScene();
   var cardList = DrawList();
   cardList.add(impostor.card, impostor.material, Mat4.identity());
-  let farCard = shoot(&mut device, &mut renderer, &rig, &camera, &light, &cardList);
+  let farCard = shoot(&uni device, &uni renderer, &rig, &camera, &light, &cardList);
   expectInt(i64.from(differing(&farScene, &farCard)), 0i64, "far: the scene's picture is the card's with its own material, bit for bit");
-  let farMeshOnly = shoot(&mut device, &mut renderer, &rig, &camera, &light, &meshList);
+  let farMeshOnly = shoot(&uni device, &uni renderer, &rig, &camera, &light, &meshList);
   expect(differing(&farScene, &farMeshOnly) > 100, "far: and not the mesh's");
   expect(coveredCount(&farScene) > 40, "far: the subject is on screen");
 
   // a hidden level: the mesh, then nothing
-  let hidden = renderer.addMesh(&mut device, &Mesh());
+  let hidden = renderer.addMesh(&uni device, &Mesh());
   var hideChain = LodChain.empty(0.1);
   hideChain.add(mesh, 60.);
   hideChain.add(hidden, 0.);
   item = renderer.addSceneItem(mesh, matHandle, Mat4.identity(), Color(1., 1., 1., 1.));
   renderer.setSceneLod(item, &hideChain);
-  let farHidden = shoot(&mut device, &mut renderer, &rig, &camera, &light, &empty);
+  let farHidden = shoot(&uni device, &uni renderer, &rig, &camera, &light, &empty);
   expectInt(i64.from(coveredCount(&farHidden)), 0i64, "a chain ending in an empty mesh draws nothing far away");
   renderer.clearScene();
 
@@ -196,7 +196,7 @@ fn main() i32 {
     camera.lookAt(center + dir * dist, center, Vec3(0., 1., 0.));
     renderer.vis.settings.timeStep = 0.05;
     renderer.vis.settings.fadeSeconds = 0.3;
-    shoot(&mut device, &mut renderer, &rig, &camera, &light, &empty);
+    shoot(&uni device, &uni renderer, &rig, &camera, &light, &empty);
     if renderer.vis.stats.fading > 0u32 { sawFading = true; }
     if renderer.vis.stats.drawn == 2u32 { sawTwo = true; }
     f = f + 1;
@@ -206,11 +206,11 @@ fn main() i32 {
 
   // shadows on
   let shadows = ShadowSettings.medium();
-  renderer.setShadows(&mut device, &shadows);
+  renderer.setShadows(&uni device, &shadows);
   camera.lookAt(center + dir * farDistance, center, Vec3(0., 1., 0.));
-  shoot(&mut device, &mut renderer, &rig, &camera, &light, &empty);
+  shoot(&uni device, &uni renderer, &rig, &camera, &light, &empty);
   camera.lookAt(center + dir * nearDistance, center, Vec3(0., 1., 0.));
-  shoot(&mut device, &mut renderer, &rig, &camera, &light, &empty);
+  shoot(&uni device, &uni renderer, &rig, &camera, &light, &empty);
 
   expectUInt(u64.from(failures()), 0u64, "no Vulkan call failed");
   expectUInt(u64.from(validationMessages()), 0u64, "no validation message");
