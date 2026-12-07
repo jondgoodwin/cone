@@ -369,6 +369,15 @@ fn cellRetire(c: *TimerCell) {
   }
 }
 
+// Cell c is about to answer TimedOut on a deadline its wheel kept: its group
+// is marked first (cancelgroups, A TimedOut ANSWER MARKS FIRST)
+fn cellLapse(c: *TimerCell) {
+  match (*c).group {
+    case let Some(g) {g.lapse();}
+    else {}
+  }
+}
+
 // What a cancel answers: TimedOut when the cause is the group's deadline, else Cancelled
 fn cancelOutcome(g: &Option[CancelGroup]) u32 {
   match *g {
@@ -420,6 +429,7 @@ struct CellWake is Sendable {
     let o = cancelOutcome(&(*c).group);
     var r = cellReply(c);
     let f = (*c).answer;
+    if o == timerTimedOut {cellLapse(c);}
     f(&mut r, o);
     cellRetire(c);
     true
@@ -584,6 +594,7 @@ fn timerStart(ctx: *u8, rp: Reply) {
     return;
   }
   if due <= now {
+    if lapses {cellLapse(c);}
     cellFree(ts, c);
     f(&mut r, if lapses {timerTimedOut} else {timerDone});
     return;
@@ -722,6 +733,7 @@ fn timersFire(ts: *TimerStore, now: time.Instant) bool {
     let o = if ((*c).flags & cellLapses) != 0u32 {timerTimedOut} else {timerDone};
     var r = cellReply(c);
     let f = (*c).answer;
+    if o == timerTimedOut {cellLapse(c);}
     cellRecycle(ts, c);
     f(&mut r, o);
     any = true;
@@ -797,6 +809,7 @@ fn timersDeputy(ts: *TimerStore, now: time.Instant, sc: &mut DeputyScratch, park
     let o = if ((*c).flags & cellLapses) != 0u32 {timerTimedOut} else {timerDone};
     var r = cellReply(c);
     let f = (*c).answer;
+    if o == timerTimedOut {cellLapse(c);}
     f(&mut r, o);
     cellRetire(c);
   }
