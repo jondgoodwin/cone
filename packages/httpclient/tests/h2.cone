@@ -68,7 +68,7 @@ fn server(cfg: httpconn.Config) Srv {
     sent: List[u64](), totals: List[u64]())
 }
 
-fn portOf(sv: &mut Srv, lp: &mut Loop, r: Result[httpconn.ListenerId, IoError]) u16 {
+fn portOf(sv: &uni Srv, lp: &uni Loop, r: Result[httpconn.ListenerId, IoError]) u16 {
   var port = 0u16;
   match r {
     case let Ok(l) {
@@ -82,7 +82,7 @@ fn portOf(sv: &mut Srv, lp: &mut Loop, r: Result[httpconn.ListenerId, IoError]) 
   port
 }
 
-fn reply(sv: &mut Srv, req: httpconn.ReqId, status: u16, body: &Array[u8]) {
+fn reply(sv: &uni Srv, req: httpconn.ReqId, status: u16, body: &Array[u8]) {
   sv.drv.respond(req, ResponseHead.make(status), BodyLength.sized(u64.from(body.len)));
   if body.len > 0usize {
     var b = IoBuf(body.len);
@@ -95,7 +95,7 @@ fn reply(sv: &mut Srv, req: httpconn.ReqId, status: u16, body: &Array[u8]) {
 fn number(s: &str) u64 { u64.parse(s) || 0u64 }
 
 // Stream j's next pieces, as many as the connection takes now
-fn pumpStream(sv: &mut Srv, j: usize) {
+fn pumpStream(sv: &uni Srv, j: usize) {
   let req = *sv.streams[j];
   while *sv.sent[j] < *sv.totals[j] {
     let at = *sv.sent[j];
@@ -118,7 +118,7 @@ fn pumpStream(sv: &mut Srv, j: usize) {
   dropStream(sv, j);
 }
 
-fn dropStream(sv: &mut Srv, j: usize) {
+fn dropStream(sv: &uni Srv, j: usize) {
   let last = sv.streams.len() - 1usize;
   sv.streams.swap(j, last);
   sv.sent.swap(j, last);
@@ -138,7 +138,7 @@ fn findStream(sv: &Srv, req: httpconn.ReqId) usize {
 }
 
 // The answer to request k, read whole
-fn answer(sv: &mut Srv, lp: &mut Loop, k: usize) {
+fn answer(sv: &uni Srv, lp: &uni Loop, k: usize) {
   let req = *sv.reqs[k];
   let full = sv.targets[k].clone();
   let path = full.view();
@@ -150,7 +150,8 @@ fn answer(sv: &mut Srv, lp: &mut Loop, k: usize) {
     sv.streams.push(req);
     sv.sent.push(0u64);
     sv.totals.push(n);
-    pumpStream(sv, sv.streams.len() - 1usize);
+    let last = sv.streams.len() - 1usize;
+    pumpStream(sv, last);
   } else if path == "/stall" {
     sv.drv.respond(req, ResponseHead.make(200u16), BodyLength.sized(1048576u64));
     var b = IoBuf(65536usize);
@@ -182,7 +183,7 @@ fn findReq(sv: &Srv, req: httpconn.ReqId) usize {
   sv.reqs.len()
 }
 
-fn forget(sv: &mut Srv, k: usize) {
+fn forget(sv: &uni Srv, k: usize) {
   let last = sv.reqs.len() - 1usize;
   sv.reqs.swap(k, last);
   sv.conns.swap(k, last);
@@ -192,7 +193,7 @@ fn forget(sv: &mut Srv, k: usize) {
   sv.targets.pop();
 }
 
-fn serve(sv: &mut Srv, lp: &mut Loop, e: &mut httpconn.Event) {
+fn serve(sv: &uni Srv, lp: &uni Loop, e: &uni httpconn.Event) {
   let kind = e.kind;
   if kind == httpconn.EventKind.Accepted {
     sv.accepted = sv.accepted + 1u64;
@@ -223,12 +224,12 @@ fn serve(sv: &mut Srv, lp: &mut Loop, e: &mut httpconn.Event) {
 }
 
 // The server's events for now, answered
-fn serveAll(sv: &mut Srv, lp: &mut Loop) {
+fn serveAll(sv: &uni Srv, lp: &uni Loop) {
   var sevs = List[httpconn.Event]();
   sv.drv.pump(lp, &uni sevs);
   var k = 0usize;
   while k < sevs.len() {
-    serve(sv, lp, &mut sevs[k]);
+    serve(sv, lp, &uni sevs.viewUni()[k]);
     k = k + 1usize;
   }
 }
@@ -241,10 +242,10 @@ struct Servers {
 
 // One turn of the loop: the client's completions to it, the servers' to
 // their drivers; the servers' events answered; the client's appended to out
-fn step(cl: &mut Client, svs: &mut Servers, lp: &mut Loop, out: &uni List[Event], until: Instant) {
+fn step(cl: &uni Client, svs: &uni Servers, lp: &uni Loop, out: &uni List[Event], until: Instant) {
   cl.pump(lp, out);
-  serveAll(&mut svs.a, lp);
-  serveAll(&mut svs.b, lp);
+  serveAll(&uni svs.a, lp);
+  serveAll(&uni svs.b, lp);
   var limit = until;
   let w = cl.wakeAt();
   if w < limit {limit = w;}
@@ -264,8 +265,8 @@ fn step(cl: &mut Client, svs: &mut Servers, lp: &mut Loop, out: &uni List[Event]
     k = k + 1usize;
   }
   comps.clear();
-  serveAll(&mut svs.a, lp);
-  serveAll(&mut svs.b, lp);
+  serveAll(&uni svs.a, lp);
+  serveAll(&uni svs.b, lp);
   cl.pump(lp, out);
 }
 
@@ -291,7 +292,7 @@ fn seen(id: FetchId, release: bool) Seen {
     kind: ErrorKind.Closed, stage: Stage.Url, timing: Timing.zero(), release: release)
 }
 
-fn note(cl: &mut Client, s: &mut Seen, e: &mut Event) {
+fn note(cl: &uni Client, s: &uni Seen, e: &uni Event) {
   if e.kind == EventKind.Response {
     s.status = e.response.status;
     s.version = e.response.version;
@@ -310,7 +311,7 @@ fn note(cl: &mut Client, s: &mut Seen, e: &mut Event) {
 }
 
 // Drive until every fetch in ss has its final answer (or ten seconds)
-fn drive(cl: &mut Client, svs: &mut Servers, lp: &mut Loop, ss: &uni List[Seen]) bool {
+fn drive(cl: &uni Client, svs: &uni Servers, lp: &uni Loop, ss: &uni List[Seen]) bool {
   var out = List[Event]();
   let giveUp = Instant.now() + Duration.fromSeconds(10i64);
   while Instant.now() < giveUp {
@@ -324,10 +325,10 @@ fn drive(cl: &mut Client, svs: &mut Servers, lp: &mut Loop, ss: &uni List[Seen])
     step(cl, svs, lp, &uni out, giveUp);
     var k = 0usize;
     while k < out.len() {
-      let e = &mut out[k];
+      let e = &uni out.viewUni()[k];
       j = 0usize;
       while j < ss.len() {
-        if ss[j].id == e.id {note(cl, &mut ss[j], e);}
+        if ss[j].id == e.id {note(cl, &uni ss.viewUni()[j], e);}
         j = j + 1usize;
       }
       if e.kind == EventKind.Data && !isFollowed(ss, e.id) {cl.release(e.id, e.buf.len());}
@@ -363,7 +364,7 @@ fn idleFor(cl: &uni Client, svs: &uni Servers, lp: &uni Loop, d: Duration) {
     step(cl, svs, lp, &uni out, until);
     var k = 0usize;
     while k < out.len() {
-      let e = &uni out[k];
+      let e = &uni out.viewUni()[k];
       if e.kind == EventKind.Data {cl.release(e.id, e.buf.len());}
       k = k + 1usize;
     }
@@ -428,7 +429,7 @@ fn tlsServer(h2: bool) tls.Server {
   panic("no TLS server: run the test from its build folder")
 }
 
-fn listenTls(sv: &mut Srv, lp: &mut Loop, s: tls.Server) u16 {
+fn listenTls(sv: &uni Srv, lp: &uni Loop, s: tls.Server) u16 {
   let r = sv.drv.listenWith(lp, SocketAddr.localhost(0u16), Uni[TlsMaker](TlsMaker(s)), httpconn.Sink.Here(tokSrv));
   portOf(sv, lp, r)
 }
@@ -524,9 +525,9 @@ fn main() i32 {
       step(&uni cl, &uni svs, &uni lp, &uni out, giveUp);
       var j = 0usize;
       while j < out.len() {
-        let e = &mut out[j];
-        if e.id == both[0usize].id {note(&mut cl, &mut both[0usize], e);}
-        if e.id == both[1usize].id {note(&mut cl, &mut both[1usize], e);}
+        let e = &uni out.viewUni()[j];
+        if e.id == both[0usize].id {note(&uni cl, &uni both.viewUni()[0usize], e);}
+        if e.id == both[1usize].id {note(&uni cl, &uni both.viewUni()[1usize], e);}
         j = j + 1usize;
       }
       out.clear();

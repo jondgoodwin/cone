@@ -66,7 +66,7 @@ struct Raw {
 
 fn tok(i: usize, k: u64) u64 {(tag << 56u64) | (u64.from(i) << 8u64) | k}
 
-fn newRaw(lp: &mut Loop, cctx: &quic.Context, port: u16) Option[Raw] {
+fn newRaw(lp: &uni Loop, cctx: &quic.Context, port: u16) Option[Raw] {
   match lp.bindUdp(SocketAddr.localhost(0u16)) {
     case let Ok(h) {
       var lq = quic.Addr.v4(127u8, 0u8, 0u8, 1u8, 0u16);
@@ -88,7 +88,7 @@ fn newRaw(lp: &mut Loop, cctx: &quic.Context, port: u16) Option[Raw] {
   None
 }
 
-fn post(lp: &mut Loop, r: &mut Raw, i: usize) {
+fn post(lp: &uni Loop, r: &uni Raw, i: usize) {
   var k = 0u32;
   while k < 4u32 {
     match IoBuf.tryMake(2048usize) {
@@ -109,7 +109,7 @@ fn rnd(x: &uni u64) u64 {
 }
 
 // The control stream, then 100 request streams: HEADERS (a POST) and the start of a DATA frame of 1 MiB
-fn openStreams(r: &mut Raw) {
+fn openStreams(r: &uni Raw) {
   match r.q.openUni() {
     case let Some(id) {
       var c = Array[u8, 3]() <- fill 0u8;
@@ -141,7 +141,7 @@ fn openStreams(r: &mut Raw) {
   r.opened = true;
 }
 
-fn events(r: &mut Raw) {
+fn events(r: &uni Raw) {
   var going = true;
   while going {
     match r.q.pollEvent() {
@@ -161,7 +161,7 @@ fn events(r: &mut Raw) {
   }
 }
 
-fn transmit(lp: &mut Loop, r: &mut Raw, i: usize, now: Instant) bool {
+fn transmit(lp: &uni Loop, r: &uni Raw, i: usize, now: Instant) bool {
   var any = false;
   while r.sends < 16u32 && !r.closed {
     let b = r.q.pollTransmit(now);
@@ -175,7 +175,7 @@ fn transmit(lp: &mut Loop, r: &mut Raw, i: usize, now: Instant) bool {
 
 // Run 'conns' raw peers against 'port' for 'ms' milliseconds, writing pieces of 1..maxp bytes round robin to their
 // streams. They stop there: no close is sent, and nothing more is read. How many handshakes completed
-fn attack(lp: &mut Loop, raws: &mut List[Raw], port: u16, conns: usize, maxp: u64, ms: i64) usize {
+fn attack(lp: &uni Loop, raws: &uni List[Raw], port: u16, conns: usize, maxp: u64, ms: i64) usize {
   var cfg = quic.Config.make();
   cfg.verify = tls.Verifier.roots(readText("ca.pem").view());
   var ups = 0usize;
@@ -187,7 +187,7 @@ fn attack(lp: &mut Loop, raws: &mut List[Raw], port: u16, conns: usize, maxp: u6
           case var Some(r) {
             raws.push(r);
             let at = raws.len() - 1usize;
-            post(lp, &mut raws[at], at);
+            post(lp, &uni raws[at], at);
           }
           case is None[Raw] {}
         }
@@ -201,7 +201,7 @@ fn attack(lp: &mut Loop, raws: &mut List[Raw], port: u16, conns: usize, maxp: u6
         var k = 0usize;
         ups = 0usize;
         while k < raws.len() {
-          let r = &mut raws[k];
+          let r = &uni raws[k];
           if !r.closed {
             events(r);
             if r.up {ups = ups + 1usize;}
@@ -247,7 +247,7 @@ fn attack(lp: &mut Loop, raws: &mut List[Raw], port: u16, conns: usize, maxp: u6
           let idx = usize.from((c2.token >> 8u64) & 0xFFFFFFu64);
           let kind = c2.token & 0xFFu64;
           if idx >= raws.len() {continue;}
-          let r = &mut raws[idx];
+          let r = &uni raws[idx];
           if kind == 0u64 {
             if c2.isDone() && c2.buf.len() > 0usize && !r.closed {
               r.q.handleInput(mem.sliceFromParts(c2.buf.base(), c2.buf.len()), Instant.now());
