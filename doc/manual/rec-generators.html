@@ -94,7 +94,7 @@ fn count(n: i64) yields i64 {
 		<span class="pre">next</span> runs the body up to the next <span class="pre">yield</span>.
 		<span class="pre">next</span> gives <span class="pre">Some(value)</span> for each value handed out and
 		<span class="pre">None</span> once the body ends, by its last statement or by a <span class="pre">return</span>, which
-		takes no value:</p>
+		takes no value unless the generator <a href="#genends">ends with one</a>:</p>
 <pre>
 var g = count(4i64);
 while true {
@@ -138,7 +138,8 @@ sum(&amp;mut g);         // 6
 	<h2 id="yieldeach">Yielding another generator's values</h2>
 	<p><span class="pre">yield each</span> hands on every value of another generator, or of anything with a
 		<span class="pre">next</span>, in turn, and goes on when they are all handed on. It joins sequences, and it makes a
-		recursive walk as short as the recursion, as <span class="pre">inorder</span> showed above:</p>
+		recursive walk as short as the recursion, as <span class="pre">inorder</span> showed above. A source that
+		<a href="#genends">ends with a value</a> has rules of its own there:</p>
 <pre>
 fn joined(a: i64, b: i64) yields i64 {
   yield each count(a);
@@ -233,6 +234,76 @@ actor Reader {
 		through a trait of your own that declares it, or through a conditional entry,
 		<span class="pre">is actors.AsyncIterator[T] if T is Copy</span>, whose instances satisfying the condition are async
 		generators and whose others have a plain <span class="pre">next</span>.</p>
+
+	<h2 id="genends">Generators that end with a value</h2>
+	<p>Some sequences have something left to say once the last item is out: a total, a checksum, the headers that
+		follow a body. A generator may declare the type of that value after the type it yields, with
+		<span class="pre">ends</span>, and give it with <span class="pre">return value</span>:</p>
+<pre>
+fn summed(n: i64) yields i64 ends i64 {
+  var sum = 0i64;
+  var i = 1i64;
+  while i &lt;= n {
+    yield i;
+    sum = sum + i;
+    i = i + 1i64;
+  }
+  return sum;
+}
+</pre>
+	<p>A bare <span class="pre">return</span> stops it without a value, for a walk that could not finish. Every way
+		out of its body says which of the two it is: a path that runs off the end is refused (<i>Error 1634</i>). A
+		<span class="pre">while true</span> that no <span class="pre">break</span> leaves does not run off the end.</p>
+	<p>Its <span class="pre">next</span> gives core's <span class="pre">GeneratorStep[T, E]</span> rather than an
+		<span class="pre">Option</span>: <span class="pre">Yielded(item)</span> for each value handed out,
+		<span class="pre">Ended(value)</span> once, and <span class="pre">Stopped</span> from then on, or at once after a
+		bare <span class="pre">return</span>. So it is not an <span class="pre">Iterator</span>, which has nowhere to put
+		the value.</p>
+<pre>
+var g = summed(1i64);
+while true {
+  match g.next() {
+    case let Yielded(v) { print &lt;- "item ", v, "; "; }
+    case let Ended(total) { print &lt;- "ended ", total, "; "; }     // item 1; ended 1;
+    case is Stopped { break; }
+  }
+}
+</pre>
+	<p><span class="pre">each</span> walks it as any generator, and its <span class="pre">else let</span> binds what
+		the walk ran out with, an <span class="pre">Option</span> of the end type:
+		<span class="pre">None</span> where it stopped without one.</p>
+<pre>
+each x in summed(3i64) { print &lt;- x, " "; } else let end {
+  match end {
+    case let Some(total) { print &lt;- "total ", total; }
+    case is None { print &lt;- "stopped"; }
+  }
+}                                              // 1 2 3 total 6
+</pre>
+	<p>An <span class="pre">each</span> need not bind it: with no <span class="pre">else</span>, or a plain one, the end
+		is dropped. A walk left by <span class="pre">break</span> has no end value at all, and the generator dies with
+		it.</p>
+	<p><span class="pre">yield each</span> takes the same clause, which is how a stage between a source and its reader
+		hands the source's end on:</p>
+<pre>
+fn relayed(n: i64) yields i64 ends i64 {
+  yield each summed(n) else let end {
+    let Some(total) = end else { return; };
+    return total;
+  }
+}
+</pre>
+	<p>In a generator with no <span class="pre">ends</span>, <span class="pre">yield each summed(n);</span> hands on the
+		items and drops the end, as an <span class="pre">each</span> does. In one that declares
+		<span class="pre">ends</span>, that line would lose a value the stage ought to hand on, so it is refused
+		(<i>Error 1635</i>): write <span class="pre">else let end {..}</span> to hand it on, or
+		<span class="pre">else {}</span> to drop it on purpose.</p>
+	<p>An <span class="pre">async</span> one is <span class="pre">actors.AsyncIteratorWithEnd[T, E]</span>, and a two-way
+		one <span class="pre">actors.AsyncTwoWayGeneratorWithEnd[T, In, E]</span>, each stepped with
+		<span class="pre">await g.next(..)</span>. <span class="pre">await each</span> takes
+		<span class="pre">else let end</span> as <span class="pre">each</span> does, written as a statement. A cancelled
+		walk is not an end: the body learns of a cancel from what it awaits, and an
+		<span class="pre">Ended</span> comes only from a <span class="pre">return value</span> the body ran.</p>
 
 	<h2 id="genclosures">Generator closures</h2>
 	<p style="margin-left: 40px;"><i>Note: A generator closure may not yield a value holding a borrow, and its state

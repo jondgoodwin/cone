@@ -2709,8 +2709,8 @@ view is left dangling.
     stored through a parameter (`pwReturnReleases`). At a scope's end and a `return`, a local or
     parameter the walk does not track and flow lists no release of (`VarLendReleased`) was handed
     on at every exit and is not asked (`pwDiesAtExit`); a store over one is still asked.
-    **The deaths of one value come in order** (row 1162): its own `final`, then each field as declared
-    (the order generation emits them). `pwDeathOrderFn` marks each death a reshaper or a reader
+    **The deaths of one value come in order** (row 1162): its own `final`, then each field that finalizes as
+    declared, then each owning reference it holds directly (the order generation emits them). `pwDeathOrderFn` marks each death a reshaper or a reader
     (`shapeParamReshapes` on its `final`; `itypeDropReadsBorrow` on the dying subtree, `DeathVirtual`
     always a reader), and `reshapeDeathOne` asks one death alone. A reader that dies after a
     reshaper, while a loan the reshaper's death would invalidate is still held, is refused (1339):
@@ -2723,8 +2723,11 @@ view is left dangling.
     (any reshaping of self), so `b.p.r = &b.g.names[0]` is refused when `g` dies before `p` and
     accepted with the fields swapped. A by-value parameter is such a variable, but is not on the
     scope stack: `pwParmSelfDeaths` runs the same at every `return`, the implicit one included.
-    Not covered: a borrow through an owner field (`&*b.u`, `Uni`), which is no own-place loan
-    (row 1163);
+    A borrow through a `Uni` a field holds (`&*b.w.u`: `ownertype` set, `owned` not) is an own-place
+    loan as well. The model follows generation: the fields that finalize come first, then each owning
+    reference a struct holds directly (`genlStructDrop`, `siDeathStruct`), so a borrow through a
+    direct owner field is never freed before a later field's `final`, and one through an owner held
+    inside a struct or tuple field is, with that field;
   - the callee's record, in the type modes (`siDeathNode`, and a parameter taken by value, at the
     body's end). A local or parameter that flow lists no release of (handed on at every exit:
     `Option.take`'s `out`) releases nothing (`VarLendReleased`, read once `releasesknown` says the
@@ -3110,6 +3113,21 @@ loan's own report (`loanShapeFrozen`, in `pwShapeCall` and `pwShapeStore`). A re
 with no such `mut` borrow, and an `&uni` borrow, need nothing here: their loans refuse the store
 themselves. Nothing in a signature says that two references are distinct, or whether a result
 points inline or into a list, so the type alone decides.
+
+*Narrowed by what can alias the container (row 1041).* Where the argument is a `&` (a borrowed
+reference, `pwIsBorrowed`) lent through a shared path, and the struct lent holds the container
+by value in a field of its own and no other field reaches one (`pwFieldsAloneHold`: no field of
+the lent struct, and no field of the container, reaches a container of that type another
+way; not for a trait or a type with a base), the loan is given the lent struct as its owner
+(`loanShapeOwnerSet`), as a view taken through the field is (`x.label.view()`). `reshapeCall`
+then asks it by what `owner` asks: a call reshapes it by reaching the lent struct, or by a
+reference or pointer that points at the container itself. A `List[f32]` that another struct
+holds (an `Engine`'s `work`) is another value, and a call writing it is accepted while a view of
+the lent `Voice` is held (`v.style()` of `v.pack`); a `&mut List[f32]` handed to the call may be
+the viewed field itself, and is still refused. Row 1042's lending that follows the referent
+(`followed`) sets the owner first, and is not overwritten. Tests:
+`collection_flow_view_lent_other_struct_ok` and `_reject`.
+
 **An owner is asked further.** What an owner (`Uni`, `Rc`, `Arc`, a program's region) points at
 is freed by a store over the owner however deep the owner is held, as for a borrow written in
 place (`pwOwnerLent`), so each owner the walk finds is also given such a loan:

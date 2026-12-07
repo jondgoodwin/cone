@@ -5,7 +5,7 @@
 //   B. with both stages at 0 and the walker handing buffers back, a stream of many pieces makes a handful of buffers,
 //      not one a piece: the inline stage fills again the buffer it is handed back
 //   C. the walker takes 3 pieces and drops the stream (both stages at 0): the source's finalizer runs once, the
-//      digest's Future answers an Err, every buffer is back
+//      stream gives no digest, every buffer is back
 //   D. the walker dies with the walk unfinished and the stages at 0: the same counts
 //   E. the walker's group is cut while a step waits in the source: the walker is given an Err holding Cancelled
 //      (never the end), the source is closed
@@ -139,7 +139,7 @@ actor Walker {
     var d = done;
     var got = noGot();
     var own = cryptohash.Sha256.make();
-    var body, digest = digested(
+    var body = digested(
       transformed(Uni(source(gz, Closer(closes), false)), deflate.Inflater.make(deflate.Format.Gzip), a),
       cryptohash.Sha256.make(), b);
     var back = None[IoBuf];
@@ -149,7 +149,7 @@ actor Walker {
       give <-> back;
       let step = await body.next(give);
       match step {
-        case var Some(item) {
+        case var Yielded(item) {
           match item {
             case var Ok(piece) {
               own.feed(piece.view());
@@ -161,15 +161,11 @@ actor Walker {
             case let Err(e) { more = false; got.memory = sayMemory(&e); }
           }
         }
-        case is None { more = false; got.ok = true; }
+        case let Ended(h) { more = false; got.ok = true; got.digest = h; got.digestOk = true; }
+        case is Stopped { more = false; }
       }
     }
     got.own = own.finish();
-    let sum = await digest;
-    match sum {
-      case let Ok(h) { got.digest = h; got.digestOk = true; }
-      case is Err {}
-    }
     d.send(got);
   }
 
@@ -177,29 +173,20 @@ actor Walker {
   pub async fn drops(self, gz: List[u8], closes: Arc[imm, Atomic[u64]], count: u64, done: OneshotSender[Got]) {
     var d = done;
     var got = noGot();
-    var digest = None[actors.Future[Result[Array[u8, 32], AnyError]]];
     {
-      var body, sum = digested(
+      var body = digested(
         transformed(Uni(source(gz, Closer(closes), true)), deflate.Inflater.make(deflate.Format.Gzip), 0usize),
         cryptohash.Sha256.make(), 0usize);
-      digest = Some[actors.Future[Result[Array[u8, 32], AnyError]]](sum);
       while got.pieces < count {
         let step = await body.next(None[IoBuf]);
         match step {
-          case var Some(item) { if item is Err { got.cut = true; } got.pieces = got.pieces + 1u64; }
-          case is None { got.cut = true; got.pieces = count; }
+          case var Yielded(item) { if item is Err { got.cut = true; } got.pieces = got.pieces + 1u64; }
+          case is Ended { got.cut = true; got.pieces = count; got.digestOk = true; }
+          case is Stopped { got.cut = true; got.pieces = count; }
         }
       }
     }
-    var sum = None[actors.Future[Result[Array[u8, 32], AnyError]]];
-    sum <-> digest;
-    match sum {
-      case var Some(f) {
-        let r = await f;
-        got.digestOk = r is Err;      // here: "the digest's Future answered an Err"
-      }
-      case is None {}
-    }
+    // a dropped stream has no digest: digestOk stays false
     d.send(got);
   }
 
@@ -207,14 +194,15 @@ actor Walker {
   pub async fn dies(self, gz: List[u8], closes: Arc[imm, Atomic[u64]], count: u64, done: OneshotSender[Got]) {
     var d = done;
     var got = noGot();
-    var body, sum = digested(
+    var body = digested(
       transformed(Uni(source(gz, Closer(closes), true)), deflate.Inflater.make(deflate.Format.Gzip), 0usize),
       cryptohash.Sha256.make(), 0usize);
     while got.pieces < count {
       let step = await body.next(None[IoBuf]);
       match step {
-        case var Some(item) { if item is Err { got.cut = true; } got.pieces = got.pieces + 1u64; }
-        case is None { got.cut = true; got.pieces = count; }
+        case var Yielded(item) { if item is Err { got.cut = true; } got.pieces = got.pieces + 1u64; }
+        case is Ended { got.cut = true; got.pieces = count; }
+        case is Stopped { got.cut = true; got.pieces = count; }
       }
     }
     d.send(got);
@@ -380,7 +368,7 @@ fn main() i32 {
     let g = rx.recv() || noGot();
     expectUInt(g.pieces, 3u64, "C: three pieces were taken");
     expect(!g.cut, "C: none a failure");
-    expect(g.digestOk, "C: the digest's Future answers an Err");
+    expect(!g.digestOk, "C: a dropped stream gives no digest");
     expect(actors.waitUntilIdleFor(Duration.fromMillis(10000i64)), "C: quiet");
     expectUInt(closes.load(), closed + 1u64, "C: the source was closed once");
     expectUInt(iobuf.stats().lent, before, "C: every buffer is back");
