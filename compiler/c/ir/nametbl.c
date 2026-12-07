@@ -264,6 +264,7 @@ void nametblInit() {
     reportName = nametblFind("report", 6);
 
     allocMethodName = nametblFind("alloc", 5);
+    allocImmMethodName = nametblFind("allocImm", 8);
     allocRegionMethodName = nametblFind("allocRegion", 11);
     initMethodName = nametblFind("init", 4);
     aliasRefMethodName = nametblFind("aliasRef", 8);

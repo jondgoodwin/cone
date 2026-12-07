@@ -115,6 +115,7 @@ Name *okName;
 Name *errorVariantName;
 Name *reportName;
 Name *allocMethodName;
+Name *allocImmMethodName;
 Name *allocRegionMethodName;
 Name *initMethodName;
 Name *aliasRefMethodName;

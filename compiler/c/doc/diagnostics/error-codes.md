@@ -252,9 +252,9 @@ whose function gives an Option). A binding in a column of `match a, b` is still 
 `ErrorRegionMark`, `ErrorRegionNew` and `ErrorRegionHead` are about a type's memory region. A
 type declaring `CarriesRegion` that declares no init, or an init whose last parameter is not
 `region: *MemRegion`, is `ErrorRegionMark` (name resolution). An allocation in a region,
-`new a[T](...)`, written with a `trynew`, a permission other than `mut`, a permission and
-no type, or more than a permission and a type in its brackets is `ErrorRegionNew` (type
-check). One whose head `a` is a value that is not a region (a struct whose first field is a
+`new a[T](...)`, written with a `trynew`, a permission other than `mut` or `imm`, `imm` where
+the region's type declares no `allocImm`, a permission and no type, or more than a permission
+and a type in its brackets is `ErrorRegionNew` (type check). One whose head `a` is a value that is not a region (a struct whose first field is a
 public `*MemRegion`) and does not lead to one (a type with an `allocRegion` method giving
 a region value, as an actor's state has) is `ErrorRegionHead`. A function stored into a
 `MemRegion`'s `allocFn`, `resizeFn`, `releaseFn` or `sizeFn` (a literal or an assignment) that runs an
