@@ -211,7 +211,7 @@ fn world(secure: bool, srvCfg: Config, cliCfg: Config, srvH2: bool, cliH2: bool)
     scfg.alpn = names(srvH2);
     match tls.Server.make(scfg) {
       case let Ok(s) {
-        match srv.listenWith(&mut lp, SocketAddr.localhost(0u16), Uni[TlsMaker](TlsMaker(s)), Sink.Here(tokSrv)) {
+        match srv.listenWith(&uni lp, SocketAddr.localhost(0u16), Uni[TlsMaker](TlsMaker(s)), Sink.Here(tokSrv)) {
           case let Ok(r) {listener = r;}
           case let Err(e) {}
         }
@@ -286,10 +286,10 @@ fn turn(w: &uni World, sev: &uni List[Event], cev: &uni List[Event]) {
 // The server's events: requests read and answered by their target --
 // '/n/SIZE', '/hold/SIZE' (answered once the test says), '/reset/SIZE/AT'
 // (reset once AT bytes have gone)
-fn serve(w: &mut World, events: &uni List[Event]) {
+fn serve(w: &uni World, events: &uni List[Event]) {
   var k = 0usize;
   while k < events.len() {
-    let e = &mut events[k];
+    let e = &uni events[k];
     k = k + 1usize;
     if e.kind == EventKind.Accepted {
       w.sv.accepted = w.sv.accepted + 1u64;
@@ -357,7 +357,7 @@ fn serve(w: &mut World, events: &uni List[Event]) {
         w.sv.failed = w.sv.failed + 1u64;
         if e.failure.error.kind == ErrorKind.Reset {w.sv.resets = w.sv.resets + 1u64;}
       }
-      dropOut(&mut w.sv.outs, e.req);
+      dropOut(&uni w.sv.outs, e.req);
     } else if e.kind == EventKind.Closed {
       w.sv.closed = w.sv.closed + 1u64;
       if e.clean {w.sv.clean = w.sv.clean + 1u64;}
@@ -367,7 +367,7 @@ fn serve(w: &mut World, events: &uni List[Event]) {
   sendBodies(w);
 }
 
-fn dropOut(outs: &mut List[Out], req: ReqId) {
+fn dropOut(outs: &uni List[Out], req: ReqId) {
   var k = 0usize;
   while k < outs.len() {
     if outs[k].req == req {
@@ -381,7 +381,7 @@ fn dropOut(outs: &mut List[Out], req: ReqId) {
 }
 
 // Body bytes for every answer under way, while the driver takes them
-fn sendBodies(w: &mut World) {
+fn sendBodies(w: &uni World) {
   var j = 0usize;
   while j < w.sv.outs.len() {
     let i = j;
@@ -396,7 +396,7 @@ fn sendBodies(w: &mut World) {
     if resetAt > 0u64 && sent >= resetAt {
       // Reset a step after its bytes were handed over, so some have gone
       finished = true;
-      w.srv.cancel(&mut w.lp, req);
+      w.srv.cancel(&uni w.lp, req);
     }
     let stopAt = w.sv.outs[i].stopAt;
     while left > 0u64 && !finished && !(resetAt > 0u64 && sent >= resetAt) && !(stopAt > 0u64 && sent >= stopAt) {
@@ -435,7 +435,7 @@ fn releaseHolds(w: &uni World) {
 }
 
 // One event of the client's
-fn take(w: &mut World, e: &mut Event) {
+fn take(w: &uni World, e: &uni Event) {
   if e.token == tokCli {
     if e.kind == EventKind.Connected {w.cl.connected = w.cl.connected + 1u64;}
     else if e.kind == EventKind.Closed {
@@ -444,7 +444,7 @@ fn take(w: &mut World, e: &mut Event) {
     }
     return;
   }
-  let g = &mut w.cl.gots[usize.from(e.token - tokReq)];
+  let g = &uni w.cl.gots[usize.from(e.token - tokReq)];
   if e.kind == EventKind.Response {
     g.status = e.response.status;
     g.version = e.response.version;
@@ -477,10 +477,10 @@ fn take(w: &mut World, e: &mut Event) {
   }
 }
 
-fn takeAll(w: &mut World, events: &uni List[Event]) {
+fn takeAll(w: &uni World, events: &uni List[Event]) {
   var k = 0usize;
   while k < events.len() {
-    take(w, &mut events[k]);
+    take(w, &uni events.viewUni()[k]);
     k = k + 1usize;
   }
   events.clear();
@@ -516,7 +516,7 @@ fn askPost(w: &uni World, target: &str, up: u64, size: u64) usize {
 }
 
 // Request k's body, while the driver takes it; finished once whole
-fn upload(w: &mut World, k: usize) {
+fn upload(w: &uni World, k: usize) {
   let req = w.cl.gots[k].req;
   var left = w.cl.gots[k].upLeft;
   var sent = w.cl.gots[k].upSent;
