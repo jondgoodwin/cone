@@ -699,7 +699,7 @@ import sync use Mutex, Condvar;
 import collections use List, String;
 import iobuf use IoBuf, Chain;
 import time use Instant, Duration;
-import iocore use Loop, Waker, Op, OpCore, OpRec, OpPool, Completion, Handle, SocketAddr, KeepAlive, IoError, CancelGroup, Access, Outcome, Lane, WorkFn, FileStat, forever, resolveOp, resolveWork, addressesIn, statOp, fileStatIn, answerError, threadTimes, Shared, issueDone, issuePending, issueStarted, issueNot, DatagramBatch, OpId, holdsOp, noSuchHandleCode, noMemoryCode, Cause, startDirect, takeBackDirect, answerEarlyDirect, setDirectHook, startDirectFile, directDone, directLate, directEarly, callerListen, callerBindUdp, callerOpenFile, callerAdoptChild, callerAdoptPipe, madeHandle;
+import iocore use Loop, Waker, Op, OpCore, OpRec, OpPool, Completion, Handle, SocketAddr, KeepAlive, IoError, CancelGroup, Access, Outcome, Lane, WorkFn, FileStat, forever, resolveOp, resolveWork, addressesIn, statOp, fileStatIn, answerError, threadTimes, Shared, issueDone, issuePending, issueStarted, issueNot, DatagramBatch, OpId, holdsOp, noSuchHandleCode, noMemoryCode, refusedCode, Cause, startDirect, takeBackDirect, answerEarlyDirect, setDirectHook, startDirectFile, directDone, directLate, directEarly, callerListen, callerBindUdp, callerOpenFile, callerAdoptChild, callerAdoptPipe, madeHandle;
 import path use Path;
 import process;
 import actors;
@@ -712,18 +712,16 @@ import bufpool;
 }
 
 fn @initpure init() {
-  ioLock = Mutex.make();
+  initLock = Mutex.make();
   fileLock = Mutex.make();
   fileList = Atomic[usize].of(0usize);
   filesOut = Atomic[u64].of(0u64);
   noShared = Shared.none();
-  io = Atomic[usize].of(0usize);
+  tableAt = Atomic[usize].of(0usize);
   ended = Atomic[bool].of(false);
-  readQuiet = Atomic[i64].of(2000000i64);
   poolAt = Atomic[usize].of(0usize);
   cancelsAsked = Atomic[u64].of(0u64);
   takenAway = Atomic[u64].of(0u64);
-  ioEndAt = Atomic[usize].of(0usize);
   countsAt = Atomic[usize].of(0usize);
   udpOn = Atomic[bool].of(false);
   udpWaiting = Atomic[u64].of(0u64);
@@ -734,7 +732,7 @@ fn @initpure init() {
   roomHead = Atomic[usize].of(0usize);
   roomTail = Atomic[usize].of(0usize);
   roomWoke = Atomic[u32].of(0u32);
-  // TEST KNOB (row 587's backstop test): with CONE_AIO_NO_ROOM_WAKE set the wake is not registered, so only the
+  roomNext = Atomic[i64].of(0i64);
   // backstop resumes a parked read
   if libc.getenv("CONE_AIO_NO_ROOM_WAKE") as usize == 0usize {
     bufpool.addRoomWake(&roomWake);
@@ -765,15 +763,12 @@ const opSleep = 10u32;        // Result[void, IoError]
 const opResolve = 11u32;      // Result[List[SocketAddr], IoError]
 const opStat = 12u32;         // Result[FileStat, IoError]
 const opCall = 13u32;         // onPool: Result[CallDone, IoError]
-const opCancel = 14u32;       // cancelRead, cancelWrite: no answer
-const opClose = 15u32;        // a handle's close, its Socket, File or UdpSocket dropped: no answer
 const opPipeRead = 16u32;     // a pipe's read: Result[IoBuf, IoError]
 const opPipeWrite = 17u32;    // a pipe's write: Result[IoBuf, IoError]
 const opWaitChild = 18u32;    // a child's end: Result[ChildExit, IoError]
 const opAcceptFrom = 21u32;   // accept with the peer's address: Result[Accepted, IoError]
 const opRecvMany = 20u32;     // recvMany: Result[Uni[DatagramBatch], RecvFailed]
 const opOpen = 22u32;       // a file opened on the blocking pool (Windows, worker port on): Result[File, IoError]
-const opReset = 19u32;     // a socket's abortive close, its Socket consumed by 'reset': no answer
 
 // What aio keeps in a record with the operation, after iocore's OpCore: the
 // reply the awaiting behaviour's answer goes back in (put in by the 'await';
@@ -783,13 +778,8 @@ struct Ask is Sendable {
   reply: actors.Reply;
   what: u32;
   stage: u32;                   // a read with no buffer: stageReady ...; a sleep: sleepAt or sleepAfter
-  ours: bool;                   // a read with no buffer: its deadline now is the quiet time's, tighter than the caller's
-  write: bool;                  // a cancel's direction
-  bounded: bool;                // a cancel counted on its entry when it was asked: 'epoch' is its count (THE CANCEL EPOCH, iocore)
-  epoch: u32;
-  port: bool;                  // a read with no buffer waiting for room: its socket is worker-side (ROOM)
-  udp: bool;                    // a datagram operation counted as waiting on the worker port (UDP ON THE WORKER PORT): its answer uncounts it
-  since: i64;                  // a read with no buffer: when its stage was started (the steady clock)
+  bounded: bool;                // a Linux file's job: a cancel marked it
+  udp: bool;                    // an operation counted as waiting on the worker port (UDP ON THE WORKER PORT): its answer uncounts it
   arg: u64;                     // a read with no buffer: the room of the buffer it takes; a relative sleep's nanoseconds
   limit: Instant;               // the caller's deadline (lim's), the whole of a read with no buffer
   grace: Option[CancelGroup];   // a pool job answered here (POOL JOBS ANSWERED BY THEIR THREAD): its grace group, whose own timer, 1 ms
@@ -805,15 +795,14 @@ let poolAt: Atomic[usize];
 fn thePool() &OpPool[Ask] {
   var at = poolAt.load();
   if at == 0usize {
-    ioLock.lock();
+    initLock.lock();
     at = makePool();
-    ioLock.unlock();
+    initLock.unlock();
   }
   at as *OpPool[Ask] as &OpPool[Ask]
 }
 
-// The pool, made if it is not yet: ioLock is held (by thePool, or by startIo,
-// so that the I/O thread finds it made)
+// The pool, made if it is not yet: initLock is held (by thePool)
 fn makePool() usize {
   var at = poolAt.load();
   if at == 0usize {
@@ -829,18 +818,13 @@ fn makePool() usize {
 }
 
 // Counts for opStats: records cancelled by cancelRead and cancelWrite, and
-// answers taken (their records dissolved) on another thread than the I/O
-// thread's: the awaiting actor's worker, the answer lent. Atomics held by 'let'
-// globals, set in 'init'
+// answers taken (their records dissolved). Atomics held by 'let' globals, set
+// in 'init'
 let cancelsAsked: Atomic[u64];
 let takenAway: Atomic[u64];
-// The threads' blocks of counts (HereCounts), newest first, pushed under ioLock
+// The threads' blocks of counts (HereCounts), newest first, pushed under initLock
 let countsAt: Atomic[usize];
 
-// True on the thread that holds the baton (A WORKER'S PASS), and on it alone: the
-// I/O thread but for when it stands aside, and a worker through its pass. The
-// record pool's batch (dissolveAt) and a statistic read it
-var @threadlocal onIo = false;
 
 // The record's buffer replaced by b, through a reference, so that the one it
 // held (if any) is dropped: home to its pool. (Not '(*p).buf = b': a store
@@ -870,7 +854,7 @@ fn setBatch(p: *OpCore, batch: Uni[DatagramBatch]) {
 // handle), what it is doing and the kind of iocore operation, limited by lim:
 // any thread
 fn takeRec(what: u32, kind: u32, h: Handle, lim: IoLimits) *OpRec[Ask] {
-  let p = thePool().take(Ask(actors.Reply(), what, 0u32, false, false, false, 0u32, false, false, 0i64, 0u64, forever(), None));
+  let p = thePool().take(Ask(actors.Reply(), what, 0u32, false, false, 0u64, forever(), None));
   let c = &mut (*p).core;
   c.kind = kind;
   c.handle = h;
@@ -881,15 +865,10 @@ fn takeRec(what: u32, kind: u32, h: Handle, lim: IoLimits) *OpRec[Ask] {
   p
 }
 
-// Record p read out whole and its cell free, on any thread: the I/O thread's
-// give-backs are batched (iocore's dissolveHere), any other thread's under the
-// pool's lock
+// Record p read out whole and its cell free, on any thread, under the pool's
+// lock
 fn dissolveAt(p: *u8) OpRec[Ask] {
-  let pl = thePool();
-  if onIo {
-    return pl.dissolveHere(p as *OpRec[Ask]);
-  }
-  pl.dissolve(p as *OpRec[Ask])
+  thePool().dissolve(p as *OpRec[Ask])
 }
 
 // The record as an Awaitable[R]: nothing is allocated; its context word is
@@ -898,100 +877,86 @@ fn recAwaitable[R](p: *OpRec[Ask]) actors.Awaitable[R] {
   actors.Awaitable[R].of(p as *u8, &startRec, &dropRec)
 }
 
-// A file's read or write, which startRec sends down the worker path (FILES ON THE WORKER PORT). Windows only: on
-// Linux a file is the pool's, and its operations go to the I/O thread as ever, with no pass through the table
-fn fileHere(w: u32) bool {
-  #if #os == .windows {w == opReadAt || w == opWriteAt} #else {false}
-}
-
-// A child's wait, which startRec sends down the worker path on both systems (CHILDREN ON THE WORKER PORT): a child
-// adopted with the worker port on is worker-side, and one that is not falls through to the Loop as ever
-fn childHere(w: u32) bool {
-  w == opWaitChild
-}
-
-// A pipe end's read or write, which startRec sends down the worker path on both systems (PIPES ON THE WORKER PORT): a pipe
-// adopted with the worker port on is worker-side, and one that is not falls through to the Loop as ever
-fn pipeHere(w: u32) bool {
-  w == opPipeRead || w == opPipeWrite
-}
-
-// The seam starts the operation: the reply goes into the record. A read into
-// a buffer or a write is issued here first, on the awaiting actor's worker
-// (iocore's WORKER-SIDE ISSUE), its handle's entry locked across the issue and
+// The seam starts the operation: the reply goes into the record, and it is started
+// here, on the awaiting actor's worker (iocore's WORKER-SIDE ISSUE). A read into a
+// buffer or a write is issued first, its handle's entry locked across the issue and
 // what follows: one done at once is answered here, and the actor goes on in the
-// same batch, nothing crossing to the I/O thread; one in flight goes to the I/O
-// thread by its own queue link, which links it. The rest, and what could not be
-// issued, go to the I/O thread unstarted, as before
+// same batch; one that cannot finish waits in its handle's entry for the worker
+// port. Nothing is handed to another thread but a pool job
 fn startRec(ctx: *u8, rp: actors.Reply) {
   let a = &mut (*(ctx as *OpRec[Ask])).ask;
   a.reply = rp;
   let c = hereCounts();
   bump(&mut (*c).started as *u64);
+  firstUse();
+  if ended.load() {
+    dropRec(ctx);
+    return;
+  }
   let w = a.what;
-  // A read with no buffer on a socket of the worker port: its own flow (readAnyHere); false: the Loop's
-  if w == opRecvAny && udpOn.load() && readAnyHere(ctx as *OpRec[Ask], c) {
+  let rec = ctx as *OpRec[Ask];
+  // A sleep made off a worker (a worker's is a timer cell)
+  if w == opSleep {
+    bump(&mut (*c).here as *u64);
+    sleepHere(rec);
+    return;
+  }
+  // A read with no buffer: its own flow (readAnyHere)
+  if w == opRecvAny {
+    if !readAnyHere(rec, c) {
+      bump(&mut (*c).here as *u64);
+      failNow(rec, noSuchHandleCode());
+    }
     return;
   }
   // A connect has no handle yet: made on this thread (connectHere)
-  if w == opConnect && udpOn.load() && connectHere(ctx as *OpRec[Ask]) {
+  if w == opConnect {
     bump(&mut (*c).here as *u64);
+    if !connectHere(rec) {
+      failNow(rec, refusedCode());
+    }
     return;
   }
   // A pool call, a lookup of a name, a file's metadata: its pool thread answers it (poolHere)
-  if udpOn.load() && (w == opCall || w == opResolve || w == opStat || w == opOpen || fileJob(w))
-      && poolHere(ctx as *OpRec[Ask], c) {
+  if w == opCall || w == opResolve || w == opStat || w == opOpen || fileJob(w) {
+    if !poolHere(rec, c) {
+      bump(&mut (*c).here as *u64);
+      failNow(rec, noSuchHandleCode());
+    }
     return;
   }
-  if w == opRecv || w == opSend || w == opRecvFrom || w == opSendTo || w == opRecvMany || w == opAccept
-      || w == opAcceptFrom || fileHere(w) || childHere(w) || pipeHere(w) {
-    let sh = sharedNow();
-    let h = (*(ctx as *OpCore)).handle;
-    // A datagram's issue takes the entry SHARED: sends and receives on one UDP
-    // socket go on in parallel, a cancel, a close and the Loop's unpublish
-    // (exclusive) wait them out. A stream's issue takes it exclusive, so two
-    // sends on one TCP socket never interleave their bytes
-    let dgram = w == opRecvFrom || w == opSendTo || w == opRecvMany;
-    let held = if dgram {sh.lockShared(h)} else {sh.lock(h)};
-    if held {
-      // The operation starts now: it takes the entry's count of cancels, so a cancel asked after this is
-      // its to end, and one asked before is not (THE CANCEL EPOCH, iocore)
-      sh.noteStart(ctx as *OpCore);
-      let got = sh.issue(ctx as *OpCore);
-      if got == issueDone {
-        if dgram {sh.unlockShared(h);} else {sh.unlock(h);}
-        bump(&mut (*c).here as *u64);
-        answerRec(ctx as *OpRec[Ask]);
-        // A send needs no pass once the sockets' completions go to the worker port, never to the Loop's
-        if (w == opSend || w == opSendTo) && !udpOn.load() {
-          askPass();
-        }
-        return;
-      }
-      if got == issuePending {
-        bump(&mut (*c).over as *u64);
-        enqueueRec(ctx as *OpCore);
-        if dgram {sh.unlockShared(h);} else {sh.unlock(h);}
-        return;
-      }
-      // Windows: a datagram started under the shared lock that the kernel keeps. It is the worker port's, never
-      // the Loop's: the lock is let go, and the record is listed (or answered, if its completion came first)
-      if got == issueStarted {
-        if dgram {sh.unlockShared(h);} else {sh.unlock(h);}
-        startedHere(ctx as *OpRec[Ask], c);
-        return;
-      }
-      if dgram {sh.unlockShared(h);} else {sh.unlock(h);}
-      // A datagram operation the try left, on a socket bound onto the worker port: it waits there, in
-      // its entry, and never on the Loop
-      // (and so does a stream's, on a socket the worker port holds: TCP ON THE WORKER PORT)
-      if got == issueNot && udpOn.load() && waitHere(ctx as *OpRec[Ask], c) {
-        return;
-      }
+  let sh = sharedNow();
+  let h = (*(ctx as *OpCore)).handle;
+  // A datagram's issue takes the entry SHARED: sends and receives on one UDP
+  // socket go on in parallel, a cancel and a close (exclusive) wait them out. A
+  // stream's issue takes it exclusive, so two sends on one TCP socket never
+  // interleave their bytes
+  let dgram = w == opRecvFrom || w == opSendTo || w == opRecvMany;
+  let held = if dgram {sh.lockShared(h)} else {sh.lock(h)};
+  if held {
+    // The operation starts now: it takes the entry's count of cancels, so a cancel asked after this is
+    // its to end, and one asked before is not (THE CANCEL EPOCH, iocore)
+    sh.noteStart(ctx as *OpCore);
+    let got = sh.issue(ctx as *OpCore);
+    if dgram {sh.unlockShared(h);} else {sh.unlock(h);}
+    if got == issueDone {
+      bump(&mut (*c).here as *u64);
+      answerRec(rec);
+      return;
+    }
+    // Windows: a datagram started under the shared lock that the kernel keeps is listed (or answered, if its
+    // completion came first)
+    if got == issueStarted {
+      startedHere(rec, c);
+      return;
+    }
+    // Left by the try: it waits in its entry
+    if waitHere(rec, c) {
+      return;
     }
   }
-  bump(&mut (*c).over as *u64);
-  enqueueRec(ctx as *OpCore);
+  bump(&mut (*c).here as *u64);
+  failNow(rec, noSuchHandleCode());
 }
 
 // UDP ON THE WORKER PORT (iocore's shared.cone; the actors runtime's poller.cone, THE WORKER PORT AND
@@ -1072,25 +1037,30 @@ fn startRec(ctx: *u8, rp: actors.Reply) {
 // stage on such a socket. A close between its two stages ends the read Cancelled (readAnyClosed), as on the
 // Loop. After a send there is no ask pass (askPass) while the worker port is on.
 
-// Switch the Loop's UDP onto the worker port: once, on the I/O thread, before the first UDP socket is
-// bound. Nothing if the runtime has no port to give
-fn udpSwitch(lp: &mut Loop) {
+// aio's first use on any thread: the table made, the runtime's worker port given to it, and aio's hooks set
+fn firstUse() {
   if udpOn.load() {
     return;
   }
-  let port = actors.workerPort();
-  if port == 0usize {
-    return;
+  let pool = thePool();            // takes the init lock itself: made before it is held
+  initLock.lock();
+  if !udpOn.load() {
+    let port = actors.workerPort();
+    if port == 0usize {
+      die("aio: the actors runtime gave no worker port");
+    }
+    let cell = libc.malloc(mem.sizeof[Shared]()) as *Shared;
+    if cell as usize == 0usize {
+      die("aio: out of memory for the table of handles");
+    }
+    mem.writeRaw[Shared](cell, Shared.make(port));
+    tableAt.store(cell as usize);
+    actors.workerEvents(&portEvents);
+    setDirectHook(&directAnswer);
+    actors.workerHooks(&afterTurn, &beforePark);
+    udpOn.store(true);
   }
-  // TEST KNOB (row 587, as gc.cone's CONE_ACTORGC_STRESS): with CONE_AIO_NO_WORKER_PORT set the Loop is not
-  // given the port, as on a runtime that has none, so every socket's reads are the Loop's. No program sets it
-  if libc.getenv("CONE_AIO_NO_WORKER_PORT") as usize != 0usize {
-    return;
-  }
-  actors.workerEvents(&portEvents);
-  setDirectHook(&directAnswer);
-  lp.setWorkerPort(port);
-  udpOn.store(true);
+  initLock.unlock();
 }
 
 // A read with no buffer whose second stage (the take, readAnyNext) found its socket closed meanwhile ends
@@ -1245,13 +1215,10 @@ fn readAnyNext(rp: *OpRec[Ask]) bool {
   }
   let got = IoBuf.tryMake(usize.from((*rp).ask.arg));
   if got is None {
-    // A pool that refuses the buffer: the read waits for room (ROOM), the bytes staying with the socket.
-    // It is parked on the I/O thread's pass, so a cancel queued before it is seen first, and a close
-    // made meanwhile is seen by roomPark
+    // A pool that refuses the buffer: the read waits for room (ROOM), the bytes staying with the socket
     let was = udpTake(rp);
     (*rp).ask.stage = stageRoom();
-    (*rp).ask.port = true;
-    enqueueRec(core);
+    roomPark(rp, true);
     udpHome(was);
     return true;
   }
@@ -1300,40 +1267,34 @@ fn readAnyTake(rp: *OpRec[Ask], got: Option[IoBuf]) bool {
 
 // ROOM (row 587). A read with no buffer whose bytes have come, and whose buffer the pool refuses
 // (IoBuf.tryMake answers None), waits for room and does not fail: the bytes stay in the socket, so TCP
-// holds the peer. On the worker port the second stage (readAnyNext), on the Loop doneRec's, parks the
-// record; both are parked and retried by the baton's holder, on the I/O thread's pass, so a close or a
-// cancel queued before the park is seen first (startOne's sweep, roomEndHandle). The pool's room wake
-// (bufpool.addRoomWake, registered in 'init') is called on whatever thread made room: it sets
-// roomWoke and wakes the I/O thread, nothing more. Its protocol (bufpool's ROOM WAKE) is kept in
-// roomPark: under roomLock, arm the wake, retry the take once, and only if refused list the record. The
-// pass that finds roomWoke raised (roomRetry) lowers it under the same lock, so a record is either in
-// the list that pass takes, or came after it and armed again. The records are chained by their queue
-// link (qnext), oldest first, which no other state of a parked record uses. A parked record is ended by
-// its group (RoomWatch: cancel or deadline), by a close or cancelRead of its handle (roomEndHandle) or by
-// the program's end (roomAbandon); each takes it out of the list first, so it is answered once.
+// holds the peer. The second stage (readAnyNext) parks the record on the thread that found the pool full.
+// The pool's room wake (bufpool.addRoomWake, registered in 'init') is called on whatever thread made room:
+// it sets roomWoke and kicks a worker, whose hook (roomHook) retries. Its protocol (bufpool's ROOM WAKE) is
+// kept in roomPark: under roomLock, arm the wake, retry the take once, and only if refused list the record.
+// roomRetry lowers roomWoke under the same lock, so a record is either in the list that retry takes, or came
+// after it and armed again. The records are chained by their queue link (qnext), oldest first, which no
+// other state of a parked record uses. A parked record is ended by its group (RoomWatch: cancel or
+// deadline), by a close or cancelRead of its handle (roomEndHandle) or by the program's end (roomAbandon);
+// each takes it out of the list first, so it is answered once.
 let roomLock: Mutex;
 let roomHead: Atomic[usize];      // the oldest parked record, under roomLock
 let roomTail: Atomic[usize];
-let roomWoke: Atomic[u32];        // 1: room may have come back since the I/O thread last looked
+let roomWoke: Atomic[u32];        // 1: room may have come back since a worker last looked
+let roomNext: Atomic[i64];        // when the backstop next retries (Instant's nanoseconds)
 
 // THE BACKSTOP. Room can sit where no room event is made for it (in an idle thread's cache, until that thread
 // spills or ends), and a wake can be missed by a rule's gap; a parked read must not wait for ever for it. While
-// any read is parked the I/O thread's poll waits at most this long (no timer otherwise) and then retries every
-// parked read, as a wake does. The I/O thread's own take sees the stock and its own cache, not another
-// thread's unflushed one. A worker's cache is given back by the worker: while a read is parked each worker
-// about to sleep flushes its cache (beforePark, one load when nothing is parked), and a backstop tick that
-// finds a read still parked wakes the sleeping workers (actors.wakeIdle) so that each runs that hook once
-// more. The spill is a room event, and the parked read comes back by the wake. A thread that is not an
-// actors worker (a program's own) keeps its cache until it spills, flushes or ends
+// any read is parked a worker going to sleep caps its wait at this long (actors.workerWatch) and retries on
+// waking, and a busy worker's afterTurn checks the same time. A worker's cache is given back by the worker:
+// while a read is parked each worker about to sleep flushes its cache (beforePark), and parking a read wakes
+// the sleeping workers once so that each runs that hook. A thread that is not an actors worker (a program's
+// own) keeps its cache until it spills, flushes or ends
 const roomBackstopMs = 100i64;
 
 // The pool's room wake: any thread, no lock of the pool held; it may only post or set a flag
 fn @c roomWake() {
   roomWoke.store(1u32);
-  let t = io.load();
-  if t != 0usize {
-    (*(t as *IoThread)).waker.wake();
-  }
+  actors.workerKick();
 }
 
 // A group that ended by its deadline (iocore's timedOut)
@@ -1405,6 +1366,9 @@ fn roomUnlink(h: Handle, only: usize, idn: u64) *OpCore {
     }
     p = next;
   }
+  if roomHead.load() == 0usize {
+    actors.workerWatch(0u32);
+  }
   roomLock.unlock();
   out
 }
@@ -1437,7 +1401,7 @@ fn roomAnswer(first: *OpCore, byGroup: bool) usize {
   n
 }
 
-// A handle's close or cancelRead (on the I/O thread, or on the thread closing it, closeHere): its parked
+// A handle's close or cancelRead, on the calling thread: its parked
 // reads end Cancelled. How many
 fn roomEndHandle(h: Handle) usize {
   if roomHead.load() == 0usize {
@@ -1463,22 +1427,19 @@ struct RoomWatch is Sendable {
   }
 }
 
-// Record rp, a read with no buffer whose bytes are there and whose buffer the pool refused (stageRoom; ask.port
-// says which flow), on the baton's holder: ended if its handle is gone or its group or deadline says so;
-// else, under roomLock, the wake is armed and the take retried once; refused, the record is listed
-fn roomPark(lp: &mut Loop, rp: *OpRec[Ask]) {
+// Record rp, a read with no buffer whose bytes are there and whose buffer the pool refused (stageRoom): ended
+// if its handle is gone or its group or deadline says so; else, under roomLock, the wake is armed and the take
+// retried once; refused, the record is listed. 'fresh': it was not parked before, so the sleeping workers are
+// woken once to flush their caches
+fn roomPark(rp: *OpRec[Ask], fresh: bool) {
   let core = rp as *OpCore;
   let r = core as &mut OpCore;
   let h = r.handle;
+  let sh = sharedNow();
   var open = false;
-  if (*rp).ask.port {
-    let sh = sharedNow();
-    if sh.lock(h) {
-      sh.unlock(h);
-      open = true;
-    }
-  } else {
-    open = lp.isOpen(h);
+  if sh.lock(h) {
+    sh.unlock(h);
+    open = true;
   }
   if !open {
     roomEndNow(rp, diag.outcomeCancelled);
@@ -1491,12 +1452,10 @@ fn roomPark(lp: &mut Loop, rp: *OpRec[Ask]) {
   }
   let reg = udpGroupOf(r);
   let id = r.id();
-  // THE CLOSE: a worker closing a socket unpublishes it under its entry's lock, then ends what is parked on
-  // it (closeHere). The record of such a socket is listed with that lock held, so a close comes either before
-  // (the socket is found shut here) or after (it finds the record listed)
-  let sh = sharedNow();
-  let port = (*rp).ask.port;
-  if port && !sh.lock(h) {
+  // THE CLOSE: a thread closing a socket unpublishes it under its entry's lock, then ends what is parked on
+  // it (closeHere). The record is listed with that lock held, so a close comes either before (the socket is
+  // found shut here) or after (it finds the record listed)
+  if !sh.lock(h) {
     roomEndNow(rp, diag.outcomeCancelled);
     return;
   }
@@ -1505,13 +1464,20 @@ fn roomPark(lp: &mut Loop, rp: *OpRec[Ask]) {
   let got = IoBuf.tryMake(usize.from((*rp).ask.arg));
   if got is Some {
     roomLock.unlock();
-    if port {sh.unlock(h);}
-    roomGo(lp, rp, got);
+    sh.unlock(h);
+    if !readAnyTake(rp, got) {
+      readAnyClosed(rp);
+      answerRec(rp);
+    }
     return;
   }
+  if roomHead.load() == 0usize {
+    roomNext.store(Instant.now().nanos() + roomBackstopMs * 1000000i64);
+  }
   roomPush(core);
+  actors.workerWatch(u32.from(roomBackstopMs));
   roomLock.unlock();
-  if port {sh.unlock(h);}
+  sh.unlock(h);
   // Nothing of the record is touched from here: another thread may end it. A cancel that came before the
   // registration is seen by isCancelled
   match reg {
@@ -1524,43 +1490,35 @@ fn roomPark(lp: &mut Loop, rp: *OpRec[Ask]) {
     }
     else {}
   }
-}
-
-// A parked record given its buffer: it goes on as it would have, the same record
-fn roomGo(lp: &mut Loop, rp: *OpRec[Ask], got: Option[IoBuf]) {
-  if (*rp).ask.port {
-    if !readAnyTake(rp, got) {
-      readAnyClosed(rp);
-      answerRec(rp);
-    }
-  } else {
-    setBuf(rp as *OpCore, got);
-    beginStage(lp, rp, stageTake());
+  if fresh {
+    actors.wakeIdle();
   }
 }
 
-// The I/O thread's pass found the wake raised: lowered under the lock, and every parked record tried again
-fn roomRetry(lp: &mut Loop) {
+// The wake was raised, or the backstop is due: lowered under the lock, and every parked record tried again
+fn roomRetry() {
   roomLock.lock();
   roomWoke.store(0u32);
   var p = roomHead.load() as *OpCore;
   roomHead.store(0usize);
   roomTail.store(0usize);
+  actors.workerWatch(0u32);
   roomLock.unlock();
   while p as usize != 0usize {
     let next = (*p).qnext;
     (*p).qnext = nullCore();
-    roomPark(lp, p as *OpRec[Ask]);
+    roomPark(p as *OpRec[Ask], false);
     p = next;
   }
 }
 
-// The program's end, on the I/O thread: what is parked is dissolved, its reply dropped unsent
+// The program's end: what is parked is dissolved, its reply dropped unsent
 fn roomAbandon() {
   roomLock.lock();
   var p = roomHead.load() as *OpCore;
   roomHead.store(0usize);
   roomTail.store(0usize);
+  actors.workerWatch(0u32);
   roomLock.unlock();
   while p as usize != 0usize {
     let next = (*p).qnext;
@@ -1570,6 +1528,34 @@ fn roomAbandon() {
     udpHome(was);
     p = next;
   }
+}
+
+// A worker's look at the parked reads: retried when the wake was raised or the backstop's time has come. True
+// when none is parked after it, or none was retried
+fn roomHook() bool {
+  if roomHead.load() == 0usize {
+    return false;
+  }
+  let now = Instant.now().nanos();
+  if roomWoke.load() == 0u32 && now < roomNext.load() {
+    return false;
+  }
+  roomNext.store(now + roomBackstopMs * 1000000i64);
+  roomRetry();
+  roomHead.load() == 0usize
+}
+
+// actors' worker hooks (firstUse): after a turn, and before a worker parks, which flushes its cache of buffers
+// while a read is parked, so the stock sees them
+fn afterTurn() {
+  _ = roomHook();
+}
+
+fn beforePark() bool {
+  if roomHead.load() != 0usize {
+    bufpool.flushThread();
+  }
+  roomHook()
 }
 
 // The group a waiting record is ended through: its own, with its own deadline given a group when that is
@@ -2007,16 +1993,13 @@ fn udpBusy() bool {
   }
 }
 
-// The I/O thread's Loop's handles as any thread sees them (none before the
-// I/O thread has started): borrowed from the I/O thread's block, which holds
-// its table for the life of the process and so past its Loop's death (the
-// table is counted, iocore's shared.cone, ITS LIFE). No count is touched
+// The handles aio holds, as any thread sees them (none before aio's first use)
 fn sharedNow() &Shared {
-  let t = io.load();
-  if t == 0usize {
+  let at = tableAt.load();
+  if at == 0usize {
     return &noShared;
   }
-  &(*(t as *IoThread)).shared
+  at as *Shared as &Shared
 }
 
 // Each thread's own counts of the records its awaits started (opStats): a
@@ -2042,10 +2025,10 @@ fn hereCounts() *HereCounts {
     die("aio: out of memory for a thread's counts");
   }
   mem.writeRaw[List[*OpCore]](&mut (*c).out as *List[*OpCore], List[*OpCore]());
-  ioLock.lock();
+  initLock.lock();
   (*c).next = countsAt.load() as *HereCounts;
   countsAt.store(c as usize);
-  ioLock.unlock();
+  initLock.unlock();
   hereAt = c as usize;
   c
 }
@@ -2061,77 +2044,34 @@ fn dropRec(ctx: *u8) {
 }
 
 // ---------------------------------------------------------------------------
-// The I/O thread and its queue
+// Jobs, and the shared table
 // ---------------------------------------------------------------------------
 
-// A job's header, first in its block: the next job queued and the functions
-// made for the job's type, which take the block. aio's jobs are what is one
-// per handle and synchronous on the I/O thread: listen, bindUdp, openFile
+// A job's header, first in its block: the function made for the job's type, which
+// drops the block
 struct JobHead {
-  pub next: *JobHead;
-  pub run: &fn(job: *u8, lp: &mut Loop);
   pub drop: &fn(job: *u8);
 }
 
-// A job: its header, then what it is. J has 'run(self, lp &mut Loop)'
+// A job: its header, then what it is
 struct Job[J] {
   pub head: JobHead;
   pub body: J;
 }
 
-// The I/O thread, once started: its queues, under ioLock -- jobs, and records
-// linked by their own 'qnext' -- and its loop's waker, set before 'ready'
-// and never changed. It lives as long as the process, the waker with it: a
-// thread that queued something just before the end may still be waking the
-// loop after the thread has been joined
-struct IoThread {
-  pub head: *JobHead;
-  pub tail: *JobHead;
-  pub rhead: *OpCore;
-  pub rtail: *OpCore;
-  pub waker: Waker;
-  pub ready: Atomic[u32];       // 1 once the thread has put its waker here
-  pub queued: u64;              // records queued for it (opStats): under ioLock
-  pub loopDone: u64;            // records it took back answered from its Loop (opStats): its own, stored whole
-  pub os: thread.Thread[u32];
-  pub shared: Shared;           // its Loop's handles as other threads see them: written before 'ready'; one holder of the table, for the life of the process
-  pub baton: Atomic[u32];       // 1 while a thread has the Loop (A WORKER'S PASS): this thread, but for when it stands aside
-  pub again: Atomic[u32];       // a worker found the baton taken: its holder passes once more
-  pub hot: Atomic[u32];         // workers that have asked for a pass and not gone idle since
-  pub asks: Atomic[u64];        // turns ended that asked for a pass: the I/O thread watches it move
-  pub workerDone: Atomic[u64];  // records answered by workers' passes (opStats)
-  pub lostWakes: Atomic[u64];   // times the idle backstop found work and no wake taken (opStats; row 1190)
-  pub seen: u64;                // the I/O thread's own: 'asks' at its last look,
-  pub lookedAt: Instant;        //   and when that was
-  pub lastAsk: Atomic[i64];     // while it stands aside, when a turn last asked (Instant's nanoseconds)
-  // The pass's state (A WORKER'S PASS), the baton's holder's alone: the
-  // thread's Loop, written whole before 'ready' and read out to die when the
-  // thread ends (ioMain); the Completions a poll returned and the records it
-  // took back, lists a pass empties before it ends. Written in place
-  // (mem.writeRaw) and read out at the end, for the block is never finalized
-  pub lp: Loop;
-  pub out: List[Completion];
-  pub got: List[*OpCore];
-}
-
-// Guards the queues, 'io', 'ended' and the pool's making
-let ioLock: Mutex;
-
-// The table of no Loop, for a thread that looks before the I/O thread has
-// started (sharedNow). Set in 'init'
+// The init lock: the record pool's and the table's making, the threads' counts
+// list and the name cache. Set in 'init'
+let initLock: Mutex;
+// The handles aio makes: iocore's shared table with no Loop, made at aio's first
+// use (firstUse), never freed. 'noShared' stands before it
+let tableAt: Atomic[usize];
 let noShared: Shared;
 
-// The I/O thread, or 0 before the first operation is awaited. Read and written
-// under ioLock by any thread; an atomic held by a 'let' global, set in 'init'
-let io: Atomic[usize];
-
-// The program is ending: nothing is taken from the queues from now on (under
-// ioLock). An atomic held by a 'let' global, set in 'init'
+// The program is ending: nothing is started from now on. An atomic held by a
+// 'let' global, set in 'init'
 let ended: Atomic[bool];
 
-// UDP ON THE WORKER PORT is on: the Loop has been given the actors runtime's worker port (udpSwitch,
-// at the first bindUdp), so a UDP socket bound from then on waits there (iocore's shared.cone) and no
-// datagram operation waits on the Loop. False if the runtime has no port to give. An atomic held by a
+// aio has been used and the port switched on (firstUse). An atomic held by a
 // 'let' global, set in 'init'
 let udpOn: Atomic[bool];
 
@@ -2194,12 +2134,6 @@ fn watchKey(kind: u32, id: OpId) u64 {watchKeyOf(kind, id.number())}
 // 2 a waiting datagram's; 'number' as OpId.number gives it
 pub fn testWatchKey(kind: u32, number: u64) u64 {watchKeyOf(kind, number)}
 
-// The Loop's counters as they stood when the I/O thread was told to end: a
-// block the thread allocates then and nothing frees, 0 until it does. An
-// atomic held by a 'let' global, set in 'init'
-let ioEndAt: Atomic[usize];
-
-fn nullJob() *JobHead {null}
 fn nullCore() *OpCore {null}
 
 // A job's block, its body moved in
@@ -2210,21 +2144,13 @@ fn newJob[J](body: J) *u8 {
   if p as usize == 0usize {
     die("aio: out of memory for an operation");
   }
-  (*p).head = JobHead(nullJob(), &runJob[J], &dropJob[J]);
+  (*p).head = JobHead(&dropJob[J]);
   mem.writeRaw[J](&(*p).body as *J, body);
   p as *u8
 }
 
-// On the I/O thread: the job's body moved out, its block freed, and run
-fn runJob[J](job: *u8, lp: &mut Loop) {
-  let p = job as *Job[J];
-  var body = mem.readRaw[J](&(*p).body as *J);
-  libc.free(job);
-  body.run(lp);
-}
-
-// A job never run: its body dropped (its reply among it, abandoning what
-// awaits it), its block freed
+// A job dropped: its body (its reply among it, abandoning what awaits it), its
+// block freed
 fn dropJob[J](job: *u8) {
   let p = job as *Job[J];
   let body = mem.readRaw[J](&(*p).body as *J);
@@ -2236,558 +2162,11 @@ fn dropHead(h: *JobHead) {
   f(h as *u8);
 }
 
-// Queue a job for the I/O thread, starting the thread if this is the first.
-// Once the program is ending the job is dropped instead
-fn enqueue(job: *u8) {
-  let h = job as *JobHead;
-  (*h).next = nullJob();
-  ioLock.lock();
-  if ended.load() {
-    ioLock.unlock();
-    dropHead(h);
-    return;
-  }
-  if io.load() == 0usize {
-    startIo();
-  }
-  let t = io.load() as *IoThread;
-  if (*t).tail as usize == 0usize {
-    (*t).head = h;
-  } else {
-    (*(*t).tail).next = h;
-  }
-  (*t).tail = h;
-  ioLock.unlock();
-  (*t).waker.wake();
-}
-
-// Queue a record for the I/O thread, by its own link: an operation to start,
-// a cancel or a close. Once the program is ending it is dissolved unstarted
-// instead, here: its reply dropped unsent (what awaits it abandoned), its
-// buffer home
-fn enqueueRec(p: *OpCore) {
-  (*p).qnext = nullCore();
-  ioLock.lock();
-  if ended.load() {
-    ioLock.unlock();
-    // One issued is the kernel's: left to it. Not reached in practice: the
-    // program ends only once no actor is queued or running (final)
-    if (p as &OpCore).isIssued() {
-      return;
-    }
-    let gone = dissolveAt(p as *u8);
-    return;
-  }
-  if io.load() == 0usize {
-    startIo();
-  }
-  let t = io.load() as *IoThread;
-  (*t).queued = (*t).queued + 1u64;
-  if (*t).rtail as usize == 0usize {
-    (*t).rhead = p;
-  } else {
-    (*(*t).rtail).qnext = p;
-  }
-  (*t).rtail = p;
-  ioLock.unlock();
-  // A worker's pass after its turn takes it, if the I/O thread stands aside.
-  // The record is queued before this load, and the I/O thread looks at the
-  // queue after lowering the word: one or the other sees it
-  if askPass() && (*t).waker.isAside() {
-    return;
-  }
-  (*t).waker.wake();
-}
-
-// A WORKER'S PASS (the package's header, THE I/O THREAD)
-
-// How often the I/O thread, standing aside, sees when a turn last asked; how
-// long with none it takes for quiet; how near a timer sends it back to the
-// Loop's own wait; and how often turns must ask for it to stand aside at all
-// (slower than that, a completion would wait for a pass, and the port answers
-// at once). A completion nobody is polling waits at most asideNanos and
-// asideQuietNanos, and the timer's lateness, beyond the port's own path.
-//
-// asideNanos and asideQuietNanos are measured, roughly (a busy machine, Windows,
-// examples/longturn.cone and stream at 24 workers): at these values the added
-// delay was under 1 ms at worst and stream did not fall. Quiet at 100 us, or
-// counting asks between looks, took a pause between turns for quiet: stream at
-// 24 workers fell by a fifth or more, with worker switches up, as the answers
-// the I/O thread then took went to sleeping workers and parted actors sharing a
-// worker. The wake itself cost nothing that showed. asideRateNanos and
-// asideMarginNanos are NOT measured: the rate is a guess, kept from the first
-// build, and the margin is four looks, by reasoning
-const asideNanos = 500000i64;
-const asideMarginNanos = 2000000i64;
-const asideRateNanos = 100000i64;
-const asideQuietNanos = 300000i64;
-
-// On the I/O thread: whether workers are passing often enough to leave the
-// port to them, since its last look
-fn workersBusy(t: *IoThread) bool {
-  let a = (*t).asks.load();
-  let now = Instant.now();
-  let moved = a - (*t).seen;
-  let gap = (now - (*t).lookedAt).nanos();
-  (*t).seen = a;
-  (*t).lookedAt = now;
-  (*t).hot.load() != 0u32 && moved != 0u64 && i64.from(moved) * asideRateNanos >= gap
-}
-
-// On the I/O thread, standing aside: no turn has asked for as long as they must
-// to keep it aside, so a look need not wait for the count to fall. Hard asking
-// that stops just after a look would otherwise pass for busy at the next one
-fn turnsQuiet(t: *IoThread) bool {
-  Instant.now().nanos() - (*t).lastAsk.loadOrdered(MemOrder.Relaxed) > asideQuietNanos
-}
-
-// True on a worker that has asked for a pass and not gone idle since
-var @threadlocal hereHot = false;
-
-// This worker passes after its turn (false off the workers, and on a pass)
-fn askPass() bool {
-  if onIo || !actors.askAfterTurn() {
-    return false;
-  }
-  if !hereHot {
-    let t = io.load();
-    if t == 0usize {
-      return false;
-    }
-    hereHot = true;
-    (*(t as *IoThread)).hot.add(1u32);
-  }
-  true
-}
-
-fn tryBaton(t: *IoThread) bool {
-  (*t).baton.load() == 0u32 && (*t).baton.swap(1u32) == 0u32
-}
-
-// One pass over the Loop that does not wait, by the holder of the baton: the
-// records queued started (first, so a completion come before its record's
-// link meets it), what the kernel has answered taken, and the answers sent on.
-// How many answers. Aio's jobs are the I/O thread's
-// alone and go first: with any queued, nothing is taken here, and that thread
-// has been woken for them
-fn quickPass(t: *IoThread) usize {
-  ioLock.lock();
-  if ended.load() || (*t).head as usize != 0usize {
-    ioLock.unlock();
-    return 0usize;
-  }
-  let r = (*t).rhead;
-  (*t).rhead = nullCore();
-  (*t).rtail = nullCore();
-  ioLock.unlock();
-  let lp = &mut (*t).lp;
-  let out = &mut (*t).out;
-  let got = &mut (*t).got;
-  startRecs(r, lp);
-  lp.poll(Instant.now(), out);
-  out.clear();
-  var n = 0usize;
-  while lp.takeDone(got) != 0usize {
-    var k = 0usize;
-    while k < got.len() {
-      doneRec(lp, *got[k]);
-      k = k + 1usize;
-    }
-    n = n + k;
-    got.clear();
-  }
-  thePool().flushHere();
-  // The I/O thread waiting aside does not touch the Loop, so a time to keep is
-  // seen here, by whoever has it
-  if lp.dueWithin(Duration.fromNanos(asideMarginNanos)) {
-    (*t).waker.endAside();
-  }
-  n
-}
-
-// A pass on a worker, if the I/O thread stands aside and no other thread has
-// the Loop; one that has it is asked to pass again, for what this worker's
-// send has raised since its look. How many answers
-fn passHere(t: *IoThread) usize {
-  var n = 0usize;
-  while (*t).waker.isAside() {
-    if !tryBaton(t) {
-      (*t).again.store(1u32);
-      if !tryBaton(t) {
-        return n;
-      }
-    }
-    (*t).again.store(0u32);
-    onIo = true;
-    let answered = quickPass(t);
-    onIo = false;
-    (*t).baton.store(0u32);
-    if answered != 0usize {
-      (*t).workerDone.addOrdered(u64.from(answered), MemOrder.Relaxed);
-      n = n + answered;
-    }
-    if (*t).again.load() == 0u32 {
-      return n;
-    }
-  }
-  n
-}
-
-// actors' 'after' hook: a turn that asked for a pass has ended
-fn afterTurn() {
-  let t = io.load();
-  if t != 0usize {
-    (*(t as *IoThread)).asks.addOrdered(1u64, MemOrder.Relaxed);
-    if (*(t as *IoThread)).waker.isAside() {
-      (*(t as *IoThread)).lastAsk.storeOrdered(Instant.now().nanos(), MemOrder.Relaxed);
-      passHere(t as *IoThread);
-    }
-  }
-}
-
-// actors' 'idle' hook: this worker is about to sleep. A last pass, and true if
-// it brought anything. Then nobody may be left to poll: the last worker going
-// idle sends the I/O thread back to the port
-fn beforePark() bool {
-  // A read is waiting for room (ROOM, THE BACKSTOP): this worker's cache goes back to the stock, so that
-  // room held only here is room. One load otherwise
-  if roomHead.load() != 0usize {
-    bufpool.flushThread();
-  }
-  if !hereHot {
-    return false;
-  }
-  let t = io.load() as *IoThread;
-  if passHere(t) != 0usize {
-    return true;
-  }
-  hereHot = false;
-  if (*t).hot.sub(1u32) == 1u32 {
-    (*t).waker.endAside();
-  }
-  false
-}
-
-// The I/O thread, with workers passing, waits on its word and not in the port
-// (iocore's STANDING ASIDE), the baton free for them. It wakes every asideNanos
-// and goes back when anything is posted, when the last worker has gone idle,
-// when a pass has found a timer near, or at the first wake that finds turns
-// quiet (a worker in a long turn polls nothing). It comes back with the baton
-// and the word lowered; the caller's next look must not wait
-fn standAside(t: *IoThread) {
-  let tick = Duration.fromNanos(asideNanos);
-  (*t).lastAsk.storeOrdered(Instant.now().nanos(), MemOrder.Relaxed);
-  (*t).waker.raiseAside();
-  quickPass(t);
-  while true {
-    (*t).baton.store(0u32);
-    if (*t).again.load() == 0u32 || !tryBaton(t) {
-      break;
-    }
-    (*t).again.store(0u32);
-    quickPass(t);
-  }
-  // Turns asking look for themselves, and this thread leaves them to it: an
-  // answer taken here goes to a worker asleep, parting actors sharing a worker.
-  // The words a worker leaves for the baton's holder are workers' now: only
-  // holders' releases read them, and this thread holds it no more
-  // Holding no baton, this thread is not 'onIo' (A WORKER'S PASS): the flag
-  // follows the baton, as it does on a worker
-  onIo = false;
-  var stay = true;
-  while stay {
-    stay = (*t).waker.waitAside(tick) && !turnsQuiet(t);
-  }
-  workersBusy(t);           // a fresh count: what it counted aside says nothing of now
-  takeBaton(t);
-  onIo = true;
-  (*t).waker.lowerAside();
-}
-
-// The I/O thread takes the baton back: any pass is short
-fn takeBaton(t: *IoThread) {
-  var spins = 0u32;
-  while !tryBaton(t) {
-    spins = spins + 1u32;
-    if spins >= 64u32 {
-      spins = 0u32;
-      thread.yieldNow();
-    }
-  }
-}
-
-// What the I/O thread is handed: its IoThread, where it puts its loop's waker
-struct IoArg {
-  pub t: usize;
-}
-
-// Start the I/O thread, under ioLock: its Loop is made on it, and its waker
-// is in place before this returns
-fn startIo() {
-  let pool = makePool();
-  let t = libc.calloc(1usize, mem.sizeof[IoThread]()) as *IoThread;
-  if t as usize == 0usize {
-    die("aio: out of memory for the I/O thread");
-  }
-  mem.writeRaw[thread.Thread[u32]](&(*t).os as *thread.Thread[u32],
-    thread.startWith(thread.Options(name: "aio I/O"), IoArg(t as usize), &ioMain));
-  while (*t).ready.load() == 0u32 {
-    sync.futexWait(&(*t).ready, 0u32);
-  }
-  io.store(t as usize);
-}
-
-// The I/O thread: it waits in its Loop's poll, and after each poll takes the
-// records the Loop has answered (each is answered, or begun again), and then
-// what is queued: records, which it starts, and aio's jobs, which it runs.
-// Once the program is ending (THE PROGRAM'S END), what is queued is dropped or
-// dissolved unstarted, and only then does its Loop die, cancelling
-// and draining every operation in flight and dissolving the records it still
-// holds, their answers abandoned
-fn ioMain(arg: IoArg) u32 {
-  let me = arg.t as *IoThread;
-  let pool = thePool();
-  {
-    let born = Instant.now();
-    // The pass's state lives in the IoThread record (A WORKER'S PASS), so
-    // whichever thread holds the baton can run the pass; this function is the
-    // one holder that runs it all, and reaches the state through these
-    mem.writeRaw[Loop](&(*me).lp as *Loop, Loop.mustMake());
-    mem.writeRaw[List[Completion]](&(*me).out as *List[Completion], List[Completion]());
-    mem.writeRaw[List[*OpCore]](&(*me).got as *List[*OpCore], List[*OpCore]());
-    let lp = &mut (*me).lp;
-    let out = &mut (*me).out;
-    let got = &mut (*me).got;
-    mem.writeRaw[Waker](&(*me).waker as *Waker, lp.waker());
-    // This hold on the Loop's shared table is NEVER released, on purpose: the
-    // IoThread block is kept for the life of the process, and any thread reads
-    // the table through it without a guard (startRec, cancelSide and
-    // closeHandle call sharedNow().lock(h)), including after this Loop has died
-    // (the actors package stops its workers after aio's final). Releasing it
-    // when the Loop dies would free the table under those readers: the
-    // use-after-free iocore's sharedend test pins
-    mem.writeRaw[Shared](&(*me).shared as *Shared, lp.share());
-    onIo = true;
-    (*me).baton.store(1u32);
-    actors.workerHooks(&afterTurn, &beforePark);
-    (*me).ready.store(1u32);
-    sync.futexWake(&(*me).ready);
-    var more = true;
-    var quick = false;                      // back from standing aside: this look does not wait
-    var roomNext = Instant.now();           // the next backstop retry of parked reads (ROOM)
-    while more {
-      var waitTo = if quick {Instant.now()} else {forever()};
-      // IDLE BACKSTOP (row 1190): the poll does not wait past idleBackstopMs. A wake that never comes (row 1190's
-      // closebind hang: a post the system never delivered, the word stuck raised) then costs that long, not the
-      // program's life. 'capped' says that this cap, and no earlier limit, ends the wait
-      var capped = false;
-      if !quick {
-        let cap = Instant.now() + Duration.fromMillis(idleBackstopMs);
-        if cap < waitTo {
-          waitTo = cap;
-          capped = true;
-        }
-      }
-      if roomHead.load() != 0usize && roomNext < waitTo {
-        waitTo = roomNext;       // the backstop (ROOM): while a read is parked the poll does not wait past it
-        capped = false;
-      }
-      var wakesBefore = 0u64;
-      if capped {wakesBefore = lp.counters().wakes;}
-      lp.poll(waitTo, out);
-      quick = false;
-      let answered = out.len() != 0usize;
-      out.clear();
-      ioLock.lock();
-      let h = (*me).head;
-      (*me).head = nullJob();
-      (*me).tail = nullJob();
-      let r = (*me).rhead;
-      (*me).rhead = nullCore();
-      (*me).rtail = nullCore();
-      let stop = ended.load();
-      ioLock.unlock();
-      // The capped wait ran out with no answer and no wake taken, and there is work: its wake never came. (A wake
-      // posted in the last instant, after the poll gave up, would also read so, and is counted; it needs the
-      // job to be queued within microseconds of the cap, which no loop of back-to-back jobs does)
-      // Not on the stop iteration: shutdown takes the queued work with no wake posted for it, and that is no loss.
-      if capped && !stop && !answered && (h as usize != 0usize || r as usize != 0usize) && Instant.now() >= waitTo
-          && lp.counters().wakes == wakesBefore {
-        (*me).lostWakes.addOrdered(1u64, MemOrder.Relaxed);
-        lp.healWake();
-        sayLostWake();
-      }
-      if stop {
-        keepCounters(lp.counters(), born);
-        dropJobs(h);
-        endUnstarted(r, lp);
-        roomAbandon();
-        more = false;
-      } else {
-        lp.takeDone(got);
-        var k = 0usize;
-        while k < got.len() {
-          doneRec(lp, *got[k]);
-          k = k + 1usize;
-        }
-        got.clear();
-        // Program order: records before jobs, so a close queued before a
-        // bind frees its port first
-        startRecs(r, lp);
-        runJobs(h, lp);
-      }
-      if !stop && roomHead.load() != 0usize {
-        let now = Instant.now();
-        if roomWoke.load() != 0u32 || now >= roomNext {
-          let tick = now >= roomNext;
-          roomRetry(lp);
-          roomNext = Instant.now() + Duration.fromMillis(roomBackstopMs);
-          if tick && roomHead.load() != 0usize {
-            actors.wakeIdle();       // a read still waits: the sleeping workers give their caches back (beforePark)
-          }
-        } else if roomNext > now + Duration.fromMillis(roomBackstopMs) {
-          roomNext = now + Duration.fromMillis(roomBackstopMs);
-        }
-      } else if !stop && roomWoke.load() != 0u32 {
-        roomRetry(lp);
-      }
-      pool.flushHere();
-      // Workers are passing: leave the port to them
-      if more && roomHead.load() == 0usize && workersBusy(me) && !lp.dueWithin(Duration.fromNanos(asideMarginNanos)) {
-        standAside(me);
-        quick = true;
-      }
-    }
-    // The state is read out of the record to die here, in the order the
-    // locals did: the two lists, then the Loop, which cancels and drains
-    // every operation in flight
-    let dyingLoop = mem.readRaw[Loop](&(*me).lp as *Loop);
-    let dyingOut = mem.readRaw[List[Completion]](&(*me).out as *List[Completion]);
-    let dyingGot = mem.readRaw[List[*OpCore]](&(*me).got as *List[*OpCore]);
-  }
-  // The sockets no Loop holds that are still open: closed, what waits on them abandoned; and
-  // again for any a completion still in the hook made meanwhile
-  closeMadeSockets();
-  pool.flushHere();
-  waitUdpHome();
-  closeMadeSockets();
-  waitUdpHome();
-  0u32
-}
-
+// Close every handle the table still holds, what waited on it abandoned
 fn closeMadeSockets() {
   var out = List[*OpCore]();
   sharedNow().closeMade(&mut out);
   udpAnswered(&mut out);
-}
-
-// What the I/O thread keeps when the program ends: its Loop's counters, and
-// its own time
-struct Kept {
-  counters: diag.Counters;
-  times: IoThreadTimes;
-}
-
-// The I/O thread's own time, from its start to the program's end (ioThreadTimes)
-pub struct IoThreadTimes {
-  pub userNs: u64;         // running in user mode
-  pub kernelNs: u64;       // running in the kernel
-  pub wallNs: u64;         // its life: from its start to the program's end
-}
-
-// On the I/O thread, when the program ends: the Loop's counters and the
-// thread's time since it was born, kept for ioCounters and ioThreadTimes,
-// before the Loop dies. Joining the thread (the
-// finalizer) orders this write before any later read
-fn keepCounters(c: diag.Counters, born: Instant) {
-  let p = libc.calloc(1usize, mem.sizeof[Kept]()) as *Kept;
-  if p as usize == 0usize {
-    return;
-  }
-  var user = 0u64;
-  var kernel = 0u64;
-  user, kernel = threadTimes();
-  let wall = u64.from((Instant.now() - born).nanos());
-  mem.writeRaw[Kept](p, Kept(c, IoThreadTimes(user, kernel, wall)));
-  ioEndAt.store(p as usize);
-}
-
-// The I/O thread's Loop counters as they stood when the program ended (the
-// package's header, THE PROGRAM'S END): read after finalAll(), where the run's
-// totals are. Zero before that, and in a program that never awaited any I/O
-pub fn ioCounters() diag.Counters {
-  let at = ioEndAt.load();
-  if at == 0usize {
-    return diag.Counters.zero();
-  }
-  mem.readRaw[diag.Counters](&(*(at as *Kept)).counters as *diag.Counters)
-}
-
-// The I/O thread's own time as it stood when the program ended (the package's
-// header, THE PROGRAM'S END): read after finalAll(). Zeros before that, and
-// in a program that never awaited any I/O
-pub fn ioThreadTimes() IoThreadTimes {
-  let at = ioEndAt.load();
-  if at == 0usize {
-    return IoThreadTimes(0u64, 0u64, 0u64);
-  }
-  mem.readRaw[IoThreadTimes](&(*(at as *Kept)).times as *IoThreadTimes)
-}
-
-fn runJobs(first: *JobHead, lp: &mut Loop) {
-  var h = first;
-  while h as usize != 0usize {
-    let next = (*h).next;
-    let f = (*h).run;
-    f(h as *u8, lp);
-    h = next;
-  }
-}
-
-fn dropJobs(first: *JobHead) {
-  var h = first;
-  while h as usize != 0usize {
-    let next = (*h).next;
-    dropHead(h);
-    h = next;
-  }
-}
-
-fn startRecs(first: *OpCore, lp: &mut Loop) {
-  var p = first;
-  while p as usize != 0usize {
-    let next = (*p).qnext;
-    startOne(lp, p);
-    p = next;
-  }
-}
-
-// The records queued at the program's end: dissolved unstarted, each reply
-// dropped unsent (what awaits it abandoned), each buffer home -- but one issued
-// on a worker and in flight, which the kernel holds: linked to the Loop, whose
-// death cancels it and waits for it, its answer abandoned there
-fn endUnstarted(first: *OpCore, lp: &mut Loop) {
-  var p = first;
-  while p as usize != 0usize {
-    let next = (*p).qnext;
-    if (p as &OpCore).isIssued() {
-      lp.start(p);
-    } else {
-      let gone = dissolveAt(p as *u8);
-    }
-    p = next;
-  }
-}
-
-// The I/O thread's idle backstop (IDLE BACKSTOP, in ioMain): with no service hosted its poll waits at most this long
-const idleBackstopMs = 1000i64;
-
-// One line on stderr each time the idle backstop finds a wake that never came
-fn sayLostWake() {
-  let line = "aio: the I/O thread found work queued after an idle wait with no wake taken (a lost wake, row 1190)\n";
-  let text = line as &Array[u8];
-  libc.fwrite(text as *u8, 1usize, text.len, libc.stderr());
-  libc.fflush(libc.stderr());
 }
 
 // '<program>: ended with N awaited operations pending' on stderr, in one write,
@@ -2822,16 +2201,19 @@ fn final() {
   if !actors.isShutdownRequested() {
     sayPending(actors.stats().awaitsPending);
   }
-  ioLock.lock();
+  initLock.lock();
   ended.store(true);
-  let t = io.load() as *IoThread;
-  ioLock.unlock();
-  if t as usize == 0usize {
+  initLock.unlock();
+  if !udpOn.load() {
     return;
   }
-  (*t).waker.wake();
-  let th = mem.readRaw[thread.Thread[u32]](&(*t).os as *thread.Thread[u32]);
-  th.join();
+  // The sockets still open: closed, what waits on them abandoned; and again for any a completion still in the
+  // hook made meanwhile
+  closeMadeSockets();
+  roomAbandon();
+  waitUdpHome();
+  closeMadeSockets();
+  waitUdpHome();
 }
 
 // An awaitable job dropped unawaited: its body dropped, its block freed
@@ -2875,148 +2257,22 @@ pub fn isTruncated(e: IoError) bool {e.isTruncated()}
 // pool's smallest block
 fn defaultRoom() usize {4096usize}
 
-// A read that holds a buffer gives it up if no byte has come in this long (2
-// ms by default), and waits with a zero-byte receive instead; a socket whose
-// last read came in less than this is "calm", and its next read takes a buffer
-// at once. Read by the I/O thread, set by 'setReadQuiet' (an atomic held by a
-// 'let' global, set in 'init')
-let readQuiet: Atomic[i64];
-
-// The quiet time, in nanoseconds; a negative word is the time, less one,
-// negated, with the test's late path asked for (testLateQuiet)
-fn quietNanos() i64 {quietOf(readQuiet.load())}
-
-fn quietOf(v: i64) i64 {if v < 0i64 {0i64 - v - 1i64} else {v}}
-
-// Set how long a read with no buffer may hold one before giving it up (the
-// package's header, READS WITH NO BUFFER): zero makes every such read wait
-// with a zero-byte receive, a long time makes a socket's reads take a buffer
-// at once after its first. Affects reads started from now on
+// How long a read with no buffer might hold one before giving it up: kept for the
+// programs that set it. A read with no buffer now holds none while it waits (READS
+// WITH NO BUFFER), so it changes nothing
 pub fn setReadQuiet(d: Duration) {
-  readQuiet.store(d.nanos());
 }
 
-// Where a read with no buffer is: a zero-byte receive is outstanding; a receive
-// with a buffer, started at once, is; the receive with a buffer that takes what
-// the zero-byte one said had come
+// Where a read with no buffer is: a zero-byte receive is outstanding; the receive
+// with a buffer that takes what the zero-byte one said had come is
 fn stageReady() u32 {0u32}
-fn stageStraight() u32 {1u32}
 fn stageTake() u32 {2u32}
-fn stageForced() u32 {3u32}         // stageStraight's, under the test's late path (testLateQuiet)
 fn stageRoom() u32 {4u32}           // the pool refused the buffer: waiting for room (ROOM)
 
 // A sleep's time: absolute (the record's deadline) or relative (its 'arg',
-// nanoseconds from the moment the I/O thread starts it)
+// nanoseconds from the moment it starts)
 const sleepAt = 0u32;
 const sleepAfter = 1u32;
-
-// The handle's hint word (iocore's lp.hint): its last read with no buffer
-// came quickly (READS WITH NO BUFFER)
-const hintCalm = 1u32;
-
-fn setCalm(lp: &mut Loop, h: Handle, calm: bool) {
-  let v = lp.hint(h);
-  lp.setHint(h, if calm {v | hintCalm} else {v & ~hintCalm});
-}
-
-// A record from the queue, on the I/O thread: a cancel or a close is done
-// here and dissolved; an operation is started on the Loop
-fn startOne(lp: &mut Loop, p: *OpCore) {
-  let rp = p as *OpRec[Ask];
-  let w = (*rp).ask.what;
-  if w == opCancel {
-    // A cancel counted when it was asked reaches the operations started before then (THE CANCEL EPOCH, iocore)
-    var n = if (*rp).ask.bounded {lp.cancelHandleUpTo((*p).handle, (*rp).ask.write, (*rp).ask.epoch)}
-        else {lp.cancelHandle((*p).handle, (*rp).ask.write)};
-    if !(*rp).ask.write {
-      n = n + roomEndHandle((*p).handle);
-    }
-    cancelsAsked.add(u64.from(n));
-    let gone = dissolveAt(p as *u8);
-    return;
-  }
-  if w == opClose {
-    let waiting = roomEndHandle((*p).handle);
-    lp.close((*p).handle);
-    let gone = dissolveAt(p as *u8);
-    return;
-  }
-  if w == opReset {
-    // iocore's reset does nothing for a handle that is not a connected socket
-    // (a listener): the Socket is gone, so close it, or it would never be
-    let h = (*p).handle;
-    let waiting = roomEndHandle(h);
-    if !lp.reset(h) {
-      lp.close(h);
-    }
-    let gone = dissolveAt(p as *u8);
-    return;
-  }
-  if w == opRecvAny && (*rp).ask.stage == stageRoom() {
-    roomPark(lp, rp);          // a read of the worker port the pool refused (readAnyNext)
-    return;
-  }
-  if w == opRecvAny {
-    // A pool that refuses the buffer (iobuf's tryMake) leaves the read to wait
-    // without one, as a read on a socket that is not calm does: its bytes, when
-    // they come, ask again (below), and the read waits for room if refused (ROOM)
-    var held = None[IoBuf];
-    if (lp.hint((*p).handle) & hintCalm) != 0u32 {
-      held = IoBuf.tryMake(usize.from((*rp).ask.arg));
-    }
-    if held is Some {
-      setBuf(p, held);
-      beginStage(lp, rp, stageStraight());
-    } else {
-      beginStage(lp, rp, stageReady());
-    }
-    return;
-  }
-  if w == opSleep {
-    timeSleep(rp);
-  }
-  // TCP ON THE WORKER PORT: a connect that came before the port was switched on switches it on, and
-  // is made here as a worker makes it
-  if w == opConnect {
-    udpSwitch(lp);
-    if udpOn.load() && connectHere(rp) {
-      return;
-    }
-  }
-  lp.start(p);
-}
-
-// Start a read with no buffer in the stage given, on the same record: a
-// zero-byte receive (no buffer in the record), or a receive with the buffer
-// the record holds. The caller's deadline and group bound the whole read; a
-// receive begun at once with a buffer carries a deadline of the quiet time as
-// well, when that is the earlier ('ours')
-fn beginStage(lp: &mut Loop, rp: *OpRec[Ask], stage: u32) {
-  let a = &mut (*rp).ask;
-  let c = &mut (*rp).core;
-  let now = Instant.now();
-  a.stage = stage;
-  a.ours = false;
-  a.since = now.nanos();
-  c.deadline = a.limit;
-  if stage == stageReady() {
-    c.kind = diag.kindRecvReady;
-  } else {
-    c.kind = diag.kindRecv;
-    if stage == stageStraight() {
-      let v = readQuiet.load();
-      let soon = now + Duration.fromNanos(quietOf(v));
-      if soon < a.limit {
-        c.deadline = soon;
-        a.ours = true;
-      }
-      if v < 0i64 {
-        a.stage = stageForced();
-      }
-    }
-  }
-  lp.start(rp as *OpCore);
-}
 
 // A sleep's time and group, as it starts: due at its time (or 'arg' from now),
 // unless lim ends it first. lim's group is the timer's cancel group, and lim's
@@ -3046,116 +2302,48 @@ fn timeSleep(rp: *OpRec[Ask]) {
   c.deadline = due;
 }
 
-// A record the Loop has answered (lp.takeDone), on the I/O thread
-fn doneRec(lp: &mut Loop, p: *OpCore) {
-  // Counted by its one writer, this thread: a plain add, stored whole for opStats
-  let done = &mut (*(io.load() as *IoThread)).loopDone as *u64;
-  mem.atomicStore[u64](done, mem.atomicLoad[u64](done, MemOrder.Relaxed) + 1u64, MemOrder.Relaxed);
-  let rp = p as *OpRec[Ask];
-  let w = (*rp).ask.what;
-  // A read with no buffer begun with one, ended by its own quiet deadline: not
-  // the caller's answer
-  let quiet = w == opRecvAny && (*rp).ask.ours
-    && ((*rp).ask.stage == stageStraight() || (*rp).ask.stage == stageForced());
-  if (p as &OpCore).isEarly() {
-    // The bad case: the kernel still holds the record. The actor is answered
-    // TimedOut now, by a value made here, and the record is left until the
-    // kernel gives it back -- unless it was the read's own quiet time, which
-    // answers nothing: the read goes on when the record is back
-    if !quiet {
-      answerTimedOut(rp);
-    }
-    return;
-  }
-  if (p as &OpCore).isLate() {
-    if quiet {
-      lateQuiet(lp, rp);
-      return;
-    }
-    // Answered early: dissolved now, its buffer home, the spent reply dropped
-    let gone = dissolveAt(p as *u8);
-    return;
-  }
-  if w == opRecvAny {
-    let stage = (*rp).ask.stage;
-    if stage == stageReady() && (*p).status == diag.outcomeDone && !lp.isOpen((*p).handle) {
-      // Bytes came, but the socket was closed (dropped) before the read could
-      // take them: Cancelled, as the close answers a read in flight
-      (*p).status = diag.outcomeCancelled;
-      (*p).n = 0usize;
-      answerRec(rp);
-      return;
-    }
-    if stage == stageReady() && (*p).status == diag.outcomeDone {
-      // Bytes have come: a buffer is put in (over None), and the same record
-      // takes them. Came quickly or not, the socket's next read starts in the
-      // mode that suits
-      let waited = Instant.now().nanos() - (*rp).ask.since;
-      setCalm(lp, (*p).handle, waited < quietNanos());
-      let got = IoBuf.tryMake(usize.from((*rp).ask.arg));
-      if got is None {
-        // A pool that refuses the buffer (iobuf's tryMake): the read waits for room (ROOM), the bytes
-        // staying with the socket, the peer held by flow control
-        (*rp).ask.stage = stageRoom();
-        (*rp).ask.port = false;
-        roomPark(lp, rp);
-        return;
+// A sleep on a thread that is not a worker (a worker's is a cell of its timer service, actors.timerAwaitable): the
+// thread itself waits, looking every 5 ms at its group and deadline, and answers
+fn sleepHere(rp: *OpRec[Ask]) {
+  timeSleep(rp);
+  let r = rp as *OpCore as &mut OpCore;
+  var status = diag.outcomeDone;
+  while true {
+    let now = Instant.now();
+    var cut = r.deadline;
+    match r.group {
+      case let Some(g) {
+        if g.isCancelled() {
+          status = if groupTimedOut(&g) {diag.outcomeTimedOut} else {diag.outcomeCancelled};
+          break;
+        }
+        if g.deadline() <= now && g.deadline() < r.deadline {
+          status = diag.outcomeTimedOut;
+          break;
+        }
       }
-      setBuf(p, got);
-      beginStage(lp, rp, stageTake());
-      return;
+      else {}
     }
-    if stage == stageStraight() {
-      if (*p).status == diag.outcomeTimedOut && (*rp).ask.ours {
-        // Quiet: the buffer, back with the answer, goes home (None over it),
-        // and the read waits without one, on the same record
-        setCalm(lp, (*p).handle, false);
-        setBuf(p, None);
-        beginStage(lp, rp, stageReady());
-        return;
-      }
-      if (*p).status == diag.outcomeDone {
-        setCalm(lp, (*p).handle, true);
-      }
-    } else if stage == stageForced() {
-      // A test's (testLateQuiet): this receive taken through the late path, as
-      // if the kernel had held it past the grace and finished it then
-      lateQuiet(lp, rp);
-      return;
+    if now >= cut {
+      break;
     }
+    var left = cut - now;
+    if left > Duration.fromMillis(5i64) {left = Duration.fromMillis(5i64);}
+    thread.sleep(left);
   }
+  r.status = status;
+  r.n = 0usize;
+  r.code = 0u32;
   answerRec(rp);
 }
 
-// The quiet read's record back from the kernel late (the bad case, the read's
-// own quiet deadline, which answered nobody). Its outcome is the kernel's
-// (iocore's RECORDS): a receive that finished after all, Done, is the read's
-// answer, its bytes kept (an end of the stream, Done(0), too); one that was
-// cancelled holds no bytes: its buffer goes home, and the read waits without
-// one, on the same record
-fn lateQuiet(lp: &mut Loop, rp: *OpRec[Ask]) {
-  let p = rp as *OpCore;
-  if (*p).status == diag.outcomeDone {
-    setCalm(lp, (*p).handle, true);
-    answerRec(rp);
-    return;
-  }
-  setCalm(lp, (*p).handle, false);
-  setBuf(p, None);
-  beginStage(lp, rp, stageReady());
-}
-
-// TEST-ONLY, not for programs (public only because Cone has no test-only
-// visibility). While on, each read with no buffer begun with one is taken,
-// when it is answered, through the late path of the bad case (lateQuiet), as
-// if the kernel had held its receive past the grace of its quiet deadline and
-// finished it then. The bad case itself cannot be made to happen on purpose.
-// It costs a production read nothing: the switch is the sign of the quiet
-// time's word, which a read begun with a buffer reads anyway, and a read under
-// it has a stage of its own. setReadQuiet turns it off
-pub fn testLateQuiet(on: bool) {
-  let q = quietNanos();
-  readQuiet.store(if on {0i64 - q - 1i64} else {q});
+// A record that could not be started: answered Failed with the system's number
+fn failNow(rp: *OpRec[Ask], code: u32) {
+  let r = rp as *OpCore as &mut OpCore;
+  r.status = diag.outcomeFailed;
+  r.code = code;
+  r.n = 0usize;
+  answerRec(rp);
 }
 
 // The operation is over: the reply is sprung in place, its record LENT to
@@ -3248,12 +2436,9 @@ fn answerTimedOut(rp: *OpRec[Ask]) {
 // The answers, made once, at the record's dissolution (each 'take')
 // ---------------------------------------------------------------------------
 
-// A lent record's dissolution, by its take: counted when it is on another
-// thread than the I/O thread's (opStats)
+// A lent record's dissolution, by its take: counted (opStats)
 fn dissolveTaken(p: *u8) OpRec[Ask] {
-  if !onIo {
-    takenAway.add(1u64);
-  }
+  takenAway.add(1u64);
   dissolveAt(p)
 }
 
@@ -3478,39 +2663,20 @@ pub struct OpStats {
                            // not counted here (actors.timerStats counts the cells)
   pub made: u64;           // records the pool has made (chunks of 64), free or taken
   pub cancelsAsked: u64;   // operations cancelRead and cancelWrite have asked to end
-  pub takenAway: u64;      // answers taken, their records dissolved, on another thread than the I/O thread's
-  pub queued: u64;         // records queued for the I/O thread: an operation to start, a cancel, a close
-  pub loopDone: u64;       // records the I/O thread took back answered from its Loop (each then answered,
-                           // or a read with no buffer begun again)
+  pub takenAway: u64;      // answers taken, their records dissolved
   pub started: u64;        // records an await started: answeredHere + handedOver
-  pub answeredHere: u64;   // ...issued and answered on the awaiting actor's worker (WORKER-SIDE ISSUE)
-  pub handedOver: u64;     // ...handed to the I/O thread: in flight, or to be started there
+  pub answeredHere: u64;   // ...issued on the awaiting actor's thread (answered there, or left waiting)
+  pub handedOver: u64;     // ...handed to another thread to start: none is, so always 0
   pub contended: u64;      // handle entry locks that had to be waited for (iocore's Shared.contended)
   pub recordBytes: u64;    // the size of one record (iocore's OpCore and aio's part)
-  pub workerDone: u64;     // of loopDone, those taken back by workers' passes (A WORKER'S PASS)
-  pub lostWakes: u64;      // times the I/O thread's idle backstop (IDLE BACKSTOP) timed out and found work queued with no
-                           // wake taken: a wake that never came (row 1190). Each prints a line on stderr; 0 in a sound run
 }
 
 // The pool's counts, and the two above: zero before the first record is taken
 pub fn opStats() OpStats {
-  var queued = 0u64;
-  var done = 0u64;
   var started = 0u64;
   var here = 0u64;
   var over = 0u64;
-  var contended = 0u64;
-  var workerDone = 0u64;
-  var lost = 0u64;
-  ioLock.lock();
-  let t = io.load() as *IoThread;
-  if t as usize != 0usize {
-    queued = (*t).queued;
-    done = mem.atomicLoad[u64](&(*t).loopDone as *u64, MemOrder.Relaxed);
-    contended = (*t).shared.contended();
-    workerDone = (*t).workerDone.loadOrdered(MemOrder.Relaxed);
-    lost = (*t).lostWakes.loadOrdered(MemOrder.Relaxed);
-  }
+  initLock.lock();
   var c = countsAt.load() as *HereCounts;
   while c as usize != 0usize {
     started = started + mem.atomicLoad[u64](&(*c).started as *u64, MemOrder.Relaxed);
@@ -3518,222 +2684,97 @@ pub fn opStats() OpStats {
     over = over + mem.atomicLoad[u64](&(*c).over as *u64, MemOrder.Relaxed);
     c = (*c).next;
   }
-  ioLock.unlock();
+  initLock.unlock();
+  let contended = sharedNow().contended();
   let at = poolAt.load();
   if at == 0usize {
-    return OpStats(0u64, 0u64, cancelsAsked.load(), takenAway.load(), queued, done, started, here, over, contended,
-      u64.from(mem.sizeof[OpRec[Ask]]()), workerDone, 0u64);
+    return OpStats(0u64, 0u64, cancelsAsked.load(), takenAway.load(), started, here, over, contended,
+      u64.from(mem.sizeof[OpRec[Ask]]()));
   }
   let pl = at as *OpPool[Ask] as &OpPool[Ask];
-  OpStats(u64.from(pl.inUse()), u64.from(pl.size()), cancelsAsked.load(), takenAway.load(), queued, done,
-    started, here, over, contended, u64.from(mem.sizeof[OpRec[Ask]]()), workerDone, lost)
+  OpStats(u64.from(pl.inUse()), u64.from(pl.size()), cancelsAsked.load(), takenAway.load(),
+    started, here, over, contended, u64.from(mem.sizeof[OpRec[Ask]]()))
 }
 
 // ---------------------------------------------------------------------------
-// The jobs: what is one per handle and synchronous on the I/O thread
+// The controls: what is one per handle and synchronous. A job each, made by the
+// call and run by the 'await' on its own thread through iocore's shared table
+// (startControl): its 'here' makes the system call and gives the answer
 // ---------------------------------------------------------------------------
 
-// The seam starts a job: the reply its answer goes back in is written into
-// the job, which goes to the I/O thread (the Awaitable's 'run'; the job's block is its context word)
-fn startJob[J](ctx: *u8, rp: actors.Reply) {
-  let p = ctx as *Job[J];
-  (*p).body.reply = rp;
-  enqueue(ctx);
-}
-
-// The job awaited: its block, made now, the Awaitable's context word (nothing
-// else is allocated), started by the 'await'; dropped unawaited, the job is
-// dropped (dropJobAt), its reply with it
-fn awaitable[J, R](body: J) actors.Awaitable[R] {
-  actors.Awaitable[R].of(newJob[J](body), &startJob[J], &dropJobAt)
-}
-
-// A listening socket, made on the I/O thread's Loop, which holds it unless it is worker-side: then the Loop
-// lets it go (lp.release), and whoever drops it closes it
+// A listening socket, made through the shared table (iocore's callerListen)
 struct ListenJob {
   pub addr: SocketAddr;
   pub reply: actors.Reply;
 
-  // THE JOBS ARE CALLS (row 938): with the worker port on, the listener is made on the caller's thread through the
-  // shared table (iocore's callerListen), no I/O thread; false (the Loop's way, 'run') before the port is on, or if
-  // the table could not make it worker-side
-  fn here(self: &mut, sh: &Shared) bool {
-    if !udpOn.load() {return false;}
+  fn here(self: &mut, sh: &Shared) {
     match callerListen(sh, actors.workerPort(), addr, 128i32) {
-      case let Ok(ok) {
-        if ok.isNone() {return false;}
-        actors.answerNowIn[Result[Socket, IoError]](&mut reply, Ok[Socket, IoError](newSocket(ok)));
-      }
+      case let Ok(ok) {actors.answerNowIn[Result[Socket, IoError]](&mut reply, Ok[Socket, IoError](newSocket(ok)));}
       case let Err(e) {actors.answerNowIn[Result[Socket, IoError]](&mut reply, Err[Socket, IoError](e));}
-    }
-    true
-  }
-
-  fn run(self, lp: &mut Loop) {
-    let addr, rp = self.(addr, reply);
-    // TCP ON THE WORKER PORT: the listener's accepted sockets wait on the worker port
-    udpSwitch(lp);
-    match lp.listen(addr, 128i32) {
-      case let Ok(ok) {
-        lp.release(ok);
-        actors.answerNow[Result[Socket, IoError]](rp, Ok[Socket, IoError](newSocket(ok)));
-      }
-      case let Err(e) {actors.answerNow[Result[Socket, IoError]](rp, Err[Socket, IoError](e));}
     }
   }
 }
 
-// A UDP socket bound on the I/O thread's Loop, which holds it unless it is worker-side (as ListenJob)
+// A UDP socket bound, as ListenJob
 struct BindUdpJob {
   pub addr: SocketAddr;
   pub reply: actors.Reply;
 
-  // On the caller's thread, as ListenJob's 'here'
-  fn here(self: &mut, sh: &Shared) bool {
-    if !udpOn.load() {return false;}
+  fn here(self: &mut, sh: &Shared) {
     match callerBindUdp(sh, actors.workerPort(), addr) {
-      case let Ok(ok) {
-        if ok.isNone() {return false;}
-        actors.answerNowIn[Result[UdpSocket, IoError]](&mut reply, Ok[UdpSocket, IoError](newUdp(ok)));
-      }
+      case let Ok(ok) {actors.answerNowIn[Result[UdpSocket, IoError]](&mut reply, Ok[UdpSocket, IoError](newUdp(ok)));}
       case let Err(e) {actors.answerNowIn[Result[UdpSocket, IoError]](&mut reply, Err[UdpSocket, IoError](e));}
     }
-    true
-  }
-
-  fn run(self, lp: &mut Loop) {
-    let addr, rp = self.(addr, reply);
-    udpSwitch(lp);
-    match lp.bindUdp(addr) {
-      case let Ok(ok) {
-        lp.release(ok);
-        actors.answerNow[Result[UdpSocket, IoError]](rp, Ok[UdpSocket, IoError](newUdp(ok)));
-      }
-      case let Err(e) {actors.answerNow[Result[UdpSocket, IoError]](rp, Err[UdpSocket, IoError](e));}
-    }
   }
 }
 
-// A file opened on the I/O thread's Loop, which holds it unless it is worker-side (FILES ON THE WORKER PORT:
-// with the worker port on, Windows), as ListenJob's listener is let go to the shared table
-struct OpenFileJob {
-  pub path: Path;
-  pub access: Access;
-  pub reply: actors.Reply;
-
-  fn run(self, lp: &mut Loop) {
-    let path, access, rp = self.(path, access, reply);
-    match lp.openFile(&path, access) {
-      case let Ok(ok) {
-        lp.release(ok);
-        actors.answerNow[Result[File, IoError]](rp, Ok[File, IoError](newFile(ok)));
-      }
-      case let Err(e) {actors.answerNow[Result[File, IoError]](rp, Err[File, IoError](e));}
-    }
-  }
-}
-
-// A pipe end adopted: with the worker port on on the caller's thread ('here', PIPES ON THE WORKER PORT), else on the I/O
-// thread's Loop, which holds it. The end's number was given away ('intoRaw') before the job was made, and the table or the
-// Loop owns it from the adopt, whatever the result
+// A pipe end adopted (PIPES ON THE WORKER PORT). The end's number was given away ('intoRaw') before the job was
+// made, and the table owns it from the adopt, whatever the result
 struct AdoptPipeJob {
   pub raw: usize;
   pub reply: actors.Reply;
 
-  // On the caller's thread, with the worker port on, on both systems (row 1178). A refusal (Ok(none): no table, no room)
-  // leaves the number the caller's, for the Loop's way
-  fn here(self: &mut, sh: &Shared) bool {
-    if !udpOn.load() {return false;}
+  fn here(self: &mut, sh: &Shared) {
     match callerAdoptPipe(sh, actors.workerPort(), raw) {
-      case let Ok(ok) {
-        if ok.isNone() {return false;}
-        actors.answerNowIn[Result[Pipe, IoError]](&mut reply, Ok[Pipe, IoError](Pipe(ok)));
-      }
+      case let Ok(ok) {actors.answerNowIn[Result[Pipe, IoError]](&mut reply, Ok[Pipe, IoError](Pipe(ok)));}
       case let Err(e) {actors.answerNowIn[Result[Pipe, IoError]](&mut reply, Err[Pipe, IoError](e));}
-    }
-    true
-  }
-
-  fn run(self, lp: &mut Loop) {
-    let raw, rp = self.(raw, reply);
-    match lp.adoptPipe(raw) {
-      case let Ok(ok) {actors.answerNow[Result[Pipe, IoError]](rp, Ok[Pipe, IoError](Pipe(ok)));}
-      case let Err(e) {actors.answerNow[Result[Pipe, IoError]](rp, Err[Pipe, IoError](e));}
     }
   }
 }
 
-// A child process adopted: with the worker port on on the caller's thread ('here'), else on the I/O thread's Loop. The
-// ChildProcess is let go ('release' there, 'intoRaw' on the Loop) once the table or the Loop holds it: on the Loop on Windows
-// at once (the Loop owns the HANDLE whatever the result), on Linux only after the pidfd was made, so that a failed
-// adopt drops it here and the child is ended and reaped
+// A child process adopted. The body is only borrowed here, so the process is read ('raw') and let go ('release')
+// without being consumed, and only once the table took it: an Err drops it with the job (the child is ended and
+// reaped)
 struct AdoptChildJob {
   pub proc: process.ChildProcess;
   pub reply: actors.Reply;
 
-  // On the caller's thread, with the worker port on, on both systems (row 1179). The body is only borrowed here, so the
-  // process is read ('raw') and let go ('release') without being consumed, and only once the table took it: a refusal
-  // (Ok(none)) leaves the ChildProcess owned for the Loop's way, and an Err drops it with the job (the child is ended
-  // and reaped, as on the Loop)
-  fn here(self: &mut, sh: &Shared) bool {
-    if !udpOn.load() {return false;}
+  fn here(self: &mut, sh: &Shared) {
     match callerAdoptChild(sh, actors.workerPort(), proc.raw()) {
       case let Ok(ok) {
-        if ok.isNone() {return false;}
         proc.release();
         actors.answerNowIn[Result[Child, IoError]](&mut reply, Ok[Child, IoError](Child(ok)));
       }
       case let Err(e) {actors.answerNowIn[Result[Child, IoError]](&mut reply, Err[Child, IoError](e));}
     }
-    true
-  }
-
-  fn run(self, lp: &mut Loop) {
-    let proc, rp = self.(proc, reply);
-    var raw = 0usize;
-    #if #os == .windows {
-      raw = proc.intoRaw();
-    } #else {
-      raw = usize.from(proc.pid());
-    }
-    // With the worker port on the child is worker-side (CHILDREN ON THE WORKER PORT): let go to the shared table
-    let on = udpOn.load();
-    match lp.adoptChild(raw) {
-      case let Ok(ok) {
-        if on {lp.release(ok);}
-        #if #os != .windows { _ = proc.intoRaw(); }
-        actors.answerNow[Result[Child, IoError]](rp, Ok[Child, IoError](Child(ok)));
-      }
-      case let Err(e) {actors.answerNow[Result[Child, IoError]](rp, Err[Child, IoError](e));}
-    }
   }
 }
 
-// A socket's address: a control, as those below
+// A socket's address
 struct LocalAddrJob {
   pub h: Handle;
   pub reply: actors.Reply;
 
-  fn here(self: &mut, sh: &Shared) bool {
-    if !sh.lock(h) {return false;}
+  fn here(self: &mut, sh: &Shared) {
+    if !sh.lock(h) {
+      actors.answerNowIn[Result[SocketAddr, IoError]](&mut reply, Err[SocketAddr, IoError](IoError(noSuchHandleCode())));
+      return;
+    }
     let r = sh.localAddr(h);
     sh.unlock(h);
     actors.answerNowIn[Result[SocketAddr, IoError]](&mut reply, r);
-    true
-  }
-
-  fn run(self, lp: &mut Loop) {
-    let h, rp = self.(h, reply);
-    actors.answerNow[Result[SocketAddr, IoError]](rp, lp.localAddr(h));
   }
 }
-
-// ---------------------------------------------------------------------------
-// A connected socket's controls (the package's header, SOCKET CONTROLS): a
-// job each, which the 'await' first tries on its own worker through iocore's
-// shared table (startControl), and otherwise hands to the I/O thread. Each has
-// 'here', the worker's try, and 'run', the I/O thread's
-// ---------------------------------------------------------------------------
 
 fn unitResult(code: u32) Result[void, IoError] {
   if code == 0u32 {
@@ -3747,17 +2788,14 @@ struct ShutdownJob {
   pub h: Handle;
   pub reply: actors.Reply;
 
-  fn here(self: &mut, sh: &Shared) bool {
-    if !sh.lock(h) {return false;}
+  fn here(self: &mut, sh: &Shared) {
+    if !sh.lock(h) {
+      actors.answerNowIn[Result[void, IoError]](&mut reply, Err[void, IoError](IoError(noSuchHandleCode())));
+      return;
+    }
     let code = sh.shutdownSend(h);
     sh.unlock(h);
     actors.answerNowIn[Result[void, IoError]](&mut reply, unitResult(code));
-    true
-  }
-
-  fn run(self, lp: &mut Loop) {
-    let h, rp = self.(h, reply);
-    actors.answerNow[Result[void, IoError]](rp, unitResult(lp.shutdown(h)));
   }
 }
 
@@ -3766,17 +2804,14 @@ struct PeerAddrJob {
   pub h: Handle;
   pub reply: actors.Reply;
 
-  fn here(self: &mut, sh: &Shared) bool {
-    if !sh.lock(h) {return false;}
+  fn here(self: &mut, sh: &Shared) {
+    if !sh.lock(h) {
+      actors.answerNowIn[Result[SocketAddr, IoError]](&mut reply, Err[SocketAddr, IoError](IoError(noSuchHandleCode())));
+      return;
+    }
     let r = sh.peerAddr(h);
     sh.unlock(h);
     actors.answerNowIn[Result[SocketAddr, IoError]](&mut reply, r);
-    true
-  }
-
-  fn run(self, lp: &mut Loop) {
-    let h, rp = self.(h, reply);
-    actors.answerNow[Result[SocketAddr, IoError]](rp, lp.peerAddr(h));
   }
 }
 
@@ -3786,17 +2821,14 @@ struct SetKeepAliveJob {
   pub ka: KeepAlive;
   pub reply: actors.Reply;
 
-  fn here(self: &mut, sh: &Shared) bool {
-    if !sh.lock(h) {return false;}
+  fn here(self: &mut, sh: &Shared) {
+    if !sh.lock(h) {
+      actors.answerNowIn[Result[void, IoError]](&mut reply, Err[void, IoError](IoError(noSuchHandleCode())));
+      return;
+    }
     let code = sh.setKeepAlive(h, ka);
     sh.unlock(h);
     actors.answerNowIn[Result[void, IoError]](&mut reply, unitResult(code));
-    true
-  }
-
-  fn run(self, lp: &mut Loop) {
-    let h, ka, rp = self.(h, ka, reply);
-    actors.answerNow[Result[void, IoError]](rp, unitResult(lp.setKeepAlive(h, ka)));
   }
 }
 
@@ -3805,37 +2837,33 @@ struct KeepAliveJob {
   pub h: Handle;
   pub reply: actors.Reply;
 
-  fn here(self: &mut, sh: &Shared) bool {
-    if !sh.lock(h) {return false;}
+  fn here(self: &mut, sh: &Shared) {
+    if !sh.lock(h) {
+      actors.answerNowIn[Result[KeepAlive, IoError]](&mut reply, Err[KeepAlive, IoError](IoError(noSuchHandleCode())));
+      return;
+    }
     let r = sh.keepAlive(h);
     sh.unlock(h);
     actors.answerNowIn[Result[KeepAlive, IoError]](&mut reply, r);
-    true
-  }
-
-  fn run(self, lp: &mut Loop) {
-    let h, rp = self.(h, reply);
-    actors.answerNow[Result[KeepAlive, IoError]](rp, lp.keepAlive(h));
   }
 }
 
-// The seam starts a control: the reply goes into the job, which is tried on
-// this worker (its 'here': the handle's entry locked, the system call made,
-// the answer given, nothing crossing to the I/O thread); a handle with no
-// published entry goes to the I/O thread as any job does. Counted in opStats
-// as an operation started, answered here or handed over
+// The seam starts a control: the reply goes into the job, which is run on this
+// thread. Counted in opStats as an operation started and answered here. Once the
+// program is ending the job is dropped instead
 fn startControl[J](ctx: *u8, rp: actors.Reply) {
   let p = ctx as *Job[J];
   (*p).body.reply = rp;
   let c = hereCounts();
   bump(&mut (*c).started as *u64);
-  if (*p).body.here(sharedNow()) {
-    bump(&mut (*c).here as *u64);
+  firstUse();
+  if ended.load() {
     dropHead(ctx as *JobHead);
     return;
   }
-  bump(&mut (*c).over as *u64);
-  enqueue(ctx);
+  (*p).body.here(sharedNow());
+  bump(&mut (*c).here as *u64);
+  dropHead(ctx as *JobHead);
 }
 
 // A control awaited: as 'awaitable', its start tries the worker first
@@ -3866,39 +2894,32 @@ fn newUdp(h: Handle) UdpSocket {
 }
 
 // A handle's read or write in flight, every one, asked to end (cancelRead,
-// cancelWrite): a small record queued, which the I/O thread turns into
-// iocore's cancelHandle. From any thread. Queued under the handle's entry lock,
-// so an operation a worker is issuing is queued either before it (and found by
-// it) or after it (iocore's WORKER-SIDE ISSUE)
+// cancelWrite), on the calling thread: iocore's cancelSide, under the entry's
+// lock, which counts the cancel (THE CANCEL EPOCH) and hands back what it
+// ended, answered here; a Linux file's job is marked (LINUX FILES), a read
+// parked for room is ended. From any thread
 fn cancelSide(h: Handle, write: bool) {
   if h.isNone() {
     return;
   }
-  let marked = fileCancel(h, write);
-  if marked != 0usize {
-    cancelsAsked.add(u64.from(marked));
+  let c = hereCounts();
+  var out = List[*OpCore]();
+  out <-> (*c).out;
+  var n = fileCancel(h, write);
+  n = n + sharedNow().cancelSide(h, write, &uni out);
+  if !write {
+    n = n + roomEndHandle(h);
   }
-  let p = takeRec(opCancel, 0u32, h, IoLimits.none());
-  (*p).ask.write = write;
-  let sh = sharedNow();
-  let held = sh.lock(h);
-  // The cancel is counted on the entry NOW, under its lock, as asked: it reaches the operations started
-  // before this point and none started after it, however late the I/O thread handles it (THE CANCEL EPOCH)
-  if held {
-    (*p).ask.epoch = sh.askCancelEpoch(h, write);
-    (*p).ask.bounded = true;
-  }
-  enqueueRec(p as *OpCore);
-  if held {
-    sh.unlock(h);
-  }
+  cancelsAsked.add(u64.from(n));
+  udpAnswered(&mut out);
+  out.clear();
+  out <-> (*c).out;
 }
 
-// A worker-side socket closed on the calling thread, abortively if 'reset', the close done when this returns
-// (iocore's CLOSE AND RESET ON THE CLOSING THREAD): what waits on it is answered Cancelled, here (Linux) or at
-// the port (Windows), and so are its parked reads (ROOM). False: h is no such socket, and is the Loop's to
-// close. Any thread
-fn closeHere(h: Handle, reset: bool) bool {
+// A handle closed on the calling thread, abortively if 'reset', the close done when this returns (iocore's CLOSE
+// AND RESET ON THE CLOSING THREAD): what waits on it is answered Cancelled, here (Linux) or at the port
+// (Windows), and so are its parked reads (ROOM). Any thread
+fn closeHere(h: Handle, reset: bool) {
   let c = hereCounts();
   var out = List[*OpCore]();
   out <-> (*c).out;
@@ -3909,50 +2930,23 @@ fn closeHere(h: Handle, reset: bool) bool {
     out.clear();
   }
   out <-> (*c).out;
-  closed
 }
 
-// A handle closed, its Socket, File or UdpSocket dropped. Nothing awaits it. A
-// worker-side socket is closed here and now (closeHere). Any other handle is the
-// Loop's: a small record queued behind the operations queued before it, the
-// handle's entry marked closing first, under its lock, so that nothing is issued
-// on it after, and an operation awaited after this goes behind the close to the
-// I/O thread (iocore's WORKER-SIDE ISSUE). Either way an operation awaited after
-// the drop fails
+// A handle closed, its Socket, File or UdpSocket dropped. Nothing awaits it; an
+// operation awaited after this fails
 fn closeHandle(h: Handle) {
-  if h.isNone() || closeHere(h, false) {
-    return;
-  }
-  let p = takeRec(opClose, 0u32, h, IoLimits.none()) as *OpCore;
-  let sh = sharedNow();
-  let held = sh.lock(h);
-  if held {
-    sh.markClosing(h);
-  }
-  enqueueRec(p);
-  if held {
-    sh.unlock(h);
+  if !h.isNone() {
+    closeHere(h, false);
   }
 }
 
-// A handle closed abortively (Socket.reset): as closeHandle, a worker-side socket
-// reset here, any other by opReset, which the I/O thread turns into iocore's
-// reset. Nothing awaits it
+// A handle closed abortively (Socket.reset): as closeHandle
 fn resetHandle(h: Handle) {
-  if h.isNone() || closeHere(h, true) {
-    return;
-  }
-  let p = takeRec(opReset, 0u32, h, IoLimits.none()) as *OpCore;
-  let sh = sharedNow();
-  let held = sh.lock(h);
-  if held {
-    sh.markClosing(h);
-  }
-  enqueueRec(p);
-  if held {
-    sh.unlock(h);
+  if !h.isNone() {
+    closeHere(h, true);
   }
 }
+
 
 // ---------------------------------------------------------------------------
 // Sockets
@@ -4480,25 +3474,21 @@ pub fn openFile(path: &Path, access: Access) actors.Awaitable[Result[File, IoErr
   // The open is made by a blocking-pool thread, which registers the file worker-side (a slow open blocks neither a
   // worker nor the I/O thread): on Windows with the worker port on, and on Linux always (FILES ON LINUX: the file
   // is the shared table's, the files lane's reads and writes find its descriptor there). Else the Loop's job
-  // (Windows, before the port is on)
-  var onPool = udpOn.load();
-  #if #os != .windows { onPool = true; }
-  if onPool {
-    var code = 0u64;
-    match access {
-      case is Access.Read {}
-      case is Access.Create {code = 1u64;}
-      case is Access.Update {code = 2u64;}
-    }
-    let text: &Array[u8] = path.view();
-    var b = IoBuf(roomFor(text));
-    b.clear();
-    b.append(text);
-    let p = takeRec(opOpen, diag.kindCall, Handle.none(), IoLimits.none());
-    fillCall(&mut (*p).core, Op.Call(Lane.general(), &openWork, code, b));
-    return recAwaitable[Result[File, IoError]](p);
+  // The open is made by a blocking-pool thread, which registers the file worker-side: a slow open blocks no
+  // worker (openWork)
+  var code = 0u64;
+  match access {
+    case is Access.Read {}
+    case is Access.Create {code = 1u64;}
+    case is Access.Update {code = 2u64;}
   }
-  awaitable[OpenFileJob, Result[File, IoError]](OpenFileJob(path.clone(), access, actors.Reply()))
+  let text: &Array[u8] = path.view();
+  var b = IoBuf(roomFor(text));
+  b.clear();
+  b.append(text);
+  let p = takeRec(opOpen, diag.kindCall, Handle.none(), IoLimits.none());
+  fillCall(&mut (*p).core, Op.Call(Lane.general(), &openWork, code, b));
+  recAwaitable[Result[File, IoError]](p)
 }
 
 // A TCP socket listening at addr, for accept; port 0 has the system choose
