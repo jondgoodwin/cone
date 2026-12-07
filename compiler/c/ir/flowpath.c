@@ -1595,8 +1595,13 @@ static int pwPlace(INode **nodep, Place *pl, PathSet **base) {
         if (!found)
             return 0;
         INode *methfld = fld->methfld;
+        INode *holder = iexpGetTypeDcl(fld->objfn);
+        if (holder->tag == RefTag)
+            holder = itypeGetTypeDcl(((RefNode *)holder)->vtexp);
         if (methfld->tag == ULitTag)
             pwStep(pl, ((uintptr_t)((ULitNode *)methfld)->uintlit << 2) | 2);
+        else if (holder->tag == StructTag && ((StructNode *)holder)->isunionc)
+            pwStep(pl, PlaceStepUnion);
         else {
             pwSlotStep(pl, (NameUseNode *)methfld);
             pwStep(pl, (uintptr_t)((NameUseNode *)methfld)->namesym);

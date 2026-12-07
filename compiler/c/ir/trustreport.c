@@ -157,6 +157,35 @@ static int isPtrPlace(INode *node) {
 
 static void walk(INode *node);
 
+// A member of a 'unionc', a C-style union: nothing records which one is live
+static int isUnionMember(INode *node) {
+    if (node->tag != FldAccessTag)
+        return 0;
+    INode *type = typeOf(((FnCallNode*)node)->objfn);
+    if (type && type->tag == RefTag)
+        type = itypeGetTypeDcl(((RefNode*)type)->vtexp);
+    return type && type->tag == StructTag && ((StructNode*)type)->isunionc;
+}
+
+// An assignment's target: writing a union member, or within one, reads nothing
+static void walkWritten(INode *lval) {
+    if (lval && lval->tag == FldAccessTag)
+        walkWritten(((FnCallNode*)lval)->objfn);
+    else if (lval && lval->tag == ArrIndexTag && typeOf(((FnCallNode*)lval)->objfn)
+        && typeOf(((FnCallNode*)lval)->objfn)->tag == ArrayTag) {
+        walkWritten(((FnCallNode*)lval)->objfn);
+        Nodes *args = ((FnCallNode*)lval)->args;
+        if (args) {
+            INode **nodesp;
+            uint32_t cnt;
+            for (nodesFor(args, cnt, nodesp))
+                walk(*nodesp);
+        }
+    }
+    else
+        walk(lval);
+}
+
 static void walkNodes(Nodes *nodes) {
     if (nodes == NULL)
         return;
@@ -488,7 +517,7 @@ static void walk(INode *node) {
     case BreakTag: case ContinueTag: case BlockRetTag: case ReturnTag:
         walk(((BreakRetNode*)node)->exp); break;
     case AssignTag:
-        walk(((AssignNode*)node)->lval);
+        walkWritten(((AssignNode*)node)->lval);
         walk(((AssignNode*)node)->rval);
         break;
     case SwapTag:
@@ -509,7 +538,11 @@ static void walk(INode *node) {
         break;
     case FnCallTag:
         walkCall((FnCallNode*)node); break;
-    case FldAccessTag: case TypeLitTag:
+    case FldAccessTag:
+        if (isUnionMember(node))
+            report("union-read", node, NULL);
+        // fall through
+    case TypeLitTag:
         walk(((FnCallNode*)node)->objfn);
         walkNodes(((FnCallNode*)node)->args);
         break;

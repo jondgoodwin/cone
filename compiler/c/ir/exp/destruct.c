@@ -345,8 +345,20 @@ void destructTypeCheck(TypeCheckState *pstate, INode **nodep) {
         *nodep = newErrorNode((INode *)node);
         return;
     }
+    // A 'unionc', reached directly or through a reference or pointer, has no
+    // fields to take apart together: one value holds one member
+    INode *unionc = type;
+    while (unionc->tag == RefTag || unionc->tag == PtrTag)
+        unionc = itypeGetTypeDcl(unionc->tag == RefTag ? ((RefNode *)unionc)->vtexp : ((StarNode *)unionc)->vtexp);
+    if (unionc->tag == StructTag && ((StructNode *)unionc)->isunionc) {
+        errorMsgNode((INode *)node, ErrorUnioncUse,
+            "'%s' is a 'unionc', a C-style union: one value holds one member, so read the one you want.",
+            &((StructNode *)unionc)->namesym->namestr);
+        *nodep = newErrorNode((INode *)node);
+        return;
+    }
     int isvalue = type->tag == TTupleTag
-        || (type->tag == StructTag && !(type->flags & (TraitType | EnumType)));
+        ||(type->tag == StructTag && !(type->flags & (TraitType | EnumType)));
     int take = isvalue && !(destructIsPlace(node->exp) && !iexpIsMove(node->exp));
     // What the names are looked up in: a struct or a tuple, itself or what a
     // reference or a pointer points at. Other types answer as 'x.a' does.

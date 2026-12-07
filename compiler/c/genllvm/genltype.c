@@ -764,6 +764,35 @@ static void genlPointeeLater(INode *pointee) {
 }
 
 // Generate a LLVMTypeRef from a basic type definition node
+// Lay out a 'unionc', a C-style union, as C does: every member at offset 0, the
+// size the largest member's rounded to the largest alignment. The body is not the
+// members' types, whose padding an aggregate copy would drop.
+static LLVMTypeRef genlUnionc(GenState *gen, StructNode *strnode) {
+    GenUnion *reg = (GenUnion *)memAllocBlk(sizeof(GenUnion));
+    reg->llvmtype = strnode->llvmtype;
+    reg->cnt = 0;
+    reg->members = (LLVMTypeRef *)memAllocBlk((strnode->fields.used ? strnode->fields.used : 1) * sizeof(LLVMTypeRef));
+    unsigned long long size = 0;
+    unsigned align = 1;
+    INode **nodesp;
+    uint32_t cnt;
+    for (nodelistFor(&strnode->fields, cnt, nodesp)) {
+        LLVMTypeRef member = genlType(gen, ((FieldDclNode*)*nodesp)->vtype);
+        reg->members[reg->cnt++] = member;
+        unsigned long long msize = LLVMABISizeOfType(gen->datalayout, member);
+        unsigned malign = LLVMABIAlignmentOfType(gen->datalayout, member);
+        if (msize > size)
+            size = msize;
+        if (malign > align)
+            align = malign;
+    }
+    LLVMTypeRef body = LLVMArrayType2(LLVMIntTypeInContext(gen->context, align * 8), (size + align - 1) / align);
+    LLVMStructSetBody(strnode->llvmtype, &body, 1, 0);
+    reg->next = gen->unions;
+    gen->unions = reg;
+    return strnode->llvmtype;
+}
+
 LLVMTypeRef _genlType(GenState *gen, char *name, INode *typ) {
     switch (typ->tag) {
     case IntNbrTag: case UintNbrTag:
@@ -879,6 +908,8 @@ LLVMTypeRef _genlType(GenState *gen, char *name, INode *typ) {
         }
 
         strnode->llvmtype = LLVMStructCreateNamed(gen->context, &strnode->namesym->namestr);
+        if (strnode->isunionc)
+            return genlUnionc(gen, strnode);
         return genlStructFields(gen, strnode->llvmtype, strnode, 0);
     }
 

@@ -82,6 +82,9 @@ int typeLitIsLiteral(FnCallNode *node) {
     // A vector, or the array a vector converts to, is built where it is used
     if (node->vtype && (itypeGetTypeDcl(node->vtype)->tag == VectorTag || itypeGetTypeDcl(node->vtype)->tag == ArrayTag))
         return 0;
+    // A 'unionc' value is zeroed then given its member, which no constant spells
+    if (node->vtype && itypeGetTypeDcl(node->vtype)->tag == StructTag && ((StructNode*)itypeGetTypeDcl(node->vtype))->isunionc)
+        return 0;
     for (nodesFor(node->args, cnt, nodesp)) {
         INode *arg = *nodesp;
         if (arg->tag == NamedValTag)
@@ -156,6 +159,20 @@ static INode *typeLitFieldFill(TypeCheckState *pstate, StructNode *strnode, Fiel
     return fill;
 }
 
+// The member a 'unionc' literal names: its one argument, `member: value`; else NULL
+static FieldDclNode *typeLitUnioncMember(Nodes *args, StructNode *strnode) {
+    if (args->used != 1 || nodesGet(args, 0)->tag != NamedValTag)
+        return NULL;
+    INode **nodesp;
+    uint32_t cnt;
+    for (nodelistFor(&strnode->fields, cnt, nodesp)) {
+        FieldDclNode *field = (FieldDclNode *)*nodesp;
+        if (typeLitGetName(args, 0, field->namesym))
+            return field;
+    }
+    return NULL;
+}
+
 // Reorder the literal's field values to the same order as the type's fields.
 // Also refuse a value for a private field where 'private' says the literal is
 // written outside the module that declares the type.
@@ -165,6 +182,22 @@ int typeLitStructReorder(TypeCheckState *pstate, FnCallNode *arrlit, StructNode 
     INode **nodesp;
     uint32_t cnt;
     uint32_t argi = 0;
+    // A 'unionc' is built from one member, named, and the value stays as written
+    if (strnode->isunionc) {
+        FieldDclNode *member = typeLitUnioncMember(arrlit->args, strnode);
+        if (member == NULL) {
+            errorMsgNode((INode*)arrlit, ErrorUnioncUse,
+                "'%s' is a 'unionc', a C-style union: it is built from one member, named, as '%s(member: value)'.",
+                &strnode->namesym->namestr, &strnode->namesym->namestr);
+            return 0;
+        }
+        if (!private && inodeIsPrivate((INode*)member)) {
+            errorMsgNode(nodesGet(arrlit->args, 0), ErrorNotPublic, "May not give a value to the private field %s from outside the module that declares %s.",
+                &member->namesym->namestr, &strnode->namesym->namestr);
+            return 0;
+        }
+        return 1;
+    }
     for (nodelistFor(&strnode->fields, cnt, nodesp)) {
         FieldDclNode *field = (FieldDclNode *)*nodesp;
         INode *dflt = NULL;
@@ -262,6 +295,11 @@ void typeLitStructCheck(TypeCheckState *pstate, FnCallNode *arrlit, StructNode *
     uint32_t argi = 0;
     for (nodelistFor(&strnode->fields, cnt, nodesp)) {
         FieldDclNode *field = (FieldDclNode *)*nodesp;
+        if (strnode->isunionc) {
+            if (!typeLitGetName(arrlit->args, 0, field->namesym))
+                continue;
+            argi = 0;
+        }
         INode **litval = &nodesGet(arrlit->args, argi);
         // A value given by name is coerced inside its NamedValNode: the coercion
         // must see the value itself, so a string literal borrows as an lval and
@@ -403,6 +441,8 @@ static int typeLitImplicitViable(StructNode *strnode, Nodes *args) {
     uint32_t argi = 0;
     INode **nodesp;
     uint32_t cnt;
+    if (strnode->isunionc)
+        return typeLitUnioncMember(args, strnode) != NULL;
     for (nodelistFor(&strnode->fields, cnt, nodesp)) {
         FieldDclNode *field = (FieldDclNode *)*nodesp;
         if (argi < args->used) {
