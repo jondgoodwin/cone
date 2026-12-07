@@ -117,7 +117,6 @@ fn corpus(n: usize) List[u8] {
 pub struct Took is Sendable {
   pub pieces: u64;
   pub failed: bool;
-  pub digestErr: bool;
 }
 
 fn nothing() actors.Awaitable[bool] {
@@ -128,35 +127,26 @@ actor Walker {
   pub async fn drops(self, gz: List[u8], closes: Arc[imm, Atomic[u64]], n: usize, pool: ChunkPool,
       done: OneshotSender[Took]) {
     var d = done;
-    var took = Took(0u64, false, false);
-    var digest = None[actors.Future[Result[Array[u8, 32], AnyError]]];
+    var took = Took(0u64, false);
     {
       let source = ahead(Uni(quietSource(gz, Closer(closes))), n, Some[ChunkPool](pool.clone()));
-      var body, sum = digested(transformed(source, deflate.Inflater.make(deflate.Format.Gzip), n,
+      var body = digested(transformed(source, deflate.Inflater.make(deflate.Format.Gzip), n,
         Some[ChunkPool](pool.clone())), cryptohash.Sha256.make(), n, Some[ChunkPool](pool.clone()));
-      digest = Some[actors.Future[Result[Array[u8, 32], AnyError]]](sum);
       while took.pieces < 3u64 {
         let step = await body.next(None[IoBuf]);
         match step {
-          case var Some(item) {
+          case var Yielded(item) {
             if item is Err { took.failed = true; }
             took.pieces = took.pieces + 1u64;
           }
-          case is None { took.failed = true; took.pieces = 3u64; }
+          case is Ended { took.failed = true; took.pieces = 3u64; }
+          case is Stopped { took.failed = true; took.pieces = 3u64; }
         }
       }
       // the stages run ahead to the source's wait
       _ = await aio.sleep(Duration.fromMillis(200i64));
     }
-    var sum = None[actors.Future[Result[Array[u8, 32], AnyError]]];
-    sum <-> digest;
-    match sum {
-      case var Some(f) {
-        let got = await f;
-        if got is Err { took.digestErr = true; }
-      }
-      case is None {}
-    }
+    // dropped before its end, the stream has no digest to give: nothing is left to read it from
     d.send(took);
   }
 
@@ -164,7 +154,7 @@ actor Walker {
   pub async fn watches(self, gz: List[u8], closes: Arc[imm, Atomic[u64]], saw: Arc[imm, Saw], pool: ChunkPool,
       done: OneshotSender[Took]) {
     var d = done;
-    var took = Took(0u64, false, false);
+    var took = Took(0u64, false);
     {
       let source = ahead(Uni(quietSource(gz, Closer(closes))), 4usize, Some[ChunkPool](pool.clone()));
       var body = ahead(Uni(witness(source, saw)), 4usize, Some[ChunkPool](pool.clone()));
@@ -187,18 +177,19 @@ actor Walker {
   pub async fn dies(self, gz: List[u8], closes: Arc[imm, Atomic[u64]], n: usize, count: u64, pool: ChunkPool,
       done: OneshotSender[Took]) {
     var d = done;
-    var took = Took(0u64, false, false);
+    var took = Took(0u64, false);
     let source = ahead(Uni(quietSource(gz, Closer(closes))), n, Some[ChunkPool](pool.clone()));
-    var body, sum = digested(transformed(source, deflate.Inflater.make(deflate.Format.Gzip), n,
+    var body = digested(transformed(source, deflate.Inflater.make(deflate.Format.Gzip), n,
       Some[ChunkPool](pool.clone())), cryptohash.Sha256.make(), n, Some[ChunkPool](pool.clone()));
     while took.pieces < count {
       let step = await body.next(None[IoBuf]);
       match step {
-        case var Some(item) {
+        case var Yielded(item) {
           if item is Err { took.failed = true; }
           took.pieces = took.pieces + 1u64;
         }
-        case is None { took.failed = true; took.pieces = count; }
+        case is Ended { took.failed = true; took.pieces = count; }
+        case is Stopped { took.failed = true; took.pieces = count; }
       }
     }
     _ = await aio.sleep(Duration.fromMillis(200i64));
@@ -208,7 +199,7 @@ actor Walker {
   }
 }
 
-fn noTook() Took { Took(999u64, true, false) }
+fn noTook() Took { Took(999u64, true) }
 
 // What came home: the source closed once, nothing lent of the pool, no more buffers lent than before
 fn settled(label: &Array[u8], closes: &Arc[imm, Atomic[u64]], wantCloses: u64, pool: &ChunkPool, before: u64) {
@@ -251,7 +242,6 @@ fn main() i32 {
     let t = rx.recv() || noTook();
     expectUInt(t.pieces, 3u64, "A: three pieces were taken");
     expect(!t.failed, "A: none a failure");
-    expect(t.digestErr, "A: the digest's Future answers an Err");
     settled("A: all is quiet, the source's wait cut", &closes, 1u64, &pool, before);
   }
 

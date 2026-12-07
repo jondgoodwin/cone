@@ -102,6 +102,44 @@ struct Strm is Move {
   waitRoom: Option[actors.ReplyOf[bool]];    // the walk waiting for 'held' to be taken
   limit: usize;              // a respond route's body limit (noBound: none; other routes' bodies are bounded elsewhere)
   received: usize;           // body bytes given to the generator, counted against 'limit'
+  trailers: Option[Arc[Mutex, TrailerCell]];   // a body that ends with trailers: where its walker leaves them
+}
+
+// Where the trailer fields a streamed body ended with wait for the connection to send them
+struct TrailerCell is Move {trailers: Option[HttpHeaders];}
+
+// A body that ends with trailers as the plain generator the walk steps: the pieces as they come, the trailers left in
+// the cell at the end, which then ends the generator. A body that fails or stops short of its end ends in an Err, never
+// in the end: a cut-off body is not whole
+async fn trailedWalk(var input: PieceGenWithEnd[HttpHeaders], cell: Arc[Mutex, TrailerCell])
+    yields fn(back: Option[IoBuf]) PieceItem {
+  var give = None[IoBuf];
+  give <-> back;
+  while true {
+    var b = None[IoBuf];
+    b <-> give;
+    let step = await input.next(b);
+    match step {
+      case var Yielded(item) {
+        let failed = item is Err;
+        yield item;
+        give <-> back;
+        if failed {return;}
+      }
+      case var Ended(t) {
+        // MUTANT: the trailers dropped
+        #if #defined("MUT_TRAILERS_DROPPED") {} #else {
+          let c = &mut *cell;
+          c.trailers = Some[HttpHeaders](t);
+        }
+        return;
+      }
+      case is Stopped {
+        yield Err[IoBuf, AnyError](AnyError.msg("actorhttp: the response body stopped before its end"));
+        return;
+      }
+    }
+  }
 }
 
 // A streamed request body the connection's end cut short: what had arrived and was not yet read, to be read
@@ -313,7 +351,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
       Deque[IoBuf](), false, false,
       None[actors.ReplyOf[Result[String, BodyError]]], 0usize, String(), noBody, old10,
       None[CancelGroup], None[actors.ReplyOf[Result[Option[IoBuf], BodyError]]], 0usize, None[PieceGen], false,
-      None[IoBuf], None[actors.ReplyOf[bool]], limit, 0usize);
+      None[IoBuf], None[actors.ReplyOf[bool]], limit, 0usize, None[Arc[Mutex, TrailerCell]]);
     if !streamed && body.isSized() && body.length > u64.from(args.cfg.maxBody) {
       rec.rejected = true;
     } else if returns && body.isSized() && body.length > u64.from(limit) {
@@ -580,7 +618,20 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
     var pieces = None[PieceGen];
     var declared = false;
     var length = 0u64;
+    var cell = None[Arc[Mutex, TrailerCell]];
     match &mut res.body {
+      case var &mut Trailed(s) {
+        var inner = None[PieceGenWithEnd[HttpHeaders]];
+        inner <-> s.pieces;
+        match inner {
+          case var Some(g) {
+            let made = Arc[Mutex, TrailerCell](TrailerCell(None[HttpHeaders]));
+            pieces = Some[PieceGen](Uni(trailedWalk(g, made)));
+            cell = Some[Arc[Mutex, TrailerCell]](made);
+          }
+          else {}
+        }
+      }
       case var &mut Bytes(b) {data <-> b.data;}
       case var &mut Streamed(s) {pieces <-> s.pieces;}
       case var &mut Sized(s) {
@@ -591,7 +642,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
       else {}
     }
     match pieces {
-      case var Some(g) {self.startWalk(sc, host, stream, rid, head, g, declared, length);}
+      case var Some(g) {self.startWalk(sc, host, stream, rid, head, g, declared, length, cell);}
       else {
         self.served(rid);
         self.xRespond(sc, host, stream, rid, head, data);
@@ -605,7 +656,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
   // the generator is dropped unwalked. A request that asked for '100 Continue' and has not had it gets it before the
   // head, unless its body was given up: after the head no interim may go, and the walk may read the request's body
   fn startWalk(self: &mut, sc: &mut C, host: ExchangeHost, stream: u32, rid: u64, head: ResponseHead,
-      pieces: PieceGen, declared: bool, length: u64) {
+      pieces: PieceGen, declared: bool, length: u64, cell: Option[Arc[Mutex, TrailerCell]]) {
     let st = head.status;
     var bare = st == 204u16 || st == 304u16;
     var isHead = false;
@@ -641,6 +692,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
         r.sized = declared;
         r.length = length;
         r.written = 0u64;
+        r.trailers = cell;
         r.walk = Some[PieceGen](pieces);
       }
       else {}
@@ -770,7 +822,23 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
         // MUTANT: the end before the declared length finishes as whole
         #if #defined("MUT_SIZED_SHORT_WHOLE") {short = false;}
         if short {return self.breakBody(sc, host, stream);}
-        sc.finish(stream);
+        var trailers = None[HttpHeaders];
+        match streams.getMut(&stream) {
+          case let Some(r) {
+            match &r.trailers {
+              case let &Some(cell) {
+                let c = &mut **cell;
+                trailers <-> c.trailers;
+              }
+              else {}
+            }
+          }
+          else {}
+        }
+        match trailers {
+          case var Some(t) {sc.finishWith(stream, t);}
+          else {sc.finish(stream);}
+        }
         self.completeStream(sc, host, stream);
         walkOver
       }

@@ -280,8 +280,9 @@
 // walked or not, gives the fetch up: HTTP/2 and 3 reset the stream, the other
 // streams untouched; HTTP/1.1 closes the connection, unless the rest of the
 // body has already arrived, when it is dropped and the connection kept.
-// TRAILERS received are kept by the connection; there is no call to read them
-// yet.
+// TRAILERS received are read as the body's end value: BodyStream.bodyWithTrailers
+// ends with them once the last piece is read, and a body that failed or was cut ends in
+// its error, never in trailers (tests/trailers.cone).
 // A SHORT POOL. A client connection over TCP reads with no buffer of its own
 // (aio's READS WITH NO BUFFER), so a receive the buffer pool refuses is not a
 // failure: it waits for room, the bytes left in the socket, and the fetch's
@@ -455,7 +456,7 @@
 //     so the peer does not stall; once the response is whole the rest is treated as a body not taken is below.
 // A response is 'HttpResponse.empty(status)', 'HttpResponse.bytes(status, data)' or 'HttpResponse.of(head, data)',
 // its 'head' the handler's to change; a returned head with a status outside 200..599 or a framing field is answered
-// 500. IT CANNOT SEND TRAILERS YET.
+// 500. A response with trailers is 'HttpResponse.streamWithTrailers' (below).
 // A STREAMED RESPONSE BODY. 'HttpResponse.stream(head, pieces)' is a response whose body is a generator the connection
 // walks once the head has gone: a stages.PieceGen, two-way async, yielding Result[IoBuf, AnyError], which is what
 // 'req.body.pieces()', every stage of 'stages' and an HttpClient's 'BodyStream.body' are. A program's own is wrapped:
@@ -631,7 +632,7 @@ import aio use IoLimits, UdpSocket, UdpSender;
 import actors;
 import cancelgroups use Wakeup, Cancelled;
 import diag;
-import stages use PieceGen, PieceItem, cutError;
+import stages use PieceGen, PieceGenWithEnd, PieceItem, cutError;
 import streams;
 let liveConns: Atomic[u64];      // routedserver.cone: ConnActors alive
 let liveServers: Atomic[u64];    // ...and ServerActors

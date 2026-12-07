@@ -89,14 +89,30 @@ fn storedThenMatched() i32 {
 
 // Through a lock, the borrow made through it is the only way in while it is held, so the
 // '&uni' read there is reached by no one else, and the view survives a call that is
-// handed another list to change (compiled, not run). The borrow of the lock is a read-only
-// one here: a '&mut' one makes the view one read through a 'mut' borrow of the '&uni'
-// (collection_flow_store_ref_second_name), where any call that could reach a list is refused
+// handed another list to change: 7 + 7 + the 2 pushed, the borrow of the lock a '&mut' one, which a view
+// through an ordinary 'mut' borrow of a '&uni' is not (collection_flow_store_ref_second_name),
+// and then a read-only one
 fn locked(o: Arc[Mutex, &uni List[i32]], k: &mut List[i32]) i32 {
+  let g = &mut *o;
+  let v = &(**g)[0usize];
+  k.push(1i32);
+  *v
+}
+
+fn lockedRead(o: Arc[Mutex, &uni List[i32]], k: &mut List[i32]) i32 {
   let g = &*o;
   let v = &(**g)[0usize];
   k.push(1i32);
   *v
+}
+
+fn lockedBoth() i32 {
+  var l = listOf(7i32);
+  var k = List[i32]();
+  let o = Arc[Mutex, &uni List[i32]](&uni l);
+  let a = locked(o, &mut k);
+  let b = lockedRead(o, &mut k);
+  a + b + i32.from(k.len())
 }
 
 // A compound assignment through a held '&uni' whose right side only reads, or was made
@@ -114,4 +130,5 @@ fn main() {
   printInt(i64.from(otherList())); printStr("\n");
   printInt(i64.from(readOther())); printStr("\n");
   printInt(i64.from(storedThenMatched())); printStr("\n");
+  printInt(i64.from(lockedBoth())); printStr("\n");
 }

@@ -6145,6 +6145,34 @@ static int pwLeavesOwners(uint32_t entry) {
         || (!(entry & LoanFar) && loanSharedWriters(loanOf(entry)));
 }
 
+// Is every 'cont' a value of the struct 'lent' leads to one of its own fields, held by value:
+// no other field reaches one by any way, and a 'cont' reaches no other? Then a borrow into
+// one, handed out of what lends 'lent', is into a field of that struct, as one taken through
+// the field is ('x.label.view()', loanShapeOwnerSet): a call reshapes it only by reaching a
+// 'lent', or by a reference or pointer that points at a 'cont' (reshapeCall, 'owner'). The
+// same type held by any other struct is another value. Not asked of a trait, nor of a type
+// with a base, whose fields a reference to the trait or base reaches
+static int pwFieldsAloneHold(INode *lent, INode *cont) {
+    if (lent == NULL || lent->tag != StructTag || (lent->flags & TraitType) || ((StructNode *)lent)->basetrait
+            || cont->tag != StructTag || (cont->flags & TraitType))
+        return 0;
+    INode **nodesp;
+    uint32_t cnt;
+    for (nodelistFor(&((StructNode *)cont)->fields, cnt, nodesp)) {
+        if (reshapeReach(((IExpNode *)*nodesp)->vtype, cont, 0))
+            return 0;
+    }
+    int held = 0;
+    for (nodelistFor(&((StructNode *)lent)->fields, cnt, nodesp)) {
+        INode *ftype = itypeGetTypeDcl(((IExpNode *)*nodesp)->vtype);
+        if (ftype == cont)
+            held = 1;
+        else if (reshapeReach(ftype, cont, 0))
+            return 0;
+    }
+    return held;
+}
+
 // What a call hands out may point into storage that what an argument lends owns: a list's
 // block in a field of the struct lent, an owner's value, an enum's payload. The argument's
 // loan keeps that place alive, but where it leaves writers (a 'mut' borrow of a local, or a
@@ -6215,6 +6243,10 @@ static PathSet *pwReachOwned(FnCallNode *call, uint32_t argi, INode *ptype, INod
         // one is of the argument's first loan, a caller's where the argument is a parameter,
         // which a store by the parameter's own name is not asked of
         int shared = !fixed && !(carried->ids[i] & LoanFar) && loanSharedWriters(base);
+        // A view into a struct lent by '&', which a call reaching a loan of a shared path may
+        // hand out, has the struct as its owner where its own fields alone hold the container
+        // (pwFieldsAloneHold), as a view taken through the field has (row 1041)
+        INode *root = ptype->tag == RefTag && pwIsBorrowed(ptype) && !loanUniqAlias(base) ? lent : NULL;
         for (uint32_t k = 0; k < nfound; ++k) {
             int owner = !fixed && reshapeIsOwner(found[k]);
             // The walk counts every owner of a trait object, whose contents are unknown. One
@@ -6245,6 +6277,8 @@ static PathSet *pwReachOwned(FnCallNode *call, uint32_t argi, INode *ptype, INod
                             loanShapeOwnerSet(id, parent[k], 1);
                     }
                 }
+                if (id && loanShapeOwner(id) == NULL && pwFieldsAloneHold(root, found[k]))
+                    loanShapeOwnerSet(id, root, 1);
             }
         }
         if (handed && others && !followed) {

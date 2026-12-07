@@ -543,6 +543,26 @@ pub struct ServerConn is Move, ServerProto {
     self.updatePause();
   }
 
+  // The body is whole, and these trailer fields follow it: HTTP/2 sends them in a closing HEADERS frame, HTTP/1.1 after
+  // the last chunk. A response that is not chunked (an HTTP/1.0 peer's, or one with a length) cannot carry them: they are
+  // not sent, and the body is finished as it is
+  pub fn finishWith(self: &mut, stream: u32, trailers: HttpHeaders, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
+    if isH2 {
+      match &mut h2 {
+        case var &mut Some(h) {h.finishWith(stream, trailers, file, line);}
+        else {}
+      }
+    } else {
+      if core.writingChunked() {
+        core.finishWith(trailers, file, line);
+      } else {
+        core.finish(file, line);
+      }
+      self.responseWhole();
+    }
+    self.updatePause();
+  }
+
   // The program is done with n bytes of body that Data events handed it
   pub fn release(self: &mut, stream: u32, n: usize) {
     if isH2 {

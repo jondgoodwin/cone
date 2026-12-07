@@ -46,6 +46,7 @@ typedef struct BuildDesc {
 typedef struct GenSig {
     char *parms, *parmsend;     // The parameter list: its '(' to just past its ')'
     char *ytype, *ytypeend;     // The type after 'yields'
+    char *etype, *etypeend;     // The type after 'ends', the value the generator ends with; NULL where it ends with none
     char *tparms, *tparmsend;   // The function's own type parameters, between its '[' and ']'; NULL where none
     Nodes *tnames;              // Their names (GenVarDclNode)
     Name *stepname;             // A two-way generator's step parameter, 'yields fn(x: T) Y'; NULL for a one-way one
@@ -65,6 +66,11 @@ typedef struct GenCtx {
     Name *stepname;         // A two-way generator's step parameter as the body names it, else NULL
     Name *stepin;           // and the name of 'next''s parameter that carries each input into it
     char *ytype, *ytypeend; // A 'yields' closure's, which has no 'some' or 'none' of its own: the type after 'yields', as written
+    // A generator that ends with a value ('ends E'): 'return v' hands the caller
+    // 'Ended(v)', made by 'end' (a closure's from 'etype', as written)
+    int ends;
+    Name *end;
+    char *etype, *etypeend;
 } GenCtx;
 
 // Where a field's or a parameter's type and default value are written, which
@@ -145,6 +151,9 @@ typedef struct ParseState {
     // The struct being read: where its type parameters are written, between its
     // '[' and ']', which a generator method copies (parsegen.c); NULL where none
     char *tparms, *tparmsend;
+    // Non-zero while the walk written for a 'yield each' with no 'else' is read: its
+    // patterns are marked with it (NameUseNode's 'yieldeach', YieldEachDrops or Keeps)
+    uint8_t yieldeach;
     // The names the function being read declared so far (parameters, 'let's, arm
     // bindings), nested functions' included until each ends. An '&fn' literal
     // takes a copy, to tell its reader that a name it cannot see is one of these
@@ -187,6 +196,10 @@ INode *parseGenName(ParseState *parse, NameUseNode *use);
 INode *parseYield(ParseState *parse);
 // The call giving a generator's 'None', which its 'return' and the end of its body hand the caller
 INode *parseGenNone(ParseState *parse);
+// The call giving 'Ended(value)', what 'return value' hands the caller of a generator that ends with one
+INode *parseGenEndValue(ParseState *parse, INode *value);
+// A loop's 'else', or, of an 'each', 'else let end'; NULL where there is none (parsefnflow.c)
+BlockNode *parseLoopElse(ParseState *parse, int isEach);
 // The step of a two-way generator, 'fn(x: T)' after 'yields', with the lexer on 'fn' (parsetype.c)
 void parseGenStepParm(ParseState *parse, GenSig *gensig);
 // A closure written 'fn () [..] yields T { .. }', an inline generator (closure.h): the

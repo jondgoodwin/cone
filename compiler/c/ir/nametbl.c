@@ -183,6 +183,7 @@ void nametblInit() {
     lazyName = nametblFind("lazy", 4);
     typeWordName = nametblFind("type", 4);
     yieldsName = nametblFind("yields", 6);
+    endsName = nametblFind("ends", 4);
     nextName = nametblFind("next", 4);
     tagName = nametblFind("tag", 3);
 
@@ -263,6 +264,7 @@ void nametblInit() {
     reportName = nametblFind("report", 6);
 
     allocMethodName = nametblFind("alloc", 5);
+    allocImmMethodName = nametblFind("allocImm", 8);
     allocRegionMethodName = nametblFind("allocRegion", 11);
     initMethodName = nametblFind("init", 4);
     aliasRefMethodName = nametblFind("aliasRef", 8);

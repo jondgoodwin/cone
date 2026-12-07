@@ -1,0 +1,129 @@
+// A read-only slice a call hands back of a place only a local holds is rooted at that local,
+// so a view taken through it stays good across a call that is not handed the local. 'add' is
+// called through a virtual reference, whose body is not seen, and its Sink reaches a shared
+// List[u8] it grows: such a call is assumed to reshape a List[u8] only where a view is reached
+// through a path other references share (collection_flow_slice_of_shared holds the refusals).
+
+mod collection_slice_of_local_root_success;
+
+import stdio use *;
+import collections use *;
+
+alias Bytes = List[u8];
+alias Files = List[Bytes];
+alias Log = Rc[mut, Bytes];
+
+struct Corpus { pub names: List[String]; pub data: Files;
+  pub fn files(self: &) &Array[Bytes] { self.data.view() }
+}
+struct Holder { pub ds: &Array[Bytes]; }
+
+trait Adder { pub fn add(self: &mut, d: &Array[u8]); }
+struct Sink is Adder { pub out: Log;
+  pub fn add(self: &mut, d: &Array[u8]) { self.out.push(u8.from(d.len)); }
+}
+
+fn passSlice(a: &Array[Bytes]) &Array[Bytes] { a }
+
+fn make() Corpus {
+  var names = List[String]();
+  names.push(String.from("a"));
+  names.push(String.from("bcde"));
+  var first = Bytes();
+  first.push(7u8);
+  first.push(8u8);
+  first.push(9u8);
+  var second = Bytes();
+  second.push(5u8);
+  second.push(6u8);
+  var data = Files();
+  data.push(first);
+  data.push(second);
+  Corpus(names, data)
+}
+
+fn named(a: &<mut Adder) {
+  var corpus = make();
+  let ds = corpus.data.view();
+  let d = ds[0usize].view();
+  a.add(d);
+  printInt(i64.from(d[2usize]));
+}
+
+fn inlined(a: &<mut Adder) {
+  var corpus = make();
+  a.add(corpus.data.view()[1usize].view());
+}
+
+fn method(a: &<mut Adder) {
+  var corpus = make();
+  let ds = corpus.files();
+  let d = ds[1usize].view();
+  a.add(d);
+  a.add(d);
+  printInt(i64.from(d[0usize]));
+}
+
+fn passed(a: &<mut Adder) {
+  var corpus = make();
+  let ds = passSlice(corpus.data.view());
+  a.add(ds[0usize].view());
+}
+
+fn held(a: &<mut Adder) {
+  var corpus = make();
+  let h = Holder(corpus.data.view());
+  let d = h.ds[0usize].view();
+  a.add(d);
+}
+
+fn picked(a: &<mut Adder, first: bool) {
+  var one = make();
+  var two = make();
+  let ds = if first { one.data.view() } else { two.data.view() };
+  let d = ds[1usize].view();
+  a.add(d);
+}
+
+fn walked(a: &<mut Adder) {
+  var corpus = make();
+  let ds = corpus.data.view();
+  each x in &*ds {
+    a.add(x.view());
+  }
+}
+
+// The shape of stages' arrival example: each view made and used around calls in a loop
+fn looped(a: &<mut Adder) {
+  var corpus = make();
+  var i = 0usize;
+  while i < corpus.names.len() {
+    let d = corpus.data.view()[i].view();
+    a.add(d);
+    a.add(corpus.names.view()[i].view().bytes());
+    a.add(d);
+    i += 1usize;
+  }
+  // the views are used up, so the local they were taken of may change
+  corpus.data.clear();
+  printInt(i64.from(corpus.data.len()));
+}
+
+fn main() {
+  let log = Log(Bytes());
+  var sink = Sink(log);
+  named(&mut sink);
+  inlined(&mut sink);
+  method(&mut sink);
+  passed(&mut sink);
+  held(&mut sink);
+  picked(&mut sink, true);
+  walked(&mut sink);
+  looped(&mut sink);
+  print <- " ";
+  var i = 0usize;
+  while i < log.len() {
+    printInt(i64.from(*log[i]));
+    i += 1usize;
+  }
+}
