@@ -34,7 +34,7 @@ fn newRig(maxOrigins: u32) Rig {
     closePcs: List[u32](), room: 0u64)
 }
 
-fn pump(r: &mut Rig) {
+fn pump(r: &uni Rig) {
   var did = true;
   while did {
     did = false;
@@ -60,7 +60,7 @@ fn pump(r: &mut Rig) {
 }
 
 // A GET to host n, begun
-fn ask(r: &mut Rig, n: u32) FetchId {
+fn ask(r: &uni Rig, n: u32) FetchId {
   var s = String.from("http://h");
   s.appendUInt(u64.from(n));
   s.append(".example/x");
@@ -70,7 +70,7 @@ fn ask(r: &mut Rig, n: u32) FetchId {
   id
 }
 
-fn finish(r: &mut Rig, id: FetchId) {
+fn finish(r: &uni Rig, id: FetchId) {
   var e = PoolEvent.make(PoolEventKind.Done);
   e.fetch = id;
   r.core.on(&e, &r.fk);
@@ -78,7 +78,7 @@ fn finish(r: &mut Rig, id: FetchId) {
 }
 
 // Every Close the core gave is answered with its connection's Closed
-fn closedAll(r: &mut Rig) {
+fn closedAll(r: &uni Rig) {
   var k = 0usize;
   while k < r.closePcs.len() {
     var e = PoolEvent.make(PoolEventKind.Closed);
@@ -96,8 +96,8 @@ fn flood() {
   var r = newRig(3u32);
   var n = 1u32;
   while n <= 10u32 {
-    let id = ask(&mut r, n);
-    finish(&mut r, id);
+    let id = ask(&uni r, n);
+    finish(&uni r, id);
     n = n + 1u32;
   }
   expectUInt(u64.from(r.core.originCount()), 3u64, "flood: three origins kept");
@@ -112,12 +112,12 @@ fn flood() {
   }
   expectBool(inOrder, true, "flood: the closes are the first seven origins' connections, least recently used first");
   // Their Closed events free the records, naming no origin; the pool carries on
-  closedAll(&mut r);
+  closedAll(&uni r);
   expectUInt(u64.from(r.core.originCount()), 3u64, "flood: after the Closed events, still three");
-  let again = ask(&mut r, 10u32);
+  let again = ask(&uni r, 10u32);
   expectUInt(u64.from(r.sendPcs.len()), 11u64, "flood: asked again, the last origin's idle connection is reused (a send, no open)");
   expectUInt(u64.from(r.closePcs.len()), 7u64, "flood: ...and nothing more was closed");
-  finish(&mut r, again);
+  finish(&uni r, again);
   expectUInt(u64.from(r.core.live()), 0u64, "flood: nothing left under way");
 }
 
@@ -125,36 +125,36 @@ fn flood() {
 // already closing is not dropped twice. At maxOrigins 2: at most 2 origins
 fn spares() {
   var r = newRig(2u32);
-  let held = ask(&mut r, 1u32);
-  let b = ask(&mut r, 2u32);
-  finish(&mut r, b);
-  let c = ask(&mut r, 3u32);
+  let held = ask(&uni r, 1u32);
+  let b = ask(&uni r, 2u32);
+  finish(&uni r, b);
+  let c = ask(&uni r, 3u32);
   expectUInt(u64.from(r.closePcs.len()), 1u64, "spares: origin 2's idle connection closed for origin 3");
   expectBool(*r.closePcs[0usize] == *r.sendPcs[1usize], true, "spares: ...not the busy one's");
   expectUInt(u64.from(r.core.originCount()), 2u64, "spares: two origins");
-  finish(&mut r, c);
+  finish(&uni r, c);
   // origin 2's connection is closing (its Closed not yet given): origin 4 closes origin 3's, once
-  let d = ask(&mut r, 4u32);
+  let d = ask(&uni r, 4u32);
   expectUInt(u64.from(r.closePcs.len()), 2u64, "spares: one more closed, the closing one not closed again");
   expectUInt(u64.from(r.core.originCount()), 2u64, "spares: still two origins");
-  closedAll(&mut r);
-  finish(&mut r, d);
-  finish(&mut r, held);
+  closedAll(&uni r);
+  finish(&uni r, d);
+  finish(&uni r, held);
   expectUInt(u64.from(r.core.live()), 0u64, "spares: all answered");
 }
 
 // At maxOrigins 1 a hop's earlier origin is still named when the next is made: two origins then, one after
 fn onlyOne() {
   var r = newRig(1u32);
-  let a = ask(&mut r, 1u32);
-  let b = ask(&mut r, 2u32);
+  let a = ask(&uni r, 1u32);
+  let b = ask(&uni r, 2u32);
   expectUInt(u64.from(r.core.originCount()), 2u64, "one: with the first fetch under way, two origins (maxOrigins + 1)");
-  finish(&mut r, a);
-  finish(&mut r, b);
-  let c = ask(&mut r, 3u32);
+  finish(&uni r, a);
+  finish(&uni r, b);
+  let c = ask(&uni r, 3u32);
   expectUInt(u64.from(r.core.originCount()), 1u64, "one: with nothing else under way, only the new fetch's origin");
   expectUInt(u64.from(r.closePcs.len()), 2u64, "one: both idle origins' connections were closed");
-  finish(&mut r, c);
+  finish(&uni r, c);
 }
 
 fn main() i32 {

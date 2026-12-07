@@ -46,7 +46,7 @@ fn server() Srv {
     methods: List[Method](), targets: List[String](), bodies: List[String]())
 }
 
-fn listen(sv: &mut Srv, lp: &mut Loop) u16 {
+fn listen(sv: &uni Srv, lp: &uni Loop) u16 {
   var port = 0u16;
   match sv.drv.listen(lp, SocketAddr.localhost(0u16), httpconn.Sink.Here(tokSrv)) {
     case let Ok(r) {
@@ -60,7 +60,7 @@ fn listen(sv: &mut Srv, lp: &mut Loop) u16 {
   port
 }
 
-fn reply(sv: &mut Srv, req: httpconn.ReqId, head: bool, status: u16, body: &Array[u8]) {
+fn reply(sv: &uni Srv, req: httpconn.ReqId, head: bool, status: u16, body: &Array[u8]) {
   sv.drv.respond(req, ResponseHead.make(status), BodyLength.sized(u64.from(body.len)));
   if body.len > 0usize && !head {
     var b = IoBuf(body.len);
@@ -71,7 +71,7 @@ fn reply(sv: &mut Srv, req: httpconn.ReqId, head: bool, status: u16, body: &Arra
 }
 
 // The answer to request k, read whole
-fn answer(sv: &mut Srv, lp: &mut Loop, k: usize) {
+fn answer(sv: &uni Srv, lp: &uni Loop, k: usize) {
   let req = *sv.reqs[k];
   let target = sv.targets[k].clone();
   let t = target.view();
@@ -97,7 +97,7 @@ fn findReq(sv: &Srv, req: httpconn.ReqId) usize {
   sv.reqs.len()
 }
 
-fn forget(sv: &mut Srv, k: usize) {
+fn forget(sv: &uni Srv, k: usize) {
   let last = sv.reqs.len() - 1usize;
   sv.reqs.swap(k, last);
   sv.methods.swap(k, last);
@@ -109,7 +109,7 @@ fn forget(sv: &mut Srv, k: usize) {
   sv.bodies.pop();
 }
 
-fn serve(sv: &mut Srv, lp: &mut Loop, e: &mut httpconn.Event) {
+fn serve(sv: &uni Srv, lp: &uni Loop, e: &uni httpconn.Event) {
   let kind = e.kind;
   if kind == httpconn.EventKind.Accepted {
     sv.accepted = sv.accepted + 1u64;
@@ -125,7 +125,7 @@ fn serve(sv: &mut Srv, lp: &mut Loop, e: &mut httpconn.Event) {
     sv.bodies.push(String());
   } else if kind == httpconn.EventKind.Data {
     let k = findReq(sv, e.req);
-    if k < sv.reqs.len() {(&mut sv.bodies[k]).appendBytes(e.buf.view());}
+    if k < sv.reqs.len() {(&uni sv.bodies[k]).appendBytes(e.buf.view());}
     sv.drv.release(e.req, e.buf.len());
   } else if kind == httpconn.EventKind.End {
     let k = findReq(sv, e.req);
@@ -138,7 +138,7 @@ fn serve(sv: &mut Srv, lp: &mut Loop, e: &mut httpconn.Event) {
 
 // One turn of the loop: the client's completions to it, the server's to
 // its driver; the server's events answered; the client's appended to out
-fn step(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, out: &uni List[Event], until: Instant) {
+fn step(cl: &uni Client, sv: &uni Srv, lp: &uni Loop, out: &uni List[Event], until: Instant) {
   var sevs = List[httpconn.Event]();
   cl.pump(lp, out);
   sv.drv.pump(lp, &uni sevs);
@@ -149,10 +149,10 @@ fn step(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, out: &uni List[Event], unt
   if b < limit {limit = b;}
   if out.len() > 0usize || sevs.len() > 0usize {limit = Instant();}
   var comps = List[Completion]();
-  lp.poll(limit, &mut comps);
+  lp.poll(limit, &uni comps);
   var k = 0usize;
   while k < comps.len() {
-    let c = &mut comps[k];
+    let c = &uni comps[k];
     if !cl.complete(lp, c) {sv.drv.complete(lp, c);}
     k = k + 1usize;
   }
@@ -160,7 +160,7 @@ fn step(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, out: &uni List[Event], unt
   sv.drv.pump(lp, &uni sevs);
   k = 0usize;
   while k < sevs.len() {
-    serve(sv, lp, &mut sevs[k]);
+    serve(sv, lp, &uni sevs[k]);
     k = k + 1usize;
   }
   cl.pump(lp, out);
@@ -190,7 +190,7 @@ fn seen() Seen {
     last: EventKind.Done, failure: String(), stage: Stage.Url, unsentOnly: false, noRespOnly: false, unsentNoResp: false, timing: Timing.zero())
 }
 
-fn note(cl: &mut Client, s: &mut Seen, e: &mut Event) {
+fn note(cl: &uni Client, s: &uni Seen, e: &uni Event) {
   let n = String() <- toDebug(&e.kind);
   s.kinds.appendByte(n.view()[0usize]);
   if e.kind == EventKind.Response {
@@ -225,7 +225,7 @@ fn numberAt(text: &str, at: usize) u32 {
 }
 
 // Drive until fetch id has its final answer, its events noted in s
-fn finishOf(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, id: FetchId, s: &mut Seen) {
+fn finishOf(cl: &uni Client, sv: &uni Srv, lp: &uni Loop, id: FetchId, s: &uni Seen) {
   var out = List[Event]();
   let giveUp = Instant.now() + Duration.fromSeconds(10i64);
   let before = s.finals;
@@ -233,7 +233,7 @@ fn finishOf(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, id: FetchId, s: &mut S
     step(cl, sv, lp, &uni out, giveUp);
     var k = 0usize;
     while k < out.len() {
-      let e = &mut out[k];
+      let e = &uni out[k];
       if e.id == id {note(cl, s, e);}
       k = k + 1usize;
     }
@@ -247,7 +247,7 @@ var @threadlocal peakOpen = 0u32;
 
 // Drive until n final answers have come, every Data released: how many
 // were Done, and each failure's message in fails
-fn drain(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, n: u64, fails: &mut List[String]) u64 {
+fn drain(cl: &uni Client, sv: &uni Srv, lp: &uni Loop, n: u64, fails: &uni List[String]) u64 {
   var out = List[Event]();
   var dones = 0u64;
   var finals = 0u64;
@@ -258,7 +258,7 @@ fn drain(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, n: u64, fails: &mut List[
     if o > peakOpen {peakOpen = o;}
     var j = 0usize;
     while j < out.len() {
-      let e = &mut out[j];
+      let e = &uni out[j];
       if e.kind == EventKind.Data {cl.release(e.id, e.buf.len());}
       if e.isTerminal() {
         finals = finals + 1u64;
@@ -274,7 +274,7 @@ fn drain(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, n: u64, fails: &mut List[
 }
 
 // Drive for a while
-fn idleFor(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, d: Duration) {
+fn idleFor(cl: &uni Client, sv: &uni Srv, lp: &uni Loop, d: Duration) {
   var out = List[Event]();
   let until = Instant.now() + d;
   while Instant.now() < until {
@@ -285,7 +285,7 @@ fn idleFor(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, d: Duration) {
 
 // A client's every fetch cancelled and connection reset, and the server's
 // side seen to close
-fn finish(cl: &mut Client, sv: &mut Srv, lp: &mut Loop) {
+fn finish(cl: &uni Client, sv: &uni Srv, lp: &uni Loop) {
   cl.abortAll(lp);
   idleFor(cl, sv, lp, Duration.fromMillis(50i64));
 }
@@ -300,8 +300,8 @@ fn url(port: u16, path: &str) String {
 fn main() i32 {
   var lp = Loop.mustMake();
   var sv = server();
-  let port = listen(&mut sv, &mut lp);
-  let port2 = listen(&mut sv, &mut lp);
+  let port = listen(&uni sv, &uni lp);
+  let port2 = listen(&uni sv, &uni lp);
   require(port != 0u16 && port2 != 0u16, "the server listens on two ports: two origins");
   var fails = List[String]();
 
@@ -313,9 +313,9 @@ fn main() i32 {
 
     // A GET: Response, Data, End, Done, in that order
     var s = seen();
-    let id = cl.get(&mut lp, url(port, "/hello").view(), Sink.Here(1u64));
+    let id = cl.get(&uni lp, url(port, "/hello").view(), Sink.Here(1u64));
     expect(cl.isLive(id), "a fetch's id names it until its answer");
-    finishOf(&mut cl, &mut sv, &mut lp, id, &mut s);
+    finishOf(&uni cl, &uni sv, &uni lp, id, &uni s);
     expectStr(s.kinds.view(), "RDED", "a GET's events: Response, Data, End, Done");
     expectUInt(u64.from(s.status), 200u64, "200");
     expectStr(s.body.view(), "hello", "its body");
@@ -331,8 +331,8 @@ fn main() i32 {
     var reusedAll = true;
     while k < 4u32 {
       var t = seen();
-      let i = cl.get(&mut lp, url(port, "/hello").view(), Sink.Here(1u64));
-      finishOf(&mut cl, &mut sv, &mut lp, i, &mut t);
+      let i = cl.get(&uni lp, url(port, "/hello").view(), Sink.Here(1u64));
+      finishOf(&uni cl, &uni sv, &uni lp, i, &uni t);
       if !(t.last == EventKind.Done && t.timing.reused) {reusedAll = false;}
       k = k + 1u32;
     }
@@ -349,48 +349,48 @@ fn main() i32 {
     var post = Request.make("POST", url(port, "/echo").view());
     post.body = String.from("a body sent whole");
     post.headers.add("Content-Type", "text/plain");
-    let pid = cl.send(&mut lp, post, Sink.Here(2u64));
-    finishOf(&mut cl, &mut sv, &mut lp, pid, &mut p);
+    let pid = cl.send(&uni lp, post, Sink.Here(2u64));
+    finishOf(&uni cl, &uni sv, &uni lp, pid, &uni p);
     expectStr(p.body.view(), "POST a body sent whole", "POST: the body echoed");
 
     // HEAD and 204: no body
     var h = seen();
-    let hid = cl.send(&mut lp, Request.make("HEAD", url(port, "/hello").view()), Sink.Here(3u64));
-    finishOf(&mut cl, &mut sv, &mut lp, hid, &mut h);
+    let hid = cl.send(&uni lp, Request.make("HEAD", url(port, "/hello").view()), Sink.Here(3u64));
+    finishOf(&uni cl, &uni sv, &uni lp, hid, &uni h);
     expectStr(h.kinds.view(), "RED", "HEAD: Response, End, Done");
     var n = seen();
-    let nid = cl.get(&mut lp, url(port, "/nobody").view(), Sink.Here(3u64));
-    finishOf(&mut cl, &mut sv, &mut lp, nid, &mut n);
+    let nid = cl.get(&uni lp, url(port, "/nobody").view(), Sink.Here(3u64));
+    finishOf(&uni cl, &uni sv, &uni lp, nid, &uni n);
     expectUInt(u64.from(n.status), 204u64, "204");
     expectStr(n.kinds.view(), "RED", "204: Response, End, Done");
 
     // Refused at once: a URL that does not parse, another scheme
     var b = seen();
-    let bid = cl.get(&mut lp, "http://[::1/", Sink.Here(4u64));
-    finishOf(&mut cl, &mut sv, &mut lp, bid, &mut b);
+    let bid = cl.get(&uni lp, "http://[::1/", Sink.Here(4u64));
+    finishOf(&uni cl, &uni sv, &uni lp, bid, &uni b);
     expectStr(b.kinds.view(), "F", "a bad URL: Failed alone");
     expect(b.stage == Stage.Url, "...at Stage.Url");
     expectStr(b.failure.view(), "url: malformed: url: an IPv6 address in a URL ends with ']' (at 7)", "...saying why");
     var f = seen();
-    let fid = cl.get(&mut lp, "ftp://example.com/x", Sink.Here(4u64));
-    finishOf(&mut cl, &mut sv, &mut lp, fid, &mut f);
+    let fid = cl.get(&uni lp, "ftp://example.com/x", Sink.Here(4u64));
+    finishOf(&uni cl, &uni sv, &uni lp, fid, &uni f);
     expectStr(f.failure.view(), "url: malformed: only http and https URLs are fetched", "ftp: refused");
 
     // The per-origin limit: ten at once, two connections
     k = 0u32;
     while k < 10u32 {
-      cl.get(&mut lp, url(port, "/hello").view(), Sink.Here(5u64));
+      cl.get(&uni lp, url(port, "/hello").view(), Sink.Here(5u64));
       k = k + 1u32;
     }
     expectUInt(u64.from(cl.queued()), 10u64, "ten wait before the client is driven");
-    expectUInt(drain(&mut cl, &mut sv, &mut lp, 10u64, &mut fails), 10u64, "ten Done");
+    expectUInt(drain(&uni cl, &uni sv, &uni lp, 10u64, &uni fails), 10u64, "ten Done");
     expectUInt(sv.maxOpen, 2u64, "never more than two connections at once");
     expectUInt(sv.accepted, 2u64, "...the one kept, and one more");
     let st2 = cl.stats();
     expectUInt(st2.fetches, st2.done + st2.failed + st2.cancelled + st2.timedOut,
       "every fetch has had its one final answer");
     expectUInt(st2.refused, 2u64, "two refused at once");
-    finish(&mut cl, &mut sv, &mut lp);
+    finish(&uni cl, &uni sv, &uni lp);
   }
 
   // ---- A full queue ----
@@ -398,15 +398,15 @@ fn main() i32 {
     var cfg = Config.make();
     cfg.maxQueued = 2u32;
     var cl = Client.make(cfg);
-    cl.get(&mut lp, url(port, "/hello").view(), Sink.Here(1u64));
-    cl.get(&mut lp, url(port, "/hello").view(), Sink.Here(1u64));
+    cl.get(&uni lp, url(port, "/hello").view(), Sink.Here(1u64));
+    cl.get(&uni lp, url(port, "/hello").view(), Sink.Here(1u64));
     var q = seen();
-    let qid = cl.get(&mut lp, url(port, "/hello").view(), Sink.Here(1u64));
-    finishOf(&mut cl, &mut sv, &mut lp, qid, &mut q);
+    let qid = cl.get(&uni lp, url(port, "/hello").view(), Sink.Here(1u64));
+    finishOf(&uni cl, &uni sv, &uni lp, qid, &uni q);
     expect(q.last == EventKind.Failed && q.stage == Stage.Queue, "the third: Failed, Stage.Queue");
     expectStr(q.failure.view(), "queue: too large: maxQueued requests already wait for a connection", "...saying why");
-    expectUInt(drain(&mut cl, &mut sv, &mut lp, 2u64, &mut fails), 2u64, "the two before it Done");
-    finish(&mut cl, &mut sv, &mut lp);
+    expectUInt(drain(&uni cl, &uni sv, &uni lp, 2u64, &uni fails), 2u64, "the two before it Done");
+    finish(&uni cl, &uni sv, &uni lp);
   }
 
   // ---- The total limit across two origins ----
@@ -417,12 +417,12 @@ fn main() i32 {
     var cl = Client.make(cfg);
     var k = 0u32;
     while k < 6u32 {
-      cl.get(&mut lp, url(port, "/hello").view(), Sink.Here(1u64));
-      cl.get(&mut lp, url(port2, "/hello").view(), Sink.Here(1u64));
+      cl.get(&uni lp, url(port, "/hello").view(), Sink.Here(1u64));
+      cl.get(&uni lp, url(port2, "/hello").view(), Sink.Here(1u64));
       k = k + 1u32;
     }
     peakOpen = 0u32;
-    expectUInt(drain(&mut cl, &mut sv, &mut lp, 12u64, &mut fails), 12u64, "twelve Done, over two origins");
+    expectUInt(drain(&uni cl, &uni sv, &uni lp, 12u64, &uni fails), 12u64, "twelve Done, over two origins");
     expectUInt(u64.from(peakOpen), 4u64, "four connections open at the most, the total");
     // The first origin's first fetch is first, so it gets its three; the
     // other its one, and, once the first's queue is empty, the first's idle
@@ -435,30 +435,30 @@ fn main() i32 {
     // A third origin: the total is reached, so an idle connection is closed for it
     var t = seen();
     let closedBefore = s3.closed;
-    let tid = cl.get(&mut lp, "http://127.0.0.1:1/x", Sink.Here(2u64));
-    finishOf(&mut cl, &mut sv, &mut lp, tid, &mut t);
+    let tid = cl.get(&uni lp, "http://127.0.0.1:1/x", Sink.Here(2u64));
+    finishOf(&uni cl, &uni sv, &uni lp, tid, &uni t);
     // Linux refuses the connect at once, so the idle connection's close may
     // still be on its way when the fetch has failed: drive until it lands
     let landBy = Instant.now() + Duration.fromSeconds(2i64);
     while cl.stats().closed - closedBefore < 2u64 && Instant.now() < landBy {
-      idleFor(&mut cl, &mut sv, &mut lp, Duration.fromMillis(5i64));
+      idleFor(&uni cl, &uni sv, &uni lp, Duration.fromMillis(5i64));
     }
     expectUInt(cl.stats().closed - closedBefore, 2u64, "an idle connection closed to make room, and the failed one");
     expect(t.last == EventKind.Failed && t.stage == Stage.Connect, "nothing listens on port 1: Failed connecting");
     expect(t.unsentOnly, "...unsent");
     expect(t.noRespOnly, "...noResponse");
     expect(t.unsentNoResp, "...and says its request was never sent (unsent, noResponse)");
-    finish(&mut cl, &mut sv, &mut lp);
+    finish(&uni cl, &uni sv, &uni lp);
   }
 
   // ---- A connection that cannot be made fails all that wait for it ----
   {
     var cl = Client.make(Config.make());
-    let a = cl.get(&mut lp, "http://127.0.0.1:1/a", Sink.Here(1u64));
-    cl.get(&mut lp, "http://127.0.0.1:1/b", Sink.Here(1u64));
-    cl.get(&mut lp, "http://127.0.0.1:1/c", Sink.Here(1u64));
+    let a = cl.get(&uni lp, "http://127.0.0.1:1/a", Sink.Here(1u64));
+    cl.get(&uni lp, "http://127.0.0.1:1/b", Sink.Here(1u64));
+    cl.get(&uni lp, "http://127.0.0.1:1/c", Sink.Here(1u64));
     var fl = List[String]();
-    expectUInt(drain(&mut cl, &mut sv, &mut lp, 3u64, &mut fl), 0u64, "three to a port no one listens on: none Done");
+    expectUInt(drain(&uni cl, &uni sv, &uni lp, 3u64, &uni fl), 0u64, "three to a port no one listens on: none Done");
     expectUInt(u64.from(fl.len()), 3u64, "...all three Failed");
     // The message names the kind and keeps the system's own number (1225
     // on Windows, 111 on Linux), which reads as that kind on both
@@ -468,7 +468,7 @@ fn main() i32 {
       "...connecting, refused: ConnectionRefused");
     expect(!fl[0usize].contains("Windows error"), "...whichever system it ran on");
     expectUInt(cl.stats().connects, 3u64, "three connections tried, one for each");
-    finish(&mut cl, &mut sv, &mut lp);
+    finish(&uni cl, &uni sv, &uni lp);
   }
 
   // ---- The idle timeout ----
@@ -477,16 +477,16 @@ fn main() i32 {
     cfg.idleTimeout = Duration.fromMillis(100i64);
     var cl = Client.make(cfg);
     var s = seen();
-    let i1 = cl.get(&mut lp, url(port, "/hello").view(), Sink.Here(1u64));
-    finishOf(&mut cl, &mut sv, &mut lp, i1, &mut s);
+    let i1 = cl.get(&uni lp, url(port, "/hello").view(), Sink.Here(1u64));
+    finishOf(&uni cl, &uni sv, &uni lp, i1, &uni s);
     expectUInt(u64.from(cl.stats().idleNow), 1u64, "idle after its GET");
-    idleFor(&mut cl, &mut sv, &mut lp, Duration.fromMillis(300i64));
+    idleFor(&uni cl, &uni sv, &uni lp, Duration.fromMillis(300i64));
     expectUInt(u64.from(cl.stats().openNow), 0u64, "closed once idle past idleTimeout");
     var s2 = seen();
-    let i2 = cl.get(&mut lp, url(port, "/hello").view(), Sink.Here(1u64));
-    finishOf(&mut cl, &mut sv, &mut lp, i2, &mut s2);
+    let i2 = cl.get(&uni lp, url(port, "/hello").view(), Sink.Here(1u64));
+    finishOf(&uni cl, &uni sv, &uni lp, i2, &uni s2);
     expect(s2.last == EventKind.Done && !s2.timing.reused, "the next GET on a new connection");
-    finish(&mut cl, &mut sv, &mut lp);
+    finish(&uni cl, &uni sv, &uni lp);
   }
 
   // ---- The defaults ----
@@ -506,12 +506,12 @@ fn main() i32 {
     var cl = Client.make(Config.make());
     var k = 0u32;
     while k < 20u32 {
-      cl.get(&mut lp, url(port, "/hello").view(), Sink.Here(1u64));
+      cl.get(&uni lp, url(port, "/hello").view(), Sink.Here(1u64));
       k = k + 1u32;
     }
-    expectUInt(drain(&mut cl, &mut sv, &mut lp, 20u64, &mut fails), 20u64, "twenty at once: Done");
+    expectUInt(drain(&uni cl, &uni sv, &uni lp, 20u64, &uni fails), 20u64, "twenty at once: Done");
     expectUInt(cl.stats().connects, 16u64, "...over sixteen connections, the per-origin cap");
-    finish(&mut cl, &mut sv, &mut lp);
+    finish(&uni cl, &uni sv, &uni lp);
   }
 
   // ---- A connection's lifetime ----
@@ -520,25 +520,25 @@ fn main() i32 {
     cfg.maxLifetime = Duration.fromMillis(100i64);
     var cl = Client.make(cfg);
     var s1 = seen();
-    let i1 = cl.get(&mut lp, url(port, "/hello").view(), Sink.Here(1u64));
-    finishOf(&mut cl, &mut sv, &mut lp, i1, &mut s1);
+    let i1 = cl.get(&uni lp, url(port, "/hello").view(), Sink.Here(1u64));
+    finishOf(&uni cl, &uni sv, &uni lp, i1, &uni s1);
     var s2 = seen();
-    let i2 = cl.get(&mut lp, url(port, "/hello").view(), Sink.Here(1u64));
-    finishOf(&mut cl, &mut sv, &mut lp, i2, &mut s2);
+    let i2 = cl.get(&uni lp, url(port, "/hello").view(), Sink.Here(1u64));
+    finishOf(&uni cl, &uni sv, &uni lp, i2, &uni s2);
     expect(s2.last == EventKind.Done && s2.timing.reused, "within its lifetime: the connection reused");
-    idleFor(&mut cl, &mut sv, &mut lp, Duration.fromMillis(200i64));
+    idleFor(&uni cl, &uni sv, &uni lp, Duration.fromMillis(200i64));
     var s3 = seen();
-    let i3 = cl.get(&mut lp, url(port, "/hello").view(), Sink.Here(1u64));
-    finishOf(&mut cl, &mut sv, &mut lp, i3, &mut s3);
+    let i3 = cl.get(&uni lp, url(port, "/hello").view(), Sink.Here(1u64));
+    finishOf(&uni cl, &uni sv, &uni lp, i3, &uni s3);
     expect(s3.last == EventKind.Done && !s3.timing.reused, "past maxLifetime: a new connection");
     expectUInt(cl.stats().connects, 2u64, "...two made in all");
-    finish(&mut cl, &mut sv, &mut lp);
+    finish(&uni cl, &uni sv, &uni lp);
   }
 
   expectUInt(u64.from(fails.len()), 0u64, "no other failures");
-  sv.drv.abortAll(&mut lp);
+  sv.drv.abortAll(&uni lp);
   var sevs = List[httpconn.Event]();
-  sv.drv.pump(&mut lp, &uni sevs);
+  sv.drv.pump(&uni lp, &uni sevs);
   sevs.clear();
   expectUInt(stats().lent, 0u64, "every buffer back in the pool");
   done()

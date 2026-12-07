@@ -73,7 +73,7 @@ fn count(l: &List[u64], v: u64) u32 {
 }
 
 // The core's commands carried out, until it has no more
-fn pump(r: &mut Rig) {
+fn pump(r: &uni Rig) {
   // (rounds, as the polled client's pump has them: a pass begun again when a command's event asked for one)
   var did = true;
   while did {
@@ -90,7 +90,7 @@ fn pump(r: &mut Rig) {
   }
 }
 
-fn run(r: &mut Rig, c: Command) {
+fn run(r: &uni Rig, c: Command) {
   let k = c.kind;
   if k == CommandKind.Open {
     r.opens = r.opens + 1u32;
@@ -107,7 +107,7 @@ fn run(r: &mut Rig, c: Command) {
   }
 }
 
-fn askFor(r: &mut Rig, method: &str, intent: Intent, score: i64) FetchId {
+fn askFor(r: &uni Rig, method: &str, intent: Intent, score: i64) FetchId {
   var q = Request.make(method, "http://a.example/x");
   q.intent = intent;
   q.score = score;
@@ -139,7 +139,7 @@ fn lastGen(r: &Rig, id: FetchId) u32 {
 }
 
 // An exchange's end that names its connection: fetch id's attempt on connection pc of generation gen
-fn endOf(r: &mut Rig, kind: PoolEventKind, id: FetchId, pc: u32, gen: u32) {
+fn endOf(r: &uni Rig, kind: PoolEventKind, id: FetchId, pc: u32, gen: u32) {
   var e = PoolEvent.make(kind);
   e.fetch = id;
   e.pc = pc;
@@ -149,7 +149,7 @@ fn endOf(r: &mut Rig, kind: PoolEventKind, id: FetchId, pc: u32, gen: u32) {
   pump(r);
 }
 
-fn doneOf(r: &mut Rig, id: FetchId) {
+fn doneOf(r: &uni Rig, id: FetchId) {
   var e = PoolEvent.make(PoolEventKind.Done);
   e.fetch = id;
   r.core.on(&e, &r.fk);
@@ -164,7 +164,7 @@ fn failure(stage: Stage, kind: ErrorKind, noResponse: bool, unsent: bool) Failur
   fl
 }
 
-fn failOn(r: &mut Rig, id: FetchId, fl: Failure, h2: bool) {
+fn failOn(r: &uni Rig, id: FetchId, fl: Failure, h2: bool) {
   let pc = lastPc(r, id);
   if !h2 {r.fk.idle = false;}
   var e = PoolEvent.make(PoolEventKind.Failed);
@@ -184,7 +184,7 @@ fn failOn(r: &mut Rig, id: FetchId, fl: Failure, h2: bool) {
 
 // Fail fetch id with fl and check what the failure did: sent again (wantSends) or answered (wantAnswers), the
 // two together exactly one
-fn failChecked(r: &mut Rig, id: FetchId, fl: Failure, h2: bool, wantAnswer: bool, what: &Array[u8]) {
+fn failChecked(r: &uni Rig, id: FetchId, fl: Failure, h2: bool, wantAnswer: bool, what: &Array[u8]) {
   let a0 = count(&r.answers, id.number());
   let s0 = count(&r.sends, id.number());
   failOn(r, id, fl, h2);
@@ -195,7 +195,7 @@ fn failChecked(r: &mut Rig, id: FetchId, fl: Failure, h2: bool, wantAnswer: bool
 }
 
 // Every fetch still under way is let end Done; every one asked is then answered exactly once
-fn settle(r: &mut Rig, what: &Array[u8]) {
+fn settle(r: &uni Rig, what: &Array[u8]) {
   var k = 0usize;
   while k < r.ids.len() {
     let id = r.ids[k];
@@ -215,67 +215,67 @@ fn settle(r: &mut Rig, what: &Array[u8]) {
 fn http1() {
   // a GET that got no response: safe to send again, on a new connection
   var r = newRig(false, 2u32, 4u32, 2u32);
-  let g = askFor(&mut r, "GET", Intent.Visible, 0i64);
+  let g = askFor(&uni r, "GET", Intent.Visible, 0i64);
   expectUInt(u64.from(r.opens), 1u64, "h1: a connection opened for the first fetch");
   expectUInt(u64.from(count(&r.sends, g.number())), 1u64, "h1: the fetch sent on it");
-  failChecked(&mut r, g, failure(Stage.Read, ErrorKind.Closed, true, false), false, false, "h1 get, no response: sent again");
+  failChecked(&uni r, g, failure(Stage.Read, ErrorKind.Closed, true, false), false, false, "h1 get, no response: sent again");
   expectUInt(u64.from(r.opens), 2u64, "h1: ...on a second connection");
   // used up: the retries allowed (2) are spent, and the third failure is the fetch's answer
-  failChecked(&mut r, g, failure(Stage.Read, ErrorKind.Closed, true, false), false, false, "h1 get, second failure: sent again");
-  failChecked(&mut r, g, failure(Stage.Read, ErrorKind.Closed, true, false), false, true, "h1 get, retries used up: answered");
+  failChecked(&uni r, g, failure(Stage.Read, ErrorKind.Closed, true, false), false, false, "h1 get, second failure: sent again");
+  failChecked(&uni r, g, failure(Stage.Read, ErrorKind.Closed, true, false), false, true, "h1 get, retries used up: answered");
   expectBool(*r.kinds[r.kinds.len() - 1usize] == EventKind.Failed, true, "h1: ...Failed");
-  settle(&mut r, "h1 get: answered once in all");
+  settle(&uni r, "h1 get: answered once in all");
 
   // a POST that may have been processed: answered, not sent again
   var r2 = newRig(false, 2u32, 4u32, 2u32);
-  let p = askFor(&mut r2, "POST", Intent.Visible, 0i64);
-  failChecked(&mut r2, p, failure(Stage.Read, ErrorKind.Closed, true, false), false, true, "h1 post, first use, no response: answered");
-  settle(&mut r2, "h1 post: answered once in all");
+  let p = askFor(&uni r2, "POST", Intent.Visible, 0i64);
+  failChecked(&uni r2, p, failure(Stage.Read, ErrorKind.Closed, true, false), false, true, "h1 post, first use, no response: answered");
+  settle(&uni r2, "h1 post: answered once in all");
 
   // a POST whose request never reached the socket: sent again
   var r3 = newRig(false, 2u32, 4u32, 2u32);
-  let p3 = askFor(&mut r3, "POST", Intent.Visible, 0i64);
+  let p3 = askFor(&uni r3, "POST", Intent.Visible, 0i64);
   var unsent = failure(Stage.Write, ErrorKind.Closed, true, true);
-  failChecked(&mut r3, p3, unsent, false, false, "h1 post, unsent: sent again");
-  settle(&mut r3, "h1 unsent post: answered once in all");
+  failChecked(&uni r3, p3, unsent, false, false, "h1 post, unsent: sent again");
+  settle(&uni r3, "h1 unsent post: answered once in all");
 
   // a GET whose response had begun: answered
   var r4 = newRig(false, 2u32, 4u32, 2u32);
-  let g4 = askFor(&mut r4, "GET", Intent.Visible, 0i64);
+  let g4 = askFor(&uni r4, "GET", Intent.Visible, 0i64);
   var resp = PoolEvent.make(PoolEventKind.Response);
   resp.fetch = g4;
   resp.response = ResponseHead.make(200u16);
   r4.core.on(&resp, &r4.fk);
-  failChecked(&mut r4, g4, failure(Stage.Read, ErrorKind.Closed, false, false), false, true, "h1 get, response begun: answered");
-  settle(&mut r4, "h1 begun response: answered once in all");
+  failChecked(&uni r4, g4, failure(Stage.Read, ErrorKind.Closed, false, false), false, true, "h1 get, response begun: answered");
+  settle(&uni r4, "h1 begun response: answered once in all");
 
   // a POST on a kept connection (the idle race): sent again
   var r5 = newRig(false, 2u32, 4u32, 2u32);
-  let g5 = askFor(&mut r5, "GET", Intent.Visible, 0i64);
-  doneOf(&mut r5, g5);
-  let p5 = askFor(&mut r5, "POST", Intent.Visible, 0i64);
+  let g5 = askFor(&uni r5, "GET", Intent.Visible, 0i64);
+  doneOf(&uni r5, g5);
+  let p5 = askFor(&uni r5, "POST", Intent.Visible, 0i64);
   expectUInt(u64.from(r5.opens), 1u64, "h1: the kept connection takes the second fetch");
-  failChecked(&mut r5, p5, failure(Stage.Read, ErrorKind.Closed, true, false), false, false, "h1 post on a reused connection: sent again");
-  settle(&mut r5, "h1 reused post: answered once in all");
+  failChecked(&uni r5, p5, failure(Stage.Read, ErrorKind.Closed, true, false), false, false, "h1 post on a reused connection: sent again");
+  settle(&uni r5, "h1 reused post: answered once in all");
 
   // a fetch cancelled while under way, its connection then failing: answered, not sent again
   var r6 = newRig(false, 2u32, 4u32, 2u32);
-  let g6 = askFor(&mut r6, "GET", Intent.Visible, 0i64);
+  let g6 = askFor(&uni r6, "GET", Intent.Visible, 0i64);
   var cx = PoolEvent.make(PoolEventKind.Cancel);
   cx.fetch = g6;
   r6.core.on(&cx, &r6.fk);
-  pump(&mut r6);
-  failChecked(&mut r6, g6, failure(Stage.Read, ErrorKind.Closed, true, false), false, true, "h1 cancelled, then failed: answered");
-  settle(&mut r6, "h1 cancelled: answered once in all");
+  pump(&uni r6);
+  failChecked(&uni r6, g6, failure(Stage.Read, ErrorKind.Closed, true, false), false, true, "h1 cancelled, then failed: answered");
+  settle(&uni r6, "h1 cancelled: answered once in all");
 }
 
 fn http2() {
   // four streams on one connection, which dies: each GET sent again, the POST answered, none twice
   var r = newRig(true, 2u32, 4u32, 2u32);
-  let a = askFor(&mut r, "GET", Intent.Visible, 0i64);
-  let b = askFor(&mut r, "GET", Intent.Visible, 0i64);
-  let c = askFor(&mut r, "POST", Intent.Visible, 0i64);
-  let d = askFor(&mut r, "GET", Intent.Visible, 0i64);
+  let a = askFor(&uni r, "GET", Intent.Visible, 0i64);
+  let b = askFor(&uni r, "GET", Intent.Visible, 0i64);
+  let c = askFor(&uni r, "POST", Intent.Visible, 0i64);
+  let d = askFor(&uni r, "GET", Intent.Visible, 0i64);
   expectUInt(u64.from(r.opens), 1u64, "h2: one connection for the four");
   expectBool(lastPc(&r, a) == lastPc(&r, d), true, "h2: all four are streams on it");
   var all = List[FetchId]();
@@ -309,7 +309,7 @@ fn http2() {
   cl.failure = failure(Stage.Closed, ErrorKind.Closed, true, false);
   r.core.on(&cl, &r.fk);
   r.fk.up = true;
-  pump(&mut r);
+  pump(&uni r);
   k = 0usize;
   while k < all.len() {
     let id = all[k];
@@ -320,46 +320,46 @@ fn http2() {
   }
   expectUInt(u64.from(count(&r.answers, c.number())), 1u64, "h2: the POST was answered");
   expectUInt(u64.from(count(&r.answers, a.number())), 0u64, "h2: a GET was not (it is sent again)");
-  settle(&mut r, "h2: every fetch answered once in all");
+  settle(&uni r, "h2: every fetch answered once in all");
 }
 
 // A peer's SETTINGS change an HTTP/2 connection's stream limit: ConnFacts.isIdle says whether it has room, and the
 // pool looks at the origin's waiting fetches again only when told the limit changed
 fn settingsLimit() {
   var r = newRig(true, 2u32, 4u32, 2u32);
-  let a = askFor(&mut r, "GET", Intent.Visible, 0i64);
+  let a = askFor(&uni r, "GET", Intent.Visible, 0i64);
   let pc = lastPc(&r, a);
   // The connection's streams are all in use: two more fetches wait
   r.fk.idle = false;
-  let b = askFor(&mut r, "GET", Intent.Visible, 0i64);
-  let c = askFor(&mut r, "GET", Intent.Visible, 0i64);
+  let b = askFor(&uni r, "GET", Intent.Visible, 0i64);
+  let c = askFor(&uni r, "GET", Intent.Visible, 0i64);
   expectUInt(u64.from(r.sends.len()), 1u64, "settings: with no room the two wait");
   // The peer's SETTINGS raise its limit: the connection has room now, but the pool has not been told
   r.fk.idle = true;
-  pump(&mut r);
+  pump(&uni r);
   expectUInt(u64.from(r.sends.len()), 1u64, "settings: nothing looks at the origin until the limit's change is told");
   var e = PoolEvent.make(PoolEventKind.Settings);
   e.pc = pc;
   r.core.on(&e, &r.fk);
-  pump(&mut r);
+  pump(&uni r);
   expectUInt(u64.from(r.sends.len()), 3u64, "settings: told, both go out");
   expectBool(lastPc(&r, b) == pc && lastPc(&r, c) == pc, true, "settings: on the same connection");
   expectUInt(u64.from(r.opens), 1u64, "settings: no second connection was made");
   // The peer lowers its limit: no stream opens past it, however often the pool is told
   r.fk.idle = false;
-  let d = askFor(&mut r, "GET", Intent.Visible, 0i64);
+  let d = askFor(&uni r, "GET", Intent.Visible, 0i64);
   r.core.on(&e, &r.fk);
-  pump(&mut r);
+  pump(&uni r);
   expectUInt(u64.from(r.sends.len()), 3u64, "settings: past a lowered limit the fetch waits");
   expectUInt(u64.from(r.opens), 1u64, "settings: ...and no second connection is made for it");
   // A stream ends: the room it leaves is used
   r.fk.idle = true;
-  doneOf(&mut r, a);
+  doneOf(&uni r, a);
   expectBool(lastPc(&r, d) == pc, true, "settings: a stream's end gives it the room");
 }
 
 // The connection of fetch id closes (HTTP/1.1: no longer idle), its fetches' own Failed not sent first
-fn closeOn(r: &mut Rig, id: FetchId, clean: bool, fl: Failure, h2: bool) {
+fn closeOn(r: &uni Rig, id: FetchId, clean: bool, fl: Failure, h2: bool) {
   let pc = lastPc(r, id);
   if !h2 {r.fk.idle = false;}
   var c = PoolEvent.make(PoolEventKind.Closed);
@@ -373,7 +373,7 @@ fn closeOn(r: &mut Rig, id: FetchId, clean: bool, fl: Failure, h2: bool) {
 }
 
 // The same check as failChecked, the connection's Closed alone ending the fetch
-fn closeChecked(r: &mut Rig, id: FetchId, clean: bool, fl: Failure, h2: bool, wantAnswer: bool, what: &Array[u8]) {
+fn closeChecked(r: &uni Rig, id: FetchId, clean: bool, fl: Failure, h2: bool, wantAnswer: bool, what: &Array[u8]) {
   let a0 = count(&r.answers, id.number());
   let s0 = count(&r.sends, id.number());
   closeOn(r, id, clean, fl, h2);
@@ -388,97 +388,97 @@ fn closeChecked(r: &mut Rig, id: FetchId, clean: bool, fl: Failure, h2: bool, wa
 fn closedFirst() {
   // a GET with no response: sent again, on a second connection, until the retries (2) are spent
   var r = newRig(false, 2u32, 4u32, 2u32);
-  let g = askFor(&mut r, "GET", Intent.Visible, 0i64);
-  closeChecked(&mut r, g, false, failure(Stage.Closed, ErrorKind.Closed, true, false), false, false, "closed first, h1 get: sent again");
+  let g = askFor(&uni r, "GET", Intent.Visible, 0i64);
+  closeChecked(&uni r, g, false, failure(Stage.Closed, ErrorKind.Closed, true, false), false, false, "closed first, h1 get: sent again");
   expectUInt(u64.from(r.opens), 2u64, "closed first, h1: a second connection opened");
-  closeChecked(&mut r, g, false, failure(Stage.Read, ErrorKind.Closed, true, false), false, false, "closed first, h1 get, again: sent again");
-  closeChecked(&mut r, g, false, failure(Stage.Read, ErrorKind.Closed, true, false), false, true, "closed first, h1 get, retries used up: answered");
+  closeChecked(&uni r, g, false, failure(Stage.Read, ErrorKind.Closed, true, false), false, false, "closed first, h1 get, again: sent again");
+  closeChecked(&uni r, g, false, failure(Stage.Read, ErrorKind.Closed, true, false), false, true, "closed first, h1 get, retries used up: answered");
   expectBool(*r.kinds[r.kinds.len() - 1usize] == EventKind.Failed, true, "closed first, h1: ...Failed");
-  settle(&mut r, "closed first, h1 get: answered once in all");
+  settle(&uni r, "closed first, h1 get: answered once in all");
 
   // a POST that may have been processed: answered
   var r2 = newRig(false, 2u32, 4u32, 2u32);
-  let p = askFor(&mut r2, "POST", Intent.Visible, 0i64);
-  closeChecked(&mut r2, p, false, failure(Stage.Read, ErrorKind.Closed, true, false), false, true, "closed first, h1 post: answered");
-  settle(&mut r2, "closed first, h1 post: answered once in all");
+  let p = askFor(&uni r2, "POST", Intent.Visible, 0i64);
+  closeChecked(&uni r2, p, false, failure(Stage.Read, ErrorKind.Closed, true, false), false, true, "closed first, h1 post: answered");
+  settle(&uni r2, "closed first, h1 post: answered once in all");
 
   // a clean close under a GET (the failure is none): the connection closed under it, sent again
   var r3 = newRig(false, 2u32, 4u32, 2u32);
-  let g3 = askFor(&mut r3, "GET", Intent.Visible, 0i64);
-  closeChecked(&mut r3, g3, true, Failure.none(), false, false, "closed first, h1 clean close under a get: sent again");
-  settle(&mut r3, "closed first, h1 clean close: answered once in all");
+  let g3 = askFor(&uni r3, "GET", Intent.Visible, 0i64);
+  closeChecked(&uni r3, g3, true, Failure.none(), false, false, "closed first, h1 clean close under a get: sent again");
+  settle(&uni r3, "closed first, h1 clean close: answered once in all");
 
   // ...and under a POST that was sent: answered Failed at Stage.Closed
   var r4 = newRig(false, 2u32, 4u32, 2u32);
-  let p4 = askFor(&mut r4, "POST", Intent.Visible, 0i64);
-  closeChecked(&mut r4, p4, true, Failure.none(), false, true, "closed first, h1 clean close under a post: answered");
+  let p4 = askFor(&uni r4, "POST", Intent.Visible, 0i64);
+  closeChecked(&uni r4, p4, true, Failure.none(), false, true, "closed first, h1 clean close under a post: answered");
   expectBool(*r4.kinds[r4.kinds.len() - 1usize] == EventKind.Failed, true, "closed first, h1 clean close: ...Failed");
-  settle(&mut r4, "closed first, h1 clean close under a post: answered once in all");
+  settle(&uni r4, "closed first, h1 clean close under a post: answered once in all");
 
   // a GET whose response had begun: answered whatever the failure says
   var r5 = newRig(false, 2u32, 4u32, 2u32);
-  let g5 = askFor(&mut r5, "GET", Intent.Visible, 0i64);
+  let g5 = askFor(&uni r5, "GET", Intent.Visible, 0i64);
   var resp = PoolEvent.make(PoolEventKind.Response);
   resp.fetch = g5;
   resp.response = ResponseHead.make(200u16);
   r5.core.on(&resp, &r5.fk);
-  closeChecked(&mut r5, g5, false, failure(Stage.Read, ErrorKind.Closed, true, false), false, true, "closed first, h1 get, response begun: answered");
-  settle(&mut r5, "closed first, h1 begun response: answered once in all");
+  closeChecked(&uni r5, g5, false, failure(Stage.Read, ErrorKind.Closed, true, false), false, true, "closed first, h1 get, response begun: answered");
+  settle(&uni r5, "closed first, h1 begun response: answered once in all");
 
   // a fetch cancelled while under way: answered, not sent again
   var r6 = newRig(false, 2u32, 4u32, 2u32);
-  let g6 = askFor(&mut r6, "GET", Intent.Visible, 0i64);
+  let g6 = askFor(&uni r6, "GET", Intent.Visible, 0i64);
   var cx = PoolEvent.make(PoolEventKind.Cancel);
   cx.fetch = g6;
   r6.core.on(&cx, &r6.fk);
-  pump(&mut r6);
-  closeChecked(&mut r6, g6, false, failure(Stage.Read, ErrorKind.Closed, true, false), false, true, "closed first, h1 cancelled: answered");
-  settle(&mut r6, "closed first, h1 cancelled: answered once in all");
+  pump(&uni r6);
+  closeChecked(&uni r6, g6, false, failure(Stage.Read, ErrorKind.Closed, true, false), false, true, "closed first, h1 cancelled: answered");
+  settle(&uni r6, "closed first, h1 cancelled: answered once in all");
 
   // the failure's own Failed first, then the Closed: the Closed finds the fetch gone and does nothing more
   var r7 = newRig(false, 2u32, 4u32, 2u32);
-  let g7 = askFor(&mut r7, "GET", Intent.Visible, 0i64);
-  failChecked(&mut r7, g7, failure(Stage.Read, ErrorKind.Closed, true, false), false, false, "failed then closed, h1 get: sent again once");
+  let g7 = askFor(&uni r7, "GET", Intent.Visible, 0i64);
+  failChecked(&uni r7, g7, failure(Stage.Read, ErrorKind.Closed, true, false), false, false, "failed then closed, h1 get: sent again once");
   expectUInt(u64.from(r7.opens), 2u64, "failed then closed, h1: one new connection, not two");
-  settle(&mut r7, "failed then closed, h1: answered once in all");
+  settle(&uni r7, "failed then closed, h1: answered once in all");
 
   // HTTP/2: four streams, one a POST, the connection closes with no stream's Failed: each GET sent again, the POST answered
   var h = newRig(true, 2u32, 4u32, 2u32);
-  let a = askFor(&mut h, "GET", Intent.Visible, 0i64);
-  let b = askFor(&mut h, "GET", Intent.Visible, 0i64);
-  let c = askFor(&mut h, "POST", Intent.Visible, 0i64);
-  let d = askFor(&mut h, "GET", Intent.Visible, 0i64);
+  let a = askFor(&uni h, "GET", Intent.Visible, 0i64);
+  let b = askFor(&uni h, "GET", Intent.Visible, 0i64);
+  let c = askFor(&uni h, "POST", Intent.Visible, 0i64);
+  let d = askFor(&uni h, "GET", Intent.Visible, 0i64);
   expectBool(lastPc(&h, a) == lastPc(&h, d), true, "closed first, h2: four streams on one connection");
   // one stream has ended well before, one has failed by itself first: the Closed ends only the two others
-  doneOf(&mut h, b);
+  doneOf(&uni h, b);
   expectUInt(u64.from(count(&h.answers, b.number())), 1u64, "closed first, h2: the stream that ended is answered");
   h.fk.up = false;
   var fe = PoolEvent.make(PoolEventKind.Failed);
   fe.fetch = d;
   fe.failure = failure(Stage.Closed, ErrorKind.Closed, true, false);
   h.core.on(&fe, &h.fk);
-  closeOn(&mut h, a, false, failure(Stage.Closed, ErrorKind.Closed, true, false), true);
+  closeOn(&uni h, a, false, failure(Stage.Closed, ErrorKind.Closed, true, false), true);
   h.fk.up = true;
-  pump(&mut h);
+  pump(&uni h);
   expectUInt(u64.from(count(&h.answers, c.number())), 1u64, "closed first, h2: the POST on it is answered");
   expectUInt(u64.from(count(&h.answers, a.number())), 0u64, "closed first, h2: the GET on it is sent again, not answered");
   expectUInt(u64.from(count(&h.sends, a.number())), 2u64, "closed first, h2: ...sent twice in all");
   expectUInt(u64.from(count(&h.sends, d.number())), 2u64, "closed first, h2: the stream that failed first was sent again once, and not ended again by the Closed");
-  settle(&mut h, "closed first, h2: every fetch answered once in all");
+  settle(&uni h, "closed first, h2: every fetch answered once in all");
 
   // HTTP/2, many streams: ten GETs and ten POSTs on one connection, one Closed
   var m = newRig(true, 2u32, 4u32, 2u32);
   var ids = List[FetchId]();
   var k = 0u32;
   while k < 20u32 {
-    ids.push(askFor(&mut m, if k % 2u32 == 0u32 {"GET"} else {"POST"}, Intent.Visible, 0i64));
+    ids.push(askFor(&uni m, if k % 2u32 == 0u32 {"GET"} else {"POST"}, Intent.Visible, 0i64));
     k = k + 1u32;
   }
   expectUInt(u64.from(m.opens), 1u64, "closed first, h2 many: one connection");
   m.fk.up = false;
-  closeOn(&mut m, *ids[0usize], false, failure(Stage.Closed, ErrorKind.Closed, true, false), true);
+  closeOn(&uni m, *ids[0usize], false, failure(Stage.Closed, ErrorKind.Closed, true, false), true);
   m.fk.up = true;
-  pump(&mut m);
+  pump(&uni m);
   var posts = 0u32;
   var resent = 0u32;
   k = 0u32;
@@ -490,7 +490,7 @@ fn closedFirst() {
   }
   expectUInt(u64.from(posts), 10u64, "closed first, h2 many: the ten POSTs answered");
   expectUInt(u64.from(resent), 10u64, "closed first, h2 many: the ten GETs sent again, once each");
-  settle(&mut m, "closed first, h2 many: every fetch answered once in all");
+  settle(&uni m, "closed first, h2 many: every fetch answered once in all");
 }
 
 // A Done, Failed or Stopped that names its connection and comes after that connection's Closed ended the fetch
@@ -499,24 +499,24 @@ fn lateEnds() {
   var n = 0u32;
   while n < 3u32 {
     var r = newRig(false, 2u32, 4u32, 2u32);
-    let g = askFor(&mut r, "GET", Intent.Visible, 0i64);
+    let g = askFor(&uni r, "GET", Intent.Visible, 0i64);
     let pc1 = lastPc(&r, g);
     let gen1 = lastGen(&r, g);
-    closeOn(&mut r, g, false, failure(Stage.Closed, ErrorKind.Closed, true, false), false);
+    closeOn(&uni r, g, false, failure(Stage.Closed, ErrorKind.Closed, true, false), false);
     expectUInt(u64.from(count(&r.sends, g.number())), 2u64, "late end: the Closed sent the fetch again");
     expectBool(lastPc(&r, g) != pc1 || lastGen(&r, g) != gen1, true, "late end: ...on another connection");
     let k = if n == 0u32 {PoolEventKind.Failed} else if n == 1u32 {PoolEventKind.Done} else {PoolEventKind.Stopped};
-    endOf(&mut r, k, g, pc1, gen1);
+    endOf(&uni r, k, g, pc1, gen1);
     expectUInt(u64.from(count(&r.answers, g.number())), 0u64, "late end: the first attempt's late word answers nothing");
     expectUInt(u64.from(count(&r.sends, g.number())), 2u64, "late end: ...and sends nothing again");
     expectUInt(u64.from(r.core.live()), 1u64, "late end: the fetch is still under way");
     // the second attempt's own Done answers it, once
-    endOf(&mut r, PoolEventKind.Done, g, lastPc(&r, g), lastGen(&r, g));
+    endOf(&uni r, PoolEventKind.Done, g, lastPc(&r, g), lastGen(&r, g));
     expectUInt(u64.from(count(&r.answers, g.number())), 1u64, "late end: the second attempt's Done answers it once");
     expectBool(*r.kinds[r.kinds.len() - 1usize] == EventKind.Done, true, "late end: ...Done");
     // (and the same late word again, after the answer, finds no fetch)
-    endOf(&mut r, k, g, pc1, gen1);
-    settle(&mut r, "late end: answered once in all");
+    endOf(&uni r, k, g, pc1, gen1);
+    settle(&uni r, "late end: answered once in all");
     n = n + 1u32;
   }
 }
@@ -528,14 +528,14 @@ fn spread() {
   var r = newRigStreams(true, 3u32, 6u32, 2u32, 3u32);
   var i = 0u32;
   while i < 3u32 {
-    askFor(&mut r, "GET", Intent.Visible, 0i64);
+    askFor(&uni r, "GET", Intent.Visible, 0i64);
     i = i + 1u32;
   }
   expectUInt(u64.from(r.opens), 1u64, "spread: one connection takes the first three streams");
-  askFor(&mut r, "GET", Intent.Visible, 0i64);
+  askFor(&uni r, "GET", Intent.Visible, 0i64);
   expectUInt(u64.from(r.opens), 2u64, "spread: the fourth, with the first at maxStreams, opens a second connection");
-  askFor(&mut r, "GET", Intent.Visible, 0i64);
-  askFor(&mut r, "GET", Intent.Visible, 0i64);
+  askFor(&uni r, "GET", Intent.Visible, 0i64);
+  askFor(&uni r, "GET", Intent.Visible, 0i64);
   expectUInt(u64.from(r.opens), 2u64, "spread: the second takes the next two");
   let ids = r.ids.clone();
   let a = lastPc(&r, ids[0usize]);
@@ -543,34 +543,34 @@ fn spread() {
   expectBool(a != b, true, "spread: the two connections are two");
   expectBool(lastPc(&r, ids[2usize]) == a && lastPc(&r, ids[5usize]) == b, true, "spread: three streams each");
   // the first has two streams, the second one
-  doneOf(&mut r, ids[0usize]);
-  doneOf(&mut r, ids[3usize]);
-  doneOf(&mut r, ids[4usize]);
-  let f6 = askFor(&mut r, "GET", Intent.Visible, 0i64);
+  doneOf(&uni r, ids[0usize]);
+  doneOf(&uni r, ids[3usize]);
+  doneOf(&uni r, ids[4usize]);
+  let f6 = askFor(&uni r, "GET", Intent.Visible, 0i64);
   expectBool(lastPc(&r, f6) == b, true, "spread: the stream goes to the connection with the fewest (b: 1 against 2)");
   // two each: the tie goes to the one used less recently (a, whose last stream was before b's)
-  let f7 = askFor(&mut r, "GET", Intent.Visible, 0i64);
+  let f7 = askFor(&uni r, "GET", Intent.Visible, 0i64);
   expectBool(lastPc(&r, f7) == a, true, "spread: a tie goes to the connection used less recently");
   // a: 3, b: 2
-  let f8 = askFor(&mut r, "GET", Intent.Visible, 0i64);
+  let f8 = askFor(&uni r, "GET", Intent.Visible, 0i64);
   expectBool(lastPc(&r, f8) == b, true, "spread: ...and then the one with fewer again");
   expectUInt(u64.from(r.opens), 2u64, "spread: still two connections");
   // both full: a third opens (maxPerOrigin 3), and a fourth would not
-  askFor(&mut r, "GET", Intent.Visible, 0i64);
+  askFor(&uni r, "GET", Intent.Visible, 0i64);
   expectUInt(u64.from(r.opens), 3u64, "spread: both at maxStreams, a third connection opens");
-  askFor(&mut r, "GET", Intent.Visible, 0i64);
-  askFor(&mut r, "GET", Intent.Visible, 0i64);
-  askFor(&mut r, "GET", Intent.Visible, 0i64);
+  askFor(&uni r, "GET", Intent.Visible, 0i64);
+  askFor(&uni r, "GET", Intent.Visible, 0i64);
+  askFor(&uni r, "GET", Intent.Visible, 0i64);
   expectUInt(u64.from(r.opens), 3u64, "spread: maxPerOrigin is the most there are");
   expectUInt(u64.from(r.core.queued()), 1u64, "spread: the fetch past all three connections' streams waits");
-  settle(&mut r, "spread: every fetch answered once in all");
+  settle(&uni r, "spread: every fetch answered once in all");
 }
 
 // The time an event carries is the time the core stamps: a fetch answered while taking an event with a time
 // says that time was its end, and the core reads no clock for it
 fn timeIn() {
   var r = newRig(false, 2u32, 4u32, 2u32);
-  let g = askFor(&mut r, "GET", Intent.Visible, 0i64);
+  let g = askFor(&uni r, "GET", Intent.Visible, 0i64);
   let at = Instant.fromNanos(123456789i64);
   var e = PoolEvent.make(PoolEventKind.Done);
   e.fetch = g;
@@ -597,7 +597,7 @@ struct Rng {
   pub s: u64;
 }
 
-fn roll(r: &mut Rng, n: u64) u64 {
+fn roll(r: &uni Rng, n: u64) u64 {
   r.s = (r.s * 1103515245u64 + 12345u64) % 2147483648u64;
   (r.s >> 8u64) % n
 }
@@ -656,9 +656,9 @@ fn model(seed: u64, n: usize, ops: usize, label: &Array[u8]) {
   var wrong = 0u32;
   // the first fetch gets the connection; the others wait
   while k <= n {
-    let rank = roll(&mut rng, 4u64);
-    let score = i64.from(roll(&mut rng, 5u64)) - 2i64;
-    let id = askFor(&mut r, "GET", intentOf(rank), score);
+    let rank = roll(&uni rng, 4u64);
+    let score = i64.from(roll(&uni rng, 5u64)) - 2i64;
+    let id = askFor(&uni r, "GET", intentOf(rank), score);
     let it = Item(id, rank, score, seq);
     seq = seq + 1u64;
     if k == 0usize {active = it;} else {waiting.push(it);}
@@ -668,49 +668,49 @@ fn model(seed: u64, n: usize, ops: usize, label: &Array[u8]) {
   var step = 0usize;
   while step < ops + n * 4usize && (waiting.len() > 0usize || active.id != FetchId.none()) {
     step = step + 1usize;
-    let op = if step < ops {roll(&mut rng, 10u64)} else {9u64};
+    let op = if step < ops {roll(&uni rng, 10u64)} else {9u64};
     if op < 2u64 && waiting.len() > 0usize {
       // a cancel of a waiting fetch
-      let j = usize.from(roll(&mut rng, u64.from(waiting.len())));
+      let j = usize.from(roll(&uni rng, u64.from(waiting.len())));
       var e = PoolEvent.make(PoolEventKind.Cancel);
       e.fetch = (waiting[j]).id;
       r.core.on(&e, &r.fk);
       waiting.remove(j);
-      pump(&mut r);
+      pump(&uni r);
     } else if op < 3u64 && waiting.len() > 0usize {
       // a timeout of a waiting fetch
-      let j = usize.from(roll(&mut rng, u64.from(waiting.len())));
+      let j = usize.from(roll(&uni rng, u64.from(waiting.len())));
       var e = PoolEvent.make(PoolEventKind.Due);
       e.fetch = (waiting[j]).id;
       e.timedOut = true;
       r.core.on(&e, &r.fk);
       waiting.remove(j);
-      pump(&mut r);
+      pump(&uni r);
     } else if op < 5u64 && waiting.len() > 0usize {
       // a reprioritize of a waiting fetch
-      let j = usize.from(roll(&mut rng, u64.from(waiting.len())));
-      let rank = roll(&mut rng, 4u64);
-      let score = i64.from(roll(&mut rng, 5u64)) - 2i64;
+      let j = usize.from(roll(&uni rng, u64.from(waiting.len())));
+      let rank = roll(&uni rng, 4u64);
+      let score = i64.from(roll(&uni rng, 5u64)) - 2i64;
       var e = PoolEvent.make(PoolEventKind.Reprioritize);
       e.fetch = (waiting[j]).id;
       e.intent = intentOf(rank);
       e.score = score;
       r.core.on(&e, &r.fk);
-      (&mut waiting[j]).rank = rank;
-      (&mut waiting[j]).score = score;
+      (&uni waiting[j]).rank = rank;
+      (&uni waiting[j]).score = score;
     } else if op < 7u64 {
       // a retry: the fetch under way fails and is sent again in its old place, behind or before what waits
-      failOn(&mut r, active.id, failure(Stage.Read, ErrorKind.Closed, true, false), false);
+      failOn(&uni r, active.id, failure(Stage.Read, ErrorKind.Closed, true, false), false);
       waiting.push(Item(active.id, active.rank, active.score, active.seq));
       active = Item(FetchId.none(), 0u64, 0i64, 0u64);
     } else {
       // the fetch under way is done: the connection is free
-      doneOf(&mut r, active.id);
+      doneOf(&uni r, active.id);
       active = Item(FetchId.none(), 0u64, 0i64, 0u64);
     }
     // what the pool did now: at most one fetch given the connection, and it must be the reference's first
     if active.id == FetchId.none() && waiting.len() > 0usize {
-      pump(&mut r);
+      pump(&uni r);
       let want = firstOf(&waiting);
       if r.sends.len() != sent + 1usize {
         wrong = wrong + 1u32;
@@ -730,11 +730,11 @@ fn model(seed: u64, n: usize, ops: usize, label: &Array[u8]) {
       }
       sent = r.sends.len();
     } else if active.id == FetchId.none() {
-      pump(&mut r);
+      pump(&uni r);
     }
   }
   expectUInt(u64.from(wrong), 0u64, label);
-  settle(&mut r, label);
+  settle(&uni r, label);
 }
 
 fn main() i32 {

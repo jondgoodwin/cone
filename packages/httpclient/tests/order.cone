@@ -73,7 +73,7 @@ fn server() Srv {
     totals: List[u64]())
 }
 
-fn listen(sv: &mut Srv, lp: &mut Loop) u16 {
+fn listen(sv: &uni Srv, lp: &uni Loop) u16 {
   var port = 0u16;
   match sv.drv.listen(lp, SocketAddr.localhost(0u16), httpconn.Sink.Here(tokSrv)) {
     case let Ok(r) {
@@ -87,7 +87,7 @@ fn listen(sv: &mut Srv, lp: &mut Loop) u16 {
   port
 }
 
-fn reply(sv: &mut Srv, req: httpconn.ReqId, head: bool, status: u16, location: &Array[u8], body: &Array[u8]) {
+fn reply(sv: &uni Srv, req: httpconn.ReqId, head: bool, status: u16, location: &Array[u8], body: &Array[u8]) {
   var h = ResponseHead.make(status);
   if location.len > 0usize {h.headers.add("Location", location);}
   sv.drv.respond(req, h, BodyLength.sized(u64.from(body.len)));
@@ -102,7 +102,7 @@ fn reply(sv: &mut Srv, req: httpconn.ReqId, head: bool, status: u16, location: &
 fn number(s: &str) u64 { u64.parse(s) || 0u64 }
 
 // Stream j's next pieces, as many as the connection takes now
-fn pumpStream(sv: &mut Srv, j: usize) {
+fn pumpStream(sv: &uni Srv, j: usize) {
   let req = *sv.streams[j];
   while *sv.sent[j] < *sv.totals[j] {
     let at = *sv.sent[j];
@@ -125,7 +125,7 @@ fn pumpStream(sv: &mut Srv, j: usize) {
   dropStream(sv, j);
 }
 
-fn dropStream(sv: &mut Srv, j: usize) {
+fn dropStream(sv: &uni Srv, j: usize) {
   let last = sv.streams.len() - 1usize;
   sv.streams.swap(j, last);
   sv.sent.swap(j, last);
@@ -145,7 +145,7 @@ fn findStream(sv: &Srv, req: httpconn.ReqId) usize {
 }
 
 // The answer to request k, read whole
-fn answer(sv: &mut Srv, lp: &mut Loop, k: usize) {
+fn answer(sv: &uni Srv, lp: &uni Loop, k: usize) {
   let req = *sv.reqs[k];
   let full = sv.targets[k].clone();
   let t = full.view();
@@ -220,7 +220,7 @@ fn findReq(sv: &Srv, req: httpconn.ReqId) usize {
   sv.reqs.len()
 }
 
-fn forget(sv: &mut Srv, k: usize) {
+fn forget(sv: &uni Srv, k: usize) {
   let last = sv.reqs.len() - 1usize;
   sv.reqs.swap(k, last);
   sv.conns.swap(k, last);
@@ -245,7 +245,7 @@ fn fieldOr(h: &HttpHeaders, name: &str) String {
   }
 }
 
-fn serve(sv: &mut Srv, lp: &mut Loop, e: &mut httpconn.Event) {
+fn serve(sv: &uni Srv, lp: &uni Loop, e: &uni httpconn.Event) {
   let kind = e.kind;
   if kind == httpconn.EventKind.Accepted {
     sv.accepted = sv.accepted + 1u64;
@@ -265,7 +265,7 @@ fn serve(sv: &mut Srv, lp: &mut Loop, e: &mut httpconn.Event) {
     sv.cookies.push(fieldOr(&e.request.headers, "Cookie"));
   } else if kind == httpconn.EventKind.Data {
     let k = findReq(sv, e.req);
-    if k < sv.reqs.len() {(&mut sv.bodies[k]).appendBytes(e.buf.view());}
+    if k < sv.reqs.len() {(&uni sv.bodies[k]).appendBytes(e.buf.view());}
     sv.drv.release(e.req, e.buf.len());
   } else if kind == httpconn.EventKind.End {
     let k = findReq(sv, e.req);
@@ -283,7 +283,7 @@ fn serve(sv: &mut Srv, lp: &mut Loop, e: &mut httpconn.Event) {
 
 // One turn of the loop: the client's completions to it, the server's to
 // its driver; the server's events answered; the client's appended to out
-fn step(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, out: &uni List[Event], until: Instant) {
+fn step(cl: &uni Client, sv: &uni Srv, lp: &uni Loop, out: &uni List[Event], until: Instant) {
   var sevs = List[httpconn.Event]();
   cl.pump(lp, out);
   sv.drv.pump(lp, &uni sevs);
@@ -294,10 +294,10 @@ fn step(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, out: &uni List[Event], unt
   if b < limit {limit = b;}
   if out.len() > 0usize || sevs.len() > 0usize {limit = Instant();}
   var comps = List[Completion]();
-  lp.poll(limit, &mut comps);
+  lp.poll(limit, &uni comps);
   var k = 0usize;
   while k < comps.len() {
-    let c = &mut comps[k];
+    let c = &uni comps[k];
     if !cl.complete(lp, c) {sv.drv.complete(lp, c);}
     k = k + 1usize;
   }
@@ -305,14 +305,14 @@ fn step(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, out: &uni List[Event], unt
   sv.drv.pump(lp, &uni sevs);
   k = 0usize;
   while k < sevs.len() {
-    serve(sv, lp, &mut sevs[k]);
+    serve(sv, lp, &uni sevs[k]);
     k = k + 1usize;
   }
   cl.pump(lp, out);
 }
 
 // The server's every connection reset, and its buffers home
-fn stopServer(sv: &mut Srv, lp: &mut Loop) {
+fn stopServer(sv: &uni Srv, lp: &uni Loop) {
   sv.drv.abortAll(lp);
   var sevs = List[httpconn.Event]();
   sv.drv.pump(lp, &uni sevs);
@@ -346,7 +346,7 @@ fn seen() Seen {
     last: EventKind.Done, failure: String(), stage: Stage.Url, timing: Timing.zero())
 }
 
-fn note(cl: &mut Client, s: &mut Seen, e: &mut Event) {
+fn note(cl: &uni Client, s: &uni Seen, e: &uni Event) {
   let n = String() <- toDebug(&e.kind);
   s.kinds.appendByte(n.view()[0usize]);
   if e.kind == EventKind.Response {
@@ -367,7 +367,7 @@ fn note(cl: &mut Client, s: &mut Seen, e: &mut Event) {
 }
 
 // Drive until fetch id has its final answer, its events noted in s
-fn finishOf(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, id: FetchId, s: &mut Seen) {
+fn finishOf(cl: &uni Client, sv: &uni Srv, lp: &uni Loop, id: FetchId, s: &uni Seen) {
   var out = List[Event]();
   let giveUp = Instant.now() + Duration.fromSeconds(10i64);
   let before = s.finals;
@@ -375,7 +375,7 @@ fn finishOf(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, id: FetchId, s: &mut S
     step(cl, sv, lp, &uni out, giveUp);
     var k = 0usize;
     while k < out.len() {
-      let e = &mut out[k];
+      let e = &uni out[k];
       if e.id == id {note(cl, s, e);}
       k = k + 1usize;
     }
@@ -385,22 +385,22 @@ fn finishOf(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, id: FetchId, s: &mut S
 }
 
 // A request sent and driven to its final answer: what was seen
-fn fetchSeen(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, r: Request) Seen {
+fn fetchSeen(cl: &uni Client, sv: &uni Srv, lp: &uni Loop, r: Request) Seen {
   var s = seen();
   let id = cl.send(lp, r, Sink.Here(1u64));
-  finishOf(cl, sv, lp, id, &mut s);
+  finishOf(cl, sv, lp, id, &uni s);
   s
 }
 
 // Drive for a while
-fn idleFor(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, d: Duration) {
+fn idleFor(cl: &uni Client, sv: &uni Srv, lp: &uni Loop, d: Duration) {
   var out = List[Event]();
   let until = Instant.now() + d;
   while Instant.now() < until {
     step(cl, sv, lp, &uni out, until);
     var k = 0usize;
     while k < out.len() {
-      let e = &mut out[k];
+      let e = &uni out[k];
       if e.kind == EventKind.Data {cl.release(e.id, e.buf.len());}
       k = k + 1usize;
     }
@@ -436,14 +436,14 @@ fn slot(f: &Finals, id: FetchId) usize {
 }
 
 // Drive until n final answers have come, counting each
-fn collect(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, fs: &mut Finals, n: u64) {
+fn collect(cl: &uni Client, sv: &uni Srv, lp: &uni Loop, fs: &uni Finals, n: u64) {
   var out = List[Event]();
   let giveUp = Instant.now() + Duration.fromSeconds(10i64);
   while fs.done + fs.cancelled + fs.timedOut + fs.failed < n && Instant.now() < giveUp {
     step(cl, sv, lp, &uni out, giveUp);
     var k = 0usize;
     while k < out.len() {
-      let e = &mut out[k];
+      let e = &uni out[k];
       k = k + 1usize;
       let j = slot(fs, e.id);
       if j < fs.ids.len() {
@@ -524,7 +524,7 @@ fn cancelLater(a: Canceller) bool {
 fn main() i32 {
   var lp = Loop.mustMake();
   var sv = server();
-  let port = listen(&mut sv, &mut lp);
+  let port = listen(&uni sv, &uni lp);
   require(port != 0u16, "the server listens");
   var cfg = Config.make();
   cfg.maxPerOrigin = 1u32;
@@ -539,18 +539,18 @@ fn main() i32 {
     let m = i % 4u64;
     let intent = if m == 0u64 {Intent.Background} else if m == 1u64 {Intent.Prefetch}
       else if m == 2u64 {Intent.Visible} else {Intent.Urgent};
-    ids.push(cl.send(&mut lp, ordered(port, numbered(i).view(), intent, i64.from(i)), Sink.Here(1u64)));
+    ids.push(cl.send(&uni lp, ordered(port, numbered(i).view(), intent, i64.from(i)), Sink.Here(1u64)));
     i = i + 1u64;
   }
   expect(cl.reprioritize(*ids[0usize], Intent.Urgent, 100i64), "the first moved to the front, waiting");
-  expect(cl.cancel(&mut lp, *ids[19usize]), "the last cancelled, waiting");
-  expect(!cl.cancel(&mut lp, *ids[19usize]), "...a second cancel: its answer is decided");
-  cl.send(&mut lp, ordered(port, "f1", Intent.Visible, 0i64), Sink.Here(1u64));
-  cl.send(&mut lp, ordered(port, "f2", Intent.Visible, 0i64), Sink.Here(1u64));
-  cl.send(&mut lp, ordered(port, "f3", Intent.Visible, 0i64), Sink.Here(1u64));
+  expect(cl.cancel(&uni lp, *ids[19usize]), "the last cancelled, waiting");
+  expect(!cl.cancel(&uni lp, *ids[19usize]), "...a second cancel: its answer is decided");
+  cl.send(&uni lp, ordered(port, "f1", Intent.Visible, 0i64), Sink.Here(1u64));
+  cl.send(&uni lp, ordered(port, "f2", Intent.Visible, 0i64), Sink.Here(1u64));
+  cl.send(&uni lp, ordered(port, "f3", Intent.Visible, 0i64), Sink.Here(1u64));
   expectUInt(u64.from(cl.queued()), 22u64, "twenty-two wait");
   var fs = finals();
-  collect(&mut cl, &mut sv, &mut lp, &mut fs, 23u64);
+  collect(&uni cl, &uni sv, &uni lp, &uni fs, 23u64);
   expectStr(orderSince(&sv, 0usize).view(),
     "0 15 11 7 3 18 14 10 6 2 f1 f2 f3 17 13 9 5 1 16 12 8 4",
     "the order: the moved one, then by intent, then score, then as asked");
@@ -565,20 +565,20 @@ fn main() i32 {
   var hang = Request.get(url(port, "/hang").view());
   hang.deadline = Instant.now() + Duration.fromMillis(100i64);
   hang.intent = Intent.Background;
-  let hid = cl.send(&mut lp, hang, Sink.Here(2u64));
-  let b1 = cl.send(&mut lp, ordered(port, "b1", Intent.Background, 0i64), Sink.Here(2u64));
-  cl.send(&mut lp, ordered(port, "b2", Intent.Background, 0i64), Sink.Here(2u64));
+  let hid = cl.send(&uni lp, hang, Sink.Here(2u64));
+  let b1 = cl.send(&uni lp, ordered(port, "b1", Intent.Background, 0i64), Sink.Here(2u64));
+  cl.send(&uni lp, ordered(port, "b2", Intent.Background, 0i64), Sink.Here(2u64));
   // Driven until the hanging one is under way, the others waiting
   var out = List[Event]();
   let until = Instant.now() + Duration.fromSeconds(5i64);
   while sv.order.len() == from && Instant.now() < until {
-    step(&mut cl, &mut sv, &mut lp, &uni out, until);
+    step(&uni cl, &uni sv, &uni lp, &uni out, until);
     out.clear();
   }
   expectUInt(u64.from(cl.queued()), 2u64, "two wait behind the one under way");
-  let u = cl.send(&mut lp, ordered(port, "u", Intent.Urgent, 0i64), Sink.Here(2u64));
+  let u = cl.send(&uni lp, ordered(port, "u", Intent.Urgent, 0i64), Sink.Here(2u64));
   var fs2 = finals();
-  collect(&mut cl, &mut sv, &mut lp, &mut fs2, 4u64);
+  collect(&uni cl, &uni sv, &uni lp, &uni fs2, 4u64);
   expectStr(orderSince(&sv, from).view(), "hang u b1 b2", "the urgent one, asked last, goes next");
   expect(kindOf(&fs2, hid) == EventKind.TimedOut, "the one under way: TimedOut at its deadline");
   expect(kindOf(&fs2, u) == EventKind.Done && kindOf(&fs2, b1) == EventKind.Done, "the rest Done");
@@ -588,12 +588,12 @@ fn main() i32 {
   let t0 = Instant.now();
   var h2 = Request.get(url(port, "/hang").view());
   h2.deadline = t0 + Duration.fromMillis(300i64);
-  let h2id = cl.send(&mut lp, h2, Sink.Here(3u64));
+  let h2id = cl.send(&uni lp, h2, Sink.Here(3u64));
   var q = ordered(port, "q", Intent.Visible, 0i64);
   q.deadline = t0 + Duration.fromMillis(100i64);
-  let qid = cl.send(&mut lp, q, Sink.Here(3u64));
+  let qid = cl.send(&uni lp, q, Sink.Here(3u64));
   var fs3 = finals();
-  collect(&mut cl, &mut sv, &mut lp, &mut fs3, 2u64);
+  collect(&uni cl, &uni sv, &uni lp, &uni fs3, 2u64);
   expect(kindOf(&fs3, qid) == EventKind.TimedOut, "waiting: TimedOut");
   expect(kindOf(&fs3, h2id) == EventKind.TimedOut, "under way: TimedOut");
   let qAt = (endedAt(&fs3, qid) - t0).millis();
@@ -609,16 +609,16 @@ fn main() i32 {
   h3.deadline = Instant.now() + Duration.fromSeconds(3i64);
   h3.group = Some[CancelGroup](g);
   h3.intent = Intent.Urgent;
-  let h3id = cl.send(&mut lp, h3, Sink.Here(4u64));
+  let h3id = cl.send(&uni lp, h3, Sink.Here(4u64));
   var inGroup = List[FetchId]();
   var k = 0u32;
   while k < 3u32 {
     var r = ordered(port, "g", Intent.Prefetch, 0i64);
     r.group = Some[CancelGroup](g);
-    inGroup.push(cl.send(&mut lp, r, Sink.Here(4u64)));
+    inGroup.push(cl.send(&uni lp, r, Sink.Here(4u64)));
     k = k + 1u32;
   }
-  let outside = cl.send(&mut lp, ordered(port, "outside", Intent.Background, 0i64), Sink.Here(4u64));
+  let outside = cl.send(&uni lp, ordered(port, "outside", Intent.Background, 0i64), Sink.Here(4u64));
   // The bound below scales with how late this machine wakes a 50 ms sleep right now, so load that delays
   // the canceller thread does not fail a check about the loop being woken at once
   let sl0 = Instant.now();
@@ -628,7 +628,7 @@ fn main() i32 {
   {
     let th = thread.start(Canceller(g, Duration.fromMillis(50i64)), &cancelLater);
     var fs4 = finals();
-    collect(&mut cl, &mut sv, &mut lp, &mut fs4, 5u64);
+    collect(&uni cl, &uni sv, &uni lp, &uni fs4, 5u64);
     expectUInt(fs4.cancelled, 4u64, "the group's four Cancelled: one under way, three waiting");
     expect(kindOf(&fs4, h3id) == EventKind.Cancelled, "...the one under way among them");
     expect(kindOf(&fs4, outside) == EventKind.Done, "the one outside the group goes on: Done");
@@ -640,8 +640,8 @@ fn main() i32 {
   var late = ordered(port, "late", Intent.Urgent, 0i64);
   late.group = Some[CancelGroup](g);
   var fs5 = finals();
-  let lid = cl.send(&mut lp, late, Sink.Here(5u64));
-  collect(&mut cl, &mut sv, &mut lp, &mut fs5, 1u64);
+  let lid = cl.send(&uni lp, late, Sink.Here(5u64));
+  collect(&uni cl, &uni sv, &uni lp, &uni fs5, 1u64);
   expect(kindOf(&fs5, lid) == EventKind.Cancelled, "asked in a cancelled group: Cancelled at once");
 
   // ---- A group's deadline ----
@@ -650,8 +650,8 @@ fn main() i32 {
   var h4 = Request.get(url(port, "/hang").view());
   h4.group = Some[CancelGroup](gd);
   var fs6 = finals();
-  let h4id = cl.send(&mut lp, h4, Sink.Here(6u64));
-  collect(&mut cl, &mut sv, &mut lp, &mut fs6, 1u64);
+  let h4id = cl.send(&uni lp, h4, Sink.Here(6u64));
+  collect(&uni cl, &uni sv, &uni lp, &uni fs6, 1u64);
   expect(kindOf(&fs6, h4id) == EventKind.TimedOut, "a group's deadline: TimedOut");
   let dAt = (endedAt(&fs6, h4id) - d0).millis();
   expect(dAt >= 80i64 && dAt < 180i64, "...at it");
@@ -660,9 +660,9 @@ fn main() i32 {
   let s = cl.stats();
   expectUInt(s.fetches, s.done + s.failed + s.cancelled + s.timedOut, "every fetch has had its one final answer");
   expectUInt(s.fetches, 23u64 + 4u64 + 2u64 + 5u64 + 1u64 + 1u64, "...thirty-six of them");
-  cl.abortAll(&mut lp);
-  idleFor(&mut cl, &mut sv, &mut lp, Duration.fromMillis(50i64));
-  stopServer(&mut sv, &mut lp);
+  cl.abortAll(&uni lp);
+  idleFor(&uni cl, &uni sv, &uni lp, Duration.fromMillis(50i64));
+  stopServer(&uni sv, &uni lp);
   expectUInt(stats().lent, 0u64, "every buffer back in the pool");
   done()
 }

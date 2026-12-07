@@ -83,7 +83,7 @@ fn nonZero(got: &List[u32], from: usize, to: usize) u64 {
 }
 
 // One dispatch of the kernel: the parameters packed into the slab, src and dst as the ranges given
-fn run(device: &mut Device, job: &mut Job, kernel: &Kernel, p: Params, src: Binding, dst: Binding) bool {
+fn run(device: &uni Device, job: &uni Job, kernel: &Kernel, p: Params, src: Binding, dst: Binding) bool {
   let pb = job.pack(&p);
   job.dispatchBound(device, kernel, &[pb, src, dst], 1u32)
 }
@@ -104,10 +104,10 @@ fn main() i32 {
 
   // ---- 1. Ranges ----
   {
-    var job = Job.make(&mut device);
-    let src = job.give(upload(&mut device, srcWords().view()));
-    let dst = job.give(zeroed(&mut device, WORDS));
-    let slab = job.slab(&mut device, 1024u64);
+    var job = Job.make(&uni device);
+    let src = job.give(upload(&uni device, srcWords().view()));
+    let dst = job.give(zeroed(&uni device, WORDS));
+    let slab = job.slab(&uni device, 1024u64);
     expectUInt(u64.from(slab), 2u64, "the slab is the next slot");
     expectBool(job.hasSlab(), true, "the job has a slab");
     let first = job.pack(&Params(5u32, 3u32, 64u32));
@@ -117,11 +117,11 @@ fn main() i32 {
     // the first struct: src from word 256 (64 words), dst from word 512 (66 words: 64, and three after them need 67)
     let s = Binding.range(src, 1024u64, 256u64);
     let d = Binding.range(dst, 2048u64, 268u64);
-    expectBool(job.dispatchBound(&mut device, &kernel, &[first, s, d], 1u32), true, "the dispatch over three ranges");
-    let back = job.readback(&mut device, dst);
-    let ticket = works.submit(&mut device, job, Target.Here(1u64));
-    expectUInt(u64.from(works.waitFor(&mut device, ticket, &mut got)), 1u64, "the job's completion");
-    let c = &mut got[0usize];
+    expectBool(job.dispatchBound(&uni device, &kernel, &[first, s, d], 1u32), true, "the dispatch over three ranges");
+    let back = job.readback(&uni device, dst);
+    let ticket = works.submit(&uni device, job, Target.Here(1u64));
+    expectUInt(u64.from(works.waitFor(&uni device, ticket, &uni got)), 1u64, "the job's completion");
+    let c = &uni got[0usize];
     expectBool(c.ok, true, "it ran");
     let words = c.words(back);
     expectUInt(wrongRun(&words, 512usize, 256usize, 64usize, 5u32, 3u32), 0u64, "dst's 64 words the kernel's, of src's range");
@@ -134,15 +134,15 @@ fn main() i32 {
 
   // ---- 1b. Bytes uploaded, the last word padded with zeros ----
   {
-    var job = Job.make(&mut device);
+    var job = Job.make(&uni device);
     let seven = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8];
-    let buf = job.give(uploadBytes(&mut device, &seven));
-    let eight = job.give(uploadBytes(&mut device, &[9u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 128u8]));
-    let backA = job.readback(&mut device, buf);
-    let backB = job.readback(&mut device, eight);
-    let ticket = works.submit(&mut device, job, Target.Here(1u64));
-    expectUInt(u64.from(works.waitFor(&mut device, ticket, &mut got)), 1u64, "the bytes job's completion");
-    let c = &mut got[0usize];
+    let buf = job.give(uploadBytes(&uni device, &seven));
+    let eight = job.give(uploadBytes(&uni device, &[9u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 128u8]));
+    let backA = job.readback(&uni device, buf);
+    let backB = job.readback(&uni device, eight);
+    let ticket = works.submit(&uni device, job, Target.Here(1u64));
+    expectUInt(u64.from(works.waitFor(&uni device, ticket, &uni got)), 1u64, "the bytes job's completion");
+    let c = &uni got[0usize];
     expectBool(c.ok, true, "the bytes job ran");
     let a = c.words(backA);
     expectUInt(u64.from(a.len), 2u64, "7 bytes make 2 words");
@@ -158,31 +158,31 @@ fn main() i32 {
   // ---- 2. Refusals ----
   {
     let before = refusals();
-    var job = Job.make(&mut device);
-    let src = job.give(upload(&mut device, srcWords().view()));
-    let dst = job.give(zeroed(&mut device, WORDS));
-    let p = job.give(upload(&mut device, &[1u32, 1u32, 4u32]));
+    var job = Job.make(&uni device);
+    let src = job.give(upload(&uni device, srcWords().view()));
+    let dst = job.give(zeroed(&uni device, WORDS));
+    let p = job.give(upload(&uni device, &[1u32, 1u32, 4u32]));
     let whole = Binding.whole(p);
-    expectBool(job.dispatchBound(&mut device, &kernel, &[whole, Binding.range(src, 100u64, 64u64), Binding.whole(dst)], 1u32), false,
+    expectBool(job.dispatchBound(&uni device, &kernel, &[whole, Binding.range(src, 100u64, 64u64), Binding.whole(dst)], 1u32), false,
       "an offset that is not a multiple of 256");
-    expectBool(job.dispatchBound(&mut device, &kernel, &[whole, Binding.range(src, 16384u64, 0u64), Binding.whole(dst)], 1u32), false,
+    expectBool(job.dispatchBound(&uni device, &kernel, &[whole, Binding.range(src, 16384u64, 0u64), Binding.whole(dst)], 1u32), false,
       "an empty range (from the end of the buffer)");
-    expectBool(job.dispatchBound(&mut device, &kernel, &[whole, Binding.range(src, 256u64, 16384u64), Binding.whole(dst)], 1u32), false,
+    expectBool(job.dispatchBound(&uni device, &kernel, &[whole, Binding.range(src, 256u64, 16384u64), Binding.whole(dst)], 1u32), false,
       "a range past the end of its buffer");
-    expectBool(job.dispatchBound(&mut device, &kernel, &[whole, Binding.range(src, 256u64, 256u64), Binding.range(src, 1024u64, 256u64)], 1u32), false,
+    expectBool(job.dispatchBound(&uni device, &kernel, &[whole, Binding.range(src, 256u64, 256u64), Binding.range(src, 1024u64, 256u64)], 1u32), false,
       "one buffer named twice, by two ranges");
     expectBool(job.hasSlab(), false, "no slab yet");
     let nothing = job.pack(&Params(1u32, 1u32, 1u32));
-    expectBool(job.dispatchBound(&mut device, &kernel, &[nothing, Binding.whole(src), Binding.whole(dst)], 1u32), false,
+    expectBool(job.dispatchBound(&uni device, &kernel, &[nothing, Binding.whole(src), Binding.whole(dst)], 1u32), false,
       "a pack with no slab hands back a binding of no slot");
-    job.slab(&mut device, 256u64);
-    job.slab(&mut device, 256u64);
+    job.slab(&uni device, 256u64);
+    job.slab(&uni device, 256u64);
     job.pack(&Params(1u32, 1u32, 1u32));
     job.pack(&Params(1u32, 1u32, 1u32));
     expectUInt(u64.from(refusals() - before), 8u64, "eight refusals: four ranges, the pack, the dispatch of its binding, the second slab, the full slab");
     expectBool(job.failed, true, "the job is failed");
-    let ticket = works.submit(&mut device, job, Target.Here(2u64));
-    works.waitFor(&mut device, ticket, &mut got);
+    let ticket = works.submit(&uni device, job, Target.Here(2u64));
+    works.waitFor(&uni device, ticket, &uni got);
     expectBool(got[0usize].ok, false, "it completes not ok");
     expectUInt(u64.from(got[0usize].count()), 4u64, "with its three buffers and the slab back");
   }
@@ -198,20 +198,20 @@ fn main() i32 {
     // 0..2: the same three dispatches with new parameters; 3: the third elsewhere; 4: back; 5: only two; 6: three again
     while round < 7u32 {
       var job = if round == 0u32 {
-        Job.makeReusable(&mut device)
+        Job.makeReusable(&uni device)
       } else {
         match got.pop() {
-          case var Some(prev) { prev.again(&mut device, 3u32) }
+          case var Some(prev) { prev.again(&uni device, 3u32) }
           case is None {
             require(false, "the previous round's completion");
-            Job.makeReusable(&mut device)
+            Job.makeReusable(&uni device)
           }
         }
       };
       if round == 0u32 {
-        job.give(upload(&mut device, srcWords().view()));
-        job.give(zeroed(&mut device, WORDS));
-        job.slab(&mut device, 2048u64);
+        job.give(upload(&uni device, srcWords().view()));
+        job.give(zeroed(&uni device, WORDS));
+        job.slab(&uni device, 2048u64);
       }
       let n = if round == 5u32 { 2usize } else { 3usize };
       var k = 0usize;
@@ -219,15 +219,15 @@ fn main() i32 {
       while k < n {
         var at = 512u64 * u64.from(k);
         if round == 3u32 && k == 2usize { at = 3584u64; }
-        ok = run(&mut device, &mut job, &kernel, Params(round * 10u32 + u32.from(k), round + 1u32, 64u32),
+        ok = run(&uni device, &uni job, &kernel, Params(round * 10u32 + u32.from(k), round + 1u32, 64u32),
           Binding.range(src, 256u64 * u64.from(k), 256u64), Binding.range(dst, at, 268u64)) && ok;
         k = k + 1usize;
       }
       expectBool(ok, true, "the round's dispatches");
-      let back = job.readback(&mut device, dst);
-      let ticket = works.submit(&mut device, job, Target.Here(3u64));
+      let back = job.readback(&uni device, dst);
+      let ticket = works.submit(&uni device, job, Target.Here(3u64));
       got.clear();
-      works.waitFor(&mut device, ticket, &mut got);
+      works.waitFor(&uni device, ticket, &uni got);
       require(got.len() == 1usize, "the round's completion");
       reuse.push(got[0usize].reusedGroups());
       let words = got[0usize].words(back);
@@ -253,41 +253,41 @@ fn main() i32 {
   got.clear();
   {
     // a job made with 'make' keeps nothing and reuses nothing, but its Completion can start the chain
-    var job = Job.make(&mut device);
-    let src = job.give(upload(&mut device, srcWords().view()));
-    let dst = job.give(zeroed(&mut device, WORDS));
-    job.slab(&mut device, 512u64);
-    run(&mut device, &mut job, &kernel, Params(1u32, 2u32, 64u32), Binding.range(src, 0u64, 256u64), Binding.range(dst, 0u64, 268u64));
-    let ticket = works.submit(&mut device, job, Target.Here(4u64));
-    works.waitFor(&mut device, ticket, &mut got);
+    var job = Job.make(&uni device);
+    let src = job.give(upload(&uni device, srcWords().view()));
+    let dst = job.give(zeroed(&uni device, WORDS));
+    job.slab(&uni device, 512u64);
+    run(&uni device, &uni job, &kernel, Params(1u32, 2u32, 64u32), Binding.range(src, 0u64, 256u64), Binding.range(dst, 0u64, 268u64));
+    let ticket = works.submit(&uni device, job, Target.Here(4u64));
+    works.waitFor(&uni device, ticket, &uni got);
     expectUInt(u64.from(got[0usize].reusedGroups()), 0u64, "a plain job reused none");
   }
   got.clear();
 
   // ---- 4. A chain of dependent dispatches in one compute pass ----
   {
-    var job = Job.make(&mut device);
-    let a = job.give(upload(&mut device, srcWords().view()));
+    var job = Job.make(&uni device);
+    let a = job.give(upload(&uni device, srcWords().view()));
     let stages = 5usize;
     var slots = List[u32]();
     slots.push(a);
     var i = 0usize;
     while i < stages {
-      slots.push(job.give(zeroed(&mut device, 128usize)));
+      slots.push(job.give(zeroed(&uni device, 128usize)));
       i = i + 1usize;
     }
-    job.slab(&mut device, 4096u64);
+    job.slab(&uni device, 4096u64);
     var mid = 0u32;
     i = 0usize;
     while i < stages {
-      run(&mut device, &mut job, &kernel, Params(1u32, 3u32, 64u32), Binding.range(*slots[i], 0u64, 256u64), Binding.range(*slots[i + 1usize], 0u64, 268u64));
-      if i == 1usize { mid = job.readback(&mut device, *slots[2usize]); }
+      run(&uni device, &uni job, &kernel, Params(1u32, 3u32, 64u32), Binding.range(*slots[i], 0u64, 256u64), Binding.range(*slots[i + 1usize], 0u64, 268u64));
+      if i == 1usize { mid = job.readback(&uni device, *slots[2usize]); }
       i = i + 1usize;
     }
-    let last = job.readback(&mut device, *slots[stages]);
-    let ticket = works.submit(&mut device, job, Target.Here(5u64));
-    works.waitFor(&mut device, ticket, &mut got);
-    let c = &mut got[0usize];
+    let last = job.readback(&uni device, *slots[stages]);
+    let ticket = works.submit(&uni device, job, Target.Here(5u64));
+    works.waitFor(&uni device, ticket, &uni got);
+    let c = &uni got[0usize];
     expectBool(c.ok, true, "the chain ran");
     // stage k holds x * 3^k + (3^k - 1) / 2 of the first 64 words of src, wrapping as u32 does
     var wrong = 0u64;

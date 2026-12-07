@@ -64,7 +64,7 @@ extern fn @c clock_gettime(clock: i32, ts: *PosixClock) i32;
 fn privateBytes() u64 {
   #if #os == .windows {
     var c = Array[usize, 10]() <- fill 0usize;
-    let p = &mut c as *u8;
+    let p = &uni c as *u8;
     *(p as *u32) = 80u32;
     K32GetProcessMemoryInfo(GetCurrentProcess(), p, 80u32);
     u64.from(c[9usize])
@@ -103,11 +103,11 @@ fn cpuNanos() u64 {
     var e = 0u64;
     var k = 0u64;
     var u = 0u64;
-    GetProcessTimes(GetCurrentProcess(), &mut c as *u64, &mut e as *u64, &mut k as *u64, &mut u as *u64);
+    GetProcessTimes(GetCurrentProcess(), &uni c as *u64, &uni e as *u64, &uni k as *u64, &uni u as *u64);
     (k + u) * 100u64
   } #else {
     var ts = PosixClock(0i64, 0i64);
-    clock_gettime(2i32, &mut ts as *PosixClock);
+    clock_gettime(2i32, &uni ts as *PosixClock);
     u64.from(ts.sec) * 1000000000u64 + u64.from(ts.nsec)
   }
 }
@@ -127,7 +127,7 @@ struct Meter {
   }
 
   // Read the memory now; 'steady' marks a sample of the steady part
-  fn sample(self: &mut, steady: bool) {
+  fn sample(self: &uni, steady: bool) {
     let p = privateBytes();
     if p > peak {peak = p;}
     if steady {
@@ -163,7 +163,7 @@ fn digits(p: *u8) u32 {
 }
 
 // Answer a server's request: 200 and 64 bytes
-fn answer(drv: &mut Driver, e: &mut Event) {
+fn answer(drv: &uni Driver, e: &uni Event) {
   drv.respond(e.req, ResponseHead.make(200u16), BodyLength.sized(64u64));
   var b = IoBuf(64usize);
   b.setLen(64usize);
@@ -172,7 +172,7 @@ fn answer(drv: &mut Driver, e: &mut Event) {
 }
 
 // The listening driver's port
-fn listenOn(drv: &mut Driver, lp: &mut Loop) u16 {
+fn listenOn(drv: &uni Driver, lp: &uni Loop) u16 {
   var port = 0u16;
   match drv.listen(lp, SocketAddr.localhost(0u16), Sink.Here(tokServer)) {
     case let Ok(r) {
@@ -198,7 +198,7 @@ struct Tally {
 }
 
 // Take one event: the server answers, the clients count
-fn handle(drv: &mut Driver, e: &mut Event, t: &mut Tally) {
+fn handle(drv: &uni Driver, e: &uni Event, t: &uni Tally) {
   if e.token == tokServer {
     if e.kind == EventKind.Request {answer(drv, e);}
   } else if e.kind == EventKind.Data {
@@ -218,32 +218,32 @@ fn handle(drv: &mut Driver, e: &mut Event, t: &mut Tally) {
 }
 
 // Poll until 'until' (or the first events), handling what comes
-fn pollOnce(drv: &mut Driver, lp: &mut Loop, until: Instant, t: &mut Tally) {
+fn pollOnce(drv: &uni Driver, lp: &uni Loop, until: Instant, t: &uni Tally) {
   var events = List[Event]();
   drv.poll(lp, until, &uni events);
   var j = 0usize;
   while j < events.len() {
-    handle(drv, &mut events[j], t);
+    handle(drv, &uni events[j], t);
     j = j + 1usize;
   }
 }
 
 // Poll until the driver has 'target' connections or 'seconds' pass
-fn settle(drv: &mut Driver, lp: &mut Loop, target: u32, seconds: i64, m: &mut Meter) {
+fn settle(drv: &uni Driver, lp: &uni Loop, target: u32, seconds: i64, m: &uni Meter) {
   let until = Instant.now() + Duration.fromSeconds(seconds);
   var t = Tally.make();
   while drv.live() > target && Instant.now() < until {
-    pollOnce(drv, lp, until, &mut t);
+    pollOnce(drv, lp, until, &uni t);
     m.sample(false);
   }
 }
 
 // Poll for 'millis', handling events
-fn idleFor(drv: &mut Driver, lp: &mut Loop, millis: i64) {
+fn idleFor(drv: &uni Driver, lp: &uni Loop, millis: i64) {
   let until = Instant.now() + Duration.fromMillis(millis);
   var t = Tally.make();
   while Instant.now() < until {
-    pollOnce(drv, lp, until, &mut t);
+    pollOnce(drv, lp, until, &uni t);
   }
 }
 
@@ -272,7 +272,7 @@ fn main(argc: i32, argv: **u8) i32 {
   var cfg = Config.make();
   cfg.acceptDepth = 64u32;
   var drv = Driver.make(cfg);
-  let port = listenOn(&mut drv, &mut lp);
+  let port = listenOn(&uni drv, &uni lp);
 
   // Warm: the tables and the pool's first blocks (64 connections, one GET each, then closed)
   {
@@ -280,21 +280,21 @@ fn main(argc: i32, argv: **u8) i32 {
     var w = List[ConnId]();
     var k = 0u64;
     while k < 64u64 {
-      let c = drv.connect(&mut lp, "127.0.0.1", port, Sink.Here(tokConn + k));
-      drv.request(&mut lp, c, RequestHead.get("/x", "127.0.0.1"), BodyLength(), Sink.Here(tokReq + k));
+      let c = drv.connect(&uni lp, "127.0.0.1", port, Sink.Here(tokConn + k));
+      drv.request(&uni lp, c, RequestHead.get("/x", "127.0.0.1"), BodyLength(), Sink.Here(tokReq + k));
       w.push(c);
       k = k + 1u64;
     }
     while t.dones + t.failed < 64u64 {
-      pollOnce(&mut drv, &mut lp, forever(), &mut t);
+      pollOnce(&uni drv, &uni lp, forever(), &uni t);
     }
     k = 0u64;
     while k < 64u64 {
-      drv.close(&mut lp, *w[usize.from(k)]);
+      drv.close(&uni lp, *w[usize.from(k)]);
       k = k + 1u64;
     }
     var scratch = meterAt(0u64);
-    settle(&mut drv, &mut lp, 0u32, 5i64, &mut scratch);
+    settle(&uni drv, &uni lp, 0u32, 5i64, &uni scratch);
   }
   trim();
   let base0 = privateBytes();
@@ -311,12 +311,12 @@ fn main(argc: i32, argv: **u8) i32 {
   while up.dones + up.failed < conns {
     if u64.from(cs.len()) < conns && u64.from(cs.len()) < up.connected + up.closed + 64u64 {
       let k = u64.from(cs.len());
-      let c = drv.connect(&mut lp, "127.0.0.1", port, Sink.Here(tokConn + k));
-      drv.request(&mut lp, c, RequestHead.get("/x", "127.0.0.1"), BodyLength(), Sink.Here(tokReq + k));
+      let c = drv.connect(&uni lp, "127.0.0.1", port, Sink.Here(tokConn + k));
+      drv.request(&uni lp, c, RequestHead.get("/x", "127.0.0.1"), BodyLength(), Sink.Here(tokReq + k));
       cs.push(c);
       continue;
     }
-    pollOnce(&mut drv, &mut lp, forever(), &mut up);
+    pollOnce(&uni drv, &uni lp, forever(), &uni up);
     m.sample(false);
     let s = stats();
     if i64.from(s.heldBytes) > peakHeld {peakHeld = i64.from(s.heldBytes);}
@@ -332,11 +332,11 @@ fn main(argc: i32, argv: **u8) i32 {
   m = meterAt(base0);
   var k = steady;
   while k < u64.from(cs.len()) {
-    drv.close(&mut lp, *cs[usize.from(k)]);
+    drv.close(&uni lp, *cs[usize.from(k)]);
     k = k + 1u64;
   }
   let target = u32.from(steady * 2u64);
-  settle(&mut drv, &mut lp, target, 20i64, &mut m);
+  settle(&uni drv, &uni lp, target, 20i64, &uni m);
   let closing = u64.from(cs.len()) - steady;
   let downNs = m.t0.elapsed().nanos();
   print <- "down: ", closing, " closed, ", drv.live() / 2u32, " open now: ", if closing > 0u64 { downNs / i64.from(closing) } else { 0i64 },
@@ -362,7 +362,7 @@ fn main(argc: i32, argv: **u8) i32 {
       k = 0u64;
       while k < steady {
         if !*busy[usize.from(k)] {
-          drv.request(&mut lp, *cs[usize.from(k)], RequestHead.get("/x", "127.0.0.1"), BodyLength(), Sink.Here(tokReq + k));
+          drv.request(&uni lp, *cs[usize.from(k)], RequestHead.get("/x", "127.0.0.1"), BodyLength(), Sink.Here(tokReq + k));
           busy.set(usize.from(k), true);
           sent = sent + 1u64;
           inFlight = inFlight + 1u64;
@@ -370,7 +370,7 @@ fn main(argc: i32, argv: **u8) i32 {
         k = k + 1u64;
       }
     }
-    pollOnce(&mut drv, &mut lp, Instant.now() + Duration.fromMillis(50i64), &mut st);
+    pollOnce(&uni drv, &uni lp, Instant.now() + Duration.fromMillis(50i64), &uni st);
     var j = 0usize;
     while j < st.finished.len() {
       busy.set(*st.finished[j], false);
@@ -392,7 +392,7 @@ fn main(argc: i32, argv: **u8) i32 {
 
   // ---- held: after the settle and a trim, with the kept connections open ----
   m = meterAt(base0);
-  idleFor(&mut drv, &mut lp, 200i64);
+  idleFor(&uni drv, &uni lp, 200i64);
   trim();
   print <- "held: ", drv.live() / 2u32, " connections open: private KiB over the start ", m.nowKiB(), ", pool held ",
     kib(poolHeld() - held0), " KiB over the start (", stats().slabs, " slabs, ", kib(i64.from(stats().idleBytes)),
@@ -400,10 +400,10 @@ fn main(argc: i32, argv: **u8) i32 {
 
   // ---- end: everything closed ----
   m = meterAt(base0);
-  drv.abortAll(&mut lp);
+  drv.abortAll(&uni lp);
   var evs = List[Event]();
-  drv.pump(&mut lp, &uni evs);
-  idleFor(&mut drv, &mut lp, 200i64);
+  drv.pump(&uni lp, &uni evs);
+  idleFor(&uni drv, &uni lp, 200i64);
   trim();
   print <- "end: ", drv.live() / 2u32, " connections open: private KiB over the start ", m.nowKiB(), ", pool held ",
     kib(poolHeld() - held0), " KiB over the start; cpu ", m.cpuPercent(), "%\n";

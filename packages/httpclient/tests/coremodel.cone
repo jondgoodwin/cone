@@ -74,7 +74,7 @@ fn server() Srv {
     totals: List[u64]())
 }
 
-fn listen(sv: &mut Srv, lp: &mut Loop) u16 {
+fn listen(sv: &uni Srv, lp: &uni Loop) u16 {
   var port = 0u16;
   match sv.drv.listen(lp, SocketAddr.localhost(0u16), httpconn.Sink.Here(tokSrv)) {
     case let Ok(r) {
@@ -88,7 +88,7 @@ fn listen(sv: &mut Srv, lp: &mut Loop) u16 {
   port
 }
 
-fn reply(sv: &mut Srv, req: httpconn.ReqId, head: bool, status: u16, location: &Array[u8], body: &Array[u8]) {
+fn reply(sv: &uni Srv, req: httpconn.ReqId, head: bool, status: u16, location: &Array[u8], body: &Array[u8]) {
   var h = ResponseHead.make(status);
   if location.len > 0usize {h.headers.add("Location", location);}
   sv.drv.respond(req, h, BodyLength.sized(u64.from(body.len)));
@@ -103,7 +103,7 @@ fn reply(sv: &mut Srv, req: httpconn.ReqId, head: bool, status: u16, location: &
 fn number(s: &str) u64 { u64.parse(s) || 0u64 }
 
 // Stream j's next pieces, as many as the connection takes now
-fn pumpStream(sv: &mut Srv, j: usize) {
+fn pumpStream(sv: &uni Srv, j: usize) {
   let req = *sv.streams[j];
   while *sv.sent[j] < *sv.totals[j] {
     let at = *sv.sent[j];
@@ -126,7 +126,7 @@ fn pumpStream(sv: &mut Srv, j: usize) {
   dropStream(sv, j);
 }
 
-fn dropStream(sv: &mut Srv, j: usize) {
+fn dropStream(sv: &uni Srv, j: usize) {
   let last = sv.streams.len() - 1usize;
   sv.streams.swap(j, last);
   sv.sent.swap(j, last);
@@ -146,7 +146,7 @@ fn findStream(sv: &Srv, req: httpconn.ReqId) usize {
 }
 
 // The answer to request k, read whole
-fn answer(sv: &mut Srv, lp: &mut Loop, k: usize) {
+fn answer(sv: &uni Srv, lp: &uni Loop, k: usize) {
   let req = *sv.reqs[k];
   let full = sv.targets[k].clone();
   let t = full.view();
@@ -221,7 +221,7 @@ fn findReq(sv: &Srv, req: httpconn.ReqId) usize {
   sv.reqs.len()
 }
 
-fn forget(sv: &mut Srv, k: usize) {
+fn forget(sv: &uni Srv, k: usize) {
   let last = sv.reqs.len() - 1usize;
   sv.reqs.swap(k, last);
   sv.conns.swap(k, last);
@@ -246,7 +246,7 @@ fn fieldOr(h: &HttpHeaders, name: &str) String {
   }
 }
 
-fn serve(sv: &mut Srv, lp: &mut Loop, e: &mut httpconn.Event) {
+fn serve(sv: &uni Srv, lp: &uni Loop, e: &uni httpconn.Event) {
   let kind = e.kind;
   if kind == httpconn.EventKind.Accepted {
     sv.accepted = sv.accepted + 1u64;
@@ -266,7 +266,7 @@ fn serve(sv: &mut Srv, lp: &mut Loop, e: &mut httpconn.Event) {
     sv.cookies.push(fieldOr(&e.request.headers, "Cookie"));
   } else if kind == httpconn.EventKind.Data {
     let k = findReq(sv, e.req);
-    if k < sv.reqs.len() {(&mut sv.bodies[k]).appendBytes(e.buf.view());}
+    if k < sv.reqs.len() {(&uni sv.bodies[k]).appendBytes(e.buf.view());}
     sv.drv.release(e.req, e.buf.len());
   } else if kind == httpconn.EventKind.End {
     let k = findReq(sv, e.req);
@@ -284,7 +284,7 @@ fn serve(sv: &mut Srv, lp: &mut Loop, e: &mut httpconn.Event) {
 
 // One turn of the loop: the client's completions to it, the server's to
 // its driver; the server's events answered; the client's appended to out
-fn step(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, out: &uni List[Event], until: Instant) {
+fn step(cl: &uni Client, sv: &uni Srv, lp: &uni Loop, out: &uni List[Event], until: Instant) {
   var sevs = List[httpconn.Event]();
   cl.pump(lp, out);
   sv.drv.pump(lp, &uni sevs);
@@ -295,10 +295,10 @@ fn step(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, out: &uni List[Event], unt
   if b < limit {limit = b;}
   if out.len() > 0usize || sevs.len() > 0usize {limit = Instant();}
   var comps = List[Completion]();
-  lp.poll(limit, &mut comps);
+  lp.poll(limit, &uni comps);
   var k = 0usize;
   while k < comps.len() {
-    let c = &mut comps[k];
+    let c = &uni comps[k];
     if !cl.complete(lp, c) {sv.drv.complete(lp, c);}
     k = k + 1usize;
   }
@@ -306,14 +306,14 @@ fn step(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, out: &uni List[Event], unt
   sv.drv.pump(lp, &uni sevs);
   k = 0usize;
   while k < sevs.len() {
-    serve(sv, lp, &mut sevs[k]);
+    serve(sv, lp, &uni sevs[k]);
     k = k + 1usize;
   }
   cl.pump(lp, out);
 }
 
 // The server's every connection reset, and its buffers home
-fn stopServer(sv: &mut Srv, lp: &mut Loop) {
+fn stopServer(sv: &uni Srv, lp: &uni Loop) {
   sv.drv.abortAll(lp);
   var sevs = List[httpconn.Event]();
   sv.drv.pump(lp, &uni sevs);
@@ -347,7 +347,7 @@ fn seen() Seen {
     last: EventKind.Done, failure: String(), stage: Stage.Url, timing: Timing.zero())
 }
 
-fn note(cl: &mut Client, s: &mut Seen, e: &mut Event) {
+fn note(cl: &uni Client, s: &uni Seen, e: &uni Event) {
   let n = String() <- toDebug(&e.kind);
   s.kinds.appendByte(n.view()[0usize]);
   if e.kind == EventKind.Response {
@@ -368,7 +368,7 @@ fn note(cl: &mut Client, s: &mut Seen, e: &mut Event) {
 }
 
 // Drive until fetch id has its final answer, its events noted in s
-fn finishOf(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, id: FetchId, s: &mut Seen) {
+fn finishOf(cl: &uni Client, sv: &uni Srv, lp: &uni Loop, id: FetchId, s: &uni Seen) {
   var out = List[Event]();
   let giveUp = Instant.now() + Duration.fromSeconds(10i64);
   let before = s.finals;
@@ -376,7 +376,7 @@ fn finishOf(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, id: FetchId, s: &mut S
     step(cl, sv, lp, &uni out, giveUp);
     var k = 0usize;
     while k < out.len() {
-      let e = &mut out[k];
+      let e = &uni out[k];
       if e.id == id {note(cl, s, e);}
       k = k + 1usize;
     }
@@ -386,22 +386,22 @@ fn finishOf(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, id: FetchId, s: &mut S
 }
 
 // A request sent and driven to its final answer: what was seen
-fn fetchSeen(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, r: Request) Seen {
+fn fetchSeen(cl: &uni Client, sv: &uni Srv, lp: &uni Loop, r: Request) Seen {
   var s = seen();
   let id = cl.send(lp, r, Sink.Here(1u64));
-  finishOf(cl, sv, lp, id, &mut s);
+  finishOf(cl, sv, lp, id, &uni s);
   s
 }
 
 // Drive for a while
-fn idleFor(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, d: Duration) {
+fn idleFor(cl: &uni Client, sv: &uni Srv, lp: &uni Loop, d: Duration) {
   var out = List[Event]();
   let until = Instant.now() + d;
   while Instant.now() < until {
     step(cl, sv, lp, &uni out, until);
     var k = 0usize;
     while k < out.len() {
-      let e = &mut out[k];
+      let e = &uni out[k];
       if e.kind == EventKind.Data {cl.release(e.id, e.buf.len());}
       k = k + 1usize;
     }
@@ -437,7 +437,7 @@ fn slot(f: &Finals, id: FetchId) usize {
 }
 
 // The events handed out, counted: each fetch's final answer once, its data given back
-fn account(cl: &mut Client, fs: &mut Finals, out: &mut List[Event]) {
+fn account(cl: &uni Client, fs: &uni Finals, out: &uni List[Event]) {
   var k = 0usize;
   while k < out.len() {
     let id = (&out[k]).id;
@@ -467,22 +467,22 @@ fn account(cl: &mut Client, fs: &mut Finals, out: &mut List[Event]) {
 }
 
 // Drive for a while, counting the answers
-fn countFor(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, fs: &mut Finals, d: Duration) {
+fn countFor(cl: &uni Client, sv: &uni Srv, lp: &uni Loop, fs: &uni Finals, d: Duration) {
   var out = List[Event]();
   let until = Instant.now() + d;
   while Instant.now() < until {
     step(cl, sv, lp, &uni out, until);
-    account(cl, fs, &mut out);
+    account(cl, fs, &uni out);
   }
 }
 
 // Drive until n final answers have come, counting each
-fn collect(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, fs: &mut Finals, n: u64) {
+fn collect(cl: &uni Client, sv: &uni Srv, lp: &uni Loop, fs: &uni Finals, n: u64) {
   var out = List[Event]();
   let giveUp = Instant.now() + Duration.fromSeconds(10i64);
   while fs.done + fs.cancelled + fs.timedOut + fs.failed < n && Instant.now() < giveUp {
     step(cl, sv, lp, &uni out, giveUp);
-    account(cl, fs, &mut out);
+    account(cl, fs, &uni out);
   }
   requireUInt(fs.done + fs.cancelled + fs.timedOut + fs.failed, n, "every final answer in time");
 }
@@ -554,7 +554,7 @@ fn serverWith(cfg: httpconn.Config) Srv {
 }
 
 // One turn of the loop with every server: the client's completions to it, each server's to its driver
-fn stepN(cl: &mut Client, svs: &mut List[Srv], lp: &mut Loop, out: &uni List[Event], until: Instant) {
+fn stepN(cl: &uni Client, svs: &uni List[Srv], lp: &uni Loop, out: &uni List[Event], until: Instant) {
   var sevs = List[httpconn.Event]();
   cl.pump(lp, out);
   var j = 0usize;
@@ -575,10 +575,10 @@ fn stepN(cl: &mut Client, svs: &mut List[Srv], lp: &mut Loop, out: &uni List[Eve
   }
   if out.len() > 0usize || sevs.len() > 0usize {limit = Instant();}
   var comps = List[Completion]();
-  lp.poll(limit, &mut comps);
+  lp.poll(limit, &uni comps);
   var k = 0usize;
   while k < comps.len() {
-    let c = &mut comps[k];
+    let c = &uni comps[k];
     if !cl.complete(lp, c) {
       j = 0usize;
       while j < svs.len() {
@@ -599,7 +599,7 @@ fn stepN(cl: &mut Client, svs: &mut List[Srv], lp: &mut Loop, out: &uni List[Eve
     s.drv.pump(lp, &uni evs);
     var e = 0usize;
     while e < evs.len() {
-      serve(&mut s, lp, &mut evs[e]);
+      serve(&uni s, lp, &uni evs[e]);
       e = e + 1usize;
     }
     svs.insert(j, s);
@@ -608,14 +608,14 @@ fn stepN(cl: &mut Client, svs: &mut List[Srv], lp: &mut Loop, out: &uni List[Eve
   cl.pump(lp, out);
 }
 
-fn idleN(cl: &mut Client, svs: &mut List[Srv], lp: &mut Loop, d: Duration) {
+fn idleN(cl: &uni Client, svs: &uni List[Srv], lp: &uni Loop, d: Duration) {
   var out = List[Event]();
   let until = Instant.now() + d;
   while Instant.now() < until {
     stepN(cl, svs, lp, &uni out, until);
     var k = 0usize;
     while k < out.len() {
-      let e = &mut out[k];
+      let e = &uni out[k];
       if e.kind == EventKind.Data {cl.release(e.id, e.buf.len());}
       k = k + 1usize;
     }
@@ -624,14 +624,14 @@ fn idleN(cl: &mut Client, svs: &mut List[Srv], lp: &mut Loop, d: Duration) {
 }
 
 // Drive until n final answers have come, counting each; 'first' is told which server saw a request first
-fn collectN(cl: &mut Client, svs: &mut List[Srv], lp: &mut Loop, fs: &mut Finals, n: u64) {
+fn collectN(cl: &uni Client, svs: &uni List[Srv], lp: &uni Loop, fs: &uni Finals, n: u64) {
   var out = List[Event]();
   let giveUp = Instant.now() + Duration.fromSeconds(15i64);
   while fs.done + fs.cancelled + fs.timedOut + fs.failed < n && Instant.now() < giveUp {
     stepN(cl, svs, lp, &uni out, giveUp);
     var k = 0usize;
     while k < out.len() {
-      let e = &mut out[k];
+      let e = &uni out[k];
       k = k + 1usize;
       let j = slot(fs, e.id);
       if j < fs.ids.len() {
@@ -673,7 +673,7 @@ struct Rng {
   pub s: u64;
 }
 
-fn roll(r: &mut Rng, n: u64) u64 {
+fn roll(r: &uni Rng, n: u64) u64 {
   r.s = (r.s * 1103515245u64 + 12345u64) % 2147483648u64;
   (r.s >> 8u64) % n
 }
@@ -713,7 +713,7 @@ fn expectedOrder(m: &Model) String {
   out
 }
 
-fn waitRequests(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, n: u64) {
+fn waitRequests(cl: &uni Client, sv: &uni Srv, lp: &uni Loop, n: u64) {
   var out = List[Event]();
   let giveUp = Instant.now() + Duration.fromSeconds(10i64);
   while sv.requests < n && Instant.now() < giveUp {
@@ -727,7 +727,7 @@ fn waitRequests(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, n: u64) {
 // intents and scores wait behind it; then 'ops' random cancels, reprioritizes and (a few) deadlines
 // that pass while they wait; then the blocker is let go and the server must see the rest in the
 // reference order, each request ending once
-fn modelRound(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, port: u16, seed: u64, n: usize, ops: usize, label: &str) {
+fn modelRound(cl: &uni Client, sv: &uni Srv, lp: &uni Loop, port: u16, seed: u64, n: usize, ops: usize, label: &str) {
   var rng = Rng(seed);
   let before = sv.requests;
   let blocker = cl.send(lp, Request.get(url(port, "/hang").view()), Sink.Here(1u64));
@@ -738,11 +738,11 @@ fn modelRound(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, port: u16, seed: u64
   var cancelled = 0u64;
   var i = 0usize;
   while i < n {
-    let rank = roll(&mut rng, 4u64);
-    let score = i64.from(roll(&mut rng, 5u64));
+    let rank = roll(&uni rng, 4u64);
+    let score = i64.from(roll(&uni rng, 5u64));
     var r = ordered(port, numbered(u64.from(i)).view(), intentOf(rank), score);
     var alive = true;
-    if roll(&mut rng, 8u64) == 0u64 {
+    if roll(&uni rng, 8u64) == 0u64 {
       r.deadline = Instant.now() + Duration.fromMillis(40i64);
       alive = false;
       timed = timed + 1u64;
@@ -755,8 +755,8 @@ fn modelRound(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, port: u16, seed: u64
   }
   var o = 0usize;
   while o < ops {
-    let k = usize.from(roll(&mut rng, u64.from(n)));
-    let which = roll(&mut rng, 2u64);
+    let k = usize.from(roll(&uni rng, u64.from(n)));
+    let which = roll(&uni rng, 2u64);
     if which == 0u64 {
       // a cancel of one still waiting (a deadlined one is let be: it is TimedOut)
       if *m.alive[k] {
@@ -765,8 +765,8 @@ fn modelRound(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, port: u16, seed: u64
         cancelled = cancelled + 1u64;
       }
     } else {
-      let rank = roll(&mut rng, 4u64);
-      let score = i64.from(roll(&mut rng, 5u64));
+      let rank = roll(&uni rng, 4u64);
+      let score = i64.from(roll(&uni rng, 5u64));
       if cl.reprioritize(*m.ids[k], intentOf(rank), score) {
         m.rank.set(k, rank);
         m.score.set(k, score);
@@ -776,9 +776,9 @@ fn modelRound(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, port: u16, seed: u64
   }
   // The deadlines pass while the requests wait behind the blocker
   var fs = finals();
-  countFor(cl, sv, lp, &mut fs, Duration.fromMillis(120i64));
+  countFor(cl, sv, lp, &uni fs, Duration.fromMillis(120i64));
   cl.cancel(lp, blocker);
-  collect(cl, sv, lp, &mut fs, u64.from(n) + 1u64);
+  collect(cl, sv, lp, &uni fs, u64.from(n) + 1u64);
   expectStr(orderSince(sv, first).view(), expectedOrder(&m).view(), label);
   expectUInt(fs.timedOut, timed, "...the deadlined ones TimedOut, waiting");
   expectUInt(fs.cancelled, cancelled + 1u64, "...the cancelled ones and the blocker Cancelled");
@@ -787,19 +787,19 @@ fn modelRound(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, port: u16, seed: u64
 }
 
 // Drive every server and the client for a while, counting the answers
-fn countN(cl: &mut Client, svs: &mut List[Srv], lp: &mut Loop, fs: &mut Finals, d: Duration) {
+fn countN(cl: &uni Client, svs: &uni List[Srv], lp: &uni Loop, fs: &uni Finals, d: Duration) {
   var out = List[Event]();
   let until = Instant.now() + d;
   while Instant.now() < until {
     stepN(cl, svs, lp, &uni out, until);
-    account(cl, fs, &mut out);
+    account(cl, fs, &uni out);
   }
 }
 
 // Two origins, room for one connection in all: random requests, then random cancels and reprioritizes while
 // they wait (after the client has looked at them once, so the origins' first requests change under it); the
 // order each is served in, and who is first
-fn twoOrigins(lp: &mut Loop, svs: &mut List[Srv], pa: u16, pb: u16) {
+fn twoOrigins(lp: &uni Loop, svs: &uni List[Srv], pa: u16, pb: u16) {
   var cfg = Config.make();
   cfg.maxPerOrigin = 1u32;
   cfg.maxTotal = 1u32;
@@ -808,7 +808,7 @@ fn twoOrigins(lp: &mut Loop, svs: &mut List[Srv], pa: u16, pb: u16) {
   var fs = finals();
   // A held by a blocker, so everything waits until it goes
   let blocker = cl.send(lp, Request.get(url(pa, "/hang").view()), Sink.Here(1u64));
-  countN(&mut cl, svs, lp, &mut fs, Duration.fromMillis(60i64));
+  countN(&uni cl, svs, lp, &uni fs, Duration.fromMillis(60i64));
   let baseA = (&svs[0usize]).order.len();
   let baseB = (&svs[1usize]).order.len();
   var ma = Model(List[u64](), List[i64](), List[bool](), List[FetchId]());
@@ -817,9 +817,9 @@ fn twoOrigins(lp: &mut Loop, svs: &mut List[Srv], pa: u16, pb: u16) {
   var gAt = List[usize]();
   var i = 0usize;
   while i < 40usize {
-    let inA = roll(&mut rng, 2u64) == 0u64;
-    let rank = roll(&mut rng, 4u64);
-    let score = i64.from(roll(&mut rng, 5u64));
+    let inA = roll(&uni rng, 2u64) == 0u64;
+    let rank = roll(&uni rng, 4u64);
+    let score = i64.from(roll(&uni rng, 5u64));
     let port = if inA {pa} else {pb};
     let count = if inA {ma.rank.len()} else {mb.rank.len()};
     let r = ordered(port, numbered(u64.from(count)).view(), intentOf(rank), score);
@@ -839,12 +839,12 @@ fn twoOrigins(lp: &mut Loop, svs: &mut List[Srv], pa: u16, pb: u16) {
     }
     i = i + 1usize;
   }
-  countN(&mut cl, svs, lp, &mut fs, Duration.fromMillis(40i64));
+  countN(&uni cl, svs, lp, &uni fs, Duration.fromMillis(40i64));
   var cancelledN = 0u64;
   var o = 0usize;
   while o < 80usize {
-    let k = usize.from(roll(&mut rng, 40u64));
-    let which = roll(&mut rng, 2u64);
+    let k = usize.from(roll(&uni rng, 40u64));
+    let which = roll(&uni rng, 2u64);
     let inA = *gInA[k];
     let at = *gAt[k];
     let alive = if inA {*ma.alive[at]} else {*mb.alive[at]};
@@ -856,8 +856,8 @@ fn twoOrigins(lp: &mut Loop, svs: &mut List[Srv], pa: u16, pb: u16) {
         cancelledN = cancelledN + 1u64;
       }
     } else if alive {
-      let rank = roll(&mut rng, 4u64);
-      let score = i64.from(roll(&mut rng, 5u64));
+      let rank = roll(&uni rng, 4u64);
+      let score = i64.from(roll(&uni rng, 5u64));
       if cl.reprioritize(id, intentOf(rank), score) {
         if inA {
           ma.rank.set(at, rank);
@@ -870,7 +870,7 @@ fn twoOrigins(lp: &mut Loop, svs: &mut List[Srv], pa: u16, pb: u16) {
     }
     o = o + 1usize;
   }
-  countN(&mut cl, svs, lp, &mut fs, Duration.fromMillis(20i64));
+  countN(&uni cl, svs, lp, &uni fs, Duration.fromMillis(20i64));
   // the first asked among the best intent and score of those left is first overall
   var bestRank = 9u64;
   var bestScore = 0i64;
@@ -896,12 +896,12 @@ fn twoOrigins(lp: &mut Loop, svs: &mut List[Srv], pa: u16, pb: u16) {
   var out = List[Event]();
   let giveUp = Instant.now() + Duration.fromSeconds(15i64);
   while fs.done + fs.cancelled + fs.timedOut + fs.failed < 41u64 && Instant.now() < giveUp {
-    stepN(&mut cl, svs, lp, &uni out, giveUp);
+    stepN(&uni cl, svs, lp, &uni out, giveUp);
     if !seenFirst {
       if (&svs[0usize]).order.len() > baseA {firstInA = true; seenFirst = true;}
       else if (&svs[1usize]).order.len() > baseB {firstInA = false; seenFirst = true;}
     }
-    account(&mut cl, &mut fs, &mut out);
+    account(&uni cl, &uni fs, &uni out);
   }
   expectUInt(fs.done, 40u64 - cancelledN, "two origins, one connection in all: the requests left are Done");
   expectUInt(fs.cancelled, cancelledN + 1u64, "...the cancelled ones and the blocker Cancelled");
@@ -911,21 +911,21 @@ fn twoOrigins(lp: &mut Loop, svs: &mut List[Srv], pa: u16, pb: u16) {
   expectStr(orderSince(&svs[1usize], baseB).view(), expectedOrder(&mb).view(), "...origin B's in the reference order");
   expectUInt(fs.after, 0u64, "...none has an event after its final answer");
   cl.abortAll(lp);
-  idleN(&mut cl, svs, lp, Duration.fromMillis(30i64));
+  idleN(&uni cl, svs, lp, Duration.fromMillis(30i64));
 }
 
 // A server's every request answered: the held ones' connections reset
-fn stopAll(svs: &mut List[Srv], lp: &mut Loop) {
+fn stopAll(svs: &uni List[Srv], lp: &uni Loop) {
   var j = 0usize;
   while j < svs.len() {
     var s = svs.remove(j);
-    stopServer(&mut s, lp);
+    stopServer(&uni s, lp);
     svs.insert(j, s);
     j = j + 1usize;
   }
 }
 
-fn originCaps(lp: &mut Loop) {
+fn originCaps(lp: &uni Loop) {
   // Origins that never connected are not kept: forty dead ports, each fetch Failed. The ports are ones the
   // system just handed out and took back (a fixed range holds a live service on some machines: port 22 is sshd)
   var dead = List[u16]();
@@ -934,11 +934,11 @@ fn originCaps(lp: &mut Loop) {
     var h = 0usize;
     while h < 40usize {
       held.push(server());
-      let s = &mut held[h];
+      let s = &uni held[h];
       dead.push(listen(s, lp));
       h = h + 1usize;
     }
-    stopAll(&mut held, lp);
+    stopAll(&uni held, lp);
   }
   var cl = Client.make(Config.make());
   var svs = List[Srv]();
@@ -949,7 +949,7 @@ fn originCaps(lp: &mut Loop) {
     p = p + 1usize;
   }
   expectUInt(u64.from(cl.stats().origins), 40u64, "forty dead ports: forty origins while their fetches wait");
-  collectN(&mut cl, &mut svs, lp, &mut fs, 40u64);
+  collectN(&uni cl, &uni svs, lp, &uni fs, 40u64);
   expectUInt(fs.failed, 40u64, "...each fetch Failed");
   expectUInt(u64.from(cl.stats().origins), 0u64, "...an origin that never connected is not kept");
 
@@ -962,7 +962,7 @@ fn originCaps(lp: &mut Loop) {
   var k = 0usize;
   while k < 7usize {
     live.push(server());
-    let s = &mut live[k];
+    let s = &uni live[k];
     ports.push(listen(s, lp));
     k = k + 1usize;
   }
@@ -970,24 +970,24 @@ fn originCaps(lp: &mut Loop) {
   k = 0usize;
   while k < 6usize {
     cl2.send(lp, Request.get(url(*ports[k], "/hello").view()), Sink.Here(1u64));
-    collectN(&mut cl2, &mut live, lp, &mut fs2, u64.from(k) + 1u64);
+    collectN(&uni cl2, &uni live, lp, &uni fs2, u64.from(k) + 1u64);
     k = k + 1usize;
   }
   expectUInt(fs2.done, 6u64, "six origins, each fetched: Done");
   expectUInt(u64.from(cl2.stats().origins), 3u64, "...three kept: an origin holding only an idle connection is idle, and dropped (its connection closed) for a new one");
   cl2.closeIdle(lp);
-  idleN(&mut cl2, &mut live, lp, Duration.fromMillis(100i64));
+  idleN(&uni cl2, &uni live, lp, Duration.fromMillis(100i64));
   expectUInt(u64.from(cl2.stats().origins), 3u64, "...closed: the three stay, kept until a new one needs the room");
   cl2.send(lp, Request.get(url(*ports[6usize], "/hello").view()), Sink.Here(1u64));
-  collectN(&mut cl2, &mut live, lp, &mut fs2, 7u64);
+  collectN(&uni cl2, &uni live, lp, &uni fs2, 7u64);
   expectUInt(u64.from(cl2.stats().origins), 3u64, "...a seventh dropped the least recently used until it makes three");
   cl2.abortAll(lp);
-  idleN(&mut cl2, &mut live, lp, Duration.fromMillis(30i64));
-  stopAll(&mut live, lp);
+  idleN(&uni cl2, &uni live, lp, Duration.fromMillis(30i64));
+  stopAll(&uni live, lp);
 }
 
 // The origin cap never drops an origin that has a fetch under way, whatever its place among the idle ones
-fn capSparesBusy(lp: &mut Loop) {
+fn capSparesBusy(lp: &uni Loop) {
   var cfg = Config.make();
   cfg.maxOrigins = 2u32;
   var cl = Client.make(cfg);
@@ -996,39 +996,39 @@ fn capSparesBusy(lp: &mut Loop) {
   var k = 0usize;
   while k < 3usize {
     svs.push(server());
-    let s = &mut svs[k];
+    let s = &uni svs[k];
     ports.push(listen(s, lp));
     k = k + 1usize;
   }
   var fs = finals();
   cl.send(lp, Request.get(url(*ports[0usize], "/hello").view()), Sink.Here(1u64));
-  collectN(&mut cl, &mut svs, lp, &mut fs, 1u64);
+  collectN(&uni cl, &uni svs, lp, &uni fs, 1u64);
   cl.send(lp, Request.get(url(*ports[1usize], "/hello").view()), Sink.Here(1u64));
-  collectN(&mut cl, &mut svs, lp, &mut fs, 2u64);
+  collectN(&uni cl, &uni svs, lp, &uni fs, 2u64);
   cl.closeIdle(lp);
-  idleN(&mut cl, &mut svs, lp, Duration.fromMillis(100i64));
+  idleN(&uni cl, &uni svs, lp, Duration.fromMillis(100i64));
   expectUInt(u64.from(cl.stats().origins), 2u64, "two origins, both idle");
   // the first has a request that never answers; a third origin needs the room
   let held = cl.send(lp, Request.get(url(*ports[0usize], "/hang").view()), Sink.Here(1u64));
-  idleN(&mut cl, &mut svs, lp, Duration.fromMillis(60i64));
+  idleN(&uni cl, &uni svs, lp, Duration.fromMillis(60i64));
   cl.send(lp, Request.get(url(*ports[2usize], "/hello").view()), Sink.Here(1u64));
-  collectN(&mut cl, &mut svs, lp, &mut fs, 3u64);
+  collectN(&uni cl, &uni svs, lp, &uni fs, 3u64);
   expectUInt(fs.done, 3u64, "...a third origin's fetch: Done");
   expectUInt(u64.from(cl.stats().origins), 2u64, "...the idle origin was dropped for it, the busy one kept");
   // the dropped one asked again is made anew, and the third origin (idle, holding a connection) is dropped for it
   cl.send(lp, Request.get(url(*ports[1usize], "/hello").view()), Sink.Here(1u64));
-  collectN(&mut cl, &mut svs, lp, &mut fs, 4u64);
+  collectN(&uni cl, &uni svs, lp, &uni fs, 4u64);
   expectUInt(u64.from(cl.stats().origins), 2u64, "...the dropped origin, asked again, is new, and the third (idle) is dropped for it: still two");
   cl.cancel(lp, held);
-  collectN(&mut cl, &mut svs, lp, &mut fs, 5u64);
+  collectN(&uni cl, &uni svs, lp, &uni fs, 5u64);
   expectUInt(fs.cancelled, 1u64, "...and the busy origin's request is still answered, Cancelled");
   cl.abortAll(lp);
-  idleN(&mut cl, &mut svs, lp, Duration.fromMillis(30i64));
-  stopAll(&mut svs, lp);
+  idleN(&uni cl, &uni svs, lp, Duration.fromMillis(30i64));
+  stopAll(&uni svs, lp);
 }
 
 // The connection closed to make room for another origin's is the one idle longest, not the first origin's
-fn idleOrder(lp: &mut Loop) {
+fn idleOrder(lp: &uni Loop) {
   var cfg = Config.make();
   cfg.maxTotal = 3u32;
   var cl = Client.make(cfg);
@@ -1037,7 +1037,7 @@ fn idleOrder(lp: &mut Loop) {
   var k = 0usize;
   while k < 4usize {
     svs.push(server());
-    let s = &mut svs[k];
+    let s = &uni svs[k];
     ports.push(listen(s, lp));
     k = k + 1usize;
   }
@@ -1052,30 +1052,30 @@ fn idleOrder(lp: &mut Loop) {
   k = 0usize;
   while k < order.len() {
     cl.send(lp, Request.get(url(*ports[*order[k]], "/hello").view()), Sink.Here(1u64));
-    collectN(&mut cl, &mut svs, lp, &mut fs, u64.from(k) + 1u64);
+    collectN(&uni cl, &uni svs, lp, &uni fs, u64.from(k) + 1u64);
     k = k + 1usize;
   }
   expectUInt((&svs[2usize]).accepted, 1u64, "three origins kept open, the first one's reused");
   cl.send(lp, Request.get(url(*ports[3usize], "/hello").view()), Sink.Here(1u64));
-  collectN(&mut cl, &mut svs, lp, &mut fs, 5u64);
-  idleN(&mut cl, &mut svs, lp, Duration.fromMillis(100i64));
+  collectN(&uni cl, &uni svs, lp, &uni fs, 5u64);
+  idleN(&uni cl, &uni svs, lp, Duration.fromMillis(100i64));
   expectUInt(fs.done, 5u64, "a fourth origin with the total reached: Done");
   expectUInt((&svs[1usize]).open, 0u64, "...the connection idle longest was the one closed");
   expectUInt((&svs[0usize]).open + (&svs[2usize]).open + (&svs[3usize]).open, 3u64, "...the others stay open");
   cl.abortAll(lp);
-  idleN(&mut cl, &mut svs, lp, Duration.fromMillis(30i64));
-  stopAll(&mut svs, lp);
+  idleN(&uni cl, &uni svs, lp, Duration.fromMillis(30i64));
+  stopAll(&uni svs, lp);
 }
 
 // The client's own limit on streams per HTTP/2 connection, under the peer's higher one. With room for more
 // connections (maxPerOrigin 16) the twelve go on three connections of four streams; with maxPerOrigin 1 they
 // queue on the one, as before several HTTP/2 connections per origin
-fn streamLimit(lp: &mut Loop, perOrigin: u32, wantPeak: u64, wantQueued: u64, wantConns: u64) {
+fn streamLimit(lp: &uni Loop, perOrigin: u32, wantPeak: u64, wantQueued: u64, wantConns: u64) {
   var scfg = httpconn.Config.make();
   scfg.h2PriorKnowledge = true;
   var svs = List[Srv]();
   svs.push(serverWith(scfg));
-  let port = listen(&mut svs[0usize], lp);
+  let port = listen(&uni svs[0usize], lp);
   var cfg = Config.make();
   cfg.conn.h2PriorKnowledge = true;
   cfg.maxStreamsPerConnection = 4u32;
@@ -1091,7 +1091,7 @@ fn streamLimit(lp: &mut Loop, perOrigin: u32, wantPeak: u64, wantQueued: u64, wa
   var out = List[Event]();
   let until = Instant.now() + Duration.fromMillis(300i64);
   while Instant.now() < until {
-    stepN(&mut cl, &mut svs, lp, &uni out, until);
+    stepN(&uni cl, &uni svs, lp, &uni out, until);
     out.clear();
     let held = (&svs[0usize]).reqs.len();
     if held > peak {peak = held;}
@@ -1101,20 +1101,20 @@ fn streamLimit(lp: &mut Loop, perOrigin: u32, wantPeak: u64, wantQueued: u64, wa
   expectUInt((&svs[0usize]).accepted, wantConns, "...on this many connections");
   var fs = finals();
   cl.abortAll(lp);
-  collectN(&mut cl, &mut svs, lp, &mut fs, 12u64);
+  collectN(&uni cl, &uni svs, lp, &uni fs, 12u64);
   expectUInt(fs.cancelled, 12u64, "...and every one answered once");
-  idleN(&mut cl, &mut svs, lp, Duration.fromMillis(30i64));
-  stopAll(&mut svs, lp);
+  idleN(&uni cl, &uni svs, lp, Duration.fromMillis(30i64));
+  stopAll(&uni svs, lp);
 }
 
 // maxStreamsPerConnection of 0: no limit of the client's own, so the peer's (150 here) is the one that holds
-fn streamNoLimit(lp: &mut Loop) {
+fn streamNoLimit(lp: &uni Loop) {
   var scfg = httpconn.Config.make();
   scfg.h2PriorKnowledge = true;
   scfg.h2.maxConcurrentStreams = 150u32;
   var svs = List[Srv]();
   svs.push(serverWith(scfg));
-  let port = listen(&mut svs[0usize], lp);
+  let port = listen(&uni svs[0usize], lp);
   var cfg = Config.make();
   cfg.conn.h2PriorKnowledge = true;
   cfg.maxStreamsPerConnection = 0u32;
@@ -1128,7 +1128,7 @@ fn streamNoLimit(lp: &mut Loop) {
   var out = List[Event]();
   let until = Instant.now() + Duration.fromMillis(600i64);
   while Instant.now() < until {
-    stepN(&mut cl, &mut svs, lp, &uni out, until);
+    stepN(&uni cl, &uni svs, lp, &uni out, until);
     out.clear();
     let held = (&svs[0usize]).reqs.len();
     if held > peak {peak = held;}
@@ -1138,10 +1138,10 @@ fn streamNoLimit(lp: &mut Loop) {
   expectUInt((&svs[0usize]).accepted, 1u64, "...on one connection");
   var fs = finals();
   cl.abortAll(lp);
-  collectN(&mut cl, &mut svs, lp, &mut fs, 170u64);
+  collectN(&uni cl, &uni svs, lp, &uni fs, 170u64);
   expectUInt(fs.cancelled, 170u64, "...and every one answered once");
-  idleN(&mut cl, &mut svs, lp, Duration.fromMillis(30i64));
-  stopAll(&mut svs, lp);
+  idleN(&uni cl, &uni svs, lp, Duration.fromMillis(30i64));
+  stopAll(&uni svs, lp);
 }
 
 fn main() i32 {
@@ -1149,8 +1149,8 @@ fn main() i32 {
   var svs = List[Srv]();
   svs.push(server());
   svs.push(server());
-  let pa = listen(&mut svs[0usize], &mut lp);
-  let pb = listen(&mut svs[1usize], &mut lp);
+  let pa = listen(&uni svs[0usize], &uni lp);
+  let pb = listen(&uni svs[1usize], &uni lp);
   require(pa != 0u16 && pb != 0u16, "the servers listen");
 
   // ---- The order under a full pool, against the reference ----
@@ -1159,23 +1159,23 @@ fn main() i32 {
   var cl = Client.make(cfg);
   var seed = 1u64;
   while seed <= 12u64 {
-    modelRound(&mut cl, &mut svs[0usize], &mut lp, pa, seed, 60usize, 70usize, "a round: the survivors in the reference order");
+    modelRound(&uni cl, &uni svs[0usize], &uni lp, pa, seed, 60usize, 70usize, "a round: the survivors in the reference order");
     seed = seed + 1u64;
   }
   // 3,000 waiting, nearly all cancelled: the queue holds far more stale entries than live ones
-  modelRound(&mut cl, &mut svs[0usize], &mut lp, pa, 99u64, 3000usize, 6000usize, "3,000 waiting, most cancelled: the survivors in the reference order");
-  cl.abortAll(&mut lp);
-  idleN(&mut cl, &mut svs, &mut lp, Duration.fromMillis(30i64));
+  modelRound(&uni cl, &uni svs[0usize], &uni lp, pa, 99u64, 3000usize, 6000usize, "3,000 waiting, most cancelled: the survivors in the reference order");
+  cl.abortAll(&uni lp);
+  idleN(&uni cl, &uni svs, &uni lp, Duration.fromMillis(30i64));
 
-  twoOrigins(&mut lp, &mut svs, pa, pb);
-  originCaps(&mut lp);
-  idleOrder(&mut lp);
-  capSparesBusy(&mut lp);
-  streamLimit(&mut lp, 16u32, 12u64, 0u64, 3u64);
-  streamLimit(&mut lp, 1u32, 4u64, 8u64, 1u64);
-  streamNoLimit(&mut lp);
+  twoOrigins(&uni lp, &uni svs, pa, pb);
+  originCaps(&uni lp);
+  idleOrder(&uni lp);
+  capSparesBusy(&uni lp);
+  streamLimit(&uni lp, 16u32, 12u64, 0u64, 3u64);
+  streamLimit(&uni lp, 1u32, 4u64, 8u64, 1u64);
+  streamNoLimit(&uni lp);
 
-  stopAll(&mut svs, &mut lp);
+  stopAll(&uni svs, &uni lp);
   expectUInt(stats().lent, 0u64, "every buffer back in the pool");
   done()
 }

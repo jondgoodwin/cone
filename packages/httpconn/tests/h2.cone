@@ -79,7 +79,7 @@ fn names(h2: bool) List[String] {
 struct TlsMaker {
   server: tls.Server;
 
-  pub fn make(self: &mut) Uni[Layer] {Uni[tls.Stream](server.stream())}
+  pub fn make(self: &uni) Uni[Layer] {Uni[tls.Stream](server.stream())}
 }
 
 // ---------------------------------------------------------------------------
@@ -175,7 +175,7 @@ fn fill(from: u64, n: usize) IoBuf {
 }
 
 // A decimal number in s from 'at', and where it ended
-fn numAt(s: &Array[u8], at: usize, end: &mut usize) u64 {
+fn numAt(s: &Array[u8], at: usize, end: &uni usize) u64 {
   var v = 0u64;
   var k = at;
   while k < s.len && s[k] >= '0' && s[k] <= '9' {
@@ -211,7 +211,7 @@ fn world(secure: bool, srvCfg: Config, cliCfg: Config, srvH2: bool, cliH2: bool)
     scfg.alpn = names(srvH2);
     match tls.Server.make(scfg) {
       case let Ok(s) {
-        match srv.listenWith(&mut lp, SocketAddr.localhost(0u16), Uni[TlsMaker](TlsMaker(s)), Sink.Here(tokSrv)) {
+        match srv.listenWith(&uni lp, SocketAddr.localhost(0u16), Uni[TlsMaker](TlsMaker(s)), Sink.Here(tokSrv)) {
           case let Ok(r) {listener = r;}
           case let Err(e) {}
         }
@@ -219,7 +219,7 @@ fn world(secure: bool, srvCfg: Config, cliCfg: Config, srvH2: bool, cliH2: bool)
       case let Err(e) {}
     }
   } else {
-    match srv.listen(&mut lp, SocketAddr.localhost(0u16), Sink.Here(tokSrv)) {
+    match srv.listen(&uni lp, SocketAddr.localhost(0u16), Sink.Here(tokSrv)) {
       case let Ok(r) {listener = r;}
       case let Err(e) {}
     }
@@ -238,12 +238,12 @@ fn world(secure: bool, srvCfg: Config, cliCfg: Config, srvH2: bool, cliH2: bool)
     ccfg.alpn = names(cliH2);
     match tls.Client.make(ccfg) {
       case let Ok(c) {
-        conn = cli.connectWith(&mut lp, "127.0.0.1", port, Uni[tls.Stream](c.stream("localhost")), Sink.Here(tokCli));
+        conn = cli.connectWith(&uni lp, "127.0.0.1", port, Uni[tls.Stream](c.stream("localhost")), Sink.Here(tokCli));
       }
       case let Err(e) {}
     }
   } else {
-    conn = cli.connect(&mut lp, "127.0.0.1", port, Sink.Here(tokCli));
+    conn = cli.connect(&uni lp, "127.0.0.1", port, Sink.Here(tokCli));
   }
   require(!conn.isNone(), "the client connects");
   World(lp, srv, cli,
@@ -260,9 +260,9 @@ fn h2Config() Config {
 
 // One turn of the loop: both drivers pumped, the loop polled briefly, each
 // completion handed to whichever driver owns it, both pumped again
-fn turn(w: &mut World, sev: &uni List[Event], cev: &uni List[Event]) {
-  var n = w.srv.pump(&mut w.lp, sev);
-  n = n + w.cli.pump(&mut w.lp, cev);
+fn turn(w: &uni World, sev: &uni List[Event], cev: &uni List[Event]) {
+  var n = w.srv.pump(&uni w.lp, sev);
+  n = n + w.cli.pump(&uni w.lp, cev);
   var until = Instant.now() + Duration.fromMillis(5i64);
   let a = w.srv.wakeAt();
   if a < until {until = a;}
@@ -270,26 +270,26 @@ fn turn(w: &mut World, sev: &uni List[Event], cev: &uni List[Event]) {
   if b < until {until = b;}
   if n > 0usize {until = Instant();}
   var comps = List[Completion]();
-  let got = w.lp.poll(until, &mut comps);
+  let got = w.lp.poll(until, &uni comps);
   var k = 0usize;
   while k < comps.len() {
-    let c = &mut comps[k];
-    if !w.srv.complete(&mut w.lp, c) {
-      let mine = w.cli.complete(&mut w.lp, c);
+    let c = &uni comps[k];
+    if !w.srv.complete(&uni w.lp, c) {
+      let mine = w.cli.complete(&uni w.lp, c);
     }
     k = k + 1usize;
   }
   comps.clear();
-  let m = w.srv.pump(&mut w.lp, sev) + w.cli.pump(&mut w.lp, cev);
+  let m = w.srv.pump(&uni w.lp, sev) + w.cli.pump(&uni w.lp, cev);
 }
 
 // The server's events: requests read and answered by their target --
 // '/n/SIZE', '/hold/SIZE' (answered once the test says), '/reset/SIZE/AT'
 // (reset once AT bytes have gone)
-fn serve(w: &mut World, events: &uni List[Event]) {
+fn serve(w: &uni World, events: &uni List[Event]) {
   var k = 0usize;
   while k < events.len() {
-    let e = &mut events[k];
+    let e = &uni events[k];
     k = k + 1usize;
     if e.kind == EventKind.Accepted {
       w.sv.accepted = w.sv.accepted + 1u64;
@@ -306,17 +306,17 @@ fn serve(w: &mut World, events: &uni List[Event]) {
       var hold = false;
       var resetAt = 0u64;
       var stopAt = 0u64;
-      if starts(t, "/n/") {size = numAt(t, 3usize, &mut end);}
+      if starts(t, "/n/") {size = numAt(t, 3usize, &uni end);}
       else if starts(t, "/half/") {
-        size = numAt(t, 6usize, &mut end);
-        stopAt = numAt(t, end + 1usize, &mut end);
+        size = numAt(t, 6usize, &uni end);
+        stopAt = numAt(t, end + 1usize, &uni end);
       }
       else if starts(t, "/hold/") {
-        size = numAt(t, 6usize, &mut end);
+        size = numAt(t, 6usize, &uni end);
         hold = true;
       } else if starts(t, "/reset/") {
-        size = numAt(t, 7usize, &mut end);
-        resetAt = numAt(t, end + 1usize, &mut end);
+        size = numAt(t, 7usize, &uni end);
+        resetAt = numAt(t, end + 1usize, &uni end);
       }
       let post = e.request.method == Method.Post;
       w.sv.outs.push(Out(e.req, size, 0u64, hold || post, resetAt, false, 0u64, post, stopAt));
@@ -357,7 +357,7 @@ fn serve(w: &mut World, events: &uni List[Event]) {
         w.sv.failed = w.sv.failed + 1u64;
         if e.failure.error.kind == ErrorKind.Reset {w.sv.resets = w.sv.resets + 1u64;}
       }
-      dropOut(&mut w.sv.outs, e.req);
+      dropOut(&uni w.sv.outs, e.req);
     } else if e.kind == EventKind.Closed {
       w.sv.closed = w.sv.closed + 1u64;
       if e.clean {w.sv.clean = w.sv.clean + 1u64;}
@@ -367,7 +367,7 @@ fn serve(w: &mut World, events: &uni List[Event]) {
   sendBodies(w);
 }
 
-fn dropOut(outs: &mut List[Out], req: ReqId) {
+fn dropOut(outs: &uni List[Out], req: ReqId) {
   var k = 0usize;
   while k < outs.len() {
     if outs[k].req == req {
@@ -381,7 +381,7 @@ fn dropOut(outs: &mut List[Out], req: ReqId) {
 }
 
 // Body bytes for every answer under way, while the driver takes them
-fn sendBodies(w: &mut World) {
+fn sendBodies(w: &uni World) {
   var j = 0usize;
   while j < w.sv.outs.len() {
     let i = j;
@@ -396,7 +396,7 @@ fn sendBodies(w: &mut World) {
     if resetAt > 0u64 && sent >= resetAt {
       // Reset a step after its bytes were handed over, so some have gone
       finished = true;
-      w.srv.cancel(&mut w.lp, req);
+      w.srv.cancel(&uni w.lp, req);
     }
     let stopAt = w.sv.outs[i].stopAt;
     while left > 0u64 && !finished && !(resetAt > 0u64 && sent >= resetAt) && !(stopAt > 0u64 && sent >= stopAt) {
@@ -421,10 +421,10 @@ fn sendBodies(w: &mut World) {
 }
 
 // The held answers go
-fn releaseHolds(w: &mut World) {
+fn releaseHolds(w: &uni World) {
   var j = 0usize;
   while j < w.sv.outs.len() {
-    let o = &mut w.sv.outs[j];
+    let o = &uni w.sv.outs[j];
     if o.hold && !o.afterBody {
       o.hold = false;
       w.srv.respond(o.req, ResponseHead.make(200u16), BodyLength.sized(o.left));
@@ -435,7 +435,7 @@ fn releaseHolds(w: &mut World) {
 }
 
 // One event of the client's
-fn take(w: &mut World, e: &mut Event) {
+fn take(w: &uni World, e: &uni Event) {
   if e.token == tokCli {
     if e.kind == EventKind.Connected {w.cl.connected = w.cl.connected + 1u64;}
     else if e.kind == EventKind.Closed {
@@ -444,7 +444,7 @@ fn take(w: &mut World, e: &mut Event) {
     }
     return;
   }
-  let g = &mut w.cl.gots[usize.from(e.token - tokReq)];
+  let g = &uni w.cl.gots[usize.from(e.token - tokReq)];
   if e.kind == EventKind.Response {
     g.status = e.response.status;
     g.version = e.response.version;
@@ -477,46 +477,46 @@ fn take(w: &mut World, e: &mut Event) {
   }
 }
 
-fn takeAll(w: &mut World, events: &uni List[Event]) {
+fn takeAll(w: &uni World, events: &uni List[Event]) {
   var k = 0usize;
   while k < events.len() {
-    take(w, &mut events[k]);
+    take(w, &uni events[k]);
     k = k + 1usize;
   }
   events.clear();
 }
 
 // One step: a turn, then both sides act on what came
-fn step(w: &mut World, sev: &uni List[Event], cev: &uni List[Event]) {
+fn step(w: &uni World, sev: &uni List[Event], cev: &uni List[Event]) {
   turn(w, sev, cev);
   serve(w, sev);
   takeAll(w, cev);
 }
 
 // A GET of target, its events to this thread (or to tx)
-fn ask(w: &mut World, target: &str, size: u64, release: bool) usize {
+fn ask(w: &uni World, target: &str, size: u64, release: bool) usize {
   let k = w.cl.gots.len();
   w.cl.gots.push(Got(ReqId.none(), size, release, 0u16, Version.Http11, 0u32, 0u64, 0u64, 0u64, 0u64, 0u64,
     EventKind.Closed, ErrorKind.Closed, 0u64, Stage.Closed, false, false, 0u64, 0u64));
-  let req = w.cli.request(&mut w.lp, w.cl.conn, RequestHead.get(target, "localhost"), BodyLength(),
+  let req = w.cli.request(&uni w.lp, w.cl.conn, RequestHead.get(target, "localhost"), BodyLength(),
     Sink.Here(tokReq + u64.from(k)));
   w.cl.gots[k].req = req;
   k
 }
 
 // A POST of 'up' body bytes, sent as Writable says, answered with 'size'
-fn askPost(w: &mut World, target: &str, up: u64, size: u64) usize {
+fn askPost(w: &uni World, target: &str, up: u64, size: u64) usize {
   let k = w.cl.gots.len();
   w.cl.gots.push(Got(ReqId.none(), size, true, 0u16, Version.Http11, 0u32, 0u64, 0u64, 0u64, 0u64, 0u64,
     EventKind.Closed, ErrorKind.Closed, 0u64, Stage.Closed, false, false, up, 0u64));
-  let req = w.cli.request(&mut w.lp, w.cl.conn, RequestHead.make("POST", target, "localhost"), BodyLength.sized(up),
+  let req = w.cli.request(&uni w.lp, w.cl.conn, RequestHead.make("POST", target, "localhost"), BodyLength.sized(up),
     Sink.Here(tokReq + u64.from(k)));
   w.cl.gots[k].req = req;
   k
 }
 
 // Request k's body, while the driver takes it; finished once whole
-fn upload(w: &mut World, k: usize) {
+fn upload(w: &uni World, k: usize) {
   let req = w.cl.gots[k].req;
   var left = w.cl.gots[k].upLeft;
   var sent = w.cl.gots[k].upSent;
@@ -568,7 +568,7 @@ fn sceneName(secure: bool, name: &str) String {
 }
 
 // A first request, whole, so both ends have each other's SETTINGS
-fn warm(w: &mut World, sev: &uni List[Event], cev: &uni List[Event], scene: &String) {
+fn warm(w: &uni World, sev: &uni List[Event], cev: &uni List[Event], scene: &String) {
   let k = ask(w, "/n/10", 10u64, true);
   let giveUp = Instant.now() + Duration.fromSeconds(10i64);
   while w.cl.gots[k].finals == 0u64 && Instant.now() < giveUp {step(w, sev, cev);}
@@ -577,9 +577,9 @@ fn warm(w: &mut World, sev: &uni List[Event], cev: &uni List[Event], scene: &Str
 }
 
 // Both drivers stop; every buffer back in the pool
-fn finish(w: &mut World, sev: &uni List[Event], cev: &uni List[Event], scene: &String) {
-  w.srv.abortAll(&mut w.lp);
-  w.cli.abortAll(&mut w.lp);
+fn finish(w: &uni World, sev: &uni List[Event], cev: &uni List[Event], scene: &String) {
+  w.srv.abortAll(&uni w.lp);
+  w.cli.abortAll(&uni w.lp);
   step(w, sev, cev);
 }
 
@@ -592,7 +592,7 @@ fn many(secure: bool) {
   var w = world(secure, h2Config(), h2Config(), true, true);
   var sev = List[Event]();
   var cev = List[Event]();
-  warm(&mut w, &uni sev, &uni cev, &scene);
+  warm(&uni w, &uni sev, &uni cev, &scene);
   expect(w.cli.protocol(w.cl.conn) is Some, lab(&scene, "the protocol is chosen").view());
   match w.cli.protocol(w.cl.conn) {
     case let Some(v) {expect(v == Version.Http2, lab(&scene, "the client's connection speaks HTTP/2").view());}
@@ -601,11 +601,11 @@ fn many(secure: bool) {
   var k = 0u64;
   while k < 50u64 {
     let size = k * 1300u64;
-    ask(&mut w, target("/n/", size).view(), size, true);
+    ask(&uni w, target("/n/", size).view(), size, true);
     k = k + 1u64;
   }
   let giveUp = Instant.now() + Duration.fromSeconds(20i64);
-  while !allFinal(&w, 1usize) && Instant.now() < giveUp {step(&mut w, &uni sev, &uni cev);}
+  while !allFinal(&w, 1usize) && Instant.now() < giveUp {step(&uni w, &uni sev, &uni cev);}
   require(allFinal(&w, 1usize), lab(&scene, "all 50 end in time").view());
   var dones = 0u64;
   var bytesOk = 0u64;
@@ -614,7 +614,7 @@ fn many(secure: bool) {
   var oneEnd = 0u64;
   var j = 1usize;
   while j < w.cl.gots.len() {
-    let g = &mut w.cl.gots[j];
+    let g = &uni w.cl.gots[j];
     if g.last == EventKind.Done && g.status == 200u16 {dones = dones + 1u64;}
     if g.bytes == g.size {bytesOk = bytesOk + 1u64;}
     bad = bad + g.bad;
@@ -646,14 +646,14 @@ fn many(secure: bool) {
   expect(distinct, lab(&scene, "each request its own odd stream").view());
   expect(w.cli.isIdle(w.cl.conn), lab(&scene, "the connection takes more").view());
   // The client closes: GOAWAY, then both ends close cleanly
-  w.cli.close(&mut w.lp, w.cl.conn);
+  w.cli.close(&uni w.lp, w.cl.conn);
   let giveUp2 = Instant.now() + Duration.fromSeconds(10i64);
-  while (w.cl.closed == 0u64 || w.sv.closed == 0u64) && Instant.now() < giveUp2 {step(&mut w, &uni sev, &uni cev);}
+  while (w.cl.closed == 0u64 || w.sv.closed == 0u64) && Instant.now() < giveUp2 {step(&uni w, &uni sev, &uni cev);}
   expectUInt(w.cl.closed, 1u64, lab(&scene, "the client's connection: one Closed").view());
   expectUInt(w.cl.clean, 1u64, lab(&scene, "...clean").view());
   expectUInt(w.sv.closed, 1u64, lab(&scene, "the server's: one Closed").view());
   expectUInt(w.sv.clean, 1u64, lab(&scene, "...clean").view());
-  finish(&mut w, &uni sev, &uni cev, &scene);
+  finish(&uni w, &uni sev, &uni cev, &scene);
 }
 
 fn slowReader(secure: bool) {
@@ -661,18 +661,18 @@ fn slowReader(secure: bool) {
   var w = world(secure, h2Config(), h2Config(), true, true);
   var sev = List[Event]();
   var cev = List[Event]();
-  warm(&mut w, &uni sev, &uni cev, &scene);
-  let a = ask(&mut w, target("/n/", mib).view(), mib, true);
-  let b = ask(&mut w, target("/n/", mib).view(), mib, true);
-  let slow = ask(&mut w, target("/n/", mib).view(), mib, false);
+  warm(&uni w, &uni sev, &uni cev, &scene);
+  let a = ask(&uni w, target("/n/", mib).view(), mib, true);
+  let b = ask(&uni w, target("/n/", mib).view(), mib, true);
+  let slow = ask(&uni w, target("/n/", mib).view(), mib, false);
   let giveUp = Instant.now() + Duration.fromSeconds(20i64);
   while (w.cl.gots[a].finals == 0u64 || w.cl.gots[b].finals == 0u64) && Instant.now() < giveUp {
-    step(&mut w, &uni sev, &uni cev);
+    step(&uni w, &uni sev, &uni cev);
   }
   // A little longer: nothing more moves for the two stalled
   var n = 0u32;
   while n < 40u32 {
-    step(&mut w, &uni sev, &uni cev);
+    step(&uni w, &uni sev, &uni cev);
     n = n + 1u32;
   }
   expect(w.cl.gots[a].last == EventKind.Done && w.cl.gots[a].bytes == mib, lab(&scene, "a released download finishes beside the slow ones").view());
@@ -686,12 +686,12 @@ fn slowReader(secure: bool) {
   w.cli.release(w.cl.gots[slow].req, usize.from(owed));
   let giveUp2 = Instant.now() + Duration.fromSeconds(20i64);
   while !allFinal(&w, 1usize) && Instant.now() < giveUp2 {
-    step(&mut w, &uni sev, &uni cev);
+    step(&uni w, &uni sev, &uni cev);
   }
   expect(w.cl.gots[slow].last == EventKind.Done && w.cl.gots[slow].bytes == mib, lab(&scene, "released, the slow one finishes").view());
   expectUInt(w.cl.gots[slow].bad + w.cl.gots[a].bad + w.cl.gots[b].bad, 0u64, lab(&scene, "every byte right").view());
   expectUInt(w.sv.accepted, 1u64, lab(&scene, "all on one connection").view());
-  finish(&mut w, &uni sev, &uni cev, &scene);
+  finish(&uni w, &uni sev, &uni cev, &scene);
 }
 
 fn resetMidBody(secure: bool) {
@@ -699,24 +699,24 @@ fn resetMidBody(secure: bool) {
   var w = world(secure, h2Config(), h2Config(), true, true);
   var sev = List[Event]();
   var cev = List[Event]();
-  warm(&mut w, &uni sev, &uni cev, &scene);
+  warm(&uni w, &uni sev, &uni cev, &scene);
   var t = String.from("/reset/");
   t.appendUInt(mib);
   t.append("/262144");
-  let byServer = ask(&mut w, t.view(), mib, true);
-  let whole = ask(&mut w, target("/n/", mib).view(), mib, true);
-  let byClient = ask(&mut w, target("/n/", mib).view(), mib, true);
+  let byServer = ask(&uni w, t.view(), mib, true);
+  let whole = ask(&uni w, target("/n/", mib).view(), mib, true);
+  let byClient = ask(&uni w, target("/n/", mib).view(), mib, true);
   var cancelled = false;
   let giveUp = Instant.now() + Duration.fromSeconds(20i64);
   while !allFinal(&w, 1usize) && Instant.now() < giveUp {
-    step(&mut w, &uni sev, &uni cev);
+    step(&uni w, &uni sev, &uni cev);
     if !cancelled && w.cl.gots[byClient].bytes >= 100000u64 {
       cancelled = true;
-      w.cli.cancel(&mut w.lp, w.cl.gots[byClient].req);
+      w.cli.cancel(&uni w.lp, w.cl.gots[byClient].req);
     }
   }
   require(allFinal(&w, 1usize), lab(&scene, "all three end in time").view());
-  let s = &mut w.cl.gots[byServer];
+  let s = &uni w.cl.gots[byServer];
   expect(s.last == EventKind.Failed, lab(&scene, "the stream the server reset: Failed").view());
   expect(s.kind == ErrorKind.Reset, lab(&scene, "...Reset").view());
   expectUInt(s.code, 8u64, lab(&scene, "...with CANCEL's code").view());
@@ -726,16 +726,16 @@ fn resetMidBody(secure: bool) {
   expect(w.cl.gots[byClient].last == EventKind.Cancelled, lab(&scene, "the client's cancel: Cancelled").view());
   // The server hears of the client's reset
   let giveUp2 = Instant.now() + Duration.fromSeconds(5i64);
-  while w.sv.resets == 0u64 && Instant.now() < giveUp2 {step(&mut w, &uni sev, &uni cev);}
+  while w.sv.resets == 0u64 && Instant.now() < giveUp2 {step(&uni w, &uni sev, &uni cev);}
   expectUInt(w.sv.resets, 1u64, lab(&scene, "the server's request for it: Failed, Reset").view());
   expectUInt(w.sv.cancelled, 1u64, lab(&scene, "the server's own reset: Cancelled").view());
   // The connection goes on
-  let again = ask(&mut w, "/n/100", 100u64, true);
+  let again = ask(&uni w, "/n/100", 100u64, true);
   let giveUp3 = Instant.now() + Duration.fromSeconds(10i64);
-  while w.cl.gots[again].finals == 0u64 && Instant.now() < giveUp3 {step(&mut w, &uni sev, &uni cev);}
+  while w.cl.gots[again].finals == 0u64 && Instant.now() < giveUp3 {step(&uni w, &uni sev, &uni cev);}
   expect(w.cl.gots[again].last == EventKind.Done, lab(&scene, "a request after them is answered").view());
   expectUInt(w.sv.accepted, 1u64, lab(&scene, "on the same connection").view());
-  finish(&mut w, &uni sev, &uni cev, &scene);
+  finish(&uni w, &uni sev, &uni cev, &scene);
 }
 
 fn lentNow() u64 {u64.from(stats().lentBytes)}
@@ -750,38 +750,38 @@ fn cancelIdle(secure: bool) {
   var w = world(secure, h2Config(), h2Config(), true, true);
   var sev = List[Event]();
   var cev = List[Event]();
-  warm(&mut w, &uni sev, &uni cev, &scene);
+  warm(&uni w, &uni sev, &uni cev, &scene);
   let settle = Instant.now() + Duration.fromSeconds(5i64);
-  while lentNow() > 0u64 && Instant.now() < settle {step(&mut w, &uni sev, &uni cev);}
+  while lentNow() > 0u64 && Instant.now() < settle {step(&uni w, &uni sev, &uni cev);}
   expectUInt(lentNow(), 0u64, lab(&scene, "idle after the first request: nothing lent").view());
   // A download the server sends 32 KiB of and then holds, in silence: the
   // client's receive for the rest is a buffered one
-  let held = ask(&mut w, "/half/1000000/32768", 1000000u64, true);
+  let held = ask(&uni w, "/half/1000000/32768", 1000000u64, true);
   let seen = Instant.now() + Duration.fromSeconds(5i64);
-  while w.cl.gots[held].bytes < 32768u64 && Instant.now() < seen {step(&mut w, &uni sev, &uni cev);}
+  while w.cl.gots[held].bytes < 32768u64 && Instant.now() < seen {step(&uni w, &uni sev, &uni cev);}
   expectUInt(w.cl.gots[held].bytes, 32768u64, lab(&scene, "the client has the 32 KiB sent").view());
   var n = 0u32;
   while n < 20u32 {
-    step(&mut w, &uni sev, &uni cev);
+    step(&uni w, &uni sev, &uni cev);
     n = n + 1u32;
   }
   expect(lentNow() > 0u64, lab(&scene, "a stream under way: a receive's buffer is lent").view());
   let silentOut = w.srv.stats().bytesOut;
   let silentIn = w.cli.stats().bytesIn;
-  expect(w.cli.cancel(&mut w.lp, w.cl.gots[held].req), lab(&scene, "the client cancels its only stream").view());
+  expect(w.cli.cancel(&uni w.lp, w.cl.gots[held].req), lab(&scene, "the client cancels its only stream").view());
   // The server hears the reset and stays silent: the buffer must come home
   // by the client's own doing
   let home = Instant.now() + Duration.fromSeconds(5i64);
-  while lentNow() > 0u64 && Instant.now() < home {step(&mut w, &uni sev, &uni cev);}
+  while lentNow() > 0u64 && Instant.now() < home {step(&uni w, &uni sev, &uni cev);}
   expectUInt(lentNow(), 0u64, lab(&scene, "...and no buffer stays lent").view());
   expectUInt(w.srv.stats().bytesOut - silentOut, 0u64, lab(&scene, "...the server sent nothing meanwhile").view());
   expectUInt(w.cli.stats().bytesIn - silentIn, 0u64, lab(&scene, "...the client read nothing meanwhile").view());
   expect(w.cl.gots[held].last == EventKind.Cancelled, lab(&scene, "...its answer: Cancelled").view());
   expectUInt(w.cl.closed, 0u64, lab(&scene, "...the client's connection is open").view());
   // The connection carries a new stream, its bytes whole
-  let again = ask(&mut w, "/n/1000", 1000u64, true);
+  let again = ask(&uni w, "/n/1000", 1000u64, true);
   let giveUp = Instant.now() + Duration.fromSeconds(10i64);
-  while w.cl.gots[again].finals == 0u64 && Instant.now() < giveUp {step(&mut w, &uni sev, &uni cev);}
+  while w.cl.gots[again].finals == 0u64 && Instant.now() < giveUp {step(&uni w, &uni sev, &uni cev);}
   expect(w.cl.gots[again].last == EventKind.Done, lab(&scene, "a new stream after the cancel: Done").view());
   expectUInt(w.cl.gots[again].bytes, 1000u64, lab(&scene, "...its 1000 bytes").view());
   expectUInt(w.cl.gots[again].bad, 0u64, lab(&scene, "...all as sent").view());
@@ -790,9 +790,9 @@ fn cancelIdle(secure: bool) {
   // holds a buffer (the server's receive for a next request is ended too).
   // The count is the process's, so it covers both.
   let home2 = Instant.now() + Duration.fromSeconds(5i64);
-  while lentNow() > 0u64 && Instant.now() < home2 {step(&mut w, &uni sev, &uni cev);}
+  while lentNow() > 0u64 && Instant.now() < home2 {step(&uni w, &uni sev, &uni cev);}
   expectUInt(lentNow(), 0u64, lab(&scene, "idle again: nothing lent by either side").view());
-  finish(&mut w, &uni sev, &uni cev, &scene);
+  finish(&uni w, &uni sev, &uni cev, &scene);
 }
 
 // The same cancel, and the client's close asked at once: the connection goes
@@ -803,25 +803,25 @@ fn cancelClose(secure: bool) {
   var w = world(secure, h2Config(), h2Config(), true, true);
   var sev = List[Event]();
   var cev = List[Event]();
-  warm(&mut w, &uni sev, &uni cev, &scene);
-  let held = ask(&mut w, "/half/1000000/32768", 1000000u64, true);
+  warm(&uni w, &uni sev, &uni cev, &scene);
+  let held = ask(&uni w, "/half/1000000/32768", 1000000u64, true);
   let seen = Instant.now() + Duration.fromSeconds(5i64);
-  while w.cl.gots[held].bytes < 32768u64 && Instant.now() < seen {step(&mut w, &uni sev, &uni cev);}
+  while w.cl.gots[held].bytes < 32768u64 && Instant.now() < seen {step(&uni w, &uni sev, &uni cev);}
   var n = 0u32;
   while n < 20u32 {
-    step(&mut w, &uni sev, &uni cev);
+    step(&uni w, &uni sev, &uni cev);
     n = n + 1u32;
   }
-  expect(w.cli.cancel(&mut w.lp, w.cl.gots[held].req), lab(&scene, "the client cancels its only stream").view());
-  expect(w.cli.close(&mut w.lp, w.cl.conn), lab(&scene, "...and asks to close").view());
+  expect(w.cli.cancel(&uni w.lp, w.cl.gots[held].req), lab(&scene, "the client cancels its only stream").view());
+  expect(w.cli.close(&uni w.lp, w.cl.conn), lab(&scene, "...and asks to close").view());
   let giveUp = Instant.now() + Duration.fromSeconds(10i64);
-  while (w.cl.closed == 0u64 || w.sv.closed == 0u64) && Instant.now() < giveUp {step(&mut w, &uni sev, &uni cev);}
+  while (w.cl.closed == 0u64 || w.sv.closed == 0u64) && Instant.now() < giveUp {step(&uni w, &uni sev, &uni cev);}
   expectUInt(w.cl.closed, 1u64, lab(&scene, "the client's connection closes").view());
   expectUInt(w.sv.closed, 1u64, lab(&scene, "...and the server's").view());
   let home = Instant.now() + Duration.fromSeconds(5i64);
-  while lentNow() > 0u64 && Instant.now() < home {step(&mut w, &uni sev, &uni cev);}
+  while lentNow() > 0u64 && Instant.now() < home {step(&uni w, &uni sev, &uni cev);}
   expectUInt(lentNow(), 0u64, lab(&scene, "...with nothing lent").view());
-  finish(&mut w, &uni sev, &uni cev, &scene);
+  finish(&uni w, &uni sev, &uni cev, &scene);
 }
 
 fn goAway(secure: bool) {
@@ -831,27 +831,27 @@ fn goAway(secure: bool) {
   var w = world(secure, scfg, h2Config(), true, true);
   var sev = List[Event]();
   var cev = List[Event]();
-  warm(&mut w, &uni sev, &uni cev, &scene);
+  warm(&uni w, &uni sev, &uni cev, &scene);
   var k = 0u32;
   while k < 6u32 {
-    ask(&mut w, "/hold/5000", 5000u64, true);
+    ask(&uni w, "/hold/5000", 5000u64, true);
     k = k + 1u32;
   }
   let giveUp = Instant.now() + Duration.fromSeconds(10i64);
-  while w.sv.live < 2u64 && Instant.now() < giveUp {step(&mut w, &uni sev, &uni cev);}
+  while w.sv.live < 2u64 && Instant.now() < giveUp {step(&uni w, &uni sev, &uni cev);}
   var n = 0u32;
   while n < 10u32 {
-    step(&mut w, &uni sev, &uni cev);
+    step(&uni w, &uni sev, &uni cev);
     n = n + 1u32;
   }
   expectUInt(w.sv.live, 2u64, lab(&scene, "two in flight, the peer's limit").view());
   expect(!w.cli.isIdle(w.cl.conn), lab(&scene, "the connection takes no more now").view());
   // The server goes away
-  w.srv.close(&mut w.lp, w.sv.conn);
+  w.srv.close(&uni w.lp, w.sv.conn);
   let giveUp2 = Instant.now() + Duration.fromSeconds(10i64);
   var refused = 0u64;
   while refused < 4u64 && Instant.now() < giveUp2 {
-    step(&mut w, &uni sev, &uni cev);
+    step(&uni w, &uni sev, &uni cev);
     refused = 0u64;
     var j = 1usize;
     while j < w.cl.gots.len() {
@@ -862,25 +862,25 @@ fn goAway(secure: bool) {
   var ok = 0u64;
   var j = 1usize;
   while j < w.cl.gots.len() {
-    let g = &mut w.cl.gots[j];
+    let g = &uni w.cl.gots[j];
     if g.finals > 0u64 && g.last == EventKind.Failed && g.kind == ErrorKind.Refused && g.safe && g.unsent {ok = ok + 1u64;}
     j = j + 1usize;
   }
   expectUInt(ok, 4u64, lab(&scene, "the four queued: Failed, Refused, unsent, safe to retry").view());
-  let late = ask(&mut w, "/n/10", 10u64, true);
-  step(&mut w, &uni sev, &uni cev);
+  let late = ask(&uni w, "/n/10", 10u64, true);
+  step(&uni w, &uni sev, &uni cev);
   expect(w.cl.gots[late].last == EventKind.Failed && w.cl.gots[late].kind == ErrorKind.Refused && w.cl.gots[late].safe,
     lab(&scene, "a request after GOAWAY: refused at once").view());
   // The two in flight are answered
-  releaseHolds(&mut w);
+  releaseHolds(&uni w);
   let giveUp3 = Instant.now() + Duration.fromSeconds(10i64);
   while (!allFinal(&w, 1usize) || w.cl.closed == 0u64 || w.sv.closed == 0u64) && Instant.now() < giveUp3 {
-    step(&mut w, &uni sev, &uni cev);
+    step(&uni w, &uni sev, &uni cev);
   }
   var done = 0u64;
   j = 1usize;
   while j < w.cl.gots.len() {
-    let g = &mut w.cl.gots[j];
+    let g = &uni w.cl.gots[j];
     if g.last == EventKind.Done && g.bytes == 5000u64 {done = done + 1u64;}
     j = j + 1usize;
   }
@@ -890,7 +890,7 @@ fn goAway(secure: bool) {
   expectUInt(w.sv.closed, 1u64, lab(&scene, "the server's closes").view());
   expectUInt(w.sv.clean, 1u64, lab(&scene, "...cleanly").view());
   expectUInt(w.sv.requests, 3u64, lab(&scene, "the server read three: the first and the two").view());
-  finish(&mut w, &uni sev, &uni cev, &scene);
+  finish(&uni w, &uni sev, &uni cev, &scene);
 }
 
 fn streamLimit(secure: bool) {
@@ -902,32 +902,32 @@ fn streamLimit(secure: bool) {
   var w = world(secure, scfg, ccfg, true, true);
   var sev = List[Event]();
   var cev = List[Event]();
-  warm(&mut w, &uni sev, &uni cev, &scene);
+  warm(&uni w, &uni sev, &uni cev, &scene);
   var k = 0u32;
   while k < 10u32 {
-    ask(&mut w, "/hold/3000", 3000u64, true);
+    ask(&uni w, "/hold/3000", 3000u64, true);
     k = k + 1u32;
   }
   // Answered at once, before any turn: the three past the bound
-  step(&mut w, &uni sev, &uni cev);
+  step(&uni w, &uni sev, &uni cev);
   var limited = 0u64;
   var j = 1usize;
   while j < w.cl.gots.len() {
-    let g = &mut w.cl.gots[j];
+    let g = &uni w.cl.gots[j];
     if g.finals > 0u64 && g.last == EventKind.Failed && g.stage == Stage.Limit && g.unsent {limited = limited + 1u64;}
     j = j + 1usize;
   }
   expectUInt(limited, 3u64, lab(&scene, "three past 3 + 4: Failed at once, Limit, unsent").view());
   let giveUp = Instant.now() + Duration.fromSeconds(20i64);
   while !allFinal(&w, 1usize) && Instant.now() < giveUp {
-    step(&mut w, &uni sev, &uni cev);
+    step(&uni w, &uni sev, &uni cev);
     // Answered three at a time, and the last on its own
-    if w.sv.live == 3u64 || w.sv.requests == 8u64 {releaseHolds(&mut w);}
+    if w.sv.live == 3u64 || w.sv.requests == 8u64 {releaseHolds(&uni w);}
   }
   var done = 0u64;
   j = 1usize;
   while j < w.cl.gots.len() {
-    let g = &mut w.cl.gots[j];
+    let g = &uni w.cl.gots[j];
     if g.last == EventKind.Done && g.bytes == 3000u64 {done = done + 1u64;}
     j = j + 1usize;
   }
@@ -935,7 +935,7 @@ fn streamLimit(secure: bool) {
   expectUInt(w.sv.maxLive, 3u64, lab(&scene, "never more than 3 at once at the server").view());
   expectUInt(w.sv.failed, 0u64, lab(&scene, "none refused by the server").view());
   expectUInt(w.sv.accepted, 1u64, lab(&scene, "all on one connection").view());
-  finish(&mut w, &uni sev, &uni cev, &scene);
+  finish(&uni w, &uni sev, &uni cev, &scene);
 }
 
 fn upload3(secure: bool) {
@@ -943,19 +943,19 @@ fn upload3(secure: bool) {
   var w = world(secure, h2Config(), h2Config(), true, true);
   var sev = List[Event]();
   var cev = List[Event]();
-  warm(&mut w, &uni sev, &uni cev, &scene);
+  warm(&uni w, &uni sev, &uni cev, &scene);
   var k = 0u32;
   while k < 3u32 {
-    askPost(&mut w, "/n/100", 300000u64, 100u64);
+    askPost(&uni w, "/n/100", 300000u64, 100u64);
     k = k + 1u32;
   }
   let giveUp = Instant.now() + Duration.fromSeconds(20i64);
-  while !allFinal(&w, 1usize) && Instant.now() < giveUp {step(&mut w, &uni sev, &uni cev);}
+  while !allFinal(&w, 1usize) && Instant.now() < giveUp {step(&uni w, &uni sev, &uni cev);}
   require(allFinal(&w, 1usize), lab(&scene, "all three end in time").view());
   var ok = 0u64;
   var j = 1usize;
   while j < w.cl.gots.len() {
-    let g = &mut w.cl.gots[j];
+    let g = &uni w.cl.gots[j];
     if g.last == EventKind.Done && g.upLeft == 0u64 && g.upSent == 300000u64 && g.bytes == 100u64 {ok = ok + 1u64;}
     j = j + 1usize;
   }
@@ -963,7 +963,7 @@ fn upload3(secure: bool) {
   expectUInt(w.sv.upBytes, 900000u64, lab(&scene, "the server read every byte").view());
   expectUInt(w.sv.upBad, 0u64, lab(&scene, "...each right").view());
   expectUInt(w.sv.dones, 4u64, lab(&scene, "...and its answers Done").view());
-  finish(&mut w, &uni sev, &uni cev, &scene);
+  finish(&uni w, &uni sev, &uni cev, &scene);
 }
 
 fn idle(secure: bool) {
@@ -973,15 +973,15 @@ fn idle(secure: bool) {
   var w = world(secure, scfg, h2Config(), true, true);
   var sev = List[Event]();
   var cev = List[Event]();
-  warm(&mut w, &uni sev, &uni cev, &scene);
+  warm(&uni w, &uni sev, &uni cev, &scene);
   let t0 = Instant.now();
   let giveUp = t0 + Duration.fromSeconds(10i64);
-  while (w.cl.closed == 0u64 || w.sv.closed == 0u64) && Instant.now() < giveUp {step(&mut w, &uni sev, &uni cev);}
+  while (w.cl.closed == 0u64 || w.sv.closed == 0u64) && Instant.now() < giveUp {step(&uni w, &uni sev, &uni cev);}
   let took = Instant.now() - t0;
   expectUInt(w.sv.closed + w.sv.clean, 2u64, lab(&scene, "the idle server's connection closes, cleanly").view());
   expectUInt(w.cl.closed + w.cl.clean, 2u64, lab(&scene, "...and the client's").view());
   expect(took >= Duration.fromMillis(150i64), lab(&scene, "...not before its idle timeout").view());
-  finish(&mut w, &uni sev, &uni cev, &scene);
+  finish(&uni w, &uni sev, &uni cev, &scene);
 }
 
 fn fallback(srvH2: bool, cliH2: bool, what: &str) {
@@ -989,14 +989,14 @@ fn fallback(srvH2: bool, cliH2: bool, what: &str) {
   var w = world(true, Config.make(), Config.make(), srvH2, cliH2);
   var sev = List[Event]();
   var cev = List[Event]();
-  warm(&mut w, &uni sev, &uni cev, &scene);
+  warm(&uni w, &uni sev, &uni cev, &scene);
   match w.cli.protocol(w.cl.conn) {
     case let Some(v) {expect(v == Version.Http11, lab(&scene, "HTTP/1.1 chosen").view());}
     else {expect(false, lab(&scene, "a protocol chosen").view());}
   }
   expect(w.cl.gots[0usize].version == Version.Http11 && w.cl.gots[0usize].stream == 0u32, lab(&scene, "the response says HTTP/1.1, no stream").view());
   expectUInt(w.sv.http2, 0u64, lab(&scene, "the server read HTTP/1.1").view());
-  finish(&mut w, &uni sev, &uni cev, &scene);
+  finish(&uni w, &uni sev, &uni cev, &scene);
 }
 
 fn main() i32 {

@@ -151,7 +151,7 @@ fn world(maxConnections: u32) World {
   if maxConnections != 0u32 {scfg.maxConnections = maxConnections;}
   var srv = Driver.make(scfg);
   var port = 0u16;
-  match srv.listen(&mut lp, SocketAddr.localhost(0u16), serverCtx(), 1u64) {
+  match srv.listen(&uni lp, SocketAddr.localhost(0u16), serverCtx(), 1u64) {
     case let Ok(l) {
       match srv.localAddr(&lp, l) {
         case let Ok(a) {port = a.port();}
@@ -171,7 +171,7 @@ fn world(maxConnections: u32) World {
 
 fn rawTok(i: usize, k: u64) u64 {(tag << 56u64) | (u64.from(i) << 8u64) | k}
 
-fn postRecvs(lp: &mut Loop, r: &Raw, i: usize) {
+fn postRecvs(lp: &uni Loop, r: &Raw, i: usize) {
   var k = 0u32;
   while k < 4u32 {
     match IoBuf.tryMake(2048usize) {
@@ -183,7 +183,7 @@ fn postRecvs(lp: &mut Loop, r: &Raw, i: usize) {
 }
 
 // A raw client toward the server, in a mode
-fn addRaw(w: &mut World, cctx: &quic.Context, mode: u32) {
+fn addRaw(w: &uni World, cctx: &quic.Context, mode: u32) {
   match w.lp.bindUdp(SocketAddr.localhost(0u16)) {
     case let Ok(h) {
       var lq = quic.Addr.v4(127u8, 0u8, 0u8, 1u8, 0u16);
@@ -196,7 +196,7 @@ fn addRaw(w: &mut World, cctx: &quic.Context, mode: u32) {
         case let Ok(q) {
           w.raws.push(Raw(q, h, SocketAddr.localhost(w.port), 0u32, false, false, false, mode, List[i64](), List[usize]()));
           let at = w.raws.len() - 1usize;
-          postRecvs(&mut w.lp, &w.raws[at], at);
+          postRecvs(&uni w.lp, &w.raws[at], at);
         }
         case let Err(e) {print <- e; printStr("\n");}
       }
@@ -205,14 +205,14 @@ fn addRaw(w: &mut World, cctx: &quic.Context, mode: u32) {
   }
 }
 
-fn writeAll(r: &mut Raw, id: i64, bytes: &Array[u8]) {
+fn writeAll(r: &uni Raw, id: i64, bytes: &Array[u8]) {
   let ok = r.q.writeBytes(id, bytes);
 }
 
 // The streams: the control stream (type 0, an empty SETTINGS frame), 100
 // request streams (a HEADERS frame announcing 16000 bytes: its first 3 bytes)
 // and 15 unidirectional streams of a type nobody knows
-fn openStreams(r: &mut Raw) {
+fn openStreams(r: &uni Raw) {
   match r.q.openUni() {
     case let Some(id) {
       var c = Array[u8, 3]() <- fill 0u8;
@@ -249,7 +249,7 @@ fn openStreams(r: &mut Raw) {
   r.opened = true;
 }
 
-fn rawEvents(r: &mut Raw) {
+fn rawEvents(r: &uni Raw) {
   var going = true;
   while going {
     match r.q.pollEvent() {
@@ -272,8 +272,8 @@ fn rawEvents(r: &mut Raw) {
 // One pass of a raw client: its events, its streams once up, a round of
 // pieces when little is waiting to be sent (up to 15000 bytes a stream: the
 // HEADERS frame stays incomplete), and its datagrams
-fn pumpRaw(w: &mut World, k: usize, now: Instant) {
-  let r = &mut w.raws[k];
+fn pumpRaw(w: &uni World, k: usize, now: Instant) {
+  let r = &uni w.raws[k];
   if r.closed {return;}
   rawEvents(r);
   if r.up && !r.opened && !r.closed {openStreams(r);}
@@ -300,10 +300,10 @@ fn pumpRaw(w: &mut World, k: usize, now: Instant) {
   }
 }
 
-fn serverEvents(w: &mut World, events: &mut List[Event]) {
+fn serverEvents(w: &uni World, events: &uni List[Event]) {
   var k = 0usize;
   while k < events.len() {
-    let e = &mut events[k];
+    let e = &uni events[k];
     k = k + 1usize;
     if e.kind == EventKind.Accepted {
       w.accepted = w.accepted + 1u64;
@@ -320,15 +320,15 @@ fn serverEvents(w: &mut World, events: &mut List[Event]) {
   events.clear();
 }
 
-fn clientEvents(w: &mut World, events: &mut List[Event]) {
+fn clientEvents(w: &uni World, events: &uni List[Event]) {
   var k = 0usize;
   while k < events.len() {
-    let e = &mut events[k];
+    let e = &uni events[k];
     k = k + 1usize;
     if e.kind == EventKind.Connected {
       w.connected = w.connected + 1u64;
     } else if e.token >= 10u64 {
-      let r = &mut w.res[usize.from(e.token - 10u64)];
+      let r = &uni w.res[usize.from(e.token - 10u64)];
       if e.kind == EventKind.Response {
         r.status = e.response.status;
       } else if e.kind == EventKind.Data {
@@ -350,16 +350,16 @@ fn clientEvents(w: &mut World, events: &mut List[Event]) {
   events.clear();
 }
 
-fn spin(w: &mut World, until: Instant) {
-  w.cli.turn(&mut w.lp);
-  w.srv.turn(&mut w.lp);
+fn spin(w: &uni World, until: Instant) {
+  w.cli.turn(&uni w.lp);
+  w.srv.turn(&uni w.lp);
   var ce = List[Event]();
   var se = List[Event]();
-  w.cli.takeEvents(&mut ce);
-  w.srv.takeEvents(&mut se);
+  w.cli.takeEvents(&uni ce);
+  w.srv.takeEvents(&uni se);
   var busy = ce.len() > 0usize || se.len() > 0usize;
-  clientEvents(w, &mut ce);
-  serverEvents(w, &mut se);
+  clientEvents(w, &uni ce);
+  serverEvents(w, &uni se);
   let now = Instant.now();
   var limit = until;
   var k = 0usize;
@@ -384,15 +384,15 @@ fn spin(w: &mut World, until: Instant) {
   if b < limit {limit = b;}
   if busy {limit = Instant();}
   var cs = List[Completion]();
-  w.lp.poll(limit, &mut cs);
+  w.lp.poll(limit, &uni cs);
   var j = 0usize;
   while j < cs.len() {
-    let c2 = &mut cs[j];
+    let c2 = &uni cs[j];
     j = j + 1usize;
     if (c2.token >> 56u64) == tag {
       let idx = usize.from((c2.token >> 8u64) & 0xFFFFFFu64);
       if idx >= w.raws.len() {continue;}
-      let r = &mut w.raws[idx];
+      let r = &uni w.raws[idx];
       if (c2.token & 0xFFu64) == 0u64 {
         if c2.isDone() && c2.buf.len() > 0usize && !r.closed {
           r.q.handleInput(mem.sliceFromParts(c2.buf.base(), c2.buf.len()), Instant.now());
@@ -406,27 +406,27 @@ fn spin(w: &mut World, until: Instant) {
       } else if r.sends > 0u32 {
         r.sends = r.sends - 1u32;
       }
-    } else if !w.cli.complete(&mut w.lp, c2) {
-      if !w.srv.complete(&mut w.lp, c2) {printStr("a completion no driver claimed\n");}
+    } else if !w.cli.complete(&uni w.lp, c2) {
+      if !w.srv.complete(&uni w.lp, c2) {printStr("a completion no driver claimed\n");}
     }
   }
 }
 
-fn spinFor(w: &mut World, ms: i64) {
+fn spinFor(w: &uni World, ms: i64) {
   let limit = Instant.now() + Duration.fromMillis(ms);
   while Instant.now() < limit {spin(w, limit);}
 }
 
-fn settle(w: &mut World, t: u64) {
+fn settle(w: &uni World, t: u64) {
   let limit = Instant.now() + Duration.fromSeconds(10i64);
   while w.res[usize.from(t - 10u64)].outcome == 0u32 && Instant.now() < limit {spin(w, limit);}
 }
 
-fn get(w: &mut World, conn: ConnId, token: u64, size: u64) {
+fn get(w: &uni World, conn: ConnId, token: u64, size: u64) {
   w.res[usize.from(token - 10u64)].size = size;
   var path = String.from("/get/");
   path.appendUInt(size);
-  w.cli.request(&mut w.lp, conn, RequestHead.get(path.view(), "localhost"), BodyLength(), token);
+  w.cli.request(&uni w.lp, conn, RequestHead.get(path.view(), "localhost"), BodyLength(), token);
 }
 
 fn served(w: &World, t: u64, size: u64) bool {
@@ -434,8 +434,8 @@ fn served(w: &World, t: u64, size: u64) bool {
   r.outcome == 1u32 && r.status == 200u16 && r.good && r.got == size
 }
 
-fn connect(w: &mut World, token: u64) ConnId {
-  match w.cli.connect(&mut w.lp, SocketAddr.localhost(w.port), "localhost", token) {
+fn connect(w: &uni World, token: u64) ConnId {
+  match w.cli.connect(&uni w.lp, SocketAddr.localhost(w.port), "localhost", token) {
     case let Ok(c) {return c;}
     case let Err(f) {print <- f; printStr("\n");}
   }
@@ -453,7 +453,7 @@ fn closedCount(w: &World, from: usize) usize {
 }
 
 // Spin until every raw client from 'from' on is closed, or 'secs' pass
-fn spinUntilClosed(w: &mut World, from: usize, secs: i64) {
+fn spinUntilClosed(w: &uni World, from: usize, secs: i64) {
   let limit = Instant.now() + Duration.fromSeconds(secs);
   while closedCount(w, from) < w.raws.len() - from && Instant.now() < limit {spin(w, limit);}
 }
@@ -489,69 +489,69 @@ fn main() {
   // 2. The defaults: nothing a peer can make of the first block is ended.
   {
     var w = world(0u32);
-    let honest = connect(&mut w, 2u64);
+    let honest = connect(&uni w, 2u64);
     let limit = Instant.now() + Duration.fromSeconds(10i64);
-    while (w.connected == 0u64 || w.accepted == 0u64) && Instant.now() < limit {spin(&mut w, limit);}
-    get(&mut w, honest, 10u64, 100u64);
-    settle(&mut w, 10u64);
+    while (w.connected == 0u64 || w.accepted == 0u64) && Instant.now() < limit {spin(&uni w, limit);}
+    get(&uni w, honest, 10u64, 100u64);
+    settle(&uni w, 10u64);
     printStr("defaults, the honest connection: served "); printStr(yes(served(&w, 10u64, 100u64))); printStr("\n");
-    addRaw(&mut w, &cctx, 0u32);
-    addRaw(&mut w, &cctx, 1u32);
-    spinFor(&mut w, 2500i64);
+    addRaw(&uni w, &cctx, 0u32);
+    addRaw(&uni w, &cctx, 1u32);
+    spinFor(&uni w, 2500i64);
     printStr("  the floor connection (115 streams, a block each): up "); printStr(yes(w.raws[0usize].up));
     printStr(", ended "); printStr(yes(w.raws[0usize].closed)); printStr("\n");
     printStr("  a connection sending 1000-byte pieces (bytes, not waste): ended "); printStr(yes(w.raws[1usize].closed));
     printStr("\n");
-    get(&mut w, honest, 11u64, 3000u64);
-    settle(&mut w, 11u64);
+    get(&uni w, honest, 11u64, 3000u64);
+    settle(&uni w, 11u64);
     printStr("  the honest connection beside them: served "); printStr(yes(served(&w, 11u64, 3000u64)));
     printStr(", ended by the budget "); printUInt(w.srv.stats().budgetEnded); printStr(" times\n");
-    w.cli.end(&mut w.lp);
-    w.srv.end(&mut w.lp);
-    spinFor(&mut w, 300i64);
+    w.cli.end(&uni w.lp);
+    w.srv.end(&uni w.lp);
+    spinFor(&uni w, 300i64);
   }
 
   // 3. (the header)
   setLimits(33554432usize, 2097152usize);
   {
     var w = world(500u32);
-    let honest = connect(&mut w, 2u64);
+    let honest = connect(&uni w, 2u64);
     let limit = Instant.now() + Duration.fromSeconds(10i64);
-    while (w.connected == 0u64 || w.accepted == 0u64) && Instant.now() < limit {spin(&mut w, limit);}
-    get(&mut w, honest, 10u64, 100u64);
-    settle(&mut w, 10u64);
+    while (w.connected == 0u64 || w.accepted == 0u64) && Instant.now() < limit {spin(&uni w, limit);}
+    get(&uni w, honest, 10u64, 100u64);
+    settle(&uni w, 10u64);
     printStr("500 connections: the honest connection: served "); printStr(yes(served(&w, 10u64, 100u64))); printStr("\n");
-    addRaw(&mut w, &cctx, 0u32);
-    spinUntilClosed(&mut w, 0usize, 10i64);
+    addRaw(&uni w, &cctx, 0u32);
+    spinUntilClosed(&uni w, 0usize, 10i64);
     printStr("  the floor connection: ended by the server "); printStr(yes(w.raws[0usize].closed));
     printStr(", by the budget "); printUInt(w.srv.stats().budgetEnded); printStr(" time\n");
-    get(&mut w, honest, 11u64, 3000u64);
-    settle(&mut w, 11u64);
+    get(&uni w, honest, 11u64, 3000u64);
+    settle(&uni w, 11u64);
     printStr("  the honest connection beside it: served "); printStr(yes(served(&w, 11u64, 3000u64))); printStr("\n");
     let from = w.raws.len();
     var n = 0u32;
     while n < 40u32 {
-      addRaw(&mut w, &cctx, 0u32);
+      addRaw(&uni w, &cctx, 0u32);
       n = n + 1u32;
     }
-    spinUntilClosed(&mut w, from, 20i64);
+    spinUntilClosed(&uni w, from, 20i64);
     printStr("forty floor connections: ended "); printUInt(u64.from(closedCount(&w, from)));
     printStr(", budget ends in all "); printUInt(w.srv.stats().budgetEnded); printStr("\n");
     printStr("  the pool refused the server a buffer: "); printStr(yes(w.srv.stats().bufferRefused != 0u64)); printStr("\n");
-    get(&mut w, honest, 12u64, 3000u64);
-    settle(&mut w, 12u64);
+    get(&uni w, honest, 12u64, 3000u64);
+    settle(&uni w, 12u64);
     printStr("  the first honest connection: served "); printStr(yes(served(&w, 12u64, 3000u64))); printStr("\n");
     let accepted0 = w.accepted;
-    let second = connect(&mut w, 3u64);
+    let second = connect(&uni w, 3u64);
     let limit2 = Instant.now() + Duration.fromSeconds(10i64);
-    while w.accepted == accepted0 && Instant.now() < limit2 {spin(&mut w, limit2);}
-    get(&mut w, second, 13u64, 5000u64);
-    settle(&mut w, 13u64);
+    while w.accepted == accepted0 && Instant.now() < limit2 {spin(&uni w, limit2);}
+    get(&uni w, second, 13u64, 5000u64);
+    settle(&uni w, 13u64);
     printStr("  a new honest connection: accepted "); printStr(yes(w.accepted == accepted0 + 1u64));
     printStr(", served "); printStr(yes(served(&w, 13u64, 5000u64))); printStr("\n");
-    w.cli.end(&mut w.lp);
-    w.srv.end(&mut w.lp);
-    spinFor(&mut w, 300i64);
+    w.cli.end(&uni w.lp);
+    w.srv.end(&uni w.lp);
+    spinFor(&uni w, 300i64);
   }
 }
 

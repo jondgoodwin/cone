@@ -81,11 +81,11 @@ const budget = 8388608usize;      // a connection's block budget: more than thes
 // A seeded generator (the same small one http3's roundtrip test uses): the same seed, the same run, on every platform
 struct Rng {
   s: u64;
-  fn next(self: &mut) u64 {
+  fn next(self: &uni) u64 {
     s = s * 6364136223846793005u64 + 1442695040888963407u64;
     s >> 33u64
   }
-  fn below(self: &mut, n: u64) u64 {self.next() % n}
+  fn below(self: &uni, n: u64) u64 {self.next() % n}
 }
 
 // One direction of the network: every 'every'th payload lost (0: none), each batch reversed when 'reverse'; and,
@@ -102,7 +102,7 @@ struct Link {
   fn random(permille: u32, mix: bool, seed: u64) Link {Link(0u32, false, 0u32, permille, mix, Rng(seed))}
 
   // The indexes of a batch of n payloads, in the order they arrive, the lost ones left out
-  fn plan(self: &mut, n: usize) List[usize] {
+  fn plan(self: &uni, n: usize) List[usize] {
     var order = List[usize]();
     var k = 0usize;
     while k < n {
@@ -193,7 +193,7 @@ struct H3Pair {
 }
 
 // Carry every datagram one end has for the other through a link: whether any
-fn carryUp(p: &mut H3Pair, link: &mut Link, now: Instant) bool {
+fn carryUp(p: &uni H3Pair, link: &uni Link, now: Instant) bool {
   var batch = List[IoBuf]();
   while true {
     match p.c.takeDatagram(now) {
@@ -211,7 +211,7 @@ fn carryUp(p: &mut H3Pair, link: &mut Link, now: Instant) bool {
   n > 0usize
 }
 
-fn carryDown(p: &mut H3Pair, link: &mut Link, now: Instant) bool {
+fn carryDown(p: &uni H3Pair, link: &uni Link, now: Instant) bool {
   var batch = List[IoBuf]();
   while true {
     match p.s.takeDatagram(now) {
@@ -230,7 +230,7 @@ fn carryDown(p: &mut H3Pair, link: &mut Link, now: Instant) bool {
 }
 
 // The client's events, tallied
-fn clientEvents(p: &mut H3Pair, t: &mut Tally, now: Instant) bool {
+fn clientEvents(p: &uni H3Pair, t: &uni Tally, now: Instant) bool {
   var moved = false;
   while true {
     match p.c.next(now) {
@@ -288,7 +288,7 @@ fn clientEvents(p: &mut H3Pair, t: &mut Tally, now: Instant) bool {
 }
 
 // The server's events, tallied, each request answered when the test says so
-fn serverEvents(p: &mut H3Pair, t: &mut Tally, now: Instant) bool {
+fn serverEvents(p: &uni H3Pair, t: &uni Tally, now: Instant) bool {
   var moved = false;
   while true {
     match p.s.next(now) {
@@ -345,7 +345,7 @@ fn earliest(a: Option[Instant], b: Option[Instant]) Option[Instant] {
 
 // One pass: datagrams both ways, then each end's events; the time moves to the next wake time when nothing moved.
 // Whether anything moved
-fn pass(p: &mut H3Pair, up: &mut Link, down: &mut Link, t: &mut Tally, now: &mut Instant) bool {
+fn pass(p: &uni H3Pair, up: &uni Link, down: &uni Link, t: &uni Tally, now: &uni Instant) bool {
   var moved = carryUp(p, up, *now);
   if clientEvents(p, t, *now) {moved = true;}
   if serverEvents(p, t, *now) {moved = true;}
@@ -367,7 +367,7 @@ fn pass(p: &mut H3Pair, up: &mut Link, down: &mut Link, t: &mut Tally, now: &mut
 }
 
 // Make the requests the client has room for, up to 'want' in all
-fn sendRequests(p: &mut H3Pair, t: &mut Tally, want: u32, now: Instant) {
+fn sendRequests(p: &uni H3Pair, t: &uni Tally, want: u32, now: Instant) {
   while t.sent < want && p.c.room() > 0usize {
     let stream = p.c.request(RequestHead.get("/", "example.com"), BodyLength(), now);
     t.sent = t.sent + 1u32;
@@ -404,8 +404,8 @@ fn linkRun(name: &str, upIn: Link, downIn: Link) {
   var passes = 0u32;
   while passes < 100000u32 && now < limit && t.whole < 12u32 {
     passes = passes + 1u32;
-    sendRequests(&mut p, &mut t, 12u32, now);
-    pass(&mut p, &mut up, &mut down, &mut t, &mut now);
+    sendRequests(&uni p, &uni t, 12u32, now);
+    pass(&uni p, &uni up, &uni down, &uni t, &uni now);
   }
   describe(name, &t);
   p.c.shutdown();
@@ -416,7 +416,7 @@ fn linkRun(name: &str, upIn: Link, downIn: Link) {
   passes = 0u32;
   while passes < 100000u32 && now < shutLimit && !(t.clientClosed && t.serverClosed) {
     passes = passes + 1u32;
-    pass(&mut p, &mut up, &mut down, &mut t, &mut now);
+    pass(&uni p, &uni up, &uni down, &uni t, &uni now);
   }
   printStr("  shut down: both ended ");
   printStr(yesNo(t.clientClosed && t.serverClosed));
@@ -438,8 +438,8 @@ fn endingRun() {
   var passes = 0u32;
   while passes < 100000u32 && now < limit && t.seen < 3u32 {
     passes = passes + 1u32;
-    sendRequests(&mut p, &mut t, 3u32, now);
-    pass(&mut p, &mut up, &mut down, &mut t, &mut now);
+    sendRequests(&uni p, &uni t, 3u32, now);
+    pass(&uni p, &uni up, &uni down, &uni t, &uni now);
   }
   printStr("three requests open, none answered: the server has read ");
   printUInt(u64.from(t.seen));
@@ -448,7 +448,7 @@ fn endingRun() {
   passes = 0u32;
   while passes < 100000u32 && now < limit && !(t.clientClosed && t.serverClosed) {
     passes = passes + 1u32;
-    pass(&mut p, &mut up, &mut down, &mut t, &mut now);
+    pass(&uni p, &uni up, &uni down, &uni t, &uni now);
   }
   printStr("the client's events at its abort: ");
   printStr(t.clientLog.view());
@@ -470,17 +470,17 @@ fn mismatchRun() {
   var passes = 0u32;
   while passes < 100000u32 && now < limit && p.c.room() == 0usize {
     passes = passes + 1u32;
-    pass(&mut p, &mut up, &mut down, &mut t, &mut now);
+    pass(&uni p, &uni up, &uni down, &uni t, &uni now);
   }
   printStr("handshake done, room for a request: ");
   printStr(yesNo(p.c.room() > 0usize));
   printStr("\n");
   let skewed = p.c.core.injectStreamSkew();
-  sendRequests(&mut p, &mut t, 1u32, now);
+  sendRequests(&uni p, &uni t, 1u32, now);
   passes = 0u32;
   while passes < 2000u32 && now < limit && !(t.clientClosed && t.serverClosed) {
     passes = passes + 1u32;
-    pass(&mut p, &mut up, &mut down, &mut t, &mut now);
+    pass(&uni p, &uni up, &uni down, &uni t, &uni now);
   }
   printStr("QUIC opened a stream HTTP/3 does not know: ");
   printStr(yesNo(skewed));
@@ -513,7 +513,7 @@ fn handshakeRun() {
   var passes = 0u32;
   while passes < 100000u32 && now < start + Duration.fromSeconds(5i64) && !t.clientClosed {
     passes = passes + 1u32;
-    pass(&mut p, &mut up, &mut down, &mut t, &mut now);
+    pass(&uni p, &uni up, &uni down, &uni t, &uni now);
   }
   printStr("a client whose datagrams all go astray: ended ");
   printStr(yesNo(t.clientClosed));
@@ -543,8 +543,8 @@ fn clientLimitRun() {
   // One request at a time: made when the last was answered
   while passes < 100000u32 && now < limit && !(t.clientClosed && t.serverClosed) {
     passes = passes + 1u32;
-    if t.whole == t.sent && p.c.room() > 0usize {sendRequests(&mut p, &mut t, t.sent + 1u32, now);}
-    pass(&mut p, &mut up, &mut down, &mut t, &mut now);
+    if t.whole == t.sent && p.c.room() > 0usize {sendRequests(&uni p, &uni t, t.sent + 1u32, now);}
+    pass(&uni p, &uni up, &uni down, &uni t, &uni now);
   }
   printStr("as a client, stream numbers under 200: requests made ");
   printUInt(u64.from(t.sent));
@@ -576,8 +576,8 @@ fn serverLimitRun() {
   var stop = 0u32;
   while passes < 100000u32 && now < limit && stop < 40u32 {
     passes = passes + 1u32;
-    if t.whole == t.sent && p.c.room() > 0usize {sendRequests(&mut p, &mut t, t.sent + 1u32, now);}
-    let moved = pass(&mut p, &mut up, &mut down, &mut t, &mut now);
+    if t.whole == t.sent && p.c.room() > 0usize {sendRequests(&uni p, &uni t, t.sent + 1u32, now);}
+    let moved = pass(&uni p, &uni up, &uni down, &uni t, &uni now);
     // after the GOAWAY, some passes more
     if t.goAways > 0u32 {stop = stop + 1u32;}
   }
@@ -596,7 +596,7 @@ fn serverLimitRun() {
   passes = 0u32;
   while passes < 100000u32 && now < limit && !(t.clientClosed && t.serverClosed) {
     passes = passes + 1u32;
-    pass(&mut p, &mut up, &mut down, &mut t, &mut now);
+    pass(&uni p, &uni up, &uni down, &uni t, &uni now);
   }
   printStr("  shut down: both ended cleanly ");
   printStr(yesNo(t.clientClosed && t.serverClosed && t.clientClean && t.serverClean));

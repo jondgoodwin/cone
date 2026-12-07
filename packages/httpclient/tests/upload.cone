@@ -47,7 +47,7 @@ fn server() Srv {
   Srv(drv: httpconn.Driver.make(httpconn.Config.make()), reqs: List[ReqRec]())
 }
 
-fn listen(sv: &mut Srv, lp: &mut Loop) u16 {
+fn listen(sv: &uni Srv, lp: &uni Loop) u16 {
   var port = 0u16;
   match sv.drv.listen(lp, SocketAddr.localhost(0u16), httpconn.Sink.Here(tokSrv)) {
     case let Ok(r) {
@@ -61,7 +61,7 @@ fn listen(sv: &mut Srv, lp: &mut Loop) u16 {
   port
 }
 
-fn reply(sv: &mut Srv, req: httpconn.ReqId, status: u16, location: &Array[u8], body: &Array[u8]) {
+fn reply(sv: &uni Srv, req: httpconn.ReqId, status: u16, location: &Array[u8], body: &Array[u8]) {
   var h = ResponseHead.make(status);
   if location.len > 0usize {h.headers.add("Location", location);}
   sv.drv.respond(req, h, BodyLength.sized(u64.from(body.len)));
@@ -95,7 +95,7 @@ fn queryOf(full: &str) &str {
 }
 
 // The answer to request k, once its body is read: /echo says how many bytes it got; /status/C?L is C with Location L
-fn answer(sv: &mut Srv, k: usize) {
+fn answer(sv: &uni Srv, k: usize) {
   if sv.reqs[k].answered {return;}
   sv.reqs[k].answered = true;
   let req = sv.reqs[k].req;
@@ -123,7 +123,7 @@ fn sawConnBefore(sv: &Srv, k: usize) bool {
   false
 }
 
-fn serve(sv: &mut Srv, lp: &mut Loop, e: &mut httpconn.Event) {
+fn serve(sv: &uni Srv, lp: &uni Loop, e: &uni httpconn.Event) {
   let kind = e.kind;
   if kind == httpconn.EventKind.Request {
     sv.reqs.push(ReqRec(e.req, e.conn, e.request.method, e.request.target.clone(), 0u64, 0u64, false));
@@ -163,7 +163,7 @@ fn serve(sv: &mut Srv, lp: &mut Loop, e: &mut httpconn.Event) {
   }
 }
 
-fn step(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, out: &uni List[Event], until: Instant) {
+fn step(cl: &uni Client, sv: &uni Srv, lp: &uni Loop, out: &uni List[Event], until: Instant) {
   var sevs = List[httpconn.Event]();
   cl.pump(lp, out);
   sv.drv.pump(lp, &uni sevs);
@@ -174,10 +174,10 @@ fn step(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, out: &uni List[Event], unt
   if b < limit {limit = b;}
   if out.len() > 0usize || sevs.len() > 0usize {limit = Instant();}
   var comps = List[Completion]();
-  lp.poll(limit, &mut comps);
+  lp.poll(limit, &uni comps);
   var k = 0usize;
   while k < comps.len() {
-    let c = &mut comps[k];
+    let c = &uni comps[k];
     if !cl.complete(lp, c) {sv.drv.complete(lp, c);}
     k = k + 1usize;
   }
@@ -185,7 +185,7 @@ fn step(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, out: &uni List[Event], unt
   sv.drv.pump(lp, &uni sevs);
   k = 0usize;
   while k < sevs.len() {
-    serve(sv, lp, &mut sevs[k]);
+    serve(sv, lp, &uni sevs[k]);
     k = k + 1usize;
   }
   cl.pump(lp, out);
@@ -231,7 +231,7 @@ fn seen() Seen {
 
 // A streamed upload driven to its final answer: 'total' bytes in pieces of 'pz', one at each BodyRoom (and one at the
 // start); 'cancelAfter' > 0: the fetch is cancelled that many ms after the last BodyRoom, if not yet answered
-fn streamed(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, r: Request, framing: BodyLength, total: u64, pz: usize, watchMs: i64) Seen {
+fn streamed(cl: &uni Client, sv: &uni Srv, lp: &uni Loop, r: Request, framing: BodyLength, total: u64, pz: usize, watchMs: i64) Seen {
   var s = seen();
   let id = cl.sendUpload(lp, r, Sink.Here(1u64), framing);
   var out = List[Event]();
@@ -253,7 +253,7 @@ fn streamed(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, r: Request, framing: B
     step(cl, sv, lp, &uni out, Instant.now() + Duration.fromMillis(20i64));
     var k = 0usize;
     while k < out.len() {
-      let e = &mut out[k];
+      let e = &uni out[k];
       if e.id == id {
         if e.kind == EventKind.BodyRoom {
           s.rooms = s.rooms + 1u64;
@@ -297,7 +297,7 @@ fn streamed(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, r: Request, framing: B
 }
 
 // Drive a String request to its final answer
-fn plain(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, r: Request) Seen {
+fn plain(cl: &uni Client, sv: &uni Srv, lp: &uni Loop, r: Request) Seen {
   var s = seen();
   let id = cl.send(lp, r, Sink.Here(1u64));
   var out = List[Event]();
@@ -306,7 +306,7 @@ fn plain(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, r: Request) Seen {
     step(cl, sv, lp, &uni out, giveUp);
     var k = 0usize;
     while k < out.len() {
-      let e = &mut out[k];
+      let e = &uni out[k];
       if e.id == id {
         if e.kind == EventKind.Response {s.status = e.response.status;}
         else if e.kind == EventKind.Data {s.body.appendBytes(e.buf.view()); cl.release(e.id, e.buf.len());}
@@ -323,12 +323,12 @@ fn plain(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, r: Request) Seen {
 fn main() i32 {
   var lp = Loop.mustMake();
   var sv = server();
-  let port = listen(&mut sv, &mut lp);
+  let port = listen(&uni sv, &uni lp);
   require(port != 0u16, "the server listens");
   var cl = Client.make(Config.make());
 
   // A sized body, then an unsized one: every byte once, in order
-  var s = streamed(&mut cl, &mut sv, &mut lp, Request.make("POST", url(port, "/echo").view()),
+  var s = streamed(&uni cl, &uni sv, &uni lp, Request.make("POST", url(port, "/echo").view()),
     BodyLength.sized(1000000u64), 1000000u64, 65536usize, 0i64);
   expect(s.last == EventKind.Done && s.status == 200u16, "sized: answered 200");
   expectStr(s.body.view(), "len=1000000", "sized: the server read 1,000,000 bytes");
@@ -336,7 +336,7 @@ fn main() i32 {
   expectUInt(sv.reqs[0usize].bad, 0u64, "sized: in order");
   expectUInt(u64.from(sv.reqs.len()), 1u64, "sized: one request");
   expect(s.rooms > 0u64, "sized: BodyRoom events paced the pushes");
-  s = streamed(&mut cl, &mut sv, &mut lp, Request.make("POST", url(port, "/echo").view()),
+  s = streamed(&uni cl, &uni sv, &uni lp, Request.make("POST", url(port, "/echo").view()),
     BodyLength.unsized(), 300000u64, 40000usize, 0i64);
   expect(s.last == EventKind.Done && s.status == 200u16, "unsized: answered 200");
   expectStr(s.body.view(), "len=300000", "unsized: the server read 300,000 bytes");
@@ -344,13 +344,13 @@ fn main() i32 {
 
   // 307 and 308: the answer, the body seen once
   var base = sv.reqs.len();
-  s = streamed(&mut cl, &mut sv, &mut lp, Request.make("POST", url(port, "/status/307?/echo").view()),
+  s = streamed(&uni cl, &uni sv, &uni lp, Request.make("POST", url(port, "/status/307?/echo").view()),
     BodyLength.sized(100000u64), 100000u64, 65536usize, 0i64);
   expect(s.last == EventKind.Done && s.status == 307u16, "307 to a streamed POST: the answer itself");
   expectUInt(u64.from(sv.reqs.len() - base), 1u64, "307: the server saw one request");
   expectUInt(sv.reqs[base].bytes, 100000u64, "307: with the whole body, once");
   base = sv.reqs.len();
-  s = streamed(&mut cl, &mut sv, &mut lp, Request.make("PUT", url(port, "/status/308?/echo").view()),
+  s = streamed(&uni cl, &uni sv, &uni lp, Request.make("PUT", url(port, "/status/308?/echo").view()),
     BodyLength.sized(100000u64), 100000u64, 65536usize, 0i64);
   expect(s.last == EventKind.Done && s.status == 308u16, "308 to a streamed PUT: the answer itself");
   expectUInt(u64.from(sv.reqs.len() - base), 1u64, "308: the server saw one request");
@@ -358,14 +358,14 @@ fn main() i32 {
   base = sv.reqs.len();
   var rq = Request.make("POST", url(port, "/status/307?/echo").view());
   rq.body = String.from("abc");
-  var ps = plain(&mut cl, &mut sv, &mut lp, rq);
+  var ps = plain(&uni cl, &uni sv, &uni lp, rq);
   expect(ps.last == EventKind.Done && ps.status == 200u16, "307 to a String POST: followed");
   expectUInt(u64.from(sv.reqs.len() - base), 2u64, "307 to a String POST: sent twice");
   expectUInt(sv.reqs[base + 1usize].bytes, 3u64, "...the body again");
 
   // 302 after the whole body: a GET without it
   base = sv.reqs.len();
-  s = streamed(&mut cl, &mut sv, &mut lp, Request.make("POST", url(port, "/status/302?/echo").view()),
+  s = streamed(&uni cl, &uni sv, &uni lp, Request.make("POST", url(port, "/status/302?/echo").view()),
     BodyLength.sized(100000u64), 100000u64, 65536usize, 0i64);
   expect(s.last == EventKind.Done && s.status == 200u16, "302 to a streamed POST: followed");
   expectStr(s.body.view(), "len=0", "302: as a GET with no body");
@@ -374,7 +374,7 @@ fn main() i32 {
 
   // 302 at the head, long before the body is pushed: BodyEnded, then the GET's answer
   base = sv.reqs.len();
-  s = streamed(&mut cl, &mut sv, &mut lp, Request.make("POST", url(port, "/early?/echo").view()),
+  s = streamed(&uni cl, &uni sv, &uni lp, Request.make("POST", url(port, "/early?/echo").view()),
     BodyLength.sized(8388608u64), 8388608u64, 65536usize, 0i64);
   expect(s.last == EventKind.Done && s.status == 200u16, "early 302: the GET is answered");
   expectUInt(s.ended, 1u64, "early 302: one BodyEnded");
@@ -384,22 +384,22 @@ fn main() i32 {
 
   // A reset: one attempt
   base = sv.reqs.len();
-  s = streamed(&mut cl, &mut sv, &mut lp, Request.make("POST", url(port, "/close").view()),
+  s = streamed(&uni cl, &uni sv, &uni lp, Request.make("POST", url(port, "/close").view()),
     BodyLength.sized(1000u64), 1000u64, 1000usize, 0i64);
   expect(s.last == EventKind.Failed, "a reset under a streamed POST: Failed");
   expectUInt(u64.from(s.attempts), 1u64, "...after one attempt");
-  s = streamed(&mut cl, &mut sv, &mut lp, Request.make("PUT", url(port, "/close").view()),
+  s = streamed(&uni cl, &uni sv, &uni lp, Request.make("PUT", url(port, "/close").view()),
     BodyLength.sized(1000u64), 1000u64, 1000usize, 0i64);
   expect(s.last == EventKind.Failed, "a reset under a streamed PUT: Failed");
   expectUInt(u64.from(s.attempts), 1u64, "...after one attempt (not retried)");
   expectUInt(u64.from(sv.reqs.len() - base), 2u64, "...the server saw each once");
   var put = Request.make("PUT", url(port, "/close").view());
   put.body = String.from("abc");
-  ps = plain(&mut cl, &mut sv, &mut lp, put);
+  ps = plain(&uni cl, &uni sv, &uni lp, put);
   expect(ps.last == EventKind.Failed && ps.attempts == 3u32, "a PUT with a String body is tried three times");
 
   // A server that never reads: the pieces taken stop at a bound; the cancel ends it
-  s = streamed(&mut cl, &mut sv, &mut lp, Request.make("POST", url(port, "/hang").view()),
+  s = streamed(&uni cl, &uni sv, &uni lp, Request.make("POST", url(port, "/hang").view()),
     BodyLength.sized(268435456u64), 268435456u64, 65536usize, 800i64);
   expect(s.last == EventKind.Cancelled, "a server that never reads: the cancel ends it Cancelled");
   expect(s.pushed < 33554432u64, "...after pushing a small part of 256 MiB");
@@ -407,12 +407,12 @@ fn main() i32 {
 
   // A server that closes idle connections (/stale: a request on a connection that has served one is reset unread).
   // A kept connection is open; the streamed upload does not take it, but a new one, and succeeds
-  cl.closeIdle(&mut lp);
+  cl.closeIdle(&uni lp);
   base = sv.reqs.len();
-  ps = plain(&mut cl, &mut sv, &mut lp, Request.get(url(port, "/hello").view()));
+  ps = plain(&uni cl, &uni sv, &uni lp, Request.get(url(port, "/hello").view()));
   expect(ps.last == EventKind.Done, "stale: a GET opens a kept connection");
   let retries0 = cl.stats().retries;
-  s = streamed(&mut cl, &mut sv, &mut lp, Request.make("POST", url(port, "/stale").view()),
+  s = streamed(&uni cl, &uni sv, &uni lp, Request.make("POST", url(port, "/stale").view()),
     BodyLength.sized(100000u64), 100000u64, 65536usize, 0i64);
   expect(s.last == EventKind.Done && s.status == 200u16, "stale: the streamed upload succeeds");
   expectStr(s.body.view(), "len=100000", "stale: the server read the whole body");
@@ -424,7 +424,7 @@ fn main() i32 {
   base = sv.reqs.len();
   var sp = Request.make("POST", url(port, "/stale").view());
   sp.body = String.from("abc");
-  ps = plain(&mut cl, &mut sv, &mut lp, sp);
+  ps = plain(&uni cl, &uni sv, &uni lp, sp);
   expect(ps.last == EventKind.Done && ps.status == 200u16, "stale: a String POST is answered");
   expectStr(ps.body.view(), "len=3", "stale: ...with its body");
   expect(ps.attempts >= 2u32, "stale: ...after a retry from a stale kept connection");
@@ -436,21 +436,21 @@ fn main() i32 {
     cfg.maxPerOrigin = 1u32;
     var c1 = Client.make(cfg);
     base = sv.reqs.len();
-    ps = plain(&mut c1, &mut sv, &mut lp, Request.get(url(port, "/hello").view()));
+    ps = plain(&uni c1, &uni sv, &uni lp, Request.get(url(port, "/hello").view()));
     expect(ps.last == EventKind.Done, "limit: a GET leaves the one connection kept");
-    s = streamed(&mut c1, &mut sv, &mut lp, Request.make("POST", url(port, "/stale").view()),
+    s = streamed(&uni c1, &uni sv, &uni lp, Request.make("POST", url(port, "/stale").view()),
       BodyLength.sized(1000u64), 1000u64, 1000usize, 0i64);
     expect(s.last == EventKind.Done && s.status == 200u16, "limit: the streamed upload is answered");
     expect(sv.reqs[base + 1usize].conn != sv.reqs[base].conn, "limit: on a new connection");
-    c1.abortAll(&mut lp);
+    c1.abortAll(&uni lp);
   }
 
-  cl.abortAll(&mut lp);
+  cl.abortAll(&uni lp);
   var out = List[Event]();
-  step(&mut cl, &mut sv, &mut lp, &uni out, Instant.now() + Duration.fromMillis(50i64));
-  sv.drv.abortAll(&mut lp);
+  step(&uni cl, &uni sv, &uni lp, &uni out, Instant.now() + Duration.fromMillis(50i64));
+  sv.drv.abortAll(&uni lp);
   var sevs = List[httpconn.Event]();
-  sv.drv.pump(&mut lp, &uni sevs);
+  sv.drv.pump(&uni lp, &uni sevs);
   expectUInt(stats().lent, 0u64, "every buffer back in the pool");
   done()
 }

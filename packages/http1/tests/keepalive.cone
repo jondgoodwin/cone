@@ -21,7 +21,7 @@ fn at() Instant {Instant.fromNanos(1000000000i64)}
 
 // Everything each side has to send, handed to the other, until neither has
 // more
-fn pump(c: &mut Connection, s: &mut Connection) {
+fn pump(c: &uni Connection, s: &uni Connection) {
   var moved = true;
   while moved {
     let a = pass(c, s);
@@ -31,7 +31,7 @@ fn pump(c: &mut Connection, s: &mut Connection) {
 }
 
 // What one side has to send, handed to the other: whether there was any
-fn pass(from: &mut Connection, to: &mut Connection) bool {
+fn pass(from: &uni Connection, to: &uni Connection) bool {
   var ch = from.pollTransmit(at());
   let any = !ch.isEmpty();
   while true {
@@ -69,7 +69,7 @@ struct Serving {
 // The server's side of the exchange: read the request, answer it by its
 // target: '/get/N' a sized body of N mod 300 bytes, '/echo' the body back
 // chunked, '/204' no content, HEAD the length alone, '/early' a 413 at once
-fn serve(s: &mut Connection, sv: &mut Serving) {
+fn serve(s: &uni Connection, sv: &uni Serving) {
   while true {
     match s.pollEvent() {
       case var Request(e) {
@@ -131,7 +131,7 @@ struct Got {
 
 fn got() Got {Got(0u16, String(), false, false, false)}
 
-fn read(c: &mut Connection, g: &mut Got) {
+fn read(c: &uni Connection, g: &uni Got) {
   while true {
     match c.pollEvent() {
       case var Response(e) {g.status = e.head.status;}
@@ -155,8 +155,8 @@ fn read(c: &mut Connection, g: &mut Got) {
 
 // One exchange: the request sent, both sides driven until the response is
 // whole
-fn exchange(c: &mut Connection, s: &mut Connection, sv: &mut Serving, head: RequestHead,
-    body: &Array[u8], chunked: bool, g: &mut Got) {
+fn exchange(c: &uni Connection, s: &uni Connection, sv: &uni Serving, head: RequestHead,
+    body: &Array[u8], chunked: bool, g: &uni Got) {
   if chunked {
     c.sendRequest(head, BodyLength.unsized());
     // in pieces of up to 100 bytes, each a chunk
@@ -194,7 +194,7 @@ fn reuse() {
     if kind == 0u64 || kind == 1u64 {
       var t = String.from("/get/");
       t.appendUInt(n * 37u64);
-      exchange(&mut c, &mut s, &mut sv, RequestHead.get(t.view(), "h"), "", false, &mut g);
+      exchange(&uni c, &uni s, &uni sv, RequestHead.get(t.view(), "h"), "", false, &uni g);
       let want = usize.from((n * 37u64) % 300u64);
       let v = g.body.view();
       var ok = g.status == 200u16 && v.len == want;
@@ -211,13 +211,13 @@ fn reuse() {
         text.appendByte(u8.from(97u64 + (i + n) % 26u64));
         i = i + 1u64;
       }
-      exchange(&mut c, &mut s, &mut sv, RequestHead.make("POST", "/echo", "h"), text.view(), true, &mut g);
+      exchange(&uni c, &uni s, &uni sv, RequestHead.make("POST", "/echo", "h"), text.view(), true, &uni g);
       if g.status != 200u16 || !g.body.equals(text.view()) {wrong = wrong + 1u64;}
     } else {
       if n % 8u64 == 3u64 {
-        exchange(&mut c, &mut s, &mut sv, RequestHead.make("HEAD", "/h", "h"), "", false, &mut g);
+        exchange(&uni c, &uni s, &uni sv, RequestHead.make("HEAD", "/h", "h"), "", false, &uni g);
       } else {
-        exchange(&mut c, &mut s, &mut sv, RequestHead.get("/204", "h"), "", false, &mut g);
+        exchange(&uni c, &uni s, &uni sv, RequestHead.get("/204", "h"), "", false, &uni g);
       }
       if g.body.len() != 0usize || !g.ended {wrong = wrong + 1u64;}
     }
@@ -240,9 +240,9 @@ fn closing() {
     var g = got();
     var h = RequestHead.get("/get/5", "h");
     h.headers.add("Connection", "close");
-    exchange(&mut c, &mut s, &mut sv, h, "", false, &mut g);
-    pump(&mut c, &mut s);
-    read(&mut c, &mut g);
+    exchange(&uni c, &uni s, &uni sv, h, "", false, &uni g);
+    pump(&uni c, &uni s);
+    read(&uni c, &uni g);
     expect(g.ended && g.body.len() == 5usize, "the response to 'Connection: close'");
     expect(c.isClosed() && c.shouldClose(), "the client closes after it");
     expect(s.isClosed() && s.shouldClose(), "so does the server");
@@ -252,11 +252,11 @@ fn closing() {
     var s = Connection.server(Config.make(), at());
     var sv = Serving(String(), false, String(), 0u64);
     var g = got();
-    exchange(&mut c, &mut s, &mut sv, RequestHead.get("/get/9", "h"), "", false, &mut g);
+    exchange(&uni c, &uni s, &uni sv, RequestHead.get("/get/9", "h"), "", false, &uni g);
     expect(c.canSendRequest(), "kept alive");
     c.handleInput(IoBuf(), at());    // the server closed its end
     var g2 = got();
-    read(&mut c, &mut g2);
+    read(&uni c, &uni g2);
     expect(g2.closed && !g2.failed, "the server finished while idle: closed, cleanly");
     expect(!c.canSendRequest(), "and no request may follow");
   }
@@ -268,15 +268,15 @@ fn closing() {
     var sv = Serving(String(), false, String(), 0u64);
     var g = got();
     c.sendRequest(RequestHead.make("POST", "/early", "h"), BodyLength.sized(100000u64));
-    pump(&mut c, &mut s);
-    serve(&mut s, &mut sv);
+    pump(&uni c, &uni s);
+    serve(&uni s, &uni sv);
     expect(!s.isClosed(), "the server answered before the body: it keeps reading it");
-    pump(&mut c, &mut s);
-    read(&mut c, &mut g);
+    pump(&uni c, &uni s);
+    read(&uni c, &uni g);
     expect(g.status == 413u16 && g.ended, "the client reads the early answer");
     expect(c.isClosed(), "and closes: its body is abandoned");
     s.handleInput(IoBuf(), at());
-    serve(&mut s, &mut sv);
+    serve(&uni s, &uni sv);
     expect(s.isClosed(), "the peer left in the middle of the body: the server ends");
     var refused = false;
     match c.sendData(fill(0u64, 100usize)) {
@@ -290,7 +290,7 @@ fn closing() {
     c.sendRequest(RequestHead.get("/", "h"), BodyLength());
     c.abort();
     var g = got();
-    read(&mut c, &mut g);
+    read(&uni c, &uni g);
     expect(g.closed && c.shouldClose() && c.queued() == 0usize, "an abort ends it at once, its output dropped");
   }
 }

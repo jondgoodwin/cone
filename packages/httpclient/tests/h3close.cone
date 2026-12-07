@@ -30,35 +30,35 @@ struct Scripted is Http3 {
 
   pub fn make(clean: bool) Scripted {Scripted(List[H3Event](), 0u64, 0u32, clean, false, List[u64]())}
 
-  pub fn turn(self: &mut, lp: &mut Loop) {}
-  pub fn complete(self: &mut, lp: &mut Loop, c: &mut Completion) bool {false}
+  pub fn turn(self: &uni, lp: &uni Loop) {}
+  pub fn complete(self: &uni, lp: &uni Loop, c: &uni Completion) bool {false}
   pub fn wakeAt(self: &) Instant {if evs.len() > 0usize {Instant()} else {forever()}}
-  pub fn end(self: &mut, lp: &mut Loop) {}
-  pub fn takeEvents(self: &mut, out: &mut List[H3Event]) usize {
+  pub fn end(self: &uni, lp: &uni Loop) {}
+  pub fn takeEvents(self: &uni, out: &uni List[H3Event]) usize {
     let n = evs.len();
     var mine = List[H3Event]();
     mine <-> evs;
     each e in mine.drain() {out.push(e);}
     n
   }
-  pub fn connect(self: &mut, lp: &mut Loop, addr: SocketAddr, serverName: &str, token: u64) Result[u64, Failure] {
+  pub fn connect(self: &uni, lp: &uni Loop, addr: SocketAddr, serverName: &str, token: u64) Result[u64, Failure] {
     connToken = token;
     evs.push(H3Event.make(H3Kind.Connected, token, 1u64, H3Req.none()));
     Ok[u64, Failure](1u64)
   }
-  pub fn listen(self: &mut, lp: &mut Loop, addr: SocketAddr, cfg: &tls.ServerConfig, token: u64) Result[u64, Failure] {
+  pub fn listen(self: &uni, lp: &uni Loop, addr: SocketAddr, cfg: &tls.ServerConfig, token: u64) Result[u64, Failure] {
     Err[u64, Failure](Failure.make(Stage.Connect, 0u32, ErrorKind.Unsupported, "scripted: no server"))
   }
   pub fn localPort(self: &, lp: &Loop, listener: u64) u16 {0u16}
-  pub fn stopListening(self: &mut, lp: &mut Loop, listener: u64) bool {false}
-  pub fn close(self: &mut, lp: &mut Loop, conn: u64) bool {true}
-  pub fn abort(self: &mut, lp: &mut Loop, conn: u64) bool {true}
-  pub fn abortAll(self: &mut, lp: &mut Loop) {}
+  pub fn stopListening(self: &uni, lp: &uni Loop, listener: u64) bool {false}
+  pub fn close(self: &uni, lp: &uni Loop, conn: u64) bool {true}
+  pub fn abort(self: &uni, lp: &uni Loop, conn: u64) bool {true}
+  pub fn abortAll(self: &uni, lp: &uni Loop) {}
   pub fn takesRequests(self: &, conn: u64) bool {!closed}
   pub fn hasRoom(self: &, conn: u64) bool {!closed}
   pub fn peer(self: &, conn: u64) SocketAddr {SocketAddr.localhost(0u16)}
   pub fn live(self: &) usize {if closed {0usize} else {1usize}}
-  pub fn request(self: &mut, lp: &mut Loop, conn: u64, head: RequestHead, body: BodyLength, token: u64) H3Req {
+  pub fn request(self: &uni, lp: &uni Loop, conn: u64, head: RequestHead, body: BodyLength, token: u64) H3Req {
     requests = requests + 1u32;
     toks.push(token);
     let r = H3Req(conn, u64.from(requests));
@@ -84,13 +84,13 @@ struct Scripted is Http3 {
     }
     r
   }
-  pub fn respond(self: &mut, req: H3Req, head: ResponseHead, body: BodyLength) bool {false}
-  pub fn sendInterim(self: &mut, req: H3Req, head: ResponseHead) bool {false}
-  pub fn sendData(self: &mut, req: H3Req, buf: IoBuf) Option[IoBuf] {None}
-  pub fn finish(self: &mut, req: H3Req) {}
-  pub fn release(self: &mut, req: H3Req, n: usize) {}
+  pub fn respond(self: &uni, req: H3Req, head: ResponseHead, body: BodyLength) bool {false}
+  pub fn sendInterim(self: &uni, req: H3Req, head: ResponseHead) bool {false}
+  pub fn sendData(self: &uni, req: H3Req, buf: IoBuf) Option[IoBuf] {None}
+  pub fn finish(self: &uni, req: H3Req) {}
+  pub fn release(self: &uni, req: H3Req, n: usize) {}
   // A request given up (a deadline's, say) is answered Cancelled, as a plug-in does
-  pub fn cancel(self: &mut, lp: &mut Loop, req: H3Req) bool {
+  pub fn cancel(self: &uni, lp: &uni Loop, req: H3Req) bool {
     let k = usize.from(req.req);
     if k == 0usize || k > toks.len() {return false;}
     evs.push(H3Event.make(H3Kind.Cancelled, toks[k - 1usize], req.conn, req));
@@ -127,7 +127,7 @@ fn client(maker: &fn(t: &tls.ClientConfig) Uni[Http3]) Client {
 }
 
 // Runs the client until every fetch in ss has its final answer, or ten seconds pass
-fn drive(cl: &mut Client, lp: &mut Loop, ss: &uni List[Seen]) bool {
+fn drive(cl: &uni Client, lp: &uni Loop, ss: &uni List[Seen]) bool {
   var out = List[Event]();
   let giveUp = Instant.now() + Duration.fromSeconds(10i64);
   while Instant.now() < giveUp {
@@ -141,11 +141,11 @@ fn drive(cl: &mut Client, lp: &mut Loop, ss: &uni List[Seen]) bool {
     cl.pump(lp, &uni out);
     var k = 0usize;
     while k < out.len() {
-      let e = &mut out[k];
+      let e = &uni out[k];
       j = 0usize;
       while j < ss.len() {
         if ss[j].id == e.id {
-          let s = &mut ss[j];
+          let s = &uni ss[j];
           if e.kind == EventKind.Response {
             s.status = e.response.status;
           } else if e.kind == EventKind.Data {
@@ -172,10 +172,10 @@ fn drive(cl: &mut Client, lp: &mut Loop, ss: &uni List[Seen]) bool {
     if a < limit {limit = a;}
     if more {limit = Instant();}
     var comps = List[Completion]();
-    lp.poll(limit, &mut comps);
+    lp.poll(limit, &uni comps);
     k = 0usize;
     while k < comps.len() {
-      let cp = &mut comps[k];
+      let cp = &uni comps[k];
       cl.complete(lp, cp);
       k = k + 1usize;
     }
@@ -187,17 +187,17 @@ fn scenario(maker: &fn(t: &tls.ClientConfig) Uni[Http3], what: &str) {
   var lp = Loop.mustMake();
   var cl = client(maker);
   var ss = List[Seen]();
-  ss.push(seen(cl.get(&mut lp, "https://127.0.0.1:4433/done", Sink.Here(1u64))));
+  ss.push(seen(cl.get(&uni lp, "https://127.0.0.1:4433/done", Sink.Here(1u64))));
   var k = 0usize;
   while k < 3usize {
     var r = Request.make("POST", "https://127.0.0.1:4433/hold");
     r.body = String.from("x");
     r.deadline = Instant.now() + Duration.fromSeconds(6i64);
-    ss.push(seen(cl.send(&mut lp, r, Sink.Here(2u64))));
+    ss.push(seen(cl.send(&uni lp, r, Sink.Here(2u64))));
     k = k + 1usize;
   }
   let t0 = Instant.now();
-  let all = drive(&mut cl, &mut lp, &uni ss);
+  let all = drive(&uni cl, &uni lp, &uni ss);
   let took = Instant.now() - t0;
   expect(all, what);  expect(took < Duration.fromSeconds(2i64), "...every answer well before the fetches' deadline (6 s)");
   expect(ss[0usize].last == EventKind.Done && ss[0usize].status == 200u16 && ss[0usize].body.view() == "hello",
@@ -215,7 +215,7 @@ fn scenario(maker: &fn(t: &tls.ClientConfig) Uni[Http3], what: &str) {
   let s = cl.stats();
   expectUInt(s.fetches, s.done + s.failed + s.cancelled + s.timedOut, "...every fetch has its one final answer");
   expectUInt(u64.from(cl.live()), 0u64, "...the client holds no fetch");
-  cl.abortAll(&mut lp);
+  cl.abortAll(&uni lp);
 }
 
 fn main() i32 {
