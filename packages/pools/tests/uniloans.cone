@@ -1,0 +1,135 @@
+// The '&uni' accessors of GenPool and DensePool (borrowUni, borrowUniAt, rowsUni),
+// through an owner and a '&uni' path, and the by-value reads and writes (getCopy,
+// getCopyAt, set, setAt) through a shared path. Expected values are worked out by hand.
+
+mod uniloans;
+
+import testing use *;
+import pools use *;
+
+struct Pt {
+  pub x: u64;
+}
+
+let deaths: Atomic[u64];
+
+fn @initpure init() {
+  deaths = Atomic[u64].of(0u64);
+}
+
+struct Mortal is Move {
+  pub id: u64;
+
+  fn final(self: &uni) {
+    deaths.add(1u64);
+  }
+}
+
+fn genPath(t: &uni GenPool[Pt], h: Handle) {
+  match t.borrowUni(h) {
+    case let Some(p) { p.x = p.x + 100u64; }
+    case is None {}
+  }
+  match t.borrowUniAt(0u32) {
+    case let Some(p) { p.x = p.x + 1000u64; }
+    case is None {}
+  }
+}
+
+fn gen() {
+  var t = GenPool[Pt](4usize);
+  let a = t.add(Pt(1u64));
+  let b = t.add(Pt(2u64));
+  // owner: a 1 -> 11; cell 1 (b) 2 -> 22
+  match t.borrowUni(a) {
+    case let Some(p) { p.x = p.x + 10u64; }
+    case is None {}
+  }
+  match t.borrowUniAt(1u32) {
+    case let Some(p) { p.x = p.x + 20u64; }
+    case is None {}
+  }
+  // path: b 22 -> 122; cell 0 (a) 11 -> 1011
+  genPath(&uni t, b);
+  let s = &mut t;
+  expectUInt((s.getCopyAt(0u32) || Pt(0u64)).x, 1011, "GenPool a");
+  expectUInt((s.getCopy(b) || Pt(0u64)).x, 122, "GenPool b");
+  expect(s.set(a, Pt(5u64)), "set a live entry");
+  expect(s.setAt(1u32, Pt(6u64)), "setAt a live cell");
+  expectUInt((s.getCopy(a) || Pt(0u64)).x, 5, "set wrote a");
+  expectUInt((s.getCopy(b) || Pt(0u64)).x, 6, "setAt wrote b");
+  t.remove(a);
+  expect(!s.set(a, Pt(9u64)), "set of a stale handle is false");
+  expect(!s.setAt(0u32, Pt(9u64)), "setAt of a free cell is false");
+  expect(s.getCopy(a) is None, "getCopy of a stale handle");
+  expect(s.getCopyAt(0u32) is None, "getCopyAt of a free cell");
+  expect(t.borrowUni(a) is None, "borrowUni of a stale handle");
+  expect(t.borrowUniAt(9u32) is None, "borrowUniAt past the end");
+}
+
+fn densePath(t: &uni DensePool[Pt], h: Handle) {
+  match t.borrowUni(h) {
+    case let Some(p) { p.x = p.x + 100u64; }
+    case is None {}
+  }
+  match t.borrowUniAt(0u32) {
+    case let Some(p) { p.x = p.x + 1000u64; }
+    case is None {}
+  }
+  each p in t.rowsUni().uniItems() { p.x = p.x + 1u64; }
+}
+
+fn dense() {
+  var t = DensePool[Pt](4usize);
+  let a = t.add(Pt(1u64));
+  let b = t.add(Pt(2u64));
+  // owner: a -> 11, row 1 (b) -> 22
+  match t.borrowUni(a) {
+    case let Some(p) { p.x = p.x + 10u64; }
+    case is None {}
+  }
+  match t.borrowUniAt(1u32) {
+    case let Some(p) { p.x = p.x + 20u64; }
+    case is None {}
+  }
+  let rows = t.rowsUni();
+  rows[0].x = rows[0].x + 1u64;
+  // rows [12, 22]; path: b 122, row 0 1012, then 1 each: [1013, 123]
+  densePath(&uni t, b);
+  let s = &mut t;
+  expectUInt((s.getCopy(a) || Pt(0u64)).x, 1013, "DensePool a");
+  expectUInt((s.getCopyAt(1u32) || Pt(0u64)).x, 123, "DensePool row 1");
+  expect(s.set(a, Pt(5u64)), "DensePool set");
+  expect(s.setAt(1u32, Pt(6u64)), "DensePool setAt");
+  expectUInt((s.getCopyAt(0u32) || Pt(0u64)).x, 5, "set wrote row 0");
+  expectUInt((s.getCopy(b) || Pt(0u64)).x, 6, "setAt wrote b");
+  t.remove(a);
+  expect(!s.set(a, Pt(9u64)), "set of a stale handle is false");
+  expect(!s.setAt(1u32, Pt(9u64)), "setAt past the rows is false");
+  expect(s.getCopy(a) is None, "getCopy of a stale handle");
+  expect(s.getCopyAt(1u32) is None, "getCopyAt past the rows");
+  expect(t.borrowUni(a) is None, "borrowUni of a stale handle");
+  expect(t.borrowUniAt(1u32) is None, "borrowUniAt past the rows");
+}
+
+// set finalizes the value replaced; a refused set finalizes the value offered
+fn setFinalizes() {
+  var g = GenPool[Mortal](4usize);
+  var d = DensePool[Mortal](4usize);
+  let a = g.add(Mortal(1u64));
+  let b = d.add(Mortal(2u64));
+  let before = deaths.load();
+  g.set(a, Mortal(3u64));
+  d.set(b, Mortal(4u64));
+  expectUInt(deaths.load() - before, 2, "set finalizes each replaced value once");
+  g.setAt(7u32, Mortal(5u64));
+  d.setAt(7u32, Mortal(6u64));
+  expectUInt(deaths.load() - before, 4, "a refused set finalizes the value offered");
+}
+
+fn main() i32 {
+  gen();
+  dense();
+  setFinalizes();
+  done()
+}

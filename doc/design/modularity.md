@@ -315,7 +315,7 @@ the blocking layers are to be built on; and the `actors` package, a runtime of
 mailboxes and a work-stealing scheduler, which runs the actors an `actor`
 declaration declares, their messages one-way unless an actor's behaviour
 awaits one, pausing until the reply, or keeps its future to await later; and the `aio` package, the I/O a
-behaviour awaits, done on an I/O thread of its own. It is ground a thread
+behaviour awaits, done by the runtime's own workers. It is ground a thread
 layer would be built on, not that layer.
 
 ## Hazards
