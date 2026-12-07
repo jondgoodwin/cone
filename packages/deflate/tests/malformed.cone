@@ -20,7 +20,7 @@ import iobuf use IoBuf;
 // Pulls into a list through a buffer of exactly 'max' bytes of room (IoBuf(n) may give a larger
 // pool block, so setLen calls the front of it filled). A 'max' over 1 MiB pulls in 1 MiB pieces
 // until the answer is not MoreOutput.
-fn pullN[T](x: &mut T, out: &mut List[u8], max: usize) Status {
+fn pullN[T](x: &uni T, out: &uni List[u8], max: usize) Status {
   let big = max > 1048576usize;
   let n = if big {1048576usize} else {max};
   var s = Status.MoreOutput;
@@ -29,7 +29,7 @@ fn pullN[T](x: &mut T, out: &mut List[u8], max: usize) Status {
     var buf = IoBuf(n);
     let pre = buf.capacity() - n;
     buf.setLen(pre);
-    s = x.pull(&mut buf);
+    s = x.pull(&uni buf);
     out.appendSlice(&buf.view()[pre ..< buf.len()]);
     more = big && s == Status.MoreOutput;
   }
@@ -54,7 +54,7 @@ struct Bits {
   }
 
   // A Huffman code, most significant bit first
-  fn code(self: &mut, value: u32, bits: u32) {
+  fn code(self: &uni, value: u32, bits: u32) {
     var rev = 0u32;
     var i = 0u32;
     while i < bits { rev = (rev << 1u32) | ((value >> i) & 1u32); i += 1u32; }
@@ -62,14 +62,14 @@ struct Bits {
   }
 
   // A literal/length symbol of the fixed code (RFC 1951 3.2.6)
-  fn fixedSym(self: &mut, sym: u32) {
+  fn fixedSym(self: &uni, sym: u32) {
     if sym < 144u32 { self.code(0x30u32 + sym, 8u32); }
     else if sym < 256u32 { self.code(0x190u32 + sym - 144u32, 9u32); }
     else if sym < 280u32 { self.code(sym - 256u32, 7u32); }
     else { self.code(0xC0u32 + sym - 280u32, 8u32); }
   }
 
-  fn bytes(self: &mut) List[u8] {
+  fn bytes(self: &uni) List[u8] {
     if n > 0u32 { self.put(0u32, 8u32 - n); }
     var r = List[u8]();
     r <-> out;
@@ -114,17 +114,17 @@ fn outcome(fmt: Format, s: &Array[u8], split: usize, limit: u64, multi: bool) i3
   if split > 0usize {
     inf.feed(&s[0usize..<split]);
     st = Status.MoreOutput;
-    while st == Status.MoreOutput { piece.clear(); st = pullN(&mut inf, &mut piece, 4096usize); }
+    while st == Status.MoreOutput { piece.clear(); st = pullN(&uni inf, &uni piece, 4096usize); }
     if st == Status.Failed { return kindOf(&inf); }
   }
   if split < s.len { inf.feed(&s[split..<s.len]); }
   inf.finish();
   st = Status.MoreOutput;
-  while st == Status.MoreOutput { piece.clear(); st = pullN(&mut inf, &mut piece, 4096usize); }
+  while st == Status.MoreOutput { piece.clear(); st = pullN(&uni inf, &uni piece, 4096usize); }
   if st == Status.Failed {
     let k = kindOf(&inf);
     // a failed inflater stays failed, with the same reason
-    let again = pullN(&mut inf, &mut piece, 10usize);
+    let again = pullN(&uni inf, &uni piece, 10usize);
     if again != Status.Failed || kindOf(&inf) != k { return 101; }
     return k;
   }
@@ -146,7 +146,7 @@ fn refusedEverywhere(fmt: Format, s: &Array[u8], want: i32, label: &str) {
 }
 
 // The bits written so far, as a raw stream
-fn rawBits(b: &mut Bits, want: i32, label: &str) {
+fn rawBits(b: &uni Bits, want: i32, label: &str) {
   let s = b.bytes();
   refusedEverywhere(Format.Raw, s.view(), want, label);
 }
@@ -168,7 +168,7 @@ fn kindOf(inf: &Inflater) i32 {
 // A code-length code of four 2-bit codes: symbols 0, 1, 3 and 18 (codes 00,
 // 01, 10, 11 in that order). Writes the block header up to and with the code
 // lengths of that code, BFINAL set.
-fn dynamicHeader(b: &mut Bits, hlit: u32, hdist: u32) {
+fn dynamicHeader(b: &uni Bits, hlit: u32, hdist: u32) {
   b.put(1u32, 1u32);
   b.put(2u32, 2u32);
   b.put(hlit, 5u32);
@@ -189,13 +189,13 @@ fn dynamicHeader(b: &mut Bits, hlit: u32, hdist: u32) {
 
 // One code-length symbol of that code (0, 1, 3 or 18, the last with its extra
 // bits: 'zeros' is 11 to 138)
-fn clSym(b: &mut Bits, sym: u32) {
+fn clSym(b: &uni Bits, sym: u32) {
   if sym == 0u32 { b.code(0u32, 2u32); }
   else if sym == 1u32 { b.code(1u32, 2u32); }
   else if sym == 3u32 { b.code(2u32, 2u32); }
 }
 
-fn clZeros(b: &mut Bits, zeros: u32) {
+fn clZeros(b: &uni Bits, zeros: u32) {
   b.code(3u32, 2u32);
   b.put(zeros - 11u32, 7u32);
 }
@@ -206,7 +206,7 @@ fn main() i32 {
   var b = newBits();
   b.put(1u32, 1u32);
   b.put(3u32, 2u32);
-  rawBits(&mut b, kBadBlock(), "block type 3");
+  rawBits(&uni b, kBadBlock(), "block type 3");
 
   // stored, LEN and NLEN that are not complements
   let s1: Array[u8, 10] = [1u8, 5u8, 0u8, 0u8, 0u8, 97u8, 97u8, 97u8, 97u8, 97u8];
@@ -230,43 +230,43 @@ fn main() i32 {
   var i = 0u32;
   while i < 19u32 { b.put(1u32, 3u32); i += 1u32; }
   b.put(0u32, 16u32);
-  rawBits(&mut b, kBadBlock(), "an over-subscribed code-length code");
+  rawBits(&uni b, kBadBlock(), "an over-subscribed code-length code");
 
   // an over-subscribed literal/length code: four symbols of length 1
   b = newBits();
-  dynamicHeader(&mut b, 0u32, 0u32);
-  clSym(&mut b, 1u32);
-  clSym(&mut b, 1u32);
-  clSym(&mut b, 1u32);
-  clZeros(&mut b, 138u32);
-  clZeros(&mut b, 115u32);      // symbols 3 to 255: 253 zeros
-  clSym(&mut b, 1u32);          // symbol 256
-  clSym(&mut b, 1u32);          // the one distance code
+  dynamicHeader(&uni b, 0u32, 0u32);
+  clSym(&uni b, 1u32);
+  clSym(&uni b, 1u32);
+  clSym(&uni b, 1u32);
+  clZeros(&uni b, 138u32);
+  clZeros(&uni b, 115u32);      // symbols 3 to 255: 253 zeros
+  clSym(&uni b, 1u32);          // symbol 256
+  clSym(&uni b, 1u32);          // the one distance code
   b.put(0u32, 16u32);
-  rawBits(&mut b, kBadBlock(), "an over-subscribed literal/length code");
+  rawBits(&uni b, kBadBlock(), "an over-subscribed literal/length code");
 
   // an incomplete literal/length code of two symbols (97 and 256)
   b = newBits();
-  dynamicHeader(&mut b, 0u32, 0u32);
-  clZeros(&mut b, 97u32);       // symbols 0 to 96
-  clSym(&mut b, 3u32);          // symbol 97: length 3
-  clZeros(&mut b, 138u32);
-  clZeros(&mut b, 20u32);       // symbols 98 to 255: 158 zeros
-  clSym(&mut b, 1u32);          // symbol 256: length 1
-  clSym(&mut b, 1u32);          // the one distance code
+  dynamicHeader(&uni b, 0u32, 0u32);
+  clZeros(&uni b, 97u32);       // symbols 0 to 96
+  clSym(&uni b, 3u32);          // symbol 97: length 3
+  clZeros(&uni b, 138u32);
+  clZeros(&uni b, 20u32);       // symbols 98 to 255: 158 zeros
+  clSym(&uni b, 1u32);          // symbol 256: length 1
+  clSym(&uni b, 1u32);          // the one distance code
   b.put(0u32, 16u32);
-  rawBits(&mut b, kBadBlock(), "an incomplete literal/length code");
+  rawBits(&uni b, kBadBlock(), "an incomplete literal/length code");
 
   // no end-of-block code
   b = newBits();
-  dynamicHeader(&mut b, 0u32, 0u32);
-  clSym(&mut b, 1u32);          // symbol 0: length 1
-  clSym(&mut b, 1u32);          // symbol 1: length 1
-  clZeros(&mut b, 138u32);
-  clZeros(&mut b, 117u32);      // symbols 2 to 256: 255 zeros
-  clSym(&mut b, 1u32);          // the one distance code
+  dynamicHeader(&uni b, 0u32, 0u32);
+  clSym(&uni b, 1u32);          // symbol 0: length 1
+  clSym(&uni b, 1u32);          // symbol 1: length 1
+  clZeros(&uni b, 138u32);
+  clZeros(&uni b, 117u32);      // symbols 2 to 256: 255 zeros
+  clSym(&uni b, 1u32);          // the one distance code
   b.put(0u32, 16u32);
-  rawBits(&mut b, kBadBlock(), "a block with no end-of-block code");
+  rawBits(&uni b, kBadBlock(), "a block with no end-of-block code");
 
   // the first code length asks to repeat the one before it: symbol 16 first
   b = newBits();
@@ -285,7 +285,7 @@ fn main() i32 {
   b.code(2u32, 2u32);           // symbol 16 (code 10)
   b.put(0u32, 2u32);
   b.put(0u32, 16u32);
-  rawBits(&mut b, kBadBlock(), "a length repeat with nothing before it");
+  rawBits(&uni b, kBadBlock(), "a length repeat with nothing before it");
 
   // ---------------- raw: symbols ----------------
   // fixed block: 'a', then a match of length 3 at distance 5 (one byte of output)
@@ -297,7 +297,7 @@ fn main() i32 {
   b.code(4u32, 5u32);           // distance code 4: 5 or 6 (one extra bit)
   b.put(0u32, 1u32);
   b.fixedSym(256u32);
-  rawBits(&mut b, kBadDistance(), "a match reaching before the start");
+  rawBits(&uni b, kBadDistance(), "a match reaching before the start");
 
   // the same with the distance exactly the output so far: fine
   b = newBits();
@@ -307,7 +307,7 @@ fn main() i32 {
   b.fixedSym(257u32);
   b.code(0u32, 5u32);           // distance 1
   b.fixedSym(256u32);
-  rawBits(&mut b, 0, "a match at distance 1 after one byte is valid");
+  rawBits(&uni b, 0, "a match at distance 1 after one byte is valid");
 
   // distance symbol 30 (and 31) does not exist
   b = newBits();
@@ -317,7 +317,7 @@ fn main() i32 {
   b.fixedSym(257u32);
   b.code(30u32, 5u32);
   b.put(0u32, 16u32);
-  rawBits(&mut b, kBadCode(), "distance symbol 30");
+  rawBits(&uni b, kBadCode(), "distance symbol 30");
   b = newBits();
   b.put(1u32, 1u32);
   b.put(1u32, 2u32);
@@ -325,7 +325,7 @@ fn main() i32 {
   b.fixedSym(257u32);
   b.code(31u32, 5u32);
   b.put(0u32, 16u32);
-  rawBits(&mut b, kBadCode(), "distance symbol 31");
+  rawBits(&uni b, kBadCode(), "distance symbol 31");
 
   // length symbol 286 (and 287) does not exist
   b = newBits();
@@ -334,13 +334,13 @@ fn main() i32 {
   b.fixedSym(97u32);
   b.fixedSym(286u32);
   b.put(0u32, 16u32);
-  rawBits(&mut b, kBadCode(), "length symbol 286");
+  rawBits(&uni b, kBadCode(), "length symbol 286");
   b = newBits();
   b.put(1u32, 1u32);
   b.put(1u32, 2u32);
   b.fixedSym(287u32);
   b.put(0u32, 16u32);
-  rawBits(&mut b, kBadCode(), "length symbol 287");
+  rawBits(&uni b, kBadCode(), "length symbol 287");
 
   // a fixed block that never ends
   b = newBits();
@@ -348,7 +348,7 @@ fn main() i32 {
   b.put(1u32, 2u32);
   b.fixedSym(97u32);
   b.fixedSym(98u32);
-  rawBits(&mut b, kTruncated(), "a fixed block with no end");
+  rawBits(&uni b, kTruncated(), "a fixed block with no end");
 
   // ---------------- zlib ----------------
   // a good stream: zlib's "hello hello hello"

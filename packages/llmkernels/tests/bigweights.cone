@@ -49,14 +49,14 @@ fn zerosD(n: usize) List[f64] {
 }
 
 // Write a matrix's bytes into 'weights' from byte 'at'
-fn put(device: &mut Device, weights: &Buffer, at: usize, m: &QMatrix) {
+fn put(device: &uni Device, weights: &Buffer, at: usize, m: &QMatrix) {
   let v = m.bytes.view();
   device.queue.writeBuffer(weights, u64.from(at), &v[0usize] as *u8, u64.from(v.len));
 }
 
 // One matvec of ROWS x COLS of type 'qt' over a buffer of that many rows, 8 rows with data at each end: how many of its
 // outputs are outside the bound (a row with no data: not zero)
-fn run(device: &mut Device, kernels: &Kernels, works: &mut Works, rng: &mut Rng, qt: u32) u64 {
+fn run(device: &uni Device, kernels: &Kernels, works: &uni Works, rng: &uni Rng, qt: u32) u64 {
   let rb = rowBytes(qt, COLS);
   let first = syntheticMatrix(rng, qt, DATA_ROWS, COLS);
   let last = syntheticMatrix(rng, qt, DATA_ROWS, COLS);
@@ -81,11 +81,11 @@ fn run(device: &mut Device, kernels: &Kernels, works: &mut Works, rng: &mut Rng,
           let w = job.give(weights);
           let xb = job.give(upload(device, floatWords(x.view()).view()));
           let yb = job.give(zeroed(device, ROWS));
-          require(kernels.matvec(&mut job, device, w, xb, yb, qt, ROWS, COLS), "the matvec recorded");
+          require(kernels.matvec(&uni job, device, w, xb, yb, qt, ROWS, COLS), "the matvec recorded");
           let back = job.readback(device, yb);
           let ticket = works.submit(device, job, Target.Here(1u64));
           var got = List[Completion]();
-          works.waitFor(device, ticket, &mut got);
+          works.waitFor(device, ticket, &uni got);
           require(got.len() == 1usize, "the job's completion");
           expectBool(got[0usize].ok, true, "the job ran");
           let y = wordFloats(got[0usize].words(back).view());
@@ -130,8 +130,8 @@ fn main() i32 {
     var works = Works.make();
     let big = u64.from(rowBytes(QTYPE_Q6_K, COLS) * ROWS);
     if device.maxStorageBufferBindingSize >= big {
-      expectUInt(run(&mut device, &kernels, &mut works, &mut rng, QTYPE_Q6_K), 0u64, "Q6_K 151936 x 4096 (510,504,960 bytes)");
-      expectUInt(run(&mut device, &kernels, &mut works, &mut rng, QTYPE_Q4_K), 0u64, "Q4_K 151936 x 4096 (350,060,544 bytes)");
+      expectUInt(run(&uni device, &kernels, &uni works, &uni rng, QTYPE_Q6_K), 0u64, "Q6_K 151936 x 4096 (510,504,960 bytes)");
+      expectUInt(run(&uni device, &kernels, &uni works, &uni rng, QTYPE_Q4_K), 0u64, "Q4_K 151936 x 4096 (350,060,544 bytes)");
     } else {
       // the same number of checks as the cases that ran make
       var n = 0u32;
@@ -152,11 +152,11 @@ fn main() i32 {
     var device = adapter.requestDevice();
     require(device.isValid(), "a drawing device");
     let kernels = Kernels.make(&device);
-    var job = Job.make(&mut device);
-    let w = job.give(zeroed(&mut device, ROWS * rowBytes(QTYPE_Q6_K, COLS) / 4usize));
-    let xb = job.give(zeroed(&mut device, COLS));
-    let yb = job.give(zeroed(&mut device, ROWS));
-    expectBool(kernels.matvec(&mut job, &mut device, w, xb, yb, QTYPE_Q6_K, ROWS, COLS), false, "a 487 MiB weights buffer is refused without largeBuffers");
+    var job = Job.make(&uni device);
+    let w = job.give(zeroed(&uni device, ROWS * rowBytes(QTYPE_Q6_K, COLS) / 4usize));
+    let xb = job.give(zeroed(&uni device, COLS));
+    let yb = job.give(zeroed(&uni device, ROWS));
+    expectBool(kernels.matvec(&uni job, &uni device, w, xb, yb, QTYPE_Q6_K, ROWS, COLS), false, "a 487 MiB weights buffer is refused without largeBuffers");
     expectUInt(u64.from(refusals()), 1u64, "with one refusal");
     device.endFrame();
     device.waitIdle();

@@ -55,7 +55,7 @@ struct JHuff is Default {
 
   // From the DHT counts of codes of each length and the symbols. false if the
   // counts cannot be a prefix code.
-  pub fn build(self: &mut, counts: &Array[u8], symbols: &Array[u8]) bool {
+  pub fn build(self: &uni, counts: &Array[u8], symbols: &Array[u8]) bool {
     look.clear();
     maxcode.clear();
     valoff.clear();
@@ -114,7 +114,7 @@ struct JBits {
   pub bad: bool;
 }
 
-fn jFill(b: &mut JBits, d: &Array[u8]) {
+fn jFill(b: &uni JBits, d: &Array[u8]) {
   while b.n <= 56u32 {
     var byte = 0u64;
     if b.marker == 0u32 && b.pos < d.len {
@@ -146,7 +146,7 @@ fn jFill(b: &mut JBits, d: &Array[u8]) {
 }
 
 // n (0 to 16) bits
-fn jGet(b: &mut JBits, d: &Array[u8], n: u32) i32 {
+fn jGet(b: &uni JBits, d: &Array[u8], n: u32) i32 {
   if n == 0u32 { return 0i32; }
   if b.n < n { jFill(b, d); }
   let v = i32.from(b.acc >> u64.from(64u32 - n));
@@ -155,7 +155,7 @@ fn jGet(b: &mut JBits, d: &Array[u8], n: u32) i32 {
   v
 }
 
-fn jBit(b: &mut JBits, d: &Array[u8]) i32 {
+fn jBit(b: &uni JBits, d: &Array[u8]) i32 {
   if b.n < 1u32 { jFill(b, d); }
   let v = i32.from(b.acc >> 63u64);
   b.acc = b.acc << 1u64;
@@ -164,7 +164,7 @@ fn jBit(b: &mut JBits, d: &Array[u8]) i32 {
 }
 
 // The next Huffman symbol, or -1 on a code that is not in the table
-fn jDecode(b: &mut JBits, d: &Array[u8], h: &JHuff) i32 {
+fn jDecode(b: &uni JBits, d: &Array[u8], h: &JHuff) i32 {
   if b.n < 16u32 { jFill(b, d); }
   let e = *h.look[usize.from(b.acc >> 55u64)];
   if e != 0u16 {
@@ -230,7 +230,7 @@ fn be16u(d: &Array[u8], at: usize) usize { usize.from(d[at]) * 256usize + usize.
 // ---- the decode of one block ----
 
 // A baseline block (T.81 F.2.2): DC difference, then the AC run/size pairs
-fn blockBaseline(d: &Array[u8], b: &mut JBits, dc: &JHuff, ac: &JHuff, pred: &mut i32, c: &mut Array[i16], off: usize) bool {
+fn blockBaseline(d: &Array[u8], b: &uni JBits, dc: &JHuff, ac: &JHuff, pred: &uni i32, c: &uni Array[i16], off: usize) bool {
   let t = jDecode(b, d, dc);
   if t < 0i32 || t > 15i32 { return false; }
   let diff = if t == 0i32 {0i32} else {jExtend(jGet(b, d, u32.from(t)), t)};
@@ -257,7 +257,7 @@ fn blockBaseline(d: &Array[u8], b: &mut JBits, dc: &JHuff, ac: &JHuff, pred: &mu
 }
 
 // Progressive DC first (G.1.2.1): the difference, shifted up by Al
-fn blockDcFirst(d: &Array[u8], b: &mut JBits, dc: &JHuff, pred: &mut i32, c: &mut Array[i16], off: usize, al: i32) bool {
+fn blockDcFirst(d: &Array[u8], b: &uni JBits, dc: &JHuff, pred: &uni i32, c: &uni Array[i16], off: usize, al: i32) bool {
   let t = jDecode(b, d, dc);
   if t < 0i32 || t > 15i32 { return false; }
   let diff = if t == 0i32 {0i32} else {jExtend(jGet(b, d, u32.from(t)), t)};
@@ -267,14 +267,14 @@ fn blockDcFirst(d: &Array[u8], b: &mut JBits, dc: &JHuff, pred: &mut i32, c: &mu
 }
 
 // DC refinement: one bit, ORed in at position Al
-fn blockDcRefine(d: &Array[u8], b: &mut JBits, c: &mut Array[i16], off: usize, al: i32) {
+fn blockDcRefine(d: &Array[u8], b: &uni JBits, c: &uni Array[i16], off: usize, al: i32) {
   if jBit(b, d) != 0i32 { c[off] = c[off] | i16.from(1i32 << al); }
 }
 
 // AC first (G.1.2.2): runs and sizes of coefficients Ss to Se, shifted up by
 // Al, with the end-of-band run shared across blocks
-fn blockAcFirst(d: &Array[u8], b: &mut JBits, ac: &JHuff, c: &mut Array[i16], off: usize, ss: usize, se: usize, al: i32,
-  eobrun: &mut i32) bool {
+fn blockAcFirst(d: &Array[u8], b: &uni JBits, ac: &JHuff, c: &uni Array[i16], off: usize, ss: usize, se: usize, al: i32,
+  eobrun: &uni i32) bool {
   if *eobrun > 0i32 { *eobrun = *eobrun - 1i32; return true; }
   var k = ss;
   while k <= se {
@@ -305,8 +305,8 @@ fn blockAcFirst(d: &Array[u8], b: &mut JBits, ac: &JHuff, c: &mut Array[i16], of
 // AC refinement (G.1.2.3, libjpeg's decode_mcu_AC_refine): new coefficients
 // of magnitude 1 << Al among the zeros, and a correction bit for each one
 // already nonzero that is passed
-fn blockAcRefine(d: &Array[u8], b: &mut JBits, ac: &JHuff, c: &mut Array[i16], off: usize, ss: usize, se: usize, al: i32,
-  eobrun: &mut i32) bool {
+fn blockAcRefine(d: &Array[u8], b: &uni JBits, ac: &JHuff, c: &uni Array[i16], off: usize, ss: usize, se: usize, al: i32,
+  eobrun: &uni i32) bool {
   let p1 = 1i32 << al;
   let m1 = -1i32 << al;
   var k = ss;
@@ -542,7 +542,7 @@ pub fn decodeJpegWith(data: &Array[u8], orient: bool) Result[Raster, DecodeError
           let bh = st.frame.mcusY * st.frame.comps[c].v;
           let cw = (st.frame.width * st.frame.comps[c].h + st.frame.hmax - 1usize) / st.frame.hmax;
           let ch = (st.frame.height * st.frame.comps[c].v + st.frame.vmax - 1usize) / st.frame.vmax;
-          let cp = &mut st.frame.comps[c];
+          let cp = &uni st.frame.comps[c];
           cp.bw = bw;
           cp.bh = bh;
           cp.w = cw;
@@ -584,7 +584,7 @@ pub fn decodeJpegWith(data: &Array[u8], orient: bool) Result[Raster, DecodeError
           if ss == 0usize && se != 0usize { return jFail("jpeg: a progressive DC scan with AC coefficients"); }
           if ss > 0usize && ns != 1usize { return jFail("jpeg: a progressive AC scan with several components"); }
         }
-        let r = decodeScan(data, end, &mut st, &scanComp, &dcT, &acT, ss, se, ah, al);
+        let r = decodeScan(data, end, &uni st, &scanComp, &dcT, &acT, ss, se, ah, al);
         if r < 0i32 { return jFail("jpeg: bad or truncated entropy-coded data"); }
         st.scans += 1usize;
         pos = usize.from(r);
@@ -594,7 +594,7 @@ pub fn decodeJpegWith(data: &Array[u8], orient: bool) Result[Raster, DecodeError
     }
   }
   if !st.sawFrame || st.scans == 0usize { return jFail("jpeg: no image data"); }
-  finishJpeg(&mut st, orient)
+  finishJpeg(&uni st, orient)
 }
 
 // Decode a JPEG file, the Exif orientation applied
@@ -602,7 +602,7 @@ pub fn decodeJpeg(data: &Array[u8]) Result[Raster, DecodeError] { decodeJpegWith
 
 // One scan: the entropy-coded segment from 'start'. Answers the position
 // after the data, or -1 if the data are bad.
-fn decodeScan(d: &Array[u8], start: usize, st: &mut JState, scanComp: &List[usize], dcT: &List[usize], acT: &List[usize],
+fn decodeScan(d: &Array[u8], start: usize, st: &uni JState, scanComp: &List[usize], dcT: &List[usize], acT: &List[usize],
   ss: usize, se: usize, ah: i32, al: i32) i32 {
   let progressive = st.frame.progressive;
   let ns = scanComp.len();
@@ -674,16 +674,16 @@ fn decodeScan(d: &Array[u8], start: usize, st: &mut JState, scanComp: &List[usiz
             let at = *acT[s];
             var ok = true;
             if mode == 0i32 {
-              ok = blockBaseline(d, &mut b, &st.dc[dt], &st.ac[at], &mut pred[ci],
-                (&mut st.frame.comps[ci]).coefs.viewMut(), off);
+              ok = blockBaseline(d, &uni b, &st.dc[dt], &st.ac[at], &uni pred[ci],
+                (&uni st.frame.comps[ci]).coefs.viewUni(), off);
             } else if mode == 1i32 {
-              ok = blockDcFirst(d, &mut b, &st.dc[dt], &mut pred[ci], (&mut st.frame.comps[ci]).coefs.viewMut(), off, al);
+              ok = blockDcFirst(d, &uni b, &st.dc[dt], &uni pred[ci], (&uni st.frame.comps[ci]).coefs.viewUni(), off, al);
             } else if mode == 2i32 {
-              blockDcRefine(d, &mut b, (&mut st.frame.comps[ci]).coefs.viewMut(), off, al);
+              blockDcRefine(d, &uni b, (&uni st.frame.comps[ci]).coefs.viewUni(), off, al);
             } else if mode == 3i32 {
-              ok = blockAcFirst(d, &mut b, &st.ac[at], (&mut st.frame.comps[ci]).coefs.viewMut(), off, ss, se, al, &mut eobrun);
+              ok = blockAcFirst(d, &uni b, &st.ac[at], (&uni st.frame.comps[ci]).coefs.viewUni(), off, ss, se, al, &uni eobrun);
             } else {
-              ok = blockAcRefine(d, &mut b, &st.ac[at], (&mut st.frame.comps[ci]).coefs.viewMut(), off, ss, se, al, &mut eobrun);
+              ok = blockAcRefine(d, &uni b, &st.ac[at], (&uni st.frame.comps[ci]).coefs.viewUni(), off, ss, se, al, &uni eobrun);
             }
             if !ok || b.bad { return -1i32; }
             bx += 1usize;

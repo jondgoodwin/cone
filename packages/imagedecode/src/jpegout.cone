@@ -26,7 +26,7 @@ fn clamp255(v: i32) u8 {
 // 'ws' is 64 words of scratch. T.81 A.3.3 by the "islow" method: a pass over
 // the columns into ws (scaled up by 2^2), a pass over the rows scaled down by
 // 2^(13 + 2 + 3).
-fn idctBlock(c: &Array[i16], off: usize, q: &Array[i32], qoff: usize, ws: &mut Array[i32], out: &mut Array[u8], outOff: usize,
+fn idctBlock(c: &Array[i16], off: usize, q: &Array[i32], qoff: usize, ws: &uni Array[i32], out: &uni Array[u8], outOff: usize,
   stride: usize) {
   var col = 0usize;
   while col < 8usize {
@@ -162,7 +162,7 @@ fn upsample(src: &Array[u8], stride: usize, cw: usize, ch: usize, hr: usize, vr:
   hmax: usize, vmax: usize, hc: usize, vc: usize) List[u8] {
   var out = List[u8]();
   out.resize(w * h, 0u8);
-  let dst = out.viewMut();
+  let dst = out.viewUni();
   if hr == 1usize && vr == 1usize {
     var y = 0usize;
     while y < h {
@@ -191,7 +191,7 @@ fn upsample(src: &Array[u8], stride: usize, cw: usize, ch: usize, hr: usize, vr:
     // nearest sample, 3/16 each of the nearest in the other two, 1/16 the corner
     var sums = List[u32]();
     sums.resize(cw, 0u32);
-    let cs = sums.viewMut();
+    let cs = sums.viewUni();
     var y = 0usize;
     while y < h {
       let near = y / 2usize;
@@ -269,7 +269,7 @@ struct YccTables {
 }
 
 // Turn a decoded frame into a Raster
-fn finishJpeg(st: &mut JState, orient: bool) Result[Raster, DecodeError] {
+fn finishJpeg(st: &uni JState, orient: bool) Result[Raster, DecodeError] {
   let w = st.frame.width;
   let h = st.frame.height;
   let nc = st.frame.comps.len();
@@ -285,15 +285,15 @@ fn finishJpeg(st: &mut JState, orient: bool) Result[Raster, DecodeError] {
     let bw = st.frame.comps[c].bw;
     let bh = st.frame.comps[c].bh;
     let stride = bw * 8usize;
-    let cp = &mut st.frame.comps[c];
+    let cp = &uni st.frame.comps[c];
     cp.plane.resize(stride * bh * 8usize, 0u8);
-    let plane = cp.plane.viewMut();
+    let plane = cp.plane.viewUni();
     let coefs = cp.coefs.view();
     var brow = 0usize;
     while brow < bh {
       var bx = 0usize;
       while bx < bw {
-        idctBlock(coefs, (brow * bw + bx) * 64usize, st.quant.view(), tq * 64usize, ws.viewMut(), plane,
+        idctBlock(coefs, (brow * bw + bx) * 64usize, st.quant.view(), tq * 64usize, ws.viewUni(), plane,
           brow * 8usize * stride + bx * 8usize, stride);
         bx += 1usize;
       }
@@ -323,7 +323,7 @@ fn finishJpeg(st: &mut JState, orient: bool) Result[Raster, DecodeError] {
   out.colorSpace = ColorSpace.Unspecified;
   out.orientation = st.orientation;
   out.pixels8.resize(w * h * 4usize, 0u8);
-  let px = out.pixels8.viewMut();
+  let px = out.pixels8.viewUni();
   let tab = YccTables.make();
   let n = w * h;
   if nc == 1usize {
@@ -396,14 +396,14 @@ fn finishJpeg(st: &mut JState, orient: bool) Result[Raster, DecodeError] {
   } else {
     return jFail("jpeg: two-component pictures are not supported");
   }
-  if orient && st.orientation > 1i32 { orientRaster(&mut out, st.orientation); }
+  if orient && st.orientation > 1i32 { orientRaster(&uni out, st.orientation); }
   Ok[Raster, DecodeError](out)
 }
 
 // Turn the picture the way Exif orientation 'o' (2 to 8) says it should be
 // shown: the pixel at (x, y) of the result comes from the source pixel the
 // table gives. 5 to 8 swap width and height.
-pub fn orientRaster(r: &mut Raster, o: i32) {
+pub fn orientRaster(r: &uni Raster, o: i32) {
   if o < 2i32 || o > 8i32 { return; }
   let w = usize.from(r.width);
   let h = usize.from(r.height);
@@ -411,7 +411,7 @@ pub fn orientRaster(r: &mut Raster, o: i32) {
   let oh = if o >= 5i32 {w} else {h};
   var np = List[u8]();
   np.resize(w * h * 4usize, 0u8);
-  let dst = np.viewMut();
+  let dst = np.viewUni();
   let src = r.pixels8.view();
   var y = 0usize;
   while y < oh {

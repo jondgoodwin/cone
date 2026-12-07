@@ -111,7 +111,7 @@ pub struct ParticleSystem {
   pub used: u32 = 0u32;             // slots the ring has reached so far: only these are simulated and drawn
 
   // A pool of 'capacity' particles drawing into a frame of 'colorFormat'
-  pub fn create(device: &mut Device, colorFormat: u32, capacity: u32) ParticleSystem {
+  pub fn create(device: &uni Device, colorFormat: u32, capacity: u32) ParticleSystem {
     var simShader = device.createShaderModule(&PARTICLESIM_SPIRV);
     var drawShader = device.createShaderModule(&PARTICLEDRAW_SPIRV);
     let computeEntries = [
@@ -178,7 +178,7 @@ pub struct ParticleSystem {
   }
 
   // Make the bind groups again at the next frame: call it after ImageFx's 'configure' (which may make its depth again)
-  pub fn rebind(self: &mut) { boundW = 0u32; }
+  pub fn rebind(self: &uni) { boundW = 0u32; }
 
   pub fn isValid(self: &) bool {
     simPipeline.isValid() && sparkPipeline.isValid() && smokePipeline.isValid() && pool.isValid()
@@ -186,7 +186,7 @@ pub struct ParticleSystem {
   }
 
   // Register a class; its number is what 'spawn' takes. At most 48.
-  pub fn addClass(self: &mut, c: &ParticleClass) u32 {
+  pub fn addClass(self: &uni, c: &ParticleClass) u32 {
     if classes.len() >= MAX_CLASSES { return 0u32; }
     classes.push(*c);
     let longest = c.life * (1. + c.lifeJitter);
@@ -200,7 +200,7 @@ pub struct ParticleSystem {
   // Order 'count' particles of class 'cls' born at 'origin', launched about the unit 'axis',
   // carrying 'inherit' (the emitter's velocity, scaled by the class), all drawn from 'seed'.
   // Orders are carried out by the next 'simulate'.
-  pub fn emit(self: &mut, cls: u32, origin: Vec3, axis: Vec3, inherit: Vec3, count: u32, seed: u32) {
+  pub fn emit(self: &uni, cls: u32, origin: Vec3, axis: Vec3, inherit: Vec3, count: u32, seed: u32) {
     if count == 0u32 { return; }
     if pending.len() >= MAX_BATCHES {
       dropped = dropped + 1u32;
@@ -209,24 +209,24 @@ pub struct ParticleSystem {
     pending.push(Spawn(cls, origin, axis, inherit, count, seed));
   }
 
-  fn writeClasses(self: &mut, device: &mut Device) {
+  fn writeClasses(self: &uni, device: &uni Device) {
     var w = List[u32].withCapacity(classes.len() * 48usize);
     var i = 0usize;
     while i < classes.len() {
       let c = classes[i];
-      pushVec4(&mut w, f32.from(c.shape), c.radius, c.spread, c.speed);
-      pushVec4(&mut w, c.speedJitter, c.life, c.lifeJitter, c.drag);
-      pushVec4(&mut w, c.gravity.x, c.gravity.y, c.gravity.z, c.turbulence);
-      pushVec4(&mut w, c.turbulenceScale, c.turbulenceSpeed, c.sizeStart, c.sizeEnd);
-      pushVec4(&mut w, c.stretch, c.fadeIn, c.fadeOut, f32.from(c.style));
-      pushVec4(&mut w, c.restitution, c.friction, c.bounceLifeLoss, if c.collide { 1. } else { 0. });
+      pushVec4(&uni w, f32.from(c.shape), c.radius, c.spread, c.speed);
+      pushVec4(&uni w, c.speedJitter, c.life, c.lifeJitter, c.drag);
+      pushVec4(&uni w, c.gravity.x, c.gravity.y, c.gravity.z, c.turbulence);
+      pushVec4(&uni w, c.turbulenceScale, c.turbulenceSpeed, c.sizeStart, c.sizeEnd);
+      pushVec4(&uni w, c.stretch, c.fadeIn, c.fadeOut, f32.from(c.style));
+      pushVec4(&uni w, c.restitution, c.friction, c.bounceLifeLoss, if c.collide { 1. } else { 0. });
       var k = 0usize;
       while k < 4usize {
-        pushVec4(&mut w, c.colors[k].red, c.colors[k].green, c.colors[k].blue, c.colors[k].alpha);
+        pushVec4(&uni w, c.colors[k].red, c.colors[k].green, c.colors[k].blue, c.colors[k].alpha);
         k = k + 1usize;
       }
-      pushVec4(&mut w, c.colorAt[0usize], c.colorAt[1usize], c.colorAt[2usize], c.colorAt[3usize]);
-      pushVec4(&mut w, c.sizeJitter, 0., c.inherit, c.wind);
+      pushVec4(&uni w, c.colorAt[0usize], c.colorAt[1usize], c.colorAt[2usize], c.colorAt[3usize]);
+      pushVec4(&uni w, c.sizeJitter, 0., c.inherit, c.wind);
       i = i + 1usize;
     }
     if w.len() > 0usize {
@@ -238,10 +238,10 @@ pub struct ParticleSystem {
 
   // Make (or remake) the bind groups for ImageFx's frame uniform and depth: when the frame's
   // size changes the depth texture does
-  pub fn bindFrame(self: &mut, device: &mut Device, fx: &ImageFx) {
+  pub fn bindFrame(self: &uni, device: &uni Device, fx: &ImageFx) {
     if boundW == fx.width && boundH == fx.height && boundW != 0u32 { return; }
-    device.queue.releaseBindGroup(&mut computeGroup);
-    device.queue.releaseBindGroup(&mut drawGroup);
+    device.queue.releaseBindGroup(&uni computeGroup);
+    device.queue.releaseBindGroup(&uni drawGroup);
     var depthView = fx.depth.createView();
     let ce = [BindGroupEntry.buffer(0u32, &fx.frameBuffer), BindGroupEntry.buffer(1u32, &simFrame),
       BindGroupEntry.buffer(2u32, &classBuffer), BindGroupEntry.buffer(3u32, &batchBuffer),
@@ -256,7 +256,7 @@ pub struct ParticleSystem {
 
   // Carry out the frame's spawn orders and move every particle by 'dt' seconds. 'fx' must have
   // drawn the scene this frame ('renderScene'): its depth is what particles collide with.
-  pub fn simulate(self: &mut, device: &mut Device, encoder: &mut CommandEncoder, fx: &ImageFx, camera: &Camera,
+  pub fn simulate(self: &uni, device: &uni Device, encoder: &uni CommandEncoder, fx: &ImageFx, camera: &Camera,
       now: f32, dt: f32) {
     // Nothing ordered and nothing left alive: no pass at all
     if pending.len() > 0usize { quietAfter = now + longestLife + dt; }
@@ -272,9 +272,9 @@ pub struct ParticleSystem {
       let sp = pending[i];
       var count = sp.count;
       if total + count > capacity { count = capacity - total; }
-      pushVec4Bits(&mut bw, sp.origin.x, sp.origin.y, sp.origin.z, sp.cls);
-      pushVec4Bits(&mut bw, sp.axis.x, sp.axis.y, sp.axis.z, sp.seed);
-      pushVec4(&mut bw, sp.inherit.x, sp.inherit.y, sp.inherit.z, 0.);
+      pushVec4Bits(&uni bw, sp.origin.x, sp.origin.y, sp.origin.z, sp.cls);
+      pushVec4Bits(&uni bw, sp.axis.x, sp.axis.y, sp.axis.z, sp.seed);
+      pushVec4(&uni bw, sp.inherit.x, sp.inherit.y, sp.inherit.z, 0.);
       bw.push(count);
       bw.push(total);
       bw.push(0u32);
@@ -320,7 +320,7 @@ pub struct ParticleSystem {
   // there: the particles of one style, PARTICLE_SPARK as light or PARTICLE_SMOKE as soft puffs.
   // Two calls (smoke, then sparks) let other layers (the flipbooks) go between them.
   // 'scale' is how many times the scene's depth is larger than 'target' (1, or 2 for a half-resolution layer).
-  pub fn render(self: &mut, encoder: &mut CommandEncoder, target: &Texture, style: u32, scale: f32) {
+  pub fn render(self: &uni, encoder: &uni CommandEncoder, target: &Texture, style: u32, scale: f32) {
     if idle || !drawGroup.isValid() { return; }
     let color = RenderPassColorAttachment(view: target.createView(), loadOp: LOAD_OP_LOAD,
       clearValue: Color(0., 0., 0., 0.));
@@ -336,7 +336,7 @@ pub struct ParticleSystem {
 }
 
 // Four floats appended as their bits
-fn pushVec4(w: &mut List[u32], a: f32, b: f32, c: f32, d: f32) {
+fn pushVec4(w: &uni List[u32], a: f32, b: f32, c: f32, d: f32) {
   w.push(a.bits());
   w.push(b.bits());
   w.push(c.bits());
@@ -344,7 +344,7 @@ fn pushVec4(w: &mut List[u32], a: f32, b: f32, c: f32, d: f32) {
 }
 
 // Three floats and a word, as bits
-fn pushVec4Bits(w: &mut List[u32], a: f32, b: f32, c: f32, d: u32) {
+fn pushVec4Bits(w: &uni List[u32], a: f32, b: f32, c: f32, d: u32) {
   w.push(a.bits());
   w.push(b.bits());
   w.push(c.bits());

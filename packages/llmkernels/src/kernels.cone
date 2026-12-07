@@ -136,13 +136,13 @@ fn subgroupsFit(device: &Device) bool {
 // A parameter struct for a dispatch to bind as the kernel's first binding: packed into the job's parameter slab
 // if it has one ('job.slab'; one upload for all of a job's structs, each bound by its own range), else
 // uploaded into a buffer of its own that is given to the job
-fn giveParams[T](job: &mut Job, device: &mut Device, p: &T) Binding {
+fn giveParams[T](job: &uni Job, device: &uni Device, p: &T) Binding {
   if job.hasSlab() { return job.pack(p); }
   Binding.whole(job.give(uploadValue(device, p)))
 }
 
 // Dispatch 'kernel' binding the parameters 'p' first and then the buffers in 'slots', whole
-fn dispatchWith(job: &mut Job, device: &mut Device, kernel: &Kernel, p: Binding, slots: &Array[u32], x: u32, y: u32) bool {
+fn dispatchWith(job: &uni Job, device: &uni Device, kernel: &Kernel, p: Binding, slots: &Array[u32], x: u32, y: u32) bool {
   var bs = List[Binding].withCapacity(slots.len + 1usize);
   bs.push(p);
   var i = 0usize;
@@ -214,7 +214,7 @@ pub struct Kernels {
   // Turn the wide matvec kernels on (the default where the device's subgroups fit them) or off, so that the plain
   // matvec.slang serves every request: for a test or a timing that compares the two. Cannot turn them on where the
   // device does not fit them: 'subgroupsFit' is checked again
-  pub fn useWideMatvec(self: &mut, on: bool, device: &Device) { useWide = on && subgroupsFit(device); }
+  pub fn useWideMatvec(self: &uni, on: bool, device: &Device) { useWide = on && subgroupsFit(device); }
 
   // Which wide kernel serves this matvec (0 Q4_K, 1 Q6_K, 2 Q8_0, 3 F16), or 4 for none: the request's alignment must be
   // one the kernel's loads assume (x on a multiple of 4 floats; the matrix on 16 bytes for Q4_K, on an even byte
@@ -232,13 +232,13 @@ pub struct Kernels {
   // f32s. Q4_K, Q6_K, Q8_0 and F16 matrices go to the wide kernels where the device has them and the request is
   // aligned for them (one subgroup for each row, four rows a workgroup); everything else to matvec.slang (one
   // workgroup for each row).
-  pub fn matvec(self: &, job: &mut Job, device: &mut Device, w: u32, x: u32, y: u32, qtype: u32, rows: usize, cols: usize) bool {
+  pub fn matvec(self: &, job: &uni Job, device: &uni Device, w: u32, x: u32, y: u32, qtype: u32, rows: usize, cols: usize) bool {
     self.matvecAt(job, device, w, x, y, qtype, rows, cols, 0usize, 0usize, 0usize)
   }
 
   // ...with the matrix's row 0 at byte 'wByteOffset' of the weights buffer, x read from element 'xOffset' of
   // its buffer and y written from element 'yOffset' of its
-  pub fn matvecAt(self: &, job: &mut Job, device: &mut Device, w: u32, x: u32, y: u32, qtype: u32, rows: usize, cols: usize,
+  pub fn matvecAt(self: &, job: &uni Job, device: &uni Device, w: u32, x: u32, y: u32, qtype: u32, rows: usize, cols: usize,
       wByteOffset: usize, xOffset: usize, yOffset: usize) bool {
     let rb = rowBytes(qtype, cols);
     if rb == 0usize || rows == 0usize { return false; }
@@ -260,12 +260,12 @@ pub struct Kernels {
 
   // Y = X W^T for 'batch' input vectors (rows of X, cols f32s each) giving 'batch' rows of Y (rows f32s each).
   // A 16 x 16 tile of Y for each workgroup.
-  pub fn matmul(self: &, job: &mut Job, device: &mut Device, w: u32, x: u32, y: u32, qtype: u32, rows: usize, cols: usize,
+  pub fn matmul(self: &, job: &uni Job, device: &uni Device, w: u32, x: u32, y: u32, qtype: u32, rows: usize, cols: usize,
       batch: usize) bool {
     self.matmulAt(job, device, w, x, y, qtype, rows, cols, batch, 0usize, 0usize, 0usize)
   }
 
-  pub fn matmulAt(self: &, job: &mut Job, device: &mut Device, w: u32, x: u32, y: u32, qtype: u32, rows: usize, cols: usize,
+  pub fn matmulAt(self: &, job: &uni Job, device: &uni Device, w: u32, x: u32, y: u32, qtype: u32, rows: usize, cols: usize,
       batch: usize, wByteOffset: usize, xOffset: usize, yOffset: usize) bool {
     let rb = rowBytes(qtype, cols);
     if rb == 0usize || rows == 0usize || batch == 0usize { return false; }
@@ -281,7 +281,7 @@ pub struct Kernels {
 
   // y = x / sqrt(mean(x^2) + eps) * w for each of 'rows' rows of 'n' (x and y rows * n f32s, w n f32s). One
   // workgroup for each row, so at most 65535 rows.
-  pub fn rmsnorm(self: &, job: &mut Job, device: &mut Device, x: u32, w: u32, y: u32, n: usize, rows: usize, eps: f32) bool {
+  pub fn rmsnorm(self: &, job: &uni Job, device: &uni Device, x: u32, w: u32, y: u32, n: usize, rows: usize, eps: f32) bool {
     if n == 0usize || rows == 0usize || rows > MAX_GROUPS || !fits(n) || !fits(n * rows) { return false; }
     let p = giveParams(job, device,&RmsnormParams(u32.from(n), u32.from(rows), eps, 0u32));
     dispatchWith(job, device, &rmsnormK, p, &[x, w, y], u32.from(rows), 1u32)
@@ -289,7 +289,7 @@ pub struct Kernels {
 
   // Rotate x ([token][head][d], tokens * nHeads * headDim f32s) in place by (pos0 + token) * freqs[pair]
   // (freqs: ropeDim / 2 f32s, from ropeFrequencies); mode 0 pairs (2 i, 2 i + 1), mode 1 pairs (i, i + ropeDim / 2).
-  pub fn rope(self: &, job: &mut Job, device: &mut Device, freqs: u32, x: u32, tokens: usize, nHeads: usize, headDim: usize,
+  pub fn rope(self: &, job: &uni Job, device: &uni Device, freqs: u32, x: u32, tokens: usize, nHeads: usize, headDim: usize,
       ropeDim: usize, pos0: usize, mode: u32) bool {
     if tokens == 0usize || nHeads == 0usize || ropeDim == 0usize || ropeDim % 2usize != 0usize || ropeDim > headDim { return false; }
     if mode > 1u32 || !fits(tokens * nHeads * headDim) || !fits(pos0 + tokens) { return false; }
@@ -304,7 +304,7 @@ pub struct Kernels {
   }
 
   // Softmax of each of 'rows' rows of 'n' (x and y rows * n f32s). One workgroup for each row.
-  pub fn softmax(self: &, job: &mut Job, device: &mut Device, x: u32, y: u32, n: usize, rows: usize) bool {
+  pub fn softmax(self: &, job: &uni Job, device: &uni Device, x: u32, y: u32, n: usize, rows: usize) bool {
     if n == 0usize || rows == 0usize || rows > MAX_GROUPS || !fits(n * rows) { return false; }
     let p = giveParams(job, device,&SoftmaxParams(u32.from(n), u32.from(rows), 0u32, 0u32));
     dispatchWith(job, device, &softmaxK, p, &[x, y], u32.from(rows), 1u32)
@@ -313,7 +313,7 @@ pub struct Kernels {
   // Causal attention for 'nTokens' new tokens at positions pos0 .. over caches that already hold keys and values
   // for positions 0 .. pos0 + nTokens - 1 (q and out: nTokens * nHeads * headDim f32s; the caches: maxSeq *
   // nKvHeads * headDim; 'scores', scratch the kernel writes: nTokens * nHeads * maxSeq). nKvHeads divides nHeads.
-  pub fn attention(self: &, job: &mut Job, device: &mut Device, q: u32, kCache: u32, vCache: u32, scores: u32, out: u32,
+  pub fn attention(self: &, job: &uni Job, device: &uni Device, q: u32, kCache: u32, vCache: u32, scores: u32, out: u32,
       nTokens: usize, nHeads: usize, nKvHeads: usize, headDim: usize, pos0: usize, maxSeq: usize, scale: f32) bool {
     if nTokens == 0usize || nHeads == 0usize || nKvHeads == 0usize || headDim == 0usize { return false; }
     if nHeads % nKvHeads != 0usize || pos0 + nTokens > maxSeq || nHeads > MAX_GROUPS || nTokens > MAX_GROUPS { return false; }
@@ -324,7 +324,7 @@ pub struct Kernels {
   }
 
   // cache[(pos0 + t) * kvDim + i] = src[t * kvDim + i]: the new keys (or values) into the KV cache
-  pub fn kvAppend(self: &, job: &mut Job, device: &mut Device, src: u32, cache: u32, nTokens: usize, kvDim: usize,
+  pub fn kvAppend(self: &, job: &uni Job, device: &uni Device, src: u32, cache: u32, nTokens: usize, kvDim: usize,
       pos0: usize) bool {
     if nTokens == 0usize || kvDim == 0usize || !fits(nTokens * kvDim) || !fits((pos0 + nTokens) * kvDim) { return false; }
     let groups = (nTokens * kvDim + 63usize) / 64usize;
@@ -336,7 +336,7 @@ pub struct Kernels {
   }
 
   // The 1-D kernels: n elements, 256 to a workgroup
-  fn element(self: &, job: &mut Job, device: &mut Device, kernel: &Kernel, slots: &Array[u32], n: usize) bool {
+  fn element(self: &, job: &uni Job, device: &uni Device, kernel: &Kernel, slots: &Array[u32], n: usize) bool {
     if n == 0usize || !fits(n) { return false; }
     let groups = (n + 255usize) / 256usize;
     let gx = foldX(groups);
@@ -348,22 +348,22 @@ pub struct Kernels {
   }
 
   // y[i] = x[i] / (1 + e^-x[i]) for i < n
-  pub fn silu(self: &, job: &mut Job, device: &mut Device, x: u32, y: u32, n: usize) bool {
+  pub fn silu(self: &, job: &uni Job, device: &uni Device, x: u32, y: u32, n: usize) bool {
     self.element(job, device, &siluK, &[x, y], n)
   }
 
   // y[i] = the tanh GELU of x[i] for i < n
-  pub fn gelu(self: &, job: &mut Job, device: &mut Device, x: u32, y: u32, n: usize) bool {
+  pub fn gelu(self: &, job: &uni Job, device: &uni Device, x: u32, y: u32, n: usize) bool {
     self.element(job, device, &geluK, &[x, y], n)
   }
 
   // y[i] = a[i] + b[i] for i < n
-  pub fn add(self: &, job: &mut Job, device: &mut Device, a: u32, b: u32, y: u32, n: usize) bool {
+  pub fn add(self: &, job: &uni Job, device: &uni Device, a: u32, b: u32, y: u32, n: usize) bool {
     self.element(job, device, &addK, &[a, b, y], n)
   }
 
   // y[i] = a[i] * b[i] for i < n
-  pub fn mul(self: &, job: &mut Job, device: &mut Device, a: u32, b: u32, y: u32, n: usize) bool {
+  pub fn mul(self: &, job: &uni Job, device: &uni Device, a: u32, b: u32, y: u32, n: usize) bool {
     self.element(job, device, &mulK, &[a, b, y], n)
   }
 }

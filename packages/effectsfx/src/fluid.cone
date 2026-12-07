@@ -79,7 +79,7 @@ pub struct FluidSmoke {
   pub cells: u32 = 0u32;
   pub dispatches: u32 = 0u32;        // compute dispatches in the last step
 
-  pub fn create(device: &mut Device, colorFormat: u32, d: &FluidDesc) FluidSmoke {
+  pub fn create(device: &uni Device, colorFormat: u32, d: &FluidDesc) FluidSmoke {
     var solveShader = device.createShaderModule(&FLUID_SPIRV);
     var drawShader = device.createShaderModule(&FLUIDVOLUME_SPIRV);
     let c = SHADER_STAGE_COMPUTE;
@@ -161,7 +161,7 @@ pub struct FluidSmoke {
   }
 
   // Make the draw bind group again at the next frame (after ImageFx's 'configure')
-  pub fn rebind(self: &mut) { boundW = 0u32; }
+  pub fn rebind(self: &uni) { boundW = 0u32; }
 
   pub fn isValid(self: &) bool {
     forcesPipeline.isValid() && curlPipeline.isValid() && confinePipeline.isValid() && divergencePipeline.isValid()
@@ -170,26 +170,26 @@ pub struct FluidSmoke {
   }
 
   // Move the fire's centre (a source that moves leaves a trail)
-  pub fn moveSource(self: &mut, source: Vec3) { desc.source = source; }
+  pub fn moveSource(self: &uni, source: Vec3) { desc.source = source; }
 
-  fn writeParams(self: &mut, device: &mut Device, dt: f32) {
+  fn writeParams(self: &uni, device: &uni Device, dt: f32) {
     var w = List[u32].withCapacity(32usize);
     w.push(desc.nx); w.push(desc.ny); w.push(desc.nz); w.push(frame);
-    pushVec4(&mut w, desc.origin.x, desc.origin.y, desc.origin.z, desc.cell);
-    pushVec4(&mut w, dt, desc.buoyancy, desc.weight, desc.vorticity);
-    pushVec4(&mut w, desc.source.x, desc.source.y, desc.source.z, desc.sourceRadius);
-    pushVec4(&mut w, desc.temperature, desc.fuelRate, desc.cooling, desc.dissipation);
-    pushVec4Bits(&mut w, 0., desc.damping, desc.upSpeed, desc.seed);
-    pushVec4Bits(&mut w, desc.brightness, desc.absorption, 0., 0u32);
+    pushVec4(&uni w, desc.origin.x, desc.origin.y, desc.origin.z, desc.cell);
+    pushVec4(&uni w, dt, desc.buoyancy, desc.weight, desc.vorticity);
+    pushVec4(&uni w, desc.source.x, desc.source.y, desc.source.z, desc.sourceRadius);
+    pushVec4(&uni w, desc.temperature, desc.fuelRate, desc.cooling, desc.dissipation);
+    pushVec4Bits(&uni w, 0., desc.damping, desc.upSpeed, desc.seed);
+    pushVec4Bits(&uni w, desc.brightness, desc.absorption, 0., 0u32);
     w.set(26usize, desc.steps);
     w.set(27usize, desc.shadow.bits());
-    pushVec4(&mut w, desc.soot.red, desc.soot.green, desc.soot.blue, desc.ambient);
+    pushVec4(&uni w, desc.soot.red, desc.soot.green, desc.soot.blue, desc.ambient);
     let wv = w.view();
     device.queue.writeBuffer(&params, 0u64, &wv[0] as *u8, FLUID_PARAMS_BYTES);
   }
 
   // Advance the simulation by 'dt' seconds (one step: the source, forces, confinement, projection, advection)
-  pub fn step(self: &mut, device: &mut Device, encoder: &mut CommandEncoder, dt: f32) {
+  pub fn step(self: &uni, device: &uni Device, encoder: &uni CommandEncoder, dt: f32) {
     self.writeParams(device, dt);
     let groups = (cells + 63u32) / 64u32;
     var pass = encoder.beginComputePass();
@@ -239,9 +239,9 @@ pub struct FluidSmoke {
     frame = frame + 1u32;
   }
 
-  fn bindFrame(self: &mut, device: &mut Device, fx: &ImageFx) {
+  fn bindFrame(self: &uni, device: &uni Device, fx: &ImageFx) {
     if boundW == fx.width && boundH == fx.height && boundW != 0u32 { return; }
-    device.queue.releaseBindGroup(&mut drawGroup);
+    device.queue.releaseBindGroup(&uni drawGroup);
     var depthView = fx.depth.createView();
     let de = [BindGroupEntry.buffer(0u32, &params), BindGroupEntry.buffer(3u32, &gas0), BindGroupEntry.buffer(4u32, &gas1),
       BindGroupEntry.texture(8u32, &depthView), BindGroupEntry.buffer(9u32, &fx.frameBuffer)];
@@ -251,7 +251,7 @@ pub struct FluidSmoke {
   }
 
   // Add the volume into 'target' (the HDR frame, kept), over the scene: ray marched, depth clipped
-  pub fn render(self: &mut, device: &mut Device, encoder: &mut CommandEncoder, fx: &ImageFx, target: &Texture, camera: &Camera) {
+  pub fn render(self: &uni, device: &uni Device, encoder: &uni CommandEncoder, fx: &ImageFx, target: &Texture, camera: &Camera) {
     self.bindFrame(device, fx);
     // The box's bounds on the screen, for the scissor
     let aspect = f32.from(target.width) / f32.from(target.height);

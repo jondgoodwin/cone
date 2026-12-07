@@ -59,17 +59,17 @@ struct Stats {
 }
 
 // Submit the job and wait; the words of the read-back slot as f32s
-fn finish(device: &mut Device, works: &mut Works, job: Job, back: u32) List[f32] {
+fn finish(device: &uni Device, works: &uni Works, job: Job, back: u32) List[f32] {
   let ticket = works.submit(device, job, Target.Here(1u64));
   var got = List[Completion]();
-  works.waitFor(device, ticket, &mut got);
+  works.waitFor(device, ticket, &uni got);
   require(got.len() == 1usize, "the job's completion");
   expectBool(got[0usize].ok, true, "the job ran");
   wordFloats(got[0usize].words(back).view())
 }
 
 // RMSNorm of 'rows' rows of 'n': the number of outputs outside the bound
-fn rmsnorm(device: &mut Device, kernels: &Kernels, works: &mut Works, stats: &mut Stats, rng: &mut Rng, n: usize, rows: usize) u64 {
+fn rmsnorm(device: &uni Device, kernels: &Kernels, works: &uni Works, stats: &uni Stats, rng: &uni Rng, n: usize, rows: usize) u64 {
   let x = syntheticFloats(rng, n * rows, 3.0);
   let w = syntheticFloats(rng, n, 1.5);
   var want = zerosF(n * rows);
@@ -78,7 +78,7 @@ fn rmsnorm(device: &mut Device, kernels: &Kernels, works: &mut Works, stats: &mu
   let xb = job.give(upload(device, floatWords(x.view()).view()));
   let wb = job.give(upload(device, floatWords(w.view()).view()));
   let yb = job.give(zeroed(device, n * rows));
-  require(kernels.rmsnorm(&mut job, device, xb, wb, yb, n, rows, 0.00001), "the rmsnorm recorded");
+  require(kernels.rmsnorm(&uni job, device, xb, wb, yb, n, rows, 0.00001), "the rmsnorm recorded");
   let back = job.readback(device, yb);
   let y = finish(device, works, job, back);
   var bad = 0u64;
@@ -97,7 +97,7 @@ fn rmsnorm(device: &mut Device, kernels: &Kernels, works: &mut Works, stats: &mu
 }
 
 // Softmax of 'rows' rows of 'n', the inputs lifted by 'lift' (large inputs test the max subtraction)
-fn softmax(device: &mut Device, kernels: &Kernels, works: &mut Works, stats: &mut Stats, rng: &mut Rng, n: usize, rows: usize, lift: f32) u64 {
+fn softmax(device: &uni Device, kernels: &Kernels, works: &uni Works, stats: &uni Stats, rng: &uni Rng, n: usize, rows: usize, lift: f32) u64 {
   let raw = syntheticFloats(rng, n * rows, 4.0);
   var x = List[f32].withCapacity(n * rows);
   var i = 0usize;
@@ -107,7 +107,7 @@ fn softmax(device: &mut Device, kernels: &Kernels, works: &mut Works, stats: &mu
   var job = Job.make(device);
   let xb = job.give(upload(device, floatWords(x.view()).view()));
   let yb = job.give(zeroed(device, n * rows));
-  require(kernels.softmax(&mut job, device, xb, yb, n, rows), "the softmax recorded");
+  require(kernels.softmax(&uni job, device, xb, yb, n, rows), "the softmax recorded");
   let back = job.readback(device, yb);
   let y = finish(device, works, job, back);
   var bad = 0u64;
@@ -137,7 +137,7 @@ fn softmax(device: &mut Device, kernels: &Kernels, works: &mut Works, stats: &mu
 }
 
 // RoPE in place on tokens x nHeads x headDim, rotating the first ropeDim of each head
-fn rope(device: &mut Device, kernels: &Kernels, works: &mut Works, stats: &mut Stats, rng: &mut Rng, tokens: usize, nHeads: usize,
+fn rope(device: &uni Device, kernels: &Kernels, works: &uni Works, stats: &uni Stats, rng: &uni Rng, tokens: usize, nHeads: usize,
     headDim: usize, ropeDim: usize, pos0: usize, mode: u32, base: f32) u64 {
   let freqs = ropeFrequencies(ropeDim, base);
   let x = syntheticFloats(rng, tokens * nHeads * headDim, 1.0);
@@ -148,7 +148,7 @@ fn rope(device: &mut Device, kernels: &Kernels, works: &mut Works, stats: &mut S
   var job = Job.make(device);
   let fb = job.give(upload(device, floatWords(freqs.view()).view()));
   let xb = job.give(upload(device, floatWords(x.view()).view()));
-  require(kernels.rope(&mut job, device, fb, xb, tokens, nHeads, headDim, ropeDim, pos0, mode), "the rope recorded");
+  require(kernels.rope(&uni job, device, fb, xb, tokens, nHeads, headDim, ropeDim, pos0, mode), "the rope recorded");
   let back = job.readback(device, xb);
   let y = finish(device, works, job, back);
   var bad = 0u64;
@@ -201,52 +201,52 @@ fn main() i32 {
   var rng = Rng.fromSeed(777u64);
 
   // ---- RMSNorm ----
-  expectUInt(rmsnorm(&mut device, &kernels, &mut works, &mut stats, &mut rng, 1usize, 1usize), 0u64, "rmsnorm n 1");
-  expectUInt(rmsnorm(&mut device, &kernels, &mut works, &mut stats, &mut rng, 7usize, 3usize), 0u64, "rmsnorm n 7, 3 rows");
-  expectUInt(rmsnorm(&mut device, &kernels, &mut works, &mut stats, &mut rng, 255usize, 2usize), 0u64, "rmsnorm n 255");
-  expectUInt(rmsnorm(&mut device, &kernels, &mut works, &mut stats, &mut rng, 256usize, 1usize), 0u64, "rmsnorm n 256");
-  expectUInt(rmsnorm(&mut device, &kernels, &mut works, &mut stats, &mut rng, 257usize, 5usize), 0u64, "rmsnorm n 257, 5 rows");
-  expectUInt(rmsnorm(&mut device, &kernels, &mut works, &mut stats, &mut rng, 1000usize, 4usize), 0u64, "rmsnorm n 1000");
-  expectUInt(rmsnorm(&mut device, &kernels, &mut works, &mut stats, &mut rng, 4096usize, 3usize), 0u64, "rmsnorm n 4096");
+  expectUInt(rmsnorm(&uni device, &kernels, &uni works, &uni stats, &uni rng, 1usize, 1usize), 0u64, "rmsnorm n 1");
+  expectUInt(rmsnorm(&uni device, &kernels, &uni works, &uni stats, &uni rng, 7usize, 3usize), 0u64, "rmsnorm n 7, 3 rows");
+  expectUInt(rmsnorm(&uni device, &kernels, &uni works, &uni stats, &uni rng, 255usize, 2usize), 0u64, "rmsnorm n 255");
+  expectUInt(rmsnorm(&uni device, &kernels, &uni works, &uni stats, &uni rng, 256usize, 1usize), 0u64, "rmsnorm n 256");
+  expectUInt(rmsnorm(&uni device, &kernels, &uni works, &uni stats, &uni rng, 257usize, 5usize), 0u64, "rmsnorm n 257, 5 rows");
+  expectUInt(rmsnorm(&uni device, &kernels, &uni works, &uni stats, &uni rng, 1000usize, 4usize), 0u64, "rmsnorm n 1000");
+  expectUInt(rmsnorm(&uni device, &kernels, &uni works, &uni stats, &uni rng, 4096usize, 3usize), 0u64, "rmsnorm n 4096");
 
   // ---- softmax ----
-  expectUInt(softmax(&mut device, &kernels, &mut works, &mut stats, &mut rng, 1usize, 1usize, 0.0), 0u64, "softmax n 1");
-  expectUInt(softmax(&mut device, &kernels, &mut works, &mut stats, &mut rng, 5usize, 3usize, 0.0), 0u64, "softmax n 5, 3 rows");
-  expectUInt(softmax(&mut device, &kernels, &mut works, &mut stats, &mut rng, 255usize, 2usize, 0.0), 0u64, "softmax n 255");
-  expectUInt(softmax(&mut device, &kernels, &mut works, &mut stats, &mut rng, 256usize, 1usize, 0.0), 0u64, "softmax n 256");
-  expectUInt(softmax(&mut device, &kernels, &mut works, &mut stats, &mut rng, 257usize, 4usize, 0.0), 0u64, "softmax n 257, 4 rows");
-  expectUInt(softmax(&mut device, &kernels, &mut works, &mut stats, &mut rng, 1000usize, 3usize, 0.0), 0u64, "softmax n 1000");
-  expectUInt(softmax(&mut device, &kernels, &mut works, &mut stats, &mut rng, 4097usize, 2usize, 0.0), 0u64, "softmax n 4097");
-  expectUInt(softmax(&mut device, &kernels, &mut works, &mut stats, &mut rng, 300usize, 2usize, 1000.0), 0u64, "softmax of values near 1000 (the max is subtracted)");
-  expectUInt(softmax(&mut device, &kernels, &mut works, &mut stats, &mut rng, 100usize, 2usize, -1000.0), 0u64, "softmax of values near -1000");
+  expectUInt(softmax(&uni device, &kernels, &uni works, &uni stats, &uni rng, 1usize, 1usize, 0.0), 0u64, "softmax n 1");
+  expectUInt(softmax(&uni device, &kernels, &uni works, &uni stats, &uni rng, 5usize, 3usize, 0.0), 0u64, "softmax n 5, 3 rows");
+  expectUInt(softmax(&uni device, &kernels, &uni works, &uni stats, &uni rng, 255usize, 2usize, 0.0), 0u64, "softmax n 255");
+  expectUInt(softmax(&uni device, &kernels, &uni works, &uni stats, &uni rng, 256usize, 1usize, 0.0), 0u64, "softmax n 256");
+  expectUInt(softmax(&uni device, &kernels, &uni works, &uni stats, &uni rng, 257usize, 4usize, 0.0), 0u64, "softmax n 257, 4 rows");
+  expectUInt(softmax(&uni device, &kernels, &uni works, &uni stats, &uni rng, 1000usize, 3usize, 0.0), 0u64, "softmax n 1000");
+  expectUInt(softmax(&uni device, &kernels, &uni works, &uni stats, &uni rng, 4097usize, 2usize, 0.0), 0u64, "softmax n 4097");
+  expectUInt(softmax(&uni device, &kernels, &uni works, &uni stats, &uni rng, 300usize, 2usize, 1000.0), 0u64, "softmax of values near 1000 (the max is subtracted)");
+  expectUInt(softmax(&uni device, &kernels, &uni works, &uni stats, &uni rng, 100usize, 2usize, -1000.0), 0u64, "softmax of values near -1000");
 
   // ---- RoPE: tokens, heads, headDim, ropeDim, pos0, mode, base ----
-  expectUInt(rope(&mut device, &kernels, &mut works, &mut stats, &mut rng, 1usize, 1usize, 4usize, 4usize, 0usize, 0u32, 10000.0), 0u64, "rope 1 x 1 x 4 at position 0");
-  expectUInt(rope(&mut device, &kernels, &mut works, &mut stats, &mut rng, 1usize, 2usize, 64usize, 64usize, 17usize, 0u32, 10000.0), 0u64, "rope mode 0, 2 heads of 64 at 17");
-  expectUInt(rope(&mut device, &kernels, &mut works, &mut stats, &mut rng, 3usize, 4usize, 64usize, 64usize, 5usize, 1u32, 10000.0), 0u64, "rope mode 1, 3 tokens x 4 heads of 64");
-  expectUInt(rope(&mut device, &kernels, &mut works, &mut stats, &mut rng, 5usize, 8usize, 128usize, 128usize, 1000usize, 0u32, 500000.0), 0u64, "rope mode 0, base 500000, at 1000");
-  expectUInt(rope(&mut device, &kernels, &mut works, &mut stats, &mut rng, 2usize, 3usize, 80usize, 64usize, 7usize, 0u32, 10000.0), 0u64, "rope mode 0 rotating 64 of 80");
-  expectUInt(rope(&mut device, &kernels, &mut works, &mut stats, &mut rng, 2usize, 3usize, 80usize, 64usize, 7usize, 1u32, 10000.0), 0u64, "rope mode 1 rotating 64 of 80");
-  expectUInt(rope(&mut device, &kernels, &mut works, &mut stats, &mut rng, 300usize, 8usize, 128usize, 128usize, 0usize, 1u32, 10000.0), 0u64, "rope 300 tokens x 8 heads of 128");
-  expectUInt(rope(&mut device, &kernels, &mut works, &mut stats, &mut rng, 1usize, 1usize, 6usize, 6usize, 2000usize, 0u32, 10000.0), 0u64, "rope an odd number of pairs, position 2000");
-  expectUInt(rope(&mut device, &kernels, &mut works, &mut stats, &mut rng, 2048usize, 32usize, 128usize, 128usize, 0usize, 0u32, 10000.0), 0u64, "rope 2048 x 32 x 128: 4194304 pairs, past 65535 groups");
+  expectUInt(rope(&uni device, &kernels, &uni works, &uni stats, &uni rng, 1usize, 1usize, 4usize, 4usize, 0usize, 0u32, 10000.0), 0u64, "rope 1 x 1 x 4 at position 0");
+  expectUInt(rope(&uni device, &kernels, &uni works, &uni stats, &uni rng, 1usize, 2usize, 64usize, 64usize, 17usize, 0u32, 10000.0), 0u64, "rope mode 0, 2 heads of 64 at 17");
+  expectUInt(rope(&uni device, &kernels, &uni works, &uni stats, &uni rng, 3usize, 4usize, 64usize, 64usize, 5usize, 1u32, 10000.0), 0u64, "rope mode 1, 3 tokens x 4 heads of 64");
+  expectUInt(rope(&uni device, &kernels, &uni works, &uni stats, &uni rng, 5usize, 8usize, 128usize, 128usize, 1000usize, 0u32, 500000.0), 0u64, "rope mode 0, base 500000, at 1000");
+  expectUInt(rope(&uni device, &kernels, &uni works, &uni stats, &uni rng, 2usize, 3usize, 80usize, 64usize, 7usize, 0u32, 10000.0), 0u64, "rope mode 0 rotating 64 of 80");
+  expectUInt(rope(&uni device, &kernels, &uni works, &uni stats, &uni rng, 2usize, 3usize, 80usize, 64usize, 7usize, 1u32, 10000.0), 0u64, "rope mode 1 rotating 64 of 80");
+  expectUInt(rope(&uni device, &kernels, &uni works, &uni stats, &uni rng, 300usize, 8usize, 128usize, 128usize, 0usize, 1u32, 10000.0), 0u64, "rope 300 tokens x 8 heads of 128");
+  expectUInt(rope(&uni device, &kernels, &uni works, &uni stats, &uni rng, 1usize, 1usize, 6usize, 6usize, 2000usize, 0u32, 10000.0), 0u64, "rope an odd number of pairs, position 2000");
+  expectUInt(rope(&uni device, &kernels, &uni works, &uni stats, &uni rng, 2048usize, 32usize, 128usize, 128usize, 0usize, 0u32, 10000.0), 0u64, "rope 2048 x 32 x 128: 4194304 pairs, past 65535 groups");
 
   // ---- refusals ----
   {
-    var job = Job.make(&mut device);
-    let a = job.give(zeroed(&mut device, 64usize));
-    let b = job.give(zeroed(&mut device, 64usize));
-    let c = job.give(zeroed(&mut device, 64usize));
-    expectBool(kernels.rmsnorm(&mut job, &mut device, a, b, c, 0usize, 1usize, 0.00001), false, "rmsnorm of no elements is refused");
-    expectBool(kernels.rmsnorm(&mut job, &mut device, a, b, c, 8usize, 65536usize, 0.00001), false, "rmsnorm of 65536 rows is refused (a workgroup each)");
-    expectBool(kernels.softmax(&mut job, &mut device, a, b, 0usize, 1usize), false, "softmax of no elements is refused");
-    expectBool(kernels.rope(&mut job, &mut device, a, b, 1usize, 1usize, 4usize, 3usize, 0usize, 0u32), false, "an odd ropeDim is refused");
-    expectBool(kernels.rope(&mut job, &mut device, a, b, 1usize, 1usize, 4usize, 6usize, 0usize, 0u32), false, "ropeDim past headDim is refused");
-    expectBool(kernels.rope(&mut job, &mut device, a, b, 1usize, 1usize, 4usize, 4usize, 0usize, 2u32), false, "an unknown pair order is refused");
-    expectBool(kernels.softmax(&mut job, &mut device, a, b, 8usize, 2usize), true, "a good softmax is recorded");
-    let t = works.submit(&mut device, job, Target.Here(2u64));
+    var job = Job.make(&uni device);
+    let a = job.give(zeroed(&uni device, 64usize));
+    let b = job.give(zeroed(&uni device, 64usize));
+    let c = job.give(zeroed(&uni device, 64usize));
+    expectBool(kernels.rmsnorm(&uni job, &uni device, a, b, c, 0usize, 1usize, 0.00001), false, "rmsnorm of no elements is refused");
+    expectBool(kernels.rmsnorm(&uni job, &uni device, a, b, c, 8usize, 65536usize, 0.00001), false, "rmsnorm of 65536 rows is refused (a workgroup each)");
+    expectBool(kernels.softmax(&uni job, &uni device, a, b, 0usize, 1usize), false, "softmax of no elements is refused");
+    expectBool(kernels.rope(&uni job, &uni device, a, b, 1usize, 1usize, 4usize, 3usize, 0usize, 0u32), false, "an odd ropeDim is refused");
+    expectBool(kernels.rope(&uni job, &uni device, a, b, 1usize, 1usize, 4usize, 6usize, 0usize, 0u32), false, "ropeDim past headDim is refused");
+    expectBool(kernels.rope(&uni job, &uni device, a, b, 1usize, 1usize, 4usize, 4usize, 0usize, 2u32), false, "an unknown pair order is refused");
+    expectBool(kernels.softmax(&uni job, &uni device, a, b, 8usize, 2usize), true, "a good softmax is recorded");
+    let t = works.submit(&uni device, job, Target.Here(2u64));
     var got = List[Completion]();
-    works.waitFor(&mut device, t, &mut got);
+    works.waitFor(&uni device, t, &uni got);
     expectBool(got[0usize].ok, true, "the job with only the good dispatch ran");
   }
 

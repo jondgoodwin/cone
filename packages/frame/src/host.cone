@@ -64,13 +64,13 @@ pub struct Host {
   pub fn isOpen(self: &) bool { running }
 
   // The window: unopened in a headless run
-  pub fn window(self: &mut) &mut Window { &mut win }
+  pub fn window(self: &uni) &uni Window { &uni win }
 
   // Whether the run has a window
   pub fn hasWindow(self: &) bool { win.isOpen() }
 
   // Ask the loop to stop after this frame
-  pub fn stop(self: &mut) { running = false; }
+  pub fn stop(self: &uni) { running = false; }
 
   // Simulated time, in ns: the steps taken times a step's length, exact
   pub fn simNs(self: &) u64 { fixed.simNs() }
@@ -84,7 +84,7 @@ pub struct Host {
   // Begin a frame, answering false when the run is over: asked to stop, or
   // the frame count reached. The world clock is read (a synthetic one moved
   // on by its next interval) and the steps due worked out.
-  pub fn beginFrame(self: &mut) bool {
+  pub fn beginFrame(self: &uni) bool {
     assertDebugMsg(phase == PHASE_COUNT, "a frame begins between phases");
     if !running { return false; }
     if config.frames != 0u64 && frame >= config.frames { return false; }
@@ -92,7 +92,8 @@ pub struct Host {
     if frame > 0u64 {
       stats.frame.add(real - lastReal, frame);
       if clock.synthetic {
-        clock.advance(self.scriptedInterval());
+        let interval = self.scriptedInterval();
+        clock.advance(interval);
       }
     } else {
       lastWorld = clock.now();
@@ -111,7 +112,7 @@ pub struct Host {
   }
 
   // A synthetic frame's interval: the script's next, cycled, or one step
-  fn scriptedInterval(self: &mut) u64 {
+  fn scriptedInterval(self: &uni) u64 {
     let n = config.intervals.len();
     if n == 0usize { return config.stepNs; }
     let ns = *config.intervals[nextInterval % n];
@@ -120,14 +121,14 @@ pub struct Host {
   }
 
   // End the frame
-  pub fn endFrame(self: &mut) {
+  pub fn endFrame(self: &uni) {
     assertDebugMsg(lastPhase == PHASE_PRESENT, "a frame ends after its last phase");
   }
 
   // Begin phase 'p', which must come after the last one this frame: phases
   // run in their declared order, each once, so each one's writes are done
   // before the next reads them
-  pub fn beginPhase(self: &mut, p: u32) {
+  pub fn beginPhase(self: &uni, p: u32) {
     assertDebugMsg(phase == PHASE_COUNT, "a phase begins after the last one ended");
     assertDebugMsg(lastPhase == PHASE_COUNT || p > lastPhase, "phases run in their declared order");
     phase = p;
@@ -135,7 +136,7 @@ pub struct Host {
   }
 
   // End phase 'p', adding its time to its series
-  pub fn endPhase(self: &mut, p: u32) {
+  pub fn endPhase(self: &uni, p: u32) {
     assertDebugMsg(phase == p, "the phase ended is the one under way");
     let now = sdl.GetTicksNS();
     stats.phase(p).add(now - phaseStart, frame);
@@ -149,7 +150,7 @@ pub struct Host {
   // Take the next event waiting into 'e', handled first as every window
   // handles it (a quit or Escape stops the run, unless Config.escapeQuits is
   // false; F11, a resize). False when none is waiting.
-  pub fn nextEvent(self: &mut, e: &mut sdl.Event) bool {
+  pub fn nextEvent(self: &uni, e: &uni sdl.Event) bool {
     assertDebugMsg(phase == PHASE_INPUT, "events are taken in the input phase");
     var got = false;
     if win.isOpen() {
@@ -164,7 +165,7 @@ pub struct Host {
   }
 
   // Take the next step due this frame, answering false when none is
-  pub fn nextStep(self: &mut) bool {
+  pub fn nextStep(self: &uni) bool {
     assertDebugMsg(phase == PHASE_SIMULATE, "steps are taken in the simulate phase");
     if !fixed.next() { return false; }
     stats.steps = fixed.taken;
@@ -186,7 +187,7 @@ pub struct Host {
 
   // The network ticks due this frame (at Config.netTickNs), for the network
   // phase's queues ('q.ticks'); the world time left over waits for the next
-  pub fn netTicks(self: &mut) u32 {
+  pub fn netTicks(self: &uni) u32 {
     var ticks = 0u32;
     if config.netTickNs > 0u64 {
       ticks = u32.from(netAccum / config.netTickNs);
@@ -198,14 +199,14 @@ pub struct Host {
   // The network phase over, its queues emptied for the next: what arrived is
   // done with, and what was queued to send is counted ('sent') and dropped
   // (no transport)
-  pub fn endNet(self: &mut, q: &mut NetQueues) {
+  pub fn endNet(self: &uni, q: &uni NetQueues) {
     q.inbound.clear();
     sent = sent + u64.from(q.outbound.len());
     q.outbound.clear();
   }
 
   // The run's end: print the statistics if asked
-  pub fn finish(self: &mut) {
+  pub fn finish(self: &uni) {
     if config.printStats { stats.print(); }
   }
 }

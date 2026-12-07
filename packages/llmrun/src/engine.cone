@@ -174,7 +174,7 @@ fn layerName(l: usize, suffix: &str) String {
   m
 }
 
-fn pushSpec(specs: &mut List[Spec], r: Result[Spec, LlmError]) Option[String] {
+fn pushSpec(specs: &uni List[Spec], r: Result[Spec, LlmError]) Option[String] {
   match r {
     case let Ok(s) { specs.push(Spec(s.tensor, s.rows, s.cols, s.qtype, s.bytes, s.buf, s.off)); None }
     case let Err(e) { Some[String](e.reason.clone()) }
@@ -187,7 +187,7 @@ fn collectSpecs(model: &gguf.Model, s: &ModelShape) Result[List[Spec], LlmError]
   var specs = List[Spec]();
   var name = String.from("output.weight");
   if s.tied { name = String.from("token_embd.weight"); }
-  match pushSpec(&mut specs, findMatrix(model, name.view(), s.vocab, s.dim)) {
+  match pushSpec(&uni specs, findMatrix(model, name.view(), s.vocab, s.dim)) {
     case var Some(e) { return Err[List[Spec], LlmError](LlmError(e)); }
     case is None {}
   }
@@ -195,7 +195,7 @@ fn collectSpecs(model: &gguf.Model, s: &ModelShape) Result[List[Spec], LlmError]
   while l < s.layers {
     var which = 0usize;
     while which < 7usize {
-      match layerMatrix(&mut specs, model, s, l, which) {
+      match layerMatrix(&uni specs, model, s, l, which) {
         case var Some(e) { return Err[List[Spec], LlmError](LlmError(e)); }
         case is None {}
       }
@@ -207,7 +207,7 @@ fn collectSpecs(model: &gguf.Model, s: &ModelShape) Result[List[Spec], LlmError]
 }
 
 // Matrix number 'which' (q, k, v, o, gate, up, down) of layer l, added to the specs, or why not
-fn layerMatrix(specs: &mut List[Spec], model: &gguf.Model, s: &ModelShape, l: usize, which: usize) Option[String] {
+fn layerMatrix(specs: &uni List[Spec], model: &gguf.Model, s: &ModelShape, l: usize, which: usize) Option[String] {
   if which == 0usize { return pushSpec(specs, findMatrix(model, layerName(l, "attn_q.weight").view(), s.qDim(), s.dim)); }
   if which == 1usize { return pushSpec(specs, findMatrix(model, layerName(l, "attn_k.weight").view(), s.kvDim(), s.dim)); }
   if which == 2usize { return pushSpec(specs, findMatrix(model, layerName(l, "attn_v.weight").view(), s.kvDim(), s.dim)); }
@@ -219,13 +219,13 @@ fn layerMatrix(specs: &mut List[Spec], model: &gguf.Model, s: &ModelShape, l: us
 
 // Put the matrices in buffers of at most 'limit' bytes, in order, each matrix at an offset that is a multiple of
 // 256 and never across two buffers; answers the size of each buffer
-fn planBuffers(specs: &mut List[Spec], limit: u64) List[u64] {
+fn planBuffers(specs: &uni List[Spec], limit: u64) List[u64] {
   var sizes = List[u64]();
   var cur = 0u64;
   var idx = 0u32;
   var i = 0usize;
   while i < specs.len() {
-    let sp = &mut specs[i];
+    let sp = &uni specs[i];
     var off = alignUp(cur, 256u64);
     if off + sp.bytes > limit && cur > 0u64 {
       sizes.push(cur);
@@ -278,7 +278,7 @@ fn makePlan(model: &gguf.Model, info: &ModelInfo, options: &LoadOptions, binding
     }
     s = s + 1usize;
   }
-  let sizes = planBuffers(&mut specs, limit);
+  let sizes = planBuffers(&uni specs, limit);
   var weightBytes = 0u64;
   var b = 0usize;
   while b < sizes.len() { weightBytes = weightBytes + alignUp(*sizes[b], 4u64); b = b + 1usize; }
@@ -302,7 +302,7 @@ pub fn planModel(path: &Path, options: &LoadOptions, bindingSize: u64, deviceLoc
   Ok[PlanSummary, LlmError](PlanSummary(p.sizes.len(), p.specs.len(), p.budget))
 }
 
-fn norm(model: &gguf.Model, file: &Array[u8], device: &mut Device, name: &str, n: usize) Result[Buffer, LlmError] {
+fn norm(model: &gguf.Model, file: &Array[u8], device: &uni Device, name: &str, n: usize) Result[Buffer, LlmError] {
   match model.find(name) {
     case let Some(t) {
       if t.dims.len() != 1usize || usize.from(*t.dims[0usize]) != n || t.kind.code() != QTYPE_F32 {
@@ -386,7 +386,7 @@ pub struct Engine {
   // Open a GGUF file and put the model on the device. The device must be made with 'ComputeRequest.largeBuffers'
   // (weights are bound in buffers over WebGPU's 128 MiB). Answers why not when the file is not a model this build
   // runs, a tensor is of a type with no kernel, or the model and its cache would not fit the GPU's memory.
-  pub fn open(device: &mut Device, path: &Path, options: &LoadOptions) Result[Engine, LlmError] {
+  pub fn open(device: &uni Device, path: &Path, options: &LoadOptions) Result[Engine, LlmError] {
     if options.ctx == 0usize || options.chunk == 0usize {
       return Err[Engine, LlmError](LlmError(String.from("llmrun: the context and the chunk must be positive")));
     }
@@ -394,17 +394,17 @@ pub struct Engine {
     Engine.parsed(device, f, options)
   }
 
-  fn parsed(device: &mut Device, mapped: fs.MappedFile, options: &LoadOptions) Result[Engine, LlmError] {
+  fn parsed(device: &uni Device, mapped: fs.MappedFile, options: &LoadOptions) Result[Engine, LlmError] {
     let m = gguf.parse(mapped.view())?;
     Engine.described(device, mapped, m, options)
   }
 
-  fn described(device: &mut Device, mapped: fs.MappedFile, model: gguf.Model, options: &LoadOptions) Result[Engine, LlmError] {
+  fn described(device: &uni Device, mapped: fs.MappedFile, model: gguf.Model, options: &LoadOptions) Result[Engine, LlmError] {
     let info = readInfo(&model)?;
     Engine.placed(device, mapped, model, info, options)
   }
 
-  fn placed(device: &mut Device, mapped: fs.MappedFile, model: gguf.Model, info: ModelInfo, options: &LoadOptions) Result[Engine, LlmError] {
+  fn placed(device: &uni Device, mapped: fs.MappedFile, model: gguf.Model, info: ModelInfo, options: &LoadOptions) Result[Engine, LlmError] {
     let shape = info.shape.clone();
     var plan = makePlan(&model, &info, options, device.maxStorageBufferBindingSize, device.compute.deviceLocalBytes)?;
     let specs, sizes = plan.(specs, sizes);
@@ -468,25 +468,25 @@ pub struct Engine {
 
     // the scratch
     let c = options.chunk;
-    let r0 = addZeroed(device, &mut resident, c * shape.dim);
-    let r1 = addZeroed(device, &mut resident, c * shape.dim);
-    let r2 = addZeroed(device, &mut resident, c * shape.dim);
-    let xn = addZeroed(device, &mut resident, c * shape.dim);
-    let q = addZeroed(device, &mut resident, c * shape.qDim());
-    let qn = addZeroed(device, &mut resident, c * shape.qDim());
-    let kk = addZeroed(device, &mut resident, c * shape.kvDim());
-    let kn = addZeroed(device, &mut resident, c * shape.kvDim());
-    let vv = addZeroed(device, &mut resident, c * shape.kvDim());
-    let att = addZeroed(device, &mut resident, c * shape.qDim());
-    let oo = addZeroed(device, &mut resident, c * shape.dim);
-    let gate = addZeroed(device, &mut resident, c * shape.ffDim);
-    let up = addZeroed(device, &mut resident, c * shape.ffDim);
-    let act = addZeroed(device, &mut resident, c * shape.ffDim);
-    let prod = addZeroed(device, &mut resident, c * shape.ffDim);
-    let down = addZeroed(device, &mut resident, c * shape.dim);
-    let logits = addZeroed(device, &mut resident, shape.vocab);
-    let scores = addZeroed(device, &mut resident, c * shape.nHeads * options.ctx);
-    let freqs = addUploaded(device, &mut resident, floatWords(ropeFrequencies(shape.ropeDim, shape.ropeBase).view()));
+    let r0 = addZeroed(device, &uni resident, c * shape.dim);
+    let r1 = addZeroed(device, &uni resident, c * shape.dim);
+    let r2 = addZeroed(device, &uni resident, c * shape.dim);
+    let xn = addZeroed(device, &uni resident, c * shape.dim);
+    let q = addZeroed(device, &uni resident, c * shape.qDim());
+    let qn = addZeroed(device, &uni resident, c * shape.qDim());
+    let kk = addZeroed(device, &uni resident, c * shape.kvDim());
+    let kn = addZeroed(device, &uni resident, c * shape.kvDim());
+    let vv = addZeroed(device, &uni resident, c * shape.kvDim());
+    let att = addZeroed(device, &uni resident, c * shape.qDim());
+    let oo = addZeroed(device, &uni resident, c * shape.dim);
+    let gate = addZeroed(device, &uni resident, c * shape.ffDim);
+    let up = addZeroed(device, &uni resident, c * shape.ffDim);
+    let act = addZeroed(device, &uni resident, c * shape.ffDim);
+    let prod = addZeroed(device, &uni resident, c * shape.ffDim);
+    let down = addZeroed(device, &uni resident, c * shape.dim);
+    let logits = addZeroed(device, &uni resident, shape.vocab);
+    let scores = addZeroed(device, &uni resident, c * shape.nHeads * options.ctx);
+    let freqs = addUploaded(device, &uni resident, floatWords(ropeFrequencies(shape.ropeDim, shape.ropeBase).view()));
     let sc = Scratch(r0, r1, r2, xn, q, qn, kk, kn, vv, att, oo, gate, up, act, prod, down, logits, scores, freqs);
     var k = 0usize;
     while k < resident.len() {
@@ -513,10 +513,10 @@ pub struct Engine {
   pub fn shape(self: &) &ModelShape { &info.shape }
 
   // Start a new sequence: the cache is reused from position 0
-  pub fn reset(self: &mut) { pos = 0usize; }
+  pub fn reset(self: &uni) { pos = 0usize; }
 
   // Go back to an earlier position (the keys and values after it are overwritten by later tokens)
-  pub fn rewind(self: &mut, to: usize) { if to < pos { pos = to; } }
+  pub fn rewind(self: &uni, to: usize) { if to < pos { pos = to; } }
 
   // The parsed file (for the tokenizer)
   pub fn ggufModel(self: &) &gguf.Model { &model }
@@ -524,7 +524,7 @@ pub struct Engine {
   // Run 'tokens' after the ones already run, in chunks, and answer the logits of the last (vocab f32s; none when
   // 'wantLogits' is false, which skips the output layer). Fails, with the position unchanged, if they would run
   // past the cache or a token is outside the vocabulary.
-  pub fn feed(self: &mut, device: &mut Device, tokens: &Array[u32], wantLogits: bool) Result[List[f32], LlmError] {
+  pub fn feed(self: &uni, device: &uni Device, tokens: &Array[u32], wantLogits: bool) Result[List[f32], LlmError] {
     if tokens.len == 0usize { return Err[List[f32], LlmError](LlmError(String.from("llmrun: no tokens to run"))); }
     if pos + tokens.len > ctx {
       var m = String.from("llmrun: the context is full (");
@@ -546,7 +546,7 @@ pub struct Engine {
   }
 
   // One job: 'tokens' (at most 'chunk') at positions pos0 .. through every layer
-  fn forward(self: &mut, device: &mut Device, tokens: &Array[u32], pos0: usize, wantLogits: bool) Result[List[f32], LlmError] {
+  fn forward(self: &uni, device: &uni Device, tokens: &Array[u32], pos0: usize, wantLogits: bool) Result[List[f32], LlmError] {
     let s = &info.shape;
     let n = tokens.len;
     let dim = s.dim;
@@ -562,7 +562,7 @@ pub struct Engine {
         m <- " is outside the vocabulary";
         return Err[List[f32], LlmError](LlmError(m));
       }
-      match gguf.rowToF32(&model, file.view(), table, u64.from(tokens[t]), &mut emb) {
+      match gguf.rowToF32(&model, file.view(), table, u64.from(tokens[t]), &uni emb) {
         case is Ok {}
         case let Err(e) {
           var m = String.from("llmrun: ");
@@ -582,13 +582,13 @@ pub struct Engine {
     }
 
     var job = self.startJob(device);
-    var ok = recordForward(self, &mut job, device, n, pos0, wantLogits);
+    var ok = recordForward(self, &uni job, device, n, pos0, wantLogits);
     var back = 0u32;
     if wantLogits { back = job.readback(device, sc.logits); }
     let t1 = Instant.now();
     let ticket = works.submit(device, job, Target.Here(1u64));
     var done = List[Completion]();
-    works.waitFor(device, ticket, &mut done);
+    works.waitFor(device, ticket, &uni done);
     let t2 = Instant.now();
     recordNanos = recordNanos + t1.since(t0).nanos();
     gpuNanos = gpuNanos + t2.since(t1).nanos();
@@ -602,7 +602,7 @@ pub struct Engine {
   // A job over the resident buffers (slot = index; the parameter slab the one after them) that keeps its bind
   // groups for the next: the first from the buffers in 'resident', every later one from the last job's
   // Completion, whose buffers (and bind groups) it takes over, the job's own (the logits' readback) left to be freed
-  fn startJob(self: &mut, device: &mut Device) Job {
+  fn startJob(self: &uni, device: &uni Device) Job {
     match last.pop() {
       case var Some(c) { return c.again(device, u32.from(nres + 1usize)); }
       case is None { }
@@ -625,7 +625,7 @@ pub struct Engine {
 
   // The job is done: the logits read out, and its Completion (the resident buffers, the bind groups) kept for the
   // next job
-  fn finish(self: &mut, done: List[Completion], back: u32, wantLogits: bool, recorded: bool) Result[List[f32], LlmError] {
+  fn finish(self: &uni, done: List[Completion], back: u32, wantLogits: bool, recorded: bool) Result[List[f32], LlmError] {
     var all = done;
     if all.len() != 1usize { return Err[List[f32], LlmError](LlmError(String.from("llmrun: the job gave no completion"))); }
     reusedGroups = reusedGroups + u64.from(all[0usize].reusedGroups());
@@ -649,20 +649,20 @@ fn wref(specs: &List[Spec], i: usize) WRef {
   WRef(s.buf, s.off, s.qtype, s.rows, s.cols)
 }
 
-fn addZeroed(device: &mut Device, resident: &mut List[Buffer], count: usize) u32 {
+fn addZeroed(device: &uni Device, resident: &uni List[Buffer], count: usize) u32 {
   let i = u32.from(resident.len());
   resident.push(zeroed(device, count));
   i
 }
 
-fn addUploaded(device: &mut Device, resident: &mut List[Buffer], words: List[u32]) u32 {
+fn addUploaded(device: &uni Device, resident: &uni List[Buffer], words: List[u32]) u32 {
   let i = u32.from(resident.len());
   resident.push(upload(device, words.view()));
   i
 }
 
 // y = W x for one vector (a matvec) or n of them (a matmul)
-fn mm(k: &Kernels, job: &mut Job, device: &mut Device, w: &WRef, x: u32, y: u32, n: usize) bool {
+fn mm(k: &Kernels, job: &uni Job, device: &uni Device, w: &WRef, x: u32, y: u32, n: usize) bool {
   if n == 1usize {
     return k.matvecAt(job, device, w.buf, x, y, w.qtype, w.rows, w.cols, w.off, 0usize, 0usize);
   }
@@ -671,7 +671,7 @@ fn mm(k: &Kernels, job: &mut Job, device: &mut Device, w: &WRef, x: u32, y: u32,
 
 // Record the whole forward pass of n tokens at pos0 .. into the job, whose slots 0 .. are the resident buffers.
 // Answers false if any kernel refused (nothing wrong with the engine: a size beyond a kernel's limit).
-fn recordForward(e: &Engine, job: &mut Job, device: &mut Device, n: usize, pos0: usize, wantLogits: bool) bool {
+fn recordForward(e: &Engine, job: &uni Job, device: &uni Device, n: usize, pos0: usize, wantLogits: bool) bool {
   let s = &e.info.shape;
   let k = &e.kernels;
   let sc = &e.sc;
