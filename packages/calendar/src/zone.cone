@@ -70,7 +70,7 @@ pub struct Offset {
   // seconds, which RFC 3339 cannot express; toDebug is the same text
   pub fn toText(self: &, out: &uni TextOut) {
     var m = String.withCapacity(10usize);
-    appendOffsetColon(&mut m, i64.from(seconds));
+    appendOffsetColon(&uni m, i64.from(seconds));
     out <- m.view();
   }
   pub fn toDebug(self: &, out: &uni TextOut) { self.toText(out); }
@@ -124,7 +124,7 @@ pub struct Zone {
     let subSecond = nanos - secs * nsPerSecond;
     let wall = clock.ymd.unixDays() * 86400i64 + secs;
     var offs = List[i64]();
-    nearbyOffsets(self, wall - 97200i64, wall + 97200i64, &mut offs);
+    nearbyOffsets(self, wall - 97200i64, wall + 97200i64, &uni offs);
     var first = 0i64;
     var last = 0i64;
     var found = 0i64;
@@ -172,7 +172,7 @@ pub enum LocalResult {
 // Adds to offs (distinct values) each offset in force at some instant in
 // [lo, hi]: those at its ends, after each listed transition inside it, and
 // after each start or end of the footer's daylight saving time inside it
-fn nearbyOffsets(z: &Zone, lo: i64, hi: i64, offs: &mut List[i64]) {
+fn nearbyOffsets(z: &Zone, lo: i64, hi: i64, offs: &uni List[i64]) {
   addOffset(offs, i64.from(typeAt(z, lo).off));
   addOffset(offs, i64.from(typeAt(z, hi).off));
   var i = 0usize;
@@ -195,7 +195,7 @@ fn nearbyOffsets(z: &Zone, lo: i64, hi: i64, offs: &mut List[i64]) {
   }
 }
 
-fn addOffset(offs: &mut List[i64], o: i64) {
+fn addOffset(offs: &uni List[i64], o: i64) {
   var i = 0usize;
   while i < offs.len() {
     if *offs[i] == o { return; }
@@ -318,7 +318,7 @@ fn readI64(text: &Array[u8], p: usize) i64 {
 
 // Whether n more bytes are there; else a failure, 'the file ends inside the
 // transition times'
-fn tzNeed(text: &Array[u8], s: &mut Scan, n: i64, what: &str) bool {
+fn tzNeed(text: &Array[u8], s: &uni Scan, n: i64, what: &str) bool {
   if s.failed { return false; }
   if i64.from(s.pos) + n > i64.from(text.len) {
     var m = String.from("the file ends inside ");
@@ -330,7 +330,7 @@ fn tzNeed(text: &Array[u8], s: &mut Scan, n: i64, what: &str) bool {
 }
 
 // A header: 'TZif', the version, 15 reserved bytes and six counts
-fn scanTzHeader(text: &Array[u8], s: &mut Scan) TzCounts {
+fn scanTzHeader(text: &Array[u8], s: &uni Scan) TzCounts {
   var c = TzCounts();
   if !tzNeed(text, s, 44i64, "the header") { return c; }
   let p = s.pos;
@@ -353,38 +353,38 @@ fn isNameByte(c: u8) bool { isDigit(c) || isLetter(c) || c == '+' || c == '-' }
 
 fn parseTzif(text: &Array[u8]) Result[Zone, TimeError] {
   var s = newScan();
-  let h1 = scanTzHeader(text, &mut s);
+  let h1 = scanTzHeader(text, &uni s);
   if s.failed { return Err[Zone, TimeError](scanError(s)); }
   if h1.version == 0u8 {
-    failAt(&mut s, 4usize, "this is a version 1 file; only version 2 and later are read");
+    failAt(&uni s, 4usize, "this is a version 1 file; only version 2 and later are read");
     return Err[Zone, TimeError](scanError(s));
   }
   if h1.version < '2' || h1.version > '9' {
-    failAt(&mut s, 4usize, "the version is not a TZif version, '2' or later");
+    failAt(&uni s, 4usize, "the version is not a TZif version, '2' or later");
     return Err[Zone, TimeError](scanError(s));
   }
   // The version 1 data, which is skipped
   let size1 = h1.times * 5i64 + h1.types * 6i64 + h1.chars + h1.leap * 8i64 + h1.isStd + h1.isUtc;
-  if !tzNeed(text, &mut s, size1, "the version 1 data") { return Err[Zone, TimeError](scanError(s)); }
+  if !tzNeed(text, &uni s, size1, "the version 1 data") { return Err[Zone, TimeError](scanError(s)); }
   s.pos = s.pos + usize.from(size1);
 
   let hp = s.pos;
-  let h = scanTzHeader(text, &mut s);
+  let h = scanTzHeader(text, &uni s);
   if s.failed { return Err[Zone, TimeError](scanError(s)); }
   if h.types < 1i64 || h.types > 256i64 {
-    failAt(&mut s, hp + 36usize, "the number of time types is not 1 to 256");
+    failAt(&uni s, hp + 36usize, "the number of time types is not 1 to 256");
     return Err[Zone, TimeError](scanError(s));
   }
   if h.chars < 1i64 {
-    failAt(&mut s, hp + 40usize, "the abbreviation characters are missing");
+    failAt(&uni s, hp + 40usize, "the abbreviation characters are missing");
     return Err[Zone, TimeError](scanError(s));
   }
   if (h.isUtc != 0i64 && h.isUtc != h.types) || (h.isStd != 0i64 && h.isStd != h.types) {
-    failAt(&mut s, hp + 20usize, "the count of UT and standard indicators is neither 0 nor the number of time types");
+    failAt(&uni s, hp + 20usize, "the count of UT and standard indicators is neither 0 nor the number of time types");
     return Err[Zone, TimeError](scanError(s));
   }
   let size2 = h.times * 9i64 + h.types * 6i64 + h.chars + h.leap * 12i64 + h.isStd + h.isUtc;
-  if !tzNeed(text, &mut s, size2, "the data") { return Err[Zone, TimeError](scanError(s)); }
+  if !tzNeed(text, &uni s, size2, "the data") { return Err[Zone, TimeError](scanError(s)); }
 
   // The transition times, strictly ascending
   var times = List[i64]();
@@ -393,7 +393,7 @@ fn parseTzif(text: &Array[u8]) Result[Zone, TimeError] {
   while i < h.times {
     let v = readI64(text, p);
     if i > 0i64 && v <= *times[usize.from(i - 1i64)] {
-      failAt(&mut s, p, "the transition times are not in ascending order");
+      failAt(&uni s, p, "the transition times are not in ascending order");
       return Err[Zone, TimeError](scanError(s));
     }
     times.push(v);
@@ -405,7 +405,7 @@ fn parseTzif(text: &Array[u8]) Result[Zone, TimeError] {
   i = 0i64;
   while i < h.times {
     if i64.from(text[p]) >= h.types {
-      failAt(&mut s, p, "a transition names a time type that does not exist");
+      failAt(&uni s, p, "a transition names a time type that does not exist");
       return Err[Zone, TimeError](scanError(s));
     }
     which.push(text[p]);
@@ -418,7 +418,7 @@ fn parseTzif(text: &Array[u8]) Result[Zone, TimeError] {
   var j = charsAt;
   while j < charsAt + usize.from(h.chars) {
     if text[j] != 0u8 && !isNameByte(text[j]) {
-      failAt(&mut s, j, "an abbreviation holds a character other than a letter, a digit, '+' or '-'");
+      failAt(&uni s, j, "an abbreviation holds a character other than a letter, a digit, '+' or '-'");
       return Err[Zone, TimeError](scanError(s));
     }
     j = j + 1usize;
@@ -429,22 +429,22 @@ fn parseTzif(text: &Array[u8]) Result[Zone, TimeError] {
     let tp = typesAt + usize.from(i) * 6usize;
     let off = readI32(text, tp);
     if off == -2147483648i64 {
-      failAt(&mut s, tp, "a UT offset of -2^31 is not allowed");
+      failAt(&uni s, tp, "a UT offset of -2^31 is not allowed");
       return Err[Zone, TimeError](scanError(s));
     }
     if text[tp + 4usize] > 1u8 {
-      failAt(&mut s, tp + 4usize, "the daylight saving flag is neither 0 nor 1");
+      failAt(&uni s, tp + 4usize, "the daylight saving flag is neither 0 nor 1");
       return Err[Zone, TimeError](scanError(s));
     }
     let ai = i64.from(text[tp + 5usize]);
     if ai >= h.chars {
-      failAt(&mut s, tp + 5usize, "an abbreviation index is outside the characters");
+      failAt(&uni s, tp + 5usize, "an abbreviation index is outside the characters");
       return Err[Zone, TimeError](scanError(s));
     }
     var e = charsAt + usize.from(ai);
     while e < charsAt + usize.from(h.chars) && text[e] != 0u8 { e = e + 1usize; }
     if e >= charsAt + usize.from(h.chars) {
-      failAt(&mut s, charsAt + usize.from(ai), "an abbreviation is not ended by a NUL byte");
+      failAt(&uni s, charsAt + usize.from(ai), "an abbreviation is not ended by a NUL byte");
       return Err[Zone, TimeError](scanError(s));
     }
     var zt = ZoneType();
@@ -461,27 +461,27 @@ fn parseTzif(text: &Array[u8]) Result[Zone, TimeError] {
   // newline, the rule, a newline
   var fp = charsAt + usize.from(h.chars) + usize.from(h.leap) * 12usize + usize.from(h.isStd) + usize.from(h.isUtc);
   if fp >= text.len {
-    failAt(&mut s, text.len, "the file ends before the footer");
+    failAt(&uni s, text.len, "the file ends before the footer");
     return Err[Zone, TimeError](scanError(s));
   }
   if text[fp] != '\n' {
-    failAt(&mut s, fp, "the footer does not begin with a newline");
+    failAt(&uni s, fp, "the footer does not begin with a newline");
     return Err[Zone, TimeError](scanError(s));
   }
   var fe = fp + 1usize;
   while fe < text.len && text[fe] != '\n' { fe = fe + 1usize; }
   if fe >= text.len {
-    failAt(&mut s, text.len, "the footer is not ended by a newline");
+    failAt(&uni s, text.len, "the footer is not ended by a newline");
     return Err[Zone, TimeError](scanError(s));
   }
   if fe + 1usize < text.len {
-    failAt(&mut s, fe + 1usize, "unexpected bytes after the footer");
+    failAt(&uni s, fe + 1usize, "unexpected bytes after the footer");
     return Err[Zone, TimeError](scanError(s));
   }
   var footer = Footer();
   if fe > fp + 1usize {
     s.pos = fp + 1usize;
-    footer = scanFooter(text, &mut s, fe, &mut chars);
+    footer = scanFooter(text, &uni s, fe, &uni chars);
     if s.failed { return Err[Zone, TimeError](scanError(s)); }
   }
   Ok[Zone, TimeError](Zone(times, which, types, chars, footer))
@@ -496,7 +496,7 @@ fn footerPeek(text: &Array[u8], s: &Scan, e: usize) u8 {
   if s.pos < e {text[s.pos]} else {0u8}
 }
 
-fn footerByte(text: &Array[u8], s: &mut Scan, e: usize, c: u8, what: &str) {
+fn footerByte(text: &Array[u8], s: &uni Scan, e: usize, c: u8, what: &str) {
   if s.failed { return; }
   if s.pos < e && text[s.pos] == c {
     s.pos = s.pos + 1usize;
@@ -506,7 +506,7 @@ fn footerByte(text: &Array[u8], s: &mut Scan, e: usize, c: u8, what: &str) {
 }
 
 // One to maxDigits digits, their value, or -1 when there is no digit
-fn footerNum(text: &Array[u8], s: &mut Scan, e: usize, maxDigits: usize) i64 {
+fn footerNum(text: &Array[u8], s: &uni Scan, e: usize, maxDigits: usize) i64 {
   var v = -1i64;
   var n = 0usize;
   while n < maxDigits && s.pos < e && isDigit(text[s.pos]) {
@@ -518,7 +518,7 @@ fn footerNum(text: &Array[u8], s: &mut Scan, e: usize, maxDigits: usize) i64 {
 }
 
 // A name, as a range of chars: its bytes are appended to chars
-fn footerName(text: &Array[u8], s: &mut Scan, e: usize, chars: &mut String) ZoneType {
+fn footerName(text: &Array[u8], s: &uni Scan, e: usize, chars: &uni String) ZoneType {
   var zt = ZoneType();
   if s.failed { return zt; }
   let start = s.pos;
@@ -558,7 +558,7 @@ fn footerName(text: &Array[u8], s: &mut Scan, e: usize, chars: &mut String) Zone
 
 // '[+-]hh[:mm[:ss]]', its seconds with the sign: for an offset, up to 24
 // hours, and for a rule's time up to 167
-fn footerClock(text: &Array[u8], s: &mut Scan, e: usize, maxHours: i64, what: &str) i64 {
+fn footerClock(text: &Array[u8], s: &uni Scan, e: usize, maxHours: i64, what: &str) i64 {
   if s.failed { return 0i64; }
   var negative = false;
   let c = footerPeek(text, s, e);
@@ -578,7 +578,7 @@ fn footerClock(text: &Array[u8], s: &mut Scan, e: usize, maxHours: i64, what: &s
     var m = String.from("the hours of ");
     m.append(what);
     m.append(" are more than ");
-    appendPadded(&mut m, maxHours, 1usize);
+    appendPadded(&uni m, maxHours, 1usize);
     failAt(s, hoursAt, m.view());
     return 0i64;
   }
@@ -607,7 +607,7 @@ fn footerClock(text: &Array[u8], s: &mut Scan, e: usize, maxHours: i64, what: &s
 }
 
 // 'Mm.w.d', 'Jn' or 'n', then '/time' if there is one
-fn footerRule(text: &Array[u8], s: &mut Scan, e: usize) RuleDay {
+fn footerRule(text: &Array[u8], s: &uni Scan, e: usize) RuleDay {
   var r = RuleDay();
   if s.failed { return r; }
   let c = footerPeek(text, s, e);
@@ -652,7 +652,7 @@ fn footerRule(text: &Array[u8], s: &mut Scan, e: usize) RuleDay {
 }
 
 // A footer from s.pos to e: 'std offset [dst [offset] ,start ,end]'
-fn scanFooter(text: &Array[u8], s: &mut Scan, e: usize, chars: &mut String) Footer {
+fn scanFooter(text: &Array[u8], s: &uni Scan, e: usize, chars: &uni String) Footer {
   var f = Footer();
   f.present = true;
   f.std = footerName(text, s, e, chars);

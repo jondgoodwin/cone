@@ -142,6 +142,7 @@ enum GenSlot {
     GenRecv,        // A method's receiver, the field that 'self' in its body names
     GenStepIn,      // A two-way generator's 'next' parameter, the input a call carries
     GenActorsMod,   // An async generator's name for the actors package
+    GenEndFn,       // The function making what 'return value' hands the caller of one that ends with a value
     GenSlots
 };
 
@@ -263,6 +264,11 @@ GenCtx *parseGenBegin(ParseState *parse, FnDclNode *fn, GenSig *sig) {
     ctx->name = fn->namesym;
     ctx->yields = 0;
     ctx->ytype = ctx->ytypeend = NULL;
+    // One that ends with a value ('ends E'): its 'return value' calls 'end'
+    ctx->ends = sig->etype != NULL;
+    snprintf(buf, sizeof(buf), "%s.end", name);
+    ctx->end = nametblPrivate(buf, strlen(buf));
+    ctx->etype = ctx->etypeend = NULL;
     // A two-way generator: the body reads each input as the local the step's
     // parameter names, which 'next''s own parameter fills, at the start and
     // after every 'yield' (parseGenRefill)
@@ -350,15 +356,62 @@ static Name **parseGenClosureNames(GenCtx *ctx) {
     return names;
 }
 
+// 'T, E', the two type arguments of the GeneratorStep of one that ends with a value
+static void parseGenStepArgs(GenText *g, char *ytype, char *ytypeend, char *etype, char *etypeend) {
+    genPutn(g, ytype, ytypeend - ytype);
+    genPuts(g, ", ");
+    genPutn(g, etype, etypeend - etype);
+}
+
+// A closure's piece made from the types it was written with: 'before', then 'T'
+// (a closure that ends with a value, 'T, E'), then 'after'
+static INode *parseGenClosurePiece(ParseState *parse, GenCtx *ctx, const char *before, const char *after,
+        INode *at, int istype, Name **names) {
+    if (!ctx->ends)
+        return parseGenPiece(parse, before, ctx->ytype, ctx->ytypeend, after, at, istype, names);
+    GenText args = {NULL, 0, 0};
+    parseGenStepArgs(&args, ctx->ytype, ctx->ytypeend, ctx->etype, ctx->etypeend);
+    return parseGenPiece(parse, before, args.text, args.text + args.len, after, at, istype, names);
+}
+
 INode *parseGenNone(ParseState *parse) {
     GenCtx *ctx = parse->genctx;
     // A closure has no struct yet to hold a function making it: 'None[T]' itself
     if (ctx->none == NULL) {
         INode *at = (INode *)newNilLitNode();
-        return parseGenPiece(parse, "None[", ctx->ytype, ctx->ytypeend, "]", at, 0, parseGenClosureNames(ctx));
+        return parseGenClosurePiece(parse, ctx, ctx->ends ? "Stopped[" : "None[", "]", at, 0, parseGenClosureNames(ctx));
     }
     FnCallNode *call = newFnCallNode((INode *)newNameUseNode(ctx->none), 1);
     return (INode *)call;
+}
+
+// What 'wrap(value)' makes of the value a 'yield' or a 'return' hands the caller:
+// a named generator's function of its struct, or a closure's variant made where
+// it stands, with the value put where the text holds its place
+static INode *parseGenWrap(ParseState *parse, Name *fnname, const char *variant, INode *value) {
+    GenCtx *ctx = parse->genctx;
+    FnCallNode *call;
+    if (fnname == NULL) {
+        call = (FnCallNode *)parseGenClosurePiece(parse, ctx, variant, "](`#5`)", value, 0,
+            parseGenClosureNames(ctx));
+        if (call == NULL || call->tag != FnCallTag || call->args == NULL || call->args->used != 1) {
+            errorUnreachable(value, "a generator closure's 'yield' or 'return' made no call of its variant");
+            return NULL;
+        }
+        nodesGet(call->args, 0) = value;
+    }
+    else {
+        call = newFnCallNode((INode *)newNameUseNode(fnname), 1);
+        nodesAdd(&call->args, value);
+    }
+    inodeLexCopy((INode *)call, value);
+    return (INode *)call;
+}
+
+INode *parseGenEndValue(ParseState *parse, INode *value) {
+    GenCtx *ctx = parse->genctx;
+    INode *call = parseGenWrap(parse, ctx->none == NULL ? NULL : ctx->end, "Ended[", value);
+    return call ? call : value;
 }
 
 GenCtx *parseGenClosureBegin(ParseState *parse, GenSig *sig) {
@@ -368,11 +421,16 @@ GenCtx *parseGenClosureBegin(ParseState *parse, GenSig *sig) {
     ctx->stepin = sig->stepname ? nametblPrivate(&sig->stepname->namestr, sig->stepname->namesz) : NULL;
     ctx->ytype = sig->ytype;
     ctx->ytypeend = sig->ytypeend;
+    ctx->ends = sig->etype != NULL;
+    ctx->etype = sig->etype;
+    ctx->etypeend = sig->etypeend;
     return ctx;
 }
 
 // The body is the author's: appended with the end that hands the caller None,
-// unless it ends in a 'return', which does
+// unless it ends in a 'return', which does. One that ends with a value must say
+// how each path ends, so what is appended to it is a 'return' marked as such, and
+// type check refuses a body whose path reaches it (ifBodyRunsOff)
 static void parseGenEnd(ParseState *parse, GenCtx *ctx, BlockNode *body) {
     if (body->stmts == NULL)
         body->stmts = newNodes(2);
@@ -380,7 +438,13 @@ static void parseGenEnd(ParseState *parse, GenCtx *ctx, BlockNode *body) {
         return;
     GenCtx *sv = parse->genctx;
     parse->genctx = ctx;
-    nodesAdd(&body->stmts, parseGenNone(parse));
+    INode *stopped = parseGenNone(parse);
+    if (ctx->ends) {
+        BreakRetNode *fell = newReturnNodeExp(stopped);
+        fell->flags |= FlagGenFell;
+        stopped = (INode *)fell;
+    }
+    nodesAdd(&body->stmts, stopped);
     parse->genctx = sv;
 }
 
@@ -555,6 +619,7 @@ FnDclNode *parseGenFinish(ParseState *parse, FnDclNode *fn, GenSig *sig, GenCtx 
     names[GenRecv] = ctx->recv;
     names[GenStepIn] = ctx->stepin;
     names[GenActorsMod] = nametblPrivate("actors.gen", 10);
+    names[GenEndFn] = ctx->end;
     if (sig->isasync && !parseActorForGenerator(parse, (INode *)fn, names[GenActorsMod]))
         return fn;
     // Each parameter's field: its own string, as no source's name (a name the
@@ -594,6 +659,9 @@ FnDclNode *parseGenFinish(ParseState *parse, FnDclNode *fn, GenSig *sig, GenCtx 
     for (uint32_t i = 0; i < nparms; ++i)
         parseGenAnnotate(&probe, parms[i].type, parms[i].typeend, NULL, &prefs, &pbad);
     parseGenAnnotate(&probe, sig->ytype, sig->ytypeend, NULL, &yrefs, &ybad);
+    // (the end value's type is lent what the yielded one is)
+    if (sig->etype)
+        parseGenAnnotate(&probe, sig->etype, sig->etypeend, NULL, &yrefs, &ybad);
     // (the struct declares the type's lifetimes and the one lifetime the
     // borrows have, and no other, so a lifetime the author wrote would be undeclared)
     if (ntlifes > 0 && (pbad || ybad)) {
@@ -609,6 +677,34 @@ FnDclNode *parseGenFinish(ParseState *parse, FnDclNode *fn, GenSig *sig, GenCtx 
     parseGenAnnotate(&ytype, sig->ytype, sig->ytypeend, life, &dummy1, &dummy2);
     GenText yplain = {NULL, 0, 0};
     genPutn(&yplain, sig->ytype, sig->ytypeend - sig->ytype);
+    // What 'next' answers, with the borrows' lifetime and without it: an Option of
+    // what is yielded, or, of one that ends with a value, the GeneratorStep of both
+    GenText answer = {NULL, 0, 0}, answerplain = {NULL, 0, 0};
+    if (sig->etype) {
+        genPuts(&answer, "GeneratorStep[");
+        genPutn(&answer, ytype.text, ytype.len);
+        genPuts(&answer, ", ");
+        parseGenAnnotate(&answer, sig->etype, sig->etypeend, life, &dummy1, &dummy2);
+        genPuts(&answer, "]");
+        genPuts(&answerplain, "GeneratorStep[");
+        parseGenStepArgs(&answerplain, sig->ytype, sig->ytypeend, sig->etype, sig->etypeend);
+        genPuts(&answerplain, "]");
+    }
+    else {
+        genPuts(&answer, "Option[");
+        genPutn(&answer, ytype.text, ytype.len);
+        genPuts(&answer, "]");
+        genPuts(&answerplain, "Option[");
+        genPutn(&answerplain, yplain.text, yplain.len);
+        genPuts(&answerplain, "]");
+    }
+    // The type arguments of the variants its 'yield', end and stop make: 'T', or 'T, E'
+    GenText vargs = {NULL, 0, 0};
+    genPutn(&vargs, yplain.text, yplain.len);
+    if (sig->etype) {
+        genPuts(&vargs, ", ");
+        genPutn(&vargs, sig->etype, sig->etypeend - sig->etype);
+    }
 
     // The struct. Where the type declares lifetimes the struct declares them
     // too, and the borrows' one lifetime beside them, which is none of the type's
@@ -630,15 +726,21 @@ FnDclNode *parseGenFinish(ParseState *parse, FnDclNode *fn, GenSig *sig, GenCtx 
     if (sig->isasync) {
         genPuts(&g, " is ");
         genSlot(&g, GenActorsMod);
-        genPuts(&g, sig->stepname ? ".AsyncTwoWayGenerator[" : ".AsyncIterator[");
+        genPuts(&g, sig->stepname ? ".AsyncTwoWayGenerator" : ".AsyncIterator");
+        genPuts(&g, sig->etype ? "WithEnd[" : "[");
         genPutn(&g, yplain.text, yplain.len);
         if (sig->stepname) {
             genPuts(&g, ", ");
             genPutn(&g, sig->steptype, sig->steptypeend - sig->steptype);
         }
+        if (sig->etype) {
+            genPuts(&g, ", ");
+            genPutn(&g, sig->etype, sig->etypeend - sig->etype);
+        }
         genPuts(&g, "]");
     }
-    else if (!sig->stepname) {
+    // (one that ends with a value is no Iterator, whose walk would lose the end)
+    else if (!sig->stepname && !sig->etype) {
         genPuts(&g, " is Iterator[");
         genPutn(&g, yplain.text, yplain.len);
         genPuts(&g, "]");
@@ -679,9 +781,9 @@ FnDclNode *parseGenFinish(ParseState *parse, FnDclNode *fn, GenSig *sig, GenCtx 
         genPuts(&g, ": ");
         genPutn(&g, sig->steptype, sig->steptypeend - sig->steptype);
     }
-    genPuts(&g, ") Option[");
-    genPutn(&g, ytype.text, ytype.len);
-    genPuts(&g, "] {}\n  fn final(self: &uni) {}\n");
+    genPuts(&g, ") ");
+    genPutn(&g, answer.text, answer.len);
+    genPuts(&g, " {}\n  fn final(self: &uni) {}\n");
 
     // What a 'yield' hands the caller, and what the end does: functions of the
     // struct, so that each instance of a generic generator has its own
@@ -689,17 +791,29 @@ FnDclNode *parseGenFinish(ParseState *parse, FnDclNode *fn, GenSig *sig, GenCtx 
     genSlot(&g, GenYield);
     genPuts(&g, "(v: ");
     genPutn(&g, yplain.text, yplain.len);
-    genPuts(&g, ") Option[");
-    genPutn(&g, yplain.text, yplain.len);
-    genPuts(&g, "] inline {Some[");
-    genPutn(&g, yplain.text, yplain.len);
+    genPuts(&g, ") ");
+    genPutn(&g, answerplain.text, answerplain.len);
+    genPuts(&g, sig->etype ? " inline {Yielded[" : " inline {Some[");
+    genPutn(&g, vargs.text, vargs.len);
     genPuts(&g, "](v)}\n  fn ");
     genSlot(&g, GenNone);
-    genPuts(&g, "() Option[");
-    genPutn(&g, yplain.text, yplain.len);
-    genPuts(&g, "] {None[");
-    genPutn(&g, yplain.text, yplain.len);
-    genPuts(&g, "]}\n}\n");
+    genPuts(&g, "() ");
+    genPutn(&g, answerplain.text, answerplain.len);
+    genPuts(&g, sig->etype ? " {Stopped[" : " {None[");
+    genPutn(&g, vargs.text, vargs.len);
+    genPuts(&g, "]}\n");
+    if (sig->etype) {
+        genPuts(&g, "  fn ");
+        genSlot(&g, GenEndFn);
+        genPuts(&g, "(v: ");
+        genPutn(&g, sig->etype, sig->etypeend - sig->etype);
+        genPuts(&g, ") ");
+        genPutn(&g, answerplain.text, answerplain.len);
+        genPuts(&g, " inline {Ended[");
+        genPutn(&g, vargs.text, vargs.len);
+        genPuts(&g, "](v)}\n");
+    }
+    genPuts(&g, "}\n");
 
     // The generator, made: its parameters in the struct, unstarted
     genPuts(&g, "fn ");
@@ -848,19 +962,28 @@ struct ClosureGen *parseGenClosureFinish(ParseState *parse, ClosureNode *clo, Ge
                 genPuts(&g, ", ");
                 genPutn(&g, sig->steptype, sig->steptypeend - sig->steptype);
             }
-            cg->isa = parseGenPiece(parse, sig->stepname ? "`#9`.AsyncTwoWayGenerator[" : "`#9`.AsyncIterator[",
-                g.text, g.text + g.len, "]", at, 1, names);
+            if (sig->etype) {
+                genPuts(&g, ", ");
+                genPutn(&g, sig->etype, sig->etypeend - sig->etype);
+            }
+            const char *trait = sig->etype
+                ? (sig->stepname ? "`#9`.AsyncTwoWayGeneratorWithEnd[" : "`#9`.AsyncIteratorWithEnd[")
+                : (sig->stepname ? "`#9`.AsyncTwoWayGenerator[" : "`#9`.AsyncIterator[");
+            cg->isa = parseGenPiece(parse, trait, g.text, g.text + g.len, "]", at, 1, names);
         }
     }
-    else if (!sig->stepname)
+    else if (!sig->stepname && !sig->etype)
         cg->isa = parseGenPiece(parse, "Iterator[", sig->ytype, sig->ytypeend, "]", at, 1, names);
     cg->ytype = parseGenPiece(parse, "", sig->ytype, sig->ytypeend, "", at, 1, names);
-    cg->none = parseGenPiece(parse, "None[", sig->ytype, sig->ytypeend, "]", at, 0, names);
-    cg->nonetype = parseGenPiece(parse, "Option[", sig->ytype, sig->ytypeend, "]", at, 1, names);
+    if (sig->etype)
+        cg->etype = parseGenPiece(parse, "", sig->etype, sig->etypeend, "", at, 1, names);
+    const char *answer = sig->etype ? "GeneratorStep[" : "Option[";
+    cg->none = parseGenClosurePiece(parse, ctx, sig->etype ? "Stopped[" : "None[", "]", at, 0, names);
+    cg->nonetype = parseGenClosurePiece(parse, ctx, answer, "]", at, 1, names);
 
     // 'next(self: &mut)', or '(self: &mut, input)' of a two-way one; 'self' is put
     // in front when the struct is made
-    clo->sig->rettype = parseGenPiece(parse, "Option[", sig->ytype, sig->ytypeend, "]", at, 1, names);
+    clo->sig->rettype = parseGenClosurePiece(parse, ctx, answer, "]", at, 1, names);
     clo->sig->retwritten = 1;
     if (sig->stepname) {
         cg->steptype = parseGenPiece(parse, "", sig->steptype, sig->steptypeend, "", at, 1, names);
@@ -893,7 +1016,13 @@ struct ClosureGen *parseGenClosureFinish(ParseState *parse, ClosureNode *clo, Ge
 // placeholder. The sub-generator is a local of the loop's block, kept in the
 // frame across the seams, so that a generator whose sub-generator is its own
 // kind is a type of unknowable size, where it is held on the heap instead (the
-// frame, genlyield.c)
+// frame, genlyield.c).
+//
+// The source may be a generator that ends with a value, whose 'next' answers a
+// GeneratorStep, which only type check knows (castPatternBind): its 'Some' is then
+// 'Yielded' and the walk leaves on anything else. In a generator with no 'ends' the
+// end is dropped, as a plain 'each' drops it; in one with 'ends' the walk is a
+// delegation whose end the stage hands on, so it is refused there for an 'else'
 static INode *parseYieldEach(ParseState *parse, INode *src, YieldNode *at) {
     // Names no source can spell: the local, the source's placeholder, the match's binding
     static Name *names[GenSlots];
@@ -913,7 +1042,7 @@ static INode *parseYieldEach(ParseState *parse, INode *src, YieldNode *at) {
     genSlot(&g, GenItem);
     genPuts(&g, ") { yield ");
     genSlot(&g, GenItem);
-    genPuts(&g, "; } case is None { break; } } } }");
+    genPuts(&g, "; } else { break; } } } }");
     Lexer *gen = lexNew(g.text, lex->url);
     trustAddRange(g.text, g.text + g.len);
     gen->genat = (INode *)at;
@@ -922,11 +1051,53 @@ static INode *parseYieldEach(ParseState *parse, INode *src, YieldNode *at) {
     lexPush(gen);
     // The binding holds the item the sub-generator gave, which 'yield' hands the
     // caller in a Some of its own
+    parse->yieldeach = parse->genctx->ends ? YieldEachKeeps : YieldEachDrops;
     BlockNode *blk = (BlockNode *)parseExprBlock(parse, 0);
+    parse->yieldeach = 0;
     lexPop();
     VarDclNode *sub = (VarDclNode *)nodesGet(blk->stmts, 0);
     sub->value = src;
     inodeLexCopy((INode *)sub, src);
+    return (INode *)blk;
+}
+
+// 'yield each src else let end {...}', or with a plain 'else': the walk of 'src' by
+// an 'each' that yields each value and runs the 'else' when the source runs out, as
+// an 'each''s own does. Its 'else' is how a stage hands on its source's end
+static INode *parseYieldEachElse(ParseState *parse, INode *src, YieldNode *at) {
+    static Name *names[GenSlots];
+    if (names[GenSource] == NULL) {
+        names[GenSource] = nametblPrivate("src'", 4);
+        names[GenItem] = nametblPrivate("item'", 5);
+    }
+    GenText g = {NULL, 0, 0};
+    genPuts(&g, "{ each ");
+    genSlot(&g, GenItem);
+    genPuts(&g, " in ");
+    genSlot(&g, GenSource);
+    genPuts(&g, " { yield ");
+    genSlot(&g, GenItem);
+    genPuts(&g, "; } }");
+    // The 'else' is the author's, read before the generated text is
+    BlockNode *elseblk = parseLoopElse(parse, 1);
+    Lexer *gen = lexNew(g.text, lex->url);
+    trustAddRange(g.text, g.text + g.len);
+    gen->genat = (INode *)at;
+    gen->gennames = names;
+    gen->ngennames = GenSlots;
+    lexPush(gen);
+    BlockNode *blk = (BlockNode *)parseExprBlock(parse, 0);
+    lexPop();
+    BlockNode *outer = (BlockNode *)nodesGet(blk->stmts, 0);
+    if (outer->tag != BlockTag || !(outer->flags & FlagEach)) {
+        errorUnreachable((INode *)at, "a 'yield each' with an 'else' made no 'each'");
+        return (INode *)blk;
+    }
+    VarDclNode *srcdcl = (VarDclNode *)nodesGet(outer->stmts, 0);
+    srcdcl->value = src;
+    inodeLexCopy((INode *)srcdcl, src);
+    BlockNode *loop = (BlockNode *)nodesGet(outer->stmts, 1);
+    nodesInsert(&loop->stmts, (INode *)blockElseFinish(elseblk, loop, src), 0);
     return (INode *)blk;
 }
 
@@ -964,6 +1135,8 @@ INode *parseYield(ParseState *parse) {
         return (INode *)node;
     }
     INode *exp = parseAnyExpr(parse);
+    if (each && exp != NULL && lexIsToken(ElseToken))
+        return parseYieldEachElse(parse, exp, node);
     parseEndOfStatement();
     // The value failed to parse and was reported (parseTerm): there is nothing to hand on
     if (exp == NULL) {
@@ -973,23 +1146,11 @@ INode *parseYield(ParseState *parse) {
     if (each)
         return parseYieldEach(parse, exp, node);
     ++ctx->yields;
-    FnCallNode *some;
-    if (ctx->some == NULL) {
-        // A closure's: 'Some[T](value)', with the value put where the text holds its place
-        some = (FnCallNode *)parseGenPiece(parse, "Some[", ctx->ytype, ctx->ytypeend, "](`#5`)", exp, 0,
-            parseGenClosureNames(ctx));
-        if (some == NULL || some->tag != FnCallTag || some->args == NULL || some->args->used != 1) {
-            errorUnreachable(exp, "a generator closure's 'yield' made no call of Some");
-            return (INode *)node;
-        }
-        nodesGet(some->args, 0) = exp;
-    }
-    else {
-        some = newFnCallNode((INode *)newNameUseNode(ctx->some), 1);
-        nodesAdd(&some->args, exp);
-    }
-    inodeLexCopy((INode *)some, exp);
-    node->exp = (INode *)some;
+    // A closure's is 'Some[T](value)', or 'Yielded[T, E](value)'
+    INode *some = parseGenWrap(parse, ctx->some, ctx->ends ? "Yielded[" : "Some[", exp);
+    if (some == NULL)
+        return (INode *)node;
+    node->exp = some;
     if (ctx->stepname == NULL)
         return (INode *)node;
     // In a two-way generator the call that resumes after the 'yield' brings the

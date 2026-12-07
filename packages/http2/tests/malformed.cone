@@ -29,11 +29,11 @@ fn unhex(s: &Array[u8]) List[u8] {
 }
 
 // What decoding the block says: 'ok N' with the fields' count, or the error
-fn run(dec: &mut HpackDecoder, coded: &str) String {
+fn run(dec: &uni HpackDecoder, coded: &str) String {
   let block = unhex(coded);
   var got = List[HeaderField]();
   var s = String();
-  match dec.decode(block.view(), &mut got) {
+  match dec.decode(block.view(), &uni got) {
     case let Ok(size) {
       s.append("ok ");
       s.appendUInt(u64.from(got.len()));
@@ -48,7 +48,7 @@ fn run(dec: &mut HpackDecoder, coded: &str) String {
 
 fn fresh(coded: &str) String {
   var dec = HpackDecoder.make(HpackConfig.make());
-  run(&mut dec, coded)
+  run(&uni dec, coded)
 }
 
 fn bad(coded: &str, why: &str, label: &str) {
@@ -96,14 +96,14 @@ fn main() i32 {
     var dec = HpackDecoder.make(c);
     dec.settingSent();
     dec.settingAcknowledged();
-    expectStr(run(&mut dec, "82").view(),
+    expectStr(run(&uni dec, "82").view(),
       "malformed: a block after a smaller SETTINGS_HEADER_TABLE_SIZE does not begin with a table size update",
       "no update after the table was made smaller");
     var dec2 = HpackDecoder.make(c);
     dec2.settingSent();
     dec2.settingAcknowledged();
-    expectStr(run(&mut dec2, "3fe10782").view(), "ok 1", "the update owed, to 1024, then a field");
-    expectStr(run(&mut dec2, "82").view(), "ok 1", "the next block owes none");
+    expectStr(run(&uni dec2, "3fe10782").view(), "ok 1", "the update owed, to 1024, then a field");
+    expectStr(run(&uni dec2, "82").view(), "ok 1", "the next block owes none");
   }
 
   // The list handed in is as it was
@@ -112,14 +112,14 @@ fn main() i32 {
     var got = List[HeaderField]();
     got.push(HeaderField.make("kept", "1"));
     let block = unhex("828680");
-    match dec.decode(block.view(), &mut got) {
+    match dec.decode(block.view(), &uni got) {
       case let Ok(size) {expect(false, "a bad block decoded");}
       case let Err(e) {expect(e.isConnectionError(), "a malformed block is a connection error");}
     }
     expectUInt(u64.from(got.len()), 1u64, "two good fields before the bad one are not kept");
     expectStr(got[0usize].name.view(), "kept", "what was there is");
     // ...and every later block is refused
-    expectStr(run(&mut dec, "82").view(), "malformed: an earlier block failed: the table is lost", "after a failure");
+    expectStr(run(&uni dec, "82").view(), "malformed: an earlier block failed: the table is lost", "after a failure");
   }
 
   // Allowed

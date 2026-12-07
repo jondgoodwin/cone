@@ -45,7 +45,7 @@ fn req(path: &str) RequestHead {
 }
 
 // Hand 'to' the bytes of c, in pieces of at most 'piece' bytes
-fn feed(to: &mut Connection, c: &mut Chain, piece: usize, now: Instant) usize {
+fn feed(to: &uni Connection, c: &uni Chain, piece: usize, now: Instant) usize {
   var total = 0usize;
   while c.len() > 0usize && !to.isClosed() {
     var n = c.len();
@@ -64,12 +64,12 @@ fn feed(to: &mut Connection, c: &mut Chain, piece: usize, now: Instant) usize {
   total
 }
 
-fn pass(from: &mut Connection, to: &mut Connection, piece: usize, now: Instant) usize {
+fn pass(from: &uni Connection, to: &uni Connection, piece: usize, now: Instant) usize {
   var out = from.pollTransmit(now);
-  feed(to, &mut out, piece, now)
+  feed(to, &uni out, piece, now)
 }
 
-fn settle(a: &mut Connection, b: &mut Connection, now: Instant) {
+fn settle(a: &uni Connection, b: &uni Connection, now: Instant) {
   var rounds = 0u32;
   while rounds < 100000u32 {
     let x = pass(a, b, 1048576usize, now);
@@ -87,7 +87,7 @@ struct Run {
 
 // The server polls its events: Data is released when 'every' says (a stream
 // number, 0 for none), Request is answered with nothing
-fn serve(s: &mut Connection, every: usize, run: &mut Run) {
+fn serve(s: &uni Connection, every: usize, run: &uni Run) {
   var going = true;
   while going {
     match s.pollEvent() {
@@ -123,7 +123,7 @@ fn slowReaders(budget: u64) Run {
   cfg.creditBudget = budget;
   var c = Connection.client(Config.make(), at(0));
   var s = Connection.server(cfg, at(0));
-  settle(&mut c, &mut s, at(0));
+  settle(&uni c, &uni s, at(0));
   var run = Run(0u64, 0u64, false);
   var k = 0u32;
   while k < 100u32 {
@@ -134,11 +134,11 @@ fn slowReaders(budget: u64) Run {
   }
   var rounds = 0u32;
   while rounds < 100000u32 {
-    var moved = pass(&mut c, &mut s, 4096usize, at(1));
+    var moved = pass(&uni c, &uni s, 4096usize, at(1));
     let h = held(&s, 100u32);
     if h > run.peak {run.peak = h;}
-    serve(&mut s, 25usize, &mut run);
-    moved = moved + pass(&mut s, &mut c, 1048576usize, at(1));
+    serve(&uni s, 25usize, &uni run);
+    moved = moved + pass(&uni s, &uni c, 1048576usize, at(1));
     if moved == 0usize {break;}
     rounds = rounds + 1u32;
   }
@@ -159,7 +159,7 @@ fn slowReaderBound() {
 fn firstGrants() {
   var c = Connection.client(Config.make(), at(0));
   var s = Connection.server(Config.make(), at(0));
-  settle(&mut c, &mut s, at(0));
+  settle(&uni c, &uni s, at(0));
   let spare0 = s.spareCredit();
   expectUInt(spare0, 524376u64, "the spare: the 1 MiB budget less 100 floors of 5242");
   var k = 0u32;
@@ -168,11 +168,11 @@ fn firstGrants() {
     c.sendData(id, filled(100000usize));
     k = k + 1u32;
     if k == 1u32 {
-      settle(&mut c, &mut s, at(1));
+      settle(&uni c, &uni s, at(1));
       expectUInt(s.window(1u32), 16384u64, "the first stream, opened with spare: its window");
     }
   }
-  settle(&mut c, &mut s, at(1));
+  settle(&uni c, &uni s, at(1));
   expectUInt(s.window(2u32 * 22u32 + 1u32), 16384u64, "the 23rd stream: a whole first grant");
   expectUInt(s.window(2u32 * 23u32 + 1u32), 5242u64 + 5922u64, "the 24th: the 5922 left of the first-grant half");
   expectUInt(s.window(2u32 * 24u32 + 1u32), 5242u64, "the 25th: its floor");
@@ -192,7 +192,7 @@ fn firstGrants() {
         else {}
       }
     }
-    settle(&mut c, &mut s, at(2));
+    settle(&uni c, &uni s, at(2));
     rounds = rounds + 1u32;
   }
   expect(s.window(last) > 16384u64 && s.window(last) <= 262144u64, "the 31st, opened at its floor, grows past 16 KiB by release");
@@ -201,7 +201,7 @@ fn firstGrants() {
 fn bulkAndGiveBack() {
   var c = Connection.client(Config.make(), at(0));
   var s = Connection.server(Config.make(), at(0));
-  settle(&mut c, &mut s, at(0));
+  settle(&uni c, &uni s, at(0));
   let spare0 = s.spareCredit();
   let id = c.sendRequest(req("/bulk"), BodyLength.unsized());
   var sent = 0usize;
@@ -214,7 +214,7 @@ fn bulkAndGiveBack() {
         case is None[IoBuf] {sent = sent + 16384usize;}
       }
     }
-    settle(&mut c, &mut s, at(1));
+    settle(&uni c, &uni s, at(1));
     var going = true;
     while going {
       match s.pollEvent() {
@@ -232,7 +232,7 @@ fn bulkAndGiveBack() {
   expect(s.spareCredit() < spare0, "...drawn from the spare");
   // The peer ends the stream: what it drew comes back
   c.finish(id);
-  settle(&mut c, &mut s, at(2));
+  settle(&uni c, &uni s, at(2));
   var going = true;
   while going {
     match s.pollEvent() {
@@ -241,7 +241,7 @@ fn bulkAndGiveBack() {
       else {}
     }
   }
-  settle(&mut c, &mut s, at(2));
+  settle(&uni c, &uni s, at(2));
   expectUInt(s.spareCredit(), spare0, "a stream that ends gives back what it drew: the spare is whole");
 
   // Reset by the peer, with bytes unreleased, and cancelled by this end
@@ -253,7 +253,7 @@ fn bulkAndGiveBack() {
     ids.push(n);
     k = k + 1u32;
   }
-  settle(&mut c, &mut s, at(3));
+  settle(&uni c, &uni s, at(3));
   expect(s.spareCredit() < spare0, "six open streams hold first grants");
   c.cancel(*ids[0usize]);
   c.cancel(*ids[1usize]);
@@ -261,7 +261,7 @@ fn bulkAndGiveBack() {
   s.cancel(*ids[3usize]);
   s.cancel(*ids[4usize]);
   s.cancel(*ids[5usize]);
-  settle(&mut c, &mut s, at(4));
+  settle(&uni c, &uni s, at(4));
   var going2 = true;
   while going2 {
     match s.pollEvent() {
@@ -284,13 +284,13 @@ fn beforeAcknowledged() {
   c.sendData(id, filled(16383usize));
   c.finish(id);
   // The client's bytes reach the server before the server's SETTINGS reach the client
-  let n = pass(&mut c, &mut s, 1048576usize, at(1));
+  let n = pass(&uni c, &uni s, 1048576usize, at(1));
   var run = Run(0u64, 0u64, false);
-  serve(&mut s, 1usize, &mut run);
+  serve(&uni s, 1usize, &uni run);
   expectUInt(run.read, 65535u64, "65535 bytes sent before the peer saw our floor: all taken");
   expect(!run.failed && !s.isClosed(), "...with no stream or connection error");
-  settle(&mut c, &mut s, at(2));
-  serve(&mut s, 1usize, &mut run);
+  settle(&uni c, &uni s, at(2));
+  serve(&uni s, 1usize, &uni run);
   expect(!run.failed && !s.isClosed(), "and none once the SETTINGS are acknowledged");
 }
 
