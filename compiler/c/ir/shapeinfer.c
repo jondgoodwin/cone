@@ -2416,9 +2416,17 @@ static int siDeathStruct(SiDeathWalk *w, StructNode *st) {
                 && siDeathRun(w, *nodesp, (INode *)st, DeathFinal))
             return 1;
     }
-    for (nodelistFor(&st->fields, cnt, nodesp)) {
-        if (siDeathWalkType(w, ((IExpNode *)*nodesp)->vtype))
-            return 1;
+    // The fields that finalize first, then the owning references (genlStructDrop)
+    for (int owners = 0; owners <= 1; ++owners) {
+        for (nodelistFor(&st->fields, cnt, nodesp)) {
+            INode *fldtype = ((IExpNode *)*nodesp)->vtype;
+            if (fldtype != NULL && fldtype != unknownType)
+                fldtype = itypeGetTypeDcl(fldtype);
+            int isowner = fldtype != NULL && fldtype != unknownType
+                && (fldtype->tag == RefTag || fldtype->tag == VirtRefTag) && regionIsOwning(((RefNode *)fldtype)->region);
+            if (isowner == owners && siDeathWalkType(w, fldtype))
+                return 1;
+        }
     }
     // An arena finalizes what it holds, which no field shows: each type recorded
     if (st->lends == LendsNoLoanMut) {
