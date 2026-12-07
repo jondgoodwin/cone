@@ -630,7 +630,7 @@ enum ErrorCode {
     ErrorGpuUnavailable = 1400, // In GPU code, what a GPU has none of: a function reference ('&name'), a virtual reference made from a reference, an allocation ('Uni[T]()', 'Rc[T]()', ...), an owning reference type written ('Uni[T]', 'Rc[T]'), an actor, a 'parallel each' or an 'await' (threads), or a call of a C library function that is not math (I/O, the allocator): a GPU has no pointers to code, no tables of them, no allocator, no threads and no operating system
 
     // A virtual reference's trait method met by a stronger 'self' (ir/types/fnsig.c)
-    ErrorVtableSelf = 1401,     // A struct viewed as a trait behind a virtual reference (`&<Trait`, `Uni[Trait]`) whose method takes a stronger `self` permission than the trait's method declares
+    ErrorVtableSelf = 1401,     // A type declaring `is` a trait, or viewed as one behind a virtual reference (`&<Trait`, `Uni[Trait]`), whose method takes a stronger `self` permission than the trait's method declares
 
     // Value parameters of a generic, '[N usize]' (ir/meta/generic.c, ir/types/array.c)
     ErrorGenValueParm = 1402,   // A value parameter, '[N usize]', that is not built: its annotation is not an integer type, it has another annotation beside it, it is on a generic type, or a 'where' clause asks about it
