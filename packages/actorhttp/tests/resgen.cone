@@ -948,15 +948,33 @@ actor Raw {
     actors.stats().messages - before
   }
 
-  // The count is the whole runtime's, so what else runs in the window (an earlier section ending, a timer, a write's
-  // end falling inside) is added to it. Nothing takes from it, so the least of several exchanges is the section's own
+  // Waits for the runtime to go quiet. A client has its response before the server has finished with it, so an
+  // exchange begun at once counts the last one's tail. Bounded, so it can't hang
+  async fn settle(self) bool {
+    var tries = 0u32;
+    while tries < 100u32 {
+      let seen = actors.stats().messages;
+      let z = await aio.sleep(Duration.fromMillis(100i64));
+      tries += 1u32;
+      if actors.stats().messages - seen <= 3u64 {return true;}
+    }
+    false
+  }
+
+  // The count is the whole runtime's. Each window opens in quiet and closes a fixed wait after the response is read,
+  // so the server's tail is always inside it: closed at the read, a count held more or less of that tail by chance.
+  // What else runs (a stray timer) only adds, so the least of several is the exchange's own and the wait's
   async fn least(self, path: String, chunked: bool) u64 {
     var low = 0xffffffffu64;
     var i = 0u32;
     while i < countRuns {
       var p = String();
       p.append(path.view());
-      let n = await self.exchange(p, chunked, 0i64);
+      let q = await self.settle();
+      let from = actors.stats().messages;
+      let seen = await self.exchange(p, chunked, 0i64);
+      let z = await aio.sleep(Duration.fromMillis(200i64));
+      let n = actors.stats().messages - from;
       if n < low {low = n;}
       i = i + 1u32;
     }
