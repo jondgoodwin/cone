@@ -134,7 +134,7 @@ pub fn attentionScale(headDim: usize) f32 {
 }
 
 // The embedding of one token: its row of the table
-pub fn embedCpu(m: &ModelWeights, token: u32, out: &mut Array[f32], at: usize) bool {
+pub fn embedCpu(m: &ModelWeights, token: u32, out: &uni Array[f32], at: usize) bool {
   if usize.from(token) >= m.tokenEmbd.rows || out.len < at + m.tokenEmbd.cols { return false; }
   let row = m.tokenEmbd.row(usize.from(token));
   var i = 0usize;
@@ -145,7 +145,7 @@ pub fn embedCpu(m: &ModelWeights, token: u32, out: &mut Array[f32], at: usize) b
 // Run 'tokens' (at positions pos0 ..) through the model, appending their keys and values to the cache, and answer
 // the logits of the LAST token (vocab f32s). Empty if the tokens do not fit (an id outside the vocabulary,
 // positions past the cache's room, a model that is not valid).
-pub fn forwardCpu(m: &ModelWeights, cache: &mut RefCache, tokens: &Array[u32], pos0: usize) List[f32] {
+pub fn forwardCpu(m: &ModelWeights, cache: &uni RefCache, tokens: &Array[u32], pos0: usize) List[f32] {
   let s = &m.shape;
   let n = tokens.len;
   if !s.isValid() || n == 0usize || pos0 + n > cache.maxSeq || m.layers.len() != s.layers {
@@ -160,7 +160,7 @@ pub fn forwardCpu(m: &ModelWeights, cache: &mut RefCache, tokens: &Array[u32], p
   var x = zeroFloats(n * dim);
   var t = 0usize;
   while t < n {
-    if !embedCpu(m, tokens[t], x.viewMut(), t * dim) { return List[f32](); }
+    if !embedCpu(m, tokens[t], x.viewUni(), t * dim) { return List[f32](); }
     t = t + 1usize;
   }
 
@@ -182,47 +182,47 @@ pub fn forwardCpu(m: &ModelWeights, cache: &mut RefCache, tokens: &Array[u32], p
   var l = 0usize;
   while l < s.layers {
     let w = &m.layers[l];
-    rmsnormCpu(x.view(), w.attnNorm.view(), dim, n, s.eps, xn.viewMut());
-    matmulCpu(&w.wq, xn.view(), n, q.viewMut());
-    matmulCpu(&w.wk, xn.view(), n, k.viewMut());
-    matmulCpu(&w.wv, xn.view(), n, v.viewMut());
+    rmsnormCpu(x.view(), w.attnNorm.view(), dim, n, s.eps, xn.viewUni());
+    matmulCpu(&w.wq, xn.view(), n, q.viewUni());
+    matmulCpu(&w.wk, xn.view(), n, k.viewUni());
+    matmulCpu(&w.wv, xn.view(), n, v.viewUni());
     if s.qkNorm {
-      rmsnormCpu(q.view(), w.qNorm.view(), s.headDim, n * s.nHeads, s.eps, qn.viewMut());
-      rmsnormCpu(k.view(), w.kNorm.view(), s.headDim, n * s.nKvHeads, s.eps, kn.viewMut());
+      rmsnormCpu(q.view(), w.qNorm.view(), s.headDim, n * s.nHeads, s.eps, qn.viewUni());
+      rmsnormCpu(k.view(), w.kNorm.view(), s.headDim, n * s.nKvHeads, s.eps, kn.viewUni());
     } else {
-      copyFloats(q.view(), qn.viewMut(), n * qDim);
-      copyFloats(k.view(), kn.viewMut(), n * kvDim);
+      copyFloats(q.view(), qn.viewUni(), n * qDim);
+      copyFloats(k.view(), kn.viewUni(), n * kvDim);
     }
-    ropeCpu(qn.viewMut(), freqs.view(), n, s.nHeads, s.headDim, s.ropeDim, pos0, s.ropeMode);
-    ropeCpu(kn.viewMut(), freqs.view(), n, s.nKvHeads, s.headDim, s.ropeDim, pos0, s.ropeMode);
+    ropeCpu(qn.viewUni(), freqs.view(), n, s.nHeads, s.headDim, s.ropeDim, pos0, s.ropeMode);
+    ropeCpu(kn.viewUni(), freqs.view(), n, s.nKvHeads, s.headDim, s.ropeDim, pos0, s.ropeMode);
     kvAppendCpu(kn.view(), cache.k[l].viewMut(), n, kvDim, pos0);
     kvAppendCpu(v.view(), cache.v[l].viewMut(), n, kvDim, pos0);
     attentionCpu(qn.view(), cache.k[l].view(), cache.v[l].view(), n, s.nHeads, s.nKvHeads, s.headDim, pos0,
-      cache.maxSeq, scale, att.viewMut());
-    matmulCpu(&w.wo, att.view(), n, o.viewMut());
-    addCpu(x.view(), o.view(), n * dim, x2.viewMut());
-    rmsnormCpu(x2.view(), w.ffnNorm.view(), dim, n, s.eps, xn.viewMut());
-    matmulCpu(&w.wGate, xn.view(), n, gate.viewMut());
-    matmulCpu(&w.wUp, xn.view(), n, up.viewMut());
-    siluCpu(gate.view(), n * s.ffDim, act.viewMut());
-    mulCpu(act.view(), up.view(), n * s.ffDim, prod.viewMut());
-    matmulCpu(&w.wDown, prod.view(), n, down.viewMut());
-    addCpu(x2.view(), down.view(), n * dim, x.viewMut());
+      cache.maxSeq, scale, att.viewUni());
+    matmulCpu(&w.wo, att.view(), n, o.viewUni());
+    addCpu(x.view(), o.view(), n * dim, x2.viewUni());
+    rmsnormCpu(x2.view(), w.ffnNorm.view(), dim, n, s.eps, xn.viewUni());
+    matmulCpu(&w.wGate, xn.view(), n, gate.viewUni());
+    matmulCpu(&w.wUp, xn.view(), n, up.viewUni());
+    siluCpu(gate.view(), n * s.ffDim, act.viewUni());
+    mulCpu(act.view(), up.view(), n * s.ffDim, prod.viewUni());
+    matmulCpu(&w.wDown, prod.view(), n, down.viewUni());
+    addCpu(x2.view(), down.view(), n * dim, x.viewUni());
     l = l + 1usize;
   }
 
   // the last token only
   var last = zeroFloats(dim);
   let xs = x.view();
-  copyFloats(&xs[(n - 1usize) * dim..<n * dim], last.viewMut(), dim);
+  copyFloats(&xs[(n - 1usize) * dim..<n * dim], last.viewUni(), dim);
   var normed = zeroFloats(dim);
-  rmsnormCpu(last.view(), m.outputNorm.view(), dim, 1usize, s.eps, normed.viewMut());
+  rmsnormCpu(last.view(), m.outputNorm.view(), dim, 1usize, s.eps, normed.viewUni());
   var logits = zeroFloats(s.vocab);
-  matvecCpu(m.outputMatrix(), normed.view(), logits.viewMut());
+  matvecCpu(m.outputMatrix(), normed.view(), logits.viewUni());
   logits
 }
 
-fn copyFloats(src: &Array[f32], dst: &mut Array[f32], n: usize) {
+fn copyFloats(src: &Array[f32], dst: &uni Array[f32], n: usize) {
   var i = 0usize;
   while i < n { dst[i] = src[i]; i = i + 1usize; }
 }
@@ -239,7 +239,7 @@ pub struct ModelTypes {
 }
 
 // A norm vector, values within 'spread' of 'center'
-fn syntheticNorm(rng: &mut Rng, n: usize, center: f32, spread: f32) List[f32] {
+fn syntheticNorm(rng: &uni Rng, n: usize, center: f32, spread: f32) List[f32] {
   var out = syntheticFloats(rng, n, spread);
   var i = 0usize;
   while i < n { out.set(i, *out[i] + center); i = i + 1usize; }
@@ -250,7 +250,7 @@ fn syntheticNorm(rng: &mut Rng, n: usize, center: f32, spread: f32) List[f32] {
 // d * 31.5 * 7.5 and of dmin * m is dmin * 31.5, so with independent random scales the weights have a large mean and
 // every output of a matrix is nearly the same sum of its input. Setting dmin to 7.5 d makes the means cancel, so
 // that a synthetic model's outputs differ from token to token as a real one's do.
-fn centerQ4K(m: &mut QMatrix) {
+fn centerQ4K(m: &uni QMatrix) {
   var at = 0usize;
   while at + 144usize <= m.bytes.len() {
     let d = u16.from(u32.from(*m.bytes[at]) | (u32.from(*m.bytes[at + 1usize]) << 8u32));
@@ -261,10 +261,10 @@ fn centerQ4K(m: &mut QMatrix) {
   }
 }
 
-fn matrixOrEmpty(rng: &mut Rng, qtype: u32, rows: usize, cols: usize) QMatrix {
+fn matrixOrEmpty(rng: &uni Rng, qtype: u32, rows: usize, cols: usize) QMatrix {
   match syntheticMatrix(rng, qtype, rows, cols) {
     case var Some(m) {
-      if qtype == QTYPE_Q4_K { centerQ4K(&mut m); }
+      if qtype == QTYPE_Q4_K { centerQ4K(&uni m); }
       m
     }
     case is None { QMatrix(qtype, 0usize, cols, List[u8]()) }
@@ -273,7 +273,7 @@ fn matrixOrEmpty(rng: &mut Rng, qtype: u32, rows: usize, cols: usize) QMatrix {
 
 // Random weights of the shape and types; a matrix whose type does not divide its columns comes out with no rows,
 // which 'isValidWeights' reports.
-pub fn syntheticModel(rng: &mut Rng, shape: &ModelShape, types: &ModelTypes) ModelWeights {
+pub fn syntheticModel(rng: &uni Rng, shape: &ModelShape, types: &ModelTypes) ModelWeights {
   var layers = List[LayerWeights].withCapacity(shape.layers);
   var l = 0usize;
   while l < shape.layers {

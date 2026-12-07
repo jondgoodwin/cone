@@ -231,7 +231,7 @@ struct StreamIn {
 
 // The start of a packet: protocol id, kind, session. The kind, or None when
 // the packet is too short, or is of another protocol or session
-fn readPrefix(c: &mut streams.ByteCursor, protocol: u32, session: u64) Option[u8] {
+fn readPrefix(c: &uni streams.ByteCursor, protocol: u32, session: u64) Option[u8] {
   let magic = c.getBE[u32]()?;
   let kind = c.getByte()?;
   let sess = c.getBE[u64]()?;
@@ -251,11 +251,11 @@ fn relLen(s: &RelSlot) usize {
   if s.parked {s.heap.len()} else {lenOf(&s.data)}
 }
 
-fn relPut(p: &mut streams.Writer, s: &RelSlot) {
+fn relPut(p: &uni streams.Writer, s: &RelSlot) {
   if s.parked {p.put(s.heap.view());} else {putData(p, &s.data);}
 }
 
-fn putData(p: &mut streams.Writer, d: &Option[Bytes]) {
+fn putData(p: &uni streams.Writer, d: &Option[Bytes]) {
   match d {
     // (a handle of its own: 'd' is a view the checker cannot tell apart from what 'p'
     // writes into)
@@ -492,7 +492,7 @@ pub struct ConnectionCore {
   // room, unless a newer value replaces it first, and is never resent. False
   // when the value is bigger than maxLatest() or the connection already has
   // maxStreams() streams.
-  pub fn sendLatest(self: &mut, stream: u16, data: Bytes) bool {
+  pub fn sendLatest(self: &uni, stream: u16, data: Bytes) bool {
     if state != CoreState.Active || data.len() > self.maxLatest() {return false;}
     var k = self.findOut(stream);
     if k == notFound {
@@ -501,7 +501,7 @@ pub struct ConnectionCore {
       k = nOuts;
       nOuts = nOuts + 1usize;
     }
-    let s = &mut outs[k];
+    let s = &uni outs[k];
     s.data = Some[Bytes](data);
     if !s.pending {
       s.pending = true;
@@ -513,7 +513,7 @@ pub struct ConnectionCore {
   // How much a stream's waiting value counts when a packet has room for only
   // some: its priority grows by 'weight' with every packet it waits through,
   // and the highest goes first. 1 for a stream not set.
-  pub fn setStreamWeight(self: &mut, stream: u16, weight: u32) {
+  pub fn setStreamWeight(self: &uni, stream: u16, weight: u32) {
     var k = self.findOut(stream);
     if k == notFound {
       if nOuts >= maxStreams {return;}
@@ -532,7 +532,7 @@ pub struct ConnectionCore {
   // its wire sequence, so the receiver takes the new cell's first value as
   // newer than the old one's last. False, and nothing bound, when the cell takes
   // values longer than maxLatest() or the connection already has maxStreams().
-  pub fn bindLatest(self: &mut, stream: u16, cell: LatestReader, weight: u32) bool {
+  pub fn bindLatest(self: &uni, stream: u16, cell: LatestReader, weight: u32) bool {
     if state != CoreState.Active || cell.capacity() > self.maxLatest() {return false;}
     var k = self.findOut(stream);
     if k == notFound {
@@ -541,7 +541,7 @@ pub struct ConnectionCore {
       k = nOuts;
       nOuts = nOuts + 1usize;
     }
-    let s = &mut outs[k];
+    let s = &uni outs[k];
     if s.pending {
       s.pending = false;
       s.data = None[Bytes];
@@ -562,10 +562,10 @@ pub struct ConnectionCore {
 
   // Let go of a stream's cell: the stream is sendLatest's again, and what was
   // last sent stays the receiver's newest. False when it was not bound.
-  pub fn unbindLatest(self: &mut, stream: u16) bool {
+  pub fn unbindLatest(self: &uni, stream: u16) bool {
     let k = self.findOut(stream);
     if k == notFound {return false;}
-    let s = &mut outs[k];
+    let s = &uni outs[k];
     match &s.cell {
       case is Some[LatestReader] {}
       else { return false; }
@@ -599,7 +599,7 @@ pub struct ConnectionCore {
   // when the stream is not bound to a cell; another call moves the clock to
   // another stream or the spread to another; unbindLatest of the clock stream
   // ends it.
-  pub fn followCell(self: &mut, stream: u16, spreadMs: u32) bool {
+  pub fn followCell(self: &uni, stream: u16, spreadMs: u32) bool {
     let k = self.findOut(stream);
     if k == notFound {return false;}
     match &outs[k].cell {
@@ -623,7 +623,7 @@ pub struct ConnectionCore {
   // Where this poll's look at the cells leaves the next one: free-running, an
   // interval from now; or, with a clock stream (followCell), on the lattice of
   // its writes
-  fn nextLook(self: &mut, t: i64) i64 {
+  fn nextLook(self: &uni, t: i64) i64 {
     let iv = self.interval();
     if clockIdx == notFound {return t + iv;}
     var step = lockP;
@@ -729,7 +729,7 @@ pub struct ConnectionCore {
 
   // Ask for the connection to end: the next poll sends the disconnect packets
   // and gives the Closed event
-  pub fn close(self: &mut) {
+  pub fn close(self: &uni) {
     if state == CoreState.Active {
       state = CoreState.Closing;
     }
@@ -842,7 +842,7 @@ pub struct ConnectionCore {
   // Move time on to 'now': appends to 'out' the packets to send (none, one,
   // or the disconnect copies) and to 'events' what happened. Call it when
   // nextDeadline says, after a packet arrives, and after sending.
-  pub fn poll(self: &mut, now: Instant, out: &mut Packets, events: &mut List[CoreEvent]) {
+  pub fn poll(self: &uni, now: Instant, out: &uni Packets, events: &uni List[CoreEvent]) {
     let t = now.nanos();
     if state == CoreState.Closed {return;}
     if state == CoreState.Closing {
@@ -889,7 +889,7 @@ pub struct ConnectionCore {
   // has stayed under the limit for 'penalty', which doubles (up to a minute)
   // when conditions turn bad again soon after being good, and halves (down to
   // a second) for every ten seconds spent good
-  fn updateMode(self: &mut, t: i64) {
+  fn updateMode(self: &uni, t: i64) {
     if !hasRtt {return;}
     let over = srtt > cfg.badRttMs * msNs;
     if good {
@@ -993,7 +993,7 @@ pub struct ConnectionCore {
         if need > budget {break;}
         p.putBE[u16](id);
         p.putBE[u16](u16.from(relLen(s)));
-        relPut(&mut p, s);
+        relPut(&uni p, s);
         budget = budget - need;
         if s.lastSent >= 0i64 {st.reliableResent = st.reliableResent + 1u64;}
         s.lastSent = t;
@@ -1096,7 +1096,7 @@ pub struct ConnectionCore {
         p.putBE[u16](s.key);
         p.putBE[u16](s.nextSeq);
         p.putBE[u16](u16.from(lenOf(&s.data)));
-        putData(&mut p, &s.data);
+        putData(&uni p, &s.data);
         budget = budget - (latestOverhead + lenOf(&s.data));
         s.nextSeq = s.nextSeq + 1u16;
         s.pending = false;
@@ -1125,7 +1125,7 @@ pub struct ConnectionCore {
     if state != CoreState.Active {return false;}
     let data = dg.view();
     var c = streams.ByteCursor.over(data);
-    let kind = match readPrefix(&mut c, protocolId, session) {
+    let kind = match readPrefix(&uni c, protocolId, session) {
       case let Some(k) {k}
       else {
         st.packetsInvalid = st.packetsInvalid + 1u64;

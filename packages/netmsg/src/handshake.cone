@@ -62,7 +62,7 @@ pub struct ChallengeGate {
   // cookie, so a server the OS gives no random bytes does not start
   fn fromOs() ChallengeGate {
     var b = Array[u8, 16]() <- fill 0u8;
-    match osFill(&mut b) {
+    match osFill(&uni b) {
       case is Err { panic("netmsg: the OS gave no random bytes for the handshake key"); }
       case is Ok {}
     }
@@ -88,7 +88,7 @@ pub struct ChallengeGate {
 
   // The start of a datagram: its protocol id and kind. The kind, or None
   // when it is short or of another protocol
-  fn kindOf(c: &mut streams.ByteCursor) Option[u8] {
+  fn kindOf(c: &uni streams.ByteCursor) Option[u8] {
     let magic = c.getBE[u32]()?;
     let kind = c.getByte()?;
     if magic != protocolId {return None[u8];}
@@ -99,9 +99,9 @@ pub struct ChallengeGate {
   // not part of a connection. For Reply and Accept, 'reply' has the datagram
   // to send back put into it (a fresh Writer for each call); for Ignore it
   // is untouched.
-  pub fn handle(self: &, addr: &str, data: &Array[u8], now: Instant, reply: &mut streams.Writer) GateVerdict {
+  pub fn handle(self: &, addr: &str, data: &Array[u8], now: Instant, reply: &uni streams.Writer) GateVerdict {
     var c = streams.ByteCursor.over(data);
-    let Some(kind) = ChallengeGate.kindOf(&mut c) else {return GateVerdict.Ignore;};
+    let Some(kind) = ChallengeGate.kindOf(&uni c) else {return GateVerdict.Ignore;};
     let Some(salt) = c.getBE[u64]() else {return GateVerdict.Ignore;};
     let epoch = now.nanos() / epochNs;
     if kind == kindRequest {
@@ -138,7 +138,7 @@ pub struct ChallengeGate {
   // The client salt in a Response datagram, or 0 if it is not one
   pub fn saltOf(data: &Array[u8]) u64 {
     var c = streams.ByteCursor.over(data);
-    let Some(kind) = ChallengeGate.kindOf(&mut c) else {return 0u64;};
+    let Some(kind) = ChallengeGate.kindOf(&uni c) else {return 0u64;};
     if kind != kindResponse {return 0u64;}
     c.getBE[u64]() || 0u64
   }
@@ -195,7 +195,7 @@ pub struct ClientHandshake {
   // Append the datagram due, if any: a Request or a Response (each repeated
   // every connectRetryMs until answered). The attempt fails when
   // connectTimeoutMs pass with no Accept.
-  pub fn poll(self: &mut, now: Instant, out: &mut Packets) {
+  pub fn poll(self: &uni, now: Instant, out: &uni Packets) {
     let t = now.nanos();
     if state != HandshakeState.Requesting && state != HandshakeState.Responding {return;}
     if t - startedAt >= cfg.connectTimeoutMs * msNs2 {
@@ -222,10 +222,10 @@ pub struct ClientHandshake {
   // Accept connects; a Denied is a refusal. A payload packet of the right
   // session also connects (the Accept may have been lost): the caller gives
   // that packet to the connection, too.
-  pub fn receive(self: &mut, data: &Array[u8]) HandshakeEvent {
+  pub fn receive(self: &uni, data: &Array[u8]) HandshakeEvent {
     if state != HandshakeState.Requesting && state != HandshakeState.Responding {return HandshakeEvent.Nothing;}
     var c = streams.ByteCursor.over(data);
-    let Some(kind) = ChallengeGate.kindOf(&mut c) else {return HandshakeEvent.Nothing;};
+    let Some(kind) = ChallengeGate.kindOf(&uni c) else {return HandshakeEvent.Nothing;};
     if kind == kindChallenge {
       let Some(s) = c.getBE[u64]() else {return HandshakeEvent.Nothing;};
       let Some(ck) = c.getBE[u64]() else {return HandshakeEvent.Nothing;};
