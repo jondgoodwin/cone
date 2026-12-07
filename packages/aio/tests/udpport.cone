@@ -1,6 +1,6 @@
 // UDP waiting on the worker port (aio's UDP ON THE WORKER PORT; iocore's shared.cone, the actors runtime's
 // poller.cone), the switch turned on. Every receive and send that has to wait is listed in its socket's
-// entry and ended there: nothing of UDP waits on the I/O thread.
+// entry and ended there: nothing of UDP is handed to another thread.
 //
 // 1. A receive that waits is answered by the datagram that comes, and no record of the phase is handed to the
 //    I/O thread (opStats().handedOver does not move).
@@ -11,7 +11,7 @@
 // 4. cancelRead ends the receive waiting on the socket, Cancelled, the batch back; the socket receives the
 //    next datagram as ever.
 // 5. 256 sockets, each with a receive waiting, each sent one datagram at once: every receive is answered
-//    exactly once, with its own datagram, and the records of the phase are not handed to the I/O thread.
+//    exactly once, with its own datagram, and the records of the phase are not handed to another thread.
 // 6. Every worker busy in long turns while a datagram comes for a waiting receive: it is answered (the busy
 //    workers' polls and the monitor cover the moments with no poller).
 // 7. The program ends with a receive still waiting: it is abandoned, its batch and record home
@@ -35,7 +35,7 @@ const manySockets = 256u32;
 struct Got {
   pub bound: Atomic[u64];         // 1 if the sockets bound
   pub woke: Atomic[u64];          // 1: the waiting receive answered with the datagram
-  pub crossed: Atomic[u64];       // 1: records handed to the I/O thread over that phase
+  pub crossed: Atomic[u64];       // 1: records handed to another thread over that phase
   pub timed: Atomic[u64];         // 2: 1 if TimedOut
   pub timedBack: Atomic[u64];     // 2: 1 if the batch came back whole, every slot as it was
   pub plain: Atomic[u64];         // 3: 1 if a group cancelled from a plain thread answered Cancelled, batch back
