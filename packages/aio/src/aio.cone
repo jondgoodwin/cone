@@ -1362,7 +1362,14 @@ fn roomDue(r: &mut OpCore) u32 {
     else {}
   }
   if cancelled {return diag.outcomeCancelled;}
-  if timed || dl <= Instant.now() {return diag.outcomeTimedOut;}
+  if timed || dl <= Instant.now() {
+    // Its group is marked before the answer goes (cancelgroups, A TimedOut ANSWER MARKS FIRST)
+    match r.group {
+      case let Some(g) {g.lapse();}
+      else {}
+    }
+    return diag.outcomeTimedOut;
+  }
   0u32
 }
 
@@ -1770,6 +1777,13 @@ fn directAnswer(p: *OpCore, how: u32) {
       case let Some(g) {
         if groupTimedOut(&g) {core.status = diag.outcomeTimedOut;}
       }
+      else {}
+    }
+  }
+  // The job's own TimedOut (a deadline a grace group or the job kept): the group marked first
+  if core.status == diag.outcomeTimedOut {
+    match core.group {
+      case let Some(g) {g.lapse();}
       else {}
     }
   }
@@ -3115,6 +3129,10 @@ fn answerTimedOut(rp: *OpRec[Ask]) {
   let w = (*rp).ask.what;
   let back = &mut (*rp).ask.reply;
   let e = IoError.timedOut();
+  match (*rp).core.group {
+    case let Some(g) {g.lapse();}
+    else {}
+  }
   if w == opRecv || w == opRecvAny || w == opReadAt || w == opWriteAt || w == opPipeRead || w == opPipeWrite {
     actors.answerNowIn[Result[IoBuf, IoError]](back, Err[IoBuf, IoError](e));
   } else if w == opWaitChild {
