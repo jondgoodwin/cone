@@ -64,7 +64,7 @@ pub fn nearer(a: SignedDist, b: SignedDist) bool {
 
 // msdfgen's equation solvers (Chlumsky; after Numerical Recipes' cubic).
 // The roots go in 'x'; the count is returned (-1: every x).
-fn solveQuadratic(x: &mut Array[f64, 3], a: f64, b: f64, c: f64) i32 {
+fn solveQuadratic(x: &uni Array[f64, 3], a: f64, b: f64, c: f64) i32 {
   if a == 0.0 || libc.fabs(b) > 1.0e12 * libc.fabs(a) {
     if b == 0.0 {
       if c == 0.0 { return -1i32; }
@@ -87,7 +87,7 @@ fn solveQuadratic(x: &mut Array[f64, 3], a: f64, b: f64, c: f64) i32 {
   0i32
 }
 
-fn solveCubicNormed(x: &mut Array[f64, 3], a: f64, b: f64, c: f64) i32 {
+fn solveCubicNormed(x: &uni Array[f64, 3], a: f64, b: f64, c: f64) i32 {
   let a2 = a * a;
   var q = (a2 - 3.0 * b) / 9.0;
   let r = (a * (2.0 * a2 - 9.0 * b) + 27.0 * c) / 54.0;
@@ -117,7 +117,7 @@ fn solveCubicNormed(x: &mut Array[f64, 3], a: f64, b: f64, c: f64) i32 {
   1i32
 }
 
-fn solveCubic(x: &mut Array[f64, 3], a: f64, b: f64, c: f64, d: f64) i32 {
+fn solveCubic(x: &uni Array[f64, 3], a: f64, b: f64, c: f64, d: f64) i32 {
   if a != 0.0 {
     let bn = b / a;
     if libc.fabs(bn) < 1.0e6 { return solveCubicNormed(x, bn, c / a, d / a); }
@@ -154,7 +154,7 @@ pub struct Edge {
   // The nearest point of the edge to p: the signed distance (msdfgen's: the
   // true distance, signed by the side of the edge's direction, positive on the right) and the curve parameter, which is
   // outside [0, 1] where the nearest point is an end, then the end's tangent decides
-  pub fn signedDistance(self: &, p: Pt, param: &mut f64) SignedDist {
+  pub fn signedDistance(self: &, p: Pt, param: &uni f64) SignedDist {
     if kind == EDGE_LINE {
       let aq = p - a;
       let ab = c - a;
@@ -174,7 +174,7 @@ pub struct Edge {
     let br = a + c - b - b;
     let qa1 = qa;
     var roots = Array[f64, 3]() <- fill 0.0;
-    let n = solveCubic(&mut roots, br.dot(br), 3.0 * ab.dot(br), 2.0 * ab.dot(ab) + qa1.dot(br), qa1.dot(ab));
+    let n = solveCubic(&uni roots, br.dot(br), 3.0 * ab.dot(br), 2.0 * ab.dot(ab) + qa1.dot(br), qa1.dot(ab));
     var minDistance = nonZeroSign(ab.cross(qa)) * qa.length();
     let abab = ab.dot(ab);
     *param = if abab == 0.0 { 0.0 } else { -qa.dot(ab) / abab };
@@ -325,7 +325,7 @@ pub struct Shape is Default {
 
   // Each contour's winding: the sign of the shoelace sum over its edges'
   // end points and quadratic control points (+1 clockwise)
-  pub fn setWindings(self: &mut) {
+  pub fn setWindings(self: &uni) {
     var ci = 0usize;
     while ci < contours.len() {
       let c = *contours[ci];
@@ -347,7 +347,7 @@ pub struct Shape is Default {
   }
 
   // The bounding box of the edges' end points and control points: min, max
-  pub fn bounds(self: &, lo: &mut Pt, hi: &mut Pt) {
+  pub fn bounds(self: &, lo: &uni Pt, hi: &uni Pt) {
     var x0 = 1.0e30;
     var y0 = 1.0e30;
     var x1 = -1.0e30;
@@ -392,7 +392,7 @@ pub struct Shape is Default {
         let qa = e.a.y - 2.0 * e.b.y + e.c.y;
         let qb = 2.0 * (e.b.y - e.a.y);
         var roots = Array[f64, 3]() <- fill 0.0;
-        let n = solveQuadratic(&mut roots, qa, qb, e.a.y - y);
+        let n = solveQuadratic(&uni roots, qa, qb, e.a.y - y);
         var k = 0i32;
         while k < n && k < 2i32 {
           let t = roots[usize.from(u32.from(k))];
@@ -424,7 +424,7 @@ pub struct Shape is Default {
   // cutting each other edge into short straight segments (a line is one; a
   // quadratic 16) and solving the edge against each segment exactly (a line:
   // linearly; a quadratic: a quadratic equation). Unsorted.
-  fn crossings(self: &, ei: usize, out: &mut List[f64]) {
+  fn crossings(self: &, ei: usize, out: &uni List[f64]) {
     let e = *edges[ei];
     var fi = 0usize;
     while fi < edges.len() {
@@ -465,7 +465,7 @@ pub struct Shape is Default {
               let c1 = 2.0 * (e.b - e.a).cross(dir);
               let c2 = (e.a - e.b - e.b + e.c).cross(dir);
               var roots = Array[f64, 3]() <- fill 0.0;
-              let n = solveQuadratic(&mut roots, c2, c1, c0);
+              let n = solveQuadratic(&uni roots, c2, c1, c0);
               var k = 0i32;
               while k < n && k < 2i32 {
                 let t = roots[usize.from(u32.from(k))];
@@ -497,7 +497,7 @@ pub struct Shape is Default {
   // for 'colorEdges', which then finds the new corners where edges cross.
   // Answers whether it changed anything: a shape with no edge inside is left
   // as it was. Call it before 'colorEdges'.
-  pub fn resolveOverlaps(self: &mut) bool {
+  pub fn resolveOverlaps(self: &uni) bool {
     var kept = List[Edge]();
     var parent = List[usize]();         // for each kept piece: its edge, and the parameters it spans
     var starts = List[f64]();
@@ -508,7 +508,7 @@ pub struct Shape is Default {
       let e = *edges[i];
       var cuts = List[f64]();
       cuts.push(0.0);
-      self.crossings(i, &mut cuts);
+      self.crossings(i, &uni cuts);
       cuts.push(1.0);
       cuts.sort();
       // Pieces between cuts: those on the boundary are kept
@@ -582,7 +582,7 @@ pub struct Shape is Default {
     // end before it so that the corners are exact
     var lo = Pt(0.0, 0.0);
     var hi = Pt(0.0, 0.0);
-    self.bounds(&mut lo, &mut hi);
+    self.bounds(&uni lo, &uni hi);
     let tol = fmax64(hi.x - lo.x, hi.y - lo.y) * 0.003;
     var used = List[bool]();
     i = 0usize;
@@ -643,7 +643,7 @@ pub struct Shape is Default {
 // The next colour of a cycle: from white or black, the seed picks cyan,
 // magenta or yellow; otherwise the colour's bits rotate, the seed picking
 // the direction; 'banned' (a single channel) is avoided
-fn switchColor(color: u32, seed: &mut u64, banned: u32) u32 {
+fn switchColor(color: u32, seed: &uni u64, banned: u32) u32 {
   let combined = color & banned;
   if combined == COLOR_RED || combined == COLOR_GREEN || combined == COLOR_BLUE {
     return combined ^ COLOR_WHITE;
@@ -673,7 +673,7 @@ fn isCorner(a: Pt, b: Pt, crossThreshold: f64) bool {
 // fewer than three), else the colour cycles through cyan, magenta and
 // yellow at each corner. 'seed' varies the cycle. Edges are split in place
 // where the pattern needs it, so contour ranges change.
-pub fn colorEdges(shape: &mut Shape, angleThreshold: f64, seed0: u64) {
+pub fn colorEdges(shape: &uni Shape, angleThreshold: f64, seed0: u64) {
   let crossThreshold = angleThreshold.sin();
   var seed = seed0;
   var outEdges = List[Edge]();
@@ -703,8 +703,8 @@ pub fn colorEdges(shape: &mut Shape, angleThreshold: f64, seed0: u64) {
         i = i + 1usize;
       }
     } else if corners.len() == 1usize {
-      var c0 = switchColor(COLOR_WHITE, &mut seed, COLOR_BLACK);
-      let c2 = switchColor(c0, &mut seed, COLOR_BLACK);
+      var c0 = switchColor(COLOR_WHITE, &uni seed, COLOR_BLACK);
+      let c2 = switchColor(c0, &uni seed, COLOR_BLACK);
       let corner = *corners[0];
       if m >= 3usize {
         // colors + 1 indexes [-1, 0, 1]: first colour, white, second
@@ -752,7 +752,7 @@ pub fn colorEdges(shape: &mut Shape, angleThreshold: f64, seed0: u64) {
       let cornerCount = corners.len();
       var spline = 0usize;
       let start = *corners[0];
-      var color = switchColor(COLOR_WHITE, &mut seed, COLOR_BLACK);
+      var color = switchColor(COLOR_WHITE, &uni seed, COLOR_BLACK);
       let initial = color;
       i = 0usize;
       while i < m {
@@ -760,7 +760,7 @@ pub fn colorEdges(shape: &mut Shape, angleThreshold: f64, seed0: u64) {
         if spline + 1usize < cornerCount && *corners[spline + 1usize] == index {
           spline = spline + 1usize;
           let banned = if spline == cornerCount - 1usize { initial } else { COLOR_BLACK };
-          color = switchColor(color, &mut seed, banned);
+          color = switchColor(color, &uni seed, banned);
         }
         var e = *shape.edges[begin + index];
         e.color = color;

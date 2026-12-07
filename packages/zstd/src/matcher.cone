@@ -50,13 +50,13 @@ struct Seqs is Default {
   nseq: usize;
   nlit: usize;
 
-  fn clear(self: &mut) {
+  fn clear(self: &uni) {
     nseq = 0usize;
     nlit = 0usize;
   }
 
   // Room for a block of n bytes (the Lists only ever grow: their contents beyond the counts are stale)
-  fn prepare(self: &mut, n: usize) {
+  fn prepare(self: &uni, n: usize) {
     if lits.len() < n { lits.resize(n, 0u8); }
     let cap = (n >> 2usize) + 2usize;
     if ll.len() < cap {
@@ -83,13 +83,13 @@ struct SeqOut {
   nl: usize;
   ns: usize;
 
-  fn open(seqs: &mut Seqs) SeqOut {
+  fn open(seqs: &uni Seqs) SeqOut {
     SeqOut(seqs.lits.viewMut() as *u8, seqs.lits.len(), seqs.ll.viewMut() as *u32, seqs.ml.viewMut() as *u32,
       seqs.off.viewMut() as *u32, seqs.ll.len(), 0usize, 0usize)
   }
 
   // The counts into 'seqs' (it must be the one 'open' took)
-  fn close(self: &, seqs: &mut Seqs) {
+  fn close(self: &, seqs: &uni Seqs) {
     seqs.nseq = ns;
     seqs.nlit = nl;
   }
@@ -103,7 +103,7 @@ struct SeqOut {
 //
 // Inline, since a call per sequence (1.3 M in 32 MiB of binary at level 1) cost the matchers' loops their registers
 // around it. Up to 16 literals are copied as two 8-byte words (as libzstd's wild copy does), not by a 'memmove' call.
-fn emit(src: &Array[u8], anchor: usize, ll: usize, off: u32, ml: usize, reps: &mut Reps, so: &mut SeqOut) inline {
+fn emit(src: &Array[u8], anchor: usize, ll: usize, off: u32, ml: usize, reps: &uni Reps, so: &uni SeqOut) inline {
   if ll > 0usize {
     let from = &src[anchor ..< anchor + ll];
     if so.nl + ll > so.litCap { panic("zstd: literals overflow their array"); }
@@ -169,7 +169,7 @@ fn emit(src: &Array[u8], anchor: usize, ll: usize, off: u32, ml: usize, reps: &m
 }
 
 // The literals after the last sequence
-fn emitRest(src: &Array[u8], anchor: usize, end: usize, so: &mut SeqOut) {
+fn emitRest(src: &Array[u8], anchor: usize, end: usize, so: &uni SeqOut) {
   if end > anchor {
     let n = end - anchor;
     let from = &src[anchor ..< end];
@@ -259,12 +259,12 @@ fn low32(w: u64) u32 { u32.from(w & 0xFFFFFFFFu64) }
 // 64 - log is in 33..63, never 0 or 64) and that the List holds exactly 2^log
 // slots (it does: Compressor.tables sizes them so, and sliding only moves values), so every access is in bounds.
 // A pointer to a table of u32 positions is kept as '*u8' and scaled by hand.
-fn tablePtr(t: &mut List[u32], log: u32) *u8 {
+fn tablePtr(t: &uni List[u32], log: u32) *u8 {
   if log < 1u32 || log > 31u32 { panic("zstd: a matcher table's log is outside 1..31"); }
   if t.len() != (1usize << usize.from(log)) { panic("zstd: a matcher table is not 2^log slots"); }
   t.viewMut() as *u32 as *u8
 }
-fn tagPtr(t: &mut List[u8], log: u32) *u8 {
+fn tagPtr(t: &uni List[u8], log: u32) *u8 {
   if log < 1u32 || log > 31u32 { panic("zstd: a matcher table's log is outside 1..31"); }
   if t.len() != (1usize << usize.from(log)) { panic("zstd: a matcher tag table is not 2^log slots"); }
   t.viewMut() as *u8
@@ -311,8 +311,8 @@ fn prF(src: &Array[u8], p: usize, sh: u64, mul: u64) u64 inline { (rd64(src, p) 
 // (checked) and end at p2 - r + 4 <= p2 + 4 <= end. The run starts with p + 9 <= end (the outer condition).
 // All of this is relative to 'end', and the check on entry ('start <= end && end <= src.len') is what ties 'end' to
 // the array: with it, every position below 'end' is in 'src'.
-fn matchFast(src: &Array[u8], start: usize, end: usize, window: usize, log: u32, mls: u32, table: &mut List[u32],
-    tags: &mut List[u8], reps: &mut Reps, seqs: &mut Seqs) {
+fn matchFast(src: &Array[u8], start: usize, end: usize, window: usize, log: u32, mls: u32, table: &uni List[u32],
+    tags: &uni List[u8], reps: &uni Reps, seqs: &uni Seqs) {
   if start > end || end > src.len { panic("zstd: a matcher's range is outside its input"); }
   seqs.prepare(end - start);
   let t = tablePtr(table, log);
@@ -384,7 +384,7 @@ fn matchFast(src: &Array[u8], start: usize, end: usize, window: usize, log: u32,
       c -= 1usize;
       ml += 1usize;
     }
-    emit(src, anchor, s - anchor, u32.from(mp - mc), ml, reps, &mut so);
+    emit(src, anchor, s - anchor, u32.from(mp - mc), ml, reps, &uni so);
     ip = s + ml;
     anchor = ip;
     if ip + 8usize <= end {
@@ -396,19 +396,19 @@ fn matchFast(src: &Array[u8], start: usize, end: usize, window: usize, log: u32,
       let r2 = reps.r2;
       let ml = 4usize + matchLen(src, ip + 4usize, ip + 4usize - usize.from(r2), end);
       putTag(src, t, g, prF(src, ip, sh, mul), shift, ip);
-      emit(src, anchor, 0usize, r2, ml, reps, &mut so);
+      emit(src, anchor, 0usize, r2, ml, reps, &uni so);
       ip += ml;
       anchor = ip;
     }
   }
-  emitRest(src, anchor, end, &mut so);
+  emitRest(src, anchor, end, &uni so);
   so.close(seqs);
 }
 
 // matchDouble with tags: 'longG' and 'shortG' as long as 'longT' and 'shortT'
 fn matchDouble(src: &Array[u8], start: usize, end: usize, window: usize, longLog: u32, shortLog: u32,
-    longT: &mut List[u32], shortT: &mut List[u32], longG: &mut List[u8], shortG: &mut List[u8],
-    reps: &mut Reps, seqs: &mut Seqs) {
+    longT: &uni List[u32], shortT: &uni List[u32], longG: &uni List[u8], shortG: &uni List[u8],
+    reps: &uni Reps, seqs: &uni Seqs) {
   seqs.prepare(end - start);
   let lt = tablePtr(longT, longLog);
   let st = tablePtr(shortT, shortLog);
@@ -485,7 +485,7 @@ fn matchDouble(src: &Array[u8], start: usize, end: usize, window: usize, longLog
     if kind == 0u32 { break; }
     let at = p;
     if kind == 1u32 {
-      emit(src, anchor, ms - anchor, reps.r1, ml, reps, &mut so);
+      emit(src, anchor, ms - anchor, reps.r1, ml, reps, &uni so);
       ip = ms + ml;
     } else {
       var s = ms;
@@ -495,7 +495,7 @@ fn matchDouble(src: &Array[u8], start: usize, end: usize, window: usize, longLog
         c -= 1usize;
         ml += 1usize;
       }
-      emit(src, anchor, s - anchor, u32.from(ms - mc), ml, reps, &mut so);
+      emit(src, anchor, s - anchor, u32.from(ms - mc), ml, reps, &uni so);
       ip = s + ml;
     }
     anchor = ip;
@@ -512,11 +512,11 @@ fn matchDouble(src: &Array[u8], start: usize, end: usize, window: usize, longLog
       let wi = rd64(src, ip);
       putTag(src, st, sg, prod5(wi), shiftS, ip);
       putTag(src, lt, lg, prod8(wi), shiftL, ip);
-      emit(src, anchor, 0usize, r2, ml, reps, &mut so);
+      emit(src, anchor, 0usize, r2, ml, reps, &uni so);
       ip += ml;
       anchor = ip;
     }
   }
-  emitRest(src, anchor, end, &mut so);
+  emitRest(src, anchor, end, &uni so);
   so.close(seqs);
 }

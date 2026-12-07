@@ -22,7 +22,7 @@ struct BitOut {
   fn make() BitOut { BitOut(0u64, 0u32) }
 
   // The low 'bits' (0 to 32) bits of v
-  fn put(self: &mut, out: &mut List[u8], v: u64, bits: u32) inline {
+  fn put(self: &uni, out: &uni List[u8], v: u64, bits: u32) inline {
     acc = acc | ((v & ((1u64 << u64.from(bits)) - 1u64)) << u64.from(n));
     n = n + bits;
     if n >= 32u32 {
@@ -36,7 +36,7 @@ struct BitOut {
   }
 
   // The bits held, padded with zeros to a whole byte
-  fn flushAll(self: &mut, out: &mut List[u8]) {
+  fn flushAll(self: &uni, out: &uni List[u8]) {
     while n > 0u32 {
       out.push(u8.from(acc & 255u64));
       acc = acc >> 8u64;
@@ -46,7 +46,7 @@ struct BitOut {
   }
 
   // Ends an entropy-coded bitstream: the closing 1 bit, then the padding
-  fn close(self: &mut, out: &mut List[u8]) {
+  fn close(self: &uni, out: &uni List[u8]) {
     self.put(out, 1u64, 1u32);
     self.flushAll(out);
   }
@@ -67,14 +67,14 @@ struct BitRun {
 
   // 'room' bytes (a bound on the stream's size) are reserved, and 8 more for
   // the last store's overhang; 'out' must not be empty (its pointer is real)
-  fn open(out: &mut List[u8], room: usize) BitRun {
+  fn open(out: &uni List[u8], room: usize) BitRun {
     out.reserve(room + 8usize);
     let p = (out.viewMut() as *u8) + out.len();
     BitRun(0u64, 0u32, p, p)
   }
 
   // The low 'bits' (0 to 32) bits of v
-  fn put(self: &mut, v: u64, bits: u32) inline {
+  fn put(self: &uni, v: u64, bits: u32) inline {
     acc = acc | ((v & ((1u64 << u64.from(bits)) - 1u64)) << u64.from(n));
     n = n + bits;
     mem.writeRaw[u64](w as *u64, acc);
@@ -85,13 +85,13 @@ struct BitRun {
 
   // The low 'bits' of v are added to the container with no store: the caller
   // keeps n plus all the bits added before the next 'flush' at 64 or fewer
-  fn add(self: &mut, v: u64, bits: u32) inline {
+  fn add(self: &uni, v: u64, bits: u32) inline {
     acc = acc | ((v & ((1u64 << u64.from(bits)) - 1u64)) << u64.from(n));
     n = n + bits;
   }
 
   // Stores the container and moves past its complete bytes (n goes to 0-7)
-  fn flush(self: &mut) inline {
+  fn flush(self: &uni) inline {
     mem.writeRaw[u64](w as *u64, acc);
     w = w + usize.from(n >> 3u32);
     acc = acc >> u64.from(n & 248u32);
@@ -100,7 +100,7 @@ struct BitRun {
 
   // Ends the stream (the closing 1 bit, zero padding to a byte) and gives
   // the bytes to 'out', which is where they were written
-  fn finish(self: &mut, out: &mut List[u8]) {
+  fn finish(self: &uni, out: &uni List[u8]) {
     self.put(1u64, 1u32);
     if n > 0u32 { w = w + 1usize; }
     out.appendSlice(mem.sliceFromParts[u8](start, w - start));
@@ -136,7 +136,7 @@ fn fseTableLog(maxLog: u32, total: u32, maxSym: usize) u32 {
 // present, 'total' in all) summing to 2^log: each count scaled and rounded,
 // every symbol present given at least 1, and the difference to 2^log given
 // to (or taken one at a time from) the largest
-fn normalize(count: &Array[u32], maxSym: usize, total: u32, log: u32, norm: &mut List[i16]) {
+fn normalize(count: &Array[u32], maxSym: usize, total: u32, log: u32, norm: &uni List[i16]) {
   norm.clear();
   let size = 1u64 << u64.from(log);
   var sum = 0i64;
@@ -172,7 +172,7 @@ fn normalize(count: &Array[u32], maxSym: usize, total: u32, log: u32, norm: &mut
 
 // Appends the FSE table description of 'norm' at accuracy 'log' (RFC 8878
 // section 4.1.1; the reference's FSE_writeNCount): what readNCount reads
-fn writeNCount(out: &mut List[u8], norm: &Array[i16], log: u32) {
+fn writeNCount(out: &uni List[u8], norm: &Array[i16], log: u32) {
   var bw = BitOut.make();
   bw.put(out, u64.from(log - 5u32), 4u32);
   let size = 1i32 << i32.from(log);
@@ -228,7 +228,7 @@ struct FseEnc is Default {
 
   // The table of a distribution (counts of -1 are "less than 1"), spread as
   // the decoder's FseTable.build spreads it
-  fn build(self: &mut, norm: &Array[i16], log: u32) {
+  fn build(self: &uni, norm: &Array[i16], log: u32) {
     rle = false;
     self.log = log;
     let size = 1u32 << log;
@@ -312,7 +312,7 @@ struct FseEnc is Default {
   // The table of one symbol that always repeats: one state, 0, and cells
   // that write no bits and lead back to it, so the sequence loop needs no
   // test for the table being RLE
-  fn setRle(self: &mut) {
+  fn setRle(self: &uni) {
     rle = true;
     log = 0u32;
     states.clear();
@@ -333,7 +333,7 @@ struct FseEnc is Default {
 
   // Encodes 'sym' from 'state': writes the state's low bits and answers the
   // state to go on from
-  fn encode(self: &, bw: &mut BitOut, out: &mut List[u8], state: u32, sym: usize) u32 {
+  fn encode(self: &, bw: &uni BitOut, out: &uni List[u8], state: u32, sym: usize) u32 {
     if rle { return 0u32; }
     let nb = (state + *deltaBits[sym]) >> 16u32;
     bw.put(out, u64.from(state), nb);
@@ -341,7 +341,7 @@ struct FseEnc is Default {
   }
 
   // 'encode' for a BitRun
-  fn encodeRun(self: &, bw: &mut BitRun, state: u32, sym: usize) u32 inline {
+  fn encodeRun(self: &, bw: &uni BitRun, state: u32, sym: usize) u32 inline {
     if rle { return 0u32; }
     let c = *cell[sym];
     let nb = (state + u32.from(c & 0xFFFFFFFFu64)) >> 16u32;
@@ -350,12 +350,12 @@ struct FseEnc is Default {
   }
 
   // 'flush' for a BitRun
-  fn flushRun(self: &, bw: &mut BitRun, state: u32) {
+  fn flushRun(self: &, bw: &uni BitRun, state: u32) {
     if !rle { bw.put(u64.from(state), log); }
   }
 
   // The final state, which the decoder reads first
-  fn flush(self: &, bw: &mut BitOut, out: &mut List[u8], state: u32) {
+  fn flush(self: &, bw: &uni BitOut, out: &uni List[u8], state: u32) {
     if !rle { bw.put(out, u64.from(state), log); }
   }
 }
@@ -364,7 +364,7 @@ struct FseEnc is Default {
 
 // The first pass of HufEnc.lengths' radix sort: the symbols 0 to 'maxSym' with a count, as count << 16 | symbol,
 // placed by the count's low 6 bits at the positions 'at' holds for them (digits 0 to 63)
-fn radixFirst(count: &List[u32], maxSym: usize, dst: &mut List[u64], at: &mut List[u32]) {
+fn radixFirst(count: &List[u32], maxSym: usize, dst: &uni List[u64], at: &uni List[u32]) {
   var s = 0usize;
   while s <= maxSym {
     let c = *count[s];
@@ -379,7 +379,7 @@ fn radixFirst(count: &List[u32], maxSym: usize, dst: &mut List[u64], at: &mut Li
 }
 
 // A later pass: the entries of 'src' in order, placed by the 6 bits at 'shift' (counters from 'base' in 'at')
-fn radixPass(src: &List[u64], dst: &mut List[u64], at: &mut List[u32], base: usize, shift: u64) {
+fn radixPass(src: &List[u64], dst: &uni List[u64], at: &uni List[u32], base: usize, shift: u64) {
   let n = src.len();
   var i = 0usize;
   while i < n {
@@ -458,7 +458,7 @@ struct HufEnc is Default {
   }
 
   // The block just written is kept: if it carried a tree, that is now the table to repeat
-  fn keep(self: &mut) {
+  fn keep(self: &uni) {
     if pending {
       prevPk.clear();
       prevPk.appendSlice(pk.view());
@@ -469,7 +469,7 @@ struct HufEnc is Default {
   }
 
   // Counts the bytes of 'lits'; answers how many distinct ones there are
-  fn histogram(self: &mut, lits: &Array[u8]) usize {
+  fn histogram(self: &uni, lits: &Array[u8]) usize {
     count.clear();
     count.resize(256usize, 0u32);
     let c = count.viewMut();
@@ -495,7 +495,7 @@ struct HufEnc is Default {
   // The code for the counts (two or more symbols present): lengths of at
   // most 'maxBits', then the canonical codes. The tree is built once; a
   // longest length over 'maxBits' is cut back in place (limitHeight).
-  fn build(self: &mut, maxBits: u32) {
+  fn build(self: &uni, maxBits: u32) {
     let longest = self.lengths();
     if longest > maxBits { self.limitHeight(maxBits); }
     self.setLens();
@@ -509,7 +509,7 @@ struct HufEnc is Default {
   // moves the deepest leaf above maxBits one level down and a maxBits leaf up
   // beside it (the sum falls by exactly 1), until it is exactly 2^maxBits. The
   // depths are then dealt out again, the deepest to the fewest.
-  fn limitHeight(self: &mut, maxBits: u32) {
+  fn limitHeight(self: &uni, maxBits: u32) {
     let m = order.len();
     let mb = usize.from(maxBits);
     nlev.clear();
@@ -548,7 +548,7 @@ struct HufEnc is Default {
   }
 
   // The length of each symbol, from the depths of the sorted leaves
-  fn setLens(self: &mut) {
+  fn setLens(self: &uni) {
     lens.clear();
     lens.resize(maxSym + 1usize, 0u8);
     lenCount.clear();
@@ -567,7 +567,7 @@ struct HufEnc is Default {
 
   // Huffman's lengths for the counts, by the two-queue merge: the leaves sorted
   // by count, the merged nodes made in order of weight. Answers the longest.
-  fn lengths(self: &mut) u32 {
+  fn lengths(self: &uni) u32 {
     // By count, then by symbol: each entry is count << 16 | symbol, so its natural order is that order. A stable
     // radix sort on the count (6 bits a pass, the symbols already in order) gives it; the digit counts of all
     // passes come from one look at the counts
@@ -616,17 +616,17 @@ struct HufEnc is Default {
       }
       order.resize(m, 0u64);
       if np == 1usize {
-        radixFirst(&count, maxSym, &mut order, &mut digits);
+        radixFirst(&count, maxSym, &uni order, &uni digits);
       } else {
         swap.clear();
         swap.resize(m, 0u64);
         if np == 2usize {
-          radixFirst(&count, maxSym, &mut swap, &mut digits);
-          radixPass(&swap, &mut order, &mut digits, 64usize, 22u64);
+          radixFirst(&count, maxSym, &uni swap, &uni digits);
+          radixPass(&swap, &uni order, &uni digits, 64usize, 22u64);
         } else {
-          radixFirst(&count, maxSym, &mut order, &mut digits);
-          radixPass(&order, &mut swap, &mut digits, 64usize, 22u64);
-          radixPass(&swap, &mut order, &mut digits, 128usize, 28u64);
+          radixFirst(&count, maxSym, &uni order, &uni digits);
+          radixPass(&order, &uni swap, &uni digits, 64usize, 22u64);
+          radixPass(&swap, &uni order, &uni digits, 128usize, 28u64);
         }
       }
     }
@@ -693,7 +693,7 @@ struct HufEnc is Default {
   // weight w (tableLog + 1 - its length) takes 2^(w - 1) entries, weight 1
   // first, each weight's symbols in order; its code is where its entries
   // start, shifted down by (w - 1)
-  fn assignCodes(self: &mut) {
+  fn assignCodes(self: &uni) {
     // (setLens has set tableLog, the longest length, and counted the symbols of each length in lenCount)
     rankStart.clear();
     rankStart.resize(usize.from(tableLog) + 2usize, 0u32);
@@ -730,7 +730,7 @@ struct HufEnc is Default {
   // symbols 0 to maxSym - 1 (the last one's is implied), FSE-coded when that
   // is smaller, else 4 bits each. false when it cannot be described: more
   // than 128 weights that FSE does not shrink.
-  fn writeTree(self: &mut, out: &mut List[u8]) bool {
+  fn writeTree(self: &uni, out: &uni List[u8]) bool {
     let n = maxSym;
     wts.clear();
     var s = 0usize;
@@ -765,7 +765,7 @@ struct HufEnc is Default {
   // byte (filled in by the caller), the table description, then the weights
   // by two states taking turns, as HufTable.read decodes them. false when
   // FSE does not apply: one weight value only, or each value once.
-  fn fseWeights(self: &mut, out: &mut List[u8]) bool {
+  fn fseWeights(self: &uni, out: &uni List[u8]) bool {
     let n = wts.len();
     wcount.clear();
     wcount.resize(usize.from(tableLog) + 1usize, 0u32);
@@ -785,7 +785,7 @@ struct HufEnc is Default {
     }
     if maxCount == u32.from(n) || maxCount == 1u32 { return false; }
     let log = fseTableLog(6u32, u32.from(n), maxW);
-    normalize(wcount.view(), maxW, u32.from(n), log, &mut wnorm);
+    normalize(wcount.view(), maxW, u32.from(n), log, &uni wnorm);
     out.push(0u8);
     writeNCount(out, wnorm.view(), log);
     wfse.build(wnorm.view(), log);
@@ -800,22 +800,22 @@ struct HufEnc is Default {
       k -= 1usize;
       let w = usize.from(*wts[k]);
       if k % 2usize == 0usize {
-        s1 = if first1 {wfse.first(w)} else {wfse.encode(&mut bw, out, s1, w)};
+        s1 = if first1 {wfse.first(w)} else {wfse.encode(&uni bw, out, s1, w)};
         first1 = false;
       } else {
-        s2 = if first2 {wfse.first(w)} else {wfse.encode(&mut bw, out, s2, w)};
+        s2 = if first2 {wfse.first(w)} else {wfse.encode(&uni bw, out, s2, w)};
         first2 = false;
       }
     }
-    wfse.flush(&mut bw, out, s2);
-    wfse.flush(&mut bw, out, s1);
+    wfse.flush(&uni bw, out, s2);
+    wfse.flush(&uni bw, out, s1);
     bw.close(out);
     true
   }
 
   // Appends one Huffman stream of lits[from, to): the last literal first,
   // so the decoder, reading backward, meets the first one first
-  fn encodeStream(self: &, lits: &Array[u8], from: usize, to: usize, out: &mut List[u8], tbl: &List[u32], log: u32) {
+  fn encodeStream(self: &, lits: &Array[u8], from: usize, to: usize, out: &uni List[u8], tbl: &List[u32], log: u32) {
     if from > to || to > lits.len { panic("zstd: a literal stream lies outside the literals"); }
     // The table is read by pointer: a byte indexes it, so the 256 entries, checked here once, cover every access
     if tbl.len() != 256usize { panic("zstd: the literal code table is not 256 entries"); }

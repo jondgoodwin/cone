@@ -101,7 +101,7 @@ pub struct Compressor {
   // Appends input. It is copied, so the caller's bytes are its own again at
   // once. Feed in pieces of any size; pull until NeedInput before feeding the
   // next, or the input piles up. Bytes fed after 'finish' are ignored.
-  pub fn feed(self: &mut, chunk: &Array[u8]) {
+  pub fn feed(self: &uni, chunk: &Array[u8]) {
     if finishing { return; }
     xxh.update(chunk, 0usize, chunk.len);
     inTotal = inTotal + u64.from(chunk.len);
@@ -110,7 +110,7 @@ pub struct Compressor {
 
   // Says that no more input will come; the frame is then completed by
   // pulling until Done
-  pub fn finish(self: &mut) { finishing = true; }
+  pub fn finish(self: &uni) { finishing = true; }
 
   // The Transform's 'failure': a compressor never fails, so always None
   // (barring the output's memory being refused: then Failed, and a TooLarge)
@@ -136,7 +136,7 @@ pub struct Compressor {
   // (more is ready; pull again) or Done. A block's output comes whole when
   // the block is written, so the output lags the input by up to 128 KiB; the
   // room bounds what one pull hands over, not what the compressor holds.
-  pub fn pullBuf overload pull(self: &mut, dest: &mut IoBuf) Status {
+  pub fn pullBuf overload pull(self: &uni, dest: &uni IoBuf) Status {
     let room = dest.room();
     let n = self.ready(room);
     if out.starved() { return Status.Failed; }
@@ -158,7 +158,7 @@ pub struct Compressor {
 
   // Works until 'max' bytes of output are waiting or the data runs out: how
   // many are waiting to be handed over, at most 'max'
-  fn ready(self: &mut, max: usize) usize {
+  fn ready(self: &uni, max: usize) usize {
     while out.len() < max && !done && !out.starved() {
       if !self.step() { break; }
     }
@@ -170,7 +170,7 @@ pub struct Compressor {
   // for: what the pull answers. With the room used up to the last byte it
   // cannot tell whether a block is ready to write, since it writes only as far
   // as the room asks, so it says MoreOutput and the next pull finds out
-  fn delivered(self: &mut, n: usize, max: usize) Status {
+  fn delivered(self: &uni, n: usize, max: usize) Status {
     outTotal = outTotal + u64.from(n);
     if out.len() > 0usize { return Status.MoreOutput; }
     if done { return Status.Done; }
@@ -179,7 +179,7 @@ pub struct Compressor {
   }
 
   // One block, if one can be written; false when it needs more input
-  fn step(self: &mut) bool {
+  fn step(self: &uni) bool {
     if done { return false; }
     let avail = buf.asRef().unwrap().len() - cur;
     if !finishing && avail <= blockSizeMax() { return false; }
@@ -198,7 +198,7 @@ pub struct Compressor {
   }
 
   // After a block: if it was the last, the frame's checksum
-  fn endBlock(self: &mut, last: bool) {
+  fn endBlock(self: &uni, last: bool) {
     if last {
       out.putUintLE(xxh.digest() & 0xFFFFFFFFu64, 4usize);
       done = true;
@@ -212,7 +212,7 @@ pub struct Compressor {
   // log of the size (at least 10), the double-fast matcher's 5-byte table
   // at most that log. An input of 128 KiB or less is always known by its
   // first block, so its bytes still do not depend on how it was cut.
-  fn tables(self: &mut, zero: u8) {
+  fn tables(self: &uni, zero: u8) {
     var longLog = par.longLog;
     var shortLog = par.shortLog;
     if finishing && inTotal < (1u64 << u64.from(par.windowLog)) {
@@ -234,7 +234,7 @@ pub struct Compressor {
   // the size known and no larger than the window, a single-segment frame
   // (no window descriptor; the content size is the window); else the
   // level's window, and the size if known.
-  fn header(self: &mut) {
+  fn header(self: &uni) {
     started = true;
     out.putUintLE(0xFD2FB528u64, 4usize);
     let known = finishing;
@@ -258,7 +258,7 @@ pub struct Compressor {
 
   // The block of the next n bytes of input; src holds the input, from the
   // byte 0 that 'cur' counts from
-  fn block(self: &mut, src: &Array[u8], n: usize, last: bool) {
+  fn block(self: &uni, src: &Array[u8], n: usize, last: bool) {
     let start = cur;
     let end = cur + n;
     let lastBit = if last {1u32} else {0u32};
@@ -278,14 +278,14 @@ pub struct Compressor {
         seqs.clear();
         let window = 1usize << usize.from(par.windowLog);
         if par.longLog == 0u32 {
-          matchFast(src, start, end, window, par.shortLog, par.minMatch, &mut shortT, &mut shortG, &mut work, &mut seqs);
+          matchFast(src, start, end, window, par.shortLog, par.minMatch, &uni shortT, &uni shortG, &uni work, &uni seqs);
         } else {
-          matchDouble(src, start, end, window, par.longLog, par.shortLog, &mut longT, &mut shortT,
-            &mut longG, &mut shortG, &mut work, &mut seqs);
+          matchDouble(src, start, end, window, par.longLog, par.shortLog, &uni longT, &uni shortT,
+            &uni longG, &uni shortG, &uni work, &uni seqs);
         }
         blk.clear();
-        writeLiterals(&seqs.lits.view()[0usize ..< seqs.nlit], &mut enc.huf, &mut blk);
-        writeSequences(&seqs, &mut enc, &mut blk);
+        writeLiterals(&seqs.lits.view()[0usize ..< seqs.nlit], &uni enc.huf, &uni blk);
+        writeSequences(&seqs, &uni enc, &uni blk);
         let size = blk.len();
         if size + minGain(n) < n {
           coded = true;
@@ -311,7 +311,7 @@ pub struct Compressor {
   // 'cur'), once that is at least as much as is kept, so each byte is moved
   // at most once; the tables' positions move down with it (a position
   // dropped becomes 0, which no match is taken from unless its bytes match)
-  fn slide(self: &mut) {
+  fn slide(self: &uni) {
     let b = buf.asMut().unwrap();
     let drop = self.slideDrop(b.len());
     if drop == 0usize { return; }
@@ -334,11 +334,11 @@ pub struct Compressor {
 
   // The first 'drop' bytes of input are gone: positions move down with them
   // ('zero': the tag of the first 4 bytes of the input left, for the slots dropped)
-  fn slid(self: &mut, drop: usize, zero: u8) {
+  fn slid(self: &uni, drop: usize, zero: u8) {
     base = base + u64.from(drop);
     cur = cur - drop;
-    shiftDown(&mut longT, &mut longG, drop, zero);
-    shiftDown(&mut shortT, &mut shortG, drop, zero);
+    shiftDown(&uni longT, &uni longG, drop, zero);
+    shiftDown(&uni shortT, &uni shortG, drop, zero);
   }
 
   // -------- one-shot use --------
@@ -350,7 +350,7 @@ pub struct Compressor {
   // pulling to the end. 'off' is the part of data dropped, as 'slide' drops
   // the front of 'buf'. False if the output's memory was refused (what is in
   // 'result' is then not the frame).
-  fn runBorrowed(self: &mut, data: &Array[u8], result: &mut List[u8]) bool {
+  fn runBorrowed(self: &uni, data: &Array[u8], result: &uni List[u8]) bool {
     xxh.update(data, 0usize, data.len);
     inTotal = u64.from(data.len);
     finishing = true;
@@ -389,7 +389,7 @@ pub struct Compressor {
     true
   }
 
-  fn drainAll(self: &mut, result: &mut List[u8]) bool {
+  fn drainAll(self: &uni, result: &uni List[u8]) bool {
     if out.starved() { return false; }
     // Taken a buffer at a time and appended as a slice copy. Draining into a resized List instead pays a
     // zero-fill and a byte copy of the same size (19 of 148 ms at level 1 on the binary 32 MiB).
@@ -424,7 +424,7 @@ fn zeroTag(b: &Array[u8]) u8 {
 }
 
 // Every position in 't' moved down by 'd', those before it to 0
-fn shiftDown(t: &mut List[u32], tags: &mut List[u8], d: usize, zero: u8) {
+fn shiftDown(t: &uni List[u32], tags: &uni List[u8], d: usize, zero: u8) {
   let v = t.viewMut();
   let g = tags.viewMut();
   let dd = u32.from(if d > 0xFFFFFFFFusize {0xFFFFFFFFusize} else {d});
