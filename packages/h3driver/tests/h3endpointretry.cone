@@ -2,7 +2,7 @@
 // real sockets that never read their answers: loopback cannot forge an address, and a source that ignores its
 // Retry is what a forged one is to the server.
 //   1. a quiet server sends no Retry
-//   2. 150, then 2,000, Initials from as many addresses, then a real client: the floods hold only half the
+//   2. 150, then 2,000, Initials (from up to 500 addresses), then a real client: the floods hold only half the
 //      handshaking places, and the client, which goes through a Retry itself, is answered within 1 s (without
 //      the Retry it waits out the 10 s handshake deadline: row 812)
 //   3. a token replayed from another address is refused, the same token from its own address is accepted; a
@@ -208,7 +208,11 @@ actor Flooder {
   pub async fn flood(self, con: Arc[imm, Uni[H3Connector]], to: SocketAddr, count: u32, distinct: bool, var done: OneshotSender[u32]) {
     var sent = 0u32;
     var i = 0u32;
-    while i < count {
+    // at most 500 sockets, each sending its share: Linux gives a process 1024 descriptors
+    var sockets = count;
+    if sockets > 500u32 {sockets = 500u32;}
+    let share = count / sockets;
+    while i < sockets {
       var from = SocketAddr.localhost(0u16);
       if distinct {
         from = SocketAddr.v4(127u8, 1u8, u8.from((i / 250u32) & 255u32), u8.from(1u32 + i % 250u32), 0u16);
@@ -221,16 +225,20 @@ actor Flooder {
             case let Ok(a) {bound = a;}
             case let Err(e) {}
           }
-          var client = match con.connect("localhost", bound, to, Instant.now()) {
-            case var Ok(c) {c}
-            case let Err(f) {continue;}
-          };
-          match client.takeDatagram(Instant.now()) {
-            case var Some(b) {
-              let r = await s.sendTo(to, b);
-              sent = sent + 1u32;
+          var k = 0u32;
+          while k < share {
+            k = k + 1u32;
+            var client = match con.connect("localhost", bound, to, Instant.now()) {
+              case var Ok(c) {c}
+              case let Err(f) {continue;}
+            };
+            match client.takeDatagram(Instant.now()) {
+              case var Some(b) {
+                let r = await s.sendTo(to, b);
+                sent = sent + 1u32;
+              }
+              case is None[IoBuf] {}
             }
-            case is None[IoBuf] {}
           }
           socks.push(s);
         }
