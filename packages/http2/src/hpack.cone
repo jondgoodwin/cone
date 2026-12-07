@@ -195,7 +195,7 @@ pub fn encodeInteger(out: &mut List[u8], flags: u8, prefixBits: u32, value: u64)
 // past it: the value, or why not -- the block ends inside it, or it is past
 // maxInteger (which also bounds how many continuation bytes are read, so a
 // run of 0x80 bytes cannot go on)
-pub fn decodeInteger(src: &Array[u8], pos: &mut usize, prefixBits: u32) Result[u64, &str] {
+pub fn decodeInteger(src: &Array[u8], pos: &uni usize, prefixBits: u32) Result[u64, &str] {
   if *pos >= src.len {return Err[u64, &str]("an integer is cut off by the block's end");}
   let max = (1u64 << u64.from(prefixBits)) - 1u64;
   var v = u64.from(src[*pos]) & max;
@@ -222,7 +222,7 @@ pub fn decodeInteger(src: &Array[u8], pos: &mut usize, prefixBits: u32) Result[u
 // Append s as a string literal: Huffman-coded when 'huffman' is asked and
 // that is no longer (as the RFC's examples choose at equal lengths), raw
 // otherwise and when s is empty
-pub fn encodeString(out: &mut List[u8], s: &Array[u8], huffman: bool) {
+pub fn encodeString(out: &uni List[u8], s: &Array[u8], huffman: bool) {
   if huffman && s.len > 0usize {
     let n = huffmanEncodedLen(s);
     if n <= s.len {
@@ -251,7 +251,7 @@ pub enum StringStatus {
 // refused from its length alone, before a byte of it is copied; a Huffman
 // string as its decoding passes the limit. 'why' is set to the reason when
 // it is Malformed
-pub fn decodeString(src: &Array[u8], pos: &mut usize, limit: usize, out: &mut List[u8], why: &mut &str) StringStatus {
+pub fn decodeString(src: &Array[u8], pos: &uni usize, limit: usize, out: &mut List[u8], why: &mut &str) StringStatus {
   if *pos >= src.len {
     *why = "a string is cut off by the block's end";
     return StringStatus.Malformed;
@@ -300,13 +300,13 @@ pub enum Indexing {
 
 // Append an indexed field: the entry at index, 1 to 61 the static table's,
 // 62 on the dynamic table's, newest first
-pub fn encodeIndexed(out: &mut List[u8], index: usize) {
+pub fn encodeIndexed(out: &uni List[u8], index: usize) {
   encodeInteger(out, 0x80u8, 7u32, u64.from(index));
 }
 
 // Append a literal field: the name the entry at nameIndex has, or, for a
 // nameIndex of 0, the name given; then the value
-pub fn encodeLiteral(out: &mut List[u8], how: Indexing, nameIndex: usize, name: &Array[u8], value: &Array[u8], huffman: bool) {
+pub fn encodeLiteral(out: &uni List[u8], how: Indexing, nameIndex: usize, name: &Array[u8], value: &Array[u8], huffman: bool) {
   if how == Indexing.Incremental {encodeInteger(out, 0x40u8, 6u32, u64.from(nameIndex));}
   else if how == Indexing.Never {encodeInteger(out, 0x10u8, 4u32, u64.from(nameIndex));}
   else {encodeInteger(out, 0u8, 4u32, u64.from(nameIndex));}
@@ -315,7 +315,7 @@ pub fn encodeLiteral(out: &mut List[u8], how: Indexing, nameIndex: usize, name: 
 }
 
 // Append a dynamic table size update
-pub fn encodeSizeUpdate(out: &mut List[u8], size: usize) {
+pub fn encodeSizeUpdate(out: &uni List[u8], size: usize) {
   encodeInteger(out, 0x20u8, 5u32, u64.from(size));
 }
 
@@ -424,7 +424,7 @@ pub struct DynamicTable {
 
   // Add an entry, evicting the oldest to make room; one larger than the
   // maximum size empties the table and is not added (section 4.4)
-  pub fn add(self: &mut, name: String, value: String) {
+  pub fn add(self: &uni, name: String, value: String) {
     self.addBytes(name.view(), value.view());
   }
 
@@ -634,7 +634,7 @@ pub struct HpackDecoder {
   // Our SETTINGS_HEADER_TABLE_SIZE, headerTableSize, has been sent: from now
   // on the peer may raise its table to it, since it may read the SETTINGS
   // before we see its ACK
-  pub fn settingSent(self: &mut) {
+  pub fn settingSent(self: &uni) {
     if cfg.headerTableSize > allowed {allowed = cfg.headerTableSize;}
   }
 
@@ -650,8 +650,8 @@ pub struct HpackDecoder {
   // list's size, or why not (see the package's header, HPACK ERRORS). On an
   // error, out is as it was
   pub fn decode(self: &mut, block: &Array[u8], out: &mut List[HeaderField]) Result[usize, HpackError] {
-    if failed {return self.refuse(out, out.len(), HpackErrorKind.Malformed, "an earlier block failed: the table is lost");}
     let start = out.len();
+    if failed {return self.refuse(out, start, HpackErrorKind.Malformed, "an earlier block failed: the table is lost");}
     var pos = 0usize;
     var total = 0usize;       // the list's size so far
     var over = false;         // past maxHeaderListSize: decoded, not kept
@@ -662,7 +662,7 @@ pub struct HpackDecoder {
         // A dynamic table size update: only before the first field
         if fields {return self.refuse(out, start, HpackErrorKind.Malformed, "a table size update after a field");}
         var n = 0usize;
-        match decodeInteger(block, &mut pos, 5u32) {
+        match decodeInteger(block, &uni pos, 5u32) {
           case let Ok(v) {n = usize.from(v);}
           case let Err(e) {return self.refuse(out, start, HpackErrorKind.Malformed, e);}
         }
@@ -676,7 +676,7 @@ pub struct HpackDecoder {
       if (b & 0x80u8) != 0u8 {
         // An indexed field: its size is known before anything is copied
         var index = 0usize;
-        match decodeInteger(block, &mut pos, 7u32) {
+        match decodeInteger(block, &uni pos, 7u32) {
           case let Ok(v) {index = usize.from(v);}
           case let Err(e) {return self.refuse(out, start, HpackErrorKind.Malformed, e);}
         }
@@ -700,7 +700,7 @@ pub struct HpackDecoder {
       let incremental = (b & 0xC0u8) == 0x40u8;
       let never = (b & 0xF0u8) == 0x10u8;
       var nameIndex = 0usize;
-      match decodeInteger(block, &mut pos, if incremental {6u32} else {4u32}) {
+      match decodeInteger(block, &uni pos, if incremental {6u32} else {4u32}) {
         case let Ok(v) {nameIndex = usize.from(v);}
         case let Err(e) {return self.refuse(out, start, HpackErrorKind.Malformed, e);}
       }
@@ -709,7 +709,7 @@ pub struct HpackDecoder {
       var why = "";
       if nameIndex == 0usize {
         let budget = self.budget(total);
-        let st = decodeString(block, &mut pos, budget, &mut name, &mut why);
+        let st = decodeString(block, &uni pos, budget, &mut name, &mut why);
         if st == StringStatus.Malformed {return self.refuse(out, start, HpackErrorKind.Malformed, why);}
         if st == StringStatus.TooLong {return self.abandon(out, start);}
       } else {
@@ -722,7 +722,7 @@ pub struct HpackDecoder {
         }
       }
       let budget = self.budget(total + name.len());
-      let st = decodeString(block, &mut pos, budget, &mut value, &mut why);
+      let st = decodeString(block, &uni pos, budget, &mut value, &mut why);
       if st == StringStatus.Malformed {return self.refuse(out, start, HpackErrorKind.Malformed, why);}
       if st == StringStatus.TooLong {return self.abandon(out, start);}
       total = total + name.len() + value.len() + entryOverhead;

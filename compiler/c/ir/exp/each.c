@@ -101,7 +101,102 @@ static INode *eachBreakIf(INode *cond, BlockNode *loop, BlockNode *elseblk, INod
 //   { let m = cursor.next();
 //     if m is Some { let s = [Some]m; s } else if m is None { break } }
 // 'scope' is that block's.
-static INode *eachNextItem(INode *cursor, BlockNode *loop, BlockNode *elseblk, uint16_t scope, int awaited, INode *lexnode) {
+//
+// A cursor of a generator that ends with a value answers core's GeneratorStep
+// instead: 'Yielded' is the item, and anything else leaves the loop, through its
+// 'else' where there is one (eachEndBind gives its 'let end'):
+//   { let m = cursor.next();
+//     if m is Yielded { let s = [Yielded]m; s } else { break } }
+
+// A test of the matched step, 'm is Name'
+static CastNode *eachIsStep(VarDclNode *matched, Name *name, INode **patternp, INode *lexnode) {
+    NameUseNode *pattern = newNameUseFromLex(name, lexnode);
+    castPatternMark((INode*)pattern);
+    CastNode *is = newIsNode(eachUse(matched, lexnode), (INode*)pattern);
+    inodeLexCopy((INode*)is, lexnode);
+    if (patternp)
+        *patternp = (INode*)pattern;
+    return is;
+}
+
+// A block binding what the matched variant holds, in a variable of its own, and
+// answering it. The 'is' test and the conversion binding the variable share one
+// type node, whose name is looked up among the matched value's variants. The
+// binding has a name of its own (one the reader cannot write), unlike the
+// matched value's variable: a move out of it is marked where it happens, as a
+// named binding's is, and that mark is what tells the matched value's drop flag
+static BlockNode *eachBindStep(VarDclNode *matched, INode *pattern, uint16_t scope, VarDclNode **boundp, INode *lexnode) {
+    CastNode *cast = newConvCastNode(eachUse(matched, lexnode), pattern);
+    inodeLexCopy((INode*)cast, lexnode);
+    cast->flags |= FlagMatchBind;
+    static Name *boundName = NULL;
+    if (boundName == NULL)
+        boundName = nametblFind("-some", 5);
+    VarDclNode *bound = eachVar(immPerm, (INode*)cast, scope, lexnode);
+    bound->namesym = boundName;
+    BlockNode *arm = newBlockNode();
+    inodeLexCopy((INode*)arm, lexnode);
+    nodesAdd(&arm->stmts, (INode*)bound);
+    if (boundp)
+        *boundp = bound;
+    else
+        // The variant is declared as a type, so the binding holds the value itself
+        nodesAdd(&arm->stmts, eachUse(bound, lexnode));
+    return arm;
+}
+
+static INode *eachVariant(INode *enumdcl, Name *name);
+
+// Give an 'else let end' its value, from the step the walk stopped on: the
+// Option of what an 'Ended' holds, 'None' for a walk that stopped without one
+//   let end = if m is Ended { let e = [Ended]m; Some(e) } else { None };
+static void eachEndBind(TypeCheckState *pstate, BlockNode *elseblk, VarDclNode *matched, INode *stepenum, uint16_t scope, INode *lexnode) {
+    VarDclNode *end = (VarDclNode*)nodesGet(elseblk->stmts, 0);
+    Name *endedName = nametblFind("Ended", 5);
+    INode *ended = eachVariant(stepenum, endedName);
+    FieldDclNode *held = ended ? structTypeVariantField((StructNode*)ended) : NULL;
+    ModuleNode *core = dclInfoGetModule(stepenum);
+    INode *optiondcl = core ? namespaceFind(&core->namespace, optionName) : NULL;
+    if (held == NULL || optiondcl == NULL) {
+        errorUnreachable(lexnode, "a generator's step with no 'Ended' to bind, or a core with no Option");
+        return;
+    }
+    // Option[E]
+    FnCallNode *optuse = newFnCallNode(newNameUseFromDclNode(optiondcl, lexnode), 1);
+    optuse->flags |= FlagIndex;
+    inodeLexCopy((INode*)optuse, lexnode);
+    nodesAdd(&optuse->args, held->vtype);
+    INode *opttype = (INode*)optuse;
+    if (itypeTypeCheck(pstate, &opttype) == 0)
+        return;
+    INode *option = itypeGetTypeDcl(opttype);
+    INode *some = eachVariant(option, someName);
+    INode *none = eachVariant(option, noneName);
+    if (some == NULL || none == NULL) {
+        errorUnreachable(lexnode, "an Option with no Some or None");
+        return;
+    }
+
+    INode *isendedpat;
+    CastNode *isended = eachIsStep(matched, endedName, &isendedpat, lexnode);
+    VarDclNode *bound;
+    BlockNode *arm = eachBindStep(matched, isendedpat, scope, &bound, lexnode);
+    nodesAdd(&arm->stmts, propagateWrap((StructNode*)some, eachUse(bound, lexnode), lexnode));
+    BlockNode *other = newBlockNode();
+    inodeLexCopy((INode*)other, lexnode);
+    nodesAdd(&other->stmts, propagateWrap((StructNode*)none, NULL, lexnode));
+
+    IfNode *ifnode = newIfNode();
+    inodeLexCopy((INode*)ifnode, lexnode);
+    nodesAdd(&ifnode->condblk, (INode*)isended);
+    nodesAdd(&ifnode->condblk, (INode*)arm);
+    nodesAdd(&ifnode->condblk, elseCond);
+    nodesAdd(&ifnode->condblk, (INode*)other);
+    end->vtype = opttype;
+    end->value = (INode*)ifnode;
+}
+
+static INode *eachNextItem(TypeCheckState *pstate, INode *cursor, BlockNode *loop, BlockNode *elseblk, uint16_t scope, int awaited, INode *stepenum, INode *lexnode) {
     BlockNode *blk = newBlockNode();
     inodeLexCopy((INode*)blk, lexnode);
     INode *step = (INode*)eachCall(cursor, nextName, lexnode);
@@ -113,6 +208,23 @@ static INode *eachNextItem(INode *cursor, BlockNode *loop, BlockNode *elseblk, u
     }
     VarDclNode *matched = eachVar(immPerm, step, scope, lexnode);
     nodesAdd(&blk->stmts, (INode*)matched);
+
+    if (stepenum != NULL) {
+        INode *pattern;
+        CastNode *isitem = eachIsStep(matched, nametblFind("Yielded", 7), &pattern, lexnode);
+        BlockNode *item = eachBindStep(matched, pattern, (uint16_t)(scope + 1), NULL, lexnode);
+        BlockNode *over = eachLeave(loop, elseblk, lexnode);
+        if (elseblk != NULL && (elseblk->flags & FlagElseEnd))
+            eachEndBind(pstate, elseblk, matched, stepenum, (uint16_t)(scope + 2), lexnode);
+        IfNode *ifstep = newIfNode();
+        inodeLexCopy((INode*)ifstep, lexnode);
+        nodesAdd(&ifstep->condblk, (INode*)isitem);
+        nodesAdd(&ifstep->condblk, (INode*)item);
+        nodesAdd(&ifstep->condblk, elseCond);
+        nodesAdd(&ifstep->condblk, (INode*)over);
+        nodesAdd(&blk->stmts, (INode*)ifstep);
+        return (INode*)blk;
+    }
 
     // The 'is' test and the conversion binding the variable share one type node,
     // whose name is looked up among the matched Option's variants
@@ -190,7 +302,7 @@ static int eachRecheckable(INode *node) {
 }
 
 // Is this type an instance of the struct of this name that core declares?
-static int eachIsCore(INode *type, char *name, size_t len) {
+int eachIsCore(INode *type, char *name, size_t len) {
     if (type->tag != StructTag || ((StructNode*)type)->namesym != nametblFind(name, (uint32_t)len))
         return 0;
     ModuleNode *mod = dclInfoGetModule(type);
@@ -241,14 +353,25 @@ static INode *eachVariant(INode *enumdcl, Name *name) {
 // *itemp to the payload's type where it could be read, and leaves it NULL where
 // the signature is not settled enough to say (the loop is then built, and what
 // is wrong shows where it is checked).
-static int eachCheckItem(INode *cursortype, uint32_t nvars, INode *lexnode, INode *varnode, INode **itemp) {
+static int eachCheckItem(INode *cursortype, uint32_t nvars, INode *lexnode, INode *varnode, INode **itemp, INode **stepp) {
     *itemp = NULL;
+    *stepp = NULL;
     FnDclNode *nextfn = eachMethod(cursortype, nextName);
     INode *answer = nextfn ? eachAnswer(nextfn) : NULL;
+    // A signature not settled yet is settled here: which kind of step the cursor
+    // answers decides how the loop is built
+    if (nextfn != NULL && answer == NULL) {
+        fnCallDemandCandidates((INode*)nextfn);
+        answer = eachAnswer(nextfn);
+    }
     if (answer == NULL)
         return 1;
-    INode *some = eachVariant(answer, someName);
-    if (some == NULL || eachVariant(answer, noneName) == NULL) {
+    // A generator that ends with a value answers core's GeneratorStep
+    int ending = answer->tag == StructTag && eachIsCore(answer, "GeneratorStep", 13);
+    if (ending)
+        *stepp = answer;
+    INode *some = eachVariant(answer, ending ? nametblFind("Yielded", 7) : someName);
+    if (some == NULL || (!ending && eachVariant(answer, noneName) == NULL)) {
         errorMsgNode(lexnode, ErrorEachItem,
             "A cursor's 'next' answers an Option, 'Some' item or 'None' when there are no more, and the 'next' of %s answers %s.",
             itypeName(cursortype), itypeName(answer));
@@ -588,6 +711,7 @@ void eachLower(TypeCheckState *pstate, BlockNode *outer) {
     // rather than by the statements built from it
     INode *copyitem = NULL;
     INode *itemtype = NULL;     // what the cursor's 'next' gives, where its signature says
+    INode *stepenum = NULL;     // the GeneratorStep it answers, of a generator that ends with a value
     for (int round = 0; (hasnext || hasiter) && !itemskind; ++round) {
         INode *cursortype = base;
         if (hasiter) {
@@ -615,7 +739,7 @@ void eachLower(TypeCheckState *pstate, BlockNode *outer) {
             cursortype = given;
         }
         INode *item = NULL;
-        if (cursortype != NULL && !eachCheckItem(cursortype, nvars, src, nodesGet(loop->stmts, 0), &item))
+        if (cursortype != NULL && !eachCheckItem(cursortype, nvars, src, nodesGet(loop->stmts, 0), &item, &stepenum))
             return;
         itemtype = item;
         // A Deque, Set, Dict or OrderedDict walked by a plain 'each' hands out each item as
@@ -646,6 +770,14 @@ void eachLower(TypeCheckState *pstate, BlockNode *outer) {
             copyitem = item;
         }
         break;
+    }
+
+    // 'else let end' is what a generator that ends with a value ran out with
+    if (stepenum == NULL && elseblk != NULL && (elseblk->flags & FlagElseEnd)) {
+        errorMsgNode(nodesGet(elseblk->stmts, 0), ErrorEachEnd,
+            "'else let' binds what a walk of a generator that ends with a value ('yields T ends E') ran out with, and %s ends with none: write a plain 'else'.",
+            itypeName(type));
+        return;
     }
 
     if (isslice || isarray || islent || itemskind) {
@@ -748,7 +880,7 @@ void eachLower(TypeCheckState *pstate, BlockNode *outer) {
         nodesAdd(&outer->stmts, (INode*)cursordcl);
         cursor = eachUse(cursordcl, lexnode);
     }
-    INode *nextitem = eachNextItem(cursor, loop, elseblk, (uint16_t)(scope + 2), (outer->flags & FlagEachAwait) != 0, lexnode);
+    INode *nextitem = eachNextItem(pstate, cursor, loop, elseblk, (uint16_t)(scope + 2), (outer->flags & FlagEachAwait) != 0, stepenum, lexnode);
     if (copyitem != NULL && copyitem->tag == RefTag && nvars == 1)
         nextitem = eachDeref(nextitem, lexnode);
     if (copyitem != NULL && copyitem->tag == TTupleTag && nvars == 1) {

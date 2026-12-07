@@ -16,14 +16,6 @@ fn copyError(e: &FetchError) FetchError {
   else {FetchError.cancelled()}
 }
 
-// The error an ending carries: the FetchError the service made, else a cancel
-fn errorOfEnding(e: &AnyError) FetchError {
-  match e.downcastRef[FetchError]() {
-    case let Some(fe) {copyError(fe)}
-    else {FetchError.cancelled()}
-  }
-}
-
 // A body piece's error as a FetchError: the FetchError it holds, else what its cut says
 fn fetchErrorOf(e: &AnyError) FetchError {
   match e.downcastRef[FetchError]() {
@@ -34,17 +26,6 @@ fn fetchErrorOf(e: &AnyError) FetchError {
         else {FetchError.cancelled()}
       }
     }
-  }
-}
-
-fn bodyChunk(c: &IoBuf) Result[Option[String], FetchError] {
-  Ok[Option[String], FetchError](Some[String](String.fromBytes(c.view())))
-}
-
-fn bodyEnd(how: &Ending) Result[Option[String], FetchError] {
-  match how {
-    case is Finished {Ok[Option[String], FetchError](None[String])}
-    case let &Failed(e) {Err[Option[String], FetchError](errorOfEnding(e))}
   }
 }
 
@@ -63,6 +44,53 @@ actor trait BodyHolder {
   pub async fn discardBody(self, fetch: u64);
   pub async fn failBody(self, fetch: u64, why: FetchError);
   pub async fn readCut(self, fetch: u64);
+  pub async fn watchTrailers(self, fetch: u64, cell: Arc[Mutex, TrailerCell]) bool;
+}
+
+// The trailer fields of a body that ended whole, as its end value (row 1093). A step's answer goes straight into plain
+// functions (see NO GENERATOR IN THIS FILE MOVES A LOCAL OUT): 'trailStep' queues what a read gave and says whether the
+// body goes on (0), failed (1) or is whole (2); 'trailersOf' takes the trailers the connection left in the cell
+fn trailStep(got: Option[PieceItem], out: &mut Deque[PieceItem]) u32 {
+  match got {
+    case var Some(item) {
+      let failed = item is Err;
+      out.push(item);
+      // MUTANT: a failed body ends whole
+      #if #defined("MUT_CLIENT_CUT_WHOLE") {if failed {2u32} else {0u32}} #else {if failed {1u32} else {0u32}}
+    }
+    case is None {2u32}
+  }
+}
+
+fn trailersOf(cell: &Arc[Mutex, TrailerCell]) HttpHeaders {
+  var t = None[HttpHeaders];
+  let c = &mut **cell;
+  t <-> c.trailers;
+  match t {
+    case var Some(h) {h}
+    case is None {HttpHeaders()}
+  }
+}
+
+// A body that ends with the trailers it was sent: the pieces as 'inner' gives them, then, when the body is whole, the
+// trailer fields (none: empty). A body that fails or is cut ends in its Err and stops, never in the end value: a
+// cut-off body is not whole. The first step asks the connection to leave the trailers in 'cell'
+async fn endingTrailers(var inner: PieceGen, conn: BodyHolder, fetch: u64, cell: Arc[Mutex, TrailerCell])
+    yields fn(back: Option[IoBuf]) PieceItem ends HttpHeaders {
+  var give = None[IoBuf];
+  give <-> back;
+  _ = await conn.watchTrailers(fetch, cell);
+  var out = Deque[PieceItem]();
+  var how = 0u32;
+  while how == 0u32 {
+    how = trailStep(await inner.next(takeBuf(&mut give)), &mut out);
+    while out.len() > 0usize {
+      yield out.popFront().unwrap();
+      give <-> back;
+    }
+  }
+  if how == 2u32 {return trailersOf(&cell);}
+  return;
 }
 
 // The generator's hold on its body: dropped before the body has ended, the connection is told
@@ -186,17 +214,19 @@ pub struct BodyStream is Move {
   pub headers: HttpHeaders;
   pub url: String;          // the URL that answered, after any redirects
   pub body: PieceGen;
+  holder: BodyHolder;       // the connection actor that keeps the body
+  fetch: u64;
   group: CancelGroup;       // the fetch's own: cancelled, the fetch ends
 
   // Whether the status is a 2xx
   pub fn isOk(self: &) bool {status >= 200u16 && status < 300u16}
 
-  // The body sent to a sink instead: the sink is told its source, then gets the
-  // body's pieces and the one end, as for 'streamTo'
-  pub fn to(self, sink: ChunkSink) {
-    let g, body = self.(group, body);
-    let feed = BodyFeed(sink, g);
-    feed.run(body);
+  // The body with its trailer fields as its end value: the pieces, then the trailers the server sent after them (empty if
+  // none). A body that fails or is cut off ends in its Err and has no end value, so a stream cut short never reads as
+  // whole. It moves the body, so 'body' is gone
+  pub fn bodyWithTrailers(self) PieceGenWithEnd[HttpHeaders] {
+    let body, holder, fetch = self.(body, holder, fetch);
+    Uni(endingTrailers(body, holder, fetch, Arc[Mutex, TrailerCell](TrailerCell(None[HttpHeaders]))))
   }
 
   // The body read as server-sent events instead: the same head, the events a
@@ -293,26 +323,12 @@ async fn sseEvents(var input: PieceGen) yields Result[sse.Event, AnyError] {
   }
 }
 
-// The head of a response whose body is going to a sink (HttpClient.streamTo): what
-// BodyStream carries besides the body. The body is not here: it goes to the
-// sink as chunks, and ends there
-pub struct BodyHead is Move {
-  pub status: u16;
-  pub version: Version;     // the protocol that carried it
-  pub headers: HttpHeaders;
-  pub url: String;          // the URL that answered, after any redirects
-
-  // Whether the status is a 2xx
-  pub fn isOk(self: &) bool {status >= 200u16 && status < 300u16}
-}
-
 // ---------------------------------------------------------------------------
 // The awaitables the client's stream calls give
 // ---------------------------------------------------------------------------
 
 alias StreamReply = actors.ReplyOf[Result[BodyStream, FetchError]];
 alias EventReply = actors.ReplyOf[Result[EventStream, FetchError]];
-alias HeadReply = actors.ReplyOf[Result[BodyHead, FetchError]];
 
 // The request waits in a locked cell the closure takes it from when it is started, as clientFetch's does
 fn clientStream(ca: &ClientActor, req: httpclient.Request, group: CancelGroup)
@@ -355,149 +371,4 @@ fn clientEvents(ca: &ClientActor, req: httpclient.Request, group: CancelGroup)
       let slot = &mut *cell;
       a.streamEvents(slot.take().unwrap(), group, rp);
     })
-}
-
-fn clientStreamTo(ca: &ClientActor, req: httpclient.Request, sink: ChunkSink, group: CancelGroup)
-    actors.Awaitable[Result[BodyHead, FetchError]] {
-  let a = *ca;
-  let cell = Arc[Mutex, Option[httpclient.Request]](Some[httpclient.Request](req));
-  actors.Awaitable[Result[BodyHead, FetchError]].make(
-    fn(rp: HeadReply) [a, cell, sink, group] {
-      let slot = &mut *cell;
-      let feed = BodyFeed(sink, group);
-      feed.open(a, slot.take().unwrap(), rp);
-    })
-}
-
-// ---------------------------------------------------------------------------
-// A body fed to a sink
-// ---------------------------------------------------------------------------
-
-// Walks a body and sends its pieces to a ChunkSink, being the sink's ChunkSource ('streamTo', 'to'). A piece's credit
-// is released when it is read, so what the sink holds is bounded here: past stages.linkWindow bytes of capacity not given
-// back, no piece is read. The sink's 'stop', or a buffer given back in a cancelled group, cancels the fetch's group.
-// It steps the body itself, so it applies the cut's rule: where its own group is cut when a step answers an Err or
-// the end, the sink's end is Failed with a cancelgroups.Cancelled, so a response being written from it is reset (on
-// HTTP/1.1 closed without its last chunk) and never finished as whole
-actor BodyFeed is ChunkSource {
-  down: Option[ChunkSink];
-  lent: usize;                          // capacity sent down and not given back
-  waiting: Option[actors.ReplyOf[bool]];  // 'run', waiting for room
-  why: Option[Ending];                  // the sink's stop
-  group: CancelGroup;
-
-  pub fn init(self: &new, down: ChunkSink, group: CancelGroup) {
-    *self = Self(down: Some[ChunkSink](down), lent: 0usize, waiting: None[actors.ReplyOf[bool]], why: None[Ending],
-      group: group);
-    down.attach(selfactor);
-  }
-
-  // 'streamTo': the head awaited and answered, then the body fed. A failure before the head is the caller's Err and
-  // the sink's one Failed end
-  pub async fn open(self, a: ClientActor, req: httpclient.Request, rp: HeadReply) {
-    let got = await clientStream(&a, req, group);
-    match got {
-      case var Ok(bs) {
-        let status, version, headers, url, body = bs.(status, version, headers, url, body);
-        rp.answer(Ok[BodyHead, FetchError](BodyHead(status, version, headers, url)));
-        selfactor.run(body);
-      }
-      case let Err(e) {
-        let copy = copyError(&e);
-        rp.answer(Err[BodyHead, FetchError](e));
-        var d = None[ChunkSink];
-        d <-> down;
-        match d {
-          case let Some(k) {k.end(Ending.Failed(AnyError.from(copy)));}
-          else {}
-        }
-      }
-    }
-  }
-
-  pub async fn run(self, body: PieceGen) {
-    var g = body;
-    var how = Ending.Finished;
-    while why is None {
-      while lent >= linkWindow && why is None {
-        let me = selfactor;
-        _ = await actors.Awaitable[bool].make(fn(rp: actors.ReplyOf[bool]) [me] {me.waitRoom(rp);});
-      }
-      if why is Some {break;}
-      let step = await g.next(None[IoBuf]);
-      match step {
-        case var Some(item) {
-          match item {
-            case var Ok(piece) {
-              if why is None {
-                lent = lent + piece.capacity();
-                match &down {
-                  case let &Some(d) {d.accept(piece);}
-                  else {}
-                }
-              }
-            }
-            case let Err(e) {
-              match walkerCut() {
-                case let Some(cut) {how = Ending.Failed(cutSaying(cut, &e));}
-                case is None {how = Ending.Failed(AnyError.from(fetchErrorOf(&e)));}
-              }
-              break;
-            }
-          }
-        }
-        case is None {
-          match walkerCut() {
-            case let Some(cut) {how = Ending.Failed(AnyError.from(Cancelled(cut)));}
-            case is None {}
-          }
-          break;
-        }
-      }
-    }
-    var w = None[Ending];
-    w <-> why;
-    match w {
-      case var Some(x) {how = x;}
-      case is None {}
-    }
-    var d = None[ChunkSink];
-    d <-> down;
-    match d {
-      case let Some(k) {k.end(how);}
-      else {}
-    }
-  }
-
-  async fn waitRoom(self, rp: actors.ReplyOf[bool]) {
-    if lent < linkWindow || why is Some {
-      rp.answer(true);
-      return;
-    }
-    waiting = Some[actors.ReplyOf[bool]](rp);
-  }
-
-  fn wake(self) {
-    var w = None[actors.ReplyOf[bool]];
-    w <-> waiting;
-    match w {
-      case let Some(rp) {rp.answer(true);}
-      else {}
-    }
-  }
-
-  pub async fn giveBack(self, b: IoBuf) {
-    if actors.isCancelled() {_ = group.cancel();}
-    let cap = b.capacity();
-    lent = if lent > cap {lent - cap} else {0usize};
-    if lent < linkWindow {self.wake();}
-  }
-
-  // The consumer wants no more: the fetch is ended, and the sink's one end follows carrying 'reason'
-  pub async fn stop(self, reason: Ending) {
-    if down is None || why is Some {return;}
-    why = Some[Ending](reason);
-    _ = group.cancel();
-    self.wake();
-  }
 }

@@ -1,24 +1,33 @@
-# Lane 1641 / row 1176 HANDOVER (worktree C:\src\cone-wt-1641, branch lane-1641-row1176, base 86b41774d)
-Nothing built or tested yet. Compiler/conestd untouched, so (if C:\src\cone HEAD == 86b41774d) copy conec/conestd/conestd-cone per protocol Setup 3, no build.
+# Lane 3011 (row 1211) handover
 
-## Done (committed, unbuilt)
-- packages/aio/src/aio.cone: deleted trait Hosted, HostJob, HostReplyJob, HostHead/HostBlock, Host[S], host[S], newHostBlock/hostMake/Turn/Complete/WakeAt/End, attachHost, takeFresh, takeHostJobs, offerAll, serveHosts, turnHosts, endAllHosts, endHost, removeHost, newHostJob, AwaitJob + newHostAwaitJob/startHostJob/runHostAwaitJob/dropAwaitJob/dropStartedAwaitJob, runHostJob, jobBlock (folded into newJob), nullHost, JobHead.host, run's `at` param (now run(job, lp)), IoThread fields fhead/ftail/hosts/until, ioMain's offerAll/takeFresh/takeHostJobs/endAllHosts/serveHosts/turnHosts and the "no stand-aside with hosts" test; enqueue's host branch; quickPass's fhead test. waitTo is now forever(). dropJobAt kept (aio's own use it). Header comments rewritten (HOSTED SERVICES paragraph replaced by a short NO HOSTED SERVICES note).
-- git rm: aio tests bug69mixedlater, hosted, hostending, hostshareable, seamdrop, seamhollow, seamlater (the seven); and suite cases test/cases/concurrency/concurrency_aio_host_reply_refused.cone and _wrong_service.cone with their cases.toml entries (they used aio.host; not named in the brief, forced by the deletion).
-- h3driver src comments (h3driver.cone, driver.cone) no longer say hosted/aio.Hosted.
+Brief: C:\Users\jondg\MyDrive\Incubator\Cone\Briefs\row-1211.md. Protocol: cone-agent-protocol.md (result file: C:/src/zz-lanes/3011/result.json).
+Worktree C:\src\cone-wt-3011, branch lane-3011-latency, base master 131e03ad1 (conec copied, no compiler change). Scratch: C:\src\zz-lat3011.
 
-## Users found by grep (Host[/host[/jobs/ioMain host turns)
-- aio tests (7 above) -> deleted. 2 suite cases -> deleted.
-- h3driver/tests/hosted.cone (line ~554 `host: Host[Svc]`, `aio.host[Svc](&makeSvc)`) -> TO DO: rewrite (see below).
-- No other package uses Host/host (actorhttp, httpconn, httpclient: none; only comments).
-- Generic compiler tests (test/cases/generic/*, meta_layout_reject_chain) declare their OWN Host/Hosted: not aio's, leave.
-- Docs mentioning it: compiler/c/doc/nodes/generic.md:1132, compiler/c/doc/phases/type-check.md:972 (use `Host[Svc]`/Hosted as example names: check whether they cite aio; reword to say a user-declared generic), packages/actors/src/actors.cone:4420 (comment "aio package makes the envelope of a hosted job's reply"), kinds.toml 33 "HostJob" label comment in aio.cone ~line 771 (MEMSTATS kind 33 now = aio's jobs; left). Still to grep: doc/design/*.md and packages/aio/README or doc for "hosted"/"Host".
+## Done
+- Part A example `packages/stages/examples/piecelatency.cone` (committed cb49c41a3). Compiles, runs, digest ok on all arms.
+  Args: `<old|new|gen> <gz|raw> <pieces> <MB/s, 0=unpaced> [n] [delayMs]`. One output line:
+  `... | lat p50 p99 max over10ms | late p50 p99 max over10ms | first <us> us | MB/s X | ok` (microseconds).
+  Latency = tap-stage stamp minus SCHEDULED send (base = accept time + k*interval); `late` = actual write call minus scheduled.
+  First 20 pieces are warm-up, excluded. Tap = pass-through Transform between hash and file, in all arms (old: TransformStage, new: TransformPass, gen: transformed).
+  Per-piece gzip members (Deflater has no sync flush; judgement call). Piece = 64 KiB plaintext, wire piece smaller (gz); 32 distinct pieces cycled.
+  "old" = adapters (GenSource/TransformStage/HashStage) and "new" = TransformPass/HashPass/FileTo, both from today's master 131e03ad1 in the same program (not batch 1's f4b535af0 tree).
+- Delay check works: `new gz 3000 40 2 30` -> p99 lat 30 ms, over10ms 221 vs `new gz 3000 40` p99 3.9 ms, over10ms 10. (every 250th piece held 30 ms after its scheduled time; also gen n=2: p99 114 ms.)
+- Unpaced capacity (8000 pieces, 2 passes, MB/s, plain bytes; Windows, loaded-run -LrBuild so not timed): gz: old 843/854, new 758/851, gen n=0 373/454, n=1 731/553, n=2 788/885, n=4 903/907;
+  raw: old 1219/861, new 781/1026, gen n=0 791/721, n=1 951/1308, n=2 1020/1155, n=4 1289/960. Slowest = gen gz n=0 (~400). Plan: rates 40, 200, 360 MB/s (10/50/90 % of 400), 6000 pieces/row.
+  Windows timer looks about 1 ms not 15.6 (late p50 ~0.6 ms at 40 MB/s); verify in timed run.
+- Part B example `packages/h3driver/examples/latreq.cone` WRITTEN, NOT YET COMPILED SUCCESSFULLY (first compile hit name clash cstr -> renamed argText; fix not yet rebuilt/uncommitted).
+  Args: `<h1|h2|h3> <per second, 0=one at a time> <requests> <certs dir> [delayMs]`; certs dir e.g. C:/src/cone-wt-3011/packages/tls/tests/certs/ (needs server.pem, server.key, ca.pem).
+  Design: one Loop, client + server drivers (httpconn for h1/h2 cleartext, h2 by prior knowledge both sides; h3driver as latbench), request = GET with ~1 KiB query URL, answer 1 KiB; open-loop schedule (request k asked at start+k/rate, several at once if behind), latency = event timing.ended minus scheduled; late = ask time minus scheduled.
 
-## To do
-1. Rewrite packages/h3driver/tests/hosted.cone (554+ lines; read its Svc and what it checks) into a test calling Driver's turn/complete/wakeAt/end directly on a Loop (no aio.host): same checks, driven by a hand loop (poll lp, complete each, turn). Rename file e.g. driven.cone if the test list names it (check h3driver tests dir/congo.toml). Add a mutant: copy that ignores wakeAt (loop waits with a fixed/forever timeout instead of wakeAt) and show the test FAILS on it (build mutant in a scratch folder under build\, not committed, or an env/flag-free second test file not committed). Report that it fails.
-2. Fix docs listed above.
-3. Build (loaded-run.ps1 -LrBuild -LrLane 1641; set LIB with SDL3, C:\src\cone\deps\openssl, C:\src\cone\deps\ngtcp2; CONE_DEPS=C:\src\cone\deps): `congo test` in packages\aio (baseline count first from origin/master worktree or C:\src\cone build), packages\h3driver, then dependents of aio/h3driver (grep imports: actorhttp, httpconn, httpclient, quic?, etc.; tests/examples). aio tests: expect baseline minus 7. Run test/run.py group concurrency (suite minus 2 cases). Gate FULL: aio is not in the "full" reach list literally, but brief says FULL: run suite + packages touched + dependents; the rest is the session's.
-4. Commit, report. No push. Quiet window from 00:55 EST: no build/test after that.
-## Judgement calls
-- Deleted trait Hosted/HostJob/HostReplyJob too (only users were Host and h3driver comments).
-- Removed JobHead.host and run's `at` param (dead without hosts).
-- Deleted the 2 suite reject cases that used aio.host.
+## Left
+1. Run piece compile: `pwsh -NoProfile -File C:/src/zz-cone-module-tools/loaded-run.ps1 -LrBuild -LrLane 3011 pwsh -NoProfile -File C:/src/zz-lat3011/run1.ps1 packages/h3driver/examples/latreq.cone h1 1000 3000 <certs dir>` (run1.ps1 wraps vcvars + LIB/CONE_DEPS + congo run --release). Fix compile errors, check h1/h2/h3 each give bad 0; do the delay check (delayMs arg); find max rate with rate 0 per protocol; choose 1000/s and 10000/s (or lower). Commit.
+2. Write round scripts in C:\src\zz-lat3011 (model: C:\src\zz-lane1675\round.ps1/batch1.ps1/summarize.ps1): one round = A: 12 rows (old,new,gen n=0,1,2,4 x gz,raw) x rates 40,200,360 with 6000 pieces, rotated per round; B: h1,h2,h3 x two rates; prints one line each with CPU load (`[cpu a/b %]`). 5 Windows rounds each its own `loaded-run.ps1 -LrTimed -LrLane 3011` window (<60 min each), alternated order; summary script giving median/min-max over rounds of p50/p99/max/over10ms/late/first per row. Round est. ~6-8 min.
+   Could use timed-request.json (outcome checkpoint, timed true) if a successor should wait for the dispatcher's quiet window; else run via loaded-run -LrTimed directly.
+3. Linux (3 rounds): commit+push branch (git push origin lane-3011-latency), upload as lane 1675's linux-build.sh does (git archive over ssh to ubuntu@40.87.21.70, key ~/.ssh/id_ed25519_azure_jondgoodwin, build conec with cmake under caps) and run through linuxlock.sh (take exclusive for timed), caps `systemd-run --user --scope -q -p MemoryMax=1200M -p MemorySwapMax=0 nice -n 19 ionice -c3`; report the server's load average. Scripts to copy: C:\src\zz-lane1675\linux-run.sh, linux-remote.sh, linux-build.sh. Rates on Linux: derive from Linux's own slowest throughput (run cap.ps1-like unpaced first); certs path for latreq on Linux = repo packages/tls/tests/certs/.
+4. Results report (a .md in Incubator\Cone\Ruminations, e.g. aio-latency-results-2026-12-05.md): tables p50/p99/max/over10ms per version, rate, protocol; MB/s used; pacer lateness beside each; first-piece latency; delay-check row; CPU load; overlap statement; answers to: does run-ahead cost latency at low rates; do generators add latency vs old; how much of Windows p99 is the send timer (compare late vs lat). Then PR (examples only, no gate beyond suite? brief: "test-only gate if an example lands") or report-only per dispatcher; result.json outcome pr or report.
+
+## Judgement calls so far
+- Per-piece gzip members instead of sync flush (Deflater lacks it; header says "left out"). Piece = 64 KiB of plaintext; the wire piece is smaller.
+- A tap stage (pass-through) sits between hash and file in every arm to stamp the byte count; adds one stage to all.
+- Versions are old/new adapters from today's master plus gen n, not batch 1's f4b535af0 tree.
+- Part B: new example latreq.cone (one file for all three protocols) beside latbench, which is unchanged. "1 KiB request" = ~1 KiB URL query.

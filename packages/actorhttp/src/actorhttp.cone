@@ -68,13 +68,11 @@
 //   defaultMaxBody                the most body bytes a client takes unless made with another limit
 //   c.stream(request)  c.streamIn(request, lim)     a response read as it arrives, in chunks   (STREAMS)
 //                                                               Result[BodyStream, FetchError]
-//   c.streamTo(request, sink)  c.streamToIn(request, sink, lim)   a response body sent to a ChunkSink     (STREAMS)
-//                                                               Result[BodyHead, FetchError]
 //   c.upload(request, framing, body)  c.uploadIn(request, framing, body, lim)   a request whose body is a generator
 //                                                               (stages.PieceGen)  Result[BodyStream, FetchError]  (UPLOADS)
 //   c.events(request)  c.eventsIn(request, lim)     a response read as server-sent events      (STREAMS)
 //                                                               Result[EventStream, FetchError]
-//   BodyStream: bs.status bs.version bs.headers bs.url bs.isOk()    bs.to(sink)  bs.events()
+//   BodyStream: bs.status bs.version bs.headers bs.url bs.isOk()    bs.events()
 //     bs.body.next(None[IoBuf])                                 Option[Result[IoBuf, AnyError]]
 //   EventStream: es.status es.version es.headers es.url es.isOk() es.isEventStream()
 //     es.events.next()                                          Option[Result[sse.Event, AnyError]]
@@ -241,10 +239,9 @@
 // finalizers run. A step waiting on something no cancel reaches holds the generator until it answers.
 // A streamed body cannot be sent twice: the fetch is never retried, a 307 or 308 is its response (a 301, 302 or 303
 // that makes the next request a GET drops the body), and on HTTP/1.1 it takes a connection nothing was sent on.
-// A PIPELINE OF STAGES THAT END IN A SINK becomes a body through 'stages.sinkStream': 'let sink, body =
-// sinkStream();', give 'body' to 'upload' and 'sink' to the pipeline. Its source is stopped Failed where the body is
-// dropped before its end, a response included; one that has sent its end is told nothing. Do not put its stream
-// behind 'stages.ahead' (stages' genedge.cone).
+// A PIPELINE OF GENERATORS is a body as it is: a source generator put through 'stages.transformed' or 'digested' is a
+// PieceGen, and goes to 'upload' so. Dropped before its end (a response included), its frame's finalizers run and the
+// pipeline's source learns it; one that has sent its end is told nothing.
 //
 // STREAMS. 'client.stream(request)' and 'client.events(request)' are answered
 // when the response's HEAD arrives (not its body), redirects followed first,
@@ -283,8 +280,9 @@
 // walked or not, gives the fetch up: HTTP/2 and 3 reset the stream, the other
 // streams untouched; HTTP/1.1 closes the connection, unless the rest of the
 // body has already arrived, when it is dropped and the connection kept.
-// TRAILERS received are kept by the connection; there is no call to read them
-// yet.
+// TRAILERS received are read as the body's end value: BodyStream.bodyWithTrailers
+// ends with them once the last piece is read, and a body that failed or was cut ends in
+// its error, never in trailers (tests/trailers.cone).
 // A SHORT POOL. A client connection over TCP reads with no buffer of its own
 // (aio's READS WITH NO BUFFER), so a receive the buffer pool refuses is not a
 // failure: it waits for room, the bytes left in the socket, and the fetch's
@@ -294,25 +292,11 @@
 // frames (an HTTP/2 connection begun while the pool is full ends so). HTTP/3,
 // over UDP, does not read this way, and what a fetch over it does while the
 // pool is full is not tested.
-// A BODY TO A STAGE. 'client.streamTo(request, sink)' (and 'streamToIn' with an
-// IoLimits) sends the body to a stages.ChunkSink instead: it is answered, as
-// 'stream' is, when the head arrives, with a BodyHead (status, version, headers,
-// url, isOk()), and the sink gets, in this order, 'attach(source)' (the source is
-// a small actor of this package's, BodyFeed), then the body's pieces, then one
-// 'end': Finished when the body is whole, Failed(AnyError) otherwise (the AnyError
-// holds a FetchError, or a cancelgroups.Cancelled where the walker's group was
-// cut). A failure before the head is both: the caller's Err and the sink's one
-// Failed end. A 4xx or 5xx body goes to the sink too: read 'isOk()' of the head.
-// MEMORY: a piece's HTTP credit is released when BodyFeed reads it, and BodyFeed
-// reads no more while 'stages.linkWindow' of capacity is with the sink and not
-// given back, so a fetch to a slow sink can hold about the HTTP window plus
-// 'linkWindow'. 'bs.to(sink)' does the same for a BodyStream already in hand.
 // A body to be decoded (Content-Encoding) goes through package httpdecode
 // ('httpdecode.decoded', which gives a generator of the decoded pieces). A
 // fetch's group (lim's, or the request's) cancels it at the client as for any
-// fetch, ending the sink Failed once; and a buffer given back in a cancelled
-// group (a TransformStage that has seen its consumer quit gives its input back
-// so) cancels it too.
+// fetch: a walker's step then answers Err holding cancelgroups.Cancelled, never
+// the end as whole.
 //
 // 'events' asks for 'Accept: text/event-stream' and 'Cache-Control: no-cache'
 // unless the request has them; a 'Last-Event-ID' is a field the request
@@ -417,7 +401,7 @@
 // read on a TCP response) is fetched over its one QUIC connection, a ClientQuicActor (clientquic.cone) that binds its own UDP
 // socket on its worker and shares the TCP actor's exchange half (ClientExchanges, written once); an attempt that does not
 // connect within 'http3Timeout' falls back to TCP, as httpclient's header says. The streamed responses ('stream',
-// 'streamTo', 'events') and uploads go the same way, so a client has one pool. The last handle's
+// 'events') and uploads go the same way, so a client has one pool. The last handle's
 // going cancels every whole-body fetch, aborts every connection and ends the actors, once no streamed fetch is
 // left: each of those (an upload is one) holds the client open until it is over ('liveClientActors' and
 // 'liveClientConnActors' say how many exist). Every fetch goes to
@@ -472,7 +456,7 @@
 //     so the peer does not stall; once the response is whole the rest is treated as a body not taken is below.
 // A response is 'HttpResponse.empty(status)', 'HttpResponse.bytes(status, data)' or 'HttpResponse.of(head, data)',
 // its 'head' the handler's to change; a returned head with a status outside 200..599 or a framing field is answered
-// 500. IT CANNOT SEND TRAILERS YET.
+// 500. A response with trailers is 'HttpResponse.streamWithTrailers' (below).
 // A STREAMED RESPONSE BODY. 'HttpResponse.stream(head, pieces)' is a response whose body is a generator the connection
 // walks once the head has gone: a stages.PieceGen, two-way async, yielding Result[IoBuf, AnyError], which is what
 // 'req.body.pieces()', every stage of 'stages' and an HttpClient's 'BodyStream.body' are. A program's own is wrapped:
@@ -648,7 +632,7 @@ import aio use IoLimits, UdpSocket, UdpSender;
 import actors;
 import cancelgroups use Wakeup, Cancelled;
 import diag;
-import stages use ChunkSink, ChunkSource, Ending, chunkHome, ReaderSink, readSink, linkWindow, ValueSink, ValueSource, ValueReader, readValue, PieceGen, PieceItem, cutError;
+import stages use PieceGen, PieceGenWithEnd, PieceItem, cutError;
 import streams;
 let liveConns: Atomic[u64];      // routedserver.cone: ConnActors alive
 let liveServers: Atomic[u64];    // ...and ServerActors
@@ -865,30 +849,6 @@ pub struct HttpClient is Move {
       })
   }
 
-  // A request whose response body goes to a sink as it arrives (the package's
-  // header, STREAMS): answered when the head arrives, with its BodyHead; the
-  // body then reaches 'sink' as chunks (IoBufs moved on, uncopied), and the
-  // end, or a failure, as its one 'end(how)'
-  pub fn streamTo(self: &, req: httpclient.Request, sink: ChunkSink, file: &Array[u8] = srcFile(), line: u32 = srcLine())
-      actors.Awaitable[Result[BodyHead, FetchError]] {
-    self.streamToIn(req, sink, IoLimits.none(), file, line)
-  }
-
-  // The same, the whole fetch ended if lim says so (its group's cancel too), and the request's own deadline and group too
-  pub fn streamToIn(self: &, req: httpclient.Request, sink: ChunkSink, lim: IoLimits, file: &Array[u8] = srcFile(), line: u32 = srcLine())
-      actors.Awaitable[Result[BodyHead, FetchError]] {
-    var r = limitedRequest(req, lim, file, line);
-    let group = streamGroup(&mut r);
-    match &ca {
-      case let &Some(a) {return clientStreamTo(a, r, sink, group);}
-      else {}
-    }
-    actors.Awaitable[Result[BodyHead, FetchError]].make(
-      fn(rp: actors.ReplyOf[Result[BodyHead, FetchError]]) [sink] {
-        rp.answer(Err[BodyHead, FetchError](FetchError.cancelled()));
-        sink.end(Ending.Failed(AnyError.from(FetchError.cancelled())));
-      })
-  }
 
   // A request whose response is read as server-sent events (STREAMS): it asks
   // for 'Accept: text/event-stream' and 'Cache-Control: no-cache' unless the

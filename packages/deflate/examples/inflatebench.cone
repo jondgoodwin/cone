@@ -1,0 +1,85 @@
+// Lane 1795 (row 1233): times zlibDecompress of one stream, and adler32 of the raw file.
+//   congo run --release packages/deflate/examples/inflatebench.cone <raw file> <zlib stream file> <reps>
+// Prints the median of 'reps' inflates (and of adler32 passes) as megabytes of output a second; checks the output.
+
+mod inflatebench;
+
+import collections use *;
+import deflate use *;
+import time use *;
+import fs;
+import path use Path;
+import process;
+import stdio use *;
+
+fn mbps(bytes: usize, ns: i64) i64 {
+  if ns <= 0i64 { return 0i64; }
+  i64.from(bytes) * 1000i64 / ns
+}
+
+fn medianOf(v: &mut List[i64]) i64 {
+  // insertion sort: v is a handful of numbers
+  var i = 1usize;
+  while i < v.len() {
+    var j = i;
+    while j > 0usize && *v[j - 1usize] > *v[j] {
+      let t = *v[j];
+      v[j] = *v[j - 1usize];
+      v[j - 1usize] = t;
+      j -= 1usize;
+    }
+    i += 1usize;
+  }
+  *v[v.len() / 2usize]
+}
+
+fn readAll(name: &str) String {
+  let p = Path.from(name);
+  match fs.readFile(&p) {
+    case var Ok(ok) {
+      var s = String();
+      s <-> ok;
+      s
+    }
+    case let Err(e) { printStr("cannot read "); printStr(name); printStr("\n"); String() }
+  }
+}
+
+fn main() i32 {
+  let args = process.args();
+  if args.len() < 4usize { printStr("usage: raw z reps\n"); return 1i32; }
+  let raw = readAll(args[1].view());
+  let z = readAll(args[2].view());
+  var reps = 0usize;
+  let ra = args[3].view();
+  var j = 0usize;
+  while j < ra.len { reps = reps * 10usize + usize.from(ra[j] - 48u8); j += 1usize; }
+  let rawv = raw.view();
+  var inflate = List[i64]();
+  var adl = List[i64]();
+  var r = 0usize;
+  var ok = true;
+  var sum = 0u32;
+  while r < reps {
+    let t0 = Instant.now();
+    match zlibDecompress(z.view(), rawv.len) {
+      case let Ok(o) {
+        let ns = t0.elapsed().nanos();
+        inflate.push(mbps(rawv.len, ns));
+        if r == 0usize { ok = o.view() == rawv; }
+      }
+      case let Err(e) { printStr(e.reason.view()); printStr("\n"); return 2i32; }
+    }
+    let t1 = Instant.now();
+    sum = sum + adler32(rawv);
+    adl.push(mbps(rawv.len, t1.elapsed().nanos()));
+    r += 1usize;
+  }
+  printStr("cone size "); printInt(i64.from(z.len()));
+  printStr(" inflate "); printInt(medianOf(&mut inflate));
+  printStr(" MB/s adler32 "); printInt(medianOf(&mut adl));
+  printStr(" MB/s ok="); printStr(if ok {"1"} else {"0"});
+  printStr(" sum="); printInt(i64.from(sum));
+  printStr("\n");
+  0i32
+}
