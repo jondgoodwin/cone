@@ -218,7 +218,7 @@ fn makeWearer(g: &uni Gfx, device: &uni Device, kind: i32, baseX: f32, threads: 
 }
 
 // The wearer's bones in the world: the model space ones carried to the point it stands on
-fn toWorld(w: &mut Wearer, at: Vec3) {
+fn toWorld(w: &uni Wearer, at: Vec3) {
   let root = Transform3(at, Quat.identity(), Vec3(1., 1., 1.));
   w.world.clear();
   var i = 0usize;
@@ -226,25 +226,25 @@ fn toWorld(w: &mut Wearer, at: Vec3) {
 }
 
 // The wearer standing at rest at its place, its garments carried to the pose
-fn standAtRest(w: &mut Wearer) {
+fn standAtRest(w: &uni Wearer) {
   let rp = w.rig.skeleton.restPose();
-  w.rig.skeleton.modelTransforms(&rp, &mut w.models);
+  w.rig.skeleton.modelTransforms(&rp, &uni w.models);
   let wBaseX = w.baseX;
   toWorld(w, Vec3(wBaseX, 0., 0.));
   w.outfit.snap(&w.rig, &w.world);
 }
 
 // One frame of the walk: the walker, the bones in the world, the garments
-fn stepWearer(w: &mut Wearer, z: f32, speed: f32, dt: f32, wind: Vec3, workers: &mut Workers) {
+fn stepWearer(w: &uni Wearer, z: f32, speed: f32, dt: f32, wind: Vec3, workers: &uni Workers) {
   let at = Vec3(w.baseX, 0., z);
-  w.walker.update(&w.rig.skeleton, &mut w.pose, &mut w.models, at, 0., speed, 0., true, &ground, dt);
+  w.walker.update(&w.rig.skeleton, &uni w.pose, &uni w.models, at, 0., speed, 0., true, &ground, dt);
   toWorld(w, at);
   w.outfit.step(&w.rig, &w.world, dt, wind, workers);
 }
 
 // Add the wearer to the draw list, its bones at `world`
-fn drawWearer(g: &mut Gfx, device: &mut Device, w: &mut Wearer, list: &mut DrawList) {
-  w.rig.skinMatrices(&w.world, &mut w.mats);
+fn drawWearer(g: &uni Gfx, device: &uni Device, w: &uni Wearer, list: &uni DrawList) {
+  w.rig.skinMatrices(&w.world, &uni w.mats);
   list.addSkinned(w.bodyMesh, g.skin, Mat4.identity(), w.mats.view());
   var s = 0usize;
   while s < w.shellMeshes.len() {
@@ -256,7 +256,7 @@ fn drawWearer(g: &mut Gfx, device: &mut Device, w: &mut Wearer, list: &mut DrawL
   while gi < w.views.len() {
     var hidden = false;
     if (hide as usize) != 0usize { hidden = usize.from(*hide - '0') == gi; }
-    if !hidden { w.views[gi].draw(&mut g.renderer, device, &w.outfit.garments[gi], list); }
+    if !hidden { w.views[gi].draw(&uni g.renderer, device, &w.outfit.garments[gi], list); }
     gi = gi + 1usize;
   }
 }
@@ -293,7 +293,7 @@ fn ground(z: f32, x: f32) f32 { 0. }
 // What the package promises, measured on the walk: every garment's particles are finite, none is inside a body proxy
 // the garment sees, and no particle of a layer is behind the surface of the layer beneath it (the shirts' and the
 // waistcoat's). Returns the number of failed checks.
-fn checkWearer(w: &mut Wearer, label: &str) i32 {
+fn checkWearer(w: &uni Wearer, label: &str) i32 {
   var bad = 0i32;
   var gi = 0usize;
   while gi < w.outfit.garments.len() {
@@ -409,13 +409,13 @@ fn main() i32 {
   // each stands at rest first, for the stills, then walks
   k = 0usize;
   while k < wearers.len() {
-    standAtRest(&mut wearers[k]);
+    standAtRest(&uni wearers.viewUni()[k]);
     k = k + 1usize;
   }
   var list = DrawList();
   list.add(g.cubeMesh, g.ground, slab(Vec3(0., -0.05, -10.), Vec3(30., 0.1, 40.)));
   k = 0usize;
-  while k < wearers.len() { drawWearer(&mut g, &mut device, &mut wearers[k], &mut list); k = k + 1usize; }
+  while k < wearers.len() { drawWearer(&uni g, &uni device, &uni wearers.viewUni()[k], &uni list); k = k + 1usize; }
   if !shoot(&uni g, &uni device, &camera(Vec3(0., 1.15, -5.0), Vec3(0., 0.95, 0.)), &list, "rest-front") { failures_ = failures_ + 1i32; }
   if !shoot(&uni g, &uni device, &camera(Vec3(0., 1.15, 5.0), Vec3(0., 0.95, 0.)), &list, "rest-back") { failures_ = failures_ + 1i32; }
   if !shoot(&uni g, &uni device, &camera(Vec3(3.4, 1.15, -3.4), Vec3(0., 0.95, 0.)), &list, "rest-side") { failures_ = failures_ + 1i32; }
@@ -435,7 +435,7 @@ fn main() i32 {
     let t0 = Instant.now();
     k = 0usize;
     while k < wearers.len() {
-      stepWearer(&mut wearers[k], z, speed, dt, wind, &mut workers);
+      stepWearer(&uni wearers.viewUni()[k], z, speed, dt, wind, &uni workers);
       k = k + 1usize;
     }
     let simMicros = t0.elapsed().nanos() / 1000i64;
@@ -444,7 +444,7 @@ fn main() i32 {
     list.clear();
     list.add(g.cubeMesh, g.ground, slab(Vec3(0., -0.05, z - 10.), Vec3(30., 0.1, 40.)));
     k = 0usize;
-    while k < wearers.len() { drawWearer(&mut g, &mut device, &mut wearers[k], &mut list); k = k + 1usize; }
+    while k < wearers.len() { drawWearer(&uni g, &uni device, &uni wearers.viewUni()[k], &uni list); k = k + 1usize; }
     let shot = frame == 120 || frame == 210 || frame == 330 || frame == 480;
     if shot {
       if !shoot(&uni g, &uni device, &cam, &list, if frame == 120 {"walk-120"} else if frame == 210 {"walk-210"} else if frame == 330 {"walk-330"} else {"walk-480"}) { failures_ = failures_ + 1i32; }
@@ -488,7 +488,7 @@ fn main() i32 {
     let wind = Vec3(1.2 * gust, 0., 0.4 * gust);
     let t0 = Instant.now();
     k = 0usize;
-    while k < wearers.len() { stepWearer(&mut wearers[k], z, 1.4, dt, wind, &mut workers); k = k + 1usize; }
+    while k < wearers.len() { stepWearer(&uni wearers.viewUni()[k], z, 1.4, dt, wind, &uni workers); k = k + 1usize; }
     soakTimes.push(t0.elapsed().nanos() / 1000i64);
     soakFrame = soakFrame + 1;
   }
@@ -508,7 +508,7 @@ fn main() i32 {
   }
   k = 0usize;
   while k < wearers.len() {
-    failures_ = failures_ + checkWearer(&mut wearers[k], if k == 0usize {"peasant"} else if k == 1usize {"coat"} else {"cape"});
+    failures_ = failures_ + checkWearer(&uni wearers.viewUni()[k], if k == 0usize {"peasant"} else if k == 1usize {"coat"} else {"cape"});
     k = k + 1usize;
   }
   workers.stop();
