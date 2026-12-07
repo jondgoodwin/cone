@@ -334,6 +334,27 @@ fn keptPool(kind: u32, n: usize, shared: &ChunkPool, kept: &mut List[ChunkPool])
   p
 }
 
+// A stream with an end, as a plain one: the digests it ends with are not looked at
+async fn plain[E: Sendable](var input: PieceGenWithEnd[E]) yields fn(back: Option[IoBuf]) PieceItem {
+  var give = None[IoBuf];
+  give <-> back;
+  while true {
+    var b = None[IoBuf];
+    b <-> give;
+    let step = await input.next(b);
+    match step {
+      case var Yielded(item) {
+        let failed = item is Err;
+        yield item;
+        give <-> back;
+        if failed { return; }
+      }
+      case is Ended { return; }
+      case is Stopped { return; }
+    }
+  }
+}
+
 actor Walk {
   data: List[u8];
   done: Option[OneshotSender[u64]];
@@ -346,18 +367,16 @@ actor Walk {
   pub async fn go(self, codec: bool, n: usize, kind: u32, shared: ChunkPool) {
     let src = Uni(memory(corpus(chunkBytes), pieces));
     var body: PieceGen;
-    var d1 = None[actors.Future[Result[Array[u8, 32], AnyError]]];
-    var d0 = None[actors.Future[Result[Array[u8, 32], AnyError]]];
     var kept = List[ChunkPool]();
     if codec {
       let def = transformed(src, deflate.Deflater.make(deflate.Format.Zlib, 1i32), n, keptPool(kind, n, &shared, &mut kept));
-      let h, f = digested(def, cryptohash.Sha256.make(), n, keptPool(kind, n, &shared, &mut kept));
-      body = h; d1 = Some[actors.Future[Result[Array[u8, 32], AnyError]]](f);
+      let h = digested(def, cryptohash.Sha256.make(), n, keptPool(kind, n, &shared, &mut kept));
+      body = Uni(plain[Array[u8, 32]](h));
     } else {
-      let a, f1 = digested(src, cryptohash.Sha256.make(), n, keptPool(kind, n, &shared, &mut kept));
-      let b, f2 = digested(a, cryptohash.Sha256.make(), n, keptPool(kind, n, &shared, &mut kept));
-      body = b; d1 = Some[actors.Future[Result[Array[u8, 32], AnyError]]](f2);
-      d0 = Some[actors.Future[Result[Array[u8, 32], AnyError]]](f1);
+      let a = digested(src, cryptohash.Sha256.make(), n, keptPool(kind, n, &shared, &mut kept));
+      let b = digestedEnding[cryptohash.Sha256, Array[u8, 32]](a, cryptohash.Sha256.make(), n,
+        keptPool(kind, n, &shared, &mut kept));
+      body = Uni(plain[Digested[Array[u8, 32], Array[u8, 32]]](b));
     }
     var back = None[IoBuf];
     var more = true;
@@ -380,8 +399,6 @@ actor Walk {
         case is None { more = false; }
       }
     }
-    match d0 { case let Some(f) { _ = await f; } case is None {} }
-    match d1 { case let Some(f) { _ = await f; } case is None {} }
     var q = 0usize;
     while q < kept.len() {
       totals.ownRefused.add(kept[q].refused());

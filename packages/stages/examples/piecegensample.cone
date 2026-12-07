@@ -315,27 +315,69 @@ fn sameDigest(d: &Array[u8, 32], want: &List[u8]) bool {
   same
 }
 
-// Waits for the digests, and counts the right ones
-actor Settle {
-  pub async fn run(self, one: actors.Future[Result[Array[u8, 32], AnyError]],
-      two: Option[actors.Future[Result[Array[u8, 32], AnyError]]], want: List[u8], done: OneshotSender[bool]) {
-    var d = done;
-    let a = await one;
-    match a {
-      case let Ok(h) { if sameDigest(&h, &want) { outcome.digestOk.add(1u64); } }
-      case is Err { outcome.failed.add(1u64); }
-    }
-    match two {
-      case let Some(f) {
-        let b = await f;
-        match b {
-          case let Ok(h) { if sameDigest(&h, &want) { outcome.digestOk.add(1u64); } }
-          case is Err { outcome.failed.add(1u64); }
-        }
+// The stream as a plain one for fileSink; the digests it ends with are counted when they come, and 'done' told once
+// the stream is over. A stream with no end (it failed, or was cut) counts as failed
+fn tell(var d: Option[OneshotSender[bool]]) {
+  match d { case var Some(tx) { tx.send(true); } case is None {} }
+}
+
+fn count(h: &Array[u8, 32], want: &List[u8]) {
+  if sameDigest(h, want) { outcome.digestOk.add(1u64); } else { outcome.failed.add(1u64); }
+}
+
+async fn settling(var input: PieceGenWithEnd[Array[u8, 32]], want: List[u8], var done: Option[OneshotSender[bool]])
+    yields fn(back: Option[IoBuf]) PieceItem {
+  var d = None[OneshotSender[bool]];
+  d <-> done;
+  var give = None[IoBuf];
+  give <-> back;
+  while true {
+    var b = None[IoBuf];
+    b <-> give;
+    let step = await input.next(b);
+    match step {
+      case var Yielded(item) {
+        let failed = item is Err;
+        yield item;
+        give <-> back;
+        if failed { outcome.failed.add(1u64); tell(d); return; }
       }
-      case is None {}
+      case let Ended(h) {
+        count(&h, &want);
+        tell(d);
+        return;
+      }
+      case is Stopped { outcome.failed.add(1u64); tell(d); return; }
     }
-    d.send(true);
+  }
+}
+
+// 'settling', for the stream with two digests at its end
+async fn settlingTwo(var input: PieceGenWithEnd[Digested[Array[u8, 32], Array[u8, 32]]], want: List[u8],
+    var done: Option[OneshotSender[bool]]) yields fn(back: Option[IoBuf]) PieceItem {
+  var d = None[OneshotSender[bool]];
+  d <-> done;
+  var give = None[IoBuf];
+  give <-> back;
+  while true {
+    var b = None[IoBuf];
+    b <-> give;
+    let step = await input.next(b);
+    match step {
+      case var Yielded(item) {
+        let failed = item is Err;
+        yield item;
+        give <-> back;
+        if failed { outcome.failed.add(1u64); tell(d); return; }
+      }
+      case let Ended(h) {
+        count(&h.digest, &want);
+        count(&h.end, &want);
+        tell(d);
+        return;
+      }
+      case is Stopped { outcome.failed.add(1u64); tell(d); return; }
+    }
   }
 }
 
@@ -347,15 +389,14 @@ actor Chain {
     if mode == 0u32 { src = connectSource(SocketAddr.localhost(port)); }
     else { src = Uni(memory(data, bigPiece)); }
     if mode == 2u32 {
-      let first, d1 = digested(src, cryptohash.Sha256.make(), n, poolFor(pooled, n, piece));
-      let second, d2 = digested(first, cryptohash.Sha256.make(), n, poolFor(pooled, n, piece));
-      fileSink(second, name, fileTx);
-      Settle().run(d1, Some[actors.Future[Result[Array[u8, 32], AnyError]]](d2), want, settled);
+      let first = digested(src, cryptohash.Sha256.make(), n, poolFor(pooled, n, piece));
+      let second = digestedEnding[cryptohash.Sha256, Array[u8, 32]](first, cryptohash.Sha256.make(), n,
+        poolFor(pooled, n, piece));
+      fileSink(Uni(settlingTwo(second, want, Some[OneshotSender[bool]](settled))), name, fileTx);
     } else {
       let inf = transformed(src, deflate.Inflater.make(deflate.Format.Gzip), n, poolFor(pooled, n, piece));
-      let hashed, d1 = digested(inf, cryptohash.Sha256.make(), n, poolFor(pooled, n, piece));
-      fileSink(hashed, name, fileTx);
-      Settle().run(d1, None[actors.Future[Result[Array[u8, 32], AnyError]]], want, settled);
+      let hashed = digested(inf, cryptohash.Sha256.make(), n, poolFor(pooled, n, piece));
+      fileSink(Uni(settling(hashed, want, Some[OneshotSender[bool]](settled))), name, fileTx);
     }
   }
 }
