@@ -234,7 +234,7 @@ struct Parser {
       Refusal(ErrorKind.Syntax, 0, String()))
   }
 
-  fn fail(self: &mut, kind: ErrorKind, at: usize, msg: &str) {
+  fn fail(self: &uni, kind: ErrorKind, at: usize, msg: &str) {
     if failed { return; }
     failed = true;
     err = Refusal(kind, at, String.from(msg));
@@ -249,7 +249,7 @@ struct Parser {
   fn lookingAt(self: &, at: usize, c: u8) bool { at < pat.len() && pat[at] == c }
 
   // The verbose flag skips white space and comments between things
-  fn skipSpace(self: &mut) {
+  fn skipSpace(self: &uni) {
     if !flags.x { return; }
     while pos < pat.len() {
       let c = pat[pos];
@@ -261,12 +261,12 @@ struct Parser {
     }
   }
 
-  fn addNode(self: &mut, kind: u8, flag: bool, a: u32, b: u32, first: u32, count: u32) u32 {
+  fn addNode(self: &uni, kind: u8, flag: bool, a: u32, b: u32, first: u32, count: u32) u32 {
     nodes.push(Node(kind, flag, a, b, first, count));
     u32.from(nodes.len() - 1)
   }
 
-  fn addKids(self: &mut, kind: u8, items: &List[u32]) u32 {
+  fn addKids(self: &uni, kind: u8, items: &List[u32]) u32 {
     let first = u32.from(kids.len());
     var i = 0usize;
     while i < items.len() { kids.push(*items[i]); i = i + 1; }
@@ -274,7 +274,7 @@ struct Parser {
   }
 
   // A class node from normalized ranges
-  fn addClass(self: &mut, r: &List[Range], bytes: bool) u32 {
+  fn addClass(self: &uni, r: &List[Range], bytes: bool) u32 {
     let first = u32.from(ranges.len());
     var i = 0usize;
     while i < r.len() { ranges.push(*r[i]); i = i + 1; }
@@ -287,7 +287,7 @@ struct Parser {
   // The tree stays in the parser: 'nodes', 'kids', 'ranges', 'groups' and 'names'.
   // A Repeat's and a Group's only child is its 'first'; a Concat's and an Alt's
   // children are 'kids' from 'first' for 'count'.
-  pub fn parse(self: &mut) u32 {
+  pub fn parse(self: &uni) u32 {
     let root = parseAlt();
     if !failed && pos < pat.len() {
       fail(ErrorKind.Syntax, pos, "unopened group: ')' has no '('");
@@ -296,7 +296,7 @@ struct Parser {
     root
   }
 
-  fn parseAlt(self: &mut) u32 {
+  fn parseAlt(self: &uni) u32 {
     depth = depth + 1;
     if depth > nestLimit { fail(ErrorKind.Syntax, pos, "the pattern is nested too deeply"); }
     var branches = List[u32]();
@@ -310,7 +310,7 @@ struct Parser {
     addKids(nAlt, &branches)
   }
 
-  fn parseConcat(self: &mut) u32 {
+  fn parseConcat(self: &uni) u32 {
     var items = List[u32]();
     while !failed {
       skipSpace();
@@ -324,7 +324,7 @@ struct Parser {
   }
 
   // An atom and the repetition operators after it
-  fn parseRepeated(self: &mut) u32 {
+  fn parseRepeated(self: &uni) u32 {
     var atom = parseAtom();
     if atom == noNode || failed { return atom; }
     while !failed {
@@ -364,11 +364,11 @@ struct Parser {
     atom
   }
 
-  fn skipBraceSpace(self: &mut) {
+  fn skipBraceSpace(self: &uni) {
     while pos < pat.len() && (pat[pos] == ' ' || pat[pos] == '\t') { pos = pos + 1; }
   }
 
-  fn parseCount(self: &mut) u32 {
+  fn parseCount(self: &uni) u32 {
     skipBraceSpace();
     let start = pos;
     var n = 0u32;
@@ -384,7 +384,7 @@ struct Parser {
     n
   }
 
-  fn parseAtom(self: &mut) u32 {
+  fn parseAtom(self: &uni) u32 {
     let c = cur();
     if c == '(' { return parseGroup(); }
     if c == '[' { return parseBracket(); }
@@ -417,7 +417,7 @@ struct Parser {
   }
 
   // A class that matches '.': any character but a line feed, or every character with the 's' flag
-  fn dotNode(self: &mut) u32 {
+  fn dotNode(self: &uni) u32 {
     var r = List[Range]();
     if flags.u {
       if flags.s { r.push(Range(0, maxCodePoint)); }
@@ -431,7 +431,7 @@ struct Parser {
   }
 
   // The class node for a finished set: the checks that depend on the mode
-  fn classNode(self: &mut, r: List[Range], bytes: bool, at: usize) u32 {
+  fn classNode(self: &uni, r: List[Range], bytes: bool, at: usize) u32 {
     if bytes && !bytesMode && r.len() > 0 && r[r.len() - 1].hi >= 0x80 {
       fail(ErrorKind.Unsupported, at, "this class can match bytes that are not UTF-8: use Regex.parseBytes, or keep to ASCII");
       return noNode;
@@ -440,7 +440,7 @@ struct Parser {
   }
 
   // One character as a class of its own
-  fn literalNode(self: &mut, cp: u32, at: usize, asByte: bool) u32 {
+  fn literalNode(self: &uni, cp: u32, at: usize, asByte: bool) u32 {
     var r = List[Range]();
     r.push(Range(cp, cp));
     if flags.i {
@@ -458,7 +458,7 @@ struct Parser {
 
   // -------- escapes --------
 
-  fn parseEscapeAtom(self: &mut) u32 {
+  fn parseEscapeAtom(self: &uni) u32 {
     let at = pos;
     pos = pos + 1;
     if atEnd() { fail(ErrorKind.Syntax, at, "the pattern ends with a '\\'"); return noNode; }
@@ -498,7 +498,7 @@ struct Parser {
   }
 
   // The set of \d \s \w (or the denial), in ASCII mode; Unicode mode refuses
-  fn perlSet(self: &mut, c: u8, at: usize) List[Range] {
+  fn perlSet(self: &uni, c: u8, at: usize) List[Range] {
     var r = List[Range]();
     let kind = perlClass(c);
     if flags.u {
@@ -524,7 +524,7 @@ struct Parser {
     r
   }
 
-  fn perlNode(self: &mut, c: u8, at: usize) u32 {
+  fn perlNode(self: &uni, c: u8, at: usize) u32 {
     var r = perlSet(c, at);
     if failed { return noNode; }
     // The Unicode sets are closed under case already
@@ -535,7 +535,7 @@ struct Parser {
 
   // After a '\': the character an escape names (a Decoded whose width is 1
   // for a raw byte \xHH in ASCII mode). 'inClass' lets '-' and others through.
-  fn parseEscapedChar(self: &mut, at: usize, inClass: bool) Decoded {
+  fn parseEscapedChar(self: &uni, at: usize, inClass: bool) Decoded {
     let c = cur();
     var cp = 0u32;
     if c == 'n' { pos = pos + 1; return Decoded(10, 2); }
@@ -600,7 +600,7 @@ struct Parser {
 
   // -------- groups and flags --------
 
-  fn parseGroup(self: &mut) u32 {
+  fn parseGroup(self: &uni) u32 {
     let at = pos;
     pos = pos + 1;
     let saved = flags;
@@ -699,7 +699,7 @@ struct Parser {
 
   // -------- classes --------
 
-  fn parseBracket(self: &mut) u32 {
+  fn parseBracket(self: &uni) u32 {
     let at = pos;
     let set = parseBracketSet();
     if failed { return noNode; }
@@ -708,7 +708,7 @@ struct Parser {
   }
 
   // '[' ... ']' as a set of ranges (a class may nest)
-  fn parseBracketSet(self: &mut) List[Range] {
+  fn parseBracketSet(self: &uni) List[Range] {
     let at = pos;
     depth = depth + 1;
     if depth > nestLimit { fail(ErrorKind.Syntax, pos, "the pattern is nested too deeply"); }
@@ -757,7 +757,7 @@ struct Parser {
   }
 
   // The members of a class up to a ']' or an operator, as a set
-  fn parseClassItems(self: &mut, first: bool) List[Range] {
+  fn parseClassItems(self: &uni, first: bool) List[Range] {
     var v = List[Range]();
     var isFirst = first;
     while !failed {
@@ -770,7 +770,7 @@ struct Parser {
       let at = pos;
       if c == '[' {
         if lookingAt(pos + 1, ':') {
-          let named = parsePosix(&mut v);
+          let named = parsePosix(&uni v);
           if named || failed { continue; }
         }
         let inner = parseBracketSet();
@@ -779,13 +779,13 @@ struct Parser {
         continue;
       }
       // a single member, perhaps the start of a range
-      let lo = parseClassChar(&mut v);
+      let lo = parseClassChar(&uni v);
       if failed { break; }
       if lo.width == 0 { continue; }
       var hi = lo;
       if looking('-') && !lookingAt(pos + 1, ']') && !lookingAt(pos + 1, '-') && pos + 1 < pat.len() {
         pos = pos + 1;
-        hi = parseClassChar(&mut v);
+        hi = parseClassChar(&uni v);
         if failed { break; }
         if hi.width == 0 {
           fail(ErrorKind.Syntax, at, "a range in a class ends with a class, not a character");
@@ -800,7 +800,7 @@ struct Parser {
 
   // One character of a class, an escape included. A \d-like escape is added to the set
   // and answers width 0.
-  fn parseClassChar(self: &mut, dest: &mut List[Range]) Decoded {
+  fn parseClassChar(self: &uni, dest: &uni List[Range]) Decoded {
     let at = pos;
     if cur() == '\\' {
       pos = pos + 1;
@@ -843,7 +843,7 @@ struct Parser {
   }
 
   // '[:alpha:]' and '[:^alpha:]' inside a class; false if it is not one
-  fn parsePosix(self: &mut, dest: &mut List[Range]) bool {
+  fn parsePosix(self: &uni, dest: &uni List[Range]) bool {
     let at = pos;
     var p = pos + 2;
     var neg = false;

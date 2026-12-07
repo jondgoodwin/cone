@@ -241,9 +241,9 @@ struct Stage {
 
 // Update the terrain for 'camera', draw into the HDR frame and the 8-bit
 // output (when 'toOut'), timing the pieces
-fn drawFrame(device: &mut Device, renderer: &mut Renderer, post: &mut Post, terrain: &mut Terrain, out: &Texture,
+fn drawFrame(device: &uni Device, renderer: &uni Renderer, post: &uni Post, terrain: &uni Terrain, out: &Texture,
     hdr: &Texture, depth: &Texture, queries: &QuerySet, resolved: &Buffer, readback: &Buffer, camera: &Camera,
-    light: &Light, list: &mut DrawList, w: u32, h: u32, raw: bool) FrameCost {
+    light: &Light, list: &uni DrawList, w: u32, h: u32, raw: bool) FrameCost {
   let t0 = Instant.now();
   terrain.update(device, renderer, camera, w, h, &mountains);
   let update = ms(t0);
@@ -253,12 +253,12 @@ fn drawFrame(device: &mut Device, renderer: &mut Renderer, post: &mut Post, terr
   var encoder = device.createCommandEncoder();
   encoder.writeTimestamp(queries, 0u32);
   if raw {
-    renderer.render(device, &mut encoder, hdr, depth, camera, light, list);
+    renderer.render(device, &uni encoder, hdr, depth, camera, light, list);
   } else {
-    renderer.render(device, &mut encoder, &post.hdr, depth, camera, light, list);
+    renderer.render(device, &uni encoder, &post.hdr, depth, camera, light, list);
   }
   encoder.writeTimestamp(queries, 1u32);
-  if !raw { post.apply(&mut encoder, out); }
+  if !raw { post.apply(&uni encoder, out); }
   encoder.resolveQuerySet(queries, 0u32, 2u32, resolved, 0u64);
   encoder.copyBufferToBuffer(resolved, 0u64, readback, 0u64, 16u64);
   device.queue.submit(encoder.finish());
@@ -270,9 +270,9 @@ fn drawFrame(device: &mut Device, renderer: &mut Renderer, post: &mut Post, terr
   FrameCost(update, record, gpu)
 }
 
-fn saveShot(device: &mut Device, renderer: &mut Renderer, post: &mut Post, terrain: &mut Terrain, out: &Texture, hdr: &Texture,
+fn saveShot(device: &uni Device, renderer: &uni Renderer, post: &uni Post, terrain: &uni Terrain, out: &Texture, hdr: &Texture,
     depth: &Texture, queries: &QuerySet, resolved: &Buffer, readback: &Buffer, camera: &Camera, light: &Light,
-    list: &mut DrawList, w: u32, h: u32, name: &String) {
+    list: &uni DrawList, w: u32, h: u32, name: &String) {
   // Twice: the first brings in what the camera needs, the second draws it
   drawFrame(device, renderer, post, terrain, out, hdr, depth, queries, resolved, readback, camera, light, list, w, h, false);
   var shot = device.createBuffer(u64.from(w) * u64.from(h) * 4u64, BUFFER_USAGE_MAP_READ | BUFFER_USAGE_COPY_DST);
@@ -280,8 +280,8 @@ fn saveShot(device: &mut Device, renderer: &mut Renderer, post: &mut Post, terra
   list.clear();
   terrain.update(device, renderer, camera, w, h, &mountains);
   terrain.draw(list);
-  renderer.render(device, &mut encoder, &post.hdr, depth, camera, light, list);
-  post.apply(&mut encoder, out);
+  renderer.render(device, &uni encoder, &post.hdr, depth, camera, light, list);
+  post.apply(&uni encoder, out);
   encoder.copyTextureToBuffer(out, &shot);
   device.queue.submit(encoder.finish());
   device.endFrame();
@@ -293,13 +293,13 @@ fn saveShot(device: &mut Device, renderer: &mut Renderer, post: &mut Post, terra
 }
 
 // Read the HDR frame (rgba16float) back into floats, 4 a pixel
-fn readHdr(device: &mut Device, hdr: &Texture, w: u32, h: u32, camera: &Camera, renderer: &mut Renderer, terrain: &mut Terrain,
-    depth: &Texture, light: &Light, list: &mut DrawList, buffer: &Buffer) {
+fn readHdr(device: &uni Device, hdr: &Texture, w: u32, h: u32, camera: &Camera, renderer: &uni Renderer, terrain: &uni Terrain,
+    depth: &Texture, light: &Light, list: &uni DrawList, buffer: &Buffer) {
   list.clear();
   terrain.update(device, renderer, camera, w, h, &mountains);
   terrain.draw(list);
   var encoder = device.createCommandEncoder();
-  renderer.render(device, &mut encoder, hdr, depth, camera, light, list);
+  renderer.render(device, &uni encoder, hdr, depth, camera, light, list);
   encoder.copyTextureToBuffer(hdr, buffer);
   device.queue.submit(encoder.finish());
   device.endFrame();
@@ -376,8 +376,8 @@ fn main(argc: i32, argv: **u8) i32 {
   var hdr = device.createTexture(&hdrDesc);
   let depthDesc = TextureDescriptor(w, h, TEXTURE_FORMAT_DEPTH32_FLOAT, TEXTURE_USAGE_RENDER_ATTACHMENT);
   var depth = device.createTexture(&depthDesc);
-  var renderer = Renderer.create(&mut device, TEXTURE_FORMAT_RGBA16_FLOAT, TEXTURE_FORMAT_DEPTH32_FLOAT);
-  var post = Post.create(&mut device, TEXTURE_FORMAT_RGBA8_UNORM_SRGB, w, h);
+  var renderer = Renderer.create(&uni device, TEXTURE_FORMAT_RGBA16_FLOAT, TEXTURE_FORMAT_DEPTH32_FLOAT);
+  var post = Post.create(&uni device, TEXTURE_FORMAT_RGBA8_UNORM_SRGB, w, h);
   var queries = device.createQuerySet(QUERY_TYPE_TIMESTAMP, 2u32);
   var resolved = device.createBuffer(256u64, BUFFER_USAGE_QUERY_RESOLVE | BUFFER_USAGE_COPY_SRC);
   var readback = device.createBuffer(16u64, BUFFER_USAGE_MAP_READ | BUFFER_USAGE_COPY_DST);
@@ -397,7 +397,7 @@ fn main(argc: i32, argv: **u8) i32 {
   sky.ground = Color(0.30, 0.34, 0.40, 1.);
   let light = sky.sunLight(Color(3.4, 3.2, 2.9, 1.), Color(0.30, 0.36, 0.48, 1.));
   post.bloom = 0.01;
-  if !doCracks { renderer.setSky(&mut device, &sky); }
+  if !doCracks { renderer.setSky(&uni device, &sky); }
   if doCracks {
     post.toneMapper = TONE_MAP_NONE;
     post.bloom = 0.;
@@ -431,7 +431,7 @@ fn main(argc: i32, argv: **u8) i32 {
   cfg.nodeCells = nodeCells;
   print <- "Steepest ground measured on a 23 m sampling of the range: "; print <- slope;
   print <- ", declared maxSlope "; print <- cfg.maxSlope; print <- "\n";
-  var terrain = Terrain.create(&mut device, &mut renderer, cfg);
+  var terrain = Terrain.create(&uni device, &uni renderer, cfg);
   terrain.setLook(makeLook(if doCracks { 2u32 } else { 0u32 }));
   if !terrain.isValid(&renderer) {
     print <- "The terrain could not be made\n";
@@ -449,8 +449,8 @@ fn main(argc: i32, argv: **u8) i32 {
       let camera = flightCamera(&eyes, i, FRAMES, fov);
       var name = shotsPrefix.clone();
       name <- "-"; name <- k; name <- ".bmp";
-      saveShot(&mut device, &mut renderer, &mut post, &mut terrain, &out, &hdr, &depth, &queries, &resolved, &readback,
-        &camera, &light, &mut list, w, h, &name);
+      saveShot(&uni device, &uni renderer, &uni post, &uni terrain, &out, &hdr, &depth, &queries, &resolved, &readback,
+        &camera, &light, &uni list, w, h, &name);
       print <- "  frame "; print <- i; print <- ": eye height "; print <- camera.position().y; print <- " m, "; print <- terrain.stats.drawn;
       print <- " nodes, "; print <- terrain.stats.triangles; print <- " triangles\n";
       k = k + 1;
@@ -464,13 +464,13 @@ fn main(argc: i32, argv: **u8) i32 {
       terrain.setLook(makeLook(2u32));
       var name = shotsPrefix.clone();
       name <- "-levels-"; name <- views[v]; name <- ".bmp";
-      saveShot(&mut device, &mut renderer, &mut post, &mut terrain, &out, &hdr, &depth, &queries, &resolved, &readback,
-        &camera, &light, &mut list, w, h, &name);
+      saveShot(&uni device, &uni renderer, &uni post, &uni terrain, &out, &hdr, &depth, &queries, &resolved, &readback,
+        &camera, &light, &uni list, w, h, &name);
       terrain.setLook(makeLook(3u32));
       name = shotsPrefix.clone();
       name <- "-morph-"; name <- views[v]; name <- ".bmp";
-      saveShot(&mut device, &mut renderer, &mut post, &mut terrain, &out, &hdr, &depth, &queries, &resolved, &readback,
-        &camera, &light, &mut list, w, h, &name);
+      saveShot(&uni device, &uni renderer, &uni post, &uni terrain, &out, &hdr, &depth, &queries, &resolved, &readback,
+        &camera, &light, &uni list, w, h, &name);
       terrain.setLook(makeLook(0u32));
       v = v + 1usize;
     }
@@ -489,8 +489,8 @@ fn main(argc: i32, argv: **u8) i32 {
     var i = 0;
     while i < FRAMES {
       let camera = flightCamera(&eyes, i, FRAMES, fov);
-      let c = drawFrame(&mut device, &mut renderer, &mut post, &mut terrain, &out, &hdr, &depth, &queries, &resolved,
-        &readback, &camera, &light, &mut list, w, h, false);
+      let c = drawFrame(&uni device, &uni renderer, &uni post, &uni terrain, &out, &hdr, &depth, &queries, &resolved,
+        &readback, &camera, &light, &uni list, w, h, false);
       if i == 0 { firstUpdate = c.update; }
       if i >= 3 {
         uploads.push(terrain.stats.uploadMs);
@@ -532,8 +532,8 @@ fn main(argc: i32, argv: **u8) i32 {
       var times = List[f64]();
       var rep = 0;
       while rep < 60 {
-        let c = drawFrame(&mut device, &mut renderer, &mut post, &mut terrain, &out, &hdr, &depth, &queries, &resolved,
-          &readback, &camera, &light, &mut list, w, h, false);
+        let c = drawFrame(&uni device, &uni renderer, &uni post, &uni terrain, &out, &hdr, &depth, &queries, &resolved,
+          &readback, &camera, &light, &uni list, w, h, false);
         if rep >= 10 { times.push(c.gpu); }
         rep = rep + 1;
       }
@@ -552,7 +552,7 @@ fn main(argc: i32, argv: **u8) i32 {
     var i = 0;
     while i < FRAMES {
       let camera = flightCamera(&eyes, i, FRAMES, fov);
-      readHdr(&mut device, &hdr, w, h, &camera, &mut renderer, &mut terrain, &depth, &light, &mut list, &buffer);
+      readHdr(&uni device, &hdr, w, h, &camera, &uni renderer, &uni terrain, &depth, &light, &uni list, &buffer);
       let px = buffer.mappedRange() as *u16;
       var cracks = 0u64;
       var x = 0u32;

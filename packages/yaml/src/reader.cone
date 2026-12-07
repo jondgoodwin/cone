@@ -66,9 +66,9 @@ pub fn parseYamlWith(text: &Array[u8], opts: &YamlOptions) Result[YamlDocuments,
   }
   var r = Reader(0usize, false, 0usize, String(), 0usize, opts.maxDepth, 0usize, opts.maxExpanded, List[Anchor]());
   let view = src.view();
-  checkBytes(view, &mut r);
+  checkBytes(view, &uni r);
   var docs = YamlDocuments();
-  if !r.failed { readStream(view, &mut r, &mut docs); }
+  if !r.failed { readStream(view, &uni r, &uni docs); }
   if r.failed {
     // The line and column of the failing byte, from 1
     var line = 1u32;
@@ -85,17 +85,17 @@ pub fn parseYamlWith(text: &Array[u8], opts: &YamlOptions) Result[YamlDocuments,
   Ok[YamlDocuments, YamlError](docs)
 }
 
-fn failAt(r: &mut Reader, pos: usize, reason: &str) {
+fn failAt(r: &uni Reader, pos: usize, reason: &str) {
   if r.failed { return; }
   r.failed = true;
   r.errPos = pos;
   r.reason = String.from(reason);
 }
 
-fn fail(r: &mut Reader, reason: &str) { failAt(r, r.pos, reason); }
+fn fail(r: &uni Reader, reason: &str) { let pos = r.pos; failAt(r, pos, reason); }
 
 // Text that is not UTF-8, or holds a control character, is refused at the byte
-fn checkBytes(t: &Array[u8], r: &mut Reader) {
+fn checkBytes(t: &Array[u8], r: &uni Reader) {
   var i = 0usize;
   while i < t.len && !r.failed {
     let c = t[i];
@@ -146,7 +146,7 @@ fn isSpaceOrEnd(t: &Array[u8], i: usize) bool {
   i >= t.len || t[i] == ' ' || t[i] == '\t' || t[i] == '\n'
 }
 
-fn skipSpaces(t: &Array[u8], r: &mut Reader) {
+fn skipSpaces(t: &Array[u8], r: &uni Reader) {
   while r.pos < t.len && isWs(t[r.pos]) { r.pos = r.pos + 1usize; }
 }
 
@@ -157,20 +157,20 @@ fn colOf(t: &Array[u8], pos: usize) i64 {
 }
 
 // Whether, at the cursor, only blanks and a comment remain on the line
-fn restIsEmpty(t: &Array[u8], r: &mut Reader) bool {
+fn restIsEmpty(t: &Array[u8], r: &uni Reader) bool {
   skipSpaces(t, r);
   if r.pos >= t.len || t[r.pos] == '\n' { return true; }
   t[r.pos] == '#' && r.pos > 0usize && (isWs(t[r.pos - 1usize]) || t[r.pos - 1usize] == '\n')
 }
 
 // The line must end here; anything else is an error
-fn endLine(t: &Array[u8], r: &mut Reader) {
+fn endLine(t: &Array[u8], r: &uni Reader) {
   if !restIsEmpty(t, r) { fail(r, "unexpected text after the value"); }
 }
 
 // Move to the first character of the next line that holds anything but blanks and comments,
 // and answer its column; -1 at the end of the text
-fn nextContent(t: &Array[u8], r: &mut Reader) i64 {
+fn nextContent(t: &Array[u8], r: &uni Reader) i64 {
   var result = -1i64;
   var more = true;
   while more {
@@ -208,7 +208,7 @@ fn anyMarkerAt(t: &Array[u8], pos: usize) bool { markerAt(t, pos, '-') || marker
 
 // -------- scalars --------
 
-fn appendCodepoint(out: &mut String, cp: u32) {
+fn appendCodepoint(out: &uni String, cp: u32) {
   if cp < 0x80u32 { out.appendByte(u8.from(cp)); }
   else if cp < 0x800u32 {
     out.appendByte(u8.from(0xC0u32 | (cp >> 6u32)));
@@ -235,13 +235,13 @@ fn hexValue(c: u8) i32 {
 }
 
 // Remove the blanks a line break leaves at the end of out, but none that an escape wrote
-fn trimTail(out: &mut String, keep: usize) {
+fn trimTail(out: &uni String, keep: usize) {
   while out.len() > keep && isWs(out[out.len() - 1usize]) { out.truncate(out.len() - 1usize); }
 }
 
 // A line break inside a quoted scalar, at t[i]: one break is a space, k breaks are k-1 newlines.
 // Answers where the text goes on, after the next line's leading blanks.
-fn foldBreak(t: &Array[u8], i0: usize, out: &mut String, keep: usize) usize {
+fn foldBreak(t: &Array[u8], i0: usize, out: &uni String, keep: usize) usize {
   trimTail(out, keep);
   var i = i0;
   var breaks = 0usize;
@@ -259,7 +259,7 @@ fn foldBreak(t: &Array[u8], i0: usize, out: &mut String, keep: usize) usize {
 }
 
 // A double-quoted scalar, the cursor on its opening quote; the cursor ends after the closing one
-fn readDouble(t: &Array[u8], r: &mut Reader) String {
+fn readDouble(t: &Array[u8], r: &uni Reader) String {
   var out = String();
   let start = r.pos;
   var i = r.pos + 1usize;
@@ -275,7 +275,7 @@ fn readDouble(t: &Array[u8], r: &mut Reader) String {
       return out;
     }
     if c == '\n' {
-      i = foldBreak(t, i, &mut out, keep);
+      i = foldBreak(t, i, &uni out, keep);
       continue;
     }
     if c != '\\' {
@@ -309,7 +309,7 @@ fn readDouble(t: &Array[u8], r: &mut Reader) String {
         failAt(r, i, "a bad escape: not a Unicode character");
         return out;
       }
-      appendCodepoint(&mut out, cp);
+      appendCodepoint(&uni out, cp);
       keep = out.len();
       i = i + 2usize + width;
       continue;
@@ -333,10 +333,10 @@ fn readDouble(t: &Array[u8], r: &mut Reader) String {
     else if e == '"' { out.appendByte('"'); }
     else if e == '/' { out.appendByte('/'); }
     else if e == '\\' { out.appendByte('\\'); }
-    else if e == 'N' { appendCodepoint(&mut out, 0x85u32); }
-    else if e == '_' { appendCodepoint(&mut out, 0xA0u32); }
-    else if e == 'L' { appendCodepoint(&mut out, 0x2028u32); }
-    else if e == 'P' { appendCodepoint(&mut out, 0x2029u32); }
+    else if e == 'N' { appendCodepoint(&uni out, 0x85u32); }
+    else if e == '_' { appendCodepoint(&uni out, 0xA0u32); }
+    else if e == 'L' { appendCodepoint(&uni out, 0x2028u32); }
+    else if e == 'P' { appendCodepoint(&uni out, 0x2029u32); }
     else {
       failAt(r, i, "a bad escape in a double-quoted string");
       return out;
@@ -348,7 +348,7 @@ fn readDouble(t: &Array[u8], r: &mut Reader) String {
 }
 
 // A single-quoted scalar, the cursor on its opening quote; the cursor ends after the closing one
-fn readSingle(t: &Array[u8], r: &mut Reader) String {
+fn readSingle(t: &Array[u8], r: &uni Reader) String {
   var out = String();
   let start = r.pos;
   var i = r.pos + 1usize;
@@ -368,7 +368,7 @@ fn readSingle(t: &Array[u8], r: &mut Reader) String {
       return out;
     }
     if c == '\n' {
-      i = foldBreak(t, i, &mut out, 0usize);
+      i = foldBreak(t, i, &uni out, 0usize);
       continue;
     }
     out.appendByte(c);
@@ -408,7 +408,7 @@ fn scanPlain(t: &Array[u8], start: usize, inFlow: bool) Scan {
 // A plain scalar over several lines, the cursor at its first character, the first line known not
 // to be a key. Lines more indented than parent go on the scalar: one break is a space, a blank
 // line a newline.
-fn plainBlock(t: &Array[u8], r: &mut Reader, parent: i64) String {
+fn plainBlock(t: &Array[u8], r: &uni Reader, parent: i64) String {
   let first = scanPlain(t, r.pos, false);
   var out = String.fromBytes(&t[r.pos..<first.end]);
   r.pos = first.stop;
@@ -455,7 +455,7 @@ fn digitCount(s: &Array[u8], from: usize) usize {
 }
 
 // A float by the core schema's pattern, if s is one
-fn floatOf(s: &Array[u8], dest: &mut f64) bool {
+fn floatOf(s: &Array[u8], dest: &uni f64) bool {
   var i = 0usize;
   var clean = String();
   if s.len > 0usize && (s[0usize] == '+' || s[0usize] == '-') {
@@ -502,7 +502,7 @@ fn floatOf(s: &Array[u8], dest: &mut f64) bool {
 }
 
 // Integer reading: 0 not an integer, 1 an integer (in dest), 2 a decimal integer past i64
-fn intOf(s: &Array[u8], dest: &mut i64) i32 {
+fn intOf(s: &Array[u8], dest: &uni i64) i32 {
   if s.len == 0usize { return 0i32; }
   var i = 0usize;
   var neg = false;
@@ -547,10 +547,10 @@ fn resolvePlain(s: &Array[u8]) YamlValue {
   let c = s[0usize];
   if (c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.' {
     var n = 0i64;
-    let k = intOf(s, &mut n);
+    let k = intOf(s, &uni n);
     if k == 1i32 { return YamlValue.Int(n); }
     var x = 0.0f64;
-    if floatOf(s, &mut x) { return YamlValue.Float(x); }
+    if floatOf(s, &uni x) { return YamlValue.Float(x); }
   }
   YamlValue.Text(String.fromBytes(s))
 }
@@ -565,7 +565,7 @@ struct BLine {
 }
 
 // A '|' or '>' scalar, the cursor on the indicator, parent the column of the collection holding it
-fn blockScalar(t: &Array[u8], r: &mut Reader, parent: i64) String {
+fn blockScalar(t: &Array[u8], r: &uni Reader, parent: i64) String {
   let folded = t[r.pos] == '>';
   r.pos = r.pos + 1usize;
   var chomp = 0i32;
@@ -708,7 +708,7 @@ fn isNameByte(c: u8) bool {
 }
 
 // The name after '&' or '*', the cursor on that mark; the cursor ends after the name
-fn readName(t: &Array[u8], r: &mut Reader) String {
+fn readName(t: &Array[u8], r: &uni Reader) String {
   let mark = r.pos;
   var i = r.pos + 1usize;
   while i < t.len && isNameByte(t[i]) { i = i + 1usize; }
@@ -720,12 +720,12 @@ fn readName(t: &Array[u8], r: &mut Reader) String {
   String.fromBytes(&t[mark + 1usize..<i])
 }
 
-fn defineAnchor(r: &mut Reader, name: String, v: &YamlValue) {
+fn defineAnchor(r: &uni Reader, name: String, v: &YamlValue) {
   if r.failed { return; }
   r.anchors.push(Anchor(name, v.clone(), sizeOf(v)));
 }
 
-fn expandAlias(t: &Array[u8], r: &mut Reader) YamlValue {
+fn expandAlias(t: &Array[u8], r: &uni Reader) YamlValue {
   let mark = r.pos;
   let name = readName(t, r);
   if r.failed { return YamlValue.Null; }
@@ -746,7 +746,7 @@ fn expandAlias(t: &Array[u8], r: &mut Reader) YamlValue {
   YamlValue.Null
 }
 
-fn enter(r: &mut Reader) bool {
+fn enter(r: &uni Reader) bool {
   if r.depth >= r.maxDepth {
     fail(r, "the collections nest deeper than the cap");
     return false;
@@ -757,7 +757,7 @@ fn enter(r: &mut Reader) bool {
 
 // -------- flow collections --------
 
-fn skipFlowSpace(t: &Array[u8], r: &mut Reader) {
+fn skipFlowSpace(t: &Array[u8], r: &uni Reader) {
   while r.pos < t.len {
     let c = t[r.pos];
     if isWs(c) || c == '\n' { r.pos = r.pos + 1usize; }
@@ -768,7 +768,7 @@ fn skipFlowSpace(t: &Array[u8], r: &mut Reader) {
   }
 }
 
-fn addKey(m: &mut List[YamlEntry], key: String, v: YamlValue, r: &mut Reader, keyPos: usize, plain: bool) {
+fn addKey(m: &uni List[YamlEntry], key: String, v: YamlValue, r: &uni Reader, keyPos: usize, plain: bool) {
   if plain && key.view() == "<<" {
     failAt(r, keyPos, "merge keys ('<<') are not supported");
     return;
@@ -785,7 +785,7 @@ fn addKey(m: &mut List[YamlEntry], key: String, v: YamlValue, r: &mut Reader, ke
 }
 
 // A value inside a flow collection
-fn flowNode(t: &Array[u8], r: &mut Reader) YamlValue {
+fn flowNode(t: &Array[u8], r: &uni Reader) YamlValue {
   if r.pos >= t.len {
     fail(r, "the flow collection is not closed");
     return YamlValue.Null;
@@ -830,7 +830,7 @@ fn flowNode(t: &Array[u8], r: &mut Reader) YamlValue {
 }
 
 // A key inside '{...}'
-fn flowKey(t: &Array[u8], r: &mut Reader, plain: &mut bool) String {
+fn flowKey(t: &Array[u8], r: &uni Reader, plain: &uni bool) String {
   let c = t[r.pos];
   *plain = false;
   if c == '"' { return readDouble(t, r); }
@@ -863,7 +863,7 @@ fn flowKey(t: &Array[u8], r: &mut Reader, plain: &mut bool) String {
 }
 
 // '[...]' or '{...}', the cursor on the opening bracket
-fn flowCollection(t: &Array[u8], r: &mut Reader) YamlValue {
+fn flowCollection(t: &Array[u8], r: &uni Reader) YamlValue {
   if !enter(r) { return YamlValue.Null; }
   let open = t[r.pos];
   let start = r.pos;
@@ -900,7 +900,7 @@ fn flowCollection(t: &Array[u8], r: &mut Reader) YamlValue {
       if t[r.pos] == '}' { r.pos = r.pos + 1usize; break; }
       let keyPos = r.pos;
       var plain = false;
-      let key = flowKey(t, r, &mut plain);
+      let key = flowKey(t, r, &uni plain);
       if r.failed { break; }
       skipFlowSpace(t, r);
       var v = YamlValue.Null;
@@ -910,7 +910,7 @@ fn flowCollection(t: &Array[u8], r: &mut Reader) YamlValue {
         if r.pos < t.len && t[r.pos] != ',' && t[r.pos] != '}' { v = flowNode(t, r); }
       }
       if r.failed { break; }
-      addKey(&mut entries, key, v, r, keyPos, plain);
+      addKey(&uni entries, key, v, r, keyPos, plain);
       if r.failed { break; }
       skipFlowSpace(t, r);
       if r.pos < t.len && t[r.pos] == ',' { r.pos = r.pos + 1usize; }
@@ -929,7 +929,7 @@ fn flowCollection(t: &Array[u8], r: &mut Reader) YamlValue {
 // A node that starts on a later line: the cursor is at the end of the line that introduced it.
 // parent is the column of the collection holding it; mapValue lets a sequence start in the
 // parent's own column (a mapping's 'key:' followed by '- ').
-fn nodeBelow(t: &Array[u8], r: &mut Reader, parent: i64, mapValue: bool) YamlValue {
+fn nodeBelow(t: &Array[u8], r: &uni Reader, parent: i64, mapValue: bool) YamlValue {
   let col = nextContent(t, r);
   if r.failed || col < 0i64 || anyMarkerAt(t, r.pos) { return YamlValue.Null; }
   if col <= parent {
@@ -942,7 +942,7 @@ fn nodeBelow(t: &Array[u8], r: &mut Reader, parent: i64, mapValue: bool) YamlVal
 // A node whose first character is at the cursor. 'inlineValue' is true after 'key: ' on the
 // same line, where a collection cannot start; 'anchored' that an anchor came before it on this
 // line, where a key would take the anchor.
-fn nodeHere(t: &Array[u8], r: &mut Reader, parent: i64, inlineValue: bool, anchored: bool) YamlValue {
+fn nodeHere(t: &Array[u8], r: &uni Reader, parent: i64, inlineValue: bool, anchored: bool) YamlValue {
   if r.failed { return YamlValue.Null; }
   if r.pos >= t.len { return YamlValue.Null; }
   let c = t[r.pos];
@@ -1060,7 +1060,7 @@ fn nodeHere(t: &Array[u8], r: &mut Reader, parent: i64, inlineValue: bool, ancho
 }
 
 // '- ' items at column col, the cursor on the first dash
-fn blockSeq(t: &Array[u8], r: &mut Reader, col: i64) YamlValue {
+fn blockSeq(t: &Array[u8], r: &uni Reader, col: i64) YamlValue {
   if !enter(r) { return YamlValue.Null; }
   var items = List[YamlValue]();
   while !r.failed {
@@ -1083,7 +1083,7 @@ fn blockSeq(t: &Array[u8], r: &mut Reader, col: i64) YamlValue {
 }
 
 // A key at the start of an entry that goes on a mapping; the cursor ends on its ':'
-fn readKey(t: &Array[u8], r: &mut Reader, plain: &mut bool) String {
+fn readKey(t: &Array[u8], r: &uni Reader, plain: &uni bool) String {
   let c = t[r.pos];
   *plain = false;
   if c == '"' || c == '\'' {
@@ -1116,7 +1116,7 @@ fn readKey(t: &Array[u8], r: &mut Reader, plain: &mut bool) String {
 }
 
 // 'key: value' entries at column col; the first key is read, the cursor on its ':'
-fn blockMap(t: &Array[u8], r: &mut Reader, col: i64, firstKey: String, firstPlain: bool, firstPos: usize) YamlValue {
+fn blockMap(t: &Array[u8], r: &uni Reader, col: i64, firstKey: String, firstPlain: bool, firstPos: usize) YamlValue {
   if !enter(r) { return YamlValue.Null; }
   var entries = List[YamlEntry]();
   var key = firstKey;
@@ -1128,7 +1128,7 @@ fn blockMap(t: &Array[u8], r: &mut Reader, col: i64, firstKey: String, firstPlai
     if restIsEmpty(t, r) { v = nodeBelow(t, r, col, true); }
     else { v = nodeHere(t, r, col, true, false); }
     if r.failed { break; }
-    addKey(&mut entries, key, v, r, keyPos, plain);
+    addKey(&uni entries, key, v, r, keyPos, plain);
     if r.failed { break; }
     let c2 = nextContent(t, r);
     if r.failed || c2 < 0i64 || anyMarkerAt(t, r.pos) || c2 < col { break; }
@@ -1137,7 +1137,7 @@ fn blockMap(t: &Array[u8], r: &mut Reader, col: i64, firstKey: String, firstPlai
       break;
     }
     keyPos = r.pos;
-    key = readKey(t, r, &mut plain);
+    key = readKey(t, r, &uni plain);
   }
   r.depth = r.depth - 1usize;
   YamlValue.Map(entries)
@@ -1145,7 +1145,7 @@ fn blockMap(t: &Array[u8], r: &mut Reader, col: i64, firstKey: String, firstPlai
 
 // -------- documents --------
 
-fn readStream(t: &Array[u8], r: &mut Reader, docs: &mut YamlDocuments) {
+fn readStream(t: &Array[u8], r: &uni Reader, docs: &uni YamlDocuments) {
   while !r.failed {
     let col = nextContent(t, r);
     if r.failed || col < 0i64 { return; }
