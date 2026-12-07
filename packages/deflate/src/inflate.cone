@@ -34,9 +34,28 @@ fn commit(hist: &mut List[u8], at: usize, n: usize) {
 // Writes 'ml' bytes at b[at] as if copied one at a time from b[from],
 // b[from + 1], ...: when the source runs on into the bytes being written (the
 // match is longer than its offset, from + ml > at), the last 'at - from' bytes
-// repeat. The caller has checked 0 < at - from and that b has room to at + ml
-// plus 16 bytes of slack, which the last step may write into.
+// repeat. The caller has checked 0 < at - from, 0 < ml and that b has room to
+// at + ml plus 16 bytes of slack, which the last step may write into. 'room' is
+// the same bytes as a slice, for the checked vector copies.
 fn wideMatch(b: *u8, room: &mut Array[u8], at: usize, from: usize, ml: usize) {
+  // The one test of the common case (as zlib-rs's 'copy_match'): a match no longer than its offset does not
+  // read what it writes, so it goes 16 bytes a step whatever its offset. Every byte of the match itself is
+  // loaded from below 'at' (from + j, j < ml <= at - from). A step may load bytes not yet written and store them
+  // past the match, into the slack; nothing of the match depends on them. Each load and store is checked
+  // against 'room'.
+  if ml <= at - from {
+    var k = 0usize;
+    while k < ml {
+      Vector[u8, 16].load(room, from + k).store(room, at + k);
+      k = k + 16usize;
+    }
+    return;
+  }
+  overlapMatch(b, room, at, from, ml);
+}
+
+// 'wideMatch' where the match is longer than its offset
+fn overlapMatch(b: *u8, room: &mut Array[u8], at: usize, from: usize, ml: usize) {
   var a = at;
   var f = from;
   var n = ml;
