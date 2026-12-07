@@ -1,7 +1,7 @@
 // Row 1190 regression test: closebind's two UDP phases (10,000 rounds each) over and over in one process, 20 times
 // (400,000 wake/job rounds), with a watchdog: after 10 s without a round done it exits 3. closebind hung once on
-// Windows in a lost wake (the I/O thread asleep with a job queued); aio's idle backstop now ends such a wait in 1 s,
-// counts it (opStats().lostWakes) and prints a line on stderr, and this test asserts the count is 0
+// Windows in a lost wake (a thread of aio's asleep with a job queued; row 940 deleted that thread and its queue), and
+// the watchdog still guards the closes and binds
 mod closebindmany;
 
 import testing use *;
@@ -127,9 +127,9 @@ fn main() i32 {
   }
   finished.store(1u64);
   t0.join();
-  let lost = aio.opStats().lostWakes;
+  let over = aio.opStats().handedOver;
   finalAll();
   expectUInt(failedAll.load(), 0u64, "binds failed");
-  expectUInt(lost, 0u64, "wakes the idle backstop had to make up for");
+  expectUInt(over, 0u64, "nothing was handed over");
   done()
 }

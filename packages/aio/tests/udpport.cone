@@ -1,6 +1,6 @@
 // UDP waiting on the worker port (aio's UDP ON THE WORKER PORT; iocore's shared.cone, the actors runtime's
 // poller.cone), the switch turned on. Every receive and send that has to wait is listed in its socket's
-// entry and ended there: nothing of UDP waits on the I/O thread.
+// entry and ended there: nothing of UDP is handed to another thread.
 //
 // 1. A receive that waits is answered by the datagram that comes, and no record of the phase is handed to the
 //    I/O thread (opStats().handedOver does not move).
@@ -11,7 +11,7 @@
 // 4. cancelRead ends the receive waiting on the socket, Cancelled, the batch back; the socket receives the
 //    next datagram as ever.
 // 5. 256 sockets, each with a receive waiting, each sent one datagram at once: every receive is answered
-//    exactly once, with its own datagram, and the records of the phase are not handed to the I/O thread.
+//    exactly once, with its own datagram, and the records of the phase are not handed to another thread.
 // 6. Every worker busy in long turns while a datagram comes for a waiting receive: it is answered (the busy
 //    workers' polls and the monitor cover the moments with no poller).
 // 7. The program ends with a receive still waiting: it is abandoned, its batch and record home
@@ -35,7 +35,7 @@ const manySockets = 256u32;
 struct Got {
   pub bound: Atomic[u64];         // 1 if the sockets bound
   pub woke: Atomic[u64];          // 1: the waiting receive answered with the datagram
-  pub crossed: Atomic[u64];       // 1: records handed to the I/O thread over that phase
+  pub crossed: Atomic[u64];       // 1: records handed to another thread over that phase
   pub timed: Atomic[u64];         // 2: 1 if TimedOut
   pub timedBack: Atomic[u64];     // 2: 1 if the batch came back whole, every slot as it was
   pub plain: Atomic[u64];         // 3: 1 if a group cancelled from a plain thread answered Cancelled, batch back
@@ -381,7 +381,7 @@ fn main() i32 {
   finalAll();
   expectUInt(got.bound.load(), 1u64, "two sockets bound");
   expectUInt(got.woke.load(), 1u64, "1: a receive that waited was answered by the datagram that came");
-  expectUInt(got.crossed.load(), 0u64, "1: nothing was handed to the I/O thread");
+  expectUInt(got.crossed.load(), 0u64, "1: nothing was handed over");
   expectUInt(got.timed.load(), 1u64, "2: a deadline that fell answered TimedOut");
   expectUInt(got.timedBack.load(), 1u64, "2: and the batch came back, every slot as it was");
   expectUInt(got.plain.load(), 1u64, "3: a group cancelled from a plain thread answered Cancelled, its batch back");
@@ -391,7 +391,7 @@ fn main() i32 {
   expectUInt(got.afterCancel.load(), 7u64, "4: the socket received the next datagram");
   expectUInt(got.own.load(), u64.from(manySockets), "5: every receive was answered with its own datagram");
   expectUInt(got.taken.load(), u64.from(manySockets), "5: every receive was answered, and once");
-  expectUInt(got.spread.load(), 0u64, "5: nothing was handed to the I/O thread");
+  expectUInt(got.spread.load(), 0u64, "5: nothing was handed over");
   expectUInt(got.busy.load(), 7u64, "6: a datagram was answered while every worker was busy");
   expect(got.late.load() < 3000u64, "6: and within three seconds");
   expectUInt(stats().lent, 0u64, "every buffer came home");
