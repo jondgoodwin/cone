@@ -120,7 +120,7 @@ fn connectPair(ccfg: quic.Config, size: usize, release: u32) Pair {
 }
 
 // The server's responses, as far as the connection takes them
-fn feedServer(p: &mut Pair) bool {
+fn feedServer(p: &uni Pair) bool {
   var moved = false;
   var n = 0usize;
   while n < p.outs.len() {
@@ -154,7 +154,7 @@ fn feedServer(p: &mut Pair) bool {
   moved
 }
 
-fn serverEvents(p: &mut Pair) bool {
+fn serverEvents(p: &uni Pair) bool {
   var moved = false;
   while true {
     match p.server.next(p.now) {
@@ -183,7 +183,7 @@ fn serverEvents(p: &mut Pair) bool {
   moved
 }
 
-fn inOf(p: &mut Pair, stream: u32) usize {
+fn inOf(p: &uni Pair, stream: u32) usize {
   var i = 0usize;
   while i < p.ins.len() {
     if p.ins[i].stream == stream {return i;}
@@ -192,7 +192,7 @@ fn inOf(p: &mut Pair, stream: u32) usize {
   0usize
 }
 
-fn clientEvents(p: &mut Pair) bool {
+fn clientEvents(p: &uni Pair) bool {
   var moved = false;
   while p.ins.len() < p.requests && p.client.room() > 0usize {
     let stream = p.client.request(RequestHead.get("/", "localhost"), BodyLength(), p.now);
@@ -237,7 +237,7 @@ fn clientEvents(p: &mut Pair) bool {
   moved
 }
 
-fn upward(p: &mut Pair) bool {
+fn upward(p: &uni Pair) bool {
   var moved = false;
   while true {
     match p.client.takeDatagram(p.now) {
@@ -251,7 +251,7 @@ fn upward(p: &mut Pair) bool {
   moved
 }
 
-fn downward(p: &mut Pair) bool {
+fn downward(p: &uni Pair) bool {
   var moved = false;
   while true {
     match p.server.takeDatagram(p.now) {
@@ -263,7 +263,7 @@ fn downward(p: &mut Pair) bool {
 }
 
 // One round: false when nothing moved (the time then goes on to the next wake)
-fn step(p: &mut Pair) bool {
+fn step(p: &uni Pair) bool {
   var moved = upward(p);
   if serverEvents(p) {moved = true;}
   if feedServer(p) {moved = true;}
@@ -287,7 +287,7 @@ fn step(p: &mut Pair) bool {
 }
 
 // Rounds until nothing has moved for 'quiet' of them, at most 'most'
-fn run(p: &mut Pair, most: u32, quiet: u32) {
+fn run(p: &uni Pair, most: u32, quiet: u32) {
   var still = 0u32;
   var n = 0u32;
   while n < most && still < quiet {
@@ -333,7 +333,7 @@ fn largeWindows() quic.Config {
 fn smallCredit() {
   var p = connectPair(smallWindows(), 65536usize, 1u32);
   p.requests = 1usize;
-  run(&mut p, 20000u32, 200u32);
+  run(&uni p,20000u32, 200u32);
   expectUInt(u64.from(whole(&p)), 1u64, "1 KiB windows: the 64 KiB download completes");
   expect(p.most < 65536usize, "...the server queuing no more than the window asks for");
 }
@@ -341,11 +341,11 @@ fn smallCredit() {
 fn unread() {
   var p = connectPair(quic.Config.make(), 262144usize, 0u32);
   p.requests = 4usize;
-  run(&mut p, 4000u32, 100u32);
+  run(&uni p,4000u32, 100u32);
   expect(received(&p) > 0usize && received(&p) < 4usize * 262144usize, "an unread download stops at its windows");
   expect(p.server.core.heldToSend() <= 4usize * 4096usize, "...the server then holding a smallest block a stream at the most");
   p.release = 1u32;
-  run(&mut p, 20000u32, 200u32);
+  run(&uni p,20000u32, 200u32);
   expectUInt(u64.from(whole(&p)), 4u64, "...and all four complete once read");
 }
 
@@ -354,7 +354,7 @@ fn inOrder(requests: usize) {
   p.requests = requests;
   // the later responses take what they can before the one being read
   p.newestFirst = true;
-  run(&mut p, 100000u32, 200u32);
+  run(&uni p,100000u32, 200u32);
   expectUInt(u64.from(whole(&p)), u64.from(requests), "responses read strictly one after another all complete");
   expect(p.most <= sendShare + 2usize * 20480usize, "...within the server's share");
 }
@@ -362,7 +362,7 @@ fn inOrder(requests: usize) {
 fn neverReads() {
   var p = connectPair(largeWindows(), 262144usize, 0u32);
   p.requests = 100usize;
-  run(&mut p, 100000u32, 200u32);
+  run(&uni p,100000u32, 200u32);
   // each stream stops at HTTP/3's 64 KiB body window
   expectUInt(u64.from(received(&p)), 100u64 * 65536u64, "large windows, never released: 64 KiB of each of 100 downloads");
   expect(p.most <= sendShare + 2usize * 20480usize, "...the server never holding more than its share and a piece");
@@ -375,14 +375,14 @@ fn noAcks() {
   p.requests = 100usize;
   var n = 0u32;
   while n < 200u32 && p.outs.len() < 100usize {
-    let moved = step(&mut p);
+    let moved = step(&uni p);
     n = n + 1u32;
   }
   expectUInt(u64.from(p.outs.len()), 100u64, "100 requests read");
   p.deliverUp = false;
   n = 0u32;
   while n < 200u32 {
-    let moved = step(&mut p);
+    let moved = step(&uni p);
     n = n + 1u32;
   }
   expect(p.most <= sendShare + 2usize * 20480usize, "no acknowledgements: within the share and a piece");
@@ -390,7 +390,7 @@ fn noAcks() {
   expect(!p.serverClosed, "...the connection kept");
   p.deliverUp = true;
   p.release = 1u32;
-  run(&mut p, 100000u32, 400u32);
+  run(&uni p,100000u32, 400u32);
   expectUInt(u64.from(whole(&p)), 100u64, "...and every response complete once they come");
 }
 
@@ -416,14 +416,14 @@ fn refused() {
   p.requests = 2usize;
   var n = 0u32;
   while n < 200u32 && p.outs.len() < 2usize {
-    var moved = upward(&mut p);
-    if serverEvents(&mut p) {moved = true;}
-    if downward(&mut p) {moved = true;}
-    if clientEvents(&mut p) {moved = true;}
+    var moved = upward(&uni p);
+    if serverEvents(&uni p) {moved = true;}
+    if downward(&uni p) {moved = true;}
+    if clientEvents(&uni p) {moved = true;}
     n = n + 1u32;
   }
   expectUInt(u64.from(p.outs.len()), 2u64, "two requests read");
-  let moved = downward(&mut p);
+  let moved = downward(&uni p);
   let counted = p.server.core.takeCounts();
   let first = p.outs[0usize].stream;
   var body = IoBuf(1000usize);
@@ -437,14 +437,14 @@ fn refused() {
   expect(back is None, "the pool full: the frame head's buffer refused, the body dropped");
   p.outs[0usize].open = false;
   held = Chain.make(0xFFFFFFFFFFFFFFFFusize);
-  run(&mut p, 4000u32, 100u32);
+  run(&uni p,4000u32, 100u32);
   let counts = p.server.core.takeCounts();
   expect(counts.bufferRefused >= 1u64, "the refusal is counted");
   expect(p.ins[0usize].failed, "that response's stream is reset");
   expect(!p.serverClosed, "...the connection kept");
   expectUInt(u64.from(whole(&p)), 1u64, "...the other response complete");
   p.requests = 3usize;
-  run(&mut p, 4000u32, 100u32);
+  run(&uni p,4000u32, 100u32);
   expectUInt(u64.from(whole(&p)), 2u64, "...and a request after it answered");
 }
 

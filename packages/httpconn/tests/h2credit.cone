@@ -66,12 +66,12 @@ fn connectPair(ccfg: http2.Config, size: usize, release: u32) Pair {
     closed: false, requests: 0usize, newestFirst: false)
 }
 
-fn note(p: &mut Pair) {
+fn note(p: &uni Pair) {
   let held = p.server.heldToSend();
   if held > p.most {p.most = held;}
 }
 
-fn feedServer(p: &mut Pair) bool {
+fn feedServer(p: &uni Pair) bool {
   var moved = false;
   var n = 0usize;
   while n < p.outs.len() {
@@ -104,7 +104,7 @@ fn feedServer(p: &mut Pair) bool {
   moved
 }
 
-fn serverEvents(p: &mut Pair) bool {
+fn serverEvents(p: &uni Pair) bool {
   var moved = false;
   while true {
     match p.server.next(p.now) {
@@ -126,7 +126,7 @@ fn serverEvents(p: &mut Pair) bool {
   moved
 }
 
-fn inOf(p: &mut Pair, stream: u32) usize {
+fn inOf(p: &uni Pair, stream: u32) usize {
   var i = 0usize;
   while i < p.ins.len() {
     if p.ins[i].stream == stream {return i;}
@@ -135,7 +135,7 @@ fn inOf(p: &mut Pair, stream: u32) usize {
   0usize
 }
 
-fn clientEvents(p: &mut Pair) bool {
+fn clientEvents(p: &uni Pair) bool {
   var moved = false;
   while true {
     match p.client.pollEvent() {
@@ -177,7 +177,7 @@ fn clientEvents(p: &mut Pair) bool {
 }
 
 // A copy of the first n bytes of a Chain, taken off it
-fn takeUp(c: &mut Chain, n: usize) IoBuf {
+fn takeUp(c: &uni Chain, n: usize) IoBuf {
   var b = IoBuf(n);
   let room = b.spare();
   let k = c.copyOut(0usize, &mut room[0usize ..< n]);
@@ -186,7 +186,7 @@ fn takeUp(c: &mut Chain, n: usize) IoBuf {
   b
 }
 
-fn step(p: &mut Pair) bool {
+fn step(p: &uni Pair) bool {
   var moved = false;
   while p.ins.len() < p.requests && p.client.canSendRequest() {
     var head = RequestHead.get("/", "localhost");
@@ -209,7 +209,7 @@ fn step(p: &mut Pair) bool {
     let room = p.server.readRoom();
     if room == 0usize {break;}
     let n = if p.toServer.len() < room {p.toServer.len()} else {room};
-    p.server.wireIn(takeUp(&mut p.toServer, n), p.now);
+    p.server.wireIn(takeUp(&uni p.toServer, n), p.now);
     moved = true;
     if serverEvents(p) {moved = true;}
   }
@@ -239,7 +239,7 @@ fn step(p: &mut Pair) bool {
     if room == 0usize {break;}
     var n = if p.toClient.len() < room {p.toClient.len()} else {room};
     if n > piece {n = piece;}
-    p.client.handleInput(takeUp(&mut p.toClient, n), p.now);
+    p.client.handleInput(takeUp(&uni p.toClient, n), p.now);
     moved = true;
     if clientEvents(p) {moved = true;}
   }
@@ -247,7 +247,7 @@ fn step(p: &mut Pair) bool {
   moved
 }
 
-fn run(p: &mut Pair, most: u32, quiet: u32) {
+fn run(p: &uni Pair, most: u32, quiet: u32) {
   var still = 0u32;
   var n = 0u32;
   while n < most && still < quiet {
@@ -295,18 +295,18 @@ const budget = 393216usize;
 fn smallCredit() {
   var p = connectPair(smallWindows(), 65536usize, 1u32);
   p.requests = 1usize;
-  run(&mut p, 20000u32, 20u32);
+  run(&uni p,20000u32, 20u32);
   expectUInt(u64.from(whole(&p)), 1u64, "2 KiB windows: the 64 KiB download completes");
 }
 
 fn unread() {
   var p = connectPair(http2.Config.make(), 262144usize, 0u32);
   p.requests = 20usize;
-  run(&mut p, 4000u32, 20u32);
+  run(&uni p,4000u32, 20u32);
   expect(received(&p) > 0usize && received(&p) < 20usize * 262144usize, "unread downloads stop at their windows");
   expect(p.server.heldToSend() < 4096usize, "...and the server then holds nothing of them");
   p.release = 1u32;
-  run(&mut p, 20000u32, 20u32);
+  run(&uni p,20000u32, 20u32);
   expectUInt(u64.from(whole(&p)), 20u64, "...and all complete once read");
 }
 
@@ -315,7 +315,7 @@ fn inOrder(requests: usize) {
   p.requests = requests;
   // the later responses take what they can before the one being read
   p.newestFirst = true;
-  run(&mut p, 100000u32, 20u32);
+  run(&uni p,100000u32, 20u32);
   expectUInt(u64.from(whole(&p)), u64.from(requests), "responses read strictly one after another all complete");
   expect(p.most <= budget + 2usize * 20480usize, "...within the server's budget");
 }
@@ -323,7 +323,7 @@ fn inOrder(requests: usize) {
 fn neverReads() {
   var p = connectPair(largeWindows(), 262144usize, 0u32);
   p.requests = 100usize;
-  run(&mut p, 100000u32, 20u32);
+  run(&uni p,100000u32, 20u32);
   expectUInt(u64.from(whole(&p)), 100u64, "large windows, never released: 100 downloads arrive");
   expect(p.most <= budget + 2usize * 20480usize, "...the server never holding more than its budget and a piece");
   expect(p.most > budget / 2usize, "...the budget being what bound it");
@@ -334,12 +334,12 @@ fn socketStalled() {
   var p = connectPair(largeWindows(), 262144usize, 0u32);
   p.requests = 100usize;
   p.readsSocket = false;
-  run(&mut p, 1000u32, 20u32);
+  run(&uni p,1000u32, 20u32);
   expectUInt(u64.from(p.outs.len()), 100u64, "100 requests read");
   expect(p.most <= budget + 2usize * 20480usize, "the socket unread: within the budget and a piece");
   expect(!p.closed, "...the connection kept");
   p.readsSocket = true;
-  run(&mut p, 100000u32, 20u32);
+  run(&uni p,100000u32, 20u32);
   expectUInt(u64.from(whole(&p)), 100u64, "...and every response complete once it reads");
 }
 
