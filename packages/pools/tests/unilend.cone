@@ -1,0 +1,134 @@
+// The '&uni' lenders of GenPool and DensePool, through an owner and through a
+// '&uni' path, and the by-value 'getCopy' and 'set' a shared path has
+mod unilend;
+
+import testing use *;
+import pools use *;
+
+struct Item { pub n: i64; }
+
+fn genPath(p: &uni GenPool[Item], h: Handle) {
+  match p.borrowUni(h) {
+    case let Some(e) { e.n += 1; }
+    case is None {}
+  }
+  match p.borrowUniAt(0u32) {
+    case let Some(e) { e.n += 100; }
+    case is None {}
+  }
+}
+
+fn densePath(p: &uni DensePool[Item], h: Handle) {
+  match p.borrowUni(h) {
+    case let Some(e) { e.n += 1; }
+    case is None {}
+  }
+  match p.borrowUniAt(0u32) {
+    case let Some(e) { e.n += 100; }
+    case is None {}
+  }
+  each e in p.rowsUni().uniItems() { e.n = e.n * 2; }
+}
+
+fn genShared(p: &mut GenPool[i64], h: Handle, gone: Handle) {
+  match p.getCopy(h) {
+    case let Some(v) {
+      expectInt(v, 5, "GenPool.getCopy");
+      expect(p.set(h, v + 1), "GenPool.set");
+      expect(!p.set(gone, 5), "GenPool.set of a gone handle");
+    }
+    case is None { expect(false, "GenPool.getCopy"); }
+  }
+  match p.getCopyAt(0u32) {
+    case let Some(v) {
+      expectInt(v, 6, "GenPool.getCopyAt");
+      expect(p.setAt(0u32, v + 10), "GenPool.setAt");
+      expect(!p.setAt(99u32, 5), "GenPool.setAt past the end");
+    }
+    case is None { expect(false, "GenPool.getCopyAt"); }
+  }
+  match p.getCopy(gone) {
+    case is Some { expect(false, "getCopy of a gone handle"); }
+    case is None { expect(true, "getCopy of a gone handle"); }
+  }
+}
+
+fn denseShared(p: &mut DensePool[i64], h: Handle, gone: Handle) {
+  match p.getCopy(h) {
+    case let Some(v) {
+      expectInt(v, 5, "DensePool.getCopy");
+      expect(p.set(h, v + 1), "DensePool.set");
+      expect(!p.set(gone, 5), "DensePool.set of a gone handle");
+    }
+    case is None { expect(false, "DensePool.getCopy"); }
+  }
+  match p.getCopyAt(0u32) {
+    case let Some(v) {
+      expectInt(v, 6, "DensePool.getCopyAt");
+      expect(p.setAt(0u32, v + 10), "DensePool.setAt");
+      expect(!p.setAt(99u32, 5), "DensePool.setAt past the end");
+    }
+    case is None { expect(false, "DensePool.getCopyAt"); }
+  }
+  match p.getCopy(gone) {
+    case is Some { expect(false, "getCopy of a gone handle"); }
+    case is None { expect(true, "getCopy of a gone handle"); }
+  }
+}
+
+fn main() i32 {
+  var g = GenPool[Item]();
+  let g1 = g.add(Item(1));
+  let g2 = g.add(Item(2));
+  match g.borrowUni(g2) {
+    case let Some(e) { e.n = 20; }
+    case is None {}
+  }
+  genPath(&uni g, g2);        // cell 0: 101, g2: 21
+  match g.borrow(g1) {
+    case let Some(e) { expectInt(e.n, 101, "GenPool.borrowUniAt"); }
+    case is None { expect(false, "g1"); }
+  }
+  match g.borrow(g2) {
+    case let Some(e) { expectInt(e.n, 21, "GenPool.borrowUni"); }
+    case is None { expect(false, "g2"); }
+  }
+
+  var d = DensePool[Item]();
+  let d1 = d.add(Item(1));
+  let d2 = d.add(Item(2));
+  match d.borrowUni(d2) {
+    case let Some(e) { e.n = 20; }
+    case is None {}
+  }
+  densePath(&uni d, d2);      // row 0: (1 + 100) * 2 = 202, row 1: 21 * 2 = 42
+  match d.borrow(d1) {
+    case let Some(e) { expectInt(e.n, 202, "DensePool.borrowUniAt and rowsUni"); }
+    case is None { expect(false, "d1"); }
+  }
+  match d.borrow(d2) {
+    case let Some(e) { expectInt(e.n, 42, "DensePool.borrowUni and rowsUni"); }
+    case is None { expect(false, "d2"); }
+  }
+
+  var gi = GenPool[i64]();
+  let a = gi.add(5);
+  let b = gi.add(6);
+  gi.remove(b);
+  genShared(&mut gi, a, b);   // set makes 6, setAt of cell 0 makes 16
+  match gi.getCopy(a) {
+    case let Some(v) { expectInt(v, 16, "GenPool after"); }
+    case is None { expect(false, "a"); }
+  }
+
+  var di = DensePool[i64]();
+  let c = di.add(5);
+  let e = di.add(6);
+  di.remove(e);
+  denseShared(&mut di, c, e);
+  match di.getCopy(c) {
+    case let Some(v) { expectInt(v, 16, "DensePool after"); }
+    case is None { expect(false, "c"); }
+  }
+  done()
+}

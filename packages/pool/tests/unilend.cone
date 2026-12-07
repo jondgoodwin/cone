@@ -1,0 +1,49 @@
+// Pool.getUni through an owner and through a '&uni' path, and the by-value
+// 'getCopy' and 'set' a shared path has
+mod unilend;
+
+import testing use *;
+import pool use *;
+
+struct Item { pub n: i64; }
+
+fn path(p: &uni Pool[Item], r: Ref[Item]) {
+  match p.getUni(r) {
+    case let Some(e) { e.n += 1; }
+    case is None {}
+  }
+}
+
+fn shared(p: &mut Pool[i64], r: Ref[i64], gone: Ref[i64]) {
+  match p.getCopy(r) {
+    case let Some(v) {
+      expectInt(v, 5, "Pool.getCopy");
+      expect(p.set(r, v + 1), "Pool.set");
+      expect(!p.set(gone, 9), "Pool.set of a removed value");
+    }
+    case is None { expect(false, "Pool.getCopy"); }
+  }
+  match p.getCopy(gone) {
+    case is Some { expect(false, "getCopy of a removed value"); }
+    case is None { expect(true, "getCopy of a removed value"); }
+  }
+}
+
+fn main() i32 {
+  var p = Pool[Item]();
+  let r = p.add(Item(1));
+  match p.getUni(r) {
+    case let Some(e) { e.n = 20; }
+    case is None {}
+  }
+  path(&uni p, r);
+  expectInt(p[r].n, 21, "Pool.getUni through the owner and a &uni path");
+
+  var q = Pool[i64]();
+  let a = q.add(5);
+  let b = q.add(6);
+  q.remove(b);
+  shared(&mut q, a, b);
+  expectInt(*q[a], 6, "Pool after");
+  done()
+}

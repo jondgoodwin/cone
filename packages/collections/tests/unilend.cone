@@ -1,0 +1,182 @@
+// The '&uni' lenders of List, Deque, Dict, OrderedDict and Array, each through an
+// owner and through a '&uni' path, and the by-value reads and writes a shared
+// path has ('getCopy', 'set'). The refusals are test/cases/collection/collection_flow_uni_*
+mod unilend;
+
+import testing use *;
+import collections use *;
+
+struct Item { pub n: i64; }
+
+fn at(xs: &List[Item], i: usize) i64 { xs[i].n }
+
+fn listPath(xs: &uni List[Item]) {
+  match xs.getUni(1usize) {
+    case let Some(e) { e.n = e.n + 100; }
+    case is None {}
+  }
+  each e in xs.uniItems() { e.n = e.n + 1; }
+}
+
+fn lists() {
+  var xs = List[Item]();
+  var i = 0;
+  while i < 5 { xs.push(Item(i)); i = i + 1; }
+  match xs.getUni(0usize) {
+    case let Some(e) { e.n = 10; }
+    case is None {}
+  }
+  match xs.getUni(9usize) {
+    case is Some { expect(false, "getUni past the end"); }
+    case is None { expect(true, "getUni past the end"); }
+  }
+  expectInt(at(&xs, 0usize), 10, "getUni through the owner");
+  listPath(&uni xs);                                      // 11 103 3 4 5
+  expectInt(at(&xs, 0usize), 11, "uniItems 0");
+  expectInt(at(&xs, 1usize), 103, "getUni and uniItems through &uni");
+  expectInt(at(&xs, 4usize), 5, "uniItems last");
+  var runs = 0;
+  each c in xs.uniChunks(2usize) {
+    runs = runs + 1;
+    each e in c.uniItems() { e.n = e.n * 2; }
+  }
+  expectInt(runs, 3, "three chunks of two");              // 22 206 6 8 10
+  expectInt(at(&xs, 1usize), 206, "uniChunks");
+  expectInt(at(&xs, 4usize), 10, "uniChunks short last");
+  xs.push(Item(7));
+  let rows = xs.uniArrays[3]();
+  rows[1usize][0usize].n = 80;                            // element 3
+  expectInt(at(&xs, 3usize), 80, "uniArrays");
+}
+
+fn shared(a: &mut List[i64], b: &mut Deque[i64]) {
+  match a.getCopy(1usize) {
+    case let Some(v) { a.set(0usize, v + 1); }
+    case is None {}
+  }
+  match b.getCopy(1usize) {
+    case let Some(v) { b.set(0usize, v + 1); }
+    case is None {}
+  }
+  match a.getCopy(5usize) {
+    case is Some { expect(false, "getCopy past the end"); }
+    case is None { expect(true, "getCopy past the end"); }
+  }
+}
+
+fn dequePath(q: &uni Deque[Item]) {
+  each e in q.viewUni() { e.n = e.n * 10; }
+}
+
+fn deques() {
+  var q = Deque[Item]();
+  q.push(Item(2));
+  q.push(Item(3));
+  q.pushFront(Item(1));
+  match q.getUni(0usize) {
+    case let Some(e) { e.n = 5; }
+    case is None {}
+  }
+  dequePath(&uni q);                                      // 50 20 30
+  expectInt(q[0usize].n, 50, "Deque.getUni and viewUni, the front");
+  expectInt(q[1usize].n, 20, "Deque.viewUni 1");
+  expectInt(q[2usize].n, 30, "Deque.viewUni 2");
+
+  var a = List[i64]();
+  a.push(1);
+  a.push(2);
+  var b = Deque[i64]();
+  b.push(5);
+  b.pushFront(4);
+  shared(&mut a, &mut b);
+  expectInt(*a[0usize], 3, "List getCopy and set through &mut");
+  expectInt(*b[0usize], 6, "Deque getCopy and set through &mut");
+}
+
+fn dictPath(d: &uni Dict[String, Item], o: &uni OrderedDict[String, Item]) {
+  d.getOrInsertUni(String.from("b"), Item(2)).n += 20;
+  d.getOrInsertUni(String.from("a"), Item(999)).n += 1;
+  o.getOrInsertUni(String.from("b"), Item(2)).n += 20;
+  o.getOrInsertUni(String.from("a"), Item(999)).n += 1;
+  match d.getUni("a") {
+    case let Some(e) { e.n += 100; }
+    case is None {}
+  }
+  match o.getUni("a") {
+    case let Some(e) { e.n += 100; }
+    case is None {}
+  }
+  match d.getUni("zz") {
+    case is Some { expect(false, "getUni of a missing key"); }
+    case is None { expect(true, "getUni of a missing key"); }
+  }
+  each k, v in d.viewUni() { v.n = v.n * 2; }
+  each k, v in o.viewUni() { v.n = v.n * 2; }
+}
+
+fn dictShared(d: &mut Dict[String, i64], o: &mut OrderedDict[String, i64]) {
+  expect(d.set("a", 7), "Dict.set by text");
+  expect(!d.set("q", 8), "Dict.set of a missing key");
+  expect(o.set("a", 9), "OrderedDict.set by text");
+  expect(!o.set("q", 8), "OrderedDict.set of a missing key");
+  let key = String.from("a");
+  expect(d.set(&key, 11), "Dict.set by key");
+  expect(o.set(&key, 12), "OrderedDict.set by key");
+}
+
+fn dicts() {
+  var d = Dict[String, Item]();
+  var o = OrderedDict[String, Item]();
+  d.insert(String.from("a"), Item(1));
+  o.insert(String.from("a"), Item(1));
+  dictPath(&uni d, &uni o);
+  // a: (1 + 1 + 100) * 2 = 204; b: (2 + 20) * 2 = 44
+  expectInt(d["a"].n, 204, "Dict a");
+  expectInt(d["b"].n, 44, "Dict b");
+  expectInt(o["a"].n, 204, "OrderedDict a");
+  expectInt(o["b"].n, 44, "OrderedDict b");
+  let key = String.from("b");
+  match d.getUni(&key) {
+    case let Some(e) { e.n += 1; }
+    case is None {}
+  }
+  match o.getUni(&key) {
+    case let Some(e) { e.n += 2; }
+    case is None {}
+  }
+  expectInt(d["b"].n, 45, "Dict.getUni by key, the owner");
+  expectInt(o["b"].n, 46, "OrderedDict.getUni by key, the owner");
+
+  var sd = Dict[String, i64]();
+  var so = OrderedDict[String, i64]();
+  sd.insert(String.from("a"), 1);
+  so.insert(String.from("a"), 1);
+  dictShared(&mut sd, &mut so);
+  expectInt(*sd["a"], 11, "Dict value set");
+  expectInt(*so["a"], 12, "OrderedDict value set");
+  expectUInt(u64.from(sd.len()), 1, "set adds nothing");
+  expectUInt(u64.from(so.len()), 1, "set adds nothing, ordered");
+}
+
+fn arrayPath(a: &uni Array[i64]) {
+  each e in a.uniItems() { *e = *e + 1; }
+  each c in a.uniChunks(3usize) { c[0usize] = c[0usize] * 10; }
+}
+
+fn arrays() {
+  var a = [1, 2, 3, 4, 5];
+  each e in a.uniItems() { *e = *e * 2; }                 // 2 4 6 8 10
+  arrayPath(&uni a);                      // 3 5 7 9 11, then 30 5 7 90 11
+  expectInt(a[0usize], 30, "Array 0");
+  expectInt(a[1usize], 5, "Array 1");
+  expectInt(a[3usize], 90, "Array 3");
+  expectInt(a[4usize], 11, "Array 4");
+}
+
+fn main() i32 {
+  lists();
+  deques();
+  dicts();
+  arrays();
+  done()
+}

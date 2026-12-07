@@ -304,7 +304,7 @@ pub struct List[T] is Default, ShapeChanging, Sendable, Hash if T is Eq && T is 
   // 'str''s are a String's: its 'len', written once on the body. Each is reached
   // through the lender that gives the permission its receiver asks for: a '&' method
   // through 'view', a '&mut' one ('reverse') through 'viewMut', a '&uni' one through 'viewUni'
-  use Array[T] via view, viewMut, viewUni but iter, mutItems, mutChunks, mutArrays, gcTraceElements, sort, sortBy, sortByKey;
+  use Array[T] via view, viewMut, viewUni but iter, mutItems, mutChunks, mutArrays, uniItems, uniChunks, gcTraceElements, sort, sortBy, sortByKey;
 
   // An empty list, 'List[i32]()': no block until the first value arrives. The
   // last argument of every init is the region the list's block will come from,
@@ -700,6 +700,20 @@ pub struct List[T] is Default, ShapeChanging, Sendable, Hash if T is Eq && T is 
     Some[&T]((ptr + index) as &T)
   }
 
+  // The same lent for changing in place, exclusively (see 'uniItems')
+  pub fn getUni(self: &uni, index: usize) Option[&uni T] {
+    if index >= used { return None; }
+    Some[&uni T]((ptr + index) as &uni T)
+  }
+
+  // A copy of the value at index, or None: the read that holds no borrow into
+  // the list, so it works through a shared path, where T copies. 'set' is the
+  // write that goes with it
+  pub fn getCopy(self: &, index: usize) Option[T] where T is Clone {
+    if index >= used { return None; }
+    Some[T](((ptr + index) as &T).clone())
+  }
+
   // A borrow of the value at index, for reading it now. Each of these four
   // reports an index out of range at the line of its caller, which its
   // 'file' and 'line' default to
@@ -912,6 +926,34 @@ pub struct List[T] is Default, ShapeChanging, Sendable, Hash if T is Eq && T is 
   // (so the loop is a counted one, as for any slice), and the list may not be read or
   // changed otherwise while the loop runs
   pub fn mutItems(self: &mut) ArrayMutItems[T] { ArrayMutItems[T](mem.sliceFromPartsMut(ptr, used), 0usize) }
+
+  // The '&uni' lenders ('getUni' and 'viewUni' with these). A list moves its
+  // block when it grows, so an element is best lent exclusively: each asks for
+  // the list by '&uni', and while what it gave is used the list may not be
+  // touched any other way, a second loan included. A shared path has none of
+  // them: it copies a value out with 'getCopy' and puts one back with 'set'
+
+  // The values for changing in place, which 'each x in list.uniItems()' walks:
+  // 'x' is a '&uni' of each
+  pub fn uniItems(self: &uni) ArrayUniItems[T] { mem.sliceFromPartsUni(ptr, used).uniItems() }
+
+  // The values in runs of 'n', each a '&uni' slice (the last may be shorter)
+  pub fn uniChunks(self: &uni, n: usize, file: &Array[u8] = srcFile(), line: u32 = srcLine()) ArrayUniChunks[T] {
+    mem.sliceFromPartsUni(ptr, used).uniChunks(n, file, line)
+  }
+
+  // The values as rows of 'N', a '&uni' slice of 'Array[T, N]' over the list's
+  // own block. A panic if the count is not a multiple of 'N', or 'N' is 0
+  pub fn uniArrays[N: usize](self: &uni, file: &Array[u8] = srcFile(), line: u32 = srcLine()) &uni Array[Array[T, N]] {
+    if N == 0usize {
+      panic("uniArrays: the row length is 0", file, line);
+    }
+    if used % N != 0usize {
+      panic("uniArrays: the count is not a multiple of the row length", file, line);
+    }
+    let q = ptr as *Array[T, N];
+    mem.sliceFromPartsUni[Array[T, N]](q, used / N)
+  }
 
   // How a collector reaches what the list holds, in its block: a writable
   // reference to each value, which it traces as the value is traced (and, where
@@ -1618,8 +1660,32 @@ pub struct Deque[T] is Default, ShapeChanging, Sendable, CarriesRegion, GcTraceE
     Some[&T]((ptr + self.slot(index)) as &T)
   }
 
+  // The same lent for changing in place, exclusively: the deque may not be
+  // touched any other way while it is used
+  pub fn getUni(self: &uni, index: usize) Option[&uni T] {
+    if index >= used { return None; }
+    let s = self.slot(index);
+    Some[&uni T]((ptr + s) as &uni T)
+  }
+
+  // A copy of the value at position index, or None: holds no borrow into the
+  // deque, so it works through a shared path, where T copies
+  pub fn getCopy(self: &, index: usize) Option[T] where T is Clone {
+    if index >= used { return None; }
+    Some[T](((ptr + self.slot(index)) as &T).clone())
+  }
+
+  // Put value at position index from the front, finalizing the value it
+  // replaces. An index out of range is a panic at the line of the caller
+  pub fn set(self: &mut, index: usize, value: T, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
+    if index >= used { outOfRange(index, used, file, line); }
+    let p = ptr + self.slot(index);
+    mem.finalize(p);
+    mem.writeRaw(p, value);
+  }
+
   // A borrow of the value at position index from the front, for reading it
-  // now. An index out of range is a panic at the line of the caller
+  // now.An index out of range is a panic at the line of the caller
   pub fn `[]`(self: &, index: usize, file: &Array[u8] = srcFile(), line: u32 = srcLine()) &T {
     if index >= used { outOfRange(index, used, file, line); }
     (ptr + self.slot(index)) as &T
@@ -1720,6 +1786,10 @@ pub struct Deque[T] is Default, ShapeChanging, Sendable, CarriesRegion, GcTraceE
   // values, front to back, each lent to be changed in place
   pub fn viewMut(self: &mut) DequeMutItems[T] { DequeMutItems[T](self, 0usize) }
 
+  // The values front to back, each lent '&uni': 'each x in deque.viewUni()'. The
+  // deque is borrowed exclusively while the cursor, or a value it gave, is used
+  pub fn viewUni(self: &uni) DequeUniItems[T] { DequeUniItems[T](self, 0usize) }
+
   // The values moved out one at a time, front to back, which 'each x in deque'
   // walks when they move: 'x' is the value itself. The deque is left empty at once,
   // and a value the loop does not reach is finalized with the cursor
@@ -1814,6 +1884,22 @@ pub struct DequeMutItems['a, T] is Iterator[&mut T] {
     let i = pos;
     pos = i + 1usize;
     Some[&mut T]((deque.ptr + deque.slot(i)) as &mut T)
+  }
+}
+
+// The cursor 'Deque.viewUni' gives: 'next' lends each value '&uni', front to
+// back. It asks for itself by '&uni' too, so it is not an Iterator, which
+// 'each' does not need
+pub struct DequeUniItems['a, T] {
+  deque: &'a uni Deque[T];
+  pos: usize;
+
+  pub fn next(self: &uni) Option[&'a uni T] {
+    if pos >= deque.used { return None; }
+    let i = pos;
+    pos = i + 1usize;
+    let s = deque.slot(i);
+    Some[&uni T]((deque.ptr + s) as &uni T)
   }
 }
 
@@ -2593,6 +2679,21 @@ pub struct Dict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesRegion, 
     &mut slots[i].value
   }
 
+  // 'getOrInsert' lending '&uni': the table is borrowed exclusively while the
+  // value is used
+  pub fn getOrInsertUni(self: &'a uni, key: K, value: V) &'a uni V {
+    let hash = self.hashOf(&key);
+    let found = self.freeOrFound(hash, &key);
+    if self.isFull(found) {
+      let p = (&slots[found].value) as *V;
+      return p as &uni V;
+    }
+    let i = self.roomFor(hash, found);
+    self.fill(i, hash, key, value);
+    let q = (&slots[i].value) as *V;
+    q as &uni V
+  }
+
   // The lookups. Each takes a '&K', the key itself (which is all an id key
   // has), and, for a key that is a String, a Uni[str] or an Rc[str], a '&str',
   // the body it lends or holds: a literal, a view of some text, a Uni[str] and an
@@ -2632,6 +2733,42 @@ pub struct Dict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesRegion, 
     let i = self.find(self.hashOf(key), key);
     if i == noBucket { return None; }
     Some[&mut V](&mut slots[i].value)
+  }
+
+  // A '&uni' borrow of key's value, or None: the table is borrowed exclusively
+  // while it is used. The lifetime is the table's, not the key's
+  pub fn getUniKey overload getUni(self: &'a uni, key: &K) Option[&'a uni V] {
+    let i = self.find(self.hashOf(key), key);
+    if i == noBucket { return None; }
+    let p = (&slots[i].value) as *V;
+    Some[&uni V](p as &uni V)
+  }
+  pub fn getUniText overload getUni(self: &'a uni, key: &str) Option[&'a uni V] where K is String || K is Uni[str] || K is Rc[str] {
+    let i = self.find(self.hashOf(key), key);
+    if i == noBucket { return None; }
+    let p = (&slots[i].value) as *V;
+    Some[&uni V](p as &uni V)
+  }
+
+  // Replace the value of a key it holds, finalizing the old one, and answer
+  // true; or answer false, the value given dropped, when it holds no such key.
+  // It takes the key by '&', so a value can be put through a shared path under a
+  // key that cannot be copied ('insert' needs a key to move in)
+  pub fn setKey overload set(self: &mut, key: &K, value: V) bool {
+    let i = self.find(self.hashOf(key), key);
+    if i == noBucket { return false; }
+    let p = (&mut slots[i].value) as *V;
+    mem.finalize(p);
+    mem.writeRaw(p, value);
+    true
+  }
+  pub fn setText overload set(self: &mut, key: &str, value: V) bool where K is String || K is Uni[str] || K is Rc[str] {
+    let i = self.find(self.hashOf(key), key);
+    if i == noBucket { return false; }
+    let p = (&mut slots[i].value) as *V;
+    mem.finalize(p);
+    mem.writeRaw(p, value);
+    true
   }
 
   // A copy of key's value, or None. This is the lookup that answers without a
@@ -2723,6 +2860,10 @@ pub struct Dict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesRegion, 
   // key to read and its value to change in place.
   // A key is never lent to be written: it is hashed where it sits.
   pub fn viewMut(self: &mut) DictMutPairs[K, V] { DictMutPairs[K, V](self, 0usize) }
+
+  // The pairs with each value lent '&uni', the key to read:
+  // 'each k, v in dict.viewUni()'
+  pub fn viewUni(self: &uni) DictUniPairs[K, V] { DictUniPairs[K, V](self, 0usize) }
 
   // The pairs moved out one at a time, which 'each k, v in dict' walks when they
   // move: 'k' and 'v' are the key and value themselves. Each bucket is emptied as its
@@ -3001,6 +3142,23 @@ pub struct DictMutPairs['a, K: Hash, V] is Iterator[(&K, &mut V)] {
   }
 }
 
+// The cursor 'Dict.viewUni' gives: a borrow of each key to read with a '&uni'
+// borrow of its value, as a tuple. 'next' asks for the cursor by '&uni', so it
+// is not an Iterator
+pub struct DictUniPairs['a, K: Hash, V] {
+  dict: &'a uni Dict[K, V];
+  pos: usize;
+
+  pub fn next(self: &uni) Option[(&'a K, &'a uni V)] {
+    let i = nextFull(dict.ctrl, dict.mask, pos);
+    if i == noBucket { pos = dict.mask + 1usize; return None; }
+    pos = i + 1usize;
+    let k = (&dict.slots[i].key) as *K;
+    let v = (&dict.slots[i].value) as *V;
+    Some[(&K, &uni V)]((k as &K, v as &uni V))
+  }
+}
+
 // -------- OrderedDict --------
 
 // A dictionary that visits its entries in the order they were first inserted:
@@ -3114,6 +3272,20 @@ pub struct OrderedDict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesR
     &mut dense[p].value
   }
 
+  // 'getOrInsert' lending '&uni' (see Dict.getOrInsertUni)
+  pub fn getOrInsertUni(self: &'a uni, key: K, value: V) &'a uni V {
+    let hash = self.hashOf(&key);
+    let found = self.freeOrFound(hash, &key);
+    if self.isFull(found) {
+      let at = self.posOf(found);
+      let p = (&dense[at].value) as *V;
+      return p as &uni V;
+    }
+    let i = self.fill(self.roomFor(hash, found), hash, key, value);
+    let q = (&dense[i].value) as *V;
+    q as &uni V
+  }
+
   // The lookups, as Dict's are: each takes a '&K', the key itself, and, for a
   // String, Uni[str] or Rc[str] key, a '&str', the body it lends or holds (the
   // ones ending in Text; callers write the plain name)
@@ -3146,6 +3318,42 @@ pub struct OrderedDict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesR
     let b = self.find(self.hashOf(key), key);
     if b == noBucket { return None; }
     Some[&mut V](&mut dense[self.posOf(b)].value)
+  }
+
+  // A '&uni' borrow of key's value, or None (see Dict.getUni)
+  pub fn getUniKey overload getUni(self: &'a uni, key: &K) Option[&'a uni V] {
+    let b = self.find(self.hashOf(key), key);
+    if b == noBucket { return None; }
+    let i = self.posOf(b);
+    let p = (&dense[i].value) as *V;
+    Some[&uni V](p as &uni V)
+  }
+  pub fn getUniText overload getUni(self: &'a uni, key: &str) Option[&'a uni V] where K is String || K is Uni[str] || K is Rc[str] {
+    let b = self.find(self.hashOf(key), key);
+    if b == noBucket { return None; }
+    let i = self.posOf(b);
+    let p = (&dense[i].value) as *V;
+    Some[&uni V](p as &uni V)
+  }
+
+  // Replace the value of a key it holds, in its place (see Dict.set)
+  pub fn setKey overload set(self: &mut, key: &K, value: V) bool {
+    let b = self.find(self.hashOf(key), key);
+    if b == noBucket { return false; }
+    let i = self.posOf(b);
+    let p = (&mut dense[i].value) as *V;
+    mem.finalize(p);
+    mem.writeRaw(p, value);
+    true
+  }
+  pub fn setText overload set(self: &mut, key: &str, value: V) bool where K is String || K is Uni[str] || K is Rc[str] {
+    let b = self.find(self.hashOf(key), key);
+    if b == noBucket { return false; }
+    let i = self.posOf(b);
+    let p = (&mut dense[i].value) as *V;
+    mem.finalize(p);
+    mem.writeRaw(p, value);
+    true
   }
 
   // A copy of key's value, or None: the lookup that holds no borrow into the
@@ -3247,6 +3455,10 @@ pub struct OrderedDict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesR
 
   // The cursor a written '&mut' walks by (see Dict.viewMut)
   pub fn viewMut(self: &mut) OrderedMutPairs[K, V] { OrderedMutPairs[K, V](self, 0usize) }
+
+  // The pairs with each value lent '&uni', in the order of insertion (see
+  // Dict.viewUni)
+  pub fn viewUni(self: &uni) OrderedUniPairs[K, V] { OrderedUniPairs[K, V](self, 0usize) }
 
   // The pairs moved out one at a time, in the order of insertion (see Dict.drain). The
   // dictionary is left empty at once, and a pair the loop does not reach is finalized
@@ -3580,6 +3792,21 @@ pub struct OrderedMutPairs['a, K: Hash, V] is Iterator[(&K, &mut V)] {
     let i = pos;
     pos = i + 1usize;
     Some[(&K, &mut V)]((&dict.dense[i].key, &mut dict.dense[i].value))
+  }
+}
+
+// The cursor 'OrderedDict.viewUni' gives (see DictUniPairs)
+pub struct OrderedUniPairs['a, K: Hash, V] {
+  dict: &'a uni OrderedDict[K, V];
+  pos: usize;
+
+  pub fn next(self: &uni) Option[(&'a K, &'a uni V)] {
+    if pos >= dict.count { return None; }
+    let i = pos;
+    pos = i + 1usize;
+    let k = (&dict.dense[i].key) as *K;
+    let v = (&dict.dense[i].value) as *V;
+    Some[(&K, &uni V)]((k as &K, v as &uni V))
   }
 }
 
