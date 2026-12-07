@@ -758,6 +758,7 @@ pub struct Inflater {
     while i < 32usize { d.push(5u8); i = i + 1usize; }
     dist.build(d.view(), 32usize);
     dist.packDist();
+    lit.fast32.appendSlice(dist.fast32.view());
     litIsFixed = true;
   }
 
@@ -844,6 +845,8 @@ pub struct Inflater {
       return;
     }
     dist.packDist();
+    // The hot loop reads both tables from one base: the distance table follows the literal/length one
+    lit.fast32.appendSlice(dist.fast32.view());
   }
 
   // Copies up to 'n' bytes of a match: 'dist' bytes back, 'len' long (the
@@ -875,7 +878,7 @@ pub struct Inflater {
     let held = bi.rd.len();
     match bi.rd.peek(held) {
       case let Some(src) {
-        produced = Inflater.fastLoop(src, lit.fast32.view(), dist.fast32.view(), &mut hist, base, maxOut, &mut bits, &mut nbits, &mut pos);
+        produced = Inflater.fastLoop(src, lit.fast32.view(), &mut hist, base, maxOut, &mut bits, &mut nbits, &mut pos);
       }
       case is None[&Array[u8]] {}
     }
@@ -887,7 +890,7 @@ pub struct Inflater {
 
   // The loop of 'fastRun' over the input bytes 'src' (all that is held), the
   // bit buffer and the input position passed in and out
-  fn fastLoop(src: &Array[u8], lf: &Array[u32], df: &Array[u32], hist: &mut List[u8], start: usize, maxOut: usize,
+  fn fastLoop(src: &Array[u8], tables: &Array[u32],hist: &mut List[u8], start: usize, maxOut: usize,
       bitsIn: &mut u64, nbitsIn: &mut u32, posIn: &mut usize) usize {
     var bits = *bitsIn;
     var nbits = *nbitsIn;
@@ -910,11 +913,12 @@ pub struct Inflater {
     let op = (hist.viewMut() as *u8) + w0;
     let back = w0 - start;
     let sp = src as *u8;
-    // The two tables are read unchecked: 'fmask' keeps an index below 1024, and a table of fewer entries (one
-    // never packed) keeps the loop from running at all.
-    let lp = lf as *u32;
-    let dp = df as *u32;
-    let tablesOk = lf.len >= (1usize << usize.from(FastBits)) && df.len >= (1usize << usize.from(FastBits));
+    // 'tables' is the literal/length table and, after its 1024 entries, the distance table ('dynamicTables' and
+    // 'fixedTables' put it there). Both are read unchecked: 'fmask' keeps an index below 1024, and fewer than
+    // 2048 entries (tables never packed) keeps the loop from running at all.
+    let lp = tables as *u32;
+    let dp = lp + (1usize << usize.from(FastBits));
+    let tablesOk = tables.len >= (2usize << usize.from(FastBits));
     while tablesOk && produced + 258usize <= maxOut && pos + 8usize <= inLen {
       // Bit budget: a match takes at most 15 (literal/length code) + 5 (length extra) + 15 (distance code)
       // + 13 (distance extra) = 48 bits, and up to 3 literals 45. With nbits >= 48 a step needs no refill; below

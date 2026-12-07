@@ -4,6 +4,12 @@
 // (length 3 to 258, distance 1 to 40, then 100, 1000 and the whole output so far) and a literal, are
 // inflated whole and in small pulls (so the fast loop stops and restarts at many positions), and
 // compared byte for byte with a copy made one byte at a time here.
+//
+// It also pins the edge of the room: streams that end with their match, pulled so that the match ends
+// exactly at the pull's room, and so that it starts at the last place the fast loop takes a match (258
+// bytes short of the room), where the 16-byte steps of a 258-byte match run into the slack. The first
+// pull of a new Inflater reserves exactly the room and the slack, so a write past them is a write past
+// the allocation, which a memory checker sees.
 
 mod fastwide;
 
@@ -49,7 +55,7 @@ let disB: Array[u64, 30] = [1u64,2u64,3u64,4u64,5u64,7u64,9u64,13u64,17u64,25u64
 let disE: Array[u32, 30] = [0u32,0u32,0u32,0u32,1u32,1u32,2u32,2u32,3u32,3u32,4u32,4u32,5u32,5u32,6u32,6u32,7u32,7u32,8u32,8u32,9u32,9u32,10u32,10u32,11u32,11u32,12u32,12u32,13u32,13u32];
 
 // Fills 'lits' with p random bytes, answers the stream and puts the expected output in 'want'
-fn build(p: usize, len: usize, dist: usize, lits: &mut List[u8], want: &mut List[u8]) List[u8] {
+fn build(p: usize, len: usize, dist: usize, tail: bool, lits: &mut List[u8], want: &mut List[u8]) List[u8] {
   var w = BitW(List[u8](), 0u64, 0u32);
   w.put(1u64, 1u32);
   w.put(1u64, 2u32);
@@ -70,8 +76,10 @@ fn build(p: usize, len: usize, dist: usize, lits: &mut List[u8], want: &mut List
   w.put(u64.from(dist) - disB[di], disE[di]);
   var k = 0usize;
   while k < len { want.push(*want[want.len() - dist]); k += 1usize; }
-  w.lit(65u64);
-  want.push(65u8);
+  if tail {
+    w.lit(65u64);
+    want.push(65u8);
+  }
   w.lit(256u64);
   w.put(0u64, 8u32);
   var out = List[u8]();
@@ -128,7 +136,7 @@ fn main() i32 {
         while len <= 258usize {
           var lits = List[u8]();
           var want = List[u8]();
-          let s = build(p, len, d, &mut lits, &mut want);
+          let s = build(p, len, d, true, &mut lits, &mut want);
           var pullIdx = 0usize;
           let pulls: Array[usize, 4] = [65536usize, 261usize, 1000usize, 17usize];
           while pullIdx < 4usize {
@@ -147,5 +155,34 @@ fn main() i32 {
   }
   printStr("wide copies checked "); printInt(i64.from(cases)); printStr(", wrong "); printInt(i64.from(bad)); printStr("\n");
   expectInt(i64.from(bad), 0i64, "every wide copy matches the byte-at-a-time copy");
+
+  var edges = 0usize;
+  var edgeBad = 0usize;
+  let lens: Array[usize, 4] = [3usize, 16usize, 17usize, 258usize];
+  let dists: Array[usize, 5] = [1usize, 15usize, 16usize, 17usize, 32768usize];
+  let p = 33000usize;
+  var li = 0usize;
+  while li < 4usize {
+    var di = 0usize;
+    while di < 5usize {
+      var lits = List[u8]();
+      var want = List[u8]();
+      let s = build(p, lens[li], dists[di], false, &mut lits, &mut want);
+      // room that ends where the match ends, then room that ends 258 past where it starts
+      let rooms: Array[usize, 2] = [p + lens[li], p + 258usize];
+      var ri = 0usize;
+      while ri < 2usize {
+        var ok = false;
+        let got = decode(s.view(), rooms[ri], &mut ok);
+        edges += 1usize;
+        if !ok || !sameBytes(got.view(), want.view()) { edgeBad += 1usize; }
+        ri += 1usize;
+      }
+      di += 1usize;
+    }
+    li += 1usize;
+  }
+  printStr("edge of room checked "); printInt(i64.from(edges)); printStr(", wrong "); printInt(i64.from(edgeBad)); printStr("\n");
+  expectInt(i64.from(edgeBad), 0i64, "matches at the edge of the room come out whole");
   done()
 }
