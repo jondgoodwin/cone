@@ -288,7 +288,7 @@ pub struct Mixer {
 
   // A slot for a new voice of 'priority': a free one, else the weakest
   // voice if it is no stronger than the newcomer; the length when refused
-  fn allocate(self: &uni, priority: i32) usize {
+  fn allocate(self: &mut, priority: i32) usize {
     var victim = voices.len();
     var i = 0usize;
     while i < voices.len() {
@@ -320,7 +320,7 @@ pub struct Mixer {
     victim
   }
 
-  fn begin(self: &uni, slot: usize, cmd: &Cmd, source: u32) {
+  fn begin(self: &mut, slot: usize, cmd: &Cmd, source: u32) {
     counter = counter + 1u32;
     var v = idleVoice(rate);
     v.active = true;
@@ -341,7 +341,7 @@ pub struct Mixer {
   }
 
   // Apply one command from the game thread
-  pub fn apply(self: &uni, cmd: &Cmd) {
+  pub fn apply(self: &mut, cmd: &Cmd) {
     let k = cmd.kind;
     if k == CMD_ADD_SOUND {
       if usize.from(cmd.a) < MAX_SOUNDS {
@@ -352,7 +352,7 @@ pub struct Mixer {
       let slot = self.allocate(i32.from(cmd.f4));
       if slot == voices.len() { return; }
       self.begin(slot, cmd, SRC_SAMPLE);
-      var v = &uni voices[slot];
+      var v = &mut voices[slot];
       v.sound = cmd.a;
       v.loops = (cmd.c & 1u32) != 0u32;
       v.spatial = (cmd.c & 2u32) != 0u32;
@@ -362,7 +362,7 @@ pub struct Mixer {
       let slot = self.allocate(i32.from(cmd.f4));
       if slot == voices.len() { return; }
       self.begin(slot, cmd, SRC_SYNTH);
-      var v = &uni voices[slot];
+      var v = &mut voices[slot];
       v.spatial = (cmd.c & 0x80000000u32) != 0u32;
       let seed = cmd.c & 0x7fffffffu32;
       if cmd.a == SYNTH_WIND { v.synth = Synth.wind(rate, seed, cmd.f5); }
@@ -376,13 +376,13 @@ pub struct Mixer {
         Vec3(cmd.f3, cmd.f4, cmd.f5), Vec3(cmd.f6, cmd.f7, cmd.f8));
     } else if k == CMD_BUS_GAIN {
       if usize.from(cmd.a) < BUSES {
-        var b = &uni buses[usize.from(cmd.a)];
+        var b = &mut buses[usize.from(cmd.a)];
         b.to(cmd.f0, cmd.f1, rate);
       }
     } else if k == CMD_STOP_ALL {
       var i = 0usize;
       while i < voices.len() {
-        var v = &uni voices[i];
+        var v = &mut voices[i];
         if v.active { stopVoice(v, cmd.f0, rate); }
         i = i + 1usize;
       }
@@ -392,7 +392,7 @@ pub struct Mixer {
     } else {
       let slot = self.find(cmd.id);
       if slot == voices.len() { return; }
-      var v = &uni voices[slot];
+      var v = &mut voices[slot];
       if k == CMD_STOP { stopVoice(v, cmd.f0, rate); }
       else if k == CMD_GAIN { v.gain.to(cmd.f0, cmd.f1, rate); }
       else if k == CMD_PITCH { v.pitch = cmd.f0; }
@@ -411,7 +411,7 @@ pub struct Mixer {
 
   // Render 'frames' frames of stereo interleaved samples into 'out' (which
   // must hold 2 x frames). Allocates nothing.
-  pub fn render(self: &uni, out: &uni Array[f32], frames: usize) {
+  pub fn render(self: &mut, out: &mut Array[f32], frames: usize) {
     var done = 0usize;
     while done < frames {
       var n = frames - done;
@@ -422,7 +422,7 @@ pub struct Mixer {
     rendered = rendered + u64.from(frames);
   }
 
-  fn block(self: &uni, out: &uni Array[f32], at: usize, n: usize) {
+  fn block(self: &mut, out: &mut Array[f32], at: usize, n: usize) {
     let lis = listener;
     let doppler = dopplerFactor;
     let head = headShadow;
@@ -432,7 +432,7 @@ pub struct Mixer {
     while i < BUSES * BLOCK * 2usize { bb[i] = 0.; i = i + 1usize; }
     var vi = 0usize;
     while vi < voices.len() {
-      var v = &uni voices[vi];
+      var v = &mut voices[vi];
       if v.active {
         let snd = *sounds[usize.from(v.sound) % MAX_SOUNDS];
         voiceBlock(v, snd, &lis, doppler, head, sr, bb, n);
