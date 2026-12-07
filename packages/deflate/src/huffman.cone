@@ -11,8 +11,10 @@
 // A canonical Huffman code ready to decode: 'fast' is indexed by the next
 // FastBits bits (low bit first) and holds symbol * 16 + length for a code
 // that short, else 0; 'count' is the number of codes of each length 0 to 15
-// and 'symbols' the symbols in order of code (by length, then value), for the
+// and 'symbols' begins with the symbols in order of code (by length, then value), for the
 // longer codes' walk.
+const FastSize = 1usize << usize.from(FastBits);
+
 pub struct Huffman is Default {
   pub fast: List[u16];
   pub count: List[u16];
@@ -25,10 +27,12 @@ pub struct Huffman is Default {
   // block, a symbol of 286 or more); else bits 0-3 the code's length, bits 4-7 the extra bits of a length symbol,
   // bit 8 set for a literal, bit 9 for a length, and bits 16-31 the literal or the length's base.
   pub fn packLit(self: &mut) {
-    fast32.clear();
+    if fast32.len() != FastSize { fast32.resize(FastSize); }
+    let t = fast.view();
+    let out = fast32.viewMut();
     var i = 0usize;
-    while i < (1usize << usize.from(FastBits)) {
-      let e = *fast[i];
+    while i < FastSize {
+      let e = t[i];
       var v = 0u32;
       if e != 0u16 {
         let sym = usize.from(e >> 4u16);
@@ -40,7 +44,7 @@ pub struct Huffman is Default {
           v = l | (u32.from(lenExtra[li]) << 4u32) | 512u32 | (u32.from(lenBase[li]) << 16u32);
         }
       }
-      fast32.push(v);
+      out[i] = v;
       i = i + 1usize;
     }
   }
@@ -48,10 +52,12 @@ pub struct Huffman is Default {
   // 'fast32' for a distance code: 0 where the loop must stop (no short code, a symbol of 30 or more); else bits
   // 0-3 the code's length, bits 4-7 the extra bits, bits 16-31 the base distance.
   pub fn packDist(self: &mut) {
-    fast32.clear();
+    if fast32.len() != FastSize { fast32.resize(FastSize); }
+    let t = fast.view();
+    let out = fast32.viewMut();
     var i = 0usize;
-    while i < (1usize << usize.from(FastBits)) {
-      let e = *fast[i];
+    while i < FastSize {
+      let e = t[i];
       var v = 0u32;
       if e != 0u16 {
         let ds = usize.from(e >> 4u16);
@@ -59,7 +65,7 @@ pub struct Huffman is Default {
           v = u32.from(e & 15u16) | (u32.from(distExtra[ds]) << 4u32) | (u32.from(distBase[ds]) << 16u32);
         }
       }
-      fast32.push(v);
+      out[i] = v;
       i = i + 1usize;
     }
   }
@@ -70,48 +76,47 @@ pub struct Huffman is Default {
   // (RFC 1951 permits a single distance code); a longer incomplete code is
   // refused, as zlib does.
   pub fn build(self: &mut, lengths: &Array[u8], n: usize) bool {
-    fast.clear();
-    count.clear();
-    symbols.clear();
+    // The tables are sized once, at the first build, and rewritten after that: no growing an entry at a time
+    if fast.len() != FastSize { fast.resize(FastSize); }
+    if count.len() != 16usize { count.resize(16usize); }
+    if symbols.len() < n { symbols.resize(n); }
+    let table = fast.viewMut();
+    let cnt = count.viewMut();
+    let syms = symbols.viewMut();
+    table.fill(0u16);
+    cnt.fill(0u16);
     var i = 0usize;
-    while i < 16usize { count.push(0u16); i = i + 1usize; }
-    i = 0usize;
-    while i < (1usize << usize.from(FastBits)) { fast.push(0u16); i = i + 1usize; }
-    i = 0usize;
     while i < n {
-      count.set(usize.from(lengths[i]), *count[usize.from(lengths[i])] + 1u16);
+      let l = usize.from(lengths[i]);
+      cnt[l] = cnt[l] + 1u16;
       i = i + 1usize;
     }
-    let total = n - usize.from(*count[0usize]);
-    count.set(0usize, 0u16);
+    let total = n - usize.from(cnt[0usize]);
+    cnt[0usize] = 0u16;
     // Over-subscribed or incomplete?
     var left = 1i32;
     var len = 1usize;
     maxLen = 0u32;
     while len < 16usize {
-      left = left * 2i32 - i32.from(*count[len]);
+      left = left * 2i32 - i32.from(cnt[len]);
       if left < 0i32 { return false; }
-      if *count[len] > 0u16 { maxLen = u32.from(len); }
+      if cnt[len] > 0u16 { maxLen = u32.from(len); }
       len = len + 1usize;
     }
     if left > 0i32 && total > 1usize { return false; }
     // Where each length's first symbol goes in 'symbols'
-    var offs = List[u16].withCapacity(16usize);
-    offs.push(0u16);
-    offs.push(0u16);
+    var offs = Array[u16, 16]() <- fill 0u16;
     len = 1usize;
     while len < 15usize {
-      offs.push(*offs[len] + *count[len]);
+      offs[len + 1usize] = offs[len] + cnt[len];
       len = len + 1usize;
     }
-    i = 0usize;
-    while i < total { symbols.push(0u16); i = i + 1usize; }
     i = 0usize;
     while i < n {
       let l = usize.from(lengths[i]);
       if l != 0usize {
-        symbols.set(usize.from(*offs[l]), u16.from(i));
-        offs.set(l, *offs[l] + 1u16);
+        syms[usize.from(offs[l])] = u16.from(i);
+        offs[l] = offs[l] + 1u16;
       }
       i = i + 1usize;
     }
@@ -121,8 +126,8 @@ pub struct Huffman is Default {
     len = 1usize;
     while len <= usize.from(FastBits) {
       var c = 0u16;
-      while c < *count[len] {
-        let sym = *symbols[k];
+      while c < cnt[len] {
+        let sym = syms[k];
         // The code's bits reversed into a 'len'-bit number
         var rev = 0u32;
         var b = 0usize;
@@ -131,8 +136,8 @@ pub struct Huffman is Default {
           b = b + 1usize;
         }
         var e = usize.from(rev);
-        while e < (1usize << usize.from(FastBits)) {
-          fast.set(e, sym * 16u16 + u16.from(len));
+        while e < FastSize {
+          table[e] = sym * 16u16 + u16.from(len);
           e = e + (1usize << len);
         }
         code = code + 1u32;
