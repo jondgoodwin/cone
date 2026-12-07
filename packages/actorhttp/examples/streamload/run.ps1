@@ -14,9 +14,7 @@
 # The defaults are the full scenario. Fewer connections and shorter phases (-Conns 60 -Sustain 20 -Idle 12 -Burst 10)
 # suit a loaded machine; a run on one is marked "loaded" in the JSON when the machine's CPU was over 25% on average.
 #
-# The server is the router's respond-route server (the I/O thread's own server, which a -Routed switch once compared it
-# with, is gone: the switch went with it). The JSON carries ioThreadOwnCpu from the server's
-# IOTIMES line: the I/O thread's own CPU (user + kernel over its life), not all the CPU spent on I/O.
+# The server is the router's respond-route server.
 #
 # -Alloc swaps the server's allocator at the link (row 428's libraries in C:\src\zz-cnmalloc\alloc; cn waits for row 425). -Instrument is accepted and
 # recorded, and the files' path is null until row 424's tables exist; an instrumented run is never timed.

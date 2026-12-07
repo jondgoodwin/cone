@@ -490,9 +490,8 @@
 // sending should be joined first to have its last messages delivered; one that
 // is not is safe but unserved, its message refused and dropped once the stop's
 // gate has closed (THE STOP'S GATE, at 'running'). Main sends nothing while it waits. The aio
-// package's I/O thread sends replies too; its own finalizer, which finalAll()
-// runs before this one, waits for quiet (waitQuiet), ends the I/O, and joins
-// the thread.
+// package's pool threads send replies too; its own finalizer, which finalAll()
+// runs before this one, waits for quiet (waitQuiet) and ends the I/O.
 //
 // 'actors.stats()' answers what the workers have done so far (Stats:
 // workers; messages handled; turns, an actor taken from a queue and run;
@@ -680,7 +679,7 @@
 //
 // REPLIES. An await is a seam: its continuation is the receipt of another
 // message in the same ring. The reply's slot is claimed at reply time, in the
-// awaiting actor's ring, by whoever answers (an actor, an I/O thread, a future
+// awaiting actor's ring, by whoever answers (an actor, a pool thread, a future
 // that has arrived), who writes the resume record into the payload and the
 // value after it, and publishes it with a kind of its own (2 to 5, a message
 // being 1). The record is the seam's resume function and the id of its record
@@ -783,7 +782,7 @@
 //   its way out of the park, its bit's clearing not yet seen) is passed over,
 //   and notify tries the next bit. One load finds a sleeper among 64 workers,
 //   where a scan of the park words would touch a cache line a worker (24 of
-//   them here, for each of the I/O thread's four answer pushes a round trip).
+//   them here, for each of a round trip's four answer pushes).
 //   The lowest bit first keeps the work on the fewest workers.
 // - The bitmap's one invariant, which no lost wake needs: a worker whose word
 //   is PARKED has its bit set. Bits are cleared only by the worker leaving
@@ -890,7 +889,7 @@
 // time to run again, measured on the 24-thread laptop (Windows) at 4 to 10 us
 // (the median, with 23 threads parked on one word and one woken every 15 to
 // 200 us; 13 us at one a millisecond). Work that comes back within a few
-// microseconds (an answer from the I/O thread, the next message of a
+// microseconds (an answer from another thread, the next message of a
 // conversation) is cheaper caught by looking.
 // - Where: in idle, after the worker has found no work anywhere (its own
 //   queues, the inject queue, every loop piece, every other worker's queue)
@@ -921,7 +920,7 @@
 //   reads, so the spin burns its bound in the kernel; its length and spinCap
 //   are unchanged.
 // - A push while a worker spins wakes nobody (notify): the spinner will see
-//   it, and the pusher (often the I/O thread) is spared the futexWake, and no
+//   it, and the pusher is spared the futexWake, and no
 //   sleeper is woken to find the work gone and take a spinner's place.
 //   tokio's rule, no wake while a worker is searching, with spinners
 //   counted as searching.
