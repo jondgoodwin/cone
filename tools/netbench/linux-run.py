@@ -124,7 +124,7 @@ try:
         print(cpu(f"client{k}", f"conns {share}  heard {h} of ~{e} ({100.0*h/max(e,1):.1f}%)"))
     print(f"all clients: heard {heard} of ~{sent} ({100.0*heard/max(sent,1):.1f}%)")
     for line in text(f"{out}/srv.log").splitlines():
-        if line.startswith(("SERVER", "JOINED", "IOTIMES")):
+        if line.startswith(("SERVER", "JOINED")):
             print(line)
 finally:
     killall()
