@@ -648,6 +648,12 @@ pub struct @opaque Array[T] is GcTraceElements {
   // the position with the '&mut' item; a bare 'a.indexed()' lends '&' on any slice
   pub fn mutItems(self: &mut) ArrayMutItems[T] { ArrayMutItems[T](self, 0usize) }
 
+  // The elements lent as '&uni', one at a time, from a '&uni' slice or an owned
+  // array: 'each x in a.uniItems()' gives 'x' as a '&uni'. The array stays borrowed
+  // while the cursor, or an item, is used. The cursor is not an Iterator, since a
+  // '&uni' cannot be its type argument, and its 'next' takes '&uni'
+  pub fn uniItems(self: &uni) ArrayUniItems[T] { ArrayUniItems[T](self, 0usize) }
+
   // The elements in runs of 'n', for reading: each item is a slice of 'n' elements,
   // the last of what is left if 'n' does not divide the count. A panic if 'n' is 0.
   // 'each c in a.chunks(4)' walks them; 'parallel each' cuts them between chunks
@@ -666,6 +672,15 @@ pub struct @opaque Array[T] is GcTraceElements {
       panic("mutChunks: the chunk size is 0", file, line);
     }
     ArrayMutChunks[T](self, n, 0usize)
+  }
+
+  // The elements in runs of 'n', each a '&uni' slice (the last may be shorter):
+  // 'uniItems' by the run. A panic if 'n' is 0
+  pub fn uniChunks(self: &uni, n: usize, file: &Array[u8] = srcFile(), line: u32 = srcLine()) ArrayUniChunks[T] {
+    if n == 0usize {
+      panic("uniChunks: the chunk size is 0", file, line);
+    }
+    ArrayUniChunks[T](self, n, 0usize)
   }
 
   // How a collector reaches the elements, as a List's block does: a writable reference
@@ -2664,6 +2679,45 @@ pub struct MutItemsIndexed['a, T] is Iterator[(usize, &mut T)] {
       panic("MutItemsIndexed.at: the item is past the end");
     }
     (i, &mut *((items as *T) + i))
+  }
+}
+
+// A cursor over a slice's elements, each lent '&uni', which 'uniItems' gives. It is
+// not an Iterator (a '&uni' cannot be a type argument), and 'next' takes '&uni', so
+// 'each x in a.uniItems()' walks it as any value with a 'next'. Each item is a
+// different element, so two may be held at once
+pub struct ArrayUniItems['a, T] {
+  items: &'a uni Array[T];
+  pos: usize;
+
+  pub fn next(self: &uni) Option[&'a uni T] {
+    if pos >= items.len { return None; }
+    let i = pos;
+    pos = i + 1usize;
+    Some[&uni T](((items as *T) + i) as &uni T)
+  }
+
+  pub fn len(self: &) usize { items.len - pos }
+}
+
+// The same by runs, which 'uniChunks' gives: each item is a '&uni' slice
+pub struct ArrayUniChunks['a, T] {
+  items: &'a uni Array[T];
+  size: usize;
+  pos: usize;
+
+  pub fn next(self: &uni) Option[&'a uni Array[T]] {
+    if pos >= items.len { return None; }
+    let left = items.len - pos;
+    let count = if left < size { left } else { size };
+    let c = mem.sliceFromPartsUni[T]((items as *T) + pos, count);
+    pos = pos + count;
+    Some[&uni Array[T]](c)
+  }
+
+  pub fn len(self: &) usize {
+    let left = items.len - pos;
+    left / size + if left % size == 0usize { 0usize } else { 1usize }
   }
 }
 
