@@ -170,7 +170,7 @@ fn describe(f: Frame) String {
 // Feed the bytes to the reader 'piece' at a time, each piece its own
 // segment, reading after each until it needs more: what it made, one item
 // a line, ending at a connection error
-fn readIn(r: &mut FrameReader, bytes: &'b Array[u8], piece: usize) String {
+fn readIn(r: &uni FrameReader, bytes: &'b Array[u8], piece: usize) String {
   var input = Chain.make(1048576usize);
   var out = String();
   var at = 0usize;
@@ -179,7 +179,7 @@ fn readIn(r: &mut FrameReader, bytes: &'b Array[u8], piece: usize) String {
     _ = input.push(buf(&bytes[at ..< at + n]));
     at = at + n;
     while true {
-      match r.next(&mut input) {
+      match r.next(&uni input) {
         case is NeedData {break;}
         case let Got(g) {
           out.append(describe(g.frame).view());
@@ -213,13 +213,13 @@ fn readBack(client: bool, bytes: &Array[u8], want: &str, label: &str) {
     l.append(", in pieces of ");
     let p = *pieces[i];
     l.appendUInt(u64.from(p));
-    expectStr(readIn(&mut r, bytes, p).view(), want, l.view());
+    expectStr(readIn(&uni r, bytes, p).view(), want, l.view());
     i = i + 1usize;
   }
 }
 
 // What a writer queued, as hex, and its reading back
-fn check(w: &mut FrameWriter, wantHex: &str, client: bool, want: &str, label: &str) {
+fn check(w: &uni FrameWriter, wantHex: &str, client: bool, want: &str, label: &str) {
   let c = w.take();
   let got = chainHex(&c);
   expectStr(got.view(), wantHex, label);
@@ -233,29 +233,29 @@ fn writeAndRead() {
   // DATA (section 6.1): length, type 0, flags, stream; the data
   var w = FrameWriter.make(&cfg);
   w.data(1u32, buf("hello"), true);
-  check(&mut w, "00000500010000000168656c6c6f", false, "DATA s1 end flow 5 68656c6c6f\n", "DATA");
+  check(&uni w, "00000500010000000168656c6c6f", false, "DATA s1 end flow 5 68656c6c6f\n", "DATA");
   w.data(3u32, IoBuf(), true);
-  check(&mut w, "000000000100000003", false, "DATA s3 end flow 0 \n", "DATA, empty, END_STREAM");
+  check(&uni w, "000000000100000003", false, "DATA s3 end flow 0 \n", "DATA, empty, END_STREAM");
   // PADDED: the pad length, the data, the padding; flow control counts all
   w.data(1u32, buf("hello"), false, 2usize);
-  check(&mut w, "0000080008000000010268656c6c6f0000", false, "DATA s1 flow 8 68656c6c6f\n", "DATA, padded");
+  check(&uni w, "0000080008000000010268656c6c6f0000", false, "DATA s1 flow 8 68656c6c6f\n", "DATA, padded");
 
   // HEADERS (section 6.2): END_STREAM | END_HEADERS
   w.headers(1u32, unhex("828684").view(), true);
-  check(&mut w, "000003010500000001828684", false, "HEADERS s1 end 828684\n", "HEADERS");
+  check(&uni w, "000003010500000001828684", false, "HEADERS s1 end 828684\n", "HEADERS");
   // PADDED and PRIORITY: pad length, exclusive bit and dependency, weight,
   // fragment, padding (flags 0x2c)
   w.headers(5u32, unhex("828684").view(), false, Some[PrioritySpec](PrioritySpec(true, 3u32, 15u8)), 3usize);
-  check(&mut w, "00000c012c0000000503800000030f828684000000", false,
+  check(&uni w, "00000c012c0000000503800000030f828684000000", false,
     "HEADERS s5 (dep 3 w15 excl) 828684\n", "HEADERS, padded, with a priority");
 
   // PRIORITY (section 6.3): exclusive bit and dependency, weight
   expect(w.priority(3u32, PrioritySpec(false, 1u32, 255u8)), "PRIORITY queued");
-  check(&mut w, "00000502000000000300000001ff", false, "PRIORITY s3 dep 1 w255\n", "PRIORITY");
+  check(&uni w, "00000502000000000300000001ff", false, "PRIORITY s3 dep 1 w255\n", "PRIORITY");
 
   // RST_STREAM (section 6.4): the error code
   expect(w.rstStream(1u32, ErrorCode.Cancel), "RST_STREAM queued");
-  check(&mut w, "00000403000000000100000008", false, "RST_STREAM s1 CANCEL\n", "RST_STREAM");
+  check(&uni w, "00000403000000000100000008", false, "RST_STREAM s1 CANCEL\n", "RST_STREAM");
 
   // SETTINGS (section 6.5): six bytes a parameter, on stream 0; and its ACK
   var values = List[Setting]();
@@ -263,10 +263,10 @@ fn writeAndRead() {
   values.push(Setting(settingInitialWindowSize, 65535u32));
   values.push(Setting(settingEnablePush, 0u32));
   expect(w.settings(values.view()), "SETTINGS queued");
-  check(&mut w, "00001204000000000000030000006400040000ffff000200000000", false,
+  check(&uni w, "00001204000000000000030000006400040000ffff000200000000", false,
     "SETTINGS 3=100 4=65535 2=0\n", "SETTINGS");
   expect(w.settingsAck(), "SETTINGS ACK queued");
-  check(&mut w, "000000040100000000", false, "SETTINGS ack\n", "SETTINGS ACK");
+  check(&uni w, "000000040100000000", false, "SETTINGS ack\n", "SETTINGS ACK");
 
   // PUSH_PROMISE (section 6.6): the promised stream, the fragment; read by a
   // client that allows push
@@ -276,31 +276,31 @@ fn writeAndRead() {
   var pc = FrameConfig.make();
   pc.enablePush = true;
   var pr = FrameReader.client(pc);
-  expectStr(readIn(&mut pr, unhex(chainHex(&c).view()).view(), 1usize).view(),
+  expectStr(readIn(&uni pr, unhex(chainHex(&c).view()).view(), 1usize).view(),
     "PUSH_PROMISE s1 promised 2 8286\n", "PUSH_PROMISE read by a client that allows push");
 
   // PING (section 6.7): eight opaque bytes; and its ACK
   expect(w.ping(0x0102030405060708u64, false), "PING queued");
-  check(&mut w, "0000080600000000000102030405060708", false, "PING 0102030405060708\n", "PING");
+  check(&uni w, "0000080600000000000102030405060708", false, "PING 0102030405060708\n", "PING");
   expect(w.ping(0x0102030405060708u64, true), "PING ACK queued");
-  check(&mut w, "0000080601000000000102030405060708", false, "PING ack 0102030405060708\n", "PING ACK");
+  check(&uni w, "0000080601000000000102030405060708", false, "PING ack 0102030405060708\n", "PING ACK");
 
   // GOAWAY (section 6.8): last stream, error code, debug data
   w.goAway(5u32, ErrorCode.ProtocolError, "oops");
-  check(&mut w, "00000c07000000000000000005000000016f6f7073", false,
+  check(&uni w, "00000c07000000000000000005000000016f6f7073", false,
     "GOAWAY last 5 PROTOCOL_ERROR 'oops'\n", "GOAWAY");
 
   // WINDOW_UPDATE (section 6.9): the connection's (stream 0) and a stream's
   expect(w.windowUpdate(0u32, 1000u32), "WINDOW_UPDATE queued");
   expect(w.windowUpdate(3u32, maxWindowSize), "WINDOW_UPDATE queued");
-  check(&mut w, "000004080000000000000003e80000040800000000037fffffff", false,
+  check(&uni w, "000004080000000000000003e80000040800000000037fffffff", false,
     "WINDOW_UPDATE s0 +1000\nWINDOW_UPDATE s3 +2147483647\n", "WINDOW_UPDATE");
 
   // CONTINUATION (section 6.10): a block longer than the peer allows a frame
   // goes on in CONTINUATIONs, END_HEADERS on the last; read back whole
   w.setPeerMaxFrameSize(4usize);
   w.headers(1u32, unhex("00010203040506070809").view(), false);
-  check(&mut w, "00000401000000000100010203000004090000000001040506070000020904000000010809", false,
+  check(&uni w, "00000401000000000100010203000004090000000001040506070000020904000000010809", false,
     "HEADERS s1 00010203040506070809\n", "HEADERS and two CONTINUATIONs");
 }
 
@@ -350,7 +350,7 @@ fn readOnly() {
   let c = w.take();
   let all = unhex(chainHex(&c).view());
   var r = server();
-  expectStr(readIn(&mut r, all.view(), all.len()).view(),
+  expectStr(readIn(&uni r, all.view(), all.len()).view(),
     "SETTINGS ack\nHEADERS s1 82\nDATA s1 flow 2 6162\nDATA s1 end flow 2 6364\nPING ack 0000000000000007\n",
     "five frames in one segment");
 }

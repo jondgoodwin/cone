@@ -1,0 +1,284 @@
+// math64hyp: cone_sinh, cone_cosh, cone_tanh, cone_hypot, cone_cbrt, and cone_powi and cone_powif, the f64 hyperbolic
+// sine, cosine and tangent, the length sqrt(x*x + y*y), the cube root, and a float to an integer power (f64 and f32),
+// with the same bits on every platform. Error: sinh, cosh and tanh under 2 ulp (fdlibm's); hypot under 1 ulp
+// (musl's, about 0.7); cbrt under 1 ulp (FreeBSD's, 0.667); none is correctly rounded. powi is the product of the
+// multiplies' roundings (and the reciprocal's, for a negative power), not a correctly rounded power.
+//
+// Ported from musl src/math/expm1.c (used by sinh, cosh and tanh), __expo2.c, sinh.c, cosh.c, tanh.c, hypot.c, cbrt.c;
+// cone_powi is compiler-rt's __powidf2 (square and multiply), the same loop for f32.
+//
+// Source: musl libc, commit 7813e91 (the same as math64.cone). The files named in each file's head are Sun
+// Microsystems' fdlibm through FreeBSD (asin, acos, expm1, sinh, cosh, tanh, hypot, cbrt, log10) or ARM's
+// optimized-routines (exp2, log2). The C code is ported by hand, name for name; where musl uses an fma
+// (__FP_FAST_FMA) the plain branch is ported, none is used. Licences, kept as upstream wrote them:
+//
+// musl as a whole (COPYRIGHT):
+//
+//   Copyright © 2005-2020 Rich Felker, et al.
+//
+//   Permission is hereby granted, free of charge, to any person obtaining
+//   a copy of this software and associated documentation files (the
+//   "Software"), to deal in the Software without restriction, including
+//   without limitation the rights to use, copy, modify, merge, publish,
+//   distribute, sublicense, and/or sell copies of the Software, and to
+//   permit persons to whom the Software is furnished to do so, subject to
+//   the following conditions:
+//
+//   The above copyright notice and this permission notice shall be
+//   included in all copies or substantial portions of the Software.
+//
+//   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+//   EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+//   MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+//   IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+//   CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+//   TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+//   SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+//
+// ARM optimized-routines (musl exp2.c, log2.c, log2_data.c):
+//   Copyright (c) 2018, Arm Limited.
+//   SPDX-License-Identifier: MIT
+//
+// Sun Microsystems fdlibm via FreeBSD:
+//   ====================================================
+//   Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+//
+//   Developed at SunPro, a Sun Microsystems, Inc. business.
+//   Permission to use, copy, modify, and distribute this
+//   software is freely granted, provided that this notice
+//   is preserved.
+//   ====================================================
+// cbrt.c (FreeBSD s_cbrt.c) is "Optimized by Bruce D. Evans" under the same notice; hypot.c is musl's own (MIT, above).
+//
+// Why the bits are the same everywhere: only IEEE + - * / sqrt and bit casts, integer operations and comparisons
+// are used; no libm call and no platform instruction; Cone never fuses a multiply with an add.
+
+
+// ---- expm1 and the overflow-safe exp -------------------------------------------------------------------------------
+
+fn m64hExpm1(x0: f64) f64 {
+  var x = x0;
+  let ln2Hi = f64.fromBits(0x3FE62E42FEE00000u64);
+  let ln2Lo = f64.fromBits(0x3DEA39EF35793C76u64);
+  let invln2 = f64.fromBits(0x3FF71547652B82FEu64);
+  let hx = (x.bits() >> 32u64) & 0x7fffffffu64;
+  let sign = (x.bits() >> 63u64) != 0u64;
+  var k = 0i64;
+  var c = 0.0;
+  if hx >= 0x4043687Au64 {
+    if x != x { return x; }
+    if sign { return -1.0; }
+    if x > f64.fromBits(0x40862E42FEFA39EFu64) { return x * f64.fromBits(0x7FE0000000000000u64); }
+  }
+  if hx > 0x3fd62e42u64 {
+    var hi = 0.0;
+    var lo = 0.0;
+    if hx < 0x3FF0A2B2u64 {
+      if !sign {
+        hi = x - ln2Hi;
+        lo = ln2Lo;
+        k = 1i64;
+      } else {
+        hi = x + ln2Hi;
+        lo = -ln2Lo;
+        k = -1i64;
+      }
+    } else {
+      k = i64.from(invln2 * x + (if sign { -0.5 } else { 0.5 }));
+      let t = f64.from(k);
+      hi = x - t * ln2Hi;
+      lo = t * ln2Lo;
+    }
+    x = hi - lo;
+    c = (hi - x) - lo;
+  } else if hx < 0x3c900000u64 {
+    return x;
+  }
+  let hfx = 0.5 * x;
+  let hxs = x * hfx;
+  let r1 = 1.0 + hxs * (f64.fromBits(0xBFA11111111110F4u64) + hxs * (f64.fromBits(0x3F5A01A019FE5585u64)
+    + hxs * (f64.fromBits(0xBF14CE199EAADBB7u64) + hxs * (f64.fromBits(0x3ED0CFCA86E65239u64) + hxs * f64.fromBits(0xBE8AFDB76E09C32Du64)))));
+  let t = 3.0 - r1 * hfx;
+  var e = hxs * ((r1 - t) / (6.0 - x * t));
+  if k == 0i64 { return x - (x * e - hxs); }
+  e = x * (e - c) - c;
+  e = e - hxs;
+  if k == -1i64 { return 0.5 * (x - e) - 0.5; }
+  if k == 1i64 {
+    if x < -0.25 { return -2.0 * (e - (x + 0.5)); }
+    return 1.0 + 2.0 * (x - e);
+  }
+  let twopk = f64.fromBits(u64.from(0x3ffi64 + k) << 52u64);
+  if k < 0i64 || k > 56i64 {
+    var y = x - e + 1.0;
+    if k == 1024i64 { y = y * 2.0 * f64.fromBits(0x7FE0000000000000u64); } else { y = y * twopk; }
+    return y - 1.0;
+  }
+  let u = f64.fromBits(u64.from(0x3ffi64 - k) << 52u64);
+  if k < 20i64 { (x - e + (1.0 - u)) * twopk } else { (x - (e + u) + 1.0) * twopk }
+}
+
+// exp(x) * sign * 2^(2043 - 1) kept in range (musl's __expo2)
+fn m64hExpo2(x: f64, sign: f64) f64 {
+  let scale = f64.fromBits(u64.from(0x3ffi64 + 1021i64) << 52u64);
+  cone_exp(x - f64.fromBits(0x40962066151ADD8Bu64)) * (sign * scale) * scale
+}
+
+pub fn cone_sinh(x: f64) f64 {
+  var ib = x.bits();
+  var h = 0.5;
+  if (ib >> 63u64) != 0u64 { h = -h; }
+  ib = ib & 0x7fffffffffffffffu64;
+  let absx = f64.fromBits(ib);
+  let w = ib >> 32u64;
+  if w < 0x40862e42u64 {
+    let t = m64hExpm1(absx);
+    if w < 0x3ff00000u64 {
+      if w < 0x3ff00000u64 - (26u64 << 20u64) { return x; }
+      return h * (2.0 * t - t * t / (t + 1.0));
+    }
+    return h * (t + t / (t + 1.0));
+  }
+  m64hExpo2(absx, 2.0 * h)
+}
+
+pub fn cone_cosh(x0: f64) f64 {
+  let ib = x0.bits() & 0x7fffffffffffffffu64;
+  let x = f64.fromBits(ib);
+  let w = ib >> 32u64;
+  if w < 0x3fe62e42u64 {
+    if w < 0x3ff00000u64 - (26u64 << 20u64) { return 1.0; }
+    let t = m64hExpm1(x);
+    return 1.0 + t * t / (2.0 * (1.0 + t));
+  }
+  if w < 0x40862e42u64 {
+    let t = cone_exp(x);
+    return 0.5 * (t + 1.0 / t);
+  }
+  m64hExpo2(x, 1.0)
+}
+
+pub fn cone_tanh(x0: f64) f64 {
+  let ib = x0.bits();
+  let sign = (ib >> 63u64) != 0u64;
+  let x = f64.fromBits(ib & 0x7fffffffffffffffu64);
+  let w = (ib & 0x7fffffffffffffffu64) >> 32u64;
+  var t = 0.0;
+  if w > 0x3fe193eau64 {
+    if w > 0x40340000u64 {
+      t = 1.0 - 0.0 / x;
+    } else {
+      t = m64hExpm1(2.0 * x);
+      t = 1.0 - 2.0 / (t + 2.0);
+    }
+  } else if w > 0x3fd058aeu64 {
+    t = m64hExpm1(2.0 * x);
+    t = t / (t + 2.0);
+  } else if w >= 0x00100000u64 {
+    t = m64hExpm1(-2.0 * x);
+    t = -t / (t + 2.0);
+  } else {
+    t = x;
+  }
+  if sign { -t } else { t }
+}
+
+// ---- hypot ----------------------------------------------------------------------------------------------------------
+
+// The exact square of x as hi + lo (Dekker, no fma): musl's sq
+fn m64hSqLo(x: f64, hi: f64) f64 {
+  let xc = x * f64.fromBits(0x41A0000002000000u64);
+  let xh = x - xc + xc;
+  let xl = x - xh;
+  xh * xh - hi + 2.0 * xh * xl + xl * xl
+}
+
+pub fn cone_hypot(x0: f64, y0: f64) f64 {
+  var ux = x0.bits() & 0x7fffffffffffffffu64;
+  var uy = y0.bits() & 0x7fffffffffffffffu64;
+  if ux < uy {
+    let ut = ux;
+    ux = uy;
+    uy = ut;
+  }
+  let ex = ux >> 52u64;
+  let ey = uy >> 52u64;
+  var x = f64.fromBits(ux);
+  var y = f64.fromBits(uy);
+  if ey == 0x7ffu64 { return y; }
+  if ex == 0x7ffu64 || uy == 0u64 { return x; }
+  if ex - ey > 64u64 { return x + y; }
+  var z = 1.0;
+  if ex > 0x3ffu64 + 510u64 {
+    z = f64.fromBits(0x6BB0000000000000u64);
+    x = x * f64.fromBits(0x1430000000000000u64);
+    y = y * f64.fromBits(0x1430000000000000u64);
+  } else if ey < 0x3ffu64 - 450u64 {
+    z = f64.fromBits(0x1430000000000000u64);
+    x = x * f64.fromBits(0x6BB0000000000000u64);
+    y = y * f64.fromBits(0x6BB0000000000000u64);
+  }
+  let hx = x * x;
+  let lx = m64hSqLo(x, hx);
+  let hy = y * y;
+  let ly = m64hSqLo(y, hy);
+  z * (ly + lx + hy + hx).sqrt()
+}
+
+// ---- cbrt -----------------------------------------------------------------------------------------------------------
+
+pub fn cone_cbrt(x: f64) f64 {
+  var hx = (x.bits() >> 32u64) & 0x7fffffffu64;
+  if hx >= 0x7ff00000u64 { return x + x; }
+  var ib = x.bits();
+  if hx < 0x00100000u64 {
+    ib = (x * f64.fromBits(0x4350000000000000u64)).bits();
+    hx = (ib >> 32u64) & 0x7fffffffu64;
+    if hx == 0u64 { return x; }
+    hx = hx / 3u64 + 696219795u64;
+  } else {
+    hx = hx / 3u64 + 715094163u64;
+  }
+  var t = f64.fromBits((ib & 0x8000000000000000u64) | (hx << 32u64));
+  var r = (t * t) * (t / x);
+  t = t * ((f64.fromBits(0x3FFE03E60F61E692u64) + r * (f64.fromBits(0xBFFE28E092F02420u64) + r * f64.fromBits(0x3FF9F1604A49D6C2u64)))
+    + ((r * r) * r) * (f64.fromBits(0xBFE844CBBEE751D9u64) + r * f64.fromBits(0x3FC2B000D4E4EDD7u64)));
+  t = f64.fromBits((t.bits() + 0x80000000u64) & 0xffffffffc0000000u64);
+  let s = t * t;
+  r = x / s;
+  let w = t + t;
+  r = (r - t) / (w + r);
+  t + t * r
+}
+
+// ---- powi ------------------------------------------------------------------------------------------------------------
+
+// x to the integer power n by square-and-multiply: exact to the roundings of the multiplies (and of the final
+// reciprocal for a negative n), the same on every IEEE target. compiler-rt's __powidf2, the loop of it
+pub fn cone_powi(x: f64, n0: i32) f64 {
+  var a = x;
+  var n = n0;
+  let recip = n < 0i32;
+  var r = 1.0;
+  while true {
+    if (n & 1i32) != 0i32 { r = r * a; }
+    n = n / 2i32;
+    if n == 0i32 { break; }
+    a = a * a;
+  }
+  if recip { 1.0 / r } else { r }
+}
+
+pub fn cone_powif(x: f32, n0: i32) f32 {
+  var a = x;
+  var n = n0;
+  let recip = n < 0i32;
+  var r = 1.0f32;
+  while true {
+    if (n & 1i32) != 0i32 { r = r * a; }
+    n = n / 2i32;
+    if n == 0i32 { break; }
+    a = a * a;
+  }
+  if recip { 1.0f32 / r } else { r }
+}

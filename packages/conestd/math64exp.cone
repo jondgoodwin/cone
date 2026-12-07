@@ -1,0 +1,300 @@
+// math64exp: cone_exp2, cone_log2 and cone_log10, the f64 base-2 power and base-2 and base-10 logarithms, with the same
+// bits on every platform. Error: exp2 and log2 under 1 ulp (ARM's analysis: about 0.51 and 0.55 ulp); log10 under 1 ulp
+// (fdlibm's, about 0.8); none is correctly rounded.
+//
+// Ported from musl src/math/exp2.c, log2.c (+ the table log2_data.c, below, from musl's own file as exact bits;
+// exp2 uses math64tables.cone's exp table), log10.c.
+//
+// Source: musl libc, commit 7813e91 (the same as math64.cone). The files named in each file's head are Sun
+// Microsystems' fdlibm through FreeBSD (asin, acos, expm1, sinh, cosh, tanh, hypot, cbrt, log10) or ARM's
+// optimized-routines (exp2, log2). The C code is ported by hand, name for name; where musl uses an fma
+// (__FP_FAST_FMA) the plain branch is ported, none is used. Licences, kept as upstream wrote them:
+//
+// musl as a whole (COPYRIGHT):
+//
+//   Copyright © 2005-2020 Rich Felker, et al.
+//
+//   Permission is hereby granted, free of charge, to any person obtaining
+//   a copy of this software and associated documentation files (the
+//   "Software"), to deal in the Software without restriction, including
+//   without limitation the rights to use, copy, modify, merge, publish,
+//   distribute, sublicense, and/or sell copies of the Software, and to
+//   permit persons to whom the Software is furnished to do so, subject to
+//   the following conditions:
+//
+//   The above copyright notice and this permission notice shall be
+//   included in all copies or substantial portions of the Software.
+//
+//   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+//   EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+//   MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+//   IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+//   CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+//   TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+//   SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+//
+// ARM optimized-routines (musl exp2.c, log2.c, log2_data.c):
+//   Copyright (c) 2018, Arm Limited.
+//   SPDX-License-Identifier: MIT
+//
+// Sun Microsystems fdlibm via FreeBSD:
+//   ====================================================
+//   Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+//
+//   Developed at SunPro, a Sun Microsystems, Inc. business.
+//   Permission to use, copy, modify, and distribute this
+//   software is freely granted, provided that this notice
+//   is preserved.
+//   ====================================================
+// cbrt.c (FreeBSD s_cbrt.c) is "Optimized by Bruce D. Evans" under the same notice; hypot.c is musl's own (MIT, above).
+//
+// Why the bits are the same everywhere: only IEEE + - * / sqrt and bit casts, integer operations and comparisons
+// are used; no libm call and no platform instruction; Cone never fuses a multiply with an add.
+
+
+// ---- exp2 ---------------------------------------------------------------------------------------------------------
+
+// The result when exp2's table step would go out of the normal range (musl's specialcase of exp2.c)
+fn m64eExp2Special(tmp: f64, sbits0: u64, ki: u64) f64 {
+  var sbits = sbits0;
+  if (ki & 0x80000000u64) == 0u64 {
+    sbits = sbits - (1u64 << 52u64);
+    let scale = f64.fromBits(sbits);
+    return 2.0 * (scale + scale * tmp);
+  }
+  sbits = sbits + (1022u64 << 52u64);
+  let scale = f64.fromBits(sbits);
+  var y = scale + scale * tmp;
+  if y < 1.0 {
+    var lo = scale - y + scale * tmp;
+    let hi = 1.0 + y;
+    lo = 1.0 - hi + y + lo;
+    y = (hi + lo) - 1.0;
+    if y == 0.0 { y = 0.0; }
+  }
+  f64.fromBits(0x0010000000000000u64) * y
+}
+
+pub fn cone_exp2(x: f64) f64 {
+  let ix = x.bits();
+  var abstop = (ix >> 52u64) & 0x7ffu64;
+  if abstop < 0x3c9u64 { return 1.0 + x; }
+  if abstop >= 0x408u64 {
+    if abstop >= 0x409u64 {
+      if ix == 0xfff0000000000000u64 { return 0.0; }
+      if abstop >= 0x7ffu64 { return 1.0 + x; }
+      if (ix >> 63u64) == 0u64 { return f64.fromBits(0x7ff0000000000000u64); }
+      if ix >= 0xc090cc0000000000u64 { return 0.0; }
+    }
+    if (ix << 1u64) > (0x408d000000000000u64 << 1u64) { abstop = 0u64; }
+  }
+  let shift = f64.fromBits(0x42C8000000000000u64);
+  var kd = x + shift;
+  let ki = kd.bits();
+  kd = kd - shift;
+  let r = x - kd;
+  let idx = usize.from((ki & 127u64) * 2u64);
+  let top = ki << 45u64;
+  let tail = f64.fromBits(m64_expTab[idx]);
+  let sbits = m64_expTab[idx + 1usize] + top;
+  let r2 = r * r;
+  let tmp = tail + r * f64.fromBits(0x3FE62E42FEFA39EFu64) + r2 * (f64.fromBits(0x3FCEBFBDFF82C424u64) + r * f64.fromBits(0x3FAC6B08D70CF4B5u64))
+    + r2 * r2 * (f64.fromBits(0x3F83B2ABD24650CCu64) + r * f64.fromBits(0x3F55D7E09B4E3A84u64));
+  if abstop == 0u64 { return m64eExp2Special(tmp, sbits, ki); }
+  let scale = f64.fromBits(sbits);
+  scale + scale * tmp
+}
+
+// ---- log2 ---------------------------------------------------------------------------------------------------------
+
+fn m64eClearLow(x: f64) f64 inline {f64.fromBits(x.bits() & 0xFFFFFFFF00000000u64)}
+
+pub fn cone_log2(x: f64) f64 {
+  let invLn2hi = f64.fromBits(m64Log2Sc[0usize]);
+  let invLn2lo = f64.fromBits(m64Log2Sc[1usize]);
+  var ix = x.bits();
+  let top = ix >> 48u64;
+  let lo0 = (1.0 - f64.fromBits(0x3FA5B51000000000u64)).bits();
+  let hi0 = (1.0 + f64.fromBits(0x3FA6AB2000000000u64)).bits();
+  if ix - lo0 < hi0 - lo0 {
+    if ix == 0x3ff0000000000000u64 { return 0.0; }
+    let r = x - 1.0;
+    let rhi = m64eClearLow(r);
+    let rlo = r - rhi;
+    let hi = rhi * invLn2hi;
+    var lo = rlo * invLn2hi + r * invLn2lo;
+    let r2 = r * r;
+    let r4 = r2 * r2;
+    let b0 = f64.fromBits(m64Log2Sc[8usize]);
+    let b1 = f64.fromBits(m64Log2Sc[9usize]);
+    let p = r2 * (b0 + r * b1);
+    var y = hi + p;
+    lo = lo + (hi - y + p);
+    lo = lo + r4 * (f64.fromBits(m64Log2Sc[10usize]) + r * f64.fromBits(m64Log2Sc[11usize])
+      + r2 * (f64.fromBits(m64Log2Sc[12usize]) + r * f64.fromBits(m64Log2Sc[13usize]))
+      + r4 * (f64.fromBits(m64Log2Sc[14usize]) + r * f64.fromBits(m64Log2Sc[15usize])
+        + r2 * (f64.fromBits(m64Log2Sc[16usize]) + r * f64.fromBits(m64Log2Sc[17usize]))));
+    y = y + lo;
+    return y;
+  }
+  if top - 0x0010u64 >= 0x7ff0u64 - 0x0010u64 {
+    if (ix << 1u64) == 0u64 { return f64.fromBits(0xfff0000000000000u64); }
+    if ix == 0x7ff0000000000000u64 { return x; }
+    if (top & 0x8000u64) != 0u64 || (top & 0x7ff0u64) == 0x7ff0u64 { return m64_nan(); }
+    ix = (x * f64.fromBits(0x4330000000000000u64)).bits();
+    ix = ix - (52u64 << 52u64);
+  }
+  let tmp = ix - 0x3fe6000000000000u64;
+  let i = usize.from((tmp >> 46u64) & 63u64);
+  let k = (tmp as i64) >> 52i64;
+  let iz = ix - (tmp & (0xfffu64 << 52u64));
+  let invc = f64.fromBits(m64Log2Tab[2usize * i]);
+  let logc = f64.fromBits(m64Log2Tab[2usize * i + 1usize]);
+  let z = f64.fromBits(iz);
+  let kd = f64.from(k);
+  let r = (z - f64.fromBits(m64Log2Tab2[2usize * i]) - f64.fromBits(m64Log2Tab2[2usize * i + 1usize])) * invc;
+  let rhi = m64eClearLow(r);
+  let rlo = r - rhi;
+  let t1 = rhi * invLn2hi;
+  let t2 = rlo * invLn2hi + r * invLn2lo;
+  let t3 = kd + logc;
+  let hi = t3 + t1;
+  let lo = t3 - hi + t1 + t2;
+  let r2 = r * r;
+  let r4 = r2 * r2;
+  let p = f64.fromBits(m64Log2Sc[2usize]) + r * f64.fromBits(m64Log2Sc[3usize])
+    + r2 * (f64.fromBits(m64Log2Sc[4usize]) + r * f64.fromBits(m64Log2Sc[5usize]))
+    + r4 * (f64.fromBits(m64Log2Sc[6usize]) + r * f64.fromBits(m64Log2Sc[7usize]));
+  lo + r2 * p + hi
+}
+
+// ---- log10 --------------------------------------------------------------------------------------------------------
+
+pub fn cone_log10(x0: f64) f64 {
+  let ivln10hi = f64.fromBits(0x3FDBCB7B15200000u64);
+  let ivln10lo = f64.fromBits(0x3DBB9438CA9AADD5u64);
+  let log102hi = f64.fromBits(0x3FD34413509F6000u64);
+  let log102lo = f64.fromBits(0x3D59FEF311F12B36u64);
+  var x = x0;
+  var ib = x.bits();
+  var hx = ib >> 32u64;
+  var k = 0i64;
+  if hx < 0x00100000u64 || (hx >> 31u64) != 0u64 {
+    if (ib << 1u64) == 0u64 { return -1.0 / (x * x); }
+    if (hx >> 31u64) != 0u64 { return m64_nan(); }
+    k = k - 54i64;
+    x = x * f64.fromBits(0x4350000000000000u64);
+    ib = x.bits();
+    hx = ib >> 32u64;
+  } else if hx >= 0x7ff00000u64 {
+    return x;
+  } else if hx == 0x3ff00000u64 && (ib << 32u64) == 0u64 {
+    return 0.0;
+  }
+  hx = hx + (0x3ff00000u64 - 0x3fe6a09eu64);
+  k = k + ((hx >> 20u64) as i64) - 0x3ffi64;
+  hx = (hx & 0x000fffffu64) + 0x3fe6a09eu64;
+  ib = (hx << 32u64) | (ib & 0xffffffffu64);
+  x = f64.fromBits(ib);
+  let f = x - 1.0;
+  let hfsq = 0.5 * f * f;
+  let s = f / (2.0 + f);
+  let z = s * s;
+  let w = z * z;
+  let t1 = w * (f64.fromBits(0x3FD999999997FA04u64) + w * (f64.fromBits(0x3FCC71C51D8E78AFu64) + w * f64.fromBits(0x3FC39A09D078C69Fu64)));
+  let t2 = z * (f64.fromBits(0x3FE5555555555593u64) + w * (f64.fromBits(0x3FD2492494229359u64)
+    + w * (f64.fromBits(0x3FC7466496CB03DEu64) + w * f64.fromBits(0x3FC2F112DF3E5244u64))));
+  let rr = t2 + t1;
+  let hi = f64.fromBits(((f - hfsq).bits()) & 0xFFFFFFFF00000000u64);
+  let lo = f - hi - hfsq + s * (hfsq + rr);
+  var valHi = hi * ivln10hi;
+  let dk = f64.from(k);
+  let y = dk * log102hi;
+  var valLo = dk * log102lo + (lo + hi) * ivln10lo + lo * ivln10hi;
+  let w2 = y + valHi;
+  valLo = valLo + ((y - w2) + valHi);
+  valHi = w2;
+  valLo + valHi
+}
+
+// log2: invln2hi, invln2lo, A[0..5], B[0..9]
+let m64Log2Sc: Array[u64, 18] = [
+  0x3FF7154765200000u64, 0x3DE705FC2EEFA200u64, 0xBFE71547652B8339u64, 0x3FDEC709DC3A04BEu64,
+  0xBFD7154764702FFBu64, 0x3FD2776C50034C48u64, 0xBFCEC7B328EA92BCu64, 0x3FCA6225E117F92Eu64,
+  0xBFE71547652B82FEu64, 0x3FDEC709DC3A03F7u64, 0xBFD71547652B7C3Fu64, 0x3FD2776C50F05BE4u64,
+  0xBFCEC709DD768FE5u64, 0x3FCA61761EC4E736u64, 0xBFC7153FBC64A79Bu64, 0x3FC484D154F01B4Au64,
+  0xBFC289E4A72C383Cu64, 0x3FC0B32F285AEE66u64
+];
+
+// log2: 64 pairs (invc, logc)
+let m64Log2Tab: Array[u64, 128] = [
+  0x3FF724286BB1ACF8u64, 0xBFE1095FEECDB000u64, 0x3FF6E1F766D2CCA1u64, 0xBFE08494BD76D000u64,
+  0x3FF6A13D0E30D48Au64, 0xBFE00143AEE8F800u64, 0x3FF661EC32D06C85u64, 0xBFDEFEC5360B4000u64,
+  0x3FF623FA951198F8u64, 0xBFDDFDD91AB7E000u64, 0x3FF5E75BA4CF026Cu64, 0xBFDCFFAE0CC79000u64,
+  0x3FF5AC055A214FB8u64, 0xBFDC043811FDA000u64, 0x3FF571ED0F166E1Eu64, 0xBFDB0B67323AE000u64,
+  0x3FF53909590BF835u64, 0xBFDA152F5A2DB000u64, 0x3FF5014FED61ADDDu64, 0xBFD9217F5AF86000u64,
+  0x3FF4CAB88E487BD0u64, 0xBFD8304DB0719000u64, 0x3FF49539B4334FEEu64, 0xBFD74189F9A9E000u64,
+  0x3FF460CBDFAFD569u64, 0xBFD6552BB5199000u64, 0x3FF42D664EE4B953u64, 0xBFD56B23A29B1000u64,
+  0x3FF3FB01111DD8A6u64, 0xBFD483650F5FA000u64, 0x3FF3C995B70C5836u64, 0xBFD39DE937F6A000u64,
+  0x3FF3991C4AB6FD4Au64, 0xBFD2BAA1538D6000u64, 0x3FF3698E0CE099B5u64, 0xBFD1D98340CA4000u64,
+  0x3FF33AE48213E7B2u64, 0xBFD0FA853A40E000u64, 0x3FF30D191985BDB1u64, 0xBFD01D9C32E73000u64,
+  0x3FF2E025CAB271D7u64, 0xBFCE857DA2FA6000u64, 0x3FF2B404CF13CD82u64, 0xBFCCD3C8633D8000u64,
+  0x3FF288B02C7CCB50u64, 0xBFCB26034C14A000u64, 0x3FF25E2263944DE5u64, 0xBFC97C1C2F4FE000u64,
+  0x3FF234563D8615B1u64, 0xBFC7D6023F800000u64, 0x3FF20B46E33EAF38u64, 0xBFC633A71A05E000u64,
+  0x3FF1E2EEFDCDA3DDu64, 0xBFC494F5E9570000u64, 0x3FF1BB4A580B3930u64, 0xBFC2F9E424E0A000u64,
+  0x3FF19453847F2200u64, 0xBFC162595AFDC000u64, 0x3FF16E06C0D5D73Cu64, 0xBFBF9C9A75BD8000u64,
+  0x3FF1485F47B7E4C2u64, 0xBFBC7B575BF9C000u64, 0x3FF12358AD0085D1u64, 0xBFB960C60FF48000u64,
+  0x3FF0FEF00F532227u64, 0xBFB64CE247B60000u64, 0x3FF0DB2077D03A8Fu64, 0xBFB33F78B2014000u64,
+  0x3FF0B7E6D65980D9u64, 0xBFB0387D1A42C000u64, 0x3FF0953EFE7B408Du64, 0xBFAA6F9208B50000u64,
+  0x3FF07325CAC53B83u64, 0xBFA47A954F770000u64, 0x3FF05197E40D1B5Cu64, 0xBF9D23A8C50C0000u64,
+  0x3FF03091C1208EA2u64, 0xBF916A2629780000u64, 0x3FF0101025B37E21u64, 0xBF7720F8D8E80000u64,
+  0x3FEFC07EF9CAA76Bu64, 0x3F86FE53B1500000u64, 0x3FEF4465D3F6F184u64, 0x3FA11CCCE10F8000u64,
+  0x3FEECC079F84107Fu64, 0x3FAC4DFC8C8B8000u64, 0x3FEE573A99975AE8u64, 0x3FB3AA321E574000u64,
+  0x3FEDE5D6F0BD3DE6u64, 0x3FB918A0D08B8000u64, 0x3FED77B681FF38B3u64, 0x3FBE72E9DA044000u64,
+  0x3FED0CB5724DE943u64, 0x3FC1DCD2507F6000u64, 0x3FECA4B2DC0E7563u64, 0x3FC476AB03DEA000u64,
+  0x3FEC3F8EE8D6CB51u64, 0x3FC7074377E22000u64, 0x3FEBDD2B4F020C4Cu64, 0x3FC98EDE8BA94000u64,
+  0x3FEB7D6C006015CAu64, 0x3FCC0DB86AD2E000u64, 0x3FEB20366E2E338Fu64, 0x3FCE840AAFCEE000u64,
+  0x3FEAC57026295039u64, 0x3FD0790AB4678000u64, 0x3FEA6D01BC2731DDu64, 0x3FD1AC056801C000u64,
+  0x3FEA16D3BC3FF18Bu64, 0x3FD2DB11D4FEE000u64, 0x3FE9C2D14967FEADu64, 0x3FD406464EC58000u64,
+  0x3FE970E4F47C9902u64, 0x3FD52DBE093AF000u64, 0x3FE920FB3982BCF2u64, 0x3FD651902050D000u64,
+  0x3FE8D30187F759F1u64, 0x3FD771D2CDEAF000u64, 0x3FE886E5EBB9F66Du64, 0x3FD88E9C857D9000u64,
+  0x3FE83C97B658B994u64, 0x3FD9A80155E16000u64, 0x3FE7F405FFC61022u64, 0x3FDABE186ED3D000u64,
+  0x3FE7AD22181415CAu64, 0x3FDBD0F2AEA0E000u64, 0x3FE767DCF99EFF8Cu64, 0x3FDCE0A43DBF4000u64
+];
+
+// log2: 64 pairs (chi, clo)
+let m64Log2Tab2: Array[u64, 128] = [
+  0x3FE6200012B90A8Eu64, 0x3C8904AB0644B605u64, 0x3FE66000045734A6u64, 0x3C61FF9BEA62F7A9u64,
+  0x3FE69FFFC325F2C5u64, 0x3C827ECFCB3C90BAu64, 0x3FE6E00038B95A04u64, 0x3C88FF8856739326u64,
+  0x3FE71FFFE09994E3u64, 0x3C8AFD40275F82B1u64, 0x3FE7600015590E10u64, 0xBC72FD75B4238341u64,
+  0x3FE7A00012655BD5u64, 0x3C7808E67C242B76u64, 0x3FE7E0003259E9A6u64, 0xBC6208E426F622B7u64,
+  0x3FE81FFFEDB4B2D2u64, 0xBC8402461EA5C92Fu64, 0x3FE860002DFAFCC3u64, 0x3C6DF7F4A2F29A1Fu64,
+  0x3FE89FFFF78C6B50u64, 0xBC8E0453094995FDu64, 0x3FE8E00039671566u64, 0xBC8A04F3BEC77B45u64,
+  0x3FE91FFFE2BF1745u64, 0xBC77FA34400E203Cu64, 0x3FE95FFFCC5C9FD1u64, 0xBC76FF8005A0695Du64,
+  0x3FE9A0003BBA4767u64, 0x3C70F8C4C4EC7E03u64, 0x3FE9DFFFE7B92DA5u64, 0x3C8E7FD9478C4602u64,
+  0x3FEA1FFFD72EFDAFu64, 0xBC6A0C554DCDAE7Eu64, 0x3FEA5FFFDE04FF95u64, 0x3C867DA98CE9B26Bu64,
+  0x3FEA9FFFCA5E8D2Bu64, 0xBC8284C9B54C13DEu64, 0x3FEADFFFDDAD03EAu64, 0x3C5812C8EA602E3Cu64,
+  0x3FEB1FFFF10D3D4Du64, 0xBC8EFADDAD27789Cu64, 0x3FEB5FFFCE21165Au64, 0x3C53CB1719C61237u64,
+  0x3FEB9FFFD950E674u64, 0x3C73F7D94194CE00u64, 0x3FEBE000139CA8AFu64, 0x3C750AC4215D9BC0u64,
+  0x3FEC20005B46DF99u64, 0x3C6BEEA653E9C1C9u64, 0x3FEC600040B9F7AEu64, 0xBC7C079F274A70D6u64,
+  0x3FECA0006255FD8Au64, 0xBC7A0B4076E84C1Fu64, 0x3FECDFFFD94C095Du64, 0x3C88F933F99AB5D7u64,
+  0x3FED1FFFF975D6CFu64, 0xBC582C08665FE1BEu64, 0x3FED5FFFA2561C93u64, 0xBC7B04289BD295F3u64,
+  0x3FED9FFF9D228B0Cu64, 0x3C870251340FA236u64, 0x3FEDE00065BC7E16u64, 0xBC75011E16A4D80Cu64,
+  0x3FEE200002F64791u64, 0x3C89802F09EF62E0u64, 0x3FEE600057D7A6D8u64, 0xBC7E0B75580CF7FAu64,
+  0x3FEEA00027EDC00Cu64, 0xBC8C848309459811u64, 0x3FEEE0006CF5CB7Cu64, 0xBC8F8027951576F4u64,
+  0x3FEF2000782B7DCCu64, 0xBC8F81D97274538Fu64, 0x3FEF6000260C450Au64, 0xBC4071002727FFDCu64,
+  0x3FEF9FFFE88CD533u64, 0xBC581BDCE1FDA8B0u64, 0x3FEFDFFFD50F8689u64, 0x3C87F91ACB918E6Eu64,
+  0x3FF0200004292367u64, 0x3C9B7FF365324681u64, 0x3FF05FFFE3E3D668u64, 0x3C86FA08DDAE957Bu64,
+  0x3FF0A0000A85A757u64, 0xBC57E2DE80D3FB91u64, 0x3FF0E0001A5F3FCCu64, 0xBC91823305C5F014u64,
+  0x3FF11FFFF8AFBAF5u64, 0xBC8BFABB6680BAC2u64, 0x3FF15FFFE54D91ADu64, 0xBC9D7F121737E7EFu64,
+  0x3FF1A00011AC36E1u64, 0x3C9C000A0516F5FFu64, 0x3FF1E00019C84248u64, 0xBC9082FBE4DA5DA0u64,
+  0x3FF220000FFE5E6Eu64, 0xBC88FDD04C9CFB43u64, 0x3FF26000269FD891u64, 0x3C8CFE2A7994D182u64,
+  0x3FF2A00029A6E6DAu64, 0xBC700273715E8BC5u64, 0x3FF2DFFFE0293E39u64, 0x3C9B7C39DAB2A6F9u64,
+  0x3FF31FFFF7DCF082u64, 0x3C7DF1336EDC5254u64, 0x3FF35FFFF05A8B60u64, 0xBC9E03564CCD31EBu64,
+  0x3FF3A0002E0EAECCu64, 0x3C75F0E74BD3A477u64, 0x3FF3E000043BB236u64, 0x3C9C7DCB149D8833u64,
+  0x3FF4200002D187FFu64, 0x3C7E08AFCF2D3D28u64, 0x3FF460000D387CB1u64, 0x3C820837856599A6u64,
+  0x3FF4A00004569F89u64, 0xBC89FA5C904FBCD2u64, 0x3FF4E000043543F3u64, 0xBC781125ED175329u64,
+  0x3FF51FFFCC027F0Fu64, 0x3C9883D8847754DCu64, 0x3FF55FFFFD87B36Fu64, 0xBC8709E731D02807u64,
+  0x3FF59FFFF21DF7BAu64, 0x3C87F79F68727B02u64, 0x3FF5DFFFEBFC3481u64, 0xBC9180902E30E93Eu64
+];
+
