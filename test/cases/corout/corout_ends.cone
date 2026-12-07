@@ -1,0 +1,203 @@
+mod corout_ends;
+
+// A generator that ends with a value: 'yields T ends E'. 'return v' ends it with
+// v, a bare 'return' stops it without one. 'next' answers core's GeneratorStep:
+// Yielded(item), Ended(v) once, then Stopped; and a walk's 'else let end' binds
+// an Option[E]. Expected output worked out by hand beside each call in 'main'.
+
+import stdio use *;
+
+struct Fin {
+  pub n: i64;
+  fn final(self: &uni) { printStr("[drop "); printInt(n); printStr("]"); }
+}
+
+// Yields 1..n and ends with their sum; stops without an end where n is negative
+fn summed(n: i64) yields i64 ends i64 {
+  if n < 0i64 { return; }
+  let held = Fin(n);
+  var sum = 0i64;
+  var i = 1i64;
+  while i <= n {
+    yield i;
+    sum = sum + i;
+    i = i + 1i64;
+  }
+  return sum;
+}
+
+// A conditional end: each way out says how it ends, in the arms of an 'if'
+fn choose(n: i64) yields i64 ends i64 {
+  yield n;
+  if n > 0i64 {
+    return n * 10i64;
+  }
+  else {
+    return;
+  }
+}
+
+// Ends in a loop that no 'break' leaves
+fn spin(n: i64) yields i64 ends i64 {
+  var i = 0i64;
+  while true {
+    if i == n { return i + 100i64; }
+    yield i;
+    i = i + 1i64;
+  }
+}
+
+// A trailing 'if' after the value, and a 'match' returning in each arm
+fn early(n: i64, o: Option[i64]) yields i64 ends i64 {
+  return 7i64 if n == 0i64;
+  yield n;
+  match o {
+    case let Some(v) { return v; }
+    case is None { return; }
+  }
+}
+
+// A stage handing on its inner's end through the walk
+fn doubled(n: i64) yields i64 ends i64 {
+  var inner = summed(n);
+  each x in inner { yield x * 2i64; } else let end {
+    let Some(last) = end else { return; };
+    return last;
+  }
+}
+
+// The same by 'yield each', which takes the same clause
+fn passed(n: i64) yields i64 ends i64 {
+  yield each summed(n) else let end {
+    let Some(last) = end else { return; };
+    return last + 1000i64;
+  }
+}
+
+// A plain 'else' drops the end
+fn dropped(n: i64) yields i64 {
+  yield each summed(n) else {};
+  yield 99i64;
+}
+
+// A generic generator: the end is a type parameter's value
+fn tagged[E](n: i64, var last: E) yields i64 ends E {
+  yield n;
+  return last;
+}
+
+// Ends with a value that has a finalizer
+fn finishing(n: i64) yields i64 ends Fin {
+  yield n;
+  return Fin(n);
+}
+
+// With no 'else', a plain generator's 'yield each' drops the end, as an 'each' with
+// none does: an end value with a finalizer dies there
+fn flat(n: i64) yields i64 {
+  yield each summed(n);
+  yield each summed(-1i64);
+  yield each finishing(8i64);
+  yield 99i64;
+}
+
+struct Counter {
+  from: i64;
+  fn walk(self: &) yields i64 ends i64 {
+    yield from;
+    return from + 1i64;
+  }
+}
+
+// A two-way one: each call passes an input
+fn totals() yields fn(x: i64) i64 ends i64 {
+  var sum = 0i64;
+  while true {
+    if x == 0i64 { return sum; }
+    sum = sum + x;
+    yield sum;
+  }
+}
+
+fn showEnd(end: Option[i64]) {
+  match end {
+    case let Some(v) { print <- "end ", v, "\n"; }
+    case is None { print <- "no end\n"; }
+  }
+}
+
+fn walk(n: i64) {
+  var g = summed(n);
+  each x in g { print <- x, " "; } else let end { showEnd(end); }
+}
+
+fn stepped(n: i64, calls: i64) {
+  var g = summed(n);
+  var k = 0i64;
+  while k < calls {
+    let step = g.next();
+    match step {
+      case let Yielded(v) { print <- "item ", v, "; "; }
+      case let Ended(v) { print <- "ended ", v, "; "; }
+      case is Stopped { print <- "stopped; "; }
+    }
+    k = k + 1i64;
+  }
+  print <- "\n";
+}
+
+fn broken() {
+  each x in summed(5i64) {
+    print <- x, " ";
+    if x == 2i64 { break; }
+  } else let end {
+    print <- "never";
+    showEnd(end);
+  }
+  print <- " broke\n";
+}
+
+fn main() {
+  walk(3i64);                       // 1 2 3, the body's local dies, end 6
+  walk(-1i64);                      // no end
+  walk(0i64);                       // [drop 0] end 0
+  stepped(1i64, 4i64);              // item 1; [drop 1] ended 1; stopped; stopped;
+  broken();                         // 1 2 [drop 5] broke: no end, and the generator dies with the walk
+  each x in choose(4i64) { print <- x, " "; } else let end { showEnd(end); }    // 4 end 40
+  each x in choose(0i64) { print <- x, " "; } else let end { showEnd(end); }    // 0 no end
+  each x in spin(2i64) { print <- x, " "; } else let end { showEnd(end); }      // 0 1 end 102
+  each x in early(0i64, None[i64]) { print <- x, " "; } else let end { showEnd(end); }      // end 7
+  each x in early(1i64, Some[i64](8i64)) { print <- x, " "; } else let end { showEnd(end); }  // 1 end 8
+  each x in early(1i64, None[i64]) { print <- x, " "; } else let end { showEnd(end); }      // 1 no end
+  each x in doubled(3i64) { print <- x, " "; } else let end { showEnd(end); }   // 2 4 6 [drop 3] end 6
+  each x in doubled(-1i64) { print <- x, " "; } else let end { showEnd(end); }  // no end
+  each x in passed(2i64) { print <- x, " "; } else let end { showEnd(end); }    // 1 2 [drop 2] end 1003
+  each x in passed(-1i64) { print <- x, " "; } else let end { showEnd(end); }   // no end
+  each x in dropped(2i64) { print <- x, " "; }                                   // 1 2 [drop 2] 99
+  print <- "\n";
+  each x in flat(2i64) { print <- x, " "; }                                      // 1 2 [drop 2] 8 [drop 8] 99
+  print <- "\n";
+  // The loop's value, as 'else' gives it
+  let n = each x in summed(2i64) { print <- x, " "; } else let end { end };
+  showEnd(n);                       // 1 2 [drop 2] end 3
+  // A walk that takes no end
+  each x in summed(1i64) { print <- x, " "; }
+  each x in summed(1i64) { print <- x, " "; } else { print <- "ran out\n"; }
+  each x in tagged[i64](5i64, 6i64) { print <- x, " "; } else let end { showEnd(end); }    // 5 end 6
+  let c = Counter(40i64);
+  each x in c.walk() { print <- x, " "; } else let end { showEnd(end); }        // 40 end 41
+  var made = fn() [var i = 0i64] yields i64 ends i64 {
+    while i < 2i64 { yield i; i = i + 1i64; }
+    return i * 3i64;
+  };
+  each x in made { print <- x, " "; } else let end { showEnd(end); }            // 0 1 end 6
+  var t = totals();
+  var give = 3i64;
+  while true {
+    match t.next(give) {
+      case let Yielded(v) { print <- "total ", v, "; "; give = give - 1i64; }
+      case let Ended(v) { print <- "ended ", v, "\n"; break; }               // 3, 5, 6, then 6
+      case is Stopped { print <- "stopped\n"; break; }
+    }
+  }
+}

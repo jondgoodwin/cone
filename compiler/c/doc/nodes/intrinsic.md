@@ -57,7 +57,9 @@ them to `f32` and `f64` after the shared ones, kinds `TanIntrinsic` to `IsFinite
 node's `typearg` the float type, and they go through `genlDeclaredIntrinsic` to
 `genlNumberIntrinsic` (they are not in the registry, there being no `mem.tan`; a vector does not
 have them). Each is LLVM's overloaded intrinsic of the same meaning (`llvm.tan`, `llvm.atan2`,
-`llvm.log` for `ln`, `llvm.pow`, `llvm.sinh` and the rest), except: `powi` is `llvm.powi` (on a
+`llvm.log` for `ln`, `llvm.pow`, `llvm.sinh` and the rest) on a GPU and on WebAssembly; on a CPU target
+each is instead a call to conestd's own `cone_<name>` / `cone_<name>f` (`genlConeMathName`, see
+"Cone's own math" in generation.md), and the rest of this paragraph is the GPU/wasm form, except: `powi` is `llvm.powi` (on a
 GPU, `pow` of the magnitude, negated for a negative base and an odd exponent, and 1 for an
 exponent of 0, because GLSL's `pow` is undefined for a negative base); `copysign` is
 `llvm.copysign` (on a GPU, an and of each value's bits and an or of the two, because the SPIR-V

@@ -2687,9 +2687,10 @@ on a CPU with FMA instructions emits `vmulss` and `vaddss`, no `vfmadd`, as
 `generic` does.
 
 Cone's own math (`genlConeMathName`, `genlCallConeMath`, row 1008): on a CPU
-target the `sin`, `cos`, `tan`, `atan2`, `exp`, `ln` and `pow` methods of an
-f32 or f64 (and each lane of a vector) are calls to conestd's `cone_sinf`,
-`cone_sin`, ... `cone_powf`, `cone_pow` (`packages/conestd/math32*.cone` from
+target the `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`,
+`tanh`, `exp`, `exp2`, `ln`, `log2`, `log10`, `pow`, `hypot`, `cbrt` and `powi`
+methods of an f32 or f64 (and each lane of a vector) are calls to conestd's `cone_sinf`,
+`cone_sin`, ... `cone_powf`, `cone_pow`, `cone_powif`, `cone_powi` (`packages/conestd/math32*.cone` from
 CORE-MATH, `math64*.cone` from musl 1.2.5), declared `memory(none) nounwind
 willreturn`, so a call is still hoisted and shared as the intrinsic's was.
 With no fusing and these functions' own bits, every CPU target gives the same
@@ -2700,12 +2701,18 @@ intrinsics (a WebAssembly program does not link conestd). The functions' known
 error (`test/cases/intrinsic/intrinsic_math_bits` pins the bits): f32 correctly
 rounded (0.5 ulp); f64 sin 0.78, cos 0.77, tan 0.87, atan2 1.41 (musl's own,
 accepted; a tighter atan2 is a later item), exp 0.507, ln 0.517, pow 0.506, each
-over 200,000 inputs a range against mpmath at 200 bits. Not covered: `fma`
+over 200,000 inputs a range against mpmath at 200 bits; asin 0.85, acos 0.86,
+atan 0.75, exp2 0.51, log2 0.54, log10 0.68, sinh 1.75, cosh 0.98, tanh 2.07,
+hypot 0.82, cbrt 0.67 (musl's own bounds, in 100,000 inputs a range; the f32
+ones were compared over all 2^32 inputs, hypot over 2^31 pairs, with CORE-MATH's
+C, so they are its correctly rounded results). `powi` is square and multiply
+(compiler-rt's loop; a negative exponent is 1 over the power), exact to the
+multiplies' rounding and the same on every IEEE target. Not covered: `fma`
 (`llvm.fma`, a call to the platform's `fmaf`/`fma` on a generic x86-64, correctly
 rounded wherever that is; the one place the port itself uses it is f32 `pow`'s
 `m32pFma`, whose bits are then the platform's exact fma's, equal on every
-conforming platform) and `powi` (`llvm.powi`, which x86-64 Windows lowers to
-a `powf` call: the platform's, so outside the promise).
+conforming platform). On `--wasm`, `hypot` and `cbrt` still call the C
+library by name (`genlCallLibm`), `powi` stays `llvm.powi`.
 
 Speed (row 1210, lane 1773, 5 Dec 2026; ms per 20M calls, median of 5 rounds, min
 to max in brackets, CPU load 2-8% at the end of each round, run under

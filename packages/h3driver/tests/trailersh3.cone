@@ -1,0 +1,240 @@
+// A response that ends with trailers over HTTP/3 (row 1093; actorhttp's trailers is HTTP/1.1 and 2): the handler's body ends
+// with an HttpHeaders ('HttpResponse.streamWithTrailers'), the QUIC connection sends them in the closing HEADERS frame after
+// the last byte, and the client's 'BodyStream.bodyWithTrailers' gives them as the end value. Read as a gRPC call's answer:
+// a body of two pieces and then 'grpc-status: 0'; the same through a gzip compressor and an inflater; a body with no trailer
+// field; a body that fails after one piece reads an Err and no end value. -D MUT_TRAILERS_DROPPED and -D MUT_CLIENT_CUT_WHOLE
+// make it fail.
+
+mod trailersh3;
+
+import stdio use *;
+import libc;
+import fs;
+import path use Path;
+import sync use Channel, Sender, Receiver;
+import collections use List, String, AnyError;
+import iocore use SocketAddr;
+import time use Duration;
+import http use *;
+import httpclient use Request;
+import tls;
+import actors;
+import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpHandler, HttpRequest, HttpResponse, FetchError;
+import stages use PieceItem, PieceGenWithEnd, transformedEnding;
+import deflate;
+import h3driver;
+import iobuf use IoBuf;
+
+fn yes(b: bool) &str {if b {"yes"} else {"NO"}}
+
+fn textPiece(s: &str) IoBuf {
+  var b = IoBuf(s.len() + 1usize);
+  _ = b.append(s);
+  b
+}
+
+// Two pieces, then the trailers of a gRPC call that went well
+async fn call() yields fn(back: Option[IoBuf]) PieceItem ends HttpHeaders {
+  yield Ok[IoBuf, AnyError](textPiece("hello, "));
+  yield Ok[IoBuf, AnyError](textPiece("world"));
+  var t = HttpHeaders();
+  _ = t.add("grpc-status", "0");
+  _ = t.add("grpc-message", "fine");
+  return t;
+}
+
+// Two pieces and no trailer field
+async fn bare() yields fn(back: Option[IoBuf]) PieceItem ends HttpHeaders {
+  yield Ok[IoBuf, AnyError](textPiece("hello, "));
+  yield Ok[IoBuf, AnyError](textPiece("world"));
+  return HttpHeaders();
+}
+
+// One piece, then the failure
+async fn broken() yields fn(back: Option[IoBuf]) PieceItem ends HttpHeaders {
+  yield Ok[IoBuf, AnyError](textPiece("hello, "));
+  yield Err[IoBuf, AnyError](AnyError.msg("the handler failed"));
+  return;
+}
+
+actor Handler is HttpHandler {
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    let path = String.from(req.path());
+    let p = path.view();
+    let head = ResponseHead.make(200u16);
+    if p == "/call" {return HttpResponse.streamWithTrailers(head, Uni(call()));}
+    if p == "/bare" {return HttpResponse.streamWithTrailers(head, Uni(bare()));}
+    if p == "/broken" {return HttpResponse.streamWithTrailers(head, Uni(broken()));}
+    if p == "/gzip" {
+      let g: PieceGenWithEnd[HttpHeaders] = Uni(call());
+      return HttpResponse.streamWithTrailers(head,
+        transformedEnding[deflate.Deflater, HttpHeaders](g, deflate.Deflater.make(deflate.Format.Gzip, 6i32)));
+    }
+    HttpResponse.bytes(404u16, String.from("no"))
+  }
+}
+
+fn makeHandler() HttpHandler {
+  let h = Handler();
+  let r: HttpHandler = h;
+  r
+}
+
+actor Acceptor {
+  server: Server;
+
+  pub async fn open(self, cfg: ServerConfig, ports: Sender[u16]) {
+    let r = await actorhttp.listen(SocketAddr.localhost(0u16), cfg.offerHttp3(&h3driver.plugin));
+    var res = r;
+    match &mut res {
+      case var &mut Ok(ok) {server <-> *ok;}
+      case let &mut Err(e) {printStr("listen failed\n"); libc.exit(1i32);}
+    }
+    ports.send(server.port());
+  }
+
+  pub async fn stop(self) {
+    server.close();
+  }
+}
+
+fn certs(name: &str) Path {
+  var p = String.from("../../../../../tls/tests/certs/");
+  p.append(name);
+  Path.fromString(p)
+}
+
+fn readText(name: &str) String {
+  var out = String();
+  let file = certs(name);
+  match fs.readFile(&file) {
+    case var Ok(r) {out <-> r;}
+    case let Err(e) {}
+  }
+  out
+}
+
+fn url(port: u16, path: &str) String {
+  var u = String.from("https://127.0.0.1:");
+  u.appendUInt(u64.from(port));
+  u.append(path);
+  u
+}
+
+fn trusting(port: u16) HttpClient {
+  var cfg = httpclient.Config.make();
+  cfg.tlsConfig.verify = tls.Verifier.roots(readText("ca.pem").view());
+  cfg.tlsConfig.offline = true;
+  cfg.http3 = Some[&fn(t: &tls.ClientConfig) Uni[httpclient.Http3]](&h3driver.plugin);
+  cfg.http3Origins.push(url(port, ""));
+  cfg.http3Timeout = Duration.fromMillis(5000i64);
+  HttpClient.make(cfg, actorhttp.defaultMaxBody)
+}
+
+actor Reader {
+  client: HttpClient;
+
+  // What a reader of a body with an end value saw, as a line: the text of the pieces, then what ended it
+  async fn readAll(self, var g: PieceGenWithEnd[HttpHeaders]) String {
+    var body = String();
+    var how = String.from("never ended");
+    var go = true;
+  var failed = false;
+    while go {
+      let step = await g.next(None[IoBuf]);
+      match step {
+        case var Yielded(item) {
+          match item {
+            case var Ok(p) {body.append(String.fromBytes(p.view()).view());}
+            case let Err(e) {
+            // (how much of the body came before a reset is the protocol's timing, not the check)
+            body = String();
+            how = String.from("an Err");
+            failed = true;
+          }
+          }
+        }
+        case var Ended(t) {
+          // (a body that failed has no end value: this is what a cut-off body must never read as)
+          how = String.from(if failed {"an Err, then an end value: grpc-status="} else {"the end with grpc-status="});
+          match t.get("grpc-status") {
+            case let Some(v) {how.append(String.fromBytes(v).view());}
+            case is None {how.append("none");}
+          }
+          how.append(" grpc-message=");
+          match t.get("grpc-message") {
+            case let Some(v) {how.append(String.fromBytes(v).view());}
+            case is None {how.append("none");}
+          }
+          go = false;
+        }
+        case is Stopped {if !failed {how = String.from("stopped");} go = false;}
+      }
+    }
+    var line = String.from("body '");
+    line.append(body.view());
+    line.append("', ");
+    line.append(how.view());
+    line
+  }
+
+  pub async fn run(self, u: String, inflate: bool, out: Sender[String]) {
+    var line = String();
+    match await client.stream(Request.get(u.view())) {
+      case var Ok(bs) {
+        line.append(if bs.version == Version.Http3 {"HTTP/3: "} else {"not HTTP/3: "});
+        let g = bs.bodyWithTrailers();
+        if inflate {
+          let inf: PieceGenWithEnd[HttpHeaders] = transformedEnding[deflate.Inflater, HttpHeaders](g, deflate.Inflater.make(deflate.Format.Gzip));
+          line.append((await self.readAll(inf)).view());
+        } else {
+          line.append((await self.readAll(g)).view());
+        }
+      }
+      case let Err(e) {line.append("the head failed");}
+    }
+    out.send(line);
+  }
+}
+
+fn ask(client: &HttpClient, port: u16, path: &str, inflate: bool) String {
+  let r = Reader(client.clone());
+  var tx: Sender[String];
+  var rr: Receiver[String];
+  tx, rr = Channel[String].make();
+  r.run(url(port, path), inflate, tx);
+  rr.recv() || String.from("no answer")
+}
+
+fn show(what: &str, line: &String) {
+  printStr(what);
+  printStr(": ");
+  printStr(line.view());
+  printStr("\n");
+}
+
+fn main() i32 {
+  initAll();
+  var ptx: Sender[u16];
+  var prx: Receiver[u16];
+  ptx, prx = Channel[u16].make();
+  {
+    let certFile = certs("server.pem");
+    let keyFile = certs("server.key");
+    let acceptor = Acceptor(Server.none());
+    acceptor.open(ServerConfig.make().secure(tls.ServerConfig.make(&certFile, &keyFile)).offerHttp2().routes(HttpRoutes.make().respond("", "/", &makeHandler)), ptx.clone());
+    let port = prx.recv() || 0u16;
+    printStr("the server listens: ");
+    printStr(yes(port != 0u16));
+    printStr("\n");
+    let client = trusting(port);
+    show("call", &ask(&client, port, "/call", false));
+    show("gzip", &ask(&client, port, "/gzip", true));
+    show("bare", &ask(&client, port, "/bare", false));
+    show("broken", &ask(&client, port, "/broken", false));
+    acceptor.stop();
+  }
+  actors.waitQuiet();
+  finalAll();
+  0i32
+}
