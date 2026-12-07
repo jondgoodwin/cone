@@ -555,21 +555,46 @@ static int genlEnumLeaves(GenState *gen, LLVMTypeRef type, unsigned long long ba
     return 1;
 }
 
+// The members that cover a run of an enum's payload no one scalar names, from
+// 'from' to 'to': integers each at its own natural alignment, none wider than
+// 'word' bytes. An array of bytes is copied a byte at a time, since the
+// optimizer takes an aggregate's load or store apart element by element, and a
+// whole-word reload that follows waits on every one of those byte stores.
+// Integers that cover every byte have no holes, so they carry whatever any
+// variant keeps there. Returns the number of members written to 'out'.
+static uint32_t genlEnumWords(GenState *gen, unsigned long long from, unsigned long long to,
+        unsigned int word, LLVMTypeRef *out) {
+    uint32_t added = 0;
+    while (from < to) {
+        unsigned int piece = word;
+        while (piece > 1 && (from % piece != 0 || to - from < piece))
+            piece /= 2;
+        // The widest run together as one array; a narrower piece, leading up to
+        // them or left over after them, stands alone
+        unsigned long long count = piece == word ? (to - from) / piece : 1;
+        LLVMTypeRef type = LLVMIntTypeInContext(gen->context, piece * 8);
+        out[added++] = count > 1 ? LLVMArrayType(type, (unsigned int)count) : type;
+        from += count * piece;
+    }
+    return added;
+}
+
 // The members that lay out an enum's payload, from 'ownend' to 'maxsize': a
 // scalar where every variant that has anything in those bytes has that same
-// scalar there, and bytes everywhere else. The members are explicit through
-// to the end, with no padding between them that a variant uses, because
-// copying a first-class aggregate drops its type's padding.
+// scalar there, and integers no wider than 'word' ('genlEnumWords') everywhere
+// else. The members are explicit through to the end, with no padding between
+// them that a variant uses, because copying a first-class aggregate drops its
+// type's padding.
 //
 // Bytes alone are what scalar replacement cannot see through: `Option[i64]`
 // as fifteen bytes is broken into eight byte values and put back together at
 // every copy, and a loop over such values is not vectorized. With the scalar
-// named, `[7 x i8], i64`, it travels as the one `i64`.
+// named it travels as the one `i64`.
 //
-// Returns the number of members written to 'out', or 0 if the payload stays
-// bytes (no scalar is agreed, or the variants have too many to compare).
+// Returns the number of members written to 'out', or 0 where no scalar is
+// agreed, or the variants have too many to compare.
 static uint32_t genlEnumPayload(GenState *gen, LLVMTypeRef *variants, uint32_t nvariants,
-        unsigned long long ownend, unsigned long long maxsize, LLVMTypeRef *out) {
+        unsigned long long ownend, unsigned long long maxsize, unsigned int word, LLVMTypeRef *out) {
     GenlEnumLeaf leaves[GenlEnumMaxLeaves];
     uint32_t first[256], count = 0;
     if (nvariants >= 256)
@@ -613,7 +638,7 @@ static uint32_t genlEnumPayload(GenState *gen, LLVMTypeRef *variants, uint32_t n
     if (nclean == 0)
         return 0;
 
-    // In offset order, with the bytes between
+    // In offset order, with what lies between
     uint32_t added = 0;
     unsigned long long cursor = ownend;
     for (;;) {
@@ -624,14 +649,12 @@ static uint32_t genlEnumPayload(GenState *gen, LLVMTypeRef *variants, uint32_t n
         }
         if (next == nclean)
             break;
-        if (offs[next] > cursor)
-            out[added++] = LLVMArrayType(LLVMInt8TypeInContext(gen->context), (unsigned int)(offs[next] - cursor));
+        added += genlEnumWords(gen, cursor, offs[next], word, &out[added]);
         out[added++] = types[next];
         cursor = offs[next] + sizes[next];
         offs[next] = (unsigned long long)-1;
     }
-    if (maxsize > cursor)
-        out[added++] = LLVMArrayType(LLVMInt8TypeInContext(gen->context), (unsigned int)(maxsize - cursor));
+    added += genlEnumWords(gen, cursor, maxsize, word, &out[added]);
     return added;
 }
 
@@ -701,18 +724,19 @@ void genlSameSizeTrait(GenState *gen, StructNode *base) {
     }
 
     // The enum's own type: its own fields (the discriminant and any common fields,
-    // which begin every variant at the same offsets), then bytes out to the padded
-    // size, then a zero-length array carrying the strictest variant alignment.
+    // which begin every variant at the same offsets), then the payload out to the
+    // padded size, then, where nothing before it carries the strictest variant
+    // alignment, a zero-length array that does.
     //
     // The enum is loaded, stored and passed as a first-class LLVM value, and LLVM
     // does not preserve a first-class aggregate's padding bytes. So its type may
     // have no padding where any variant has a field: copying a variant's fields
     // would leave another variant's field in a hole of that layout and lose it
-    // (a bool at byte 1 beside a variant whose i32 starts at byte 4). Bytes have
-    // no holes, and they reinterpret nothing, where another variant's scalar
-    // types would.
+    // (a bool at byte 1 beside a variant whose i32 starts at byte 4). Integers
+    // that cover every byte have no holes, and they reinterpret nothing, where
+    // another variant's scalar types would.
     uint32_t ownfields = base->fields.used;
-    LLVMTypeRef *basetypes = (LLVMTypeRef *)memAllocBlk((ownfields + 2 * GenlEnumMaxLeaves + 4) * sizeof(LLVMTypeRef));
+    LLVMTypeRef *basetypes = (LLVMTypeRef *)memAllocBlk((ownfields + 8 * GenlEnumMaxLeaves + 8) * sizeof(LLVMTypeRef));
     uint32_t basecnt = 0;
     for (nodelistFor(&base->fields, cnt, nodesp))
         basetypes[basecnt++] = genlType(gen, ((FieldDclNode *)*nodesp)->vtype);
@@ -733,12 +757,18 @@ void genlSameSizeTrait(GenState *gen, StructNode *base) {
         basetypes[basecnt++] = LLVMArrayType(LLVMIntTypeInContext(gen->context, maxalign * 8), (unsigned int)((maxsize - wordstart) / maxalign));
     }
     else if (maxsize > ownend) {
-        // The payload, in the scalars every variant agrees on where there are any, else bytes
-        uint32_t paycnt = genlEnumPayload(gen, throwaways, base->derived->used, ownend, maxsize, &basetypes[basecnt]);
+        // The payload, in the scalars every variant agrees on where there are any,
+        // else in integers as wide as the strictest alignment allows, up to a
+        // register's. A GPU target's payload that reaches here stays bytes
+        unsigned int word = 1;
+        while (!gen->opt->gpu && word < 8 && word * 2 <= maxalign
+            && LLVMABIAlignmentOfType(gen->datalayout, LLVMIntTypeInContext(gen->context, word * 16)) <= maxalign)
+            word *= 2;
+        uint32_t paycnt = genlEnumPayload(gen, throwaways, base->derived->used, ownend, maxsize, word, &basetypes[basecnt]);
         if (paycnt > 0)
             basecnt += paycnt;
         else
-            basetypes[basecnt++] = LLVMArrayType(LLVMInt8TypeInContext(gen->context), (unsigned int)(maxsize - ownend));
+            basecnt += genlEnumWords(gen, ownend, maxsize, word, &basetypes[basecnt]);
     }
     LLVMTypeRef sofar = LLVMStructTypeInContext(gen->context, basetypes, basecnt, 0);
     if (maxaligntype && LLVMABIAlignmentOfType(gen->datalayout, sofar) < maxalign)
