@@ -209,6 +209,7 @@ enum HttpBody {
   struct Bytes {data: String;}
   struct Streamed {pieces: Option[PieceGen];}
   struct Sized {length: u64; pieces: Option[PieceGen];}
+  struct Trailed {pieces: Option[PieceGenWithEnd[HttpHeaders]];}
 }
 
 // A response: its head (status 200 to 599; the framing fields are the core's to write) and its body: none, whole, or a
@@ -216,7 +217,7 @@ enum HttpBody {
 // ('head.headers.add'). A handler that returns a response with a status or framing field that is not allowed is
 // answered 500 in its place, and a streamed body is then dropped unwalked.
 //
-// A HANDLER THAT RETURNS ITS RESPONSE CANNOT SEND TRAILERS YET
+// Trailers go only after a streamed body: 'streamWithTrailers'
 pub struct HttpResponse is Move {
   pub head: ResponseHead;
   body: HttpBody;
@@ -251,6 +252,18 @@ pub struct HttpResponse is Move {
   pub fn stream(head: ResponseHead, pieces: PieceGen, file: &Array[u8] = srcFile(), line: u32 = srcLine()) HttpResponse {
     checkResponseHead(&head, file, line);
     let body: HttpBody = HttpBody.Streamed(Some[PieceGen](pieces));
+    HttpResponse(head, body)
+  }
+
+  // As 'stream', for a body that ends with trailer fields: the generator ends with an HttpHeaders (a stages.PieceGenWithEnd),
+  // and the connection sends them after the last byte (HTTP/1.1 after the last chunk, HTTP/2 and HTTP/3 in a closing
+  // HEADERS frame; an HTTP/1.0 peer's response is not chunked and carries none). A body that fails, is cut off or is
+  // dropped sends none and is never finished as whole: the response breaks as a failed 'stream' does. A compressor
+  // goes between the handler's body and here as 'stages.transformedEnding', which passes the trailers on after its
+  // last byte. A trailer may not be a framing field or Host
+  pub fn streamWithTrailers(head: ResponseHead, pieces: PieceGenWithEnd[HttpHeaders], file: &Array[u8] = srcFile(), line: u32 = srcLine()) HttpResponse {
+    checkResponseHead(&head, file, line);
+    let body: HttpBody = HttpBody.Trailed(Some[PieceGenWithEnd[HttpHeaders]](pieces));
     HttpResponse(head, body)
   }
 

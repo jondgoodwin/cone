@@ -70,16 +70,19 @@
 		   The 'let' or 'var' in front of it (dcl_word) is in front of the whole pattern, and 'var' lets the arm change the name. A pattern does not nest.
 		   It follows 'let' or 'var' in an 'if', an 'else if' and a case, 'case let Ok(avg) {...}'; a case's pattern with no 'let' or 'var' is a value alone */
 	match_stmt ::= 'match' exp ('using' exp)? ('into' var_list)? ('with' exp ('into' var_list)? block)+ ('else' block)?
+	loop_end ::= 'else' 'let' ident_token block
+		/* only on an 'each' (or 'yield each') over a generator that ends with a value: binds what it ran out with, an Option of its end type */
 	while_stmt ::= (lifetime_token ':')? 'while' logic_exp? block ('else' block)?
 		/* with no condition the loop never runs out, and takes no 'else'; with a condition, the loop is an expression only when it has an 'else',
 		   whose block (outside the loop) gives the value when the condition fails */
-	each_stmt  ::= (lifetime_token ':')? 'each' ident_token (',' ident_token)* 'in' (range_exp | simple_exp) ('by' simple_exp)? ('if' logic_exp)? block ('else' block)?
+	each_stmt  ::= (lifetime_token ':')? 'each' ident_token (',' ident_token)* 'in' (range_exp | simple_exp) ('by' simple_exp)? ('if' logic_exp)? block (('else' block) | loop_end)?
 		/* 'by' follows a numeric range, a range_exp ('a ..= b' through b, 'a ..&lt; b' before b); a range gives one variable, and the other sources
 		   (an array, a slice, a list) one as well; a cursor, or something that gives one, one or several that unpack a tuple item;
 		   'if' skips the items for which its condition is false; the loop is an expression only when it has an 'else' */
-	yield_stmt ::= 'yield' 'each'? exp ';'
+	yield_stmt ::= 'yield' exp ';' | 'yield' 'each' exp (';' | 'else' block | loop_end)
 		/* only in the body of a function declared 'yields' (a generator), and a statement of its own, never part of an expression;
-		   'yield exp' hands the caller a value, 'yield each src' hands on every value of another generator or of anything with a 'next' */
+		   'yield exp' hands the caller a value, 'yield each src' hands on every value of another generator or of anything with a 'next'.
+		   Where src ends with a value, 'yield each src;' drops it, and is refused in a generator that itself declares 'ends' */
 	par_each_stmt ::= 'parallel' 'each' ident_token 'in' (range_exp | simple_exp) ('if' logic_exp)? block
 		/* 'parallel' is a word only directly before 'each', and a name anywhere else; the source is a number range counting up by one,
 		   a range_exp (no 'by'), or an array, a slice or a list; one variable; no 'else', and a statement only */
@@ -122,9 +125,10 @@
 	perm_ident ::= 'uni' | 'mut' | 'imm' | 'ro' | 'mut1' | 'opaq' | ident_token
 		/* a static permission, or the name of a lock permission: written on a reference, never to start a declaration */
 	region_type ::= ident_token
-	fntype ::= 'fn' (ident_token genparms?)? '(' fnparm (',' fnparm)* ')' ((type (',' type)*) | ('yields' type))? 'inline'? whereclause?
+	fntype ::= 'fn' (ident_token genparms?)? '(' fnparm (',' fnparm)* ')' ((type (',' type)*) | ('yields' type ('ends' type)?))? 'inline'? whereclause?
 		/* 'yields' is a word only here, after the parameters: it declares a generator, and the type is what it hands its caller
-		   one at a time. A generator has a body, is not 'inline' and has no where clause, and takes no other return type;
+		   one at a time. 'ends' names the type of the value it ends with, 'return value'; 'ends' is a word only there.
+		   A generator has a body, is not 'inline' and has no where clause, and takes no other return type;
 			   it may be generic and may be a method */
 		/* a comma after a return type adds another only outside every list: a function's own return types,
 		   a field's type, a variable's type. Inside a parenthesised or bracketed list (a parameter list,

@@ -288,26 +288,22 @@ actor App is HttpHandler {
       return HttpResponse.bytes(200u16, String.fromBytes(&d));
     }
     if path.view() == "/stage" {
-      var walk, digest = digested(req.body.pieces(), Sha256.make());
+      var walk = digested(req.body.pieces(), Sha256.make());
       var back = None[IoBuf];
       while true {
         var give = None[IoBuf];
         give <-> back;
         let step = await walk.next(give);
         match step {
-          case var Some(item) {
+          case var Yielded(item) {
             match item {
               case var Ok(piece) {back = Some[IoBuf](piece);}
               case let Err(e) {return said("failed");}
             }
           }
-          case is None {break;}
+          case let Ended(d) {return HttpResponse.bytes(200u16, String.fromBytes(&d));}
+          case is Stopped {return said("no digest");}
         }
-      }
-      let got = await digest;
-      match got {
-        case let Ok(d) {return HttpResponse.bytes(200u16, String.fromBytes(&d));}
-        case let Err(e) {return said("no digest");}
       }
     }
     if path.view() == "/file" {
