@@ -635,19 +635,22 @@ Three shapes, the first two chosen in `genlSetupTaggedTrait`:
     fields are the discriminant and any common fields, which begin every variant
     at the same offsets, so a common field or the tag is still read by index.
   - **The payload is a scalar wherever every variant that has anything in those
-    bytes has the same integer, float or pointer there, and bytes everywhere
+    bytes has the same integer, float or pointer there, and integers everywhere
     else** (`genlEnumPayload`), the members explicit through to the size so no
-    padding is left that a variant uses. `Option[i64]` is `{ i8, [7 x i8], i64 }`;
-    `%Shape = { i8, i32, i32, i32 }`, where `Circle` and `Rect` agree on an `i32`
-    at byte 8; `%Solid = { i8, i32, [8 x i8], i64, i64 }`, where `Cube`'s first
-    `i64` lies over their `i32`s, so those are bytes, and its other two are
-    alone. An array, a vector or any other type is bytes, and past 64 leaves
-    between the variants the whole payload is bytes, as `{ i8, [15 x i8], [0 x i64] }`
-    for an `i64` beside an `f64`. **Why:** bytes are all that scalar replacement
-    cannot see through. A payload of fifteen bytes was broken into eight byte
-    values at every load of an `i64` and put together at every use, and a loop
-    over `Option[i64]`s did not vectorize (measured 8 October 2026; with the
-    `i64` named, it does). The GPU keeps the bytes and integers below.
+    padding is left that a variant uses. The integers (`genlEnumWords`) each sit
+    at their natural alignment and are no wider than the enum's alignment, up to
+    8 bytes: `Option[i64]` is `{ i8, i8, i16, i32, i64 }`, and an `i64` beside an
+    `f64` is `{ i8, i8, i16, i32, i64 }` too, the last `i64` carrying either.
+    An array, a vector or any other type, and every variant's leaves past 64
+    between them, are covered by those integers. **Why:** an `[N x i8]` is loaded
+    and stored one byte at a time, so a `match` or a move of an
+    `Option[Result[IoBuf, AnyError]]` was mostly byte moves, and the word reloads
+    after them waited on the byte stores (measured 7 December 2026). A byte
+    array is also what scalar replacement cannot see through: a loop over
+    `Option[i64]`s did not vectorize until the `i64` was named (measured
+    8 October 2026). An enum aligned to 1 keeps bytes, having nothing wider to
+    use. A variant's own padding out to the enum's size stays bytes: it holds
+    nothing of that variant. The GPU keeps the bytes and integers below.
   - **On a GPU target the padding carries the alignment itself**: bytes out to
     the strictest alignment, then integers of that size (`Option[f32]` is
     `{ i8, [3 x i8], [1 x i32] }`), since a zero-length array is a runtime
