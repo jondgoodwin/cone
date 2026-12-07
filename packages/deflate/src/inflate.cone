@@ -26,8 +26,8 @@
 // room it reserved: 'appendSlice' of exactly those bytes (a copy of them onto
 // themselves, a block move, where growing the list by 'resize' or 'push'
 // writes a byte at a time)
-fn commit(hist: &uni List[u8], at: usize, n: usize) {
-  let p = hist.viewUni() as *u8;
+fn commit(hist: &mut List[u8], at: usize, n: usize) {
+  let p = hist.viewMut() as *u8;
   hist.appendSlice(mem.sliceFromParts[u8](p + at, n));
 }
 
@@ -104,7 +104,7 @@ struct BitIn {
   nbits: u32;
 
   // Top up the bit buffer to at least 57 bits
-  fn refill(self: &uni) {
+  fn refill(self: &mut) {
     // Eight bytes at once while the input has them: the whole bytes that fit
     // (the same ones the loop below would take one at a time)
     if pos + 8usize <= rd.len() {
@@ -135,7 +135,7 @@ struct BitIn {
   }
 
   // Take n (0 to 32) bits
-  fn getBits(self: &uni, n: u32) u32 {
+  fn getBits(self: &mut, n: u32) u32 {
     if nbits < n { self.refill(); }
     let v = u32.from(bits & ((1u64 << u64.from(n)) - 1u64));
     bits = bits >> u64.from(n);
@@ -156,7 +156,7 @@ struct BitIn {
   }
 
   // Give back the zeros loaded past the end of the input and not taken
-  fn unpad(self: &uni) {
+  fn unpad(self: &mut) {
     if pos > rd.len() {
       let padBits = u32.from(pos - rd.len()) * 8u32;
       nbits = nbits - padBits;
@@ -167,7 +167,7 @@ struct BitIn {
 
   // Drop the bits of a partly used byte and hand the whole bytes the buffer
   // holds back to the input: 'pos' is then the next byte not used
-  fn sync(self: &uni) {
+  fn sync(self: &mut) {
     let part = nbits % 8u32;
     pos = pos - usize.from((nbits - part) / 8u32);
     bits = 0u64;
@@ -175,7 +175,7 @@ struct BitIn {
   }
 
   // Decode one symbol with a table. -1 on a bad code.
-  fn decode(self: &uni, h: &Huffman) i32 {
+  fn decode(self: &mut, h: &Huffman) i32 {
     if nbits < 16u32 { self.refill(); }
     let e = *h.fast[usize.from(bits & ((1u64 << u64.from(FastBits)) - 1u64))];
     if e != 0u16 {
@@ -396,7 +396,7 @@ pub struct Inflater {
   // answers what it is waiting for: NeedInput (all input used), MoreOutput
   // (the room came first), Done, or Failed (and the Inflater stays failed).
   // Anything pulled before a failure has been delivered and is good.
-  pub fn pullBuf overload pull(self: &uni, out: &uni IoBuf) Status {
+  pub fn pullBuf overload pull(self: &mut, out: &mut IoBuf) Status {
     if failed { return Status.Failed; }
     let s = self.advance(out.room());
     if !failed { bi.unpad(); }
@@ -415,7 +415,7 @@ pub struct Inflater {
 
   // The input ran out where more is needed: wait for more, or if there is no
   // more, fail
-  fn starved(self: &uni, reason: &str) Status {
+  fn starved(self: &mut, reason: &str) Status {
     if finished {
       self.fail(ErrorKind.Truncated, reason);
       return Status.Failed;
@@ -424,7 +424,7 @@ pub struct Inflater {
   }
 
   // Runs the stages as far as the input and 'max' bytes of output allow
-  fn advance(self: &uni, max: usize) Status {
+  fn advance(self: &mut, max: usize) Status {
     var room = max;
     var result: Status = Status.Done;
     while true {
@@ -456,7 +456,7 @@ pub struct Inflater {
   }
 
   // The start of a member's data: nothing of an earlier member can be matched
-  fn startMember(self: &uni) {
+  fn startMember(self: &mut) {
     phase = Phase.BlockHead;
     last = false;
     copyLen = 0usize;
@@ -467,7 +467,7 @@ pub struct Inflater {
   }
 
   // Checksum the output not yet checksummed
-  fn sumPending(self: &uni) {
+  fn sumPending(self: &mut) {
     if sumMark < hist.len() {
       if format == Format.Zlib { adler.update(hist.view(), sumMark, hist.len()); }
       else if format == Format.Gzip { crcv = crc.update(crcv, hist.view(), sumMark, hist.len()); }
@@ -487,14 +487,14 @@ pub struct Inflater {
   }
 
   // The same, into a buffer's spare room
-  fn deliverBuf(self: &uni, out: &uni IoBuf) {
+  fn deliverBuf(self: &mut, out: &mut IoBuf) {
     if retain { return; }
     mark = mark + out.append(&hist.view()[mark ..< hist.len()]);
     self.trimHistory();
   }
 
   // Keep the last 32 KiB for matches; trim when 64 KiB more have piled up
-  fn trimHistory(self: &uni) {
+  fn trimHistory(self: &mut) {
     if hist.len() >= 98304usize && mark == hist.len() {
       let drop = hist.len() - 32768usize;
       hist.copyWithin(drop, hist.len(), 0usize);
@@ -506,7 +506,7 @@ pub struct Inflater {
   }
 
   // Drop the front of the input that is used, when that is at least half of it
-  fn dropUsedInput(self: &uni) {
+  fn dropUsedInput(self: &mut) {
     // A failed stream uses no more input: its buffers go back to their pool now
     if failed {
       bi.rd = streams.Reader.make(0usize);
@@ -524,7 +524,7 @@ pub struct Inflater {
   // -------- zlib and gzip framing --------
 
   // RFC 1950 section 2.2: CMF, FLG
-  fn zlibHeader(self: &uni) Status {
+  fn zlibHeader(self: &mut) Status {
     if bi.rd.len() - bi.pos < 2usize { return self.starved("zlib: the stream is too short"); }
     let cmf = u32.from(bi.rd.byteAt(bi.pos));
     let flg = u32.from(bi.rd.byteAt(bi.pos + 1usize));
@@ -546,7 +546,7 @@ pub struct Inflater {
 
   // RFC 1952 section 2.3, all of it or nothing: if the input ends inside it,
   // wait and read it again from its start
-  fn gzipHeaderRead(self: &uni) Status {
+  fn gzipHeaderRead(self: &mut) Status {
     var h = GzipHeader.plain();
     var p = -1i64;
     let held = bi.rd.len();
@@ -581,7 +581,7 @@ pub struct Inflater {
   }
 
   // RFC 1950: the Adler-32, most significant byte first
-  fn zlibTrailer(self: &uni) Status {
+  fn zlibTrailer(self: &mut) Status {
     if bi.rd.len() - bi.pos < 4usize { return self.starved("zlib: the Adler-32 is missing"); }
     let p = bi.pos;
     let want = (u32.from(bi.rd.byteAt(p)) << 24u32) | (u32.from(bi.rd.byteAt(p + 1usize)) << 16u32)
@@ -595,7 +595,7 @@ pub struct Inflater {
   }
 
   // RFC 1952: the CRC-32, then the size modulo 2^32, least significant byte first
-  fn gzipTrailer(self: &uni) Status {
+  fn gzipTrailer(self: &mut) Status {
     if bi.rd.len() - bi.pos < 8usize { return self.starved("gzip: the trailer is cut off"); }
     let p = bi.pos;
     let wantCrc = bi.leAt(p);
@@ -614,7 +614,7 @@ pub struct Inflater {
 
   // After a gzip member: padding zeros (as gzip tools allow), another member,
   // or the end of the input
-  fn betweenMembers(self: &uni) Status {
+  fn betweenMembers(self: &mut) Status {
     while bi.pos < bi.rd.len() && bi.rd.byteAt(bi.pos) == 0u8 { bi.pos = bi.pos + 1usize; }
     if bi.pos >= bi.rd.len() {
       if finished { stage = Stage.End; return Status.Done; }
@@ -638,7 +638,7 @@ pub struct Inflater {
   // -------- the DEFLATE data --------
 
   // Runs the blocks: Done when the last one has ended
-  fn body(self: &uni, room: &uni usize) Status {
+  fn body(self: &mut, room: &mut usize) Status {
     while true {
       if phase == Phase.BlockHead {
         let p0 = bi.pos;
@@ -676,7 +676,7 @@ pub struct Inflater {
   }
 
   // A block's first bits: BFINAL, BTYPE, and whatever the type's header holds
-  fn blockHeader(self: &uni) {
+  fn blockHeader(self: &mut) {
     last = bi.getBits(1u32) == 1u32;
     let kind = bi.getBits(2u32);
     if kind == 0u32 {
@@ -709,7 +709,7 @@ pub struct Inflater {
 
   // Copies a stored block's bytes: as many as the input, the room and the
   // block allow
-  fn storedBytes(self: &uni, room: &uni usize) Status {
+  fn storedBytes(self: &mut, room: &mut usize) Status {
     if storedLeft > 0usize {
       let avail = bi.rd.len() - bi.pos;
       var n = if storedLeft < avail {storedLeft} else {avail};
@@ -736,7 +736,7 @@ pub struct Inflater {
   }
 
   // The fixed Huffman code of RFC 1951 section 3.2.6
-  fn fixedTables(self: &uni) {
+  fn fixedTables(self: &mut) {
     if litIsFixed { return; }
     var l = List[u8].withCapacity(288usize);
     var i = 0usize;
@@ -759,7 +759,7 @@ pub struct Inflater {
   // A dynamic block's code tables read from the stream (RFC 1951 3.2.7). A
   // failure it finds may be zeros read past the input's end: the caller asks
   // 'overrun' first.
-  fn dynamicTables(self: &uni) {
+  fn dynamicTables(self: &mut) {
     let nlen = usize.from(bi.getBits(5u32)) + 257usize;
     let ndist = usize.from(bi.getBits(5u32)) + 1usize;
     let ncode = usize.from(bi.getBits(4u32)) + 4usize;
@@ -843,7 +843,7 @@ pub struct Inflater {
 
   // Copies up to 'n' bytes of a match: 'dist' bytes back, 'len' long (the
   // copy may overlap what it makes)
-  fn copyMatch(self: &uni, len: usize, d: usize) {
+  fn copyMatch(self: &mut, len: usize, d: usize) {
     var from = hist.len() - d;
     hist.reserve(len);
     var k = 0usize;
@@ -861,7 +861,7 @@ pub struct Inflater {
   // block, a long code, an invalid one, a distance past the start): that
   // symbol is left unread for 'codes' to handle, with its checks and errors.
   // Answers the bytes it appended to the history.
-  fn fastRun(self: &uni, maxOut: usize) usize {
+  fn fastRun(self: &mut, maxOut: usize) usize {
     hist.reserve(maxOut + 16usize);
     var produced = 0usize;
     var bits = bi.bits;
@@ -870,7 +870,7 @@ pub struct Inflater {
     let held = bi.rd.len();
     match bi.rd.peek(held) {
       case let Some(src) {
-        produced = Inflater.fastLoop(src, lit.fast32.view(), dist.fast32.view(), &uni hist, base, maxOut, &uni bits, &uni nbits, &uni pos);
+        produced = Inflater.fastLoop(src, lit.fast32.view(), dist.fast32.view(), &mut hist, base, maxOut, &uni bits, &uni nbits, &uni pos);
       }
       case is None[&Array[u8]] {}
     }
@@ -882,7 +882,7 @@ pub struct Inflater {
 
   // The loop of 'fastRun' over the input bytes 'src' (all that is held), the
   // bit buffer and the input position passed in and out
-  fn fastLoop(src: &Array[u8], lf: &Array[u32], df: &Array[u32], hist: &uni List[u8], start: usize, maxOut: usize,
+  fn fastLoop(src: &Array[u8], lf: &Array[u32], df: &Array[u32], hist: &mut List[u8], start: usize, maxOut: usize,
       bitsIn: &uni u64, nbitsIn: &uni u32, posIn: &uni usize) usize {
     var bits = *bitsIn;
     var nbits = *nbitsIn;
@@ -900,7 +900,7 @@ pub struct Inflater {
     //   the 8-byte refill load below stays inside the input.
     // - The history is committed (given to the list) once, after the loop; every exit goes through that.
     let w0 = hist.len();
-    let bp = hist.viewUni() as *u8;
+    let bp = hist.viewMut() as *u8;
     let sp = src as *u8;
     // the same room as a slice, for the vector copies of 'wideMatch': w0 + maxOut + 16 bytes from bp
     let room = mem.sliceFromPartsMut[u8](bp, w0 + maxOut + 16usize);
@@ -980,7 +980,7 @@ pub struct Inflater {
 
   // One compressed block's symbols until the end-of-block code. Done at the
   // end of the block.
-  fn codes(self: &uni, room: &uni usize) Status {
+  fn codes(self: &mut, room: &mut usize) Status {
     // How much may still be produced: the room of this pull, and the limit
     let left = if limit > outTotal {limit - outTotal} else {0u64};
     let cap = if left < u64.from(*room) {usize.from(left)} else {*room};

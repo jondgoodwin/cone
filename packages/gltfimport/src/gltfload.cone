@@ -39,17 +39,20 @@ fn loadMaterial(ld: &uni Ld, m: u32) GltfMaterial {
   out.name = ld.json.getStr(m, "name", "");
   let pbr = ld.json.get(m, "pbrMetallicRoughness");
   out.baseColor = colorOf(ld, ld.json.get(pbr, "baseColorFactor"), Color(1., 1., 1., 1.));
-  out.baseColorTexture = textureRef(ld, ld.json.get(pbr, "baseColorTexture"));
+  let baseColorTextureInfo = ld.json.get(pbr, "baseColorTexture");
+  out.baseColorTexture = textureRef(ld, baseColorTextureInfo);
   out.metallic = f32.from(ld.json.getNum(pbr, "metallicFactor", 1.));
   out.roughness = f32.from(ld.json.getNum(pbr, "roughnessFactor", 1.));
-  out.metallicRoughnessTexture = textureRef(ld, ld.json.get(pbr, "metallicRoughnessTexture"));
+  let metallicRoughnessTextureInfo = ld.json.get(pbr, "metallicRoughnessTexture");
+  out.metallicRoughnessTexture = textureRef(ld, metallicRoughnessTextureInfo);
   let nt = ld.json.get(m, "normalTexture");
   out.normalTexture = textureRef(ld, nt);
   out.normalScale = f32.from(ld.json.getNum(nt, "scale", 1.));
   let ot = ld.json.get(m, "occlusionTexture");
   out.occlusionTexture = textureRef(ld, ot);
   out.occlusionStrength = f32.from(ld.json.getNum(ot, "strength", 1.));
-  out.emissiveTexture = textureRef(ld, ld.json.get(m, "emissiveTexture"));
+  let emissiveTextureInfo = ld.json.get(m, "emissiveTexture");
+  out.emissiveTexture = textureRef(ld, emissiveTextureInfo);
   out.emissive = colorOf(ld, ld.json.get(m, "emissiveFactor"), Color(0., 0., 0., 1.));
   let mode = ld.json.getStr(m, "alphaMode", "OPAQUE");
   out.alphaMode = if mode.view() == "MASK" {1u32} else if mode.view() == "BLEND" {2u32} else {0u32};
@@ -297,7 +300,9 @@ fn loadPrimitive(ld: &uni Ld, p: u32, prim: &uni GltfPrimitive, meshIndex: usize
   var count = 0usize;
   {
     var pos = List[Vec3]();
-    if !getVec3s(ld, usize.from(posIdx), usize.from(ld.json.getInt(ld.json.at(rootArray(ld, "accessors"), usize.from(posIdx)), "count", 0i64)), &uni pos, "POSITION") { return false; }
+    let acc = ld.json.at(rootArray(ld, "accessors"), usize.from(posIdx));
+    let posCount = usize.from(ld.json.getInt(acc, "count", 0i64));
+    if !getVec3s(ld, usize.from(posIdx), posCount, &uni pos, "POSITION") { return false; }
     count = pos.len();
     prim.mesh.positions = pos;
   }
@@ -459,7 +464,8 @@ fn loadMesh(ld: &uni Ld, m: u32, index: usize) GltfMesh {
   while i < ld.json.len(prims) && !ld.failed {
     var prim = GltfPrimitive(Mesh(), -1, List[Vec2](), List[u32](), List[Vec4](),
       List[MorphTarget](), false);
-    if loadPrimitive(ld, ld.json.at(prims, i), &uni prim, index) { out.primitives.push(prim); }
+    let h = ld.json.at(prims, i);
+    if loadPrimitive(ld, h, &uni prim, index) { out.primitives.push(prim); }
     i += 1usize;
   }
   out
@@ -599,7 +605,7 @@ fn loadLight(ld: &uni Ld, l: u32) GltfLight {
 }
 
 // The extensions this loader understands, and the ones it refuses by name
-fn checkExtensions(ld: &uni Ld) {
+fn checkExtensions(ld: &mut Ld) {
   let req = ld.json.get(ld.root, "extensionsRequired");
   let used = ld.json.get(ld.root, "extensionsUsed");
   var i = 0usize;
@@ -687,19 +693,25 @@ fn loadDocument(ld: &uni Ld, glbBin: &Array[u8], hasBin: bool) {
   let ims = rootArray(ld, "images");
   i = 0usize;
   while i < ld.json.len(ims) && !ld.failed {
-    ld.gltf.images.push(loadImage(ld, ld.json.at(ims, i), i));
+    let h = ld.json.at(ims, i);
+    let image = loadImage(ld, h, i);
+    ld.gltf.images.push(image);
     i += 1usize;
   }
   let texs = rootArray(ld, "textures");
   i = 0usize;
   while i < ld.json.len(texs) {
-    ld.gltf.textures.push(loadTexture(ld, ld.json.at(texs, i)));
+    let h = ld.json.at(texs, i);
+    let texture = loadTexture(ld, h);
+    ld.gltf.textures.push(texture);
     i += 1usize;
   }
   let mats = rootArray(ld, "materials");
   i = 0usize;
   while i < ld.json.len(mats) && !ld.failed {
-    ld.gltf.materials.push(loadMaterial(ld, ld.json.at(mats, i)));
+    let h = ld.json.at(mats, i);
+    let material = loadMaterial(ld, h);
+    ld.gltf.materials.push(material);
     i += 1usize;
   }
   if ld.failed { return; }
@@ -708,7 +720,9 @@ fn loadDocument(ld: &uni Ld, glbBin: &Array[u8], hasBin: bool) {
   let nodes = rootArray(ld, "nodes");
   i = 0usize;
   while i < ld.json.len(nodes) {
-    ld.gltf.nodes.push(loadNode(ld, ld.json.at(nodes, i)));
+    let h = ld.json.at(nodes, i);
+    let node = loadNode(ld, h);
+    ld.gltf.nodes.push(node);
     i += 1usize;
   }
   linkNodes(ld);
@@ -718,33 +732,43 @@ fn loadDocument(ld: &uni Ld, glbBin: &Array[u8], hasBin: bool) {
   let lights = ld.json.get(ld.json.get(ld.json.get(ld.root, "extensions"), "KHR_lights_punctual"), "lights");
   i = 0usize;
   while i < ld.json.len(lights) {
-    ld.gltf.lights.push(loadLight(ld, ld.json.at(lights, i)));
+    let h = ld.json.at(lights, i);
+    let light = loadLight(ld, h);
+    ld.gltf.lights.push(light);
     i += 1usize;
   }
   let cams = rootArray(ld, "cameras");
   i = 0usize;
   while i < ld.json.len(cams) {
-    ld.gltf.cameras.push(loadCamera(ld, ld.json.at(cams, i)));
+    let h = ld.json.at(cams, i);
+    let camera = loadCamera(ld, h);
+    ld.gltf.cameras.push(camera);
     i += 1usize;
   }
 
   let meshes = rootArray(ld, "meshes");
   i = 0usize;
   while i < ld.json.len(meshes) && !ld.failed {
-    ld.gltf.meshes.push(loadMesh(ld, ld.json.at(meshes, i), i));
+    let h = ld.json.at(meshes, i);
+    let mesh = loadMesh(ld, h, i);
+    ld.gltf.meshes.push(mesh);
     i += 1usize;
   }
   if ld.failed { return; }
   let skins = rootArray(ld, "skins");
   i = 0usize;
   while i < ld.json.len(skins) && !ld.failed {
-    ld.gltf.skins.push(loadSkin(ld, ld.json.at(skins, i)));
+    let h = ld.json.at(skins, i);
+    let skin = loadSkin(ld, h);
+    ld.gltf.skins.push(skin);
     i += 1usize;
   }
   let anims = rootArray(ld, "animations");
   i = 0usize;
   while i < ld.json.len(anims) && !ld.failed {
-    ld.gltf.animations.push(loadAnimation(ld, ld.json.at(anims, i)));
+    let h = ld.json.at(anims, i);
+    let animation = loadAnimation(ld, h);
+    ld.gltf.animations.push(animation);
     i += 1usize;
   }
   if ld.failed { return; }
