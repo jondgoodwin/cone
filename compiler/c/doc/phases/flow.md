@@ -982,9 +982,10 @@ what the result or another argument now views can say so (`put(o, &mut out)`, `g
 `Rc[mut, &uni List]` and `Rc[mut, &mut List]`). A plain `Rc[mut, List]` by value holds no
 borrow and is not walked. A borrow made through a lock (`g`, `&mut *shared`) is not such a way: no
 other holder reaches the value while the lock is held. A view through `&mut *shared`'s guard is
-still one read through a `mut` borrow of the reference (`refway`, under "A reference variable lent
-writably"), so it is marked, and a call handed some other writable `List` is refused under it,
-though nothing else reaches what it views.
+one read through a `mut` borrow of the reference, but not through one that is a lock's guard's:
+`loanShapeRefView` leaves the borrow of a guard out of what makes a view `refway`
+(`loanHoldsUniqMutOffLock`), so it is the shared-path view the `&*shared` borrow gives, and a
+call handed some other writable `List` is asked nothing under it.
 
 A *loan* is one borrow (`BorrowTag`, `ArrayBorrowTag`) of a place, the same
 loan each time a loop walks it again. Its kind comes from the borrow's
@@ -1766,6 +1767,23 @@ reference at a place such an argument points at. Left alone: two ways to the
 same reference (`g(&mut r, &mut r)`, `loanArgsSameWay`), two reborrows of
 different fields of one root, and a `&` beside the way that writes, which
 promises nothing (the callee's own check refuses a body relying on more).
+
+*Ways held where the type does not say (row 1059).* A closure, a `&<Trait` object or a
+struct behind a reference holds borrows its type does not show, so `pwWays` of the type is
+no answer for it. The caller sees them in the loans an argument carries: `loanArgHeld`
+reads each loan (`loanHeldWay`: `Loan.writes`/`Loan.imm`, a reborrow through a reference
+is `PwWayHolds`, a closure's own capture of a variable whose type holds a `&uni` is a
+writer of what it points at, `Writes|Beyond|Holds`, even where its body only reads) and
+adds the bits to the argument's `ways`; for a borrowed reference only its far loans count,
+its near ones being what its type says. The function value called (`fnholds`) is one more
+argument (`LoanArgFn`), so `c(&imm *r)` with `c` capturing `r` is refused. `PwWayHolds`
+lets `loanArgsThrough` look at the held argument's far loans (`c13`, `w9`). One argument
+holding both its own borrow of `r` and another through `*r` (`loanArgHoldsTwo`) is
+refused at the call with its own message, whatever else is passed: the callee may use
+either route. A reborrow taken through a holder (`W(&mut *w.m)`, `w` holding `&mut *r`; also
+an `Rc[mut]`, a list element, an `Rc` in a struct) is placed on the holder variable, so
+`loanArgsThrough` also reads the loans that variable's own `holds` carry (row 1252).
+Rc, list-element, returned and factory-built holders were already refused (row 1252 probes).
 
 *Two fields of one local told apart (row 1046).* A local holds one set of loans
 for all its fields, so `bm(&mut t.x, &mut *t.y)` for `t: Twice` (two `&uni`
@@ -2692,8 +2710,8 @@ view is left dangling.
     stored through a parameter (`pwReturnReleases`). At a scope's end and a `return`, a local or
     parameter the walk does not track and flow lists no release of (`VarLendReleased`) was handed
     on at every exit and is not asked (`pwDiesAtExit`); a store over one is still asked.
-    **The deaths of one value come in order** (row 1162): its own `final`, then each field as declared
-    (the order generation emits them). `pwDeathOrderFn` marks each death a reshaper or a reader
+    **The deaths of one value come in order** (row 1162): its own `final`, then each field that finalizes as
+    declared, then each owning reference it holds directly (the order generation emits them). `pwDeathOrderFn` marks each death a reshaper or a reader
     (`shapeParamReshapes` on its `final`; `itypeDropReadsBorrow` on the dying subtree, `DeathVirtual`
     always a reader), and `reshapeDeathOne` asks one death alone. A reader that dies after a
     reshaper, while a loan the reshaper's death would invalidate is still held, is refused (1339):
@@ -2706,8 +2724,11 @@ view is left dangling.
     (any reshaping of self), so `b.p.r = &b.g.names[0]` is refused when `g` dies before `p` and
     accepted with the fields swapped. A by-value parameter is such a variable, but is not on the
     scope stack: `pwParmSelfDeaths` runs the same at every `return`, the implicit one included.
-    Not covered: a borrow through an owner field (`&*b.u`, `Uni`), which is no own-place loan
-    (row 1163);
+    A borrow through a `Uni` a field holds (`&*b.w.u`: `ownertype` set, `owned` not) is an own-place
+    loan as well. The model follows generation: the fields that finalize come first, then each owning
+    reference a struct holds directly (`genlStructDrop`, `siDeathStruct`), so a borrow through a
+    direct owner field is never freed before a later field's `final`, and one through an owner held
+    inside a struct or tuple field is, with that field;
   - the callee's record, in the type modes (`siDeathNode`, and a parameter taken by value, at the
     body's end). A local or parameter that flow lists no release of (handed on at every exit:
     `Option.take`'s `out`) releases nothing (`VarLendReleased`, read once `releasesknown` says the
@@ -2775,7 +2796,7 @@ touch (a place and its dereference are apart). The two meet at whichever comes s
 The view first: `loanShapeRefView` notes the container on the loan (`refcont`), and a borrow that
 writes, of a variable's own storage, of a value that may hold a reference, marks every such view held
 through that variable (`pwLend`, `loanShapeRefLent`). The borrow first: a view through a `uni`
-reference read through a `mut` borrow (`Place.far`, `loanHoldsUniqMut` on what the root held as the borrow was made, `Loan.way`, not on what it holds now) is marked as it is made,
+reference read through a `mut` borrow (`Place.far`, `loanHoldsUniqMutOffLock` on what the root held as the borrow was made, `Loan.way`, not on what it holds now; the borrow of a lock's guard is not counted) is marked as it is made,
 its roots the locals along the way (`refway`, `loanRootsNote`), so a store through `r` reaches it.
 Such a place is `Place.uniway` too: its roots stay the way's locals, and a view into a collection
 under an owner (`***m`, an `&uni Uni[List]`) takes the collection as its container (`pwShapeLent`),
@@ -2959,7 +2980,8 @@ receiver, and an argument of a call through a function value (a function referen
 closure), whose parameter types are the function type's (`pwCalleeSig`): the callee's
 signature is all the caller knows. The loan walk's readiness (`siNeedNode`) settles
 the type of each such argument, as it does a receiver's. A call with several such
-arguments lends each, the first eight arguments only. An operator is not lent from, and
+arguments lends each, whatever their number (the per-argument tables of `pwCallArgs` grow past
+eight, row 1014). An operator is not lent from, and
 a result that cannot hold the borrow (a number, `'static`) lends nothing; where the
 signature names a lifetime for another parameter the loan is made but the result does
 not carry it, so nothing is frozen. Which types are shape-changing counts a type's own
@@ -2989,8 +3011,12 @@ through another argument (`flowCallMayStore`): a free function's, a function val
 method's argument past its receiver. So `pick(s)`, `pick(h.r)`, `pick(rs[0])` and
 `grab(h.r, &mut out)` hand out a loan of what the reference points at. A reference copied
 out of what a call lent (`out.push(src[0])`, `src` a list of them) drops that call's loans,
-as a read of it does (`pwSlotRead`). Only the first eight arguments are lent so; an array
-reference or a virtual reference is not.
+as a read of it does (`pwSlotRead`). Every argument is lent so, a `&mut Array[T]` parameter
+(an unsized array reference, `ArrayRefTag`) lending its elements' type as the container; a virtual
+reference is not. An owner reached through a `&mut` parameter (`pick(h.o)`, `h: &mut Own`, `o: Uni[Ui]`)
+is marked on the caller's loan of `h`, which freezes nothing in this function, so `pwShapeStore` does not
+take a store over `h.o.pads` as covered by that loan's freezing (`loanShapeIsCaller`): it asks the shape
+check, which refuses it while the view is used (row 1014).
 
 **What a call stores is handed out as its result is.** `grab(l, &mut out)`, `grab` storing
 `&(*l)[0]` in `*out`, hands the caller a view of `l` as a return would. So an argument
@@ -3088,6 +3114,21 @@ loan's own report (`loanShapeFrozen`, in `pwShapeCall` and `pwShapeStore`). A re
 with no such `mut` borrow, and an `&uni` borrow, need nothing here: their loans refuse the store
 themselves. Nothing in a signature says that two references are distinct, or whether a result
 points inline or into a list, so the type alone decides.
+
+*Narrowed by what can alias the container (row 1041).* Where the argument is a `&` (a borrowed
+reference, `pwIsBorrowed`) lent through a shared path, and the struct lent holds the container
+by value in a field of its own and no other field reaches one (`pwFieldsAloneHold`: no field of
+the lent struct, and no field of the container, reaches a container of that type another
+way; not for a trait or a type with a base), the loan is given the lent struct as its owner
+(`loanShapeOwnerSet`), as a view taken through the field is (`x.label.view()`). `reshapeCall`
+then asks it by what `owner` asks: a call reshapes it by reaching the lent struct, or by a
+reference or pointer that points at the container itself. A `List[f32]` that another struct
+holds (an `Engine`'s `work`) is another value, and a call writing it is accepted while a view of
+the lent `Voice` is held (`v.style()` of `v.pack`); a `&mut List[f32]` handed to the call may be
+the viewed field itself, and is still refused. Row 1042's lending that follows the referent
+(`followed`) sets the owner first, and is not overwritten. Tests:
+`collection_flow_view_lent_other_struct_ok` and `_reject`.
+
 **An owner is asked further.** What an owner (`Uni`, `Rc`, `Arc`, a program's region) points at
 is freed by a store over the owner however deep the owner is held, as for a borrow written in
 place (`pwOwnerLent`), so each owner the walk finds is also given such a loan:

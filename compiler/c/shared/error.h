@@ -674,7 +674,7 @@ enum ErrorCode {
 
     // A type that gets its memory from a region (ir/types/struct.c, ir/exp/typelit.c)
     ErrorRegionMark = 1420, // A type declaring CarriesRegion that declares no init, or an init whose last parameter is not 'region *MemRegion'
-    ErrorRegionNew = 1421,  // An allocation in an arena, 'new a[T](...)', written other than with the type, or a 'mut' and the type, in its brackets, or as a 'trynew'
+    ErrorRegionNew = 1421,  // An allocation in a region, 'new a[T](...)', written other than with the type, or 'mut' or 'imm' and the type, in its brackets ('imm' where the region declares no 'allocImm' included), or as a 'trynew'
     ErrorRegionHead = 1422, // An allocation 'new a[T](...)' whose head 'a' is a value that is not a region: a struct whose first field is a public '*MemRegion'
 
     // An enum under the collection rule (ir/reshape.c, ir/flowpath.c, ir/flowloan.c)
@@ -827,6 +827,8 @@ enum ErrorCode {
     ErrorConstPlace = 1621,     // A 'const' in a type body where it is not built: in a trait. The message says which
     ErrorFieldViaType = 1628,   // A field named through its type, 'Shade.count': a field belongs to a value of the type, so naming it through the type asks for a value nothing holds
     ErrorTruthOutsideCondition = 1629, // A value of a type with isTrue (a number, Option, Result, a user type) where a bool is wanted outside a condition: it is tested through isTrue only in an 'if' or 'while' condition and under '!'. Elsewhere write 'x.isTrue()' (for a number 'n != 0')
+    ErrorGenNoEnd = 1634,       // A path of a generator that ends with a value ('yields T ends E') runs off the end of its body: each way out says how it ends, 'return value', or 'return' alone to stop without one
+    ErrorEachEnd = 1635,        // The end of a walk handled wrongly: 'else let' on a loop that ends with no value (only an 'each' over a generator that ends with a value binds what it ran out with), or 'yield each src;' with no 'else' over such a source in a generator that itself declares 'ends', which would lose the source's end
     ErrorTrustPlace = 1630,     // 'trust' with nothing to cover: on a bodiless declaration that is not 'extern', on a trait, enum or variant as a whole, on a struct with no body, 'extern trust' with no block, on a function reference's type, or on the 'mod' line of a module of many files (a folder's or a described one)
     ErrorWriteCopy = 1633,      // A '&mut' or '&uni' borrow, or a '&mut self' method call, on the value of an assignment (`(b = Box(x)).refill()`): the value is a copy of what was stored, so a write lands on the copy, or for a type that moves corrupts the target's storage. The message says to write to the target
     ErrorTargetAttr = 1640,     // '@target' where it cannot be: on a method, a generic, an inline or intrinsic function, an anonymous one, or one with '@c'

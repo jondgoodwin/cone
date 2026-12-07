@@ -74,9 +74,9 @@
 //     sh.live()  hSocket hListener hFile hDatagram hPipe hChild
 //                      a handle made and retired by any thread (HANDLES MADE OFF THE LOOP)
 //     core.isIssued()                                    (WORKER-SIDE ISSUE)//
-//   lp.setWorkerPort(port)              sockets made worker-side (listen, bindUdp: onWorkers=true; sh.connect) wait on the
+//   lp.setWorkerPort(port)              sockets made worker-side (listen, bindUdp, openFile, adoptChild; sh.connect) wait on the
 //                                       caller's port  (UDP ON THE WORKER PORT, TCP ON THE WORKER PORT)
-//   lp.listen(addr, backlog, onWorkers=false)  lp.bindUdp(addr, onWorkers=false)  lp.mustBindUdp(addr, onWorkers=false)
+//   lp.listen(addr, backlog)  lp.bindUdp(addr)  lp.mustBindUdp(addr)
 //   lp.release(h)                       a worker-side socket the Loop made, let go to the shared table  (TCP ON THE WORKER PORT)
 //     sh.closeSocket(h, abort, out)  sh.closeMade(out)
 //                      a socket no Loop holds, closed or reset on the calling thread
@@ -84,6 +84,7 @@
 //     sh.endWaiting(h, p, id, why, out)  sh.holdSends(h, on)
 //     sh.listStarted(p)  sh.startedForTest(p)   Windows: a datagram started under the shared lock, listed (or answered) after it
 //   testHoldTakeDown(ms)  testTakeDownsHeld()     TEST-ONLY: debug builds, a close paused with its records still listed
+//   testSetGeneration(sh, slot, gen)             TEST-ONLY: a free index made to look last used at 'gen'
 //   Op.Connect(addr)  Op.Accept(listener)                   (OPERATIONS)
 //   Op.Recv(sock, buf)  Op.RecvReady(sock)  Op.Send(sock, buf)  Op.SendBytes(sock, bytes)
 //   Op.SendChain(sock, bufs)            several buffers, one send (a gather)
@@ -198,7 +199,7 @@
 // can have a deadline, and is cancelled by closing the handle, like any other
 // operation.
 //
-// CHILDREN ON THE WORKER PORT. 'lp.adoptChild(raw, true)', with the worker port given (setWorkerPort), makes
+// CHILDREN ON THE WORKER PORT. 'lp.adoptChild(raw)', with the worker port given (setWorkerPort), makes
 // the child worker-side on both systems, as a file or a UDP socket is: it is the shared table's, its waits
 // are the worker threads' and its close is the caller's, none of them the Loop's, and the Loop refuses a
 // WaitChild on it (a Failed answer, as for any worker-side handle). Windows: each wait has a wait
@@ -670,7 +671,9 @@
 // indices, the loop's own included, and any thread may make and retire a handle
 // in it: 'sh.register(raw, kind, family, skip, worker)' (kind: hSocket,
 // hListener, hFile, hDatagram, hPipe, hChild; Handle.none() when there is no
-// room), 'sh.joinPort(h, port)' (its socket joined to a worker port: 0 or the
+// room: the table holds 1,048,576, and an operation of the loop's that needs one
+// of a full table fails with ERROR_TOO_MANY_OPEN_FILES, EMFILE on Linux, the OS
+// handle just made closed), 'sh.joinPort(h, port)' (its socket joined to a worker port: 0 or the
 // error), and, with h locked, 'sh.unpublish(h, out)', the OS handle closed by
 // the caller, then 'sh.retire(h)' and 'sh.unlock(h)'. The index is given back
 // once nothing the kernel holds still names it, so a late completion never
@@ -680,8 +683,8 @@
 //
 // UDP ON THE WORKER PORT (shared.cone), behind a switch that is off. 'lp.setWorkerPort(port)'
 // names a port that is the caller's: Linux, an epoll descriptor; Windows, a completion port.
-// A UDP socket bound afterwards with worker=true (Windows: one that skips the port on success; any
-// other is bound as ever; bindUdp without worker is the Loop's, so a hosted service's UDP stays put) is registered there and not with the Loop's, and every datagram operation
+// A UDP socket bound afterwards (Windows: one that skips the port on success; any
+// other is bound as ever; on a Loop without a worker port it is the Loop's) is registered there and not with the Loop's, and every datagram operation
 // on it goes through the shared table: the Loop answers one it is asked to start Failed,
 // InvalidInput, as for a handle that names nothing. A receive or send the socket will not
 // take at once is not given to the Loop: 'sh.issueWaiting(p)', with no lock held, takes the
@@ -711,7 +714,7 @@
 // ended by its deadline ends a record 'endWaiting' ends TimedOut. aio uses all of it (its package
 // header, UDP ON THE WORKER PORT).
 //
-// TCP ON THE WORKER PORT (shared.cone). With a worker port given, 'lp.listen(addr, backlog, true)'
+// TCP ON THE WORKER PORT (shared.cone). With a worker port given, 'lp.listen(addr, backlog)'
 // makes a worker-side listener (joined to the port as 'sh.joinPort' joins). Its accept is issued as a
 // receive is: 'sh.issue' tries it and 'sh.issueWaiting' lists it (a record of kind Accept), the port's
 // events answer it as below, and the Loop refuses one on it (Failed, invalid handle). A connect is

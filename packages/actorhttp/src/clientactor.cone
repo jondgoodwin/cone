@@ -24,7 +24,7 @@
 // Close frees everything: every fetch is cancelled, every connection is told to abort and its I/O ends with the client's group,
 // and each actor goes when its last reference does (liveClientActors and liveClientConnActors count them).
 //
-// A STREAMED FETCH (stream, streamTo, events; stream.cone) is answered at its head: the connection tells the client
+// A STREAMED FETCH (stream, events; stream.cone) is answered at its head: the connection tells the client
 // (exchangeHead), which asks the core (ClientCore.headArrived) whether the head is the answer or a redirect to
 // follow, and answers the caller with a handle holding that connection and the fetch's id. The connection keeps the
 // exchange's body (bodybuffer.cone) and releases its credit as reads are answered ('read'). The client keeps the
@@ -718,7 +718,7 @@ pub actor ClientActor is ConnOwner {
       else {return;}
     }
     let status, version, headers, url = rr.(status, version, headers, url);
-    let bs = BodyStream(status, version, headers, url, Uni(bodyPieces(BodyHandle(h, key, false))), own);
+    let bs = BodyStream(status, version, headers, url, Uni(bodyPieces(BodyHandle(h, key, false))), h, key, own);
     match opened {
       case var Some(rp) {rp.answer(Ok[BodyStream, FetchError](bs));}
       else {
@@ -1484,6 +1484,17 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
     }
   }
 
+  // A body's trailers wanted as its end value: left in the cell now if the body has ended, else when it does
+  fn watchTrailers(self: &mut, fetch: u64, cell: Arc[Mutex, TrailerCell]) {
+    match bodies.getMut(&fetch) {
+      case let Some(b) {
+        if b.over {b.leaveTrailers(&cell);}
+        else {b.cell = Some[Arc[Mutex, TrailerCell]](cell);}
+      }
+      else {}
+    }
+  }
+
   // A waiting read's group was cancelled: it is answered with nothing, which its generator reads as the cut
   fn cutRead(self: &mut, fetch: u64) {
     match bodies.getMut(&fetch) {
@@ -1921,6 +1932,7 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
       case let Some(b) {
         b.over = true;
         b.trailers = trailers;
+        b.leaveTrailersHeld();
         if b.discard {
           gone = true;
         } else if b.wait is Some {
@@ -2362,6 +2374,8 @@ pub actor ClientConnActor is BodyHolder {
   }
 
   pub async fn readCut(self, fetch: u64) {ex.cutRead(fetch);}
+
+  pub async fn watchTrailers(self, fetch: u64, cell: Arc[Mutex, TrailerCell]) bool {ex.watchTrailers(fetch, cell); true}
 
   pub async fn dropBody(self, fetch: u64) {
     let me = selfactor;

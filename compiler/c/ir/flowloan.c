@@ -37,6 +37,7 @@ typedef struct {
     uint16_t maycap;
     uint8_t kind;       // LoanKind
     uint8_t writes;     // the borrow may write, for the message
+    uint8_t imm;        // the borrow is an '&imm' one (row 1059)
     uint8_t part;       // a caller loan: the part of its parameter it lends (LifePart)
     INode *shapecont;   // a borrow into a shape-changing value through a shared path: its struct, else NULL
     INode *shapeowner;  // then, the struct that holds that value as one of its fields, where the borrow was taken
@@ -326,6 +327,7 @@ static uint32_t loanMakeKeyed(INode *site, Place *pl, INode *perm, uint32_t key)
     loan->maycap = 0;
     loan->kind = loanKindOf(perm, pl);
     loan->writes = (permGetFlags(perm) & MayWrite) != 0;
+    loan->imm = loanBorrowAccess(perm) == AccessBorrowImm;
     loan->part = 0;
     loan->shapecont = NULL;
     loan->shapeowner = NULL;
@@ -419,6 +421,7 @@ static uint32_t loanClone(INode *site, uint32_t base) {
     loan->nmay = 0;
     loan->maycap = 0;
     loan->writes = 0;
+    loan->imm = 0;
     loan->shapecont = NULL;
     loan->shapeowner = NULL;
     loan->shapeownerval = 0;
@@ -528,6 +531,7 @@ uint32_t loanCaller(uint32_t var, uint32_t part) {
     loan->maycap = 0;
     loan->kind = LoanCaller;
     loan->writes = 0;
+    loan->imm = 0;
     loan->part = (uint8_t)part;
     loan->shapecont = NULL;
     loan->shapeowner = NULL;
@@ -2624,16 +2628,32 @@ static uint32_t loanArgsShare(PathSet *a, int afar, PathSet *b, int bfar) {
 }
 
 // A loan of 'b' made through a 'uni' reference at a place 'a' points at: '&mut *r'
-// beside '&mut r'
-static uint32_t loanArgsThrough(PathSet *a, PathSet *b) {
+// beside '&mut r'. Where 'b' holds ways its type does not show ('bfar': a closure's captures,
+// a struct's field), a loan it carries further on counts too (row 1059)
+static uint32_t loanArgsThrough(PathSet *a, PathSet *b, int bfar) {
     for (uint32_t i = 0; i < a->cnt; ++i) {
         uint32_t l = loanArgPlaced(a, i, 0);
         if (!l || loans[l].place.deref)
             continue;
         for (uint32_t j = 0; j < b->cnt; ++j) {
             uint32_t m = loanArgPlaced(b, j, 0);
+            if (!m && bfar)
+                m = loanArgPlaced(b, j, 1);
             if (m && loans[m].place.deref && !loans[m].place.shared && loans[m].place.var == loans[l].place.var)
                 return m;
+            // A reborrow made through a holder ('&mut *w.m', 'w' a struct, a 'Rc[mut]' or a list
+            // element holding '&mut *r') points where the holder's own borrows do: those are the way
+            // it holds, which 'loanArgBehind' set aside as placed by the reborrow (row 1252)
+            if (m && bfar && loans[m].place.deref && loans[m].place.var && loans[m].kind != LoanCaller) {
+                PathSet *kept = pathVars[loans[m].place.var].holds;
+                for (uint32_t k = 0; kept && k < kept->cnt; ++k) {
+                    uint32_t root = loanOf(kept->ids[k]);
+                    Loan *rl = &loans[root];
+                    if (rl->kind != LoanCaller && !rl->clone && rl->site && rl->site->tag == BorrowTag && rl->place.deref
+                            && !rl->place.shared && rl->place.var == loans[l].place.var)
+                        return root;
+                }
+            }
         }
     }
     return 0;
@@ -2676,8 +2696,97 @@ static int loanArgsSameWay(PathSet *a, PathSet *b) {
 }
 
 // The loan that gives 'b' a second way to what 'a' holds or reaches as 'uni', or 0
+// The way one loan, held in a closure's captures or a struct's fields, gives its holder
+// (PwWays), by the loan and not by the holder's type, which cannot say. A closure's own
+// borrow of a variable holding a '&uni' is a way to what that points at ('&mut r' by another
+// name); a reborrow through a reference gives the way it was made with (row 1059)
+static int loanHeldWay(uint32_t id) {
+    Loan *l = &loans[id];
+    int ways = 0;
+    if (l->kind == LoanCaller || l->clone || l->site == NULL || l->site->tag != BorrowTag)
+        return 0;
+    if (l->writes)
+        ways = PwWayWrites;
+    else if (l->imm)
+        ways = PwWayImm;
+    if (l->place.deref && ways)
+        ways |= PwWayHolds;
+    if (loanCaptured(id) && !l->place.deref && l->place.nsteps == 0 && l->place.var
+            && pathVars[l->place.var].var && (pwTypeWays(pathVars[l->place.var].var->vtype) & (PwWayUni | PwWayBeyond)))
+        ways |= PwWayWrites | PwWayBeyond | PwWayHolds;
+    return ways;
+}
+
+// The ways the loans of 'set', the loans an argument carries, give it: for a borrowed reference
+// ('refarg'), those it holds further on, since its own are what its type says
+int loanArgHeld(PathSet *set, int refarg) {
+    int ways = 0;
+    if (set == NULL)
+        return 0;
+    for (uint32_t i = 0; i < set->cnt; ++i) {
+        if (refarg && !(set->ids[i] & LoanFar))
+            continue;
+        uint32_t id = loanOf(set->ids[i]);
+        if (!loanArgBehind(set, id))
+            ways |= loanHeldWay(id);
+    }
+    return ways;
+}
+
+// Does one argument hold two ways to what a variable's '&uni' points at: its own borrow of the
+// variable ('r', a closure's capture) and another borrow, through it ('&imm *r' held beside)? The
+// callee may use both routes, and the caller cannot see that, so it is refused at the call
+// ('anum' as loanArgsTwice's); reports and returns 1 if so (row 1059)
+int loanArgHoldsTwo(PathSet *set, int refarg, INode *node, uint32_t anum) {
+    if (set == NULL)
+        return 0;
+    for (uint32_t i = 0; i < set->cnt; ++i) {
+        if (refarg && !(set->ids[i] & LoanFar))
+            continue;
+        uint32_t cap = loanOf(set->ids[i]);
+        Loan *c = &loans[cap];
+        if (!loanCaptured(cap) || c->place.deref || c->place.nsteps != 0 || c->place.var == 0 || !pathVars[c->place.var].var
+                || !(pwTypeWays(pathVars[c->place.var].var->vtype) & (PwWayUni | PwWayBeyond)))
+            continue;
+        for (uint32_t j = 0; j < set->cnt; ++j) {
+            if (refarg && !(set->ids[j] & LoanFar))
+                continue;
+            uint32_t id = loanOf(set->ids[j]);
+            Loan *l = &loans[id];
+            if (id == cap || l->kind == LoanCaller || l->clone || !l->place.deref || l->place.shared
+                    || l->place.var != c->place.var || (!l->writes && !l->imm)
+                    || pathSetHasLoan(pathVars[l->place.var].holds, id))
+                continue;
+            if (!loanReportOnce(node))
+                return 1;
+            char srcname[128];
+            char where[160];
+            char first[24];
+            loanSourceName(&l->place, srcname, sizeof(srcname));
+            loanWhere(l, where, sizeof(where));
+            if (anum == LoanArgFn)
+                snprintf(first, sizeof(first), "The function called");
+            else if (anum)
+                snprintf(first, sizeof(first), "Argument %u", anum);
+            else
+                snprintf(first, sizeof(first), "The receiver");
+            errorMsgNode(node, ErrorFrozen,
+                "%s of this call holds two ways to one value ('%s', borrowed %s): its own borrow of the variable that holds the '&uni' reference to it, and another borrow through that reference. A '&uni' reference promises to be the only way there, and the callee may use both. Hold one of them.",
+                first, srcname, where);
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static uint32_t loanArgsSecond(PathSet *a, int aholds, int abeyond, PathSet *b, int bbeyond) {
     uint32_t twice = 0;
+    // The loans an argument carries may give it ways its type does not show (row 1059): they
+    // reach through a variable only
+    int aheld = abeyond & PwWayHolds;
+    int bheld = bbeyond & PwWayHolds;
+    abeyond &= PwWayBeyond;
+    bbeyond &= PwWayBeyond;
     // What 'a' points at is its alone: 'b' may not point there, nor reach it further on
     // by another reference
     if (aholds) {
@@ -2686,12 +2795,14 @@ static uint32_t loanArgsSecond(PathSet *a, int aholds, int abeyond, PathSet *b, 
             twice = loanArgsShare(a, 0, b, 1);
     }
     // What a '&uni' that 'a' points at reaches is that reference's alone
-    if (!twice && abeyond) {
-        twice = loanArgsShare(a, 1, b, 0);
-        if (!twice && bbeyond && !loanArgsSameWay(a, b))
-            twice = loanArgsShare(a, 1, b, 1);
+    if (!twice && (abeyond || aheld)) {
+        if (abeyond) {
+            twice = loanArgsShare(a, 1, b, 0);
+            if (!twice && bbeyond && !loanArgsSameWay(a, b))
+                twice = loanArgsShare(a, 1, b, 1);
+        }
         if (!twice)
-            twice = loanArgsThrough(a, b);
+            twice = loanArgsThrough(a, b, bheld);
     }
     return twice;
 }
@@ -2785,11 +2896,15 @@ int loanArgsTwice(PathSet *a, int aholds, int abeyond, PathSet *b, int bbeyond, 
     char second[24];
     loanSourceName(&loan->place, srcname, sizeof(srcname));
     loanWhere(loan, where, sizeof(where));
-    if (anum)
+    if (anum == LoanArgFn)
+        snprintf(first, sizeof(first), "The function called");
+    else if (anum)
         snprintf(first, sizeof(first), "Argument %u", anum);
     else
         snprintf(first, sizeof(first), "The receiver");
-    if (bnum)
+    if (bnum == LoanArgFn)
+        snprintf(second, sizeof(second), "the function called");
+    else if (bnum)
         snprintf(second, sizeof(second), "argument %u", bnum);
     else
         snprintf(second, sizeof(second), "the receiver");
@@ -3191,6 +3306,25 @@ static void loanShapePromote() {
     }
 }
 
+// As loanHoldsUniqMut, but not counting a borrow of a lock's guard (the hidden local a borrow
+// through a lock permission reads through): while the lock is held no other holder reaches what
+// the guard's borrow reads, as flowpath.c's pwWayWritten knows for a view through a shared path
+static int loanHoldsUniqMutOffLock(PathSet *holds) {
+    if (holds == NULL)
+        return 0;
+    for (uint32_t i = 0; i < holds->cnt; ++i) {
+        Loan *h = &loans[loanOf(holds->ids[i])];
+        if (!h->uniq && !h->frozen)
+            continue;
+        VarDclNode *var = pathVars[h->place.var].var;
+        INode *type = var->vtype ? itypeGetTypeDcl(var->vtype) : NULL;
+        if (!(holds->ids[i] & LoanFar) && type && type->tag == RefTag && permHeldKind(((RefNode *)type)->perm))
+            continue;
+        return 1;
+    }
+    return 0;
+}
+
 // A view through a reference, frozen rather than followed by the shape check -- through
 // a 'uni' one, or a 'mut' one nothing else writes by yet -- is frozen against the name it
 // was taken by alone. Once the reference has another name, a writable borrow of where it
@@ -3208,7 +3342,7 @@ void loanShapeRefView(uint32_t loan, INode *container) {
     // can be reached once the root has been repointed or has left scope. The loan's own way, as
     // the root is its own place's (a narrowing loan's source has another root)
     PathSet *held = l->way;
-    if (!l->place.shared && l->place.far && loanHoldsUniqMut(held)) {
+    if (!l->place.shared && l->place.far && loanHoldsUniqMutOffLock(held)) {
         l->refway = 1;
         loanShapeMark(loan, container);
     }
@@ -4005,7 +4139,7 @@ void loanShapeNow(INode *call, uint32_t loan, int why, Name *callee) {
 int loanOwnPlace(uint32_t entry, uint32_t var) {
     Loan *l = &loans[loanOf(entry)];
     return !(entry & LoanFar) && l->kind != LoanCaller && l->place.var == var && !l->place.deref && !l->place.far
-        && l->by != NULL;
+        && (l->by != NULL || (l->place.ownertype != NULL && !l->place.owned));
 }
 
 // 'who' dies with a borrow into its own storage (made at the loan's place), and its parts die in
@@ -4168,4 +4302,10 @@ int loanShapeDisjointAt(uint32_t loan, PathSet *set, INode *site) {
             return !l->source && !l->place.far && loanShapeDisjoint(loan, &l->place);
     }
     return 0;
+}
+
+// Is the loan what the caller lent through a parameter? Frozen by the caller, so the caller's
+// other names are shut out, but a name in this function is stopped by no freezing of its own
+int loanShapeIsCaller(uint32_t loan) {
+    return loans[loan].kind == LoanCaller;
 }

@@ -4,12 +4,11 @@
 //   2. a body already whole, the walker's group cancelled before the last step: a Cancelled, not the end;
 //   3. a body whose connection failed, the group cancelled before the step that tells it: a Cancelled, not the
 //      fetch's error;
-//   4. a source walked directly by BodyStream.to (no stage between) that, when its group's deadline cuts its
-//      wait, yields its own I/O error ('own') or simply ends ('end'): the sink's end is Failed with a Cancelled,
-//      which keeps the source's own line where it gave one (3 and 4 'own');
-//   5. the same two sources feeding a server's response sink: the response is reset (HTTP/1.1: closed without
+//   4. (the source walked directly by BodyStream.to, whose cut made the sink's end Failed with a Cancelled, went with the sink forms:
+//      the cut is cases 1 to 3 for a response body and case 5 for a proxied source);
+//   5. the same two sources feeding a server's response: the response is reset (HTTP/1.1: closed without
 //      its last chunk), so the client's fetch of it fails and never gets a whole body.
-// Defining MUT_WALKER_CUT_IGNORED takes the rule away: every line of 1 to 4 then says NO, and so does the proxied
+// Defining MUT_WALKER_CUT_IGNORED takes the rule away: every line of 1 to 3 then says NO, and so does the proxied
 // source that ends when cut (a whole response goes out). The proxied source with its own error resets either way.
 
 mod bodycut;
@@ -30,7 +29,6 @@ import tls;
 import actors;
 import aio;
 import cancelgroups use CancelGroup, Cancelled;
-import stages use ChunkSink, ChunkSource, Ending;
 import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpHandler, HttpRequest, HttpResponse;
 
 fn certs(name: &str) Path {
@@ -193,40 +191,6 @@ actor Acceptor {
 }
 
 // ---------------------------------------------------------------------------
-// A sink that says how it was ended
-// ---------------------------------------------------------------------------
-
-actor Told is ChunkSink {
-  from: Option[ChunkSource];
-  done: Sender[u64];
-
-  pub async fn attach(self, source: ChunkSource) {
-    from = Some[ChunkSource](source);
-  }
-
-  pub async fn accept(self, c: IoBuf) {
-    match &from {
-      case let &Some(f) {f.giveBack(c);}
-      else {}
-    }
-  }
-
-  pub async fn end(self, how: Ending) {
-    match &how {
-      case is Finished {printStr("finished as whole, NO\n");}
-      case let &Failed(e) {
-        if e.holds[Cancelled]() {
-          printStr("Failed with a cut");
-          printKept(e);
-          printStr("\n");
-        } else {printStr("Failed, but not as a cut, NO\n");}
-      }
-    }
-    done.send(1u64);
-  }
-}
-
-// ---------------------------------------------------------------------------
 // The walkers
 // ---------------------------------------------------------------------------
 
@@ -262,19 +226,6 @@ actor Walker {
       case let Err(e) {printStr("no head\n");}
     }
     done.send(1u64);
-  }
-
-  // 4: BodyStream.to is the walker, in the group this message was sent in
-  pub async fn direct(self, u: String, own: bool, sink: ChunkSink) {
-    let r = await client.stream(Request.get(u.view()));
-    match r {
-      case var Ok(got) {
-        var bs = got;
-        bs.body = Uni(cutSource(own));
-        bs.to(sink);
-      }
-      case let Err(e) {printStr("no head\n");}
-    }
   }
 
   // 5: the whole of a proxied response
@@ -335,17 +286,6 @@ fn rows(h2: bool) {
     let w = Walker(client.clone(), dtx.clone());
     let u = url(port, "/drop");
     actors.withGroup(&g, fn() [w, u] {w.after(u.clone(), String.from("cut after a broken connection: "));});
-    wait(&mut drx);
-  }
-  each own in 0u64 ..< 2u64 {
-    let g = CancelGroup.until(Instant.now() + Duration.fromMillis(300i64));
-    let w = Walker(client.clone(), dtx.clone());
-    let u = url(port, "/done");
-    let sink: ChunkSink = Told(None[ChunkSource], dtx.clone());
-    printStr(if own == 0u64 {"a source with its own error, walked directly: "}
-      else {"a source that ends when cut, walked directly: "});
-    let mine = own == 0u64;
-    actors.withGroup(&g, fn() [w, u, mine, sink] {w.direct(u.clone(), mine, sink);});
     wait(&mut drx);
   }
   each own in 0u64 ..< 2u64 {

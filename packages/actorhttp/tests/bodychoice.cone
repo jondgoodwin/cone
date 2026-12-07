@@ -1,16 +1,16 @@
 // A BodyStream waits for the caller's choice (stream.cone, bodybuffer.cone): 'stream' answers
-// with the head, and the body, until 'read' or 'to', is staged where the stream's record is kept
+// with the head, and the body, until it is walked, is staged where the stream's record is kept
 // (nothing is sent, nothing given back, so the peer stops at its credit window). Against a loopback
 // server of the package's own (/big/N answers N bytes, byte i being i % 251, chunked, on the new
 // handler):
-//   1. the head, a pause (the pieces arrive and are staged), then 'to(sink)': the sink gets the whole
-//      body in order (it checks every byte against the pattern) and one clean end; also with no pause;
-//   2. the head, a pause, then 'read()' to the end: the read path every caller uses;
+//   1. the head, then the body walked at once, in order (it checks every byte against the pattern) to one clean end
+//      (the old 'to(sink)' cases, gone with the sink forms, are this and case 2: a walk is the one way);
+//   2. the head, a pause, then the body walked to the end: the path every caller uses;
 //   3. a body that ends before the choice (20,000 bytes, a pause of 300 ms): the end arrives after the
-//      pieces, through 'to' and through 'read';
+//      pieces, to the walker;
 //   4. a BodyStream dropped unchosen: the fetch is cancelled (the server's writes fail) and the pool
 //      has every buffer home; also a body that had already ended (its kept end let go);
-//   5. a 32 MiB body left unchosen for 700 ms: the bytes lent never pass 2 MiB, then 'to' completes it.
+//   5. a 32 MiB body left unchosen for 700 ms: the bytes lent never pass 2 MiB, then walking it completes it.
 
 mod bodychoice;
 
@@ -27,7 +27,7 @@ import httpclient use Request;
 import actors;
 import aio use IoLimits;
 import actorhttp use HttpClient, Server, ServerConfig, FetchError, HttpRoutes, HttpHandler, HttpRequest, HttpResponse;
-import stages use ChunkSink, ChunkSource, Ending, PieceItem;
+import stages use PieceItem;
 import cancelgroups use Cancelled;
 
 fn yes(b: bool) &str {if b {"yes"} else {"NO"}}
@@ -212,42 +212,7 @@ fn check(v: &Array[u8], at: u64) {
   tally.bytes.add(u64.from(v.len()));
 }
 
-// A sink that checks the pattern, in order, gives every buffer back, and notes its end
-actor CheckSink is ChunkSink {
-  up: Option[ChunkSource];
-  at: u64;
-  ended: bool;
-
-  pub fn init(self: &new) {
-    *self = Self(up: None[ChunkSource], at: 0u64, ended: false);
-  }
-
-  pub async fn attach(self, source: ChunkSource) {
-    up = Some[ChunkSource](source);
-  }
-
-  pub async fn accept(self, c: IoBuf) {
-    if ended {tally.afterEnd.add(1u64);}
-    check(c.view(), at);
-    at = at + u64.from(c.len());
-    match &up {
-      case let &Some(u) {u.giveBack(c);}
-      else {}
-    }
-  }
-
-  pub async fn end(self, how: Ending) {
-    up = None[ChunkSource];
-    ended = true;
-    match &how {
-      case is Finished {tally.clean.add(1u64);}
-      case is Failed {tally.failed.add(1u64);}
-    }
-    tally.ended.add(1u64);
-  }
-}
-
-// mode 0: the head, a pause, 'to(sink)'; 1: the head, a pause, 'read' to the end; 2: the head, a pause, dropped
+// mode 0: the head, a pause, then the body walked to its end; 1: the head, a pause, dropped
 actor Chooser {
   client: HttpClient;
 
@@ -259,8 +224,6 @@ actor Chooser {
           let s = await aio.sleep(Duration.fromMillis(pauseMs));
         }
         if mode == 0u32 {
-          bs.to(CheckSink());
-        } else if mode == 1u32 {
           var at = 0u64;
           var going = true;
           while going {
@@ -319,32 +282,23 @@ fn main() i32 {
     printStr(yes(port != 0u16));
     printStr("\n");
 
-    // 1. the head, then to(sink)
-    reset();
-    {
-      let c = Chooser(HttpClient.standard());
-      c.run(url(port, "/big/3000000"), 0u32, 200i64);
-      report("to(sink) after a pause, 3 MB", 3000000u64);
-    }
-    printStr("...every buffer home: ");
-    printStr(yes(allHome()));
-    printStr("\n");
+    // 1. the head, then the body walked at once
     reset();
     {
       let c = Chooser(HttpClient.standard());
       c.run(url(port, "/big/3000000"), 0u32, 0i64);
-      report("to(sink) at once, 3 MB", 3000000u64);
+      report("walked at once, 3 MB", 3000000u64);
     }
     printStr("...every buffer home: ");
     printStr(yes(allHome()));
     printStr("\n");
 
-    // 2. the head, then read()
+    // 2. the head, then walked
     reset();
     {
       let c = Chooser(HttpClient.standard());
-      c.run(url(port, "/big/3000000"), 1u32, 200i64);
-      report("read() after a pause, 3 MB", 3000000u64);
+      c.run(url(port, "/big/3000000"), 0u32, 200i64);
+      report("walked after a pause, 3 MB", 3000000u64);
     }
     printStr("...every buffer home: ");
     printStr(yes(allHome()));
@@ -355,16 +309,7 @@ fn main() i32 {
     {
       let c = Chooser(HttpClient.standard());
       c.run(url(port, "/big/20000"), 0u32, 300i64);
-      report("to(sink), body ended before the choice, 20 KB", 20000u64);
-    }
-    printStr("...every buffer home: ");
-    printStr(yes(allHome()));
-    printStr("\n");
-    reset();
-    {
-      let c = Chooser(HttpClient.standard());
-      c.run(url(port, "/big/20000"), 1u32, 300i64);
-      report("read(), body ended before the choice, 20 KB", 20000u64);
+      report("walked, body ended before the choice, 20 KB", 20000u64);
     }
     printStr("...every buffer home: ");
     printStr(yes(allHome()));
@@ -374,7 +319,7 @@ fn main() i32 {
     reset();
     {
       let c = Chooser(HttpClient.standard());
-      c.run(url(port, "/big/1073741824"), 2u32, 150i64);
+      c.run(url(port, "/big/1073741824"), 1u32, 150i64);
       waitFor(&tally.ended, 1u64);
       waitFor(&tally.serverStopped, 1u64);
       printStr("a BodyStream dropped unchosen, 1 GiB body: the server's writes failed ");
@@ -387,7 +332,7 @@ fn main() i32 {
     reset();
     {
       let c = Chooser(HttpClient.standard());
-      c.run(url(port, "/big/20000"), 2u32, 300i64);
+      c.run(url(port, "/big/20000"), 1u32, 300i64);
       waitFor(&tally.ended, 1u64);
       printStr("a BodyStream dropped unchosen after its body ended\n");
     }
@@ -401,7 +346,7 @@ fn main() i32 {
       let c = Chooser(HttpClient.standard());
       c.run(url(port, "/big/33554432"), 0u32, 700i64);
       let peak = waitPeak(&tally.ended, 1u64);
-      report("32 MiB left unchosen 700 ms, then to(sink)", 33554432u64);
+      report("32 MiB left unchosen 700 ms, then walked", 33554432u64);
       printStr("...the bytes lent never past 2 MiB: ");
       printStr(yes(peak <= bound && peak > 0u64));
       printStr("\n");

@@ -351,6 +351,18 @@ const char *genlConeMathName(GenState *gen, int16_t kind) {
     case ExpIntrinsic: return "exp";
     case LnIntrinsic: return "log";
     case PowIntrinsic: return "pow";
+    case AsinIntrinsic: return "asin";
+    case AcosIntrinsic: return "acos";
+    case AtanIntrinsic: return "atan";
+    case Exp2Intrinsic: return "exp2";
+    case Log2Intrinsic: return "log2";
+    case Log10Intrinsic: return "log10";
+    case SinhIntrinsic: return "sinh";
+    case CoshIntrinsic: return "cosh";
+    case TanhIntrinsic: return "tanh";
+    case HypotIntrinsic: return "hypot";
+    case CbrtIntrinsic: return "cbrt";
+    case PowiIntrinsic: return "powi";
     default: return NULL;
     }
 }
@@ -367,8 +379,10 @@ LLVMValueRef genlCallConeMath(GenState *gen, const char *base, LLVMTypeRef type,
         for (unsigned lane = 0; lane < LLVMGetVectorSize(type); ++lane) {
             LLVMValueRef idx = LLVMConstInt(i32, lane, 0);
             LLVMValueRef laneargs[2];
+            // powi's exponent is one integer for every lane
             for (unsigned a = 0; a < nargs; ++a)
-                laneargs[a] = LLVMBuildExtractElement(gen->builder, args[a], idx, "");
+                laneargs[a] = (a == 1 && strcmp(base, "powi") == 0) ? args[1]
+                    : LLVMBuildExtractElement(gen->builder, args[a], idx, "");
             result = LLVMBuildInsertElement(gen->builder, result,
                 genlCallConeMath(gen, base, lanetype, laneargs, nargs), idx, "");
         }
@@ -376,7 +390,7 @@ LLVMValueRef genlCallConeMath(GenState *gen, const char *base, LLVMTypeRef type,
     }
     char name[32];
     snprintf(name, sizeof(name), "cone_%s%s", base, LLVMGetTypeKind(type) == LLVMFloatTypeKind ? "f" : "");
-    LLVMTypeRef params[2] = { type, type };
+    LLVMTypeRef params[2] = { type, strcmp(base, "powi") == 0 ? LLVMInt32TypeInContext(gen->context) : type };
     LLVMTypeRef fntype = LLVMFunctionType(type, params, nargs, 0);
     LLVMValueRef fn = LLVMGetNamedFunction(gen->module, name);
     if (!fn) {
@@ -552,7 +566,7 @@ static LLVMValueRef genlNumberIntrinsic(GenState *gen, int16_t kind, INode *type
     args[0] = fnargs[0];
     const char *conemath = genlConeMathName(gen, kind);
     if (conemath) {
-        unsigned nargs = (kind == Atan2Intrinsic || kind == PowIntrinsic) ? 2 : 1;
+        unsigned nargs = (kind == Atan2Intrinsic || kind == PowIntrinsic || kind == HypotIntrinsic || kind == PowiIntrinsic) ? 2 : 1;
         if (nargs == 2)
             args[1] = fnargs[1];
         return genlCallConeMath(gen, conemath, llvmtype, args, nargs);

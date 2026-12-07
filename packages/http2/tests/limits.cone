@@ -41,10 +41,10 @@ fn unhex(s: &Array[u8]) List[u8] {
   out
 }
 
-fn run(dec: &mut HpackDecoder, block: &Array[u8]) String {
+fn run(dec: &uni HpackDecoder, block: &Array[u8]) String {
   var got = List[HeaderField]();
   var s = String();
-  match dec.decode(block, &mut got) {
+  match dec.decode(block, &uni got) {
     case let Ok(size) {
       s.append("ok ");
       s.appendUInt(u64.from(got.len()));
@@ -59,7 +59,7 @@ fn run(dec: &mut HpackDecoder, block: &Array[u8]) String {
   s
 }
 
-fn runHex(dec: &mut HpackDecoder, coded: &str) String {
+fn runHex(dec: &uni HpackDecoder, coded: &str) String {
   let b = unhex(coded);
   run(dec, b.view())
 }
@@ -83,33 +83,33 @@ fn headerTableSize() {
   c.headerTableSize = 256usize;
   var dec = HpackDecoder.make(c);
   dec.settingSent();
-  expectStr(runHex(&mut dec, "3fe11f").view(), "ok 0 size 0", "256 sent, not acknowledged: an update to 4096 passes");
+  expectStr(runHex(&uni dec, "3fe11f").view(), "ok 0 size 0", "256 sent, not acknowledged: an update to 4096 passes");
   dec.settingAcknowledged();
-  expectStr(runHex(&mut dec, "82").view(),
+  expectStr(runHex(&uni dec, "82").view(),
     "malformed: a block after a smaller SETTINGS_HEADER_TABLE_SIZE does not begin with a table size update",
     "256 acknowledged: a block without the update owed");
   dec = HpackDecoder.make(c);
   dec.settingSent();
   dec.settingAcknowledged();
-  expectStr(runHex(&mut dec, "3fe101").view(), "ok 0 size 0", "256 acknowledged: an update to 256");
-  expectStr(runHex(&mut dec, "3fe201").view(), "malformed: a table size update past SETTINGS_HEADER_TABLE_SIZE",
+  expectStr(runHex(&uni dec, "3fe101").view(), "ok 0 size 0", "256 acknowledged: an update to 256");
+  expectStr(runHex(&uni dec, "3fe201").view(), "malformed: a table size update past SETTINGS_HEADER_TABLE_SIZE",
     "256 acknowledged: an update to 257");
 
   // An increase: from when it is sent
   c.headerTableSize = 8192usize;
   dec = HpackDecoder.make(c);
-  expectStr(runHex(&mut dec, "3fe13f").view(), "malformed: a table size update past SETTINGS_HEADER_TABLE_SIZE",
+  expectStr(runHex(&uni dec, "3fe13f").view(), "malformed: a table size update past SETTINGS_HEADER_TABLE_SIZE",
     "8192 not yet sent: an update to 8192");
   dec = HpackDecoder.make(c);
   dec.settingSent();
-  expectStr(runHex(&mut dec, "3fe13f").view(), "ok 0 size 0", "8192 sent: an update to 8192");
+  expectStr(runHex(&uni dec, "3fe13f").view(), "ok 0 size 0", "8192 sent: an update to 8192");
   dec.settingAcknowledged();
-  expectStr(runHex(&mut dec, "3fe13f82").view(), "ok 1 size 42", "8192 acknowledged: an update to 8192, no update owed");
-  expectStr(runHex(&mut dec, "3fe23f").view(), "malformed: a table size update past SETTINGS_HEADER_TABLE_SIZE",
+  expectStr(runHex(&uni dec, "3fe13f82").view(), "ok 1 size 42", "8192 acknowledged: an update to 8192, no update owed");
+  expectStr(runHex(&uni dec, "3fe23f").view(), "malformed: a table size update past SETTINGS_HEADER_TABLE_SIZE",
     "8192 acknowledged: an update to 8193");
 }
 
-fn block(enc: &mut HpackEncoder) String {
+fn block(enc: &uni HpackEncoder) String {
   var out = List[u8]();
   enc.startBlock(&uni out);
   hex(out.view())
@@ -119,18 +119,18 @@ fn encoderTableSize() {
   var c = HpackConfig.make();
   c.huffman = false;
   var enc = HpackEncoder.make(&c);
-  expectStr(block(&mut enc).view(), "", "the default: nothing owed");
+  expectStr(block(&uni enc).view(), "", "the default: nothing owed");
   enc.setPeerTableSize(65536usize);
-  expectStr(block(&mut enc).view(), "", "the peer allows 65536: the table stays at 4096, nothing owed");
+  expectStr(block(&uni enc).view(), "", "the peer allows 65536: the table stays at 4096, nothing owed");
   expectUInt(u64.from(enc.dynamicTable().maxSize()), 4096u64, "at 4096");
   enc.setPeerTableSize(1024usize);
-  expectStr(block(&mut enc).view(), "3fe107", "the peer allows 1024: an update to it");
+  expectStr(block(&uni enc).view(), "3fe107", "the peer allows 1024: an update to it");
   enc.setPeerTableSize(100usize);
   enc.setPeerTableSize(4096usize);
-  expectStr(block(&mut enc).view(), "3f453fe11f", "100, then 4096, between blocks: both");
+  expectStr(block(&uni enc).view(), "3f453fe11f", "100, then 4096, between blocks: both");
   enc.setPeerTableSize(0usize);
   enc.setPeerTableSize(5000usize);
-  expectStr(block(&mut enc).view(), "203fe11f", "0, then 5000 between blocks: 0, then the cap 4096");
+  expectStr(block(&uni enc).view(), "203fe11f", "0, then 5000 between blocks: 0, then the cap 4096");
 
   c.encoderTableSize = 0usize;
   enc = HpackEncoder.make(&c);
@@ -141,11 +141,11 @@ fn encoderTableSize() {
   expectStr(hex(out.view()).view(), "200001610162", "a cap of 0: an update to 0, then a literal not indexed");
   expectUInt(u64.from(enc.dynamicTable().len()), 0u64, "a cap of 0: nothing in the table");
   enc.setPeerTableSize(65536usize);
-  expectStr(block(&mut enc).view(), "", "a cap of 0: the peer allowing more changes nothing");
+  expectStr(block(&uni enc).view(), "", "a cap of 0: the peer allowing more changes nothing");
 
   c.encoderTableSize = 256usize;
   enc = HpackEncoder.make(&c);
-  expectStr(block(&mut enc).view(), "3fe101", "a cap of 256: the first block begins at 256");
+  expectStr(block(&uni enc).view(), "3fe101", "a cap of 256: the first block begins at 256");
 }
 
 fn maxHeaderListSize() {
@@ -159,7 +159,7 @@ fn maxHeaderListSize() {
   var fields = List[HeaderField]();
   fields.push(HeaderField.make("a", repeat('v', 67usize).view()));
   enc.encode(fields.view(), &uni out);
-  expectStr(run(&mut dec, out.view()).view(), "ok 1 size 100", "a list of exactly 100");
+  expectStr(run(&uni dec, out.view()).view(), "ok 1 size 100", "a list of exactly 100");
 
   // One byte past, and a field added to the table after the point it passed
   out.clear();
@@ -167,7 +167,7 @@ fn maxHeaderListSize() {
   fields.push(HeaderField.make("b", repeat('v', 68usize).view()));
   fields.push(HeaderField.make("y", "z"));
   enc.encode(fields.view(), &uni out);
-  expectStr(run(&mut dec, out.view()).view(), tooLarge, "a list of 101");
+  expectStr(run(&uni dec, out.view()).view(), tooLarge, "a list of 101");
   expectUInt(u64.from(dec.dynamicTable().len()), u64.from(enc.dynamicTable().len()), "the tables in step: their lengths");
   expectStr(dec.dynamicTable().name(0usize), "y", "the tables in step: the newest");
   out.clear();
@@ -175,19 +175,19 @@ fn maxHeaderListSize() {
   fields.push(HeaderField.make("y", "z"));
   enc.encode(fields.view(), &uni out);
   expectStr(hex(out.view()).view(), "be", "the next block names the entry the refused one added");
-  expectStr(run(&mut dec, out.view()).view(), "ok 1 size 34", "...and decodes");
+  expectStr(run(&uni dec, out.view()).view(), "ok 1 size 34", "...and decodes");
 
   // Decoded to its end: a bad byte after the crossing is found
   var bad = List[u8]();
-  encodeLiteral(&mut bad, Indexing.Without, 0usize, "c", repeat('v', 100usize).view(), false);
+  encodeLiteral(&uni bad, Indexing.Without, 0usize, "c", repeat('v', 100usize).view(), false);
   bad.push(0x80u8);
-  expectStr(run(&mut dec, bad.view()).view(), "malformed: an index of 0", "past the bound, then an index of 0");
+  expectStr(run(&uni dec, bad.view()).view(), "malformed: an index of 0", "past the bound, then an index of 0");
 }
 
 fn headerListAbortSize() {
   // The bomb: one 4000-byte entry, then a hundred references to it
   var bomb = List[u8]();
-  encodeLiteral(&mut bomb, Indexing.Incremental, 0usize, "x", repeat('v', 4000usize).view(), false);
+  encodeLiteral(&uni bomb, Indexing.Incremental, 0usize, "x", repeat('v', 4000usize).view(), false);
   var k = 0usize;
   while k < 100usize {
     bomb.push(0xBEu8);
@@ -196,13 +196,13 @@ fn headerListAbortSize() {
   bomb.push(0x80u8);
   expectUInt(u64.from(bomb.len()), 4107u64, "the bomb: 4 KB of block");
   var dec = HpackDecoder.make(HpackConfig.make());
-  expectStr(run(&mut dec, bomb.view()).view(), abandoned, "the bomb: stopped, the index of 0 at its end never read");
-  expectStr(runHex(&mut dec, "82").view(), "malformed: an earlier block failed: the table is lost", "after the bomb");
+  expectStr(run(&uni dec, bomb.view()).view(), abandoned, "the bomb: stopped, the index of 0 at its end never read");
+  expectStr(runHex(&uni dec, "82").view(), "malformed: an earlier block failed: the table is lost", "after the bomb");
 
   // Four references: past maxHeaderListSize, not the abort size, so decoded
   // to the end, where the index of 0 is
   var small = List[u8]();
-  encodeLiteral(&mut small, Indexing.Incremental, 0usize, "x", repeat('v', 4000usize).view(), false);
+  encodeLiteral(&uni small, Indexing.Incremental, 0usize, "x", repeat('v', 4000usize).view(), false);
   small.push(0xBEu8);
   small.push(0xBEu8);
   small.push(0xBEu8);
@@ -215,35 +215,35 @@ fn headerListAbortSize() {
     copy.push(*small[i]);
     i = i + 1usize;
   }
-  expectStr(run(&mut d2, small.view()).view(), tooLarge, "five 4 KB fields: too large, decoded");
+  expectStr(run(&uni d2, small.view()).view(), tooLarge, "five 4 KB fields: too large, decoded");
   copy.push(0x80u8);
   var d3 = HpackDecoder.make(HpackConfig.make());
-  expectStr(run(&mut d3, copy.view()).view(), "malformed: an index of 0", "five 4 KB fields and an index of 0: found");
+  expectStr(run(&uni d3, copy.view()).view(), "malformed: an index of 0", "five 4 KB fields and an index of 0: found");
 
   // The exact edge, on smaller bounds: 200 kept going, 201 stopped
   var c = HpackConfig.make();
   c.maxHeaderListSize = 100usize;
   c.headerListAbortSize = 200usize;
   var edge = List[u8]();
-  encodeLiteral(&mut edge, Indexing.Without, 0usize, "a", repeat('v', 167usize).view(), false);
+  encodeLiteral(&uni edge, Indexing.Without, 0usize, "a", repeat('v', 167usize).view(), false);
   var d4 = HpackDecoder.make(c);
-  expectStr(run(&mut d4, edge.view()).view(), tooLarge, "a list of 200, the abort size");
+  expectStr(run(&uni d4, edge.view()).view(), tooLarge, "a list of 200, the abort size");
   edge.clear();
-  encodeLiteral(&mut edge, Indexing.Without, 0usize, "a", repeat('v', 168usize).view(), false);
+  encodeLiteral(&uni edge, Indexing.Without, 0usize, "a", repeat('v', 168usize).view(), false);
   var d5 = HpackDecoder.make(c);
-  expectStr(run(&mut d5, edge.view()).view(), abandoned, "a list of 201");
+  expectStr(run(&uni d5, edge.view()).view(), abandoned, "a list of 201");
 
   // A string past it, refused before it is copied: raw by its length,
   // Huffman as it decodes (100,000 'a's code to 62,500 bytes)
   var raw = List[u8]();
-  encodeLiteral(&mut raw, Indexing.Without, 0usize, "a", repeat('v', 70000usize).view(), false);
+  encodeLiteral(&uni raw, Indexing.Without, 0usize, "a", repeat('v', 70000usize).view(), false);
   var d6 = HpackDecoder.make(HpackConfig.make());
-  expectStr(run(&mut d6, raw.view()).view(), abandoned, "a raw value of 70,000 bytes");
+  expectStr(run(&uni d6, raw.view()).view(), abandoned, "a raw value of 70,000 bytes");
   var huff = List[u8]();
-  encodeLiteral(&mut huff, Indexing.Without, 0usize, "a", repeat('a', 100000usize).view(), true);
+  encodeLiteral(&uni huff, Indexing.Without, 0usize, "a", repeat('a', 100000usize).view(), true);
   expectUInt(u64.from(huff.len()), 62507u64, "a Huffman value of 100,000 bytes, in a block of 62,507");
   var d7 = HpackDecoder.make(HpackConfig.make());
-  expectStr(run(&mut d7, huff.view()).view(), abandoned, "a Huffman value of 100,000 bytes");
+  expectStr(run(&uni d7, huff.view()).view(), abandoned, "a Huffman value of 100,000 bytes");
 }
 
 fn main() i32 {
