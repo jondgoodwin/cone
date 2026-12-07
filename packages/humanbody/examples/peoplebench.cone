@@ -230,7 +230,7 @@ fn box(list: &uni DrawList, st: &Stage, mat: MaterialHandle, c: Vec3, half: Vec3
 }
 
 // The faces' rows: 0 neutral, 1 a smile, 2 surprise, 3 "ah", 4 "oo", 5 neutral (a blink is started after)
-fn setFaceRow(ac: &uni Actor, row: i32) {
+fn setFaceRow(ac: &mut Actor, row: i32) {
   ac.pose = standPose(&ac.body.skeleton);
   ac.rig.clearExpressions(0.01);
   ac.rig.blinking = false;
@@ -460,9 +460,9 @@ fn makeActor(device: &uni Device, st: &uni Stage, set: &BlendSet, p: &Person, in
 
 // The actor's pose placed in the world at 'at' facing 'yaw': the face's jaw and eyes from its frame, the bones in the
 // world, the skinning matrices
-fn place(a: &uni Actor, at: Vec3, yaw: f32) {
-  applyFace(&uni a.pose, &a.face.bones, &a.frame, &a.face.spec, false);
-  a.body.skeleton.modelTransforms(&a.pose, &uni a.models);
+fn place(a: &mut Actor, at: Vec3, yaw: f32) {
+  applyFace(&mut a.pose, &a.face.bones, &a.frame, &a.face.spec, false);
+  a.body.skeleton.modelTransforms(&a.pose, &mut a.models);
   let root = Transform3(at, Quat.angleAxis(yaw, Vec3(0., 1., 0.)), Vec3(1., 1., 1.));
   a.world.clear();
   a.mats.clear();
@@ -475,23 +475,24 @@ fn place(a: &uni Actor, at: Vec3, yaw: f32) {
   }
 }
 
-fn faceStep(st: &uni Stage, a: &uni Actor, frames: i32) {
+fn faceStep(st: &uni Stage, a: &mut Actor, frames: i32) {
   var k = 0;
   while k < frames { a.rig.update(1. / 60., &uni a.frame); k = k + 1; }
 }
 
 // The cape brought to the pose and let settle for 'frames' sixtieths
-fn settleCape(a: &uni Actor, workers: &uni Workers, frames: i32, snap: bool) {
+fn settleCape(a: &uni Actor, workers: &mut Workers, frames: i32, snap: bool) {
   if a.full.capeIndex < 0i32 { return; }
   if snap {
     a.full.outfit.snap(&a.full.rig, &a.world);
-    rippleGarment(&uni a.full, usize.from(a.full.capeIndex), (*a.world[NECK]).translation, 7., 0.12);
+    let aFullCapeIndex = a.full.capeIndex;
+    rippleGarment(&uni a.full, usize.from(aFullCapeIndex), (*a.world[NECK]).translation, 7., 0.12);
   }
   var k = 0;
   while k < frames { a.full.outfit.step(&a.full.rig, &a.world, 1. / 60., Vec3(0.3, 0., 0.2), workers); k = k + 1; }
 }
 
-fn draw(device: &uni Device, st: &uni Stage, list: &uni DrawList, a: &uni Actor, dressed: bool) {
+fn draw(device: &mut Device, st: &mut Stage, list: &mut DrawList, a: &mut Actor, dressed: bool) {
   st.morpher.setWeights(&uni st.renderer, if dressed { a.copyFull } else { a.copyUnder }, &a.frame.weights);
   let mesh = st.morpher.mesh(if dressed { a.copyFull } else { a.copyUnder });
   list.addSkinned(mesh, a.skinMat, Mat4.identity(), a.mats.view());
@@ -506,7 +507,7 @@ fn draw(device: &uni Device, st: &uni Stage, list: &uni DrawList, a: &uni Actor,
     if a.capeView.len() > 0usize {
       let g = &a.full.outfit.garments[usize.from(a.full.capeIndex)];
       let neck = (*a.world[NECK]).translation;
-      drawFolded(&uni a.capeView[0usize], &uni st.renderer, device, g, list, neck, 16., 0.022, 0.55);
+      drawFolded(&mut a.capeView[0usize], &mut st.renderer, device, g, list, neck, 16., 0.022, 0.55);
     }
   } else {
     while i < a.underPieces.len() { list.addSkinned(*a.underPieces[i], *a.underMats[i], Mat4.identity(), a.mats.view()); i = i + 1usize; }
@@ -643,9 +644,9 @@ fn main(argc: i32, argv: **u8) i32 {
     actors[i].pose = standPose(&actors[i].body.skeleton);
     actors[i].rig.clearExpressions(0.01);
     if i == 0usize { actors[i].rig.express(EXPR_HAPPINESS, 0.25, 0.01); }
-    faceStep(&uni st, &uni actors[i], 20);
-    place(&uni actors[i], Vec3(*xs[i], 0., 0.), 0.);
-    settleCape(&uni actors[i], &uni workers, 150, true);
+    faceStep(&mut st, &mut actors[i], 20);
+    place(&mut actors[i], Vec3(*xs[i], 0., 0.), 0.);
+    settleCape(&mut actors[i], &mut workers, 150, true);
     i = i + 1usize;
   }
 
@@ -660,7 +661,7 @@ fn main(argc: i32, argv: **u8) i32 {
     while k < 4 {
       list.clear();
       floor(&uni list, &st);
-      draw(&uni device, &uni st, &uni list, &uni actors[av], true);
+      draw(&mut device, &mut st, &mut list, &mut actors[av], true);
       camera.fov = radians(20.);
       let at = Vec3(ax, h * 0.52, 0.);
       if k == 0 { camera.lookAt(Vec3(ax - 0.6, h * 0.55, -6.2), at, Vec3(0., 1., 0.)); }
@@ -687,14 +688,14 @@ fn main(argc: i32, argv: **u8) i32 {
     var sheet = Sheet.make(i32.from(SW), i32.from(SH));
     var row = 0;
     while row < 6 {
-      var ac = &uni actors[0usize];
+      var ac = &mut actors[0usize];
       setFaceRow(ac, row);
-      faceStep(&uni st, ac, 30);
-      if row == 5 { ac.rig.blinking = true; ac.rig.blinker.start(1.); faceStep(&uni st, ac, 6); ac.rig.blinking = false; }
+      faceStep(&mut st, ac, 30);
+      if row == 5 { ac.rig.blinking = true; ac.rig.blinker.start(1.); faceStep(&mut st, ac, 6); ac.rig.blinking = false; }
       place(ac, Vec3(0., 0., 0.), 0.);
       list.clear();
       floor(&uni list, &st);
-      draw(&uni device, &uni st, &uni list, ac, true);
+      draw(&mut device, &mut st, &mut list, ac, true);
       let eye = *ac.body.points[POINT_HEAD];
       camera.fov = radians(9.);
       camera.lookAt(eye + Vec3(-0.35, 0.02, -1.25), eye + Vec3(0., -0.045, 0.), Vec3(0., 1., 0.));
@@ -703,10 +704,10 @@ fn main(argc: i32, argv: **u8) i32 {
       row = row + 1;
     }
     sheet.save(&outDir, "11b-avatar-expressions");
-    setFaceRow(&uni actors[0usize], 0);
+    setFaceRow(&mut actors[0usize], 0);
     actors[0usize].rig.express(EXPR_HAPPINESS, 0.25, 0.01);
-    faceStep(&uni st, &uni actors[0usize], 30);
-    place(&uni actors[0usize], Vec3(*xs[0usize], 0., 0.), 0.);
+    faceStep(&mut st, &mut actors[0usize], 30);
+    place(&mut actors[0usize], Vec3(*xs[0usize], 0., 0.), 0.);
   }
   if mouthOnly { workers.stop(); return 0; }
 
@@ -719,14 +720,14 @@ fn main(argc: i32, argv: **u8) i32 {
     let yaw = if view == 1 || view == 4 { radians(-38.) } else if view == 2 { pi } else if view == 5 { radians(38.) } else { 0. };
     i = 0usize;
     while i < n {
-      place(&uni actors[i], Vec3(*xs[i], 0., 0.), yaw);
-      settleCape(&uni actors[i], &uni workers, 40, false);
+      place(&mut actors[i], Vec3(*xs[i], 0., 0.), yaw);
+      settleCape(&mut actors[i], &mut workers, 40, false);
       i = i + 1usize;
     }
     list.clear();
     floor(&uni list, &st);
     i = 0usize;
-    while i < n { draw(&uni device, &uni st, &uni list, &uni actors[i], true); i = i + 1usize; }
+    while i < n { draw(&mut device, &mut st, &mut list, &mut actors[i], true); i = i + 1usize; }
     camera.fov = radians(22.);
     camera.lookAt(Vec3(0., 1.05, -9.8), Vec3(0., 0.92, 0.), Vec3(0., 1., 0.));
     let px = shoot(&uni device, &uni st, &camera, &list, taaFrames);
@@ -743,11 +744,11 @@ fn main(argc: i32, argv: **u8) i32 {
   while view < 2 {
     let yaw = if view == 1 { radians(-90.) } else { 0. };
     i = 0usize;
-    while i < n { place(&uni actors[i], Vec3(*xs[i], 0., 0.), yaw); i = i + 1usize; }
+    while i < n { place(&mut actors[i], Vec3(*xs[i], 0., 0.), yaw); i = i + 1usize; }
     list.clear();
     floor(&uni list, &st);
     i = 0usize;
-    while i < n { draw(&uni device, &uni st, &uni list, &uni actors[i], false); i = i + 1usize; }
+    while i < n { draw(&mut device, &mut st, &mut list, &mut actors[i], false); i = i + 1usize; }
     camera.fov = radians(22.);
     camera.lookAt(Vec3(0., 1.05, -9.8), Vec3(0., 0.92, 0.), Vec3(0., 1., 0.));
     let px = shoot(&uni device, &uni st, &camera, &list, taaFrames);
@@ -763,7 +764,7 @@ fn main(argc: i32, argv: **u8) i32 {
     var barIdx = List[u32]();
     i = 0usize;
     while i < n {
-      place(&uni actors[i], Vec3(*xs[i], 0., 0.), 0.);
+      place(&mut actors[i], Vec3(*xs[i], 0., 0.), 0.);
       measureBars(&people[i].measures, *xs[i], &uni barPos, &uni barIdx);
       i = i + 1usize;
     }
@@ -777,7 +778,7 @@ fn main(argc: i32, argv: **u8) i32 {
     floor(&uni list, &st);
     list.add(hBars, st.barMat, Mat4.identity());
     i = 0usize;
-    while i < n { draw(&uni device, &uni st, &uni list, &uni actors[i], false); i = i + 1usize; }
+    while i < n { draw(&mut device, &mut st, &mut list, &mut actors[i], false); i = i + 1usize; }
     camera.projection = Orthogonal;
     camera.viewHeight = 1.0;
     // (the line-up is 5.5 m wide, the frame 3.6 at this height: two frames, the left half and the right)
@@ -805,10 +806,10 @@ fn main(argc: i32, argv: **u8) i32 {
     // mannequin, and the mannequin from its side
     list.add(hMq, woodMat, Mat4.fromTranslation(Vec3(-0.25, 0., 0.)));
     list.add(hMq, woodMat, Mat4.fromTrs(Vec3(-1.25, 0., 0.), Quat.angleAxis(radians(-90.), Vec3(0., 1., 0.)), Vec3(1., 1., 1.)));
-    place(&uni actors[3usize], Vec3(0.75, 0., 0.), 0.);
-    draw(&uni device, &uni st, &uni list, &uni actors[3usize], false);
-    place(&uni actors[0usize], Vec3(1.65, 0., 0.), 0.);
-    draw(&uni device, &uni st, &uni list, &uni actors[0usize], false);
+    place(&mut actors[3usize], Vec3(0.75, 0., 0.), 0.);
+    draw(&mut device, &mut st, &mut list, &mut actors[3usize], false);
+    place(&mut actors[0usize], Vec3(1.65, 0., 0.), 0.);
+    draw(&mut device, &mut st, &mut list, &mut actors[0usize], false);
     camera.projection = Orthogonal;
     camera.viewHeight = 1.0;
     camera.lookAt(Vec3(0.2, 0.98, -20.), Vec3(0.2, 0.98, 0.), Vec3(0., 1., 0.));
@@ -829,14 +830,14 @@ fn main(argc: i32, argv: **u8) i32 {
     while row < 6 {
       i = 0usize;
       while i < n {
-        var ac = &uni actors[i];
+        var ac = &mut actors[i];
         setFaceRow(ac, row);
-        faceStep(&uni st, ac, 30);
-        if row == 5 { ac.rig.blinking = true; ac.rig.blinker.start(1.); faceStep(&uni st, ac, 6); ac.rig.blinking = false; }
+        faceStep(&mut st, ac, 30);
+        if row == 5 { ac.rig.blinking = true; ac.rig.blinker.start(1.); faceStep(&mut st, ac, 6); ac.rig.blinking = false; }
         place(ac, Vec3(0., 0., 0.), 0.);
         list.clear();
         floor(&uni list, &st);
-        draw(&uni device, &uni st, &uni list, ac, true);
+        draw(&mut device, &mut st, &mut list, ac, true);
         let eye = *ac.body.points[POINT_HEAD];
         camera.fov = radians(13.);
         camera.lookAt(eye + Vec3(-0.30, 0.03, -1.05), eye + Vec3(0., -0.045, 0.), Vec3(0., 1., 0.));
@@ -854,7 +855,7 @@ fn main(argc: i32, argv: **u8) i32 {
       actors[i].rig.setUnit(AU_LIP_PUCKER, SIDE_BOTH, 0.);
       actors[i].rig.setUnit(AU_JAW_DROP, SIDE_BOTH, 0.);
       actors[i].rig.setUnit(AU_LIPS_PART, SIDE_BOTH, 0.);
-      faceStep(&uni st, &uni actors[i], 30);
+      faceStep(&mut st, &mut actors[i], 30);
       i = i + 1usize;
     }
   }
@@ -868,7 +869,7 @@ fn main(argc: i32, argv: **u8) i32 {
     let who = [0usize, 4usize];
     var r = 0usize;
     while r < 2usize {
-      var ac = &uni actors[who[r]];
+      var ac = &mut actors[who[r]];
       ac.walker = Walker.make(ac.body.measures.height, 7u32);
       ac.walker.hipSpan = hipHalfSpan(&ac.body.measures) / ac.body.measures.height;
       var z = 0.f;
@@ -880,13 +881,13 @@ fn main(argc: i32, argv: **u8) i32 {
       var shot = 0;
       while shot < 8 {
         z = z - speed * dt;
-        ac.walker.update(&ac.body.skeleton, &uni ac.pose, &uni models, Vec3(0., 0., z), 0., speed, 0., true, &ground, dt);
+        ac.walker.update(&ac.body.skeleton, &mut ac.pose, &mut models, Vec3(0., 0., z), 0., speed, 0., true, &ground, dt);
         place(ac, Vec3(0., 0., z), 0.);
-        if frame == 0 { settleCape(ac, &uni workers, 60, true); } else { settleCape(ac, &uni workers, 1, false); }
+        if frame == 0 { settleCape(ac, &mut workers, 60, true); } else { settleCape(ac, &mut workers, 1, false); }
         if frame >= 90 && (frame - 90) % 5 == 0 {
           list.clear();
           floor(&uni list, &st);
-          draw(&uni device, &uni st, &uni list, ac, true);
+          draw(&mut device, &mut st, &mut list, ac, true);
           camera.fov = radians(26.);
           let hh = ac.body.measures.height;
           camera.lookAt(Vec3(-4.6, hh * 0.55, z - 0.6), Vec3(0., hh * 0.5, z), Vec3(0., 1., 0.));
@@ -910,7 +911,7 @@ fn main(argc: i32, argv: **u8) i32 {
     let who = [3usize, 6usize];
     var r = 0usize;
     while r < 2usize {
-      var ac = &uni actors[who[r]];
+      var ac = &mut actors[who[r]];
       let seat = Seat.chair(Vec3(0., 0.45, 0.35), 0., 0.45);
       let feet = seatFeet(&seat, &ac.body.skeleton);
       let phases = [0.f, 0.3, 0.55, 0.8, 1.0, 0.45];
@@ -922,7 +923,7 @@ fn main(argc: i32, argv: **u8) i32 {
         list.clear();
         floor(&uni list, &st);
         chair(&uni list, &st, &seat);
-        draw(&uni device, &uni st, &uni list, ac, true);
+        draw(&mut device, &mut st, &mut list, ac, true);
         camera.fov = radians(30.);
         camera.lookAt(Vec3(-3.0, 1.0, -0.9), Vec3(0., 0.75, 0.2), Vec3(0., 1., 0.));
         let px = shoot(&uni device, &uni st, &camera, &list, taaFrames);
@@ -940,18 +941,18 @@ fn main(argc: i32, argv: **u8) i32 {
     resize(&uni device, &uni st, SW, SH);
     let seatA = Seat.chair(Vec3(-0.35, 0.43, 0.30), 0., 0.43);
     let seatB = Seat.chair(Vec3(0.40, 0.43, 0.30), 0., 0.43);
-    var ac = &uni actors[5usize];
+    var ac = &mut actors[5usize];
     ac.pose = sitPose(&ac.body.skeleton, &seatA, 1., true);
     place(ac, seatFeet(&seatA, &ac.body.skeleton), 0.);
-    var bc = &uni actors[1usize];
+    var bc = &mut actors[1usize];
     bc.pose = sitPose(&bc.body.skeleton, &seatB, 1., true);
     place(bc, seatFeet(&seatB, &bc.body.skeleton), 0.);
-    settleCape(bc, &uni workers, 60, true);
+    settleCape(bc, &mut workers, 60, true);
     list.clear();
     floor(&uni list, &st);
     bench(&uni list, &st, Vec3(0., 0.43, 0.30), 1.8);
-    draw(&uni device, &uni st, &uni list, &uni actors[5usize], true);
-    draw(&uni device, &uni st, &uni list, &uni actors[1usize], true);
+    draw(&mut device, &mut st, &mut list, &mut actors[5usize], true);
+    draw(&mut device, &mut st, &mut list, &mut actors[1usize], true);
     camera.fov = radians(26.);
     camera.lookAt(Vec3(-1.6, 1.25, -3.4), Vec3(0., 0.75, 0.2), Vec3(0., 1., 0.));
     let px = shoot(&uni device, &uni st, &camera, &list, taaFrames);
@@ -971,19 +972,19 @@ fn main(argc: i32, argv: **u8) i32 {
     let who = [0usize, 3usize];
     var r = 0usize;
     while r < 2usize {
-      var ac = &uni actors[who[r]];
+      var ac = &mut actors[who[r]];
       let times = [0.0f, 0.3, 0.6, 0.75, 0.9, 1.05];
       var k = 0usize;
       while k < 6usize {
         ac.pose = hailPose(&ac.body.skeleton, times[k]);
         ac.rig.clearExpressions(0.01);
         ac.rig.express(EXPR_HAPPINESS, 0.6, 0.01);
-        faceStep(&uni st, ac, 20);
+        faceStep(&mut st, ac, 20);
         place(ac, Vec3(0., 0., 0.), 0.);
-        settleCape(ac, &uni workers, if k == 0usize { 60 } else { 10 }, k == 0usize);
+        settleCape(ac, &mut workers, if k == 0usize { 60 } else { 10 }, k == 0usize);
         list.clear();
         floor(&uni list, &st);
-        draw(&uni device, &uni st, &uni list, ac, true);
+        draw(&mut device, &mut st, &mut list, ac, true);
         camera.fov = radians(28.);
         let hh = ac.body.measures.height;
         camera.lookAt(Vec3(-1.4, hh * 0.62, -3.4), Vec3(0., hh * 0.62, 0.), Vec3(0., 1., 0.));
@@ -993,7 +994,7 @@ fn main(argc: i32, argv: **u8) i32 {
       }
       ac.pose = standPose(&ac.body.skeleton);
       ac.rig.clearExpressions(0.01);
-      faceStep(&uni st, ac, 30);
+      faceStep(&mut st, ac, 30);
       r = r + 1usize;
     }
     sheet.save(&outDir, "15-hail");
@@ -1006,14 +1007,14 @@ fn main(argc: i32, argv: **u8) i32 {
     i = 0usize;
     while i < n {
       actors[i].pose = standPose(&actors[i].body.skeleton);
-      place(&uni actors[i], Vec3(*xs[i], 0., 0.), 0.);
-      settleCape(&uni actors[i], &uni workers, 90, true);
+      place(&mut actors[i], Vec3(*xs[i], 0., 0.), 0.);
+      settleCape(&mut actors[i], &mut workers, 90, true);
       i = i + 1usize;
     }
     list.clear();
     floor(&uni list, &st);
     i = 0usize;
-    while i < n { draw(&uni device, &uni st, &uni list, &uni actors[i], true); i = i + 1usize; }
+    while i < n { draw(&mut device, &mut st, &mut list, &mut actors[i], true); i = i + 1usize; }
     camera.fov = radians(22.);
     camera.lookAt(Vec3(0., 1.05, -9.8), Vec3(0., 0.92, 0.), Vec3(0., 1., 0.));
     let px = shoot(&uni device, &uni st, &camera, &list, taaFrames);
