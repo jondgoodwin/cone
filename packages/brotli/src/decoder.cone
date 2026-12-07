@@ -57,7 +57,7 @@ struct Cat is Default {
   }
 
   // The next block: its type, then its count
-  fn next(self: &uni, bi: &uni BitIn, tab: &Array[u32]) {
+  fn next(self: &mut, bi: &mut BitIn, tab: &Array[u32]) {
     let s = readSym(bi, tab, typeBase);
     var t = if s == 0usize {prev} else if s == 1usize {cur + 1u32} else {u32.from(s) - 2u32};
     if t >= n { t = t - n; }
@@ -67,7 +67,7 @@ struct Cat is Default {
   }
 }
 
-fn readBlockCount(bi: &uni BitIn, tab: &Array[u32], base: usize) u32 {
+fn readBlockCount(bi: &mut BitIn, tab: &Array[u32], base: usize) u32 {
   let s = readSym(bi, tab, base);
   blockLenBase[s] + bi.getBits(u32.from(blockLenBits[s]))
 }
@@ -170,7 +170,7 @@ struct Dec is Default {
   npostfix: u32;
   ndirect: u32;
 
-  fn fail(self: &uni, code: u32, reason: &str) {
+  fn fail(self: &mut, code: u32, reason: &str) {
     if errCode == ErrNone {
       // Whatever looked wrong after bits were taken past the end of the input may be the zeros' doing
       errCode = if bi.overrun() {ErrTruncated} else {code};
@@ -181,7 +181,7 @@ struct Dec is Default {
   }
 
   // The next block-type or tree-count number of a meta-block header (section 9.2): 1 to 256
-  fn varLen(self: &uni) u32 {
+  fn varLen(self: &mut) u32 {
     if bi.getBits(1u32) == 0u32 { return 1u32; }
     let n = bi.getBits(3u32);
     if n == 0u32 { return 2u32; }
@@ -191,7 +191,7 @@ struct Dec is Default {
 
   // Reads a prefix code over 'alphabet' symbols (section 3) into the tables; answers its base, or NoTable after
   // a failure
-  fn readPrefix(self: &uni, alphabet: usize) usize {
+  fn readPrefix(self: &mut, alphabet: usize) usize {
     let hskip = bi.getBits(2u32);
     lens.clear();
     lens.resize(alphabet, 0u8);
@@ -234,7 +234,7 @@ struct Dec is Default {
         lens.set(usize.from(*syms[2usize]), 3u8);
         lens.set(usize.from(*syms[3usize]), 3u8);
       }
-      let r = build(&uni bld, &uni tab, lens.view(), alphabet);
+      let r = build(&mut bld, &mut tab, lens.view(), alphabet);
       if r == NoTable { self.fail(ErrTable, "a simple prefix code is not valid"); }
       return r;
     }
@@ -264,7 +264,7 @@ struct Dec is Default {
       return NoTable;
     }
     let mark = tab.len();
-    let cb = build(&uni bld, &uni tab, clens.view(), 18usize);
+    let cb = build(&mut bld, &mut tab, clens.view(), 18usize);
     if cb == NoTable {
       self.fail(ErrTable, "the code-length code is not a valid prefix code");
       return NoTable;
@@ -275,7 +275,7 @@ struct Dec is Default {
     var repeatLen = 0u8;
     var sp = 32768i32;
     while symbol < alphabet && sp > 0i32 {
-      let s = readSym(&uni bi, tab.view(), cb);
+      let s = readSym(&mut bi, tab.view(), cb);
       if s < 16usize {
         repeat = 0u32;
         if s != 0usize {
@@ -313,13 +313,13 @@ struct Dec is Default {
       self.fail(ErrTable, "the code lengths do not make a complete prefix code");
       return NoTable;
     }
-    let r = build(&uni bld, &uni tab, lens.view(), alphabet);
+    let r = build(&mut bld, &mut tab, lens.view(), alphabet);
     if r == NoTable { self.fail(ErrTable, "the code lengths do not make a prefix code"); }
     r
   }
 
   // A context map of 'size' entries over 'nTrees' trees (section 7.3), into 'cmap'
-  fn readContextMap(self: &uni, size: usize, nTrees: usize) bool {
+  fn readContextMap(self: &mut, size: usize, nTrees: usize) bool {
     cmap.clear();
     var rleMax = 0u32;
     if bi.getBits(1u32) == 1u32 { rleMax = bi.getBits(4u32) + 1u32; }
@@ -327,7 +327,7 @@ struct Dec is Default {
     let base = self.readPrefix(nTrees + usize.from(rleMax));
     if base == NoTable { return false; }
     while cmap.len() < size {
-      let s = u32.from(readSym(&uni bi, tab.view(), base));
+      let s = u32.from(readSym(&mut bi, tab.view(), base));
       if s == 0u32 {
         cmap.push(0u8);
       } else if s <= rleMax {
@@ -370,7 +370,7 @@ struct Dec is Default {
 
   // Reads the type count, the block-switch codes and the first block count of one category (section 9.2); a
   // category of one type has no codes. Check 'errCode' after it.
-  fn readCategory(self: &uni) Cat {
+  fn readCategory(self: &mut) Cat {
     var c = Cat();
     c.n = self.varLen();
     c.cur = 0u32;
@@ -381,7 +381,7 @@ struct Dec is Default {
       if c.typeBase == NoTable { return c; }
       c.cntBase = self.readPrefix(26usize);
       if c.cntBase == NoTable { return c; }
-      c.left = readBlockCount(&uni bi, tab.view(), c.cntBase);
+      c.left = readBlockCount(&mut bi, tab.view(), c.cntBase);
     }
     if bi.overrun() {
       self.fail(ErrTruncated, "the input ends inside a meta-block header");
@@ -390,7 +390,7 @@ struct Dec is Default {
   }
 
   // The stream header: the window size (section 9.1). false on a failure.
-  fn streamHeader(self: &uni) bool {
+  fn streamHeader(self: &mut) bool {
     var wb = 16u32;
     if bi.getBits(1u32) == 1u32 {
       let n = bi.getBits(3u32);
@@ -425,7 +425,7 @@ struct Dec is Default {
   // After a unit read from the input: 0 if it stands; 1 if it ran past the input and more input may come, so it
   // is to be put back (the failure it may have recorded is wiped); 2 if the stream has failed (a failure with
   // bits really present, or a unit that ran past the end of input that is finished)
-  fn check(self: &uni, why: &str) u32 {
+  fn check(self: &mut, why: &str) u32 {
     if errCode != ErrNone {
       if errCode == ErrTruncated && !finished {
         self.clearFail();
@@ -443,14 +443,14 @@ struct Dec is Default {
     0u32
   }
 
-  fn clearFail(self: &uni) {
+  fn clearFail(self: &mut) {
     errCode = ErrNone;
     errAt = 0usize;
     errReason = String();
   }
 
   // The input ran out where more is needed: wait for more, or if there is no more, fail
-  fn starve(self: &uni, why: &str) Status {
+  fn starve(self: &mut, why: &str) Status {
     if finished {
       self.fail(ErrTruncated, why);
       return Status.Failed;
@@ -459,12 +459,12 @@ struct Dec is Default {
   }
 
   // The stream header, as a unit
-  fn headUnit(self: &uni) Status {
+  fn headUnit(self: &mut) Status {
     let s = takeBits(&bi);
     let ok = self.streamHeader();
     let c = self.check("the stream is empty");
     if c == 1u32 {
-      goBackBits(&uni bi, &s);
+      goBackBits(&mut bi, &s);
       return Status.NeedInput;
     }
     if c == 2u32 || !ok { return Status.Failed; }
@@ -475,7 +475,7 @@ struct Dec is Default {
   // A meta-block header, as one unit: put back whole when the input runs out inside it, and tried again only
   // when the held input has at least doubled (or the input is finished), so that a header fed a byte at a
   // time is parsed O(log n) times, O(n) bytes of work in all, and not once per byte
-  fn metaUnit(self: &uni) Status {
+  fn metaUnit(self: &mut) Status {
     let startByte = bi.pos - usize.from(bi.nbits / 8u32);
     let held = if bi.inp.len() > startByte {bi.inp.len() - startByte} else {0usize};
     if !finished && held < hdrTry { return Status.NeedInput; }
@@ -484,7 +484,7 @@ struct Dec is Default {
     let ok = self.metaHeader();
     let c = self.check("the input ends inside a meta-block header");
     if c == 1u32 {
-      goBackBits(&uni bi, &s);
+      goBackBits(&mut bi, &s);
       hdrTry = if held == 0usize {1usize} else {held * 2usize};
       return Status.NeedInput;
     }
@@ -497,7 +497,7 @@ struct Dec is Default {
 
   // The stream's end: the padding bits of the last byte must be zero; the whole bytes the buffer holds are
   // handed back to the input
-  fn closeBits(self: &uni) Status {
+  fn closeBits(self: &mut) Status {
     if !bi.alignZero() {
       self.fail(ErrHeader, "the padding bits after the last meta-block are not zero");
       return Status.Failed;
@@ -508,14 +508,14 @@ struct Dec is Default {
   }
 
   // After a meta-block: the next header, or the end
-  fn blockDone(self: &uni) Status {
+  fn blockDone(self: &mut) Status {
     if isLast { return self.closeBits(); }
     stage = StMeta;
     Status.Done
   }
 
   // One meta-block header (section 9.2) into the fields; false on a failure. 'nextStage' says what follows it.
-  fn metaHeader(self: &uni) bool {
+  fn metaHeader(self: &mut) bool {
     isLast = bi.getBits(1u32) == 1u32;
     if isLast && bi.getBits(1u32) == 1u32 {
       nextStage = StEnd;
@@ -646,13 +646,13 @@ struct Dec is Default {
 
   // Up to 'n' literals of the command in hand, written to the output. Answers how many were made: fewer than
   // 'n' only when the input ran out inside a literal, which was put back ('starved' is then set).
-  fn literals(self: &uni, n: usize) usize {
+  fn literals(self: &mut, n: usize) usize {
     out.reserve(n + 64usize);
     let ol = out.len();
     var p1 = if ol > 0usize {*out[ol - 1usize]} else {0u8};
     var p2 = if ol > 1usize {*out[ol - 2usize]} else {0u8};
     // The room was reserved, so the bytes are written in place and given to the list once, after the run
-    let bp = out.viewUni() as *u8;
+    let bp = out.viewMut() as *u8;
     let tv = tab.view();
     let mv = modes.view();
     let cv = cmapL.view();
@@ -663,12 +663,12 @@ struct Dec is Default {
       // cover a block switch and a literal, so no zeros can be read and nothing is checked.
       let near = bi.pos + 32usize > bi.inp.len();
       if near { s = takeSnap(&bi, &cl); }
-      if cl.left == 0u32 { cl.next(&uni bi, tv); }
+      if cl.left == 0u32 { cl.next(&mut bi, tv); }
       cl.left = cl.left - 1u32;
       let ctx = literalContext(mv[usize.from(cl.cur)], p1, p2);
-      let b = u8.from(readSym(&uni bi, tv, usize.from(cv[usize.from(cl.cur) * 64usize + ctx])));
+      let b = u8.from(readSym(&mut bi, tv, usize.from(cv[usize.from(cl.cur) * 64usize + ctx])));
       if near && bi.overrun() {
-        goBack(&uni bi, &uni cl, &s);
+        goBack(&mut bi, &mut cl, &s);
         starved = true;
         break;
       }
@@ -677,7 +677,7 @@ struct Dec is Default {
       p1 = b;
       k = k + 1usize;
     }
-    commit(&uni out, ol, k);
+    commit(&mut out, ol, k);
     k
   }
 
@@ -686,14 +686,14 @@ struct Dec is Default {
   // insert-and-copy symbol), its literals (a run, which goes on where it stopped), its distance, and its copy
   // (which also goes on where it stopped, as does a dictionary word). A unit that runs past the input is put
   // back whole.
-  fn commands(self: &uni, room: &uni usize) Status {
+  fn commands(self: &mut, room: &mut usize) Status {
     while true {
       if phase == PhStart {
         if remaining == 0usize { return Status.Done; }
         let s = takeSnap(&bi, &ci);
-        if ci.left == 0u32 { ci.next(&uni bi, tab.view()); }
+        if ci.left == 0u32 { ci.next(&mut bi, tab.view()); }
         ci.left = ci.left - 1u32;
-        let sym = readSym(&uni bi, tab.view(), usize.from(*cmdBase[usize.from(ci.cur)]));
+        let sym = readSym(&mut bi, tab.view(), usize.from(*cmdBase[usize.from(ci.cur)]));
         let cell = sym >> 6usize;
         let ic = usize.from(cellInsert[cell]) + ((sym >> 3usize) & 7usize);
         let cc = usize.from(cellCopy[cell]) + (sym & 7usize);
@@ -704,7 +704,7 @@ struct Dec is Default {
         }
         let c = self.check("the input ends inside the commands");
         if c == 1u32 {
-          goBack(&uni bi, &uni ci, &s);
+          goBack(&mut bi, &mut ci, &s);
           return Status.NeedInput;
         }
         if c == 2u32 { return Status.Failed; }
@@ -734,10 +734,10 @@ struct Dec is Default {
         var dist = r0;
         var dcode = 0usize;
         if cmdSym >= 128usize {
-          if cd.left == 0u32 { cd.next(&uni bi, tab.view()); }
+          if cd.left == 0u32 { cd.next(&mut bi, tab.view()); }
           cd.left = cd.left - 1u32;
           let dctx = if copyLen > 4usize {3usize} else {copyLen - 2usize};
-          dcode = readSym(&uni bi, tab.view(), usize.from(*cmapD[usize.from(cd.cur) * 4usize + dctx]));
+          dcode = readSym(&mut bi, tab.view(), usize.from(*cmapD[usize.from(cd.cur) * 4usize + dctx]));
           if dcode < 16usize {
             if dcode < 4usize {
               dist = if dcode == 0usize {r0} else if dcode == 1usize {r1} else if dcode == 2usize {r2} else {r3};
@@ -765,7 +765,7 @@ struct Dec is Default {
         }
         let c = self.check("the input ends inside the commands");
         if c == 1u32 {
-          goBack(&uni bi, &uni cd, &s);
+          goBack(&mut bi, &mut cd, &s);
           return Status.NeedInput;
         }
         if c == 2u32 { return Status.Failed; }
@@ -811,8 +811,8 @@ struct Dec is Default {
         let n = if copyLeft < *room {copyLeft} else {*room};
         out.reserve(n + 64usize);
         let at = out.len();
-        wideMatch(out.viewUni() as *u8, at, at - copyDist, n);
-        commit(&uni out, at, n);
+        wideMatch(out.viewMut() as *u8, at, at - copyDist, n);
+        commit(&mut out, at, n);
         copyLeft = copyLeft - n;
         remaining = remaining - n;
         outTotal = outTotal + n;
@@ -835,7 +835,7 @@ struct Dec is Default {
 
   // Makes the word of 'len' bytes at 'index' with transform 'tid' in 'word'; answers its length, or NoTable if
   // it is longer than 'room'
-  fn dictWord(self: &uni, len: usize, index: usize, tid: usize, room: usize) usize {
+  fn dictWord(self: &mut, len: usize, index: usize, tid: usize, room: usize) usize {
     if dict.len() == 0usize {
       dict.reserve(122784usize);
       dictOff.clear();
@@ -877,7 +877,7 @@ struct Dec is Default {
   }
 
   // The case change of section 8 at byte 'p' of the 'n' bytes at word[start]; answers the bytes it covers
-  fn ferment(self: &uni, start: usize, n: usize, p: usize) usize {
+  fn ferment(self: &mut, start: usize, n: usize, p: usize) usize {
     let c = *word[start + p];
     if c < 192u8 {
       if c >= 97u8 && c <= 122u8 { word.set(start + p, c ^ 32u8); }
@@ -892,7 +892,7 @@ struct Dec is Default {
   }
 
   // Bytes of a stored or a metadata meta-block: as many as the input and (stored) the room allow
-  fn bytes(self: &uni, room: &uni usize, keep: bool) Status {
+  fn bytes(self: &mut, room: &mut usize, keep: bool) Status {
     let avail = bi.inp.len() - bi.pos;
     var n = if remaining < avail {remaining} else {avail};
     if keep {
@@ -910,7 +910,7 @@ struct Dec is Default {
 
   // Runs the stream as far as the input and 'max' bytes of output allow: Done at its end, NeedInput, MoreOutput
   // or Failed
-  fn advance(self: &uni, max: usize) Status {
+  fn advance(self: &mut, max: usize) Status {
     var room = max;
     while true {
       var s = Status.Done;
@@ -953,14 +953,14 @@ fn takeSnap(bi: &BitIn, c: &Cat) Snap {
 }
 
 // Back to a position: the bit reader, with the zeros it loaded past the input given back
-fn goBackBits(bi: &uni BitIn, s: &Snap) {
+fn goBackBits(bi: &mut BitIn, s: &Snap) {
   bi.pos = s.pos;
   bi.bits = s.bits;
   bi.nbits = s.nbits;
   bi.unpad();
 }
 
-fn goBack(bi: &uni BitIn, c: &uni Cat, s: &Snap) {
+fn goBack(bi: &mut BitIn, c: &mut Cat, s: &Snap) {
   goBackBits(bi, s);
   c.cur = s.cur;
   c.prev = s.prev;

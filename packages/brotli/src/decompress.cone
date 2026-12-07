@@ -79,7 +79,7 @@ pub struct Decompressor {
   // pull until NeedInput before feeding the next, or the input piles up. The input held is in pool buffers, so
   // held input past about the pool's bound fails the stream with TooLarge rather than panicking; feeding in
   // pieces and pulling between keeps the held input small. After a failure, feed does nothing.
-  pub fn feed(self: &uni, chunk: &Array[u8]) {
+  pub fn feed(self: &mut, chunk: &Array[u8]) {
     if failed { return; }
     // The room left in the last segment first, then buffers of at most 1 MiB for the rest
     var at = rd.appendLast(chunk);
@@ -105,7 +105,7 @@ pub struct Decompressor {
 
   // Says that no more input will come: what is still waiting in the decoder is decoded, and a stream that is not
   // complete is then a Truncated failure
-  pub fn finish(self: &uni) { d.finished = true; }
+  pub fn finish(self: &mut) { d.finished = true; }
 
   // Why the stream failed; meaningful once a pull answered Failed
   pub fn error(self: &) &BrotliError { &err }
@@ -145,7 +145,7 @@ pub struct Decompressor {
   // and lengthening 'out' by them, and answers what it is waiting for: NeedInput (all input used), MoreOutput
   // (the room came first), Done, or Failed (and the decompressor stays failed). Anything pulled before a
   // failure has been delivered and is good.
-  pub fn pullBuf overload pull(self: &uni, out: &uni IoBuf) Status {
+  pub fn pullBuf overload pull(self: &mut, out: &mut IoBuf) Status {
     if failed { return Status.Failed; }
     self.drain();
     let s = d.advance(out.room());
@@ -163,7 +163,7 @@ pub struct Decompressor {
   }
 
   // Moves the fed input from its pool buffers to the decoder's own list, which the bit reader needs in one piece
-  fn drain(self: &uni) {
+  fn drain(self: &mut) {
     while rd.len() > 0usize {
       var n = rd.contiguousLen();
       if n == 0usize { n = rd.len(); }
@@ -177,7 +177,7 @@ pub struct Decompressor {
 
   // The output is kept for matches back over the window: the history is trimmed to the window when it has grown
   // a quarter of a window (and 64 KiB) past it, so memory is the window plus that and one pull's output
-  fn trim(self: &uni) {
+  fn trim(self: &mut) {
     if d.retain { return; }
     let slack = d.window / 4usize + 65536usize;
     if d.out.len() >= d.window + slack && d.mark == d.out.len() {
@@ -189,7 +189,7 @@ pub struct Decompressor {
   }
 
   // Drops the front of the held input that is used, when that is at least half of it
-  fn dropUsed(self: &uni) {
+  fn dropUsed(self: &mut) {
     if failed {
       d.bi.inp = List[u8]();
       d.bi.pos = 0usize;

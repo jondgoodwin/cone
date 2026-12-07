@@ -37,14 +37,14 @@ pub struct Writer {
     *self = Writer(opts, String(), List[OpenFrame](), false, false, JsonError.none());
   }
 
-  fn fail(self: &uni, kind: ErrorKind, reason: &str) {
+  fn fail(self: &mut, kind: ErrorKind, reason: &str) {
     if self.failed { return; }
     self.failed = true;
     self.err = JsonError(kind, 0usize, 0u32, 0u32, String.from(reason));
   }
 
   // A new line and the indentation for depth levels, when indenting
-  fn lineBreak(self: &uni, depth: usize) {
+  fn lineBreak(self: &mut, depth: usize) {
     if self.opts.indent == 0usize { return; }
     self.out.appendByte('\n');
     var n = depth * self.opts.indent;
@@ -65,7 +65,7 @@ pub struct Writer {
   // 'beforeValue', except that a comma owed with no indentation is not written: 0 when no
   // value belongs here, 1 when one does, 2 when one does and its comma is still to be written.
   // A value that writes the comma along with its first bytes saves a call.
-  fn lead(self: &uni) usize {
+  fn lead(self: &mut) usize {
     if self.failed { return 0usize; }
     if self.open.len() == 0usize {
       if self.wrote {
@@ -100,7 +100,7 @@ pub struct Writer {
     self.open.push(OpenFrame(true, 0usize, false));
   }
 
-  pub fn beginArray(self: &uni) {
+  pub fn beginArray(self: &mut) {
     let r = self.lead();
     if r == 0usize { return; }
     self.out.append(if r == 2usize { ",[" } else { "[" });
@@ -109,9 +109,9 @@ pub struct Writer {
 
   pub fn endObject(self: &uni) { self.end(true); }
 
-  pub fn endArray(self: &uni) { self.end(false); }
+  pub fn endArray(self: &mut) { self.end(false); }
 
-  fn end(self: &uni, isObject: bool) {
+  fn end(self: &mut, isObject: bool) {
     if self.failed { return; }
     if self.open.len() == 0usize || self.open[self.open.len() - 1usize].isObject != isObject {
       if isObject { self.fail(ErrorKind.WriteOrder, "endObject with no object open"); }
@@ -130,7 +130,7 @@ pub struct Writer {
   }
 
   // An object's next name
-  pub fn key(self: &uni, name: &str) {
+  pub fn key(self: &mut, name: &str) {
     if self.failed { return; }
     if self.open.len() == 0usize || !self.open[self.open.len() - 1usize].isObject {
       self.fail(ErrorKind.WriteOrder, "a key was written outside an object");
@@ -159,8 +159,8 @@ pub struct Writer {
   fn quoted(self: &uni, s: &Array[u8]) bool { self.quotedWith(s, "\"", "\"") }
 
   // The same, with the text that opens it and the text that closes it
-  fn quotedWith(self: &uni, s: &Array[u8], open: &str, close: &str) bool {
-    match appendQuoted(&uni self.out, s, self.opts.asciiOnly, open, close) {
+  fn quotedWith(self: &mut, s: &Array[u8], open: &str, close: &str) bool {
+    match appendQuoted(&mut self.out, s, self.opts.asciiOnly, open, close) {
       case let Some(at) {
         var m = String.from("a string is not valid UTF-8 at its byte ");
         m.appendUInt(u64.from(at));
@@ -171,7 +171,7 @@ pub struct Writer {
     }
   }
 
-  pub fn string(self: &uni, s: &str) {
+  pub fn string(self: &mut, s: &str) {
     let r = self.lead();
     if r == 0usize { return; }
     self.quotedWith(s, if r == 2usize { ",\"" } else { "\"" }, "\"");
@@ -194,10 +194,10 @@ pub struct Writer {
     appendDecimal(&uni self.out, r == 2usize, n < 0i64, if n < 0i64 { 0u64 - u64.from(n) } else { u64.from(n) });
   }
 
-  pub fn uint(self: &uni, n: u64) {
+  pub fn uint(self: &mut, n: u64) {
     let r = self.lead();
     if r == 0usize { return; }
-    appendDecimal(&uni self.out, r == 2usize, false, n);
+    appendDecimal(&mut self.out, r == 2usize, false, n);
   }
 
   // x in the shortest text that reads back as x. NaN and infinity fail.
@@ -297,7 +297,7 @@ let escapeKind: Array[u8, 256] = [
 // colon along with it when there is one), appended to out. None when it is written;
 // Some(offset) of the first byte that is not well-formed UTF-8, with out
 // holding whatever was written before it.
-fn appendQuoted(out: &uni String, s: &Array[u8], ascii: bool, open: &str, close: &str) Option[usize] {
+fn appendQuoted(out: &mut String, s: &Array[u8], ascii: bool, open: &str, close: &str) Option[usize] {
   out.append(open);
   var i = 0usize;
   // The bytes from 'from' up to i are written as they are, and not yet appended: a run
@@ -378,7 +378,7 @@ fn appendQuoted(out: &uni String, s: &Array[u8], ascii: bool, open: &str, close:
 
 // The decimal text of a magnitude, with a '-' before it when negative, appended with one call:
 // the digits are set down from the right end of a small array
-fn appendDecimal(out: &uni String, comma: bool, negative: bool, magnitude: u64) {
+fn appendDecimal(out: &mut String, comma: bool, negative: bool, magnitude: u64) {
   var digits = Array[u8, 22]() <- fill 0u8;
   var at = 22usize;
   var rest = magnitude;
@@ -403,7 +403,7 @@ fn appendDecimal(out: &uni String, comma: bool, negative: bool, magnitude: u64) 
 // The bytes of b from 'from' up to 'to', appended. 'String.appendBytes' stores in place only
 // up to 8 bytes (and copies a block past that, which costs more than a short run is worth), so a
 // run of up to 24 goes in as pieces of 8.
-fn appendRun(out: &uni String, b: &Array[u8], from: usize, to: usize) {
+fn appendRun(out: &mut String, b: &Array[u8], from: usize, to: usize) {
   var p = from;
   if to - from <= 24usize {
     while to - p > 8usize {

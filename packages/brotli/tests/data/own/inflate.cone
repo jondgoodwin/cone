@@ -26,7 +26,7 @@
 // room it reserved: 'appendSlice' of exactly those bytes (a copy of them onto
 // themselves, a block move, where growing the list by 'resize' or 'push'
 // writes a byte at a time)
-fn commit(hist: &uni List[u8], at: usize, n: usize) {
+fn commit(hist: &mut List[u8], at: usize, n: usize) {
   let p = hist.viewMut() as *u8;
   hist.appendSlice(mem.sliceFromParts[u8](p + at, n));
 }
@@ -97,7 +97,7 @@ struct BitIn {
   nbits: u32;
 
   // Top up the bit buffer to at least 57 bits
-  fn refill(self: &uni) {
+  fn refill(self: &mut) {
     // Eight bytes at once while the input has them: the whole bytes that fit
     // (the same ones the loop below would take one at a time)
     if pos + 8usize <= rd.len() {
@@ -128,7 +128,7 @@ struct BitIn {
   }
 
   // Take n (0 to 32) bits
-  fn getBits(self: &uni, n: u32) u32 {
+  fn getBits(self: &mut, n: u32) u32 {
     if nbits < n { self.refill(); }
     let v = u32.from(bits & ((1u64 << u64.from(n)) - 1u64));
     bits = bits >> u64.from(n);
@@ -149,7 +149,7 @@ struct BitIn {
   }
 
   // Give back the zeros loaded past the end of the input and not taken
-  fn unpad(self: &uni) {
+  fn unpad(self: &mut) {
     if pos > rd.len() {
       let padBits = u32.from(pos - rd.len()) * 8u32;
       nbits = nbits - padBits;
@@ -160,7 +160,7 @@ struct BitIn {
 
   // Drop the bits of a partly used byte and hand the whole bytes the buffer
   // holds back to the input: 'pos' is then the next byte not used
-  fn sync(self: &uni) {
+  fn sync(self: &mut) {
     let part = nbits % 8u32;
     pos = pos - usize.from((nbits - part) / 8u32);
     bits = 0u64;
@@ -308,7 +308,7 @@ pub struct Inflater {
   // input past about the pool's bound fails the stream with TooLarge rather
   // than panicking; feeding in pieces and pulling between
   // keeps the held input small. After a failure, feed does nothing.
-  pub fn feed(self: &uni, chunk: &Array[u8]) {
+  pub fn feed(self: &mut, chunk: &Array[u8]) {
     if failed { return; }
     // The room left in the last segment first, then buffers of at most 1 MiB for the rest
     var at = bi.rd.appendLast(chunk);
@@ -400,7 +400,7 @@ pub struct Inflater {
 
   // -------- the stages --------
 
-  fn fail(self: &uni, kind: ErrorKind, reason: &str) {
+  fn fail(self: &mut, kind: ErrorKind, reason: &str) {
     if failed { return; }
     failed = true;
     err = DeflateError.make(kind, self.totalIn(), reason);
@@ -417,7 +417,7 @@ pub struct Inflater {
   }
 
   // Runs the stages as far as the input and 'max' bytes of output allow
-  fn advance(self: &uni, max: usize) Status {
+  fn advance(self: &mut, max: usize) Status {
     var room = max;
     var result: Status = Status.Done;
     while true {
