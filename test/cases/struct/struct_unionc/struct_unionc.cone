@@ -21,7 +21,7 @@ unionc Floats {
 }
 
 // Size 12 (the 9 bytes rounded to u32's alignment of 4)
-struct Bytes9 { pub b: [9] u8; }
+struct Bytes9 { pub b: Array[u8, 9]; }
 unionc Odd {
   pub bytes: Bytes9;
   pub word: u32;
@@ -30,7 +30,7 @@ unionc Odd {
 // 16 bytes, as vulkan's VkClearValue
 struct Depth { pub depth: f32; pub stencil: u32; }
 unionc Clear {
-  pub color: [4] f32;
+  pub color: Array[f32, 4];
   pub depth: Depth;
 
   pub fn red(self: &) f32 { trust { self.color[0] } }
@@ -49,42 +49,47 @@ extern {
   fn @c cu_clear_make(r: f32) Clear;
 }
 
+fn say(label: &str) { printStr(label); }
+fn int(n: u32) { printStr(" "); printUInt(u64.from(n)); }
+fn size(n: usize) { printStr(" "); printUInt(u64.from(n)); }
+fn num(x: f32) { printStr(" "); printFloat(f64.from(x)); }
+fn end() { printStr("\n"); }
+
 pub fn main() {
-  printf("sizes %u %u %u %u %u\n", sizeof(Num) as u32, sizeof(Floats) as u32, sizeof(Odd) as u32,
-    sizeof(Clear) as u32, sizeof(Holder) as u32);
-  printf("c     %u %u %u %u %u\n", cu_sizes(0), cu_sizes(1), cu_sizes(2), cu_sizes(3), cu_sizes(4));
-  printf("align %u offset %u\n", alignof(Odd) as u32, offsetof(Odd, word) as u32);
+  say("sizes"); size(mem.sizeof[Num]()); size(mem.sizeof[Floats]()); size(mem.sizeof[Odd]());
+  size(mem.sizeof[Clear]()); size(mem.sizeof[Holder]()); end();
+  say("c    "); int(cu_sizes(0)); int(cu_sizes(1)); int(cu_sizes(2)); int(cu_sizes(3)); int(cu_sizes(4)); end();
+  say("align"); size(mem.alignof[Odd]()); size(mem.alignof[Clear]()); end();
 
   var n = Num(f: 1.0f);
-  trust { printf("bits %08x\n", n.i); }
+  trust { say("bits"); int(n.i); end(); }
   n.i = 0x40000000u32;
-  trust { printf("float %.1f\n", n.f as f64); }
-  trust { printf("c bits %08x\n", cu_num_bits(n)); }
+  trust { say("float"); num(n.f); end(); }
+  trust { say("c bits"); int(cu_num_bits(n)); end(); }
   let made = cu_num_make(0x3f800000u32);
-  trust { printf("c made %.1f\n", made.f as f64); }
+  trust { say("c made"); num(made.f); end(); }
 
   let fs = Floats(pair: Pair(a: 1.5f, b: 2.0f));
-  printf("floats %.1f\n", cu_floats_sum(fs) as f64);
+  say("floats"); num(cu_floats_sum(fs)); end();
   let back = cu_floats_make(4.0f, 0.5f);
-  trust { printf("made %.1f %.1f %.1f\n", back.pair.a as f64, back.pair.b as f64, back.one as f64); }
+  trust { say("made"); num(back.pair.a); num(back.pair.b); num(back.one); end(); }
 
   // Bytes a shorter member doesn't cover start as zero
   let odd = Odd(word: 5u32);
-  trust { printf("odd %u %u sum %u\n", odd.word, odd.bytes.b[8] as u32, cu_odd_sum(odd)); }
+  trust { say("odd"); int(odd.word); int(u32.from(odd.bytes.b[8])); say(" sum"); int(cu_odd_sum(odd)); end(); }
 
   var clear = Clear(depth: Depth(depth: 1.0f, stencil: 7u32));
-  trust { printf("depth %.1f %u %.1f %.1f\n", clear.depth.depth as f64, clear.depth.stencil,
-    clear.color[2] as f64, clear.color[3] as f64); }
+  trust { say("depth"); num(clear.depth.depth); int(clear.depth.stencil); num(clear.color[2]); num(clear.color[3]); end(); }
   clear.color[0] = 2.0f;
   clear.color[1] = 3.0f;
   clear.color[2] = 4.0f;
   clear.color[3] = 5.0f;
-  printf("clear %.1f red %.1f\n", cu_clear_sum(10, clear, 0.5) as f64, clear.red() as f64);
+  say("clear"); num(cu_clear_sum(10, clear, 0.5)); say(" red"); num(clear.red()); end();
   let cm = cu_clear_make(8.0f);
-  trust { printf("made %.1f %.1f\n", cm.color[0] as f64, cm.color[3] as f64); }
+  trust { say("made"); num(cm.color[0]); num(cm.color[3]); end(); }
 
   var h = Holder(tag: 1u8, value: Num(i: 9u32));
   let copy = h;
   h.value.i = 10u32;
-  trust { printf("held %u %u\n", copy.value.i, h.value.i); }
+  trust { say("held"); int(copy.value.i); int(h.value.i); end(); }
 }
