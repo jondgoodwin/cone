@@ -84,6 +84,7 @@
 //     sh.endWaiting(h, p, id, why, out)  sh.holdSends(h, on)
 //     sh.listStarted(p)  sh.startedForTest(p)   Windows: a datagram started under the shared lock, listed (or answered) after it
 //   testHoldTakeDown(ms)  testTakeDownsHeld()     TEST-ONLY: debug builds, a close paused with its records still listed
+//   testSetGeneration(sh, slot, gen)             TEST-ONLY: a free index made to look last used at 'gen'
 //   Op.Connect(addr)  Op.Accept(listener)                   (OPERATIONS)
 //   Op.Recv(sock, buf)  Op.RecvReady(sock)  Op.Send(sock, buf)  Op.SendBytes(sock, bytes)
 //   Op.SendChain(sock, bufs)            several buffers, one send (a gather)
@@ -314,8 +315,8 @@
 // the operation was started, say) finalizes the closure instead, and what the
 // closure holds is finalized with it. The closure runs inside poll, or inside
 // the loop's death, so it hands the answer on and never calls back into the
-// loop. No package of the runtime uses it now: the actor runtime's I/O thread
-// (the aio package) keeps records of its own, starts them itself and takes
+// loop. No package of the runtime uses it now: the aio
+// package keeps records of its own, starts them itself and takes
 // them back answered (RECORDS), with no Completion and no closure between.
 //
 // Each of these answers is stamped delivered when the loop hands it over,
@@ -372,7 +373,7 @@
 // one direction to end, the old API's and an asker's records alike (on a worker-side handle the cancel is
 // counted when it is asked, 'sh.askCancelEpoch', and handled by 'lp.cancelHandleUpTo': it reaches only the
 // operations that started before it was asked ('sh.noteStart'); on Windows, where the kernel aborts every
-// receive pending on a socket when one is cancelled, the I/O thread starts again each aborted operation no
+// receive pending on a socket when one is cancelled, whoever takes the completion starts again each aborted operation no
 // cancel asked for): its reads
 // (accept, receive, RecvFrom, ReadAt) or its writes (send, SendTo, WriteAt,
 // Linux's connect; Windows' connect has no handle until it has connected),
@@ -670,7 +671,9 @@
 // indices, the loop's own included, and any thread may make and retire a handle
 // in it: 'sh.register(raw, kind, family, skip, worker)' (kind: hSocket,
 // hListener, hFile, hDatagram, hPipe, hChild; Handle.none() when there is no
-// room), 'sh.joinPort(h, port)' (its socket joined to a worker port: 0 or the
+// room: the table holds 1,048,576, and an operation of the loop's that needs one
+// of a full table fails with ERROR_TOO_MANY_OPEN_FILES, EMFILE on Linux, the OS
+// handle just made closed), 'sh.joinPort(h, port)' (its socket joined to a worker port: 0 or the
 // error), and, with h locked, 'sh.unpublish(h, out)', the OS handle closed by
 // the caller, then 'sh.retire(h)' and 'sh.unlock(h)'. The index is given back
 // once nothing the kernel holds still names it, so a late completion never
@@ -828,6 +831,15 @@ struct GroupWaker is Sendable {
 
   pub fn signal(self: &) bool {w.signal(keyGroup)}
   pub fn isGone(self: &) bool {w.isGone()}
+}
+
+// Record r is about to answer TimedOut: its group is marked first, so that whoever
+// receives the answer reads it cancelled (cancelgroups, A TimedOut ANSWER MARKS FIRST)
+fn lapseGroup(r: &mut OpCore) {
+  match r.group {
+    case let Some(g) {g.lapse();}
+    else {}
+  }
 }
 
 // Whether a group ended by its deadline. The loop answers its operations
@@ -1047,6 +1059,10 @@ fn datagramCut() u32 {#if #os == .windows {errorMsgSize} #else {90u32}}         
 // repeats neither: the code of an operation on a handle that names nothing, and of one that found no memory
 pub fn noSuchHandleCode() u32 {noSuchHandle()}
 pub fn noMemoryCode() u32 {noMemory()}
+
+// The code of an operation the worker port cannot carry and no Loop stands behind (a connect where Windows has no
+// ConnectEx, or a socket that cannot skip the port on success)
+pub fn refusedCode() u32 {badParameter()}
 
 // How a file is opened
 pub enum Access {

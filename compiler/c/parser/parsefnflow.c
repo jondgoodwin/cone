@@ -122,11 +122,34 @@ void parseInsertWhileBreak(INode *blk, INode *condexp, BlockNode *elseblk) {
 // A loop's 'else', after its body: the block that says what the loop gives when it
 // runs out. NULL where the loop has none. The block is finished (blockElseFinish)
 // when the loop's exit is built.
-static BlockNode *parseLoopElse(ParseState *parse) {
+//
+// 'else let end {...}' binds what a walk of a generator that ends with a value
+// ran out with: the variable stands first in the block, declared without a value
+// (FlagElseEnd), which eachLower gives. Only an 'each' takes it
+BlockNode *parseLoopElse(ParseState *parse, int isEach) {
     if (!lexIsToken(ElseToken))
         return NULL;
     lexNextToken();
-    return (BlockNode*)parseExprBlock(parse, 0);
+    VarDclNode *end = NULL;
+    if (lexIsToken(LetToken)) {
+        lexNextToken();
+        if (!lexIsToken(IdentToken)) {
+            errorMsgLex(ErrorNoVar, "Missing the name 'else let' binds, as in 'else let end {...}'");
+        }
+        else {
+            end = newVarDclNode(lex->val.ident, VarDclTag, (INode*)immPerm);
+            lexNextToken();
+            if (!isEach)
+                errorMsgNode((INode*)end, ErrorEachEnd,
+                    "'else let' binds what a walk of a generator that ends with a value ran out with, and only an 'each' walks one: write a plain 'else'.");
+        }
+    }
+    BlockNode *blk = (BlockNode*)parseExprBlock(parse, 0);
+    if (end && isEach) {
+        nodesInsert(&blk->stmts, (INode*)end, 0);
+        blk->flags |= FlagElseEnd;
+    }
+    return blk;
 }
 
 // A header's filter, 'if cond', after the source of an 'each' (or the loop in
@@ -188,11 +211,20 @@ static INode *parseJumpEnd(ParseState *parse, BreakRetNode *jump, INode *trailin
 INode *parseReturn(ParseState *parse) {
     BreakRetNode *stmtnode = newReturnNode();
     lexNextToken(); // Skip past 'return'
-    // In a generator it ends the walk: the caller is handed None from then on
+    // In a generator it ends the walk: the caller is handed None from then on.
+    // One that ends with a value ('ends E') takes it here, 'return v', and a
+    // bare 'return' stops it without one
+    if (parse->genctx && parse->genctx->ends) {
+        int bare = parseIsEndOfStatement();
+        INode *trailing;
+        INode *value = parseJumpValue(parse, &trailing);
+        stmtnode->exp = bare || trailing || value == NULL ? parseGenNone(parse) : parseGenEndValue(parse, value);
+        return parseJumpEnd(parse, stmtnode, trailing);
+    }
     if (parse->genctx) {
         if (!parseIsEndOfStatement() && !lexIsToken(IfToken)) {
             errorMsgLex(ErrorYieldReturn,
-                "A generator hands its caller values with 'yield', so its 'return' takes none: it ends the walk.");
+                "A generator hands its caller values with 'yield', so its 'return' takes none: it ends the walk. One that ends with a value says so, 'yields T ends E'.");
             parseAnyExpr(parse);
         }
         stmtnode->exp = parseGenNone(parse);
@@ -439,6 +471,12 @@ static void parseBoundMatch(ParseState *parse, IfNode *ifnode, MatchSubject *sub
     FnCallNode *usingcall = NULL;
     VarDclNode *varnode = parseBindVarDcl(parse, &usingcall);
     castPatternMark(varnode->vtype);
+    // The 'Some' of the walk written for 'yield each', which takes a generator's 'Yielded' too
+    if (parse->yieldeach) {
+        NameUseNode *root = castPatternName(varnode->vtype, NULL);
+        if (root)
+            root->yieldeach = parse->yieldeach;
+    }
 
     // If value expression is needed, obtain it also
     MatchSubject iform;
@@ -995,7 +1033,7 @@ INode *parseWhile(ParseState *parse, Name *lifesym, int stmtflag) {
         condexp = parseSimpleExpr(parse);
     BlockNode *loopnode = (BlockNode*)parseExprBlock(parse, 1);
     loopnode->lifesym = lifesym;
-    BlockNode *elseblk = parseLoopElse(parse);
+    BlockNode *elseblk = parseLoopElse(parse, 0);
     if (condexp) {
         // A loop with a condition has an exit that gives no value, which is the
         // 'else' it needs to be used as one
@@ -1332,9 +1370,14 @@ static INode *parseEachLoop(ParseState *parse, Name *lifesym, int stmtflag, int 
         loopnode->lifesym = lifesym;
         // An 'else' says what the loop gives when it runs out, so that the loop can be
         // used as a value. Without one a loop gives none, and is a statement.
-        elseblk = parseLoopElse(parse);
+        elseblk = parseLoopElse(parse, 1);
         if (!stmtflag && elseblk == NULL)
             errorMsgNode((INode*)loopnode, ErrorNoLoop, "each may not be used as an expression unless it has an 'else'");
+        if (isrange && elseblk && (elseblk->flags & FlagElseEnd)) {
+            errorMsgNode(nodesGet(elseblk->stmts, 0), ErrorEachEnd,
+                "'else let' binds what a walk of a generator that ends with a value ran out with, and a number range ends with none: write a plain 'else'.");
+            return (INode *)outerblk;
+        }
     }
 
     // The passes of a parallel each run at the same time and give no value, so

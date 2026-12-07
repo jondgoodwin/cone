@@ -64,6 +64,7 @@ extern Name *initName;  // "init": a module's initializer
 extern Name *lazyName;   // "lazy": before a macro parameter's type, it marks the parameter substituted whole (a contextual word)
 extern Name *typeWordName; // "type": in a trait's body, before a name, it declares an associated type (a contextual word)
 extern Name *yieldsName; // "yields": after a function's parameters, it makes the function a generator (a contextual word)
+extern Name *endsName;   // "ends": after a generator's yielded type, the type of the value it ends with (a contextual word)
 extern Name *nextName;  // "next": the method a cursor, and a generator, is walked by
 
 // "tag" -- the discriminant's type. Recognized where a field's type is written
@@ -167,6 +168,7 @@ extern Name *reportName;   // "report"
 // calls at each reference event (ir/types/region.c), and the built-in trait
 // that checks them
 extern Name *allocMethodName;  // "alloc"
+extern Name *allocImmMethodName; // "allocImm", the method of a region value that 'new a[imm, T](...)' calls
 extern Name *allocRegionMethodName; // "allocRegion" [provisional], the method of a value that leads to a region: 'new x[T](...)' allocates in the region it gives
 extern Name *initMethodName;   // "init"
 extern Name *aliasRefMethodName;  // "aliasRef"

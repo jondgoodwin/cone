@@ -739,6 +739,10 @@ void fnDclBodyCheck(TypeCheckState *pstate, FnDclNode *fnnode, int errorsOnEntry
     // every expression in it is typed (byvalue.h)
     if (errors == errorsOnEntry && errorsPassedOver == passedOverOnEntry)
         byValueCheck(fnnode);
+    // A generator that ends with a value says how each way out of its body ends
+    if (errors == errorsOnEntry && fnnode->value->tag == BlockTag && ifBodyRunsOff((BlockNode *)fnnode->value))
+        errorMsgNode((INode*)fnnode, ErrorGenNoEnd,
+            "This generator ends with a value ('yields T ends E'), so each way out of its body says how it ends: 'return value', or 'return' alone to stop without one. A path of this body runs off its end.");
     if (errors == errorsOnEntry)
         fnnode->dclinfo.facts |= DclBodyTyped;
 

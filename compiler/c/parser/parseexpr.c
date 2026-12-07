@@ -377,6 +377,16 @@ static INode *parseClosureFn(ParseState *parse, int isasync) {
             errorMsgLex(ErrorInvType, "Expected the type a generator yields after 'yields', as in 'fn () yields i64'.");
         else
             isgen = 1;
+        if (isgen && lexIsToken(IdentToken) && lex->val.ident == endsName) {
+            lexNextToken();
+            gensig.etype = lex->tokp;
+            INode *etype = parseType(parse);
+            gensig.etypeend = lex->prevend;
+            if (etype == unknownType) {
+                errorMsgLex(ErrorInvType, "Expected the type of the value a generator ends with after 'ends', as in 'fn () yields u8 ends u64'.");
+                gensig.etype = NULL;
+            }
+        }
     }
     else {
         INode *rettype = parseType(parse);

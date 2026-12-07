@@ -1,0 +1,73 @@
+// A view a free function hands back, from an owner reached through a '&mut' parameter
+// ('pick(h.o)', the owner lent as '&mut Ui'), from the elements of a '&mut Array[Ui]' parameter, or
+// through an argument past the eighth, is refused a store over what it points into while it is
+// used, as it is where the owner or the array is a local. (collection_view_owner_array_arg_success
+// holds the good order.)
+
+mod collection_flow_view_owner_array_arg;
+
+import collections use *;
+import stdio use *;
+
+struct Ui {
+  pub pads: List[f32];
+  pub pad: f32;
+
+  pub fn firstm(self: &mut) &f32 { &self.pads[0usize] }
+}
+
+struct Own { pub o: Uni[Ui]; }
+
+fn mk() Ui { var u = Ui(List[f32](), 1f32); u.pads.push(2f32); u }
+fn pick(u: &mut Ui) &f32 { &u.pads[0usize] }
+fn head(s: &mut Array[Ui]) &f32 { &s[0usize].pads[0usize] }
+fn ninth(a: i32, b: i32, c: i32, d: i32, e: i32, f: i32, g: i32, h: i32, u: &mut Ui) &f32 { &u.pads[0usize] }
+
+fn viaOwner[Z](h: &mut Own, z: Z) {
+  let v = pick(h.o);
+  h.o.pads = List[f32]();    //~ ErrorShapeStore
+  printFloat(f64.from(*v));
+}
+
+fn viaOwnerBorrow[Z](h: &mut Own, z: Z) {
+  let v = pick(&mut *h.o);
+  h.o.pads = List[f32]();    //~ ErrorShapeStore
+  printFloat(f64.from(*v));
+}
+
+fn viaOwnerRecv[Z](h: &mut Own, z: Z) {
+  let v = h.o.firstm();
+  h.o.pads = List[f32]();    //~ ErrorShapeStore
+  printFloat(f64.from(*v));
+}
+
+fn viaOwnerParam[Z](o: &mut Uni[Ui], z: Z) {
+  let v = pick(*o);
+  o.pads = List[f32]();      //~ ErrorShapeStore
+  printFloat(f64.from(*v));
+}
+
+fn viaArray[Z](s: &mut Array[Ui], z: Z) {
+  let v = head(s);
+  s[0usize].pads = List[f32]();  //~ ErrorShapeStore
+  printFloat(f64.from(*v));
+}
+
+fn viaNinth[Z](u: &mut Ui, z: Z) {
+  let v = ninth(1i32, 2i32, 3i32, 4i32, 5i32, 6i32, 7i32, 8i32, u);
+  u.pads = List[f32]();      //~ ErrorShapeStore
+  printFloat(f64.from(*v));
+}
+
+fn main() {
+  var h = Own(Uni[Ui](mk()));
+  viaOwner(&mut h, 1i32);
+  viaOwnerBorrow(&mut h, 1i32);
+  viaOwnerRecv(&mut h, 1i32);
+  var o = Uni[Ui](mk());
+  viaOwnerParam(&mut o, 1i32);
+  var a = [mk()];
+  viaArray(&mut a, 1i32);
+  var u = mk();
+  viaNinth(&mut u, 1i32);
+}

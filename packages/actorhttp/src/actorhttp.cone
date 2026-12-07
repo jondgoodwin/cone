@@ -121,7 +121,7 @@
 // per origin, retries, redirects and TLS settings are httpclient's) and the
 // most body bytes a response may have; past it the exchange fails at
 // Stage.Limit, as fetchWhole's does. The httpclient.Client it names lives in
-// the package's service, on aio's I/O thread; the handle is plain data that moves, may be sent in a
+// the client actor; the handle is plain data that moves, may be sent in a
 // message to another actor, and 'clone' makes another that names the same
 // client, its connection pools and limits shared: any number of actors fetch
 // through one client at once. The last handle's going ends the client: every
@@ -178,38 +178,16 @@
 // has started: the group's state, not the order of the calls, decides. A client or a Conn
 // dropped while an exchange of it is in flight ends it Cancelled.
 //
-/// THE SERVICE THREAD is aio's I/O thread. The package's service -- one
-// httpconn.Driver for the connections made here and a Driver for each server
-// (a client's calls make none of it) -- is a service HOSTED there (aio.cone's
-// header, HOSTED SERVICES), made by the first job queued for it, on the Loop
-// aio's own operations use; the I/O thread is the one thread that touches
-// them, as iocore asks. The actors' workers never wait on I/O. An 'await' on
-// an operation hands it to the service through aio's QUEUE for it
-// (Host.awaitable; a job nothing awaits, Host.post), which wakes the
-// thread. Each pass the thread offers the service the Completions its poll
-// returned (the clients and drivers take their own), runs the service's jobs,
-// which start exchanges, and gives it its turn: every client and driver is
-// pumped, each response's events gathered (the status and header fields, then
-// the body's bytes, which it releases as it takes them so that the connection
-// reads on) and, at the exchange's one final event, the answer is written into
-// the reply the 'await' is waiting for, which goes to the actor's mailbox as
-// any reply does: one push, and, if the actor was idle, its scheduling. The
-// thread polls no later than the earliest instant a client or driver wants a
-// turn. Nothing of the actor runs on the service thread. A request in flight
-// holds a count of the actor that awaits it, in its reply's envelope, as a
+// NO SERVICE THREAD. The package has none, and aio has none: a client, a server and each connection is an
+// actor, whose reads and writes wait on aio's one path (aio.cone's header, ONE PATH). The actors' workers never
+// wait on I/O. A request in flight holds a count of the actor that awaits it, in its reply's envelope, as a
 // request to another actor does: the actor lives until the answer comes.
-//
-// This is httpclient and httpconn on aio's Loop and thread, not on aio's
-// Sockets: their sockets are the drivers' own, on the same Loop.
 //
 // THE PROGRAM'S END. The package's finalizer, which finalAll() runs before
 // aio's and the actors package's, waits until no actor is queued or running
 // (an actor paused on a fetch is neither). Then each client actor and manual
 // connection lets go of the replies it holds and is ended, its connections
-// aborted, and the service is ended (aio's Host.end) and waited for, before
-// the packages it uses (httpconn, httpclient, tls) are finalized: on the I/O
-// thread the jobs queued for it are dropped unrun, every client, server and
-// connection is reset with the Loop still alive, and the service is dropped.
+// aborted, before the packages it uses (httpconn, httpclient, tls) are finalized.
 // Their answers are not delivered: each paused behaviour is ABANDONED, as
 // aio's are (aio.cone's header says how): its reply's envelope is dropped, an
 // actor with nothing else holding it dies, and the values its paused behaviour
@@ -280,8 +258,9 @@
 // walked or not, gives the fetch up: HTTP/2 and 3 reset the stream, the other
 // streams untouched; HTTP/1.1 closes the connection, unless the rest of the
 // body has already arrived, when it is dropped and the connection kept.
-// TRAILERS received are kept by the connection; there is no call to read them
-// yet.
+// TRAILERS received are read as the body's end value: BodyStream.bodyWithTrailers
+// ends with them once the last piece is read, and a body that failed or was cut ends in
+// its error, never in trailers (tests/trailers.cone).
 // A SHORT POOL. A client connection over TCP reads with no buffer of its own
 // (aio's READS WITH NO BUFFER), so a receive the buffer pool refuses is not a
 // failure: it waits for room, the bytes left in the socket, and the fetch's
@@ -392,7 +371,7 @@
 // goes to a ClientActor that owns the pool (an httpclient.ClientCore: its origins, waiting fetches, limits, retries
 // and redirects) and carries out the commands the core gives; each connection is a ClientConnActor that owns its
 // socket, its httpconn.ClientConn and its one Timer, with TLS (the certificate check on the blocking pool by
-// 'aio.onPool') and every read and write on the shared worker port, so nothing of HTTP or TLS runs on the I/O thread
+// 'aio.onPool') and every read and write on the shared worker port
 // (clientactor.cone). The calls and their answers are the same as before. Several HTTP/2 connections per origin are
 // opened as the core decides (a new one when every open one is at maxStreamsPerConnection, up to maxPerOrigin), a fetch
 // goes to the one with the fewest streams, and a name's addresses are taken in turn. A client whose config names an
@@ -416,7 +395,7 @@
 // A ROUTED SERVER. 'cfg.routes(table)' makes the server run on connection actors: the server is an actor
 // that owns the listening socket and the live count, each accepted connection is an actor of its own that
 // owns its socket, its httpconn.ServerConn (the protocol, sans-I/O) and its one Timer, and the sockets'
-// reads and writes wait on the shared worker port, so nothing of HTTP or TLS runs on the I/O thread
+// reads and writes wait on the shared worker port
 // (routedserver.cone). Without 'route', 'listen' is the server of A SERVER above, unchanged. A HttpRoutes
 // (router.cone) is built before 'listen':
 //
@@ -455,7 +434,7 @@
 //     so the peer does not stall; once the response is whole the rest is treated as a body not taken is below.
 // A response is 'HttpResponse.empty(status)', 'HttpResponse.bytes(status, data)' or 'HttpResponse.of(head, data)',
 // its 'head' the handler's to change; a returned head with a status outside 200..599 or a framing field is answered
-// 500. IT CANNOT SEND TRAILERS YET.
+// 500. A response with trailers is 'HttpResponse.streamWithTrailers' (below).
 // A STREAMED RESPONSE BODY. 'HttpResponse.stream(head, pieces)' is a response whose body is a generator the connection
 // walks once the head has gone: a stages.PieceGen, two-way async, yielding Result[IoBuf, AnyError], which is what
 // 'req.body.pieces()', every stage of 'stages' and an HttpClient's 'BodyStream.body' are. A program's own is wrapped:
@@ -631,7 +610,7 @@ import aio use IoLimits, UdpSocket, UdpSender;
 import actors;
 import cancelgroups use Wakeup, Cancelled;
 import diag;
-import stages use PieceGen, PieceItem, cutError;
+import stages use PieceGen, PieceGenWithEnd, PieceItem, cutError;
 import streams;
 let liveConns: Atomic[u64];      // routedserver.cone: ConnActors alive
 let liveServers: Atomic[u64];    // ...and ServerActors
@@ -725,8 +704,8 @@ fn final() {
   actors.waitQuiet();
   programOver.store(true);
   actors.waitQuiet();
-  // The client actors let go of the replies they hold (the fetches still waiting are abandoned, as the service's are
-  // below), so a behaviour paused on one is dropped before the service ends, as it was when the service held it
+  // The client actors let go of the replies they hold (the fetches still waiting are abandoned), so a behaviour
+  // paused on one is dropped
   abandonClients();
   actors.waitQuiet();
   abandonManual();

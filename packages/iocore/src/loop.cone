@@ -331,7 +331,7 @@ pub struct Loop {
   // (the Loop refuses one), and every socket it accepts is worker-side
   // (shared.cone, ACCEPT AND CONNECT): the worker threads handle its accepts,
   // reads and writes directly. Without a port, or (Windows) on a socket that
-  // cannot skip the port on success, the shared I/O thread does and hands them across.
+  // cannot skip the port on success, the socket is this Loop's.
   pub fn listen(self: &mut, addr: SocketAddr, backlog: i32 = 128i32) Result[Handle, IoError] {
     let s = tcpSocket(addr.family());
     if s == invalidHandle {return Err[Handle, IoError](IoError(wsaError()));}
@@ -353,6 +353,7 @@ pub struct Loop {
     // Marked before it joins: the port's first event, taken by another thread
     // under the entry's lock, then finds it worker-side
     let h = self.register(s, hListener, addr.family());
+    if h.isNone() {return Err[Handle, IoError](IoError(tooManyHandles()));}
     if workerPort != 0usize {
       self.markWorker(h);
       if shared.joinPort(h, workerPort) == 0u32 {return Ok[Handle, IoError](h);}
@@ -376,8 +377,7 @@ pub struct Loop {
   // datagram it sends names its destination, and every one it receives
   // names its sender. With a worker port given (setWorkerPort) the socket is
   // worker-side (UDP ON THE WORKER PORT, shared.cone): the worker threads handle
-  // its reads and writes directly. Without a port the socket is this Loop's:
-  // the shared I/O thread handles them and hands them across.
+  // its reads and writes directly. Without a port the socket is this Loop's.
   pub fn bindUdp(self: &mut, addr: SocketAddr) Result[Handle, IoError] {
     let s = udpSocket(addr.family());
     if s == invalidHandle {return Err[Handle, IoError](IoError(wsaError()));}
@@ -403,6 +403,7 @@ pub struct Loop {
           return Err[Handle, IoError](IoError(code));
         }
         let h = self.register(s, hDatagram, addr.family());
+        if h.isNone() {return Err[Handle, IoError](IoError(tooManyHandles()));}
         self.markWorker(h);
         return Ok[Handle, IoError](h);
       }
@@ -411,7 +412,7 @@ pub struct Loop {
         closesocket(s);
         return Err[Handle, IoError](IoError(code));
       }
-      Ok[Handle, IoError](self.register(s, hDatagram, addr.family()))
+      self.registered(self.register(s, hDatagram, addr.family()))
     } #else {
       var code = 0u32;
       var h = Handle.none();
@@ -536,6 +537,7 @@ pub struct Loop {
       // listener is (the port's first event, taken by another thread, then finds it worker-side)
       if workerPort != 0usize {
         let wh = self.register(h, hFile, 0u16);
+        if wh.isNone() {return Err[Handle, IoError](IoError(tooManyHandles()));}
         self.markWorker(wh);
         if shared.joinPort(wh, workerPort) == 0u32 {return Ok[Handle, IoError](wh);}
         // Not joined: the Loop's after all. The entry stays, the handle is not yet associated with any port
@@ -552,7 +554,7 @@ pub struct Loop {
         CloseHandle(h);
         return Err[Handle, IoError](IoError(code));
       }
-      Ok[Handle, IoError](self.register(h, hFile, 0u16))
+      self.registered(self.register(h, hFile, 0u16))
     } #else {
       // Not epoll's: a file is read and written by the pool's threads
       let p = cstrCopy(text);
@@ -566,7 +568,7 @@ pub struct Loop {
       let fd = sysOpen(p, flags | epollCloexec, 438u32);      // 0666, less the umask
       libc.free(p);
       if fd < 0i32 {return Err[Handle, IoError](IoError(u32.from(lastErrno())));}
-      Ok[Handle, IoError](self.register(usize.from(fd), hFile, 0u16))
+      self.registered(self.register(usize.from(fd), hFile, 0u16))
     }
   }
 
@@ -587,6 +589,7 @@ pub struct Loop {
   pub fn adoptChild(self: &mut, raw: usize) Result[Handle, IoError] {
     #if #os == .windows {
       let h = self.register(raw, hChild, 0u16);
+      if h.isNone() {return Err[Handle, IoError](IoError(tooManyHandles()));}
       if workerPort != 0usize {self.markWorker(h);}
       Ok[Handle, IoError](h)
     } #else {
@@ -614,7 +617,7 @@ pub struct Loop {
         CloseHandle(raw);
         return Err[Handle, IoError](IoError(code));
       }
-      Ok[Handle, IoError](self.register(raw, hPipe, 0u16))
+      self.registered(self.register(raw, hPipe, 0u16))
     } #else {
       lxIgnoreSigpipe();
       let fd = fdOf(raw);
@@ -717,6 +720,14 @@ pub struct Loop {
     true
   }
 
+  // 'register's answer as an operation's: a full table is its failure
+  fn registered(self: &, h: Handle) Result[Handle, IoError] {
+    if h.isNone() {return Err[Handle, IoError](IoError(tooManyHandles()));}
+    Ok[Handle, IoError](h)
+  }
+
+  // raw taken into the shared table and the Loop's. Handle.none() when the
+  // table is full (or there is no memory for it): raw is then closed
   fn register(self: &mut, raw: usize, kind: u32, family: u16) Handle {
     // Windows: a socket's completions skip the port when it finishes at once
     // (its start answers it then: 'finishNow'), where the system allows it
@@ -724,7 +735,10 @@ pub struct Loop {
     #if #os == .windows { if kind != hFile && kind != hChild && kind != hPipe && skipOnSuccess(raw) {skip = 1u32;} }
     self.makeTable();
     let h = shared.registerAs(raw, kind, family, skip != 0u32, false, ownLoop);
-    if h.isNone() {panic("iocore: no room in the handle table");}
+    if h.isNone() {
+      closeRaw(kind, raw);
+      return h;
+    }
     handles.put(h, HEntry(raw, kind, family, 0u32, null, null, null, null, skip));
     h
   }
@@ -992,6 +1006,8 @@ pub struct Loop {
     r.n = n;
     r.code = code;
     r.early = false;
+    // Before the early return: a prompt TimedOut may be given the kernel's outcome here
+    if status == diag.outcomeTimedOut {lapseGroup(r);}
     if r.state == stDecided {return;}
     setState(p, stDecided);
     if !r.timer.isNone() {
@@ -2389,6 +2405,7 @@ pub struct Loop {
       }
       noDelay(s);
       r.newHandle = self.register(s, hSocket, r.family);
+      if r.newHandle.isNone() {return tooManyHandles();}
       if r.kind == diag.kindAccept {setAcceptPeer(r, s);}
       0u32
     } #else {

@@ -1,6 +1,6 @@
 <html>
   <head>
-	  <title>The I/O loop underneath: iocore and the I/O thread - Cone Reference</title>
+	  <title>The I/O loop underneath: iocore and aio - Cone Reference</title>
 		<meta content="text/html; charset=UTF-8" http-equiv="content-type">
 		<meta name="viewport" content="width=device-width, initial-scale=1" />
 	  <link rel="stylesheet" type="text/css" href="standard.css" />
@@ -8,14 +8,14 @@
   <body>
 		<div id="header">
 			<a href="/"><div id="title">Cone</div></a>
-			<div id="sub">The I/O loop underneath: iocore and the I/O thread</div>
+			<div id="sub">The I/O loop underneath: iocore and aio</div>
 		</div>
 
     <div class="text">
 
 	<p style="margin-left: 40px;"><i>Note: <span class="pre">iocore</span> (sockets, timers, files, cancel groups and the
 		blocking pool) and <span class="pre">iobuf</span> run on Windows and on Linux. Not built yet: batching of datagrams
-		(many in one call), and more than one I/O thread.</i></p>
+		(many in one call).</i></p>
 
 	<p>Every socket, file and timer an actor awaited on <a href="conc-io.html">the last page</a> was answered by one loop,
 		<span class="pre">iocore</span>'s, on a thread of its own. Most programs never touch it. This page is for those that
@@ -63,7 +63,7 @@ timer 3 is done
 		was given comes (<span class="pre">forever()</span> never comes), and it appends the answers to
 		<span class="pre">out</span>. The token is the program's own number for the job: the loop hands it back and never
 		reads it, so the program knows which job each answer is for. The kitchen's actor did the same, with
-		<span class="pre">aio</span> doing these steps for it (<a href="#io-thread">The I/O thread, and the program's
+		<span class="pre">aio</span> doing these steps for it (<a href="#io-thread">How aio runs, and the program's
 		end</a>).</p>
 
 	<h2 id="loop">What the loop does</h2>
@@ -85,7 +85,7 @@ timer 3 is done
 		above, sends it to this loop's own <span class="pre">poll</span>. Others hand it to another loop, to a
 		<a href="conc-threads.html#channel">channel</a> (<span class="pre">Target.Chan</span>), to a thread waiting on a
 		<a href="conc-threads.html#oneshot">one-shot channel</a> (<span class="pre">Target.Once</span>), or to another
-		runtime, which is how the I/O thread under <span class="pre">aio</span> turns each answer into a message to the actor
+		runtime, which is how <span class="pre">aio</span> turns each answer into a message to the actor
 		awaiting it.</p>
 
 	<h2 id="datagrams">Datagrams (UDP) on the loop</h2>
@@ -182,8 +182,7 @@ fn main() {
 		is the back-pressure: a writer's operation stays pending while nobody reads. With the actor runtime's worker port on,
 		<span class="pre">aio</span>'s <span class="pre">adoptStdout</span>, <span class="pre">adoptStderr</span> and
 		<span class="pre">adoptStdin</span> are answered as a call on the actor's worker, and the pipe's reads and writes are
-		issued and answered there, not on the I/O thread; a pipe adopted with the port off stays on the loop. What a program
-		sees is the same.</p>
+		issued and answered there.</p>
 
 	<h2 id="cancel-groups">Cancel groups</h2>
 	<p>Work in flight on the loop can be asked to end. <span class="pre">lp.cancel(id)</span> asks one operation to. A
@@ -266,18 +265,15 @@ cancel again
 		paused behaviour itself, short of the operation it awaits (<a href="conc-await.html#await-unbuilt">Not built
 		yet</a>).</p>
 
-	<h2 id="io-thread">The I/O thread, and the program's end</h2>
-	<p>The operations an actor awaits through <span class="pre">aio</span> run on one thread of their own, the I/O thread, which
-		the first operation awaited starts: it waits in <span class="pre">iocore</span>'s completion loop, and hands each
-		answer to the actor awaiting it as a message, in its mailbox. A socket's read into a buffer, and a write, are first
-		tried on the awaiting actor's own worker: one that finishes at once (a write the socket takes, a read whose bytes have
-		come) is answered there, and the actor goes on without the I/O thread; only one that has to wait goes to it. A
-		worker whose turn sent something, or left an operation waiting, looks for completions itself as the turn ends, without
-		waiting; while workers are doing that often, the I/O thread stands aside and they take its work in turn, one at a time,
-		so that an exchange between actors over a socket needs no thread woken. The
-		worker threads never wait on I/O. An operation in
+	<h2 id="io-thread">How aio runs, and the program's end</h2>
+	<p><span class="pre">aio</span> has no thread of its own, and no loop. An operation an actor awaits through it is started on the
+		awaiting actor's own worker: one that finishes at once (a write the socket takes, a read whose bytes have come) is
+		answered there, and the actor goes on. One that has to wait is left with the socket, and answered by whichever worker
+		the system's report reaches, through the actor runtime's own wait. Work with no completion form (names, file metadata,
+		opening a file, and on Linux a file's reads and writes) runs on a thread of the blocking pool, which answers it. A
+		sleep is a timer of the awaiting worker's. The worker threads never wait on I/O. An operation in
 		flight keeps the actor awaiting it alive, whether or not anything else holds the actor, as a request to another actor
-		does. There is one I/O thread; more than one is not built yet.</p>
+		does.</p>
 	<p>But it does not keep the <i>program</i> alive, and a program cut short this way ends with status 0.
 		At the program's end, the final its entry runs waits until no actor
 		is queued or running (an actor paused on I/O is neither; <a href="conc-runtime.html#runtime">The runtime starts and
@@ -484,7 +480,7 @@ clean: true
 </pre>
 
 	<p>You can now drive the <span class="pre">iocore</span> loop from a plain thread, send datagrams on it, cancel its
-		work in groups, and say what happens to I/O still waiting when a program ends. The I/O thread answers the actors;
+		work in groups, and say what happens to I/O still waiting when a program ends. <span class="pre">aio</span>'s answers reach the actors as messages;
 		the worker threads run them, and the next page opens up the runtime that keeps those workers.</p>
 
 	<p style="text-align: right; margin-top: 2em;">

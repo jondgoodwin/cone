@@ -2641,6 +2641,19 @@ static uint32_t loanArgsThrough(PathSet *a, PathSet *b, int bfar) {
                 m = loanArgPlaced(b, j, 1);
             if (m && loans[m].place.deref && !loans[m].place.shared && loans[m].place.var == loans[l].place.var)
                 return m;
+            // A reborrow made through a holder ('&mut *w.m', 'w' a struct, a 'Rc[mut]' or a list
+            // element holding '&mut *r') points where the holder's own borrows do: those are the way
+            // it holds, which 'loanArgBehind' set aside as placed by the reborrow (row 1252)
+            if (m && bfar && loans[m].place.deref && loans[m].place.var && loans[m].kind != LoanCaller) {
+                PathSet *kept = pathVars[loans[m].place.var].holds;
+                for (uint32_t k = 0; kept && k < kept->cnt; ++k) {
+                    uint32_t root = loanOf(kept->ids[k]);
+                    Loan *rl = &loans[root];
+                    if (rl->kind != LoanCaller && !rl->clone && rl->site && rl->site->tag == BorrowTag && rl->place.deref
+                            && !rl->place.shared && rl->place.var == loans[l].place.var)
+                        return root;
+                }
+            }
         }
     }
     return 0;
@@ -3293,6 +3306,25 @@ static void loanShapePromote() {
     }
 }
 
+// As loanHoldsUniqMut, but not counting a borrow of a lock's guard (the hidden local a borrow
+// through a lock permission reads through): while the lock is held no other holder reaches what
+// the guard's borrow reads, as flowpath.c's pwWayWritten knows for a view through a shared path
+static int loanHoldsUniqMutOffLock(PathSet *holds) {
+    if (holds == NULL)
+        return 0;
+    for (uint32_t i = 0; i < holds->cnt; ++i) {
+        Loan *h = &loans[loanOf(holds->ids[i])];
+        if (!h->uniq && !h->frozen)
+            continue;
+        VarDclNode *var = pathVars[h->place.var].var;
+        INode *type = var->vtype ? itypeGetTypeDcl(var->vtype) : NULL;
+        if (!(holds->ids[i] & LoanFar) && type && type->tag == RefTag && permHeldKind(((RefNode *)type)->perm))
+            continue;
+        return 1;
+    }
+    return 0;
+}
+
 // A view through a reference, frozen rather than followed by the shape check -- through
 // a 'uni' one, or a 'mut' one nothing else writes by yet -- is frozen against the name it
 // was taken by alone. Once the reference has another name, a writable borrow of where it
@@ -3310,7 +3342,7 @@ void loanShapeRefView(uint32_t loan, INode *container) {
     // can be reached once the root has been repointed or has left scope. The loan's own way, as
     // the root is its own place's (a narrowing loan's source has another root)
     PathSet *held = l->way;
-    if (!l->place.shared && l->place.far && loanHoldsUniqMut(held)) {
+    if (!l->place.shared && l->place.far && loanHoldsUniqMutOffLock(held)) {
         l->refway = 1;
         loanShapeMark(loan, container);
     }
@@ -4107,7 +4139,7 @@ void loanShapeNow(INode *call, uint32_t loan, int why, Name *callee) {
 int loanOwnPlace(uint32_t entry, uint32_t var) {
     Loan *l = &loans[loanOf(entry)];
     return !(entry & LoanFar) && l->kind != LoanCaller && l->place.var == var && !l->place.deref && !l->place.far
-        && l->by != NULL;
+        && (l->by != NULL || (l->place.ownertype != NULL && !l->place.owned));
 }
 
 // 'who' dies with a borrow into its own storage (made at the loan's place), and its parts die in
@@ -4270,4 +4302,10 @@ int loanShapeDisjointAt(uint32_t loan, PathSet *set, INode *site) {
             return !l->source && !l->place.far && loanShapeDisjoint(loan, &l->place);
     }
     return 0;
+}
+
+// Is the loan what the caller lent through a parameter? Frozen by the caller, so the caller's
+// other names are shut out, but a name in this function is stopped by no freezing of its own
+int loanShapeIsCaller(uint32_t loan) {
+    return loans[loan].kind == LoanCaller;
 }

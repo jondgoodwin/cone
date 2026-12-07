@@ -4,17 +4,37 @@
 // Deflater to the end of its input; and if the compressed form comes out
 // bigger than storing the data would be, they store it instead (the
 // streaming Deflater cannot, see compress.cone).
+// At the buffer pool's bound they panic with iobuf's out-of-memory message
+// (raise it with iobuf.setLimits) and never return a stream cut short.
 
 // Compress to a raw DEFLATE stream at 'level' (0 stored; 1 fixed Huffman and
 // the fastest; 2 to 9 dynamic Huffman, slower and smaller the higher; negative
 // is the default, 6, and above 9 is 9)
 pub fn rawDeflate(data: &Array[u8], level: i32) List[u8] {
-  var d = Deflater.make(Format.Raw, level);
+  var out = List[u8]();
+  rawInto(data, level, &mut out);
+  out
+}
+
+// Append the raw DEFLATE stream of 'data' at 'level' to 'out'. Levels 1 to 9 match the data where it lies and
+// append each block of output as it fills (no copy of the input, no copy of the output but the append); the
+// output never sits in the buffer pool, whose bound (64 MiB) a Chain of the whole output would pass for a
+// large input.
+fn rawInto(data: &Array[u8], level: i32, out: &mut List[u8]) {
+  let start = out.len();
+  if levelOf(level) != 0 {
+    out.reserve(data.len / 4usize + 1024usize);
+    var d = Deflater.make(Format.Raw, level);
+    d.wholeInto(data, out);
+    if d.failed { poolRefused(); }
+    // Data that does not compress is stored, as zlib does
+    if out.len() - start <= data.len + 5usize * (data.len / 65535usize + 1usize) { return; }
+    out.truncate(start);
+  }
+  var d = Deflater.make(Format.Raw, 0);
   d.feed(data);
   d.finish();
-  // Pulled a block at a time into the List, so the output never sits in the buffer pool: a Chain of the
-  // whole output passes the pool's bound (64 MiB) for a large input and panics. A Deflater only ends Done
-  var out = List[u8]();
+  // Pulled a block at a time into the List, until Done (or Failed: the pool refused)
   var st = Status.MoreOutput;
   while st == Status.MoreOutput {
     var buf = IoBuf(65536usize);
@@ -23,11 +43,13 @@ pub fn rawDeflate(data: &Array[u8], level: i32) List[u8] {
     st = d.pull(&mut buf);
     out.appendSlice(&buf.view()[pre ..< buf.len()]);
   }
-  // Data that does not compress is stored, as zlib does
-  if level != 0 && out.len() > data.len + 5usize * (data.len / 65535usize + 1usize) {
-    return rawDeflate(data, 0);
-  }
-  out
+  if st == Status.Failed { poolRefused(); }
+}
+
+// The pool refused a one-shot call a block: it must not pass a partial result off as whole, so it stops
+// the program. The text is iobuf's own for a plain construction at the bound
+fn poolRefused() {
+  panic("iobuf: out of memory: the buffer pool's bound on bytes held from the OS (maxBytes, 64 MiB unless set) is reached, or the OS refused; a program that needs more raises the bound at start-up with iobuf.setLimits(maxBytes, keepBytes)");
 }
 
 // Compress to a zlib stream (header, DEFLATE, Adler-32), 32 KiB window,
@@ -36,9 +58,7 @@ pub fn rawDeflate(data: &Array[u8], level: i32) List[u8] {
 pub fn zlibCompress(data: &Array[u8], level: i32) List[u8] {
   var out = List[u8]();
   writeZlibHeader(&mut out, level);
-  let body = rawDeflate(data, level);
-  out.reserve(body.len() + 4usize);
-  out.appendSlice(body.view());
+  rawInto(data, level, &mut out);
   writeZlibTrailer(&mut out, adler32(data));
   out
 }
@@ -55,9 +75,7 @@ pub fn gzipCompress(data: &Array[u8], level: i32) List[u8] {
 pub fn gzipCompressWith(data: &Array[u8], level: i32, h: &GzipHeader) List[u8] {
   var out = List[u8]();
   writeGzipHeader(&mut out, h);
-  let body = rawDeflate(data, level);
-  out.reserve(body.len() + 8usize);
-  out.appendSlice(body.view());
+  rawInto(data, level, &mut out);
   writeGzipTrailer(&mut out, crc32(data), u64.from(data.len));
   out
 }

@@ -1,11 +1,10 @@
 // Close and reset on the workers (aio's TCP ON THE WORKER PORT; iocore's shared.cone, CLOSE AND RESET ON THE
-// CLOSING THREAD): a worker-side socket is closed by the thread that drops it, so nothing of a close is queued
-// for the I/O thread (opStats().queued is the check), and the close is done when the drop returns. Run again
-// with the switch off (CONE_AIO_NO_WORKER_PORT) everything but the queued counts holds the same.
+// CLOSING THREAD): a worker-side socket is closed by the thread that drops it, so nothing of a close is handed
+// over (opStats().handedOver is the check), and the close is done when the drop returns.
 //
 // 1. Close flood: 2,000 connections, each end held by an actor of its own, the accepting end with a read
 //    waiting; all 4,000 actors told to close at once. Every waiting read is answered (Cancelled, or the clean
-//    end where the other end's close came first), no record is queued for the I/O thread, and neither the
+//    end where the other end's close came first), nothing is handed over, and neither the
 //    flood nor the same flood run a second time takes a handle index past 4,000, the most one needs for its
 //    listener and 4,000 sockets (every index came back). The two floods' highest indices are not compared:
 //    Linux registers a connecting socket after its 'connect', so the listener can be gone, and its index free
@@ -542,18 +541,18 @@ fn clear() {
   got.phase.store(0u64);
 }
 
-// One round of the flood: opened, closed all at once; what was queued by the closes, in 'queued'
-fn floodRound(queued: &mut u64, top: &mut u64) {
+// One round of the flood: opened, closed all at once; what the closes handed over, in 'over'
+fn floodRound(over: &mut u64, top: &mut u64) {
   clear();
   let f = Flood();
   f.open(flood);
   expect(untilConnected(&got.phase, 1u64) && untilConnected(&got.made, u64.from(flood) * 2u64), "1: 2,000 connections, each end held");
   thread.sleep(Duration.fromMillis(100i64));
-  let before = aio.opStats().queued;
+  let before = aio.opStats().handedOver;
   f.shut();
   expect(until(&got.closed, u64.from(flood) * 2u64), "1: 4,000 actors closed theirs");
   expect(until(&got.waits, u64.from(flood)), "1: every waiting read answered");
-  *queued = aio.opStats().queued - before;
+  *over = aio.opStats().handedOver - before;
   *top = got.top.load();
   expectUInt(got.cancelled.load() + got.ended.load(), u64.from(flood), "1: each Cancelled, or the clean end");
   expectUInt(got.odd.load(), 0u64, "1: and nothing else");
@@ -563,7 +562,6 @@ fn main() i32 {
   moreDescriptors();
   initAll();
   actors.configure(actors.Options(workers: 8u32));
-  let onWorkers = libc.getenv("CONE_AIO_NO_WORKER_PORT") as usize == 0usize;
 
   // 1
   var q1 = 0u64;
@@ -572,10 +570,8 @@ fn main() i32 {
   var q2 = 0u64;
   var top2 = 0u64;
   floodRound(&mut q2, &mut top2);
-  if onWorkers {
-    expectUInt(q1 + q2, 0u64, "1: no close was queued for the I/O thread");
-    expect(top1 <= u64.from(flood) * 2u64 && top2 <= u64.from(flood) * 2u64, "1: no index past what a flood needs: every index came back");
-  }
+  expectUInt(q1 + q2, 0u64, "1: no close was handed over");
+  expect(top1 <= u64.from(flood) * 2u64 && top2 <= u64.from(flood) * 2u64, "1: no index past what a flood needs: every index came back");
 
   // 2, 4, 5
   clear();

@@ -1785,6 +1785,20 @@ category = "run"
 description = "Views, reads, narrowings and stores through borrows an assignment, an element or field of a value made here, or a call yields, where nothing else changes what was borrowed; a store through a result whose signature borrows only one argument; and a borrow copied out through a call's result before its list grows"
 tags = ["flow", "genllvm", "runtime"]
 
+# A read-only slice a call hands back of what only a local holds stays rooted at that local, so a
+# view taken through it is good across a call not handed the local
+# (collection_slice_of_local_root_success holds what is accepted).
+[scenario.collection_flow_slice_of_shared]
+category = "reject"
+description = "A view through a slice of a shared mut owner's list, of a field of one, or of a '&mut' parameter's field, across a call through a virtual reference; and the local a slice was taken of changed, or lent to be changed, while the view is still to be used"
+tags = ["flow"]
+diagnostics = 5
+
+[scenario.collection_slice_of_local_root_success]
+category = "run"
+description = "Views through a slice of a local's list, from the list's 'view', a method, a function, a struct holding it, an 'if' and an 'each', used across a call through a virtual reference that may grow a shared list; and the local changed once the views are used up"
+tags = ["flow", "genllvm", "runtime"]
+
 # A view taken through a named reference borrows what the reference borrows, after the reference
 # leaves scope or is given another borrow (collection_view_outlives_ref_success holds what stays
 # accepted).
@@ -1847,6 +1861,18 @@ description = "A view from 'self' beside a second '&mut' of it, from one of two 
 tags = ["flow"]
 diagnostics = 15
 
+# Row 1014: the owner reached through a '&mut', a '&mut Array' parameter, an argument past the eighth
+[scenario.collection_flow_view_owner_array_arg]
+category = "reject"
+description = "Row 1014: a view from a call handed an owner reached through '&mut' (an argument, an explicit borrow or a receiver), a '&mut Array' parameter, or an argument past the eighth, then the owner stored over"
+tags = ["flow"]
+diagnostics = 6
+
+[scenario.collection_view_owner_array_arg_success]
+category = "run"
+description = "Row 1014: the same views used up before the store"
+tags = ["flow", "genllvm", "runtime"]
+
 # What one call's check notes of a borrow beyond the types (reshape.h, CallNotes):
 # collection_view_narrow_success holds what that accepts
 [scenario.collection_flow_view_narrow]
@@ -1896,6 +1922,17 @@ diagnostics = 8
 [scenario.collection_release_order_success]
 category = "run"
 description = "Row 1162: the same shapes with the field that holds the borrow declared before the one whose 'final' changes the list it points into (a struct, a tuple, an enum variant, a temporary, own storage, a parameter by value, behind a trait object), and a holder with no 'final'"
+tags = ["flow", "genllvm", "runtime"]
+
+[scenario.collection_flow_release_order_owner]
+category = "reject"
+description = "Row 1163: a borrow through a 'Uni' a field holds inside it (a struct, a tuple), made into a later field's 'Peek', is refused: that field's death frees the block before the later field's 'final' reads it (ASan: heap-use-after-free)"
+tags = ["flow"]
+diagnostics = 2
+
+[scenario.collection_release_order_owner_success]
+category = "run"
+description = "Row 1163: a borrow through a 'Uni' a struct holds directly is freed after every field's 'final' (accepted, not a use after free); the borrower's field declared before the owner's; a borrow of a plain field beside an owner"
 tags = ["flow", "genllvm", "runtime"]
 
 [scenario.collection_reshape_report_global_held_success]
@@ -2253,3 +2290,46 @@ category = "reject"
 description = "Row 1243: a function that runs the include-file function recording a String reshape ('scopelib.setName') stored into a MemRegion's allocFn, by a MemRegion literal and by an assignment, is refused 1427 (the record query reads a call through a region's hook as running nothing recorded, which holds because of this check)"
 tags = ["flow"]
 diagnostics = 2
+
+# A view through a lock's guard ('&mut *o' of an 'Arc[Mutex, &uni ..]') is frozen against a change
+# made through the guard (collection_store_uni_held_shared_success holds the change to another list)
+[scenario.collection_flow_lock_guard_view]
+category = "reject"
+description = "A view '&(**g)[0]' through '&mut *o' of an 'Arc[Mutex, &uni List]', then a store, a push, a '&mut **g' or a push on the guard itself while the view is used again: each refused as a change through the held guard"
+tags = ["flow"]
+diagnostics = 4
+
+[scenario.collection_flow_view_lent_other_struct_ok]
+category = "compile"
+description = "Row 1041: a view of a Voice lent by '&' ('v.style()', of 'v.pack') held while a call writes the list an Engine holds, a List[f32] of another struct: accepted, as nothing the call is handed can reach the Voice (a method, a free function handed the view, one handed a view it made, a push to the field)"
+tags = ["flow"]
+
+[scenario.collection_flow_view_lent_other_struct_reject]
+category = "reject"
+description = "Row 1041, still refused beside it: the view of the lent Voice held while a call writes the very list it is into, by a reference or pointer at the list or at the Voice, a holder struct, an owner, a list, array, option or Rc of Voices, or a struct holding the same type through a field of its own (28 diagnostics)"
+tags = ["flow"]
+diagnostics = 28
+
+[scenario.collection_uni_collections_reject]
+category = "reject"
+description = "Row 1277: the '&uni' accessors of List, Deque, Dict and OrderedDict refuse a reshape while the loan lives, a second loan, an escaping loan, and a '&mut' or 'Rc[mut]' path"
+tags = ["typecheck", "flow"]
+diagnostics = 27
+
+[scenario.collection_uni_array_reject]
+category = "reject"
+description = "Row 1277: Array's 'uniItems' and 'uniChunks' refuse a write while the loan lives, a second loan, an escaping loan and a '&mut' path"
+tags = ["typecheck", "flow"]
+diagnostics = 6
+
+[scenario.collection_uni_pools_reject]
+category = "reject"
+description = "Row 1277: GenPool's and DensePool's '&uni' accessors refuse an add while the loan lives, a second loan, an escaping loan, and a '&mut' or 'Rc[mut]' path"
+tags = ["typecheck", "flow"]
+diagnostics = 10
+
+[scenario.collection_uni_pool_reject]
+category = "reject"
+description = "Row 1277: pool.Pool's 'getUni' refuses an add while the loan lives, a second loan, an escaping loan, and a '&mut' or 'Rc[mut]' path"
+tags = ["typecheck", "flow"]
+diagnostics = 5

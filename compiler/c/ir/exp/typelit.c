@@ -889,13 +889,15 @@ int typeLitNewNamesRegionValue(INode *type) {
         && index->args->used > 0 && typeLitIsValueHead(index->objfn);
 }
 
-// 'new a[Node](1)', 'new a[mut, Node](1)': a construction whose head is a region
-// VALUE, an arena, then the type in brackets (WI type-expressions-gc-collections-
-// constructors, 30 Sep). It means 'a.alloc(Node(1))': the value is made as
-// any is and moved into the arena, and the construction is whatever that arena's
-// 'alloc' answers -- a scoped '&mut Node' of an Arena, a key '&'=a mut Node' of a
-// DynArena. The permission may be left out or written 'mut', which is what
-// 'alloc' lends.
+// 'new a[Node](1)', 'new a[mut, Node](1)', 'new a[imm, Node](1)': a construction
+// whose head is a region VALUE, then the type in brackets (WI type-expressions-
+// gc-collections-constructors, 30 Sep), with a permission before it if one is
+// written. It means 'a.alloc(Node(1))' -- or 'a.allocImm(Node(1))' for 'imm': the
+// value is made as any is and moved into the region, and the construction is
+// whatever that method answers -- a scoped '&mut Node' of an Arena, a key
+// '&'=a mut Node' of a DynArena. A region lends the permissions it declares a
+// method for, found by name: 'alloc' for 'mut', which is what a permission left
+// out means, and 'allocImm' for 'imm'. No other permission is read.
 //
 // The head must be a REGION VALUE (typeLitRegionField): a value whose type is a
 // struct whose first field is a '*MemRegion', the region things made in it
@@ -1001,9 +1003,10 @@ static int typeLitNewInRegion(TypeCheckState *pstate, FnCallNode **nodep, int ha
             "An allocation in an arena names the type it makes in brackets after the arena, with a permission before it if one is written: 'new a[Node](...)', 'new a[mut, Node](...)'.");
         return 1;
     }
-    if (perm && !(nameUseNames(perm, PermTag) && nameUseGetDcl((NameUseNode*)perm) == (INode*)mutPerm)) {
+    INode *permdcl = perm && nameUseNames(perm, PermTag) ? nameUseGetDcl((NameUseNode*)perm) : NULL;
+    if (perm && permdcl != (INode*)mutPerm && permdcl != (INode*)immPerm) {
         errorMsgNode(perm, ErrorRegionNew,
-            "An arena lends what it allocates mutably, so the permission of 'new a[perm, T](...)' is 'mut', or left out.");
+            "The permission of 'new a[perm, T](...)' is 'mut' or 'imm', the two a region may lend, or left out, which is 'mut'.");
         return 1;
     }
     if (nameUseNames(type, PermTag)) {
@@ -1011,7 +1014,20 @@ static int typeLitNewInRegion(TypeCheckState *pstate, FnCallNode **nodep, int ha
             "An allocation in an arena names the type it makes after the arena: 'new a[Node](...)'.");
         return 1;
     }
-    // 'a.alloc(T(args))'
+    // A region lends 'imm' when its type declares 'allocImm'. A head that failed
+    // to check is left to the call, which reports why
+    int isimm = permdcl == (INode*)immPerm;
+    if (isimm && regionfld) {
+        INode *regiondcl = itypeGetDerefTypeDcl(((IExpNode*)probe)->vtype);
+        INode *member = iNsTypeFindFnField((INsTypeNode*)regiondcl, allocImmMethodName);
+        if (member == NULL || member->tag == FieldDclTag) {
+            errorMsgNode(perm, ErrorRegionNew,
+                "%s lends what it allocates only 'mut': it declares no 'allocImm' method, so the permission of 'new a[perm, T](...)' is 'mut' there, or left out.",
+                itypeName(regiondcl));
+            return 1;
+        }
+    }
+    // 'a.alloc(T(args))', or 'a.allocImm(T(args))'
     FnCallNode *ctor = newFnCallLower((INode*)node, type, 0);
     ctor->flags |= FlagNew;
     ctor->args = node->args;
@@ -1030,7 +1046,7 @@ static int typeLitNewInRegion(TypeCheckState *pstate, FnCallNode **nodep, int ha
         ctor->methfld = (INode*)regionof;
     }
     FnCallNode *call = newFnCallLower((INode*)node, index->objfn, 1);
-    call->methfld = (INode*)newMemberUseNode(allocMethodName);
+    call->methfld = (INode*)newMemberUseNode(isimm ? allocImmMethodName : allocMethodName);
     inodeLexCopy(call->methfld, (INode*)node);
     nodesAdd(&call->args, (INode*)ctor);
     *((INode**)nodep) = (INode*)call;
