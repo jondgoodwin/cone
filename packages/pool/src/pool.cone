@@ -289,6 +289,30 @@ pub struct Pool[T] is Default, ShapeChanging, CarriesRegion, GcTraceElements {
     Some[&mut T](&mut slots[usize.from(r.slot())].value)
   }
 
+  // Some '&uni' of the value r names, or None, from a pool held '&uni': the pool
+  // stays borrowed while it is used
+  pub fn getUni(self: &uni, r: Ref[T]) Option[&uni T] {
+    if !self.alive(r) { return None; }
+    Some[&uni T](((&slots[usize.from(r.slot())].value) as *T) as &uni T)
+  }
+
+  // A copy of the value r names, or None: the read for a shared path. Only where
+  // T is Clone
+  pub fn getCopy(self: &, r: Ref[T]) Option[T] where T is Clone {
+    if !self.alive(r) { return None; }
+    Some[T]((&slots[usize.from(r.slot())].value).clone())
+  }
+
+  // Put value in place of the one r names, finalizing the old one: false (and value
+  // dies) if it has been removed
+  pub fn set(self: &mut, r: Ref[T], value: T) bool {
+    if !self.alive(r) { return false; }
+    let p = (&slots[usize.from(r.slot())].value) as *T;
+    mem.finalize(p);
+    mem.writeRaw(p, value);
+    true
+  }
+
   // 'pool[r]': a borrow of the value r names; a panic if it has been removed,
   // reported at the line of the caller, which 'file' and 'line' default to
   pub fn `[]`(self: &, r: Ref[T], file: &Array[u8] = srcFile(), line: u32 = srcLine()) &T {
