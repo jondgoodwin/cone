@@ -191,7 +191,7 @@ GPU_FOLDER = "gpu"
 # of being reported against the file. test_congo.py checks these against the
 # compiler's own lists
 KEYWORDS = frozenset((
-    "include import extern trust pub static macro fn overload const alias typedef struct mod"
+    "include import extern trust pub static macro fn overload const alias typedef struct unionc mod"
     " actor trait extends mixin use but enum return with if else case match"
     " while each in by break continue as is into inline where new trynew try await yield selfactor async"
     " void nil null true false undef using let var").split())

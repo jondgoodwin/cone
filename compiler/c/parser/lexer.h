@@ -199,6 +199,7 @@ enum TokenTypes {
     AliasToken,    // 'alias'
     TypedefToken,  // 'typedef', retired: kept a keyword so the parser can point it at 'alias'
     StructToken,   // 'struct'
+    UnionCToken,   // 'unionc', a C-style union
     ModToken,      // 'mod'
     ActorToken,    // 'actor'
     TraitToken,    // 'trait'

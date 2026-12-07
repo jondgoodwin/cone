@@ -163,6 +163,13 @@ FieldEachRun *fieldEachOpen(CloneState *cstate, FieldEach *fe, INode *errnode) {
         return run;
     }
     StructNode *st = (StructNode*)dcl;
+    if (st->isunionc) {
+        errorMsgNode(errnode, ErrorMetaFieldsType,
+            "'%s' is a 'unionc', a C-style union: its members share one storage, so '#fields' cannot walk them.",
+            &st->namesym->namestr);
+        run->failed = 1;
+        return run;
+    }
 
     // Reflection sees what the reflecting code could name: its own module's private fields (the rule
     // of a private member, structSeesPrivate), or the type's own methods, or all of them where the

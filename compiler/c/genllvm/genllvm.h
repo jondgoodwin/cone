@@ -273,7 +273,17 @@ typedef struct GenState {
     uint32_t deferredcnt;
     uint32_t deferredmax;
     struct GenDeferredNew **deferin;
+    struct GenUnion *unions;    // Each 'unionc' laid out so far, for the C ABI to see its members
 } GenState;
+
+// A 'unionc', a C-style union: its LLVM type is an array of its alignment's
+// integers, so what its members are is kept here
+typedef struct GenUnion {
+    LLVMTypeRef llvmtype;
+    uint32_t cnt;
+    LLVMTypeRef *members;
+    struct GenUnion *next;
+} GenUnion;
 
 // A construction by a declared init that an inline function's parameter stands
 // for, whose arguments are evaluated and which has not run yet: it runs, in the
