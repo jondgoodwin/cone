@@ -1,0 +1,36 @@
+// At the default bound, the one-shot compressors and decompressors round-trip a
+// few MiB, stored (level 0) and compressed (level 6).
+
+mod boundround;
+
+import testing use *;
+import collections use *;
+import deflate use *;
+
+fn same(a: &Array[u8], b: &Array[u8]) bool {
+  if a.len != b.len { return false; }
+  var i = 0usize;
+  while i < a.len { if a[i] != b[i] { return false; } i += 1usize; }
+  true
+}
+
+fn main() i32 {
+  var input = List[u8]();
+  var i = 0usize;
+  while i < 3145728usize { input.push(u8.from((i / 7usize) % 251usize)); i += 1usize; }
+  var level = 0i32;
+  while level <= 6i32 {
+    let packed = gzipCompress(input.view(), level);
+    match gzipDecompress(packed.view(), 0usize) {
+      case let Ok(back) { expect(same(back.view(), input.view()), "gzip round-trips"); }
+      case let Err(e) { expect(false, "gzip inflates"); }
+    }
+    let z = zlibCompress(input.view(), level);
+    match zlibDecompress(z.view(), input.len()) {
+      case let Ok(back) { expect(same(back.view(), input.view()), "zlib round-trips"); }
+      case let Err(e) { expect(false, "zlib inflates"); }
+    }
+    level += 6i32;
+  }
+  done()
+}
