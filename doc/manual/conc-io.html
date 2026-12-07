@@ -75,7 +75,7 @@ The egg is ready after 400 ms
 	<p>One actor handled all three messages, and each <span class="pre">ring</span> paused at its
 		<span class="pre">await</span> so the next could start. Note the last lines of <span class="pre">main</span>. A program
 		ends when no actor is queued or running, and an actor paused on I/O is neither: without the wait, the program would
-		end at once and the timers would never ring (<a href="conc-ioloop.html#io-thread">The I/O thread, and the program's
+		end at once and the timers would never ring (<a href="conc-ioloop.html#io-thread">How aio runs, and the program's
 		end</a>). Here <span class="pre">main</span> waits on a <a href="conc-threads.html#channel">channel</a>, a queue between threads
 		which each timer sends to as it finishes; a long-running server waits the same way for word that it is done.</p>
 
@@ -232,8 +232,8 @@ fn main() {
 	<p>Without that wait the program ends with the work cut off, and a line on standard error says how many awaited
 		operations were still pending (<a href="conc-ioloop.html#pending-line">what is counted</a>).</p>
 	<p>A server meant to run for ever waits the same way, on a channel that nothing sends to until it is to stop.
-		<span class="pre">actors.waitUntilIdle()</span> is the other way (<a href="conc-ioloop.html#io-thread">The I/O
-		thread, and the program's end</a>).</p>
+		<span class="pre">actors.waitUntilIdle()</span> is the other way (<a href="conc-ioloop.html#io-thread">How aio
+		runs, and the program's end</a>).</p>
 
 	<h3 id="await-io-answers">What an operation answers</h3>
 	<p>Each operation declares its own answer, and the <span class="pre">await</span>'s value is exactly that:
@@ -385,7 +385,7 @@ actor Reader {
 		<span class="pre">conn.cancelWrite()</span> the write in flight. They work from any actor or thread, and with nothing
 		in flight they do nothing. They reach an operation that was started by its <span class="pre">await</span> before the
 		cancel was asked, and none started after it (a read begun right after <span class="pre">cancelRead()</span> is
-		not ended by it, however late the I/O thread comes to the cancel; on Windows the I/O thread starts again any
+		not ended by it; on Windows <span class="pre">aio</span> starts again any
 		operation the kernel aborted with a cancel meant for older ones), and
 		is the socket's own on its side (<a href="#await-io-records">next</a>); the same two are on a
 		<span class="pre">UdpSocket</span> and a <span class="pre">File</span>.</p>
@@ -441,11 +441,11 @@ actor Reader {
 		as every operation is, once.</p>
 
 	<h3 id="await-io-udp">UDP sockets</h3>
-	<p><span class="pre">aio.bindUdp(addr)</span> binds a UDP socket on the I/O thread (port 0 has the system choose one,
+	<p><span class="pre">aio.bindUdp(addr)</span> binds a UDP socket (port 0 has the system choose one,
 		which <span class="pre">u.localAddr()</span> tells) and answers a <span class="pre">UdpSocket</span>, out of the
 		<span class="pre">Result</span> by a swap as a <span class="pre">Socket</span> is. The socket's receives and sends
-		that have to wait do so in the actor runtime's own wait (one worker at a time in it), not on the I/O thread: a
-		datagram for a waiting receive costs one wake and nothing crosses to the I/O thread (TCP stays there, and so do files on Linux; on Windows a file opened once this worker port is on is served the same way, as below).
+		that have to wait do so in the actor runtime's own wait (one worker at a time in it): a
+		datagram for a waiting receive costs one wake. TCP sockets are served the same way.
 		A <span class="pre">UdpSocket</span>
 		is a kind of its own beside <span class="pre">Socket</span> and <span class="pre">File</span>:
 		<span class="pre">read</span>, <span class="pre">write</span> and <span class="pre">accept</span> are not on it, and
@@ -477,8 +477,7 @@ actor Reader {
 		<span class="pre">batch</span>, <span class="pre">slot</span>) that carries the batch back too, so the owner
 		never loses its block: a deadline or a cancel answers with the batch back on both systems (Windows asks the
 		system to abort the receive and answers when it has). <span class="pre">batch</span> is
-		<span class="pre">None</span> only for a socket the worker wait could not take (Windows' rare late answer, where the
-		I/O thread's grace ran out with the system still holding the batch). It waits for one datagram and never for a
+		never <span class="pre">None</span> today. It waits for one datagram and never for a
 		second. A batch with a used slot that has no room (a forgotten refill) fails
 		(<span class="pre">InvalidInput</span>, <span class="pre">slot</span> naming it). Linux takes every waiting datagram
 		in one system call; Windows answers one datagram a call, so a caller loops until it has what it wants and its
@@ -512,7 +511,7 @@ actor Echo {
 </pre>
 
 	<h3 id="await-io-files">Files</h3>
-	<p><span class="pre">aio.openFile(path, access)</span> opens a file on the I/O thread, with
+	<p><span class="pre">aio.openFile(path, access)</span> opens a file on a thread of the blocking pool, with
 		<span class="pre">iocore</span>'s <span class="pre">Access</span>: <span class="pre">Read</span> an existing file;
 		<span class="pre">Create</span> a new one, or an existing one emptied, to read and write; <span class="pre">Update</span>
 		an existing one or a new one, its bytes kept, to read and write. It answers a <span class="pre">File</span>, or the
@@ -524,13 +523,11 @@ actor Echo {
 		writes all of its buffer and answers the buffer, whose length is the count; as a read's does, a failed write's
 		buffer goes home to its pool. Both take the <span class="pre">In</span> forms above, and answer exactly once, done, failed, cancelled or
 		timed out. <span class="pre">openFile</span> has no <span class="pre">In</span> form: opening is one call to the
-		system, which cannot be cancelled once begun. On Windows, a file opened after the actor runtime's worker port is on
-		(switched on by the first <span class="pre">listen</span>, <span class="pre">bindUdp</span> or connect by host name) has its reads and writes issued and answered on the awaiting actor's
-		worker, as a UDP socket's are, and not on the I/O thread; a file opened before that stays on the I/O thread, and
-		on Linux files always do. A child process handed over with <span class="pre">aio.adoptChild</span> after the port is on is
-		served the same way on both systems: its exit is taken on a worker (Windows: a wait completion packet of its own;
-		Linux: its pidfd on the worker port's epoll), not on the I/O thread; one adopted before that stays on the I/O thread.
-		What a program sees is the same.</p>
+		system, which cannot be cancelled once begun. On Windows a file's reads and writes are issued on the awaiting
+		actor's worker and answered through the actor runtime's wait, as a socket's are; on Linux each runs on a thread of the
+		blocking pool, and a cancel of one already begun answers when it returns. A child process handed over with
+		<span class="pre">aio.adoptChild</span> has its exit taken on a worker (Windows: a wait completion packet of its own;
+		Linux: its pidfd on the worker port's epoll).</p>
 <pre>
 actor Patcher {
   pub async fn patch(self, name: Path) u64 {
@@ -785,7 +782,7 @@ actor Weather {
 		<span class="pre">tlsserver.cone</span> are these, run.</p>
 	<p>A cancel and a completion that race, and a fetch dropped with its client, are settled as an
 		<span class="pre">aio</span> operation's are: exactly one answer. At the program's end, a behaviour still paused on a
-		fetch is abandoned, as one paused on a socket is (<a href="conc-ioloop.html#io-thread">The I/O thread, and the
+		fetch is abandoned, as one paused on a socket is (<a href="conc-ioloop.html#io-thread">How aio runs, and the
 		program's end</a>). <span class="pre">actorhttp</span> abandons it before <span class="pre">aio</span> counts what is
 		pending, so the <a href="conc-ioloop.html#pending-line">line on standard error</a> does not include it.</p>
 
