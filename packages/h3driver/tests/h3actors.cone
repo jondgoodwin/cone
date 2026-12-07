@@ -176,6 +176,101 @@ fn oneConnection(acc: &Uni[H3Acceptor], con: &Uni[H3Connector], tag: u32, start:
   Seen(answered && clientClosed && clientClean && serverClean, routed, why)
 }
 
+// A hundred requests on one connection, asked as the server lets them be. The server answers only once nothing
+// else moves, so every stream granted is open at once; each answer is more than the connection may queue
+struct Many {
+  answered: u32;           // requests whose answer ended at the client
+  most: u32;               // the most open at once
+  lost: bool;              // the connection ended with a failure
+}
+
+fn manyRequests(acc: &Uni[H3Acceptor], con: &Uni[H3Connector], start: Instant) Many {
+  var now = start;
+  let cAddr = SocketAddr.localhost(51000u16);
+  let sAddr = SocketAddr.localhost(4433u16);
+  var out = Many(0u32, 0u32, true);
+  var client = match con.connect("localhost", cAddr, sAddr, now) {
+    case var Ok(c) {c}
+    case let Err(f) {return out;}
+  };
+  let firstOut = client.takeDatagram(now);
+  let Some(first) = firstOut else {return out;};
+  var server = match acc.accept(first.view(), sAddr, cAddr, now) {
+    case var Ok(s) {s}
+    case let Err(f) {return out;}
+  };
+  out.lost = false;
+  var asked = 0u32;
+  var held = List[u32]();
+  var next = 0usize;
+  var round = 0u32;
+  while round < 20000u32 && out.answered < 100u32 && !out.lost {
+    round = round + 1u32;
+    var moved = false;
+    while true {
+      match client.takeDatagram(now) {
+        case var Some(b) {moved = true; server.datagramIn(b.view(), now);}
+        case is None[IoBuf] {break;}
+      }
+    }
+    while true {
+      match server.next(now) {
+        case is Nothing {break;}
+        case let Request(r) {moved = true; held.push(r.stream);}
+        case let Data(d) {moved = true; server.release(d.stream, d.buf.len());}
+        case let End(e) {moved = true;}
+        case let Reset(x) {moved = true;}
+        case let Closed(x) {moved = true; out.lost = true;}
+      }
+    }
+    while true {
+      match server.takeDatagram(now) {
+        case var Some(b) {moved = true; client.datagramIn(b.view(), now);}
+        case is None[IoBuf] {break;}
+      }
+    }
+    while asked < 100u32 && client.room() > 0usize {
+      let stream = client.request(RequestHead.get("/", "localhost"), BodyLength(), now);
+      client.finish(stream);
+      asked = asked + 1u32;
+      moved = true;
+    }
+    if asked - out.answered > out.most {out.most = asked - out.answered;}
+    while true {
+      match client.next(now) {
+        case is Nothing {break;}
+        case let Response(r) {moved = true;}
+        case let Interim(r) {moved = true;}
+        case let Data(d) {moved = true; client.release(d.stream, d.buf.len());}
+        case let End(e) {moved = true; out.answered = out.answered + 1u32;}
+        case let Reset(x) {moved = true;}
+        case let GoAway(g) {moved = true;}
+        case let Closed(x) {moved = true; out.lost = true;}
+      }
+    }
+    if !moved {
+      while next < held.len() {
+        let id = held[next];
+        next = next + 1usize;
+        let head = server.response();
+        head.status = 200u16;
+        server.respond(id, BodyLength.sized(u64.from(bodyText.len())));
+        var b = IoBuf(bodyText.len());
+        b.append(bodyText as &Array[u8]);
+        server.sendData(id, b);
+        server.finish(id);
+        moved = true;
+      }
+    }
+    if !moved {
+      now = now + Duration.fromMillis(10i64);
+      client.handleTimeout(now);
+      server.handleTimeout(now);
+    }
+  }
+  out
+}
+
 // What a thread is given: the acceptor and connector it shares, and a gate to wait at until both are ready
 struct Work is Sendable {
   acc: Arc[imm, Uni[H3Acceptor]];
@@ -246,6 +341,20 @@ fn main() i32 {
     case let Err(f) {refused = true;}
   }
   expect(refused, "a first packet that is not a client's is refused with a Failure");
+
+  // The streams granted are those a connection's budget covers (THE BLOCK BUDGET): at the default 64 MiB pool
+  // a hundred at a count of 51, and four at 256
+  let full = manyRequests(&acc, &con, Instant.now());
+  expectUInt(u64.from(full.answered), 100u64, "count 51: a hundred requests answered");
+  expectUInt(u64.from(full.most), 100u64, "count 51: all of them open at once");
+  let narrow = match plug.acceptor(&scfg, 256usize) {
+    case var Ok(a) {a}
+    case let Err(f) {printStr("no acceptor\n"); return 1i32;}
+  };
+  let few = manyRequests(&narrow, &con, Instant.now());
+  expect(!few.lost, "count 256: the connection is kept");
+  expectUInt(u64.from(few.answered), 100u64, "count 256: a hundred requests answered");
+  expectUInt(u64.from(few.most), 4u64, "count 256: four open at once");
 
   // Two threads, one shared Context between them
   let sharedAcc = Arc[imm, Uni[H3Acceptor]](acc);
