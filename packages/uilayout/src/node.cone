@@ -190,7 +190,7 @@ pub struct NodeTable {
 
   pub fn make() NodeTable {NodeTable(GenPool[Node]())}
   pub fn `[]`(self: &, index: usize) &Node inline {self.pool.rawAt(u32.from(index)) as &Node}
-  pub fn `&[]`(self: &mut, index: usize) &mut Node inline {self.pool.rawAt(u32.from(index)) as &mut Node}
+  pub fn `&[]`(self: &uni, index: usize) &uni Node inline {self.pool.rawAt(u32.from(index)) as &uni Node}
   // One past the highest cell ever made (a freed cell in it reads as not alive)
   pub fn len(self: &) usize {self.pool.bound()}
   pub fn isLive(self: &, index: usize) bool {self.pool.isLive(u32.from(index))}
@@ -282,7 +282,7 @@ pub struct Ui {
 
   // ---- allocating and linking nodes ----
 
-  fn allocNode(self: &mut, kind: u32) usize {
+  fn allocNode(self: &uni, kind: u32) usize {
     let id = usize.from(nodes.pool.add(Node()).index);
     if id < texts.len() {
       texts[id].clear();
@@ -300,14 +300,14 @@ pub struct Ui {
   }
 
   // A new node, last child of 'parent' (0 for none: detached)
-  pub fn create(self: &mut, parent: usize, kind: u32) usize {
+  pub fn create(self: &uni, parent: usize, kind: u32) usize {
     let id = allocNode(kind);
     if parent != NIL {append(parent, id);}
     id
   }
 
   // A node is going: nothing may keep its id (the focus, a held press, a drag, a listener)
-  fn forgetNode(self: &mut, id: usize) {
+  fn forgetNode(self: &uni, id: usize) {
     if input.focus == id {input.focus = NIL;}
     if input.pressed == id {input.pressed = NIL;}
     if input.capture == id {input.capture = NIL;}
@@ -344,7 +344,7 @@ pub struct Ui {
 
   // The node's widget row goes back to its kind's free list, reset to a blank row (which
   // releases the Strings and Lists it held, and stops a field scan from finding the dead node)
-  fn freeRow(self: &mut, id: usize) {
+  fn freeRow(self: &uni, id: usize) {
     let kind = nodes[id].kind;
     let d = nodes[id].data;
     var done = true;
@@ -373,7 +373,7 @@ pub struct Ui {
   }
 
   // The markers owned by 'id' become free rows (owner NIL, so no scan finds them), each keeping its index
-  fn freeMarkersOf(self: &mut, id: usize) {
+  fn freeMarkersOf(self: &uni, id: usize) {
     var i = 0usize;
     while i < markers.len() {
       if markers[i].owner == id {
@@ -386,7 +386,7 @@ pub struct Ui {
 
   // The row for a new widget: a freed one of this kind if there is one, else 'fresh' (the
   // table's length: the caller pushes a new row)
-  fn takeRow(self: &mut, kind: u32, fresh: usize) usize {
+  fn takeRow(self: &uni, kind: u32, fresh: usize) usize {
     let n = freeRows[usize.from(kind)].len();
     if n == 0usize {return fresh;}
     let r = *freeRows[usize.from(kind)][n - 1usize];
@@ -394,7 +394,7 @@ pub struct Ui {
     r
   }
 
-  pub fn setFocus(self: &mut, id: usize) {
+  pub fn setFocus(self: &uni, id: usize) {
     focusSet(self, id);
   }
 
@@ -413,7 +413,7 @@ pub struct Ui {
   }
 
   // Makes 'child' the last child of 'parent'; it leaves its old parent
-  pub fn append(self: &mut, parent: usize, child: usize) {
+  pub fn append(self: &uni, parent: usize, child: usize) {
     detach(child);
     nodes[child].parent = parent;
     let l = nodes[parent].last;
@@ -426,7 +426,7 @@ pub struct Ui {
   }
 
   // Places 'child' as the child of 'parent' just before 'before' (0: last)
-  pub fn insertBefore(self: &mut, parent: usize, child: usize, before: usize) {
+  pub fn insertBefore(self: &uni, parent: usize, child: usize, before: usize) {
     if before == NIL {append(parent, child); return;}
     detach(child);
     let p = nodes[before].prev;
@@ -440,7 +440,7 @@ pub struct Ui {
   }
 
   // Takes a node out of its parent's list (it keeps its own children)
-  pub fn detach(self: &mut, id: usize) {
+  pub fn detach(self: &uni, id: usize) {
     let p = nodes[id].parent;
     if p == NIL {return;}
     let pr = nodes[id].prev;
@@ -455,7 +455,7 @@ pub struct Ui {
   }
 
   // Frees a node and everything below it. Ids of freed nodes are reused
-  pub fn destroy(self: &mut, id: usize) {
+  pub fn destroy(self: &uni, id: usize) {
     if !alive(id) {return;}
     detach(id);
     var c = nodes[id].first;
@@ -469,7 +469,7 @@ pub struct Ui {
     nodes.pool.removeAt(u32.from(id));
   }
 
-  fn destroyBelow(self: &mut, id: usize) {
+  fn destroyBelow(self: &uni, id: usize) {
     var c = nodes[id].first;
     while c != NIL {
       let n = nodes[c].next;
@@ -481,7 +481,7 @@ pub struct Ui {
   }
 
   // Moves a child to the end of its parent's list: drawn last, hit first
-  pub fn raise(self: &mut, id: usize) {
+  pub fn raise(self: &uni, id: usize) {
     let p = nodes[id].parent;
     if p == NIL || nodes[p].last == id {return;}
     append(p, id);
@@ -517,7 +517,7 @@ pub struct Ui {
 
   // My natural size may have changed. Ancestors are remeasured up to the first
   // node of fixed size (a relayout boundary), and everything above is noted
-  pub fn markMeasure(self: &mut, id: usize) {
+  pub fn markMeasure(self: &uni, id: usize) {
     if id == NIL {return;}
     nodes[id].dirty = nodes[id].dirty | D_MEASURE | D_ARRANGE;
     nodes[id].cValid = false;
@@ -548,14 +548,14 @@ pub struct Ui {
   }
 
   // My placement of my children, or my own position in my parent, changed
-  pub fn markArrange(self: &mut, id: usize) {
+  pub fn markArrange(self: &uni, id: usize) {
     if id == NIL {return;}
     let p = nodes[id].parent;
     if p == NIL {touchArrange(id);} else {touchArrange(p);}
   }
 
   // 'id' must place its children again; everything above is noted
-  pub fn touchArrange(self: &mut, id: usize) {
+  pub fn touchArrange(self: &uni, id: usize) {
     if id == NIL {return;}
     nodes[id].dirty = nodes[id].dirty | D_ARRANGE;
     var n = id;
@@ -573,7 +573,7 @@ pub struct Ui {
   }
 
   // Everything must be measured again (a new theme, a new font)
-  pub fn invalidateAll(self: &mut) {
+  pub fn invalidateAll(self: &uni) {
     var i = 1usize;
     while i < nodes.len() {
       if nodes.isLive(i) {
@@ -588,7 +588,7 @@ pub struct Ui {
 
   // ---- properties that mark what they must ----
 
-  pub fn setText(self: &mut, id: usize, s: &str) {
+  pub fn setText(self: &uni, id: usize, s: &str) {
     if texts[id].view() == s {return;}
     texts[id].clear();
     texts[id].append(s);
@@ -598,36 +598,36 @@ pub struct Ui {
 
   pub fn text(self: &, id: usize) &str {texts[id].view()}
 
-  pub fn setTooltip(self: &mut, id: usize, s: &str) {
+  pub fn setTooltip(self: &uni, id: usize, s: &str) {
     tips[id].clear();
     tips[id].append(s);
   }
 
-  pub fn setSize(self: &mut, id: usize, w: f32, h: f32) {
+  pub fn setSize(self: &uni, id: usize, w: f32, h: f32) {
     nodes[id].prefW = w;
     nodes[id].prefH = h;
     markSize(id);
   }
 
-  pub fn setMinSize(self: &mut, id: usize, w: f32, h: f32) {
+  pub fn setMinSize(self: &uni, id: usize, w: f32, h: f32) {
     nodes[id].minW = w;
     nodes[id].minH = h;
     markSize(id);
   }
 
-  pub fn setMaxSize(self: &mut, id: usize, w: f32, h: f32) {
+  pub fn setMaxSize(self: &uni, id: usize, w: f32, h: f32) {
     nodes[id].maxW = w;
     nodes[id].maxH = h;
     markSize(id);
   }
 
   // My own size or margins changed: my parent must lay out again too
-  pub fn markSize(self: &mut, id: usize) {
+  pub fn markSize(self: &uni, id: usize) {
     markMeasure(id);
     markMeasure(nodes[id].parent);
   }
 
-  pub fn setPadding(self: &mut, id: usize, l: f32, t: f32, r: f32, b: f32) {
+  pub fn setPadding(self: &uni, id: usize, l: f32, t: f32, r: f32, b: f32) {
     nodes[id].padL = l;
     nodes[id].padT = t;
     nodes[id].padR = r;
@@ -635,9 +635,9 @@ pub struct Ui {
     markMeasure(id);
   }
 
-  pub fn setPad(self: &mut, id: usize, all: f32) {setPadding(id, all, all, all, all);}
+  pub fn setPad(self: &uni, id: usize, all: f32) {setPadding(id, all, all, all, all);}
 
-  pub fn setMargin(self: &mut, id: usize, l: f32, t: f32, r: f32, b: f32) {
+  pub fn setMargin(self: &uni, id: usize, l: f32, t: f32, r: f32, b: f32) {
     nodes[id].marL = l;
     nodes[id].marT = t;
     nodes[id].marR = r;
@@ -647,34 +647,34 @@ pub struct Ui {
     markMeasure(id);
   }
 
-  pub fn setMargins(self: &mut, id: usize, all: f32) {setMargin(id, all, all, all, all);}
+  pub fn setMargins(self: &uni, id: usize, all: f32) {setMargin(id, all, all, all, all);}
 
-  pub fn setLayout(self: &mut, id: usize, mode: u32) {
+  pub fn setLayout(self: &uni, id: usize, mode: u32) {
     nodes[id].layout = mode;
     markMeasure(id);
   }
 
   // A container in a row or column, with its gap
-  pub fn setFlex(self: &mut, id: usize, mode: u32, gap: f32) {
+  pub fn setFlex(self: &uni, id: usize, mode: u32, gap: f32) {
     nodes[id].layout = mode;
     nodes[id].gap = gap;
     markMeasure(id);
   }
 
-  pub fn setJustify(self: &mut, id: usize, justify: u32, align: u32) {
+  pub fn setJustify(self: &uni, id: usize, justify: u32, align: u32) {
     nodes[id].justify = justify;
     nodes[id].alignItems = align;
     markMeasure(id);
   }
 
-  pub fn setGap(self: &mut, id: usize, gap: f32, gapY: f32) {
+  pub fn setGap(self: &uni, id: usize, gap: f32, gapY: f32) {
     nodes[id].gap = gap;
     nodes[id].gapY = gapY;
     markMeasure(id);
   }
 
   // A child's flex properties
-  pub fn setFlexChild(self: &mut, id: usize, grow: f32, shrink: f32, basis: f32) {
+  pub fn setFlexChild(self: &uni, id: usize, grow: f32, shrink: f32, basis: f32) {
     nodes[id].grow = grow;
     nodes[id].shrink = shrink;
     nodes[id].basis = basis;
@@ -682,7 +682,7 @@ pub struct Ui {
     markMeasure(id);
   }
 
-  pub fn setAlignSelf(self: &mut, id: usize, x: u32, y: u32) {
+  pub fn setAlignSelf(self: &uni, id: usize, x: u32, y: u32) {
     nodes[id].alignSelf = x;
     nodes[id].alignSelfY = y;
     markMeasure(nodes[id].parent);
@@ -691,7 +691,7 @@ pub struct Ui {
   // Godot's anchors (fractions of the parent's content box) and offsets (pixels
   // from each anchor), with the pivot: the point of the child that sits at a
   // point anchor
-  pub fn setAnchors(self: &mut, id: usize, l: f32, t: f32, r: f32, b: f32) {
+  pub fn setAnchors(self: &uni, id: usize, l: f32, t: f32, r: f32, b: f32) {
     nodes[id].anchorL = l;
     nodes[id].anchorT = t;
     nodes[id].anchorR = r;
@@ -699,7 +699,7 @@ pub struct Ui {
     markMeasure(nodes[id].parent);
   }
 
-  pub fn setOffsets(self: &mut, id: usize, l: f32, t: f32, r: f32, b: f32) {
+  pub fn setOffsets(self: &uni, id: usize, l: f32, t: f32, r: f32, b: f32) {
     nodes[id].offL = l;
     nodes[id].offT = t;
     nodes[id].offR = r;
@@ -710,14 +710,14 @@ pub struct Ui {
     }
   }
 
-  pub fn setPivot(self: &mut, id: usize, px: f32, py: f32) {
+  pub fn setPivot(self: &uni, id: usize, px: f32, py: f32) {
     nodes[id].pivotX = px;
     nodes[id].pivotY = py;
     markArrange(id);
   }
 
   // Takes the node out of its container's flow and puts it at (x, y) from the container's corner
-  pub fn setAbsolute(self: &mut, id: usize, x: f32, y: f32) {
+  pub fn setAbsolute(self: &uni, id: usize, x: f32, y: f32) {
     nodes[id].outOfFlow = true;
     nodes[id].absX = x;
     nodes[id].absY = y;
@@ -726,7 +726,7 @@ pub struct Ui {
   }
 
   // A cell of a grid
-  pub fn setCell(self: &mut, id: usize, col: u32, row: u32, colSpan: u32, rowSpan: u32) {
+  pub fn setCell(self: &uni, id: usize, col: u32, row: u32, colSpan: u32, rowSpan: u32) {
     nodes[id].gridCol = col;
     nodes[id].gridRow = row;
     nodes[id].colSpan = colSpan;
@@ -735,18 +735,18 @@ pub struct Ui {
   }
 
   // Adds a track to a grid on axis 0 (a column) or 1 (a row)
-  pub fn addTrack(self: &mut, grid: usize, axis: u32, kind: u32, value: f32) {
+  pub fn addTrack(self: &uni, grid: usize, axis: u32, kind: u32, value: f32) {
     tracks.push(Track(grid, axis, kind, value));
     nodes[grid].layout = LK_GRID;
     markMeasure(grid);
   }
 
-  pub fn setDock(self: &mut, id: usize, side: u32) {
+  pub fn setDock(self: &uni, id: usize, side: u32) {
     nodes[id].dock = side;
     markMeasure(nodes[id].parent);
   }
 
-  pub fn setSplit(self: &mut, id: usize, ratio: f32, vertical: bool) {
+  pub fn setSplit(self: &uni, id: usize, ratio: f32, vertical: bool) {
     nodes[id].layout = LK_SPLIT;
     nodes[id].splitRatio = ratio;
     nodes[id].splitVertical = vertical;
@@ -754,7 +754,7 @@ pub struct Ui {
     markMeasure(id);
   }
 
-  pub fn setScroll(self: &mut, id: usize, h: bool, v: bool) {
+  pub fn setScroll(self: &uni, id: usize, h: bool, v: bool) {
     nodes[id].layout = LK_SCROLL;
     nodes[id].scrollH = h;
     nodes[id].scrollV = v;
@@ -763,27 +763,27 @@ pub struct Ui {
   }
 
   // Scrolls a LK_SCROLL node; clamped when laid out
-  pub fn setScrollOffset(self: &mut, id: usize, x: f32, y: f32) {
+  pub fn setScrollOffset(self: &uni, id: usize, x: f32, y: f32) {
     if nodes[id].scrollX == x && nodes[id].scrollY == y {return;}
     nodes[id].scrollX = x;
     nodes[id].scrollY = y;
     touchArrange(id);
   }
 
-  pub fn setVisible(self: &mut, id: usize, v: bool) {
+  pub fn setVisible(self: &uni, id: usize, v: bool) {
     if nodes[id].visible == v {return;}
     nodes[id].visible = v;
     markMeasure(nodes[id].parent);
     if !v && input.focus != NIL && isWithin(input.focus, id) {setFocus(NIL);}
   }
 
-  pub fn setEnabled(self: &mut, id: usize, e: bool) {
+  pub fn setEnabled(self: &uni, id: usize, e: bool) {
     nodes[id].enabled = e;
     if e {nodes[id].state = nodes[id].state & (ST_DISABLED ^ 4294967295u32);}
     else {nodes[id].state = nodes[id].state | ST_DISABLED;}
   }
 
-  pub fn setStyle(self: &mut, id: usize, name: &str) {
+  pub fn setStyle(self: &uni, id: usize, name: &str) {
     let s = theme.find(name);
     if s != nodes[id].style {
       nodes[id].style = s;
@@ -792,26 +792,26 @@ pub struct Ui {
     }
   }
 
-  pub fn setViewport(self: &mut, w: f32, h: f32) {
+  pub fn setViewport(self: &uni, w: f32, h: f32) {
     width = w;
     height = h;
     setSize(root, w, h);
     setSize(overlay, w, h);
   }
 
-  pub fn setState(self: &mut, id: usize, bit: u32, on: bool) {
+  pub fn setState(self: &uni, id: usize, bit: u32, on: bool) {
     if on {nodes[id].state = nodes[id].state | bit;}
     else {nodes[id].state = nodes[id].state & (bit ^ 4294967295u32);}
   }
 
   pub fn hasState(self: &, id: usize, bit: u32) bool {(nodes[id].state & bit) != 0u32}
 
-  pub fn emit(self: &mut, kind: u32, node: usize, other: usize, a: f32, b: f32, i: i32, j: u32) {
+  pub fn emit(self: &uni, kind: u32, node: usize, other: usize, a: f32, b: f32, i: i32, j: u32) {
     events.push(UiEvent(kind, node, other, a, b, i, j, handleOf(node).gen, handleOf(other).gen));
   }
 
   // The events since the last call, oldest first
-  pub fn takeEvents(self: &mut) List[UiEvent] {
+  pub fn takeEvents(self: &uni) List[UiEvent] {
     var out = List[UiEvent]();
     var k = 0usize;
     while k < events.len() {
