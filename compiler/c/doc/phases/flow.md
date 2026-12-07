@@ -3064,7 +3064,8 @@ through another holder (`*o2 = List()`) never meets, so the view was followed by
 borrow written in place (`&(*o)[0]`) is marked with the containers it is into, and the call's
 result is given the same, read from the parameter's type, not the callee's body: from the
 referent of a borrowed parameter (a by-value parameter's held borrows only, what it owns
-ending with the callee), through fields, elements, tuples, a collection's own block, an enum's
+ending with the callee), through fields, elements, tuples, a shape-changing struct's raw pointers
+that its public methods hand out (`pwPtrHanded`, below), an enum's
 variants, held references and owners, every container on a way that passed an owner others
 may write by (`Rc[mut]`, `Arc` where it is not a lock, or an argument already reached in one)
 and holds what the result's borrowed types name (a trait: anything; a `str` and `u8` storage
@@ -3171,17 +3172,29 @@ vtable's), a closure's its return type. The fields are walked as a struct's are,
 containers. The methods are asked (`pwTraitHands`, `pwHands`) whether one can hand out something
 the result could point at: what it returns, or writes through a `&mut` parameter, followed
 through fields, elements, owners' referents and the traits those reach. A raw pointer is
-followed, in a type reached through a borrow or that carries one, only as the way to what the
-type holds (`pwElementPtr`): safe code dereferences none, so where one of a struct's pointers
-points at what names one of its type arguments (`*T`, `*DictEntry[K, V]`) the others are not
-followed (`List`'s `region`), and where none does, as in a struct that is no generic instance,
-each is. The walk above follows every pointer of a shape-changing type, `region` too. If one can, the result is
+followed, in a type reached through a borrow or that carries one, by the rule the walk above
+uses (`pwPtrHanded`, below). If one can, the result is
 given the unseen loan a virtual call's result has (below), under the trait. Nothing is followed
 through `opaq` or a lock. Past 200 deep or 100000 types the answer is yes. `flowGateReachesOwner`
 answers yes for every borrowed virtual reference, so such a function's caller is walked. A plain
 reference to an open trait calls no method (`fnCallLowerTraitMethod`), so its referent is walked
 as a struct is, field by field. Tests: `collection_flow_reshape_handed_trait`,
 `collection_reshape_handed_trait_success`.
+
+**A struct's raw pointers** (`pwPtrHanded`, for `pwReachWalkIn`'s walk of a shape-changing struct
+and for `pwHands`). Safe code outside a type reaches its private storage only through its public
+methods, so a raw pointer field is followed only as far as those methods hand out what it points
+at: a `pub` method (not an inherited inline default) whose return type, or whose `&mut`
+parameter's type, holds a borrowed reference to the pointer's type or to something the pointee
+holds (by value, in an owner, array, tuple or variant, or behind a pointer of its own), or a
+by-value value that carries a borrow and holds a raw pointer to one (a view). A `&str` counts as
+`u8`, a slice as its element. A borrowed trait reference, or a signature not yet read, hands out
+anything. `List`'s methods return `&T` and slices of `T`, never a `&MemRegion`, so `region` is
+not followed, and a second block of another type a method lends (`names: *String`, `fn name(self:
+&) &String`) is. The answer is kept per struct and pointee. A result type's own raw pointers
+(`pwReachTargets`) are targets, as before. Code in the type's own module reads the private fields
+and is checked by its own body. Tests: `lifetime_ptr_handed_direct_refused`,
+`lifetime_ptr_handed_trait_refused`, `lifetime_ptr_unhanded_ok`.
 
 **A downcast of a trait object** (`Loan.narrowed`, `Loan.hidden`, `pwHiddenLeaves`). A caller
 can't see what a downcast reaches, so the body is checked: a borrow that passed a shared owner

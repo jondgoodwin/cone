@@ -1,0 +1,36 @@
+// Row 917: the table of lifetime_ptr_handed_direct_refused behind a trait method. The method
+// returns the whole table, so what a caller can borrow from it is what the table's own public
+// methods hand out ('name': a '&String' out of 'names'). A function handed the trait object
+// returns such a String, and the table is stored over through the 'Rc' the holder keeps.
+//
+// Verdict: refuse the store (ErrorShapeStore). Master accepted it: the walk of a trait's methods
+// followed 'items' (it names the type argument) and left 'names' out.
+
+mod lifetime_ptr_handed_trait_refused;
+
+import collections use *;
+import stdio use *;
+
+struct Table[T] is ShapeChanging {
+  items: *T;
+  names: *String;
+  pub fn name(self: &) &String { return &mem.sliceFromParts(names, 1usize)[0usize]; }
+  pub fn rename(self: &mut, block: *String) { names = block; }
+}
+
+trait Tabler { pub fn table(self: &) &Table[i32]; }
+
+struct TableHolder {
+  pub t: Rc[mut, Table[i32]];
+  pub fn table(self: &) &Table[i32] { return &(*t); }
+}
+
+fn firstName(h: &<Tabler) &String { return h.table().name(); }
+
+fn run(h: &<Tabler, o2: Rc[mut, Table[i32]], t: Table[i32]) {
+  let v = firstName(h);
+  *o2 = t;                               //~ ErrorShapeStore:3 "Copy what is needed out of the result before this store"
+  print <- *v;
+}
+
+fn main() {}
