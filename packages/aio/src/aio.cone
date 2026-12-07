@@ -1502,7 +1502,6 @@ fn roomRetry() {
   var p = roomHead.load() as *OpCore;
   roomHead.store(0usize);
   roomTail.store(0usize);
-  actors.workerWatch(0u32);
   roomLock.unlock();
   while p as usize != 0usize {
     let next = (*p).qnext;
@@ -1510,6 +1509,13 @@ fn roomRetry() {
     roomPark(p as *OpRec[Ask], false);
     p = next;
   }
+  // The watch ends only with nothing parked: a worker parking while the records are being tried again must
+  // still sleep no longer than the backstop
+  roomLock.lock();
+  if roomHead.load() == 0usize {
+    actors.workerWatch(0u32);
+  }
+  roomLock.unlock();
 }
 
 // The program's end: what is parked is dissolved, its reply dropped unsent
@@ -1540,9 +1546,16 @@ fn roomHook() bool {
   if roomWoke.load() == 0u32 && now < roomNext.load() {
     return false;
   }
+  let tick = now >= roomNext.load();
   roomNext.store(now + roomBackstopMs * 1000000i64);
   roomRetry();
-  roomHead.load() == 0usize
+  let done = roomHead.load() == 0usize;
+  // Still refused at a tick: the sleeping workers are woken, so each gives its cache back (a wake can come
+  // between a worker's hook and its park, and that worker flushed nothing)
+  if tick && !done {
+    actors.wakeIdle();
+  }
+  done
 }
 
 // actors' worker hooks (firstUse): after a turn, and before a worker parks, which flushes its cache of buffers
