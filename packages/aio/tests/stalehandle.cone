@@ -1,0 +1,97 @@
+// A stale handle (row 940, move 6): an operation made on a socket and not yet awaited holds its handle; the socket
+// is dropped and the table gives the handle's index to a new socket. Each such operation, awaited then, is answered
+// with the no-such-handle error on the calling thread. The new socket is not touched, and nothing is handed over.
+
+mod stalehandle;
+
+import testing use *;
+import sync use Oneshot, OneshotSender, OneshotReceiver;
+import time use Duration;
+import iobuf use IoBuf;
+import iocore use SocketAddr, IoError, noSuchHandleCode;
+import actors;
+import aio use Socket;
+
+let bits: Atomic[u64];
+
+fn @initpure init() {
+  bits = Atomic[u64].of(0u64);
+}
+
+fn socketOf(r: Result[Socket, IoError]) Socket {
+  var res = r;
+  var s = Socket.none();
+  match &mut res {
+    case var &mut Ok(ok) {s <-> *ok;}
+    case let &mut Err(e) {panic("socketOf: the operation failed");}
+  }
+  s
+}
+
+fn stale[T](r: Result[T, IoError]) bool {
+  match r {
+    case let Err(e) {e.code == noSuchHandleCode()}
+    else {false}
+  }
+}
+
+actor Run {
+  pub async fn go(self, done: OneshotSender[u64]) {
+    let ls = socketOf(await aio.listen(SocketAddr.localhost(0u16)));
+    var port = 0u16;
+    match await ls.localAddr() {
+      case let Ok(addr) {port = addr.port();}
+      else {}
+    }
+    var old = socketOf(await aio.connect(SocketAddr.localhost(port)));
+    let first = socketOf(await ls.accept());
+    let at = old.handle().slot();
+    // Made while the socket is open, started (by its await) after the drop: each holds the old handle
+    let addrOp = old.localAddr();
+    let peerOp = old.peerAddr();
+    let readOp = old.read(IoBuf(64usize));
+    var data = IoBuf(64usize);
+    data.append("old");
+    let writeOp = old.write(data);
+    old = Socket.none();
+    let c = socketOf(await aio.connect(SocketAddr.localhost(port)));
+    let a = socketOf(await ls.accept());
+    var b = 0u64;
+    if c.handle().slot() == at || a.handle().slot() == at {b = b | 1u64;}
+    if stale[SocketAddr](await addrOp) {b = b | 2u64;}
+    if stale[SocketAddr](await peerOp) {b = b | 4u64;}
+    if stale[IoBuf](await readOp) {b = b | 8u64;}
+    if stale[usize](await writeOp) {b = b | 16u64;}
+    // The new pair still works, both ways
+    var hello = IoBuf(64usize);
+    hello.append("new");
+    let w = await c.write(hello);
+    match await a.read(IoBuf(64usize)) {
+      case let Ok(got) {if got.len() == 3usize {b = b | 32u64;}}
+      else {}
+    }
+    bits.store(b);
+    var d = done;
+    d.send(1u64);
+  }
+}
+
+fn main() i32 {
+  initAll();
+  var tx: OneshotSender[u64];
+  var rx: OneshotReceiver[u64];
+  tx, rx = Oneshot[u64].make();
+  Run().go(tx);
+  expect(rx.recvTimeout(Duration.fromMillis(20000i64)) is Some, "the run ends");
+  let b = bits.load();
+  let over = aio.opStats().handedOver;
+  finalAll();
+  expect((b & 1u64) != 0u64, "the reset socket's index was given to a new socket");
+  expect((b & 2u64) != 0u64, "its localAddr is no-such-handle");
+  expect((b & 4u64) != 0u64, "and its peerAddr");
+  expect((b & 8u64) != 0u64, "and a read");
+  expect((b & 16u64) != 0u64, "and a write");
+  expect((b & 32u64) != 0u64, "the new sockets are untouched");
+  expectUInt(over, 0u64, "nothing was handed over");
+  done()
+}

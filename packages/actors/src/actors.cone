@@ -59,7 +59,8 @@
 //   actors.start(op)                an Awaitable started now, its answer kept as a
 //                                   Future[R] (START, after startAwait); the name is a placeholder
 //   actors.liveFutures()            how many futures are not yet freed
-//   actors.workerHooks(after, idle), actors.askAfterTurn()
+//   actors.workerHooks(after, idle), actors.askAfterTurn(),
+//   actors.workerWatch(ms), actors.workerKick()
 //                                   for the I/O package, not for programs: what a worker
 //                                   runs between turns (WORKER HOOKS, at 'me')
 //   actors.wakeIdle()               for the I/O package, not for programs: every sleeping worker
@@ -489,9 +490,8 @@
 // sending should be joined first to have its last messages delivered; one that
 // is not is safe but unserved, its message refused and dropped once the stop's
 // gate has closed (THE STOP'S GATE, at 'running'). Main sends nothing while it waits. The aio
-// package's I/O thread sends replies too; its own finalizer, which finalAll()
-// runs before this one, waits for quiet (waitQuiet), ends the I/O, and joins
-// the thread.
+// package's pool threads send replies too; its own finalizer, which finalAll()
+// runs before this one, waits for quiet (waitQuiet) and ends the I/O.
 //
 // 'actors.stats()' answers what the workers have done so far (Stats:
 // workers; messages handled; turns, an actor taken from a queue and run;
@@ -679,7 +679,7 @@
 //
 // REPLIES. An await is a seam: its continuation is the receipt of another
 // message in the same ring. The reply's slot is claimed at reply time, in the
-// awaiting actor's ring, by whoever answers (an actor, an I/O thread, a future
+// awaiting actor's ring, by whoever answers (an actor, a pool thread, a future
 // that has arrived), who writes the resume record into the payload and the
 // value after it, and publishes it with a kind of its own (2 to 5, a message
 // being 1). The record is the seam's resume function and the id of its record
@@ -782,7 +782,7 @@
 //   its way out of the park, its bit's clearing not yet seen) is passed over,
 //   and notify tries the next bit. One load finds a sleeper among 64 workers,
 //   where a scan of the park words would touch a cache line a worker (24 of
-//   them here, for each of the I/O thread's four answer pushes a round trip).
+//   them here, for each of a round trip's four answer pushes).
 //   The lowest bit first keeps the work on the fewest workers.
 // - The bitmap's one invariant, which no lost wake needs: a worker whose word
 //   is PARKED has its bit set. Bits are cleared only by the worker leaving
@@ -889,7 +889,7 @@
 // time to run again, measured on the 24-thread laptop (Windows) at 4 to 10 us
 // (the median, with 23 threads parked on one word and one woken every 15 to
 // 200 us; 13 us at one a millisecond). Work that comes back within a few
-// microseconds (an answer from the I/O thread, the next message of a
+// microseconds (an answer from another thread, the next message of a
 // conversation) is cheaper caught by looking.
 // - Where: in idle, after the worker has found no work anywhere (its own
 //   queues, the inject queue, every loop piece, every other worker's queue)
@@ -920,7 +920,7 @@
 //   reads, so the spin burns its bound in the kernel; its length and spinCap
 //   are unchanged.
 // - A push while a worker spins wakes nobody (notify): the spinner will see
-//   it, and the pusher (often the I/O thread) is spared the futexWake, and no
+//   it, and the pusher is spared the futexWake, and no
 //   sleeper is woken to find the work gone and take a spinner's place.
 //   tokio's rule, no wake while a worker is searching, with spinners
 //   counted as searching.
@@ -3106,7 +3106,7 @@ pub fn groupAwaitsLive() usize {
 }
 
 // TEST-ONLY hooks, not for programs (Cone has no test-only visibility, so they
-// are public, as aio.testLateQuiet is), that reach the two removal paths no
+// are public), that reach the two removal paths no
 // program can provoke: the drop of a Reply never answered, and the death of an
 // actor with a grouped await outstanding. They stand a made-up actor in for the
 // awaiting one (a Header that only frees itself), with the table code the real
@@ -4824,6 +4824,32 @@ pub fn askAfterTurn() bool {
   true
 }
 
+// WORKER WATCH, substrate for the I/O package too: while 'ms' is not 0 every
+// worker runs 'after' after each turn, asked or not, and a worker that parks
+// sleeps at most 'ms', then looks again (and so runs 'idle' before it parks
+// again). 0 ends it. aio sets it while a read waits for room (aio's ROOM).
+// A worker already asleep keeps the sleep it began: wakeIdle ends it
+let hookWatch: Atomic[u32];
+
+pub fn workerWatch(ms: u32) {
+  hookWatch.store(ms);
+}
+
+// Any thread: one sleeping worker is woken, and runs 'idle' before it parks
+// again. Nothing when no worker sleeps (WORKER WATCH covers the busy ones)
+pub fn workerKick() {
+  let s = running.load() as *Sched;
+  if s as usize != 0usize {
+    notify(s);
+  }
+}
+
+// The instant a park begun now ends by under the watch; noDue without one
+fn watchDue() i64 {
+  let ms = hookWatch.load();
+  if ms == 0u32 {noDue} else {time.Instant.now().nanos() + i64.from(ms) * 1000000i64}
+}
+
 fn runAfterHook() {
   let at = workerHooksAt.load();
   if at != 0usize {
@@ -5636,14 +5662,19 @@ fn idle(w: *Worker) bool {
   if parkMs == 0u32 {
     cnWorkerPark();
   }
+  let watch = watchDue();
   if poller {
-    return pollerPark(s, w, port, parkMs);
+    return pollerPark(s, w, port, parkMs, watch);
   }
   let timed = parkMs != 0u32;
   let cnUntil = if timed {time.Instant.now().nanos() + i64.from(parkMs) * 1000000i64} else {0i64};
   // With a port the poller keeps this worker's time (KEEPING TIME); without
   // one the sleep is bounded by its own cell, as row 483 had it
-  futexPark(s, w, if port as usize == 0usize {due} else {noDue}, parkMs, timed, cnUntil)
+  var bound = if port as usize == 0usize {due} else {noDue};
+  if watch < bound {
+    bound = watch;
+  }
+  futexPark(s, w, bound, parkMs, timed, cnUntil)
 }
 
 // The park on the worker's own futex word, published and looked: until it is
@@ -6096,7 +6127,7 @@ fn workerMain(arg: WorkerArg) u32 {
     // worker's queue, then the pieces of a loop begun off the workers, then
     // its actors and the inject queue's, and only with all of those empty
     // another worker's pieces, and then another's actors
-    if turnAsked {
+    if turnAsked || hookWatch.load() != 0u32 {
       turnAsked = false;
       runAfterHook();
     }
@@ -6177,7 +6208,7 @@ pub struct Options {
   pub spinMicros: u32 = defaultSpinMicros;   // how long an idle worker spins before it parks (THE SPIN); 0: it parks at once
   pub spinCap: u32 = 0u32;                   // most workers spinning at once; 0: half of them, at most defaultSpinMost (4)
   pub injectEvery: u32 = defaultInjectEvery; // every this many turns a worker looks in the inject queue before its own queue; 0: the default (61)
-  pub monitorMicros: u32 = defaultMonitorMicros; // the scheduler's monitor thread looks at the workers every this many microseconds, and wakes a sleeper to steal when a worker has held one turn for a whole tick with actors waiting in its queue (THE MONITOR), and, while no worker waits in the worker port, wakes a parked worker whose timer is due (THE GAP, poller.cone); 0: no monitor thread, and with more than one worker aio's sleeps stay on its I/O thread
+  pub monitorMicros: u32 = defaultMonitorMicros; // the scheduler's monitor thread looks at the workers every this many microseconds, and wakes a sleeper to steal when a worker has held one turn for a whole tick with actors waiting in its queue (THE MONITOR), and, while no worker waits in the worker port, wakes a parked worker whose timer is due (THE GAP, poller.cone); 0: no monitor thread, and an aio sleep may then be late by one long turn while every worker is busy
   pub wakeOnPush: bool = false;              // OFF by default (it cost pingpong 6.8x). true: a push to a worker's own queue wakes one parked worker when none is looking, even if the queue was empty (THE SEARCH INVARIANT, duty 3)
   pub pollBatch: u32 = 16u32;                // the most entries the worker that waits in the runtime's own OS wait takes from it at once (THE WORKER PORT AND THE POLLER, poller.cone); 0: the default (16)
 }
@@ -6276,6 +6307,7 @@ fn @initpure init() {
   stressOn = Atomic[bool].of(false);
   running = Atomic[usize].of(0usize);
   workerHooksAt = Atomic[usize].of(0usize);
+  hookWatch = Atomic[u32].of(0u32);
   chosenWorkers = Atomic[u32].of(0u32);
   chosenBatch = Atomic[u32].of(defaultBatch);
   chosenSpinMicros = Atomic[u32].of(defaultSpinMicros);

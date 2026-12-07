@@ -285,6 +285,52 @@ pub struct GenPool[T] is ShapeChanging, Sendable, CarriesRegion, GcTraceElements
     Some[&mut T](p as &mut T)
   }
 
+  // 'borrow' and 'borrowAt' lending '&uni', from a pool held '&uni': the pool stays
+  // borrowed while the entry is used
+  pub fn borrowUni(self: &uni, h: Handle) Option[&uni T] {
+    let p = self.peek(h);
+    if p as usize == 0usize {return None;}
+    Some[&uni T](p as &uni T)
+  }
+
+  pub fn borrowUniAt(self: &uni, i: u32) Option[&uni T] {
+    let p = self.peekAt(i);
+    if p as usize == 0usize {return None;}
+    Some[&uni T](p as &uni T)
+  }
+
+  // A copy of the entry h names, or None: the read that holds no borrow into the
+  // block, so it works through a shared path. Only where T is Clone
+  pub fn getCopy(self: &, h: Handle) Option[T] where T is Clone {
+    let p = self.peek(h);
+    if p as usize == 0usize {return None;}
+    Some[T]((p as &T).clone())
+  }
+
+  pub fn getCopyAt(self: &, i: u32) Option[T] where T is Clone {
+    let p = self.peekAt(i);
+    if p as usize == 0usize {return None;}
+    Some[T]((p as &T).clone())
+  }
+
+  // Put v in place of the live entry h names, finalizing the old one: false (and v
+  // dies) if there is none
+  pub fn set(self: &mut, h: Handle, v: T) bool {
+    let p = self.peek(h);
+    if p as usize == 0usize {return false;}
+    mem.finalize[T](p);
+    mem.writeRaw[T](p, v);
+    true
+  }
+
+  pub fn setAt(self: &mut, i: u32, v: T) bool {
+    let p = self.peekAt(i);
+    if p as usize == 0usize {return false;}
+    mem.finalize[T](p);
+    mem.writeRaw[T](p, v);
+    true
+  }
+
   // The Handle of the live entry in cell i, or Handle.none()
   pub fn handleAt(self: &, i: u32) Handle {
     if i >= top {return Handle.none();}
@@ -659,6 +705,47 @@ pub struct DensePool[T] is ShapeChanging, Sendable, CarriesRegion {
   // The rows as a slice, in row order. The pool may not change while it is held
   pub fn rows(self: &) &Array[T] {mem.sliceFromParts(block.vals, block.n)}
   pub fn rowsMut(self: &mut) &mut Array[T] {mem.sliceFromPartsMut(block.vals, block.n)}
+  pub fn rowsUni(self: &uni) &uni Array[T] {mem.sliceFromPartsUni(block.vals, block.n)}
+
+  // 'borrow' and 'borrowAt' lending '&uni', from a pool held '&uni'
+  pub fn borrowUni(self: &uni, h: Handle) Option[&uni T] {
+    let p = self.get(h);
+    if p as usize == 0usize {return None;}
+    Some[&uni T](p as &uni T)
+  }
+
+  pub fn borrowUniAt(self: &uni, r: u32) Option[&uni T] {
+    if usize.from(r) >= block.n {return None;}
+    Some[&uni T]((block.vals + usize.from(r)) as &uni T)
+  }
+
+  // The reads and writes by value, for a shared path (as GenPool's)
+  pub fn getCopy(self: &, h: Handle) Option[T] where T is Clone {
+    let p = self.get(h);
+    if p as usize == 0usize {return None;}
+    Some[T]((p as &T).clone())
+  }
+
+  pub fn getCopyAt(self: &, r: u32) Option[T] where T is Clone {
+    if usize.from(r) >= block.n {return None;}
+    Some[T](((block.vals + usize.from(r)) as &T).clone())
+  }
+
+  pub fn set(self: &mut, h: Handle, v: T) bool {
+    let p = self.get(h);
+    if p as usize == 0usize {return false;}
+    mem.finalize[T](p);
+    mem.writeRaw[T](p, v);
+    true
+  }
+
+  pub fn setAt(self: &mut, r: u32, v: T) bool {
+    if usize.from(r) >= block.n {return false;}
+    let p = block.vals + usize.from(r);
+    mem.finalize[T](p);
+    mem.writeRaw[T](p, v);
+    true
+  }
 
   // The row leaves, the last row takes its place, and the sparse index follows
   fn dropAt(self: &mut, h: Handle, r: usize, fin: bool) {
