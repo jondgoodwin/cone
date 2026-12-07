@@ -1,0 +1,91 @@
+// The permission a region allocation writes in its brackets. In a behaviour,
+// 'new self[imm, T]' makes a read-only value in the actor's own region, which a
+// 'parallel each' may read in its passes; 'new self[mut, T]' and 'new self[T]'
+// make one the actor changes. A region value of the program's own lends what it
+// declares a method for: 'allocImm' for 'imm', 'alloc' for 'mut' or none.
+//
+//   build   a read-only table of scale 3 and the numbers 1 to 8, kept in the
+//           state; two tables the actor changes: scale 5 set to 6, and scale 7
+//           set to 9; and 50 tables of garbage
+//   run     after the collections between the messages (stress mode), 100
+//           passes, each i giving 3i + (i % 8 + 1): 3 * 4950 = 14850, and 12
+//           whole rounds of 1 to 8 (12 * 36 = 432) and 1 to 4 (10) = 15292
+//   main    'Picks' answers y (2) from 'allocImm' and x (1) from 'alloc'
+
+mod concurrency_actorgc_new_perm;
+
+import actors;
+import collections use *;
+import stdio use *;
+
+struct Table {
+  pub scale: i64;
+  pub numbers: Array[i64, 8];
+}
+alias TableRef = ActorGc[imm, Table];
+
+fn line(label: &str, n: i64) {
+  printStr(label);
+  printStr(" ");
+  printInt(n);
+  printStr("\n");
+}
+
+actor Summer {
+  table: Option[TableRef];
+  total: Atomic[i64];
+
+  fn init(self: &new) {
+    *self = Self(None[TableRef], Atomic[i64].of(0i64));
+  }
+
+  pub async fn build(self) {
+    let t = new self[imm, Table](3, [1, 2, 3, 4, 5, 6, 7, 8]);
+    table = Some[TableRef](t);
+    var m = new self[mut, Table](5, [0, 0, 0, 0, 0, 0, 0, 0]);
+    m.scale = 6;
+    var d = new self[Table](7, [0, 0, 0, 0, 0, 0, 0, 0]);
+    d.scale = 9;
+    var i = 0i64;
+    while i < 50 {
+      let junk = new self[Table](i, [0, 0, 0, 0, 0, 0, 0, 0]);
+      i = i + 1;
+    }
+    line("mut", m.scale);
+    line("default", d.scale);
+  }
+
+  pub async fn run(self) {
+    match table {
+      case let Some[TableRef](tr) {
+        total.store(0i64);
+        parallel each i in 0usize ..< 100usize {
+          total.add(tr.scale * i64.from(i) + tr.numbers[i % 8usize]);
+        }
+        line("sum", total.load());
+      }
+      else { }
+    }
+  }
+}
+
+struct Pt { pub x: i64; pub y: i64; }
+
+struct Picks {
+  pub region: *MemRegion;
+  pub fn alloc(self: &mut, v: Pt) i64 { v.x }
+  pub fn allocImm(self: &mut, v: Pt) i64 { v.y }
+}
+
+fn main() {
+  var p = Picks(heapRegion());
+  line("imm", new p[imm, Pt](1, 2));
+  line("mut", new p[mut, Pt](1, 2));
+  line("none", new p[Pt](1, 2));
+  actors.setStress(true);
+  {
+    let s = Summer();
+    s.build();
+    s.run();
+  }
+}
