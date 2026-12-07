@@ -4,6 +4,8 @@
 // Deflater to the end of its input; and if the compressed form comes out
 // bigger than storing the data would be, they store it instead (the
 // streaming Deflater cannot, see compress.cone).
+// At the buffer pool's bound they panic with iobuf's out-of-memory message
+// (raise it with iobuf.setLimits) and never return a stream cut short.
 
 // Compress to a raw DEFLATE stream at 'level' (0 stored; 1 fixed Huffman and
 // the fastest; 2 to 9 dynamic Huffman, slower and smaller the higher; negative
@@ -24,6 +26,7 @@ fn rawInto(data: &Array[u8], level: i32, out: &mut List[u8]) {
     out.reserve(data.len / 4usize + 1024usize);
     var d = Deflater.make(Format.Raw, level);
     d.wholeInto(data, out);
+    if d.failed { poolRefused(); }
     // Data that does not compress is stored, as zlib does
     if out.len() - start <= data.len + 5usize * (data.len / 65535usize + 1usize) { return; }
     out.truncate(start);
@@ -31,7 +34,7 @@ fn rawInto(data: &Array[u8], level: i32, out: &mut List[u8]) {
   var d = Deflater.make(Format.Raw, 0);
   d.feed(data);
   d.finish();
-  // Pulled a block at a time into the List. A Deflater only ends Done
+  // Pulled a block at a time into the List, until Done (or Failed: the pool refused)
   var st = Status.MoreOutput;
   while st == Status.MoreOutput {
     var buf = IoBuf(65536usize);
@@ -40,6 +43,13 @@ fn rawInto(data: &Array[u8], level: i32, out: &mut List[u8]) {
     st = d.pull(&mut buf);
     out.appendSlice(&buf.view()[pre ..< buf.len()]);
   }
+  if st == Status.Failed { poolRefused(); }
+}
+
+// The pool refused a one-shot call a block: it must not pass a partial result off as whole, so it stops
+// the program. The text is iobuf's own for a plain construction at the bound
+fn poolRefused() {
+  panic("iobuf: out of memory: the buffer pool's bound on bytes held from the OS (maxBytes, 64 MiB unless set) is reached, or the OS refused; a program that needs more raises the bound at start-up with iobuf.setLimits(maxBytes, keepBytes)");
 }
 
 // Compress to a zlib stream (header, DEFLATE, Adler-32), 32 KiB window,

@@ -1,7 +1,9 @@
 // ======== Inflating a whole stream at once ========
 //
 // The one-shot helpers: a stream in memory, its bytes out. Each is an
-// Inflater run to the end of its input with the whole output kept.
+// Inflater run to the end of its input with the whole output kept. At the
+// buffer pool's bound they panic with iobuf's out-of-memory message (raise it
+// with iobuf.setLimits); a bad stream is an Err.
 
 // Inflates the stream in 'inf' to its end. 'expected' is the output size if
 // known (it reserves room and bounds the output), else 0, which bounds the
@@ -17,6 +19,8 @@ fn inflateRun(inf: &mut Inflater, data: &Array[u8], start: usize, expected: usiz
     if at < data.len {
       let n = if data.len - at < 1048576usize {data.len - at} else {1048576usize};
       inf.feed(&data[at ..< at + n]);
+      // Only the pool refusing a block of input fails a feed
+      if inf.failed { poolRefused(); }
       at = at + n;
     }
     if at >= data.len { inf.finished = true; }
