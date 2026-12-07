@@ -1,0 +1,126 @@
+// Matches at the edge of the room. The fast loop copies 16 bytes a step through unchecked pointers, so
+// it may write up to 15 bytes past a match, into the slack reserved past the room. Fixed-Huffman streams
+// of P literals, one match and 24 more literals are inflated with a first pull whose room ends exactly
+// at the match's end, or at 258 bytes past its start (the last place the fast loop takes a match, so
+// that a 258-byte match ends exactly at the room's end and the wide steps run into the slack). P is
+// chosen so the history's first block is exactly the room and the slack. A heap checker (ASan on Linux,
+// or the heap's own checks at free) sees a write past the block if the slack is ever short.
+
+mod fastedge;
+
+import testing use *;
+import collections use *;
+import deflate use *;
+import iobuf use IoBuf;
+import stdio use *;
+
+struct BitW {
+  v: List[u8];
+  acc: u64;
+  n: u32;
+
+  fn put(self: &mut, val: u64, bits: u32) {
+    acc = acc | (val << u64.from(n));
+    n += bits;
+    while n >= 8u32 { v.push(u8.from(acc & 255u64)); acc = acc >> 8u64; n -= 8u32; }
+  }
+  fn code(self: &mut, c: u64, bits: u32) {
+    var r = 0u64;
+    var i = 0u32;
+    while i < bits { r = (r << 1u64) | ((c >> u64.from(i)) & 1u64); i += 1u32; }
+    self.put(r, bits);
+  }
+  fn lit(self: &mut, s: u64) {
+    if s < 144u64 { self.code(0x30u64 + s, 8u32); }
+    else if s < 256u64 { self.code(0x190u64 + (s - 144u64), 9u32); }
+    else if s < 280u64 { self.code(s - 256u64, 7u32); }
+    else { self.code(0xC0u64 + (s - 280u64), 8u32); }
+  }
+  // The match of length 'len' (3, 16, 17 or 258) at distance 'd' (1, 15, 16, 17 or 32768)
+  fn mat(self: &mut, len: usize, d: usize) {
+    if len == 3usize { self.lit(257u64); }
+    else if len == 16usize { self.lit(267u64); self.put(1u64, 1u32); }
+    else if len == 17usize { self.lit(268u64); self.put(0u64, 1u32); }
+    else { self.lit(285u64); }
+    if d == 1usize { self.code(0u64, 5u32); }
+    else if d == 15usize { self.code(7u64, 5u32); self.put(2u64, 2u32); }
+    else if d == 16usize { self.code(7u64, 5u32); self.put(3u64, 2u32); }
+    else if d == 17usize { self.code(8u64, 5u32); self.put(0u64, 3u32); }
+    else { self.code(29u64, 5u32); self.put(8191u64, 13u32); }
+  }
+}
+
+fn build(p: usize, len: usize, d: usize, want: &mut List[u8]) List[u8] {
+  var w = BitW(List[u8](), 0u64, 0u32);
+  w.put(1u64, 1u32);
+  w.put(1u64, 2u32);
+  var i = 0usize;
+  while i < p {
+    let b = u8.from((i * 7usize + i / 251usize) % 256usize);
+    w.lit(u64.from(b));
+    want.push(b);
+    i += 1usize;
+  }
+  w.mat(len, d);
+  var k = 0usize;
+  while k < len { want.push(*want[want.len() - d]); k += 1usize; }
+  var t = 0usize;
+  while t < 24usize { w.lit(65u64); want.push(65u8); t += 1usize; }
+  w.lit(256u64);
+  w.put(0u64, 8u32);
+  var out = List[u8]();
+  out.appendSlice(w.v.view());
+  out
+}
+
+// Inflates 's' with a first pull of 'room' bytes and the rest after it; answers whether the output is 'want'
+fn check(s: &Array[u8], room: usize, want: &Array[u8]) bool {
+  var inf = Inflater.make(Format.Raw);
+  inf.feed(s);
+  inf.finish();
+  var out = List[u8]();
+  var size = room;
+  var st = Status.MoreOutput;
+  var guard = 0usize;
+  while st == Status.MoreOutput && guard < 100usize {
+    guard += 1usize;
+    var buf = IoBuf(size);
+    let pre = buf.capacity() - size;
+    buf.setLen(pre);
+    st = inf.pull(&mut buf);
+    out.appendSlice(&buf.view()[pre ..< buf.len()]);
+    size = 4096usize;
+  }
+  if st != Status.Done || out.len() != want.len { return false; }
+  var i = 0usize;
+  while i < want.len { if *out[i] != want[i] { return false; } i += 1usize; }
+  true
+}
+
+fn main() i32 {
+  let lens: Array[usize, 4] = [3usize, 16usize, 17usize, 258usize];
+  let dists: Array[usize, 5] = [1usize, 15usize, 16usize, 17usize, 32768usize];
+  var cases = 0usize;
+  var bad = 0usize;
+  var li = 0usize;
+  while li < 4usize {
+    var di = 0usize;
+    while di < 5usize {
+      // p + 258 is 8 more than a multiple of 16
+      var p = 32774usize;
+      while p <= 32774usize + 16usize {
+        var want = List[u8]();
+        let s = build(p, lens[li], dists[di], &mut want);
+        if !check(s.view(), p + lens[li], want.view()) { bad += 1usize; }
+        if !check(s.view(), p + 258usize, want.view()) { bad += 1usize; }
+        cases += 2usize;
+        p += 16usize;
+      }
+      di += 1usize;
+    }
+    li += 1usize;
+  }
+  printStr("edge-of-room cases "); printInt(i64.from(cases)); printStr(", wrong "); printInt(i64.from(bad)); printStr("\n");
+  expectInt(i64.from(bad), 0i64, "every match at the edge of the room is copied right");
+  done()
+}
