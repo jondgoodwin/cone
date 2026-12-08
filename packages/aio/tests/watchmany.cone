@@ -42,6 +42,28 @@ const many = 1000u64;
 const busy = 100u64;
 const readsEach = 1000u64;
 
+// 1000 connections with both ends here are more sockets than Linux's default
+// descriptor limit: the limit is raised to what the process may have
+struct Rlimit {
+  cur: u64;
+  max: u64;
+}
+
+extern {
+  fn @c getrlimit(resource: i32, limit: *Rlimit) i32;
+  fn @c setrlimit(resource: i32, limit: *Rlimit) i32;
+}
+
+fn moreDescriptors() {
+  #if #os == .linux {
+    var l = Rlimit(0u64, 0u64);
+    if getrlimit(7i32, &uni l as *Rlimit) == 0i32 && l.cur < 65536u64 {
+      l.cur = if l.max < 65536u64 {l.max} else {65536u64};
+      setrlimit(7i32, &uni l as *Rlimit);
+    }
+  }
+}
+
 fn socketOf(r: Result[Socket, IoError]) Socket {
   var res = r;
   var s = Socket.none();
@@ -227,6 +249,7 @@ fn tally(rx: &uni Receiver[u64], n: u64, how: u64) u64 {
 
 fn main() i32 {
   initAll();
+  moreDescriptors();
   var tx: Sender[u64];
   var rx: Receiver[u64];
   tx, rx = Channel[u64].make();
