@@ -28,13 +28,13 @@ fn deadline(c: &Connection) i64 {
   }
 }
 
-fn feed(c: &mut Connection, text: &Array[u8], at: Instant) {
+fn feed(c: &uni Connection, text: &Array[u8], at: Instant) {
   var b = IoBuf(text.len);
   b.append(text);
   c.handleInput(b, at);
 }
 
-fn drain(c: &mut Connection, at: Instant) String {
+fn drain(c: &uni Connection, at: Instant) String {
   var s = String();
   var ch = c.pollTransmit(at);
   while true {
@@ -48,7 +48,7 @@ fn drain(c: &mut Connection, at: Instant) String {
 
 // The events until the connection stops; Data released as they come unless
 // hold is set
-fn events(c: &mut Connection, hold: bool) String {
+fn events(c: &uni Connection, hold: bool) String {
   var log = String();
   while true {
     match c.pollEvent() {
@@ -96,9 +96,9 @@ fn idle() {
   var c = Connection.client(config(), ms(0i64));
   expectInt(deadline(&c), 11000i64, "a new connection's idle timeout");
   c.handleTimeout(ms(10999i64));
-  expectStr(events(&mut c, false).view(), "paused", "not yet");
+  expectStr(events(&uni c, false).view(), "paused", "not yet");
   c.handleTimeout(ms(11000i64));
-  expectStr(events(&mut c, false).view(), "closed", "then closed, cleanly");
+  expectStr(events(&uni c, false).view(), "closed", "then closed, cleanly");
   expectInt(deadline(&c), -1i64, "and no deadline after");
 }
 
@@ -107,23 +107,23 @@ fn clientHead() {
     var c = Connection.client(config(), ms(0i64));
     c.sendRequest(RequestHead.get("/", "h"), BodyLength());
     expectInt(deadline(&c), -1i64, "no deadline while the request is not yet handed over");
-    drain(&mut c, ms(100i64));
+    drain(&uni c, ms(100i64));
     expectInt(deadline(&c), 5100i64, "the head timeout runs from the request handed over");
     c.handleTimeout(ms(5099i64));
-    expectStr(events(&mut c, false).view(), "need", "not yet");
+    expectStr(events(&uni c, false).view(), "need", "not yet");
     c.handleTimeout(ms(5100i64));
-    expectStr(events(&mut c, false).view(), "failed timed out: no whole head within headTimeout (no response) closed",
+    expectStr(events(&uni c, false).view(), "failed timed out: no whole head within headTimeout (no response) closed",
       "no head in time, and no byte of one");
   }
   {
     var c = Connection.client(config(), ms(0i64));
     c.sendRequest(RequestHead.get("/", "h"), BodyLength());
-    drain(&mut c, ms(0i64));
-    feed(&mut c, "HTTP/1.1 200 OK\r\n", ms(4000i64));
-    expectStr(events(&mut c, false).view(), "need", "part of a head");
+    drain(&uni c, ms(0i64));
+    feed(&uni c, "HTTP/1.1 200 OK\r\n", ms(4000i64));
+    expectStr(events(&uni c, false).view(), "need", "part of a head");
     expectInt(deadline(&c), 5000i64, "the head timeout is not moved by arrivals");
     c.handleTimeout(ms(5000i64));
-    expectStr(events(&mut c, false).view(), "failed timed out: no whole head within headTimeout closed",
+    expectStr(events(&uni c, false).view(), "failed timed out: no whole head within headTimeout closed",
       "part of a head, not all of it in time");
   }
 }
@@ -132,15 +132,15 @@ fn body() {
   {
     var c = Connection.client(config(), ms(0i64));
     c.sendRequest(RequestHead.get("/", "h"), BodyLength());
-    drain(&mut c, ms(0i64));
-    feed(&mut c, "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc", ms(1000i64));
-    expectStr(events(&mut c, false).view(), "response data need", "part of the body");
+    drain(&uni c, ms(0i64));
+    feed(&uni c, "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc", ms(1000i64));
+    expectStr(events(&uni c, false).view(), "response data need", "part of the body");
     expectInt(deadline(&c), 8000i64, "the body timeout runs from the last arrival");
-    feed(&mut c, "def", ms(6000i64));
-    expectStr(events(&mut c, false).view(), "data need", "more of it");
+    feed(&uni c, "def", ms(6000i64));
+    expectStr(events(&uni c, false).view(), "data need", "more of it");
     expectInt(deadline(&c), 13000i64, "moved by each arrival");
     c.handleTimeout(ms(13000i64));
-    expectStr(events(&mut c, false).view(), "failed timed out: the body stalled for bodyTimeout closed", "then stalled");
+    expectStr(events(&uni c, false).view(), "failed timed out: the body stalled for bodyTimeout closed", "then stalled");
   }
   {
     // The consumer holds the credit: the body timeout waits for it
@@ -148,53 +148,53 @@ fn body() {
     cfg.bodyWindow = 4usize;
     var c = Connection.client(cfg, ms(0i64));
     c.sendRequest(RequestHead.get("/", "h"), BodyLength());
-    drain(&mut c, ms(0i64));
-    feed(&mut c, "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n", ms(0i64));
-    feed(&mut c, "abcde", ms(1000i64));
+    drain(&uni c, ms(0i64));
+    feed(&uni c, "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n", ms(0i64));
+    feed(&uni c, "abcde", ms(1000i64));
     // Polled between the two feeds: fed together, a consumer that is behind
     // has them joined (handleInput) and delivered as one piece of seven
-    expectStr(events(&mut c, true).view(), "response data need", "five bytes out, unreleased");
-    feed(&mut c, "fg", ms(1000i64));
-    expectStr(events(&mut c, true).view(), "paused", "the window of 4 full: two more wait");
+    expectStr(events(&uni c, true).view(), "response data need", "five bytes out, unreleased");
+    feed(&uni c, "fg", ms(1000i64));
+    expectStr(events(&uni c, true).view(), "paused", "the window of 4 full: two more wait");
     expectInt(deadline(&c), -1i64, "no body timeout while the consumer holds the credit");
     c.handleTimeout(ms(60000i64));
-    expectStr(events(&mut c, true).view(), "paused", "a minute later, still waiting on the consumer, not failed");
+    expectStr(events(&uni c, true).view(), "paused", "a minute later, still waiting on the consumer, not failed");
     c.release(5usize);
     expectInt(deadline(&c), 67000i64, "released: the body timeout runs again from then");
-    expectStr(events(&mut c, false).view(), "data need", "the two that waited");
-    feed(&mut c, "hij", ms(61000i64));
-    expectStr(events(&mut c, false).view(), "data end paused", "and the body completes");
+    expectStr(events(&uni c, false).view(), "data need", "the two that waited");
+    feed(&uni c, "hij", ms(61000i64));
+    expectStr(events(&uni c, false).view(), "data end paused", "and the body completes");
   }
 }
 
 fn keptAlive() {
   var c = Connection.client(config(), ms(0i64));
   c.sendRequest(RequestHead.get("/", "h"), BodyLength());
-  drain(&mut c, ms(0i64));
-  feed(&mut c, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok", ms(2000i64));
-  expectStr(events(&mut c, false).view(), "response data end paused", "an exchange");
+  drain(&uni c, ms(0i64));
+  feed(&uni c, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok", ms(2000i64));
+  expectStr(events(&uni c, false).view(), "response data end paused", "an exchange");
   expectInt(deadline(&c), 13000i64, "then the idle timeout, from the exchange's end");
   c.handleTimeout(ms(13000i64));
-  expectStr(events(&mut c, false).view(), "closed", "idle too long: closed");
+  expectStr(events(&uni c, false).view(), "closed", "idle too long: closed");
 }
 
 fn server() {
   {
     var c = Connection.server(config(), ms(0i64));
     expectInt(deadline(&c), 11000i64, "a server's new connection: the idle timeout");
-    feed(&mut c, "GET / HTTP/1.1\r\n", ms(3000i64));
-    expectStr(events(&mut c, false).view(), "need", "a request's first line");
+    feed(&uni c, "GET / HTTP/1.1\r\n", ms(3000i64));
+    expectStr(events(&uni c, false).view(), "need", "a request's first line");
     expectInt(deadline(&c), 8000i64, "the head timeout from the first byte");
     c.handleTimeout(ms(8000i64));
-    expectStr(events(&mut c, false).view(), "failed timed out: no whole head within headTimeout closed", "too slow");
-    expectStr(drain(&mut c, ms(8000i64)).view(), "HTTP/1.1 408 Request Timeout\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+    expectStr(events(&uni c, false).view(), "failed timed out: no whole head within headTimeout closed", "too slow");
+    expectStr(drain(&uni c, ms(8000i64)).view(), "HTTP/1.1 408 Request Timeout\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
       "answered 408");
   }
   {
     var c = Connection.server(config(), ms(0i64));
     c.handleTimeout(ms(11000i64));
-    expectStr(events(&mut c, false).view(), "closed", "nothing came: closed");
-    expectStr(drain(&mut c, ms(11000i64)).view(), "", "and nothing sent");
+    expectStr(events(&uni c, false).view(), "closed", "nothing came: closed");
+    expectStr(drain(&uni c, ms(11000i64)).view(), "", "and nothing sent");
   }
 }
 
@@ -208,11 +208,11 @@ fn expect100() {
     b.append("abc");
     c.sendData(b);
     c.finish();
-    expectStr(drain(&mut c, ms(0i64)).view(), "PUT /f HTTP/1.1\r\nHost: h\r\nExpect: 100-continue\r\nContent-Length: 3\r\n\r\n",
+    expectStr(drain(&uni c, ms(0i64)).view(), "PUT /f HTTP/1.1\r\nHost: h\r\nExpect: 100-continue\r\nContent-Length: 3\r\n\r\n",
       "the head goes, the body is held");
     expectInt(deadline(&c), 1000i64, "until the expect timeout");
     c.handleTimeout(ms(1000i64));
-    expectStr(drain(&mut c, ms(1000i64)).view(), "abc", "no 100 in time: the body goes anyway");
+    expectStr(drain(&uni c, ms(1000i64)).view(), "abc", "no 100 in time: the body goes anyway");
     expectInt(deadline(&c), 6000i64, "then the head timeout runs");
   }
   {
@@ -223,12 +223,12 @@ fn expect100() {
     var b = IoBuf(3usize);
     b.append("abc");
     c.sendData(b);
-    drain(&mut c, ms(0i64));
-    feed(&mut c, "HTTP/1.1 100 Continue\r\n\r\n", ms(200i64));
-    expectStr(events(&mut c, false).view(), "interim need", "100 Continue");
+    drain(&uni c, ms(0i64));
+    feed(&uni c, "HTTP/1.1 100 Continue\r\n\r\n", ms(200i64));
+    expectStr(events(&uni c, false).view(), "interim need", "100 Continue");
     expectInt(deadline(&c), -1i64, "the expect timeout gone; the head timeout waits for the whole request");
     c.finish();
-    expectStr(drain(&mut c, ms(200i64)).view(), "3\r\nabc\r\n0\r\n\r\n", "the body follows at once");
+    expectStr(drain(&uni c, ms(200i64)).view(), "3\r\nabc\r\n0\r\n\r\n", "the body follows at once");
     expectInt(deadline(&c), 5200i64, "and then the head timeout runs");
   }
   {
@@ -236,9 +236,9 @@ fn expect100() {
     var h = RequestHead.make("PUT", "/f", "h");
     h.headers.add("Expect", "100-continue");
     c.sendRequest(h, BodyLength.sized(3u64));
-    drain(&mut c, ms(0i64));
-    feed(&mut c, "HTTP/1.1 413 Content Too Large\r\nContent-Length: 0\r\n\r\n", ms(300i64));
-    expectStr(events(&mut c, false).view(), "response end closed",
+    drain(&uni c, ms(0i64));
+    feed(&uni c, "HTTP/1.1 413 Content Too Large\r\nContent-Length: 0\r\n\r\n", ms(300i64));
+    expectStr(events(&uni c, false).view(), "response end closed",
       "a final answer first: the body is never sent, and the connection closes");
     var b = IoBuf(3usize);
     b.append("abc");
@@ -248,7 +248,7 @@ fn expect100() {
       case is None[IoBuf] {}
     }
     expect(!refused, "data after that is dropped, not refused");
-    expectStr(drain(&mut c, ms(300i64)).view(), "", "and nothing more is sent");
+    expectStr(drain(&uni c, ms(300i64)).view(), "", "and nothing more is sent");
   }
 }
 

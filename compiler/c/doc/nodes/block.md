@@ -256,6 +256,9 @@ statements; the loop below then checks them as built. By the source's type:
   library's types, the loop only being faster. `chunks(n)` and `mutChunks(n)` give
   `ArrayChunks` and `ArrayMutChunks` (and `ChunksIndexed`, `MutChunksIndexed`
   from their `indexed()`), cursors with a `next`, which `each` walks through it.
+  `ArrayUniItems` (`uniItems()`) gets the same counted loop as `ArrayMutItems`,
+  lending `&uni s[i]`; `ArrayUniChunks` is walked through `next`, as
+  `ArrayMutChunks` is.
 - **a type with `next`**: the cursor is the source as it is. A place named
   again without evaluating anything (`eachStablePlace`: a variable, a field of
   one, a dereference of one) is advanced where it stands, so a cursor left part
@@ -276,6 +279,13 @@ is. An item that moves is taken whole by one variable, the binding of the
 "Moves and counting"); with several variables it would move the elements of a
 tuple out one by one, which is refused before the loop is built
 (`ErrorEachItem`).
+
+A cursor whose `next` answers core's `GeneratorStep` (a generator that ends with
+a value, `eachCheckItem`) is walked the same way, the item being `Yielded` and
+anything else leaving the loop. Its `else let end` (`FlagElseEnd`) declares `end`
+first in the `else` block, with no value; `eachEndBind` gives it
+`Some(v)` where the step is `Ended`, else `None`. On any other source `else let`
+is refused (`ErrorEachEnd`). A `break` never reads the end.
 
 A loop's `else` (`FlagLoopElse`, first among the loop's statements) is taken
 out first and becomes the block the loop leaves through: the `if i >= len`
@@ -480,6 +490,14 @@ kept in a variable is held by copy and walked the same way; its items count from
 the first it has yet to give. A header `if` needs nothing of its own: it is
 `eachLower`'s `continue` statement after the pass's variable, ahead of which the
 loop's step is inserted.
+
+`ArrayUniItems` and `ArrayUniChunks` (`parUniCursorOf`) have no `len` or `at`, so
+the loop walks the slice the held cursor keeps, from its `pos`: item `k'` is
+`&uni items[pos + k']`, and run `k'` is the `&uni` slice from `pos + k' * size` for
+`size` elements, cut short at the end, with `(len - pos + size - 1) / size` runs.
+Those fields are private to core; `FlagCursorField` on the compiler's own field
+reads admits them. The alias and exclusive-source checks treat the two as they do
+`ArrayMutItems` and `ArrayMutChunks`.
 
 A **zip** of cursors (core's `Zip` and, from its `indexed()`, `ZipIndexed`; with a
 third source from `Zip`'s own `zip`, the flat-triple `Zip3` and its `Zip3Indexed`) is

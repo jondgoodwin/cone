@@ -180,9 +180,9 @@ actor Listening {
 
   pub async fn open(self, cfg: ServerConfig, var ports: Sender[u16]) {
     var res = await actorhttp.listen(SocketAddr.localhost(0u16), cfg);
-    match &mut res {
-      case var &mut Ok(ok) {server <-> *ok;}
-      case let &mut Err(e) {printStr("listen failed: "); print <- e; printStr("\n"); libc.exit(1i32);}
+    match &uni res {
+      case var &uni Ok(ok) {server <-> *ok;}
+      case let &uni Err(e) {printStr("listen failed: "); print <- e; printStr("\n"); libc.exit(1i32);}
     }
     ports.send(server.port());
   }
@@ -267,22 +267,22 @@ fn client(port: u16) Client {
   cfg.transport.verify = tls.Verifier.roots(readText("ca.pem").view());
   var d = Driver.make(cfg);
   var conn = ConnId.none();
-  match d.connect(&mut lp, SocketAddr.localhost(port), "localhost", 2u64) {
+  match d.connect(&uni lp, SocketAddr.localhost(port), "localhost", 2u64) {
     case let Ok(c) {conn = c;}
     case let Err(f) {print <- f; printStr("\n");}
   }
   Client(lp, d, conn)
 }
 
-fn start(c: &mut Client, method: &str, path: &str, bytes: usize) ReqId {
+fn start(c: &uni Client, method: &str, path: &str, bytes: usize) ReqId {
   var head = RequestHead.make(method, path, "localhost");
   head.scheme.append("https");
-  c.d.request(&mut c.lp, c.conn, head, if bytes > 0usize {BodyLength.sized(u64.from(bytes))} else {BodyLength()}, 7u64)
+  c.d.request(&uni c.lp, c.conn, head, if bytes > 0usize {BodyLength.sized(u64.from(bytes))} else {BodyLength()}, 7u64)
 }
 
 // One pass of the loop, its events moved to 'out'
-fn pass(c: &mut Client, until: Instant, out: &mut List[Event]) {
-  c.d.turn(&mut c.lp);
+fn pass(c: &uni Client, until: Instant, out: &uni List[Event]) {
+  c.d.turn(&uni c.lp);
   let n = c.d.takeEvents(out);
   var limit = until;
   let a = c.d.wakeAt();
@@ -291,10 +291,10 @@ fn pass(c: &mut Client, until: Instant, out: &mut List[Event]) {
   if soon < limit {limit = soon;}
   if n > 0usize {limit = Instant();}
   var cs = List[Completion]();
-  c.lp.poll(limit, &mut cs);
+  c.lp.poll(limit, &uni cs);
   var k = 0usize;
   while k < cs.len() {
-    let mine = c.d.complete(&mut c.lp, &mut cs[k]);
+    let mine = c.d.complete(&uni c.lp, &uni cs[k]);
     k = k + 1usize;
   }
 }
@@ -302,7 +302,7 @@ fn pass(c: &mut Client, until: Instant, out: &mut List[Event]) {
 fn exchange(port: u16, what: Ask) Seen {
   var seen = Seen(0u16, String(), false, 0u32, 0u32, false, 0u16, false);
   var c = client(port);
-  var req = start(&mut c, what.method.view(), what.path.view(), what.bytes);
+  var req = start(&uni c, what.method.view(), what.path.view(), what.bytes);
   let until = Instant.now() + Duration.fromMillis(what.waitMillis);
   let cancelAt = Instant.now() + Duration.fromMillis(500i64);
   var sent = 0usize;
@@ -327,10 +327,10 @@ fn exchange(port: u16, what: Ask) Seen {
       gate.add(1u64);
     }
     var events = List[Event]();
-    pass(&mut c, until, &mut events);
+    pass(&uni c, until, &uni events);
     var k = 0usize;
     while k < events.len() {
-      let e = &mut events[k];
+      let e = &uni events[k];
       k = k + 1usize;
       if e.kind == EventKind.Response {
         if second {seen.second = e.response.status;} else {
@@ -351,7 +351,7 @@ fn exchange(port: u16, what: Ask) Seen {
       } else if e.isTerminal() {
         if what.again && !second && e.kind == EventKind.Done {
           second = true;
-          req = start(&mut c, "GET", "/hello", 0usize);
+          req = start(&uni c, "GET", "/hello", 0usize);
           sent = what.bytes;
         } else {
           seen.ended = e.kind == EventKind.Done;
@@ -360,29 +360,29 @@ fn exchange(port: u16, what: Ask) Seen {
       }
     }
     if what.cancelAfter && !seen.cancelled && Instant.now() >= cancelAt {
-      seen.cancelled = c.d.cancel(&mut c.lp, req);
+      seen.cancelled = c.d.cancel(&uni c.lp, req);
       // let the reset and the STOP_SENDING go
       let flush = Instant.now() + Duration.fromMillis(500i64);
       while Instant.now() < flush {
         var rest = List[Event]();
-        pass(&mut c, flush, &mut rest);
+        pass(&uni c, flush, &uni rest);
       }
       going = false;
     }
   }
-  hangUp(&mut c);
+  hangUp(&uni c);
   seen
 }
 
 // Close the connection and let the close go, so the server's end of it ends too, then end the Driver
-fn hangUp(c: &mut Client) {
-  let asked = c.d.close(&mut c.lp, c.conn);
+fn hangUp(c: &uni Client) {
+  let asked = c.d.close(&uni c.lp, c.conn);
   let flush = Instant.now() + Duration.fromMillis(100i64);
   while Instant.now() < flush {
     var rest = List[Event]();
-    pass(c, flush, &mut rest);
+    pass(c, flush, &uni rest);
   }
-  c.d.end(&mut c.lp);
+  c.d.end(&uni c.lp);
 }
 
 fn show(what: &str, s: &Seen) {
@@ -485,14 +485,14 @@ fn run() {
   cancelled.store(0u64);
   ownGroup.store(0u64);
   var c = client(port);
-  let req = start(&mut c, "GET", "/hang", 0usize);
+  let req = start(&uni c, "GET", "/hang", 0usize);
   var status = 0u16;
   let first = Instant.now() + Duration.fromSeconds(10i64);
   var held = Instant.now();
   var seenHolding = false;
   while Instant.now() < first {
     var events = List[Event]();
-    pass(&mut c, first, &mut events);
+    pass(&uni c, first, &uni events);
     if !seenHolding && hanging.load() == 1u64 {
       seenHolding = true;
       held = Instant.now() + Duration.fromMillis(500i64);
@@ -515,7 +515,7 @@ fn run() {
   let last = Instant.now() + Duration.fromMillis(500i64);
   while Instant.now() < last {
     var events = List[Event]();
-    pass(&mut c, last, &mut events);
+    pass(&uni c, last, &uni events);
     var k = 0usize;
     while k < events.len() {
       let e = &events[k];
@@ -525,7 +525,7 @@ fn run() {
       else if e.isTerminal() {sawEnded = true;}
     }
   }
-  c.d.end(&mut c.lp);
+  c.d.end(&uni c.lp);
   printStr("close: closed() answered "); printStr(yes(closed == 1u64));
   printStr(", within 4 s "); printStr(yes(took < Duration.fromSeconds(4i64)));
   printStr(", the client got no response "); printStr(yes(status == 0u16)); printStr("\n");

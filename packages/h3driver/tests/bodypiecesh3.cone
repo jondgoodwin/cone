@@ -171,9 +171,9 @@ actor Writer {
     var file = aio.File.none();
     let at = Path.from(filePath);
     var opened = await aio.openFile(&at, Access.Create);
-    match &mut opened {
-      case var &mut Ok(f) {file <-> *f;}
-      case let &mut Err(e) {return 0u64;}
+    match &uni opened {
+      case var &uni Ok(f) {file <-> *f;}
+      case let &uni Err(e) {return 0u64;}
     }
     var written = 0u64;
     var back = None[IoBuf];
@@ -288,26 +288,22 @@ actor App is HttpHandler {
       return HttpResponse.bytes(200u16, String.fromBytes(&d));
     }
     if path.view() == "/stage" {
-      var walk, digest = digested(req.body.pieces(), Sha256.make());
+      var walk = digested(req.body.pieces(), Sha256.make());
       var back = None[IoBuf];
       while true {
         var give = None[IoBuf];
         give <-> back;
         let step = await walk.next(give);
         match step {
-          case var Some(item) {
+          case var Yielded(item) {
             match item {
               case var Ok(piece) {back = Some[IoBuf](piece);}
               case let Err(e) {return said("failed");}
             }
           }
-          case is None {break;}
+          case let Ended(d) {return HttpResponse.bytes(200u16, String.fromBytes(&d));}
+          case is Stopped {return said("no digest");}
         }
-      }
-      let got = await digest;
-      match got {
-        case let Ok(d) {return HttpResponse.bytes(200u16, String.fromBytes(&d));}
-        case let Err(e) {return said("no digest");}
       }
     }
     if path.view() == "/file" {
@@ -371,9 +367,9 @@ actor Listening {
 
   pub async fn open(self, cfg: ServerConfig, var ports: Sender[u16]) {
     var res = await actorhttp.listen(SocketAddr.localhost(0u16), cfg);
-    match &mut res {
-      case var &mut Ok(ok) {server <-> *ok;}
-      case let &mut Err(e) {printStr("listen failed: "); print <- e; printStr("\n"); libc.exit(1i32);}
+    match &uni res {
+      case var &uni Ok(ok) {server <-> *ok;}
+      case let &uni Err(e) {printStr("listen failed: "); print <- e; printStr("\n"); libc.exit(1i32);}
     }
     ports.send(server.port());
   }
@@ -418,15 +414,15 @@ fn client(port: u16) Client {
   cfg.transport.verify = tls.Verifier.roots(readText("ca.pem").view());
   var d = Driver.make(cfg);
   var conn = ConnId.none();
-  match d.connect(&mut lp, SocketAddr.localhost(port), "localhost", 2u64) {
+  match d.connect(&uni lp, SocketAddr.localhost(port), "localhost", 2u64) {
     case let Ok(c) {conn = c;}
     case let Err(f) {print <- f; printStr("\n");}
   }
   Client(lp, d, conn)
 }
 
-fn pass(c: &mut Client, until: Instant, out: &mut List[Event]) {
-  c.d.turn(&mut c.lp);
+fn pass(c: &uni Client, until: Instant, out: &uni List[Event]) {
+  c.d.turn(&uni c.lp);
   let n = c.d.takeEvents(out);
   var limit = until;
   let a = c.d.wakeAt();
@@ -435,10 +431,10 @@ fn pass(c: &mut Client, until: Instant, out: &mut List[Event]) {
   if soon < limit {limit = soon;}
   if n > 0usize {limit = Instant();}
   var cs = List[Completion]();
-  c.lp.poll(limit, &mut cs);
+  c.lp.poll(limit, &uni cs);
   var k = 0usize;
   while k < cs.len() {
-    let mine = c.d.complete(&mut c.lp, &mut cs[k]);
+    let mine = c.d.complete(&uni c.lp, &uni cs[k]);
     k = k + 1usize;
   }
 }
@@ -449,7 +445,7 @@ fn exchange(port: u16, what: Ask) Seen {
   var head = RequestHead.make("POST", what.path.view(), "localhost");
   head.scheme.append("https");
   if what.expect {head.headers.add("Expect", "100-continue");}
-  var req = c.d.request(&mut c.lp, c.conn, head, if what.unsized {BodyLength.unsized()}
+  var req = c.d.request(&uni c.lp, c.conn, head, if what.unsized {BodyLength.unsized()}
     else if what.bytes > 0usize {BodyLength.sized(u64.from(what.bytes))} else {BodyLength()}, 7u64);
   let until = Instant.now() + Duration.fromSeconds(60i64);
   var sent = 0usize;
@@ -472,10 +468,10 @@ fn exchange(port: u16, what: Ask) Seen {
       gate.add(1u64);
     }
     var events = List[Event]();
-    pass(&mut c, until, &mut events);
+    pass(&uni c, until, &uni events);
     var k = 0usize;
     while k < events.len() {
-      let e = &mut events[k];
+      let e = &uni events[k];
       k = k + 1usize;
       if e.kind == EventKind.Response {
         if second {seen.second = e.response.status;} else {seen.status = e.response.status;}
@@ -494,7 +490,7 @@ fn exchange(port: u16, what: Ask) Seen {
           second = true;
           var next = RequestHead.make("POST", "/refuse", "localhost");
           next.scheme.append("https");
-          req = c.d.request(&mut c.lp, c.conn, next, BodyLength(), 7u64);
+          req = c.d.request(&uni c.lp, c.conn, next, BodyLength(), 7u64);
           sent = what.bytes;
         } else {
           seen.ended = e.kind == EventKind.Done;
@@ -507,25 +503,25 @@ fn exchange(port: u16, what: Ask) Seen {
       let wait = Instant.now() + Duration.fromMillis(300i64);
       while Instant.now() < wait {
         var rest = List[Event]();
-        pass(&mut c, wait, &mut rest);
+        pass(&uni c, wait, &uni rest);
       }
-      _ = c.d.cancel(&mut c.lp, req);
+      _ = c.d.cancel(&uni c.lp, req);
       let flush = Instant.now() + Duration.fromMillis(500i64);
       while Instant.now() < flush {
         var rest = List[Event]();
-        pass(&mut c, flush, &mut rest);
+        pass(&uni c, flush, &uni rest);
       }
       going = false;
     }
   }
   // close the connection and let the close go, so the server's end of it ends too
-  _ = c.d.close(&mut c.lp, c.conn);
+  _ = c.d.close(&uni c.lp, c.conn);
   let flush = Instant.now() + Duration.fromMillis(100i64);
   while Instant.now() < flush {
     var rest = List[Event]();
-    pass(&mut c, flush, &mut rest);
+    pass(&uni c, flush, &uni rest);
   }
-  c.d.end(&mut c.lp);
+  c.d.end(&uni c.lp);
   seen
 }
 

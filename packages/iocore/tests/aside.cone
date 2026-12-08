@@ -41,15 +41,19 @@ fn main() i32 {
   w.lowerAside();
   expect(!w.isAside(), "lowered");
 
-  // It keeps real time: the system's tick, ~15 ms on Windows, would take 3 s
+  // It keeps real time: each wait runs out, the word still raised, and none returns early. (That the
+  // 200 are also on time, not on the system's tick, cannot be told from load by elapsed time: it is
+  // asidetime.cone, a quiet test.)
   w.raiseAside();
   let ticks = Instant.now();
   var tick = 0u32;
+  var stillRaised = 0u32;
   while tick < 200u32 {
-    w.waitAside(Duration.fromMillis(1i64));
+    if w.waitAside(Duration.fromMillis(1i64)) {stillRaised = stillRaised + 1u32;}
     tick = tick + 1u32;
   }
-  expect(Instant.now() - ticks < Duration.fromMillis(2000i64), "200 waits of 1 ms, nearly on time");
+  expectUInt(u64.from(stillRaised), 200u64, "200 waits of 1 ms each run out with the word raised");
+  expect(Instant.now() - ticks >= Duration.fromMillis(150i64), "...and none returns early");
   w.lowerAside();
 
   var post = true;
@@ -71,11 +75,11 @@ fn main() i32 {
 
   // The wake's packet is there, whoever stood aside
   let woken = lp.counters().wakes;
-  lp.poll(Instant.now(), &mut out);
+  lp.poll(Instant.now(), &uni out);
   expectUInt(lp.counters().wakes, woken + 1u64, "the wake's packet was left in the port");
   w.endAside();
   expect(w.wake(), "a wake with nobody aside");
-  lp.poll(Instant.now(), &mut out);
+  lp.poll(Instant.now(), &uni out);
   finalAll();
   done()
 }

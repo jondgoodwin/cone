@@ -477,14 +477,17 @@ so the node is exactly what `Uni[T](v)` makes of a finished `v`. A construction
 whose arguments the compiler has already checked is not one. Which struct it is
 goes by the declaration, not the name, and holds inside the region's own
 braces, where a one-field header is written named. `trynew` on any other type is
-`ErrorTryNewValue`. `trynew` on any other type is
-`ErrorTryNewValue`. A head that is a value, `new a[Node](1)` or `new a[mut, Node](1)`
-(a variable, or a field reached through one, with the type in the brackets and a
-`mut` before it if one is written), is an allocation in an arena
-(`typeLitNewInRegion`): the construction is rewritten, before anything of it is
-checked, to the call `a.alloc(Node(1))` and checked as that, so it answers
-what that arena's `alloc` answers (a `&mut Node`, or a key for a `DynArena`)
-and is held to the rules that call is. Any other permission, a permission with no
+`ErrorTryNewValue`. A head that is a value, `new a[Node](1)`, `new a[mut, Node](1)`
+or `new a[imm, Node](1)` (a variable, or a field reached through one, with the type
+in the brackets and a permission before it if one is written), is an allocation in
+a region (`typeLitNewInRegion`): the construction is rewritten, before anything of
+it is checked, to the call `a.alloc(Node(1))`, or `a.allocImm(Node(1))` for `imm`,
+and checked as that, so it answers what that method of the region answers (a
+`&mut Node` or a key for an arena, an `ActorGc[imm, T]` for an actor's `allocImm`)
+and is held to the rules that call is. A region lends the permissions it declares a
+method for, found by name in its type as the call finds it: `alloc` for `mut`,
+which a permission left out means, and `allocImm` for `imm`. `imm` where the
+region's type declares no `allocImm`, any other permission, a permission with no
 type, a third argument and a `trynew` are `ErrorRegionNew`. The head is checked
 first, on a copy, and must be a region value: a value whose type is a struct
 whose first field is a public `*MemRegion` (`typeLitRegionField`, reading no
@@ -494,11 +497,12 @@ rule is; an actor's
 state has one, generated for every actor,
 [parse](../phases/parse.md), "Actors"), and the head becomes the call
 `x.allocRegion()`, checked the same way on a copy and so asked to be a region
-value; `new self[T](...)` is `self.allocRegion().alloc(T(...))` so. (A type
+value; `new self[T](...)` is `self.allocRegion().alloc(T(...))` so, and the type
+asked for `allocImm` is that call's. (A type
 that gets its memory from a region is handed the head's region, which is read from
 a copy of the head, so a head that is a call is made twice.) The allocation the construction
-is rewritten to is that region's `alloc`, as a region ref's is, so a region
-value without one reports the call's own `ErrorNoMbr`. A type declaring
+is rewritten to for `mut` is that region's `alloc`, as a region ref's is, so a
+region value without one reports the call's own `ErrorNoMbr`. A type declaring
 `CarriesRegion` made there that names no region is handed the head's region, that
 first field, in place of the heap's ([struct](struct.md), "CarriesRegion"). An array's construction is its
 contents, after `<-`, which `contentsLower` takes before this is reached, so

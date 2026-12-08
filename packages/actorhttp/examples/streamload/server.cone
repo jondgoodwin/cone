@@ -12,8 +12,7 @@
 // It serves through a router's respond route (HttpRoutes.respond: the connections are actors, each handler returns its
 // response). Arguments: [port [workers]]. (run.ps1's -Routed
 // switch, which once chose between the I/O thread's own server and this one, went with the old server: nothing is left
-// to compare this with.) At the end it prints "IOTIMES user_ms U kernel_ms K
-// wall_ms W": the I/O thread's own CPU (aio.ioThreadTimes), not all the CPU spent on I/O.
+// to compare this with.)
 //
 // Run by run.ps1; by hand: congo run --release packages/actorhttp/examples/streamload/server.cone -- <port>
 // (port 0: it picks one; the line "LISTENING <port>" says which). Never a test: congo builds only the
@@ -178,9 +177,9 @@ actor Front {
     let cfg = ServerConfig.make().routes(HttpRoutes.make().respond("", "/", &makeHandler).unlimitedBody());
     let r = await actorhttp.listen(SocketAddr.localhost(port), cfg);
     var res = r;
-    match &mut res {
-      case var &mut Ok(ok) {server <-> *ok;}
-      case let &mut Err(e) {
+    match &uni res {
+      case var &uni Ok(ok) {server <-> *ok;}
+      case let &uni Err(e) {
         print <- e;
         printStr("\n");
         quit.store(2u64);
@@ -220,15 +219,6 @@ fn main() i32 {
   while quit.load() == 0u64 { thread.sleep(Duration.fromMillis(50i64)); }
   thread.sleep(Duration.fromMillis(200i64));
   finalAll();
-  // the I/O thread's own CPU (not all the CPU spent on I/O: with the routed server the polling is in the workers' passes)
-  let t = aio.ioThreadTimes();
-  printStr("IOTIMES user_ms ");
-  printUInt(t.userNs / 1000000u64);
-  printStr(" kernel_ms ");
-  printUInt(t.kernelNs / 1000000u64);
-  printStr(" wall_ms ");
-  printUInt(t.wallNs / 1000000u64);
-  printStr("\n");
   if quit.load() == 2u64 { return 1i32; }
   0i32
 }

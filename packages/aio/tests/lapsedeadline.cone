@@ -1,0 +1,128 @@
+// A group's deadline marks the group cancelled before an operation in it answers
+// TimedOut, as an actor sees it (cancelgroups, A TimedOut ANSWER MARKS FIRST;
+// iocore's test of the same name has a plain Loop's). 1000 times each, with the
+// operation in a child of a group with a short deadline, on the TimedOut answer
+// both the child and the group are cancelled, cause TimedOut:
+//
+// 1. A sleep, answered by the awaiting worker's timer cell or its start.
+// 2. A read of a socket nothing is sent on.
+//
+// Under -D MUT_ANSWER_BEFORE_MARK this fails.
+
+mod lapsedeadline;
+
+import testing use *;
+import stdio use printStr, printUInt;
+import sync use Oneshot, OneshotSender, OneshotReceiver;
+import time use Duration, Instant;
+import iobuf use IoBuf;
+import iocore use SocketAddr, IoError, CancelGroup, Cause;
+import actors;
+import aio use Socket, IoLimits;
+
+fn socketOf(r: Result[Socket, IoError]) Socket {
+  var res = r;
+  var s = Socket.none();
+  match &uni res {
+    case var &uni Ok(ok) {s <-> *ok;}
+    case let &uni Err(e) {
+      printStr("socketOf failed: code ");
+      printUInt(u64.from(e.code));
+      printStr("\n");
+      panic("socketOf: the operation failed");
+    }
+  }
+  s
+}
+
+// Cancelled, with the cause TimedOut
+fn marked(g: &CancelGroup) bool {
+  if !g.isCancelled() {return false;}
+  match g.cause() {
+    case let Some(c) {
+      match c {
+        case Cause.TimedOut {return true;}
+        else {return false;}
+      }
+    }
+    else {return false;}
+  }
+  false
+}
+
+// How many of 1000 operations answered TimedOut with both groups marked
+actor Waiter {
+  pub async fn sleeps(self, done: OneshotSender[u64]) {
+    var good = 0u64;
+    var i = 0u64;
+    while i < 1000u64 {
+      let g = CancelGroup.until(Instant.now() + Duration.fromMicros(300i64));
+      let child = g.child();
+      let r = await aio.sleepIn(Duration.fromSeconds(10i64), IoLimits.within(child));
+      match r {
+        case let Ok(v) {}
+        case let Err(e) {
+          if e.isTimedOut() && marked(&g) && marked(&child) {good = good + 1u64;}
+        }
+      }
+      i = i + 1u64;
+    }
+    var d = done;
+    d.send(good);
+  }
+
+  pub async fn reads(self, done: OneshotSender[u64]) {
+    let l = await aio.listen(SocketAddr.localhost(0u16));
+    let ls = socketOf(l);
+    let a = await ls.localAddr();
+    var port = 0u16;
+    match a {
+      case let Ok(addr) {port = addr.port();}
+      else {}
+    }
+    var good = 0u64;
+    var i = 0u64;
+    // A read ended by its limit leaves its socket unusable on some systems, so
+    // each repetition takes a connection of its own
+    while i < 1000u64 {
+      let c = await aio.connect(SocketAddr.localhost(port));
+      let ac = await ls.accept();
+      let peer = socketOf(c);
+      let s = socketOf(ac);
+      let g = CancelGroup.until(Instant.now() + Duration.fromMicros(300i64));
+      let child = g.child();
+      let r = await s.readIn(IoBuf(64usize), IoLimits.within(child));
+      match r {
+        case let Ok(b) {}
+        case let Err(e) {
+          if e.isTimedOut() && marked(&g) && marked(&child) {good = good + 1u64;}
+        }
+      }
+      i = i + 1u64;
+    }
+    var d = done;
+    d.send(good);
+  }
+}
+
+fn main() i32 {
+  initAll();
+  var tx: OneshotSender[u64];
+  var rx: OneshotReceiver[u64];
+  tx, rx = Oneshot[u64].make();
+  {
+    let w = Waiter();
+    w.sleeps(tx);
+  }
+  expectUInt(rx.recvTimeout(Duration.fromSeconds(60i64)) || 0u64, 1000u64, "sleeps: marked on every TimedOut answer");
+  var tx2: OneshotSender[u64];
+  var rx2: OneshotReceiver[u64];
+  tx2, rx2 = Oneshot[u64].make();
+  {
+    let w = Waiter();
+    w.reads(tx2);
+  }
+  expectUInt(rx2.recvTimeout(Duration.fromSeconds(60i64)) || 0u64, 1000u64, "reads: marked on every TimedOut answer");
+  finalAll();
+  done()
+}

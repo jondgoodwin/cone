@@ -37,25 +37,25 @@ fn standingAt(blend: f32, height: f32) Stand {
   let skel = humanoid(1.75);
   let spec = humanoidSpec(&skel, 1.75, 70.);
   var w = World.make();
-  tuneWorld(&mut w);
+  tuneWorld(&uni w);
   let ground = w.addShape(Shape.single(Prim.box(Vec3(20., 1., 20.))));
   w.createBody(BodyDef.staticAt(ground, Vec3(0., -1., 0.)));
   let place = Rigid.at(Vec3(0., height, 0.));
-  var rig = Ragdoll.make(&mut w, &skel, &spec, place, 1u32);
+  var rig = Ragdoll.make(&uni w, &skel, &spec, place, 1u32);
   let rest = skel.restPose();
-  rig.poseToBodies(&mut w, &skel, &rest, place);
-  setTarget(&mut rig, &skel, &rest, place);
+  rig.poseToBodies(&uni w, &skel, &rest, place);
+  setTarget(&uni rig, &skel, &rest, place);
   rig.blend = blend;
   Stand(w, rig, rest, place)
 }
 
-fn run(s: &mut Stand, steps: i32) {
+fn run(s: &uni Stand, steps: i32) {
   var i = 0;
-  while i < steps { stepRagdoll(&mut s.rig, &mut s.w, 1. / 60.); i = i + 1; }
+  while i < steps { stepRagdoll(&uni s.rig, &uni s.w, 1. / 60.); i = i + 1; }
 }
 
 // The whole ragdoll turned about the pelvis at 1 rad/s about x, in zero gravity
-fn spinWhole(s: &mut Stand) {
+fn spinWhole(s: &uni Stand) {
   s.w.gravity = Vec3(0., 0., 0.);
   let c = s.w.positionOf(s.rig.bodyOfBone(PELVIS));
   let om = Vec3(1., 0., 0.);
@@ -80,7 +80,7 @@ fn main() i32 {
   var worstSide = 0.f;
   var i = 0;
   while i < 300 {
-    run(&mut a, 1);
+    run(&uni a, 1);
     worstErr = worstErr.max(maxDriveError(&a.rig, &a.w));
     worstDrop = worstDrop.max(y0 - pelvisY(&a));
     let p = a.w.positionOf(a.rig.bodyOfBone(PELVIS));
@@ -93,33 +93,33 @@ fn main() i32 {
 
   // ---- limp
   var b = standing(0.);
-  run(&mut b, 180);
+  run(&uni b, 180);
   expectBool(pelvisY(&b) < 0.4, true, "at blend 0 it falls: the pelvis is under 0.4 m after 3 s");
 
   // ---- between
   var c = standing(0.1);
-  run(&mut c, 180);
+  run(&uni c, 180);
   var d = standing(0.4);
-  run(&mut d, 180);
+  run(&uni d, 180);
   var e = standing(1.);
-  run(&mut e, 180);
+  run(&uni e, 180);
   expectBool(pelvisY(&c) > 0.94 && pelvisY(&d) > 0.94 && pelvisY(&e) > 0.94, true, "standing needs little torque: blends of 0.1, 0.4 and 1 all hold the pose for 3 s");
   var weak = standing(0.03);
-  run(&mut weak, 60);
+  run(&uni weak, 60);
   weak.w.applyImpulse(weak.rig.bodyOfBone(CHEST), Vec3(0., 0., 10.));
-  run(&mut weak, 240);
+  run(&uni weak, 240);
   expectBool(pelvisY(&weak) < 0.3, true, "but at a blend of 0.03 the 10 N s blow that full strength shrugs off puts it down");
 
   // ---- hit
   var h = standing(1.);
-  run(&mut h, 60);
+  run(&uni h, 60);
   let chest = h.rig.bodyOfBone(CHEST);
   h.w.applyImpulse(chest, Vec3(0., 0., 15.));
   var lowest = 10.f;
   var peakErr = 0.f;
   i = 0;
   while i < 240 {
-    run(&mut h, 1);
+    run(&uni h, 1);
     lowest = lowest.min(pelvisY(&h));
     peakErr = peakErr.max(maxDriveError(&h.rig, &h.w));
     i = i + 1;
@@ -130,34 +130,34 @@ fn main() i32 {
 
   // ---- a new target
   var t = standing(1.);
-  run(&mut t, 30);
+  run(&uni t, 30);
   var bent = skel.restPose();
   let rest0 = skel.restPose();
   bent.setRotation(FOREARM_L, Quat.angleAxis(1.0, Vec3(1., 0., 0.)));
   bent.setRotation(FOREARM_R, Quat.angleAxis(1.0, Vec3(1., 0., 0.)));
   bent.setRotation(UPPER_ARM_L, Quat.angleAxis(0.6, Vec3(1., 0., 0.)) * rest0.rotation(UPPER_ARM_L));
   bent.setRotation(UPPER_ARM_R, Quat.angleAxis(0.6, Vec3(1., 0., 0.)) * rest0.rotation(UPPER_ARM_R));
-  setTarget(&mut t.rig, &skel, &bent, t.place);
-  run(&mut t, 120);
+  setTarget(&uni t.rig, &skel, &bent, t.place);
+  run(&uni t, 120);
   expectBool(maxDriveError(&t.rig, &t.w) < 0.05, true, "a new target, the knees bent 0.6 rad, is reached within 0.05 rad in 2 s");
   expectBool(t.w.hingeAngleOf(t.rig.links[usize.from(t.rig.linkOfBone(FOREARM_L))].joint) > 0.9, true, "the left elbow hinge reads about 1.0 (a flexed elbow is positive)");
   expectBool(pelvisY(&t) > 0.95, true, "and it is still standing");
 
   // ---- a firmer push: no balance control
   var r0 = standing(1.);
-  run(&mut r0, 60);
+  run(&uni r0, 60);
   r0.w.applyImpulse(r0.rig.bodyOfBone(CHEST), Vec3(0., 0., -30.));
-  run(&mut r0, 240);
+  run(&uni r0, 240);
   expectBool(pelvisY(&r0) < 0.5, true, "a push of 30 N s is too much for a ragdoll that has no balance control: it falls over");
 
   // ---- the pelvis hold (rootHertz): in zero gravity a spinning pelvis is brought back to the target's orientation
   var s1 = standingAt(1., 20.);
   s1.rig.rootHertz = 4.;
-  spinWhole(&mut s1);
-  run(&mut s1, 120);
+  spinWhole(&uni s1);
+  run(&uni s1, 120);
   var s2 = standingAt(1., 20.);
-  spinWhole(&mut s2);
-  run(&mut s2, 120);
+  spinWhole(&uni s2);
+  run(&uni s2, 120);
   let held = rotVec(s1.rig.rootTarget * s1.w.rotationOf(s1.rig.bodyOfBone(PELVIS)).conjugate()).length();
   let free = rotVec(s2.rig.rootTarget * s2.w.rotationOf(s2.rig.bodyOfBone(PELVIS)).conjugate()).length();
   expectBool(held < 0.15, true, "with the hold the pelvis is back within 0.15 rad of its target 2 s after a spin of 1 rad/s");

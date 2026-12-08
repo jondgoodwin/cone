@@ -26,7 +26,7 @@ struct Ask {
   tag: u64;
 }
 
-fn waitFor(lp: &mut Loop, out: &mut List[Completion], n: usize) {
+fn waitFor(lp: &uni Loop, out: &uni List[Completion], n: usize) {
   let limit = Instant.now() + Duration.fromSeconds(5i64);
   while out.len() < n && Instant.now() < limit {
     lp.poll(limit, out);
@@ -34,16 +34,16 @@ fn waitFor(lp: &mut Loop, out: &mut List[Completion], n: usize) {
 }
 
 // Poll until n records are back from the done list
-fn waitDone(lp: &mut Loop, got: &mut List[*OpCore], n: usize) {
+fn waitDone(lp: &uni Loop, got: &uni List[*OpCore], n: usize) {
   let limit = Instant.now() + Duration.fromSeconds(5i64);
   var out = List[Completion]();
   while got.len() < n && Instant.now() < limit {
-    lp.poll(limit, &mut out);
+    lp.poll(limit, &uni out);
     lp.takeDone(got);
   }
 }
 
-fn pair(lp: &mut Loop) Handle, Handle {
+fn pair(lp: &uni Loop) Handle, Handle {
   let listener = lp.mustListen(SocketAddr.localhost(0u16));
   var port = 0u16;
   match lp.localAddr(listener) {
@@ -53,7 +53,7 @@ fn pair(lp: &mut Loop) Handle, Handle {
   lp.submit(Op.Accept(listener), Target.Here(9001u64));
   lp.submit(Op.Connect(SocketAddr.localhost(port)), Target.Here(9002u64));
   var out = List[Completion]();
-  waitFor(lp, &mut out, 2usize);
+  waitFor(lp, &uni out, 2usize);
   var a = Handle.none();
   var b = Handle.none();
   var k = 0usize;
@@ -124,7 +124,7 @@ fn gatherOn(pool: &OpPool[Ask], h: Handle, segs: usize) *OpCore {
   r as *OpCore
 }
 
-fn portOf(lp: &mut Loop, h: Handle) u16 {
+fn portOf(lp: &uni Loop, h: Handle) u16 {
   match lp.localAddr(h) {
     case let Ok(x) {x.port()}
     case let Err(e) {0u16}
@@ -157,7 +157,7 @@ fn main() i32 {
   expect(!sh.isNone(), "the loop's table is made");
   var a = Handle.none();
   var b = Handle.none();
-  a, b = pair(&mut lp);
+  a, b = pair(&uni lp);
   let pool = OpPool[Ask].make();
   var got = List[*OpCore]();
   var out = List[Completion]();
@@ -170,8 +170,8 @@ fn main() i32 {
   expectUInt(u64.from((s1 as &OpCore).count()), 5u64, "all five bytes");
   expect((s1 as &OpCore).isLetGo(), "and let go: the loop holds nothing of it");
   let gone1 = bytesOf(&pool, s1);
-  lp.poll(Instant.now() + Duration.fromMillis(20i64), &mut out);
-  lp.takeDone(&mut got);
+  lp.poll(Instant.now() + Duration.fromMillis(20i64), &uni out);
+  lp.takeDone(&uni got);
   expectUInt(u64.from(got.len()), 0u64, "nothing comes to the done list");
   expectUInt(lp.counters().submitted, before, "nor is it counted");
 
@@ -191,19 +191,19 @@ fn main() i32 {
     let gone3 = bytesOf(&pool, s3);
     var k = 0u32;
     while k < 5u32 {
-      lp.poll(Instant.now() + Duration.fromMillis(10i64), &mut out);
-      lp.takeDone(&mut got);
+      lp.poll(Instant.now() + Duration.fromMillis(10i64), &uni out);
+      lp.takeDone(&uni got);
       k = k + 1u32;
     }
     expectUInt(u64.from(got.len()), 0u64, "its completion came before it, and is kept: nothing answered");
     lp.start(r3);
-    waitDone(&mut lp, &mut got, 1usize);
+    waitDone(&uni lp, &uni got, 1usize);
     expectUInt(u64.from(got.len()), 1u64, "linked, it is answered");
     expect((r3 as &OpCore).isDone(), "Done");
     expectUInt(u64.from(bytesOf(&pool, r3)), 5u64, "with the bytes");
     got.clear();
-    lp.poll(Instant.now() + Duration.fromMillis(20i64), &mut out);
-    lp.takeDone(&mut got);
+    lp.poll(Instant.now() + Duration.fromMillis(20i64), &uni out);
+    lp.takeDone(&uni got);
     expectUInt(u64.from(got.len()), 0u64, "and only once");
   } #else {
     expectUInt(u64.from(how), u64.from(issueNot), "it would block: not issued");
@@ -211,7 +211,7 @@ fn main() i32 {
     let s3 = sendOn(&pool, b, "world");
     expectUInt(u64.from(issueOn(&sh, b, s3)), u64.from(issueDone), "the peer's send done at once");
     let gone3 = bytesOf(&pool, s3);
-    waitDone(&mut lp, &mut got, 1usize);
+    waitDone(&uni lp, &uni got, 1usize);
     expectUInt(u64.from(got.len()), 1u64, "started on the loop, it is answered");
     expect((r3 as &OpCore).isDone(), "Done");
     expectUInt(u64.from(bytesOf(&pool, r3)), 5u64, "with the bytes");
@@ -228,8 +228,8 @@ fn main() i32 {
   // that do not belong to the handle's kind
   let u = lp.mustBindUdp(SocketAddr.localhost(0u16));
   let v = lp.mustBindUdp(SocketAddr.localhost(0u16));
-  let uport = portOf(&mut lp, u);
-  let vport = portOf(&mut lp, v);
+  let uport = portOf(&uni lp, u);
+  let vport = portOf(&uni lp, v);
   let s5 = sendToOn(&pool, u, SocketAddr.localhost(vport), "ping");
   expectUInt(u64.from(issueOn(&sh, u, s5)), u64.from(issueDone), "a SendTo on a UDP handle is done where it is issued");
   expectUInt(u64.from((s5 as &OpCore).count()), 4u64, "all four bytes, one datagram");

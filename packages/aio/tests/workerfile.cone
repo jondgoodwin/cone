@@ -1,15 +1,13 @@
-// A file on the worker port (row 937 PR 2a): once a UDP socket is bound the worker port is on
-// (aio's udpOn), and a file opened after it is read and written on the awaiting actor's worker,
-// not handed to the I/O thread (Windows; on Linux a file is a pool job, so this checks only that
-// the same program is right there).
+// A file on the worker port (row 937 PR 2a): a file is read and written on the awaiting actor's
+// worker, not handed over (Windows; on Linux a file is a pool job, so this checks only that the same
+// program is right there).
 //
 // Filer
-// 0. (Windows) the control: a file opened BEFORE any UDP socket is bound is the Loop's, and its
-//    write is handed to the I/O thread (opStats().handedOver rises).
+// 0. A file opened and written before any socket (row 940: the port is on from aio's first use).
 // 1. A UDP socket is bound, then a file is created and written in three blocks out of order, read
 //    back, read at and past the end (Done, the buffer as it went), read across the end, read with
 //    no room (InvalidInput), a write to a file opened to read fails. (Windows) none of these was
-//    handed to the I/O thread: handedOver is as it was.
+//    handed over: handedOver is as it was.
 // 2. (Windows) a file that stays pending, the client end of a named pipe opened with aio.openFile,
 //    its server end made here and never written to:
 //    a. cancelRead with a read pending: Cancelled;
@@ -23,8 +21,8 @@
 //    (Pender) holding the file, and the Filer ends it through a second behaviour of that actor,
 //    only once the read has been started (opStats().started has moved) and has had time to go pending.
 //    A cancel made before the await (the first version of this test: 'reading = f.readAt(..);
-//    f.cancelRead(); await reading') reaches nothing when the I/O thread handles it first, and the read
-//    then waits for ever (found by lane 1531, about 1 run in 50).
+//    f.cancelRead(); await reading') reaches nothing, and the read then waits for ever (found by lane
+//    1531, about 1 run in 50).
 //
 // The pipes' names carry the process's id: they are machine-wide, and a second copy of the test
 // (another worktree, a loop beside a gate) must not meet this one's.
@@ -72,7 +70,7 @@ fn serverWrite(h: usize, n: usize) bool {
     while i < n {data[i] = u8.from(i + 1usize); i = i + 1usize;}
     var ov = Array[usize, 4]() <- fill 0usize;
     var wrote = 0u32;
-    WriteFile(h, &mut data as *u8, u32.from(n), &mut wrote as *u32, &mut ov as *usize) != 0i32 && wrote == u32.from(n)
+    WriteFile(h, &uni data as *u8, u32.from(n), &uni wrote as *u32, &uni ov as *usize) != 0i32 && wrote == u32.from(n)
   } #else {
     false
   }
@@ -85,7 +83,7 @@ fn makeServer(name: &str) usize {
     var n = 0usize;
     while n < name.len {wide[n] = u16.from(name[n]); n = n + 1usize;}
     // PIPE_ACCESS_OUTBOUND | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE; byte mode
-    CreateNamedPipeW(&mut wide as *u16, 2u32 | 0x40000000u32 | 0x80000u32, 8u32, 1u32, 65536u32, 65536u32, 0u32, null)
+    CreateNamedPipeW(&uni wide as *u16, 2u32 | 0x40000000u32 | 0x80000u32, 8u32, 1u32, 65536u32, 65536u32, 0u32, null)
   } #else {
     0usize
   }
@@ -94,8 +92,8 @@ fn makeServer(name: &str) usize {
 fn fileOf(r: Result[File, IoError]) File {
   var res = r;
   var f = File.none();
-  match &mut res {
-    case var &mut Ok(ok) {f <-> *ok;}
+  match &uni res {
+    case var &uni Ok(ok) {f <-> *ok;}
     else {}
   }
   f
@@ -104,8 +102,8 @@ fn fileOf(r: Result[File, IoError]) File {
 fn udpOf(r: Result[UdpSocket, IoError]) UdpSocket {
   var res = r;
   var s = UdpSocket.none();
-  match &mut res {
-    case var &mut Ok(ok) {s <-> *ok;}
+  match &uni res {
+    case var &uni Ok(ok) {s <-> *ok;}
     else {}
   }
   s
@@ -171,8 +169,8 @@ fn isRun(b: &IoBuf, from: usize, n: usize, base: usize, seed: u8) bool {
 fn bufOf(r: Result[IoBuf, IoError]) IoBuf {
   var res = r;
   var b = IoBuf();
-  match &mut res {
-    case var &mut Ok(ok) {b <-> *ok;}
+  match &uni res {
+    case var &uni Ok(ok) {b <-> *ok;}
     else {}
   }
   b
@@ -230,14 +228,13 @@ actor Filer {
   pub async fn run(self, done: OneshotSender[u64]) {
     let name = Path.from("aioworkerfile.tmp");
 
-    // 0. The control: before any UDP socket, the file is the Loop's
-    let before = aio.opStats().handedOver;
+    // 0. A file opened and written before any UDP socket: the port is on from aio's first use
     {
       let c = fileOf(await aio.openFile(&name, Access.Create));
-      note("control: created", !c.isNone());
-      num("control: wrote", countOf(await c.writeAt(0u64, block(4096usize, 7u8))));
+      note("created before any socket", !c.isNone());
+      num("wrote before any socket", countOf(await c.writeAt(0u64, block(4096usize, 7u8))));
       #if #os == .windows {
-        note("control: before any UDP socket the write is handed to the I/O thread", aio.opStats().handedOver > before);
+        note("and nothing was handed over", aio.opStats().handedOver == 0u64);
       }
     }
 
@@ -282,7 +279,7 @@ actor Filer {
     note("  and a read gets the bytes", a0.len() == 4096usize && isRun(&a0, 0usize, 4096usize, 0usize, 11u8));
 
     #if #os == .windows {
-      note("none of the file operations was handed to the I/O thread", aio.opStats().handedOver == h0);
+      note("none of the file operations was handed over", aio.opStats().handedOver == h0);
     }
 
     // 2. A file that stays pending: the client end of a named pipe

@@ -1,7 +1,6 @@
 // A read with no buffer whose buffer the pool refuses waits for room instead of failing (row 587; aio's
 // header, ROOM). The pool is held at its bound by the test (IoBuf.tryMake until refused), the peer
-// then sends, and the read, on a socket of the worker port, and again on the Loop's (the child process
-// is started with CONE_AIO_NO_WORKER_PORT, which keeps the runtime's port from the Loop), each case in a
+// then sends, and the read, on a socket of the worker port, each case in a
 // process of its own:
 //
 //   - does not answer (the bytes stay in the socket), however long it waits;
@@ -46,9 +45,9 @@ fn @initpure init() {
 fn socketOf(r: Result[Socket, IoError]) Socket {
   var res = r;
   var s = Socket.none();
-  match &mut res {
-    case var &mut Ok(ok) {s <-> *ok;}
-    case let &mut Err(e) {
+  match &uni res {
+    case var &uni Ok(ok) {s <-> *ok;}
+    case let &uni Err(e) {
       printStr("socketOf failed: code ");
       printUInt(u64.from(e.code));
       printStr("\n");
@@ -174,7 +173,7 @@ actor Setup {
 }
 
 // The pool filled to its bound with the smallest block, which is what a read with no buffer asks for
-fn fillPool(held: &mut List[IoBuf]) usize {
+fn fillPool(held: &uni List[IoBuf]) usize {
   var n = 0usize;
   var going = true;
   while going {
@@ -190,7 +189,7 @@ fn fillPool(held: &mut List[IoBuf]) usize {
   n
 }
 
-fn giveRoom(held: &mut List[IoBuf]) {
+fn giveRoom(held: &uni List[IoBuf]) {
   *held = List[IoBuf]();
   bufpool.flushThread();
 }
@@ -225,7 +224,7 @@ fn scenario(mode: u64, wantCode: u64) {
   let ready = qrx.recvTimeout(Duration.fromMillis(20000i64));
   expect(ready is Some, "the connection is made");
   var held = List[IoBuf]();
-  let filled = fillPool(&mut held);
+  let filled = fillPool(&uni held);
   expect(filled > 1000usize, "the pool is held at its bound");
   xtx.send(1u64);                                 // the read starts, the pool full
   thread.sleep(Duration.fromMillis(200i64));      // and waits for its connection to be heard from
@@ -247,7 +246,7 @@ fn scenario(mode: u64, wantCode: u64) {
   }
   let gave = Instant.now();
   if mode == 0u64 {
-    giveRoom(&mut held);
+    giveRoom(&uni held);
   }
   let late = rrx.recvTimeout(Duration.fromMillis(15000i64));
   if mode == 0u64 {
@@ -264,7 +263,7 @@ fn scenario(mode: u64, wantCode: u64) {
     expect(gotLen.load() >= 11u64, "the read has the bytes the peer sent");
     expectUInt(gotFirst.load(), 104u64, "the first of them is the first sent");
   }
-  giveRoom(&mut held);
+  giveRoom(&uni held);
   let wend = wrx.recvTimeout(Duration.fromMillis(20000i64));
   expect(wend is Some, "the peer ends");
 }
@@ -275,15 +274,6 @@ fn child(mode: u64) i32 {
   initAll();
   scenario(mode, if mode == 0u64 {10u64} else if mode == 2u64 {3u64} else {2u64});
   finalAll();
-  if mode == 0u64 && idling() {
-    // the I/O thread's CPU over its whole life: the 10 s parked, and the case's own start and end
-    let t = aio.ioThreadTimes();
-    printStr("io thread cpu ms, user+kernel: ");
-    printUInt((t.userNs + t.kernelNs) / 1000000u64);
-    printStr(" of wall ms ");
-    printUInt(t.wallNs / 1000000u64);
-    printStr("\n");
-  }
   done()
 }
 
@@ -294,16 +284,13 @@ fn idling() bool {
   }
 }
 
-fn ran(exe: &str, mode: u64, loop: bool, nowake: bool) process.Output {
+fn ran(exe: &str, mode: u64, nowake: bool) process.Output {
   var o = process.Output(0u32, 0u32, false, String(), String());
   var c = List[String]();
   c.push(String.from(exe));
   c.push(String.from("--child"));
   c.push(String.from(if mode == 0u64 {"0"} else if mode == 1u64 {"1"} else if mode == 2u64 {"2"} else if mode == 3u64 {"3"} else {"4"}));
   var vars = List[process.EnvVar]();
-  if loop {
-    vars.push(process.EnvVar(String.from("CONE_AIO_NO_WORKER_PORT"), String.from("1")));
-  }
   if nowake {
     vars.push(process.EnvVar(String.from("CONE_AIO_NO_ROOM_WAKE"), String.from("1")));
   }
@@ -328,33 +315,23 @@ fn main() i32 {
     case let Ok(e) {exe = String.from(e.view());}
     case is Err {require(false, "currentExe");}
   }
-  var loop = false;
-  var round = 0u32;
-  while round < 2u32 {
-    var mode = 0u64;
-    while mode < 5u64 {
-      let o = ran(exe.view(), mode, loop, false);
-      if mode == 0u64 && idling() {printStr(o.stdout.view());}
-      if !o.success() {
-        printStr(if loop {"the Loop's sockets, case "} else {"the worker port's sockets, case "});
-        printUInt(mode);
-        printStr(":\n");
-        printStr(o.stdout.view());
-        printStr(o.stderr.view());
-      }
-      expect(o.success(), if loop {"a read waits for room on the Loop's sockets"} else {"a read waits for room on the worker port's sockets"});
-      mode = mode + 1u64;
+  var mode = 0u64;
+  while mode < 5u64 {
+    let o = ran(exe.view(), mode, false);
+    if mode == 0u64 && idling() {printStr(o.stdout.view());}
+    if !o.success() {
+      printStr("case ");
+      printUInt(mode);
+      printStr(":\n");
+      printStr(o.stdout.view());
+      printStr(o.stderr.view());
     }
-    loop = true;
-    round = round + 1u32;
+    expect(o.success(), "a read waits for room");
+    mode = mode + 1u64;
   }
   // The wake not registered: room given back with no wake to hear it, and only the backstop brings the read back
-  // (the Loop's flow, and the worker port's)
-  let b1 = ran(exe.view(), 0u64, false, true);
+  let b1 = ran(exe.view(), 0u64, true);
   if !b1.success() {printStr(b1.stdout.view()); printStr(b1.stderr.view());}
-  expect(b1.success(), "the backstop resumes a read on the worker port's sockets, with no wake");
-  let b2 = ran(exe.view(), 0u64, true, true);
-  if !b2.success() {printStr(b2.stdout.view()); printStr(b2.stderr.view());}
-  expect(b2.success(), "the backstop resumes a read on the Loop's sockets, with no wake");
+  expect(b1.success(), "the backstop resumes a read, with no wake");
   done()
 }

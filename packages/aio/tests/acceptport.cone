@@ -2,13 +2,11 @@
 // CONNECT): an accept is tried on the awaiting actor's worker and waits in the listener's entry, a connect
 // is made there and waits in its own socket's, both answered at the worker port, so neither hands a record
 // to the I/O thread (opStats().handedOver is the check). A close is made by the thread that drops the
-// socket, so the floods run within the system's default descriptor limit. Run again with the switch off
-// (CONE_AIO_NO_WORKER_PORT) everything but the hand-over counts holds the same, except that on Linux the
-// closes then queue for the I/O thread and the floods can meet that limit.
+// socket, so the floods run within the system's default descriptor limit.
 //
 // 1. Accept flood: 2,000 connections opened as fast as 64 diallers can (each one connection at a time), against
 //    one listener whose actor awaits accept in a loop. Every connection is accepted once (each carries its
-//    number, read by the side that accepted it), nothing is handed to the I/O thread.
+//    number, read by the side that accepted it), nothing is handed over.
 // 2. Two listener actors await accept on one listener: 1,000 connections, each accepted exactly once by one
 //    of the two, and both are then cancelled.
 // 3. Connect fan-out: 5,000 connects by 100 diallers, one in a hundred to a port where nothing listens: each
@@ -93,9 +91,9 @@ fn crossed() u64 {aio.opStats().handedOver}
 fn socketOf(r: Result[Socket, IoError]) Socket {
   var res = r;
   var s = Socket.none();
-  match &mut res {
-    case var &mut Ok(ok) {s <-> *ok;}
-    case let &mut Err(e) {
+  match &uni res {
+    case var &uni Ok(ok) {s <-> *ok;}
+    case let &uni Err(e) {
       printStr("socketOf failed: code ");
       printUInt(u64.from(e.code));
       printStr("\n");
@@ -174,12 +172,12 @@ actor Dialler {
       var res = await aio.connect(SocketAddr.localhost(if due {closed} else {port}));
       var s = Socket.none();
       var ok = false;
-      match &mut res {
-        case var &mut Ok(c) {
+      match &uni res {
+        case var &uni Ok(c) {
           s <-> *c;
           ok = true;
         }
-        case let &mut Err(e) {
+        case let &uni Err(e) {
           if due && e.kind() == IoErrorKind.ConnectionRefused {
             add(&got.refused);
           } else {
@@ -230,12 +228,12 @@ actor Server {
     while i < wanted {
       var res = await ls.accept();
       var s = Socket.none();
-      match &mut res {
-        case var &mut Ok(c) {
+      match &uni res {
+        case var &uni Ok(c) {
           s <-> *c;
           add(&got.accepted);
         }
-        case let &mut Err(e) {add(&got.acceptErrs);}
+        case let &uni Err(e) {add(&got.acceptErrs);}
       }
       if talk {
         let h = Handler();
@@ -261,13 +259,13 @@ actor Acceptor {
       var res = await both.s.acceptIn(IoLimits.within(g));
       var s = Socket.none();
       var ok = false;
-      match &mut res {
-        case var &mut Ok(c) {
+      match &uni res {
+        case var &uni Ok(c) {
           s <-> *c;
           ok = true;
           add(&got.accepted);
         }
-        case let &mut Err(e) {
+        case let &uni Err(e) {
           if e.kind() != IoErrorKind.Cancelled {add(&got.acceptErrs);}
         }
       }
@@ -358,12 +356,12 @@ actor Waiter {
     var res = await l.acceptFrom();
     var s = Socket.none();
     var peer = 0u16;
-    match &mut res {
-      case var &mut Ok(a) {
+    match &uni res {
+      case var &uni Ok(a) {
         peer = a.peer.port();
         s <-> a.sock;
       }
-      case let &mut Err(e) {printStr("6: acceptFrom failed\n");}
+      case let &uni Err(e) {printStr("6: acceptFrom failed\n");}
     }
     if peer == cport {got.addrBits.add(1u64);}
     if portOf(await s.peerAddr()) == cport {got.addrBits.add(2u64);}
@@ -406,7 +404,6 @@ fn main() i32 {
   actors.configure(actors.Options(workers: 8u32));
   let words = libc.calloc(usize.from(ids), 4usize);
   seen.store(words as usize);
-  let onWorkers = libc.getenv("CONE_AIO_NO_WORKER_PORT") as usize == 0usize;
 
   // 1
   {
@@ -422,7 +419,7 @@ fn main() i32 {
   expectUInt(got.connectErrs.load(), 0u64, "1: none failed");
   expectUInt(got.replies.load(), u64.from(flood), "1: each answered");
   expectUInt(once(0u32, flood), u64.from(flood), "1: every connection accepted exactly once");
-  if onWorkers {expectUInt(h1, 0u64, "1: nothing was handed to the I/O thread");}
+  expectUInt(h1, 0u64, "1: nothing was handed over");
 
   // 2
   clear();
@@ -439,7 +436,7 @@ fn main() i32 {
   expectUInt(got.acceptErrs.load(), 0u64, "2: none failed");
   expectUInt(got.connected.load(), u64.from(shared2), "2: 1,000 connects");
   expectUInt(once(flood, shared2), u64.from(shared2), "2: every connection accepted exactly once");
-  if onWorkers {expectUInt(h2, 0u64, "2: nothing was handed to the I/O thread");}
+  expectUInt(h2, 0u64, "2: nothing was handed over");
 
   // 3: a port where nothing listens: one that was just closed
   clear();
@@ -463,7 +460,7 @@ fn main() i32 {
   expectUInt(got.refused.load(), u64.from(fanned / 100u32), "3: 50 refused, ConnectionRefused");
   expectUInt(got.connectErrs.load(), 0u64, "3: nothing else");
   expectUInt(got.accepted.load(), u64.from(fanned - fanned / 100u32), "3: each connection accepted");
-  if onWorkers {expectUInt(h3, 0u64, "3: nothing was handed to the I/O thread");}
+  expectUInt(h3, 0u64, "3: nothing was handed over");
 
   // 4, 5
   {

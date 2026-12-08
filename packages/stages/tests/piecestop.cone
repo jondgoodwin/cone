@@ -38,9 +38,9 @@ fn textOf(e: &AnyError) String {
 fn socketOf(r: Result[Socket, IoError]) Socket {
   var res = r;
   var s = Socket.none();
-  match &mut res {
-    case var &mut Ok(ok) {s <-> *ok;}
-    case let &mut Err(e) { panic("socketOf: the operation failed"); }
+  match &uni res {
+    case var &uni Ok(ok) {s <-> *ok;}
+    case let &uni Err(e) { panic("socketOf: the operation failed"); }
   }
   s
 }
@@ -67,7 +67,7 @@ actor Server {
   }
 }
 
-pub struct Stopped is Sendable {
+pub struct StopReport is Sendable {
   pub pieces: u64;
   pub kind: u64;            // 1 Finished, 2 Failed
   pub text: String;
@@ -80,9 +80,9 @@ pub actor Stopper is PieceSink[IoBuf] {
   failing: bool;
   pieces: u64;
   cutAt: u64;
-  done: OneshotSender[Stopped];
+  done: OneshotSender[StopReport];
 
-  pub fn init(self: &new, failing: bool, done: OneshotSender[Stopped]) {
+  pub fn init(self: &new, failing: bool, done: OneshotSender[StopReport]) {
     *self = Self(stop: None[CancelGroup], failing: failing, pieces: 0u64, cutAt: 0u64, done: done);
   }
 
@@ -112,10 +112,10 @@ pub actor Stopper is PieceSink[IoBuf] {
       case is Finished {}
       case let Failed(e) { kind = 2u64; text = textOf(&e); }
     }
-    done.send(Stopped(pieces, kind, String.from(text.view()), endedAt, cutAt));
+    done.send(StopReport(pieces, kind, String.from(text.view()), endedAt, cutAt));
   }
 
-  fn cut(self: &mut) {
+  fn cut(self: &uni) {
     cutAt = nowNanos();
     match &stop {
       case let &Some(g) { _ = g.cancel(); }
@@ -134,9 +134,9 @@ fn portOf(first: usize) u16 {
 
 // how: 0 a piece arrives and is answered; 1 the receiver quits with no piece; 2 the whole stream's group goes
 fn one(how: u32, failing: bool, label: &str, kind: u64, why: &str) {
-  var tx: OneshotSender[Stopped];
-  var rx: OneshotReceiver[Stopped];
-  tx, rx = Oneshot[Stopped].make();
+  var tx: OneshotSender[StopReport];
+  var rx: OneshotReceiver[StopReport];
+  tx, rx = Oneshot[StopReport].make();
   let port = portOf(if how == 0u32 {100usize} else {0usize});
   let sink = Stopper(failing, tx);
   let src = SocketFrom();

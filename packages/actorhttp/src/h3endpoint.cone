@@ -6,7 +6,7 @@
 // does not decrypt. Each connection is an H3ConnActor, made by the endpoint for an admitted Initial, which
 // accepts that Initial itself, holds the connection's value (httpclient.H3ServerConn, made by the plug-in:
 // this package imports no QUIC), its one Timer and a UdpSender on the endpoint's socket, and runs on whatever
-// worker has it. Nothing of QUIC runs on the I/O thread. (netmsg's Endpoint is the model for the receive, the
+// worker has it. (netmsg's Endpoint is the model for the receive, the
 // owed buffers, the admission bucket and the closing.)
 //
 // A DATAGRAM'S PATH. The endpoint's receive takes a batch (up to 64, one DatagramBatch kept for its life).
@@ -31,12 +31,22 @@
 // ID reaches the client before the endpoint can route the client's answer to it. The client's own first ID is
 // registered by the endpoint at admission (it is the Initial's own).
 //
-// ADMISSION, for an Initial with an unknown ID, in this order, the first limit met refusing it as a drop
-// counted by reason: 'accepting' (the endpoint has not been shut down), 'maxConnections', 'maxHandshaking'
-// (connections whose handshake is not done), 'maxPerAddress' (by IP address: the source address is forged
-// freely for an Initial, so with no Retry this cap holds only for honest sources, and 'maxHandshaking' is the
-// bound a flood meets), then an admission rate (a token bucket: 'admitRate' a second, a burst of
-// 'admitBurst' seconds of it). The bucket is taken from only when the others pass.
+// ADMISSION, for an Initial with an unknown ID. First 'accepting' (the endpoint has not been shut down), then
+// the Retry token, below, then the limits in this order, the first one met refusing it as a drop counted by
+// reason: 'maxConnections', 'maxHandshaking' (connections whose handshake is not done), 'maxPerAddress' (by IP
+// address), then an admission rate (a token bucket: 'admitRate' a second, a burst of 'admitBurst' seconds of
+// it). The bucket is taken from only when the others pass.
+//
+// RETRY WHILE BUSY. The source address of an Initial is forged freely, so a flood could take every handshaking
+// place and hold each for the handshake's deadline. While the endpoint is busy ('maxHandshaking / 2' places or
+// more are held) an Initial with no token is answered with a QUIC Retry, sent from this actor on its socket,
+// and nothing is kept or counted against any limit. The token is sealed with a key made when the endpoint
+// starts (never written anywhere) and holds the address, the time and the Initial's own ID. A client at that
+// address sends its Initial again with it. An Initial with a token is opened before the limits, busy or not:
+// good (that address, under 5 s old) it meets the limits as any other, and its connection names the original ID
+// in its transport parameters; otherwise it is dropped. So a forger, who never sees a token, holds fewer than
+// half the places, and 'maxPerAddress' holds for the others. A plug-in with no Retry (retryKey None) has none
+// of this.
 //
 // A HANDSHAKING PLACE is held from admission until the connection tells the endpoint 'established' (its
 // handshake is done) or 'gone' (it ended). The handshake's own deadline is quic.Config.handshakeTimeout
@@ -127,8 +137,11 @@ pub struct H3EndpointStats {
   pub recvRefused: u64;           // receive buffers the buffer pool refused (IoBuf.tryMake): the slot is owed
   pub acceptFailed: u64;          // admitted Initials the acceptor then refused (not a client's first packet, an address that is not IPv4)
   pub tooLong: u64;               // datagrams cut at the receive buffer's size, dropped
+  pub retriesSent: u64;           // Initials answered with a Retry while busy
+  pub tokensAccepted: u64;        // Initials whose Retry token was good (the limits then apply to them)
+  pub tokensRefused: u64;         // Initials dropped for their token: another seal, address or ID, or too old
 
-  fn none() H3EndpointStats {H3EndpointStats(0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64)}
+  fn none() H3EndpointStats {H3EndpointStats(0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64)}
 }
 
 // The most IDs one connection has registered besides its client's first (a peer's active_connection_id_limit
@@ -197,11 +210,13 @@ pub actor H3Endpoint {
   idsDelayMs: i64;                  // a test's: each 'ids' takes effect this long after it arrives
   refused: H3EndpointStats;
   serving: Option[H3Serving];       // the server that owns this endpoint (its routes serve the requests), or None
+  retryKey: Option[Array[u8, 32]];  // what its Retry tokens are sealed with; None: the plug-in has no Retry
   guard: H3LiveGuard;
 
   fn init(self: &new, acc: Arc[imm, Uni[httpclient.H3Acceptor]], cfg: H3EndpointConfig, serving: Option[H3Serving]) {
     liveH3Endpoints.add(1u64);
-    *self = Self(acc: acc, cfg: cfg, sock: UdpSocket.none(), bound: SocketAddr.localhost(0u16), group: CancelGroup.make(),
+    let key = acc.retryKey();
+    *self = Self(retryKey: key,acc: acc, cfg: cfg, sock: UdpSocket.none(), bound: SocketAddr.localhost(0u16), group: CancelGroup.make(),
       slots: H3Slots(), table: H3Table(), byConn: H3ByConn(), byIp: H3ByIp(), handshaking: 0usize,
       tokens: i64.from(cfg.admitBurst) * 1000i64 * i64.from(cfg.admitRate), refilled: Instant.now().nanos(),
       nextConn: 1u64, accepting: true, stopped: false, idsDelayMs: 0i64, refused: H3EndpointStats.none(), serving: serving,
@@ -473,11 +488,45 @@ pub actor H3Endpoint {
     slots[k].conn.datagram(buf);
   }
 
-  // An Initial with an unknown ID: the limits in order, then a connection actor that accepts it
+  // A Retry on its way: the receive goes on meanwhile
+  async fn sendRetry(self, to: SocketAddr, buf: IoBuf) {
+    if stopped {return;}
+    let r = await sock.sendTo(to, buf);
+  }
+
+  // An Initial with an unknown ID: its Retry token (or, while busy, a Retry for want of one), the limits in
+  // order, then a connection actor that accepts it
   fn admit(self, from: SocketAddr, key: httpclient.H3Cid, first: IoBuf) {
     if !accepting {
       refused.refusedNotAccepting = refused.refusedNotAccepting + 1u64;
       return;
+    }
+    var original = None[httpclient.H3OriginalId];
+    match retryKey {
+      case let Some(secret) {
+        let now = Instant.now();
+        match acc.checkToken(first.view(), from, &secret, now) {
+          case is NoToken {
+            if handshaking >= cfg.maxHandshaking / 2usize {
+              let packet = acc.retry(first.view(), from, &secret, now);
+              if packet.len() > 0usize {
+                refused.retriesSent = refused.retriesSent + 1u64;
+                selfactor.sendRetry(from, packet);
+              }
+              return;
+            }
+          }
+          case let Valid(v) {
+            refused.tokensAccepted = refused.tokensAccepted + 1u64;
+            original = Some[httpclient.H3OriginalId](v.original);
+          }
+          case is Refused {
+            refused.tokensRefused = refused.tokensRefused + 1u64;
+            return;
+          }
+        }
+      }
+      else {}
     }
     if slots.len() >= cfg.maxConnections {
       refused.refusedFull = refused.refusedFull + 1u64;
@@ -509,7 +558,7 @@ pub actor H3Endpoint {
     byConn.insert(id, k);
     handshaking = handshaking + 1usize;
     self.joinIp(ip.view());
-    conn.begin(first);
+    conn.begin(first, original);
   }
 
   // Take slot k out: its keys leave the table, the last slot moves into the gap and its entries are pointed there
@@ -621,8 +670,8 @@ fn ipOf(addr: &SocketAddr) String {
 // Starting one
 // ---------------------------------------------------------------------------
 
-// Binding takes a second worker when the caller is one: the endpoint binds on the I/O thread and answers from
-// a worker, and the call waits for it
+// Binding takes a second worker when the caller is one: the endpoint binds on a worker and answers from
+// it, and the call waits for it
 fn requireAWorker() {
   if actors.workerIndex() != actors.noWorker && actors.stats().workers < 2u32 {
     panic("actorhttp: startH3Endpoint called from a behaviour needs a second worker to bind the socket");
@@ -720,9 +769,13 @@ actor H3ConnActor is ExchangeHost {
   }
 
   // The connection's first message: its Initial, accepted here (the endpoint does no protocol work)
-  pub async fn begin(self, first: IoBuf) {
+  pub async fn begin(self, first: IoBuf, original: Option[httpclient.H3OriginalId]) {
     let now = Instant.now();
-    match acc.accept(first.view(), bound, peer, now) {
+    let made = match original {
+      case let Some(o) {acc.acceptRetried(first.view(), bound, peer, o, now)}
+      else {acc.accept(first.view(), bound, peer, now)}
+    };
+    match made {
       case var Ok(c) {conn = Some[H3ServerAdapter](H3ServerAdapter.make(c));}
       case let Err(f) {
         self.finishEnd(true);
@@ -779,7 +832,14 @@ actor H3ConnActor is ExchangeHost {
       if ended {break;}
       var held = self.takeConn();
       match &mut held {
-        case let &mut Some(a) {a.handleTimeout(Instant.now());}
+        case let &mut Some(a) {
+          let now = Instant.now();
+          a.handleTimeout(now);
+          match &mut hx {
+            case let &mut Some(h) {h.expire(a, selfactor, now);}
+            else {}
+          }
+        }
         else {}
       }
       self.putConn(held);
@@ -944,6 +1004,20 @@ actor H3ConnActor is ExchangeHost {
       else {}
     }
     self.putConn(held);
+    match &hx {
+      case let &Some(h) {
+        match h.nextDeadline() {
+          case let Some(d) {
+            match wake {
+              case let Some(t) {if d < t {wake = Some[Instant](d);}}
+              else {wake = Some[Instant](d);}
+            }
+          }
+          else {}
+        }
+      }
+      else {}
+    }
     match wake {
       case let Some(t) {tm.set(t);}
       else {tm.clear();}
@@ -1022,6 +1096,21 @@ actor H3ConnActor is ExchangeHost {
     selfactor.drive();
   }
 
+  pub async fn xBodyDrain(self, stream: u32, rid: u64, rp: actors.ReplyOf[bool]) {
+    var held = self.takeConn();
+    match &mut held {
+      case let &mut Some(a) {
+        match &mut hx {
+          case let &mut Some(h) {h.xBodyDrain(a, selfactor, stream, rid, rp);}
+          else {rp.answer(false);}
+        }
+      }
+      else {rp.answer(false);}
+    }
+    self.putConn(held);
+    selfactor.drive();
+  }
+
   pub async fn xBodyPiece(self, stream: u32, rid: u64, rp: actors.ReplyOf[Result[Option[IoBuf], BodyError]]) {
     var held = self.takeConn();
     match &mut held {
@@ -1063,11 +1152,23 @@ actor H3ConnActor is ExchangeHost {
     self.putConn(held);
   }
 
+  // As ConnActor's 'xHeard'
+  pub async fn xHeard(self) bool {true}
+
+  fn continueOpen(self, stream: u32, rid: u64) bool {
+    match &hx {
+      case let &Some(h) {return h.continueOpen(stream, rid);}
+      else {}
+    }
+    false
+  }
+
   pub async fn xServe(self, stream: u32, rid: u64, h: HttpHandler) {
     match self.takeHttp(stream, rid) {
       case var Some(req) {
         let asked = askHandler(h, req, &asking);
         let resp = await asked;
+        if self.continueOpen(stream, rid) {let heard = await selfactor.xHeard();}
         self.answerWith(stream, rid, resp);
         selfactor.drive();
       }

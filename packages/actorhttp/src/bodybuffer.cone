@@ -61,11 +61,31 @@ struct SBody is Move {
   watch: Option[ReadCell];
   discard: bool;                 // nobody reads it: what comes is dropped and released
   drained: usize;
-  trailers: HttpHeaders;         // the trailer fields the exchange ended with; nothing reads them yet (row 1093 does)
+  trailers: HttpHeaders;         // the trailer fields the exchange ended with, until a reader asking for them has them
+  cell: Option[Arc[Mutex, TrailerCell]];   // where that reader (BodyStream.bodyWithTrailers) wants them left
 
   fn make(stream: u32, id: httpclient.FetchId) SBody {
     SBody(stream: stream, id: id, redirect: false, q: Deque[IoBuf](), tail: None[IoBuf], held: 0usize, over: false, fail: None[FetchError],
-      wait: None[BodyReply], watch: None[ReadCell], discard: false, drained: 0usize, trailers: HttpHeaders())
+      wait: None[BodyReply], watch: None[ReadCell], discard: false, drained: 0usize, trailers: HttpHeaders(),
+      cell: None[Arc[Mutex, TrailerCell]])
+  }
+
+  // The trailers left in the cell of a reader that asked
+  fn leaveTrailers(self: &mut, cell: &Arc[Mutex, TrailerCell]) {
+    let c = &mut **cell;
+    var t = HttpHeaders();
+    t <-> trailers;
+    c.trailers = Some[HttpHeaders](t);
+  }
+
+  // As the body ends: the trailers to the cell, if a reader has asked for them
+  fn leaveTrailersHeld(self: &mut) {
+    var c = None[Arc[Mutex, TrailerCell]];
+    c <-> cell;
+    match c {
+      case let Some(k) {self.leaveTrailers(&k);}
+      else {}
+    }
   }
 
   // A piece put behind what waits

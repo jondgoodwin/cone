@@ -121,7 +121,7 @@ actor PipeServer {
   }
 }
 
-fn takeS(rx: &mut Receiver[String]) String {rx.recvTimeout(Duration.fromSeconds(20i64)) || String.from("(timeout)")}
+fn takeS(rx: &uni Receiver[String]) String {rx.recvTimeout(Duration.fromSeconds(20i64)) || String.from("(timeout)")}
 
 actor Hello is HttpHandler {
   served: u64;
@@ -151,9 +151,9 @@ actor Starter {
   pub async fn open(self, ports: Sender[u16]) {
     let r = await actorhttp.listen(SocketAddr.localhost(0u16), ServerConfig.make().routes(HttpRoutes.make().respond("", "/", &makeHello)));
     var res = r;
-    match &mut res {
-      case var &mut Ok(ok) {srv <-> *ok;}
-      case let &mut Err(e) {printStr("listen failed\n"); libc.exit(1i32);}
+    match &uni res {
+      case var &uni Ok(ok) {srv <-> *ok;}
+      case let &uni Err(e) {printStr("listen failed\n"); libc.exit(1i32);}
     }
     ports.send(srv.port());
   }
@@ -193,7 +193,7 @@ fn main() i32 {
   require(port != 0u16, "the server of the address target listens");
   let a = Fetcher(client(TestTargets.make().to("addr.test", 8080u16, TestTarget.address(SocketAddr.localhost(port)))));
   a.get(String.from("http://addr.test:8080/x"), otx.clone());
-  expectStr(takeS(&mut orx).view(), "ok 200 hello /x #1", "an address target: a host no DNS knows is served by the server at its address");
+  expectStr(takeS(&uni orx).view(), "ok 200 hello /x #1", "an address target: a host no DNS knows is served by the server at its address");
   a.dropClient();
   expect(gone(), "...and the client's actors are gone");
 
@@ -206,8 +206,8 @@ fn main() i32 {
   sa.serve(String.from("o"), ltx.clone());
   let f1 = Fetcher(client(TestTargets.make().to("pipe.test", 80u16, TestTarget.pipe(&pa))));
   f1.get(String.from("http://pipe.test/a"), otx.clone());
-  expectStr(takeS(&mut lrx).view(), "GET /a HTTP/1.1", "a pipe: the request the client wrote is read from it");
-  expectStr(takeS(&mut orx).view(), "ok 200 ok", "...and the answer the test said is the fetch's response");
+  expectStr(takeS(&uni lrx).view(), "GET /a HTTP/1.1", "a pipe: the request the client wrote is read from it");
+  expectStr(takeS(&uni orx).view(), "ok 200 ok", "...and the answer the test said is the fetch's response");
   f1.dropClient();
   expect(gone(), "...the pipe's client is gone");
 
@@ -223,9 +223,9 @@ fn main() i32 {
   s2.serve(String.from("o"), ltx.clone());
   let f2 = Fetcher(client(TestTargets.make().to("retry.test", 80u16, TestTarget.pipes(&two))));
   f2.get(String.from("http://retry.test/a"), otx.clone());
-  expectStr(takeS(&mut lrx).view(), "GET /a HTTP/1.1", "retry: the first pipe is read, then hangs up with no answer");
-  expectStr(takeS(&mut lrx).view(), "GET /a HTTP/1.1", "...the request is sent again on the origin's next pipe");
-  expectStr(takeS(&mut orx).view(), "ok 200 ok", "...and answered once");
+  expectStr(takeS(&uni lrx).view(), "GET /a HTTP/1.1", "retry: the first pipe is read, then hangs up with no answer");
+  expectStr(takeS(&uni lrx).view(), "GET /a HTTP/1.1", "...the request is sent again on the origin's next pipe");
+  expectStr(takeS(&uni orx).view(), "ok 200 ok", "...and answered once");
   f2.dropClient();
   expect(gone(), "...the retry's client is gone");
 
@@ -235,9 +235,9 @@ fn main() i32 {
   sr.serve(String.from("ro"), ltx.clone());
   let f3 = Fetcher(client(TestTargets.make().to("redir.test", 80u16, TestTarget.pipe(&pr))));
   f3.get(String.from("http://redir.test/a"), otx.clone());
-  expectStr(takeS(&mut lrx).view(), "GET /a HTTP/1.1", "redirect: the first request");
-  expectStr(takeS(&mut lrx).view(), "GET /b HTTP/1.1", "...a 302 to /b is followed, on the same pipe");
-  expectStr(takeS(&mut orx).view(), "ok 200 ok", "...and the redirected fetch is answered with the last response");
+  expectStr(takeS(&uni lrx).view(), "GET /a HTTP/1.1", "redirect: the first request");
+  expectStr(takeS(&uni lrx).view(), "GET /b HTTP/1.1", "...a 302 to /b is followed, on the same pipe");
+  expectStr(takeS(&uni orx).view(), "ok 200 ok", "...and the redirected fetch is answered with the last response");
   f3.dropClient();
   expect(gone(), "...the redirect's client is gone");
 
@@ -254,7 +254,7 @@ fn main() i32 {
   var good = 0u32;
   var q = 0u32;
   while q < 3u32 {
-    if takeS(&mut orx).view() == "ok 200 ok" {good = good + 1u32;}
+    if takeS(&uni orx).view() == "ok 200 ok" {good = good + 1u32;}
     q = q + 1u32;
   }
   expectUInt(u64.from(good), 3u64, "limit: three fetches at once on maxPerOrigin 1 with one pipe are all answered, one after another");
@@ -267,7 +267,7 @@ fn main() i32 {
   sd.serve(String.from("s"), ltx.clone());
   let f5 = Fetcher(client(TestTargets.make().to("slow.test", 80u16, TestTarget.pipe(&pd))));
   f5.getBy(String.from("http://slow.test/a"), 300i64, otx.clone());
-  expectStr(takeS(&mut orx).view(), "err timedout", "deadline: a pipe that never answers: the fetch ends TimedOut");
+  expectStr(takeS(&uni orx).view(), "err timedout", "deadline: a pipe that never answers: the fetch ends TimedOut");
   f5.dropClient();
   expect(gone(), "...the deadline's client is gone");
 
@@ -275,7 +275,7 @@ fn main() i32 {
   let none = List[TestPipe]();
   let f6 = Fetcher(client(TestTargets.make().to("none.test", 80u16, TestTarget.pipes(&none))));
   f6.get(String.from("http://none.test/a"), otx.clone());
-  expectStr(takeS(&mut orx).view(), "err failed", "no pipe left: the connection fails to connect and the fetch is answered Failed");
+  expectStr(takeS(&uni orx).view(), "err failed", "no pipe left: the connection fails to connect and the fetch is answered Failed");
   f6.dropClient();
   expect(gone(), "...the empty client is gone");
 
@@ -289,15 +289,15 @@ fn main() i32 {
   var wb = IoBuf(8usize);
   wb.append("ab" as &Array[u8]);
   pw.write(wb);
-  expectStr(takeS(&mut orx).view(), "waited", "two waits on one pipe: the first is answered");
-  expectStr(takeS(&mut orx).view(), "waited", "...and the second");
+  expectStr(takeS(&uni orx).view(), "waited", "two waits on one pipe: the first is answered");
+  expectStr(takeS(&uni orx).view(), "waited", "...and the second");
 
   // A handler
   let f7 = Fetcher(client(TestTargets.make().to("handler.test", 80u16, TestTarget.handler(HttpRoutes.make().respond("handler.test", "/", &makeHello)))));
   f7.get(String.from("http://handler.test/one"), otx.clone());
-  expectStr(takeS(&mut orx).view(), "ok 200 hello /one #1", "a handler: the origin is served by the routes' handler");
+  expectStr(takeS(&uni orx).view(), "ok 200 hello /one #1", "a handler: the origin is served by the routes' handler");
   f7.get(String.from("http://handler.test/two"), otx.clone());
-  expectStr(takeS(&mut orx).view(), "ok 200 hello /two #2", "...the next request on the kept connection reaches the same handler");
+  expectStr(takeS(&uni orx).view(), "ok 200 hello /two #2", "...the next request on the kept connection reaches the same handler");
   expect(liveServerActors() > 0u64, "...its listener is a server actor of this process");
   f7.dropClient();
   expect(gone(), "...the handler's client is gone");

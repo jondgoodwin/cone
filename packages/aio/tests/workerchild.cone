@@ -13,7 +13,7 @@
 //    the actor goes on and waits for another child, Done.
 // 5. Eight children of 300 ms each, waited for by eight actors at once: all Done, exit code 5, together in well under
 //    the time one after another would take.
-// 6. An adopt with the port on is a call (row 1179): answered on the actor's worker, none handed to the I/O thread.
+// 6. An adopt with the port on is a call (row 1179): answered on the actor's worker, none handed to another thread.
 
 mod workerchild;
 
@@ -43,7 +43,7 @@ extern {
 // that long, and a loaded machine's slow start stays well under
 const promptMs = 20000u64;
 
-fn take(rx: &mut Receiver[u64]) u64 { rx.recv() || 999u64 }
+fn take(rx: &uni Receiver[u64]) u64 { rx.recv() || 999u64 }
 
 fn number(s: &String) u64 { u64.parse(s.view()) || 0u64 }
 
@@ -78,9 +78,9 @@ fn command(exe: &str, mode: &str, arg: &str) List[String] {
 fn childOf(r: Result[aio.Child, IoError]) aio.Child {
   var res = r;
   var c = aio.Child.none();
-  match &mut res {
-    case var &mut Ok(ok) { c <-> *ok; }
-    case let &mut Err(e) {
+  match &uni res {
+    case var &uni Ok(ok) { c <-> *ok; }
+    case let &uni Err(e) {
       printStr("childOf failed: code ");
       printUInt(u64.from(e.code));
       printStr("\n");
@@ -146,7 +146,7 @@ actor Tester {
     }
   }
 
-  // 6. an adopt with the port on is a call (row 1179): answered on this actor's worker, none handed to the I/O thread;
+  // 6. an adopt with the port on is a call (row 1179): answered on this actor's worker, none handed to another thread;
   // the child is then waited for as any
   pub async fn adoptHere(self, cmd: List[String], out: Sender[u64]) {
     match process.launch(cmd.view()) {
@@ -253,41 +253,41 @@ fn main() i32 {
   let t = Tester();
 
   t.port(tx.clone());
-  expectUInt(take(&mut rx), 1u64, "0: a UDP socket bound");
+  expectUInt(take(&uni rx), 1u64, "0: a UDP socket bound");
 
   t.exits(command(exe.view(), "exit", "7"), tx.clone());
-  expectUInt(take(&mut rx), 1u64, "1: the wait is Done");
-  expectUInt(take(&mut rx), 7u64, "1: ...exit code 7");
-  expectUInt(take(&mut rx), 0u64, "1: ...no signal");
-  expectUInt(take(&mut rx), 1u64, "1: a second wait fails");
+  expectUInt(take(&uni rx), 1u64, "1: the wait is Done");
+  expectUInt(take(&uni rx), 7u64, "1: ...exit code 7");
+  expectUInt(take(&uni rx), 0u64, "1: ...no signal");
+  expectUInt(take(&uni rx), 1u64, "1: a second wait fails");
 
   t.sleeper(command(exe.view(), "sleep", ""), tx.clone());
-  expectUInt(take(&mut rx), 3u64, "2: a wait with a deadline answers TimedOut");
-  expectUInt(take(&mut rx), 1u64, "2: ...not before the deadline");
-  expectUInt(take(&mut rx), 1u64, "2: after kill, the wait is Done");
+  expectUInt(take(&uni rx), 3u64, "2: a wait with a deadline answers TimedOut");
+  expectUInt(take(&uni rx), 1u64, "2: ...not before the deadline");
+  expectUInt(take(&uni rx), 1u64, "2: after kill, the wait is Done");
   #if #os == .windows {
-    expectUInt(take(&mut rx), 1u64, "2: ...exit code 1");
-    expectUInt(take(&mut rx), 0u64, "2: ...no signal on Windows");
+    expectUInt(take(&uni rx), 1u64, "2: ...exit code 1");
+    expectUInt(take(&uni rx), 0u64, "2: ...no signal on Windows");
   } #else {
-    expectUInt(take(&mut rx), 0u64, "2: ...no exit code");
-    expectUInt(take(&mut rx), 9u64, "2: ...the signal 9");
+    expectUInt(take(&uni rx), 0u64, "2: ...no exit code");
+    expectUInt(take(&uni rx), 9u64, "2: ...the signal 9");
   }
-  expectUInt(take(&mut rx), 1u64, "2: a third wait fails");
+  expectUInt(take(&uni rx), 1u64, "2: a third wait fails");
 
   {
     let g = CancelGroup.make();
     t.cancelee(command(exe.view(), "sleep", ""), g, tx.clone());
     thread.sleep(Duration.fromMillis(400i64));
     expect(g.cancel(), "3: the group was live");
-    expectUInt(take(&mut rx), 2u64, "3: the wait in a cancelled group: Cancelled");
-    expect(take(&mut rx) < promptMs, "3: ...at once, not when the child ended");
-    expectUInt(take(&mut rx), 1u64, "3: the child goes on: killed, its wait is Done");
+    expectUInt(take(&uni rx), 2u64, "3: the wait in a cancelled group: Cancelled");
+    expect(take(&uni rx) < promptMs, "3: ...at once, not when the child ended");
+    expectUInt(take(&uni rx), 1u64, "3: the child goes on: killed, its wait is Done");
   }
 
   t.letGo(command(exe.view(), "sleep", ""), command(exe.view(), "exit", "3"), tx.clone());
-  expectUInt(take(&mut rx), 1u64, "4: a running Child let go of");
-  expectUInt(take(&mut rx), 1u64, "4: the next child's wait is Done");
-  expectUInt(take(&mut rx), 3u64, "4: ...exit code 3");
+  expectUInt(take(&uni rx), 1u64, "4: a running Child let go of");
+  expectUInt(take(&uni rx), 1u64, "4: the next child's wait is Done");
+  expectUInt(take(&uni rx), 3u64, "4: ...exit code 3");
 
   {
     let n = 8u64;
@@ -301,7 +301,7 @@ fn main() i32 {
     var ok = 0u64;
     i = 0u64;
     while i < n {
-      if take(&mut rx) == 1005u64 {ok = ok + 1u64;}
+      if take(&uni rx) == 1005u64 {ok = ok + 1u64;}
       i = i + 1u64;
     }
     expectUInt(ok, n, "5: eight children waited together, all Done with exit code 5");
@@ -309,8 +309,8 @@ fn main() i32 {
   }
 
   t.adoptHere(command(exe.view(), "exit", "4"), tx.clone());
-  expectUInt(take(&mut rx), 1u64, "6: the adopt was answered here");
-  expectUInt(take(&mut rx), 0u64, "6: ...none handed to the I/O thread");
-  expectUInt(take(&mut rx), 1004u64, "6: the child is Done, exit code 4");
+  expectUInt(take(&uni rx), 1u64, "6: the adopt was answered here");
+  expectUInt(take(&uni rx), 0u64, "6: ...none handed over");
+  expectUInt(take(&uni rx), 1004u64, "6: the child is Done, exit code 4");
   done()
 }

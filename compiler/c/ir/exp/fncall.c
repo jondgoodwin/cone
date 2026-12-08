@@ -2339,6 +2339,9 @@ static int fnCallLowerMethodOn(TypeCheckState *pstate, FnCallNode *callnode, INo
     // reflection to any code, not plain access ('val.name' stays refused). A write follows the field's own permission
     if (notpublic && (methfld->flags & FlagSplice) && objdereftype->tag == StructTag && ((StructNode*)objdereftype)->reflect)
         notpublic = 0;
+    // The loop 'each' builds over one of core's cursors reads the cursor's own fields (each.h)
+    if (notpublic && (methfld->flags & FlagCursorField))
+        notpublic = 0;
     // A generic's body calls through its bound: a type that declares the bound's
     // trait with 'is' has asserted the fit, and meets it from every module, its
     // private member of that name included (the bound itself was decided so,

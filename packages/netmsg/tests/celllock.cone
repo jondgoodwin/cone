@@ -32,7 +32,7 @@ import netmsg use *;
 
 fn text(s: &str) List[u8] {
   var d = List[u8]();
-  putBytes(&mut d, s);
+  putBytes(&uni d, s);
   d
 }
 
@@ -44,24 +44,24 @@ fn onRealAxis() Clock {
 }
 
 // Move a synthetic clock to 'at' (not back)
-fn moveTo(c: &mut Clock, at: i64) {
+fn moveTo(c: &uni Clock, at: i64) {
   let d = at - c.now().nanos();
   if d > 0i64 {c.advance(Duration.fromNanos(d));}
 }
 
 // Put a value and read back when the writer stamped it
-fn putAndStamp(w: &mut LatestWriter, probe: &LatestReader, s: &str) i64 {
+fn putAndStamp(w: &uni LatestWriter, probe: &LatestReader, s: &str) i64 {
   w.put(text(s).view());
   var buf = List[u8]();
   buf.resize(64usize, 0u8);
-  let at = probe.readNewer(w.version() - 1u64, buf.viewMut());
+  let at = probe.readNewer(w.version() - 1u64, buf.viewUni());
   match at {
     case let Some(c) { c.writtenAt.nanos() }
     else { 0i64 }
   }
 }
 
-fn heard(p: &mut SimPair) u64 {
+fn heard(p: &uni SimPair) u64 {
   var n = 0u64;
   each ev in p.eventsB.drain() {
     match ev {
@@ -99,8 +99,8 @@ fn main() i32 {
     var w: LatestWriter;
     var probe: LatestReader;
     p, w, probe = bound(&cfg, &clock, session);
-    let at = putAndStamp(&mut w, &probe, "one");
-    moveTo(&mut clock, at + 7i64 * ms);
+    let at = putAndStamp(&uni w, &probe, "one");
+    moveTo(&uni clock, at + 7i64 * ms);
     let sendAt = clock.now().nanos();
     p.step(clock.now());
     expectInt(p.a.nextDeadline().nanos() - sendAt, interval, "free-running: the next look is an interval from the send");
@@ -114,39 +114,39 @@ fn main() i32 {
     var probe: LatestReader;
     p, w, probe = bound(&cfg, &clock, session);
     expect(p.a.followCell(4u16, 0u32), "followCell on a bound stream");
-    expect(!p.a.followCell(9u16, 0u32), "followCell on a stream that is not bound is refused");    let at = putAndStamp(&mut w, &probe, "one");
-    moveTo(&mut clock, at + 7i64 * ms);
+    expect(!p.a.followCell(9u16, 0u32), "followCell on a stream that is not bound is refused");    let at = putAndStamp(&uni w, &probe, "one");
+    moveTo(&uni clock, at + 7i64 * ms);
     p.step(clock.now());
     p.step(clock.now());
-    expectUInt(heard(&mut p), 1u64, "the first value is sent at once");
+    expectUInt(heard(&uni p), 1u64, "the first value is sent at once");
     expectInt(p.a.nextDeadline().nanos(), at + interval, "locked: the next look is the write plus an interval");
 
     // Nothing is put: the look finds nothing, which is a write a little late. It looks again a
     // millisecond on, four times, and then moves one interval on the lattice, not from now
     let look = at + interval;
-    moveTo(&mut clock, look + 2i64 * ms);
+    moveTo(&uni clock, look + 2i64 * ms);
     p.step(clock.now());
     expectInt(p.a.nextDeadline().nanos() - clock.now().nanos(), ms, "a look that found nothing: look again in a millisecond");
     var again = 0u64;
     while p.a.nextDeadline().nanos() - clock.now().nanos() == ms && again < 10u64 {
       again = again + 1u64;
-      moveTo(&mut clock, p.a.nextDeadline().nanos());
+      moveTo(&uni clock, p.a.nextDeadline().nanos());
       p.step(clock.now());
     }
     expectUInt(again, 4u64, "four more looks a millisecond apart");
     expectInt(p.a.nextDeadline().nanos(), look + interval, "and then one interval on the lattice");
 
     // A poll before the look (called for another reason) leaves the look where it is
-    moveTo(&mut clock, look + interval - 10i64 * ms);
+    moveTo(&uni clock, look + interval - 10i64 * ms);
     p.step(clock.now());
     expectInt(p.a.nextDeadline().nanos(), look + interval, "a poll before the look leaves it");
 
     // A value written just before the look is sent at it, and the lattice is set again from its write
-    let at2 = putAndStamp(&mut w, &probe, "two");
-    moveTo(&mut clock, look + interval + 1i64 * ms);
+    let at2 = putAndStamp(&uni w, &probe, "two");
+    moveTo(&uni clock, look + interval + 1i64 * ms);
     p.step(clock.now());
     p.step(clock.now());
-    expectUInt(heard(&mut p), 1u64, "the second value is sent at the look");
+    expectUInt(heard(&uni p), 1u64, "the second value is sent at the look");
     // (the writer stamps the real clock, which is far behind this synthetic one, so the write's
     // lattice point is long past and the look lands on the next point of the same lattice)
     let nd = p.a.nextDeadline().nanos();
@@ -163,18 +163,24 @@ fn main() i32 {
     var probe: LatestReader;
     p, w, probe = bound(&cfg, &clock, session);
     p.a.followCell(4u16, 0u32);
-    let at = putAndStamp(&mut w, &probe, "a");
-    moveTo(&mut clock, at + 2i64 * ms);
+    let at = putAndStamp(&uni w, &probe, "a");
+    moveTo(&uni clock, at + 2i64 * ms);
     p.step(clock.now());
     expectInt(p.a.nextDeadline().nanos(), at + interval, "the first value: the step is the interval");
     thread.sleep(Duration.fromMillis(50i64));
-    let at2 = putAndStamp(&mut w, &probe, "b");
-    moveTo(&mut clock, at2 + 2i64 * ms);
+    let at2 = putAndStamp(&uni w, &probe, "b");
+    moveTo(&uni clock, at2 + 2i64 * ms);
     p.step(clock.now());
     var period = at2 - at;
     if period > 8i64 * interval {period = 8i64 * interval;}
     expect(period > interval, "(the writer's period is over the interval)");
-    expectInt(p.a.nextDeadline().nanos(), at2 + period, "the second: the next look is the learned period after the write");
+    // The look is at2 + period, unless the keep-alive (100 ms after this step's send) comes first, which it
+    // does when the sleep above overran (a loaded machine): the core's deadline is the minimum of the two
+    let sendAt = at2 + 2i64 * ms;
+    let keepAlive = sendAt + cfg.keepAliveMs * ms;
+    let look2 = at2 + period;
+    let want = if keepAlive < look2 {keepAlive} else {look2};
+    expectInt(p.a.nextDeadline().nanos(), want, "the second: the next look is the learned period after the write (or the keep-alive, if sooner)");
   }
 
   // The spread: session % (spreadMs + 1) ms, from 0 to spreadMs, and the sessions differ
@@ -192,8 +198,8 @@ fn main() i32 {
       var probe: LatestReader;
       p, w, probe = bound(&cfg, &clock, sess);
       p.a.followCell(4u16, 3u32);
-      let at = putAndStamp(&mut w, &probe, "x");
-      moveTo(&mut clock, at + 1i64 * ms);
+      let at = putAndStamp(&uni w, &probe, "x");
+      moveTo(&uni clock, at + 1i64 * ms);
       p.step(clock.now());
       let delta = i64.from(sess % 3000001u64);
       if p.a.nextDeadline().nanos() != at + interval + delta {wrong = wrong + 1u64;}
@@ -226,7 +232,7 @@ fn main() i32 {
     var probe: LatestReader;
     p, w, probe = bound(&cfg, &clock, session);
     p.a.followCell(4u16, 0u32);
-    putAndStamp(&mut w, &probe, "far");
+    putAndStamp(&uni w, &probe, "far");
     clock.advance(Duration.fromMillis(5i64));
     let sendAt = clock.now().nanos();
     p.step(clock.now());
@@ -247,8 +253,8 @@ fn main() i32 {
     w2, r2 = latestCell(64usize);
     let probe2 = w2.reader();
     p.a.bindLatest(4u16, r2, 1u32);
-    let at = putAndStamp(&mut w2, &probe2, "again");
-    moveTo(&mut clock, at + 5i64 * ms);
+    let at = putAndStamp(&uni w2, &probe2, "again");
+    moveTo(&uni clock, at + 5i64 * ms);
     let sendAt = clock.now().nanos();
     p.step(clock.now());
     expectInt(p.a.nextDeadline().nanos() - sendAt, interval, "after unbindLatest the stream is free-running again");
@@ -262,8 +268,8 @@ fn main() i32 {
     var probe: LatestReader;
     p, w, probe = bound(&cfg, &clock, session);
     p.a.followCell(4u16, 3u32);
-    let at = putAndStamp(&mut w, &probe, "once");
-    moveTo(&mut clock, at + 1i64 * ms);
+    let at = putAndStamp(&uni w, &probe, "once");
+    moveTo(&uni clock, at + 1i64 * ms);
     let start = clock.now().nanos();
     var turns = 0u64;
     var notFuture = 0u64;

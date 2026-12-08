@@ -12,8 +12,8 @@
 //    it was as the peer reads (a partial send), every byte arrives in order; handedOver does not move.
 // 4. A half-close (closeWrite): the peer reads the clean end, replies, the closer still reads it;
 //    handedOver does not move.
-// 5. A read waiting on a socket that is then reset by this side: answered once, Cancelled; nothing is queued
-//    for the I/O thread by the reset.
+// 5. A read waiting on a socket that is then reset by this side: answered once, Cancelled; nothing is handed
+//    over by the reset.
 // 6. At the end every record is dissolved and every buffer is home.
 
 mod tcpport;
@@ -33,7 +33,7 @@ const requests = 400u32;
 const bigWrite = 8388608usize;
 
 struct Got {
-  pub setupCrossed: Atomic[u64];   // 1: records handed to the I/O thread by connect and accept (none)
+  pub setupCrossed: Atomic[u64];   // 1: records handed to another thread by connect and accept (none)
   pub served: Atomic[u64];         // 2: requests the server answered
   pub echoed: Atomic[u64];         // 2: replies the client found to be its request's own bytes
   pub keptCrossed: Atomic[u64];    // 2: records handed over during the exchange
@@ -59,19 +59,19 @@ fn @initpure init() {
     Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64));
 }
 
-// The records an await handed to the I/O thread (opStats().handedOver: in flight, or to be started there). A phase that
+// The records an await handed to another thread (opStats().handedOver: in flight, or to be started there). A phase that
 // reads, writes and half-closes does not move it; connect and accept do
 fn crossed() u64 {aio.opStats().handedOver}
 
-// The control records queued for the I/O thread (opStats().queued: a cancel, say: no await hands them over)
-fn queuedNow() u64 {aio.opStats().queued}
+// The operations handed over (opStats().handedOver): none, on the one path
+fn overNow() u64 {aio.opStats().handedOver}
 
 fn socketOf(r: Result[Socket, IoError]) Socket {
   var res = r;
   var s = Socket.none();
-  match &mut res {
-    case var &mut Ok(ok) {s <-> *ok;}
-    case let &mut Err(e) {
+  match &uni res {
+    case var &uni Ok(ok) {s <-> *ok;}
+    case let &uni Err(e) {
       printStr("socketOf failed: code ");
       printUInt(u64.from(e.code));
       printStr("\n");
@@ -189,7 +189,7 @@ actor Holder {
 
   pub async fn resetter(self, done: OneshotSender[u64]) {
     thread.sleep(Duration.fromMillis(300i64));
-    let q0 = queuedNow();
+    let q0 = overNow();
     var s = Socket.none();
     s <-> a;
     s.reset();
@@ -198,7 +198,7 @@ actor Holder {
       thread.sleep(Duration.fromMillis(10i64));
       waited = waited + 10i64;
     }
-    got.endCrossed.store(queuedNow() - q0);
+    got.endCrossed.store(overNow() - q0);
     var d = done;
     d.send(1u64);
   }
@@ -341,10 +341,10 @@ fn main() i32 {
   }
   let left = aio.opStats().inUse;
   finalAll();
-  expectUInt(got.setupCrossed.load(), 0u64, "1: neither the connect nor the accept was handed to the I/O thread");
+  expectUInt(got.setupCrossed.load(), 0u64, "1: neither the connect nor the accept was handed over");
   expectUInt(got.served.load(), u64.from(requests) * 2u64, "2: the server answered every request");
   expectUInt(got.echoed.load(), u64.from(requests) * 2u64, "2: every reply was its request's own bytes");
-  expectUInt(got.keptCrossed.load(), 0u64, "2: nothing was handed to the I/O thread over the kept-alive exchange");
+  expectUInt(got.keptCrossed.load(), 0u64, "2: nothing was handed over over the kept-alive exchange");
   expectUInt(got.bigSent.load(), u64.from(bigWrite), "3: the write was answered with every byte");
   expectUInt(got.bigBytes.load(), u64.from(bigWrite), "3: the reader took every byte");
   expectUInt(got.bigBad.load(), 0u64, "3: in order, none of them wrong");
@@ -354,7 +354,7 @@ fn main() i32 {
   expectUInt(got.shutCrossed.load(), 0u64, "4: nothing was handed over by the half-close");
   expectUInt(got.rDone.load(), 1u64, "5: the read waiting on the reset socket was answered");
   expectUInt(got.rCancelled.load(), 1u64, "5: Cancelled");
-  expectUInt(got.endCrossed.load(), 0u64, "5: the reset queued nothing for the I/O thread");
+  expectUInt(got.endCrossed.load(), 0u64, "5: the reset handed nothing over");
   expectUInt(left, 0u64, "6: every record is dissolved");
   expectUInt(stats().lent, 0u64, "6: every buffer is home");
   done()

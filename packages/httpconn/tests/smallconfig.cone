@@ -30,7 +30,7 @@ fn main() i32 {
   var drv = Driver.make(cfg);
   var port = 0u16;
   var listener = ListenerId.none();
-  match drv.listen(&mut lp, SocketAddr.localhost(0u16), Sink.Here(tokServer)) {
+  match drv.listen(&uni lp, SocketAddr.localhost(0u16), Sink.Here(tokServer)) {
     case let Ok(r) {listener = r;}
     case let Err(e) {}
   }
@@ -39,7 +39,7 @@ fn main() i32 {
     case let Err(e) {}
   }
   require(port != 0u16, "the server listens");
-  let conn = drv.connect(&mut lp, "127.0.0.1", port, Sink.Here(tokConn));
+  let conn = drv.connect(&uni lp, "127.0.0.1", port, Sink.Here(tokConn));
 
   var events = List[Event]();
   var connected = false;
@@ -50,10 +50,10 @@ fn main() i32 {
   var req = ReqId.none();
   let giveUp = Instant.now() + Duration.fromSeconds(10i64);
   while state == 0u32 && Instant.now() < giveUp {
-    drv.poll(&mut lp, Instant.now() + Duration.fromMillis(50i64), &uni events);
+    drv.poll(&uni lp, Instant.now() + Duration.fromMillis(50i64), &uni events);
     var k = 0usize;
     while k < events.len() {
-      let e = &mut events[k];
+      let e = &uni events[k];
       k = k + 1usize;
       if e.token == tokServer && e.kind == EventKind.End {
         drv.respond(e.req, ResponseHead.make(200u16), BodyLength.sized(2u64));
@@ -74,13 +74,13 @@ fn main() i32 {
     events.clear();
     if connected && !requested {
       requested = true;
-      req = drv.request(&mut lp, conn, RequestHead.get("/a", "127.0.0.1"), BodyLength(), Sink.Here(tokReq));
+      req = drv.request(&uni lp, conn, RequestHead.get("/a", "127.0.0.1"), BodyLength(), Sink.Here(tokReq));
     }
   }
   expectUInt(u64.from(state), 1u64, "the request ended Done before the deadline, it did not hang");
   expectUInt(u64.from(answered), 1u64, "the server answered it");
   expectUInt(u64.from(got), 2u64, "the body is whole");
-  drv.abortAll(&mut lp);
+  drv.abortAll(&uni lp);
   events.clear();
   expectUInt(stats().lent, 0u64, "every buffer back in the pool");
   done()

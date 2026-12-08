@@ -39,7 +39,7 @@ fn postHead(len: usize) String {
 
 // All of 'bytes' fed in pieces of 'piece' bytes, each in a block of its own
 // of 'cap' bytes
-fn feedPieces(c: &mut Connection, bytes: &Array[u8], from: usize, piece: usize, cap: usize, at: Instant) {
+fn feedPieces(c: &uni Connection, bytes: &Array[u8], from: usize, piece: usize, cap: usize, at: Instant) {
   var pos = from;
   while pos < bytes.len {
     let end = if pos + piece < bytes.len {pos + piece} else {bytes.len};
@@ -52,7 +52,7 @@ fn feedPieces(c: &mut Connection, bytes: &Array[u8], from: usize, piece: usize, 
 
 // Poll to the end of what is held: the body bytes appended to 'body', true
 // once the End arrived
-fn drain(c: &mut Connection, body: &mut List[u8]) bool {
+fn drain(c: &uni Connection, body: &uni List[u8]) bool {
   while true {
     match c.pollEvent() {
       case var Data(d) {
@@ -86,7 +86,7 @@ fn main() i32 {
     }
     text.append("\r\n\r\n");
     let all = text.view() as &Array[u8];
-    feedPieces(&mut c, all, 0usize, 7usize, block, t);
+    feedPieces(&uni c, all, 0usize, 7usize, block, t);
     expectUInt(stats().lent - lent0, 1u64, "860 pieces of 7 bytes: one block lent");
     expect(stats().heldBytes < held0 + 4194304usize, "held memory near one block, not 860");
     expectUInt(u64.from(c.readCredit()), u64.from(Config.make().maxBuffered - all.len), "the credit is in bytes, whatever the blocks");
@@ -127,11 +127,11 @@ fn main() i32 {
       all.push(byteOf(i, 5u64));
       i = i + 1usize;
     }
-    feedPieces(&mut c, all.view(), 0usize, 7usize, block, t);
+    feedPieces(&uni c, all.view(), 0usize, 7usize, block, t);
     expectUInt(stats().lent - lent0, 3u64, "40000 bytes in 7-byte pieces: three blocks lent");
     expectUInt(u64.from(c.readCredit()), u64.from(Config.make().maxBuffered - all.len()), "the credit fell by the bytes that arrived");
     var body = List[u8]();
-    let ended = drain(&mut c, &mut body);
+    let ended = drain(&uni c, &uni body);
     expect(ended, "the body ends");
     expectUInt(u64.from(body.len()), u64.from(len), "all of the body arrives");
     var same = body.len() == len;
@@ -166,7 +166,7 @@ fn main() i32 {
     }
     expectUInt(stats().lent - lent0, 11u64, "ten full reads and the head: eleven blocks, none joined");
     var body = List[u8]();
-    let ended = drain(&mut c, &mut body);
+    let ended = drain(&uni c, &uni body);
     expect(ended, "full reads: the body ends");
     var same = body.len() == len;
     var i = 0usize;
@@ -240,7 +240,7 @@ fn main() i32 {
         let credit = c.readCredit();
         let take = if end0 - pos < credit {end0 - pos} else {credit};
         if take == 0usize {
-          if drain(&mut c, &mut body) {ended = true;}
+          if drain(&uni c, &uni body) {ended = true;}
           continue;
         }
         let cap = if pick % 5u64 == 0u64 {take} else {block};
@@ -249,11 +249,11 @@ fn main() i32 {
         c.handleInput(b, t);
         pos = pos + n;
         if pick % 3u64 == 0u64 {
-          if drain(&mut c, &mut body) {ended = true;}
+          if drain(&uni c, &uni body) {ended = true;}
         }
       }
       if !ended {
-        if drain(&mut c, &mut body) {ended = true;}
+        if drain(&uni c, &uni body) {ended = true;}
       }
       if !ended {allEnded = false;}
       var same = body.len() == len;

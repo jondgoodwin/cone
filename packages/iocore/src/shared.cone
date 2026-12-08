@@ -318,6 +318,13 @@ var @threadlocal stripeAt = 0u32;
 
 pub fn sharedTables() u32 {sharedLive.load()}
 
+// TEST-ONLY, not for programs: index i, free (retired and given back), made to
+// look as though its latest use was generation 'gen', for a test of the last one
+pub fn testSetGeneration(sh: &Shared, i: u32, gen: u32) {
+  let e = sh.entry(i);
+  if e as usize != 0usize {(*e).seq = gen;}
+}
+
 // A Loop's shared table, as any thread holds it: Sendable, one holder each, a
 // 'clone' for another (WORKER-SIDE ISSUE). The last holder to let go frees it
 pub struct Shared is Move, Sendable {
@@ -327,6 +334,36 @@ pub struct Shared is Move, Sendable {
   pub fn none() Shared {Shared(0usize)}
 
   pub fn isNone(self: &) bool {at == 0usize}
+
+  // A table of its own, with no Loop, joined to 'port' (the worker port): for a runtime that issues every
+  // operation from its own threads (aio). Handles are made in it by the caller* functions and closed by
+  // 'closeSocket' or 'closeMade'. none() for no port or no memory
+  pub fn make(port: usize) Shared {
+    if port == 0usize {return Shared.none();}
+    var s = makeShared();
+    setTablePort(&s, port);
+    s
+  }
+
+  // The caller's cancel of h's reads (or writes), with no Loop: the epoch counted under the entry's lock, and
+  // what waits asked to end. Records answered here (Linux: all that waited; Windows: a child's wait whose
+  // packet was taken back) are pushed on 'out', outcome Cancelled; the rest are answered when their aborts
+  // reach the port. How many were asked; 0 for a handle that names nothing
+  pub fn cancelSide(self: &, h: Handle, write: bool, out: &uni List[*OpCore]) usize {
+    if !self.lock(h) {return 0usize;}
+    let epoch = self.askCancelEpoch(h, write);
+    self.unlock(h);
+    var n = 0usize;
+    var p = askWaiting(self, h, write, &mut n, epoch, true);
+    while p as usize != 0usize {
+      let next = (*p).hnext;
+      (*p).hnext = null;
+      #if #os != .windows {answeredHere(p, diag.outcomeCancelled, 0usize, 0u32);}
+      out.push(p);
+      p = next;
+    }
+    n
+  }
 
   // Another holder of the same table
   pub fn clone(self: &) Shared {
@@ -642,6 +679,13 @@ pub struct Shared is Move, Sendable {
         return issueNot, Handle.none();
       }
       stampIssued(p, now);
+      if r.at == connectRefuseFast {
+        // TCP_INITIAL_RTO_PARAMETERS: Rtt unspecified, no SYN retransmissions, so a refusal is
+        // reported at once. A system that refuses the option connects as usual
+        var rto = Array[u16, 2]() <- 0xFFFFu16, 0x00FEu16;
+        var got = 0u32;
+        WSAIoctl(s, sioTcpInitialRto, &mut rto as *u8, 4u32, null, 0u32, &mut got, null, null);
+      }
       var here = addr.wildcard();
       var failed = 0u32;
       if bind(s, &mut here as *u8, here.size) != 0i32 {
@@ -1264,7 +1308,7 @@ pub struct Shared is Move, Sendable {
   // the entry's count of cancels of its direction: the cancels asked before it. The caller holds the entry's
   // lock, shared or exclusive (aio's startRec, before 'issue'), and calls this ONCE per operation, at its
   // start, whichever way it then goes (tried, listed by issueWaiting, started under the shared lock): a
-  // cancel that was asked after this reaches the operation, however late the I/O thread handles it, and one
+  // cancel that was asked after this reaches the operation, however late it is handled, and one
   // asked before never does
   pub fn noteStart(self: &, p: *OpCore) {
     let r = p as &mut OpCore;
@@ -1274,7 +1318,7 @@ pub struct Shared is Move, Sendable {
 
   // THE CANCEL EPOCH. A cancel of h's reads (or writes) asked, now, by the thread that calls (aio's cancelSide,
   // with the entry locked exclusive): the entry's count moves, and the new count is the cancel's epoch, which
-  // the I/O thread gives to 'lp.cancelHandleUpTo' when it handles the cancel. An operation started before
+  // goes to 'lp.cancelHandleUpTo' (or cancelSide's own walk) when the cancel is handled. An operation started before
   // this call holds a smaller count (noteStart), one started after holds the new count or more. 0: h names
   // nothing
   pub fn askCancelEpoch(self: &, h: Handle, write: bool) u32 {
@@ -1973,7 +2017,7 @@ fn setTablePort(sh: &Shared, port: usize) {
   if sh.at != 0usize {mem.atomicStore[usize](&(*(sh.at as *Slab)).workerPort as *usize, port, MemOrder.Release);}
 }
 
-// What a socket that cannot be registered (a full table) answers
+// What a handle that cannot be registered (a full table) answers
 fn tooManyHandles() u32 {#if #os == .windows {4u32} #else {24u32}}    // ERROR_TOO_MANY_OPEN_FILES, EMFILE
 
 // A worker-side socket's entry is one: set by the Loop's thread, on the entry
@@ -2101,6 +2145,7 @@ fn answeredHere(p: *OpCore, status: u32, n: usize, code: u32) u32 {
   r.status = status;
   r.n = n;
   r.code = code;
+  if status == diag.outcomeTimedOut {lapseGroup(r);}
   setState(p, stDone);
   issueDone
 }

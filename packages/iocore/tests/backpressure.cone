@@ -26,14 +26,14 @@ import diag;
 
 const eight = 8388608usize;
 
-fn waitFor(lp: &mut Loop, out: &mut List[Completion], n: usize) {
+fn waitFor(lp: &uni Loop, out: &uni List[Completion], n: usize) {
   let limit = Instant.now() + Duration.fromSeconds(5i64);
   while out.len() < n && Instant.now() < limit {
     lp.poll(limit, out);
   }
 }
 
-fn pair(lp: &mut Loop) Handle, Handle {
+fn pair(lp: &uni Loop) Handle, Handle {
   let listener = lp.mustListen(SocketAddr.localhost(0u16));
   var port = 0u16;
   match lp.localAddr(listener) {
@@ -43,7 +43,7 @@ fn pair(lp: &mut Loop) Handle, Handle {
   lp.submit(Op.Accept(listener), Target.Here(9001u64));
   lp.submit(Op.Connect(SocketAddr.localhost(port)), Target.Here(9002u64));
   var out = List[Completion]();
-  waitFor(lp, &mut out, 2usize);
+  waitFor(lp, &uni out, 2usize);
   var a = Handle.none();
   var b = Handle.none();
   var k = 0usize;
@@ -60,7 +60,7 @@ fn expected(pos: usize, first: usize) u8 {
   if pos < first {u8.from(pos % 251usize) ^ 1u8} else {u8.from((pos - first) % 251usize) ^ 2u8}
 }
 
-fn pattern(b: &mut IoBuf, seed: u8) {
+fn pattern(b: &uni IoBuf, seed: u8) {
   let room = b.whole();
   var i = 0usize;
   while i < room.len {
@@ -77,14 +77,14 @@ fn main() i32 {
     var out = List[Completion]();
     var client = Handle.none();
     var server = Handle.none();
-    client, server = pair(&mut lp);
+    client, server = pair(&uni lp);
     require(lp.isOpen(client) && lp.isOpen(server), "a connected pair");
 
     // 1. Two big sends, then the reads
     var s1 = IoBuf(eight);
-    pattern(&mut s1, 1u8);
+    pattern(&uni s1, 1u8);
     var s2 = IoBuf(eight);
-    pattern(&mut s2, 2u8);
+    pattern(&uni s2, 2u8);
     let n1 = s1.len();
     let n2 = s2.len();
     lp.submit(Op.Send(client, s1), Target.Here(1u64));
@@ -99,10 +99,10 @@ fn main() i32 {
     let limit = Instant.now() + Duration.fromSeconds(30i64);
     lp.submit(Op.Recv(server, IoBuf(65536usize)), Target.Here(3u64));
     while got < n1 + n2 && Instant.now() < limit {
-      lp.poll(limit, &mut out);
+      lp.poll(limit, &uni out);
       var k = 0usize;
       while k < out.len() {
-        let c = &mut out[k];
+        let c = &uni out[k];
         if c.token == 3u64 {
           let v = c.buf.view();
           var j = 0usize;
@@ -128,10 +128,10 @@ fn main() i32 {
     expectUInt(u64.from(got), u64.from(n1 + n2), "every byte arrived");
     expect(intact, "...in order, and whole");
     if sends < 2u32 {
-      waitFor(&mut lp, &mut out, usize.from(2u32 - sends));
+      waitFor(&uni lp, &uni out, usize.from(2u32 - sends));
       var k = 0usize;
       while k < out.len() {
-        let c = &mut out[k];
+        let c = &uni out[k];
         if sends == 0u32 {firstSend = c.token;}
         sends = sends + 1u32;
         if c.token == 1u64 {sent1 = c.count();} else {sent2 = c.count();}
@@ -153,29 +153,29 @@ fn main() i32 {
     var tries = 0u32;
     while blocked.isNone() && tries < 200u32 {
       var b = IoBuf(1048576usize);
-      pattern(&mut b, 3u8);
+      pattern(&uni b, 3u8);
       let id = lp.submit(Op.Send(client, b), Target.Here(21u64));
-      lp.poll(Instant.now() + Duration.fromMillis(20i64), &mut out);
+      lp.poll(Instant.now() + Duration.fromMillis(20i64), &uni out);
       if out.len() == 0usize {blocked = id;}
       out.clear();
       tries = tries + 1u32;
     }
     expect(!blocked.isNone(), "the buffers filled: a send waits");
     var b2 = IoBuf(1048576usize);
-    pattern(&mut b2, 4u8);
+    pattern(&uni b2, 4u8);
     let behind = lp.submit(Op.Send(client, b2), Target.Here(22u64));
     var b3 = IoBuf(1048576usize);
-    pattern(&mut b3, 5u8);
+    pattern(&uni b3, 5u8);
     lp.submit(Op.Send(client, b3), Target.Here(23u64));
     expect(lp.cancel(behind), "the send behind it: its cancel is taken");
     expect(lp.cancel(blocked), "and the first's");
-    waitFor(&mut lp, &mut out, 2usize);
+    waitFor(&uni lp, &uni out, 2usize);
     requireUInt(u64.from(out.len()), 2u64, "two answers");
     var cancelledSends = 0u32;
     var buffersBack = true;
     var k3 = 0usize;
     while k3 < out.len() {
-      let c = &mut out[k3];
+      let c = &uni out[k3];
       if c.status == diag.outcomeCancelled {cancelledSends = cancelledSends + 1u32;}
       if c.buf.capacity() != 1048576usize {buffersBack = false;}
       k3 = k3 + 1usize;
@@ -185,7 +185,7 @@ fn main() i32 {
     out.clear();
     // The third waits behind them on the socket; closing the client ends it
     lp.close(client);
-    waitFor(&mut lp, &mut out, 1usize);
+    waitFor(&uni lp, &uni out, 1usize);
     requireUInt(u64.from(out.len()), 1u64, "the third send answered when its socket closed");
     expectUInt(u64.from(out[0usize].status), u64.from(diag.outcomeCancelled), "Cancelled");
     out.clear();

@@ -1,9 +1,7 @@
-// Workers taking completions (the package's header, A WORKER'S PASS): while the
-// I/O thread stands aside, a worker's pass after its turn takes what its own
-// send raised, which is another actor's answer, so two kinds of thread may
-// dequeue, one at a time. The failure this hunts is silent: a completion lost
-// (a hang) or handled twice (a doubled answer is the runtime's panic; a stale
-// one a wrong number here).
+// Workers taking completions: any worker may take the report of another actor's
+// operation from the worker port. The failure this hunts is silent: a completion
+// lost (a hang) or handled twice (a doubled answer is the runtime's panic; a
+// stale one a wrong number here).
 //
 // Eight pairs of actors, each pair on a socket of its own, play 3,000 round
 // trips each. Every message carries its sequence number, the answer the number
@@ -14,19 +12,12 @@
 // pair, the read cancelled by its group, or its peer writing and closing, or
 // its peer closing with nothing written, from another actor and after a
 // spin of a different length each time, so cancels and closes land against the
-// workers' passes the pairs keep up. Each read is answered once: Churn runs to
+// completions the pairs keep coming. Each read is answered once: Churn runs to
 // its end.
 //
-// At the end every record is dissolved. How many operations workers' passes
-// answered (a worker's poll found another actor's completion) is not asserted
-// (aio.opStats().workerDone shows it; examples/longturn.cone prints it): a pass
-// answers only while the I/O thread stands aside, which needs
-// turns asking at least every 100 us, and a machine loaded by other work leaves
-// whole runs (even many batches of these round trips) with none, so no
-// assertion on it can hold under load without a way to force it. What this test
-// hunts, a completion lost or answered twice, shows in the counts whichever
-// thread answered. The suite runs this once; run it repeatedly, under load, to
-// hunt.
+// At the end every record is dissolved. What this test hunts, a completion lost
+// or answered twice, shows in the counts whichever thread answered. The suite
+// runs this once; run it repeatedly, under load, to hunt.
 
 mod workerpass;
 
@@ -61,9 +52,9 @@ fn @initpure init() {
 fn socketOf(r: Result[Socket, IoError]) Socket {
   var res = r;
   var s = Socket.none();
-  match &mut res {
-    case var &mut Ok(ok) {s <-> *ok;}
-    case let &mut Err(e) {
+  match &uni res {
+    case var &uni Ok(ok) {s <-> *ok;}
+    case let &uni Err(e) {
       printStr("socketOf failed: code ");
       printUInt(u64.from(e.code));
       printStr("\n");

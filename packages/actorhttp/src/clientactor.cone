@@ -3,7 +3,7 @@
 // decisions) and the commands it gives, which it carries out. A ClientConnActor owns one socket, its httpconn.ClientConn
 // (the protocol, sans-I/O) and its one Timer, on whatever worker has it; a ClientQuicActor (clientquic.cone) owns a UDP
 // socket and an HTTP/3 connection value in the same way. Each keeps its fetches in a ClientExchanges (below), the half
-// they share: what the connection does with a fetch is written once, over httpconn.ClientProto. Nothing of HTTP runs on the I/O thread. A fetch is
+// they share: what the connection does with a fetch is written once, over httpconn.ClientProto. A fetch is
 // a message to the client actor with its reply; the connection that runs it hands the whole response back to the client,
 // which gives it to the core as events and answers the reply with what the core decides.
 //
@@ -718,7 +718,7 @@ pub actor ClientActor is ConnOwner {
       else {return;}
     }
     let status, version, headers, url = rr.(status, version, headers, url);
-    let bs = BodyStream(status, version, headers, url, Uni(bodyPieces(BodyHandle(h, key, false))), own);
+    let bs = BodyStream(status, version, headers, url, Uni(bodyPieces(BodyHandle(h, key, false))), h, key, own);
     match opened {
       case var Some(rp) {rp.answer(Ok[BodyStream, FetchError](bs));}
       else {
@@ -1484,6 +1484,17 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
     }
   }
 
+  // A body's trailers wanted as its end value: left in the cell now if the body has ended, else when it does
+  fn watchTrailers(self: &mut, fetch: u64, cell: Arc[Mutex, TrailerCell]) {
+    match bodies.getMut(&fetch) {
+      case let Some(b) {
+        if b.over {b.leaveTrailers(&cell);}
+        else {b.cell = Some[Arc[Mutex, TrailerCell]](cell);}
+      }
+      else {}
+    }
+  }
+
   // A waiting read's group was cancelled: it is answered with nothing, which its generator reads as the cut
   fn cutRead(self: &mut, fetch: u64) {
     match bodies.getMut(&fetch) {
@@ -1921,6 +1932,7 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
       case let Some(b) {
         b.over = true;
         b.trailers = trailers;
+        b.leaveTrailersHeld();
         if b.discard {
           gone = true;
         } else if b.wait is Some {
@@ -2363,6 +2375,8 @@ pub actor ClientConnActor is BodyHolder {
 
   pub async fn readCut(self, fetch: u64) {ex.cutRead(fetch);}
 
+  pub async fn watchTrailers(self, fetch: u64, cell: Arc[Mutex, TrailerCell]) bool {ex.watchTrailers(fetch, cell); true}
+
   pub async fn dropBody(self, fetch: u64) {
     let me = selfactor;
     actors.withGroup(&group, fn() [me, fetch] {me.dropNow(fetch);});
@@ -2753,7 +2767,7 @@ pub actor ClientConnActor is BodyHolder {
           buf = b;
         }
         case let Err(e) {
-          // the cancel that ended the parked read can reach aio's I/O thread after this read has started, and end it
+          // the cancel that ended the parked read may be asked after this read has started, and end it
           // too: read on, once (the routed server's closeOut)
           if retry && e.isCancelled() && !group.isCancelled() {
             retry = false;

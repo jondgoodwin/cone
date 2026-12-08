@@ -272,9 +272,9 @@ actor Acceptor {
   pub async fn open(self, cfg: ServerConfig, ports: Sender[u16]) {
     let r = await actorhttp.listen(SocketAddr.localhost(0u16), cfg.routes(HttpRoutes.make().respond("", "/", &makeHandler)));
     var res = r;
-    match &mut res {
-      case var &mut Ok(ok) {server <-> *ok;}
-      case let &mut Err(e) {printStr("listen failed\n"); libc.exit(1i32);}
+    match &uni res {
+      case var &uni Ok(ok) {server <-> *ok;}
+      case let &uni Err(e) {printStr("listen failed\n"); libc.exit(1i32);}
     }
     ports.send(server.port());
   }
@@ -400,8 +400,9 @@ fn rows(p: u64, name: &str) {
     let base = u64.from(iobuf.stats().heldBytes);
     let r = Reader(trusting(p == 1u64));
     r.run(url(port, "/tiny/524288"), 524288u64, expected(524288u64), 700i64, 0i64, 1u64);
-    let peak = peakHeld(&tally.ended, 1u64, 600i64, base);
-    expect(tally.opened.load() == 1u64 && tally.h2.load() == proto, name);
+    // Sampled until the stream ends, however long the machine takes: the 120 s is only the guard
+    let peak = peakHeld(&tally.ended, 1u64, 120000i64, base);
+    let ended = tally.ended.load() >= 1u64;
     if peak >= 12582912u64 {
       printStr(name);
       printStr(": row 4 peak ");
@@ -411,7 +412,6 @@ fn rows(p: u64, name: &str) {
       printStr("\n");
     }
     expect(peak < 12582912u64, "row 4: the pool holds about the window and the credit, not a block per piece");
-    let ended = waitFor(&tally.ended, 1u64, 120000i64);
     if !ended {
       printStr(name);
       printStr(": row 4 pieces ");
@@ -421,6 +421,7 @@ fn rows(p: u64, name: &str) {
       printStr("\n");
     }
     expect(ended, "row 4: the stream ended");
+    expect(tally.opened.load() == 1u64 && tally.h2.load() == proto, name);
     expect(tally.good.load() == 1u64, "row 4: ...whole, the hash right");
   }
   expect(allHome(), "row 4: every buffer is home");

@@ -2,7 +2,7 @@
 // 483's one-worker half of judgement call (a), cells only in a runtime with a
 // monitor). A runtime of one worker has no monitor, and needs none: its one
 // worker always holds the poller's role when it parks (actors' poller.cone)
-// and keeps its own cells' time in the worker port, off aio's I/O thread. The
+// and keeps its own cells' time in the worker port, with no aio thread. The
 // sleeps work (never early, each answered once, Done), a cancel and a
 // deadline end a long one, and the workers' timer counts show every sleep a
 // cell, none left armed. (workertimers is the four-worker case.)
@@ -40,7 +40,7 @@ fn ended(r: Result[void, IoError]) u64 {
   }
 }
 
-fn take(rx: &mut Receiver[u64]) u64 { rx.recv() || 999u64 }
+fn take(rx: &uni Receiver[u64]) u64 { rx.recv() || 999u64 }
 
 actor Many {
   seed: u64;
@@ -96,7 +96,7 @@ fn main() i32 {
   var got = 0u64;
   k = 0u64;
   while k < sleepers {
-    got = got + take(&mut rx);
+    got = got + take(&uni rx);
     k = k + 1u64;
   }
   expect(got == sleepers, "every sleeper finished");
@@ -110,8 +110,8 @@ fn main() i32 {
   l.deadline();
   thread.sleep(Duration.fromMillis(20i64));
   g.cancel();
-  let a = take(&mut rx);
-  let b = take(&mut rx);
+  let a = take(&uni rx);
+  let b = take(&uni rx);
   expect((a == 2u64 && b == 3u64) || (a == 3u64 && b == 2u64), "a cancel ends one sleep (Cancelled), a deadline the other (TimedOut)");
   expect(actors.waitUntilIdleFor(Duration.fromSeconds(10i64)), "idle: every operation spent");
   let st = actors.timerStats();

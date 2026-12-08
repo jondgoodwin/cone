@@ -165,9 +165,9 @@ actor Acceptor {
 
   pub async fn open(self, cfg: ServerConfig, ports: Sender[u16]) {
     var res = await actorhttp.listen(SocketAddr.localhost(0u16), cfg);
-    match &mut res {
-      case var &mut Ok(ok) {server <-> *ok;}
-      case let &mut Err(e) {printStr("listen failed: "); print <- e; printStr("\n"); libc.exit(1i32);}
+    match &uni res {
+      case var &uni Ok(ok) {server <-> *ok;}
+      case let &uni Err(e) {printStr("listen failed: "); print <- e; printStr("\n"); libc.exit(1i32);}
     }
     ports.send(server.port());
   }
@@ -281,7 +281,9 @@ actor Rows {
   // An exact body and a piece more: the byte past the length is never sent, and the stream is reset
   async fn plusOne(self) bool {
     let w = await self.get(String.from("/plusone"));
-    line("  an exact body and one byte more: not whole", w.status == 200u16 && w.failed && !w.whole);
+    // the reset may reach the client before the head does (about 1 run in 3 on the Linux box: the fetch is an Err and
+    // the status 0), so the status is not asked, as in 'broken'
+    line("  an exact body and one byte more: not whole", w.failed && !w.whole);
     true
   }
 
@@ -323,7 +325,7 @@ actor Rows {
   }
 }
 
-fn wait(drx: &mut Receiver[u64], secs: i64) {
+fn wait(drx: &uni Receiver[u64], secs: i64) {
   match drx.recvTimeout(Duration.fromSeconds(secs)) {
     case is Some {}
     case is None {printStr("TIMED OUT\n"); libc.exit(1i32);}
@@ -347,7 +349,7 @@ fn protocol() {
   let port = prx.recv() || 0u16;
   let rows = Rows(clientFor(port), true, port);
   rows.run(dtx.clone());
-  wait(&mut drx, 120i64);
+  wait(&uni drx, 120i64);
   acceptor.stop(dtx.clone());
   let x = drx.recvTimeout(Duration.fromSeconds(20i64)) || 0u64;
   line("  server closed", x == 1u64);

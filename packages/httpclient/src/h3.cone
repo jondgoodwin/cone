@@ -195,6 +195,7 @@ pub trait H3ServerConn {
   pub fn sendData(self: &mut, stream: u32, buf: IoBuf, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Option[IoBuf];
   pub fn writeRoom(self: &, stream: u32) usize;
   pub fn finish(self: &mut, stream: u32, file: &Array[u8] = srcFile(), line: u32 = srcLine());
+  pub fn finishWith(self: &mut, stream: u32, trailers: HttpHeaders, file: &Array[u8] = srcFile(), line: u32 = srcLine());
   pub fn release(self: &mut, stream: u32, n: usize);
   pub fn stopBody(self: &mut, stream: u32) bool;
   // processed — true: the application began processing the request (INTERNAL_ERROR); false: it never had it (REFUSED_STREAM / H3_REQUEST_REJECTED)
@@ -256,6 +257,20 @@ pub trait H3ClientConn {
   pub fn wantsTurn(self: &) bool;
 }
 
+// The Destination ID of a client's first Initial, as the Retry token of its second one carries it: what the
+// connection's transport parameters must name
+pub struct H3OriginalId {
+  pub bytes: Array[u8, 20];
+  pub len: usize;
+}
+
+// What an Initial holds by way of a Retry token (H3Acceptor.checkToken)
+pub enum H3TokenCheck {
+  pub struct NoToken {}
+  pub struct Valid {pub original: H3OriginalId;}     // sealed with this key, for this address and ID, in time
+  pub struct Refused {}                              // any other token: another seal, address or ID, or too old
+}
+
 // A server socket's acceptor, shared by every actor of the server (Sendable: held behind an Arc[imm], its
 // methods read only what is fixed when it is made: the QUIC context and the bounds). The endpoint reads a
 // datagram's header to route it; a new connection's actor makes the value from the connection's first datagram
@@ -268,6 +283,22 @@ pub trait H3Acceptor is Sendable {
   // (an address that is not IPv4, a first packet that is not a client's, a limit)
   pub fn accept(self: &, first: &Array[u8], bound: SocketAddr, peer: SocketAddr, now: Instant)
     Result[Uni[H3ServerConn], Failure];
+  // QUIC RETRY (RFC 9000 section 8.1). The host holds the key and decides when to ask a client to prove its
+  // address; the plug-in seals, opens and writes. The defaults offer none, so a plug-in written before these
+  // methods still builds, and its server sends no Retry.
+  // A fresh random key to seal tokens with, or None for no Retry
+  pub fn retryKey(self: &) Option[Array[u8, 32]] {None}
+  // The Retry packet answering the Initial 'first' from 'peer', or an empty buffer (nothing to send)
+  pub fn retry(self: &, first: &Array[u8], peer: SocketAddr, key: &Array[u8, 32], now: Instant) IoBuf {IoBuf()}
+  // The token the Initial 'first' from 'peer' carries, opened with key
+  pub fn checkToken(self: &, first: &Array[u8], peer: SocketAddr, key: &Array[u8, 32], now: Instant) H3TokenCheck {
+    H3TokenCheck.NoToken
+  }
+  // 'accept' for an Initial whose token checkToken found Valid, 'original' what it gave
+  pub fn acceptRetried(self: &, first: &Array[u8], bound: SocketAddr, peer: SocketAddr, original: H3OriginalId,
+      now: Instant) Result[Uni[H3ServerConn], Failure] {
+    Err[Uni[H3ServerConn], Failure](Failure.make(Stage.Connect, 0u32, ErrorKind.Unsupported, "no Retry in this plug-in"))
+  }
 }
 
 // A client's connector, shared by every actor of the client (Sendable, as the acceptor is)

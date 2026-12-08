@@ -103,8 +103,8 @@ actor Peer {
     var i = 0u64;
     while i < n {
       var r = await aio.bindUdp(addr);
-      match &mut r {
-        case var &mut Ok(ok) {
+      match &uni r {
+        case var &uni Ok(ok) {
           var s = UdpSocket.none();
           s <-> *ok;
           if used {
@@ -112,7 +112,7 @@ actor Peer {
             let back = await s.recvFromIn(IoBuf(64usize), IoLimits.until(Instant.now() + Duration.fromMillis(1000i64)));
           }
         }
-        case var &mut Err(er) {failed = failed + 1u64; note(if used {"udp used"} else {"udp bare"}, i, port, er);}
+        case var &uni Err(er) {failed = failed + 1u64; note(if used {"udp used"} else {"udp bare"}, i, port, er);}
       }
       i = i + 1u64;
     }
@@ -131,12 +131,12 @@ actor Peer {
     var i = 0u64;
     while i < rounds {
       var r = await aio.listen(addr);
-      match &mut r {
-        case var &mut Ok(ok) {
+      match &uni r {
+        case var &uni Ok(ok) {
           var s = Socket.none();
           s <-> *ok;
         }
-        case var &mut Err(er) {failed = failed + 1u64; note("tcp", i, port, er);}
+        case var &uni Err(er) {failed = failed + 1u64; note("tcp", i, port, er);}
       }
       i = i + 1u64;
     }
@@ -157,23 +157,23 @@ actor Peer {
     var i = 0u64;
     while i < rounds {
       var r = await aio.bindUdp(addr);
-      match &mut r {
-        case var &mut Ok(ok) {
+      match &uni r {
+        case var &uni Ok(ok) {
           var s = UdpSocket.none();
           s <-> *ok;
           let reading = s.recvFromIn(IoBuf(64usize), IoLimits.until(Instant.now() + Duration.fromMillis(5000i64)));
           s = UdpSocket.none();
           var again = await aio.bindUdp(addr);
-          match &mut again {
-            case var &mut Ok(ok2) {
+          match &uni again {
+            case var &uni Ok(ok2) {
               var t = UdpSocket.none();
               t <-> *ok2;
             }
-            case var &mut Err(er) {failed = failed + 1u64; note("udp in flight, again", i, port, er);}
+            case var &uni Err(er) {failed = failed + 1u64; note("udp in flight, again", i, port, er);}
           }
           let rr = await reading;
         }
-        case var &mut Err(er) {failed = failed + 1u64; note("udp in flight", i, port, er);}
+        case var &uni Err(er) {failed = failed + 1u64; note("udp in flight", i, port, er);}
       }
       i = i + 1u64;
     }
@@ -193,23 +193,23 @@ actor Peer {
     var i = 0u64;
     while i < rounds {
       var r = await aio.listen(addr);
-      match &mut r {
-        case var &mut Ok(ok) {
+      match &uni r {
+        case var &uni Ok(ok) {
           var s = Socket.none();
           s <-> *ok;
           let accepting = s.acceptIn(IoLimits.until(Instant.now() + Duration.fromMillis(5000i64)));
           s = Socket.none();
           var again = await aio.listen(addr);
-          match &mut again {
-            case var &mut Ok(ok2) {
+          match &uni again {
+            case var &uni Ok(ok2) {
               var t = Socket.none();
               t <-> *ok2;
             }
-            case var &mut Err(er) {failed = failed + 1u64; note("tcp in flight, again", i, port, er);}
+            case var &uni Err(er) {failed = failed + 1u64; note("tcp in flight, again", i, port, er);}
           }
           let rr = await accepting;
         }
-        case var &mut Err(er) {failed = failed + 1u64; note("tcp in flight", i, port, er);}
+        case var &uni Err(er) {failed = failed + 1u64; note("tcp in flight", i, port, er);}
       }
       i = i + 1u64;
     }
@@ -270,7 +270,7 @@ fn main() i32 {
     case is None[u64] {expect(false, "the peer said it was done");}
     else {}
   }
-  let lost = aio.opStats().lostWakes;
+  let over = aio.opStats().handedOver;
   finalAll();
   show("udp bare", got.udpBare.load(), udpRoundsMany);
   show("udp used", got.udpUsed.load(), udpRoundsMany);
@@ -288,6 +288,6 @@ fn main() i32 {
   expectUInt(got.udpBareLoaded.load(), 0u64, "UDP, bare, every worker busy");
   expectUInt(got.udpUsedLoaded.load(), 0u64, "UDP, used, every worker busy");
   expectUInt(got.tcpBareLoaded.load(), 0u64, "TCP listener, every worker busy");
-  expectUInt(lost, 0u64, "wakes the I/O thread's idle backstop had to make up for (row 1190)");
+  expectUInt(over, 0u64, "nothing was handed over");
   done()
 }

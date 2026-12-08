@@ -432,6 +432,13 @@ enum NodeTags {
 #define FlagOpAssgnBlk 0x1000       // Block: a rewritten compound assignment
 // With FlagEach, 'await each': the cursor is an async generator, each 'next' awaited
 #define FlagEachAwait 0x2000        // Block: an 'await each'
+// An 'each''s 'else let end {..}' (a block flagged FlagLoopElse): its first statement is the
+// variable 'end', declared without a value, which eachLower gives what the walk ran out with
+#define FlagElseEnd   0x4000        // Block: an 'else let'
+// The 'return' appended to the body of a generator that ends with a value ('ends E'),
+// where its last statement is no 'return' of its own: a body whose path reaches it
+// never said how it ends (ifBodyRunsOff)
+#define FlagGenFell   0x0002        // Return: a generator's appended end
 #define FlagBreakAimed 0x0001       // Break: built with its loop in 'block', which name resolution keeps
 
 #define FlagSuffix    0x0001        // Borrow: part of a borrow chain
@@ -501,6 +508,10 @@ enum NodeTags {
 // The member of a splice 'val.#f' of a '#each #f in #fields(T)' (fieldEachSplice): the field the loop described, which
 // '@reflect' on the type opens to this reflecting code. Plain 'val.name' never carries it. 0x0040 is free on a name use.
 #define FlagSplice    0x0040        // NameUse: the member of a '#f' splice
+// The member of a field read the compiler built to walk one of core's cursors as a counted loop (each, parallel each),
+// which reaches the private 'items', 'pos' and 'size' of the '&uni' cursors. No source carries it. 0x0020 is free on
+// a name use.
+#define FlagCursorField 0x0020      // NameUse: a cursor's field, read by the loop the compiler built
 // The hidden variable an arm of a match on a place binds from: the matched value
 // copied or moved into it as the arm begins (parseBoundMatch). Where the arm binds a
 // payload that is plain data, it holds the variant alone (castBindProject), so the

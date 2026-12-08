@@ -73,7 +73,11 @@ are the actor's state and the records its `await`s have parked, with a non-movin
 space for large objects and a final list for the values that need finalizing; no
 barrier and no stack scan. `new self[T](...)` allocates in it: the actor's state
 has an `allocRegion` method giving it, and a value whose type has one *leads to* a
-region, so `new x[T](...)` is `x.allocRegion().alloc(T(...))`.
+region, so `new x[T](...)` is `x.allocRegion().alloc(T(...))`. The permission is an
+axis of its own, written in the brackets, and a region says which it lends by the
+methods it declares: `alloc` for `mut` (or none written), `allocImm` for `imm`, so
+`new self[imm, T](...)` makes a read-only value, and an arena, with no `allocImm`,
+lends only `mut`.
 The arena and the pool are written only as library values: the
 `arena` package's `Arena`, a dynamic region allocated into by a call on the
 value (`a.alloc(v)`, or `new a[T](...)`, which is that call: the arena value in

@@ -60,7 +60,7 @@ struct Tally is Sendable {
 }
 
 actor Walker {
-  pub async fn walk(self, var body: PieceGen, tally: Arc[imm, Tally], over: Arc[imm, Atomic[u64]]) {
+  pub async fn walk(self, var body: PieceGenWithEnd[Array[u8, 32]], tally: Arc[imm, Tally], over: Arc[imm, Atomic[u64]]) {
     var back = None[IoBuf];
     var ok = true;
     var more = true;
@@ -70,7 +70,7 @@ actor Walker {
       give <-> back;
       let step = await body.next(give);
       match step {
-        case var Some(item) {
+        case var Yielded(item) {
           match item {
             case var Ok(piece) {
               n = n + u64.from(piece.len());
@@ -90,7 +90,8 @@ actor Walker {
             }
           }
         }
-        case is None { more = false; }
+        case is Ended { more = false; }       // whole: the digest comes with it
+        case is Stopped { ok = false; more = false; }
       }
     }
     if ok {
@@ -107,7 +108,7 @@ fn tallied() Arc[imm, Tally] {
 
 // 'chains' chains, a pool each (ChunkPool.make(shareCap): a share of the default pool) and three links, a source, a
 // deflate and a hash, n ahead each. Every pool made is kept in 'made' to be asked afterwards
-fn run(chains: usize, n: usize, shareCap: usize, made: &mut List[ChunkPool], tally: &Arc[imm, Tally]) {
+fn run(chains: usize, n: usize, shareCap: usize, made: &uni List[ChunkPool], tally: &Arc[imm, Tally]) {
   let over = Arc[imm, Atomic[u64]](Atomic[u64].of(0u64));
   var i = 0usize;
   while i < chains {
@@ -115,7 +116,7 @@ fn run(chains: usize, n: usize, shareCap: usize, made: &mut List[ChunkPool], tal
     made.push(mine.clone());
     var source: PieceGen = ahead(Uni(noise(u64.from(i) + 1u64, pieces)), n, Some[ChunkPool](mine.clone()));
     var deflated = transformed(source, deflate.Deflater.make(deflate.Format.Gzip, 1i32), n, Some[ChunkPool](mine.clone()));
-    var body, digest = digested(deflated, cryptohash.Sha256.make(), n, Some[ChunkPool](mine.clone()));
+    var body = digested(deflated, cryptohash.Sha256.make(), n, Some[ChunkPool](mine.clone()));
     let w = Walker();
     w.walk(body, *tally, over);
     i = i + 1usize;
@@ -136,7 +137,7 @@ fn main() i32 {
     let parent = defaultPool();
     var made = List[ChunkPool]();
     let shareCap = 2097152usize;
-    run(chains, 8usize, shareCap, &mut made, &tally);
+    run(chains, 8usize, shareCap, &uni made, &tally);
     expectUInt(tally.done.load(), u64.from(chains), "A: every chain ended whole");
     expect(tally.bytes.load() > u64.from(chains) * pieces * 60000u64, "A: with its bytes");
     expect(parent.peak() <= parent.cap() + floors, "A: the default pool lent no more than its cap and a piece a link");

@@ -1,0 +1,306 @@
+// A request's time limit ('requestWithin'), a request cut off ('HttpResponse.abort') and a body given up part way
+// ('HttpRequestBody.drain'), over HTTP/1.1 by a raw client and over HTTP/2 by this package's HttpClient.
+// The server's limit is 2 s; '/long' has its own of 60 s, in place of it.
+//   /slow   never answers: 408, and HTTP/1.1 closes after it. The request's group is cancelled
+//   /mid    a streamed response that stops after its first piece: cut off, no last chunk
+//   /abort  returns 'abort()': nothing is sent
+//   /long   answers after 3 s, past the server's limit: 200
+//   /give   reads one piece of a 2,000,000 byte upload, drains the rest and answers 400; the connection then
+//           carries a second request. Without the drain the server reads 256 KiB past the answer and closes
+// Every wait of the client's is bounded far past the limits, so load changes nothing that is printed.
+mod requestlimit;
+
+import stdio use *;
+import libc;
+import fs;
+import path use Path;
+import sync use Channel, Sender, Receiver, Oneshot, OneshotSender, OneshotReceiver;
+import collections use List, String, AnyError;
+import time use Instant, Duration;
+import iocore use SocketAddr;
+import iobuf use IoBuf;
+import http use *;
+import httpclient use Response;
+import tls;
+import actors;
+import aio use IoLimits;
+import actorhttp use HttpClient, Server, ServerConfig, FetchError, HttpRoutes, HttpHandler, HttpRequest, HttpResponse;
+import stages use PieceItem;
+
+let cancels: Atomic[u64];      // slow handlers that saw their request's group cancelled
+
+fn @initpure init() {
+  cancels = Atomic[u64].of(0u64);
+}
+
+fn yes(b: bool) &str {if b {"yes"} else {"NO"}}
+
+fn say(what: &str, b: bool) {printStr(what); printStr(": "); printStr(yes(b)); printStr("\n");}
+
+fn piece(s: &str) IoBuf {
+  var b = IoBuf(s.len() + 1usize);
+  _ = b.append(s);
+  b
+}
+
+// One piece, then nothing for longer than the limit
+async fn stalls() yields fn(back: Option[IoBuf]) PieceItem {
+  yield Ok[IoBuf, AnyError](piece("first"));
+  var n = 0u32;
+  while n < 300u32 && !actors.currentGroup().isCancelled() {
+    let s = await aio.sleep(Duration.fromMillis(20i64));
+    n = n + 1u32;
+  }
+  yield Ok[IoBuf, AnyError](piece("never"));
+}
+
+actor Handler is HttpHandler {
+  n: u64;
+
+  fn init(self: &new) {*self = Self(n: 0u64);}
+
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    let path = String.from(req.path());
+    if path.view() == "/slow" {
+      var k = 0u32;
+      while k < 1000u32 && !req.group.isCancelled() {
+        let s = await aio.sleep(Duration.fromMillis(20i64));
+        k = k + 1u32;
+      }
+      if req.group.isCancelled() {cancels.add(1u64);}
+      return HttpResponse.bytes(200u16, String.from("late"));
+    }
+    if path.view() == "/mid" {return HttpResponse.stream(ResponseHead.make(200u16), Uni(stalls()));}
+    if path.view() == "/abort" {return HttpResponse.abort();}
+    if path.view() == "/long" {
+      let s = await aio.sleep(Duration.fromSeconds(3i64));
+      return HttpResponse.bytes(200u16, String.from("long"));
+    }
+    if path.view() == "/give" {
+      var body = req.body.pieces();
+      _ = await body.next(None[IoBuf]);
+      let whole = await req.body.drain();
+      return HttpResponse.bytes(400u16, String.from(if whole {"drained"} else {"not drained"}));
+    }
+    HttpResponse.bytes(200u16, String.from("next"))
+  }
+}
+
+fn makeHandler() HttpHandler {
+  let h = Handler();
+  let r: HttpHandler = h;
+  r
+}
+
+actor Acceptor {
+  server: Server;
+
+  pub async fn open(self, cfg: ServerConfig, var ports: Sender[u16]) {
+    let r = await actorhttp.listen(SocketAddr.localhost(0u16), cfg);
+    var res = r;
+    match &mut res {
+      case var &mut Ok(ok) {server <-> *ok;}
+      case let &mut Err(e) {printStr("listen failed: "); print <- e; printStr("\n"); libc.exit(1i32);}
+    }
+    ports.send(server.port());
+  }
+
+  pub async fn stop(self) {server.close();}
+
+  pub async fn waitClosed(self, var done: OneshotSender[u64]) {
+    let closed = await server.closed();
+    done.send(if closed {1u64} else {0u64});
+  }
+}
+
+fn has(s: &str, part: &str) bool {
+  let a = s as &Array[u8];
+  let b = part as &Array[u8];
+  if b.len > a.len {return false;}
+  var i = 0usize;
+  while i + b.len <= a.len {
+    if (&a[i ..< i + b.len] as &str) == part {return true;}
+    i = i + 1usize;
+  }
+  false
+}
+
+// Sends 'text' (and 'extra' body bytes after it, then 'then'), and reads until the connection ends, or until what it
+// has read holds 'until'. 'out' gets what it read, with "[closed]" added if the connection ended
+actor Raw {
+  pub async fn run(self, port: u16, text: String, extra: usize, next: String, until: String, var out: Sender[String]) {
+    var got = String();
+    match await aio.connect(SocketAddr.localhost(port)) {
+      case var Ok(s) {
+        var b = IoBuf(text.len());
+        b.append(text.view() as &Array[u8]);
+        let w = await s.write(b);
+        var left = extra;
+        var sending = true;
+        while left > 0usize && sending {
+          let k = if left > 16384usize {16384usize} else {left};
+          var chunk = IoBuf(k);
+          var j = 0usize;
+          while j < k {chunk.append("a"); j = j + 1usize;}
+          match await s.write(chunk) {
+            case let Ok(x) {}
+            case let Err(e) {sending = false;}
+          }
+          left = left - k;
+        }
+        if next.len() > 0usize {
+          var c = IoBuf(next.len());
+          c.append(next.view() as &Array[u8]);
+          let w2 = await s.write(c);
+        }
+        let deadline = Instant.now() + Duration.fromSeconds(20i64);
+        var going = true;
+        while going {
+          match await s.readIn(IoBuf(4096usize), IoLimits.until(deadline)) {
+            case let Ok(x) {
+              if x.len() == 0usize {going = false; got.append("[closed]");}
+              else {
+                got.appendBytes(x.view());
+                if until.len() > 0usize && has(got.view(), until.view()) {going = false;}
+              }
+            }
+            case let Err(e) {
+              going = false;
+              got.append(if Instant.now() < deadline {"[closed]"} else {"[timed out]"});
+            }
+          }
+        }
+      }
+      case let Err(e) {got.append("[no connect]");}
+    }
+    out.send(got);
+  }
+}
+
+fn exchange(port: u16, text: &str, extra: usize, next: &str, until: &str) String {
+  var tx: Sender[String];
+  var rx: Receiver[String];
+  tx, rx = Channel[String].make();
+  let raw = Raw();
+  raw.run(port, String.from(text), extra, String.from(next), String.from(until), tx.clone());
+  rx.recv() || String()
+}
+
+fn certs(name: &str) Path {
+  var p = String.from("../../../../../tls/tests/certs/");
+  p.append(name);
+  Path.fromString(p)
+}
+
+fn trusting() HttpClient {
+  var cfg = httpclient.Config.make();
+  var ca = String();
+  let file = certs("ca.pem");
+  match fs.readFile(&file) {
+    case var Ok(r) {ca <-> r;}
+    case let Err(e) {}
+  }
+  cfg.tlsConfig.verify = tls.Verifier.roots(ca.view());
+  cfg.tlsConfig.offline = true;
+  HttpClient.make(cfg, actorhttp.defaultMaxBody)
+}
+
+fn url(port: u16, path: &str) String {
+  var u = String.from("https://127.0.0.1:");
+  u.appendUInt(u64.from(port));
+  u.append(path);
+  u
+}
+
+fn show(what: &str, r: &Result[Response, FetchError]) {
+  printStr(what);
+  printStr(": ");
+  match r {
+    case let &Ok(ok) {
+      printUInt(u64.from(ok.status));
+      printStr(if ok.version == Version.Http2 {" HTTP/2 "} else {" other "});
+      printStr(ok.body.view());
+      printStr("\n");
+    }
+    case let &Err(e) {printStr("failed\n");}
+  }
+}
+
+actor Prober {
+  client: HttpClient;
+
+  pub async fn run(self, port: u16, var done: OneshotSender[u64]) {
+    show("h2 slow", &(await client.get(url(port, "/slow").view())));
+    show("h2 mid", &(await client.get(url(port, "/mid").view())));
+    show("h2 abort", &(await client.get(url(port, "/abort").view())));
+    show("h2 after", &(await client.get(url(port, "/").view())));
+    done.send(1u64);
+  }
+}
+
+fn config() ServerConfig {
+  let router = HttpRoutes.make().respond("", "/long", &makeHandler).requestWithin(Duration.fromSeconds(60i64))
+    .respond("", "/", &makeHandler).unlimitedBody();
+  ServerConfig.make().routes(router).requestWithin(Duration.fromSeconds(2i64))
+}
+
+fn stop(a: Acceptor) {
+  a.stop();
+  var tx: OneshotSender[u64];
+  var rx: OneshotReceiver[u64];
+  tx, rx = Oneshot[u64].make();
+  a.waitClosed(tx);
+  _ = rx.recv();
+}
+
+fn main() i32 {
+  initAll();
+  var ptx: Sender[u16];
+  var prx: Receiver[u16];
+  ptx, prx = Channel[u16].make();
+  let acceptor = Acceptor(Server.none());
+  acceptor.open(config(), ptx.clone());
+  let port = prx.recv() || 0u16;
+
+  let slow = exchange(port, "GET /slow HTTP/1.1\r\nHost: h\r\n\r\n", 0usize, "", "");
+  say("slow: 408", has(slow.view(), "HTTP/1.1 408"));
+  say("slow: connection closed", has(slow.view(), "[closed]"));
+
+  let mid = exchange(port, "GET /mid HTTP/1.1\r\nHost: h\r\n\r\n", 0usize, "", "");
+  say("mid: 200 and the first piece", has(mid.view(), "HTTP/1.1 200") && has(mid.view(), "first"));
+  say("mid: cut, no last chunk", !has(mid.view(), "never") && !has(mid.view(), "\r\n0\r\n"));
+  say("mid: connection closed", has(mid.view(), "[closed]"));
+
+  let gone = exchange(port, "GET /abort HTTP/1.1\r\nHost: h\r\n\r\n", 0usize, "", "");
+  say("abort: nothing sent, closed", gone.view() == "[closed]");
+
+  let long = exchange(port, "GET /long HTTP/1.1\r\nHost: h\r\n\r\n", 0usize, "", "long");
+  say("long: the route's limit, 200", has(long.view(), "HTTP/1.1 200"));
+
+  let give = exchange(port, "POST /give HTTP/1.1\r\nHost: h\r\nContent-Length: 2000000\r\n\r\n", 2000000usize,
+    "GET / HTTP/1.1\r\nHost: h\r\n\r\n", "next");
+  say("give: 400 after the drain", has(give.view(), "HTTP/1.1 400") && has(give.view(), "drained") && !has(give.view(), "not drained"));
+  say("give: the next request answered", has(give.view(), "HTTP/1.1 200") && has(give.view(), "next"));
+  stop(acceptor);
+
+  var tx2: Sender[u16];
+  var rx2: Receiver[u16];
+  tx2, rx2 = Channel[u16].make();
+  let certFile = certs("server.pem");
+  let keyFile = certs("server.key");
+  let second = Acceptor(Server.none());
+  second.open(config().secure(tls.ServerConfig.make(&certFile, &keyFile)).offerHttp2(), tx2.clone());
+  let port2 = rx2.recv() || 0u16;
+  {
+    var tx: OneshotSender[u64];
+    var rx: OneshotReceiver[u64];
+    tx, rx = Oneshot[u64].make();
+    let p = Prober(trusting());
+    p.run(port2, tx);
+    rx.recv();
+  }
+  stop(second);
+  say("both slow handlers saw their group cancelled", cancels.load() == 2u64);
+  finalAll();
+  0
+}

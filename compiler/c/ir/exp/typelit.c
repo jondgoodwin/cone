@@ -82,6 +82,9 @@ int typeLitIsLiteral(FnCallNode *node) {
     // A vector, or the array a vector converts to, is built where it is used
     if (node->vtype && (itypeGetTypeDcl(node->vtype)->tag == VectorTag || itypeGetTypeDcl(node->vtype)->tag == ArrayTag))
         return 0;
+    // A 'unionc' value is zeroed then given its member, which no constant spells
+    if (node->vtype && itypeGetTypeDcl(node->vtype)->tag == StructTag && ((StructNode*)itypeGetTypeDcl(node->vtype))->isunionc)
+        return 0;
     for (nodesFor(node->args, cnt, nodesp)) {
         INode *arg = *nodesp;
         if (arg->tag == NamedValTag)
@@ -156,6 +159,20 @@ static INode *typeLitFieldFill(TypeCheckState *pstate, StructNode *strnode, Fiel
     return fill;
 }
 
+// The member a 'unionc' literal names: its one argument, `member: value`; else NULL
+static FieldDclNode *typeLitUnioncMember(Nodes *args, StructNode *strnode) {
+    if (args->used != 1 || nodesGet(args, 0)->tag != NamedValTag)
+        return NULL;
+    INode **nodesp;
+    uint32_t cnt;
+    for (nodelistFor(&strnode->fields, cnt, nodesp)) {
+        FieldDclNode *field = (FieldDclNode *)*nodesp;
+        if (typeLitGetName(args, 0, field->namesym))
+            return field;
+    }
+    return NULL;
+}
+
 // Reorder the literal's field values to the same order as the type's fields.
 // Also refuse a value for a private field where 'private' says the literal is
 // written outside the module that declares the type.
@@ -165,6 +182,22 @@ int typeLitStructReorder(TypeCheckState *pstate, FnCallNode *arrlit, StructNode 
     INode **nodesp;
     uint32_t cnt;
     uint32_t argi = 0;
+    // A 'unionc' is built from one member, named, and the value stays as written
+    if (strnode->isunionc) {
+        FieldDclNode *member = typeLitUnioncMember(arrlit->args, strnode);
+        if (member == NULL) {
+            errorMsgNode((INode*)arrlit, ErrorUnioncUse,
+                "'%s' is a 'unionc', a C-style union: it is built from one member, named, as '%s(member: value)'.",
+                &strnode->namesym->namestr, &strnode->namesym->namestr);
+            return 0;
+        }
+        if (!private && inodeIsPrivate((INode*)member)) {
+            errorMsgNode(nodesGet(arrlit->args, 0), ErrorNotPublic, "May not give a value to the private field %s from outside the module that declares %s.",
+                &member->namesym->namestr, &strnode->namesym->namestr);
+            return 0;
+        }
+        return 1;
+    }
     for (nodelistFor(&strnode->fields, cnt, nodesp)) {
         FieldDclNode *field = (FieldDclNode *)*nodesp;
         INode *dflt = NULL;
@@ -262,6 +295,11 @@ void typeLitStructCheck(TypeCheckState *pstate, FnCallNode *arrlit, StructNode *
     uint32_t argi = 0;
     for (nodelistFor(&strnode->fields, cnt, nodesp)) {
         FieldDclNode *field = (FieldDclNode *)*nodesp;
+        if (strnode->isunionc) {
+            if (!typeLitGetName(arrlit->args, 0, field->namesym))
+                continue;
+            argi = 0;
+        }
         INode **litval = &nodesGet(arrlit->args, argi);
         // A value given by name is coerced inside its NamedValNode: the coercion
         // must see the value itself, so a string literal borrows as an lval and
@@ -403,6 +441,8 @@ static int typeLitImplicitViable(StructNode *strnode, Nodes *args) {
     uint32_t argi = 0;
     INode **nodesp;
     uint32_t cnt;
+    if (strnode->isunionc)
+        return typeLitUnioncMember(args, strnode) != NULL;
     for (nodelistFor(&strnode->fields, cnt, nodesp)) {
         FieldDclNode *field = (FieldDclNode *)*nodesp;
         if (argi < args->used) {
@@ -889,13 +929,15 @@ int typeLitNewNamesRegionValue(INode *type) {
         && index->args->used > 0 && typeLitIsValueHead(index->objfn);
 }
 
-// 'new a[Node](1)', 'new a[mut, Node](1)': a construction whose head is a region
-// VALUE, an arena, then the type in brackets (WI type-expressions-gc-collections-
-// constructors, 30 Sep). It means 'a.alloc(Node(1))': the value is made as
-// any is and moved into the arena, and the construction is whatever that arena's
-// 'alloc' answers -- a scoped '&mut Node' of an Arena, a key '&'=a mut Node' of a
-// DynArena. The permission may be left out or written 'mut', which is what
-// 'alloc' lends.
+// 'new a[Node](1)', 'new a[mut, Node](1)', 'new a[imm, Node](1)': a construction
+// whose head is a region VALUE, then the type in brackets (WI type-expressions-
+// gc-collections-constructors, 30 Sep), with a permission before it if one is
+// written. It means 'a.alloc(Node(1))' -- or 'a.allocImm(Node(1))' for 'imm': the
+// value is made as any is and moved into the region, and the construction is
+// whatever that method answers -- a scoped '&mut Node' of an Arena, a key
+// '&'=a mut Node' of a DynArena. A region lends the permissions it declares a
+// method for, found by name: 'alloc' for 'mut', which is what a permission left
+// out means, and 'allocImm' for 'imm'. No other permission is read.
 //
 // The head must be a REGION VALUE (typeLitRegionField): a value whose type is a
 // struct whose first field is a '*MemRegion', the region things made in it
@@ -1001,9 +1043,10 @@ static int typeLitNewInRegion(TypeCheckState *pstate, FnCallNode **nodep, int ha
             "An allocation in an arena names the type it makes in brackets after the arena, with a permission before it if one is written: 'new a[Node](...)', 'new a[mut, Node](...)'.");
         return 1;
     }
-    if (perm && !(nameUseNames(perm, PermTag) && nameUseGetDcl((NameUseNode*)perm) == (INode*)mutPerm)) {
+    INode *permdcl = perm && nameUseNames(perm, PermTag) ? nameUseGetDcl((NameUseNode*)perm) : NULL;
+    if (perm && permdcl != (INode*)mutPerm && permdcl != (INode*)immPerm) {
         errorMsgNode(perm, ErrorRegionNew,
-            "An arena lends what it allocates mutably, so the permission of 'new a[perm, T](...)' is 'mut', or left out.");
+            "The permission of 'new a[perm, T](...)' is 'mut' or 'imm', the two a region may lend, or left out, which is 'mut'.");
         return 1;
     }
     if (nameUseNames(type, PermTag)) {
@@ -1011,7 +1054,20 @@ static int typeLitNewInRegion(TypeCheckState *pstate, FnCallNode **nodep, int ha
             "An allocation in an arena names the type it makes after the arena: 'new a[Node](...)'.");
         return 1;
     }
-    // 'a.alloc(T(args))'
+    // A region lends 'imm' when its type declares 'allocImm'. A head that failed
+    // to check is left to the call, which reports why
+    int isimm = permdcl == (INode*)immPerm;
+    if (isimm && regionfld) {
+        INode *regiondcl = itypeGetDerefTypeDcl(((IExpNode*)probe)->vtype);
+        INode *member = iNsTypeFindFnField((INsTypeNode*)regiondcl, allocImmMethodName);
+        if (member == NULL || member->tag == FieldDclTag) {
+            errorMsgNode(perm, ErrorRegionNew,
+                "%s lends what it allocates only 'mut': it declares no 'allocImm' method, so the permission of 'new a[perm, T](...)' is 'mut' there, or left out.",
+                itypeName(regiondcl));
+            return 1;
+        }
+    }
+    // 'a.alloc(T(args))', or 'a.allocImm(T(args))'
     FnCallNode *ctor = newFnCallLower((INode*)node, type, 0);
     ctor->flags |= FlagNew;
     ctor->args = node->args;
@@ -1030,7 +1086,7 @@ static int typeLitNewInRegion(TypeCheckState *pstate, FnCallNode **nodep, int ha
         ctor->methfld = (INode*)regionof;
     }
     FnCallNode *call = newFnCallLower((INode*)node, index->objfn, 1);
-    call->methfld = (INode*)newMemberUseNode(allocMethodName);
+    call->methfld = (INode*)newMemberUseNode(isimm ? allocImmMethodName : allocMethodName);
     inodeLexCopy(call->methfld, (INode*)node);
     nodesAdd(&call->args, (INode*)ctor);
     *((INode**)nodep) = (INode*)call;

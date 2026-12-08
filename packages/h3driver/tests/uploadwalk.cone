@@ -199,9 +199,9 @@ actor Acceptor {
   pub async fn open(self, cfg: ServerConfig, ports: Sender[u16]) {
     let r = await actorhttp.listen(SocketAddr.localhost(0u16), cfg);
     var res = r;
-    match &mut res {
-      case var &mut Ok(ok) {server <-> *ok;}
-      case let &mut Err(e) {printStr("listen failed\n"); libc.exit(1i32);}
+    match &uni res {
+      case var &uni Ok(ok) {server <-> *ok;}
+      case let &uni Err(e) {printStr("listen failed\n"); libc.exit(1i32);}
     }
     ports.send(server.port());
   }
@@ -266,7 +266,7 @@ fn waitFor(c: &Atomic[u64], n: u64) bool {
   c.load() >= n
 }
 
-fn take(rx: &mut Receiver[u64]) u64 {
+fn take(rx: &uni Receiver[u64]) u64 {
   match rx.recvTimeout(Duration.fromSeconds(60i64)) {
     case let Some(v) {return v;}
     case is None {printStr("TIMED OUT\n"); libc.exit(1i32);}
@@ -366,14 +366,14 @@ fn protocol(proto: u32) {
   printStr("  8 MiB, sized\n");
   reset();
   maker.start(fetcher, urlOf(port, "/sink"), 8388608u64, whole, true, dtx.clone());
-  _ = take(&mut drx);
+  _ = take(&uni drx);
   _ = waitFor(&tally.dropped, 1u64);
   counts();
 
   printStr("  8 MiB, unsized\n");
   reset();
   maker.start(fetcher, urlOf(port, "/sink"), 8388608u64, whole, false, dtx.clone());
-  _ = take(&mut drx);
+  _ = take(&uni drx);
   _ = waitFor(&tally.dropped, 1u64);
   counts();
 
@@ -387,14 +387,14 @@ fn protocol(proto: u32) {
   let held = lent();
   said("the generator was stepped only while there was room", made > 0u64 && made < 16777216u64);
   said("what the pool lends stayed bounded", held < before + bound);
-  _ = take(&mut drx);
+  _ = take(&uni drx);
   _ = waitFor(&tally.dropped, 1u64);
   counts();
 
   printStr("  a server that reads 1 MiB and refuses the rest\n");
   reset();
   maker.start(fetcher, urlOf(port, "/refuse"), 33554432u64, whole, true, dtx.clone());
-  _ = take(&mut drx);
+  _ = take(&uni drx);
   said("the generator was dropped", waitFor(&tally.dropped, 1u64));
   // (over HTTP/1.1 the server reads 256 KiB past its answer and closes, and the client, reading while it sends, sees
   // the answer at once: row 1120)
@@ -405,12 +405,12 @@ fn protocol(proto: u32) {
   printUInt(tally.failed.load());
   printStr("\n");
   fetcher.get(urlOf(port, "/ok"), dtx.clone());
-  said("then a request is served", take(&mut drx) == 200u64);
+  said("then a request is served", take(&uni drx) == 200u64);
 
   printStr("  an Err from the generator after 1 MiB\n");
   reset();
   maker.start(fetcher, urlOf(port, "/sink"), 8388608u64, fails, false, dtx.clone());
-  _ = take(&mut drx);
+  _ = take(&uni drx);
   _ = waitFor(&tally.broken, 1u64);
   _ = waitFor(&tally.dropped, 1u64);
   said("the server found it broken, never whole", tally.broken.load() == 1u64 && tally.whole.load() == 0u64);
@@ -422,12 +422,12 @@ fn protocol(proto: u32) {
   printUInt(tally.dropped.load());
   printStr("\n");
   fetcher.get(urlOf(port, "/ok"), dtx.clone());
-  said("then a request is served", take(&mut drx) == 200u64);
+  said("then a request is served", take(&uni drx) == 200u64);
 
   printStr("  the walker cut when the generator ends, after 1 MiB\n");
   reset();
   maker.start(fetcher, urlOf(port, "/sink"), 8388608u64, cuts, false, dtx.clone());
-  _ = take(&mut drx);
+  _ = take(&uni drx);
   _ = waitFor(&tally.dropped, 1u64);
   let limit = Instant.now() + Duration.fromMillis(10000i64);
   while tally.broken.load() + tally.whole.load() == 0u64 && Instant.now() < limit {thread.sleep(Duration.fromMillis(2i64));}
@@ -440,7 +440,7 @@ fn protocol(proto: u32) {
   printUInt(tally.dropped.load());
   printStr("\n");
   fetcher.get(urlOf(port, "/ok"), dtx.clone());
-  said("then a request is served", take(&mut drx) == 200u64);
+  said("then a request is served", take(&uni drx) == 200u64);
 
   said("every response over the protocol asked", tally.wrongProto.load() == 0u64);
   acceptor.stop();

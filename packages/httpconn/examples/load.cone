@@ -57,7 +57,7 @@ const tokReq = 0x30000000u64;         // a request's: + its connection's number
 fn privateBytes() u64 {
   #if #os == .windows {
     var c = Array[usize, 10]() <- fill 0usize;
-    let p = &mut c as *u8;
+    let p = &uni c as *u8;
     *(p as *u32) = 80u32;
     K32GetProcessMemoryInfo(GetCurrentProcess(), p, 80u32);
     u64.from(c[9usize])
@@ -91,7 +91,7 @@ fn dataBytes() u64 {
 }
 
 // Answer a server's request: 200 and 64 bytes
-fn answer(drv: &mut Driver, e: &mut Event) {
+fn answer(drv: &uni Driver, e: &uni Event) {
   drv.respond(e.req, ResponseHead.make(200u16), BodyLength.sized(64u64));
   var b = IoBuf(64usize);
   b.setLen(64usize);
@@ -100,7 +100,7 @@ fn answer(drv: &mut Driver, e: &mut Event) {
 }
 
 // The listening driver's port
-fn listenOn(drv: &mut Driver, lp: &mut Loop) u16 {
+fn listenOn(drv: &uni Driver, lp: &uni Loop) u16 {
   var port = 0u16;
   match drv.listen(lp, SocketAddr.localhost(0u16), Sink.Here(tokServer)) {
     case let Ok(r) {
@@ -127,14 +127,14 @@ struct ConnectFails {
   pub fn none() ConnectFails {ConnectFails(0u64, 0u32)}
 
   // Counts e if it is a connection's Closed because its connect failed
-  pub fn see(self: &mut, e: &Event) bool {
+  pub fn see(self: &uni, e: &Event) bool {
     if e.kind != EventKind.Closed || e.clean || e.failure.stage != Stage.Connect {return false;}
     if count == 0u64 {code = e.failure.code;}
     count = count + 1u64;
     true
   }
 
-  pub fn add(self: &mut, o: &ConnectFails) {
+  pub fn add(self: &uni, o: &ConnectFails) {
     if count == 0u64 {code = o.code;}
     count = count + o.count;
   }
@@ -166,7 +166,7 @@ struct Run {
   pub fails: ConnectFails;
 }
 
-fn clients(drv: &mut Driver, lp: &mut Loop, port: u16, conns: u64, perConn: u64, serveHere: bool) Run {
+fn clients(drv: &uni Driver, lp: &uni Loop, port: u16, conns: u64, perConn: u64, serveHere: bool) Run {
   var run = Run(conns, perConn, Histogram.make(), 0u64, 0u64, Duration.zero(), ConnectFails.none());
   var cs = List[ConnId]();
   var made = List[u64]();
@@ -206,7 +206,7 @@ fn clients(drv: &mut Driver, lp: &mut Loop, port: u16, conns: u64, perConn: u64,
     drv.poll(lp, forever(), &uni events);
     var j = 0usize;
     while j < events.len() {
-      let e = &mut events[j];
+      let e = &uni events.viewUni()[j];
       j = j + 1usize;
       if e.token == tokServer {
         if serveHere && e.kind == EventKind.Request {answer(drv, e);}
@@ -285,23 +285,23 @@ struct ServerArgs {
 fn serve(a: ServerArgs) u64 {
   var lp = Loop.mustMake();
   var drv = Driver.make(Config.make());
-  a.portTx.send(listenOn(&mut drv, &mut lp));
+  a.portTx.send(listenOn(&uni drv, &uni lp));
   var events = List[Event]();
   var served = 0u64;
   while !a.stop.load() {
-    drv.poll(&mut lp, Instant.now() + Duration.fromMillis(50i64), &uni events);
+    drv.poll(&uni lp, Instant.now() + Duration.fromMillis(50i64), &uni events);
     var j = 0usize;
     while j < events.len() {
-      let e = &mut events[j];
+      let e = &uni events.viewUni()[j];
       if e.kind == EventKind.Request {
-        answer(&mut drv, e);
+        answer(&uni drv, e);
         served = served + 1u64;
       }
       j = j + 1usize;
     }
     events.clear();
   }
-  drv.abortAll(&mut lp);
+  drv.abortAll(&uni lp);
   served
 }
 
@@ -319,11 +319,11 @@ fn idleMemory(n: u64, readyIdle: bool) {
   cfg.idleRecvReady = readyIdle;
   cfg.acceptDepth = 64u32;
   var drv = Driver.make(cfg);
-  let port = listenOn(&mut drv, &mut lp);
+  let port = listenOn(&uni drv, &uni lp);
   // Warm: the tables and the pool's first blocks
   var fails = ConnectFails.none();
   {
-    var w = clients(&mut drv, &mut lp, port, 64u64, 1u64, true);
+    var w = clients(&uni drv, &uni lp, port, 64u64, 1u64, true);
     fails.add(&w.fails);
   }
   trim();
@@ -341,17 +341,17 @@ fn idleMemory(n: u64, readyIdle: bool) {
   while dones + failed < n {
     if u64.from(cs.len()) < n && u64.from(cs.len()) < connected + closed + 64u64 {
       let k = u64.from(cs.len());
-      let c = drv.connect(&mut lp, "127.0.0.1", port, Sink.Here(tokConn + k));
-      drv.request(&mut lp, c, RequestHead.get("/x", "127.0.0.1"), BodyLength(), Sink.Here(tokReq + k));
+      let c = drv.connect(&uni lp, "127.0.0.1", port, Sink.Here(tokConn + k));
+      drv.request(&uni lp, c, RequestHead.get("/x", "127.0.0.1"), BodyLength(), Sink.Here(tokReq + k));
       cs.push(c);
       continue;
     }
-    drv.poll(&mut lp, forever(), &uni events);
+    drv.poll(&uni lp, forever(), &uni events);
     var j = 0usize;
     while j < events.len() {
-      let e = &mut events[j];
+      let e = &uni events.viewUni()[j];
       j = j + 1usize;
-      if e.token == tokServer && e.kind == EventKind.Request {answer(&mut drv, e);}
+      if e.token == tokServer && e.kind == EventKind.Request {answer(&uni drv, e);}
       else if e.kind == EventKind.Data {drv.release(e.req, e.buf.len());}
       else if e.kind == EventKind.Connected {connected = connected + 1u64;}
       else if e.token >= tokConn && e.token < tokReq && e.kind == EventKind.Closed {
@@ -366,7 +366,7 @@ fn idleMemory(n: u64, readyIdle: bool) {
   // Settle: every connection idle at both ends
   let settle = Instant.now() + Duration.fromMillis(200i64);
   while Instant.now() < settle {
-    drv.poll(&mut lp, settle, &uni events);
+    drv.poll(&uni lp, settle, &uni events);
     events.clear();
   }
   trim();
@@ -400,8 +400,8 @@ fn idleMemory(n: u64, readyIdle: bool) {
   printStr(" KiB: ");
   printUInt(u64.from(heldAfter - heldBefore) / per);
   printStr(" bytes a connection\n");
-  drv.abortAll(&mut lp);
-  drv.pump(&mut lp, &uni events);
+  drv.abortAll(&uni lp);
+  drv.pump(&uni lp, &uni events);
 }
 
 fn main() {
@@ -411,12 +411,12 @@ fn main() {
     var cfg = Config.make();
     cfg.acceptDepth = 64u32;
     var drv = Driver.make(cfg);
-    let port = listenOn(&mut drv, &mut lp);
-    let r1 = clients(&mut drv, &mut lp, port, 1u64, 10000u64, true);
+    let port = listenOn(&uni drv, &uni lp);
+    let r1 = clients(&uni drv, &uni lp, port, 1u64, 10000u64, true);
     report("one thread", &r1);
-    let r2 = clients(&mut drv, &mut lp, port, 256u64, 200u64, true);
+    let r2 = clients(&uni drv, &uni lp, port, 256u64, 200u64, true);
     report("one thread", &r2);
-    let r3 = clients(&mut drv, &mut lp, port, 1000u64, 50u64, true);
+    let r3 = clients(&uni drv, &uni lp, port, 1000u64, 50u64, true);
     report("one thread", &r3);
   }
   // 1b. Two threads: the server's own
@@ -433,11 +433,11 @@ fn main() {
     }
     var lp = Loop.mustMake();
     var drv = Driver.make(Config.make());
-    let r1 = clients(&mut drv, &mut lp, port, 1u64, 10000u64, false);
+    let r1 = clients(&uni drv, &uni lp, port, 1u64, 10000u64, false);
     report("two threads", &r1);
-    let r2 = clients(&mut drv, &mut lp, port, 256u64, 200u64, false);
+    let r2 = clients(&uni drv, &uni lp, port, 256u64, 200u64, false);
     report("two threads", &r2);
-    let r3 = clients(&mut drv, &mut lp, port, 1000u64, 50u64, false);
+    let r3 = clients(&uni drv, &uni lp, port, 1000u64, 50u64, false);
     report("two threads", &r3);
     stop.store(true);
     server.join();
