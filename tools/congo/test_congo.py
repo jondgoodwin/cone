@@ -2100,6 +2100,30 @@ class Testing(unittest.TestCase):
         build = pkg / "build" / "debug" / "tests"
         self.assertTrue((build / "doubles" / f"doubles{congo.EXE_EXT}").is_file())
 
+    def test_clean_passed_deletes_what_passed_and_keeps_what_failed(self):
+        pkg = self.counter(self.root)
+        tests = pkg / "build" / "debug" / "tests"
+        examples = pkg / "build" / "debug" / "examples"
+        # Without the switch, every folder stays
+        plain = self.congo("test", cwd=pkg, ok=False)
+        for folder in (tests / "doubles", tests / "wrong", tests / "status", examples / "show"):
+            self.assertTrue(folder.is_dir(), folder)
+        run = self.congo("test", "--clean-passed", cwd=pkg, ok=False)
+        # The result is the same with it as without
+        self.assertEqual((run.returncode, plain.returncode), (1, 1), run.stdout + run.stderr)
+        self.assertIn("test doubles ... ok", run.stdout)
+        self.assertIn("test wrong ... FAILED", run.stdout)
+        self.assertFalse((tests / "doubles").exists())
+        self.assertFalse((tests / "status").exists())
+        self.assertFalse((examples / "show").exists())
+        self.assertTrue((tests / "wrong" / f"wrong{congo.EXE_EXT}").is_file())
+        self.assertTrue((examples / "broken").is_dir())
+        # With --no-run, what built is deleted ('wrong' builds)
+        self.congo("test", "--no-run", "--clean-passed", cwd=pkg, ok=False)
+        self.assertFalse((tests / "wrong").exists())
+        self.assertFalse((examples / "show").exists())
+        self.assertTrue((examples / "broken").is_dir())
+
     def test_a_test_has_expected_files_of_its_own_for_a_host(self):
         # tests/<name>.<host>.out (and .err) is compared in place of
         # tests/<name>.out where it exists for the running host, as the
@@ -4786,6 +4810,9 @@ class ConeCongoParity(unittest.TestCase):
     test_a_test_program_is_compiled_only_when_it_changes = (
         BuildCache.test_a_test_program_is_compiled_only_when_it_changes)
     test_a_test_that_skips_itself = Testing.test_a_test_that_skips_itself
+    counter = Testing.counter
+    test_clean_passed_deletes_what_passed_and_keeps_what_failed = (
+        Testing.test_clean_passed_deletes_what_passed_and_keeps_what_failed)
 
 
 @unittest.skipUnless(IS_WINDOWS, "vcvars64.bat is Visual Studio's, on Windows")

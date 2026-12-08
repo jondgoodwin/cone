@@ -21,6 +21,7 @@ congo run --example        list this package's examples
 congo run -- a b           arguments after '--' go to the program
 congo test                 build the package, run its tests, build its examples
 congo test vec             only the tests and examples with 'vec' in their name
+congo test --clean-passed  delete each passed test's and example's build folder
 congo test --bless         write a new test's expected output from a run
 congo update               bring an installed Cone to the newest release ("Updating an installed Cone")
 congo update --check       say what is installed and what is newest, and change nothing
