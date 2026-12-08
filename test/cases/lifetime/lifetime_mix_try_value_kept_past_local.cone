@@ -1,0 +1,41 @@
+// A 'try' block whose value is used: a borrow of its own local in the success
+// outlives the local, where a statement would have discarded it
+// (lifetime_mix_ok_try_value_discarded).
+//
+// Verdict: refuse, ErrorFrozen at the variable.
+
+mod lifetime_mix_try_value_kept_past_local;
+
+import stdio use *;
+
+fn r(n: i32) Result[i32, i32] { Ok(n) }
+
+fn held() {
+  let x = try {
+    var a = r(1i32)?; //~ ErrorFrozen
+    &a
+  };
+  match x {
+    case let Ok(v) { print <- *v, "\n"; }
+    case let Err(e) { print <- e, "\n"; }
+  }
+}
+
+// Discarded, but dropping the value runs a finalizer that reads the borrow,
+// after the local has ended
+struct Reads {
+  r: &i32;
+  fn final(self: &uni) { print <- *self.r, "\n"; }
+}
+
+fn dropped() {
+  try { //~ WarnDiscard
+    var a = r(1i32)?; //~ ErrorFrozen
+    Reads(&a)
+  };
+}
+
+fn main() {
+  held();
+  dropped();
+}
