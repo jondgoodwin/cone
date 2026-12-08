@@ -378,6 +378,13 @@ int parseIsTypeStart();
 INode *parseTypeReq(ParseState *parse, char *after);
 // A type's name: a name, a path through namespaces, or a generic's instance
 INode *parseTypeName(ParseState *parse);
+// A trait's brackets take 'Name = Type', an associated type's equality, after
+// the positional arguments
+int parseIsAssocEq();
+INode *parseAssocEq(ParseState *parse);
+// Add an argument of a bracketed list, refusing a positional one after an
+// equality. 'named' is set once an equality has been added
+void parseAddTypeArg(Nodes **args, INode *arg, int *named);
 // 'alias Name = target;'
 AliasDclNode *parseAlias(ParseState *parse);
 
