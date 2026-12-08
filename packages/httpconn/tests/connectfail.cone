@@ -45,7 +45,7 @@ struct Seen {
 fn blank() Seen {Seen(0u32, false, Stage.Closed, 0u32, false, 0u32, EventKind.Writable, false, String())}
 
 // A connect to port, its request; polled until both have ended, or 8 s
-fn attempt(drv: &mut Driver, lp: &mut Loop, port: u16) Seen {
+fn attempt(drv: &uni Driver, lp: &uni Loop, port: u16) Seen {
   var s = blank();
   let c = drv.connect(lp, "127.0.0.1", port, Sink.Here(1u64));
   drv.request(lp, c, RequestHead.get("/x", "127.0.0.1"), BodyLength(), Sink.Here(2u64));
@@ -55,7 +55,7 @@ fn attempt(drv: &mut Driver, lp: &mut Loop, port: u16) Seen {
     drv.poll(lp, limit, &uni events);
     var k = 0usize;
     while k < events.len() {
-      let e = &mut events[k];
+      let e = &uni events[k];
       k = k + 1usize;
       if e.token == tokServer {
         if e.kind == EventKind.Request {
@@ -118,7 +118,7 @@ fn main() i32 {
     require(dead != 0u16, "a free port");
 
     // 1. Port 0
-    let s1 = attempt(&mut drv, &mut lp, 0u16);
+    let s1 = attempt(&uni drv, &uni lp, 0u16);
     expect(!s1.connected, "1: port 0: never Connected");
     expectUInt(u64.from(s1.closes), 1u64, "1: ...one Closed");
     expect(!s1.clean && s1.stage == Stage.Connect && s1.code != 0u32, "1: ...not clean, at Connect, with the OS's error");
@@ -126,7 +126,7 @@ fn main() i32 {
     expect(s1.ending ==EventKind.Failed && s1.unsent, "1: ...Failed, unsent");
 
     // 2. Nobody listening
-    let s2 = attempt(&mut drv, &mut lp, dead);
+    let s2 = attempt(&uni drv, &uni lp, dead);
     expect(!s2.connected, "2: nobody listening: never Connected");
     expectUInt(u64.from(s2.closes), 1u64, "2: ...one Closed");
     expect(!s2.clean && s2.stage == Stage.Connect && s2.code != 0u32, "2: ...not clean, at Connect, with the OS's error");
@@ -138,7 +138,7 @@ fn main() i32 {
 
     // 3. The driver goes on
     var port = 0u16;
-    match drv.listen(&mut lp, SocketAddr.localhost(0u16), Sink.Here(tokServer)) {
+    match drv.listen(&uni lp, SocketAddr.localhost(0u16), Sink.Here(tokServer)) {
       case let Ok(l) {
         match drv.localAddr(&lp, l) {
           case let Ok(a) {port = a.port();}
@@ -148,7 +148,7 @@ fn main() i32 {
       case let Err(e) {}
     }
     require(port != 0u16, "3: a listener");
-    let s3 = attempt(&mut drv, &mut lp, port);
+    let s3 = attempt(&uni drv, &uni lp, port);
     expect(s3.connected && s3.ending ==EventKind.Done, "3: a connection after them: Connected, its request Done");
 
     // 4. Names that name nothing
@@ -168,9 +168,9 @@ fn main() i32 {
     let st = drv.stats();
     expectUInt(st.connects, 3u64, "three connects asked for");
     expectUInt(st.connected, 1u64, "...one connected");
-    drv.abortAll(&mut lp);
+    drv.abortAll(&uni lp);
     var events = List[Event]();
-    drv.pump(&mut lp, &uni events);
+    drv.pump(&uni lp, &uni events);
   }
   done()
 }

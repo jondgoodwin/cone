@@ -92,7 +92,7 @@ fn server() Srv {
     totals: List[u64]())
 }
 
-fn listen(sv: &mut Srv, lp: &mut Loop) u16 {
+fn listen(sv: &uni Srv, lp: &uni Loop) u16 {
   var port = 0u16;
   match sv.drv.listen(lp, SocketAddr.localhost(0u16), httpconn.Sink.Here(tokSrv)) {
     case let Ok(r) {
@@ -106,7 +106,7 @@ fn listen(sv: &mut Srv, lp: &mut Loop) u16 {
   port
 }
 
-fn reply(sv: &mut Srv, req: httpconn.ReqId, head: bool, status: u16, location: &Array[u8], body: &Array[u8]) {
+fn reply(sv: &uni Srv, req: httpconn.ReqId, head: bool, status: u16, location: &Array[u8], body: &Array[u8]) {
   var h = ResponseHead.make(status);
   if location.len > 0usize {h.headers.add("Location", location);}
   sv.drv.respond(req, h, BodyLength.sized(u64.from(body.len)));
@@ -121,7 +121,7 @@ fn reply(sv: &mut Srv, req: httpconn.ReqId, head: bool, status: u16, location: &
 fn number(s: &str) u64 { u64.parse(s) || 0u64 }
 
 // Stream j's next pieces, as many as the connection takes now
-fn pumpStream(sv: &mut Srv, j: usize) {
+fn pumpStream(sv: &uni Srv, j: usize) {
   let req = *sv.streams[j];
   while *sv.sent[j] < *sv.totals[j] {
     let at = *sv.sent[j];
@@ -144,7 +144,7 @@ fn pumpStream(sv: &mut Srv, j: usize) {
   dropStream(sv, j);
 }
 
-fn dropStream(sv: &mut Srv, j: usize) {
+fn dropStream(sv: &uni Srv, j: usize) {
   let last = sv.streams.len() - 1usize;
   sv.streams.swap(j, last);
   sv.sent.swap(j, last);
@@ -164,7 +164,7 @@ fn findStream(sv: &Srv, req: httpconn.ReqId) usize {
 }
 
 // The answer to request k, read whole
-fn answer(sv: &mut Srv, lp: &mut Loop, k: usize) {
+fn answer(sv: &uni Srv, lp: &uni Loop, k: usize) {
   let req = *sv.reqs[k];
   let full = sv.targets[k].clone();
   let t = full.view();
@@ -216,7 +216,8 @@ fn answer(sv: &mut Srv, lp: &mut Loop, k: usize) {
     sv.streams.push(req);
     sv.sent.push(0u64);
     sv.totals.push(n);
-    pumpStream(sv, sv.streams.len() - 1usize);
+    let last = sv.streams.len() - 1usize;
+    pumpStream(sv, last);
   } else if path == "/stall" {
     sv.drv.respond(req, ResponseHead.make(200u16), BodyLength.sized(1048576u64));
     var b = IoBuf(65536usize);
@@ -239,7 +240,7 @@ fn findReq(sv: &Srv, req: httpconn.ReqId) usize {
   sv.reqs.len()
 }
 
-fn forget(sv: &mut Srv, k: usize) {
+fn forget(sv: &uni Srv, k: usize) {
   let last = sv.reqs.len() - 1usize;
   sv.reqs.swap(k, last);
   sv.conns.swap(k, last);
@@ -264,7 +265,7 @@ fn fieldOr(h: &HttpHeaders, name: &str) String {
   }
 }
 
-fn serve(sv: &mut Srv, lp: &mut Loop, e: &mut httpconn.Event) {
+fn serve(sv: &uni Srv, lp: &uni Loop, e: &uni httpconn.Event) {
   let kind = e.kind;
   if kind == httpconn.EventKind.Accepted {
     sv.accepted = sv.accepted + 1u64;
@@ -284,7 +285,7 @@ fn serve(sv: &mut Srv, lp: &mut Loop, e: &mut httpconn.Event) {
     sv.cookies.push(fieldOr(&e.request.headers, "Cookie"));
   } else if kind == httpconn.EventKind.Data {
     let k = findReq(sv, e.req);
-    if k < sv.reqs.len() {(&mut sv.bodies[k]).appendBytes(e.buf.view());}
+    if k < sv.reqs.len() {(&uni sv.bodies[k]).appendBytes(e.buf.view());}
     sv.drv.release(e.req, e.buf.len());
   } else if kind == httpconn.EventKind.End {
     let k = findReq(sv, e.req);
@@ -302,7 +303,7 @@ fn serve(sv: &mut Srv, lp: &mut Loop, e: &mut httpconn.Event) {
 
 // One turn of the loop: the client's completions to it, the server's to
 // its driver; the server's events answered; the client's appended to out
-fn step(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, out: &uni List[Event], until: Instant) {
+fn step(cl: &uni Client, sv: &uni Srv, lp: &uni Loop, out: &uni List[Event], until: Instant) {
   var sevs = List[httpconn.Event]();
   cl.pump(lp, out);
   sv.drv.pump(lp, &uni sevs);
@@ -313,10 +314,10 @@ fn step(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, out: &uni List[Event], unt
   if b < limit {limit = b;}
   if out.len() > 0usize || sevs.len() > 0usize {limit = Instant();}
   var comps = List[Completion]();
-  lp.poll(limit, &mut comps);
+  lp.poll(limit, &uni comps);
   var k = 0usize;
   while k < comps.len() {
-    let c = &mut comps[k];
+    let c = &uni comps[k];
     if !cl.complete(lp, c) {sv.drv.complete(lp, c);}
     k = k + 1usize;
   }
@@ -324,14 +325,14 @@ fn step(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, out: &uni List[Event], unt
   sv.drv.pump(lp, &uni sevs);
   k = 0usize;
   while k < sevs.len() {
-    serve(sv, lp, &mut sevs[k]);
+    serve(sv, lp, &uni sevs.viewUni()[k]);
     k = k + 1usize;
   }
   cl.pump(lp, out);
 }
 
 // The server's every connection reset, and its buffers home
-fn stopServer(sv: &mut Srv, lp: &mut Loop) {
+fn stopServer(sv: &uni Srv, lp: &uni Loop) {
   sv.drv.abortAll(lp);
   var sevs = List[httpconn.Event]();
   sv.drv.pump(lp, &uni sevs);
@@ -365,7 +366,7 @@ fn seen() Seen {
     last: EventKind.Done, failure: String(), stage: Stage.Url, timing: Timing.zero())
 }
 
-fn note(cl: &mut Client, s: &mut Seen, e: &mut Event) {
+fn note(cl: &uni Client, s: &uni Seen, e: &uni Event) {
   let n = String() <- toDebug(&e.kind);
   s.kinds.appendByte(n.view()[0usize]);
   if e.kind == EventKind.Response {
@@ -386,7 +387,7 @@ fn note(cl: &mut Client, s: &mut Seen, e: &mut Event) {
 }
 
 // Drive until fetch id has its final answer, its events noted in s
-fn finishOf(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, id: FetchId, s: &mut Seen) {
+fn finishOf(cl: &uni Client, sv: &uni Srv, lp: &uni Loop, id: FetchId, s: &uni Seen) {
   var out = List[Event]();
   let giveUp = Instant.now() + Duration.fromSeconds(10i64);
   let before = s.finals;
@@ -394,7 +395,7 @@ fn finishOf(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, id: FetchId, s: &mut S
     step(cl, sv, lp, &uni out, giveUp);
     var k = 0usize;
     while k < out.len() {
-      let e = &mut out[k];
+      let e = &uni out.viewUni()[k];
       if e.id == id {note(cl, s, e);}
       k = k + 1usize;
     }
@@ -404,22 +405,22 @@ fn finishOf(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, id: FetchId, s: &mut S
 }
 
 // A request sent and driven to its final answer: what was seen
-fn fetchSeen(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, r: Request) Seen {
+fn fetchSeen(cl: &uni Client, sv: &uni Srv, lp: &uni Loop, r: Request) Seen {
   var s = seen();
   let id = cl.send(lp, r, Sink.Here(1u64));
-  finishOf(cl, sv, lp, id, &mut s);
+  finishOf(cl, sv, lp, id, &uni s);
   s
 }
 
 // Drive for a while
-fn idleFor(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, d: Duration) {
+fn idleFor(cl: &uni Client, sv: &uni Srv, lp: &uni Loop, d: Duration) {
   var out = List[Event]();
   let until = Instant.now() + d;
   while Instant.now() < until {
     step(cl, sv, lp, &uni out, until);
     var k = 0usize;
     while k < out.len() {
-      let e = &mut out[k];
+      let e = &uni out[k];
       if e.kind == EventKind.Data {cl.release(e.id, e.buf.len());}
       k = k + 1usize;
     }
@@ -476,7 +477,7 @@ fn tileUrl(port: u16, t: u32) String {
 }
 
 // Ask for tile t, of region r
-fn want(tr: &mut Tier, cl: &mut Client, lp: &mut Loop, port: u16, t: u32, intent: Intent, score: i64, frameEnd: Instant) {
+fn want(tr: &uni Tier, cl: &uni Client, lp: &uni Loop, port: u16, t: u32, intent: Intent, score: i64, frameEnd: Instant) {
   let r = t % regions;
   var req = Request.get(tileUrl(port, t).view());
   req.intent = intent;
@@ -495,12 +496,12 @@ fn want(tr: &mut Tier, cl: &mut Client, lp: &mut Loop, port: u16, t: u32, intent
 }
 
 // The frame's arrival phase: what came, within the budget
-fn arrivals(tr: &mut Tier, cl: &mut Client, sv: &mut Srv, lp: &mut Loop, budget: Duration) {
+fn arrivals(tr: &uni Tier, cl: &uni Client, sv: &uni Srv, lp: &uni Loop, budget: Duration) {
   var out = List[Event]();
   step(cl, sv, lp, &uni out, Instant.now() + budget);
   var k = 0usize;
   while k < out.len() {
-    let e = &mut out[k];
+    let e = &uni out[k];
     k = k + 1usize;
     let t = usize.from(e.token);
     if *tr.finals[t] > 0u32 {
@@ -508,7 +509,7 @@ fn arrivals(tr: &mut Tier, cl: &mut Client, sv: &mut Srv, lp: &mut Loop, budget:
       continue;
     }
     if e.kind == EventKind.Data {
-      (&mut tr.bodies[t]).appendBytes(e.buf.view());
+      (&uni tr.bodies[t]).appendBytes(e.buf.view());
       cl.release(e.id, e.buf.len());
     } else if e.isTerminal() {
       tr.finals.set(t, *tr.finals[t] + 1u32);
@@ -580,7 +581,7 @@ fn orderSince(sv: &Srv, from: usize) String {
 
 // One run of the tier over a client with 'conns' connections to the
 // origin: what it checked
-fn run(lp: &mut Loop, sv: &mut Srv, port: u16, conns: u32, exactOrder: bool) {
+fn run(lp: &uni Loop, sv: &uni Srv, port: u16, conns: u32, exactOrder: bool) {
   var cfg = Config.make();
   cfg.maxPerOrigin = conns;
   var cl = Client.make(cfg);
@@ -591,7 +592,7 @@ fn run(lp: &mut Loop, sv: &mut Srv, port: u16, conns: u32, exactOrder: bool) {
   // The frame's wants
   var t = 0u32;
   while t < tiles {
-    want(&mut tr, &mut cl, lp, port, t, intentOf(t), errorOf(t), frameEnd);
+    want(&uni tr, &uni cl, lp, port, t, intentOf(t), errorOf(t), frameEnd);
     t = t + 1u32;
   }
   // The camera moves before any is sent: region 3 is stale, cancelled by
@@ -619,15 +620,15 @@ fn run(lp: &mut Loop, sv: &mut Srv, port: u16, conns: u32, exactOrder: bool) {
   expect(cl.cancel(lp, *tr.ids[13usize]), "tile 13 superseded: cancelled");
   skip.push(12u32);
   skip.push(13u32);
-  want(&mut tr, &mut cl, lp, port, tiles, Intent.Visible, errorOf(12u32) + 1i64, frameEnd);
-  want(&mut tr, &mut cl, lp, port, tiles + 1u32, Intent.Visible, errorOf(13u32) + 1i64, frameEnd);
+  want(&uni tr, &uni cl, lp, port, tiles, Intent.Visible, errorOf(12u32) + 1i64, frameEnd);
+  want(&uni tr, &uni cl, lp, port, tiles + 1u32, Intent.Visible, errorOf(13u32) + 1i64, frameEnd);
 
   // The frames, each draining what arrived within 2 ms
   let giveUp = Instant.now() + Duration.fromSeconds(20i64);
   while cl.live() > 0u32 && Instant.now() < giveUp {
-    arrivals(&mut tr, &mut cl, sv, lp, Duration.fromMillis(2i64));
+    arrivals(&uni tr, &uni cl, sv, lp, Duration.fromMillis(2i64));
   }
-  arrivals(&mut tr, &mut cl, sv, lp, Duration.fromMillis(2i64));
+  arrivals(&uni tr, &uni cl, sv, lp, Duration.fromMillis(2i64));
 
   // Every tile exactly one final answer, nothing after it
   var once = 0u32;
@@ -681,17 +682,17 @@ fn run(lp: &mut Loop, sv: &mut Srv, port: u16, conns: u32, exactOrder: bool) {
   expectUInt(s.fetches, s.done + s.failed + s.cancelled + s.timedOut, "stats: every fetch answered once");
   expect(s.queuedMax >= tiles - 10u32, "stats: they waited in the client, not on connections");
   cl.abortAll(lp);
-  idleFor(&mut cl, sv, lp, Duration.fromMillis(50i64));
+  idleFor(&uni cl, sv, lp, Duration.fromMillis(50i64));
 }
 
 fn main() i32 {
   var lp = Loop.mustMake();
   var sv = server();
-  let port = listen(&mut sv, &mut lp);
+  let port = listen(&uni sv, &uni lp);
   require(port != 0u16, "the mock origin listens");
-  run(&mut lp, &mut sv, port, 1u32, true);
-  run(&mut lp, &mut sv, port, 6u32, false);
-  stopServer(&mut sv, &mut lp);
+  run(&uni lp, &uni sv, port, 1u32, true);
+  run(&uni lp, &uni sv, port, 6u32, false);
+  stopServer(&uni sv, &uni lp);
   expectUInt(stats().lent, 0u64, "every buffer back in the pool");
   done()
 }

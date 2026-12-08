@@ -149,7 +149,7 @@ fn main() i32 {
   cpuBake.push(bakeParams());
   cpuBake.push(zeros(WORDS));
   cpuBake.push(zeros(VOXELS));
-  require(runTwin(&bakeKernel, &mut cpuBake, 4u32, 4u32, 4u32), "the bake's twin ran");
+  require(runTwin(&bakeKernel, &uni cpuBake, 4u32, 4u32, 4u32), "the bake's twin ran");
   var cpuScramble = List[List[u32]]();
   {
     let baked = cpuBake[1usize].view();
@@ -162,35 +162,35 @@ fn main() i32 {
     cpuScramble.push(copy);
   }
   cpuScramble.push(zeros(WORDS));
-  require(runTwin(&scrambleKernel, &mut cpuScramble, 256u32), "the scramble's twin ran");
+  require(runTwin(&scrambleKernel, &uni cpuScramble, 256u32), "the scramble's twin ran");
   let want = cpuScramble[1usize].view();
 
   var works = Works.make();
   var got = List[Completion]();
 
   // ---- 1. One job, two dispatches chained on the GPU, polled ----
-  var job = Job.make(&mut device);
-  let params = job.give(upload(&mut device, cpuBake[0usize].view()));
-  let baked = job.give(zeroed(&mut device, WORDS));
-  let hashes = job.give(zeroed(&mut device, VOXELS));
-  let scrambled = job.give(zeroed(&mut device, WORDS));
+  var job = Job.make(&uni device);
+  let params = job.give(upload(&uni device, cpuBake[0usize].view()));
+  let baked = job.give(zeroed(&uni device, WORDS));
+  let hashes = job.give(zeroed(&uni device, VOXELS));
+  let scrambled = job.give(zeroed(&uni device, WORDS));
   expectUInt(u64.from(baked), 1u64, "slots numbered in the order given");
-  expect(job.dispatch(&mut device, &bakeKernel, &[params, baked, hashes], 4u32, 4u32, 4u32), "the bake dispatched");
-  expect(job.dispatch(&mut device, &scrambleKernel, &[baked, scrambled], 256u32), "the scramble dispatched after it");
-  let back = job.readback(&mut device, scrambled);
+  expect(job.dispatch(&uni device, &bakeKernel, &[params, baked, hashes], 4u32, 4u32, 4u32), "the bake dispatched");
+  expect(job.dispatch(&uni device, &scrambleKernel, &[baked, scrambled], 256u32), "the scramble dispatched after it");
+  let back = job.readback(&uni device, scrambled);
   expectUInt(u64.from(back), 4u64, "the readback's buffer, a fifth slot");
-  let first = works.submit(&mut device, job, Target.Here(11u64));
-  expectUInt(u64.from(works.poll(&device, &mut got)), 0u64, "not complete while its frame is still recorded");
+  let first = works.submit(&uni device, job, Target.Here(11u64));
+  expectUInt(u64.from(works.poll(&device, &uni got)), 0u64, "not complete while its frame is still recorded");
   expectUInt(u64.from(works.inFlight()), 1u64, "one job in flight");
-  works.flush(&mut device);
+  works.flush(&uni device);
   var polls = 0u64;
   while got.len() == 0usize && polls < 1000000000u64 {
-    works.poll(&device, &mut got);          // a frame loop's poll, once a frame
+    works.poll(&device, &uni got);          // a frame loop's poll, once a frame
     polls = polls + 1u64;
   }
   require(got.len() == 1usize, "the first job's completion, found by polling");
   {
-    let c = &mut got[0usize];
+    let c = &uni got[0usize];
     expect(c.ticket == first, "its ticket");
     expectUInt(c.token, 11u64, "its token");
     expectBool(c.ok, true, "it ran");
@@ -209,30 +209,30 @@ fn main() i32 {
   expectBool(onGpu.isValid(), true, "the bake's output taken from the completion");
   expectUInt(onGpu.size, u64.from(WORDS) * 4u64, "the whole buffer");
   got.clear();
-  var second = Job.make(&mut device);
+  var second = Job.make(&uni device);
   let input = second.give(onGpu);
-  let output = second.give(zeroed(&mut device, WORDS));
-  second.dispatch(&mut device, &scrambleKernel, &[input, output], 256u32);
-  let back2 = second.readback(&mut device, output);
-  let ticket2 = works.submit(&mut device, second, Target.Here(22u64));
-  expectUInt(u64.from(works.waitFor(&mut device, ticket2, &mut got)), 1u64, "the second job, waited for");
+  let output = second.give(zeroed(&uni device, WORDS));
+  second.dispatch(&uni device, &scrambleKernel, &[input, output], 256u32);
+  let back2 = second.readback(&uni device, output);
+  let ticket2 = works.submit(&uni device, second, Target.Here(22u64));
+  expectUInt(u64.from(works.waitFor(&uni device, ticket2, &uni got)), 1u64, "the second job, waited for");
   {
-    let c = &mut got[0usize];
+    let c = &uni got[0usize];
     expect(c.ticket == ticket2 && c.token == 22u64 && c.ok, "its ticket and token, and it ran");
     expectUInt(differences(&c.words(back2), want), 0u64, "the same words, from a buffer that never left the GPU");
   }
   got.clear();
 
   // ---- 3. A refused job ----
-  var refused = Job.make(&mut device);
-  let only = refused.give(zeroed(&mut device, 4usize));
-  expectBool(refused.dispatch(&mut device, &bakeKernel, &[only], 1u32), false, "one slot for three bindings refused");
+  var refused = Job.make(&uni device);
+  let only = refused.give(zeroed(&uni device, 4usize));
+  expectBool(refused.dispatch(&uni device, &bakeKernel, &[only], 1u32), false, "one slot for three bindings refused");
   expectUInt(u64.from(refusals()), 1u64, "one refusal");
-  let ticket3 = works.submit(&mut device, refused, Target.Here(33u64));
-  expectUInt(u64.from(works.poll(&device, &mut got)), 0u64, "a refused job waits for its frame, as any job");
-  expectUInt(u64.from(works.waitFor(&mut device, ticket3, &mut got)), 1u64, "then completes");
+  let ticket3 = works.submit(&uni device, refused, Target.Here(33u64));
+  expectUInt(u64.from(works.poll(&device, &uni got)), 0u64, "a refused job waits for its frame, as any job");
+  expectUInt(u64.from(works.waitFor(&uni device, ticket3, &uni got)), 1u64, "then completes");
   {
-    let c = &mut got[0usize];
+    let c = &uni got[0usize];
     expect(c.ticket == ticket3 && c.token == 33u64, "its ticket and token");
     expectBool(c.ok, false, "not ok: it did not run");
     expectUInt(u64.from(c.count()), 1u64, "its buffer back");
@@ -249,19 +249,19 @@ fn main() i32 {
     smallWant.push(pcg((i * 2654435761u32) ^ i));
     i = i + 1u32;
   }
-  var a = Job.make(&mut device);
-  let aIn = a.give(upload(&mut device, small.view()));
-  let aOut = a.give(zeroed(&mut device, 64usize));
-  a.dispatch(&mut device, &scrambleKernel, &[aIn, aOut], 1u32);
-  let aBack = a.readback(&mut device, aOut);
-  works.submit(&mut device, a, Target.Here(41u64));
-  var b = Job.make(&mut device);
-  let bIn = b.give(upload(&mut device, small.view()));
-  let bOut = b.give(zeroed(&mut device, 64usize));
-  b.dispatch(&mut device, &scrambleKernel, &[bIn, bOut], 1u32);
-  b.readback(&mut device, bOut);
-  works.submit(&mut device, b, Target.Here(42u64));
-  expectUInt(u64.from(works.waitAll(&mut device, &mut got)), 2u64, "both jobs, waited for together");
+  var a = Job.make(&uni device);
+  let aIn = a.give(upload(&uni device, small.view()));
+  let aOut = a.give(zeroed(&uni device, 64usize));
+  a.dispatch(&uni device, &scrambleKernel, &[aIn, aOut], 1u32);
+  let aBack = a.readback(&uni device, aOut);
+  works.submit(&uni device, a, Target.Here(41u64));
+  var b = Job.make(&uni device);
+  let bIn = b.give(upload(&uni device, small.view()));
+  let bOut = b.give(zeroed(&uni device, 64usize));
+  b.dispatch(&uni device, &scrambleKernel, &[bIn, bOut], 1u32);
+  b.readback(&uni device, bOut);
+  works.submit(&uni device, b, Target.Here(42u64));
+  expectUInt(u64.from(works.waitAll(&uni device, &uni got)), 2u64, "both jobs, waited for together");
   expect(got.len() == 2usize && got[0usize].token == 41u64 && got[1usize].token == 42u64, "in the order submitted");
   expectUInt(differences(&got[0usize].words(aBack), smallWant.view()), 0u64, "the first's words");
   got.clear();

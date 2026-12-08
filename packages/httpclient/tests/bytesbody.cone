@@ -31,7 +31,7 @@ fn server(cfg: httpconn.Config) Srv {
   Srv(drv: httpconn.Driver.make(cfg), bytes: 0u64, sum: 0u64, h2: 0u64)
 }
 
-fn listen(sv: &mut Srv, lp: &mut Loop) u16 {
+fn listen(sv: &uni Srv, lp: &uni Loop) u16 {
   var port = 0u16;
   match sv.drv.listen(lp, SocketAddr.localhost(0u16), httpconn.Sink.Here(tokSrv)) {
     case let Ok(r) {
@@ -58,7 +58,7 @@ fn checksum(v: &Array[u8]) u64 {
   sum
 }
 
-fn serve(sv: &mut Srv, e: &mut httpconn.Event) {
+fn serve(sv: &uni Srv, e: &uni httpconn.Event) {
   let kind = e.kind;
   if kind == httpconn.EventKind.Request {
     sv.bytes = 0u64;
@@ -86,18 +86,18 @@ fn serve(sv: &mut Srv, e: &mut httpconn.Event) {
   }
 }
 
-fn serveAll(sv: &mut Srv, lp: &mut Loop) {
+fn serveAll(sv: &uni Srv, lp: &uni Loop) {
   var sevs = List[httpconn.Event]();
   sv.drv.pump(lp, &uni sevs);
   var k = 0usize;
   while k < sevs.len() {
-    serve(sv, &mut sevs[k]);
+    serve(sv, &uni sevs.viewUni()[k]);
     k = k + 1usize;
   }
 }
 
 // One turn of the loop for the client and the two servers (a: HTTP/1.1, b: HTTP/2 by prior knowledge)
-fn step(cl: &mut Client, a: &mut Srv, b: &mut Srv, lp: &mut Loop, out: &uni List[Event], until: Instant) {
+fn step(cl: &uni Client, a: &uni Srv, b: &uni Srv, lp: &uni Loop, out: &uni List[Event], until: Instant) {
   cl.pump(lp, out);
   serveAll(a, lp);
   serveAll(b, lp);
@@ -110,10 +110,10 @@ fn step(cl: &mut Client, a: &mut Srv, b: &mut Srv, lp: &mut Loop, out: &uni List
   if wb < limit {limit = wb;}
   if out.len() > 0usize {limit = Instant();}
   var comps = List[Completion]();
-  lp.poll(limit, &mut comps);
+  lp.poll(limit, &uni comps);
   var k = 0usize;
   while k < comps.len() {
-    let c = &mut comps[k];
+    let c = &uni comps[k];
     if !cl.complete(lp, c) {
       if !a.drv.complete(lp, c) {b.drv.complete(lp, c);}
     }
@@ -146,7 +146,7 @@ fn piece(at: u64, n: usize) IoBuf {
 }
 
 // POST body to port, driven to its answer: what the server said it read
-fn post(cl: &mut Client, a: &mut Srv, b: &mut Srv, lp: &mut Loop, port: u16, body: String) String {
+fn post(cl: &uni Client, a: &uni Srv, b: &uni Srv, lp: &uni Loop, port: u16, body: String) String {
   var r = Request.make("POST", url(port).view());
   r.body = body;
   let id = cl.send(lp, r, Sink.Here(1u64));
@@ -160,7 +160,7 @@ fn post(cl: &mut Client, a: &mut Srv, b: &mut Srv, lp: &mut Loop, port: u16, bod
     step(cl, a, b, lp, &uni out, giveUp);
     var k = 0usize;
     while k < out.len() {
-      let e = &mut out[k];
+      let e = &uni out[k];
       if e.id == id {
         if e.kind == EventKind.Response {status = e.response.status;}
         else if e.kind == EventKind.Data {reply.appendBytes(e.buf.view()); cl.release(e.id, e.buf.len());}
@@ -218,8 +218,8 @@ fn main() i32 {
   bcfg.h2PriorKnowledge = true;
   var a = server(httpconn.Config.make());
   var b = server(bcfg);
-  let p1 = listen(&mut a, &mut lp);
-  let p2 = listen(&mut b, &mut lp);
+  let p1 = listen(&uni a, &uni lp);
+  let p2 = listen(&uni b, &uni lp);
   require(p1 != 0u16 && p2 != 0u16, "both servers listen");
   var c1 = Client.make(Config.make());
   var pcfg = Config.make();
@@ -234,15 +234,15 @@ fn main() i32 {
   let u8Len = u64.from(u8b.len());
   requireUInt(u8Len, 185535u64, "the UTF-8 body's length");
 
-  expectStr(post(&mut c1, &mut a, &mut b, &mut lp, p1, pat.clone()).view(), expected(4000000u64, patSum).view(), "HTTP/1.1: 4 MB of i % 251 arrives unchanged");
-  expectStr(post(&mut c1, &mut a, &mut b, &mut lp, p1, u8b.clone()).view(), expected(u8Len, u8Sum).view(), "HTTP/1.1: a piece ending inside a character arrives unchanged");
-  expectStr(post(&mut c2, &mut a, &mut b, &mut lp, p2, pat.clone()).view(), expected(4000000u64, patSum).view(), "HTTP/2: 4 MB of i % 251 arrives unchanged");
-  expectStr(post(&mut c2, &mut a, &mut b, &mut lp, p2, u8b.clone()).view(), expected(u8Len, u8Sum).view(), "HTTP/2: a piece ending inside a character arrives unchanged");
+  expectStr(post(&uni c1, &uni a, &uni b, &uni lp, p1, pat.clone()).view(), expected(4000000u64, patSum).view(), "HTTP/1.1: 4 MB of i % 251 arrives unchanged");
+  expectStr(post(&uni c1, &uni a, &uni b, &uni lp, p1, u8b.clone()).view(), expected(u8Len, u8Sum).view(), "HTTP/1.1: a piece ending inside a character arrives unchanged");
+  expectStr(post(&uni c2, &uni a, &uni b, &uni lp, p2, pat.clone()).view(), expected(4000000u64, patSum).view(), "HTTP/2: 4 MB of i % 251 arrives unchanged");
+  expectStr(post(&uni c2, &uni a, &uni b, &uni lp, p2, u8b.clone()).view(), expected(u8Len, u8Sum).view(), "HTTP/2: a piece ending inside a character arrives unchanged");
   expect(b.h2 == 2u64 && a.h2 == 0u64, "the second server's two requests came over HTTP/2, the first's over HTTP/1.1");
   var rest = List[Event]();
   var spin = 0u32;
   while spin < 20u32 {
-    step(&mut c2, &mut a, &mut b, &mut lp, &uni rest, Instant.now() + Duration.fromMillis(10i64));
+    step(&uni c2, &uni a, &uni b, &uni lp, &uni rest, Instant.now() + Duration.fromMillis(10i64));
     var j = 0usize;
     while j < rest.len() {
       if rest[j].kind == EventKind.Data {c2.release(rest[j].id, rest[j].buf.len());}

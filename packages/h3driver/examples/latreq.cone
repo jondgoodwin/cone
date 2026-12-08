@@ -62,7 +62,7 @@ fn argText(p: *u8) String {
   s
 }
 
-fn portOf(drv: &mut httpconn.Driver, lp: &Loop, r: Result[httpconn.ListenerId, iocore.IoError]) u16 {
+fn portOf(drv: &uni httpconn.Driver, lp: &Loop, r: Result[httpconn.ListenerId, iocore.IoError]) u16 {
   var port = 0u16;
   match r {
     case let Ok(l) {
@@ -77,12 +77,12 @@ fn portOf(drv: &mut httpconn.Driver, lp: &Loop, r: Result[httpconn.ListenerId, i
 }
 
 // The HTTP/3 server's side of one request: 200 with bodySize bytes, whole
-fn serve3(h3: &mut h3driver.Driver, lp: &mut Loop) {
+fn serve3(h3: &uni h3driver.Driver, lp: &uni Loop) {
   var evs = List[h3driver.Event]();
-  h3.pump(lp, &mut evs);
+  h3.pump(lp, &uni evs);
   var k = 0usize;
   while k < evs.len() {
-    let e = &mut evs[k];
+    let e = &uni evs[k];
     k = k + 1usize;
     if e.kind == h3driver.EventKind.Data {
       h3.release(e.req, e.buf.len());
@@ -99,11 +99,11 @@ fn serve3(h3: &mut h3driver.Driver, lp: &mut Loop) {
   }
 }
 
-fn serve1(sdrv: &mut httpconn.Driver, lp: &mut Loop, sevs: &uni List[httpconn.Event]) {
+fn serve1(sdrv: &uni httpconn.Driver, lp: &uni Loop, sevs: &uni List[httpconn.Event]) {
   sdrv.pump(lp, sevs);
   var k = 0usize;
   while k < sevs.len() {
-    let e = &mut sevs[k];
+    let e = &uni sevs[k];
     if e.kind == httpconn.EventKind.Request {
       sdrv.respond(e.req, ResponseHead.make(200u16), BodyLength.sized(u64.from(bodySize)));
       var b = IoBuf(bodySize);
@@ -165,7 +165,7 @@ fn main(argc: i32, argv: **u8) i32 {
     let key = Path.fromString(kp);
     match quic.Context.server(quic.Config.make(), &cert, &key) {
       case let Ok(ctx) {
-        match h3.listen(&mut lp, SocketAddr.localhost(0u16), ctx, 7u64) {
+        match h3.listen(&uni lp, SocketAddr.localhost(0u16), ctx, 7u64) {
           case let Ok(l) {
             match h3.localAddr(&lp, l) {
               case let Ok(a) {up = a.port();}
@@ -188,7 +188,8 @@ fn main(argc: i32, argv: **u8) i32 {
     var scfg = httpconn.Config.make();
     if proto == 2u32 { scfg.h2PriorKnowledge = true; cfg.conn.h2PriorKnowledge = true; }
     sdrv = httpconn.Driver.make(scfg);
-    let port = portOf(&mut sdrv, &lp, sdrv.listen(&mut lp, SocketAddr.localhost(0u16), httpconn.Sink.Here(1u64)));
+    let arg1 = sdrv.listen(&uni lp, SocketAddr.localhost(0u16), httpconn.Sink.Here(1u64));
+    let port = portOf(&uni sdrv, &lp, arg1);
     base = String.from("http://127.0.0.1:");
     base.appendUInt(u64.from(port));
   }
@@ -228,14 +229,14 @@ fn main(argc: i32, argv: **u8) i32 {
     }
     while due {
       if delayMs > 0u64 && issued >= warm && (issued - warm) % 250u64 == 5u64 && rate != 0u64 {
-        lp.poll(Instant.now() + Duration.fromMillis(i64.from(delayMs)), &mut comps);
+        lp.poll(Instant.now() + Duration.fromMillis(i64.from(delayMs)), &uni comps);
         var q = 0usize;
-        while q < comps.len() { if !cl.complete(&mut lp, &mut comps[q]) { if proto == 3u32 { h3.complete(&mut lp, &mut comps[q]); } else { sdrv.complete(&mut lp, &mut comps[q]); } } q += 1usize; }
+        while q < comps.len() { if !cl.complete(&uni lp, &uni comps[q]) { if proto == 3u32 { h3.complete(&uni lp, &uni comps[q]); } else { sdrv.complete(&uni lp, &uni comps[q]); } } q += 1usize; }
         comps.clear();
       }
       let at = u64.from(Instant.now().nanos());
       asked[usize.from(issued)] = at;
-      cl.get(&mut lp, base.view(), Sink.Here(issued + 1u64));
+      cl.get(&uni lp, base.view(), Sink.Here(issued + 1u64));
       if issued >= warm && rate != 0u64 {
         let sched = u64.from(start.nanos()) + interval * (issued - warm);
         late.push((if at > sched {at - sched} else {0u64}) / 1000u64);
@@ -248,8 +249,8 @@ fn main(argc: i32, argv: **u8) i32 {
         wait = sched;
       }
     }
-    cl.pump(&mut lp, &uni out);
-    if proto == 3u32 { serve3(&mut h3, &mut lp); } else { serve1(&mut sdrv, &mut lp, &uni sevs); }
+    cl.pump(&uni lp, &uni out);
+    if proto == 3u32 { serve3(&uni h3, &uni lp); } else { serve1(&uni sdrv, &uni lp, &uni sevs); }
     var limit = Instant.now() + Duration.fromMillis(100i64);
     let a = cl.wakeAt();
     if a < limit { limit = a; }
@@ -257,21 +258,21 @@ fn main(argc: i32, argv: **u8) i32 {
     if b < limit { limit = b; }
     if issued < all && issued >= warm && rate != 0u64 && wait < limit { limit = wait; }
     if out.len() > 0usize { limit = Instant(); }
-    lp.poll(limit, &mut comps);
+    lp.poll(limit, &uni comps);
     var k = 0usize;
     while k < comps.len() {
-      let c = &mut comps[k];
-      if !cl.complete(&mut lp, c) {
-        if proto == 3u32 { h3.complete(&mut lp, c); } else { sdrv.complete(&mut lp, c); }
+      let c = &uni comps[k];
+      if !cl.complete(&uni lp, c) {
+        if proto == 3u32 { h3.complete(&uni lp, c); } else { sdrv.complete(&uni lp, c); }
       }
       k = k + 1usize;
     }
     comps.clear();
-    if proto == 3u32 { serve3(&mut h3, &mut lp); } else { serve1(&mut sdrv, &mut lp, &uni sevs); }
-    cl.pump(&mut lp, &uni out);
+    if proto == 3u32 { serve3(&uni h3, &uni lp); } else { serve1(&uni sdrv, &uni lp, &uni sevs); }
+    cl.pump(&uni lp, &uni out);
     k = 0usize;
     while k < out.len() {
-      let e = &mut out[k];
+      let e = &uni out[k];
       k = k + 1usize;
       let i = usize.from(e.token - 1u64);
       if e.kind == EventKind.Data {
@@ -301,8 +302,8 @@ fn main(argc: i32, argv: **u8) i32 {
   var lateKept = List[u64]();
   var j = skipPaced;
   while j < late.len() { lateKept.push(late[j]); j += 1usize; }
-  cl.abortAll(&mut lp);
-  if proto == 3u32 { h3.abortAll(&mut lp); } else { sdrv.abortAll(&mut lp); }
+  cl.abortAll(&uni lp);
+  if proto == 3u32 { h3.abortAll(&uni lp); } else { sdrv.abortAll(&uni lp); }
   printStr("h"); printUInt(u64.from(proto)); printStr(" rate "); printUInt(rate); printStr("/s requests "); printUInt(total);
   printStr(" | lat "); report("", &lat);
   printStr(" | late "); report("", &lateKept);
