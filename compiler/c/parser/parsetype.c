@@ -278,6 +278,14 @@ ConstDclNode *parseConstDcl(ParseState *parse, int member) {
     return constnode;
 }
 
+// One bracketed argument of a type's name: a type, or the integer literal a
+// number parameter takes ('is Lanes[3]')
+static INode *parseTypeNameArg(ParseState *parse, char *after) {
+    if (lexIsToken(IntLitToken))
+        return parseAnyExpr(parse);
+    return parseTypeReq(parse, after);
+}
+
 INode *parseTypeName(ParseState *parse) {
     INode *node = parseNameUse(parse);
     // A path through namespaces parses as a chain of member accesses, which
@@ -291,10 +299,10 @@ INode *parseTypeName(ParseState *parse) {
         int svinlist = parse->inlist;
         parse->inlist = 1;
         if (!lexIsToken(RBracketToken)) {
-            nodesAdd(&fncall->args, parseTypeReq(parse, "'['"));
+            nodesAdd(&fncall->args, parseTypeNameArg(parse, "'['"));
             while (lexIsToken(CommaToken)) {
                 lexNextToken();
-                nodesAdd(&fncall->args, parseTypeReq(parse, "','"));
+                nodesAdd(&fncall->args, parseTypeNameArg(parse, "','"));
             }
         }
         parse->inlist = svinlist;

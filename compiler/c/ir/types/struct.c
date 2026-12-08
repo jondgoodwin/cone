@@ -1705,6 +1705,7 @@ static StructNode *structEnumCopyVariant(StructNode *node, StructNode *base, Str
         for (nodesFor(node->genericinfo->parms, cnt, nodesp)) {
             GenVarDclNode *parm = newGVarDclNode(((GenVarDclNode*)*nodesp)->namesym);
             inodeLexCopy((INode*)parm, *nodesp);
+            parm->valtype = ((GenVarDclNode*)*nodesp)->valtype;
             nodesAdd(&copy->genericinfo->parms, (INode*)parm);
             NameUseNode *parmuse = newNameUseFromLex(parm->namesym, (INode*)variant);
             parmuse->dclnode = (INode*)parm;
@@ -2873,6 +2874,18 @@ void structNameRes(NameResState *pstate, StructNode *node) {
         genericParmsNameRes(pstate, node->genericinfo->parms);
         // The type's requirements on its arguments
         genericConstraintsNameRes(pstate, node->genericinfo->parms, &node->genericinfo->where);
+        // A variant's parameters stand for its enum's: a number one is a number here too
+        if (enclosing && enclosing->genericinfo) {
+            INode **parmp, **encp;
+            uint32_t parmcnt, enccnt;
+            for (nodesFor(node->genericinfo->parms, parmcnt, parmp)) {
+                GenVarDclNode *parm = (GenVarDclNode*)*parmp;
+                for (nodesFor(enclosing->genericinfo->parms, enccnt, encp)) {
+                    if (((GenVarDclNode*)*encp)->namesym == parm->namesym)
+                        parm->valtype = ((GenVarDclNode*)*encp)->valtype;
+                }
+            }
+        }
     }
 
     // 'Self' first: a field's type may name it, and a type resolved by demand

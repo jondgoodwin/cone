@@ -106,7 +106,11 @@ INode *cloneFnCallNode(CloneState *cstate, FnCallNode *node) {
         if (generic && generic != ((NameUseNode*)newnode->objfn)->dclnode
             && ((generic->tag == StructTag && ((StructNode*)generic)->genericinfo && !cstate->modinst)
                 || (generic->tag == ModuleTag && ((ModuleNode*)generic)->genericinfo))
-            && fnCallHasTypeArgs(newnode))
+            // A number parameter's brackets, 'Buf[N]', hold no type: they are
+            // its arguments all the same
+            && (fnCallHasTypeArgs(newnode)
+                || (generic->tag == StructTag && (newnode->flags & FlagIndex) && !(newnode->flags & FlagCtorParen)
+                    && genericHasValueParm(((StructNode*)generic)->genericinfo))))
             ((NameUseNode*)newnode->objfn)->dclnode = generic;
     }
     return (INode *)newnode;

@@ -4632,7 +4632,7 @@ int genericSubstitute(TypeCheckState *pstate, FnCallNode **srcgencallp, INode *e
     // so what is in them are its generic arguments (genericMemoize refuses one
     // that is no number)
     if ((nodetoclone->tag == FnDclTag || nodetoclone->tag == StructTag)
-        && (srcgencall->flags & FlagIndex) && srcgencall->args != NULL
+        && (srcgencall->flags & FlagIndex) && !(srcgencall->flags & FlagCtorParen) && srcgencall->args != NULL
         && genericHasValueParm(genericinfo))
         usesTypeArgs = 1;
 
