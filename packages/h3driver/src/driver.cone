@@ -140,7 +140,7 @@ pub struct Driver {
 
   // Drop perMille of every thousand datagrams this driver would send, by a
   // fixed pseudo-random sequence from seed (see the package's header, LOSS)
-  pub fn injectLoss(self: &uni, perMille: u32, seed: u64) {
+  pub fn injectLoss(self: &mut, perMille: u32, seed: u64) {
     lossPerMille = perMille;
     lossState = if seed == 0u64 {0x9E3779B97F4A7C15u64} else {seed};
   }
@@ -155,7 +155,7 @@ pub struct Driver {
 
   // Its turn: every connection a completion or a call touched, or whose wake
   // time has come, moved as far as it can go
-  pub fn turn(self: &uni, lp: &uni Loop) {
+  pub fn turn(self: &mut, lp: &mut Loop) {
     let now = Instant.now();
     var d = 0usize;
     while d < dirty.len() {
@@ -170,7 +170,7 @@ pub struct Driver {
       let cell = u32.from(k);
       k = k + 1usize;
       if !conns.isLive(cell) {continue;}
-      let c = conns.borrowUniAt(cell).unwrap();
+      let c = conns.borrowMutAt(cell).unwrap();
       if c.core.wantsTurn() {
         self.drive(lp, cell, now, false);
       } else if c.core.wake <= now {
@@ -189,7 +189,7 @@ pub struct Driver {
       let cell = u32.from(k);
       k = k + 1usize;
       if !listeners.isLive(cell) {continue;}
-      let l = listeners.borrowUniAt(cell).unwrap();
+      let l = listeners.borrowMutAt(cell).unwrap();
       if l.owed == 0u32 {continue;}
       if !lp.isOpen(l.handle) {
         l.owed = 0u32;
@@ -202,7 +202,7 @@ pub struct Driver {
             let lsock = l1.handle;
             let ltok = self.tok(kRecvL, listeners.slotAt(cell));
             lp.submit(Op.RecvFrom(lsock, b), Target.Here(ltok));
-            let l2 = listeners.borrowUniAt(cell).unwrap();
+            let l2 = listeners.borrowMutAt(cell).unwrap();
             l2.owed = l2.owed - 1u32;
           }
           else {break;}
@@ -219,7 +219,7 @@ pub struct Driver {
   // started again here; a batched receive (recvmmsg, GRO, URO) would route
   // each of its datagrams in turn at the same two places (route for a
   // listener's, handleInput for a client's) and start one batch again
-  pub fn complete(self: &uni, lp: &uni Loop, comp: &uni Completion) bool {
+  pub fn complete(self: &mut, lp: &mut Loop, comp: &mut Completion) bool {
     if !self.owns(comp.token) {return false;}
     let kind = (comp.token >> kindShift) & 0xFFu64;
     let cell = u32.from(comp.token & indexMask);
@@ -241,7 +241,7 @@ pub struct Driver {
       } else if !cancelled {
         st.recvFailed = st.recvFailed + 1u64;
       }
-      let l = listeners.borrowUniAt(cell).unwrap();
+      let l = listeners.borrowMutAt(cell).unwrap();
       if !cancelled && lp.isOpen(l.handle) {
         // A receive serves every connection of the listener, so a pool that
         // refuses its buffer (iobuf's tryMake) ends none of them: the receive
@@ -262,7 +262,7 @@ pub struct Driver {
       return true;
     }
     if !conns.isLive(cell) || (u64.from(conns.slotAt(cell).gen) & genMask) != gen {return true;}
-    let c = conns.borrowUniAt(cell).unwrap();
+    let c = conns.borrowMutAt(cell).unwrap();
     if kind == kRecvC {
       c.recvsOut = c.recvsOut - 1u32;
       let cancelled = comp.status == diagCancelled();
@@ -312,7 +312,7 @@ pub struct Driver {
 
   // Its end, the Loop still alive: every connection closed now (its requests
   // Failed, its Closed told), every socket closed
-  pub fn end(self: &uni, lp: &uni Loop) {
+  pub fn end(self: &mut, lp: &mut Loop) {
     self.abortAll(lp);
     var k = 0usize;
     while k < conns.bound() {
@@ -332,7 +332,7 @@ pub struct Driver {
   }
 
   // The events made so far, moved to out, in order: how many
-  pub fn takeEvents(self: &uni, out: &uni List[Event]) usize {
+  pub fn takeEvents(self: &mut, out: &mut List[Event]) usize {
     var n = 0usize;
     while true {
       match ready.popFront() {
@@ -345,7 +345,7 @@ pub struct Driver {
   }
 
   // A turn, then the events: how many
-  pub fn pump(self: &uni, lp: &uni Loop, out: &uni List[Event]) usize {
+  pub fn pump(self: &mut, lp: &mut Loop, out: &mut List[Event]) usize {
     self.turn(lp);
     self.takeEvents(out)
   }
@@ -353,17 +353,17 @@ pub struct Driver {
   // For a thread that drives nothing else: pump, poll the loop until the
   // earlier of 'until' and wakeAt (not at all while events are ready), hand
   // the driver each answer (one not its own is dropped, counted), pump
-  pub fn poll(self: &uni, lp: &uni Loop, until: Instant, out: &uni List[Event]) usize {
+  pub fn poll(self: &mut, lp: &mut Loop, until: Instant, out: &mut List[Event]) usize {
     var n = self.pump(lp, out);
     var limit = until;
     let w = self.wakeAt();
     if w < limit {limit = w;}
     if n > 0usize {limit = Instant();}
     var cs = List[Completion]();
-    lp.poll(limit, &uni cs);
+    lp.poll(limit, &mut cs);
     var k = 0usize;
     while k < cs.len() {
-      if !self.complete(lp, &uni cs[k]) {st.unclaimed = st.unclaimed + 1u64;}
+      if !self.complete(lp, &mut cs[k]) {st.unclaimed = st.unclaimed + 1u64;}
       k = k + 1usize;
     }
     n + self.pump(lp, out)
@@ -376,7 +376,7 @@ pub struct Driver {
   // A client connection to addr, the server's certificate checked against
   // serverName: its id, or why it could not be begun (see the package's
   // header, CONNECTIONS)
-  pub fn connect(self: &uni, lp: &uni Loop, addr: SocketAddr, serverName: &str, token: u64) Result[ConnId, Failure] {
+  pub fn connect(self: &mut, lp: &mut Loop, addr: SocketAddr, serverName: &str, token: u64) Result[ConnId, Failure] {
     st.connects = st.connects + 1u64;
     if conns.len() >= usize.from(maxConnections) {
       return Err[ConnId, Failure](Failure.make(Stage.Limit, 0u32, ErrorKind.Refused, "maxConnections reached"));
@@ -424,7 +424,7 @@ pub struct Driver {
           }
           r = r + 1u32;
         }
-        conns.borrowUni(s).unwrap().recvsOut = recvDepth;
+        conns.borrowMut(s).unwrap().recvsOut = recvDepth;
         self.markDirty(s.index);
         return Ok[ConnId, Failure](ConnId(s.index, s.gen));
       }
@@ -436,7 +436,7 @@ pub struct Driver {
   }
 
   // A client's QUIC connection, from the driver's client context
-  fn newClient(self: &uni, serverName: &str, localQ: &quic.Addr, remoteQ: &quic.Addr,
+  fn newClient(self: &mut, serverName: &str, localQ: &quic.Addr, remoteQ: &quic.Addr,
       now: Instant) Result[quic.Connection, quic.QuicError] {
     match &client {
       case let Ok(ctx) {return quic.Connection.client(ctx, serverName, localQ, remoteQ, now);}
@@ -456,7 +456,7 @@ pub struct Driver {
   // A server's UDP socket at addr, its connections made with ctx (a server's
   // Context: its certificate and key, and QUIC's bounds; HTTP/3's
   // maxRequestStreams is taken from its maxStreamsBidi): its id, or why not
-  pub fn listen(self: &uni, lp: &uni Loop, addr: SocketAddr, ctx: quic.Context, token: u64) Result[ListenerId, Failure] {
+  pub fn listen(self: &mut, lp: &mut Loop, addr: SocketAddr, ctx: quic.Context, token: u64) Result[ListenerId, Failure] {
     if !ctx.isServer() {
       return Err[ListenerId, Failure](Failure.make(Stage.Tls, 0u32, ErrorKind.Unsupported, "listen takes a server's Context"));
     }
@@ -503,14 +503,14 @@ pub struct Driver {
 
   // Take no more connections on a listener; its socket closes once the
   // connections on it have ended. False for a listener that has gone
-  pub fn stopListening(self: &uni, lp: &uni Loop, l: ListenerId) bool {
+  pub fn stopListening(self: &mut, lp: &mut Loop, l: ListenerId) bool {
     var there = false;
     match listeners.borrow(RecId(l.index, l.gen)) {
       case let Some(q) {there = true;}
       else {}
     }
     if !there {return false;}
-    let p = listeners.borrowUniAt(l.index).unwrap();
+    let p = listeners.borrowMutAt(l.index).unwrap();
     p.accepting = false;
     if p.conns == 0u32 {
       let handle = p.handle;
@@ -524,7 +524,7 @@ pub struct Driver {
   // close (see CONNECTIONS). False for one that has gone
   pub fn close(self: &mut, lp: &mut Loop, conn: ConnId) bool {
     if !self.connLive(conn) || conns.borrowAt(conn.index).unwrap().core.ended {return false;}
-    conns.borrowUniAt(conn.index).unwrap().core.goAway();
+    conns.borrowMutAt(conn.index).unwrap().core.goAway();
     self.markDirty(conn.index);
     true
   }
@@ -533,7 +533,7 @@ pub struct Driver {
   // sent with H3_NO_ERROR
   pub fn abort(self: &mut, lp: &mut Loop, conn: ConnId) bool {
     if !self.connLive(conn) || conns.borrowAt(conn.index).unwrap().core.ended {return false;}
-    let c = conns.borrowUniAt(conn.index).unwrap();
+    let c = conns.borrowMutAt(conn.index).unwrap();
     c.core.h.abort(http3.h3NoError);
     c.core.work = true;
     self.markDirty(conn.index);
@@ -541,20 +541,20 @@ pub struct Driver {
   }
 
   // Every connection aborted and driven to its end now
-  pub fn abortAll(self: &uni, lp: &uni Loop) {
+  pub fn abortAll(self: &mut, lp: &mut Loop) {
     let now = Instant.now();
     var k = 0usize;
     while k < conns.bound() {
       let cell = u32.from(k);
       k = k + 1usize;
       if !conns.isLive(cell) {continue;}
-      let c = conns.borrowUniAt(cell).unwrap();
+      let c = conns.borrowMutAt(cell).unwrap();
       if c.core.ended {continue;}
       // Should HTTP/3 have closed already, QUIC's close goes all the same
       c.core.abortNow();
       self.drive(lp, cell, now, false);
       if conns.isLive(cell) {
-        let c2 = conns.borrowUniAt(cell).unwrap();
+        let c2 = conns.borrowMutAt(cell).unwrap();
         if !c2.core.ended {
           // QUIC had not closed (its close went, or nothing could): it ends now
           c2.core.forceEnd(now);
@@ -615,7 +615,7 @@ pub struct Driver {
 
   // A request on a client connection, its events carrying token: its id, or
   // ReqId.none() when it is Failed at once (see REQUESTS)
-  pub fn request(self: &uni, lp: &uni Loop, conn: ConnId, head: RequestHead, body: BodyLength, token: u64) ReqId {
+  pub fn request(self: &mut, lp: &mut Loop, conn: ConnId, head: RequestHead, body: BodyLength, token: u64) ReqId {
     st.requests = st.requests + 1u64;
     var usable = self.connLive(conn);
     if usable {
@@ -626,7 +626,7 @@ pub struct Driver {
       self.failNow(token, conn, Stage.Closed, ErrorKind.Closed, "the connection is closed, or not a client's");
       return ReqId.none();
     }
-    let cr = conns.borrowUniAt(conn.index).unwrap();
+    let cr = conns.borrowMutAt(conn.index).unwrap();
     if !cr.core.canRequest() {
       self.failNow(token, conn, Stage.Closed, ErrorKind.Refused, "the connection takes no more requests (a GOAWAY, or its end)");
       return ReqId.none();
@@ -645,16 +645,16 @@ pub struct Driver {
   pub fn respond(self: &mut, req: ReqId, head: ResponseHead, body: BodyLength,
       file: &Array[u8] = srcFile(), line: u32 = srcLine()) bool {
     if !self.strmLive(req) {return false;}
-    let ok = conns.borrowUniAt(req.conn.index).unwrap().core.respondTo(RecId(req.index, req.gen), head, body, file, line);
+    let ok = conns.borrowMutAt(req.conn.index).unwrap().core.respondTo(RecId(req.index, req.gen), head, body, file, line);
     self.markDirty(req.conn.index);
     ok
   }
 
   // A server's interim response (a 1xx) before its final one
-  pub fn sendInterim(self: &uni, req: ReqId, head: ResponseHead,
+  pub fn sendInterim(self: &mut, req: ReqId, head: ResponseHead,
       file: &Array[u8] = srcFile(), line: u32 = srcLine()) bool {
     if !self.strmLive(req) {return false;}
-    let ok = conns.borrowUniAt(req.conn.index).unwrap().core.interimTo(RecId(req.index, req.gen), head, file, line);
+    let ok = conns.borrowMutAt(req.conn.index).unwrap().core.interimTo(RecId(req.index, req.gen), head, file, line);
     self.markDirty(req.conn.index);
     ok
   }
@@ -663,10 +663,10 @@ pub struct Driver {
   // in: None once taken (or dropped, the request having gone), or Some(buf)
   // back when the stream holds sendWatermark bytes in QUIC or writeWatermark
   // in HTTP/3 (Writable follows when there is room)
-  pub fn sendData(self: &uni, req: ReqId, buf: IoBuf, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Option[IoBuf] {
+  pub fn sendData(self: &mut, req: ReqId, buf: IoBuf, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Option[IoBuf] {
     if !self.strmLive(req) {return None;}
     self.markDirty(req.conn.index);
-    conns.borrowUniAt(req.conn.index).unwrap().core.sendBody(RecId(req.index, req.gen), buf, file, line)
+    conns.borrowMutAt(req.conn.index).unwrap().core.sendBody(RecId(req.index, req.gen), buf, file, line)
   }
 
   // The body is whole: the stream's end follows it
@@ -675,9 +675,9 @@ pub struct Driver {
   }
 
   // The body is whole, these trailer fields follow it, and the stream ends
-  pub fn finishWith(self: &uni, req: ReqId, trailers: HttpHeaders, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
+  pub fn finishWith(self: &mut, req: ReqId, trailers: HttpHeaders, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     if !self.strmLive(req) {return;}
-    conns.borrowUniAt(req.conn.index).unwrap().core.finishBody(RecId(req.index, req.gen), trailers, file, line);
+    conns.borrowMutAt(req.conn.index).unwrap().core.finishBody(RecId(req.index, req.gen), trailers, file, line);
     self.markDirty(req.conn.index);
   }
 
@@ -685,7 +685,7 @@ pub struct Driver {
   // handed out: HTTP/3 may hand out more (see CREDIT AND MEMORY)
   pub fn release(self: &mut, req: ReqId, n: usize) {
     if !self.connLive(req.conn) {return;}
-    conns.borrowUniAt(req.conn.index).unwrap().core.releaseBody(RecId(req.index, req.gen), n);
+    conns.borrowMutAt(req.conn.index).unwrap().core.releaseBody(RecId(req.index, req.gen), n);
     self.markDirty(req.conn.index);
   }
 
@@ -694,9 +694,9 @@ pub struct Driver {
   // what this end sends goes on, and the request no longer waits for the client's End to be Done. The twin of
   // httpconn's Driver.stopBody. False, and nothing done, when req names no request, is a client's, or was
   // read whole already
-  pub fn stopBody(self: &uni, req: ReqId) bool {
+  pub fn stopBody(self: &mut, req: ReqId) bool {
     if !self.strmLive(req) {return false;}
-    let ok = conns.borrowUniAt(req.conn.index).unwrap().core.stopBodyOf(RecId(req.index, req.gen));
+    let ok = conns.borrowMutAt(req.conn.index).unwrap().core.stopBodyOf(RecId(req.index, req.gen));
     self.markDirty(req.conn.index);
     ok
   }
@@ -704,9 +704,9 @@ pub struct Driver {
   // Give a request up: its exchange is reset both ways
   // (H3_REQUEST_CANCELLED), and it is answered Cancelled now. False when it
   // has had its final answer
-  pub fn cancel(self: &uni, lp: &uni Loop, req: ReqId) bool {
+  pub fn cancel(self: &mut, lp: &mut Loop, req: ReqId) bool {
     if !self.strmLive(req) {return false;}
-    let ok = conns.borrowUniAt(req.conn.index).unwrap().core.cancelRequest(RecId(req.index, req.gen), Instant.now());
+    let ok = conns.borrowMutAt(req.conn.index).unwrap().core.cancelRequest(RecId(req.index, req.gen), Instant.now());
     self.pull(req.conn.index);
     self.markDirty(req.conn.index);
     ok
@@ -719,7 +719,7 @@ pub struct Driver {
   }
 
   // A request Failed at once, never made
-  fn failNow(self: &uni, token: u64, conn: ConnId, stage: Stage, kind: ErrorKind, detail: &str) {
+  fn failNow(self: &mut, token: u64, conn: ConnId, stage: Stage, kind: ErrorKind, detail: &str) {
     var e = Event.make(EventKind.Failed, token, conn, ReqId.none(), 0u64);
     e.failure = Failure.make(stage, 0u32, kind, detail);
     e.failure.unsent = true;
@@ -733,7 +733,7 @@ pub struct Driver {
   // ---------------------------------------------------------------------------
 
   fn markDirty(self: &mut, i: u32) {
-    let c = conns.borrowUniAt(i).unwrap();
+    let c = conns.borrowMutAt(i).unwrap();
     if !c.dirty {
       c.dirty = true;
       dirty.push(i);
@@ -750,8 +750,8 @@ pub struct Driver {
   // writes, the datagrams QUIC makes, round after round until nothing moves); this takes its datagrams
   // to the kernel, at most sendDepth in flight (past that the connection's QUIC holds what it has until
   // one is answered: its own retransmission covers a send the kernel drops)
-  fn drive(self: &uni, lp: &uni Loop, i: u32, now: Instant, byWake: bool) {
-    let c0 = conns.borrowUniAt(i).unwrap();
+  fn drive(self: &mut, lp: &mut Loop, i: u32, now: Instant, byWake: bool) {
+    let c0 = conns.borrowMutAt(i).unwrap();
     c0.dirty = false;
     if c0.core.ended {
       if c0.sendsOut == 0u32 {self.free(lp, i);}
@@ -763,7 +763,7 @@ pub struct Driver {
     // BATCHING (SENDS): each datagram is one SendTo now; a batched send (sendmmsg, GSO, USO) would gather
     // the payloads this loop takes from takeDatagram into one operation
     while conns.borrowAt(i).unwrap().sendsOut < sendDepth {
-      let c = conns.borrowUniAt(i).unwrap();
+      let c = conns.borrowMutAt(i).unwrap();
       match c.core.takeDatagram(now) {
         case var Some(b) {
           let len = b.len();
@@ -782,12 +782,12 @@ pub struct Driver {
         case is None[IoBuf] {break;}
       }
     }
-    conns.borrowUniAt(i).unwrap().core.finishTurn(now);
+    conns.borrowMutAt(i).unwrap().core.finishTurn(now);
     self.afterTurn(lp, i);
   }
 
   // Whether injectLoss drops the next datagram
-  fn lose(self: &uni) bool {
+  fn lose(self: &mut) bool {
     if lossPerMille == 0u32 {return false;}
     // xorshift64
     var x = lossState;
@@ -800,9 +800,9 @@ pub struct Driver {
 
   // What a turn leaves for the driver: the value's events and counters, the verifier's work for the
   // blocking pool, a server's routing keys, and the end of the connection
-  fn afterTurn(self: &uni, lp: &uni Loop, i: u32) {
+  fn afterTurn(self: &mut, lp: &mut Loop, i: u32) {
     self.pull(i);
-    let c = conns.borrowUniAt(i).unwrap();
+    let c = conns.borrowMutAt(i).unwrap();
     if c.core.wantsCall() {
       // (A pool that refuses the job's buffer ends QUIC; the op does nothing)
       let vop = c.core.takeCall();
@@ -810,7 +810,7 @@ pub struct Driver {
       lp.submit(vop, Target.Here(vtok));
     }
     self.refreshIds(i);
-    let c2 = conns.borrowUniAt(i).unwrap();
+    let c2 = conns.borrowMutAt(i).unwrap();
     if c2.core.ended && !c2.freeing {
       // QUIC and HTTP/3 have both closed: no datagram routes to it any more, and it goes once its sends are answered
       c2.freeing = true;
@@ -826,9 +826,9 @@ pub struct Driver {
 
   // The events and counters connection i's value has made, to the driver's: each event told which
   // connection it is about, and where its other end is
-  fn pull(self: &uni, i: u32) {
+  fn pull(self: &mut, i: u32) {
     let cid = ConnId(i, conns.slotAt(i).gen);
-    let c = conns.borrowUniAt(i).unwrap();
+    let c = conns.borrowMutAt(i).unwrap();
     let n = c.core.takeCounts();
     st.requests = st.requests + n.requests;
     st.accepted = st.accepted + n.accepted;
@@ -860,8 +860,8 @@ pub struct Driver {
 
   // A server connection's routing keys, read again when its connection IDs
   // have changed (ROUTING)
-  fn refreshIds(self: &uni, i: u32) {
-    let c = conns.borrowUniAt(i).unwrap();
+  fn refreshIds(self: &mut, i: u32) {
+    let c = conns.borrowMutAt(i).unwrap();
     if !c.core.server || c.core.ended {return;}
     let epoch = c.core.idsEpoch();
     if epoch == c.idEpoch {return;}
@@ -874,7 +874,7 @@ pub struct Driver {
       }
     }
     var bytes = List[u8]();
-    let n = c.core.ids(&uni bytes);
+    let n = c.core.ids(&mut bytes);
     let slot = conns.slotAt(i);
     var k = 0usize;
     while k < n {
@@ -895,7 +895,7 @@ pub struct Driver {
 
   // A datagram to listener li's socket, to the connection its Destination
   // Connection ID names, or a new connection when it is a client's Initial
-  fn route(self: &uni, lp: &uni Loop, li: u32, d: &Array[u8], from: &SocketAddr, now: Instant) {
+  fn route(self: &mut, lp: &mut Loop, li: u32, d: &Array[u8], from: &SocketAddr, now: Instant) {
     var key = CidKey(0u64, 0u64, 0u64, 0u32);
     match destId(d) {
       case let Some(k) {key = k;}
@@ -907,7 +907,7 @@ pub struct Driver {
     match routes.getCopy(&key) {
       case let Some(slot) {
         var handled = false;
-        match conns.borrowUni(slot) {
+        match conns.borrowMut(slot) {
           case let Some(cp) {
             if !cp.core.ended {
               cp.core.datagramIn(d, now);
@@ -923,7 +923,7 @@ pub struct Driver {
       }
       case is None[RecId] {}
     }
-    let l = listeners.borrowUniAt(li).unwrap();
+    let l = listeners.borrowMutAt(li).unwrap();
     if !isInitial(d) || !l.accepting {
       st.unrouted = st.unrouted + 1u64;
       return;
@@ -980,7 +980,7 @@ pub struct Driver {
           handshaking: true));
         handshaking = handshaking + 1u32;
         l.conns = l.conns + 1u32;
-        let c = conns.borrowUni(s).unwrap();
+        let c = conns.borrowMut(s).unwrap();
         // The client's own choice of ID first: its Initials carry it until
         // it has the server's
         let previous = routes.insert(key, s);
@@ -995,7 +995,7 @@ pub struct Driver {
   // A Retry answering d, sent on listener li's socket: nothing is kept. A
   // datagram quic writes none for, and one the pool refuses a buffer for, is
   // dropped: a client sends its Initial again
-  fn sendRetry(self: &uni, lp: &uni Loop, li: u32, d: &Array[u8], from: &SocketAddr, peerQ: &quic.Addr,
+  fn sendRetry(self: &mut, lp: &mut Loop, li: u32, d: &Array[u8], from: &SocketAddr, peerQ: &quic.Addr,
       secret: &Array[u8, 32], now: Instant) {
     let packet = quic.writeRetry(d, peerQ, secret, now);
     let len = packet.len();
@@ -1014,8 +1014,8 @@ pub struct Driver {
 
   // Connection i gives back its handshaking place, if it still holds one:
   // when its handshake is done, or when it goes before that
-  fn leaveHandshake(self: &uni, i: u32) {
-    let c = conns.borrowUniAt(i).unwrap();
+  fn leaveHandshake(self: &mut, i: u32) {
+    let c = conns.borrowMutAt(i).unwrap();
     if !c.handshaking {return;}
     c.handshaking = false;
     handshaking = handshaking - 1u32;
@@ -1023,12 +1023,12 @@ pub struct Driver {
 
   // Its record goes: a client's socket closes (its receives answer
   // Cancelled, and are dropped), a server's listener loses one connection
-  fn free(self: &uni, lp: &uni Loop, i: u32) {
+  fn free(self: &mut, lp: &mut Loop, i: u32) {
     self.leaveHandshake(i);
-    let c = conns.borrowUniAt(i).unwrap();
+    let c = conns.borrowMutAt(i).unwrap();
     if c.core.server {
       let lrec = c.listener;
-      match listeners.borrowUni(lrec) {
+      match listeners.borrowMut(lrec) {
         case let Some(l) {
           l.conns = l.conns - 1u32;
           if !l.accepting && l.conns == 0u32 {
@@ -1073,7 +1073,7 @@ fn recvSizeOf(server: bool, maxUdp: usize) usize {if maxUdp > minRecvSize {maxUd
 // the next. A byte is copied once at the most (a piece that opens a block is
 // not copied at all); a piece that would cross the chain's bound is left to
 // 'push', which refuses it. None once it is in, or Some(buf) back, as 'push'.
-fn pushFilled(ch: &uni Chain, buf: IoBuf) Option[IoBuf] {
+fn pushFilled(ch: &mut Chain, buf: IoBuf) Option[IoBuf] {
   var plain = false;      // the break switch: one block a piece, no joining
   #if #defined("MUT_H3_NO_JOIN") {plain = true;}
   if plain {return ch.push(buf);}
@@ -1090,7 +1090,7 @@ fn pushFilled(ch: &uni Chain, buf: IoBuf) Option[IoBuf] {
 
 // The first n bytes of a chain, at most: its first buffer moved out whole
 // when it holds no more, else n bytes copied out
-fn takeUpTo(ch: &uni Chain, n: usize) Option[IoBuf] {
+fn takeUpTo(ch: &mut Chain, n: usize) Option[IoBuf] {
   if ch.firstLen() <= n {
     match ch.popFront() {
       case let Some(b) {return Some[IoBuf](b);}
@@ -1128,7 +1128,7 @@ fn waitFront(c: &H3Conn, bidi: bool) RecId {
   RecId.none()
 }
 
-fn waitPop(c: &uni H3Conn, bidi: bool) {
+fn waitPop(c: &mut H3Conn, bidi: bool) {
   if bidi {
     let gone = c.waitBidi.popFront();
   } else {
