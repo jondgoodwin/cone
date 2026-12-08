@@ -1,0 +1,194 @@
+// One wheel entry to a held timer (row 1352). A timer is set, moved earlier,
+// moved later and cleared, on its filer's worker and on another, and after each
+// step there is ONE entry in the wheels and none dead; it fires at the deadline
+// set last, never before it; stop() from another worker takes the entry out at
+// once; and 20,000 timers dropped leave no entry.
+// The move across workers is forced: the mover files a deadline on one worker,
+// and a driver on that worker sends it the earlier one and keeps the worker busy
+// until another has run it (tried again with a fresh mover if it ran on the
+// filer after all).
+// With -D MUT_NO_ENTRY_CANCEL the old entry is left in the other wheel: two
+// entries after the move, and this test fails.
+
+mod heldone;
+
+import testing use *;
+import thread;
+import time use Duration, Instant;
+import sync use Channel, Sender, Receiver;
+import actors use Timer;
+
+let moverRan: Atomic[u64];
+
+fn @initpure init() {
+  moverRan = Atomic[u64].of(0u64);
+}
+
+fn nowNs() i64 {Instant.now().nanos()}
+fn after(ms: i64) Instant {Instant.fromNanos(nowNs() + ms * 1000000i64)}
+
+fn entries() u64 {actors.timerStats().heldEntries}
+
+actor Mover {
+  timer: Timer;
+  target: i64;                   // the deadline set last
+  filedOn: u32;
+  result: Sender[u64];
+
+  // The loop: each fire sends 1 if it came at or after the deadline set last
+  // and within two seconds of it
+  pub async fn clock(self) {
+    while await timer.next() {
+      let late = nowNs() - target;
+      result.send(if late >= 0i64 && late < 2000000000i64 {1u64} else {0u64});
+    }
+  }
+
+  // Filed on this worker, and moved earlier here (in place)
+  pub async fn arm(self, d: Driver, me: Mover) {
+    timer.set(after(60000i64));
+    target = nowNs() + 50000000000i64;
+    timer.set(Instant.fromNanos(target));
+    filedOn = actors.workerIndex();
+    result.send(entries());
+    d.go(me);
+  }
+
+  // Earlier than the entry: sends 1 if this ran on another worker than the filer's
+  pub async fn moveEarlier(self) {
+    let w = actors.workerIndex();
+    target = nowNs() + 40000000000i64;
+    timer.set(Instant.fromNanos(target));
+    result.send(if w != filedOn {1u64} else {0u64});
+    result.send(entries());
+    moverRan.store(1u64);
+  }
+
+  // Later, cleared, and set again: no earlier than the entry, so it stays
+  pub async fn laterAndClear(self) {
+    timer.set(after(55000i64));
+    result.send(entries());
+    timer.clear();
+    result.send(entries());
+    timer.set(after(58000i64));
+    result.send(entries());
+  }
+
+  // Due soon, then a little later, then cleared and set again: the fire is at
+  // the last of them, the entry filed at the first coming up early
+  pub async fn soon(self) {
+    timer.set(after(100i64));
+    timer.set(after(200i64));
+    timer.clear();
+    target = nowNs() + 300000000i64;
+    timer.set(Instant.fromNanos(target));
+  }
+
+  pub async fn far(self) {
+    timer.set(after(60000i64));
+    result.send(entries());
+  }
+
+  pub async fn stopIt(self) {
+    timer.stop();
+    result.send(entries());
+  }
+}
+
+actor Driver {
+  // The move sent, and this worker kept busy until another has taken it (at
+  // most a second)
+  pub async fn go(self, m: Mover) {
+    m.moveEarlier();
+    let t0 = nowNs();
+    while moverRan.load() == 0u64 && nowNs() - t0 < 1000000000i64 {}
+  }
+}
+
+// Many timers filed and dropped with their actors
+actor Many {
+  timer: Timer;
+  done: Sender[u64];
+
+  pub async fn arm(self) {
+    timer.set(after(60000i64));
+    done.send(1u64);
+  }
+}
+
+fn settle(want: u64) bool {
+  var waited = 0u64;
+  while entries() != want && waited < 500u64 {
+    thread.sleep(Duration.fromMillis(10i64));
+    waited = waited + 1u64;
+  }
+  entries() == want
+}
+
+fn get(rx: &mut Receiver[u64]) u64 {rx.recv() || 99u64}
+
+// A check only when it fails: how many movers are tried varies
+fn must(ok: bool, what: &str) {
+  if !ok {expect(false, what);}
+}
+
+fn oneTimer() {
+  var tx: Sender[u64];
+  var rx: Receiver[u64];
+  tx, rx = Channel[u64].make();
+  let d = Driver();
+  var tries = 0u64;
+  var crossed = false;
+  while !crossed && tries < 200u64 {
+    moverRan.store(0u64);
+    let m = Mover(Timer.make(), 0i64, 0u32, tx.clone());
+    m.clock();
+    m.arm(d, m);
+    must(get(&mut rx) == 1u64, "one entry after a move in place");
+    crossed = get(&mut rx) == 1u64;
+    must(get(&mut rx) == 1u64, "one entry after an earlier move");
+    if crossed {
+      m.laterAndClear();
+      must(get(&mut rx) == 1u64, "one entry after a later move");
+      must(get(&mut rx) == 1u64, "one entry after a clear");
+      must(get(&mut rx) == 1u64, "one entry after a set again");
+      m.soon();
+      must(get(&mut rx) == 1u64, "fired at the deadline set last, not before");
+      must(settle(0u64), "no entry once fired");
+      m.far();
+      must(get(&mut rx) == 1u64, "one entry again");
+    }
+    m.stopIt();
+    must(get(&mut rx) == 0u64, "stop takes the entry out, in whichever wheel");
+    tries = tries + 1u64;
+  }
+  expect(crossed, "a move ran on another worker");
+}
+
+fn manyTimers() {
+  var tx: Sender[u64];
+  var rx: Receiver[u64];
+  tx, rx = Channel[u64].make();
+  var round = 0u64;
+  while round < 2u64 {
+    var i = 0u64;
+    while i < 20000u64 {
+      let m = Many(Timer.make(), tx.clone());
+      m.arm();
+      i = i + 1u64;
+    }
+    var n = 0u64;
+    while n < 20000u64 {n = n + get(&mut rx);}
+    must(settle(0u64), "no entry once the actors have gone");
+    round = round + 1u64;
+  }
+}
+
+fn main() i32 {
+  initAll();
+  actors.configure(actors.Options(workers: 4u32));
+  oneTimer();
+  manyTimers();
+  expect(actors.timerStats().deadEntries == 0u64, "no dead entry");
+  done()
+}

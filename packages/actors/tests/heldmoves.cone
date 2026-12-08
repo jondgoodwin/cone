@@ -3,8 +3,8 @@
 // 'while await timer.next()'; pokers on other actors send them 400,000 pokes
 // in all, each a move of the deadline to now plus 0-60 us or 0.2-2 ms, earlier
 // or later than the one set, while the actor runs wherever the scheduler puts it, so
-// its entry is in its own wheel (moved in place) or in another worker's (a
-// new entry here, the old one dead there), and a fire is often under way on
+// its entry is in its own wheel (moved in place) or in another worker's
+// (cancelled there, a new one here), and a fire is often under way on
 // one worker while a poke moves the deadline on another. Every resume must
 // find the deadline set last before it come (never stale), each park must be
 // resumed exactly once (a doubled one would panic, "a reply answered twice",
@@ -14,7 +14,7 @@
 // first a mover does so on purpose: it files a deadline on one worker, and a
 // driver on that worker sends it an earlier one and keeps the worker busy
 // until another worker has run the move (tried again with a fresh mover if
-// the move ran on the filer after all). Its old entry is then dead.
+// the move ran on the filer after all). (tests/heldone.cone counts the entries.)
 
 mod heldmoves;
 
@@ -216,10 +216,9 @@ fn main() i32 {
   }
   let st = actors.timerStats();
   expect(st.held == 0u64, "no cell held once the racers have gone");
-  expect(st.heldEntries == 0u64, "no entry left in a wheel, the dead ones discarded");
+  expect(st.heldEntries == 0u64, "no entry left in a wheel");
   expect(st.movesInPlace > 0u64, "earlier moves in place");
   expect(st.movesAcross > 0u64, "earlier moves across workers");
   expect(st.refiles > 0u64, "later moves refiled");
-  expect(st.deadEntries > 0u64, "dead entries discarded");
   done()
 }

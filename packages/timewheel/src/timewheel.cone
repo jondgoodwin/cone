@@ -199,6 +199,10 @@ const stFree = 0u32;
 const stWheel = 1u32;
 const stPrecise = 2u32;
 
+// An empty wheel keeps blocks of at most this many entries (about 64 KB of
+// them); past it, they go back to the heap
+const keepEntries = 1024u32;
+
 // The wheel's tick as a Duration
 pub fn tick() Duration { Duration.fromNanos(tickNanos) }
 
@@ -382,6 +386,8 @@ pub struct Wheel is Sendable {
   cascaded: u64;
   wakes: u64;
 
+  genFloor: u32;                // the highest generation any entry has reached: a new block's start at it
+
   // An empty wheel whose time starts at now
   pub fn make(now: Instant) Wheel {
     Wheel(now.nanos(), now.nanos(), 0u64,
@@ -392,7 +398,8 @@ pub struct Wheel is Sendable {
       Array[u64, 8]() <- fill 0u64,
       0u64,
       null, null, 0u32, 0u32,
-      0u64, 0u64, 0u64, 0u64, 0u64, 0u64)
+      0u64, 0u64, 0u64, 0u64, 0u64, 0u64,
+      1u32)
   }
 
   // The latest instant expired was given, or the one it was made at
@@ -465,6 +472,7 @@ pub struct Wheel is Sendable {
     if p.state == stWheel { self.unlink(i); } else { self.heapRemove(p.pos); }
     self.release(i);
     cancelled = cancelled + 1u64;
+    self.shrink();
     true
   }
 
@@ -546,7 +554,7 @@ pub struct Wheel is Sendable {
     }
     if nowTick > elapsed { elapsed = nowTick; }
     let n = usize.from(batchLen);
-    if n == 0usize { return 0usize; }
+    if n == 0usize { self.shrink(); return 0usize; }
     sortExpiries(batch, spare, n);
     out.reserve(n);
     var k = 0usize;
@@ -557,6 +565,7 @@ pub struct Wheel is Sendable {
     batchLen = 0u32;
     fired = fired + u64.from(n);
     wakes = wakes + 1u64;
+    self.shrink();
     n
   }
 
@@ -580,7 +589,7 @@ pub struct Wheel is Sendable {
       if high == cap { self.grow(); }
       i = high;
       high = high + 1u32;
-      mem.writeRaw(ents + usize.from(i), Entry(0i64, 0u64, 0u64, 0u64, noEntry, noEntry, 1u32, stFree, 0u32));
+      mem.writeRaw(ents + usize.from(i), Entry(0i64, 0u64, 0u64, 0u64, noEntry, noEntry, genFloor, stFree, 0u32));
     }
     let p = (ents + usize.from(i)) as &mut Entry;
     p.at = at;
@@ -598,10 +607,32 @@ pub struct Wheel is Sendable {
   fn release(self: &mut, i: u32) {
     let p = (ents + usize.from(i)) as &mut Entry;
     p.gen = if p.gen == 4294967295u32 {1u32} else {p.gen + 1u32};
+    if p.gen > genFloor { genFloor = p.gen; }
     p.state = stFree;
     p.next = free;
     free = i;
     live = live - 1u32;
+  }
+
+  // An empty wheel whose blocks have grown past keepEntries gives them back to
+  // the heap; the next timer starts them again. An id handed out before names no
+  // entry after it: every new one starts at genFloor. Never from release, since
+  // expired is still walking the block then
+  fn shrink(self: &mut) {
+    if live != 0u32 || cap <= keepEntries || batchLen != 0u32 { return; }
+    libc.free(ents as *u8);
+    libc.free(heap as *u8);
+    libc.free(batch as *u8);
+    libc.free(spare as *u8);
+    ents = null;
+    heap = null;
+    batch = null;
+    spare = null;
+    cap = 0u32;
+    high = 0u32;
+    free = noEntry;
+    heapCap = 0u32;
+    batchCap = 0u32;
   }
 
   fn grow(self: &mut) {
