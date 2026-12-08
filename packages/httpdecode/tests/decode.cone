@@ -256,9 +256,9 @@ actor Acceptor {
   pub async fn open(self, cfg: ServerConfig, ports: Sender[u16]) {
     let r = await actorhttp.listen(SocketAddr.localhost(0u16), cfg);
     var res = r;
-    match &mut res {
-      case var &mut Ok(ok) {server <-> *ok;}
-      case let &mut Err(e) {printStr("listen failed\n"); libc.exit(1i32);}
+    match &uni res {
+      case var &uni Ok(ok) {server <-> *ok;}
+      case let &uni Err(e) {printStr("listen failed\n"); libc.exit(1i32);}
     }
     ports.send(server.port());
   }
@@ -346,15 +346,15 @@ fn url(port: u16, path: &str) String {
   u
 }
 
-fn take[T](rx: &mut Receiver[T], dflt: T) T { rx.recv() || dflt }
+fn take[T](rx: &uni Receiver[T], dflt: T) T { rx.recv() || dflt }
 
 // One fetch of 'path' through httpdecode.decoded with 'limit': the stream's Err as text, if it failed
-fn fetch(port: u16, path: &str, check: bool, limit: usize, msgs: &mut Receiver[String], mtx: Sender[String]) String {
+fn fetch(port: u16, path: &str, check: bool, limit: usize, msgs: &uni Receiver[String], mtx: Sender[String]) String {
   fetchLate(port, path, check, limit, 0i64, msgs, mtx)
 }
 
 // ...with 'httpdecode.decoded' called 'pauseMs' late; tally.peak is the most bytes lent at once while it ran
-fn fetchLate(port: u16, path: &str, check: bool, limit: usize, pauseMs: i64, msgs: &mut Receiver[String], mtx: Sender[String],
+fn fetchLate(port: u16, path: &str, check: bool, limit: usize, pauseMs: i64, msgs: &uni Receiver[String], mtx: Sender[String],
     follow: bool = false) String {
   reset();
   let f = Fetcher(HttpClient.standard(), mtx);
@@ -382,7 +382,7 @@ fn main() i32 {
   {
     let plain = Acceptor(Server.none());
     plain.open(ServerConfig.make().routes(HttpRoutes.make().respond("", "/", &makeHandler)), ptx.clone());
-    let port = take[u16](&mut prx, 0u16);
+    let port = take[u16](&uni prx, 0u16);
     printStr("a server listens: ");
     printStr(yes(port != 0u16));
     printStr("\n");
@@ -402,7 +402,7 @@ fn main() i32 {
       path.append(name.view());
       path.append("/");
       path.appendUInt(size);
-      let m = fetch(port, path.view(), true, 16777216usize, &mut mrx, mtx.clone());
+      let m = fetch(port, path.view(), true, 16777216usize, &uni mrx, mtx.clone());
       printStr(name.view());
       printStr(": head ok ");
       printStr(yes(tally.heads.load() == 1u64));
@@ -432,7 +432,7 @@ fn main() i32 {
     while j < names.len() {
       let p = &names[j];
       j = j + 1usize;
-      let m = fetch(port, p.view(), false, 1048576usize, &mut mrx, mtx.clone());
+      let m = fetch(port, p.view(), false, 1048576usize, &uni mrx, mtx.clone());
       printStr(p.view());
       printStr(": refused, ends failed ");
       printUInt(tally.failed.load());
@@ -449,7 +449,7 @@ fn main() i32 {
     printStr("\n");
 
     // corrupt, and an unsupported coding
-    let c = fetch(port, "/bad/gzip/200000", true, 16777216usize, &mut mrx, mtx.clone());
+    let c = fetch(port, "/bad/gzip/200000", true, 16777216usize, &uni mrx, mtx.clone());
     printStr("a corrupt gzip body: ends failed ");
     printUInt(tally.failed.load());
     printStr(" finished ");
@@ -457,7 +457,7 @@ fn main() i32 {
     printStr(", the codec says: ");
     printStr(c.view());
     printStr("\n");
-    let cb = fetch(port, "/bad/br/200000", true, 16777216usize, &mut mrx, mtx.clone());
+    let cb = fetch(port, "/bad/br/200000", true, 16777216usize, &uni mrx, mtx.clone());
     printStr("a corrupt br body: ends failed ");
     printUInt(tally.failed.load());
     printStr(" finished ");
@@ -465,7 +465,7 @@ fn main() i32 {
     printStr(", the codec says: ");
     printStr(cb.view());
     printStr("\n");
-    let u = fetchLate(port, "/xz/1000", false, 16777216usize, 0i64, &mut mrx, mtx.clone(), true);
+    let u = fetchLate(port, "/xz/1000", false, 16777216usize, 0i64, &uni mrx, mtx.clone(), true);
     printStr("an unsupported coding: ends failed ");
     printUInt(tally.failed.load());
     printStr(" finished ");
@@ -486,7 +486,7 @@ fn main() i32 {
     while j < names.len() {
       let p = &names[j];
       j = j + 1usize;
-      let m = fetchLate(port, p.view(), false, 268435456usize, 500i64, &mut mrx, mtx.clone());
+      let m = fetchLate(port, p.view(), false, 268435456usize, 500i64, &uni mrx, mtx.clone());
       printStr(p.view());
       printStr(": chosen 500 ms late, bytes ");
       printUInt(tally.bytes.load());
@@ -515,7 +515,7 @@ fn main() i32 {
     while j < names.len() {
       let p = &names[j];
       j = j + 1usize;
-      let m = fetch(port, p.view(), true, 16777216usize, &mut mrx, mtx.clone());
+      let m = fetch(port, p.view(), true, 16777216usize, &uni mrx, mtx.clone());
       printStr(p.view());
       printStr(": bytes ");
       printUInt(tally.bytes.load());
@@ -544,7 +544,7 @@ fn main() i32 {
     while j < names.len() {
       let p = &names[j];
       j = j + 1usize;
-      let m = fetch(port, p.view(), false, 1048576usize, &mut mrx, mtx.clone());
+      let m = fetch(port, p.view(), false, 1048576usize, &uni mrx, mtx.clone());
       thread.sleep(Duration.fromMillis(1500i64));
       printStr(p.view());
       printStr(": ends failed ");

@@ -38,11 +38,11 @@ fn bufOf(b: &Array[u8]) IoBuf {
   x
 }
 
-fn feed(c: &mut Connection, stream: u64, b: &Array[u8], fin: bool) {
+fn feed(c: &uni Connection, stream: u64, b: &Array[u8], fin: bool) {
   c.handleStream(stream, bufOf(b), fin, t0());
 }
 
-fn frame(out: &mut List[u8], kind: u64, payload: &Array[u8]) {
+fn frame(out: &uni List[u8], kind: u64, payload: &Array[u8]) {
   encodeFrameHead(out, kind, u64.from(payload.len));
   out.appendSlice(payload);
 }
@@ -63,7 +63,7 @@ fn fields(spec: &str) List[HeaderField] {
 }
 
 // A HEADERS frame of these fields, QPACK-coded with no table
-fn headers(out: &mut List[u8], spec: &str) {
+fn headers(out: &uni List[u8], spec: &str) {
   var enc = QpackEncoder.make(&QpackConfig.make());
   var sec = List[u8]();
   let f = fields(spec);
@@ -71,7 +71,7 @@ fn headers(out: &mut List[u8], spec: &str) {
   frame(out, frameHeaders, sec.view());
 }
 
-fn data(out: &mut List[u8], text: &str) {frame(out, frameData, text);}
+fn data(out: &uni List[u8], text: &str) {frame(out, frameData, text);}
 
 fn errorText(e: &HttpError) String {
   var s = String() <- e.kind;
@@ -97,7 +97,7 @@ fn bodyText(b: &BodyLength) String {
 }
 
 // What happened, until NeedData or Closed: 'request 0 GET /x empty; end 0'
-fn evs(c: &mut Connection) String {
+fn evs(c: &uni Connection) String {
   var s = String();
   var going = true;
   while going {
@@ -191,7 +191,7 @@ fn evs(c: &mut Connection) String {
 
 // What the connection would do, writes to its own unidirectional streams
 // left out
-fn sent(c: &mut Connection) String {
+fn sent(c: &uni Connection) String {
   var s = String();
   var going = true;
   while going {
@@ -232,7 +232,7 @@ fn sent(c: &mut Connection) String {
 
 fn server() Connection {
   var s = Connection.server(Config.make(), t0());
-  sent(&mut s);
+  sent(&uni s);
   s
 }
 
@@ -245,10 +245,10 @@ fn serve(b: &List[u8], fin: bool) String {
   var s = server();
   var own = List[u8]();
   own.appendSlice(b.view());
-  feed(&mut s, 0u64, own.view(), fin);
-  var t = evs(&mut s);
+  feed(&uni s, 0u64, own.view(), fin);
+  var t = evs(&uni s);
   t.append(" | ");
-  t.append(sent(&mut s).view());
+  t.append(sent(&uni s).view());
   t
 }
 
@@ -258,8 +258,8 @@ fn connectAnswer(b: &List[u8], fin: bool) String {
   var s = server();
   var own = List[u8]();
   own.appendSlice(b.view());
-  feed(&mut s, 0u64, own.view(), fin);
-  var t = evs(&mut s);
+  feed(&uni s, 0u64, own.view(), fin);
+  var t = evs(&uni s);
   t.append(" |");
   var going = true;
   var first = true;
@@ -279,10 +279,10 @@ fn connectAnswer(b: &List[u8], fin: bool) String {
           var pos = 0usize;
           var kind = 0u64;
           var len = 0u64;
-          if decodeVarint(bytes.view(), &mut pos, &mut kind) && decodeVarint(bytes.view(), &mut pos, &mut len) && kind == frameHeaders {
+          if decodeVarint(bytes.view(), &uni pos, &uni kind) && decodeVarint(bytes.view(), &uni pos, &uni len) && kind == frameHeaders {
             var dec = QpackDecoder.make(QpackConfig.make());
             var got = List[HeaderField]();
-            match dec.decode(stream, &bytes.view()[pos ..< pos + usize.from(len)], &mut got) {
+            match dec.decode(stream, &bytes.view()[pos ..< pos + usize.from(len)], &uni got) {
               case let Ok(d) {
                 var k = 0usize;
                 while k < got.len() {
@@ -322,54 +322,54 @@ fn connectAnswer(b: &List[u8], fin: bool) String {
 // A server fed one request's head and ending
 fn serveHead(spec: &str) String {
   var b = List[u8]();
-  headers(&mut b, spec);
+  headers(&uni b, spec);
   serve(&b, true)
 }
 
 fn order() {
   var a = List[u8]();
-  headers(&mut a, get);
+  headers(&uni a, get);
   expectStr(serve(&a, true).view(), "request 0 GET /x empty @example.com; end 0 | ", "a GET");
   var b = List[u8]();
-  frame(&mut b, 0x21u64, "grease");
-  headers(&mut b, postHead);
-  frame(&mut b, 0x5555u64, "unknown");
-  data(&mut b, "hel");
-  frame(&mut b, 0x40u64, "");
-  data(&mut b, "lo");
-  data(&mut b, "");
-  headers(&mut b, "x-sum=5");
-  frame(&mut b, 0x21u64, "after");
+  frame(&uni b, 0x21u64, "grease");
+  headers(&uni b, postHead);
+  frame(&uni b, 0x5555u64, "unknown");
+  data(&uni b, "hel");
+  frame(&uni b, 0x40u64, "");
+  data(&uni b, "lo");
+  data(&uni b, "");
+  headers(&uni b, "x-sum=5");
+  frame(&uni b, 0x21u64, "after");
   expectStr(serve(&b, true).view(), "request 0 POST /p unsized @example.com; data 0 hel; data 0 lo; end 0 x-sum=5 | ",
     "unknown frames anywhere; trailers");
   // Byte by byte
   var s = server();
   var i = 0usize;
   while i < b.len() {
-    feed(&mut s, 0u64, &b.view()[i ..< i + 1usize], i + 1usize == b.len());
+    feed(&uni s, 0u64, &b.view()[i ..< i + 1usize], i + 1usize == b.len());
     i = i + 1usize;
   }
-  expectStr(evs(&mut s).view(), "request 0 POST /p unsized @example.com; data 0 hel; data 0 lo; end 0 x-sum=5", "...a byte at a time (the bytes join in the stream's input, so each DATA frame is one event)");
+  expectStr(evs(&uni s).view(), "request 0 POST /p unsized @example.com; data 0 hel; data 0 lo; end 0 x-sum=5", "...a byte at a time (the bytes join in the stream's input, so each DATA frame is one event)");
   var c = List[u8]();
-  data(&mut c, "early");
+  data(&uni c, "early");
   expectStr(serve(&c, false).view(), "closed: malformed H3_FRAME_UNEXPECTED (connection) | close H3_FRAME_UNEXPECTED", "DATA before HEADERS");
   var d = List[u8]();
-  headers(&mut d, postHead);
-  headers(&mut d, "x-t=1");
-  data(&mut d, "late");
+  headers(&uni d, postHead);
+  headers(&uni d, "x-t=1");
+  data(&uni d, "late");
   expectStr(serve(&d, false).view(), "request 0 POST /p unsized @example.com; end 0 x-t=1; failed 0: malformed H3_FRAME_UNEXPECTED (connection); closed: malformed H3_FRAME_UNEXPECTED (connection) | close H3_FRAME_UNEXPECTED",
     "DATA after the trailers");
   var e = List[u8]();
-  headers(&mut e, postHead);
-  headers(&mut e, "x-t=1");
-  headers(&mut e, "x-t=2");
+  headers(&uni e, postHead);
+  headers(&uni e, "x-t=1");
+  headers(&uni e, "x-t=2");
   expectStr(serve(&e, false).view(), "request 0 POST /p unsized @example.com; end 0 x-t=1; failed 0: malformed H3_FRAME_UNEXPECTED (connection); closed: malformed H3_FRAME_UNEXPECTED (connection) | close H3_FRAME_UNEXPECTED",
     "HEADERS after the trailers");
   var kinds: Array[u64, 8] = [frameSettings, frameGoAway, frameMaxPushId, frameCancelPush, framePushPromise, 0x2u64, 0x8u64, 0x9u64];
   var k = 0usize;
   while k < 8usize {
     var f = List[u8]();
-    frame(&mut f, kinds[k], "x");
+    frame(&uni f, kinds[k], "x");
     var l = String.from("type ");
     l.appendUInt(kinds[k]);
     l.append(" on a request stream");
@@ -378,24 +378,24 @@ fn order() {
   }
   // Ending inside a frame
   var g = List[u8]();
-  headers(&mut g, get);
+  headers(&uni g, get);
   g.truncate(g.len() - 2usize);
   expectStr(serve(&g, true).view(), "closed: malformed H3_FRAME_ERROR (connection) | close H3_FRAME_ERROR", "the stream ends inside HEADERS");
   var h = List[u8]();
-  headers(&mut h, postHead);
-  data(&mut h, "abcdef");
+  headers(&uni h, postHead);
+  data(&uni h, "abcdef");
   h.truncate(h.len() - 3usize);
   expectStr(serve(&h, true).view(), "request 0 POST /p unsized @example.com; data 0 abc; failed 0: malformed H3_FRAME_ERROR (connection); closed: malformed H3_FRAME_ERROR (connection) | close H3_FRAME_ERROR",
     "the stream ends inside DATA");
   var h2 = List[u8]();
-  frame(&mut h2, 0x21u64, "abcdef");
+  frame(&uni h2, 0x21u64, "abcdef");
   h2.truncate(h2.len() - 1usize);
   expectStr(serve(&h2, true).view(), "closed: malformed H3_FRAME_ERROR (connection) | close H3_FRAME_ERROR", "the stream ends inside an unknown frame");
   // Ending before HEADERS
   let none = List[u8]();
   expectStr(serve(&none, true).view(), " | reset 0 H3_REQUEST_INCOMPLETE", "the stream ends before HEADERS: reset, the program not told");
   var j = List[u8]();
-  frame(&mut j, 0x21u64, "x");
+  frame(&uni j, 0x21u64, "x");
   expectStr(serve(&j, true).view(), " | reset 0 H3_REQUEST_INCOMPLETE", "...with only an unknown frame");
 }
 
@@ -405,69 +405,69 @@ fn malformed() {
   let w = " | stop 0 H3_MESSAGE_ERROR; reset 0 H3_MESSAGE_ERROR";
   expectStr(serveHead(":method=GET|:scheme=https|:authority=a|:path=/|X-Big=1").view(), " | reset 0 H3_MESSAGE_ERROR", "an upper-case name (the stream had ended: no stop)");
   var b = List[u8]();
-  headers(&mut b, ":method=GET|:scheme=https|:authority=a");
+  headers(&uni b, ":method=GET|:scheme=https|:authority=a");
   expectStr(serve(&b, false).view(), w, "no :path");
   var c = List[u8]();
-  headers(&mut c, ":method=GET|:scheme=https|:path=/|:authority=a|:path=/b");
+  headers(&uni c, ":method=GET|:scheme=https|:path=/|:authority=a|:path=/b");
   expectStr(serve(&c, false).view(), w, ":path twice");
   var d = List[u8]();
-  headers(&mut d, ":method=GET|x=1|:scheme=https|:authority=a|:path=/");
+  headers(&uni d, ":method=GET|x=1|:scheme=https|:authority=a|:path=/");
   expectStr(serve(&d, false).view(), w, "a pseudo-header field after a header field");
   var e = List[u8]();
-  headers(&mut e, ":method=GET|:scheme=https|:authority=a|:path=/|:status=200");
+  headers(&uni e, ":method=GET|:scheme=https|:authority=a|:path=/|:status=200");
   expectStr(serve(&e, false).view(), w, ":status in a request");
   var f = List[u8]();
-  headers(&mut f, ":method=GET|:scheme=https|:authority=a|:path=/|connection=close");
+  headers(&uni f, ":method=GET|:scheme=https|:authority=a|:path=/|connection=close");
   expectStr(serve(&f, false).view(), w, "a connection-specific field");
   var g = List[u8]();
-  headers(&mut g, ":method=GET|:scheme=https|:authority=a|:path=/|te=gzip");
+  headers(&uni g, ":method=GET|:scheme=https|:authority=a|:path=/|te=gzip");
   expectStr(serve(&g, false).view(), w, "TE other than trailers");
   var h = List[u8]();
-  headers(&mut h, ":method=GET|:scheme=https|:path=/");
+  headers(&uni h, ":method=GET|:scheme=https|:path=/");
   expectStr(serve(&h, false).view(), w, "https with no authority");
   var i = List[u8]();
-  headers(&mut i, ":method=CONNECT|:protocol=websocket|:scheme=https|:authority=a|:path=/chat");
+  headers(&uni i, ":method=CONNECT|:protocol=websocket|:scheme=https|:authority=a|:path=/chat");
   expectStr(serve(&i, false).view(), w, "extended CONNECT: malformed, as in http2");
   // CONNECT: answered 501 by the core, as http1 and http2 answer it
   var i2 = List[u8]();
-  headers(&mut i2, ":method=CONNECT|:authority=a:443");
+  headers(&uni i2, ":method=CONNECT|:authority=a:443");
   expectStr(connectAnswer(&i2, false).view(), " | stop 0 H3_NO_ERROR; w0 fin :status=501",
     "CONNECT: answered 501 and ended, the rest not wanted (H3_NO_ERROR), the program not told");
   expectStr(connectAnswer(&i2, true).view(), " | w0 fin :status=501", "...with the request whole: no stop");
   // Content-Length against the DATA
   var j = List[u8]();
-  headers(&mut j, ":method=POST|:scheme=https|:authority=a|:path=/|content-length=5");
-  data(&mut j, "abc");
-  data(&mut j, "def");
+  headers(&uni j, ":method=POST|:scheme=https|:authority=a|:path=/|content-length=5");
+  data(&uni j, "abc");
+  data(&uni j, "def");
   expectStr(serve(&j, false).view(), "request 0 POST / sized 5 @a; data 0 abc; failed 0: malformed H3_MESSAGE_ERROR (stream) | stop 0 H3_MESSAGE_ERROR; reset 0 H3_MESSAGE_ERROR",
     "DATA past Content-Length");
   var k = List[u8]();
-  headers(&mut k, ":method=POST|:scheme=https|:authority=a|:path=/|content-length=5");
-  data(&mut k, "abc");
+  headers(&uni k, ":method=POST|:scheme=https|:authority=a|:path=/|content-length=5");
+  data(&uni k, "abc");
   expectStr(serve(&k, true).view(), "request 0 POST / sized 5 @a; data 0 abc; failed 0: malformed H3_MESSAGE_ERROR (stream) | reset 0 H3_MESSAGE_ERROR",
     "the stream ends short of Content-Length");
   var l = List[u8]();
-  headers(&mut l, ":method=POST|:scheme=https|:authority=a|:path=/|content-length=5|content-length=5");
-  data(&mut l, "abcde");
+  headers(&uni l, ":method=POST|:scheme=https|:authority=a|:path=/|content-length=5|content-length=5");
+  data(&uni l, "abcde");
   expectStr(serve(&l, true).view(), "request 0 POST / sized 5 @a; data 0 abcde; end 0 | ", "Content-Length twice, the same: fine");
   // Host for an authority, cookies joined
   var m = List[u8]();
-  headers(&mut m, ":method=GET|:scheme=https|:path=/c|host=h.example|cookie=a=1|cookie=b=2");
+  headers(&uni m, ":method=GET|:scheme=https|:path=/c|host=h.example|cookie=a=1|cookie=b=2");
   expectStr(serve(&m, true).view(), "request 0 GET /c empty cookie=a=1; b=2 @h.example; end 0 | ", "Host as the authority; cookies joined");
   // The connection goes on after a stream's error
   var s = server();
   var n = List[u8]();
-  headers(&mut n, ":method=GET|:scheme=https|:authority=a|:path=/|Bad=1");
-  feed(&mut s, 0u64, n.view(), true);
+  headers(&uni n, ":method=GET|:scheme=https|:authority=a|:path=/|Bad=1");
+  feed(&uni s, 0u64, n.view(), true);
   var o = List[u8]();
-  headers(&mut o, get);
-  feed(&mut s, 4u64, o.view(), true);
-  expectStr(evs(&mut s).view(), "request 4 GET /x empty @example.com; end 4", "a malformed request; the next one read");
-  expectStr(sent(&mut s).view(), "reset 0 H3_MESSAGE_ERROR", "the malformed one reset");
+  headers(&uni o, get);
+  feed(&uni s, 4u64, o.view(), true);
+  expectStr(evs(&uni s).view(), "request 4 GET /x empty @example.com; end 4", "a malformed request; the next one read");
+  expectStr(sent(&uni s).view(), "reset 0 H3_MESSAGE_ERROR", "the malformed one reset");
   // A section QPACK cannot read
   var q = List[u8]();
   let junk: Array[u8, 2] = [0xffu8, 0xffu8];
-  frame(&mut q, frameHeaders, &junk);
+  frame(&uni q, frameHeaders, &junk);
   expectStr(serve(&q, false).view(), "closed: malformed QPACK_DECOMPRESSION_FAILED (connection) | close QPACK_DECOMPRESSION_FAILED", "a section past its end");
 }
 
@@ -475,11 +475,11 @@ fn malformed() {
 fn requested(head: RequestHead) Connection {
   var c = Connection.client(Config.make(), t0());
   let id = c.sendRequest(head, BodyLength());
-  sent(&mut c);
+  sent(&uni c);
   c
 }
 
-fn respond(c: &mut Connection, b: &List[u8], fin: bool) String {
+fn respond(c: &uni Connection, b: &List[u8], fin: bool) String {
   var own = List[u8]();
   own.appendSlice(b.view());
   feed(c, 0u64, own.view(), fin);
@@ -492,36 +492,36 @@ fn respond(c: &mut Connection, b: &List[u8], fin: bool) String {
 fn responses() {
   var a = requested(RequestHead.make("GET", "/", "a"));
   var ab = List[u8]();
-  headers(&mut ab, ":status=103|link=</s.css>");
-  headers(&mut ab, ":status=100");
-  headers(&mut ab, ":status=200|content-length=2");
-  data(&mut ab, "ok");
-  expectStr(respond(&mut a, &ab, true).view(), "interim 0 103; interim 0 100; response 0 200 sized 2; data 0 ok; end 0 | ", "interim responses, then the final one");
+  headers(&uni ab, ":status=103|link=</s.css>");
+  headers(&uni ab, ":status=100");
+  headers(&uni ab, ":status=200|content-length=2");
+  data(&uni ab, "ok");
+  expectStr(respond(&uni a, &ab, true).view(), "interim 0 103; interim 0 100; response 0 200 sized 2; data 0 ok; end 0 | ", "interim responses, then the final one");
   var b = requested(RequestHead.make("HEAD", "/", "a"));
   var bb = List[u8]();
-  headers(&mut bb, ":status=200|content-length=1000");
-  expectStr(respond(&mut b, &bb, true).view(), "response 0 200 empty; end 0 | ", "a HEAD's response: no body, whatever Content-Length says");
+  headers(&uni bb, ":status=200|content-length=1000");
+  expectStr(respond(&uni b, &bb, true).view(), "response 0 200 empty; end 0 | ", "a HEAD's response: no body, whatever Content-Length says");
   var c = requested(RequestHead.make("GET", "/", "a"));
   var cb = List[u8]();
-  headers(&mut cb, ":status=204");
-  data(&mut cb, "x");
-  expectStr(respond(&mut c, &cb, false).view(), "response 0 204 empty; failed 0: malformed H3_MESSAGE_ERROR (stream) | stop 0 H3_MESSAGE_ERROR", "DATA in a 204");
+  headers(&uni cb, ":status=204");
+  data(&uni cb, "x");
+  expectStr(respond(&uni c, &cb, false).view(), "response 0 204 empty; failed 0: malformed H3_MESSAGE_ERROR (stream) | stop 0 H3_MESSAGE_ERROR", "DATA in a 204");
   var d = requested(RequestHead.make("GET", "/", "a"));
   var db = List[u8]();
-  headers(&mut db, ":status=101");
-  expectStr(respond(&mut d, &db, false).view(), "failed 0: malformed H3_MESSAGE_ERROR (stream) no-response | stop 0 H3_MESSAGE_ERROR", "a 101");
+  headers(&uni db, ":status=101");
+  expectStr(respond(&uni d, &db, false).view(), "failed 0: malformed H3_MESSAGE_ERROR (stream) no-response | stop 0 H3_MESSAGE_ERROR", "a 101");
   var e = requested(RequestHead.make("GET", "/", "a"));
   let none = List[u8]();
-  expectStr(respond(&mut e, &none, true).view(), "failed 0: closed (stream) no-response | ", "the stream ends before a response");
+  expectStr(respond(&uni e, &none, true).view(), "failed 0: closed (stream) no-response | ", "the stream ends before a response");
   var f = requested(RequestHead.make("GET", "/", "a"));
   var fb = List[u8]();
   let promise: Array[u8, 3] = [0u8, 0u8, 0u8];
-  frame(&mut fb, framePushPromise, &promise);
-  expectStr(respond(&mut f, &fb, false).view(), "failed 0: malformed H3_ID_ERROR (connection); closed: malformed H3_ID_ERROR (connection) | close H3_ID_ERROR", "PUSH_PROMISE to a client that allowed none");
+  frame(&uni fb, framePushPromise, &promise);
+  expectStr(respond(&uni f, &fb, false).view(), "failed 0: malformed H3_ID_ERROR (connection); closed: malformed H3_ID_ERROR (connection) | close H3_ID_ERROR", "PUSH_PROMISE to a client that allowed none");
   var g = requested(RequestHead.make("GET", "/", "a"));
   var gb = List[u8]();
-  headers(&mut gb, ":status=200|:path=/");
-  expectStr(respond(&mut g, &gb, false).view(), "failed 0: malformed H3_MESSAGE_ERROR (stream) no-response | stop 0 H3_MESSAGE_ERROR", "a request's pseudo-header field in a response");
+  headers(&uni gb, ":status=200|:path=/");
+  expectStr(respond(&uni g, &gb, false).view(), "failed 0: malformed H3_MESSAGE_ERROR (stream) no-response | stop 0 H3_MESSAGE_ERROR", "a request's pseudo-header field in a response");
 }
 
 fn resets() {
@@ -529,92 +529,92 @@ fn resets() {
   // and the response begun is reset too
   var s = server();
   var b = List[u8]();
-  headers(&mut b, postHead);
-  data(&mut b, "part");
-  feed(&mut s, 0u64, b.view(), false);
-  expectStr(evs(&mut s).view(), "request 0 POST /p unsized @example.com; data 0 part", "a request begun");
+  headers(&uni b, postHead);
+  data(&uni b, "part");
+  feed(&uni s, 0u64, b.view(), false);
+  expectStr(evs(&uni s).view(), "request 0 POST /p unsized @example.com; data 0 part", "a request begun");
   s.sendResponse(0u64, ResponseHead.make(200u16), BodyLength.unsized());
   s.handleReset(0u64, h3RequestCancelled, t0());
   s.handleStopSending(0u64, h3RequestCancelled, t0());
-  expectStr(evs(&mut s).view(), "failed 0: reset H3_REQUEST_CANCELLED (stream)", "the client's reset: Reset");
-  expectStr(sent(&mut s).view(), "reset 0 H3_REQUEST_CANCELLED", "its response reset, once");
+  expectStr(evs(&uni s).view(), "failed 0: reset H3_REQUEST_CANCELLED (stream)", "the client's reset: Reset");
+  expectStr(sent(&uni s).view(), "reset 0 H3_REQUEST_CANCELLED", "its response reset, once");
   expectUInt(u64.from(s.requestStreamRecords()), 0u64, "the stream's record gone");
   let back = s.sendData(0u64, bufOf("late"));
   s.finish(0u64);
-  expectStr(sent(&mut s).view(), "", "the program's late writes go nowhere");
+  expectStr(sent(&uni s).view(), "", "the program's late writes go nowhere");
   // The request read whole and the response still going: the client's STOP_SENDING fails the exchange all the same
   var g = server();
   var gb = List[u8]();
-  headers(&mut gb, postHead);
-  feed(&mut g, 0u64, gb.view(), true);
-  expectStr(evs(&mut g).view(), "request 0 POST /p empty @example.com; end 0", "a request whole");
+  headers(&uni gb, postHead);
+  feed(&uni g, 0u64, gb.view(), true);
+  expectStr(evs(&uni g).view(), "request 0 POST /p empty @example.com; end 0", "a request whole");
   g.sendResponse(0u64, ResponseHead.make(200u16), BodyLength.unsized());
-  sent(&mut g);
+  sent(&uni g);
   g.handleStopSending(0u64, h3RequestCancelled, t0());
-  expectStr(evs(&mut g).view(), "failed 0: reset H3_REQUEST_CANCELLED (stream)", "the response abandoned: Reset");
-  expectStr(sent(&mut g).view(), "reset 0 H3_REQUEST_CANCELLED", "its response reset");
+  expectStr(evs(&uni g).view(), "failed 0: reset H3_REQUEST_CANCELLED (stream)", "the response abandoned: Reset");
+  expectStr(sent(&uni g).view(), "reset 0 H3_REQUEST_CANCELLED", "its response reset");
   expectUInt(u64.from(g.requestStreamRecords()), 0u64, "the stream's record gone");
   // A client's request rejected by the server: Refused, safe to retry
   var c = requested(RequestHead.make("GET", "/", "a"));
   c.handleStopSending(0u64, h3RequestRejected, t0());
   c.handleReset(0u64, h3RequestRejected, t0());
-  expectStr(evs(&mut c).view(), "failed 0: refused H3_REQUEST_REJECTED (stream) retry-safe no-response", "H3_REQUEST_REJECTED: Refused");
-  expectStr(sent(&mut c).view(), "", "nothing to reset: the request had been sent whole");
+  expectStr(evs(&uni c).view(), "failed 0: refused H3_REQUEST_REJECTED (stream) retry-safe no-response", "H3_REQUEST_REJECTED: Refused");
+  expectStr(sent(&uni c).view(), "", "nothing to reset: the request had been sent whole");
   // STOP_SENDING with H3_NO_ERROR: the server needs no more of the body;
   // the response goes on
   var d = Connection.client(Config.make(), t0());
   let id = d.sendRequest(RequestHead.make("POST", "/up", "a"), BodyLength.unsized());
   let r1 = d.sendData(id, bufOf("first"));
-  sent(&mut d);
+  sent(&uni d);
   var db = List[u8]();
-  headers(&mut db, ":status=413");
-  feed(&mut d, id, db.view(), true);
+  headers(&uni db, ":status=413");
+  feed(&uni d, id, db.view(), true);
   d.handleStopSending(id, h3NoError, t0());
-  expectStr(evs(&mut d).view(), "response 0 413 empty; end 0", "the response read whole");
-  expectStr(sent(&mut d).view(), "reset 0 H3_NO_ERROR", "the body's side reset with H3_NO_ERROR");
+  expectStr(evs(&uni d).view(), "response 0 413 empty; end 0", "the response read whole");
+  expectStr(sent(&uni d).view(), "reset 0 H3_NO_ERROR", "the body's side reset with H3_NO_ERROR");
   let r2 = d.sendData(id, bufOf("more"));
   d.finish(id);
-  expectStr(sent(&mut d).view(), "", "the rest of the body goes nowhere");
+  expectStr(sent(&uni d).view(), "", "the rest of the body goes nowhere");
   expectUInt(u64.from(d.requestStreamRecords()), 0u64, "the stream's record gone");
   // STOP_SENDING with another code fails the exchange
   var e = Connection.client(Config.make(), t0());
   let id2 = e.sendRequest(RequestHead.make("POST", "/up", "a"), BodyLength.unsized());
-  sent(&mut e);
+  sent(&uni e);
   e.handleStopSending(id2, h3InternalError, t0());
-  expectStr(evs(&mut e).view(), "failed 0: malformed H3_INTERNAL_ERROR (stream) no-response", "STOP_SENDING H3_INTERNAL_ERROR");
-  expectStr(sent(&mut e).view(), "reset 0 H3_INTERNAL_ERROR; stop 0 H3_REQUEST_CANCELLED", "its side reset with that code; reading stopped");
+  expectStr(evs(&uni e).view(), "failed 0: malformed H3_INTERNAL_ERROR (stream) no-response", "STOP_SENDING H3_INTERNAL_ERROR");
+  expectStr(sent(&uni e).view(), "reset 0 H3_INTERNAL_ERROR; stop 0 H3_REQUEST_CANCELLED", "its side reset with that code; reading stopped");
   // The program resets: no event for it
   var f = Connection.client(Config.make(), t0());
   let id3 = f.sendRequest(RequestHead.make("GET", "/", "a"), BodyLength());
   f.reset(id3);
-  expectStr(sent(&mut f).view(), "stop 0 H3_REQUEST_CANCELLED; reset 0 H3_REQUEST_CANCELLED", "a reset asked for");
-  expectStr(evs(&mut f).view(), "", "no event");
+  expectStr(sent(&uni f).view(), "stop 0 H3_REQUEST_CANCELLED; reset 0 H3_REQUEST_CANCELLED", "a reset asked for");
+  expectStr(evs(&uni f).view(), "", "no event");
 }
 
 fn sending() {
   // A server answering a HEAD: the head alone, ending the stream
   var s = server();
   var b = List[u8]();
-  headers(&mut b, ":method=HEAD|:scheme=https|:authority=a|:path=/");
-  feed(&mut s, 0u64, b.view(), true);
-  evs(&mut s);
+  headers(&uni b, ":method=HEAD|:scheme=https|:authority=a|:path=/");
+  feed(&uni s, 0u64, b.view(), true);
+  evs(&uni s);
   s.sendResponse(0u64, ResponseHead.make(200u16), BodyLength.sized(1000u64));
-  expectStr(sent(&mut s).view(), "w0 fin", "HEAD: the head and the end");
+  expectStr(sent(&uni s).view(), "w0 fin", "HEAD: the head and the end");
   // An interim response, then a body with trailers
   var t = server();
-  feed(&mut t, 0u64, b.view(), true);
+  feed(&uni t, 0u64, b.view(), true);
   var c = List[u8]();
-  headers(&mut c, get);
-  feed(&mut t, 4u64, c.view(), true);
-  evs(&mut t);
+  headers(&uni c, get);
+  feed(&uni t, 4u64, c.view(), true);
+  evs(&uni t);
   t.sendInterim(4u64, ResponseHead.make(103u16));
   t.sendResponse(4u64, ResponseHead.make(200u16), BodyLength.unsized());
   let r = t.sendData(4u64, bufOf("body"));
   var tr = HttpHeaders();
   tr.add("X-Check", "1");
   t.finishWith(4u64, tr);
-  expectStr(sent(&mut t).view(), "w4 fin", "interim, head, body and trailers in one write, ending the stream");
-  expectStr(sent(&mut t).view(), "", "then nothing");
+  expectStr(sent(&uni t).view(), "w4 fin", "interim, head, body and trailers in one write, ending the stream");
+  expectStr(sent(&uni t).view(), "", "then nothing");
 }
 
 // A server whose answer is whole while the request is still being sent: with stopBody it asks the client to
@@ -623,21 +623,21 @@ fn sending() {
 fn stopBodyCase(stop: bool) String {
   var s = server();
   var b = List[u8]();
-  headers(&mut b, postHead);
-  data(&mut b, "abc");
-  feed(&mut s, 0u64, b.view(), false);
-  var t = evs(&mut s);
+  headers(&uni b, postHead);
+  data(&uni b, "abc");
+  feed(&uni s, 0u64, b.view(), false);
+  var t = evs(&uni s);
   s.sendResponse(0u64, ResponseHead.make(200u16), BodyLength.sized(2u64));
   let r = s.sendData(0u64, bufOf("ok"));
   s.finish(0u64);
   if stop {s.stopBody(0u64);}
   t.append(" | ");
-  t.append(sent(&mut s).view());
+  t.append(sent(&uni s).view());
   var more = List[u8]();
-  data(&mut more, "def");
-  feed(&mut s, 0u64, more.view(), true);
+  data(&uni more, "def");
+  feed(&uni s, 0u64, more.view(), true);
   t.append(" | ");
-  t.append(evs(&mut s).view());
+  t.append(evs(&uni s).view());
   t
 }
 
