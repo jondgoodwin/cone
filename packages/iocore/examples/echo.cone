@@ -63,10 +63,10 @@ fn serve(a: ServerArgs) ServerReport {
   var rep = ServerReport(Histogram.make(), Histogram.make(), Counters.zero());
   var open = true;
   while open {
-    lp.poll(forever(), &mut out);
+    lp.poll(forever(), &uni out);
     var k = 0usize;
     while k < out.len() {
-      let c = &mut out[k];
+      let c = &uni out[k];
       if c.token == 0u64 {
         conn = c.handle;
         if a.zeroByte {lp.submit(Op.RecvReady(conn), Target.Here(3u64));}
@@ -123,7 +123,7 @@ struct ClientReport {
   pub counters: Counters;
 }
 
-fn fillMsg(b: &mut IoBuf, i: u64) {
+fn fillMsg(b: &uni IoBuf, i: u64) {
   let room = b.whole();
   var j = 0usize;
   while j < msgSize {
@@ -159,10 +159,10 @@ fn client(a: ClientArgs) ClientReport {
   var echoed = 0u64;
   var msgStart = Instant.now();
   while echoed < a.messages || readsOut > 0u64 {
-    lp.poll(forever(), &mut out);
+    lp.poll(forever(), &uni out);
     var k = 0usize;
     while k < out.len() {
-      let c = &mut out[k];
+      let c = &uni out[k];
       if c.token >= 100u64 {
         readsOut = readsOut - 1u64;
         rep.fileKernel.record((c.dequeued - c.submitted).nanos());
@@ -181,7 +181,7 @@ fn client(a: ClientArgs) ClientReport {
       } else if c.token == 0u64 {
         conn = c.handle;
         var b = IoBuf(msgSize);
-        fillMsg(&mut b, 0u64);
+        fillMsg(&uni b, 0u64);
         msgStart = Instant.now();
         lp.submit(Op.Send(conn, b), Target.Here(1u64));
         sent = 1u64;
@@ -206,7 +206,7 @@ fn client(a: ClientArgs) ClientReport {
           rep.rtt.record(msgStart.elapsed().nanos());
           echoed = echoed + 1u64;
           if sent < a.messages {
-            fillMsg(&mut b, sent);
+            fillMsg(&uni b, sent);
             msgStart = Instant.now();
             lp.submit(Op.Send(conn, b), Target.Here(1u64));
             sent = sent + 1u64;
@@ -247,7 +247,7 @@ fn writeFile() {
       at = at + chunk;
       pending = pending + 1u64;
     }
-    pending = pending - u64.from(lp.poll(forever(), &mut out));
+    pending = pending - u64.from(lp.poll(forever(), &uni out));
     out.clear();
   }
 }
@@ -289,7 +289,7 @@ fn service(a: ServiceArgs) Counters {
   var at = 0u64;
   while at < fileSize {
     lp.submit(Op.ReadAt(fh, at, IoBuf(65536usize)), Target.Post(at, a.to));
-    while lp.inFlight() > 0u64 {lp.poll(forever(), &mut out);}
+    while lp.inFlight() > 0u64 {lp.poll(forever(), &uni out);}
     at = at + 65536u64;
   }
   lp.counters()
@@ -363,7 +363,7 @@ fn main() i32 {
   var hop = Histogram.make();
   var got = 0u64;
   while got < fileSize / 65536u64 {
-    m.poll(forever(), &mut out);
+    m.poll(forever(), &uni out);
     var k = 0usize;
     while k < out.len() {
       let cc = &out[k];

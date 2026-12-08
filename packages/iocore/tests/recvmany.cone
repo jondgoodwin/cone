@@ -37,16 +37,16 @@ struct Ask {
   tag: u64;
 }
 
-fn waitDone(lp: &mut Loop, got: &mut List[*OpCore], n: usize) {
+fn waitDone(lp: &uni Loop, got: &uni List[*OpCore], n: usize) {
   let limit = Instant.now() + Duration.fromSeconds(5i64);
   var out = List[Completion]();
   while got.len() < n && Instant.now() < limit {
-    lp.poll(limit, &mut out);
+    lp.poll(limit, &uni out);
     lp.takeDone(got);
   }
 }
 
-fn portOf(lp: &mut Loop, h: Handle) u16 {
+fn portOf(lp: &uni Loop, h: Handle) u16 {
   match lp.localAddr(h) {
     case let Ok(x) {x.port()}
     case let Err(e) {0u16}
@@ -168,7 +168,7 @@ fn checkRec(pool: &OpPool[Ask], p: *OpCore, nbufs: usize, room: usize, first: u6
 // Receive datagrams first ... first+want-1 on h, a record at a time (each
 // through the table when 'table', else started on the Loop), nbufs buffers of
 // the room given: how many datagrams the first call took
-fn recvAll(lp: &mut Loop, sh: &Shared, pool: &OpPool[Ask], h: Handle, want: usize, nbufs: usize, room: usize,
+fn recvAll(lp: &uni Loop, sh: &Shared, pool: &OpPool[Ask], h: Handle, want: usize, nbufs: usize, room: usize,
     first: u64, ports: &List[u16], table: bool, what: &Array[u8]) usize {
   var total = 0usize;
   var firstCall = 0usize;
@@ -189,7 +189,7 @@ fn recvAll(lp: &mut Loop, sh: &Shared, pool: &OpPool[Ask], h: Handle, want: usiz
         }
         lp.start(p);
         var got = List[*OpCore]();
-        waitDone(lp, &mut got, 1usize);
+        waitDone(lp, &uni got, 1usize);
         requireUInt(u64.from(got.len()), 1u64, what);
       } else {
         requireUInt(u64.from(how), u64.from(issueDone), what);
@@ -197,7 +197,7 @@ fn recvAll(lp: &mut Loop, sh: &Shared, pool: &OpPool[Ask], h: Handle, want: usiz
     } else {
       lp.start(p);
       var got = List[*OpCore]();
-      waitDone(lp, &mut got, 1usize);
+      waitDone(lp, &uni got, 1usize);
       requireUInt(u64.from(got.len()), 1u64, what);
     }
     let seen = checkRec(pool, p, nbufs, room, first + u64.from(total), first, ports, what);
@@ -218,9 +218,9 @@ fn main() i32 {
   let u = lp.mustBindUdp(SocketAddr.localhost(0u16));
   let v = lp.mustBindUdp(SocketAddr.localhost(0u16));
   let w = lp.mustBindUdp(SocketAddr.localhost(0u16));
-  let uport = portOf(&mut lp, u);
-  let vport = portOf(&mut lp, v);
-  let wport = portOf(&mut lp, w);
+  let uport = portOf(&uni lp, u);
+  let vport = portOf(&uni lp, v);
+  let wport = portOf(&uni lp, w);
   expect(uport != 0u16 && vport != 0u16 && wport != 0u16, "three sockets, three ports");
 
   // 1. Ten waiting, sixteen buffers, through the table
@@ -233,7 +233,7 @@ fn main() i32 {
       s = s + 1u64;
     }
     thread.sleep(Duration.fromMillis(30i64));
-    let first = recvAll(&mut lp, &sh, &pool, v, 10usize, 16usize, 64usize, 0u64, &ports, true, "1: ten datagrams, in order, with their sender");
+    let first = recvAll(&uni lp, &sh, &pool, v, 10usize, 16usize, 64usize, 0u64, &ports, true, "1: ten datagrams, in order, with their sender");
     #if #os == .windows {
       expectUInt(u64.from(first), 1u64, "1: Windows takes one a call");
     } #else {
@@ -251,7 +251,7 @@ fn main() i32 {
       s = s + 1u64;
     }
     thread.sleep(Duration.fromMillis(30i64));
-    let first = recvAll(&mut lp, &sh, &pool, v, 8usize, 12usize, 64usize, 100u64, &ports, false, "2: eight datagrams started on the Loop");
+    let first = recvAll(&uni lp, &sh, &pool, v, 8usize, 12usize, 64usize, 100u64, &ports, false, "2: eight datagrams started on the Loop");
     #if #os == .windows {
       expectUInt(u64.from(first), 1u64, "2: Windows takes one a call");
     } #else {
@@ -270,7 +270,7 @@ fn main() i32 {
     ports.push(uport);
     ports.push(uport);
     thread.sleep(Duration.fromMillis(30i64));
-    let first = recvAll(&mut lp, &sh, &pool, v, 3usize, 6usize, 64usize, 200u64, &ports, true, "3: a cut datagram, the others whole");
+    let first = recvAll(&uni lp, &sh, &pool, v, 3usize, 6usize, 64usize, 200u64, &ports, true, "3: a cut datagram, the others whole");
   }
 
   // 4. Two senders
@@ -289,7 +289,7 @@ fn main() i32 {
       s = s + 1u64;
     }
     thread.sleep(Duration.fromMillis(30i64));
-    let first = recvAll(&mut lp, &sh, &pool, v, 6usize, 8usize, 64usize, 300u64, &ports, false, "4: two senders told apart");
+    let first = recvAll(&uni lp, &sh, &pool, v, 6usize, 8usize, 64usize, 300u64, &ports, false, "4: two senders told apart");
   }
 
   // 5. Refused: an empty list, a first buffer with no room; a later one with
@@ -300,7 +300,7 @@ fn main() i32 {
     expectUInt(u64.from(issueOnly(&sh, v, p1)), u64.from(issueNot), "5: an empty list is not issued");
     lp.start(p1);
     var got = List[*OpCore]();
-    waitDone(&mut lp, &mut got, 1usize);
+    waitDone(&uni lp, &uni got, 1usize);
     requireUInt(u64.from(got.len()), 1u64, "5: the Loop answers it");
     let s1 = checkRec(&pool, p1, 0usize, 64usize, 0u64, 0u64, &ports, "5: an empty list");
     expectUInt(u64.from(s1.status), u64.from(diag.outcomeFailed), "5: an empty list fails");
@@ -310,7 +310,7 @@ fn main() i32 {
     let p2 = batchOn(&pool, v, 3usize, 0usize);
     expectUInt(u64.from(issueOnly(&sh, v, p2)), u64.from(issueNot), "5: a first buffer with no room is not issued");
     lp.start(p2);
-    waitDone(&mut lp, &mut got, 1usize);
+    waitDone(&uni lp, &uni got, 1usize);
     requireUInt(u64.from(got.len()), 1u64, "5: the Loop answers it");
     let s2 = checkRec(&pool, p2, 3usize, 0usize, 0u64, 0u64, &ports, "5: no room");
     expectUInt(u64.from(s2.status), u64.from(diag.outcomeFailed), "5: no room fails");
@@ -329,7 +329,7 @@ fn main() i32 {
     }
     expectUInt(u64.from(issueOnly(&sh, v, p3)), u64.from(issueNot), "5: a middle slot with no room is not issued");
     lp.start(p3);
-    waitDone(&mut lp, &mut got, 1usize);
+    waitDone(&uni lp, &uni got, 1usize);
     requireUInt(u64.from(got.len()), 1u64, "5: answered");
     let rec = pool.dissolve(p3 as *OpRec[Ask]);
     let core, ask = rec.(core, ask);
@@ -350,7 +350,7 @@ fn main() i32 {
     var ports2 = List[u16]();
     ports2.push(uport);
     ports2.push(uport);
-    let s4 = recvAll(&mut lp, &sh, &pool, v, 2usize, 2usize, 64usize, 400u64, &ports2, false, "5: the two datagrams after the refusal");
+    let s4 = recvAll(&uni lp, &sh, &pool, v, 2usize, 2usize, 64usize, 400u64, &ports2, false, "5: the two datagrams after the refusal");
   }
 
   // 6. Cancelled, timed out, and answered after waiting (receiver w: nothing waiting)
@@ -359,7 +359,7 @@ fn main() i32 {
     let p1 = batchOn(&pool, w, 4usize, 64usize);
     lp.start(p1);
     expectUInt(u64.from(lp.cancelHandle(w, false)), 1u64, "6: the cancel is asked of the one receive in flight");
-    waitDone(&mut lp, &mut got, 1usize);
+    waitDone(&uni lp, &uni got, 1usize);
     requireUInt(u64.from(got.len()), 1u64, "6: answered");
     var ports = List[u16]();
     let s1 = checkRec(&pool, p1, 4usize, 64usize, 0u64, 0u64, &ports, "6: cancelled");
@@ -370,7 +370,7 @@ fn main() i32 {
     (*(p2 as *OpRec[Ask])).core.deadline = Instant.now() + Duration.fromMillis(40i64);
     let t0 = Instant.now();
     lp.start(p2);
-    waitDone(&mut lp, &mut got, 1usize);
+    waitDone(&uni lp, &uni got, 1usize);
     requireUInt(u64.from(got.len()), 1u64, "6: answered");
     expect(Instant.now() - t0 >= Duration.fromMillis(35i64), "6: not before its deadline");
     let s2 = checkRec(&pool, p2, 4usize, 64usize, 0u64, 0u64, &ports, "6: timed out");
@@ -381,11 +381,11 @@ fn main() i32 {
     let p3 = batchOn(&pool, w, 4usize, 64usize);
     lp.start(p3);
     var out = List[Completion]();
-    lp.poll(Instant.now() + Duration.fromMillis(20i64), &mut out);
-    lp.takeDone(&mut got);
+    lp.poll(Instant.now() + Duration.fromMillis(20i64), &uni out);
+    lp.takeDone(&uni got);
     expectUInt(u64.from(got.len()), 0u64, "6: nothing yet");
     sendNum(&pool, &sh, u, wport, 500u64, 0usize);
-    waitDone(&mut lp, &mut got, 1usize);
+    waitDone(&uni lp, &uni got, 1usize);
     requireUInt(u64.from(got.len()), 1u64, "6: answered by the datagram");
     var ports3 = List[u16]();
     ports3.push(uport);

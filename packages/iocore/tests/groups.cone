@@ -47,7 +47,7 @@ fn @initpure init() {
   gate = Atomic[u32].of(0u32);
 }
 
-fn waitFor(lp: &mut Loop, out: &mut List[Completion], n: usize) {
+fn waitFor(lp: &uni Loop, out: &uni List[Completion], n: usize) {
   let limit = Instant.now() + Duration.fromSeconds(5i64);
   while out.len() < n && Instant.now() < limit {
     lp.poll(limit, out);
@@ -94,7 +94,7 @@ fn waitRan(l: Lane, n: u64) {
 }
 
 // A connected pair of sockets on lp
-fn pair(lp: &mut Loop) Handle, Handle {
+fn pair(lp: &uni Loop) Handle, Handle {
   let listener = lp.mustListen(SocketAddr.localhost(0u16));
   var port = 0u16;
   match lp.localAddr(listener) {
@@ -104,7 +104,7 @@ fn pair(lp: &mut Loop) Handle, Handle {
   lp.submit(Op.Accept(listener), Target.Here(9001u64));
   lp.submit(Op.Connect(SocketAddr.localhost(port)), Target.Here(9002u64));
   var out = List[Completion]();
-  waitFor(lp, &mut out, 2usize);
+  waitFor(lp, &uni out, 2usize);
   var a = Handle.none();
   var b = Handle.none();
   var k = 0usize;
@@ -132,12 +132,12 @@ fn remote(r: Remote) u64 {
   var lp = Loop.mustMake();
   var a = Handle.none();
   var b = Handle.none();
-  a, b = pair(&mut lp);
+  a, b = pair(&uni lp);
   lp.submitIn(Op.Recv(a, IoBuf(100usize)), Target.Post(71u64, r.to), r.g, forever());
   r.ready.send(1u64);
   var out = List[Completion]();
   while lp.inFlight() > 0u64 {
-    lp.poll(forever(), &mut out);
+    lp.poll(forever(), &uni out);
     out.clear();
   }
   lp.counters().groupCancels
@@ -149,10 +149,10 @@ fn main() i32 {
     var out = List[Completion]();
     var a = Handle.none();
     var b = Handle.none();
-    a, b = pair(&mut lp);
+    a, b = pair(&uni lp);
     var c = Handle.none();
     var d = Handle.none();
-    c, d = pair(&mut lp);
+    c, d = pair(&uni lp);
     let one = addLane(LaneConfig(name: "one", maxThreads: 1u32));
 
     // 1. One cancel, five operations
@@ -164,14 +164,14 @@ fn main() i32 {
       lp.submitIn(Op.Call(one, &heldWork, 0u64, IoBuf(100usize)), Target.Here(4u64), g, forever());
       lp.submitIn(Op.Call(one, &heldWork, 0u64, IoBuf(100usize)), Target.Here(5u64), g, forever());
       waitStarted(1u32);        // the first job is running, so the second is queued behind it
-      lp.poll(Instant.now() + Duration.fromMillis(20i64), &mut out);
+      lp.poll(Instant.now() + Duration.fromMillis(20i64), &uni out);
       expectUInt(u64.from(out.len()), 0u64, "all five in flight");
       expectUInt(u64.from(started.load()), 1u64, "the first job running, the second waiting behind it");
       expect(!g.isCancelled(), "the group live");
       expect(g.cancel(), "cancelled");
       expect(g.isCancelled(), "and cancelled is a state");
       expect(!g.cancel(), "a second cancel: false");
-      waitFor(&mut lp, &mut out, 4usize);
+      waitFor(&uni lp, &uni out, 4usize);
       requireUInt(u64.from(out.len()), 4u64, "four answered at once");
       var k = 0usize;
       while k < out.len() {
@@ -184,7 +184,7 @@ fn main() i32 {
       expect(find(&out, 4u64) == out.len(), "not the running job");
       out.clear();
       gate.store(1u32);         // let the running job return
-      waitFor(&mut lp, &mut out, 1usize);
+      waitFor(&uni lp, &uni out, 1usize);
       requireUInt(u64.from(out.len()), 1u64, "the running job answers when it returns");
       expectUInt(out[0usize].token, 4u64, "the running job");
       expect(out[0usize].isDone(), "Done: it ran to its end");
@@ -204,7 +204,7 @@ fn main() i32 {
       g.cancel();
       let before = lp.counters().atSubmit;
       lp.submitIn(Op.Recv(a, IoBuf(100usize)), Target.Here(10u64), g, forever());
-      lp.poll(Instant.now(), &mut out);
+      lp.poll(Instant.now(), &uni out);
       requireUInt(u64.from(out.len()), 1u64, "answered at once");
       expectUInt(u64.from(out[0usize].status), u64.from(diag.outcomeCancelled), "Cancelled");
       expectUInt(u64.from(out[0usize].buf.capacity()), 4096u64, "its buffer back");
@@ -219,7 +219,7 @@ fn main() i32 {
       lp.submitIn(Op.Recv(a, IoBuf(100usize)), Target.Here(20u64), child, forever());
       parent.cancel();
       expect(child.isCancelled(), "the child is cancelled with its parent");
-      waitFor(&mut lp, &mut out, 1usize);
+      waitFor(&uni lp, &uni out, 1usize);
       expectUInt(u64.from(out[0usize].status), u64.from(diag.outcomeCancelled), "the parent's cancel reaches the child's operation");
       out.clear();
 
@@ -228,10 +228,10 @@ fn main() i32 {
       lp.submitIn(Op.Recv(a, IoBuf(100usize)), Target.Here(21u64), p2, forever());
       c2.cancel();
       expect(!p2.isCancelled(), "a child's cancel does not reach its parent");
-      lp.poll(Instant.now() + Duration.fromMillis(20i64), &mut out);
+      lp.poll(Instant.now() + Duration.fromMillis(20i64), &uni out);
       expectUInt(u64.from(out.len()), 0u64, "the parent's operation goes on");
       p2.cancel();
-      waitFor(&mut lp, &mut out, 1usize);
+      waitFor(&uni lp, &uni out, 1usize);
       expectUInt(out[0usize].token, 21u64, "until the parent's own cancel");
       out.clear();
     }
@@ -242,7 +242,7 @@ fn main() i32 {
       let g = CancelGroup.until(t0 + Duration.fromMillis(40i64));
       expect(g.deadline() == t0 + Duration.fromMillis(40i64), "the group's deadline");
       lp.submitIn(Op.Recv(a, IoBuf(100usize)), Target.Here(30u64), g, forever());
-      waitFor(&mut lp, &mut out, 1usize);
+      waitFor(&uni lp, &uni out, 1usize);
       expectUInt(u64.from(out[0usize].status), u64.from(diag.outcomeTimedOut), "the group's deadline: TimedOut");
       expect(out[0usize].dequeued >= t0 + Duration.fromMillis(40i64), "not before it");
       expectUInt(u64.from(out[0usize].buf.capacity()), 4096u64, "its buffer back");
@@ -256,7 +256,7 @@ fn main() i32 {
         "a child's looser deadline gives way to its parent's");
       lp.submitIn(Op.Recv(a, IoBuf(100usize)), Target.Here(31u64), tight, forever());
       lp.submitIn(Op.Recv(c, IoBuf(100usize)), Target.Here(32u64), loose, t1 + Duration.fromMillis(30i64));
-      waitFor(&mut lp, &mut out, 2usize);
+      waitFor(&uni lp, &uni out, 2usize);
       requireUInt(u64.from(out.len()), 2u64, "both answered");
       expect(out[0usize].status == diag.outcomeTimedOut && out[1usize].status == diag.outcomeTimedOut,
         "the child's deadline, and the operation's own, each the tighter");
@@ -267,7 +267,7 @@ fn main() i32 {
       let past = CancelGroup.until(Instant.now());
       lp.submitIn(Op.Recv(a, IoBuf(100usize)), Target.Here(33u64), past, forever());
       lp.submitBy(Op.Recv(a, IoBuf(100usize)), Target.Here(34u64), Instant.now());
-      lp.poll(Instant.now(), &mut out);
+      lp.poll(Instant.now(), &uni out);
       requireUInt(u64.from(out.len()), 2u64, "a deadline already past: answered at once");
       expect(out[0usize].status == diag.outcomeTimedOut && out[1usize].status == diag.outcomeTimedOut, "TimedOut");
       expectUInt(lp.counters().atSubmit - before, 2u64, "never started");
@@ -284,13 +284,13 @@ fn main() i32 {
       var x = IoBuf(1usize);
       x.append("z");
       lp.submitIn(Op.Send(b, x), Target.Here(41u64), s, forever());
-      waitFor(&mut lp, &mut out, 2usize);
+      waitFor(&uni lp, &uni out, 2usize);
       requireUInt(u64.from(out.len()), 2u64, "cleanup ran");
       expect(out[0usize].isDone() && out[1usize].isDone(), "both Done under the shield");
       out.clear();
       let s2 = g.shield(Instant.now() + Duration.fromMillis(20i64));
       lp.submitIn(Op.Recv(a, IoBuf(100usize)), Target.Here(42u64), s2, forever());
-      waitFor(&mut lp, &mut out, 1usize);
+      waitFor(&uni lp, &uni out, 1usize);
       expectUInt(u64.from(out[0usize].status), u64.from(diag.outcomeTimedOut), "the shield's own deadline holds");
       out.clear();
     }
@@ -301,7 +301,7 @@ fn main() i32 {
       lp.submitIn(Op.Recv(a, IoBuf(100usize)), Target.Here(50u64), g, forever());
       let t = thread.start(g, &canceller);
       let t0 = Instant.now();
-      lp.poll(forever(), &mut out);
+      lp.poll(forever(), &uni out);
       expect(t.join(), "the other thread's cancel was the first");
       requireUInt(u64.from(out.len()), 1u64, "the idle loop woke with the answer");
       expectUInt(u64.from(out[0usize].status), u64.from(diag.outcomeCancelled), "Cancelled");
@@ -319,7 +319,7 @@ fn main() i32 {
       let t = thread.start(Remote(g, lp.waker(), tx), &remote);
       rx.recv();                // its receive is in flight
       g.cancel();
-      waitFor(&mut lp, &mut out, 2usize);
+      waitFor(&uni lp, &uni out, 2usize);
       expectUInt(t.join(), 1u64, "the other loop cancelled its operation through the group");
       requireUInt(u64.from(out.len()), 2u64, "both answered here");
       expect(out[0usize].status == diag.outcomeCancelled && out[1usize].status == diag.outcomeCancelled,
