@@ -79,18 +79,18 @@ fn closePort(port: usize) {
 
 // Wait up to ms for the port's next event and give it to the table; what it
 // answers is appended to out. False when nothing came
-fn pollPort(port: usize, sh: &Shared, ms: u32, out: &mut List[*OpCore]) bool {
+fn pollPort(port: usize, sh: &Shared, ms: u32, out: &uni List[*OpCore]) bool {
   #if #os == .windows {
     var bytes = 0u32;
     var key = 0usize;
     var ovp = 0usize;
-    GetQueuedCompletionStatus(port, &mut bytes as *u32, &mut key as *usize, &mut ovp as *usize, ms);
+    GetQueuedCompletionStatus(port, &uni bytes as *u32, &uni key as *usize, &uni ovp as *usize, ms);
     if ovp == 0usize {return false;}
     sh.udpCompleted(ovp as *OpCore, bytes, out);
     true
   } #else {
     var ev = Ev(0u32, 0u32, 0u32);
-    let n = epoll_wait(i32.from(port), &mut ev as *Ev, 1i32, i32.from(ms));
+    let n = epoll_wait(i32.from(port), &uni ev as *Ev, 1i32, i32.from(ms));
     if n < 1i32 {return false;}
     sh.udpReady(ev.lo, ev.hi, ev.events, out);
     true
@@ -99,12 +99,12 @@ fn pollPort(port: usize, sh: &Shared, ms: u32, out: &mut List[*OpCore]) bool {
 
 // Until out holds n records, taking the port's events, and the Loop's own
 // answers (a close answers on the Loop on Linux); ms at most
-fn waitFor(lp: &mut Loop, port: usize, sh: &Shared, out: &mut List[*OpCore], n: usize, ms: i64) {
+fn waitFor(lp: &uni Loop, port: usize, sh: &Shared, out: &uni List[*OpCore], n: usize, ms: i64) {
   let limit = Instant.now() + Duration.fromMillis(ms);
   var comps = List[Completion]();
   while out.len() < n && Instant.now() < limit {
     pollPort(port, sh, 2u32, out);
-    lp.poll(Instant.now() + Duration.fromMillis(1i64), &mut comps);
+    lp.poll(Instant.now() + Duration.fromMillis(1i64), &uni comps);
     lp.takeDone(out);
     comps.clear();
   }
@@ -112,7 +112,7 @@ fn waitFor(lp: &mut Loop, port: usize, sh: &Shared, out: &mut List[*OpCore], n: 
 
 fn at(l: &List[*OpCore], k: usize) *OpCore {*l[k]}
 
-fn portOf(lp: &mut Loop, h: Handle) u16 {
+fn portOf(lp: &uni Loop, h: Handle) u16 {
   match lp.localAddr(h) {
     case let Ok(x) {x.port()}
     case let Err(e) {0u16}
@@ -214,8 +214,8 @@ fn main() i32 {
   var out = List[*OpCore]();
   let rx = lp.mustBindUdp(SocketAddr.localhost(0u16));
   let tx = lp.mustBindUdp(SocketAddr.localhost(0u16));
-  let rxPort = portOf(&mut lp, rx);
-  let txPort = portOf(&mut lp, tx);
+  let rxPort = portOf(&uni lp, rx);
+  let txPort = portOf(&uni lp, tx);
   expect(rxPort != 0u16 && txPort != 0u16, "two sockets, two ports");
 
   // 1. A receive waits; a datagram sent afterwards answers it
@@ -225,7 +225,7 @@ fn main() i32 {
     let s = sendToOn(&pool, tx, rxPort, "hello");
     expectUInt(u64.from(start(&sh, tx, s)), u64.from(issueDone), "1: the send is done where it is issued");
     let sg = gone(&pool, s);
-    waitFor(&mut lp, port, &sh, &mut out, 1usize, 2000i64);
+    waitFor(&uni lp, port, &sh, &uni out, 1usize, 2000i64);
     expectUInt(u64.from(out.len()), 1u64, "1: the datagram answers the receive, once");
     expect(out.len() == 1usize && at(&out, 0usize) as usize == r as usize, "1: the record that waited");
     expect((r as &OpCore).isDone(), "1: Done");
@@ -243,7 +243,7 @@ fn main() i32 {
     let s = sendToOn(&pool, tx, rxPort, "batch");
     expectUInt(u64.from(start(&sh, tx, s)), u64.from(issueDone), "2: the send is done");
     let sg = gone(&pool, s);
-    waitFor(&mut lp, port, &sh, &mut out, 1usize, 2000i64);
+    waitFor(&uni lp, port, &sh, &uni out, 1usize, 2000i64);
     expectUInt(u64.from(out.len()), 1u64, "2: answered once");
     expect((r as &OpCore).isDone(), "2: Done");
     let g = gone(&pool, r);
@@ -272,12 +272,12 @@ fn main() i32 {
     let began = Instant.now();
     expectUInt(u64.from(start(&sh, rx, r)), u64.from(issuePending), "4: a receive with a deadline waits");
     thread.sleep(Duration.fromMillis(35i64));
-    expect(sh.endWaiting(rx, r, id, diag.outcomeTimedOut, &mut out), "4: its deadline ends it");
-    waitFor(&mut lp, port, &sh, &mut out, 1usize, 2000i64);
+    expect(sh.endWaiting(rx, r, id, diag.outcomeTimedOut, &uni out), "4: its deadline ends it");
+    waitFor(&uni lp, port, &sh, &uni out, 1usize, 2000i64);
     expectUInt(u64.from(out.len()), 1u64, "4: answered once");
     expect(Instant.now() - began < Duration.fromSeconds(1i64), "4: within the timer's bound");
     expectUInt(u64.from((r as &OpCore).status), u64.from(diag.outcomeTimedOut), "4: TimedOut");
-    expect(!sh.endWaiting(rx, r, id, diag.outcomeTimedOut, &mut out), "4: a second end finds it answered");
+    expect(!sh.endWaiting(rx, r, id, diag.outcomeTimedOut, &uni out), "4: a second end finds it answered");
     let g = gone(&pool, r);
     expect(g.hasBatch && g.slots == 3u64, "4: the batch is back, its three slots");
     expectUInt(g.datagrams, 0u64, "4: nothing counted in it");
@@ -289,8 +289,8 @@ fn main() i32 {
     let r = recvFromOn(&pool, rx);
     let id = (r as &OpCore).id();
     expectUInt(u64.from(start(&sh, rx, r)), u64.from(issuePending), "5: a receive waits");
-    expect(sh.endWaiting(rx, r, id, diag.outcomeCancelled, &mut out), "5: a cancel ends it");
-    waitFor(&mut lp, port, &sh, &mut out, 1usize, 2000i64);
+    expect(sh.endWaiting(rx, r, id, diag.outcomeCancelled, &uni out), "5: a cancel ends it");
+    waitFor(&uni lp, port, &sh, &uni out, 1usize, 2000i64);
     expectUInt(u64.from(out.len()), 1u64, "5: answered once");
     expectUInt(u64.from((r as &OpCore).status), u64.from(diag.outcomeCancelled), "5: Cancelled");
     let g = gone(&pool, r);
@@ -319,7 +319,7 @@ fn main() i32 {
       let b = sendToOn(&pool, tx, rxPort, "second");
       expectUInt(u64.from(tryIssue(&sh, tx, b)), u64.from(issueNot), "6: a second send is not tried past it, though the socket would take it");
       expectUInt(u64.from(sh.issueWaiting(b)), u64.from(issuePending), "6: it waits behind the first");
-      sh.udpReady(tx.slot(), tx.generation(), 4u32, &mut out);
+      sh.udpReady(tx.slot(), tx.generation(), 4u32, &uni out);
       expect(out.len() == 2usize && at(&out, 0usize) as usize == a as usize && at(&out, 1usize) as usize == b as usize, "6: the edge answers them in the order they were sent");
       let ag = gone(&pool, a);
       let bg = gone(&pool, b);
@@ -342,24 +342,24 @@ fn main() i32 {
     let r = recvManyOn(&pool, z, 2usize);
     expectUInt(u64.from(start(&sh, z, r)), u64.from(issuePending), "7: a receive waits");
     lp.close(z);
-    waitFor(&mut lp, port, &sh, &mut out, 1usize, 2000i64);
+    waitFor(&uni lp, port, &sh, &uni out, 1usize, 2000i64);
     expectUInt(u64.from(out.len()), 1u64, "7: answered once");
     expectUInt(u64.from((r as &OpCore).status), u64.from(diag.outcomeCancelled), "7: Cancelled");
     let g = gone(&pool, r);
     expect(g.hasBatch && g.slots == 2u64, "7: the batch is back");
     out.clear();
     // 8. A stale datum and a gone handle do nothing
-    sh.udpReady(z.slot(), z.generation(), 1u32, &mut out);
+    sh.udpReady(z.slot(), z.generation(), 1u32, &uni out);
     expectUInt(u64.from(out.len()), 0u64, "8: a stale datum answers nothing");
     let q = recvFromOn(&pool, rx);
     let qid = (q as &OpCore).id();
-    expect(!sh.endWaiting(z, q, qid, diag.outcomeCancelled, &mut out), "8: no end on a handle gone");
+    expect(!sh.endWaiting(z, q, qid, diag.outcomeCancelled, &uni out), "8: no end on a handle gone");
     let qg = gone(&pool, q);
     // The Loop does not start a datagram operation on a worker-side socket
     let l = recvFromOn(&pool, rx);
     lp.start(l);
     var got = List[*OpCore]();
-    waitFor(&mut lp, port, &sh, &mut got, 1usize, 2000i64);
+    waitFor(&uni lp, port, &sh, &uni got, 1usize, 2000i64);
     expectUInt(u64.from(got.len()), 1u64, "8: the Loop answers it");
     expectUInt(u64.from((l as &OpCore).status), u64.from(diag.outcomeFailed), "8: Failed");
     expect(answerError(diag.kindRecvFrom, (l as &OpCore).status, (l as &OpCore).code).kind() == IoErrorKind.InvalidInput, "8: InvalidInput");

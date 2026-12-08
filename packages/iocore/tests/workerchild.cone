@@ -75,18 +75,18 @@ fn closePort(port: usize) {
 
 // Wait up to ms for the port's next event and give it to the table; what it answers is appended to
 // out. False when nothing came
-fn pollPort(port: usize, sh: &Shared, ms: u32, out: &mut List[*OpCore]) bool {
+fn pollPort(port: usize, sh: &Shared, ms: u32, out: &uni List[*OpCore]) bool {
   #if #os == .windows {
     var bytes = 0u32;
     var key = 0usize;
     var ovp = 0usize;
-    GetQueuedCompletionStatus(port, &mut bytes as *u32, &mut key as *usize, &mut ovp as *usize, ms);
+    GetQueuedCompletionStatus(port, &uni bytes as *u32, &uni key as *usize, &uni ovp as *usize, ms);
     if ovp == 0usize {return false;}
     sh.udpCompleted(ovp as *OpCore, bytes, out);
     true
   } #else {
     var ev = Ev(0u32, 0u32, 0u32);
-    let n = epoll_wait(i32.from(port), &mut ev as *Ev, 1i32, i32.from(ms));
+    let n = epoll_wait(i32.from(port), &uni ev as *Ev, 1i32, i32.from(ms));
     if n < 1i32 {return false;}
     sh.udpReady(ev.lo, ev.hi, ev.events, out);
     true
@@ -94,24 +94,24 @@ fn pollPort(port: usize, sh: &Shared, ms: u32, out: &mut List[*OpCore]) bool {
 }
 
 // The port's events and the Loop's own answers for ms milliseconds, appended to out
-fn drain(lp: &mut Loop, port: usize, sh: &Shared, out: &mut List[*OpCore], ms: i64) {
+fn drain(lp: &uni Loop, port: usize, sh: &Shared, out: &uni List[*OpCore], ms: i64) {
   let limit = Instant.now() + Duration.fromMillis(ms);
   var comps = List[Completion]();
   while Instant.now() < limit {
     pollPort(port, sh, 2u32, out);
-    lp.poll(Instant.now() + Duration.fromMillis(1i64), &mut comps);
+    lp.poll(Instant.now() + Duration.fromMillis(1i64), &uni comps);
     lp.takeDone(out);
     comps.clear();
   }
 }
 
 // Until out holds n records, taking the port's events and the Loop's own answers; ms at most
-fn waitFor(lp: &mut Loop, port: usize, sh: &Shared, out: &mut List[*OpCore], n: usize, ms: i64) {
+fn waitFor(lp: &uni Loop, port: usize, sh: &Shared, out: &uni List[*OpCore], n: usize, ms: i64) {
   let limit = Instant.now() + Duration.fromMillis(ms);
   var comps = List[Completion]();
   while out.len() < n && Instant.now() < limit {
     pollPort(port, sh, 2u32, out);
-    lp.poll(Instant.now() + Duration.fromMillis(1i64), &mut comps);
+    lp.poll(Instant.now() + Duration.fromMillis(1i64), &uni comps);
     lp.takeDone(out);
     comps.clear();
   }
@@ -124,7 +124,7 @@ fn spin(ms: i64) {
 }
 
 // A command line as UTF-16, NUL-ended
-fn wide(s: &str, out: &mut Array[u16, 200]) {
+fn wide(s: &str, out: &uni Array[u16, 200]) {
   var k = 0usize;
   while k < s.len {out[k] = u16.from(s[k]); k = k + 1usize;}
 }
@@ -135,17 +135,17 @@ fn startChild(code: u32, seconds: u32) usize {
   #if #os == .windows {
     var cmd = Array[u16, 200]() <- fill 0u16;
     if seconds == 0u32 {
-      if code == 0u32 {wide("cmd.exe /c exit 0", &mut cmd);} else {wide("cmd.exe /c exit 5", &mut cmd);}
+      if code == 0u32 {wide("cmd.exe /c exit 0", &uni cmd);} else {wide("cmd.exe /c exit 5", &uni cmd);}
     } else if seconds == 2u32 {
-      wide("cmd.exe /c ping -n 3 127.0.0.1 >nul", &mut cmd);
+      wide("cmd.exe /c ping -n 3 127.0.0.1 >nul", &uni cmd);
     } else {
-      wide("cmd.exe /c ping -n 40 127.0.0.1 >nul", &mut cmd);
+      wide("cmd.exe /c ping -n 40 127.0.0.1 >nul", &uni cmd);
     }
     var si = Array[usize, 13]() <- fill 0usize;
     si[0] = 104usize;
     var pi = Array[usize, 3]() <- fill 0usize;
     // CREATE_NO_WINDOW; no inherited handles
-    if CreateProcessW(null, &mut cmd as *u16, null, null, 0i32, 0x08000000u32, null, null, &mut si as *u8, &mut pi as *u8) == 0i32 {
+    if CreateProcessW(null, &uni cmd as *u16, null, null, 0i32, 0x08000000u32, null, null, &uni si as *u8, &uni pi as *u8) == 0i32 {
       return 0usize;
     }
     CloseHandle(pi[1]);
@@ -173,12 +173,12 @@ fn startChild(code: u32, seconds: u32) usize {
     k = 0usize;
     while k < script.len {a2[k] = script[k]; k = k + 1usize;}
     var argv = Array[usize, 5]() <- fill 0usize;
-    argv[0] = &mut a0 as usize;
-    argv[1] = &mut a1 as usize;
-    argv[2] = &mut a2 as usize;
+    argv[0] = &uni a0 as usize;
+    argv[1] = &uni a1 as usize;
+    argv[2] = &uni a2 as usize;
     var envp = Array[usize, 1]() <- fill 0usize;
     var pid = 0i32;
-    if lxSpawn(&mut pid, &mut path as *u8, null, null, &mut argv as *usize, &mut envp as *usize) != 0i32 {return 0usize;}
+    if lxSpawn(&uni pid, &uni path as *u8, null, null, &uni argv as *usize, &uni envp as *usize) != 0i32 {return 0usize;}
     usize.from(pid)
   }
 }
@@ -193,7 +193,7 @@ fn kill(raw: usize) {
 }
 
 // A child made and adopted worker-side; released (the caller's, closed by closeSocket) unless keep
-fn adopt(lp: &mut Loop, code: u32, seconds: u32, keep: bool) Handle {
+fn adopt(lp: &uni Loop, code: u32, seconds: u32, keep: bool) Handle {
   let raw = startChild(code, seconds);
   expect(raw != 0usize, "a child starts");
   var h = Handle.none();
@@ -213,7 +213,7 @@ struct Kid {
   pub raw: usize;
 }
 
-fn adoptKid(lp: &mut Loop, code: u32, seconds: u32) Kid {
+fn adoptKid(lp: &uni Loop, code: u32, seconds: u32) Kid {
   let raw = startChild(code, seconds);
   expect(raw != 0usize, "a child starts");
   var h = Handle.none();
@@ -251,19 +251,19 @@ fn killedSig() u64 {#if #os == .windows {0u64} #else {9u64}}
 
 // A wait on h given to the table the way a worker does: issued with issueWaiting, then, if it is
 // pending, the port's completion taken; exactly one answer, nothing left over. The answered record
-fn waitOne(lp: &mut Loop, port: usize, sh: &Shared, pool: &OpPool[Ask], h: Handle, what: &Array[u8]) *OpCore {
+fn waitOne(lp: &uni Loop, port: usize, sh: &Shared, pool: &OpPool[Ask], h: Handle, what: &Array[u8]) *OpCore {
   let p = waitOn(pool, h);
   var out = List[*OpCore]();
   if sh.lock(h) {sh.noteStart(p); sh.unlock(h);}
   let got = sh.issueWaiting(p);
   if got == issuePending {
-    waitFor(lp, port, sh, &mut out, 1usize, 20000i64);
+    waitFor(lp, port, sh, &uni out, 1usize, 20000i64);
     expectUInt(u64.from(out.len()), 1u64, what);
   } else {
     expectUInt(u64.from(got), u64.from(issueDone), what);
   }
   var spare = List[*OpCore]();
-  drain(lp, port, sh, &mut spare, 100i64);
+  drain(lp, port, sh, &uni spare, 100i64);
   expectUInt(u64.from(spare.len()), 0u64, "no second answer for the same record");
   p
 }
@@ -282,77 +282,77 @@ fn main() i32 {
 
   // 1. The Loop's own (not released)
    {
-    let h = adopt(&mut lp, 0u32, 0u32, true);
-    expect(!sh.closeSocket(h, false, &mut out), "1: closeSocket refuses a child the Loop made");
+    let h = adopt(&uni lp, 0u32, 0u32, true);
+    expect(!sh.closeSocket(h, false, &uni out), "1: closeSocket refuses a child the Loop made");
     expect(sh.lock(h), "1: the entry locks");
-    expect(!sh.unpublish(h, &mut out), "1: unpublish refuses it");
+    expect(!sh.unpublish(h, &uni out), "1: unpublish refuses it");
     expect(!sh.retire(h), "1: retire refuses it");
     sh.unlock(h);
     expectUInt(u64.from(out.len()), 0u64, "1: nothing answered");
     let l = waitOn(&pool, h);
     lp.start(l);
     var got = List[*OpCore]();
-    waitFor(&mut lp, port, &sh, &mut got, 1usize, 2000i64);
+    waitFor(&uni lp, port, &sh, &uni got, 1usize, 2000i64);
     expectUInt(u64.from(got.len()), 1u64, "1: the Loop answers a wait it was given");
     expectUInt(st(l), u64.from(diag.outcomeFailed), "1: Failed");
     gone(&pool, l);
     expect(lp.release(h), "1: the Loop lets the child go");
-    expect(sh.closeSocket(h, false, &mut out), "1: closeSocket closes it");
-    expect(!sh.closeSocket(h, false, &mut out), "1: and a second finds it gone");
+    expect(sh.closeSocket(h, false, &uni out), "1: closeSocket closes it");
+    expect(!sh.closeSocket(h, false, &uni out), "1: and a second finds it gone");
    }
 
   // 2. Exit 5, once; 3. a second wait fails
    {
-    let k = adoptKid(&mut lp, 5u32, 0u32);
-    let p = waitOne(&mut lp, port, &sh, &pool, k.h, "2: answered once");
+    let k = adoptKid(&uni lp, 5u32, 0u32);
+    let p = waitOne(&uni lp, port, &sh, &pool, k.h, "2: answered once");
     expectUInt(st(p), u64.from(diag.outcomeDone), "2: Done");
     expectUInt(u64.from((p as &OpCore).count()), 5u64, "2: the exit code 5");
     gone(&pool, p);
-    let q = waitOne(&mut lp, port, &sh, &pool, k.h, "3: the second wait is answered once");
+    let q = waitOne(&uni lp, port, &sh, &pool, k.h, "3: the second wait is answered once");
     expectUInt(st(q), u64.from(diag.outcomeFailed), "3: Failed");
     expectUInt(u64.from((q as &OpCore).code), noChildren, "3: no children");
     gone(&pool, q);
-    expect(sh.closeSocket(k.h, false, &mut out), "3: closed");
+    expect(sh.closeSocket(k.h, false, &uni out), "3: closed");
    }
 
   // 4. A child ended before the wait was armed
    {
-    let k = adoptKid(&mut lp, 0u32, 0u32);
-    drain(&mut lp, port, &sh, &mut out, 600i64);
-    let p = waitOne(&mut lp, port, &sh, &pool, k.h, "4: answered once");
+    let k = adoptKid(&uni lp, 0u32, 0u32);
+    drain(&uni lp, port, &sh, &uni out, 600i64);
+    let p = waitOne(&uni lp, port, &sh, &pool, k.h, "4: answered once");
     expectUInt(st(p), u64.from(diag.outcomeDone), "4: Done");
     expectUInt(u64.from((p as &OpCore).count()), 0u64, "4: exit 0");
     gone(&pool, p);
-    expect(sh.closeSocket(k.h, false, &mut out), "4: closed");
+    expect(sh.closeSocket(k.h, false, &uni out), "4: closed");
    }
 
   // 5. Killed from outside
    {
-    let k = adoptKid(&mut lp, 0u32, 30u32);
+    let k = adoptKid(&uni lp, 0u32, 30u32);
     let p = waitOn(&pool, k.h);
     expectUInt(u64.from(sh.issueWaiting(p)), u64.from(issuePending), "5: a running child waits");
     kill(k.raw);
     var got = List[*OpCore]();
-    waitFor(&mut lp, port, &sh, &mut got, 1usize, 20000i64);
+    waitFor(&uni lp, port, &sh, &uni got, 1usize, 20000i64);
     expectUInt(u64.from(got.len()), 1u64, "5: answered once");
     expectUInt(st(p), u64.from(diag.outcomeDone), "5: Done");
     expectUInt(u64.from((p as &OpCore).count()), u64.from(killedCode), "5: the code");
     expectUInt(u64.from((p as &OpCore).code), killedSignal, "5: the signal");
     gone(&pool, p);
-    expect(sh.closeSocket(k.h, false, &mut out), "5: closed");
+    expect(sh.closeSocket(k.h, false, &uni out), "5: closed");
    }
 
   // 6. A cancel that wins
    {
-    let k = adoptKid(&mut lp, 0u32, 30u32);
+    let k = adoptKid(&uni lp, 0u32, 30u32);
     let p = waitOn(&pool, k.h);
     expectUInt(u64.from(sh.issueWaiting(p)), u64.from(issuePending), "6: a running child waits");
     expectUInt(u64.from(lp.cancelHandle(k.h, false)), 1u64, "6: one wait asked");
     var got = List[*OpCore]();
-    waitFor(&mut lp, port, &sh, &mut got, 1usize, 3000i64);
+    waitFor(&uni lp, port, &sh, &uni got, 1usize, 3000i64);
     expectUInt(u64.from(got.len()), 1u64, "6: Cancelled once");
     expectUInt(st(p), u64.from(diag.outcomeCancelled), "6: Cancelled");
-    drain(&mut lp, port, &sh, &mut got, 200i64);
+    drain(&uni lp, port, &sh, &uni got, 200i64);
     expectUInt(u64.from(got.len()), 1u64, "6: nothing after it");
     gone(&pool, p);
     // endWaiting answers Cancelled and TimedOut itself
@@ -360,7 +360,7 @@ fn main() i32 {
     if sh.lock(k.h) {sh.noteStart(p2); sh.unlock(k.h);}
     expectUInt(u64.from(sh.issueWaiting(p2)), u64.from(issuePending), "6: it waits again");
     var eo = List[*OpCore]();
-    expect(sh.endWaiting(k.h, p2, (p2 as &OpCore).id(), diag.outcomeCancelled, &mut eo), "6: endWaiting Cancelled");
+    expect(sh.endWaiting(k.h, p2, (p2 as &OpCore).id(), diag.outcomeCancelled, &uni eo), "6: endWaiting Cancelled");
     expectUInt(u64.from(eo.len()), 1u64, "6: p is in out");
     expectUInt(st(p2), u64.from(diag.outcomeCancelled), "6: Cancelled");
     gone(&pool, p2);
@@ -368,7 +368,7 @@ fn main() i32 {
     if sh.lock(k.h) {sh.noteStart(p3); sh.unlock(k.h);}
     expectUInt(u64.from(sh.issueWaiting(p3)), u64.from(issuePending), "6: it waits a third time");
     var eo3 = List[*OpCore]();
-    expect(sh.endWaiting(k.h, p3, (p3 as &OpCore).id(), diag.outcomeTimedOut, &mut eo3), "6: endWaiting TimedOut");
+    expect(sh.endWaiting(k.h, p3, (p3 as &OpCore).id(), diag.outcomeTimedOut, &uni eo3), "6: endWaiting TimedOut");
     expectUInt(u64.from(eo3.len()), 1u64, "6: p3 is in out");
     expectUInt(st(p3), u64.from(diag.outcomeTimedOut), "6: TimedOut");
     gone(&pool, p3);
@@ -378,48 +378,48 @@ fn main() i32 {
     expectUInt(u64.from(sh.issueWaiting(p4)), u64.from(issuePending), "6: and waits a fourth time");
     kill(k.raw);
     var g4 = List[*OpCore]();
-    waitFor(&mut lp, port, &sh, &mut g4, 1usize, 20000i64);
+    waitFor(&uni lp, port, &sh, &uni g4, 1usize, 20000i64);
     expectUInt(u64.from(g4.len()), 1u64, "6: answered once");
     expectUInt(st(p4), u64.from(diag.outcomeDone), "6: still waitable: Done");
     expectUInt(u64.from((p4 as &OpCore).count()), u64.from(killedCode), "6: the code");
     gone(&pool, p4);
-    expect(sh.closeSocket(k.h, false, &mut out), "6: closed");
+    expect(sh.closeSocket(k.h, false, &uni out), "6: closed");
     #if #os == .windows {
      {
       // The packet queued already (the child has ended) and cancelled before the port is read
-      let k2 = adoptKid(&mut lp, 0u32, 0u32);
+      let k2 = adoptKid(&uni lp, 0u32, 0u32);
       spin(800i64);
       let w = waitOn(&pool, k2.h);
       if sh.lock(k2.h) {sh.noteStart(w); sh.unlock(k2.h);}
       expectUInt(u64.from(sh.issueWaiting(w)), u64.from(issuePending), "6W:a queued packet is pending");
       expectUInt(u64.from(lp.cancelHandle(k2.h, false)), 1u64, "6W: one wait asked");
       var g = List[*OpCore]();
-      waitFor(&mut lp, port, &sh, &mut g, 1usize, 3000i64);
+      waitFor(&uni lp, port, &sh, &uni g, 1usize, 3000i64);
       expectUInt(u64.from(g.len()), 1u64, "6W: answered once");
       expectUInt(st(w), u64.from(diag.outcomeCancelled), "6W: Cancelled");
-      drain(&mut lp, port, &sh, &mut g, 200i64);
+      drain(&uni lp, port, &sh, &uni g, 200i64);
       expectUInt(u64.from(g.len()), 1u64, "6W: nothing later");
       gone(&pool, w);
-      expect(sh.closeSocket(k2.h, false, &mut out), "6W: closed");
+      expect(sh.closeSocket(k2.h, false, &uni out), "6W: closed");
      }
     }
    }
 
   // 7. A cancel that loses
    {
-    let k = adoptKid(&mut lp, 0u32, 2u32);
-    let p = waitOne(&mut lp, port, &sh, &pool, k.h, "7: answered once");
+    let k = adoptKid(&uni lp, 0u32, 2u32);
+    let p = waitOne(&uni lp, port, &sh, &pool, k.h, "7: answered once");
     expectUInt(st(p), u64.from(diag.outcomeDone), "7: Done");
     expectUInt(u64.from(lp.cancelHandle(k.h, false)), 0u64, "7: a cancel after it finds nothing");
     var eo = List[*OpCore]();
-    expect(!sh.endWaiting(k.h, p, (p as &OpCore).id(), diag.outcomeCancelled, &mut eo), "7: endWaiting finds it answered");
+    expect(!sh.endWaiting(k.h, p, (p as &OpCore).id(), diag.outcomeCancelled, &uni eo), "7: endWaiting finds it answered");
     expectUInt(u64.from(eo.len()), 0u64, "7: nothing answered twice");
     gone(&pool, p);
-    expect(sh.closeSocket(k.h, false, &mut out), "7: closed");
+    expect(sh.closeSocket(k.h, false, &uni out), "7: closed");
     #if #os == .windows {
      {
       // The packet taken off the port by the test: the cancel fails, the completion answers
-      let k2 = adoptKid(&mut lp, 0u32, 0u32);
+      let k2 = adoptKid(&uni lp, 0u32, 0u32);
       spin(800i64);
       let w = waitOn(&pool, k2.h);
       if sh.lock(k2.h) {sh.noteStart(w); sh.unlock(k2.h);}
@@ -427,19 +427,19 @@ fn main() i32 {
       var bytes = 0u32;
       var key = 0usize;
       var ovp = 0usize;
-      GetQueuedCompletionStatus(port, &mut bytes as *u32, &mut key as *usize, &mut ovp as *usize, 2000u32);
+      GetQueuedCompletionStatus(port, &uni bytes as *u32, &uni key as *usize, &uni ovp as *usize, 2000u32);
       expect(ovp == w as usize, "7W: the packet is the record's");
       expectUInt(u64.from(lp.cancelHandle(k2.h, false)), 1u64, "7W: one wait asked");
       var g = List[*OpCore]();
-      drain(&mut lp, port, &sh, &mut g, 100i64);
+      drain(&uni lp, port, &sh, &uni g, 100i64);
       expectUInt(u64.from(g.len()), 0u64, "7W: the cancel answered nothing");
-      if ovp != 0usize {sh.udpCompleted(ovp as *OpCore, bytes, &mut g);}
+      if ovp != 0usize {sh.udpCompleted(ovp as *OpCore, bytes, &uni g);}
       expectUInt(u64.from(g.len()), 1u64, "7W: the completion answers once");
       expectUInt(st(w), u64.from(diag.outcomeDone), "7W: Done");
-      drain(&mut lp, port, &sh, &mut g, 100i64);
+      drain(&uni lp, port, &sh, &uni g, 100i64);
       expectUInt(u64.from(g.len()), 1u64, "7W: nothing later");
       gone(&pool, w);
-      expect(sh.closeSocket(k2.h, false, &mut out), "7W: closed");
+      expect(sh.closeSocket(k2.h, false, &uni out), "7W: closed");
      }
     }
    }
@@ -451,7 +451,7 @@ fn main() i32 {
     var ps = List[*OpCore]();
     var i = 0usize;
     while i < n {
-      let k = adoptKid(&mut lp, 0u32, 2u32);
+      let k = adoptKid(&uni lp, 0u32, 2u32);
       let p = waitOn(&pool, k.h);
       hs.push(k.h);
       ps.push(p);
@@ -461,8 +461,8 @@ fn main() i32 {
       i = i + 1usize;
     }
     var g = List[*OpCore]();
-    waitFor(&mut lp, port, &sh, &mut g, n, 60000i64);
-    drain(&mut lp, port, &sh, &mut g, 200i64);
+    waitFor(&uni lp, port, &sh, &uni g, n, 60000i64);
+    drain(&uni lp, port, &sh, &uni g, 200i64);
     expectUInt(u64.from(g.len()), 50u64, "8: fifty answers (issued at once or completed)");
     i = 0usize;
     var done = 0u64;
@@ -474,22 +474,22 @@ fn main() i32 {
     i = 0usize;
     while i < n {
       gone(&pool, ps[i]);
-      expect(sh.closeSocket(hs[i], false, &mut out), "8: closed");
+      expect(sh.closeSocket(hs[i], false, &uni out), "8: closed");
       i = i + 1usize;
     }
    }
 
   // 9. A close with a wait pending
    {
-    let k = adoptKid(&mut lp, 0u32, 2u32);
+    let k = adoptKid(&uni lp, 0u32, 2u32);
     let p = waitOn(&pool, k.h);
     if sh.lock(k.h) {sh.noteStart(p); sh.unlock(k.h);}
     expectUInt(u64.from(sh.issueWaiting(p)), u64.from(issuePending), "9: it waits");
     var co = List[*OpCore]();
-    expect(sh.closeSocket(k.h, false, &mut co), "9: closeSocket closes the child");
+    expect(sh.closeSocket(k.h, false, &uni co), "9: closeSocket closes the child");
     expectUInt(u64.from(co.len()), 1u64, "9: the wait is answered, once");
     expectUInt(st(p), u64.from(diag.outcomeCancelled), "9: Cancelled");
-    drain(&mut lp, port, &sh, &mut co, 300i64);
+    drain(&uni lp, port, &sh, &uni co, 300i64);
     expectUInt(u64.from(co.len()), 1u64, "9: no completion after it");
     gone(&pool, p);
    }
@@ -500,28 +500,28 @@ fn main() i32 {
     while i < 60 {
       let mode = i % 3;
       let delay = i64.from((i / 3) % 20);
-      let k = adoptKid(&mut lp, 0u32, 0u32);
+      let k = adoptKid(&uni lp, 0u32, 0u32);
       let p = waitOn(&pool, k.h);
       var g = List[*OpCore]();
       if sh.lock(k.h) {sh.noteStart(p); sh.unlock(k.h);}
       let got = sh.issueWaiting(p);
       if got == issuePending {
-        drain(&mut lp, port, &sh, &mut g, delay);
+        drain(&uni lp, port, &sh, &uni g, delay);
         if mode == 0 {
           lp.cancelHandle(k.h, false);
         } else if mode == 1 {
-          sh.endWaiting(k.h, p, (p as &OpCore).id(), diag.outcomeTimedOut, &mut g);
+          sh.endWaiting(k.h, p, (p as &OpCore).id(), diag.outcomeTimedOut, &uni g);
         } else {
-          sh.closeSocket(k.h, false, &mut g);
+          sh.closeSocket(k.h, false, &uni g);
         }
-        drain(&mut lp, port, &sh, &mut g, 20i64);
-        waitFor(&mut lp, port, &sh, &mut g, 1usize, 5000i64);
-        drain(&mut lp, port, &sh, &mut g, 20i64);
+        drain(&uni lp, port, &sh, &uni g, 20i64);
+        waitFor(&uni lp, port, &sh, &uni g, 1usize, 5000i64);
+        drain(&uni lp, port, &sh, &uni g, 20i64);
         expectUInt(u64.from(g.len()), 1u64, "10: exactly one answer");
       } else {
         expectUInt(u64.from(got), u64.from(issueDone), "10: answered at once");
       }
-      if mode != 2 || got != issuePending {sh.closeSocket(k.h, false, &mut g);}
+      if mode != 2 || got != issuePending {sh.closeSocket(k.h, false, &uni g);}
       gone(&pool, p);
       i = i + 1;
     }
