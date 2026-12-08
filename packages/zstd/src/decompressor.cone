@@ -114,7 +114,7 @@ pub struct Decompressor {
   // Appends input. It is copied, so the caller's bytes are its own again at
   // once. Feed in pieces of any size; pull until NeedInput before feeding the
   // next, or the input piles up.
-  pub fn feed(self: &uni, chunk: &Array[u8]) {
+  pub fn feed(self: &mut, chunk: &Array[u8]) {
     // The room left in the last segment first, then one new buffer for the rest
     if self.failed() { return; }
     var at = inp.appendLast(chunk);
@@ -141,25 +141,25 @@ pub struct Decompressor {
 
   // Says that no more input will come: a frame that is not complete is then
   // a Truncated failure
-  pub fn finish(self: &uni) { finished = true; }
+  pub fn finish(self: &mut) { finished = true; }
 
   // The most output the whole stream may reach, in bytes (1 GiB at first). A
   // stream that would pass it fails with TooLarge; a frame header that
   // declares more is refused at once.
-  pub fn setLimit(self: &uni, bytes: u64) { limit = bytes; }
+  pub fn setLimit(self: &mut, bytes: u64) { limit = bytes; }
 
   // The largest window a frame may ask for, in bytes (128 MiB at first, as
   // the zstd tool's default). A frame asking for more is refused with
   // WindowTooLarge before anything of it is decoded: the window is the
   // memory a Decompressor needs (about twice the window, at most).
-  pub fn setMaxWindow(self: &uni, bytes: u64) { maxWindow = bytes; }
+  pub fn setMaxWindow(self: &mut, bytes: u64) { maxWindow = bytes; }
 
   // A raw-content dictionary: bytes that every frame read from now on may
   // match from, as if they came just before its content. (zstd's
   // "rawContent" mode: the bytes are not parsed, so a dictionary in zstd's
   // own format is taken as content too, and a frame that names a dictionary
   // by its ID is refused all the same.) Copied.
-  pub fn setDictionary(self: &uni, content: &Array[u8]) {
+  pub fn setDictionary(self: &mut, content: &Array[u8]) {
     dict.clear();
     dict.appendSlice(content);
   }
@@ -167,7 +167,7 @@ pub struct Decompressor {
   // Whether frames after the first are read (yes at first, as 'zstd -d'
   // does). With 'false' the stream ends after the first zstd frame and
   // whatever follows is left for 'takeRest'.
-  pub fn setMultiFrame(self: &uni, multi: bool) { self.multi = multi; }
+  pub fn setMultiFrame(self: &mut, multi: bool) { self.multi = multi; }
 
   // Why the stream failed: None until a pull answers Failed
   pub fn error(self: &) Option[ZstdError] {
@@ -201,7 +201,7 @@ pub struct Decompressor {
 
   // After Done: the input bytes that came after the stream (with
   // 'setMultiFrame(false)', whatever follows the first frame), taken out
-  pub fn takeRest(self: &uni) List[u8] {
+  pub fn takeRest(self: &mut) List[u8] {
     var rest = List[u8]();
     if stage == Stage.End {
       let n = inp.len();
@@ -218,14 +218,14 @@ pub struct Decompressor {
   // (the room came first), Done, or Failed (and the Decompressor stays
   // failed). Anything pulled before a failure was decoded from blocks that
   // were valid; a frame's checksum is checked only at its end.
-  pub fn pullBuf overload pull(self: &uni, out: &uni IoBuf) Status {
+  pub fn pullBuf overload pull(self: &mut, out: &mut IoBuf) Status {
     let room = out.room();
     self.pullInto(room, out)
   }
 
   // The loop of both pulls: decode, and hand out at most 'room' bytes, into
   // 'buf'
-  fn pullInto(self: &uni, room0: usize, buf: &uni IoBuf) Status {
+  fn pullInto(self: &mut, room0: usize, buf: &mut IoBuf) Status {
     if self.failed() { return Status.Failed; }
     var room = room0;
     var result: Status = Status.Done;
@@ -259,20 +259,20 @@ pub struct Decompressor {
     }
   }
 
-  fn fail(self: &uni, kind: ErrorKind, reason: &str) Step {
+  fn fail(self: &mut, kind: ErrorKind, reason: &str) Step {
     err = Some[ZstdError](ZstdError.make(kind, self.totalIn(), reason));
     Step.Fail
   }
 
   // The input ran out where more is needed: wait for more, or if there is no
   // more, fail
-  fn starved(self: &uni, reason: &str) Step {
+  fn starved(self: &mut, reason: &str) Step {
     if finished { return self.fail(ErrorKind.Truncated, reason); }
     Step.Wait
   }
 
   // One unit: as far as the input allows
-  fn step(self: &uni) Step {
+  fn step(self: &mut) Step {
     let s = self.stepIn();
     // A failed stream uses no more input: its buffers go back to their pool now
     if s == Step.Fail { inp = Reader.make(0usize); }
@@ -281,7 +281,7 @@ pub struct Decompressor {
 
   // 'n' bytes at the front of 'r' from offset 'at' as a little-endian number
   // (the bytes must be held)
-  fn peekLE(r: &uni Reader, at: usize, n: usize) u64 {
+  fn peekLE(r: &mut Reader, at: usize, n: usize) u64 {
     match r.peek(at + n) {
       case let Some(v) { leN(v, at, n) }
       case is None[&Array[u8]] { 0u64 }
@@ -289,12 +289,12 @@ pub struct Decompressor {
   }
 
   // 'n' bytes of the input are used up
-  fn used(self: &uni, n: usize) {
+  fn used(self: &mut, n: usize) {
     inp.consume(n);
     inBase = inBase + u64.from(n);
   }
 
-  fn stepIn(self: &uni) Step {
+  fn stepIn(self: &mut) Step {
     let avail = inp.len();
     if stage == Stage.Magic {
       if !multi && frames > 0u32 { stage = Stage.End; return Step.Go; }
@@ -303,7 +303,7 @@ pub struct Decompressor {
         return Step.Wait;
       }
       if avail < 4usize { return self.starved("zstd: the input ends inside a frame's magic number"); }
-      let magic = u32.from(Decompressor.peekLE(&uni inp, 0usize, 4usize));
+      let magic = u32.from(Decompressor.peekLE(&mut inp, 0usize, 4usize));
       if magic == frameMagic() {
         self.used(4usize);
         stage = Stage.Header;
@@ -311,7 +311,7 @@ pub struct Decompressor {
       }
       if (magic & 0xFFFFFFF0u32) == skippableMagic() {
         if avail < 8usize { return self.starved("zstd: a skippable frame's header is cut off"); }
-        skipLeft = Decompressor.peekLE(&uni inp, 4usize, 4usize);
+        skipLeft = Decompressor.peekLE(&mut inp, 4usize, 4usize);
         self.used(8usize);
         stage = Stage.Skip;
         return Step.Go;
@@ -329,7 +329,7 @@ pub struct Decompressor {
     if stage == Stage.BlockHead { return self.block(); }
     if stage == Stage.Checksum {
       if avail < 4usize { return self.starved("zstd: the content checksum is cut off"); }
-      let want = u32.from(Decompressor.peekLE(&uni inp, 0usize, 4usize));
+      let want = u32.from(Decompressor.peekLE(&mut inp, 0usize, 4usize));
       if u32.from(xxh.digest() & 0xFFFFFFFFu64) != want {
         return self.fail(ErrorKind.BadChecksum, "zstd: the content checksum does not match");
       }
@@ -341,10 +341,10 @@ pub struct Decompressor {
 
   // RFC 8878 section 3.1.1.1: the descriptor, the window, the dictionary ID
   // and the content size; all of it or nothing
-  fn frameHeader(self: &uni) Step {
+  fn frameHeader(self: &mut) Step {
     let avail = inp.len();
     if avail < 1usize { return self.starved("zstd: the frame header is cut off"); }
-    let fhd = u8.from(Decompressor.peekLE(&uni inp, 0usize, 1usize));
+    let fhd = u8.from(Decompressor.peekLE(&mut inp, 0usize, 1usize));
     let fcsFlag = fhd >> 6u8;
     let single = (fhd & 0x20u8) != 0u8;
     if (fhd & 0x08u8) != 0u8 { return self.fail(ErrorKind.BadHeader, "zstd: the frame header's reserved bit is set"); }
@@ -356,15 +356,15 @@ pub struct Decompressor {
     var q = 1usize;
     var win = 0u64;
     if !single {
-      let wd = u8.from(Decompressor.peekLE(&uni inp, q, 1usize));
+      let wd = u8.from(Decompressor.peekLE(&mut inp, q, 1usize));
       q = q + 1usize;
       let wlog = 10u64 + u64.from(wd >> 3u8);
       let wbase = 1u64 << wlog;
       win = wbase + (wbase >> 3u64) * u64.from(wd & 7u8);
     }
-    let did = Decompressor.peekLE(&uni inp, q, didSize);
+    let did = Decompressor.peekLE(&mut inp, q, didSize);
     q = q + didSize;
-    var fcs = Decompressor.peekLE(&uni inp, q, fcsSize);
+    var fcs = Decompressor.peekLE(&mut inp, q, fcsSize);
     if fcsSize == 2usize { fcs = fcs + 256u64; }
     q = q + fcsSize;
     if single { win = fcs; }
@@ -411,10 +411,10 @@ pub struct Decompressor {
   }
 
   // RFC 8878 section 3.1.1.2: a block header and the block, decoded whole
-  fn block(self: &uni) Step {
+  fn block(self: &mut) Step {
     let avail = inp.len();
     if avail < 3usize { return self.starved("zstd: a block header is cut off"); }
-    let h = u32.from(Decompressor.peekLE(&uni inp, 0usize, 3usize));
+    let h = u32.from(Decompressor.peekLE(&mut inp, 0usize, 3usize));
     let last = (h & 1u32) != 0u32;
     let kind = (h >> 1u32) & 3u32;
     let size = usize.from(h >> 3u32);
@@ -436,7 +436,7 @@ pub struct Decompressor {
           hist.resize(before + size, v[start]);
         } else {
           let reach = Reach(window, base, frameOut, blockMax);
-          f = decodeBlock(v, start, start + size, &uni ent, &uni hist, &reach, &dict);
+          f = decodeBlock(v, start, start + size, &mut ent, &mut hist, &reach, &dict);
         }
       }
       case is None[&Array[u8]] {}
@@ -464,7 +464,7 @@ pub struct Decompressor {
   }
 
   // A frame's end: its content size checked, the next frame or the end
-  fn frameEnd(self: &uni) Step {
+  fn frameEnd(self: &mut) Step {
     match contentSize {
       case let Some(c) {
         if frameOut != c {
@@ -482,7 +482,7 @@ pub struct Decompressor {
   // window of the frame being read (all of its output while that is no
   // longer than the window). Trimmed when as much again has piled up (at
   // least 64 KiB), so each byte is moved at most once.
-  fn trim(self: &uni) {
+  fn trim(self: &mut) {
     if mark < hist.len() { return; }
     let inFrame = stage == Stage.BlockHead || stage == Stage.Checksum;
     let mine = if inFrame {hist.len() - base} else {0usize};
@@ -500,7 +500,7 @@ pub struct Decompressor {
 
   // Runs to the end of the input, keeping the whole output in the history.
   // For the one-shot helpers.
-  fn runAll(self: &uni) Status {
+  fn runAll(self: &mut) Status {
     retain = true;
     while true {
       let s = self.step();

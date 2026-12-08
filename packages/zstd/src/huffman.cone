@@ -23,7 +23,7 @@ struct HufTable is Default {
 
   // Reads a Huffman tree description at src[start, end) and builds the
   // table. The bytes it took, or -1 when it is not valid.
-  fn read(self: &uni, src: &Array[u8], start: usize, end: usize) i64 {
+  fn read(self: &mut, src: &Array[u8], start: usize, end: usize) i64 {
     if start >= end { return -1i64; }
     let head = usize.from(src[start]);
     weights.clear();
@@ -47,7 +47,7 @@ struct HufTable is Default {
       let a = start + 1usize;
       let b = a + head;
       var log = 0u32;
-      let nc = readNCount(src, a, b, 255usize, 6u32, &uni norm, &uni log);
+      let nc = readNCount(src, a, b, 255usize, 6u32, &mut norm, &mut log);
       if nc < 0i64 { return -1i64; }
       if !fse.build(norm.view(), log) { return -1i64; }
       var Some(bits) = BackBits.open(src, a + usize.from(nc), b) else { return -1i64; };
@@ -81,7 +81,7 @@ struct HufTable is Default {
   // do not make a code: a weight over the limit, no weight at all, a total
   // whose remainder to a power of 2 is not one, or (as the reference
   // decoder requires) fewer than two codes of the longest length.
-  fn build(self: &uni) bool {
+  fn build(self: &mut) bool {
     let n = weights.len();
     if n == 0usize || n > 255usize { return false; }
     var total = 0u32;
@@ -142,7 +142,7 @@ struct HufTable is Default {
 
   // Decodes 'count' literals from the backward stream src[start, end),
   // appending them to 'out'. false unless the stream is used exactly.
-  fn decodeStream(self: &, src: &Array[u8], start: usize, end: usize, count: usize, out: &uni List[u8]) bool {
+  fn decodeStream(self: &, src: &Array[u8], start: usize, end: usize, count: usize, out: &mut List[u8]) bool {
     var Some(bits) = BackBits.open(src, start, end) else { return false; };
     let mb = maxBits;
     var i = 0usize;
@@ -182,7 +182,7 @@ struct HufTable is Default {
   // that ends wrong: 'exact' is false when real bits are left or any virtual
   // one was taken, as for 'decodeStream'; the answer is the same on every input.
   fn decode4(self: &, src: &Array[u8], a: usize, b: usize, c: usize, d: usize, e: usize,
-      seg: usize, regen: usize, out: &uni List[u8]) bool {
+      seg: usize, regen: usize, out: &mut List[u8]) bool {
     var Some(s1) = BackBits.open(src, a, b) else { return false; };
     var Some(s2) = BackBits.open(src, b, c) else { return false; };
     var Some(s3) = BackBits.open(src, c, d) else { return false; };
@@ -246,15 +246,15 @@ struct HufTable is Default {
       s3.n = u32.from(64u64 - k3);
       s4.n = u32.from(64u64 - k4);
     }
-    if !self.finish(src, &uni s1, op, 0usize, i, seg) { return false; }
-    if !self.finish(src, &uni s2, op, seg, i, seg) { return false; }
-    if !self.finish(src, &uni s3, op, 2usize * seg, i, seg) { return false; }
-    self.finish(src, &uni s4, op, 3usize * seg, i, len4)
+    if !self.finish(src, &mut s1, op, 0usize, i, seg) { return false; }
+    if !self.finish(src, &mut s2, op, seg, i, seg) { return false; }
+    if !self.finish(src, &mut s3, op, 2usize * seg, i, seg) { return false; }
+    self.finish(src, &mut s4, op, 3usize * seg, i, len4)
   }
 
   // The rest of one stream of 'decode4': literals from index 'from' to 'count'
   // of the stream whose output starts at op + base
-  fn finish(self: &, src: &Array[u8], bits: &uni BackBits, op: *u8, base: usize, from: usize, count: usize) bool {
+  fn finish(self: &, src: &Array[u8], bits: &mut BackBits, op: *u8, base: usize, from: usize, count: usize) bool {
     let mb = maxBits;
     var i = from;
     while i < count {
