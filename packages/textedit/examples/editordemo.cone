@@ -55,7 +55,7 @@ struct Rig {
   prims: u32 = 0u32;
   glyphs: u32 = 0u32;
 
-  fn make(device: &mut Device, font: Font) Rig {
+  fn make(device: &uni Device, font: Font) Rig {
     var atlas = Atlas.create(AtlasConfig.standard());
     // the printable ASCII now, not in the middle of a frame (3 ms a glyph)
     var cp = 32u32;
@@ -93,7 +93,7 @@ struct Rig {
 
   // The list drawn into the target. 'copyOut' also copies the picture to the readback buffer. Nanoseconds
   // spent preparing (prep), recording and submitting (record) and waiting for the GPU (wait) go into 'times'
-  fn paint(self: &mut, device: &mut Device, list: &DrawList, copyOut: bool, times: &mut List[i64]) {
+  fn paint(self: &uni, device: &uni Device, list: &DrawList, copyOut: bool, times: &uni List[i64]) {
     let t0 = sdl.GetTicksNS();
     var data = List[f32].withCapacity(list.cmds.len() * PRIM_FLOATS);
     var clips = List[f32]();
@@ -137,7 +137,7 @@ struct Rig {
         data.push(d.y + d.h * 0.5);
         data.push(d.w * 0.5);
         data.push(d.h * 0.5);
-        pushColor(&mut data, d.color);
+        pushColor(&uni data, d.color);
         data.push(if k == DC_RECT {0.} else {1.});
         data.push(d.radius);
         data.push(d.thick);
@@ -157,7 +157,7 @@ struct Rig {
         data.push(d.y);
         data.push(d.w);
         data.push(d.h);
-        pushColor(&mut data, d.color);
+        pushColor(&uni data, d.color);
         data.push(2.);
         data.push(0.);
         data.push(d.thick);
@@ -186,7 +186,7 @@ struct Rig {
     while t < texts.len() {
       let d = list.cmds[*texts[t]];
       let s = list.textOf(*texts[t]);
-      let lay = layoutText(&font, &mut atlas, s, &LayoutOptions.make(d.size));
+      let lay = layoutText(&font, &uni atlas, s, &LayoutOptions.make(d.size));
       var px = d.x;
       if d.align == TA_CENTER {px = px + (d.w - lay.width) * 0.5;}
       else if d.align == TA_RIGHT {px = px + d.w - lay.width;}
@@ -248,7 +248,7 @@ struct Rig {
     var params = Array[f32, 4]() <- f32.from(W), f32.from(H), 0., 0.;
     device.queue.writeBuffer(&uniforms, 0u64, &params as *u8, 16u64);
     if count > capacity {
-      device.queue.releaseBuffer(&mut instances);
+      device.queue.releaseBuffer(&uni instances);
       capacity = count * 2u32;
       instances = device.createBuffer(u64.from(capacity) * PRIM_BYTES, BUFFER_USAGE_VERTEX | BUFFER_USAGE_COPY_DST);
     }
@@ -267,7 +267,7 @@ struct Rig {
       pass.draw(6u32, count, 0u32, 0u32);
     }
     pass.end();
-    text.renderOverlay(&mut encoder, &target);
+    text.renderOverlay(&uni encoder, &target);
     if copyOut {encoder.copyTextureToBuffer(&target, &readback);}
     device.queue.submit(encoder.finish());
     let t2 = sdl.GetTicksNS();
@@ -294,7 +294,7 @@ struct Rig {
   }
 }
 
-fn pushColor(data: &mut List[f32], c: u32) {
+fn pushColor(data: &uni List[f32], c: u32) {
   data.push(f32.from((c >> 24u32) & 255u32) / 255.);
   data.push(f32.from((c >> 16u32) & 255u32) / 255.);
   data.push(f32.from((c >> 8u32) & 255u32) / 255.);
@@ -309,12 +309,12 @@ fn frame(ui: &mut Ui, ed: &mut Editor, font: &Font, atlas: &mut Atlas) {
     let lay = layoutText(font, atlas, t, &LayoutOptions.make(size));
     Vec2(lay.width, lay.height)
   };
-  layout(ui, &mut m);
-  ed.pump(ui, &mut m, &coneTokenizer);
-  ed.refresh(ui, &mut m, &coneTokenizer);
+  layout(ui, &uni m);
+  ed.pump(ui, &uni m, &coneTokenizer);
+  ed.refresh(ui, &uni m, &coneTokenizer);
 }
 
-fn click(ui: &mut Ui, p: Vec2, mods: u32) {
+fn click(ui: &uni Ui, p: Vec2, mods: u32) {
   pointerMove(ui, p.x + 1., p.y);
   ui.input.mods = mods;
   pointerDown(ui, BTN_LEFT);
@@ -323,12 +323,12 @@ fn click(ui: &mut Ui, p: Vec2, mods: u32) {
 }
 
 // A key pressed and let go (the Ui keeps the modifiers of the last key event until told otherwise)
-fn press(ui: &mut Ui, code: u32, mods: u32) {
+fn press(ui: &uni Ui, code: u32, mods: u32) {
   keyDown(ui, code, mods);
   keyUp(ui, code, 0u32);
 }
 
-fn typeString(ui: &mut Ui, s: &str) {
+fn typeString(ui: &uni Ui, s: &str) {
   let n = s.len();
   var i = 0usize;
   while i < n {
@@ -365,15 +365,15 @@ fn describe(label: &str, ed: &Editor) {
     u64.from(ed.rebuilds), ", lines tokenized ", u64.from(ed.linesTokenized), "\n";
 }
 
-fn run(device: &mut Device, outDir: &str, sample: &Path) {
+fn run(device: &uni Device, outDir: &str, sample: &Path) {
   let outPath = Path.from(outDir);
   if let Err(e) = fs.makeDirAll(&outPath) { print <- "could not make ", outDir, ": ", e, "\n"; return; }
   // ---- fonts ----
   var monoRig = loadRig(device, "C:/Windows/Fonts/consola.ttf");
   var propRig = loadRig(device, "C:/Windows/Fonts/segoeui.ttf");
-  match &mut monoRig {
+  match &uni monoRig {
     case var Some(rig) {
-      match &mut propRig {
+      match &uni propRig {
         case var Some(rig2) { shots(device, rig, rig2, &outPath, sample); }
         case is None { print <- "no Segoe UI font on this machine\n"; }
       }
@@ -382,7 +382,7 @@ fn run(device: &mut Device, outDir: &str, sample: &Path) {
   }
 }
 
-fn loadRig(device: &mut Device, file: &str) Option[Rig] {
+fn loadRig(device: &uni Device, file: &str) Option[Rig] {
   var rig: Option[Rig] = None;
   match fs.readFile(&Path.from(file)) {
     case let Ok(bytes) {
@@ -396,93 +396,93 @@ fn loadRig(device: &mut Device, file: &str) Option[Rig] {
   rig
 }
 
-fn shots(device: &mut Device, rig: &mut Rig, rig2: &mut Rig, outPath: &Path, sample: &Path) {
+fn shots(device: &uni Device, rig: &uni Rig, rig2: &uni Rig, outPath: &Path, sample: &Path) {
   var times = List[i64]();
   var list = DrawList.make();
   let source = readText(sample);
   var ui = Ui.make(f32.from(W), f32.from(H));
-  var ed = Editor.make(&mut ui, ui.root, source.view());
+  let h404 = ui.root; var ed = Editor.make(&uni ui, h404, source.view());
   ed.style.size = 15.;
   ed.style.font = 0u32;
-  let status = label(&mut ui, ui.root, "");
+  let h407 = ui.root; let status = label(&uni ui, h407, "");
   ui.setOffsets(ed.node, 20., 20., 0., 0.);
   ui.setSize(ed.node, f32.from(W) - 40., f32.from(H) - 70.);
   ui.setOffsets(status, 24., f32.from(H) - 38., 0., 0.);
-  frame(&mut ui, &mut ed, &rig.font, &mut rig.atlas);
+  frame(&uni ui, &uni ed, &rig.font, &uni rig.atlas);
   print <- "sample file: ", u64.from(source.len()), " bytes, ", u64.from(ed.doc.lineCount()), " lines\n";
 
   // 1. the file, scrolled down to where the code is, with the editor not focused
-  pointerMove(&mut ui, 300., 300.);
-  wheel(&mut ui, 0., -22.);
-  frame(&mut ui, &mut ed, &rig.font, &mut rig.atlas);
+  pointerMove(&uni ui, 300., 300.);
+  wheel(&uni ui, 0., -22.);
+  frame(&uni ui, &uni ed, &rig.font, &uni rig.atlas);
   ui.setText(status, "1: Cone source, highlighted, scrolled by the wheel");
-  frame(&mut ui, &mut ed, &rig.font, &mut rig.atlas);
-  drawUi(&ui, &mut list);
-  rig.paint(device, &list, true, &mut times);
+  frame(&uni ui, &uni ed, &rig.font, &uni rig.atlas);
+  drawUi(&ui, &uni list);
+  rig.paint(device, &list, true, &uni times);
   rig.savePng(&outPath.join("01-highlighted.png"));
   describe("shot 1", &ed);
 
   // 2. a click inside the parentheses of a call: the caret and its bracket pair
-  let opts = FindOptions.make("applyEdit(&mut core");
+  let opts = FindOptions.make("applyEdit(&uni core");
   let at = findNext(ed.doc.buffer(), &opts, 0usize);
   print <- "target offset ", u64.from(at), "\n";
   ed.doc.setCaret(at + 10usize);
   ed.dirtyAll();
   ed.showLine(&ui, ed.doc.buffer().lineOf(at), 0.35);
-  frame(&mut ui, &mut ed, &rig.font, &mut rig.atlas);
-  click(&mut ui, ed.pointOf(&ui, at + 10usize), 0u32);
-  frame(&mut ui, &mut ed, &rig.font, &mut rig.atlas);
+  frame(&uni ui, &uni ed, &rig.font, &uni rig.atlas);
+  let h433 = ed.pointOf(&ui, at + 10usize); click(&uni ui, h433, 0u32);
+  frame(&uni ui, &uni ed, &rig.font, &uni rig.atlas);
   ui.setText(status, "2: a click, the caret line, and the bracket pair");
-  frame(&mut ui, &mut ed, &rig.font, &mut rig.atlas);
-  drawUi(&ui, &mut list);
-  rig.paint(device, &list, true, &mut times);
+  frame(&uni ui, &uni ed, &rig.font, &uni rig.atlas);
+  drawUi(&ui, &uni list);
+  rig.paint(device, &list, true, &uni times);
   rig.savePng(&outPath.join("02-click-brackets.png"));
   print <- "bracket pair at ", u64.from(ed.matchA), " and ", u64.from(ed.matchB), "\n";
 
   // 3. a drag across six lines
   let from = ed.pointOf(&ui, ed.doc.buffer().lineStart(ed.doc.buffer().lineOf(at) + 2usize) + 4usize);
   let to = ed.pointOf(&ui, ed.doc.buffer().lineStart(ed.doc.buffer().lineOf(at) + 7usize) + 22usize);
-  pointerMove(&mut ui, from.x, from.y);
-  pointerDown(&mut ui, BTN_LEFT);
-  frame(&mut ui, &mut ed, &rig.font, &mut rig.atlas);
-  pointerMove(&mut ui, to.x, to.y);
-  frame(&mut ui, &mut ed, &rig.font, &mut rig.atlas);
-  pointerUp(&mut ui, BTN_LEFT);
+  pointerMove(&uni ui, from.x, from.y);
+  pointerDown(&uni ui, BTN_LEFT);
+  frame(&uni ui, &uni ed, &rig.font, &uni rig.atlas);
+  pointerMove(&uni ui, to.x, to.y);
+  frame(&uni ui, &uni ed, &rig.font, &uni rig.atlas);
+  pointerUp(&uni ui, BTN_LEFT);
   ui.setText(status, "3: a drag selects six lines");
-  frame(&mut ui, &mut ed, &rig.font, &mut rig.atlas);
-  drawUi(&ui, &mut list);
-  rig.paint(device, &list, true, &mut times);
+  frame(&uni ui, &uni ed, &rig.font, &uni rig.atlas);
+  drawUi(&ui, &uni list);
+  rig.paint(device, &list, true, &uni times);
   rig.savePng(&outPath.join("03-selection.png"));
   print <- "selected ", u64.from(ed.doc.selectedText().len()), " bytes\n";
 
   // 4. an edit: to the end of the line, Enter, a new block typed with auto-indent, then a few undos
-  press(&mut ui,KEY_ESCAPE, 0u32);
-  click(&mut ui, ed.pointOf(&ui, at + 3usize), 0u32);
-  press(&mut ui,KEY_END, 0u32);
-  press(&mut ui,KEY_ENTER, 0u32);
-  typeString(&mut ui, "if core.version == 0u64 {\nimm fresh = true;\n");
-  typeString(&mut ui, "}");
-  frame(&mut ui, &mut ed, &rig.font, &mut rig.atlas);
+  press(&uni ui,KEY_ESCAPE, 0u32);
+  let h460 = ed.pointOf(&ui, at + 3usize); click(&uni ui, h460, 0u32);
+  press(&uni ui,KEY_END, 0u32);
+  press(&uni ui,KEY_ENTER, 0u32);
+  typeString(&uni ui, "if core.version == 0u64 {\nimm fresh = true;\n");
+  typeString(&uni ui, "}");
+  frame(&uni ui, &uni ed, &rig.font, &uni rig.atlas);
   ui.setText(status, "4: typed an if block: Enter indents, a brace opens a level");
-  frame(&mut ui, &mut ed, &rig.font, &mut rig.atlas);
-  drawUi(&ui, &mut list);
-  rig.paint(device, &list, true, &mut times);
+  frame(&uni ui, &uni ed, &rig.font, &uni rig.atlas);
+  drawUi(&ui, &uni list);
+  rig.paint(device, &list, true, &uni times);
   rig.savePng(&outPath.join("04-edit.png"));
   print <- "undo steps after the edit: ", u64.from(ed.doc.hist.undoCount()), "\n";
-  press(&mut ui,KEY_Z, MOD_CTRL);
-  press(&mut ui,KEY_Z, MOD_CTRL);
-  frame(&mut ui, &mut ed, &rig.font, &mut rig.atlas);
+  press(&uni ui,KEY_Z, MOD_CTRL);
+  press(&uni ui,KEY_Z, MOD_CTRL);
+  frame(&uni ui, &uni ed, &rig.font, &uni rig.atlas);
   ui.setText(status, "5: two undos (a step is a run of typing; the closing brace and the last line are gone)");
-  frame(&mut ui, &mut ed, &rig.font, &mut rig.atlas);
-  drawUi(&ui, &mut list);
-  rig.paint(device, &list, true, &mut times);
+  frame(&uni ui, &uni ed, &rig.font, &uni rig.atlas);
+  drawUi(&ui, &uni list);
+  rig.paint(device, &list, true, &uni times);
   rig.savePng(&outPath.join("05-undo.png"));
-  press(&mut ui,KEY_Y, MOD_CTRL);
-  frame(&mut ui, &mut ed, &rig.font, &mut rig.atlas);
+  press(&uni ui,KEY_Y, MOD_CTRL);
+  frame(&uni ui, &uni ed, &rig.font, &uni rig.atlas);
   ui.setText(status, "6: one redo");
-  frame(&mut ui, &mut ed, &rig.font, &mut rig.atlas);
-  drawUi(&ui, &mut list);
-  rig.paint(device, &list, true, &mut times);
+  frame(&uni ui, &uni ed, &rig.font, &uni rig.atlas);
+  drawUi(&ui, &uni list);
+  rig.paint(device, &list, true, &uni times);
   rig.savePng(&outPath.join("06-redo.png"));
 
   // 5. three carets (alt+click) and one keystroke
@@ -490,41 +490,41 @@ fn shots(device: &mut Device, rig: &mut Rig, rig2: &mut Rig, outPath: &Path, sam
   let l0 = ed.doc.buffer().lineOf(at);
   ed.doc.setCaret(ed.doc.buffer().lineStart(l0 + 1usize));
   ed.dirtyAll();
-  frame(&mut ui, &mut ed, &rig.font, &mut rig.atlas);
-  click(&mut ui, ed.pointOf(&ui, ed.doc.buffer().lineStart(l0 + 3usize)), MOD_ALT);
-  click(&mut ui, ed.pointOf(&ui, ed.doc.buffer().lineStart(l0 + 5usize)), MOD_ALT);
-  typeString(&mut ui, "// ");
-  frame(&mut ui, &mut ed, &rig.font, &mut rig.atlas);
+  frame(&uni ui, &uni ed, &rig.font, &uni rig.atlas);
+  let h494 = ed.pointOf(&ui, ed.doc.buffer().lineStart(l0 + 3usize)); click(&uni ui, h494, MOD_ALT);
+  let h495 = ed.pointOf(&ui, ed.doc.buffer().lineStart(l0 + 5usize)); click(&uni ui, h495, MOD_ALT);
+  typeString(&uni ui, "// ");
+  frame(&uni ui, &uni ed, &rig.font, &uni rig.atlas);
   ui.setText(status, "7: three carets, one typed comment marker");
-  frame(&mut ui, &mut ed, &rig.font, &mut rig.atlas);
-  drawUi(&ui, &mut list);
-  rig.paint(device, &list, true, &mut times);
+  frame(&uni ui, &uni ed, &rig.font, &uni rig.atlas);
+  drawUi(&ui, &uni list);
+  rig.paint(device, &list, true, &uni times);
   rig.savePng(&outPath.join("07-multicaret.png"));
   describe("shot 7", &ed);
-  press(&mut ui,KEY_Z, MOD_CTRL);
-  frame(&mut ui, &mut ed, &rig.font, &mut rig.atlas);
+  press(&uni ui,KEY_Z, MOD_CTRL);
+  frame(&uni ui, &uni ed, &rig.font, &uni rig.atlas);
   print <- "after undoing the three-caret keystroke: ", u64.from(ed.doc.caretCount()), " caret(s)\n";
 
   // 6. the same file in a proportional font (Segoe UI): the editor measures every run
-  var ed3 = Editor.make(&mut ui, ui.root, source.view());
+  let h509 = ui.root; var ed3 = Editor.make(&uni ui, h509, source.view());
   ed3.style.size = 15.;
   ed3.style.mono = false;
   ui.setOffsets(ed3.node, 20., 20., 0., 0.);
   ui.setSize(ed3.node, f32.from(W) - 40., f32.from(H) - 70.);
   ui.setVisible(ed.node, false);
-  frame(&mut ui, &mut ed3, &rig2.font, &mut rig2.atlas);
+  frame(&uni ui, &uni ed3, &rig2.font, &uni rig2.atlas);
   let at3 = findNext(ed3.doc.buffer(), &opts, 0usize);
   ed3.showLine(&ui, ed3.doc.buffer().lineOf(at3), 0.3);
-  frame(&mut ui, &mut ed3, &rig2.font, &mut rig2.atlas);
+  frame(&uni ui, &uni ed3, &rig2.font, &uni rig2.atlas);
   let w0 = ed3.pointOf(&ui, at3);
-  pointerMove(&mut ui, 400., 300.);
-  click(&mut ui, Vec2(w0.x + 80., w0.y), 0u32);
-  press(&mut ui, KEY_RIGHT, MOD_CTRL | MOD_SHIFT);
-  press(&mut ui, KEY_RIGHT, MOD_CTRL | MOD_SHIFT);
+  pointerMove(&uni ui, 400., 300.);
+  click(&uni ui, Vec2(w0.x + 80., w0.y), 0u32);
+  press(&uni ui, KEY_RIGHT, MOD_CTRL | MOD_SHIFT);
+  press(&uni ui, KEY_RIGHT, MOD_CTRL | MOD_SHIFT);
   ui.setText(status, "9: proportional font: runs measured, a double-click-style word selection with ctrl+shift+right");
-  frame(&mut ui, &mut ed3, &rig2.font, &mut rig2.atlas);
-  drawUi(&ui, &mut list);
-  rig2.paint(device, &list, true, &mut times);
+  frame(&uni ui, &uni ed3, &rig2.font, &uni rig2.atlas);
+  drawUi(&ui, &uni list);
+  rig2.paint(device, &list, true, &uni times);
   rig2.savePng(&outPath.join("09-proportional.png"));
   ui.setVisible(ed3.node, false);
 
@@ -534,33 +534,33 @@ fn shots(device: &mut Device, rig: &mut Rig, rig2: &mut Rig, outPath: &Path, sam
     big.append(source.view());
     if big.view().len() > 10000usize * 38usize {break;}
   }
-  var ed2 = Editor.make(&mut ui, ui.root, big.view());
+  let h537 = ui.root; var ed2 = Editor.make(&uni ui, h537, big.view());
   ed2.style.size = 15.;
   ui.setOffsets(ed2.node, 20., 20., 0., 0.);
   ui.setSize(ed2.node, f32.from(W) - 40., f32.from(H) - 70.);
   ui.setVisible(ed.node, false);
-  frame(&mut ui, &mut ed2, &rig.font, &mut rig.atlas);
+  frame(&uni ui, &uni ed2, &rig.font, &uni rig.atlas);
   print <- "big file: ", u64.from(ed2.doc.lineCount()), " lines, ", u64.from(big.len()), " bytes\n";
   // scroll to line ~4,500 with the wheel, then click in the text: the caret and focus are there
-  pointerMove(&mut ui, 400., 300.);
-  wheel(&mut ui, 0., -1500.);
-  frame(&mut ui, &mut ed2, &rig.font, &mut rig.atlas);
-  click(&mut ui, Vec2(500., 300.), 0u32);
+  pointerMove(&uni ui, 400., 300.);
+  wheel(&uni ui, 0., -1500.);
+  frame(&uni ui, &uni ed2, &rig.font, &uni rig.atlas);
+  click(&uni ui, Vec2(500., 300.), 0u32);
   print <- "the big editor has the focus: ", i64.from(ui.input.focus == ed2.node), " (1 = yes)\n";
-  frame(&mut ui, &mut ed2, &rig.font, &mut rig.atlas);
+  frame(&uni ui, &uni ed2, &rig.font, &uni rig.atlas);
   ui.setText(status, "8: a 10,000-line file, scrolled to line ~4,500");
-  frame(&mut ui, &mut ed2, &rig.font, &mut rig.atlas);
-  drawUi(&ui, &mut list);
+  frame(&uni ui, &uni ed2, &rig.font, &uni rig.atlas);
+  drawUi(&ui, &uni list);
   var scratchTimes = List[i64]();
-  rig.paint(device, &list, true, &mut scratchTimes);
+  rig.paint(device, &list, true, &uni scratchTimes);
   rig.savePng(&outPath.join("08-big-file.png"));
   describe("shot 8", &ed2);
 
   // frame costs: nanoseconds, 200 frames each
   let lenBefore = ed2.doc.len();
-  textInput(&mut ui, 120u32);
+  textInput(&uni ui, 120u32);
   print <- "queued: ", i64.from(hasHostEvents(&ui, ed2.node)), " focused ", i64.from(ed2.focused), "\n";
-  frame(&mut ui, &mut ed2, &rig.font, &mut rig.atlas);
+  frame(&uni ui, &uni ed2, &rig.font, &uni rig.atlas);
   print <- "typing grew the text by ", u64.from(ed2.doc.len() - lenBefore), " bytes\n";
   var idleModel = List[i64]();
   var typeModel = List[i64]();
@@ -575,35 +575,35 @@ fn shots(device: &mut Device, rig: &mut Rig, rig2: &mut Rig, outPath: &Path, sam
   while f < 200u32 {
     // idle: nothing changed
     let a0 = sdl.GetTicksNS();
-    frame(&mut ui, &mut ed2, &rig.font, &mut rig.atlas);
-    drawUi(&ui, &mut list);
+    frame(&uni ui, &uni ed2, &rig.font, &uni rig.atlas);
+    drawUi(&ui, &uni list);
     let a1 = sdl.GetTicksNS();
     idleModel.push(i64.from(a1 - a0));
     var tt = List[i64]();
-    rig.paint(device, &list, false, &mut tt);
+    rig.paint(device, &list, false, &uni tt);
     idleGpu.push(*tt[0usize] + *tt[1usize] + *tt[2usize]);
     // a keystroke
     let b0 = sdl.GetTicksNS();
-    textInput(&mut ui, 120u32);
-    frame(&mut ui, &mut ed2, &rig.font, &mut rig.atlas);
-    drawUi(&ui, &mut list);
+    textInput(&uni ui, 120u32);
+    frame(&uni ui, &uni ed2, &rig.font, &uni rig.atlas);
+    drawUi(&ui, &uni list);
     let b1 = sdl.GetTicksNS();
     typeModel.push(i64.from(b1 - b0));
     var tk = List[i64]();
-    rig.paint(device, &list, false, &mut tk);
+    rig.paint(device, &list, false, &uni tk);
     typeGpu.push(*tk[0usize] + *tk[1usize] + *tk[2usize]);
     typePrep.push(*tk[0usize]);
     typeRecord.push(*tk[1usize]);
     typeWait.push(*tk[2usize]);
     // a wheel step
     let c0 = sdl.GetTicksNS();
-    wheel(&mut ui, 0., -1.);
-    frame(&mut ui, &mut ed2, &rig.font, &mut rig.atlas);
-    drawUi(&ui, &mut list);
+    wheel(&uni ui, 0., -1.);
+    frame(&uni ui, &uni ed2, &rig.font, &uni rig.atlas);
+    drawUi(&ui, &uni list);
     let c1 = sdl.GetTicksNS();
     scrollModel.push(i64.from(c1 - c0));
     var ts = List[i64]();
-    rig.paint(device, &list, false, &mut ts);
+    rig.paint(device, &list, false, &uni ts);
     scrollGpu.push(*ts[0usize] + *ts[1usize] + *ts[2usize]);
     f = f + 1u32;
   }
@@ -635,16 +635,16 @@ fn clipboardRoundTrip() {
   }
   // (a clipboard that holds a picture or files has no text: leave it alone)
   var ui = Ui.make(400., 200.);
-  var ed = Editor.make(&mut ui, ui.root, "alpha beta gamma\n");
+  let h638 = ui.root; var ed = Editor.make(&uni ui, h638, "alpha beta gamma\n");
   ui.setSize(ed.node, 400., 200.);
   var m = fn(t: &str, face: u32, size: f32) Vec2 { Vec2(f32.from(t.len()) * 8., 20.) };
-  layout(&mut ui, &mut m);
-  ed.refresh(&mut ui, &mut m, &coneTokenizer);
-  click(&mut ui, Vec2(100., 10.), 0u32);
-  ed.pump(&mut ui, &mut m, &coneTokenizer);
+  layout(&uni ui, &uni m);
+  ed.refresh(&uni ui, &uni m, &coneTokenizer);
+  click(&uni ui, Vec2(100., 10.), 0u32);
+  ed.pump(&uni ui, &uni m, &coneTokenizer);
   ed.doc.selectWordAt(8usize);
-  press(&mut ui, KEY_C, MOD_CTRL);
-  ed.pump(&mut ui, &mut m, &coneTokenizer);
+  press(&uni ui, KEY_C, MOD_CTRL);
+  ed.pump(&uni ui, &uni m, &coneTokenizer);
   print <- "copied: \"", ed.clipboard.view(), "\" written ", i64.from(ed.clipboardWritten), "\n";
   if ed.clipboardWritten {
     // (another program may hold the Windows clipboard open for a moment: try again a few times)
@@ -659,14 +659,14 @@ fn clipboardRoundTrip() {
     ed.clipboardWritten = false;
   }
   // ... the host reads the system clipboard before a paste
-  press(&mut ui, KEY_END, 0u32);
-  press(&mut ui, KEY_V, MOD_CTRL);
+  press(&uni ui, KEY_END, 0u32);
+  press(&uni ui, KEY_V, MOD_CTRL);
   if ed.needsClipboard(&ui) {
     let p = sdl.GetClipboardText();
     ed.clipboard = String.from(cstr.fromPtr(p).view());
     sdl.free(p);
   }
-  ed.pump(&mut ui, &mut m, &coneTokenizer);
+  ed.pump(&uni ui, &uni m, &coneTokenizer);
   print <- "clipboard round trip through SDL: the first line is now \"", ed.doc.buffer().lineText(0usize).view(), "\" (expected \"alpha beta gammabeta\")\n";
   if hadText {sdl.SetClipboardText(cstr.fromLiteral(before.view()));}
   sdl.DestroyWindow(window);
@@ -697,7 +697,7 @@ fn main() i32 {
   var adapter = instance.requestAdapter(&none, preference);
   var device = adapter.requestDevice();
   print <- "adapter ", adapter.name.view(), "\n";
-  run(&mut device, out.view(), &Path.from(sample.view()));
+  run(&uni device, out.view(), &Path.from(sample.view()));
   0
 }
 
