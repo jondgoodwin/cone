@@ -60,7 +60,7 @@ struct State {
 }
 
 // The server's side: answer by target
-fn serve(drv: &mut Driver, e: &mut Event) {
+fn serve(drv: &uni Driver, e: &uni Event) {
   let t = e.request.target.view();
   if t == "/stall" {return;}
   if t == "/slow" {
@@ -80,7 +80,7 @@ fn serve(drv: &mut Driver, e: &mut Event) {
 
 // Poll for at most ms, or until request token tok has its final answer (0:
 // the whole time); hand each event to the server or note it down
-fn run(drv: &mut Driver, lp: &mut Loop, st: &mut State, ms: i64, tok: u64) {
+fn run(drv: &uni Driver, lp: &uni Loop, st: &uni State, ms: i64, tok: u64) {
   let until = Instant.now() + Duration.fromMillis(ms);
   var events = List[Event]();
   while Instant.now() < until {
@@ -88,7 +88,7 @@ fn run(drv: &mut Driver, lp: &mut Loop, st: &mut State, ms: i64, tok: u64) {
     drv.poll(lp, until, &uni events);
     var k = 0usize;
     while k < events.len() {
-      let e = &mut events[k];
+      let e = &uni events.viewUni()[k];
       k = k + 1usize;
       if e.token == tokServer {
         if e.kind == EventKind.Request {serve(drv, e);}
@@ -101,7 +101,7 @@ fn run(drv: &mut Driver, lp: &mut Loop, st: &mut State, ms: i64, tok: u64) {
           if e.clean {st.srvClean = st.srvClean + 1u32;}
         }
       } else if e.token >= 100u64 {
-        let s = &mut st.conn[usize.from(e.token - 100u64)];
+        let s = &uni st.conn[usize.from(e.token - 100u64)];
         if e.kind == EventKind.Closed {
           s.closes = s.closes + 1u32;
           s.clean = e.clean;
@@ -109,7 +109,7 @@ fn run(drv: &mut Driver, lp: &mut Loop, st: &mut State, ms: i64, tok: u64) {
           s.at = Instant.now();
         }
       } else {
-        let s = &mut st.req[usize.from(e.token)];
+        let s = &uni st.req[usize.from(e.token)];
         if s.finals > 0u32 {s.after = s.after + 1u32;}
         if e.kind == EventKind.Response {s.status = e.response.status;}
         else if e.kind == EventKind.Data {
@@ -130,7 +130,7 @@ fn run(drv: &mut Driver, lp: &mut Loop, st: &mut State, ms: i64, tok: u64) {
   }
 }
 
-fn get(drv: &mut Driver, lp: &mut Loop, conn: ConnId, target: &str, tok: u64) ReqId {
+fn get(drv: &uni Driver, lp: &uni Loop, conn: ConnId, target: &str, tok: u64) ReqId {
   drv.request(lp, conn, RequestHead.get(target, "127.0.0.1"), BodyLength(), Sink.Here(tok))
 }
 
@@ -158,7 +158,7 @@ fn main() i32 {
     i = i + 1usize;
   }
   var listener = ListenerId.none();
-  match drv.listen(&mut lp, SocketAddr.localhost(0u16), Sink.Here(tokServer)) {
+  match drv.listen(&uni lp, SocketAddr.localhost(0u16), Sink.Here(tokServer)) {
     case let Ok(r) {listener = r;}
     case let Err(e) {}
   }
@@ -171,12 +171,12 @@ fn main() i32 {
 
   // 1. A waiting request cancelled; the one ahead of it still Done
   {
-    let c = drv.connect(&mut lp, "127.0.0.1", port, Sink.Here(100u64));
-    get(&mut drv, &mut lp, c, "/ok", 1u64);
-    let r2 = get(&mut drv, &mut lp, c, "/ok", 2u64);
-    expect(drv.cancel(&mut lp, r2), "1: cancel of a waiting request: true");
-    expect(!drv.cancel(&mut lp, r2), "1: ...a second cancel: false");
-    run(&mut drv, &mut lp, &mut st, 3000i64, 1u64);
+    let c = drv.connect(&uni lp, "127.0.0.1", port, Sink.Here(100u64));
+    get(&uni drv, &uni lp, c, "/ok", 1u64);
+    let r2 = get(&uni drv, &uni lp, c, "/ok", 2u64);
+    expect(drv.cancel(&uni lp, r2), "1: cancel of a waiting request: true");
+    expect(!drv.cancel(&uni lp, r2), "1: ...a second cancel: false");
+    run(&uni drv, &uni lp, &uni st, 3000i64, 1u64);
     let s2 = st.req[2usize];
     expectUInt(u64.from(s2.finals), 1u64, "1: the waiting one: one final answer");
     expect(s2.kind == EventKind.Cancelled, "1: ...Cancelled");
@@ -186,22 +186,22 @@ fn main() i32 {
     expectUInt(s1.bytes, 2u64, "1: ...its body");
     expect(drv.isIdle(c), "1: the connection lives on, free");
     expectUInt(u64.from(st.conn[0usize].closes), 0u64, "1: ...not closed");
-    drv.close(&mut lp, c);
-    run(&mut drv, &mut lp, &mut st, 200i64, 0u64);
+    drv.close(&uni lp, c);
+    run(&uni drv, &uni lp, &uni st, 200i64, 0u64);
   }
 
   // 2. A request under way, cancelled after its first body bytes
   {
-    let c = drv.connect(&mut lp, "127.0.0.1", port, Sink.Here(101u64));
-    let r = get(&mut drv, &mut lp, c, "/slow", 3u64);
+    let c = drv.connect(&uni lp, "127.0.0.1", port, Sink.Here(101u64));
+    let r = get(&uni drv, &uni lp, c, "/slow", 3u64);
     let until = Instant.now() + Duration.fromSeconds(3i64);
     while st.req[3usize].bytes == 0u64 && Instant.now() < until {
-      run(&mut drv, &mut lp, &mut st, 5i64, 0u64);
+      run(&uni drv, &uni lp, &uni st, 5i64, 0u64);
     }
     require(st.req[3usize].bytes > 0u64, "2: body bytes arrived");
     let srvBefore = st.srvFinals.len();
-    expect(drv.cancel(&mut lp, r), "2: cancel under way: true");
-    run(&mut drv, &mut lp, &mut st, 300i64, 0u64);
+    expect(drv.cancel(&uni lp, r), "2: cancel under way: true");
+    run(&uni drv, &uni lp, &uni st, 300i64, 0u64);
     let s = st.req[3usize];
     expectUInt(u64.from(s.finals), 1u64, "2: one final answer");
     expect(s.kind == EventKind.Cancelled, "2: ...Cancelled");
@@ -213,46 +213,46 @@ fn main() i32 {
     expectUInt(u64.from(st.srvFinals.len() - srvBefore), 1u64, "2: the server's request: one final answer");
     expect(*st.srvFinals[srvBefore] == EventKind.Failed, "2: ...Failed");
     expect(*st.srvStages[srvBefore] == Stage.Read, "2: ...at Read: it saw the reset");
-    expect(!drv.cancel(&mut lp, r), "2: a cancel after the answer: false");
+    expect(!drv.cancel(&uni lp, r), "2: a cancel after the answer: false");
   }
 
   // 3. A group cancelled from another thread while the server stalls
   {
-    let c = drv.connect(&mut lp, "127.0.0.1", port, Sink.Here(102u64));
+    let c = drv.connect(&uni lp, "127.0.0.1", port, Sink.Here(102u64));
     let g = CancelGroup.make();
-    drv.requestIn(&mut lp, c, RequestHead.get("/stall", "127.0.0.1"), BodyLength(), Sink.Here(4u64), g, forever());
+    drv.requestIn(&uni lp, c, RequestHead.get("/stall", "127.0.0.1"), BodyLength(), Sink.Here(4u64), g, forever());
     let t0 = Instant.now();
     let other = thread.start(Canceller(g, Duration.fromMillis(30i64)), &cancelLater);
-    run(&mut drv, &mut lp, &mut st, 3000i64, 4u64);
+    run(&uni drv, &uni lp, &uni st, 3000i64, 4u64);
     expect(other.join(), "3: the group's cancel: true");
     let s = st.req[4usize];
     expectUInt(u64.from(s.finals), 1u64, "3: one final answer");
     expect(s.kind == EventKind.Cancelled, "3: ...Cancelled");
     let took = (s.at - t0).millis();
     expect(took >= 25i64 && took < 1000i64, "3: ...when the group was cancelled");
-    run(&mut drv, &mut lp, &mut st, 100i64, 0u64);
+    run(&uni drv, &uni lp, &uni st, 100i64, 0u64);
     expectUInt(u64.from(st.conn[2usize].closes), 1u64, "3: its connection reset: one Closed");
   }
 
   // 4. A group cancelled already: Cancelled at once, never sent
   {
-    let c = drv.connect(&mut lp, "127.0.0.1", port, Sink.Here(103u64));
+    let c = drv.connect(&uni lp, "127.0.0.1", port, Sink.Here(103u64));
     let g = CancelGroup.make();
     g.cancel();
     let before = drv.stats().requests;
-    drv.requestIn(&mut lp, c, RequestHead.get("/ok", "127.0.0.1"), BodyLength(), Sink.Here(5u64), g, forever());
-    get(&mut drv, &mut lp, c, "/ok", 6u64);
-    run(&mut drv, &mut lp, &mut st, 3000i64, 6u64);
+    drv.requestIn(&uni lp, c, RequestHead.get("/ok", "127.0.0.1"), BodyLength(), Sink.Here(5u64), g, forever());
+    get(&uni drv, &uni lp, c, "/ok", 6u64);
+    run(&uni drv, &uni lp, &uni st, 3000i64, 6u64);
     let s = st.req[5usize];
     expectUInt(u64.from(s.finals), 1u64, "4: one final answer");
     expect(s.kind == EventKind.Cancelled, "4: ...Cancelled");
     expectUInt(u64.from(s.status), 0u64, "4: ...nothing of a response");
     expect(st.req[6usize].kind == EventKind.Done, "4: the connection's next request: Done");
     expectUInt(drv.stats().requests - before, 3u64, "4: two asked, and the server read one");
-    drv.close(&mut lp, c);
+    drv.close(&uni lp, c);
   }
 
-  run(&mut drv, &mut lp, &mut st, 300i64, 0u64);
+  run(&uni drv, &uni lp, &uni st, 300i64, 0u64);
   // Every request had exactly one final answer and nothing after it
   var k = 1usize;
   var finals = 0u64;
@@ -267,7 +267,7 @@ fn main() i32 {
   expectUInt(u64.from(drv.live()), 0u64, "every connection closed");
   let s = drv.stats();
   expectUInt(s.closed, 8u64, "eight Closed: four clients, four servers");
-  drv.abortAll(&mut lp);
+  drv.abortAll(&uni lp);
   expectUInt(stats().lent, 0u64, "every buffer back in the pool");
   done()
 }

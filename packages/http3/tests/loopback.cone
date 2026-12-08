@@ -71,7 +71,7 @@ fn has(l: &List[u64], id: u64) bool {
   false
 }
 
-fn release(w: &mut Wire, id: u64) {
+fn release(w: &uni Wire, id: u64) {
   var kept = List[u64]();
   var i = 0usize;
   while i < w.held.len() {
@@ -81,7 +81,7 @@ fn release(w: &mut Wire, id: u64) {
   w.held = kept;
 }
 
-fn laneOf(w: &mut Wire, id: u64) usize {
+fn laneOf(w: &uni Wire, id: u64) usize {
   var i = 0usize;
   while i < w.lanes.len() {
     if w.lanes[i].id == id {return i;}
@@ -102,7 +102,7 @@ fn drained(w: &Wire) bool {
 }
 
 // Everything an end has to transmit, onto its wire: how many transmits
-fn collect(c: &mut Connection, w: &mut Wire, now: Instant) usize {
+fn collect(c: &uni Connection, w: &uni Wire, now: Instant) usize {
   var n = 0usize;
   var going = true;
   while going {
@@ -145,7 +145,7 @@ fn collect(c: &mut Connection, w: &mut Wire, now: Instant) usize {
 
 // What the wire holds for streams not held back, to the other end, in
 // pieces no larger than its credit or the chunk: how many deliveries
-fn deliver(w: &mut Wire, c: &mut Connection, now: Instant) usize {
+fn deliver(w: &uni Wire, c: &uni Connection, now: Instant) usize {
   var n = 0usize;
   var i = 0usize;
   while i < w.lanes.len() {
@@ -153,7 +153,7 @@ fn deliver(w: &mut Wire, c: &mut Connection, now: Instant) usize {
     if !has(&w.held, id) {
       var more = true;
       while more {
-        let l = &mut w.lanes[i];
+        let l = &uni w.lanes[i];
         let left = l.data.len();
         if left == 0usize {
           if l.fin && !l.finDone {
@@ -302,7 +302,7 @@ fn newServerApp() ServerApp {
   ServerApp(List[Job](), List[String](), false, String(), 0usize, noStream, 0u64, noStream)
 }
 
-fn jobOf(app: &mut ServerApp, stream: u64) usize {
+fn jobOf(app: &uni ServerApp, stream: u64) usize {
   var i = 0usize;
   while i < app.jobs.len() {
     if app.jobs[i].stream == stream {return i;}
@@ -311,7 +311,7 @@ fn jobOf(app: &mut ServerApp, stream: u64) usize {
   app.jobs.len()
 }
 
-fn serverEvents(s: &mut Connection, app: &mut ServerApp) usize {
+fn serverEvents(s: &uni Connection, app: &uni ServerApp) usize {
   var n = 0usize;
   var going = true;
   while going {
@@ -448,7 +448,7 @@ fn reqOf(app: &ClientApp, stream: u64) usize {
   app.reqs.len()
 }
 
-fn get(c: &mut Connection, app: &mut ClientApp, size: u64) u64 {
+fn get(c: &uni Connection, app: &uni ClientApp, size: u64) u64 {
   var path = String.from("/n/");
   path.appendUInt(size);
   let id = c.sendRequest(RequestHead.make("GET", path.view(), "example.com"), BodyLength());
@@ -456,13 +456,13 @@ fn get(c: &mut Connection, app: &mut ClientApp, size: u64) u64 {
   id
 }
 
-fn post(c: &mut Connection, app: &mut ClientApp, size: u64) u64 {
+fn post(c: &uni Connection, app: &uni ClientApp, size: u64) u64 {
   let id = c.sendRequest(RequestHead.make("POST", "/upload", "example.com"), BodyLength.sized(size));
   app.reqs.push(Req(id, true, size, 0u64, 0u16, 0u64, false, false, String()));
   id
 }
 
-fn clientEvents(c: &mut Connection, app: &mut ClientApp) usize {
+fn clientEvents(c: &uni Connection, app: &uni ClientApp) usize {
   var n = 0usize;
   var going = true;
   while going {
@@ -561,8 +561,8 @@ fn clientEvents(c: &mut Connection, app: &mut ClientApp) usize {
 }
 
 // Run both ends until nothing moves: how many rounds it took
-fn run(client: &mut Connection, server: &mut Connection, cw: &mut Wire, sw: &mut Wire,
-    capp: &mut ClientApp, sapp: &mut ServerApp, now: Instant) usize {
+fn run(client: &uni Connection, server: &uni Connection, cw: &uni Wire, sw: &uni Wire,
+    capp: &uni ClientApp, sapp: &uni ServerApp, now: Instant) usize {
   var rounds = 0usize;
   var moving = true;
   while moving && rounds < 100000usize {
@@ -620,14 +620,14 @@ fn interleaved(chunk: usize, many: u64, scale: u64, label: &str) {
   while i < many {
     if i % 3u64 == 2u64 {
       let size = ((i * 1531u64) % 90001u64) / scale;
-      post(&mut client, &mut capp, size);
+      post(&uni client, &uni capp, size);
       postBytes = postBytes + size;
     } else {
-      get(&mut client, &mut capp, ((i * 3373u64) % 200001u64) / scale);
+      get(&uni client, &uni capp, ((i * 3373u64) % 200001u64) / scale);
     }
     i = i + 1u64;
   }
-  let rounds = run(&mut client, &mut server, &mut cw, &mut sw, &mut capp, &mut sapp, now);
+  let rounds = run(&uni client, &uni server, &uni cw, &uni sw, &uni capp, &uni sapp, now);
   var l = String.from(label);
   l.append(": every exchange whole, every byte right");
   expect(allGood(&capp), l.view());
@@ -645,7 +645,7 @@ fn interleaved(chunk: usize, many: u64, scale: u64, label: &str) {
   expect(client.settingsReceived() && server.settingsReceived(), "SETTINGS exchanged");
   // Then a graceful end: the client's GOAWAY, and both close cleanly
   client.goAway();
-  run(&mut client, &mut server, &mut cw, &mut sw, &mut capp, &mut sapp, now);
+  run(&uni client, &uni server, &uni cw, &uni sw, &uni capp, &uni sapp, now);
   expectStr(capp.closeText.view(), "clean", "the client closed cleanly");
   expectStr(sapp.closeText.view(), "clean", "the server closed cleanly");
   expectUInt(u64.from(sapp.goaways), 1u64, "the server saw the client's GOAWAY");
@@ -660,12 +660,12 @@ fn stalledReader() {
   var sw = newWire(1200usize);
   var capp = newClientApp();
   var sapp = newServerApp();
-  let stuck = get(&mut client, &mut capp, 300000u64);
-  get(&mut client, &mut capp, 300000u64);
-  get(&mut client, &mut capp, 250000u64);
-  post(&mut client, &mut capp, 120000u64);
+  let stuck = get(&uni client, &uni capp, 300000u64);
+  get(&uni client, &uni capp, 300000u64);
+  get(&uni client, &uni capp, 250000u64);
+  post(&uni client, &uni capp, 120000u64);
   capp.stall = stuck;
-  run(&mut client, &mut server, &mut cw, &mut sw, &mut capp, &mut sapp, now);
+  run(&uni client, &uni server, &uni cw, &uni sw, &uni capp, &uni sapp, now);
   let r = &capp.reqs[0usize];
   expect(!r.ended && r.got >= u64.from(cfg.bodyWindow), "the stalled response stops, its window handed out");
   expect(r.got <= u64.from(cfg.bodyWindow) + 16384u64, "...and no further than its window (and one piece)");
@@ -676,7 +676,7 @@ fn stalledReader() {
   // Released, it goes on to the end
   capp.stall = noStream;
   client.release(stuck, 1000000usize);
-  run(&mut client, &mut server, &mut cw, &mut sw, &mut capp, &mut sapp, now);
+  run(&uni client, &uni server, &uni cw, &uni sw, &uni capp, &uni sapp, now);
   expect(allGood(&capp), "released, the stalled response finishes too");
 }
 
@@ -692,19 +692,19 @@ fn resetMidBody() {
   // The client resets an upload after 40 KB; the server resets a download
   // once the client has read 48 KB of it; two more exchanges go on beside
   // them
-  let up = post(&mut client, &mut capp, 200000u64);
-  let down = get(&mut client, &mut capp, 200000u64);
-  get(&mut client, &mut capp, 100000u64);
-  post(&mut client, &mut capp, 30000u64);
+  let up = post(&uni client, &uni capp, 200000u64);
+  let down = get(&uni client, &uni capp, 200000u64);
+  get(&uni client, &uni capp, 100000u64);
+  post(&uni client, &uni capp, 30000u64);
   capp.resetStream = up;
   capp.resetAt = 40000u64;
   sapp.resetStream = down;
   sapp.resetAt = 49152u64;
-  run(&mut client, &mut server, &mut cw, &mut sw, &mut capp, &mut sapp, now);
+  run(&uni client, &uni server, &uni cw, &uni sw, &uni capp, &uni sapp, now);
   expectUInt(capp.reqs[1usize].got, 49152u64, "48 KB of the download read");
   expect(!capp.reqs[1usize].ended, "...and no end");
   server.reset(down);
-  run(&mut client, &mut server, &mut cw, &mut sw, &mut capp, &mut sapp, now);
+  run(&uni client, &uni server, &uni cw, &uni sw, &uni capp, &uni sapp, now);
   expectStr(capp.reqs[0usize].failure.view(), "reset here", "the client reset its upload");
   var upFail = String();
   var k = 0usize;
@@ -731,22 +731,22 @@ fn goAwayInFlight() {
   var sw = newWire(1200usize);
   var capp = newClientApp();
   var sapp = newServerApp();
-  run(&mut client, &mut server, &mut cw, &mut sw, &mut capp, &mut sapp, now);
+  run(&uni client, &uni server, &uni cw, &uni sw, &uni capp, &uni sapp, now);
   // Six requests; the last three (12, 16, 20) held on the wire
   var i = 0u64;
   while i < 6u64 {
-    get(&mut client, &mut capp, 70000u64 + i);
+    get(&uni client, &uni capp, 70000u64 + i);
     i = i + 1u64;
   }
   cw.held.push(12u64);
   cw.held.push(16u64);
   cw.held.push(20u64);
-  collect(&mut client, &mut cw, now);
-  deliver(&mut cw, &mut server, now);
-  serverEvents(&mut server, &mut sapp);
+  collect(&uni client, &uni cw, now);
+  deliver(&uni cw, &uni server, now);
+  serverEvents(&uni server, &uni sapp);
   server.goAway();
   expect(!server.isClosed(), "the server drains, not closed");
-  run(&mut client, &mut server, &mut cw, &mut sw, &mut capp, &mut sapp, now);
+  run(&uni client, &uni server, &uni cw, &uni sw, &uni capp, &uni sapp, now);
   expectUInt(u64.from(capp.goaways), 1u64, "the client saw the GOAWAY");
   match client.goAwayReceived() {
     case let Some(id) {expectUInt(id, 12u64, "GOAWAY names stream 12, the first the server did not see");}
@@ -760,11 +760,11 @@ fn goAwayInFlight() {
   expectStr(capp.closeText.view(), "clean", "the client closes cleanly once 0, 4 and 8 are done");
   // The held streams' bytes now reach the server: refused there, at or
   // past its GOAWAY
-  release(&mut cw, 12u64);
-  release(&mut cw, 16u64);
-  release(&mut cw, 20u64);
-  deliver(&mut cw, &mut server, now);
-  serverEvents(&mut server, &mut sapp);
+  release(&uni cw, 12u64);
+  release(&uni cw, 16u64);
+  release(&uni cw, 20u64);
+  deliver(&uni cw, &uni server, now);
+  serverEvents(&uni server, &uni sapp);
   expectUInt(u64.from(sapp.jobs.len()), 3u64, "the server took only 0, 4 and 8");
   expectStr(sapp.closeText.view(), "clean", "the server closed cleanly");
 }
@@ -782,7 +782,7 @@ fn qpackOutOfStep() {
   var capp = newClientApp();
   var sapp = newServerApp();
   // SETTINGS first, so each encoder may use the other's table
-  run(&mut client, &mut server, &mut cw, &mut sw, &mut capp, &mut sapp, now);
+  run(&uni client, &uni server, &uni cw, &uni sw, &uni capp, &uni sapp, now);
   expect(client.settingsReceived() && server.settingsReceived(), "SETTINGS exchanged");
   // The encoder streams (client 6, server 7) held back
   cw.held.push(6u64);
@@ -798,19 +798,19 @@ fn qpackOutOfStep() {
     capp.reqs.push(Req(id, false, 1000u64 + i, 0u64, 0u16, 0u64, false, false, String()));
     i = i + 1u64;
   }
-  run(&mut client, &mut server, &mut cw, &mut sw, &mut capp, &mut sapp, now);
+  run(&uni client, &uni server, &uni cw, &uni sw, &uni capp, &uni sapp, now);
   expectUInt(u64.from(server.qpackDecoder().blockedStreams()), 5u64, "the server's sections are blocked: 5 streams");
   expectUInt(u64.from(sapp.jobs.len()), 0u64, "no request yet");
   // The client's encoder stream arrives: the requests unblock
-  release(&mut cw, 6u64);
-  run(&mut client, &mut server, &mut cw, &mut sw, &mut capp, &mut sapp, now);
+  release(&uni cw, 6u64);
+  run(&uni client, &uni server, &uni cw, &uni sw, &uni capp, &uni sapp, now);
   expectUInt(u64.from(server.qpackDecoder().blockedStreams()), 0u64, "unblocked");
   expectUInt(u64.from(sapp.jobs.len()), 5u64, "five requests");
   expect(server.qpackDecoder().dynamicTable().insertCount() > 0u64, "the server's decoder has the client's inserts");
   expectUInt(u64.from(count(&capp, true)), 0u64, "no response yet: their sections wait on the server's encoder stream");
   expect(client.qpackDecoder().blockedStreams() > 0usize, "the client's decoder is blocked too");
-  release(&mut sw, 7u64);
-  run(&mut client, &mut server, &mut cw, &mut sw, &mut capp, &mut sapp, now);
+  release(&uni sw, 7u64);
+  run(&uni client, &uni server, &uni cw, &uni sw, &uni capp, &uni sapp, now);
   expect(allGood(&capp), "every response, whole and right");
   expectUInt(u64.from(client.qpackDecoder().blockedStreams()), 0u64, "the client's unblocked");
   expectUInt(u64.from(client.qpackEncoder().unacknowledgedSections()), 0u64, "every section the client sent, acknowledged");

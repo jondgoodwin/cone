@@ -36,7 +36,7 @@ fn keep(r: &diag.OpRecord) {
 // Body byte i of the sized response
 fn at(i: usize) u8 {97u8 + u8.from(i % 23usize)}
 
-fn answer(drv: &mut Driver, req: ReqId, target: &Array[u8]) {
+fn answer(drv: &uni Driver, req: ReqId, target: &Array[u8]) {
   if target == "/big" {
     drv.respond(req, ResponseHead.make(200u16), BodyLength.sized(65536u64));
     var k = 0usize;
@@ -74,7 +74,7 @@ fn main() i32 {
   var drv = Driver.make(Config.make());
   var port = 0u16;
   var listener = ListenerId.none();
-  match drv.listen(&mut lp, SocketAddr.localhost(0u16), Sink.Here(tokServer)) {
+  match drv.listen(&uni lp, SocketAddr.localhost(0u16), Sink.Here(tokServer)) {
     case let Ok(r) {listener = r;}
     case let Err(e) {}
   }
@@ -83,7 +83,7 @@ fn main() i32 {
     case let Err(e) {}
   }
   require(port != 0u16, "the server listens");
-  let conn = drv.connect(&mut lp, "127.0.0.1", port, Sink.Here(tokConn));
+  let conn = drv.connect(&uni lp, "127.0.0.1", port, Sink.Here(tokConn));
 
   var body = String();
   var step = 0u32;
@@ -104,16 +104,16 @@ fn main() i32 {
       sendsBefore = sends;
       largest = 0u64;
       let path = if step == 0u32 {"/big"} else {"/chunked"};
-      req = drv.request(&mut lp, conn, RequestHead.get(path, "127.0.0.1"), BodyLength(), Sink.Here(tokReq));
+      req = drv.request(&uni lp, conn, RequestHead.get(path, "127.0.0.1"), BodyLength(), Sink.Here(tokReq));
     }
-    drv.poll(&mut lp, forever(), &uni events);
+    drv.poll(&uni lp, forever(), &uni events);
     var k = 0usize;
     while k < events.len() {
-      let e = &mut events[k];
+      let e = &uni events[k];
       k = k + 1usize;
       if e.token == tokServer && e.kind == EventKind.End {
         // A GET has no body: its End is its whole request
-        answer(&mut drv, e.req, if step == 0u32 {"/big"} else {"/chunked"});
+        answer(&uni drv, e.req, if step == 0u32 {"/big"} else {"/chunked"});
       } else if e.token == tokServer && e.kind == EventKind.Request {
       } else if e.token == tokReq && e.kind == EventKind.Data {
         body.appendBytes(e.buf.view());
@@ -146,13 +146,13 @@ fn main() i32 {
   expect(largestBig > 65536u64, "the response's one send held its head and all 64 KiB");
   expectStr(chunkedBody.view(), "piece;piece;piece;piece;piece;piece;", "the chunked body arrived");
   expectUInt(sendsChunked, 2u64, "the chunked response, six buffers and its framing, in one send");
-  drv.close(&mut lp, conn);
+  drv.close(&uni lp, conn);
   let limit = Instant.now() + Duration.fromSeconds(5i64);
   while drv.live() > 0u32 && Instant.now() < limit {
-    drv.poll(&mut lp, limit, &uni events);
+    drv.poll(&uni lp, limit, &uni events);
     events.clear();
   }
-  drv.abortAll(&mut lp);
+  drv.abortAll(&uni lp);
   events.clear();
   expectUInt(stats().lent, 0u64, "every buffer back in the pool");
   done()
