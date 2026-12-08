@@ -1,0 +1,363 @@
+// A socket's wait is watched in its cancel group once for each handle and side
+// (iocore, CANCEL WATCHES), not once for each read, and a cancel or a deadline
+// still ends every read that waits. 1000 connections, each an actor that holds
+// both ends, read again and again, the peer silent, so each connection's watch
+// moves from group to group:
+//
+//   1. one group: its cancel ends all 1000, Cancelled, and the group's registry
+//      holds one entry for each connection;
+//   2. a child of the group that is cancelled: all Cancelled;
+//   3. a group that ends by its deadline: all TimedOut; and a child of one;
+//   4. a shield under the group that is cancelled: none ends until the shield
+//      itself is cancelled;
+//   5. reads started after the cancel: all Cancelled at once.
+//
+// Then two reads waiting on one UDP socket under two groups (the second is
+// watched by itself): each group's cancel ends its own, and only that one.
+//
+// Then 100 connections read 1000 times each under one live group, the byte sent
+// after the read is made: the registry stays at one entry for each connection.
+// And 100 connections made, read once and closed, five times over under one
+// group: entries of closed handles are swept.
+//
+// Under -D MUT_NO_WATCH no waiting read hears its group, and this fails: the
+// wait for the first answer is bounded.
+
+mod watchmany;
+
+import testing use *;
+import stdio use printStr, printUInt;
+import thread;
+import time use Duration, Instant;
+import sync use Channel, Sender, Receiver;
+import iobuf use IoBuf;
+import collections use List;
+import iocore use SocketAddr, IoError, CancelGroup, forever;
+import actors;
+import aio use Socket, UdpSocket, IoLimits;
+
+alias Conns = List[Conn];
+
+const many = 1000u64;
+const busy = 100u64;
+const readsEach = 1000u64;
+
+fn socketOf(r: Result[Socket, IoError]) Socket {
+  var res = r;
+  var s = Socket.none();
+  match &uni res {
+    case var &uni Ok(ok) {s <-> *ok;}
+    case let &uni Err(e) {
+      printStr("socketOf failed: code ");
+      printUInt(u64.from(e.code));
+      printStr("\n");
+      panic("socketOf: the operation failed");
+    }
+  }
+  s
+}
+
+// How an answer ended: 1 done, 2 cancelled, 3 timed out, 4 failed
+fn ended[T](r: Result[T, IoError]) u64 {
+  match r {
+    case let Err(e) {
+      if aio.isCancelled(e) {2u64}
+      else if aio.isTimedOut(e) {3u64}
+      else {4u64}
+    }
+    else {1u64}
+  }
+}
+
+fn one() IoBuf {
+  var b = IoBuf(1usize);
+  b.setLen(1usize);
+  b
+}
+
+// One connection, both ends
+actor Conn {
+  srv: Socket;
+  cli: Socket;
+
+  pub async fn open(self, port: u16, ls: Sender[u64]) {
+    let c = await aio.connect(SocketAddr.localhost(port));
+    cli = socketOf(c);
+    ls.send(1u64);
+  }
+
+  pub async fn take(self, s: Socket, ready: Sender[u64]) {
+    srv = s;
+    ready.send(1u64);
+  }
+
+  // A read under g that nothing is sent for
+  pub async fn hold(self, g: CancelGroup, ready: Sender[u64], result: Sender[u64]) {
+    let reading = srv.readIn(IoBuf(64usize), IoLimits.within(g));
+    ready.send(1u64);
+    let r = await reading;
+    result.send(ended[IoBuf](r));
+  }
+
+  // The byte a waiting read is answered by
+  pub async fn poke(self) {
+    let w = await cli.write(one());
+  }
+
+  // n reads under g, one at a time, each answered by a byte sent once it waits: the
+  // actor takes its own 'poke' only when the read's await has started the read
+  pub async fn pingpong(self, g: CancelGroup, n: u64, result: Sender[u64]) {
+    var good = 0u64;
+    var k = 0u64;
+    while k < n {
+      self.poke();
+      let r = await srv.readIn(IoBuf(1usize), IoLimits.within(g));
+      if ended[IoBuf](r) == 1u64 {good = good + 1u64;}
+      k = k + 1u64;
+    }
+    result.send(good);
+  }
+
+  pub async fn close(self, closed: Sender[u64]) {
+    srv = Socket.none();
+    cli = Socket.none();
+    closed.send(1u64);
+  }
+}
+
+actor Server {
+  ls: Socket;
+
+  pub async fn listen(self, port: Sender[u64]) {
+    let l = await aio.listen(SocketAddr.localhost(0u16));
+    ls = socketOf(l);
+    let a = await ls.localAddr();
+    match a {
+      case let Ok(addr) {port.send(u64.from(addr.port()));}
+      else {port.send(0u64);}
+    }
+  }
+
+  // The next connection accepted, handed to 'to' (one connect at a time, so it is to's own)
+  pub async fn give(self, to: Conn, ready: Sender[u64]) {
+    let a = await ls.acceptIn(IoLimits.until(Instant.now() + Duration.fromSeconds(10i64)));
+    let s = socketOf(a);
+    to.take(s, ready);
+  }
+}
+
+// One UDP socket that two of the actor's behaviours receive on, each under its own group
+actor Udp {
+  u: UdpSocket;
+
+  pub async fn bind(self, ready: Sender[u64]) {
+    var b = await aio.bindUdp(SocketAddr.localhost(0u16));
+    match &uni b {
+      case var &uni Ok(ok) {u <-> *ok;}
+      else {panic("bindUdp failed");}
+    }
+    ready.send(1u64);
+  }
+
+  // Says tag * 10 + how the receive ended
+  pub async fn recvUnder(self, g: CancelGroup, tag: u64, ready: Sender[u64], result: Sender[u64]) {
+    ready.send(1u64);
+    let r = await u.recvFromIn(IoBuf(64usize), IoLimits.within(g));
+    result.send(tag * 10u64 + ended[aio.Datagram](r));
+  }
+}
+
+// The next word, or the test fails: a read nothing ends would otherwise hang it
+fn take(rx: &uni Receiver[u64]) u64 {
+  match rx.recvTimeout(Duration.fromSeconds(20i64)) {
+    case let Some(v) {return v;}
+    else {}
+  }
+  printStr("FAIL: no answer in 20 s\n");
+  panic("watchmany: no answer");
+  0u64
+}
+
+fn quiet(rx: &uni Receiver[u64]) bool {
+  match rx.recvTimeout(Duration.fromMillis(300i64)) {
+    case is Some {false}
+    else {true}
+  }
+}
+
+fn open(server: Server, port: u16, n: u64, tx: &Sender[u64], rx: &uni Receiver[u64]) Conns {
+  var conns = Conns();
+  var i = 0u64;
+  while i < n {
+    let c = Conn(Socket.none(), Socket.none());
+    c.open(port, tx.clone());
+    server.give(c, tx.clone());
+    take(rx);
+    take(rx);
+    conns.push(c);
+    i = i + 1u64;
+  }
+  conns
+}
+
+// Every connection reads under g; returns once each has made its read
+fn holdAll(conns: &Conns, g: CancelGroup, tx: &Sender[u64], rx: &uni Receiver[u64], result: &Sender[u64]) {
+  var i = 0usize;
+  while i < conns.len() {
+    conns[i].hold(g, tx.clone(), result.clone());
+    i = i + 1usize;
+  }
+  i = 0usize;
+  while i < conns.len() {
+    take(rx);
+    i = i + 1usize;
+  }
+}
+
+// n answers: how many were 'how'
+fn tally(rx: &uni Receiver[u64], n: u64, how: u64) u64 {
+  var hit = 0u64;
+  var i = 0u64;
+  while i < n {
+    if take(rx) == how {hit = hit + 1u64;}
+    i = i + 1u64;
+  }
+  hit
+}
+
+fn main() i32 {
+  initAll();
+  var tx: Sender[u64];
+  var rx: Receiver[u64];
+  tx, rx = Channel[u64].make();
+  var dtx: Sender[u64];
+  var drx: Receiver[u64];
+  dtx, drx = Channel[u64].make();
+  let server = Server(Socket.none());
+  server.listen(tx.clone());
+  let port = u16.from(take(&uni rx));
+  {
+    let conns = open(server, port, many, &tx, &uni rx);
+
+    let g = CancelGroup.make();
+    holdAll(&conns, g, &tx, &uni rx, &dtx);
+    thread.sleep(Duration.fromMillis(200i64));
+    expectUInt(u64.from(g.testEntries()), many, "one entry for each connection's read side");
+    g.cancel();
+    expectUInt(tally(&uni drx, many, 2u64), many, "a group's cancel ends every read: Cancelled");
+
+    let parent = CancelGroup.make();
+    holdAll(&conns, parent.child(), &tx, &uni rx, &dtx);
+    thread.sleep(Duration.fromMillis(200i64));
+    parent.cancel();
+    expectUInt(tally(&uni drx, many, 2u64), many, "an ancestor's cancel ends every read: Cancelled");
+
+    let due = CancelGroup.until(Instant.now() + Duration.fromSeconds(2i64));
+    holdAll(&conns, due, &tx, &uni rx, &dtx);
+    expectUInt(tally(&uni drx, many, 3u64), many, "a group's deadline ends every read: TimedOut");
+
+    let dueAbove = CancelGroup.until(Instant.now() + Duration.fromSeconds(2i64));
+    holdAll(&conns, dueAbove.child(), &tx, &uni rx, &dtx);
+    expectUInt(tally(&uni drx, many, 3u64), many, "an ancestor's deadline ends every read: TimedOut");
+
+    let outer = CancelGroup.make();
+    let sh = outer.shield(forever());
+    holdAll(&conns, sh, &tx, &uni rx, &dtx);
+    outer.cancel();
+    expect(quiet(&uni drx), "a shield stops an ancestor's cancel");
+    sh.cancel();
+    expectUInt(tally(&uni drx, many, 2u64), many, "the shield's own cancel ends every read");
+
+    holdAll(&conns, g, &tx, &uni rx, &dtx);
+    expectUInt(tally(&uni drx, many, 2u64), many, "a read made after the cancel ends at once");
+    var i = 0usize;
+    while i < conns.len() {
+      conns[i].close(tx.clone());
+      i = i + 1usize;
+    }
+    i = 0usize;
+    while i < conns.len() {
+      take(&uni rx);
+      i = i + 1usize;
+    }
+  }
+  {
+    let g = CancelGroup.make();
+    let h = CancelGroup.make();
+    let u = Udp(UdpSocket.none());
+    u.bind(tx.clone());
+    take(&uni rx);
+    u.recvUnder(g, 1u64, tx.clone(), dtx.clone());
+    u.recvUnder(h, 2u64, tx.clone(), dtx.clone());
+    take(&uni rx);
+    take(&uni rx);
+    thread.sleep(Duration.fromMillis(100i64));
+    expectUInt(u64.from(g.testEntries()), 1u64, "the first receive watches the socket's side");
+    expectUInt(u64.from(h.testEntries()), 1u64, "the second is watched by itself");
+    h.cancel();
+    expectUInt(take(&uni drx), 22u64, "the second receive's group cancelled: it ends");
+    expect(quiet(&uni drx), "and the first receive waits on");
+    g.cancel();
+    expectUInt(take(&uni drx), 12u64, "the first receive's group cancelled: it ends");
+  }
+  {
+    let conns = open(server, port, busy, &tx, &uni rx);
+    let g = CancelGroup.make();
+    var i = 0usize;
+    while i < conns.len() {
+      conns[i].pingpong(g, readsEach, dtx.clone());
+      i = i + 1usize;
+    }
+    var good = 0u64;
+    i = 0usize;
+    while i < conns.len() {
+      good = good + take(&uni drx);
+      i = i + 1usize;
+    }
+    expectUInt(good, busy * readsEach, "100,000 reads answered with their bytes");
+    printStr("entries after 100000 reads on 100 connections: ");
+    printUInt(u64.from(g.testEntries()));
+    printStr("\n");
+    i = 0usize;
+    while i < conns.len() {
+      conns[i].close(tx.clone());
+      i = i + 1usize;
+    }
+    i = 0usize;
+    while i < conns.len() {
+      take(&uni rx);
+      i = i + 1usize;
+    }
+  }
+  {
+    let g = CancelGroup.make();
+    var round = 0u64;
+    while round < 5u64 {
+      let conns = open(server, port, busy, &tx, &uni rx);
+      var i = 0usize;
+      while i < conns.len() {
+        conns[i].pingpong(g, 1u64, dtx.clone());
+        i = i + 1usize;
+      }
+      i = 0usize;
+      while i < conns.len() {
+        take(&uni drx);
+        i = i + 1usize;
+      }
+      i = 0usize;
+      while i < conns.len() {
+        conns[i].close(tx.clone());
+        i = i + 1usize;
+      }
+      i = 0usize;
+      while i < conns.len() {
+        take(&uni rx);
+        i = i + 1usize;
+      }
+      round = round + 1u64;
+    }
+    expect(u64.from(g.testEntries()) <= 2u64 * busy + 8u64, "closed connections' entries are swept");
+  }
+  finalAll();
+  done()
+}
