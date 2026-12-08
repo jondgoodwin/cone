@@ -24,29 +24,29 @@ import stdio use *;
 import fs;
 import path use Path;
 
-fn pullN(x: &mut Inflater, out: &mut List[u8], max: usize) Status {
+fn pullN(x: &uni Inflater, out: &uni List[u8], max: usize) Status {
   var buf = IoBuf(max);
   let pre = buf.capacity() - max;
   buf.setLen(pre);
-  let s = x.pull(&mut buf);
+  let s = x.pull(&uni buf);
   out.appendSlice(&buf.view()[pre ..< buf.len()]);
   s
 }
 
 // Inflates 's' in pieces of 'chunk' input bytes, taking 'maxPull' output bytes at a time, with the
 // fast loop 'fast'. 0 when it ends Done, 1 Failed, 2 stuck, 3 too many rounds, 8 over-long pull.
-fn run(fmt: Format, fast: bool, s: &Array[u8], chunk: usize, maxPull: usize, limit: u64, out: &mut List[u8], info: &mut Info) i32 {
+fn run(fmt: Format, fast: bool, s: &Array[u8], chunk: usize, maxPull: usize, limit: u64, out: &uni List[u8], info: &uni Info) i32 {
   var inf = Inflater.make(fmt);
   inf.setFastLoop(fast);
   if limit > 0u64 { inf.setLimit(limit); }
-  let r = runLoop(&mut inf, s, chunk, maxPull, out);
+  let r = runLoop(&uni inf, s, chunk, maxPull, out);
   info.totalIn = inf.totalIn();
   if r == 1 { info.kind = inf.error().kind; }
   if r == 0 { info.rest = inf.takeRest(); }
   r
 }
 
-fn runLoop(inf: &mut Inflater, s: &Array[u8], chunk: usize, maxPull: usize, out: &mut List[u8]) i32 {
+fn runLoop(inf: &uni Inflater, s: &Array[u8], chunk: usize, maxPull: usize, out: &uni List[u8]) i32 {
   var pos = 0usize;
   var piece = List[u8]();
   var guard = 0usize;
@@ -63,7 +63,7 @@ fn runLoop(inf: &mut Inflater, s: &Array[u8], chunk: usize, maxPull: usize, out:
     var st: Status = Status.MoreOutput;
     while st == Status.MoreOutput {
       piece.clear();
-      st = pullN(inf, &mut piece, maxPull);
+      st = pullN(inf, &uni piece, maxPull);
       out.appendSlice(piece.view());
       if piece.len() > maxPull { return 8; }
     }
@@ -95,18 +95,18 @@ struct Tally {
 }
 
 // Decodes 's' with the loop on and off; they must agree
-fn compare(t: &mut Tally, fmt: Format, s: &Array[u8], chunk: usize, maxPull: usize) {
+fn compare(t: &uni Tally, fmt: Format, s: &Array[u8], chunk: usize, maxPull: usize) {
   compareLimit(t, fmt, s, chunk, maxPull, 0u64);
 }
 
 // The same, with the output limit set to 'limit' (0 leaves the default)
-fn compareLimit(t: &mut Tally, fmt: Format, s: &Array[u8], chunk: usize, maxPull: usize, limit: u64) {
+fn compareLimit(t: &uni Tally, fmt: Format, s: &Array[u8], chunk: usize, maxPull: usize, limit: u64) {
   var a = List[u8]();
   var b = List[u8]();
   var ia = newInfo();
   var ib = newInfo();
-  let ra = run(fmt, true, s, chunk, maxPull, limit, &mut a, &mut ia);
-  let rb = run(fmt, false, s, chunk, maxPull, limit, &mut b, &mut ib);
+  let ra = run(fmt, true, s, chunk, maxPull, limit, &uni a, &uni ia);
+  let rb = run(fmt, false, s, chunk, maxPull, limit, &uni b, &uni ib);
   t.compared += 1usize;
   if ra == 0 { t.dones += 1usize; }
   if ra == 1 { t.fails += 1usize; }
@@ -159,7 +159,7 @@ fn makeText(n: usize, alpha: usize, copyIn: usize, reach: usize) List[u8] {
 }
 
 // ---- hand-built fixed-Huffman streams ----
-fn putBits(out: &mut List[u8], nb: &mut usize, v: usize, n: usize) {
+fn putBits(out: &uni List[u8], nb: &uni usize, v: usize, n: usize) {
   var i = 0usize;
   while i < n {
     if *nb % 8usize == 0usize { out.push(0u8); }
@@ -173,7 +173,7 @@ fn putBits(out: &mut List[u8], nb: &mut usize, v: usize, n: usize) {
 }
 
 // A Huffman code is sent most significant bit first
-fn putCode(out: &mut List[u8], nb: &mut usize, code: usize, n: usize) {
+fn putCode(out: &uni List[u8], nb: &uni usize, code: usize, n: usize) {
   var i = 0usize;
   while i < n {
     putBits(out, nb, (code >> (n - 1usize - i)) & 1usize, 1usize);
@@ -181,14 +181,14 @@ fn putCode(out: &mut List[u8], nb: &mut usize, code: usize, n: usize) {
   }
 }
 
-fn putLit(out: &mut List[u8], nb: &mut usize, sym: usize) {
+fn putLit(out: &uni List[u8], nb: &uni usize, sym: usize) {
   if sym < 144usize { putCode(out, nb, 48usize + sym, 8usize); }
   else if sym < 256usize { putCode(out, nb, 400usize + sym - 144usize, 9usize); }
   else if sym < 280usize { putCode(out, nb, sym - 256usize, 7usize); }
   else { putCode(out, nb, 192usize + sym - 280usize, 8usize); }
 }
 
-fn putMatch(out: &mut List[u8], nb: &mut usize, len: usize, dist: usize) {
+fn putMatch(out: &uni List[u8], nb: &uni usize, len: usize, dist: usize) {
   let lb: Array[usize, 29] = [3usize, 4usize, 5usize, 6usize, 7usize, 8usize, 9usize, 10usize, 11usize, 13usize, 15usize, 17usize,
     19usize, 23usize, 27usize, 31usize, 35usize, 43usize, 51usize, 59usize, 67usize, 83usize, 99usize, 115usize, 131usize,
     163usize, 195usize, 227usize, 258usize];
@@ -216,8 +216,8 @@ fn putMatch(out: &mut List[u8], nb: &mut usize, len: usize, dist: usize) {
 fn makeFixed(items: usize, badIn: usize) List[u8] {
   var out = List[u8]();
   var nb = 0usize;
-  putBits(&mut out, &mut nb, 1usize, 1usize);
-  putBits(&mut out, &mut nb, 1usize, 2usize);
+  putBits(&uni out, &uni nb, 1usize, 1usize);
+  putBits(&uni out, &uni nb, 1usize, 2usize);
   var made = 0usize;
   var i = 0usize;
   while i < items {
@@ -225,15 +225,15 @@ fn makeFixed(items: usize, badIn: usize) List[u8] {
       let len = 3usize + rnd(256usize);
       var dist = 1usize + rnd(if made < 32768usize {made} else {32768usize});
       if rnd(100usize) < badIn { dist = made + 1usize + rnd(30000usize); if dist > 32768usize { dist = 32768usize; } }
-      putMatch(&mut out, &mut nb, len, dist);
+      putMatch(&uni out, &uni nb, len, dist);
       made += len;
     } else {
-      putLit(&mut out, &mut nb, rnd(256usize));
+      putLit(&uni out, &uni nb, rnd(256usize));
       made += 1usize;
     }
     i += 1usize;
   }
-  putLit(&mut out, &mut nb, 256usize);
+  putLit(&uni out, &uni nb, 256usize);
   out
 }
 
@@ -242,13 +242,13 @@ fn makeFixed(items: usize, badIn: usize) List[u8] {
 fn litsThenMatch(lits: usize, len: usize, dist: usize) List[u8] {
   var out = List[u8]();
   var nb = 0usize;
-  putBits(&mut out, &mut nb, 1usize, 1usize);
-  putBits(&mut out, &mut nb, 1usize, 2usize);
+  putBits(&uni out, &uni nb, 1usize, 1usize);
+  putBits(&uni out, &uni nb, 1usize, 2usize);
   var i = 0usize;
-  while i < lits { putLit(&mut out, &mut nb, 97usize + i % 26usize); i += 1usize; }
-  if len > 0usize { putMatch(&mut out, &mut nb, len, dist); }
-  putLit(&mut out, &mut nb, 122usize);
-  putLit(&mut out, &mut nb, 256usize);
+  while i < lits { putLit(&uni out, &uni nb, 97usize + i % 26usize); i += 1usize; }
+  if len > 0usize { putMatch(&uni out, &uni nb, len, dist); }
+  putLit(&uni out, &uni nb, 122usize);
+  putLit(&uni out, &uni nb, 256usize);
   out
 }
 
@@ -257,17 +257,17 @@ fn litsThenMatch(lits: usize, len: usize, dist: usize) List[u8] {
 fn storedThenMatch(n: usize, len: usize, dist: usize) List[u8] {
   var out = List[u8]();
   var nb = 0usize;
-  putBits(&mut out, &mut nb, 0usize, 1usize);
-  putBits(&mut out, &mut nb, 0usize, 2usize);
+  putBits(&uni out, &uni nb, 0usize, 1usize);
+  putBits(&uni out, &uni nb, 0usize, 2usize);
   out.push(u8.from(n % 256usize)); out.push(u8.from(n / 256usize));
   out.push(u8.from((65535usize - n) % 256usize)); out.push(u8.from((65535usize - n) / 256usize));
   var i = 0usize;
   while i < n { out.push(u8.from(65usize + (i * 7usize) % 26usize)); i += 1usize; }
   nb = out.len() * 8usize;
-  putBits(&mut out, &mut nb, 1usize, 1usize);
-  putBits(&mut out, &mut nb, 1usize, 2usize);
-  putMatch(&mut out, &mut nb, len, dist);
-  putLit(&mut out, &mut nb, 256usize);
+  putBits(&uni out, &uni nb, 1usize, 1usize);
+  putBits(&uni out, &uni nb, 1usize, 2usize);
+  putMatch(&uni out, &uni nb, len, dist);
+  putLit(&uni out, &uni nb, 256usize);
   out
 }
 
@@ -295,8 +295,8 @@ fn main() i32 {
     let wantLen = le32(&file, at);
     at += 8usize;
     if wantLen <= 4096usize { at += wantLen; }
-    compare(&mut tl, fmt, stream, streamLen, 65536usize);
-    compare(&mut tl, fmt, stream, 997usize, 4096usize);
+    compare(&uni tl, fmt, stream, streamLen, 65536usize);
+    compare(&uni tl, fmt, stream, 997usize, 4096usize);
     r += 1usize;
   }
   let zooCompared = tl.compared;
@@ -310,7 +310,7 @@ fn main() i32 {
     while lv < 3usize {
       let level = if lv == 0usize {1} else if lv == 1usize {6} else {9};
       let good = rawDeflate(text.view(), level);
-      compare(&mut tl, Format.Raw, good.view(), good.len(), 65536usize);
+      compare(&uni tl, Format.Raw, good.view(), good.len(), 65536usize);
       var m = 0usize;
       while m < 13usize {
         var s = List[u8]();
@@ -331,7 +331,7 @@ fn main() i32 {
             k += 1usize;
           }
         }
-        compare(&mut tl, Format.Raw, s.view(), if m % 4usize == 0usize {1500usize} else {s.len() + 1usize}, if m % 4usize == 0usize {3000usize} else {65536usize});
+        compare(&uni tl, Format.Raw, s.view(), if m % 4usize == 0usize {1500usize} else {s.len() + 1usize}, if m % 4usize == 0usize {3000usize} else {65536usize});
         m += 1usize;
       }
       lv += 1usize;
@@ -345,7 +345,7 @@ fn main() i32 {
   while h < 160usize {
     let bad = if h % 5usize == 4usize {4usize} else {0usize};
     let s = makeFixed(50usize + rnd(3000usize), bad);
-    compare(&mut tl, Format.Raw, s.view(), s.len() + 1usize, 65536usize);
+    compare(&uni tl, Format.Raw, s.view(), s.len() + 1usize, 65536usize);
     h += 1usize;
   }
 
@@ -359,8 +359,8 @@ fn main() i32 {
     var di = 0usize;
     while di < 4usize {
       let s = litsThenMatch(lits, 258usize, dists[di]);
-      compare(&mut tl, Format.Raw, s.view(), s.len() + 1usize, 65536usize);
-      compare(&mut tl, Format.Raw, s.view(), 1000usize, 700usize);
+      compare(&uni tl, Format.Raw, s.view(), s.len() + 1usize, 65536usize);
+      compare(&uni tl, Format.Raw, s.view(), 1000usize, 700usize);
       di += 1usize;
     }
     e += 1usize;
@@ -370,8 +370,8 @@ fn main() i32 {
   while sh < 40usize {
     let s = litsThenMatch(sh, if sh > 3usize {10usize} else {0usize}, 3usize);
     var c = 1usize;
-    while c <= 12usize { compare(&mut tl, Format.Raw, s.view(), c, 65536usize); c += 1usize; }
-    compare(&mut tl, Format.Raw, s.view(), s.len() + 1usize, 65536usize);
+    while c <= 12usize { compare(&uni tl, Format.Raw, s.view(), c, 65536usize); c += 1usize; }
+    compare(&uni tl, Format.Raw, s.view(), s.len() + 1usize, 65536usize);
     sh += 1usize;
   }
   // Stored blocks: alone (level 0), and followed by a block whose match reaches into them
@@ -379,18 +379,18 @@ fn main() i32 {
   while sb < 3usize {
     let text = makeText(3000usize + sb * 40000usize, 20usize, 20usize, 30000usize);
     let z = rawDeflate(text.view(), 0);
-    compare(&mut tl, Format.Raw, z.view(), z.len() + 1usize, 65536usize);
-    compare(&mut tl, Format.Raw, z.view(), 777usize, 5000usize);
+    compare(&uni tl, Format.Raw, z.view(), z.len() + 1usize, 65536usize);
+    compare(&uni tl, Format.Raw, z.view(), 777usize, 5000usize);
     sb += 1usize;
   }
   let sm1 = storedThenMatch(100usize, 50usize, 100usize);
-  compare(&mut tl, Format.Raw, sm1.view(), sm1.len() + 1usize, 65536usize);
-  compare(&mut tl, Format.Raw, sm1.view(), 3usize, 40usize);
+  compare(&uni tl, Format.Raw, sm1.view(), sm1.len() + 1usize, 65536usize);
+  compare(&uni tl, Format.Raw, sm1.view(), 3usize, 40usize);
   let sm2 = storedThenMatch(100usize, 50usize, 101usize);
-  compare(&mut tl, Format.Raw, sm2.view(), sm2.len() + 1usize, 65536usize);
+  compare(&uni tl, Format.Raw, sm2.view(), sm2.len() + 1usize, 65536usize);
   let sm3 = storedThenMatch(60000usize, 258usize, 32768usize);
-  compare(&mut tl, Format.Raw, sm3.view(), sm3.len() + 1usize, 65536usize);
-  compare(&mut tl, Format.Raw, sm3.view(), 4096usize, 3000usize);
+  compare(&uni tl, Format.Raw, sm3.view(), sm3.len() + 1usize, 65536usize);
+  compare(&uni tl, Format.Raw, sm3.view(), 4096usize, 3000usize);
   // The output limit with the loop on: limits at, one under, half of and anywhere in the output
   var lm = 0usize;
   while lm < 24usize {
@@ -398,14 +398,14 @@ fn main() i32 {
     let good = rawDeflate(text.view(), if lm % 2usize == 0usize {6} else {1});
     let n = u64.from(text.len());
     let lim = if lm % 4usize == 0usize {n} else if lm % 4usize == 1usize {n - 1u64} else if lm % 4usize == 2usize {n / 2u64} else {1u64 + u64.from(rnd(text.len()))};
-    compareLimit(&mut tl, Format.Raw, good.view(), good.len() + 1usize, 65536usize, lim);
-    compareLimit(&mut tl, Format.Raw, good.view(), 1200usize, 2000usize, lim);
+    compareLimit(&uni tl, Format.Raw, good.view(), good.len() + 1usize, 65536usize, lim);
+    compareLimit(&uni tl, Format.Raw, good.view(), 1200usize, 2000usize, lim);
     lm += 1usize;
   }
   var lh = 0usize;
   while lh < 16usize {
     let s = makeFixed(100usize + rnd(1000usize), 0usize);
-    compareLimit(&mut tl, Format.Raw, s.view(), s.len() + 1usize, 65536usize, 1u64 + u64.from(rnd(20000usize)));
+    compareLimit(&uni tl, Format.Raw, s.view(), s.len() + 1usize, 65536usize, 1u64 + u64.from(rnd(20000usize)));
     lh += 1usize;
   }
   expect(tl.tooLarge > 15usize, "the limit cases include many that stop on TooLarge");

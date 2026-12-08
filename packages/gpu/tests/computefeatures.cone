@@ -118,7 +118,7 @@ fn halve(x: f64) f64 { fromHalf(toHalf(x)) }
 // ---- Data ----
 
 // The next number of a small linear congruential generator (31 bits)
-fn next(state: &mut u64) u64 {
+fn next(state: &uni u64) u64 {
   *state = (*state * 1103515245u64 + 12345u64) % 2147483648u64;
   *state
 }
@@ -135,7 +135,7 @@ fn unsignedByte(w: u32, k: u32) i32 { i32.from((w >> (8u32 * k)) & 255u32) }
 // Dispatch 'entry' of 'shader' over 'buffers' (bindings 0, 1, ...; all storage) in 'groups' workgroups, copy
 // 'bytes' of 'out' into 'readback' (a buffer the CPU maps), and wait for the GPU; the bytes, read through the
 // pointer it answers
-fn run(device: &mut Device, shader: &ShaderModule, entry: &str, buffers: &Array[&Buffer], groups: u32, out: &Buffer,
+fn run(device: &uni Device, shader: &ShaderModule, entry: &str, buffers: &Array[&Buffer], groups: u32, out: &Buffer,
     bytes: u64, readback: &Buffer) *u8 {
   var layoutEntries = List[BindGroupLayoutEntry]();
   var groupEntries = List[BindGroupEntry]();
@@ -168,7 +168,7 @@ fn run(device: &mut Device, shader: &ShaderModule, entry: &str, buffers: &Array[
   readback.mappedRange()
 }
 
-fn storage(device: &mut Device, bytes: u64) Buffer {
+fn storage(device: &uni Device, bytes: u64) Buffer {
   device.createBuffer(bytes, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST | BUFFER_USAGE_COPY_SRC)
 }
 
@@ -955,24 +955,24 @@ fn main() i32 {
       var b = Array[u16, 256]() <- fill 0u16;
       var i = 0usize;
       while i < 2048usize {
-        a[i] = u16.from(toHalf(f64.from(i32.from(next(&mut seed) % 2001u64) - 1000) / 128.0));
+        a[i] = u16.from(toHalf(f64.from(i32.from(next(&uni seed) % 2001u64) - 1000) / 128.0));
         i = i + 1usize;
       }
       i = 0usize;
       while i < 256usize {
-        b[i] = u16.from(toHalf(f64.from(i32.from(next(&mut seed) % 2001u64) - 1000) / 128.0));
+        b[i] = u16.from(toHalf(f64.from(i32.from(next(&uni seed) % 2001u64) - 1000) / 128.0));
         i = i + 1usize;
       }
-      var ba = storage(&mut device, 4096u64);
-      var bb = storage(&mut device, 512u64);
-      var out = storage(&mut device, 1024u64);
+      var ba = storage(&uni device, 4096u64);
+      var bb = storage(&uni device, 512u64);
+      var out = storage(&uni device, 1024u64);
       device.queue.writeBuffer(&ba, 0u64, &a as *u8, 4096u64);
       device.queue.writeBuffer(&bb, 0u64, &b as *u8, 512u64);
       var shader = device.createShaderModule(&CFHALF_SPIRV);
       require(shader.isValid(), "the half-precision shader on a device with 16-bit floats");
       let bufs = [&ba, &bb, &out];
       // multiply
-      r = run(&mut device, &shader, "halfMul", &bufs, 4u32, &out, 1024u64, &readback);
+      r = run(&uni device, &shader, "halfMul", &bufs, 4u32, &out, 1024u64, &readback);
       i = 0usize;
       while i < 256usize {
         let want = f32.from(halve(fromHalf(u32.from(a[i])) * fromHalf(u32.from(b[i]))));
@@ -980,7 +980,7 @@ fn main() i32 {
         i = i + 1usize;
       }
       // add
-      r = run(&mut device, &shader, "halfAdd", &bufs, 4u32, &out, 1024u64, &readback);
+      r = run(&uni device, &shader, "halfAdd", &bufs, 4u32, &out, 1024u64, &readback);
       i = 0usize;
       while i < 256usize {
         let want = f32.from(halve(fromHalf(u32.from(a[i])) + fromHalf(u32.from(b[i]))));
@@ -988,7 +988,7 @@ fn main() i32 {
         i = i + 1usize;
       }
       // eight adds in a row, each rounded to half
-      r = run(&mut device, &shader, "halfSum", &bufs, 4u32, &out, 256u64 * 4u64, &readback);
+      r = run(&uni device, &shader, "halfSum", &bufs, 4u32, &out, 256u64 * 4u64, &readback);
       i = 0usize;
       while i < 256usize {
         var s = 0.0;
@@ -1014,18 +1014,18 @@ fn main() i32 {
       var bytes = Array[u8, 256]() <- fill 0u8;
       var i = 0usize;
       while i < 256usize {
-        bytes[i] = u8.from(next(&mut seed) % 256u64);
+        bytes[i] = u8.from(next(&uni seed) % 256u64);
         i = i + 1usize;
       }
-      var input = storage(&mut device, 256u64);
-      var input2 = storage(&mut device, 256u64);
-      var out = storage(&mut device, 1024u64);
+      var input = storage(&uni device, 256u64);
+      var input2 = storage(&uni device, 256u64);
+      var out = storage(&uni device, 1024u64);
       device.queue.writeBuffer(&input, 0u64, &bytes as *u8, 256u64);
       device.queue.writeBuffer(&input2, 0u64, &bytes as *u8, 256u64);
       var shader = device.createShaderModule(&CFBYTES_SPIRV);
       require(shader.isValid(), "the 8-bit shader on a device with 8-bit storage");
       let bufs = [&input, &input2, &out];
-      r = run(&mut device, &shader, "byteMain", &bufs, 4u32, &out, 1024u64, &readback);
+      r = run(&uni device, &shader, "byteMain", &bufs, 4u32, &out, 1024u64, &readback);
       i = 0usize;
       while i < 256usize {
         let s = i32.from(bytes[i]) - if bytes[i] >= 128u8 { 256 } else { 0 };
@@ -1047,19 +1047,19 @@ fn main() i32 {
       var y = Array[u32, 256]() <- fill 0u32;
       var i = 0usize;
       while i < 256usize {
-        x[i] = u32.from(next(&mut seed)) * 2u32 + u32.from(next(&mut seed) % 2u64);
-        y[i] = u32.from(next(&mut seed)) * 2u32 + u32.from(next(&mut seed) % 2u64);
+        x[i] = u32.from(next(&uni seed)) * 2u32 + u32.from(next(&uni seed) % 2u64);
+        y[i] = u32.from(next(&uni seed)) * 2u32 + u32.from(next(&uni seed) % 2u64);
         i = i + 1usize;
       }
-      var bufX = storage(&mut device, 1024u64);
-      var bufY = storage(&mut device, 1024u64);
-      var out = storage(&mut device, 1024u64);
+      var bufX = storage(&uni device, 1024u64);
+      var bufY = storage(&uni device, 1024u64);
+      var out = storage(&uni device, 1024u64);
       device.queue.writeBuffer(&bufX, 0u64, &x as *u8, 1024u64);
       device.queue.writeBuffer(&bufY, 0u64, &y as *u8, 1024u64);
       var shader = device.createShaderModule(&CFDOT_SPIRV);
       require(shader.isValid(), "the dot product shader on a device with it");
       let bufs = [&bufX, &bufY, &out];
-      r = run(&mut device, &shader, "dotSigned", &bufs, 4u32, &out, 1024u64, &readback);
+      r = run(&uni device, &shader, "dotSigned", &bufs, 4u32, &out, 1024u64, &readback);
       i = 0usize;
       while i < 256usize {
         var want = i32.from(i);
@@ -1071,7 +1071,7 @@ fn main() i32 {
         if i32.from(word(r, i)) != want { bad = bad + 1u32; }
         i = i + 1usize;
       }
-      r = run(&mut device, &shader, "dotUnsigned", &bufs, 4u32, &out, 1024u64, &readback);
+      r = run(&uni device, &shader, "dotUnsigned", &bufs, 4u32, &out, 1024u64, &readback);
       i = 0usize;
       while i < 256usize {
         var want = i32.from(i);
@@ -1096,16 +1096,16 @@ fn main() i32 {
       var v = Array[u32, 64]() <- fill 0u32;
       var i = 0usize;
       while i < 64usize {
-        v[i] = u32.from(next(&mut seed) % 1000u64);
+        v[i] = u32.from(next(&uni seed) % 1000u64);
         i = i + 1usize;
       }
-      var bv = storage(&mut device, 256u64);
-      var out = storage(&mut device, 64u64 * 7u64 * 4u64);
+      var bv = storage(&uni device, 256u64);
+      var out = storage(&uni device, 64u64 * 7u64 * 4u64);
       device.queue.writeBuffer(&bv, 0u64, &v as *u8, 256u64);
       var shader = device.createShaderModule(&CFWAVE_SPIRV);
       require(shader.isValid(), "the subgroup shader");
       let bufs = [&bv, &out];
-      r = run(&mut device, &shader, "waveMain", &bufs, 1u32, &out, 64u64 * 7u64 * 4u64, &readback);
+      r = run(&uni device, &shader, "waveMain", &bufs, 1u32, &out, 64u64 * 7u64 * 4u64, &readback);
       i = 0usize;
       while i < 64usize {
         let size = usize.from(word(r, i * 7usize));
@@ -1153,7 +1153,7 @@ fn main() i32 {
         var w = 0u32;
         var k = 0u32;
         while k < 4u32 {
-          let q = i32.from(next(&mut seed) % 255u64) - 127;       // -127 to 127
+          let q = i32.from(next(&uni seed) % 255u64) - 127;       // -127 to 127
           w = w | ((u32.from(q + 256) & 255u32) << (8u32 * k));
           k = k + 1u32;
         }
@@ -1165,7 +1165,7 @@ fn main() i32 {
         var w = 0u32;
         var k = 0u32;
         while k < 4u32 {
-          let q = i32.from(next(&mut seed) % 255u64) - 127;
+          let q = i32.from(next(&uni seed) % 255u64) - 127;
           w = w | ((u32.from(q + 256) & 255u32) << (8u32 * k));
           k = k + 1u32;
         }
@@ -1174,19 +1174,19 @@ fn main() i32 {
       }
       i = 0usize;
       while i < 8192usize {
-        wscale[i] = u16.from(toHalf(f64.from(i32.from(next(&mut seed) % 15u64) + 1) / 256.0));
+        wscale[i] = u16.from(toHalf(f64.from(i32.from(next(&uni seed) % 15u64) + 1) / 256.0));
         i = i + 1usize;
       }
       i = 0usize;
       while i < 64usize {
-        ascale[i] = f32.from(i32.from(next(&mut seed) % 9u64) + 1) / 128f;
+        ascale[i] = f32.from(i32.from(next(&uni seed) % 9u64) + 1) / 128f;
         i = i + 1usize;
       }
-      var bw = storage(&mut device, 262144u64);
-      var bws = storage(&mut device, 16384u64);
-      var ba = storage(&mut device, 2048u64);
-      var bas = storage(&mut device, 256u64);
-      var out = storage(&mut device, 512u64);
+      var bw = storage(&uni device, 262144u64);
+      var bws = storage(&uni device, 16384u64);
+      var ba = storage(&uni device, 2048u64);
+      var bas = storage(&uni device, 256u64);
+      var out = storage(&uni device, 512u64);
       device.queue.writeBuffer(&bw, 0u64, &weights as *u8, 262144u64);
       device.queue.writeBuffer(&bws, 0u64, &wscale as *u8, 16384u64);
       device.queue.writeBuffer(&ba, 0u64, &acts as *u8, 2048u64);
@@ -1231,14 +1231,14 @@ fn main() i32 {
         row = row + 1usize;
       }
 
-      r = run(&mut device, &shader, "q8Rows", &bufs, 2u32, &out, 512u64, &readback);
+      r = run(&uni device, &shader, "q8Rows", &bufs, 2u32, &out, 512u64, &readback);
       row = 0usize;
       while row < rows {
         if f32At(r, row) != want[row] { badRows = badRows + 1u32; }
         row = row + 1usize;
       }
       if c.hasSubgroupOps(SUBGROUP_OP_ARITHMETIC) && c.subgroupSize >= 32u32 {
-        r = run(&mut device, &shader, "q8Subgroup", &bufs, 128u32, &out, 512u64, &readback);
+        r = run(&uni device, &shader, "q8Subgroup", &bufs, 128u32, &out, 512u64, &readback);
         row = 0usize;
         while row < rows {
           let got = f64.from(f32At(r, row));
