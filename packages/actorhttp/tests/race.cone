@@ -71,7 +71,7 @@ struct Report {
   pub requests: u64;
 }
 
-fn reply(sv: &mut Srv, req: httpconn.ReqId, head: bool, status: u16, body: &Array[u8]) {
+fn reply(sv: &uni Srv, req: httpconn.ReqId, head: bool, status: u16, body: &Array[u8]) {
   sv.drv.respond(req, ResponseHead.make(status), BodyLength.sized(u64.from(body.len)));
   if body.len > 0usize && !head {
     var b = IoBuf(body.len);
@@ -83,7 +83,7 @@ fn reply(sv: &mut Srv, req: httpconn.ReqId, head: bool, status: u16, body: &Arra
 
 fn number(s: &str) u64 { u64.parse(s) || 0u64 }
 
-fn dropStream(sv: &mut Srv, j: usize) {
+fn dropStream(sv: &uni Srv, j: usize) {
   let last = sv.streams.len() - 1usize;
   sv.streams.swap(j, last);
   sv.sent.swap(j, last);
@@ -94,7 +94,7 @@ fn dropStream(sv: &mut Srv, j: usize) {
 }
 
 // Stream j's next pieces, as many as the connection takes now
-fn pumpStream(sv: &mut Srv, j: usize) {
+fn pumpStream(sv: &uni Srv, j: usize) {
   let req = *sv.streams[j];
   while *sv.sent[j] < *sv.totals[j] {
     let at = *sv.sent[j];
@@ -135,7 +135,7 @@ fn findReq(sv: &Srv, req: httpconn.ReqId) usize {
   sv.reqs.len()
 }
 
-fn forget(sv: &mut Srv, k: usize) {
+fn forget(sv: &uni Srv, k: usize) {
   let last = sv.reqs.len() - 1usize;
   sv.reqs.swap(k, last);
   sv.methods.swap(k, last);
@@ -148,7 +148,7 @@ fn forget(sv: &mut Srv, k: usize) {
 }
 
 // The answer to request k, read whole
-fn answer(sv: &mut Srv, k: usize) {
+fn answer(sv: &uni Srv, k: usize) {
   let req = *sv.reqs[k];
   let full = sv.targets[k].clone();
   let path = full.view();
@@ -187,14 +187,15 @@ fn answer(sv: &mut Srv, k: usize) {
     sv.streams.push(req);
     sv.sent.push(0u64);
     sv.totals.push(n);
-    pumpStream(sv, sv.streams.len() - 1usize);
+    let last = sv.streams.len() - 1usize;
+    pumpStream(sv, last);
   } else if path == "/hang" {
   } else {
     reply(sv, req, head, 200u16, "hello");
   }
 }
 
-fn serveEvent(sv: &mut Srv, e: &mut httpconn.Event) {
+fn serveEvent(sv: &uni Srv, e: &httpconn.Event) {
   let kind = e.kind;
   if kind == httpconn.EventKind.Accepted {
     sv.accepted = sv.accepted + 1u64;
@@ -206,7 +207,7 @@ fn serveEvent(sv: &mut Srv, e: &mut httpconn.Event) {
     sv.bodies.push(String());
   } else if kind == httpconn.EventKind.Data {
     let k = findReq(sv, e.req);
-    if k < sv.reqs.len() {(&mut sv.bodies[k]).appendBytes(e.buf.view());}
+    if k < sv.reqs.len() {(&uni sv.bodies[k]).appendBytes(e.buf.view());}
     sv.drv.release(e.req, e.buf.len());
   } else if kind == httpconn.EventKind.End {
     let k = findReq(sv, e.req);
@@ -236,7 +237,7 @@ fn serve(portTx: Sender[u16]) Report {
     targets: List[String](), bodies: List[String](), streams: List[httpconn.ReqId](),
     sent: List[u64](), totals: List[u64]());
   var port = 0u16;
-  match sv.drv.listen(&mut lp, SocketAddr.localhost(0u16), httpconn.Sink.Here(1u64)) {
+  match sv.drv.listen(&uni lp, SocketAddr.localhost(0u16), httpconn.Sink.Here(1u64)) {
     case let Ok(r) {
       match sv.drv.localAddr(&lp, r) {
         case let Ok(a) {port = a.port();}
@@ -248,15 +249,15 @@ fn serve(portTx: Sender[u16]) Report {
   portTx.send(port);
   var events = List[httpconn.Event]();
   while halt.load() == 0u32 {
-    sv.drv.poll(&mut lp, Instant.now() + Duration.fromMillis(20i64), &uni events);
+    sv.drv.poll(&uni lp, Instant.now() + Duration.fromMillis(20i64), &uni events);
     var k = 0usize;
     while k < events.len() {
-      serveEvent(&mut sv, &mut events[k]);
+      serveEvent(&uni sv, &events[k]);
       k = k + 1usize;
     }
     events.clear();
   }
-  sv.drv.abortAll(&mut lp);
+  sv.drv.abortAll(&uni lp);
   Report(sv.accepted, sv.requests)
 }
 

@@ -159,9 +159,9 @@ actor Acceptor {
   pub async fn open(self, cfg: ServerConfig, ports: Sender[u16]) {
     let r = await actorhttp.listen(SocketAddr.localhost(0u16), cfg);
     var res = r;
-    match &mut res {
-      case var &mut Ok(ok) {server <-> *ok;}
-      case let &mut Err(e) {printStr("listen failed: "); print <- e; printStr("\n"); libc.exit(1i32);}
+    match &uni res {
+      case var &uni Ok(ok) {server <-> *ok;}
+      case let &uni Err(e) {printStr("listen failed: "); print <- e; printStr("\n"); libc.exit(1i32);}
     }
     ports.send(server.port());
   }
@@ -380,7 +380,7 @@ actor Crowd {
   }
 }
 
-fn take[T](rx: &mut Receiver[T], dflt: T) T { rx.recv() || dflt }
+fn take[T](rx: &uni Receiver[T], dflt: T) T { rx.recv() || dflt }
 
 fn main() i32 {
   initAll();
@@ -398,7 +398,7 @@ fn main() i32 {
   // The main server, and its actors' answers
   let acceptor = Acceptor(Server.none(), ftx.clone());
   acceptor.open(queueConfig(), ptx.clone());
-  let port = take[u16](&mut prx, 0u16);
+  let port = take[u16](&uni prx, 0u16);
   acceptor.serve(etx.clone());
   {
     var tx: OneshotSender[u64];
@@ -408,7 +408,7 @@ fn main() i32 {
     p.run(port, tx);
     rx.recv();
     // What the two streamed responses finished with (13 and 10 bytes, in either order)
-    let sum = take[u64](&mut frx, 0u64) + take[u64](&mut frx, 0u64);
+    let sum = take[u64](&uni frx, 0u64) + take[u64](&uni frx, 0u64);
     say("the streamed responses finished with bytes (summed):", sum);
   }
 
@@ -429,7 +429,7 @@ fn main() i32 {
     var good = 0u64;
     var k = 0u64;
     while k < 200u64 {
-      if take[u64](&mut orx, 0u64) == 200u64 {good = good + 1u64;}
+      if take[u64](&uni orx, 0u64) == 200u64 {good = good + 1u64;}
       k = k + 1u64;
     }
     say("two hundred requests from four actors, answered 200:", good);
@@ -441,7 +441,7 @@ fn main() i32 {
     cfg.maxBody = 1000usize;
     let small = Acceptor(Server.none(), ftx.clone());
     small.open(cfg, ptx.clone());
-    let sport = take[u16](&mut prx, 0u16);
+    let sport = take[u16](&uni prx, 0u16);
     small.serve(etx.clone());
     var tx: OneshotSender[u64];
     var rx: OneshotReceiver[u64];
@@ -450,7 +450,7 @@ fn main() i32 {
     p.run(sport, tx);
     rx.recv();
     small.stop();
-    say("the limited server's actor took requests:", take[u64](&mut erx, 99u64));
+    say("the limited server's actor took requests:", take[u64](&uni erx, 99u64));
   }
 
   // Requests nobody takes
@@ -459,7 +459,7 @@ fn main() i32 {
     cfg.maxPending = 2usize;
     let busy = Acceptor(Server.none(), ftx.clone());
     busy.open(cfg, ptx.clone());
-    let bport = take[u16](&mut prx, 0u16);
+    let bport = take[u16](&uni prx, 0u16);
     // Four requests, each from a client of its own, given a second and a half
     var stx: Sender[u64];
     var srx: Receiver[u64];
@@ -477,7 +477,7 @@ fn main() i32 {
     var otherCount = 0u64;
     s = 0u64;
     while s < 4u64 {
-      let status = take[u64](&mut srx, 1u64);
+      let status = take[u64](&uni srx, 1u64);
       if status == 503u64 {busyCount = busyCount + 1u64;}
       else if status == 0u64 {timedCount = timedCount + 1u64;}
       else {otherCount = otherCount + 1u64;}
@@ -501,12 +501,12 @@ fn main() i32 {
     after.run(bport, tx2);
     rx2.recv();
     busy.stop();
-    say("the busy server's actor took requests:", take[u64](&mut erx, 99u64));
+    say("the busy server's actor took requests:", take[u64](&uni erx, 99u64));
   }
 
   // The main server closed
   acceptor.stop();
-  say("the main server's actor took requests:", take[u64](&mut erx, 99u64));
+  say("the main server's actor took requests:", take[u64](&uni erx, 99u64));
   {
     var tx: OneshotSender[u64];
     var rx: OneshotReceiver[u64];
@@ -520,7 +520,7 @@ fn main() i32 {
   {
     let holder = Holder(Server.none());
     holder.open(ptx.clone());
-    let hport = take[u16](&mut prx, 0u16);
+    let hport = take[u16](&uni prx, 0u16);
     holder.release();
     thread.sleep(Duration.fromMillis(200i64));
     var tx: OneshotSender[u64];
@@ -542,8 +542,8 @@ actor Holder {
   pub async fn open(self, ports: Sender[u16]) {
     let r = await actorhttp.listen(SocketAddr.localhost(0u16), queueConfig());
     var res = r;
-    match &mut res {
-      case var &mut Ok(ok) {server <-> *ok;}
+    match &uni res {
+      case var &uni Ok(ok) {server <-> *ok;}
       else {}
     }
     ports.send(server.port());
@@ -575,8 +575,8 @@ actor Limiter {
 // A response with its body shortened to its length, so that its text is short
 fn shortened(r: Result[Response, FetchError]) Result[Response, FetchError] {
   var res = r;
-  match &mut res {
-    case var &mut Ok(ok) {
+  match &uni res {
+    case var &uni Ok(ok) {
       let n = ok.body.len();
       ok.body = String.from("(");
       ok.body.appendUInt(u64.from(n));
