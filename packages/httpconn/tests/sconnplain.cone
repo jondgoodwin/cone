@@ -23,10 +23,10 @@ fn piece(text: &str) IoBuf {
 }
 
 // Everything the connection has to send, as text, taken and confirmed written
-fn drain(c: &mut ServerConn, now: Instant) String {
+fn drain(c: &uni ServerConn, now: Instant) String {
   c.fill(now);
   var out = Chain.make(unbounded);
-  let n = c.takeWire(&mut out);
+  let n = c.takeWire(&uni out);
   var text = String();
   while true {
     match out.popFront() {
@@ -49,7 +49,7 @@ fn has(text: &String, part: &str) bool {
 }
 
 // Answer the request just announced with a sized body of text
-fn answer(c: &mut ServerConn, text: &str) {
+fn answer(c: &uni ServerConn, text: &str) {
   let r = c.response();
   r.status = 200u16;
   r.headers.add("Content-Type", "text/plain");
@@ -77,8 +77,8 @@ fn main() i32 {
   expectStr(c.request().target.view(), "/one", "its target");
   expectStr(c.request().authority.view(), "example.com", "its authority");
   expect(c.request().headers.has("X-A"), "its field");
-  answer(&mut c, "hello");
-  let t1 = drain(&mut c, now);
+  answer(&uni c, "hello");
+  let t1 = drain(&uni c, now);
   expect(has(&t1, "HTTP/1.1 200 OK\r\n"), "the status line");
   expect(has(&t1, "Content-Type: text/plain\r\n"), "the field");
   expect(has(&t1, "Content-Length: 5\r\n"), "the length");
@@ -102,8 +102,8 @@ fn main() i32 {
   expectStr(c.request().target.view(), "/two?x=1", "the second target");
   expectStr(c.request().authority.view(), "example.org", "the second authority");
   expect(!c.request().headers.has("X-A"), "the first request's field is gone");
-  answer(&mut c, "second");
-  let t2 = drain(&mut c, now);
+  answer(&uni c, "second");
+  let t2 = drain(&uni c, now);
   expect(has(&t2, "\r\n\r\nsecond"), "the second body");
   match c.next(now) {
     case is End {}
@@ -122,8 +122,8 @@ fn main() i32 {
     }
     seen.append(c.request().target.view());
     expectUInt(u64.from(c.request().headers.len()), 0u64, "a request with only Host has no other fields: nothing stale");
-    answer(&mut c, "x");
-    all.append(drain(&mut c, now).view());
+    answer(&uni c, "x");
+    all.append(drain(&uni c, now).view());
     match c.next(now) {
       case is End {}
       else {expect(false, "a pipelined end");}
@@ -157,8 +157,8 @@ fn main() i32 {
     case is End {}
     else {expect(false, "the body's end");}
   }
-  answer(&mut c, "ok");
-  drain(&mut c, now);
+  answer(&uni c, "ok");
+  drain(&uni c, now);
 
   // Connection: close ends it after the response
   c.wireIn(piece("GET /bye HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n"), now);
@@ -166,11 +166,11 @@ fn main() i32 {
     case is Request {}
     else {expect(false, "the closing request");}
   }
-  answer(&mut c, "bye");
+  answer(&uni c, "bye");
   c.fill(now);
   expect(!c.done(now), "not over while the output is not taken");
   var out = Chain.make(unbounded);
-  let n = c.takeWire(&mut out);
+  let n = c.takeWire(&uni out);
   expect(n > 0usize, "the response is there to take");
   expect(!c.done(now), "not over while the output is not written");
   c.wireSent(n);

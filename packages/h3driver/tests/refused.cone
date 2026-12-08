@@ -138,7 +138,7 @@ fn world() World {
   var lp = Loop.mustMake();
   var srv = Driver.make(Config.make());
   var port = 0u16;
-  match srv.listen(&mut lp, SocketAddr.localhost(0u16), serverCtx(), 1u64) {
+  match srv.listen(&uni lp, SocketAddr.localhost(0u16), serverCtx(), 1u64) {
     case let Ok(l) {
       match srv.localAddr(&lp, l) {
         case let Ok(a) {port = a.port();}
@@ -158,10 +158,10 @@ fn world() World {
   World(lp, Driver.make(clientConfig()), srv, port, 0u64, 0u64, 0u64, 0u64, 0u64, res, shut)
 }
 
-fn serverEvents(w: &mut World, events: &mut List[Event]) {
+fn serverEvents(w: &uni World, events: &uni List[Event]) {
   var k = 0usize;
   while k < events.len() {
-    let e = &mut events[k];
+    let e = &uni events[k];
     k = k + 1usize;
     if e.kind == EventKind.Accepted {
       w.accepted = w.accepted + 1u64;
@@ -179,20 +179,20 @@ fn serverEvents(w: &mut World, events: &mut List[Event]) {
   events.clear();
 }
 
-fn clientEvents(w: &mut World, events: &mut List[Event]) {
+fn clientEvents(w: &uni World, events: &uni List[Event]) {
   var k = 0usize;
   while k < events.len() {
-    let e = &mut events[k];
+    let e = &uni events[k];
     k = k + 1usize;
     if e.kind == EventKind.Connected {
       w.connected = w.connected + 1u64;
     } else if e.kind == EventKind.Closed {
-      let s = &mut w.shut[usize.from(e.token - 2u64)];
+      let s = &uni w.shut[usize.from(e.token - 2u64)];
       s.closed = s.closed + 1u64;
       s.clean = e.clean;
       if !e.clean {s.kind = e.failure.error.kind;}
     } else if e.token >= 10u64 {
-      let r = &mut w.res[usize.from(e.token - 10u64)];
+      let r = &uni w.res[usize.from(e.token - 10u64)];
       if e.kind == EventKind.Response {
         r.status = e.response.status;
       } else if e.kind == EventKind.Data {
@@ -214,16 +214,16 @@ fn clientEvents(w: &mut World, events: &mut List[Event]) {
   events.clear();
 }
 
-fn spin(w: &mut World, until: Instant) {
-  w.cli.turn(&mut w.lp);
-  w.srv.turn(&mut w.lp);
+fn spin(w: &uni World, until: Instant) {
+  w.cli.turn(&uni w.lp);
+  w.srv.turn(&uni w.lp);
   var ce = List[Event]();
   var se = List[Event]();
-  w.cli.takeEvents(&mut ce);
-  w.srv.takeEvents(&mut se);
+  w.cli.takeEvents(&uni ce);
+  w.srv.takeEvents(&uni se);
   let busy = ce.len() > 0usize || se.len() > 0usize;
-  clientEvents(w, &mut ce);
-  serverEvents(w, &mut se);
+  clientEvents(w, &uni ce);
+  serverEvents(w, &uni se);
   var limit = until;
   let a = w.cli.wakeAt();
   let b = w.srv.wakeAt();
@@ -231,13 +231,13 @@ fn spin(w: &mut World, until: Instant) {
   if b < limit {limit = b;}
   if busy {limit = Instant();}
   var cs = List[Completion]();
-  w.lp.poll(limit, &mut cs);
+  w.lp.poll(limit, &uni cs);
   var j = 0usize;
   while j < cs.len() {
     if cs[j].token == 99u64 {
       // the raw socket's sends (the owed-receive case)
-    } else if !w.cli.complete(&mut w.lp, &mut cs[j]) {
-      if !w.srv.complete(&mut w.lp, &mut cs[j]) {printStr("a completion no driver claimed\n");}
+    } else if !w.cli.complete(&uni w.lp, &uni cs[j]) {
+      if !w.srv.complete(&uni w.lp, &uni cs[j]) {printStr("a completion no driver claimed\n");}
     }
     j = j + 1usize;
   }
@@ -269,25 +269,25 @@ fn fill() Chain {
 }
 
 // Spin until request token t has an outcome, or 10 s pass
-fn settle(w: &mut World, t: u64) {
+fn settle(w: &uni World, t: u64) {
   let limit = Instant.now() + Duration.fromSeconds(10i64);
   while w.res[usize.from(t - 10u64)].outcome == 0u32 && Instant.now() < limit {spin(w, limit);}
 }
 
-fn spinFor(w: &mut World, ms: i64) {
+fn spinFor(w: &uni World, ms: i64) {
   let limit = Instant.now() + Duration.fromMillis(ms);
   while Instant.now() < limit {spin(w, limit);}
 }
 
-fn get(w: &mut World, conn: ConnId, token: u64, size: u64) {
+fn get(w: &uni World, conn: ConnId, token: u64, size: u64) {
   w.res[usize.from(token - 10u64)].size = size;
   var path = String.from("/get/");
   path.appendUInt(size);
-  w.cli.request(&mut w.lp, conn, RequestHead.get(path.view(), "localhost"), BodyLength(), token);
+  w.cli.request(&uni w.lp, conn, RequestHead.get(path.view(), "localhost"), BodyLength(), token);
 }
 
-fn connect(w: &mut World, token: u64) Result[ConnId, Failure] {
-  w.cli.connect(&mut w.lp, SocketAddr.localhost(w.port), "localhost", token)
+fn connect(w: &uni World, token: u64) Result[ConnId, Failure] {
+  w.cli.connect(&uni w.lp, SocketAddr.localhost(w.port), "localhost", token)
 }
 
 fn main() {
@@ -297,14 +297,14 @@ fn main() {
 
   // 1.
   var conn = ConnId.none();
-  match connect(&mut w, 2u64) {
+  match connect(&uni w, 2u64) {
     case let Ok(c) {conn = c;}
     case let Err(f) {print <- f; printStr("\n");}
   }
   let limit = Instant.now() + Duration.fromSeconds(10i64);
-  while (w.connected == 0u64 || w.accepted == 0u64) && Instant.now() < limit {spin(&mut w, limit);}
-  get(&mut w, conn, 10u64, 100u64);
-  settle(&mut w, 10u64);
+  while (w.connected == 0u64 || w.accepted == 0u64) && Instant.now() < limit {spin(&uni w, limit);}
+  get(&uni w, conn, 10u64, 100u64);
+  settle(&uni w, 10u64);
   let r0 = &w.res[0usize];
   printStr("baseline: connected "); printStr(yes(w.connected == 1u64)); printStr(", accepted ");
   printStr(yes(w.accepted == 1u64)); printStr(", the GET done ");
@@ -317,9 +317,9 @@ fn main() {
     case var Some(b) {printStr("it gave one\n");}
     else {printStr("refused\n");}
   }
-  get(&mut w, conn, 11u64, 100u64);
-  settle(&mut w, 11u64);
-  spinFor(&mut w, 200i64);
+  get(&uni w, conn, 11u64, 100u64);
+  settle(&uni w, 11u64);
+  spinFor(&uni w, 200i64);
   let r1 = &w.res[1usize];
   let s0 = &w.shut[0usize];
   printStr("a GET on the full pool: failed "); printStr(yes(r1.outcome == 2u32));
@@ -331,7 +331,7 @@ fn main() {
 
   // 3. (the failed connection's receive buffers came home: the pool is filled again)
   var held2 = fill();
-  match connect(&mut w, 3u64) {
+  match connect(&uni w, 3u64) {
     case let Ok(c) {printStr("a connection on the full pool: made (wrong)\n");}
     case let Err(f) {
       printStr("a connection on the full pool: refused, Overloaded "); printStr(yes(f.error.kind == ErrorKind.Overloaded));
@@ -344,14 +344,14 @@ fn main() {
   held2 = Chain.make(noBound);
   trim();
   var conn2 = ConnId.none();
-  match connect(&mut w, 3u64) {
+  match connect(&uni w, 3u64) {
     case let Ok(c) {conn2 = c;}
     case let Err(f) {print <- f; printStr("\n");}
   }
   let limit2 = Instant.now() + Duration.fromSeconds(10i64);
-  while w.accepted < 2u64 && Instant.now() < limit2 {spin(&mut w, limit2);}
-  get(&mut w, conn2, 12u64, 5000u64);
-  settle(&mut w, 12u64);
+  while w.accepted < 2u64 && Instant.now() < limit2 {spin(&uni w, limit2);}
+  get(&uni w, conn2, 12u64, 5000u64);
+  settle(&uni w, 12u64);
   let r2 = &w.res[2usize];
   printStr("with the pool's room back: accepted "); printUInt(w.accepted); printStr(" connections, the new GET done ");
   printStr(yes(r2.outcome == 1u32 && r2.status == 200u16 && r2.good && r2.got == 5000u64)); printStr("\n");
@@ -379,7 +379,7 @@ fn main() {
           else {}
         }
       }
-      spinFor(&mut w, 300i64);
+      spinFor(&uni w, 300i64);
       w.lp.close(h);
     }
     case let Err(e) {printStr("no raw socket\n");}
@@ -388,16 +388,16 @@ fn main() {
   printStr(yes(w.srv.stats().bufferRefused - refusedBefore >= 8u64)); printStr("\n");
   held = Chain.make(noBound);
   trim();
-  spinFor(&mut w, 300i64);
+  spinFor(&uni w, 300i64);
   var conn3 = ConnId.none();
-  match connect(&mut w, 4u64) {
+  match connect(&uni w, 4u64) {
     case let Ok(c) {conn3 = c;}
     case let Err(f) {print <- f; printStr("\n");}
   }
   let limit3 = Instant.now() + Duration.fromSeconds(10i64);
-  while w.accepted < 3u64 && Instant.now() < limit3 {spin(&mut w, limit3);}
-  get(&mut w, conn3, 13u64, 3000u64);
-  settle(&mut w, 13u64);
+  while w.accepted < 3u64 && Instant.now() < limit3 {spin(&uni w, limit3);}
+  get(&uni w, conn3, 13u64, 3000u64);
+  settle(&uni w, 13u64);
   let r3 = &w.res[3usize];
   printStr("owed: a new connection to the same listener: accepted "); printUInt(w.accepted);
   printStr(", its GET done "); printStr(yes(r3.outcome == 1u32 && r3.status == 200u16 && r3.good && r3.got == 3000u64));
@@ -407,14 +407,14 @@ fn main() {
   //    the drivers' end, and every buffer is home
   let closed0 = w.srvClosed;
   let clean0 = w.srvClean;
-  w.cli.close(&mut w.lp, conn3);
+  w.cli.close(&uni w.lp, conn3);
   let limit4 = Instant.now() + Duration.fromSeconds(10i64);
-  while w.srvClosed == closed0 && Instant.now() < limit4 {spin(&mut w, limit4);}
+  while w.srvClosed == closed0 && Instant.now() < limit4 {spin(&uni w, limit4);}
   printStr("the server's connection to the client that closed: ended "); printStr(yes(w.srvClosed == closed0 + 1u64));
   printStr(", cleanly "); printStr(yes(w.srvClean == clean0 + 1u64)); printStr("\n");
-  w.cli.end(&mut w.lp);
-  w.srv.end(&mut w.lp);
-  spinFor(&mut w, 300i64);
+  w.cli.end(&uni w.lp);
+  w.srv.end(&uni w.lp);
+  spinFor(&uni w, 300i64);
   junk.clear();
   printStr("every buffer home: lent "); printStr(if stats().lent == lent0 {"as at the start"} else {"NOT as at the start"});
   printStr("\n");

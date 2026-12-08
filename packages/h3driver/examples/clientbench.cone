@@ -55,12 +55,12 @@ struct Servers {
   pub tcp: httpconn.Driver;
 }
 
-fn serveH3(s: &mut Servers, lp: &mut Loop) {
+fn serveH3(s: &uni Servers, lp: &uni Loop) {
   var evs = List[h3driver.Event]();
-  s.h3.pump(lp, &mut evs);
+  s.h3.pump(lp, &uni evs);
   var k = 0usize;
   while k < evs.len() {
-    let e = &mut evs[k];
+    let e = &uni evs[k];
     k = k + 1usize;
     if e.kind == h3driver.EventKind.Data {
       s.h3.release(e.req, e.buf.len());
@@ -74,12 +74,12 @@ fn serveH3(s: &mut Servers, lp: &mut Loop) {
   }
 }
 
-fn serveTcp(s: &mut Servers, lp: &mut Loop) {
+fn serveTcp(s: &uni Servers, lp: &uni Loop) {
   var evs = List[httpconn.Event]();
   s.tcp.pump(lp, &uni evs);
   var k = 0usize;
   while k < evs.len() {
-    let e = &mut evs[k];
+    let e = &uni evs[k];
     k = k + 1usize;
     if e.kind == httpconn.EventKind.Data {
       s.tcp.release(e.req, e.buf.len());
@@ -93,7 +93,7 @@ fn serveTcp(s: &mut Servers, lp: &mut Loop) {
   }
 }
 
-fn step(cl: &mut Client, s: &mut Servers, lp: &mut Loop, out: &uni List[Event]) {
+fn step(cl: &uni Client, s: &uni Servers, lp: &uni Loop, out: &uni List[Event]) {
   cl.pump(lp, out);
   serveH3(s, lp);
   serveTcp(s, lp);
@@ -106,10 +106,10 @@ fn step(cl: &mut Client, s: &mut Servers, lp: &mut Loop, out: &uni List[Event]) 
   if c < limit {limit = c;}
   if out.len() > 0usize {limit = Instant();}
   var comps = List[Completion]();
-  lp.poll(limit, &mut comps);
+  lp.poll(limit, &uni comps);
   var k = 0usize;
   while k < comps.len() {
-    let cp = &mut comps[k];
+    let cp = &uni comps[k];
     if !cl.complete(lp, cp) {
       if !s.h3.complete(lp, cp) {s.tcp.complete(lp, cp);}
     }
@@ -122,7 +122,7 @@ fn step(cl: &mut Client, s: &mut Servers, lp: &mut Loop, out: &uni List[Event]) 
 }
 
 // n GETs of u, at most 'width' in flight: how many came back Done over v
-fn run(cl: &mut Client, s: &mut Servers, lp: &mut Loop, u: &str, n: u32, width: u32, v: Version) u32 {
+fn run(cl: &uni Client, s: &uni Servers, lp: &uni Loop, u: &str, n: u32, width: u32, v: Version) u32 {
   var asked = 0u32;
   var inFlight = 0u32;
   var good = 0u32;
@@ -137,7 +137,7 @@ fn run(cl: &mut Client, s: &mut Servers, lp: &mut Loop, u: &str, n: u32, width: 
     step(cl, s, lp, &uni out);
     var k = 0usize;
     while k < out.len() {
-      let e = &mut out[k];
+      let e = &uni out[k];
       if e.kind == EventKind.Data {cl.release(e.id, e.buf.len());}
       else if e.kind == EventKind.Response {if e.response.version == v {good = good + 1u32;}}
       else if e.isTerminal() {
@@ -152,7 +152,7 @@ fn run(cl: &mut Client, s: &mut Servers, lp: &mut Loop, u: &str, n: u32, width: 
   good
 }
 
-fn rate(what: &str, cl: &mut Client, s: &mut Servers, lp: &mut Loop, u: &str, n: u32, width: u32, v: Version) {
+fn rate(what: &str, cl: &uni Client, s: &uni Servers, lp: &uni Loop, u: &str, n: u32, width: u32, v: Version) {
   run(cl, s, lp, u, 50u32, width, v);                      // warm: the connection made
   let t0 = Instant.now();
   let good = run(cl, s, lp, u, n, width, v);
@@ -175,7 +175,7 @@ fn main() i32 {
   var up = 0u16;
   match quic.Context.server(quic.Config.make(), &cert, &key) {
     case let Ok(ctx) {
-      match s.h3.listen(&mut lp, SocketAddr.localhost(0u16), ctx, 7u64) {
+      match s.h3.listen(&uni lp, SocketAddr.localhost(0u16), ctx, 7u64) {
         case let Ok(l) {
           match s.h3.localAddr(&lp, l) {
             case let Ok(a) {up = a.port();}
@@ -194,7 +194,7 @@ fn main() i32 {
   var tp = 0u16;
   match tls.Server.make(tcfg) {
     case let Ok(srv) {
-      match s.tcp.listenWith(&mut lp, SocketAddr.localhost(0u16), Uni[TlsMaker](TlsMaker(srv)), httpconn.Sink.Here(0u64)) {
+      match s.tcp.listenWith(&uni lp, SocketAddr.localhost(0u16), Uni[TlsMaker](TlsMaker(srv)), httpconn.Sink.Here(0u64)) {
         case let Ok(l) {
           match s.tcp.localAddr(&lp, l) {
             case let Ok(a) {tp = a.port();}
@@ -222,12 +222,12 @@ fn main() i32 {
   h2url.appendUInt(u64.from(tp));
   h2url.append("/bench");
   var cl = Client.make(cfg);
-  rate("HTTP/3, one at a time", &mut cl, &mut s, &mut lp, h3url.view(), 2000u32, 1u32, Version.Http3);
-  rate("HTTP/3, 16 in flight ", &mut cl, &mut s, &mut lp, h3url.view(), 4000u32, 16u32, Version.Http3);
-  rate("HTTP/2, one at a time", &mut cl, &mut s, &mut lp, h2url.view(), 2000u32, 1u32, Version.Http2);
-  rate("HTTP/2, 16 in flight ", &mut cl, &mut s, &mut lp, h2url.view(), 4000u32, 16u32, Version.Http2);
-  cl.abortAll(&mut lp);
-  s.h3.abortAll(&mut lp);
-  s.tcp.abortAll(&mut lp);
+  rate("HTTP/3, one at a time", &uni cl, &uni s, &uni lp, h3url.view(), 2000u32, 1u32, Version.Http3);
+  rate("HTTP/3, 16 in flight ", &uni cl, &uni s, &uni lp, h3url.view(), 4000u32, 16u32, Version.Http3);
+  rate("HTTP/2, one at a time", &uni cl, &uni s, &uni lp, h2url.view(), 2000u32, 1u32, Version.Http2);
+  rate("HTTP/2, 16 in flight ", &uni cl, &uni s, &uni lp, h2url.view(), 4000u32, 16u32, Version.Http2);
+  cl.abortAll(&uni lp);
+  s.h3.abortAll(&uni lp);
+  s.tcp.abortAll(&uni lp);
   0i32
 }

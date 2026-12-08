@@ -74,7 +74,7 @@ struct Side {
 
 // Hand the kernel what the core has to send, and a buffer to receive into
 // when the core has credit for one; close the socket once the core is done
-fn drive(lp: &mut Loop, s: &mut Side) {
+fn drive(lp: &uni Loop, s: &uni Side) {
   if s.sock.isNone() || s.sockClosed {return;}
   let now = Instant.now();
   while s.sendsOut < sendDepth {
@@ -99,7 +99,7 @@ fn finished(s: &Side) bool {s.sockClosed && !s.recvOut && s.sendsOut == 0u32}
 
 // Wait in the loop until something completes or the core's deadline comes,
 // then hand the core what came, and the time
-fn settle(lp: &mut Loop, s: &mut Side, out: &mut List[Completion]) {
+fn settle(lp: &uni Loop, s: &uni Side, out: &uni List[Completion]) {
   var until = forever();
   match s.conn.pollTimeout() {
     case let Some(d) {until = d;}
@@ -109,7 +109,7 @@ fn settle(lp: &mut Loop, s: &mut Side, out: &mut List[Completion]) {
   let now = Instant.now();
   var k = 0usize;
   while k < out.len() {
-    let c = &mut out[k];
+    let c = &uni out[k];
     if c.token == tokConnect {
       s.sock = c.handle;
     } else if c.token == tokRecv {
@@ -168,17 +168,17 @@ fn serve(a: ServerArgs) ServerReport {
   var rep = ServerReport(0u64, 0u64, 0u64);
   var out = List[Completion]();
   while true {
-    respond(&mut s.conn, &mut ans, &mut rep);
-    drive(&mut lp, &mut s);
+    respond(&uni s.conn, &uni ans, &uni rep);
+    drive(&uni lp, &uni s);
     if finished(&s) {break;}
-    settle(&mut lp, &mut s, &mut out);
+    settle(&uni lp, &uni s, &uni out);
   }
   rep.exchanges = s.conn.exchangeCount();
   rep
 }
 
 // Act on the server's events: route each request, stream its answer
-fn respond(c: &mut Connection, ans: &mut Answer, rep: &mut ServerReport) {
+fn respond(c: &uni Connection, ans: &uni Answer, rep: &uni ServerReport) {
   // The large body goes out as the send queue has room
   if ans.route == 3u32 {
     while ans.largeOff < largeSize && c.writeRoom() >= largeChunk {
@@ -444,9 +444,9 @@ fn client(a: ClientArgs) ClientReport {
       inFlight = true;
     }
     if phase == 3u32 && !s.conn.isClosed() {s.conn.abort();}
-    drive(&mut lp, &mut s);
+    drive(&uni lp, &uni s);
     if finished(&s) {break;}
-    settle(&mut lp, &mut s, &mut out);
+    settle(&uni lp, &uni s, &uni out);
   }
   rep.exchanges = s.conn.exchangeCount();
   rep
