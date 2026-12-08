@@ -11,8 +11,9 @@
 // whole response and leave the body untaken. The cause of an Err is printed by the generator, so "err text" comes
 // before the "handler:" line.
 // When the connection ends under a streamed body that has not ended, the pieces that arrived are still delivered, then
-// the read's Err names the closed connection (row 1181). So the slow scenario's client closes right after it has sent
-// the whole body, and the handler still reads all of it.
+// the read's Err names the closed connection (row 1181). A reset is another matter: closing a socket with response
+// bytes unread resets the connection, which discards what the server has received and not yet read. So where the
+// handler reads the body, the client keeps its socket until the handler is done.
 // HTTP/2 is covered by this package's answerfirsth2, HTTP/3 by h3driver's answerfirsth3.
 mod answerfirst;
 
@@ -200,11 +201,9 @@ actor Raw {
           left = left - k;
         }
         out.send(String.from(if tailOk {"tail written"} else {"tail write failed"}));
-        if t.mode.load() == 1u64 {
-          // a client that has sent everything waits for the response to end: without the hold (tried by lane 1581
-          // after row 1181) the handler read 545,672 of 1,000,000 bytes, then the Err of the closed connection: the
-          // bytes the server had not yet taken from the connection were lost, which is below the request's record
-          // (cause not isolated; a reset by the closing client is suspected)
+        if t.mode.load() != 2u64 {
+          // where the handler reads the body, keep the socket until it is done: closing with response bytes unread
+          // makes the client's system send a reset, which discards the tail the server has received and not yet read
           let hold = Instant.now() + Duration.fromMillis(40000i64);
           while t.done.load() == 0u64 && Instant.now() < hold {
             let nap = await aio.sleep(Duration.fromMillis(5i64));
