@@ -107,6 +107,11 @@
 //   actors.isShutdownRequested()    whether it has been made, one relaxed load
 //   actors.waitForShutdown(grace)   for main or a plain thread: block until the
 //                                   request, then waitUntilIdleFor(grace)
+//   actors.InFlight                 a count of the work a shutdown waits for:
+//                                   InFlight.make(), begin() (a Ticket, one job
+//                                   until dropped), count(), group(),
+//                                   waitForShutdown(), waitForShutdownFor(grace)
+//                                   (IN FLIGHT, inflight.cone)
 //   actors.parallelRange(lo, hi, grain, body)
 //                                   run body, a callable taking (lo, hi), over
 //                                   [lo, hi) in pieces spread over the workers,
@@ -6795,6 +6800,13 @@ pub fn isShutdownRequested() bool {
 // and say whether it did. It sleeps until the request, however long that is.
 // It returns, too, when the stop begins. A panic on one of the workers
 pub fn waitForShutdown(grace: time.Duration) bool {
+  awaitShutdownRequest();
+  waitUntilIdleFor(grace)
+}
+
+// Block until the program is asked to end and every wait has been told, or the
+// stop begins: what waitForShutdown and an InFlight's waits begin with
+fn awaitShutdownRequest() {
   if me != 0usize {
     die("actors: waitForShutdown called on one of the runtime's own workers, which would wait for itself");
   }
@@ -6805,7 +6817,6 @@ pub fn waitForShutdown(grace: time.Duration) bool {
     }
     sync.futexWait(&shutPhase, phase);
   }
-  waitUntilIdleFor(grace)
 }
 
 // TEST-ONLY seam (row 863), not for programs (public only because Cone has no test-only visibility): the next
