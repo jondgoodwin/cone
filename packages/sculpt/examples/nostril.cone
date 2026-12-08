@@ -42,7 +42,7 @@ struct Canvas {
     c
   }
 
-  fn tile(self: &mut, tx0: i32, ty0: i32, tx1: i32, ty1: i32, bg: Vec3) {
+  fn tile(self: &uni, tx0: i32, ty0: i32, tx1: i32, ty1: i32, bg: Vec3) {
     x0 = tx0; y0 = ty0; x1 = tx1; y1 = ty1;
     var y = ty0;
     while y < ty1 {
@@ -56,14 +56,14 @@ struct Canvas {
     }
   }
 
-  fn setPixel(self: &mut, x: i32, y: i32, c: Vec3) {
+  fn setPixel(self: &uni, x: i32, y: i32, c: Vec3) {
     let i = usize.from(y * w + x) * 4usize;
     px.set(i, byteOf(c.x));
     px.set(i + 1usize, byteOf(c.y));
     px.set(i + 2usize, byteOf(c.z));
   }
 
-  fn plot(self: &mut, x: i32, y: i32, z: f32, c: Vec3) {
+  fn plot(self: &uni, x: i32, y: i32, z: f32, c: Vec3) {
     if x >= x0 && x < x1 && y >= y0 && y < y1 {
       let i = usize.from(y * w + x);
       if z > *zb[i] {
@@ -74,7 +74,7 @@ struct Canvas {
   }
 
   // A triangle given in screen space, its corners' light ia, ib, ic interpolated, times 'col'
-  fn triangle(self: &mut, a: Vec3, b: Vec3, c: Vec3, ia: f32, ib: f32, ic: f32, col: Vec3) {
+  fn triangle(self: &uni, a: Vec3, b: Vec3, c: Vec3, ia: f32, ib: f32, ic: f32, col: Vec3) {
     let minx = x0.max(i32.from(libc.floorf(fmin3(a.x, b.x, c.x))));
     let maxx = (x1 - 1).min(i32.from(libc.ceilf(fmax3(a.x, b.x, c.x))));
     let miny = y0.max(i32.from(libc.floorf(fmin3(a.y, b.y, c.y))));
@@ -100,7 +100,7 @@ struct Canvas {
     }
   }
 
-  fn line(self: &mut, a: Vec3, b: Vec3, col: Vec3, bias: f32, thick: i32) {
+  fn line(self: &uni, a: Vec3, b: Vec3, col: Vec3, bias: f32, thick: i32) {
     let dx = b.x - a.x;
     let dy = b.y - a.y;
     let steps = i32.from(fmax3(dx.abs(), dy.abs(), 1.)) + 1;
@@ -161,7 +161,7 @@ struct Cam {
 // The faces of pm with a vertex inside 'radius' of 'centre', Gouraud-shaded by the light 'lit' (a unit vector
 // towards the light), a smooth skin; the faces from 'tintFrom' on are tinted blue by 'tint' and, with 'wire',
 // outlined
-fn drawMesh(cv: &mut Canvas, pm: &PolyMesh, cam: &Cam, lit: Vec3, centre: Vec3, radius: f32, tintFrom: usize,
+fn drawMesh(cv: &uni Canvas, pm: &PolyMesh, cam: &Cam, lit: Vec3, centre: Vec3, radius: f32, tintFrom: usize,
     tint: f32, wire: bool, backRed: bool) {
   let nrm = pm.vertexNormals();
   var sp = List[Vec3]();
@@ -236,7 +236,7 @@ fn loadObj(name: &str) PolyMesh {
   var full = String.from(dir);
   full.append(name);
   var problems = List[String]();
-  let m = readPolyObj(&FilePath.from(full.view()), &mut problems);
+  let m = readPolyObj(&FilePath.from(full.view()), &uni problems);
   if problems.len() > 0usize { print <- "problems reading ", name, ": ", problems.len(), " first: ", problems[0usize].view(), "\n"; }
   m
 }
@@ -323,7 +323,7 @@ fn inwardCount(m: &PolyMesh, faces: &List[u32], outward: Vec3) usize {
 
 // Patch triangles whose normal points against the Python skin's normal at the nearest point to the triangle's
 // centroid; 'least' is the least dot product among all
-fn localInward(m: &PolyMesh, faces: &List[u32], target: &SurfaceIndex, least: &mut f32) usize {
+fn localInward(m: &PolyMesh, faces: &List[u32], target: &SurfaceIndex, least: &uni f32) usize {
   var c = 0usize;
   var i = 0usize;
   *least = 2.;
@@ -357,7 +357,7 @@ fn meanSide(m: &PolyMesh, faces: &List[u32]) f32 {
 fn report(label: &str, h: &HoleFill, outward: Vec3, target: &SurfaceIndex, seconds: f64) {
   let d = patchDistance(&h.mesh, &h.faces, target);
   var least: f32 = 0.;
-  let li = localInward(&h.mesh, &h.faces, target, &mut least);
+  let li = localInward(&h.mesh, &h.faces, target, &uni least);
   var leastOut: f32 = 2.;
   var q = 0usize;
   while q < h.faces.len() {
@@ -433,10 +433,10 @@ fn main() i32 {
   let target = SurfaceIndex.of(&python);
   var problems = List[String]();
   t0 = Instant.now();
-  let plain = fillHole(&hole, v, false, &mut problems);
+  let plain = fillHole(&hole, v, false, &uni problems);
   let tPlain = t0.elapsed().secondsF64();
   t0 = Instant.now();
-  let refined = fillHole(&hole, v, true, &mut problems);
+  let refined = fillHole(&hole, v, true, &uni problems);
   let tRefined = t0.elapsed().secondsF64();
   print <- "fillHole problems: ", problems.len(), "\n";
   report("plain fill", &plain, outward, &target, tPlain);
@@ -458,7 +458,7 @@ fn main() i32 {
       let lit = (cam.u * 0.92 + cam.w * 0.38).normalize();
       let m: &PolyMesh = if t == 0 { &src } else if t == 1 { &hole } else if t == 2 { &plain.mesh } else if t == 3 { &refined.mesh } else { &python };
       let from = if t == 2 || t == 3 { hole.faceCount() } else { 1000000000usize };
-      drawMesh(&mut cv, m, &cam, lit, centre, radius, from, if pass == 1 { 1. } else { 0. }, pass == 1, true);
+      drawMesh(&uni cv, m, &cam, lit, centre, radius, from, if pass == 1 { 1. } else { 0. }, pass == 1, true);
       t = t + 1;
     }
     pass = pass + 1;
@@ -490,10 +490,10 @@ fn main() i32 {
   }
   var bp = List[String]();
   t0 = Instant.now();
-  let cutOpen = bisect(&src, origin, normal, false, &mut bp);
+  let cutOpen = bisect(&src, origin, normal, false, &uni bp);
   let tBisectOpen = t0.elapsed().secondsF64();
   t0 = Instant.now();
-  let cutCap = bisect(&src, origin, normal, true, &mut bp);
+  let cutCap = bisect(&src, origin, normal, true, &uni bp);
   let tBisect = t0.elapsed().secondsF64();
   print <- "bisect open: ", cutOpen.faceCount(), " faces in ", tBisectOpen, " s; capped: ", cutCap.vertexCount(), " vertices, ",
     cutCap.faceCount(), " faces, validate problems ", cutCap.validate().len(), ", problems ", bp.len(), ", ", tBisect, " s\n";
@@ -512,7 +512,7 @@ fn main() i32 {
     let cam = Cam.make(w, Vec3(0., 1., 0.), focus, if tile == 0 { 14. } else { 7.4 }, f32.from(tile * 600) + 300., 320.);
     let lit = (cam.u * 0.5 + cam.v * 0.5 + cam.w * 0.7).normalize();
     let m: &PolyMesh = if tile == 0 { &cutCap } else { &src };
-    drawMesh(&mut c2, m, &cam, lit, focus, 1000., 1000000000usize, 0., false, false);
+    drawMesh(&uni c2, m, &cam, lit, focus, 1000., 1000000000usize, 0., false, false);
     if tile > 0 {
       var l2 = 0usize;
       while l2 < sec.closed.len() {
@@ -575,7 +575,7 @@ fn flagList(n: usize) List[bool] {
 }
 
 // Adds to 'flags' every vertex next to a flagged one, 'layers' times
-fn growFlags(m: &PolyMesh, flags: &mut List[bool], layers: i32) {
+fn growFlags(m: &PolyMesh, flags: &uni List[bool], layers: i32) {
   var l = 0;
   while l < layers {
     var add = List[u32]();
@@ -656,7 +656,7 @@ fn trialReport(t: &Trial, outward: Vec3, python: &SurfaceIndex, ref: &SurfaceInd
   let d = patchDistance(&t.mesh, &t.faces, python);
   let r = patchDistance(&t.mesh, &t.faces, ref);
   var least: f32 = 0.;
-  let li = localInward(&t.mesh, &t.faces, python, &mut least);
+  let li = localInward(&t.mesh, &t.faces, python, &uni least);
   let oi = inwardCount(&t.mesh, &t.faces, outward);
   let pf = faceFlags(&t.mesh, &t.faces);
   let ra = rimAngles(&t.mesh, &pf, rim);
@@ -723,10 +723,10 @@ fn experiment(src: &PolyMesh, loop: &List[u32], plain: &HoleFill, refined: &Hole
   trials.push(Trial(String.from("2 refined"), refined.mesh.clone(), copyFaces(&refined.faces), 0.));
   let free = refined.vertices.view();
   var t0 = Instant.now();
-  let o1 = fairRegion(&refined.mesh, free, 1u32, &mut problems);
+  let o1 = fairRegion(&refined.mesh, free, 1u32, &uni problems);
   trials.push(Trial(String.from("3 order 1"), o1, copyFaces(&refined.faces), t0.elapsed().secondsF64()));
   t0 = Instant.now();
-  let o2 = fairRegion(&refined.mesh, free, 2u32, &mut problems);
+  let o2 = fairRegion(&refined.mesh, free, 2u32, &uni problems);
   trials.push(Trial(String.from("4 order 2"), o2, copyFaces(&refined.faces), t0.elapsed().secondsF64()));
   t0 = Instant.now();
   // the band: the patch's new vertices, the rim (ring 1) and the ring beyond it (ring 2)
@@ -735,11 +735,11 @@ fn experiment(src: &PolyMesh, loop: &List[u32], plain: &HoleFill, refined: &Hole
   while i < free.len() { band.set(usize.from(free[i]), true); i = i + 1usize; }
   i = 0usize;
   while i < loop.len() { band.set(usize.from(*loop[i]), true); i = i + 1usize; }
-  growFlags(&refined.mesh, &mut band, 1);
+  growFlags(&refined.mesh, &uni band, 1);
   let bandList = flaggedList(&band);
   print <- "band: ", bandList.len(), " free vertices (patch ", free.len(), ", rim ", loop.len(), ")\n";
   t0 = Instant.now();
-  let b2 = fairRegion(&refined.mesh, bandList.view(), 2u32, &mut problems);
+  let b2 = fairRegion(&refined.mesh, bandList.view(), 2u32, &uni problems);
   trials.push(Trial(String.from("5 order 2 band 2"), b2, copyFaces(&refined.faces), t0.elapsed().secondsF64()));
   print <- "fair problems: ", problems.len(), "\n";
   i = 0usize;
@@ -766,11 +766,11 @@ fn experiment(src: &PolyMesh, loop: &List[u32], plain: &HoleFill, refined: &Hole
       let cam = Cam.make(outward, up, centre, 36., f32.from(col * tw) + 180., f32.from(row * 380) + 190.);
       let lit = if sheet == 0 { (cam.u * 0.92 + cam.w * 0.38).normalize() } else { (cam.v * -0.85 + cam.u * 0.3 + cam.w * 0.43).normalize() };
       if t == 0 {
-        drawMesh(&mut cv, src, &cam, lit, centre, 4.6, 1000000000usize, 0., false, true);
+        drawMesh(&uni cv, src, &cam, lit, centre, 4.6, 1000000000usize, 0., false, true);
       } else if t <= 5 {
-        drawMesh(&mut cv, &trials[usize.from(t - 1)].mesh, &cam, lit, centre, 4.6, 1000000000usize, 0., false, true);
+        drawMesh(&uni cv, &trials[usize.from(t - 1)].mesh, &cam, lit, centre, 4.6, 1000000000usize, 0., false, true);
       } else if t == 6 {
-        drawMesh(&mut cv, python, &cam, lit, centre, 4.6, 1000000000usize, 0., false, true);
+        drawMesh(&uni cv, python, &cam, lit, centre, 4.6, 1000000000usize, 0., false, true);
       }
       t = t + 1;
     }
@@ -854,7 +854,7 @@ fn regionEdgeVertices(m: &PolyMesh, flags: &List[bool]) List[bool] {
 // The angle between neighbouring faces over the edges inside the region whose middle is within 'reach' of where the old
 // rim lay (points 'rimPts'): the same question as lane 2b's rim angle, put where the rim was, so it can be asked of a
 // mesh that no longer has a rim
-fn nearOldRim(m: &PolyMesh, flags: &List[bool], rimPts: &List[Vec3], reach: f32, mean: &mut f32, count: &mut usize) f32 {
+fn nearOldRim(m: &PolyMesh, flags: &List[bool], rimPts: &List[Vec3], reach: f32, mean: &uni f32, count: &uni usize) f32 {
   var mx: f32 = 0.;
   var sum: f64 = 0.0;
   var n = 0usize;
@@ -892,10 +892,10 @@ fn regionRow(label: &str, rounds: u32, m: &PolyMesh, region: &List[u32], python:
     patchFaces: &List[u32], rimPts: &List[Vec3], secs: f64) {
   var nrMean: f32 = 0.;
   var nrCount = 0usize;
-  let nrMax = nearOldRim(m, &faceFlags(m, region), rimPts, 0.06, &mut nrMean, &mut nrCount);
+  let nrMax = nearOldRim(m, &faceFlags(m, region), rimPts, 0.06, &uni nrMean, &uni nrCount);
   var nrMean2: f32 = 0.;
   var nrCount2 = 0usize;
-  let nrMax2 = nearOldRim(m, &faceFlags(m, region), rimPts, 0.03, &mut nrMean2, &mut nrCount2);
+  let nrMax2 = nearOldRim(m, &faceFlags(m, region), rimPts, 0.03, &uni nrMean2, &uni nrCount2);
   print <- "    NEAR within 0.06 mm of where the old rim lay: ", nrCount, " edges, angle between neighbouring faces max ", nrMax, " mean ", nrMean,
     "; within 0.03 mm: ", nrCount2, " edges max ", nrMax2, " mean ", nrMean2, "\n";
   let a = angleStats(m, region);
@@ -969,17 +969,17 @@ fn remeshProof(refined: &HoleFill, loop: &List[u32], python: &PolyMesh, src: &Po
   var problems = List[String]();
   // lane 2b's two fills, again (its code)
   var t0 = Instant.now();
-  let o2 = fairRegion(m0, refined.vertices.view(), 2u32, &mut problems);
+  let o2 = fairRegion(m0, refined.vertices.view(), 2u32, &uni problems);
   let tO2 = t0.elapsed().secondsF64();
   var band = flagList(m0.vertexCount());
   i = 0usize;
   while i < refined.vertices.len() { band.set(usize.from(*refined.vertices[i]), true); i = i + 1usize; }
   i = 0usize;
   while i < loop.len() { band.set(usize.from(*loop[i]), true); i = i + 1usize; }
-  growFlags(m0, &mut band, 1);
+  growFlags(m0, &uni band, 1);
   let bandList = flaggedList(&band);
   t0 = Instant.now();
-  let b2 = fairRegion(m0, bandList.view(), 2u32, &mut problems);
+  let b2 = fairRegion(m0, bandList.view(), 2u32, &uni problems);
   let tB2 = t0.elapsed().secondsF64();
   let noFaces = List[u32]();
   regionRow("refined fill, unfaired", 0u32, m0, &region0, &pyIndex, &rimFlags, &refined.faces, &rimPts, 0.);
@@ -996,10 +996,10 @@ fn remeshProof(refined: &HoleFill, loop: &List[u32], python: &PolyMesh, src: &Po
   var q = 0usize;
   while q < rounds.len() {
     t0 = Instant.now();
-    let r = remeshRegion(m0, region0.view(), edgeLen, *rounds[q], &mut problems);
+    let r = remeshRegion(m0, region0.view(), edgeLen, *rounds[q], &uni problems);
     let tR = t0.elapsed().secondsF64();
     t0 = Instant.now();
-    let fr = fairRegion(&r.mesh, r.vertices.view(), 2u32, &mut problems);
+    let fr = fairRegion(&r.mesh, r.vertices.view(), 2u32, &uni problems);
     let tF = t0.elapsed().secondsF64();
     print <- "REMESH rounds ", *rounds[q], ": ", r.faces.len(), " triangles, ", r.vertices.len(), " free vertices, remesh ", tR, " s, fair ", tF, " s\n";
     results.push(r);
@@ -1024,11 +1024,11 @@ fn remeshProof(refined: &HoleFill, loop: &List[u32], python: &PolyMesh, src: &Po
   var wider = flagList(results[chosen].mesh.vertexCount());
   i = 0usize;
   while i < results[chosen].vertices.len() { wider.set(usize.from(*results[chosen].vertices[i]), true); i = i + 1usize; }
-  growFlags(&results[chosen].mesh, &mut wider, 2);
+  growFlags(&results[chosen].mesh, &uni wider, 2);
   let widerList = flaggedList(&wider);
   var pw = List[String]();
   t0 = Instant.now();
-  let fw = fairRegion(&results[chosen].mesh, widerList.view(), 2u32, &mut pw);
+  let fw = fairRegion(&results[chosen].mesh, widerList.view(), 2u32, &uni pw);
   let tW = t0.elapsed().secondsF64();
   print <- "REMESH extra: faired on ", widerList.len(), " vertices (the free ones and two rings beyond them), problems ", pw.len(), "\n";
   regionRow("remeshed (rounds 10) and faired order 2 on the wider set", 0u32, &fw, &results[chosen].faces, &pyIndex, &rimFlags, &noFaces, &rimPts,
@@ -1046,10 +1046,10 @@ fn remeshProof(refined: &HoleFill, loop: &List[u32], python: &PolyMesh, src: &Po
       let lit = if row == 1 { (cam.v * -0.85 + cam.u * 0.3 + cam.w * 0.43).normalize() } else { (cam.u * 0.92 + cam.w * 0.38).normalize() };
       let m: &PolyMesh = if col == 0 { src } else if col == 1 { &o2 } else if col == 2 { &b2 } else if col == 3 { &faired[chosen] } else { &results[chosen].mesh };
       if row < 2 {
-        drawMesh(&mut cv, m, &cam, lit, centre, 4.6, 1000000000usize, 0., false, true);
+        drawMesh(&uni cv, m, &cam, lit, centre, 4.6, 1000000000usize, 0., false, true);
       } else if col >= 1 {
         let from = if col <= 2 { holeFaces } else { results[chosen].mesh.faceCount() - results[chosen].faces.len() };
-        drawMesh(&mut cv, m, &cam, lit, centre, 4.6, from, 1., true, false);
+        drawMesh(&uni cv, m, &cam, lit, centre, 4.6, from, 1., true, false);
       }
       col = col + 1;
     }
@@ -1067,7 +1067,7 @@ fn remeshProof(refined: &HoleFill, loop: &List[u32], python: &PolyMesh, src: &Po
     let lit = (cam.u * 0.92 + cam.w * 0.38).normalize();
     let m: &PolyMesh = if wc == 0 { &o2 } else if wc == 1 { &b2 } else { &faired[chosen] };
     let from = if wc <= 1 { holeFaces } else { faired[chosen].faceCount() - results[chosen].faces.len() };
-    drawMesh(&mut wv, m, &cam, lit, centre, 4.0, from, 0.5, true, false);
+    drawMesh(&uni wv, m, &cam, lit, centre, 4.0, from, 0.5, true, false);
     wc = wc + 1;
   }
   save(&wv, "remesh-wire.png");

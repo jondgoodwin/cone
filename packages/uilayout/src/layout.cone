@@ -17,17 +17,17 @@
 
 // Lays out the whole Ui: the root layer, then the overlay. 'm' measures text:
 // fn(text &str, font u32, size f32) Vec2
-pub fn layout[F: fn(text: &str, font: u32, size: f32) Vec2](ui: &uni Ui, m: &uni F) {
+pub fn layout[F: fn(text: &str, font: u32, size: f32) Vec2](ui: &mut Ui, m: &mut F) {
   ui.stats = Stats();
-  let h22 = ui.root; layoutRoot(ui, h22, m);
-  let h23 = ui.overlay; layoutRoot(ui, h23, m);
-  let h24 = ui.root; updateGlobals(ui, h24, 0., 0.);
-  let h25 = ui.overlay; updateGlobals(ui, h25, 0., 0.);
+  layoutRoot(ui, ui.root, m);
+  layoutRoot(ui, ui.overlay, m);
+  updateGlobals(ui, ui.root, 0., 0.);
+  updateGlobals(ui, ui.overlay, 0., 0.);
   refreshFields(ui, m);
   placeTooltip(ui, m);
 }
 
-fn layoutRoot[F: fn(text: &str, font: u32, size: f32) Vec2](ui: &uni Ui, id: usize, m: &uni F) {
+fn layoutRoot[F: fn(text: &str, font: u32, size: f32) Vec2](ui: &mut Ui, id: usize, m: &mut F) {
   let w = ui.nodes[id].prefW;
   let h = ui.nodes[id].prefH;
   measureNode(ui, id, w, w, h, h, m);
@@ -36,19 +36,19 @@ fn layoutRoot[F: fn(text: &str, font: u32, size: f32) Vec2](ui: &uni Ui, id: usi
   arrangeNode(ui, id, w, h, m);
 }
 
-fn updateGlobals(ui: &uni Ui, id: usize, ox: f32, oy: f32) {
+fn updateGlobals(ui: &mut Ui, id: usize, ox: f32, oy: f32) {
   ui.nodes[id].gx = ox + ui.nodes[id].x;
   ui.nodes[id].gy = oy + ui.nodes[id].y;
   var c = ui.nodes[id].first;
   while c != NIL {
-    if ui.nodes[c].visible {let h44a = ui.nodes[id].gx; let h44b = ui.nodes[id].gy; updateGlobals(ui, c, h44a, h44b);}
+    if ui.nodes[c].visible {updateGlobals(ui, c, ui.nodes[id].gx, ui.nodes[id].gy);}
     c = ui.nodes[c].next;
   }
 }
 
 // ---- text ----
 
-fn textSize[F: fn(text: &str, font: u32, size: f32) Vec2](ui: &uni Ui, id: usize, m: &uni F) Vec2 {
+fn textSize[F: fn(text: &str, font: u32, size: f32) Vec2](ui: &mut Ui, id: usize, m: &mut F) Vec2 {
   let font = u32.from(ui.styleNum0(id, P_FONT, 0.));
   let size = ui.styleNum0(id, P_FONT_SIZE, 14.);
   if ui.nodes[id].tValid && ui.nodes[id].tFont == font && ui.nodes[id].tSize == size {
@@ -66,7 +66,7 @@ fn textSize[F: fn(text: &str, font: u32, size: f32) Vec2](ui: &uni Ui, id: usize
 
 // ---- measure ----
 
-pub fn measureNode[F: fn(text: &str, font: u32, size: f32) Vec2](ui: &uni Ui, id: usize, cminW: f32, cmaxW: f32, cminH: f32, cmaxH: f32, m: &uni F) Vec2 {
+pub fn measureNode[F: fn(text: &str, font: u32, size: f32) Vec2](ui: &mut Ui, id: usize, cminW: f32, cmaxW: f32, cminH: f32, cmaxH: f32, m: &mut F) Vec2 {
   if !ui.nodes[id].visible {return Vec2(0., 0.);}
   if ui.nodes[id].cValid && (ui.nodes[id].dirty & D_MEASURE) == 0u32 && cacheFits(ui, id, cminW, cmaxW, cminH, cmaxH) {
     ui.stats.measureHits = ui.stats.measureHits + 1u32;
@@ -129,7 +129,7 @@ fn cacheFits(ui: &Ui, id: usize, cminW: f32, cmaxW: f32, cminH: f32, cmaxH: f32)
 }
 
 // A child's size with its margins, measured loose inside 'availW' x 'availH'
-fn measureOuter[F: fn(text: &str, font: u32, size: f32) Vec2](ui: &uni Ui, id: usize, availW: f32, availH: f32, m: &uni F) Vec2 {
+fn measureOuter[F: fn(text: &str, font: u32, size: f32) Vec2](ui: &mut Ui, id: usize, availW: f32, availH: f32, m: &mut F) Vec2 {
   let mw = ui.nodes[id].marL + ui.nodes[id].marR;
   let mh = ui.nodes[id].marT + ui.nodes[id].marB;
   let v = measureNode(ui, id, 0., (availW - mw).max(0.), 0., (availH - mh).max(0.), m);
@@ -137,7 +137,7 @@ fn measureOuter[F: fn(text: &str, font: u32, size: f32) Vec2](ui: &uni Ui, id: u
 }
 
 // The size a node's content wants inside 'availW' x 'availH' (padding already taken off)
-fn contentSize[F: fn(text: &str, font: u32, size: f32) Vec2](ui: &uni Ui, id: usize, availW: f32, availH: f32, m: &uni F) Vec2 {
+fn contentSize[F: fn(text: &str, font: u32, size: f32) Vec2](ui: &mut Ui, id: usize, availW: f32, availH: f32, m: &mut F) Vec2 {
   let mode = ui.nodes[id].layout;
   if ui.nodes[id].first == NIL {
     return intrinsicSize(ui, id, m);
@@ -173,7 +173,7 @@ fn contentSize[F: fn(text: &str, font: u32, size: f32) Vec2](ui: &uni Ui, id: us
 }
 
 // What a node with no children wants: its text, plus a toggle's box
-fn intrinsicSize[F: fn(text: &str, font: u32, size: f32) Vec2](ui: &uni Ui, id: usize, m: &uni F) Vec2 {
+fn intrinsicSize[F: fn(text: &str, font: u32, size: f32) Vec2](ui: &mut Ui, id: usize, m: &mut F) Vec2 {
   if ui.texts[id].len() == 0usize {
     if ui.nodes[id].kind == K_TOGGLE {
       let s = ui.styleNum0(id, P_SIZE, 20.);
@@ -191,7 +191,7 @@ fn intrinsicSize[F: fn(text: &str, font: u32, size: f32) Vec2](ui: &uni Ui, id: 
 
 // ---- arrange ----
 
-pub fn arrangeNode[F: fn(text: &str, font: u32, size: f32) Vec2](ui: &uni Ui, id: usize, w: f32, h: f32, m: &uni F) {
+pub fn arrangeNode[F: fn(text: &str, font: u32, size: f32) Vec2](ui: &mut Ui, id: usize, w: f32, h: f32, m: &mut F) {
   if !ui.nodes[id].visible {return;}
   let needs = (ui.nodes[id].dirty & (D_ARRANGE | D_MEASURE)) != 0u32 || !ui.nodes[id].aValid || ui.nodes[id].aW != w || ui.nodes[id].aH != h;
   ui.nodes[id].w = w;
@@ -201,7 +201,7 @@ pub fn arrangeNode[F: fn(text: &str, font: u32, size: f32) Vec2](ui: &uni Ui, id
     if (ui.nodes[id].dirty & D_SUB) != 0u32 {
       var c = ui.nodes[id].first;
       while c != NIL {
-        if ui.nodes[c].dirty != 0u32 && ui.nodes[c].visible {let h204a = ui.nodes[c].w; let h204b = ui.nodes[c].h; arrangeNode(ui, c, h204a, h204b, m);}
+        if ui.nodes[c].dirty != 0u32 && ui.nodes[c].visible {arrangeNode(ui, c, ui.nodes[c].w, ui.nodes[c].h, m);}
         c = ui.nodes[c].next;
       }
       ui.nodes[id].dirty = ui.nodes[id].dirty & (D_SUB ^ 4294967295u32);
@@ -226,7 +226,7 @@ pub fn arrangeNode[F: fn(text: &str, font: u32, size: f32) Vec2](ui: &uni Ui, id
 }
 
 // Puts a child at (x, y) of its parent with a final size, and arranges it
-fn place[F: fn(text: &str, font: u32, size: f32) Vec2](ui: &uni Ui, c: usize, x: f32, y: f32, w: f32, h: f32, m: &uni F) {
+fn place[F: fn(text: &str, font: u32, size: f32) Vec2](ui: &mut Ui, c: usize, x: f32, y: f32, w: f32, h: f32, m: &mut F) {
   ui.nodes[c].x = x;
   ui.nodes[c].y = y;
   arrangeNode(ui, c, w, h, m);
@@ -235,24 +235,24 @@ fn place[F: fn(text: &str, font: u32, size: f32) Vec2](ui: &uni Ui, c: usize, x:
 fn isFlow(ui: &Ui, c: usize) bool {ui.nodes[c].visible && !ui.nodes[c].outOfFlow}
 
 // Children taken out of the flow sit at (absX, absY) from the container's corner
-fn placeOutOfFlow[F: fn(text: &str, font: u32, size: f32) Vec2](ui: &uni Ui, id: usize, w: f32, h: f32, m: &uni F) {
+fn placeOutOfFlow[F: fn(text: &str, font: u32, size: f32) Vec2](ui: &mut Ui, id: usize, w: f32, h: f32, m: &mut F) {
   var c = ui.nodes[id].first;
   while c != NIL {
     if ui.nodes[c].visible && ui.nodes[c].outOfFlow {
       let v = measureNode(ui, c, 0., UNBOUNDED, 0., UNBOUNDED, m);
-      let h243a = ui.nodes[c].absX; let h243b = ui.nodes[c].absY; place(ui, c, h243a, h243b, v.x, v.y, m);
+      place(ui, c, ui.nodes[c].absX, ui.nodes[c].absY, v.x, v.y, m);
     }
     c = ui.nodes[c].next;
   }
 }
 
 // LK_ABS: every child sits at its own (absX, absY) at its natural size, free to overflow
-fn absArrange[F: fn(text: &str, font: u32, size: f32) Vec2](ui: &uni Ui, id: usize, w: f32, h: f32, m: &uni F) {
+fn absArrange[F: fn(text: &str, font: u32, size: f32) Vec2](ui: &mut Ui, id: usize, w: f32, h: f32, m: &mut F) {
   var c = ui.nodes[id].first;
   while c != NIL {
     if isFlow(ui, c) {
       let v = measureNode(ui, c, 0., UNBOUNDED, 0., UNBOUNDED, m);
-      let h255a = ui.nodes[c].absX; let h255b = ui.nodes[c].absY; place(ui, c, h255a, h255b, v.x, v.y, m);
+      place(ui, c, ui.nodes[c].absX, ui.nodes[c].absY, v.x, v.y, m);
     }
     c = ui.nodes[c].next;
   }
@@ -276,7 +276,7 @@ fn alignedOffset(ui: &Ui, align: u32, space: f32, size: f32) f32 {
 
 // ---- stack ----
 
-fn stackArrange[F: fn(text: &str, font: u32, size: f32) Vec2](ui: &uni Ui, id: usize, w: f32, h: f32, m: &uni F) {
+fn stackArrange[F: fn(text: &str, font: u32, size: f32) Vec2](ui: &mut Ui, id: usize, w: f32, h: f32, m: &mut F) {
   let box = inner(ui, id, w, h);
   let l = box.min.x;
   let t = box.min.y;
@@ -304,7 +304,7 @@ fn stackArrange[F: fn(text: &str, font: u32, size: f32) Vec2](ui: &uni Ui, id: u
 
 // ---- flex: row and column ----
 
-fn flexContent[F: fn(text: &str, font: u32, size: f32) Vec2](ui: &uni Ui, id: usize, availW: f32, availH: f32, m: &uni F) Vec2 {
+fn flexContent[F: fn(text: &str, font: u32, size: f32) Vec2](ui: &mut Ui, id: usize, availW: f32, availH: f32, m: &mut F) Vec2 {
   let horiz = ui.nodes[id].layout == LK_ROW;
   let gap = ui.gapOf(id);
   var main = 0.f;
@@ -330,7 +330,7 @@ fn flexContent[F: fn(text: &str, font: u32, size: f32) Vec2](ui: &uni Ui, id: us
   if horiz {Vec2(main, cross)} else {Vec2(cross, main)}
 }
 
-fn flexArrange[F: fn(text: &str, font: u32, size: f32) Vec2](ui: &uni Ui, id: usize, w: f32, h: f32, m: &uni F) {
+fn flexArrange[F: fn(text: &str, font: u32, size: f32) Vec2](ui: &mut Ui, id: usize, w: f32, h: f32, m: &mut F) {
   let horiz = ui.nodes[id].layout == LK_ROW;
   let gap = ui.gapOf(id);
   let box = inner(ui, id, w, h);

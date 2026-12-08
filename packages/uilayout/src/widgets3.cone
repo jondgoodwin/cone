@@ -13,7 +13,7 @@ pub struct SlotData {
   pub index: u32 = 0u32;
 }
 
-pub fn inventoryGrid(ui: &uni Ui, parent: usize, container: u32, cols: u32) usize {
+pub fn inventoryGrid(ui: &mut Ui, parent: usize, container: u32, cols: u32) usize {
   let n = ui.inv.slotCount(container);
   let size = ui.theme.num(ui.theme.find("slot"), P_SIZE, 0u32, 44.);
   let gap = ui.theme.num(ui.theme.find("slot"), P_SPACING, 0u32, 3.);
@@ -47,7 +47,7 @@ pub fn slotNode(ui: &Ui, grid: usize, index: u32) usize {
   ui.childAt(grid, usize.from(index))
 }
 
-fn slotEvent(ui: &uni Ui, node: usize, ev: &Ev) bool {
+fn slotEvent(ui: &mut Ui, node: usize, ev: &Ev) bool {
   let d = ui.nodes[node].data;
   let item = ui.inv.itemAt(ui.slots[d].container, ui.slots[d].index);
   if ev.kind == EK_CLICK {
@@ -63,7 +63,7 @@ fn slotEvent(ui: &uni Ui, node: usize, ev: &Ev) bool {
 }
 
 // A window showing a bag's slots; the bag's contents are those of its container
-pub fn bagWindow(ui: &uni Ui, item: u32, x: f32, y: f32, cols: u32) usize {
+pub fn bagWindow(ui: &mut Ui, item: u32, x: f32, y: f32, cols: u32) usize {
   let c = ui.inv.items[usize.from(item)].bag;
   if c == 0u32 {return NIL;}
   let name = ui.inv.types[usize.from(ui.inv.items[usize.from(item)].kind)].name.clone();
@@ -75,7 +75,7 @@ pub fn bagWindow(ui: &uni Ui, item: u32, x: f32, y: f32, cols: u32) usize {
   let h = f32.from(rows) * (size + gap) - gap + 8. + 12. + 28.;
   let win = window(ui, name.view(), x, y, w, h);
   windowSetResizable(ui, win, false);
-  let h78 = windowContent(ui, win); inventoryGrid(ui, h78, c, cols);
+  inventoryGrid(ui, windowContent(ui, win), c, cols);
   win
 }
 
@@ -105,7 +105,7 @@ pub struct HotSlotData {
   pub count: u32 = 0u32;            // a number to show on the slot (charges, or how many are held)
 }
 
-pub fn hotbar(ui: &uni Ui, parent: usize, count: u32) usize {
+pub fn hotbar(ui: &mut Ui, parent: usize, count: u32) usize {
   let size = ui.theme.num(ui.theme.find("hotbar"), P_SIZE, 0u32, 44.);
   let bar = made(ui, parent, K_PLAIN, "base");
   ui.setFlex(bar, LK_ROW, 4.);
@@ -129,7 +129,7 @@ pub fn hotbar(ui: &uni Ui, parent: usize, count: u32) usize {
 
 pub fn hotbarSlot(ui: &Ui, bar: usize, index: u32) usize {ui.childAt(bar, usize.from(index))}
 
-pub fn hotbarBind(ui: &uni Ui, slot: usize, kind: u32, bind: u32, icon: u32, color: u32, cooldown: f32) {
+pub fn hotbarBind(ui: &mut Ui, slot: usize, kind: u32, bind: u32, icon: u32, color: u32, cooldown: f32) {
   let d = ui.nodes[slot].data;
   ui.hotslots[d].kind = kind;
   ui.hotslots[d].bind = bind;
@@ -141,7 +141,7 @@ pub fn hotbarBind(ui: &uni Ui, slot: usize, kind: u32, bind: u32, icon: u32, col
   ui.emit(UE_HOTBAR_BOUND, slot, NIL, 0., 0., i32.from(ui.hotslots[d].index), bind);
 }
 
-pub fn hotbarUnbind(ui: &uni Ui, slot: usize) {
+pub fn hotbarUnbind(ui: &mut Ui, slot: usize) {
   let d = ui.nodes[slot].data;
   if ui.hotslots[d].kind == BK_NONE {return;}
   ui.hotslots[d].kind = BK_NONE;
@@ -152,9 +152,9 @@ pub fn hotbarUnbind(ui: &uni Ui, slot: usize) {
   ui.emit(UE_HOTBAR_BOUND, slot, NIL, 0., 0., i32.from(ui.hotslots[d].index), 0u32);
 }
 
-pub fn hotbarSetCount(ui: &uni Ui, slot: usize, count: u32) {ui.hotslots[ui.nodes[slot].data].count = count;}
+pub fn hotbarSetCount(ui: &mut Ui, slot: usize, count: u32) {ui.hotslots[ui.nodes[slot].data].count = count;}
 
-pub fn hotbarStartCooldown(ui: &uni Ui, slot: usize, seconds: f32) {
+pub fn hotbarStartCooldown(ui: &mut Ui, slot: usize, seconds: f32) {
   let d = ui.nodes[slot].data;
   ui.hotslots[d].cdTotal = seconds;
   ui.hotslots[d].cdLeft = seconds;
@@ -168,17 +168,16 @@ pub fn hotbarCooldown(ui: &Ui, slot: usize) f32 {
 
 pub fn hotbarBinding(ui: &Ui, slot: usize) u32 {ui.hotslots[ui.nodes[slot].data].bind}
 
-fn bindFromPayload(ui: &uni Ui, target: usize, p: &Payload) {
+fn bindFromPayload(ui: &mut Ui, target: usize, p: &Payload) {
   let d = ui.nodes[target].data;
   if p.kind == PK_ITEM {
     // an item bound is its kind: using the slot uses that kind of item
     let kind = ui.inv.typeOf(p.a);
     let tp = &ui.inv.types[usize.from(kind)];
-    let icon = tp.icon; let color = tp.color;
-    hotbarBind(ui, target, BK_ITEMTYPE, kind, icon, color, 0.);
+    hotbarBind(ui, target, BK_ITEMTYPE, kind, tp.icon, tp.color, 0.);
   }
   else if p.kind == PK_SPELL {
-    let h180 = ui.hotslots[d].cdDefault; hotbarBind(ui, target, BK_SPELL, p.a, p.b, 0xa070ffffu32, h180);
+    hotbarBind(ui, target, BK_SPELL, p.a, p.b, 0xa070ffffu32, ui.hotslots[d].cdDefault);
   }
   else if p.kind == PK_ITEMTYPE {
     // another hotbar slot's binding: the two swap
@@ -190,7 +189,7 @@ fn bindFromPayload(ui: &uni Ui, target: usize, p: &Payload) {
       let ti = ui.hotslots[d].icon;
       let tc = ui.hotslots[d].color;
       let tcd = ui.hotslots[d].cdDefault;
-      let h192a = ui.hotslots[sd].kind; let h192b = ui.hotslots[sd].bind; let h192c = ui.hotslots[sd].icon; let h192d = ui.hotslots[sd].color; let h192e = ui.hotslots[sd].cdDefault; hotbarBind(ui, target, h192a, h192b, h192c, h192d, h192e);
+      hotbarBind(ui, target, ui.hotslots[sd].kind, ui.hotslots[sd].bind, ui.hotslots[sd].icon, ui.hotslots[sd].color, ui.hotslots[sd].cdDefault);
       if tk == BK_NONE {hotbarUnbind(ui, src);}
       else {hotbarBind(ui, src, tk, tb, ti, tc, tcd);}
     }
@@ -198,7 +197,7 @@ fn bindFromPayload(ui: &uni Ui, target: usize, p: &Payload) {
   }
 }
 
-fn activateHotSlot(ui: &uni Ui, slot: usize) bool {
+fn activateHotSlot(ui: &mut Ui, slot: usize) bool {
   let d = ui.nodes[slot].data;
   if ui.hotslots[d].kind == BK_NONE {return false;}
   if ui.hotslots[d].cdLeft > 0. {
@@ -206,11 +205,11 @@ fn activateHotSlot(ui: &uni Ui, slot: usize) bool {
     return true;
   }
   ui.emit(UE_HOTBAR_USE, slot, NIL, 0., 0., i32.from(ui.hotslots[d].index), ui.hotslots[d].bind);
-  if ui.hotslots[d].cdDefault > 0. {let h208 = ui.hotslots[d].cdDefault; hotbarStartCooldown(ui, slot, h208);}
+  if ui.hotslots[d].cdDefault > 0. {hotbarStartCooldown(ui, slot, ui.hotslots[d].cdDefault);}
   true
 }
 
-fn hotSlotEvent(ui: &uni Ui, node: usize, ev: &Ev) bool {
+fn hotSlotEvent(ui: &mut Ui, node: usize, ev: &Ev) bool {
   if ev.kind == EK_CLICK && ev.button == BTN_LEFT {
     activateHotSlot(ui, node);
     return true;
@@ -219,7 +218,7 @@ fn hotSlotEvent(ui: &uni Ui, node: usize, ev: &Ev) bool {
 }
 
 // A function key pressed: the slot it is bound to is used. False if no bar has the key
-fn hotbarKey(ui: &uni Ui, code: u32) bool {
+fn hotbarKey(ui: &mut Ui, code: u32) bool {
   var b = 0usize;
   while b < ui.input.hotbars.len() {
     let bar = *ui.input.hotbars[b];
@@ -237,7 +236,7 @@ fn hotbarKey(ui: &uni Ui, code: u32) bool {
   false
 }
 
-fn hotbarUpdate(ui: &uni Ui, dt: f32) {
+fn hotbarUpdate(ui: &mut Ui, dt: f32) {
   var i = 0usize;
   while i < ui.hotslots.len() {
     if ui.hotslots[i].cdLeft > 0. {
@@ -274,7 +273,7 @@ pub struct MapMarker {
   pub size: f32 = 6.;
 }
 
-pub fn minimap(ui: &uni Ui, parent: usize, size: f32, tex: u32) usize {
+pub fn minimap(ui: &mut Ui, parent: usize, size: f32, tex: u32) usize {
   let id = made(ui, parent, K_MINIMAP, "minimap");
   ui.nodes[id].pointer = PM_STOP;
   ui.setSize(id, size, size);
@@ -284,18 +283,18 @@ pub fn minimap(ui: &uni Ui, parent: usize, size: f32, tex: u32) usize {
   id
 }
 
-pub fn minimapSetTexture(ui: &uni Ui, id: usize, tex: u32) {ui.minimaps[ui.nodes[id].data].tex = tex;}
+pub fn minimapSetTexture(ui: &mut Ui, id: usize, tex: u32) {ui.minimaps[ui.nodes[id].data].tex = tex;}
 
-pub fn minimapSetView(ui: &uni Ui, id: usize, cu: f32, cv: f32, zoom: f32) {
+pub fn minimapSetView(ui: &mut Ui, id: usize, cu: f32, cv: f32, zoom: f32) {
   let d = ui.nodes[id].data;
   ui.minimaps[d].cu = cu;
   ui.minimaps[d].cv = cv;
   ui.minimaps[d].zoom = zoom.clamp(0.25, 16.);
 }
 
-pub fn minimapSetShape(ui: &uni Ui, id: usize, shape: u32) {ui.minimaps[ui.nodes[id].data].shape = shape;}
+pub fn minimapSetShape(ui: &mut Ui, id: usize, shape: u32) {ui.minimaps[ui.nodes[id].data].shape = shape;}
 
-pub fn minimapAddMarker(ui: &uni Ui, id: usize, u: f32, v: f32, color: u32, size: f32) usize {
+pub fn minimapAddMarker(ui: &mut Ui, id: usize, u: f32, v: f32, color: u32, size: f32) usize {
   let m = MapMarker(owner: id, u: u, v: v, color: color, size: size);
   let n = ui.freeMarkers.len();
   if n == 0usize {
@@ -308,12 +307,12 @@ pub fn minimapAddMarker(ui: &uni Ui, id: usize, u: f32, v: f32, color: u32, size
   r
 }
 
-pub fn minimapMoveMarker(ui: &uni Ui, marker: usize, u: f32, v: f32) {
+pub fn minimapMoveMarker(ui: &mut Ui, marker: usize, u: f32, v: f32) {
   ui.markers[marker].u = u;
   ui.markers[marker].v = v;
 }
 
-pub fn minimapClearMarkers(ui: &uni Ui, id: usize) {
+pub fn minimapClearMarkers(ui: &mut Ui, id: usize) {
   ui.freeMarkersOf(id);
 }
 
@@ -324,7 +323,7 @@ pub fn minimapView(ui: &Ui, id: usize) Aabb2 {
   Aabb2(Vec2(ui.minimaps[d].cu - half, ui.minimaps[d].cv - half), Vec2(ui.minimaps[d].cu + half, ui.minimaps[d].cv + half))
 }
 
-fn minimapEvent(ui: &uni Ui, node: usize, ev: &Ev) bool {
+fn minimapEvent(ui: &mut Ui, node: usize, ev: &Ev) bool {
   let d = ui.nodes[node].data;
   if ev.kind == EK_CLICK && ev.button == BTN_LEFT {
     let fx = ((ev.x - ui.nodes[node].gx) / ui.nodes[node].w.max(1.)).clamp(0., 1.);

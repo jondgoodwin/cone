@@ -86,7 +86,7 @@ struct RmWork {
   tlive: List[bool];
 }
 
-fn rmRemove(list: &mut List[u32], x: u32) {
+fn rmRemove(list: &uni List[u32], x: u32) {
   var i = 0usize;
   while i < list.len() {
     if *list[i] == x {
@@ -111,7 +111,7 @@ fn rmHas(list: &List[u32], x: u32) bool {
 fn rmP(w: &RmWork, v: u32) Vec3 { *w.pos[usize.from(v)] }
 fn rmTv(w: &RmWork, t: usize, k: usize) u32 { *w.tv[3usize * t + k] }
 
-fn rmNewVertex(w: &mut RmWork, p: Vec3, kind: u32) u32 {
+fn rmNewVertex(w: &uni RmWork, p: Vec3, kind: u32) u32 {
   let id = u32.from(w.pos.len());
   w.pos.push(p);
   w.kind.push(kind);
@@ -125,7 +125,7 @@ fn rmNewVertex(w: &mut RmWork, p: Vec3, kind: u32) u32 {
   id
 }
 
-fn rmAddTri(w: &mut RmWork, a: u32, b: u32, c: u32) u32 {
+fn rmAddTri(w: &uni RmWork, a: u32, b: u32, c: u32) u32 {
   let t = u32.from(w.tlive.len());
   w.tv.push(a); w.tv.push(b); w.tv.push(c);
   w.tlive.push(true);
@@ -135,22 +135,22 @@ fn rmAddTri(w: &mut RmWork, a: u32, b: u32, c: u32) u32 {
   t
 }
 
-fn rmKillTri(w: &mut RmWork, t: u32) {
+fn rmKillTri(w: &uni RmWork, t: u32) {
   var k = 0usize;
   while k < 3usize {
     let v = rmTv(w, usize.from(t), k);
-    rmRemove(&mut w.vtris[usize.from(v)], t);
+    rmRemove(&uni w.vtris.viewUni()[usize.from(v)], t);
     k = k + 1usize;
   }
   w.tlive.set(usize.from(t), false);
 }
 
 // Triangle t given the corners a, b, c
-fn rmSetTri(w: &mut RmWork, t: u32, a: u32, b: u32, c: u32) {
+fn rmSetTri(w: &uni RmWork, t: u32, a: u32, b: u32, c: u32) {
   var k = 0usize;
   while k < 3usize {
     let v = rmTv(w, usize.from(t), k);
-    rmRemove(&mut w.vtris[usize.from(v)], t);
+    rmRemove(&uni w.vtris.viewUni()[usize.from(v)], t);
     k = k + 1usize;
   }
   w.tv.set(3usize * usize.from(t), a);
@@ -171,7 +171,7 @@ fn rmHasVertex(w: &RmWork, t: u32, v: u32) bool {
 }
 
 // The live triangles with both a and b
-fn rmEdgeTris(w: &RmWork, a: u32, b: u32, out: &mut List[u32]) {
+fn rmEdgeTris(w: &RmWork, a: u32, b: u32, out: &uni List[u32]) {
   out.clear();
   var i = 0usize;
   while i < w.vtris[usize.from(a)].len() {
@@ -193,7 +193,7 @@ fn rmOpposite(w: &RmWork, t: u32, a: u32, b: u32) u32 {
 }
 
 // The vertices joined to v, each once, in the order met
-fn rmNeighbours(w: &RmWork, v: u32, out: &mut List[u32]) {
+fn rmNeighbours(w: &RmWork, v: u32, out: &uni List[u32]) {
   out.clear();
   var i = 0usize;
   while i < w.vtris[usize.from(v)].len() {
@@ -217,7 +217,7 @@ fn rmCrease(w: &RmWork, a: u32, b: u32) f32 {
   0.
 }
 
-fn rmCreaseDrop(w: &mut RmWork, a: u32, b: u32) {
+fn rmCreaseDrop(w: &uni RmWork, a: u32, b: u32) {
   var i = 0usize;
   while i < w.cn[usize.from(a)].len() {
     if *w.cn[usize.from(a)][i] == b {
@@ -234,7 +234,7 @@ fn rmCreaseDrop(w: &mut RmWork, a: u32, b: u32) {
   }
 }
 
-fn rmCreaseAdd(w: &mut RmWork, a: u32, b: u32, c: f32) {
+fn rmCreaseAdd(w: &uni RmWork, a: u32, b: u32, c: f32) {
   w.cn[usize.from(a)].push(b);
   w.cw[usize.from(a)].push(c);
 }
@@ -287,7 +287,7 @@ fn rmEdges(w: &RmWork) List[u32] {
 
 // ---- split ----
 
-fn rmSplit(w: &mut RmWork, a: u32, b: u32, ts: &List[u32]) {
+fn rmSplit(w: &uni RmWork, a: u32, b: u32, ts: &List[u32]) {
   let c = rmCrease(w, a, b);
   let mid = (rmP(w, a) + rmP(w, b)) * 0.5;
   let m = rmNewVertex(w, mid, if c > 0. { RmCrease } else { RmFree });
@@ -318,7 +318,7 @@ fn rmSplit(w: &mut RmWork, a: u32, b: u32, ts: &List[u32]) {
   }
 }
 
-fn rmSplitPass(w: &mut RmWork, hi: f32) bool {
+fn rmSplitPass(w: &uni RmWork, hi: f32) bool {
   let edges = rmEdges(w);
   var ts = List[u32]();
   var any = false;
@@ -327,7 +327,7 @@ fn rmSplitPass(w: &mut RmWork, hi: f32) bool {
     let a = *edges[i];
     let b = *edges[i + 1usize];
     if rmDist(w, a, b) > hi {
-      rmEdgeTris(w, a, b, &mut ts);
+      rmEdgeTris(w, a, b, &uni ts);
       if ts.len() == 2usize {
         let tsCopy = copyList[u32](&ts);
         let c0 = rmOpposite(w, *ts[0usize], a, b);
@@ -396,14 +396,14 @@ fn rmTriFaithful(w: &RmWork, idx: &SurfaceIndex, t: u32, r: u32, k: u32, at: Vec
 
 fn rmCollapsible(w: &RmWork, idx: &SurfaceIndex, r: u32, k: u32, at: Vec3, hi: f32) bool {
   var ets = List[u32]();
-  rmEdgeTris(w, r, k, &mut ets);
+  rmEdgeTris(w, r, k, &uni ets);
   if ets.len() != 2usize { return false; }
   let o0 = rmOpposite(w, *ets[0usize], r, k);
   let o1 = rmOpposite(w, *ets[1usize], r, k);
   var nr = List[u32]();
   var nk = List[u32]();
-  rmNeighbours(w, r, &mut nr);
-  rmNeighbours(w, k, &mut nk);
+  rmNeighbours(w, r, &uni nr);
+  rmNeighbours(w, k, &uni nk);
   var i = 0usize;
   while i < nr.len() {
     let x = *nr[i];
@@ -452,7 +452,7 @@ fn rmCollapsible(w: &RmWork, idx: &SurfaceIndex, r: u32, k: u32, at: Vec3, hi: f
   true
 }
 
-fn rmCollapse(w: &mut RmWork, r: u32, k: u32, at: Vec3) {
+fn rmCollapse(w: &uni RmWork, r: u32, k: u32, at: Vec3) {
   let ts = copyList[u32](&w.vtris[usize.from(r)]);
   var i = 0usize;
   while i < ts.len() {
@@ -475,7 +475,7 @@ fn rmRemovable(w: &RmWork, v: u32) bool {
   *w.live[usize.from(v)] && *w.kind[usize.from(v)] == RmFree && !*w.rim[usize.from(v)]
 }
 
-fn rmCollapsePass(w: &mut RmWork, idx: &SurfaceIndex, lo: f32, hi: f32) {
+fn rmCollapsePass(w: &uni RmWork, idx: &SurfaceIndex, lo: f32, hi: f32) {
   let edges = rmEdges(w);
   var i = 0usize;
   while i + 1usize < edges.len() {
@@ -503,7 +503,7 @@ fn rmCollapsePass(w: &mut RmWork, idx: &SurfaceIndex, lo: f32, hi: f32) {
 // ---- flip ----
 
 // 'nb' is scratch (cleared by rmNeighbours), so a pass does not allocate a list per edge
-fn rmValence(w: &RmWork, v: u32, nb: &mut List[u32]) i32 {
+fn rmValence(w: &RmWork, v: u32, nb: &uni List[u32]) i32 {
   rmNeighbours(w, v, nb);
   i32.from(nb.len())
 }
@@ -519,7 +519,7 @@ fn rmDeviation(w: &RmWork, v: u32, valence: i32) i32 {
 // touched by a flip (in the pass before, or earlier in this one) has the answer it had, no flip, and is not looked at
 // again: the same flips in the same order as a full pass over every edge, without the full passes that find nothing
 // (W112: a pass that flips 1 edge in 100,000 was read in full, 6 times, 10 times a call).
-fn rmFlipPasses(w: &mut RmWork, idx: &SurfaceIndex) {
+fn rmFlipPasses(w: &uni RmWork, idx: &SurfaceIndex) {
   let n = w.pos.len();
   var prev = List[bool].withCapacity(n);
   var j = 0usize;
@@ -530,7 +530,7 @@ fn rmFlipPasses(w: &mut RmWork, idx: &SurfaceIndex) {
     var cur = List[bool].withCapacity(n);
     j = 0usize;
     while j < n { cur.push(false); j = j + 1usize; }
-    going = rmFlipPass(w, idx, &prev, pass == 0u32, &mut cur);
+    going = rmFlipPass(w, idx, &prev, pass == 0u32, &uni cur);
     prev = cur;
     pass = pass + 1u32;
   }
@@ -538,7 +538,7 @@ fn rmFlipPasses(w: &mut RmWork, idx: &SurfaceIndex) {
 
 // One pass; 'all' looks at every edge, else only those with a corner in 'prev' (touched by a flip in the pass
 // before) or in 'cur' (touched in this pass, which this fills)
-fn rmFlipPass(w: &mut RmWork, idx: &SurfaceIndex, prev: &List[bool], all: bool, cur: &mut List[bool]) bool {
+fn rmFlipPass(w: &uni RmWork, idx: &SurfaceIndex, prev: &List[bool], all: bool, cur: &uni List[bool]) bool {
   var flipped = false;
   let edges = rmEdges(w);
   var ts = List[u32]();
@@ -549,7 +549,7 @@ fn rmFlipPass(w: &mut RmWork, idx: &SurfaceIndex, prev: &List[bool], all: bool, 
     let a = *edges[i];
     let b = *edges[i + 1usize];
     i = i + 2usize;
-    rmEdgeTris(w, a, b, &mut ts);
+    rmEdgeTris(w, a, b, &uni ts);
     if ts.len() != 2usize { continue; }
     if rmCrease(w, a, b) > 0. { continue; }
     let t0 = *ts[0usize];
@@ -564,13 +564,13 @@ fn rmFlipPass(w: &mut RmWork, idx: &SurfaceIndex, prev: &List[bool], all: bool, 
       let id = usize.from(d);
       if !*prev[ia] && !*prev[ib] && !*prev[ic] && !*prev[id] && !*cur[ia] && !*cur[ib] && !*cur[ic] && !*cur[id] { continue; }
     }
-    rmNeighbours(w, c, &mut nc);
+    rmNeighbours(w, c, &uni nc);
     if rmHas(&nc, d) { continue; }
     if rmHas(&w.near[usize.from(c)], d) { continue; }
-    let va = rmValence(w, a, &mut nb);
-    let vb = rmValence(w, b, &mut nb);
+    let va = rmValence(w, a, &uni nb);
+    let vb = rmValence(w, b, &uni nb);
     let vc = i32.from(nc.len());
-    let vd = rmValence(w, d, &mut nb);
+    let vd = rmValence(w, d, &uni nb);
     if (va <= 3i32 && !*w.rim[usize.from(a)]) || (vb <= 3i32 && !*w.rim[usize.from(b)]) { continue; }
     let before = rmDeviation(w, a, va) + rmDeviation(w, b, vb) + rmDeviation(w, c, vc) + rmDeviation(w, d, vd);
     let after = rmDeviation(w, a, va - 1i32) + rmDeviation(w, b, vb - 1i32) + rmDeviation(w, c, vc + 1i32)
@@ -621,7 +621,7 @@ fn rmOnSegment(p: Vec3, a: Vec3, b: Vec3) Vec3 {
   a + ab * s
 }
 
-fn rmRelaxPass(w: &mut RmWork, idx: &SurfaceIndex, segs: &List[Vec3]) {
+fn rmRelaxPass(w: &uni RmWork, idx: &SurfaceIndex, segs: &List[Vec3]) {
   var stack = List[u32]();
   var v = 0usize;
   while v < w.pos.len() {
@@ -662,7 +662,7 @@ fn rmRelaxPass(w: &mut RmWork, idx: &SurfaceIndex, segs: &List[Vec3]) {
       // lay it back
       var back = q;
       if kind == RmFree {
-        let hit = idx.nearestWith(q, 0., &mut stack);
+        let hit = idx.nearestWith(q, 0., &uni stack);
         if hit.found() { back = hit.point; }
       } else {
         var best: f32 = 1.0e30;
@@ -682,14 +682,14 @@ fn rmRelaxPass(w: &mut RmWork, idx: &SurfaceIndex, segs: &List[Vec3]) {
 
 // ---- the operator ----
 
-fn rmRefused(m: &PolyMesh, problems: &mut List[String], why: &str) RegionRemesh {
+fn rmRefused(m: &PolyMesh, problems: &uni List[String], why: &str) RegionRemesh {
   var s = String.from("remeshRegion: ");
   s.append(why);
   problems.push(s);
   RegionRemesh(m.clone(), List[u32](), List[u32]())
 }
 
-pub fn remeshRegion(m: &PolyMesh, faces: &Array[u32], edgeLength: f32, rounds: u32, problems: &mut List[String]) RegionRemesh {
+pub fn remeshRegion(m: &PolyMesh, faces: &Array[u32], edgeLength: f32, rounds: u32, problems: &uni List[String]) RegionRemesh {
   if faces.len() == 0usize { return RegionRemesh(m.clone(), List[u32](), List[u32]()); }
   if edgeLength <= 0. { return rmRefused(m, problems, "edgeLength is not above 0"); }
   let nv = m.vertexCount();
@@ -727,7 +727,7 @@ pub fn remeshRegion(m: &PolyMesh, faces: &Array[u32], edgeLength: f32, rounds: u
     let hs = m.faceHalfedges(f);
     let vs = m.faceVertices(f);
     cut.clear();
-    m.cutFace(f, &mut cut);
+    m.cutFace(f, &uni cut);
     var k = 0usize;
     while k + 2usize < cut.len() {
       triF.push(f);
@@ -767,7 +767,7 @@ pub fn remeshRegion(m: &PolyMesh, faces: &Array[u32], edgeLength: f32, rounds: u
     i = i + 1usize;
   }
   var sp = List[String]();
-  let sub = PolyMesh.fromPolygons(m.positions.view(), subCounts.view(), subIdx.view(), &mut sp);
+  let sub = PolyMesh.fromPolygons(m.positions.view(), subCounts.view(), subIdx.view(), &uni sp);
   if sub.faceCount() != region.len() { return rmRefused(m, problems, "the region's faces do not make a surface"); }
   let idx = SurfaceIndex.of(&sub);
   // sub half-edge -> input half-edge
@@ -824,7 +824,7 @@ pub fn remeshRegion(m: &PolyMesh, faces: &Array[u32], edgeLength: f32, rounds: u
   while v < nv {
     loc.push(NoIndex);
     if *touched[v] {
-      let id = rmNewVertex(&mut w, *m.positions[v], RmFree);
+      let id = rmNewVertex(&uni w, *m.positions[v], RmFree);
       w.orig.set(usize.from(id), u32.from(v));
       w.rim.set(usize.from(id), *rimV[v]);
       loc.set(v, id);
@@ -844,8 +844,8 @@ pub fn remeshRegion(m: &PolyMesh, faces: &Array[u32], edgeLength: f32, rounds: u
         let la = *loc[usize.from(a)];
         let lb = *loc[usize.from(b)];
         let c = m.float(cc, m.edge(h));
-        rmCreaseAdd(&mut w, la, lb, c);
-        rmCreaseAdd(&mut w, lb, la, c);
+        rmCreaseAdd(&uni w, la, lb, c);
+        rmCreaseAdd(&uni w, lb, la, c);
         segs.push(*m.positions[usize.from(a)]);
         segs.push(*m.positions[usize.from(b)]);
       }
@@ -876,7 +876,7 @@ pub fn remeshRegion(m: &PolyMesh, faces: &Array[u32], edgeLength: f32, rounds: u
   }
   i = 0usize;
   while i < triF.len() {
-    rmAddTri(&mut w, *loc[usize.from(*triV[3usize * i])], *loc[usize.from(*triV[3usize * i + 1usize])],
+    rmAddTri(&uni w, *loc[usize.from(*triV[3usize * i])], *loc[usize.from(*triV[3usize * i + 1usize])],
       *loc[usize.from(*triV[3usize * i + 2usize])]);
     i = i + 1usize;
   }
@@ -888,11 +888,11 @@ pub fn remeshRegion(m: &PolyMesh, faces: &Array[u32], edgeLength: f32, rounds: u
   var round = 0u32;
   while round < rounds {
     var sweeps = 0u32;
-    rmFlipPasses(&mut w, &idx);
-    while sweeps < 20u32 && rmSplitPass(&mut w, hi) { sweeps = sweeps + 1u32; }
-    rmCollapsePass(&mut w, &idx, lo, hi);
-    rmFlipPasses(&mut w, &idx);
-    rmRelaxPass(&mut w, &idx, &segs);
+    rmFlipPasses(&uni w, &idx);
+    while sweeps < 20u32 && rmSplitPass(&uni w, hi) { sweeps = sweeps + 1u32; }
+    rmCollapsePass(&uni w, &idx, lo, hi);
+    rmFlipPasses(&uni w, &idx);
+    rmRelaxPass(&uni w, &idx, &segs);
     round = round + 1u32;
   }
 
@@ -952,7 +952,7 @@ pub fn remeshRegion(m: &PolyMesh, faces: &Array[u32], edgeLength: f32, rounds: u
     let id = *outId[lv];
     if *w.live[lv] && id != NoIndex && usize.from(id) >= usize.from(nA) {
       if *w.kind[lv] != RmHeld || *w.orig[lv] == NoIndex {
-        let hit = idx.nearestWith(*w.pos[lv], 0., &mut stack);
+        let hit = idx.nearestWith(*w.pos[lv], 0., &uni stack);
         if hit.found() {
           let k = 3usize * usize.from(hit.tri);
           vSample.set(usize.from(id), Sample(*idx.tv[k], *idx.tv[k + 1usize], *idx.tv[k + 2usize], hit.bary));
@@ -1003,7 +1003,7 @@ pub fn remeshRegion(m: &PolyMesh, faces: &Array[u32], edgeLength: f32, rounds: u
       let b = rmTv(&w, t, 1usize);
       let c = rmTv(&w, t, 2usize);
       let centre = (rmP(&w, a) + rmP(&w, b) + rmP(&w, c)) * (1. / 3.);
-      let hc = idx.nearestWith(centre, 0., &mut stack);
+      let hc = idx.nearestWith(centre, 0., &uni stack);
       var srcF = 0u32;
       if hc.found() { srcF = *region[usize.from(hc.face)]; }
       counts.push(3u32);
@@ -1014,7 +1014,7 @@ pub fn remeshRegion(m: &PolyMesh, faces: &Array[u32], edgeLength: f32, rounds: u
         vidx.push(*outId[usize.from(lvq)]);
         // the corner's values: from the triangle nearest a point a twentieth of the way in
         let inward = rmP(&w, lvq) + (centre - rmP(&w, lvq)) * 0.05;
-        let hit = idx.nearestWith(inward, 0., &mut stack);
+        let hit = idx.nearestWith(inward, 0., &uni stack);
         if hit.found() {
           let k = 3usize * usize.from(hit.tri);
           // the weights of the corner's own place on that triangle
@@ -1045,8 +1045,8 @@ pub fn remeshRegion(m: &PolyMesh, faces: &Array[u32], edgeLength: f32, rounds: u
   if out.fHalfedge.len() != nOutside + regionTris.len() {
     return rmRefused(m, problems, "a face was refused (the region's rim is not a manifold boundary)");
   }
-  carryRegion(m, &mut out, nOutside, &vSample, &vHeld, &corners, &region);
-  newEdges(&mut out, nOutside, &w, &regionTris, &outId, &rEsrc);
+  carryRegion(m, &uni out, nOutside, &vSample, &vHeld, &corners, &region);
+  newEdges(&uni out, nOutside, &w, &regionTris, &outId, &rEsrc);
 
   // What the caller asked for back
   var rf = List[u32]();
@@ -1095,7 +1095,7 @@ fn inputEdge(m: &PolyMesh, a: u32, b: u32) u32 {
 }
 
 // A corner channel's values differ between two region faces at one vertex: report it, once
-fn reportSeams(m: &PolyMesh, region: &List[u32], problems: &mut List[String]) {
+fn reportSeams(m: &PolyMesh, region: &List[u32], problems: &uni List[String]) {
   var jumps = false;
   var domainsDone = 0u32;
   var c = 0usize;
@@ -1150,7 +1150,7 @@ fn reportSeams(m: &PolyMesh, region: &List[u32], problems: &mut List[String]) {
 }
 
 // The values of the region's free vertices and corners, blended from the input's surface
-fn carryRegion(m: &PolyMesh, out: &mut PolyMesh, nOutside: usize, vSample: &List[Sample], vHeld: &List[bool],
+fn carryRegion(m: &PolyMesh, out: &uni PolyMesh, nOutside: usize, vSample: &List[Sample], vHeld: &List[bool],
     corners: &List[Sample], region: &List[u32]) {
   var c = 0usize;
   while c < m.floats.len() {
@@ -1182,7 +1182,7 @@ fn carryRegion(m: &PolyMesh, out: &mut PolyMesh, nOutside: usize, vSample: &List
 }
 
 // One channel (type 0 f32, 1 Vec2, 2 Vec3; number c) of the output
-fn carryOne(out: &mut PolyMesh, domain: u32, nOutside: usize, vSample: &List[Sample], vHeld: &List[bool],
+fn carryOne(out: &uni PolyMesh, domain: u32, nOutside: usize, vSample: &List[Sample], vHeld: &List[bool],
     corners: &List[Sample], vals: &List[Vec3], type_: u32, c: usize) {
   if domain == VertexDomain {
     var v = 0usize;
@@ -1212,14 +1212,14 @@ fn carryOne(out: &mut PolyMesh, domain: u32, nOutside: usize, vSample: &List[Sam
   }
 }
 
-fn putValue(out: &mut PolyMesh, type_: u32, c: usize, element: u32, b: Vec3) {
+fn putValue(out: &uni PolyMesh, type_: u32, c: usize, element: u32, b: Vec3) {
   if type_ == 0u32 { out.setFloat(u32.from(c), element, b.x); }
   else if type_ == 1u32 { out.setVec2(u32.from(c), element, Vec2(b.x, b.y)); }
   else { out.setVec3(u32.from(c), element, b); }
 }
 
 // New edges take each edge channel's fill; crease halves their crease
-fn newEdges(out: &mut PolyMesh, nOutside: usize, w: &RmWork, tris: &List[u32], outId: &List[u32], rEsrc: &List[u32]) {
+fn newEdges(out: &uni PolyMesh, nOutside: usize, w: &RmWork, tris: &List[u32], outId: &List[u32], rEsrc: &List[u32]) {
   let cc = out.findFloatChannel(EdgeDomain, "crease");
   var j = 0usize;
   while j < tris.len() {

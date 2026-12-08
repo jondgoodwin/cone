@@ -88,14 +88,14 @@ const RemeshMaxSamples = 268435456usize;
 
 // The mesh rebuilt as an even surface of quads 'voxelSize' across, its
 // channels carried from the nearest point (see above)
-pub fn voxelRemesh(m: &PolyMesh, voxelSize: f32, problems: &mut List[String]) PolyMesh {
+pub fn voxelRemesh(m: &PolyMesh, voxelSize: f32, problems: &uni List[String]) PolyMesh {
   voxelRemeshWith(m, voxelSize, false, true, problems)
 }
 
 // The same, with 'preserveVolume' (each new vertex moved to the nearest point
 // of the input) and 'keepChannels' (the channels carried, or none) chosen
 pub fn voxelRemeshWith(m: &PolyMesh, voxelSize: f32, preserveVolume: bool, keepChannels: bool,
-    problems: &mut List[String]) PolyMesh {
+    problems: &uni List[String]) PolyMesh {
   let empty = PolyMesh();
   if !(voxelSize > 0.) || voxelSize > 3.4e38 {
     problems.push(String.from("the voxel size must be a positive number"));
@@ -105,7 +105,7 @@ pub fn voxelRemeshWith(m: &PolyMesh, voxelSize: f32, preserveVolume: bool, keepC
   if m.faceCount() == 0usize { return empty; }
   var ignored = List[String]();
   var ok = true;
-  let t = triMeshOf(m, "the mesh", 0i32, 0.0, &mut ignored, &mut ok);
+  let t = triMeshOf(m, "the mesh", 0i32, 0.0, &uni ignored, &uni ok);
   let bvh = Bvh.build(&t.tlo, &t.thi);
 
   // The grid, as surfaceNet makes it
@@ -134,13 +134,13 @@ pub fn voxelRemeshWith(m: &PolyMesh, voxelSize: f32, preserveVolume: bool, keepC
 
   // The distances in the band, then each row's signs
   var values = bandDistances(&t, &grid);
-  signRows(&t, &bvh, &grid, &mut values);
+  signRows(&t, &bvh, &grid, &uni values);
 
   // Meshed by surface nets
   let field = RemeshField(values.view(), grid);
   let net = sdfmesh.surfaceNet(&field, box, cs, 0u32, false);
   var netProblems = List[String]();
-  var out = net.toPolyMesh(&mut netProblems);
+  var out = net.toPolyMesh(&uni netProblems);
   if netProblems.len() > 0usize {
     var s = String.from("surface nets left out faces: ");
     s.append(netProblems[0usize].view());
@@ -156,7 +156,7 @@ pub fn voxelRemeshWith(m: &PolyMesh, voxelSize: f32, preserveVolume: bool, keepC
     var stack = List[u32]();
     var v = 0usize;
     while v < nv {
-      hits.push(idx.nearestWith(*out.positions[v], 0., &mut stack));
+      hits.push(idx.nearestWith(*out.positions[v], 0., &uni stack));
       v = v + 1usize;
     }
     if preserveVolume {
@@ -184,7 +184,7 @@ pub fn voxelRemeshWith(m: &PolyMesh, voxelSize: f32, preserveVolume: bool, keepC
       var fs = List[Sample]();
       var f = 0usize;
       while f < out.faceCount() {
-        let h = idx.nearestWith(out.faceCentroid(u32.from(f)), 0., &mut stack);
+        let h = idx.nearestWith(out.faceCentroid(u32.from(f)), 0., &uni stack);
         fs.push(if h.tri == NoIndex { sampleNone() } else { sampleOne(h.face) });
         f = f + 1usize;
       }
@@ -199,7 +199,7 @@ pub fn voxelRemeshWith(m: &PolyMesh, voxelSize: f32, preserveVolume: bool, keepC
       samples.push(cs2);
       var ignoredNames: Array[&str, 1] = [""];
       var carried = List[String]();
-      carryChannels(m, &mut out, &samples, false, &ignoredNames, 1., &mut carried);
+      carryChannels(m, &uni out, &samples, false, &ignoredNames, 1., &uni carried);
     }
   }
   out
@@ -361,12 +361,12 @@ fn bandDistances(t: &TriMesh, g: &RemeshGrid) List[f32] {
           var x = 0usize;
           var y = 0usize;
           var z = 0usize;
-          axisToXyz3(main, im, iu, iw, &mut x, &mut y, &mut z);
+          axisToXyz3(main, im, iu, iw, &uni x, &uni y, &uni z);
           let p = DVec3(f64.from(g.coord(0u32, x)), f64.from(g.coord(1u32, y)), f64.from(g.coord(2u32, z)));
           // Beyond the band from the triangle's box: no nearer than the band
           if boxDistance2(p, tlo, thi) <= band2 {
             var wts = DVec3(0.0, 0.0, 0.0);
-            nearestOnTriangle(p, a, b, c, &mut wts);
+            nearestOnTriangle(p, a, b, c, &uni wts);
             let q = a * wts.x + b * wts.y + c * wts.z;
             let d = f32.from((p - q).length());
             let at = x + g.px * (y + g.py * z);
@@ -384,7 +384,7 @@ fn bandDistances(t: &TriMesh, g: &RemeshGrid) List[f32] {
 }
 
 // Coordinates along (a, a + 1, a + 2) back to (x, y, z)
-fn axisToXyz3(a: u32, pa: usize, pu: usize, pv: usize, x: &mut usize, y: &mut usize, z: &mut usize) {
+fn axisToXyz3(a: u32, pa: usize, pu: usize, pv: usize, x: &uni usize, y: &uni usize, z: &uni usize) {
   if a == 0u32 { *x = pa; *y = pu; *z = pv; }
   else if a == 1u32 { *y = pa; *z = pu; *x = pv; }
   else { *z = pa; *x = pu; *y = pv; }
@@ -406,7 +406,7 @@ fn crossD(a: DVec3, b: DVec3) DVec3 {
 // b, c in x, y, z): Ericson, "Real-Time Collision Detection" (2005), 5.1.5,
 // by the Voronoi regions of the corners, the sides and the face. A triangle
 // of no area is taken as its three sides
-fn nearestOnTriangle(p: DVec3, a: DVec3, b: DVec3, c: DVec3, wts: &mut DVec3) {
+fn nearestOnTriangle(p: DVec3, a: DVec3, b: DVec3, c: DVec3, wts: &uni DVec3) {
   let ab = b - a;
   let ac = c - a;
   let ap = p - a;
@@ -475,7 +475,7 @@ fn segmentParam(p: DVec3, a: DVec3, b: DVec3) f64 {
 
 // Each sample inside the solid made negative (a distance of 0 there the
 // least negative number, so the mesher sees it inside), row by row along x
-fn signRows(t: &TriMesh, bvh: &Bvh, g: &RemeshGrid, values: &mut List[f32]) {
+fn signRows(t: &TriMesh, bvh: &Bvh, g: &RemeshGrid, values: &uni List[f32]) {
   var cands = List[u32]();
   var stack = List[u32]();
   var diff = List[i32].withCapacity(g.px + 1usize);
@@ -489,7 +489,7 @@ fn signRows(t: &TriMesh, bvh: &Bvh, g: &RemeshGrid, values: &mut List[f32]) {
     var y = 0usize;
     while y < g.py {
       let cy = g.coord(1u32, y);
-      bvh.query(Vec3(x0, cy, cz), Vec3(x1, cy, cz), &mut cands, &mut stack);
+      bvh.query(Vec3(x0, cy, cz), Vec3(x1, cy, cz), &uni cands, &uni stack);
       if cands.len() > 0usize {
         i = 0usize;
         while i <= g.px { diff.set(i, 0i32); i = i + 1usize; }
