@@ -90,6 +90,9 @@ typedef struct {
 // dereference of an owning reference
 #define PlaceStepElem  ((uintptr_t)1)
 #define PlaceStepDeref ((uintptr_t)3)
+// A member of a 'unionc', a C-style union: every member is this one step, as they
+// share their storage
+#define PlaceStepUnion ((uintptr_t)5)
 
 // What an expression does to a place
 enum PathAccess {
