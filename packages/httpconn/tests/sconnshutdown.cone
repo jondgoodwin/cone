@@ -32,7 +32,7 @@ fn has(text: &String, part: &str) bool {
   false
 }
 
-fn answer(c: &mut ServerConn, text: &str) {
+fn answer(c: &uni ServerConn, text: &str) {
   let r = c.response();
   r.status = 200u16;
   r.headers.add("Content-Type", "text/plain");
@@ -44,10 +44,10 @@ fn answer(c: &mut ServerConn, text: &str) {
 // What the connection has ready to write now, taken and not yet confirmed
 struct Taken {text: String; n: usize;}
 
-fn take(c: &mut ServerConn, now: Instant) Taken {
+fn take(c: &uni ServerConn, now: Instant) Taken {
   c.fill(now);
   var out = Chain.make(unbounded);
-  let n = c.takeWire(&mut out);
+  let n = c.takeWire(&uni out);
   var text = String();
   while true {
     match out.popFront() {
@@ -68,7 +68,7 @@ fn main() i32 {
     case is Request {}
     else {expect(false, "a request");}
   }
-  answer(&mut c, "hello world");
+  answer(&uni c, "hello world");
   match c.next(now) {
     case is End {}
     else {expect(false, "the request's end");}
@@ -77,7 +77,7 @@ fn main() i32 {
   expect(c.queued() > 0usize, "the response is queued");
   c.shutdown();
   expect(!c.done(now), "not over: the response has not been written");
-  let t1 = take(&mut c, now);
+  let t1 = take(&uni c, now);
   expect(t1.n > 0usize, "the response is there to write");
   expect(has(&t1.text, "HTTP/1.1 200 OK\r\n"), "the status line survived shutdown");
   expect(has(&t1.text, "Content-Length: 11\r\n"), "the length survived");
@@ -100,12 +100,12 @@ fn main() i32 {
   }
   e.shutdown();
   expect(!e.done(now), "not over with a request in hand");
-  answer(&mut e, "late");
+  answer(&uni e, "late");
   match e.next(now) {
     case is End {}
     else {expect(false, "its end");}
   }
-  let t2 = take(&mut e, now);
+  let t2 = take(&uni e, now);
   expect(has(&t2.text, "\r\n\r\nlate"), "the answer given after shutdown went out");
   e.wireSent(t2.n);
   expect(e.done(now), "over once it is answered and written");
@@ -118,8 +118,8 @@ fn main() i32 {
     case is Request {}
     else {expect(false, "a request, another behind it");}
   }
-  answer(&mut f, "gone");
-  let t3 = take(&mut f, now);
+  answer(&uni f, "gone");
+  let t3 = take(&uni f, now);
   f.wireSent(t3.n);
   expect(!has(&t3.text, "Connection: close\r\n"), "an answer before shutdown does not say close");
   f.shutdown();

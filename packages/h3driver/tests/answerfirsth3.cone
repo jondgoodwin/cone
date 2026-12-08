@@ -127,9 +127,9 @@ actor Acceptor {
   pub async fn open(self, cfg: ServerConfig, ports: Sender[u16]) {
     let r = await actorhttp.listen(SocketAddr.localhost(0u16), cfg);
     var res = r;
-    match &mut res {
-      case var &mut Ok(ok) {server <-> *ok;}
-      case let &mut Err(e) {printStr("listen failed\n"); libc.exit(1i32);}
+    match &uni res {
+      case var &uni Ok(ok) {server <-> *ok;}
+      case let &uni Err(e) {printStr("listen failed\n"); libc.exit(1i32);}
     }
     ports.send(if server.offersHttp3() {server.port()} else {0u16});
   }
@@ -143,11 +143,11 @@ fn client(port: u16) {
   ccfg.transport.verify = tls.Verifier.roots(readText("ca.pem").view());
   var d = h3driver.Driver.make(ccfg);
   var conn = h3driver.ConnId.none();
-  match d.connect(&mut lp, SocketAddr.localhost(port), "localhost", 1u64) {
+  match d.connect(&uni lp, SocketAddr.localhost(port), "localhost", 1u64) {
     case let Ok(c) {conn = c;}
     case let Err(f) {printStr("  connect failed\n"); return;}
   }
-  let req = d.request(&mut lp, conn, RequestHead.make("POST", "/x", "localhost"), BodyLength.sized(u64.from(total)), 2u64);
+  let req = d.request(&uni lp, conn, RequestHead.make("POST", "/x", "localhost"), BodyLength.sized(u64.from(total)), 2u64);
   var sent = 0usize;
   var may = prefix;          // how much of the body may be sent: all of it once the head is in
   var finished = false;
@@ -168,13 +168,13 @@ fn client(port: u16) {
       d.finish(req);
       finished = true;
     }
-    d.turn(&mut lp);
+    d.turn(&uni lp);
     var events = List[h3driver.Event]();
-    d.takeEvents(&mut events);
+    d.takeEvents(&uni events);
     let busy = events.len() > 0usize;
     var k = 0usize;
     while k < events.len() {
-      let e = &mut events[k];
+      let e = &uni events[k];
       k = k + 1usize;
       if e.kind == h3driver.EventKind.Response {
         status = e.response.status;
@@ -192,10 +192,10 @@ fn client(port: u16) {
     if until < limit {limit = until;}
     if busy {limit = Instant();}
     var cs = List[Completion]();
-    lp.poll(limit, &mut cs);
+    lp.poll(limit, &uni cs);
     var j = 0usize;
     while j < cs.len() {
-      _ = d.complete(&mut lp, &mut cs[j]);
+      _ = d.complete(&uni lp, &uni cs[j]);
       j = j + 1usize;
     }
   }
@@ -211,7 +211,7 @@ fn client(port: u16) {
   line.append(if done {"', done"} else {"', not done"});
   printStr(line.view());
   printStr("\n");
-  d.end(&mut lp);
+  d.end(&uni lp);
 }
 
 fn main() i32 {

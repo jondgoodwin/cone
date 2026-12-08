@@ -149,19 +149,19 @@ fn makeClient(trusting: bool) Client {
   Client(Driver.make(cfg), Loop.mustMake(), ConnId.none(), false, false, 0u16, false, false, false)
 }
 
-fn dialClient(c: &mut Client, port: u16) {
-  match c.drv.connect(&mut c.lp, SocketAddr.localhost(port), "localhost", 1u64) {
+fn dialClient(c: &uni Client, port: u16) {
+  match c.drv.connect(&uni c.lp, SocketAddr.localhost(port), "localhost", 1u64) {
     case let Ok(id) {c.conn = id;}
     case let Err(f) {panic("the client could not begin a connection");}
   }
 }
 
 // Turn the client until 'done' says so (1: connected, 2: answered, 3: ended) or ms pass
-fn runClient(c: &mut Client, mode: u32, ms: i64) {
+fn runClient(c: &uni Client, mode: u32, ms: i64) {
   let until = Instant.now() + Duration.fromMillis(ms);
   while Instant.now() < until {
     var cev = List[Event]();
-    c.drv.pump(&mut c.lp, &mut cev);
+    c.drv.pump(&uni c.lp, &uni cev);
     var k = 0usize;
     while k < cev.len() {
       let kind = cev[k].kind;
@@ -173,7 +173,7 @@ fn runClient(c: &mut Client, mode: u32, ms: i64) {
     }
     if c.connected && !c.asked {
       c.asked = true;
-      c.drv.request(&mut c.lp, c.conn, RequestHead.get("/", "localhost"), BodyLength(), 7u64);
+      c.drv.request(&uni c.lp, c.conn, RequestHead.get("/", "localhost"), BodyLength(), 7u64);
     }
     if mode == 1u32 && c.connected {return;}
     if mode == 2u32 && (c.status != 0u16 || c.reset) {return;}
@@ -182,22 +182,22 @@ fn runClient(c: &mut Client, mode: u32, ms: i64) {
     let a = c.drv.wakeAt();
     if a < limit {limit = a;}
     var comps = List[Completion]();
-    c.lp.poll(limit, &mut comps);
+    c.lp.poll(limit, &uni comps);
     k = 0usize;
     while k < comps.len() {
-      let taken = c.drv.complete(&mut c.lp, &mut comps[k]);
+      let taken = c.drv.complete(&uni c.lp, &uni comps[k]);
       k = k + 1usize;
     }
   }
 }
 
-fn closeClient(c: &mut Client) {
+fn closeClient(c: &uni Client) {
   // a graceful close, so the server's connection ends now and not at its idle timeout
   if c.connected && !c.closed {
-    c.drv.close(&mut c.lp, c.conn);
+    c.drv.close(&uni c.lp, c.conn);
     runClient(c, 3u32, 3000i64);
   }
-  c.drv.abortAll(&mut c.lp);
+  c.drv.abortAll(&uni c.lp);
   runClient(c, 0u32, 100i64);
 }
 
@@ -417,17 +417,17 @@ fn main() i32 {
     let held = snap(&ep.endpoint);
     expectUInt(u64.from(held.hs), 4u64, "D: four half-open connections hold the four places");
     var c = makeClient(true);
-    dialClient(&mut c, ep.port);
-    runClient(&mut c, 1u32, 300i64);
+    dialClient(&uni c, ep.port);
+    runClient(&uni c, 1u32, 300i64);
     expect(!c.connected, "D: a real client is not let in while the places are held");
-    runClient(&mut c, 1u32, 10000i64);
+    runClient(&uni c, 1u32, 10000i64);
     expect(c.connected, "D: a real client gets in once the places are freed at the deadline");
-    runClient(&mut c, 2u32, 5000i64);
+    runClient(&uni c, 2u32, 5000i64);
     expectUInt(u64.from(c.status), 503u64, "D: and is answered");
     let after = snap(&ep.endpoint);
     expect(after.stats.refusedFull >= 1u64 && after.stats.tokensAccepted >= 1u64, "D: it came back through a Retry and was refused for want of a place");
     expectUInt(u64.from(after.conns), 1u64, "D: only the real client's connection is held: the half-open ones ended at the deadline");
-    closeClient(&mut c);
+    closeClient(&uni c);
     ep.endpoint.shutdown();
     let gone = waitConns(&ep.endpoint, 0u32, 6000i64);
   }

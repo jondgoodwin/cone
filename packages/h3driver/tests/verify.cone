@@ -157,7 +157,7 @@ fn jobOf(sv: &Server, r: ReqId) usize {
 }
 
 // Send what a job's body has room for: up to 'limit' bytes in all
-fn pushBody(d: &mut Driver, j: &mut Job, limit: u64) {
+fn pushBody(d: &uni Driver, j: &uni Job, limit: u64) {
   while j.sent < limit {
     let left = limit - j.sent;
     let n = if left > 16384u64 {16384usize} else {usize.from(left)};
@@ -172,10 +172,10 @@ fn pushBody(d: &mut Driver, j: &mut Job, limit: u64) {
   }
 }
 
-fn serverEvents(d: &mut Driver, sv: &mut Server, events: &mut List[Event]) {
+fn serverEvents(d: &uni Driver, sv: &uni Server, events: &uni List[Event]) {
   var k = 0usize;
   while k < events.len() {
-    let e = &mut events[k];
+    let e = &uni events[k];
     k = k + 1usize;
     if e.kind == EventKind.Accepted {
       sv.accepted = sv.accepted + 1u64;
@@ -201,9 +201,9 @@ fn serverEvents(d: &mut Driver, sv: &mut Server, events: &mut List[Event]) {
       if kind == jGet || kind == jReset {
         d.respond(e.req, ResponseHead.make(200u16), BodyLength.sized(size));
         if kind == jGet {
-          pushBody(d, &mut sv.jobs[n], size);
+          pushBody(d, &uni sv.jobs.viewUni()[n], size);
         } else {
-          pushBody(d, &mut sv.jobs[n], size / 2u64);
+          pushBody(d, &uni sv.jobs.viewUni()[n], size / 2u64);
         }
       }
     } else if e.kind == EventKind.Data {
@@ -239,10 +239,10 @@ fn serverEvents(d: &mut Driver, sv: &mut Server, events: &mut List[Event]) {
       let j = jobOf(sv, e.req);
       if j < sv.jobs.len() && sv.jobs[j].kind == jGet {
         let size = sv.jobs[j].size;
-        pushBody(d, &mut sv.jobs[j], size);
+        pushBody(d, &uni sv.jobs.viewUni()[j], size);
       } else if j < sv.jobs.len() && sv.jobs[j].kind == jReset {
         let half = sv.jobs[j].size / 2u64;
-        pushBody(d, &mut sv.jobs[j], half);
+        pushBody(d, &uni sv.jobs.viewUni()[j], half);
       }
     } else if e.isTerminal() {
       let j = jobOf(sv, e.req);
@@ -256,21 +256,21 @@ fn serverEvents(d: &mut Driver, sv: &mut Server, events: &mut List[Event]) {
 }
 
 // Answer every held request with n bytes
-fn answerHeld(d: &mut Driver, sv: &mut Server, n: u64) {
+fn answerHeld(d: &uni Driver, sv: &uni Server, n: u64) {
   var k = 0usize;
   while k < sv.jobs.len() {
     if sv.jobs[k].kind == jHold && sv.jobs[k].outcome == 0u32 {
       sv.jobs[k].kind = jGet;
       sv.jobs[k].size = n;
       d.respond(sv.jobs[k].req, ResponseHead.make(200u16), BodyLength.sized(n));
-      pushBody(d, &mut sv.jobs[k], n);
+      pushBody(d, &uni sv.jobs.viewUni()[k], n);
     }
     k = k + 1usize;
   }
 }
 
 // The reset jobs that have sent their half: reset now
-fn resetHalves(d: &mut Driver, lp: &mut Loop, sv: &mut Server) {
+fn resetHalves(d: &uni Driver, lp: &uni Loop, sv: &uni Server) {
   var k = 0usize;
   while k < sv.jobs.len() {
     if sv.jobs[k].kind == jReset && sv.jobs[k].outcome == 0u32 && sv.jobs[k].sent >= sv.jobs[k].size / 2u64 {
@@ -339,25 +339,25 @@ fn newAsk(req: ReqId, size: u64, post: bool) Ask {
     String(), String())
 }
 
-fn get(d: &mut Driver, lp: &mut Loop, conn: ConnId, cl: &mut Client, path: &str, size: u64) usize {
+fn get(d: &uni Driver, lp: &uni Loop, conn: ConnId, cl: &uni Client, path: &str, size: u64) usize {
   let r = d.request(lp, conn, RequestHead.get(path, "localhost"), BodyLength(), 7u64);
   cl.asks.push(newAsk(r, size, false));
   cl.asks.len() - 1usize
 }
 
-fn post(d: &mut Driver, lp: &mut Loop, conn: ConnId, cl: &mut Client, size: u64, cutAt: u64) usize {
+fn post(d: &uni Driver, lp: &uni Loop, conn: ConnId, cl: &uni Client, size: u64, cutAt: u64) usize {
   let r = d.request(lp, conn, RequestHead.make("POST", "/post", "localhost"), BodyLength.sized(size), 7u64);
   var a = newAsk(r, size, true);
   a.cutAt = cutAt;
   cl.asks.push(a);
   let n = cl.asks.len() - 1usize;
-  pushPost(d, lp, &mut cl.asks[n]);
+  pushPost(d, lp, &uni cl.asks.viewUni()[n]);
   n
 }
 
 // Send what a POST's body has room for; one with a cut stops there (and is
 // cancelled once the server has read some of it: resetMidBody)
-fn pushPost(d: &mut Driver, lp: &mut Loop, a: &mut Ask) {
+fn pushPost(d: &uni Driver, lp: &uni Loop, a: &uni Ask) {
   if a.req.isNone() || a.outcome != 0u32 {return;}
   let limit = if a.cutAt > 0u64 {a.cutAt} else {a.size};
   while a.sent < limit {
@@ -374,10 +374,10 @@ fn pushPost(d: &mut Driver, lp: &mut Loop, a: &mut Ask) {
   }
 }
 
-fn clientEvents(d: &mut Driver, lp: &mut Loop, cl: &mut Client, events: &mut List[Event]) {
+fn clientEvents(d: &uni Driver, lp: &uni Loop, cl: &uni Client, events: &uni List[Event]) {
   var k = 0usize;
   while k < events.len() {
-    let e = &mut events[k];
+    let e = &uni events[k];
     k = k + 1usize;
     if e.kind == EventKind.Connected {
       cl.connected = cl.connected + 1u64;
@@ -423,7 +423,7 @@ fn clientEvents(d: &mut Driver, lp: &mut Loop, cl: &mut Client, events: &mut Lis
         d.release(e.req, v.len);
       }
     } else if e.kind == EventKind.Writable {
-      pushPost(d, lp, &mut cl.asks[a]);
+      pushPost(d, lp, &uni cl.asks.viewUni()[a]);
     } else if e.isTerminal() {
       cl.asks[a].outcome = if e.kind == EventKind.Done {1u32} else if e.kind == EventKind.Failed {2u32} else {3u32};
       if e.kind == EventKind.Failed {
@@ -469,7 +469,7 @@ fn world(streams: u64, idleMs: i64) World {
   var lp = Loop.mustMake();
   var srv = Driver.make(Config.make());
   var port = 0u16;
-  match srv.listen(&mut lp, SocketAddr.localhost(0u16), serverCtx(streams, idleMs), 1u64) {
+  match srv.listen(&uni lp, SocketAddr.localhost(0u16), serverCtx(streams, idleMs), 1u64) {
     case let Ok(l) {
       match srv.localAddr(&lp, l) {
         case let Ok(a) {port = a.port();}
@@ -480,7 +480,7 @@ fn world(streams: u64, idleMs: i64) World {
   }
   var cli = Driver.make(clientConfig(idleMs));
   var conn = ConnId.none();
-  match cli.connect(&mut lp, SocketAddr.localhost(port), "localhost", 2u64) {
+  match cli.connect(&uni lp, SocketAddr.localhost(port), "localhost", 2u64) {
     case let Ok(c) {conn = c;}
     case let Err(f) {print <- f; printStr("\n");}
   }
@@ -491,16 +491,16 @@ fn world(streams: u64, idleMs: i64) World {
 // One pass, as aio's I/O thread makes it: each driver's turn, its events
 // handled, the loop polled until the earliest wake time (or 'until'), each
 // completion offered to one driver then the other
-fn spin(w: &mut World, until: Instant) {
-  w.cli.turn(&mut w.lp);
-  w.srv.turn(&mut w.lp);
+fn spin(w: &uni World, until: Instant) {
+  w.cli.turn(&uni w.lp);
+  w.srv.turn(&uni w.lp);
   var ce = List[Event]();
   var se = List[Event]();
-  w.cli.takeEvents(&mut ce);
-  w.srv.takeEvents(&mut se);
+  w.cli.takeEvents(&uni ce);
+  w.srv.takeEvents(&uni se);
   let busy = ce.len() > 0usize || se.len() > 0usize;
-  clientEvents(&mut w.cli, &mut w.lp, &mut w.cl, &mut ce);
-  serverEvents(&mut w.srv, &mut w.sv, &mut se);
+  clientEvents(&uni w.cli, &uni w.lp, &uni w.cl, &uni ce);
+  serverEvents(&uni w.srv, &uni w.sv, &uni se);
   var limit = until;
   let a = w.cli.wakeAt();
   let b = w.srv.wakeAt();
@@ -508,11 +508,11 @@ fn spin(w: &mut World, until: Instant) {
   if b < limit {limit = b;}
   if busy {limit = Instant();}
   var cs = List[Completion]();
-  w.lp.poll(limit, &mut cs);
+  w.lp.poll(limit, &uni cs);
   var k = 0usize;
   while k < cs.len() {
-    if !w.cli.complete(&mut w.lp, &mut cs[k]) {
-      if !w.srv.complete(&mut w.lp, &mut cs[k]) {printStr("a completion no driver claimed\n");}
+    if !w.cli.complete(&uni w.lp, &uni cs[k]) {
+      if !w.srv.complete(&uni w.lp, &uni cs[k]) {printStr("a completion no driver claimed\n");}
     }
     k = k + 1usize;
   }
@@ -528,21 +528,21 @@ fn allAnswered(cl: &Client) bool {
 }
 
 // Spin until every ask has its answer, or ms pass: whether they all did
-fn settle(w: &mut World, ms: i64) bool {
+fn settle(w: &uni World, ms: i64) bool {
   let limit = Instant.now() + Duration.fromMillis(ms);
   while !allAnswered(&w.cl) && Instant.now() < limit {spin(w, limit);}
   allAnswered(&w.cl)
 }
 
 // Spin for ms
-fn spinFor(w: &mut World, ms: i64) {
+fn spinFor(w: &uni World, ms: i64) {
   let limit = Instant.now() + Duration.fromMillis(ms);
   while Instant.now() < limit {spin(w, limit);}
 }
 
-fn finish(w: &mut World) {
-  w.cli.end(&mut w.lp);
-  w.srv.end(&mut w.lp);
+fn finish(w: &uni World) {
+  w.cli.end(&uni w.lp);
+  w.srv.end(&uni w.lp);
 }
 
 fn yes(b: bool) &str {if b {"yes"} else {"no"}}
@@ -567,7 +567,7 @@ fn platformCase(name: &str) {
   var lp = Loop.mustMake();
   var srv = Driver.make(Config.make());
   var port = 0u16;
-  match srv.listen(&mut lp, SocketAddr.localhost(0u16), serverCtx(100u64, 0i64), 1u64) {
+  match srv.listen(&uni lp, SocketAddr.localhost(0u16), serverCtx(100u64, 0i64), 1u64) {
     case let Ok(l) {
       match srv.localAddr(&lp, l) {
         case let Ok(a) {port = a.port();}
@@ -581,19 +581,19 @@ fn platformCase(name: &str) {
   cfg.transport.verify = tls.Verifier.platform();
   var cli = Driver.make(cfg);
   var conn = ConnId.none();
-  match cli.connect(&mut lp, SocketAddr.localhost(port), name, 2u64) {
+  match cli.connect(&uni lp, SocketAddr.localhost(port), name, 2u64) {
     case let Ok(c) {conn = c;}
     case let Err(f) {print <- f; printStr("\n");}
   }
   var w = World(lp, cli, srv, Server(List[Job](), 0u64, 0u64, 0u64, ConnId.none(), 0u64),
     newClient(), conn);
-  get(&mut w.cli, &mut w.lp, w.conn, &mut w.cl, "/get/30000", 30000u64);
-  let all = settle(&mut w, 20000i64);
+  get(&uni w.cli, &uni w.lp, w.conn, &uni w.cl, "/get/30000", 30000u64);
+  let all = settle(&uni w, 20000i64);
   if w.cl.connected == 1u64 {
-    w.cli.close(&mut w.lp, w.conn);
+    w.cli.close(&uni w.lp, w.conn);
   }
   let limit = Instant.now() + Duration.fromSeconds(5i64);
-  while w.cl.closed == 0u64 && Instant.now() < limit {spin(&mut w, limit);}
+  while w.cl.closed == 0u64 && Instant.now() < limit {spin(&uni w, limit);}
   printStr("-- "); printStr(name); printStr(": connected "); printStr(yes(w.cl.connected == 1u64));
   printStr("; the request: "); printStr(outcomeName(w.cl.asks[0usize].outcome));
   if w.cl.asks[0usize].outcome == 1u32 {
@@ -610,7 +610,7 @@ fn platformCase(name: &str) {
     printStr(w.cl.closeHead.view()); printStr(", the verifier's error: "); printStr(certKindName(w.cl.closeCode).view());
   }
   printStr(", told once: "); printStr(yes(w.cl.closed == 1u64)); printStr("\n");
-  finish(&mut w);
+  finish(&uni w);
 }
 
 fn main() {

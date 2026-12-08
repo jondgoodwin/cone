@@ -127,7 +127,7 @@ fn client(maker: &fn(t: &tls.ClientConfig) Uni[Http3]) Client {
 }
 
 // Runs the client until every fetch in ss has its final answer, or ten seconds pass
-fn drive(cl: &mut Client, lp: &mut Loop, ss: &uni List[Seen]) bool {
+fn drive(cl: &uni Client, lp: &uni Loop, ss: &uni List[Seen]) bool {
   var out = List[Event]();
   let giveUp = Instant.now() + Duration.fromSeconds(10i64);
   while Instant.now() < giveUp {
@@ -141,11 +141,11 @@ fn drive(cl: &mut Client, lp: &mut Loop, ss: &uni List[Seen]) bool {
     cl.pump(lp, &uni out);
     var k = 0usize;
     while k < out.len() {
-      let e = &mut out[k];
+      let e = &uni out[k];
       j = 0usize;
       while j < ss.len() {
         if ss[j].id == e.id {
-          let s = &mut ss[j];
+          let s = &uni ss[j];
           if e.kind == EventKind.Response {
             s.status = e.response.status;
           } else if e.kind == EventKind.Data {
@@ -172,10 +172,10 @@ fn drive(cl: &mut Client, lp: &mut Loop, ss: &uni List[Seen]) bool {
     if a < limit {limit = a;}
     if more {limit = Instant();}
     var comps = List[Completion]();
-    lp.poll(limit, &mut comps);
+    lp.poll(limit, &uni comps);
     k = 0usize;
     while k < comps.len() {
-      let cp = &mut comps[k];
+      let cp = &uni comps[k];
       cl.complete(lp, cp);
       k = k + 1usize;
     }
@@ -187,17 +187,17 @@ fn scenario(maker: &fn(t: &tls.ClientConfig) Uni[Http3], what: &str) {
   var lp = Loop.mustMake();
   var cl = client(maker);
   var ss = List[Seen]();
-  ss.push(seen(cl.get(&mut lp, "https://127.0.0.1:4433/done", Sink.Here(1u64))));
+  ss.push(seen(cl.get(&uni lp, "https://127.0.0.1:4433/done", Sink.Here(1u64))));
   var k = 0usize;
   while k < 3usize {
     var r = Request.make("POST", "https://127.0.0.1:4433/hold");
     r.body = String.from("x");
     r.deadline = Instant.now() + Duration.fromSeconds(6i64);
-    ss.push(seen(cl.send(&mut lp, r, Sink.Here(2u64))));
+    ss.push(seen(cl.send(&uni lp, r, Sink.Here(2u64))));
     k = k + 1usize;
   }
   let t0 = Instant.now();
-  let all = drive(&mut cl, &mut lp, &uni ss);
+  let all = drive(&uni cl, &uni lp, &uni ss);
   let took = Instant.now() - t0;
   expect(all, what);  expect(took < Duration.fromSeconds(2i64), "...every answer well before the fetches' deadline (6 s)");
   expect(ss[0usize].last == EventKind.Done && ss[0usize].status == 200u16 && ss[0usize].body.view() == "hello",
@@ -215,7 +215,7 @@ fn scenario(maker: &fn(t: &tls.ClientConfig) Uni[Http3], what: &str) {
   let s = cl.stats();
   expectUInt(s.fetches, s.done + s.failed + s.cancelled + s.timedOut, "...every fetch has its one final answer");
   expectUInt(u64.from(cl.live()), 0u64, "...the client holds no fetch");
-  cl.abortAll(&mut lp);
+  cl.abortAll(&uni lp);
 }
 
 fn main() i32 {
