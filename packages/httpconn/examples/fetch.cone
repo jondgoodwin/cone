@@ -32,7 +32,7 @@ fn pageText(target: &str) &'static Array[u8] {
 }
 
 // Answer a request read by a server's driver
-fn answer(drv: &mut Driver, e: &mut Event) {
+fn answer(drv: &uni Driver, e: &uni Event) {
   let body = pageText(e.request.target.view());
   if body.len == 0usize {
     drv.respond(e.req, ResponseHead.make(404u16), BodyLength());
@@ -47,7 +47,7 @@ fn answer(drv: &mut Driver, e: &mut Event) {
   drv.finish(e.req);
 }
 
-fn listenOn(drv: &mut Driver, lp: &mut Loop) u16 {
+fn listenOn(drv: &uni Driver, lp: &uni Loop) u16 {
   var port = 0u16;
   match drv.listen(lp, SocketAddr.localhost(0u16), Sink.Here(tokServer)) {
     case let Ok(r) {
@@ -71,7 +71,7 @@ fn printTiming(t: &Timing) {
 
 // Fetch each target in turn on one connection, printing what came; the
 // driver may be serving too (serveHere)
-fn fetchAll(drv: &mut Driver, lp: &mut Loop, port: u16, targets: &Array[&str], serveHere: bool) {
+fn fetchAll(drv: &uni Driver, lp: &uni Loop, port: u16, targets: &Array[&str], serveHere: bool) {
   let conn = drv.connect(lp, "127.0.0.1", port, Sink.Here(tokConn));
   var next = 0usize;
   var inFlight = false;
@@ -89,7 +89,7 @@ fn fetchAll(drv: &mut Driver, lp: &mut Loop, port: u16, targets: &Array[&str], s
     drv.poll(lp, forever(), &uni events);
     var k = 0usize;
     while k < events.len() {
-      let e = &mut events[k];
+      let e = &uni events.viewUni()[k];
       k = k + 1usize;
       if e.token == tokServer {
         if serveHere && e.kind == EventKind.Request {answer(drv, e);}
@@ -135,7 +135,7 @@ fn fetchAll(drv: &mut Driver, lp: &mut Loop, port: u16, targets: &Array[&str], s
     drv.poll(lp, until, &uni events);
     var k = 0usize;
     while k < events.len() {
-      let e = &mut events[k];
+      let e = &uni events.viewUni()[k];
       if serveHere && e.token == tokServer && e.kind == EventKind.Request {answer(drv, e);}
       k = k + 1usize;
     }
@@ -157,23 +157,23 @@ struct ServerArgs {
 fn serve(a: ServerArgs) u64 {
   var lp = Loop.mustMake();
   var drv = Driver.make(Config.make());
-  a.portTx.send(listenOn(&mut drv, &mut lp));
+  a.portTx.send(listenOn(&uni drv, &uni lp));
   var events = List[Event]();
   var served = 0u64;
   while !a.stop.load() {
-    drv.poll(&mut lp, Instant.now() + Duration.fromMillis(20i64), &uni events);
+    drv.poll(&uni lp, Instant.now() + Duration.fromMillis(20i64), &uni events);
     var k = 0usize;
     while k < events.len() {
-      let e = &mut events[k];
+      let e = &uni events.viewUni()[k];
       if e.kind == EventKind.Request {
-        answer(&mut drv, e);
+        answer(&uni drv, e);
         served = served + 1u64;
       }
       k = k + 1usize;
     }
     events.clear();
   }
-  drv.abortAll(&mut lp);
+  drv.abortAll(&uni lp);
   served
 }
 
@@ -183,9 +183,9 @@ fn main() {
   {
     var lp = Loop.mustMake();
     var drv = Driver.make(Config.make());
-    let port = listenOn(&mut drv, &mut lp);
-    fetchAll(&mut drv, &mut lp, port, &targets, true);
-    drv.abortAll(&mut lp);
+    let port = listenOn(&uni drv, &uni lp);
+    fetchAll(&uni drv, &uni lp, port, &targets, true);
+    drv.abortAll(&uni lp);
   }
   printStr("== two threads: the server on its own ==\n");
   {
@@ -201,8 +201,8 @@ fn main() {
     }
     var lp = Loop.mustMake();
     var drv = Driver.make(Config.make());
-    fetchAll(&mut drv, &mut lp, port, &targets, false);
-    drv.abortAll(&mut lp);
+    fetchAll(&uni drv, &uni lp, port, &targets, false);
+    drv.abortAll(&uni lp);
     stop.store(true);
     printStr("the server thread served ");
     printUInt(server.join());

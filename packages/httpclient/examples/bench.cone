@@ -53,7 +53,7 @@ extern {
 fn privateBytes() u64 {
   #if #os == .windows {
     var c = Array[usize, 10]() <- fill 0usize;
-    let p = &mut c as *u8;
+    let p = &uni c as *u8;
     *(p as *u32) = 80u32;
     K32GetProcessMemoryInfo(GetCurrentProcess(), p, 80u32);
     u64.from(c[9usize])
@@ -117,7 +117,7 @@ struct ServerArgs {
   pub stop: Arc[imm, Atomic[bool]];
 }
 
-fn portOf(drv: &mut httpconn.Driver, lp: &Loop, r: Result[httpconn.ListenerId, iocore.IoError]) u16 {
+fn portOf(drv: &uni httpconn.Driver, lp: &Loop, r: Result[httpconn.ListenerId, iocore.IoError]) u16 {
   var port = 0u16;
   match r {
     case let Ok(l) {
@@ -137,15 +137,15 @@ fn serveThread(a: ServerArgs) u64 {
   var cfg = httpconn.Config.make();
   cfg.acceptDepth = 64u32;
   var drv = httpconn.Driver.make(cfg);
-  let plain = drv.listen(&mut lp, SocketAddr.localhost(0u16), httpconn.Sink.Here(1u64));
-  a.portTx.send(portOf(&mut drv, &lp, plain));
+  let plain = drv.listen(&uni lp, SocketAddr.localhost(0u16), httpconn.Sink.Here(1u64));
+  a.portTx.send(portOf(&uni drv, &lp, plain));
   let serverPem = certs("server.pem");
   let serverKey = certs("server.key");
   match tls.Server.make(tls.ServerConfig.make(&serverPem, &serverKey)) {
     case let Ok(s) {
-      let secure = drv.listenWith(&mut lp, SocketAddr.localhost(0u16), Uni[TlsMaker](TlsMaker(s)),
+      let secure = drv.listenWith(&uni lp, SocketAddr.localhost(0u16), Uni[TlsMaker](TlsMaker(s)),
         httpconn.Sink.Here(1u64));
-      a.portTx.send(portOf(&mut drv, &lp, secure));
+      a.portTx.send(portOf(&uni drv, &lp, secure));
     }
     case let Err(e) {
       print <- e;
@@ -156,10 +156,10 @@ fn serveThread(a: ServerArgs) u64 {
   var evs = List[httpconn.Event]();
   var served = 0u64;
   while !a.stop.load() {
-    drv.poll(&mut lp, Instant.now() + Duration.fromMillis(20i64), &uni evs);
+    drv.poll(&uni lp, Instant.now() + Duration.fromMillis(20i64), &uni evs);
     var k = 0usize;
     while k < evs.len() {
-      let e = &mut evs[k];
+      let e = &uni evs[k];
       if e.kind == httpconn.EventKind.Request {
         drv.respond(e.req, ResponseHead.make(200u16), BodyLength.sized(64u64));
         var b = IoBuf(64usize);
@@ -172,8 +172,8 @@ fn serveThread(a: ServerArgs) u64 {
     }
     evs.clear();
   }
-  drv.abortAll(&mut lp);
-  drv.pump(&mut lp, &uni evs);
+  drv.abortAll(&uni lp);
+  drv.pump(&uni lp, &uni evs);
   served
 }
 
@@ -193,7 +193,7 @@ struct Run {
 
 // n GETs of base, 'inFlight' asked for at a time; 'cold': every idle
 // connection closed before the next is asked for
-fn gets(cl: &mut Client, lp: &mut Loop, base: &str, n: u64, inFlight: u64, cold: bool) Run {
+fn gets(cl: &uni Client, lp: &uni Loop, base: &str, n: u64, inFlight: u64, cold: bool) Run {
   var run = Run(n, Histogram.make(), 0u64, 0u64, Duration.zero(), 0u64, 0u64);
   let s0 = cl.stats();
   var asked = 0u64;
@@ -208,7 +208,7 @@ fn gets(cl: &mut Client, lp: &mut Loop, base: &str, n: u64, inFlight: u64, cold:
     cl.poll(lp, forever(), &uni out);
     var k = 0usize;
     while k < out.len() {
-      let e = &mut out[k];
+      let e = &uni out[k];
       k = k + 1usize;
       if e.kind == EventKind.Data {cl.release(e.id, e.buf.len());}
       else if e.kind == EventKind.Done {
@@ -262,13 +262,13 @@ fn tlsConfig() Config {
 }
 
 // A full handshake every time: each GET on a client of its own
-fn freshClients(lp: &mut Loop, base: &str, n: u64) Run {
+fn freshClients(lp: &uni Loop, base: &str, n: u64) Run {
   var run = Run(n, Histogram.make(), 0u64, 0u64, Duration.zero(), 0u64, 0u64);
   let t0 = Instant.now();
   var k = 0u64;
   while k < n {
     var cl = Client.make(tlsConfig());
-    let r = gets(&mut cl, lp, base, 1u64, 1u64, false);
+    let r = gets(&uni cl, lp, base, 1u64, 1u64, false);
     run.done = run.done + r.done;
     run.bad = run.bad + r.bad;
     run.lat.merge(&r.lat);
@@ -288,8 +288,8 @@ fn freshClients(lp: &mut Loop, base: &str, n: u64) Run {
 fn sameLoop(n: u64) Run {
   var lp = Loop.mustMake();
   var sdrv = httpconn.Driver.make(httpconn.Config.make());
-  let l = sdrv.listen(&mut lp, SocketAddr.localhost(0u16), httpconn.Sink.Here(1u64));
-  let port = portOf(&mut sdrv, &lp, l);
+  let l = sdrv.listen(&uni lp, SocketAddr.localhost(0u16), httpconn.Sink.Here(1u64));
+  let port = portOf(&uni sdrv, &lp, l);
   var base = String.from("http://127.0.0.1:");
   base.appendUInt(u64.from(port));
   base.append("/x");
@@ -303,27 +303,27 @@ fn sameLoop(n: u64) Run {
   var total = 0u64;
   while total < n + 100u64 {
     if !busy {
-      cl.get(&mut lp, base.view(), Sink.Here(1u64));
+      cl.get(&uni lp, base.view(), Sink.Here(1u64));
       busy = true;
     }
-    cl.pump(&mut lp, &uni out);
-    sdrv.pump(&mut lp, &uni sevs);
+    cl.pump(&uni lp, &uni out);
+    sdrv.pump(&uni lp, &uni sevs);
     var limit = cl.wakeAt();
     let w = sdrv.wakeAt();
     if w < limit {limit = w;}
     if out.len() > 0usize || sevs.len() > 0usize {limit = Instant();}
-    lp.poll(limit, &mut comps);
+    lp.poll(limit, &uni comps);
     var k = 0usize;
     while k < comps.len() {
-      let c = &mut comps[k];
-      if !cl.complete(&mut lp, c) {sdrv.complete(&mut lp, c);}
+      let c = &uni comps[k];
+      if !cl.complete(&uni lp, c) {sdrv.complete(&uni lp, c);}
       k = k + 1usize;
     }
     comps.clear();
-    sdrv.pump(&mut lp, &uni sevs);
+    sdrv.pump(&uni lp, &uni sevs);
     k = 0usize;
     while k < sevs.len() {
-      let e = &mut sevs[k];
+      let e = &uni sevs[k];
       if e.kind == httpconn.EventKind.Request {
         sdrv.respond(e.req, ResponseHead.make(200u16), BodyLength.sized(64u64));
         var b = IoBuf(64usize);
@@ -334,10 +334,10 @@ fn sameLoop(n: u64) Run {
       k = k + 1usize;
     }
     sevs.clear();
-    cl.pump(&mut lp, &uni out);
+    cl.pump(&uni lp, &uni out);
     k = 0usize;
     while k < out.len() {
-      let e = &mut out[k];
+      let e = &uni out[k];
       k = k + 1usize;
       if e.kind == EventKind.Data {cl.release(e.id, e.buf.len());}
       else if e.isTerminal() {
@@ -360,10 +360,10 @@ fn sameLoop(n: u64) Run {
   run.took = Instant.now() - t0;
   run.sent = n;
   run.reused = n;
-  cl.abortAll(&mut lp);
-  sdrv.abortAll(&mut lp);
-  cl.pump(&mut lp, &uni out);
-  sdrv.pump(&mut lp, &uni sevs);
+  cl.abortAll(&uni lp);
+  sdrv.abortAll(&uni lp);
+  cl.pump(&uni lp, &uni out);
+  sdrv.pump(&uni lp, &uni sevs);
   run
 }
 
@@ -371,7 +371,7 @@ fn sameLoop(n: u64) Run {
 // Memory per pooled idle connection
 // ---------------------------------------------------------------------------
 
-fn settle(cl: &mut Client, lp: &mut Loop) {
+fn settle(cl: &uni Client, lp: &uni Loop) {
   var out = List[Event]();
   let until = Instant.now() + Duration.fromMillis(300i64);
   while Instant.now() < until {
@@ -382,7 +382,7 @@ fn settle(cl: &mut Client, lp: &mut Loop) {
 
 // n GETs at once, their connections then left idle in the pool: the
 // memory that took, printed
-fn fill(cl: &mut Client, lp: &mut Loop, base: &str, n: u32, label: &str) {
+fn fill(cl: &uni Client, lp: &uni Loop, base: &str, n: u32, label: &str) {
   trim();
   let before = privateBytes();
   let lentBefore = stats().heldBytes - stats().idleBytes;
@@ -408,21 +408,21 @@ fn fill(cl: &mut Client, lp: &mut Loop, base: &str, n: u32, label: &str) {
 // Twice: first with the client's and the drivers' tables grown for them
 // (the connections' records, and the requests' for n at once), then again
 // with those tables already grown, their records reused
-fn idleMemory(lp: &mut Loop, base: &str, n: u32, secure: bool) {
+fn idleMemory(lp: &uni Loop, base: &str, n: u32, secure: bool) {
   var cfg = if secure {tlsConfig()} else {Config.make()};
   cfg.maxPerOrigin = n;
   cfg.maxTotal = n;
   var cl = Client.make(cfg);
   // Warm: the pool's first blocks, a few records
   {
-    var w = gets(&mut cl, lp, base, 64u64, 64u64, false);
+    var w = gets(&uni cl, lp, base, 64u64, 64u64, false);
   }
   cl.closeIdle(lp);
-  settle(&mut cl, lp);
-  fill(&mut cl, lp, base, n, if secure {"TLS, tables grown for them"} else {"plain, tables grown for them"});
+  settle(&uni cl, lp);
+  fill(&uni cl, lp, base, n, if secure {"TLS, tables grown for them"} else {"plain, tables grown for them"});
   cl.closeIdle(lp);
-  settle(&mut cl, lp);
-  fill(&mut cl, lp, base, n, if secure {"TLS, tables already grown"} else {"plain, tables already grown"});
+  settle(&uni cl, lp);
+  fill(&uni cl, lp, base, n, if secure {"TLS, tables already grown"} else {"plain, tables already grown"});
   var out = List[Event]();
   cl.abortAll(lp);
   cl.pump(lp, &uni out);
@@ -460,31 +460,31 @@ fn main() i32 {
 
   {
     var cl = Client.make(Config.make());
-    gets(&mut cl, &mut lp, plainUrl.view(), 1000u64, 1u64, false);
-    let a = gets(&mut cl, &mut lp, plainUrl.view(), 20000u64, 1u64, false);
+    gets(&uni cl, &uni lp, plainUrl.view(), 1000u64, 1u64, false);
+    let a = gets(&uni cl, &uni lp, plainUrl.view(), 20000u64, 1u64, false);
     report("plain, warm, one at a time", &a);
-    let b = gets(&mut cl, &mut lp, plainUrl.view(), 50000u64, 64u64, false);
+    let b = gets(&uni cl, &uni lp, plainUrl.view(), 50000u64, 64u64, false);
     report("plain, warm, 64 at once over 6 connections", &b);
-    let c = gets(&mut cl, &mut lp, plainUrl.view(), 2000u64, 1u64, true);
+    let c = gets(&uni cl, &uni lp, plainUrl.view(), 2000u64, 1u64, true);
     report("plain, cold: a new connection each", &c);
-    cl.abortAll(&mut lp);
+    cl.abortAll(&uni lp);
   }
   {
     var cl = Client.make(tlsConfig());
-    gets(&mut cl, &mut lp, secureUrl.view(), 500u64, 1u64, false);
-    let a = gets(&mut cl, &mut lp, secureUrl.view(), 20000u64, 1u64, false);
+    gets(&uni cl, &uni lp, secureUrl.view(), 500u64, 1u64, false);
+    let a = gets(&uni cl, &uni lp, secureUrl.view(), 20000u64, 1u64, false);
     report("TLS, warm, one at a time", &a);
-    let b = gets(&mut cl, &mut lp, secureUrl.view(), 50000u64, 64u64, false);
+    let b = gets(&uni cl, &uni lp, secureUrl.view(), 50000u64, 64u64, false);
     report("TLS, warm, 64 at once over 6 connections", &b);
-    let c = gets(&mut cl, &mut lp, secureUrl.view(), 1000u64, 1u64, true);
+    let c = gets(&uni cl, &uni lp, secureUrl.view(), 1000u64, 1u64, true);
     report("TLS, cold: a new connection each, its session resumed", &c);
-    cl.abortAll(&mut lp);
+    cl.abortAll(&uni lp);
   }
-  let f = freshClients(&mut lp, secureUrl.view(), 300u64);
+  let f = freshClients(&uni lp, secureUrl.view(), 300u64);
   report("TLS, cold: a new client each, a full handshake", &f);
 
-  idleMemory(&mut lp, plainUrl.view(), 1000u32, false);
-  idleMemory(&mut lp, secureUrl.view(), 200u32, true);
+  idleMemory(&uni lp, plainUrl.view(), 1000u32, false);
+  idleMemory(&uni lp, secureUrl.view(), 200u32, true);
 
   stop.store(true);
   srv.join();

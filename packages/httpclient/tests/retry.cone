@@ -71,7 +71,7 @@ fn server() Srv {
     totals: List[u64]())
 }
 
-fn listen(sv: &mut Srv, lp: &mut Loop) u16 {
+fn listen(sv: &uni Srv, lp: &uni Loop) u16 {
   var port = 0u16;
   match sv.drv.listen(lp, SocketAddr.localhost(0u16), httpconn.Sink.Here(tokSrv)) {
     case let Ok(r) {
@@ -85,7 +85,7 @@ fn listen(sv: &mut Srv, lp: &mut Loop) u16 {
   port
 }
 
-fn reply(sv: &mut Srv, req: httpconn.ReqId, head: bool, status: u16, location: &Array[u8], body: &Array[u8]) {
+fn reply(sv: &uni Srv, req: httpconn.ReqId, head: bool, status: u16, location: &Array[u8], body: &Array[u8]) {
   var h = ResponseHead.make(status);
   if location.len > 0usize {h.headers.add("Location", location);}
   sv.drv.respond(req, h, BodyLength.sized(u64.from(body.len)));
@@ -100,7 +100,7 @@ fn reply(sv: &mut Srv, req: httpconn.ReqId, head: bool, status: u16, location: &
 fn number(s: &str) u64 { u64.parse(s) || 0u64 }
 
 // Stream j's next pieces, as many as the connection takes now
-fn pumpStream(sv: &mut Srv, j: usize) {
+fn pumpStream(sv: &uni Srv, j: usize) {
   let req = *sv.streams[j];
   while *sv.sent[j] < *sv.totals[j] {
     let at = *sv.sent[j];
@@ -123,7 +123,7 @@ fn pumpStream(sv: &mut Srv, j: usize) {
   dropStream(sv, j);
 }
 
-fn dropStream(sv: &mut Srv, j: usize) {
+fn dropStream(sv: &uni Srv, j: usize) {
   let last = sv.streams.len() - 1usize;
   sv.streams.swap(j, last);
   sv.sent.swap(j, last);
@@ -143,7 +143,7 @@ fn findStream(sv: &Srv, req: httpconn.ReqId) usize {
 }
 
 // The answer to request k, read whole
-fn answer(sv: &mut Srv, lp: &mut Loop, k: usize) {
+fn answer(sv: &uni Srv, lp: &uni Loop, k: usize) {
   let req = *sv.reqs[k];
   let full = sv.targets[k].clone();
   let t = full.view();
@@ -195,7 +195,8 @@ fn answer(sv: &mut Srv, lp: &mut Loop, k: usize) {
     sv.streams.push(req);
     sv.sent.push(0u64);
     sv.totals.push(n);
-    pumpStream(sv, sv.streams.len() - 1usize);
+    let last = sv.streams.len() - 1usize;
+    pumpStream(sv, last);
   } else if path == "/stall" {
     sv.drv.respond(req, ResponseHead.make(200u16), BodyLength.sized(1048576u64));
     var b = IoBuf(65536usize);
@@ -218,7 +219,7 @@ fn findReq(sv: &Srv, req: httpconn.ReqId) usize {
   sv.reqs.len()
 }
 
-fn forget(sv: &mut Srv, k: usize) {
+fn forget(sv: &uni Srv, k: usize) {
   let last = sv.reqs.len() - 1usize;
   sv.reqs.swap(k, last);
   sv.conns.swap(k, last);
@@ -243,7 +244,7 @@ fn fieldOr(h: &HttpHeaders, name: &str) String {
   }
 }
 
-fn serve(sv: &mut Srv, lp: &mut Loop, e: &mut httpconn.Event) {
+fn serve(sv: &uni Srv, lp: &uni Loop, e: &uni httpconn.Event) {
   let kind = e.kind;
   if kind == httpconn.EventKind.Accepted {
     sv.accepted = sv.accepted + 1u64;
@@ -263,7 +264,7 @@ fn serve(sv: &mut Srv, lp: &mut Loop, e: &mut httpconn.Event) {
     sv.cookies.push(fieldOr(&e.request.headers, "Cookie"));
   } else if kind == httpconn.EventKind.Data {
     let k = findReq(sv, e.req);
-    if k < sv.reqs.len() {(&mut sv.bodies[k]).appendBytes(e.buf.view());}
+    if k < sv.reqs.len() {(&uni sv.bodies[k]).appendBytes(e.buf.view());}
     sv.drv.release(e.req, e.buf.len());
   } else if kind == httpconn.EventKind.End {
     let k = findReq(sv, e.req);
@@ -281,7 +282,7 @@ fn serve(sv: &mut Srv, lp: &mut Loop, e: &mut httpconn.Event) {
 
 // One turn of the loop: the client's completions to it, the server's to
 // its driver; the server's events answered; the client's appended to out
-fn step(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, out: &uni List[Event], until: Instant) {
+fn step(cl: &uni Client, sv: &uni Srv, lp: &uni Loop, out: &uni List[Event], until: Instant) {
   var sevs = List[httpconn.Event]();
   cl.pump(lp, out);
   sv.drv.pump(lp, &uni sevs);
@@ -292,10 +293,10 @@ fn step(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, out: &uni List[Event], unt
   if b < limit {limit = b;}
   if out.len() > 0usize || sevs.len() > 0usize {limit = Instant();}
   var comps = List[Completion]();
-  lp.poll(limit, &mut comps);
+  lp.poll(limit, &uni comps);
   var k = 0usize;
   while k < comps.len() {
-    let c = &mut comps[k];
+    let c = &uni comps[k];
     if !cl.complete(lp, c) {sv.drv.complete(lp, c);}
     k = k + 1usize;
   }
@@ -303,14 +304,14 @@ fn step(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, out: &uni List[Event], unt
   sv.drv.pump(lp, &uni sevs);
   k = 0usize;
   while k < sevs.len() {
-    serve(sv, lp, &mut sevs[k]);
+    serve(sv, lp, &uni sevs.viewUni()[k]);
     k = k + 1usize;
   }
   cl.pump(lp, out);
 }
 
 // The server's every connection reset, and its buffers home
-fn stopServer(sv: &mut Srv, lp: &mut Loop) {
+fn stopServer(sv: &uni Srv, lp: &uni Loop) {
   sv.drv.abortAll(lp);
   var sevs = List[httpconn.Event]();
   sv.drv.pump(lp, &uni sevs);
@@ -344,7 +345,7 @@ fn seen() Seen {
     last: EventKind.Done, failure: String(), stage: Stage.Url, timing: Timing.zero())
 }
 
-fn note(cl: &mut Client, s: &mut Seen, e: &mut Event) {
+fn note(cl: &uni Client, s: &uni Seen, e: &uni Event) {
   let n = String() <- toDebug(&e.kind);
   s.kinds.appendByte(n.view()[0usize]);
   if e.kind == EventKind.Response {
@@ -365,7 +366,7 @@ fn note(cl: &mut Client, s: &mut Seen, e: &mut Event) {
 }
 
 // Drive until fetch id has its final answer, its events noted in s
-fn finishOf(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, id: FetchId, s: &mut Seen) {
+fn finishOf(cl: &uni Client, sv: &uni Srv, lp: &uni Loop, id: FetchId, s: &uni Seen) {
   var out = List[Event]();
   let giveUp = Instant.now() + Duration.fromSeconds(10i64);
   let before = s.finals;
@@ -373,7 +374,7 @@ fn finishOf(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, id: FetchId, s: &mut S
     step(cl, sv, lp, &uni out, giveUp);
     var k = 0usize;
     while k < out.len() {
-      let e = &mut out[k];
+      let e = &uni out.viewUni()[k];
       if e.id == id {note(cl, s, e);}
       k = k + 1usize;
     }
@@ -383,22 +384,22 @@ fn finishOf(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, id: FetchId, s: &mut S
 }
 
 // A request sent and driven to its final answer: what was seen
-fn fetchSeen(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, r: Request) Seen {
+fn fetchSeen(cl: &uni Client, sv: &uni Srv, lp: &uni Loop, r: Request) Seen {
   var s = seen();
   let id = cl.send(lp, r, Sink.Here(1u64));
-  finishOf(cl, sv, lp, id, &mut s);
+  finishOf(cl, sv, lp, id, &uni s);
   s
 }
 
 // Drive for a while
-fn idleFor(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, d: Duration) {
+fn idleFor(cl: &uni Client, sv: &uni Srv, lp: &uni Loop, d: Duration) {
   var out = List[Event]();
   let until = Instant.now() + d;
   while Instant.now() < until {
     step(cl, sv, lp, &uni out, until);
     var k = 0usize;
     while k < out.len() {
-      let e = &mut out[k];
+      let e = &uni out[k];
       if e.kind == EventKind.Data {cl.release(e.id, e.buf.len());}
       k = k + 1usize;
     }
@@ -409,15 +410,15 @@ fn idleFor(cl: &mut Client, sv: &mut Srv, lp: &mut Loop, d: Duration) {
 fn main() i32 {
   var lp = Loop.mustMake();
   var sv = server();
-  let port = listen(&mut sv, &mut lp);
-  let port2 = listen(&mut sv, &mut lp);
+  let port = listen(&uni sv, &uni lp);
+  let port2 = listen(&uni sv, &uni lp);
   require(port != 0u16 && port2 != 0u16, "the server listens on two ports: two origins");
   var cl = Client.make(Config.make());
 
   // ---- Retries ----
   // A GET reset before its response: sent again on a new connection
   sv.closedOnce = false;
-  let g = fetchSeen(&mut cl, &mut sv, &mut lp, Request.get(url(port, "/closeonce").view()));
+  let g = fetchSeen(&uni cl, &uni sv, &uni lp, Request.get(url(port, "/closeonce").view()));
   expect(g.last == EventKind.Done, "GET reset once: Done");
   expectStr(g.body.view(), "second", "...answered the second time");
   expectUInt(u64.from(g.timing.attempts), 2u64, "...two attempts");
@@ -429,7 +430,7 @@ fn main() i32 {
   sv.closedOnce = false;
   var kept = Request.make("POST", url(port, "/closeonce").view());
   kept.body = String.from("again is safe");
-  let pk = fetchSeen(&mut cl, &mut sv, &mut lp, kept);
+  let pk = fetchSeen(&uni cl, &uni sv, &uni lp, kept);
   expect(pk.last == EventKind.Done, "POST reset on a reused connection: Done");
   expectStr(pk.body.view(), "second", "...answered the second time");
   expectUInt(u64.from(pk.timing.attempts), 2u64, "...two attempts");
@@ -437,11 +438,11 @@ fn main() i32 {
 
   // A POST reset on a new connection: not sent again (its method is not
   // idempotent, and nothing says the server did not read it)
-  cl.closeIdle(&mut lp);
+  cl.closeIdle(&uni lp);
   sv.closedOnce = false;
   var post = Request.make("POST", url(port, "/closeonce").view());
   post.body = String.from("once only");
-  let p = fetchSeen(&mut cl, &mut sv, &mut lp, post);
+  let p = fetchSeen(&uni cl, &uni sv, &uni lp, post);
   expect(p.last == EventKind.Failed, "POST reset on a new connection: Failed");
   expect(p.stage == Stage.Read || p.stage == Stage.Closed, "...the connection reset under it");
   expectUInt(u64.from(p.timing.attempts), 1u64, "...one attempt, no retry");
@@ -452,12 +453,12 @@ fn main() i32 {
   sv.closedOnce = false;
   var put = Request.make("PUT", url(port, "/closeonce").view());
   put.body = String.from("twice is once");
-  let u = fetchSeen(&mut cl, &mut sv, &mut lp, put);
+  let u = fetchSeen(&uni cl, &uni sv, &uni lp, put);
   expect(u.last == EventKind.Done && u.timing.attempts == 2u32, "PUT reset once: Done on its second attempt");
 
   // A server that always resets: maxRetries (2) retries, then Failed
   let before = sv.requests;
-  let a = fetchSeen(&mut cl, &mut sv, &mut lp, Request.get(url(port, "/close").view()));
+  let a = fetchSeen(&uni cl, &uni sv, &uni lp, Request.get(url(port, "/close").view()));
   expect(a.last == EventKind.Failed, "always reset: Failed");
   expectUInt(u64.from(a.timing.attempts), 3u64, "...after three attempts");
   expectUInt(sv.requests - before, 3u64, "...the server saw three");
@@ -468,12 +469,12 @@ fn main() i32 {
   let before2 = sv.requests;
   var stall = Request.get(url(port, "/stall").view());
   stall.deadline = Instant.now() + Duration.fromMillis(100i64);
-  let st = fetchSeen(&mut cl, &mut sv, &mut lp, stall);
+  let st = fetchSeen(&uni cl, &uni sv, &uni lp, stall);
   expect(st.last == EventKind.TimedOut, "a stalled body: TimedOut at its deadline");
   expectUInt(sv.requests - before2, 1u64, "...sent once");
 
   // ---- Redirects ----
-  let r3 = fetchSeen(&mut cl, &mut sv, &mut lp, Request.get(url(port, "/redirect/3").view()));
+  let r3 = fetchSeen(&uni cl, &uni sv, &uni lp, Request.get(url(port, "/redirect/3").view()));
   expect(r3.last == EventKind.Done, "three redirects: Done");
   expectStr(r3.body.view(), "landed", "...the last one's body");
   expectStr(r3.url.view(), url(port, "/redirect/0").view(), "...and its URL");
@@ -484,18 +485,18 @@ fn main() i32 {
 
   var lim = Request.get(url(port, "/redirect/3").view());
   lim.maxRedirects = 2u32;
-  let l2 = fetchSeen(&mut cl, &mut sv, &mut lp, lim);
+  let l2 = fetchSeen(&uni cl, &uni sv, &uni lp, lim);
   expect(l2.last == EventKind.Failed && l2.stage == Stage.Redirect, "a limit of two: Failed at the third");
   expectStr(l2.failure.view(), "redirect: too large: more than 2 redirects", "...saying so");
 
-  let ten = fetchSeen(&mut cl, &mut sv, &mut lp, Request.get(url(port, "/redirect/10").view()));
+  let ten = fetchSeen(&uni cl, &uni sv, &uni lp, Request.get(url(port, "/redirect/10").view()));
   expect(ten.last == EventKind.Done && ten.timing.redirects == 10u32, "ten redirects: the default limit, Done");
-  let eleven = fetchSeen(&mut cl, &mut sv, &mut lp, Request.get(url(port, "/redirect/11").view()));
+  let eleven = fetchSeen(&uni cl, &uni sv, &uni lp, Request.get(url(port, "/redirect/11").view()));
   expectStr(eleven.failure.view(), "redirect: too large: more than 10 redirects", "eleven: Failed");
 
   var none = Request.get(url(port, "/redirect/3").view());
   none.maxRedirects = 0u32;
-  let z = fetchSeen(&mut cl, &mut sv, &mut lp, none);
+  let z = fetchSeen(&uni cl, &uni sv, &uni lp, none);
   expect(z.last == EventKind.Done && z.status == 302u16, "a limit of 0: the 302 is the answer");
   expectStr(z.body.view(), "moved", "...with its body");
 
@@ -503,26 +504,26 @@ fn main() i32 {
   var p303 = Request.make("POST", url(port, "/status/303?/headers").view());
   p303.body = String.from("form");
   p303.headers.add("Content-Type", "application/x-www-form-urlencoded");
-  let s303 = fetchSeen(&mut cl, &mut sv, &mut lp, p303);
+  let s303 = fetchSeen(&uni cl, &uni sv, &uni lp, p303);
   expectStr(s303.body.view(), "auth=-;cookie=-;method=GET;body=-", "303 after a POST: a GET, no body");
   var p301 = Request.make("POST", url(port, "/status/301?/headers").view());
   p301.body = String.from("form");
-  let s301 = fetchSeen(&mut cl, &mut sv, &mut lp, p301);
+  let s301 = fetchSeen(&uni cl, &uni sv, &uni lp, p301);
   expectStr(s301.body.view(), "auth=-;cookie=-;method=GET;body=-", "301 after a POST: a GET, no body");
   var p307 = Request.make("POST", url(port, "/status/307?/headers").view());
   p307.body = String.from("kept");
-  let s307 = fetchSeen(&mut cl, &mut sv, &mut lp, p307);
+  let s307 = fetchSeen(&uni cl, &uni sv, &uni lp, p307);
   expectStr(s307.body.view(), "auth=-;cookie=-;method=POST;body=kept", "307 after a POST: the same POST, its body");
   var put308 = Request.make("PUT", url(port, "/status/308?/headers").view());
   put308.body = String.from("again");
-  let s308 = fetchSeen(&mut cl, &mut sv, &mut lp, put308);
+  let s308 = fetchSeen(&uni cl, &uni sv, &uni lp, put308);
   expectStr(s308.body.view(), "auth=-;cookie=-;method=PUT;body=again", "308 after a PUT: the same PUT, its body");
 
   // Credentials: kept within an origin, dropped across origins
   var same = Request.get(url(port, "/status/302?/headers").view());
   same.headers.add("Authorization", "Bearer secret");
   same.headers.add("Cookie", "c=1");
-  let ss = fetchSeen(&mut cl, &mut sv, &mut lp, same);
+  let ss = fetchSeen(&uni cl, &uni sv, &uni lp, same);
   expectStr(ss.body.view(), "auth=Bearer secret;cookie=c=1;method=GET;body=-", "the same origin: credentials kept");
   var away = String.from("/status/302?");
   away.append(url(port2, "/headers").view());
@@ -530,29 +531,29 @@ fn main() i32 {
   cross.headers.add("Authorization", "Bearer secret");
   cross.headers.add("Cookie", "c=1");
   cross.headers.add("X-Other", "kept");
-  let cs = fetchSeen(&mut cl, &mut sv, &mut lp, cross);
+  let cs = fetchSeen(&uni cl, &uni sv, &uni lp, cross);
   expectStr(cs.body.view(), "auth=-;cookie=-;method=GET;body=-", "another origin (another port): credentials dropped");
   expectStr(cs.url.view(), url(port2, "/headers").view(), "...answered by it");
 
   // A Location that cannot be followed; a 3xx with none
-  let bad = fetchSeen(&mut cl, &mut sv, &mut lp, Request.get(url(port, "/status/302?http://[::1").view()));
+  let bad = fetchSeen(&uni cl, &uni sv, &uni lp, Request.get(url(port, "/status/302?http://[::1").view()));
   expectStr(bad.failure.view(),
     "redirect: malformed: the Location 'http://[::1' cannot be followed: url: an IPv6 address in a URL ends with ']' (at 7)",
     "a Location that does not parse: Failed");
-  let ftp = fetchSeen(&mut cl, &mut sv, &mut lp, Request.get(url(port, "/status/301?ftp://example.com/").view()));
+  let ftp = fetchSeen(&uni cl, &uni sv, &uni lp, Request.get(url(port, "/status/301?ftp://example.com/").view()));
   expectStr(ftp.failure.view(),
     "redirect: malformed: the Location 'ftp://example.com/' cannot be followed: it is not an http or https URL",
     "a Location of another scheme: Failed");
-  let noLoc = fetchSeen(&mut cl, &mut sv, &mut lp, Request.get(url(port, "/status/302").view()));
+  let noLoc = fetchSeen(&uni cl, &uni sv, &uni lp, Request.get(url(port, "/status/302").view()));
   expect(noLoc.last == EventKind.Done && noLoc.status == 302u16, "a 302 with no Location: the answer itself");
 
   // Every fetch answered once; every buffer home
   let s = cl.stats();
   expectUInt(s.fetches, s.done + s.failed + s.cancelled + s.timedOut, "every fetch has had its one final answer");
   expectUInt(s.redirects, 3u64 + 2u64 + 10u64 + 10u64 + 4u64 + 2u64, "stats: the redirects followed");
-  cl.abortAll(&mut lp);
-  idleFor(&mut cl, &mut sv, &mut lp, Duration.fromMillis(50i64));
-  stopServer(&mut sv, &mut lp);
+  cl.abortAll(&uni lp);
+  idleFor(&uni cl, &uni sv, &uni lp, Duration.fromMillis(50i64));
+  stopServer(&uni sv, &uni lp);
   expectUInt(stats().lent, 0u64, "every buffer back in the pool");
   done()
 }
