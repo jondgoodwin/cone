@@ -1,0 +1,306 @@
+// aio.pump and pumpIn, and the options of listen and connect. One actor holds
+// both far ends of each pump: client <-> (near, far) pump <-> server.
+//
+// 1. Bytes both ways; the client's half-close reaches the server, which still
+//    answers; its own ends the pump Ok.
+// 2. The same with the server finishing first.
+// 3. No bytes for the idle limit: Err TimedOut, both peers closed.
+// 4. The client resets: Err ConnectionReset, and the server sees a reset.
+// 5. pumpIn's group cancelled: Err Cancelled.
+// 6. 1,000 connections, 250 at a time, each pumped; once their peers close,
+//    no operation record and no handle is left taken.
+// 7. listen with a backlog accepts; a refused connect with refuseFast is
+//    reported ConnectionRefused (in under 1.5 s: Windows' own is about 2 s).
+//
+// Every read here has a deadline, so a pump that fails to pass something on
+// fails the test rather than hanging it.
+
+mod pump;
+
+import stdio use printStr, printUInt;
+import thread;
+import time use Instant, Duration;
+import sync use Oneshot, OneshotSender, OneshotReceiver;
+import collections use List;
+import iobuf use IoBuf;
+import iocore use SocketAddr, IoError, CancelGroup;
+import ioerror use IoErrorKind;
+import actors;
+import aio use Socket, IoLimits, ConnectOptions;
+
+alias Sockets = List[Socket];
+
+struct Got {
+  pub bothWays: Atomic[u64];
+  pub serverFirst: Atomic[u64];
+  pub idle: Atomic[u64];
+  pub reset: Atomic[u64];
+  pub cancelled: Atomic[u64];
+  pub ended: Atomic[u64];       // pumps of case 6 that ended Ok
+  pub noSlot: Atomic[u64];
+  pub refused: Atomic[u64];
+}
+
+let got: Got;
+
+fn @initpure init() {
+  got = Got(Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64),
+    Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64));
+}
+
+fn socketOf(r: Result[Socket, IoError]) Socket {
+  var res = r;
+  var s = Socket.none();
+  match &uni res {
+    case var &uni Ok(ok) {s <-> *ok;}
+    case let &uni Err(e) {
+      printStr("socketOf failed: code ");
+      printUInt(u64.from(e.code));
+      printStr("\n");
+      panic("socketOf: the operation failed");
+    }
+  }
+  s
+}
+
+fn within() IoLimits {IoLimits.until(Instant.now() + Duration.fromSeconds(20i64))}
+
+fn text(s: &Array[u8]) IoBuf {
+  var b = IoBuf(64usize);
+  b.append(s);
+  b
+}
+
+// Whether a read answered exactly n bytes (0: the clean end)
+fn isRead(r: Result[IoBuf, IoError], n: usize) u64 {
+  match r {
+    case let Ok(b) {if b.len() == n {return 1u64;}}
+    else {}
+  }
+  0u64
+}
+
+fn failedAs(r: Result[void, IoError], kind: IoErrorKind) u64 {
+  match r {
+    case let Err(e) {if e.kind() == kind {return 1u64;}}
+    else {}
+  }
+  0u64
+}
+
+fn sent(r: Result[usize, IoError]) {
+  match r {
+    case is Ok {}
+    case is Err {panic("a write failed");}
+  }
+}
+
+fn closed(r: Result[void, IoError]) {
+  match r {
+    case is Ok {}
+    case is Err {panic("a closeWrite failed");}
+  }
+}
+
+// One pump of case 6, awaited by an actor of its own
+actor Waiter {
+  pub async fn wait(self, a: Socket, b: Socket) {
+    match await aio.pump(a, b, Duration.fromSeconds(60i64)) {
+      case is Ok {got.ended.add(1u64);}
+      case is Err {}
+    }
+  }
+}
+
+actor Driver {
+  front: Socket;
+  back: Socket;
+  frontPort: u16;
+  backPort: u16;
+
+  pub async fn run(self, done: OneshotSender[u64]) {
+    front = socketOf(await aio.listen(SocketAddr.localhost(0u16), 512i32));
+    back = socketOf(await aio.listen(SocketAddr.localhost(0u16)));
+    match await front.localAddr() {
+      case let Ok(x) {frontPort = x.port();}
+      else {}
+    }
+    match await back.localAddr() {
+      case let Ok(x) {backPort = x.port();}
+      else {}
+    }
+
+    // 1 and 2
+    var k = 0u32;
+    while k < 2u32 {
+      let c = socketOf(await aio.connect(SocketAddr.localhost(frontPort)));
+      let near = socketOf(await front.accept());
+      let far = socketOf(await aio.connect(SocketAddr.localhost(backPort)));
+      let s = socketOf(await back.accept());
+      let p = aio.pump(near, far, Duration.fromSeconds(60i64));
+      var ok = 1u64;
+      sent(await c.write(text("hello")));
+      ok = ok * isRead(await s.readIn(IoBuf(64usize), within()), 5usize);
+      sent(await s.write(text("worlds!")));
+      ok = ok * isRead(await c.readIn(IoBuf(64usize), within()), 7usize);
+      if k == 0u32 {
+        closed(await c.closeWrite());
+        ok = ok * isRead(await s.readIn(IoBuf(64usize), within()), 0usize);
+        sent(await s.write(text("late")));
+        ok = ok * isRead(await c.readIn(IoBuf(64usize), within()), 4usize);
+        closed(await s.closeWrite());
+        ok = ok * isRead(await c.readIn(IoBuf(64usize), within()), 0usize);
+      } else {
+        closed(await s.closeWrite());
+        ok = ok * isRead(await c.readIn(IoBuf(64usize), within()), 0usize);
+        sent(await c.write(text("more")));
+        ok = ok * isRead(await s.readIn(IoBuf(64usize), within()), 4usize);
+        closed(await c.closeWrite());
+        ok = ok * isRead(await s.readIn(IoBuf(64usize), within()), 0usize);
+      }
+      // A read that never ended would have used up its deadline: the pump is
+      // awaited only once all was passed on
+      if ok == 1u64 {
+        match await p {
+          case is Ok {}
+          case is Err {ok = 0u64;}
+        }
+      }
+      if k == 0u32 {got.bothWays.store(ok);} else {got.serverFirst.store(ok);}
+      k += 1u32;
+    }
+
+    // 3. The idle limit. pumpIn's own deadline is far later, so that a pump
+    // with no idle limit ends too, and is told apart by when
+    {
+      let c = socketOf(await aio.connect(SocketAddr.localhost(frontPort)));
+      let near = socketOf(await front.accept());
+      let far = socketOf(await aio.connect(SocketAddr.localhost(backPort)));
+      let s = socketOf(await back.accept());
+      let began = Instant.now();
+      let p = aio.pumpIn(near, far, Duration.fromMillis(500i64), IoLimits.until(began + Duration.fromSeconds(30i64)));
+      var ok = failedAs(await p, IoErrorKind.TimedOut);
+      let took = began.elapsed();
+      if took < Duration.fromMillis(500i64) || took > Duration.fromSeconds(20i64) {ok = 0u64;}
+      ok = ok * isRead(await c.readIn(IoBuf(64usize), within()), 0usize);
+      ok = ok * isRead(await s.readIn(IoBuf(64usize), within()), 0usize);
+      got.idle.store(ok);
+    }
+
+    // 4. A reset
+    {
+      let c = socketOf(await aio.connect(SocketAddr.localhost(frontPort)));
+      let near = socketOf(await front.accept());
+      let far = socketOf(await aio.connect(SocketAddr.localhost(backPort)));
+      let s = socketOf(await back.accept());
+      let p = aio.pump(near, far, Duration.fromSeconds(20i64));
+      sent(await c.write(text("x")));
+      var ok = isRead(await s.readIn(IoBuf(64usize), within()), 1usize);
+      c.reset();
+      ok = ok * failedAs(await p, IoErrorKind.ConnectionReset);
+      match await s.readIn(IoBuf(64usize), within()) {
+        case let Err(e) {if e.kind() != IoErrorKind.ConnectionReset {ok = 0u64;}}
+        case is Ok {ok = 0u64;}
+      }
+      got.reset.store(ok);
+    }
+
+    // 5. The group's cancel
+    {
+      let c = socketOf(await aio.connect(SocketAddr.localhost(frontPort)));
+      let near = socketOf(await front.accept());
+      let far = socketOf(await aio.connect(SocketAddr.localhost(backPort)));
+      let s = socketOf(await back.accept());
+      let group = CancelGroup.make();
+      let p = aio.pumpIn(near, far, Duration.fromSeconds(20i64), IoLimits.within(group));
+      sent(await c.write(text("x")));
+      var ok = isRead(await s.readIn(IoBuf(64usize), within()), 1usize);
+      group.cancel();
+      ok = ok * failedAs(await p, IoErrorKind.Cancelled);
+      got.cancelled.store(ok);
+    }
+
+    // 6. 1,000 connections
+    let handlesBefore = aio.opStats().handles;
+    var round = 0u32;
+    while round < 4u32 {
+      var ends = Sockets();
+      var i = 0u32;
+      while i < 250u32 {
+        let c = socketOf(await aio.connect(SocketAddr.localhost(frontPort)));
+        let near = socketOf(await front.accept());
+        let far = socketOf(await aio.connect(SocketAddr.localhost(backPort)));
+        let s = socketOf(await back.accept());
+        Waiter().wait(near, far);
+        ends.push(c);
+        ends.push(s);
+        i += 1u32;
+      }
+      while ends.len() > 0usize {
+        let e = ends.pop();
+      }
+      round += 1u32;
+      var tries = 0u32;
+      while got.ended.load() < u64.from(round) * 250u64 && tries < 6000u32 {
+        let z = await aio.sleep(Duration.fromMillis(10i64));
+        tries += 1u32;
+      }
+    }
+    var left = aio.opStats();
+    var tries = 0u32;
+    while (left.inUse != 0u64 || left.handles != handlesBefore) && tries < 2000u32 {
+      let z = await aio.sleep(Duration.fromMillis(10i64));
+      left = aio.opStats();
+      tries += 1u32;
+    }
+    if left.inUse == 0u64 && left.handles == handlesBefore {got.noSlot.store(1u64);}
+
+    // 7. A connect refused
+    var gone = Socket.none();
+    var free = 0u16;
+    gone = socketOf(await aio.listen(SocketAddr.localhost(0u16), 1i32));
+    match await gone.localAddr() {
+      case let Ok(x) {free = x.port();}
+      else {}
+    }
+    gone = Socket.none();
+    let asked = Instant.now();
+    match await aio.connectIn(SocketAddr.localhost(free), ConnectOptions(true), within()) {
+      case let Err(e) {
+        if e.kind() == IoErrorKind.ConnectionRefused && asked.elapsed() < Duration.fromMillis(1500i64) {
+          got.refused.store(1u64);
+        }
+      }
+      case is Ok {}
+    }
+    var finished = done;
+    finished.send(1u64);
+  }
+}
+
+fn say(name: &str, v: u64) {
+  printStr(name);
+  printStr(": ");
+  printUInt(v);
+  printStr("\n");
+}
+
+fn main() i32 {
+  initAll();
+  var tx, rx = Oneshot[u64].make();
+  Driver(Socket.none(), Socket.none(), 0u16, 0u16).run(tx);
+  match rx.recv() {
+    case is Some {}
+    case is None {panic("the driver never finished");}
+  }
+  say("both ways, client first", got.bothWays.load());
+  say("server first", got.serverFirst.load());
+  say("idle", got.idle.load());
+  say("reset", got.reset.load());
+  say("cancelled", got.cancelled.load());
+  say("pumps ended", got.ended.load());
+  say("no slot left", got.noSlot.load());
+  say("refused fast", got.refused.load());
+  finalAll();
+  0i32
+}
