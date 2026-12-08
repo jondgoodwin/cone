@@ -629,7 +629,7 @@ FnDclNode *tupleEqFn(uint32_t arity) {
     return arity < 5 ? tupleEqCore[arity] : NULL;
 }
 
-// Core's 'mem.arrayHash', what a supplied 'hash' calls on a fixed array
+// Core's 'mem.arrayHash', what '.hash(h)' on a fixed array calls
 // (fnCallLowerArrayHash), known by name and package as sliceEq is
 static FnDclNode *arrayHashCore = NULL;
 
@@ -639,7 +639,7 @@ void arrayHashDclNameRes(FnDclNode *fndcl) {
         return;
     if (fndcl->value == NULL || fndcl->genericinfo == NULL) {
         errorMsgNode((INode *)fndcl, ErrorIntrinsicSig,
-            "A supplied 'hash' calls core's generic 'fn arrayHash' on a fixed array, with a body, and this declaration says something else.");
+            "'.hash' on a fixed array calls core's generic 'fn arrayHash', with a body, and this declaration says something else.");
         return;
     }
     arrayHashCore = fndcl;
@@ -647,6 +647,19 @@ void arrayHashDclNameRes(FnDclNode *fndcl) {
 
 FnDclNode *arrayHashFn(void) {
     return arrayHashCore;
+}
+
+// Core's Hash trait, found in the module that holds 'mem'
+StructNode *arrayHashTrait(void) {
+    if (arrayHashCore == NULL)
+        return NULL;
+    INode *owner = arrayHashCore->dclinfo.owner;
+    if (owner && owner->tag == StructTag)
+        owner = ((StructNode *)owner)->dclinfo.owner;
+    if (owner == NULL || owner->tag != ModuleTag)
+        return NULL;
+    INode *trait = namespaceFind(&((ModuleNode *)owner)->namespace, hashTraitName);
+    return coreIsHashTrait(trait) ? (StructNode *)trait : NULL;
 }
 
 // Core's 'MemRegion', the header every region at run time begins with and the type

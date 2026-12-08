@@ -21,6 +21,12 @@ enum Payload is Eq, Hash {
   Four(Array[u32, 4]);
 }
 
+// A 'hash' written by hand may say what a derived one does
+struct Hand is Eq, Hash {
+  pub a: Array[u32, 4];
+  pub fn hash(self: &, h: &mut Hasher) { self.a.hash(h); }
+}
+
 fn hashOf[K: Hash](k: &K) u64 {
   var h = Hasher.withSeed(1u64);
   k.hash(&mut h);
@@ -90,4 +96,17 @@ fn main() {
   yes("payload differs", p != p3);
   yes("payload hashes", hashOf(&p) == hashOf(&p2));
   yes("payload differs in hash", hashOf(&p) != hashOf(&p3));
+
+  let w = Hand([1u32, 2u32, 3u32, 4u32]);
+  yes("hand-written hash of a field", hashOf(&w) == words(1u32, 2u32, 3u32, 4u32));
+
+  // and so may any other body, of a local array, a nested one or a borrow
+  let local: Array[Array[u32, 2], 2] = [[1u32, 2u32], [3u32, 4u32]];
+  var h = Hasher.withSeed(1u64);
+  local.hash(&mut h);
+  yes("hash of a local array", h.finish() == words(1u32, 2u32, 3u32, 4u32));
+  let lent = &local;
+  var h2 = Hasher.withSeed(1u64);
+  lent.hash(&mut h2);
+  yes("hash through a borrow", h2.finish() == words(1u32, 2u32, 3u32, 4u32));
 }

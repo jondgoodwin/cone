@@ -1485,9 +1485,10 @@ too. What the compiler adds:
   that is not `Hash` — a struct that does not declare or fit it, a reference or
   slice, a tuple, a pointer, an enum that does not declare `Hash` — is
   `ErrorHashField`. A fixed array is asked what it holds, through any depth of
-  arrays: in a supplied body (`FlagDerivedBody`) its `.hash(h)` is lowered to
-  core's `mem.arrayHash` (`fnCallLowerArrayHash`), which feeds each element in
-  order. An array has no `hash` a program can call, and is not `Hash` to a bound. An enum that declares `Hash` is accepted as a field, and the
+  arrays: `.hash(h)` on an array whose elements are `Hash`, in any body, is
+  lowered to core's `mem.arrayHash` (`fnCallLowerArrayHash`), which feeds each
+  element in order. An array is still not `Hash` to a bound. An enum that
+  declares `Hash` is accepted as a field, and the
   supplied `self.field.hash(h)` calls its own `hash`. (Until row 671 every enum
   field was refused, from when no enum could be `Hash`; an enum also carries the
   trait flag, which the old test excluded.) A refused

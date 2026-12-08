@@ -3083,24 +3083,28 @@ static void fnCallLowerTupleCompare(TypeCheckState *pstate, FnCallNode *node) {
     fnCallFinalizeArgs(pstate, node);
 }
 
-// '.hash(h)' on a fixed array, in a 'hash' the compiler supplied (FlagDerivedBody):
-// core's 'mem.arrayHash' (arrayHashFn), instantiated at the array type and the
-// element it holds through any depth of arrays. An array has no 'hash' a program
-// can call. Answers 0, changing nothing, where this is not such a call.
+// '.hash(h)' on a fixed array whose elements are Hash, through any depth of arrays:
+// core's 'mem.arrayHash' (arrayHashFn), instantiated at the array type and that
+// element. Answers 0, changing nothing, where this is not such a call.
 static int fnCallLowerArrayHash(TypeCheckState *pstate, FnCallNode *node) {
-    if (pstate->fn == NULL || !(pstate->fn->flags & FlagDerivedBody)
-        || node->methfld == NULL || !isNameUseNode(node->methfld)
+    if (node->methfld == NULL || !isNameUseNode(node->methfld)
         || ((NameUseNode*)node->methfld)->namesym != hashName
-        || node->args == NULL || node->args->used != 1 || arrayHashFn() == NULL)
+        || node->args == NULL || node->args->used != 1 || arrayHashTrait() == NULL)
         return 0;
     INode *arraytype = iexpGetTypeDcl(node->objfn);
-    if (arraytype->tag == RefTag)
+    if (arraytype->tag == RefTag) {
+        // Nothing is reached through a key: the dispatch refuses it
+        if (lifeIsKey(arraytype))
+            return 0;
         arraytype = itypeGetTypeDcl(((RefNode*)arraytype)->vtexp);
+    }
     if (arraytype->tag != ArrayTag)
         return 0;
     INode *elemtype = arrayElemType(arraytype);
     while (itypeGetTypeDcl(elemtype)->tag == ArrayTag)
         elemtype = arrayElemType(itypeGetTypeDcl(elemtype));
+    if (!genericTypeIs(elemtype, arrayHashTrait()))
+        return 0;
     Nodes *typeargs = newNodes(2);
     nodesAdd(&typeargs, arraytype);
     nodesAdd(&typeargs, elemtype);

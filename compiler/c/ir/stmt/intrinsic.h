@@ -362,9 +362,10 @@ FnDclNode *tupleEqFn(uint32_t arity);
 FnDclNode *sliceEqFn(void);
 
 // Likewise core's generic 'mem.arrayHash[A, T](a: &A, h: &mut Hasher)', which a
-// supplied 'hash' calls on a fixed array (fnCallLowerArrayHash)
+// '.hash(h)' on a fixed array calls (fnCallLowerArrayHash), and core's Hash trait
 void arrayHashDclNameRes(FnDclNode *fndcl);
 FnDclNode *arrayHashFn(void);
+StructNode *arrayHashTrait(void);
 
 // Core's MemRegion struct, known by its name and its package: a CarriesRegion
 // type holds a '*MemRegion'

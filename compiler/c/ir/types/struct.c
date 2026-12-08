@@ -4640,8 +4640,6 @@ static void structHashCheck(StructNode *node) {
     BlockNode *block = newBlockNode();
     inodeLexCopy((INode*)block, (INode*)node);
     hashfn->value = (INode*)block;
-    // Marked, so that the '.hash' of an array field is lowered (fnCallLowerArrayHash)
-    hashfn->flags |= FlagDerivedBody;
     if (refused)
         return;
     FnSigNode *sig = (FnSigNode*)hashfn->vtype;
