@@ -46,15 +46,15 @@ import render use *;
 
 struct Rng {
   s: u64;
-  fn next(self: &mut) u64 {
+  fn next(self: &uni) u64 {
     s = s ^ (s >> 12u64);
     s = s ^ (s << 25u64);
     s = s ^ (s >> 27u64);
     s * 2685821657736338717u64
   }
   // A float in [0, 1)
-  fn unit(self: &mut) f32 { f32.from(next() >> 40u64) / 16777216. }
-  fn range(self: &mut, lo: f32, hi: f32) f32 { lo + (hi - lo) * unit() }
+  fn unit(self: &uni) f32 { f32.from(next() >> 40u64) / 16777216. }
+  fn range(self: &uni, lo: f32, hi: f32) f32 { lo + (hi - lo) * unit() }
 }
 
 fn v3(x: f32, y: f32, z: f32) Vec3 { Vec3(x, y, z) }
@@ -168,7 +168,7 @@ fn rangeChecks() {
 
 // ---- 4. Culling against brute force ----
 
-fn randomModel(rng: &mut Rng, world: f32) Mat4 {
+fn randomModel(rng: &uni Rng, world: f32) Mat4 {
   let p = v3(rng.range(-world, world), rng.range(-world * 0.2, world * 0.2), rng.range(-world, world));
   let axis = v3(rng.range(-1., 1.), rng.range(-1., 1.), rng.range(0.1, 1.)).normalize();
   let q = Quat.angleAxis(rng.range(0., 6.28), axis);
@@ -176,7 +176,7 @@ fn randomModel(rng: &mut Rng, world: f32) Mat4 {
   Mat4.fromTrs(p, q, v3(s, s * rng.range(0.5, 2.), s))
 }
 
-fn randomCamera(rng: &mut Rng, world: f32) Camera {
+fn randomCamera(rng: &uni Rng, world: f32) Camera {
   var cam = Camera.make();
   cam.fov = radians(rng.range(20., 110.));
   cam.near = rng.range(0.1, 2.);
@@ -228,7 +228,7 @@ fn sameList(a: &List[u32], b: &List[u32]) bool {
   true
 }
 
-fn addRandom(vis: &mut Visibility, rng: &mut Rng, world: f32) SceneHandle {
+fn addRandom(vis: &uni Visibility, rng: &uni Rng, world: f32) SceneHandle {
   let model = randomModel(rng, world);
   let lh = v3(rng.range(0.3, 3.), rng.range(0.3, 6.), rng.range(0.3, 3.));
   let lc = v3(rng.range(-1., 1.), rng.range(-1., 1.), rng.range(-1., 1.));
@@ -238,7 +238,7 @@ fn addRandom(vis: &mut Visibility, rng: &mut Rng, world: f32) SceneHandle {
   h
 }
 
-fn cullRounds(vis: &mut Visibility, rng: &mut Rng, world: f32, rounds: i32, label: &Array[u8]) u32 {
+fn cullRounds(vis: &uni Visibility, rng: &uni Rng, world: f32, rounds: i32, label: &Array[u8]) u32 {
   var bad = 0u32;
   var visibleTotal = 0u32;
   var r = 0;
@@ -247,7 +247,7 @@ fn cullRounds(vis: &mut Visibility, rng: &mut Rng, world: f32, rounds: i32, labe
     let aspect = rng.range(0.6, 2.4);
     let f = Frustum.fromMatrix(cam.projectionMatrix(aspect) * cam.viewMatrix());
     var out = List[DrawItem]();
-    vis.collect(&cam, aspect, 720., &mut out);
+    vis.collect(&cam, aspect, 720., &uni out);
     let got = slotsOf(&out);
     let want = bruteForce(vis, &f, 0xFFFFFFFFu32);
     visibleTotal = visibleTotal + u32.from(want.len());
@@ -272,11 +272,11 @@ fn cullChecks() {
   var handles = List[SceneHandle]();
   var i = 0;
   while i < 3000 {
-    handles.push(addRandom(&mut vis, &mut rng, 250.));
+    handles.push(addRandom(&uni vis, &uni rng, 250.));
     i = i + 1;
   }
   expectUInt(u64.from(vis.count()), 3000u64, "3000 items");
-  let seen = cullRounds(&mut vis, &mut rng, 250., 40, "the culled set equals brute force over 3000 items");
+  let seen = cullRounds(&uni vis, &uni rng, 250., 40, "the culled set equals brute force over 3000 items");
   expect(seen > 5000u32 && seen < 40u32 * 2600u32, "and the cameras saw some of them, not all");
 
   // Moves: far, by a hair (inside the fat box), and by a little
@@ -289,7 +289,7 @@ fn cullChecks() {
       var m = old;
       let kind = i % 3;
       if kind == 0 {
-        m = randomModel(&mut rng, 250.);
+        m = randomModel(&uni rng, 250.);
       } else if kind == 1 {
         m.m[12] = m.m[12] + 0.003;
       } else {
@@ -300,7 +300,7 @@ fn cullChecks() {
     }
     i = i + 1;
   }
-  cullRounds(&mut vis, &mut rng, 250., 30, "after 800 moves it still equals brute force");
+  cullRounds(&uni vis, &uni rng, 250., 30, "after 800 moves it still equals brute force");
 
   // Removals, additions into the freed slots
   var stale = List[SceneHandle]();
@@ -323,10 +323,10 @@ fn cullChecks() {
     s = s + 1usize;
   }
   expectUInt(u64.from(dead), 0u64, "a removed item's handle reaches nothing");
-  cullRounds(&mut vis, &mut rng, 250., 20, "after removals");
+  cullRounds(&uni vis, &uni rng, 250., 20, "after removals");
   i = 0;
   while i < 300 {
-    handles.push(addRandom(&mut vis, &mut rng, 250.));
+    handles.push(addRandom(&uni vis, &uni rng, 250.));
     i = i + 1;
   }
   let reused = *stale[stale.len() - 1usize];
@@ -338,7 +338,7 @@ fn cullChecks() {
   }
   expect(sameSlot, "additions take the freed slots");
   expect(!vis.alive(reused), "a freed slot reused is another generation: the old handle reaches nothing");
-  cullRounds(&mut vis, &mut rng, 250., 30, "after 300 additions");
+  cullRounds(&uni vis, &uni rng, 250., 30, "after 300 additions");
 
   // Layers
   var k2 = 0usize;
@@ -348,10 +348,10 @@ fn cullChecks() {
   }
   vis.layerMask = 2u32;
   {
-    let cam = randomCamera(&mut rng, 250.);
+    let cam = randomCamera(&uni rng, 250.);
     let f = Frustum.fromMatrix(cam.projectionMatrix(1.5) * cam.viewMatrix());
     var out = List[DrawItem]();
-    vis.collect(&cam, 1.5, 720., &mut out);
+    vis.collect(&cam, 1.5, 720., &uni out);
     let got = slotsOf(&out);
     let want = bruteForce(&vis, &f, 2u32);
     expect(sameList(&got, &want) && want.len() > 0usize, "a layer mask keeps the items it meets");
@@ -361,9 +361,9 @@ fn cullChecks() {
   // Culling off: every live item
   vis.settings.frustumCulling = false;
   {
-    let cam = randomCamera(&mut rng, 250.);
+    let cam = randomCamera(&uni rng, 250.);
     var out = List[DrawItem]();
-    vis.collect(&cam, 1.5, 720., &mut out);
+    vis.collect(&cam, 1.5, 720., &uni out);
     expectUInt(u64.from(out.len()), u64.from(vis.count()), "with culling off every live item is drawn");
     let got = slotsOf(&out);
     var ascending = true;
@@ -399,7 +399,7 @@ fn casterChecks() {
   var cam = Camera.make();
   cam.lookAt(v3(0., 0., 100.), v3(0., 0., 0.), v3(0., 1., 0.));
   var out = List[DrawItem]();
-  vis.collectCasters(&volume, &cam, 720., &mut out);
+  vis.collectCasters(&volume, &cam, 720., &uni out);
   expectUInt(u64.from(out.len()), 2u64, "the casters of a sun's window: the one towards the sun and the one inside");
   expect(out[0].model.translation().z > 400. && out[1].model.translation().z < 0., "the one 500 towards the sun is held, the one past the far plane and beside it are not");
   expectUInt(u64.from(vis.stats.casters), 2u64, "counted");
@@ -411,7 +411,7 @@ fn casterChecks() {
   many.settings.ranges = false;
   var i = 0;
   while i < 2000 {
-    let h = many.addItem(mesh(1u32), MaterialHandle.none(), randomModel(&mut rng, 60.), Color(0., 0., 0., 1.), lc, v3(rng.range(0.3, 2.), 1., 1.), 2.);
+    let h = many.addItem(mesh(1u32), MaterialHandle.none(), randomModel(&uni rng, 60.), Color(0., 0., 0., 1.), lc, v3(rng.range(0.3, 2.), 1., 1.), 2.);
     many.setTint(h, Color(f32.from(h.slot), 0., 0., 1.));
     i = i + 1;
   }
@@ -423,7 +423,7 @@ fn casterChecks() {
       * Mat4.lookAt(v3(rng.range(-20., 20.), 0., rng.range(-20., 20.)), v3(0., 0., 0.), v3(0., 1., 0.));
     let vol = casterVolume(&w);
     var got = List[DrawItem]();
-    many.collectCasters(&vol, &cam, 720., &mut got);
+    many.collectCasters(&vol, &cam, 720., &uni got);
     var want = List[u32]();
     var j = 0usize;
     while j < many.slotCount() {
@@ -478,7 +478,7 @@ fn levelChecks() {
   var out = List[DrawItem]();
 
   // 300 pixels: level 0, a first sight: not faded
-  vis.collect(&cameraAt(distanceFor(300.)), 1., 1000., &mut out);
+  vis.collect(&cameraAt(distanceFor(300.)), 1., 1000., &uni out);
   expectUInt(u64.from(out.len()), 1u64, "300 pixels: one entry");
   expectUInt(u64.from(out[0].mesh.slot.slot()), 10u64, "level 0");
   expectFloat(f64.from(out[0].fade), 0., 0.000001, "first sight: whole");
@@ -488,7 +488,7 @@ fn levelChecks() {
   var frame = 0;
   while frame < 5 {
     out.clear();
-    vis.collect(&cameraAt(distanceFor(150.)), 1., 1000., &mut out);
+    vis.collect(&cameraAt(distanceFor(150.)), 1., 1000., &uni out);
     if frame < 4 {
       expectUInt(u64.from(out.len()), 2u64, "mid-fade: two entries");
       let levels = levelsOf(&out);
@@ -507,11 +507,11 @@ fn levelChecks() {
 
   // 210: inside the hysteresis, 230: back to level 0
   out.clear();
-  vis.collect(&cameraAt(distanceFor(210.)), 1., 1000., &mut out);
+  vis.collect(&cameraAt(distanceFor(210.)), 1., 1000., &uni out);
   expectUInt(u64.from(out.len()), 1u64, "210: no change");
   expectUInt(u64.from(out[0].mesh.slot.slot()), 11u64, "210 pixels stays at level 1 (not past 220)");
   out.clear();
-  vis.collect(&cameraAt(distanceFor(230.)), 1., 1000., &mut out);
+  vis.collect(&cameraAt(distanceFor(230.)), 1., 1000., &uni out);
   expectUInt(u64.from(vis.stats.lodSwitches), 1u64, "230 switches");
   expectUInt(u64.from(out.len()), 2u64, "230 pixels begins a fade back");
   expectUInt(u64.from(out[1].mesh.slot.slot()), 10u64, "to level 0");
@@ -520,7 +520,7 @@ fn levelChecks() {
   var j = 0;
   while j < 5 {
     out.clear();
-    vis.collect(&cameraAt(distanceFor(230.)), 1., 1000., &mut out);
+    vis.collect(&cameraAt(distanceFor(230.)), 1., 1000., &uni out);
     j = j + 1;
   }
   expectUInt(u64.from(out.len()), 1u64, "the fade done");
@@ -529,12 +529,12 @@ fn levelChecks() {
     out.clear();
     var away = cameraAt(distanceFor(230.));
     away.lookAt(v3(0., 0., distanceFor(230.)), v3(0., 0., 5000.), v3(0., 1., 0.));
-    vis.collect(&away, 1., 1000., &mut out);
+    vis.collect(&away, 1., 1000., &uni out);
     j = j + 1;
   }
   expectUInt(u64.from(out.len()), 0u64, "looking away: nothing");
   out.clear();
-  vis.collect(&cameraAt(distanceFor(20.)), 1., 1000., &mut out);
+  vis.collect(&cameraAt(distanceFor(20.)), 1., 1000., &uni out);
   expectUInt(u64.from(out.len()), 1u64, "back at 20 pixels: one entry, not a fade");
   expectUInt(u64.from(out[0].mesh.slot.slot()), 12u64, "level 2");
 
@@ -542,16 +542,16 @@ fn levelChecks() {
   vis.settings.crossFade = false;
   vis.cameraBias = 0.5;
   out.clear();
-  vis.collect(&cameraAt(distanceFor(150.)), 1., 1000., &mut out);
+  vis.collect(&cameraAt(distanceFor(150.)), 1., 1000., &uni out);
   expectUInt(u64.from(out[0].mesh.slot.slot()), 12u64, "a bias of 0.5 sees 150 pixels as 75: level 2");
   vis.cameraBias = 1.;
   out.clear();
-  vis.collect(&cameraAt(distanceFor(150.)), 1., 1000., &mut out);
+  vis.collect(&cameraAt(distanceFor(150.)), 1., 1000., &uni out);
   expectUInt(u64.from(out[0].mesh.slot.slot()), 11u64, "at bias 1 it is level 1 (a pop: cross-fade off)");
   expectUInt(u64.from(out.len()), 1u64, "one entry");
   vis.settings.lod = false;
   out.clear();
-  vis.collect(&cameraAt(distanceFor(20.)), 1., 1000., &mut out);
+  vis.collect(&cameraAt(distanceFor(20.)), 1., 1000., &uni out);
   expectUInt(u64.from(out[0].mesh.slot.slot()), 10u64, "with levels off: level 0 at any size");
 }
 
@@ -563,18 +563,18 @@ fn rangeWork() {
     v3(0., 0., 0.), v3(0.6, 0.6, 0.6), 1.);
   vis.setRange(h, 10., 100., 20.);
   var out = List[DrawItem]();
-  vis.collect(&cameraAt(5.), 1., 1000., &mut out);
+  vis.collect(&cameraAt(5.), 1., 1000., &uni out);
   expectUInt(u64.from(out.len()), 0u64, "5 away: dropped");
   expectUInt(u64.from(vis.stats.rangeCulled), 1u64, "and counted");
-  vis.collect(&cameraAt(20.), 1., 1000., &mut out);
+  vis.collect(&cameraAt(20.), 1., 1000., &uni out);
   expectUInt(u64.from(out.len()), 1u64, "20 away: drawn");
   expectFloat(f64.from(out[0].fade), 0.5, 0.0001, "by half");
   out.clear();
-  vis.collect(&cameraAt(50.), 1., 1000., &mut out);
+  vis.collect(&cameraAt(50.), 1., 1000., &uni out);
   expectFloat(f64.from(out[0].fade), 0., 0.000001, "50 away: whole");
   out.clear();
   vis.settings.ranges = false;
-  vis.collect(&cameraAt(500.), 1., 1000., &mut out);
+  vis.collect(&cameraAt(500.), 1., 1000., &uni out);
   expectUInt(u64.from(out.len()), 1u64, "ranges off: drawn at 500");
 }
 

@@ -512,8 +512,14 @@
 // is backed up, so a large echo to it stalls until bodyTimeout.
 // 'req.group' is the request's cancel group, cancelled when the request is given up before its response is whole (the
 // client resets the stream, the connection ends, a 413, the server's shutdown deadline); 'handle' is also sent in it,
-// so 'actors.currentGroup()' is it. There is no request deadline: a handler that never answers holds its request until
-// the client, the connection or shutdown ends it.
+// so 'actors.currentGroup()' is it.
+// A REQUEST'S TIME LIMIT: 'cfg.requestWithin(d)', or 'routes.respond(..).requestWithin(d)' for one route (in place
+// of the server's); none by default, and then a handler that never answers holds its request until the client, the
+// connection or shutdown ends it. It runs from the request's head to the last byte of the response written. Passed
+// with no response head gone: 408, after which HTTP/1.1 closes. With one gone: HTTP/1.1 closes the connection,
+// HTTP/2 and 3 reset the stream. Either way 'req.group' is cancelled (tests/requestlimit.cone).
+// CUTTING A REQUEST OFF: 'handle' returns 'HttpResponse.abort()' (or gives it to 'reply.answer'): nothing is sent,
+// HTTP/1.1 closes, HTTP/2 and 3 reset the stream.
 // THE QUEUE ROUTE by value: 'await server.next()' gives an HttpQueuedRequest, '.request' and '.reply' (an
 // HttpReply), answered once with 'reply.answer(response)'; a reply let go unanswered answers 500, as a handler
 // that returns nothing does. Takers of 'next' wait in one line. Its body is the one the queue route gathered
@@ -562,7 +568,8 @@
 // server answer 413 itself and discard the rest. A body whose handler answers without taking it, or drops
 // it, is not delivered: its staged bytes are released and the rest is read and dropped as it arrives
 // (an HTTP/1.1 connection reads up to 256 KiB of it past the answer and is kept if the body ends inside that,
-// else it closes; an HTTP/2 or HTTP/3 stream runs on until the
+// else it closes, so a handler that gives up part way through a large upload awaits 'request.body.drain()' before
+// its answer, which then reaches a client still sending, on a connection that goes on; an HTTP/2 or HTTP/3 stream runs on until the
 // client ends it, unless the response is whole and the body is not wanted: then an HTTP/2 stream is reset with
 // NO_ERROR and an HTTP/3 client is asked to stop with STOP_SENDING H3_NO_ERROR, #1075 and #1085). A handler
 // still holding the body is unaffected on every protocol, even HTTP/1.1: its steps deliver every byte and end

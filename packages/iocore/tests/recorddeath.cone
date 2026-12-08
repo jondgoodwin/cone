@@ -41,23 +41,23 @@ var started: Atomic[u32];
 
 fn @initpure init() {started = Atomic[u32].of(0u32);}
 
-fn waitFor(lp: &mut Loop, out: &mut List[Completion], n: usize) {
+fn waitFor(lp: &uni Loop, out: &uni List[Completion], n: usize) {
   let limit = Instant.now() + Duration.fromSeconds(5i64);
   while out.len() < n && Instant.now() < limit {
     lp.poll(limit, out);
   }
 }
 
-fn waitDone(lp: &mut Loop, got: &mut List[*OpCore], n: usize) {
+fn waitDone(lp: &uni Loop, got: &uni List[*OpCore], n: usize) {
   let limit = Instant.now() + Duration.fromSeconds(5i64);
   var out = List[Completion]();
   while got.len() < n && Instant.now() < limit {
-    lp.poll(limit, &mut out);
+    lp.poll(limit, &uni out);
     lp.takeDone(got);
   }
 }
 
-fn pair(lp: &mut Loop) Handle, Handle {
+fn pair(lp: &uni Loop) Handle, Handle {
   let listener = lp.mustListen(SocketAddr.localhost(0u16));
   var port = 0u16;
   match lp.localAddr(listener) {
@@ -67,7 +67,7 @@ fn pair(lp: &mut Loop) Handle, Handle {
   lp.submit(Op.Accept(listener), Target.Here(9001u64));
   lp.submit(Op.Connect(SocketAddr.localhost(port)), Target.Here(9002u64));
   var out = List[Completion]();
-  waitFor(lp, &mut out, 2usize);
+  waitFor(lp, &uni out, 2usize);
   var a = Handle.none();
   var b = Handle.none();
   var k = 0usize;
@@ -104,7 +104,7 @@ fn main() i32 {
       var lp = Loop.mustMake();
       var a = Handle.none();
       var b = Handle.none();
-      a, b = pair(&mut lp);
+      a, b = pair(&uni lp);
       // The bad case first: answered early (Windows), left by its asker
       lp.setGrace(Duration.fromNanos(0i64));
       let e = pool.take(Ask(2u64, Mark(count)));
@@ -114,7 +114,7 @@ fn main() i32 {
       (*e).core.deadline = Instant.now() + Duration.fromMillis(10i64);
       lp.start(e as *OpCore);
       var got = List[*OpCore]();
-      waitDone(&mut lp, &mut got, 1usize);
+      waitDone(&uni lp, &uni got, 1usize);
       requireUInt(u64.from(got.len()), 1u64, "the deadline answered");
       expectBool((*got[0usize] as &OpCore).isEarly(), #if #os == .windows {true} #else {false},"early on Windows, left to the kernel");
       if !(*got[0usize] as &OpCore).isEarly() {
@@ -159,7 +159,7 @@ fn main() i32 {
       // One answered, left on the done list: a send, on a pair of its own
       var c = Handle.none();
       var d = Handle.none();
-      c, d = pair(&mut lp);
+      c, d = pair(&uni lp);
       let s = pool.take(Ask(7u64, Mark(count)));
       (*s).core.kind = diag.kindSend;
       (*s).core.handle = c;
@@ -168,7 +168,7 @@ fn main() i32 {
       (*s).core.buf = Some[IoBuf](hi);
       lp.start(s as *OpCore);
       var out = List[Completion]();
-      lp.poll(Instant.now() + Duration.fromMillis(50i64), &mut out);
+      lp.poll(Instant.now() + Duration.fromMillis(50i64), &uni out);
       expectUInt(u64.from(out.len()), 0u64, "nothing of the old API's");
       expectUInt(lp.inFlight(), 4u64, "four in flight: the receive, the timer, the two jobs");
       expectUInt(u64.from(pool.inUse()), 7u64 - askerDissolved, "every record taken");

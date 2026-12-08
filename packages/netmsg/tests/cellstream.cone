@@ -21,7 +21,7 @@ fn fz(b: &Array[u8]) Bytes {copyPacket(b).freeze()}
 
 fn text(s: &str) List[u8] {
   var d = List[u8]();
-  putBytes(&mut d, s);
+  putBytes(&uni d, s);
   d
 }
 
@@ -42,7 +42,7 @@ struct Heard {
   pub reliable: u64;
 }
 
-fn absorb(evs: &mut List[CoreEvent], h: &mut Heard) {
+fn absorb(evs: &uni List[CoreEvent], h: &uni Heard) {
   each e in evs.drain() {
     match e {
       case let Reliable(r) { h.reliable = h.reliable + 1u64; }
@@ -65,12 +65,12 @@ fn absorb(evs: &mut List[CoreEvent], h: &mut Heard) {
   }
 }
 
-fn go(p: &mut SimPair, clock: &mut Clock, ms: i64, h: &mut Heard) {
+fn go(p: &uni SimPair, clock: &uni Clock, ms: i64, h: &uni Heard) {
   var i = 0i64;
   while i < ms {
     clock.advance(Duration.fromMillis(1i64));
     p.step(clock.now());
-    absorb(&mut p.eventsB, h);
+    absorb(&uni p.eventsB, h);
     p.eventsA.clear();
     i = i + 1i64;
   }
@@ -100,35 +100,35 @@ fn main() i32 {
   var r: LatestReader;
   w, r = latestCell(64usize);
   expect(p.a.bindLatest(4u16, r, 1u32), "a stream is bound to a cell");
-  go(&mut p, &mut clock, 300i64, &mut h);
+  go(&uni p, &uni clock, 300i64, &uni h);
   expectUInt(u64.from(h.vals.len()), 0u64, "a cell never written sends nothing");
 
   // The newest value of a cell goes, once
   w.put(text("v1").view());
-  go(&mut p, &mut clock, 100i64, &mut h);
+  go(&uni p, &uni clock, 100i64, &uni h);
   expectUInt(u64.from(h.vals.len()), 1u64, "a value put is sent");
   expectStr(h.vals[0usize].view(), "4:v1", "on the bound stream, as put");
-  go(&mut p, &mut clock, 300i64, &mut h);
+  go(&uni p, &uni clock, 300i64, &uni h);
   expectUInt(u64.from(h.vals.len()), 1u64, "and not sent again though the slots go on");
 
   // Two puts between packets: only the newer is sent, and one version is counted skipped
   w.put(text("v2").view());
   w.put(text("v3").view());
-  go(&mut p, &mut clock, 100i64, &mut h);
+  go(&uni p, &uni clock, 100i64, &uni h);
   expectUInt(u64.from(h.vals.len()), 2u64, "two puts between two packets send one value");
   expectStr(h.vals[1usize].view(), "4:v3", "the newer");
   expectUInt(p.a.stats().cellSkipped, 1u64, "the one between is counted skipped");
   expectUInt(p.a.stats().latestSent, 2u64, "two values sent in all");
   expectUInt(p.a.stats().cellNoRoom, 0u64, "with room for all of them nothing is left out");
-  go(&mut p, &mut clock, 200i64, &mut h);
+  go(&uni p, &uni clock, 200i64, &uni h);
   expectUInt(u64.from(h.vals.len()), 2u64, "nothing more without a put");
 
   // A sendLatest on a bound stream sends that value, and the cell goes on after
   p.a.sendLatest(4u16, fz("hand"));
-  go(&mut p, &mut clock, 100i64, &mut h);
+  go(&uni p, &uni clock, 100i64, &uni h);
   expectStr(h.vals[2usize].view(), "4:hand", "a value sent by sendLatest on a bound stream goes");
   w.put(text("v4").view());
-  go(&mut p, &mut clock, 100i64, &mut h);
+  go(&uni p, &uni clock, 100i64, &uni h);
   expectStr(h.vals[3usize].view(), "4:v4", "and the cell's next value after it");
   expectUInt(u64.from(h.vals.len()), 4u64, "the cell's v3 was not sent again");
   expectUInt(p.b.stats().latestStale, 0u64, "every value had a newer sequence than the one before");
@@ -147,10 +147,10 @@ fn main() i32 {
   while i < 220u32 {
     w1.put(filled(700usize, 1u8).view());
     p.a.sendLatest(2u16, fz(filled(700usize, 2u8).view()));
-    go(&mut p, &mut clock, 34i64, &mut h);
+    go(&uni p, &uni clock, 34i64, &uni h);
     i = i + 1u32;
   }
-  go(&mut p, &mut clock, 1i64, &mut h);
+  go(&uni p, &uni clock, 1i64, &uni h);
   cellsSent = countOf(&h, "1:");
   plainSent = countOf(&h, "2:");
   // A packet holds one of the two, and packets go one in 33.3 ms (the bucket's two tokens may add one or two)
@@ -168,13 +168,13 @@ fn main() i32 {
   // A value that does not fit what a reliable message left of the packet is not
   // lost: it waits for the next packet and arrives whole
   h.vals.clear();
-  go(&mut p, &mut clock, 300i64, &mut h);
+  go(&uni p, &uni clock, 300i64, &uni h);
   h.vals.clear();
   let skippedBefore = p.a.stats().cellSkipped;
   let noRoomBefore = p.a.stats().cellNoRoom;
   w1.put(filled(700usize, 3u8).view());
   p.a.sendReliable(fz(filled(700usize, 9u8).view()));
-  go(&mut p, &mut clock, 150i64, &mut h);
+  go(&uni p, &uni clock, 150i64, &uni h);
   expect(h.reliable > 0u64, "the reliable message arrived");
   expectUInt(countOf(&h, "1:"), 1u64, "the value that did not fit beside it came in a later packet");
   expectStr(h.vals[0usize].view(), "1:700/3", "whole");

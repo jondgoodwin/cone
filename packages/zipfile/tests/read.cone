@@ -77,13 +77,13 @@ fn expectData(ar: &Archive, data: &Array[u8], name: &str, want: &Array[u8]) {
 }
 
 // The whole entry through an EntryReader, 'piece' bytes a pull
-fn streamAll(ar: &Archive, data: &Array[u8], i: usize, piece: usize, pulls: &mut usize) Result[List[u8], ZipError] {
+fn streamAll(ar: &Archive, data: &Array[u8], i: usize, piece: usize, pulls: &uni usize) Result[List[u8], ZipError] {
   var r = ar.reader(data, i)?;
   var all = List[u8]();
   var chunk = IoBuf(65536usize);
   while true {
     chunk.clear();
-    let s = r.pull(data, &mut chunk, piece);
+    let s = r.pull(data, &uni chunk, piece);
     *pulls += 1usize;
     if chunk.len() > piece { expect(false, "a pull gave more than it was allowed"); }
     all.appendSlice(chunk.view());
@@ -145,7 +145,7 @@ fn main() i32 {
       var k = 0usize;
       while k < 5usize {
         var pulls = 0usize;
-        match streamAll(&ar, basic.view(), 1usize, sizes[k], &mut pulls) {
+        match streamAll(&ar, basic.view(), 1usize, sizes[k], &uni pulls) {
           case let Ok(got) {
             expect(got.view() == want.view(), labelled("streamed lorem.txt, a piece of", "n").view());
             let expectPulls = (16090usize + sizes[k] - 1usize) / sizes[k];
@@ -156,7 +156,7 @@ fn main() i32 {
         k += 1usize;
       }
       var pulls2 = 0usize;
-      match streamAll(&ar, basic.view(), 3usize, 100usize, &mut pulls2) {
+      match streamAll(&ar, basic.view(), 3usize, 100usize, &uni pulls2) {
         case let Ok(got) {
           let p = pattern();
           expect(got.view() == p.view(), "streamed pattern.bin (stored), 100 bytes a pull");
@@ -165,7 +165,7 @@ fn main() i32 {
         case let Err(e) { expect(false, why("streamed pattern.bin", &e).view()); }
       }
       var pulls3 = 0usize;
-      match streamAll(&ar, basic.view(), 2usize, 10usize, &mut pulls3) {
+      match streamAll(&ar, basic.view(), 2usize, 10usize, &uni pulls3) {
         case let Ok(got) { expectInt(i64.from(got.len()), 0i64, "streamed empty entry: no bytes"); }
         case let Err(e) { expect(false, why("streamed empty entry", &e).view()); }
       }
@@ -174,12 +174,12 @@ fn main() i32 {
       match ar.reader(basic.view(), 0usize) {
         case var Ok(r) {
           var chunk = IoBuf(4096usize);
-          var s = r.pull(basic.view(), &mut chunk, 0usize);
-          while s == Status.MoreOutput { s = r.pull(basic.view(), &mut chunk, 0usize); }
+          var s = r.pull(basic.view(), &uni chunk, 0usize);
+          while s == Status.MoreOutput { s = r.pull(basic.view(), &uni chunk, 0usize); }
           expect(s == Status.Done, "a pull of 0 bytes is treated as 1");
           expectUInt(r.delivered(), 12u64, "delivered counts the bytes");
           expectStr(r.name(), "hello.txt", "reader name");
-          expect(r.pull(basic.view(), &mut chunk, 5usize) == Status.Done, "a finished reader stays Done");
+          expect(r.pull(basic.view(), &uni chunk, 5usize) == Status.Done, "a finished reader stays Done");
         }
         case let Err(e) { expect(false, "reader opens"); }
       }
@@ -189,10 +189,11 @@ fn main() i32 {
         case var Ok(r) {
           var none = IoBuf(4096usize);
           none.setLen(none.capacity());
-          expect(r.pull(basic.view(), &mut none, 100usize) == Status.MoreOutput, "a buffer with no room is given nothing");
+          expect(r.pull(basic.view(), &uni none, 100usize) == Status.MoreOutput, "a buffer with no room is given nothing");
           expectUInt(r.delivered(), 0u64, "nothing delivered into no room");
           var chunk = IoBuf(4096usize);
-          let s = r.pull(basic.view(), &mut chunk, chunk.room());
+          let room2 = chunk.room();
+          let s = r.pull(basic.view(), &uni chunk, room2);
           expect(s == Status.Done, "a pull of the room finishes a small entry");
           expect(chunk.view() == "Hello, zip!\n", "the direct pull's bytes");
         }
@@ -256,7 +257,7 @@ fn main() i32 {
       expect((ar.entry(4usize).flags & 0x800u16) != 0u16, "py-stream: UTF-8 flag too");
       checkContents(&ar, stream.view(), "py-stream");
       var pulls = 0usize;
-      match streamAll(&ar, stream.view(), 1usize, 333usize, &mut pulls) {
+      match streamAll(&ar, stream.view(), 1usize, 333usize, &uni pulls) {
         case let Ok(got) { let l = lorem(); expect(got.view() == l.view(), "py-stream: streamed lorem.txt"); }
         case let Err(e) { expect(false, why("py-stream: streamed lorem.txt", &e).view()); }
       }
@@ -339,7 +340,7 @@ fn main() i32 {
       expectData(&ar, wtar.view(), "dir/sub/lorem.txt", wl.view());
       expectData(&ar, wtar.view(), "dir/empty.txt", "");
       var pulls = 0usize;
-      match streamAll(&ar, wtar.view(), 4usize, 1000usize, &mut pulls) {
+      match streamAll(&ar, wtar.view(), 4usize, 1000usize, &uni pulls) {
         case let Ok(got) { expect(got.view() == wl.view(), "win-tar: streamed lorem.txt"); }
         case let Err(e) { expect(false, why("win-tar: streamed lorem.txt", &e).view()); }
       }

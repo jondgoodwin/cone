@@ -60,11 +60,11 @@ fn openPort() usize {
 
 // Take the port's next completion, if one comes within ms, and give it to the
 // table; true if one came. What it answers is appended to out
-fn pollPort(port: usize, sh: &Shared, ms: u32, out: &mut List[*OpCore]) bool {
+fn pollPort(port: usize, sh: &Shared, ms: u32, out: &uni List[*OpCore]) bool {
   var bytes = 0u32;
   var key = 0usize;
   var ovp = 0usize;
-  GetQueuedCompletionStatus(port, &mut bytes as *u32, &mut key as *usize, &mut ovp as *usize, ms);
+  GetQueuedCompletionStatus(port, &uni bytes as *u32, &uni key as *usize, &uni ovp as *usize, ms);
   if ovp == 0usize {return false;}
   sh.udpCompleted(ovp as *OpCore, bytes, out);
   true
@@ -72,12 +72,12 @@ fn pollPort(port: usize, sh: &Shared, ms: u32, out: &mut List[*OpCore]) bool {
 
 // Until out holds n records, taking the port's completions (and the Loop's own
 // answers); ms at most
-fn waitFor(lp: &mut Loop, port: usize, sh: &Shared, out: &mut List[*OpCore], n: usize, ms: i64) {
+fn waitFor(lp: &uni Loop, port: usize, sh: &Shared, out: &uni List[*OpCore], n: usize, ms: i64) {
   let limit = Instant.now() + Duration.fromMillis(ms);
   var comps = List[Completion]();
   while out.len() < n && Instant.now() < limit {
     pollPort(port, sh, 2u32, out);
-    lp.poll(Instant.now() + Duration.fromMillis(1i64), &mut comps);
+    lp.poll(Instant.now() + Duration.fromMillis(1i64), &uni comps);
     lp.takeDone(out);
     comps.clear();
   }
@@ -85,7 +85,7 @@ fn waitFor(lp: &mut Loop, port: usize, sh: &Shared, out: &mut List[*OpCore], n: 
 
 fn at(l: &List[*OpCore], k: usize) *OpCore {*l[k]}
 
-fn portOf(lp: &mut Loop, h: Handle) u16 {
+fn portOf(lp: &uni Loop, h: Handle) u16 {
   match lp.localAddr(h) {
     case let Ok(x) {x.port()}
     case let Err(e) {0u16}
@@ -169,8 +169,8 @@ fn main() i32 {
   var out = List[*OpCore]();
   let rx = lp.mustBindUdp(SocketAddr.localhost(0u16));
   let tx = lp.mustBindUdp(SocketAddr.localhost(0u16));
-  let rxPort = portOf(&mut lp, rx);
-  let txPort = portOf(&mut lp, tx);
+  let rxPort = portOf(&uni lp, rx);
+  let txPort = portOf(&uni lp, tx);
   expect(rxPort != 0u16 && txPort != 0u16, "two sockets, two ports");
 
   // 1. Listing first, then the datagram
@@ -179,7 +179,7 @@ fn main() i32 {
     expectUInt(u64.from(startShared(&sh, rx, r, true)), u64.from(issueStarted), "1: a receive that finds nothing is started, and left for 'listStarted'");
     expectUInt(u64.from(sh.listStarted(r)), u64.from(issuePending), "1: 'listStarted' lists it");
     sendOne(&sh, &pool, tx, rxPort, "hello");
-    waitFor(&mut lp, port, &sh, &mut out, 1usize, 2000i64);
+    waitFor(&uni lp, port, &sh, &uni out, 1usize, 2000i64);
     expectUInt(u64.from(out.len()), 1u64, "1: the datagram answers it, once");
     expect(out.len() == 1usize && at(&out, 0usize) as usize == r as usize, "1: the record that waited");
     expect((r as &OpCore).isDone(), "1: Done");
@@ -196,17 +196,17 @@ fn main() i32 {
     let id = (r as &OpCore).id();
     expectUInt(u64.from(startShared(&sh, rx, r, true)), u64.from(issueStarted), "2: a receive is started");
     sendOne(&sh, &pool, tx, rxPort, "world");
-    expect(pollPort(port, &sh, 2000u32, &mut out), "2: its completion is taken before it is listed");
+    expect(pollPort(port, &sh, 2000u32, &uni out), "2: its completion is taken before it is listed");
     expectUInt(u64.from(out.len()), 0u64, "2: the completion answers nothing: the record is not its to answer");
-    expect(!sh.endWaiting(rx, r, id, diag.outcomeCancelled, &mut out), "2: and a cancel finds nothing listed");
+    expect(!sh.endWaiting(rx, r, id, diag.outcomeCancelled, &uni out), "2: and a cancel finds nothing listed");
     expectUInt(u64.from(out.len()), 0u64, "2: it answers nothing either");
     expectUInt(u64.from(sh.listStarted(r)), u64.from(issueDone), "2: 'listStarted' answers it from what the completion stored");
     expect((r as &OpCore).isDone(), "2: Done");
     expectUInt(u64.from((r as &OpCore).count()), 5u64, "2: five bytes");
     expectUInt(u64.from((r as &OpCore).peer().port()), u64.from(txPort), "2: from the sender");
-    expect(!sh.endWaiting(rx, r, id, diag.outcomeCancelled, &mut out), "2: it is not listed: a cancel finds it answered");
+    expect(!sh.endWaiting(rx, r, id, diag.outcomeCancelled, &uni out), "2: it is not listed: a cancel finds it answered");
     expectUInt(u64.from(out.len()), 0u64, "2: nothing more answers it");
-    waitFor(&mut lp, port, &sh, &mut out, 1usize, 50i64);
+    waitFor(&uni lp, port, &sh, &uni out, 1usize, 50i64);
     expectUInt(u64.from(out.len()), 0u64, "2: no second completion answers it");
     let g = gone(&pool, r);
     expectUInt(u64.from(g.bytes), 5u64, "2: five bytes in the buffer");
@@ -218,8 +218,8 @@ fn main() i32 {
     let id = (r as &OpCore).id();
     expectUInt(u64.from(startShared(&sh, rx, r, true)), u64.from(issueStarted), "3: a receive is started");
     expectUInt(u64.from(sh.listStarted(r)), u64.from(issuePending), "3: and listed");
-    expect(sh.endWaiting(rx, r, id, diag.outcomeCancelled, &mut out), "3: a cancel after the listing finds it");
-    waitFor(&mut lp, port, &sh, &mut out, 1usize, 2000i64);
+    expect(sh.endWaiting(rx, r, id, diag.outcomeCancelled, &uni out), "3: a cancel after the listing finds it");
+    waitFor(&uni lp, port, &sh, &uni out, 1usize, 2000i64);
     expectUInt(u64.from(out.len()), 1u64, "3: answered once");
     if out.len() != 1usize {return done();}
     expectUInt(u64.from((r as &OpCore).status), u64.from(diag.outcomeCancelled), "3: Cancelled");
@@ -234,9 +234,9 @@ fn main() i32 {
     let id2 = (r2 as &OpCore).id();
     expectUInt(u64.from(startShared(&sh, rx, r2, true)), u64.from(issueStarted), "3: a receive of a group is started");
     grp.cancel();
-    expect(!sh.endWaiting(rx, r2, id2, diag.outcomeCancelled, &mut out), "3: the cancel in the gap finds nothing listed");
+    expect(!sh.endWaiting(rx, r2, id2, diag.outcomeCancelled, &uni out), "3: the cancel in the gap finds nothing listed");
     expectUInt(u64.from(sh.listStarted(r2)), u64.from(issuePending), "3: listed");
-    waitFor(&mut lp, port, &sh, &mut out, 1usize, 2000i64);
+    waitFor(&uni lp, port, &sh, &uni out, 1usize, 2000i64);
     expectUInt(u64.from(out.len()), 1u64, "3: the cancel in the gap is not lost: answered once");
     if out.len() != 1usize {return done();}
     expectUInt(u64.from((r2 as &OpCore).status), u64.from(diag.outcomeCancelled), "3: Cancelled");
@@ -249,7 +249,7 @@ fn main() i32 {
     expectUInt(u64.from(startShared(&sh, rx, rh, true)), u64.from(issueStarted), "3: a receive is started, for a handle's cancel");
     expectUInt(u64.from(lp.cancelHandle(rx, false)), 0u64, "3: the handle's cancel in the gap finds nothing listed");
     expectUInt(u64.from(sh.listStarted(rh)), u64.from(issuePending), "3: listed");
-    waitFor(&mut lp, port, &sh, &mut out, 1usize, 2000i64);
+    waitFor(&uni lp, port, &sh, &uni out, 1usize, 2000i64);
     expectUInt(u64.from(out.len()), 1u64, "3: the handle's cancel in the gap is not lost: answered once");
     if out.len() != 1usize {return done();}
     expectUInt(u64.from((rh as &OpCore).status), u64.from(diag.outcomeCancelled), "3: Cancelled");
@@ -261,10 +261,10 @@ fn main() i32 {
     expectUInt(u64.from(startShared(&sh, rx, rw, true)), u64.from(issueStarted), "3: a receive is started, for a write cancel");
     lp.cancelHandle(rx, true);
     expectUInt(u64.from(sh.listStarted(rw)), u64.from(issuePending), "3: listed");
-    waitFor(&mut lp, port, &sh, &mut out, 1usize, 100i64);
+    waitFor(&uni lp, port, &sh, &uni out, 1usize, 100i64);
     expectUInt(u64.from(out.len()), 0u64, "3: a write cancel in the gap leaves the receive waiting");
-    expect(sh.endWaiting(rx, rw, iw, diag.outcomeCancelled, &mut out), "3: it is still listed, and ended");
-    waitFor(&mut lp, port, &sh, &mut out, 1usize, 2000i64);
+    expect(sh.endWaiting(rx, rw, iw, diag.outcomeCancelled, &uni out), "3: it is still listed, and ended");
+    waitFor(&uni lp, port, &sh, &uni out, 1usize, 2000i64);
     expectUInt(u64.from(out.len()), 1u64, "3: and answered once");
     let gw = gone(&pool, rw);
     out.clear();
@@ -275,7 +275,7 @@ fn main() i32 {
     expectUInt(u64.from(startShared(&sh, rx, r3, true)), u64.from(issueStarted), "3: a receive with a deadline is started");
     thread.sleep(Duration.fromMillis(40i64));
     expectUInt(u64.from(sh.listStarted(r3)), u64.from(issuePending), "3: listed");
-    waitFor(&mut lp, port, &sh, &mut out, 1usize, 2000i64);
+    waitFor(&uni lp, port, &sh, &uni out, 1usize, 2000i64);
     expectUInt(u64.from(out.len()), 1u64, "3: the deadline reached in the gap is not lost: answered once");
     if out.len() != 1usize {return done();}
     expectUInt(u64.from((r3 as &OpCore).status), u64.from(diag.outcomeTimedOut), "3: TimedOut");
@@ -290,7 +290,7 @@ fn main() i32 {
     expectUInt(u64.from(startShared(&sh, z, r, true)), u64.from(issueStarted), "4: a receive is started");
     lp.close(z);
     expectUInt(u64.from(sh.listStarted(r)), u64.from(issuePending), "4: the entry is gone: 'listStarted' leaves it to the abort's completion");
-    waitFor(&mut lp, port, &sh, &mut out, 1usize, 2000i64);
+    waitFor(&uni lp, port, &sh, &uni out, 1usize, 2000i64);
     expectUInt(u64.from(out.len()), 1u64, "4: the abort answers it, once");
     expectUInt(u64.from((r as &OpCore).status), u64.from(diag.outcomeCancelled), "4: Cancelled");
     let g = gone(&pool, r);
@@ -300,12 +300,12 @@ fn main() i32 {
     let r2 = recvFromOn(&pool, z2);
     expectUInt(u64.from(startShared(&sh, z2, r2, true)), u64.from(issueStarted), "4: another receive is started");
     lp.close(z2);
-    expect(pollPort(port, &sh, 2000u32, &mut out), "4: the abort's completion comes before the record is listed");
+    expect(pollPort(port, &sh, 2000u32, &uni out), "4: the abort's completion comes before the record is listed");
     expectUInt(u64.from(out.len()), 0u64, "4: and answers nothing");
     expectUInt(u64.from(sh.listStarted(r2)), u64.from(issueDone), "4: 'listStarted' answers it from the completion");
     expectUInt(u64.from((r2 as &OpCore).status), u64.from(diag.outcomeCancelled), "4: Cancelled");
     let g2 = gone(&pool, r2);
-    waitFor(&mut lp, port, &sh, &mut out, 1usize, 50i64);
+    waitFor(&uni lp, port, &sh, &uni out, 1usize, 50i64);
     expectUInt(u64.from(out.len()), 0u64, "4: nothing answers it again");
   }
 
@@ -317,7 +317,7 @@ fn main() i32 {
     expectUInt(u64.from(startShared(&sh, tx, s, false)), u64.from(issueDone), "5: a send is started under the shared lock, and done at once");
     expectUInt(u64.from((s as &OpCore).count()), 5u64, "5: five bytes");
     let sg = gone(&pool, s);
-    waitFor(&mut lp, port, &sh, &mut out, 1usize, 2000i64);
+    waitFor(&uni lp, port, &sh, &uni out, 1usize, 2000i64);
     expectUInt(u64.from(out.len()), 1u64, "5: the receive is answered, once");
     let g = gone(&pool, r);
     out.clear();
@@ -336,12 +336,12 @@ fn main() i32 {
     expectUInt(u64.from(sh.listStarted(b)), u64.from(issuePending), "7: and listed after a");
     expectUInt(u64.from(startShared(&sh, rx, c, true)), u64.from(issueStarted), "7: c is started");
     expectUInt(u64.from(sh.listStarted(c)), u64.from(issuePending), "7: and listed after b");
-    expect(sh.endWaiting(rx, b, ib, diag.outcomeCancelled, &mut out), "7: the middle one is ended");
-    waitFor(&mut lp, port, &sh, &mut out, 1usize, 2000i64);
+    expect(sh.endWaiting(rx, b, ib, diag.outcomeCancelled, &uni out), "7: the middle one is ended");
+    waitFor(&uni lp, port, &sh, &uni out, 1usize, 2000i64);
     expect(out.len() == 1usize && at(&out, 0usize) as usize == b as usize, "7: b answered, once");
     out.clear();
-    expect(sh.endWaiting(rx, c, ic, diag.outcomeCancelled, &mut out), "7: the last one is ended");
-    waitFor(&mut lp, port, &sh, &mut out, 1usize, 2000i64);
+    expect(sh.endWaiting(rx, c, ic, diag.outcomeCancelled, &uni out), "7: the last one is ended");
+    waitFor(&uni lp, port, &sh, &uni out, 1usize, 2000i64);
     expect(out.len() == 1usize && at(&out, 0usize) as usize == c as usize, "7: c answered, once");
     out.clear();
     // Appended after a removal of the last: the list's end is the record before it
@@ -350,7 +350,7 @@ fn main() i32 {
     expectUInt(u64.from(sh.listStarted(d)), u64.from(issuePending), "7: and listed after a");
     // The handle's cancel walks the list from its front: d is there, so the end was found right
     expectUInt(u64.from(lp.cancelHandle(rx, false)), 2u64, "7: the handle's cancel reaches a and d");
-    waitFor(&mut lp, port, &sh, &mut out, 2usize, 2000i64);
+    waitFor(&uni lp, port, &sh, &uni out, 2usize, 2000i64);
     expectUInt(u64.from(out.len()), 2u64, "7: both answered, once each");
     out.clear();
     // The front taken off with another behind it: the other is the front, and the end
@@ -361,12 +361,12 @@ fn main() i32 {
     expectUInt(u64.from(sh.listStarted(e)), u64.from(issuePending), "7: and listed");
     expectUInt(u64.from(startShared(&sh, rx, f, true)), u64.from(issueStarted), "7: f is started");
     expectUInt(u64.from(sh.listStarted(f)), u64.from(issuePending), "7: and listed after e");
-    expect(sh.endWaiting(rx, e, ie, diag.outcomeCancelled, &mut out), "7: the front one is ended");
-    waitFor(&mut lp, port, &sh, &mut out, 1usize, 2000i64);
+    expect(sh.endWaiting(rx, e, ie, diag.outcomeCancelled, &uni out), "7: the front one is ended");
+    waitFor(&uni lp, port, &sh, &uni out, 1usize, 2000i64);
     expect(out.len() == 1usize && at(&out, 0usize) as usize == e as usize, "7: e answered, once");
     out.clear();
     expectUInt(u64.from(lp.cancelHandle(rx, false)), 1u64, "7: the handle's cancel reaches f alone");
-    waitFor(&mut lp, port, &sh, &mut out, 1usize, 2000i64);
+    waitFor(&uni lp, port, &sh, &uni out, 1usize, 2000i64);
     expect(out.len() == 1usize && at(&out, 0usize) as usize == f as usize, "7: f answered, once");
     out.clear();
     let ga = gone(&pool, a);
@@ -383,7 +383,7 @@ fn main() i32 {
     let r = recvFromOn(&pool, rx);
     expectUInt(u64.from(startShared(&sh, rx, r, false)), u64.from(issueStarted), "8: the shared try starts a receive, and the kernel keeps it");
     sendOne(&sh, &pool, tx, rxPort, "again");
-    expect(pollPort(port, &sh, 2000u32, &mut out), "8: its completion is taken before it is listed");
+    expect(pollPort(port, &sh, 2000u32, &uni out), "8: its completion is taken before it is listed");
     expectUInt(u64.from(out.len()), 0u64, "8: and answers nothing");
     expectUInt(u64.from(sh.listStarted(r)), u64.from(issueDone), "8: 'listStarted' answers it");
     expectUInt(u64.from((r as &OpCore).count()), 5u64, "8: five bytes");

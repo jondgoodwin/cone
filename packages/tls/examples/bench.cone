@@ -57,7 +57,7 @@ extern {
 fn privateBytes() u64 {
   #if #os == .windows {
     var c = Array[usize, 10]() <- fill 0usize;
-    let p = &mut c as *u8;
+    let p = &uni c as *u8;
     *(p as *u32) = 80u32;
     K32GetProcessMemoryInfo(GetCurrentProcess(), p, 80u32);
     u64.from(c[9usize])
@@ -168,24 +168,24 @@ fn report(label: &str, h: &Histogram) {
 // 1. In memory
 // ---------------------------------------------------------------------------
 
-fn pump(c: &mut tls.Session, s: &mut tls.Session) {
+fn pump(c: &uni tls.Session, s: &uni tls.Session) {
   var buf = Array[u8, 20000]() <- fill 0u8;
   var moved = true;
   while moved {
     moved = false;
     while c.pending() > 0usize {
-      let n = c.transmit(&mut buf[0usize ..< 20000usize]);
+      let n = c.transmit(&uni buf[0usize ..< 20000usize]);
       s.feed(&buf[0usize ..< n]);
       moved = true;
     }
     while s.pending() > 0usize {
-      let n = s.transmit(&mut buf[0usize ..< 20000usize]);
+      let n = s.transmit(&uni buf[0usize ..< 20000usize]);
       c.feed(&buf[0usize ..< n]);
       moved = true;
     }
     // The client reads, which takes TLS 1.3's tickets
     while c.canRead() {
-      if c.read(&mut buf[0usize ..< 20000usize]) == 0usize {break;}
+      if c.read(&uni buf[0usize ..< 20000usize]) == 0usize {break;}
     }
   }
 }
@@ -199,7 +199,7 @@ fn inMemory(n: u32) {
     let t0 = Instant.now();
     var c = cl.session("localhost");
     var s = srv.session();
-    pump(&mut c, &mut s);
+    pump(&uni c, &uni s);
     full.record((Instant.now() - t0).nanos());
     if !c.isOpen() {printStr("a handshake failed\n");}
     k = k + 1u32;
@@ -213,7 +213,7 @@ fn inMemory(n: u32) {
     let t0 = Instant.now();
     var c = cl.session("localhost");
     var s = srv.session();
-    pump(&mut c, &mut s);
+    pump(&uni c, &uni s);
     let took = (Instant.now() - t0).nanos();
     if c.info().resumed {resumed.record(took);} else {fresh = fresh + 1u32;}
     k = k + 1u32;
@@ -234,11 +234,11 @@ fn concurrentInMemory(n: u32) {
     let cl = makeClient(true);
     var a = cl.session("localhost");
     var sa = srv.session();
-    pump(&mut a, &mut sa);
+    pump(&uni a, &uni sa);
     let t0 = Instant.now();
     var b = cl.session("localhost");
     var sb = srv.session();
-    pump(&mut b, &mut sb);
+    pump(&uni b, &uni sb);
     second.record((Instant.now() - t0).nanos());
     if b.info().resumed {resumed = resumed + 1u32;}
     if !a.isOpen() || !b.isOpen() {printStr("a handshake failed\n");}
@@ -261,7 +261,7 @@ struct Serving {
   pub left: u64;
 }
 
-fn sendBig(drv: &mut Driver, sv: &mut Serving) {
+fn sendBig(drv: &uni Driver, sv: &uni Serving) {
   while sv.left > 0u64 {
     let n = if sv.left < u64.from(bigPiece) {usize.from(sv.left)} else {bigPiece};
     var b = IoBuf(n);
@@ -277,7 +277,7 @@ fn sendBig(drv: &mut Driver, sv: &mut Serving) {
 // A server's event: /big streams 'size' bytes; anything else is 64 bytes
 // (The event's kind, request and whether it asks for /big are lent, not the event: it is
 // in a list the driver might change, and its target a view of a String in it.)
-fn serve(drv: &mut Driver, sv: &mut Serving, kind: EventKind, req: ReqId, big: bool, size: u64) {
+fn serve(drv: &uni Driver, sv: &uni Serving, kind: EventKind, req: ReqId, big: bool, size: u64) {
   if kind == EventKind.Request {
     if big {
       drv.respond(req, ResponseHead.make(200u16), BodyLength.sized(size));
@@ -296,7 +296,7 @@ fn serve(drv: &mut Driver, sv: &mut Serving, kind: EventKind, req: ReqId, big: b
   }
 }
 
-fn listenOn(drv: &mut Driver, lp: &mut Loop, secure: bool, srv: &tls.Server) u16 {
+fn listenOn(drv: &uni Driver, lp: &uni Loop, secure: bool, srv: &tls.Server) u16 {
   var port = 0u16;
   var res = if secure {
     drv.listenWith(lp, SocketAddr.localhost(0u16), Uni[TlsMaker](TlsMaker(*srv)), Sink.Here(tokServer))
@@ -315,7 +315,7 @@ fn listenOn(drv: &mut Driver, lp: &mut Loop, secure: bool, srv: &tls.Server) u16
   port
 }
 
-fn connect(drv: &mut Driver, lp: &mut Loop, secure: bool, cl: &tls.Client, port: u16, k: u64) ConnId {
+fn connect(drv: &uni Driver, lp: &uni Loop, secure: bool, cl: &tls.Client, port: u16, k: u64) ConnId {
   if secure {
     return drv.connectWith(lp, "127.0.0.1", port, Uni[tls.Stream](cl.stream("localhost")),
       Sink.Here(tokConn + k));
@@ -332,7 +332,7 @@ fn cycles(label: &str, secure: bool, resume: bool, n: u32) {
   var drv = Driver.make(Config.make());
   let srv = makeServer();
   let cl = makeClient(resume);
-  let port = listenOn(&mut drv, &mut lp, secure, &srv);
+  let port = listenOn(&uni drv, &uni lp, secure, &srv);
   var sv = Serving(ReqId.none(), 0u64);
   var h = Histogram.make();
   var events = List[Event]();
@@ -340,16 +340,16 @@ fn cycles(label: &str, secure: bool, resume: bool, n: u32) {
   var k = 0u32;
   while k < n + 1u32 {
     let t0 = Instant.now();
-    let c = connect(&mut drv, &mut lp, secure, &cl, port, 0u64);
-    drv.request(&mut lp, c, RequestHead.get("/x", "localhost"), BodyLength(), Sink.Here(tokReq));
+    let c = connect(&uni drv, &uni lp, secure, &cl, port, 0u64);
+    drv.request(&uni lp, c, RequestHead.get("/x", "localhost"), BodyLength(), Sink.Here(tokReq));
     var going = true;
     while going {
-      drv.poll(&mut lp, forever(), &uni events);
+      drv.poll(&uni lp, forever(), &uni events);
       var j = 0usize;
       while j < events.len() {
         let e = &uni events[j];
         j = j + 1usize;
-        if e.token == tokServer {serve(&mut drv, &mut sv, e.kind, e.req, e.request.target.view() == "/big", 0u64);}
+        if e.token == tokServer {serve(&uni drv, &uni sv, e.kind, e.req, e.request.target.view() == "/big", 0u64);}
         else if e.kind == EventKind.Data {drv.release(e.req, e.buf.len());}
         else if e.token == tokReq && e.isTerminal() {going = false;}
       }
@@ -357,7 +357,7 @@ fn cycles(label: &str, secure: bool, resume: bool, n: u32) {
     }
     // The first, which warms the tables and the cache, is not counted
     if k > 0u32 {h.record((Instant.now() - t0).nanos());}
-    drv.abort(&mut lp, c);
+    drv.abort(&uni lp, c);
     k = k + 1u32;
   }
   report(label, &h);
@@ -366,11 +366,11 @@ fn cycles(label: &str, secure: bool, resume: bool, n: u32) {
     printUInt(tls.stats().resumed - r0);
     printStr(" sessions resumed, both sides counted)\n");
   }
-  drv.abortAll(&mut lp);
+  drv.abortAll(&uni lp);
 }
 
 // A GET on a connection, driven to its final answer
-fn getOn(drv: &mut Driver, lp: &mut Loop, sv: &mut Serving, events: &uni List[Event], c: ConnId) {
+fn getOn(drv: &uni Driver, lp: &uni Loop, sv: &uni Serving, events: &uni List[Event], c: ConnId) {
   drv.request(lp, c, RequestHead.get("/x", "localhost"), BodyLength(), Sink.Here(tokReq));
   var going = true;
   while going {
@@ -395,7 +395,7 @@ fn concurrentCycles(n: u32) {
   var lp = Loop.mustMake();
   var drv = Driver.make(Config.make());
   let srv = makeServer();
-  let port = listenOn(&mut drv, &mut lp, true, &srv);
+  let port = listenOn(&uni drv, &uni lp, true, &srv);
   var sv = Serving(ReqId.none(), 0u64);
   var h = Histogram.make();
   var events = List[Event]();
@@ -403,21 +403,21 @@ fn concurrentCycles(n: u32) {
   var k = 0u32;
   while k < n + 1u32 {
     let cl = makeClient(true);
-    let first = connect(&mut drv, &mut lp, true, &cl, port, 0u64);
-    getOn(&mut drv, &mut lp, &mut sv, &uni events, first);
+    let first = connect(&uni drv, &uni lp, true, &cl, port, 0u64);
+    getOn(&uni drv, &uni lp, &uni sv, &uni events, first);
     let t0 = Instant.now();
-    let c = connect(&mut drv, &mut lp, true, &cl, port, 1u64);
-    getOn(&mut drv, &mut lp, &mut sv, &uni events, c);
+    let c = connect(&uni drv, &uni lp, true, &cl, port, 1u64);
+    getOn(&uni drv, &uni lp, &uni sv, &uni events, c);
     if k > 0u32 {h.record((Instant.now() - t0).nanos());}
-    drv.abort(&mut lp, c);
-    drv.abort(&mut lp, first);
+    drv.abort(&uni lp, c);
+    drv.abort(&uni lp, first);
     k = k + 1u32;
   }
   report("connect + GET + reset, TLS, a second connection while the first is open", &h);
   printStr("  (");
   printUInt(tls.stats().resumed - r0);
   printStr(" sessions resumed, both sides counted)\n");
-  drv.abortAll(&mut lp);
+  drv.abortAll(&uni lp);
 }
 
 // ---------------------------------------------------------------------------
@@ -430,29 +430,29 @@ fn bulk(label: &str, secure: bool, size: u64) {
   var drv = Driver.make(Config.make());
   let srv = makeServer();
   let cl = makeClient(false);
-  let port = listenOn(&mut drv, &mut lp, secure, &srv);
+  let port = listenOn(&uni drv, &uni lp, secure, &srv);
   var sv = Serving(ReqId.none(), 0u64);
   var events = List[Event]();
-  let c = connect(&mut drv, &mut lp, secure, &cl, port, 0u64);
+  let c = connect(&uni drv, &uni lp, secure, &cl, port, 0u64);
   // A first GET, so the handshake is not timed
   var round = 0u32;
   var got = 0u64;
   var t0 = Instant.now();
   while round < 2u32 {
     if round == 0u32 {
-      drv.request(&mut lp, c, RequestHead.get("/x", "localhost"), BodyLength(), Sink.Here(tokReq));
+      drv.request(&uni lp, c, RequestHead.get("/x", "localhost"), BodyLength(), Sink.Here(tokReq));
     } else {
       t0 = Instant.now();
-      drv.request(&mut lp, c, RequestHead.get("/big", "localhost"), BodyLength(), Sink.Here(tokReq));
+      drv.request(&uni lp, c, RequestHead.get("/big", "localhost"), BodyLength(), Sink.Here(tokReq));
     }
     var going = true;
     while going {
-      drv.poll(&mut lp, forever(), &uni events);
+      drv.poll(&uni lp, forever(), &uni events);
       var j = 0usize;
       while j < events.len() {
         let e = &uni events[j];
         j = j + 1usize;
-        if e.token == tokServer {serve(&mut drv, &mut sv, e.kind, e.req, e.request.target.view() == "/big", size);}
+        if e.token == tokServer {serve(&uni drv, &uni sv, e.kind, e.req, e.request.target.view() == "/big", size);}
         else if e.kind == EventKind.Data {
           if round == 1u32 {got = got + u64.from(e.buf.len());}
           drv.release(e.req, e.buf.len());
@@ -471,7 +471,7 @@ fn bulk(label: &str, secure: bool, size: u64) {
   printStr(" ms, ");
   printUInt(got * 1000u64 / u64.from(ns + 1i64));
   printStr(" MB/s\n");
-  drv.abortAll(&mut lp);
+  drv.abortAll(&uni lp);
 }
 
 // ---------------------------------------------------------------------------
@@ -486,7 +486,7 @@ fn idleMemory(n: u64) {
   var drv = Driver.make(cfg);
   let srv = makeServer();
   let cl = makeClient(true);
-  let port = listenOn(&mut drv, &mut lp, true, &srv);
+  let port = listenOn(&uni drv, &uni lp, true, &srv);
   var sv = Serving(ReqId.none(), 0u64);
   var events = List[Event]();
   var round = 0u32;
@@ -506,17 +506,17 @@ fn idleMemory(n: u64) {
     while ended < want {
       if u64.from(cs.len()) < want && u64.from(cs.len()) < connected + 64u64 {
         let k = u64.from(cs.len());
-        let c = connect(&mut drv, &mut lp, true, &cl, port, k);
-        drv.request(&mut lp, c, RequestHead.get("/x", "localhost"), BodyLength(), Sink.Here(tokReq + k));
+        let c = connect(&uni drv, &uni lp, true, &cl, port, k);
+        drv.request(&uni lp, c, RequestHead.get("/x", "localhost"), BodyLength(), Sink.Here(tokReq + k));
         cs.push(c);
         continue;
       }
-      drv.poll(&mut lp, forever(), &uni events);
+      drv.poll(&uni lp, forever(), &uni events);
       var j = 0usize;
       while j < events.len() {
         let e = &uni events[j];
         j = j + 1usize;
-        if e.token == tokServer {serve(&mut drv, &mut sv, e.kind, e.req, e.request.target.view() == "/big", 0u64);}
+        if e.token == tokServer {serve(&uni drv, &uni sv, e.kind, e.req, e.request.target.view() == "/big", 0u64);}
         else if e.kind == EventKind.Data {drv.release(e.req, e.buf.len());}
         else if e.kind == EventKind.Connected {connected = connected + 1u64;}
         else if e.token >= tokReq && e.isTerminal() {ended = ended + 1u64;}
@@ -525,18 +525,18 @@ fn idleMemory(n: u64) {
     }
     let settle = Instant.now() + Duration.fromMillis(200i64);
     while Instant.now() < settle {
-      drv.poll(&mut lp, settle, &uni events);
+      drv.poll(&uni lp, settle, &uni events);
       events.clear();
     }
     if round == 0u32 {
       var k = 0usize;
       while k < cs.len() {
-        drv.abort(&mut lp, *cs[k]);
+        drv.abort(&uni lp, *cs[k]);
         k = k + 1usize;
       }
       let settle2 = Instant.now() + Duration.fromMillis(200i64);
       while Instant.now() < settle2 {
-        drv.poll(&mut lp, settle2, &uni events);
+        drv.poll(&uni lp, settle2, &uni events);
         events.clear();
       }
     }
@@ -556,7 +556,7 @@ fn idleMemory(n: u64) {
   printStr(" bytes a connection (both ends); pool buffers lent +");
   printUInt(u64.from(heldAfter - heldBefore) / 1024u64);
   printStr(" KiB\n");
-  drv.abortAll(&mut lp);
+  drv.abortAll(&uni lp);
 }
 
 // Memory per session pair in memory, idle after a handshake and a small exchange
@@ -568,16 +568,16 @@ fn sessionMemory(n: u32) {
   {
     var c = cl.session("localhost");
     var s = srv.session();
-    pump(&mut c, &mut s);
+    pump(&uni c, &uni s);
   }
   let before = privateBytes();
   var k = 0u32;
   while k < n {
     var c = cl.session("localhost");
     var s = srv.session();
-    pump(&mut c, &mut s);
+    pump(&uni c, &uni s);
     c.write("GET / HTTP/1.1\r\n\r\n");
-    pump(&mut c, &mut s);
+    pump(&uni c, &uni s);
     cs.push(c);
     ss.push(s);
     k = k + 1u32;

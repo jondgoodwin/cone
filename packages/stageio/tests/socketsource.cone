@@ -37,8 +37,8 @@ struct Seen is Sendable {
 fn socketOf(r: Result[Socket, IoError]) Socket {
   var res = r;
   var s = Socket.none();
-  match &mut res {
-    case var &mut Ok(ok) {s <-> *ok;}
+  match &uni res {
+    case var &uni Ok(ok) {s <-> *ok;}
     case is Err {}
   }
   s
@@ -199,7 +199,7 @@ async fn counted(var input: PieceGen, seen: Arc[imm, Seen]) yields fn(back: Opti
   }
 }
 
-fn portOf(rx: &mut OneshotReceiver[u16]) u16 {
+fn portOf(rx: &uni OneshotReceiver[u16]) u16 {
   match rx.recv() {
     case let Some(p) { p }
     case is None { 0u16 }
@@ -211,11 +211,11 @@ fn served(server: Server, total: usize, hold: bool) u16 {
   var rx: OneshotReceiver[u16];
   tx, rx = Oneshot[u16].make();
   server.serve(total, hold, tx);
-  portOf(&mut rx)
+  portOf(&uni rx)
 }
 
 // The answer: 1 Ok with 'want' bytes, 2 an Err holding Cancelled, 3 another Err, 0 else
-fn kind(rx: &mut OneshotReceiver[Result[u64, AnyError]], want: u64) u64 {
+fn kind(rx: &uni OneshotReceiver[Result[u64, AnyError]], want: u64) u64 {
   match rx.recv() {
     case let Some(r) {
       match r {
@@ -267,7 +267,7 @@ fn main() i32 {
     tx, rx = Oneshot[Result[u64, AnyError]].make();
     let port = served(server.clone(), 300000usize, false);
     fileSink(connectSource(SocketAddr.localhost(port)), String.from(out), tx);
-    expectUInt(kind(&mut rx, 300000u64), 1u64, "0: done says Ok with the count");
+    expectUInt(kind(&uni rx, 300000u64), 1u64, "0: done says Ok with the count");
     expect(sameBytes(out, 300000usize), "0: and the file holds the bytes");
     _ = fs.removeFile(&Path.from(out));
   }
@@ -280,10 +280,10 @@ fn main() i32 {
     var rx: OneshotReceiver[Result[u64, AnyError]];
     tx, rx = Oneshot[Result[u64, AnyError]].make();
     server.accept(String.from(out), ptx, tx);
-    let port = portOf(&mut prx);
+    let port = portOf(&uni prx);
     let dialer = Server(seen);
     dialer.dial(port, 300000usize);
-    expectUInt(kind(&mut rx, 300000u64), 1u64, "1: an accepted connection: Ok with the count");
+    expectUInt(kind(&uni rx, 300000u64), 1u64, "1: an accepted connection: Ok with the count");
     expect(sameBytes(out, 300000usize), "1: and the file holds the bytes");
     _ = fs.removeFile(&Path.from(out));
   }
@@ -296,9 +296,9 @@ fn main() i32 {
     var rx: OneshotReceiver[Result[u64, AnyError]];
     tx, rx = Oneshot[Result[u64, AnyError]].make();
     server.gone(ptx);
-    let port = portOf(&mut prx);
+    let port = portOf(&uni prx);
     fileSink(connectSource(SocketAddr.localhost(port)), String.from(out), tx);
-    expectUInt(kind(&mut rx, 0u64), 3u64, "2: a refused connect makes done say Err");
+    expectUInt(kind(&uni rx, 0u64), 3u64, "2: a refused connect makes done say Err");
     expect(!fs.exists(&Path.from(out)), "2: and no file is made");
   }
   {
@@ -315,7 +315,7 @@ fn main() i32 {
     actors.withGroup(&gc, fn() [starter] { starter.go(String.from("stageio_socket_out.tmp")); });
     expect(waitFor(&seen.bytes, 70000u64), "3: the bytes arrived");
     _ = gc.cancel();
-    expectUInt(kind(&mut rx, 0u64), 2u64, "3: cancelled, done says Err holding Cancelled");
+    expectUInt(kind(&uni rx, 0u64), 2u64, "3: cancelled, done says Err holding Cancelled");
     expect(waitFor(&seen.closes, 1u64), "3: and the server sees the connection closed");
     _ = fs.removeFile(&Path.from(out));
   }
