@@ -6,6 +6,9 @@
 // 'stuck' has one job that ends only when its group is cancelled, and one that ends by itself: with a grace of 100 ms
 // the wait answers false, after the grace, with the group cancelled for Shutdown, the cut job ended (seen by the
 // cancel) and none in flight. 'jobs' was not cancelled.
+// Last, two plain threads wait with no limit on a job that does not finish before the runtime stops: one whose Ticket
+// 'main' keeps, and one in an actor ticking for good, which the stop abandons (so none is then in flight). Both waits
+// answer false: not every job finished.
 
 mod inflight;
 
@@ -13,6 +16,7 @@ import testing use *;
 import actors use Timer, InFlight, Ticket;
 import cancelgroups use *;
 import time use Instant, Duration;
+import thread;
 
 let finished: Atomic[u32];
 let cut: Atomic[u32];
@@ -59,6 +63,11 @@ fn start(jobs: &InFlight, ticks: u32) {
   j.run(ticks, jobs.begin());
 }
 
+// A plain thread's wait with no limit: 1 if every job finished
+fn waitAll(jobs: InFlight) u32 {
+  if jobs.waitForShutdown() {1u32} else {0u32}
+}
+
 fn main() i32 {
   initAll();
   let jobs = InFlight.make();
@@ -93,6 +102,17 @@ fn main() i32 {
 
   // A tracker with nothing in flight answers at once
   expect(InFlight.make().waitForShutdownFor(Duration.fromMillis(0i64)), "empty");
-  // Stop the one that never ends, so the end's quiesce is not left to cut it
+
+  // finalAll's stop cuts what is left, 'forever' included
+  let kept = InFlight.make();
+  let ticket = kept.begin();
+  let dropped = InFlight.make();
+  start(&dropped, 0xFFFFFFFFu32);
+  let onKept = thread.start(kept, &waitAll);
+  let onDropped = thread.start(dropped, &waitAll);
+  thread.sleep(Duration.fromMillis(50i64));
+  finalAll();
+  expectUInt(u64.from(onKept.join()), 0u64, "a job still held did not finish");
+  expectUInt(u64.from(onDropped.join()), 0u64, "nor did one the stop abandoned");
   done()
 }
