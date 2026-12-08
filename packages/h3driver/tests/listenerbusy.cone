@@ -97,7 +97,9 @@ struct Rig {
   port: u16;
   half: usize;               // half the server's places, one at the least
   cls: Clients;
-  socks: List[Handle];       // the floods' and the token peer's
+  socks: List[Handle];       // the token peer's
+  flp: Loop;                 // the floods' own, so their sockets are not the server's Loop's
+  flooders: List[Handle];
   retry: IoBuf;              // what the token peer received
 }
 
@@ -117,7 +119,7 @@ fn makeRig(places: u32, hsMs: i64) Rig {
   }
   var half = usize.from(places / 2u32);
   if half == 0usize {half = 1usize;}
-  Rig(lp, server, clientDriver(true), clientDriver(false), l, port, half, Clients(), List[Handle](), IoBuf())
+  Rig(lp, server, clientDriver(true), clientDriver(false), l, port, half, Clients(), List[Handle](), Loop.mustMake(), List[Handle](), IoBuf())
 }
 
 fn clientEvents(r: &uni Rig, events: &uni List[Event]) {
@@ -238,6 +240,28 @@ fn finishRig(r: &uni Rig) {
       case is None[Handle] {}
     }
   }
+  while r.flooders.len() > 0usize {
+    match r.flooders.pop() {
+      case let Some(h) {r.flp.close(h);}
+      case is None[Handle] {}
+    }
+  }
+}
+
+// A flood's socket, on the floods' Loop
+fn bindFlooder(r: &uni Rig, at: SocketAddr, bound: &uni SocketAddr) Handle {
+  match r.flp.bindUdp(at) {
+    case let Ok(h) {
+      match r.flp.localAddr(h) {
+        case let Ok(a) {*bound = a;}
+        case let Err(e) {}
+      }
+      r.flooders.push(h);
+      return h;
+    }
+    case let Err(e) {}
+  }
+  panic("a socket could not bind")
 }
 
 // ---------------------------------------------------------------------------
@@ -286,7 +310,7 @@ fn flood(r: &uni Rig, con: &Uni[H3Connector], count: u32) usize {
     let from = SocketAddr.v4(127u8, 1u8, u8.from((i / 250u32) & 255u32), u8.from(1u32 + i % 250u32), 0u16);
     i = i + 1u32;
     var bound = from;
-    handles.push(bindPeer(r, from, &uni bound));
+    handles.push(bindFlooder(r, from, &uni bound));
     bounds.push(bound);
   }
   // a datagram from each socket in turn, 'share' times round
@@ -300,16 +324,16 @@ fn flood(r: &uni Rig, con: &Uni[H3Connector], count: u32) usize {
     };
     match client.takeDatagram(Instant.now()) {
       case var Some(b) {
-        r.lp.submit(Op.SendTo(*handles[at], to, b), Target.Here(sendTok));
+        r.flp.submit(Op.SendTo(*handles[at], to, b), Target.Here(sendTok));
         sent = sent + 1u64;
       }
       case is None[IoBuf] {}
     }
     if sent % 16u64 == 0u64 || n == sockets * share {
-      let t1 = Instant.now();
-      let until = t1 + Duration.fromMillis(500i64);
+      var done = List[Completion]();
+      r.flp.poll(Instant.now(), &mut done);
+      let until = Instant.now() + Duration.fromMillis(500i64);
       while r.server.stats().datagramsIn < base + sent && Instant.now() < until {step(r, Instant.now() + Duration.fromMillis(2i64));}
-      if (Instant.now() - t1).millis() > 100i64 && n % 400u32 == 0u32 {print <- "DBG n ", u64.from(n), " short ", base + sent - r.server.stats().datagramsIn, " ms ", (Instant.now() - t1).millis(), " live ", u64.from(r.server.live()), "\n";}
       if r.server.live() > most {most = r.server.live();}
     }
   }
@@ -322,13 +346,10 @@ fn flood(r: &uni Rig, con: &Uni[H3Connector], count: u32) usize {
 // A flood of 'count', then a real client
 fn flooded(r: &uni Rig, con: &Uni[H3Connector], count: u32) {
   let half = u64.from(r.half);
-  let t0 = Instant.now();
   let most = flood(r, con, count);
-  print <- "DBG ms ", (Instant.now() - t0).millis(), " closed ", r.server.stats().closed, "\n";
   expectUInt(u64.from(most), half,"2: forged connections never hold more than half the places");
   expectUInt(u64.from(r.server.live()), half, "2: and they hold that half");
   let s = r.server.stats();
-  print <- "DBG count ", u64.from(count), " retries ", s.retriesSent, " unrouted ", s.unrouted, " bufref ", s.bufferRefused, " out ", s.datagramsOut, " in ", s.datagramsIn, " recvFailed ", s.recvFailed, " sendFailed ", s.sendFailed, "\n";
   expectUInt(s.retriesSent, u64.from(count) - half,"2: the rest were answered with a Retry");
   expectUInt(s.refused + s.accepted, 0u64, "2: none met maxConnections, none finished a handshake");
   let began = Instant.now();
