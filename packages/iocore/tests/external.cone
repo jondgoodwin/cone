@@ -30,7 +30,7 @@ import iobuf use *;
 import iocore use *;
 import diag;
 
-fn waitFor(lp: &mut Loop, out: &mut List[Completion], n: usize) {
+fn waitFor(lp: &uni Loop, out: &uni List[Completion], n: usize) {
   let limit = Instant.now() + Duration.fromSeconds(5i64);
   while out.len() < n && Instant.now() < limit {
     lp.poll(limit, out);
@@ -79,7 +79,7 @@ fn main() i32 {
       expect(c.isLive(), "live");
       let id = c.id();
       let t = thread.start(c, &finishLater);
-      lp.poll(forever(), &mut out);
+      lp.poll(forever(), &uni out);
       expect(t.join(), "ended once; the second ending said false");
       requireUInt(u64.from(out.len()), 1u64, "the idle loop woke with the answer");
       let a = &out[0usize];
@@ -88,7 +88,7 @@ fn main() i32 {
       expect(a.isDone() && a.count() == 42usize, "Done, with the completer's count");
       expectStr(a.buf.view(), "fence 42", "and the buffer it wrote");
       out.clear();
-      lp.poll(Instant.now() + Duration.fromMillis(5i64), &mut out);
+      lp.poll(Instant.now() + Duration.fromMillis(5i64), &uni out);
       expectUInt(u64.from(out.len()), 0u64, "answered once");
     }
 
@@ -97,7 +97,7 @@ fn main() i32 {
       {
         let c = lp.external(Target.Here(2u64), IoBuf());
       }
-      waitFor(&mut lp, &mut out, 1usize);
+      waitFor(&uni lp, &uni out, 1usize);
       expectUInt(u64.from(out[0usize].status), u64.from(diag.outcomeFailed), "a dropped completer: Failed");
       expectUInt(u64.from(out[0usize].code), u64.from(IoError.aborted().code), "ERROR_OPERATION_ABORTED, ECANCELED");
       out.clear();
@@ -108,11 +108,11 @@ fn main() i32 {
       var c = lp.external(Target.Here(3u64), IoBuf(64usize));
       expect(!c.isCancelRequested(), "no cancel asked yet");
       expect(lp.cancel(c.id()), "the cancel asked");
-      lp.poll(Instant.now() + Duration.fromMillis(5i64), &mut out);
+      lp.poll(Instant.now() + Duration.fromMillis(5i64), &uni out);
       expectUInt(u64.from(out.len()), 0u64, "the answer is the completer's to give");
       expect(c.isCancelRequested(), "the completer sees it asked");
       c.cancelled();
-      waitFor(&mut lp, &mut out, 1usize);
+      waitFor(&uni lp, &uni out, 1usize);
       expectUInt(u64.from(out[0usize].status), u64.from(diag.outcomeCancelled), "Cancelled");
       expectUInt(u64.from(out[0usize].buf.capacity()), 4096u64, "with its buffer");
       out.clear();
@@ -122,14 +122,14 @@ fn main() i32 {
     {
       var c = lp.externalIn(Target.Here(4u64), IoBuf(64usize), CancelGroup.make(),
         Instant.now() + Duration.fromMillis(20i64));
-      waitFor(&mut lp, &mut out, 1usize);
+      waitFor(&uni lp, &uni out, 1usize);
       expectUInt(u64.from(out[0usize].status), u64.from(diag.outcomeTimedOut), "TimedOut");
       expectUInt(u64.from(out[0usize].buf.capacity()), 0u64, "without the buffer the completer holds");
       expect(c.isCancelRequested(), "the completer was asked to stop");
       out.clear();
       let late = lp.counters().lateReturns;
       c.done(1usize);
-      lp.poll(Instant.now() + Duration.fromMillis(10i64), &mut out);
+      lp.poll(Instant.now() + Duration.fromMillis(10i64), &uni out);
       expectUInt(u64.from(out.len()), 0u64, "its late ending answers nothing");
       expectUInt(lp.counters().lateReturns - late, 1u64, "and its buffer came back");
     }
@@ -141,7 +141,7 @@ fn main() i32 {
       var c = lp.externalIn(Target.Here(5u64), IoBuf(64usize), g, forever());
       expect(!c.isLive(), "nothing to end");
       expect(!c.done(0usize), "ending it says false");
-      lp.poll(Instant.now(), &mut out);
+      lp.poll(Instant.now(), &uni out);
       requireUInt(u64.from(out.len()), 1u64, "answered at submit");
       expectUInt(u64.from(out[0usize].status), u64.from(diag.outcomeCancelled), "Cancelled");
       expectUInt(u64.from(out[0usize].buf.capacity()), 4096u64, "with its buffer");
@@ -180,7 +180,7 @@ fn main() i32 {
       var got = 0u64;
       let limit = Instant.now() + Duration.fromSeconds(20i64);
       while got < 20000u64 && Instant.now() < limit {
-        lp.poll(limit, &mut out);
+        lp.poll(limit, &uni out);
         var k = 0usize;
         while k < out.len() {
           let s = usize.from(out[k].token);

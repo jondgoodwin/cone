@@ -88,12 +88,12 @@ fn udpRaw() usize {
   var a = In4(2u16, 0u16, 0x0100007Fu32, 0u64);
   #if #os == .windows {
     let s = socket(2i32, 2i32, 17i32);
-    bind(s, &mut a as *In4 as *u8, 16i32);
+    bind(s, &uni a as *In4 as *u8, 16i32);
     s
   } #else {
     // SOCK_DGRAM | SOCK_NONBLOCK
     let s = socket(2i32, 2i32 | 0x800i32, 0i32);
-    bind(s, &mut a as *In4 as *u8, 16u32);
+    bind(s, &uni a as *In4 as *u8, 16u32);
     usize.from(s)
   }
 }
@@ -110,35 +110,35 @@ fn portOfRaw(s: usize) u16 {
   var a = In4(0u16, 0u16, 0u32, 0u64);
   #if #os == .windows {
     var len = 16i32;
-    getsockname(s, &mut a as *In4 as *u8, &mut len);
+    getsockname(s, &uni a as *In4 as *u8, &uni len);
   } #else {
     var len = 16u32;
-    getsockname(i32.from(s), &mut a as *In4 as *u8, &mut len);
+    getsockname(i32.from(s), &uni a as *In4 as *u8, &uni len);
   }
   let p = u32.from(a.port);
   u16.from(((p & 0xFFu32) << 8u32) | (p >> 8u32))
 }
 
 // Wait up to ms for the port's next event and give it to the table
-fn pollPort(port: usize, sh: &Shared, ms: u32, out: &mut List[*OpCore]) bool {
+fn pollPort(port: usize, sh: &Shared, ms: u32, out: &uni List[*OpCore]) bool {
   #if #os == .windows {
     var bytes = 0u32;
     var key = 0usize;
     var ovp = 0usize;
-    GetQueuedCompletionStatus(port, &mut bytes as *u32, &mut key as *usize, &mut ovp as *usize, ms);
+    GetQueuedCompletionStatus(port, &uni bytes as *u32, &uni key as *usize, &uni ovp as *usize, ms);
     if ovp == 0usize {return false;}
     sh.udpCompleted(ovp as *OpCore, bytes, out);
     true
   } #else {
     var ev = Ev(0u32, 0u32, 0u32);
-    let n = epoll_wait(i32.from(port), &mut ev as *Ev, 1i32, i32.from(ms));
+    let n = epoll_wait(i32.from(port), &uni ev as *Ev, 1i32, i32.from(ms));
     if n < 1i32 {return false;}
     sh.udpReady(ev.lo, ev.hi, ev.events, out);
     true
   }
 }
 
-fn waitFor(port: usize, sh: &Shared, out: &mut List[*OpCore], n: usize) {
+fn waitFor(port: usize, sh: &Shared, out: &uni List[*OpCore], n: usize) {
   let limit = Instant.now() + Duration.fromSeconds(5i64);
   while out.len() < n && Instant.now() < limit {pollPort(port, sh, 5u32, out);}
 }
@@ -181,7 +181,7 @@ fn gone(pool: &OpPool[Ask], p: *OpCore) {
 
 // h unpublished and retired under its lock, its OS handle (raw, or 0 for
 // none) closed between: what unpublish answered is appended to out
-fn letGo(sh: &Shared, h: Handle, raw: usize, out: &mut List[*OpCore]) bool {
+fn letGo(sh: &Shared, h: Handle, raw: usize, out: &uni List[*OpCore]) bool {
   if !sh.lock(h) {return false;}
   let down = sh.unpublish(h, out);
   if raw != 0usize {closeSock(raw);}
@@ -220,7 +220,7 @@ fn drop1(w: &Work, h: Handle) bool {
   let sh = &w.sh;
   if !sh.lock(h) {return false;}
   var out = List[*OpCore]();
-  let down = sh.unpublish(h, &mut out);
+  let down = sh.unpublish(h, &uni out);
   // Given up before the index can be taken again
   mem.atomicStore[u32]((w.owners as *u32) + usize.from(h.slot()), 0u32, MemOrder.Release);
   let back = sh.retire(h);
@@ -292,8 +292,8 @@ fn main() i32 {
     expectUInt(u64.from(sh.live()), 1u64, "1: one handle");
     expect(sh.lock(a), "1: published");
     expect(!sh.retire(a), "1: a published handle is not retired");
-    expect(sh.unpublish(a, &mut out), "1: unpublished");
-    expect(!sh.unpublish(a, &mut out), "1: once");
+    expect(sh.unpublish(a, &uni out), "1: unpublished");
+    expect(!sh.unpublish(a, &uni out), "1: once");
     expect(sh.retire(a), "1: retired");
     expect(!sh.retire(a), "1: once");
     sh.unlock(a);
@@ -304,7 +304,7 @@ fn main() i32 {
     expect(b.generation() != a.generation() && b.generation() != 0u32, "1: with another generation");
     expect(refused(&sh, a), "1: the old Handle is refused while the index is another's");
     expect(!sh.retire(a), "1: and retires nothing");
-    expect(letGo(&sh, b, 0usize, &mut out), "1: let go");
+    expect(letGo(&sh, b, 0usize, &uni out), "1: let go");
     expectUInt(u64.from(out.len()), 0u64, "1: nothing waited");
   }
 
@@ -322,7 +322,7 @@ fn main() i32 {
     sh.unlock(a);
     expect(lp.close(l), "2: the Loop closes its own");
     expectUInt(u64.from(sh.live()), 2u64, "2: its index is back");
-    expect(letGo(&sh, a, 0usize, &mut out) && letGo(&sh, b, 0usize, &mut out), "2: let go");
+    expect(letGo(&sh, a, 0usize, &uni out) && letGo(&sh, b, 0usize, &uni out), "2: let go");
     expectUInt(u64.from(sh.live()), 0u64, "2: none left");
   }
 
@@ -341,7 +341,7 @@ fn main() i32 {
     let s = sendToOn(&pool, tx, rxPort, "hello");
     expectUInt(u64.from(start(&sh, tx, s)), u64.from(issueDone), "3: the send is done where it is issued");
     gone(&pool, s);
-    waitFor(port, &sh, &mut out, 1usize);
+    waitFor(port, &sh, &uni out, 1usize);
     expect(out.len() == 1usize && (*out[0usize]) as usize == r as usize, "3: the datagram answers the receive");
     expect((r as &OpCore).isDone() && (r as &OpCore).count() == 5usize, "3: Done, five bytes");
     gone(&pool, r);
@@ -352,14 +352,14 @@ fn main() i32 {
   {
     let r = recvFromOn(&pool, rx);
     expectUInt(u64.from(start(&sh, rx, r)), u64.from(issuePending), "4: a receive waits");
-    expect(letGo(&sh, rx, rxRaw, &mut out), "4: retired with it waiting");
+    expect(letGo(&sh, rx, rxRaw, &uni out), "4: retired with it waiting");
     expectUInt(u64.from(sh.joinPort(rx, port)), u64.from(noSuchHandleCode()), "4: a retired handle joins nothing");
     #if #os == .windows {
       expectUInt(u64.from(out.len()), 0u64, "4: the kernel holds the record");
       expectUInt(u64.from(sh.live()), 2u64, "4: and its index is kept");
       let other = sh.register(3usize, hSocket, 2u16, false, false);
       expect(other.slot() != rx.slot(), "4: no one is given the index while the record is held");
-      waitFor(port, &sh, &mut out, 1usize);
+      waitFor(port, &sh, &uni out, 1usize);
       expect(out.len() == 1usize && (*out[0usize]) as usize == r as usize, "4: the completion answers the old record");
       expectUInt(u64.from(sh.live()), 2u64, "4: and the index is back");
       expect(sh.lock(other), "4: the newer handle untouched");
@@ -367,14 +367,14 @@ fn main() i32 {
       let again = sh.register(4usize, hSocket, 2u16, false, false);
       expectUInt(u64.from(again.slot()), u64.from(rx.slot()), "4: taken again once the completion is");
       expect(again.generation() != rx.generation(), "4: with another generation");
-      expect(letGo(&sh, again, 0usize, &mut out) && letGo(&sh, other, 0usize, &mut out), "4: let go");
+      expect(letGo(&sh, again, 0usize, &uni out) && letGo(&sh, other, 0usize, &uni out), "4: let go");
     } #else {
       expect(out.len() == 1usize && (*out[0usize]) as usize == r as usize, "4: unpublish answers the record");
       expectUInt(u64.from(sh.live()), 1u64, "4: nothing holds the index");
       let again = sh.register(4usize, hSocket, 2u16, false, false);
       expectUInt(u64.from(again.slot()), u64.from(rx.slot()), "4: taken again at once");
       expect(again.generation() != rx.generation(), "4: with another generation");
-      expect(letGo(&sh, again, 0usize, &mut out), "4: let go");
+      expect(letGo(&sh, again, 0usize, &uni out), "4: let go");
     }
     expect(!(r as &OpCore).isDone(), "4: not Done");
     gone(&pool, r);
@@ -390,11 +390,11 @@ fn main() i32 {
     expect(lp.close(u), "4: closed");
     #if #os == .windows {
       expectUInt(u64.from(sh.live()), u64.from(before + 1u32), "4: the Loop's index is kept too");
-      waitFor(port, &sh, &mut out, 1usize);
+      waitFor(port, &sh, &uni out, 1usize);
     } #else {
       var comps = List[Completion]();
-      lp.poll(Instant.now() + Duration.fromMillis(1i64), &mut comps);
-      lp.takeDone(&mut out);
+      lp.poll(Instant.now() + Duration.fromMillis(1i64), &uni comps);
+      lp.takeDone(&uni out);
     }
     expectUInt(u64.from(out.len()), 1u64, "4: the record is answered");
     expectUInt(u64.from(sh.live()), u64.from(before), "4: the index is back");
@@ -416,17 +416,17 @@ fn main() i32 {
     let s = sendToOn(&pool, tx, aPort, "gap");
     expectUInt(u64.from(start(&sh, tx, s)), u64.from(issueDone), "5: a send done at once");
     gone(&pool, s);
-    expect(pollPort(port, &sh, 5000u32, &mut out), "5: the completion is taken first");
+    expect(pollPort(port, &sh, 5000u32, &uni out), "5: the completion is taken first");
     expectUInt(u64.from(sh.listStarted(r)), u64.from(issueDone), "5: and the issuer answers it");
     gone(&pool, r);
     let before = sh.live();
-    expect(letGo(&sh, a, aRaw, &mut out), "5: retired");
+    expect(letGo(&sh, a, aRaw, &uni out), "5: retired");
     expectUInt(u64.from(sh.live()), u64.from(before - 1u32), "5: the receiver's index is back at once");
-    expect(letGo(&sh, tx, txRaw, &mut out), "5: retired");
+    expect(letGo(&sh, tx, txRaw, &uni out), "5: retired");
     expectUInt(u64.from(sh.live()), u64.from(before - 2u32), "5: the sender's too");
     out.clear();
   } #else {
-    expect(letGo(&sh, tx, txRaw, &mut out), "5: the sender retired");
+    expect(letGo(&sh, tx, txRaw, &uni out), "5: the sender retired");
   }
   expectUInt(u64.from(sh.live()), 0u64, "5: none left");
 

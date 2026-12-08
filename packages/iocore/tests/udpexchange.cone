@@ -77,7 +77,7 @@ fn find(out: &List[Completion], tok: u64) usize {
 }
 
 // Poll until the answer with token tok is in out (or 5 s pass): its index
-fn await1(lp: &mut Loop, out: &mut List[Completion], tok: u64) usize {
+fn await1(lp: &uni Loop, out: &uni List[Completion], tok: u64) usize {
   let until = Instant.now() + Duration.fromSeconds(5i64);
   var k = find(out, tok);
   while k == notFound && Instant.now() < until {
@@ -109,10 +109,10 @@ fn serve(a: ServerArgs) Report {
   var answered = 0u64;
   let limit = Instant.now() + Duration.fromSeconds(15i64);
   while answered < total && Instant.now() < limit {
-    lp.poll(limit, &mut out);
+    lp.poll(limit, &uni out);
     var k = 0usize;
     while k < out.len() {
-      let c = &mut out[k];
+      let c = &uni out[k];
       if !c.isDone() {rep.notDone = rep.notDone + 1u64;}
       if c.token == 1u64 {
         if c.isDone() {
@@ -158,7 +158,7 @@ fn serve(a: ServerArgs) Report {
 }
 
 // The datagram i, from sock to port, as a SendTo submitted under token tok
-fn sendDg(lp: &mut Loop, sock: Handle, port: u16, i: u64, tok: u64) {
+fn sendDg(lp: &uni Loop, sock: Handle, port: u16, i: u64, tok: u64) {
   var b = IoBuf(2048usize);
   let n = dgLen(i);
   let w = b.whole();
@@ -193,14 +193,14 @@ fn client(a: ClientArgs) Report {
   var i = 0u64;
   while i < rounds {
     lp.submit(Op.RecvFrom(sock, IoBuf(4096usize)), Target.Here(200u64));
-    sendDg(&mut lp, sock, a.port, i, 100u64);
-    let ks = await1(&mut lp, &mut out, 100u64);
-    let kr = await1(&mut lp, &mut out, 200u64);
+    sendDg(&uni lp, sock, a.port, i, 100u64);
+    let ks = await1(&uni lp, &uni out, 100u64);
+    let kr = await1(&uni lp, &uni out, 200u64);
     if ks == notFound || kr == notFound {
       rep.wrong = rep.wrong + 1u64;
     } else {
       if !out[ks].isDone() {rep.notDone = rep.notDone + 1u64;}
-      let cr = &mut out[kr];
+      let cr = &uni out[kr];
       if !isReply(cr, i, a.port) {rep.wrong = rep.wrong + 1u64;}
       rep.count = rep.count + 1u64;
     }
@@ -211,12 +211,12 @@ fn client(a: ClientArgs) Report {
   // 2. A burst, then its answers in order
   var k = 0u64;
   while k < burst {
-    sendDg(&mut lp, sock, a.port, rounds + k, 300u64 + k);
+    sendDg(&uni lp, sock, a.port, rounds + k, 300u64 + k);
     k = k + 1u64;
   }
   k = 0u64;
   while k < burst {
-    let ks = await1(&mut lp, &mut out, 300u64 + k);
+    let ks = await1(&uni lp, &uni out, 300u64 + k);
     if ks == notFound || !out[ks].isDone() {rep.notDone = rep.notDone + 1u64;}
     k = k + 1u64;
   }
@@ -224,11 +224,11 @@ fn client(a: ClientArgs) Report {
   k = 0u64;
   while k < burst {
     lp.submit(Op.RecvFrom(sock, IoBuf(4096usize)), Target.Here(400u64));
-    let kr = await1(&mut lp, &mut out, 400u64);
+    let kr = await1(&uni lp, &uni out, 400u64);
     if kr == notFound {
       rep.wrong = rep.wrong + 1u64;
     } else {
-      let cr = &mut out[kr];
+      let cr = &uni out[kr];
       if !isReply(cr, rounds + k, a.port) {rep.wrong = rep.wrong + 1u64;}
     }
     rep.count = rep.count + 1u64;

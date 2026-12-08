@@ -79,17 +79,17 @@ fn maxDiff(a: &List[f32], b: &List[f32]) f64 {
 fn argmaxOf(l: &List[f32]) usize { usize.from(argmax(l.view())) }
 
 // The logits of the 'tokens' after the ones the cache holds, on the CPU
-fn cpuStep(m: &ModelWeights, cache: &mut RefCache, tokens: &Array[u32], pos0: usize) List[f32] {
+fn cpuStep(m: &ModelWeights, cache: &uni RefCache, tokens: &Array[u32], pos0: usize) List[f32] {
   forwardCpu(m, cache, tokens, pos0)
 }
 
 // One synthetic model through the GPU and the CPU: a prompt in one go (in chunks of 'chunk' tokens), then three
 // more tokens one at a time (the matvec path). Answers the largest difference of any logit, relative to the
 // largest logit, over those four sets of logits.
-fn runCase(device: &mut Device, label: &str, shape: &ModelShape, types: &ModelTypes, arch: &str, chunk: usize,
+fn runCase(device: &uni Device, label: &str, shape: &ModelShape, types: &ModelTypes, arch: &str, chunk: usize,
     promptLen: usize, seed: u64) f64 {
   var rng = Rng.fromSeed(seed);
-  let weights = syntheticModel(&mut rng, shape, types);
+  let weights = syntheticModel(&uni rng, shape, types);
   require(isValidWeights(&weights), "the synthetic weights are whole");
   var file = Path.from("llmrun-forward-test.gguf");
   match syntheticGguf(&weights, arch) {
@@ -111,7 +111,7 @@ fn runCase(device: &mut Device, label: &str, shape: &ModelShape, types: &ModelTy
       expectBool(engine.shape().tied, shape.tied, "...and whether the output is tied");
       expectBool(engine.shape().qkNorm, shape.qkNorm, "...and whether there is a q/k norm");
       expectUInt(u64.from(engine.shape().ropeMode), u64.from(shape.ropeMode), "...and the rotation order of the architecture");
-      let want = cpuStep(&weights, &mut cache, promptIds.view(), 0usize);
+      let want = cpuStep(&weights, &uni cache, promptIds.view(), 0usize);
       match engine.feed(device, promptIds.view(), true) {
         case let Ok(got) {
           let scale = maxAbs(&want);
@@ -126,7 +126,7 @@ fn runCase(device: &mut Device, label: &str, shape: &ModelShape, types: &ModelTy
           if shape.ropeMode == 0u32 { wrongRope.ropeMode = 1u32; } else { wrongRope.ropeMode = 0u32; }
           let mRope = weights.withShape(wrongRope.clone());
           var cRope = RefCache.make(&wrongRope, 32usize);
-          let lRope = cpuStep(&mRope, &mut cRope, promptIds.view(), 0usize);
+          let lRope = cpuStep(&mRope, &uni cRope, promptIds.view(), 0usize);
           if reporting() { printStr(label); printStr(" wrong rotation order: "); printFloat(maxDiff(&got, &lRope) / scale); printStr("\n"); }
           expectBool(maxDiff(&got, &lRope) / scale > CONTROL, true, "a wrong rotation order is over 300 tolerances away");
           if shape.qkNorm {
@@ -134,7 +134,7 @@ fn runCase(device: &mut Device, label: &str, shape: &ModelShape, types: &ModelTy
             noNorm.qkNorm = false;
             let mNo = weights.withShape(noNorm.clone());
             var cNo = RefCache.make(&noNorm, 32usize);
-            let lNo = cpuStep(&mNo, &mut cNo, promptIds.view(), 0usize);
+            let lNo = cpuStep(&mNo, &uni cNo, promptIds.view(), 0usize);
             if reporting() { printStr(label); printStr(" no q/k norm: "); printFloat(maxDiff(&got, &lNo) / scale); printStr("\n"); }
             expectBool(maxDiff(&got, &lNo) / scale > CONTROL, true, "no q/k norm is over 300 tolerances away");
           }
@@ -145,7 +145,7 @@ fn runCase(device: &mut Device, label: &str, shape: &ModelShape, types: &ModelTy
       while t < 3usize {
         var next = List[u32]();
         next.push((promptIds[t] + 7u32) % u32.from(shape.vocab));
-        let w2 = cpuStep(&weights, &mut cache, next.view(), promptLen + t);
+        let w2 = cpuStep(&weights, &uni cache, next.view(), promptLen + t);
         match engine.feed(device, next.view(), true) {
           case let Ok(got) {
             let scale = maxAbs(&w2);
@@ -196,16 +196,16 @@ fn main() i32 {
   require(device.isValid(), "a compute device with largeBuffers");
 
   // Qwen3 shape: grouped-query heads, q/k norm, neox order, untied output; the Q4_K_M mix (Q4_K, Q6_K, Q6_K output)
-  let a = runCase(&mut device, "qwen3 Q4_K/Q6_K", &shapeOf(3usize, true, false, 1u32, 8usize),
+  let a = runCase(&uni device, "qwen3 Q4_K/Q6_K", &shapeOf(3usize, true, false, 1u32, 8usize),
     &ModelTypes(QTYPE_Q4_K, QTYPE_Q6_K, QTYPE_Q6_K, QTYPE_Q4_K), "qwen3", 64usize, 14usize, 11u64);
   // the 1.7B mix: Q8_0 everywhere, the output tied to the token table; a prompt in chunks of 4 (9 = 4 + 4 + 1)
-  let b = runCase(&mut device, "qwen3 Q8_0 tied", &shapeOf(2usize, true, true, 1u32, 8usize),
+  let b = runCase(&uni device, "qwen3 Q8_0 tied", &shapeOf(2usize, true, true, 1u32, 8usize),
     &ModelTypes(QTYPE_Q8_0, QTYPE_Q8_0, QTYPE_Q8_0, QTYPE_Q8_0), "qwen3", 4usize, 9usize, 12u64);
   // a Llama: no q/k norm, the normal rotation order, F16 and F32 weights
-  let c = runCase(&mut device, "llama F16/F32", &shapeOf(2usize, false, false, 0u32, 8usize),
+  let c = runCase(&uni device, "llama F16/F32", &shapeOf(2usize, false, false, 0u32, 8usize),
     &ModelTypes(QTYPE_F16, QTYPE_F32, QTYPE_F16, QTYPE_F16), "llama", 64usize, 6usize, 13u64);
   // a query wider than the model (16 heads of 32 over a width of 256), one layer
-  let d = runCase(&mut device, "wide query", &shapeOf(1usize, true, false, 1u32, 16usize),
+  let d = runCase(&uni device, "wide query", &shapeOf(1usize, true, false, 1u32, 16usize),
     &ModelTypes(QTYPE_Q4_K, QTYPE_Q6_K, QTYPE_Q8_0, QTYPE_Q6_K), "qwen3", 64usize, 14usize, 14u64);
   if reporting() { printStr("worst: "); printFloat(a); printStr(" "); printFloat(b); printStr(" "); printFloat(c); printStr(" "); printFloat(d); printStr("\n"); }
 

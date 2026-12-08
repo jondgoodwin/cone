@@ -62,15 +62,15 @@ struct Stats {
 }
 
 // One matvec on the GPU against the twin: how many outputs are outside the bound
-fn run(device: &mut Device, kernels: &Kernels, works: &mut Works, stats: &mut Stats, rng: &mut Rng, qt: u32, rows: usize,
+fn run(device: &uni Device, kernels: &Kernels, works: &uni Works, stats: &uni Stats, rng: &uni Rng, qt: u32, rows: usize,
     cols: usize, wPad: usize, xPad: usize, yPad: usize) u64 {
   match syntheticMatrix(rng, qt, rows, cols) {
     case let Some(m) {
       let x = syntheticFloats(rng, cols, 1.0);
       var want = zerosF(rows);
       var mag = zerosD(rows);
-      matvecCpu(&m, x.view(), want.viewMut());
-      matvecMagnitudeCpu(&m, x.view(), mag.viewMut());
+      matvecCpu(&m, x.view(), want.viewUni());
+      matvecMagnitudeCpu(&m, x.view(), mag.viewUni());
       // the weights buffer: wPad junk bytes (a multiple of 4), then the matrix
       var bytes = List[u8]();
       var i = 0usize;
@@ -87,11 +87,11 @@ fn run(device: &mut Device, kernels: &Kernels, works: &mut Works, stats: &mut St
       let w = job.give(upload(device, packWords(bytes.view()).view()));
       let xb = job.give(upload(device, floatWords(xs.view()).view()));
       let yb = job.give(zeroed(device, yPad + rows));
-      require(kernels.matvecAt(&mut job, device, w, xb, yb, qt, rows, cols, wPad, xPad, yPad), "the matvec recorded");
+      require(kernels.matvecAt(&uni job, device, w, xb, yb, qt, rows, cols, wPad, xPad, yPad), "the matvec recorded");
       let back = job.readback(device, yb);
       let ticket = works.submit(device, job, Target.Here(1u64));
       var got = List[Completion]();
-      works.waitFor(device, ticket, &mut got);
+      works.waitFor(device, ticket, &uni got);
       require(got.len() == 1usize, "the job's completion");
       expectBool(got[0usize].ok, true, "the job ran");
       let y = wordFloats(got[0usize].words(back).view());
@@ -118,13 +118,13 @@ fn run(device: &mut Device, kernels: &Kernels, works: &mut Works, stats: &mut St
 }
 
 // One case: the matvec of this shape, the outputs outside the bound expected to be none
-fn check(device: &mut Device, kernels: &Kernels, works: &mut Works, stats: &mut Stats, rng: &mut Rng, qt: u32, rows: usize,
+fn check(device: &uni Device, kernels: &Kernels, works: &uni Works, stats: &uni Stats, rng: &uni Rng, qt: u32, rows: usize,
     cols: usize, wPad: usize, xPad: usize, yPad: usize, name: &str) {
   expectUInt(run(device, kernels, works, stats, rng, qt, rows, cols, wPad, xPad, yPad), 0u64, name);
 }
 
 // Every case, on the kernels as they are set
-fn cases(device: &mut Device, kernels: &Kernels, works: &mut Works, stats: &mut Stats, rng: &mut Rng) {
+fn cases(device: &uni Device, kernels: &Kernels, works: &uni Works, stats: &uni Stats, rng: &uni Rng) {
   // ---- F32 and F16: any column count (F16 rows of a multiple of 8 columns go to the wide kernel) ----
   check(device, kernels, works, stats, rng, QTYPE_F32, 1usize, 1usize, 0usize, 0usize, 0usize, "F32 1 x 1");
   check(device, kernels, works, stats, rng, QTYPE_F32, 3usize, 31usize, 0usize, 0usize, 0usize, "F32 3 x 31");
@@ -203,28 +203,28 @@ fn main() i32 {
   let wideRuns = kernels.wideMatvec();
   expectBool(wideRuns, device.compute.subgroupMinSize == 32u32 && device.compute.subgroupMaxSize == 32u32
     && device.compute.hasSubgroupOps(SUBGROUP_OP_ARITHMETIC), "wide kernels exactly where the subgroups are always 32");
-  cases(&mut device, &kernels, &mut works, &mut stats, &mut rng);
+  cases(&uni device, &kernels, &uni works, &uni stats, &uni rng);
   // and matvec.slang for everything
   kernels.useWideMatvec(false, &device);
   expectBool(kernels.wideMatvec(), false, "the wide kernels turned off");
-  cases(&mut device, &kernels, &mut works, &mut stats, &mut rng);
+  cases(&uni device, &kernels, &uni works, &uni stats, &uni rng);
 
   // ---- refusals: nothing is recorded ----
   {
-    var job = Job.make(&mut device);
-    let a = job.give(zeroed(&mut device, 64usize));
-    let b = job.give(zeroed(&mut device, 64usize));
-    let c = job.give(zeroed(&mut device, 64usize));
-    expectBool(kernels.matvec(&mut job, &mut device, a, b, c, 7u32, 4usize, 32usize), false, "an unknown type is refused");
-    expectBool(kernels.matvec(&mut job, &mut device, a, b, c, QTYPE_Q8_0, 4usize, 33usize), false, "columns that are not whole blocks are refused");
-    expectBool(kernels.matvec(&mut job, &mut device, a, b, c, QTYPE_Q4_K, 4usize, 128usize), false, "128 columns of Q4_K are refused");
-    expectBool(kernels.matvec(&mut job, &mut device, a, b, c, QTYPE_F32, 0usize, 32usize), false, "no rows is refused");
-    expectBool(kernels.matvec(&mut job, &mut device, a, b, c, QTYPE_F32, 4usize, 0usize), false, "no columns is refused");
-    expectBool(kernels.matvecAt(&mut job, &mut device, a, b, c, QTYPE_F32, 4usize, 32usize, 4294967290usize, 0usize, 0usize), false, "a matrix past 32-bit byte offsets is refused");
-    expectBool(kernels.matvec(&mut job, &mut device, a, b, c, QTYPE_F32, 4usize, 16usize), true, "a good one is recorded");
-    let t = works.submit(&mut device, job, Target.Here(2u64));
+    var job = Job.make(&uni device);
+    let a = job.give(zeroed(&uni device, 64usize));
+    let b = job.give(zeroed(&uni device, 64usize));
+    let c = job.give(zeroed(&uni device, 64usize));
+    expectBool(kernels.matvec(&uni job, &uni device, a, b, c, 7u32, 4usize, 32usize), false, "an unknown type is refused");
+    expectBool(kernels.matvec(&uni job, &uni device, a, b, c, QTYPE_Q8_0, 4usize, 33usize), false, "columns that are not whole blocks are refused");
+    expectBool(kernels.matvec(&uni job, &uni device, a, b, c, QTYPE_Q4_K, 4usize, 128usize), false, "128 columns of Q4_K are refused");
+    expectBool(kernels.matvec(&uni job, &uni device, a, b, c, QTYPE_F32, 0usize, 32usize), false, "no rows is refused");
+    expectBool(kernels.matvec(&uni job, &uni device, a, b, c, QTYPE_F32, 4usize, 0usize), false, "no columns is refused");
+    expectBool(kernels.matvecAt(&uni job, &uni device, a, b, c, QTYPE_F32, 4usize, 32usize, 4294967290usize, 0usize, 0usize), false, "a matrix past 32-bit byte offsets is refused");
+    expectBool(kernels.matvec(&uni job, &uni device, a, b, c, QTYPE_F32, 4usize, 16usize), true, "a good one is recorded");
+    let t = works.submit(&uni device, job, Target.Here(2u64));
     var got = List[Completion]();
-    works.waitFor(&mut device, t, &mut got);
+    works.waitFor(&uni device, t, &uni got);
     expectBool(got[0usize].ok, true, "the job with only the good dispatch ran");
   }
 

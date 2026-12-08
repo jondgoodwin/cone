@@ -73,18 +73,18 @@ fn closePort(port: usize) {
 
 // Wait up to ms for the port's next event and give it to the table; what it
 // answers is appended to out. False when nothing came
-fn pollPort(port: usize, sh: &Shared, ms: u32, out: &mut List[*OpCore]) bool {
+fn pollPort(port: usize, sh: &Shared, ms: u32, out: &uni List[*OpCore]) bool {
   #if #os == .windows {
     var bytes = 0u32;
     var key = 0usize;
     var ovp = 0usize;
-    GetQueuedCompletionStatus(port, &mut bytes as *u32, &mut key as *usize, &mut ovp as *usize, ms);
+    GetQueuedCompletionStatus(port, &uni bytes as *u32, &uni key as *usize, &uni ovp as *usize, ms);
     if ovp == 0usize {return false;}
     sh.udpCompleted(ovp as *OpCore, bytes, out);
     true
   } #else {
     var ev = Ev(0u32, 0u32, 0u32);
-    let n = epoll_wait(i32.from(port), &mut ev as *Ev, 1i32, i32.from(ms));
+    let n = epoll_wait(i32.from(port), &uni ev as *Ev, 1i32, i32.from(ms));
     if n < 1i32 {return false;}
     sh.udpReady(ev.lo, ev.hi, ev.events, out);
     true
@@ -93,12 +93,12 @@ fn pollPort(port: usize, sh: &Shared, ms: u32, out: &mut List[*OpCore]) bool {
 
 // Until out holds n records, taking the port's events, and the Loop's own
 // answers (a close answers on the Loop on Linux); ms at most
-fn waitFor(lp: &mut Loop, port: usize, sh: &Shared, out: &mut List[*OpCore], n: usize, ms: i64) {
+fn waitFor(lp: &uni Loop, port: usize, sh: &Shared, out: &uni List[*OpCore], n: usize, ms: i64) {
   let limit = Instant.now() + Duration.fromMillis(ms);
   var comps = List[Completion]();
   while out.len() < n && Instant.now() < limit {
     pollPort(port, sh, 2u32, out);
-    lp.poll(Instant.now() + Duration.fromMillis(1i64), &mut comps);
+    lp.poll(Instant.now() + Duration.fromMillis(1i64), &uni comps);
     lp.takeDone(out);
     comps.clear();
   }
@@ -195,14 +195,14 @@ fn gone(pool: &OpPool[Ask], p: *OpCore, from: usize) Held {
 fn handleOf(c: &Completion) Handle {c.handle}
 
 // A listener on the loop and its port
-fn listenOn(lp: &mut Loop) Handle {
+fn listenOn(lp: &uni Loop) Handle {
   match lp.listen(SocketAddr.localhost(0u16), 128i32) {
     case let Ok(h) {h}
     case let Err(e) {panic("tcpworker: listen failed", "", 0u32)}
   }
 }
 
-fn portOf(lp: &mut Loop, h: Handle) u16 {
+fn portOf(lp: &uni Loop, h: Handle) u16 {
   match lp.localAddr(h) {
     case let Ok(x) {x.port()}
     case let Err(e) {0u16}
@@ -212,7 +212,7 @@ fn portOf(lp: &mut Loop, h: Handle) u16 {
 // A connected pair: a connect to l's port and an accept of l. 'worker': the connect is the table's
 // (sh.connect), else the Loop's. 'workerList': l is a worker-side listener, whose accept is the table's,
 // else the Loop's
-fn pairOn(lp: &mut Loop, port: usize, sh: &Shared, pool: &OpPool[Ask], l: Handle, workerList: bool, worker: bool) Handle, Handle {
+fn pairOn(lp: &uni Loop, port: usize, sh: &Shared, pool: &OpPool[Ask], l: Handle, workerList: bool, worker: bool) Handle, Handle {
   let to = SocketAddr.localhost(portOf(lp, l));
   var a = Handle.none();
   var b = Handle.none();
@@ -239,8 +239,8 @@ fn pairOn(lp: &mut Loop, port: usize, sh: &Shared, pool: &OpPool[Ask], l: Handle
   while Instant.now() < limit
       && ((workerList && !accDone) || (!workerList && b == Handle.none())
         || (worker && !conDone) || (!worker && a == Handle.none())) {
-    pollPort(port, sh, 2u32, &mut done);
-    lp.poll(Instant.now() + Duration.fromMillis(2i64), &mut comps);
+    pollPort(port, sh, 2u32, &uni done);
+    lp.poll(Instant.now() + Duration.fromMillis(2i64), &uni comps);
     var k = 0usize;
     while k < comps.len() {
       let c = &comps[k];
@@ -270,7 +270,7 @@ fn pairOn(lp: &mut Loop, port: usize, sh: &Shared, pool: &OpPool[Ask], l: Handle
 
 // h closed as whoever holds it closes it: the table's here and now (sh.closeSocket, what waits on it
 // appended to out on Linux), else the Loop's
-fn shut(lp: &mut Loop, sh: &Shared, h: Handle, out: &mut List[*OpCore]) bool {
+fn shut(lp: &uni Loop, sh: &Shared, h: Handle, out: &uni List[*OpCore]) bool {
   sh.closeSocket(h, false, out) || lp.close(h)
 }
 
@@ -284,10 +284,10 @@ fn main() i32 {
   var out = List[*OpCore]();
 
   // 1. a worker listener, a connect and an accept through the table: the sockets are worker-side
-  let l = listenOn(&mut lp);
+  let l = listenOn(&uni lp);
   var a = Handle.none();
   var b = Handle.none();
-  a, b = pairOn(&mut lp, port, &sh, &pool, l, true, true);
+  a, b = pairOn(&uni lp, port, &sh, &pool, l, true, true);
   expect(a != Handle.none() && b != Handle.none(), "1: the connect and the accept were answered");
   {
     let r = recvOn(&pool, b, 64usize);
@@ -299,7 +299,7 @@ fn main() i32 {
     expectUInt(u64.from(start(&sh, a, s)), u64.from(issueDone), "2: the send is done where it is issued");
     expectUInt(u64.from((s as &OpCore).count()), 5u64, "2: five bytes");
     let sg = gone(&pool, s, 0usize);
-    waitFor(&mut lp, port, &sh, &mut out, 1usize, 3000i64);
+    waitFor(&uni lp, port, &sh, &uni out, 1usize, 3000i64);
     expectUInt(u64.from(out.len()), 1u64, "2: the bytes answer the receive, once");
     expect(out.len() == 1usize && at(&out, 0usize) as usize == r as usize, "2: the record that waited");
     expect((r as &OpCore).isDone(), "2: Done");
@@ -311,7 +311,7 @@ fn main() i32 {
     let s2 = sendOn(&pool, b, "yo");
     expectUInt(u64.from(start(&sh, b, s2)), u64.from(issueDone), "2: the reply is done");
     let s2g = gone(&pool, s2, 0usize);
-    waitFor(&mut lp, port, &sh, &mut out, 1usize, 3000i64);
+    waitFor(&uni lp, port, &sh, &uni out, 1usize, 3000i64);
     expectUInt(u64.from(out.len()), 1u64, "2: the reply answers the connected side's receive");
     expectUInt(u64.from((r2 as &OpCore).count()), 2u64, "2: two bytes");
     let g2 = gone(&pool, r2, 0usize);
@@ -328,7 +328,7 @@ fn main() i32 {
     let s = sendOn(&pool, a, "ab");
     expectUInt(u64.from(start(&sh, a, s)), u64.from(issueDone), "3: two bytes sent");
     let sg = gone(&pool, s, 0usize);
-    waitFor(&mut lp, port, &sh, &mut out, 1usize, 3000i64);
+    waitFor(&uni lp, port, &sh, &uni out, 1usize, 3000i64);
     expectUInt(u64.from(out.len()), 1u64, "3: one receive answered");
     expect(out.len() == 1usize && at(&out, 0usize) as usize == r1 as usize, "3: the first one asked");
     expectUInt(u64.from((r1 as &OpCore).count()), 2u64, "3: with the bytes");
@@ -336,7 +336,7 @@ fn main() i32 {
     let s2 = sendOn(&pool, a, "cd");
     expectUInt(u64.from(start(&sh, a, s2)), u64.from(issueDone), "3: two more sent");
     let s2g = gone(&pool, s2, 0usize);
-    waitFor(&mut lp, port, &sh, &mut out, 1usize, 3000i64);
+    waitFor(&uni lp, port, &sh, &uni out, 1usize, 3000i64);
     expect(out.len() == 1usize && at(&out, 0usize) as usize == r2 as usize, "3: the second one asked answers next");
     expectUInt(u64.from((r2 as &OpCore).count()), 2u64, "3: with the next bytes");
     let g1 = gone(&pool, r1, 0usize);
@@ -352,14 +352,14 @@ fn main() i32 {
     thread.sleep(Duration.fromMillis(40i64));
     let q2 = recvOn(&pool, b, 3usize);
     expectUInt(u64.from(start(&sh, b, q2)), u64.from(issuePending), "3: a later receive waits behind it, the bytes being there");
-    waitFor(&mut lp, port, &sh, &mut out, 1usize, 3000i64);
+    waitFor(&uni lp, port, &sh, &uni out, 1usize, 3000i64);
     expect(out.len() == 1usize && at(&out, 0usize) as usize == q1 as usize, "3: the earlier receive took them");
     expectUInt(u64.from((q1 as &OpCore).count()), 2u64, "3: its two bytes");
     out.clear();
     let sq2 = sendOn(&pool, a, "gh");
     expectUInt(u64.from(start(&sh, a, sq2)), u64.from(issueDone), "3: two more sent, for the later one");
     let sq2g = gone(&pool, sq2, 0usize);
-    waitFor(&mut lp, port, &sh, &mut out, 1usize, 3000i64);
+    waitFor(&uni lp, port, &sh, &uni out, 1usize, 3000i64);
     expect(out.len() == 1usize && at(&out, 0usize) as usize == q2 as usize, "3: the later receive took the next");
     expectUInt(u64.from((q2 as &OpCore).count()), 2u64, "3: its two bytes");
     let gq1 = gone(&pool, q1, 0usize);
@@ -374,7 +374,7 @@ fn main() i32 {
     let s = sendOn(&pool, a, "z");
     expectUInt(u64.from(start(&sh, a, s)), u64.from(issueDone), "4: a byte sent");
     let sg = gone(&pool, s, 0usize);
-    waitFor(&mut lp, port, &sh, &mut out, 1usize, 3000i64);
+    waitFor(&uni lp, port, &sh, &uni out, 1usize, 3000i64);
     expectUInt(u64.from(out.len()), 1u64, "4: it is answered");
     expect((rd as &OpCore).isDone() && (rd as &OpCore).count() == 0usize, "4: Done, no bytes taken");
     let gd = gone(&pool, rd, 0usize);
@@ -415,7 +415,7 @@ fn main() i32 {
       while !rdone && Instant.now() < limit {
         // the receive's answer, or the send's (which is answered when its last bytes go)
         var seen = List[*OpCore]();
-        waitFor(&mut lp, port, &sh, &mut seen, 1usize, 50i64);
+        waitFor(&uni lp, port, &sh, &uni seen, 1usize, 50i64);
         var k = 0usize;
         while k < seen.len() {
           let p = at(&seen, k);
@@ -434,7 +434,7 @@ fn main() i32 {
     expectUInt(u64.from(bad), 0u64, "5: in order, none of them wrong");
     if !answered {
       var seen = List[*OpCore]();
-      waitFor(&mut lp, port, &sh, &mut seen, 1usize, 3000i64);
+      waitFor(&uni lp, port, &sh, &uni seen, 1usize, 3000i64);
       answered = seen.len() == 1usize && at(&seen, 0usize) as usize == s as usize;
     }
     expect(answered, "5: the send was answered");
@@ -447,7 +447,7 @@ fn main() i32 {
     let r = recvOn(&pool, b, 64usize);
     expectUInt(u64.from(start(&sh, b, r)), u64.from(issuePending), "6: a receive waits");
     expectUInt(u64.from(sh.shutdownSend(a)), 0u64, "6: the half-close is made on the calling thread");
-    waitFor(&mut lp, port, &sh, &mut out, 1usize, 3000i64);
+    waitFor(&uni lp, port, &sh, &uni out, 1usize, 3000i64);
     expectUInt(u64.from(out.len()), 1u64, "6: the receive is answered");
     expect((r as &OpCore).isDone() && (r as &OpCore).count() == 0usize, "6: Done(0), the clean end");
     let g = gone(&pool, r, 0usize);
@@ -458,35 +458,35 @@ fn main() i32 {
     let s = sendOn(&pool, b, "ok");
     expectUInt(u64.from(start(&sh, b, s)), u64.from(issueDone), "6: the reply goes");
     let sg = gone(&pool, s, 0usize);
-    waitFor(&mut lp, port, &sh, &mut out, 1usize, 3000i64);
+    waitFor(&uni lp, port, &sh, &uni out, 1usize, 3000i64);
     expectUInt(u64.from((r2 as &OpCore).count()), 2u64, "6: and arrives");
     let g2 = gone(&pool, r2, 0usize);
     out.clear();
   }
-  shut(&mut lp, &sh, a, &mut out);
-  shut(&mut lp, &sh, b, &mut out);
+  shut(&uni lp, &sh, a, &uni out);
+  shut(&uni lp, &sh, b, &uni out);
 
   // 7. a close of the socket a receive waits on; a reset of one
   {
     var c = Handle.none();
     var d = Handle.none();
-    c, d = pairOn(&mut lp, port, &sh, &pool, l, true, true);
+    c, d = pairOn(&uni lp, port, &sh, &pool, l, true, true);
     let r = recvOn(&pool, d, 64usize);
     expectUInt(u64.from(start(&sh, d, r)), u64.from(issuePending), "7: a receive waits");
-    expect(shut(&mut lp, &sh, d, &mut out), "7: the socket is closed");
-    waitFor(&mut lp, port, &sh, &mut out, 1usize, 3000i64);
+    expect(shut(&uni lp, &sh, d, &uni out), "7: the socket is closed");
+    waitFor(&uni lp, port, &sh, &uni out, 1usize, 3000i64);
     expectUInt(u64.from(out.len()), 1u64, "7: the receive is answered, once");
     expectUInt(u64.from((r as &OpCore).status), u64.from(diag.outcomeCancelled), "7: Cancelled");
     let g = gone(&pool, r, 0usize);
     out.clear();
-    shut(&mut lp, &sh, c, &mut out);
+    shut(&uni lp, &sh, c, &uni out);
     var e = Handle.none();
     var f = Handle.none();
-    e, f = pairOn(&mut lp, port, &sh, &pool, l, true, true);
+    e, f = pairOn(&uni lp, port, &sh, &pool, l, true, true);
     let r2 = recvOn(&pool, f, 64usize);
     expectUInt(u64.from(start(&sh, f, r2)), u64.from(issuePending), "7: a receive waits on the next");
-    expect(sh.closeSocket(f, true, &mut out), "7: the socket is reset");
-    waitFor(&mut lp, port, &sh, &mut out, 1usize, 3000i64);
+    expect(sh.closeSocket(f, true, &uni out), "7: the socket is reset");
+    waitFor(&uni lp, port, &sh, &uni out, 1usize, 3000i64);
     expectUInt(u64.from(out.len()), 1u64, "7: the receive is answered, once");
     expectUInt(u64.from((r2 as &OpCore).status), u64.from(diag.outcomeCancelled), "7: Cancelled");
     let g2 = gone(&pool, r2, 0usize);
@@ -495,14 +495,14 @@ fn main() i32 {
     let r3 = recvOn(&pool, e, 64usize);
     let rg = start(&sh, e, r3);
     if rg == issuePending {
-      waitFor(&mut lp, port, &sh, &mut out, 1usize, 3000i64);
+      waitFor(&uni lp, port, &sh, &uni out, 1usize, 3000i64);
       expectUInt(u64.from(out.len()), 1u64, "7: the peer's receive is answered by the reset");
     }
     expectUInt(u64.from((r3 as &OpCore).status), u64.from(diag.outcomeFailed), "7: Failed, the connection reset");
     expect(answerError(diag.kindRecv, (r3 as &OpCore).status, (r3 as &OpCore).code).kind() == IoErrorKind.ConnectionReset, "7: ConnectionReset");
     let g3 = gone(&pool, r3, 0usize);
     out.clear();
-    shut(&mut lp, &sh, e, &mut out);
+    shut(&uni lp, &sh, e, &uni out);
   }
 
   // 8. bytes, then a close, before the port is looked at: answered once, whichever it is
@@ -512,26 +512,26 @@ fn main() i32 {
     while rounds < 50u32 {
       var c = Handle.none();
       var d = Handle.none();
-      c, d = pairOn(&mut lp, port, &sh, &pool, l, true, true);
+      c, d = pairOn(&uni lp, port, &sh, &pool, l, true, true);
       let r = recvOn(&pool, d, 64usize);
       let began = start(&sh, d, r);
       let s = sendOn(&pool, c, "race");
       let sd = start(&sh, c, s);
       let sg = gone(&pool, s, 0usize);
       var seen = List[*OpCore]();
-      shut(&mut lp, &sh, d, &mut seen);
+      shut(&uni lp, &sh, d, &uni seen);
       if began == issuePending {
-        waitFor(&mut lp, port, &sh, &mut seen, 1usize, 3000i64);
+        waitFor(&uni lp, port, &sh, &uni seen, 1usize, 3000i64);
         // nothing else may come for it
-        pollPort(port, &sh, 2u32, &mut seen);
-        lp.takeDone(&mut seen);
+        pollPort(port, &sh, 2u32, &uni seen);
+        lp.takeDone(&uni seen);
       } else {
         seen.push(r);
       }
       answers = answers + u64.from(seen.len());
       expect(seen.len() == 1usize && at(&seen, 0usize) as usize == r as usize, "8: answered once");
       let g = gone(&pool, r, 0usize);
-      shut(&mut lp, &sh, c, &mut seen);
+      shut(&uni lp, &sh, c, &uni seen);
       rounds = rounds + 1u32;
     }
     expectUInt(answers, 50u64, "8: fifty receives, fifty answers");
@@ -541,17 +541,17 @@ fn main() i32 {
   {
     var c = Handle.none();
     var d = Handle.none();
-    c, d = pairOn(&mut lp, port, &sh, &pool, l, true, true);
+    c, d = pairOn(&uni lp, port, &sh, &pool, l, true, true);
     let r = recvOn(&pool, d, 64usize);
     lp.start(r);
     var got = List[*OpCore]();
-    waitFor(&mut lp, port, &sh, &mut got, 1usize, 3000i64);
+    waitFor(&uni lp, port, &sh, &uni got, 1usize, 3000i64);
     expectUInt(u64.from(got.len()), 1u64, "9: the Loop answers it");
     expectUInt(u64.from((r as &OpCore).status), u64.from(diag.outcomeFailed), "9: Failed");
     expect(answerError(diag.kindRecv, (r as &OpCore).status, (r as &OpCore).code).kind() == IoErrorKind.InvalidInput, "9: InvalidInput");
     let g = gone(&pool, r, 0usize);
-    shut(&mut lp, &sh, c, &mut got);
-    shut(&mut lp, &sh, d, &mut got);
+    shut(&uni lp, &sh, c, &uni got);
+    shut(&uni lp, &sh, d, &uni got);
   }
 
   // 10. a worker listener's accept of the Loop's Connect
@@ -559,11 +559,11 @@ fn main() i32 {
     // a worker listener's accept of the Loop's Connect still makes a worker-side socket
     var e = Handle.none();
     var f = Handle.none();
-    e, f = pairOn(&mut lp, port, &sh, &pool, l, true, false);
+    e, f = pairOn(&uni lp, port, &sh, &pool, l, true, false);
     let r2 = recvOn(&pool, f, 64usize);
     expectUInt(u64.from(start(&sh, f, r2)), u64.from(issuePending), "10: the accepted side of a worker listener is worker-side though the connect was the Loop's");
-    shut(&mut lp, &sh, f, &mut out);
-    waitFor(&mut lp, port, &sh, &mut out, 1usize, 3000i64);
+    shut(&uni lp, &sh, f, &uni out);
+    waitFor(&uni lp, port, &sh, &uni out, 1usize, 3000i64);
     let g2 = gone(&pool, r2, 0usize);
     out.clear();
     lp.close(e);

@@ -46,7 +46,7 @@ fn service(a: ServiceArgs) ServiceReport {
   var b = IoBuf(4096usize);
   b.append("posted across threads");
   lp.submit(Op.WriteAt(fh, 0u64, b), Target.Here(0u64));
-  while out.len() < 1usize {lp.poll(forever(), &mut out);}
+  while out.len() < 1usize {lp.poll(forever(), &uni out);}
   rep.wrote = out[0usize].count() == 21usize;
   out.clear();
 
@@ -54,7 +54,7 @@ fn service(a: ServiceArgs) ServiceReport {
   lp.submit(Op.ReadAt(fh, 0u64, IoBuf(4096usize)), Target.Post(2u64, a.to));
   lp.submit(Op.ReadAt(fh, 0u64, IoBuf(4096usize)), Target.Post(3u64, a.dead));
   while lp.inFlight() > 0u64 {
-    lp.poll(forever(), &mut out);
+    lp.poll(forever(), &uni out);
     out.clear();
   }
   rep.counters = lp.counters();
@@ -85,7 +85,7 @@ fn main() i32 {
     let svc = thread.start(ServiceArgs(m.waker(), dead), &service);
     let limit = Instant.now() + Duration.fromSeconds(5i64);
     while out.len() < 2usize && Instant.now() < limit {
-      m.poll(limit, &mut out);
+      m.poll(limit, &uni out);
     }
     let rep = svc.join();
     expect(rep.wrote, "the service wrote its file");
@@ -115,7 +115,7 @@ fn main() i32 {
     // 2. Woken from another thread
     let t0 = Instant.now();
     let nudger = thread.start(m.waker(), &nudge);
-    let n = m.poll(forever(), &mut out);
+    let n = m.poll(forever(), &uni out);
     let took = t0.elapsed();
     expect(nudger.join(), "the wake reached the loop");
     expectUInt(u64.from(n), 0u64, "woken with nothing");
