@@ -4,11 +4,14 @@
 // cross every piece of that payload: narrow fields leading up to a word, a word-sized
 // one shared with a pointer and a float, and bytes left over after the last word.
 // Each is moved, swapped, stored in an array, passed and returned by value before it is
-// read back. Each printed value was checked by hand against the source.
+// read back. So are an Option[u64] and the Option of a Result an async generator hands
+// over. Each printed value was checked by hand against the source.
 
 mod enum_payload_words;
 
 import stdio use *;
+import collections use AnyError;
+import iobuf use IoBuf;
 
 struct Flags {
   pub on: bool;
@@ -102,6 +105,32 @@ fn weigh16(h: Held16) u64 {
   }
 }
 
+// What 'await input.next' of an async generator of buffers gives
+alias Piece = Option[Result[IoBuf, AnyError]];
+
+fn weighPiece(var p: Piece) u64 {
+  // Moved out whole by swap, then matched through both layers
+  var q = None[Result[IoBuf, AnyError]];
+  p <-> q;
+  match q {
+    case var Some(item) {
+      match item {
+        case var Ok(buf) { return u64.from(buf.len()); }
+        case let Err(e) { return 1000u64; }
+      }
+    }
+    case is None { return 0u64; }
+  }
+}
+
+fn weighOpt(o: Option[u64]) u64 {
+  let x = o;
+  match x {
+    case let Some(v) { return v; }
+    case is None { return 7u64; }
+  }
+}
+
 fn main() i32 {
   var all = Array[Held, 5]() <- fill Held.Nothing;
   all[0] = Held.Whole(Flags(true, 5u8, 6u16, 7u32, 3u64));
@@ -128,5 +157,12 @@ fn main() i32 {
   show("word4", weigh32(Held32.Short(Bytes(9u8, 0u8, 0u8, 0u8, 8u8))));
   show("word2", weigh16(Held16.Half(60000u16)));
   show("word2", weigh16(Held16.Pieces(Halves(7u16, 2u8))));
+  var buf = IoBuf(64usize);
+  buf.append("abcde");
+  show("piece", weighPiece(Some[Result[IoBuf, AnyError]](Ok[IoBuf, AnyError](buf))));
+  show("piece", weighPiece(Some[Result[IoBuf, AnyError]](Err[IoBuf, AnyError](AnyError.msg("no")))));
+  show("piece", weighPiece(None[Result[IoBuf, AnyError]]));
+  show("opt", weighOpt(Some[u64](81985529216486895u64)));
+  show("opt", weighOpt(None[u64]));
   return 0;
 }
