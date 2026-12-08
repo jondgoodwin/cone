@@ -1221,6 +1221,17 @@ void castIsTypeCheck(TypeCheckState *pstate, CastNode *node) {
         return;
     }
 
+    // A 'unionc' records no member, so no test can ask which it holds
+    INode *subjtype = iexpGetTypeDcl(node->exp);
+    if (subjtype->tag == RefTag)
+        subjtype = itypeGetTypeDcl(((RefNode*)subjtype)->vtexp);
+    if (subjtype->tag == StructTag && ((StructNode*)subjtype)->isunionc) {
+        errorMsgNode((INode*)node, ErrorUnioncUse,
+            "'%s' is a 'unionc', a C-style union: it records no member, so 'is' and 'match' cannot ask which it holds.",
+            &((StructNode*)subjtype)->namesym->namestr);
+        return;
+    }
+
     // A trait named on an enum matches the variants that comply
     if (castTraitIsCheck(node))
         return;

@@ -129,7 +129,15 @@ typedef struct CAbiLeaf {
     LLVMTypeRef type;
 } CAbiLeaf;
 
-#define CAbiMaxLeaves 32
+// A 'unionc' member list for LLVM type 't', else NULL
+static GenUnion *genlCAbiUnion(GenState *gen, LLVMTypeRef t) {
+    for (GenUnion *u = gen->unions; u; u = u->next)
+        if (u->llvmtype == t)
+            return u;
+    return NULL;
+}
+
+#define CAbiMaxLeaves 128
 typedef struct CAbiLeaves {
     CAbiLeaf leaf[CAbiMaxLeaves];
     unsigned cnt;
@@ -147,6 +155,10 @@ static int genlCAbiWalk(GenState *gen, LLVMTypeRef t, unsigned long long base, C
         unsigned long long size = LLVMABISizeOfType(gen->datalayout, t);
         if (size == 0)
             return 1;
+        // Union members repeat one another's scalars
+        for (unsigned i = 0; i < out->cnt; ++i)
+            if (out->leaf[i].off == base && out->leaf[i].type == t)
+                return 1;
         if (out->cnt >= CAbiMaxLeaves)
             return 0;
         CAbiLeaf *leaf = &out->leaf[out->cnt++];
@@ -157,6 +169,13 @@ static int genlCAbiWalk(GenState *gen, LLVMTypeRef t, unsigned long long base, C
         return 1;
     }
     case LLVMStructTypeKind: {
+        GenUnion *u = genlCAbiUnion(gen, t);
+        if (u) {
+            for (uint32_t i = 0; i < u->cnt; ++i)
+                if (!genlCAbiWalk(gen, u->members[i], base, out))
+                    return 0;
+            return 1;
+        }
         unsigned cnt = LLVMCountStructElementTypes(t);
         for (unsigned i = 0; i < cnt; ++i) {
             LLVMTypeRef elem = LLVMStructGetTypeAtIndex(t, i);
@@ -301,6 +320,20 @@ static int genlCAbiHomog(GenState *gen, LLVMTypeRef t, unsigned long long off,
         return 1;
     }
     case LLVMStructTypeKind: {
+        GenUnion *u = genlCAbiUnion(gen, t);
+        if (u) {
+            // Each member continues the aggregate from the same place; the longest counts
+            unsigned start = *count, most = start;
+            for (uint32_t i = 0; i < u->cnt; ++i) {
+                *count = start;
+                if (!genlCAbiHomog(gen, u->members[i], off, base, count))
+                    return 0;
+                if (*count > most)
+                    most = *count;
+            }
+            *count = most;
+            return 1;
+        }
         unsigned cnt = LLVMCountStructElementTypes(t);
         for (unsigned i = 0; i < cnt; ++i) {
             if (!genlCAbiHomog(gen, LLVMStructGetTypeAtIndex(t, i),

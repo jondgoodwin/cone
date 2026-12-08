@@ -1,0 +1,52 @@
+// A declared 'is' is checked where it is written for what each method asks of
+// 'self', by the rule that forming a virtual reference uses: a method may ask no
+// more of 'self' than the trait's method does. A stronger permission, a 'self'
+// held by value and one held by an owning reference each ask more. A weaker one
+// ('self: &' where the trait says 'self: &mut') meets it. A type refused so does
+// not meet the trait as a generic bound either, so the instance whose body would
+// not type check is never made.
+
+mod trait_typecheck_is_self;
+
+trait Counter {
+  pub fn count(self: &) i32;
+}
+
+trait Editing {
+  pub fn edit(self: &mut) i32;
+}
+
+struct Clicks is Counter {          //~ ErrorVtableSelf:8 "Clicks's `count` takes `self: &mut`, but Counter's `count` takes `self: &`"
+  pub n: i32;
+  pub fn count(self: &mut) i32 { n = n + 1; n }
+}
+
+struct ByValue is Counter {         //~ ErrorVtableSelf:8 "ByValue's `count` takes `self`, but Counter's `count` takes `self: &`"
+  pub n: i32;
+  pub fn count(self) i32 { n }
+}
+
+struct Owned is Counter {           //~ ErrorVtableSelf:8 "Owned's `count` takes `self Uni[Owned]`, but Counter's `count` takes `self: &`"
+  pub n: i32;
+  pub fn count(self: Uni[Owned]) i32 { 1 }
+}
+
+enum Dots is Counter {              //~ ErrorVtableSelf:6 "Dots's `count` takes `self: &mut`"
+  Dot;
+  Two;
+  pub fn count(self: &mut) i32 { 1 }
+}
+
+struct Weaker is Editing {
+  pub n: i32;
+  pub fn edit(self: &) i32 { n }
+}
+
+fn counted[T: Counter](c: &T) i32 { c.count() }
+
+fn main() {
+  var c = Clicks(1);
+  let b = ByValue(2);
+  counted(&c);                      //~ ErrorWhereUnmet:10 "Clicks is not Counter"
+  counted(&b);                      //~ ErrorWhereUnmet:10 "ByValue is not Counter"
+}
