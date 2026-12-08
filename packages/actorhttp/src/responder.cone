@@ -152,7 +152,7 @@ pub struct HttpRequestBody is Move {
   // bytes the answer is Err (BodyError.tooLarge) and the server answers 413 itself, if no response head has gone, so
   // what 'handle' returns is then dropped. Err (cancelled) if the request is gone. A second call gets nothing and
   // answers Err (BodyError.taken)
-  pub fn all(self: &mut, limit: usize) actors.Awaitable[Result[String, BodyError]] {
+  pub fn all(self: &uni, limit: usize) actors.Awaitable[Result[String, BodyError]] {
     if taken {
       return actors.Awaitable[Result[String, BodyError]].make(
         fn(rp: actors.ReplyOf[Result[String, BodyError]]) {rp.answer(Err[String, BodyError](BodyError.taken()));});
@@ -181,7 +181,7 @@ pub struct HttpRequestBody is Move {
   // AnyError), and so does a body given up because its exchange ended before it was read (when 'handle' returns a
   // whole response; a streamed one, when its last piece has gone or its stream is reset). A body already taken yields
   // Err (BodyError.taken)
-  pub fn pieces(self: &mut) HttpBodyPieces {
+  pub fn pieces(self: &uni) HttpBodyPieces {
     let again = taken;
     taken = true;
     var from = None[ExchangeHost];
@@ -199,7 +199,7 @@ pub struct HttpRequestBody is Move {
   // before it answers, so that the client, still sending, gets the response. False if the end will not be waited for:
   // the request is gone, the body is past its route's limit, or its 100 Continue was never sent. The generator of
   // 'pieces', if taken, gets no more. A request with no body answers true
-  pub fn drain(self: &mut) actors.Awaitable[bool] {
+  pub fn drain(self: &uni) actors.Awaitable[bool] {
     taken = true;
     match &conn {
       case let &Some(c) {
@@ -331,11 +331,11 @@ fn askHandler(h: HttpHandler, req: HttpRequest, kept: &Arc[Mutex, Asking]) actor
   let group = req.group;
   let box = *kept;
   {
-    let asking = &mut *box;
+    let asking = &uni *box;
     asking.request = Some[HttpRequest](req);
   }
   actors.withGroup(&group, fn() [box, h] {
-    let asking = &mut *box;
+    let asking = &uni *box;
     match asking.request.take() {
       case var Some(r) {
         let f: actors.Future[HttpResponse] = h.handle(r);
@@ -344,7 +344,7 @@ fn askHandler(h: HttpHandler, req: HttpRequest, kept: &Arc[Mutex, Asking]) actor
       else {}
     }
   });
-  let asking = &mut *box;
+  let asking = &uni *box;
   asking.answer.take().unwrap()
 }
 
@@ -387,7 +387,7 @@ struct Offer is Move {
 }
 
 fn handOver(box: &Arc[Mutex, Option[Offer]], reply: actors.ReplyOf[HttpResponse]) {
-  let slot = &mut **box;
+  let slot = &uni **box;
   let o = slot.take().unwrap();
   let request, taker = o.(request, taker);
   let to = HttpReply(Some[actors.ReplyOf[HttpResponse]](reply));

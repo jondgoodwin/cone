@@ -4,7 +4,7 @@
 // does not fit is the mismatch rule: the connection fails). See h3conn.cone for the turn.
 
 // A stream number as httpconn's u32; one that does not fit fails the connection (it can only come from a bug)
-fn narrow(c: &mut H3Conn, id: u64) u32 {
+fn narrow(c: &uni H3Conn, id: u64) u32 {
   if id > 0xFFFFFFFFu64 {
     c.h.abort(http3.h3InternalError);
     c.work = true;
@@ -25,28 +25,28 @@ pub struct H3Server is Move, httpconn.ServerProto, httpclient.H3ServerConn {
 
   // The next thing that happened, at 'now' (Nothing when none). A request's Failed is a Reset (its
   // error); every request open at the connection's end is Reset before Closed
-  pub fn next(self: &mut, now: Instant) httpconn.ServerEvent {
+  pub fn next(self: &uni, now: Instant) httpconn.ServerEvent {
     core.lastNow = now;
-    pumpCore(&mut core, now);
+    pumpCore(&uni core, now);
     while true {
       match core.ready.popFront() {
         case var Some(e) {
           let k = e.kind;
           if k == EventKind.Request {
             reqHead <-> e.request;
-            return httpconn.ServerEvent.Request(narrow(&mut core, e.stream), e.body);
+            return httpconn.ServerEvent.Request(narrow(&uni core, e.stream), e.body);
           } else if k == EventKind.Data {
             var buf = IoBuf();
             buf <-> e.buf;
-            return httpconn.ServerEvent.Data(narrow(&mut core, e.stream), buf);
+            return httpconn.ServerEvent.Data(narrow(&uni core, e.stream), buf);
           } else if k == EventKind.End {
             var trailers = HttpHeaders();
             trailers <-> e.trailers;
-            return httpconn.ServerEvent.End(narrow(&mut core, e.stream), trailers);
+            return httpconn.ServerEvent.End(narrow(&uni core, e.stream), trailers);
           } else if k == EventKind.Failed {
             var error = HttpError();
             error <-> e.failure.error;
-            return httpconn.ServerEvent.Reset(narrow(&mut core, e.stream), error);
+            return httpconn.ServerEvent.Reset(narrow(&uni core, e.stream), error);
           } else if k == EventKind.Closed {
             let f = if e.clean {None[httpconn.Failure]} else {Some[httpconn.Failure](protoFailure(&e.failure, core.hsTimeout))};
             return httpconn.ServerEvent.Closed(f);
@@ -62,17 +62,17 @@ pub struct H3Server is Move, httpconn.ServerProto, httpclient.H3ServerConn {
   pub fn request(self: &) &RequestHead {&reqHead}
 
   // The same, moved out; the value keeps an empty one
-  pub fn takeRequest(self: &mut) RequestHead {
+  pub fn takeRequest(self: &uni) RequestHead {
     var out = RequestHead();
     out <-> reqHead;
     out
   }
 
   // (HTTP/3's heads are made anew)
-  pub fn recycleRequest(self: &mut, spare: RequestHead) {}
+  pub fn recycleRequest(self: &uni, spare: RequestHead) {}
 
   // The response head the program fills before 'respond': kept, and emptied by it
-  pub fn response(self: &mut) &mut ResponseHead {&mut resp}
+  pub fn response(self: &uni) &uni ResponseHead {&uni resp}
 
   pub fn respond(self: &mut, stream: u32, body: BodyLength, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     var head = ResponseHead();
@@ -80,7 +80,7 @@ pub struct H3Server is Move, httpconn.ServerProto, httpclient.H3ServerConn {
     let ok = core.respondTo(core.slotOfStream(u64.from(stream)), head, body, file, line);
   }
 
-  pub fn sendInterim(self: &mut, stream: u32, head: ResponseHead, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
+  pub fn sendInterim(self: &uni, stream: u32, head: ResponseHead, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     let ok = core.interimTo(core.slotOfStream(u64.from(stream)), head, file, line);
   }
 
@@ -88,7 +88,7 @@ pub struct H3Server is Move, httpconn.ServerProto, httpclient.H3ServerConn {
     self.sendInterim(stream, ResponseHead.make(100u16), file, line);
   }
 
-  pub fn sendData(self: &mut, stream: u32, buf: IoBuf, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Option[IoBuf] {
+  pub fn sendData(self: &uni, stream: u32, buf: IoBuf, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Option[IoBuf] {
     core.sendBody(core.slotOfStream(u64.from(stream)), buf, file, line)
   }
 
@@ -98,40 +98,40 @@ pub struct H3Server is Move, httpconn.ServerProto, httpclient.H3ServerConn {
     core.finishBody(core.slotOfStream(u64.from(stream)), HttpHeaders(), file, line);
   }
 
-  pub fn finishWith(self: &mut, stream: u32, trailers: HttpHeaders, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
+  pub fn finishWith(self: &uni, stream: u32, trailers: HttpHeaders, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     core.finishBody(core.slotOfStream(u64.from(stream)), trailers, file, line);
   }
 
   pub fn release(self: &mut, stream: u32, n: usize) {core.releaseBody(core.slotOfStream(u64.from(stream)), n);}
 
-  pub fn stopBody(self: &mut, stream: u32) bool {core.stopBodyOf(core.slotOfStream(u64.from(stream)))}
+  pub fn stopBody(self: &uni, stream: u32) bool {core.stopBodyOf(core.slotOfStream(u64.from(stream)))}
 
   pub fn reset(self: &mut, stream: u32, processed: bool) {
     core.refuseResponse(core.slotOfStream(u64.from(stream)), processed, core.lastNow);
   }
 
   pub fn pollTimeout(self: &) Option[Instant] {core.pollTimeout()}
-  pub fn handleTimeout(self: &mut, now: Instant) {core.handleTimeout(now);}
-  pub fn shutdown(self: &mut) {core.goAway();}
+  pub fn handleTimeout(self: &uni, now: Instant) {core.handleTimeout(now);}
+  pub fn shutdown(self: &uni) {core.goAway();}
   pub fn abort(self: &mut) {core.abortNow();}
-  pub fn done(self: &mut, now: Instant) bool {core.isEnded()}
+  pub fn done(self: &uni, now: Instant) bool {core.isEnded()}
   pub fn failureOf(self: &) &Option[httpconn.Failure] {&core.failure}
   pub fn isHttp2(self: &) bool {true}
   pub fn isOpen(self: &) bool {core.told}
   pub fn wantsCall(self: &) bool {core.wantsCall()}
-  pub fn takeCall(self: &mut) Op {core.takeCall()}
+  pub fn takeCall(self: &uni) Op {core.takeCall()}
   pub fn callDone(self: &mut, c: &mut Completion, now: Instant) {core.callDone(c, now);}
 
   // Below the wire (the datagram methods of the plug-in's traits, Q2)
-  pub fn datagramIn(self: &mut, d: &Array[u8], now: Instant) {core.datagramIn(d, now);}
-  pub fn startTurn(self: &mut, byTimer: bool) {core.startTurn(byTimer);}
-  pub fn takeDatagram(self: &mut, now: Instant) Option[IoBuf] {core.takeDatagram(now)}
-  pub fn finishTurn(self: &mut, now: Instant) {core.finishTurn(now);}
+  pub fn datagramIn(self: &uni, d: &Array[u8], now: Instant) {core.datagramIn(d, now);}
+  pub fn startTurn(self: &uni, byTimer: bool) {core.startTurn(byTimer);}
+  pub fn takeDatagram(self: &uni, now: Instant) Option[IoBuf] {core.takeDatagram(now)}
+  pub fn finishTurn(self: &uni, now: Instant) {core.finishTurn(now);}
   pub fn wantsTurn(self: &) bool {core.wantsTurn()}
   // The connection IDs it answers to, as routing keys appended to out: how many
-  pub fn ids(self: &, out: &mut List[httpclient.H3Cid]) usize {
+  pub fn ids(self: &, out: &uni List[httpclient.H3Cid]) usize {
     var bytes = List[u8]();
-    let n = core.ids(&mut bytes);
+    let n = core.ids(&uni bytes);
     var k = 0usize;
     var made = 0usize;
     while k < n {
@@ -157,15 +157,15 @@ pub struct H3Client is Move, httpconn.ClientProto, httpclient.H3ClientConn {
   pub fn room(self: &) usize {core.requestRoom()}
 
   // A request begun: its stream
-  pub fn request(self: &mut, head: RequestHead, body: BodyLength, now: Instant,
+  pub fn request(self: &uni, head: RequestHead, body: BodyLength, now: Instant,
       file: &Array[u8] = srcFile(), line: u32 = srcLine()) u32 {
     if !core.hasRoom() {panic("h3driver: H3Client.request with no room", file, line);}
     core.lastNow = now;
     let slot = core.sendRequest(head, body, 0u64, now);
-    narrow(&mut core, core.streamOf(slot))
+    narrow(&uni core, core.streamOf(slot))
   }
 
-  pub fn sendData(self: &mut, stream: u32, buf: IoBuf, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Option[IoBuf] {
+  pub fn sendData(self: &uni, stream: u32, buf: IoBuf, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Option[IoBuf] {
     core.sendBody(core.slotOfStream(u64.from(stream)), buf, file, line)
   }
 
@@ -178,18 +178,18 @@ pub struct H3Client is Move, httpconn.ClientProto, httpclient.H3ClientConn {
   pub fn release(self: &mut, stream: u32, n: usize) {core.releaseBody(core.slotOfStream(u64.from(stream)), n);}
 
   // A request given up: its exchange is reset both ways (H3_REQUEST_CANCELLED)
-  pub fn cancel(self: &mut, stream: u32) {
+  pub fn cancel(self: &uni, stream: u32) {
     let ok = core.cancelRequest(core.slotOfStream(u64.from(stream)), core.lastNow);
   }
 
   // The next thing that happened, at 'now' (Nothing when none)
-  pub fn next(self: &mut, now: Instant) httpconn.ClientEvent {
+  pub fn next(self: &uni, now: Instant) httpconn.ClientEvent {
     core.lastNow = now;
-    pumpCore(&mut core, now);
+    pumpCore(&uni core, now);
     match core.goAwayIn.take() {
       case let Some(id) {
         // HTTP/3's GOAWAY names the first stream not processed; httpconn's names the last that was
-        return httpconn.ClientEvent.GoAway(if id > 0u64 {narrow(&mut core, id - 1u64)} else {0u32});
+        return httpconn.ClientEvent.GoAway(if id > 0u64 {narrow(&uni core, id - 1u64)} else {0u32});
       }
       case is None[u64] {}
     }
@@ -200,23 +200,23 @@ pub struct H3Client is Move, httpconn.ClientProto, httpclient.H3ClientConn {
           if k == EventKind.Response {
             var head = ResponseHead();
             head <-> e.response;
-            return httpconn.ClientEvent.Response(narrow(&mut core, e.stream), head, e.body);
+            return httpconn.ClientEvent.Response(narrow(&uni core, e.stream), head, e.body);
           } else if k == EventKind.Interim {
             var head = ResponseHead();
             head <-> e.response;
-            return httpconn.ClientEvent.Interim(narrow(&mut core, e.stream), head);
+            return httpconn.ClientEvent.Interim(narrow(&uni core, e.stream), head);
           } else if k == EventKind.Data {
             var buf = IoBuf();
             buf <-> e.buf;
-            return httpconn.ClientEvent.Data(narrow(&mut core, e.stream), buf);
+            return httpconn.ClientEvent.Data(narrow(&uni core, e.stream), buf);
           } else if k == EventKind.End {
             var trailers = HttpHeaders();
             trailers <-> e.trailers;
-            return httpconn.ClientEvent.End(narrow(&mut core, e.stream), trailers);
+            return httpconn.ClientEvent.End(narrow(&uni core, e.stream), trailers);
           } else if k == EventKind.Failed {
             var error = HttpError();
             error <-> e.failure.error;
-            return httpconn.ClientEvent.Reset(narrow(&mut core, e.stream), error);
+            return httpconn.ClientEvent.Reset(narrow(&uni core, e.stream), error);
           } else if k == EventKind.Closed {
             let f = if e.clean {None[httpconn.Failure]} else {Some[httpconn.Failure](protoFailure(&e.failure, core.hsTimeout))};
             return httpconn.ClientEvent.Closed(f);
@@ -229,10 +229,10 @@ pub struct H3Client is Move, httpconn.ClientProto, httpclient.H3ClientConn {
   }
 
   pub fn pollTimeout(self: &) Option[Instant] {core.pollTimeout()}
-  pub fn handleTimeout(self: &mut, now: Instant) {core.handleTimeout(now);}
-  pub fn shutdown(self: &mut) {core.goAway();}
+  pub fn handleTimeout(self: &uni, now: Instant) {core.handleTimeout(now);}
+  pub fn shutdown(self: &uni) {core.goAway();}
   pub fn abort(self: &mut) {core.abortNow();}
-  pub fn done(self: &mut, now: Instant) bool {core.isEnded()}
+  pub fn done(self: &uni, now: Instant) bool {core.isEnded()}
   pub fn failureOf(self: &) &Option[httpconn.Failure] {&core.failure}
   pub fn isHttp2(self: &) bool {true}
   pub fn isOpen(self: &) bool {core.told}
@@ -241,22 +241,22 @@ pub struct H3Client is Move, httpconn.ClientProto, httpclient.H3ClientConn {
   // (QUIC does not say what the peer allows: the default's count)
   pub fn peerStreams(self: &) usize {usize.from(quic.defaultMaxStreamsBidi)}
   pub fn wantsCall(self: &) bool {core.wantsCall()}
-  pub fn takeCall(self: &mut) Op {core.takeCall()}
+  pub fn takeCall(self: &uni) Op {core.takeCall()}
   pub fn callDone(self: &mut, c: &mut Completion, now: Instant) {core.callDone(c, now);}
   pub fn callAnswered(self: &mut, buf: &IoBuf, failed: Option[IoError], now: Instant) {core.callAnswered(buf, failed, now);}
 
   // Below the wire (the datagram methods of the plug-in's traits, Q2)
-  pub fn datagramIn(self: &mut, d: &Array[u8], now: Instant) {core.datagramIn(d, now);}
-  pub fn startTurn(self: &mut, byTimer: bool) {core.startTurn(byTimer);}
-  pub fn takeDatagram(self: &mut, now: Instant) Option[IoBuf] {core.takeDatagram(now)}
-  pub fn finishTurn(self: &mut, now: Instant) {core.finishTurn(now);}
+  pub fn datagramIn(self: &uni, d: &Array[u8], now: Instant) {core.datagramIn(d, now);}
+  pub fn startTurn(self: &uni, byTimer: bool) {core.startTurn(byTimer);}
+  pub fn takeDatagram(self: &uni, now: Instant) Option[IoBuf] {core.takeDatagram(now)}
+  pub fn finishTurn(self: &uni, now: Instant) {core.finishTurn(now);}
   pub fn wantsTurn(self: &) bool {core.wantsTurn()}
-  pub fn ids(self: &, out: &mut List[u8]) usize {core.ids(out)}
+  pub fn ids(self: &, out: &uni List[u8]) usize {core.ids(out)}
   pub fn idsEpoch(self: &) u64 {core.idsEpoch()}
 }
 
 // What a call above the wire does first: the events a turn has made, and the record's end, are there to be taken
-fn pumpCore(c: &mut H3Conn, now: Instant) {
+fn pumpCore(c: &uni H3Conn, now: Instant) {
   if c.work && c.rounds < maxRounds {
     c.work = false;
     settle(c, now);

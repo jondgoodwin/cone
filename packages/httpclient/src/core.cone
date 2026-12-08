@@ -293,7 +293,7 @@ pub struct ClientCore {
     id.index
   }
 
-  fn newFetch(self: &mut) u32 {
+  fn newFetch(self: &uni) u32 {
     let h = fetches.add(Fetch(gen: 0u32, state: fQueued, seq: 0u64, intent: Intent.Visible, score: 0i64,
       sink: Sink.Here(0u64), method: Method.Get, methodText: String(), url: Url(),
       headers: HttpHeaders(), body: String(), origin: noEntry, conn: noEntry, connGen: 0u32,
@@ -475,7 +475,7 @@ pub struct ClientCore {
 
   // The origin's connect failed and nothing else holds it: gone at once, unless it has ever
   // carried an exchange (what it learned of its peer, HTTP/2 or HTTP/3, is worth keeping)
-  fn dropIfFailedFresh(self: &mut, oi: u32) {
+  fn dropIfFailedFresh(self: &uni, oi: u32) {
     let og = origins.borrowAt(oi).unwrap();
     if og.connected || !self.originIdle(oi) {return;}
     self.dropOrigin(oi);
@@ -568,7 +568,7 @@ pub struct ClientCore {
   }
 
   // A waiting fetch's order changed: its entry replaced
-  fn rekeyWaiting(self: &mut, fi: u32) {
+  fn rekeyWaiting(self: &uni, fi: u32) {
     let f = fetches.borrowAt(fi).unwrap();
     if f.state != fQueued || f.qver == 0u64 {return;}
     let oi = f.origin;
@@ -586,7 +586,7 @@ pub struct ClientCore {
   }
 
   // Stale entries off the top of origin oi's queue
-  fn trimWaiting(self: &mut, oi: u32) {
+  fn trimWaiting(self: &uni, oi: u32) {
     while true {
       let og = origins.borrowAt(oi).unwrap();
       let r = match og.queue.peek() {
@@ -599,7 +599,7 @@ pub struct ClientCore {
   }
 
   // Origin oi's first waiting fetch, or noEntry
-  fn firstWaiting(self: &mut, oi: u32) u32 {
+  fn firstWaiting(self: &uni, oi: u32) u32 {
     self.trimWaiting(oi);
     match (origins.borrowAt(oi).unwrap()).queue.peek() {
       case let Some(pr) {pr.1.fi}
@@ -609,7 +609,7 @@ pub struct ClientCore {
 
   // Origin oi's first waiting fetch that is not a streamed upload, or noEntry. The ones before it
   // are taken off and put back
-  fn firstPlainWaiting(self: &mut, oi: u32) u32 {
+  fn firstPlainWaiting(self: &uni, oi: u32) u32 {
     var held = List[(FetchKey, WaitRef)]();
     var found = noEntry;
     while true {
@@ -686,7 +686,7 @@ pub struct ClientCore {
   }
 
   // The origins to visit, the lowest numbers first; the list is emptied
-  fn takeDirty(self: &mut) List[u32] {
+  fn takeDirty(self: &uni) List[u32] {
     var out = List[u32]();
     out <-> dirty;
     // The sort is kept for a visit order that is the same each run; over loopback the order the
@@ -707,7 +707,7 @@ pub struct ClientCore {
 
   // Origin oi may (or may no longer) open a connection for what waits: its entry in the queue of
   // origins replaced
-  fn setEligible(self: &mut, oi: u32, yes: bool) {
+  fn setEligible(self: &uni, oi: u32, yes: bool) {
     let og = origins.borrowMutAt(oi).unwrap();
     og.oVer = og.oVer + 1u32;
     if !yes {return;}
@@ -722,7 +722,7 @@ pub struct ClientCore {
   // The origin whose first waiting fetch is first among those that may open a connection, or noEntry. An
   // entry whose origin has gone, changed or has nothing waiting is let go; one whose first fetch is another
   // now is put back under that fetch's key
-  fn topEligible(self: &mut) u32 {
+  fn topEligible(self: &uni) u32 {
     while true {
       let top = match oheap.peek() {
         case let Some(pr) {(FetchKey(pr.0.rank, pr.0.score, pr.0.seq), OriginRef(pr.1.oi, pr.1.ver, pr.1.gen))}
@@ -749,7 +749,7 @@ pub struct ClientCore {
     noEntry
   }
 
-  fn purgeOrigins(self: &mut) {
+  fn purgeOrigins(self: &uni) {
     var old = PriorityQueue[FetchKey, OriginRef]();
     old <-> oheap;
     while true {
@@ -819,7 +819,7 @@ pub struct ClientCore {
 
   // The connection idle longest, of an origin nothing waits for, or noEntry. It is left stamped: the caller
   // retires it
-  fn oldestIdle(self: &mut) u32 {
+  fn oldestIdle(self: &uni) u32 {
     var held = List[(u64, IdleRef)]();
     var found = noEntry;
     while true {
@@ -857,7 +857,7 @@ pub struct ClientCore {
   // The next command: a queued one, else the scheduler's next decision. None when there is none: a pass
   // that has ended is begun again only when an event has asked for it (wantSchedule), so the host runs its
   // own events between passes
-  pub fn next[F: ConnFacts](self: &mut, f: &F) Option[Command] {
+  pub fn next[F: ConnFacts](self: &uni, f: &F) Option[Command] {
     while true {
       match out.popFront() {
         case let Some(c) {return Some[Command](c);}
@@ -887,13 +887,13 @@ pub struct ClientCore {
   }
 
   // An event taken in. The time it carries (e.now) is the time of everything the core stamps while taking it
-  pub fn on[F: ConnFacts](self: &mut, e: &PoolEvent, f: &F) {
+  pub fn on[F: ConnFacts](self: &uni, e: &PoolEvent, f: &F) {
     clock = e.now;
     self.onEvent(e, f);
     clock = Instant();
   }
 
-  fn onEvent[F: ConnFacts](self: &mut, e: &PoolEvent, f: &F) {
+  fn onEvent[F: ConnFacts](self: &uni, e: &PoolEvent, f: &F) {
     let k = e.kind;
     if k == PoolEventKind.Connected {
       self.connected(e.pc, f);
@@ -931,7 +931,7 @@ pub struct ClientCore {
 
   // THE SEAM TO actorhttp, NOT FOR PROGRAMS (the name is provisional): a host that hands a response's body on as it
   // arrives tells the pool of the head first, ahead of the exchange's Done, and is told what the head is (HeadOutcome)
-  pub fn headArrived(self: &mut, id: FetchId, pc: u32, gen: u32, response: &ResponseHead, now: Instant) HeadOutcome {
+  pub fn headArrived(self: &uni, id: FetchId, pc: u32, gen: u32, response: &ResponseHead, now: Instant) HeadOutcome {
     let fi = self.fetchIndex(id);
     if fi == noEntry || !self.attemptOf(fi, pc, gen) {return HeadOutcome.Stale;}
     clock = now;
@@ -944,7 +944,7 @@ pub struct ClientCore {
   // it is produced (the request's own is empty; framing says its length). It is queued as a streamed fetch, so A
   // STREAMED BODY's rules hold: never retried, a 307 or 308 its response, a fresh HTTP/1.1 connection. The Send command
   // carries the framing as its body; the pieces never pass the pool
-  pub fn askUpload(self: &mut, req: Request, sink: Sink, framing: BodyLength, now: Instant) FetchId {
+  pub fn askUpload(self: &uni, req: Request, sink: Sink, framing: BodyLength, now: Instant) FetchId {
     let id = self.ask(req, sink, now);
     let fi = self.fetchIndex(id);
     if fi != noEntry {
@@ -965,7 +965,7 @@ pub struct ClientCore {
 
   // Connection pc's room or its taking requests has changed (a host whose connections tell it so): the
   // scheduler is to look at its origin again
-  pub fn touchConn(self: &mut, pc: u32) {
+  pub fn touchConn(self: &uni, pc: u32) {
     match pconns.borrowAt(pc) {
       case let Some(p) {
         let oi = p.origin;
@@ -1026,14 +1026,14 @@ pub struct ClientCore {
   // A request asked for: its record made and queued (the host has checked it is one the client may send).
   // One that cannot be made is answered at once (an Answer command), and one with a deadline or group
   // is to be watched (a Watch command)
-  pub fn ask(self: &mut, req: Request, sink: Sink, now: Instant) FetchId {
+  pub fn ask(self: &uni, req: Request, sink: Sink, now: Instant) FetchId {
     clock = now;
     let id = self.askAt(req, sink, now);
     clock = Instant();
     id
   }
 
-  fn askAt(self: &mut, req: Request, sink: Sink, now: Instant) FetchId {
+  fn askAt(self: &uni, req: Request, sink: Sink, now: Instant) FetchId {
     var r = req;
     let fi = self.newFetch();
     let f = fetches.borrowMutAt(fi).unwrap();
@@ -1122,7 +1122,7 @@ pub struct ClientCore {
   }
 
   // A fetch that cannot be made is answered Failed at once
-  fn refuse(self: &mut, fi: u32, stage: Stage, detail: &str) {
+  fn refuse(self: &uni, fi: u32, stage: Stage, detail: &str) {
     var fl = Failure.make(stage, 0u32, if stage == Stage.Queue {ErrorKind.TooLarge} else {ErrorKind.Malformed}, detail);
     fl.unsent = true;
     fl.error.noResponse = true;
@@ -1380,20 +1380,20 @@ pub struct ClientCore {
 
   // Pooled connection pc's peer changed its stream limit (HTTP/2's SETTINGS): the connection's room is what
   // ConnFacts.isIdle says, so the origin's waiting fetches are looked at again
-  fn limitChanged(self: &mut, pc: u32) {
+  fn limitChanged(self: &uni, pc: u32) {
     let p = pconns.borrowAt(pc).unwrap();
     if p.state == pShared {self.touch(p.origin);}
   }
 
   // Pooled connection pc is connected
-  pub fn connected[F: ConnFacts](self: &mut, pc: u32, f: &F) {
+  pub fn connected[F: ConnFacts](self: &uni, pc: u32, f: &F) {
     let p = pconns.borrowMutAt(pc).unwrap();
     let og = origins.borrowMutAt(u32.from(p.origin)).unwrap();
     if p.quic {
       // An HTTP/3 attempt whose handshake is done (a host that runs them as actors, the client actor): it is the origin's
       // one shared connection now, and takes its fetches. (The polled client does the same in its own onH3Conn)
       if p.state == pConnecting {
-        removeValue(&mut attempts, pc);
+        removeValue(&uni attempts, pc);
         og.connecting = og.connecting - 1u32;
         p.state = pShared;
         og.connected = true;
@@ -1422,7 +1422,7 @@ pub struct ClientCore {
   // clean close, that the connection closed under it). Each is answered or sent again, once, whatever order
   // a host tells its connection's end and its fetches' in: a Done, Failed or Stopped that names its connection
   // (PoolEvent.pc, gen) and comes after this is of the earlier attempt, and is dropped (attemptOf)
-  pub fn closed(self: &mut, pc: u32, clean: bool, failure: Failure, tls: bool) {
+  pub fn closed(self: &uni, pc: u32, clean: bool, failure: Failure, tls: bool) {
     // An idle connection closed with its origin dropped (closeAndDrop): no origin, no fetch, its record freed
     if (pconns.borrowAt(pc).unwrap()).origin == noEntry {
       st.closed = st.closed + 1u64;
@@ -1459,9 +1459,9 @@ pub struct ClientCore {
     // for h3BrokenFor, and what waits for it takes TCP (it is not failed here as a TCP connect's would be)
     let isQuic = p.quic;
     if isQuic {
-      removeValue(&mut attempts, pc);
+      removeValue(&uni attempts, pc);
       if og.h3c == pc {og.h3c = noEntry;}
-      if was == pConnecting {markFallback(og, &mut st);}
+      if was == pConnecting {markFallback(og, &uni st);}
     }
     // A connection that could not be made (or whose TLS failed before its
     // first exchange) fails what waits for its origin, when nothing else is
@@ -1487,7 +1487,7 @@ pub struct ClientCore {
   }
 
   // Fetch fi was on connection pc (generation pgen) when it closed: ended by the rule of Failed
-  fn endOnClosed(self: &mut, fi: u32, pc: u32, pgen: u32, clean: bool, failure: &Failure, multiplexed: bool) {
+  fn endOnClosed(self: &uni, fi: u32, pc: u32, pgen: u32, clean: bool, failure: &Failure, multiplexed: bool) {
     if !self.fetchLive(fi) {return;}
     let f = fetches.borrowAt(fi).unwrap();
     if f.state != fActive || f.conn != pc || f.connGen != pgen {return;}
@@ -1674,7 +1674,7 @@ pub struct ClientCore {
   }
 
   // Every connection whose protocol is awaited, asked again
-  pub fn learnAll[F: ConnFacts](self: &mut, f: &F) {
+  pub fn learnAll[F: ConnFacts](self: &uni, f: &F) {
     var k = undecided.len();
     while k > 0usize {
       k = k - 1usize;
@@ -1683,7 +1683,7 @@ pub struct ClientCore {
   }
 
   // Open a connection to origin oi: its record made, an Open command given
-  fn openConn(self: &mut, oi: u32) {
+  fn openConn(self: &uni, oi: u32) {
     let og = origins.borrowMutAt(u32.from(oi)).unwrap();
     og.open = og.open + 1u32;
     og.connecting = og.connecting + 1u32;
@@ -1723,7 +1723,7 @@ pub struct ClientCore {
 
   // An idle connection closed to make room: the one idle longest, of an
   // origin nothing waits for. False when there is none
-  fn closeAnIdle(self: &mut) bool {
+  fn closeAnIdle(self: &uni) bool {
     let pc = self.oldestIdle();
     if pc == noEntry {return false;}
     self.retireForRoom(pc);
@@ -1758,7 +1758,7 @@ pub struct ClientCore {
   // the last visit (with HTTP/3 on, in every origin: its choice of protocol follows the clock); then
   // connections opened where fetches wait, the origin whose first fetch is first getting them first. True when
   // it decided something (the commands it queued, if any, are in 'out'); false when the pass is over
-  fn stepPass[F: ConnFacts](self: &mut, f: &F) bool {
+  fn stepPass[F: ConnFacts](self: &uni, f: &F) bool {
     if !inPass {
       if !wantSchedule {return false;}
       wantSchedule = false;
@@ -1811,7 +1811,7 @@ pub struct ClientCore {
 
   // One decision for origin o: true when one was made (and o is to be looked at again), false when o has
   // nothing more to be done
-  fn originStep[F: ConnFacts](self: &mut, o: u32, f: &F) bool {
+  fn originStep[F: ConnFacts](self: &uni, o: u32, f: &F) bool {
     // HTTP/3 first: an origin whose fetches go on it takes no TCP connection
     let via = self.stepH3(o, f);
     if via == h3Step {return true;}
@@ -1908,7 +1908,7 @@ pub struct ClientCore {
   // way; while one is being made, or one is open and takes requests, the
   // origin's fetches go on it alone, as many as it has room for. h3No when
   // the origin's fetches are TCP's; h3Step when it gave a command (ask again); else h3Held
-  fn stepH3[F: ConnFacts](self: &mut, oi: u32, f: &F) u32 {
+  fn stepH3[F: ConnFacts](self: &uni, oi: u32, f: &F) u32 {
     let qc = (origins.borrowAt(u32.from(oi)).unwrap()).h3c;
     if qc != noEntry {
       let p = pconns.borrowAt(qc).unwrap();
@@ -2034,7 +2034,7 @@ pub struct ClientCore {
   }
 
   // Origin oi's place in the queue of origins that may open a connection, after it was visited or changed
-  fn refreshOrigin[F: ConnFacts](self: &mut, oi: u32, f: &F) {
+  fn refreshOrigin[F: ConnFacts](self: &uni, oi: u32, f: &F) {
     let yes = self.mayOpenFor(oi, f);
     self.setEligible(oi, yes);
   }

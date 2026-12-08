@@ -3,7 +3,7 @@
 
 // Move the connection as far as it goes on what it has: rounds of QUIC's events, the bytes HTTP/3 has
 // credit for, HTTP/3's events and what it writes, until a round moves nothing or the turn's rounds are used
-fn settle(c: &mut H3Conn, now: Instant) {
+fn settle(c: &uni H3Conn, now: Instant) {
   while c.rounds < maxRounds {
     var moved = quicEvents(c, now);
     if feed(c, now) {moved = true;}
@@ -22,17 +22,17 @@ fn settle(c: &mut H3Conn, now: Instant) {
 
 // What a turn's last step does: the requests a server has finished, the writers a refusal waits on, the
 // streams QUIC has let go, and the connection's end when QUIC and HTTP/3 have both closed
-fn tail(c: &mut H3Conn, now: Instant) {
+fn tail(c: &uni H3Conn, now: Instant) {
   serverDone(c, now);
   writables(c);
   retire(c);
   if c.quicClosed && c.h3Closed {endConn(c, now);}
 }
 
-fn emit(c: &mut H3Conn, e: Event) {c.ready.push(e);}
+fn emit(c: &uni H3Conn, e: Event) {c.ready.push(e);}
 
 // QUIC's events: true when there were any
-fn quicEvents(c: &mut H3Conn, now: Instant) bool {
+fn quicEvents(c: &uni H3Conn, now: Instant) bool {
   var moved = false;
   var going = true;
   while going {
@@ -70,13 +70,13 @@ fn quicEvents(c: &mut H3Conn, now: Instant) bool {
         let stream, buf, fin = d.(stream, buf, fin);
         let sl = slotOf(c, u64.from(stream));
         let n = buf.len();
-        match c.streams.borrowMut(sl) {
+        match c.streams.borrowUni(sl) {
           case let Some(s) {
             if s.inDone || c.shed {
               // A stream that is over here: its bytes dropped, their credit back
               if n > 0usize {c.q.release(stream, n);}
             } else {
-              match pushFilled(&mut s.inbound, buf) {
+              match pushFilled(&uni s.inbound, buf) {
                 case let Some(b) {c.q.release(stream, b.len());}
                 case is None[IoBuf] {}
               }
@@ -91,7 +91,7 @@ fn quicEvents(c: &mut H3Conn, now: Instant) bool {
       case let Reset(x) {
         moved = true;
         let sl = slotOf(c, u64.from(x.stream));
-        match c.streams.borrowMut(sl) {
+        match c.streams.borrowUni(sl) {
           case let Some(s) {
             dropInbound(c, s);
             if !s.inDone {
@@ -161,7 +161,7 @@ fn wasteBytes(c: &H3Conn) usize {
 // A connection whose streams hold more than its budget beyond their bytes
 // ends Overloaded, its blocks going home with it: the cost of its streams
 // lands on it (THE BLOCK BUDGET). True when it was ended now.
-fn overBudget(c: &mut H3Conn) bool {
+fn overBudget(c: &uni H3Conn) bool {
   if c.h.isClosed() || wasteBytes(c) <= c.budget {return false;}
   c.counts.budgetEnded = c.counts.budgetEnded + 1u64;
   c.h.starve("the connection's streams hold more of the pool's buffers than their bytes need, past its share of the pool (its block budget)");
@@ -172,7 +172,7 @@ fn overBudget(c: &mut H3Conn) bool {
   var k = 0usize;
   while k < c.streams.bound() {
     if c.streams.isLive(u32.from(k)) {
-      let s = c.streams.borrowMutAt(u32.from(k)).unwrap();
+      let s = c.streams.borrowUniAt(u32.from(k)).unwrap();
       dropInbound(c, s);
       s.pendingOut.advance(s.pendingOut.len());
     }
@@ -183,7 +183,7 @@ fn overBudget(c: &mut H3Conn) bool {
 
 // What QUIC delivered on a stream and HTTP/3 has not taken, dropped, its
 // credit given back to QUIC
-fn dropInbound(c: &mut H3Conn, s: &mut Strm) {
+fn dropInbound(c: &uni H3Conn, s: &uni Strm) {
   let n = s.inbound.len();
   if n == 0usize {return;}
   s.inbound.advance(n);
@@ -191,7 +191,7 @@ fn dropInbound(c: &mut H3Conn, s: &mut Strm) {
 }
 
 // The handshake is done: Connected or Accepted, once
-fn handshakeDone(c: &mut H3Conn) {
+fn handshakeDone(c: &uni H3Conn) {
   if c.told {return;}
   c.told = true;
   let e = Event.make(if c.server {EventKind.Accepted} else {EventKind.Connected}, c.token, ConnId.none(), ReqId.none(), 0u64);
@@ -205,7 +205,7 @@ fn handshakeDone(c: &mut H3Conn) {
 
 // The bytes HTTP/3 has credit for, from each stream's record, released to
 // QUIC as HTTP/3 takes them (THE STREAM MAP, 3): true when any moved
-fn feed(c: &mut H3Conn, now: Instant) bool {
+fn feed(c: &uni H3Conn, now: Instant) bool {
   var moved = false;
   var k = 0usize;
   while k < c.streams.bound() {
@@ -213,7 +213,7 @@ fn feed(c: &mut H3Conn, now: Instant) bool {
     k = k + 1usize;
     if c.h.isClosed() {return moved;}
     if !c.streams.isLive(cell) {continue;}
-    let s = c.streams.borrowMutAt(cell).unwrap();
+    let s = c.streams.borrowUniAt(cell).unwrap();
     while !s.inDone {
       if s.inbound.len() == 0usize {
         if s.inFin {
@@ -225,7 +225,7 @@ fn feed(c: &mut H3Conn, now: Instant) bool {
       }
       let credit = c.h.readCredit(s.id);
       if credit == 0usize {break;}
-      var piece = match takeUpTo(&mut s.inbound, credit) {
+      var piece = match takeUpTo(&uni s.inbound, credit) {
         case var Some(got) {got}
         else {
           // The pool (iobuf's tryMake) refuses the copy's buffer: the
@@ -248,7 +248,7 @@ fn feed(c: &mut H3Conn, now: Instant) bool {
 }
 
 // HTTP/3's events, as the events of this value: true when there were any
-fn h3Events(c: &mut H3Conn, now: Instant) bool {
+fn h3Events(c: &uni H3Conn, now: Instant) bool {
   if c.h3Closed {return false;}
   let cid = ConnId.none();
   var moved = false;
@@ -262,7 +262,7 @@ fn h3Events(c: &mut H3Conn, now: Instant) bool {
         let sl = slotOf(c, stream);
         var token = 0u64;
         var found = false;
-        match c.streams.borrowMut(sl) {
+        match c.streams.borrowUni(sl) {
           case let Some(s) {
             s.req = true;
             s.token = c.token;
@@ -287,7 +287,7 @@ fn h3Events(c: &mut H3Conn, now: Instant) bool {
         let sl = liveReq(c, stream);
         var token = 0u64;
         var found = false;
-        match c.streams.borrowMut(sl) {
+        match c.streams.borrowUni(sl) {
           case let Some(s) {
             s.timing.firstByte = now;
             token = s.token;
@@ -349,7 +349,7 @@ fn h3Events(c: &mut H3Conn, now: Instant) bool {
         let sl = liveReq(c, stream);
         var token = 0u64;
         var found = false;
-        match c.streams.borrowMut(sl) {
+        match c.streams.borrowUni(sl) {
           case let Some(s) {
             s.readDone = true;
             token = s.token;
@@ -430,10 +430,10 @@ fn slotOf(c: &H3Conn, stream: u64) RecId {
 
 // A request's final answer: its event, and the request is over (the
 // stream's record stays until QUIC is done with the stream)
-fn answer(c: &mut H3Conn, cell: u32, kind: EventKind, f: Failure, now: Instant) {
+fn answer(c: &uni H3Conn, cell: u32, kind: EventKind, f: Failure, now: Instant) {
   let cid = ConnId.none();
   let gen = c.streams.slotAt(cell).gen;
-  let s = c.streams.borrowMutAt(cell).unwrap();
+  let s = c.streams.borrowUniAt(cell).unwrap();
   if !s.req {return;}
   s.req = false;
   s.wantWritable = false;
@@ -465,7 +465,7 @@ fn reqFailure(c: &H3Conn, s: &Strm, error: HttpError) Failure {
       e.kind = ErrorKind.TimedOut;
       e.detail.append(": QUIC's idle timeout passed");
     }
-    quicWords(c, &mut e.detail);
+    quicWords(c, &uni e.detail);
   }
   // No byte of a response came (its head is the first): as http2 and
   // httpconn say it, so an idempotent request may be sent again
@@ -479,7 +479,7 @@ fn reqFailure(c: &H3Conn, s: &Strm, error: HttpError) Failure {
 }
 
 // QUIC's own failure, in words, after a detail
-fn quicWords(c: &H3Conn, out: &mut String) {
+fn quicWords(c: &H3Conn, out: &uni String) {
   match c.q.error() {
     case let Some(qe) {
       out.append(" (");
@@ -491,7 +491,7 @@ fn quicWords(c: &H3Conn, out: &mut String) {
 }
 
 // What HTTP/3 has to do to QUIC, done: true when there was any
-fn h3Transmits(c: &mut H3Conn, now: Instant) bool {
+fn h3Transmits(c: &uni H3Conn, now: Instant) bool {
   var moved = false;
   var going = true;
   while going {
@@ -514,7 +514,7 @@ fn h3Transmits(c: &mut H3Conn, now: Instant) bool {
         }
         var openNow = false;
         var openBidi = false;
-        match c.streams.borrowMut(sl) {
+        match c.streams.borrowUni(sl) {
           case let Some(s) {
           var d = data;
           while d.len() > 0usize {
@@ -550,7 +550,7 @@ fn h3Transmits(c: &mut H3Conn, now: Instant) bool {
       case let Reset(x) {
         moved = true;
         let sl = slotOf(c, x.stream);
-        match c.streams.borrowMut(sl) {
+        match c.streams.borrowUni(sl) {
           case let Some(s) {
             if s.opened {
               c.q.reset(i64.from(x.stream), x.code);
@@ -567,7 +567,7 @@ fn h3Transmits(c: &mut H3Conn, now: Instant) bool {
       case let StopSending(x) {
         moved = true;
         let sl = slotOf(c, x.stream);
-        match c.streams.borrowMut(sl) {
+        match c.streams.borrowUni(sl) {
           case let Some(s) {
             if s.opened {
               c.q.stopSending(i64.from(x.stream), x.code);
@@ -599,7 +599,7 @@ fn h3Transmits(c: &mut H3Conn, now: Instant) bool {
 
 // A server's requests whose End has come and whose response QUIC has had
 // acknowledged whole: Done
-fn serverDone(c: &mut H3Conn, now: Instant) {
+fn serverDone(c: &uni H3Conn, now: Instant) {
   if !c.server {return;}
   var k = 0usize;
   while k < c.streams.bound() {
@@ -614,14 +614,14 @@ fn serverDone(c: &mut H3Conn, now: Instant) {
 }
 
 // Writable for each request a refusal is waiting on, once there is room
-fn writables(c: &mut H3Conn) {
+fn writables(c: &uni H3Conn) {
   let cid = ConnId.none();
   var k = 0usize;
   while k < c.streams.bound() {
     let cell = u32.from(k);
     k = k + 1usize;
     if !c.streams.isLive(cell) {continue;}
-    let s = c.streams.borrowMutAt(cell).unwrap();
+    let s = c.streams.borrowUniAt(cell).unwrap();
     if s.req && s.wantWritable && heldInQuic(c, s) < c.sendWatermark && c.h.writeRoom(s.id) > 0usize {
       s.wantWritable = false;
       let ev = Event.make(EventKind.Writable, s.token, cid, ReqId(cid, cell, c.streams.slotAt(cell).gen), s.id);
@@ -645,7 +645,7 @@ fn retire(c: &mut H3Conn) {
     let cell = u32.from(k);
     k = k + 1usize;
     if !c.streams.isLive(cell) {continue;}
-    let s = c.streams.borrowMutAt(cell).unwrap();
+    let s = c.streams.borrowUniAt(cell).unwrap();
     if s.opened && !s.req && s.inbound.len() == 0usize && !c.q.hasStream(i64.from(s.id)) {
       let id = s.id;
       let removed = c.byId.remove(&id);
@@ -656,7 +656,7 @@ fn retire(c: &mut H3Conn) {
 
 // QUIC and HTTP/3 have both closed: every request still open is Failed,
 // the one Closed goes (its host frees the connection once its sends are answered)
-fn endConn(c: &mut H3Conn, now: Instant) {
+fn endConn(c: &uni H3Conn, now: Instant) {
   if c.ended {return;}
   c.ended = true;
   // What the connection's end was
@@ -731,7 +731,7 @@ fn protoFailure(f: &Failure, handshakeTimedOut: bool) httpconn.Failure {
 
 // Open the streams of a kind waiting for QUIC, in HTTP/3's order, while
 // the peer allows (THE STREAM MAP, 1 and 2)
-fn openWaiting(c: &mut H3Conn, bidi: bool, now: Instant) {
+fn openWaiting(c: &uni H3Conn, bidi: bool, now: Instant) {
   while true {
     let slot = waitFront(c, bidi);
     if slot.isNone() {break;}
@@ -746,7 +746,7 @@ fn openWaiting(c: &mut H3Conn, bidi: bool, now: Instant) {
       case is None[i64] {break;}
     }
     waitPop(c, bidi);
-    let s = c.streams.borrowMut(slot).unwrap();
+    let s = c.streams.borrowUni(slot).unwrap();
     if u64.from(qid) != s.id || u64.from(qid) >= c.idLimit {
       // The numbers have parted (or one is past the stream id limit): an internal error, which ends the connection
       c.h.abort(http3.h3InternalError);
@@ -776,7 +776,7 @@ fn openWaiting(c: &mut H3Conn, bidi: bool, now: Instant) {
 
 // A graceful close whose writes QUIC has all delivered goes now: true
 // when it went
-fn closeWhenDelivered(c: &mut H3Conn) bool {
+fn closeWhenDelivered(c: &uni H3Conn) bool {
   if !c.closeWait || c.quicClosed {return false;}
   var k = 0usize;
   while k < c.streams.bound() {
