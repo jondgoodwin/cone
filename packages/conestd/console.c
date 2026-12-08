@@ -60,8 +60,8 @@ int cone_consoleColorWanted(int isTty, int needTerm, const char *term, const cha
     return 1;
 }
 
-// Asked once per stream (0 not asked, 1 no, 2 yes; fd 1 and 2): two threads asking at once store the same answer
-static volatile int consoleColorKnown[3];
+// The answer for each stream, kept once asked (0 not asked, 1 no, 2 yes; fd 1 and 2). Threads that ask at once each
+// work it out and store the same answer, so relaxed atomic loads and stores of the cell are all it needs
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -70,11 +70,15 @@ static volatile int consoleColorKnown[3];
 #ifndef ENABLE_VIRTUAL_TERMINAL_PROCESSING
 #define ENABLE_VIRTUAL_TERMINAL_PROCESSING 0x0004
 #endif
+static volatile LONG consoleColorKnown[3];
+static int loadColor(int fd) { return (int)ReadNoFence(&consoleColorKnown[fd]); }
+static void storeColor(int fd, int v) { WriteNoFence(&consoleColorKnown[fd], v); }
 // Whether the stream takes color: Windows' virtual-terminal mode is switched on for it, and it must say yes
 int cone_consoleColor(int fd) {
     if (fd != 1 && fd != 2)
         return 0;
-    if (consoleColorKnown[fd] == 0) {
+    int known = loadColor(fd);
+    if (known == 0) {
         int yes = 0;
         if (_isatty(fd)) {
             HANDLE h = GetStdHandle(fd == 1 ? STD_OUTPUT_HANDLE : STD_ERROR_HANDLE);
@@ -84,9 +88,10 @@ int cone_consoleColor(int fd) {
                 yes = 1;
         }
         yes = cone_consoleColorWanted(yes, 0, NULL, getenv("NO_COLOR"));
-        consoleColorKnown[fd] = yes ? 2 : 1;
+        known = yes ? 2 : 1;
+        storeColor(fd, known);
     }
-    return consoleColorKnown[fd] == 2;
+    return known == 2;
 }
 static SRWLOCK consoleLock = SRWLOCK_INIT;
 void cone_consoleLock(void) { AcquireSRWLockExclusive(&consoleLock); }
@@ -199,6 +204,9 @@ int64_t cone_stdinRead(uint8_t *buf, size_t n) {
 #include <sys/uio.h>
 #include <unistd.h>
 #include <limits.h>
+static int consoleColorKnown[3];
+static int loadColor(int fd) { return __atomic_load_n(&consoleColorKnown[fd], __ATOMIC_RELAXED); }
+static void storeColor(int fd, int v) { __atomic_store_n(&consoleColorKnown[fd], v, __ATOMIC_RELAXED); }
 static pthread_mutex_t consoleLock = PTHREAD_MUTEX_INITIALIZER;
 void cone_consoleLock(void) { pthread_mutex_lock(&consoleLock); }
 void cone_consoleUnlock(void) { pthread_mutex_unlock(&consoleLock); }
@@ -209,11 +217,13 @@ int cone_consoleIsTty(int fd) { return isatty(fd) != 0; }
 int cone_consoleColor(int fd) {
     if (fd != 1 && fd != 2)
         return 0;
-    if (consoleColorKnown[fd] == 0) {
+    int known = loadColor(fd);
+    if (known == 0) {
         int yes = cone_consoleColorWanted(isatty(fd) != 0, 1, getenv("TERM"), getenv("NO_COLOR"));
-        consoleColorKnown[fd] = yes ? 2 : 1;
+        known = yes ? 2 : 1;
+        storeColor(fd, known);
     }
-    return consoleColorKnown[fd] == 2;
+    return known == 2;
 }
 
 void cone_consoleWrite(int fd, const uint8_t *p, size_t n) {

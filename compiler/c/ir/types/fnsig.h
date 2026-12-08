@@ -135,7 +135,11 @@ INode *fnSigSelfBorrowPerm(FnDclNode *meth);
 
 // Does a type's method ask for no stronger 'self' than the trait's method
 // declares, so it may fill the trait's slot behind a virtual reference?
-int fnSigVrefSelfFits(FnDclNode *traitmeth, FnDclNode *implmeth);
+// 'folded' says the type holds the method by folding.
+int fnSigVrefSelfFits(FnDclNode *traitmeth, FnDclNode *implmeth, int folded);
+
+// The message refusing 'implmeth', which asks more of 'self' than 'meth' of 'trait'
+char *fnSigSelfRefusalMsg(StructNode *trait, StructNode *impl, FnDclNode *meth, FnDclNode *implmeth);
 
 // Why 'impl' cannot be viewed as 'trait' behind a virtual reference because a
 // method asks for a stronger 'self' than the trait's; NULL when it is not that

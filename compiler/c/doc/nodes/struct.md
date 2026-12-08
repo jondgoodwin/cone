@@ -2585,6 +2585,21 @@ and `extractvalue`, and `vtblidx` for vtable slots.
   generic enum is cloned without the template's `==`, which sits in the namespace
   alone, so it declares its own as it is type checked (`structTypeCheck`).
 
+## `unionc`, a C-style union
+
+A `StructNode` with `isunionc` set (`parsetype.c`), so name resolution and methods
+are a struct's. What differs:
+
+- `structUnioncCheck` (`struct.c`) refuses a member with cleanup or a reference and
+  anything but fields and methods; `typelit.c` builds one from exactly one named
+  member; `cast.c`, `destruct.c` and `fields.c` refuse `is`, a field list and `#fields`.
+- Borrow checking: a member step is `PlaceStepUnion` (`flowpath.c`), so all members
+  overlap.
+- `trustreport.c` reports a read, borrow or compound write of a member as `union-read`.
+- Generation: `genltype.c` lays it out as storage of the largest member at the
+  largest alignment, `genlexpr.c` reaches every member at offset 0 and zeroes the
+  rest at construction, and `genlcabi.c` classifies it for System V and arm64.
+
 ## What lives elsewhere
 
 - Layout, size, and why `TypeChecked` sits where it does: [Type Check Phase](../phases/type-check.md), "Struct and trait"
