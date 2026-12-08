@@ -29,7 +29,7 @@ const tokConn = 0x20000000u64;
 const tokReq = 0x30000000u64;       // + the request's number
 
 // A small, fixed sequence of pseudo-random numbers (xorshift)
-fn nextRand(s: &mut u64) u64 {
+fn nextRand(s: &uni u64) u64 {
   var x = *s;
   x = x ^ (x << 13u64);
   x = x ^ (x >> 7u64);
@@ -49,7 +49,7 @@ fn canceller(rx: Receiver[CancelGroup]) u64 {
     match r.recv() {
       case let Some(g) {
         got = true;
-        thread.sleep(Duration.fromMicros(i64.from(nextRand(&mut seed) % 400u64)));
+        thread.sleep(Duration.fromMicros(i64.from(nextRand(&uni seed) % 400u64)));
         if g.cancel() {n = n + 1u64;}
       }
       case is None[CancelGroup] {}
@@ -65,7 +65,7 @@ fn main() i32 {
   cfg.acceptDepth = 16u32;
   var drv = Driver.make(cfg);
   var port = 0u16;
-  match drv.listen(&mut lp, SocketAddr.localhost(0u16), Sink.Here(tokServer)) {
+  match drv.listen(&uni lp, SocketAddr.localhost(0u16), Sink.Here(tokServer)) {
     case let Ok(r) {
       match drv.localAddr(&lp, r) {
         case let Ok(a) {port = a.port();}
@@ -94,7 +94,7 @@ fn main() i32 {
   var closes = List[u32]();      // Closed per connection made, by its number
   var k = 0u64;
   while k < conns {
-    cs.push(drv.connect(&mut lp, "127.0.0.1", port, Sink.Here(tokConn + u64.from(closes.len()))));
+    cs.push(drv.connect(&uni lp, "127.0.0.1", port, Sink.Here(tokConn + u64.from(closes.len()))));
     closes.push(0u32);
     made.push(0u64);
     busy.push(ReqId.none());
@@ -115,22 +115,22 @@ fn main() i32 {
       let i = usize.from(k);
       if busy[i].isNone() && *made[i] < perConn && drv.isIdle(*cs[i]) {
         let n = k * perConn + *made[i];
-        let r = nextRand(&mut seed);
+        let r = nextRand(&uni seed);
         let dl = Instant.now() + Duration.fromMicros(i64.from(200u64 + r % 2000u64));
         var id = ReqId.none();
         if r % 3u64 == 0u64 {
           let g = CancelGroup.make();
-          id = drv.requestIn(&mut lp, *cs[i], RequestHead.get("/x", "127.0.0.1"), BodyLength(),
+          id = drv.requestIn(&uni lp, *cs[i], RequestHead.get("/x", "127.0.0.1"), BodyLength(),
             Sink.Here(tokReq + n), g, dl);
           gTx.send(g);
         } else {
-          id = drv.requestBy(&mut lp, *cs[i], RequestHead.get("/x", "127.0.0.1"), BodyLength(),
+          id = drv.requestBy(&uni lp, *cs[i], RequestHead.get("/x", "127.0.0.1"), BodyLength(),
             Sink.Here(tokReq + n), dl);
         }
         busy.set(i, id);
         made.set(i, *made[i] + 1u64);
         asked = asked + 1u64;
-        if r % 10u64 == 1u64 {drv.cancel(&mut lp, id);}
+        if r % 10u64 == 1u64 {drv.cancel(&uni lp, id);}
       }
       k = k + 1u64;
     }
@@ -155,14 +155,14 @@ fn main() i32 {
       }
     }
     let wake = if pend.len() > 0usize {Instant.now() + Duration.fromMicros(100i64)} else {giveUp};
-    drv.poll(&mut lp, wake, &uni events);
+    drv.poll(&uni lp, wake, &uni events);
     var e2 = 0usize;
     while e2 < events.len() {
-      let e = &mut events[e2];
+      let e = &uni events[e2];
       e2 = e2 + 1usize;
       if e.token == tokServer {
         if e.kind == EventKind.Request {
-          let r = nextRand(&mut seed);
+          let r = nextRand(&uni seed);
           if r % 2u64 == 0u64 {
             drv.respond(e.req, ResponseHead.make(200u16), BodyLength.sized(8u64));
             var b = IoBuf(8usize);
@@ -194,7 +194,7 @@ fn main() i32 {
           while k < conns {
             let i = usize.from(k);
             if *cs[i] == e.conn {
-              cs.set(i, drv.connect(&mut lp, "127.0.0.1", port, Sink.Here(tokConn + u64.from(closes.len()))));
+              cs.set(i, drv.connect(&uni lp, "127.0.0.1", port, Sink.Here(tokConn + u64.from(closes.len()))));
               closes.push(0u32);
             }
             k = k + 1u64;
@@ -207,15 +207,15 @@ fn main() i32 {
   // The end: every connection closed, the canceller done
   k = 0u64;
   while k < conns {
-    drv.close(&mut lp, *cs[usize.from(k)]);
+    drv.close(&uni lp, *cs[usize.from(k)]);
     k = k + 1u64;
   }
   let until = Instant.now() + Duration.fromSeconds(5i64);
   while drv.live() > 0u32 && Instant.now() < until {
-    drv.poll(&mut lp, until, &uni events);
+    drv.poll(&uni lp, until, &uni events);
     var e2 = 0usize;
     while e2 < events.len() {
-      let e = &mut events[e2];
+      let e = &uni events[e2];
       if e.token >= tokConn && e.token < tokReq && e.kind == EventKind.Closed {
         let m = usize.from(e.token - tokConn);
         closes.set(m, *closes[m] + 1u32);
@@ -251,7 +251,7 @@ fn main() i32 {
   expectUInt(u64.from(drv.live()), 0u64, "no connection left");
   let s = drv.stats();
   expectUInt(s.done + s.failed + s.cancelled + s.timedOut, s.requests, "the driver's counts: every request, client's and server's, answered once");
-  drv.abortAll(&mut lp);
+  drv.abortAll(&uni lp);
   expectUInt(stats().lent, 0u64, "every buffer back in the pool");
   done()
 }

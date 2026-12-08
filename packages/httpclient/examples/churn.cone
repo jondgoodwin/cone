@@ -36,7 +36,7 @@ fn serveThread(a: ServerArgs) u64 {
   cfg.acceptDepth = 64u32;
   var drv = httpconn.Driver.make(cfg);
   var port = 0u16;
-  match drv.listen(&mut lp, SocketAddr.localhost(0u16), httpconn.Sink.Here(1u64)) {
+  match drv.listen(&uni lp, SocketAddr.localhost(0u16), httpconn.Sink.Here(1u64)) {
     case let Ok(l) {
       match drv.localAddr(&lp, l) {
         case let Ok(addr) {port = addr.port();}
@@ -49,10 +49,10 @@ fn serveThread(a: ServerArgs) u64 {
   var evs = List[httpconn.Event]();
   var served = 0u64;
   while !a.stop.load() {
-    drv.poll(&mut lp, Instant.now() + Duration.fromMillis(20i64), &uni evs);
+    drv.poll(&uni lp, Instant.now() + Duration.fromMillis(20i64), &uni evs);
     var k = 0usize;
     while k < evs.len() {
-      let e = &mut evs[k];
+      let e = &uni evs[k];
       if e.kind == httpconn.EventKind.Request {
         drv.respond(e.req, ResponseHead.make(200u16), BodyLength.sized(64u64));
         var b = IoBuf(64usize);
@@ -65,13 +65,13 @@ fn serveThread(a: ServerArgs) u64 {
     }
     evs.clear();
   }
-  drv.abortAll(&mut lp);
-  drv.pump(&mut lp, &uni evs);
+  drv.abortAll(&uni lp);
+  drv.pump(&uni lp, &uni evs);
   served
 }
 
 // n GETs, one at a time, each on a new connection (the idle one closed first)
-fn runChurn(cl: &mut Client, lp: &mut Loop, url: &str, n: u64) u64 {
+fn runChurn(cl: &uni Client, lp: &uni Loop, url: &str, n: u64) u64 {
   var done = 0u64;
   var out = List[Event]();
   let t0 = Instant.now();
@@ -83,7 +83,7 @@ fn runChurn(cl: &mut Client, lp: &mut Loop, url: &str, n: u64) u64 {
       cl.poll(lp, forever(), &uni out);
       var k = 0usize;
       while k < out.len() {
-        let e = &mut out[k];
+        let e = &uni out[k];
         k = k + 1usize;
         if e.kind == EventKind.Data {cl.release(e.id, e.buf.len());}
         else if e.isTerminal() {
@@ -114,11 +114,11 @@ fn main() i32 {
   url.append("/x");
   var lp = Loop.mustMake();
   var cl = Client.make(Config.make());
-  runChurn(&mut cl, &mut lp, url.view(), 1000u64);
+  runChurn(&uni cl, &uni lp, url.view(), 1000u64);
   var round = 0u32;
   while round < 5u32 {
     round = round + 1u32;
-    let ns = runChurn(&mut cl, &mut lp, url.view(), 5000u64);
+    let ns = runChurn(&uni cl, &uni lp, url.view(), 5000u64);
     printStr("round ");
     printUInt(u64.from(round));
     printStr(": ");
@@ -127,7 +127,7 @@ fn main() i32 {
     if ns == 0u64 {printStr(" (A GET FAILED)");}
     printStr("\n");
   }
-  cl.abortAll(&mut lp);
+  cl.abortAll(&uni lp);
   stop.store(true);
   srv.join();
   0i32

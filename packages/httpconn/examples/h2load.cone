@@ -37,7 +37,7 @@ fn run(h2: bool, conns: u64, inFlight: u64, secs: i64) f64 {
   cfg.maxWaiting = 4u32;
   var drv = Driver.make(cfg);
   var listener = ListenerId.none();
-  match drv.listen(&mut lp, SocketAddr.localhost(0u16), Sink.Here(tokServer)) {
+  match drv.listen(&uni lp, SocketAddr.localhost(0u16), Sink.Here(tokServer)) {
     case let Ok(r) {listener = r;}
     case let Err(e) {}
   }
@@ -49,7 +49,7 @@ fn run(h2: bool, conns: u64, inFlight: u64, secs: i64) f64 {
   var cs = List[ConnId]();
   var k = 0u64;
   while k < conns {
-    cs.push(drv.connect(&mut lp, "127.0.0.1", port, Sink.Here(tokConn + k)));
+    cs.push(drv.connect(&uni lp, "127.0.0.1", port, Sink.Here(tokConn + k)));
     k = k + 1u64;
   }
   // Each connection's requests, kept 'inFlight' deep
@@ -70,15 +70,15 @@ fn run(h2: bool, conns: u64, inFlight: u64, secs: i64) f64 {
     while k < conns {
       while live[usize.from(k)] < inFlight {
         let conn = *cs[usize.from(k)];
-        drv.request(&mut lp, conn, RequestHead.get("/", "127.0.0.1"), BodyLength(), Sink.Here(tokReq + k));
+        drv.request(&uni lp, conn, RequestHead.get("/", "127.0.0.1"), BodyLength(), Sink.Here(tokReq + k));
         live[usize.from(k)] = live[usize.from(k)] + 1u64;
       }
       k = k + 1u64;
     }
-    drv.poll(&mut lp, forever(), &uni events);
+    drv.poll(&uni lp, forever(), &uni events);
     var j = 0usize;
     while j < events.len() {
-      let e = &mut events[j];
+      let e = &uni events[j];
       j = j + 1usize;
       if e.token == tokServer {
         if e.kind == EventKind.End {
@@ -111,7 +111,7 @@ fn run(h2: bool, conns: u64, inFlight: u64, secs: i64) f64 {
     events.clear();
   }
   let took = Instant.now() - t0;
-  drv.abortAll(&mut lp);
+  drv.abortAll(&uni lp);
   if failed > 0u64 {
     printStr("  (");
     printUInt(failed);

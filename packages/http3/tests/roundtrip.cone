@@ -28,11 +28,11 @@ import http3 use *;
 
 struct Rng {
   s: u64;
-  fn next(self: &mut) u64 {
+  fn next(self: &uni) u64 {
     s = s * 6364136223846793005u64 + 1442695040888963407u64;
     s >> 33u64
   }
-  fn below(self: &mut, n: u64) u64 {self.next() % n}
+  fn below(self: &uni, n: u64) u64 {self.next() % n}
 }
 
 let names: Array[&str, 15] = [":method", ":path", ":authority", ":scheme", ":status", "content-type",
@@ -43,7 +43,7 @@ let values: Array[&str, 17] = ["GET", "POST", "/", "/index.html", "/api/v1/items
   "application/json", "*/*", "Mozilla/5.0 (X11; Linux x86_64)", "no-cache", "200", "404", "https",
   "www.example.com", "alpha", "beta", "gamma"];
 
-fn makeFields(rng: &mut Rng, serial: &mut u64) List[HeaderField] {
+fn makeFields(rng: &uni Rng, serial: &uni u64) List[HeaderField] {
   var out = List[HeaderField]();
   let n = 1u64 + rng.below(12u64);
   var i = 0u64;
@@ -121,7 +121,7 @@ struct Totals {
 }
 
 // Move the first n bytes of q to the end of out
-fn takeFront(q: &mut List[u8], n: usize, out: &mut List[u8]) {
+fn takeFront(q: &uni List[u8], n: usize, out: &uni List[u8]) {
   var i = 0usize;
   while i < n {
     out.push(*q[i]);
@@ -136,9 +136,9 @@ fn takeFront(q: &mut List[u8], n: usize, out: &mut List[u8]) {
   q.truncate(rest);
 }
 
-fn feedDecoder(dec: &mut QpackDecoder, encQ: &mut List[u8], n: usize, sims: &mut List[Sim], t: &mut Totals) {
+fn feedDecoder(dec: &uni QpackDecoder, encQ: &uni List[u8], n: usize, sims: &uni List[Sim], t: &uni Totals) {
   var chunk = List[u8]();
-  takeFront(encQ, n, &mut chunk);
+  takeFront(encQ, n, &uni chunk);
   match dec.encoderInput(chunk.view()) {
     case let Ok(c) {}
     case let Err(e) {
@@ -149,10 +149,10 @@ fn feedDecoder(dec: &mut QpackDecoder, encQ: &mut List[u8], n: usize, sims: &mut
   drainUnblocked(dec, sims, t);
 }
 
-fn drainUnblocked(dec: &mut QpackDecoder, sims: &mut List[Sim], t: &mut Totals) {
+fn drainUnblocked(dec: &uni QpackDecoder, sims: &uni List[Sim], t: &uni Totals) {
   while true {
     var got = List[HeaderField]();
-    match dec.pollUnblocked(&mut got) {
+    match dec.pollUnblocked(&uni got) {
       case let Some(u) {
         let id, result = u.(streamId, result);
         var k = 0usize;
@@ -175,12 +175,12 @@ fn drainUnblocked(dec: &mut QpackDecoder, sims: &mut List[Sim], t: &mut Totals) 
   }
 }
 
-fn deliverSection(dec: &mut QpackDecoder, k: usize, sims: &mut List[Sim], t: &mut Totals) {
+fn deliverSection(dec: &uni QpackDecoder, k: usize, sims: &uni List[Sim], t: &uni Totals) {
   match sims[k].undelivered.popFront() {
     case let Some(p) {
       let bytes, fields = p.(bytes, fields);
       var got = List[HeaderField]();
-      match dec.decode(sims[k].id, bytes.view(), &mut got) {
+      match dec.decode(sims[k].id, bytes.view(), &uni got) {
         case let Ok(d) {
           match d {
             case let Done(x) {if !sameList(got.view(), fields.view()) {t.mismatches = t.mismatches + 1u64;}}
@@ -202,9 +202,9 @@ fn deliverSection(dec: &mut QpackDecoder, k: usize, sims: &mut List[Sim], t: &mu
   }
 }
 
-fn feedEncoder(enc: &mut QpackEncoder, decQ: &mut List[u8], n: usize, t: &mut Totals) {
+fn feedEncoder(enc: &uni QpackEncoder, decQ: &uni List[u8], n: usize, t: &uni Totals) {
   var chunk = List[u8]();
-  takeFront(decQ, n, &mut chunk);
+  takeFront(decQ, n, &uni chunk);
   match enc.decoderInput(chunk.view()) {
     case let Ok(c) {}
     case let Err(e) {
@@ -258,11 +258,11 @@ fn scenario(capacity: usize, blocked: usize, huffman: bool, prompt: bool, seed: 
         if !sims[c].cancelled {k = c;}
       }
       if k == sims.len() {sims.push(Sim(u64.from(k) * 4u64, Deque[Pending](), Deque[List[HeaderField]](), false));}
-      let fields = makeFields(&mut rng, &mut serial);
+      let fields = makeFields(&uni rng, &uni serial);
       var bytes = List[u8]();
       enc.encode(sims[k].id, fields.view(), &uni bytes);
       let before = encQ.len();
-      enc.pollTransmit(&mut encQ);
+      enc.pollTransmit(&uni encQ);
       t.sections = t.sections + 1u64;
       t.fields = t.fields + u64.from(fields.len());
       var i = 0usize;
@@ -274,16 +274,18 @@ fn scenario(capacity: usize, blocked: usize, huffman: bool, prompt: bool, seed: 
       t.stream = t.stream + u64.from(encQ.len() - before);
       sims[k].undelivered.push(Pending(bytes, fields));
       if prompt {
-        feedDecoder(&mut dec, &mut encQ, encQ.len(), &mut sims, &mut t);
-        while sims[k].undelivered.len() > 0usize {deliverSection(&mut dec, k, &mut sims, &mut t);}
-        dec.pollTransmit(&mut decQ);
-        feedEncoder(&mut enc, &mut decQ, decQ.len(), &mut t);
+        let arg4 = encQ.len();
+        feedDecoder(&uni dec, &uni encQ, arg4, &uni sims, &uni t);
+        while sims[k].undelivered.len() > 0usize {deliverSection(&uni dec, k, &uni sims, &uni t);}
+        dec.pollTransmit(&uni decQ);
+        let arg3 = decQ.len();
+        feedEncoder(&uni enc, &uni decQ, arg3, &uni t);
       }
     } else if r < 11u64 {
       // Some of the encoder stream, cut anywhere
       if encQ.len() > 0usize {
         let n = 1usize + usize.from(rng.below(u64.from(encQ.len())));
-        feedDecoder(&mut dec, &mut encQ, n, &mut sims, &mut t);
+        feedDecoder(&uni dec, &uni encQ, n, &uni sims, &uni t);
       }
     } else if r < 16u64 {
       // A section, from a stream with one to deliver
@@ -293,7 +295,7 @@ fn scenario(capacity: usize, blocked: usize, huffman: bool, prompt: bool, seed: 
         while j < sims.len() {
           let k = (start + j) % sims.len();
           if sims[k].undelivered.len() > 0usize {
-            deliverSection(&mut dec, k, &mut sims, &mut t);
+            deliverSection(&uni dec, k, &uni sims, &uni t);
             break;
           }
           j = j + 1usize;
@@ -301,10 +303,10 @@ fn scenario(capacity: usize, blocked: usize, huffman: bool, prompt: bool, seed: 
       }
     } else if r < 19u64 {
       // Some of the decoder stream
-      dec.pollTransmit(&mut decQ);
+      dec.pollTransmit(&uni decQ);
       if decQ.len() > 0usize {
         let n = 1usize + usize.from(rng.below(u64.from(decQ.len())));
-        feedEncoder(&mut enc, &mut decQ, n, &mut t);
+        feedEncoder(&uni enc, &uni decQ, n, &uni t);
       }
     } else {
       // Cancel a stream with something still to decode
@@ -323,15 +325,17 @@ fn scenario(capacity: usize, blocked: usize, huffman: bool, prompt: bool, seed: 
   }
   // Deliver everything left: the encoder stream, every section, then the
   // decoder stream
-  feedDecoder(&mut dec, &mut encQ, encQ.len(), &mut sims, &mut t);
+  let arg2 = encQ.len();
+  feedDecoder(&uni dec, &uni encQ, arg2, &uni sims, &uni t);
   var k = 0usize;
   while k < sims.len() {
-    while sims[k].undelivered.len() > 0usize {deliverSection(&mut dec, k, &mut sims, &mut t);}
+    while sims[k].undelivered.len() > 0usize {deliverSection(&uni dec, k, &uni sims, &uni t);}
     k = k + 1usize;
   }
-  drainUnblocked(&mut dec, &mut sims, &mut t);
-  dec.pollTransmit(&mut decQ);
-  feedEncoder(&mut enc, &mut decQ, decQ.len(), &mut t);
+  drainUnblocked(&uni dec, &uni sims, &uni t);
+  dec.pollTransmit(&uni decQ);
+  let arg1 = decQ.len();
+  feedEncoder(&uni enc, &uni decQ, arg1, &uni t);
 
   var label = String.from("capacity ");
   label.appendUInt(u64.from(capacity));
