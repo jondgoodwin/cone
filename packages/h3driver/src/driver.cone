@@ -31,6 +31,7 @@ const kRecvL = 1u64;          // a listener's receive: the listener
 const kRecvC = 2u64;          // a client connection's receive: the connection
 const kSend = 3u64;           // a connection's send: the connection
 const kVerify = 4u64;         // a client's certificate check on the blocking pool: the connection
+const kRetry = 5u64;          // a listener's send of a Retry: the listener
 
 const noBound = 0xFFFFFFFFFFFFFFFFusize;   // a Chain bounded elsewhere (QUIC's window, the watermarks)
 
@@ -68,6 +69,7 @@ struct Lst {
   conns: u32;               // its connections, which send on its socket
   h3cfg: http3.Config;      // its connections' HTTP/3 (maxRequestStreams the context's stream limit)
   owed: u32;                // receives the buffer pool refused a buffer for: made again by a later turn
+  retryKey: Option[Array[u8, 32]];   // seals its Retry tokens: made with it, held only here; None: no Retry
 }
 
 // A connection: the value (its QUIC, its HTTP/3, its streams: h3conn.cone) and what the driver keeps of it
@@ -82,6 +84,7 @@ struct Conn {
   sendsOut: u32;            // its datagrams in flight to the kernel
   dirty: bool;
   freeing: bool;            // its end has been taken up (its route keys are gone)
+  handshaking: bool;        // a server's: it holds one of the driver's handshaking places
 }
 
 // The driver of HTTP/3 connections on one Loop (see the package's header, THE DRIVER)
@@ -100,6 +103,7 @@ pub struct Driver {
   share: usize;                // the pool's bytes the connections share (THE BLOCK BUDGET), as the pool was when this was made
   listeners: Listeners;
   conns: Connections;
+  handshaking: u32;             // servers' connections, every listener's, whose handshake is not done (RETRY WHILE BUSY)
   routes: Dict[CidKey, RecId];   // a server's: every connection ID to its connection
   dirty: List[u32];
   ready: Deque[Event];          // events, until takeEvents moves them
@@ -120,7 +124,7 @@ pub struct Driver {
     Driver(tokBase: (tokMark << markShift) | (number << numberShift),
       client: quic.Context.client(qcfg), h3cfg: hcfg, recvDepth: recvDepth, sendDepth: sendDepth,
       sendWatermark: sendWatermark, maxConnections: maxConnections, maxWaiting: maxWaiting,
-      wakeStep: wakeStep, clientIdLimit: idLimit, handshakeTimeout: hsTimeout, share: poolShare(), listeners: Listeners(4usize), conns: Connections(16usize),
+      wakeStep: wakeStep, clientIdLimit: idLimit, handshakeTimeout: hsTimeout, share: poolShare(), listeners: Listeners(4usize), conns: Connections(16usize), handshaking: 0u32,
       routes: Dict[CidKey, RecId](), dirty: List[u32](), ready: Deque[Event](),
       nextWake: forever(), lossPerMille: 0u32, lossState: 0u64, st: DriverStats.zero())
   }
@@ -250,6 +254,11 @@ pub struct Driver {
           }
         }
       }
+      return true;
+    }
+    if kind == kRetry {
+      // (nothing waits for it, whether its listener is still there or not)
+      if !comp.isDone() && comp.status != diagCancelled() {st.sendFailed = st.sendFailed + 1u64;}
       return true;
     }
     if !conns.isLive(cell) || (u64.from(conns.slotAt(cell).gen) & genMask) != gen {return true;}
@@ -393,7 +402,8 @@ pub struct Driver {
         var core = H3Conn.forClient(q, h3cfg, token, blockBudget(share, maxConnections), wakeStep, clientIdLimit, now);
         core.sendWatermark = sendWatermark;
         let s = conns.add(Conn(core: core, listener: RecId.none(), handle: handle, peer: addr,
-          ids: List[CidKey](), idEpoch: 0u64, recvsOut: 0u32, sendsOut: 0u32, dirty: false, freeing: false));
+          ids: List[CidKey](), idEpoch: 0u64, recvsOut: 0u32, sendsOut: 0u32, dirty: false, freeing: false,
+          handshaking: false));
         let size = recvSizeOf(false, self.clientUdp());
         var r = 0u32;
         while r < recvDepth {
@@ -464,7 +474,7 @@ pub struct Driver {
     var hc = h3cfg;
     hc.maxRequestStreams = usize.from(ctx.config().maxStreamsBidi);
     let size = recvSizeOf(true, ctx.config().maxUdpPayload);
-    let s = listeners.add(Lst(handle, ctx, localQ, size, token, true, 0u32, hc, 0u32));
+    let s = listeners.add(Lst(handle, ctx, localQ, size, token, true, 0u32, hc, 0u32, quic.newRetryKey()));
     var r = 0u32;
     while r < recvDepth {
       match IoBuf.tryMake(size) {
@@ -832,6 +842,7 @@ pub struct Driver {
     st.budgetEnded = st.budgetEnded + n.budgetEnded;
     st.idleWakes = st.idleWakes + n.idleWakes;
     st.clamped = st.clamped + n.clamped;
+    if n.accepted > 0u64 {self.leaveHandshake(i);}
     while true {
       match c.core.takeEvent() {
         case var Some(e) {
@@ -917,10 +928,6 @@ pub struct Driver {
       st.unrouted = st.unrouted + 1u64;
       return;
     }
-    if conns.len() >= usize.from(maxConnections) {
-      st.refused = st.refused + 1u64;
-      return;
-    }
     var peerQ = quic.Addr.v4(0u8, 0u8, 0u8, 0u8, 0u16);
     match quicAddr(from) {
       case let Some(a) {peerQ = a;}
@@ -929,13 +936,49 @@ pub struct Driver {
         return;
       }
     }
-    match quic.Connection.accept(&l.ctx, d, &l.localQ, &peerQ, now) {
-      case let Ok(q) {
+    // Its Retry token, or, while busy, a Retry for want of one, before the
+    // limit (RETRY WHILE BUSY)
+    var original = None[quic.OriginalId];
+    match l.retryKey {
+      case let Some(secret) {
+        match quic.checkRetryToken(d, &peerQ, &secret, now) {
+          case is NoToken {
+            var half = maxConnections / 2u32;
+            if half == 0u32 {half = 1u32;}
+            if handshaking >= half {
+              self.sendRetry(lp, li, d, from, &peerQ, &secret, now);
+              return;
+            }
+          }
+          case let Valid(v) {
+            st.tokensAccepted = st.tokensAccepted + 1u64;
+            original = Some[quic.OriginalId](v.original);
+          }
+          case is Refused {
+            st.tokensRefused = st.tokensRefused + 1u64;
+            return;
+          }
+        }
+      }
+      else {}
+    }
+    if conns.len() >= usize.from(maxConnections) {
+      st.refused = st.refused + 1u64;
+      return;
+    }
+    let made = match original {
+      case let Some(id) {quic.Connection.acceptRetried(&l.ctx, d, &l.localQ, &peerQ, id, now)}
+      else {quic.Connection.accept(&l.ctx, d, &l.localQ, &peerQ, now)}
+    };
+    match made {
+      case var Ok(q) {
         var core = H3Conn.forServer(q, l.h3cfg, l.token, blockBudget(share, maxConnections), wakeStep,
           l.ctx.config().streamIdLimit, now);
         core.sendWatermark = sendWatermark;
         let s = conns.add(Conn(core: core, listener: listeners.slotAt(li), handle: l.handle, peer: *from,
-          ids: List[CidKey](), idEpoch: unread, recvsOut: 0u32, sendsOut: 0u32, dirty: false, freeing: false));
+          ids: List[CidKey](), idEpoch: unread, recvsOut: 0u32, sendsOut: 0u32, dirty: false, freeing: false,
+          handshaking: true));
+        handshaking = handshaking + 1u32;
         l.conns = l.conns + 1u32;
         let c = conns.borrowMut(s).unwrap();
         // The client's own choice of ID first: its Initials carry it until
@@ -949,9 +992,39 @@ pub struct Driver {
     }
   }
 
+  // A Retry answering d, sent on listener li's socket: nothing is kept. A
+  // datagram quic writes none for, and one the pool refuses a buffer for, is
+  // dropped: a client sends its Initial again
+  fn sendRetry(self: &mut, lp: &mut Loop, li: u32, d: &Array[u8], from: &SocketAddr, peerQ: &quic.Addr,
+      secret: &Array[u8, 32], now: Instant) {
+    let packet = quic.writeRetry(d, peerQ, secret, now);
+    let len = packet.len();
+    if len == 0usize {return;}
+    st.retriesSent = st.retriesSent + 1u64;
+    if self.lose() {
+      st.lost = st.lost + 1u64;
+      return;
+    }
+    st.datagramsOut = st.datagramsOut + 1u64;
+    st.bytesOut = st.bytesOut + u64.from(len);
+    let sock = listeners.borrowAt(li).unwrap().handle;
+    let rtok = self.tok(kRetry, listeners.slotAt(li));
+    lp.submit(Op.SendTo(sock, *from, packet), Target.Here(rtok));
+  }
+
+  // Connection i gives back its handshaking place, if it still holds one:
+  // when its handshake is done, or when it goes before that
+  fn leaveHandshake(self: &mut, i: u32) {
+    let c = conns.borrowMutAt(i).unwrap();
+    if !c.handshaking {return;}
+    c.handshaking = false;
+    handshaking = handshaking - 1u32;
+  }
+
   // Its record goes: a client's socket closes (its receives answer
   // Cancelled, and are dropped), a server's listener loses one connection
   fn free(self: &mut, lp: &mut Loop, i: u32) {
+    self.leaveHandshake(i);
     let c = conns.borrowMutAt(i).unwrap();
     if c.core.server {
       let lrec = c.listener;

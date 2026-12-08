@@ -16,7 +16,7 @@ import iobuf use IoBuf;
 // Pulls into a list through a buffer of exactly 'max' bytes of room (IoBuf(n) may give a larger
 // pool block, so setLen calls the front of it filled). A 'max' over 1 MiB pulls in 1 MiB pieces
 // until the answer is not MoreOutput.
-fn pullN[T](x: &mut T, out: &mut List[u8], max: usize) Status {
+fn pullN[T](x: &uni T, out: &uni List[u8], max: usize) Status {
   let big = max > 1048576usize;
   let n = if big {1048576usize} else {max};
   var s = Status.MoreOutput;
@@ -25,21 +25,21 @@ fn pullN[T](x: &mut T, out: &mut List[u8], max: usize) Status {
     var buf = IoBuf(n);
     let pre = buf.capacity() - n;
     buf.setLen(pre);
-    s = x.pull(&mut buf);
+    s = x.pull(&uni buf);
     out.appendSlice(&buf.view()[pre ..< buf.len()]);
     more = big && s == Status.MoreOutput;
   }
   s
 }
 
-fn put32(f: &mut List[u8], v: u32) {
+fn put32(f: &uni List[u8], v: u32) {
   var k = 0u32;
   while k < 4u32 { f.push(u8.from((v >> (8u32 * k)) & 255u32)); k += 1u32; }
 }
 
 // A frame of raw blocks of at most 'piece' bytes (its window is 1 KiB, no
 // content size), with the checksum if asked
-fn rawFrame(f: &mut List[u8], content: &Array[u8], piece: usize, checksum: bool) {
+fn rawFrame(f: &uni List[u8], content: &Array[u8], piece: usize, checksum: bool) {
   put32(f, 0xFD2FB528u32);
   f.push(if checksum {0x04u8} else {0x00u8});
   f.push(0x00u8);
@@ -67,7 +67,7 @@ fn text(n: usize, seed: u64) List[u8] {
   d
 }
 
-fn pullAll(d: &mut Decompressor, out: &mut List[u8], max: usize) Status {
+fn pullAll(d: &uni Decompressor, out: &uni List[u8], max: usize) Status {
   var st: Status = Status.MoreOutput;
   while st == Status.MoreOutput { st = pullN(d, out, max); }
   st
@@ -77,21 +77,21 @@ fn main() i32 {
   let a = text(700, 1u64);
   let b = text(300, 2u64);
   var two = List[u8]();
-  rawFrame(&mut two, a.view(), 1000usize, true);
+  rawFrame(&uni two, a.view(), 1000usize, true);
   let firstLen = two.len();
-  rawFrame(&mut two, b.view(), 128usize, false);
+  rawFrame(&uni two, b.view(), 128usize, false);
 
   // A whole frame fed without 'finish': all of it out, then NeedInput (another frame may come)
   var d = Decompressor.make();
   var out = List[u8]();
   expect(d.error() == None[ZstdError], "no error before a failure");
   d.feed(&two.view()[0usize..<firstLen]);
-  expect(pullAll(&mut d, &mut out, 100usize) == Status.NeedInput, "a frame without finish: NeedInput");
+  expect(pullAll(&uni d, &uni out, 100usize) == Status.NeedInput, "a frame without finish: NeedInput");
   expect(out.view() == a.view(), "its content, all of it");
   expectUInt(u64.from(d.frameCount()), 1u64, "one frame read");
   expect(!d.isDone(), "not done until finish");
   d.finish();
-  expect(pullN(&mut d, &mut out, 100usize) == Status.Done, "finish: Done");
+  expect(pullN(&uni d, &uni out, 100usize) == Status.Done, "finish: Done");
   expect(d.isDone(), "done");
   expectUInt(d.totalIn(), u64.from(firstLen), "totalIn");
   expectUInt(d.totalOut(), 700u64, "totalOut");
@@ -101,9 +101,9 @@ fn main() i32 {
   z.feed(two.view());
   z.finish();
   var none = List[u8]();
-  expect(pullN(&mut z, &mut none, 0usize) == Status.MoreOutput && none.len() == 0usize, "a pull of 0: MoreOutput, nothing");
-  expect(pullN(&mut z, &mut none, 0usize) == Status.MoreOutput && none.len() == 0usize, "and again");
-  expect(pullAll(&mut z, &mut none, 1000000usize) == Status.Done && none.len() == 1000usize, "then all of it");
+  expect(pullN(&uni z, &uni none, 0usize) == Status.MoreOutput && none.len() == 0usize, "a pull of 0: MoreOutput, nothing");
+  expect(pullN(&uni z, &uni none, 0usize) == Status.MoreOutput && none.len() == 0usize, "and again");
+  expect(pullAll(&uni z, &uni none, 1000000usize) == Status.Done && none.len() == 1000usize, "then all of it");
 
   // One frame only: what follows is left for takeRest
   var o = Decompressor.make();
@@ -112,7 +112,7 @@ fn main() i32 {
   o.feed("tail");
   var first = List[u8]();
   expect(o.takeRest().len() == 0usize, "no rest before done");
-  expect(pullAll(&mut o, &mut first, 64usize) == Status.Done, "one frame: Done without finish");
+  expect(pullAll(&uni o, &uni first, 64usize) == Status.Done, "one frame: Done without finish");
   expect(first.view() == a.view(), "the first frame's content");
   let rest = o.takeRest();
   expectUInt(u64.from(rest.len()), u64.from(two.len() - firstLen + 4usize), "the rest: the second frame and the tail");
@@ -120,14 +120,14 @@ fn main() i32 {
 
   // Skippable frames among frames, fed a byte at a time, pulled 7 bytes at a time
   var mixed = List[u8]();
-  put32(&mut mixed, 0x184D2A5Au32);
-  put32(&mut mixed, 5u32);
+  put32(&uni mixed, 0x184D2A5Au32);
+  put32(&uni mixed, 5u32);
   var k = 0usize;
   while k < 5usize { mixed.push(0xEEu8); k += 1usize; }
-  rawFrame(&mut mixed, b.view(), 50usize, true);
-  put32(&mut mixed, 0x184D2A50u32);
-  put32(&mut mixed, 0u32);
-  rawFrame(&mut mixed, a.view(), 1000usize, false);
+  rawFrame(&uni mixed, b.view(), 50usize, true);
+  put32(&uni mixed, 0x184D2A50u32);
+  put32(&uni mixed, 0u32);
+  rawFrame(&uni mixed, a.view(), 1000usize, false);
   var m = Decompressor.make();
   var got = List[u8]();
   var i = 0usize;
@@ -136,7 +136,7 @@ fn main() i32 {
     m.feed(&mixed.view()[i..<i + 1usize]);
     i += 1usize;
     if i == mixed.len() { m.finish(); }
-    st = pullAll(&mut m, &mut got, 7usize);
+    st = pullAll(&uni m, &uni got, 7usize);
     if st == Status.Failed { break; }
   }
   expect(st == Status.Done, "skippable frames among frames: Done");
@@ -148,24 +148,24 @@ fn main() i32 {
   // A frame of 200 KB in raw blocks of 1000 under a 1 KiB window, pulled a byte at a time
   let big = text(200000, 3u64);
   var bf = List[u8]();
-  rawFrame(&mut bf, big.view(), 1000usize, true);
+  rawFrame(&uni bf, big.view(), 1000usize, true);
   var bd = Decompressor.make();
   bd.feed(bf.view());
   bd.finish();
   var bo = List[u8].withCapacity(200000usize);
-  expect(pullAll(&mut bd, &mut bo, 1usize) == Status.Done, "a byte at a time: Done");
+  expect(pullAll(&uni bd, &uni bo, 1usize) == Status.Done, "a byte at a time: Done");
   expect(bo.view() == big.view(), "a byte at a time: the content");
 
   // A failure: error() then says why, and a pull says Failed again
   var bad = List[u8]();
-  rawFrame(&mut bad, a.view(), 1000usize, true);
+  rawFrame(&uni bad, a.view(), 1000usize, true);
   let last = bad.len() - 1usize;
   bad.set(last, bad[last] ^ 1u8);
   var f = Decompressor.make();
   f.feed(bad.view());
   f.finish();
   var fo = List[u8]();
-  expect(pullAll(&mut f, &mut fo, 1000usize) == Status.Failed, "a wrong checksum: Failed");
+  expect(pullAll(&uni f, &uni fo, 1000usize) == Status.Failed, "a wrong checksum: Failed");
   match f.error() {
     case let Some(e) {
       expect(e.kind == ErrorKind.BadChecksum, "the kind");
@@ -175,6 +175,6 @@ fn main() i32 {
     }
     else { expect(false, "an error after a failure"); }
   }
-  expect(pullN(&mut f, &mut fo, 1000usize) == Status.Failed, "still Failed");
+  expect(pullN(&uni f, &uni fo, 1000usize) == Status.Failed, "still Failed");
   done()
 }

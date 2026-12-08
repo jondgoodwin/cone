@@ -5,8 +5,9 @@
 // What a program writes to answer requests by returning a response: an actor trait, so that 'handle' may await. A route
 // names its factory ('HttpRoutes.respond'), and one handler is made as HttpHandler's are: one for each HTTP/2 or HTTP/3
 // stream, one for an HTTP/1.1 connection's requests in order. The connection awaits 'handle' and sends what it returns,
-// so a request has one final response, its head before its body, and nothing changes its status afterwards. No deadline
-// limits it: a handler that never answers holds its request until the client, the connection or shutdown ends it
+// so a request has one final response, its head before its body, and nothing changes its status afterwards. With no
+// time limit ('ServerConfig.requestWithin'), a handler that never answers holds its request until the client, the
+// connection or shutdown ends it
 pub actor trait HttpHandler {
   pub async fn handle(self, req: HttpRequest) HttpResponse;
 }
@@ -193,6 +194,25 @@ pub struct HttpRequestBody is Move {
     Uni(walkBody(BodyTap(from, stream, rid), again))
   }
 
+  // The rest of the body dropped, and the answer when its end has arrived: true, and the connection can carry the
+  // next request after the response. A handler that gives up on a body part way (a stage that failed) awaits this
+  // before it answers, so that the client, still sending, gets the response. False if the end will not be waited for:
+  // the request is gone, the body is past its route's limit, or its 100 Continue was never sent. The generator of
+  // 'pieces', if taken, gets no more. A request with no body answers true
+  pub fn drain(self: &mut) actors.Awaitable[bool] {
+    taken = true;
+    match &conn {
+      case let &Some(c) {
+        let cc = *c;
+        let sid = stream;
+        let r = rid;
+        return actors.Awaitable[bool].make(fn(rp: actors.ReplyOf[bool]) [cc, sid, r] {cc.xBodyDrain(sid, r, rp);});
+      }
+      else {}
+    }
+    actors.Awaitable[bool].make(fn(rp: actors.ReplyOf[bool]) {rp.answer(true);})
+  }
+
   fn final(self: &uni) {
     if !taken {
       match &conn {
@@ -210,6 +230,7 @@ enum HttpBody {
   struct Streamed {pieces: Option[PieceGen];}
   struct Sized {length: u64; pieces: Option[PieceGen];}
   struct Trailed {pieces: Option[PieceGenWithEnd[HttpHeaders]];}
+  struct Aborted {}
 }
 
 // A response: its head (status 200 to 599; the framing fields are the core's to write) and its body: none, whole, or a
@@ -228,6 +249,13 @@ pub struct HttpResponse is Move {
     checkResponseHead(&head, file, line);
     let body: HttpBody = HttpBody.Empty;
     HttpResponse(head, body)
+  }
+
+  // No response: returned by 'handle' (or given to 'reply.answer'), it cuts the request off. HTTP/1.1 closes the
+  // connection, HTTP/2 and 3 reset the stream. A streamed body cuts itself off by yielding an Err
+  pub fn abort() HttpResponse {
+    let body: HttpBody = HttpBody.Aborted;
+    HttpResponse(ResponseHead(), body)
   }
 
   // A response of 'status' with these bytes, sent with their Content-Length

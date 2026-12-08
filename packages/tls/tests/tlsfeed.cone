@@ -162,7 +162,7 @@ fn client() tls.Client {
 
 // The body from byte 'sent' on, as far as the connection takes it: the new
 // 'sent' (bodyLen + 1 when all is handed over and finished)
-fn pump(drv: &mut Driver, req: ReqId, sent: usize) usize {
+fn pump(drv: &uni Driver, req: ReqId, sent: usize) usize {
   var at0 = sent;
   while at0 < bodyLen {
     let n = if bodyLen - at0 < 16384usize {bodyLen - at0} else {16384usize};
@@ -183,7 +183,7 @@ fn pump(drv: &mut Driver, req: ReqId, sent: usize) usize {
   bodyLen + 1usize
 }
 
-fn listen(drv: &mut Driver, lp: &mut Loop, recvServer: bool, pile: usize) u16 {
+fn listen(drv: &uni Driver, lp: &uni Loop, recvServer: bool, pile: usize) u16 {
   var port = 0u16;
   var id = ListenerId.none();
   if recvServer {
@@ -209,21 +209,21 @@ fn scenario(recvServer: bool, pile: usize, closeAfter: bool, label: &str) {
   printStr("\n");
   var lp = Loop.mustMake();
   var drv = Driver.make(Config.make());
-  let port = listen(&mut drv, &mut lp, recvServer, pile);
+  let port = listen(&uni drv, &uni lp, recvServer, pile);
   require(port != 0u16, "the server listens");
   let cl = client();
   let conn = if recvServer {
-    drv.connectWith(&mut lp, "127.0.0.1", port, Uni[tls.Stream](cl.stream("localhost")), Sink.Here(tokConn))
+    drv.connectWith(&uni lp, "127.0.0.1", port, Uni[tls.Stream](cl.stream("localhost")), Sink.Here(tokConn))
   } else {
-    drv.connectWith(&mut lp, "127.0.0.1", port, Uni[Hold](Hold.make(cl.stream("localhost"), pile)), Sink.Here(tokConn))
+    drv.connectWith(&uni lp, "127.0.0.1", port, Uni[Hold](Hold.make(cl.stream("localhost"), pile)), Sink.Here(tokConn))
   };
   var req = ReqId.none();
   var sentUp = 0usize;
   if recvServer {
-    req = drv.request(&mut lp, conn, RequestHead.make("POST", "/up", "localhost"), BodyLength.sized(u64.from(bodyLen)), Sink.Here(tokReq));
-    sentUp = pump(&mut drv, req, 0usize);
+    req = drv.request(&uni lp, conn, RequestHead.make("POST", "/up", "localhost"), BodyLength.sized(u64.from(bodyLen)), Sink.Here(tokReq));
+    sentUp = pump(&uni drv, req, 0usize);
   } else {
-    req = drv.request(&mut lp, conn, RequestHead.get("/big", "localhost"), BodyLength(), Sink.Here(tokReq));
+    req = drv.request(&uni lp, conn, RequestHead.get("/big", "localhost"), BodyLength(), Sink.Here(tokReq));
   }
 
   var body = String();
@@ -239,11 +239,11 @@ fn scenario(recvServer: bool, pile: usize, closeAfter: bool, label: &str) {
   var events = List[Event]();
   let giveUp = Instant.now() + Duration.fromSeconds(30i64);
   while !over && Instant.now() < giveUp {
-    drv.poll(&mut lp, Instant.now() + Duration.fromMillis(50i64), &uni events);
+    drv.poll(&uni lp, Instant.now() + Duration.fromMillis(50i64), &uni events);
     let quiet = events.len() == 0usize;
     var k = 0usize;
     while k < events.len() {
-      let e = &mut events[k];
+      let e = &uni events[k];
       k = k + 1usize;
       if e.token == tokServer && e.kind == EventKind.Accepted {
         serverConn = e.conn;
@@ -259,16 +259,16 @@ fn scenario(recvServer: bool, pile: usize, closeAfter: bool, label: &str) {
           over = true;
         } else {
           drv.respond(e.req, ResponseHead.make(200u16), BodyLength.sized(u64.from(bodyLen)));
-          sent = pump(&mut drv, e.req, 0usize);
+          sent = pump(&uni drv, e.req, 0usize);
         }
       } else if e.token == tokServer && e.kind == EventKind.Writable {
-        if !recvServer && sent <= bodyLen {sent = pump(&mut drv, e.req, sent);}
+        if !recvServer && sent <= bodyLen {sent = pump(&uni drv, e.req, sent);}
       } else if e.token == tokServer && e.kind == EventKind.Data {
         body.appendBytes(e.buf.view());
         unreleased = unreleased + e.buf.len();
         srvReq = e.req;
       } else if e.token == tokReq && e.kind == EventKind.Writable {
-        if recvServer && sentUp <= bodyLen {sentUp = pump(&mut drv, req, sentUp);}
+        if recvServer && sentUp <= bodyLen {sentUp = pump(&uni drv, req, sentUp);}
       } else if e.token == tokReq && e.kind == EventKind.Data {
         body.appendBytes(e.buf.view());
         unreleased = unreleased + e.buf.len();
@@ -286,10 +286,10 @@ fn scenario(recvServer: bool, pile: usize, closeAfter: bool, label: &str) {
     if closeAfter && !finished {
       if !recvServer && sent > bodyLen && !serverConn.isNone() {
         finished = true;
-        drv.close(&mut lp, serverConn);
+        drv.close(&uni lp, serverConn);
       } else if recvServer && sentUp > bodyLen {
         finished = true;
-        drv.close(&mut lp, conn);
+        drv.close(&uni lp, conn);
       }
     }
     // The consumer is slow: it releases only when the driver had nothing for it
@@ -309,7 +309,7 @@ fn scenario(recvServer: bool, pile: usize, closeAfter: bool, label: &str) {
     i = i + 1usize;
   }
   expect(good, "the body arrived byte for byte, in order");
-  drv.abortAll(&mut lp);
+  drv.abortAll(&uni lp);
   events.clear();
 }
 

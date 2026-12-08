@@ -68,10 +68,10 @@ for name, fields in structs:
         cone.append('  {')
         cone.append(f'    let raw = libc.calloc(1usize, mem.sizeof[{t}]()) as *{t};')
         cone.append(f'    var v = mem.readRaw[{t}](raw);')
-        cone.append('    let b = &mut v as *u8 as usize;')
+        cone.append('    let b = &uni v as *u8 as usize;')
         for fld in fields:
             line += f' O({name}, {fld});'
-            cone.append(f'    o("{name}.{fld}", b, &mut v.{fld} as *u8);')
+            cone.append(f'    o("{name}.{fld}", b, &uni v.{fld} as *u8);')
         cone.append('    libc.free(raw as *u8);')
         cone.append('  }')
     c.append(line)
