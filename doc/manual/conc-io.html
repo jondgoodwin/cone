@@ -445,16 +445,11 @@ match await aio.pump(client, server, Duration.fromSeconds(30i64)) {
     }
   }
 </pre>
-	<p>Underneath, a read with no buffer waits in one of two ways. Waiting without a buffer is a zero-byte receive, which
-		ends when bytes are there, followed by a receive with a buffer that takes them; it costs a second trip through the
-		system, about 4 &micro;s a round trip on loopback. Waiting with a buffer is a receive started at once, which is
-		cheaper when bytes are already coming. The read chooses by its socket's last read: one answered within the
-		<em>quiet time</em> (2 ms; <span class="pre">aio.setReadQuiet(d)</span> sets it) marks the socket calm, and its next
-		read takes a buffer at once, while any other socket's read, and the first read of every socket, waits without one. A
-		read that began with a buffer and has waited the quiet time without a byte gives the buffer back and waits without
-		one, so a connection that was busy and goes quiet pins nothing from then on. A deadline or a group bounds the
-		whole read, both ways of waiting. A read that is cancelled, or timed out, or whose socket is closed, is answered
-		as every operation is, once.</p>
+	<p>Underneath, a read with no buffer waits without one: a zero-byte receive, which ends when bytes are there (or the
+		stream has ended), then a receive that takes them into a buffer from the pool, on the worker that got the report.
+		On Linux a receive is tried first, and its buffer is given straight back if there is nothing to take. While the
+		read waits it pins nothing. A deadline or a group bounds the whole read, both receives. A read that is cancelled,
+		or timed out, or whose socket is closed, is answered as every operation is, once.</p>
 
 	<h3 id="await-io-udp">UDP sockets</h3>
 	<p><span class="pre">aio.bindUdp(addr)</span> binds a UDP socket (port 0 has the system choose one,
