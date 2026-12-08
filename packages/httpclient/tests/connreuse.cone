@@ -102,7 +102,7 @@ pub struct Scripted is Http3 {
 fn scripted(t: &tls.ClientConfig) Uni[Http3] {Uni[Scripted](Scripted(0u64))}
 
 // Run the client a few turns, counting final answers by sink token
-fn spin(cl: &mut Client, lp: &mut Loop, doneA: &mut u64, doneB: &mut u64, other: &mut u64) {
+fn spin(cl: &uni Client, lp: &uni Loop, doneA: &uni u64, doneB: &uni u64, other: &uni u64) {
   var round = 0u32;
   while round < 6u32 {
     round = round + 1u32;
@@ -110,7 +110,7 @@ fn spin(cl: &mut Client, lp: &mut Loop, doneA: &mut u64, doneB: &mut u64, other:
     cl.poll(lp, Instant.now() + Duration.fromMillis(20i64), &uni out);
     var k = 0usize;
     while k < out.len() {
-      let e = &mut out[k];
+      let e = &uni out[k];
       k = k + 1usize;
       if e.kind == EventKind.Done && e.token == tokA {*doneA = *doneA + 1u64;}
       else if e.kind == EventKind.Done && e.token == tokB {*doneB = *doneB + 1u64;}
@@ -132,13 +132,13 @@ fn main() i32 {
   var other = 0u64;
 
   // 1. A opens connection 1, which connects; A's request goes out
-  let a = cl.send(&mut lp, Request.get("https://127.0.0.1:4433/a"), Sink.Here(tokA));
-  spin(&mut cl, &mut lp, &mut doneA, &mut doneB, &mut other);
+  let a = cl.send(&uni lp, Request.get("https://127.0.0.1:4433/a"), Sink.Here(tokA));
+  spin(&uni cl, &uni lp, &uni doneA, &uni doneB, &uni other);
   requireUInt(connects, 1u64, "A made connection 1");
   nextKind = 1u32;
   nextToken = connectToken;
   nextConn = 1u64;
-  spin(&mut cl, &mut lp, &mut doneA, &mut doneB, &mut other);
+  spin(&uni cl, &uni lp, &uni doneA, &uni doneB, &uni other);
   requireUInt(requests, 1u64, "A's request went out on it");
   let reqA = H3Req(lastReqConn, requests);
   let tokenA = requestToken;
@@ -148,20 +148,20 @@ fn main() i32 {
   nextKind = 2u32;
   nextToken = connectToken;
   nextConn = 1u64;
-  spin(&mut cl, &mut lp, &mut doneA, &mut doneB, &mut other);
+  spin(&uni cl, &uni lp, &uni doneA, &uni doneB, &uni other);
   expectUInt(cl.stats().closed, 1u64, "connection 1 closed");
   expectUInt(u64.from(cl.stats().openNow), 0u64, "no connection open");
   expect(!cl.isLive(a), "A was failed by the close (Bug 86)");
   expectUInt(other, 1u64, "A's one final answer is its Failed");
 
   // 3. B opens connection 2, into the freed cell; its request goes out
-  let b = cl.send(&mut lp, Request.get("https://127.0.0.1:4433/b"), Sink.Here(tokB));
-  spin(&mut cl, &mut lp, &mut doneA, &mut doneB, &mut other);
+  let b = cl.send(&uni lp, Request.get("https://127.0.0.1:4433/b"), Sink.Here(tokB));
+  spin(&uni cl, &uni lp, &uni doneA, &uni doneB, &uni other);
   requireUInt(connects, 2u64, "B made connection 2");
   nextKind = 1u32;
   nextToken = connectToken;
   nextConn = 2u64;
-  spin(&mut cl, &mut lp, &mut doneA, &mut doneB, &mut other);
+  spin(&uni cl, &uni lp, &uni doneA, &uni doneB, &uni other);
   requireUInt(requests, 2u64, "B's request went out on it");
   let reqB = H3Req(lastReqConn, requests);
   let tokenB = requestToken;
@@ -173,7 +173,7 @@ fn main() i32 {
   nextConn = 1u64;
   nextReqConn = reqA.conn;
   nextReqId = reqA.req;
-  spin(&mut cl, &mut lp, &mut doneA, &mut doneB, &mut other);
+  spin(&uni cl, &uni lp, &uni doneA, &uni doneB, &uni other);
   expectUInt(doneA, 0u64, "A's late Done was ignored");
   expect(!cl.isLive(a), "A stays ended");
   expectUInt(other, 1u64, "A's late Done gave no second final answer");
@@ -186,7 +186,7 @@ fn main() i32 {
   nextConn = 2u64;
   nextReqConn = reqB.conn;
   nextReqId = reqB.req;
-  spin(&mut cl, &mut lp, &mut doneA, &mut doneB, &mut other);
+  spin(&uni cl, &uni lp, &uni doneA, &uni doneB, &uni other);
   expectUInt(doneB, 1u64, "B ended Done, once");
   expectUInt(u64.from(cl.stats().idleNow), 1u64, "connection 2 is idle after B");
   expectUInt(other, 1u64, "no final answer but A's Failed");

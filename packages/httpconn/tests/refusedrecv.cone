@@ -51,7 +51,7 @@ fn main() i32 {
   var drv = Driver.make(Config.make());
   var port = 0u16;
   var listener = ListenerId.none();
-  match drv.listen(&mut lp, SocketAddr.localhost(0u16), Sink.Here(tokServer)) {
+  match drv.listen(&uni lp, SocketAddr.localhost(0u16), Sink.Here(tokServer)) {
     case let Ok(r) {listener = r;}
     case let Err(e) {}
   }
@@ -60,7 +60,7 @@ fn main() i32 {
     case let Err(e) {}
   }
   require(port != 0u16, "the server listens");
-  let conn = drv.connect(&mut lp, "127.0.0.1", port, Sink.Here(tokConn));
+  let conn = drv.connect(&uni lp, "127.0.0.1", port, Sink.Here(tokConn));
 
   var events = List[Event]();
   var accepted = 0u32;
@@ -77,10 +77,10 @@ fn main() i32 {
   var conn2 = ConnId.none();
   let giveUp = Instant.now() + Duration.fromSeconds(20i64);
   while phase < 3u32 && Instant.now() < giveUp {
-    drv.poll(&mut lp, Instant.now() + Duration.fromMillis(50i64), &uni events);
+    drv.poll(&uni lp, Instant.now() + Duration.fromMillis(50i64), &uni events);
     var k = 0usize;
     while k < events.len() {
-      let e = &mut events[k];
+      let e = &uni events[k];
       k = k + 1usize;
       if e.token == tokServer && e.kind == EventKind.Accepted {
         accepted = accepted + 1u32;
@@ -111,7 +111,7 @@ fn main() i32 {
       // The connection stands, nothing in flight: now the pool is at its reserve,
       // and the client's request makes the server's receive ask for a buffer
       h = hoard();
-      req = drv.request(&mut lp, conn, RequestHead.get("/a", "127.0.0.1"), BodyLength(), Sink.Here(tokReq));
+      req = drv.request(&uni lp, conn, RequestHead.get("/a", "127.0.0.1"), BodyLength(), Sink.Here(tokReq));
       phase = 1u32;
     } else if phase == 1u32 && srvClosed == 1u32 && reqState != 0u32 {
       expect(srvKind == ErrorKind.Overloaded, "the refused receive ends the server's connection Overloaded");
@@ -123,8 +123,8 @@ fn main() i32 {
       // The hoard goes home; a new connection is served
       h = Chain.make(unbounded);
       reqState = 0u32;
-      conn2 = drv.connect(&mut lp, "127.0.0.1", port, Sink.Here(tokConn2));
-      req = drv.request(&mut lp, conn2, RequestHead.get("/b", "127.0.0.1"), BodyLength(), Sink.Here(tokReq2));
+      conn2 = drv.connect(&uni lp, "127.0.0.1", port, Sink.Here(tokConn2));
+      req = drv.request(&uni lp, conn2, RequestHead.get("/b", "127.0.0.1"), BodyLength(), Sink.Here(tokReq2));
       phase = 2u32;
     } else if phase == 2u32 && reqState != 0u32 {
       expect(reqState == 1u32, "with the pool's room back, a new connection's request is Done");
@@ -133,7 +133,7 @@ fn main() i32 {
     }
   }
   requireUInt(u64.from(phase), 3u64, "all three phases reached before the deadline");
-  drv.abortAll(&mut lp);
+  drv.abortAll(&uni lp);
   events.clear();
   expectUInt(stats().lent, 0u64, "after the flood and the new connection, lent is what it was: 0");
   done()

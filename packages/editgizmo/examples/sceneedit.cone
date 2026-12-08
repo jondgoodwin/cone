@@ -62,7 +62,7 @@ struct Rig {
   glyphs: u32 = 0u32;
   prepNs: i64 = 0i64;
 
-  fn make(device: &mut Device, font: Font) Rig {
+  fn make(device: &uni Device, font: Font) Rig {
     var atlas = Atlas.create(AtlasConfig.standard());
     // the printable ASCII now, not in the middle of a frame (3 ms a glyph)
     var cp = 32u32;
@@ -100,7 +100,7 @@ struct Rig {
 
   // The list drawn into the target. 'copyOut' also copies the picture to the readback buffer. Nanoseconds
   // spent preparing (prep), recording and submitting (record) and waiting for the GPU (wait) go into 'times'
-  fn paint(self: &mut, device: &mut Device, encoder: &mut CommandEncoder, dst: &Texture, list: &DrawList) {
+  fn paint(self: &uni, device: &uni Device, encoder: &uni CommandEncoder, dst: &Texture, list: &DrawList) {
     let t0 = sdl.GetTicksNS();
     var data = List[f32].withCapacity(list.cmds.len() * PRIM_FLOATS);
     var clips = List[f32]();
@@ -144,7 +144,7 @@ struct Rig {
         data.push(d.y + d.h * 0.5);
         data.push(d.w * 0.5);
         data.push(d.h * 0.5);
-        pushColor(&mut data, d.color);
+        pushColor(&uni data, d.color);
         data.push(if k == DC_RECT {0.} else {1.});
         data.push(d.radius);
         data.push(d.thick);
@@ -164,7 +164,7 @@ struct Rig {
         data.push(d.y);
         data.push(d.w);
         data.push(d.h);
-        pushColor(&mut data, d.color);
+        pushColor(&uni data, d.color);
         data.push(2.);
         data.push(0.);
         data.push(d.thick);
@@ -193,7 +193,7 @@ struct Rig {
     while t < texts.len() {
       let d = list.cmds[*texts[t]];
       let s = list.textOf(*texts[t]);
-      let lay = layoutText(&font, &mut atlas, s, &LayoutOptions.make(d.size));
+      let lay = layoutText(&font, &uni atlas, s, &LayoutOptions.make(d.size));
       var px = d.x;
       if d.align == TA_CENTER {px = px + (d.w - lay.width) * 0.5;}
       else if d.align == TA_RIGHT {px = px + d.w - lay.width;}
@@ -255,7 +255,7 @@ struct Rig {
     var params = Array[f32, 4]() <- f32.from(W), f32.from(H), 0., 0.;
     device.queue.writeBuffer(&uniforms, 0u64, &params as *u8, 16u64);
     if count > capacity {
-      device.queue.releaseBuffer(&mut instances);
+      device.queue.releaseBuffer(&uni instances);
       capacity = count * 2u32;
       instances = device.createBuffer(u64.from(capacity) * PRIM_BYTES, BUFFER_USAGE_VERTEX | BUFFER_USAGE_COPY_DST);
     }
@@ -292,7 +292,7 @@ struct Rig {
   }
 }
 
-fn pushColor(data: &mut List[f32], c: u32) {
+fn pushColor(data: &uni List[f32], c: u32) {
   data.push(f32.from((c >> 24u32) & 255u32) / 255.);
   data.push(f32.from((c >> 16u32) & 255u32) / 255.);
   data.push(f32.from((c >> 8u32) & 255u32) / 255.);
@@ -414,7 +414,7 @@ fn cameraValues() List[Value] {
 }
 
 // Only the field of view does anything to the picture: it is the camera's, and the gizmo's view is made again
-fn applyCameraChange(app: &mut App, c: &Change) {
+fn applyCameraChange(app: &uni App, c: &Change) {
   app.camChanges = app.camChanges + 1usize;
   if c.field == 2usize {
     app.camera.fov = radians(c.after.x);
@@ -494,21 +494,21 @@ struct App {
 
 fn linear(v: f32) f32 {v * v}          // display values to the material's linear ones (gamma 2, near enough)
 
-fn makeMaterial(gfx: &mut Gfx, device: &mut Device, c: Vec4, p: Vec4) rd.MaterialHandle {
+fn makeMaterial(gfx: &uni Gfx, device: &uni Device, c: Vec4, p: Vec4) rd.MaterialHandle {
   gfx.renderer.addPbrMaterial(device, &rd.PbrMaterial.standard(Color(linear(c.x), linear(c.y), linear(c.z), 1.), p.y, p.x))
 }
 
-fn layoutNow(ui: &mut Ui, font: &Font, atlas: &mut Atlas) {
+fn layoutNow(ui: &uni Ui, font: &Font, atlas: &uni Atlas) {
   var m = fn(t: &str, face: u32, size: f32) Vec2 {
     let lay = layoutText(font, atlas, t, &LayoutOptions.make(size));
     Vec2(lay.width, lay.height)
   };
-  layout(ui, &mut m);
+  layout(ui, &uni m);
 }
 
 // ---- the viewport: presses that hit no widget ----
 
-fn viewDown(app: &mut App, x: f32, y: f32) {
+fn viewDown(app: &uni App, x: f32, y: f32) {
   let ray = app.view.rayAt(x, y);
   let id = app.scene.selected();
   if id != 0u32 && app.gizmo.begin(&app.view, ray) {
@@ -522,7 +522,7 @@ fn viewDown(app: &mut App, x: f32, y: f32) {
   app.scene.select(picked);
 }
 
-fn viewMove(app: &mut App, x: f32, y: f32) {
+fn viewMove(app: &uni App, x: f32, y: f32) {
   let ray = app.view.rayAt(x, y);
   if app.gizmoDrag {
     let t = app.gizmo.update(&app.view, ray);
@@ -532,7 +532,7 @@ fn viewMove(app: &mut App, x: f32, y: f32) {
   }
 }
 
-fn viewUp(app: &mut App) {
+fn viewUp(app: &uni App) {
   if app.gizmoDrag {
     let t = app.gizmo.end();
     app.scene.commitTransform(app.dragId, app.dragStart, t);
@@ -541,24 +541,26 @@ fn viewUp(app: &mut App) {
 }
 
 // The pointer, through the Ui; a press no widget took goes to the viewport
-fn mMove(app: &mut App, x: f32, y: f32) {
+fn mMove(app: &uni App, x: f32, y: f32) {
   app.mx = x;
   app.my = y;
-  pointerMove(&mut app.ui, x, y);
+  pointerMove(&uni app.ui, x, y);
   if app.vpActive {viewMove(app, x, y);}
   else if hitTest(&app.ui, x, y) == NIL {viewMove(app, x, y);}
 }
 
-fn mDown(app: &mut App, mods: u32) {
+fn mDown(app: &uni App, mods: u32) {
   app.ui.input.mods = mods;
-  if !pointerDown(&mut app.ui, BTN_LEFT) {
+  if !pointerDown(&uni app.ui, BTN_LEFT) {
     app.vpActive = true;
-    viewDown(app, app.mx, app.my);
+    let appMy = app.my;
+    let appMx = app.mx;
+    viewDown(app, appMx, appMy);
   }
 }
 
-fn mUp(app: &mut App) {
-  pointerUp(&mut app.ui, BTN_LEFT);
+fn mUp(app: &uni App) {
+  pointerUp(&uni app.ui, BTN_LEFT);
   app.ui.input.mods = 0u32;
   if app.vpActive {
     viewUp(app);
@@ -570,13 +572,13 @@ fn centreOf(ui: &Ui, node: usize) Vec2 {
   Vec2(ui.nodes[node].gx + ui.nodes[node].w * 0.5, ui.nodes[node].gy + ui.nodes[node].h * 0.5)
 }
 
-fn clickAt(app: &mut App, x: f32, y: f32) {
+fn clickAt(app: &uni App, x: f32, y: f32) {
   mMove(app, x, y);
   mDown(app, 0u32);
   mUp(app);
 }
 
-fn typeString(ui: &mut Ui, s: &str) {
+fn typeString(ui: &uni Ui, s: &str) {
   var i = 0usize;
   while i < s.len() {
     textInput(ui, u32.from(s[i]));
@@ -586,7 +588,7 @@ fn typeString(ui: &mut Ui, s: &str) {
 
 // ---- changes from the inspector and the toolbar ----
 
-fn applyChange(app: &mut App, c: &Change) {
+fn applyChange(app: &uni App, c: &Change) {
   let id = app.scene.selected();
   if id == 0u32 {return;}
   let f = c.field;
@@ -636,7 +638,7 @@ fn applyChange(app: &mut App, c: &Change) {
   }
 }
 
-fn toolbarClick(app: &mut App, node: usize) {
+fn toolbarClick(app: &uni App, node: usize) {
   if node == app.btnMove {app.gizmo.setMode(GM_MOVE);}
   else if node == app.btnRotate {app.gizmo.setMode(GM_ROTATE);}
   else if node == app.btnScale {app.gizmo.setMode(GM_SCALE);}
@@ -650,9 +652,9 @@ fn toolbarClick(app: &mut App, node: usize) {
 // ---- a frame ----
 
 // Layout, the inspector's Changes applied, the toolbar's clicks, what depends on the scene brought up to date
-fn updateEditor(app: &mut App, gfx: &mut Gfx, rig: &mut Rig, device: &mut Device) {
-  layoutNow(&mut app.ui, &rig.font, &mut rig.atlas);
-  let changes = app.insp.pump(&mut app.kit, &mut app.ui);
+fn updateEditor(app: &uni App, gfx: &uni Gfx, rig: &uni Rig, device: &uni Device) {
+  layoutNow(&uni app.ui, &rig.font, &uni rig.atlas);
+  let changes = app.insp.pump(&uni app.kit, &uni app.ui);
   var c = 0usize;
   while c < changes.len() {
     applyChange(app, &changes[c]);
@@ -669,13 +671,13 @@ fn updateEditor(app: &mut App, gfx: &mut Gfx, rig: &mut Rig, device: &mut Device
     app.synced = app.scene.core.version;
     if id != 0u32 {
       let vals = valuesOf(app.scene.object(id));
-      app.insp.setValues(&mut app.kit, &mut app.ui, &vals);
+      app.insp.setValues(&uni app.kit, &uni app.ui, &vals);
       app.gizmo.setTarget(app.scene.transformOf(id));
     }
   }
   app.ui.setVisible(app.panelNode, id != 0u32 && !app.showCamera);
   app.ui.setVisible(app.panel2, app.showCamera);
-  let camChanges = app.insp2.pump(&mut app.kit, &mut app.ui);
+  let camChanges = app.insp2.pump(&uni app.kit, &uni app.ui);
   var cc = 0usize;
   while cc < camChanges.len() {
     applyCameraChange(app, &camChanges[cc]);
@@ -709,10 +711,10 @@ fn updateEditor(app: &mut App, gfx: &mut Gfx, rig: &mut Rig, device: &mut Device
   if id == 0u32 {s.append("nothing selected");}
   else {s.append(app.scene.object(id).name.view());}
   app.ui.setText(app.status, s.view());
-  app.kit.pump(&mut app.ui);
+  app.kit.pump(&uni app.ui);
 }
 
-fn addOverlay(app: &App, out: &mut DrawList) {
+fn addOverlay(app: &App, out: &uni DrawList) {
   let id = app.scene.selected();
   if id == 0u32 {return;}
   var pts = List[Vec3]();
@@ -728,12 +730,12 @@ fn addOverlay(app: &App, out: &mut DrawList) {
 }
 
 // Draws the frame; 'copyOut' leaves the picture in rig.readback. Answers the CPU nanoseconds before the GPU was handed it
-fn draw(app: &App, gfx: &mut Gfx, rig: &mut Rig, device: &mut Device, copyOut: bool, withUi: bool) i64 {
+fn draw(app: &App, gfx: &uni Gfx, rig: &uni Rig, device: &uni Device, copyOut: bool, withUi: bool) i64 {
   let t0 = sdl.GetTicksNS();
   var ov = DrawList.make();
-  addOverlay(app, &mut ov);
+  addOverlay(app, &uni ov);
   var uil = DrawList.make();
-  drawUi(&app.ui, &mut uil);
+  drawUi(&app.ui, &uni uil);
   ov.append(&uil);
   var dl = rd.DrawList();
   dl.add(gfx.ground, gfx.groundMat, Mat4.fromTrs(Vec3(0., 0., 0.), Quat.identity(), Vec3(16., 1., 16.)));
@@ -744,9 +746,9 @@ fn draw(app: &App, gfx: &mut Gfx, rig: &mut Rig, device: &mut Device, copyOut: b
     i = i + 1usize;
   }
   var encoder = device.createCommandEncoder();
-  gfx.renderer.render(device, &mut encoder, &gfx.post.hdr, &gfx.depth, &app.camera, &app.light, &dl);
-  gfx.post.apply(&mut encoder, &gfx.out);
-  if withUi {rig.paint(device, &mut encoder, &gfx.out, &ov);}
+  gfx.renderer.render(device, &uni encoder, &gfx.post.hdr, &gfx.depth, &app.camera, &app.light, &dl);
+  gfx.post.apply(&uni encoder, &gfx.out);
+  if withUi {rig.paint(device, &uni encoder, &gfx.out, &ov);}
   if copyOut {encoder.copyTextureToBuffer(&gfx.out, &rig.readback);}
   let t1 = sdl.GetTicksNS();
   device.queue.submit(encoder.finish());
@@ -755,12 +757,12 @@ fn draw(app: &App, gfx: &mut Gfx, rig: &mut Rig, device: &mut Device, copyOut: b
   i64.from(t1 - t0)
 }
 
-fn step(app: &mut App, gfx: &mut Gfx, rig: &mut Rig, device: &mut Device) {
+fn step(app: &uni App, gfx: &uni Gfx, rig: &uni Rig, device: &uni Device) {
   updateEditor(app, gfx, rig, device);
   draw(app, gfx, rig, device, true, true);
 }
 
-fn shot(app: &mut App, gfx: &mut Gfx, rig: &mut Rig, device: &mut Device, outPath: &filepath.Path, name: &str, what: &str) {
+fn shot(app: &uni App, gfx: &uni Gfx, rig: &uni Rig, device: &uni Device, outPath: &filepath.Path, name: &str, what: &str) {
   step(app, gfx, rig, device);
   step(app, gfx, rig, device);
   rig.savePng(&outPath.join(name));
@@ -791,7 +793,7 @@ fn sameT(a: Transform3, b: Transform3) bool {
 
 // ======== setting up ========
 
-fn makeScene(gfx: &mut Gfx, device: &mut Device) App {
+fn makeScene(gfx: &uni Gfx, device: &uni Device) App {
   var scene = EditScene.make();
   var handles = List[rd.MeshHandle]();
   var mats = List[rd.MaterialHandle]();
@@ -824,33 +826,37 @@ fn makeScene(gfx: &mut Gfx, device: &mut Device) App {
   // the ui: a toolbar, a status line, the inspector
   var ui = Ui.make(f32.from(W), f32.from(H));
   var kit = PickerKit.make();
-  let tb = panel(&mut ui, ui.root, "panel");
+  let arg40 = ui.root;
+  let tb = panel(&uni ui, arg40, "panel");
   ui.setOffsets(tb, 12., 10., 0., 0.);
   ui.setSize(tb, 520., 38.);
   ui.setFlex(tb, LK_ROW, 6.);
   ui.setPad(tb, 5.);
-  let bMove = button(&mut ui, tb, "Move");
-  let bRotate = button(&mut ui, tb, "Rotate");
-  let bScale = button(&mut ui, tb, "Scale");
-  let bSpace = button(&mut ui, tb, "World / Local");
-  let bSnap = button(&mut ui, tb, "Snap");
-  let bUndo = button(&mut ui, tb, "Undo");
-  let bRedo = button(&mut ui, tb, "Redo");
-  let bCamera = button(&mut ui, tb, "Camera");
-  let status = label(&mut ui, ui.root, "");
+  let bMove = button(&uni ui, tb, "Move");
+  let bRotate = button(&uni ui, tb, "Rotate");
+  let bScale = button(&uni ui, tb, "Scale");
+  let bSpace = button(&uni ui, tb, "World / Local");
+  let bSnap = button(&uni ui, tb, "Snap");
+  let bUndo = button(&uni ui, tb, "Undo");
+  let bRedo = button(&uni ui, tb, "Redo");
+  let bCamera = button(&uni ui, tb, "Camera");
+  let arg39 = ui.root;
+  let status = label(&uni ui, arg39, "");
   ui.setOffsets(status, 18., 54., 0., 0.);
-  let panelNode = panel(&mut ui, ui.root, "panel");
+  let arg38 = ui.root;
+  let panelNode = panel(&uni ui, arg38, "panel");
   ui.setOffsets(panelNode, 872., 56., 0., 0.);
   ui.setSize(panelNode, 396., AUTO);
   let desc = describeObject();
-  var insp = Inspector.build(&mut kit, &mut ui, panelNode, &desc);
+  var insp = Inspector.build(&uni kit, &uni ui, panelNode, &desc);
   // a second kind of thing, described in the same way: the same code makes its inspector
-  let panel2 = panel(&mut ui, ui.root, "panel");
+  let arg37 = ui.root;
+  let panel2 = panel(&uni ui, arg37, "panel");
   ui.setOffsets(panel2, 872., 56., 0., 0.);
   ui.setSize(panel2, 396., AUTO);
   let camDesc = describeCamera();
-  var insp2 = Inspector.build(&mut kit, &mut ui, panel2, &camDesc);
-  insp2.setValues(&mut kit, &mut ui, &cameraValues());
+  var insp2 = Inspector.build(&uni kit, &uni ui, panel2, &camDesc);
+  insp2.setValues(&uni kit, &uni ui, &cameraValues());
   ui.setVisible(panel2, false);
   var camera = rd.Camera.make();
   camera.fov = radians(45.);
@@ -877,7 +883,7 @@ fn makeScene(gfx: &mut Gfx, device: &mut Device) App {
   app
 }
 
-fn makeGfx(device: &mut Device) Gfx {
+fn makeGfx(device: &uni Device) Gfx {
   var renderer = rd.Renderer.create(device, TEXTURE_FORMAT_RGBA16_FLOAT, TEXTURE_FORMAT_DEPTH32_FLOAT);
   var post = rd.Post.create(device, TEXTURE_FORMAT_RGBA8_UNORM, W, H);
   post.bloom = 0.;
@@ -900,195 +906,231 @@ fn makeGfx(device: &mut Device) Gfx {
 
 // ======== the session ========
 
-fn session(device: &mut Device, rig: &mut Rig, outPath: &filepath.Path) usize {
+fn session(device: &uni Device, rig: &uni Rig, outPath: &filepath.Path) usize {
   var gfx = makeGfx(device);
-  var app = makeScene(&mut gfx, device);
-  step(&mut app, &mut gfx, rig, device);
+  var app = makeScene(&uni gfx, device);
+  step(&uni app, &uni gfx, rig, device);
   // 1. nothing selected
-  shot(&mut app, &mut gfx, rig, device, outPath, "01-nothing-selected.png", "the scene, nothing selected, the toolbar and the status line");
+  shot(&uni app, &uni gfx, rig, device, outPath, "01-nothing-selected.png", "the scene, nothing selected, the toolbar and the status line");
   // 2. a click on the vase picks it by ray
   let vase = app.view.project(Vec3(-1.9, 0.75, 0.3));
-  clickAt(&mut app, vase.x, vase.y);
-  step(&mut app, &mut gfx, rig, device);
-  check(&mut app, "a click on the vase selects it", app.scene.selected() == 1u32);
-  shot(&mut app, &mut gfx, rig, device, outPath, "02-vase-selected.png", "the vase outlined, its move gizmo, its inspector");
+  clickAt(&uni app, vase.x, vase.y);
+  step(&uni app, &uni gfx, rig, device);
+  let arg36 = app.scene.selected() == 1u32;
+  check(&uni app, "a click on the vase selects it", arg36);
+  shot(&uni app, &uni gfx, rig, device, outPath, "02-vase-selected.png", "the vase outlined, its move gizmo, its inspector");
   // a click on empty ground deselects, and one on the column selects that; back to the vase
   let col = app.view.project(Vec3(0.3, 0.9, -0.9));
-  clickAt(&mut app, col.x, col.y);
-  step(&mut app, &mut gfx, rig, device);
-  check(&mut app, "a click on the column selects the column", app.scene.selected() == 2u32);
-  clickAt(&mut app, vase.x, vase.y);
-  step(&mut app, &mut gfx, rig, device);
-  check(&mut app, "and back to the vase", app.scene.selected() == 1u32);
+  clickAt(&uni app, col.x, col.y);
+  step(&uni app, &uni gfx, rig, device);
+  let arg35 = app.scene.selected() == 2u32;
+  check(&uni app, "a click on the column selects the column", arg35);
+  clickAt(&uni app, vase.x, vase.y);
+  step(&uni app, &uni gfx, rig, device);
+  let arg34 = app.scene.selected() == 1u32;
+  check(&uni app, "and back to the vase", arg34);
   let original = app.scene.transformOf(1u32);
   let originalColour = app.scene.propOf(1u32, 0usize);
 
   // 3. snap on, drag the X arrow by 1.3 units
-  clickAt(&mut app, centreOf(&app.ui, app.btnSnap).x, centreOf(&app.ui, app.btnSnap).y);
-  step(&mut app, &mut gfx, rig, device);
-  check(&mut app, "snap is on", app.gizmo.snap.enabled);
+  let arg33 = centreOf(&app.ui, app.btnSnap);
+  clickAt(&uni app, arg33.x, arg33.y);
+  step(&uni app, &uni gfx, rig, device);
+  let arg32 = app.gizmo.snap.enabled;
+  check(&uni app, "snap is on", arg32);
   let pivot = original.translation;
   let s0 = app.view.unitAt(pivot, app.gizmo.sizeFrac);
   let armPoint = pivot + Vec3(0.55 * s0, 0., 0.);
   let a0 = app.view.project(armPoint);
-  mMove(&mut app, a0.x, a0.y);
-  step(&mut app, &mut gfx, rig, device);
-  check(&mut app, "the pointer over the X arrow highlights it", app.gizmo.hover == H_X);
-  mDown(&mut app, 0u32);
-  mMove(&mut app, app.view.project(armPoint + Vec3(0.5, 0., 0.)).x, app.view.project(armPoint + Vec3(0.5, 0., 0.)).y);
-  mMove(&mut app, app.view.project(armPoint + Vec3(0.9, 0., 0.)).x, app.view.project(armPoint + Vec3(0.9, 0., 0.)).y);
-  shot(&mut app, &mut gfx, rig, device, outPath, "03-move-mid-drag.png", "the X arrow held, the vase following, the snapped readout by the pointer");
-  mMove(&mut app, app.view.project(armPoint + Vec3(1.3, 0., 0.)).x, app.view.project(armPoint + Vec3(1.3, 0., 0.)).y);
-  mUp(&mut app);
-  step(&mut app, &mut gfx, rig, device);
+  mMove(&uni app, a0.x, a0.y);
+  step(&uni app, &uni gfx, rig, device);
+  let arg31 = app.gizmo.hover == H_X;
+  check(&uni app, "the pointer over the X arrow highlights it", arg31);
+  mDown(&uni app, 0u32);
+  let arg30 = app.view.project(armPoint + Vec3(0.5, 0., 0.));
+  mMove(&uni app, arg30.x, arg30.y);
+  let arg29 = app.view.project(armPoint + Vec3(0.9, 0., 0.));
+  mMove(&uni app, arg29.x, arg29.y);
+  shot(&uni app, &uni gfx, rig, device, outPath, "03-move-mid-drag.png", "the X arrow held, the vase following, the snapped readout by the pointer");
+  let arg28 = app.view.project(armPoint + Vec3(1.3, 0., 0.));
+  mMove(&uni app, arg28.x, arg28.y);
+  mUp(&uni app);
+  step(&uni app, &uni gfx, rig, device);
   let moved = app.scene.transformOf(1u32);
   print <- "  moved to x = ", moved.translation.x, " (from ", pivot.x, "); the pointer went 1.3 along, and the world grid of 0.25 holds the result to a multiple of it\n";
-  check(&mut app, "the drag moved it along X only, to the grid", near(moved.translation.x, -0.5, 0.001) && near(moved.translation.y, 0., 0.001));
-  check(&mut app, "one undo step", app.scene.hist.undoCount() == 1usize);
+  check(&uni app, "the drag moved it along X only, to the grid", near(moved.translation.x, -0.5, 0.001) && near(moved.translation.y, 0., 0.001));
+  let arg27 = app.scene.hist.undoCount() == 1usize;
+  check(&uni app, "one undo step", arg27);
 
   // 4. rotate about Y by about 50 degrees, snapped to 45
-  clickAt(&mut app, centreOf(&app.ui, app.btnRotate).x, centreOf(&app.ui, app.btnRotate).y);
-  step(&mut app, &mut gfx, rig, device);
+  let arg26 = centreOf(&app.ui, app.btnRotate);
+  clickAt(&uni app, arg26.x, arg26.y);
+  step(&uni app, &uni gfx, rig, device);
   let pv2 = moved.translation;
   let s1 = app.view.unitAt(pv2, app.gizmo.sizeFrac);
   let ringAt = Vec3(cos(radians(-60.)), 0., -sin(radians(-60.)));
   let r0 = app.view.project(pv2 + ringAt * s1);
-  mMove(&mut app, r0.x, r0.y);
-  mDown(&mut app, 0u32);
+  mMove(&uni app, r0.x, r0.y);
+  mDown(&uni app, 0u32);
   let mid = Quat.angleAxis(radians(25.), Vec3(0., 1., 0.)) * ringAt;
-  mMove(&mut app, app.view.project(pv2 + mid * s1).x, app.view.project(pv2 + mid * s1).y);
+  let arg25 = app.view.project(pv2 + mid * s1);
+  mMove(&uni app, arg25.x, arg25.y);
   let far = Quat.angleAxis(radians(50.), Vec3(0., 1., 0.)) * ringAt;
-  mMove(&mut app, app.view.project(pv2 + far * s1).x, app.view.project(pv2 + far * s1).y);
-  shot(&mut app, &mut gfx, rig, device, outPath, "04-rotate-mid-drag.png", "the Y ring held, the swept angle drawn, the vase turned");
-  mUp(&mut app);
-  step(&mut app, &mut gfx, rig, device);
+  let arg24 = app.view.project(pv2 + far * s1);
+  mMove(&uni app, arg24.x, arg24.y);
+  shot(&uni app, &uni gfx, rig, device, outPath, "04-rotate-mid-drag.png", "the Y ring held, the swept angle drawn, the vase turned");
+  mUp(&uni app);
+  step(&uni app, &uni gfx, rig, device);
   let turned = eulerOf(app.scene.transformOf(1u32).rotation);
   print <- "  turned about Y by ", degrees(turned.y), " degrees\n";
-  check(&mut app, "snapped to 45 degrees about Y", near(degrees(turned.y), 45., 0.5) || near(degrees(turned.y), -45., 0.5));
-  check(&mut app, "two undo steps", app.scene.hist.undoCount() == 2usize);
+  check(&uni app, "snapped to 45 degrees about Y", near(degrees(turned.y), 45., 0.5) || near(degrees(turned.y), -45., 0.5));
+  let arg23 = app.scene.hist.undoCount() == 2usize;
+  check(&uni app, "two undo steps", arg23);
 
   // 5. scale uniformly from the centre block
-  clickAt(&mut app, centreOf(&app.ui, app.btnScale).x, centreOf(&app.ui, app.btnScale).y);
-  step(&mut app, &mut gfx, rig, device);
+  let arg22 = centreOf(&app.ui, app.btnScale);
+  clickAt(&uni app, arg22.x, arg22.y);
+  step(&uni app, &uni gfx, rig, device);
   let s2 = app.view.unitAt(pv2, app.gizmo.sizeFrac);
   let c0 = app.view.project(pv2 + Vec3(0.09 * s2, 0., 0.));
-  mMove(&mut app, c0.x, c0.y);
-  mDown(&mut app, 0u32);
+  mMove(&uni app, c0.x, c0.y);
+  mDown(&uni app, 0u32);
   let c1 = app.view.project(pv2 + Vec3(0.126 * s2, 0., 0.));
-  mMove(&mut app, c1.x, c1.y);
-  mUp(&mut app);
-  step(&mut app, &mut gfx, rig, device);
+  mMove(&uni app, c1.x, c1.y);
+  mUp(&uni app);
+  step(&uni app, &uni gfx, rig, device);
   let scaled = app.scene.transformOf(1u32).scale;
   print <- "  scale is now ", scaled.x, ", ", scaled.y, ", ", scaled.z, "\n";
-  check(&mut app, "scaled by 1.4 on all three (snapped to 0.1)", near(scaled.x, 1.4, 0.001) && near(scaled.y, 1.4, 0.001) && near(scaled.z, 1.4, 0.001));
-  shot(&mut app, &mut gfx, rig, device, outPath, "05-scaled.png", "the vase 1.4 times larger, the scale gizmo");
+  check(&uni app, "scaled by 1.4 on all three (snapped to 0.1)", near(scaled.x, 1.4, 0.001) && near(scaled.y, 1.4, 0.001) && near(scaled.z, 1.4, 0.001));
+  shot(&uni app, &uni gfx, rig, device, outPath, "05-scaled.png", "the vase 1.4 times larger, the scale gizmo");
   // the same vase in local space: the move gizmo follows the vase's own axes, turned 45 degrees
-  clickAt(&mut app, centreOf(&app.ui, app.btnMove).x, centreOf(&app.ui, app.btnMove).y);
-  clickAt(&mut app, centreOf(&app.ui, app.btnSpace).x, centreOf(&app.ui, app.btnSpace).y);
-  step(&mut app, &mut gfx, rig, device);
-  check(&mut app, "local space", app.gizmo.space == SP_LOCAL);
-  shot(&mut app, &mut gfx, rig, device, outPath, "05b-local-space.png", "local space: the move arrows follow the vase's own axes (turned 45 degrees about Y)");
-  clickAt(&mut app, centreOf(&app.ui, app.btnSpace).x, centreOf(&app.ui, app.btnSpace).y);
+  let arg21 = centreOf(&app.ui, app.btnMove);
+  clickAt(&uni app, arg21.x, arg21.y);
+  let arg20 = centreOf(&app.ui, app.btnSpace);
+  clickAt(&uni app, arg20.x, arg20.y);
+  step(&uni app, &uni gfx, rig, device);
+  let arg19 = app.gizmo.space == SP_LOCAL;
+  check(&uni app, "local space", arg19);
+  shot(&uni app, &uni gfx, rig, device, outPath, "05b-local-space.png", "local space: the move arrows follow the vase's own axes (turned 45 degrees about Y)");
+  let arg18 = centreOf(&app.ui, app.btnSpace);
+  clickAt(&uni app, arg18.x, arg18.y);
 
   // 6. the colour picker: open it, choose a hue, a saturation and value, then type a hex
   let cp = app.kit.colors[0usize].node;
   let hdr = Vec2(app.ui.nodes[cp].gx + 60., app.ui.nodes[cp].gy + 13.);
-  clickAt(&mut app, hdr.x, hdr.y);
-  step(&mut app, &mut gfx, rig, device);
-  step(&mut app, &mut gfx, rig, device);
-  check(&mut app, "the picker opened in place", app.kit.colors[0usize].open);
+  clickAt(&uni app, hdr.x, hdr.y);
+  step(&uni app, &uni gfx, rig, device);
+  step(&uni app, &uni gfx, rig, device);
+  let arg17 = app.kit.colors[0usize].open;
+  check(&uni app, "the picker opened in place", arg17);
   let cx = app.ui.nodes[cp].gx;
   let cy = app.ui.nodes[cp].gy;
   let cw = app.ui.nodes[cp].w;
   // the hue bar and the square, at the geometry the picker reports
   let hueX = cx + 6. + (cw - 12. - 52.) + 8. + 9.;
   let top = cy + 26. + 4. + 6.;
-  clickAt(&mut app, hueX, top + 0.58 * 110.);
-  clickAt(&mut app, cx + 6. + 0.85 * (cw - 64.), top + 0.12 * 110.);
-  step(&mut app, &mut gfx, rig, device);
+  clickAt(&uni app, hueX, top + 0.58 * 110.);
+  clickAt(&uni app, cx + 6. + 0.85 * (cw - 64.), top + 0.12 * 110.);
+  step(&uni app, &uni gfx, rig, device);
   let picked = app.scene.propOf(1u32, 0usize);
   print <- "  the picker gave ", picked.x, ", ", picked.y, ", ", picked.z, "\n";
-  check(&mut app, "a blue-ish colour", picked.z > picked.x);
-  shot(&mut app, &mut gfx, rig, device, outPath, "06-colour-picker.png", "the colour picker open in the inspector, the vase recoloured");
+  check(&uni app, "a blue-ish colour", picked.z > picked.x);
+  shot(&uni app, &uni gfx, rig, device, outPath, "06-colour-picker.png", "the colour picker open in the inspector, the vase recoloured");
   // the hex field
-  clickAt(&mut app, cx + 30., top + 110. + 8. + 12.);
-  typeString(&mut app.ui, "#2E8B7A");
-  keyDown(&mut app.ui, KEY_ENTER, 0u32);
-  step(&mut app, &mut gfx, rig, device);
+  clickAt(&uni app, cx + 30., top + 110. + 8. + 12.);
+  typeString(&uni app.ui, "#2E8B7A");
+  keyDown(&uni app.ui, KEY_ENTER, 0u32);
+  step(&uni app, &uni gfx, rig, device);
   let hexed = app.scene.propOf(1u32, 0usize);
-  check(&mut app, "the typed hex colour", near(hexed.x, 0.1804, 0.003) && near(hexed.y, 0.5451, 0.003) && near(hexed.z, 0.4784, 0.003));
+  check(&uni app, "the typed hex colour", near(hexed.x, 0.1804, 0.003) && near(hexed.y, 0.5451, 0.003) && near(hexed.z, 0.4784, 0.003));
   // close the picker again (its header)
-  clickAt(&mut app, hdr.x, hdr.y);
-  step(&mut app, &mut gfx, rig, device);
+  clickAt(&uni app, hdr.x, hdr.y);
+  step(&uni app, &uni gfx, rig, device);
 
   // 7. the roughness slider, and the finish dropdown
   let slider = app.kit.numbers[9usize].node;
-  step(&mut app, &mut gfx, rig, device);
+  step(&uni app, &uni gfx, rig, device);
   let sx = app.ui.nodes[slider].gx;
   let sy = app.ui.nodes[slider].gy;
   let sw = app.ui.nodes[slider].w;
-  mMove(&mut app, sx + 0.9 * sw, sy + 12.);
-  mDown(&mut app, 0u32);
-  mMove(&mut app, sx + 0.3 * sw, sy + 12.);
-  mUp(&mut app);
-  step(&mut app, &mut gfx, rig, device);
+  mMove(&uni app, sx + 0.9 * sw, sy + 12.);
+  mDown(&uni app, 0u32);
+  mMove(&uni app, sx + 0.3 * sw, sy + 12.);
+  mUp(&uni app);
+  step(&uni app, &uni gfx, rig, device);
   let rough = app.scene.propOf(1u32, 1usize);
   print <- "  roughness is ", rough.x, "\n";
-  check(&mut app, "roughness set by the slider", near(rough.x, 0.3, 0.02));
+  check(&uni app, "roughness set by the slider", near(rough.x, 0.3, 0.02));
   let dd = app.kit.drops[0usize].node;
   let dc = centreOf(&app.ui, dd);
-  clickAt(&mut app, dc.x, app.ui.nodes[dd].gy + 12.);
-  step(&mut app, &mut gfx, rig, device);
-  step(&mut app, &mut gfx, rig, device);
-  check(&mut app, "the dropdown opened", app.kit.drops[0usize].open);
-  shot(&mut app, &mut gfx, rig, device, outPath, "07-dropdown-open.png", "the Finish dropdown open in place, the roughness slider at 0.30");
-  clickAt(&mut app, dc.x, app.ui.nodes[dd].gy + 26. + 26. * 2. + 12.);
-  step(&mut app, &mut gfx, rig, device);
-  step(&mut app, &mut gfx, rig, device);
+  let arg16 = app.ui.nodes[dd].gy + 12.;
+  clickAt(&uni app, dc.x, arg16);
+  step(&uni app, &uni gfx, rig, device);
+  step(&uni app, &uni gfx, rig, device);
+  let arg15 = app.kit.drops[0usize].open;
+  check(&uni app, "the dropdown opened", arg15);
+  shot(&uni app, &uni gfx, rig, device, outPath, "07-dropdown-open.png", "the Finish dropdown open in place, the roughness slider at 0.30");
+  let arg14 = app.ui.nodes[dd].gy + 26. + 26. * 2. + 12.;
+  clickAt(&uni app, dc.x, arg14);
+  step(&uni app, &uni gfx, rig, device);
+  step(&uni app, &uni gfx, rig, device);
   let fin = app.scene.propOf(1u32, 1usize);
-  check(&mut app, "brushed metal: metallic 1, roughness 0.32", near(fin.y, 1., 0.001) && near(fin.x, 0.32, 0.001));
-  shot(&mut app, &mut gfx, rig, device, outPath, "08-brushed-metal.png", "the vase in the Brushed metal finish");
+  check(&uni app, "brushed metal: metallic 1, roughness 0.32", near(fin.y, 1., 0.001) && near(fin.x, 0.32, 0.001));
+  shot(&uni app, &uni gfx, rig, device, outPath, "08-brushed-metal.png", "the vase in the Brushed metal finish");
   print <- "  undo steps recorded: ", u64.from(app.scene.hist.undoCount()), "\n";
 
   // 8. undo, a few at a time, then all of them
-  clickAt(&mut app, centreOf(&app.ui, app.btnUndo).x, centreOf(&app.ui, app.btnUndo).y);
-  clickAt(&mut app, centreOf(&app.ui, app.btnUndo).x, centreOf(&app.ui, app.btnUndo).y);
-  clickAt(&mut app, centreOf(&app.ui, app.btnUndo).x, centreOf(&app.ui, app.btnUndo).y);
-  shot(&mut app, &mut gfx, rig, device, outPath, "09-three-undone.png", "three clicks on Undo: the finish, the roughness and the typed colour are gone");
+  let arg13 = centreOf(&app.ui, app.btnUndo);
+  clickAt(&uni app, arg13.x, arg13.y);
+  let arg12 = centreOf(&app.ui, app.btnUndo);
+  clickAt(&uni app, arg12.x, arg12.y);
+  let arg11 = centreOf(&app.ui, app.btnUndo);
+  clickAt(&uni app, arg11.x, arg11.y);
+  shot(&uni app, &uni gfx, rig, device, outPath, "09-three-undone.png", "three clicks on Undo: the finish, the roughness and the typed colour are gone");
   var guard = 0;
   while app.scene.canUndo() && guard < 40 {
-    clickAt(&mut app, centreOf(&app.ui, app.btnUndo).x, centreOf(&app.ui, app.btnUndo).y);
-    step(&mut app, &mut gfx, rig, device);
+    let arg10 = centreOf(&app.ui, app.btnUndo);
+    clickAt(&uni app, arg10.x, arg10.y);
+    step(&uni app, &uni gfx, rig, device);
     guard = guard + 1;
   }
-  check(&mut app, "every edit undone: the transform is the original", sameT(app.scene.transformOf(1u32), original));
+  let arg9 = sameT(app.scene.transformOf(1u32), original);
+  check(&uni app, "every edit undone: the transform is the original", arg9);
   let backColour = app.scene.propOf(1u32, 0usize);
-  check(&mut app, "every edit undone: the colour is the original", backColour.equals(originalColour));
-  shot(&mut app, &mut gfx, rig, device, outPath, "10-all-undone.png", "all of it undone: the vase where and as it began");
-  clickAt(&mut app, centreOf(&app.ui, app.btnRedo).x, centreOf(&app.ui, app.btnRedo).y);
-  clickAt(&mut app, centreOf(&app.ui, app.btnRedo).x, centreOf(&app.ui, app.btnRedo).y);
-  clickAt(&mut app, centreOf(&app.ui, app.btnRedo).x, centreOf(&app.ui, app.btnRedo).y);
-  shot(&mut app, &mut gfx, rig, device, outPath, "11-three-redone.png", "three redone: moved, turned and scaled again");
-  check(&mut app, "redo brought the move back", near(app.scene.transformOf(1u32).translation.x, -0.5, 0.001));
+  check(&uni app, "every edit undone: the colour is the original", backColour.equals(originalColour));
+  shot(&uni app, &uni gfx, rig, device, outPath, "10-all-undone.png", "all of it undone: the vase where and as it began");
+  let arg8 = centreOf(&app.ui, app.btnRedo);
+  clickAt(&uni app, arg8.x, arg8.y);
+  let arg7 = centreOf(&app.ui, app.btnRedo);
+  clickAt(&uni app, arg7.x, arg7.y);
+  let arg6 = centreOf(&app.ui, app.btnRedo);
+  clickAt(&uni app, arg6.x, arg6.y);
+  shot(&uni app, &uni gfx, rig, device, outPath, "11-three-redone.png", "three redone: moved, turned and scaled again");
+  let arg5 = near(app.scene.transformOf(1u32).translation.x, -0.5, 0.001);
+  check(&uni app, "redo brought the move back", arg5);
 
   // 12. a second kind of thing, inspected by the same code from its own description: the camera
-  clickAt(&mut app, centreOf(&app.ui, app.btnCamera).x, centreOf(&app.ui, app.btnCamera).y);
-  step(&mut app, &mut gfx, rig, device);
-  step(&mut app, &mut gfx, rig, device);
-  check(&mut app, "the camera's inspector is showing", app.showCamera);
+  let arg4 = centreOf(&app.ui, app.btnCamera);
+  clickAt(&uni app, arg4.x, arg4.y);
+  step(&uni app, &uni gfx, rig, device);
+  step(&uni app, &uni gfx, rig, device);
+  let arg3 = app.showCamera;
+  check(&uni app, "the camera's inspector is showing", arg3);
   let fovNode = app.kit.numbers[11usize].node;
   let fx = app.ui.nodes[fovNode].gx;
   let fy = app.ui.nodes[fovNode].gy;
   let fw = app.ui.nodes[fovNode].w;
-  mMove(&mut app, fx + 0.31 * fw, fy + 12.);
-  mDown(&mut app, 0u32);
-  mMove(&mut app, fx + 0.2 * fw, fy + 12.);
-  mUp(&mut app);
-  step(&mut app, &mut gfx, rig, device);
+  mMove(&uni app, fx + 0.31 * fw, fy + 12.);
+  mDown(&uni app, 0u32);
+  mMove(&uni app, fx + 0.2 * fw, fy + 12.);
+  mUp(&uni app);
+  step(&uni app, &uni gfx, rig, device);
   print <- "  the camera's field of view is now ", degrees(app.camera.fov), " degrees (", u64.from(app.camChanges), " changes reached the camera)\n";
-  check(&mut app, "the field of view slider changed the camera", near(degrees(app.camera.fov), 36., 0.2));
-  shot(&mut app, &mut gfx, rig, device, outPath, "12-camera-inspector.png", "a second description, the same inspector code: a camera's lens, its field of view dragged to 36 degrees (the picture narrows)");
-  clickAt(&mut app, centreOf(&app.ui, app.btnCamera).x, centreOf(&app.ui, app.btnCamera).y);
+  let arg2 = near(degrees(app.camera.fov), 36., 0.2);
+  check(&uni app, "the field of view slider changed the camera", arg2);
+  shot(&uni app, &uni gfx, rig, device, outPath, "12-camera-inspector.png", "a second description, the same inspector code: a camera's lens, its field of view dragged to 36 degrees (the picture narrows)");
+  let arg1 = centreOf(&app.ui, app.btnCamera);
+  clickAt(&uni app, arg1.x, arg1.y);
 
   // the cost of a frame in this state
   var cpu = List[i64]();
@@ -1098,9 +1140,9 @@ fn session(device: &mut Device, rig: &mut Rig, outPath: &filepath.Path) usize {
   var f = 0;
   while f < 120 {
     let a = sdl.GetTicksNS();
-    updateEditor(&mut app, &mut gfx, rig, device);
+    updateEditor(&uni app, &uni gfx, rig, device);
     let b = sdl.GetTicksNS();
-    let prep = draw(&app, &mut gfx, rig, device, false, true);
+    let prep = draw(&app, &uni gfx, rig, device, false, true);
     let c = sdl.GetTicksNS();
     if f >= 20 {
       edit.push(i64.from(b - a));
@@ -1120,7 +1162,7 @@ fn session(device: &mut Device, rig: &mut Rig, outPath: &filepath.Path) usize {
   f = 0;
   while f < 120 {
     let a = sdl.GetTicksNS();
-    draw(&app, &mut gfx, rig, device, false, false);
+    draw(&app, &uni gfx, rig, device, false, false);
     let c = sdl.GetTicksNS();
     if f >= 20 {bare.push(i64.from(c - a));}
     f = f + 1;
@@ -1163,7 +1205,7 @@ fn session(device: &mut Device, rig: &mut Rig, outPath: &filepath.Path) usize {
 }
 
 // ---- checks ----
-fn check(app: &mut App, what: &str, ok: bool) {
+fn check(app: &uni App, what: &str, ok: bool) {
   if ok {app.passed = app.passed + 1usize;} else {
     app.failed = app.failed + 1usize;
     print <- "  CHECK FAILED: ", what, "\n";
@@ -1190,8 +1232,8 @@ fn main() i32 {
     case let Ok(bytes) {
       match Font.load(bytes.view()) {
         case let Ok(f) {
-          var rig = Rig.make(&mut device, f);
-          let bad = session(&mut device, &mut rig, &outPath);
+          var rig = Rig.make(&uni device, f);
+          let bad = session(&uni device, &uni rig, &outPath);
           if bad > 0usize {return 1;}
         }
         case is Err { print <- "the font did not load\n"; return 1; }

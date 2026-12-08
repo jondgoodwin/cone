@@ -1596,6 +1596,7 @@ static void parseGlobalStmtsIn(ParseState *parse, ModuleNode *mod, int atmodstar
             break;
 
         // 'struct'-style type definition, optionally modified by 'trait'
+        case UnionCToken:
         case StructToken: {
             INode *node = parseStruct(parse, pubflag);
             modAddNode(mod, inodeGetName(node), node);

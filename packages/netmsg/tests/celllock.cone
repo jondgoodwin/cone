@@ -174,7 +174,13 @@ fn main() i32 {
     var period = at2 - at;
     if period > 8i64 * interval {period = 8i64 * interval;}
     expect(period > interval, "(the writer's period is over the interval)");
-    expectInt(p.a.nextDeadline().nanos(), at2 + period, "the second: the next look is the learned period after the write");
+    // The look is at2 + period, unless the keep-alive (100 ms after this step's send) comes first, which it
+    // does when the sleep above overran (a loaded machine): the core's deadline is the minimum of the two
+    let sendAt = at2 + 2i64 * ms;
+    let keepAlive = sendAt + cfg.keepAliveMs * ms;
+    let look2 = at2 + period;
+    let want = if keepAlive < look2 {keepAlive} else {look2};
+    expectInt(p.a.nextDeadline().nanos(), want, "the second: the next look is the learned period after the write (or the keep-alive, if sooner)");
   }
 
   // The spread: session % (spreadMs + 1) ms, from 0 to spreadMs, and the sessions differ

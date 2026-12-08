@@ -630,7 +630,7 @@ enum ErrorCode {
     ErrorGpuUnavailable = 1400, // In GPU code, what a GPU has none of: a function reference ('&name'), a virtual reference made from a reference, an allocation ('Uni[T]()', 'Rc[T]()', ...), an owning reference type written ('Uni[T]', 'Rc[T]'), an actor, a 'parallel each' or an 'await' (threads), or a call of a C library function that is not math (I/O, the allocator): a GPU has no pointers to code, no tables of them, no allocator, no threads and no operating system
 
     // A virtual reference's trait method met by a stronger 'self' (ir/types/fnsig.c)
-    ErrorVtableSelf = 1401,     // A struct viewed as a trait behind a virtual reference (`&<Trait`, `Uni[Trait]`) whose method takes a stronger `self` permission than the trait's method declares
+    ErrorVtableSelf = 1401,     // A type declaring `is` a trait, or viewed as one behind a virtual reference (`&<Trait`, `Uni[Trait]`), whose method takes a stronger `self` permission than the trait's method declares
 
     // Value parameters of a generic, '[N usize]' (ir/meta/generic.c, ir/types/array.c)
     ErrorGenValueParm = 1402,   // A value parameter, '[N usize]', that is not built: its annotation is not an integer type, it has another annotation beside it, it is on a generic type, or a 'where' clause asks about it
@@ -837,6 +837,9 @@ enum ErrorCode {
     ErrorHeldRecord = 1631,     // '@heldwrites', the record a generated include file keeps of a function body it leaves out, written anywhere but a generated include file (or without its number); or '@arenaheld', the record it keeps of a type its package allocates into an arena, written anywhere but a generated include file
     ErrorIncStale = 1632,       // A generated include file written before include files recorded what the held walk finds in a body they leave out (it carries no record version): the package is compiled again to write it anew
     ErrorMetaFieldsType = 1590,// A '#fields(T)' that cannot be answered for the type the generic was cloned for: T is no struct (a primitive, reference, enum or trait), or a field has no written permission or region for '#f.perm' or '#f.region' to describe. Pointed at the loop, inside the generic's instance
+    ErrorUnioncDecl = 1650,    // A 'unionc', a C-style union, declared as something it cannot be: generic, a trait, opaque, extending or an enriched base, with 'is', 'use', 'init', 'final', field defaults or no members
+    ErrorUnioncMember = 1651,  // A member of a 'unionc', a C-style union, that is not plain: a reference, slice, enum, vector, a type that moves or has a 'final', or one of no size
+    ErrorUnioncUse = 1652,     // A 'unionc', a C-style union, used as what records no member: built other than from one member named, 'is' or 'match', or taken apart by a field list
 
     // Warnings
     WarnCode = 3000,

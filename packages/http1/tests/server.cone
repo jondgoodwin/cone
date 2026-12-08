@@ -18,7 +18,7 @@ import calendar;
 
 // ---- the harness: feed bytes in, take bytes out, write events down ----
 
-fn feed(c: &mut Connection, text: &Array[u8], at: Instant) {
+fn feed(c: &uni Connection, text: &Array[u8], at: Instant) {
   var i = 0usize;
   while i < text.len {
     var b = IoBuf(4096usize);
@@ -28,7 +28,7 @@ fn feed(c: &mut Connection, text: &Array[u8], at: Instant) {
   }
 }
 
-fn drain(c: &mut Connection, at: Instant) String {
+fn drain(c: &uni Connection, at: Instant) String {
   var s = String();
   var ch = c.pollTransmit(at);
   while true {
@@ -52,7 +52,7 @@ fn putFields(out: &uni String, h: &HttpHeaders) {
   }
 }
 
-fn putBody(out: &mut String, b: &BodyLength) {
+fn putBody(out: &uni String, b: &BodyLength) {
   if b.isEmpty() {out.append(" empty");}
   else if b.isSized() {
     out.append(" sized ");
@@ -67,7 +67,7 @@ struct Rec {
 
 fn rec() Rec {Rec(String(), String())}
 
-fn drive(c: &mut Connection, r: &uni Rec) {
+fn drive(c: &uni Connection, r: &uni Rec) {
   while true {
     match c.pollEvent() {
       case var Request(e) {
@@ -78,14 +78,14 @@ fn drive(c: &mut Connection, r: &uni Rec) {
         r.log.append(" host=");
         r.log.append(e.head.authority.view());
         if e.head.version == Version.Http10 {r.log.append(" 1.0");}
-        putBody(&mut r.log, &e.body);
+        putBody(&uni r.log, &e.body);
         putFields(&uni r.log, &e.head.headers);
         r.log.append("\n");
       }
       case var Response(e) {
         r.log.append("response ");
         r.log.appendUInt(u64.from(e.head.status));
-        putBody(&mut r.log, &e.body);
+        putBody(&uni r.log, &e.body);
         putFields(&uni r.log, &e.head.headers);
         r.log.append("\n");
       }
@@ -128,9 +128,9 @@ fn drive(c: &mut Connection, r: &uni Rec) {
 fn reads(request: &Array[u8], want: &Array[u8], label: &Array[u8]) {
   let t = Instant.fromNanos(1000000000i64);
   var c = Connection.server(Config.make(), t);
-  feed(&mut c, request, t);
+  feed(&uni c, request, t);
   var r = rec();
-  drive(&mut c, &uni r);
+  drive(&uni c, &uni r);
   expectStr(r.log.view(), want, label);
 }
 
@@ -165,9 +165,9 @@ fn requests() {
 fn answer(request: &Array[u8], head: ResponseHead, body: BodyLength, data: &Array[u8]) String {
   let t = Instant.fromNanos(1000000000i64);
   var c = Connection.server(Config.make(), t);
-  feed(&mut c, request, t);
+  feed(&uni c, request, t);
   var r = rec();
-  drive(&mut c, &uni r);
+  drive(&uni c, &uni r);
   c.sendResponse(head, body);
   if data.len > 0usize {
     var b = IoBuf(data.len);
@@ -175,7 +175,7 @@ fn answer(request: &Array[u8], head: ResponseHead, body: BodyLength, data: &Arra
     c.sendData(b);
   }
   c.finish();
-  var s = drain(&mut c, t);
+  var s = drain(&uni c, t);
   if c.isClosed() {s.append(" [closed]");}
   s
 }
@@ -207,17 +207,17 @@ fn responses() {
   {
     let t = Instant.fromNanos(1000000000i64);
     var c = Connection.server(Config.make(), t);
-    feed(&mut c, "PUT /f HTTP/1.1\r\nHost: h\r\nExpect: 100-continue\r\nContent-Length: 3\r\n\r\n", t);
+    feed(&uni c, "PUT /f HTTP/1.1\r\nHost: h\r\nExpect: 100-continue\r\nContent-Length: 3\r\n\r\n", t);
     var r = rec();
-    drive(&mut c, &uni r);
+    drive(&uni c, &uni r);
     expectStr(r.log.view(), "request PUT /f host=h sized 3 [Expect: 100-continue] [Content-Length: 3]\n",
       "Expect is the program's to see");
     c.sendContinue();
-    expectStr(drain(&mut c, t).view(), "HTTP/1.1 100 Continue\r\n\r\n", "100 Continue sent");
-    feed(&mut c, "abc", t);
-    drive(&mut c, &uni r);
+    expectStr(drain(&uni c, t).view(), "HTTP/1.1 100 Continue\r\n\r\n", "100 Continue sent");
+    feed(&uni c, "abc", t);
+    drive(&uni c, &uni r);
     c.sendResponse(ResponseHead.make(201u16), BodyLength());
-    expectStr(drain(&mut c, t).view(), "HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n", "then the final response");
+    expectStr(drain(&uni c, t).view(), "HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n", "then the final response");
     expect(!c.isClosed(), "and the connection kept");
   }
 }
@@ -226,19 +226,19 @@ fn responses() {
 fn pipelined() {
   let t = Instant.fromNanos(1000000000i64);
   var c = Connection.server(Config.make(), t);
-  feed(&mut c, "GET /1 HTTP/1.1\r\nHost: h\r\n\r\nGET /2 HTTP/1.1\r\nHost: h\r\n\r\n", t);
+  feed(&uni c, "GET /1 HTTP/1.1\r\nHost: h\r\n\r\nGET /2 HTTP/1.1\r\nHost: h\r\n\r\n", t);
   var r = rec();
-  drive(&mut c, &uni r);
+  drive(&uni c, &uni r);
   expectStr(r.log.view(), "request GET /1 host=h empty\nend\n", "the first request, and no further until it is answered");
   c.sendResponse(ResponseHead.make(200u16), BodyLength.sized(1u64));
   var b = IoBuf(1usize);
   b.append("1");
   c.sendData(b);
   c.finish();
-  drive(&mut c, &uni r);
+  drive(&uni c, &uni r);
   expectStr(r.log.view(), "request GET /1 host=h empty\nend\nrequest GET /2 host=h empty\nend\n", "then the second");
   c.sendResponse(ResponseHead.make(200u16), BodyLength());
-  expectStr(drain(&mut c, t).view(), "HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n1HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n",
+  expectStr(drain(&uni c, t).view(), "HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n1HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n",
     "the answers in order");
   expectUInt(c.exchangeCount(), 2u64, "two exchanges");
 }

@@ -121,6 +121,7 @@ void keywordInit() {
     // yet, so that 'actor trait' can be written the day it arrives rather than
     // having to be designed then.
     keyAdd("struct", StructToken);
+    keyAdd("unionc", UnionCToken);
     keyAdd("mod", ModToken);
     keyAdd("actor", ActorToken);
     keyAdd("trait", TraitToken);
