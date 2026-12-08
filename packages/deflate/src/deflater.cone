@@ -595,17 +595,17 @@ pub struct Deflater {
   }
 
   // One unit of work; false when it can do nothing without more input
-  fn step(self: &uni) bool {
+  fn step(self: &mut) bool {
     self.slide();
     if level == 0 { return self.stepStored(); }
     var full = false;
     match &mut prev {
       case var &mut Some(pv) {
         full = if level >= 4 {
-          lzScanLazy(buf.view(), base, &uni cur, &uni head, &mut **pv, &uni tokens, &uni ntok, chainLimitOf(level), &uni savedLen, &uni savedDist,
+          lzScanLazy(buf.view(), base, &mut cur, &mut head, &mut **pv, &mut tokens, &mut ntok, chainLimitOf(level), &mut savedLen, &mut savedDist,
             blockTokens(), finishing)
         } else {
-          lzScan(buf.view(), base, &uni cur, &uni head, &mut **pv, &uni tokens, &uni ntok, chainLimitOf(level), level > 1,
+          lzScan(buf.view(), base, &mut cur, &mut head, &mut **pv, &mut tokens, &mut ntok, chainLimitOf(level), level > 1,
             if level == 1 {fixedFlushTokens()} else {blockTokens()}, finishing)
         };
       }
@@ -662,7 +662,7 @@ pub struct Deflater {
   // Drop input that is no longer needed: the matcher reaches back 32768
   // bytes, the stored mode not at all. Once 'finish' is said the input is
   // all here, and a slide would only copy it again.
-  fn slide(self: &uni) {
+  fn slide(self: &mut) {
     if finishing { return; }
     let used = usize.from(cur - base);
     if used < 98304usize { return; }
@@ -678,7 +678,7 @@ pub struct Deflater {
     base = base + i64.from(drop);
   }
 
-  fn stepStored(self: &uni) bool {
+  fn stepStored(self: &mut) bool {
     let pending = buf.len() - usize.from(cur - base);
     if pending > 65535usize {
       self.storedBlock(65535usize, false);
@@ -693,7 +693,7 @@ pub struct Deflater {
   }
 
   // A stored block of the next n bytes
-  fn storedBlock(self: &uni, n: usize, last: bool) {
+  fn storedBlock(self: &mut, n: usize, last: bool) {
     bw.put(if last {1u32} else {0u32}, 1u32);
     bw.put(0u32, 2u32);
     bw.align();
@@ -704,15 +704,15 @@ pub struct Deflater {
     cur = cur + i64.from(n);
   }
 
-  fn ensureFixed(self: &uni) {
+  fn ensureFixed(self: &mut) {
     if haveFixed { return; }
-    fixedCodes(&uni fixLit, &uni fixDist);
+    fixedCodes(&mut fixLit, &mut fixDist);
     haveFixed = true;
   }
 
   // The tokens gathered are full: write them out (a level-2 block that is
   // not the last, or a level-1 run of the one fixed block)
-  fn flushTokens(self: &uni) {
+  fn flushTokens(self: &mut) {
     if level == 1 {
       self.ensureFixed();
       if !fixedOpen {
@@ -720,15 +720,15 @@ pub struct Deflater {
         bw.put(1u32, 2u32);
         fixedOpen = true;
       }
-      writeTokenCodes(&uni bw, tokens.view(), 0usize, ntok, &fixLit, &fixDist);
+      writeTokenCodes(&mut bw, tokens.view(), 0usize, ntok, &fixLit, &fixDist);
     } else {
-      writeDynamicBlock(&uni bw, tokens.view(), 0usize, ntok, false);
+      writeDynamicBlock(&mut bw, tokens.view(), 0usize, ntok, false);
     }
     ntok = 0usize;
   }
 
   // The last block, the padding, the trailer
-  fn endStream(self: &uni) {
+  fn endStream(self: &mut) {
     if level == 1 {
       self.ensureFixed();
       if !fixedOpen {
@@ -736,15 +736,15 @@ pub struct Deflater {
         bw.put(1u32, 2u32);
         fixedOpen = true;
       }
-      writeTokens(&uni bw, tokens.view(), 0usize, ntok, &fixLit, &fixDist);
+      writeTokens(&mut bw, tokens.view(), 0usize, ntok, &fixLit, &fixDist);
     } else {
-      writeDynamicBlock(&uni bw, tokens.view(), 0usize, ntok, true);
+      writeDynamicBlock(&mut bw, tokens.view(), 0usize, ntok, true);
     }
     ntok = 0usize;
     self.finishTrailer();
   }
 
-  fn finishTrailer(self: &uni) {
+  fn finishTrailer(self: &mut) {
     bw.align();
     var tail = List[u8]();
     if format == Format.Zlib { writeZlibTrailer(&uni tail, adler.value()); }

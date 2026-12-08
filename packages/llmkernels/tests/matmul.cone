@@ -51,7 +51,7 @@ struct Stats {
 }
 
 // One matmul on the GPU against the twin: how many outputs are outside the bound
-fn run(device: &uni Device, kernels: &Kernels, works: &uni Works, stats: &uni Stats, rng: &uni Rng, qt: u32, rows: usize,
+fn run(device: &mut Device, kernels: &Kernels, works: &mut Works, stats: &mut Stats, rng: &mut Rng, qt: u32, rows: usize,
     cols: usize, batch: usize, wPad: usize, xPad: usize, yPad: usize) u64 {
   match syntheticMatrix(rng, qt, rows, cols) {
     case let Some(m) {
@@ -74,11 +74,11 @@ fn run(device: &uni Device, kernels: &Kernels, works: &uni Works, stats: &uni St
       let w = job.give(upload(device, packWords(bytes.view()).view()));
       let xb = job.give(upload(device, floatWords(xs.view()).view()));
       let yb = job.give(zeroed(device, yPad + rows * batch));
-      require(kernels.matmulAt(&uni job, device, w, xb, yb, qt, rows, cols, batch, wPad, xPad, yPad), "the matmul recorded");
+      require(kernels.matmulAt(&mut job, device, w, xb, yb, qt, rows, cols, batch, wPad, xPad, yPad), "the matmul recorded");
       let back = job.readback(device, yb);
       let ticket = works.submit(device, job, Target.Here(1u64));
       var got = List[Completion]();
-      works.waitFor(device, ticket, &uni got);
+      works.waitFor(device, ticket, &mut got);
       require(got.len() == 1usize, "the job's completion");
       expectBool(got[0usize].ok, true, "the job ran");
       let y = wordFloats(got[0usize].words(back).view());
@@ -118,45 +118,45 @@ fn main() i32 {
   var rng = Rng.fromSeed(4321u64);
 
   // rows, columns, batch
-  expectUInt(run(&uni device, &kernels, &uni works, &uni stats, &uni rng, QTYPE_F32, 1usize, 1usize, 1usize, 0usize, 0usize, 0usize), 0u64, "F32 1 x 1 x 1");
-  expectUInt(run(&uni device, &kernels, &uni works, &uni stats, &uni rng, QTYPE_F32, 15usize, 5usize, 1usize, 0usize, 0usize, 0usize), 0u64, "F32 15 x 5 x 1");
-  expectUInt(run(&uni device, &kernels, &uni works, &uni stats, &uni rng, QTYPE_F32, 16usize, 16usize, 16usize, 0usize, 0usize, 0usize), 0u64, "F32 16 x 16 x 16 (exactly one tile)");
-  expectUInt(run(&uni device, &kernels, &uni works, &uni stats, &uni rng, QTYPE_F32, 17usize, 19usize, 5usize, 0usize, 0usize, 0usize), 0u64, "F32 17 x 19 x 5");
-  expectUInt(run(&uni device, &kernels, &uni works, &uni stats, &uni rng, QTYPE_F32, 33usize, 100usize, 17usize, 0usize, 0usize, 0usize), 0u64, "F32 33 x 100 x 17");
-  expectUInt(run(&uni device, &kernels, &uni works, &uni stats, &uni rng, QTYPE_F32, 40usize, 37usize, 40usize, 0usize, 0usize, 0usize), 0u64, "F32 40 x 37 x 40");
-  expectUInt(run(&uni device, &kernels, &uni works, &uni stats, &uni rng, QTYPE_F32, 70usize, 1000usize, 33usize, 0usize, 0usize, 0usize), 0u64, "F32 70 x 1000 x 33");
-  expectUInt(run(&uni device, &kernels, &uni works, &uni stats, &uni rng, QTYPE_F16, 17usize, 31usize, 3usize, 0usize, 0usize, 0usize), 0u64, "F16 17 x 31 x 3");
-  expectUInt(run(&uni device, &kernels, &uni works, &uni stats, &uni rng, QTYPE_F16, 33usize, 129usize, 17usize, 0usize, 0usize, 0usize), 0u64, "F16 33 x 129 x 17");
-  expectUInt(run(&uni device, &kernels, &uni works, &uni stats, &uni rng, QTYPE_Q8_0, 1usize, 32usize, 1usize, 0usize, 0usize, 0usize), 0u64, "Q8_0 1 x 32 x 1");
-  expectUInt(run(&uni device, &kernels, &uni works, &uni stats, &uni rng, QTYPE_Q8_0, 33usize, 96usize, 5usize, 0usize, 0usize, 0usize), 0u64, "Q8_0 33 x 96 x 5");
-  expectUInt(run(&uni device, &kernels, &uni works, &uni stats, &uni rng, QTYPE_Q8_0, 17usize, 64usize, 33usize, 0usize, 0usize, 0usize), 0u64, "Q8_0 17 x 64 x 33");
-  expectUInt(run(&uni device, &kernels, &uni works, &uni stats, &uni rng, QTYPE_Q8_0, 40usize, 800usize, 16usize, 0usize, 0usize, 0usize), 0u64, "Q8_0 40 x 800 x 16");
-  expectUInt(run(&uni device, &kernels, &uni works, &uni stats, &uni rng, QTYPE_Q4_K, 19usize, 512usize, 7usize, 0usize, 0usize, 0usize), 0u64, "Q4_K 19 x 512 x 7");
-  expectUInt(run(&uni device, &kernels, &uni works, &uni stats, &uni rng, QTYPE_Q4_K, 33usize, 768usize, 17usize, 0usize, 0usize, 0usize), 0u64, "Q4_K 33 x 768 x 17");
-  expectUInt(run(&uni device, &kernels, &uni works, &uni stats, &uni rng, QTYPE_Q6_K, 19usize, 512usize, 7usize, 0usize, 0usize, 0usize), 0u64, "Q6_K 19 x 512 x 7");
-  expectUInt(run(&uni device, &kernels, &uni works, &uni stats, &uni rng, QTYPE_Q6_K, 17usize, 256usize, 40usize, 0usize, 0usize, 0usize), 0u64, "Q6_K 17 x 256 x 40");
+  expectUInt(run(&mut device, &kernels, &mut works, &mut stats, &mut rng, QTYPE_F32, 1usize, 1usize, 1usize, 0usize, 0usize, 0usize), 0u64, "F32 1 x 1 x 1");
+  expectUInt(run(&mut device, &kernels, &mut works, &mut stats, &mut rng, QTYPE_F32, 15usize, 5usize, 1usize, 0usize, 0usize, 0usize), 0u64, "F32 15 x 5 x 1");
+  expectUInt(run(&mut device, &kernels, &mut works, &mut stats, &mut rng, QTYPE_F32, 16usize, 16usize, 16usize, 0usize, 0usize, 0usize), 0u64, "F32 16 x 16 x 16 (exactly one tile)");
+  expectUInt(run(&mut device, &kernels, &mut works, &mut stats, &mut rng, QTYPE_F32, 17usize, 19usize, 5usize, 0usize, 0usize, 0usize), 0u64, "F32 17 x 19 x 5");
+  expectUInt(run(&mut device, &kernels, &mut works, &mut stats, &mut rng, QTYPE_F32, 33usize, 100usize, 17usize, 0usize, 0usize, 0usize), 0u64, "F32 33 x 100 x 17");
+  expectUInt(run(&mut device, &kernels, &mut works, &mut stats, &mut rng, QTYPE_F32, 40usize, 37usize, 40usize, 0usize, 0usize, 0usize), 0u64, "F32 40 x 37 x 40");
+  expectUInt(run(&mut device, &kernels, &mut works, &mut stats, &mut rng, QTYPE_F32, 70usize, 1000usize, 33usize, 0usize, 0usize, 0usize), 0u64, "F32 70 x 1000 x 33");
+  expectUInt(run(&mut device, &kernels, &mut works, &mut stats, &mut rng, QTYPE_F16, 17usize, 31usize, 3usize, 0usize, 0usize, 0usize), 0u64, "F16 17 x 31 x 3");
+  expectUInt(run(&mut device, &kernels, &mut works, &mut stats, &mut rng, QTYPE_F16, 33usize, 129usize, 17usize, 0usize, 0usize, 0usize), 0u64, "F16 33 x 129 x 17");
+  expectUInt(run(&mut device, &kernels, &mut works, &mut stats, &mut rng, QTYPE_Q8_0, 1usize, 32usize, 1usize, 0usize, 0usize, 0usize), 0u64, "Q8_0 1 x 32 x 1");
+  expectUInt(run(&mut device, &kernels, &mut works, &mut stats, &mut rng, QTYPE_Q8_0, 33usize, 96usize, 5usize, 0usize, 0usize, 0usize), 0u64, "Q8_0 33 x 96 x 5");
+  expectUInt(run(&mut device, &kernels, &mut works, &mut stats, &mut rng, QTYPE_Q8_0, 17usize, 64usize, 33usize, 0usize, 0usize, 0usize), 0u64, "Q8_0 17 x 64 x 33");
+  expectUInt(run(&mut device, &kernels, &mut works, &mut stats, &mut rng, QTYPE_Q8_0, 40usize, 800usize, 16usize, 0usize, 0usize, 0usize), 0u64, "Q8_0 40 x 800 x 16");
+  expectUInt(run(&mut device, &kernels, &mut works, &mut stats, &mut rng, QTYPE_Q4_K, 19usize, 512usize, 7usize, 0usize, 0usize, 0usize), 0u64, "Q4_K 19 x 512 x 7");
+  expectUInt(run(&mut device, &kernels, &mut works, &mut stats, &mut rng, QTYPE_Q4_K, 33usize, 768usize, 17usize, 0usize, 0usize, 0usize), 0u64, "Q4_K 33 x 768 x 17");
+  expectUInt(run(&mut device, &kernels, &mut works, &mut stats, &mut rng, QTYPE_Q6_K, 19usize, 512usize, 7usize, 0usize, 0usize, 0usize), 0u64, "Q6_K 19 x 512 x 7");
+  expectUInt(run(&mut device, &kernels, &mut works, &mut stats, &mut rng, QTYPE_Q6_K, 17usize, 256usize, 40usize, 0usize, 0usize, 0usize), 0u64, "Q6_K 17 x 256 x 40");
 
   // offsets: 12 bytes of junk before the matrix, 5 floats before X, 3 before Y
-  expectUInt(run(&uni device, &kernels, &uni works, &uni stats, &uni rng, QTYPE_F32, 18usize, 21usize, 9usize, 12usize, 5usize, 3usize), 0u64, "F32 at offsets");
-  expectUInt(run(&uni device, &kernels, &uni works, &uni stats, &uni rng, QTYPE_F16, 18usize, 21usize, 9usize, 12usize, 5usize, 3usize), 0u64, "F16 at offsets");
-  expectUInt(run(&uni device, &kernels, &uni works, &uni stats, &uni rng, QTYPE_Q8_0, 18usize, 64usize, 9usize, 12usize, 5usize, 3usize), 0u64, "Q8_0 at offsets");
-  expectUInt(run(&uni device, &kernels, &uni works, &uni stats, &uni rng, QTYPE_Q4_K, 18usize, 256usize, 9usize, 12usize, 5usize, 3usize), 0u64, "Q4_K at offsets");
-  expectUInt(run(&uni device, &kernels, &uni works, &uni stats, &uni rng, QTYPE_Q6_K, 18usize, 256usize, 9usize, 12usize, 5usize, 3usize), 0u64, "Q6_K at offsets");
+  expectUInt(run(&mut device, &kernels, &mut works, &mut stats, &mut rng, QTYPE_F32, 18usize, 21usize, 9usize, 12usize, 5usize, 3usize), 0u64, "F32 at offsets");
+  expectUInt(run(&mut device, &kernels, &mut works, &mut stats, &mut rng, QTYPE_F16, 18usize, 21usize, 9usize, 12usize, 5usize, 3usize), 0u64, "F16 at offsets");
+  expectUInt(run(&mut device, &kernels, &mut works, &mut stats, &mut rng, QTYPE_Q8_0, 18usize, 64usize, 9usize, 12usize, 5usize, 3usize), 0u64, "Q8_0 at offsets");
+  expectUInt(run(&mut device, &kernels, &mut works, &mut stats, &mut rng, QTYPE_Q4_K, 18usize, 256usize, 9usize, 12usize, 5usize, 3usize), 0u64, "Q4_K at offsets");
+  expectUInt(run(&mut device, &kernels, &mut works, &mut stats, &mut rng, QTYPE_Q6_K, 18usize, 256usize, 9usize, 12usize, 5usize, 3usize), 0u64, "Q6_K at offsets");
 
   // refusals: nothing is recorded
   {
-    var job = Job.make(&uni device);
-    let a = job.give(zeroed(&uni device, 64usize));
-    let b = job.give(zeroed(&uni device, 64usize));
-    let c = job.give(zeroed(&uni device, 64usize));
+    var job = Job.make(&mut device);
+    let a = job.give(zeroed(&mut device, 64usize));
+    let b = job.give(zeroed(&mut device, 64usize));
+    let c = job.give(zeroed(&mut device, 64usize));
     expectBool(kernels.matmul(&uni job, &uni device, a, b, c, 7u32, 4usize, 32usize, 2usize), false, "an unknown type is refused");
     expectBool(kernels.matmul(&uni job, &uni device, a, b, c, QTYPE_Q6_K, 4usize, 100usize, 2usize), false, "columns that are not whole blocks are refused");
     expectBool(kernels.matmul(&uni job, &uni device, a, b, c, QTYPE_F32, 4usize, 8usize, 0usize), false, "a zero batch is refused");
     expectBool(kernels.matmul(&uni job, &uni device, a, b, c, QTYPE_F32, 0usize, 8usize, 2usize), false, "no rows is refused");
     expectBool(kernels.matmul(&uni job, &uni device, a, b, c, QTYPE_F32, 4usize, 8usize, 2usize), true, "a good one is recorded");
-    let t = works.submit(&uni device, job, Target.Here(2u64));
+    let t = works.submit(&mut device, job, Target.Here(2u64));
     var got = List[Completion]();
-    works.waitFor(&uni device, t, &uni got);
+    works.waitFor(&mut device, t, &mut got);
     expectBool(got[0usize].ok, true, "the job with only the good dispatch ran");
   }
 

@@ -17,7 +17,7 @@ fn say(e: &ArgError) String {
 }
 
 // The next argument, for the cases that expect no error
-fn step(r: &uni ArgReader) Option[Arg] {
+fn step(r: &mut ArgReader) Option[Arg] {
   match r.next() {
     case let Ok(got) { got }
     case let Err(e) { expect(false, "next() gave an error"); None }
@@ -44,8 +44,8 @@ fn run(line: &str) String {
       case let Some(arg) {
         if out.len() > 0usize { out <- " "; }
         match arg {
-          case let Long(n) if n == "int" { if !takeInt(&uni r, "int=", &uni out) { return out; } }
-          case let Short(c) if c == 'n' { if !takeInt(&uni r, "n=", &uni out) { return out; } }
+          case let Long(n) if n == "int" { if !takeInt(&mut r, "int=", &mut out) { return out; } }
+          case let Short(c) if c == 'n' { if !takeInt(&mut r, "n=", &mut out) { return out; } }
           case let Long(n) if n == "uint" {
             match r.uint() {
               case let Ok(v) { out <- "uint="; out.appendUInt(v); }
@@ -58,8 +58,8 @@ fn run(line: &str) String {
               case let Err(e) { out <- "ERR: "; out <- toText(&e); return out; }
             }
           }
-          case let Long(n) if n == "str" { if !takeStr(&uni r, &uni out) { return out; } }
-          case let Short(c) if c == 's' { if !takeStr(&uni r, &uni out) { return out; } }
+          case let Long(n) if n == "str" { if !takeStr(&mut r, &mut out) { return out; } }
+          case let Short(c) if c == 's' { if !takeStr(&mut r, &mut out) { return out; } }
           case let Long(n) { out <- "L:"; out <- n.view(); }
           case let Short(c) { out <- "S:"; out <- c; }
           case let Value(v) { out <- "V:"; out <- v.view(); }
@@ -72,14 +72,14 @@ fn run(line: &str) String {
   out
 }
 
-fn takeInt(r: &uni ArgReader, label: &str, out: &uni String) bool {
+fn takeInt(r: &mut ArgReader, label: &str, out: &mut String) bool {
   match r.int() {
     case let Ok(v) { *out <- label; out.appendInt(v); true }
     case let Err(e) { *out <- "ERR: "; *out <- toText(&e); false }
   }
 }
 
-fn takeStr(r: &uni ArgReader, out: &uni String) bool {
+fn takeStr(r: &mut ArgReader, out: &mut String) bool {
   match r.value() {
     case let Ok(v) { *out <- "str=["; *out <- v.view(); *out <- "]"; true }
     case let Err(e) { *out <- "ERR: "; *out <- toText(&e); false }
@@ -168,7 +168,7 @@ fn main() i32 {
     var r = ArgReader.from(parts("--zz|-q|val"));
     var seen = String();
     while true {
-      match step(&uni r) {
+      match step(&mut r) {
         case let Some(arg) {
           if seen.len() > 0usize { seen <- "; "; }
           seen <- toText(&arg.unexpected());
@@ -189,12 +189,12 @@ fn main() i32 {
   // the program's own: a test is run with no arguments
   {
     var r = ArgReader.fromEnv();
-    expect(step(&uni r) is None[Arg], "fromEnv() skips the name: a test has no arguments");
+    expect(step(&mut r) is None[Arg], "fromEnv() skips the name: a test has no arguments");
   }
   // --out=P: the value() after Long("out") is P
   {
     var r = ArgReader.from(parts("--out=P|x"));
-    match step(&uni r) {
+    match step(&mut r) {
       case let Some(arg) {
         match arg {
           case let Long(n) { expectStr(n.view(), "out", "--out=P is Long(out)"); }
@@ -207,7 +207,7 @@ fn main() i32 {
       case let Ok(v) { expectStr(v.view(), "P", "value() after --out=P is P"); }
       case let Err(e) { expect(false, "value() after --out=P is P"); }
     }
-    match step(&uni r) {
+    match step(&mut r) {
       case let Some(arg) { match arg { case let Value(v) { expectStr(v.view(), "x", "the argument after --out=P"); } else { expect(false, "the argument after --out=P"); } } }
       case is None { expect(false, "the argument after --out=P"); }
     }
@@ -215,7 +215,7 @@ fn main() i32 {
   // --headless=yes, value() not taken: the next next() is UnexpectedValue("headless"), and the reader goes on
   {
     var r = ArgReader.from(parts("--headless=yes|x"));
-    match step(&uni r) {
+    match step(&mut r) {
       case let Some(arg) {
         match arg {
           case let Long(n) { expectStr(n.view(), "headless", "--headless=yes is Long(headless)"); }
@@ -235,7 +235,7 @@ fn main() i32 {
       }
       case let Ok(o) { expect(false, "next() after --headless=yes is an error"); }
     }
-    match step(&uni r) {
+    match step(&mut r) {
       case let Some(arg) { match arg { case let Value(v) { expectStr(v.view(), "x", "reading goes on after the error"); } else { expect(false, "reading goes on"); } } }
       case is None { expect(false, "reading goes on after the error"); }
     }
@@ -249,7 +249,7 @@ fn main() i32 {
     items.push(bad.clone());
     items.push(bad.clone());
     var r = ArgReader.from(items);
-    match step(&uni r) {
+    match step(&mut r) {
       case let Some(arg) { expect(true, "the option is read"); }
       case is None { expect(false, "the option is read"); }
     }
@@ -258,7 +258,7 @@ fn main() i32 {
       case let Ok(s) { expect(s == bad, "a value that is not UTF-8 comes back byte for byte"); }
       case let Err(e) { expect(false, "a value that is not UTF-8 comes back byte for byte"); }
     }
-    match step(&uni r) {
+    match step(&mut r) {
       case let Some(arg) {
         match arg {
           case let Value(s) { expect(s == bad, "an argument that is not UTF-8 is a Value, byte for byte"); }
@@ -277,7 +277,7 @@ fn main() i32 {
     var r = ArgReader.from(items);
     var seen = String();
     while true {
-      match step(&uni r) {
+      match step(&mut r) {
         case let Some(arg) { match arg { case let Short(c) { seen <- c; } else { seen <- "?"; } } }
         case is None { break; }
       }

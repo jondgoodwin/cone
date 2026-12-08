@@ -161,7 +161,7 @@ fn depths(pkgs: &List[PackageInfo]) List[u32] {
   d
 }
 
-fn buildGraph(pkgs: &List[PackageInfo], font: &Font, atlas: &uni Atlas) Graph {
+fn buildGraph(pkgs: &List[PackageInfo], font: &Font, atlas: &mut Atlas) Graph {
   var g = Graph.make();
   let d = depths(pkgs);
   var i = 0usize;
@@ -195,7 +195,7 @@ struct Gpu {
   h: u32;
 }
 
-fn makeAdapter(instance: &uni Instance) Adapter {
+fn makeAdapter(instance: &mut Instance) Adapter {
   var none = Surface.none();
   var preference = POWER_PREFERENCE_HIGH_PERFORMANCE;
   let env = libc.getenv("GPU_POWER_PREFERENCE");
@@ -214,14 +214,14 @@ fn fitScale(g: &Graph, w: f32, h: f32, margin: f32) Vec3 {
   Vec3(s, (w - (b.max.x + b.min.x) * s) * 0.5, (h - (b.max.y + b.min.y) * s) * 0.5)
 }
 
-fn framed(c: &uni Canvas, fit: Vec3) {
+fn framed(c: &mut Canvas, fit: Vec3) {
   c.translate(fit.y, fit.z);
   c.scale(fit.x, fit.x);
 }
 
 fn run(font: &Font, packages: &Path, out: &String) i32 {
   var instance = Instance.create("packagegraph");
-  var adapter = makeAdapter(&uni instance);
+  var adapter = makeAdapter(&mut instance);
   var device = adapter.requestDevice();
   if !device.isValid() { print <- "no usable GPU\n"; return 1; }
   print <- "adapter ", adapter.name.view(), "\n";
@@ -231,7 +231,7 @@ fn run(font: &Font, packages: &Path, out: &String) i32 {
   var i = 0usize;
   while i < pkgs.len() { edgesCount = edgesCount + pkgs[i].imports.len(); i = i + 1usize; }
   print <- pkgs.len(), " packages, ", edgesCount, " import lines\n";
-  var g = buildGraph(&pkgs, font, &uni atlas);
+  var g = buildGraph(&pkgs, font, &mut atlas);
   print <- g.liveNodes(), " nodes, ", g.liveEdges(), " edges (imports of other packages)\n";
   let tr0 = Instant.now();
   let reduced = transitiveReduction(&uni g);
@@ -253,13 +253,13 @@ fn run(font: &Font, packages: &Path, out: &String) i32 {
   let targetDesc = TextureDescriptor(W, H, TEXTURE_FORMAT_RGBA8_UNORM, TEXTURE_USAGE_RENDER_ATTACHMENT | TEXTURE_USAGE_COPY_SRC);
   var target = device.createTexture(&targetDesc);
   var readback = device.createBuffer(u64.from(W * H * 4u32), BUFFER_USAGE_MAP_READ | BUFFER_USAGE_COPY_DST);
-  var renderer = VectorRenderer.create(&uni device, &atlas, TEXTURE_FORMAT_RGBA8_UNORM);
+  var renderer = VectorRenderer.create(&mut device, &atlas, TEXTURE_FORMAT_RGBA8_UNORM);
   if !renderer.isValid() { print <- "the vector renderer is not valid\n"; return 1; }
   let style = DiagramStyle.light();
   var canvas = Canvas.make(f32.from(W), f32.from(H));
   canvas.fillRect(0., 0., f32.from(W), f32.from(H), style.background);
   canvas.save();
-  framed(&uni canvas, fitScale(&g, f32.from(W), f32.from(H), 30.));
+  framed(&mut canvas, fitScale(&g, f32.from(W), f32.from(H), 30.));
   let t3 = Instant.now();
   drawGraph(&uni canvas, &g, &style);
   let t4 = Instant.now();
@@ -269,7 +269,7 @@ fn run(font: &Font, packages: &Path, out: &String) i32 {
   file.append("deps-layered.bmp");
   {
     var encoder = device.createCommandEncoder();
-    renderer.render(&uni device, &uni encoder, &target, &canvas, font, &uni atlas, true, style.background);
+    renderer.render(&mut device, &mut encoder, &target, &canvas, font, &mut atlas, true, style.background);
     encoder.copyTextureToBuffer(&target, &readback);
     device.queue.submit(encoder.finish());
     device.endFrame();
@@ -282,7 +282,7 @@ fn run(font: &Font, packages: &Path, out: &String) i32 {
   var f = 0u32;
   while f < 60u32 {
     var encoder = device.createCommandEncoder();
-    renderer.render(&uni device, &uni encoder, &target, &canvas, font, &uni atlas, true, style.background);
+    renderer.render(&mut device, &mut encoder, &target, &canvas, font, &mut atlas, true, style.background);
     device.queue.submit(encoder.finish());
     device.endFrame();
     device.waitIdle();
@@ -292,7 +292,7 @@ fn run(font: &Font, packages: &Path, out: &String) i32 {
   print <- "render of the layered graph (", renderer.triangles, " triangles, ", renderer.texts, " labels) at 2560x1440: ", (c1 - c0).micros() / 60i64, " us a frame (record, submit, wait)\n";
 
   // ---- 2-D force ----
-  var gf = buildGraph(&pkgs, font, &uni atlas);
+  var gf = buildGraph(&pkgs, font, &mut atlas);
   transitiveReduction(&uni gf);
   let t5 = Instant.now();
   var fo = ForceOptions.make();
@@ -308,12 +308,12 @@ fn run(font: &Font, packages: &Path, out: &String) i32 {
   canvas.clear();
   canvas.fillRect(0., 0., f32.from(W), f32.from(H), style.background);
   canvas.save();
-  framed(&uni canvas, fitScale(&gf, f32.from(W), f32.from(H), 30.));
+  framed(&mut canvas, fitScale(&gf, f32.from(W), f32.from(H), 30.));
   drawGraph(&uni canvas, &gf, &style);
   canvas.restore();
   {
     var encoder = device.createCommandEncoder();
-    renderer.render(&uni device, &uni encoder, &target, &canvas, font, &uni atlas, true, style.background);
+    renderer.render(&mut device, &mut encoder, &target, &canvas, font, &mut atlas, true, style.background);
     encoder.copyTextureToBuffer(&target, &readback);
     device.queue.submit(encoder.finish());
     device.endFrame();
@@ -366,7 +366,7 @@ fn run(font: &Font, packages: &Path, out: &String) i32 {
   let names = ["Client view", "Net client", "Server", "Simulation"];
   var pi = 0usize;
   while pi < 4usize {
-    let sz = measureText(font, &uni atlas, names[pi], sizeOf, 0.);
+    let sz = measureText(font, &mut atlas, names[pi], sizeOf, 0.);
     sd.addParticipant(names[pi], sz.x + 26., 32.);
     pi = pi + 1usize;
   }
@@ -385,7 +385,7 @@ fn run(font: &Font, packages: &Path, out: &String) i32 {
     Message(1u32, 0u32, "snapshot", 0., MSG_ASYNC, 0.)];
   var mi = 0usize;
   while mi < 13usize {
-    let lw = measureText(font, &uni atlas, trace[mi].label.view(), 13.5, 0.);
+    let lw = measureText(font, &mut atlas, trace[mi].label.view(), 13.5, 0.);
     sd.addMessage(trace[mi].from, trace[mi].to, trace[mi].label.view(), lw.x, trace[mi].kind);
     mi = mi + 1usize;
   }
@@ -406,7 +406,7 @@ fn run(font: &Font, packages: &Path, out: &String) i32 {
   var sReadback = device.createBuffer(u64.from(SW * SH * 4u32), BUFFER_USAGE_MAP_READ | BUFFER_USAGE_COPY_DST);
   {
     var encoder = device.createCommandEncoder();
-    renderer.render(&uni device, &uni encoder, &sTargetM, &sc, font, &uni atlas, true, style.background);
+    renderer.render(&mut device, &mut encoder, &sTargetM, &sc, font, &mut atlas, true, style.background);
     encoder.copyTextureToBuffer(&sTargetM, &sReadback);
     device.queue.submit(encoder.finish());
     device.endFrame();
@@ -418,7 +418,7 @@ fn run(font: &Font, packages: &Path, out: &String) i32 {
   }
 
   // ---- 3-D ----
-  var g3 = buildGraph(&pkgs, font, &uni atlas);
+  var g3 = buildGraph(&pkgs, font, &mut atlas);
   transitiveReduction(&uni g3);
   layoutLayered(&uni g3, &lo);
   tierByKind(&uni g3, 0.);
@@ -435,12 +435,12 @@ fn run(font: &Font, packages: &Path, out: &String) i32 {
   var color3 = device.createTexture(&TextureDescriptor(W3, H3, TEXTURE_FORMAT_RGBA8_UNORM, TEXTURE_USAGE_RENDER_ATTACHMENT | TEXTURE_USAGE_COPY_SRC));
   var depth3 = device.createTexture(&TextureDescriptor(W3, H3, TEXTURE_FORMAT_DEPTH32_FLOAT, TEXTURE_USAGE_RENDER_ATTACHMENT));
   var readback3 = device.createBuffer(u64.from(W3 * H3 * 4u32), BUFFER_USAGE_MAP_READ | BUFFER_USAGE_COPY_DST);
-  var r3 = Renderer.create(&uni device, TEXTURE_FORMAT_RGBA16_FLOAT, TEXTURE_FORMAT_DEPTH32_FLOAT);
+  var r3 = Renderer.create(&mut device, TEXTURE_FORMAT_RGBA16_FLOAT, TEXTURE_FORMAT_DEPTH32_FLOAT);
   r3.keepDepth = true;
-  var post = Post.create(&uni device, TEXTURE_FORMAT_RGBA8_UNORM, W3, H3);
+  var post = Post.create(&mut device, TEXTURE_FORMAT_RGBA8_UNORM, W3, H3);
   if !r3.isValid() || !post.isValid() { print <- "the 3-D renderer is not valid\n"; return 1; }
   let sky = Sky.dusk(radians(35.), 0.4);
-  r3.setSky(&uni device, &sky);
+  r3.setSky(&mut device, &sky);
   var kinds = List[Color]();
   kinds.push(Color(0.30, 0.55, 0.85, 1.));
   kinds.push(Color(0.35, 0.72, 0.40, 1.));
@@ -452,7 +452,7 @@ fn run(font: &Font, packages: &Path, out: &String) i32 {
   var d3 = buildDiagram3d(&uni r3, &uni device, &g3, &Diagram3dOptions.make(), &kinds);
   let t13 = Instant.now();
   print <- "3-D: ", d3.triangles, " triangles (boxes and tubes), built in ", (t13 - t12).micros(), " us\n";
-  var text3 = TextRenderer.create(&uni device, &atlas, TEXTURE_FORMAT_RGBA8_UNORM, TEXTURE_FORMAT_RGBA16_FLOAT, TEXTURE_FORMAT_DEPTH32_FLOAT);
+  var text3 = TextRenderer.create(&mut device, &atlas, TEXTURE_FORMAT_RGBA8_UNORM, TEXTURE_FORMAT_RGBA16_FLOAT, TEXTURE_FORMAT_DEPTH32_FLOAT);
   var camera = Camera.make();
   camera.fov = radians(38.);
   camera.near = 0.1;
@@ -470,9 +470,9 @@ fn run(font: &Font, packages: &Path, out: &String) i32 {
   post.bloom = 0.0;
   {
     var encoder = device.createCommandEncoder();
-    r3.render(&uni device, &uni encoder, &post.hdr, &depth3, &camera, &light, &list);
-    text3.renderWorld(&uni encoder, &post.hdr, &depth3);
-    post.apply(&uni encoder, &color3);
+    r3.render(&mut device, &mut encoder, &post.hdr, &depth3, &camera, &light, &list);
+    text3.renderWorld(&mut encoder, &post.hdr, &depth3);
+    post.apply(&mut encoder, &color3);
     encoder.copyTextureToBuffer(&color3, &readback3);
     device.queue.submit(encoder.finish());
     device.endFrame();
@@ -487,9 +487,9 @@ fn run(font: &Font, packages: &Path, out: &String) i32 {
   while fr3 < 60u32 {
     placeLabels(&uni d3, &g3, &uni device, &uni text3, font, &uni atlas, &camera, f32.from(W3) / f32.from(H3), 0.20, Color(1., 1., 1., 1.));
     var encoder = device.createCommandEncoder();
-    r3.render(&uni device, &uni encoder, &post.hdr, &depth3, &camera, &light, &list);
-    text3.renderWorld(&uni encoder, &post.hdr, &depth3);
-    post.apply(&uni encoder, &color3);
+    r3.render(&mut device, &mut encoder, &post.hdr, &depth3, &camera, &light, &list);
+    text3.renderWorld(&mut encoder, &post.hdr, &depth3);
+    post.apply(&mut encoder, &color3);
     device.queue.submit(encoder.finish());
     device.endFrame();
     device.waitIdle();

@@ -78,7 +78,7 @@ struct Sheet {
   }
 
   // Copy a tile-sized readback (rows from the top) into tile 'n'
-  fn put(self: &uni, n: i32, px: *u8) {
+  fn put(self: &mut, n: i32, px: *u8) {
     let tx = (n % tilesAcross) * tileW;
     let ty = (n / tilesAcross) * tileH;
     var y = 0;
@@ -151,7 +151,7 @@ fn headMatrix(f: &FaceFrame) Mat4 {
   Mat4.fromTranslation(c) * Mat4.fromQuat(f.head) * Mat4.fromTranslation(-c)
 }
 
-fn buildList(list: &uni DrawList, h: &Handles, head: &TestHead, f: &FaceFrame) {
+fn buildList(list: &mut DrawList, h: &Handles, head: &TestHead, f: &FaceFrame) {
   list.clear();
   let hm = headMatrix(f);
   let jaw = jawMatrix(&head.spec, f);
@@ -169,13 +169,13 @@ fn buildList(list: &uni DrawList, h: &Handles, head: &TestHead, f: &FaceFrame) {
   list.add(h.cavity, h.cavityMat, hm);
 }
 
-fn drawFace(device: &uni Device, renderer: &uni Renderer, morpher: &uni Morpher, copy: MorphHandle, h: &Handles, head: &TestHead,
-    f: &FaceFrame, camera: &Camera, sun: &Light, color: &Texture, depth: &Texture, readback: &Buffer, list: &uni DrawList) {
+fn drawFace(device: &mut Device, renderer: &mut Renderer, morpher: &mut Morpher, copy: MorphHandle, h: &Handles, head: &TestHead,
+    f: &FaceFrame, camera: &Camera, sun: &Light, color: &Texture, depth: &Texture, readback: &Buffer, list: &mut DrawList) {
   morpher.setWeights(renderer, copy, &f.weights);
   buildList(list, h, head, f);
   var encoder = device.createCommandEncoder();
-  morpher.update(device, &uni encoder, renderer);
-  renderer.render(device, &uni encoder, color, depth, camera, sun, list);
+  morpher.update(device, &mut encoder, renderer);
+  renderer.render(device, &mut encoder, color, depth, camera, sun, list);
   encoder.copyTextureToBuffer(color, readback);
   device.queue.submit(encoder.finish());
   device.endFrame();
@@ -183,7 +183,7 @@ fn drawFace(device: &uni Device, renderer: &uni Renderer, morpher: &uni Morpher,
 }
 
 // A rig stepped for 'frames' sixtieths of a second
-fn step(rig: &uni FaceRig, frame: &uni FaceFrame, frames: i32) {
+fn step(rig: &mut FaceRig, frame: &mut FaceFrame, frames: i32) {
   var i = 0;
   while i < frames { rig.update(1. / 60., frame); i = i + 1; }
 }
@@ -246,9 +246,9 @@ fn main(argc: i32, argv: **u8) i32 {
   let depthDesc = TextureDescriptor(tw, th, TEXTURE_FORMAT_DEPTH32_FLOAT, TEXTURE_USAGE_RENDER_ATTACHMENT);
   var depth = device.createTexture(&depthDesc);
   var readback = device.createBuffer(u64.from(tw) * u64.from(th) * 4u64, BUFFER_USAGE_MAP_READ | BUFFER_USAGE_COPY_DST);
-  var renderer = Renderer.create(&uni device, colorFmt, TEXTURE_FORMAT_DEPTH32_FLOAT);
+  var renderer = Renderer.create(&mut device, colorFmt, TEXTURE_FORMAT_DEPTH32_FLOAT);
   if !renderer.isValid() { print <- "FAIL: no renderer\n"; return 1; }
-  var morpher = Morpher.create(&uni device);
+  var morpher = Morpher.create(&mut device);
   if !morpher.isValid() { print <- "FAIL: no morpher\n"; return 1; }
 
   // ---- the head's resources ----
@@ -266,17 +266,17 @@ fn main(argc: i32, argv: **u8) i32 {
     mt.addSparse(&targets.indicesOf(t), &targets.positionsOf(t), &targets.normalsOf(t), &noTan);
     t = t + 1usize;
   }
-  let set = morpher.addSet(&uni device, &mt, &head.mesh);
-  let baseHead = renderer.addSkinnedMesh(&uni device, &head.mesh, &skin);
+  let set = morpher.addSet(&mut device, &mt, &head.mesh);
+  let baseHead = renderer.addSkinnedMesh(&mut device, &head.mesh, &skin);
   var enc0 = device.createCommandEncoder();
-  let copy = morpher.addCopy(&uni device, &uni enc0, &uni renderer, baseHead, set, false);
+  let copy = morpher.addCopy(&mut device, &mut enc0, &mut renderer, baseHead, set, false);
   device.queue.submit(enc0.finish());
   device.endFrame();
   device.waitIdle();
   if copy.isNone() { print <- "FAIL: no morphed copy\n"; return 1; }
 
-  let skinTex = renderer.addTexture(&uni device, &imageOf(&head.skinPixels));
-  let eyeTex = renderer.addTexture(&uni device, &imageOf(&head.eyePixels));
+  let skinTex = renderer.addTexture(&mut device, &imageOf(&head.skinPixels));
+  let eyeTex = renderer.addTexture(&mut device, &imageOf(&head.eyePixels));
   var skinMat = PbrMaterial.standard(Color(1., 1., 1., 1.), 0., 0.56);
   skinMat.texture = skinTex;
   var eyeMat = PbrMaterial.standard(Color(1., 1., 1., 1.), 0., 0.10);
@@ -286,11 +286,11 @@ fn main(argc: i32, argv: **u8) i32 {
   let teethMat = PbrMaterial.standard(Color(0.86, 0.82, 0.72, 1.), 0., 0.35);
   let tongueMat = PbrMaterial.standard(Color(0.62, 0.22, 0.26, 1.), 0., 0.45);
   let cavityMat = PbrMaterial.standard(Color(0.20, 0.04, 0.05, 1.), 0., 0.9);
-  let h = Handles(morpher.mesh(copy), renderer.addMesh(&uni device, &head.eyeMesh), renderer.addMesh(&uni device, &head.teethUpper),
-    renderer.addMesh(&uni device, &head.teethLower), renderer.addMesh(&uni device, &head.tongue), renderer.addMesh(&uni device, &head.cavity),
-    renderer.addPbrMaterial(&uni device, &skinMat), renderer.addPbrMaterial(&uni device, &eyeMat),
-    renderer.addPbrMaterial(&uni device, &teethMat), renderer.addPbrMaterial(&uni device, &tongueMat),
-    renderer.addPbrMaterial(&uni device, &cavityMat));
+  let h = Handles(morpher.mesh(copy), renderer.addMesh(&mut device, &head.eyeMesh), renderer.addMesh(&mut device, &head.teethUpper),
+    renderer.addMesh(&mut device, &head.teethLower), renderer.addMesh(&mut device, &head.tongue), renderer.addMesh(&mut device, &head.cavity),
+    renderer.addPbrMaterial(&mut device, &skinMat), renderer.addPbrMaterial(&mut device, &eyeMat),
+    renderer.addPbrMaterial(&mut device, &teethMat), renderer.addPbrMaterial(&mut device, &tongueMat),
+    renderer.addPbrMaterial(&mut device, &cavityMat));
 
   var camera = Camera.make();
   camera.near = 0.05;
@@ -307,12 +307,12 @@ fn main(argc: i32, argv: **u8) i32 {
   var rig = freshRig(&head, &units, &targets);
   rig.idleAmount = 0.;
   rig.blinking = false;
-  step(&uni rig, &uni frame, 2);
+  step(&mut rig, &mut frame, 2);
   var sheet = Sheet.make(2, 1, TILE_W, TILE_H);
-  drawFace(&uni device, &uni renderer, &uni morpher, copy, &h, &head, &frame, &camera, &sun, &color, &depth, &readback, &uni list);
+  drawFace(&mut device, &mut renderer, &mut morpher, copy, &h, &head, &frame, &camera, &sun, &color, &depth, &readback, &mut list);
   sheet.put(0, px);
   camera.lookAt(Vec3(0.30, 0.02, -0.55), Vec3(0., -0.005, -0.08), Vec3(0., 1., 0.));
-  drawFace(&uni device, &uni renderer, &uni morpher, copy, &h, &head, &frame, &camera, &sun, &color, &depth, &readback, &uni list);
+  drawFace(&mut device, &mut renderer, &mut morpher, copy, &h, &head, &frame, &camera, &sun, &color, &depth, &readback, &mut list);
   sheet.put(1, px);
   sheet.save(&outDir, "face-portrait.png");
 
@@ -327,8 +327,8 @@ fn main(argc: i32, argv: **u8) i32 {
     rig = freshRig(&head, &units, &targets);
     rig.blinking = false;
     rig.lookAt(gazeTargets[g]);
-    step(&uni rig, &uni frame, 70);
-    drawFace(&uni device, &uni renderer, &uni morpher, copy, &h, &head, &frame, &camera, &sun, &color, &depth, &readback, &uni list);
+    step(&mut rig, &mut frame, 70);
+    drawFace(&mut device, &mut renderer, &mut morpher, copy, &h, &head, &frame, &camera, &sun, &color, &depth, &readback, &mut list);
     sheet.put(i32.from(g), px);
     g = g + 1usize;
   }
@@ -339,7 +339,7 @@ fn main(argc: i32, argv: **u8) i32 {
   rig = freshRig(&head, &units, &targets);
   rig.idleAmount = 0.;
   rig.blinking = false;
-  step(&uni rig, &uni frame, 30);
+  step(&mut rig, &mut frame, 30);
   let blinkTimes = [0, 3, 6, 8, 10, 14, 18, 24];
   rig.blinker.start(1.);
   rig.blinking = true;
@@ -348,10 +348,10 @@ fn main(argc: i32, argv: **u8) i32 {
   var maxClosed = 0.f;
   var b = 0usize;
   while b < 8usize {
-    while elapsed < blinkTimes[b] { rig.update(1. / 120., &uni frame); elapsed = elapsed + 1; }
+    while elapsed < blinkTimes[b] { rig.update(1. / 120., &mut frame); elapsed = elapsed + 1; }
     let lid = lidClosure(&units, &frame);
     if lid > maxClosed { maxClosed = lid; }
-    drawFace(&uni device, &uni renderer, &uni morpher, copy, &h, &head, &frame, &camera, &sun, &color, &depth, &readback, &uni list);
+    drawFace(&mut device, &mut renderer, &mut morpher, copy, &h, &head, &frame, &camera, &sun, &color, &depth, &readback, &mut list);
     sheet.put(i32.from(b), px);
     b = b + 1usize;
   }
@@ -369,8 +369,8 @@ fn main(argc: i32, argv: **u8) i32 {
   let lidAmounts = [0.f, 0.4, 1.];
   while e < 3usize {
     rig.setUnit(AU_EYES_CLOSED, SIDE_BOTH, lidAmounts[e]);
-    step(&uni rig, &uni frame, 20);
-    drawFace(&uni device, &uni renderer, &uni morpher, copy, &h, &head, &frame, &camera, &sun, &color, &depth, &readback, &uni list);
+    step(&mut rig, &mut frame, 20);
+    drawFace(&mut device, &mut renderer, &mut morpher, copy, &h, &head, &frame, &camera, &sun, &color, &depth, &readback, &mut list);
     sheet.put(i32.from(e), px);
     e = e + 1usize;
   }
@@ -386,8 +386,8 @@ fn main(argc: i32, argv: **u8) i32 {
     rig = freshRig(&head, &units, &targets);
     rig.blinking = false;
     rig.express(order[x], 1., 0.05);
-    step(&uni rig, &uni frame, 40);
-    drawFace(&uni device, &uni renderer, &uni morpher, copy, &h, &head, &frame, &camera, &sun, &color, &depth, &readback, &uni list);
+    step(&mut rig, &mut frame, 40);
+    drawFace(&mut device, &mut renderer, &mut morpher, copy, &h, &head, &frame, &camera, &sun, &color, &depth, &readback, &mut list);
     sheet.put(i32.from(x), px);
     x = x + 1usize;
   }
@@ -406,13 +406,13 @@ fn main(argc: i32, argv: **u8) i32 {
   var s = 0usize;
   while s < 8usize {
     let at = *line.starts[shown[s]] + 0.045;
-    while clock < at { rig.update(1. / 60., &uni frame); clock = clock + 1. / 60.; if frame.jawPitch > maxJaw { maxJaw = frame.jawPitch; } }
+    while clock < at { rig.update(1. / 60., &mut frame); clock = clock + 1. / 60.; if frame.jawPitch > maxJaw { maxJaw = frame.jawPitch; } }
     printStr(line.phonemes[shown[s]].view()); print <- " at "; print <- at; print <- " s: jaw "; print <- frame.jawPitch; print <- " rad\n";
-    drawFace(&uni device, &uni renderer, &uni morpher, copy, &h, &head, &frame, &camera, &sun, &color, &depth, &readback, &uni list);
+    drawFace(&mut device, &mut renderer, &mut morpher, copy, &h, &head, &frame, &camera, &sun, &color, &depth, &readback, &mut list);
     sheet.put(i32.from(s), px);
     s = s + 1usize;
   }
-  while rig.speaking() && clock < 10. { rig.update(1. / 60., &uni frame); clock = clock + 1. / 60.; }
+  while rig.speaking() && clock < 10. { rig.update(1. / 60., &mut frame); clock = clock + 1. / 60.; }
   if rig.speaking() { print <- "FAIL: the line never ended\n"; ok = false; }
   if maxJaw < 0.15 { print <- "FAIL: the jaw never opened in speech\n"; ok = false; }
   sheet.save(&outDir, "face-speech.png");
@@ -422,13 +422,13 @@ fn main(argc: i32, argv: **u8) i32 {
   rig.say(&line);
   let c0 = Instant.now();
   var n = 0;
-  while n < 600 { rig.update(1. / 60., &uni frame); n = n + 1; }
+  while n < 600 { rig.update(1. / 60., &mut frame); n = n + 1; }
   let rigNs = c0.elapsed().nanos();
   let c1 = Instant.now();
   n = 0;
   while n < costFrames {
-    rig.update(1. / 60., &uni frame);
-    drawFace(&uni device, &uni renderer, &uni morpher, copy, &h, &head, &frame, &camera, &sun, &color, &depth, &readback, &uni list);
+    rig.update(1. / 60., &mut frame);
+    drawFace(&mut device, &mut renderer, &mut morpher, copy, &h, &head, &frame, &camera, &sun, &color, &depth, &readback, &mut list);
     n = n + 1;
   }
   let frameNs = c1.elapsed().nanos();

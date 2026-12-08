@@ -20,30 +20,30 @@ import gguf use *;
 struct Bld {
   out: List[u8];
 
-  fn w8(self: &uni, v: u32) { out.push(u8.from(v & 255u32)); }
-  fn w32(self: &uni, v: u32) {
+  fn w8(self: &mut, v: u32) { out.push(u8.from(v & 255u32)); }
+  fn w32(self: &mut, v: u32) {
     out.push(u8.from(v & 255u32));
     out.push(u8.from((v >> 8u32) & 255u32));
     out.push(u8.from((v >> 16u32) & 255u32));
     out.push(u8.from((v >> 24u32) & 255u32));
   }
-  fn w64(self: &uni, v: u64) {
+  fn w64(self: &mut, v: u64) {
     self.w32(u32.from(v & 0xFFFFFFFFu64));
     self.w32(u32.from(v >> 32u64));
   }
-  fn wstr(self: &uni, s: &str) {
+  fn wstr(self: &mut, s: &str) {
     self.w64(u64.from(s.len()));
     var i = 0usize;
     while i < s.len() { out.push(s[i]); i = i + 1usize; }
   }
-  fn magic(self: &uni) {
+  fn magic(self: &mut) {
     self.w8(71u32); self.w8(71u32); self.w8(85u32); self.w8(70u32);
   }
-  fn padTo(self: &uni, a: usize) {
+  fn padTo(self: &mut, a: usize) {
     while out.len() % a != 0usize { out.push(0u8); }
   }
   fn at(self: &) u64 { u64.from(out.len()) }
-  fn take(self: &uni) List[u8] {
+  fn take(self: &mut) List[u8] {
     var r = List[u8]();
     r <-> out;
     r
@@ -86,10 +86,10 @@ fn accepted(bytes: &List[u8], label: &str) {
 }
 
 // One metadata entry that is a u32
-fn kvU32(b: &uni Bld, key: &str, v: u32) { b.wstr(key); b.w32(4u32); b.w32(v); }
+fn kvU32(b: &mut Bld, key: &str, v: u32) { b.wstr(key); b.w32(4u32); b.w32(v); }
 
 // A tensor entry: name, dimensions, type, offset
-fn tensor(b: &uni Bld, name: &str, dims: &Array[u64], kind: u32, offset: u64) {
+fn tensor(b: &mut Bld, name: &str, dims: &Array[u64], kind: u32, offset: u64) {
   b.wstr(name);
   b.w32(u32.from(dims.len));
   var i = 0usize;
@@ -101,7 +101,7 @@ fn tensor(b: &uni Bld, name: &str, dims: &Array[u64], kind: u32, offset: u64) {
 // A good file with one F32 tensor of 4 numbers (16 bytes), given the pieces that vary
 fn oneTensor(dims: &Array[u64], kind: u32, offset: u64, dataBytes: usize) List[u8] {
   var b = start(1u64, 0u64);
-  tensor(&uni b, "t", dims, kind, offset);
+  tensor(&mut b, "t", dims, kind, offset);
   b.padTo(32usize);
   var i = 0usize;
   while i < dataBytes { b.w8(0u32); i = i + 1usize; }
@@ -112,10 +112,10 @@ fn oneTensor(dims: &Array[u64], kind: u32, offset: u64, dataBytes: usize) List[u
 fn good() List[u8] {
   var b = start(2u64, 3u64);
   b.wstr("general.architecture"); b.w32(8u32); b.wstr("x");
-  kvU32(&uni b, "n", 7u32);
+  kvU32(&mut b, "n", 7u32);
   b.wstr("a"); b.w32(9u32); b.w32(8u32); b.w64(2u64); b.wstr("p"); b.wstr("qq");
-  tensor(&uni b, "w", &[32u64], 8u32, 0u64);
-  tensor(&uni b, "v", &[4u64], 0u32, 64u64);
+  tensor(&mut b, "w", &[32u64], 8u32, 0u64);
+  tensor(&mut b, "v", &[4u64], 0u32, 64u64);
   b.padTo(32usize);
   var i = 0usize;
   while i < 34usize { b.w8(u32.from(i + 1usize)); i = i + 1usize; }
@@ -234,19 +234,19 @@ fn main() i32 {
   refused(&deep9, "TooDeep", any(), "9 levels of arrays");
 
   var dup = start(0u64, 2u64);
-  kvU32(&uni dup, "same", 1u32);
+  kvU32(&mut dup, "same", 1u32);
   let secondAt = dup.at();
-  kvU32(&uni dup, "same", 2u32);
+  kvU32(&mut dup, "same", 2u32);
   let dupKey = dup.take();
   refused(&dupKey, "DuplicateKey", secondAt, "a key written twice");
 
   // -------- alignment --------
   var a0 = start(0u64, 1u64);
-  kvU32(&uni a0, "general.alignment", 0u32);
+  kvU32(&mut a0, "general.alignment", 0u32);
   let align0 = a0.take();
   refused(&align0, "BadAlignment", any(), "alignment 0");
   var a3 = start(0u64, 1u64);
-  kvU32(&uni a3, "general.alignment", 3u32);
+  kvU32(&mut a3, "general.alignment", 3u32);
   let align3 = a3.take();
   refused(&align3, "BadAlignment", any(), "alignment 3");
   var as1 = start(0u64, 1u64);
@@ -254,7 +254,7 @@ fn main() i32 {
   let alignStr = as1.take();
   refused(&alignStr, "BadAlignment", any(), "alignment given as a string");
   var an = start(0u64, 1u64);
-  kvU32(&uni an, "general.alignment", 0xFFFFFFFEu32);
+  kvU32(&mut an, "general.alignment", 0xFFFFFFFEu32);
   let alignNeg = an.take();
   refused(&alignNeg, "BadAlignment", any(), "alignment 2^32 - 2");
   var ab = start(0u64, 1u64);
@@ -262,7 +262,7 @@ fn main() i32 {
   let alignBig = ab.take();
   refused(&alignBig, "BadAlignment", any(), "alignment 2^32 (past the largest accepted)");
   var ao = start(0u64, 1u64);
-  kvU32(&uni ao, "general.alignment", 1u32);
+  kvU32(&mut ao, "general.alignment", 1u32);
   let align1 = ao.take();
   accepted(&align1, "alignment 1 is a power of two");
 
@@ -302,9 +302,9 @@ fn main() i32 {
   refused(&noData, "BadOffset", any(), "a tensor with no data at all");
 
   var t2 = start(2u64, 0u64);
-  tensor(&uni t2, "same", &[4u64], 0u32, 0u64);
+  tensor(&mut t2, "same", &[4u64], 0u32, 0u64);
   let secondTensor = t2.at();
-  tensor(&uni t2, "same", &[4u64], 0u32, 32u64);
+  tensor(&mut t2, "same", &[4u64], 0u32, 32u64);
   t2.padTo(32usize);
   var z = 0usize;
   while z < 64usize { t2.w8(0u32); z = z + 1usize; }
@@ -313,7 +313,7 @@ fn main() i32 {
 
   // a table with tensors but no data section: the padding is missing too
   var nd = start(1u64, 0u64);
-  tensor(&uni nd, "t", &[4u64], 0u32, 0u64);
+  tensor(&mut nd, "t", &[4u64], 0u32, 0u64);
   let cutBeforeData = nd.take();
   refused(&cutBeforeData, "Truncated", any(), "a file that ends in the tensor table");
 

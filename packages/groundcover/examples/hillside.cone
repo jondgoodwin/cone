@@ -729,13 +729,13 @@ fn airCamera(eye: Vec3, target: Vec3) Camera {
 
 // Draw one frame at time 'now' into rig.out; answers the GPU's milliseconds for the whole frame and for
 // the cover, if timed, and the CPU's for recording the cover
-fn drawFrame(rig: &uni Rig, camera: &Camera, now: f32, withCover: bool, farBlend: f32, timed: bool, gpuFrame: &uni f64,
-    gpuCover: &uni f64, cpuCover: &uni f64) {
+fn drawFrame(rig: &mut Rig, camera: &Camera, now: f32, withCover: bool, farBlend: f32, timed: bool, gpuFrame: &mut f64,
+    gpuCover: &mut f64, cpuCover: &mut f64) {
   rig.renderer.time = now;
   let env = CoverEnvironment(light: rig.light, exposure: rig.renderer.exposure, time: now, farBlend: farBlend);
   var encoder = rig.device.createCommandEncoder();
   if timed { encoder.writeTimestamp(&rig.queries, 0u32); }
-  rig.renderer.render(&uni rig.device, &uni encoder, &rig.post.hdr, &rig.depth, camera, &rig.light, &rig.list);
+  rig.renderer.render(&mut rig.device, &mut encoder, &rig.post.hdr, &rig.depth, camera, &rig.light, &rig.list);
   if timed { encoder.writeTimestamp(&rig.queries, 2u32); }
   let t0 = sdl.GetPerformanceCounter();
   if withCover {
@@ -750,7 +750,7 @@ fn drawFrame(rig: &uni Rig, camera: &Camera, now: f32, withCover: bool, farBlend
   }
   let t1 = sdl.GetPerformanceCounter();
   if timed { encoder.writeTimestamp(&rig.queries, 3u32); }
-  rig.post.apply(&uni encoder, &rig.out);
+  rig.post.apply(&mut encoder, &rig.out);
   if timed {
     encoder.writeTimestamp(&rig.queries, 1u32);
     encoder.resolveQuerySet(&rig.queries, 0u32, 4u32, &rig.resolved, 0u64);
@@ -768,11 +768,11 @@ fn drawFrame(rig: &uni Rig, camera: &Camera, now: f32, withCover: bool, farBlend
   }
 }
 
-fn shoot(rig: &uni Rig, camera: &Camera, now: f32, withCover: bool, farBlend: f32, name: &String) {
+fn shoot(rig: &mut Rig, camera: &Camera, now: f32, withCover: bool, farBlend: f32, name: &String) {
   var a = 0.0;
   var b = 0.0;
   var c = 0.0;
-  drawFrame(rig, camera, now, withCover, farBlend, false, &uni a, &uni b, &uni c);
+  drawFrame(rig, camera, now, withCover, farBlend, false, &mut a, &mut b, &mut c);
   var encoder = rig.device.createCommandEncoder();
   encoder.copyTextureToBuffer(&rig.out, &rig.pixels);
   rig.device.queue.submit(encoder.finish());
@@ -784,13 +784,13 @@ fn shoot(rig: &uni Rig, camera: &Camera, now: f32, withCover: bool, farBlend: f3
   if written { print <- "\n"; } else { print <- " could NOT be written\n"; }
 }
 
-fn median(v: &uni List[f64]) f64 {
+fn median(v: &mut List[f64]) f64 {
   v.sort();
   *v[v.len() / 2usize]
 }
 
 // Time 'frames' frames of one view: p50 of the GPU's frame and cover time and the CPU's recording
-fn soak(rig: &uni Rig, name: &str, camera: &Camera, withCover: bool, frames: u32) {
+fn soak(rig: &mut Rig, name: &str, camera: &Camera, withCover: bool, frames: u32) {
   var gf = List[f64]();
   var gc = List[f64]();
   var cc = List[f64]();
@@ -799,7 +799,7 @@ fn soak(rig: &uni Rig, name: &str, camera: &Camera, withCover: bool, frames: u32
     var a = 0.0;
     var b = 0.0;
     var c = 0.0;
-    drawFrame(rig, camera, f32.from(f) / 60., withCover, 1., true, &uni a, &uni b, &uni c);
+    drawFrame(rig, camera, f32.from(f) / 60., withCover, 1., true, &mut a, &mut b, &mut c);
     if f >= 30u32 {
       gf.push(a);
       gc.push(b);
@@ -808,9 +808,9 @@ fn soak(rig: &uni Rig, name: &str, camera: &Camera, withCover: bool, frames: u32
     f = f + 1u32;
   }
   printStr(name);
-  print <- ": GPU frame p50 "; print <- median(&uni gf); print <- " ms";
-  print <- ", GPU cover p50 "; print <- median(&uni gc); print <- " ms";
-  print <- ", CPU cover recording p50 "; print <- median(&uni cc); print <- " ms";
+  print <- ": GPU frame p50 "; print <- median(&mut gf); print <- " ms";
+  print <- ", GPU cover p50 "; print <- median(&mut gc); print <- " ms";
+  print <- ", CPU cover recording p50 "; print <- median(&mut cc); print <- " ms";
   if withCover {
     print <- "; cover draws "; print <- u64.from(rig.cover.drawCalls);
   }
@@ -819,21 +819,21 @@ fn soak(rig: &uni Rig, name: &str, camera: &Camera, withCover: bool, frames: u32
 
 // The throughput of 'frames' frames of one view, back to back with no wait between (the GPU stays busy,
 // so its clocks stay up): the milliseconds a frame takes, wall clock. The difference of two views is a cost.
-fn throughput(rig: &uni Rig, name: &str, camera: &Camera, withCover: bool, frames: u32) f64 {
+fn throughput(rig: &mut Rig, name: &str, camera: &Camera, withCover: bool, frames: u32) f64 {
   rig.waitEach = false;
   var a = 0.0;
   var b = 0.0;
   var c = 0.0;
   var f = 0u32;
   while f < 40u32 {
-    drawFrame(rig, camera, f32.from(f) / 60., withCover, 1., false, &uni a, &uni b, &uni c);
+    drawFrame(rig, camera, f32.from(f) / 60., withCover, 1., false, &mut a, &mut b, &mut c);
     f = f + 1u32;
   }
   rig.device.waitIdle();
   let t0 = sdl.GetPerformanceCounter();
   f = 0u32;
   while f < frames {
-    drawFrame(rig, camera, f32.from(f) / 60., withCover, 1., false, &uni a, &uni b, &uni c);
+    drawFrame(rig, camera, f32.from(f) / 60., withCover, 1., false, &mut a, &mut b, &mut c);
     f = f + 1u32;
   }
   rig.device.waitIdle();
@@ -897,9 +897,9 @@ fn main(argc: i32, argv: **u8) i32 {
   var out = device.createTexture(&outDesc);
   let depthDesc = TextureDescriptor(W, H, TEXTURE_FORMAT_DEPTH32_FLOAT, TEXTURE_USAGE_RENDER_ATTACHMENT);
   var depth = device.createTexture(&depthDesc);
-  var renderer = Renderer.create(&uni device, TEXTURE_FORMAT_RGBA16_FLOAT, TEXTURE_FORMAT_DEPTH32_FLOAT);
+  var renderer = Renderer.create(&mut device, TEXTURE_FORMAT_RGBA16_FLOAT, TEXTURE_FORMAT_DEPTH32_FLOAT);
   renderer.keepDepth = true;
-  var post = Post.create(&uni device, TEXTURE_FORMAT_RGBA8_UNORM_SRGB, W, H);
+  var post = Post.create(&mut device, TEXTURE_FORMAT_RGBA8_UNORM_SRGB, W, H);
   var cover = CoverRenderer.create(&uni device, TEXTURE_FORMAT_RGBA16_FLOAT, TEXTURE_FORMAT_DEPTH32_FLOAT);
   var queries = device.createQuerySet(QUERY_TYPE_TIMESTAMP, 4u32);
   var resolved = device.createBuffer(256u64, BUFFER_USAGE_QUERY_RESOLVE | BUFFER_USAGE_COPY_SRC);
@@ -920,9 +920,9 @@ fn main(argc: i32, argv: **u8) i32 {
   sky.glow = Color(0.25, 0.22, 0.14, 1.);
   sky.glowSharpness = 12.;
   sky.ground = Color(0.12, 0.14, 0.1, 1.);
-  renderer.setSky(&uni device, &sky);
+  renderer.setSky(&mut device, &sky);
   let light = Light.directional(Vec3(0., 0., 0.) - sunDirection(), Color(3.3, 3.1, 2.7, 1.), Color(0.34, 0.42, 0.55, 1.));
-  renderer.setShadows(&uni device, &ShadowSettings.medium());
+  renderer.setShadows(&mut device, &ShadowSettings.medium());
 
   // The ground, the cover's types, the far field
   let t0 = sdl.GetPerformanceCounter();
@@ -973,20 +973,20 @@ fn main(argc: i32, argv: **u8) i32 {
   // The scene around it
   var list = DrawList();
   let terrainMeshData = terrainMesh(&world.maps);
-  let terrainH = renderer.addMesh(&uni device, &terrainMeshData);
-  let farTex = renderer.addTexture(&uni device, &farImage(&world.maps));
+  let terrainH = renderer.addMesh(&mut device, &terrainMeshData);
+  let farTex = renderer.addTexture(&mut device, &farImage(&world.maps));
   let groundMat = Material.textured(Color(1., 1., 1., 1.), farTex);
-  let groundM = renderer.addMaterial(&uni device, &groundMat);
+  let groundM = renderer.addMaterial(&mut device, &groundMat);
   list.add(terrainH, groundM, Mat4.identity());
   let waterData = waterMesh();
-  let waterH = renderer.addMesh(&uni device, &waterData);
+  let waterH = renderer.addMesh(&mut device, &waterData);
   let waterMat = Material.shiny(Color(0.03, 0.09, 0.11, 1.), 0.9, 120.);
-  let waterM = renderer.addMaterial(&uni device, &waterMat);
+  let waterM = renderer.addMaterial(&mut device, &waterMat);
   list.add(waterH, waterM, Mat4.identity());
   let bark = Material.plain(Color(0.1, 0.07, 0.05, 1.));
-  let barkM = renderer.addMaterial(&uni device, &bark);
+  let barkM = renderer.addMaterial(&mut device, &bark);
   let leaves = Material.plain(Color(0.07, 0.19, 0.04, 1.));
-  let leafM = renderer.addMaterial(&uni device, &leaves);
+  let leafM = renderer.addMaterial(&mut device, &leaves);
   var v = 0u32;
   var trunkH = List[MeshHandle]();
   var crownH = List[MeshHandle]();
@@ -994,8 +994,8 @@ fn main(argc: i32, argv: **u8) i32 {
     var tree = grow(&redMaple(100u32 + v, 11. + f32.from(v) * 1.5));
     let trunkMesh = branchMesh(&tree, &TubeParams());
     let crownMesh = foliageMesh(&tree, &mapleFoliage(200u32 + v));
-    trunkH.push(renderer.addMesh(&uni device, &trunkMesh));
-    crownH.push(renderer.addMesh(&uni device, &crownMesh));
+    trunkH.push(renderer.addMesh(&mut device, &trunkMesh));
+    crownH.push(renderer.addMesh(&mut device, &crownMesh));
     v = v + 1u32;
   }
   var ti = 0usize;
@@ -1008,9 +1008,9 @@ fn main(argc: i32, argv: **u8) i32 {
     ti = ti + 1usize;
   }
   let bigRock = rockMesh(&RockParams(seed: 9u32, width: 1.3, height: 0.8, depth: 1.0, rings: 8, slices: 14, facets: 7));
-  let rockH = renderer.addMesh(&uni device, &bigRock);
+  let rockH = renderer.addMesh(&mut device, &bigRock);
   let rockMat = Material.plain(Color(0.15, 0.14, 0.12, 1.));
-  let rockM = renderer.addMaterial(&uni device, &rockMat);
+  let rockM = renderer.addMaterial(&mut device, &rockMat);
   var bi = 0usize;
   while bi < world.boulders.len() {
     let p = world.boulders[bi];
@@ -1053,61 +1053,61 @@ fn main(argc: i32, argv: **u8) i32 {
   var rig = Rig(renderer, post, cover, out, depth, queries, resolved, tsRead, pixels, list, light, 0u32, true, device);
 
   if prefix.len() > 0usize {
-    shoot(&uni rig, &meadowEye, 3., true, 1., &named(&prefix, "-meadow.bmp"));
-    shoot(&uni rig, &meadowEye, 3.75, true, 1., &named(&prefix, "-meadow-later.bmp"));
-    shoot(&uni rig, &meadowEye, 3., false, 1., &named(&prefix, "-meadow-bare.bmp"));
-    shoot(&uni rig, &bank, 3., true, 1., &named(&prefix, "-bank.bmp"));
-    shoot(&uni rig, &wood, 3., true, 1., &named(&prefix, "-wood.bmp"));
-    shoot(&uni rig, &shade, 3., true, 1., &named(&prefix, "-shade.bmp"));
-    shoot(&uni rig, &floor, 3., true, 1., &named(&prefix, "-floor.bmp"));
-    shoot(&uni rig, &closeUp, 3., true, 1., &named(&prefix, "-macro.bmp"));
-    shoot(&uni rig, &aerial, 3., true, 1., &named(&prefix, "-aerial.bmp"));
-    shoot(&uni rig, &horizon, 3., true, 1., &named(&prefix, "-horizon.bmp"));
-    shoot(&uni rig, &horizon, 3., true, 0., &named(&prefix, "-horizon-nofarfield.bmp"));
-    shoot(&uni rig, &horizon, 3., false, 1., &named(&prefix, "-horizon-bare.bmp"));
+    shoot(&mut rig, &meadowEye, 3., true, 1., &named(&prefix, "-meadow.bmp"));
+    shoot(&mut rig, &meadowEye, 3.75, true, 1., &named(&prefix, "-meadow-later.bmp"));
+    shoot(&mut rig, &meadowEye, 3., false, 1., &named(&prefix, "-meadow-bare.bmp"));
+    shoot(&mut rig, &bank, 3., true, 1., &named(&prefix, "-bank.bmp"));
+    shoot(&mut rig, &wood, 3., true, 1., &named(&prefix, "-wood.bmp"));
+    shoot(&mut rig, &shade, 3., true, 1., &named(&prefix, "-shade.bmp"));
+    shoot(&mut rig, &floor, 3., true, 1., &named(&prefix, "-floor.bmp"));
+    shoot(&mut rig, &closeUp, 3., true, 1., &named(&prefix, "-macro.bmp"));
+    shoot(&mut rig, &aerial, 3., true, 1., &named(&prefix, "-aerial.bmp"));
+    shoot(&mut rig, &horizon, 3., true, 1., &named(&prefix, "-horizon.bmp"));
+    shoot(&mut rig, &horizon, 3., true, 0., &named(&prefix, "-horizon-nofarfield.bmp"));
+    shoot(&mut rig, &horizon, 3., false, 1., &named(&prefix, "-horizon-bare.bmp"));
   }
   if soakFrames > 0 {
     // back to back first (GPU clocks up): the cover's cost is the difference
-    let nb = throughput(&uni rig, "eye-level meadow, no cover", &meadowEye, false, u32.from(soakFrames));
-    let cb = throughput(&uni rig, "eye-level meadow, cover", &meadowEye, true, u32.from(soakFrames));
+    let nb = throughput(&mut rig, "eye-level meadow, no cover", &meadowEye, false, u32.from(soakFrames));
+    let cb = throughput(&mut rig, "eye-level meadow, cover", &meadowEye, true, u32.from(soakFrames));
     print <- "  the cover costs "; print <- cb - nb; print <- " ms\n";
-    let wnb = throughput(&uni rig, "woodland edge, no cover", &wood, false, u32.from(soakFrames));
-    let wcb = throughput(&uni rig, "woodland edge, cover", &wood, true, u32.from(soakFrames));
+    let wnb = throughput(&mut rig, "woodland edge, no cover", &wood, false, u32.from(soakFrames));
+    let wcb = throughput(&mut rig, "woodland edge, cover", &wood, true, u32.from(soakFrames));
     print <- "  the cover costs "; print <- wcb - wnb; print <- " ms\n";
-    let anb = throughput(&uni rig, "aerial, no cover", &aerial, false, u32.from(soakFrames));
-    let acb = throughput(&uni rig, "aerial, cover", &aerial, true, u32.from(soakFrames));
+    let anb = throughput(&mut rig, "aerial, no cover", &aerial, false, u32.from(soakFrames));
+    let acb = throughput(&mut rig, "aerial, cover", &aerial, true, u32.from(soakFrames));
     print <- "  the cover costs "; print <- acb - anb; print <- " ms\n";
     rig.phase = 1u32;
-    let pb = throughput(&uni rig, "eye-level meadow, placement only", &meadowEye, true, u32.from(soakFrames));
+    let pb = throughput(&mut rig, "eye-level meadow, placement only", &meadowEye, true, u32.from(soakFrames));
     print <- "  placement costs "; print <- pb - nb; print <- " ms\n";
     rig.phase = 0u32;
     // then each frame waited for, with GPU timestamps (the clocks may be low)
-    soak(&uni rig, "eye-level meadow, no cover", &meadowEye, false, u32.from(soakFrames));
-    soak(&uni rig, "eye-level meadow, cover", &meadowEye, true, u32.from(soakFrames));
-    soak(&uni rig, "woodland edge, cover", &wood, true, u32.from(soakFrames));
-    soak(&uni rig, "aerial, no cover", &aerial, false, u32.from(soakFrames));
-    soak(&uni rig, "aerial, cover", &aerial, true, u32.from(soakFrames));
+    soak(&mut rig, "eye-level meadow, no cover", &meadowEye, false, u32.from(soakFrames));
+    soak(&mut rig, "eye-level meadow, cover", &meadowEye, true, u32.from(soakFrames));
+    soak(&mut rig, "woodland edge, cover", &wood, true, u32.from(soakFrames));
+    soak(&mut rig, "aerial, no cover", &aerial, false, u32.from(soakFrames));
+    soak(&mut rig, "aerial, cover", &aerial, true, u32.from(soakFrames));
   }
   if phaseFrames > 0 {
     // where the cover's time goes: the placement alone, then the drawing alone, then the drawing with
     // the fragment stage reduced to a flat colour, then with every vertex off the screen
-    soak(&uni rig, "eye-level meadow, no cover", &meadowEye, false, u32.from(phaseFrames));
-    soak(&uni rig, "eye-level meadow, cover", &meadowEye, true, u32.from(phaseFrames));
+    soak(&mut rig, "eye-level meadow, no cover", &meadowEye, false, u32.from(phaseFrames));
+    soak(&mut rig, "eye-level meadow, cover", &meadowEye, true, u32.from(phaseFrames));
     rig.phase = 1u32;
-    soak(&uni rig, "eye-level meadow, placement only", &meadowEye, true, u32.from(phaseFrames));
+    soak(&mut rig, "eye-level meadow, placement only", &meadowEye, true, u32.from(phaseFrames));
     rig.phase = 2u32;
-    soak(&uni rig, "eye-level meadow, drawing only", &meadowEye, true, u32.from(phaseFrames));
+    soak(&mut rig, "eye-level meadow, drawing only", &meadowEye, true, u32.from(phaseFrames));
     rig.cover.debugMode = 1u32;
-    soak(&uni rig, "eye-level meadow, drawing only, flat colour (no lighting)", &meadowEye, true, u32.from(phaseFrames));
+    soak(&mut rig, "eye-level meadow, drawing only, flat colour (no lighting)", &meadowEye, true, u32.from(phaseFrames));
     rig.cover.debugMode = 2u32;
-    soak(&uni rig, "eye-level meadow, drawing only, vertex stage only", &meadowEye, true, u32.from(phaseFrames));
+    soak(&mut rig, "eye-level meadow, drawing only, vertex stage only", &meadowEye, true, u32.from(phaseFrames));
     rig.cover.debugMode = 0u32;
     rig.phase = 0u32;
   }
   if soakFrames > 0 {
     // what each batch placed in the eye-level view, from the statistics
     rig.cover.collectStats = true;
-    soak(&uni rig, "eye-level meadow, cover with statistics", &meadowEye, true, 4u32);
+    soak(&mut rig, "eye-level meadow, cover with statistics", &meadowEye, true, 4u32);
     let counts = rig.cover.batchCounts();
     print <- "Instances placed in the eye-level view (raw, by batch):";
     var ci = 0usize;

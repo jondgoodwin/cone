@@ -29,18 +29,18 @@ fn main() i32 {
 
   // a 64 x 256 Q4_K matrix (random blocks, seeded) and an input vector
   var rng = random.Rng.fromSeed(1u64);
-  match syntheticMatrix(&uni rng, QTYPE_Q4_K, 64usize, 256usize) {
+  match syntheticMatrix(&mut rng, QTYPE_Q4_K, 64usize, 256usize) {
     case let Some(m) {
-      let x = syntheticFloats(&uni rng, 256usize, 1.0);
-      var job = Job.make(&uni device);
-      let w = job.give(upload(&uni device, m.words().view()));     // the weights' bytes, as words
-      let xb = job.give(upload(&uni device, floatWords(x.view()).view()));
-      let yb = job.give(zeroed(&uni device, 64usize));
+      let x = syntheticFloats(&mut rng, 256usize, 1.0);
+      var job = Job.make(&mut device);
+      let w = job.give(upload(&mut device, m.words().view()));     // the weights' bytes, as words
+      let xb = job.give(upload(&mut device, floatWords(x.view()).view()));
+      let yb = job.give(zeroed(&mut device, 64usize));
       kernels.matvec(&uni job, &uni device, w, xb, yb, QTYPE_Q4_K, 64usize, 256usize);
-      let back = job.readback(&uni device, yb);
-      let ticket = works.submit(&uni device, job, Target.Here(1u64));
+      let back = job.readback(&mut device, yb);
+      let ticket = works.submit(&mut device, job, Target.Here(1u64));
       var done = List[Completion]();
-      works.waitFor(&uni device, ticket, &uni done);
+      works.waitFor(&mut device, ticket, &mut done);
       let y = wordFloats(done[0usize].words(back).view());         // 64 f32s
 
       // the CPU's answer

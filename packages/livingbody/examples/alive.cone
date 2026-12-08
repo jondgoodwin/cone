@@ -70,7 +70,7 @@ struct Costs {
 
   fn make() Costs { Costs(List[Phase]()) }
 
-  fn add(self: &uni, name: &str, micros: i64) {
+  fn add(self: &mut, name: &str, micros: i64) {
     var i = 0usize;
     while i < phases.len() {
       if phases[i].name.view() == name { phases[i].micros.push(micros); return; }
@@ -81,7 +81,7 @@ struct Costs {
     phases.push(p);
   }
 
-  fn report(self: &uni, label: &str) {
+  fn report(self: &mut, label: &str) {
     printStr(label); print <- ": p50 microseconds a frame\n";
     var total: i64 = 0i64;
     var i = 0usize;
@@ -119,7 +119,7 @@ fn checkerImage() Image {
 
 fn slab(center: Vec3, size: Vec3) Mat4 { Mat4.fromTrs(center, Quat.identity(), size) }
 
-fn makeStage(device: &uni Device) Stage {
+fn makeStage(device: &mut Device) Stage {
   let outDesc = TextureDescriptor(W, H, TEXTURE_FORMAT_RGBA8_UNORM_SRGB, TEXTURE_USAGE_RENDER_ATTACHMENT | TEXTURE_USAGE_COPY_SRC);
   var out = device.createTexture(&outDesc);
   let depthDesc = TextureDescriptor(W, H, TEXTURE_FORMAT_DEPTH32_FLOAT, TEXTURE_USAGE_RENDER_ATTACHMENT);
@@ -152,13 +152,13 @@ fn makeStage(device: &uni Device) Stage {
 }
 
 // One frame drawn (after the morph pre-pass); the GPU time of 'render' in ms, and the picture written if `name` is not empty
-fn drawFrame(device: &uni Device, st: &uni Stage, camera: &Camera, list: &DrawList, name: &str) f64 {
+fn drawFrame(device: &mut Device, st: &mut Stage, camera: &Camera, list: &DrawList, name: &str) f64 {
   var encoder = device.createCommandEncoder();
-  st.morpher.update(device, &uni encoder, &st.renderer);
+  st.morpher.update(device, &mut encoder, &st.renderer);
   encoder.writeTimestamp(&st.queries, 0u32);
-  st.renderer.render(device, &uni encoder, &st.post.hdr, &st.depth, camera, &st.light, list);
+  st.renderer.render(device, &mut encoder, &st.post.hdr, &st.depth, camera, &st.light, list);
   encoder.writeTimestamp(&st.queries, 1u32);
-  st.post.apply(&uni encoder, &st.out);
+  st.post.apply(&mut encoder, &st.out);
   encoder.resolveQuerySet(&st.queries, 0u32, 2u32, &st.resolved, 0u64);
   encoder.copyBufferToBuffer(&st.resolved, 0u64, &st.tick, 0u64, 16u64);
   if name.len() > 0usize { encoder.copyTextureToBuffer(&st.out, &st.shot); }
@@ -288,7 +288,7 @@ fn postureClip(kind: i32, count: usize) Clip {
   c
 }
 
-fn makePerson(device: &uni Device, st: &uni Stage, seed: u32) Person {
+fn makePerson(device: &mut Device, st: &mut Stage, seed: u32) Person {
   var rig = humanoidMannequin(1.75);
   let skel = humanoid(1.75);
   let regions = regionTable();
@@ -307,7 +307,7 @@ fn makePerson(device: &uni Device, st: &uni Stage, seed: u32) Person {
   let set = st.morpher.addSet(device, &mt, &rig.mesh);
   let baseMesh = st.renderer.addSkinnedMesh(device, &rig.mesh, &rig.skin);
   var enc0 = device.createCommandEncoder();
-  let copy = st.morpher.addCopy(device, &uni enc0, &uni st.renderer, baseMesh, set, false);
+  let copy = st.morpher.addCopy(device, &mut enc0, &mut st.renderer, baseMesh, set, false);
   device.queue.submit(enc0.finish());
   device.endFrame();
   device.waitIdle();
@@ -394,7 +394,7 @@ fn makePerson(device: &uni Device, st: &uni Stage, seed: u32) Person {
 }
 
 // The feet the walker has planted, as pins in the model's space (the model faces yaw 0 here)
-fn footPins(p: &uni Person, at: Vec3) {
+fn footPins(p: &mut Person, at: Vec3) {
   p.pins.clear();
   var side = 0;
   while side < 2 {
@@ -408,8 +408,8 @@ fn footPins(p: &uni Person, at: Vec3) {
 }
 
 // A frame of the person at ground point `at` moving `speed` m/s along -z doing `work`
-fn stepPerson(p: &uni Person, at: Vec3, speed: f32, work: f32, dt: f32) {
-  p.walker.update(&p.rig.skeleton, &uni p.base, &uni p.baseModels, at, 0., speed, 0., true, &flat, dt);
+fn stepPerson(p: &mut Person, at: Vec3, speed: f32, work: f32, dt: f32) {
+  p.walker.update(&p.rig.skeleton, &mut p.base, &mut p.baseModels, at, 0., speed, 0., true, &flat, dt);
   let calm = 1. - smoothstep(0.05, 0.4, speed);
   p.life.tick(&p.rig.skeleton, dt, work, calm);
   // the posture
@@ -427,7 +427,7 @@ fn stepPerson(p: &uni Person, at: Vec3, speed: f32, work: f32, dt: f32) {
 }
 
 // The hair a frame: its frame is the head bone's, its colliders the head, neck, shoulders and trunk where they are now
-fn stepHair(p: &uni Person, dt: f32) {
+fn stepHair(p: &mut Person, dt: f32) {
   p.hair.setFrame(0usize, *p.bones[HEAD]);
   // three capsules (a box costs several times a capsule's contact test): the skull, the neck, the shoulders and upper back
   p.hairColliders.clear();
@@ -441,9 +441,9 @@ fn stepHair(p: &uni Person, dt: f32) {
   p.hair.step(dt);
 }
 
-fn drawPerson(st: &uni Stage, device: &uni Device, p: &uni Person, list: &uni DrawList) {
-  p.rig.skinMatrices(&p.bones, &uni p.mats);
-  st.morpher.setWeights(&uni st.renderer, p.morphed, &p.life.regions.weights);
+fn drawPerson(st: &mut Stage, device: &mut Device, p: &mut Person, list: &mut DrawList) {
+  p.rig.skinMatrices(&p.bones, &mut p.mats);
+  st.morpher.setWeights(&mut st.renderer, p.morphed, &p.life.regions.weights);
   list.addSkinned(p.bodyMesh, p.bodyMat, Mat4.identity(), p.mats.view());
   // the eyes: each turned by the face rig's rotation for it
   let head = (*p.bones[HEAD]).toMat4();
@@ -457,7 +457,7 @@ fn drawPerson(st: &uni Stage, device: &uni Device, p: &uni Person, list: &uni Dr
     side = side + 1;
   }
   // the hair
-  writeCards(&p.hair, &uni p.hairScratch, 4u32, 1.);
+  writeCards(&p.hair, &mut p.hairScratch, 4u32, 1.);
   st.renderer.writeDynamicMesh(device, p.hairMesh, &p.hairScratch);
   list.add(p.hairMesh, p.hairMat, Mat4.identity());
 }
@@ -472,7 +472,7 @@ fn manSpeed(t: f32) f32 {
 
 fn manWork(t: f32) f32 { if t >= 8. && t < 18. { 0.9 } else { 0. } }
 
-fn runMan(device: &uni Device, st: &uni Stage, outDir: &str) bool {
+fn runMan(device: &mut Device, st: &mut Stage, outDir: &str) bool {
   var ok = true;
   var p = makePerson(device, st, 11u32);
   let dt = 1.f / 60.;
@@ -491,10 +491,10 @@ fn runMan(device: &uni Device, st: &uni Stage, outDir: &str) bool {
     z = z - speed * dt;
     let at = Vec3(0., 0., z);
     let c0 = Instant.now();
-    stepPerson(&uni p, at, speed, manWork(t), dt);
+    stepPerson(&mut p, at, speed, manWork(t), dt);
     costs.add("person: walker, life, layers, pins, look-at, springs", c0.elapsed().nanos() / 1000i64);
     let c1 = Instant.now();
-    stepHair(&uni p, dt);
+    stepHair(&mut p, dt);
     costs.add("hair: strand step", c1.elapsed().nanos() / 1000i64);
     if p.life.state.chest > maxChest { maxChest = p.life.state.chest; }
     if p.life.state.belly < minBelly { minBelly = p.life.state.belly; }
@@ -503,21 +503,21 @@ fn runMan(device: &uni Device, st: &uni Stage, outDir: &str) bool {
     var name = String();
     var cam = camera(Vec3(4.4, 1.0, z - 0.4), Vec3(0., 0.88, z), 30.);
     if t >= 2. && t < 7.9 {
-      if fill < 0.03 && !hasShot(&p, 0) { name = String.from("stand-empty"); markShot(&uni p, 0); }
-      if fill > 0.97 && !hasShot(&p, 1) { name = String.from("stand-full"); markShot(&uni p, 1); }
+      if fill < 0.03 && !hasShot(&p, 0) { name = String.from("stand-empty"); markShot(&mut p, 0); }
+      if fill > 0.97 && !hasShot(&p, 1) { name = String.from("stand-full"); markShot(&mut p, 1); }
     }
     if t >= 21. && t < 30. {
-      if fill < 0.03 && !hasShot(&p, 2) { name = String.from("winded-empty"); markShot(&uni p, 2); }
-      if fill > 0.99 && !hasShot(&p, 3) { name = String.from("winded-full"); markShot(&uni p, 3); }
+      if fill < 0.03 && !hasShot(&p, 2) { name = String.from("winded-empty"); markShot(&mut p, 2); }
+      if fill > 0.99 && !hasShot(&p, 3) { name = String.from("winded-full"); markShot(&mut p, 3); }
     }
     // the torso close, empty and full, side on
     if t >= 2. && t < 7.9 {
-      if fill < 0.03 && hasShot(&p, 0) && !hasShot(&p, 4) && name.len() == 0usize { name = String.from("torso-empty"); markShot(&uni p, 4); cam = camera(Vec3(1.3, 1.3, z - 1.6), Vec3(0., 1.2, z), 30.); }
-      if fill > 0.97 && hasShot(&p, 1) && !hasShot(&p, 5) && name.len() == 0usize { name = String.from("torso-full"); markShot(&uni p, 5); cam = camera(Vec3(1.3, 1.3, z - 1.6), Vec3(0., 1.2, z), 30.); }
+      if fill < 0.03 && hasShot(&p, 0) && !hasShot(&p, 4) && name.len() == 0usize { name = String.from("torso-empty"); markShot(&mut p, 4); cam = camera(Vec3(1.3, 1.3, z - 1.6), Vec3(0., 1.2, z), 30.); }
+      if fill > 0.97 && hasShot(&p, 1) && !hasShot(&p, 5) && name.len() == 0usize { name = String.from("torso-full"); markShot(&mut p, 5); cam = camera(Vec3(1.3, 1.3, z - 1.6), Vec3(0., 1.2, z), 30.); }
     }
-    if t >= 6.3 && !hasShot(&p, 6) { name = String.from("hair-stand-back"); markShot(&uni p, 6); cam = camera(Vec3(0.55, 1.5, z + 1.2), Vec3(0., 1.45, z), 30.); }
-    if t >= 13.0 && !hasShot(&p, 7) { name = String.from("hair-walk-side"); markShot(&uni p, 7); cam = camera(Vec3(1.5, 1.5, z - 0.2), Vec3(0., 1.45, z - 0.1), 30.); }
-    if t >= 24.0 && !hasShot(&p, 8) { name = String.from("hair-winded"); markShot(&uni p, 8); cam = camera(Vec3(-0.7, 1.45, z - 1.3), Vec3(0., 1.35, z), 30.); }
+    if t >= 6.3 && !hasShot(&p, 6) { name = String.from("hair-stand-back"); markShot(&mut p, 6); cam = camera(Vec3(0.55, 1.5, z + 1.2), Vec3(0., 1.45, z), 30.); }
+    if t >= 13.0 && !hasShot(&p, 7) { name = String.from("hair-walk-side"); markShot(&mut p, 7); cam = camera(Vec3(1.5, 1.5, z - 0.2), Vec3(0., 1.45, z - 0.1), 30.); }
+    if t >= 24.0 && !hasShot(&p, 8) { name = String.from("hair-winded"); markShot(&mut p, 8); cam = camera(Vec3(-0.7, 1.45, z - 1.3), Vec3(0., 1.35, z), 30.); }
     let seqStand = t >= 1.0 && t < 7.0 && frame % 45 == 0;
     let seqWalk = t >= 11.0 && t < 12.2 && frame % 9 == 0;
     let seqWinded = t >= 18.6 && t < 30.6 && frame % 90 == 0;
@@ -532,7 +532,7 @@ fn runMan(device: &uni Device, st: &uni Stage, outDir: &str) bool {
     if name.len() > 0usize {
       var list = DrawList();
       list.add(st.groundMesh, st.groundMat, slab(Vec3(0., -0.05, z - 8.), Vec3(40., 0.1, 60.)));
-      drawPerson(st, device, &uni p, &uni list);
+      drawPerson(st, device, &mut p, &mut list);
       drawFrame(device, st, &cam, &list, fileName(outDir, name.view()).view());
       shots = shots + 1;
     }
@@ -551,15 +551,15 @@ fn runMan(device: &uni Device, st: &uni Stage, outDir: &str) bool {
     z = z - 1.9 * dt;
     let at = Vec3(0., 0., z);
     let a0 = Instant.now();
-    stepPerson(&uni p, at, 1.9, 0.9, dt);
+    stepPerson(&mut p, at, 1.9, 0.9, dt);
     soak.add("person: walker, life, layers, pins, look-at, springs", a0.elapsed().nanos() / 1000i64);
     let a1 = Instant.now();
-    stepHair(&uni p, dt);
+    stepHair(&mut p, dt);
     soak.add("hair: strand step", a1.elapsed().nanos() / 1000i64);
     let a2 = Instant.now();
     var list = DrawList();
     list.add(st.groundMesh, st.groundMat, slab(Vec3(0., -0.05, z - 8.), Vec3(40., 0.1, 60.)));
-    drawPerson(st, device, &uni p, &uni list);
+    drawPerson(st, device, &mut p, &mut list);
     soak.add("draw list: skin matrices, morph weights, hair cards written and uploaded", a2.elapsed().nanos() / 1000i64);
     let cam = camera(Vec3(4.4, 1.0, z - 0.4), Vec3(0., 0.88, z), 30.);
     let a3 = Instant.now();
@@ -578,7 +578,7 @@ fn runMan(device: &uni Device, st: &uni Stage, outDir: &str) bool {
 }
 
 fn hasShot(p: &Person, k: i32) bool { (p.flags & (1u32 << u32.from(k))) != 0u32 }
-fn markShot(p: &uni Person, k: i32) { p.flags = p.flags | (1u32 << u32.from(k)); }
+fn markShot(p: &mut Person, k: i32) { p.flags = p.flags | (1u32 << u32.from(k)); }
 
 // ------------------------------------------------------------------------------ the four-legged test body
 
@@ -688,7 +688,7 @@ fn chainBones(rig: &Rig, name: &str) List[usize] {
   out
 }
 
-fn makeHorse(device: &uni Device, st: &uni Stage, seed: u32) Horse {
+fn makeHorse(device: &mut Device, st: &mut Stage, seed: u32) Horse {
   var built = buildRig(&plainBody(&BodyParams.quadruped()));
   let rig = built.take();
   let mesh = bodyMesh(&rig, 0.03, 0.02);
@@ -709,7 +709,7 @@ fn makeHorse(device: &uni Device, st: &uni Stage, seed: u32) Horse {
   let set = st.morpher.addSet(device, &mt, &mesh);
   let baseMesh = st.renderer.addSkinnedMesh(device, &mesh, &skin);
   var enc0 = device.createCommandEncoder();
-  let copy = st.morpher.addCopy(device, &uni enc0, &uni st.renderer, baseMesh, set, false);
+  let copy = st.morpher.addCopy(device, &mut enc0, &mut st.renderer, baseMesh, set, false);
   device.queue.submit(enc0.finish());
   device.endFrame();
   device.waitIdle();
@@ -812,10 +812,10 @@ fn horseSpeed(t0: f32) f32 {
 
 fn horseWork(speed: f32) f32 { (speed / 4.).clamp(0., 1.) * 1.1 }
 
-fn stepHorse(h: &uni Horse, x: f32, z: f32, speed: f32, dt: f32) {
+fn stepHorse(h: &mut Horse, x: f32, z: f32, speed: f32, dt: f32) {
   h.loco.update(&h.rig, dt, x, z, 0., &flat);
   h.pose = h.loco.pose.clone();
-  h.rig.skeleton.modelTransforms(&h.pose, &uni h.models);
+  h.rig.skeleton.modelTransforms(&h.pose, &mut h.models);
   h.state = h.breathing.update(dt, horseWork(speed));
   // looking: the attention's direction from the head, in the body's frame
   h.attention.update(dt, &List[Vec3]());
@@ -845,19 +845,19 @@ fn stepHorse(h: &uni Horse, x: f32, z: f32, speed: f32, dt: f32) {
   h.strands.step(dt);
 }
 
-fn drawHorse(st: &uni Stage, device: &uni Device, h: &uni Horse, list: &uni DrawList) {
+fn drawHorse(st: &mut Stage, device: &mut Device, h: &mut Horse, list: &mut DrawList) {
   h.mats.clear();
   let sk = skinTransforms(&h.rig, &h.models);
   var i = 0usize;
   while i < sk.len() { h.mats.push(sk[i].toMat4()); i = i + 1usize; }
-  st.morpher.setWeights(&uni st.renderer, h.morphed, &h.regions.weights);
+  st.morpher.setWeights(&mut st.renderer, h.morphed, &h.regions.weights);
   list.addSkinned(h.bodyMesh, h.bodyMat, h.loco.world.toMat4(), h.mats.view());
-  writeCards(&h.strands, &uni h.scratch, 4u32, 1.);
+  writeCards(&h.strands, &mut h.scratch, 4u32, 1.);
   st.renderer.writeDynamicMesh(device, h.strandMesh, &h.scratch);
   list.add(h.strandMesh, h.strandMat, Mat4.identity());
 }
 
-fn runHorse(device: &uni Device, st: &uni Stage, outDir: &str) bool {
+fn runHorse(device: &mut Device, st: &mut Stage, outDir: &str) bool {
   var h = makeHorse(device, st, 5u32);
   let dt = 1.f / 60.;
   var t: f32 = 0.;
@@ -868,7 +868,7 @@ fn runHorse(device: &uni Device, st: &uni Stage, outDir: &str) bool {
   while t < 30. {
     let speed = horseSpeed(t);
     z = z - speed * dt;
-    stepHorse(&uni h, 0., z, speed, dt);
+    stepHorse(&mut h, 0., z, speed, dt);
     if h.state.belly > maxBelly { maxBelly = h.state.belly; }
     var name = String();
     var cam = camera(Vec3(5.2, 1.3, z - 0.6), Vec3(0., 0.8, z - 0.6), 36.);
@@ -881,7 +881,7 @@ fn runHorse(device: &uni Device, st: &uni Stage, outDir: &str) bool {
     if name.len() > 0usize {
       var list = DrawList();
       list.add(st.groundMesh, st.groundMat, slab(Vec3(0., -0.05, z - 8.), Vec3(40., 0.1, 60.)));
-      drawHorse(st, device, &uni h, &uni list);
+      drawHorse(st, device, &mut h, &mut list);
       drawFrame(device, st, &cam, &list, fileName(outDir, name.view()).view());
       shots = shots + 1;
     }
@@ -897,12 +897,12 @@ fn runHorse(device: &uni Device, st: &uni Stage, outDir: &str) bool {
   while k < 600 {
     z = z - 3.2 * dt;
     let a0 = Instant.now();
-    stepHorse(&uni h, 0., z, 3.2, dt);
+    stepHorse(&mut h, 0., z, 3.2, dt);
     soak.add("horse: locomotion, breath, look, soft regions, strands (mane and tail)", a0.elapsed().nanos() / 1000i64);
     let a2 = Instant.now();
     var list = DrawList();
     list.add(st.groundMesh, st.groundMat, slab(Vec3(0., -0.05, z - 8.), Vec3(40., 0.1, 60.)));
-    drawHorse(st, device, &uni h, &uni list);
+    drawHorse(st, device, &mut h, &mut list);
     soak.add("draw list: skin matrices, morph weights, strand cards written and uploaded", a2.elapsed().nanos() / 1000i64);
     let cam = camera(Vec3(5.2, 1.3, z - 0.6), Vec3(0., 0.8, z - 0.6), 36.);
     let a3 = Instant.now();
@@ -952,11 +952,11 @@ fn main(argc: i32, argv: **u8) i32 {
   var adapter = instance.requestAdapter(&none, preference);
   var device = adapter.requestDevice();
   if !device.isValid() { print <- "FAIL: no device\n"; return 1i32; }
-  var st = makeStage(&uni device);
+  var st = makeStage(&mut device);
   if !st.renderer.isValid() { print <- "FAIL: no renderer\n"; return 1i32; }
   var ok = true;
-  if scene.view() == "all" || scene.view() == "man" { if !runMan(&uni device, &uni st, outDir.view()) { ok = false; } }
-  if scene.view() == "all" || scene.view() == "horse" { if !runHorse(&uni device, &uni st, outDir.view()) { ok = false; } }
+  if scene.view() == "all" || scene.view() == "man" { if !runMan(&mut device, &mut st, outDir.view()) { ok = false; } }
+  if scene.view() == "all" || scene.view() == "horse" { if !runHorse(&mut device, &mut st, outDir.view()) { ok = false; } }
   if failures() != 0u32 { print <- "FAIL: a Vulkan call failed\n"; ok = false; }
   if validationMessages() != 0u32 { print <- "FAIL: validation messages\n"; ok = false; }
   if ok { print <- "ok\n"; return 0i32; }

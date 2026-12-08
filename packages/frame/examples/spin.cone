@@ -81,7 +81,7 @@ fn newState(gfx: Option[Gfx]) State {
   State(gfx, 0., 0., 0., 0., 0, Array[i32, 3]() <- fill 0)
 }
 
-fn start(host: &uni Host) Option[State] {
+fn start(host: &mut Host) Option[State] {
   if !host.hasWindow() { return Some[State](newState(None)); }       // headless: the simulation alone
   var instance = gpuwindow.createWindowed("spin", true);
   var surface = gpuwindow.createSurface(&instance,host.window().sdlHandle());
@@ -99,7 +99,7 @@ fn start(host: &uni Host) Option[State] {
   var device = adapter.requestDevice();
   let size = host.window().size();
   var swapchain = device.createSwapChain(&surface, u32.from(size.w), u32.from(size.h), TEXTURE_FORMAT_DEPTH32_FLOAT);
-  var renderer = Renderer.create(&uni device, swapchain.format, TEXTURE_FORMAT_DEPTH32_FLOAT);
+  var renderer = Renderer.create(&mut device, swapchain.format, TEXTURE_FORMAT_DEPTH32_FLOAT);
   if !renderer.isValid() {
     print <- "The renderer could not be made\n";
     return None;
@@ -119,20 +119,20 @@ fn start(host: &uni Host) Option[State] {
   // A sphere with horseworld earth's diffuse color, and a checkerboard for a
   // texture: eight squares around, four from pole to pole
   let sphere = Mesh.sphere(1., 32);
-  let ball = renderer.addMesh(&uni device, &sphere);
+  let ball = renderer.addMesh(&mut device, &sphere);
   let checks = Image.checker(256, 128, 8, 4, Color(0.9, 0.3, 0.1, 1.), Color(0.95, 0.9, 0.8, 1.));
-  let tex = renderer.addTexture(&uni device, &checks);
+  let tex = renderer.addTexture(&mut device, &checks);
   let earth = Material.textured(Color(0.5882, 0.5882, 0.5882, 1.), tex);
-  let material = renderer.addMaterial(&uni device, &earth);
+  let material = renderer.addMaterial(&mut device, &earth);
 
   // The first frame's texture: each present acquires the next
-  let target = swapchain.getCurrentTexture(&uni device);
+  let target = swapchain.getCurrentTexture(&mut device);
   Some[State](newState(Some[Gfx](Gfx(Buffer.none(), target, renderer, swapchain, device, adapter, surface, instance,
     ball, material, DrawList(), camera, light))))
 }
 
 // The window's own events are frame's; a resize is the swapchain's
-fn event(host: &uni Host, st: &uni State, e: &imm sdl.Event) {
+fn event(host: &mut Host, st: &uni State, e: &imm sdl.Event) {
   if !host.hasWindow() || !host.window().resized { return; }
   host.window().resized = false;
   let s = host.window().size();
@@ -144,38 +144,38 @@ fn event(host: &uni Host, st: &uni State, e: &imm sdl.Event) {
 
 // One step: the angle at the end of it, from the steps taken times the step,
 // so it is exact however many steps a frame runs
-fn simulate(host: &uni Host, st: &uni State, step: &imm Step, scratch: &uni Arena) {
+fn simulate(host: &mut Host, st: &uni State, step: &imm Step, scratch: &mut Arena) {
   st.before = st.angle;
   let endNs = step.startNs + step.ns;
   st.angle = f32.from(spinrate * f64.from(endNs) / 1.0e9f64);
 }
 
 // What render will read: the last two steps' angles
-fn publish(host: &uni Host, st: &uni State) {
+fn publish(host: &mut Host, st: &uni State) {
   st.shownFrom = st.before;
   st.shownTo = st.angle;
 }
 
 // Record the frame: the sphere 'alpha' of the way from the step before to the last
-fn draw(host: &uni Host, st: &uni State, alpha: f32, scratch: &uni Arena) {
+fn draw(host: &mut Host, st: &uni State, alpha: f32, scratch: &mut Arena) {
   let a = st.shownFrom + (st.shownTo - st.shownFrom) * alpha;
   match &uni st.gfx {
     case var &uni Some(some) {
-      if drawBall(&uni *some, a, st.drawn + 1) { st.drawn = st.drawn + 1; }
+      if drawBall(&mut *some, a, st.drawn + 1) { st.drawn = st.drawn + 1; }
     }
     else {}
   }
 }
 
 // Draws frame number n; false if there was nothing to draw into
-fn drawBall(g: &uni Gfx, a: f32, n: i32) bool {
+fn drawBall(g: &mut Gfx, a: f32, n: i32) bool {
   if !g.target.ok() { return false; }
   let tilt = Quat.angleAxis(0.4, Vec3(1., 0., 0.));
   g.list.clear();
   g.list.add(g.ball, g.material, Mat4.fromTrs(Vec3(0., 0., 0.), tilt * Quat.angleAxis(a, Vec3(0., 1., 0.)),
     Vec3(1., 1., 1.)));
   var encoder = g.device.createCommandEncoder();
-  g.renderer.render(&uni g.device, &uni encoder, &g.target.texture, &g.target.depth, &g.camera, &g.light, &g.list);
+  g.renderer.render(&mut g.device, &mut encoder, &g.target.texture, &g.target.depth, &g.camera, &g.light, &g.list);
 
   // What was drawn at the middle of the window on the tenth frame: copied
   // now, read once presented
@@ -190,16 +190,16 @@ fn drawBall(g: &uni Gfx, a: f32, n: i32) bool {
 }
 
 // Show the frame, and wait for the next texture to draw into: the present wait
-fn present(host: &uni Host, st: &uni State) {
+fn present(host: &mut Host, st: &uni State) {
   match &uni st.gfx {
-    case var &uni Some(some) { showAndAcquire(&uni *some, st.drawn, &uni st.centre); }
+    case var &uni Some(some) { showAndAcquire(&mut *some, st.drawn, &mut st.centre); }
     else {}
   }
 }
 
-fn showAndAcquire(g: &uni Gfx, drawn: i32, centre: &uni Array[i32, 3]) {
+fn showAndAcquire(g: &mut Gfx, drawn: i32, centre: &mut Array[i32, 3]) {
   if g.target.ok() {
-    g.swapchain.present(&uni g.device);
+    g.swapchain.present(&mut g.device);
     if drawn == 10 && g.readback.size > 0u64 {
       g.device.waitIdle();
       let w = g.target.texture.width;
@@ -215,10 +215,10 @@ fn showAndAcquire(g: &uni Gfx, drawn: i32, centre: &uni Array[i32, 3]) {
   } else {
     sdl.Delay(10u32);       // minimized: nothing to draw into
   }
-  g.target = g.swapchain.getCurrentTexture(&uni g.device);
+  g.target = g.swapchain.getCurrentTexture(&mut g.device);
 }
 
-fn quit(host: &uni Host, st: &uni State) i32 {
+fn quit(host: &mut Host, st: &uni State) i32 {
   print <- "Steps "; print <- host.stats.steps; print <- ", simulated ";
   print <- host.simNs(); print <- " ns, angle "; print <- f64.from(st.angle); print <- "\n";
   if !host.hasWindow() { return 0i32; }

@@ -58,7 +58,7 @@ struct Glb {
 }
 
 // The bytes since 'start' as the next buffer view: its number
-fn endView(g: &uni Glb, start: usize) usize {
+fn endView(g: &mut Glb, start: usize) usize {
   if g.nviews > 0usize { g.views.append(","); }
   g.views.append("{\"buffer\":0,\"byteOffset\":");
   g.views.appendInt(i64.from(start));
@@ -70,7 +70,7 @@ fn endView(g: &uni Glb, start: usize) usize {
   g.nviews - 1usize
 }
 
-fn addAccessor(g: &uni Glb, view: usize, ctype: i32, count: usize, tname: &str, extra: &str) usize {
+fn addAccessor(g: &mut Glb, view: usize, ctype: i32, count: usize, tname: &str, extra: &str) usize {
   if g.naccessors > 0usize { g.accessors.append(","); }
   g.accessors.append("{\"bufferView\":");
   g.accessors.appendInt(i64.from(view));
@@ -89,7 +89,7 @@ fn addAccessor(g: &uni Glb, view: usize, ctype: i32, count: usize, tname: &str, 
 
 // A mesh's attributes and indices into the buffer: the JSON of its primitive
 // (for material 'material')
-fn addPrimitive(g: &uni Glb, m: &Mesh, material: i32) String {
+fn addPrimitive(g: &mut Glb, m: &Mesh, material: i32) String {
   let n = m.positions.len();
   var s = g.bin.len();
   var min = *m.positions[0usize];
@@ -131,7 +131,7 @@ fn addPrimitive(g: &uni Glb, m: &Mesh, material: i32) String {
 }
 
 // An image's bytes as a buffer view: its number
-fn addBlob(g: &uni Glb, d: &Array[u8]) usize {
+fn addBlob(g: &mut Glb, d: &Array[u8]) usize {
   let s = g.bin.len();
   var i = 0usize;
   while i < d.len { g.bin.putU8(d[i]); i += 1usize; }
@@ -184,25 +184,25 @@ fn demoGlb(jpegPath: &str) List[u8] {
   let cube = Mesh.cube(1.);
   var meshes = String.from("[");
   meshes.append("{\"name\":\"ground\",\"primitives\":[");
-  meshes.append(addPrimitive(&uni g, &ground, 0).view());
+  meshes.append(addPrimitive(&mut g, &ground, 0).view());
   meshes.append("]},{\"name\":\"sphere\",\"primitives\":[");
-  meshes.append(addPrimitive(&uni g, &sphere, 1).view());
+  meshes.append(addPrimitive(&mut g, &sphere, 1).view());
   meshes.append("]},{\"name\":\"crate\",\"primitives\":[");
-  meshes.append(addPrimitive(&uni g, &cube, 2).view());
+  meshes.append(addPrimitive(&mut g, &cube, 2).view());
   meshes.append("]},{\"name\":\"glass\",\"primitives\":[");
-  meshes.append(addPrimitive(&uni g, &cube, 3).view());
+  meshes.append(addPrimitive(&mut g, &cube, 3).view());
   meshes.append("]},{\"name\":\"bulb\",\"primitives\":[");
-  meshes.append(addPrimitive(&uni g, &sphere, 4).view());
+  meshes.append(addPrimitive(&mut g, &sphere, 4).view());
   meshes.append("]}]");
   let png = checkerPng();
-  let pngView = addBlob(&uni g, png.view());
+  let pngView = addBlob(&mut g, png.view());
   let jpeg = readBytes(jpegPath);
   var images = String.from("[{\"name\":\"checker\",\"bufferView\":");
   images.appendInt(i64.from(pngView));
   images.append(",\"mimeType\":\"image/png\"}");
   if jpeg.len() > 0usize {
     images.append(",{\"name\":\"picture\",\"bufferView\":");
-    images.appendInt(i64.from(addBlob(&uni g, jpeg.view())));
+    images.appendInt(i64.from(addBlob(&mut g, jpeg.view())));
     images.append(",\"mimeType\":\"image/jpeg\"}");
   }
   images.append("]");
@@ -240,7 +240,7 @@ fn demoGlb(jpegPath: &str) List[u8] {
   j.append("]}");
   while j.len() % 4usize != 0usize { j.appendByte(' '); }
   // The container: header, JSON chunk, BIN chunk
-  writeGlb(j.view(), &uni g.bin)
+  writeGlb(j.view(), &mut g.bin)
 }
 
 // ---- from a Gltf to the renderer ----
@@ -338,8 +338,8 @@ fn main(argc: i32, argv: **u8) i32 {
   printStr("Adapter: "); printStr(adapter.name.view()); printStr("\n");
   var device = adapter.requestDevice();
   let sz = u32.from(size);
-  var renderer = Renderer.create(&uni device, TEXTURE_FORMAT_RGBA16_FLOAT, TEXTURE_FORMAT_DEPTH32_FLOAT);
-  var post = Post.create(&uni device, TEXTURE_FORMAT_RGBA8_UNORM_SRGB, sz, sz);
+  var renderer = Renderer.create(&mut device, TEXTURE_FORMAT_RGBA16_FLOAT, TEXTURE_FORMAT_DEPTH32_FLOAT);
+  var post = Post.create(&mut device, TEXTURE_FORMAT_RGBA8_UNORM_SRGB, sz, sz);
   if !renderer.isValid() || !post.isValid() { printStr("The renderer could not be made\n"); return 1; }
   let targetDesc = TextureDescriptor(sz, sz, TEXTURE_FORMAT_RGBA8_UNORM_SRGB,
     TEXTURE_USAGE_RENDER_ATTACHMENT | TEXTURE_USAGE_COPY_SRC);
@@ -356,9 +356,9 @@ fn main(argc: i32, argv: **u8) i32 {
     let src = gltf.textures[t].source;
     if src >= 0i32 && !gltf.images[usize.from(src)].raster.isEmpty() {
       let img = toImage(&gltf.images[usize.from(src)].raster);
-      colorTex.push(renderer.addTexture(&uni device, &img));
-      linearTex.push(renderer.addLinearTexture(&uni device, &img));
-      normalTex.push(renderer.addNormalTexture(&uni device, &img));
+      colorTex.push(renderer.addTexture(&mut device, &img));
+      linearTex.push(renderer.addLinearTexture(&mut device, &img));
+      normalTex.push(renderer.addNormalTexture(&mut device, &img));
     } else {
       colorTex.push(TextureHandle.none());
       linearTex.push(TextureHandle.none());
@@ -381,11 +381,11 @@ fn main(argc: i32, argv: **u8) i32 {
     pm.emissiveStrength = gm.emissiveStrength;
     pm.alphaMode = gm.alphaMode;
     pm.alphaCutoff = gm.alphaCutoff;
-    materialHandles.push(renderer.addPbrMaterial(&uni device, &pm));
+    materialHandles.push(renderer.addPbrMaterial(&mut device, &pm));
     m += 1usize;
   }
   // The default material (glTF's: white, metallic, rough) for primitives with none
-  let defaultMaterial = renderer.addPbrMaterial(&uni device, &PbrMaterial.standard(Color(1., 1., 1., 1.), 1., 1.));
+  let defaultMaterial = renderer.addPbrMaterial(&mut device, &PbrMaterial.standard(Color(1., 1., 1., 1.), 1., 1.));
   var meshHandles = List[List[MeshHandle]]();    // by glTF mesh, a handle per primitive
   var gi = 0usize;
   while gi < gltf.meshes.len() {
@@ -394,8 +394,8 @@ fn main(argc: i32, argv: **u8) i32 {
     while p < gltf.meshes[gi].primitives.len() {
       var copy = copyMesh(&gltf.meshes[gi].primitives[p].mesh);
       let mat = gltf.meshes[gi].primitives[p].material;
-      if mat >= 0i32 { bakeTextureTransform(&uni copy, &gltf.materials[usize.from(mat)].baseColorTexture); }
-      hs.push(renderer.addMesh(&uni device, &copy));
+      if mat >= 0i32 { bakeTextureTransform(&mut copy, &gltf.materials[usize.from(mat)].baseColorTexture); }
+      hs.push(renderer.addMesh(&mut device, &copy));
       p += 1usize;
     }
     meshHandles.push(hs);
@@ -404,7 +404,7 @@ fn main(argc: i32, argv: **u8) i32 {
 
   // The sky and the sun
   let sky = Sky.dusk(radians(24.), radians(35.));
-  renderer.setSky(&uni device, &sky);
+  renderer.setSky(&mut device, &sky);
   let light = sky.sunLight(Color(2.6, 1.6, 0.9, 1.), Color(0.08, 0.09, 0.12, 1.));
   var camera = Camera.make();
   camera.fov = radians(46.);
@@ -438,8 +438,8 @@ fn main(argc: i32, argv: **u8) i32 {
   while f < 2 {
     renderer.time = 0.;
     var encoder = device.createCommandEncoder();
-    renderer.render(&uni device, &uni encoder, &post.hdr, &depth, &camera, &light, &list);
-    post.apply(&uni encoder, &target);
+    renderer.render(&mut device, &mut encoder, &post.hdr, &depth, &camera, &light, &list);
+    post.apply(&mut encoder, &target);
     if f == 1 { encoder.copyTextureToBuffer(&target, &readback); }
     device.queue.submit(encoder.finish());
     device.endFrame();

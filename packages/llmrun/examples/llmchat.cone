@@ -77,7 +77,7 @@ fn usage() {
 
 
 // Run the turn's tokens, then generate until the model ends its turn or the context is full, printing as it goes
-fn reply(engine: &uni Engine, device: &uni Device, vocab: &ModelTokens, sampler: &TokenSampler, rng: &uni Rng,
+fn reply(engine: &mut Engine, device: &mut Device, vocab: &ModelTokens, sampler: &TokenSampler, rng: &mut Rng,
     turn: List[u32], thinking: bool) Result[Reply, LlmError] {
   let t0 = Instant.now();
   var logits = engine.feed(device, turn.view(), true)?;
@@ -109,7 +109,7 @@ fn reply(engine: &uni Engine, device: &uni Device, vocab: &ModelTokens, sampler:
 }
 
 // --voice: a spoken conversation (package voicechat). The options not already read by main.
-fn talk(args: &List[String], device: &uni Device, model: &str, temperature: f64, ctx: usize, topK: usize, topP: f64,
+fn talk(args: &List[String], device: &mut Device, model: &str, temperature: f64, ctx: usize, topK: usize, topP: f64,
     seed: u64) i32 {
   var o = voicechat.VoiceOptions.defaults(model);
   o.temperature = temperature;
@@ -269,13 +269,13 @@ fn main() i32 {
   if !device.isValid() { say("llmchat: the GPU could not be opened for compute\n"); return 1i32; }
 
   if hasFlag(&args, "--voice") {
-    return talk(&args, &uni device, modelPath.view(), temperature, ctx, topK, topP, seed);
+    return talk(&args, &mut device, modelPath.view(), temperature, ctx, topK, topP, seed);
   }
 
   say("loading the model ...\n");
   let loadStart = Instant.now();
   let modelFile = Path.from(modelPath.view());
-  var engine: Engine = match Engine.open(&uni device, &modelFile, &LoadOptions(ctx, 64usize)) {
+  var engine: Engine = match Engine.open(&mut device, &modelFile, &LoadOptions(ctx, 64usize)) {
     case var Ok(e) { e }
     case let Err(m) { say((String() <- m).view()); say("\n"); return 1i32; }
   };
@@ -332,7 +332,7 @@ fn main() i32 {
             printStr("(the context is full: /reset starts a new conversation, or restart with a larger --ctx)\n");
           } else {
             let turnLength = turn.len();
-            match reply(&uni engine, &uni device, &vocab, &sampler, &uni rng, turn, thinking) {
+            match reply(&mut engine, &mut device, &vocab, &sampler, &mut rng, turn, thinking) {
               case let Ok(r) {
                 printStr("\n[");
                 printUInt(u64.from(r.tokens));

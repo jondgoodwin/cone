@@ -61,14 +61,14 @@ struct Stats {
 fn finish(device: &mut Device, works: &mut Works, job: Job, back: u32) List[f32] {
   let ticket = works.submit(device, job, Target.Here(1u64));
   var got = List[Completion]();
-  works.waitFor(device, ticket, &uni got);
+  works.waitFor(device, ticket, &mut got);
   require(got.len() == 1usize, "the job's completion");
   expectBool(got[0usize].ok, true, "the job ran");
   wordFloats(got[0usize].words(back).view())
 }
 
 // Compare the GPU's output with the twin's under the bound: how many elements are outside it
-fn compare(stats: &uni Stats, got: &List[f32], want: &List[f32], q: &Array[f32], k: &Array[f32], v: &Array[f32], nTokens: usize,
+fn compare(stats: &mut Stats, got: &List[f32], want: &List[f32], q: &Array[f32], k: &Array[f32], v: &Array[f32], nTokens: usize,
     nHeads: usize, nKvHeads: usize, headDim: usize, pos0: usize, scale: f32) u64 {
   let kvDim = nKvHeads * headDim;
   var bad = 0u64;
@@ -119,7 +119,7 @@ fn compare(stats: &uni Stats, got: &List[f32], want: &List[f32], q: &Array[f32],
 }
 
 // Fill a cache of maxSeq positions: real values for positions 0 .. valid - 1, garbage after
-fn filledCache(rng: &uni Rng, maxSeq: usize, kvDim: usize, valid: usize) List[f32] {
+fn filledCache(rng: &mut Rng, maxSeq: usize, kvDim: usize, valid: usize) List[f32] {
   var c = syntheticFloats(rng, valid * kvDim, 1.0);
   var i = valid * kvDim;
   while i < maxSeq * kvDim { c.push(GARBAGE); i = i + 1usize; }
@@ -127,7 +127,7 @@ fn filledCache(rng: &uni Rng, maxSeq: usize, kvDim: usize, valid: usize) List[f3
 }
 
 // One attention call with the caches uploaded as they are
-fn run(device: &uni Device, kernels: &Kernels, works: &uni Works, stats: &uni Stats, rng: &uni Rng, nTokens: usize, nHeads: usize,
+fn run(device: &mut Device, kernels: &Kernels, works: &mut Works, stats: &mut Stats, rng: &mut Rng, nTokens: usize, nHeads: usize,
     nKvHeads: usize, headDim: usize, pos0: usize, maxSeq: usize) u64 {
   let kvDim = nKvHeads * headDim;
   let q = syntheticFloats(rng, nTokens * nHeads * headDim, 1.5);
@@ -142,14 +142,14 @@ fn run(device: &uni Device, kernels: &Kernels, works: &uni Works, stats: &uni St
   let vb = job.give(upload(device, floatWords(v.view()).view()));
   let sb = job.give(zeroed(device, nTokens * nHeads * maxSeq));
   let ob = job.give(zeroed(device, nTokens * nHeads * headDim));
-  require(kernels.attention(&uni job, device, qb, kb, vb, sb, ob, nTokens, nHeads, nKvHeads, headDim, pos0, maxSeq, scale), "the attention recorded");
+  require(kernels.attention(&mut job, device, qb, kb, vb, sb, ob, nTokens, nHeads, nKvHeads, headDim, pos0, maxSeq, scale), "the attention recorded");
   let back = job.readback(device, ob);
   let got = finish(device, works, job, back);
   compare(stats, &got, &want, q.view(), k.view(), v.view(), nTokens, nHeads, nKvHeads, headDim, pos0, scale)
 }
 
 // The same, with the caches filled on the GPU by two appends in the job that attends
-fn chained(device: &uni Device, kernels: &Kernels, works: &uni Works, stats: &uni Stats, rng: &uni Rng, nTokens: usize, nHeads: usize,
+fn chained(device: &mut Device, kernels: &Kernels, works: &mut Works, stats: &mut Stats, rng: &mut Rng, nTokens: usize, nHeads: usize,
     nKvHeads: usize, headDim: usize, pos0: usize, maxSeq: usize) u64 {
   let kvDim = nKvHeads * headDim;
   let total = pos0 + nTokens;
@@ -172,9 +172,9 @@ fn chained(device: &uni Device, kernels: &Kernels, works: &uni Works, stats: &un
   let vb = job.give(zeroed(device, maxSeq * kvDim));
   let sb = job.give(zeroed(device, nTokens * nHeads * maxSeq));
   let ob = job.give(zeroed(device, nTokens * nHeads * headDim));
-  require(kernels.kvAppend(&uni job, device, ksb, kb, total, kvDim, 0usize), "the key append recorded");
-  require(kernels.kvAppend(&uni job, device, vsb, vb, total, kvDim, 0usize), "the value append recorded");
-  require(kernels.attention(&uni job, device, qb, kb, vb, sb, ob, nTokens, nHeads, nKvHeads, headDim, pos0, maxSeq, scale), "the attention recorded");
+  require(kernels.kvAppend(&mut job, device, ksb, kb, total, kvDim, 0usize), "the key append recorded");
+  require(kernels.kvAppend(&mut job, device, vsb, vb, total, kvDim, 0usize), "the value append recorded");
+  require(kernels.attention(&mut job, device, qb, kb, vb, sb, ob, nTokens, nHeads, nKvHeads, headDim, pos0, maxSeq, scale), "the attention recorded");
   let back = job.readback(device, ob);
   let got = finish(device, works, job, back);
   compare(stats, &got, &want, q.view(), kc.view(), vc.view(), nTokens, nHeads, nKvHeads, headDim, pos0, scale)
@@ -195,36 +195,36 @@ fn main() i32 {
   var rng = Rng.fromSeed(99u64);
 
   // tokens, heads, kv heads, head dim, pos0, maxSeq
-  expectUInt(run(&uni device, &kernels, &uni works, &uni stats, &uni rng, 1usize, 1usize, 1usize, 8usize, 0usize, 4usize), 0u64, "one token, one position");
-  expectUInt(run(&uni device, &kernels, &uni works, &uni stats, &uni rng, 1usize, 4usize, 4usize, 64usize, 17usize, 40usize), 0u64, "decode, multi-head, 18 positions");
-  expectUInt(run(&uni device, &kernels, &uni works, &uni stats, &uni rng, 1usize, 8usize, 2usize, 64usize, 100usize, 128usize), 0u64, "decode, grouped (8 heads over 2), 101 positions");
-  expectUInt(run(&uni device, &kernels, &uni works, &uni stats, &uni rng, 5usize, 8usize, 2usize, 64usize, 0usize, 16usize), 0u64, "prefill of 5, grouped");
-  expectUInt(run(&uni device, &kernels, &uni works, &uni stats, &uni rng, 3usize, 6usize, 3usize, 80usize, 40usize, 64usize), 0u64, "3 tokens after 40, head size 80");
-  expectUInt(run(&uni device, &kernels, &uni works, &uni stats, &uni rng, 1usize, 32usize, 8usize, 128usize, 500usize, 512usize), 0u64, "decode, Llama-sized heads, 501 positions");
-  expectUInt(run(&uni device, &kernels, &uni works, &uni stats, &uni rng, 40usize, 4usize, 4usize, 32usize, 0usize, 40usize), 0u64, "prefill of 40, cache exactly full");
-  expectUInt(run(&uni device, &kernels, &uni works, &uni stats, &uni rng, 2usize, 4usize, 1usize, 16usize, 300usize, 310usize), 0u64, "multi-query, 2 tokens after 300");
-  expectUInt(run(&uni device, &kernels, &uni works, &uni stats, &uni rng, 1usize, 2usize, 2usize, 1usize, 3usize, 8usize), 0u64, "head size 1");
-  expectUInt(run(&uni device, &kernels, &uni works, &uni stats, &uni rng, 7usize, 3usize, 1usize, 24usize, 129usize, 200usize), 0u64, "7 tokens after 129 (strides of 128 positions are crossed)");
+  expectUInt(run(&mut device, &kernels, &mut works, &mut stats, &mut rng, 1usize, 1usize, 1usize, 8usize, 0usize, 4usize), 0u64, "one token, one position");
+  expectUInt(run(&mut device, &kernels, &mut works, &mut stats, &mut rng, 1usize, 4usize, 4usize, 64usize, 17usize, 40usize), 0u64, "decode, multi-head, 18 positions");
+  expectUInt(run(&mut device, &kernels, &mut works, &mut stats, &mut rng, 1usize, 8usize, 2usize, 64usize, 100usize, 128usize), 0u64, "decode, grouped (8 heads over 2), 101 positions");
+  expectUInt(run(&mut device, &kernels, &mut works, &mut stats, &mut rng, 5usize, 8usize, 2usize, 64usize, 0usize, 16usize), 0u64, "prefill of 5, grouped");
+  expectUInt(run(&mut device, &kernels, &mut works, &mut stats, &mut rng, 3usize, 6usize, 3usize, 80usize, 40usize, 64usize), 0u64, "3 tokens after 40, head size 80");
+  expectUInt(run(&mut device, &kernels, &mut works, &mut stats, &mut rng, 1usize, 32usize, 8usize, 128usize, 500usize, 512usize), 0u64, "decode, Llama-sized heads, 501 positions");
+  expectUInt(run(&mut device, &kernels, &mut works, &mut stats, &mut rng, 40usize, 4usize, 4usize, 32usize, 0usize, 40usize), 0u64, "prefill of 40, cache exactly full");
+  expectUInt(run(&mut device, &kernels, &mut works, &mut stats, &mut rng, 2usize, 4usize, 1usize, 16usize, 300usize, 310usize), 0u64, "multi-query, 2 tokens after 300");
+  expectUInt(run(&mut device, &kernels, &mut works, &mut stats, &mut rng, 1usize, 2usize, 2usize, 1usize, 3usize, 8usize), 0u64, "head size 1");
+  expectUInt(run(&mut device, &kernels, &mut works, &mut stats, &mut rng, 7usize, 3usize, 1usize, 24usize, 129usize, 200usize), 0u64, "7 tokens after 129 (strides of 128 positions are crossed)");
 
-  expectUInt(chained(&uni device, &kernels, &uni works, &uni stats, &uni rng, 1usize, 8usize, 2usize, 64usize, 77usize, 100usize), 0u64, "appends and decode chained in one job");
-  expectUInt(chained(&uni device, &kernels, &uni works, &uni stats, &uni rng, 6usize, 4usize, 2usize, 32usize, 20usize, 40usize), 0u64, "appends and prefill chained in one job");
+  expectUInt(chained(&mut device, &kernels, &mut works, &mut stats, &mut rng, 1usize, 8usize, 2usize, 64usize, 77usize, 100usize), 0u64, "appends and decode chained in one job");
+  expectUInt(chained(&mut device, &kernels, &mut works, &mut stats, &mut rng, 6usize, 4usize, 2usize, 32usize, 20usize, 40usize), 0u64, "appends and prefill chained in one job");
 
   // refusals
   {
-    var job = Job.make(&uni device);
-    let a = job.give(zeroed(&uni device, 64usize));
-    let b = job.give(zeroed(&uni device, 64usize));
-    let c = job.give(zeroed(&uni device, 64usize));
-    let d = job.give(zeroed(&uni device, 64usize));
-    let e = job.give(zeroed(&uni device, 64usize));
-    expectBool(kernels.attention(&uni job, &uni device, a, b, c, d, e, 1usize, 6usize, 4usize, 8usize, 0usize, 4usize, 1.0), false, "4 KV heads do not divide 6 heads");
-    expectBool(kernels.attention(&uni job, &uni device, a, b, c, d, e, 1usize, 4usize, 2usize, 8usize, 4usize, 4usize, 1.0), false, "a token beyond the cache is refused");
-    expectBool(kernels.attention(&uni job, &uni device, a, b, c, d, e, 0usize, 4usize, 2usize, 8usize, 0usize, 4usize, 1.0), false, "no tokens is refused");
-    expectBool(kernels.attention(&uni job, &uni device, a, b, c, d, e, 1usize, 4usize, 2usize, 0usize, 0usize, 4usize, 1.0), false, "head size 0 is refused");
-    expectBool(kernels.attention(&uni job, &uni device, a, b, c, d, e, 1usize, 2usize, 1usize, 4usize, 0usize, 4usize, 1.0), true, "a good one is recorded");
-    let t = works.submit(&uni device, job, Target.Here(2u64));
+    var job = Job.make(&mut device);
+    let a = job.give(zeroed(&mut device, 64usize));
+    let b = job.give(zeroed(&mut device, 64usize));
+    let c = job.give(zeroed(&mut device, 64usize));
+    let d = job.give(zeroed(&mut device, 64usize));
+    let e = job.give(zeroed(&mut device, 64usize));
+    expectBool(kernels.attention(&mut job, &mut device, a, b, c, d, e, 1usize, 6usize, 4usize, 8usize, 0usize, 4usize, 1.0), false, "4 KV heads do not divide 6 heads");
+    expectBool(kernels.attention(&mut job, &mut device, a, b, c, d, e, 1usize, 4usize, 2usize, 8usize, 4usize, 4usize, 1.0), false, "a token beyond the cache is refused");
+    expectBool(kernels.attention(&mut job, &mut device, a, b, c, d, e, 0usize, 4usize, 2usize, 8usize, 0usize, 4usize, 1.0), false, "no tokens is refused");
+    expectBool(kernels.attention(&mut job, &mut device, a, b, c, d, e, 1usize, 4usize, 2usize, 0usize, 0usize, 4usize, 1.0), false, "head size 0 is refused");
+    expectBool(kernels.attention(&mut job, &mut device, a, b, c, d, e, 1usize, 2usize, 1usize, 4usize, 0usize, 4usize, 1.0), true, "a good one is recorded");
+    let t = works.submit(&mut device, job, Target.Here(2u64));
     var got = List[Completion]();
-    works.waitFor(&uni device, t, &uni got);
+    works.waitFor(&mut device, t, &mut got);
     expectBool(got[0usize].ok, true, "the job with only the good dispatch ran");
   }
 
