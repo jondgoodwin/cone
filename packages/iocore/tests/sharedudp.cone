@@ -152,10 +152,10 @@ fn worker(w: Work) u32 {
 
 // Take what the Loop has answered: the sink's datagrams, counted and checked
 // against the watched port, and the sink's receive armed again; the canary's
-fn take(lp: &mut Loop, out: &mut List[Completion], sink: Handle, st: &mut Seen) {
+fn take(lp: &uni Loop, out: &uni List[Completion], sink: Handle, st: &uni Seen) {
   var k = 0usize;
   while k < out.len() {
-    let c = &mut out[k];
+    let c = &uni out[k];
     if c.token == tokSink {
       if c.isDone() {
         st.sinkGot = st.sinkGot + 1u64;
@@ -172,7 +172,7 @@ fn take(lp: &mut Loop, out: &mut List[Completion], sink: Handle, st: &mut Seen) 
 }
 
 // Run the Loop for ms, taking its answers
-fn pump(lp: &mut Loop, out: &mut List[Completion], sink: Handle, st: &mut Seen, ms: i64) {
+fn pump(lp: &uni Loop, out: &uni List[Completion], sink: Handle, st: &uni Seen, ms: i64) {
   let until = Instant.now() + Duration.fromMillis(ms);
   while Instant.now() < until {
     lp.poll(until, out);
@@ -205,8 +205,8 @@ fn main() i32 {
     // The workers are going: let them run a little, the sink taking what comes
     let limit = Instant.now() + Duration.fromSeconds(5i64);
     while issued.load() < before + 16u32 && Instant.now() < limit {
-      lp.poll(Instant.now() + Duration.fromMillis(1i64), &mut out);
-      take(&mut lp, &mut out, sink, &mut st);
+      lp.poll(Instant.now() + Duration.fromMillis(1i64), &uni out);
+      take(&uni lp, &uni out, sink, &uni st);
     }
     // Close u under them, and bind a new socket at once: on Linux its
     // descriptor is the one just closed
@@ -227,18 +227,18 @@ fn main() i32 {
     lp.submit(Op.SendTo(sink, SocketAddr.localhost(vport), cb), Target.Here(tokCanarySend));
     let until = Instant.now() + Duration.fromMillis(500i64);
     while st.canaries == canariesBefore && Instant.now() < until {
-      lp.poll(until, &mut out);
-      take(&mut lp, &mut out, sink, &mut st);
+      lp.poll(until, &uni out);
+      take(&uni lp, &uni out, sink, &uni st);
     }
     if st.canaries == canariesBefore {stolen = stolen + 1u32;}
-    pump(&mut lp, &mut out, sink, &mut st, 2i64);
+    pump(&uni lp, &uni out, sink, &uni st, 2i64);
     let n0 = t0.join();
     let n1 = t1.join();
     let n2 = t2.join();
     let n3 = t3.join();
     // What the workers sent before they were refused, drained before the next
     // round changes what is watched
-    pump(&mut lp, &mut out, sink, &mut st, 2i64);
+    pump(&uni lp, &uni out, sink, &uni st, 2i64);
     watch.store(0u32);
     lp.close(v);
   }

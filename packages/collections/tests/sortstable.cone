@@ -32,7 +32,7 @@ import libc;
 
 var @threadlocal calls = 0usize;
 
-fn nextRand(s: &mut u64) u64 {
+fn nextRand(s: &uni u64) u64 {
   var x = *s;
   x = x ^ (x << 13u64);
   x = x ^ (x >> 7u64);
@@ -43,7 +43,7 @@ fn nextRand(s: &mut u64) u64 {
 
 fn f32FromBits(bits: u32) f32 {
   var b = bits;
-  *((&mut b) as *u32 as *f32)
+  *((&uni b) as *u32 as *f32)
 }
 
 // 40 bytes: a key to sort by, an id that says which one it is, and filler
@@ -65,7 +65,7 @@ fn recKey(r: &Rec) u32 { r.key }
 
 // The value at position i of n for a pattern: 0 random, 1 sorted, 2 reversed, 3 four distinct
 // values, 4 an organ pipe, 5 all equal, 6 ascending runs of 37, 7 nearly sorted
-fn patternValue(kind: i32, i: usize, n: usize, s: &mut u64) u32 {
+fn patternValue(kind: i32, i: usize, n: usize, s: &uni u64) u32 {
   let r = u32.from(nextRand(s) >> 40u64);
   if kind == 0 { r }
   else if kind == 1 { u32.from(i) }
@@ -98,7 +98,7 @@ fn makeRecs(kind: i32, n: usize, seed: u64) List[Rec] {
   var l = List[Rec]();
   var i = 0usize;
   while i < n {
-    let k = patternValue(kind, i, n, &mut s);
+    let k = patternValue(kind, i, n, &uni s);
     l.push(Rec(k, u32.from(i), 1u64, 2u64, 3u64, u64.from(k)));
     i = i + 1usize;
   }
@@ -166,7 +166,7 @@ fn checkU32(kind: i32, n: usize, seed: u64) i32 {
   var s = seed;
   var l = List[u32]();
   var i = 0usize;
-  while i < n { l.push(patternValue(kind, i, n, &mut s)); i = i + 1usize; }
+  while i < n { l.push(patternValue(kind, i, n, &uni s)); i = i + 1usize; }
   var want = List[u32]();
   i = 0usize;
   while i < n { want.push(l[i]); i = i + 1usize; }
@@ -186,7 +186,7 @@ fn checkF32(kind: i32, n: usize, seed: u64) i32 {
   var l = List[f32]();
   var i = 0usize;
   while i < n {
-    let v = patternValue(kind, i, n, &mut s);
+    let v = patternValue(kind, i, n, &uni s);
     var bits = v * 2654435761u32;
     if kind == 1 || kind == 2 || kind == 4 { bits = v; }
     if i % 7usize == 0usize { bits = 0x80000000u32; }
@@ -278,7 +278,7 @@ fn newCounting() Counting {
   Counting(MemRegion(&countAlloc, &countResize, &countRelease, &countSize), 0usize, 0usize, 0isize, 0usize)
 }
 
-fn regionOf(c: &mut Counting) *MemRegion { (c as *Counting) as *MemRegion }
+fn regionOf(c: &uni Counting) *MemRegion { (c as *Counting) as *MemRegion }
 
 fn tally(c: &Counting, allocs: u64, releases: u64, live: i64, label: &Array[u8]) {
   let ok = u64.from(c.allocs) == allocs && u64.from(c.releases) == releases && i64.from(c.live) == live;
@@ -286,7 +286,7 @@ fn tally(c: &Counting, allocs: u64, releases: u64, live: i64, label: &Array[u8])
 }
 
 // A list in a counting region, made with room for n at once, filled by a pattern
-fn recsIn(c: &mut Counting, kind: i32, n: usize) List[Rec] {
+fn recsIn(c: &uni Counting, kind: i32, n: usize) List[Rec] {
   let src = makeRecs(kind, n, 4242u64);
   var l = List[Rec](n, regionOf(c));
   var i = 0usize;
@@ -297,7 +297,7 @@ fn recsIn(c: &mut Counting, kind: i32, n: usize) List[Rec] {
 fn regions() {
   var c = newCounting();
   {
-    var l = recsIn(&mut c, 0i32, 1000usize);
+    var l = recsIn(&uni c, 0i32, 1000usize);
     tally(&c, 1, 0, 40000, "a list of 1,000 structs: its one block of 40,000 bytes");
     l.sortBy(&recOrder);
     tally(&c, 2, 1, 40000, "sorting asked its own region for one block and gave it back");
@@ -309,13 +309,13 @@ fn regions() {
   }
   tally(&c, 2, 2, 0, "the list's death gave its block back");
   {
-    var l = recsIn(&mut c, 0i32, 20usize);
+    var l = recsIn(&uni c, 0i32, 20usize);
     l.sortBy(&recOrder);
     tally(&c, 3, 2, 800, "20 values: no buffer");
-    var m = recsIn(&mut c, 2i32, 1000usize);
+    var m = recsIn(&uni c, 2i32, 1000usize);
     m.sortBy(&recOrder);
     tally(&c, 4, 2, 40800, "1,000 reversed: one run, reversed in place, no buffer");
-    var k = recsIn(&mut c, 0i32, 1000usize);
+    var k = recsIn(&uni c, 0i32, 1000usize);
     k.sortByKey(&recKey);
     tally(&c, 6, 3, 80800, "sortByKey takes its buffer from the list's region too");
   }
@@ -323,7 +323,7 @@ fn regions() {
   // A long list of big elements: 8 MB holds 200,000 structs, so n / 2 (250,000) wins at 500,000
   {
     var c2 = newCounting();
-    var l = recsIn(&mut c2, 0i32, 500000usize);
+    var l = recsIn(&uni c2, 0i32, 500000usize);
     l.sortBy(&recOrder);
     expectInt(i64.from(c2.last), 10000000i64, "500,000 structs: the block is n / 2 = 250,000 structs (10,000,000 bytes), not the 8 MB cap");
     tally(&c2, 2, 1, 20000000, "and it was given back");
@@ -331,10 +331,10 @@ fn regions() {
   // A long list of small elements: the whole list (the cap, 8 MB, is 2,000,000 u32)
   {
     var c3 = newCounting();
-    var l = List[u32](100000usize, regionOf(&mut c3));
+    var l = List[u32](100000usize, regionOf(&uni c3));
     var s = 99u64;
     var i = 0usize;
-    while i < 100000usize { l.push(patternValue(0i32, i, 100000usize, &mut s)); i = i + 1usize; }
+    while i < 100000usize { l.push(patternValue(0i32, i, 100000usize, &uni s)); i = i + 1usize; }
     l.sortBy(&u32Order);
     expectInt(i64.from(c3.last), 400000i64, "100,000 u32: the block is the whole list (400,000 bytes)");
     expectInt(if l.isSorted() { 1i64 } else { 0i64 }, 1i64, "and the u32 list is sorted");

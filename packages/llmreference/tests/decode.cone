@@ -8,7 +8,7 @@ import testing use *;
 import collections use List;
 import llmreference use *;
 
-fn pushHalfBits(out: &mut List[u8], bits: u32) {
+fn pushHalfBits(out: &uni List[u8], bits: u32) {
   out.push(u8.from(bits & 255u32));
   out.push(u8.from(bits >> 8u32));
 }
@@ -17,7 +17,7 @@ fn decodeAll(qtype: u32, bytes: &List[u8], cols: usize) List[f32] {
   var out = List[f32].withCapacity(cols);
   var i = 0usize;
   while i < cols { out.push(0.0); i = i + 1usize; }
-  expectBool(dequantizeRow(qtype, bytes.view(), 0usize, cols, out.viewMut()), true, "the row decodes");
+  expectBool(dequantizeRow(qtype, bytes.view(), 0usize, cols, out.viewUni()), true, "the row decodes");
   out
 }
 
@@ -26,7 +26,7 @@ fn at(l: &List[f32], i: usize) f64 { f64.from(*l[i]) }
 fn main() i32 {
   // ---- Q8_0: d = 0.5 (0x3800), qs[i] = 7 i - 100 (a signed byte): -100, -93, ..., 117 ----
   var q8 = List[u8]();
-  pushHalfBits(&mut q8, 0x3800u32);
+  pushHalfBits(&uni q8, 0x3800u32);
   var i = 0i32;
   while i < 32i32 { q8.push(u8.from(7i32 * i - 100i32)); i = i + 1i32; }
   expectUInt(u64.from(q8.len()), 34u64, "a Q8_0 block is 34 bytes");
@@ -38,7 +38,7 @@ fn main() i32 {
   expectFloat(at(&d8, 31usize), 58.5, 0.0, "Q8_0 element 31 = 0.5 * 117");
   // a negative-scale block and a two-block row
   var q8b = List[u8]();
-  pushHalfBits(&mut q8b, 0xb400u32);                    // d = -0.25
+  pushHalfBits(&uni q8b, 0xb400u32);                    // d = -0.25
   i = 0i32;
   while i < 32i32 { q8b.push(u8.from(-128i32 + i)); i = i + 1i32; }
   var two = List[u8]();
@@ -55,8 +55,8 @@ fn main() i32 {
   // 0 2 4 6 8 10 12 14; scales[0..3] = scale, scales[4..7] = minimum for sub-blocks 0..3, and for 4..7 the byte
   // j + 4 = minimum << 4 | scale; qs[i] = (37 i + 11) mod 256 ----
   var q4 = List[u8]();
-  pushHalfBits(&mut q4, 0x3c00u32);
-  pushHalfBits(&mut q4, 0x3800u32);
+  pushHalfBits(&uni q4, 0x3c00u32);
+  pushHalfBits(&uni q4, 0x3800u32);
   q4.push(1u8); q4.push(2u8); q4.push(3u8); q4.push(4u8);
   q4.push(0u8); q4.push(2u8); q4.push(4u8); q4.push(6u8);
   q4.push(u8.from((8u32 << 4u32) | 5u32));
@@ -89,7 +89,7 @@ fn main() i32 {
   while i < 64i32 { q6.push(u8.from((7i32 * i + 3i32) & 255i32)); i = i + 1i32; }
   i = 0i32;
   while i < 16i32 { q6.push(u8.from(i - 8i32)); i = i + 1i32; }
-  pushHalfBits(&mut q6, 0x3400u32);
+  pushHalfBits(&uni q6, 0x3400u32);
   expectUInt(u64.from(q6.len()), 210u64, "a Q6_K block is 210 bytes");
   let d6 = decodeAll(QTYPE_Q6_K, &q6, 256usize);
   // worked out with ggml's loop transcribed literally (Python), not by this package
@@ -126,13 +126,13 @@ fn main() i32 {
   var out = List[f32].withCapacity(64usize);
   k = 0usize;
   while k < 64usize { out.push(7.0); k = k + 1usize; }
-  expectBool(dequantizeRow(QTYPE_Q8_0, two.view(), 34usize, 32usize, out.viewMut()), true, "the second Q8_0 block alone");
+  expectBool(dequantizeRow(QTYPE_Q8_0, two.view(), 34usize, 32usize, out.viewUni()), true, "the second Q8_0 block alone");
   expectFloat(at(&out, 0usize), 32.0, 0.0, "decoded from a byte offset");
   expectFloat(at(&out, 40usize), 7.0, 0.0, "and nothing past the row written");
-  expectBool(dequantizeRow(QTYPE_Q8_0, two.view(), 35usize, 32usize, out.viewMut()), false, "a row past the end of the bytes");
-  expectBool(dequantizeRow(QTYPE_Q8_0, two.view(), 0usize, 48usize, out.viewMut()), false, "a row that is not whole blocks");
-  expectBool(dequantizeRow(QTYPE_Q8_0, two.view(), 0usize, 64usize, out.viewMut()), true, "two blocks");
-  expectBool(dequantizeRow(3u32, two.view(), 0usize, 32usize, out.viewMut()), false, "an unknown type");
+  expectBool(dequantizeRow(QTYPE_Q8_0, two.view(), 35usize, 32usize, out.viewUni()), false, "a row past the end of the bytes");
+  expectBool(dequantizeRow(QTYPE_Q8_0, two.view(), 0usize, 48usize, out.viewUni()), false, "a row that is not whole blocks");
+  expectBool(dequantizeRow(QTYPE_Q8_0, two.view(), 0usize, 64usize, out.viewUni()), true, "two blocks");
+  expectBool(dequantizeRow(3u32, two.view(), 0usize, 32usize, out.viewUni()), false, "an unknown type");
   match QMatrix.make(QTYPE_Q8_0, 2usize, 32usize, two) {
     case let Some(m) {
       expectUInt(u64.from(m.stride()), 34u64, "a matrix's row stride");

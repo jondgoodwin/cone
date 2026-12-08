@@ -20,9 +20,9 @@ const sec = 1000000000i64;
 fn at(ms: i64) Instant {Instant.fromNanos(ms * 1000000i64)}
 
 // The datagram a dialer sends at 'now', if any
-fn dialed(d: &mut ClientHandshake, now: Instant) List[u8] {
+fn dialed(d: &uni ClientHandshake, now: Instant) List[u8] {
   var out = Packets();
-  d.poll(now, &mut out);
+  d.poll(now, &uni out);
   var r = List[u8]();
   if out.len() > 0usize {
     match out.pop() {
@@ -40,10 +40,10 @@ struct Gate {
   g: ChallengeGate;
   w: streams.Writer;
 
-  fn handle(self: &mut, addr: &str, data: &Array[u8], now: Instant, reply: &mut List[u8]) GateVerdict {
+  fn handle(self: &uni, addr: &str, data: &Array[u8], now: Instant, reply: &uni List[u8]) GateVerdict {
     reply.clear();
     w.clear();
-    let v = g.handle(addr, data, now, &mut w);
+    let v = g.handle(addr, data, now, &uni w);
     reply.appendSlice(w.view());
     v
   }
@@ -56,19 +56,19 @@ fn main() i32 {
 
   // The whole handshake
   var d = ClientHandshake.make(cfg, 0x1111222233334444u64, at(0i64));
-  let request = dialed(&mut d, at(0i64));
+  let request = dialed(&uni d, at(0i64));
   expectUInt(u64.from(request.len()), 1200u64, "a Request is padded to 1200 bytes");
   expect(d.handshakeState() == HandshakeState.Requesting, "requesting");
-  expect(dialed(&mut d, at(100i64)).len() == 0usize, "nothing more before the retry time");
-  let v1 = gate.handle("127.0.0.1:5000", request.view(), at(1i64), &mut reply);
+  expect(dialed(&uni d, at(100i64)).len() == 0usize, "nothing more before the retry time");
+  let v1 = gate.handle("127.0.0.1:5000", request.view(), at(1i64), &uni reply);
   expect(v1 == GateVerdict.Reply, "the gate answers a Request");
   expectUInt(u64.from(reply.len()), 21u64, "with a 21-byte Challenge: no amplification");
   let challenge = copyBytes(reply.view());
   expect(d.receive(challenge.view()) == HandshakeEvent.Nothing, "the dialer takes the Challenge");
   expect(d.handshakeState() == HandshakeState.Responding, "and goes on to respond");
-  let response = dialed(&mut d, at(2i64));
+  let response = dialed(&uni d, at(2i64));
   expectUInt(u64.from(response.len()), 1200u64, "the Response is padded too");
-  let v2 = gate.handle("127.0.0.1:5000", response.view(), at(3i64), &mut reply);
+  let v2 = gate.handle("127.0.0.1:5000", response.view(), at(3i64), &uni reply);
   var session = 0u64;
   match v2 {
     case let Accept(a) { session = a.session; }
@@ -86,50 +86,50 @@ fn main() i32 {
 
   // A Response with a wrong cookie, or from another address, or too late, is ignored
   var e = ClientHandshake.make(cfg, 0xAAAAu64, at(0i64));
-  let req2 = dialed(&mut e, at(0i64));
-  gate.handle("10.0.0.1:7000", req2.view(), at(0i64), &mut reply);
+  let req2 = dialed(&uni e, at(0i64));
+  gate.handle("10.0.0.1:7000", req2.view(), at(0i64), &uni reply);
   e.receive(reply.view());
-  let resp2 = dialed(&mut e, at(1i64));
-  expect(gate.handle("10.0.0.2:7000", resp2.view(), at(2i64), &mut reply) == GateVerdict.Ignore, "a Response from another address is ignored: the cookie is for the first");
-  expect(gate.handle("10.0.0.1:7001", resp2.view(), at(2i64), &mut reply) == GateVerdict.Ignore, "so is one from another port");
+  let resp2 = dialed(&uni e, at(1i64));
+  expect(gate.handle("10.0.0.2:7000", resp2.view(), at(2i64), &uni reply) == GateVerdict.Ignore, "a Response from another address is ignored: the cookie is for the first");
+  expect(gate.handle("10.0.0.1:7001", resp2.view(), at(2i64), &uni reply) == GateVerdict.Ignore, "so is one from another port");
   var forged = copyBytes(resp2.view());
   forged.set(20usize, 0u8);
   forged.set(19usize, 1u8);
-  expect(gate.handle("10.0.0.1:7000", forged.view(), at(2i64), &mut reply) == GateVerdict.Ignore, "a forged cookie is ignored");
-  expect(gate.handle("10.0.0.1:7000", resp2.view(), at(5000i64), &mut reply) != GateVerdict.Ignore, "the right one, 5 s later, is accepted");
-  expect(gate.handle("10.0.0.1:7000", resp2.view(), at(25000i64), &mut reply) == GateVerdict.Ignore, "but not 25 s later: the cookie has expired");
+  expect(gate.handle("10.0.0.1:7000", forged.view(), at(2i64), &uni reply) == GateVerdict.Ignore, "a forged cookie is ignored");
+  expect(gate.handle("10.0.0.1:7000", resp2.view(), at(5000i64), &uni reply) != GateVerdict.Ignore, "the right one, 5 s later, is accepted");
+  expect(gate.handle("10.0.0.1:7000", resp2.view(), at(25000i64), &uni reply) == GateVerdict.Ignore, "but not 25 s later: the cookie has expired");
 
   // A Request too small to be worth answering
   var small = copyBytes(req2.view());
   small.truncate(1199usize);
-  expect(gate.handle("10.0.0.1:7000", small.view(), at(0i64), &mut reply) == GateVerdict.Ignore, "a short Request is ignored");
+  expect(gate.handle("10.0.0.1:7000", small.view(), at(0i64), &uni reply) == GateVerdict.Ignore, "a short Request is ignored");
   expectUInt(u64.from(reply.len()), 0u64, "and nothing is sent");
   var junk = List[u8]();
-  putZeros(&mut junk, 1200usize);
-  expect(gate.handle("10.0.0.1:7000", junk.view(), at(0i64), &mut reply) == GateVerdict.Ignore, "garbage is ignored");
+  putZeros(&uni junk, 1200usize);
+  expect(gate.handle("10.0.0.1:7000", junk.view(), at(0i64), &uni reply) == GateVerdict.Ignore, "garbage is ignored");
 
   // A client that gets no answer: Requests repeat every 250 ms, then it fails
   var f = ClientHandshake.make(cfg, 0x42u64, at(0i64));
   var sent = 0u32;
   var t = 0i64;
   while t < 5000i64 {
-    if dialed(&mut f, at(t)).len() > 0usize {sent = sent + 1u32;}
+    if dialed(&uni f, at(t)).len() > 0usize {sent = sent + 1u32;}
     t = t + 10i64;
   }
   expectUInt(u64.from(sent), 20u64, "20 Requests in 5 s");
-  dialed(&mut f, at(5000i64));
+  dialed(&uni f, at(5000i64));
   expect(f.isFailed(), "and the attempt fails");
   expect(!f.wasRefused(), "unanswered, not refused");
 
   // A refusal
   var g = ClientHandshake.make(cfg, 0x77u64, at(0i64));
-  dialed(&mut g, at(0i64));
-  gate.handle("1.2.3.4:5", request.view(), at(0i64), &mut reply);
+  dialed(&uni g, at(0i64));
+  gate.handle("1.2.3.4:5", request.view(), at(0i64), &uni reply);
   var salt7 = ClientHandshake.make(cfg, 0x77u64, at(0i64));
-  let rq = dialed(&mut salt7, at(0i64));
-  gate.handle("1.2.3.4:5", rq.view(), at(0i64), &mut reply);
+  let rq = dialed(&uni salt7, at(0i64));
+  gate.handle("1.2.3.4:5", rq.view(), at(0i64), &uni reply);
   g.receive(reply.view());
-  let rs = dialed(&mut g, at(1i64));
+  let rs = dialed(&uni g, at(1i64));
   let denied = ChallengeGate.denied(ChallengeGate.saltOf(rs.view()));
   expect(g.receive(denied.view()) == HandshakeEvent.Refused, "a Denied refuses it");
   expect(g.isFailed() && g.wasRefused(), "failed, refused");
@@ -140,9 +140,9 @@ fn main() i32 {
   a.sendReliable(fz("hi"));
   var pk = Packets();
   var evs = List[CoreEvent]();
-  a.poll(at(10i64), &mut pk, &mut evs);
+  a.poll(at(10i64), &uni pk, &uni evs);
   expectUInt(u64.from(pk.len()), 1u64, "a sends a packet");
-  expect(!b.receive(&fz(pk[0usize].view()), at(11i64), &mut evs), "b, of another session, refuses it");
+  expect(!b.receive(&fz(pk[0usize].view()), at(11i64), &uni evs), "b, of another session, refuses it");
   expectUInt(u64.from(evs.len()), 0u64, "and hears nothing");
   expectUInt(b.stats().packetsInvalid, 1u64, "counted as invalid");
   done()

@@ -40,7 +40,7 @@ fn describe(events: &List[Event]) String {
 fn whole(stream: &str) String {
   var r = Reader.make();
   var events = List[Event]();
-  r.feed(stream, &mut events);
+  r.feed(stream, &uni events);
   describe(&events)
 }
 
@@ -51,7 +51,7 @@ fn bytewise(stream: &str) String {
   let b = stream as &Array[u8];
   var i = 0usize;
   while i < b.len {
-    r.feed(&b[i ..< i + 1usize], &mut events);
+    r.feed(&b[i ..< i + 1usize], &uni events);
     i = i + 1usize;
   }
   describe(&events)
@@ -93,9 +93,9 @@ fn main() i32 {
   // A CR at the end of one piece and the LF at the start of the next are one line ending
   var r = Reader.make();
   var events = List[Event]();
-  r.feed("data: a\r", &mut events);
-  r.feed("\n\r", &mut events);
-  r.feed("\ndata: b\r\n\r\n", &mut events);
+  r.feed("data: a\r", &uni events);
+  r.feed("\n\r", &uni events);
+  r.feed("\ndata: b\r\n\r\n", &uni events);
   expectStr(describe(&events).view(), "|a||-1;|b||-1;", "CR and LF split across pieces are one ending");
 
   // A byte order mark at the start is dropped
@@ -106,7 +106,7 @@ fn main() i32 {
   bom.append("data: x\n\ndata: y\n\n");
   var rb = Reader.make();
   var eb = List[Event]();
-  rb.feed(bom.view(), &mut eb);
+  rb.feed(bom.view(), &uni eb);
   expectStr(describe(&eb).view(), "|x||-1;|y||-1;", "a byte order mark at the start is dropped");
 
   // An id holding a NUL is ignored
@@ -115,24 +115,24 @@ fn main() i32 {
   nul.append("3\ndata: b\n\n");
   var rn = Reader.make();
   var en = List[Event]();
-  rn.feed(nul.view(), &mut en);
+  rn.feed(nul.view(), &uni en);
   expectStr(describe(&en).view(), "|a|1|-1;|b|1|-1;", "an id with a NUL in it is ignored");
 
   // The stream's own state: last id, retry, what is held
   var rs = Reader.make();
   var es = List[Event]();
-  rs.feed("id: abc\nretry: 7\n\n", &mut es);
+  rs.feed("id: abc\nretry: 7\n\n", &uni es);
   expectUInt(u64.from(es.len()), 0u64, "an id and a retry alone dispatch no event");
   expectStr(rs.lastId(), "abc", "...but the last id took effect");
   expectInt(rs.retryMillis(), 7i64, "...and so did the retry");
-  rs.feed("data: par", &mut es);
+  rs.feed("data: par", &uni es);
   expectUInt(u64.from(rs.pending()), 9u64, "a partial line is held: its 9 bytes");
   expect(!rs.overflowed(), "not overflowed");
 
   // The bound: a Reader holding at most 16 bytes of line and data stops past it
   var rl = Reader.withLimit(16usize);
   var el = List[Event]();
-  rl.feed("data: 12345\n\n", &mut el);
+  rl.feed("data: 12345\n\n", &uni el);
   expectUInt(u64.from(el.len()), 1u64, "within the bound");
   var big = String.from("data: ");
   var k = 0usize;
@@ -141,7 +141,7 @@ fn main() i32 {
     k = k + 1usize;
   }
   big.append("\n\ndata: after\n\n");
-  rl.feed(big.view(), &mut el);
+  rl.feed(big.view(), &uni el);
   expect(rl.overflowed(), "past the bound: overflowed");
   expectUInt(u64.from(el.len()), 1u64, "...and it gave no more events");
   expect(rl.pending() <= 17usize, "...holding no more than the bound (and one byte)");

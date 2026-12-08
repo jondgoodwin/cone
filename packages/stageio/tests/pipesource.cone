@@ -264,7 +264,7 @@ fn waitFor(c: &Atomic[u64], n: u64, ms: i64) bool {
   c.load() >= n
 }
 
-fn exitOf(rx: &mut OneshotReceiver[Result[ChildExit, AnyError]]) u64 {
+fn exitOf(rx: &uni OneshotReceiver[Result[ChildExit, AnyError]]) u64 {
   match rx.recv() {
     case let Some(r) {
       match r {
@@ -430,7 +430,7 @@ fn main() i32 {
     let o = tally();
     let e = tally();
     var s = begin(command(name.view(), "both", "67108864", "4194304", "5"), plain(), o, e, &all, &all);
-    expectUInt(exitOf(&mut s.rx), 5000u64, "1: the exit says code 5");
+    expectUInt(exitOf(&uni s.rx), 5000u64, "1: the exit says code 5");
     waitFor(&o.finished, 1u64, 30000i64);
     waitFor(&e.finished, 1u64, 30000i64);
     expectUInt(o.bytes.load(), 67108864u64, "1: 64 MiB through the output stream");
@@ -449,7 +449,7 @@ fn main() i32 {
     expect(o.bytes.load() <= 65536u64, "2: a held walker has one piece");
     expect(s.rx.tryRecv() is None, "2: the exit is not told");
     s.out.release();
-    expectUInt(exitOf(&mut s.rx), 0u64, "2: released, the child ends with code 0");
+    expectUInt(exitOf(&uni s.rx), 0u64, "2: released, the child ends with code 0");
     waitFor(&o.finished, 1u64, 30000i64);
     expectUInt(o.bytes.load(), 67108864u64, "2: every byte arrived");
     expectUInt(o.bad.load(), 0u64, "2: ...in order");
@@ -462,7 +462,7 @@ fn main() i32 {
     var s = begin(command(name.view(), "errfirst", "1048576", "8388608", ""), p, o, e, &all, &all);
     expect(waitFor(&e.bytes, 8388608u64, 30000i64), "3: the whole error stream arrives while the output is held");
     s.out.release();
-    expectUInt(exitOf(&mut s.rx), 0u64, "3: released, the exit comes");
+    expectUInt(exitOf(&uni s.rx), 0u64, "3: released, the exit comes");
     waitFor(&o.finished, 1u64, 30000i64);
     expectUInt(o.bytes.load(), 1048576u64, "3: the whole output arrived");
     expectUInt(o.bad.load() + e.bad.load(), 0u64, "3: ...in order");
@@ -474,7 +474,7 @@ fn main() i32 {
     p.dropOut = 2097152u64;
     p.dropErrUnwalked = true;
     var s = begin(command(name.view(), "endless", "", "", ""), p, o, e, &all, &all);
-    expectUInt(exitOf(&mut s.rx), killed(), "4: with both streams dropped, the child was killed");
+    expectUInt(exitOf(&uni s.rx), killed(), "4: with both streams dropped, the child was killed");
     expect(o.bytes.load() >= 2097152u64, "4: after the 2 MiB");
   }
   {
@@ -484,7 +484,7 @@ fn main() i32 {
     p.dropUnwalked = true;
     p.dropErrUnwalked = true;
     var s = begin(command(name.view(), "some", "", "", ""), p, o, e, &all, &all);
-    expectUInt(exitOf(&mut s.rx), killed(), "5: a stream dropped unwalked killed the child");
+    expectUInt(exitOf(&uni s.rx), killed(), "5: a stream dropped unwalked killed the child");
     waitFor(&e.finished, 1u64, 30000i64);
   }
   {
@@ -492,7 +492,7 @@ fn main() i32 {
     let e = tally();
     var s = begin(command("this-program-does-not-exist-pipesource", "x", "", "", ""), plain(), o, e,
       &all, &all);
-    expectUInt(exitOf(&mut s.rx), 999999u64, "6: the exit is an Err");
+    expectUInt(exitOf(&uni s.rx), 999999u64, "6: the exit is an Err");
     waitFor(&o.finished, 1u64, 10000i64);
     waitFor(&e.finished, 1u64, 10000i64);
     expectUInt(o.errs.load() + e.errs.load(), 2u64, "6: each stream is an Err");
@@ -502,7 +502,7 @@ fn main() i32 {
     let o = tally();
     let e = tally();
     var s = begin(command(name.view(), "both", "0", "0", "7"), plain(), o, e, &all, &all);
-    expectUInt(exitOf(&mut s.rx), 7000u64, "7: the exit says code 7");
+    expectUInt(exitOf(&uni s.rx), 7000u64, "7: the exit says code 7");
     waitFor(&o.finished, 1u64, 10000i64);
     waitFor(&e.finished, 1u64, 10000i64);
     expectUInt(o.ends.load() + e.ends.load(), 2u64, "7: both streams ended whole");
@@ -524,7 +524,7 @@ fn main() i32 {
     s.out.release();
     s.err.release();
     let t0 = Instant.now();
-    expectUInt(exitOf(&mut s.rx), killed(), "8: cancelled while nothing was reading, the child was killed");
+    expectUInt(exitOf(&uni s.rx), killed(), "8: cancelled while nothing was reading, the child was killed");
     expect((Instant.now() - t0).millis() < 15000i64, "8: ...at once, not at the child's own end");
     waitFor(&o.finished, 1u64, 10000i64);
     expectUInt(o.cuts.load(), 1u64, "8: the stream ends in an Err holding Cancelled");
@@ -538,7 +538,7 @@ fn main() i32 {
     waitFor(&o.bytes, 1000u64, 60000i64);
     thread.sleep(Duration.fromMillis(100i64));
     _ = g.cancel();
-    expectUInt(exitOf(&mut s.rx), killed(), "9: cancelled mid-read, the child was killed");
+    expectUInt(exitOf(&uni s.rx), killed(), "9: cancelled mid-read, the child was killed");
     waitFor(&o.finished, 1u64, 10000i64);
     expectUInt(o.cuts.load(), 1u64, "9: the stream ends in an Err holding Cancelled");
     expectUInt(o.bad.load(), 0u64, "9: and nothing follows it");
@@ -551,7 +551,7 @@ fn main() i32 {
     waitFor(&o.bytes, 1000u64, 60000i64);
     thread.sleep(Duration.fromMillis(100i64));
     _ = w.cancel();
-    expectUInt(exitOf(&mut s.rx), killed(), "10: the walker's cancel killed the child");
+    expectUInt(exitOf(&uni s.rx), killed(), "10: the walker's cancel killed the child");
     waitFor(&o.finished, 1u64, 10000i64);
     expectUInt(o.cuts.load(), 1u64, "10: the stream ends in an Err holding Cancelled");
   }
@@ -561,7 +561,7 @@ fn main() i32 {
     var s = begin(command(name.view(), "some", "", "", ""), plain(), o, e, &all, &all);
     waitFor(&o.bytes, 1000u64, 60000i64);
     s.child.kill();
-    expectUInt(exitOf(&mut s.rx), killed(), "11: kill() ends the child");
+    expectUInt(exitOf(&uni s.rx), killed(), "11: kill() ends the child");
     waitFor(&o.finished, 1u64, 10000i64);
     waitFor(&e.finished, 1u64, 10000i64);
     expectUInt(o.ends.load() + e.ends.load(), 2u64, "11: and the streams end whole");
@@ -572,7 +572,7 @@ fn main() i32 {
     var p = plain();
     p.dropErrUnwalked = true;
     var s = begin(command(name.view(), "errfirst", "1048576", "8388608", ""), p, o, e, &all, &all);
-    expectUInt(exitOf(&mut s.rx), 0u64, "12: error dropped unwalked: the child is not killed, its writes succeed");
+    expectUInt(exitOf(&uni s.rx), 0u64, "12: error dropped unwalked: the child is not killed, its writes succeed");
     waitFor(&o.finished, 1u64, 30000i64);
     expectUInt(o.ends.load() * 10000000u64 + o.bytes.load(), 11048576u64, "12: and the output is whole");
   }
@@ -582,7 +582,7 @@ fn main() i32 {
     var p = plain();
     p.dropErr = 1u64;
     var s = begin(command(name.view(), "errfirst", "1048576", "8388608", ""), p, o, e, &all, &all);
-    expectUInt(exitOf(&mut s.rx), 0u64, "13: error dropped after a piece: the child is not killed");
+    expectUInt(exitOf(&uni s.rx), 0u64, "13: error dropped after a piece: the child is not killed");
     waitFor(&o.finished, 1u64, 30000i64);
     expectUInt(o.ends.load() * 10000000u64 + o.bytes.load(), 11048576u64, "13: and the output is whole");
     expect(e.bytes.load() > 0u64 && e.bytes.load() < 8388608u64, "13: the walker had only part of the error");
@@ -598,7 +598,7 @@ fn main() i32 {
     waitFor(&o.bytes, 1u64, 30000i64);
     expectUInt(e.ends.load(), 1u64, "14: the error stream ends first");
     s.out.release();
-    expectUInt(exitOf(&mut s.rx), killed(), "14: then the output is dropped: nothing is left reading, killed");
+    expectUInt(exitOf(&uni s.rx), killed(), "14: then the output is dropped: nothing is left reading, killed");
   }
   {
     // 15: the error stream walked through stages.transformed and dropped mid-read; the wrapper's cancel is a cut
@@ -608,7 +608,7 @@ fn main() i32 {
     p.wrapErr = true;
     p.dropErr = 1u64;
     var s = begin(command(name.view(), "errpause", "1048576", "8388608", ""), p, o, e, &all, &all);
-    expectUInt(exitOf(&mut s.rx), 0u64, "15: error dropped inside transformed: the child is not killed");
+    expectUInt(exitOf(&uni s.rx), 0u64, "15: error dropped inside transformed: the child is not killed");
     waitFor(&o.finished, 1u64, 30000i64);
     expectUInt(o.ends.load() * 10000000u64 + o.bytes.load(), 11048576u64, "15: and the output is whole");
     expect(e.bytes.load() > 0u64 && e.bytes.load() < 8388608u64, "15: the walker had only part of the error");
@@ -628,7 +628,7 @@ fn main() i32 {
     thread.sleep(Duration.fromMillis(1500i64));
     expectUInt(e.finished.load(), 0u64, "16: the error stream is still being read, the child alive");
     _ = x.cancel();
-    expectUInt(exitOf(&mut s.rx), killed(), "16: the error walker let go, the last held: the child is killed");
+    expectUInt(exitOf(&uni s.rx), killed(), "16: the error walker let go, the last held: the child is killed");
     waitFor(&e.finished, 1u64, 10000i64);
     expectUInt(e.cuts.load(), 1u64, "16: and its stream ends in an Err holding Cancelled");
   }

@@ -21,7 +21,7 @@ struct Heard {
   pub closed: List[u32];
 }
 
-fn absorb(evs: &mut List[CoreEvent], h: &mut Heard) {
+fn absorb(evs: &uni List[CoreEvent], h: &uni Heard) {
   each e in evs.drain() {
     match e {
       case let Reliable(r) { h.reliable.push(String.fromBytes(r.data.view())); }
@@ -45,13 +45,13 @@ fn absorb(evs: &mut List[CoreEvent], h: &mut Heard) {
 }
 
 // Run the pair for 'ms' milliseconds, a step a millisecond
-fn run(p: &mut SimPair, clock: &mut Clock, ms: i64, ha: &mut Heard, hb: &mut Heard) {
+fn run(p: &uni SimPair, clock: &uni Clock, ms: i64, ha: &uni Heard, hb: &uni Heard) {
   var i = 0i64;
   while i < ms {
     clock.advance(Duration.fromMillis(1i64));
     p.step(clock.now());
-    absorb(&mut p.eventsA, ha);
-    absorb(&mut p.eventsB, hb);
+    absorb(&uni p.eventsA, ha);
+    absorb(&uni p.eventsB, hb);
     i = i + 1i64;
   }
 }
@@ -71,7 +71,7 @@ fn main() i32 {
   expect(p.a.sendLatest(8u16, fz("other")), "a value for stream 8");
   expectUInt(u64.from(p.a.reliablePending()), 3u64, "three waiting");
 
-  run(&mut p, &mut clock, 60i64, &mut ha, &mut hb);
+  run(&uni p, &uni clock, 60i64, &uni ha, &uni hb);
   expectUInt(u64.from(hb.reliable.len()), 3u64, "three reliable messages arrived");
   expectStr(hb.reliable[0usize].view(), "one", "first");
   expectStr(hb.reliable[1usize].view(), "two", "second");
@@ -82,7 +82,7 @@ fn main() i32 {
   expectUInt(u64.from(ha.reliable.len() + ha.latest.len()), 0u64, "a heard nothing");
 
   // The acknowledgement came back: nothing is pending, the round trip known
-  run(&mut p, &mut clock, 200i64, &mut ha, &mut hb);
+  run(&uni p, &uni clock, 200i64, &uni ha, &uni hb);
   expectUInt(u64.from(p.a.reliablePending()), 0u64, "all acknowledged");
   let rttMs = p.a.rtt().millis();
   expect(rttMs >= 20i64 && rttMs <= 80i64, "a round trip of 20 ms plus a send interval is measured");
@@ -92,19 +92,19 @@ fn main() i32 {
   expectUInt(u64.from(hb.latest.len()), 2u64, "stream values were not repeated");
 
   // An idle connection stays up: keep-alives both ways
-  run(&mut p, &mut clock, 5000i64, &mut ha, &mut hb);
+  run(&uni p, &uni clock, 5000i64, &uni ha, &uni hb);
   expect(p.a.isActive() && p.b.isActive(), "still connected after 5 s of silence");
   expectUInt(u64.from(hb.closed.len() + ha.closed.len()), 0u64, "no close");
   expect(p.a.stats().packetsReceived > 30u64, "keep-alives came");
 
   // Latest-wins values keep coming
   p.a.sendLatest(7u16, fz("v4"));
-  run(&mut p, &mut clock, 100i64, &mut ha, &mut hb);
+  run(&uni p, &uni clock, 100i64, &uni ha, &uni hb);
   expectStr(hb.latest[2usize].view(), "7:v4", "a newer value arrives");
 
   // close: the other end hears it
   p.a.close();
-  run(&mut p, &mut clock, 100i64, &mut ha, &mut hb);
+  run(&uni p, &uni clock, 100i64, &uni ha, &uni hb);
   expect(p.a.isClosed(), "a closed");
   expectUInt(u64.from(ha.closed.len()), 1u64, "a hears Closed once");
   expectUInt(u64.from(*ha.closed[0usize]), 1u64, "locally");
@@ -117,9 +117,9 @@ fn main() i32 {
   var q = SimPair.make(NetConfig.defaults(), LinkConfig.lossy(1000u32, 10i64, 0i64), LinkConfig.lossy(1000u32, 10i64, 0i64), 2u64, clock2.now());
   var hc = Heard(List[String](), List[String](), List[u32]());
   var hd = Heard(List[String](), List[String](), List[u32]());
-  run(&mut q, &mut clock2, 9000i64, &mut hc, &mut hd);
+  run(&uni q, &uni clock2, 9000i64, &uni hc, &uni hd);
   expectUInt(u64.from(hc.closed.len()), 0u64, "alive at 9 s");
-  run(&mut q, &mut clock2, 1500i64, &mut hc, &mut hd);
+  run(&uni q, &uni clock2, 1500i64, &uni hc, &uni hd);
   expectUInt(u64.from(hc.closed.len()), 1u64, "timed out after 10 s of silence");
   expectUInt(u64.from(*hc.closed[0usize]), 3u64, "as a timeout");
   done()

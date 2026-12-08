@@ -30,7 +30,7 @@ import iocore use *;
 import ioerror use IoErrorKind;
 import diag;
 
-fn waitFor(lp: &mut Loop, out: &mut List[Completion], n: usize) {
+fn waitFor(lp: &uni Loop, out: &uni List[Completion], n: usize) {
   let limit = Instant.now() + Duration.fromSeconds(5i64);
   while out.len() < n && Instant.now() < limit {
     lp.poll(limit, out);
@@ -51,7 +51,7 @@ fn main() i32 {
     }
     lp.submit(Op.Accept(listener), Target.Here(1u64));
     lp.submit(Op.Connect(SocketAddr.localhost(port)), Target.Here(2u64));
-    waitFor(&mut lp, &mut out, 2usize);
+    waitFor(&uni lp, &uni out, 2usize);
     var a = Handle.none();
     var b = Handle.none();
     var k = 0usize;
@@ -64,11 +64,11 @@ fn main() i32 {
 
     // 1. Cancelled
     let r1 = lp.submit(Op.Recv(a, IoBuf(100usize)), Target.Here(10u64));
-    lp.poll(Instant.now() + Duration.fromMillis(10i64), &mut out);
+    lp.poll(Instant.now() + Duration.fromMillis(10i64), &uni out);
     expectUInt(u64.from(out.len()), 0u64, "a silent socket: nothing yet");
     expect(lp.cancel(r1), "cancel taken");
     expect(lp.cancel(r1), "asked again: still to answer, so true, and nothing more done");
-    waitFor(&mut lp, &mut out, 1usize);
+    waitFor(&uni lp, &uni out, 1usize);
     requireUInt(u64.from(out.len()), 1u64, "one answer");
     expectUInt(u64.from(out[0usize].status), u64.from(diag.outcomeCancelled), "Cancelled");
     expectUInt(u64.from(out[0usize].buf.capacity()), 4096u64, "its buffer back");
@@ -79,7 +79,7 @@ fn main() i32 {
     // 2. A deadline
     let t0 = Instant.now();
     lp.submitBy(Op.Recv(a, IoBuf(100usize)), Target.Here(20u64), t0 + Duration.fromMillis(30i64));
-    waitFor(&mut lp, &mut out, 1usize);
+    waitFor(&uni lp, &uni out, 1usize);
     requireUInt(u64.from(out.len()), 1u64, "one answer");
     expectUInt(u64.from(out[0usize].status), u64.from(diag.outcomeTimedOut), "TimedOut");
     expectUInt(u64.from(out[0usize].buf.capacity()), 4096u64, "its buffer back");
@@ -90,14 +90,14 @@ fn main() i32 {
     var one = IoBuf(1usize);
     one.append("x");
     lp.submit(Op.Send(b, one), Target.Here(22u64));
-    waitFor(&mut lp, &mut out, 2usize);
+    waitFor(&uni lp, &uni out, 2usize);
     k = 0usize;
     while k < out.len() {
       if out[k].token == 21u64 {expect(out[k].isDone() && out[k].count() == 1usize, "in time: Done, one byte");}
       k = k + 1usize;
     }
     out.clear();
-    lp.poll(Instant.now() + Duration.fromMillis(50i64), &mut out);
+    lp.poll(Instant.now() + Duration.fromMillis(50i64), &uni out);
     expectUInt(u64.from(out.len()), 0u64, "and nothing fires at the old deadline");
 
     // 4. The race
@@ -118,7 +118,7 @@ fn main() i32 {
         lp.submit(Op.Send(b, x), Target.Here(41u64));
         lp.cancel(r);
       }
-      waitFor(&mut lp, &mut out, 2usize);
+      waitFor(&uni lp, &uni out, 2usize);
       var wasCancelled = false;
       k = 0usize;
       while k < out.len() {
@@ -139,7 +139,7 @@ fn main() i32 {
       // the next round starts clean
       if wasCancelled {
         lp.submit(Op.Recv(a, IoBuf(100usize)), Target.Here(42u64));
-        waitFor(&mut lp, &mut out, 1usize);
+        waitFor(&uni lp, &uni out, 1usize);
         drained = drained + u64.from(out[0usize].count());
         out.clear();
       }
@@ -154,7 +154,7 @@ fn main() i32 {
     // 3. Closed while receiving
     lp.submit(Op.Recv(a, IoBuf(100usize)), Target.Here(30u64));
     lp.close(a);
-    waitFor(&mut lp, &mut out, 1usize);
+    waitFor(&uni lp, &uni out, 1usize);
     requireUInt(u64.from(out.len()), 1u64, "one answer");
     expectUInt(u64.from(out[0usize].status), u64.from(diag.outcomeCancelled), "closing cancels it");
     expectUInt(u64.from(out[0usize].buf.capacity()), 4096u64, "its buffer back");
@@ -164,7 +164,7 @@ fn main() i32 {
     // 5. Accept cancelled; a connection refused
     let acc = lp.submit(Op.Accept(listener), Target.Here(50u64));
     lp.cancel(acc);
-    waitFor(&mut lp, &mut out, 1usize);
+    waitFor(&uni lp, &uni out, 1usize);
     expectUInt(u64.from(out[0usize].status), u64.from(diag.outcomeCancelled), "an Accept cancelled");
     out.clear();
     let spare = lp.mustListen(SocketAddr.localhost(0u16));
@@ -175,7 +175,7 @@ fn main() i32 {
     }
     lp.close(spare);
     lp.submit(Op.Connect(SocketAddr.localhost(deadPort)), Target.Here(51u64));
-    waitFor(&mut lp, &mut out, 1usize);
+    waitFor(&uni lp, &uni out, 1usize);
     expectUInt(u64.from(out[0usize].status), u64.from(diag.outcomeFailed), "a Connect nobody answers fails");
     expect(out[0usize].error().kind() == IoErrorKind.ConnectionRefused, "...ConnectionRefused (ERROR_CONNECTION_REFUSED, ECONNREFUSED)");
     out.clear();

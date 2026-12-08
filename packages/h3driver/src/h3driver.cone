@@ -116,9 +116,28 @@
 // connection. A long-header packet carries its ID's length; a short-header
 // one carries quic.localIdLen bytes after its first. A datagram whose ID
 // names no connection opens one when it is a client's Initial (and the
-// driver holds fewer than 'maxConnections'), else is dropped (counted:
-// unrouted; no stateless reset is sent yet). A client's datagrams go to the
-// connection its socket belongs to.
+// driver holds fewer than 'maxConnections', and RETRY WHILE BUSY lets it
+// in), else is dropped (counted: unrouted; no stateless reset is sent yet).
+// A client's datagrams go to the connection its socket belongs to.
+//
+// RETRY WHILE BUSY. The source address of an Initial is forged freely, so a
+// flood could take every one of the 'maxConnections' places with half-open
+// connections and hold each for the handshake's deadline. The driver is busy
+// while 'maxConnections / 2' of its listeners' connections together (one at
+// the least) or more have not finished their handshake. While it is, an Initial with no token
+// is answered with a QUIC Retry, sent on the listener's socket, and nothing
+// is kept (stats().retriesSent). The token is sealed with a key made when
+// the listener is (never written anywhere) and holds the address, the time
+// and the Initial's own ID; a client at that address sends its Initial again
+// with it. An Initial with a token is opened before the 'maxConnections'
+// check, busy or not: good (that address, under 5 s old) it meets the check
+// as any other, and its connection names the original ID in its transport
+// parameters (tokensAccepted); otherwise it is dropped (tokensRefused). So a
+// forger, who never sees a token, holds no more than that half of the places,
+// however many listeners it floods, and real clients come in through Retry. A connection gives its handshaking place back once:
+// when its handshake is done, or when it goes before that (the Context's
+// handshakeTimeout). A listener whose key could not be made (OpenSSL gave no
+// random bytes) has none of this. tests/listenerbusy.cone.
 //
 // RECEIVES. Each socket keeps 'recvDepth' receives outstanding (8: a
 // congestion window's first flight is 10 packets, and the socket's own
@@ -360,9 +379,7 @@
 // resolves), IPv6 (quic's Addr is IPv4 only), deadlines and cancel groups on
 // requests, channel sinks (events wait for takeEvents), UDP batching
 // (recvmmsg, sendmmsg, GSO, GRO, URO, USO), connection migration, 0-RTT,
-// a Retry from this Driver's own listener (the actor endpoint sends one: the
-// Acceptor, h3actors.cone), NEW_TOKEN tokens, stateless reset, qlog, ECN,
-// WebTransport, HTTPS DNS records, the HTTP/2 and HTTP/3 race, a
+// NEW_TOKEN tokens, stateless reset, qlog, ECN, WebTransport, HTTPS DNS records, the HTTP/2 and HTTP/3 race, a
 // CONNECTION_CLOSE sent again when packets keep coming after it, and a
 // timer wheel for many connections' wake times. Nothing in a release imports
 // this package yet (so no release ships ngtcp2's libraries for it): httpclient
@@ -663,10 +680,13 @@ pub struct DriverStats {
   pub clamped: u64;        // wake times moved on to a wakeStep after the turn (WAKE TIMES)
   pub bufferRefused: u64;  // times the buffer pool refused a buffer (iobuf's tryMake): a connection ended Overloaded, or a listener's receive waits
   pub budgetEnded: u64;    // connections ended Overloaded for holding more buffers than their block budget
+  pub retriesSent: u64;    // Retries answering a client's first packet while the driver was busy (RETRY WHILE BUSY)
+  pub tokensAccepted: u64; // clients' first packets whose Retry token was good
+  pub tokensRefused: u64;  // ...and was not (another address, or too old): dropped
 
   pub fn zero() DriverStats {
     DriverStats(0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64,
-      0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64)
+      0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64)
   }
 }
 

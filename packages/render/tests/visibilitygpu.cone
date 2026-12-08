@@ -49,14 +49,14 @@ const BYTES = 262144usize;
 
 struct Rng {
   s: u64;
-  fn next(self: &mut) u64 {
+  fn next(self: &uni) u64 {
     s = s ^ (s >> 12u64);
     s = s ^ (s << 25u64);
     s = s ^ (s >> 27u64);
     s * 2685821657736338717u64
   }
-  fn unit(self: &mut) f32 { f32.from(next() >> 40u64) / 16777216. }
-  fn range(self: &mut, lo: f32, hi: f32) f32 { lo + (hi - lo) * unit() }
+  fn unit(self: &uni) f32 { f32.from(next() >> 40u64) / 16777216. }
+  fn range(self: &uni, lo: f32, hi: f32) f32 { lo + (hi - lo) * unit() }
 }
 
 
@@ -64,10 +64,10 @@ fn near(a: f32, b: f32, within: f32) bool { (a - b).abs() <= within }
 
 fn px(p: *u8, x: usize, y: usize) f32 { f32.from(*(p + (y * SIDEZ + x) * 4usize)) }
 
-fn drawFrame(renderer: &mut Renderer, device: &mut Device, color: &Texture, depth: &Texture, readback: &Buffer,
+fn drawFrame(renderer: &uni Renderer, device: &uni Device, color: &Texture, depth: &Texture, readback: &Buffer,
     camera: &Camera, light: &Light, list: &DrawList) {
   var encoder = device.createCommandEncoder();
-  renderer.render(device, &mut encoder, color, depth, camera, light, list);
+  renderer.render(device, &uni encoder, color, depth, camera, light, list);
   encoder.copyTextureToBuffer(color, readback);
   device.queue.submit(encoder.finish());
   device.endFrame();
@@ -85,7 +85,7 @@ fn snapshot(p: *u8) List[u8] {
 }
 
 // How many bytes of two pictures differ, and by how much at most
-fn differing(a: &List[u8], b: &List[u8], worst: &mut f32) u32 {
+fn differing(a: &List[u8], b: &List[u8], worst: &uni f32) u32 {
   var n = 0u32;
   *worst = 0.;
   var i = 0usize;
@@ -99,7 +99,7 @@ fn differing(a: &List[u8], b: &List[u8], worst: &mut f32) u32 {
 }
 
 // A picture of a draw list: drawn, read back, copied
-fn pictureOf(renderer: &mut Renderer, device: &mut Device, color: &Texture, depth: &Texture, readback: &Buffer,
+fn pictureOf(renderer: &uni Renderer, device: &uni Device, color: &Texture, depth: &Texture, readback: &Buffer,
     camera: &Camera, light: &Light, list: &DrawList) List[u8] {
   drawFrame(renderer, device, color, depth, readback, camera, light, list);
   snapshot(readback.mappedRange())
@@ -121,7 +121,7 @@ struct Field {
   pbr: List[MaterialHandle];
 }
 
-fn makeField(renderer: &mut Renderer, device: &mut Device) Field {
+fn makeField(renderer: &uni Renderer, device: &uni Device) Field {
   let cube = renderer.addMesh(device, &Mesh.cube(1.));
   let ball = renderer.addMesh(device, &Mesh.sphere(1., 24));
   let slab = renderer.addMesh(device, &Mesh.plane(1, 1.));
@@ -184,7 +184,7 @@ fn listOf(things: &List[Thing], field: &Field, pbr: bool) DrawList {
   list
 }
 
-fn fillScene(renderer: &mut Renderer, things: &List[Thing], field: &Field, pbr: bool) List[SceneHandle] {
+fn fillScene(renderer: &uni Renderer, things: &List[Thing], field: &Field, pbr: bool) List[SceneHandle] {
   var handles = List[SceneHandle]();
   handles.push(renderer.addSceneItem(field.slab, if pbr { *field.pbr[0usize] } else { *field.lit[0usize] },
     Mat4.fromTrs(Vec3(0., 0., 0.), Quat.identity(), Vec3(100., 1., 100.)), Color(1., 1., 1., 1.)));
@@ -198,7 +198,7 @@ fn fillScene(renderer: &mut Renderer, things: &List[Thing], field: &Field, pbr: 
   handles
 }
 
-fn fieldChecks(renderer: &mut Renderer, device: &mut Device, color: &Texture, depth: &Texture, readback: &Buffer, pbr: bool,
+fn fieldChecks(renderer: &uni Renderer, device: &uni Device, color: &Texture, depth: &Texture, readback: &Buffer, pbr: bool,
     name: &Array[u8]) {
   let field = makeField(renderer, device);
   let things = makeThings(&field, 160);
@@ -214,13 +214,13 @@ fn fieldChecks(renderer: &mut Renderer, device: &mut Device, color: &Texture, de
   renderer.vis.settings = VisibilitySettings.off();
   let handles = fillScene(renderer, &things, &field, pbr);
   let off = pictureOf(renderer, device, color, depth, readback, &camera, &light, &empty);
-  expectUInt(u64.from(differing(&want, &off, &mut worst)), 0u64, name);
+  expectUInt(u64.from(differing(&want, &off, &uni worst)), 0u64, name);
   expectUInt(u64.from(renderer.instancesDrawn), u64.from(wantInstances), "everything off draws all the instances");
 
   // 2. Culling on, nothing else (levels and ranges have nothing to do)
   renderer.vis.settings = VisibilitySettings();
   let culled = pictureOf(renderer, device, color, depth, readback, &camera, &light, &empty);
-  let n = differing(&want, &culled, &mut worst);
+  let n = differing(&want, &culled, &uni worst);
   eprint <- "measured "; eprintStr(name as &str); eprint <- ": culling draws "; eprint <- u64.from(renderer.instancesDrawn);
   eprint <- " of "; eprint <- u64.from(wantInstances); eprint <- " instances, "; eprint <- u64.from(n); eprint <- " bytes differ\n";
   expectUInt(u64.from(n), 0u64, name);
@@ -232,7 +232,7 @@ fn fieldChecks(renderer: &mut Renderer, device: &mut Device, color: &Texture, de
   var mixed = DrawList();
   mixed.add(field.cube, *field.lit[2usize], Mat4.fromTranslation(Vec3(0., 1., 15.)));
   let withBoth = pictureOf(renderer, device, color, depth, readback, &camera, &light, &mixed);
-  expect(differing(&culled, &withBoth, &mut worst) > 100u32, "a list's item draws beside the scene's");
+  expect(differing(&culled, &withBoth, &uni worst) > 100u32, "a list's item draws beside the scene's");
 
   // 4. A thing moved
   let k = 7usize;
@@ -245,13 +245,13 @@ fn fieldChecks(renderer: &mut Renderer, device: &mut Device, color: &Texture, de
   let wantMoved = pictureOf(renderer, device, color, depth, readback, &camera, &light, &movedList);
   // (the scene still holds the old place until the next draw: first the list's, then the scene's)
   let sceneMoved = pictureOf(renderer, device, color, depth, readback, &camera, &light, &empty);
-  expectUInt(u64.from(differing(&wantMoved, &sceneMoved, &mut worst)), 0u64, "a moved item draws where it was moved");
-  expect(differing(&culled, &sceneMoved, &mut worst) > 50u32, "and the picture did change");
+  expectUInt(u64.from(differing(&wantMoved, &sceneMoved, &uni worst)), 0u64, "a moved item draws where it was moved");
+  expect(differing(&culled, &sceneMoved, &uni worst) > 50u32, "and the picture did change");
   renderer.moveSceneItem(*handles[k + 1usize], Mat4.fromTranslation(Vec3(0., 1., 500.)));
   let gone = pictureOf(renderer, device, color, depth, readback, &camera, &light, &empty);
   moved.set(k, Thing(old.mesh, old.material, Mat4.fromTranslation(Vec3(0., 1., 500.))));
   let wantGone = pictureOf(renderer, device, color, depth, readback, &camera, &light, &listOf(&moved, &field, pbr));
-  expectUInt(u64.from(differing(&wantGone, &gone, &mut worst)), 0u64, "moved out of view: as if drawn there");
+  expectUInt(u64.from(differing(&wantGone, &gone, &uni worst)), 0u64, "moved out of view: as if drawn there");
 
   // 5. Layers: put item 5 on layer 2, and draw with a mask of 1
   renderer.clearScene();
@@ -260,7 +260,7 @@ fn fieldChecks(renderer: &mut Renderer, device: &mut Device, color: &Texture, de
 
 // ---- 3. Instancing ----
 
-fn instancingChecks(renderer: &mut Renderer, device: &mut Device, color: &Texture, depth: &Texture, readback: &Buffer,
+fn instancingChecks(renderer: &uni Renderer, device: &uni Device, color: &Texture, depth: &Texture, readback: &Buffer,
     pbr: bool, name: &Array[u8]) {
   let cube = renderer.addMesh(device, &Mesh.cube(1.));
   let c = Color(0.8, 0.5, 0.2, 1.);
@@ -297,7 +297,7 @@ fn instancingChecks(renderer: &mut Renderer, device: &mut Device, color: &Textur
   let many = pictureOf(renderer, device, color, depth, readback, &camera, &light, &apart);
   expectUInt(u64.from(renderer.drawCalls), 100u64, "100 materials: 100 batches");
   var worst = 0.f;
-  let n = differing(&one, &many, &mut worst);
+  let n = differing(&one, &many, &uni worst);
   expectUInt(u64.from(n), 0u64, name);
   // And as a scene: the same one batch, the same bytes
   var h = List[SceneHandle]();
@@ -309,7 +309,7 @@ fn instancingChecks(renderer: &mut Renderer, device: &mut Device, color: &Textur
   let empty = DrawList();
   let viaScene = pictureOf(renderer, device, color, depth, readback, &camera, &light, &empty);
   expectUInt(u64.from(renderer.drawCalls), 1u64, "a scene's 100 are one draw too");
-  expectUInt(u64.from(differing(&one, &viaScene, &mut worst)), 0u64, "and the same bytes");
+  expectUInt(u64.from(differing(&one, &viaScene, &uni worst)), 0u64, "and the same bytes");
   renderer.clearScene();
 }
 
@@ -329,7 +329,7 @@ fn dark() Light {
   Light.directional(Vec3(0., -1., 0.), Color.gray(0.), Color.gray(0.))
 }
 
-fn shadowChecks(renderer: &mut Renderer, device: &mut Device, color: &Texture, depth: &Texture, readback: &Buffer) {
+fn shadowChecks(renderer: &uni Renderer, device: &uni Device, color: &Texture, depth: &Texture, readback: &Buffer) {
   let ground = renderer.addMesh(device, &Mesh.plane(1, 1.));
   let cube = renderer.addMesh(device, &Mesh.cube(1.));
   let m = Material.plain(Color(0.5, 0.5, 0.5, 1.));
@@ -369,12 +369,12 @@ fn shadowChecks(renderer: &mut Renderer, device: &mut Device, color: &Texture, d
       }
       renderer.vis.settings = VisibilitySettings();
       let got = pictureOf(renderer, device, color, depth, readback, &camera, &sunLight, &empty);
-      expectUInt(u64.from(differing(&wantReal, &got, &mut worst)), 0u64, "a scene's shadows equal a list's, casters from beside the view");
+      expectUInt(u64.from(differing(&wantReal, &got, &uni worst)), 0u64, "a scene's shadows equal a list's, casters from beside the view");
       expectUInt(u64.from(renderer.vis.stats.casterSets), u64.from(renderer.shadow.cascades.count), "each cascade gathered its own casters");
       expect(renderer.vis.stats.casters > 0u32, "and found some");
       renderer.vis.settings.shadowCulling = false;
       let lost = pictureOf(renderer, device, color, depth, readback, &camera, &sunLight, &empty);
-      let n = differing(&wantReal, &lost, &mut worst);
+      let n = differing(&wantReal, &lost, &uni worst);
       eprint <- "measured shadows from beside the view, casters from the view's own set: "; eprint <- u64.from(n); eprint <- " bytes differ\n";
       expect(n > 500u32, "casters taken from what the view sees lose a shadow from beside it");
       tier = tier + 1usize;
@@ -385,7 +385,7 @@ fn shadowChecks(renderer: &mut Renderer, device: &mut Device, color: &Texture, d
   renderer.disableShadows(device);
 }
 
-fn localShadowChecks(renderer: &mut Renderer, device: &mut Device, color: &Texture, depth: &Texture, readback: &Buffer, pointLight: bool) {
+fn localShadowChecks(renderer: &uni Renderer, device: &uni Device, color: &Texture, depth: &Texture, readback: &Buffer, pointLight: bool) {
   let ground = renderer.addMesh(device, &Mesh.plane(1, 1.));
   let cube = renderer.addMesh(device, &Mesh.cube(1.));
   let m = Material.plain(Color(0.5, 0.5, 0.5, 1.));
@@ -417,15 +417,15 @@ fn localShadowChecks(renderer: &mut Renderer, device: &mut Device, color: &Textu
   let want = pictureOf(renderer, device, color, depth, readback, &camera, &light, &list);
   let viaOff = pictureOf(renderer, device, color, depth, readback, &camera, &light, &empty);
   var worst = 0.f;
-  expectUInt(u64.from(differing(&want, &viaOff, &mut worst)), 0u64, "a light's shadows, the scene with everything off");
+  expectUInt(u64.from(differing(&want, &viaOff, &uni worst)), 0u64, "a light's shadows, the scene with everything off");
   expect(renderer.lights.isShadowed(lamp), "the light has a shadow view");
   renderer.vis.settings = VisibilitySettings();
   let got = pictureOf(renderer, device, color, depth, readback, &camera, &light, &empty);
-  expectUInt(u64.from(differing(&want, &got, &mut worst)), 0u64, "a light's shadows from a box beside the view, casters gathered by the face's volume");
+  expectUInt(u64.from(differing(&want, &got, &uni worst)), 0u64, "a light's shadows from a box beside the view, casters gathered by the face's volume");
   expect(renderer.vis.stats.casterSets >= 1u32, "the light's faces gathered their own casters");
   renderer.vis.settings.shadowCulling = false;
   let lost = pictureOf(renderer, device, color, depth, readback, &camera, &light, &empty);
-  expect(differing(&want, &lost, &mut worst) > 300u32, "from the view's own set the shadow is lost");
+  expect(differing(&want, &lost, &uni worst) > 300u32, "from the view's own set the shadow is lost");
   renderer.clearScene();
   renderer.lights.clear();
   let off = LightShadowSettings.off();
@@ -469,7 +469,7 @@ fn frontLight() Light {
 
 // Of the pixels that 'a' and 'b' draw differently: how many 'p' draws as 'a',
 // as 'b', and as neither
-fn classify(a: &List[u8], b: &List[u8], p: &List[u8], ofA: &mut u32, ofB: &mut u32, neither: &mut u32) u32 {
+fn classify(a: &List[u8], b: &List[u8], p: &List[u8], ofA: &uni u32, ofB: &uni u32, neither: &uni u32) u32 {
   var total = 0u32;
   *ofA = 0u32;
   *ofB = 0u32;
@@ -495,7 +495,7 @@ fn classify(a: &List[u8], b: &List[u8], p: &List[u8], ofA: &mut u32, ofB: &mut u
   total
 }
 
-fn levelChecks(renderer: &mut Renderer, device: &mut Device, color: &Texture, depth: &Texture, readback: &Buffer) {
+fn levelChecks(renderer: &uni Renderer, device: &uni Device, color: &Texture, depth: &Texture, readback: &Buffer) {
   let meshA = renderer.addMesh(device, &quad(Vec3(0., 0., 1.)));
   let meshB = renderer.addMesh(device, &quad(Vec3(0.6, 0., 0.8)));
   let m = Material.plain(Color(0.9, 0.9, 0.9, 1.));
@@ -533,7 +533,7 @@ fn levelChecks(renderer: &mut Renderer, device: &mut Device, color: &Texture, de
   var k = 1;
   while k <= 5 {
     let picture = pictureOf(renderer, device, color, depth, readback, &far, &light, &empty);
-    let total = classify(&pictureA, &pictureB, &picture, &mut ofA, &mut ofB, &mut neither);
+    let total = classify(&pictureA, &pictureB, &picture, &uni ofA, &uni ofB, &uni neither);
     let t = f32.from(k) * 0.2;
     let shareA = f32.from(ofA) / f32.from(total);
     let shareB = f32.from(ofB) / f32.from(total);
@@ -551,12 +551,12 @@ fn levelChecks(renderer: &mut Renderer, device: &mut Device, color: &Texture, de
   renderer.vis.settings.crossFade = false;
   drawFrame(renderer, device, color, depth, readback, &near10, &light, &empty);
   let popped = pictureOf(renderer, device, color, depth, readback, &far, &light, &empty);
-  let popTotal = classify(&pictureA, &pictureB, &popped, &mut ofA, &mut ofB, &mut neither);
+  let popTotal = classify(&pictureA, &pictureB, &popped, &uni ofA, &uni ofB, &uni neither);
   expectUInt(u64.from(ofB), u64.from(popTotal), "cross-fade off: the new level alone at once");
   renderer.clearScene();
 }
 
-fn rangeChecks(renderer: &mut Renderer, device: &mut Device, color: &Texture, depth: &Texture, readback: &Buffer) {
+fn rangeChecks(renderer: &uni Renderer, device: &uni Device, color: &Texture, depth: &Texture, readback: &Buffer) {
   let meshA = renderer.addMesh(device, &quad(Vec3(0., 0., 1.)));
   let m = Material.plain(Color(0.9, 0.9, 0.9, 1.));
   let lit = renderer.addMaterial(device, &m);
@@ -587,7 +587,7 @@ fn rangeChecks(renderer: &mut Renderer, device: &mut Device, color: &Texture, de
       blank.push(if i % 4usize == 3usize { 255u8 } else { 0u8 });
       i = i + 1usize;
     }
-    let total = classify(&full, &blank, &got, &mut ofFull, &mut ofBg, &mut neither);
+    let total = classify(&full, &blank, &got, &uni ofFull, &uni ofBg, &uni neither);
     let share = f32.from(ofFull) / f32.from(total);
     eprint <- "measured a range's fade at "; eprint <- dists[k]; eprint <- " away: "; eprint <- share; eprint <- " of "; eprint <- u64.from(total);
     eprint <- " pixels drawn (want "; eprint <- wants[k]; eprint <- "), "; eprint <- u64.from(neither); eprint <- " neither\n";
@@ -601,7 +601,7 @@ fn rangeChecks(renderer: &mut Renderer, device: &mut Device, color: &Texture, de
 
 // ---- 5. Layers ----
 
-fn layerChecks(renderer: &mut Renderer, device: &mut Device, color: &Texture, depth: &Texture, readback: &Buffer) {
+fn layerChecks(renderer: &uni Renderer, device: &uni Device, color: &Texture, depth: &Texture, readback: &Buffer) {
   let cube = renderer.addMesh(device, &Mesh.cube(1.));
   let m = Material.plain(Color(0.9, 0.5, 0.2, 1.));
   let lit = renderer.addMaterial(device, &m);
@@ -637,7 +637,7 @@ fn boxesCamera(x: f32, y: f32) Camera {
   camera
 }
 
-fn occlusionChecks(renderer: &mut Renderer, device: &mut Device, color: &Texture, readback: &Buffer, pbr: bool) {
+fn occlusionChecks(renderer: &uni Renderer, device: &uni Device, color: &Texture, readback: &Buffer, pbr: bool) {
   // A depth buffer the pyramid may sample
   let depthDesc = TextureDescriptor(SIDE, SIDE, TEXTURE_FORMAT_DEPTH32_FLOAT,
     TEXTURE_USAGE_RENDER_ATTACHMENT | TEXTURE_USAGE_TEXTURE_BINDING);
@@ -685,7 +685,7 @@ fn occlusionChecks(renderer: &mut Renderer, device: &mut Device, color: &Texture
   renderer.vis.settings = VisibilitySettings();
   let offA = pictureOf(renderer, device, color, &depth, readback, &cameraA, &light, &empty);
   let offB = pictureOf(renderer, device, color, &depth, readback, &cameraB, &light, &empty);
-  expect(differing(&offA, &offB, &mut worst) > 1000u32, "(the two cameras see different pictures)");
+  expect(differing(&offA, &offB, &uni worst) > 1000u32, "(the two cameras see different pictures)");
   renderer.vis.settings.occlusion = true;
   renderer.vis.settings.occlusionStats = true;
 
@@ -694,19 +694,19 @@ fn occlusionChecks(renderer: &mut Renderer, device: &mut Device, color: &Texture
   renderer.hiz[0usize].readStats();
   expectUInt(u64.from(renderer.hiz[0usize].candidateCount), 9u64, "nine candidates: every box but the wall");
   expectUInt(u64.from(renderer.hiz[0usize].passed0), 9u64, "the first frame has no pyramid: all nine pass the first test");
-  expectUInt(u64.from(differing(&offA, &on1, &mut worst)), 0u64, "and draw the picture occlusion off draws");
+  expectUInt(u64.from(differing(&offA, &on1, &uni worst)), 0u64, "and draw the picture occlusion off draws");
   // Frame 2: the pyramid of frame 1 hides the box behind the wall and the row
   let on2 = pictureOf(renderer, device, color, &depth, readback, &cameraA, &light, &empty);
   renderer.hiz[0usize].readStats();
   eprint <- "measured occlusion, second frame: "; eprint <- u64.from(renderer.hiz[0usize].passed0); eprint <- " pass the first test, ";
   eprint <- u64.from(renderer.hiz[0usize].passed1); eprint <- " the retest, of 9\n";
-  expectUInt(u64.from(differing(&offA, &on2, &mut worst)), 0u64, "the picture is the one occlusion off draws, the hidden ones culled");
+  expectUInt(u64.from(differing(&offA, &on2, &uni worst)), 0u64, "the picture is the one occlusion off draws, the hidden ones culled");
   expect(renderer.hiz[0usize].passed0 + renderer.hiz[0usize].passed1 <= 5u32, "at most the front, the peeking and the beside box (and not the hidden box or the row) are drawn");
   expect(renderer.hiz[0usize].passed0 >= 3u32, "the front, the peeking and the beside box pass the first test");
   expect(renderer.hiz[0usize].passed0 + renderer.hiz[0usize].passed1 >= 3u32, "none of the visible ones is lost");
   // A third frame, the same
   let on3 = pictureOf(renderer, device, color, &depth, readback, &cameraA, &light, &empty);
-  expectUInt(u64.from(differing(&offA, &on3, &mut worst)), 0u64, "a third frame draws the same");
+  expectUInt(u64.from(differing(&offA, &on3, &uni worst)), 0u64, "a third frame draws the same");
 
   // The camera moves up over the wall: the box it hid is in view. The old
   // pyramid hides it in the first test; the retest after the new depth finds it
@@ -714,11 +714,11 @@ fn occlusionChecks(renderer: &mut Renderer, device: &mut Device, color: &Texture
   renderer.hiz[0usize].readStats();
   eprint <- "measured occlusion, camera moved: "; eprint <- u64.from(renderer.hiz[0usize].passed0); eprint <- " pass the first test, ";
   eprint <- u64.from(renderer.hiz[0usize].passed1); eprint <- " the retest\n";
-  expectUInt(u64.from(differing(&offB, &moved, &mut worst)), 0u64, "false negatives are retested: the camera moved and the picture is the one occlusion off draws");
+  expectUInt(u64.from(differing(&offB, &moved, &uni worst)), 0u64, "false negatives are retested: the camera moved and the picture is the one occlusion off draws");
   expect(renderer.hiz[0usize].passed1 >= 1u32, "the box the old pyramid hid is drawn by the second draw");
   // And the next frame has the new pyramid
   let moved2 = pictureOf(renderer, device, color, &depth, readback, &cameraB, &light, &empty);
-  expectUInt(u64.from(differing(&offB, &moved2, &mut worst)), 0u64, "and the one after");
+  expectUInt(u64.from(differing(&offB, &moved2, &uni worst)), 0u64, "and the one after");
 
   // A box moved behind the wall is culled; moved out again, it is back
   renderer.moveSceneItem(front, Mat4.fromTranslation(Vec3(0., 0., -3.)));
@@ -728,13 +728,13 @@ fn occlusionChecks(renderer: &mut Renderer, device: &mut Device, color: &Texture
   expect(renderer.hiz[0usize].passed0 + renderer.hiz[0usize].passed1 <= 4u32, "a box moved behind the wall is culled too");
   renderer.vis.settings.occlusion = false;
   let hiddenOff = pictureOf(renderer, device, color, &depth, readback, &cameraA, &light, &empty);
-  expectUInt(u64.from(differing(&hiddenOff, &hiddenFront, &mut worst)), 0u64, "and the picture is unchanged");
+  expectUInt(u64.from(differing(&hiddenOff, &hiddenFront, &uni worst)), 0u64, "and the picture is unchanged");
   renderer.clearScene();
 }
 
 // ---- 11. Grouping by hash equals sorting ----
 
-fn groupingChecks(renderer: &mut Renderer, device: &mut Device, color: &Texture, depth: &Texture, readback: &Buffer) {
+fn groupingChecks(renderer: &uni Renderer, device: &uni Device, color: &Texture, depth: &Texture, readback: &Buffer) {
   let cube = renderer.addMesh(device, &Mesh.cube(1.));
   let ball = renderer.addMesh(device, &Mesh.sphere(1., 8));
   var materials = List[MaterialHandle]();
@@ -764,7 +764,7 @@ fn groupingChecks(renderer: &mut Renderer, device: &mut Device, color: &Texture,
   renderer.bucketMin = 2048usize;
   let grouped = pictureOf(renderer, device, color, depth, readback, &camera, &light, &list);
   var worst = 0.f;
-  expectUInt(u64.from(differing(&sorted, &grouped, &mut worst)), 0u64, "3,000 items grouped by hash draw the picture sorting draws");
+  expectUInt(u64.from(differing(&sorted, &grouped, &uni worst)), 0u64, "3,000 items grouped by hash draw the picture sorting draws");
   expectUInt(u64.from(renderer.drawCalls), u64.from(sortedDraws), "in the same draws");
   expect(renderer.instancesDrawn == 3000u32 && sortedDraws == 6u32, "six batches of 3,000 instances");
 }
@@ -789,23 +789,23 @@ fn main() i32 {
   let depthDesc = TextureDescriptor(SIDE, SIDE, TEXTURE_FORMAT_DEPTH32_FLOAT, TEXTURE_USAGE_RENDER_ATTACHMENT);
   var depth = device.createTexture(&depthDesc);
   var readback = device.createBuffer(262144u64, BUFFER_USAGE_MAP_READ | BUFFER_USAGE_COPY_DST);
-  var renderer = Renderer.create(&mut device, TEXTURE_FORMAT_RGBA8_UNORM, TEXTURE_FORMAT_DEPTH32_FLOAT);
+  var renderer = Renderer.create(&uni device, TEXTURE_FORMAT_RGBA8_UNORM, TEXTURE_FORMAT_DEPTH32_FLOAT);
   require(renderer.isValid(), "a renderer");
 
-  fieldChecks(&mut renderer, &mut device, &color, &depth, &readback, false, "the scene with everything off equals the list (lit)");
-  fieldChecks(&mut renderer, &mut device, &color, &depth, &readback, true, "the scene with everything off equals the list (physically based)");
-  instancingChecks(&mut renderer, &mut device, &color, &depth, &readback, false, "instanced equals individual draws (lit)");
-  instancingChecks(&mut renderer, &mut device, &color, &depth, &readback, true, "instanced equals individual draws (physically based)");
+  fieldChecks(&uni renderer, &uni device, &color, &depth, &readback, false, "the scene with everything off equals the list (lit)");
+  fieldChecks(&uni renderer, &uni device, &color, &depth, &readback, true, "the scene with everything off equals the list (physically based)");
+  instancingChecks(&uni renderer, &uni device, &color, &depth, &readback, false, "instanced equals individual draws (lit)");
+  instancingChecks(&uni renderer, &uni device, &color, &depth, &readback, true, "instanced equals individual draws (physically based)");
 
-  occlusionChecks(&mut renderer, &mut device, &color, &readback, false);
-  occlusionChecks(&mut renderer, &mut device, &color, &readback, true);
-  groupingChecks(&mut renderer, &mut device, &color, &depth, &readback);
-  levelChecks(&mut renderer, &mut device, &color, &depth, &readback);
-  rangeChecks(&mut renderer, &mut device, &color, &depth, &readback);
-  layerChecks(&mut renderer, &mut device, &color, &depth, &readback);
-  shadowChecks(&mut renderer, &mut device, &color, &depth, &readback);
-  localShadowChecks(&mut renderer, &mut device, &color, &depth, &readback, true);
-  localShadowChecks(&mut renderer, &mut device, &color, &depth, &readback, false);
+  occlusionChecks(&uni renderer, &uni device, &color, &readback, false);
+  occlusionChecks(&uni renderer, &uni device, &color, &readback, true);
+  groupingChecks(&uni renderer, &uni device, &color, &depth, &readback);
+  levelChecks(&uni renderer, &uni device, &color, &depth, &readback);
+  rangeChecks(&uni renderer, &uni device, &color, &depth, &readback);
+  layerChecks(&uni renderer, &uni device, &color, &depth, &readback);
+  shadowChecks(&uni renderer, &uni device, &color, &depth, &readback);
+  localShadowChecks(&uni renderer, &uni device, &color, &depth, &readback, true);
+  localShadowChecks(&uni renderer, &uni device, &color, &depth, &readback, false);
 
   device.waitIdle();
   eprint <- "measured validation messages: ";eprint <- u64.from(validationMessages()); eprint <- "\n";

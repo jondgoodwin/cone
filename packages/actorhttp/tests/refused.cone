@@ -155,9 +155,9 @@ actor Acceptor {
   pub async fn open(self, cfg: ServerConfig, ports: Sender[u16]) {
     let r = await actorhttp.listen(SocketAddr.localhost(0u16), cfg);
     var res = r;
-    match &mut res {
-      case var &mut Ok(ok) {server <-> *ok;}
-      case let &mut Err(e) {printStr("listen failed\n"); libc.exit(1i32);}
+    match &uni res {
+      case var &uni Ok(ok) {server <-> *ok;}
+      case let &uni Err(e) {printStr("listen failed\n"); libc.exit(1i32);}
     }
     ports.send(server.port());
   }
@@ -227,8 +227,8 @@ fn bigText(n: usize) String {
   b
 }
 
-fn takeU(rx: &mut Receiver[u64]) u64 {rx.recvTimeout(Duration.fromSeconds(20i64)) || 999u64}
-fn takeS(rx: &mut Receiver[String]) String {rx.recvTimeout(Duration.fromSeconds(20i64)) || String.from("(timeout)")}
+fn takeU(rx: &uni Receiver[u64]) u64 {rx.recvTimeout(Duration.fromSeconds(20i64)) || 999u64}
+fn takeS(rx: &uni Receiver[String]) String {rx.recvTimeout(Duration.fromSeconds(20i64)) || String.from("(timeout)")}
 
 fn main() i32 {
   initAll();
@@ -251,24 +251,24 @@ fn main() i32 {
 
   // A request served, its connection kept alive
   f.get(url(port, "/hello"), otx.clone());
-  expectStr(takeS(&mut orx).view(), "ok 200 5", "a request is served");
+  expectStr(takeS(&uni orx).view(), "ok 200 5", "a request is served");
   let lent0 = settledLent();
 
   // a streamed piece the program supplies, while the pool is taken: taken as it is, nothing to refuse
   f.get(url(port, "/pump"), otx.clone());
-  expectUInt(takeU(&mut rrx), 10u64, "the handler started its streamed response");
+  expectUInt(takeU(&uni rrx), 10u64, "the handler started its streamed response");
   {
     let h = hoard();
     go.store(1u64);
-    expectUInt(takeU(&mut rrx), 1u64, "the streamed piece was taken (no buffer made, none refused)");
+    expectUInt(takeU(&uni rrx), 1u64, "the streamed piece was taken (no buffer made, none refused)");
   }
   go.store(0u64);
-  let pumped = takeS(&mut orx);
+  let pumped = takeS(&uni orx);
   expect(pumped.view() != "(timeout)", "the client's fetch of it ended, it did not hang");
 
   // A new request is served once the pool has room again
   f.get(url(port, "/hello"), otx.clone());
-  expectStr(takeS(&mut orx).view(), "ok 200 5", "after the shortage a request is served");
+  expectStr(takeS(&uni orx).view(), "ok 200 5", "after the shortage a request is served");
   expectUInt(settledLent(), lent0, "after the shortage the pool's lent count is what it was");
   // the server is closed, so the serve loop's wait for a next request ends (it was the 2 awaited operations left pending)
   acceptor.stop();

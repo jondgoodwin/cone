@@ -86,29 +86,29 @@ fn roots() tls.Verifier {tls.Verifier.roots(readText("ca.pem").view())}
 // Move what each side has to send to the other until neither has any;
 // the OS's verifier, when asked for, is run here. Plaintext read on each
 // side is appended to its string
-fn pump(c: &mut tls.Session, s: &mut tls.Session, cin: &mut String, sin: &mut String) {
+fn pump(c: &uni tls.Session, s: &uni tls.Session, cin: &uni String, sin: &uni String) {
   var buf = Array[u8, 20000]() <- fill 0u8;
   var moved = true;
   while moved {
     moved = false;
     if c.wantsVerify() {c.verifyNow();}
     while c.pending() > 0usize {
-      let n = c.transmit(&mut buf[0usize ..< 20000usize]);
+      let n = c.transmit(&uni buf[0usize ..< 20000usize]);
       s.feed(&buf[0usize ..< n]);
       moved = true;
     }
     while s.pending() > 0usize {
-      let n = s.transmit(&mut buf[0usize ..< 20000usize]);
+      let n = s.transmit(&uni buf[0usize ..< 20000usize]);
       c.feed(&buf[0usize ..< n]);
       moved = true;
     }
     while c.canRead() {
-      let n = c.read(&mut buf[0usize ..< 20000usize]);
+      let n = c.read(&uni buf[0usize ..< 20000usize]);
       if n == 0usize {break;}
       cin.appendBytes(&buf[0usize ..< n]);
     }
     while s.canRead() {
-      let n = s.read(&mut buf[0usize ..< 20000usize]);
+      let n = s.read(&uni buf[0usize ..< 20000usize]);
       if n == 0usize {break;}
       sin.appendBytes(&buf[0usize ..< n]);
     }
@@ -131,7 +131,7 @@ fn driveMany(d: Driving) u32 {
   while k < 100u32 {
     var c = d.cl.session("localhost");
     var s = d.srv.session();
-    pump(&mut c, &mut s, &mut cin, &mut sin);
+    pump(&uni c, &uni s, &uni cin, &uni sin);
     if c.isOpen() && c.info().resumed {resumed = resumed + 1u32;}
     k = k + 1u32;
   }
@@ -147,16 +147,16 @@ fn kindName(s: &tls.Session) String {
 }
 
 // A handshake that must fail: the client's error kind, and the server's
-fn refused(label: &str, c: &mut tls.Session, s: &mut tls.Session, want: tls.TlsErrorKind) {
+fn refused(label: &str, c: &uni tls.Session, s: &uni tls.Session, want: tls.TlsErrorKind) {
   refusedShowing(label, c, s, want, true);
 }
 
 // The same, the error's words printed only when 'show' (the OS's verifier has
 // its own words on each system: Windows' text, OpenSSL's)
-fn refusedShowing(label: &str, c: &mut tls.Session, s: &mut tls.Session, want: tls.TlsErrorKind, show: bool) {
+fn refusedShowing(label: &str, c: &uni tls.Session, s: &uni tls.Session, want: tls.TlsErrorKind, show: bool) {
   var a = String();
   var b = String();
-  pump(c, s, &mut a, &mut b);
+  pump(c, s, &uni a, &uni b);
   printStr(label);
   printStr(": client ");
   printStr(kindName(c).view());
@@ -190,7 +190,7 @@ fn main() i32 {
   var s = srv.session();
   var cin = String();
   var sin = String();
-  pump(&mut c, &mut s, &mut cin, &mut sin);
+  pump(&uni c, &uni s, &uni cin, &uni sin);
   require(c.isOpen() && s.isOpen(), "the handshake is done on both sides");
   expect(c.pollEvent() == tls.SessionEvent.HandshakeDone, "the client hears HandshakeDone");
   expect(c.pollEvent() == tls.SessionEvent.Nothing, "once");
@@ -210,7 +210,7 @@ fn main() i32 {
   expectStr(s.info().alpn.view(), "http/1.1", "the server says so too");
   expect(!ci.resumed, "a first session is not resumed");
   expectUInt(u64.from(c.write("GET / HTTP/1.1\r\n\r\n")), 18u64, "the client writes");
-  pump(&mut c, &mut s, &mut cin, &mut sin);
+  pump(&uni c, &uni s, &uni cin, &uni sin);
   expectStr(sin.view(), "GET / HTTP/1.1\r\n\r\n", "the server reads it");
   // A body of 200,000 bytes: thirteen records
   var body = String();
@@ -220,19 +220,19 @@ fn main() i32 {
     k = k + 1u32;
   }
   expectUInt(u64.from(s.write(body.view())), 200000u64, "the server writes the body whole");
-  pump(&mut c, &mut s, &mut cin, &mut sin);
+  pump(&uni c, &uni s, &uni cin, &uni sin);
   expectUInt(u64.from(cin.len()), 200000u64, "the client reads every byte");
   expect(cin.view() == body.view(), "the bytes are the same");
 
   // close_notify, both ways
   let before = tls.stats();
   c.close();
-  pump(&mut c, &mut s, &mut cin, &mut sin);
+  pump(&uni c, &uni s, &uni cin, &uni sin);
   expect(s.peerEnded(), "the server sees the client's close_notify");
   expect(s.info().closeNotify && !s.info().truncated, "...as close_notify, not a cut");
   expect(s.pollEvent() == tls.SessionEvent.PeerClosed, "the server hears PeerClosed");
   s.close();
-  pump(&mut c, &mut s, &mut cin, &mut sin);
+  pump(&uni c, &uni s, &uni cin, &uni sin);
   expect(c.peerEnded() && c.info().closeNotify, "the client sees the server's");
   let after = tls.stats();
   expectUInt(after.closeNotifySent - before.closeNotifySent, 2u64, "two close_notify sent");
@@ -246,7 +246,7 @@ fn main() i32 {
   c = cl.session("localhost");
   expectUInt(u64.from(cl.cachedSessions()), 1u64, "the new session took one: a ticket is used once");
   s = srv.session();
-  pump(&mut c, &mut s, &mut cin, &mut sin);
+  pump(&uni c, &uni s, &uni cin, &uni sin);
   require(c.isOpen(), "the second handshake is done");
   expect(c.info().resumed, "the second session is resumed");
   expect(s.info().resumed, "the server says so too");
@@ -258,7 +258,7 @@ fn main() i32 {
   let cc = client(roots());
   var c1 = cc.session("localhost");
   var s1 = srv.session();
-  pump(&mut c1, &mut s1, &mut cin, &mut sin);
+  pump(&uni c1, &uni s1, &uni cin, &uni sin);
   require(c1.isOpen() && !c1.info().resumed, "at once: the first, a full handshake");
   expectUInt(u64.from(cc.cachedSessions()), 2u64, "at once: the first, still open, has given two tickets");
   var c2 = cc.session("localhost");
@@ -268,9 +268,9 @@ fn main() i32 {
   var s2 = srv.session();
   var s3 = srv.session();
   var s4 = srv.session();
-  pump(&mut c2, &mut s2, &mut cin, &mut sin);
-  pump(&mut c3, &mut s3, &mut cin, &mut sin);
-  pump(&mut c4, &mut s4, &mut cin, &mut sin);
+  pump(&uni c2, &uni s2, &uni cin, &uni sin);
+  pump(&uni c3, &uni s3, &uni cin, &uni sin);
+  pump(&uni c4, &uni s4, &uni cin, &uni sin);
   require(c2.isOpen() && c3.isOpen() && c4.isOpen(), "at once: three more handshakes");
   expect(c1.isOpen(), "at once: the first is still open");
   expect(c2.info().resumed && s2.info().resumed, "at once: the second resumes, the first still open");
@@ -290,11 +290,11 @@ fn main() i32 {
   var g3 = srv.session();
   var g4 = srv.session();
   var g5 = srv.session();
-  pump(&mut f1, &mut g1, &mut cin, &mut sin);
-  pump(&mut f2, &mut g2, &mut cin, &mut sin);
-  pump(&mut f3, &mut g3, &mut cin, &mut sin);
-  pump(&mut f4, &mut g4, &mut cin, &mut sin);
-  pump(&mut f5, &mut g5, &mut cin, &mut sin);
+  pump(&uni f1, &uni g1, &uni cin, &uni sin);
+  pump(&uni f2, &uni g2, &uni cin, &uni sin);
+  pump(&uni f3, &uni g3, &uni cin, &uni sin);
+  pump(&uni f4, &uni g4, &uni cin, &uni sin);
+  pump(&uni f5, &uni g5, &uni cin, &uni sin);
   expect(f5.isOpen() && !f5.info().resumed, "five full handshakes at once");
   expectUInt(u64.from(cx.cachedSessions()), 8u64, "ten tickets for one server: eight kept");
   expectUInt(u64.from(cx.cachedSessions()) + u64.from(cc.cachedSessions()), 12u64, "...in its own context");
@@ -302,10 +302,10 @@ fn main() i32 {
   // A stream that ends without close_notify
   s.write("last words");
   cin = String();
-  pump(&mut c, &mut s, &mut cin, &mut sin);
+  pump(&uni c, &uni s, &uni cin, &uni sin);
   c.feedEnd();
   var x = String();
-  pump(&mut c, &mut s, &mut x, &mut sin);
+  pump(&uni c, &uni s, &uni x, &uni sin);
   expectStr(cin.view(), "last words", "what came before the end is read");
   expect(c.peerEnded() && c.info().truncated && !c.info().closeNotify, "the end with no close_notify is truncated");
 
@@ -316,7 +316,7 @@ fn main() i32 {
   let cl12 = clientWith(c12cfg);
   c = cl12.session("localhost");
   s = srv.session();
-  pump(&mut c, &mut s, &mut cin, &mut sin);
+  pump(&uni c, &uni s, &uni cin, &uni sin);
   require(c.isOpen(), "a TLS 1.2 handshake");
   expect(c.info().version == tls.TlsVersion.Tls12, "TLS 1.2");
   expectStr(c.info().versionName.view(), "TLSv1.2", "named TLSv1.2");
@@ -327,15 +327,15 @@ fn main() i32 {
   var d2 = cl12.session("localhost");
   var e1 = srv.session();
   var e2 = srv.session();
-  pump(&mut d1, &mut e1, &mut cin, &mut sin);
-  pump(&mut d2, &mut e2, &mut cin, &mut sin);
+  pump(&uni d1, &uni e1, &uni cin, &uni sin);
+  pump(&uni d2, &uni e2, &uni cin, &uni sin);
   expect(d1.isOpen() && d1.info().resumed && e1.info().resumed, "TLS 1.2: a second connection resumes, the first open");
   expect(d2.isOpen() && d2.info().resumed && e2.info().resumed, "TLS 1.2: and a third, at once: the session is used again");
   expectUInt(u64.from(cl12.cachedSessions()), 1u64, "TLS 1.2: one session kept for the server");
   c = cl12.session("never.example");
   c = cl12.session("localhost");
   s = srv.session();
-  pump(&mut c, &mut s, &mut cin, &mut sin);
+  pump(&uni c, &uni s, &uni cin, &uni sin);
   expect(c.isOpen() && c.info().resumed, "a TLS 1.2 session is resumed");
 
   // Threads: four drive TLS 1.3 sessions from one client context at once,
@@ -359,46 +359,46 @@ fn main() i32 {
   // A name the certificate does not hold
   c = cl.session("wrong.example");
   s = srv.session();
-  refused("wrong name", &mut c, &mut s, tls.TlsErrorKind.CertNameMismatch);
+  refused("wrong name", &uni c, &uni s, tls.TlsErrorKind.CertNameMismatch);
   // An address it does hold, and one it does not
   c = cl.session("127.0.0.1");
   s = srv.session();
-  pump(&mut c, &mut s, &mut cin, &mut sin);
+  pump(&uni c, &uni s, &uni cin, &uni sin);
   expect(c.isOpen(), "127.0.0.1 is in the certificate");
   c = cl.session("127.0.0.2");
   s = srv.session();
-  refused("wrong address", &mut c, &mut s, tls.TlsErrorKind.CertNameMismatch);
+  refused("wrong address", &uni c, &uni s, tls.TlsErrorKind.CertNameMismatch);
 
   // An expired certificate, and one under a root the client is not given
   let expired = server("expired.pem", "expired.key");
   c = cl.session("localhost");
   s = expired.session();
-  refused("expired", &mut c, &mut s, tls.TlsErrorKind.CertExpired);
+  refused("expired", &uni c, &uni s, tls.TlsErrorKind.CertExpired);
   let untrusted = server("untrusted.pem", "untrusted.key");
   c = cl.session("localhost");
   s = untrusted.session();
-  refused("untrusted", &mut c, &mut s, tls.TlsErrorKind.CertUntrusted);
+  refused("untrusted", &uni c, &uni s, tls.TlsErrorKind.CertUntrusted);
 
   // Pinning: the server's key; another key; the right key under a wrong name
   let pin = readText("server.pin");
   let pinned = client(tls.Verifier.pinnedSha256(pin.view()));
   c = pinned.session("localhost");
   s = srv.session();
-  pump(&mut c, &mut s, &mut cin, &mut sin);
+  pump(&uni c, &uni s, &uni cin, &uni sin);
   expect(c.isOpen(), "the pinned key is accepted");
   expect(c.info().verifiedBy == tls.VerifyKind.Pinned, "verified by its pin");
   c = pinned.session("anything.example");
   s = srv.session();
-  pump(&mut c, &mut s, &mut cin, &mut sin);
+  pump(&uni c, &uni s, &uni cin, &uni sin);
   expect(c.isOpen(), "a pin does not check the name");
   c = pinned.session("localhost");
   s = untrusted.session();
-  refused("another key", &mut c, &mut s, tls.TlsErrorKind.CertUntrusted);
+  refused("another key", &uni c, &uni s, tls.TlsErrorKind.CertUntrusted);
   let twoPins = client(tls.Verifier.pinnedSha256(
     "0000000000000000000000000000000000000000000000000000000000000000, 1aedc52c31f02d0dcefa5f639a8f7b5770d49c47b6f76a9214a93eeeead9360e"));
   c = twoPins.session("localhost");
   s = srv.session();
-  pump(&mut c, &mut s, &mut cin, &mut sin);
+  pump(&uni c, &uni s, &uni cin, &uni sin);
   expect(c.isOpen(), "the second of two pins is accepted");
 
   // The OS's verifier, offline: the test root is no root of the machine's
@@ -409,14 +409,14 @@ fn main() i32 {
   var b = String();
   // Run by hand, to see the handshake stop for it
   var buf = Array[u8, 20000]() <- fill 0u8;
-  var n = c.transmit(&mut buf[0usize ..< 20000usize]);
+  var n = c.transmit(&uni buf[0usize ..< 20000usize]);
   s.feed(&buf[0usize ..< n]);
-  n = s.transmit(&mut buf[0usize ..< 20000usize]);
+  n = s.transmit(&uni buf[0usize ..< 20000usize]);
   c.feed(&buf[0usize ..< n]);
   expect(c.wantsVerify(), "the handshake waits for the OS's verifier");
   expect(c.pollEvent() == tls.SessionEvent.VerifyNeeded, "and says so");
   expect(c.isHandshaking() && !c.isOpen(), "still handshaking");
-  refusedShowing("the OS's verifier, offline", &mut c, &mut s, tls.TlsErrorKind.CertUntrusted, false);
+  refusedShowing("the OS's verifier, offline", &uni c, &uni s, tls.TlsErrorKind.CertUntrusted, false);
   // The platform's own number: CERT_E_UNTRUSTEDROOT; on Linux OpenSSL's
   // X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY
   expectUInt(u64.from(c.error().osError), #if #os == .windows {0x800B0109u64} #else {20u64}, "the platform's own number");
@@ -438,7 +438,7 @@ fn main() i32 {
   let srv12 = serverWith(s12cfg);
   c = cl13.session("localhost");
   s = srv12.session();
-  refused("versions", &mut c, &mut s, tls.TlsErrorKind.ProtocolVersion);
+  refused("versions", &uni c, &uni s, tls.TlsErrorKind.ProtocolVersion);
 
   // No application protocol both speak
   var h2 = tls.ClientConfig.make();
@@ -448,14 +448,14 @@ fn main() i32 {
   let clh2 = clientWith(h2);
   c = clh2.session("localhost");
   s = srv.session();
-  refused("ALPN", &mut c, &mut s, tls.TlsErrorKind.NoAlpnMatch);
+  refused("ALPN", &uni c, &uni s, tls.TlsErrorKind.NoAlpnMatch);
   expect(s.isFailed() && s.error().kind == tls.TlsErrorKind.NoAlpnMatch, "the server refused it");
 
   // Nothing checked: development only
   let anyone = client(tls.Verifier.insecureDevelopmentOnly());
   c = anyone.session("wrong.example");
   s = untrusted.session();
-  pump(&mut c, &mut s, &mut cin, &mut sin);
+  pump(&uni c, &uni s, &uni cin, &uni sin);
   expect(c.isOpen(), "the insecure verifier accepts anything");
 
   // Garbage where the server's hello should be
