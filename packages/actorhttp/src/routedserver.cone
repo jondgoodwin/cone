@@ -532,6 +532,9 @@ pub actor ConnActor is ExchangeHost {
       if ended {break;}
       let now = Instant.now();
       sc.handleTimeout(now);
+      // requests past their time limit: answered 408 or cut off
+      hx.expire(&mut sc, selfactor, now);
+      if hx.cut && writing {sock.cancelWrite();}
       // a write the peer has not taken within bodyTimeout: the peer does not read, so the connection is let go
       // (its socket, its maxConnections slot and the bytes held for it) rather than kept for as long as it likes
       if writing && now >= writeBy {
@@ -684,6 +687,7 @@ pub actor ConnActor is ExchangeHost {
         hx.drainHeld(&mut sc);
       }
     }
+    if !writing {hx.settled();}
     if !closing && !reading && sc.readRoom() >= sc.recvSize() {
       reading = true;
       selfactor.readOnce();
@@ -702,9 +706,25 @@ pub actor ConnActor is ExchangeHost {
   }
 
   fn setTimer(self) {
-    match sc.pollTimeout() {
-      case let Some(t) {tm.set(if writing && writeBy < t {writeBy} else {t});}
-      else {if writing {tm.set(writeBy);} else {tm.clear();}}
+    var at = sc.pollTimeout();
+    if writing {
+      match at {
+        case let Some(t) {if writeBy < t {at = Some[Instant](writeBy);}}
+        else {at = Some[Instant](writeBy);}
+      }
+    }
+    match hx.nextDeadline() {
+      case let Some(d) {
+        match at {
+          case let Some(t) {if d < t {at = Some[Instant](d);}}
+          else {at = Some[Instant](d);}
+        }
+      }
+      else {}
+    }
+    match at {
+      case let Some(t) {tm.set(t);}
+      else {tm.clear();}
     }
   }
 
@@ -862,6 +882,11 @@ pub actor ConnActor is ExchangeHost {
 
   pub async fn xBodyDrop(self, stream: u32, rid: u64) {
     hx.xBodyDrop(&mut sc, selfactor, stream, rid);
+    self.turn();
+  }
+
+  pub async fn xBodyDrain(self, stream: u32, rid: u64, rp: actors.ReplyOf[bool]) {
+    hx.xBodyDrain(&mut sc, selfactor, stream, rid, rp);
     self.turn();
   }
 
