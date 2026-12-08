@@ -584,7 +584,7 @@ import collections use List, String;
 import iobuf use IoBuf, Chain;
 import time use Instant, Duration;
 import ioerror use IoErrorKind;
-import iocore use connectRefuseFast, Op, OpCore, OpRec, OpPool, Handle, SocketAddr, KeepAlive, IoError, CancelGroup, Access, Outcome, Lane, WorkFn, FileStat, forever, resolveOp, resolveWork, addressesIn, statOp, fileStatIn, answerError, Shared, issueDone, issuePending, issueStarted, issueNot, DatagramBatch, OpId, holdsOp, noSuchHandleCode, noMemoryCode, refusedCode, Cause, startDirect, takeBackDirect, answerEarlyDirect, setDirectHook, startDirectFile, directDone, directLate, directEarly, callerListen, callerBindUdp, callerOpenFile, callerAdoptChild, callerAdoptPipe, madeHandle;
+import iocore use connectRefuseFast, Op, OpCore, OpRec, OpPool, Handle, SocketAddr, KeepAlive, IoError, CancelGroup, Access, Outcome, Lane, WorkFn, FileStat, forever, resolveOp, resolveWork, addressesIn, statOp, fileStatIn, answerError, Shared, issueDone, issuePending, issueStarted, issueNot, DatagramBatch, OpId, holdsOp, noSuchHandleCode, noMemoryCode, refusedCode, Cause, startDirect, takeBackDirect, answerEarlyDirect, setDirectHook, startDirectFile, directDone, directLate, directEarly, callerListen, callerBindUdp, callerOpenFile, callerAdoptChild, callerAdoptPipe, madeHandle, onWriteSide, watchSide, watchRecord;
 import path use Path;
 import process;
 import actors;
@@ -950,7 +950,7 @@ fn connectHere(rp: *OpRec[Ask]) bool {
     return true;
   }
   if got == issuePending {
-    udpWatch(reg, core, id, h);
+    udpWatch(reg, core, id, h, true);
     return true;
   }
   udpEnded(rp);
@@ -967,6 +967,7 @@ fn waitHere(rp: *OpRec[Ask]) bool {
   let reg = udpGroupOf(r);
   let id = r.id();
   let h = r.handle;
+  let write = onWriteSide(r.kind);     // read now: nothing of the record is touched once it is listed
   (*rp).ask.udp = true;
   udpWaiting.add(1u64);
   actors.workerPortWaits(true);
@@ -979,7 +980,7 @@ fn waitHere(rp: *OpRec[Ask]) bool {
     return true;
   }
   if got == issuePending {
-    udpWatch(reg, core, id, h);
+    udpWatch(reg, core, id, h, write);
     return true;
   }
   udpEnded(rp);
@@ -997,6 +998,7 @@ fn startedHere(rp: *OpRec[Ask]) {
   let reg = udpGroupOf(r);
   let id = r.id();
   let h = r.handle;
+  let write = onWriteSide(r.kind);
   (*rp).ask.udp = true;
   udpWaiting.add(1u64);
   actors.workerPortWaits(true);
@@ -1011,7 +1013,7 @@ fn startedHere(rp: *OpRec[Ask]) {
     }
     return;
   }
-  udpWatch(reg, core, id, h);
+  udpWatch(reg, core, id, h, write);
 }
 
 // A read with no buffer (opRecvAny) on a socket of the worker port (TCP ON THE WORKER PORT below), started on
@@ -1452,25 +1454,65 @@ fn udpGroupOf(r: &mut OpCore) Option[CancelGroup] {
   r.group
 }
 
-// The record's group told when it is cancelled or ends by its deadline (cancelgroups' watch, in the group
-// and every ancestor): a cancel that came before the registration is seen here
-fn udpWatch(reg: Option[CancelGroup], core: *OpCore, id: OpId, h: Handle) {
+// The record's group told when it is cancelled or ends by its deadline (the group and every ancestor): a cancel
+// that came before the registration is seen here. A socket's wait is not registered by itself (iocore, CANCEL
+// WATCHES): its handle's side is, once for the group that waits on it, so a connection's reads after its first
+// take no lock of the group's and add no entry, however many connections the group has. A record is watched by
+// itself only when others wait on its side under another group
+fn udpWatch(reg: Option[CancelGroup], core: *OpCore, id: OpId, h: Handle, write: bool) {
   match reg {
     case let Some(g) {
-      let w = UdpWake(core as usize, id, h);
-      g.watch(watchKey(watchKindUdp, id), &w);
+      #if #defined("MUT_NO_WATCH") {} #else {
+        let how, number = sharedNow().claimWatch(h, write, g.id(), core, id);
+        if how == watchSide {
+          let w = SideWake(h, write, number);
+          g.watchHereUp(&w);
+        } else if how == watchRecord {
+          let w = UdpWake(core as usize, id, h);
+          g.watchHereUp(&w);
+        }
+      }
       if g.isCancelled() {
-        w.signal();
+        endCancelledSide(h, write);
       }
     }
     else {}
   }
 }
 
-// A waiting record's Wakeup in its group: on the cancelling thread, under the group's lock, the record
-// is ended (iocore's endWaiting: Linux, answered here; Windows, the kernel asked to abort it, and the
-// completion answers it at the port), unless it was answered already. Sendable on trust: it names the
-// record, whose memory is the pool's for the life of the process, and the id it had.
+// What waits on one side of h under a cancelled group, ended and answered
+fn endCancelledSide(h: Handle, write: bool) {
+  var out = List[*OpCore]();
+  sharedNow().endCancelled(h, write, &mut out);
+  udpAnswered(&mut out);
+}
+
+// The watch of a handle's side in a group that waits on it: on the cancelling thread, under the group's lock,
+// whatever waits there under a cancelled group is ended (iocore's endCancelled: Linux, answered here; Windows,
+// the kernel asked to abort it, and the completion answers it at the port). Sendable on trust: it names a
+// handle, and every question goes by the handle's generation.
+//
+// THE WATCH OUTLIVES THE OPERATIONS, by design: it is the handle's, for as long as the handle is open and no
+// later registration of the side is made. Then 'isGone' says true, and the group drops it in a sweep
+struct SideWake is Sendable {
+  h: Handle;
+  write: bool;
+  number: u32;
+
+  pub fn signal(self: &) bool {
+    endCancelledSide(h, write);
+    true
+  }
+
+  pub fn isGone(self: &) bool {
+    !sharedNow().watchedBy(h, write, number)
+  }
+}
+
+// A waiting record's Wakeup of its own in its group (udpWatch: others wait on its side under another group's
+// watch): on the cancelling thread, under the group's lock, the record is ended (iocore's endWaiting), unless
+// it was answered already. Sendable on trust: it names the record, whose memory is the pool's for the life of
+// the process, and the id it had.
 //
 // THE WATCH OUTLIVES THE RECORD, by design: a group keeps it after the operation ends, until a later watch of
 // the group asks 'isGone' and drops it. The record may by then be free, or be being filled for another
@@ -1982,7 +2024,6 @@ pub fn testHoldAnswer(ms: i64) {
 const watchGenMask = 0x0FFFFFFFu64;
 const watchKindPool = 0u32;
 const watchKindRoom = 1u32;
-const watchKindUdp = 2u32;
 
 fn kindBits(kind: u32) u64 {
   if kind == watchKindPool {return 0x9000000000000000u64;}
