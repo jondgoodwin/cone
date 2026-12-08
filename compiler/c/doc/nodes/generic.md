@@ -856,8 +856,19 @@ use of the parameter with a copy of the literal like any argument, and
 **An instance is told apart by its number in its symbol**, `L`, the number type's
 letter, the value, `_`, among the type arguments (`nameType`; `dot[3]` reads
 `_CINv3dotLj3_E`); `itypeInstanceTypeArgs` accepts a number among a generic
-*function's* arguments (a macro's call of numbers has the same shape and is not
-an instance).
+*function's* or *struct's* arguments (a macro's call of numbers has the same shape
+and is not an instance). An include file spells it (`incTypeText`).
+
+**A generic type takes one too** (struct, enum, trait; not a type alias or a
+module, `genericRefuseValueParms`). `genericSubstitute` reads `Name[..]` as
+arguments, a construction's parenthesized list (`FlagCtorParen`) excepted; inside
+the type's own braces `cloneFnCallNode` points `Name[N]` back at the generic;
+`genericInferType` takes the number from an instance's arguments; and a variant's
+parameters, which are its own nodes, take the enum's `valtype` (`structNameRes`,
+and the copy an extension makes). Arithmetic in a type's argument is refused at
+name resolution (`ErrorGenValueArith`). A construction infers a type parameter only
+from a field that is that parameter alone, so it never infers a number from its
+arguments.
 
 **A method's brackets, `s.asArrays[3]()`, are an index until the name says
 otherwise.** `fnCallMethodTypeArgs` takes them as arguments only when the name

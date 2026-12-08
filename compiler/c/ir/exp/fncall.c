@@ -565,6 +565,24 @@ void fnCallNameRes(NameResState *pstate, FnCallNode **nodep) {
         for (nodesFor(node->args, cnt, argsp))
             inodeNameRes(pstate, argsp);
     }
+    // A generic type's argument is a number or a value parameter alone,
+    // 'Ring[T, N]': 'Ring[T, N + 1]' is refused, as 'Array[T, N + 1]' is
+    if (node->args && (node->flags & FlagIndex) && !(node->flags & FlagCtorParen) && node->methfld == NULL
+        && isNameUseNode(node->objfn)) {
+        INode *typedcl = nameUseGetDcl((NameUseNode*)node->objfn);
+        if (typedcl && typedcl->tag == StructTag && typedcl != (INode*)arrayTypeDcl
+            && typedcl != (INode*)vectorTypeDcl && ((StructNode*)typedcl)->genericinfo) {
+            for (nodesFor(node->args, cnt, argsp)) {
+                if (((*argsp)->tag == FnCallTag && ((*argsp)->flags & FlagIndex))
+                    || isNameUseNode(*argsp) || !genericMentionsValueParm(*argsp))
+                    continue;
+                errorMsgNode(*argsp, ErrorGenValueArith,
+                    "A type's number argument is a number or a value parameter alone, 'Ring[T, N]'. Arithmetic over a value parameter in a type, like this one, is not supported.");
+                node->vtype = errorType;
+                return;
+            }
+        }
+    }
     // In a macro's body, '+=' or '<-' on a plain parameter is refused here
     if (node->flags & FlagOpAssgn)
         macroChangeNameRes(node->objfn, node->objfn, MacroChangeInPlace);
