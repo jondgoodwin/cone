@@ -101,7 +101,7 @@ struct Side {
   fn make() Side {Side(false, 0u32, false, false, 0u64, String(), false)}
 }
 
-fn drain(c: &mut quic.Connection, side: &mut Side) {
+fn drain(c: &uni quic.Connection, side: &uni Side) {
   while true {
     match c.pollEvent() {
       case is Nothing {return;}
@@ -127,7 +127,7 @@ fn drain(c: &mut quic.Connection, side: &mut Side) {
 
 // The OS's verifier, as the client's owner runs it: here, or on the
 // blocking pool through a Loop
-fn runVerifier(c: &mut quic.Connection, lp: &mut Loop, pooled: bool) {
+fn runVerifier(c: &uni quic.Connection, lp: &uni Loop, pooled: bool) {
   if !c.wantsVerify() {return;}
   if !pooled {
     c.verifyNow();
@@ -137,10 +137,10 @@ fn runVerifier(c: &mut quic.Connection, lp: &mut Loop, pooled: bool) {
   var got = List[Completion]();
   let giveUp = Instant.now() + Duration.fromSeconds(30i64);
   while got.len() == 0usize && Instant.now() < giveUp {
-    lp.poll(Instant.now() + Duration.fromMillis(50i64), &mut got);
+    lp.poll(Instant.now() + Duration.fromMillis(50i64), &uni got);
   }
   if got.len() == 0usize {panic("the verifier's completion never came");}
-  c.verifyDone(&mut got[0usize]);
+  c.verifyDone(&uni got[0usize]);
 }
 
 fn earliest(a: Option[Instant], b: Option[Instant]) Option[Instant] {
@@ -156,8 +156,8 @@ fn earliest(a: Option[Instant], b: Option[Instant]) Option[Instant] {
   b
 }
 
-fn pump(c: &mut quic.Connection, s: &mut quic.Connection, cs: &mut Side, ss: &mut Side, now: &mut Instant,
-    lp: &mut Loop, pooled: bool) {
+fn pump(c: &uni quic.Connection, s: &uni quic.Connection, cs: &uni Side, ss: &uni Side, now: &uni Instant,
+    lp: &uni Loop, pooled: bool) {
   var rounds = 0u32;
   while rounds < 100000u32 {
     rounds = rounds + 1u32;
@@ -206,7 +206,7 @@ fn certKindName(osError: u32) String {
 }
 
 // One connection: the client's verifier against a server, and what came of it
-fn attempt(label: &str, cctx: &quic.Context, sctx: &quic.Context, host: &str, lp: &mut Loop, pooled: bool) {
+fn attempt(label: &str, cctx: &quic.Context, sctx: &quic.Context, host: &str, lp: &uni Loop, pooled: bool) {
   printStr("-- ");
   printStr(label);
   printStr("\n");
@@ -216,7 +216,7 @@ fn attempt(label: &str, cctx: &quic.Context, sctx: &quic.Context, host: &str, lp
   var s = mustAccept(sctx, first.view(), now);
   var cs = Side.make();
   var ss = Side.make();
-  pump(&mut c, &mut s, &mut cs, &mut ss, &mut now, lp, pooled);
+  pump(&uni c, &uni s, &uni cs, &uni ss, &uni now, lp, pooled);
   printStr("verifier: ");
   let verifiedBy = c.verifiedBy();
   print <- toText(&verifiedBy);
@@ -237,7 +237,7 @@ fn attempt(label: &str, cctx: &quic.Context, sctx: &quic.Context, host: &str, lp
       }
       case is None[i64] {}
     }
-    pump(&mut c, &mut s, &mut cs, &mut ss, &mut now, lp, pooled);
+    pump(&uni c, &uni s, &uni cs, &uni ss, &uni now, lp, pooled);
     printStr("the server read: ");
     printStr(ss.got.view());
     printStr(if ss.gotFin {", and its end\n"} else {", no end\n"});
@@ -302,22 +302,22 @@ fn main() {
 
   printStr("== the OS's verifier, the client given no roots\n");
   let platform = clientCtx(tls.Verifier.platform());
-  attempt("localhost, verified here", &platform, &good, "localhost", &mut lp, false);
-  attempt("localhost, verified on the blocking pool", &platform, &good, "localhost", &mut lp, true);
-  attempt("127.0.0.1", &platform, &good, "127.0.0.1", &mut lp, false);
-  attempt("a wrong name", &platform, &good, "wrong.example", &mut lp, false);
-  attempt("an expired certificate", &platform, &expired, "localhost", &mut lp, false);
-  attempt("another root", &platform, &other, "localhost", &mut lp, false);
+  attempt("localhost, verified here", &platform, &good, "localhost", &uni lp, false);
+  attempt("localhost, verified on the blocking pool", &platform, &good, "localhost", &uni lp, true);
+  attempt("127.0.0.1", &platform, &good, "127.0.0.1", &uni lp, false);
+  attempt("a wrong name", &platform, &good, "wrong.example", &uni lp, false);
+  attempt("an expired certificate", &platform, &expired, "localhost", &uni lp, false);
+  attempt("another root", &platform, &other, "localhost", &uni lp, false);
 
   printStr("== the roots verifier, the test root\n");
   let roots = clientCtx(tls.Verifier.roots(readText("ca.pem").view()));
-  attempt("localhost", &roots, &good, "localhost", &mut lp, false);
-  attempt("another root", &roots, &other, "localhost", &mut lp, false);
+  attempt("localhost", &roots, &good, "localhost", &uni lp, false);
+  attempt("another root", &roots, &other, "localhost", &uni lp, false);
 
   printStr("== pinning the server's key\n");
   let pin = readText("server.pin");
   let pinned = clientCtx(tls.Verifier.pinnedSha256(pin.view()));
-  attempt("the server's key", &pinned, &good, "localhost", &mut lp, false);
-  attempt("the server's key, another name asked for", &pinned, &good, "wrong.example", &mut lp, false);
-  attempt("another key", &pinned, &other, "localhost", &mut lp, false);
+  attempt("the server's key", &pinned, &good, "localhost", &uni lp, false);
+  attempt("the server's key, another name asked for", &pinned, &good, "wrong.example", &uni lp, false);
+  attempt("another key", &pinned, &other, "localhost", &uni lp, false);
 }

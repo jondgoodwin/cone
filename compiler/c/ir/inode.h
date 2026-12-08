@@ -508,6 +508,10 @@ enum NodeTags {
 // The member of a splice 'val.#f' of a '#each #f in #fields(T)' (fieldEachSplice): the field the loop described, which
 // '@reflect' on the type opens to this reflecting code. Plain 'val.name' never carries it. 0x0040 is free on a name use.
 #define FlagSplice    0x0040        // NameUse: the member of a '#f' splice
+// The member of a field read the compiler built to walk one of core's cursors as a counted loop (each, parallel each),
+// which reaches the private 'items', 'pos' and 'size' of the '&uni' cursors. No source carries it. 0x0020 is free on
+// a name use.
+#define FlagCursorField 0x0020      // NameUse: a cursor's field, read by the loop the compiler built
 // The hidden variable an arm of a match on a place binds from: the matched value
 // copied or moved into it as the arm begins (parseBoundMatch). Where the arm binds a
 // payload that is plain data, it holds the variant alone (castBindProject), so the

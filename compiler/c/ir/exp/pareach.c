@@ -25,6 +25,9 @@ Name *parBagName = NULL;
 Name *parPairName = NULL;
 Name *parPieceName = NULL;
 Name *parListName = NULL;
+static Name *parPosName = NULL;
+static Name *parSizeName = NULL;
+static Name *parItemsName = NULL;
 FnDclNode *parallelEachFn = NULL;
 
 void parallelEachNames() {
@@ -34,6 +37,9 @@ void parallelEachNames() {
     parBagName = nametblPrivate("bag'", 4);
     parPairName = nametblPrivate("pair'", 5);
     parPieceName = nametblPrivate("piece'", 6);
+    parPosName = nametblPrivate("pos'", 4);
+    parSizeName = nametblPrivate("size'", 5);
+    parItemsName = nametblPrivate("items'", 6);
     parLoName = nametblPrivate("lo'", 3);
     parHiName = nametblPrivate("hi'", 3);
     parKName = nametblPrivate("k'", 2);
@@ -121,6 +127,40 @@ static INode *parFieldType(INode *type, char *name) {
     if (field == NULL || field->tag != FieldDclTag)
         return NULL;
     return itypeGetTypeDcl(((FieldDclNode*)field)->vtype);
+}
+
+// core's '&uni' cursors, which have no 'len' or 'at': the loop walks the slice each
+// holds (its private 'items', from 'pos' on). 1 for ArrayUniItems, 2 for ArrayUniChunks
+static int parUniCursorOf(INode *type) {
+    if (parIsCore(type, "ArrayUniItems", 13))
+        return 1;
+    return parIsCore(type, "ArrayUniChunks", 14) ? 2 : 0;
+}
+
+// A '&uni' cursor's own field
+static INode *parCursorField(VarDclNode *cursor, char *name, INode *lexnode) {
+    FnCallNode *access = parField(parUse(cursor, lexnode), nametblFind(name, (uint32_t)strlen(name)), lexnode);
+    access->methfld->flags |= FlagCursorField;
+    return (INode*)access;
+}
+
+static INode *parBinary(INode *left, Name *op, INode *right, INode *lexnode) {
+    FnCallNode *call = newFnCallOpnameLower(lexnode, left, op, 1);
+    nodesAdd(&call->args, right);
+    return (INode*)call;
+}
+
+// Where run k of a '&uni' chunk cursor starts: 'pos + k * size'
+static INode *parRunStart(VarDclNode *pos, VarDclNode *size, VarDclNode *k, INode *lexnode) {
+    return parBinary(parUse(pos, lexnode), plusName,
+        parBinary(parUse(k, lexnode), multName, parUse(size, lexnode), lexnode), lexnode);
+}
+
+static BlockNode *parValueBlock(INode *value, INode *lexnode) {
+    BlockNode *blk = newBlockNode();
+    inodeLexCopy((INode*)blk, lexnode);
+    nodesAdd(&blk->stmts, value);
+    return blk;
 }
 
 static ParCursor parCursorOf(INode *type) {
@@ -1343,6 +1383,7 @@ static int parHiddenVar(VarDclNode *var) {
     return name == anonName || name == parListName || name == parBagName || name == parPieceName
         || name == parLoName || name == parHiName || name == parKName || name == parFirstName
         || name == parLastName || name == parSliceName || name == parSliceMutName
+        || name == parPosName || name == parSizeName || name == parItemsName
         || name == nametblFind("-recv", 5);
 }
 
@@ -1483,7 +1524,7 @@ static void parWrittenElems(INode *type, ParSet *elems) {
         return;
     }
     if (parIsCore(type, "ArrayMutChunks", 14) || parIsCore(type, "ArrayMutItems", 13)
-        || parIsCore(type, "MutItemsIndexed", 15)) {
+        || parIsCore(type, "MutItemsIndexed", 15) || parUniCursorOf(type)) {
         // The cursor is an instance of core's ['a, T]: the element is its one type
         // argument (the lifetime is not a type)
         Nodes *args = itypeInstanceTypeArgs(type);
@@ -2670,6 +2711,7 @@ void parallelEachLower(TypeCheckState *pstate, BlockNode *outer) {
         // position (its own, so global) and the item
         ParCursor cursor = parCursorOf(isref ? NULL : type);
         int ischunks = cursor.cursor;
+        int unikind = isref ? 0 : parUniCursorOf(type);
         // A zip is walked by position only when both its sources can be (they are
         // RandomAccess and ParallelIterable): else its 'len' and 'at' are not there
         if (ischunks && !(parHasMethod(type, lenName) && parHasMethod(type, nametblFind("at", 2)))) {
@@ -2695,13 +2737,13 @@ void parallelEachLower(TypeCheckState *pstate, BlockNode *outer) {
             return;
         }
         Name *lentvia = NULL;
-        if (!isslice && !isarray && !ischunks && base->tag == StructTag) {
+        if (!isslice && !isarray && !ischunks && !unikind && base->tag == StructTag) {
             StructNode *lentbody = structLentBody((StructNode*)base);
             if (lentbody != NULL && itypeIsArrayBody((INode*)lentbody))
                 lentvia = structLentVia((StructNode*)base);
         }
         int islent = lentvia != NULL;
-        if (!isslice && !isarray && !islent && !ischunks) {
+        if (!isslice && !isarray && !islent && !ischunks && !unikind) {
             parSourceError(src, type);
             return;
         }
@@ -2709,7 +2751,7 @@ void parallelEachLower(TypeCheckState *pstate, BlockNode *outer) {
 
         // A plain 'parallel each' hands each pass its item as 'let x = item' would: a copy
         // where it copies. Items that move are not taken out in parallel: the loop borrows them
-        int pcopy = ischunks ? 0 : eachParallelKind(src, type, base, isref || isslice, isslice, isarray, islent);
+        int pcopy = ischunks || unikind ? 0 : eachParallelKind(src, type, base, isref || isslice, isslice, isarray, islent);
         if (pcopy == 3) {
             eachBehindError(src, base, isref || isslice);
             return;
@@ -2727,22 +2769,35 @@ void parallelEachLower(TypeCheckState *pstate, BlockNode *outer) {
         if (seam && !islent && ((isarray && !isref && !place) || parMayBeFrame(src))) {
             errorMsgNode(src, ErrorParFrame,
                 "This 'parallel each' is in a behaviour, which returns to its actor's dispatcher while the pieces run, and the %s it walks lies in the behaviour's own frame, which is gone by then. Walk a list, or an array or slice in one of the actor's fields (named through 'self'), or one lent from one.",
-                ischunks ? (cursor.chunks ? "chunks" : "items") : isslice ? "slice" : "array");
+                unikind ? (unikind == 2 ? "chunks" : "items") : ischunks ? (cursor.chunks ? "chunks" : "items") : isslice ? "slice" : "array");
             return;
         }
 
         // A mutable slice as the source itself lends each item mutably, as 'each'
         // does; any other lends it to be read. A cursor lends what its type says
-        INode *writtenperm = ischunks ? NULL : eachWrittenPerm(src, type);
+        INode *writtenperm = unikind ? (INode*)uniPerm : ischunks ? NULL : eachWrittenPerm(src, type);
         int mutlend = ischunks ? cursor.mut
             : writtenperm != NULL || (isslice && permMatches((INode*)mutPerm, ((RefNode*)type)->perm));
         Name *slicename = mutlend ? parSliceMutName : parSliceName;
 
         // let s = [the slice]
         VarDclNode *slicedcl = srcdcl;
-        if (isslice || ischunks)
+        // (a '&uni' cursor too: the checks trace what is lent from the call that made it)
+        if (isslice || ischunks || unikind)
             slicedcl->namesym = slicename;
-        if (islent) {
+        VarDclNode *unipos = NULL, *unisize = NULL;
+        if (unikind) {
+            // The cursor, held, and its own fields, read once
+            nodesAdd(&outer->stmts, (INode*)srcdcl);
+            unipos = parVar(parPosName, immPerm, parCursorField(srcdcl, "pos", lexnode), scope, lexnode);
+            nodesAdd(&outer->stmts, (INode*)unipos);
+            if (unikind == 2) {
+                unisize = parVar(parSizeName, immPerm, parCursorField(srcdcl, "size", lexnode), scope, lexnode);
+                nodesAdd(&outer->stmts, (INode*)unisize);
+            }
+            slicedcl = parVar(parItemsName, immPerm, parCursorField(srcdcl, "items", lexnode), scope, lexnode);
+        }
+        else if (islent) {
             // The slice the type lends: its place's, or a value held first
             INode *owner = src;
             if (!place) {
@@ -2774,6 +2829,15 @@ void parallelEachLower(TypeCheckState *pstate, BlockNode *outer) {
         // (chunks: the number of chunks, 's.len()')
         hi = parVar(parHiName, immPerm, ischunks ? (INode*)parCall(parUse(slicedcl, lexnode), lenName, lexnode)
             : (INode*)parField(parUse(slicedcl, lexnode), lenName, lexnode), scope, lexnode);
+        // (a '&uni' cursor: what is left from 'pos', in elements, or in runs, the last
+        // of which may be short)
+        if (unikind) {
+            INode *left = parBinary(hi->value, minusName, parUse(unipos, lexnode), lexnode);
+            if (unikind == 2)
+                left = parBinary(parBinary(parBinary(left, plusName, parUse(unisize, lexnode), lexnode), minusName,
+                    (INode*)newULitNodeTC(1, (INode*)usizeType), lexnode), divName, parUse(unisize, lexnode), lexnode);
+            hi->value = left;
+        }
         k = parVar(parKName, mutPerm, parUse(lo, lexnode), scope, lexnode);
         nodesAdd(&outer->stmts, (INode*)lo);
         nodesAdd(&outer->stmts, (INode*)hi);
@@ -2786,11 +2850,30 @@ void parallelEachLower(TypeCheckState *pstate, BlockNode *outer) {
             nodesAdd(&chunk->args, parUse(k, lexnode));
             elem = (INode*)chunk;
         }
+        else if (unikind == 2) {
+            // let x = &uni s[from ..< end]: from = pos + k * size, and the end a run
+            // later, or the slice's end if that comes first
+            IfNode *end = newIfNode();
+            inodeLexCopy((INode*)end, lexnode);
+            INode *rest = parBinary((INode*)parField(parUse(slicedcl, lexnode), lenName, lexnode), minusName,
+                parRunStart(unipos, unisize, k, lexnode), lexnode);
+            nodesAdd(&end->condblk, parBinary(rest, ltName, parUse(unisize, lexnode), lexnode));
+            nodesAdd(&end->condblk, (INode*)parValueBlock((INode*)parField(parUse(slicedcl, lexnode), lenName, lexnode), lexnode));
+            nodesAdd(&end->condblk, elseCond);
+            nodesAdd(&end->condblk, (INode*)parValueBlock(
+                parBinary(parRunStart(unipos, unisize, k, lexnode), plusName, parUse(unisize, lexnode), lexnode), lexnode));
+            FnCallNode *run = newFnCallLower(lexnode, parUse(slicedcl, lexnode), 2);
+            run->flags |= FlagIndex | FlagRange;
+            nodesAdd(&run->args, parRunStart(unipos, unisize, k, lexnode));
+            nodesAdd(&run->args, (INode*)end);
+            elem = (INode*)newRefNodeFull(BorrowTag, lexnode, borrowRef, writtenperm, (INode*)run);
+        }
         else {
-            // let x = &s[k]
+            // let x = &s[k] (from a '&uni' cursor, 's[pos + k]')
             FnCallNode *at = newFnCallLower(lexnode, parUse(slicedcl, lexnode), 1);
             at->flags |= FlagIndex;
-            nodesAdd(&at->args, parUse(k, lexnode));
+            nodesAdd(&at->args, unikind ? parBinary(parUse(unipos, lexnode), plusName, parUse(k, lexnode), lexnode)
+                : parUse(k, lexnode));
             elem = pcopy == 1 ? (INode*)at : (INode*)newRefNodeFull(BorrowTag, lexnode, borrowRef,
                 writtenperm != NULL ? writtenperm : mutlend ? (INode*)mutPerm : unknownType, (INode*)at);
         }

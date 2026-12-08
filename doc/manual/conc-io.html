@@ -395,6 +395,22 @@ actor Reader {
 		socket, after whatever operations were started on it before. A socket in a paused behaviour waits with the
 		behaviour, as any value does (<a href="conc-await.html#await-cross">What crosses an await</a>), so it stays open until
 		the behaviour ends.</p>
+	<p><span class="pre">aio.listen(addr, backlog)</span> sets how many connections may wait to be accepted (128
+		otherwise). <span class="pre">aio.connect(addr, ConnectOptions(true))</span> has Windows report a refused connect at
+		once, where it would otherwise try for about 2 seconds; it then sends one SYN only, so use it for a near target.</p>
+	<p><span class="pre">aio.pump(a, b, idle)</span> takes two connected sockets and copies what each receives to the
+		other until both streams have ended, then closes both; the sockets are not given back. A half-close is passed on. It
+		answers a future of <span class="pre">Result[void, IoError]</span>: TimedOut when no bytes have moved either way for
+		<span class="pre">idle</span> (zero for no limit), ConnectionReset or the like when a peer drops the connection, which
+		the other peer then sees as a reset. <span class="pre">aio.pumpIn(a, b, idle, lim)</span> also ends by the limit's
+		cancel group or deadline. A reset is seen only by a read or write: a peer that has finished sending, or whose bytes
+		wait on a slow reader, is found at the next write to it or by the idle limit.</p>
+<pre>
+match await aio.pump(client, server, Duration.fromSeconds(30i64)) {
+  case is Ok {}                      // both directions ended
+  case let Err(e) {...}              // idle, reset, or another failure
+}
+</pre>
 
 	<h3 id="await-io-records">One record for each socket</h3>
 	<p>A <span class="pre">Socket</span>, a <span class="pre">UdpSocket</span> and a <span class="pre">File</span> each have

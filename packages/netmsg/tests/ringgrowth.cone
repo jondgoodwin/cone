@@ -75,7 +75,7 @@ fn bodyOf(id: u16) Bytes {
   fz(l.view())
 }
 
-fn collect(r: &mut Rig) {
+fn collect(r: &uni Rig) {
   each e in r.evs.drain() {
     match e {
       case let Reliable(x) {
@@ -89,7 +89,7 @@ fn collect(r: &mut Rig) {
 
 // A queues 'n' messages and polls after each, so each is in a packet of its
 // own; the packets are added to 'pkts'. Stops at the first refused; returns the count taken
-fn sendEach(r: &mut Rig, n: usize, pkts: &mut List[Bytes]) usize {
+fn sendEach(r: &uni Rig, n: usize, pkts: &uni List[Bytes]) usize {
   var sent = 0usize;
   while sent < n {
     if !r.a.sendReliable(bodyOf(r.next)) {break;}
@@ -97,7 +97,7 @@ fn sendEach(r: &mut Rig, n: usize, pkts: &mut List[Bytes]) usize {
     sent = sent + 1usize;
     r.t = r.t + 1i64;
     var out = Packets();
-    r.a.poll(at(r.t), &mut out, &mut r.evs);
+    r.a.poll(at(r.t), &uni out, &uni r.evs);
     r.evs.clear();
     each p in out.drain() {pkts.push(fz(p.view()));}
   }
@@ -105,7 +105,7 @@ fn sendEach(r: &mut Rig, n: usize, pkts: &mut List[Bytes]) usize {
 }
 
 // A queues 'n' messages, then polls until it has sent them all, some to a packet
-fn sendQueued(r: &mut Rig, n: usize, pkts: &mut List[Bytes]) usize {
+fn sendQueued(r: &uni Rig, n: usize, pkts: &uni List[Bytes]) usize {
   var sent = 0usize;
   while sent < n {
     if !r.a.sendReliable(bodyOf(r.next)) {break;}
@@ -116,7 +116,7 @@ fn sendQueued(r: &mut Rig, n: usize, pkts: &mut List[Bytes]) usize {
   while k < 100usize {
     r.t = r.t + 1i64;
     var out = Packets();
-    r.a.poll(at(r.t), &mut out, &mut r.evs);
+    r.a.poll(at(r.t), &uni out, &uni r.evs);
     r.evs.clear();
     if out.len() == 0usize {break;}
     each p in out.drain() {pkts.push(fz(p.view()));}
@@ -125,33 +125,33 @@ fn sendQueued(r: &mut Rig, n: usize, pkts: &mut List[Bytes]) usize {
   sent
 }
 
-fn toB(r: &mut Rig, d: &Bytes) {
-  r.b.receive(d, at(r.t), &mut r.evs);
+fn toB(r: &uni Rig, d: &Bytes) {
+  r.b.receive(d, at(r.t), &uni r.evs);
   collect(r);
 }
 
 // B sends what it has to say, and A takes it
-fn ackBack(r: &mut Rig) {
+fn ackBack(r: &uni Rig) {
   r.t = r.t + 1i64;
   var out = Packets();
-  r.b.poll(at(r.t), &mut out, &mut r.evs);
+  r.b.poll(at(r.t), &uni out, &uni r.evs);
   r.evs.clear();
   each p in out.drain() {
     let d = fz(p.view());
-    r.a.receive(&d, at(r.t), &mut r.evs);
+    r.a.receive(&d, at(r.t), &uni r.evs);
     r.evs.clear();
   }
 }
 
 // Time past the resend delay, then both ends a millisecond at a time until A
 // has nothing unacknowledged
-fn settle(r: &mut Rig) bool {
+fn settle(r: &uni Rig) bool {
   r.t = r.t + 2100i64;
   var k = 0usize;
   while r.a.reliablePending() > 0usize && k < 3000usize {
     r.t = r.t + 1i64;
     var out = Packets();
-    r.a.poll(at(r.t), &mut out, &mut r.evs);
+    r.a.poll(at(r.t), &uni out, &uni r.evs);
     r.evs.clear();
     each p in out.drain() {
       let d = fz(p.view());
@@ -171,12 +171,12 @@ fn newRigAt(off: usize) Rig {
   var i = 0usize;
   while i < off {
     var one = List[Bytes]();
-    if sendEach(&mut r, 1usize, &mut one) != 1usize {
+    if sendEach(&uni r, 1usize, &uni one) != 1usize {
       expect(false, "an idle connection takes one message");
       return r;
     }
-    toB(&mut r, &one[0usize]);
-    ackBack(&mut r);
+    toB(&uni r, &one[0usize]);
+    ackBack(&uni r);
     i = i + 1usize;
   }
   r.got.clear();
@@ -217,12 +217,12 @@ fn sendCase(n: usize, queued: bool, off: usize) {
   let o = u16.from(off);
   var pkts = List[Bytes]();
   let ask = if n == 1024usize {n + 1usize} else {n};
-  let taken = if queued {sendQueued(&mut r, ask, &mut pkts)} else {sendEach(&mut r, ask, &mut pkts)};
+  let taken = if queued {sendQueued(&uni r, ask, &uni pkts)} else {sendEach(&uni r, ask, &uni pkts)};
   expectUInt(u64.from(taken), u64.from(n), "all taken, and no more than the window");
   expectUInt(u64.from(r.a.reliablePending()), u64.from(n), "all wait for acknowledgement");
   var i = 0usize;
   while i < pkts.len() {
-    toB(&mut r, &pkts[i]);
+    toB(&uni r, &pkts[i]);
     i = i + 1usize;
   }
   expect(gotRun(&r, o, n), "all delivered, once each, in order");
@@ -230,23 +230,23 @@ fn sendCase(n: usize, queued: bool, off: usize) {
   let before = r.b.stats().packetsDuplicate;
   i = 0usize;
   while i < pkts.len() {
-    toB(&mut r, &pkts[i]);
+    toB(&uni r, &pkts[i]);
     i = i + 1usize;
   }
   expectUInt(r.b.stats().packetsDuplicate - before, u64.from(pkts.len()), "each packet sent again is a duplicate");
   expect(gotRun(&r, o, n), "and delivers nothing");
-  expect(settle(&mut r), "all acknowledged");
+  expect(settle(&uni r), "all acknowledged");
   expectUInt(r.b.stats().reliableDelivered, u64.from(off + n), "none delivered twice, none lost");
   // The grown ring goes on working
   var more = List[Bytes]();
-  expectUInt(u64.from(sendEach(&mut r, 5usize, &mut more)), 5u64, "five more are taken");
+  expectUInt(u64.from(sendEach(&uni r, 5usize, &uni more)), 5u64, "five more are taken");
   i = 0usize;
   while i < more.len() {
-    toB(&mut r, &more[i]);
+    toB(&uni r, &more[i]);
     i = i + 1usize;
   }
   expect(gotRun(&r, o, n + 5usize), "and arrive after the others");
-  expect(settle(&mut r), "and are acknowledged");
+  expect(settle(&uni r), "and are acknowledged");
 }
 
 // (b)
@@ -254,19 +254,19 @@ fn reverseCase(n: usize, off: usize) {
   var r = newRigAt(off);
   let o = u16.from(off);
   var pkts = List[Bytes]();
-  expectUInt(u64.from(sendEach(&mut r, n, &mut pkts)), u64.from(n), "all taken");
+  expectUInt(u64.from(sendEach(&uni r, n, &uni pkts)), u64.from(n), "all taken");
   var i = n;
   while i > 1usize {
     i = i - 1usize;
-    toB(&mut r, &pkts[i]);
+    toB(&uni r, &pkts[i]);
   }
   expectUInt(u64.from(r.got.len()), 0u64, "nothing comes out before the first");
-  toB(&mut r, &pkts[0usize]);
+  toB(&uni r, &pkts[0usize]);
   expect(gotRun(&r, o, n), "then all, in order, once");
   expectUInt(r.b.stats().packetsReceived, u64.from(off + n), "every packet counted");
   i = 0usize;
   while i < n {
-    toB(&mut r, &pkts[i]);
+    toB(&uni r, &pkts[i]);
     i = i + 1usize;
   }
   expectUInt(r.b.stats().packetsDuplicate, u64.from(n), "each sent again is a duplicate");
@@ -280,53 +280,53 @@ fn acksCase(n: usize, off: usize) {
   var r = newRigAt(off);
   let o = u16.from(off);
   var pkts = List[Bytes]();
-  expectUInt(u64.from(sendEach(&mut r, n, &mut pkts)), u64.from(n), "all taken");
+  expectUInt(u64.from(sendEach(&uni r, n, &uni pkts)), u64.from(n), "all taken");
   var first = n;
   if first > 33usize {first = 33usize;}
   var i = 0usize;
   while i < first {
-    toB(&mut r, &pkts[i]);
+    toB(&uni r, &pkts[i]);
     i = i + 1usize;
   }
-  ackBack(&mut r);
+  ackBack(&uni r);
   expectUInt(u64.from(r.a.reliablePending()), u64.from(n - first), "the messages of the 33 packets are acknowledged, no others");
   expectUInt(u64.from(r.a.stats().lossPermille), 0u64, "none counted lost");
   while i < n {
-    toB(&mut r, &pkts[i]);
+    toB(&uni r, &pkts[i]);
     i = i + 1usize;
   }
   expect(gotRun(&r, o, n), "the rest arrive in order");
-  expect(settle(&mut r), "and everything is acknowledged");
+  expect(settle(&uni r), "and everything is acknowledged");
 }
 
 // (d)
 fn gapsCase(start: usize, p: usize, farFirst: bool) {
   var r = newRig();
   var pre = List[Bytes]();
-  expectUInt(u64.from(sendEach(&mut r, start, &mut pre)), u64.from(start), "the first messages are taken");
+  expectUInt(u64.from(sendEach(&uni r, start, &uni pre)), u64.from(start), "the first messages are taken");
   var i = 0usize;
   while i < pre.len() {
-    toB(&mut r, &pre[i]);
+    toB(&uni r, &pre[i]);
     i = i + 1usize;
   }
-  expect(settle(&mut r), "and acknowledged");
+  expect(settle(&uni r), "and acknowledged");
   var pkts = List[Bytes]();
-  expectUInt(u64.from(sendEach(&mut r, p + 1usize, &mut pkts)), u64.from(p + 1usize), "the rest are taken");
+  expectUInt(u64.from(sendEach(&uni r, p + 1usize, &uni pkts)), u64.from(p + 1usize), "the rest are taken");
   if farFirst {
     i = p;
     while i >= 1usize {
-      toB(&mut r, &pkts[i]);
+      toB(&uni r, &pkts[i]);
       i = i - 1usize;
     }
   } else {
     i = 1usize;
     while i <= p {
-      toB(&mut r, &pkts[i]);
+      toB(&uni r, &pkts[i]);
       i = i + 1usize;
     }
   }
   expect(gotRun(&r, 0u16, start), "those that wait are not delivered");
-  toB(&mut r, &pkts[0usize]);
+  toB(&uni r, &pkts[0usize]);
   expect(gotRun(&r, 0u16, start + p + 1usize), "all come out in order, once, when the first arrives");
   expectUInt(r.b.stats().reliableDelivered, u64.from(start + p + 1usize), "none twice");
 }
@@ -341,13 +341,13 @@ fn burstsCase() {
     seed = seed * 1103515245u32 + 12345u32;
     var n = usize.from((seed >> 8u32) % 1000u32) + 1usize;
     var pkts = List[Bytes]();
-    if sendEach(&mut r, n, &mut pkts) != n {bad = bad + 1usize;}
+    if sendEach(&uni r, n, &uni pkts) != n {bad = bad + 1usize;}
     var i = 0usize;
     while i < pkts.len() {
-      toB(&mut r, &pkts[i]);
+      toB(&uni r, &pkts[i]);
       i = i + 1usize;
     }
-    if !settle(&mut r) {bad = bad + 1usize;}
+    if !settle(&uni r) {bad = bad + 1usize;}
     total = total + n;
   }
   expectUInt(u64.from(bad), 0u64, "every burst taken and acknowledged");

@@ -136,7 +136,7 @@ fn pixelRay(v: &View, x: i32, y: i32, w: u32, h: u32) Vec3 {
 }
 
 // Where the world point p is drawn, in pixels
-fn pixelOf(v: &View, p: Vec3, w: u32, h: u32, x: &mut i32, y: &mut i32) {
+fn pixelOf(v: &View, p: Vec3, w: u32, h: u32, x: &uni i32, y: &uni i32) {
   let d = p - eye();
   let z = d.dot(v.forward);
   let rl = v.right.length();
@@ -196,7 +196,7 @@ fn printPixel(name: &str, p: *u8, w: u32, x: i32, y: i32, bgra: bool) {
 
 // One frame: the environment made (once), the horn traced into the
 // half-float frame, bloomed and tone-mapped into 'target'
-fn record(encoder: &mut CommandEncoder, renderer: &mut Renderer, post: &mut Post, pipeline: &RenderPipeline,
+fn record(encoder: &uni CommandEncoder, renderer: &uni Renderer, post: &uni Post, pipeline: &RenderPipeline,
     data: &Array[f32, 32], target: &Texture) {
   renderer.environment.bake(encoder);
   {
@@ -277,14 +277,14 @@ fn main(argc: i32, argv: **u8) i32 {
   var swapchain = device.createSwapChain(&surface, u32.from(size.w), u32.from(size.h), TEXTURE_FORMAT_DEPTH32_FLOAT);
   // The renderer only for its environment: the sky made into image-based
   // lighting
-  var renderer = Renderer.create(&mut device, TEXTURE_FORMAT_RGBA16_FLOAT, TEXTURE_FORMAT_DEPTH32_FLOAT);
-  var post = Post.create(&mut device, swapchain.format, u32.from(size.w), u32.from(size.h));
+  var renderer = Renderer.create(&uni device, TEXTURE_FORMAT_RGBA16_FLOAT, TEXTURE_FORMAT_DEPTH32_FLOAT);
+  var post = Post.create(&uni device, swapchain.format, u32.from(size.w), u32.from(size.h));
   if !renderer.isValid() || !post.isValid() {
     print <- "The renderer could not be made\n";
     return 1;
   }
   let sky = Sky.dusk(radians(6.), radians(25.));
-  renderer.setSky(&mut device, &sky);
+  renderer.setSky(&uni device, &sky);
 
   var shader = device.createShaderModule(&HORNMARCH_SPIRV);
   let layouts = [&renderer.environmentLayout];
@@ -311,7 +311,7 @@ fn main(argc: i32, argv: **u8) i32 {
   var lastTimedFrame = 0;
   while win.running && (maxFrames == 0 || frames < maxFrames) {
     var event = sdl.Event();
-    while win.pollEvent(&mut event) {
+    while win.pollEvent(&uni event) {
       let key = keyDown(&event);
       if key == KEY_F { film = !film; }
       if key == KEY_T { post.toneMapper = (post.toneMapper + 1u32) % 4u32; }
@@ -325,7 +325,7 @@ fn main(argc: i32, argv: **u8) i32 {
       swapchain.resize(u32.from(s.w), u32.from(s.h));
       win.resized = false;
     }
-    let frame = swapchain.getCurrentTexture(&mut device);
+    let frame = swapchain.getCurrentTexture(&uni device);
     if !frame.ok() {
       sdl.Delay(10u32);
     } else {
@@ -333,12 +333,12 @@ fn main(argc: i32, argv: **u8) i32 {
       let w = frame.texture.width;
       let h = frame.texture.height;
       let t = f32.from(frames) / 60.;
-      post.resize(&mut device, w, h);
+      post.resize(&uni device, w, h);
       let v = view(f32.from(w) / f32.from(h));
       let turn = turnAt(t);
       let data = immediates(&v, t, film, 1., turn, w, h);
       var encoder = device.createCommandEncoder();
-      record(&mut encoder, &mut renderer, &mut post, &pipeline, &data, &frame.texture);
+      record(&uni encoder, &uni renderer, &uni post, &pipeline, &data, &frame.texture);
       let bgra = frame.texture.format == TEXTURE_FORMAT_BGRA8_UNORM_SRGB
         || frame.texture.format == TEXTURE_FORMAT_BGRA8_UNORM;
       let checkNow = frames == checkFrame && !checked;
@@ -346,7 +346,7 @@ fn main(argc: i32, argv: **u8) i32 {
         var readback = device.createBuffer(u64.from(w) * u64.from(h) * 4u64, BUFFER_USAGE_MAP_READ | BUFFER_USAGE_COPY_DST);
         encoder.copyTextureToBuffer(&frame.texture, &readback);
         device.queue.submit(encoder.finish());
-        if !swapchain.present(&mut device) { unshown = unshown + 1; }
+        if !swapchain.present(&uni device) { unshown = unshown + 1; }
         device.waitIdle();
         let p = readback.mappedRange();
         if checkNow {
@@ -362,7 +362,7 @@ fn main(argc: i32, argv: **u8) i32 {
           let mid = hornToWorld(horn.arc.point(LENGTH * 0.5), turn);
           var hx = 0;
           var hy = 0;
-          pixelOf(&v, mid, w, h, &mut hx, &mut hy);
+          pixelOf(&v, mid, w, h, &uni hx, &uni hy);
           if hx < 0 || hy < 0 || hx >= i32.from(w) || hy >= i32.from(h) {
             print <- "  the horn: off the screen\n";
             checksPassed = false;
@@ -398,7 +398,7 @@ fn main(argc: i32, argv: **u8) i32 {
         }
       } else {
         device.queue.submit(encoder.finish());
-        if !swapchain.present(&mut device) { unshown = unshown + 1; }
+        if !swapchain.present(&uni device) { unshown = unshown + 1; }
         if frames >= 10 {
           if firstTimed == 0u64 { firstTimed = started; }
           lastTimed = started;
@@ -423,7 +423,7 @@ fn main(argc: i32, argv: **u8) i32 {
     let h = 1080u32;
     let targetDesc = TextureDescriptor(w, h, TEXTURE_FORMAT_RGBA8_UNORM_SRGB, TEXTURE_USAGE_RENDER_ATTACHMENT);
     var target = device.createTexture(&targetDesc);
-    var benchPost = Post.create(&mut device, TEXTURE_FORMAT_RGBA8_UNORM_SRGB, w, h);
+    var benchPost = Post.create(&uni device, TEXTURE_FORMAT_RGBA8_UNORM_SRGB, w, h);
     let v = view(f32.from(w) / f32.from(h));
     device.waitIdle();
     let benchStart = sdl.GetPerformanceCounter();
@@ -432,7 +432,7 @@ fn main(argc: i32, argv: **u8) i32 {
       let t = f32.from(frames + b) / 60.;
       let data = immediates(&v, t, true, 1., turnAt(t), w, h);
       var encoder = device.createCommandEncoder();
-      record(&mut encoder, &mut renderer, &mut benchPost, &pipeline, &data, &target);
+      record(&uni encoder, &uni renderer, &uni benchPost, &pipeline, &data, &target);
       device.queue.submit(encoder.finish());
       device.endFrame();
       b = b + 1;

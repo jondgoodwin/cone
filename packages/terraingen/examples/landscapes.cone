@@ -245,8 +245,8 @@ fn main(argc: i32, argv: **u8) i32 {
   var out = device.createTexture(&outDesc);
   let depthDesc = TextureDescriptor(W, H, TEXTURE_FORMAT_DEPTH32_FLOAT, TEXTURE_USAGE_RENDER_ATTACHMENT);
   var depth = device.createTexture(&depthDesc);
-  var renderer = Renderer.create(&mut device, TEXTURE_FORMAT_RGBA16_FLOAT, TEXTURE_FORMAT_DEPTH32_FLOAT);
-  var post = Post.create(&mut device, TEXTURE_FORMAT_RGBA8_UNORM_SRGB, W, H);
+  var renderer = Renderer.create(&uni device, TEXTURE_FORMAT_RGBA16_FLOAT, TEXTURE_FORMAT_DEPTH32_FLOAT);
+  var post = Post.create(&uni device, TEXTURE_FORMAT_RGBA8_UNORM_SRGB, W, H);
   var queries = device.createQuerySet(QUERY_TYPE_TIMESTAMP, 2u32);
   var resolved = device.createBuffer(256u64, BUFFER_USAGE_QUERY_RESOLVE | BUFFER_USAGE_COPY_SRC);
   var timeBuf = device.createBuffer(16u64, BUFFER_USAGE_MAP_READ | BUFFER_USAGE_COPY_DST);
@@ -259,7 +259,7 @@ fn main(argc: i32, argv: **u8) i32 {
   sky.glow = Color(0.5, 0.4, 0.3, 1.);
   sky.ground = Color(0.2, 0.2, 0.2, 1.);
   sky.cloudCover = 0.35;
-  renderer.setSky(&mut device, &sky);
+  renderer.setSky(&uni device, &sky);
   let light = sky.sunLight(Color(3.2, 3.0, 2.6, 1.), Color(0.25, 0.3, 0.4, 1.));
   post.exposure = 0.9;
   post.bloom = 0.02;
@@ -281,7 +281,7 @@ fn main(argc: i32, argv: **u8) i32 {
     let cpuField = generate(&spec.shape, spec.w, spec.h, spec.cell, spec.originX, spec.originZ);
     let cpuGen = t0.elapsed().secondsF64();
     let t1 = time.Instant.now();
-    let gpuField = generateGpu(&mut device, &spec);
+    let gpuField = generateGpu(&uni device, &spec);
     let gpuGen = t1.elapsed().secondsF64();
     var maxGen = 0.f;
     var i = 0usize;
@@ -295,9 +295,9 @@ fn main(argc: i32, argv: **u8) i32 {
 
     // erosion: the CPU and the GPU on the same heights
     var a1 = cpuField.tile(0, 0, res, res);
-    let r1 = erodeCpu(&mut a1, &spec.erosion, &spec.plan);
+    let r1 = erodeCpu(&uni a1, &spec.erosion, &spec.plan);
     var a2 = cpuField.tile(0, 0, res, res);
-    let r2 = erodeGpu(&mut device, &mut a2, &spec.erosion, &spec.plan);
+    let r2 = erodeGpu(&uni device, &uni a2, &spec.erosion, &spec.plan);
     var meanDiff = 0.;
     var maxDiff = 0.f;
     var moved = 0.;
@@ -324,7 +324,7 @@ fn main(argc: i32, argv: **u8) i32 {
       let hyA = analyze(&g, 0.0005, spec.lakeMin, spec.lakeMax);
       let msAnalyze = tA.elapsed().secondsF64() * 1000.0;
       let tB = time.Instant.now();
-      let rmA = carveRivers(&mut g, &hyA, &spec.rivers);
+      let rmA = carveRivers(&uni g, &hyA, &spec.rivers);
       let msCarve = tB.elapsed().secondsF64() * 1000.0;
       let tC = time.Instant.now();
       let mkA = computeMasks(&g, &hyA, &rmA, &spec.masks, &spec.biomes);
@@ -334,7 +334,7 @@ fn main(argc: i32, argv: **u8) i32 {
     }
 
     // the whole landscape through the GPU path
-    let l = buildLandscapeOn(&mut device, &spec);
+    let l = buildLandscapeOn(&uni device, &spec);
     let wc = countWater(&l);
     print <- "landscape built in "; print <- l.seconds * 1000.0; print <- " ms; heights "; print <- l.height.minHeight();
     print <- " to "; print <- l.height.maxHeight(); print <- " m; largest drainage "; print <- l.hydrology.maxAccum() * cell * cell / 1.0e6;
@@ -353,22 +353,22 @@ fn main(argc: i32, argv: **u8) i32 {
 
     // drawing
     let albedo = albedoImage(&l, &spec.biomes);
-    let tex = renderer.addTexture(&mut device, &albedo);
+    let tex = renderer.addTexture(&uni device, &albedo);
     var ground = Material.plain(Color(1., 1., 1., 1.));
     ground.texture = tex;
     ground.specular = Color(0., 0., 0., 1.);
-    let groundM = renderer.addMaterial(&mut device, &ground);
+    let groundM = renderer.addMaterial(&uni device, &ground);
     var waterMat = Material.plain(Color(0.02, 0.09, 0.14, 1.));
     waterMat.specular = Color(0.8, 0.8, 0.8, 1.);
     waterMat.shininess = 120.;
-    let waterM = renderer.addMaterial(&mut device, &waterMat);
+    let waterM = renderer.addMaterial(&uni device, &waterMat);
     let tm = terrainMesh(&l.height);
-    let tHandle = renderer.addMesh(&mut device, &tm);
+    let tHandle = renderer.addMesh(&uni device, &tm);
     let wm = waterMesh(&l);
     var list = DrawList();
     list.add(tHandle, groundM, Mat4.identity());
     if wm.indices.len() > 0usize {
-      let wHandle = renderer.addMesh(&mut device, &wm);
+      let wHandle = renderer.addMesh(&uni device, &wm);
       list.add(wHandle, waterM, Mat4.identity());
     }
     let span = f32.from(res - 1usize) * cell;
@@ -388,9 +388,9 @@ fn main(argc: i32, argv: **u8) i32 {
     while f < 35u32 {
       var encoder = device.createCommandEncoder();
       encoder.writeTimestamp(&queries, 0u32);
-      renderer.render(&mut device, &mut encoder, &post.hdr, &depth, &camera, &light, &list);
+      renderer.render(&uni device, &uni encoder, &post.hdr, &depth, &camera, &light, &list);
       encoder.writeTimestamp(&queries, 1u32);
-      post.apply(&mut encoder, &out);
+      post.apply(&uni encoder, &out);
       encoder.resolveQuerySet(&queries, 0u32, 2u32, &resolved, 0u64);
       encoder.copyBufferToBuffer(&resolved, 0u64, &timeBuf, 0u64, 16u64);
       device.queue.submit(encoder.finish());
@@ -408,8 +408,8 @@ fn main(argc: i32, argv: **u8) i32 {
     if prefix.len() > 0usize {
       var shot = device.createBuffer(u64.from(W) * u64.from(H) * 4u64, BUFFER_USAGE_MAP_READ | BUFFER_USAGE_COPY_DST);
       var encoder = device.createCommandEncoder();
-      renderer.render(&mut device, &mut encoder, &post.hdr, &depth, &camera, &light, &list);
-      post.apply(&mut encoder, &out);
+      renderer.render(&uni device, &uni encoder, &post.hdr, &depth, &camera, &light, &list);
+      post.apply(&uni encoder, &out);
       encoder.copyTextureToBuffer(&out, &shot);
       device.queue.submit(encoder.finish());
       device.endFrame();

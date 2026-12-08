@@ -24,7 +24,7 @@ fn preference() u32 {
 
 fn reporting() bool { (libc.getenv("SPEECHKERNELS_REPORT") as usize) != 0usize }
 
-fn rand(rng: &mut Rng, n: usize, amp: f32) List[f32] {
+fn rand(rng: &uni Rng, n: usize, amp: f32) List[f32] {
   var out = List[f32].withCapacity(n);
   var i = 0usize;
   while i < n { out.push((rng.unitF32() * 2.0 - 1.0) * amp); i = i + 1usize; }
@@ -57,10 +57,10 @@ fn worst(a: &Array[f32], b: &Array[f32]) f64 {
   m
 }
 
-fn finish(device: &mut Device, works: &mut Works, job: Job, back: u32) List[f32] {
+fn finish(device: &uni Device, works: &uni Works, job: Job, back: u32) List[f32] {
   let ticket = works.submit(device, job, Target.Here(1u64));
   var got = List[Completion]();
-  works.waitFor(device, ticket, &mut got);
+  works.waitFor(device, ticket, &uni got);
   require(got.len() == 1usize, "the job's completion");
   expectBool(got[0usize].ok, true, "the job ran");
   wordFloats(got[0usize].words(back).view())
@@ -84,11 +84,11 @@ fn cat(a: &List[f32], b: &List[f32]) List[f32] {
   out
 }
 
-fn upload1(device: &mut Device, job: &mut Job, v: &List[f32]) u32 {
+fn upload1(device: &uni Device, job: &uni Job, v: &List[f32]) u32 {
   job.give(upload(device, floatWords(v.view()).view()))
 }
 
-fn convCase(device: &mut Device, kernels: &Kernels, works: &mut Works, rng: &mut Rng, name: &str, cin: usize, cout: usize,
+fn convCase(device: &uni Device, kernels: &Kernels, works: &uni Works, rng: &uni Rng, name: &str, cin: usize, cout: usize,
     lin: usize, k: usize, stride: usize, pad: usize, dil: usize, hasBias: bool, slope: f32) {
   let x = rand(rng, cin * lin, 1.0);
   let w = rand(rng, cout * cin * k, 0.5);
@@ -97,16 +97,16 @@ fn convCase(device: &mut Device, kernels: &Kernels, works: &mut Works, rng: &mut
   var want = zeros(cout * lout);
   conv1dCpu(x.view(), w.view(), b.view(), hasBias, cin, cout, lin, k, stride, pad, dil, slope, want.viewMut());
   var job = Job.make(device);
-  let xb = upload1(device, &mut job, &x);
-  let wb = upload1(device, &mut job, &cat(&w, &b));
+  let xb = upload1(device, &uni job, &x);
+  let wb = upload1(device, &uni job, &cat(&w, &b));
   let yb = job.give(zeroed(device, cout * lout));
-  require(kernels.conv1d(&mut job, device, xb, wb, yb, cin, cout, lin, k, stride, pad, dil, 0usize, 0usize, 0usize, w.len(), hasBias, slope), "the conv recorded");
+  require(kernels.conv1d(&uni job, device, xb, wb, yb, cin, cout, lin, k, stride, pad, dil, 0usize, 0usize, 0usize, w.len(), hasBias, slope), "the conv recorded");
   let back = job.readback(device, yb);
   let y = finish(device, works, job, back);
   check(name, y.view(), want.view(), 0.00002);
 }
 
-fn convTransposeCase(device: &mut Device, kernels: &Kernels, works: &mut Works, rng: &mut Rng, name: &str, cin: usize, cout: usize,
+fn convTransposeCase(device: &uni Device, kernels: &Kernels, works: &uni Works, rng: &uni Rng, name: &str, cin: usize, cout: usize,
     lin: usize, k: usize, stride: usize, pad: usize, outPad: usize, groups: usize) {
   let x = rand(rng, cin * lin, 1.0);
   let w = rand(rng, cin * (cout / groups) * k, 0.5);
@@ -115,16 +115,16 @@ fn convTransposeCase(device: &mut Device, kernels: &Kernels, works: &mut Works, 
   var want = zeros(cout * lout);
   convTranspose1dCpu(x.view(), w.view(), b.view(), true, cin, cout, lin, k, stride, pad, outPad, groups, want.viewMut());
   var job = Job.make(device);
-  let xb = upload1(device, &mut job, &x);
-  let wb = upload1(device, &mut job, &cat(&w, &b));
+  let xb = upload1(device, &uni job, &x);
+  let wb = upload1(device, &uni job, &cat(&w, &b));
   let yb = job.give(zeroed(device, cout * lout));
-  require(kernels.convTranspose1d(&mut job, device, xb, wb, yb, cin, cout, lin, k, stride, pad, outPad, groups, 0usize, 0usize, 0usize, w.len(), true), "the transposed conv recorded");
+  require(kernels.convTranspose1d(&uni job, device, xb, wb, yb, cin, cout, lin, k, stride, pad, outPad, groups, 0usize, 0usize, 0usize, w.len(), true), "the transposed conv recorded");
   let back = job.readback(device, yb);
   let y = finish(device, works, job, back);
   check(name, y.view(), want.view(), 0.00002);
 }
 
-fn lstmCase(device: &mut Device, kernels: &Kernels, works: &mut Works, rng: &mut Rng, name: &str, steps: usize, inDim: usize) {
+fn lstmCase(device: &uni Device, kernels: &Kernels, works: &uni Works, rng: &uni Rng, name: &str, steps: usize, inDim: usize) {
   let x = rand(rng, steps * inDim, 1.0);
   let wih = rand(rng, 2usize * 1024usize * inDim, 0.2);
   let whh = rand(rng, 2usize * 1024usize * 256usize, 0.2);
@@ -161,16 +161,16 @@ fn lstmCase(device: &mut Device, kernels: &Kernels, works: &mut Works, rng: &mut
     dir = dir + 1usize;
   }
   var job = Job.make(device);
-  let gb = upload1(device, &mut job, &gates);
-  let wb = upload1(device, &mut job, &cat(&whhT, &bias));
+  let gb = upload1(device, &uni job, &gates);
+  let wb = upload1(device, &uni job, &cat(&whhT, &bias));
   let yb = job.give(zeroed(device, steps * 512usize));
-  require(kernels.lstm(&mut job, device, gb, wb, yb, steps, 0usize, 0usize, 0usize, whhT.len()), "the lstm recorded");
+  require(kernels.lstm(&uni job, device, gb, wb, yb, steps, 0usize, 0usize, 0usize, whhT.len()), "the lstm recorded");
   let back = job.readback(device, yb);
   let y = finish(device, works, job, back);
   check(name, y.view(), want.view(), 0.00005);
 }
 
-fn layernormCase(device: &mut Device, kernels: &Kernels, works: &mut Works, rng: &mut Rng, name: &str, n: usize, rows: usize,
+fn layernormCase(device: &uni Device, kernels: &Kernels, works: &uni Works, rng: &uni Rng, name: &str, n: usize, rows: usize,
     columns: bool, mode: u32, slope: f32) {
   let x = rand(rng, n * rows, 3.0);
   let gamma = rand(rng, 2usize * n, 1.0);
@@ -181,16 +181,16 @@ fn layernormCase(device: &mut Device, kernels: &Kernels, works: &mut Works, rng:
   var want = zeros(n * rows);
   layernormCpu(x.view(), gamma.view(), beta.view(), n, rows, es, rs, 0.00001, mode, slope, want.viewMut());
   var job = Job.make(device);
-  let xb = upload1(device, &mut job, &x);
-  let gb = upload1(device, &mut job, &cat(&gamma, &beta));
+  let xb = upload1(device, &uni job, &x);
+  let gb = upload1(device, &uni job, &cat(&gamma, &beta));
   let yb = job.give(zeroed(device, n * rows));
-  require(kernels.layernorm(&mut job, device, xb, gb, yb, n, rows, es, rs, 0usize, 0usize, 0.00001, mode, 0usize, gamma.len(), slope), "the layernorm recorded");
+  require(kernels.layernorm(&uni job, device, xb, gb, yb, n, rows, es, rs, 0usize, 0usize, 0.00001, mode, 0usize, gamma.len(), slope), "the layernorm recorded");
   let back = job.readback(device, yb);
   let y = finish(device, works, job, back);
   check(name, y.view(), want.view(), 0.00002);
 }
 
-fn adainCase(device: &mut Device, kernels: &Kernels, works: &mut Works, rng: &mut Rng, name: &str, channels: usize, len: usize, act: u32) {
+fn adainCase(device: &uni Device, kernels: &Kernels, works: &uni Works, rng: &uni Rng, name: &str, channels: usize, len: usize, act: u32) {
   let x = rand(rng, channels * len, 3.0);
   let gb = rand(rng, 2usize * channels, 1.0);
   var alpha = rand(rng, channels, 0.4);
@@ -199,17 +199,17 @@ fn adainCase(device: &mut Device, kernels: &Kernels, works: &mut Works, rng: &mu
   var want = zeros(channels * len);
   adainCpu(x.view(), gb.view(), alpha.view(), channels, len, act, 0.2, want.viewMut());
   var job = Job.make(device);
-  let xb = upload1(device, &mut job, &x);
-  let gbb = upload1(device, &mut job, &gb);
-  let ab = upload1(device, &mut job, &alpha);
+  let xb = upload1(device, &uni job, &x);
+  let gbb = upload1(device, &uni job, &gb);
+  let ab = upload1(device, &uni job, &alpha);
   let yb = job.give(zeroed(device, channels * len));
-  require(kernels.adain(&mut job, device, xb, gbb, ab, yb, channels, len, 0usize, 0usize, 0usize, 0usize, act, 0.2), "the adain recorded");
+  require(kernels.adain(&uni job, device, xb, gbb, ab, yb, channels, len, 0usize, 0usize, 0usize, 0usize, act, 0.2), "the adain recorded");
   let back = job.readback(device, yb);
   let y = finish(device, works, job, back);
   check(name, y.view(), want.view(), 0.00003);
 }
 
-fn attentionCase(device: &mut Device, kernels: &Kernels, works: &mut Works, rng: &mut Rng, name: &str, steps: usize) {
+fn attentionCase(device: &uni Device, kernels: &Kernels, works: &uni Works, rng: &uni Rng, name: &str, steps: usize) {
   let heads = 12usize;
   let hd = 64usize;
   let q = rand(rng, steps * heads * hd, 1.0);
@@ -218,24 +218,24 @@ fn attentionCase(device: &mut Device, kernels: &Kernels, works: &mut Works, rng:
   var want = zeros(steps * heads * hd);
   bertAttentionCpu(q.view(), k.view(), v.view(), steps, heads, hd, 0.125, want.viewMut());
   var job = Job.make(device);
-  let qb = upload1(device, &mut job, &q);
-  let kb = upload1(device, &mut job, &k);
-  let vb = upload1(device, &mut job, &v);
+  let qb = upload1(device, &uni job, &q);
+  let kb = upload1(device, &uni job, &k);
+  let vb = upload1(device, &uni job, &v);
   let yb = job.give(zeroed(device, steps * heads * hd));
-  require(kernels.bertAttention(&mut job, device, qb, kb, vb, yb, steps, heads, hd, 0.125), "the attention recorded");
+  require(kernels.bertAttention(&uni job, device, qb, kb, vb, yb, steps, heads, hd, 0.125), "the attention recorded");
   let back = job.readback(device, yb);
   let y = finish(device, works, job, back);
   check(name, y.view(), want.view(), 0.00002);
 }
 
 // The small kernels, exactly (bit for bit where only copies and one rounding are done)
-fn smallKernels(device: &mut Device, kernels: &Kernels, works: &mut Works, rng: &mut Rng) {
+fn smallKernels(device: &uni Device, kernels: &Kernels, works: &uni Works, rng: &uni Rng) {
   let x = rand(rng, 21usize, 1.0);
   // copy2d as a transpose: y[c, r] = x[r, c]
   var job = Job.make(device);
-  let xb = upload1(device, &mut job, &x);
+  let xb = upload1(device, &uni job, &x);
   let yb = job.give(zeroed(device, 21usize));
-  require(kernels.copy2d(&mut job, device, xb, yb, 3usize, 7usize, 0usize, 7usize, 1usize, 0usize, 1usize, 3usize), "copy2d recorded");
+  require(kernels.copy2d(&uni job, device, xb, yb, 3usize, 7usize, 0usize, 7usize, 1usize, 0usize, 1usize, 3usize), "copy2d recorded");
   var back = job.readback(device, yb);
   var y = finish(device, works, job, back);
   var ok = true;
@@ -248,9 +248,9 @@ fn smallKernels(device: &mut Device, kernels: &Kernels, works: &mut Works, rng: 
   expectBool(ok, true, "copy2d transposes");
   // repeat2
   job = Job.make(device);
-  let xb2 = upload1(device, &mut job, &x);
+  let xb2 = upload1(device, &uni job, &x);
   let yb2 = job.give(zeroed(device, 42usize));
-  require(kernels.repeat2(&mut job, device, xb2, yb2, 3usize, 7usize, 0usize, 0usize), "repeat2 recorded");
+  require(kernels.repeat2(&uni job, device, xb2, yb2, 3usize, 7usize, 0usize, 0usize), "repeat2 recorded");
   back = job.readback(device, yb2);
   y = finish(device, works, job, back);
   ok = true;
@@ -261,10 +261,10 @@ fn smallKernels(device: &mut Device, kernels: &Kernels, works: &mut Works, rng: 
   let a = rand(rng, 100usize, 2.0);
   let b = rand(rng, 100usize, 2.0);
   job = Job.make(device);
-  let ab = upload1(device, &mut job, &a);
-  let bb = upload1(device, &mut job, &b);
+  let ab = upload1(device, &uni job, &a);
+  let bb = upload1(device, &uni job, &b);
   let yb3 = job.give(zeroed(device, 100usize));
-  require(kernels.addScale(&mut job, device, ab, bb, yb3, 100usize, 0usize, 0usize, 0usize, 0.5), "addScale recorded");
+  require(kernels.addScale(&uni job, device, ab, bb, yb3, 100usize, 0usize, 0usize, 0usize, 0.5), "addScale recorded");
   back = job.readback(device, yb3);
   y = finish(device, works, job, back);
   ok = true;
@@ -272,9 +272,9 @@ fn smallKernels(device: &mut Device, kernels: &Kernels, works: &mut Works, rng: 
   while i < 100usize { if *y[i] != (*a[i] + *b[i]) * 0.5 { ok = false; } i = i + 1usize; }
   expectBool(ok, true, "addScale is (a + b) * s exactly");
   job = Job.make(device);
-  let ab2 = upload1(device, &mut job, &a);
+  let ab2 = upload1(device, &uni job, &a);
   let yb4 = job.give(zeroed(device, 100usize));
-  require(kernels.leaky(&mut job, device, ab2, yb4, 100usize, 0usize, 0usize, 0.2), "leaky recorded");
+  require(kernels.leaky(&uni job, device, ab2, yb4, 100usize, 0usize, 0usize, 0.2), "leaky recorded");
   back = job.readback(device, yb4);
   y = finish(device, works, job, back);
   ok = true;
@@ -288,10 +288,10 @@ fn smallKernels(device: &mut Device, kernels: &Kernels, works: &mut Works, rng: 
   expectBool(ok, true, "leaky ReLU exactly");
   let bias = rand(rng, 10usize, 1.0);
   job = Job.make(device);
-  let ab3 = upload1(device, &mut job, &a);
-  let bb3 = upload1(device, &mut job, &bias);
+  let ab3 = upload1(device, &uni job, &a);
+  let bb3 = upload1(device, &uni job, &bias);
   let yb5 = job.give(zeroed(device, 100usize));
-  require(kernels.biasAct(&mut job, device, ab3, bb3, yb5, 10usize, 10usize, 0usize, 0usize, 0usize, 2u32, 0.0), "biasAct recorded");
+  require(kernels.biasAct(&uni job, device, ab3, bb3, yb5, 10usize, 10usize, 0usize, 0usize, 0usize, 2u32, 0.0), "biasAct recorded");
   back = job.readback(device, yb5);
   y = finish(device, works, job, back);
   var want = zeros(100usize);
@@ -306,10 +306,10 @@ fn smallKernels(device: &mut Device, kernels: &Kernels, works: &mut Works, rng: 
   var idxWords = List[u32]();
   idxWords.push(6u32); idxWords.push(0u32); idxWords.push(0u32); idxWords.push(3u32); idxWords.push(3u32);
   job = Job.make(device);
-  let xb4 = upload1(device, &mut job, &x);
+  let xb4 = upload1(device, &uni job, &x);
   let ib = job.give(upload(device, idxWords.view()));
   let yb6 = job.give(zeroed(device, 15usize));
-  require(kernels.gather(&mut job, device, xb4, ib, yb6, 3usize, 5usize, 0usize, 7usize, 1usize, 0usize, 5usize, 0usize), "gather recorded");
+  require(kernels.gather(&uni job, device, xb4, ib, yb6, 3usize, 5usize, 0usize, 7usize, 1usize, 0usize, 5usize, 0usize), "gather recorded");
   back = job.readback(device, yb6);
   y = finish(device, works, job, back);
   ok = true;
@@ -335,36 +335,36 @@ fn main() i32 {
   var works = Works.make();
   var rng = Rng.fromSeed(4242u64);
 
-  convCase(&mut device, &kernels, &mut works, &mut rng, "conv1d 3 -> 5 channels, k 3, 70 long", 3usize, 5usize, 70usize, 3usize, 1usize, 1usize, 1usize, true, 1.0);
-  convCase(&mut device, &kernels, &mut works, &mut rng, "conv1d 16 -> 40, k 7, dilation 3", 16usize, 40usize, 200usize, 7usize, 1usize, 9usize, 3usize, true, 1.0);
-  convCase(&mut device, &kernels, &mut works, &mut rng, "conv1d 22 -> 33, k 12, stride 6 (the noise convolution)", 22usize, 33usize, 1000usize, 12usize, 6usize, 3usize, 1usize, true, 1.0);
-  convCase(&mut device, &kernels, &mut works, &mut rng, "conv1d k 1, no bias", 17usize, 9usize, 130usize, 1usize, 1usize, 0usize, 1usize, false, 1.0);
-  convCase(&mut device, &kernels, &mut works, &mut rng, "conv1d with the leaky ReLU on its output", 9usize, 12usize, 100usize, 5usize, 1usize, 2usize, 1usize, true, 0.1);
-  convCase(&mut device, &kernels, &mut works, &mut rng, "conv1d k 11, dilation 5, 64 -> 64, 3000 long", 64usize, 64usize, 3000usize, 11usize, 1usize, 25usize, 5usize, true, 1.0);
-  convCase(&mut device, &kernels, &mut works, &mut rng, "conv1d 1 -> 1, k 3, stride 2", 1usize, 1usize, 81usize, 3usize, 2usize, 1usize, 1usize, true, 1.0);
+  convCase(&uni device, &kernels, &uni works, &uni rng, "conv1d 3 -> 5 channels, k 3, 70 long", 3usize, 5usize, 70usize, 3usize, 1usize, 1usize, 1usize, true, 1.0);
+  convCase(&uni device, &kernels, &uni works, &uni rng, "conv1d 16 -> 40, k 7, dilation 3", 16usize, 40usize, 200usize, 7usize, 1usize, 9usize, 3usize, true, 1.0);
+  convCase(&uni device, &kernels, &uni works, &uni rng, "conv1d 22 -> 33, k 12, stride 6 (the noise convolution)", 22usize, 33usize, 1000usize, 12usize, 6usize, 3usize, 1usize, true, 1.0);
+  convCase(&uni device, &kernels, &uni works, &uni rng, "conv1d k 1, no bias", 17usize, 9usize, 130usize, 1usize, 1usize, 0usize, 1usize, false, 1.0);
+  convCase(&uni device, &kernels, &uni works, &uni rng, "conv1d with the leaky ReLU on its output", 9usize, 12usize, 100usize, 5usize, 1usize, 2usize, 1usize, true, 0.1);
+  convCase(&uni device, &kernels, &uni works, &uni rng, "conv1d k 11, dilation 5, 64 -> 64, 3000 long", 64usize, 64usize, 3000usize, 11usize, 1usize, 25usize, 5usize, true, 1.0);
+  convCase(&uni device, &kernels, &uni works, &uni rng, "conv1d 1 -> 1, k 3, stride 2", 1usize, 1usize, 81usize, 3usize, 2usize, 1usize, 1usize, true, 1.0);
 
-  convTransposeCase(&mut device, &kernels, &mut works, &mut rng, "convTranspose1d 8 -> 6, k 20, stride 10", 8usize, 6usize, 20usize, 20usize, 10usize, 5usize, 0usize, 1usize);
-  convTransposeCase(&mut device, &kernels, &mut works, &mut rng, "convTranspose1d 6 -> 4, k 12, stride 6", 6usize, 4usize, 33usize, 12usize, 6usize, 3usize, 0usize, 1usize);
-  convTransposeCase(&mut device, &kernels, &mut works, &mut rng, "convTranspose1d depthwise k 3, stride 2, output padding 1", 12usize, 12usize, 40usize, 3usize, 2usize, 1usize, 1usize, 12usize);
+  convTransposeCase(&uni device, &kernels, &uni works, &uni rng, "convTranspose1d 8 -> 6, k 20, stride 10", 8usize, 6usize, 20usize, 20usize, 10usize, 5usize, 0usize, 1usize);
+  convTransposeCase(&uni device, &kernels, &uni works, &uni rng, "convTranspose1d 6 -> 4, k 12, stride 6", 6usize, 4usize, 33usize, 12usize, 6usize, 3usize, 0usize, 1usize);
+  convTransposeCase(&uni device, &kernels, &uni works, &uni rng, "convTranspose1d depthwise k 3, stride 2, output padding 1", 12usize, 12usize, 40usize, 3usize, 2usize, 1usize, 1usize, 12usize);
 
-  lstmCase(&mut device, &kernels, &mut works, &mut rng, "lstm, 1 step", 1usize, 640usize);
-  lstmCase(&mut device, &kernels, &mut works, &mut rng, "lstm, 9 steps", 9usize, 640usize);
-  lstmCase(&mut device, &kernels, &mut works, &mut rng, "lstm, 40 steps, 512 inputs", 40usize, 512usize);
+  lstmCase(&uni device, &kernels, &uni works, &uni rng, "lstm, 1 step", 1usize, 640usize);
+  lstmCase(&uni device, &kernels, &uni works, &uni rng, "lstm, 9 steps", 9usize, 640usize);
+  lstmCase(&uni device, &kernels, &uni works, &uni rng, "lstm, 40 steps, 512 inputs", 40usize, 512usize);
 
-  layernormCase(&mut device, &kernels, &mut works, &mut rng, "layernorm rows of 768, plain gamma/beta", 768usize, 5usize, false, 1u32, 1.0);
-  layernormCase(&mut device, &kernels, &mut works, &mut rng, "layernorm of the channels of a [512, 13] matrix, leaky", 512usize, 13usize, true, 1u32, 0.2);
-  layernormCase(&mut device, &kernels, &mut works, &mut rng, "layernorm with the style's scale and shift", 512usize, 7usize, false, 2u32, 1.0);
-  layernormCase(&mut device, &kernels, &mut works, &mut rng, "layernorm, no affine, n 1", 1usize, 4usize, false, 0u32, 1.0);
+  layernormCase(&uni device, &kernels, &uni works, &uni rng, "layernorm rows of 768, plain gamma/beta", 768usize, 5usize, false, 1u32, 1.0);
+  layernormCase(&uni device, &kernels, &uni works, &uni rng, "layernorm of the channels of a [512, 13] matrix, leaky", 512usize, 13usize, true, 1u32, 0.2);
+  layernormCase(&uni device, &kernels, &uni works, &uni rng, "layernorm with the style's scale and shift", 512usize, 7usize, false, 2u32, 1.0);
+  layernormCase(&uni device, &kernels, &uni works, &uni rng, "layernorm, no affine, n 1", 1usize, 4usize, false, 0u32, 1.0);
 
-  adainCase(&mut device, &kernels, &mut works, &mut rng, "adain with no activation", 7usize, 301usize, 0u32);
-  adainCase(&mut device, &kernels, &mut works, &mut rng, "adain with the leaky ReLU", 64usize, 1000usize, 1u32);
-  adainCase(&mut device, &kernels, &mut works, &mut rng, "adain with snake", 33usize, 4097usize, 2u32);
+  adainCase(&uni device, &kernels, &uni works, &uni rng, "adain with no activation", 7usize, 301usize, 0u32);
+  adainCase(&uni device, &kernels, &uni works, &uni rng, "adain with the leaky ReLU", 64usize, 1000usize, 1u32);
+  adainCase(&uni device, &kernels, &uni works, &uni rng, "adain with snake", 33usize, 4097usize, 2u32);
 
-  attentionCase(&mut device, &kernels, &mut works, &mut rng, "attention over 1 position", 1usize);
-  attentionCase(&mut device, &kernels, &mut works, &mut rng, "attention over 37 positions", 37usize);
-  attentionCase(&mut device, &kernels, &mut works, &mut rng, "attention over 300 positions", 300usize);
+  attentionCase(&uni device, &kernels, &uni works, &uni rng, "attention over 1 position", 1usize);
+  attentionCase(&uni device, &kernels, &uni works, &uni rng, "attention over 37 positions", 37usize);
+  attentionCase(&uni device, &kernels, &uni works, &uni rng, "attention over 300 positions", 300usize);
 
-  smallKernels(&mut device, &kernels, &mut works, &mut rng);
+  smallKernels(&uni device, &kernels, &uni works, &uni rng);
   expectUInt(u64.from(refusals()), 0u64, "gpuwork refused nothing");
   done()
 }

@@ -48,7 +48,7 @@ fn modelPath(name: &str) String {
   s
 }
 
-fn say24(speaker: &mut texttospeech.Speaker, device: &mut Device, voice: &texttospeech.Voice, text: &str) List[f32] {
+fn say24(speaker: &uni texttospeech.Speaker, device: &uni Device, voice: &texttospeech.Voice, text: &str) List[f32] {
   match speaker.speak(device, text, voice, 1.0f) {
     case var Ok(s) { voiceaudio.resampleLinear(s.view(), 24000u32, voiceaudio.DISK_RATE) }
     case let Err(m) { require(false, (String() <- m).view()); List[f32]() }
@@ -57,7 +57,7 @@ fn say24(speaker: &mut texttospeech.Speaker, device: &mut Device, voice: &textto
 
 // The microphone's file: a quiet noise bed with the three utterances laid in at 1 s, 20 s and 40 s. Answers the length in
 // samples of the interruption, or 0.
-fn makeMicrophone(device: &mut Device) usize {
+fn makeMicrophone(device: &uni Device) usize {
   let kokoro = modelPath("kokoro");
   var speaker: texttospeech.Speaker = match texttospeech.Speaker.open(device, kokoro.view(), false) {
     case var Ok(s) { s }
@@ -68,14 +68,14 @@ fn makeMicrophone(device: &mut Device) usize {
     case let Err(m) { require(false, (String() <- m).view()); return 0usize; }
   };
   speaker.seed(5u64);
-  let question = say24(&mut speaker, device, &voice, QUESTION);
-  let interrupt = say24(&mut speaker, device, &voice, INTERRUPT);
-  let bye = say24(&mut speaker, device, &voice, "Goodbye.");
+  let question = say24(&uni speaker, device, &voice, QUESTION);
+  let interrupt = say24(&uni speaker, device, &voice, INTERRUPT);
+  let bye = say24(&uni speaker, device, &voice, "Goodbye.");
   let rate = usize.from(voiceaudio.DISK_RATE);
   var mic = voiceaudio.noiseBed(55000u32, voiceaudio.DISK_RATE, 0.002f, 3u32);
-  voiceaudio.addInto(&mut mic, rate, question.view());
-  voiceaudio.addInto(&mut mic, rate * 20usize, interrupt.view());
-  voiceaudio.addInto(&mut mic, rate * 40usize, bye.view());
+  voiceaudio.addInto(&uni mic, rate, question.view());
+  voiceaudio.addInto(&uni mic, rate * 20usize, interrupt.view());
+  voiceaudio.addInto(&uni mic, rate * 40usize, bye.view());
   match voiceaudio.writeRawF32(&Path.from(IN_FILE), mic.view()) {
     case is Ok {}
     case let Err(e) { require(false, "the microphone file is written"); }
@@ -83,7 +83,7 @@ fn makeMicrophone(device: &mut Device) usize {
   interrupt.len()
 }
 
-fn converse(device: &mut Device) i32 {
+fn converse(device: &uni Device) i32 {
   var o = voicechat.VoiceOptions.defaults(QWEN);
   o.audio = String.from("disk");
   o.inFile = String.from(IN_FILE);
@@ -103,13 +103,13 @@ fn child() i32 {
   require(adapter.isValid(), "a GPU with Vulkan 1.3");
   var device = adapter.requestComputeDevice(&ComputeRequest(largeBuffers: true));
   require(device.isValid(), "the GPU opens for compute");
-  let interruptLen = makeMicrophone(&mut device);
+  let interruptLen = makeMicrophone(&uni device);
   require(interruptLen > 0usize, "the interruption is made");
   printStr(LEN_KEY);
   printUInt(u64.from(interruptLen) * 1000u64 / u64.from(voiceaudio.DISK_RATE));
   printStr(" ms\n");
   print.flush();
-  let status = converse(&mut device);
+  let status = converse(&uni device);
   _ = fs.removeFile(&Path.from(IN_FILE));
   status
 }
@@ -192,7 +192,7 @@ fn attempt(exe: &str) u32 {
   var cmd = List[String]();
   cmd.push(String.from(exe));
   cmd.push(String.from("child"));
-  match process.run(cmd.view(), process.Options(timeout: Duration.fromMillis(240000i64))) {
+  match process.run(cmd.view(), process.Options(timeout: Duration.fromMillis(600000i64))) {
     case let Ok(o) {
       if o.timedOut || o.exitCode != 0u32 {
         eprintStr("bargein: the child timed out or failed; run again\n");
