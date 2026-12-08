@@ -68,7 +68,7 @@ fn server(cfg: httpconn.Config) Srv {
     sent: List[u64](), totals: List[u64]())
 }
 
-fn portOf(sv: &mut Srv, lp: &mut Loop, r: Result[httpconn.ListenerId, IoError]) u16 {
+fn portOf(sv: &uni Srv, lp: &uni Loop, r: Result[httpconn.ListenerId, IoError]) u16 {
   var port = 0u16;
   match r {
     case let Ok(l) {
@@ -82,7 +82,7 @@ fn portOf(sv: &mut Srv, lp: &mut Loop, r: Result[httpconn.ListenerId, IoError]) 
   port
 }
 
-fn reply(sv: &mut Srv, req: httpconn.ReqId, status: u16, body: &Array[u8]) {
+fn reply(sv: &uni Srv, req: httpconn.ReqId, status: u16, body: &Array[u8]) {
   sv.drv.respond(req, ResponseHead.make(status), BodyLength.sized(u64.from(body.len)));
   if body.len > 0usize {
     var b = IoBuf(body.len);
@@ -95,7 +95,7 @@ fn reply(sv: &mut Srv, req: httpconn.ReqId, status: u16, body: &Array[u8]) {
 fn number(s: &str) u64 { u64.parse(s) || 0u64 }
 
 // Stream j's next pieces, as many as the connection takes now
-fn pumpStream(sv: &mut Srv, j: usize) {
+fn pumpStream(sv: &uni Srv, j: usize) {
   let req = *sv.streams[j];
   while *sv.sent[j] < *sv.totals[j] {
     let at = *sv.sent[j];
@@ -118,7 +118,7 @@ fn pumpStream(sv: &mut Srv, j: usize) {
   dropStream(sv, j);
 }
 
-fn dropStream(sv: &mut Srv, j: usize) {
+fn dropStream(sv: &uni Srv, j: usize) {
   let last = sv.streams.len() - 1usize;
   sv.streams.swap(j, last);
   sv.sent.swap(j, last);
@@ -138,7 +138,7 @@ fn findStream(sv: &Srv, req: httpconn.ReqId) usize {
 }
 
 // The answer to request k, read whole
-fn answer(sv: &mut Srv, lp: &mut Loop, k: usize) {
+fn answer(sv: &uni Srv, lp: &uni Loop, k: usize) {
   let req = *sv.reqs[k];
   let full = sv.targets[k].clone();
   let path = full.view();
@@ -150,7 +150,8 @@ fn answer(sv: &mut Srv, lp: &mut Loop, k: usize) {
     sv.streams.push(req);
     sv.sent.push(0u64);
     sv.totals.push(n);
-    pumpStream(sv, sv.streams.len() - 1usize);
+    let last = sv.streams.len() - 1usize;
+    pumpStream(sv, last);
   } else if path == "/stall" {
     sv.drv.respond(req, ResponseHead.make(200u16), BodyLength.sized(1048576u64));
     var b = IoBuf(65536usize);
@@ -182,7 +183,7 @@ fn findReq(sv: &Srv, req: httpconn.ReqId) usize {
   sv.reqs.len()
 }
 
-fn forget(sv: &mut Srv, k: usize) {
+fn forget(sv: &uni Srv, k: usize) {
   let last = sv.reqs.len() - 1usize;
   sv.reqs.swap(k, last);
   sv.conns.swap(k, last);
@@ -192,7 +193,7 @@ fn forget(sv: &mut Srv, k: usize) {
   sv.targets.pop();
 }
 
-fn serve(sv: &mut Srv, lp: &mut Loop, e: &mut httpconn.Event) {
+fn serve(sv: &uni Srv, lp: &uni Loop, e: &uni httpconn.Event) {
   let kind = e.kind;
   if kind == httpconn.EventKind.Accepted {
     sv.accepted = sv.accepted + 1u64;
@@ -223,12 +224,12 @@ fn serve(sv: &mut Srv, lp: &mut Loop, e: &mut httpconn.Event) {
 }
 
 // The server's events for now, answered
-fn serveAll(sv: &mut Srv, lp: &mut Loop) {
+fn serveAll(sv: &uni Srv, lp: &uni Loop) {
   var sevs = List[httpconn.Event]();
   sv.drv.pump(lp, &uni sevs);
   var k = 0usize;
   while k < sevs.len() {
-    serve(sv, lp, &mut sevs[k]);
+    serve(sv, lp, &uni sevs.viewUni()[k]);
     k = k + 1usize;
   }
 }
@@ -241,10 +242,10 @@ struct Servers {
 
 // One turn of the loop: the client's completions to it, the servers' to
 // their drivers; the servers' events answered; the client's appended to out
-fn step(cl: &mut Client, svs: &mut Servers, lp: &mut Loop, out: &uni List[Event], until: Instant) {
+fn step(cl: &uni Client, svs: &uni Servers, lp: &uni Loop, out: &uni List[Event], until: Instant) {
   cl.pump(lp, out);
-  serveAll(&mut svs.a, lp);
-  serveAll(&mut svs.b, lp);
+  serveAll(&uni svs.a, lp);
+  serveAll(&uni svs.b, lp);
   var limit = until;
   let w = cl.wakeAt();
   if w < limit {limit = w;}
@@ -254,18 +255,18 @@ fn step(cl: &mut Client, svs: &mut Servers, lp: &mut Loop, out: &uni List[Event]
   if wb < limit {limit = wb;}
   if out.len() > 0usize {limit = Instant();}
   var comps = List[Completion]();
-  lp.poll(limit, &mut comps);
+  lp.poll(limit, &uni comps);
   var k = 0usize;
   while k < comps.len() {
-    let c = &mut comps[k];
+    let c = &uni comps[k];
     if !cl.complete(lp, c) {
       if !svs.a.drv.complete(lp, c) {svs.b.drv.complete(lp, c);}
     }
     k = k + 1usize;
   }
   comps.clear();
-  serveAll(&mut svs.a, lp);
-  serveAll(&mut svs.b, lp);
+  serveAll(&uni svs.a, lp);
+  serveAll(&uni svs.b, lp);
   cl.pump(lp, out);
 }
 
@@ -291,7 +292,7 @@ fn seen(id: FetchId, release: bool) Seen {
     kind: ErrorKind.Closed, stage: Stage.Url, timing: Timing.zero(), release: release)
 }
 
-fn note(cl: &mut Client, s: &mut Seen, e: &mut Event) {
+fn note(cl: &uni Client, s: &uni Seen, e: &uni Event) {
   if e.kind == EventKind.Response {
     s.status = e.response.status;
     s.version = e.response.version;
@@ -310,7 +311,7 @@ fn note(cl: &mut Client, s: &mut Seen, e: &mut Event) {
 }
 
 // Drive until every fetch in ss has its final answer (or ten seconds)
-fn drive(cl: &mut Client, svs: &mut Servers, lp: &mut Loop, ss: &uni List[Seen]) bool {
+fn drive(cl: &uni Client, svs: &uni Servers, lp: &uni Loop, ss: &uni List[Seen]) bool {
   var out = List[Event]();
   let giveUp = Instant.now() + Duration.fromSeconds(10i64);
   while Instant.now() < giveUp {
@@ -324,10 +325,10 @@ fn drive(cl: &mut Client, svs: &mut Servers, lp: &mut Loop, ss: &uni List[Seen])
     step(cl, svs, lp, &uni out, giveUp);
     var k = 0usize;
     while k < out.len() {
-      let e = &mut out[k];
+      let e = &uni out.viewUni()[k];
       j = 0usize;
       while j < ss.len() {
-        if ss[j].id == e.id {note(cl, &mut ss[j], e);}
+        if ss[j].id == e.id {note(cl, &uni ss.viewUni()[j], e);}
         j = j + 1usize;
       }
       if e.kind == EventKind.Data && !isFollowed(ss, e.id) {cl.release(e.id, e.buf.len());}
@@ -348,7 +349,7 @@ fn isFollowed(ss: &List[Seen], id: FetchId) bool {
 }
 
 // One request sent and driven to its final answer
-fn fetchOne(cl: &mut Client, svs: &mut Servers, lp: &mut Loop, r: Request) Seen {
+fn fetchOne(cl: &uni Client, svs: &uni Servers, lp: &uni Loop, r: Request) Seen {
   var ss = List[Seen]();
   ss.push(seen(cl.send(lp, r, Sink.Here(1u64)), true));
   drive(cl, svs, lp, &uni ss);
@@ -356,14 +357,14 @@ fn fetchOne(cl: &mut Client, svs: &mut Servers, lp: &mut Loop, r: Request) Seen 
 }
 
 // Drive for a while
-fn idleFor(cl: &mut Client, svs: &mut Servers, lp: &mut Loop, d: Duration) {
+fn idleFor(cl: &uni Client, svs: &uni Servers, lp: &uni Loop, d: Duration) {
   var out = List[Event]();
   let until = Instant.now() + d;
   while Instant.now() < until {
     step(cl, svs, lp, &uni out, until);
     var k = 0usize;
     while k < out.len() {
-      let e = &mut out[k];
+      let e = &uni out.viewUni()[k];
       if e.kind == EventKind.Data {cl.release(e.id, e.buf.len());}
       k = k + 1usize;
     }
@@ -428,12 +429,12 @@ fn tlsServer(h2: bool) tls.Server {
   panic("no TLS server: run the test from its build folder")
 }
 
-fn listenTls(sv: &mut Srv, lp: &mut Loop, s: tls.Server) u16 {
+fn listenTls(sv: &uni Srv, lp: &uni Loop, s: tls.Server) u16 {
   let r = sv.drv.listenWith(lp, SocketAddr.localhost(0u16), Uni[TlsMaker](TlsMaker(s)), httpconn.Sink.Here(tokSrv));
   portOf(sv, lp, r)
 }
 
-fn listenPlain(sv: &mut Srv, lp: &mut Loop) u16 {
+fn listenPlain(sv: &uni Srv, lp: &uni Loop) u16 {
   let r = sv.drv.listen(lp, SocketAddr.localhost(0u16), httpconn.Sink.Here(tokSrv));
   portOf(sv, lp, r)
 }
@@ -471,14 +472,14 @@ fn main() i32 {
   bcfg.h2PriorKnowledge = true;
   bcfg.h2.maxConcurrentStreams = 1u32;
   var svs = Servers(a: server(httpconn.Config.make()), b: server(bcfg));
-  let h2port = listenTls(&mut svs.a, &mut lp, tlsServer(true));
-  let h1port = listenTls(&mut svs.a, &mut lp, tlsServer(false));
-  let pkport = listenPlain(&mut svs.b, &mut lp);
+  let h2port = listenTls(&uni svs.a, &uni lp, tlsServer(true));
+  let h1port = listenTls(&uni svs.a, &uni lp, tlsServer(false));
+  let pkport = listenPlain(&uni svs.b, &uni lp);
   require(h2port != 0u16 && h1port != 0u16 && pkport != 0u16, "three servers listen");
   var cl = Client.make(trusting());
 
   // One fetch over TLS: ALPN chose h2, and the response says so
-  var one = fetchOne(&mut cl, &mut svs, &mut lp, Request.get(secure(h2port, "/hello").view()));
+  var one = fetchOne(&uni cl, &uni svs, &uni lp, Request.get(secure(h2port, "/hello").view()));
   expect(one.last == EventKind.Done && one.status == 200u16 && one.body.view() == "hello", "an https GET to an h2 server: Done");
   expect(one.version == Version.Http2, "...over HTTP/2: ALPN chose h2");
   expect(svs.a.h2 >= 1u64, "...the server read it as HTTP/2");
@@ -489,10 +490,10 @@ fn main() i32 {
   var many = List[Seen]();
   var k = 0u32;
   while k < 64u32 {
-    many.push(seen(cl.get(&mut lp, secure(h2port, "/hello").view(), Sink.Here(2u64)), true));
+    many.push(seen(cl.get(&uni lp, secure(h2port, "/hello").view(), Sink.Here(2u64)), true));
     k = k + 1u32;
   }
-  expect(drive(&mut cl, &mut svs, &mut lp, &uni many), "64 at once: every one answered");
+  expect(drive(&uni cl, &uni svs, &uni lp, &uni many), "64 at once: every one answered");
   expectUInt(countDone(&many), 64u64, "...each Done, 200");
   expectUInt(svs.a.accepted - acc0, 0u64, "...on the connection already open: no new one");
   expect(svs.a.maxInFlight > 1u64, "...many in flight at once on it");
@@ -502,31 +503,31 @@ fn main() i32 {
 
   // HTTP/1.1 where h2 is not agreed: a server offering http/1.1 alone, and a
   // client made with http2 off
-  let a1 = fetchOne(&mut cl, &mut svs, &mut lp, Request.get(secure(h1port, "/hello").view()));
+  let a1 = fetchOne(&uni cl, &uni svs, &uni lp, Request.get(secure(h1port, "/hello").view()));
   expect(a1.last == EventKind.Done && a1.version == Version.Http11, "a server offering only http/1.1: Done over HTTP/1.1");
   var offCfg = trusting();
   offCfg.http2 = false;
   var off = Client.make(offCfg);
-  let a2 = fetchOne(&mut off, &mut svs, &mut lp, Request.get(secure(h2port, "/hello").view()));
+  let a2 = fetchOne(&uni off, &uni svs, &uni lp, Request.get(secure(h2port, "/hello").view()));
   expect(a2.last == EventKind.Done && a2.version == Version.Http11, "a client with http2 off: Done over HTTP/1.1");
-  off.abortAll(&mut lp);
+  off.abortAll(&uni lp);
 
   // A slow reader holds back only its own stream: a big body never
   // released, and another fetch on the same connection Done meanwhile
   let acc2 = svs.a.accepted;
   var both = List[Seen]();
-  both.push(seen(cl.get(&mut lp, secure(h2port, "/big/4000000").view(), Sink.Here(3u64)), false));
-  both.push(seen(cl.get(&mut lp, secure(h2port, "/hello").view(), Sink.Here(3u64)), true));
+  both.push(seen(cl.get(&uni lp, secure(h2port, "/big/4000000").view(), Sink.Here(3u64)), false));
+  both.push(seen(cl.get(&uni lp, secure(h2port, "/hello").view(), Sink.Here(3u64)), true));
   {
     var out = List[Event]();
     let giveUp = Instant.now() + Duration.fromSeconds(10i64);
     while both[1usize].finals == 0u64 && Instant.now() < giveUp {
-      step(&mut cl, &mut svs, &mut lp, &uni out, giveUp);
+      step(&uni cl, &uni svs, &uni lp, &uni out, giveUp);
       var j = 0usize;
       while j < out.len() {
-        let e = &mut out[j];
-        if e.id == both[0usize].id {note(&mut cl, &mut both[0usize], e);}
-        if e.id == both[1usize].id {note(&mut cl, &mut both[1usize], e);}
+        let e = &uni out.viewUni()[j];
+        if e.id == both[0usize].id {note(&uni cl, &uni both.viewUni()[0usize], e);}
+        if e.id == both[1usize].id {note(&uni cl, &uni both.viewUni()[1usize], e);}
         j = j + 1usize;
       }
       out.clear();
@@ -535,8 +536,8 @@ fn main() i32 {
   expect(both[1usize].last == EventKind.Done && both[1usize].finals == 1u64, "a slow reader's stream stalled: another fetch on the connection Done");
   expectUInt(both[0usize].finals, 0u64, "...the slow one still under way");
   expectUInt(svs.a.accepted - acc2, 0u64, "...both on the connection already open");
-  cl.cancel(&mut lp, both[0usize].id);
-  idleFor(&mut cl, &mut svs, &mut lp, Duration.fromMillis(30i64));
+  cl.cancel(&uni lp, both[0usize].id);
+  idleFor(&uni cl, &uni svs, &uni lp, Duration.fromMillis(30i64));
 
   // Prior knowledge, one stream at a time: fetches asked for at once before
   // the server's SETTINGS are known go out together, those past its limit
@@ -547,10 +548,10 @@ fn main() i32 {
   var burst = List[Seen]();
   k = 0u32;
   while k < 5u32 {
-    burst.push(seen(pk.get(&mut lp, plain(pkport, "/hello").view(), Sink.Here(4u64)), true));
+    burst.push(seen(pk.get(&uni lp, plain(pkport, "/hello").view(), Sink.Here(4u64)), true));
     k = k + 1u32;
   }
-  expect(drive(&mut pk, &mut svs, &mut lp, &uni burst), "five at once to a one-stream server: every one answered");
+  expect(drive(&uni pk, &uni svs, &uni lp, &uni burst), "five at once to a one-stream server: every one answered");
   expectUInt(countDone(&burst), 5u64, "...each Done");
   expect(pk.stats().retries >= 1u64, "...those refused past its stream limit retried");
   expectUInt(svs.b.maxInFlight, 1u64, "...the server never held more than its one stream");
@@ -560,13 +561,13 @@ fn main() i32 {
   // waiting fetches become streams as it frees, by intent, then the order asked
   let o0 = svs.b.order.len();
   var ordered = List[Seen]();
-  ordered.push(seen(pk.send(&mut lp, withIntent(Request.get(plain(pkport, "/order/b1").view()), Intent.Background), Sink.Here(5u64)), true));
-  ordered.push(seen(pk.send(&mut lp, withIntent(Request.get(plain(pkport, "/order/b2").view()), Intent.Background), Sink.Here(5u64)), true));
-  ordered.push(seen(pk.send(&mut lp, withIntent(Request.get(plain(pkport, "/order/v1").view()), Intent.Visible), Sink.Here(5u64)), true));
-  ordered.push(seen(pk.send(&mut lp, withIntent(Request.get(plain(pkport, "/order/p1").view()), Intent.Prefetch), Sink.Here(5u64)), true));
-  ordered.push(seen(pk.send(&mut lp, withIntent(Request.get(plain(pkport, "/order/u1").view()), Intent.Urgent), Sink.Here(5u64)), true));
-  ordered.push(seen(pk.send(&mut lp, withIntent(Request.get(plain(pkport, "/order/v2").view()), Intent.Visible), Sink.Here(5u64)), true));
-  expect(drive(&mut pk, &mut svs, &mut lp, &uni ordered), "six of mixed intents: every one answered");
+  ordered.push(seen(pk.send(&uni lp, withIntent(Request.get(plain(pkport, "/order/b1").view()), Intent.Background), Sink.Here(5u64)), true));
+  ordered.push(seen(pk.send(&uni lp, withIntent(Request.get(plain(pkport, "/order/b2").view()), Intent.Background), Sink.Here(5u64)), true));
+  ordered.push(seen(pk.send(&uni lp, withIntent(Request.get(plain(pkport, "/order/v1").view()), Intent.Visible), Sink.Here(5u64)), true));
+  ordered.push(seen(pk.send(&uni lp, withIntent(Request.get(plain(pkport, "/order/p1").view()), Intent.Prefetch), Sink.Here(5u64)), true));
+  ordered.push(seen(pk.send(&uni lp, withIntent(Request.get(plain(pkport, "/order/u1").view()), Intent.Urgent), Sink.Here(5u64)), true));
+  ordered.push(seen(pk.send(&uni lp, withIntent(Request.get(plain(pkport, "/order/v2").view()), Intent.Visible), Sink.Here(5u64)), true));
+  expect(drive(&uni pk, &uni svs, &uni lp, &uni ordered), "six of mixed intents: every one answered");
   expectUInt(countDone(&ordered), 6u64, "...each Done");
   var got = String();
   var q = o0;
@@ -576,13 +577,13 @@ fn main() i32 {
     q = q + 1usize;
   }
   expectStr(got.view(), "/order/u1 /order/v1 /order/v2 /order/p1 /order/b1 /order/b2", "...streams opened in the scheduler's order");
-  pk.abortAll(&mut lp);
+  pk.abortAll(&uni lp);
 
   // A stream reset before any response: a GET is retried, a POST is not
-  let g = fetchOne(&mut cl, &mut svs, &mut lp, Request.get(secure(h2port, "/resetonce").view()));
+  let g = fetchOne(&uni cl, &uni svs, &uni lp, Request.get(secure(h2port, "/resetonce").view()));
   expect(g.last == EventKind.Done && g.body.view() == "again", "a GET whose stream was reset: retried, Done");
   expectUInt(u64.from(g.timing.attempts), 2u64, "...in two attempts");
-  let p = fetchOne(&mut cl, &mut svs, &mut lp, Request.make("POST", secure(h2port, "/reset").view()));
+  let p = fetchOne(&uni cl, &uni svs, &uni lp, Request.make("POST", secure(h2port, "/reset").view()));
   expect(p.last == EventKind.Failed && p.stage == Stage.Http && p.kind == ErrorKind.Reset, "a POST whose stream was reset: Failed, Http, Reset");
   expectUInt(u64.from(p.timing.attempts), 1u64, "...not retried");
 
@@ -590,17 +591,17 @@ fn main() i32 {
   // the next fetch does not wait for it, but takes a new connection
   let acc1 = svs.a.accepted;
   var stall = List[Seen]();
-  stall.push(seen(cl.get(&mut lp, secure(h2port, "/stall").view(), Sink.Here(6u64)), true));
-  idleFor(&mut cl, &mut svs, &mut lp, Duration.fromMillis(30i64));
-  let bye = fetchOne(&mut cl, &mut svs, &mut lp, Request.get(secure(h2port, "/goaway").view()));
+  stall.push(seen(cl.get(&uni lp, secure(h2port, "/stall").view(), Sink.Here(6u64)), true));
+  idleFor(&uni cl, &uni svs, &uni lp, Duration.fromMillis(30i64));
+  let bye = fetchOne(&uni cl, &uni svs, &uni lp, Request.get(secure(h2port, "/goaway").view()));
   expect(bye.last == EventKind.Done && bye.body.view() == "bye", "a response followed by the server's GOAWAY: Done");
   // The GOAWAY arrives (a stream sent before it would still be served there)
-  idleFor(&mut cl, &mut svs, &mut lp, Duration.fromMillis(30i64));
-  let after = fetchOne(&mut cl, &mut svs, &mut lp, Request.get(secure(h2port, "/hello").view()));
+  idleFor(&uni cl, &uni svs, &uni lp, Duration.fromMillis(30i64));
+  let after = fetchOne(&uni cl, &uni svs, &uni lp, Request.get(secure(h2port, "/hello").view()));
   expect(after.last == EventKind.Done && after.version == Version.Http2, "the next fetch, a stream still in flight on the going connection: Done");
   expectUInt(svs.a.accepted - acc1, 1u64, "...on a new connection");
-  cl.cancel(&mut lp, stall[0usize].id);
-  idleFor(&mut cl, &mut svs, &mut lp, Duration.fromMillis(30i64));
+  cl.cancel(&uni lp, stall[0usize].id);
+  idleFor(&uni cl, &uni svs, &uni lp, Duration.fromMillis(30i64));
 
   // A fresh client's first burst to an h2 origin it has not met: it may open
   // several connections before it learns the origin speaks h2; once the
@@ -609,25 +610,25 @@ fn main() i32 {
   var fb = List[Seen]();
   k = 0u32;
   while k < 8u32 {
-    fb.push(seen(fresh.get(&mut lp, secure(h2port, "/hello").view(), Sink.Here(7u64)), true));
+    fb.push(seen(fresh.get(&uni lp, secure(h2port, "/hello").view(), Sink.Here(7u64)), true));
     k = k + 1u32;
   }
-  expect(drive(&mut fresh, &mut svs, &mut lp, &uni fb), "a fresh client's burst of eight: every one answered");
+  expect(drive(&uni fresh, &uni svs, &uni lp, &uni fb), "a fresh client's burst of eight: every one answered");
   expectUInt(countDone(&fb), 8u64, "...each Done");
-  idleFor(&mut fresh, &mut svs, &mut lp, Duration.fromMillis(30i64));
+  idleFor(&uni fresh, &uni svs, &uni lp, Duration.fromMillis(30i64));
   expectUInt(u64.from(fresh.stats().openNow), 1u64, "...one connection left pooled");
   let fsb = fresh.stats();
   expectUInt(fsb.fetches, fsb.done + fsb.failed + fsb.cancelled + fsb.timedOut, "...every fetch answered once");
-  fresh.abortAll(&mut lp);
+  fresh.abortAll(&uni lp);
 
   let s = cl.stats();
   expectUInt(s.fetches, s.done + s.failed + s.cancelled + s.timedOut, "every fetch has had its one final answer");
-  cl.abortAll(&mut lp);
-  idleFor(&mut cl, &mut svs, &mut lp, Duration.fromMillis(50i64));
-  svs.a.drv.abortAll(&mut lp);
-  svs.b.drv.abortAll(&mut lp);
-  serveAll(&mut svs.a, &mut lp);
-  serveAll(&mut svs.b, &mut lp);
+  cl.abortAll(&uni lp);
+  idleFor(&uni cl, &uni svs, &uni lp, Duration.fromMillis(50i64));
+  svs.a.drv.abortAll(&uni lp);
+  svs.b.drv.abortAll(&uni lp);
+  serveAll(&uni svs.a, &uni lp);
+  serveAll(&uni svs.b, &uni lp);
   expectUInt(stats().lent, 0u64, "every buffer back in the pool");
   done()
 }

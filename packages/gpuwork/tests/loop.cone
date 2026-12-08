@@ -90,7 +90,7 @@ struct ThreadEntry {
 fn handleCount() u32 {
   #if #os == .windows {
     var n = 0u32;
-    GetProcessHandleCount(GetCurrentProcess(), &mut n as *u32);
+    GetProcessHandleCount(GetCurrentProcess(), &uni n as *u32);
     n
   } #else {
     var n = 0u32;
@@ -109,18 +109,18 @@ fn hasThread(id: u32) bool {
     let me = GetCurrentProcessId();
     var e = ThreadEntry(28u32, 0u32, 0u32, 0u32, 0i32, 0i32, 0u32);
     var found = false;
-    var more = Thread32First(snap, &mut e as *ThreadEntry) != 0i32;
+    var more = Thread32First(snap, &uni e as *ThreadEntry) != 0i32;
     while more {
       if e.owner == me && e.thread == id { found = true; }
       e.size = 28u32;
-      more = Thread32Next(snap, &mut e as *ThreadEntry) != 0i32;
+      more = Thread32Next(snap, &uni e as *ThreadEntry) != 0i32;
     }
     CloseHandle(snap);
     found
   } #else {
     // Linux: a thread of the process has a folder /proc/self/task/<id>
     var path = Array[u8, 64]() <- fill 0u8;
-    let p = &mut path as *u8;
+    let p = &uni path as *u8;
     let prefix = "/proc/self/task/";
     var at = 0usize;
     while at < prefix.len() { p[at] = prefix[at]; at = at + 1usize; }
@@ -158,7 +158,7 @@ fn preference() u32 {
 }
 
 // Poll the loop until it holds 'n' answers, for at most 5 seconds
-fn waitIo(lp: &mut iocore.Loop, out: &mut List[iocore.Completion], n: usize) {
+fn waitIo(lp: &uni iocore.Loop, out: &uni List[iocore.Completion], n: usize) {
   let limit = Instant.now() + Duration.fromSeconds(5i64);
   while out.len() < n && Instant.now() < limit {
     lp.poll(limit, out);
@@ -178,7 +178,7 @@ fn differences(got: &List[u32], want: &List[u32]) u64 {
 
 // A scramble job over 'words': its input, its output, and the output read
 // back (slots 0, 1, 2)
-fn scrambleJob(device: &mut Device, kernel: &Kernel, words: &Array[u32]) Job {
+fn scrambleJob(device: &uni Device, kernel: &Kernel, words: &Array[u32]) Job {
   var job = Job.make(device);
   let input = job.give(upload(device, words));
   let output = job.give(zeroed(device, words.len));
@@ -188,7 +188,7 @@ fn scrambleJob(device: &mut Device, kernel: &Kernel, words: &Array[u32]) Job {
 }
 
 // Submit a scramble job over 'words' to 'to'
-fn submitScramble(works: &mut Works, device: &mut Device, kernel: &Kernel, words: &Array[u32], to: Target) Ticket {
+fn submitScramble(works: &uni Works, device: &uni Device, kernel: &Kernel, words: &Array[u32], to: Target) Ticket {
   let job = scrambleJob(device, kernel, words);
   works.submit(device, job, to)
 }
@@ -224,10 +224,10 @@ fn main() i32 {
   // ---- 1. A loop asleep in poll, woken by the GPU ----
   let frame1 = device.frameNumber;
   let op1 = lp.external(iocore.Target.Here(501u64), IoBuf());
-  let first = submitScramble(&mut works, &mut device, &kernel, words.view(), Target.Loop(11u64, op1));
+  let first = submitScramble(&uni works, &uni device, &kernel, words.view(), Target.Loop(11u64, op1));
   let asleep = Instant.now();
-  lp.poll(asleep + Duration.fromSeconds(5i64), &mut io);
-  waitIo(&mut lp, &mut io, 1usize);
+  lp.poll(asleep + Duration.fromSeconds(5i64), &uni io);
+  waitIo(&uni lp, &uni io, 1usize);
   expect(Instant.now() - asleep < Duration.fromSeconds(2i64), "woken by the GPU, not by the poll's time");
   expectUInt(u64.from(device.frameNumber), frame1, "its frame never ended");
   require(io.len() == 1usize, "one answer in the loop");
@@ -235,9 +235,9 @@ fn main() i32 {
   expectBool(io[0usize].isDone(), true, "Done");
   expectUInt(u64.from(io[0usize].n), first.id, "carrying the job's ticket");
   io.clear();
-  expectUInt(u64.from(works.poll(&device, &mut got)), 1u64, "the Completion in the Works' poll at once");
+  expectUInt(u64.from(works.poll(&device, &uni got)), 1u64, "the Completion in the Works' poll at once");
   {
-    let c = &mut got[0usize];
+    let c = &uni got[0usize];
     expect(c.ticket == first && c.token == 11u64 && c.ok, "its ticket and token, and it ran");
     expectUInt(u64.from(c.count()), 3u64, "its three buffers back");
     expectUInt(differences(&c.words(2u32), &once), 0u64, "every word the CPU's");
@@ -249,34 +249,34 @@ fn main() i32 {
     case is None { Buffer.none() }
   };
   got.clear();
-  var second = Job.make(&mut device);
+  var second = Job.make(&uni device);
   let input = second.give(onGpu);
-  let output = second.give(zeroed(&mut device, 64usize));
-  second.dispatch(&mut device, &kernel, &[input, output], 1u32);
-  let back2 = second.readback(&mut device, output);
-  let ticket2 = works.submit(&mut device, second, onLoop(&mut lp, iocore.Target.Here(502u64), 22u64));
-  waitIo(&mut lp, &mut io, 1usize);
+  let output = second.give(zeroed(&uni device, 64usize));
+  second.dispatch(&uni device, &kernel, &[input, output], 1u32);
+  let back2 = second.readback(&uni device, output);
+  let ticket2 = works.submit(&uni device, second, onLoop(&uni lp, iocore.Target.Here(502u64), 22u64));
+  waitIo(&uni lp, &uni io, 1usize);
   require(io.len() == 1usize, "the second job's answer");
   expect(io[0usize].token == 502u64 && io[0usize].isDone() && u64.from(io[0usize].n) == ticket2.id,
     "Done, its token and ticket");
   io.clear();
-  expectUInt(u64.from(works.poll(&device, &mut got)), 1u64, "its Completion");
+  expectUInt(u64.from(works.poll(&device, &uni got)), 1u64, "its Completion");
   expectUInt(differences(&got[0usize].words(back2), &twice), 0u64, "scrambled twice, from a buffer that stayed on the GPU");
   got.clear();
   device.endFrame();         // as a frame loop's frames end (a frame holds 16 command buffers)
 
   // ---- 3. Three jobs in one frame, none ended ----
   let frame3 = device.frameNumber;
-  let t31 = submitScramble(&mut works, &mut device, &kernel, words.view(), onLoop(&mut lp, iocore.Target.Here(531u64), 31u64));
-  let t32 = submitScramble(&mut works, &mut device, &kernel, words.view(), onLoop(&mut lp, iocore.Target.Here(532u64), 32u64));
-  let t33 = submitScramble(&mut works, &mut device, &kernel, words.view(), onLoop(&mut lp, iocore.Target.Here(533u64), 33u64));
-  waitIo(&mut lp, &mut io, 3usize);
+  let t31 = submitScramble(&uni works, &uni device, &kernel, words.view(), onLoop(&uni lp, iocore.Target.Here(531u64), 31u64));
+  let t32 = submitScramble(&uni works, &uni device, &kernel, words.view(), onLoop(&uni lp, iocore.Target.Here(532u64), 32u64));
+  let t33 = submitScramble(&uni works, &uni device, &kernel, words.view(), onLoop(&uni lp, iocore.Target.Here(533u64), 33u64));
+  waitIo(&uni lp, &uni io, 3usize);
   expectUInt(u64.from(device.frameNumber), frame3, "one frame, not ended");
   require(io.len() == 3usize, "three answers");
   expect(u64.from(io[0usize].n) == t31.id && u64.from(io[1usize].n) == t32.id && u64.from(io[2usize].n) == t33.id,
     "in the order submitted");
   io.clear();
-  expectUInt(u64.from(works.poll(&device, &mut got)), 3u64, "three Completions");
+  expectUInt(u64.from(works.poll(&device, &uni got)), 3u64, "three Completions");
   expect(got[0usize].token == 31u64 && got[1usize].token == 32u64 && got[2usize].token == 33u64, "in order");
   expectUInt(differences(&got[2usize].words(2u32), &once), 0u64, "the third's words");
   got.clear();
@@ -286,14 +286,14 @@ fn main() i32 {
   // Asked just after submit. The GPU may have finished the job by then, so the answer is Cancelled or Done
   let op4 = lp.external(iocore.Target.Here(541u64), IoBuf());
   let id4 = op4.id();
-  let ticket4 = submitScramble(&mut works, &mut device, &kernel, words.view(), Target.Loop(41u64, op4));
+  let ticket4 = submitScramble(&uni works, &uni device, &kernel, words.view(), Target.Loop(41u64, op4));
   expectBool(lp.cancel(id4), true, "a cancel asked before the answer is delivered");
-  waitIo(&mut lp, &mut io, 1usize);
+  waitIo(&uni lp, &uni io, 1usize);
   require(io.len() == 1usize, "its answer");
   expect(io[0usize].token == 541u64 && (u64.from(io[0usize].status) == u64.from(diag.outcomeCancelled)
     || (io[0usize].isDone() && u64.from(io[0usize].n) == ticket4.id)), "Cancelled, or Done if the job had finished");
   io.clear();
-  expectUInt(u64.from(works.waitAll(&mut device, &mut got)), 1u64, "its Completion");
+  expectUInt(u64.from(works.waitAll(&uni device, &uni got)), 1u64, "its Completion");
   expectBool(got[0usize].ok, true, "it ran: a job on the GPU cannot be stopped");
   expectUInt(u64.from(got[0usize].count()), 3u64, "its buffers back");
   expectUInt(differences(&got[0usize].words(2u32), &once), 0u64, "and its words");
@@ -303,12 +303,12 @@ fn main() i32 {
   // and the watcher finds the cancel asked
   let early = lp.external(iocore.Target.Here(543u64), IoBuf());
   expectBool(lp.cancel(early.id()), true, "a cancel asked before the job is submitted");
-  submitScramble(&mut works, &mut device, &kernel, words.view(), Target.Loop(43u64, early));
-  waitIo(&mut lp, &mut io, 1usize);
+  submitScramble(&uni works, &uni device, &kernel, words.view(), Target.Loop(43u64, early));
+  waitIo(&uni lp, &uni io, 1usize);
   require(io.len() == 1usize, "its answer, once");
   expect(io[0usize].token == 543u64 && u64.from(io[0usize].status) == u64.from(diag.outcomeCancelled), "Cancelled");
   io.clear();
-  expectUInt(u64.from(works.waitAll(&mut device, &mut got)), 1u64, "its Completion");
+  expectUInt(u64.from(works.waitAll(&uni device, &uni got)), 1u64, "its Completion");
   expect(got[0usize].token == 43u64 && got[0usize].ok, "it ran");
   expectUInt(u64.from(got[0usize].count()), 3u64, "its buffers back");
   expectUInt(differences(&got[0usize].words(2u32), &once), 0u64, "and its words");
@@ -317,52 +317,52 @@ fn main() i32 {
 
   let group = iocore.CancelGroup.make();
   group.cancel();
-  submitScramble(&mut works, &mut device, &kernel, words.view(),
-    onLoopIn(&mut lp, iocore.Target.Here(542u64), group, iocore.forever(), 42u64));
-  waitIo(&mut lp, &mut io, 1usize);
+  submitScramble(&uni works, &uni device, &kernel, words.view(),
+    onLoopIn(&uni lp, iocore.Target.Here(542u64), group, iocore.forever(), 42u64));
+  waitIo(&uni lp, &uni io, 1usize);
   require(io.len() == 1usize, "the cancelled group's answer");
   expectUInt(u64.from(io[0usize].status), u64.from(diag.outcomeCancelled), "Cancelled at submit");
   io.clear();
-  expectUInt(u64.from(works.waitAll(&mut device, &mut got)), 1u64, "its Completion");
+  expectUInt(u64.from(works.waitAll(&uni device, &uni got)), 1u64, "its Completion");
   expect(got[0usize].token == 42u64 && !got[0usize].ok, "not run");
   expectUInt(u64.from(got[0usize].count()), 3u64, "its buffers back");
   got.clear();
   device.endFrame();
 
   // ---- 5. A refused job ----
-  var refused = Job.make(&mut device);
-  let only = refused.give(zeroed(&mut device, 4usize));
-  expectBool(refused.dispatch(&mut device, &kernel, &[only], 1u32), false, "one slot for two bindings refused");
-  works.submit(&mut device, refused, onLoop(&mut lp, iocore.Target.Here(551u64), 51u64));
-  waitIo(&mut lp, &mut io, 1usize);
+  var refused = Job.make(&uni device);
+  let only = refused.give(zeroed(&uni device, 4usize));
+  expectBool(refused.dispatch(&uni device, &kernel, &[only], 1u32), false, "one slot for two bindings refused");
+  works.submit(&uni device, refused, onLoop(&uni lp, iocore.Target.Here(551u64), 51u64));
+  waitIo(&uni lp, &uni io, 1usize);
   require(io.len() == 1usize, "the refused job's answer");
   expectUInt(u64.from(io[0usize].status), u64.from(diag.outcomeFailed), "Failed");
   expect(faultIs(&io[0usize], JobFault.Refused) && io[0usize].error().kind() == IoErrorKind.InvalidInput
     && JobFault.Refused.kind() == IoErrorKind.InvalidInput, "JobFault.Refused, its kind InvalidInput on every system");
   io.clear();
-  expectUInt(u64.from(works.waitAll(&mut device, &mut got)), 1u64, "its Completion");
+  expectUInt(u64.from(works.waitAll(&uni device, &uni got)), 1u64, "its Completion");
   expect(!got[0usize].ok && got[0usize].count() == 1u32 && got[0usize].buffers[0usize].isValid(), "not ok, its buffer back");
   got.clear();
   device.endFrame();
 
   // ---- 6. A Here job beside a Loop job ----
-  let here = submitScramble(&mut works, &mut device, &kernel, words.view(), Target.Here(61u64));
-  submitScramble(&mut works, &mut device, &kernel, words.view(), onLoop(&mut lp, iocore.Target.Here(562u64), 62u64));
-  waitIo(&mut lp, &mut io, 1usize);
+  let here = submitScramble(&uni works, &uni device, &kernel, words.view(), Target.Here(61u64));
+  submitScramble(&uni works, &uni device, &kernel, words.view(), onLoop(&uni lp, iocore.Target.Here(562u64), 62u64));
+  waitIo(&uni lp, &uni io, 1usize);
   expect(io.len() == 1usize && io[0usize].token == 562u64, "the Loop job's answer, its frame not ended");
   io.clear();
-  expectUInt(u64.from(works.poll(&device, &mut got)), 1u64, "only the Loop job complete: the Here job waits for its frame");
+  expectUInt(u64.from(works.poll(&device, &uni got)), 1u64, "only the Loop job complete: the Here job waits for its frame");
   expectUInt(got[0usize].token, 62u64, "the Loop job's");
   got.clear();
-  expectUInt(u64.from(works.waitFor(&mut device, here, &mut got)), 1u64, "the Here job, waited for");
+  expectUInt(u64.from(works.waitFor(&uni device, here, &uni got)), 1u64, "the Here job, waited for");
   expectUInt(got[0usize].token, 61u64, "the Here job's");
   got.clear();
-  let blocking = submitScramble(&mut works, &mut device, &kernel, words.view(), onLoop(&mut lp, iocore.Target.Here(563u64), 63u64));
-  expectUInt(u64.from(works.waitFor(&mut device, blocking, &mut got)), 1u64, "a Loop job waited for, as a tool would");
+  let blocking = submitScramble(&uni works, &uni device, &kernel, words.view(), onLoop(&uni lp, iocore.Target.Here(563u64), 63u64));
+  expectUInt(u64.from(works.waitFor(&uni device, blocking, &uni got)), 1u64, "a Loop job waited for, as a tool would");
   expect(got[0usize].token == 63u64 && got[0usize].ok, "its Completion");
   expectUInt(differences(&got[0usize].words(2u32), &once), 0u64, "and its words");
   got.clear();
-  waitIo(&mut lp, &mut io, 1usize);
+  waitIo(&uni lp, &uni io, 1usize);
   expect(io.len() == 1usize && io[0usize].token == 563u64 && io[0usize].isDone(), "its answer in the loop too");
   io.clear();
   }
@@ -371,9 +371,9 @@ fn main() i32 {
   device.endFrame();
   {
     var doomed = Works.make();
-    submitScramble(&mut doomed, &mut device, &kernel, words.view(), onLoop(&mut lp, iocore.Target.Here(571u64), 71u64));
+    submitScramble(&uni doomed, &uni device, &kernel, words.view(), onLoop(&uni lp, iocore.Target.Here(571u64), 71u64));
   }
-  waitIo(&mut lp, &mut io, 1usize);
+  waitIo(&uni lp, &uni io, 1usize);
   expect(io.len() == 1usize && io[0usize].token == 571u64 && io[0usize].isDone(), "still answered, Done");
   io.clear();
   let handles = handleCount();
@@ -385,7 +385,7 @@ fn main() i32 {
     {
       var w = Works.make();
       expectUInt(u64.from(w.watcherThread()), 0u64, "no watcher before a Loop job");
-      submitScramble(&mut w, &mut device, &kernel, words.view(), onLoop(&mut lp, iocore.Target.Here(572u64), 72u64));
+      submitScramble(&uni w, &uni device, &kernel, words.view(), onLoop(&uni lp, iocore.Target.Here(572u64), 72u64));
       id = w.watcherThread();
       if id != 0u32 && hasThread(id) { alive = alive + 1u32; }
     }
@@ -393,7 +393,7 @@ fn main() i32 {
     device.endFrame();
     k = k + 1u32;
   }
-  waitIo(&mut lp, &mut io, 20usize);
+  waitIo(&uni lp, &uni io, 20usize);
   expectUInt(u64.from(io.len()), 20u64, "twenty answers");
   io.clear();
   expectUInt(u64.from(alive), 20u64, "each Works's watcher a thread of the process while it lives");

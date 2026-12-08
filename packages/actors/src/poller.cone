@@ -1,6 +1,6 @@
 // THE WORKER PORT AND THE POLLER (row 493; the spec is "aio and http"'s
 // "Candidate C for UDP", 18 Nov 2026, sections 3, 4 and 6). The runtime owns a
-// second OS wait beside aio's I/O thread's, the WORKER PORT: on Linux an epoll
+// OS wait of its own, the WORKER PORT: on Linux an epoll
 // instance with an eventfd (the break) and a timerfd, on macOS a kqueue with a
 // user event (EVFILT_USER, EV_CLEAR: the break) and a one-shot nanosecond
 // timer (EVFILT_TIMER, EV_ONESHOT, armed relative to now as the timerfd is), on
@@ -750,8 +750,9 @@ fn portGap(s: *Sched) bool {
 // nothing seen): waits in the port, bounded by its own cells and every parked
 // worker's, and back from the wait fires the parked workers' due cells and
 // hands the port's entries on. True to look for work again, false once the
-// stop has begun. 'parkMs' is cnmalloc's give-back delay (0 none)
-fn pollerPark(s: *Sched, w: *Worker, p: *WorkerPort, parkMs: u32) bool {
+// stop has begun. 'parkMs' is cnmalloc's give-back delay (0 none), 'watch' the
+// instant the park ends by whatever comes (WORKER WATCH; noDue none)
+fn pollerPark(s: *Sched, w: *Worker, p: *WorkerPort, parkMs: u32, watch: i64) bool {
   let pk = &(*w).park;
   let ts = myTimers as *TimerStore;
   var timed = parkMs != 0u32;
@@ -763,11 +764,14 @@ fn pollerPark(s: *Sched, w: *Worker, p: *WorkerPort, parkMs: u32) bool {
       if !roleTake(p, w) {
         // Another worker took the role meanwhile: this one parks on its word,
         // as any other; its 'due' is published, and the new poller looks at it
-        return futexPark(s, w, noDue, parkMs, timed, cnUntil);
+        return futexPark(s, w, watch, parkMs, timed, cnUntil);
       }
       held = true;
     }
-    let own = timersNext();
+    var own = timersNext();
+    if watch < own {
+      own = watch;
+    }
     var bound = own;
     if timed && cnUntil < bound {
       bound = cnUntil;
@@ -841,7 +845,10 @@ fn pollerPark(s: *Sched, w: *Worker, p: *WorkerPort, parkMs: u32) bool {
       break;
     }
     let after = time.Instant.now().nanos();
-    let own2 = timersNext();
+    var own2 = timersNext();
+    if watch < own2 {
+      own2 = watch;
+    }
     if own2 != noDue && after >= own2 {
       leave = true;
       break;

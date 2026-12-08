@@ -3,8 +3,8 @@
 // connection count, shutdown and the queue route's two queues; it makes one ConnActor
 // for each accepted connection. A ConnActor owns the socket, its httpconn.ServerConn
 // (the protocol, sans-I/O) and its one Timer, and runs on whatever worker has it, the
-// socket's reads and writes waiting on the shared worker port. Nothing of HTTP runs on
-// the I/O thread. A program's handler is an actor of its own, given its request as an
+// socket's reads and writes waiting on the shared worker port.
+// A program's handler is an actor of its own, given its request as an
 // HttpRequest, whose body and interim heads reach the connection by message.
 //
 // A request is routed once it is read whole (up to ServerConfig.maxBody), or at its head for a handler route or
@@ -822,7 +822,7 @@ pub actor ConnActor is ExchangeHost {
         }
         case let Err(e) {
           // the read 'closing' asked to end can reach this one, started since (aio's cancel ends every read in flight
-          // when it gets to the I/O thread): the group stands and the peer is still sending, so read on, once
+          // started before it was asked): the group stands and the peer is still sending, so read on, once
           if retry && e.isCancelled() && !group.isCancelled() {
             retry = false;
             match IoBuf.tryMake(4096usize) {
@@ -872,6 +872,11 @@ pub actor ConnActor is ExchangeHost {
 
   // ---- a handler that returns its response (responder.cone)
 
+  // Answered when the connection reaches it, so after every message queued before it was sent. A handler's answer can
+  // be in before 'await' looks, which then goes on at once, ahead of the 'xBodyDrop' the handler sent first; a request
+  // still asking for '100 Continue' waits here, so that 'startWalk' sees the handler's choice about the body
+  pub async fn xHeard(self) bool {true}
+
   // One request's behaviour: await the handler, send what it returns. 'handle' alone is sent in the request's cancel
   // group (askHandler); this behaviour and the turn after it stay in the connection's own, so its reads and writes do
   // not carry a request's group on
@@ -879,7 +884,10 @@ pub actor ConnActor is ExchangeHost {
     match hx.takeHttp(selfactor, stream, rid, !sc.isHttp2()) {
       case var Some(req) {
         let asked = askHandler(h, req, &asking);
+        // FORCE (a test's): the handler's answer is in before the await looks
+        #if #defined("FORCE_ANSWER_READY") {holdForAnswer();}
         let resp = await asked;
+        if hx.continueOpen(stream, rid) {let heard = await selfactor.xHeard();}
         hx.xAnswer(&mut sc, selfactor, stream, rid, resp);
         self.turn();
       }
@@ -900,6 +908,7 @@ pub actor ConnActor is ExchangeHost {
         let box = Arc[Mutex, Option[Offer]](Some[Offer](Offer(req, rp)));
         let resp = await actors.Awaitable[HttpResponse].make(
           fn(reply: actors.ReplyOf[HttpResponse]) [box] {handOver(&box, reply);});
+        if hx.continueOpen(stream, rid) {let heard = await selfactor.xHeard();}
         hx.xAnswer(&mut sc, selfactor, stream, rid, resp);
         self.turn();
       }
