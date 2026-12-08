@@ -2,7 +2,7 @@
 // h3endpointretry.cone checks of actorhttp's endpoint). The sources of a flood are real sockets that never read
 // their answers: loopback cannot forge an address, and a source that ignores its Retry is what a forged one is
 // to the server. Everything runs on one thread and one Loop, the server's and the clients' Drivers turned by
-// hand. A listener's handshaking count is private, but it shows: with none handshaking, forged Initials are let
+// hand. The Driver's handshaking count is private, but it shows: with none handshaking, forged Initials are let
 // in until exactly half the places are held by them.
 //   1. a quiet listener sends no Retry
 //   2. 150, then 2,000 (from up to 500 addresses), forged Initials, then a real client: the floods never hold
@@ -13,6 +13,8 @@
 //      token older than 5 s is refused
 //   5. our client through a Retry: it connects (its check of original_destination_connection_id and
 //      retry_source_connection_id passes) and its request is answered
+//   6. two listeners, both flooded: the count is the Driver's, so the forged hold half its places between them,
+//      and a real client on each is answered within 1 s
 
 mod listenerbusy;
 
@@ -343,6 +345,41 @@ fn flood(r: &uni Rig, con: &Uni[H3Connector], count: u32) usize {
   most
 }
 
+// Both listeners flooded, then a real client on each
+fn bothFlooded(r: &uni Rig, con: &Uni[H3Connector]) {
+  let l = match r.server.listen(&mut r.lp, SocketAddr.localhost(0u16), serverCtx(10000i64), 10u64) {
+    case let Ok(id) {id}
+    case let Err(f) {panic("the server could not listen again")}
+  };
+  var second = 0u16;
+  match r.server.localAddr(&r.lp, l) {
+    case let Ok(a) {second = a.port();}
+    case let Err(e) {panic("no second port");}
+  }
+  let first = r.port;
+  let half = u64.from(r.half);
+  let one = flood(r, con, 150u32);
+  r.port = second;
+  let two = flood(r, con, 150u32);
+  expectUInt(u64.from(one), half, "6: the first listener's flood holds half the places");
+  expectUInt(u64.from(two), half, "6: the second's adds none: never more than half the Driver's");
+  expectUInt(r.server.stats().retriesSent, 300u64 - half, "6: the rest were answered with a Retry");
+  var k = 0usize;
+  while k < 2usize {
+    r.port = if k == 0usize {first} else {second};
+    let began = Instant.now();
+    let n = dial(r);
+    waitAnswer(r, n, 20000i64);
+    let took = Instant.now() - began;
+    expectUInt(u64.from(r.cls[n].status), 200u64, "6: a real client on each listener is answered");
+    expect(took < Duration.fromMillis(1000i64), "6: within a second");
+    k = k + 1usize;
+  }
+  expectUInt(r.server.stats().tokensAccepted, 2u64, "6: each came back with its token");
+  expectUInt(u64.from(r.server.live()), half + 2u64, "6: and each holds one place more");
+  closeAll(r);
+}
+
 // A flood of 'count', then a real client
 fn flooded(r: &uni Rig, con: &Uni[H3Connector], count: u32) {
   let half = u64.from(r.half);
@@ -506,6 +543,13 @@ fn main() i32 {
     expect(s.retriesSent >= 1u64, "5: it was sent a Retry");
     expectUInt(s.tokensAccepted, 1u64, "5: and its token was accepted");
     closeAll(&uni r);
+    finishRig(&uni r);
+  }
+
+  // 6. Two listeners
+  {
+    var r = makeRig(100u32, 10000i64);
+    bothFlooded(&uni r, &con);
     finishRig(&uni r);
   }
 

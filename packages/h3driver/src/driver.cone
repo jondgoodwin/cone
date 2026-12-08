@@ -69,7 +69,6 @@ struct Lst {
   conns: u32;               // its connections, which send on its socket
   h3cfg: http3.Config;      // its connections' HTTP/3 (maxRequestStreams the context's stream limit)
   owed: u32;                // receives the buffer pool refused a buffer for: made again by a later turn
-  handshaking: u32;         // its connections whose handshake is not done (RETRY WHILE BUSY)
   retryKey: Option[Array[u8, 32]];   // seals its Retry tokens: made with it, held only here; None: no Retry
 }
 
@@ -85,7 +84,7 @@ struct Conn {
   sendsOut: u32;            // its datagrams in flight to the kernel
   dirty: bool;
   freeing: bool;            // its end has been taken up (its route keys are gone)
-  handshaking: bool;        // a server's: it holds one of its listener's handshaking places
+  handshaking: bool;        // a server's: it holds one of the driver's handshaking places
 }
 
 // The driver of HTTP/3 connections on one Loop (see the package's header, THE DRIVER)
@@ -104,6 +103,7 @@ pub struct Driver {
   share: usize;                // the pool's bytes the connections share (THE BLOCK BUDGET), as the pool was when this was made
   listeners: Listeners;
   conns: Connections;
+  handshaking: u32;             // servers' connections, every listener's, whose handshake is not done (RETRY WHILE BUSY)
   routes: Dict[CidKey, RecId];   // a server's: every connection ID to its connection
   dirty: List[u32];
   ready: Deque[Event];          // events, until takeEvents moves them
@@ -124,7 +124,7 @@ pub struct Driver {
     Driver(tokBase: (tokMark << markShift) | (number << numberShift),
       client: quic.Context.client(qcfg), h3cfg: hcfg, recvDepth: recvDepth, sendDepth: sendDepth,
       sendWatermark: sendWatermark, maxConnections: maxConnections, maxWaiting: maxWaiting,
-      wakeStep: wakeStep, clientIdLimit: idLimit, handshakeTimeout: hsTimeout, share: poolShare(), listeners: Listeners(4usize), conns: Connections(16usize),
+      wakeStep: wakeStep, clientIdLimit: idLimit, handshakeTimeout: hsTimeout, share: poolShare(), listeners: Listeners(4usize), conns: Connections(16usize), handshaking: 0u32,
       routes: Dict[CidKey, RecId](), dirty: List[u32](), ready: Deque[Event](),
       nextWake: forever(), lossPerMille: 0u32, lossState: 0u64, st: DriverStats.zero())
   }
@@ -474,7 +474,7 @@ pub struct Driver {
     var hc = h3cfg;
     hc.maxRequestStreams = usize.from(ctx.config().maxStreamsBidi);
     let size = recvSizeOf(true, ctx.config().maxUdpPayload);
-    let s = listeners.add(Lst(handle, ctx, localQ, size, token, true, 0u32, hc, 0u32, 0u32, quic.newRetryKey()));
+    let s = listeners.add(Lst(handle, ctx, localQ, size, token, true, 0u32, hc, 0u32, quic.newRetryKey()));
     var r = 0u32;
     while r < recvDepth {
       match IoBuf.tryMake(size) {
@@ -945,7 +945,7 @@ pub struct Driver {
           case is NoToken {
             var half = maxConnections / 2u32;
             if half == 0u32 {half = 1u32;}
-            if l.handshaking >= half {
+            if handshaking >= half {
               self.sendRetry(lp, li, d, from, &peerQ, &secret, now);
               return;
             }
@@ -978,7 +978,7 @@ pub struct Driver {
         let s = conns.add(Conn(core: core, listener: listeners.slotAt(li), handle: l.handle, peer: *from,
           ids: List[CidKey](), idEpoch: unread, recvsOut: 0u32, sendsOut: 0u32, dirty: false, freeing: false,
           handshaking: true));
-        l.handshaking = l.handshaking + 1u32;
+        handshaking = handshaking + 1u32;
         l.conns = l.conns + 1u32;
         let c = conns.borrowMut(s).unwrap();
         // The client's own choice of ID first: its Initials carry it until
@@ -1012,17 +1012,13 @@ pub struct Driver {
     lp.submit(Op.SendTo(sock, *from, packet), Target.Here(rtok));
   }
 
-  // Connection i gives back its listener's handshaking place, if it still
-  // holds one: when its handshake is done, or when it goes before that
+  // Connection i gives back its handshaking place, if it still holds one:
+  // when its handshake is done, or when it goes before that
   fn leaveHandshake(self: &mut, i: u32) {
     let c = conns.borrowMutAt(i).unwrap();
     if !c.handshaking {return;}
     c.handshaking = false;
-    let lrec = c.listener;
-    match listeners.borrowMut(lrec) {
-      case let Some(l) {l.handshaking = l.handshaking - 1u32;}
-      else {}
-    }
+    handshaking = handshaking - 1u32;
   }
 
   // Its record goes: a client's socket closes (its receives answer
