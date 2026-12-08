@@ -31,7 +31,7 @@ import iobuf use IoBuf;
 // Pulls into a list through a buffer of exactly 'max' bytes of room (IoBuf(n) may give a larger
 // pool block, so setLen calls the front of it filled). A 'max' over 1 MiB pulls in 1 MiB pieces
 // until the answer is not MoreOutput.
-fn pullN[T](x: &mut T, out: &mut List[u8], max: usize) Status {
+fn pullN[T](x: &uni T, out: &uni List[u8], max: usize) Status {
   let big = max > 1048576usize;
   let n = if big {1048576usize} else {max};
   var s = Status.MoreOutput;
@@ -40,7 +40,7 @@ fn pullN[T](x: &mut T, out: &mut List[u8], max: usize) Status {
     var buf = IoBuf(n);
     let pre = buf.capacity() - n;
     buf.setLen(pre);
-    s = x.pull(&mut buf);
+    s = x.pull(&uni buf);
     out.appendSlice(&buf.view()[pre ..< buf.len()]);
     more = big && s == Status.MoreOutput;
   }
@@ -52,7 +52,7 @@ fn le32(s: &String, at: usize) usize {
 }
 
 // Streamed: 0 Done, 1 Failed, 2 stuck; the output in 'out'
-fn streamed(s: &Array[u8], out: &mut List[u8], maxWindow: u64) i32 {
+fn streamed(s: &Array[u8], out: &uni List[u8], maxWindow: u64) i32 {
   var d = Decompressor.make();
   d.setMaxWindow(maxWindow);
   var pos = 0usize;
@@ -68,7 +68,7 @@ fn streamed(s: &Array[u8], out: &mut List[u8], maxWindow: u64) i32 {
     var st: Status = Status.MoreOutput;
     while st == Status.MoreOutput {
       piece.clear();
-      st = pullN(&mut d, &mut piece, 4096usize);
+      st = pullN(&uni d, &uni piece, 4096usize);
       var k = 0usize;
       while k < piece.len() { out.push(*piece[k]); k += 1usize; }
     }
@@ -105,7 +105,7 @@ struct Tally {
 }
 
 // Every bit of 's' flipped in turn
-fn flipAll(s: &Array[u8], content: &Array[u8], t: &mut Tally) {
+fn flipAll(s: &Array[u8], content: &Array[u8], t: &uni Tally) {
   var m = copyOf(s);
   var i = 0usize;
   while i < s.len {
@@ -114,7 +114,7 @@ fn flipAll(s: &Array[u8], content: &Array[u8], t: &mut Tally) {
       m.set(i, s[i] ^ u8.from(1u32 << b));
       t.runs += 1usize;
       var out = List[u8]();
-      let rs = streamed(m.view(), &mut out, 134217728u64);
+      let rs = streamed(m.view(), &uni out, 134217728u64);
       var r1 = 1;
       match decompress(m.view(), 0usize) {
         case let Ok(got) {
@@ -147,7 +147,7 @@ fn main() i32 {
   var f = 0usize;
   while f < 2usize {
     match fs.readFile(&Path.from(files[f])) {
-      case let Ok(file) { picked += flipFrom(&file, &mut t); }
+      case let Ok(file) { picked += flipFrom(&file, &uni t); }
       case let Err(e) { expect(false, "a data file is there"); }
     }
     f += 1usize;
@@ -181,7 +181,7 @@ fn main() i32 {
     var out = List[u8]();
     // (any window: the random descriptors ask for huge ones, and only
     // what is decoded is kept)
-    let rs = streamed(m.view(), &mut out, 0xFFFFFFFFFFFFFFFFu64);
+    let rs = streamed(m.view(), &uni out, 0xFFFFFFFFFFFFFFFFu64);
     if rs >= 2 { stuck += 1usize; }
     let r1 = match decompress(m.view(), 0usize) { case let Ok(got) {0} case let Err(e) {1} };
     if r1 != rs { disagree += 1usize; }
@@ -193,7 +193,7 @@ fn main() i32 {
 }
 
 // The frames chosen from one data file, flipped; how many
-fn flipFrom(file: &String, t: &mut Tally) usize {
+fn flipFrom(file: &String, t: &uni Tally) usize {
   let count = le32(file, 0usize);
   var at = 4usize;
   var r = 0usize;

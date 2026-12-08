@@ -29,12 +29,12 @@ fn load(name: &str) List[u8] {
 }
 
 // Everything the writer has made, pulled 'piece' bytes at a time
-fn drain(tar: &mut TarWriter, piece: usize) List[u8] {
+fn drain(tar: &uni TarWriter, piece: usize) List[u8] {
   var all = List[u8]();
   var out = IoBuf(65536usize);
   while true {
     out.clear();
-    let s = tar.pull(&mut out, piece);
+    let s = tar.pull(&uni out, piece);
     all.appendSlice(out.view());
     if s != Status.MoreOutput { break; }
   }
@@ -50,7 +50,7 @@ fn readBack(arch: &Array[u8]) String {
   var s = String();
   var data = String();
   while true {
-    let st = tar.pull(&mut out);
+    let st = tar.pull(&uni out);
     if st == Step.Begin {
       let e = tar.current();
       s.append(if e.kind == EntryKind.Dir { "D " } else { "F " });
@@ -120,8 +120,8 @@ fn heldTest() {
   failsWith(tar.add("c", data.view(), &plain), ErrorKind.TooLarge, "the third 15 MiB entry with no pull");
   expectUInt(u64.from(tar.count()), 2u64, "the refused entry was not added");
   var out = IoBuf(65536usize);
-  var st = tar.pull(&mut out, 65536usize);
-  while st == Status.MoreOutput { out.clear(); st = tar.pull(&mut out, 65536usize); }
+  var st = tar.pull(&uni out, 65536usize);
+  while st == Status.MoreOutput { out.clear(); st = tar.pull(&uni out, 65536usize); }
   ok(tar.add("c", data.view(), &plain));
   expectUInt(u64.from(tar.count()), 3u64, "the third went in after a pull");
 }
@@ -143,7 +143,7 @@ fn main() i32 {
   expect(!tar.isFinished(), "not finished yet");
   tar.finish();
   expect(tar.isFinished(), "finished");
-  let arch = drain(&mut tar, 65536usize);
+  let arch = drain(&uni tar, 65536usize);
   // headers 4 x 512, data 512 (hello) + 512 (block), nothing for the empty file, then two zero blocks
   expectUInt(u64.from(arch.len()), 4u64 * 512u64 + 512u64 + 512u64 + 1024u64, "the archive's size is whole blocks");
   var blockText = String();
@@ -160,7 +160,7 @@ fn main() i32 {
   ok(again.add("empty", "".bytes(), &plain));
   ok(again.add("docs/block.bin", exact.view(), &plain));
   again.finish();
-  let pieces = drain(&mut again, 100usize);
+  let pieces = drain(&uni again, 100usize);
   expectUInt(u64.from(pieces.len()), u64.from(arch.len()), "pulled 100 bytes at a time, the same length");
   expect(sameBytes(pieces.view(), arch.view()), "pulled 100 bytes at a time, the same archive");
 
@@ -168,12 +168,12 @@ fn main() i32 {
   var live = TarWriter.make();
   var out = IoBuf(65536usize);
   ok(live.add("a", "x".bytes(), &plain));
-  expect(live.pull(&mut out, 65536usize) == Status.NeedInput, "everything pulled: NeedInput");
+  expect(live.pull(&uni out, 65536usize) == Status.NeedInput, "everything pulled: NeedInput");
   expectUInt(u64.from(out.len()), 1024u64, "an entry of one byte is a header and a block");
-  expect(live.pull(&mut out, 65536usize) == Status.NeedInput, "nothing more to pull");
+  expect(live.pull(&uni out, 65536usize) == Status.NeedInput, "nothing more to pull");
   live.finish();
-  expect(live.pull(&mut out, 100usize) == Status.MoreOutput, "a limited pull of the end marker");
-  expect(live.pull(&mut out, 65536usize) == Status.Done, "done");
+  expect(live.pull(&uni out, 100usize) == Status.MoreOutput, "a limited pull of the end marker");
+  expect(live.pull(&uni out, 65536usize) == Status.Done, "done");
 
   // byte for byte what GNU tar made
   let fixture = load("gnu-ustar-long.tar");
@@ -190,7 +190,7 @@ fn main() i32 {
   ok(m.addDir(longName.view(), &gnuDir));
   ok(m.add(leaf.view(), "long name data\n".bytes(), &gnuLike));
   m.finish();
-  let made = drain(&mut m, 4096usize);
+  let made = drain(&uni m, 4096usize);
   expectUInt(u64.from(made.len()), u64.from(fixture.len()), "the same length as GNU tar's archive");
   var firstDiff = 0u64;
   var d = 0usize;
@@ -205,7 +205,7 @@ fn main() i32 {
   ok(pre.add(leaf.view(), "x".bytes(), &plain));
   ok(pre.addDir("plain-dir", &plain));
   pre.finish();
-  let preBytes = drain(&mut pre, 65536usize);
+  let preBytes = drain(&uni pre, 65536usize);
   let preText = readBack(preBytes.view());
   var preWant = String.from("F ");
   preWant.append(leaf.view());

@@ -34,12 +34,12 @@ fn copyOf(s: &String) List[u8] {
 fn get16(b: &List[u8], at: usize) u32 { u32.from(*b[at]) | (u32.from(*b[at + 1usize]) << 8u32) }
 fn get32(b: &List[u8], at: usize) u32 { get16(b, at) | (get16(b, at + 2usize) << 16u32) }
 
-fn set16(b: &mut List[u8], at: usize, v: u32) {
+fn set16(b: &uni List[u8], at: usize, v: u32) {
   b.set(at, u8.from(v & 255u32));
   b.set(at + 1usize, u8.from((v >> 8u32) & 255u32));
 }
 
-fn set32(b: &mut List[u8], at: usize, v: u32) {
+fn set32(b: &uni List[u8], at: usize, v: u32) {
   set16(b, at, v & 0xFFFFu32);
   set16(b, at + 2usize, v >> 16u32);
 }
@@ -78,7 +78,7 @@ fn streamKind(ar: &Archive, data: &Array[u8], i: usize) Option[ErrorKind] {
       var chunk = IoBuf(4096usize);
       while true {
         chunk.clear();
-        let s = r.pull(data, &mut chunk, 4096usize);
+        let s = r.pull(data, &uni chunk, 4096usize);
         if s == Status.Failed {
           match r.error() {
             case let Some(e) { return Some[ErrorKind](e.kind); }
@@ -156,7 +156,7 @@ fn main() i32 {
   // The central directory intact but an entry's data passes the end of the archive
   {
     var b = copyOf(&basic);
-    set32(&mut b, centralOf(&b, 1usize) + 20usize, 0x00FFFFFFu32);   // compressed size of lorem.txt
+    set32(&uni b, centralOf(&b, 1usize) + 20usize, 0x00FFFFFFu32);   // compressed size of lorem.txt
     match Archive.open(b.view()) {
       case let Err(e) { expect(false, "huge compressed size: the directory still opens"); }
       case let Ok(ar) {
@@ -169,29 +169,29 @@ fn main() i32 {
   // An entry offset past the central directory
   {
     var b = copyOf(&basic);
-    set32(&mut b, centralOf(&b, 2usize) + 42usize, 0x00FFFFFFu32);
+    set32(&uni b, centralOf(&b, 2usize) + 42usize, 0x00FFFFFFu32);
     expect(isKind(openKind(b.view()), ErrorKind.Corrupt), "an entry offset past the directory is Corrupt");
   }
   // A central directory that is not where the end record says
   {
     var b = copyOf(&basic);
-    set32(&mut b, endAt(&b) + 16usize, 0x00FFFFFFu32);
+    set32(&uni b, endAt(&b) + 16usize, 0x00FFFFFFu32);
     expect(openKind(b.view()) is Some, "a central directory offset past the archive is refused");
     var c = copyOf(&basic);
-    set32(&mut c, endAt(&c) + 12usize, 0xFFFFFF00u32);
+    set32(&uni c, endAt(&c) + 12usize, 0xFFFFFF00u32);
     expect(openKind(c.view()) is Some, "a central directory size past the archive is refused");
     var d = copyOf(&basic);
-    set16(&mut d, endAt(&d) + 10usize, 60000u32);
-    set16(&mut d, endAt(&d) + 8usize, 60000u32);
+    set16(&uni d, endAt(&d) + 10usize, 60000u32);
+    set16(&uni d, endAt(&d) + 8usize, 60000u32);
     expect(isKind(openKind(d.view()), ErrorKind.Corrupt), "an entry count the directory cannot hold is Corrupt");
     var e2 = copyOf(&basic);
-    set32(&mut e2, centralOf(&e2, 3usize), 0x12345678u32);
+    set32(&uni e2, centralOf(&e2, 3usize), 0x12345678u32);
     expect(isKind(openKind(e2.view()), ErrorKind.Corrupt), "a central record with a bad signature is Corrupt");
   }
   // More than one disk
   {
     var b = copyOf(&basic);
-    set16(&mut b, endAt(&b) + 4usize, 1u32);
+    set16(&uni b, endAt(&b) + 4usize, 1u32);
     expect(isKind(openKind(b.view()), ErrorKind.Unsupported), "a multi-disk archive is Unsupported");
   }
 
@@ -199,7 +199,7 @@ fn main() i32 {
   {
     // The CRC-32 in the central directory: the data no longer matches it
     var b = copyOf(&basic);
-    set32(&mut b, centralOf(&b, 0usize) + 16usize, 0xDEADBEEFu32);
+    set32(&uni b, centralOf(&b, 0usize) + 16usize, 0xDEADBEEFu32);
     match Archive.open(b.view()) {
       case let Err(e) { expect(false, "bad crc: opens"); }
       case let Ok(ar) {
@@ -250,7 +250,7 @@ fn main() i32 {
   {
     // A size smaller than the data inflates to: refused as too large, never read past the claim
     var b = copyOf(&basic);
-    set32(&mut b, centralOf(&b, 1usize) + 24usize, 100u32);
+    set32(&uni b, centralOf(&b, 1usize) + 24usize, 100u32);
     match Archive.open(b.view()) {
       case let Err(e) { expect(false, "small size: opens"); }
       case let Ok(ar) {
@@ -260,7 +260,7 @@ fn main() i32 {
     }
     // A size larger than the data
     var c = copyOf(&basic);
-    set32(&mut c, centralOf(&c, 1usize) + 24usize, 20000u32);
+    set32(&uni c, centralOf(&c, 1usize) + 24usize, 20000u32);
     match Archive.open(c.view()) {
       case let Err(e) { expect(false, "big size: opens"); }
       case let Ok(ar) {
@@ -270,7 +270,7 @@ fn main() i32 {
     }
     // A stored entry whose two sizes differ
     var d = copyOf(&basic);
-    set32(&mut d, centralOf(&d, 3usize) + 24usize, 1999u32);
+    set32(&uni d, centralOf(&d, 3usize) + 24usize, 1999u32);
     match Archive.open(d.view()) {
       case let Err(e) { expect(false, "stored sizes: opens"); }
       case let Ok(ar) { expect(isKind(readKind(&ar, d.view(), 3usize), ErrorKind.Corrupt), "a stored entry with two sizes is Corrupt"); }
@@ -287,7 +287,7 @@ fn main() i32 {
         var bomb = bytes;
         let ent = centralOf(&bomb, 0usize);
         expect(get32(&bomb, ent + 20usize) < 4000u32, "the bomb's data is small");
-        set32(&mut bomb, ent + 24usize, 100u32);
+        set32(&uni bomb, ent + 24usize, 100u32);
         match Archive.open(bomb.view()) {
           case let Err(e) { expect(false, "bomb: opens"); }
           case let Ok(ar) {
@@ -297,7 +297,7 @@ fn main() i32 {
         }
         // and one that says 0
         var zero = copyOf2(&bomb);
-        set32(&mut zero, centralOf(&zero, 0usize) + 24usize, 0u32);
+        set32(&uni zero, centralOf(&zero, 0usize) + 24usize, 0u32);
         match Archive.open(zero.view()) {
           case let Err(e) { expect(false, "bomb0: opens"); }
           case let Ok(ar) {
@@ -312,7 +312,7 @@ fn main() i32 {
   // ---------------- the local header against the central directory ----------------
   {
     var b = copyOf(&basic);
-    set16(&mut b, usize.from(get32(&b, centralOf(&b, 0usize) + 42usize)) + 8usize, 0u32);   // local method of hello.txt
+    set16(&uni b, usize.from(get32(&b, centralOf(&b, 0usize) + 42usize)) + 8usize, 0u32);   // local method of hello.txt
     match Archive.open(b.view()) {
       case let Err(e) { expect(false, "local method: opens"); }
       case let Ok(ar) { expect(isKind(readKind(&ar, b.view(), 0usize), ErrorKind.Corrupt), "a local method that differs is Corrupt"); }
@@ -328,7 +328,7 @@ fn main() i32 {
       }
     }
     var d = copyOf(&basic);
-    set32(&mut d, usize.from(get32(&d, centralOf(&d, 0usize) + 42usize)), 0u32);
+    set32(&uni d, usize.from(get32(&d, centralOf(&d, 0usize) + 42usize)), 0u32);
     match Archive.open(d.view()) {
       case let Err(e) { expect(false, "local sig: opens"); }
       case let Ok(ar) { expect(isKind(readKind(&ar, d.view(), 0usize), ErrorKind.Corrupt), "a missing local header is Corrupt"); }
@@ -345,7 +345,7 @@ fn main() i32 {
         // the descriptor follows the data: signature, CRC-32, sizes
         let at = usize.from(e.offset) + 30usize + e.rawName.len() + usize.from(e.compressedSize);
         expectUInt(u64.from(get32(&b, at)), 0x08074B50u64, "the descriptor is where the sizes say");
-        set32(&mut b, at + 4usize, 0x01020304u32);
+        set32(&uni b, at + 4usize, 0x01020304u32);
       }
     }
     match Archive.open(b.view()) {
