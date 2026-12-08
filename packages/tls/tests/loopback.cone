@@ -112,7 +112,7 @@ struct Cli {
 }
 
 // The server's answer to a request read whole
-fn answer(drv: &mut Driver, sv: &mut Srv) {
+fn answer(drv: &uni Driver, sv: &uni Srv) {
   let req = sv.req;
   if sv.target.view() == "/hello" {
     drv.respond(req, ResponseHead.make(200u16), BodyLength.sized(u64.from(helloBody().len)));
@@ -135,7 +135,7 @@ fn answer(drv: &mut Driver, sv: &mut Srv) {
 
 // 1 MiB, each byte its offset modulo 251, in 16 pieces, as fast as the
 // connection takes them: a piece refused waits for Writable
-fn sendBig(drv: &mut Driver, sv: &mut Srv) {
+fn sendBig(drv: &uni Driver, sv: &uni Srv) {
   while sv.pieces < 16u32 {
     var b = IoBuf(65536usize);
     var j = 0u32;
@@ -155,7 +155,7 @@ fn sendBig(drv: &mut Driver, sv: &mut Srv) {
 }
 
 // One poll of the driver, every event handled
-fn step(drv: &mut Driver, lp: &mut Loop, sv: &mut Srv, cl: &mut Cli, events: &uni List[Event]) {
+fn step(drv: &uni Driver, lp: &uni Loop, sv: &uni Srv, cl: &uni Cli, events: &uni List[Event]) {
   drv.poll(lp, Instant.now() + Duration.fromMillis(20i64), events);
   var k = 0usize;
   while k < events.len() {
@@ -212,7 +212,7 @@ fn step(drv: &mut Driver, lp: &mut Loop, sv: &mut Srv, cl: &mut Cli, events: &un
 }
 
 // Ask for a request and drive until its final answer
-fn exchange(drv: &mut Driver, lp: &mut Loop, sv: &mut Srv, cl: &mut Cli, events: &uni List[Event], conn: ConnId,
+fn exchange(drv: &uni Driver, lp: &uni Loop, sv: &uni Srv, cl: &uni Cli, events: &uni List[Event], conn: ConnId,
     head: RequestHead, body: &Array[u8]) {
   cl.status = 0u16;
   cl.body = String();
@@ -242,7 +242,7 @@ fn exchange(drv: &mut Driver, lp: &mut Loop, sv: &mut Srv, cl: &mut Cli, events:
 }
 
 // Drive until the client's connection has closed, and the server's
-fn waitClosed(drv: &mut Driver, lp: &mut Loop, sv: &mut Srv, cl: &mut Cli, events: &uni List[Event],
+fn waitClosed(drv: &uni Driver, lp: &uni Loop, sv: &uni Srv, cl: &uni Cli, events: &uni List[Event],
     clientClosed: u64, serverClosed: u64) {
   let giveUp = Instant.now() + Duration.fromSeconds(10i64);
   while (cl.closed < clientClosed || sv.closed < serverClosed) && Instant.now() < giveUp {
@@ -253,14 +253,14 @@ fn waitClosed(drv: &mut Driver, lp: &mut Loop, sv: &mut Srv, cl: &mut Cli, event
 }
 
 // A connection whose handshake is refused: its request's failure
-fn refused(label: &str, drv: &mut Driver, lp: &mut Loop, sv: &mut Srv, cl: &mut Cli, events: &uni List[Event],
+fn refused(label: &str, drv: &uni Driver, lp: &uni Loop, sv: &uni Srv, cl: &uni Cli, events: &uni List[Event],
     stream: tls.Stream, port: u16, want: &str) {
   refusedShowing(label, drv, lp, sv, cl, events, stream, port, want, true);
 }
 
 // The same, with the failure's words printed only when 'show' (the OS's
 // verifier has its own words on each system: Windows' text, OpenSSL's)
-fn refusedShowing(label: &str, drv: &mut Driver, lp: &mut Loop, sv: &mut Srv, cl: &mut Cli, events: &uni List[Event],
+fn refusedShowing(label: &str, drv: &uni Driver, lp: &uni Loop, sv: &uni Srv, cl: &uni Cli, events: &uni List[Event],
     stream: tls.Stream, port: u16, want: &str, show: bool) {
   let conn = drv.connectWith(lp, "127.0.0.1", port, Uni[tls.Stream](stream), Sink.Here(tokConn));
   exchange(drv, lp, sv, cl, events, conn, RequestHead.get("/hello", "localhost"), "");
@@ -275,7 +275,7 @@ fn refusedShowing(label: &str, drv: &mut Driver, lp: &mut Loop, sv: &mut Srv, cl
   expect(cl.failure.contains(want), "...saying why");
 }
 
-fn listenOn(drv: &mut Driver, lp: &mut Loop, srv: tls.Server, token: u64) u16 {
+fn listenOn(drv: &uni Driver, lp: &uni Loop, srv: tls.Server, token: u64) u16 {
   var port = 0u16;
   match drv.listenWith(lp, SocketAddr.localhost(0u16), Uni[TlsMaker](TlsMaker(srv)), Sink.Here(token)) {
     case let Ok(r) {
@@ -293,9 +293,9 @@ fn listenOn(drv: &mut Driver, lp: &mut Loop, srv: tls.Server, token: u64) u16 {
 fn main() i32 {
   var lp = Loop.mustMake();
   var drv = Driver.make(Config.make());
-  let good = listenOn(&mut drv, &mut lp, server("server.pem", "server.key"), tokGood);
-  let expiredPort = listenOn(&mut drv, &mut lp, server("expired.pem", "expired.key"), tokExpired);
-  let untrustedPort = listenOn(&mut drv, &mut lp, server("untrusted.pem", "untrusted.key"), tokUntrusted);
+  let good = listenOn(&uni drv, &uni lp, server("server.pem", "server.key"), tokGood);
+  let expiredPort = listenOn(&uni drv, &uni lp, server("expired.pem", "expired.key"), tokExpired);
+  let untrustedPort = listenOn(&uni drv, &uni lp, server("untrusted.pem", "untrusted.key"), tokUntrusted);
   require(good != 0u16 && expiredPort != 0u16 && untrustedPort != 0u16, "three servers listen");
   var sv = Srv(req: ReqId.none(), target: String(), body: String(),
     pieces: 99u32, accepted: 0u64, requests: 0u64, dones: 0u64, closed: 0u64, clean: 0u64);
@@ -307,16 +307,16 @@ fn main() i32 {
   let before = tls.stats();
 
   // One connection: a GET, a POST echoed, 1 MiB, then 50 GETs kept alive
-  let conn = drv.connectWith(&mut lp, "127.0.0.1", good, Uni[tls.Stream](roots.stream("localhost")),
+  let conn = drv.connectWith(&uni lp, "127.0.0.1", good, Uni[tls.Stream](roots.stream("localhost")),
     Sink.Here(tokConn));
-  exchange(&mut drv, &mut lp, &mut sv, &mut cl, &uni events, conn, RequestHead.get("/hello", "localhost"), "");
+  exchange(&uni drv, &uni lp, &uni sv, &uni cl, &uni events, conn, RequestHead.get("/hello", "localhost"), "");
   expect(cl.last == EventKind.Done, "GET /hello: Done");
   expectInt(i64.from(cl.status), 200i64, "GET /hello: 200");
   expectStr(cl.body.view(), helloBody(), "GET /hello: its body");
-  exchange(&mut drv, &mut lp, &mut sv, &mut cl, &uni events, conn, RequestHead.make("POST", "/echo", "localhost"),
+  exchange(&uni drv, &uni lp, &uni sv, &uni cl, &uni events, conn, RequestHead.make("POST", "/echo", "localhost"),
     "a body sent over TLS and echoed back");
   expectStr(cl.body.view(), "a body sent over TLS and echoed back", "POST /echo: the body echoed");
-  exchange(&mut drv, &mut lp, &mut sv, &mut cl, &uni events, conn, RequestHead.get("/big", "localhost"), "");
+  exchange(&uni drv, &uni lp, &uni sv, &uni cl, &uni events, conn, RequestHead.get("/big", "localhost"), "");
   expectUInt(u64.from(cl.body.len()), 1048576u64, "GET /big: 1 MiB");
   var same = true;
   var k = 0usize;
@@ -329,7 +329,7 @@ fn main() i32 {
   k = 0usize;
   var oks = 0u64;
   while k < 50usize {
-    exchange(&mut drv, &mut lp, &mut sv, &mut cl, &uni events, conn, RequestHead.get("/hello", "localhost"), "");
+    exchange(&uni drv, &uni lp, &uni sv, &uni cl, &uni events, conn, RequestHead.get("/hello", "localhost"), "");
     if cl.last == EventKind.Done && cl.status == 200u16 && cl.body.view() == helloBody() {oks = oks + 1u64;}
     k = k + 1usize;
   }
@@ -337,8 +337,8 @@ fn main() i32 {
   expectUInt(cl.connected, 1u64, "one connect");
   expectUInt(sv.accepted, 1u64, "one accept");
   expectUInt(sv.requests, 53u64, "53 requests on the one connection");
-  drv.close(&mut lp, conn);
-  waitClosed(&mut drv, &mut lp, &mut sv, &mut cl, &uni events, 1u64, 1u64);
+  drv.close(&uni lp, conn);
+  waitClosed(&uni drv, &uni lp, &uni sv, &uni cl, &uni events, 1u64, 1u64);
   expectUInt(cl.clean, 1u64, "the client's connection closed cleanly");
   expectUInt(sv.clean, 1u64, "the server's too");
   let closing = tls.stats();
@@ -349,66 +349,66 @@ fn main() i32 {
   expectUInt(closing.handshakes - before.handshakes, 2u64, "one handshake on each side");
 
   // A second connection resumes the first's session
-  let conn2 = drv.connectWith(&mut lp, "127.0.0.1", good, Uni[tls.Stream](roots.stream("localhost")),
+  let conn2 = drv.connectWith(&uni lp, "127.0.0.1", good, Uni[tls.Stream](roots.stream("localhost")),
     Sink.Here(tokConn));
-  exchange(&mut drv, &mut lp, &mut sv, &mut cl, &uni events, conn2, RequestHead.get("/hello", "localhost"), "");
+  exchange(&uni drv, &uni lp, &uni sv, &uni cl, &uni events, conn2, RequestHead.get("/hello", "localhost"), "");
   expect(cl.last == EventKind.Done && cl.status == 200u16, "a second connection's GET");
   expectUInt(tls.stats().resumed - closing.resumed, 2u64, "...resumed, on both sides");
-  drv.close(&mut lp, conn2);
-  waitClosed(&mut drv, &mut lp, &mut sv, &mut cl, &uni events, 2u64, 2u64);
+  drv.close(&uni lp, conn2);
+  waitClosed(&uni drv, &uni lp, &uni sv, &uni cl, &uni events, 2u64, 2u64);
 
   // Connections at once, the defect #317 had: a first connection open and
   // kept, its tickets cached as they came; two more, opened together while
   // it lives, each resume from one
   let fresh = client(tls.Verifier.roots(readText("ca.pem").view()));
   let atOnce = tls.stats();
-  let connA = drv.connectWith(&mut lp, "127.0.0.1", good, Uni[tls.Stream](fresh.stream("localhost")),
+  let connA = drv.connectWith(&uni lp, "127.0.0.1", good, Uni[tls.Stream](fresh.stream("localhost")),
     Sink.Here(tokConn));
-  exchange(&mut drv, &mut lp, &mut sv, &mut cl, &uni events, connA, RequestHead.get("/hello", "localhost"), "");
+  exchange(&uni drv, &uni lp, &uni sv, &uni cl, &uni events, connA, RequestHead.get("/hello", "localhost"), "");
   expect(cl.last == EventKind.Done && cl.status == 200u16, "at once: the first connection's GET");
   expectUInt(u64.from(fresh.cachedSessions()), 2u64, "at once: the first, open, has given two tickets");
-  let connB = drv.connectWith(&mut lp, "127.0.0.1", good, Uni[tls.Stream](fresh.stream("localhost")),
+  let connB = drv.connectWith(&uni lp, "127.0.0.1", good, Uni[tls.Stream](fresh.stream("localhost")),
     Sink.Here(tokConn));
-  let connC = drv.connectWith(&mut lp, "127.0.0.1", good, Uni[tls.Stream](fresh.stream("localhost")),
+  let connC = drv.connectWith(&uni lp, "127.0.0.1", good, Uni[tls.Stream](fresh.stream("localhost")),
     Sink.Here(tokConn));
   expectUInt(u64.from(fresh.cachedSessions()), 0u64, "at once: the second and third took one each");
-  exchange(&mut drv, &mut lp, &mut sv, &mut cl, &uni events, connB, RequestHead.get("/hello", "localhost"), "");
+  exchange(&uni drv, &uni lp, &uni sv, &uni cl, &uni events, connB, RequestHead.get("/hello", "localhost"), "");
   expect(cl.last == EventKind.Done && cl.status == 200u16, "at once: the second connection's GET");
-  exchange(&mut drv, &mut lp, &mut sv, &mut cl, &uni events, connC, RequestHead.get("/hello", "localhost"), "");
+  exchange(&uni drv, &uni lp, &uni sv, &uni cl, &uni events, connC, RequestHead.get("/hello", "localhost"), "");
   expect(cl.last == EventKind.Done && cl.status == 200u16, "at once: the third connection's GET");
   let atOnceAfter = tls.stats();
   expectUInt(atOnceAfter.handshakes - atOnce.handshakes, 6u64, "at once: three handshakes, on each side");
   expectUInt(atOnceAfter.resumed - atOnce.resumed, 4u64, "at once: the second and third resumed, on each side");
   expectUInt(u64.from(fresh.cachedSessions()), 2u64, "at once: a new ticket from each resumed connection");
-  drv.close(&mut lp, connA);
-  drv.close(&mut lp, connB);
-  drv.close(&mut lp, connC);
-  waitClosed(&mut drv, &mut lp, &mut sv, &mut cl, &uni events, 5u64, 5u64);
+  drv.close(&uni lp, connA);
+  drv.close(&uni lp, connB);
+  drv.close(&uni lp, connC);
+  waitClosed(&uni drv, &uni lp, &uni sv, &uni cl, &uni events, 5u64, 5u64);
 
   // Refused: a wrong host, an expired certificate, an untrusted root
-  refused("wrong host", &mut drv, &mut lp, &mut sv, &mut cl, &uni events, roots.stream("wrong.example"),
+  refused("wrong host", &uni drv, &uni lp, &uni sv, &uni cl, &uni events, roots.stream("wrong.example"),
     good, "hostname mismatch");
-  refused("expired", &mut drv, &mut lp, &mut sv, &mut cl, &uni events, roots.stream("localhost"),
+  refused("expired", &uni drv, &uni lp, &uni sv, &uni cl, &uni events, roots.stream("localhost"),
     expiredPort, "certificate has expired");
-  refused("untrusted root", &mut drv, &mut lp, &mut sv, &mut cl, &uni events, roots.stream("localhost"),
+  refused("untrusted root", &uni drv, &uni lp, &uni sv, &uni cl, &uni events, roots.stream("localhost"),
     untrustedPort, "unable to get local issuer certificate");
   expect(!cl.failure.contains("Windows"), "OpenSSL's reasons, not the OS's");
 
   // Pinning: the server's key, and another
   let pin = readText("server.pin");
   let pinned = client(tls.Verifier.pinnedSha256(pin.view()));
-  let conn3 = drv.connectWith(&mut lp, "127.0.0.1", good, Uni[tls.Stream](pinned.stream("localhost")),
+  let conn3 = drv.connectWith(&uni lp, "127.0.0.1", good, Uni[tls.Stream](pinned.stream("localhost")),
     Sink.Here(tokConn));
-  exchange(&mut drv, &mut lp, &mut sv, &mut cl, &uni events, conn3, RequestHead.get("/hello", "localhost"), "");
+  exchange(&uni drv, &uni lp, &uni sv, &uni cl, &uni events, conn3, RequestHead.get("/hello", "localhost"), "");
   expect(cl.last == EventKind.Done && cl.status == 200u16, "pinned: the server's key is accepted");
-  drv.close(&mut lp, conn3);
-  refused("pinned, another key", &mut drv, &mut lp, &mut sv, &mut cl, &uni events, pinned.stream("localhost"),
+  drv.close(&uni lp, conn3);
+  refused("pinned, another key", &uni drv, &uni lp, &uni sv, &uni cl, &uni events, pinned.stream("localhost"),
     untrustedPort, "no pinned key matches");
 
   // The OS's verifier, on the pool: the test root is not the machine's
   let platform = client(tls.Verifier.platform());
   let pre = tls.stats();
-  refusedShowing("the OS's verifier", &mut drv, &mut lp, &mut sv, &mut cl, &uni events, platform.stream("localhost"),
+  refusedShowing("the OS's verifier", &uni drv, &uni lp, &uni sv, &uni cl, &uni events, platform.stream("localhost"),
     good, #if #os == .windows {"not trusted"} #else {"unable to get local issuer certificate"}, false);
   // The failure carries the platform's own number: Windows' CERT_E_UNTRUSTEDROOT, or on Linux OpenSSL's
   // X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY (the test root is not the system's); the kind is the same
@@ -420,9 +420,9 @@ fn main() i32 {
 
   // Every connection ends; nothing is left
   let giveUp = Instant.now() + Duration.fromSeconds(10i64);
-  while drv.live() > 0u32 && Instant.now() < giveUp {step(&mut drv, &mut lp, &mut sv, &mut cl, &uni events);}
+  while drv.live() > 0u32 && Instant.now() < giveUp {step(&uni drv, &uni lp, &uni sv, &uni cl, &uni events);}
   expectUInt(u64.from(drv.live()), 0u64, "no connection left");
-  drv.abortAll(&mut lp);
+  drv.abortAll(&uni lp);
   let t = drv.stats();
   expectUInt(t.done + t.failed, t.requests, "every request has its one final answer");
   expectUInt(stats().lent, 0u64, "every buffer back in the pool");

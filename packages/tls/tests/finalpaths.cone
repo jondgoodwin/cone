@@ -60,26 +60,26 @@ fn serverOf() tls.Server {
   panic("the server context could not be made")
 }
 
-fn pump(c: &mut tls.Session, s: &mut tls.Session) {
+fn pump(c: &uni tls.Session, s: &uni tls.Session) {
   var buf = Array[u8, 20000]() <- fill 0u8;
   var moved = true;
   while moved {
     moved = false;
     while c.pending() > 0usize {
-      let n = c.transmit(&mut buf[0usize ..< 20000usize]);
+      let n = c.transmit(&uni buf[0usize ..< 20000usize]);
       s.feed(&buf[0usize ..< n]);
       moved = true;
     }
     while s.pending() > 0usize {
-      let n = s.transmit(&mut buf[0usize ..< 20000usize]);
+      let n = s.transmit(&uni buf[0usize ..< 20000usize]);
       c.feed(&buf[0usize ..< n]);
       moved = true;
     }
     while c.canRead() {
-      if c.read(&mut buf[0usize ..< 20000usize]) == 0usize {break;}
+      if c.read(&uni buf[0usize ..< 20000usize]) == 0usize {break;}
     }
     while s.canRead() {
-      if s.read(&mut buf[0usize ..< 20000usize]) == 0usize {break;}
+      if s.read(&uni buf[0usize ..< 20000usize]) == 0usize {break;}
     }
   }
 }
@@ -89,14 +89,14 @@ fn pump(c: &mut tls.Session, s: &mut tls.Session) {
 fn normal(cl: &tls.Client, srv: &tls.Server) {
   var c = cl.session("localhost");
   var s = srv.session();
-  pump(&mut c, &mut s);
+  pump(&uni c, &uni s);
   require(c.isOpen() && s.isOpen(), "normal: open");
   c.write("hello");
-  pump(&mut c, &mut s);
+  pump(&uni c, &uni s);
   c.close();
-  pump(&mut c, &mut s);
+  pump(&uni c, &uni s);
   s.close();
-  pump(&mut c, &mut s);
+  pump(&uni c, &uni s);
   expect(c.peerEnded() && s.peerEnded(), "normal: closed both ways");
 }
 
@@ -104,7 +104,7 @@ fn refusedCert(bad: &tls.Client, srv: &tls.Server) {
   // The root is not the server's: the client fails, the server's alert follows
   var c = bad.session("localhost");
   var s = srv.session();
-  pump(&mut c, &mut s);
+  pump(&uni c, &uni s);
   expect(c.isFailed(), "refused: the client failed");
 }
 
@@ -112,7 +112,7 @@ fn garbage(cl: &tls.Client) {
   var c = cl.session("localhost");
   var junk = Array[u8, 64]() <- fill 0x41u8;
   var out = Array[u8, 4096]() <- fill 0u8;
-  while c.pending() > 0usize {c.transmit(&mut out[0usize ..< 4096usize]);}
+  while c.pending() > 0usize {c.transmit(&uni out[0usize ..< 4096usize]);}
   c.feed(&junk);
   c.feed(&junk);
   expect(c.isFailed(), "garbage: failed");
@@ -122,7 +122,7 @@ fn cutInHandshake(cl: &tls.Client, srv: &tls.Server) {
   var c = cl.session("localhost");
   var s = srv.session();
   var buf = Array[u8, 20000]() <- fill 0u8;
-  let n = c.transmit(&mut buf[0usize ..< 20000usize]);
+  let n = c.transmit(&uni buf[0usize ..< 20000usize]);
   s.feed(&buf[0usize ..< n]);
   c.feedEnd();
   s.feedEnd();
@@ -132,19 +132,19 @@ fn cutInHandshake(cl: &tls.Client, srv: &tls.Server) {
 fn cutOpen(cl: &tls.Client, srv: &tls.Server) {
   var c = cl.session("localhost");
   var s = srv.session();
-  pump(&mut c, &mut s);
+  pump(&uni c, &uni s);
   c.write("last words");
-  pump(&mut c, &mut s);
+  pump(&uni c, &uni s);
   c.feedEnd();
   s.feedEnd();
-  pump(&mut c, &mut s);
+  pump(&uni c, &uni s);
   expect(c.info().truncated, "cut open: truncated");
 }
 
 fn droppedOpen(cl: &tls.Client, srv: &tls.Server) {
   var c = cl.session("localhost");
   var s = srv.session();
-  pump(&mut c, &mut s);
+  pump(&uni c, &uni s);
   require(c.isOpen(), "dropped open: open");
 }
 
@@ -155,12 +155,12 @@ fn neverStarted(cl: &tls.Client) {
 
 // Through Stream, as a Uni[Layer] ------------------------------------------
 
-fn drain(l: &mut Uni[Layer]) {
+fn drain(l: &uni Uni[Layer]) {
   var p = l.plainOut();
   while p.len() > 0usize {p = l.plainOut();}
 }
 
-fn shuttle(a: &mut Uni[Layer], b: &mut Uni[Layer]) {
+fn shuttle(a: &uni Uni[Layer], b: &uni Uni[Layer]) {
   var moved = true;
   var rounds = 0u32;
   while moved && rounds < 50u32 {
@@ -184,18 +184,18 @@ fn shuttle(a: &mut Uni[Layer], b: &mut Uni[Layer]) {
 fn streamsOpen(cl: &tls.Client, srv: &tls.Server) {
   var ua: Uni[Layer] = Uni[tls.Stream](cl.stream("localhost"));
   var ub: Uni[Layer] = Uni[tls.Stream](srv.stream());
-  shuttle(&mut ua, &mut ub);
+  shuttle(&uni ua, &uni ub);
   expect(ua.isOpen() && ub.isOpen(), "stream: open");
 }
 
 fn streamsClosed(cl: &tls.Client, srv: &tls.Server) {
   var ua: Uni[Layer] = Uni[tls.Stream](cl.stream("localhost"));
   var ub: Uni[Layer] = Uni[tls.Stream](srv.stream());
-  shuttle(&mut ua, &mut ub);
+  shuttle(&uni ua, &uni ub);
   ua.closeSend();
-  shuttle(&mut ua, &mut ub);
+  shuttle(&uni ua, &uni ub);
   ub.closeSend();
-  shuttle(&mut ua, &mut ub);
+  shuttle(&uni ua, &uni ub);
 }
 
 fn streamUnopened(cl: &tls.Client, srv: &tls.Server) {
@@ -220,7 +220,7 @@ fn streamsInList(cl: &tls.Client, srv: &tls.Server) {
   held.remove(1usize);
   var a = held.remove(0usize);
   var ub: Uni[Layer] = Uni[tls.Stream](srv.stream());
-  shuttle(&mut a, &mut ub);
+  shuttle(&uni a, &uni ub);
 }
 
 // Arrivals blocks made and not yet freed since base (tls counts them itself)
