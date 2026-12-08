@@ -2637,17 +2637,30 @@ static WhereValue genericMemberWhereNow(INode *generic, Nodes *where, Nodes *par
 
 // Append a type's name, with an instance's type arguments, to 'buf'
 static void genericTypeNameCat(char *buf, size_t size, INode *type, int depth) {
-    INode *dcl = itypeGetTypeDcl(type);
     size_t used = strlen(buf);
+    // A number parameter's argument
+    if (type->tag == ULitTag) {
+        snprintf(buf + used, size - used, "%" PRIu64, ((ULitNode*)type)->uintlit);
+        return;
+    }
+    INode *dcl = itypeGetTypeDcl(type);
     // A raw pointer by what it points at, as it is written: '*Node'
     if (dcl->tag == PtrTag && depth < 4 && isTypeNode(((StarNode*)dcl)->vtexp)) {
         snprintf(buf + used, size - used, "*");
         genericTypeNameCat(buf, size, ((StarNode*)dcl)->vtexp, depth + 1);
         return;
     }
+    // A borrow of a sized instance, '&mut Ring[f32, 16]', says the numbers too
+    if (dcl->tag == RefTag && depth < 4 && ((RefNode*)dcl)->region == borrowRef && genericHasNumberArg(dcl)) {
+        INode *perm = ((RefNode*)dcl)->perm;
+        Name *permname = perm && isTypeNode(perm) ? inodeGetName(itypeGetTypeDcl(perm)) : NULL;
+        snprintf(buf + used, size - used, "&%s ", permname ? &permname->namestr : "?");
+        genericTypeNameCat(buf, size, ((RefNode*)dcl)->vtexp, depth + 1);
+        return;
+    }
     // A reference or an array as it is written: '&mut Point', 'Rc[imm, Pt]',
     // 'Array[u8, 3]'
-    if (dcl->tag == RefTag || dcl->tag == ArrayRefTag || dcl->tag == VirtRefTag || dcl->tag == ArrayTag) {
+    if(dcl->tag == RefTag || dcl->tag == ArrayRefTag || dcl->tag == VirtRefTag || dcl->tag == ArrayTag) {
         itypeSpellCat(buf, size, dcl, depth);
         return;
     }
@@ -2670,6 +2683,24 @@ static void genericTypeNameCat(char *buf, size_t size, INode *type, int depth) {
     }
     used = strlen(buf);
     snprintf(buf + used, size - used, "]");
+}
+
+// Is a type, or what it points at, an instance made with a number,
+// 'Ring[f32, 16]'? Its name alone does not tell it from its other sizes
+int genericHasNumberArg(INode *type) {
+    INode *dcl = itypeGetTypeDcl(type);
+    while (dcl->tag == RefTag || dcl->tag == PtrTag)
+        dcl = itypeGetTypeDcl(dcl->tag == RefTag ? ((RefNode*)dcl)->vtexp : ((StarNode*)dcl)->vtexp);
+    Nodes *args = dcl->tag == StructTag ? itypeInstanceTypeArgs(dcl) : NULL;
+    if (args == NULL)
+        return 0;
+    INode **argsp;
+    uint32_t cnt;
+    for (nodesFor(args, cnt, argsp)) {
+        if ((*argsp)->tag == ULitTag)
+            return 1;
+    }
+    return 0;
 }
 
 // A type named with its arguments, 'Wrap[Option[i64]]', in a fresh buffer
@@ -4280,6 +4311,11 @@ INode *genericMemoize(TypeCheckState *pstate, FnCallNode *srcgencall, INode *nod
             else
                 badargs = 1;
         }
+        else if ((*nodesp)->tag == ULitTag) {
+            errorMsgNode((INode*)*nodesp, ErrorNotType,
+                "Expected a type for a generic parameter: %s takes a type, not a number.", &parm->namesym->namestr);
+            badargs = 1;
+        }
         else if (!isTypeNode(*nodesp)) {
             errorMsgNode((INode*)*nodesp, ErrorNotType, "Expected a type for a generic parameter");
             badargs = 1;
@@ -4635,6 +4671,15 @@ int genericSubstitute(TypeCheckState *pstate, FnCallNode **srcgencallp, INode *e
         && (srcgencall->flags & FlagIndex) && !(srcgencall->flags & FlagCtorParen) && srcgencall->args != NULL
         && genericHasValueParm(genericinfo))
         usesTypeArgs = 1;
+    // A number in a type's brackets, 'is Lanes[3]', where it takes only types:
+    // it is a type argument all the same, and genericMemoize refuses it
+    if (nodetoclone->tag == StructTag && (srcgencall->flags & FlagIndex) && !(srcgencall->flags & FlagCtorParen)
+        && srcgencall->args != NULL) {
+        for (nodesFor(srcgencall->args, cnt, argsp)) {
+            if ((*argsp)->tag == ULitTag)
+                usesTypeArgs = 1;
+        }
+    }
 
     // Since the arguments are types, no inference is needed
     // Replace gennnone with instantiated generic, substituting parameters

@@ -854,9 +854,12 @@ void varDclTypeCheck(TypeCheckState *pstate, VarDclNode *name) {
                 && structDefaultRefWhy(privwhy, sizeof(privwhy), ((IExpNode*)name->value)->vtype, name->vtype))
                 errorMsgNode(name->value, ErrorInvType,
                     "Initialization value's type does not match variable's declared type.%s", privwhy);
-            else
-                errorMsgNode(name->value, ErrorInvType, "Initialization value's type does not match variable's declared type%s",
-                    iexpImmBorrowHint(name->value, name->vtype));
+            else {
+                char types[460];
+                errorMsgNode(name->value, ErrorInvType, "Initialization value's type does not match variable's declared type%s%s",
+                    iexpImmBorrowHint(name->value, name->vtype),
+                    iexpSizeTypes(types, sizeof(types), name->value, name->vtype));
+            }
         }
         else if (name->vtype == unknownType) {
             // A local of the type its initializer has, a '&uni' reference held

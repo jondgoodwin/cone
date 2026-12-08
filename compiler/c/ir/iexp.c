@@ -866,8 +866,27 @@ const char *iexpMismatchTypes(char *buf, size_t size, INode *node, INode *totype
         return buf;
     }
     char foundname[200];
+    // Two sizes of one generic are named alike unless their arguments are said
+    if (genericHasNumberArg(found) || genericHasNumberArg(totype)) {
+        char wantedname[200];
+        genericTypeSpell(foundname, sizeof(foundname), found);
+        genericTypeSpell(wantedname, sizeof(wantedname), totype);
+        snprintf(buf, size, " (found %s, wanted %s)", foundname, wantedname);
+        return buf;
+    }
     snprintf(foundname, sizeof(foundname), "%s", itypeName(found));
     snprintf(buf, size, " (found %s, wanted %s)", foundname, itypeName(totype));
+    return buf;
+}
+
+const char *iexpSizeTypes(char *buf, size_t size, INode *node, INode *totype) {
+    buf[0] = '\0';
+    if (isExpNode(node) && totype != NULL && totype != unknownType) {
+        INode *found = ((IExpNode*)node)->vtype;
+        if (found != NULL && found != unknownType && found != errorType
+            && (genericHasNumberArg(found) || genericHasNumberArg(totype)))
+            iexpMismatchTypes(buf, size, node, totype);
+    }
     return buf;
 }
 

@@ -1138,9 +1138,12 @@ void fnCallFinalizeArgs(TypeCheckState *pstate, FnCallNode *node) {
                     errorMsgNode(*argsp, ErrorPrivateMatch, "Expression's type does not match declared parameter.%s", privwhy);
                 else if (structDefaultRefWhy(privwhy, sizeof(privwhy), argtype, parmtype))
                     errorMsgNode(*argsp, ErrorInvType, "Expression's type does not match declared parameter.%s", privwhy);
-                else
-                    errorMsgNode(*argsp, ErrorInvType, "Expression's type does not match declared parameter%s",
-                        iexpImmBorrowHint(*argsp, ((IExpNode*)*parmp)->vtype));
+                else {
+                    char types[460];
+                    errorMsgNode(*argsp, ErrorInvType, "Expression's type does not match declared parameter%s%s",
+                        iexpImmBorrowHint(*argsp, ((IExpNode*)*parmp)->vtype),
+                        iexpSizeTypes(types, sizeof(types), *argsp, ((IExpNode*)*parmp)->vtype));
+                }
             }
         }
         parmp++;
