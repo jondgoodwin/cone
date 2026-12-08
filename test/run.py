@@ -199,7 +199,7 @@ ANNOTATABLE = ("reject", "warn")
 SCENARIO_KEYS = {
     "category", "description", "tags", "diagnostics", "exit", "xfail",
     "run", "unlocated", "check", "argv", "link", "include", "program_exit",
-    "stderr_mask", "timeout", "compile_timeout", "link_options", "notes",
+    "stderr_mask", "timeout", "compile_timeout", "link_options", "notes", "no_notes",
     "release_only", "on_demand_only", "cpus",
 }
 
@@ -884,6 +884,8 @@ class Scenario:
     # 'reject' only: text the compiler's output must contain, for the lines under a diagnostic that
     # are no diagnostic of their own
     notes: tuple[str, ...] = ()
+    # 'reject' only: text the compiler's output must not contain
+    no_notes: tuple[str, ...] = ()
     # Seconds each process of this scenario may run, where the default does not
     # suit it (a program that is slow under load); see effective_timeout
     timeout: float | None = None
@@ -1051,6 +1053,11 @@ def load_group(group_dir: Path, codes: dict[str, int]) -> list[Scenario]:
             raise SuiteError(f"{where}: 'notes' pins lines of a rejection's output, and belongs to a 'reject' scenario")
         if not isinstance(notes, list) or not all(isinstance(n, str) for n in notes):
             raise SuiteError(f"{where}: 'notes' is a list of strings")
+        no_notes = table.get("no_notes", [])
+        if "no_notes" in table and category != "reject":
+            raise SuiteError(f"{where}: 'no_notes' belongs to a 'reject' scenario")
+        if not isinstance(no_notes, list) or not all(isinstance(n, str) for n in no_notes):
+            raise SuiteError(f"{where}: 'no_notes' is a list of strings")
         stderr_mask = table.get("stderr_mask", [])
         if "stderr_mask" in table and category != "run":
             raise SuiteError(f"{where}: only a 'run' scenario's program writes stderr, so"
@@ -1158,6 +1165,7 @@ def load_group(group_dir: Path, codes: dict[str, int]) -> list[Scenario]:
             program_exit=program_exit,
             stderr_mask=tuple(stderr_mask),
             notes=tuple(notes),
+            no_notes=tuple(no_notes),
             timeout=timeout,
             compile_timeout=compile_timeout,
             xfail=bool(table.get("xfail", False)),
@@ -3233,6 +3241,10 @@ class Runner:
                 if note not in compiled.stderr:
                     result.status = FAIL
                     result.problems.append(f"the compiler's output lacks the note {note!r}")
+            for note in scenario.no_notes:
+                if note in compiled.stderr:
+                    result.status = FAIL
+                    result.problems.append(f"the compiler's output has the note {note!r}, which it must not")
         elif scenario.category == "warn":
             self.check_warning(result, scenario, diagnostics)
         elif scenario.category == "recover":

@@ -65,6 +65,25 @@ int errorsOwn(void) {
     return errors - errorsLoud;
 }
 
+// The source lines errors were reported on, as the lexer's pointer to each
+static char **errorLines = NULL;
+static size_t errorLinesUsed = 0;
+static size_t errorLinesAvail = 0;
+
+static void errorLineKeep(char *linep) {
+    if (errorLinesUsed == errorLinesAvail) {
+        errorLinesAvail = errorLinesAvail ? 2 * errorLinesAvail : 16;
+        errorLines = (char**)realloc(errorLines, errorLinesAvail * sizeof(char*));
+        if (errorLines == NULL)
+            errorExit(ExitMem, "Out of memory");
+    }
+    errorLines[errorLinesUsed++] = linep;
+}
+
+char *errorLine(size_t n) {
+    return n < errorLinesUsed ? errorLines[n] : NULL;
+}
+
 // Send an error message to stderr
 void errorExit(int exitcode, const char *msg, ...) {
     // Do a formatted output, passing along all args
@@ -114,6 +133,8 @@ void errorOutCode(char *tokp, uint32_t linenbr, char *linep, char *url, int code
     errorOut(code, msg, args);
     if (errorSilent)
         return;
+    if (code < WarnCode && !errorLoudDepth)
+        errorLineKeep(linep);
 
     // Reflect the source code line
     fputs(" --> ", stderr);
