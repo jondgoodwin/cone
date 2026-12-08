@@ -22,6 +22,8 @@
 // MUT_NO_ROOM_WAIT (it steps again before the protocol took the piece), MUT_NO_BREAK (a failed body finished as
 // whole), MUT_NO_CUT_CHECK (a body cut while it ends finished as whole), MUT_BODY_GIVEN_UP_AT_HEAD (echo fails),
 // MUT_NO_CONTINUE_AT_HEAD (the expecting echo gets no 100), MUT_CONTINUE_GIVEN_UP (the body never taken gets one).
+// FORCE_ANSWER_READY holds the connection until the handler has answered, so its 'await' goes on at once; the rows
+// are the same, and with MUT_NO_DROP_WAIT as well the body never taken gets a 100, every run.
 
 mod resgen;
 
@@ -44,6 +46,7 @@ import streams use Transform, Status;
 import stages use PieceItem, transformed;
 import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpHandler, HttpRequest, HttpResponse;
 
+const countRuns = 5u32;                 // exchanges a message count is the least of
 const eight = 8388608usize;
 const piece = 16384usize;
 const slowBytes = 33554432usize;
@@ -945,17 +948,37 @@ actor Raw {
     actors.stats().messages - before
   }
 
-  // Waits for the runtime to go quiet, so a count taken next holds its own section's messages and not what earlier
-  // ones left running (the count is the whole runtime's). Bounded, so it can't hang; the tries it took
-  async fn settle(self) u64 {
-    var tries = 0u64;
-    while tries < 100u64 {
+  // Waits for the runtime to go quiet. A client has its response before the server has finished with it, so an
+  // exchange begun at once counts the last one's tail. Bounded, so it can't hang
+  async fn settle(self) bool {
+    var tries = 0u32;
+    while tries < 100u32 {
       let seen = actors.stats().messages;
       let z = await aio.sleep(Duration.fromMillis(100i64));
-      tries += 1u64;
-      if actors.stats().messages - seen <= 3u64 {break;}
+      tries += 1u32;
+      if actors.stats().messages - seen <= 3u64 {return true;}
     }
-    tries
+    false
+  }
+
+  // The count is the whole runtime's. Each window opens in quiet and closes a fixed wait after the response is read,
+  // so the server's tail is always inside it: closed at the read, a count held more or less of that tail by chance.
+  // What else runs (a stray timer) only adds, so the least of several is the exchange's own and the wait's
+  async fn least(self, path: String, chunked: bool) u64 {
+    var low = 0xffffffffu64;
+    var i = 0u32;
+    while i < countRuns {
+      var p = String();
+      p.append(path.view());
+      let q = await self.settle();
+      let from = actors.stats().messages;
+      let seen = await self.exchange(p, chunked, 0i64);
+      let z = await aio.sleep(Duration.fromMillis(200i64));
+      let n = actors.stats().messages - from;
+      if n < low {low = n;}
+      i = i + 1u32;
+    }
+    low
   }
 
   pub async fn run(self, port: u16, done: Sender[u64]) {
@@ -966,12 +989,8 @@ actor Raw {
     }
     sock <-> s;
     let w = await self.exchange(String.from("/onebytes"), false, 0i64);
-    let s1 = await self.settle();
-    let b = await self.exchange(String.from("/onebytes"), false, 0i64);
-    let s2 = await self.settle();
-    let p = await self.exchange(String.from("/onepiece"), true, 0i64);
-    count("settling waits before the whole response", s1);
-    count("settling waits before the streamed response", s2);
+    let b = await self.least(String.from("/onebytes"), false);
+    let p = await self.least(String.from("/onepiece"), true);
     count("messages, a one-byte whole response", b);
     count("messages, a one-piece streamed response", p);
     // (bounds well over what is measured, 3 more: a write's end may fall either side of a count)
@@ -983,8 +1002,14 @@ actor Raw {
     let inl = lastAt.load() - firstAt.load();
     count("messages while 200 inline pieces were stepped", inl);
     line("  an inline generator: no message a piece", inl < 20u64);
-    let a = await self.exchange(String.from("/countasync"), true, 200i64);
-    let per = (lastAt.load() - firstAt.load()) * 100u64 / 99u64;
+    var per = 0xffffffffu64;
+    var k = 0u32;
+    while k < countRuns {
+      let a = await self.exchange(String.from("/countasync"), true, 200i64);
+      let one = (lastAt.load() - firstAt.load()) * 100u64 / 99u64;
+      if one < per {per = one;}
+      k = k + 1u32;
+    }
     count("messages a piece from a source actor, hundredths", per);
     line("  a source's piece: at most 6 messages", per <= 600u64);
     // the same paced body, direct and through the proxy: what the proxy adds a piece (the back end, the proxy and
