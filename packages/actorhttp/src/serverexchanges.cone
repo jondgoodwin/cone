@@ -652,6 +652,18 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
 
   // ---- a streamed response body
 
+  // Whether this request still asks for '100 Continue' with its body not yet given up, so that the answer must not be
+  // acted on until what was sent before it has been taken ('xHeard', in the connection actors)
+  fn continueOpen(self: &, stream: u32, rid: u64) bool {
+    // MUTANT: the answer acted on as soon as it is in, ahead of a body drop still queued
+    #if #defined("MUT_NO_DROP_WAIT") {false} #else {
+      match streams.get(&stream) {
+        case let Some(r) {r.rid == rid && r.expect && !r.discard}
+        else {false}
+      }
+    }
+  }
+
   // The head of a response whose body is 'pieces', and the walk of it begun. A HEAD, a 204 and a 304 have no body:
   // the generator is dropped unwalked. A request that asked for '100 Continue' and has not had it gets it before the
   // head, unless its body was given up: after the head no interim may go, and the walk may read the request's body
