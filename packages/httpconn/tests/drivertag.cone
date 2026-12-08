@@ -45,7 +45,7 @@ fn main() i32 {
   var cli = Driver.make(Config.make());
 
   var port = 0u16;
-  match srv.listen(&mut lp, SocketAddr.localhost(0u16), Sink.Here(tokServer)) {
+  match srv.listen(&uni lp, SocketAddr.localhost(0u16), Sink.Here(tokServer)) {
     case let Ok(r) {
       match srv.localAddr(&lp, r) {
         case let Ok(a) {port = a.port();}
@@ -55,8 +55,8 @@ fn main() i32 {
     case let Err(e) {}
   }
   require(port != 0u16, "the server listens on a port");
-  let conn = cli.connect(&mut lp, "127.0.0.1", port, Sink.Here(tokConn));
-  let req = cli.request(&mut lp, conn, RequestHead.get("/hello", "127.0.0.1"), BodyLength(), Sink.Here(tokReq));
+  let conn = cli.connect(&uni lp, "127.0.0.1", port, Sink.Here(tokConn));
+  let req = cli.request(&uni lp, conn, RequestHead.get("/hello", "127.0.0.1"), BodyLength(), Sink.Here(tokReq));
 
   var status = 0u16;
   var body = String();
@@ -70,31 +70,31 @@ fn main() i32 {
   var comps = List[Completion]();
   let giveUp = Instant.now() + Duration.fromSeconds(3i64);
   while finals == 0u64 && Instant.now() < giveUp {
-    srv.pump(&mut lp, &uni events);
-    cli.pump(&mut lp, &uni events);
+    srv.pump(&uni lp, &uni events);
+    cli.pump(&uni lp, &uni events);
     var w = srv.wakeAt();
     if cli.wakeAt() < w {w = cli.wakeAt();}
     if events.len() > 0usize {w = Instant();}
-    lp.poll(if w < giveUp {w} else {giveUp}, &mut comps);
+    lp.poll(if w < giveUp {w} else {giveUp}, &uni comps);
     var k = 0usize;
     while k < comps.len() {
-      let c = &mut comps[k];
+      let c = &uni comps[k];
       k = k + 1usize;
       // Only the client's driver submits Connects: the server's driver
       // claiming one has taken another driver's operation
       let isConnect = c.kind == diag.kindConnect;
-      if srv.complete(&mut lp, c) {
+      if srv.complete(&uni lp, c) {
         if isConnect {misrouted = misrouted + 1u64;}
-      } else if !cli.complete(&mut lp, c) {
+      } else if !cli.complete(&uni lp, c) {
         unclaimed = unclaimed + 1u64;
       }
     }
     comps.clear();
-    srv.pump(&mut lp, &uni events);
-    cli.pump(&mut lp, &uni events);
+    srv.pump(&uni lp, &uni events);
+    cli.pump(&uni lp, &uni events);
     k = 0usize;
     while k < events.len() {
-      let e = &mut events[k];
+      let e = &uni events[k];
       k = k + 1usize;
       if e.token == tokServer {
         if e.kind == EventKind.Request {
@@ -128,21 +128,21 @@ fn main() i32 {
   expectInt(i64.from(status), 200i64, "...status 200");
   expectStr(body.view(), helloBody(), "...with the old driver's body");
   expectUInt(served, 1u64, "the old driver read one request");
-  cli.abortAll(&mut lp);
-  srv.abortAll(&mut lp);
+  cli.abortAll(&uni lp);
+  srv.abortAll(&uni lp);
   events.clear();
   expectUInt(stats().lent, 0u64, "every buffer back in the pool");
 
   // 1000 live drivers, twice (the second time they take the numbers the
   // first gave back): each owns its own tokens, and no other's
-  expectUInt(ownership(&mut lp, 1000u32), 0u64, "round 1: 1000 live drivers, each owns its own tokens alone");
-  expectUInt(ownership(&mut lp, 1000u32), 0u64, "round 2: the numbers given back are taken again");
+  expectUInt(ownership(&uni lp, 1000u32), 0u64, "round 1: 1000 live drivers, each owns its own tokens alone");
+  expectUInt(ownership(&uni lp, 1000u32), 0u64, "round 2: the numbers given back are taken again");
   done()
 }
 
 // n drivers alive at once: how many (driver, token) pairs went wrong, a
 // token not owned by the driver that made it, or owned by another
-fn ownership(lp: &mut Loop, n: u32) u64 {
+fn ownership(lp: &uni Loop, n: u32) u64 {
   var ds = List[Driver]();
   var i = 0u32;
   while i < n {
@@ -152,11 +152,11 @@ fn ownership(lp: &mut Loop, n: u32) u64 {
   var wrong = 0u64;
   var a = 0usize;
   while a < ds.len() {
-    let da = &mut ds[a];
+    let da = &uni ds[a];
     let t = da.upperToken(lp, 3u8, u64.from(a));
     var b = 0usize;
     while b < ds.len() {
-      let db = &mut ds[b];
+      let db = &uni ds[b];
       let owns = db.owns(t);
       if owns != (a == b) {wrong = wrong + 1u64;}
       b = b + 1usize;

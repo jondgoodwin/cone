@@ -185,12 +185,12 @@ actor Site {
     if h3 {cfg = cfg.offerHttp3(&h3driver.plugin);}
     let r = await actorhttp.listen(SocketAddr.localhost(port), cfg);
     var res = r;
-    match &mut res {
-      case var &mut Ok(ok) {
+    match &uni res {
+      case var &uni Ok(ok) {
         server <-> *ok;
         listened = true;
       }
-      case let &mut Err(e) {}
+      case let &uni Err(e) {}
     }
     ports.send(if listened && (!h3 || server.offersHttp3()) {server.port()} else {0u16});
   }
@@ -261,9 +261,9 @@ actor Fetcher {
   }
 }
 
-fn count(rx: &mut Receiver[u64], dflt: u64) u64 {rx.recvTimeout(Duration.fromSeconds(20i64)) || dflt}
+fn count(rx: &uni Receiver[u64], dflt: u64) u64 {rx.recvTimeout(Duration.fromSeconds(20i64)) || dflt}
 
-fn answer(rx: &mut Receiver[String]) String {
+fn answer(rx: &uni Receiver[String]) String {
   match rx.recvTimeout(Duration.fromSeconds(60i64)) {
     case let Some(s) {s}
     case is None[String] {String.from("NEVER ANSWERED")}
@@ -326,28 +326,28 @@ fn main() i32 {
     var k = 0u32;
     while k < 3u32 {
       printStr("at once: ");
-      printStr(answer(&mut drx).view());
+      printStr(answer(&uni drx).view());
       printStr("\n");
       k = k + 1u32;
     }
     hole.report(ctx.clone());
-    let before = count(&mut crx, 0u64);
+    let before = count(&uni crx, 0u64);
     printStr("the black hole saw the attempt's datagrams: ");
     printStr(yes(before > 0u64));
     printStr("\n");
     // After the fallback the origin's HTTP/3 is not tried: the next fetch is TCP's, and sends no datagram
     f.get(url(holePort, "/y"), dtx.clone());
     printStr("after the fallback: ");
-    printStr(answer(&mut drx).view());
+    printStr(answer(&uni drx).view());
     printStr("\n");
     hole.report(ctx.clone());
-    let after = count(&mut crx, 1u64);
+    let after = count(&uni crx, 1u64);
     printStr("it sent no datagram: ");
     printStr(yes(after == before));
     printStr("\n");
     site.report(ctx.clone());
     printStr("the server saw one request for each of the four fetches: ");
-    printStr(yes(count(&mut crx, 0u64) == 4u64));
+    printStr(yes(count(&uni crx, 0u64) == 4u64));
     printStr("\n");
     f.dropClient();
     printStr("the client's actors are freed: ");
@@ -366,7 +366,7 @@ fn main() i32 {
     let f = Fetcher(trusting(port, 1000i64));
     f.get(url(port, "/warm"), dtx.clone());
     printStr("warm: ");
-    printStr(answer(&mut drx).view());
+    printStr(answer(&uni drx).view());
     printStr("\n");
     printStr("a QUIC connection is alive: ");
     printStr(yes(liveClientConnActors() > 0u64));
@@ -378,7 +378,7 @@ fn main() i32 {
     printStr("\n");
     site.stop();
     printStr("server closed mid-fetch: ");
-    printStr(answer(&mut drx).view());
+    printStr(answer(&uni drx).view());
     printStr("\n");
     f.dropClient();
     printStr("the client's actors are freed: ");
@@ -398,7 +398,7 @@ fn main() i32 {
     let t0 = Instant.now();
     f.get(url(port, "/os"), dtx.clone());
     printStr("the OS verifier refuses the test root: ");
-    printStr(answer(&mut drx).view());
+    printStr(answer(&uni drx).view());
     printStr("\n");
     printStr("...within seconds, not the attempt's deadline: ");
     printStr(yes(Instant.now() - t0 < Duration.fromSeconds(10i64)));
@@ -431,11 +431,11 @@ fn main() i32 {
     f.get(url(tport, "/learn"), dtx.clone());
     printStr(prefix);
     printStr(" round, the first fetch, over TCP: ");
-    printStr(answer(&mut drx).view());
+    printStr(answer(&uni drx).view());
     printStr("\n");
     f.get(url(tport, "/warm"), dtx.clone());
     printStr("the next, over the QUIC connection the Alt-Svc named: ");
-    printStr(answer(&mut drx).view());
+    printStr(answer(&uni drx).view());
     printStr("\n");
     if post {f.post(url(tport, "/hang"), String.from("a request body"), dtx.clone());}
     else {f.get(url(tport, "/hang"), dtx.clone());}
@@ -445,11 +445,11 @@ fn main() i32 {
     printStr("\n");
     quic.stop();
     printStr("the connection died under it: ");
-    printStr(answer(&mut drx).view());
+    printStr(answer(&uni drx).view());
     printStr("\n");
     tcp.report(ctx.clone());
     printStr("the TCP site's requests: ");
-    printUInt(count(&mut crx, 99u64));
+    printUInt(count(&uni crx, 99u64));
     printStr("\n");
     f.dropClient();
     printStr("the client's actors are freed: ");

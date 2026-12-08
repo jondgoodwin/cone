@@ -23,13 +23,13 @@ fn piece(text: &str) IoBuf {
 }
 
 // Both directions until neither has bytes
-fn pump(cli: &mut ClientConn, srv: &mut ServerConn, now: Instant) {
+fn pump(cli: &uni ClientConn, srv: &uni ServerConn, now: Instant) {
   var round = 0u32;
   while round < 8u32 {
     var moved = 0usize;
     cli.fill(now);
     var a = Chain.make(unbounded);
-    let na = cli.takeWire(&mut a);
+    let na = cli.takeWire(&uni a);
     while true {
       match a.popFront() {
         case let Some(b) {srv.wireIn(b, now);}
@@ -39,7 +39,7 @@ fn pump(cli: &mut ClientConn, srv: &mut ServerConn, now: Instant) {
     cli.wireSent(na);
     srv.fill(now);
     var out = Chain.make(unbounded);
-    let nb = srv.takeWire(&mut out);
+    let nb = srv.takeWire(&uni out);
     while true {
       match out.popFront() {
         case let Some(b) {cli.wireIn(b, now);}
@@ -59,7 +59,7 @@ fn get(path: &str) RequestHead {
   h
 }
 
-fn answer(srv: &mut ServerConn, stream: u32, text: &str) {
+fn answer(srv: &uni ServerConn, stream: u32, text: &str) {
   let r = srv.response();
   r.status = 200u16;
   srv.respond(stream, BodyLength.sized(u64.from(text.len())));
@@ -68,7 +68,7 @@ fn answer(srv: &mut ServerConn, stream: u32, text: &str) {
 }
 
 // The server's next request event, its stream
-fn serverRequest(srv: &mut ServerConn, now: Instant) u32 {
+fn serverRequest(srv: &uni ServerConn, now: Instant) u32 {
   // (the Data and End events of earlier requests are passed over)
   while true {
     match srv.next(now) {
@@ -82,7 +82,7 @@ fn serverRequest(srv: &mut ServerConn, now: Instant) u32 {
 }
 
 // The client's events up to the next Nothing, as text: "R<stream>:<status> D<stream>:<bytes> E<stream> "
-fn events(cli: &mut ClientConn, now: Instant) String {
+fn events(cli: &uni ClientConn, now: Instant) String {
   var s = String();
   while true {
     match cli.next(now) {
@@ -128,27 +128,27 @@ fn main() i32 {
   expectUInt(u64.from(st), 0u64, "HTTP/1.1's stream is 0");
   expectUInt(u64.from(c.room()), 0u64, "none while the exchange is out");
   expect(!c.isIdle(), "busy");
-  pump(&mut c, &mut s, now);
-  let ss = serverRequest(&mut s, now);
+  pump(&uni c, &uni s, now);
+  let ss = serverRequest(&uni s, now);
   expectStr(s.request().target.view(), "/one", "the server read the target");
-  answer(&mut s, ss, "hello");
-  pump(&mut c, &mut s, now);
-  expectStr(events(&mut c, now).view(), "R0:200 D0:hello E0 ", "the response, its body, its end");
+  answer(&uni s, ss, "hello");
+  pump(&uni c, &uni s, now);
+  expectStr(events(&uni c, now).view(), "R0:200 D0:hello E0 ", "the response, its body, its end");
   expectUInt(u64.from(c.room()), 1u64, "a request fits again once the response is whole");
   expect(c.isIdle(), "idle again");
   // The same connection, a second request
   let st2 = c.request(get("/two"), BodyLength(), now);
-  pump(&mut c, &mut s, now);
-  serverRequest(&mut s, now);
+  pump(&uni c, &uni s, now);
+  serverRequest(&uni s, now);
   expectStr(s.request().target.view(), "/two", "the second target");
-  answer(&mut s, 0u32, "again");
-  pump(&mut c, &mut s, now);
-  expectStr(events(&mut c, now).view(), "R0:200 D0:again E0 ", "the second response");
+  answer(&uni s, 0u32, "again");
+  pump(&uni c, &uni s, now);
+  expectStr(events(&uni c, now).view(), "R0:200 D0:again E0 ", "the second response");
   // A third, cancelled: HTTP/1.1 can only end the connection
   c.request(get("/three"), BodyLength(), now);
   c.cancel(0u32);
   expectUInt(u64.from(c.room()), 0u64, "no room on a cancelled connection");
-  expect(events(&mut c, now).view() == "C ", "Closed after the cancel");
+  expect(events(&uni c, now).view() == "C ", "Closed after the cancel");
 
   // HTTP/2 by prior knowledge
   var cfg = Config.make();
@@ -161,25 +161,25 @@ fn main() i32 {
   let b = c2.request(get("/b"), BodyLength(), now);
   expect(a != b && a != 0u32 && b != 0u32, "two streams");
   expectUInt(u64.from(c2.liveStreams()), 2u64, "two streams live");
-  pump(&mut c2, &mut s2, now);
-  let sa = serverRequest(&mut s2, now);
-  let sb = serverRequest(&mut s2, now);
+  pump(&uni c2, &uni s2, now);
+  let sa = serverRequest(&uni s2, now);
+  let sb = serverRequest(&uni s2, now);
   expectUInt(u64.from(sa), u64.from(a), "the server's first stream");
   expectUInt(u64.from(sb), u64.from(b), "the server's second stream");
-  answer(&mut s2, sb, "BB");
-  answer(&mut s2, sa, "AA");
-  pump(&mut c2, &mut s2, now);
-  let got = events(&mut c2, now);
+  answer(&uni s2, sb, "BB");
+  answer(&uni s2, sa, "AA");
+  pump(&uni c2, &uni s2, now);
+  let got = events(&uni c2, now);
   expectStr(got.view(), "R3:200 R1:200 D3:BB E3 D1:AA E1 ", "both responses, each on its stream (the heads leave first)");
   expect(c2.isIdle(), "idle once both are whole");
   c2.request(get("/c"), BodyLength(), now);
   c2.cancel(5u32);
-  pump(&mut c2, &mut s2, now);
+  pump(&uni c2, &uni s2, now);
   expect(c2.liveStreams() <= 1usize, "a cancelled stream is let go");
   s2.shutdown();
   s2.done(now);
-  pump(&mut c2, &mut s2, now);
-  expect(events(&mut c2, now).view() != "", "the shutdown reaches the client");
+  pump(&uni c2, &uni s2, now);
+  expect(events(&uni c2, now).view() != "", "the shutdown reaches the client");
   expectUInt(u64.from(c2.room()), 0u64, "no room after GOAWAY");
   done()
 }

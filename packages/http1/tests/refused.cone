@@ -17,7 +17,7 @@ import iobuf use *;
 import http use *;
 import http1 use *;
 
-fn feed(c: &mut Connection, text: &Array[u8], at: Instant) {
+fn feed(c: &uni Connection, text: &Array[u8], at: Instant) {
   var i = 0usize;
   while i < text.len {
     var b = IoBuf(4096usize);
@@ -27,7 +27,7 @@ fn feed(c: &mut Connection, text: &Array[u8], at: Instant) {
   }
 }
 
-fn drain(c: &mut Connection, at: Instant) String {
+fn drain(c: &uni Connection, at: Instant) String {
   var s = String();
   var ch = c.pollTransmit(at);
   while true {
@@ -43,7 +43,7 @@ fn drain(c: &mut Connection, at: Instant) String {
 // like; the head and body events by name only. noResponse is the failure's
 const want0 = 0u32;
 
-fn outcome(c: &mut Connection, noResponse: &mut bool) String {
+fn outcome(c: &uni Connection, noResponse: &uni bool) String {
   var log = String();
   while true {
     match c.pollEvent() {
@@ -80,16 +80,16 @@ fn outcome(c: &mut Connection, noResponse: &mut bool) String {
 fn refuses(text: &Array[u8], why: &str, status: &str) {
   let t = Instant.fromNanos(1000000000i64);
   var c = Connection.server(Config.make(), t);
-  feed(&mut c, text, t);
+  feed(&uni c, text, t);
   var nr = false;
-  let log = outcome(&mut c, &mut nr);
+  let log = outcome(&uni c, &uni nr);
   var want = String.from(why);
   want.append("closed\n");
   if !log.endsWith(want.view()) {
     expectStr(log.view(), want.view(), why);
     return;
   }
-  let sent = drain(&mut c, t);
+  let sent = drain(&uni c, t);
   var line = String.from("HTTP/1.1 ");
   line.append(status);
   line.append("\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
@@ -102,11 +102,11 @@ fn clientRefuses(text: &Array[u8], close: bool, why: &str, noResponse: bool) {
   let t = Instant.fromNanos(1000000000i64);
   var c = Connection.client(Config.make(), t);
   c.sendRequest(RequestHead.get("/", "h"), BodyLength());
-  drain(&mut c, t);
-  feed(&mut c, text, t);
+  drain(&uni c, t);
+  feed(&uni c, text, t);
   if close {c.handleInput(IoBuf(), t);}
   var nr = false;
-  let log = outcome(&mut c, &mut nr);
+  let log = outcome(&uni c, &uni nr);
   var want = String.from(why);
   want.append("closed\n");
   expect(log.endsWith(want.view()), why);
@@ -115,7 +115,7 @@ fn clientRefuses(text: &Array[u8], close: bool, why: &str, noResponse: bool) {
   expect(c.shouldClose(), "...and is to be closed");
 }
 
-fn repeat(s: &mut String, piece: &str, n: usize) {
+fn repeat(s: &uni String, piece: &str, n: usize) {
   var i = 0usize;
   while i < n {
     s.append(piece);
@@ -199,7 +199,7 @@ fn bounds() {
     var i = 0usize;
     while i < 70usize {
       s.append("X-Pad: ");
-      repeat(&mut s, "p", 500usize);
+      repeat(&uni s, "p", 500usize);
       s.append("\r\n");
       i = i + 1usize;
     }
@@ -208,32 +208,32 @@ fn bounds() {
   }
   {
     var s = String.from("GET / HTTP/1.1\r\nHost: h\r\nX-Long: ");
-    repeat(&mut s, "q", 9000usize);
+    repeat(&uni s, "q", 9000usize);
     s.append("\r\n\r\n");
     refuses(s.view(), "failed too large: a field line is longer than maxLineBytes\n", "431 Request Header Fields Too Large");
   }
   {
     var s = String.from("GET /");
-    repeat(&mut s, "u", 9000usize);
+    repeat(&uni s, "u", 9000usize);
     s.append(" HTTP/1.1\r\nHost: h\r\n\r\n");
     refuses(s.view(), "failed too large: the request line is longer than maxLineBytes\n", "414 URI Too Long");
   }
   {
     var s = String.from("GET / HTTP/1.1\r\nHost: h\r\n");
-    repeat(&mut s, "A: 1\r\n", 101usize);
+    repeat(&uni s, "A: 1\r\n", 101usize);
     s.append("\r\n");
     refuses(s.view(), "failed too large: more fields than maxHeaders\n", "431 Request Header Fields Too Large");
   }
   {
     // Exactly the bound's 100 field lines, Host among them, is read
     var s = String.from("GET / HTTP/1.1\r\nHost: h\r\n");
-    repeat(&mut s, "A: 1\r\n", 99usize);
+    repeat(&uni s, "A: 1\r\n", 99usize);
     s.append("\r\n");
     let t = Instant.fromNanos(1000000000i64);
     var c = Connection.server(Config.make(), t);
-    feed(&mut c, s.view(), t);
+    feed(&uni c, s.view(), t);
     var nr = false;
-    expectStr(outcome(&mut c, &mut nr).view(), "request\nend\npaused\n", "100 fields: read");
+    expectStr(outcome(&uni c, &uni nr).view(), "request\nend\npaused\n", "100 fields: read");
   }
 }
 
@@ -259,7 +259,7 @@ fn chunks() {
   refuses(s.view(), "failed malformed: a chunk extension holds a control character\n", "400 Bad Request");
   s = String.from(head);
   s.append("3;");
-  repeat(&mut s, "e", 2000usize);
+  repeat(&uni s, "e", 2000usize);
   s.append("\r\nabc\r\n0\r\n\r\n");
   refuses(s.view(), "failed too large: a chunk's size line is longer than maxChunkLineBytes\n", "400 Bad Request");
   s = String.from(head);
@@ -295,9 +295,9 @@ fn responses() {
     // Bytes from a server when no request is outstanding
     let t = Instant.fromNanos(1000000000i64);
     var c = Connection.client(Config.make(), t);
-    feed(&mut c, "HTTP/1.1 200 OK\r\n\r\n", t);
+    feed(&uni c, "HTTP/1.1 200 OK\r\n\r\n", t);
     var nr = false;
-    expectStr(outcome(&mut c, &mut nr).view(), "failed malformed: bytes arrived with no request outstanding\nclosed\n",
+    expectStr(outcome(&uni c, &uni nr).view(), "failed malformed: bytes arrived with no request outstanding\nclosed\n",
       "bytes with no request outstanding");
   }
 }
