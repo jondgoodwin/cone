@@ -42,7 +42,7 @@ fn describe(e: NetEvent) String {
 }
 
 // The next event as text, or "none" if none comes in 'ms' milliseconds
-fn nextWithin(rx: &mut Receiver[NetEvent], ms: i64) String {
+fn nextWithin(rx: &uni Receiver[NetEvent], ms: i64) String {
   match rx.recvTimeout(Duration.fromMillis(ms)) {
     case let Some(e) { return describe(e); }
     case is None[NetEvent] {}
@@ -50,17 +50,17 @@ fn nextWithin(rx: &mut Receiver[NetEvent], ms: i64) String {
   String.from("none")
 }
 
-fn next(rx: &mut Receiver[NetEvent]) String {nextWithin(rx, 1000i64)}
+fn next(rx: &uni Receiver[NetEvent]) String {nextWithin(rx, 1000i64)}
 
 fn bytes(s: &str) Bytes {
   var b = List[u8]();
-  putBytes(&mut b, s);
+  putBytes(&uni b, s);
   copyPacket(b.view()).freeze()
 }
 
 fn text(s: &str) List[u8] {
   var d = List[u8]();
-  putBytes(&mut d, s);
+  putBytes(&uni d, s);
   d
 }
 
@@ -96,8 +96,8 @@ fn main() i32 {
     let pair, pairEvA, pairEvB = pairInProcess(1u32, 7u32);
     pumpNetEvents(pairEvA, txA);
     pumpNetEvents(pairEvB, txB);
-    expectStr(next(&mut rxA).view(), "J1", "a joined");
-    expectStr(next(&mut rxB).view(), "J7", "b joined");
+    expectStr(next(&uni rxA).view(), "J1", "a joined");
+    expectStr(next(&uni rxB).view(), "J7", "b joined");
     var w: LatestWriter;
     var r: LatestReader;
     w, r = latestCell(64usize);
@@ -109,9 +109,9 @@ fn main() i32 {
     w.put(text("state1").view());
     pair.a.flushCells();
     pair.a.sendReliable(bytes("done"));
-    expectStr(next(&mut rxB).view(), "M7:tell", "the message sent before flushCells comes first");
-    let first = next(&mut rxB);
-    let second = next(&mut rxB);
+    expectStr(next(&uni rxB).view(), "M7:tell", "the message sent before flushCells comes first");
+    let first = next(&uni rxB);
+    let second = next(&uni rxB);
     let cellFirst = first.view() == "U7:6:state1";
     expectStr(if cellFirst {first.view()} else {second.view()}, "U7:6:state1", "then the cell's value arrives");
     expectStr(if cellFirst {second.view()} else {first.view()}, "M7:done", "and the message sent after it");
@@ -119,21 +119,21 @@ fn main() i32 {
     // Nothing new: nothing delivered
     pair.a.flushCells();
     pair.a.sendReliable(bytes("again"));
-    expectStr(next(&mut rxB).view(), "M7:again", "a flush with no new version delivers nothing");
+    expectStr(next(&uni rxB).view(), "M7:again", "a flush with no new version delivers nothing");
 
     // A value is held until the flush
     w.put(text("state2").view());
     pair.a.sendReliable(bytes("later"));
-    expectStr(next(&mut rxB).view(), "M7:later", "a put alone delivers nothing: only flushCells does");
+    expectStr(next(&uni rxB).view(), "M7:later", "a put alone delivers nothing: only flushCells does");
     pair.a.flushCells();
-    expectStr(next(&mut rxB).view(), "U7:6:state2", "and the flush delivers it");
+    expectStr(next(&uni rxB).view(), "U7:6:state2", "and the flush delivers it");
 
     // Two puts, one flush: the newer, the other counted
     w.put(text("state3").view());
     w.put(text("state4").view());
     pair.a.flushCells();
-    expectStr(next(&mut rxB).view(), "U7:6:state4", "two puts between flushes deliver the newer");
-    expectStr(nextWithin(&mut rxB, 100i64).view(), "none", "and only it");
+    expectStr(next(&uni rxB).view(), "U7:6:state4", "two puts between flushes deliver the newer");
+    expectStr(nextWithin(&uni rxB, 100i64).view(), "none", "and only it");
     expectUInt(skippedOf(pair.a), 1u64, "state3 is counted skipped");
 
     // Rebinding: the old cell is let go, the new one's first value goes
@@ -144,29 +144,29 @@ fn main() i32 {
     w.put(text("old").view());
     wn.put(text("new1").view());
     pair.a.flushCells();
-    expectStr(next(&mut rxB).view(), "U7:6:new1", "after a rebind the new cell's value is delivered");
-    expectStr(nextWithin(&mut rxB, 100i64).view(), "none", "and the old cell's put is not");
+    expectStr(next(&uni rxB).view(), "U7:6:new1", "after a rebind the new cell's value is delivered");
+    expectStr(nextWithin(&uni rxB, 100i64).view(), "none", "and the old cell's put is not");
 
     // Unbound: nothing from the cell
     pair.a.unbindLatest(6u16);
     wn.put(text("new2").view());
     pair.a.flushCells();
     pair.a.sendReliable(bytes("end"));
-    expectStr(next(&mut rxB).view(), "M7:end", "after unbindLatest a flush delivers nothing");
+    expectStr(next(&uni rxB).view(), "M7:end", "after unbindLatest a flush delivers nothing");
 
     // Too big a cell is refused, as a sendLatest's value is
     var wb: LatestWriter;
     var rb: LatestReader;
     wb, rb = latestCell(1172usize);
     pair.a.bindLatest(8u16, rb, 1u32);
-    expectStr(next(&mut rxA).view(), "R1:value:large:1172:1171", "a cell of 1172 bytes is refused");
+    expectStr(next(&uni rxA).view(), "R1:value:large:1172:1171", "a cell of 1172 bytes is refused");
 
     pair.a.close();
-    expectStr(next(&mut rxA).view(), "L1", "closed");
-    expectStr(next(&mut rxB).view(), "L7", "and b hears it");
+    expectStr(next(&uni rxA).view(), "L1", "closed");
+    expectStr(next(&uni rxB).view(), "L7", "and b hears it");
     wn.put(text("after").view());
     pair.a.flushCells();
-    expectStr(nextWithin(&mut rxB, 100i64).view(), "none", "nothing after the close");
+    expectStr(nextWithin(&uni rxB, 100i64).view(), "none", "nothing after the close");
   }
 
   // The simulated pair: the cell's value crosses the protocol
@@ -180,15 +180,15 @@ fn main() i32 {
     var sp, spEvA, spEvB = pairSimulated(NetConfig.defaults(), LinkConfig.perfect(), LinkConfig.perfect(), 3u64, 1u32, 7u32);
     pumpNetEvents(spEvA, txC);
     pumpNetEvents(spEvB, txD);
-    expectStr(next(&mut rxC).view(), "J1", "a joined");
-    expectStr(next(&mut rxD).view(), "J7", "b joined");
+    expectStr(next(&uni rxC).view(), "J1", "a joined");
+    expectStr(next(&uni rxD).view(), "J7", "b joined");
     var w: LatestWriter;
     var r: LatestReader;
     w, r = latestCell(64usize);
     sp.a.bindLatest(5u16, r, 1u32);
     w.put(text("sim1").view());
     sp.a.flushCells();
-    expectStr(next(&mut rxD).view(), "U7:5:sim1", "a value crosses the simulated link");
+    expectStr(next(&uni rxD).view(), "U7:5:sim1", "a value crosses the simulated link");
     w.put(text("sim2").view());
     w.put(text("sim3").view());
     sp.a.flushCells();
@@ -196,7 +196,7 @@ fn main() i32 {
     var heard = 0u32;
     var t = 0u32;
     while t < 20u32 {
-      let s = nextWithin(&mut rxD, 100i64);
+      let s = nextWithin(&uni rxD, 100i64);
       if s.view() == "none" {break;}
       last = s;
       heard = heard + 1u32;

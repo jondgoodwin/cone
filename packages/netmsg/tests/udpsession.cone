@@ -52,7 +52,7 @@ actor Raw {
     let limit = Instant.now() + Duration.fromSeconds(5i64);
     while Instant.now() < limit {
       var out = Packets();
-      hs.poll(Instant.now(), &mut out);
+      hs.poll(Instant.now(), &uni out);
       var ps = List[IoBuf]();
       each p in out.drain() { ps.push(p); }
       while ps.len() > 0usize {
@@ -101,7 +101,7 @@ fn reasonText(r: CloseReason) &str {
 }
 
 // The next event as text (J2, L1:reason), or "none" if none comes in 'ms'
-fn next(rx: &mut Receiver[NetEvent], ms: i64, conns: &mut List[Connection]) String {
+fn next(rx: &uni Receiver[NetEvent], ms: i64, conns: &uni List[Connection]) String {
   var s = String();
   match rx.recvTimeout(Duration.fromMillis(ms)) {
     case let Some(e) {
@@ -155,26 +155,26 @@ fn main() i32 {
 
   let s1 = handshakeWith(raw, to, 0x1111111111111111u64);
   require(s1 != 0u64, "the first session's handshake completed");
-  expectStr(next(&mut rxS, 3000i64, &mut dump).view(), "J1", "the first session joins as connection 1");
+  expectStr(next(&uni rxS, 3000i64, &uni dump).view(), "J1", "the first session joins as connection 1");
 
   let s2 = handshakeWith(raw, to, 0x2222222222222222u64);
   require(s2 != 0u64, "the second session's handshake completed");
   expect(s1 != s2, "the sessions differ (different salts)");
 
   // The old connection ends and the new one joins; two actors send these, so either may come first
-  let a = next(&mut rxS, 3000i64, &mut dump);
-  let b = next(&mut rxS, 3000i64, &mut dump);
+  let a = next(&uni rxS, 3000i64, &uni dump);
+  let b = next(&uni rxS, 3000i64, &uni dump);
   let joinedFirst = a.view() == "J2";
   expectStr(if joinedFirst {b.view()} else {a.view()}, "L1:local", "the first connection is closed by the replacement");
   expectStr(if joinedFirst {a.view()} else {b.view()}, "J2", "the second session joins as connection 2");
 
   // A late datagram of the first session reaches the address's connection, which is the second: refused
   sendDisconnect(raw, to, s1);
-  expectStr(next(&mut rxS, 700i64, &mut dump).view(), "none", "a late datagram of the first session does not end the second");
+  expectStr(next(&uni rxS, 700i64, &uni dump).view(), "none", "a late datagram of the first session does not end the second");
 
   // The second session's own datagram routes to it
   sendDisconnect(raw, to, s2);
-  expectStr(next(&mut rxS, 3000i64, &mut dump).view(), "L2:remote", "a datagram of the second session does reach it");
+  expectStr(next(&uni rxS, 3000i64, &uni dump).view(), "L2:remote", "a datagram of the second session does reach it");
 
   server.endpoint.shutdown();
   done()

@@ -80,7 +80,7 @@ fn template() List[u8] {
   a.sendLatest(7u16, fz("v"));
   var pk = Packets();
   var evs = List[CoreEvent]();
-  a.poll(at(5i64), &mut pk, &mut evs);
+  a.poll(at(5i64), &uni pk, &uni evs);
   var r = List[u8]();
   match pk.pop() {
     case let Some(p) { r = copyBytes(p.view()); }
@@ -89,7 +89,7 @@ fn template() List[u8] {
   r
 }
 
-fn put16(l: &mut List[u8], pos: usize, v: u16) {
+fn put16(l: &uni List[u8], pos: usize, v: u16) {
   l[pos] = u8.from(v >> 8u16);
   l[pos + 1usize] = u8.from(v & 255u16);
 }
@@ -98,10 +98,10 @@ fn put16(l: &mut List[u8], pos: usize, v: u16) {
 // value sequence 'lseq'
 fn datagram(t: &List[u8], seq: u16, id: u16, lseq: u16) Bytes {
   var l = copyBytes(t.view());
-  put16(&mut l, 13usize, seq);
-  put16(&mut l, 23usize, id);
-  put16(&mut l, 27usize, id);
-  put16(&mut l, 31usize, lseq);
+  put16(&uni l, 13usize, seq);
+  put16(&uni l, 23usize, id);
+  put16(&uni l, 27usize, id);
+  put16(&uni l, 31usize, lseq);
   fz(l.view())
 }
 
@@ -120,11 +120,11 @@ fn makeFeed() Feed {
 
 // Receive message 'id' in a packet of its own; the ids delivered by it are
 // added to 'got'
-fn give(f: &mut Feed, id: u16) {
+fn give(f: &uni Feed, id: u16) {
   let dg = datagram(&f.t, f.seq, id, f.seq + 1u16);
   f.seq = f.seq + 1u16;
   f.evs.clear();
-  expect(f.b.receive(&dg, at(10i64), &mut f.evs), "the packet is taken");
+  expect(f.b.receive(&dg, at(10i64), &uni f.evs), "the packet is taken");
   each e in f.evs.drain() {
     match e {
       case let Reliable(r) {
@@ -161,7 +161,7 @@ fn main() i32 {
     let dg = datagram(&t, u16.from(i & 0xFFFFu32), u16.from(i & 0xFFFFu32), u16.from((i + 1u32) & 0xFFFFu32));
     evs.clear();
     let before = allocs();
-    let ok = b.receive(&dg, at(10i64), &mut evs);
+    let ok = b.receive(&dg, at(10i64), &uni evs);
     let after = allocs();
     if !ok {refused = refused + 1u64;}
     // the first 1,100 warm the lists and let the received-packet ring grow
@@ -186,23 +186,23 @@ fn main() i32 {
     // the farthest first, then nearer: 0 comes last, and fills the gap; the
     // farthest is sent twice
     var f = makeFeed();
-    give(&mut f, g);
-    give(&mut f, g);
+    give(&uni f, g);
+    give(&uni f, g);
     var k = g - 1u16;
-    while k >= 1u16 {give(&mut f, k); k = k - 1u16;}
+    while k >= 1u16 {give(&uni f, k); k = k - 1u16;}
     if f.got.len() != 0usize {down = false;}
-    give(&mut f, 0u16);
+    give(&uni f, 0u16);
     if !inOrder(&f, 0u16, usize.from(g) + 1usize) {down = false;}
 
     // nearest first
     var h = makeFeed();
     var j = 1u16;
-    while j <= g {give(&mut h, j); j = j + 1u16;}
+    while j <= g {give(&uni h, j); j = j + 1u16;}
     if h.got.len() != 0usize {up = false;}
-    give(&mut h, 0u16);
+    give(&uni h, 0u16);
     if !inOrder(&h, 0u16, usize.from(g) + 1usize) {up = false;}
     // a repeat of any of them now is dropped
-    give(&mut h, g);
+    give(&uni h, g);
     if h.got.len() != usize.from(g) + 1usize {again = false;}
   }
   expect(down, "gaps of 1 to 1,023, the farthest parked first: delivered once each, in order");
@@ -213,16 +213,16 @@ fn main() i32 {
   // and 2 wait for 65,530 to 65,534
   var w = makeFeed();
   var n = 0u32;
-  while n < 65530u32 {give(&mut w, u16.from(n & 0xFFFFu32)); n = n + 1u32;}
+  while n < 65530u32 {give(&uni w, u16.from(n & 0xFFFFu32)); n = n + 1u32;}
   expectUInt(u64.from(w.got.len()), 65530u64, "65,530 in order");
   w.got.clear();
-  give(&mut w, 65535u16);
-  give(&mut w, 0u16);
-  give(&mut w, 1u16);
-  give(&mut w, 2u16);
+  give(&uni w, 65535u16);
+  give(&uni w, 0u16);
+  give(&uni w, 1u16);
+  give(&uni w, 2u16);
   expectUInt(u64.from(w.got.len()), 0u64, "four wait, across the wrap");
   var m = 65530u16;
-  while m < 65535u16 {give(&mut w, m); m = m + 1u16;}
+  while m < 65535u16 {give(&uni w, m); m = m + 1u16;}
   expectUInt(u64.from(w.got.len()), 9u64, "and are delivered with the five that fill the gap");
   expectUInt(u64.from(w.got[0usize]), 65530u64, "from 65530");
   expectUInt(u64.from(w.got[5usize]), 65535u64, "through 65535");
@@ -231,17 +231,17 @@ fn main() i32 {
 
   // The window: 1,024 ahead is refused, 1,023 ahead is kept
   var r = makeFeed();
-  give(&mut r, 1024u16);
-  give(&mut r, 1023u16);
+  give(&uni r, 1024u16);
+  give(&uni r, 1023u16);
   expectUInt(u64.from(r.got.len()), 0u64, "both wait or are refused");
-  give(&mut r, 0u16);
+  give(&uni r, 0u16);
   expect(inOrder(&r, 0u16, 1usize), "0 is delivered alone: 1,024 was refused");
   r.got.clear();
   var q = 1u16;
-  while q < 1023u16 {give(&mut r, q); q = q + 1u16;}
+  while q < 1023u16 {give(&uni r, q); q = q + 1u16;}
   expect(inOrder(&r, 1u16, 1023usize), "1 to 1,022 fill it, and the kept 1,023 comes with them");
   r.got.clear();
-  give(&mut r, 1024u16);
+  give(&uni r, 1024u16);
   expect(inOrder(&r, 1024u16, 1usize), "1,024 is delivered when it comes again, in its turn");
   done()
 }

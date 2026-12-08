@@ -49,15 +49,15 @@ struct Stats {
 
 // One matmul on the GPU, by this package's kernel and by llmkernels', against the twin: outputs outside the bound, and
 // outputs that differ between the two kernels
-fn run(device: &mut Device, sk: &SpeechKernels, lk: &Kernels, works: &mut Works, stats: &mut Stats, rng: &mut Rng, qt: u32,
+fn run(device: &uni Device, sk: &SpeechKernels, lk: &Kernels, works: &uni Works, stats: &uni Stats, rng: &uni Rng, qt: u32,
     rows: usize, cols: usize, batch: usize, wPad: usize, xPad: usize, yPad: usize) u64 {
   match syntheticMatrix(rng, qt, rows, cols) {
     case let Some(m) {
       let x = syntheticFloats(rng, cols * batch, 1.0);
       var want = zerosF(rows * batch);
       var mag = zerosD(rows * batch);
-      matmulCpu(&m, x.view(), batch, want.viewMut());
-      matmulMagnitudeCpu(&m, x.view(), batch, mag.viewMut());
+      matmulCpu(&m, x.view(), batch, want.viewUni());
+      matmulMagnitudeCpu(&m, x.view(), batch, mag.viewUni());
       var bytes = List[u8]();
       var i = 0usize;
       while i < wPad { bytes.push(0xa5u8); i = i + 1usize; }
@@ -73,13 +73,13 @@ fn run(device: &mut Device, sk: &SpeechKernels, lk: &Kernels, works: &mut Works,
       let xb = job.give(upload(device, floatWords(xs.view()).view()));
       let yb = job.give(zeroed(device, yPad + rows * batch));
       let zb = job.give(zeroed(device, yPad + rows * batch));
-      require(sk.matmul(&mut job, device, w, xb, yb, qt, rows, cols, batch, wPad, xPad, yPad), "the matmul recorded");
-      require(lk.matmulAt(&mut job, device, w, xb, zb, qt, rows, cols, batch, wPad, xPad, yPad), "llmkernels' matmul recorded");
+      require(sk.matmul(&uni job, device, w, xb, yb, qt, rows, cols, batch, wPad, xPad, yPad), "the matmul recorded");
+      require(lk.matmulAt(&uni job, device, w, xb, zb, qt, rows, cols, batch, wPad, xPad, yPad), "llmkernels' matmul recorded");
       let back = job.readback(device, yb);
       let backZ = job.readback(device, zb);
       let ticket = works.submit(device, job, Target.Here(1u64));
       var got = List[Completion]();
-      works.waitFor(device, ticket, &mut got);
+      works.waitFor(device, ticket, &uni got);
       require(got.len() == 1usize, "the job's completion");
       expectBool(got[0usize].ok, true, "the job ran");
       let y = wordFloats(got[0usize].words(back).view());
@@ -142,38 +142,38 @@ fn main() i32 {
     let qt = if q == 0usize { QTYPE_F32 } else { QTYPE_F16 };
     let name = if q == 0usize { "F32" } else { "F16" };
     q = q + 1usize;
-    expectUInt(run(&mut device, &sk, &lk, &mut works, &mut stats, &mut rng, qt, 1usize, 1usize, 1usize, 0usize, 0usize, 0usize), 0u64, name);
-    expectUInt(run(&mut device, &sk, &lk, &mut works, &mut stats, &mut rng, qt, 15usize, 17usize, 3usize, 0usize, 0usize, 0usize), 0u64, name);
-    expectUInt(run(&mut device, &sk, &lk, &mut works, &mut stats, &mut rng, qt, 16usize, 16usize, 16usize, 0usize, 0usize, 0usize), 0u64, name);
-    expectUInt(run(&mut device, &sk, &lk, &mut works, &mut stats, &mut rng, qt, 64usize, 64usize, 64usize, 0usize, 0usize, 0usize), 0u64, name);
-    expectUInt(run(&mut device, &sk, &lk, &mut works, &mut stats, &mut rng, qt, 65usize, 33usize, 65usize, 0usize, 0usize, 0usize), 0u64, name);
-    expectUInt(run(&mut device, &sk, &lk, &mut works, &mut stats, &mut rng, qt, 100usize, 1000usize, 40usize, 0usize, 0usize, 0usize), 0u64, name);
-    expectUInt(run(&mut device, &sk, &lk, &mut works, &mut stats, &mut rng, qt, 130usize, 255usize, 129usize, 0usize, 0usize, 0usize), 0u64, name);
-    expectUInt(run(&mut device, &sk, &lk, &mut works, &mut stats, &mut rng, qt, 4096usize, 1024usize, 30usize, 0usize, 0usize, 0usize), 0u64, name);
-    expectUInt(run(&mut device, &sk, &lk, &mut works, &mut stats, &mut rng, qt, 1024usize, 4096usize, 190usize, 0usize, 0usize, 0usize), 0u64, name);
-    expectUInt(run(&mut device, &sk, &lk, &mut works, &mut stats, &mut rng, qt, 1024usize, 1024usize, 379usize, 0usize, 0usize, 0usize), 0u64, name);
-    expectUInt(run(&mut device, &sk, &lk, &mut works, &mut stats, &mut rng, qt, 70usize, 90usize, 20usize, 512usize, 64usize, 128usize), 0u64, name);
+    expectUInt(run(&uni device, &sk, &lk, &uni works, &uni stats, &uni rng, qt, 1usize, 1usize, 1usize, 0usize, 0usize, 0usize), 0u64, name);
+    expectUInt(run(&uni device, &sk, &lk, &uni works, &uni stats, &uni rng, qt, 15usize, 17usize, 3usize, 0usize, 0usize, 0usize), 0u64, name);
+    expectUInt(run(&uni device, &sk, &lk, &uni works, &uni stats, &uni rng, qt, 16usize, 16usize, 16usize, 0usize, 0usize, 0usize), 0u64, name);
+    expectUInt(run(&uni device, &sk, &lk, &uni works, &uni stats, &uni rng, qt, 64usize, 64usize, 64usize, 0usize, 0usize, 0usize), 0u64, name);
+    expectUInt(run(&uni device, &sk, &lk, &uni works, &uni stats, &uni rng, qt, 65usize, 33usize, 65usize, 0usize, 0usize, 0usize), 0u64, name);
+    expectUInt(run(&uni device, &sk, &lk, &uni works, &uni stats, &uni rng, qt, 100usize, 1000usize, 40usize, 0usize, 0usize, 0usize), 0u64, name);
+    expectUInt(run(&uni device, &sk, &lk, &uni works, &uni stats, &uni rng, qt, 130usize, 255usize, 129usize, 0usize, 0usize, 0usize), 0u64, name);
+    expectUInt(run(&uni device, &sk, &lk, &uni works, &uni stats, &uni rng, qt, 4096usize, 1024usize, 30usize, 0usize, 0usize, 0usize), 0u64, name);
+    expectUInt(run(&uni device, &sk, &lk, &uni works, &uni stats, &uni rng, qt, 1024usize, 4096usize, 190usize, 0usize, 0usize, 0usize), 0u64, name);
+    expectUInt(run(&uni device, &sk, &lk, &uni works, &uni stats, &uni rng, qt, 1024usize, 1024usize, 379usize, 0usize, 0usize, 0usize), 0u64, name);
+    expectUInt(run(&uni device, &sk, &lk, &uni works, &uni stats, &uni rng, qt, 70usize, 90usize, 20usize, 512usize, 64usize, 128usize), 0u64, name);
     // columns a multiple of 32 (F16: the wide-load form), with edges in rows and batch, aligned and misaligned offsets
-    expectUInt(run(&mut device, &sk, &lk, &mut works, &mut stats, &mut rng, qt, 100usize, 96usize, 70usize, 256usize, 64usize, 0usize), 0u64, name);
-    expectUInt(run(&mut device, &sk, &lk, &mut works, &mut stats, &mut rng, qt, 100usize, 96usize, 70usize, if qt == QTYPE_F16 { 18usize } else { 20usize }, 3usize, 5usize), 0u64, name);
-    expectUInt(run(&mut device, &sk, &lk, &mut works, &mut stats, &mut rng, qt, 1usize, 32usize, 1usize, 0usize, 0usize, 0usize), 0u64, name);
-    expectUInt(run(&mut device, &sk, &lk, &mut works, &mut stats, &mut rng, qt, 63usize, 32usize, 65usize, 16usize, 4usize, 0usize), 0u64, name);
-    expectUInt(run(&mut device, &sk, &lk, &mut works, &mut stats, &mut rng, qt, 640usize, 1024usize, 59usize, 0usize, 0usize, 0usize), 0u64, name);
+    expectUInt(run(&uni device, &sk, &lk, &uni works, &uni stats, &uni rng, qt, 100usize, 96usize, 70usize, 256usize, 64usize, 0usize), 0u64, name);
+    expectUInt(run(&uni device, &sk, &lk, &uni works, &uni stats, &uni rng, qt, 100usize, 96usize, 70usize, if qt == QTYPE_F16 { 18usize } else { 20usize }, 3usize, 5usize), 0u64, name);
+    expectUInt(run(&uni device, &sk, &lk, &uni works, &uni stats, &uni rng, qt, 1usize, 32usize, 1usize, 0usize, 0usize, 0usize), 0u64, name);
+    expectUInt(run(&uni device, &sk, &lk, &uni works, &uni stats, &uni rng, qt, 63usize, 32usize, 65usize, 16usize, 4usize, 0usize), 0u64, name);
+    expectUInt(run(&uni device, &sk, &lk, &uni works, &uni stats, &uni rng, qt, 640usize, 1024usize, 59usize, 0usize, 0usize, 0usize), 0u64, name);
   }
   // refusals
   {
-    var job = Job.make(&mut device);
-    let a = job.give(zeroed(&mut device, 64usize));
-    let b = job.give(zeroed(&mut device, 64usize));
-    let c = job.give(zeroed(&mut device, 64usize));
-    expectBool(sk.matmul(&mut job, &mut device, a, b, c, QTYPE_Q8_0, 4usize, 32usize, 1usize, 0usize, 0usize, 0usize), false, "a quantised type is refused (llmkernels' matmul serves those)");
-    expectBool(sk.matmul(&mut job, &mut device, a, b, c, QTYPE_F32, 0usize, 4usize, 1usize, 0usize, 0usize, 0usize), false, "no rows is refused");
-    expectBool(sk.matmul(&mut job, &mut device, a, b, c, QTYPE_F32, 4usize, 0usize, 1usize, 0usize, 0usize, 0usize), false, "no columns is refused");
-    expectBool(sk.matmul(&mut job, &mut device, a, b, c, QTYPE_F32, 4usize, 4usize, 0usize, 0usize, 0usize, 0usize), false, "no batch is refused");
-    expectBool(sk.matmul(&mut job, &mut device, a, b, c, QTYPE_F32, 4usize, 4usize, 1usize, 0usize, 0usize, 0usize), true, "a good matmul is recorded");
-    let t = works.submit(&mut device, job, Target.Here(2u64));
+    var job = Job.make(&uni device);
+    let a = job.give(zeroed(&uni device, 64usize));
+    let b = job.give(zeroed(&uni device, 64usize));
+    let c = job.give(zeroed(&uni device, 64usize));
+    expectBool(sk.matmul(&uni job, &uni device, a, b, c, QTYPE_Q8_0, 4usize, 32usize, 1usize, 0usize, 0usize, 0usize), false, "a quantised type is refused (llmkernels' matmul serves those)");
+    expectBool(sk.matmul(&uni job, &uni device, a, b, c, QTYPE_F32, 0usize, 4usize, 1usize, 0usize, 0usize, 0usize), false, "no rows is refused");
+    expectBool(sk.matmul(&uni job, &uni device, a, b, c, QTYPE_F32, 4usize, 0usize, 1usize, 0usize, 0usize, 0usize), false, "no columns is refused");
+    expectBool(sk.matmul(&uni job, &uni device, a, b, c, QTYPE_F32, 4usize, 4usize, 0usize, 0usize, 0usize, 0usize), false, "no batch is refused");
+    expectBool(sk.matmul(&uni job, &uni device, a, b, c, QTYPE_F32, 4usize, 4usize, 1usize, 0usize, 0usize, 0usize), true, "a good matmul is recorded");
+    let t = works.submit(&uni device, job, Target.Here(2u64));
     var got = List[Completion]();
-    works.waitFor(&mut device, t, &mut got);
+    works.waitFor(&uni device, t, &uni got);
     expectBool(got[0usize].ok, true, "the job with only the good dispatch ran");
   }
   if (libc.getenv("STT_REPORT") as usize) != 0usize {

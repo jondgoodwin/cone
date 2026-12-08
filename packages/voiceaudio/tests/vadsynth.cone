@@ -19,13 +19,13 @@ fn near(got: usize, want: usize, early: usize, late: usize, label: &Array[u8]) b
 }
 
 // Run the whole signal through the detector in blocks of 'block' samples
-fn detect(x: &List[f32], block: usize, vad: &mut Vad) List[Utterance] {
+fn detect(x: &List[f32], block: usize, vad: &uni Vad) List[Utterance] {
   var out = List[Utterance]();
   var at = 0usize;
   while at < x.len() {
     var n = block;
     if at + n > x.len() { n = x.len() - at; }
-    vad.push(mem.sliceFromParts[f32]((&x.view()[at] as *f32), n), &mut out);
+    vad.push(mem.sliceFromParts[f32]((&x.view()[at] as *f32), n), &uni out);
     at = at + n;
   }
   out
@@ -34,11 +34,11 @@ fn detect(x: &List[f32], block: usize, vad: &mut Vad) List[Utterance] {
 fn main() i32 {
   // 1.5 s lead, speech 2 s, pause 0.4 s, speech 1 s, pause 1.2 s, speech 1.5 s, tail 1.5 s: two utterances
   var x = noiseBed(9100u32, RATE, 0.002, 1u32);
-  addInto(&mut x, ms(1500u32), speechLike(2000u32, RATE, 0.05, 1u32).view());
-  addInto(&mut x, ms(3900u32), speechLike(1000u32, RATE, 0.05, 2u32).view());
-  addInto(&mut x, ms(6100u32), speechLike(1500u32, RATE, 0.05, 3u32).view());
+  addInto(&uni x, ms(1500u32), speechLike(2000u32, RATE, 0.05, 1u32).view());
+  addInto(&uni x, ms(3900u32), speechLike(1000u32, RATE, 0.05, 2u32).view());
+  addInto(&uni x, ms(6100u32), speechLike(1500u32, RATE, 0.05, 3u32).view());
   var vad = Vad.make(VadConfig.standard(RATE));
-  let u = detect(&x, 320usize, &mut vad);
+  let u = detect(&x, 320usize, &uni vad);
   expectUInt(u64.from(u.len()), 2u64, "two utterances: the 0.4 s pause does not split, the 1.2 s pause does");
   if u.len() == 2usize {
     near(u[0].start, ms(1500u32), 20usize * 16usize, ms(60u32), "first utterance starts at 1.5 s");
@@ -53,13 +53,13 @@ fn main() i32 {
 
   // A microphone's DC offset (0.05, as loud as the speech) does not move the cut points
   var xd = noiseBed(9100u32, RATE, 0.002, 1u32);
-  addInto(&mut xd, ms(1500u32), speechLike(2000u32, RATE, 0.05, 1u32).view());
-  addInto(&mut xd, ms(3900u32), speechLike(1000u32, RATE, 0.05, 2u32).view());
-  addInto(&mut xd, ms(6100u32), speechLike(1500u32, RATE, 0.05, 3u32).view());
+  addInto(&uni xd, ms(1500u32), speechLike(2000u32, RATE, 0.05, 1u32).view());
+  addInto(&uni xd, ms(3900u32), speechLike(1000u32, RATE, 0.05, 2u32).view());
+  addInto(&uni xd, ms(6100u32), speechLike(1500u32, RATE, 0.05, 3u32).view());
   var i0 = 0usize;
-  { let m = xd.viewMut(); while i0 < m.len { m[i0] = m[i0] + 0.05; i0 = i0 + 1usize; } }
+  { let m = xd.viewUni(); while i0 < m.len { m[i0] = m[i0] + 0.05; i0 = i0 + 1usize; } }
   var vdc = Vad.make(VadConfig.standard(RATE));
-  let udc = detect(&xd, 320usize, &mut vdc);
+  let udc = detect(&xd, 320usize, &uni vdc);
   expectUInt(u64.from(udc.len()), 2u64, "a DC offset leaves two utterances");
   if udc.len() == 2usize && u.len() == 2usize {
     expectUInt(u64.from(udc[0].start), u64.from(u[0].start), "with the same start");
@@ -68,14 +68,14 @@ fn main() i32 {
 
   // The same through other block sizes: the answer must not depend on how the samples arrive
   var vad2 = Vad.make(VadConfig.standard(RATE));
-  let u2 = detect(&x, 1usize, &mut vad2);
+  let u2 = detect(&x, 1usize, &uni vad2);
   expectUInt(u64.from(u2.len()), 2u64, "sample at a time: two utterances");
   if u2.len() == 2usize && u.len() == 2usize {
     expectUInt(u64.from(u2[0].start), u64.from(u[0].start), "same start whatever the block size");
     expectUInt(u64.from(u2[1].end), u64.from(u[1].end), "same end whatever the block size");
   }
   var vad3 = Vad.make(VadConfig.standard(RATE));
-  let u3 = detect(&x, 4097usize, &mut vad3);
+  let u3 = detect(&x, 4097usize, &uni vad3);
   expectUInt(u64.from(u3.len()), 2u64, "odd blocks: two utterances");
   if u3.len() == 2usize && u.len() == 2usize {
     expectUInt(u64.from(u3[0].start), u64.from(u[0].start), "odd blocks: same start");
@@ -83,7 +83,7 @@ fn main() i32 {
 
   // The whole 9.1 s file in a single push (longer than the 2 s floor window): the same starts and ends as blocks of 320
   var vall = Vad.make(VadConfig.standard(RATE));
-  let uall = detect(&x, x.len(), &mut vall);
+  let uall = detect(&x, x.len(), &uni vall);
   expectUInt(u64.from(uall.len()), 2u64, "one push of the whole file: two utterances");
   if uall.len() == 2usize && u.len() == 2usize {
     expectUInt(u64.from(uall[0].start), u64.from(u[0].start), "one push: same first start");
@@ -95,38 +95,38 @@ fn main() i32 {
 
   // A click (30 ms) is dropped; so is a room with nothing in it
   var c = noiseBed(4000u32, RATE, 0.002, 4u32);
-  addInto(&mut c, ms(1000u32), toneMs(30u32, RATE, 1000., 0.3).view());
+  addInto(&uni c, ms(1000u32), toneMs(30u32, RATE, 1000., 0.3).view());
   var vc = Vad.make(VadConfig.standard(RATE));
-  let uc = detect(&c, 320usize, &mut vc);
+  let uc = detect(&c, 320usize, &uni vc);
   expectUInt(u64.from(uc.len()), 0u64, "a 30 ms click is not an utterance");
   var quiet = noiseBed(5000u32, RATE, 0.002, 5u32);
   var vq = Vad.make(VadConfig.standard(RATE));
-  let uq = detect(&quiet, 320usize, &mut vq);
+  let uq = detect(&quiet, 320usize, &uni vq);
   expectUInt(u64.from(uq.len()), 0u64, "noise alone is not an utterance");
   expectUInt(u64.from(vq.starts()), 0u64, "and never starts one");
 
   // Digital silence, then speech: the floor sits at its lowest and the speech is still found
   var d = silenceMs(5000u32, RATE);
-  addInto(&mut d, ms(2000u32), speechLike(1000u32, RATE, 0.02, 6u32).view());
+  addInto(&uni d, ms(2000u32), speechLike(1000u32, RATE, 0.02, 6u32).view());
   var vd = Vad.make(VadConfig.standard(RATE));
-  let ud = detect(&d, 320usize, &mut vd);
+  let ud = detect(&d, 320usize, &uni vd);
   expectUInt(u64.from(ud.len()), 1u64, "speech after digital silence");
 
   // A quiet talker (rms 0.012, -38 dBFS) over the same bed is still heard
   var q = noiseBed(5000u32, RATE, 0.002, 7u32);
-  addInto(&mut q, ms(1500u32), speechLike(1500u32, RATE, 0.012, 7u32).view());
+  addInto(&uni q, ms(1500u32), speechLike(1500u32, RATE, 0.012, 7u32).view());
   var vqq = Vad.make(VadConfig.standard(RATE));
-  let uqq = detect(&q, 320usize, &mut vqq);
+  let uqq = detect(&q, 320usize, &uni vqq);
   expectUInt(u64.from(uqq.len()), 1u64, "a quiet talker is heard");
 
   // The room turns loud (rms 0.002 to 0.012, +15.6 dB) at 3 s and stays so; speech at 12 s over the loud room
   var r = noiseBed(16000u32, RATE, 0.002, 8u32);
   let loud = noiseBed(13000u32, RATE, 0.012, 9u32);
-  addInto(&mut r, ms(3000u32), loud.view());
-  addInto(&mut r, ms(1000u32), speechLike(1200u32, RATE, 0.06, 8u32).view());
-  addInto(&mut r, ms(12000u32), speechLike(1500u32, RATE, 0.12, 10u32).view());
+  addInto(&uni r, ms(3000u32), loud.view());
+  addInto(&uni r, ms(1000u32), speechLike(1200u32, RATE, 0.06, 8u32).view());
+  addInto(&uni r, ms(12000u32), speechLike(1500u32, RATE, 0.12, 10u32).view());
   var vr = Vad.make(VadConfig.standard(RATE));
-  let ur = detect(&r, 320usize, &mut vr);
+  let ur = detect(&r, 320usize, &uni vr);
   expectUInt(u64.from(ur.len()), 3u64, "speech, a noise step that is not speech (it ends once the floor has risen), speech again");
   if ur.len() == 3usize {
     near(ur[0].start, ms(1000u32), 20usize * 16usize, ms(60u32), "speech before the step starts at 1 s");
@@ -138,26 +138,26 @@ fn main() i32 {
   // Raising the threshold (while the speaker plays and bleeds into the microphone): sound of rms 0.01 is speech
   // at scale 1, and is ignored at scale 4 (start threshold 0.025, above its loudest frames), while a talker at rms 0.12 is still heard
   var b = noiseBed(6000u32, RATE, 0.002, 12u32);
-  addInto(&mut b, ms(1500u32), speechLike(1500u32, RATE, 0.01, 12u32).view());
+  addInto(&uni b, ms(1500u32), speechLike(1500u32, RATE, 0.01, 12u32).view());
   var vb1 = Vad.make(VadConfig.standard(RATE));
-  expectUInt(u64.from(detect(&b, 320usize, &mut vb1).len()), 1u64, "the bleed is speech at scale 1");
+  expectUInt(u64.from(detect(&b, 320usize, &uni vb1).len()), 1u64, "the bleed is speech at scale 1");
   var vb4 = Vad.make(VadConfig.standard(RATE));
   vb4.setThresholdScale(4.);
-  expectUInt(u64.from(detect(&b, 320usize, &mut vb4).len()), 0u64, "and is ignored at scale 4");
+  expectUInt(u64.from(detect(&b, 320usize, &uni vb4).len()), 0u64, "and is ignored at scale 4");
   var b2 = noiseBed(6000u32, RATE, 0.002, 13u32);
-  addInto(&mut b2, ms(1500u32), speechLike(1500u32, RATE, 0.12, 13u32).view());
+  addInto(&uni b2, ms(1500u32), speechLike(1500u32, RATE, 0.12, 13u32).view());
   var vb5 = Vad.make(VadConfig.standard(RATE));
   vb5.setThresholdScale(4.);
-  expectUInt(u64.from(detect(&b2, 320usize, &mut vb5).len()), 1u64, "a talker at rms 0.12 is still heard at scale 4");
+  expectUInt(u64.from(detect(&b2, 320usize, &uni vb5).len()), 1u64, "a talker at rms 0.12 is still heard at scale 4");
 
   // flush cuts an utterance the input ended in
   var f = noiseBed(3000u32, RATE, 0.002, 11u32);
-  addInto(&mut f, ms(1000u32), speechLike(2000u32, RATE, 0.05, 11u32).view());
+  addInto(&uni f, ms(1000u32), speechLike(2000u32, RATE, 0.05, 11u32).view());
   var vf = Vad.make(VadConfig.standard(RATE));
-  var uf = detect(&f, 320usize, &mut vf);
+  var uf = detect(&f, 320usize, &uni vf);
   expectUInt(u64.from(uf.len()), 0u64, "speech to the end of the input has not ended yet");
   expect(vf.speaking(), "the detector is in speech");
-  vf.flush(&mut uf);
+  vf.flush(&uni uf);
   expectUInt(u64.from(uf.len()), 1u64, "flush ends it");
   if uf.len() == 1usize { expect(uf[0].forced, "and says it was cut"); }
 
