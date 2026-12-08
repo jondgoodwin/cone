@@ -120,9 +120,9 @@ actor Acceptor {
   pub async fn open(self, cfg: ServerConfig, ports: Sender[u16], secure: Sender[u64]) {
     let r = await actorhttp.listen(SocketAddr.localhost(0u16), cfg);
     var res = r;
-    match &mut res {
-      case var &mut Ok(ok) {server <-> *ok;}
-      case let &mut Err(e) {
+    match &uni res {
+      case var &uni Ok(ok) {server <-> *ok;}
+      case let &uni Err(e) {
         printStr("listen failed, with a reason: ");
         printStr(yes((String() <- e).len() > 0usize && e.kind() == actorhttp.ServerErrorKind.Failed));
         printStr("\n");
@@ -295,9 +295,9 @@ actor Staller {
   pub async fn start(self, ports: Sender[u16]) {
     let r = await aio.listen(SocketAddr.localhost(0u16));
     var res = r;
-    match &mut res {
-      case var &mut Ok(ok) {ls <-> *ok;}
-      case let &mut Err(e) {printStr("listen failed\n"); return;}
+    match &uni res {
+      case var &uni Ok(ok) {ls <-> *ok;}
+      case let &uni Err(e) {printStr("listen failed\n"); return;}
     }
     var p = 0u16;
     match await ls.localAddr() {
@@ -347,7 +347,7 @@ actor StallProber {
   }
 }
 
-fn take[T](rx: &mut Receiver[T], dflt: T) T { rx.recv() || dflt }
+fn take[T](rx: &uni Receiver[T], dflt: T) T { rx.recv() || dflt }
 
 fn main() i32 {
   initAll();
@@ -364,9 +364,9 @@ fn main() i32 {
     let cfg = ServerConfig.make().secure(tls.ServerConfig.make(&certFile, &keyFile)).routes(HttpRoutes.make().respond("", "/", &makeHandler));
     let acceptor = Acceptor(Server.none());
     acceptor.open(cfg, ptx.clone(), stx.clone());
-    let port = take[u16](&mut prx, 0u16);
+    let port = take[u16](&uni prx, 0u16);
     printStr("the server says it is secure: ");
-    printStr(yes(take[u64](&mut srx, 0u64) == 1u64));
+    printStr(yes(take[u64](&uni srx, 0u64) == 1u64));
     printStr("\n");
     {
       var tx: OneshotSender[u64];
@@ -383,7 +383,7 @@ fn main() i32 {
     let bad = ServerConfig.make().secure(tls.ServerConfig.make(&certFile, &badKey));
     let broken = Acceptor(Server.none());
     broken.open(bad, ptx.clone(), stx.clone());
-    let bport = take[u16](&mut prx, 1u16);
+    let bport = take[u16](&uni prx, 1u16);
     printStr("a server with the wrong key listens: ");
     printStr(yes(bport != 0u16 && bport != 1u16));
     printStr("\n");
@@ -391,7 +391,7 @@ fn main() i32 {
     // A server that never answers the ClientHello, and a client that gives up on the handshake at once
     let staller = Staller(aio.Socket.none(), List[aio.Socket]());
     staller.start(ptx.clone());
-    let sport = take[u16](&mut prx, 0u16);
+    let sport = take[u16](&uni prx, 0u16);
     staller.serve();
     {
       var scfg = httpclient.Config.make();

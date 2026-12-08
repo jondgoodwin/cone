@@ -51,9 +51,9 @@ actor Acceptor {
   pub async fn open(self, cfg: ServerConfig, var ports: Sender[u16]) {
     let r = await actorhttp.listen(SocketAddr.localhost(0u16), cfg);
     var res = r;
-    match &mut res {
-      case var &mut Ok(ok) {server <-> *ok;}
-      case let &mut Err(e) {printStr("listen failed: "); print <- e; printStr("\n"); libc.exit(1i32);}
+    match &uni res {
+      case var &uni Ok(ok) {server <-> *ok;}
+      case let &uni Err(e) {printStr("listen failed: "); print <- e; printStr("\n"); libc.exit(1i32);}
     }
     ports.send(server.port());
   }
@@ -61,7 +61,7 @@ actor Acceptor {
   pub async fn stop(self) {server.close();}
 }
 
-fn frame(b: &mut IoBuf, len: u64, kind: u8, flags: u8, sid: u32) {
+fn frame(b: &uni IoBuf, len: u64, kind: u8, flags: u8, sid: u32) {
   b.putUint(len, 3usize, true);
   b.putNum[u8](kind, true);
   b.putNum[u8](flags, true);
@@ -134,7 +134,7 @@ actor Filler {
       case var Ok(s) {
         var hello = IoBuf(256usize);
         hello.append("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
-        frame(&mut hello, 0u64, 4u8, 0u8, 0u32);
+        frame(&uni hello, 0u64, 4u8, 0u8, 0u32);
         let w0 = await s.write(hello);
         var tries = 0u32;
         while tries < 3u32 {
@@ -143,13 +143,13 @@ actor Filler {
           tries = tries + 1u32;
         }
         var ack = IoBuf(64usize);
-        frame(&mut ack, 0u64, 4u8, 1u8, 0u32);
+        frame(&uni ack, 0u64, 4u8, 1u8, 0u32);
         let wa = await s.write(ack);
         // open every stream: a POST with a body to come
         var i = 0u32;
         while i < streams {
           var b = IoBuf(64usize);
-          frame(&mut b, 6u64, 1u8, 4u8, 1u32 + 2u32 * i);    // HEADERS, END_HEADERS
+          frame(&uni b, 6u64, 1u8, 4u8, 1u32 + 2u32 * i);    // HEADERS, END_HEADERS
           b.putNum[u8](0x83u8, true);                        // :method POST
           b.putNum[u8](0x86u8, true);                        // :scheme http
           b.putNum[u8](0x84u8, true);                        // :path /
@@ -172,7 +172,7 @@ actor Filler {
             if n > connWin {n = connWin;}
             if n > 1i64 {n = 1i64;}
             if n > 0i64 && b.room() > 20000usize {
-              frame(&mut b, u64.from(n), 0u8, 0u8, 1u32 + 2u32 * u32.from(q));
+              frame(&uni b, u64.from(n), 0u8, 0u8, 1u32 + 2u32 * u32.from(q));
               b.putRepeat(0x78u8, usize.from(n));
               win[q] = win[q] - n;
               connWin = connWin - n;
