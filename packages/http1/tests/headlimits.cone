@@ -13,7 +13,7 @@ import iobuf use *;
 import http use *;
 import http1 use *;
 
-fn feed(c: &mut Connection, text: &Array[u8], at: Instant) {
+fn feed(c: &uni Connection, text: &Array[u8], at: Instant) {
   var i = 0usize;
   while i < text.len {
     var b = IoBuf(4096usize);
@@ -23,7 +23,7 @@ fn feed(c: &mut Connection, text: &Array[u8], at: Instant) {
   }
 }
 
-fn drain(c: &mut Connection, at: Instant) String {
+fn drain(c: &uni Connection, at: Instant) String {
   var s = String();
   var ch = c.pollTransmit(at);
   while true {
@@ -56,7 +56,7 @@ fn head(first: &str, fields: usize, size: usize) String {
 }
 
 // The first event's name, and a failure's message after it
-fn first(c: &mut Connection) String {
+fn first(c: &uni Connection) String {
   var log = String();
   match c.pollEvent() {
     case is Request {log.append("request");}
@@ -81,16 +81,16 @@ fn main() i32 {
     let h = head("GET / HTTP/1.1\r\nHost: h\r\n", 50usize, 600usize);
     expect(h.len() > 16384usize && h.len() < 32768usize, "the request head is between 16 and 32 KiB");
     var s = Connection.server(Config.make(), t);
-    feed(&mut s, h.view(), t);
-    expectStr(first(&mut s).view(), "request", "...and is read");
+    feed(&uni s, h.view(), t);
+    expectStr(first(&uni s).view(), "request", "...and is read");
   }
   {
     let h = head("GET / HTTP/1.1\r\nHost: h\r\n", 56usize, 600usize);
     expect(h.len() > 32768usize, "the request head is past 32 KiB");
     var s = Connection.server(Config.make(), t);
-    feed(&mut s, h.view(), t);
-    expectStr(first(&mut s).view(), "failed too large: the head is longer than maxHeadBytes", "...and is refused");
-    let sent = drain(&mut s, t);
+    feed(&uni s, h.view(), t);
+    expectStr(first(&uni s).view(), "failed too large: the head is longer than maxHeadBytes", "...and is refused");
+    let sent = drain(&uni s, t);
     expect(sent.startsWith("HTTP/1.1 431 "), "...answered 431");
   }
 
@@ -100,18 +100,18 @@ fn main() i32 {
     expect(h.len() > 32768usize && h.len() < 65536usize, "the response head is between 32 and 64 KiB");
     var c = Connection.client(Config.make(), t);
     c.sendRequest(RequestHead.get("/", "example.com"), BodyLength());
-    drain(&mut c, t);
-    feed(&mut c, h.view(), t);
-    expectStr(first(&mut c).view(), "response", "...and is read");
+    drain(&uni c, t);
+    feed(&uni c, h.view(), t);
+    expectStr(first(&uni c).view(), "response", "...and is read");
   }
   {
     let h = head("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n", 56usize, 1200usize);
     expect(h.len() > 65536usize, "the response head is past 64 KiB");
     var c = Connection.client(Config.make(), t);
     c.sendRequest(RequestHead.get("/", "example.com"), BodyLength());
-    drain(&mut c, t);
-    feed(&mut c, h.view(), t);
-    expectStr(first(&mut c).view(), "failed too large: the head is longer than maxResponseHeadBytes", "...and is refused");
+    drain(&uni c, t);
+    feed(&uni c, h.view(), t);
+    expectStr(first(&uni c).view(), "failed too large: the head is longer than maxResponseHeadBytes", "...and is refused");
   }
   done()
 }

@@ -2536,10 +2536,14 @@ class Testing(unittest.TestCase):
         self.congo("test", "status", cwd=pkg)
 
     def test_a_test_has_its_own_time_limit_and_a_stopped_one_keeps_its_stderr(self):
-        """tests/<name>.timeout holds a test's seconds. A test that sleeps 4 s
-        under a 2 s limit is stopped, and its stderr is in Congo's output; the
-        same test passes under a 30 s limit; a .timeout that is no positive
-        whole number fails the test with its path."""
+        """tests/<name>.timeout holds a test's seconds. A test that writes 45
+        lines to stderr and then sleeps on is stopped by its 10 s limit, with
+        the last 40 lines in Congo's output; a test that ends passes under its
+        own limit; a .timeout that is no positive whole number fails the test
+        with its path.
+
+        The limit is far above what a program takes to start on a loaded
+        machine, so the lines are written before the stop comes."""
         pkg = self.root / "sleepy"
         write(pkg / "congo.toml",
               '[package]\nname = "sleepy"\nversion = "0.1.0"\noutput = "library"\n')
@@ -2548,27 +2552,48 @@ class Testing(unittest.TestCase):
             mod nap;
 
             import stdio use *;
-            import sleepy;
             import thread;
             import time;
 
             fn main() i32 {
+              eprintStr("nap: the first line\\n");
+              var i = 0i32;
+              while i < 43i32 {
+                eprintStr("nap: another line\\n");
+                i = i + 1i32;
+              }
               eprintStr("nap: about to sleep\\n");
-              thread.sleep(time.Duration.fromSeconds(4));
+              // Far longer than the limit, which is what ends it
+              thread.sleep(time.Duration.fromSeconds(600));
+              0i32
+            }
+            """)
+        write(pkg / "tests" / "nap.out", "")
+        write(pkg / "tests" / "nap.timeout", "10\n")
+        stopped = self.congo("test", "nap", cwd=pkg, ok=False)
+        self.assertNotEqual(stopped.returncode, 0)
+        self.assertIn("timed out after 10 seconds", stopped.stdout)
+        # 45 lines written, the last 40 kept
+        self.assertIn("(5 earlier lines left out)", stopped.stdout)
+        self.assertNotIn("nap: the first line", stopped.stdout)
+        self.assertEqual(stopped.stdout.count("nap: another line"), 39)
+        self.assertIn("nap: about to sleep", stopped.stdout)
+        write(pkg / "tests" / "quick.cone", """
+            mod quick;
+
+            import stdio use *;
+            import sleepy;
+
+            fn main() i32 {
               printInt(sleepy.one());
               printStr("\\n");
               0i32
             }
             """)
-        write(pkg / "tests" / "nap.out", "1\n")
-        write(pkg / "tests" / "nap.timeout", "2\n")
-        stopped = self.congo("test", "nap", cwd=pkg, ok=False)
-        self.assertNotEqual(stopped.returncode, 0)
-        self.assertIn("timed out after 2 seconds", stopped.stdout)
-        self.assertIn("nap: about to sleep", stopped.stdout)
-        write(pkg / "tests" / "nap.timeout", "30\n")
-        passed = self.congo("test", "nap", cwd=pkg)
-        self.assertIn("test nap ... ok", passed.stdout)
+        write(pkg / "tests" / "quick.out", "1\n")
+        write(pkg / "tests" / "quick.timeout", "30\n")
+        passed = self.congo("test", "quick", cwd=pkg)
+        self.assertIn("test quick ... ok", passed.stdout)
         for bad in ("0\n", "2.5\n", "soon\n", ""):
             write(pkg / "tests" / "nap.timeout", bad)
             refused = self.congo("test", "nap", cwd=pkg, ok=False)

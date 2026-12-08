@@ -18,7 +18,7 @@ import iobuf use *;
 import http use *;
 import http1 use *;
 
-fn feed(c: &mut Connection, text: &Array[u8], at: Instant) {
+fn feed(c: &uni Connection, text: &Array[u8], at: Instant) {
   var i = 0usize;
   while i < text.len {
     var b = IoBuf(4096usize);
@@ -28,7 +28,7 @@ fn feed(c: &mut Connection, text: &Array[u8], at: Instant) {
   }
 }
 
-fn drain(c: &mut Connection, at: Instant) String {
+fn drain(c: &uni Connection, at: Instant) String {
   var s = String();
   var ch = c.pollTransmit(at);
   while true {
@@ -69,7 +69,7 @@ fn sized(first: &str, total: usize) String {
 }
 
 // How many fields, and how long X-End's value is
-fn putFields(log: &mut String, h: &HttpHeaders) {
+fn putFields(log: &uni String, h: &HttpHeaders) {
   log.appendUInt(u64.from(h.len()));
   log.append(" fields, X-End ");
   match h.get("X-End") {
@@ -82,16 +82,16 @@ fn putFields(log: &mut String, h: &HttpHeaders) {
 }
 
 // The next event, said briefly
-fn next(c: &mut Connection) String {
+fn next(c: &uni Connection) String {
   var log = String();
   match c.pollEvent() {
     case var Request(e) {
       log.append("request, ");
-      putFields(&mut log, &e.head.headers);
+      putFields(&uni log, &e.head.headers);
     }
     case var Response(e) {
       log.append("response, ");
-      putFields(&mut log, &e.head.headers);
+      putFields(&uni log, &e.head.headers);
     }
     case is NeedData {log.append("need data");}
     case var Failed(f) {
@@ -107,13 +107,13 @@ fn next(c: &mut Connection) String {
 fn awaiting(t: Instant) Connection {
   var c = Connection.client(Config.make(), t);
   c.sendRequest(RequestHead.get("/", "example.com"), BodyLength());
-  drain(&mut c, t);
+  drain(&uni c, t);
   c
 }
 
 // Feeds text 4 KiB at a time, asking for an event after each piece but the
 // last: each says NeedData. The event after the last piece, said briefly
-fn trickle(c: &mut Connection, text: &Array[u8], at: Instant) String {
+fn trickle(c: &uni Connection, text: &Array[u8], at: Instant) String {
   var i = 0usize;
   var waits = true;
   while i < text.len {
@@ -139,11 +139,11 @@ fn main() i32 {
   {
     var c = awaiting(t);
     let before = stats().lentBytes;
-    expectStr(next(&mut c).view(), "need data", "a client awaits its response's head");
+    expectStr(next(&uni c).view(), "need data", "a client awaits its response's head");
     expectUInt(u64.from(stats().lentBytes - before), 0u64, "...holding no buffer for it");
     let h = sized(resp, 20480usize);
-    feed(&mut c, &h.view()[0usize ..< 100usize], t);
-    expectStr(next(&mut c).view(), "need data", "100 bytes of it arrive");
+    feed(&uni c, &h.view()[0usize ..< 100usize], t);
+    expectStr(next(&uni c).view(), "need data", "100 bytes of it arrive");
     expectUInt(u64.from(stats().lentBytes - before), 4096u64, "...held: the 4 KiB they came in, and no head buffer (the head is read where it lies)");
   }
 
@@ -152,18 +152,18 @@ fn main() i32 {
     let h = sized(resp, 20480usize);
     expectUInt(u64.from(h.len()), 20480u64, "the response head is 20 KiB");
     var c = awaiting(t);
-    feed(&mut c, h.view(), t);
-    expectStr(next(&mut c).view(), "response, 21 fields, X-End 1215 bytes", "a client reads it, fed at once");
+    feed(&uni c, h.view(), t);
+    expectStr(next(&uni c).view(), "response, 21 fields, X-End 1215 bytes", "a client reads it, fed at once");
     var d = awaiting(t);
-    expectStr(trickle(&mut d, h.view(), t).view(), "response, 21 fields, X-End 1215 bytes", "...and fed 4 KiB at a time");
+    expectStr(trickle(&uni d, h.view(), t).view(), "response, 21 fields, X-End 1215 bytes", "...and fed 4 KiB at a time");
   }
   {
     let h = sized(req, 20480usize);
     var s = Connection.server(Config.make(), t);
-    feed(&mut s, h.view(), t);
-    expectStr(next(&mut s).view(), "request, 20 fields, X-End 1226 bytes", "a server reads a 20 KiB request head (Host is its authority), fed at once");
+    feed(&uni s, h.view(), t);
+    expectStr(next(&uni s).view(), "request, 20 fields, X-End 1226 bytes", "a server reads a 20 KiB request head (Host is its authority), fed at once");
     var r = Connection.server(Config.make(), t);
-    expectStr(trickle(&mut r, h.view(), t).view(), "request, 20 fields, X-End 1226 bytes", "...and fed 4 KiB at a time");
+    expectStr(trickle(&uni r, h.view(), t).view(), "request, 20 fields, X-End 1226 bytes", "...and fed 4 KiB at a time");
   }
 
   // A client: exactly maxResponseHeadBytes read, one byte more refused
@@ -171,15 +171,15 @@ fn main() i32 {
     let h = sized(resp, 65536usize);
     expectUInt(u64.from(h.len()), 65536u64, "the response head is exactly 64 KiB");
     var c = awaiting(t);
-    feed(&mut c, h.view(), t);
-    expectStr(next(&mut c).view(), "response, 65 fields, X-End 1743 bytes", "...and is read");
+    feed(&uni c, h.view(), t);
+    expectStr(next(&uni c).view(), "response, 65 fields, X-End 1743 bytes", "...and is read");
   }
   {
     let h = sized(resp, 65537usize);
     expectUInt(u64.from(h.len()), 65537u64, "the response head is 64 KiB and a byte");
     var c = awaiting(t);
-    feed(&mut c, h.view(), t);
-    expectStr(next(&mut c).view(), "failed too large: the head is longer than maxResponseHeadBytes", "...and is refused");
+    feed(&uni c, h.view(), t);
+    expectStr(next(&uni c).view(), "failed too large: the head is longer than maxResponseHeadBytes", "...and is refused");
   }
 
   // A server: exactly maxHeadBytes read, one byte more refused with 431
@@ -187,16 +187,16 @@ fn main() i32 {
     let h = sized(req, 32768usize);
     expectUInt(u64.from(h.len()), 32768u64, "the request head is exactly 32 KiB");
     var s = Connection.server(Config.make(), t);
-    feed(&mut s, h.view(), t);
-    expectStr(next(&mut s).view(), "request, 32 fields, X-End 1370 bytes", "...and is read");
+    feed(&uni s, h.view(), t);
+    expectStr(next(&uni s).view(), "request, 32 fields, X-End 1370 bytes", "...and is read");
   }
   {
     let h = sized(req, 32769usize);
     expectUInt(u64.from(h.len()), 32769u64, "the request head is 32 KiB and a byte");
     var s = Connection.server(Config.make(), t);
-    feed(&mut s, h.view(), t);
-    expectStr(next(&mut s).view(), "failed too large: the head is longer than maxHeadBytes", "...and is refused");
-    expect(drain(&mut s, t).startsWith("HTTP/1.1 431 "), "...answered 431");
+    feed(&uni s, h.view(), t);
+    expectStr(next(&uni s).view(), "failed too large: the head is longer than maxHeadBytes", "...and is refused");
+    expect(drain(&uni s, t).startsWith("HTTP/1.1 431 "), "...answered 431");
   }
   done()
 }

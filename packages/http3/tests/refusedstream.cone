@@ -32,11 +32,11 @@ fn bufOf(b: &Array[u8]) IoBuf {
   x
 }
 
-fn feed(c: &mut Connection, stream: u64, b: &Array[u8], fin: bool) {
+fn feed(c: &uni Connection, stream: u64, b: &Array[u8], fin: bool) {
   c.handleStream(stream, bufOf(b), fin, t0());
 }
 
-fn frame(out: &mut List[u8], kind: u64, payload: &Array[u8]) {
+fn frame(out: &uni List[u8], kind: u64, payload: &Array[u8]) {
   encodeFrameHead(out, kind, u64.from(payload.len));
   out.appendSlice(payload);
 }
@@ -56,7 +56,7 @@ fn fields(spec: &str) List[HeaderField] {
 }
 
 // A HEADERS frame of these fields, QPACK-coded with no table
-fn headers(out: &mut List[u8], spec: &str) {
+fn headers(out: &uni List[u8], spec: &str) {
   var enc = QpackEncoder.make(&QpackConfig.make());
   var sec = List[u8]();
   let f = fields(spec);
@@ -78,7 +78,7 @@ fn errorText(e: &HttpError) String {
 }
 
 // What the program is told, until NeedData or Closed
-fn evs(c: &mut Connection) String {
+fn evs(c: &uni Connection) String {
   var s = String();
   var going = true;
   while going {
@@ -125,7 +125,7 @@ fn evs(c: &mut Connection) String {
 }
 
 // What the connection would do, writes to its own unidirectional streams left out
-fn sent(c: &mut Connection) String {
+fn sent(c: &uni Connection) String {
   var s = String();
   var going = true;
   while going {
@@ -166,16 +166,16 @@ fn sent(c: &mut Connection) String {
 
 fn server(cfg: Config) Connection {
   var s = Connection.server(cfg, t0());
-  sent(&mut s);
+  sent(&uni s);
   s
 }
 
 const get = ":method=GET|:scheme=https|:authority=example.com|:path=/x";
 
 // A request, whole, on this stream
-fn ask(c: &mut Connection, stream: u64) {
+fn ask(c: &uni Connection, stream: u64) {
   var b = List[u8]();
-  headers(&mut b, get);
+  headers(&uni b, get);
   feed(c, stream, b.view(), true);
 }
 
@@ -191,7 +191,7 @@ fn fill() List[IoBuf] {
   held
 }
 
-fn give(held: &mut List[IoBuf]) {
+fn give(held: &uni List[IoBuf]) {
   *held = List[IoBuf]();
   flushThread();
 }
@@ -199,29 +199,29 @@ fn give(held: &mut List[IoBuf]) {
 // A. a response head refused
 fn headRefused() {
   var c = server(Config.make());
-  ask(&mut c, 0u64);
-  ask(&mut c, 4u64);
-  expectStr(evs(&mut c).view(), "request 0 GET /x; request 4 GET /x; end 0; end 4", "A: two requests");
+  ask(&uni c, 0u64);
+  ask(&uni c, 4u64);
+  expectStr(evs(&uni c).view(), "request 0 GET /x; request 4 GET /x; end 0; end 4", "A: two requests");
   var held = fill();
   c.sendResponse(0u64, ResponseHead.make(200u16), BodyLength.sized(5u64));
-  expectStr(sent(&mut c).view(), "reset 0 H3_INTERNAL_ERROR", "A: a refused head resets the stream (the request was seen)");
-  expectStr(evs(&mut c).view(), "failed 0: overloaded H3_INTERNAL_ERROR (stream)", "A: the program is told");
+  expectStr(sent(&uni c).view(), "reset 0 H3_INTERNAL_ERROR", "A: a refused head resets the stream (the request was seen)");
+  expectStr(evs(&uni c).view(), "failed 0: overloaded H3_INTERNAL_ERROR (stream)", "A: the program is told");
   expect(!c.isClosed(), "A: the connection goes on");
   let back = c.sendData(0u64, IoBuf());
   c.finish(0u64);
-  expectStr(sent(&mut c).view(), "", "A: later writes to the reset stream go nowhere");
-  give(&mut held);
+  expectStr(sent(&uni c).view(), "", "A: later writes to the reset stream go nowhere");
+  give(&uni held);
   c.sendResponse(4u64, ResponseHead.make(204u16), BodyLength());
-  expectStr(sent(&mut c).view(), "w4 fin", "A: another stream is answered once the blocks are back");
-  expectStr(evs(&mut c).view(), "", "A: nothing more");
+  expectStr(sent(&uni c).view(), "w4 fin", "A: another stream is answered once the blocks are back");
+  expectStr(evs(&uni c).view(), "", "A: nothing more");
 }
 
 // B. a body block refused, the head having gone into the tail
 fn tailRefused() {
   var c = server(Config.make());
-  ask(&mut c, 0u64);
-  ask(&mut c, 4u64);
-  evs(&mut c);
+  ask(&uni c, 0u64);
+  ask(&uni c, 4u64);
+  evs(&uni c);
   var pieces = List[IoBuf]();
   var k = 0usize;
   while k < 12usize {
@@ -237,7 +237,7 @@ fn tailRefused() {
   while k < 12usize {
     let back = c.sendData(0u64, pieces.pop().unwrap());
     if refusedAt == 0usize {
-      let seen = evs(&mut c);
+      let seen = evs(&uni c);
       if seen.len() > 0usize {
         refusedAt = k + 1usize;
         expectStr(seen.view(), "failed 0: overloaded H3_INTERNAL_ERROR (stream)", "B: the program is told");
@@ -246,25 +246,25 @@ fn tailRefused() {
     k = k + 1usize;
   }
   expectUInt(u64.from(refusedAt), 6u64, "B: the sixth block's frame head needed a new tail; earlier ones fit the first");
-  expectStr(sent(&mut c).view(), "reset 0 H3_INTERNAL_ERROR", "B: the stream is reset, what it held dropped, once");
+  expectStr(sent(&uni c).view(), "reset 0 H3_INTERNAL_ERROR", "B: the stream is reset, what it held dropped, once");
   expect(!c.isClosed(), "B: the connection goes on");
   c.finish(0u64);
-  expectStr(sent(&mut c).view(), "", "B: later writes go nowhere");
-  give(&mut held);
+  expectStr(sent(&uni c).view(), "", "B: later writes go nowhere");
+  give(&uni held);
   c.sendResponse(4u64, ResponseHead.make(204u16), BodyLength());
-  expectStr(sent(&mut c).view(), "w4 fin", "B: another stream is answered");
+  expectStr(sent(&uni c).view(), "w4 fin", "B: another stream is answered");
 }
 
 // C. a request the program never saw
 fn unseenRefused() {
   var c = server(Config.make());
   var b = List[u8]();
-  headers(&mut b, ":method=CONNECT|:authority=a:443");
+  headers(&uni b, ":method=CONNECT|:authority=a:443");
   var held = fill();
-  feed(&mut c, 0u64, b.view(), false);
-  let told = evs(&mut c);
-  let did = sent(&mut c);
-  give(&mut held);
+  feed(&uni c, 0u64, b.view(), false);
+  let told = evs(&uni c);
+  let did = sent(&uni c);
+  give(&uni held);
   expectStr(told.view(), "", "C: the program never saw the request, and is told nothing");
   expectStr(did.view(), "stop 0 H3_REQUEST_REJECTED; reset 0 H3_REQUEST_REJECTED", "C: stopped and reset as rejected: the client may retry");
   expect(!c.isClosed(), "C: the connection goes on");
@@ -276,22 +276,22 @@ fn qpackReleased() {
   cfg.qpack.encoderTableCapacity = 4096usize;
   var c = server(cfg);
   var st = List[u8]();
-  encodeVarint(&mut st, streamControl);
+  encodeVarint(&uni st, streamControl);
   var ids = List[u64]();
   var vals = List[u64]();
   ids.push(settingQpackMaxTableCapacity);
   vals.push(4096u64);
   ids.push(settingQpackBlockedStreams);
   vals.push(16u64);
-  encodeSettings(&mut st, ids.view(), vals.view());
-  feed(&mut c, 2u64, st.view(), false);
-  sent(&mut c);
+  encodeSettings(&uni st, ids.view(), vals.view());
+  feed(&uni c, 2u64, st.view(), false);
+  sent(&uni c);
   var n = 0u64;
   while n < 100u64 {
-    ask(&mut c, n * 4u64);
+    ask(&uni c, n * 4u64);
     n = n + 1u64;
   }
-  evs(&mut c);
+  evs(&uni c);
   var values = List[String]();
   n = 0u64;
   while n <= 99u64 {
@@ -313,7 +313,7 @@ fn qpackReleased() {
   expect(!c.isClosed(), "D: the connection goes on");
   expectUInt(u64.from(c.qpackEncoder().unacknowledgedSections()), 0u64, "D: no unacknowledged section remains");
   expectUInt(u64.from(c.qpackEncoder().blockingStreams()), 0u64, "D: no stream counts as blocked");
-  give(&mut held);
+  give(&uni held);
   var resets = 0usize;
   var seen = String();
   var going = true;
@@ -331,7 +331,7 @@ fn qpackReleased() {
   var h = ResponseHead.make(200u16);
   let ok = h.headers.add("x-crowd", values[99usize].view());
   c.sendResponse(396u64, h, BodyLength());
-  expectStr(sent(&mut c).view(), "w396 fin", "D: the next response goes out");
+  expectStr(sent(&uni c).view(), "w396 fin", "D: the next response goes out");
   expectUInt(u64.from(c.qpackEncoder().unacknowledgedSections()), 1u64, "D: and names the dynamic table (one section awaits its acknowledgment)");
 }
 
