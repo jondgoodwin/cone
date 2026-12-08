@@ -58,7 +58,7 @@ const TARGETS = 64usize;
 
 // ---- The tube, its skin and its targets ----
 
-fn tube(skin: &mut Skin) Mesh {
+fn tube(skin: &uni Skin) Mesh {
   var m = Mesh();
   var r = 0usize;
   while r < RINGS {
@@ -100,7 +100,7 @@ fn tube(skin: &mut Skin) Mesh {
 
 // A small pseudo-random number generator (a linear congruence that stays in
 // 32 bits): the next of 'state', 0 to 1
-fn nextRandom(state: &mut u32) f32 {
+fn nextRandom(state: &uni u32) f32 {
   *state = (*state * 1103u32 + 12345u32) % 65521u32;
   f32.from(*state) / 65521.
 }
@@ -140,9 +140,9 @@ fn makeTargets(m: &Mesh) MorphTargets {
     v = 0usize;
     while v < n {
       if (v + t) % 7usize == 0usize {
-        p.push(Vec3(nextRandom(&mut state) - 0.5, nextRandom(&mut state) - 0.5, nextRandom(&mut state) - 0.5) * 0.04);
-        nm.push(Vec3(nextRandom(&mut state) - 0.5, nextRandom(&mut state) - 0.5, nextRandom(&mut state) - 0.5) * 0.4);
-        tg.push(Vec3(nextRandom(&mut state) - 0.5, 0., 0.));
+        p.push(Vec3(nextRandom(&uni state) - 0.5, nextRandom(&uni state) - 0.5, nextRandom(&uni state) - 0.5) * 0.04);
+        nm.push(Vec3(nextRandom(&uni state) - 0.5, nextRandom(&uni state) - 0.5, nextRandom(&uni state) - 0.5) * 0.4);
+        tg.push(Vec3(nextRandom(&uni state) - 0.5, 0., 0.));
       } else {
         p.push(zero);
         nm.push(zero);
@@ -252,7 +252,7 @@ fn cpuChecks(m: &Mesh) {
   mixer.set(smile, 0.5);
   mixer.set(blink, 1.);
   var out = List[f32]();
-  mixer.resolve(&mut out);
+  mixer.resolve(&uni out);
   expectUInt(u64.from(out.len()), 8u64, "the mixer fills a weight for each target");
   expectFloat(f64.from(*out[0]), 0.8, 1e-6, "jaw drives target 0");
   expectFloat(f64.from(*out[1]), 0.5, 1e-6, "smile drives target 1");
@@ -261,20 +261,20 @@ fn cpuChecks(m: &Mesh) {
   expectFloat(f64.from(*out[4]), 0.4, 1e-6, "the corrective is jaw x smile: 0.8 x 0.5");
   expectFloat(f64.from(*out[5]), 0.0, 1e-9, "others stay zero");
   mixer.set(jaw, 0.);
-  mixer.resolve(&mut out);
+  mixer.resolve(&uni out);
   expectFloat(f64.from(*out[4]), 0.0, 1e-9, "the corrective is off when the jaw is shut");
   mixer.set(blink, 5.);
-  mixer.resolve(&mut out);
+  mixer.resolve(&uni out);
   expectFloat(f64.from(*out[3]), 5.0, 1e-6, "no clamp by default: a weight may exceed 1");
   mixer.clampTo(0., 1.);
-  mixer.resolve(&mut out);
+  mixer.resolve(&uni out);
   expectFloat(f64.from(*out[3]), 1.0, 1e-6, "clamped when asked");
 }
 
 // ---- The GPU ----
 
 // Copy the first 'count' floats of 'buffer' back
-fn readFloats(device: &mut Device, buffer: &Buffer, count: usize) List[f32] {
+fn readFloats(device: &uni Device, buffer: &Buffer, count: usize) List[f32] {
   var back = device.createBuffer(u64.from(count) * 4u64, BUFFER_USAGE_MAP_READ | BUFFER_USAGE_COPY_DST);
   var encoder = device.createCommandEncoder();
   encoder.copyBufferToBuffer(buffer, 0u64, &back, 0u64, u64.from(count) * 4u64);
@@ -292,10 +292,10 @@ fn readFloats(device: &mut Device, buffer: &Buffer, count: usize) List[f32] {
 }
 
 // A morphed copy made, its copying of the base's streams submitted and done
-fn makeCopy(device: &mut Device, morpher: &mut Morpher, renderer: &mut Renderer, base: MeshHandle, set: MorphSetHandle,
+fn makeCopy(device: &uni Device, morpher: &uni Morpher, renderer: &uni Renderer, base: MeshHandle, set: MorphSetHandle,
     keepPrevious: bool) MorphHandle {
   var encoder = device.createCommandEncoder();
-  let copy = morpher.addCopy(device, &mut encoder, renderer, base, set, keepPrevious);
+  let copy = morpher.addCopy(device, &uni encoder, renderer, base, set, keepPrevious);
   device.queue.submit(encoder.finish());
   device.endFrame();
   device.waitIdle();
@@ -303,9 +303,9 @@ fn makeCopy(device: &mut Device, morpher: &mut Morpher, renderer: &mut Renderer,
 }
 
 // A frame's pre-pass: the copies' work recorded and run
-fn runUpdate(device: &mut Device, morpher: &mut Morpher, renderer: &Renderer) u32 {
+fn runUpdate(device: &uni Device, morpher: &uni Morpher, renderer: &Renderer) u32 {
   var encoder = device.createCommandEncoder();
-  let n = morpher.update(device, &mut encoder, renderer);
+  let n = morpher.update(device, &uni encoder, renderer);
   device.queue.submit(encoder.finish());
   device.endFrame();
   device.waitIdle();
@@ -371,11 +371,11 @@ fn covered(p: *u8, viewProjection: Mat4, w: Vec3) bool {
   px(p, x, y, 0usize) > px(p, x, y, 2usize)
 }
 
-fn drawFrame(renderer: &mut Renderer, device: &mut Device, morpher: &mut Morpher, color: &Texture, depth: &Texture,
+fn drawFrame(renderer: &uni Renderer, device: &uni Device, morpher: &uni Morpher, color: &Texture, depth: &Texture,
     readback: &Buffer, camera: &Camera, light: &Light, list: &DrawList) {
   var encoder = device.createCommandEncoder();
-  morpher.update(device, &mut encoder, renderer);
-  renderer.render(device, &mut encoder, color, depth, camera, light, list);
+  morpher.update(device, &uni encoder, renderer);
+  renderer.render(device, &uni encoder, color, depth, camera, light, list);
   encoder.copyTextureToBuffer(color, readback);
   device.queue.submit(encoder.finish());
   device.endFrame();
@@ -388,7 +388,7 @@ fn bytesOfList[T](list: &List[T]) *u8 {
 }
 
 // 6. The compute twin carrying the pre-pass's output by the bones
-fn skinTwin(device: &mut Device, morphed: &Buffer, skin: &Skin, pose: &Array[Mat4, 2], count: usize) List[f32] {
+fn skinTwin(device: &uni Device, morphed: &Buffer, skin: &Skin, pose: &Array[Mat4, 2], count: usize) List[f32] {
   let n = u32.from(count);
   let storage = BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST;
   var joints = device.createBuffer(u64.from(n) * 4u64, storage);
@@ -473,7 +473,7 @@ fn px256(p: *u8, x: usize, y: usize) f32 { f32.from(*(p + (y * SIDEZ + x) * 4usi
 fn columnOf(x: f32) usize { usize.from(128. + x / HALF_VIEW * 128.) }
 fn rowOf(z: f32) usize { usize.from(128. + z / HALF_VIEW * 128.) }
 
-fn shadowTest(device: &mut Device, renderer: &mut Renderer, morpher: &mut Morpher, material: MaterialHandle, label: &Array[u8]) {
+fn shadowTest(device: &uni Device, renderer: &uni Renderer, morpher: &uni Morpher, material: MaterialHandle, label: &Array[u8]) {
   let targetDesc = TextureDescriptor(SIDE, SIDE, TEXTURE_FORMAT_RGBA8_UNORM,
     TEXTURE_USAGE_RENDER_ATTACHMENT | TEXTURE_USAGE_COPY_SRC);
   var color = device.createTexture(&targetDesc);
@@ -545,7 +545,7 @@ fn shadowTest(device: &mut Device, renderer: &mut Renderer, morpher: &mut Morphe
 // 1.54 up, at 1.625 times): worked out by hand. So the ground at (-3, -1.2) is in
 // shadow before the move and lit after, and (-3, 3) the other way about (the
 // camera, 14 up, sees 5.0956 each way)
-fn localShadowTest(device: &mut Device, renderer: &mut Renderer, morpher: &mut Morpher, point: bool, label: &Array[u8]) {
+fn localShadowTest(device: &uni Device, renderer: &uni Renderer, morpher: &uni Morpher, point: bool, label: &Array[u8]) {
   let half = 5.0956f;
   let targetDesc = TextureDescriptor(SIDE, SIDE, TEXTURE_FORMAT_RGBA8_UNORM,
     TEXTURE_USAGE_RENDER_ATTACHMENT | TEXTURE_USAGE_COPY_SRC);
@@ -622,7 +622,7 @@ fn rowOf2(z: f32, half: f32) usize { usize.from(128. + z / half * 128.) }
 
 fn main() i32 {
   var skin = Skin();
-  let m = tube(&mut skin);
+  let m = tube(&uni skin);
   let n = m.positions.len();
   cpuChecks(&m);
 
@@ -639,16 +639,16 @@ fn main() i32 {
   var device = adapter.requestDevice();
   require(device.isValid(), "a device");
   eprint <- "measured adapter: "; eprintStr(adapter.name.view()); eprint <- "\n";
-  var renderer = Renderer.create(&mut device, TEXTURE_FORMAT_RGBA8_UNORM, TEXTURE_FORMAT_DEPTH32_FLOAT);
+  var renderer = Renderer.create(&uni device, TEXTURE_FORMAT_RGBA8_UNORM, TEXTURE_FORMAT_DEPTH32_FLOAT);
   require(renderer.isValid(), "a renderer");
-  var morpher = Morpher.create(&mut device);
+  var morpher = Morpher.create(&uni device);
   require(morpher.isValid(), "a morpher");
 
   let targets = makeTargets(&m);
-  let set = morpher.addSet(&mut device, &targets, &m);
+  let set = morpher.addSet(&uni device, &targets, &m);
   require(!set.isNone(), "the targets uploaded");
-  let base = renderer.addSkinnedMesh(&mut device, &m, &skin);
-  let copy = makeCopy(&mut device, &mut morpher, &mut renderer, base, set, true);
+  let base = renderer.addSkinnedMesh(&uni device, &m, &skin);
+  let copy = makeCopy(&uni device, &uni morpher, &uni renderer, base, set, true);
   require(!copy.isNone(), "a morphed copy");
   let cm = morpher.mesh(copy);
   expect(renderer.hasMesh(cm), "the copy is a mesh of the renderer's");
@@ -656,27 +656,27 @@ fn main() i32 {
   expectUInt(u64.from(morpher.targetCount(copy)), 64u64, "with weights for 64 targets");
 
   // ---- 5. Zero weights ----
-  let baseP = readFloats(&mut device, positionsOf(&renderer, base), n * 3usize);
-  let baseN = readFloats(&mut device, normalsOf(&renderer, base), n * 3usize);
-  expect(sameBits(&baseP, &readFloats(&mut device, positionsOf(&renderer, cm), n * 3usize)),
+  let baseP = readFloats(&uni device, positionsOf(&renderer, base), n * 3usize);
+  let baseN = readFloats(&uni device, normalsOf(&renderer, base), n * 3usize);
+  expect(sameBits(&baseP, &readFloats(&uni device, positionsOf(&renderer, cm), n * 3usize)),
     "a new copy's positions are the base's, byte for byte");
-  expect(sameBits(&baseN, &readFloats(&mut device, normalsOf(&renderer, cm), n * 3usize)), "and its normals");
-  expectUInt(u64.from(runUpdate(&mut device, &mut morpher, &renderer)), 0u64, "nothing to record for a copy no weight was set on");
+  expect(sameBits(&baseN, &readFloats(&uni device, normalsOf(&renderer, cm), n * 3usize)), "and its normals");
+  expectUInt(u64.from(runUpdate(&uni device, &uni morpher, &renderer)), 0u64, "nothing to record for a copy no weight was set on");
 
   // ---- 4. Exactly weight x delta ----
   var w = zeros();
   w.set(0usize, 0.5);
-  morpher.setWeights(&mut renderer, copy, &w);
+  morpher.setWeights(&uni renderer, copy, &w);
   expectUInt(u64.from(morpher.activeCount(copy)), 1u64, "one active target");
-  expectUInt(u64.from(runUpdate(&mut device, &mut morpher, &renderer)), 1u64, "a changed weight: one copy recomputed");
-  let swelled = readFloats(&mut device, positionsOf(&renderer, cm), n * 3usize);
+  expectUInt(u64.from(runUpdate(&uni device, &uni morpher, &renderer)), 1u64, "a changed weight: one copy recomputed");
+  let swelled = readFloats(&uni device, positionsOf(&renderer, cm), n * 3usize);
   expectFloat(f64.from(*swelled[0]), 0.105, 1e-6, "vertex 0 displaced by 0.5 x 0.05: x = 0.105");
   expectFloat(f64.from(*swelled[1]), 0.0, 1e-7, "y");
   expectFloat(f64.from(*swelled[2]), 0.0, 1e-7, "z");
   expectFloat(f64.from(*swelled[4usize * 3usize + 2usize]), 0.105, 1e-6, "vertex 4 (a quarter round): z = 0.105");
-  expectUInt(u64.from(runUpdate(&mut device, &mut morpher, &renderer)), 0u64, "the same weights again: nothing recorded");
-  morpher.setWeights(&mut renderer, copy, &w);
-  expectUInt(u64.from(runUpdate(&mut device, &mut morpher, &renderer)), 0u64, "set to the same values: nothing recorded");
+  expectUInt(u64.from(runUpdate(&uni device, &uni morpher, &renderer)), 0u64, "the same weights again: nothing recorded");
+  morpher.setWeights(&uni renderer, copy, &w);
+  expectUInt(u64.from(runUpdate(&uni device, &uni morpher, &renderer)), 0u64, "set to the same values: nothing recorded");
 
   // Eight active of 64, some negative and some above 1
   var w8 = zeros();
@@ -688,11 +688,11 @@ fn main() i32 {
   w8.set(33usize, -1.2);
   w8.set(48usize, 0.6);
   w8.set(63usize, 0.4);
-  morpher.setWeights(&mut renderer, copy, &w8);
+  morpher.setWeights(&uni renderer, copy, &w8);
   expectUInt(u64.from(morpher.activeCount(copy)), 8u64, "eight active targets");
-  runUpdate(&mut device, &mut morpher, &renderer);
-  let gotP = readFloats(&mut device, positionsOf(&renderer, cm), n * 3usize);
-  let gotN = readFloats(&mut device, normalsOf(&renderer, cm), n * 3usize);
+  runUpdate(&uni device, &uni morpher, &renderer);
+  let gotP = readFloats(&uni device, positionsOf(&renderer, cm), n * 3usize);
+  let gotN = readFloats(&uni device, normalsOf(&renderer, cm), n * 3usize);
   var wantPoints = List[Vec3]();
   var wantNormals = List[Vec3]();
   var v = 0usize;
@@ -716,44 +716,44 @@ fn main() i32 {
   expect(touchedUnit, "the normals are unit length");
 
   // The previous frame's positions, for a velocity pass: after this update, last frame's were the swelled ones
-  let previous = readFloats(&mut device, morpher.previousPositions(copy), n * 3usize);
+  let previous = readFloats(&uni device, morpher.previousPositions(copy), n * 3usize);
   expect(sameBits(&previous, &swelled), "the previous positions are the frame before's (the swelled shape)");
-  runUpdate(&mut device, &mut morpher, &renderer);
-  let previous2 = readFloats(&mut device, morpher.previousPositions(copy), n * 3usize);
+  runUpdate(&uni device, &uni morpher, &renderer);
+  let previous2 = readFloats(&uni device, morpher.previousPositions(copy), n * 3usize);
   expect(sameBits(&previous2, &gotP), "and once nothing changes they catch up: no motion");
 
   // Back to zero: byte for byte the base
-  morpher.setWeights(&mut renderer, copy, &zeros());
+  morpher.setWeights(&uni renderer, copy, &zeros());
   expectUInt(u64.from(morpher.activeCount(copy)), 0u64, "no active targets");
-  runUpdate(&mut device, &mut morpher, &renderer);
-  expect(sameBits(&baseP, &readFloats(&mut device, positionsOf(&renderer, cm), n * 3usize)),
+  runUpdate(&uni device, &uni morpher, &renderer);
+  expect(sameBits(&baseP, &readFloats(&uni device, positionsOf(&renderer, cm), n * 3usize)),
     "all weights set back to zero: positions byte for byte the unmorphed mesh's");
-  expect(sameBits(&baseN, &readFloats(&mut device, normalsOf(&renderer, cm), n * 3usize)), "and normals");
+  expect(sameBits(&baseN, &readFloats(&uni device, normalsOf(&renderer, cm), n * 3usize)), "and normals");
 
   // ---- 9. Bounds ----
   var c0 = Vec3(0., 0., 0.);
   var r0: f32 = 0.;
-  renderer.meshBounds(cm, &mut c0, &mut r0);
+  renderer.meshBounds(cm, &uni c0, &uni r0);
   var cb = Vec3(0., 0., 0.);
   var rb: f32 = 0.;
-  renderer.meshBounds(base, &mut cb, &mut rb);
+  renderer.meshBounds(base, &uni cb, &uni rb);
   expectFloat(f64.from(r0), f64.from(rb), 1e-7, "weights zero: the copy's sphere is the base's");
   var ws = zeros();
   ws.set(1usize, -2.);
   ws.set(0usize, 1.);
-  morpher.setWeights(&mut renderer, copy, &ws);
-  renderer.meshBounds(cm, &mut c0, &mut r0);
+  morpher.setWeights(&uni renderer, copy, &ws);
+  renderer.meshBounds(cm, &uni c0, &uni r0);
   expectFloat(f64.from(r0), f64.from(rb) + 2.0 * 0.3 + 0.05, 1e-5, "the sphere grows by the sum of |weight| x the target's largest move");
-  morpher.setWeights(&mut renderer, copy, &zeros());
-  runUpdate(&mut device, &mut morpher, &renderer);
+  morpher.setWeights(&uni renderer, copy, &zeros());
+  runUpdate(&uni device, &uni morpher, &renderer);
 
   // ---- 6. Morph first, then skin ----
   var wm = zeros();
   wm.set(1usize, 1.);
-  morpher.setWeights(&mut renderer, copy, &wm);
-  runUpdate(&mut device, &mut morpher, &renderer);
+  morpher.setWeights(&uni renderer, copy, &wm);
+  runUpdate(&uni device, &uni morpher, &renderer);
   let bend = bent(radians(90.));
-  let twin = skinTwin(&mut device, positionsOf(&renderer, cm), &skin, &bend, n);
+  let twin = skinTwin(&uni device, positionsOf(&renderer, cm), &skin, &bend, n);
   var worstOrder: f32 = 0.;
   var worstWrong: f32 = 0.;
   v = 0usize;
@@ -788,9 +788,9 @@ fn main() i32 {
   let viewProjection = camera.projectionMatrix(1.) * camera.viewMatrix();
   let headOn = Light.directional(Vec3(0., 0., -1.), Color.gray(1.8849556), Color.gray(0.2));
   let redMaterial = Material.plain(Color(1., 0., 0., 1.));
-  let red = renderer.addMaterial(&mut device, &redMaterial);
+  let red = renderer.addMaterial(&uni device, &redMaterial);
   let shiny = PbrMaterial.standard(Color(1., 0., 0., 1.), 0., 0.5);
-  let pbr = renderer.addPbrMaterial(&mut device, &shiny);
+  let pbr = renderer.addPbrMaterial(&uni device, &shiny);
   renderer.environmentStrength = 0.;
   var list = DrawList();
   var pass = 0u32;
@@ -798,7 +798,7 @@ fn main() i32 {
     let material = if pass == 0u32 { red } else { pbr };
     list.clear();
     list.addSkinned(cm, material, Mat4.identity(), &bend);
-    drawFrame(&mut renderer, &mut device, &mut morpher, &color, &depth, &readback, &camera, &headOn, &list);
+    drawFrame(&uni renderer, &uni device, &uni morpher, &color, &depth, &readback, &camera, &headOn, &list);
     expectUInt(u64.from(renderer.drawCalls), 1u64, "the morphed, skinned copy: one draw");
     // The ring centres, morphed then skinned, are on the tube
     var misses = 0u32;
@@ -818,17 +818,17 @@ fn main() i32 {
   // All weights zero: the pixels of the base mesh
   list.clear();
   list.addSkinned(base, red, Mat4.identity(), &bend);
-  drawFrame(&mut renderer, &mut device, &mut morpher, &color, &depth, &readback, &camera, &headOn, &list);
+  drawFrame(&uni renderer, &uni device, &uni morpher, &color, &depth, &readback, &camera, &headOn, &list);
   var baseShot = List[u8]();
   var i = 0usize;
   while i < 16384usize {
     baseShot.push(*(p + i));
     i = i + 1usize;
   }
-  morpher.setWeights(&mut renderer, copy, &zeros());
+  morpher.setWeights(&uni renderer, copy, &zeros());
   list.clear();
   list.addSkinned(cm, red, Mat4.identity(), &bend);
-  drawFrame(&mut renderer, &mut device, &mut morpher, &color, &depth, &readback, &camera, &headOn, &list);
+  drawFrame(&uni renderer, &uni device, &uni morpher, &color, &depth, &readback, &camera, &headOn, &list);
   var same = true;
   i = 0usize;
   while i < 16384usize {
@@ -838,23 +838,23 @@ fn main() i32 {
   expect(same, "a copy with every weight zero draws the very pixels the base mesh does");
 
   // ---- 8. Shadows ----
-  shadowTest(&mut device, &mut renderer, &mut morpher, renderer.addMaterial(&mut device, &Material.plain(Color(0.5, 0.5, 0.5, 1.))),
+  shadowTest(&uni device, &uni renderer, &uni morpher, renderer.addMaterial(&uni device, &Material.plain(Color(0.5, 0.5, 0.5, 1.))),
     "a morphed cube's shadow moves with it (lit)");
   let greyPbr = PbrMaterial.standard(Color(0.5, 0.5, 0.5, 1.), 0., 1.);
-  shadowTest(&mut device, &mut renderer, &mut morpher, renderer.addPbrMaterial(&mut device, &greyPbr),
+  shadowTest(&uni device, &uni renderer, &uni morpher, renderer.addPbrMaterial(&uni device, &greyPbr),
     "a morphed cube's shadow moves with it (physically based)");
 
-  localShadowTest(&mut device, &mut renderer, &mut morpher, false, "a morphed cube's shadow moves with it (spot light)");
-  localShadowTest(&mut device, &mut renderer, &mut morpher, true, "a morphed cube's shadow moves with it (point light)");
+  localShadowTest(&uni device, &uni renderer, &uni morpher, false, "a morphed cube's shadow moves with it (spot light)");
+  localShadowTest(&uni device, &uni renderer, &uni morpher, true, "a morphed cube's shadow moves with it (point light)");
 
   // ---- Removing a copy ----
-  expect(morpher.removeCopy(&mut device, &mut renderer, copy), "the copy removed");
+  expect(morpher.removeCopy(&uni device, &uni renderer, copy), "the copy removed");
   expect(!renderer.hasMesh(cm), "its mesh leaves the renderer");
   expect(renderer.hasMesh(base), "the base stays");
-  expect(!morpher.removeCopy(&mut device, &mut renderer, copy), "removing it again does nothing");
+  expect(!morpher.removeCopy(&uni device, &uni renderer, copy), "removing it again does nothing");
   list.clear();
   list.addSkinned(base, red, Mat4.identity(), &bend);
-  drawFrame(&mut renderer, &mut device, &mut morpher, &color, &depth, &readback, &camera, &headOn, &list);
+  drawFrame(&uni renderer, &uni device, &uni morpher, &color, &depth, &readback, &camera, &headOn, &list);
   expectUInt(u64.from(renderer.drawCalls), 1u64, "and the base still draws");
   expect(covered(p, viewProjection, Vec3(-0.35, 0.5, 0.)), "its arm bent as before");
 

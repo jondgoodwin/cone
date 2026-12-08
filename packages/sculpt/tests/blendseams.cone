@@ -93,7 +93,7 @@ fn gridBox(lo: Vec3, hi: Vec3, nx: u32, ny: u32, nz: u32, rot: usize) PolyMesh {
     axis = axis + 1u32;
   }
   var problems = List[String]();
-  PolyMesh.fromPolygons(pts.view(), counts.view(), idx.view(), &mut problems)
+  PolyMesh.fromPolygons(pts.view(), counts.view(), idx.view(), &uni problems)
 }
 
 // A capped cylinder along z, 'sides' round, 'rings' + 1 rings, the caps one polygon each
@@ -130,7 +130,7 @@ fn cylinderZ(radius: f32, z0: f32, z1: f32, sides: u32, rings: u32) PolyMesh {
   k = 0u32;
   while k < sides { idx.push(rings * sides + k); k = k + 1u32; }
   var problems = List[String]();
-  PolyMesh.fromPolygons(pts.view(), counts.view(), idx.view(), &mut problems)
+  PolyMesh.fromPolygons(pts.view(), counts.view(), idx.view(), &uni problems)
 }
 
 fn volume(m: &PolyMesh) f64 {
@@ -315,11 +315,11 @@ fn slabAndPost(rs: usize, rp: usize, pin: bool, creased: bool) {
   expectFloat(volume(&a), 16.0, 0.0001, "slab volume");
   expectFloat(volume(&b), 2.0, 0.0001, "post volume");
   var problems = List[String]();
-  let u = booleanWith(&a, &b, BooleanUnion, 2., &mut problems);
+  let u = booleanWith(&a, &b, BooleanUnion, 2., &uni problems);
   expectFloat(volume(&u), 18.0, 0.0001, "union volume");
   let seam = seamOf(&u, 2.);
   expect(seam.len() >= 80usize, "the seam has at least its 80 edges of 0.05");
-  let r = blendSeam(&u, seam.view(), slabWidth, &mut problems);
+  let r = blendSeam(&u, seam.view(), slabWidth, &uni problems);
   if show { print <- "slab: problems ", problems.len(), "\n"; }
   expectInt(i64.from(problems.len()), 0, "width 0.3 on a 0.05 mesh: no problem line");
   let vol = volume(&r.mesh);
@@ -378,7 +378,7 @@ fn cylinder() {
   let a = slab(5u32);
   let c = cylinderZ(0.5, -0.5, 2., 48u32, 9u32);
   var problems = List[String]();
-  let r = booleanUnionBlended(&a, &c, slabWidth, &mut problems);
+  let r = booleanUnionBlended(&a, &c, slabWidth, &uni problems);
   if show {
     print <- "cylinder: result ", r.mesh.vertexCount(), " vertices, band ", r.faces.len(), ", problems ", problems.len(), ", volume ", volume(&r.mesh), "\n";
     var pi = 0usize;
@@ -420,12 +420,12 @@ fn union() {
   let a = slab(1u32);
   let b = post(1u32);
   var p1 = List[String]();
-  let u = booleanWith(&a, &b, BooleanUnion, 2., &mut p1);
+  let u = booleanWith(&a, &b, BooleanUnion, 2., &uni p1);
   let seam = seamOf(&u, 2.);
-  let viaSeam = blendSeam(&u, seam.view(), slabWidth, &mut p1);
+  let viaSeam = blendSeam(&u, seam.view(), slabWidth, &uni p1);
   expectInt(i64.from(p1.len()), 1, "a band under two input edges (0.3 on 0.25): one problem line");
   var p2 = List[String]();
-  let direct = booleanUnionBlended(&a, &b, slabWidth, &mut p2);
+  let direct = booleanUnionBlended(&a, &b, slabWidth, &uni p2);
   expect(sameBits(&viaSeam.mesh, &direct.mesh), "booleanUnionBlended is blendSeam of booleanWith's union and its seam");
   expectInt(i64.from(viaSeam.faces.len()), i64.from(direct.faces.len()), "the same band faces");
   // a crease the inputs already carry is not taken for the seam
@@ -433,7 +433,7 @@ fn union() {
   let ch = creased.addFloatChannel(EdgeDomain, "crease", 0.);
   creased.setFloat(ch, 0u32, 7.);
   var p3 = List[String]();
-  let m = booleanUnionBlended(&creased, &b, slabWidth, &mut p3);
+  let m = booleanUnionBlended(&creased, &b, slabWidth, &uni p3);
   var kept = false;
   let mc = m.mesh.findFloatChannel(EdgeDomain, "crease");
   var e = 0usize;
@@ -448,24 +448,24 @@ fn refusals() {
   let a = slab(1u32);
   let b = post(1u32);
   var problems = List[String]();
-  let u = booleanWith(&a, &b, BooleanUnion, 2., &mut problems);
+  let u = booleanWith(&a, &b, BooleanUnion, 2., &uni problems);
   let seam = seamOf(&u, 2.);
   var p = List[String]();
-  let z = blendSeam(&u, seam.view(), 0., &mut p);
+  let z = blendSeam(&u, seam.view(), 0., &uni p);
   expectInt(i64.from(p.len()), 1, "width 0: one problem line");
   expect(sameBits(&z.mesh, &u) && z.faces.len() == 0usize && z.vertices.len() == 0usize, "width 0: an unchanged copy, empty lists");
   var bad = List[u32]();
   bad.push(u32.from(u.edgeCount()));
   var p2 = List[String]();
-  let w = blendSeam(&u, bad.view(), 0.3, &mut p2);
+  let w = blendSeam(&u, bad.view(), 0.3, &uni p2);
   expectInt(i64.from(p2.len()), 1, "a seam edge out of range: one problem line");
   expect(sameBits(&w.mesh, &u) && w.faces.len() == 0usize, "a seam edge out of range: an unchanged copy");
   var p3 = List[String]();
   let none = List[u32]();
-  let q = blendSeam(&u, none.view(), 0.3, &mut p3);
+  let q = blendSeam(&u, none.view(), 0.3, &uni p3);
   expectInt(i64.from(p3.len()), 0, "an empty seam: silent");
   expect(sameBits(&q.mesh, &u), "an empty seam: a copy");
   var p4 = List[String]();
-  let nw = booleanUnionBlended(&a, &b, 0., &mut p4);
+  let nw = booleanUnionBlended(&a, &b, 0., &uni p4);
   expectInt(i64.from(p4.len()), 1, "booleanUnionBlended width 0: one problem line");
 }

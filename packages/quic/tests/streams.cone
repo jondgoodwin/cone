@@ -130,7 +130,7 @@ struct Side {
   }
 
   // The index of a stream's record, made when it has none
-  fn at(self: &mut, id: i64) usize {
+  fn at(self: &uni, id: i64) usize {
     var k = 0usize;
     while k < ins.len() {
       if ins[k].id == id {return k;}
@@ -141,7 +141,7 @@ struct Side {
   }
 }
 
-fn drain(c: &mut quic.Connection, side: &mut Side) {
+fn drain(c: &uni quic.Connection, side: &uni Side) {
   while true {
     match c.pollEvent() {
       case is Nothing {return;}
@@ -152,7 +152,7 @@ fn drain(c: &mut quic.Connection, side: &mut Side) {
         let k = side.at(d.stream);
         side.dataEvents = side.dataEvents + 1u32;
         let n = d.buf.len();
-        let r = &mut side.ins[k];
+        let r = &uni side.ins[k];
         r.got = r.got + u64.from(n);
         if side.sparse {
           // What the connection holds unreleased now, this event's bytes in it
@@ -217,7 +217,7 @@ fn earliest(a: Option[Instant], b: Option[Instant]) Option[Instant] {
 
 // Move every payload each end has for the other until neither has any and
 // neither must wake within a second
-fn pump(c: &mut quic.Connection, s: &mut quic.Connection, cs: &mut Side, ss: &mut Side, now: &mut Instant) {
+fn pump(c: &uni quic.Connection, s: &uni quic.Connection, cs: &uni Side, ss: &uni Side, now: &uni Instant) {
   var rounds = 0u32;
   while rounds < 1000000u32 {
     rounds = rounds + 1u32;
@@ -251,12 +251,12 @@ fn pump(c: &mut quic.Connection, s: &mut quic.Connection, cs: &mut Side, ss: &mu
 }
 
 // A client and a server made from these contexts, their handshake done
-fn connect(cctx: &quic.Context, sctx: &quic.Context, cs: &mut Side, ss: &mut Side, now: &mut Instant)
+fn connect(cctx: &quic.Context, sctx: &quic.Context, cs: &uni Side, ss: &uni Side, now: &uni Instant)
     (quic.Connection, quic.Connection) {
   var c = mustClient(cctx, *now);
   let first = c.pollTransmit(*now);
   var s = mustAccept(sctx, first.view(), *now);
-  pump(&mut c, &mut s, cs, ss, now);
+  pump(&uni c, &uni s, cs, ss, now);
   if !cs.handshake || !ss.handshake {panic("the handshake did not finish");}
   (c, s)
 }
@@ -283,7 +283,7 @@ fn mustAccept(sctx: &quic.Context, first: &Array[u8], now: Instant) quic.Connect
   panic("the server could not accept the client's first packet")
 }
 
-fn openBidi(c: &mut quic.Connection) i64 {
+fn openBidi(c: &uni quic.Connection) i64 {
   match c.openBidi() {
     case let Some(id) {return id;}
     case is None[i64] {}
@@ -332,18 +332,18 @@ fn manyStreams(cctx: &quic.Context) {
   var cs = Side.make();
   var ss = Side.make();
   ss.echo = true;
-  var c, s = connect(cctx, &sctx, &mut cs, &mut ss, &mut now);
+  var c, s = connect(cctx, &sctx, &uni cs, &uni ss, &uni now);
   var ids = List[i64]();
   var k = 0u32;
   while k < 12u32 {
-    let id = openBidi(&mut c);
+    let id = openBidi(&uni c);
     ids.push(id);
     let b = body(id, 49152usize);
     c.writeBytes(id, b.view());
     c.finish(id);
     k = k + 1u32;
   }
-  pump(&mut c, &mut s, &mut cs, &mut ss, &mut now);
+  pump(&uni c, &uni s, &uni cs, &uni ss, &uni now);
   var whole = 0u32;
   var echoed = 0u32;
   var early = 0u32;
@@ -373,10 +373,10 @@ fn stalledReader(cctx: &quic.Context) {
   var now = Instant.fromNanos(1000000000i64);
   var cs = Side.make();
   var ss = Side.make();
-  var c, s = connect(cctx, &sctx, &mut cs, &mut ss, &mut now);
-  let a = openBidi(&mut c);
-  let b = openBidi(&mut c);
-  let d = openBidi(&mut c);
+  var c, s = connect(cctx, &sctx, &uni cs, &uni ss, &uni now);
+  let a = openBidi(&uni c);
+  let b = openBidi(&uni c);
+  let d = openBidi(&uni c);
   ss.stall = a;
   let ba = body(a, 102400usize);
   let bb = body(b, 102400usize);
@@ -387,7 +387,7 @@ fn stalledReader(cctx: &quic.Context) {
   c.finish(b);
   c.writeBytes(d, bd.view());
   c.finish(d);
-  pump(&mut c, &mut s, &mut cs, &mut ss, &mut now);
+  pump(&uni c, &uni s, &uni cs, &uni ss, &uni now);
   let ai = ss.at(a);
   let bi = ss.at(b);
   let di = ss.at(d);
@@ -399,7 +399,7 @@ fn stalledReader(cctx: &quic.Context) {
     ss.ins[bi].fin && ss.ins[di].bytes.view() == bd.view() && ss.ins[di].fin));
   s.release(a, usize.from(s.unreleased(a)));
   ss.stall = -1i64;
-  pump(&mut c, &mut s, &mut cs, &mut ss, &mut now);
+  pump(&uni c, &uni s, &uni cs, &uni ss, &uni now);
   line("released, the stalled stream reads whole, with its end", yesNo(ss.ins[ai].bytes.view() == ba.view() &&
     ss.ins[ai].fin));
 }
@@ -420,20 +420,20 @@ fn slowReaders(cctx: &quic.Context, what: &str, budget: u64) u64 {
   var now = Instant.fromNanos(1000000000i64);
   var cs = Side.make();
   var ss = Side.make();
-  var c, s = connect(cctx, &sctx, &mut cs, &mut ss, &mut now);
+  var c, s = connect(cctx, &sctx, &uni cs, &uni ss, &uni now);
   ss.sparse = true;
   let data = body(0i64, 150000usize);
   var opened = 0u32;
   var ids = List[i64]();
   while opened < 100u32 {
-    let id = openBidi(&mut c);
+    let id = openBidi(&uni c);
     if id < 0i64 {break;}
     ids.push(id);
     c.writeBytes(id, data.view());
     c.finish(id);
     opened = opened + 1u32;
   }
-  pump(&mut c, &mut s, &mut cs, &mut ss, &mut now);
+  pump(&uni c, &uni s, &uni cs, &uni ss, &uni now);
   printStr("-- ");
   printStr(what);
   printStr("\n");
@@ -464,7 +464,7 @@ fn firstGrants(cctx: &quic.Context) {
   var now = Instant.fromNanos(1000000000i64);
   var cs = Side.make();
   var ss = Side.make();
-  var c, s = connect(cctx, &sctx, &mut cs, &mut ss, &mut now);
+  var c, s = connect(cctx, &sctx, &uni cs, &uni ss, &uni now);
   ss.sparse = true;
   ss.every = 0i64;
   let floor = 1048576u64 / 232u64;
@@ -472,17 +472,17 @@ fn firstGrants(cctx: &quic.Context) {
   var ids = List[i64]();
   var k = 0u32;
   while k < 50u32 {
-    let id = openBidi(&mut c);
+    let id = openBidi(&uni c);
     ids.push(id);
     c.writeBytes(id, data.view());
     k = k + 1u32;
     if k == 1u32 {
-      pump(&mut c, &mut s, &mut cs, &mut ss, &mut now);
+      pump(&uni c, &uni s, &uni cs, &uni ss, &uni now);
       lineU("the first stream, opened with spare: its window", s.window(id));
       lineU("...and what the client could send at once, held unreleased", s.unreleased(id));
     }
   }
-  pump(&mut c, &mut s, &mut cs, &mut ss, &mut now);
+  pump(&uni c, &uni s, &uni cs, &uni ss, &uni now);
   lineU("the 22nd stream's window", s.window(ids[21usize]));
   lineU("the 23rd's, the first-grant half's last 1156 over its floor", s.window(ids[22usize]));
   lineU("the 24th's, the first-grant half spent: its floor", s.window(ids[23usize]));
@@ -503,19 +503,19 @@ fn firstGrants(cctx: &quic.Context) {
   var cs2 = Side.make();
   var ss2 = Side.make();
   var now2 = Instant.fromNanos(1000000000i64);
-  var c2, s2 = connect(cctx, &sctx, &mut cs2, &mut ss2, &mut now2);
+  var c2, s2 = connect(cctx, &sctx, &uni cs2, &uni ss2, &uni now2);
   ss2.sparse = true;
   ss2.every = 30i64;
   let big = body(0i64, 300000usize);
   var ids2 = List[i64]();
   k = 0u32;
   while k < 31u32 {
-    let id = openBidi(&mut c2);
+    let id = openBidi(&uni c2);
     ids2.push(id);
     c2.writeBytes(id, big.view());
     k = k + 1u32;
   }
-  pump(&mut c2, &mut s2, &mut cs2, &mut ss2, &mut now2);
+  pump(&uni c2, &uni s2, &uni cs2, &uni ss2, &uni now2);
   lineU("a stalled stream opened after the half was spent: its window", s2.window(ids2[29usize]));
   line("the reader opened after it grew past 16 KiB, to within the maximum",
     yesNo(s2.window(ids2[30usize]) > 16384u64 && s2.window(ids2[30usize]) <= 262144u64));
@@ -528,11 +528,11 @@ fn bulkWindow(cctx: &quic.Context) {
   var now = Instant.fromNanos(1000000000i64);
   var cs = Side.make();
   var ss = Side.make();
-  var c, s = connect(cctx, &sctx, &mut cs, &mut ss, &mut now);
+  var c, s = connect(cctx, &sctx, &uni cs, &uni ss, &uni now);
   ss.sparse = true;
-  let id = openBidi(&mut c);
+  let id = openBidi(&uni c);
   c.writeBytes(id, body(0i64, 1000000usize).view());
-  pump(&mut c, &mut s, &mut cs, &mut ss, &mut now);
+  pump(&uni c, &uni s, &uni cs, &uni ss, &uni now);
   lineU("the server's window on it, the stream window's maximum", s.window(id));
   line("the most the server held unreleased is within the window", yesNo(ss.peak <= 262144u64));
   line("it read the stream whole, but for the end (still open)", yesNo(ss.ins[ss.at(id)].got == 1000000u64));
@@ -547,7 +547,7 @@ fn windows(cctx: &quic.Context) {
   var now = Instant.fromNanos(1000000000i64);
   var cs = Side.make();
   var ss = Side.make();
-  var c, s = connect(cctx, &sctx, &mut cs, &mut ss, &mut now);
+  var c, s = connect(cctx, &sctx, &uni cs, &uni ss, &uni now);
   ss.sparse = true;
   ss.every = 5i64;
   let floor = 1048576u64 / 232u64;       // 4519
@@ -558,12 +558,12 @@ fn windows(cctx: &quic.Context) {
   var ids = List[i64]();
   var k = 0u32;
   while k < 11u32 {
-    let id = openBidi(&mut c);
+    let id = openBidi(&uni c);
     ids.push(id);
     c.writeBytes(id, data.view());
     k = k + 1u32;
   }
-  pump(&mut c, &mut s, &mut cs, &mut ss, &mut now);
+  pump(&uni c, &uni s, &uni cs, &uni ss, &uni now);
   var stalledAtFirst = true;
   k = 0u32;
   while k < 11u32 {
@@ -596,12 +596,12 @@ fn windows(cctx: &quic.Context) {
   s.stopSending(ids[10usize], 0x10Bu64);
   line("a reader stopped keeps its floor and no more", yesNo(s.window(ids[5usize]) == floor && s.window(ids[10usize]) == floor));
   while k < 16u32 {
-    let id = openBidi(&mut c);
+    let id = openBidi(&uni c);
     ids.push(id);
     c.writeBytes(id, data.view());
     k = k + 1u32;
   }
-  pump(&mut c, &mut s, &mut cs, &mut ss, &mut now);
+  pump(&uni c, &uni s, &uni cs, &uni ss, &uni now);
   line("the fourth reader, later, draws what they gave back", yesNo(s.window(ids[15usize]) > 16384u64));
   var held = 0u64;
   k = 0u32;
@@ -619,15 +619,15 @@ fn resets(cctx: &quic.Context) {
   var cs = Side.make();
   var ss = Side.make();
   ss.resetBack = true;
-  var c, s = connect(cctx, &sctx, &mut cs, &mut ss, &mut now);
+  var c, s = connect(cctx, &sctx, &uni cs, &uni ss, &uni now);
   // The client resets a stream it wrote on
-  let r = openBidi(&mut c);
+  let r = openBidi(&uni c);
   c.writeBytes(r, body(r, 10000usize).view());
-  pump(&mut c, &mut s, &mut cs, &mut ss, &mut now);
+  pump(&uni c, &uni s, &uni cs, &uni ss, &uni now);
   let ri = ss.at(r);
   lineU("the server read before the reset", u64.from(ss.ins[ri].bytes.len()));
   line("the client resets it", yesNo(c.reset(r, 0x10Cu64)));
-  pump(&mut c, &mut s, &mut cs, &mut ss, &mut now);
+  pump(&uni c, &uni s, &uni cs, &uni ss, &uni now);
   line("the server heard Reset", yesNo(ss.ins[ri].reset));
   lineU("...with the code", ss.ins[ri].resetCode);
   line("...and no end", yesNo(!ss.ins[ri].fin));
@@ -637,15 +637,15 @@ fn resets(cctx: &quic.Context) {
   lineU("streams either end still holds", u64.from(c.openStreams() + s.openStreams()));
 
   // The server asks the client to stop, mid-body
-  let t = openBidi(&mut c);
+  let t = openBidi(&uni c);
   let ti = ss.at(t);
   ss.stall = t;
   c.writeBytes(t, body(t, 400000usize).view());
   c.finish(t);
-  pump(&mut c, &mut s, &mut cs, &mut ss, &mut now);
+  pump(&uni c, &uni s, &uni cs, &uni ss, &uni now);
   lineU("the server read of a 400000-byte body, unreleased (its first window)", u64.from(ss.ins[ti].bytes.len()));
   line("the server asks the client to stop", yesNo(s.stopSending(t, 0x10Bu64)));
-  pump(&mut c, &mut s, &mut cs, &mut ss, &mut now);
+  pump(&uni c, &uni s, &uni cs, &uni ss, &uni now);
   let tc = cs.at(t);
   line("the client heard WriteStopped", yesNo(cs.ins[tc].stopped));
   line("...and may not write on it", yesNo(!c.writeBytes(t, "more")));
@@ -653,12 +653,12 @@ fn resets(cctx: &quic.Context) {
   lineU("...with the code", ss.ins[ti].resetCode);
   line("...and no end", yesNo(!ss.ins[ti].fin));
   lineU("the server releases what it read; streams the server still holds",
-    u64.from(releaseAll(&mut s, &ss)));
+    u64.from(releaseAll(&uni s, &ss)));
 }
 
 // Release every stream's unreleased bytes: how many streams the connection
 // holds after
-fn releaseAll(c: &mut quic.Connection, side: &Side) usize {
+fn releaseAll(c: &uni quic.Connection, side: &Side) usize {
   var k = 0usize;
   while k < side.ins.len() {
     let id = side.ins[k].id;
@@ -677,11 +677,11 @@ fn streamLimit(cctx: &quic.Context) {
   var cs = Side.make();
   var ss = Side.make();
   ss.echo = true;
-  var c, s = connect(cctx, &sctx, &mut cs, &mut ss, &mut now);
+  var c, s = connect(cctx, &sctx, &uni cs, &uni ss, &uni now);
   var opened = 0u32;
   var k = 0u32;
   while k < 4u32 {
-    let id = openBidi(&mut c);
+    let id = openBidi(&uni c);
     if id >= 0i64 {
       opened = opened + 1u32;
       c.writeBytes(id, "x");
@@ -690,11 +690,11 @@ fn streamLimit(cctx: &quic.Context) {
     k = k + 1u32;
   }
   lineU("streams opened of the 4 allowed", u64.from(opened));
-  line("a fifth is refused", yesNo(openBidi(&mut c) < 0i64));
+  line("a fifth is refused", yesNo(openBidi(&uni c) < 0i64));
   let before = cs.more;
-  pump(&mut c, &mut s, &mut cs, &mut ss, &mut now);
+  pump(&uni c, &uni s, &uni cs, &uni ss, &uni now);
   line("once they closed, MoreStreams came", yesNo(cs.more > before));
-  line("...and a fifth opens", yesNo(openBidi(&mut c) >= 0i64));
+  line("...and a fifth opens", yesNo(openBidi(&uni c) >= 0i64));
 }
 
 fn idleAndClose(cctx: &quic.Context) {
@@ -703,12 +703,12 @@ fn idleAndClose(cctx: &quic.Context) {
   var now = Instant.fromNanos(1000000000i64);
   var cs = Side.make();
   var ss = Side.make();
-  var c, s = connect(cctx, &sctx, &mut cs, &mut ss, &mut now);
+  var c, s = connect(cctx, &sctx, &uni cs, &uni ss, &uni now);
   now = now + Duration.fromSeconds(31i64);
   let cp = c.pollTransmit(now);
   let sp = s.pollTransmit(now);
-  drain(&mut c, &mut cs);
-  drain(&mut s, &mut ss);
+  drain(&uni c, &uni cs);
+  drain(&uni s, &uni ss);
   line("the client's connection ended, idle", yesNo(c.isClosed() && cs.closedSeen && cs.closedIdle));
   line("the server's connection ended, idle", yesNo(s.isClosed() && ss.closedSeen && ss.closedIdle));
   line("neither sent anything", yesNo(cp.len() == 0usize && sp.len() == 0usize));
@@ -717,14 +717,14 @@ fn idleAndClose(cctx: &quic.Context) {
   var now2 = Instant.fromNanos(1000000000i64);
   var cs2 = Side.make();
   var ss2 = Side.make();
-  var c2, s2 = connect(cctx, &sctx, &mut cs2, &mut ss2, &mut now2);
+  var c2, s2 = connect(cctx, &sctx, &uni cs2, &uni ss2, &uni now2);
   s2.close(0x101u64);
-  pump(&mut c2, &mut s2, &mut cs2, &mut ss2, &mut now2);
+  pump(&uni c2, &uni s2, &uni cs2, &uni ss2, &uni now2);
   line("the server's connection ended, by itself", yesNo(s2.isClosed() && ss2.closedSeen && !ss2.closedByPeer));
   line("the client heard it from the peer", yesNo(c2.isClosed() && cs2.closedSeen && cs2.closedByPeer));
   line("...an application's code", yesNo(cs2.closedApp));
   lineU("...which is", cs2.closedCode);
-  line("the client may not open a stream after", yesNo(openBidi(&mut c2) < 0i64));
+  line("the client may not open a stream after", yesNo(openBidi(&uni c2) < 0i64));
 }
 
 fn main() {
@@ -753,9 +753,9 @@ fn tinyPieces(cctx: &quic.Context) {
   var now = Instant.fromNanos(1000000000i64);
   var cs = Side.make();
   var ss = Side.make();
-  var c, s = connect(cctx, &sctx, &mut cs, &mut ss, &mut now);
-  let a = openBidi(&mut c);
-  let b = openBidi(&mut c);
+  var c, s = connect(cctx, &sctx, &uni cs, &uni ss, &uni now);
+  let a = openBidi(&uni c);
+  let b = openBidi(&uni c);
   var wantA = String();
   var wantB = String();
   var k = 0u32;
@@ -778,7 +778,7 @@ fn tinyPieces(cctx: &quic.Context) {
     now = now + Duration.fromMillis(1i64);
     k = k + 1u32;
   }
-  pump(&mut c, &mut s, &mut cs, &mut ss, &mut now);
+  pump(&uni c, &uni s, &uni cs, &uni ss, &uni now);
   let ai = ss.at(a);
   let bi = ss.at(b);
   line("the server read each stream's bytes, in order", yesNo(ss.ins[ai].bytes.view() == wantA.view() &&

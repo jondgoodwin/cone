@@ -209,7 +209,7 @@ fn pairTarget() Vec3 { Vec3(0., 1.0, 0.) }
 // The video's camera at time t: a slow push-in, the eye easing a little
 // round and down. 'closeup': at the video's start, but close, framed as the
 // reference's nearest spire is (for the side-by-side)
-fn soloCamera(camera: &mut Camera, t: f32, closeup: bool) {
+fn soloCamera(camera: &uni Camera, t: f32, closeup: bool) {
   let k = ease(t / (f32.from(VIDEO_FRAMES) * VIDEO_STEP));
   var distance = 6.4 - 0.9 * k;
   let azimuth = -0.16 + 0.30 * k;
@@ -268,7 +268,7 @@ fn cstrEquals(a: *u8, b: &Array[u8]) bool {
   *(a + b.len) == 0u8
 }
 
-fn appendCstr(s: &mut String, c: *u8) {
+fn appendCstr(s: &uni String, c: *u8) {
   var i = 0usize;
   while *(c + i) != 0u8 {
     s.appendByte(*(c + i));
@@ -329,7 +329,7 @@ fn printHex(label: &str, h: u32) {
 
 // Draw hornparity.slang's table on 'device' and compare it with the CPU's;
 // true if every quantity is within its bound
-fn gpuParity(device: &mut Device, horn: &Horn) bool {
+fn gpuParity(device: &uni Device, horn: &Horn) bool {
   let target = TextureDescriptor(PARITY_WIDTH, PARITY_HEIGHT, TEXTURE_FORMAT_RGBA8_UNORM,
     TEXTURE_USAGE_RENDER_ATTACHMENT | TEXTURE_USAGE_COPY_SRC);
   var color = device.createTexture(&target);
@@ -436,7 +436,7 @@ fn printPixel(name: &str, p: *u8, w: u32, x: i32, y: i32, bgra: bool) {
   print <- channel(p, w, x, y, 2usize, bgra);
 }
 
-fn pixelOf(viewProjection: Mat4, p: Vec3, w: u32, h: u32, x: &mut i32, y: &mut i32) {
+fn pixelOf(viewProjection: Mat4, p: Vec3, w: u32, h: u32, x: &uni i32, y: &uni i32) {
   let clip = viewProjection * Vec4(p.x, p.y, p.z, 1.);
   *x = i32.from((clip.x / clip.w + 1.) * 0.5 * f32.from(w));
   *y = i32.from((1. - clip.y / clip.w) * 0.5 * f32.from(h));
@@ -447,7 +447,7 @@ fn pixelOf(viewProjection: Mat4, p: Vec3, w: u32, h: u32, x: &mut i32, y: &mut i
 fn checkHorn(name: &str, p: *u8, w: u32, h: u32, bgra: bool, viewProjection: Mat4, model: Mat4, horn: &Horn) bool {
   var hx = 0;
   var hy = 0;
-  pixelOf(viewProjection, model * horn.arc.point(LENGTH * 0.5), w, h, &mut hx, &mut hy);
+  pixelOf(viewProjection, model * horn.arc.point(LENGTH * 0.5), w, h, &uni hx, &uni hy);
   if hx < 0 || hy < 0 || hx >= i32.from(w) || hy >= i32.from(h) {
     print <- "  "; printStr(name); print <- ": off the screen\n";
     return false;
@@ -547,7 +547,7 @@ fn printAdapter(instance: &Instance, adapter: &Adapter) {
 // The meshes into the renderer as a chain of levels, each drawn while the
 // horn is at least so many pixels across: level 0 above 500, 1 above 250,
 // 2 above 120, 3 below
-fn addLevels(renderer: &mut Renderer, device: &mut Device, meshes: &List[mesh.Mesh]) LodChain {
+fn addLevels(renderer: &uni Renderer, device: &uni Device, meshes: &List[mesh.Mesh]) LodChain {
   var chain = LodChain.empty(0.1);
   let minSizes: Array[f32, 4] = [500., 250., 120., 0.];
   var i = 0usize;
@@ -560,13 +560,13 @@ fn addLevels(renderer: &mut Renderer, device: &mut Device, meshes: &List[mesh.Me
 
 // 'count' of the video's frames from 'start', 'step' apart, offscreen,
 // supersampled, into 'folder'; how many were written
-fn drawDump(device: &mut Device, meshes: &List[mesh.Mesh], folder: &String, start: i32, count: i32, step: i32,
+fn drawDump(device: &uni Device, meshes: &List[mesh.Mesh], folder: &String, start: i32, count: i32, step: i32,
   closeup: bool, frequency: f64) i32 {
   var renderer = Renderer.create(device, TEXTURE_FORMAT_RGBA16_FLOAT, TEXTURE_FORMAT_DEPTH32_FLOAT);
   let theSky = sky();
   renderer.setSky(device, &theSky);
   let theLight = light(&theSky);
-  var chain = addLevels(&mut renderer, device, meshes);
+  var chain = addLevels(&uni renderer, device, meshes);
   chain.select(0usize);
   let coat = chitin();
   let chitinM = renderer.addPbrMaterial(device, &coat);
@@ -607,14 +607,14 @@ fn drawDump(device: &mut Device, meshes: &List[mesh.Mesh], folder: &String, star
     let f = start + n * step;
     let t = f32.from(f) * VIDEO_STEP;
     renderer.time = t;
-    soloCamera(&mut camera, t, closeup);
+    soloCamera(&uni camera, t, closeup);
     list.clear();
     list.add(chain.mesh(), chitinM, soloModel(turnAt(t)));
     list.add(ground, groundM, groundModel());
     let began = sdl.GetPerformanceCounter();
     var encoder = device.createCommandEncoder();
-    renderer.render(device, &mut encoder, &post.hdr, &depth, &camera, &theLight, &list);
-    post.apply(&mut encoder, &target);
+    renderer.render(device, &uni encoder, &post.hdr, &depth, &camera, &theLight, &list);
+    post.apply(&uni encoder, &target);
     encoder.copyTextureToBuffer(&target, &readback);
     device.queue.submit(encoder.finish());
     device.endFrame();
@@ -624,7 +624,7 @@ fn drawDump(device: &mut Device, meshes: &List[mesh.Mesh], folder: &String, star
     // Copied out of the mapped buffer first: reading it texel by texel is
     // many times slower (it is not cached)
     libc.memcpy(big, readback.mappedRange(), bigBytes);
-    downsample(big, &mut out[0usize], VIDEO_WIDTH, VIDEO_HEIGHT, SUPERSAMPLE, decode, encode);
+    downsample(big, &uni out[0usize], VIDEO_WIDTH, VIDEO_HEIGHT, SUPERSAMPLE, decode, encode);
     let averaged = sdl.GetPerformanceCounter();
     downMs = downMs + f64.from(averaged - drawn) / frequency * 1000.;
     let shot = Image.fromTexels(out.view(), i32.from(VIDEO_WIDTH), i32.from(VIDEO_HEIGHT), false);
@@ -667,10 +667,10 @@ fn main(argc: i32, argv: **u8) i32 {
       maxFrames = parseCount(*(argv + usize.from(a + 1)));
       a = a + 1;
     } else if cstrEquals(arg, "--screenshot") && a + 1 < argc {
-      appendCstr(&mut screenshot, *(argv + usize.from(a + 1)));
+      appendCstr(&uni screenshot, *(argv + usize.from(a + 1)));
       a = a + 1;
     } else if cstrEquals(arg, "--dump") && a + 1 < argc {
-      appendCstr(&mut dump, *(argv + usize.from(a + 1)));
+      appendCstr(&uni dump, *(argv + usize.from(a + 1)));
       a = a + 1;
     } else if cstrEquals(arg, "--start") && a + 1 < argc {
       start = parseCount(*(argv + usize.from(a + 1)));
@@ -738,8 +738,8 @@ fn main(argc: i32, argv: **u8) i32 {
     }
     printAdapter(&instance, &adapter);
     var device = adapter.requestDevice();
-    let parityOk = gpuParity(&mut device, &horn);
-    let written = drawDump(&mut device, &meshes, &dump, start, count, step, closeup, frequency);
+    let parityOk = gpuParity(&uni device, &horn);
+    let written = drawDump(&uni device, &meshes, &dump, start, count, step, closeup, frequency);
     print <- "Vulkan failures: "; print <- u64.from(failures());
     print <- "; validation messages: "; print <- u64.from(validationMessages()); print <- "\n";
     if written != count || !hashesPinned || !parityOk || failures() != 0u32 || validationMessages() != 0u32 {
@@ -769,26 +769,26 @@ fn main(argc: i32, argv: **u8) i32 {
   }
   printAdapter(&instance, &adapter);
   var device = adapter.requestDevice();
-  let parityOk = gpuParity(&mut device, &horn);
+  let parityOk = gpuParity(&uni device, &horn);
 
   // The renderer and the scene
-  var renderer = Renderer.create(&mut device, TEXTURE_FORMAT_RGBA16_FLOAT, TEXTURE_FORMAT_DEPTH32_FLOAT);
+  var renderer = Renderer.create(&uni device, TEXTURE_FORMAT_RGBA16_FLOAT, TEXTURE_FORMAT_DEPTH32_FLOAT);
   if !renderer.isValid() {
     print <- "The renderer could not be made\n";
     return 1;
   }
   let theSky = sky();
-  renderer.setSky(&mut device, &theSky);
+  renderer.setSky(&uni device, &theSky);
   let theLight = light(&theSky);
-  var chain = addLevels(&mut renderer, &mut device, &meshes);
+  var chain = addLevels(&uni renderer, &uni device, &meshes);
   var coat = chitin();
-  let chitinM = renderer.addPbrMaterial(&mut device, &coat);
+  let chitinM = renderer.addPbrMaterial(&uni device, &coat);
   let phongMaterial = phong();
-  let phongM = renderer.addMaterial(&mut device, &phongMaterial);
+  let phongM = renderer.addMaterial(&uni device, &phongMaterial);
   let plane = groundMesh();
-  let ground = renderer.addMesh(&mut device, &plane);
+  let ground = renderer.addMesh(&uni device, &plane);
   let mud = groundMaterial();
-  let groundM = renderer.addPbrMaterial(&mut device, &mud);
+  let groundM = renderer.addPbrMaterial(&uni device, &mud);
   var camera = Camera.make();
   camera.fov = radians(35.);
   camera.near = 0.3;
@@ -801,7 +801,7 @@ fn main(argc: i32, argv: **u8) i32 {
   // The window
   let size = win.size();
   var swapchain = device.createSwapChain(&surface, u32.from(size.w), u32.from(size.h), TEXTURE_FORMAT_DEPTH32_FLOAT);
-  var post = Post.create(&mut device, swapchain.format, u32.from(size.w), u32.from(size.h));
+  var post = Post.create(&uni device, swapchain.format, u32.from(size.w), u32.from(size.h));
   if !post.isValid() {
     print <- "The post-processing could not be made\n";
     return 1;
@@ -821,7 +821,7 @@ fn main(argc: i32, argv: **u8) i32 {
   var lastTimedFrame = 0;
   while win.running && (maxFrames == 0 || frames < maxFrames) {
     var event = sdl.Event();
-    while win.pollEvent(&mut event) {
+    while win.pollEvent(&uni event) {
       let key = keyDown(&event);
       if key == KEY_F { film = !film; }
       if key == KEY_S { solo = !solo; }
@@ -832,7 +832,7 @@ fn main(argc: i32, argv: **u8) i32 {
     if shooting { drawSolo = true; }
     if coat.film != film {
       coat.film = film;
-      renderer.setPbrMaterial(&mut device, chitinM, &coat);
+      renderer.setPbrMaterial(&uni device, chitinM, &coat);
     }
     if maxFrames > 0 && frames == checkFrame + 8 { win.setSize(size.w * 2 / 3, size.h * 2 / 3); }
     if win.resized {
@@ -840,7 +840,7 @@ fn main(argc: i32, argv: **u8) i32 {
       swapchain.resize(u32.from(s.w), u32.from(s.h));
       win.resized = false;
     }
-    let frame = swapchain.getCurrentTexture(&mut device);
+    let frame = swapchain.getCurrentTexture(&uni device);
     if !frame.ok() {
       sdl.Delay(10u32);
     } else {
@@ -849,13 +849,13 @@ fn main(argc: i32, argv: **u8) i32 {
       let h = frame.texture.height;
       let t = f32.from(frames) * WINDOW_STEP;
       renderer.time = t;
-      post.resize(&mut device, w, h);
+      post.resize(&uni device, w, h);
       let turn = turnAt(t);
       list.clear();
       var chitinModel = modelAt(rightAt, turn);
       let phongModel = modelAt(leftAt, turn);
       if drawSolo {
-        soloCamera(&mut camera, t, false);
+        soloCamera(&uni camera, t, false);
         chitinModel = soloModel(turn);
         chain.selectBySize(camera.projectedSize(chitinModel * boxCentre, boxRadius, f32.from(h)));
         list.add(chain.mesh(), chitinM, chitinModel);
@@ -868,8 +868,8 @@ fn main(argc: i32, argv: **u8) i32 {
       }
 
       var encoder = device.createCommandEncoder();
-      renderer.render(&mut device, &mut encoder, &post.hdr, &frame.depth, &camera, &theLight, &list);
-      post.apply(&mut encoder, &frame.texture);
+      renderer.render(&uni device, &uni encoder, &post.hdr, &frame.depth, &camera, &theLight, &list);
+      post.apply(&uni encoder, &frame.texture);
       let bgra = frame.texture.format == TEXTURE_FORMAT_BGRA8_UNORM_SRGB
         || frame.texture.format == TEXTURE_FORMAT_BGRA8_UNORM;
       let checkNow = frames == checkFrame && !checked;
@@ -877,7 +877,7 @@ fn main(argc: i32, argv: **u8) i32 {
         var readback = device.createBuffer(u64.from(w) * u64.from(h) * 4u64, BUFFER_USAGE_MAP_READ | BUFFER_USAGE_COPY_DST);
         encoder.copyTextureToBuffer(&frame.texture, &readback);
         device.queue.submit(encoder.finish());
-        if !swapchain.present(&mut device) { unshown = unshown + 1; }
+        if !swapchain.present(&uni device) { unshown = unshown + 1; }
         device.waitIdle();
         let p = readback.mappedRange();
         var name = screenshot.clone();
@@ -905,7 +905,7 @@ fn main(argc: i32, argv: **u8) i32 {
         }
       } else {
         device.queue.submit(encoder.finish());
-        if !swapchain.present(&mut device) { unshown = unshown + 1; }
+        if !swapchain.present(&uni device) { unshown = unshown + 1; }
         if frames >= 10 {
           if firstTimed == 0u64 { firstTimed = started; }
           lastTimed = started;
@@ -932,10 +932,10 @@ fn main(argc: i32, argv: **u8) i32 {
     var target = device.createTexture(&targetDesc);
     let depthDesc = TextureDescriptor(w, h, TEXTURE_FORMAT_DEPTH32_FLOAT, TEXTURE_USAGE_RENDER_ATTACHMENT);
     var depth = device.createTexture(&depthDesc);
-    var benchPost = Post.create(&mut device, TEXTURE_FORMAT_RGBA8_UNORM_SRGB, w, h);
+    var benchPost = Post.create(&uni device, TEXTURE_FORMAT_RGBA8_UNORM_SRGB, w, h);
     if !coat.film {
       coat.film = true;
-      renderer.setPbrMaterial(&mut device, chitinM, &coat);
+      renderer.setPbrMaterial(&uni device, chitinM, &coat);
     }
     chain.select(0usize);
     camera.lookAt(pairEye(), pairTarget(), Vec3(0., 1., 0.));
@@ -949,8 +949,8 @@ fn main(argc: i32, argv: **u8) i32 {
       list.add(chain.mesh(), chitinM, modelAt(rightAt, turnAt(t)));
       list.add(chain.mesh(), phongM, modelAt(leftAt, turnAt(t)));
       var encoder = device.createCommandEncoder();
-      renderer.render(&mut device, &mut encoder, &benchPost.hdr, &depth, &camera, &theLight, &list);
-      benchPost.apply(&mut encoder, &target);
+      renderer.render(&uni device, &uni encoder, &benchPost.hdr, &depth, &camera, &theLight, &list);
+      benchPost.apply(&uni encoder, &target);
       device.queue.submit(encoder.finish());
       device.endFrame();
       b = b + 1;
