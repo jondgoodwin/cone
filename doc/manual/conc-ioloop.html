@@ -412,6 +412,28 @@ fn main() {
 		<span class="pre">shutdownRequested()</span> still goes idle, and it is not in the count of pending awaits. Once a
 		shutdown has been asked for, the line <span class="pre">aio</span> writes about pending operations is not written: a
 		program that ends this way has chosen to end.</p>
+	<p><b>Waiting for the work in flight.</b> A server may never go idle (a repeating timer, an accept loop), and idle
+		says nothing about the work it counts for itself, such as its connections. An <span class="pre">actors.InFlight</span>
+		is that count, with a cancel group over the work:</p>
+	<ul>
+		<li><span class="pre">let jobs = actors.InFlight.make()</span>. Copies are handles on the same count.</li>
+		<li><span class="pre">jobs.begin()</span> returns an <span class="pre">actors.Ticket</span>: one job in flight until
+			the ticket is dropped. Begin it in the sender and move it with the message
+			(<span class="pre">conn.open(sock, jobs.begin())</span>), so that the job is counted before the actor takes it.</li>
+		<li><span class="pre">jobs.waitForShutdown()</span>, for <span class="pre">main</span> or a plain thread, blocks
+			until the program is asked to end and then until no job is in flight, however long that is.
+			<span class="pre">jobs.waitForShutdownFor(grace)</span> waits at most <span class="pre">grace</span> after the
+			request. If jobs remain, it cancels the group (<span class="pre">Cause.Shutdown</span>), gives them a further
+			second at most, and returns <span class="pre">false</span>. A job that can be cut looks at
+			<span class="pre">ticket.group()</span> (<span class="pre">isCancelled</span>, an I/O limit within it).</li>
+		<li><span class="pre">jobs.count()</span> is the number in flight, and <span class="pre">jobs.group()</span> the group.</li>
+	</ul>
+	<p>The request itself cancels nothing: each source of new work stops when its owner hears
+		<span class="pre">shutdownRequested()</span>, as above, and what has begun goes on.</p>
+	<p><b>Ending at once.</b> <span class="pre">process.exit(code)</span> ends the program with that exit code, from
+		anywhere. What <span class="pre">print</span> and <span class="pre">eprint</span> were given is written first. Nothing
+		else of the program runs: no finalizer and no <span class="pre">finalAll</span>. Returning from
+		<span class="pre">main</span> is the way that lets work finish.</p>
 	<p>Here the kitchen has a repeating timer and a request in flight when it is asked to end. It stops its timer, answers
 		the request, and then has nothing left to do:</p>
 <pre>
