@@ -99,7 +99,7 @@ fn hopOf(path: &String) u64 {
 }
 
 // Bytes given as decimal numbers separated by commas
-fn putBytes(out: &mut String, spec: &str) {
+fn putBytes(out: &uni String, spec: &str) {
   let b = spec as &Array[u8];
   var n = 0u32;
   var i = 0usize;
@@ -135,9 +135,9 @@ actor Backend {
   pub async fn start(self, ports: Sender[u16]) {
     let r = await aio.listen(SocketAddr.localhost(0u16));
     var res = r;
-    match &mut res {
-      case var &mut Ok(ok) {ls <-> *ok;}
-      case let &mut Err(e) {printStr("listen failed\n"); libc.exit(1i32);}
+    match &uni res {
+      case var &uni Ok(ok) {ls <-> *ok;}
+      case let &uni Err(e) {printStr("listen failed\n"); libc.exit(1i32);}
     }
     var p = 0u16;
     match await ls.localAddr() {
@@ -294,7 +294,7 @@ actor H2Conn {
   async fn serveH2(self) u32 {
     var out = String();
     // SETTINGS: length 6, type 4, flags 0, stream 0; id 3, value 0x7FFFFFFF
-    putBytes(&mut out, "0,0,6,4,0,0,0,0,0,0,3,127,255,255,255");
+    putBytes(&uni out, "0,0,6,4,0,0,0,0,0,0,3,127,255,255,255");
     let w0 = await sock.writeIn(chainOf(&out), IoLimits.none());
     match w0 {
       case let Ok(n) {}
@@ -327,7 +327,7 @@ actor H2Conn {
         let ty = *buf[pos + 3usize];
         let fl = *buf[pos + 4usize];
         if ty == 4u8 && (fl & 1u8) == 0u8 {
-          putBytes(&mut ack, "0,0,0,4,1,0,0,0,0");
+          putBytes(&uni ack, "0,0,0,4,1,0,0,0,0");
         }
         if ty == 1u8 {
           mine = mine + 1u64;
@@ -405,10 +405,10 @@ actor Fetcher {
   }
 }
 
-fn takeS(rx: &mut Receiver[String]) String {rx.recvTimeout(Duration.fromSeconds(20i64)) || String.from("(timeout)")}
+fn takeS(rx: &uni Receiver[String]) String {rx.recvTimeout(Duration.fromSeconds(20i64)) || String.from("(timeout)")}
 
 // How many of n answers, within 20 seconds in all, are Cancelled
-fn cancelledWithin(rx: &mut Receiver[String], n: u32) u32 {
+fn cancelledWithin(rx: &uni Receiver[String], n: u32) u32 {
   let limit = Instant.now() + Duration.fromSeconds(20i64);
   var got = 0u32;
   var cancelled = 0u32;
@@ -496,10 +496,10 @@ fn redirects() {
   cfg.maxOrigins = 3u32;
   let f = Fetcher(clientToBackend(cfg));
   f.get(urlAt("127.0.0.2", "/h0"), otx.clone());
-  expectStr(takeS(&mut orx).view(), "err failed", "redirects: a chain longer than maxRedirects ends Failed, once");
+  expectStr(takeS(&uni orx).view(), "err failed", "redirects: a chain longer than maxRedirects ends Failed, once");
   expectUInt(served.load(), 11u64, "redirects: the first request and ten redirects were made, no more");
   f.get(urlAt("127.0.0.150", "/h100"), otx.clone());
-  expectStr(takeS(&mut orx).view(), "err failed", "redirects: a second chain to other hosts: the same");
+  expectStr(takeS(&uni orx).view(), "err failed", "redirects: a second chain to other hosts: the same");
   expectUInt(served.load(), 22u64, "redirects: eleven requests more");
   waitFor(&accepts, 22u64);
   settle();
@@ -539,7 +539,7 @@ fn streams() {
   expectUInt(maxHeaders.load(), 8u64, "streams: eight streams on each (maxStreamsPerConnection), not 2^31 - 1 or sixty");
   expectUInt(headers.load(), 24u64, "streams: 24 requests sent in all; the other 36 wait");
   f.dropClient();
-  let cancelled = cancelledWithin(&mut orx, 60u32);
+  let cancelled = cancelledWithin(&uni orx, 60u32);
   expectUInt(u64.from(cancelled), 60u64, "streams: each of the sixty fetches answered Cancelled once");
   expect(gone(), "streams: the client and its connections are gone");
   expectUInt(openWithin(0u64), 0u64, "streams: every connection closed at the server");
@@ -558,7 +558,7 @@ fn bodies() {
     resetCounts();
     let f = Fetcher(HttpClient.make(httpclient.Config.make(), 65536usize));
     f.get(urlAt("127.0.0.1", path), otx.clone());
-    expectStr(takeS(&mut orx).view(), "err failed", "bodies: past the 64 KiB limit the fetch is Failed, once");
+    expectStr(takeS(&uni orx).view(), "err failed", "bodies: past the 64 KiB limit the fetch is Failed, once");
     waitFor(&writeFailed, 1u64);
     settle();
     expect(sent.load() < 200000u64, "bodies: the server's sending stopped near the limit, not at 4 GiB or the end of its stream");
@@ -571,7 +571,7 @@ fn bodies() {
   resetCounts();
   let t = Fetcher(HttpClient.make(httpclient.Config.make(), 65536usize));
   t.getWithin(urlAt("127.0.0.1", "/trickle"), 600i64, otx.clone());
-  expectStr(takeS(&mut orx).view(), "err timedout", "bodies: a body that trickles ends at the caller's deadline, TimedOut");
+  expectStr(takeS(&uni orx).view(), "err timedout", "bodies: a body that trickles ends at the caller's deadline, TimedOut");
   waitFor(&writeFailed, 1u64);
   expectUInt(writeFailed.load(), 1u64, "bodies: ...and the client closed the connection");
   t.dropClient();
@@ -612,7 +612,7 @@ fn closing() {
   expectUInt(served.load(), 12u64, "closing: four held, four redirected and then held, the rest waiting");
   expect(liveClientActors() == 1u64 && liveClientConnActors() == 8u64, "closing: a client actor and eight connection actors alive");
   f.dropClient();
-  let cancelled = cancelledWithin(&mut orx, 40u32);
+  let cancelled = cancelledWithin(&uni orx, 40u32);
   expectUInt(u64.from(cancelled), 40u64, "closing: all forty fetches (in flight, waiting, redirecting) Cancelled once");
   expect(gone(), "closing: no client actor and no connection actor left");
   hold.store(0u64);
