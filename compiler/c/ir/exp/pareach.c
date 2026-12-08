@@ -2236,7 +2236,7 @@ int parallelReduceIs(FnCallNode *node) {
 void parallelReduceNameRes(NameResState *pstate, FnCallNode **nodep) {
     FnCallNode *node = *nodep;
     // A view already refused (a range's, below) is not reported again
-    if (node->objfn->tag == ErrorTag) {
+    if (inodeIsError(node->objfn)) {
         *((INode**)nodep) = newErrorNode((INode*)node);
         return;
     }
