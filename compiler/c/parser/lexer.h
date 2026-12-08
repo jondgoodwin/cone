@@ -267,7 +267,8 @@ enum TokenTypes {
     HashDebugToken, // '#debug': whether this is a debug build, a fact
     HashDefinedToken, // '#defined("NAME")': whether a '-D' named it, a fact
     HashDefineToken, // '#define("NAME")': the integer a '-D' gave it, 0 where none did, a fact
-    HashEachToken, // '#each': repeats a block once per item of a constant list
+    HashEmbedToken, // '#embed("path")': a file's bytes, read as the program is compiled
+    HashEachToken, //'#each': repeats a block once per item of a constant list
     HashFieldsToken, // '#fields': the list of a type parameter's field descriptions, in '#each #f in #fields(T)'
     HashSizeToken, // '#size(T)': the byte size of a type, once its layout settles
     HashAlignToken, // '#align(T)': the byte alignment of a type, once its layout settles

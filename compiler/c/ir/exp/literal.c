@@ -6,6 +6,7 @@
 */
 
 #include "../ir.h"
+#include "../../shared/utf8.h"
 
 #include <inttypes.h>
 #include <ctype.h>
@@ -804,6 +805,11 @@ void slitPrint(SLitNode *lit) {
 void slitTypeCheck(TypeCheckState *pstate, SLitNode *node) {
     if (node->vtype != unknownType && node->vtype != NULL && itypeGetTypeDcl(node->vtype)->tag == ArrayTag)
         return;
+    // An '#embed' is the file's bytes until a '&str' is wanted of it (slitCoerce)
+    if (node->flags & FlagEmbed) {
+        node->vtype = (INode*)newRefNodeFull(ArrayRefTag, (INode*)node, borrowRef, newPermUseNode(immPerm), (INode*)u8Type);
+        return;
+    }
     // 'str' is named, as a written '&str' names it, so that a generic given
     // this type as an argument (inferred from a literal) copies a name, not
     // the struct
@@ -821,8 +827,8 @@ void slitAsArray(SLitNode *node) {
 
 // Is this a string literal still typed as the '&imm str' it is?
 static int slitIsText(INode *node) {
-    return node->tag == StringLitTag && ((SLitNode*)node)->vtype != unknownType
-        && itypeGetTypeDcl(((SLitNode*)node)->vtype)->tag == RefTag;
+    return node->tag == StringLitTag && !(node->flags & FlagEmbed) && ((SLitNode*)node)->vtype != unknownType
+        &&itypeGetTypeDcl(((SLitNode*)node)->vtype)->tag == RefTag;
 }
 
 // Is this type a byte array exactly as long as the literal's text?
@@ -852,11 +858,23 @@ static FnDclNode *slitFromLiteralFn(INode *totypedcl) {
     return (FnDclNode*)found;
 }
 
+// Is this an '#embed' wanted as a '&str', a borrow that writes nothing?
+static int slitEmbedAsStr(INode *node, INode *totypedcl) {
+    if (node->tag != StringLitTag || !(node->flags & FlagEmbed) || totypedcl->tag != RefTag)
+        return 0;
+    RefNode *ref = (RefNode*)totypedcl;
+    return itypeGetTypeDcl(ref->region) == borrowRef && itypeGetTypeDcl(ref->vtexp) == (INode*)strTypeDcl
+        && isTypeNode(ref->perm) && ref->perm != unknownType && !permIsLock(ref->perm)
+        && !(permGetFlags(ref->perm) & MayWrite);
+}
+
 // Would a string literal be taken where this type is wanted, beyond the
 // '&str' it is (and the '&Array[u8]' that converts from it)? A byte array of its
 // length, filled by it; an owner of 'str', which it is copied into; or a type
 // that declares 'fromLiteral', which makes its value from it.
 int slitMatches(INode *node, INode *totypedcl) {
+    if (slitEmbedAsStr(node, totypedcl))
+        return 1;
     if (!slitIsText(node))
         return 0;
     return slitFitsArray((SLitNode*)node, totypedcl) || slitIsStrOwner(totypedcl)
@@ -880,6 +898,17 @@ static void slitCStrCheck(SLitNode *lit, INode *totypedcl) {
 // needs the 'new'. Returns 1 when *nodep now has the wanted type, 0 when the
 // literal is not wanted as either (nothing changed, nothing reported).
 int slitCoerce(INode **nodep, INode *totypedcl) {
+    if (slitEmbedAsStr(*nodep, totypedcl)) {
+        SLitNode *embed = (SLitNode*)*nodep;
+        size_t bad = utf8BadOffset(embed->strlit, embed->strlen);
+        if (bad < embed->strlen)
+            errorMsgNode((INode*)embed, ErrorEmbedUtf8,
+                "This '#embed' is wanted as a &str, and the file is not UTF-8: the byte at offset %u begins no character. Take it as a &Array[u8].",
+                (unsigned)bad);
+        embed->flags &= ~FlagEmbed;
+        slitTypeCheck(NULL, embed);
+        return 1;
+    }
     if (!slitIsText(*nodep))
         return 0;
     SLitNode *lit = (SLitNode*)*nodep;

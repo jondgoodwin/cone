@@ -30,6 +30,15 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <sys/types.h>
+#include <sys/stat.h>
+#ifdef _WIN32
+#include <direct.h>
+#define embedCwd _getcwd
+#else
+#include <unistd.h>
+#define embedCwd getcwd
+#endif
 
 // The options the facts are read from, set once by parseInit. The target
 // triple is filled in by generation's setup, which runs before any source is
@@ -1858,5 +1867,200 @@ INode *parseHashEachArg(ParseState *parse) {
     INode *out = NULL;
     parseHashFields(parse, NULL, loop, var, NULL, NULL, NULL, &out);
     return out;
+}
+
+// '#embed("path")': a file's raw bytes, put in the program as it is compiled.
+// The node is a string literal flagged FlagEmbed, which slitTypeCheck types as
+// the bytes ('&Array[u8]') and slitCoerce makes a '&str' where one is wanted.
+
+// Each file read, and where the path that named it is written. 'quoted' is what
+// a generated include file writes there instead: the file's full path, since the
+// include file is compiled from another folder
+typedef struct EmbedRead {
+    char *path;
+    char *from;
+    char *to;
+    char *quoted;
+} EmbedRead;
+
+static EmbedRead *embedReads = NULL;
+static uint32_t embedCount = 0, embedAvail = 0;
+
+static int embedIsAbsolute(char *path) {
+    return path[0] == '/' || path[0] == '\\' || (path[0] && path[1] == ':');
+}
+
+// The folder of a file, as a full path ending in '/'
+static char *embedFolder(char *file) {
+    if (!embedIsAbsolute(file)) {
+        char cwd[4096];
+        if (embedCwd(cwd, sizeof(cwd)) != NULL) {
+            size_t len = strlen(cwd) + strlen(file) + 2;
+            char *joined = memAllocStr(NULL, len);
+            snprintf(joined, len, "%s/%s", cwd, file);
+            file = joined;
+        }
+    }
+    file = fileCanonicalPath(file);
+    return memAllocStr(file, fileFolder(file));
+}
+
+// The folder a file in 'folder' may embed from: that of the nearest 'congo.toml'
+// at or above it, else its own
+static char *embedPackageRoot(char *folder) {
+    size_t len = strlen(folder);
+    char *probe = memAllocStr(NULL, len + sizeof("congo.toml"));
+    while (len > 0) {
+        memcpy(probe, folder, len);
+        strcpy(probe + len, "congo.toml");
+        FILE *manifest = fopen(probe, "rb");
+        if (manifest) {
+            fclose(manifest);
+            return memAllocStr(folder, len);
+        }
+        --len;
+        while (len > 0 && folder[len - 1] != '/')
+            --len;
+    }
+    return folder;
+}
+
+// A regular file's bytes, with a NUL after them, or NULL
+static char *embedLoad(char *path, uint32_t *size) {
+    struct stat info;
+    if (stat(path, &info) != 0 || (info.st_mode & S_IFMT) != S_IFREG || info.st_size > 0x7fffffff)
+        return NULL;
+    FILE *file = fopen(path, "rb");
+    if (file == NULL)
+        return NULL;
+    size_t len = (size_t)info.st_size;
+    char *bytes = memAllocStr(NULL, len);
+    size_t got = fread(bytes, 1, len, file);
+    fclose(file);
+    if (got != len)
+        return NULL;
+    bytes[len] = '\0';
+    *size = (uint32_t)len;
+    return bytes;
+}
+
+static void embedRecord(char *path, char *from, char *to) {
+    if (embedCount == embedAvail) {
+        embedAvail = embedAvail ? embedAvail * 2 : 16;
+        EmbedRead *grown = (EmbedRead*)memAllocBlk(embedAvail * sizeof(EmbedRead));
+        if (embedCount)
+            memcpy(grown, embedReads, embedCount * sizeof(EmbedRead));
+        embedReads = grown;
+    }
+    char *quoted = memAllocStr(NULL, strlen(path) * 2 + 2);
+    char *q = quoted;
+    *q++ = '"';
+    for (char *p = path; *p; ++p) {
+        if (*p == '"' || *p == '\\')
+            *q++ = '\\';
+        *q++ = *p;
+    }
+    *q++ = '"';
+    *q = '\0';
+    EmbedRead *read = &embedReads[embedCount++];
+    read->path = path;
+    read->from = from;
+    read->to = to;
+    read->quoted = quoted;
+}
+
+INode *parseMetaEmbed(void) {
+    // Made while the lexer is on '#embed', which the diagnostics about it name
+    SLitNode *lit = newSLitNode("", 0);
+    lit->flags |= FlagEmbed;
+    lexNextToken();
+    if (!lexIsToken(LParenToken)) {
+        errorMsgNode((INode*)lit, ErrorEmbedForm, "'#embed' is written '#embed(\"path\")'.");
+        return (INode*)lit;
+    }
+    lexNextToken();
+    if (!lexIsToken(StringLitToken) || lex->strlen == 0 || strlen(lex->val.strlit) != lex->strlen) {
+        errorMsgNode((INode*)lit, ErrorEmbedForm, "The path of an '#embed' is a string literal, written out: the file is read as the program is compiled.");
+        while (!lexIsToken(RParenToken) && !lexIsToken(SemiToken) && !lexIsToken(EofToken))
+            lexNextToken();
+        if (lexIsToken(RParenToken))
+            lexNextToken();
+        return (INode*)lit;
+    }
+    char *path = lex->val.strlit;
+    char *from = lex->tokp;
+    char *to = lex->srcp;
+    // A generated include file names its package's files in full (parseEmbedIn)
+    int generated = (lex->flags & LexLineMarks) != 0;
+    char *declaring = lex->path ? lex->path : lex->url;
+    lexNextToken();
+    if (!lexIsToken(RParenToken)) {
+        errorMsgLex(ErrorEmbedForm, "An '#embed' is closed by a ')' after its path.");
+        return (INode*)lit;
+    }
+    lexNextToken();
+
+    char *full = path;
+    if (!(generated && embedIsAbsolute(path))) {
+        if (embedIsAbsolute(path)) {
+            errorMsgNode((INode*)lit, ErrorEmbedPath, "An '#embed' path is relative to the source file that writes it, and '%s' is absolute.", path);
+            return (INode*)lit;
+        }
+        char *folder = embedFolder(declaring ? declaring : "x");
+        char *root = embedPackageRoot(folder);
+        size_t len = strlen(folder) + strlen(path) + 1;
+        full = memAllocStr(NULL, len);
+        snprintf(full, len, "%s%s", folder, path);
+        full = fileCanonicalPath(full);
+        if (strncmp(full, root, strlen(root)) != 0) {
+            errorMsgNode((INode*)lit, ErrorEmbedPath, "'%s' leads out of the package: an '#embed' reads a file within the package's folder.", path);
+            return (INode*)lit;
+        }
+    }
+    uint32_t size = 0;
+    char *bytes = embedLoad(full, &size);
+    if (bytes == NULL) {
+        errorMsgNode((INode*)lit, ErrorEmbedFile, "'#embed' cannot read the file '%s'.", path);
+        return (INode*)lit;
+    }
+    lit->strlit = bytes;
+    lit->strlen = size;
+    embedRecord(full, from, to);
+    return (INode*)lit;
+}
+
+char *parseEmbedIn(char *start, char *end, char **from, char **to) {
+    EmbedRead *first = NULL;
+    for (uint32_t i = 0; i < embedCount; ++i) {
+        EmbedRead *read = &embedReads[i];
+        if (read->from >= start && read->to <= end && (first == NULL || read->from < first->from))
+            first = read;
+    }
+    if (first == NULL)
+        return NULL;
+    *from = first->from;
+    *to = first->to;
+    return first->quoted;
+}
+
+void parseEmbedList(ConeOptions *opt) {
+    char *listpath = fileMakePath(opt->output, opt->srcname, "embeds");
+    if (embedCount == 0) {
+        remove(listpath);
+        return;
+    }
+    FILE *list = fopen(listpath, "wb");
+    if (list == NULL) {
+        errorMsg(ErrorEmbedFile, "The list of the files '#embed' read cannot be written to %s.", listpath);
+        return;
+    }
+    for (uint32_t i = 0; i < embedCount; ++i) {
+        uint32_t j = 0;
+        while (j < i && strcmp(embedReads[j].path, embedReads[i].path) != 0)
+            ++j;
+        if (j == i)
+            fprintf(list, "%s\n", embedReads[i].path);
+    }
+    fclose(list);
 }
 

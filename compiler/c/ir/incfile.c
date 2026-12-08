@@ -40,6 +40,7 @@
 #include "incfile.h"
 #include "shapeinfer.h"
 #include "../shared/fileio.h"
+#include "../parser/parser.h"
 
 #include <string.h>
 #include <stdio.h>
@@ -110,6 +111,15 @@ static void incBufAnchor(IncBuf *buf, size_t at, size_t len, Lexer *lexer, char 
 // the source's bytes end to end
 static void incBufPutSrc(IncBuf *buf, Lexer *lexer, char *src, size_t n) {
     char *end = src + n;
+    // An '#embed' path is written in full: the include file is read from its own folder
+    char *from, *to;
+    char *full = parseEmbedIn(src, end, &from, &to);
+    if (full) {
+        incBufPutSrc(buf, lexer, src, from - src);
+        incBufPutn(buf, full, strlen(full));
+        incBufPutSrc(buf, lexer, to, end - to);
+        return;
+    }
     char *start = src;
     for (char *p = src; p + 1 < end; ++p) {
         if (p[0] == '\r' && p[1] == '\n') {

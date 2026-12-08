@@ -841,6 +841,11 @@ enum ErrorCode {
     ErrorUnioncMember = 1651,  // A member of a 'unionc', a C-style union, that is not plain: a reference, slice, enum, vector, a type that moves or has a 'final', or one of no size
     ErrorUnioncUse = 1652,     // A 'unionc', a C-style union, used as what records no member: built other than from one member named, 'is' or 'match', or taken apart by a field list
 
+    ErrorEmbedForm = 1660,     // An '#embed' not written '#embed("path")': no '(', a path that is not a string literal (or is empty or holds a NUL), or no ')'
+    ErrorEmbedPath = 1661,     // An '#embed' path that is absolute, or leads out of its package: the folder of the nearest congo.toml at or above the declaring file, or the declaring file's own folder where there is none
+    ErrorEmbedFile = 1662,     // An '#embed' of a file that is missing, is no regular file or cannot be read
+    ErrorEmbedUtf8 = 1663,     // An '#embed' wanted as a '&str' whose bytes are not UTF-8: names the offset of the first byte that is not
+
     // Warnings
     WarnCode = 3000,
     WarnName = 3001,        // Unnecessary name

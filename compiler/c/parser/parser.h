@@ -438,6 +438,13 @@ void parseMetaStray(ParseState *parse);
 INode *parseMetaLayout(ParseState *parse);
 // '#os', '#arch', '#debug', '#defined' or '#define' met outside a '#if' condition: reported and passed
 void parseMetaFactStray(void);
+// '#embed("path")': the file's bytes as a literal, with the lexer on the word
+INode *parseMetaEmbed(void);
+// The first '#embed' path literal written within source text [start, end): its
+// span, and what a generated include file writes in its place; NULL where none
+char *parseEmbedIn(char *start, char *end, char **from, char **to);
+// Write '<name>.embeds' in the output folder, the files '#embed' read, or remove it
+void parseEmbedList(struct ConeOptions *opt);
 
 // parsemeta.c: '#each' and the meta variables, in a function body. '#each #x in list { body }'
 // reads its body again for each item of the list with '#x' bound to it, each pass a block of its

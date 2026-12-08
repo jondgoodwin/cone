@@ -73,3 +73,24 @@ uint32_t utf8GetCode(const char *src) {
 int utf8IsLetter(const char* srcp) {
     return utf8IsMultibyte(srcp) || isalpha((unsigned char)*srcp);
 }
+
+size_t utf8BadOffset(const char *text, size_t len) {
+    const unsigned char *s = (const unsigned char *)text;
+    size_t i = 0;
+    while (i < len) {
+        unsigned char c = s[i];
+        size_t n = c < 0x80 ? 1 : c >= 0xC2 && c <= 0xDF ? 2 : c >= 0xE0 && c <= 0xEF ? 3 : c >= 0xF0 && c <= 0xF4 ? 4 : 0;
+        if (n == 0 || n > len - i)
+            return i;
+        for (size_t k = 1; k < n; ++k) {
+            if ((s[i + k] & 0xC0) != 0x80)
+                return i;
+        }
+        // No longer spelling than needed, no surrogate, nothing past U+10FFFF
+        if ((c == 0xE0 && s[i + 1] < 0xA0) || (c == 0xED && s[i + 1] > 0x9F)
+            || (c == 0xF0 && s[i + 1] < 0x90) || (c == 0xF4 && s[i + 1] > 0x8F))
+            return i;
+        i += n;
+    }
+    return len;
+}

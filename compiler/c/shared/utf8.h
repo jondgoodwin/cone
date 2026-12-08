@@ -9,6 +9,11 @@
 #define utf8_h
 
 #include <stdint.h>
+#include <stddef.h>
+
+// The offset of the first byte of text that begins no well-formed UTF-8
+// character, or len where the whole of it is UTF-8
+size_t utf8BadOffset(const char *text, size_t len);
 
 // How many bytes the character at src occupies: the length its lead byte
 // declares, but only when that many continuation bytes actually follow.

@@ -208,6 +208,7 @@ enum NodeTags {
 // *****************
 
 // VarDclTag, FnDclTag and MacroDclTag flags
+#define FlagEmbed     0x0001        // SLit: an '#embed', a file's bytes ('&Array[u8]') until a '&str' is wanted
 #define FlagMethFld   0x0001        // FnDcl, VarDcl, MacroDcl: Method or field (vs. static)
 // 'extern': defined elsewhere, so no body or value here. The parser's word,
 // read once by dclInfoJoin into DclExternal; the name is the module's to spell.

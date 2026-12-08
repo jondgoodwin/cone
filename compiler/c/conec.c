@@ -299,6 +299,8 @@ int main(int argc, char **argv) {
             }
             if (errors == 0) {
                 genpgm(&gen, pgmnode);
+                if (!coneopt.check)
+                    parseEmbedList(&coneopt);
                 genClose(&gen);
                 if (incpath)
                     writeIncludeFile(&coneopt, pgmnode, desc, incpath, inctext, inclen);
