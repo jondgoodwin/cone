@@ -832,7 +832,14 @@ actor H3ConnActor is ExchangeHost {
       if ended {break;}
       var held = self.takeConn();
       match &mut held {
-        case let &mut Some(a) {a.handleTimeout(Instant.now());}
+        case let &mut Some(a) {
+          let now = Instant.now();
+          a.handleTimeout(now);
+          match &mut hx {
+            case let &mut Some(h) {h.expire(a, selfactor, now);}
+            else {}
+          }
+        }
         else {}
       }
       self.putConn(held);
@@ -997,6 +1004,20 @@ actor H3ConnActor is ExchangeHost {
       else {}
     }
     self.putConn(held);
+    match &hx {
+      case let &Some(h) {
+        match h.nextDeadline() {
+          case let Some(d) {
+            match wake {
+              case let Some(t) {if d < t {wake = Some[Instant](d);}}
+              else {wake = Some[Instant](d);}
+            }
+          }
+          else {}
+        }
+      }
+      else {}
+    }
     match wake {
       case let Some(t) {tm.set(t);}
       else {tm.clear();}
@@ -1070,6 +1091,21 @@ actor H3ConnActor is ExchangeHost {
         }
       }
       else {}
+    }
+    self.putConn(held);
+    selfactor.drive();
+  }
+
+  pub async fn xBodyDrain(self, stream: u32, rid: u64, rp: actors.ReplyOf[bool]) {
+    var held = self.takeConn();
+    match &mut held {
+      case let &mut Some(a) {
+        match &mut hx {
+          case let &mut Some(h) {h.xBodyDrain(a, selfactor, stream, rid, rp);}
+          else {rp.answer(false);}
+        }
+      }
+      else {rp.answer(false);}
     }
     self.putConn(held);
     selfactor.drive();
