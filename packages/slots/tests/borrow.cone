@@ -34,14 +34,14 @@ fn xAt(t: &SlotTable[Pt], i: u32) i64 {
 }
 
 // Writes x through borrowMut(s): true if there was a value to write
-fn setX(t: &mut SlotTable[Pt], s: Slot, x: i64) bool {
+fn setX(t: &uni SlotTable[Pt], s: Slot, x: i64) bool {
   match t.borrowMut(s) {
     case let Some(e) {e.x = x; true}
     else {false}
   }
 }
 
-fn setXAt(t: &mut SlotTable[Pt], i: u32, x: i64) bool {
+fn setXAt(t: &uni SlotTable[Pt], i: u32, x: i64) bool {
   match t.borrowMutAt(i) {
     case let Some(e) {e.x = x; true}
     else {false}
@@ -55,10 +55,10 @@ fn live() {
   expectInt(xOf(&t, a), 1i64, "borrow reaches a live value");
   expectInt(xOf(&t, b), 3i64, "and another");
   expectInt(xAt(&t, 1u32), 3i64, "borrowAt reaches it by cell number");
-  expect(setX(&mut t, a, 10i64), "borrowMut of a live value is Some");
+  expect(setX(&uni t, a, 10i64), "borrowMut of a live value is Some");
   expectInt(xOf(&t, a), 10i64, "the write is in the table");
   expectInt(t.borrow(a).unwrap().x, 10i64, "where get finds it");
-  expect(setXAt(&mut t, 1u32, 30i64), "borrowMutAt of a live cell is Some");
+  expect(setXAt(&uni t, 1u32, 30i64), "borrowMutAt of a live cell is Some");
   expectInt(xOf(&t, b), 30i64, "the write is b's");
   expectInt(xOf(&t, a), 10i64, "and a's is untouched");
   match t.borrow(a) {
@@ -72,13 +72,13 @@ fn removed() {
   let a = t.add(Pt(1i64, 2i64));
   t.remove(a);
   expectInt(xOf(&t, a), -1i64, "borrow of a removed value: None");
-  expect(!setX(&mut t, a, 5i64), "borrowMut of it: None");
+  expect(!setX(&uni t, a, 5i64), "borrowMut of it: None");
   expectInt(xAt(&t, 0u32), -1i64, "borrowAt of the freed cell: None");
-  expect(!setXAt(&mut t, 0u32, 5i64), "borrowMutAt of it: None");
+  expect(!setXAt(&uni t, 0u32, 5i64), "borrowMutAt of it: None");
   expectInt(xOf(&t, Slot.none()), -1i64, "borrow of none: None");
   expectInt(xOf(&t, Slot(900u32, 1u32)), -1i64, "borrow past the table: None");
   expectInt(xAt(&t, 900u32), -1i64, "borrowAt past the table: None");
-  expect(!setXAt(&mut t, 900u32, 5i64), "borrowMutAt past the table: None");
+  expect(!setXAt(&uni t, 900u32, 5i64), "borrowMutAt past the table: None");
 }
 
 fn reused() {
@@ -88,10 +88,10 @@ fn reused() {
   let b = t.add(Pt(5i64, 6i64));
   expectUInt(u64.from(b.index), 0u64, "the freed cell is the next used");
   expectInt(xOf(&t, a), -1i64, "borrow of the old Slot of a reused cell: None");
-  expect(!setX(&mut t, a, 7i64), "borrowMut of it: None, and nothing written");
+  expect(!setX(&uni t, a, 7i64), "borrowMut of it: None, and nothing written");
   expectInt(xOf(&t, b), 5i64, "the new Slot reaches the new value");
   expectInt(xAt(&t, 0u32), 5i64, "by cell number, whoever lives there");
-  expect(setX(&mut t, b, 8i64), "borrowMut of the new Slot: Some");
+  expect(setX(&uni t, b, 8i64), "borrowMut of the new Slot: Some");
   expectInt(xAt(&t, 0u32), 8i64, "and its write is the new value's");
   match t.take(b) {
     case let Some(v) {expectInt(v.x, 8i64, "take moves out what was written");}
@@ -101,7 +101,7 @@ fn reused() {
 }
 
 fn aliases() {
-  // A '&mut' borrow is an alias loan: two may be held at once, of one value,
+  // A '&uni' borrow is an alias loan: two may be held at once, of one value,
   // and each sees what the other writes
   var t = SlotTable[Pt](4usize);
   let a = t.add(Pt(1i64, 2i64));

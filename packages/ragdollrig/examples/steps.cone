@@ -77,7 +77,7 @@ fn capsuleMesh(r: f32, hh: f32) Mesh {
 fn placed(pos: Vec3, rot: Quat, size: Vec3) Mat4 { Mat4.fromTrs(pos, rot, size) }
 
 // The ragdoll's shapes drawn at the body transforms 'ps' and 'qs' (by link), one colour
-fn drawFigure(list: &mut DrawList, rig: &Ragdoll, spec: &RigSpec, meshes: &List[MeshHandle], ps: &List[Vec3], qs: &List[Quat], mat: MaterialHandle,
+fn drawFigure(list: &uni DrawList, rig: &Ragdoll, spec: &RigSpec, meshes: &List[MeshHandle], ps: &List[Vec3], qs: &List[Quat], mat: MaterialHandle,
     cube: MeshHandle) {
   var k = 0usize;
   while k < rig.links.len() {
@@ -91,10 +91,10 @@ fn drawFigure(list: &mut DrawList, rig: &Ragdoll, spec: &RigSpec, meshes: &List[
   }
 }
 
-fn shoot(device: &mut Device, renderer: &mut Renderer, list: &DrawList, camera: &Camera, sun: &Light, color: &Texture, depth: &Texture,
-    readback: &mut Buffer, prefix: &str, suffix: &str, ok: &mut bool) {
+fn shoot(device: &uni Device, renderer: &uni Renderer, list: &DrawList, camera: &Camera, sun: &Light, color: &Texture, depth: &Texture,
+    readback: &uni Buffer, prefix: &str, suffix: &str, ok: &uni bool) {
   var encoder = device.createCommandEncoder();
-  renderer.render(device, &mut encoder, color, depth, camera, sun, list);
+  renderer.render(device, &uni encoder, color, depth, camera, sun, list);
   encoder.copyTextureToBuffer(color, readback);
   device.queue.submit(encoder.finish());
   device.endFrame();
@@ -132,7 +132,7 @@ struct Strip {
   endUp: f32;      // the trunk's up axis' y in the last pose
 }
 
-fn makeStrip(rig: &Ragdoll, skel: &Skeleton, clips: &GetUpClips, gu: &mut GetUp) Strip {
+fn makeStrip(rig: &Ragdoll, skel: &Skeleton, clips: &GetUpClips, gu: &uni GetUp) Strip {
   let times = [0.f, 0.3, 0.9, 1.5, 2.0, 2.5, 3.0, 3.4];
   var ps = List[List[Vec3]]();
   var qs = List[List[Quat]]();
@@ -143,19 +143,19 @@ fn makeStrip(rig: &Ragdoll, skel: &Skeleton, clips: &GetUpClips, gu: &mut GetUp)
     let pose = gu.pose(clips);
     var p = List[Vec3]();
     var q = List[Quat]();
-    rig.bodyTargets(skel, &pose, gu.placement, &mut p, &mut q);
+    rig.bodyTargets(skel, &pose, gu.placement, &uni p, &uni q);
     ps.push(p);
     qs.push(q);
     last = pose;
     g = g + 1usize;
   }
   var models = List[Transform3]();
-  skel.modelTransforms(&last, &mut models);
+  skel.modelTransforms(&last, &uni models);
   Strip(ps, qs, (*models[PELVIS]).translation.y, (gu.placement.rot * ((*models[PELVIS]).rotation * Vec3(0., 1., 0.))).y)
 }
 
 // The strip drawn as exposures slid along x so that they stand in a row from x0 in steps of dx, relative to 'fromX'
-fn drawStrip(list: &mut DrawList, strip: &Strip, from: Vec3, z0: f32, dz: f32, rig: &Ragdoll, spec: &RigSpec, meshes: &List[MeshHandle],
+fn drawStrip(list: &uni DrawList, strip: &Strip, from: Vec3, z0: f32, dz: f32, rig: &Ragdoll, spec: &RigSpec, meshes: &List[MeshHandle],
     ramp: &List[MaterialHandle], cube: MeshHandle) {
   var g = 0usize;
   while g < strip.ps.len() {
@@ -174,7 +174,7 @@ fn main() i32 {
   let skel = humanoid(1.75);
   let spec = humanoidSpec(&skel, 1.75, 70.);
   var world = World.make();
-  tuneWorld(&mut world);
+  tuneWorld(&uni world);
   let floorShape = world.addShape(Shape.single(Prim.box(Vec3(12., 0.5, 4.))));
   world.createBody(BodyDef.staticAt(floorShape, Vec3(2., -0.5, 0.)));
   let landing = world.addShape(Shape.single(Prim.box(Vec3(1.6, 0.8, 4.))));
@@ -190,9 +190,9 @@ fn main() i32 {
   let rest = skel.restPose();
   let facing = Quat.angleAxis(-1.5707964, Vec3(0., 1., 0.));
   let start = Rigid(Vec3(-0.35, 1.6, 0.), facing);
-  var rig = Ragdoll.make(&mut world, &skel, &spec, start, 1u32);
+  var rig = Ragdoll.make(&uni world, &skel, &spec, start, 1u32);
   rig.blend = 0.;
-  rig.poseToBodiesMoving(&mut world, &skel, &rest, Rigid(start.pos - Vec3(0.04, 0., 0.), facing), &rest, start, 1. / 60., Vec3(0., 0., 0.));
+  rig.poseToBodiesMoving(&uni world, &skel, &rest, Rigid(start.pos - Vec3(0.04, 0., 0.), facing), &rest, start, 1. / 60., Vec3(0., 0., 0.));
 
   // ---- Simulate, keeping the body transforms at chosen moments
   var shotP = List[List[Vec3]]();
@@ -217,7 +217,7 @@ fn main() i32 {
       shotQ.push(qs);
       si = si + 1usize;
     }
-    stepRagdoll(&mut rig, &mut world, 1. / 60.);
+    stepRagdoll(&uni rig, &uni world, 1. / 60.);
     if settledAt < 0 && rig.settled { settledAt = i; }
     i = i + 1;
   }
@@ -239,10 +239,10 @@ fn main() i32 {
   // ---- The get-up
   let clips = getUpClips(&skel, &spec);
   var gu = beginGetUp(&rig, &world, &skel, &rest, 0., 0.3);
-  let strip1 = makeStrip(&rig, &skel, &clips, &mut gu);
+  let strip1 = makeStrip(&rig, &skel, &clips, &uni gu);
   // a get-up from lying on the back, the clip alone (the ragdoll came to rest face down)
   var gu2 = GetUp(LIE_FACE_UP, 0, rest.clone(), Rigid.identity(), 0., 0.);
-  let strip2 = makeStrip(&rig, &skel, &clips, &mut gu2);
+  let strip2 = makeStrip(&rig, &skel, &clips, &uni gu2);
   // standing at the end: the pelvis at its standing height above the floor, the torso upright
   print <- "get-up ends with the pelvis at "; print <- strip1.endY; print <- " m and the trunk "; print <- strip1.endUp; print <- " upright\n";
   if (strip1.endY - 0.53 * 1.75).abs() > 0.03 || strip1.endUp < 0.99 || (strip2.endY - 0.53 * 1.75).abs() > 0.03 || strip2.endUp < 0.99 {
@@ -266,31 +266,31 @@ fn main() i32 {
   let depthDesc = TextureDescriptor(W, H, TEXTURE_FORMAT_DEPTH32_FLOAT, TEXTURE_USAGE_RENDER_ATTACHMENT);
   var depth = device.createTexture(&depthDesc);
   var readback = device.createBuffer(u64.from(W) * u64.from(H) * 4u64, BUFFER_USAGE_MAP_READ | BUFFER_USAGE_COPY_DST);
-  var renderer = Renderer.create(&mut device, TEXTURE_FORMAT_RGBA8_UNORM, TEXTURE_FORMAT_DEPTH32_FLOAT);
+  var renderer = Renderer.create(&uni device, TEXTURE_FORMAT_RGBA8_UNORM, TEXTURE_FORMAT_DEPTH32_FLOAT);
   if !renderer.isValid() { print <- "FAIL: no renderer\n"; return 1i32; }
 
-  let cube = renderer.addMesh(&mut device, &Mesh.cube(0.5));
+  let cube = renderer.addMesh(&uni device, &Mesh.cube(0.5));
   var meshes = List[MeshHandle]();
   var kk = 0usize;
   while kk < rig.links.len() {
     let bs = spec.bones[rig.links[kk].bone];
     if bs.shape == SHAPE_CAPSULE {
       // the capsule is along the body's local y already
-      meshes.push(renderer.addMesh(&mut device, &capsuleMesh(bs.radius, bs.halfLen)));
+      meshes.push(renderer.addMesh(&uni device, &capsuleMesh(bs.radius, bs.halfLen)));
     } else if bs.shape == SHAPE_SPHERE {
-      meshes.push(renderer.addMesh(&mut device, &Mesh.sphere(bs.radius, 20)));
+      meshes.push(renderer.addMesh(&uni device, &Mesh.sphere(bs.radius, 20)));
     } else {
       meshes.push(cube);
     }
     kk = kk + 1usize;
   }
-  let stoneColor = renderer.addMaterial(&mut device, &Material.plain(Color(0.55, 0.52, 0.48, 1.)));
-  let floorColor = renderer.addMaterial(&mut device, &Material.plain(Color(0.30, 0.42, 0.30, 1.)));
+  let stoneColor = renderer.addMaterial(&uni device, &Material.plain(Color(0.55, 0.52, 0.48, 1.)));
+  let floorColor = renderer.addMaterial(&uni device, &Material.plain(Color(0.30, 0.42, 0.30, 1.)));
   var ramp = List[MaterialHandle]();
   var ci = 0;
   while ci < 8 {
     let t = f32.from(ci) / 7.;
-    ramp.push(renderer.addMaterial(&mut device, &Material.plain(Color(0.85 - 0.65 * t, 0.30 + 0.4 * t, 0.20 + 0.7 * t, 1.))));
+    ramp.push(renderer.addMaterial(&uni device, &Material.plain(Color(0.85 - 0.65 * t, 0.30 + 0.4 * t, 0.20 + 0.7 * t, 1.))));
     ci = ci + 1;
   }
   let sun = Light.directional(Vec3(0.35, -0.7, -0.6).normalize(), Color.gray(1.8), Color.gray(0.45));
@@ -307,7 +307,7 @@ fn main() i32 {
   }
   var s2 = 0usize;
   while s2 < shotP.len() {
-    drawFigure(&mut list, &rig, &spec, &meshes, &shotP[s2], &shotQ[s2], *ramp[s2], cube);
+    drawFigure(&uni list, &rig, &spec, &meshes, &shotP[s2], &shotQ[s2], *ramp[s2], cube);
     s2 = s2 + 1usize;
   }
   var camera = Camera.make();
@@ -319,18 +319,18 @@ fn main() i32 {
     var j = 0usize;
     while *(prefixEnv + j) != 0u8 { prefix.appendByte(*(prefixEnv + j)); j = j + 1usize; }
   }
-  shoot(&mut device, &mut renderer, &list, &camera, &sun, &color, &depth, &mut readback, prefix.view(), "fall", &mut ok);
+  shoot(&uni device, &uni renderer, &list, &camera, &sun, &color, &depth, &uni readback, prefix.view(), "fall", &uni ok);
 
   // frame 2: the get-up, as a filmstrip along x
   var list2 = DrawList();
   list2.add(cube, floorColor, placed(Vec3(0., -0.5, 0.), Quat.identity(), Vec3(24., 1., 8.)));
-  drawStrip(&mut list2, &strip1, gu.placement.pos, -3.6, 1.0, &rig, &spec, &meshes, &ramp, cube);
+  drawStrip(&uni list2, &strip1, gu.placement.pos, -3.6, 1.0, &rig, &spec, &meshes, &ramp, cube);
   camera.lookAt(Vec3(8.5, 1.0, 0.), Vec3(0., 0.8, 0.), Vec3(0., 1., 0.));
-  shoot(&mut device, &mut renderer, &list2, &camera, &sun, &color, &depth, &mut readback, prefix.view(), if gu.clip == 0 { "getup-ragdoll-up" } else { "getup-ragdoll-down" }, &mut ok);
+  shoot(&uni device, &uni renderer, &list2, &camera, &sun, &color, &depth, &uni readback, prefix.view(), if gu.clip == 0 { "getup-ragdoll-up" } else { "getup-ragdoll-down" }, &uni ok);
   var list3 = DrawList();
   list3.add(cube, floorColor, placed(Vec3(0., -0.5, 0.), Quat.identity(), Vec3(24., 1., 8.)));
-  drawStrip(&mut list3, &strip2, Vec3(0., 0., 0.), -3.6, 1.0, &rig, &spec, &meshes, &ramp, cube);
-  shoot(&mut device, &mut renderer, &list3, &camera, &sun, &color, &depth, &mut readback, prefix.view(), "getup-clip-up", &mut ok);
+  drawStrip(&uni list3, &strip2, Vec3(0., 0., 0.), -3.6, 1.0, &rig, &spec, &meshes, &ramp, cube);
+  shoot(&uni device, &uni renderer, &list3, &camera, &sun, &color, &depth, &uni readback, prefix.view(), "getup-clip-up", &uni ok);
 
   if failures() != 0u32 { print <- "FAIL: a Vulkan call failed\n"; ok = false; }
   if validationMessages() != 0u32 { print <- "FAIL: validation messages\n"; ok = false; }

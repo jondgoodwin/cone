@@ -61,7 +61,7 @@ fn describe(e: NetEvent) String {
 }
 
 // The next event as text, or "none" if none comes within ms
-fn next(rx: &mut Receiver[NetEvent], ms: i64) String {
+fn next(rx: &uni Receiver[NetEvent], ms: i64) String {
   match rx.recvTimeout(Duration.fromMillis(ms)) {
     case let Some(e) { return describe(e); }
     case is None[NetEvent] {}
@@ -71,7 +71,7 @@ fn next(rx: &mut Receiver[NetEvent], ms: i64) String {
 
 fn bytes(s: &str) Bytes {
   var b = List[u8]();
-  putBytes(&mut b, s);
+  putBytes(&uni b, s);
   copyPacket(b.view()).freeze()
 }
 
@@ -152,37 +152,37 @@ fn main() i32 {
     let pair, pairEvA, pairEvB = pairInProcess(1u32, 7u32);
     pumpNetEvents(pairEvA, txA);
     var g = steps(pairEvB, 1u32, txB.clone());
-    expectStr(next(&mut rxB, 1000i64).view(), "J7", "a control event is the first step");
+    expectStr(next(&uni rxB, 1000i64).view(), "J7", "a control event is the first step");
     var i = 1usize;
     while i <= 300usize {
       pair.a.sendReliable(bytes(numbered("m", i).view()));
       i = i + 1usize;
     }
     actors.waitQuiet();
-    expectStr(next(&mut rxB, 200i64).view(), "none", "nothing arrives without a step");
+    expectStr(next(&uni rxB, 200i64).view(), "none", "nothing arrives without a step");
     g = steps(g, 4u32, txB.clone());
     var inOrder = true;
     i = 1usize;
     while i <= 4usize {
-      if next(&mut rxB, 1000i64).view() != numbered("M7:m", i).view() { inOrder = false; }
+      if next(&uni rxB, 1000i64).view() != numbered("M7:m", i).view() { inOrder = false; }
       i = i + 1usize;
     }
     expect(inOrder, "four steps bring the first four, in order");
-    expectStr(next(&mut rxB, 200i64).view(), "none", "and nothing more without a step");
+    expectStr(next(&uni rxB, 200i64).view(), "none", "and nothing more without a step");
     g = steps(g, 252u32, txB.clone());
     inOrder = true;
     i = 5usize;
     while i <= 256usize {
-      if next(&mut rxB, 1000i64).view() != numbered("M7:m", i).view() { inOrder = false; }
+      if next(&uni rxB, 1000i64).view() != numbered("M7:m", i).view() { inOrder = false; }
       i = i + 1usize;
     }
     expect(inOrder, "the 256 that waited arrive in order, no more");
     g = steps(g, 1u32, txB.clone());
-    expectStr(next(&mut rxB, 1000i64).view(), "L7:overflow", "then the connection ended Overflow, after them");
-    expectStr(next(&mut rxA, 1000i64).view(), "J1", "the other end joined");
-    expectStr(next(&mut rxA, 1000i64).view(), "L1:remote", "and was told it ended");
+    expectStr(next(&uni rxB, 1000i64).view(), "L7:overflow", "then the connection ended Overflow, after them");
+    expectStr(next(&uni rxA, 1000i64).view(), "J1", "the other end joined");
+    expectStr(next(&uni rxA, 1000i64).view(), "L1:remote", "and was told it ended");
     g = steps(g, 1u32, txB.clone());
-    expectStr(next(&mut rxB, 200i64).view(), "none", "nothing after Left: the stream ends");
+    expectStr(next(&uni rxB, 200i64).view(), "none", "nothing after Left: the stream ends");
   }
 
   // (b) latest-wins with no step outstanding: 1000 values, one is delivered
@@ -196,17 +196,17 @@ fn main() i32 {
     let pair, pairEvA, pairEvB = pairInProcess(1u32, 7u32);
     pumpNetEvents(pairEvA, txA);
     var g = steps(pairEvB, 1u32, txB.clone());
-    expectStr(next(&mut rxB, 1000i64).view(), "J7", "joined");
+    expectStr(next(&uni rxB, 1000i64).view(), "J7", "joined");
     pair.a.sendLatest(5u16, bytes("v0"));
     g = steps(g, 1u32, txB.clone());
-    expectStr(next(&mut rxB, 1000i64).view(), "U7:5:v0", "the first step brings the first value");
+    expectStr(next(&uni rxB, 1000i64).view(), "U7:5:v0", "the first step brings the first value");
     var i = 1usize;
     while i <= 1000usize {
       pair.a.sendLatest(5u16, bytes(numbered("v", i).view()));
       i = i + 1usize;
     }
     actors.waitQuiet();
-    expectStr(next(&mut rxB, 200i64).view(), "none", "none arrives while there is no step");
+    expectStr(next(&uni rxB, 200i64).view(), "none", "none arrives while there is no step");
     var txP: Sender[ConnectionStats];
     var rxP: Receiver[ConnectionStats];
     txP, rxP = Channel[ConnectionStats].make();
@@ -218,8 +218,8 @@ fn main() i32 {
     }
     expectUInt(stale, 999u64, "999 of the 1000 were replaced in the slot, and counted");
     g = steps(g, 1u32, txB.clone());
-    expectStr(next(&mut rxB, 1000i64).view(), "U7:5:v1000", "a step comes: exactly the newest arrives");
-    expectStr(next(&mut rxB, 200i64).view(), "none", "and no other");
+    expectStr(next(&uni rxB, 1000i64).view(), "U7:5:v1000", "a step comes: exactly the newest arrives");
+    expectStr(next(&uni rxB, 200i64).view(), "none", "and no other");
     pair.a.close();         // so the pump of a's stream ends
   }
 
@@ -234,21 +234,21 @@ fn main() i32 {
     let pair, pairEvA, pairEvB = pairInProcess(1u32, 7u32);
     pumpNetEvents(pairEvA, txA);
     var g = steps(pairEvB, 1u32, txB.clone());
-    expectStr(next(&mut rxB, 1000i64).view(), "J7", "joined");
+    expectStr(next(&uni rxB, 1000i64).view(), "J7", "joined");
     pair.a.sendReliable(bytes("one"));
     g = steps(g, 1u32, txB.clone());
-    expectStr(next(&mut rxB, 1000i64).view(), "M7:one", "the stepped message arrives");
+    expectStr(next(&uni rxB, 1000i64).view(), "M7:one", "the stepped message arrives");
     pair.a.sendReliable(bytes("two"));
     pair.a.sendReliable(bytes("three"));
     pair.a.close();
     actors.waitQuiet();
-    expectStr(next(&mut rxB, 200i64).view(), "none", "two messages wait, and the Left behind them");
+    expectStr(next(&uni rxB, 200i64).view(), "none", "two messages wait, and the Left behind them");
     g = steps(g, 3u32, txB.clone());
-    expectStr(next(&mut rxB, 1000i64).view(), "M7:two", "the waiting arrive in order");
-    expectStr(next(&mut rxB, 1000i64).view(), "M7:three", "all of them");
-    expectStr(next(&mut rxB, 1000i64).view(), "L7:remote", "and Left follows them");
+    expectStr(next(&uni rxB, 1000i64).view(), "M7:two", "the waiting arrive in order");
+    expectStr(next(&uni rxB, 1000i64).view(), "M7:three", "all of them");
+    expectStr(next(&uni rxB, 1000i64).view(), "L7:remote", "and Left follows them");
     g = steps(g, 1u32, txB.clone());
-    expectStr(next(&mut rxB, 200i64).view(), "none", "and then the stream ends");
+    expectStr(next(&uni rxB, 200i64).view(), "none", "and then the stream ends");
   }
 
   // (d) control events take their turn, one a step
@@ -262,22 +262,22 @@ fn main() i32 {
     let pair, pairEvA, pairEvB = pairInProcess(1u32, 7u32);
     pumpNetEvents(pairEvA, txA);
     var g = steps(pairEvB, 1u32, txB.clone());
-    expectStr(next(&mut rxB, 1000i64).view(), "J7", "Joined is the first step");
+    expectStr(next(&uni rxB, 1000i64).view(), "J7", "Joined is the first step");
     pair.b.sendReliable(bytes("x"));
     pair.b.sendReliable(filledTooLarge());
     actors.waitQuiet();
     pair.a.sendReliable(bytes("held"));
     actors.waitQuiet();
-    expectStr(next(&mut rxB, 200i64).view(), "none", "nothing arrives without a step");
+    expectStr(next(&uni rxB, 200i64).view(), "none", "nothing arrives without a step");
     g = steps(g, 1u32, txB.clone());
-    expectStr(next(&mut rxB, 1000i64).view(), "R7", "Refused is the next step");
-    expectStr(next(&mut rxB, 200i64).view(), "none", "the message waits for its own step");
+    expectStr(next(&uni rxB, 1000i64).view(), "R7", "Refused is the next step");
+    expectStr(next(&uni rxB, 200i64).view(), "none", "the message waits for its own step");
     pair.a.close();
     actors.waitQuiet();
     g = steps(g, 1u32, txB.clone());
-    expectStr(next(&mut rxB, 1000i64).view(), "M7:held", "the message is the step after it");
+    expectStr(next(&uni rxB, 1000i64).view(), "M7:held", "the message is the step after it");
     g = steps(g, 1u32, txB.clone());
-    expectStr(next(&mut rxB, 1000i64).view(), "L7:remote", "and Left waits behind the message");
+    expectStr(next(&uni rxB, 1000i64).view(), "L7:remote", "and Left waits behind the message");
   }
   {
     var txA: Sender[NetEvent];
@@ -289,10 +289,10 @@ fn main() i32 {
     let pair, pairEvA, pairEvB = pairInProcess(1u32, 7u32);
     pumpNetEvents(pairEvA, txA);
     var g = steps(pairEvB, 1u32, txB.clone());
-    expectStr(next(&mut rxB, 1000i64).view(), "J7", "Joined is the first step");
+    expectStr(next(&uni rxB, 1000i64).view(), "J7", "Joined is the first step");
     pair.a.close();
     g = steps(g, 1u32, txB.clone());
-    expectStr(next(&mut rxB, 1000i64).view(), "L7:remote", "Left is the next, with nothing before it");
+    expectStr(next(&uni rxB, 1000i64).view(), "L7:remote", "Left is the next, with nothing before it");
   }
 
   // (e) one endpoint, two clients: the one stream carries both
@@ -398,11 +398,11 @@ fn main() i32 {
     pumpNetEvents(pairEvA, txA);
     {
       var g = steps(pairEvB, 1u32, txB.clone());
-      expectStr(next(&mut rxB, 1000i64).view(), "J7", "joined");
+      expectStr(next(&uni rxB, 1000i64).view(), "J7", "joined");
     }
-    expectStr(next(&mut rxA, 1000i64).view(), "J1", "the other end joined");
-    expectStr(next(&mut rxA, 1000i64).view(), "L1:remote", "and hears the other end closed, once the stream is dropped");
-    expectStr(next(&mut rxA, 300i64).view(), "none", "and hears nothing more");
+    expectStr(next(&uni rxA, 1000i64).view(), "J1", "the other end joined");
+    expectStr(next(&uni rxA, 1000i64).view(), "L1:remote", "and hears the other end closed, once the stream is dropped");
+    expectStr(next(&uni rxA, 300i64).view(), "none", "and hears nothing more");
   }
 
   // (g) the server's stream hears Joined, then Left when its endpoint shuts down with a
@@ -419,13 +419,13 @@ fn main() i32 {
     TextWalker().run(serverEv, txT);
     let client, clientEv = mustConnect(SocketAddr.localhost(server.port), cfg);
     pumpNetEvents(clientEv, txC);
-    expectStr(nextText(&mut rxT, 3000i64).view(), "J1", "the server's stream heard the client join");
-    expectStr(next(&mut rxC, 3000i64).view(), "J1", "and the client joined");
+    expectStr(nextText(&uni rxT, 3000i64).view(), "J1", "the server's stream heard the client join");
+    expectStr(next(&uni rxC, 3000i64).view(), "J1", "and the client joined");
     server.endpoint.shutdown();
-    expectStr(nextText(&mut rxT, 3000i64).view(), "L1:local", "the shutdown ends the connection first");
-    expectStr(nextText(&mut rxT, 3000i64).view(), "END", "and then the stream ends");
+    expectStr(nextText(&uni rxT, 3000i64).view(), "L1:local", "the shutdown ends the connection first");
+    expectStr(nextText(&uni rxT, 3000i64).view(), "END", "and then the stream ends");
     server.endpoint.shutdown();
-    expectStr(nextText(&mut rxT, 300i64).view(), "none", "a second shutdown sends no other");
+    expectStr(nextText(&uni rxT, 300i64).view(), "none", "a second shutdown sends no other");
     client.endpoint.shutdown();
   }
 
@@ -440,7 +440,7 @@ fn main() i32 {
     let pair, pairEvA, pairEvB = pairInProcess(1u32, 7u32);
     pumpNetEvents(pairEvA, txA);
     pumpNetEvents(pairEvB, txB);
-    expectStr(next(&mut rxB, 1000i64).view(), "J7", "joined");
+    expectStr(next(&uni rxB, 1000i64).view(), "J7", "joined");
     var i = 1usize;
     while i <= 25usize {
       pair.a.sendReliable(bytes(numbered("e", i).view()));
@@ -449,7 +449,7 @@ fn main() i32 {
     var inOrder = true;
     i = 1usize;
     while i <= 25usize {
-      if next(&mut rxB, 1000i64).view() != numbered("M7:e", i).view() { inOrder = false; }
+      if next(&uni rxB, 1000i64).view() != numbered("M7:e", i).view() { inOrder = false; }
       i = i + 1usize;
     }
     expect(inOrder, "25 events arrive in the order they were sent");
@@ -467,7 +467,7 @@ fn main() i32 {
     let pair, pairEvA, pairEvB = pairInProcess(1u32, 7u32);
     pumpNetEvents(pairEvA, txA);
     pumpNetEvents(pairEvB, txB);
-    expectStr(next(&mut rxB, 1000i64).view(), "J7", "joined");
+    expectStr(next(&uni rxB, 1000i64).view(), "J7", "joined");
     var inOrder = true;
     var seen = 0usize;
     var sent = 0usize;
@@ -481,19 +481,19 @@ fn main() i32 {
       k = 0usize;
       while k < 100usize {
         seen = seen + 1usize;
-        if next(&mut rxB, 2000i64).view() != numbered("M7:n", seen).view() { inOrder = false; }
+        if next(&uni rxB, 2000i64).view() != numbered("M7:n", seen).view() { inOrder = false; }
         k = k + 1usize;
       }
     }
     expect(inOrder, "all 1000 arrive, in order");
-    expectStr(next(&mut rxB, 200i64).view(), "none", "and no more");
+    expectStr(next(&uni rxB, 200i64).view(), "none", "and no more");
     pair.a.close();         // so the pumps end
   }
   done()
 }
 
 // The next text, or "none" if none comes within ms
-fn nextText(rx: &mut Receiver[String], ms: i64) String {
+fn nextText(rx: &uni Receiver[String], ms: i64) String {
   match rx.recvTimeout(Duration.fromMillis(ms)) {
     case let Some(s) { return s; }
     case is None[String] {}

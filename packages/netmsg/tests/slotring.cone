@@ -36,7 +36,7 @@ fn describe(e: NetEvent) String {
   s
 }
 
-fn next(rx: &mut Receiver[NetEvent], ms: i64) String {
+fn next(rx: &uni Receiver[NetEvent], ms: i64) String {
   match rx.recvTimeout(Duration.fromMillis(ms)) {
     case let Some(e) { return describe(e); }
     case is None[NetEvent] {}
@@ -46,7 +46,7 @@ fn next(rx: &mut Receiver[NetEvent], ms: i64) String {
 
 fn bytes(s: &str) Bytes {
   var b = List[u8]();
-  putBytes(&mut b, s);
+  putBytes(&uni b, s);
   copyPacket(b.view()).freeze()
 }
 
@@ -90,7 +90,7 @@ actor Prober {
 }
 
 // A pair whose b end is walked by hand: b's stream (a step has taken the Joined)
-fn start(txA: Sender[NetEvent], txB: Sender[NetEvent], rxB: &mut Receiver[NetEvent]) (ConnectionPair, NetEventGen) {
+fn start(txA: Sender[NetEvent], txB: Sender[NetEvent], rxB: &uni Receiver[NetEvent]) (ConnectionPair, NetEventGen) {
   let pair, pairEvA, pairEvB = pairInProcess(1u32, 7u32);
   pumpNetEvents(pairEvA, txA);
   let g = steps(pairEvB, 1u32, txB);
@@ -109,29 +109,29 @@ fn main() i32 {
     txB, rxB = Channel[NetEvent].make();
     var pair: ConnectionPair;
     var g: NetEventGen;
-    pair, g = start(txA, txB.clone(), &mut rxB);
+    pair, g = start(txA, txB.clone(), &uni rxB);
     pair.a.sendLatest(99u16, bytes("first"));
     g = steps(g, 1u32, txB.clone());
-    expectStr(next(&mut rxB, 1000i64).view(), "U7:99:first", "the first value goes to the step");
+    expectStr(next(&uni rxB, 1000i64).view(), "U7:99:first", "the first value goes to the step");
     pair.a.sendLatest(20u16, bytes("a1"));
     pair.a.sendLatest(10u16, bytes("b1"));
     pair.a.sendLatest(20u16, bytes("a2"));
     pair.a.sendLatest(30u16, bytes("c1"));
     pair.a.sendLatest(10u16, bytes("b2"));
     actors.waitQuiet();
-    expectStr(next(&mut rxB, 200i64).view(), "none", "nothing goes without a step");
+    expectStr(next(&uni rxB, 200i64).view(), "none", "nothing goes without a step");
     g = steps(g, 1u32, txB.clone());
-    expectStr(next(&mut rxB, 1000i64).view(), "U7:20:a2", "the stream that began waiting first goes first, with its newest value");
+    expectStr(next(&uni rxB, 1000i64).view(), "U7:20:a2", "the stream that began waiting first goes first, with its newest value");
     g = steps(g, 1u32, txB.clone());
-    expectStr(next(&mut rxB, 1000i64).view(), "U7:10:b2", "then the second, newest value");
+    expectStr(next(&uni rxB, 1000i64).view(), "U7:10:b2", "then the second, newest value");
     // Stream 20 sends again while 30 and the rest of the ring wait: it goes behind 30
     pair.a.sendLatest(20u16, bytes("a3"));
     actors.waitQuiet();
     g = steps(g, 1u32, txB.clone());
-    expectStr(next(&mut rxB, 1000i64).view(), "U7:30:c1", "a stream's later value goes behind those already waiting");
+    expectStr(next(&uni rxB, 1000i64).view(), "U7:30:c1", "a stream's later value goes behind those already waiting");
     g = steps(g, 1u32, txB.clone());
-    expectStr(next(&mut rxB, 1000i64).view(), "U7:20:a3", "and then it goes");
-    expectStr(next(&mut rxB, 200i64).view(), "none", "nothing is left");
+    expectStr(next(&uni rxB, 1000i64).view(), "U7:20:a3", "and then it goes");
+    expectStr(next(&uni rxB, 200i64).view(), "none", "nothing is left");
     var txP: Sender[ConnectionStats];
     var rxP: Receiver[ConnectionStats];
     txP, rxP = Channel[ConnectionStats].make();
@@ -154,7 +154,7 @@ fn main() i32 {
     txB, rxB = Channel[NetEvent].make();
     var pair: ConnectionPair;
     var g: NetEventGen;
-    pair, g = start(txA, txB.clone(), &mut rxB);
+    pair, g = start(txA, txB.clone(), &uni rxB);
     var low = 0u32;
     var high = 0u32;
     var inTurn = true;
@@ -170,7 +170,7 @@ fn main() i32 {
       }
       actors.waitQuiet();
       g = steps(g, 1u32, txB.clone());
-      let got = next(&mut rxB, 1000i64);
+      let got = next(&uni rxB, 1000i64);
       if got.view() == "U7:5:x" { low = low + 1u32; }
       else if got.view() == "U7:6:y" { high = high + 1u32; }
       else { inTurn = false; }
@@ -191,7 +191,7 @@ fn main() i32 {
     txB, rxB = Channel[NetEvent].make();
     var pair: ConnectionPair;
     var g: NetEventGen;
-    pair, g = start(txA, txB.clone(), &mut rxB);
+    pair, g = start(txA, txB.clone(), &uni rxB);
     var s = 0u16;
     while s < 66u16 {
       pair.a.sendLatest(200u16 + 66u16 - s, bytes("v"));
@@ -216,11 +216,11 @@ fn main() i32 {
       var w = String.from("U7:");
       w.appendUInt(u64.from(266u16 - k));
       w.append(":v");
-      if next(&mut rxB, 1000i64).view() != w.view() { ordered = false; }
+      if next(&uni rxB, 1000i64).view() != w.view() { ordered = false; }
       k = k + 1u16;
     }
     expect(ordered, "the 64 went in the order they began waiting");
-    expectStr(next(&mut rxB, 200i64).view(), "none", "and the refused streams never come");
+    expectStr(next(&uni rxB, 200i64).view(), "none", "and the refused streams never come");
   }
   done()
 }

@@ -28,7 +28,7 @@ import iocore use *;
 import diag;
 import path use Path;
 
-fn waitFor(lp: &mut Loop, out: &mut List[Completion], n: usize) {
+fn waitFor(lp: &uni Loop, out: &uni List[Completion], n: usize) {
   let limit = Instant.now() + Duration.fromSeconds(5i64);
   while out.len() < n && Instant.now() < limit {
     lp.poll(limit, out);
@@ -106,7 +106,7 @@ fn reader(r: Reader) u64 {
     i = i + 1u32;
   }
   while lp.inFlight() > 0u64 {
-    lp.poll(forever(), &mut out);
+    lp.poll(forever(), &uni out);
   }
   lp.counters().handedOff
 }
@@ -121,7 +121,7 @@ fn main() i32 {
         var b = IoBuf(64usize);
         b.append("abcdefghij");
         lp.submit(Op.WriteAt(r, 0u64, b), Target.Here(0u64));
-        waitFor(&mut lp, &mut out, 1usize);
+        waitFor(&uni lp, &uni out, 1usize);
         out.clear();
         lp.close(r);
       }
@@ -141,7 +141,7 @@ fn main() i32 {
       }
       let before = lp.counters().handedOff;
       while lp.counters().handedOff - before < 10u64 {
-        lp.poll(forever(), &mut out);
+        lp.poll(forever(), &uni out);
       }
       expectUInt(u64.from(out.len()), 0u64, "nothing answered here");
       {
@@ -164,7 +164,7 @@ fn main() i32 {
         lp.after(Instant.now(), Target.Chan(100u64 + k, tx.clone()));
         k = k + 1u64;
       }
-      lp.poll(Instant.now() + Duration.fromMillis(5i64), &mut out);
+      lp.poll(Instant.now() + Duration.fromMillis(5i64), &uni out);
       expect(lp.counters().held - before >= 2u64, "two held back: the channel holds one");
       var sum = 0u64;
       var n = 0u64;
@@ -175,12 +175,12 @@ fn main() i32 {
             n = n + 1u64;
             sum = sum + s.token;
           }
-          case is None[Completion] {lp.poll(Instant.now() + Duration.fromMillis(2i64), &mut out);}
+          case is None[Completion] {lp.poll(Instant.now() + Duration.fromMillis(2i64), &uni out);}
         }
       }
       expectUInt(n, 3u64, "all three came through, one at a time");
       expectUInt(sum, 303u64, "each once");
-      lp.poll(Instant.now() + Duration.fromMillis(5i64), &mut out);
+      lp.poll(Instant.now() + Duration.fromMillis(5i64), &uni out);
       expect(match rx.tryRecv() {case is None[Completion] {true} else {false}}, "and no more");
 
       // The receiver gone
@@ -191,7 +191,7 @@ fn main() i32 {
       lp.submit(statOp("targets.tmp", Lane.general(), IoBuf(64usize)), Target.Chan(7u64, tx.clone()));
       let limit2 = Instant.now() + Duration.fromSeconds(5i64);
       while lp.inFlight() > 0u64 && Instant.now() < limit2 {
-        lp.poll(limit2, &mut out);
+        lp.poll(limit2, &uni out);
       }
       expectUInt(lp.counters().handedDropped - dropped, 1u64, "a channel whose receiver went: the answer dropped");
       expectUInt(stats().lent, 0u64, "its buffer home");
@@ -207,7 +207,7 @@ fn main() i32 {
       var served = false;
       let limit = Instant.now() + Duration.fromSeconds(5i64);
       while !served && Instant.now() < limit {
-        lp.poll(limit, &mut out);
+        lp.poll(limit, &uni out);
         match crx.tryRecv() {
           case var Some(s) {
             var reply: OneshotSender[Completion];
@@ -226,7 +226,7 @@ fn main() i32 {
       // The answer is delivered by this thread's poll: the caller waits
       // for it, so poll until it is handed off, then join
       while lp.counters().handedOff == handed && Instant.now() < limit {
-        lp.poll(limit, &mut out);
+        lp.poll(limit, &uni out);
       }
       expectStr(t.join().view(), "cdefghij", "the caller had its answer: the file from byte 2");
 
@@ -238,7 +238,7 @@ fn main() i32 {
       }
       let dropped = lp.counters().handedDropped;
       lp.after(Instant.now(), Target.Once(2u64, otx));
-      lp.poll(Instant.now() + Duration.fromMillis(5i64), &mut out);
+      lp.poll(Instant.now() + Duration.fromMillis(5i64), &uni out);
       expectUInt(lp.counters().handedDropped - dropped, 1u64, "a one-shot whose receiver went: dropped");
       expectUInt(u64.from(out.len()), 0u64, "and nothing here");
     }
@@ -252,14 +252,14 @@ fn main() i32 {
       expect(!board.isReady(0u32) && !board.isFree(0u32), "slot 0 armed, not ready");
       expect(board.isFree(1u32), "slot 1 free");
       var got = List[Completion]();
-      expect(!board.take(0u32, &mut got), "nothing to take yet");
+      expect(!board.take(0u32, &uni got), "nothing to take yet");
       let limit = Instant.now() + Duration.fromSeconds(5i64);
       while !(board.isReady(0u32) && board.isReady(3u32)) && Instant.now() < limit {
-        lp.poll(Instant.now() + Duration.fromMillis(1i64), &mut out);
+        lp.poll(Instant.now() + Duration.fromMillis(1i64), &uni out);
       }
-      expect(board.take(0u32, &mut got), "the timer's answer taken");
-      expect(!board.take(0u32, &mut got), "once");
-      expect(board.take(3u32, &mut got), "the read's answer taken");
+      expect(board.take(0u32, &uni got), "the timer's answer taken");
+      expect(!board.take(0u32, &uni got), "once");
+      expect(board.take(3u32, &uni got), "the read's answer taken");
       requireUInt(u64.from(got.len()), 2u64, "two answers");
       expect(got[0usize].token == 1u64 && got[0usize].isDone(), "the timer's");
       expectStr(got[1usize].buf.view(), "abcdefghij", "the read's, with its bytes");
@@ -278,7 +278,7 @@ fn main() i32 {
         // One frame: look at every slot, wait for none
         var i = 0u32;
         while i < 8u32 {
-          if !taken[usize.from(i)] && many.take(i, &mut got) {
+          if !taken[usize.from(i)] && many.take(i, &uni got) {
             taken[usize.from(i)] = true;
             seen = seen + 1u32;
           }

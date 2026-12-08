@@ -35,7 +35,7 @@ fn describe(e: NetEvent) String {
   s
 }
 
-fn nextWithin(rx: &mut Receiver[NetEvent], ms: i64) String {
+fn nextWithin(rx: &uni Receiver[NetEvent], ms: i64) String {
   match rx.recvTimeout(Duration.fromMillis(ms)) {
     case let Some(e) { return describe(e); }
     case is None[NetEvent] {}
@@ -43,11 +43,11 @@ fn nextWithin(rx: &mut Receiver[NetEvent], ms: i64) String {
   String.from("none")
 }
 
-fn next(rx: &mut Receiver[NetEvent]) String {nextWithin(rx, 1000i64)}
+fn next(rx: &uni Receiver[NetEvent]) String {nextWithin(rx, 1000i64)}
 
 fn bytes(s: &str) Bytes {
   var b = List[u8]();
-  putBytes(&mut b, s);
+  putBytes(&uni b, s);
   copyPacket(b.view()).freeze()
 }
 
@@ -99,12 +99,12 @@ fn main() i32 {
     let pair, pairEvA, pairEvB = pairInProcess(1u32, 7u32);
     pumpNetEvents(pairEvA, txA);
     pumpNetEvents(pairEvB, txB);
-    expectStr(next(&mut rxA).view(), "J1", "a joined");
-    expectStr(next(&mut rxB).view(), "J7", "b joined");
+    expectStr(next(&uni rxA).view(), "J1", "a joined");
+    expectStr(next(&uni rxB).view(), "J7", "b joined");
 
     // Input before the bind is an Update
     pair.a.sendLatest(3u16, bytes("early"));
-    expectStr(next(&mut rxB).view(), "U7:3:early", "a value before the bind is an Update");
+    expectStr(next(&uni rxB).view(), "U7:3:early", "a value before the bind is an Update");
 
     var w: LatestWriter;
     var r: LatestReader;
@@ -113,24 +113,24 @@ fn main() i32 {
     refusedOf(pair.b);
     pair.a.sendLatest(3u16, bytes("in1"));
     pair.a.sendReliable(bytes("m1"));
-    expectStr(next(&mut rxB).view(), "M7:m1", "no Update for a bound stream: the next event is the message");
+    expectStr(next(&uni rxB).view(), "M7:m1", "no Update for a bound stream: the next event is the message");
     expectStr(held(&r).view(), "1:in1", "the receiver reads the value from the cell");
     pair.a.sendLatest(3u16, bytes("in2"));
     pair.a.sendLatest(3u16, bytes("in3"));
     pair.a.sendReliable(bytes("m2"));
-    expectStr(next(&mut rxB).view(), "M7:m2", "still no Update");
+    expectStr(next(&uni rxB).view(), "M7:m2", "still no Update");
     expectStr(held(&r).view(), "3:in3", "the cell holds the newest");
 
     // Another stream is not bound
     pair.a.sendLatest(9u16, bytes("other"));
-    expectStr(next(&mut rxB).view(), "U7:9:other", "a stream not bound is an Update");
+    expectStr(next(&uni rxB).view(), "U7:9:other", "a stream not bound is an Update");
     expectStr(held(&r).view(), "3:in3", "and the cell is untouched by it");
 
     // A value longer than the cell: dropped, counted, the cell keeps its value
     expectUInt(refusedOf(pair.b), 0u64, "nothing refused yet");
     pair.a.sendLatest(3u16, bytes("123456789"));
     pair.a.sendReliable(bytes("m3"));
-    expectStr(next(&mut rxB).view(), "M7:m3", "an over-long value is no Update either");
+    expectStr(next(&uni rxB).view(), "M7:m3", "an over-long value is no Update either");
     expectStr(held(&r).view(), "3:in3", "it is not stored");
     expectUInt(refusedOf(pair.b), 1u64, "it is counted in cellRefused");
 
@@ -142,7 +142,7 @@ fn main() i32 {
     refusedOf(pair.b);
     pair.a.sendLatest(3u16, bytes("n1"));
     pair.a.sendReliable(bytes("m4"));
-    expectStr(next(&mut rxB).view(), "M7:m4", "after a rebind, still no Update");
+    expectStr(next(&uni rxB).view(), "M7:m4", "after a rebind, still no Update");
     expectStr(held(&r2).view(), "1:n1", "the new cell holds the new value, from its own version 1");
     expectStr(held(&r).view(), "3:in3", "the old cell is not written any more, nor given the new one's value");
 
@@ -150,7 +150,7 @@ fn main() i32 {
     pair.b.unbindIncoming(3u16);
     refusedOf(pair.b);
     pair.a.sendLatest(3u16, bytes("u1"));
-    expectStr(next(&mut rxB).view(), "U7:3:u1", "after unbindIncoming the value is an Update");
+    expectStr(next(&uni rxB).view(), "U7:3:u1", "after unbindIncoming the value is an Update");
     expectStr(held(&r2).view(), "1:n1", "the let-go cell is not written");
 
     // Bound again after an unbind
@@ -161,7 +161,7 @@ fn main() i32 {
     refusedOf(pair.b);
     pair.a.sendLatest(3u16, bytes("b1"));
     pair.a.sendReliable(bytes("m5"));
-    expectStr(next(&mut rxB).view(), "M7:m5", "bound again, no Update");
+    expectStr(next(&uni rxB).view(), "M7:m5", "bound again, no Update");
     expectStr(held(&r3).view(), "1:b1", "the new binding gets only its own values");
     expectStr(held(&r2).view(), "1:n1", "and not the one let go before it");
 
@@ -178,15 +178,15 @@ fn main() i32 {
     while i < 5u32 {
       var s = String.from("M7:r");
       s.appendUInt(u64.from(i));
-      expectStr(next(&mut rxB).view(), s.view(), "reliable messages arrive in order");
+      expectStr(next(&uni rxB).view(), s.view(), "reliable messages arrive in order");
       i = i + 1u32;
     }
-    expectStr(nextWithin(&mut rxB, 100i64).view(), "none", "and no more");
+    expectStr(nextWithin(&uni rxB, 100i64).view(), "none", "and no more");
     expectStr(held(&r3).view(), "6:x", "the cell took the five values");
 
     pair.a.close();
-    expectStr(next(&mut rxA).view(), "L1", "closed");
-    expectStr(next(&mut rxB).view(), "L7", "and b hears it");
+    expectStr(next(&uni rxA).view(), "L1", "closed");
+    expectStr(next(&uni rxB).view(), "L7", "and b hears it");
   }
 
   // The simulated pair: a value crosses the protocol into the cell
@@ -200,8 +200,8 @@ fn main() i32 {
     var sp, spEvA, spEvB = pairSimulated(NetConfig.defaults(), LinkConfig.perfect(), LinkConfig.perfect(), 3u64, 1u32, 7u32);
     pumpNetEvents(spEvA, txC);
     pumpNetEvents(spEvB, txD);
-    expectStr(next(&mut rxC).view(), "J1", "a joined");
-    expectStr(next(&mut rxD).view(), "J7", "b joined");
+    expectStr(next(&uni rxC).view(), "J1", "a joined");
+    expectStr(next(&uni rxD).view(), "J7", "b joined");
     var w: LatestWriter;
     var r: LatestReader;
     w, r = latestCell(16usize);
@@ -209,13 +209,13 @@ fn main() i32 {
     refusedOf(sp.b);
     sp.a.sendLatest(5u16, bytes("sim1"));
     sp.a.sendReliable(bytes("sm"));
-    expectStr(next(&mut rxD).view(), "M7:sm", "the message crosses, and no Update for the bound stream");
+    expectStr(next(&uni rxD).view(), "M7:sm", "the message crosses, and no Update for the bound stream");
     expectStr(held(&r).view(), "1:sim1", "the value crossed the simulated link into the cell");
     sp.a.sendLatest(5u16, bytes("sim2"));
     sp.a.sendReliable(bytes("sn"));
-    expectStr(next(&mut rxD).view(), "M7:sn", "second message");
+    expectStr(next(&uni rxD).view(), "M7:sn", "second message");
     expectStr(held(&r).view(), "2:sim2", "the newest value follows");
-    expectStr(nextWithin(&mut rxD, 100i64).view(), "none", "no Update came");
+    expectStr(nextWithin(&uni rxD, 100i64).view(), "none", "no Update came");
     sp.stop();
     sp.a.close();
   }
