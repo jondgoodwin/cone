@@ -14,6 +14,7 @@ expectations claim. Python 3.11+, no third-party dependencies.
     python test/run.py --build          build the compiler first (R1.1)
     python test/run.py --bless          record what the compiler produced (R4.2)
     python test/run.py --bless-codes    regenerate test/codes.toml (R5.2)
+    python test/run.py --allow-no-link  exit 0 on a machine with no linker
 
 The runner's whole vocabulary is the command line, the exit code, stderr,
 stdout, and the files a run produced (R2.7). It knows nothing about compiler
@@ -1826,14 +1827,22 @@ def find_vcvars() -> str | None:
     return None
 
 
+# Long enough for a machine in a slow spell: 20 s was not, and every ``run``
+# scenario of a gate's suite was skipped
+LINK_PROBE_SECONDS = 120
+
+
 class Linker:
     """Finds a linker once, and reports cleanly when there is none.
 
     R3.7: where no linker is available the ``run`` scenarios report skipped,
     visibly and distinctly from passed. On Windows ``link.exe`` needs the Visual
     Studio environment, so vcvars is sourced once and its environment reused
-    rather than re-run per case.
+    rather than re-run per case. A run with such a skip does not exit 0 unless
+    it was given ``--allow-no-link`` (no_link_status).
     """
+
+    probe_seconds = LINK_PROBE_SECONDS
 
     def __init__(self, conestd: Path):
         self.conestd = conestd
@@ -1861,10 +1870,14 @@ class Linker:
                 # not the one being handed to the child, so the linker has to be
                 # named absolutely out of the environment vcvars produced.
                 self.tool = which("link.exe", path=self.env.get("PATH", ""))
-                if self.tool is not None and not self._is_msvc_linker(self.tool):
+                answer = (False if self.tool is None else
+                          self._is_msvc_linker(self.tool, self.probe_seconds))
+                if not answer:
                     self.tool = None
-                if self.tool is None:
-                    self.reason = "no Microsoft link.exe in the Visual Studio environment"
+                    self.reason = (
+                        f"link.exe /? did not answer within {self.probe_seconds} s, twice"
+                        if answer is None else
+                        "no Microsoft link.exe in the Visual Studio environment")
             else:
                 self.tool = which("cc") or which("gcc")
                 if self.tool is None:
@@ -1898,16 +1911,28 @@ class Linker:
         return env
 
     @staticmethod
-    def _is_msvc_linker(tool: str) -> bool:
-        """Does this link.exe identify itself as Microsoft's?"""
-        try:
-            banner = subprocess.run(
-                [tool, "/?"], capture_output=True, text=True, errors="replace",
-                stdin=subprocess.DEVNULL, timeout=20,
-            )
-        except (OSError, subprocess.SubprocessError):
-            return False
-        return "Microsoft" in (banner.stdout + banner.stderr)
+    def _is_msvc_linker(tool: str | list[str],
+                        limit: float = LINK_PROBE_SECONDS) -> bool | None:
+        """Does this link.exe identify itself as Microsoft's? None if it did
+        not answer in time.
+
+        A timeout says something about the machine, not the linker, so it is
+        tried once more. A banner is an answer and is not asked for again.
+        A list is a command that stands in for link.exe (linker_selftest).
+        """
+        argv = [tool] if isinstance(tool, str) else list(tool)
+        for _ in range(2):
+            try:
+                banner = subprocess.run(
+                    [*argv, "/?"], capture_output=True, text=True, errors="replace",
+                    stdin=subprocess.DEVNULL, timeout=limit,
+                )
+            except subprocess.TimeoutExpired:
+                continue
+            except (OSError, subprocess.SubprocessError):
+                return False
+            return "Microsoft" in (banner.stdout + banner.stderr)
+        return None
 
     def c_command(self, source: Path, obj: Path) -> list[str]:
         """Compile a scenario's C file to an object, optimized, against the C
@@ -2228,6 +2253,8 @@ class Result:
     commands: list[str] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
     note: str = ""
+    # Why there was no linker, when that is what skipped this run
+    no_link: str = ""
 
     # What the run actually produced, kept rather than only asserted against,
     # because bless records it as the new expectation (R4.2). program_stdout
@@ -3135,6 +3162,7 @@ class Runner:
                 if reason:
                     result.status = SKIP
                     result.note = f"not compiled: {reason}"
+                    result.no_link = reason
                     result.seconds = time.monotonic() - started
                     return result
                 lib_cmd = self.linker.c_command(
@@ -3554,6 +3582,7 @@ class Runner:
         if reason:
             result.status = SKIP
             result.note = f"not linked: {reason}"
+            result.no_link = reason
             return
         stem = scenario.source.stem
         obj = out_dir / f"{stem}.{object_extension(spec.options)}"
@@ -4277,6 +4306,18 @@ def bless(results: list[Result], scenarios: list[Scenario],
 # Reporting
 # ---------------------------------------------------------------------------
 
+def no_link_status(results: list[Result], allow: bool, status: int) -> int:
+    """The run's exit status once the skips for want of a linker are counted.
+    Such a run tested none of what it skipped, so it is not a success, unless
+    ``--allow-no-link`` says this machine is meant to have no linker."""
+    skipped = [r for r in results if r.no_link]
+    if not skipped or allow:
+        return status
+    print(f"error: {len(skipped)} run scenarios skipped for want of a linker:"
+          f" {skipped[0].no_link} (--allow-no-link accepts this)")
+    return status or 1
+
+
 MARK = {PASS: "pass", FAIL: "FAIL", SKIP: "skip", XFAIL: "xfail", XPASS: "XPASS"}
 
 
@@ -4516,6 +4557,74 @@ def coverage_report(scenarios: list[Scenario], codes: dict[str, int]) -> None:
 
 # ---------------------------------------------------------------------------
 
+def linker_selftest() -> int:
+    """The linker probe retries a timeout and nothing else, and a run that
+    could not link does not exit 0. A Python script stands in for link.exe.
+    Run by --selftest only: it has to wait out a time limit."""
+    import contextlib
+    import io
+    import tempfile
+    import types
+    from unittest import mock
+
+    wrong: list[str] = []
+    checks = 0
+
+    def check(what: str, got, expected) -> None:
+        nonlocal checks
+        checks += 1
+        if got != expected:
+            wrong.append(f"  {what}: got {got!r}, expected {expected!r}")
+
+    with tempfile.TemporaryDirectory(prefix="cone-linker-selftest-") as tmp:
+        def fake(name: str, body: str) -> list[str]:
+            script = Path(tmp) / f"{name}.py"
+            # Each start leaves one character behind, so they can be counted
+            script.write_text(
+                "import pathlib, time\n"
+                f"log = pathlib.Path({str(Path(tmp) / name)!r})\n"
+                "with log.open('a') as f: f.write('x')\n"
+                "calls = len(log.read_text())\n" + body, encoding="utf-8")
+            return [sys.executable, str(script)]
+
+        def starts(name: str) -> int:
+            return len((Path(tmp) / name).read_text())
+
+        slow_once = fake("slow_once", "if calls == 1: time.sleep(60)\n"
+                                      "print('Microsoft (R) Incremental Linker')\n")
+        check("a timeout, then an answer", Linker._is_msvc_linker(slow_once, 10), True)
+        check("starts of it", starts("slow_once"), 2)
+        stuck = fake("stuck", "time.sleep(60)\n")
+        check("two timeouts", Linker._is_msvc_linker(stuck, 1), None)
+        other = fake("other", "print('link (GNU coreutils)')\n")
+        probe = Linker._is_msvc_linker
+        check("not Microsoft's", probe(other, 60), False)
+        check("starts of it", starts("other"), 1)
+
+        # Through prepare() and a run's skip to the exit status, as on Windows
+        linker = Linker(Path(tmp))
+        linker._vs_environment = lambda: {"PATH": ""}
+        linker._is_msvc_linker = lambda tool, limit: probe(other, 60)
+        result = Result(None, None, PASS, 0.0)
+        with mock.patch.dict(globals(), IS_WINDOWS=True), \
+                mock.patch("shutil.which", return_value="link.exe"):
+            Runner.link_and_run(types.SimpleNamespace(linker=linker),
+                                result, None, None, Path(tmp))
+        reason = "no Microsoft link.exe in the Visual Studio environment"
+        check("the skip", (result.status, result.no_link), (SKIP, reason))
+        line = f"1 run scenarios skipped for want of a linker: {reason}"
+        for allow, expected in ((False, 1), (True, 0)):
+            said = io.StringIO()
+            with contextlib.redirect_stdout(said):
+                status = no_link_status([result], allow, 0)
+            check(f"exit status, allow={allow}", status, expected)
+            check(f"reason named, allow={allow}", line in said.getvalue(), not allow)
+
+    if wrong:
+        raise SuiteError("the linker probe is wrong:\n" + "\n".join(wrong))
+    return checks
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         description="Run the Cone compiler test suite.",
@@ -4561,6 +4670,9 @@ def main(argv: list[str]) -> int:
                              " unused method would refuse is refused")
     parser.add_argument("--allow-stale", action="store_true",
                         help="warn instead of refusing when the binary predates a source")
+    parser.add_argument("--allow-no-link", action="store_true",
+                        help="exit 0 although run scenarios were skipped for want"
+                             " of a linker (a machine with none on purpose)")
     parser.add_argument("--conec", type=Path, default=None,
                         help=f"compiler binary (default {default_conec().relative_to(REPO)})")
     parser.add_argument("--conestd", type=Path, default=None,
@@ -4599,6 +4711,7 @@ def main(argv: list[str]) -> int:
             print(f"demangler: {len(DEMANGLE_EXAMPLES)} worked examples read as the scheme says")
             print(f"check 'matches': {matches_checks} checks of the count and its refusals hold")
             print(f"scenario timeout: {timeout_checks} checks of the key and the limit it chooses hold")
+            print(f"linker probe: {linker_selftest()} checks of its retry and exit status hold")
             return 0
         codes = parse_error_codes(ERROR_H)
         if args.bless_codes:
@@ -4703,7 +4816,7 @@ def main(argv: list[str]) -> int:
         if not args.selectors and found is None and check_embedded_kernels(args.conec) != 0:
             status = status or 1
     print(f"finished in {time.monotonic() - started:.1f}s")
-    return status
+    return no_link_status(results, args.allow_no_link, status)
 
 
 if __name__ == "__main__":
