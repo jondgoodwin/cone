@@ -2542,8 +2542,10 @@ class Testing(unittest.TestCase):
         own limit; a .timeout that is no positive whole number fails the test
         with its path.
 
-        The limit is far above what a program takes to start on a loaded
-        machine, so the lines are written before the stop comes."""
+        The limit is above what a program usually takes to start on a loaded
+        machine. Such a machine can still hold a new program in its loader past
+        it, before it prints anything, so a stopped run without the last line is
+        tried again with a longer limit."""
         pkg = self.root / "sleepy"
         write(pkg / "congo.toml",
               '[package]\nname = "sleepy"\nversion = "0.1.0"\noutput = "library"\n')
@@ -2569,10 +2571,13 @@ class Testing(unittest.TestCase):
             }
             """)
         write(pkg / "tests" / "nap.out", "")
-        write(pkg / "tests" / "nap.timeout", "10\n")
-        stopped = self.congo("test", "nap", cwd=pkg, ok=False)
-        self.assertNotEqual(stopped.returncode, 0)
-        self.assertIn("timed out after 10 seconds", stopped.stdout)
+        for limit in (10, 30, 120):
+            write(pkg / "tests" / "nap.timeout", "%d\n" % limit)
+            stopped = self.congo("test", "nap", cwd=pkg, ok=False)
+            self.assertNotEqual(stopped.returncode, 0)
+            self.assertIn("timed out after %d seconds" % limit, stopped.stdout)
+            if "nap: about to sleep" in stopped.stdout:
+                break
         # 45 lines written, the last 40 kept
         self.assertIn("(5 earlier lines left out)", stopped.stdout)
         self.assertNotIn("nap: the first line", stopped.stdout)

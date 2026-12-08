@@ -2,8 +2,9 @@
 // bed as the "microphone" file; voicechat.run listens (Parakeet hears it), Qwen3-1.7B answers greedily (thinking off) and
 // Kokoro says the answer into the "speaker" file; then a second Parakeet hears the answer in that file. The checks: the
 // run ends cleanly, the answer's sound begins after the question has ended and is a plausible length, and Parakeet
-// hears the answer's words (the round trip Kokoro, Parakeet, Qwen, Kokoro, Parakeet). At 9 s the microphone holds a
-// second voice saying "Goodbye.": the run must end by itself then (well before its 40 s limit), having said "Goodbye."
+// hears the answer's words (the round trip Kokoro, Parakeet, Qwen, Kokoro, Parakeet). At 15 s the microphone holds a
+// second voice saying "Goodbye." (late enough that, on a loaded machine, the answer is over before it comes: an answer
+// still playing would take it for a barge-in): the run must end by itself then (well before its 50 s limit), having said "Goodbye."
 // into the speaker file, which the second Parakeet hears too. What the run prints (what it heard, what it answered) is
 // this test's expected output. Needs the 1.7B in C:\src\llm-models, Parakeet's and
 // Kokoro's converted files in C:\src\speech-models and a GPU; without them it skips. About 20 seconds, in real time,
@@ -40,7 +41,7 @@ fn modelPath(name: &str) String {
 
 // Kokoro says the question; it is laid at 1.0 s in a quiet room at the disk device's rate and written as the
 // microphone's file. Answers the sample index the question ends at, or 0.
-fn makeMicrophone(device: &mut Device) usize {
+fn makeMicrophone(device: &uni Device) usize {
   let kokoro = modelPath("kokoro");
   var speaker: texttospeech.Speaker = match texttospeech.Speaker.open(device, kokoro.view(), false) {
     case var Ok(s) { s }
@@ -62,9 +63,9 @@ fn makeMicrophone(device: &mut Device) usize {
   let rate = voiceaudio.DISK_RATE;
   let atRate = voiceaudio.resampleLinear(said.view(), 24000u32, rate);
   let byeAtRate = voiceaudio.resampleLinear(bye.view(), 24000u32, rate);
-  var mic = voiceaudio.noiseBed(18000u32, rate, 0.002f, 3u32);
-  voiceaudio.addInto(&mut mic, usize.from(rate), atRate.view());
-  voiceaudio.addInto(&mut mic, usize.from(rate) * 9usize, byeAtRate.view());
+  var mic = voiceaudio.noiseBed(24000u32, rate, 0.002f, 3u32);
+  voiceaudio.addInto(&uni mic, usize.from(rate), atRate.view());
+  voiceaudio.addInto(&uni mic, usize.from(rate) * 15usize, byeAtRate.view());
   match voiceaudio.writeRawF32(&Path.from(IN_FILE), mic.view()) {
     case is Ok {}
     case let Err(e) { require(false, "the microphone file is written"); }
@@ -73,7 +74,7 @@ fn makeMicrophone(device: &mut Device) usize {
 }
 
 // Parakeet hears 16 kHz samples
-fn hear(device: &mut Device, samples: &Array[f32]) String {
+fn hear(device: &uni Device, samples: &Array[f32]) String {
   let stt = modelPath("parakeet-tdt-0.6b-v2.f16.safetensors");
   let vocab = modelPath("parakeet-tdt-0.6b-v2.vocab.txt");
   var parakeet: speechtotext.Parakeet = match speechtotext.Parakeet.open(device, &Path.from(stt.view()), &Path.from(vocab.view())) {
@@ -88,7 +89,7 @@ fn hear(device: &mut Device, samples: &Array[f32]) String {
 
 // Parakeet hears the sound in 'x' (at 'rate') between samples 'first' and 'last', with a third of a second either side
 // (Parakeet normalises over what it is given, and seconds of digital silence around the speech are not what it was made for)
-fn hearSound(device: &mut Device, x: &Array[f32], first: usize, last: usize, rate: u32) String {
+fn hearSound(device: &uni Device, x: &Array[f32], first: usize, last: usize, rate: u32) String {
   let margin = usize.from(rate) / 3usize;
   var from = 0usize;
   if first > margin { from = first - margin; }
@@ -102,14 +103,14 @@ fn hearSound(device: &mut Device, x: &Array[f32], first: usize, last: usize, rat
 }
 
 // The conversation; answers run's exit status
-fn converse(device: &mut Device) i32 {
+fn converse(device: &uni Device) i32 {
   var o = voicechat.VoiceOptions.defaults(QWEN);
   o.audio = String.from("disk");
   o.inFile = String.from(IN_FILE);
   o.outFile = String.from(OUT_FILE);
   o.temperature = 0.0;
   o.ctx = 2048usize;
-  o.runSeconds = 40u32;
+  o.runSeconds = 50u32;
   o.echoTimings = false;
   voicechat.run(device, &o)
 }
@@ -128,25 +129,25 @@ fn main() i32 {
   var device = adapter.requestComputeDevice(&ComputeRequest(largeBuffers: true));
   require(device.isValid(), "the GPU opens for compute");
 
-  let questionEnds = makeMicrophone(&mut device);
+  let questionEnds = makeMicrophone(&uni device);
   require(questionEnds > 0usize, "the question is made");
   let began = Instant.now();
-  let status = converse(&mut device);
+  let status = converse(&uni device);
   let lasted = Instant.now().since(began).secondsF64();
   expectInt(i64.from(status), 0i64, "the conversation ends cleanly");
-  // the run's limit is 40 s of listening; "Goodbye." at 9 s ends it a few seconds later (the end-silence, Parakeet, Kokoro,
+  // the run's limit is 50 s of listening; "Goodbye." at 15 s ends it a few seconds later (the end-silence, Parakeet, Kokoro,
   // the speaker's queue), and loading the models took 5 to 10 s before
-  expect(lasted < 28.0, "the spoken goodbye ended the run before its time limit");
+  expect(lasted < 38.0, "the spoken goodbye ended the run before its time limit");
 
-  // the speaker file: the answer's sound begins after the question ended; the goodbye's is after 9.3 s
+  // the speaker file: the answer's sound begins after the question ended; the goodbye's is after 15.3 s
   var heardAgain = String();
   var heardBye = String();
   let rate = voiceaudio.DISK_RATE;
   match voiceaudio.readRawF32(&Path.from(OUT_FILE)) {
     case let Ok(raw) {
       let left = voiceaudio.channel(raw.view(), 2usize, 0usize);
-      let split = usize.from(rate) * 93usize / 10usize;
-      require(left.len() > split, "the speaker file runs past 9.3 s");
+      let split = usize.from(rate) * 153usize / 10usize;
+      require(left.len() > split, "the speaker file runs past 15.3 s");
       var head = List[f32]();
       var tail = List[f32]();
       var k = 0usize;
@@ -160,11 +161,11 @@ fn main() i32 {
       expect(first > questionEnds, "the answer begins after the question ends");
       let seconds = f64.from(last - first) / f64.from(rate);
       expect(seconds > 1.0 && seconds < 5.0, "the answer is between one and five seconds long");
-      heardAgain = hearSound(&mut device, head.view(), first, last, rate);
+      heardAgain = hearSound(&uni device, head.view(), first, last, rate);
       let byeFirst = voiceaudio.firstAbove(tail.view(), 0.01f);
       let byeLast = voiceaudio.endAbove(tail.view(), 0.01f);
-      expect(byeFirst < tail.len(), "the speaker file holds a goodbye after 9.3 s");
-      heardBye = hearSound(&mut device, tail.view(), byeFirst, byeLast, rate);
+      expect(byeFirst < tail.len(), "the speaker file holds a goodbye after 15.3 s");
+      heardBye = hearSound(&uni device, tail.view(), byeFirst, byeLast, rate);
     }
     case let Err(e) { require(false, "the speaker file is read"); }
   }

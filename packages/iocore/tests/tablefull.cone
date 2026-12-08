@@ -23,7 +23,7 @@ const tableSize = 1048576u64;
 
 fn tooMany() u32 {#if #os == .windows {4u32} #else {24u32}}    // ERROR_TOO_MANY_OPEN_FILES, EMFILE
 
-fn waitFor(lp: &mut Loop, out: &mut List[Completion], n: usize) {
+fn waitFor(lp: &uni Loop, out: &uni List[Completion], n: usize) {
   let limit = Instant.now() + Duration.fromSeconds(5i64);
   while out.len() < n && Instant.now() < limit {
     lp.poll(limit, out);
@@ -34,7 +34,7 @@ fn waitFor(lp: &mut Loop, out: &mut List[Completion], n: usize) {
 fn letGo(sh: &Shared, h: Handle) bool {
   var out = List[*OpCore]();
   if !sh.lock(h) {return false;}
-  let down = sh.unpublish(h, &mut out);
+  let down = sh.unpublish(h, &uni out);
   let back = sh.retire(h);
   sh.unlock(h);
   down && back
@@ -57,15 +57,15 @@ fn opened(r: Result[Handle, IoError]) Handle {
 }
 
 // One message from 'from' (on 'a') to 'to' (on 'b')
-fn carries(a: &mut Loop, from: Handle, b: &mut Loop, to: Handle) bool {
+fn carries(a: &uni Loop, from: Handle, b: &uni Loop, to: Handle) bool {
   var out = List[Completion]();
   var got = List[Completion]();
   var hello = IoBuf(5usize);
   hello.append("hello");
   a.submit(Op.Send(from, hello), Target.Here(1u64));
   b.submit(Op.Recv(to, IoBuf(16usize)), Target.Here(2u64));
-  waitFor(a, &mut out, 1usize);
-  waitFor(b, &mut got, 1usize);
+  waitFor(a, &uni out, 1usize);
+  waitFor(b, &uni got, 1usize);
   if out.len() != 1usize || got.len() != 1usize {return false;}
   out[0usize].isDone() && got[0usize].isDone() && got[0usize].buf.view() == "hello"
 }
@@ -87,8 +87,8 @@ fn main() i32 {
   // A connection made while there is room
   lp.submit(Op.Accept(listener), Target.Here(10u64));
   peer.submit(Op.Connect(SocketAddr.localhost(port)), Target.Here(11u64));
-  waitFor(&mut lp, &mut out, 1usize);
-  waitFor(&mut peer, &mut theirs, 1usize);
+  waitFor(&uni lp, &uni out, 1usize);
+  waitFor(&uni peer, &uni theirs, 1usize);
   requireUInt(u64.from(out.len() + theirs.len()), 2u64, "connected");
   let server = out[0usize].handle;
   let client = theirs[0usize].handle;
@@ -112,7 +112,7 @@ fn main() i32 {
   expect(failedFull(lp.openFile("tablefull.tmp", Access.Create)), "1: openFile fails");
 
   lp.submit(Op.Connect(SocketAddr.localhost(port)), Target.Here(20u64));
-  waitFor(&mut lp, &mut out, 1usize);
+  waitFor(&uni lp, &uni out, 1usize);
   requireUInt(u64.from(out.len()), 1u64, "1: connect answered");
   expectUInt(u64.from(out[0usize].status), u64.from(diag.outcomeFailed), "1: connect Failed");
   expectUInt(u64.from(out[0usize].code), u64.from(tooMany()), "1: ...with the error");
@@ -122,16 +122,16 @@ fn main() i32 {
   // backlog: the accept takes the oldest, and every one is refused alike
   lp.submit(Op.Accept(listener), Target.Here(21u64));
   peer.submit(Op.Connect(SocketAddr.localhost(port)), Target.Here(22u64));
-  waitFor(&mut lp, &mut out, 1usize);
-  waitFor(&mut peer, &mut theirs, 1usize);
+  waitFor(&uni lp, &uni out, 1usize);
+  waitFor(&uni peer, &uni theirs, 1usize);
   requireUInt(u64.from(out.len()), 1u64, "1: accept answered");
   expectUInt(u64.from(out[0usize].status), u64.from(diag.outcomeFailed), "1: accept Failed");
   expectUInt(u64.from(out[0usize].code), u64.from(tooMany()), "1: ...with the error");
   out.clear();
   theirs.clear();
 
-  expect(carries(&mut peer, client, &mut lp, server), "1: the old connection receives");
-  expect(carries(&mut lp, server, &mut peer, client), "1: ...and sends");
+  expect(carries(&uni peer, client, &uni lp, server), "1: the old connection receives");
+  expect(carries(&uni lp, server, &uni peer, client), "1: ...and sends");
 
   // 2. One freed
   require(letGo(&sh, mine[0usize]), "2: one freed");
@@ -144,8 +144,8 @@ fn main() i32 {
   // is oldest is the one taken
   lp.submit(Op.Accept(listener), Target.Here(30u64));
   peer.submit(Op.Connect(SocketAddr.localhost(port)), Target.Here(31u64));
-  waitFor(&mut lp, &mut out, 1usize);
-  waitFor(&mut peer, &mut theirs, 1usize);
+  waitFor(&uni lp, &uni out, 1usize);
+  waitFor(&uni peer, &uni theirs, 1usize);
   requireUInt(u64.from(out.len()), 1u64, "2: accept answered");
   expect(out[0usize].isDone() && lp.isOpen(out[0usize].handle), "2: the next accept succeeds");
   expect(lp.close(out[0usize].handle), "2: closed");
@@ -167,6 +167,6 @@ fn main() i32 {
   let next = register(&sh);
   expect(!next.isNone() && next.slot() != i, "3: another index is still given out");
 
-  expect(carries(&mut peer, client, &mut lp, server), "3: the old connection still serves");
+  expect(carries(&uni peer, client, &uni lp, server), "3: the old connection still serves");
   done()
 }

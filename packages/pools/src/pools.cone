@@ -498,7 +498,7 @@ pub struct PoolIter['a, T] is Iterator[&T] {
 // A cursor over the values a pool holds, for a collector to trace them: 'next'
 // gives a writable reference to each in turn. It borrows the pool mutably,
 // which may not change while the cursor is used
-pub struct PoolGcTraceItems['a, T] is Iterator[&mut T] {
+struct PoolGcTraceItems['a, T] is Iterator[&mut T] {
   pool: &'a mut GenPool[T];
   pos: u32;
 
@@ -599,6 +599,14 @@ struct RowBlock[T] is Move, GcTraceElements {
     mem.writeRaw[T](vals + n, v);
     *(cells + n) = c;
     n = n + 1usize;
+  }
+
+  // v put in place of row r's value, finalizing the old one. The write is here,
+  // not in DensePool, because this type is the one that says how a collector
+  // reaches the rows
+  fn put(self: &uni, r: usize, v: T) {
+    mem.finalize[T](vals + r);
+    mem.writeRaw[T](vals + r, v);
   }
 
   // Row r leaves (finalized if 'fin') and the last row moves into its place
@@ -732,18 +740,15 @@ pub struct DensePool[T] is ShapeChanging, Sendable, CarriesRegion {
   }
 
   pub fn set(self: &uni, h: Handle, v: T) bool {
-    let p = self.get(h);
-    if p as usize == 0usize {return false;}
-    mem.finalize[T](p);
-    mem.writeRaw[T](p, v);
+    let r = self.rowIndex(h);
+    if r == noCell {return false;}
+    block.put(usize.from(r), v);
     true
   }
 
   pub fn setAt(self: &uni, r: u32, v: T) bool {
     if usize.from(r) >= block.n {return false;}
-    let p = block.vals + usize.from(r);
-    mem.finalize[T](p);
-    mem.writeRaw[T](p, v);
+    block.put(usize.from(r), v);
     true
   }
 

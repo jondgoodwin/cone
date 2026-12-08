@@ -58,18 +58,18 @@ fn closePort(port: usize) {
 
 // Wait up to ms for the port's next event and give it to the table; what it
 // answers is appended to out. False when nothing came
-fn pollPort(port: usize, sh: &Shared, ms: u32, out: &mut List[*OpCore]) bool {
+fn pollPort(port: usize, sh: &Shared, ms: u32, out: &uni List[*OpCore]) bool {
   #if #os == .windows {
     var bytes = 0u32;
     var key = 0usize;
     var ovp = 0usize;
-    GetQueuedCompletionStatus(port, &mut bytes as *u32, &mut key as *usize, &mut ovp as *usize, ms);
+    GetQueuedCompletionStatus(port, &uni bytes as *u32, &uni key as *usize, &uni ovp as *usize, ms);
     if ovp == 0usize {return false;}
     sh.udpCompleted(ovp as *OpCore, bytes, out);
     true
   } #else {
     var ev = Ev(0u32, 0u32, 0u32);
-    let n = epoll_wait(i32.from(port), &mut ev as *Ev, 1i32, i32.from(ms));
+    let n = epoll_wait(i32.from(port), &uni ev as *Ev, 1i32, i32.from(ms));
     if n < 1i32 {return false;}
     sh.udpReady(ev.lo, ev.hi, ev.events, out);
     true
@@ -78,12 +78,12 @@ fn pollPort(port: usize, sh: &Shared, ms: u32, out: &mut List[*OpCore]) bool {
 
 // Until out holds n records, taking the port's events, and the Loop's own
 // answers (a close answers on the Loop on Linux); ms at most
-fn waitFor(lp: &mut Loop, port: usize, sh: &Shared, out: &mut List[*OpCore], n: usize, ms: i64) {
+fn waitFor(lp: &uni Loop, port: usize, sh: &Shared, out: &uni List[*OpCore], n: usize, ms: i64) {
   let limit = Instant.now() + Duration.fromMillis(ms);
   var comps = List[Completion]();
   while out.len() < n && Instant.now() < limit {
     pollPort(port, sh, 2u32, out);
-    lp.poll(Instant.now() + Duration.fromMillis(1i64), &mut comps);
+    lp.poll(Instant.now() + Duration.fromMillis(1i64), &uni comps);
     lp.takeDone(out);
     comps.clear();
   }
@@ -179,14 +179,14 @@ fn gone(pool: &OpPool[Ask], p: *OpCore, from: usize) Held {
 fn handleOf(c: &Completion) Handle {c.handle}
 
 // A listener on the loop and its port
-fn listenOn(lp: &mut Loop) Handle {
+fn listenOn(lp: &uni Loop) Handle {
   match lp.listen(SocketAddr.localhost(0u16), 128i32) {
     case let Ok(h) {h}
     case let Err(e) {panic("tcpworker: listen failed", "", 0u32)}
   }
 }
 
-fn portOf(lp: &mut Loop, h: Handle) u16 {
+fn portOf(lp: &uni Loop, h: Handle) u16 {
   match lp.localAddr(h) {
     case let Ok(x) {x.port()}
     case let Err(e) {0u16}
@@ -196,7 +196,7 @@ fn portOf(lp: &mut Loop, h: Handle) u16 {
 // A connected pair: a connect to l's port and an accept of l. 'worker': the connect is the table's
 // (sh.connect), else the Loop's. 'workerList': l is a worker-side listener, whose accept is the table's,
 // else the Loop's
-fn pairOn(lp: &mut Loop, port: usize, sh: &Shared, pool: &OpPool[Ask], l: Handle, workerList: bool, worker: bool) Handle, Handle {
+fn pairOn(lp: &uni Loop, port: usize, sh: &Shared, pool: &OpPool[Ask], l: Handle, workerList: bool, worker: bool) Handle, Handle {
   let to = SocketAddr.localhost(portOf(lp, l));
   var a = Handle.none();
   var b = Handle.none();
@@ -223,8 +223,8 @@ fn pairOn(lp: &mut Loop, port: usize, sh: &Shared, pool: &OpPool[Ask], l: Handle
   while Instant.now() < limit
       && ((workerList && !accDone) || (!workerList && b == Handle.none())
         || (worker && !conDone) || (!worker && a == Handle.none())) {
-    pollPort(port, sh, 2u32, &mut done);
-    lp.poll(Instant.now() + Duration.fromMillis(2i64), &mut comps);
+    pollPort(port, sh, 2u32, &uni done);
+    lp.poll(Instant.now() + Duration.fromMillis(2i64), &uni comps);
     var k = 0usize;
     while k < comps.len() {
       let c = &comps[k];
@@ -254,7 +254,7 @@ fn pairOn(lp: &mut Loop, port: usize, sh: &Shared, pool: &OpPool[Ask], l: Handle
 
 // h closed as whoever holds it closes it: the table's here and now (sh.closeSocket, what waits on it
 // appended to out on Linux), else the Loop's
-fn shut(lp: &mut Loop, sh: &Shared, h: Handle, out: &mut List[*OpCore]) bool {
+fn shut(lp: &uni Loop, sh: &Shared, h: Handle, out: &uni List[*OpCore]) bool {
   sh.closeSocket(h, false, out) || lp.close(h)
 }
 
@@ -277,7 +277,7 @@ fn askCancel(sh: &Shared, h: Handle) u32 {
   ep
 }
 
-fn handleCancel(lp: &mut Loop, h: Handle, epoch: u32) usize {
+fn handleCancel(lp: &uni Loop, h: Handle, epoch: u32) usize {
   lp.cancelHandleUpTo(h, false, epoch)
 }
 
@@ -289,10 +289,10 @@ fn main() i32 {
   let sh = lp.share();
   let pool = OpPool[Ask].make();
   var out = List[*OpCore]();
-  let l = listenOn(&mut lp);
+  let l = listenOn(&uni lp);
   var a = Handle.none();
   var b = Handle.none();
-  a, b = pairOn(&mut lp, port, &sh, &pool, l, true, true);
+  a, b = pairOn(&uni lp, port, &sh, &pool, l, true, true);
   expect(a != Handle.none() && b != Handle.none(), "0: the worker-side pair");
 
   // 1. a cancel handled between the start and the listing
@@ -304,10 +304,10 @@ fn main() i32 {
       let began = begin(&sh, b, r);
       expectUInt(u64.from(began), u64.from(issueNot), "1: the shared try leaves the read");
       let ep = askCancel(&sh, b);
-      handleCancel(&mut lp, b, ep);
+      handleCancel(&uni lp, b, ep);
       let got = sh.issueWaiting(r);
       if got == issuePending {
-        waitFor(&mut lp, port, &sh, &mut out, 1usize, 1500i64);
+        waitFor(&uni lp, port, &sh, &uni out, 1usize, 1500i64);
       } else {
         out.push(r);
       }
@@ -324,8 +324,8 @@ fn main() i32 {
     }
     if failed {
       // clean up: the read left waiting is answered by the close
-      shut(&mut lp, &sh, b, &mut out);
-      waitFor(&mut lp, port, &sh, &mut out, 1usize, 1500i64);
+      shut(&uni lp, &sh, b, &uni out);
+      waitFor(&uni lp, port, &sh, &uni out, 1usize, 1500i64);
       out.clear();
       let b2 = Handle.none();
       lp.close(a);
@@ -344,19 +344,19 @@ fn main() i32 {
     let r2 = recvOn(&pool, b, 64usize);
     expectUInt(u64.from(begin(&sh, b, r2)), u64.from(issueNot), "2: a read starts after the cancel was asked");
     expectUInt(u64.from(sh.issueWaiting(r2)), u64.from(issuePending), "2: and waits");
-    let nask = handleCancel(&mut lp, b, ep);
+    let nask = handleCancel(&uni lp, b, ep);
     expectUInt(u64.from(nask), 1u64, "2: one read asked");
-    waitFor(&mut lp, port, &sh, &mut out, 1usize, 3000i64);
+    waitFor(&uni lp, port, &sh, &uni out, 1usize, 3000i64);
     expect(out.len() == 1usize && at(&out, 0usize) as usize == r1 as usize, "2: the cancel ended the read started before it");
     expectUInt(u64.from((r1 as &OpCore).status), u64.from(diag.outcomeCancelled), "2: Cancelled");
-    pollPort(port, &sh, 100u32, &mut out);
+    pollPort(port, &sh, 100u32, &uni out);
     expectUInt(u64.from(out.len()), 1u64, "2: and not the one started after it (it was ended too)");
     let g1 = gone(&pool, r1, 0usize);
     out.clear();
     let s = sendOn(&pool, a, "z");
     expectUInt(u64.from(start(&sh, a, s)), u64.from(issueDone), "2: a send");
     let sg = gone(&pool, s, 0usize);
-    waitFor(&mut lp, port, &sh, &mut out, 1usize, 3000i64);
+    waitFor(&uni lp, port, &sh, &uni out, 1usize, 3000i64);
     expect(out.len() == 1usize && at(&out, 0usize) as usize == r2 as usize, "2: the later read waits for the bytes");
     expectUInt(u64.from((r2 as &OpCore).count()), 1u64, "2: and takes them");
     let g2 = gone(&pool, r2, 0usize);
@@ -372,11 +372,11 @@ fn main() i32 {
     let r2 = recvOn(&pool, b, 64usize);
     expectUInt(u64.from(begin(&sh, b, r2)), u64.from(issueNot), "3: a read starts after the first cancel");
     expectUInt(u64.from(sh.issueWaiting(r2)), u64.from(issuePending), "3: and waits");
-    expectUInt(u64.from(handleCancel(&mut lp, b, epA)), 1u64, "3: the first cancel asks one read");
+    expectUInt(u64.from(handleCancel(&uni lp, b, epA)), 1u64, "3: the first cancel asks one read");
     // (the kernel has aborted both; nothing is taken yet) a second cancel, asked now, reaches the later read
     let epB = askCancel(&sh, b);
-    expectUInt(u64.from(handleCancel(&mut lp, b, epB)), 1u64, "3: the second cancel asks the later read");
-    waitFor(&mut lp, port, &sh, &mut out, 2usize, 3000i64);
+    expectUInt(u64.from(handleCancel(&uni lp, b, epB)), 1u64, "3: the second cancel asks the later read");
+    waitFor(&uni lp, port, &sh, &uni out, 2usize, 3000i64);
     expectUInt(u64.from(out.len()), 2u64, "3: both ended");
     expectUInt(u64.from((r1 as &OpCore).status), u64.from(diag.outcomeCancelled), "3: the first Cancelled");
     expectUInt(u64.from((r2 as &OpCore).status), u64.from(diag.outcomeCancelled), "3: the later Cancelled");

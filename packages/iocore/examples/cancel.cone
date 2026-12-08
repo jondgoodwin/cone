@@ -45,12 +45,12 @@ fn sleepWork(arg: u64, buf: &mut IoBuf) Outcome {
   Outcome.Done(0usize)
 }
 
-fn waitFor(lp: &mut Loop, out: &mut List[Completion], k: usize) {
+fn waitFor(lp: &uni Loop, out: &uni List[Completion], k: usize) {
   while out.len() < k {lp.poll(forever(), out);}
 }
 
 // A connected pair of sockets on lp
-fn pair(lp: &mut Loop) Handle, Handle {
+fn pair(lp: &uni Loop) Handle, Handle {
   let listener = lp.mustListen(SocketAddr.localhost(0u16));
   var port = 0u16;
   match lp.localAddr(listener) {
@@ -60,7 +60,7 @@ fn pair(lp: &mut Loop) Handle, Handle {
   lp.submit(Op.Accept(listener), Target.Here(1u64));
   lp.submit(Op.Connect(SocketAddr.localhost(port)), Target.Here(2u64));
   var out = List[Completion]();
-  waitFor(lp, &mut out, 2usize);
+  waitFor(lp, &uni out, 2usize);
   var a = Handle.none();
   var b = Handle.none();
   var k = 0usize;
@@ -108,7 +108,7 @@ fn statusWatcher(board: StatusArray) Histogram {
   var got = List[Completion]();
   var k = 0u64;
   while k < n {
-    if board.take(0u32, &mut got) {
+    if board.take(0u32, &uni got) {
       h.record((Instant.now() - got[0usize].dequeued).nanos());
       got.clear();
       k = k + 1u64;
@@ -163,7 +163,7 @@ fn main() i32 {
     while k < n {
       var c = lp.external(Target.Here(0u64), IoBuf());
       c.done(0usize);
-      waitFor(&mut lp, &mut out, 1usize);
+      waitFor(&uni lp, &uni out, 1usize);
       here.record((out[0usize].delivered - out[0usize].dequeued).nanos());
       out.clear();
       k = k + 1u64;
@@ -180,7 +180,7 @@ fn main() i32 {
       let before = lp.counters().handedOff;
       var c = lp.external(Target.Chan(0u64, tx.clone()), IoBuf());
       c.done(0usize);
-      while lp.counters().handedOff == before {lp.poll(forever(), &mut out);}
+      while lp.counters().handedOff == before {lp.poll(forever(), &uni out);}
       k = k + 1u64;
     }
     {
@@ -202,7 +202,7 @@ fn main() i32 {
       let before = lp.counters().handedOff;
       var c = lp.external(Target.Once(0u64, stx), IoBuf());
       c.done(0usize);
-      while lp.counters().handedOff == before {lp.poll(forever(), &mut out);}
+      while lp.counters().handedOff == before {lp.poll(forever(), &uni out);}
       k = k + 1u64;
     }
     {
@@ -219,7 +219,7 @@ fn main() i32 {
       var c = lp.external(Target.Status(0u64, board, 0u32), IoBuf());
       c.done(0usize);
       let before = lp.counters().handedOff;
-      while lp.counters().handedOff == before {lp.poll(forever(), &mut out);}
+      while lp.counters().handedOff == before {lp.poll(forever(), &uni out);}
       k = k + 1u64;
     }
     st.join().printLine("   Status, a thread looking without sleeping");
@@ -230,7 +230,7 @@ fn main() i32 {
   {
     var a = Handle.none();
     var b = Handle.none();
-    a, b = pair(&mut lp);
+    a, b = pair(&uni lp);
     var call = Histogram.make();
     var reply = Histogram.make();
     var k = 0u64;
@@ -239,7 +239,7 @@ fn main() i32 {
       let t0 = Instant.now();
       lp.cancel(id);
       let t1 = Instant.now();
-      waitFor(&mut lp, &mut out, 1usize);
+      waitFor(&uni lp, &uni out, 1usize);
       call.record((t1 - t0).nanos());
       reply.record((out[0usize].delivered - t0).nanos());
       out.clear();
@@ -258,7 +258,7 @@ fn main() i32 {
       let id = lp.submit(Op.Recv(a, IoBuf(64usize)), Target.Here(0u64));
       let t0 = Instant.now();
       rtx.send(lp.request(id));
-      waitFor(&mut lp, &mut out, 1usize);
+      waitFor(&uni lp, &uni out, 1usize);
       remote.record((out[0usize].delivered - t0).nanos());
       out.clear();
       spinFor(20000i64);
@@ -277,7 +277,7 @@ fn main() i32 {
     while k < 1000u64 {
       var x = Handle.none();
       var y = Handle.none();
-      x, y = pair(&mut lp);
+      x, y = pair(&uni lp);
       socks.push(x);
       k = k + 1u64;
     }
@@ -294,7 +294,7 @@ fn main() i32 {
       let t0 = Instant.now();
       g.cancel();
       let t1 = Instant.now();
-      waitFor(&mut lp, &mut out, 1000usize);
+      waitFor(&uni lp, &uni out, 1000usize);
       groupCall.record((t1 - t0).nanos());
       groupAll.record((Instant.now() - t0).nanos());
       out.clear();
@@ -319,14 +319,14 @@ fn main() i32 {
       j = j + 1usize;
     }
     let t1 = Instant.now();
-    waitFor(&mut lp, &mut out, 1000usize);
+    waitFor(&uni lp, &uni out, 1000usize);
     printStr("   1,000 jobs cancelled out of a queue: ");
     printUInt(u64.from((t1 - t0).nanos()) / 1000u64);
     printStr(" ns a cancel; all answered in ");
     diag.printNanos(u64.from(t0.elapsed().nanos()));
     printStr("\n");
     out.clear();
-    waitFor(&mut lp, &mut out, 1usize);
+    waitFor(&uni lp, &uni out, 1usize);
     out.clear();
 
     let g = CancelGroup.make();
@@ -347,7 +347,7 @@ fn main() i32 {
     }
     let s2 = Instant.now();
     while lp.inFlight() > 0u64 {
-      lp.poll(Instant.now(), &mut out);
+      lp.poll(Instant.now(), &uni out);
       out.clear();
     }
     printStr("   a timer submitted and cancelled: ");
@@ -365,7 +365,7 @@ fn main() i32 {
     while k < n {
       let t0 = Instant.now();
       lp.submit(Op.Call(Lane.general(), &noWork, 0u64, IoBuf()), Target.Here(0u64));
-      waitFor(&mut lp, &mut out, 1usize);
+      waitFor(&uni lp, &uni out, 1usize);
       rt.record((out[0usize].delivered - t0).nanos());
       out.clear();
       spinFor(20000i64);
@@ -377,7 +377,7 @@ fn main() i32 {
     while k < 10000u64 {
       lp.submit(Op.Call(Lane.general(), &noWork, 0u64, IoBuf()), Target.Here(0u64));
       if k % 1000u64 == 999u64 {
-        waitFor(&mut lp, &mut out, 1000usize);
+        waitFor(&uni lp, &uni out, 1000usize);
         out.clear();
       }
       k = k + 1u64;
@@ -398,8 +398,8 @@ fn main() i32 {
     var k = 0u64;
     while k < n {
       etx.send(lp.external(Target.Here(0u64), IoBuf()));
-      lp.poll(forever(), &mut out);
-      while out.len() == 0usize {lp.poll(forever(), &mut out);}
+      lp.poll(forever(), &uni out);
+      while out.len() == 0usize {lp.poll(forever(), &uni out);}
       h.record(out[0usize].delivered.nanos() - i64.from(out[0usize].n));
       out.clear();
       k = k + 1u64;

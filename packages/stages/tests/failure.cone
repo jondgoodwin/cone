@@ -235,14 +235,14 @@ actor Source is ChunkSource {
 
 // Drives a transform directly over 'input', pulling into 64 KiB buffers, and
 // answers its failure's message ("" when it did not fail)
-fn directMessage[T: Transform](t: &mut T, input: &Array[u8]) String {
+fn directMessage[T: Transform](t: &uni T, input: &Array[u8]) String {
   t.feed(input);
   t.finish();
   var buf = IoBuf(65536usize);
   var st = Status.MoreOutput;
   while st == Status.MoreOutput {
     buf.clear();
-    st = t.pull(&mut buf);
+    st = t.pull(&uni buf);
   }
   match t.failure() {
     case let Some(e) { (String() <- e) }
@@ -259,7 +259,7 @@ fn main() i32 {
   var badCrc = dup(&good);
   badCrc[badCrc.len() - 8usize] = badCrc[badCrc.len() - 8usize] ^ 255u8;
   var inf0 = deflate.Inflater.make(deflate.Format.Gzip);
-  let msg0 = directMessage(&mut inf0, badCrc.view());
+  let msg0 = directMessage(&uni inf0, badCrc.view());
   expect(msg0.len() > 0usize, "direct: the inflater fails on the corrupt CRC");
   match deflate.gzipDecompress(badCrc.view(), 0usize) {
     case let Err(e) { expectStr((String() <- e).view(), msg0.view(), "direct: the one-shot helper says the same"); }
@@ -269,7 +269,7 @@ fn main() i32 {
   // 1. cut short: the stream is complete as far as the source knows
   let cut = headOf(&good, good.len() - 20usize);
   var inf1 = deflate.Inflater.make(deflate.Format.Gzip);
-  let msg1 = directMessage(&mut inf1, cut.view());
+  let msg1 = directMessage(&uni inf1, cut.view());
   expect(msg1.len() > 0usize, "direct: the inflater fails on the cut stream");
 
   // 2. a zstd frame with one byte wrong
@@ -277,7 +277,7 @@ fn main() i32 {
   let mid = frame.len() / 2usize;
   frame[mid] = frame[mid] ^ 255u8;
   var dec2 = zstd.Decompressor.make();
-  let msg2 = directMessage(&mut dec2, frame.view());
+  let msg2 = directMessage(&uni dec2, frame.view());
   expect(msg2.len() > 0usize, "direct: the zstd decoder fails on the corrupt frame");
 
   var tx0: OneshotSender[u64];

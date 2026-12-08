@@ -1,0 +1,92 @@
+// 'uniItems' and 'uniChunks' walk, write and finish right, in a plain loop and
+// in a 'parallel each', as 'mutItems' and 'mutChunks' do. The plain loop over
+// 'uniItems' is the counted loop 'mutItems' gets (the llvmir check: neither
+// cursor's 'next' is called in 'tripleUni' or 'tripleMut').
+//
+//   - an array, a slice (a parameter), a list
+//   - an uneven last chunk, a chunk size past the length, an empty slice
+//   - a cursor already advanced once, and one held in a 'let'
+//   - a method on 'self: &uni', and a generic function
+
+mod concurrency_parallel_each_uni;
+
+import stdio use *;
+import collections use *;
+import actors;
+
+pub fn tripleUni(s: &uni Array[i64]) {
+  each x in s.uniItems() { *x = *x * 3i64; }
+}
+
+pub fn tripleMut(s: &mut Array[i64]) {
+  each x in s.mutItems() { *x = *x * 3i64; }
+}
+
+fn show(name: &str, s: &Array[i64]) {
+  printStr(name);
+  each x in s { printStr(" "); printInt(x); }
+  printStr("\n");
+}
+
+fn bumpAll[T](s: &uni Array[T], add: T) {
+  parallel each x in s.uniItems() { *x = *x + add; }
+}
+
+struct Box {
+  nums: List[i64];
+
+  pub fn step(self: &uni) {
+    parallel each x in nums.uniItems() { *x = *x + 1i64; }
+    parallel each c in nums.uniChunks(2usize) { c[0] = c[0] * 10i64; }
+  }
+}
+
+fn main() {
+  var a = [1i64, 2i64, 3i64, 4i64, 5i64];
+
+  tripleUni(&uni a);
+  show("plain-items", &a);              // 3 6 9 12 15
+  tripleMut(&mut a);
+  show("plain-mut", &a);                // 9 18 27 36 45
+
+  parallel each x in a.uniItems() { *x = *x + 1i64; }
+  show("par-items", &a);                // 10 19 28 37 46
+
+  each c in a.uniChunks(2usize) { c[0] = c[0] + 100i64; }
+  show("plain-chunks", &a);             // 110 19 128 37 146
+
+  parallel each c in a.uniChunks(2usize) {
+    each x in c.uniItems() { *x = *x + 1000i64; }
+    c[0] = c[0] + 1i64;
+  }
+  show("par-chunks", &a);               // 1111 1019 1129 1037 1147
+
+  parallel each c in a.uniChunks(9usize) { c[4] = 0i64; }
+  show("size-past-len", &a);            // 1111 1019 1129 1037 0
+
+  var held = a.uniItems();
+  _ = held.next();
+  each x in held { *x = *x + 5i64; }
+  show("advanced", &a);                 // 1111 1024 1134 1042 5
+
+  {
+    let items = a.uniItems();
+    parallel each x in items { *x = *x - 5i64; }
+  }
+  show("held-let", &a);                 // 1106 1019 1129 1037 0
+
+  var e = [7i64, 8i64];
+  parallel each x in (&uni e[0 ..< 0]).uniItems() { *x = 0i64; }
+  parallel each c in (&uni e[1 ..< 1]).uniChunks(3usize) { c[0] = 0i64; }
+  show("empty", &e);                    // 7 8
+
+  bumpAll(&uni e, 2i64);
+  show("generic", &e);                  // 9 10
+
+  var b = Box(List[i64]());
+  each i in 1i64 ..= 5i64 { b.nums.push(i); }
+  b.step();                             // 2 3 4 5 6, then every other times 10
+  printStr("method");
+  each x in &b.nums { printStr(" "); printInt(*x); }
+  printStr("\n");                       // 20 3 40 5 60
+}

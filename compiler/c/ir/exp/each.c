@@ -704,6 +704,8 @@ void eachLower(TypeCheckState *pstate, BlockNode *outer) {
             itemskind = 3;
         else if (nvars == 2 && eachIsCore(base, "MutItemsIndexed", 15))
             itemskind = 4;
+        else if (nvars == 1 && eachIsCore(base, "ArrayUniItems", 13))
+            itemskind = 5;
     }
 
     // The cursor the loop walks, and what it gives, are checked before the loop
@@ -792,8 +794,13 @@ void eachLower(TypeCheckState *pstate, BlockNode *outer) {
                 posName = nametblFind("pos", 3);
             }
             nodesAdd(&outer->stmts, (INode*)srcdcl);
-            slicedcl = eachVar(immPerm, (INode*)eachField(eachUse(srcdcl, lexnode), itemsName, lexnode), scope, lexnode);
-            start = (INode*)eachField(eachUse(srcdcl, lexnode), posName, lexnode);
+            FnCallNode *items = eachField(eachUse(srcdcl, lexnode), itemsName, lexnode);
+            FnCallNode *pos = eachField(eachUse(srcdcl, lexnode), posName, lexnode);
+            // ArrayUniItems keeps both private
+            items->methfld->flags |= FlagCursorField;
+            pos->methfld->flags |= FlagCursorField;
+            slicedcl = eachVar(immPerm, (INode*)items, scope, lexnode);
+            start = (INode*)pos;
         }
         else if (islent) {
             // The slice the type lends: its place's, or a value held first
@@ -833,8 +840,10 @@ void eachLower(TypeCheckState *pstate, BlockNode *outer) {
         // A slice that is mutable (what 'mutItems' gives) lends each element
         // mutably; any other lends it to be read
         INode *elemperm = unknownType;
-        if ((isslice && permMatches((INode*)mutPerm, ((RefNode*)type)->perm)) || itemskind >= 3)
+        if ((isslice && permMatches((INode*)mutPerm, ((RefNode*)type)->perm)) || itemskind == 3 || itemskind == 4)
             elemperm = (INode*)mutPerm;
+        else if (itemskind == 5)
+            elemperm = (INode*)uniPerm;
         if (writtenperm != NULL && !itemskind)
             elemperm = writtenperm;
         RefNode *borrow = newRefNodeFull(BorrowTag, lexnode, borrowRef, elemperm, (INode*)elem);

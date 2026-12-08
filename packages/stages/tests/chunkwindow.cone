@@ -22,7 +22,7 @@ import collections use *;
 import iobuf use IoBuf;
 import stages use *;
 
-fn take(link: &mut ChunkWindow, want: usize) IoBuf {
+fn take(link: &uni ChunkWindow, want: usize) IoBuf {
   match link.take(want) {
     case let Some(b) { b }
     case is None { expect(false, "a take that should find room does"); IoBuf() }
@@ -90,12 +90,12 @@ fn main() i32 {
 
   // 2. sized to the data
   var sized = ChunkWindow.own(1048576usize);
-  var small = take(&mut sized, 100usize);
+  var small = take(&uni sized, 100usize);
   expectUInt(u64.from(small.capacity()), 4096u64, "100 bytes takes a 4 KiB block");
   expectUInt(u64.from(sized.inFlightBytes()), 4096u64, "and the window counts 4 KiB");
-  var mid = take(&mut sized, 5000usize);
+  var mid = take(&uni sized, 5000usize);
   expectUInt(u64.from(mid.capacity()), 16384u64, "5,000 bytes takes a 16 KiB block");
-  var big = take(&mut sized, 70000usize);
+  var big = take(&uni sized, 70000usize);
   expectUInt(u64.from(big.capacity()), 262144u64, "70,000 bytes takes a 256 KiB block");
   expectUInt(u64.from(sized.inFlightBytes()), 4096u64 + 16384u64 + 262144u64, "the window counts the capacities");
   small.append("ab");
@@ -107,7 +107,7 @@ fn main() i32 {
 
   // 3. a window smaller than one chunk
   var narrow = ChunkWindow.own(4096usize);
-  var first = take(&mut narrow, 65536usize);
+  var first = take(&uni narrow, 65536usize);
   expectUInt(u64.from(first.capacity()), 65536u64, "a 64 KiB chunk is lent through a 4 KiB window, nothing being in flight");
   expect(narrow.take(100usize) is None, "but not a second");
   narrow.give(first);
@@ -117,12 +117,12 @@ fn main() i32 {
   let pool = ChunkPool.alone(8192usize);
   var a = ChunkWindow.make(1048576usize, pool);
   var b = ChunkWindow.make(1048576usize, pool);
-  var a1 = take(&mut a, 4096usize);
-  var a2 = take(&mut a, 4096usize);
+  var a1 = take(&uni a, 4096usize);
+  var a2 = take(&uni a, 4096usize);
   expectUInt(u64.from(pool.lent()), 8192u64, "the pool has lent its cap");
   expect(a.take(4096usize) is None, "a link with buffers out is refused past the cap");
   expectUInt(pool.refused(), 1u64, "and the refusal counted");
-  var b1 = take(&mut b, 4096usize);
+  var b1 = take(&uni b, 4096usize);
   expectUInt(pool.floored(), 1u64, "a link with nothing in flight is still lent one, counted as floored");
   expect(b.take(4096usize) is None, "but only one");
   expectUInt(u64.from(pool.lent()), 12288u64, "the pool lent its cap and the one buffer");
@@ -130,7 +130,7 @@ fn main() i32 {
   expectUInt(u64.from(pool.lent()), 8192u64, "a give returns its bytes to the pool");
   expect(b.take(4096usize) is None, "and b is still held by the cap (8 KiB are lent) until more come back");
   a.give(a2);
-  var b2 = take(&mut b, 4096usize);
+  var b2 = take(&uni b, 4096usize);
   expectUInt(u64.from(pool.peak()), 12288u64, "the peak is the most lent at once");
   b.give(b1);
   b.give(b2);
@@ -140,8 +140,8 @@ fn main() i32 {
   let shared = ChunkPool.make(1048576usize);
   {
     var gone = ChunkWindow.make(1048576usize, shared);
-    var x = take(&mut gone, 4096usize);
-    var y = take(&mut gone, 65536usize);
+    var x = take(&uni gone, 4096usize);
+    var y = take(&uni gone, 65536usize);
     expectUInt(u64.from(shared.lent()), 4096u64 + 65536u64, "two buffers out");
   }
   expectUInt(u64.from(shared.lent()), 0u64, "a link dropped with buffers out returns their bytes to the pool");

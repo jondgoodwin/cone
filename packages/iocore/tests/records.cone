@@ -45,7 +45,7 @@ struct Ask {
   mark: Mark;
 }
 
-fn waitFor(lp: &mut Loop, out: &mut List[Completion], n: usize) {
+fn waitFor(lp: &uni Loop, out: &uni List[Completion], n: usize) {
   let limit = Instant.now() + Duration.fromSeconds(5i64);
   while out.len() < n && Instant.now() < limit {
     lp.poll(limit, out);
@@ -53,16 +53,16 @@ fn waitFor(lp: &mut Loop, out: &mut List[Completion], n: usize) {
 }
 
 // Poll until n records are back from the done list
-fn waitDone(lp: &mut Loop, got: &mut List[*OpCore], n: usize) {
+fn waitDone(lp: &uni Loop, got: &uni List[*OpCore], n: usize) {
   let limit = Instant.now() + Duration.fromSeconds(5i64);
   var out = List[Completion]();
   while got.len() < n && Instant.now() < limit {
-    lp.poll(limit, &mut out);
+    lp.poll(limit, &uni out);
     lp.takeDone(got);
   }
 }
 
-fn pair(lp: &mut Loop) Handle, Handle {
+fn pair(lp: &uni Loop) Handle, Handle {
   let listener = lp.mustListen(SocketAddr.localhost(0u16));
   var port = 0u16;
   match lp.localAddr(listener) {
@@ -72,7 +72,7 @@ fn pair(lp: &mut Loop) Handle, Handle {
   lp.submit(Op.Accept(listener), Target.Here(9001u64));
   lp.submit(Op.Connect(SocketAddr.localhost(port)), Target.Here(9002u64));
   var out = List[Completion]();
-  waitFor(lp, &mut out, 2usize);
+  waitFor(lp, &uni out, 2usize);
   var a = Handle.none();
   var b = Handle.none();
   var k = 0usize;
@@ -150,7 +150,7 @@ fn main() i32 {
     var out = List[Completion]();
     var a = Handle.none();
     var b = Handle.none();
-    a, b = pair(&mut lp);
+    a, b = pair(&uni lp);
 
     // 1. Taken on another thread, started here, dissolved on a third
     {
@@ -164,7 +164,7 @@ fn main() i32 {
         k = k + 1usize;
       }
       var got = List[*OpCore]();
-      waitDone(&mut lp, &mut got, 2usize);
+      waitDone(&uni lp, &uni got, 2usize);
       requireUInt(u64.from(got.len()), 2u64, "both on the done list");
       var k2 = 0usize;
       while k2 < got.len() {
@@ -199,7 +199,7 @@ fn main() i32 {
       c.deadline = Instant.now() + Duration.fromMillis(20i64);
       lp.start(r as *OpCore);
       var got = List[*OpCore]();
-      waitDone(&mut lp, &mut got, 1usize);
+      waitDone(&uni lp, &uni got, 1usize);
       requireUInt(u64.from(got.len()), 1u64, "answered once");
       let first = *got[0usize] as &OpCore;
       expectUInt(u64.from(first.status), u64.from(diag.outcomeTimedOut), "TimedOut");
@@ -214,7 +214,7 @@ fn main() i32 {
       if first.isEarly() {
         // The asker answered its own: it leaves the record, and waits for the
         // kernel to give it back
-        waitDone(&mut lp, &mut got, 1usize);
+        waitDone(&uni lp, &uni got, 1usize);
       } else {
         got.push(r as *OpCore);
       }
@@ -250,8 +250,8 @@ fn main() i32 {
         chunk.setLen(1024usize * 1024usize);
         d.buf = Some[IoBuf](chunk);
         lp.start(t as *OpCore);
-        lp.poll(Instant.now() + Duration.fromMillis(30i64), &mut out);
-        lp.takeDone(&mut got);
+        lp.poll(Instant.now() + Duration.fromMillis(30i64), &uni out);
+        lp.takeDone(&uni got);
         if got.len() == 0usize {
           s = t;
         } else {
@@ -265,8 +265,8 @@ fn main() i32 {
       expectUInt(u64.from(out.len() + got.len()), 0u64, "all three in flight");
       expectUInt(u64.from(lp.cancelHandle(a, false)), 2u64, "the reads: both receives asked");
       expectUInt(u64.from(lp.cancelHandle(a, false)), 0u64, "asked once only");
-      waitFor(&mut lp, &mut out, 1usize);
-      waitDone(&mut lp, &mut got, 1usize);
+      waitFor(&uni lp, &uni out, 1usize);
+      waitDone(&uni lp, &uni got, 1usize);
       requireUInt(u64.from(out.len()), 1u64, "the old API's receive answered");
       expectUInt(u64.from(out[0usize].status), u64.from(diag.outcomeCancelled), "Cancelled");
       expectUInt(u64.from(out[0usize].buf.capacity()), 4096u64, "with its buffer");
@@ -277,7 +277,7 @@ fn main() i32 {
       got.clear();
       out.clear();
       expectUInt(u64.from(lp.cancelHandle(a, true)), 1u64, "the writes: the send asked");
-      waitDone(&mut lp, &mut got, 1usize);
+      waitDone(&uni lp, &uni got, 1usize);
       requireUInt(u64.from(got.len()), 1u64, "the send answered");
       expectUInt(u64.from((*got[0usize] as &OpCore).status), u64.from(diag.outcomeCancelled), "Cancelled");
       _ = pool.dissolve(s);
@@ -294,7 +294,7 @@ fn main() i32 {
       // A fresh pair: the one above has bytes waiting at b
       var e = Handle.none();
       var f = Handle.none();
-      e, f = pair(&mut lp);
+      e, f = pair(&uni lp);
       let g = CancelGroup.make();
       lp.submitIn(Op.Recv(f, IoBuf(100usize)), Target.Here(41u64), g, forever());
       let r = pool.take(Ask(6u64, Mark(count)));
@@ -308,8 +308,8 @@ fn main() i32 {
       var got = List[*OpCore]();
       let limit = Instant.now() + Duration.fromSeconds(5i64);
       while (out.len() < 1usize || got.len() < 1usize) && Instant.now() < limit {
-        lp.poll(limit, &mut out);
-        lp.takeDone(&mut got);
+        lp.poll(limit, &uni out);
+        lp.takeDone(&uni got);
       }
       expect(t.join(), "the other thread's cancel was the first");
       requireUInt(u64.from(out.len()), 1u64, "the old API's receive answered");

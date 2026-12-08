@@ -55,11 +55,12 @@ pub struct ServerConfig {
   pub bodiesStreamed: bool;                 // every request is delivered at its head, its body read through 'request.body' (maxBody applies to none)
   pub httpRoutes: Option[HttpRoutes];          // Some: a routed server, on connection actors (routedserver.cone); None: listen gives it the queue route
   pub shutdownTimeout: Duration;            // a routed server's close: connections still open after it are reset
+  pub requestTimeout: Option[Duration];     // each request's time, from its head ('requestWithin'); None: no limit
 
   // The defaults: plain HTTP/1.1, httpconn's bounds, bodies up to 1 MiB, 1024 requests waiting
   pub fn make() ServerConfig {
     ServerConfig(httpconn.Config.make(), defaultMaxRequestBody, 1024usize, None, false, None, false, None,
-      Duration.fromSeconds(10i64))
+      Duration.fromSeconds(10i64), None[Duration])
   }
 
   // The same with a router: the server then runs on connection actors, a request going to the route that
@@ -75,6 +76,17 @@ pub struct ServerConfig {
   pub fn shutdownWithin(self, d: Duration) ServerConfig {
     var c = self;
     c.shutdownTimeout = d;
+    c
+  }
+
+  // The same with a time limit on each request, counted from its head to the last byte of its response (none by
+  // default). With no response head gone when it passes, the answer is 408, and an HTTP/1.1 connection closes after
+  // it; with one gone, the response is cut off (HTTP/1.1: the connection closes, HTTP/2 and 3: the stream is reset).
+  // Either way the request's cancel group is cancelled. A route may set its own ('HttpRoutes.requestWithin'). A head
+  // slow to arrive is the head timeout's, not this one's
+  pub fn requestWithin(self, d: Duration) ServerConfig {
+    var c = self;
+    c.requestTimeout = Some[Duration](d);
     c
   }
 

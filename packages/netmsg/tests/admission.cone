@@ -52,7 +52,7 @@ fn reasonText(r: CloseReason) &str {
 }
 
 // The next event as text (J1, L1:reason), or "none" if none comes in 'ms'
-fn next(rx: &mut Receiver[NetEvent], ms: i64) String {
+fn next(rx: &uni Receiver[NetEvent], ms: i64) String {
   var s = String();
   match rx.recvTimeout(Duration.fromMillis(ms)) {
     case let Some(e) {
@@ -84,14 +84,14 @@ fn pause(ms: i64) {
 
 // A client of the server at 'to': the endpoint to shut down, kept in 'held', and
 // the first thing it hears, "J1" or "L1:refused"
-fn dial(to: SocketAddr, cfg: NetConfig, held: &mut List[BoundEndpoint]) String {
+fn dial(to: SocketAddr, cfg: NetConfig, held: &uni List[BoundEndpoint]) String {
   var tx: Sender[NetEvent];
   var rx: Receiver[NetEvent];
   tx, rx = Channel[NetEvent].make();
   let c, cEv = mustConnect(to, cfg);
   pumpNetEvents(cEv, tx);
   held.push(c);
-  next(&mut rx, 3000i64)
+  next(&uni rx, 3000i64)
 }
 
 // A raw UDP socket on one fixed port that runs client handshakes by hand, so
@@ -128,7 +128,7 @@ actor Raw {
     let limit = Instant.now() + Duration.fromSeconds(5i64);
     while Instant.now() < limit {
       var out = Packets();
-      hs.poll(Instant.now(), &mut out);
+      hs.poll(Instant.now(), &uni out);
       var ps = List[IoBuf]();
       each p in out.drain() { ps.push(p); }
       while ps.len() > 0usize {
@@ -203,7 +203,7 @@ fn counts(e: Endpoint) String {
   s
 }
 
-fn shutAll(held: &mut List[BoundEndpoint]) {
+fn shutAll(held: &uni List[BoundEndpoint]) {
   while held.len() > 0usize {
     match held.pop() {
       case let Some(b) { b.endpoint.shutdown(); }
@@ -228,26 +228,26 @@ fn main() i32 {
     var held = List[BoundEndpoint]();
     var i = 0usize;
     while i < 4usize {
-      expectStr(dial(to, cfg, &mut held).view(), "J1", "one of the first four from the address joins");
+      expectStr(dial(to, cfg, &uni held).view(), "J1", "one of the first four from the address joins");
       var want = String.from("J");
       want.appendUInt(u64.from(i + 1usize));
-      expectStr(next(&mut rxS, 3000i64).view(), want.view(), "and the server has it");
+      expectStr(next(&uni rxS, 3000i64).view(), want.view(), "and the server has it");
       i = i + 1usize;
     }
     expectStr(counts(server.endpoint).view(), "0/0/0", "nothing has been refused yet");
-    expectStr(dial(to, cfg, &mut held).view(), "L1:refused", "the fifth is refused");
+    expectStr(dial(to, cfg, &uni held).view(), "L1:refused", "the fifth is refused");
     expectStr(counts(server.endpoint).view(), "0/1/0", "and counted as refused for its address");
-    expectStr(next(&mut rxS, 300i64).view(), "none", "and the server hears nothing of it");
+    expectStr(next(&uni rxS, 300i64).view(), "none", "and the server hears nothing of it");
     // One of the four leaves
     match held.get(0usize) {
       case let Some(b) { b.endpoint.shutdown(); }
       else {}
     }
-    expectStr(next(&mut rxS, 3000i64).view(), "L1:remote", "the server hears the first one go");
+    expectStr(next(&uni rxS, 3000i64).view(), "L1:remote", "the server hears the first one go");
     pause(300i64);
-    expectStr(dial(to, cfg, &mut held).view(), "J1", "and its place goes to another client");
-    expectStr(next(&mut rxS, 3000i64).view(), "J5", "the server has it");
-    shutAll(&mut held);
+    expectStr(dial(to, cfg, &uni held).view(), "J1", "and its place goes to another client");
+    expectStr(next(&uni rxS, 3000i64).view(), "J5", "the server has it");
+    shutAll(&uni held);
     server.endpoint.shutdown();
   }
 
@@ -264,11 +264,11 @@ fn main() i32 {
     var held = List[BoundEndpoint]();
     var i = 0usize;
     while i < 4usize {
-      expectStr(dial(to, cfg, &mut held).view(), "J1", "an IPv6 client joins");
+      expectStr(dial(to, cfg, &uni held).view(), "J1", "an IPv6 client joins");
       i = i + 1usize;
     }
-    expectStr(dial(to, cfg, &mut held).view(), "L1:refused", "the fifth from one IPv6 address is refused");
-    shutAll(&mut held);
+    expectStr(dial(to, cfg, &uni held).view(), "L1:refused", "the fifth from one IPv6 address is refused");
+    shutAll(&uni held);
     server.endpoint.shutdown();
   }
 
@@ -290,7 +290,7 @@ fn main() i32 {
     var refused = 0u32;
     var i = 0usize;
     while i < 8usize {
-      let r = dial(to, cfg, &mut held);
+      let r = dial(to, cfg, &uni held);
       if r.view() == "J1" {joined = joined + 1u32;} else if r.view() == "L1:refused" {refused = refused + 1u32;}
       i = i + 1usize;
     }
@@ -304,9 +304,9 @@ fn main() i32 {
     expectStr(counts(server.endpoint).view(), want.view(), "each one refused by the rate is counted as refusedRate");
     // A pause refills it
     pause(2200i64);
-    expectStr(dial(to, cfg, &mut held).view(), "J1", "after two seconds a client is admitted");
-    expectStr(dial(to, cfg, &mut held).view(), "J1", "and a second");
-    shutAll(&mut held);
+    expectStr(dial(to, cfg, &uni held).view(), "J1", "after two seconds a client is admitted");
+    expectStr(dial(to, cfg, &uni held).view(), "J1", "and a second");
+    shutAll(&uni held);
     server.endpoint.shutdown();
   }
 
@@ -323,40 +323,40 @@ fn main() i32 {
     let raw = newRaw();
     let s1 = handshakeWith(raw, to, 0x1111111111111111u64);
     require(s1 != 0u64, "the first session's handshake completed");
-    expectStr(next(&mut rxS, 3000i64).view(), "J1", "the first session joins");
+    expectStr(next(&uni rxS, 3000i64).view(), "J1", "the first session joins");
     // Other clients use up the bucket
     var held = List[BoundEndpoint]();
     var drained = false;
     var n = 0usize;
     while !drained && n < 6usize {
-      if dial(to, cfg, &mut held).view() == "L1:refused" {drained = true;}
+      if dial(to, cfg, &uni held).view() == "L1:refused" {drained = true;}
       n = n + 1usize;
     }
     expect(drained, "a client is refused when the bucket is empty");
-    while next(&mut rxS, 300i64).view() != "none" {}
+    while next(&uni rxS, 300i64).view() != "none" {}
     // The raw socket's address reconnects: it gets in
     let s2 = handshakeWith(raw, to, 0x2222222222222222u64);
     expect(s2 != 0u64 && s2 != s1, "a reconnect is let in with the bucket empty");
-    let a = next(&mut rxS, 3000i64);
-    let b = next(&mut rxS, 3000i64);
+    let a = next(&uni rxS, 3000i64);
+    let b = next(&uni rxS, 3000i64);
     let joined2 = joinedWhenLeft(a.view(), b.view(), "L1:local");
     expect(joined2.len() > 0usize, "the old connection ends and the new one joins");
     // Again at once: denied, and the connection stays
     let s3 = handshakeWith(raw, to, 0x3333333333333333u64);
     expectUInt(s3, 0u64, "a second reconnect within a second is denied");
-    expectStr(next(&mut rxS, 700i64).view(), "none", "and the connection it would have replaced is left alone");
+    expectStr(next(&uni rxS, 700i64).view(), "none", "and the connection it would have replaced is left alone");
     expectStr(counts(server.endpoint).view(), "0/0/2", "the empty bucket's refusal and the denied replacement both count as refusedRate");
     pause(500i64);
     // A second after the first replacement it is let in, and only then does the old one end
     let s4 = handshakeWith(raw, to, 0x4444444444444444u64);
     expect(s4 != 0u64, "a reconnect a second later is let in");
-    let c = next(&mut rxS, 3000i64);
-    let d = next(&mut rxS, 3000i64);
+    let c = next(&uni rxS, 3000i64);
+    let d = next(&uni rxS, 3000i64);
     var oldLeft = String.from("L");
     oldLeft.append(joined2.view().sliceFrom(1usize));
     oldLeft.append(":local");
     expect(joinedWhenLeft(c.view(), d.view(), oldLeft.view()).len() > 0usize, "the connection the denied one met was alive until this replaced it");
-    shutAll(&mut held);
+    shutAll(&uni held);
     server.endpoint.shutdown();
   }
 
@@ -375,11 +375,11 @@ fn main() i32 {
     var joined = 0u32;
     var i = 0usize;
     while i < 12usize {
-      if dial(to, cfg, &mut held).view() == "J1" {joined = joined + 1u32;}
+      if dial(to, cfg, &uni held).view() == "J1" {joined = joined + 1u32;}
       i = i + 1usize;
     }
     expectUInt(u64.from(joined), 12u64, "with admitRate 0 all 12 clients are admitted");
-    shutAll(&mut held);
+    shutAll(&uni held);
     server.endpoint.shutdown();
   }
 
@@ -396,16 +396,16 @@ fn main() i32 {
     let rawA = newRaw();
     let rawB = newRaw();
     require(handshakeWith(rawA, to, 0x1111111111111111u64) != 0u64, "the first port's session");
-    expectStr(next(&mut rxS, 3000i64).view(), "J1", "joins");
+    expectStr(next(&uni rxS, 3000i64).view(), "J1", "joins");
     require(handshakeWith(rawB, to, 0x2222222222222222u64) != 0u64, "the second port's session");
-    expectStr(next(&mut rxS, 3000i64).view(), "J2", "joins");
+    expectStr(next(&uni rxS, 3000i64).view(), "J2", "joins");
     expect(handshakeWith(rawA, to, 0x3333333333333333u64) != 0u64, "the first port replaces its connection");
-    let a = next(&mut rxS, 3000i64);
-    let b = next(&mut rxS, 3000i64);
+    let a = next(&uni rxS, 3000i64);
+    let b = next(&uni rxS, 3000i64);
     expect(joinedWhenLeft(a.view(), b.view(), "L1:local").view() == "J3", "the first is replaced by the third");
     expect(handshakeWith(rawB, to, 0x4444444444444444u64) != 0u64, "the second port replaces its own at once: it is another socket address");
-    let c = next(&mut rxS, 3000i64);
-    let d = next(&mut rxS, 3000i64);
+    let c = next(&uni rxS, 3000i64);
+    let d = next(&uni rxS, 3000i64);
     expect(joinedWhenLeft(c.view(), d.view(), "L2:local").view() == "J4", "the second is replaced by the fourth");
     expectUInt(handshakeWith(rawA, to, 0x5555555555555555u64), 0u64, "the first port again within a second is denied");
     server.endpoint.shutdown();
@@ -422,11 +422,11 @@ fn main() i32 {
     pumpNetEvents(serverEv, txS);
     let to = SocketAddr.localhost(server.port);
     var held = List[BoundEndpoint]();
-    expectStr(dial(to, cfg, &mut held).view(), "J1", "the first client joins");
-    expectStr(dial(to, cfg, &mut held).view(), "J1", "and the second");
-    expectStr(dial(to, cfg, &mut held).view(), "L1:refused", "the third is refused");
+    expectStr(dial(to, cfg, &uni held).view(), "J1", "the first client joins");
+    expectStr(dial(to, cfg, &uni held).view(), "J1", "and the second");
+    expectStr(dial(to, cfg, &uni held).view(), "L1:refused", "the third is refused");
     expectStr(counts(server.endpoint).view(), "1/0/0", "and counted as refusedFull");
-    shutAll(&mut held);
+    shutAll(&uni held);
     server.endpoint.shutdown();
   }
 
@@ -442,9 +442,9 @@ fn main() i32 {
     pumpNetEvents(serverEv, txS);
     let to = SocketAddr.localhost(server.port);
     var held = List[BoundEndpoint]();
-    expectStr(dial(to, cfg, &mut held).view(), "J1", "a client joins a server whose limit is 1 << 40");
+    expectStr(dial(to, cfg, &uni held).view(), "J1", "a client joins a server whose limit is 1 << 40");
     expectStr(counts(server.endpoint).view(), "0/0/0", "and nothing was refused");
-    shutAll(&mut held);
+    shutAll(&uni held);
     server.endpoint.shutdown();
   }
 

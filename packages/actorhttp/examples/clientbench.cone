@@ -52,7 +52,7 @@ extern fn @c clock_gettime(clock: i32, ts: *PosixClock) i32;
 fn privateBytes() u64 {
   #if #os == .windows {
     var c = Array[usize, 10]() <- fill 0usize;
-    let p = &mut c as *u8;
+    let p = &uni c as *u8;
     *(p as *u32) = 80u32;
     K32GetProcessMemoryInfo(GetCurrentProcess(), p, 80u32);
     u64.from(c[9usize])
@@ -90,11 +90,11 @@ fn cpuNanos() u64 {
     var e = 0u64;
     var k = 0u64;
     var u = 0u64;
-    GetProcessTimes(GetCurrentProcess(), &mut c as *u64, &mut e as *u64, &mut k as *u64, &mut u as *u64);
+    GetProcessTimes(GetCurrentProcess(), &uni c as *u64, &uni e as *u64, &uni k as *u64, &uni u as *u64);
     (k + u) * 100u64
   } #else {
     var ts = PosixClock(0i64, 0i64);
-    clock_gettime(2i32, &mut ts as *PosixClock);
+    clock_gettime(2i32, &uni ts as *PosixClock);
     u64.from(ts.sec) * 1000000000u64 + u64.from(ts.nsec)
   }
 }
@@ -246,9 +246,9 @@ actor Acceptor {
     let r = await actorhttp.listen(addr, ServerConfig.make().routes(HttpRoutes.make().queue("", "/")));
     var res = r;
     var p = 0u32;
-    match &mut res {
-      case var &mut Ok(ok) {server <-> *ok; p = u32.from(server.port());}
-      case let &mut Err(e) {}
+    match &uni res {
+      case var &uni Ok(ok) {server <-> *ok; p = u32.from(server.port());}
+      case let &uni Err(e) {}
     }
     ports.send(idx * 65536u32 + p);
   }
@@ -367,7 +367,7 @@ fn cpuLine(t0: Instant, cpu0: u64) {
   printStr("\n");
 }
 
-fn drainLatencies(lr: &mut Receiver[List[i64]], br: &mut Receiver[u64], n: u32, all: &mut List[i64]) u64 {
+fn drainLatencies(lr: &uni Receiver[List[i64]], br: &uni Receiver[u64], n: u32, all: &uni List[i64]) u64 {
   var failed = 0u64;
   var i = 0u32;
   while i < n {
@@ -381,7 +381,7 @@ fn drainLatencies(lr: &mut Receiver[List[i64]], br: &mut Receiver[u64], n: u32, 
 }
 
 // Opens count listeners (each its own port, on 127.0.0.1) and returns their ports in order
-fn openMany(count: u32, tally: Tally, gate: Gate, gated: bool, acc: &mut List[Acceptor]) List[u16] {
+fn openMany(count: u32, tally: Tally, gate: Gate, gated: bool, acc: &uni List[Acceptor]) List[u16] {
   var ptx: Sender[u32];
   var prx: Receiver[u32];
   ptx, prx = Channel[u32].make();
@@ -499,7 +499,7 @@ fn modeVariations(n: u32, addrs: u32, warm: u32, tally: Tally, gate: Gate) {
 
 fn modeOrigins(fetches: u32, origins: u32, callers: u32, tally: Tally, gate: Gate) {
   var acc = List[Acceptor]();
-  let ports = openMany(origins, tally.clone(), gate.clone(), false, &mut acc);
+  let ports = openMany(origins, tally.clone(), gate.clone(), false, &uni acc);
   let per = fetches / callers;
   var lt: Sender[List[i64]];
   var lr: Receiver[List[i64]];
@@ -520,7 +520,7 @@ fn modeOrigins(fetches: u32, origins: u32, callers: u32, tally: Tally, gate: Gat
     c = c + 1u32;
   }
   var all = List[i64]();
-  let failed = drainLatencies(&mut lr, &mut br, callers, &mut all);
+  let failed = drainLatencies(&uni lr, &uni br, callers, &uni all);
   let ns = u64.from(t0.elapsed().nanos());
   printStr("ORIGINS origins="); printUInt(u64.from(origins));
   printStr(" callers="); printUInt(u64.from(callers));
@@ -589,7 +589,7 @@ fn modeLookups(n: u32) {
 
 fn modeAlone(n: u32, tally: Tally, gate: Gate) {
   var acc = List[Acceptor]();
-  let ports = openMany(1u32, tally.clone(), gate.clone(), false, &mut acc);
+  let ports = openMany(1u32, tally.clone(), gate.clone(), false, &uni acc);
   var lt: Sender[List[i64]];
   var lr: Receiver[List[i64]];
   lt, lr = Channel[List[i64]].make();
@@ -602,7 +602,7 @@ fn modeAlone(n: u32, tally: Tally, gate: Gate) {
   let w = Worker(client.clone());
   w.many(String.from("127.0.0.1"), ports.clone(), 0u32, 1u32, n, 200u32, lt.clone(), bt.clone());
   var all = List[i64]();
-  let failed = drainLatencies(&mut lr, &mut br, 1u32, &mut all);
+  let failed = drainLatencies(&uni lr, &uni br, 1u32, &uni all);
   printStr("ALONE fetches="); printUInt(u64.from(all.len()));
   printStr(" failed="); printUInt(failed);
   printStr("\n");
@@ -616,9 +616,9 @@ fn modeAlone(n: u32, tally: Tally, gate: Gate) {
   acc[0usize].stop();
 }
 
-fn modeMemory(conns: u32, tally: Tally, gate: Gate, full: &mut Receiver[u32]) {
+fn modeMemory(conns: u32, tally: Tally, gate: Gate, full: &uni Receiver[u32]) {
   var acc = List[Acceptor]();
-  let ports = openMany(1u32, tally.clone(), gate.clone(), true, &mut acc);
+  let ports = openMany(1u32, tally.clone(), gate.clone(), true, &uni acc);
   var cfg = httpclient.Config.make();
   cfg.maxPerOrigin = conns + 8u32;
   cfg.maxTotal = conns + 8u32;
@@ -684,7 +684,7 @@ fn main(argc: i32, argv: **u8) i32 {
     else if mode == 2u32 { modeOrigins(a, b, if c == 0u32 {1u32} else {c}, tally.clone(), gate.clone()); }
     else if mode == 3u32 { modeLookups(a); }
     else if mode == 4u32 { modeAlone(a, tally.clone(), gate.clone()); }
-    else if mode == 5u32 { modeMemory(a, tally.clone(), gate.clone(), &mut fr); }
+    else if mode == 5u32 { modeMemory(a, tally.clone(), gate.clone(), &uni fr); }
   }
   finalAll();
   let st = actors.stats();

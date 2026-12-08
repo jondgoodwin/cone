@@ -54,18 +54,18 @@ fn openPort() usize {
 }
 
 // Wait up to ms for the port's next event and give it to the table
-fn pollPort(port: usize, sh: &Shared, ms: u32, out: &mut List[*OpCore]) bool {
+fn pollPort(port: usize, sh: &Shared, ms: u32, out: &uni List[*OpCore]) bool {
   #if #os == .windows {
     var bytes = 0u32;
     var key = 0usize;
     var ovp = 0usize;
-    GetQueuedCompletionStatus(port, &mut bytes as *u32, &mut key as *usize, &mut ovp as *usize, ms);
+    GetQueuedCompletionStatus(port, &uni bytes as *u32, &uni key as *usize, &uni ovp as *usize, ms);
     if ovp == 0usize {return false;}
     sh.udpCompleted(ovp as *OpCore, bytes, out);
     true
   } #else {
     var ev = Ev(0u32, 0u32, 0u32);
-    let n = epoll_wait(i32.from(port), &mut ev as *Ev, 1i32, i32.from(ms));
+    let n = epoll_wait(i32.from(port), &uni ev as *Ev, 1i32, i32.from(ms));
     if n < 1i32 {return false;}
     sh.udpReady(ev.lo, ev.hi, ev.events, out);
     true
@@ -96,10 +96,10 @@ fn at(l: &List[*OpCore], k: usize) *OpCore {*l[k]}
 // inside the pause; give the records answered either way in 'out'. Record p is
 // looked at as soon as it is answered, before the closing thread is joined: on
 // Windows that is what the thread taking the completion would go on to do
-fn closeAcross(port: usize, sh: &Shared, h: Handle, p: *OpCore, out: &mut List[*OpCore]) {
+fn closeAcross(port: usize, sh: &Shared, h: Handle, p: *OpCore, out: &uni List[*OpCore]) {
   var byClose = List[*OpCore]();
   let before = testTakeDownsHeld();
-  let t = thread.start(Closer(sh.clone(), h, &mut byClose as *List[*OpCore] as usize), &closeIt);
+  let t = thread.start(Closer(sh.clone(), h, &uni byClose as *List[*OpCore] as usize), &closeIt);
   let limit = Instant.now() + Duration.fromSeconds(5i64);
   while testTakeDownsHeld() == before && Instant.now() < limit {thread.yieldNow();}
   #if #debug {
@@ -128,7 +128,7 @@ fn checkAnswered(out: &List[*OpCore], p: *OpCore) {
   expect((p as &OpCore).isLetGo(), "let go when it is answered");
 }
 
-fn portOf(lp: &mut Loop, h: Handle) u16 {
+fn portOf(lp: &uni Loop, h: Handle) u16 {
   match lp.localAddr(h) {
     case let Ok(x) {x.port()}
     case let Err(e) {0u16}
@@ -157,7 +157,7 @@ fn main() i32 {
       case let Ok(h) {u = h;}
       case let Err(e) {expect(false, "1: a UDP socket is bound");}
     }
-    let to = SocketAddr.localhost(portOf(&mut lp, u));
+    let to = SocketAddr.localhost(portOf(&uni lp, u));
     expect(lp.release(u), "1: let go to the workers");
     // the sender is on a Loop with no worker port, which sends for it
     var lq = Loop.mustMake();
@@ -172,9 +172,9 @@ fn main() i32 {
     var b = IoBuf(16usize);
     b.append("ping");
     lq.submit(Op.SendTo(tx, to, b), Target.Here(1u64));
-    lq.poll(Instant.now() + Duration.fromMillis(50i64), &mut qcomps);
+    lq.poll(Instant.now() + Duration.fromMillis(50i64), &uni qcomps);
     thread.sleep(Duration.fromMillis(50i64));
-    closeAcross(port, &sh, u, r, &mut out);
+    closeAcross(port, &sh, u, r, &uni out);
     checkAnswered(&out, r);
     #if #os == .windows {
       expectUInt(u64.from((r as &OpCore).status), u64.from(diag.outcomeDone), "1: with its datagram");
@@ -194,7 +194,7 @@ fn main() i32 {
       case let Ok(h) {l = h;}
       case let Err(e) {expect(false, "2: a listener");}
     }
-    let to = SocketAddr.localhost(portOf(&mut lp, l));
+    let to = SocketAddr.localhost(portOf(&uni lp, l));
     expect(lp.release(l), "2: let go to the workers");
     let rec = pool.take(Ask(2u64));
     (*rec).core.kind = diag.kindAccept;
@@ -204,11 +204,11 @@ fn main() i32 {
     lp.submit(Op.Connect(to), Target.Here(2u64));
     let limit = Instant.now() + Duration.fromSeconds(3i64);
     while comps.len() == 0usize && Instant.now() < limit {
-      lp.poll(Instant.now() + Duration.fromMillis(5i64), &mut comps);
+      lp.poll(Instant.now() + Duration.fromMillis(5i64), &uni comps);
     }
     expectUInt(u64.from(comps.len()), 1u64, "2: the client connected");
     thread.sleep(Duration.fromMillis(50i64));
-    closeAcross(port, &sh, l, r, &mut out);
+    closeAcross(port, &sh, l, r, &uni out);
     checkAnswered(&out, r);
     drop(&pool, r);
     out.clear();
@@ -224,12 +224,12 @@ fn main() i32 {
     };
     let rec = pool.take(Ask(3u64));
     (*rec).core.kind = diag.kindConnect;
-    (*rec).core.setPeer(SocketAddr.localhost(portOf(&mut lp, l)));
+    (*rec).core.setPeer(SocketAddr.localhost(portOf(&uni lp, l)));
     let r = rec as *OpCore;
     let got, h = sh.connect(r);
     expectUInt(u64.from(got), u64.from(issuePending), "3: a connect waits");
     thread.sleep(Duration.fromMillis(50i64));
-    closeAcross(port, &sh, Handle.none(), r, &mut out);
+    closeAcross(port, &sh, Handle.none(), r, &uni out);
     checkAnswered(&out, r);
     drop(&pool, r);
     out.clear();
