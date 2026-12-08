@@ -2,8 +2,9 @@
 // bed as the "microphone" file; voicechat.run listens (Parakeet hears it), Qwen3-1.7B answers greedily (thinking off) and
 // Kokoro says the answer into the "speaker" file; then a second Parakeet hears the answer in that file. The checks: the
 // run ends cleanly, the answer's sound begins after the question has ended and is a plausible length, and Parakeet
-// hears the answer's words (the round trip Kokoro, Parakeet, Qwen, Kokoro, Parakeet). At 9 s the microphone holds a
-// second voice saying "Goodbye.": the run must end by itself then (well before its 40 s limit), having said "Goodbye."
+// hears the answer's words (the round trip Kokoro, Parakeet, Qwen, Kokoro, Parakeet). At 15 s the microphone holds a
+// second voice saying "Goodbye." (late enough that, on a loaded machine, the answer is over before it comes: an answer
+// still playing would take it for a barge-in): the run must end by itself then (well before its 50 s limit), having said "Goodbye."
 // into the speaker file, which the second Parakeet hears too. What the run prints (what it heard, what it answered) is
 // this test's expected output. Needs the 1.7B in C:\src\llm-models, Parakeet's and
 // Kokoro's converted files in C:\src\speech-models and a GPU; without them it skips. About 20 seconds, in real time,
@@ -62,9 +63,9 @@ fn makeMicrophone(device: &mut Device) usize {
   let rate = voiceaudio.DISK_RATE;
   let atRate = voiceaudio.resampleLinear(said.view(), 24000u32, rate);
   let byeAtRate = voiceaudio.resampleLinear(bye.view(), 24000u32, rate);
-  var mic = voiceaudio.noiseBed(18000u32, rate, 0.002f, 3u32);
+  var mic = voiceaudio.noiseBed(24000u32, rate, 0.002f, 3u32);
   voiceaudio.addInto(&mut mic, usize.from(rate), atRate.view());
-  voiceaudio.addInto(&mut mic, usize.from(rate) * 9usize, byeAtRate.view());
+  voiceaudio.addInto(&mut mic, usize.from(rate) * 15usize, byeAtRate.view());
   match voiceaudio.writeRawF32(&Path.from(IN_FILE), mic.view()) {
     case is Ok {}
     case let Err(e) { require(false, "the microphone file is written"); }
@@ -109,7 +110,7 @@ fn converse(device: &mut Device) i32 {
   o.outFile = String.from(OUT_FILE);
   o.temperature = 0.0;
   o.ctx = 2048usize;
-  o.runSeconds = 40u32;
+  o.runSeconds = 50u32;
   o.echoTimings = false;
   voicechat.run(device, &o)
 }
@@ -134,19 +135,19 @@ fn main() i32 {
   let status = converse(&mut device);
   let lasted = Instant.now().since(began).secondsF64();
   expectInt(i64.from(status), 0i64, "the conversation ends cleanly");
-  // the run's limit is 40 s of listening; "Goodbye." at 9 s ends it a few seconds later (the end-silence, Parakeet, Kokoro,
+  // the run's limit is 50 s of listening; "Goodbye." at 15 s ends it a few seconds later (the end-silence, Parakeet, Kokoro,
   // the speaker's queue), and loading the models took 5 to 10 s before
-  expect(lasted < 28.0, "the spoken goodbye ended the run before its time limit");
+  expect(lasted < 38.0, "the spoken goodbye ended the run before its time limit");
 
-  // the speaker file: the answer's sound begins after the question ended; the goodbye's is after 9.3 s
+  // the speaker file: the answer's sound begins after the question ended; the goodbye's is after 15.3 s
   var heardAgain = String();
   var heardBye = String();
   let rate = voiceaudio.DISK_RATE;
   match voiceaudio.readRawF32(&Path.from(OUT_FILE)) {
     case let Ok(raw) {
       let left = voiceaudio.channel(raw.view(), 2usize, 0usize);
-      let split = usize.from(rate) * 93usize / 10usize;
-      require(left.len() > split, "the speaker file runs past 9.3 s");
+      let split = usize.from(rate) * 153usize / 10usize;
+      require(left.len() > split, "the speaker file runs past 15.3 s");
       var head = List[f32]();
       var tail = List[f32]();
       var k = 0usize;
@@ -163,7 +164,7 @@ fn main() i32 {
       heardAgain = hearSound(&mut device, head.view(), first, last, rate);
       let byeFirst = voiceaudio.firstAbove(tail.view(), 0.01f);
       let byeLast = voiceaudio.endAbove(tail.view(), 0.01f);
-      expect(byeFirst < tail.len(), "the speaker file holds a goodbye after 9.3 s");
+      expect(byeFirst < tail.len(), "the speaker file holds a goodbye after 15.3 s");
       heardBye = hearSound(&mut device, tail.view(), byeFirst, byeLast, rate);
     }
     case let Err(e) { require(false, "the speaker file is read"); }

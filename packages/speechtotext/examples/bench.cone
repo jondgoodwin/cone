@@ -30,7 +30,7 @@ fn preference() u32 {
 }
 
 // Run 'times' dispatches of the kernel (0: this package's, 1: llmkernels') in a job over the held buffers; microseconds
-fn runOnce(device: &mut Device, sk: &SpeechKernels, lk: &Kernels, works: &mut Works, held: &mut List[Buffer], which: u32,
+fn runOnce(device: &uni Device, sk: &SpeechKernels, lk: &Kernels, works: &uni Works, held: &uni List[Buffer], which: u32,
     rows: usize, cols: usize, batch: usize, times: usize, wordsW: &Array[u32], wordsX: &Array[u32], first: bool) f64 {
   var job = Job.make(device);
   if first {
@@ -49,14 +49,14 @@ fn runOnce(device: &mut Device, sk: &SpeechKernels, lk: &Kernels, works: &mut Wo
   var i = 0usize;
   while i < times {
     let off = (i % COPIES) * rows * rb;
-    if which == 0u32 { sk.matmul(&mut job, device, 0u32, 1u32, 2u32, QTYPE_F16, rows, cols, batch, off, 0usize, 0usize); }
-    else { lk.matmulAt(&mut job, device, 0u32, 1u32, 2u32, QTYPE_F16, rows, cols, batch, off, 0usize, 0usize); }
+    if which == 0u32 { sk.matmul(&uni job, device, 0u32, 1u32, 2u32, QTYPE_F16, rows, cols, batch, off, 0usize, 0usize); }
+    else { lk.matmulAt(&uni job, device, 0u32, 1u32, 2u32, QTYPE_F16, rows, cols, batch, off, 0usize, 0usize); }
     i = i + 1usize;
   }
   let start = Instant.now();
   let ticket = works.submit(device, job, Target.Here(1u64));
   var got = List[Completion]();
-  works.waitFor(device, ticket, &mut got);
+  works.waitFor(device, ticket, &uni got);
   let took = start.elapsed();
   // the buffers come back, held last slot first
   var back = match got.pop() {
@@ -69,8 +69,8 @@ fn runOnce(device: &mut Device, sk: &SpeechKernels, lk: &Kernels, works: &mut Wo
   f64.from(took.nanos()) / 1000.0
 }
 
-fn timeCase(device: &mut Device, sk: &SpeechKernels, lk: &Kernels, works: &mut Works, which: u32, rows: usize, cols: usize,
-    batch: usize, rng: &mut Rng) f64 {
+fn timeCase(device: &uni Device, sk: &SpeechKernels, lk: &Kernels, works: &uni Works, which: u32, rows: usize, cols: usize,
+    batch: usize, rng: &uni Rng) f64 {
   let m = syntheticMatrix(rng, QTYPE_F16, rows, cols);
   var bytes = List[u8]();
   match m {
@@ -87,13 +87,13 @@ fn timeCase(device: &mut Device, sk: &SpeechKernels, lk: &Kernels, works: &mut W
   let wordsW = packWords(bytes.view());
   let wordsX = floatWords(syntheticFloats(rng, cols * batch, 1.0).view());
   var held = List[Buffer]();
-  runOnce(device, sk, lk, works, &mut held, which, rows, cols, batch, 1usize, wordsW.view(), wordsX.view(), true);
-  runOnce(device, sk, lk, works, &mut held, which, rows, cols, batch, 153usize, wordsW.view(), wordsX.view(), false);
+  runOnce(device, sk, lk, works, &uni held, which, rows, cols, batch, 1usize, wordsW.view(), wordsX.view(), true);
+  runOnce(device, sk, lk, works, &uni held, which, rows, cols, batch, 153usize, wordsW.view(), wordsX.view(), false);
   var diffs = List[f64]();
   var rep = 0usize;
   while rep < 5usize {
-    let t1 = runOnce(device, sk, lk, works, &mut held, which, rows, cols, batch, 1usize, wordsW.view(), wordsX.view(), false);
-    let t51 = runOnce(device, sk, lk, works, &mut held, which, rows, cols, batch, 51usize, wordsW.view(), wordsX.view(), false);
+    let t1 = runOnce(device, sk, lk, works, &uni held, which, rows, cols, batch, 1usize, wordsW.view(), wordsX.view(), false);
+    let t51 = runOnce(device, sk, lk, works, &uni held, which, rows, cols, batch, 51usize, wordsW.view(), wordsX.view(), false);
     diffs.push((t51 - t1) / 50.0);
     rep = rep + 1usize;
   }
@@ -144,9 +144,9 @@ fn main() i32 {
     printStr(", batch ");
     printUInt(u64.from(b));
     printStr("\n  ");
-    line("speechtotext", timeCase(&mut device, &sk, &lk, &mut works, 0u32, r, c, b, &mut rng), r, c, b);
+    line("speechtotext", timeCase(&uni device, &sk, &lk, &uni works, 0u32, r, c, b, &uni rng), r, c, b);
     printStr("  ");
-    line("llmkernels  ", timeCase(&mut device, &sk, &lk, &mut works, 1u32, r, c, b, &mut rng), r, c, b);
+    line("llmkernels  ", timeCase(&uni device, &sk, &lk, &uni works, 1u32, r, c, b, &uni rng), r, c, b);
     i = i + 3usize;
   }
   device.endFrame();

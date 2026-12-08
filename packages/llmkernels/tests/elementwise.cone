@@ -55,24 +55,24 @@ struct Stats {
   gelu: f64;
 }
 
-fn finish(device: &mut Device, works: &mut Works, job: Job, back: u32) List[f32] {
+fn finish(device: &uni Device, works: &uni Works, job: Job, back: u32) List[f32] {
   let ticket = works.submit(device, job, Target.Here(1u64));
   var got = List[Completion]();
-  works.waitFor(device, ticket, &mut got);
+  works.waitFor(device, ticket, &uni got);
   require(got.len() == 1usize, "the job's completion");
   expectBool(got[0usize].ok, true, "the job ran");
   wordFloats(got[0usize].words(back).view())
 }
 
 // SiLU (which = 0) or GELU (1) of x: the number of outputs outside the bound
-fn activation(device: &mut Device, kernels: &Kernels, works: &mut Works, stats: &mut Stats, x: &Array[f32], which: u32) u64 {
+fn activation(device: &uni Device, kernels: &Kernels, works: &uni Works, stats: &uni Stats, x: &Array[f32], which: u32) u64 {
   let n = x.len;
   var want = zerosF(n);
-  if which == 0u32 { siluCpu(x, n, want.viewMut()); } else { geluCpu(x, n, want.viewMut()); }
+  if which == 0u32 { siluCpu(x, n, want.viewUni()); } else { geluCpu(x, n, want.viewUni()); }
   var job = Job.make(device);
   let xb = job.give(upload(device, floatWords(x).view()));
   let yb = job.give(zeroed(device, n));
-  if which == 0u32 { require(kernels.silu(&mut job, device, xb, yb, n), "the silu recorded"); }
+  if which == 0u32 { require(kernels.silu(&uni job, device, xb, yb, n), "the silu recorded"); }
   else { require(kernels.gelu(&uni job, device, xb, yb, n), "the gelu recorded"); }
   let back = job.readback(device, yb);
   let y = finish(device, works, job, back);
@@ -99,17 +99,17 @@ fn activation(device: &mut Device, kernels: &Kernels, works: &mut Works, stats: 
 }
 
 // a + b (which = 0) or a * b (1): how many outputs are not bit for bit the twin's
-fn binary(device: &mut Device, kernels: &Kernels, works: &mut Works, rng: &mut Rng, n: usize, which: u32) u64 {
+fn binary(device: &uni Device, kernels: &Kernels, works: &uni Works, rng: &uni Rng, n: usize, which: u32) u64 {
   let a = syntheticFloats(rng, n, 8.0);
   let b = syntheticFloats(rng, n, 8.0);
   var want = zerosF(n);
-  if which == 0u32 { addCpu(a.view(), b.view(), n, want.viewMut()); } else { mulCpu(a.view(), b.view(), n, want.viewMut()); }
+  if which == 0u32 { addCpu(a.view(), b.view(), n, want.viewUni()); } else { mulCpu(a.view(), b.view(), n, want.viewUni()); }
   var job = Job.make(device);
   let ab = job.give(upload(device, floatWords(a.view()).view()));
   let bb = job.give(upload(device, floatWords(b.view()).view()));
   let yb = job.give(zeroed(device, n));
-  if which == 0u32 { require(kernels.add(&mut job, device, ab, bb, yb, n), "the add recorded"); }
-  else { require(kernels.mul(&mut job, device, ab, bb, yb, n), "the mul recorded"); }
+  if which == 0u32 { require(kernels.add(&uni job, device, ab, bb, yb, n), "the add recorded"); }
+  else { require(kernels.mul(&uni job, device, ab, bb, yb, n), "the mul recorded"); }
   let back = job.readback(device, yb);
   let y = finish(device, works, job, back);
   var bad = 0u64;
@@ -123,7 +123,7 @@ fn binary(device: &mut Device, kernels: &Kernels, works: &mut Works, rng: &mut R
 
 // Append nTokens rows of kvDim to a cache of capacity (pos0 + nTokens + 3) rows, past rows holding a marker: how
 // many words are wrong
-fn append(device: &mut Device, kernels: &Kernels, works: &mut Works, rng: &mut Rng, nTokens: usize, kvDim: usize, pos0: usize) u64 {
+fn append(device: &uni Device, kernels: &Kernels, works: &uni Works, rng: &uni Rng, nTokens: usize, kvDim: usize, pos0: usize) u64 {
   let src = syntheticFloats(rng, nTokens * kvDim, 2.0);
   let rows = pos0 + nTokens + 3usize;
   var cache = List[f32].withCapacity(rows * kvDim);
@@ -132,11 +132,11 @@ fn append(device: &mut Device, kernels: &Kernels, works: &mut Works, rng: &mut R
   var want = List[f32].withCapacity(rows * kvDim);
   i = 0usize;
   while i < rows * kvDim { want.push(*cache[i]); i = i + 1usize; }
-  kvAppendCpu(src.view(), want.viewMut(), nTokens, kvDim, pos0);
+  kvAppendCpu(src.view(), want.viewUni(), nTokens, kvDim, pos0);
   var job = Job.make(device);
   let sb = job.give(upload(device, floatWords(src.view()).view()));
   let cb = job.give(upload(device, floatWords(cache.view()).view()));
-  require(kernels.kvAppend(&mut job, device, sb, cb, nTokens, kvDim, pos0), "the append recorded");
+  require(kernels.kvAppend(&uni job, device, sb, cb, nTokens, kvDim, pos0), "the append recorded");
   let back = job.readback(device, cb);
   let y = finish(device, works, job, back);
   var bad = 0u64;
@@ -166,47 +166,47 @@ fn main() i32 {
   var s = 0usize;
   while s < 5usize {
     let n = sizes[s];
-    let x = syntheticFloats(&mut rng, n, 6.0);
-    expectUInt(activation(&mut device, &kernels, &mut works, &mut stats, x.view(), 0u32), 0u64, "silu");
-    expectUInt(activation(&mut device, &kernels, &mut works, &mut stats, x.view(), 1u32), 0u64, "gelu");
-    expectUInt(binary(&mut device, &kernels, &mut works, &mut rng, n, 0u32), 0u64, "add");
-    expectUInt(binary(&mut device, &kernels, &mut works, &mut rng, n, 1u32), 0u64, "mul");
+    let x = syntheticFloats(&uni rng, n, 6.0);
+    expectUInt(activation(&uni device, &kernels, &uni works, &uni stats, x.view(), 0u32), 0u64, "silu");
+    expectUInt(activation(&uni device, &kernels, &uni works, &uni stats, x.view(), 1u32), 0u64, "gelu");
+    expectUInt(binary(&uni device, &kernels, &uni works, &uni rng, n, 0u32), 0u64, "add");
+    expectUInt(binary(&uni device, &kernels, &uni works, &uni rng, n, 1u32), 0u64, "mul");
     s = s + 1usize;
   }
 
   // special inputs
   let special = [0.0f, 1.0e-8, -1.0e-8, 1.0, -1.0, 6.0, -6.0, 20.0, -20.0, 88.0, -88.0, 100.0, -100.0, 1.0e10, -1.0e10, 0.5, -0.5, 3.0, -3.0];
-  expectUInt(activation(&mut device, &kernels, &mut works, &mut stats, &special, 0u32), 0u64, "silu of special inputs");
-  expectUInt(activation(&mut device, &kernels, &mut works, &mut stats, &special, 1u32), 0u64, "gelu of special inputs");
+  expectUInt(activation(&uni device, &kernels, &uni works, &uni stats, &special, 0u32), 0u64, "silu of special inputs");
+  expectUInt(activation(&uni device, &kernels, &uni works, &uni stats, &special, 1u32), 0u64, "gelu of special inputs");
 
   // the append
-  expectUInt(append(&mut device, &kernels, &mut works, &mut rng, 1usize, 64usize, 0usize), 0u64, "append 1 row at 0");
-  expectUInt(append(&mut device, &kernels, &mut works, &mut rng, 3usize, 128usize, 5usize), 0u64, "append 3 rows at 5");
-  expectUInt(append(&mut device, &kernels, &mut works, &mut rng, 17usize, 100usize, 30usize), 0u64, "append 17 rows of 100 at 30");
-  expectUInt(append(&mut device, &kernels, &mut works, &mut rng, 2048usize, 4096usize, 7usize), 0u64, "append 2048 rows of 4096: 8388608 elements, past 65535 groups");
+  expectUInt(append(&uni device, &kernels, &uni works, &uni rng, 1usize, 64usize, 0usize), 0u64, "append 1 row at 0");
+  expectUInt(append(&uni device, &kernels, &uni works, &uni rng, 3usize, 128usize, 5usize), 0u64, "append 3 rows at 5");
+  expectUInt(append(&uni device, &kernels, &uni works, &uni rng, 17usize, 100usize, 30usize), 0u64, "append 17 rows of 100 at 30");
+  expectUInt(append(&uni device, &kernels, &uni works, &uni rng, 2048usize, 4096usize, 7usize), 0u64, "append 2048 rows of 4096: 8388608 elements, past 65535 groups");
 
   // one past 65535 groups of 256
   let big = 65535usize * 256usize + 1usize;
-  expectUInt(binary(&mut device, &kernels, &mut works, &mut rng, big, 0u32), 0u64, "add of 16776961 elements (the index folds)");
+  expectUInt(binary(&uni device, &kernels, &uni works, &uni rng, big, 0u32), 0u64, "add of 16776961 elements (the index folds)");
   {
-    let x = syntheticFloats(&mut rng, big, 6.0);
-    expectUInt(activation(&mut device, &kernels, &mut works, &mut stats, x.view(), 0u32), 0u64, "silu of 16776961 elements");
+    let x = syntheticFloats(&uni rng, big, 6.0);
+    expectUInt(activation(&uni device, &kernels, &uni works, &uni stats, x.view(), 0u32), 0u64, "silu of 16776961 elements");
   }
 
   // refusals
   {
-    var job = Job.make(&mut device);
-    let a = job.give(zeroed(&mut device, 64usize));
-    let b = job.give(zeroed(&mut device, 64usize));
-    let c = job.give(zeroed(&mut device, 64usize));
-    expectBool(kernels.silu(&mut job, &mut device, a, b, 0usize), false, "silu of nothing is refused");
-    expectBool(kernels.add(&mut job, &mut device, a, b, c, 0usize), false, "add of nothing is refused");
-    expectBool(kernels.kvAppend(&mut job, &mut device, a, b, 0usize, 8usize, 0usize), false, "an append of no tokens is refused");
-    expectBool(kernels.kvAppend(&mut job, &mut device, a, b, 2usize, 0usize, 0usize), false, "an append of no width is refused");
-    expectBool(kernels.add(&mut job, &mut device, a, b, c, 8usize), true, "a good add is recorded");
-    let t = works.submit(&mut device, job, Target.Here(2u64));
+    var job = Job.make(&uni device);
+    let a = job.give(zeroed(&uni device, 64usize));
+    let b = job.give(zeroed(&uni device, 64usize));
+    let c = job.give(zeroed(&uni device, 64usize));
+    expectBool(kernels.silu(&uni job, &uni device, a, b, 0usize), false, "silu of nothing is refused");
+    expectBool(kernels.add(&uni job, &uni device, a, b, c, 0usize), false, "add of nothing is refused");
+    expectBool(kernels.kvAppend(&uni job, &uni device, a, b, 0usize, 8usize, 0usize), false, "an append of no tokens is refused");
+    expectBool(kernels.kvAppend(&uni job, &uni device, a, b, 2usize, 0usize, 0usize), false, "an append of no width is refused");
+    expectBool(kernels.add(&uni job, &uni device, a, b, c, 8usize), true, "a good add is recorded");
+    let t = works.submit(&uni device, job, Target.Here(2u64));
     var got = List[Completion]();
-    works.waitFor(&mut device, t, &mut got);
+    works.waitFor(&uni device, t, &uni got);
     expectBool(got[0usize].ok, true, "the job with only the good dispatch ran");
   }
 

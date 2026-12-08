@@ -68,7 +68,7 @@ extern {
   fn @c("__libc_malloc") lxMalloc(size: usize) *u8;
   fn @c("__libc_calloc") lxCalloc(n: usize, size: usize) *u8;
   fn @c("__libc_realloc") lxRealloc(p: *u8, size: usize) *u8;
-  fn @c("getaddrinfo") lxGetaddrinfo(node: *u8, service: *u8, hints: *u8, res: &mut *u8) i32;
+  fn @c("getaddrinfo") lxGetaddrinfo(node: *u8, service: *u8, hints: *u8, res: &uni *u8) i32;
   fn @c("freeaddrinfo") lxFreeaddrinfo(res: *u8);
 }
 
@@ -113,18 +113,18 @@ fn waitStarted(n: u32) {
   }
 }
 
-fn waitFor(lp: &mut Loop, out: &mut List[Completion], n: usize) {
+fn waitFor(lp: &uni Loop, out: &uni List[Completion], n: usize) {
   let limit = Instant.now() + Duration.fromSeconds(5i64);
   while out.len() < n && Instant.now() < limit {
     lp.poll(limit, out);
   }
 }
 
-fn waitDone(lp: &mut Loop, got: &mut List[*OpCore], n: usize) {
+fn waitDone(lp: &uni Loop, got: &uni List[*OpCore], n: usize) {
   let limit = Instant.now() + Duration.fromSeconds(5i64);
   var out = List[Completion]();
   while got.len() < n && Instant.now() < limit {
-    lp.poll(limit, &mut out);
+    lp.poll(limit, &uni out);
     lp.takeDone(got);
   }
 }
@@ -166,7 +166,7 @@ fn dropOn(c: Completer) u64 {
 }
 
 // The answer a channel has now, checked to be Cancelled without its buffer
-fn cancelledWithout(rx: &mut Receiver[Completion], what: &Array[u8]) {
+fn cancelledWithout(rx: &uni Receiver[Completion], what: &Array[u8]) {
   match rx.tryRecv() {
     case let Some(c) {
       expectUInt(u64.from(c.status), u64.from(diag.outcomeCancelled), what);
@@ -177,7 +177,7 @@ fn cancelledWithout(rx: &mut Receiver[Completion], what: &Array[u8]) {
 }
 
 // Nothing more on the channel
-fn expectNone(rx: &mut Receiver[Completion]) {
+fn expectNone(rx: &uni Receiver[Completion]) {
   match rx.tryRecv() {
     case is None[Completion] {}
     else {expect(false, "nothing more answered");}
@@ -201,7 +201,7 @@ fn main() i32 {
     b.append("queued");
     let id = lp.submit(Op.Call(solo, &gatedWork, 0u64, b), Target.Here(2u64));
     expect(lp.cancel(id), "a job still queued: its cancel asked");
-    lp.poll(Instant.now(), &mut out);
+    lp.poll(Instant.now(), &uni out);
     requireUInt(u64.from(out.len()), 1u64, "answered at once");
     expectUInt(out[0usize].token, 2u64, "the queued one");
     expectUInt(u64.from(out[0usize].status), u64.from(diag.outcomeCancelled), "Cancelled");
@@ -211,7 +211,7 @@ fn main() i32 {
     expect(!lp.cancel(id), "a second cancel names nothing");
     out.clear();
     gate.store(1u32);
-    waitFor(&mut lp, &mut out, 1usize);
+    waitFor(&uni lp, &uni out, 1usize);
     requireUInt(u64.from(out.len()), 1u64, "the running one answered");
     expectUInt(out[0usize].token, 1u64, "the one that ran");
     expectUInt(u64.from(out[0usize].count()), 3u64, "Done(3)");
@@ -230,7 +230,7 @@ fn main() i32 {
     lp.submitBy(Op.Call(solo, &gatedWork, 0u64, IoBuf(64usize)), Target.Here(3u64),
       Instant.now() + Duration.fromMillis(20i64));
     waitStarted(1u32);
-    waitFor(&mut lp, &mut out, 1usize);
+    waitFor(&uni lp, &uni out, 1usize);
     requireUInt(u64.from(out.len()), 1u64, "answered at its deadline");
     expectUInt(u64.from(out[0usize].status), u64.from(diag.outcomeTimedOut), "TimedOut");
     expectUInt(u64.from(out[0usize].buf.capacity()), 0u64, "without its buffer, which the job holds");
@@ -240,7 +240,7 @@ fn main() i32 {
     gate.store(1u32);
     let limit = Instant.now() + Duration.fromSeconds(5i64);
     while lp.counters().lateReturns == 0u64 && Instant.now() < limit {
-      lp.poll(Instant.now() + Duration.fromMillis(10i64), &mut out);
+      lp.poll(Instant.now() + Duration.fromMillis(10i64), &uni out);
     }
     expectUInt(lp.counters().lateReturns, 1u64, "its late return");
     expectUInt(u64.from(lp.records()), 0u64, "and its record dissolved, its buffer home");
@@ -259,13 +259,13 @@ fn main() i32 {
     lp.start(r as *OpCore);
     waitStarted(1u32);
     var got = List[*OpCore]();
-    waitDone(&mut lp, &mut got, 1usize);
+    waitDone(&uni lp, &uni got, 1usize);
     requireUInt(u64.from(got.len()), 1u64, "on the done list at its deadline");
     expect((*got[0usize] as &OpCore).isEarly(), "early: the job still holds it");
     expectUInt(u64.from((*got[0usize]).status), u64.from(diag.outcomeTimedOut), "TimedOut");
     got.clear();
     gate.store(1u32);
-    waitDone(&mut lp, &mut got, 1usize);
+    waitDone(&uni lp, &uni got, 1usize);
     requireUInt(u64.from(got.len()), 1u64, "on the done list again");
     expect((*got[0usize] as &OpCore).isLate(), "late: the job has given it back");
     let rec = pool.dissolve(*got[0usize] as *OpRec[u64]);
@@ -299,7 +299,7 @@ fn main() i32 {
         expectUInt(u64.from(recordPools()), u64.from(pools0 + 2u32), "the loop's pool and the asker's");
         expectUInt(u64.from(two.stats().running), 2u64, "both jobs running");
       }
-      cancelledWithout(&mut rx, "the old API's job: answered Cancelled at its loop's death");
+      cancelledWithout(&uni rx, "the old API's job: answered Cancelled at its loop's death");
       expectUInt(count.load(), 0u64, "the asker's record is away: its asker part lives");
       expectUInt(u64.from(pool.inUse()), 1u64, "and it is still taken");
       expectUInt(u64.from(recordPools()), u64.from(pools0 + 2u32), "the loop's pool, let go, held by its record away");
@@ -310,7 +310,7 @@ fn main() i32 {
     expectUInt(u64.from(recordPools()), u64.from(pools0), "each record dissolved where it came home, the last freeing its pool");
     expectUInt(count.load(), 1u64, "the asker part died once");
     expectUInt(stats().lent - lent0, 0u64, "every buffer home");
-    expectNone(&mut rx);
+    expectNone(&uni rx);
   }
 
   // 4. An external operation's Completer outliving its Loop
@@ -320,7 +320,7 @@ fn main() i32 {
     var rx: Receiver[Completion];
     tx, rx = Channel[Completion].make();
     var c = outlive(tx.clone());
-    cancelledWithout(&mut rx, "an external operation: answered Cancelled at its loop's death");
+    cancelledWithout(&uni rx, "an external operation: answered Cancelled at its loop's death");
     expect(c.isLive(), "its Completer still holds its record");
     expect(c.isCancelRequested(), "its cancel asked by the death");
     expectUInt(u64.from(recordPools()), u64.from(pools0 + 1u32), "the loop's pool held by the record");
@@ -329,10 +329,10 @@ fn main() i32 {
     expect(!c.done(4usize), "an ending after the death: false");
     expect(!c.isLive(), "and it has ended");
     expectUInt(u64.from(recordPools()), u64.from(pools0), "the record dissolved on this thread, its pool freed");
-    expectNone(&mut rx);
+    expectNone(&uni rx);
     // One dropped unended, on another thread
     let c2 = outlive(tx.clone());
-    cancelledWithout(&mut rx, "a second, answered at its loop's death");
+    cancelledWithout(&uni rx, "a second, answered at its loop's death");
     let t = thread.start(c2, &dropOn);
     _ = t.join();
     expectUInt(u64.from(recordPools()), u64.from(pools0), "dissolved where its Completer died, its pool freed");
@@ -352,7 +352,7 @@ fn main() i32 {
     var w = IoBuf(4096usize);
     w.setLen(4096usize);
     lp.submit(Op.WriteAt(file, 0u64, w), Target.Here(0u64));
-    waitFor(&mut lp, &mut out, 1usize);
+    waitFor(&uni lp, &uni out, 1usize);
     out.clear();
     // The counter counts: a malloc of the test's own
     var before = mallocs.load();
@@ -387,7 +387,7 @@ fn main() i32 {
           } else {
             lp.submit(Op.ReadAt(file, 0u64, IoBuf(4096usize)), Target.Here(1u64));
           }
-          waitFor(&mut lp, &mut out, 1usize);
+          waitFor(&uni lp, &uni out, 1usize);
           if out.len() != 1usize || !out[0usize].isDone() {bad = bad + 1u64;}
           out.clear();
           i = i + 1u32;
@@ -413,7 +413,7 @@ fn main() i32 {
           var i = 0u32;
           while i < 50u32 {
             var res = null as *u8;
-            if lxGetaddrinfo(name as *u8, null, &mut hints as *u8, &mut res) == 0i32 {lxFreeaddrinfo(res);}
+            if lxGetaddrinfo(name as *u8, null, &uni hints as *u8, &uni res) == 0i32 {lxFreeaddrinfo(res);}
             i = i + 1u32;
           }
           let n = mallocs.load() - before;

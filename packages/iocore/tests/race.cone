@@ -55,15 +55,15 @@ const sendEarlyNs = 10000i64;   // a byte's send starts this much before its mom
 struct Rng {
   s: u64;
   pub fn make(seed: u64) Rng {Rng(seed | 1u64)}
-  pub fn next(self: &mut) u64 {
+  pub fn next(self: &uni) u64 {
     s = s ^ (s >> 12u64);
     s = s ^ (s << 25u64);
     s = s ^ (s >> 27u64);
     s * 2685821657736338717u64
   }
-  pub fn below(self: &mut, n: u64) u64 {self.next() % n}
+  pub fn below(self: &uni, n: u64) u64 {self.next() % n}
   // A moment within jitterNs of at
-  pub fn near(self: &mut, at: Instant) Instant {
+  pub fn near(self: &uni, at: Instant) Instant {
     at + Duration.fromNanos(i64.from(self.below(2u64 * jitterNs)) - i64.from(jitterNs))
   }
 }
@@ -94,13 +94,13 @@ fn canceller(arg: Canceller) u64 {
   while more {
     match c.orders.recv() {
       case var Some(s) {
-        match &mut s {
-          case var &mut CancelOne(o) {
+        match &uni s {
+          case var &uni CancelOne(o) {
             spinUntil(o.at);
             o.req.cancel();
             n = n + 1u64;
           }
-          case let &mut CancelAll(o) {
+          case let &uni CancelAll(o) {
             spinUntil(o.at);
             o.group.cancel();
           }
@@ -139,7 +139,7 @@ fn peer(p: Peer) u64 {
     lp.submit(Op.Connect(SocketAddr.localhost(q.port)), Target.Here(i));
     i = i + 1u64;
   }
-  while out.len() < usize.from(conns) {lp.poll(forever(), &mut out);}
+  while out.len() < usize.from(conns) {lp.poll(forever(), &uni out);}
   var k = 0usize;
   while k < out.len() {
     socks.push(out[k].handle);
@@ -155,7 +155,7 @@ fn peer(p: Peer) u64 {
     lp.submit(Op.Send(*socks[k], b), Target.Here(0u64));
     k = k + 1usize;
   }
-  while lp.inFlight() > 0u64 {lp.poll(forever(), &mut out);}
+  while lp.inFlight() > 0u64 {lp.poll(forever(), &uni out);}
   out.clear();
   var sent = 0u64;
   var more = true;
@@ -168,10 +168,10 @@ fn peer(p: Peer) u64 {
           var b = IoBuf(1usize);
           b.append("x");
           lp.submit(Op.Send(*socks[usize.from(s.sock[j])], b), Target.Here(0u64));
-          lp.poll(Instant.now(), &mut out);
+          lp.poll(Instant.now(), &uni out);
           j = j + 1usize;
         }
-        while lp.inFlight() > 0u64 {lp.poll(forever(), &mut out);}
+        while lp.inFlight() > 0u64 {lp.poll(forever(), &uni out);}
         k = 0usize;
         while k < out.len() {
           if out[k].isDone() {sent = sent + 1u64;}
@@ -206,7 +206,7 @@ struct Tally {
 
 // Take one round's answers from out: tokens are round * conns + i; the
 // outcome of each operation goes in ended[i]
-fn count(t: &mut Tally, out: &List[Completion], round: u64, ended: &mut Array[u32, 50], got: &mut u64,
+fn count(t: &uni Tally, out: &List[Completion], round: u64, ended: &uni Array[u32, 50], got: &uni u64,
     receives: bool) {
   var k = 0usize;
   while k < out.len() {
@@ -238,13 +238,13 @@ fn count(t: &mut Tally, out: &List[Completion], round: u64, ended: &mut Array[u3
 
 // Poll until n answers of this round are in: draining without waiting, or
 // waiting in the kernel
-fn collect(lp: &mut Loop, out: &mut List[Completion], t: &mut Tally, round: u64, ended: &mut Array[u32, 50],
+fn collect(lp: &uni Loop, out: &uni List[Completion], t: &uni Tally, round: u64, ended: &uni Array[u32, 50],
     receives: bool, drain: bool) {
   var got = 0u64;
   let limit = Instant.now() + Duration.fromSeconds(10i64);
   while got < conns && Instant.now() < limit {
     if drain {lp.poll(Instant.now(), out);} else {lp.poll(limit, out);}
-    count(t, out, round, ended, &mut got, receives);
+    count(t, out, round, ended, &uni got, receives);
     out.clear();
   }
   t.missing = t.missing + (conns - got);
@@ -301,7 +301,7 @@ struct Moments {
 // 'early' is how much sooner than its moment the completion's racer starts:
 // a byte sent takes some microseconds to reach its receive, where a cancel
 // or a deadline acts in the loop itself
-fn plan(rng: &mut Rng, t0: Instant, early: i64) Moments {
+fn plan(rng: &uni Rng, t0: Instant, early: i64) Moments {
   var m = Moments(Array[i64, 50]() <- fill 0i64, Array[i64, 50]() <- fill 0i64,
     Array[i64, 50]() <- fill 0i64);
   var i = 0u64;
@@ -317,7 +317,7 @@ fn plan(rng: &mut Rng, t0: Instant, early: i64) Moments {
 }
 
 // Hand the round's cancels to the canceller, in time order, and its end
-fn orderCancels(lp: &Loop, ctx: &Sender[Order], m: &Moments, reqs: &mut List[Request], g: CancelGroup,
+fn orderCancels(lp: &Loop, ctx: &Sender[Order], m: &Moments, reqs: &uni List[Request], g: CancelGroup,
     groupAt: Instant, cancelGroup: bool) {
   // The requests were made in operation order, for those with a cancel;
   // their moments are nearly in order already
@@ -350,7 +350,7 @@ fn orderCancels(lp: &Loop, ctx: &Sender[Order], m: &Moments, reqs: &mut List[Req
     // Out of the list by a swap with a Request naming nothing, which cancels
     // nothing when it dies
     var q = lp.request(OpId.none());
-    q <-> *(&mut reqs[rank[op]]);
+    q <-> *(&uni reqs[rank[op]]);
     ctx.send(Order.CancelOne(Instant.fromNanos(m.cancelAt[op]), q));
     k = k + 1usize;
   }
@@ -398,7 +398,7 @@ fn main() i32 {
         lp.submit(Op.Accept(listener), Target.Here(i));
         i = i + 1u64;
       }
-      while out.len() < usize.from(conns) {lp.poll(forever(), &mut out);}
+      while out.len() < usize.from(conns) {lp.poll(forever(), &uni out);}
       var k = 0usize;
       while k < out.len() {
         accepted.push(out[k].handle);
@@ -412,7 +412,7 @@ fn main() i32 {
         lp.submit(Op.Recv(*accepted[k], IoBuf(1usize)), Target.Here(u64.from(k)));
         k = k + 1usize;
       }
-      while out.len() < usize.from(conns) {lp.poll(forever(), &mut out);}
+      while out.len() < usize.from(conns) {lp.poll(forever(), &uni out);}
       k = 0usize;
       while k < out.len() {
         socks[usize.from(out[k].buf.view()[0usize])] = *accepted[usize.from(out[k].token)];
@@ -429,7 +429,7 @@ fn main() i32 {
       while round < rounds {
         let began0 = Instant.now();
         let t0 = began0 + Duration.fromNanos(lead);
-        let m = plan(&mut rng, t0, sendEarlyNs);
+        let m = plan(&uni rng, t0, sendEarlyNs);
         let g = CancelGroup.make();
         var reqs = List[Request]();
         var j = 0u64;
@@ -457,10 +457,10 @@ fn main() i32 {
         }
         ptx.send(pl);
         let cancelGroup = rng.below(4u64) == 0u64;
-        orderCancels(&lp, &ctx, &m, &mut reqs, g, t0 + Duration.fromNanos(i64.from(rng.below(windowNs))), cancelGroup);
+        orderCancels(&lp, &ctx, &m, &uni reqs, g, t0 + Duration.fromNanos(i64.from(rng.below(windowNs))), cancelGroup);
         lead = nextLead(began0.elapsed().nanos());
         var ended = Array[u32, 50]() <- fill 9u32;
-        collect(&mut lp, &mut out, &mut t, round, &mut ended, true, round % 2u64 == 0u64);
+        collect(&uni lp, &uni out, &uni t, round, &uni ended, true, round % 2u64 == 0u64);
         pdoneRx.recv();
         cdoneRx.recv();
         // Each receive that took nothing left its byte: read it now
@@ -474,7 +474,7 @@ fn main() i32 {
           }
           j = j + 1u64;
         }
-        while out.len() < usize.from(left) {lp.poll(forever(), &mut out);}
+        while out.len() < usize.from(left) {lp.poll(forever(), &uni out);}
         k = 0usize;
         while k < out.len() {
           if out[k].isDone() && out[k].count() == 1usize {leftOver = leftOver + 1u64;}
@@ -518,7 +518,7 @@ fn main() i32 {
       while round < rounds {
         let began0 = Instant.now();
         let t0 = began0 + Duration.fromNanos(lead);
-        let m = plan(&mut rng, t0, 0i64);
+        let m = plan(&uni rng, t0, 0i64);
         let g = CancelGroup.make();
         var reqs = List[Request]();
         var j = 0u64;
@@ -530,10 +530,10 @@ fn main() i32 {
           j = j + 1u64;
         }
         let cancelGroup = rng.below(4u64) == 0u64;
-        orderCancels(&lp, &ctx, &m, &mut reqs, g, t0 + Duration.fromNanos(i64.from(rng.below(windowNs))), cancelGroup);
+        orderCancels(&lp, &ctx, &m, &uni reqs, g, t0 + Duration.fromNanos(i64.from(rng.below(windowNs))), cancelGroup);
         lead = nextLead(began0.elapsed().nanos());
         var ended = Array[u32, 50]() <- fill 9u32;
-        collect(&mut lp, &mut out, &mut t, round, &mut ended, false, round % 2u64 == 0u64);
+        collect(&uni lp, &uni out, &uni t, round, &uni ended, false, round % 2u64 == 0u64);
         cdoneRx.recv();
         round = round + 1u64;
       }
@@ -541,7 +541,7 @@ fn main() i32 {
       // The jobs answered without their buffers still return them
       let limit = Instant.now() + Duration.fromSeconds(10i64);
       while lp.counters().lateReturns < lp.counters().promptTimeouts && Instant.now() < limit {
-        lp.poll(Instant.now() + Duration.fromMillis(1i64), &mut out);
+        lp.poll(Instant.now() + Duration.fromMillis(1i64), &uni out);
       }
       let c = lp.counters();
       report("jobs", &t, &c, took);

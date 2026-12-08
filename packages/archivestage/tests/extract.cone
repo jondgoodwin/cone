@@ -64,7 +64,7 @@ struct Made {
 
 fn newMade() Made { Made(zipfile.ZipWriter.make(), List[String](), List[u64](), List[usize]()) }
 
-fn addFile(m: &mut Made, name: &str, size: usize, seed: u64, opts: &zipfile.EntryOptions) {
+fn addFile(m: &uni Made, name: &str, size: usize, seed: u64, opts: &zipfile.EntryOptions) {
   let data = corpus(size, seed);
   expect(m.zip.add(name, data.view(), opts) is Ok, "an entry is added");
   m.names.push(String.from(name));
@@ -72,7 +72,7 @@ fn addFile(m: &mut Made, name: &str, size: usize, seed: u64, opts: &zipfile.Entr
   m.lens.push(size);
 }
 
-fn archiveOf(m: &mut Made) List[u8] {
+fn archiveOf(m: &uni Made) List[u8] {
   match m.zip.bytes() {
     case let Ok(b) { b }
     case let Err(e) { expect(false, "the archive is made"); List[u8]() }
@@ -269,12 +269,12 @@ fn main() i32 {
     expect(m.zip.addDir("empty/", &zipfile.EntryOptions.plain()) is Ok, "1: an empty folder");
     var opts = zipfile.EntryOptions.plain();
     opts.modified = 1700000000i64;
-    addFile(&mut m, "docs/small.txt", 1024usize, 1u64, &opts);
-    addFile(&mut m, "docs/nothing.txt", 0usize, 2u64, &opts);
-    addFile(&mut m, "docs/deep/er/medium.txt", 300000usize, 3u64, &opts);
-    addFile(&mut m, "big.bin", 3145728usize, 4u64, &zipfile.EntryOptions.stored());
-    addFile(&mut m, "big.txt", 3000000usize, 5u64, &opts);
-    let bytes = archiveOf(&mut m);
+    addFile(&uni m, "docs/small.txt", 1024usize, 1u64, &opts);
+    addFile(&uni m, "docs/nothing.txt", 0usize, 2u64, &opts);
+    addFile(&uni m, "docs/deep/er/medium.txt", 300000usize, 3u64, &opts);
+    addFile(&uni m, "big.bin", 3145728usize, 4u64, &zipfile.EntryOptions.stored());
+    addFile(&uni m, "big.txt", 3000000usize, 5u64, &opts);
+    let bytes = archiveOf(&uni m);
     bothWays(&bytes, &m, "1: the async extract matches the sync one");
     expectInt(modifiedOf("zx_async/docs/small.txt"), 1700000000i64, "1: a file's time is restored");
     expectInt(modifiedOf("zx_sync/docs/small.txt"), 1700000000i64, "1: as the sync extract restores it");
@@ -290,10 +290,10 @@ fn main() i32 {
       var name = String.from("many/e");
       name.appendUInt(u64.from(i));
       name.append(".txt");
-      addFile(&mut m, name.view(), 1024usize, 9000u64 + u64.from(i), &zipfile.EntryOptions.plain());
+      addFile(&uni m, name.view(), 1024usize, 9000u64 + u64.from(i), &zipfile.EntryOptions.plain());
       i += 1usize;
     }
-    let bytes = archiveOf(&mut m);
+    let bytes = archiveOf(&uni m);
     bothWays(&bytes, &m, "2: 2,000 entries: the async extract matches the sync one");
     clean("zx_async");
     clean("zx_sync");
@@ -302,10 +302,10 @@ fn main() i32 {
   // ---- 3. a failing entry ----
   {
     var m = newMade();
-    addFile(&mut m, "good.txt", 5000usize, 20u64, &zipfile.EntryOptions.stored());
+    addFile(&uni m, "good.txt", 5000usize, 20u64, &zipfile.EntryOptions.stored());
     let bad = corpus(2097152usize, 21u64);
     expect(m.zip.add("bad.bin", bad.view(), &zipfile.EntryOptions.stored()) is Ok, "3: the entry is added");
-    var bytes = archiveOf(&mut m);
+    var bytes = archiveOf(&uni m);
     // one byte of its data flipped, 1.5 MiB in: found by its first bytes
     var at = 0usize;
     var found = false;
@@ -333,11 +333,11 @@ fn main() i32 {
   // ---- 3b. the same for a small entry (written by the extractor's own aio calls) ----
   {
     var m = newMade();
-    addFile(&mut m, "good.txt", 500usize, 22u64, &zipfile.EntryOptions.stored());
+    addFile(&uni m, "good.txt", 500usize, 22u64, &zipfile.EntryOptions.stored());
     let bad = corpus(3000usize, 23u64);
     expect(m.zip.add("small.bin", bad.view(), &zipfile.EntryOptions.stored()) is Ok, "3b: the entry is added");
-    addFile(&mut m, "after.txt", 500usize, 24u64, &zipfile.EntryOptions.stored());
-    var bytes = archiveOf(&mut m);
+    addFile(&uni m, "after.txt", 500usize, 24u64, &zipfile.EntryOptions.stored());
+    var bytes = archiveOf(&uni m);
     var at = 0usize;
     var found = false;
     var i = 0usize;
@@ -365,8 +365,8 @@ fn main() i32 {
   // ---- 4. a cancel mid-extract ----
   {
     var m = newMade();
-    addFile(&mut m, "cancel.bin", 67108864usize, 31u64, &zipfile.EntryOptions.stored());
-    let bytes = archiveOf(&mut m);
+    addFile(&uni m, "cancel.bin", 67108864usize, 31u64, &zipfile.EntryOptions.stored());
+    let bytes = archiveOf(&uni m);
     clean("zx_cancel");
     var tx: OneshotSender[Answer];
     var rx: OneshotReceiver[Answer];
@@ -395,8 +395,8 @@ fn main() i32 {
   // ---- 5. an existing read-only target ----
   {
     var m = newMade();
-    addFile(&mut m, "ro.txt", 4000usize, 41u64, &zipfile.EntryOptions.stored());
-    let bytes = archiveOf(&mut m);
+    addFile(&uni m, "ro.txt", 4000usize, 41u64, &zipfile.EntryOptions.stored());
+    let bytes = archiveOf(&uni m);
     clean("zx_ro");
     expect(fs.makeDirAll(&Path.from("zx_ro")) is Ok, "5: the folder");
     expect(fs.writeFile(&Path.from("zx_ro/ro.txt"), "keep me\n") is Ok, "5: the file is there");

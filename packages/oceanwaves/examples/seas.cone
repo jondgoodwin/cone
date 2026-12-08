@@ -87,8 +87,8 @@ fn main() i32 {
   var out = device.createTexture(&outDesc);
   let depthDesc = TextureDescriptor(W, H, TEXTURE_FORMAT_DEPTH32_FLOAT, TEXTURE_USAGE_RENDER_ATTACHMENT);
   var depth = device.createTexture(&depthDesc);
-  var renderer = Renderer.create(&mut device, TEXTURE_FORMAT_RGBA16_FLOAT, TEXTURE_FORMAT_DEPTH32_FLOAT);
-  var post = Post.create(&mut device, TEXTURE_FORMAT_RGBA8_UNORM_SRGB, W, H);
+  var renderer = Renderer.create(&uni device, TEXTURE_FORMAT_RGBA16_FLOAT, TEXTURE_FORMAT_DEPTH32_FLOAT);
+  var post = Post.create(&uni device, TEXTURE_FORMAT_RGBA8_UNORM_SRGB, W, H);
   var queries = device.createQuerySet(QUERY_TYPE_TIMESTAMP, 2u32);
   var resolved = device.createBuffer(256u64, BUFFER_USAGE_QUERY_RESOLVE | BUFFER_USAGE_COPY_SRC);
   var timeBuf = device.createBuffer(16u64, BUFFER_USAGE_MAP_READ | BUFFER_USAGE_COPY_DST);
@@ -101,7 +101,7 @@ fn main() i32 {
   sky.glow = Color(0.5, 0.4, 0.3, 1.);
   sky.ground = Color(0.2, 0.25, 0.3, 1.);
   sky.cloudCover = 0.4;
-  renderer.setSky(&mut device, &sky);
+  renderer.setSky(&uni device, &sky);
   let light = sky.sunLight(Color(3.2, 3.0, 2.6, 1.), Color(0.25, 0.3, 0.4, 1.));
   post.exposure = 0.9;
   post.bloom = 0.03;
@@ -154,13 +154,13 @@ fn main() i32 {
     print <- 100. * f32.from(below[0usize]) / f32.from(total); print <- ", "; print <- 100. * f32.from(below[1usize]) / f32.from(total);
     print <- ", "; print <- 100. * f32.from(below[2usize]) / f32.from(total); print <- ", "; print <- 100. * f32.from(below[3usize]) / f32.from(total);
     print <- " percent; foam over 0.3 on "; print <- 100. * f32.from(foamed) / f32.from(total); print <- " percent\n";
-    var sr = OceanRenderer.create(&mut renderer, &mut device, &ocean, look);
+    var sr = OceanRenderer.create(&uni renderer, &uni device, &ocean, look);
     if !sr.isValid() { print <- "ocean renderer failed\n"; return 1i32; }
     // the upload: the first after a pause is slow on some drivers, so the median of 31
     var ups = List[f64]();
     var u = 0;
     while u < 31 {
-      sr.upload(&mut renderer, &mut device, &ocean);
+      sr.upload(&uni renderer, &uni device, &ocean);
       ups.push(sr.uploadSeconds * 1000.0);
       u = u + 1;
     }
@@ -180,16 +180,16 @@ fn main() i32 {
     let eye = Vec3(0., eyeHeight + ocean.heightAt(0., 0.), 0.);
     camera.lookAt(eye, Vec3(100., 1., 20.), Vec3(0., 1., 0.));
     var list = DrawList();
-    sr.addToList(&mut list, eye.x, eye.z);
+    sr.addToList(&uni list, eye.x, eye.z);
 
     var samples = List[f64]();
     var f = 0u32;
     while f < 130u32 {
       var encoder = device.createCommandEncoder();
       encoder.writeTimestamp(&queries, 0u32);
-      renderer.render(&mut device, &mut encoder, &post.hdr, &depth, &camera, &light, &list);
+      renderer.render(&uni device, &uni encoder, &post.hdr, &depth, &camera, &light, &list);
       encoder.writeTimestamp(&queries, 1u32);
-      post.apply(&mut encoder, &out);
+      post.apply(&uni encoder, &out);
       encoder.resolveQuerySet(&queries, 0u32, 2u32, &resolved, 0u64);
       encoder.copyBufferToBuffer(&resolved, 0u64, &timeBuf, 0u64, 16u64);
       device.queue.submit(encoder.finish());
@@ -207,8 +207,8 @@ fn main() i32 {
     if options.prefix.len() > 0usize {
       var shot = device.createBuffer(u64.from(W) * u64.from(H) * 4u64, BUFFER_USAGE_MAP_READ | BUFFER_USAGE_COPY_DST);
       var encoder = device.createCommandEncoder();
-      renderer.render(&mut device, &mut encoder, &post.hdr, &depth, &camera, &light, &list);
-      post.apply(&mut encoder, &out);
+      renderer.render(&uni device, &uni encoder, &post.hdr, &depth, &camera, &light, &list);
+      post.apply(&uni encoder, &out);
       encoder.copyTextureToBuffer(&out, &shot);
       device.queue.submit(encoder.finish());
       device.endFrame();
