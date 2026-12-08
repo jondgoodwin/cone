@@ -23,7 +23,7 @@ fn near(got: f32, want: f32, within: f32, label: &Array[u8]) bool {
 
 fn pt(l: &List[Vec3], i: usize) Vec3 { *l[i] }
 
-fn column(n: usize, points: &mut List[Vec3], lens: &mut List[f32], limits: &mut List[JointLimit], limit: JointLimit) {
+fn column(n: usize, points: &uni List[Vec3], lens: &uni List[f32], limits: &uni List[JointLimit], limit: JointLimit) {
   points.clear();
   lens.clear();
   limits.clear();
@@ -66,10 +66,10 @@ fn testFree() {
   var points = List[Vec3]();
   var lens = List[f32]();
   var limits = List[JointLimit]();
-  column(4usize, &mut points, &mut lens, &mut limits, JointLimit.free());
+  column(4usize, &uni points, &uni lens, &uni limits, JointLimit.free());
   let up = Vec3(0., 1., 0.);
   let target = Vec3(2., 2., 0.);
-  let r = solveFabrik(&mut points, &lens, &limits, up, target, 0.001, 50u32);
+  let r = solveFabrik(&uni points, &lens, &limits, up, target, 0.001, 50u32);
   expectBool(r.error <= 0.001, true, "FABRIK: converged within 1 mm");
   expectBool(r.iterations < 20u32, true, "in fewer than 20 iterations");
   near(pt(&points, 4usize).x, 2., 0.001, "end x on the target");
@@ -77,8 +77,8 @@ fn testFree() {
   near(pt(&points, 0usize).length(), 0., 0.00001, "base fixed");
   near(lengthsKept(&points, 4usize), 0., 0.0001, "segment lengths kept");
 
-  column(4usize, &mut points, &mut lens, &mut limits, JointLimit.free());
-  let c = solveCcd(&mut points, &lens, &limits, up, target, 0.001, 200u32);
+  column(4usize, &uni points, &uni lens, &uni limits, JointLimit.free());
+  let c = solveCcd(&uni points, &lens, &limits, up, target, 0.001, 200u32);
   expectBool(c.error <= 0.001, true, "CCD: converged within 1 mm");
   near(pt(&points, 4usize).x, 2., 0.001, "CCD end x");
   near(pt(&points, 4usize).y, 2., 0.001, "CCD end y");
@@ -86,8 +86,8 @@ fn testFree() {
   near(pt(&points, 0usize).length(), 0., 0.00001, "CCD base fixed");
 
   // Out of reach: straight at the target, total length 4
-  column(4usize, &mut points, &mut lens, &mut limits, JointLimit.free());
-  let far = solveFabrik(&mut points, &lens, &limits, up, Vec3(30., 40., 0.), 0.001, 50u32);
+  column(4usize, &uni points, &uni lens, &uni limits, JointLimit.free());
+  let far = solveFabrik(&uni points, &lens, &limits, up, Vec3(30., 40., 0.), 0.001, 50u32);
   near(pt(&points, 4usize).x, 2.4, 0.0001, "out of reach: stretched along (3,4)/5 to length 4: x");
   near(pt(&points, 4usize).y, 3.2, 0.0001, "y");
   near(far.error, 46., 0.001, "and the error is the shortfall (50 - 4)");
@@ -98,22 +98,22 @@ fn testCone() {
   var lens = List[f32]();
   var limits = List[JointLimit]();
   let half = radians(30.);
-  column(4usize, &mut points, &mut lens, &mut limits, JointLimit.cone(half));
+  column(4usize, &uni points, &uni lens, &uni limits, JointLimit.cone(half));
   let up = Vec3(0., 1., 0.);
   // Reachable under 30-degree bends by construction: the end of segments at
   // 25, 50, 75 and 100 degrees from vertical (each 25 from the one before):
   // x = sin 25 + sin 50 + sin 75 + sin 100 = 3.139, y = cos 25 + cos 50 + cos 75 + cos 100 = 1.634
-  let easy = solveFabrik(&mut points, &lens, &limits, up, Vec3(3.139, 1.634, 0.), 0.002, 100u32);
+  let easy = solveFabrik(&uni points, &lens, &limits, up, Vec3(3.139, 1.634, 0.), 0.002, 100u32);
   expectBool(easy.error <= 0.002, true, "cone limits: a target they allow is reached");
   expectBool(worstBend(&points, 4usize) <= half + 0.0005, true, "and no joint bends past 30 degrees");
-  column(4usize, &mut points, &mut lens, &mut limits, JointLimit.cone(half));
+  column(4usize, &uni points, &uni lens, &uni limits, JointLimit.cone(half));
   // (-3, 0.5): beyond what the limits allow
-  let hard = solveFabrik(&mut points, &lens, &limits, up, Vec3(-3., 0.5, 0.), 0.002, 100u32);
+  let hard = solveFabrik(&uni points, &lens, &limits, up, Vec3(-3., 0.5, 0.), 0.002, 100u32);
   expectBool(hard.error > 0.3, true, "a target the limits forbid is missed by a distance");
   expectBool(worstBend(&points, 4usize) <= half + 0.0005, true, "yet no joint bends past 30 degrees");
   near(lengthsKept(&points, 4usize), 0., 0.0001, "and the lengths are kept");
-  column(4usize, &mut points, &mut lens, &mut limits, JointLimit.cone(half));
-  let cc = solveCcd(&mut points, &lens, &limits, up, Vec3(-3., 0.5, 0.), 0.002, 100u32);
+  column(4usize, &uni points, &uni lens, &uni limits, JointLimit.cone(half));
+  let cc = solveCcd(&uni points, &lens, &limits, up, Vec3(-3., 0.5, 0.), 0.002, 100u32);
   expectBool(cc.error > 0.3, true, "CCD: the forbidden target is missed too");
   expectBool(worstBend(&points, 4usize) <= half + 0.0005, true, "CCD: no joint past 30 degrees");
   // A cone of the base direction as well: the first segment against 'up'
@@ -127,9 +127,9 @@ fn testHinge() {
   // Hinge about +z, angles from -90 to 0 degrees: a positive turn about z takes
   // y towards -x, so negative angles bend towards +x
   let hinge = JointLimit.hinge(Vec3(0., 0., 1.), radians(-90.), 0.);
-  column(4usize, &mut points, &mut lens, &mut limits, hinge);
+  column(4usize, &uni points, &uni lens, &uni limits, hinge);
   let up = Vec3(0., 1., 0.);
-  let r = solveFabrik(&mut points, &lens, &limits, up, Vec3(2., 2., 0.), 0.002, 100u32);
+  let r = solveFabrik(&uni points, &lens, &limits, up, Vec3(2., 2., 0.), 0.002, 100u32);
   expectBool(r.error <= 0.002, true, "hinge: a target on the allowed side is reached");
   var zmax: f32 = 0.;
   var amin: f32 = 0.;
@@ -148,8 +148,8 @@ fn testHinge() {
   near(zmax, 0., 0.0001, "hinge: every segment stays in the xy plane");
   expectBool(amin >= radians(-90.) - 0.001, true, "hinge: no joint past -90 degrees");
   expectBool(amax <= 0.001, true, "hinge: no joint past 0 degrees");
-  column(4usize, &mut points, &mut lens, &mut limits, hinge);
-  let wrong = solveFabrik(&mut points, &lens, &limits, up, Vec3(-2., 2., 0.), 0.002, 100u32);
+  column(4usize, &uni points, &uni lens, &uni limits, hinge);
+  let wrong = solveFabrik(&uni points, &lens, &limits, up, Vec3(-2., 2., 0.), 0.002, 100u32);
   expectBool(wrong.error > 0.5, true, "hinge: a target on the other side is missed (the joints cannot bend that way)");
   expectBool(pt(&points, 4usize).x >= -0.001, true, "and the chain stays on the allowed side");
 }
@@ -159,11 +159,11 @@ fn testBones() {
   let s = humanoid(h);
   var pose = s.restPose();
   var models = List[Transform3]();
-  s.modelTransforms(&pose, &mut models);
+  s.modelTransforms(&pose, &uni models);
   var points = List[Vec3]();
   var lens = List[f32]();
   var bones = List[usize]();
-  chainPoints(&s, &models, UPPER_ARM_R, 3usize, &mut points, &mut lens, &mut bones);
+  chainPoints(&s, &models, UPPER_ARM_R, 3usize, &uni points, &uni lens, &uni bones);
   expectInt(i64.from(points.len()), 3, "an arm chain has three points");
   near(*lens[0], 0.188 * h, 0.0001, "upper arm length");
   near(*lens[1], 0.145 * h, 0.0001, "forearm length");
@@ -173,23 +173,23 @@ fn testBones() {
   var limits = List[JointLimit]();
   limits.push(JointLimit.free());
   limits.push(JointLimit.free());
-  let r = solveFabrik(&mut points, &lens, &limits, Vec3(0., -1., 0.), target, 0.0005, 100u32);
-  applyChain(&s, &mut pose, &mut models, &bones, &points);
+  let r = solveFabrik(&uni points, &lens, &limits, Vec3(0., -1., 0.), target, 0.0005, 100u32);
+  applyChain(&s, &uni pose, &uni models, &bones, &points);
   expectBool(r.error <= 0.0005, true, "the arm chain converged");
   let wrist = (*models[HAND_R]).translation;
   near(wrist.x, target.x, 0.001, "FABRIK on bones: the wrist reaches the target x");
   near(wrist.y, target.y, 0.001, "y");
   near(wrist.z, target.z, 0.001, "z");
   var again = List[Transform3]();
-  s.modelTransforms(&pose, &mut again);
+  s.modelTransforms(&pose, &uni again);
   near((*again[HAND_R]).translation.z, target.z, 0.001, "and a fresh forward pass over the pose agrees");
 
   // CCD on the same
   var pose2 = s.restPose();
-  s.modelTransforms(&pose2, &mut models);
-  chainPoints(&s, &models, UPPER_ARM_R, 3usize, &mut points, &mut lens, &mut bones);
-  let r2 = solveCcd(&mut points, &lens, &limits, Vec3(0., -1., 0.), target, 0.0005, 100u32);
-  applyChain(&s, &mut pose2, &mut models, &bones, &points);
+  s.modelTransforms(&pose2, &uni models);
+  chainPoints(&s, &models, UPPER_ARM_R, 3usize, &uni points, &uni lens, &uni bones);
+  let r2 = solveCcd(&uni points, &lens, &limits, Vec3(0., -1., 0.), target, 0.0005, 100u32);
+  applyChain(&s, &uni pose2, &uni models, &bones, &points);
   let wrist2 = (*models[HAND_R]).translation;
   near(wrist2.x, target.x, 0.001, "CCD on bones: the wrist reaches the target x");
   near(wrist2.y, target.y, 0.001, "y");

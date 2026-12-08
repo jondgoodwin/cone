@@ -116,19 +116,19 @@ fn main() i32 {
   let depthDesc = TextureDescriptor(W, H, TEXTURE_FORMAT_DEPTH32_FLOAT, TEXTURE_USAGE_RENDER_ATTACHMENT);
   var depth = device.createTexture(&depthDesc);
   var readback = device.createBuffer(u64.from(W) * u64.from(H) * 4u64, BUFFER_USAGE_MAP_READ | BUFFER_USAGE_COPY_DST);
-  var renderer = Renderer.create(&mut device, TEXTURE_FORMAT_RGBA8_UNORM, TEXTURE_FORMAT_DEPTH32_FLOAT);
+  var renderer = Renderer.create(&uni device, TEXTURE_FORMAT_RGBA8_UNORM, TEXTURE_FORMAT_DEPTH32_FLOAT);
   if !renderer.isValid() { print <- "FAIL: no renderer\n"; return 1i32; }
 
-  let tubeMesh = renderer.addMesh(&mut device, &tube());
-  let ballMesh = renderer.addMesh(&mut device, &Mesh.sphere(1., 24));
-  let cubeMesh = renderer.addMesh(&mut device, &Mesh.cube(0.5));
-  let grass = renderer.addMaterial(&mut device, &Material.plain(Color(0.30, 0.42, 0.28, 1.)));
-  let wood = renderer.addMaterial(&mut device, &Material.plain(Color(0.45, 0.30, 0.18, 1.)));
-  let redCloth = renderer.addMaterial(&mut device, &Material.shiny(Color(0.80, 0.12, 0.10, 1.), 0.1, 16.));
-  let blueCloth = renderer.addMaterial(&mut device, &Material.shiny(Color(0.15, 0.30, 0.75, 1.), 0.1, 16.));
-  let stone = renderer.addMaterial(&mut device, &Material.plain(Color(0.62, 0.62, 0.60, 1.)));
-  let rope = renderer.addMaterial(&mut device, &Material.plain(Color(0.70, 0.60, 0.40, 1.)));
-  let yellow = renderer.addMaterial(&mut device, &Material.shiny(Color(0.90, 0.75, 0.15, 1.), 0.2, 24.));
+  let tubeMesh = renderer.addMesh(&uni device, &tube());
+  let ballMesh = renderer.addMesh(&uni device, &Mesh.sphere(1., 24));
+  let cubeMesh = renderer.addMesh(&uni device, &Mesh.cube(0.5));
+  let grass = renderer.addMaterial(&uni device, &Material.plain(Color(0.30, 0.42, 0.28, 1.)));
+  let wood = renderer.addMaterial(&uni device, &Material.plain(Color(0.45, 0.30, 0.18, 1.)));
+  let redCloth = renderer.addMaterial(&uni device, &Material.shiny(Color(0.80, 0.12, 0.10, 1.), 0.1, 16.));
+  let blueCloth = renderer.addMaterial(&uni device, &Material.shiny(Color(0.15, 0.30, 0.75, 1.), 0.1, 16.));
+  let stone = renderer.addMaterial(&uni device, &Material.plain(Color(0.62, 0.62, 0.60, 1.)));
+  let rope = renderer.addMaterial(&uni device, &Material.plain(Color(0.70, 0.60, 0.40, 1.)));
+  let yellow = renderer.addMaterial(&uni device, &Material.shiny(Color(0.90, 0.75, 0.15, 1.), 0.2, 24.));
   let sun = Light.directional(Vec3(0.3, -0.6, -0.5).normalize(), Color.gray(1.8), Color.gray(0.5));
   let shot = libc.getenv("XPBD_SHOT");
   var scratch = List[Vec3]();
@@ -160,9 +160,9 @@ fn main() i32 {
     if tip.x < 0.8 { print <- "FAIL: the flag is not downwind of its pole\n"; ok = false; }
     if zhi - zlo < 0.1 { print <- "FAIL: the flag is not fluttering\n"; ok = false; }
     var m = Mesh();
-    writeMesh(&flag, &mut m, true, &mut scratch);
-    let h = renderer.addDynamicMesh(&mut device, u32.from(outputVertexCount(&flag, true)), u32.from(outputIndexCount(&flag, true)));
-    if !renderer.writeDynamicMesh(&mut device, h, &m) { print <- "FAIL: the flag mesh did not fit\n"; ok = false; }
+    writeMesh(&flag, &uni m, true, &uni scratch);
+    let h = renderer.addDynamicMesh(&uni device, u32.from(outputVertexCount(&flag, true)), u32.from(outputIndexCount(&flag, true)));
+    if !renderer.writeDynamicMesh(&uni device, h, &m) { print <- "FAIL: the flag mesh did not fit\n"; ok = false; }
     var list = DrawList();
     list.add(cubeMesh, grass, slab(Vec3(0., -0.05, 0.), Vec3(8., 0.1, 8.)));
     list.add(tubeMesh, wood, limb(Vec3(0., 0., 0.), Vec3(0., 3.0, 0.), 0.04));
@@ -172,7 +172,7 @@ fn main() i32 {
     camera.lookAt(Vec3(1.6, 2.0, 4.6), Vec3(0.8, 2.0, 0.), Vec3(0., 1., 0.));
     camera.background = Color(0.55, 0.70, 0.90, 1.);
     var encoder = device.createCommandEncoder();
-    renderer.render(&mut device, &mut encoder, &color, &depth, &camera, &sun, &list);
+    renderer.render(&uni device, &uni encoder, &color, &depth, &camera, &sun, &list);
     encoder.copyTextureToBuffer(&color, &readback);
     device.queue.submit(encoder.finish());
     device.endFrame();
@@ -182,7 +182,7 @@ fn main() i32 {
     print <- "flag: pixel on the cloth "; print <- px.0; print <- ", "; print <- px.1; print <- ", "; print <- px.2; print <- "\n";
     if px.0 < 120 || px.2 > 140 { print <- "FAIL: the cloth's pixel is not the red cloth's\n"; ok = false; }
     if (shot as usize) != 0usize { if !save(shot,"flag", readback.mappedBytes()) { ok = false; } }
-    renderer.removeMesh(&mut device, h);
+    renderer.removeMesh(&uni device, h);
   }
 
   // ================= the drape =================
@@ -211,9 +211,9 @@ fn main() i32 {
     print <- "drape: particles inside the sphere: "; print <- inside; print <- " of "; print <- i64.from(cloth.pos.len()); print <- "\n";
     if inside != 0 { print <- "FAIL: cloth inside the sphere\n"; ok = false; }
     var m = Mesh();
-    writeMesh(&cloth, &mut m, true, &mut scratch);
-    let h = renderer.addDynamicMesh(&mut device, u32.from(outputVertexCount(&cloth, true)), u32.from(outputIndexCount(&cloth, true)));
-    if !renderer.writeDynamicMesh(&mut device, h, &m) { print <- "FAIL: the cloth mesh did not fit\n"; ok = false; }
+    writeMesh(&cloth, &uni m, true, &uni scratch);
+    let h = renderer.addDynamicMesh(&uni device, u32.from(outputVertexCount(&cloth, true)), u32.from(outputIndexCount(&cloth, true)));
+    if !renderer.writeDynamicMesh(&uni device, h, &m) { print <- "FAIL: the cloth mesh did not fit\n"; ok = false; }
     var list = DrawList();
     list.add(cubeMesh, grass, slab(Vec3(0., -0.05, 0.), Vec3(6., 0.1, 6.)));
     list.add(ballMesh, stone, ball(c, 0.4));
@@ -222,7 +222,7 @@ fn main() i32 {
     camera.lookAt(Vec3(1.6, 1.5, 2.2), Vec3(0., 0.4, 0.), Vec3(0., 1., 0.));
     camera.background = Color(0.55, 0.70, 0.90, 1.);
     var encoder = device.createCommandEncoder();
-    renderer.render(&mut device, &mut encoder, &color, &depth, &camera, &sun, &list);
+    renderer.render(&uni device, &uni encoder, &color, &depth, &camera, &sun, &list);
     encoder.copyTextureToBuffer(&color, &readback);
     device.queue.submit(encoder.finish());
     device.endFrame();
@@ -232,7 +232,7 @@ fn main() i32 {
     print <- "drape: pixel on the cloth over the sphere's top "; print <- px.0; print <- ", "; print <- px.1; print <- ", "; print <- px.2; print <- "\n";
     if px.2 < 90 || px.0 > 150 { print <- "FAIL: the cloth's pixel is not the blue cloth's\n"; ok = false; }
     if (shot as usize) != 0usize { if !save(shot,"drape", readback.mappedBytes()) { ok = false; } }
-    renderer.removeMesh(&mut device, h);
+    renderer.removeMesh(&uni device, h);
   }
 
   // ================= the rope bridge =================
@@ -267,9 +267,9 @@ fn main() i32 {
     print <- "bridge: the 20 kg load sank "; print <- sag; print <- " m (statics for a weightless rope: 1.199)\n";
     if libc.fabsf(sag - 1.199) > 0.07 { print <- "FAIL: the bridge's sag is off the statics\n"; ok = false; }
     var m = Mesh();
-    writeTube(&r, &mut m, 0.03, 8u32);
-    let h = renderer.addDynamicMesh(&mut device, u32.from(m.positions.len()), u32.from(m.indices.len()));
-    if !renderer.writeDynamicMesh(&mut device, h, &m) { print <- "FAIL: the rope mesh did not fit\n"; ok = false; }
+    writeTube(&r, &uni m, 0.03, 8u32);
+    let h = renderer.addDynamicMesh(&uni device, u32.from(m.positions.len()), u32.from(m.indices.len()));
+    if !renderer.writeDynamicMesh(&uni device, h, &m) { print <- "FAIL: the rope mesh did not fit\n"; ok = false; }
     var list = DrawList();
     list.add(cubeMesh, grass, slab(Vec3(0., -0.55, 0.), Vec3(9., 0.1, 4.)));
     list.add(cubeMesh, wood, slab(Vec3(-2.9, 0.9, 0.), Vec3(0.3, 2.9, 0.4)));
@@ -280,7 +280,7 @@ fn main() i32 {
     camera.lookAt(Vec3(0., 1.6, 7.5), Vec3(0., 1.2, 0.), Vec3(0., 1., 0.));
     camera.background = Color(0.55, 0.70, 0.90, 1.);
     var encoder = device.createCommandEncoder();
-    renderer.render(&mut device, &mut encoder, &color, &depth, &camera, &sun, &list);
+    renderer.render(&uni device, &uni encoder, &color, &depth, &camera, &sun, &list);
     encoder.copyTextureToBuffer(&color, &readback);
     device.queue.submit(encoder.finish());
     device.endFrame();
@@ -290,7 +290,7 @@ fn main() i32 {
     print <- "bridge: pixel on the rope "; print <- px.0; print <- ", "; print <- px.1; print <- ", "; print <- px.2; print <- "\n";
     if px.2 > 150 && px.0 < 150 { print <- "FAIL: the rope's pixel is the sky's\n"; ok = false; }
     if (shot as usize) != 0usize { if !save(shot,"bridge", readback.mappedBytes()) { ok = false; } }
-    renderer.removeMesh(&mut device, h);
+    renderer.removeMesh(&uni device, h);
   }
 
   // ================= the balloon envelope =================
@@ -312,9 +312,9 @@ fn main() i32 {
     print <- "balloon: volume "; print <- b.volume(); print <- " m3, "; print <- ratio; print <- " of the target\n";
     if libc.fabsf(ratio - 1.) > 0.03 { print <- "FAIL: the envelope did not reach its volume\n"; ok = false; }
     var m = Mesh();
-    writeMesh(&b, &mut m, false, &mut scratch);
-    let h = renderer.addDynamicMesh(&mut device, u32.from(m.positions.len()), u32.from(m.indices.len()));
-    if !renderer.writeDynamicMesh(&mut device, h, &m) { print <- "FAIL: the envelope mesh did not fit\n"; ok = false; }
+    writeMesh(&b, &uni m, false, &uni scratch);
+    let h = renderer.addDynamicMesh(&uni device, u32.from(m.positions.len()), u32.from(m.indices.len()));
+    if !renderer.writeDynamicMesh(&uni device, h, &m) { print <- "FAIL: the envelope mesh did not fit\n"; ok = false; }
     var list = DrawList();
     list.add(cubeMesh, grass, slab(Vec3(0., -1.1, 0.), Vec3(8., 0.1, 8.)));
     list.add(h, yellow, Mat4.identity());
@@ -322,7 +322,7 @@ fn main() i32 {
     camera.lookAt(Vec3(2.5, 1.2, 4.2), Vec3(0., 0., 0.), Vec3(0., 1., 0.));
     camera.background = Color(0.55, 0.70, 0.90, 1.);
     var encoder = device.createCommandEncoder();
-    renderer.render(&mut device, &mut encoder, &color, &depth, &camera, &sun, &list);
+    renderer.render(&uni device, &uni encoder, &color, &depth, &camera, &sun, &list);
     encoder.copyTextureToBuffer(&color, &readback);
     device.queue.submit(encoder.finish());
     device.endFrame();
