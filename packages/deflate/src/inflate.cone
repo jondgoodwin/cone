@@ -31,21 +31,22 @@ fn commit(hist: &mut List[u8], at: usize, n: usize) {
   hist.appendSlice(mem.sliceFromParts[u8](p + at, n));
 }
 
-// Writes 'ml' bytes at b[at] as if copied one at a time from b[from],
-// b[from + 1], ...: when the source runs on into the bytes being written (the
-// match is longer than its offset, from + ml > at), the last 'at - from' bytes
-// repeat. The caller has checked 0 < at - from and that b has room to at + ml
-// plus 16 bytes of slack, which the last step may write into.
-fn wideMatch(b: *u8, room: &mut Array[u8], at: usize, from: usize, ml: usize) {
-  var a = at;
-  var f = from;
+// Writes 'ml' bytes at 'dst' as if copied one at a time from dst - off,
+// dst - off + 1, ...: when the source runs on into the bytes being written (the
+// match is longer than its offset, ml > off), the last 'off' bytes repeat. The
+// caller has checked 0 < off, that dst - off is inside the output, and that the
+// allocation has room to dst + ml plus 16 bytes of slack, which the last step
+// may write into.
+fn wideMatch(dst: *u8, off: usize, ml: usize) {
+  var a = dst;
+  var f = dst - off;
   var n = ml;
-  let off = at - from;
+  var gap = off; // a - f
   if off < 8usize {
     if ml <= 8usize {
       var k = 0usize;
       while k < ml {
-        mem.writeRaw[u8](b + (at + k), mem.readRaw[u8](b + (from + k)));
+        mem.writeRaw[u8](a + k, mem.readRaw[u8](f + k));
         k = k + 1usize;
       }
       return;
@@ -57,12 +58,13 @@ fn wideMatch(b: *u8, room: &mut Array[u8], at: usize, from: usize, ml: usize) {
     // below handle
     var k = 0usize;
     while k < 8usize {
-      mem.writeRaw[u8](b + (at + k), mem.readRaw[u8](b + (from + k)));
+      mem.writeRaw[u8](a + k, mem.readRaw[u8](f + k));
       k = k + 1usize;
     }
     let d = usize.from((0x0E0C0A0809080800u64 >> u64.from(off << 3usize)) & 0xFFu64);
-    a = at + 8usize;
+    a = dst + 8usize;
     f = a - d;
+    gap = d;
     n = ml - 8usize;
   }
   // Here a - f >= 8. Two words a step, the second read after the first
@@ -73,19 +75,21 @@ fn wideMatch(b: *u8, room: &mut Array[u8], at: usize, from: usize, ml: usize) {
   // reach only those bytes past the match: byte j of a step comes from j - d
   // behind it, so the bytes of the match itself never depend on them).
   var k = 0usize;
-  if a - f >= 16usize {
-    // 16 bytes a step by one vector load and store (unaligned, each checked against 'room', the whole of the
-    // history's reserved room, so no step can reach outside it): the load ends at f + k + 16 <= a + k, bytes
-    // already written, since a - f >= 16. The last step writes up to 15 past the match, into the slack.
+  if gap >= 16usize {
+    // 16 bytes a step by one vector load and store, unaligned and unchecked (each through a slice of exactly
+    // 16 bytes at index 0, so the check folds away). Bounds: k < n, so the store ends below a + n + 16, the
+    // match's end plus 16, inside the room the caller proves (match end <= maxOut, room to maxOut + 16). The
+    // load ends at f + k + 16 <= a + k, bytes already written, since a - f >= 16, and starts at or after f,
+    // which the caller's distance test keeps inside the output.
     while k < n {
-      Vector[u8, 16].load(room, f + k).store(room, a + k);
+      Vector[u8, 16].load(mem.sliceFromPartsMut[u8](f + k, 16usize), 0usize).store(mem.sliceFromPartsMut[u8](a + k, 16usize), 0usize);
       k = k + 16usize;
     }
     return;
   }
   while k < n {
-    mem.writeRaw[u64]((b + (a + k)) as *u64, mem.readRaw[u64]((b + (f + k)) as *u64));
-    mem.writeRaw[u64]((b + (a + (k + 8usize))) as *u64, mem.readRaw[u64]((b + (f + (k + 8usize))) as *u64));
+    mem.writeRaw[u64]((a + k) as *u64, mem.readRaw[u64]((f + k) as *u64));
+    mem.writeRaw[u64]((a + (k + 8usize)) as *u64, mem.readRaw[u64]((f + (k + 8usize)) as *u64));
     k = k + 16usize;
   }
 }
@@ -891,19 +895,19 @@ pub struct Inflater {
     let fmask = (1u64 << u64.from(FastBits)) - 1u64;
     var produced = 0usize;
     // Raw access, with its arguments:
-    // - 'bp' is the history's data pointer, 'w0' its length: byte w0 + produced is the next to write. 'fastRun'
-    //   reserved maxOut + 16 bytes beyond the length (and nothing here grows the list), so the room runs to
-    //   w0 + maxOut + 16.
+    // - 'op' is where this call's first byte goes: the history's data pointer plus its length (call that length
+    //   w0), so op + produced is the next byte to write. 'fastRun' reserved maxOut + 16 bytes beyond the length
+    //   (and nothing here grows the list), so the room runs to op + maxOut + 16.
+    // - 'back' is w0 - start, the history before this call that a match may reach: a match of distance d is
+    //   legal when d <= produced + back.
     // - The loop runs only while produced + 258 <= maxOut, so a symbol writes at most 258 bytes below
-    //   w0 + maxOut; a wide step may write 15 past that, inside the 16 bytes of slack.
+    //   op + maxOut; a wide step may write 15 past that, inside the 16 bytes of slack.
     // - 'sp' is the input's data pointer and 'inLen' its length; the loop runs only while pos + 8 <= inLen, so
     //   the 8-byte refill load below stays inside the input.
     // - The history is committed (given to the list) once, after the loop; every exit goes through that.
-    let w0 = hist.len();
-    let bp = hist.viewMut() as *u8;
+    let op = (hist.viewMut() as *u8) + hist.len();
+    let back = hist.len() - start;
     let sp = src as *u8;
-    // the same room as a slice, for the vector copies of 'wideMatch': w0 + maxOut + 16 bytes from bp
-    let room = mem.sliceFromPartsMut[u8](bp, w0 + maxOut + 16usize);
     // The two tables are read unchecked: 'fmask' keeps an index below 1024, and a table of fewer entries (one
     // never packed) keeps the loop from running at all.
     let lp = lf as *u32;
@@ -930,21 +934,21 @@ pub struct Inflater {
         let l1 = e & 15u32;
         bits = bits >> u64.from(l1);
         nbits = nbits - l1;
-        mem.writeRaw[u8](bp + (w0 + produced), u8.from(e >> 16u32));
+        mem.writeRaw[u8](op + produced, u8.from(e >> 16u32));
         produced = produced + 1usize;
         e = mem.readRaw[u32](lp + usize.from(bits & fmask));
         if (e & 256u32) != 0u32 {
           let l2 = e & 15u32;
           bits = bits >> u64.from(l2);
           nbits = nbits - l2;
-          mem.writeRaw[u8](bp + (w0 + produced), u8.from(e >> 16u32));
+          mem.writeRaw[u8](op + produced, u8.from(e >> 16u32));
           produced = produced + 1usize;
           e = mem.readRaw[u32](lp + usize.from(bits & fmask));
           if (e & 256u32) != 0u32 {
             let l3 = e & 15u32;
             bits = bits >> u64.from(l3);
             nbits = nbits - l3;
-            mem.writeRaw[u8](bp + (w0 + produced), u8.from(e >> 16u32));
+            mem.writeRaw[u8](op + produced, u8.from(e >> 16u32));
             produced = produced + 1usize;
           }
         }
@@ -961,15 +965,17 @@ pub struct Inflater {
       let dl = de & 15u32;
       let dx = (de >> 4u32) & 15u32;
       let d = usize.from(de >> 16u32) + usize.from((b >> u64.from(dl)) & ((1u64 << u64.from(dx)) - 1u64));
-      // The output so far is w0 + produced bytes, of which the first 'start' are not for matches to reach
-      if d > (w0 + produced) - start { break; }
+      // The output a match may reach is this call's 'produced' bytes and the 'back' before them
+      if d > produced + back { break; }
       bits = b >> u64.from(dl + dx);
       nbits = nbits - (l + le + dl + dx);
-      // d >= 1 and d <= w0 + produced - start, so the source starts inside the output; len <= 258 and
+      // d >= 1 and d <= produced + back, so the source starts inside the output; len <= 258 and
       // produced + 258 <= maxOut, so the target ends inside the room (slack aside)
-      wideMatch(bp, room, w0 + produced, w0 + produced - d, len);
+      wideMatch(op + produced, d, len);
       produced = produced + len;
     }
+    // (the list's length is unchanged by the loop, so it is still w0)
+    let w0 = hist.len();
     commit(hist, w0, produced);
     // The bits above 'nbits' stay zero, as 'refill' keeps them
     *bitsIn = bits;

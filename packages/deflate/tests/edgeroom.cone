@@ -1,0 +1,140 @@
+// Matches at the edge of the room the fast loop reserves (row 1281). The loop writes through raw pointers
+// into the history's reserved maxOut + 16 bytes, so each case pulls exactly the stream's output in one
+// 'advance': the last match then ends exactly at maxOut (a length below 258 there is the slow path's), or,
+// in the second shape, it is the last the loop may take (it starts at maxOut - 258) and literals fill to
+// maxOut. Bytes after the stream keep the loop's input condition true to the end. A memory checker (ASan,
+// valgrind) sees a slack too small: a 258-byte match ending at maxOut writes 14 bytes past it.
+
+mod edgeroom;
+
+import testing use *;
+import collections use *;
+import deflate use *;
+import iobuf use IoBuf;
+import stdio use *;
+
+var @threadlocal seed: u64 = 99u64;
+fn rnd() u64 {
+  seed = seed * 6364136223846793005u64 + 1442695040888963407u64;
+  seed >> 24u64
+}
+
+struct BitW {
+  v: List[u8];
+  acc: u64;
+  n: u32;
+
+  fn put(self: &uni, val: u64, bits: u32) {
+    acc = acc | (val << u64.from(n));
+    n += bits;
+    while n >= 8u32 { v.push(u8.from(acc & 255u64)); acc = acc >> 8u64; n -= 8u32; }
+  }
+  fn code(self: &uni, c: u64, bits: u32) {
+    var r = 0u64;
+    var i = 0u32;
+    while i < bits { r = (r << 1u64) | ((c >> u64.from(i)) & 1u64); i += 1u32; }
+    self.put(r, bits);
+  }
+  fn lit(self: &uni, s: u64) {
+    if s < 144u64 { self.code(0x30u64 + s, 8u32); }
+    else if s < 256u64 { self.code(0x190u64 + (s - 144u64), 9u32); }
+    else if s < 280u64 { self.code(s - 256u64, 7u32); }
+    else { self.code(0xC0u64 + (s - 280u64), 8u32); }
+  }
+}
+
+let lenB: Array[u64, 29] = [3u64,4u64,5u64,6u64,7u64,8u64,9u64,10u64,11u64,13u64,15u64,17u64,19u64,23u64,27u64,31u64,35u64,43u64,51u64,59u64,67u64,83u64,99u64,115u64,131u64,163u64,195u64,227u64,258u64];
+let lenE: Array[u32, 29] = [0u32,0u32,0u32,0u32,0u32,0u32,0u32,0u32,1u32,1u32,1u32,1u32,2u32,2u32,2u32,2u32,3u32,3u32,3u32,3u32,4u32,4u32,4u32,4u32,5u32,5u32,5u32,5u32,0u32];
+let disB: Array[u64, 30] = [1u64,2u64,3u64,4u64,5u64,7u64,9u64,13u64,17u64,25u64,33u64,49u64,65u64,97u64,129u64,193u64,257u64,385u64,513u64,769u64,1025u64,1537u64,2049u64,3073u64,4097u64,6145u64,8193u64,12289u64,16385u64,24577u64];
+let disE: Array[u32, 30] = [0u32,0u32,0u32,0u32,1u32,1u32,2u32,2u32,3u32,3u32,4u32,4u32,5u32,5u32,6u32,6u32,7u32,7u32,8u32,8u32,9u32,9u32,10u32,10u32,11u32,11u32,12u32,12u32,13u32,13u32];
+
+// 'p' random literals, one match, 'fill' more literals, the end of block and 32 bytes of padding; the
+// expected output goes in 'want'
+fn build(p: usize, len: usize, dist: usize, fill: usize, want: &uni List[u8]) List[u8] {
+  var w = BitW(List[u8](), 0u64, 0u32);
+  w.put(1u64, 1u32);
+  w.put(1u64, 2u32);
+  var i = 0usize;
+  while i < p {
+    let b = u8.from(rnd() % 256u64);
+    w.lit(u64.from(b));
+    want.push(b);
+    i += 1usize;
+  }
+  var li = 28usize;
+  while lenB[li] > u64.from(len) { li -= 1usize; }
+  w.lit(257u64 + u64.from(li));
+  w.put(u64.from(len) - lenB[li], lenE[li]);
+  var di = 29usize;
+  while disB[di] > u64.from(dist) { di -= 1usize; }
+  w.code(u64.from(di), 5u32);
+  w.put(u64.from(dist) - disB[di], disE[di]);
+  var k = 0usize;
+  while k < len { want.push(*want[want.len() - dist]); k += 1usize; }
+  var j = 0usize;
+  while j < fill {
+    w.lit(65u64);
+    want.push(65u8);
+    j += 1usize;
+  }
+  w.lit(256u64);
+  var pad = 0usize;
+  while pad < 32usize { w.put(0u64, 8u32); pad += 1usize; }
+  var out = List[u8]();
+  out.appendSlice(w.v.view());
+  out
+}
+
+fn sameBytes(a: &Array[u8], b: &Array[u8]) bool {
+  if a.len != b.len { return false; }
+  var i = 0usize;
+  while i < a.len { if a[i] != b[i] { return false; } i += 1usize; }
+  true
+}
+
+// True when one pull of exactly the output's size gives all of it, and the stream then ends
+fn edge(s: &Array[u8], want: &Array[u8]) bool {
+  var inf = Inflater.make(Format.Raw);
+  inf.feed(s);
+  inf.finish();
+  var buf = IoBuf(want.len);
+  let pre = buf.capacity() - want.len;
+  buf.setLen(pre);
+  var st = inf.pull(&uni buf);
+  if !sameBytes(&buf.view()[pre ..< buf.len()], want) { return false; }
+  if st == Status.MoreOutput {
+    var more = IoBuf(16usize);
+    st = inf.pull(&uni more);
+  }
+  st == Status.Done
+}
+
+fn main() i32 {
+  var cases = 0usize;
+  var bad = 0usize;
+  let lens: Array[usize, 4] = [3usize, 16usize, 17usize, 258usize];
+  let dists: Array[usize, 5] = [1usize, 15usize, 16usize, 17usize, 32768usize];
+  var di = 0usize;
+  while di < 5usize {
+    let d = dists[di];
+    let p = if d > 300usize { d + 5usize } else { 301usize };
+    var li = 0usize;
+    while li < 4usize {
+      let len = lens[li];
+      var shape = 0usize;
+      while shape < 2usize {
+        let fill = if shape == 0usize { 0usize } else { 258usize - len };
+        var want = List[u8]();
+        let s = build(p, len, d, fill, &uni want);
+        cases += 1usize;
+        if !edge(s.view(), want.view()) { bad += 1usize; }
+        shape += 1usize;
+      }
+      li += 1usize;
+    }
+    di += 1usize;
+  }
+  printStr("edge cases checked "); printInt(i64.from(cases)); printStr(", wrong "); printInt(i64.from(bad)); printStr("\n");
+  expectInt(i64.from(bad), 0i64, "a match at the edge of the room decodes whole");
+  done()
+}
