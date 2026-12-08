@@ -55,7 +55,7 @@ fn serve(a: ServerArgs) ServerReport {
   var lp = Loop.mustMake();
   var drv = Driver.make(Config.make());
   var listener = ListenerId.none();
-  match drv.listen(&mut lp, SocketAddr.localhost(0u16), Sink.Here(1u64)) {
+  match drv.listen(&uni lp, SocketAddr.localhost(0u16), Sink.Here(1u64)) {
     case let Ok(r) {listener = r;}
     case let Err(e) {}
   }
@@ -72,10 +72,10 @@ fn serve(a: ServerArgs) ServerReport {
   var sentTo = List[u64]();
   var which = List[u64]();
   while rep.closed < a.closes {
-    drv.poll(&mut lp, forever(), &uni events);
+    drv.poll(&uni lp, forever(), &uni events);
     var k = 0usize;
     while k < events.len() {
-      let e = &mut events[k];
+      let e = &uni events[k];
       k = k + 1usize;
       if e.kind == EventKind.Request {
         rep.requests = rep.requests + 1u64;
@@ -149,7 +149,7 @@ struct BigReport {
 }
 
 // One event of the big request, checked and counted in rep
-fn countBig(drv: &mut Driver, rep: &mut BigReport, e: &mut Event) {
+fn countBig(drv: &uni Driver, rep: &uni BigReport, e: &uni Event) {
   if rep.finals > 0u64 {rep.afterFinal = rep.afterFinal + 1u64;}
   if e.kind == EventKind.Response {rep.responses = rep.responses + 1u64;}
   else if e.kind == EventKind.Data {
@@ -191,14 +191,14 @@ fn main() i32 {
   var have = List[u64]();       // body bytes of its request in flight
   var k = 0u64;
   while k < conns {
-    cs.push(drv.connect(&mut lp, "127.0.0.1", port, Sink.Here(k)));
+    cs.push(drv.connect(&uni lp, "127.0.0.1", port, Sink.Here(k)));
     next.push(0u64);
     have.push(0u64);
     k = k + 1u64;
   }
   // The big one, on a fourth connection
-  let bigConn = drv.connect(&mut lp, "127.0.0.1", port, Sink.Here(99u64));
-  drv.request(&mut lp, bigConn, RequestHead.get("/n/0", "127.0.0.1"), BodyLength(), Sink.Here(500u64));
+  let bigConn = drv.connect(&uni lp, "127.0.0.1", port, Sink.Here(99u64));
+  drv.request(&uni lp, bigConn, RequestHead.get("/n/0", "127.0.0.1"), BodyLength(), Sink.Here(500u64));
   var big = BigReport(0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
 
   var wrong = 0u64;
@@ -218,29 +218,29 @@ fn main() i32 {
         let i = 1u64 + k * perConn + made;
         var t = String.from("/n/");
         t.appendUInt(i);
-        drv.request(&mut lp, c, RequestHead.get(t.view(), "127.0.0.1"), BodyLength(), Sink.Here(1000u64 + i));
+        drv.request(&uni lp, c, RequestHead.get(t.view(), "127.0.0.1"), BodyLength(), Sink.Here(1000u64 + i));
         next.set(usize.from(k), made + 1u64);
         have.set(usize.from(k), 0u64);
       } else if made == perConn && drv.isIdle(c) {
-        drv.close(&mut lp, c);
+        drv.close(&uni lp, c);
         next.set(usize.from(k), made + 1u64);
       }
       k = k + 1u64;
     }
     if !bigDone && drv.isIdle(bigConn) {
-      drv.close(&mut lp, bigConn);
+      drv.close(&uni lp, bigConn);
       bigDone = true;
     }
-    drv.poll(&mut lp, forever(), &uni events);
+    drv.poll(&uni lp, forever(), &uni events);
     var j = 0usize;
     while j < events.len() {
-      let e = &mut events[j];
+      let e = &uni events.viewUni()[j];
       j = j + 1usize;
       if e.kind == EventKind.Closed {
         closed = closed + 1u64;
         if !e.clean {wrong = wrong + 1u64;}
       } else if e.token == 500u64 {
-        countBig(&mut drv, &mut big, e);
+        countBig(&uni drv, &uni big, e);
       } else if e.token >= 1000u64 {
         let i = e.token - 1000u64;
         let c = (i - 1u64) / perConn;

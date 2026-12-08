@@ -56,8 +56,8 @@ fn sparkClass() ParticleClass {
 }
 
 // Run the burst for 'frames' frames and count what is where
-fn runCase(device: &mut Device, renderer: &mut Renderer, post: &mut Post, fx: &mut ImageFx, out: &Texture, camera: &Camera,
-    light: &Light, list: &DrawList, depth: bool, ground: bool, frames: u32, bursts: u32, spawnedFirst: &mut u32) Counts {
+fn runCase(device: &uni Device, renderer: &uni Renderer, post: &uni Post, fx: &uni ImageFx, out: &Texture, camera: &Camera,
+    light: &Light, list: &DrawList, depth: bool, ground: bool, frames: u32, bursts: u32, spawnedFirst: &uni u32) Counts {
   var ps = ParticleSystem.create(device, TEXTURE_FORMAT_RGBA16_FLOAT, CAP);
   require(ps.isValid(), "a particle system");
   ps.depthCollision = depth;
@@ -72,12 +72,12 @@ fn runCase(device: &mut Device, renderer: &mut Renderer, post: &mut Post, fx: &m
     if f == 0u32 { ps.emit(cls, Vec3(0., 1.5, 0.), Vec3(0., 1., 0.), Vec3(0., 0., 0.), 400u32, 7u32); }
     if f == 5u32 && bursts > 1u32 { ps.emit(cls, Vec3(0.5, 1.5, 0.), Vec3(0., 1., 0.), Vec3(0., 0., 0.), 400u32, 8u32); }
     var encoder = device.createCommandEncoder();
-    fx.renderScene(device, &mut encoder, renderer, post, camera, light, list);
-    ps.simulate(device, &mut encoder, fx, camera, f32.from(f) / 60., 1. / 60.);
+    fx.renderScene(device, &uni encoder, renderer, post, camera, light, list);
+    ps.simulate(device, &uni encoder, fx, camera, f32.from(f) / 60., 1. / 60.);
     if f == 0u32 { *spawnedFirst = ps.spawned; }
-    ps.render(&mut encoder, &post.hdr, PARTICLE_SMOKE, 1.);
-    ps.render(&mut encoder, &post.hdr, PARTICLE_SPARK, 1.);
-    fx.renderFinish(device, &mut encoder, renderer, post, list, out);
+    ps.render(&uni encoder, &post.hdr, PARTICLE_SMOKE, 1.);
+    ps.render(&uni encoder, &post.hdr, PARTICLE_SPARK, 1.);
+    fx.renderFinish(device, &uni encoder, renderer, post, list, out);
     if f + 1u32 == frames { encoder.copyBufferToBuffer(&ps.pool, 0u64, &readback, 0u64, u64.from(CAP) * 48u64); }
     device.queue.submit(encoder.finish());
     device.endFrame();
@@ -127,17 +127,17 @@ fn main() i32 {
   require(device.isValid(), "a device");
   let outDesc = TextureDescriptor(W, H, TEXTURE_FORMAT_RGBA8_UNORM_SRGB, TEXTURE_USAGE_RENDER_ATTACHMENT | TEXTURE_USAGE_COPY_SRC);
   var out = device.createTexture(&outDesc);
-  var renderer = Renderer.create(&mut device, TEXTURE_FORMAT_RGBA16_FLOAT, TEXTURE_FORMAT_DEPTH32_FLOAT);
-  var post = Post.create(&mut device, TEXTURE_FORMAT_RGBA8_UNORM_SRGB, W, H);
-  var fx = ImageFx.create(&mut device, &renderer, &mut post);
+  var renderer = Renderer.create(&uni device, TEXTURE_FORMAT_RGBA16_FLOAT, TEXTURE_FORMAT_DEPTH32_FLOAT);
+  var post = Post.create(&uni device, TEXTURE_FORMAT_RGBA8_UNORM_SRGB, W, H);
+  var fx = ImageFx.create(&uni device, &renderer, &uni post);
   require(renderer.isValid() && post.isValid() && fx.isValid(), "the renderer and its passes");
 
   let floorMesh = Mesh.plane(1, 1.);
-  let floorId = renderer.addMesh(&mut device, &floorMesh);
+  let floorId = renderer.addMesh(&uni device, &floorMesh);
   let boxMesh = Mesh.cube(0.5);
-  let boxId = renderer.addMesh(&mut device, &boxMesh);
+  let boxId = renderer.addMesh(&uni device, &boxMesh);
   let dark = PbrMaterial.standard(Color(0.2, 0.2, 0.22, 1.), 0.8, 0.4);
-  let darkM = renderer.addPbrMaterial(&mut device, &dark);
+  let darkM = renderer.addPbrMaterial(&uni device, &dark);
   var list = DrawList();
   list.add(floorId, darkM, Mat4.fromTrs(Vec3(0., 0., 0.), Quat.identity(), Vec3(20., 1., 20.)));
   list.add(boxId, darkM, Mat4.fromTrs(Vec3(-1.6, 0.4, -0.5), Quat.identity(), Vec3(0.8, 0.8, 0.8)));
@@ -147,24 +147,24 @@ fn main() i32 {
   camera.far = 60.;
   camera.lookAt(Vec3(0., 2.2, 5.), Vec3(0., 0.5, 0.), Vec3(0., 1., 0.));
   let sky = Sky.dusk(radians(30.), radians(200.));
-  renderer.setSky(&mut device, &sky);
+  renderer.setSky(&uni device, &sky);
   let light = sky.sunLight(Color(2., 1.8, 1.5, 1.), Color(0.1, 0.1, 0.12, 1.));
 
   var spawnedFirst = 0u32;
-  let on = runCase(&mut device, &mut renderer, &mut post, &mut fx, &out, &camera, &light, &list, true, false, 72u32, 1u32, &mut spawnedFirst);
+  let on = runCase(&uni device, &uni renderer, &uni post, &uni fx, &out, &camera, &light, &list, true, false, 72u32, 1u32, &uni spawnedFirst);
   expectUInt(u64.from(spawnedFirst), 400u64, "400 ordered, 400 born");
   expect(on.alive > 100u32, "sparks still alive after 1.2 s");
   expect(on.inViewBelow * 100u32 <= on.alive, "depth collision: at most one in a hundred of the living in view is under the floor");
   expect(on.bounced > 60u32, "depth collision: many have bounced");
 
-  let off = runCase(&mut device, &mut renderer, &mut post, &mut fx, &out, &camera, &light, &list, false, false, 72u32, 1u32, &mut spawnedFirst);
+  let off = runCase(&uni device, &uni renderer, &uni post, &uni fx, &out, &camera, &light, &list, false, false, 72u32, 1u32, &uni spawnedFirst);
   expect(off.below > 60u32, "no collision at all: the burst falls through the floor");
 
-  let plane = runCase(&mut device, &mut renderer, &mut post, &mut fx, &out, &camera, &light, &list, false, true, 72u32, 1u32, &mut spawnedFirst);
+  let plane = runCase(&uni device, &uni renderer, &uni post, &uni fx, &out, &camera, &light, &list, false, true, 72u32, 1u32, &uni spawnedFirst);
   expectUInt(u64.from(plane.below), 0u64, "ground plane: nothing under the floor anywhere");
   expect(plane.bounced > 60u32, "ground plane: many have bounced");
 
-  let two = runCase(&mut device, &mut renderer, &mut post, &mut fx, &out, &camera, &light, &list, true, true, 20u32, 2u32, &mut spawnedFirst);
+  let two = runCase(&uni device, &uni renderer, &uni post, &uni fx, &out, &camera, &light, &list, true, true, 20u32, 2u32, &uni spawnedFirst);
   expectUInt(u64.from(two.rows), 800u64, "two bursts of 400 fill 800 slots");
 
   expectUInt(u64.from(failures()), 0u64, "no Vulkan call failed");

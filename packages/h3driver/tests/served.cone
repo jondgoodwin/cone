@@ -123,9 +123,9 @@ actor Acceptor {
   pub async fn open(self, cfg: ServerConfig, ports: Sender[u16]) {
     let r = await actorhttp.listen(SocketAddr.localhost(0u16), cfg);
     var res = r;
-    match &mut res {
-      case var &mut Ok(ok) {server <-> *ok;}
-      case let &mut Err(e) {
+    match &uni res {
+      case var &uni Ok(ok) {server <-> *ok;}
+      case let &uni Err(e) {
         printStr("listen failed: ");
         print <- e;
         printStr("\n");
@@ -300,7 +300,7 @@ actor Prober {
   }
 }
 
-fn take[T](rx: &mut Receiver[T], dflt: T) T { rx.recv() || dflt }
+fn take[T](rx: &uni Receiver[T], dflt: T) T { rx.recv() || dflt }
 
 fn main() i32 {
   initAll();
@@ -313,12 +313,12 @@ fn main() i32 {
     let acceptor = Acceptor(Server.none());
     acceptor.open(ServerConfig.make().secure(tls.ServerConfig.make(&certFile, &keyFile)).offerHttp2()
       .offerHttp3(&h3driver.plugin).routes(HttpRoutes.make().respond("", "/", &makeHandler)), ptx.clone());
-    let port = take[u16](&mut prx, 0u16);
+    let port = take[u16](&uni prx, 0u16);
     let smallCfg = ServerConfig.make().secure(tls.ServerConfig.make(&certFile, &keyFile)).offerHttp3(&h3driver.plugin)
       .routes(HttpRoutes.make().respond("", "/", &makeSmallHandler));
     let small = Acceptor(Server.none());
     small.open(smallCfg, ptx.clone());
-    let smallPort = take[u16](&mut prx, 0u16);
+    let smallPort = take[u16](&uni prx, 0u16);
     // The plain server below is meant to fail; these two are not (Bug 96): a failed listen ends the test at once
     if port == 0u16 || smallPort == 0u16 {printStr("listen failed\n"); libc.exit(1i32);}
     printStr("two servers listen, TCP and UDP: ");
@@ -327,7 +327,7 @@ fn main() i32 {
     // HTTP/3 without TLS: refused
     let plain = Acceptor(Server.none());
     plain.open(ServerConfig.make().offerHttp3(&h3driver.plugin), ptx.clone());
-    let plainPort = take[u16](&mut prx, 0u16);
+    let plainPort = take[u16](&uni prx, 0u16);
     printStr("a plain server asked for HTTP/3 listens: ");
     printStr(yes(plainPort != 0u16));
     printStr("\n");
@@ -353,7 +353,7 @@ fn main() i32 {
       var good = 0u64;
       k = 0u32;
       while k < 4u32 {
-        good = good + take[u64](&mut drx, 0u64);
+        good = good + take[u64](&uni drx, 0u64);
         k = k + 1u32;
       }
       printStr("twenty at once through one client, each 200 over HTTP/3: ");

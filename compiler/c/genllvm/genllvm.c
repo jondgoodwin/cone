@@ -1433,11 +1433,11 @@ static LLVMMetadataRef genlDiArm(GenState *gen, StructNode *arm, StructNode *bas
         }
         if (fldtype == NULL)
             continue;   // a field not described is left out of the members, not described wrongly
-        LLVMTypeRef fldllvm = LLVMStructGetTypeAtIndex(lltype, index);
+        LLVMTypeRef fldllvm = arm->isunionc ? genlType(gen, fld->vtype) : LLVMStructGetTypeAtIndex(lltype, index);
         members[nmembers++] = LLVMDIBuilderCreateMemberType(gen->dibuilder, NULL, fldname, strlen(fldname),
             difile, fldtypedcl->tag == EnumTag ? base->linenbr : fld->linenbr,
             LLVMABISizeOfType(gen->datalayout, fldllvm) * 8, LLVMABIAlignmentOfType(gen->datalayout, fldllvm) * 8,
-            LLVMOffsetOfElement(gen->datalayout, lltype, index) * 8, LLVMDIFlagZero, fldtype);
+            arm->isunionc ? 0 : LLVMOffsetOfElement(gen->datalayout, lltype, index) * 8, LLVMDIFlagZero, fldtype);
     }
     return genlDiFinish(gen, (INode *)arm, fwd, LLVMDIBuilderCreateStructType(gen->dibuilder, NULL,
         name, strlen(name), difile, arm->linenbr, LLVMABISizeOfType(gen->datalayout, lltype) * 8,
@@ -3718,6 +3718,7 @@ void genSetup(GenState *gen, ConeOptions *opt) {
     gen->deferredcnt = 0;
     gen->deferredmax = 0;
     gen->deferin = NULL;
+    gen->unions = NULL;
     // A SPIR-V triple is a GPU target (the default triple is the host's, never
     // one). Type check's flow reads this before anything is generated.
     opt->gpu = opt->triple != NULL && strncmp(opt->triple, "spirv", 5) == 0;

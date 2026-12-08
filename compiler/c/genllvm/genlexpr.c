@@ -1945,6 +1945,8 @@ static int genlDeferCall(GenState *gen, FnCallNode *fncall, int dispatch, LLVMVa
 // (generation.md, "Lending a place to a call"). A wrong lend is a miscompile,
 // so every doubt answers no.
 
+static int genlIsUnioncField(FnCallNode *fncall);
+
 // Is every part of an expression evaluated alongside a lent argument unable
 // to assign a variable? Only what is built of names, literals, reads,
 // borrows, casts, calls and literals of them is; an assignment, a swap, a
@@ -2057,7 +2059,7 @@ static int genlLendable(GenState *gen, FnCallNode *fncall, uint32_t argi) {
             FnCallNode *access = (FnCallNode *)place;
             INode *objtype = iexpGetTypeDcl(access->objfn);
             if ((place->flags & FlagBorrow) || (objtype->tag != StructTag && objtype->tag != TTupleTag)
-                    || (objtype->flags & NullablePtr))
+                    || (objtype->flags & NullablePtr) || genlIsUnioncField(access))
                 return 0;
             if (!isNameUseNode(access->methfld) && access->methfld->tag != ULitTag)
                 return 0;
@@ -3492,6 +3494,14 @@ static int genlIsNullablePtrField(FnCallNode *fncall) {
     return objtyp->tag == StructTag && (objtyp->flags & NullablePtr) != 0;
 }
 
+// A member of a 'unionc', a C-style union: it is at the union's own address
+static int genlIsUnioncField(FnCallNode *fncall) {
+    INode *objtyp = iexpGetTypeDcl(fncall->objfn);
+    if (objtyp->tag == RefTag)
+        objtyp = itypeGetTypeDcl(((RefNode*)objtyp)->vtexp);
+    return objtyp->tag == StructTag && ((StructNode*)objtyp)->isunionc;
+}
+
 // Generate an lval-ish pointer to the value (vs. load)
 static LLVMValueRef genlAddrIn(GenState *gen, INode *lval);
 
@@ -3628,6 +3638,9 @@ static LLVMValueRef genlAddrIn(GenState *gen, INode *lval) {
                 LLVMValueRef fldpRef = LLVMBuildGEP2(gen->builder, LLVMInt8TypeInContext(gen->context), objpRef, &vtblfld, 1, "");
                 return LLVMBuildBitCast(gen->builder, fldpRef, LLVMPointerType(genlType(gen, flddcl->vtype), 0), "");
             }
+            // A union member is at the union's address
+            if (genlIsUnioncField(fncall))
+                return genlAddr(gen, fncall->objfn);
             return LLVMBuildStructGEP2(gen->builder, genlType(gen, genlAddrType(fncall->objfn)), genlAddr(gen, fncall->objfn), flddcl->index, &flddcl->namesym->namestr);
         }
         // A tuple element is reached by index, which fnCallLowerIntField leaves
@@ -4109,6 +4122,17 @@ static LLVMValueRef genlTerm(GenState *gen, INode *termnode) {
                 else
                     return genlExpr(gen, nodesGet(lit->args, 1));
             }
+            else if (((StructNode *)littype)->isunionc) {
+                // Zero every byte, then store the one member's value over them
+                LLVMValueRef val;
+                genlExprsAcross(gen, lit->args, &val);
+                LLVMTypeRef uniontype = genlType(gen, littype);
+                LLVMValueRef temp = genlAlloca(gen, uniontype, "unionclit");
+                LLVMBuildMemSet(gen->builder, temp, LLVMConstInt(LLVMInt8TypeInContext(gen->context), 0, 0),
+                    genlSizeof(gen, littype), LLVMABIAlignmentOfType(gen->datalayout, uniontype));
+                LLVMBuildStore(gen->builder, val, temp);
+                return LLVMBuildLoad2(gen->builder, uniontype, temp, "unionc");
+            }
             else {
                 // Every field's value first, in order, then the struct of them
                 LLVMValueRef *vals = (LLVMValueRef *)memAllocBlk((size ? size : 1) * sizeof(LLVMValueRef));
@@ -4269,6 +4293,20 @@ static LLVMValueRef genlTerm(GenState *gen, INode *termnode) {
                 LLVMValueRef fldpRef = genlAddr(gen, termnode);
                 return (termnode->flags & FlagBorrow) ? fldpRef : LLVMBuildLoad2(gen->builder, genlType(gen, flddcl->vtype), fldpRef, "");
             }
+            else if (genlIsUnioncField(fncall)) {
+                // A union member is read as its own type from the union's address
+                if (termnode->flags & FlagBorrow)
+                    return genlAddr(gen, fncall->objfn);
+                LLVMValueRef unionp;
+                if (fncall->objfn->tag == DerefTag)
+                    unionp = genlAddr(gen, fncall->objfn);
+                else {
+                    LLVMValueRef value = genlExpr(gen, fncall->objfn);
+                    unionp = genlAlloca(gen, LLVMTypeOf(value), "union");
+                    LLVMBuildStore(gen->builder, value, unionp);
+                }
+                return LLVMBuildLoad2(gen->builder, genlType(gen, flddcl->vtype), unionp, &flddcl->namesym->namestr);
+            }
             else if (termnode->flags & FlagBorrow) {
                 return LLVMBuildStructGEP2(gen->builder, genlType(gen, genlAddrType(fncall->objfn)), genlAddr(gen, fncall->objfn), flddcl->index, &flddcl->namesym->namestr);
             }
@@ -4418,7 +4456,9 @@ static LLVMValueRef genlTerm(GenState *gen, INode *termnode) {
         if (node->what == SizeofAlign)
             return genlAlignof(gen, node->type);
         if (node->what == SizeofOffset) {
-            unsigned long long offset = LLVMOffsetOfElement(gen->datalayout, genlType(gen, node->type), node->field->index);
+            INode *offdcl = itypeGetTypeDcl(node->type);
+            unsigned long long offset = offdcl->tag == StructTag && ((StructNode*)offdcl)->isunionc ? 0
+                : LLVMOffsetOfElement(gen->datalayout, genlType(gen, node->type), node->field->index);
             return LLVMConstInt(genlType(gen, (INode*)usizeType), offset, 0);
         }
         return genlSizeof(gen, node->type);
