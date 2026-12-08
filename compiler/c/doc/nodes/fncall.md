@@ -167,11 +167,18 @@ other, which is why the closures take their parameter types from the bounds
 view held in a variable (`let v = xs.parallel(); v.sum()`) is not rewritten and is
 refused at type check, in `fnCallLowerMethodOn`'s method-not-found message
 (`parallelViewNotFound`), as is `parallel()` of a type that has none (a chain of
-iterator adapters, a deque's cursor): `ErrorParReduce`, saying what has one. A
-number range has no view yet: `(lo < hi).parallel()` and `(lo <= hi).parallel()`
-(an operator application of `<` or `<=` directly under a `.parallel()`) are refused
-with the reason, `ErrorParReduce` (`parallelRangeNameRes`); ranges get one with the
-new range syntax.
+iterator adapters, a deque's cursor): `ErrorParReduce`, saying what has one.
+
+**A number range's view** is `(a ..< b).parallel()` or `(a ..= b).parallel()`. A
+range is no value: the parser reads `a ..< b` in parentheses as an operator
+application of `..<` or `..=`, and `fnCallNameRes` takes one directly under a
+`.parallel()` before resolving it as a receiver, making it the call
+`actors.rangeBefore(a, b)` or `actors.rangeThrough(a, b)` (`parallelRangeNameRes`),
+private functions of `reduce.cone` whose answer has the `len`, `at` and `numberAt`
+the reductions cut a view by, and whose bounds are whole numbers. A range operator
+that reaches `fnCallNameRes` any other way is `ErrorRangeValue`
+(`parallelRangeValue`); `(a < b).parallel()` and `<=`, the comparison a range was
+once written as, are `ErrorParReduce`.
 
 **Privacy is checked here**, against `dclInfoGetModule` of the base — so
 `modulesyms.Gadget.make` is judged against `modulesyms`, one hop back, which is

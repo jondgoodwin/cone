@@ -202,6 +202,10 @@ say whether the end is in the range, so it is refused with the two spellings tha
 includes the end and `..<` stops before it. Pointed at the `..`, and read on as `..=` so the rest
 of the range is checked. It is not reported where no end follows (`s[a..]` runs to the end, `s[..]` is the whole): there is no end to include or leave out.
 
+`ErrorRangeValue` is a range in parentheses, `(a ..< b)` or `(a ..= b)`, that nothing asks
+`parallel()` of: a number range is no value, so it cannot be held, passed or walked from
+parentheses (`let r = (0 ..< 5);`, `each i in (0 ..< n)`). `(a ..< b).parallel()` is the one use.
+
 `ErrorTargetCount` is two or more targets given a number of values that is not theirs, in a
 declaration (`let q, r = f();`) or an assignment (`a, b = 1, 2, 3`), more or fewer, from a
 call or from a list. Each target takes exactly one value; a target for a value the code does not

@@ -489,6 +489,15 @@ void fnCallNameRes(NameResState *pstate, FnCallNode **nodep) {
     // actors package's function, made once its parts are resolved (pareach.c)
     int reduction = parallelReduceIs(node);
 
+    // '(a ..< b).parallel()': the view of a number range, made before the range is
+    // resolved as a value of its own, which it is not (pareach.c)
+    if (parallelRangeIs(node)) {
+        parallelRangeNameRes(pstate, nodep);
+        return;
+    }
+    if (parallelRangeValue(nodep))
+        return;
+
     // Name resolve objfn so we know what it is to vary subsequent processing
     inodeNameRes(pstate, &node->objfn);
 
@@ -569,12 +578,6 @@ void fnCallNameRes(NameResState *pstate, FnCallNode **nodep) {
         parallelReduceNameRes(pstate, nodep);
         return;
     }
-    // '(lo < hi).parallel()': a number range has no view yet, and is refused with the reason
-    if (parallelRangeIs(node)) {
-        parallelRangeNameRes(pstate, nodep);
-        return;
-    }
-
     // 'Array[f32, 3]' is the array type, lowered here rather than at type check
     // because name resolution's own type-or-value votes ask isTypeNode of it.
     // 'Array[T]' with the element alone is the body of a run-time length, the

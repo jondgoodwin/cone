@@ -2,7 +2,7 @@
 // actors' workers (the package's header, PARALLEL LOOPS, and parallel.cone). The
 // view 'parallel()' gives is core's (ParallelSlice for a slice, an array or a list,
 // and for the runs 'chunks' gives and the cursors 'indexed' and 'zip' give, the cursor
-// itself, which has 'len' and 'at'; a number range has none until the new range syntax); these are
+// itself, which has 'len' and 'at'; a number range's is this file's RangeView); these are
 // the functions the compiler calls for the three methods, written as a call on the
 // view ('v.sum()' is 'actors.parSum(v)'), so a module that calls one imports actors,
 // as one that writes a 'parallel each' does.
@@ -10,6 +10,7 @@
 //   imm total = xs.parallel().sum();                         // a list of numbers
 //   imm top = xs.parallel().fold(0.0, (m, x) => max(m, *x), (a, b) => max(a, b));
 //   imm hit = xs.parallel().findFirst(x => **x > 100);       // an Option of the item
+//   imm squares = (0 ..< n).parallel().fold(0, (s, i) => s + i * i, (a, b) => a + b);
 //
 //   sum()                      the total of the items (0 for none), for a view of
 //                              numbers (integers, f32, f64) or of borrows of them
@@ -139,6 +140,34 @@ fn reduceBlocks[A, L: fn(lo: usize, hi: usize) A + Shareable, M: fn(a: A, b: A) 
 // parFold has refused one)
 fn identityOf[A](init: &A) A {
   mem.readRaw[A](init as *A)
+}
+
+// A number range as a view: what '(a ..< b).parallel()' and '(a ..= b).parallel()'
+// give, the compiler calling 'rangeBefore' and 'rangeThrough'. Its items are the
+// numbers themselves, from 'first' up by one, 'count' of them (none where the end
+// is below the start, as a loop over the range runs no pass)
+struct RangeView[N] {
+  pub first: N;
+  pub count: usize;
+
+  pub fn len(self: &) usize { count }
+
+  pub fn at(self: &, k: usize) N { first + N.from(k) }
+
+  pub fn numberAt(self: &, k: usize) N { first + N.from(k) }
+}
+
+// The numbers from first up to last, last left out. The difference of two numbers
+// of one type fits a usize, signed ones included, which is how it is taken
+fn rangeBefore[N](first: N, last: N) RangeView[N] where N is Integer {
+  let count = if first < last { usize.from(last) - usize.from(first) } else { 0usize };
+  RangeView[N](first, count)
+}
+
+// The numbers from first through last
+fn rangeThrough[N](first: N, last: N) RangeView[N] where N is Integer {
+  let count = if first <= last { usize.from(last) - usize.from(first) + 1usize } else { 0usize };
+  RangeView[N](first, count)
 }
 
 // The total of the numbers a view reads (0 for none)

@@ -841,6 +841,9 @@ enum ErrorCode {
     ErrorUnioncMember = 1651,  // A member of a 'unionc', a C-style union, that is not plain: a reference, slice, enum, vector, a type that moves or has a 'final', or one of no size
     ErrorUnioncUse = 1652,     // A 'unionc', a C-style union, used as what records no member: built other than from one member named, 'is' or 'match', or taken apart by a field list
 
+    // A range in parentheses used as a value (ir/exp/pareach.c)
+    ErrorRangeValue = 1653,    // '(a ..< b)' or '(a ..= b)' anywhere but under 'parallel()': a number range is no value
+
     // Warnings
     WarnCode = 3000,
     WarnName = 3001,        // Unnecessary name
