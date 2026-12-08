@@ -1,12 +1,14 @@
-// A texture handed a chain built elsewhere ('addTextureMips') gives the same
-// levels as the one the call builds ('addLinearTexture', 'addTexture'). Only
-// a failure prints.
+// A texture handed a chain built elsewhere ('addPrebuiltTexture') gives the
+// same levels as the one the call builds ('addTexture', 'addCutoutTexture',
+// 'addLinearTexture', 'addNormalTexture'). Only a failure prints.
 //
-// - A short chain gives the white texture, and writes nothing.
+// - A short chain (the base only, or one byte short) gives the white texture
+//   and writes nothing; it also says so on stderr (not checked here).
+// - A chain from 'buildMips' is taken as one from 'buildMipsCut' is.
 // - On a real GPU with no window: a plane receding to the horizon, in a
 //   texture of 1- and 8-texel squares, drawn once with the in-call chain and
-//   once with the same chain built by 'buildMipsCut' beforehand, linear and
-//   sRGB each; every byte of the two frames is the same, and the frame is
+//   once with the same chain built beforehand, for each of the four kinds;
+//   every byte of the two frames is the same, and the frame is
 //   not flat (the near rows hold black and white, the far rows grey), so a
 //   chain that never reached the GPU would not pass. Levels past the base
 //   decide the far rows, so the compare covers them.
@@ -91,6 +93,14 @@ fn differ(a: &List[u8], b: &List[u8]) usize {
   n
 }
 
+// The plane drawn in 'texture', read back into 'out'
+fn drawTexture(renderer: &mut Renderer, device: &mut Device, color: &Texture, depth: &Texture, readback: &Buffer,
+    plane: MeshHandle, texture: TextureHandle, out: &mut List[u8]) {
+  let material = Material.textured(Color(1., 1., 1., 1.), texture);
+  let m = renderer.addMaterial(device, &material);
+  drawPlane(renderer, device, color, depth, readback, plane, m, out);
+}
+
 fn main() i32 {
   var instance = Instance.create("render mips prebuilt");
   require(instance.isValid(), "a Vulkan 1.3 instance");
@@ -114,14 +124,21 @@ fn main() i32 {
   let rgba = mixedRgba();
   let img = image(&rgba, 64, 64);
 
-  // A chain too short for 64 x 64 (one level only) is refused
-  let shortTexture = renderer.addTextureMips(&mut device, 64u32, 64u32, &rgba, true);
+  // A chain too short for 64 x 64 is refused: the base level only, then the
+  // whole chain (21844 bytes: 5461 texels over 7 levels) less one byte
+  let shortTexture = renderer.addPrebuiltTexture(&mut device, 64u32, 64u32, &rgba, MIP_LINEAR);
   expect(shortTexture.slot == renderer.white.slot, "a chain with only the base level gives the white texture");
+  var cut = buildMips(&rgba, 64u32, 64u32, MIP_LINEAR);
+  expectUInt(u64.from(cut.len()), 21844u64, "a whole 64 x 64 chain is 21844 bytes");
+  cut.pop();
+  let cutTexture = renderer.addPrebuiltTexture(&mut device, 64u32, 64u32, &cut, MIP_LINEAR);
+  expect(cutTexture.slot == renderer.white.slot, "a chain one byte short gives the white texture");
 
   // Linear
   let inCall = renderer.addLinearTexture(&mut device, &img);
   let chainLinear = buildMipsCut(&rgba, 64u32, 64u32, MIP_LINEAR, 0.5);
-  let handed = renderer.addTextureMips(&mut device, 64u32, 64u32, &chainLinear, true);
+  let handed = renderer.addPrebuiltTexture(&mut device, 64u32, 64u32, &chainLinear, MIP_LINEAR);
+  expect(handed.slot != renderer.white.slot, "a whole chain is taken");
   let inCallMaterial = Material.textured(Color(1., 1., 1., 1.), inCall);
   let handedMaterial = Material.textured(Color(1., 1., 1., 1.), handed);
   let m1 = renderer.addMaterial(&mut device, &inCallMaterial);
@@ -144,10 +161,17 @@ fn main() i32 {
   }
   expect(lo < 40u8 && hi > 170u8, "and the frame is not flat: the near squares show black and white");
 
+  // The same from 'buildMips'
+  let plainChain = buildMips(&rgba, 64u32, 64u32, MIP_LINEAR);
+  let plain = renderer.addPrebuiltTexture(&mut device, 64u32, 64u32, &plainChain, MIP_LINEAR);
+  var frame5 = List[u8]();
+  drawTexture(&mut renderer, &mut device, &color, &depth, &readback, plane, plain, &mut frame5);
+  expectUInt(u64.from(differ(&frame1, &frame5)), 0u64, "linear: a 'buildMips' chain draws the same bytes too");
+
   // sRGB colour
   let inCallC = renderer.addTexture(&mut device, &img);
   let chainColour = buildMipsCut(&rgba, 64u32, 64u32, MIP_COLOUR, 0.5);
-  let handedC = renderer.addTextureMips(&mut device, 64u32, 64u32, &chainColour, false);
+  let handedC = renderer.addPrebuiltTexture(&mut device, 64u32, 64u32, &chainColour, MIP_COLOUR);
   let m3Material = Material.textured(Color(1., 1., 1., 1.), inCallC);
   let m4Material = Material.textured(Color(1., 1., 1., 1.), handedC);
   let m3 = renderer.addMaterial(&mut device, &m3Material);
@@ -157,7 +181,25 @@ fn main() i32 {
   drawPlane(&mut renderer, &mut device, &color, &depth, &readback, plane, m3, &mut frame3);
   drawPlane(&mut renderer, &mut device, &color, &depth, &readback, plane, m4, &mut frame4);
   expectUInt(u64.from(differ(&frame3, &frame4)), 0u64, "colour: the handed-in chain draws the same bytes as the in-call one");
-  expect(differ(&frame1, &frame3) > 0usize, "and the sRGB frame differs from the linear one, so the format flag is read");
+  expect(differ(&frame1, &frame3) > 0usize, "and the sRGB frame differs from the linear one, so the kind picks the format");
+
+  // Normal and cut-out
+  let inCallN = renderer.addNormalTexture(&mut device, &img);
+  let chainNormal = buildMips(&rgba, 64u32, 64u32, MIP_NORMAL);
+  let handedN = renderer.addPrebuiltTexture(&mut device, 64u32, 64u32, &chainNormal, MIP_NORMAL);
+  var frame6 = List[u8]();
+  var frame7 = List[u8]();
+  drawTexture(&mut renderer, &mut device, &color, &depth, &readback, plane, inCallN, &mut frame6);
+  drawTexture(&mut renderer, &mut device, &color, &depth, &readback, plane, handedN, &mut frame7);
+  expectUInt(u64.from(differ(&frame6, &frame7)), 0u64, "normal: the handed-in chain draws the same bytes as the in-call one");
+  let inCallK = renderer.addCutoutTexture(&mut device, &img, 0.5);
+  let chainCut = buildMipsCut(&rgba, 64u32, 64u32, MIP_CUTOUT, 0.5);
+  let handedK = renderer.addPrebuiltTexture(&mut device, 64u32, 64u32, &chainCut, MIP_CUTOUT);
+  var frame8 = List[u8]();
+  var frame9 = List[u8]();
+  drawTexture(&mut renderer, &mut device, &color, &depth, &readback, plane, inCallK, &mut frame8);
+  drawTexture(&mut renderer, &mut device, &color, &depth, &readback, plane, handedK, &mut frame9);
+  expectUInt(u64.from(differ(&frame8, &frame9)), 0u64, "cut-out: the handed-in chain draws the same bytes as the in-call one");
 
   expectUInt(u64.from(failures()), 0u64, "no Vulkan call failed");
   expectUInt(u64.from(validationMessages()), 0u64, "no validation message");

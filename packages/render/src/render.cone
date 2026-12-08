@@ -1130,8 +1130,8 @@ pub struct Renderer {
   // occlusion maps); each level averages the numbers. A normal map is
   // 'addNormalTexture'. The chain is built inside this call, which for a big
   // image (1025 x 1025) stalls the frame loop for tens of milliseconds: build
-  // it elsewhere with 'buildMipsCut' (mips.cone, kind MIP_LINEAR) and hand it
-  // to 'addTextureMips', which builds nothing.
+  // it elsewhere with 'buildMips' (mips.cone, kind MIP_LINEAR) and hand it
+  // to 'addPrebuiltTexture', which builds nothing.
   pub fn addLinearTexture(self: &mut, device: &mut Device, img: &Image) TextureHandle {
     self.addTextureAs(device, img, TEXTURE_FORMAT_RGBA8_UNORM, MIP_LINEAR, 0.5)
   }
@@ -1164,17 +1164,21 @@ pub struct Renderer {
     self.uploadMips(device, w, h, format, &rgba)
   }
 
-  // A texture whose chain the caller built (with 'buildMipsCut', mips.cone,
-  // from the image's RGBA bytes, say off the frame loop on another thread),
-  // handed in as it is: 'chain' holds every level, tightly packed, the
-  // 'width' x 'height' base first, as 'buildMipsCut' returns it. Nothing is
-  // built here, only created and written, so the call costs the upload and
-  // no more. 'linear' reads the bytes as they are (the maps of
-  // 'addLinearTexture' and 'addNormalTexture'); false decodes them as sRGB
-  // colour (the textures of 'addTexture' and 'addCutoutTexture'). A chain
-  // shorter than its levels need gives the white texture, nothing written.
-  pub fn addTextureMips(self: &mut, device: &mut Device, width: u32, height: u32, chain: &List[u8], linear: bool) TextureHandle {
-    let format = if linear { TEXTURE_FORMAT_RGBA8_UNORM } else { TEXTURE_FORMAT_RGBA8_UNORM_SRGB };
+  // A texture whose chain the caller built (with 'buildMips' or
+  // 'buildMipsCut', mips.cone, from the image's RGBA bytes, say off the frame
+  // loop on another thread), handed in as it is: 'chain' holds every level,
+  // tightly packed, the 'width' x 'height' base first, as those return it.
+  // Nothing is built here, only created and written, so the call costs the
+  // upload and no more. 'kind' is the MIP_* the chain was built with, and
+  // picks the format as the calls above do: MIP_COLOUR ('addTexture') and
+  // MIP_CUTOUT ('addCutoutTexture') decode sRGB; MIP_LINEAR
+  // ('addLinearTexture') and MIP_NORMAL ('addNormalTexture') read the bytes
+  // as they are. A chain shorter than its levels need gives the white
+  // texture, writes nothing, and says so in one line on stderr, with the
+  // bytes needed and the bytes given.
+  pub fn addPrebuiltTexture(self: &mut, device: &mut Device, width: u32, height: u32, chain: &List[u8], kind: u32) TextureHandle {
+    let colour = kind == MIP_COLOUR || kind == MIP_CUTOUT;
+    let format = if colour { TEXTURE_FORMAT_RGBA8_UNORM_SRGB } else { TEXTURE_FORMAT_RGBA8_UNORM };
     if width > 0u32 && height > 0u32 {
       var need = 0usize;
       var lw = width;
@@ -1186,7 +1190,14 @@ pub struct Renderer {
         lh = if lh > 1u32 { lh >> 1u32 } else { 1u32 };
         l = l - 1u32;
       }
-      if chain.len() < need { return white; }
+      if chain.len() < need {
+        var msg = String.from("render: addPrebuiltTexture: the chain is too short: expected ");
+        msg.appendUInt(u64.from(need));
+        msg.append(" bytes, got ");
+        msg.appendUInt(u64.from(chain.len()));
+        logLine(msg.view());
+        return white;
+      }
     }
     self.uploadMips(device, width, height, format, chain)
   }
