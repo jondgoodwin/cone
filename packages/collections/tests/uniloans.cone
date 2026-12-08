@@ -1,0 +1,258 @@
+// The '&uni' accessors (getUni, getOrInsertUni, viewUni, uniItems, uniChunks,
+// uniArrays, and Array's uniItems and uniChunks), each through an owner and through a
+// '&uni' path, and the by-value reads and writes ('getCopy', 'set'). Every expected
+// value is worked out by hand in the comment beside it. The refusals are the suite's
+// collection_uni_*_reject scenarios.
+
+mod uniloans;
+
+import testing use *;
+import collections use *;
+
+struct Item {
+  pub n: u64;
+}
+
+let deaths: Atomic[u64];
+
+fn @initpure init() {
+  deaths = Atomic[u64].of(0u64);
+}
+
+struct Mortal is Move {
+  pub id: u64;
+
+  fn final(self: &uni) {
+    deaths.add(1u64);
+  }
+}
+
+fn items3() List[Item] {
+  var xs = List[Item]();
+  xs.push(Item(1u64));
+  xs.push(Item(2u64));
+  xs.push(Item(3u64));
+  xs
+}
+
+fn sum(xs: &List[Item]) u64 {
+  var s = 0u64;
+  var i = 0usize;
+  while i < xs.len() { s = s * 100u64 + xs[i].n; i = i + 1usize; }
+  s
+}
+
+fn bumpAt(xs: &uni List[Item], i: usize, amount: u64) {
+  match xs.getUni(i) {
+    case let Some(e) { e.n = e.n + amount; }
+    case is None {}
+  }
+}
+
+fn eachItem(xs: &uni List[Item]) {
+  each e in xs.uniItems() { e.n = e.n + 1u64; }
+}
+
+fn byChunks(xs: &uni List[Item]) {
+  var which = 1u64;
+  each c in xs.uniChunks(2) {
+    var i = 0usize;
+    while i < c.len { c[i].n = c[i].n + which * 10u64; i = i + 1usize; }
+    which = which + 1u64;
+  }
+}
+
+fn lists() {
+  var xs = items3();
+  // [1,2,3]; an owner bumps 1 by 10, a '&uni' path bumps 3 by 20: [11,2,23]
+  match xs.getUni(0) {
+    case let Some(e) { e.n = e.n + 10u64; }
+    case is None {}
+  }
+  bumpAt(&uni xs, 2, 20u64);
+  expectUInt(sum(&xs), 110223, "getUni through an owner and a &uni path");
+  expect(xs.getUni(3) is None, "getUni past the end is None");
+
+  // an owner adds 1 to each, then a &uni path does: [13,4,25]
+  each e in xs.uniItems() { e.n = e.n + 1u64; }
+  eachItem(&uni xs);
+  expectUInt(sum(&xs), 130425, "uniItems through an owner and a &uni path");
+
+  // chunks of 2: [13,4] gets +10, [25] gets +20: [23,14,45]; again by a path: [33,24,65]
+  var which = 1u64;
+  each c in xs.uniChunks(2) {
+    var i = 0usize;
+    while i < c.len { c[i].n = c[i].n + which * 10u64; i = i + 1usize; }
+    which = which + 1u64;
+  }
+  byChunks(&uni xs);
+  expectUInt(sum(&xs), 332465, "uniChunks through an owner and a &uni path");
+
+  // two items held at once are two elements
+  var cur = xs.uniItems();
+  match cur.next() {
+    case let Some(a) {
+      match cur.next() {
+        case let Some(b) { a.n = 7u64; b.n = 8u64; }
+        case is None {}
+      }
+    }
+    case is None {}
+  }
+  expectUInt(sum(&xs), 70865, "two items of one cursor at once");
+
+  var ns = List[u64]();
+  var i = 0u64;
+  while i < 6u64 { ns.push(i); i = i + 1u64; }
+  // rows of 3 over [0..5]: writing row 1, column 2 changes element 5
+  let rows = ns.uniArrays[3]();
+  rows[1][2] = 50u64;
+  expectUInt(*ns[5], 50, "uniArrays writes the list's own block");
+
+  // getCopy and set through a shared path
+  let shared = &mut ns;
+  shared.set(0, 9u64);
+  expectUInt(shared.getCopy(0) || 0u64, 9, "getCopy through a &mut");
+  expect(shared.getCopy(6) is None, "getCopy past the end is None");
+}
+
+fn arrays() {
+  var a: Array[Item, 3] = [Item(1u64), Item(2u64), Item(3u64)];
+  each e in a.uniItems() { e.n = e.n * 2u64; }
+  each c in (&uni a).uniChunks(2) { c[0].n = c[0].n + 100u64; }
+  // [2,4,6] then the first of each chunk +100: [102,4,106]
+  expectUInt(a[0].n, 102, "Array uniItems and uniChunks, element 0");
+  expectUInt(a[1].n, 4, "element 1");
+  expectUInt(a[2].n, 106, "element 2");
+}
+
+fn dequeBump(d: &uni Deque[Item]) {
+  match d.getUni(0) {
+    case let Some(e) { e.n = e.n + 5u64; }
+    case is None {}
+  }
+  each e in d.viewUni() { e.n = e.n + 1u64; }
+}
+
+fn deques() {
+  var d = Deque[Item]();
+  d.push(Item(2u64));
+  d.push(Item(3u64));
+  d.pushFront(Item(1u64));
+  // [1,2,3], the front wrapped round the block's end. Owner: viewUni +10 each: [11,12,13]
+  each e in d.viewUni() { e.n = e.n + 10u64; }
+  match d.getUni(2) {
+    case let Some(e) { e.n = e.n + 100u64; }
+    case is None {}
+  }
+  // [11,12,113]; the path adds 5 to the front, then 1 to each: [17,13,114]
+  dequeBump(&uni d);
+  // a written '&uni' source walks by 'viewUni'
+  each e in &uni d { e.n = e.n + 0u64; }
+  expectUInt(d[0].n, 17, "deque front");
+  expectUInt(d[1].n, 13, "deque middle");
+  expectUInt(d[2].n, 114, "deque back");
+  expect(d.getUni(3) is None, "deque getUni past the end");
+
+  var ns = Deque[u64]();
+  ns.push(4u64);
+  ns.pushFront(3u64);
+  ns.set(1, 40u64);
+  let shared = &mut ns;
+  expectUInt(shared.getCopy(0) || 0u64, 3, "deque getCopy");
+  expectUInt(shared.getCopy(1) || 0u64, 40, "deque set");
+  expect(shared.getCopy(2) is None, "deque getCopy past the end");
+}
+
+fn setFinalizes() {
+  let before = deaths.load();
+  var d = Deque[Mortal]();
+  d.push(Mortal(1u64));
+  d.set(0, Mortal(2u64));
+  expectUInt(deaths.load() - before, 1, "set finalizes the value replaced, once");
+  expectUInt(d[0].id, 2, "and holds the new one");
+}
+
+fn dictPath(d: &uni Dict[String, u64]) {
+  match d.getUni("a") {
+    case let Some(v) { *v = *v + 1u64; }
+    case is None {}
+  }
+  *d.getOrInsertUni(String.from("c"), 100u64) += 1u64;
+}
+
+fn dicts() {
+  var d = Dict[String, u64]();
+  d <- String.from("a"): 1u64;
+  // owner: "a" 1 -> 11; "b" is not there, so 5 goes in, then +1
+  let key = String.from("a");
+  match d.getUni(&key) {
+    case let Some(v) { *v = *v + 10u64; }
+    case is None {}
+  }
+  *d.getOrInsertUni(String.from("b"), 5u64) += 1u64;
+  *d.getOrInsertUni(String.from("b"), 500u64) += 1u64;
+  // path: "a" 11 -> 12; "c" inserted as 100 -> 101
+  dictPath(&uni d);
+  expectUInt(d.getCopy("a") || 0u64, 12, "dict getUni");
+  expectUInt(d.getCopy("b") || 0u64, 7, "dict getOrInsertUni inserts once");
+  expectUInt(d.getCopy("c") || 0u64, 101, "dict getOrInsertUni through a path");
+  expect(d.getUni("z") is None, "dict getUni of a missing key");
+
+  // each value gets the length of its key (1) added: 13 + 8 + 102 = 123
+  each k, v in d.viewUni() { *v = *v + u64.from(k.len()); }
+  var total = 0u64;
+  each v in d.values() { total = total + *v; }
+  expectUInt(total, 123, "dict viewUni");
+
+  // a written '&uni' source walks by 'viewUni': a 13, b 8, c 102, each doubled
+  each k, v in &uni d { *v = *v * 2u64; }
+  expectUInt(d.getCopy("a") || 0u64, 26, "dict &uni walk, a");
+  expectUInt(d.getCopy("b") || 0u64, 16, "dict &uni walk, b");
+  expectUInt(d.getCopy("c") || 0u64, 204, "dict &uni walk, c");
+}
+
+fn orderedPath(d: &uni OrderedDict[String, u64]) {
+  match d.getUni("a") {
+    case let Some(v) { *v = *v + 1u64; }
+    case is None {}
+  }
+  *d.getOrInsertUni(String.from("c"), 100u64) += 1u64;
+}
+
+fn ordered() {
+  var d = OrderedDict[String, u64]();
+  d <- String.from("a"): 1u64;
+  let key = String.from("a");
+  match d.getUni(&key) {
+    case let Some(v) { *v = *v + 10u64; }
+    case is None {}
+  }
+  *d.getOrInsertUni(String.from("b"), 5u64) += 1u64;
+  *d.getOrInsertUni(String.from("b"), 500u64) += 1u64;
+  orderedPath(&uni d);
+  expect(d.getUni("z") is None, "ordered getUni of a missing key");
+  each k, v in d.viewUni() { *v = *v * 2u64; }
+  // a 12, b 7, c 101, each doubled, in order of insertion: 24, 14, 202
+  var n = 0u64;
+  each v in d.values() { n = n * 1000u64 + *v; }
+  expectUInt(n, 24014202, "ordered getUni, getOrInsertUni and viewUni");
+
+  // a written '&uni' source walks by 'viewUni', in order of insertion: the position
+  // 1, 2, 3 added to 24, 14, 202 gives 25, 16, 205
+  var at = 0u64;
+  each k, v in &uni d { at = at + 1u64; *v = *v + at; }
+  var after = 0u64;
+  each v in d.values() { after = after * 1000u64 + *v; }
+  expectUInt(after, 25016205, "ordered &uni walk writes the values and keeps the order");
+}
+
+fn main() i32 {
+  lists();
+  arrays();
+  deques();
+  setFinalizes();
+  dicts();
+  ordered();
+  done()
+}

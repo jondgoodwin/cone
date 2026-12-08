@@ -1,13 +1,13 @@
-// The HTTP/3 endpoint's hostile-input tests (actorhttp's h3endpoint.cone; stage 5, row Q3). With no Retry (it went to
-// the backlog, Jon 21 Nov), a flood of Initials is bounded by the endpoint's own caps alone; these show the caps
-// hold, plainly, with real Initials (a client value's first datagram) sent from many sources:
-//   A. an Initial flood from many addresses (150 sources, each on an address of its own, 127.1.x.y): the handshaking
-//      cap holds (16 connections are admitted, the rest refused and counted by reason), live connection actors
+// The HTTP/3 endpoint's hostile-input tests (actorhttp's h3endpoint.cone; stage 5, row Q3). These show the
+// endpoint's caps hold, plainly, with real Initials (a client value's first datagram) sent from many sources
+// (the Retry it sends while busy has its own test, h3endpointretry):
+//   A. an Initial flood from many addresses (150 sources, each on an address of its own, 127.1.x.y): half the
+//      handshaking places are taken (8 of 16), the rest answered with a Retry and counted, live connection actors
 //      stay at the bound, and the buffers the endpoint holds stay bounded. The sources are real sockets, since an
-//      address cannot be forged on loopback; the cap on handshaking places is what such a flood meets
+//      address cannot be forged on loopback, and they never answer their Retry
 //   B. many connections from one address (20 sources on one IP, 3 allowed): the per-address cap holds
 //   C. the admission rate (10 a second, a burst of 1 s) holds against 40 Initials at once
-//   D. THE HANDSHAKE DEADLINE: 4 half-open connections fill the 4 handshaking places, their peers pinging in Initial
+//   D. THE HANDSHAKE DEADLINE: 4 half-open connections fill the 4 connection places, their peers pinging in Initial
 //      packets until just before the deadline (1.5 s), which a peer's packets do not extend: the places are freed at
 //      the deadline, a real client refused until then gets in once they are, and is answered. The mutant leaves the
 //      server Context's handshake timeout unset (ngtcp2's own default is none): the places stay held (the peers' packets
@@ -149,19 +149,19 @@ fn makeClient(trusting: bool) Client {
   Client(Driver.make(cfg), Loop.mustMake(), ConnId.none(), false, false, 0u16, false, false, false)
 }
 
-fn dialClient(c: &mut Client, port: u16) {
-  match c.drv.connect(&mut c.lp, SocketAddr.localhost(port), "localhost", 1u64) {
+fn dialClient(c: &uni Client, port: u16) {
+  match c.drv.connect(&uni c.lp, SocketAddr.localhost(port), "localhost", 1u64) {
     case let Ok(id) {c.conn = id;}
     case let Err(f) {panic("the client could not begin a connection");}
   }
 }
 
 // Turn the client until 'done' says so (1: connected, 2: answered, 3: ended) or ms pass
-fn runClient(c: &mut Client, mode: u32, ms: i64) {
+fn runClient(c: &uni Client, mode: u32, ms: i64) {
   let until = Instant.now() + Duration.fromMillis(ms);
   while Instant.now() < until {
     var cev = List[Event]();
-    c.drv.pump(&mut c.lp, &mut cev);
+    c.drv.pump(&uni c.lp, &uni cev);
     var k = 0usize;
     while k < cev.len() {
       let kind = cev[k].kind;
@@ -173,7 +173,7 @@ fn runClient(c: &mut Client, mode: u32, ms: i64) {
     }
     if c.connected && !c.asked {
       c.asked = true;
-      c.drv.request(&mut c.lp, c.conn, RequestHead.get("/", "localhost"), BodyLength(), 7u64);
+      c.drv.request(&uni c.lp, c.conn, RequestHead.get("/", "localhost"), BodyLength(), 7u64);
     }
     if mode == 1u32 && c.connected {return;}
     if mode == 2u32 && (c.status != 0u16 || c.reset) {return;}
@@ -182,22 +182,22 @@ fn runClient(c: &mut Client, mode: u32, ms: i64) {
     let a = c.drv.wakeAt();
     if a < limit {limit = a;}
     var comps = List[Completion]();
-    c.lp.poll(limit, &mut comps);
+    c.lp.poll(limit, &uni comps);
     k = 0usize;
     while k < comps.len() {
-      let taken = c.drv.complete(&mut c.lp, &mut comps[k]);
+      let taken = c.drv.complete(&uni c.lp, &uni comps[k]);
       k = k + 1usize;
     }
   }
 }
 
-fn closeClient(c: &mut Client) {
+fn closeClient(c: &uni Client) {
   // a graceful close, so the server's connection ends now and not at its idle timeout
   if c.connected && !c.closed {
-    c.drv.close(&mut c.lp, c.conn);
+    c.drv.close(&uni c.lp, c.conn);
     runClient(c, 3u32, 3000i64);
   }
-  c.drv.abortAll(&mut c.lp);
+  c.drv.abortAll(&uni c.lp);
   runClient(c, 0u32, 100i64);
 }
 
@@ -338,13 +338,13 @@ fn main() i32 {
     expectUInt(u64.from(sent), 150u64, "A: 150 Initials sent, each from an address of its own");
     settle(800i64);
     let s = snap(&ep.endpoint);
-    expectUInt(s.stats.admitted, 16u64, "A: exactly the handshaking cap's worth of connections admitted");
-    expectUInt(s.stats.refusedHandshaking, 134u64, "A: every other Initial refused at maxHandshaking, counted");
-    expectUInt(s.stats.refusedFull + s.stats.refusedPerAddress + s.stats.refusedRate, 0u64, "A: and by no other reason");
-    expectUInt(u64.from(s.conns), 16u64, "A: live connections stay at the bound");
-    expectUInt(u64.from(s.hs), 16u64, "A: all of them handshaking");
-    expect(liveH3ConnActors() <= 16u64, "A: live connection actors stay at the bound");
-    expect(s.table <= 16u64 * 17u64, "A: the table stays bounded");
+    expectUInt(s.stats.admitted, 8u64, "A: half the handshaking cap's worth of connections admitted");
+    expectUInt(s.stats.retriesSent, 142u64, "A: every other Initial answered with a Retry, counted");
+    expectUInt(s.stats.refusedHandshaking + s.stats.refusedFull + s.stats.refusedPerAddress + s.stats.refusedRate, 0u64, "A: and none met a limit");
+    expectUInt(u64.from(s.conns), 8u64, "A: live connections stay at the bound");
+    expectUInt(u64.from(s.hs), 8u64, "A: all of them handshaking");
+    expect(liveH3ConnActors() <= 8u64, "A: live connection actors stay at the bound");
+    expect(s.table <= 8u64 * 17u64, "A: the table stays bounded");
     expect(stats().lentBytes < lentBefore + 4194304usize, "A: the buffers lent stay bounded (a block or two a connection, not a flood's worth)");
     f.release();
     ep.endpoint.shutdown();
@@ -396,7 +396,8 @@ fn main() i32 {
   // D. The handshake deadline
   {
     var cfg = H3EndpointConfig.make();
-    cfg.maxHandshaking = 4usize;
+    cfg.maxHandshaking = 8usize;
+    cfg.maxConnections = 4usize;
     cfg.maxPerAddress = 100usize;
     cfg.admitRate = 0u32;
     cfg.shutdownTimeout = Duration.fromMillis(300i64);
@@ -414,19 +415,19 @@ fn main() i32 {
     }
     settle(300i64);
     let held = snap(&ep.endpoint);
-    expectUInt(u64.from(held.hs), 4u64, "D: four half-open connections hold the four handshaking places");
+    expectUInt(u64.from(held.hs), 4u64, "D: four half-open connections hold the four places");
     var c = makeClient(true);
-    dialClient(&mut c, ep.port);
-    runClient(&mut c, 1u32, 300i64);
+    dialClient(&uni c, ep.port);
+    runClient(&uni c, 1u32, 300i64);
     expect(!c.connected, "D: a real client is not let in while the places are held");
-    runClient(&mut c, 1u32, 10000i64);
+    runClient(&uni c, 1u32, 10000i64);
     expect(c.connected, "D: a real client gets in once the places are freed at the deadline");
-    runClient(&mut c, 2u32, 5000i64);
+    runClient(&uni c, 2u32, 5000i64);
     expectUInt(u64.from(c.status), 503u64, "D: and is answered");
     let after = snap(&ep.endpoint);
-    expect(after.stats.refusedHandshaking >= 1u64, "D: its first Initial was refused for want of a place");
+    expect(after.stats.refusedFull >= 1u64 && after.stats.tokensAccepted >= 1u64, "D: it came back through a Retry and was refused for want of a place");
     expectUInt(u64.from(after.conns), 1u64, "D: only the real client's connection is held: the half-open ones ended at the deadline");
-    closeClient(&mut c);
+    closeClient(&uni c);
     ep.endpoint.shutdown();
     let gone = waitConns(&ep.endpoint, 0u32, 6000i64);
   }
@@ -445,9 +446,9 @@ fn main() i32 {
   }
   expectUInt(u64.from(stats().lentBytes), lent0, "E: no buffer is lent once everything is stopped");
   finalAll();
-  let io = aio.ioCounters();
-  expectUInt(io.inFlight, 0u64, "E: no aio operation is in flight at the end");
-  expect(io.submitted == io.delivered, "E: every aio operation submitted was delivered");
+  let io = aio.opStats();
+  expectUInt(io.inUse, 0u64, "E: no aio operation is in flight at the end");
+  expect(io.started == io.answeredHere && io.handedOver == 0u64, "E: every aio operation started was answered");
   printStr("h3endpointflood: done\n");
   0i32
 }

@@ -76,7 +76,7 @@ fn parseArg(args: &List[String], at: usize, dflt: u64) u64 {
   dflt
 }
 
-fn newRaw(lp: &mut Loop, cctx: &quic.Context, port: u16, i: usize) Option[Raw] {
+fn newRaw(lp: &uni Loop, cctx: &quic.Context, port: u16, i: usize) Option[Raw] {
   match lp.bindUdp(SocketAddr.localhost(0u16)) {
     case let Ok(h) {
       var lq = quic.Addr.v4(127u8, 0u8, 0u8, 1u8, 0u16);
@@ -101,7 +101,7 @@ fn newRaw(lp: &mut Loop, cctx: &quic.Context, port: u16, i: usize) Option[Raw] {
   None
 }
 
-fn post(lp: &mut Loop, r: &mut Raw, i: usize) {
+fn post(lp: &uni Loop, r: &uni Raw, i: usize) {
   var k = 0u32;
   while k < 4u32 {
     match IoBuf.tryMake(2048usize) {
@@ -112,17 +112,17 @@ fn post(lp: &mut Loop, r: &mut Raw, i: usize) {
   }
 }
 
-fn write1(r: &mut Raw, id: i64, b: u8) {
+fn write1(r: &uni Raw, id: i64, b: u8) {
   var a = Array[u8, 1]() <- fill b;
   if r.q.writeBytes(id, &a[0usize ..< 1usize]) {r.writes = r.writes + 1u64;}
 }
 
-fn writeAll(r: &mut Raw, id: i64, bytes: &Array[u8]) {
+fn writeAll(r: &uni Raw, id: i64, bytes: &Array[u8]) {
   if r.q.writeBytes(id, bytes) {r.writes = r.writes + 1u64;}
 }
 
 // xorshift
-fn rnd(x: &mut u64) u64 {
+fn rnd(x: &uni u64) u64 {
   var v = *x;
   v = v ^ (v << 13u64);
   v = v ^ (v >> 7u64);
@@ -132,7 +132,7 @@ fn rnd(x: &mut u64) u64 {
 }
 
 // The stream setup, once the handshake is done and the peer allows streams
-fn openStreams(r: &mut Raw, row: &str) {
+fn openStreams(r: &uni Raw, row: &str) {
   let isData = row == "data" || row == "ctl" || row == "fuzz" || row == "dgram";
   // the control stream: type 0, an empty SETTINGS frame
   match r.q.openUni() {
@@ -199,7 +199,7 @@ fn openStreams(r: &mut Raw, row: &str) {
   r.opened = true;
 }
 
-fn events(r: &mut Raw) {
+fn events(r: &uni Raw) {
   var going = true;
   while going {
     match r.q.pollEvent() {
@@ -219,7 +219,7 @@ fn events(r: &mut Raw) {
   }
 }
 
-fn transmit(lp: &mut Loop, r: &mut Raw, i: usize, now: Instant) usize {
+fn transmit(lp: &uni Loop, r: &uni Raw, i: usize, now: Instant) usize {
   var n = 0usize;
   while r.sends < 16u32 && !r.closed {
     let b = r.q.pollTransmit(now);
@@ -247,11 +247,11 @@ fn main() i32 {
     case let Ok(c) {
       var i = 0usize;
       while i < conns {
-        match newRaw(&mut lp, &c, port, i) {
+        match newRaw(&uni lp, &c, port, i) {
           case var Some(r) {
             raws.push(r);
             let at = raws.len() - 1usize;
-            post(&mut lp, &mut raws[at], at);
+            post(&uni lp, &uni raws.viewUni()[at], at);
           }
           case is None[Raw] {printStr("ATK no connection\n");}
         }
@@ -269,7 +269,7 @@ fn main() i32 {
         var ups = 0usize;
         var downs = 0usize;
         while k < raws.len() {
-          let r = &mut raws[k];
+          let r = &uni raws.viewUni()[k];
           if !r.closed {
             events(r);
             if r.up {ups = ups + 1usize;}
@@ -302,7 +302,7 @@ fn main() i32 {
                     // (65536), the body in pieces of random size
                     if sbidi {
                       if ssent == 0u64 {
-                        let pick = rnd(&mut seed) % 10u64;
+                        let pick = rnd(&uni seed) % 10u64;
                         var len = 0u64;
                         if pick == 0u64 {len = 1u64;}
                         else if pick == 1u64 {len = 100u64;}
@@ -313,7 +313,7 @@ fn main() i32 {
                         else if pick == 6u64 {len = 65536u64;}
                         else if pick == 7u64 {len = 70000u64;}
                         else if pick == 8u64 {len = 1000000u64;}
-                        let typ = if (rnd(&mut seed) & 1u64) == 0u64 {0u8} else {0x21u8};
+                        let typ = if (rnd(&uni seed) & 1u64) == 0u64 {0u8} else {0x21u8};
                         var fh = Array[u8, 5]() <- fill 0u8;
                         fh[0usize] = typ;
                         fh[1usize] = 0x80u8 | u8.from((len >> 24u64) & 0x3Fu64);
@@ -323,7 +323,7 @@ fn main() i32 {
                         writeAll(r, sid, &fh[0usize ..< 5usize]);
                         r.streams[q - 1usize].sent = len;
                       } else {
-                        var n = usize.from(rnd(&mut seed) % u64.from(maxp)) + 1usize;
+                        var n = usize.from(rnd(&uni seed) % u64.from(maxp)) + 1usize;
                         if u64.from(n) > ssent {n = usize.from(ssent);}
                         if n > 4096usize {n = 4096usize;}
                         var buf = Array[u8, 4096]() <- fill 0x63u8;
@@ -332,7 +332,7 @@ fn main() i32 {
                       }
                     }
                   } else if rv == "data" {
-                    var n = usize.from(rnd(&mut seed) % u64.from(maxp)) + 1usize;
+                    var n = usize.from(rnd(&uni seed) % u64.from(maxp)) + 1usize;
                     var buf = Array[u8, 4096]() <- fill 0x62u8;
                     if n > 4096usize {n = 4096usize;}
                     if sbidi && ssent < 1000000u64 {
@@ -344,7 +344,7 @@ fn main() i32 {
                 busy = true;
               }
             }
-            if transmit(&mut lp, r, k, now) > 0usize {busy = true;}
+            if transmit(&uni lp, r, k, now) > 0usize {busy = true;}
           } else {
             downs = downs + 1usize;
           }
@@ -377,16 +377,16 @@ fn main() i32 {
         }
         if busy {limit = Instant();}
         var cs = List[Completion]();
-        lp.poll(limit, &mut cs);
+        lp.poll(limit, &uni cs);
         var j = 0usize;
         while j < cs.len() {
-          let c2 = &mut cs[j];
+          let c2 = &uni cs[j];
           j = j + 1usize;
           if (c2.token >> 56u64) != tag {continue;}
           let idx = usize.from((c2.token >> 8u64) & 0xFFFFFFu64);
           let kind = c2.token & 0xFFu64;
           if idx >= raws.len() {continue;}
-          let r = &mut raws[idx];
+          let r = &uni raws[idx];
           if kind == 0u64 {
             if c2.isDone() && c2.buf.len() > 0usize && !r.closed {
               r.q.handleInput(mem.sliceFromParts(c2.buf.base(), c2.buf.len()), Instant.now());

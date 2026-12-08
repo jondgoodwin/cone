@@ -172,19 +172,19 @@ fn makeClient(trusting: bool) Client {
   Client(Driver.make(cfg), Loop.mustMake(), ConnId.none(), false, false, 0u16, false, false, false)
 }
 
-fn dialClient(c: &mut Client, port: u16) {
-  match c.drv.connect(&mut c.lp, SocketAddr.localhost(port), "localhost", 1u64) {
+fn dialClient(c: &uni Client, port: u16) {
+  match c.drv.connect(&uni c.lp, SocketAddr.localhost(port), "localhost", 1u64) {
     case let Ok(id) {c.conn = id;}
     case let Err(f) {panic("the client could not begin a connection");}
   }
 }
 
 // Turn the client until 'done' says so (1: connected, 2: answered, 3: ended) or ms pass
-fn runClient(c: &mut Client, mode: u32, ms: i64) {
+fn runClient(c: &uni Client, mode: u32, ms: i64) {
   let until = Instant.now() + Duration.fromMillis(ms);
   while Instant.now() < until {
     var cev = List[Event]();
-    c.drv.pump(&mut c.lp, &mut cev);
+    c.drv.pump(&uni c.lp, &uni cev);
     var k = 0usize;
     while k < cev.len() {
       let kind = cev[k].kind;
@@ -196,7 +196,7 @@ fn runClient(c: &mut Client, mode: u32, ms: i64) {
     }
     if c.connected && !c.asked {
       c.asked = true;
-      c.drv.request(&mut c.lp, c.conn, RequestHead.get("/", "localhost"), BodyLength(), 7u64);
+      c.drv.request(&uni c.lp, c.conn, RequestHead.get("/", "localhost"), BodyLength(), 7u64);
     }
     if mode == 1u32 && c.connected {return;}
     if mode == 2u32 && (c.status != 0u16 || c.reset) {return;}
@@ -205,22 +205,22 @@ fn runClient(c: &mut Client, mode: u32, ms: i64) {
     let a = c.drv.wakeAt();
     if a < limit {limit = a;}
     var comps = List[Completion]();
-    c.lp.poll(limit, &mut comps);
+    c.lp.poll(limit, &uni comps);
     k = 0usize;
     while k < comps.len() {
-      let taken = c.drv.complete(&mut c.lp, &mut comps[k]);
+      let taken = c.drv.complete(&uni c.lp, &uni comps[k]);
       k = k + 1usize;
     }
   }
 }
 
-fn closeClient(c: &mut Client) {
+fn closeClient(c: &uni Client) {
   // a graceful close, so the server's connection ends now and not at its idle timeout
   if c.connected && !c.closed {
-    c.drv.close(&mut c.lp, c.conn);
+    c.drv.close(&uni c.lp, c.conn);
     runClient(c, 3u32, 3000i64);
   }
-  c.drv.abortAll(&mut c.lp);
+  c.drv.abortAll(&uni c.lp);
   runClient(c, 0u32, 100i64);
 }
 
@@ -318,10 +318,10 @@ fn main() i32 {
     var cfg = H3EndpointConfig.make();
     let ep = startEndpoint(cfg, 0i64);
     var c = makeClient(true);
-    dialClient(&mut c, ep.port);
-    runClient(&mut c, 1u32, 8000i64);
+    dialClient(&uni c, ep.port);
+    runClient(&uni c, 1u32, 8000i64);
     expect(c.connected, "1: the client's handshake completed through the endpoint");
-    runClient(&mut c, 2u32, 8000i64);
+    runClient(&uni c, 2u32, 8000i64);
     expectUInt(u64.from(c.status), 503u64, "1: its request is answered 503 (the handler half is not built)");
     let s = waitHs(&ep.endpoint, 0u32, 8000i64);
     expectUInt(s.stats.admitted, 1u64, "1: one Initial admitted");
@@ -331,12 +331,12 @@ fn main() i32 {
     expect(s.table <= 17u64, "1: and no more than the first ID and maxIssuedIds");
     expectUInt(s.stats.unknownId, 0u64, "1: no datagram carried an ID the endpoint did not know");
     expect(liveH3ConnActors() == 1u64, "1: one connection actor alive");
-    c.drv.close(&mut c.lp, c.conn);
-    runClient(&mut c, 3u32, 8000i64);
+    c.drv.close(&uni c.lp, c.conn);
+    runClient(&uni c, 3u32, 8000i64);
     let after = waitConns(&ep.endpoint, 0u32, 8000i64);
     expectUInt(u64.from(after.conns), 0u64, "1: the connection ended: it is out of the endpoint");
     expectUInt(after.table, 0u64, "1: its keys left the table");
-    closeClient(&mut c);
+    closeClient(&uni c);
     ep.endpoint.shutdown();
   }
 
@@ -345,12 +345,12 @@ fn main() i32 {
     let ep = startEndpoint(H3EndpointConfig.make(), 0i64);
     ep.endpoint.delayIds(300i64);
     var c = makeClient(true);
-    dialClient(&mut c, ep.port);
-    runClient(&mut c, 1u32, 8000i64);
+    dialClient(&uni c, ep.port);
+    runClient(&uni c, 1u32, 8000i64);
     expect(c.connected, "2: the handshake completes with the registrations delayed");
     let s = snap(&ep.endpoint);
     expectUInt(s.stats.unknownId, 0u64, "2: no datagram arrived with an ID the endpoint had not registered");
-    closeClient(&mut c);
+    closeClient(&uni c);
     ep.endpoint.shutdown();
   }
 
@@ -362,22 +362,22 @@ fn main() i32 {
     var n = 0u32;
     while n < 5u32 {
       var c = makeClient(false);
-      dialClient(&mut c, ep.port);
-      runClient(&mut c, 3u32, 6000i64);
+      dialClient(&uni c, ep.port);
+      runClient(&uni c, 3u32, 6000i64);
       expect(c.closed, "3: a client that refuses the certificate ends");
       let s = waitConns(&ep.endpoint, 0u32, 4000i64);
       expectUInt(u64.from(s.hs), 0u64, "3: the failed handshake's place is back");
-      closeClient(&mut c);
+      closeClient(&uni c);
       n = n + 1u32;
     }
     var good = makeClient(true);
-    dialClient(&mut good, ep.port);
-    runClient(&mut good, 1u32, 8000i64);
+    dialClient(&uni good, ep.port);
+    runClient(&uni good, 1u32, 8000i64);
     expect(good.connected, "3: a client that trusts the certificate is let in after five failures");
     let s = snap(&ep.endpoint);
     expectUInt(s.stats.refusedHandshaking, 0u64, "3: no Initial was refused for want of a place");
     expectUInt(s.stats.admitted, 6u64, "3: six admitted");
-    closeClient(&mut good);
+    closeClient(&uni good);
     ep.endpoint.shutdown();
   }
 
@@ -386,16 +386,16 @@ fn main() i32 {
   {
     let ep = startEndpoint(H3EndpointConfig.make(), 0i64);
     var a = makeClient(true);
-    dialClient(&mut a, ep.port);
-    runClient(&mut a, 1u32, 8000i64);
+    dialClient(&uni a, ep.port);
+    runClient(&uni a, 1u32, 8000i64);
     var b = makeClient(true);
-    dialClient(&mut b, ep.port);
-    runClient(&mut b, 1u32, 8000i64);
+    dialClient(&uni b, ep.port);
+    runClient(&uni b, 1u32, 8000i64);
     let base = snap(&ep.endpoint);
     expectUInt(u64.from(base.conns), 2u64, "4: two connections up");
     expect(base.table >= 4u64 && base.table <= 34u64, "4: each holds its first ID and the IDs it issued, at most 17");
-    closeClient(&mut a);
-    closeClient(&mut b);
+    closeClient(&uni a);
+    closeClient(&uni b);
     let gone = waitConns(&ep.endpoint, 0u32, 8000i64);
     expectUInt(gone.table, 0u64, "4: the keys left with the connections");
     ep.endpoint.shutdown();
@@ -442,10 +442,10 @@ fn main() i32 {
     expectUInt(s.stats.unknownId, before.stats.unknownId, "5: the datagrams were not counted unknown: they went to the connection the ID names");
     // and a real client still gets in beside it
     var a = makeClient(true);
-    dialClient(&mut a, ep.port);
-    runClient(&mut a, 2u32, 8000i64);
+    dialClient(&uni a, ep.port);
+    runClient(&uni a, 2u32, 8000i64);
     expectUInt(u64.from(a.status), 503u64, "5: a real client is answered beside it");
-    closeClient(&mut a);
+    closeClient(&uni a);
     ep.endpoint.shutdown();
   }
 
@@ -478,17 +478,17 @@ fn main() i32 {
   {
     let ep = startEndpoint(H3EndpointConfig.make(), 0i64);
     var c = makeClient(true);
-    dialClient(&mut c, ep.port);
-    runClient(&mut c, 1u32, 8000i64);
+    dialClient(&uni c, ep.port);
+    runClient(&uni c, 1u32, 8000i64);
     expect(liveH3ConnActors() >= 1u64, "7: a connection actor is alive");
     ep.endpoint.shutdown();
     var waited = 0u32;
     while liveH3ConnActors() > 0u64 && waited < 400u32 {
-      runClient(&mut c, 0u32, 20i64);
+      runClient(&uni c, 0u32, 20i64);
       waited = waited + 1u32;
     }
     expectUInt(liveH3ConnActors(), 0u64, "7: every connection actor is freed after the endpoint's shutdown");
-    closeClient(&mut c);
+    closeClient(&uni c);
   }
   var waitedEp = 0u32;
   while liveH3EndpointActors() > 0u64 && waitedEp < 500u32 {

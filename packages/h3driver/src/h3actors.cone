@@ -31,7 +31,39 @@ pub struct Acceptor is httpclient.H3Acceptor {
     let Some(localQ) = quicAddr(&bound) else {return Err[Uni[httpclient.H3ServerConn], httpclient.Failure](addrFailure());};
     let Some(peerQ) = quicAddr(&peer) else {return Err[Uni[httpclient.H3ServerConn], httpclient.Failure](addrFailure());};
     // (accept hands the first datagram to the connection itself)
-    match quic.Connection.accept(&ctx, first, &localQ, &peerQ, now) {
+    self.serve(quic.Connection.accept(&ctx, first, &localQ, &peerQ, now), now)
+  }
+
+  pub fn retryKey(self: &) Option[Array[u8, 32]] {quic.newRetryKey()}
+
+  pub fn retry(self: &, first: &Array[u8], peer: SocketAddr, key: &Array[u8, 32], now: Instant) IoBuf {
+    let Some(peerQ) = quicAddr(&peer) else {return IoBuf();};
+    quic.writeRetry(first, &peerQ, key, now)
+  }
+
+  // (a peer that is not IPv4 is left to 'accept', which refuses it)
+  pub fn checkToken(self: &, first: &Array[u8], peer: SocketAddr, key: &Array[u8, 32], now: Instant)
+      httpclient.H3TokenCheck {
+    let Some(peerQ) = quicAddr(&peer) else {return httpclient.H3TokenCheck.NoToken;};
+    match quic.checkRetryToken(first, &peerQ, key, now) {
+      case is NoToken {httpclient.H3TokenCheck.NoToken}
+      case let Valid(v) {httpclient.H3TokenCheck.Valid(httpclient.H3OriginalId(v.original.bytes, v.original.len))}
+      case is Refused {httpclient.H3TokenCheck.Refused}
+    }
+  }
+
+  pub fn acceptRetried(self: &, first: &Array[u8], bound: SocketAddr, peer: SocketAddr,
+      original: httpclient.H3OriginalId, now: Instant) Result[Uni[httpclient.H3ServerConn], httpclient.Failure] {
+    let Some(localQ) = quicAddr(&bound) else {return Err[Uni[httpclient.H3ServerConn], httpclient.Failure](addrFailure());};
+    let Some(peerQ) = quicAddr(&peer) else {return Err[Uni[httpclient.H3ServerConn], httpclient.Failure](addrFailure());};
+    let id = quic.OriginalId(original.bytes, original.len);
+    self.serve(quic.Connection.acceptRetried(&ctx, first, &localQ, &peerQ, id, now), now)
+  }
+
+  // The value over an accepted connection, or the failure that refused it
+  fn serve(self: &, made: Result[quic.Connection, quic.QuicError], now: Instant)
+      Result[Uni[httpclient.H3ServerConn], httpclient.Failure] {
+    match made {
       case let Ok(q) {
         var core = H3Conn.forServer(q, h3cfg, 0u64, budget, wakeStep, ctx.config().streamIdLimit, now);
         core.sendWatermark = sendWatermark;

@@ -53,7 +53,7 @@ struct Server {
 }
 
 // Send what the stream has room for; the end when all is sent
-fn push(s: &mut Server) {
+fn push(s: &uni Server) {
   let bodySize = s.size;
   while s.on && s.sent < bodySize {
     let left = bodySize - s.sent;
@@ -71,12 +71,12 @@ fn push(s: &mut Server) {
   }
 }
 
-fn serve(s: &mut Server, lp: &mut Loop) {
+fn serve(s: &uni Server, lp: &uni Loop) {
   var evs = List[h3driver.Event]();
-  s.h3.pump(lp, &mut evs);
+  s.h3.pump(lp, &uni evs);
   var k = 0usize;
   while k < evs.len() {
-    let e = &mut evs[k];
+    let e = &uni evs[k];
     k = k + 1usize;
     if e.kind == h3driver.EventKind.Data {
       s.h3.release(e.req, e.buf.len());
@@ -92,7 +92,7 @@ fn serve(s: &mut Server, lp: &mut Loop) {
   }
 }
 
-fn step(cl: &mut Client, s: &mut Server, lp: &mut Loop, out: &uni List[Event]) {
+fn step(cl: &uni Client, s: &uni Server, lp: &uni Loop, out: &uni List[Event]) {
   cl.pump(lp, out);
   serve(s, lp);
   var limit = Instant.now() + Duration.fromMillis(100i64);
@@ -102,10 +102,10 @@ fn step(cl: &mut Client, s: &mut Server, lp: &mut Loop, out: &uni List[Event]) {
   if b < limit {limit = b;}
   if out.len() > 0usize {limit = Instant();}
   var comps = List[Completion]();
-  lp.poll(limit, &mut comps);
+  lp.poll(limit, &uni comps);
   var k = 0usize;
   while k < comps.len() {
-    let cp = &mut comps[k];
+    let cp = &uni comps[k];
     if !cl.complete(lp, cp) {s.h3.complete(lp, cp);}
     k = k + 1usize;
   }
@@ -115,7 +115,7 @@ fn step(cl: &mut Client, s: &mut Server, lp: &mut Loop, out: &uni List[Event]) {
 }
 
 // One GET of u: the bytes that came back, and whether it ended Done
-fn download(cl: &mut Client, s: &mut Server, lp: &mut Loop, u: &str) (u64, bool) {
+fn download(cl: &uni Client, s: &uni Server, lp: &uni Loop, u: &str) (u64, bool) {
   cl.get(lp, u, Sink.Here(1u64));
   var got = 0u64;
   var done = false;
@@ -125,7 +125,7 @@ fn download(cl: &mut Client, s: &mut Server, lp: &mut Loop, u: &str) (u64, bool)
     step(cl, s, lp, &uni out);
     var k = 0usize;
     while k < out.len() {
-      let e = &mut out[k];
+      let e = &uni out[k];
       if e.kind == EventKind.Data {
         got = got + u64.from(e.buf.len());
         cl.release(e.id, e.buf.len());
@@ -148,7 +148,7 @@ fn main() i32 {
   var up = 0u16;
   match quic.Context.server(quic.Config.make(), &cert, &key) {
     case let Ok(ctx) {
-      match s.h3.listen(&mut lp, SocketAddr.localhost(0u16), ctx, 7u64) {
+      match s.h3.listen(&uni lp, SocketAddr.localhost(0u16), ctx, 7u64) {
         case let Ok(l) {
           match s.h3.localAddr(&lp, l) {
             case let Ok(a) {up = a.port();}
@@ -179,13 +179,13 @@ fn main() i32 {
     var good = 0u32;
     var n = 0u32;
     while n < 10u32 {
-      let got, done = download(&mut cl, &mut s, &mut lp, h3url.view());
+      let got, done = download(&uni cl, &uni s, &uni lp, h3url.view());
       n = n + 1u32;
     }
     n = 0u32;
     let t0 = Instant.now();
     while n < 100u32 {
-      let got, done = download(&mut cl, &mut s, &mut lp, h3url.view());
+      let got, done = download(&uni cl, &uni s, &uni lp, h3url.view());
       if done && got == s.size {good = good + 1u32;}
       n = n + 1u32;
     }
@@ -198,7 +198,7 @@ fn main() i32 {
     printStr(" of 100 whole and Done)\n");
     which = which + 1u32;
   }
-  cl.abortAll(&mut lp);
-  s.h3.abortAll(&mut lp);
+  cl.abortAll(&uni lp);
+  s.h3.abortAll(&uni lp);
   0i32
 }

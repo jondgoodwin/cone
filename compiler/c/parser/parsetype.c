@@ -1732,6 +1732,7 @@ INode *parseStruct(ParseState *parse, uint16_t strflags) {
 
     // Capture the kind of type, then get next token (name)
     uint16_t tag = StructTag;
+    int isunionc = lexIsToken(UnionCToken);
     lexNextToken();
 
     // 'trait' is a modifier on the kind rather than a kind of its own: 'struct
@@ -1845,6 +1846,7 @@ INode *parseStruct(ParseState *parse, uint16_t strflags) {
         strnode = newStructNode(named ? lex->val.ident : anonName);
     strnode->tag = tag;
     strnode->flags |= strflags;
+    strnode->isunionc = (uint8_t)isunionc;
     strnode->mustuse = (uint8_t)mustuse;
     strnode->reflect = (uint8_t)reflect;
     if (arenaheld)
@@ -1863,6 +1865,9 @@ INode *parseStruct(ParseState *parse, uint16_t strflags) {
     // kept for a generator method, whose struct has them too (parsegen.c)
     char *svtparms = parse->tparms, *svtparmsend = parse->tparmsend;
     parse->tparms = parse->tparmsend = NULL;
+    if (isunionc && lexIsToken(LBracketToken))
+        errorMsgLex(ErrorUnioncDecl, "'%s' is a 'unionc', a C-style union: it declares C's layout, so it takes no generic or lifetime parameters.",
+            &strnode->namesym->namestr);
     if (lexIsToken(LBracketToken)) {
         char *tparms = lex->tokp + 1;
         Nodes *parms = parseGenericParms(parse, 1, &strnode->lifeparms, NULL);

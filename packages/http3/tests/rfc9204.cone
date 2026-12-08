@@ -73,10 +73,10 @@ fn table(t: &QpackTable) String {
   s
 }
 
-fn decodeHex(dec: &mut QpackDecoder, stream: u64, coded: &str) String {
+fn decodeHex(dec: &uni QpackDecoder, stream: u64, coded: &str) String {
   let b = unhex(coded);
   var got = List[HeaderField]();
-  match dec.decode(stream, b.view(), &mut got) {
+  match dec.decode(stream, b.view(), &uni got) {
     case let Ok(d) {
       match d {
         case let Done(x) {return show(got.view());}
@@ -87,7 +87,7 @@ fn decodeHex(dec: &mut QpackDecoder, stream: u64, coded: &str) String {
   }
 }
 
-fn encoderIn(dec: &mut QpackDecoder, coded: &str) u64 {
+fn encoderIn(dec: &uni QpackDecoder, coded: &str) u64 {
   let b = unhex(coded);
   match dec.encoderInput(b.view()) {
     case let Ok(n) {return n;}
@@ -98,13 +98,13 @@ fn encoderIn(dec: &mut QpackDecoder, coded: &str) u64 {
   }
 }
 
-fn decoderOut(dec: &mut QpackDecoder) String {
+fn decoderOut(dec: &uni QpackDecoder) String {
   var out = List[u8]();
-  dec.pollTransmit(&mut out);
+  dec.pollTransmit(&uni out);
   hex(out.view())
 }
 
-fn decoderIn(enc: &mut QpackEncoder, coded: &str) u64 {
+fn decoderIn(enc: &uni QpackEncoder, coded: &str) u64 {
   let b = unhex(coded);
   match enc.decoderInput(b.view()) {
     case let Ok(n) {return n;}
@@ -115,9 +115,9 @@ fn decoderIn(enc: &mut QpackEncoder, coded: &str) u64 {
   }
 }
 
-fn encoderOut(enc: &mut QpackEncoder) String {
+fn encoderOut(enc: &uni QpackEncoder) String {
   var out = List[u8]();
-  enc.pollTransmit(&mut out);
+  enc.pollTransmit(&uni out);
   hex(out.view())
 }
 
@@ -154,45 +154,45 @@ fn decoderSide() {
   var dec = QpackDecoder.make(config());
 
   // B.1: a literal naming the static table's :path
-  expectStr(decodeHex(&mut dec, 0u64, "0000 510b 2f69 6e64 6578 2e68 746d 6c").view(),
+  expectStr(decodeHex(&uni dec, 0u64, "0000 510b 2f69 6e64 6578 2e68 746d 6c").view(),
     ":path=/index.html", "B.1 fields");
-  expectStr(decoderOut(&mut dec).view(), "", "B.1: nothing to acknowledge");
+  expectStr(decoderOut(&uni dec).view(), "", "B.1: nothing to acknowledge");
 
   // B.2: the capacity set, two inserts, a section of post-base references
-  expectUInt(encoderIn(&mut dec, "3fbd01"), 0u64, "B.2 capacity");
+  expectUInt(encoderIn(&uni dec, "3fbd01"), 0u64, "B.2 capacity");
   expectUInt(u64.from(dec.dynamicTable().capacity()), 220u64, "B.2 capacity 220");
-  expectUInt(encoderIn(&mut dec, authority), 1u64, "B.2 first insert");
-  expectUInt(encoderIn(&mut dec, samplePath), 2u64, "B.2 second insert");
+  expectUInt(encoderIn(&uni dec, authority), 1u64, "B.2 first insert");
+  expectUInt(encoderIn(&uni dec, samplePath), 2u64, "B.2 second insert");
   expectStr(table(dec.dynamicTable()).view(),
     "0::authority=www.example.com 1::path=/sample/path size 106", "B.2 table");
-  expectStr(decodeHex(&mut dec, 4u64, "0381 10 11").view(),
+  expectStr(decodeHex(&uni dec, 4u64, "0381 10 11").view(),
     ":authority=www.example.com; :path=/sample/path", "B.2 fields");
-  expectStr(decoderOut(&mut dec).view(), "84", "B.2 Section Acknowledgment (stream 4)");
+  expectStr(decoderOut(&uni dec).view(), "84", "B.2 Section Acknowledgment (stream 4)");
 
   // B.3: a speculative insert, a literal name
-  expectUInt(encoderIn(&mut dec, customKey), 3u64, "B.3 insert");
+  expectUInt(encoderIn(&uni dec, customKey), 3u64, "B.3 insert");
   expectStr(table(dec.dynamicTable()).view(),
     "0::authority=www.example.com 1::path=/sample/path 2:custom-key=custom-value size 160", "B.3 table");
-  expectStr(decoderOut(&mut dec).view(), "01", "B.3 Insert Count Increment (1)");
+  expectStr(decoderOut(&uni dec).view(), "01", "B.3 Insert Count Increment (1)");
 
   // B.4: a Duplicate, a section of pre-base references, the stream cancelled.
   // This decoder acknowledges the section it read (88) before the
   // cancellation (48); the RFC's cancels without reading it
-  expectUInt(encoderIn(&mut dec, "02"), 4u64, "B.4 duplicate");
+  expectUInt(encoderIn(&uni dec, "02"), 4u64, "B.4 duplicate");
   expectStr(table(dec.dynamicTable()).view(),
     "0::authority=www.example.com 1::path=/sample/path 2:custom-key=custom-value 3::authority=www.example.com size 217",
     "B.4 table");
-  expectStr(decodeHex(&mut dec, 8u64, "0500 80 c1 81").view(),
+  expectStr(decodeHex(&uni dec, 8u64, "0500 80 c1 81").view(),
     ":authority=www.example.com; :path=/; custom-key=custom-value", "B.4 fields");
   dec.cancelStream(8u64);
-  expectStr(decoderOut(&mut dec).view(), "8848", "B.4 acknowledgment, then Stream Cancellation (stream 8)");
+  expectStr(decoderOut(&uni dec).view(), "8848", "B.4 acknowledgment, then Stream Cancellation (stream 8)");
 
   // B.5: an insert naming a dynamic entry's name, evicting the oldest
-  expectUInt(encoderIn(&mut dec, customValue2), 5u64, "B.5 insert");
+  expectUInt(encoderIn(&uni dec, customValue2), 5u64, "B.5 insert");
   expectStr(table(dec.dynamicTable()).view(),
     "1::path=/sample/path 2:custom-key=custom-value 3::authority=www.example.com 4:custom-key=custom-value2 size 215",
     "B.5 table");
-  expectStr(decoderOut(&mut dec).view(), "01", "B.5 Insert Count Increment (1)");
+  expectStr(decoderOut(&uni dec).view(), "01", "B.5 Insert Count Increment (1)");
 }
 
 fn encoderSide() {
@@ -208,7 +208,7 @@ fn encoderSide() {
   enc.peerSettings(220usize, 2usize);
   section.clear();
   enc.encode(4u64, fields(":authority=www.example.com|:path=/sample/path").view(), &uni section);
-  let stream = encoderOut(&mut enc);
+  let stream = encoderOut(&uni enc);
   var want = String.from("3fbd01");
   want.append(hex(unhex(authority).view()).view());
   want.append(hex(unhex(samplePath).view()).view());
@@ -216,31 +216,31 @@ fn encoderSide() {
   expectStr(hex(section.view()).view(), "03008180", "B.2 section, Base = Required Insert Count");
   expectUInt(u64.from(enc.unacknowledgedSections()), 1u64, "B.2 one section outstanding");
   expectUInt(u64.from(enc.blockingStreams()), 1u64, "B.2 stream 4 may block");
-  encoderIn(&mut dec, stream.view());
-  expectStr(decodeHex(&mut dec, 4u64, hex(section.view()).view()).view(),
+  encoderIn(&uni dec, stream.view());
+  expectStr(decodeHex(&uni dec, 4u64, hex(section.view()).view()).view(),
     ":authority=www.example.com; :path=/sample/path", "B.2 section decoded");
-  expectUInt(decoderIn(&mut enc, "84"), 2u64, "B.2 acknowledged: Known Received Count 2");
+  expectUInt(decoderIn(&uni enc, "84"), 2u64, "B.2 acknowledged: Known Received Count 2");
   expectUInt(u64.from(enc.unacknowledgedSections()), 0u64, "B.2 nothing outstanding");
 
   // B.3: a speculative insert
   expect(enc.insert("custom-key", "custom-value"), "B.3 inserted");
-  expectStr(encoderOut(&mut enc).view(), hex(unhex(customKey).view()).view(), "B.3 encoder stream");
+  expectStr(encoderOut(&uni enc).view(), hex(unhex(customKey).view()).view(), "B.3 encoder stream");
   expect(!enc.insert("custom-key", "custom-value"), "B.3 not inserted twice");
-  expectUInt(decoderIn(&mut enc, "01"), 3u64, "B.3 Known Received Count 3");
+  expectUInt(decoderIn(&uni enc, "01"), 3u64, "B.3 Known Received Count 3");
 
   // B.4: a Duplicate of entry 0, then the RFC's section
   expect(enc.duplicate(0u64), "B.4 duplicated");
-  expectStr(encoderOut(&mut enc).view(), "02", "B.4 encoder stream");
+  expectStr(encoderOut(&uni enc).view(), "02", "B.4 encoder stream");
   section.clear();
   enc.encode(8u64, fields(":authority=www.example.com|:path=/|custom-key=custom-value").view(), &uni section);
   expectStr(hex(section.view()).view(), "050080c181", "B.4 section");
-  expectStr(encoderOut(&mut enc).view(), "", "B.4 no inserts");
-  expectUInt(decoderIn(&mut enc, "48"), 3u64, "B.4 Stream Cancellation (stream 8)");
+  expectStr(encoderOut(&uni enc).view(), "", "B.4 no inserts");
+  expectUInt(decoderIn(&uni enc, "48"), 3u64, "B.4 Stream Cancellation (stream 8)");
   expectUInt(u64.from(enc.unacknowledgedSections()), 0u64, "B.4 the cancelled section forgotten");
 
   // B.5: inserting custom-key=custom-value2 names entry 2 and evicts entry 0
   expect(enc.insert("custom-key", "custom-value2"), "B.5 inserted");
-  expectStr(encoderOut(&mut enc).view(), hex(unhex(customValue2).view()).view(), "B.5 encoder stream");
+  expectStr(encoderOut(&uni enc).view(), hex(unhex(customValue2).view()).view(), "B.5 encoder stream");
   expectStr(table(enc.dynamicTable()).view(),
     "1::path=/sample/path 2:custom-key=custom-value 3::authority=www.example.com 4:custom-key=custom-value2 size 215",
     "B.5 encoder's table");
