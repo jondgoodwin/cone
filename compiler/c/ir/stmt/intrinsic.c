@@ -629,6 +629,26 @@ FnDclNode *tupleEqFn(uint32_t arity) {
     return arity < 5 ? tupleEqCore[arity] : NULL;
 }
 
+// Core's 'mem.arrayHash', what a supplied 'hash' calls on a fixed array
+// (fnCallLowerArrayHash), known by name and package as sliceEq is
+static FnDclNode *arrayHashCore = NULL;
+
+void arrayHashDclNameRes(FnDclNode *fndcl) {
+    if (fndcl->namesym == NULL || strcmp(&fndcl->namesym->namestr, "arrayHash") != 0
+        || (fndcl->dclinfo.facts & DclIntrinsic) || !intrinsicInCore(fndcl))
+        return;
+    if (fndcl->value == NULL || fndcl->genericinfo == NULL) {
+        errorMsgNode((INode *)fndcl, ErrorIntrinsicSig,
+            "A supplied 'hash' calls core's generic 'fn arrayHash' on a fixed array, with a body, and this declaration says something else.");
+        return;
+    }
+    arrayHashCore = fndcl;
+}
+
+FnDclNode *arrayHashFn(void) {
+    return arrayHashCore;
+}
+
 // Core's 'MemRegion', the header every region at run time begins with and the type
 // a CarriesRegion type holds a pointer to: known by its name and its package
 int coreIsRegion(INode *dcl) {

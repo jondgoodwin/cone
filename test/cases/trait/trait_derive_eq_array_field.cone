@@ -1,0 +1,93 @@
+// A struct (or enum payload) holding a fixed array, or a tuple of two to four elements, is given the
+// '==' of 'is Eq' where each element has one, compared element by element. A derived 'hash' takes a
+// fixed array whose elements are Hash, feeding each in order, through any depth of arrays (row 955).
+// Each printed value was checked by hand against the source.
+
+mod trait_derive_eq_array_field;
+
+import stdio use *;
+
+struct Id is Eq, Hash { pub n: u32; }
+
+struct Nums is Eq, Hash { pub a: Array[u32, 3]; }
+struct Ids is Eq, Hash { pub a: Array[Id, 2]; }
+struct Grid is Eq, Hash { pub g: Array[Array[u32, 2], 2]; }
+struct Floats is Eq { pub a: Array[f32, 2]; }
+struct Tup is Eq { pub t: (i32, Id); pub u: (Array[i32, 2], i32); }
+struct Gen[T] is Eq { pub a: Array[T, 2]; }
+
+enum Payload is Eq, Hash {
+  Empty;
+  Four(Array[u32, 4]);
+}
+
+fn hashOf[K: Hash](k: &K) u64 {
+  var h = Hasher.withSeed(1u64);
+  k.hash(&mut h);
+  h.finish()
+}
+
+// What hashing these words one after another answers
+fn words(a: u32, b: u32, c: u32, d: u32) u64 {
+  var h = Hasher.withSeed(1u64);
+  h.writeU32(a);
+  h.writeU32(b);
+  h.writeU32(c);
+  h.writeU32(d);
+  h.finish()
+}
+
+fn yes(label: &str, b: bool) {
+  printStr(label);
+  printStr(if b {" yes\n"} else {" NO\n"});
+}
+
+fn main() {
+  let n = Nums([1u32, 2u32, 3u32]);
+  let n2 = Nums([1u32, 2u32, 3u32]);
+  let n3 = Nums([1u32, 2u32, 4u32]);
+  yes("numbers equal", n == n2);
+  yes("numbers differ in the last", n != n3);
+  yes("numbers not equal", !(n == n3));
+
+  let i = Ids([Id(1u32), Id(2u32)]);
+  let i2 = Ids([Id(1u32), Id(2u32)]);
+  let i3 = Ids([Id(2u32), Id(2u32)]);
+  yes("structs equal", i == i2);
+  yes("structs differ in the first", i != i3);
+
+  let g = Grid([[1u32, 2u32], [3u32, 4u32]]);
+  let g2 = Grid([[1u32, 2u32], [3u32, 4u32]]);
+  let g3 = Grid([[1u32, 2u32], [3u32, 5u32]]);
+  yes("nested equal", g == g2);
+  yes("nested differ", g != g3);
+  yes("nested hash feeds each element", hashOf(&g) == words(1u32, 2u32, 3u32, 4u32));
+  yes("struct elements hash", hashOf(&i) == hashOf(&i2));
+  yes("another element, another hash", hashOf(&n) != hashOf(&n3));
+
+  let f = Floats([1.0f32, 2.0f32]);
+  let f2 = Floats([1.0f32, 2.0f32]);
+  yes("floats equal", f == f2);
+
+  let t = Tup((1, Id(2u32)), ([3, 4], 5));
+  let t2 = Tup((1, Id(2u32)), ([3, 4], 5));
+  let t3 = Tup((1, Id(3u32)), ([3, 4], 5));
+  let t4 = Tup((1, Id(2u32)), ([3, 6], 5));
+  yes("tuples equal", t == t2);
+  yes("tuple differs", t != t3);
+  yes("array inside a tuple differs", t != t4);
+
+  let q = Gen[i32]([7, 8]);
+  let q2 = Gen[i32]([7, 8]);
+  let q3 = Gen[i32]([7, 9]);
+  yes("generic equal", q == q2);
+  yes("generic differs", q != q3);
+
+  let p: Payload = Payload.Four([1u32, 2u32, 3u32, 4u32]);
+  let p2: Payload = Payload.Four([1u32, 2u32, 3u32, 4u32]);
+  let p3: Payload = Payload.Four([1u32, 2u32, 3u32, 5u32]);
+  yes("payload equal", p == p2);
+  yes("payload differs", p != p3);
+  yes("payload hashes", hashOf(&p) == hashOf(&p2));
+  yes("payload differs in hash", hashOf(&p) != hashOf(&p3));
+}

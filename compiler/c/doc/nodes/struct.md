@@ -1483,8 +1483,11 @@ too. What the compiler adds:
   where the field has no hash that agrees with its `==`: a float is
   `ErrorHashFloat` (NaN is not equal to itself, -0 is equal to 0), and any type
   that is not `Hash` — a struct that does not declare or fit it, a reference or
-  slice, a tuple, an array, a pointer, an enum that does not declare `Hash` — is
-  `ErrorHashField`. An enum that declares `Hash` is accepted as a field, and the
+  slice, a tuple, a pointer, an enum that does not declare `Hash` — is
+  `ErrorHashField`. A fixed array is asked what it holds, through any depth of
+  arrays: in a supplied body (`FlagDerivedBody`) its `.hash(h)` is lowered to
+  core's `mem.arrayHash` (`fnCallLowerArrayHash`), which feeds each element in
+  order. An array has no `hash` a program can call, and is not `Hash` to a bound. An enum that declares `Hash` is accepted as a field, and the
   supplied `self.field.hash(h)` calls its own `hash`. (Until row 671 every enum
   field was refused, from when no enum could be `Hash`; an enum also carries the
   trait flag, which the old test excluded.) A refused
@@ -1512,9 +1515,11 @@ type inherits bodiless (`structInheritTrait`) is found at `eqName`.
   `==` against its own type: a number and a raw pointer have one, a struct that
   satisfies `Eq` (`genericTypeIs`) or has a `==` in its namespace (an instance's
   conditional `==` is absent when its clause fails), and a reference or slice
-  to such a type, which `==` reads through; an array, a tuple, a function type
-  and a virtual reference do not. A refused struct is given a body that says
-  false so nothing more is said of it.
+  to such a type, which `==` reads through; a fixed array and a tuple of two to
+  four elements where each element does (compared element by element, as `==`
+  on the array or tuple is); a function type, a virtual reference and an array
+  or slice of tuples (`==` on two arrays compares no tuple elements) do not. A
+  refused struct is given a body that says false so nothing more is said of it.
 - **Not supplied by this check** for a variant or a trait. An enum that declares
   `Eq` and writes no `==` is supplied one by the parser (`parseEnumSupply`,
   "An enum that lists `Eq` or `Hash`"), taking `&` as `Eq` requires. An enum
@@ -2433,9 +2438,8 @@ and `extractvalue`, and `vtblidx` for vtable slots.
 
 ## Hazards
 
-- **Whether `&<Struct` should work at all**, rather than be refused, is an open
-  language question. `refvirtTypeCheck` requires a `TraitType` today, so the
-  answer in force is "refused".
+- **`&<Struct` is refused**: `refvirtTypeCheck` requires a `TraitType`. The
+  language question of whether it should work was closed on 1 Nov 2026.
 - **An `is` list refuses an enum at every position, and the check is by name**:
   `structRefuseClosedIs` asks only placeholders named `_`, since the base
   placeholders name resolution inserts carry the base's name and are the one
