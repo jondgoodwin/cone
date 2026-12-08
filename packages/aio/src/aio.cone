@@ -53,7 +53,13 @@
 // What there is:
 //
 //   aio.listen(addr)        a TCP socket listening at addr       Result[Socket, IoError]
+//   aio.listen(addr, backlog)  the same, with that backlog (an i32; the other has 128)
 //   aio.connect(addr)       a TCP socket connected to addr       Result[Socket, IoError]
+//   aio.connect(addr, opts)  aio.connectIn(addr, opts, lim)   made as opts, a ConnectOptions, says
+//   ConnectOptions(refuseFast)  true: Windows reports a refusal at once, not after about 2 seconds
+//   aio.pump(a, b, idle)  aio.pumpIn(a, b, idle, lim)   a and b copied into each other until
+//                           both directions end, then closed     (THE PUMP)
+//                                              actors.Future[Result[void, IoError]]
 //   s.accept()              the next connection on a listening s  Result[Socket, IoError]
 //   s.acceptFrom()          the same, with the peer's address     Result[Accepted, IoError]
 //   s.read(buf)             what arrives, appended to buf, an IoBuf moved in
@@ -266,6 +272,24 @@
 //   calling thread, as a close is, and done when 'reset' returns. A handle that
 //   is no connected socket (a listener) is closed as usual. No answer. Because
 //   the Socket is consumed, no later call can reach it.
+//
+// THE PUMP. 'aio.pump(a, b, idle)' takes two connected Sockets, which are not
+// given back, and starts copying what each receives to the other, in an actor
+// of its own; the future it answers is the end of that, and both Sockets are
+// closed by then. A pump whose future is dropped runs on to its end. As any
+// I/O, it does not keep the program open.
+// - The clean end of one stream is passed on ('closeWrite') and the other
+//   direction goes on. Both ended: Ok.
+// - 'idle' with no bytes received or sent in either direction: Err TimedOut. A
+//   write counts when it is answered, so a reader taking less than one buffer
+//   (16 KiB) in that time is idle. 'idle' of zero or less: no limit.
+// - A failed read, write or closeWrite ends it with that Err. For a peer that
+//   reset (ConnectionReset, ConnectionAborted, BrokenPipe) both Sockets are
+//   closed abortively, so the other peer sees a reset too.
+// - 'pumpIn' also ends by lim's group (Err Cancelled) or deadline (TimedOut).
+// A reset is seen by the read or write it fails. A peer that has finished
+// sending, or whose bytes are waiting on a slow reader, has no read in flight:
+// its reset is seen at the next write to it, and otherwise at the idle limit.
 //
 // ONE RECORD PER OPERATION. Every awaited operation (a socket's, a datagram
 // socket's and a file's, a connect, a sleep, a lookup, a file's metadata, a
@@ -559,7 +583,8 @@ import sync use Mutex, Condvar;
 import collections use List, String;
 import iobuf use IoBuf, Chain;
 import time use Instant, Duration;
-import iocore use Op, OpCore, OpRec, OpPool, Handle, SocketAddr, KeepAlive, IoError, CancelGroup, Access, Outcome, Lane, WorkFn, FileStat, forever, resolveOp, resolveWork, addressesIn, statOp, fileStatIn, answerError, Shared, issueDone, issuePending, issueStarted, issueNot, DatagramBatch, OpId, holdsOp, noSuchHandleCode, noMemoryCode, refusedCode, Cause, startDirect, takeBackDirect, answerEarlyDirect, setDirectHook, startDirectFile, directDone, directLate, directEarly, callerListen, callerBindUdp, callerOpenFile, callerAdoptChild, callerAdoptPipe, madeHandle;
+import ioerror use IoErrorKind;
+import iocore use connectRefuseFast, Op, OpCore, OpRec, OpPool, Handle, SocketAddr, KeepAlive, IoError, CancelGroup, Access, Outcome, Lane, WorkFn, FileStat, forever, resolveOp, resolveWork, addressesIn, statOp, fileStatIn, answerError, Shared, issueDone, issuePending, issueStarted, issueNot, DatagramBatch, OpId, holdsOp, noSuchHandleCode, noMemoryCode, refusedCode, Cause, startDirect, takeBackDirect, answerEarlyDirect, setDirectHook, startDirectFile, directDone, directLate, directEarly, callerListen, callerBindUdp, callerOpenFile, callerAdoptChild, callerAdoptPipe, madeHandle;
 import path use Path;
 import process;
 import actors;
@@ -2523,6 +2548,7 @@ pub struct OpStats {
   pub handedOver: u64;     // ...handed to another thread to start: none is, so always 0
   pub contended: u64;      // handle entry locks that had to be waited for (iocore's Shared.contended)
   pub recordBytes: u64;    // the size of one record (iocore's OpCore and aio's part)
+  pub handles: u64;        // places taken in the table of handles: a socket or file each, until its close is done
 }
 
 // The pool's counts, and the two above: zero before the first record is taken
@@ -2540,14 +2566,15 @@ pub fn opStats() OpStats {
   }
   initLock.unlock();
   let contended = sharedNow().contended();
+  let handles = u64.from(sharedNow().live());
   let at = poolAt.load();
   if at == 0usize {
     return OpStats(0u64, 0u64, cancelsAsked.load(), takenAway.load(), started, here, over, contended,
-      u64.from(mem.sizeof[OpRec[Ask]]()));
+      u64.from(mem.sizeof[OpRec[Ask]]()), handles);
   }
   let pl = at as *OpPool[Ask] as &OpPool[Ask];
   OpStats(u64.from(pl.inUse()), u64.from(pl.size()), cancelsAsked.load(), takenAway.load(),
-    started, here, over, contended, u64.from(mem.sizeof[OpRec[Ask]]()))
+    started, here, over, contended, u64.from(mem.sizeof[OpRec[Ask]]()), handles)
 }
 
 // ---------------------------------------------------------------------------
@@ -2559,10 +2586,11 @@ pub fn opStats() OpStats {
 // A listening socket, made through the shared table (iocore's callerListen)
 struct ListenJob {
   pub addr: SocketAddr;
+  pub backlog: i32;
   pub reply: actors.Reply;
 
   fn here(self: &mut, sh: &Shared) {
-    match callerListen(sh, actors.workerPort(), addr, 128i32) {
+    match callerListen(sh, actors.workerPort(), addr, backlog) {
       case let Ok(ok) {actors.answerNowIn[Result[Socket, IoError]](&mut reply, Ok[Socket, IoError](newSocket(ok)));}
       case let Err(e) {actors.answerNowIn[Result[Socket, IoError]](&mut reply, Err[Socket, IoError](e));}
     }
@@ -3340,9 +3368,15 @@ pub fn openFile(path: &Path, access: Access) actors.Awaitable[Result[File, IoErr
 }
 
 // A TCP socket listening at addr, for accept; port 0 has the system choose
-// one, which localAddr tells
-pub fn listen(addr: SocketAddr) actors.Awaitable[Result[Socket, IoError]] {
-  controlAwaitable[ListenJob, Result[Socket, IoError]](ListenJob(addr, actors.Reply()))
+// one, which localAddr tells. The backlog is 128
+pub fn listenPlain overload listen(addr: SocketAddr) actors.Awaitable[Result[Socket, IoError]] {
+  listenBacklog(addr, 128i32)
+}
+
+// The same, with room for 'backlog' connections not yet accepted (the system
+// may round or cap it)
+pub fn listenBacklog overload listen(addr: SocketAddr, backlog: i32) actors.Awaitable[Result[Socket, IoError]] {
+  controlAwaitable[ListenJob, Result[Socket, IoError]](ListenJob(addr, backlog, actors.Reply()))
 }
 
 // A UDP socket bound to addr, for recvFrom and sendTo; port 0 has the system
@@ -3351,16 +3385,165 @@ pub fn bindUdp(addr: SocketAddr) actors.Awaitable[Result[UdpSocket, IoError]] {
   controlAwaitable[BindUdpJob, Result[UdpSocket, IoError]](BindUdpJob(addr, actors.Reply()))
 }
 
+// How a connect is made
+pub struct ConnectOptions {
+  // Report a refusal at once. Windows otherwise sends the SYN again for about
+  // 2 seconds before it says so; with this it sends one SYN only, so a lost one
+  // fails the connect too. Meant for a near target (loopback, one's own
+  // network). Linux reports a refusal at once either way
+  pub refuseFast: bool;
+}
+
 // A TCP socket connected to addr
-pub fn connect(addr: SocketAddr) actors.Awaitable[Result[Socket, IoError]] {
-  connectIn(addr, IoLimits.none())
+pub fn connectPlain overload connect(addr: SocketAddr) actors.Awaitable[Result[Socket, IoError]] {
+  connectInPlain(addr, IoLimits.none())
+}
+
+// The same, made as opts says
+pub fn connectOpts overload connect(addr: SocketAddr, opts: ConnectOptions) actors.Awaitable[Result[Socket, IoError]] {
+  connectInOpts(addr, opts, IoLimits.none())
 }
 
 // A TCP socket connected to addr, ended if lim says so
-pub fn connectIn(addr: SocketAddr, lim: IoLimits) actors.Awaitable[Result[Socket, IoError]] {
+pub fn connectInPlain overload connectIn(addr: SocketAddr, lim: IoLimits) actors.Awaitable[Result[Socket, IoError]] {
+  connectInOpts(addr, ConnectOptions(false), lim)
+}
+
+// The same, made as opts says
+pub fn connectInOpts overload connectIn(addr: SocketAddr, opts: ConnectOptions, lim: IoLimits) actors.Awaitable[Result[Socket, IoError]] {
   let p = takeRec(opConnect, diag.kindConnect, Handle.none(), lim);
   (*p).core.setPeer(addr);
+  (*p).core.at = if opts.refuseFast {connectRefuseFast} else {0u64};
   recAwaitable[Result[Socket, IoError]](p)
+}
+
+// ---------------------------------------------------------------------------
+// The pump
+// ---------------------------------------------------------------------------
+
+const pumpRoom = 16384usize;
+
+// Copies bytes both ways between two connected sockets until both directions
+// have ended, then closes both (the package's header, THE PUMP). The Sockets
+// are moved in and are not given back. 'idle' of zero or less is no idle limit.
+// The pump starts at this call; the future is its end
+pub fn pump(a: Socket, b: Socket, idle: Duration) actors.Future[Result[void, IoError]] {
+  pumpIn(a, b, idle, IoLimits.none())
+}
+
+// The same, ended also if lim says so
+pub fn pumpIn(a: Socket, b: Socket, idle: Duration, lim: IoLimits) actors.Future[Result[void, IoError]] {
+  let g, d = lim.(group, deadline);
+  var group = CancelGroup.until(d);
+  match g {
+    case let Some(outer) {group = outer.childUntil(d);}
+    else {}
+  }
+  let task = PumpTask(a, b, group, idle, Instant.now(), None[IoError], false);
+  task.run()
+}
+
+// One pump: both sockets, a behaviour for each direction and one for the idle
+// limit, all ended through one cancel group
+actor PumpTask {
+  a: Socket;
+  b: Socket;
+  group: CancelGroup;
+  idle: Duration;
+  last: Instant;              // when bytes last moved, either way
+  failure: Option[IoError];   // the first thing that went wrong
+  abrupt: bool;               // that was a peer dropping its connection
+
+  pub async fn run(self) Result[void, IoError] {
+    let forward = self.copy(true);
+    let backward = self.copy(false);
+    let watching = self.watch();
+    let x = await forward;
+    let y = await backward;
+    group.cancel();
+    let z = await watching;
+    var sa = Socket.none();
+    var sb = Socket.none();
+    sa <-> a;
+    sb <-> b;
+    // A peer that reset is passed on as a reset, so that the other does not
+    // take a cut stream for a finished one
+    if abrupt {
+      sa.reset();
+      sb.reset();
+    }
+    var result = Ok[void, IoError](nil);
+    match failure {
+      case let Some(e) {result = Err[void, IoError](e);}
+      else {}
+    }
+    result
+  }
+
+  // One direction: forward is a to b. Each holds at most one buffer, so a slow
+  // reader holds back its sender
+  pub async fn copy(self, forward: bool) u32 {
+    var going = true;
+    while going {
+      let lim = IoLimits.within(group);
+      let reading = if forward {a.readIn(pumpRoom, lim)} else {b.readIn(pumpRoom, lim)};
+      match await reading {
+        case let Ok(buf) {
+          last = Instant.now();
+          if buf.len() == 0usize {
+            going = false;
+            let closing = if forward {b.closeWrite()} else {a.closeWrite()};
+            match await closing {
+              case is Ok {}
+              case let Err(e) {self.fail(e);}
+            }
+          } else {
+            let out = IoLimits.within(group);
+            let writing = if forward {b.writeIn(buf, out)} else {a.writeIn(buf, out)};
+            match await writing {
+              case is Ok {last = Instant.now();}
+              case let Err(e) {self.fail(e); going = false;}
+            }
+          }
+        }
+        case let Err(e) {self.fail(e); going = false;}
+      }
+    }
+    0u32
+  }
+
+  // The idle limit: sleep to where the last movement puts it, and look again
+  pub async fn watch(self) u32 {
+    var going = idle > Duration.fromMillis(0i64);
+    while going {
+      let due = last + idle;
+      if Instant.now() >= due {
+        self.fail(errorOf(diag.kindRecv, diag.outcomeTimedOut, 0u32));
+        going = false;
+      } else {
+        match await aio.sleepUntilIn(due, IoLimits.within(group)) {
+          case is Ok {}
+          case is Err {going = false;}
+        }
+      }
+    }
+    0u32
+  }
+
+  // Record the first failure and end the rest
+  fn fail(self: &mut, e: IoError) {
+    var first = false;
+    match failure {
+      case is None {first = true;}
+      else {}
+    }
+    if first {
+      failure = Some[IoError](e);
+      let k = e.kind();
+      abrupt = k == IoErrorKind.ConnectionReset || k == IoErrorKind.ConnectionAborted || k == IoErrorKind.BrokenPipe;
+    }
+    group.cancel();
+  }
 }
 
 // Pauses for d, counted from the 'await': Ok(nil) when it has passed
