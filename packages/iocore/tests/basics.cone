@@ -26,14 +26,14 @@ import ioerror use IoErrorKind;
 import diag;
 
 // Poll until out holds at least n answers, or two seconds pass
-fn waitFor(lp: &mut Loop, out: &mut List[Completion], n: usize) {
+fn waitFor(lp: &uni Loop, out: &uni List[Completion], n: usize) {
   let limit = Instant.now() + Duration.fromSeconds(2i64);
   while out.len() < n && Instant.now() < limit {
     lp.poll(limit, out);
   }
 }
 
-fn pattern(b: &mut IoBuf, seed: u8) {
+fn pattern(b: &uni IoBuf, seed: u8) {
   let room = b.whole();
   var i = 0usize;
   while i < room.len {
@@ -67,7 +67,7 @@ fn main() i32 {
     let doomed = lp.after(t0 + Duration.fromMillis(3i64), Target.Here(9u64));
     expect(lp.cancel(doomed), "a pending timer's cancel is taken");
     expect(!lp.cancel(doomed), "asked twice: its answer, Cancelled, is decided already");
-    waitFor(&mut lp, &mut out, 4usize);
+    waitFor(&uni lp, &uni out, 4usize);
     requireUInt(u64.from(out.len()), 4u64, "four timer answers");
     expectUInt(out[0usize].token, 9u64, "the cancelled one answers first, at the next poll");
     expectUInt(u64.from(out[0usize].status), u64.from(diag.outcomeCancelled), "...Cancelled");
@@ -90,11 +90,11 @@ fn main() i32 {
     var s = 0u64;
     while s < 3u64 {
       var b = IoBuf(65536usize);
-      pattern(&mut b, u8.from(s + 1u64));
+      pattern(&uni b, u8.from(s + 1u64));
       lp.submit(Op.WriteAt(fh, s * 65536u64, b), Target.Here(10u64 + s));
       s = s + 1u64;
     }
-    waitFor(&mut lp, &mut out, 3usize);
+    waitFor(&uni lp, &uni out, 3usize);
     requireUInt(u64.from(out.len()), 3u64, "three writes answered");
     var k = 0usize;
     while k < 3usize {
@@ -109,7 +109,7 @@ fn main() i32 {
       s = s + 1u64;
     }
     lp.submit(Op.ReadAt(fh, 3u64 * 65536u64, IoBuf(4096usize)), Target.Here(29u64));
-    waitFor(&mut lp, &mut out, 4usize);
+    waitFor(&uni lp, &uni out, 4usize);
     requireUInt(u64.from(out.len()), 4u64, "four reads answered");
     k = 0usize;
     while k < 4usize {
@@ -137,7 +137,7 @@ fn main() i32 {
     require(port != 0u16, "the OS chose a port");
     lp.submit(Op.Accept(listener), Target.Here(30u64));
     lp.submit(Op.Connect(SocketAddr.localhost(port)), Target.Here(31u64));
-    waitFor(&mut lp, &mut out, 2usize);
+    waitFor(&uni lp, &uni out, 2usize);
     requireUInt(u64.from(out.len()), 2u64, "accept and connect answered");
     var server = Handle.none();
     var client = Handle.none();
@@ -155,7 +155,7 @@ fn main() i32 {
     hello.append("hello");
     lp.submit(Op.Send(client, hello), Target.Here(40u64));
     lp.submit(Op.Recv(server, IoBuf(100usize)), Target.Here(41u64));
-    waitFor(&mut lp, &mut out, 2usize);
+    waitFor(&uni lp, &uni out, 2usize);
     k = 0usize;
     while k < out.len() {
       let c = &out[k];
@@ -167,12 +167,12 @@ fn main() i32 {
 
     // A zero-byte receive: it holds no buffer, and answers when bytes come
     lp.submit(Op.RecvReady(client), Target.Here(50u64));
-    lp.poll(Instant.now() + Duration.fromMillis(20i64), &mut out);
+    lp.poll(Instant.now() + Duration.fromMillis(20i64), &uni out);
     expectUInt(u64.from(out.len()), 0u64, "nothing has come: RecvReady waits");
     var world = IoBuf(5usize);
     world.append("world");
     lp.submit(Op.SendBytes(server, world.freeze()), Target.Here(51u64));
-    waitFor(&mut lp, &mut out, 2usize);
+    waitFor(&uni lp, &uni out, 2usize);
     k = 0usize;
     while k < out.len() {
       let c = &out[k];
@@ -186,20 +186,20 @@ fn main() i32 {
     }
     out.clear();
     lp.submit(Op.Recv(client, IoBuf(100usize)), Target.Here(52u64));
-    waitFor(&mut lp, &mut out, 1usize);
+    waitFor(&uni lp, &uni out, 1usize);
     expectStr(out[0usize].buf.view(), "world", "the client received world");
     out.clear();
 
     // The client closes: the server's receive sees the end of the stream
     lp.close(client);
     lp.submit(Op.Recv(server, IoBuf(100usize)), Target.Here(60u64));
-    waitFor(&mut lp, &mut out, 1usize);
+    waitFor(&uni lp, &uni out, 1usize);
     expect(out[0usize].isDone() && out[0usize].count() == 0usize, "the end of the stream is Done(0)");
     out.clear();
 
     // 4. A handle that names nothing
     lp.submit(Op.Recv(client, IoBuf(100usize)), Target.Here(70u64));
-    waitFor(&mut lp, &mut out, 1usize);
+    waitFor(&uni lp, &uni out, 1usize);
     expectUInt(u64.from(out[0usize].status), u64.from(diag.outcomeFailed), "a closed handle's receive fails");
     expect(out[0usize].error().kind() == IoErrorKind.InvalidInput, "...InvalidInput (ERROR_INVALID_HANDLE, EBADF)");
     expectUInt(u64.from(out[0usize].buf.capacity()), 4096u64, "and its buffer still comes back");
@@ -235,7 +235,7 @@ fn main() i32 {
     }
     lp.submit(Op.Accept(l6), Target.Here(80u64));
     lp.submit(Op.Connect(SocketAddr.v6Localhost(port6)), Target.Here(81u64));
-    waitFor(&mut lp, &mut out, 2usize);
+    waitFor(&uni lp, &uni out, 2usize);
     expect(out.len() == 2usize && out[0usize].isDone() && out[1usize].isDone(), "accepted and connected over ::1");
     out.clear();
 

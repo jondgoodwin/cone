@@ -51,7 +51,7 @@ fn describe(e: NetEvent) String {
 }
 
 // The next event as text, or "none" if none comes in a second
-fn next(rx: &mut Receiver[NetEvent]) String {
+fn next(rx: &uni Receiver[NetEvent]) String {
   match rx.recvTimeout(Duration.fromSeconds(1i64)) {
     case let Some(e) { return describe(e); }
     case is None[NetEvent] {}
@@ -71,7 +71,7 @@ fn filled(n: usize) Bytes {
 
 fn bytes(s: &str) Bytes {
   var b = List[u8]();
-  putBytes(&mut b, s);
+  putBytes(&uni b, s);
   copyPacket(b.view()).freeze()
 }
 
@@ -86,43 +86,43 @@ fn main() i32 {
     let pair, pairEvA, pairEvB = pairInProcess(1u32, 7u32);
     pumpNetEvents(pairEvA, txA);
     pumpNetEvents(pairEvB, txB);
-    expectStr(next(&mut rxA).view(), "J1", "a hears it is joined, under its id");
-    expectStr(next(&mut rxB).view(), "J7", "so does b, under its own");
+    expectStr(next(&uni rxA).view(), "J1", "a hears it is joined, under its id");
+    expectStr(next(&uni rxB).view(), "J7", "so does b, under its own");
 
     pair.a.sendReliable(bytes("hello"));
     pair.a.sendReliable(bytes("world"));
     pair.a.sendLatest(3u16, bytes("p1"));
     pair.a.sendLatest(3u16, bytes("p2"));
-    expectStr(next(&mut rxB).view(), "M7:hello", "reliable, in order");
-    expectStr(next(&mut rxB).view(), "M7:world", "second");
+    expectStr(next(&uni rxB).view(), "M7:hello", "reliable, in order");
+    expectStr(next(&uni rxB).view(), "M7:world", "second");
     // A latest-wins stream gives its newest value, and p1 only if the walker stepped before p2 came
-    var u = next(&mut rxB);
-    if u.view() == "U7:3:p1" {u = next(&mut rxB);}
+    var u = next(&uni rxB);
+    if u.view() == "U7:3:p1" {u = next(&uni rxB);}
     expectStr(u.view(), "U7:3:p2", "latest-wins: the newest value arrives");
     pair.b.sendReliable(bytes("back"));
     pair.b.sendLatest(9u16, bytes("x"));
-    expectStr(next(&mut rxA).view(), "M1:back", "and the other way");
-    expectStr(next(&mut rxA).view(), "U1:9:x", "a stream of its own");
+    expectStr(next(&uni rxA).view(), "M1:back", "and the other way");
+    expectStr(next(&uni rxA).view(), "U1:9:x", "a stream of its own");
 
     // A message over one packet is refused, not a panic: the sender hears it,
     // the other end hears nothing, and the connection goes on
     pair.a.sendReliable(filled(1174usize));
-    expectStr(next(&mut rxA).view(), "R1:message:large:1174:1173", "a message one byte over is refused");
+    expectStr(next(&uni rxA).view(), "R1:message:large:1174:1173", "a message one byte over is refused");
     pair.a.sendLatest(4u16, filled(1172usize));
-    expectStr(next(&mut rxA).view(), "R1:value:large:1172:1171", "so is a value");
+    expectStr(next(&uni rxA).view(), "R1:value:large:1172:1171", "so is a value");
     pair.a.sendReliable(bytes("ok"));
-    expectStr(next(&mut rxB).view(), "M7:ok", "the other end heard nothing of them, and the connection goes on");
+    expectStr(next(&uni rxB).view(), "M7:ok", "the other end heard nothing of them, and the connection goes on");
     pair.a.sendReliable(filled(1173usize));
     pair.a.sendReliable(bytes("after"));
-    let big = next(&mut rxB);
+    let big = next(&uni rxB);
     expect(big.view().startsWith("M7:xxxx") && big.len() == 1176usize, "the largest message is carried whole");
-    expectStr(next(&mut rxB).view(), "M7:after", "and the next follows");
+    expectStr(next(&uni rxB).view(), "M7:after", "and the next follows");
 
     pair.a.close();
-    expectStr(next(&mut rxA).view(), "L1:local", "a is told it closed");
-    expectStr(next(&mut rxB).view(), "L7:remote", "b is told the other end closed");
+    expectStr(next(&uni rxA).view(), "L1:local", "a is told it closed");
+    expectStr(next(&uni rxB).view(), "L7:remote", "b is told the other end closed");
     pair.a.sendReliable(bytes("ignored"));
-    expectStr(next(&mut rxB).view(), "none", "nothing after the close");
+    expectStr(next(&uni rxB).view(), "none", "nothing after the close");
   }
   done()
 }

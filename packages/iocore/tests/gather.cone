@@ -23,14 +23,14 @@ import iobuf use *;
 import iocore use *;
 import diag;
 
-fn waitFor(lp: &mut Loop, out: &mut List[Completion], n: usize) {
+fn waitFor(lp: &uni Loop, out: &uni List[Completion], n: usize) {
   let limit = Instant.now() + Duration.fromSeconds(5i64);
   while out.len() < n && Instant.now() < limit {
     lp.poll(limit, out);
   }
 }
 
-fn pair(lp: &mut Loop) Handle, Handle {
+fn pair(lp: &uni Loop) Handle, Handle {
   let listener = lp.mustListen(SocketAddr.localhost(0u16));
   var port = 0u16;
   match lp.localAddr(listener) {
@@ -40,7 +40,7 @@ fn pair(lp: &mut Loop) Handle, Handle {
   lp.submit(Op.Accept(listener), Target.Here(9001u64));
   lp.submit(Op.Connect(SocketAddr.localhost(port)), Target.Here(9002u64));
   var out = List[Completion]();
-  waitFor(lp, &mut out, 2usize);
+  waitFor(lp, &uni out, 2usize);
   var a = Handle.none();
   var b = Handle.none();
   var k = 0usize;
@@ -81,14 +81,14 @@ fn holds(c: &Chain, from: usize) bool {
 // Read n bytes on sock, checking each against the stream from 'from'; the
 // answers of other tokens go to 'others'. How many arrived, and whether they
 // were the stream's
-fn readAll(lp: &mut Loop, sock: Handle, from: usize, n: usize, others: &mut List[Completion]) usize, bool {
+fn readAll(lp: &uni Loop, sock: Handle, from: usize, n: usize, others: &uni List[Completion]) usize, bool {
   var got = 0usize;
   var intact = true;
   var out = List[Completion]();
   let limit = Instant.now() + Duration.fromSeconds(30i64);
   lp.submit(Op.Recv(sock, IoBuf(65536usize)), Target.Here(3u64));
   while got < n && Instant.now() < limit {
-    lp.poll(limit, &mut out);
+    lp.poll(limit, &uni out);
     each c in out.drain() {
       if c.token == 3u64 {
         let v = c.buf.view();
@@ -114,7 +114,7 @@ fn main() i32 {
     var out = List[Completion]();
     var client = Handle.none();
     var server = Handle.none();
-    client, server = pair(&mut lp);
+    client, server = pair(&uni lp);
     require(lp.isOpen(client) && lp.isOpen(server), "a connected pair");
 
     // 1. Three buffers in one send. The first holds 3 bytes before the
@@ -136,10 +136,10 @@ fn main() i32 {
     var sendAnswers = List[Completion]();
     var got = 0usize;
     var intact = false;
-    got, intact = readAll(&mut lp, server, 0usize, total, &mut sendAnswers);
+    got, intact = readAll(&uni lp, server, 0usize, total, &uni sendAnswers);
     expectUInt(u64.from(got), u64.from(total), "every byte of the three arrived");
     expect(intact, "...in order, and whole");
-    if sendAnswers.len() == 0usize {waitFor(&mut lp, &mut sendAnswers, 1usize);}
+    if sendAnswers.len() == 0usize {waitFor(&uni lp, &uni sendAnswers, 1usize);}
     requireUInt(u64.from(sendAnswers.len()), 1u64, "the gather answered once");
     each c in sendAnswers.drain() {
       expect(c.isDone(), "Done");
@@ -152,7 +152,7 @@ fn main() i32 {
       expect(holds(&back, 0usize), "...as they were");
     }
     lp.submit(Op.SendChain(client, Chain.make(16usize)), Target.Here(4u64));
-    waitFor(&mut lp, &mut out, 1usize);
+    waitFor(&uni lp, &uni out, 1usize);
     requireUInt(u64.from(out.len()), 1u64, "an empty chain answered");
     each c in out.drain() {
       expect(c.isDone() && c.n == 0usize, "Done(0)");
@@ -171,12 +171,12 @@ fn main() i32 {
     }
     let bigLen = big.len();
     lp.submit(Op.SendChain(client, big), Target.Here(2u64));
-    lp.poll(Instant.now() + Duration.fromMillis(50i64), &mut out);
+    lp.poll(Instant.now() + Duration.fromMillis(50i64), &uni out);
     each c in out.drain() {sendAnswers.push(c);}
-    got, intact = readAll(&mut lp, server, total, bigLen, &mut sendAnswers);
+    got, intact = readAll(&uni lp, server, total, bigLen, &uni sendAnswers);
     expectUInt(u64.from(got), u64.from(bigLen), "every byte of the 240 arrived");
     expect(intact, "...in order, and whole, across every segment boundary");
-    if sendAnswers.len() == 0usize {waitFor(&mut lp, &mut sendAnswers, 1usize);}
+    if sendAnswers.len() == 0usize {waitFor(&uni lp, &uni sendAnswers, 1usize);}
     requireUInt(u64.from(sendAnswers.len()), 1u64, "the gather answered once");
     each c in sendAnswers.drain() {
       expect(c.isDone(), "Done");
@@ -199,7 +199,7 @@ fn main() i32 {
         j = j + 1usize;
       }
       let id = lp.submit(Op.SendChain(client, g), Target.Here(21u64));
-      lp.poll(Instant.now() + Duration.fromMillis(20i64), &mut out);
+      lp.poll(Instant.now() + Duration.fromMillis(20i64), &uni out);
       if out.len() == 0usize {blocked = id;}
       out.clear();
       tries = tries + 1u32;
@@ -214,7 +214,7 @@ fn main() i32 {
     let behind = lp.submit(Op.SendChain(client, g2), Target.Here(22u64));
     expect(lp.cancel(behind), "the gather behind it: its cancel is taken");
     expect(lp.cancel(blocked), "and the first's");
-    waitFor(&mut lp, &mut out, 2usize);
+    waitFor(&uni lp, &uni out, 2usize);
     requireUInt(u64.from(out.len()), 2u64, "two answers");
     var cancelled = 0u32;
     var whole = true;

@@ -59,9 +59,9 @@ actor Acceptor {
   pub async fn open(self, cfg: ServerConfig, var ports: Sender[u16]) {
     let r = await actorhttp.listen(SocketAddr.localhost(0u16), cfg);
     var res = r;
-    match &mut res {
-      case var &mut Ok(ok) {server <-> *ok;}
-      case let &mut Err(e) {printStr("listen failed: "); print <- e; printStr("\n"); libc.exit(1i32);}
+    match &uni res {
+      case var &uni Ok(ok) {server <-> *ok;}
+      case let &uni Err(e) {printStr("listen failed: "); print <- e; printStr("\n"); libc.exit(1i32);}
     }
     ports.send(server.port());
   }
@@ -69,7 +69,7 @@ actor Acceptor {
   pub async fn stop(self) {server.close();}
 }
 
-fn frame(b: &mut IoBuf, len: u64, kind: u8, flags: u8, sid: u32) {
+fn frame(b: &uni IoBuf, len: u64, kind: u8, flags: u8, sid: u32) {
   b.putUint(len, 3usize, true);
   b.putNum[u8](kind, true);
   b.putNum[u8](flags, true);
@@ -113,11 +113,11 @@ actor Flood {
       case var Ok(s) {
         var hello = IoBuf(256usize);
         hello.append("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
-        frame(&mut hello, 0u64, 4u8, 0u8, 0u32);
+        frame(&uni hello, 0u64, 4u8, 0u8, 0u32);
         let w0 = await s.write(hello);
         let r0 = await s.readIn(IoBuf(4096usize), aio.IoLimits.until(Instant.now() + Duration.fromSeconds(2i64)));
         var ack = IoBuf(64usize);
-        frame(&mut ack, 0u64, 4u8, 1u8, 0u32);
+        frame(&uni ack, 0u64, 4u8, 1u8, 0u32);
         let w1 = await s.write(ack);
         var i = 0u32;
         while i < attempts {
@@ -130,14 +130,14 @@ actor Flood {
           let lim = if i == 0u32 {firstN} else {50u32};
           while k < lim && i < attempts {
             let sid = 1u32 + 2u32 * i;
-            frame(&mut b, 6u64, 1u8, 5u8, sid);        // HEADERS, END_STREAM | END_HEADERS
+            frame(&uni b, 6u64, 1u8, 5u8, sid);        // HEADERS, END_STREAM | END_HEADERS
             b.putNum[u8](0x82u8, true);                // :method GET
             b.putNum[u8](0x86u8, true);                // :scheme http
             b.putNum[u8](0x84u8, true);                // :path /
             b.putNum[u8](0x01u8, true);                // :authority, literal, name from the table
             b.putNum[u8](0x01u8, true);
             b.putNum[u8](0x68u8, true);                // "h"
-            frame(&mut rst, 4u64, 3u8, 0u8, sid);      // RST_STREAM
+            frame(&uni rst, 4u64, 3u8, 0u8, sid);      // RST_STREAM
             rst.putNum[u32](8u32, true);               // CANCEL
             k = k + 1u32;
             i = i + 1u32;

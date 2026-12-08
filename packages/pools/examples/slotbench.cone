@@ -38,18 +38,18 @@ struct Meas {
   best: f64 = 1000000000000.;
   perPass: u64 = 1u64;
 
-  fn begin(self: &mut, opsPerPass: u64) {
+  fn begin(self: &uni, opsPerPass: u64) {
     perPass = opsPerPass; best = 1000000000000.;
     t0 = Instant.now().nanos(); last = t0; c0 = cpuNs();
   }
-  fn expired(self: &mut) bool {
+  fn expired(self: &uni) bool {
     let now = Instant.now().nanos();
     let b = f64.from(now - last) / f64.from(perPass);
     if b < best { best = b; }
     last = now;
     now - t0 >= 300000000i64
   }
-  fn end(self: &mut, ops: u64, sink: u64) {
+  fn end(self: &uni, ops: u64, sink: u64) {
     let wall = Instant.now().nanos() - t0;
     let dc = cpuNs() - c0;
     ns = f64.from(wall) / f64.from(ops);
@@ -62,7 +62,7 @@ fn r2(x: f64) f64 { f64.from(i64.from(x * 100. + 0.5)) / 100. }
 fn r0(x: f64) f64 { f64.from(i64.from(x + 0.5)) }
 
 struct Rng { s: u64; }
-fn next(r: &mut Rng) u64 {
+fn next(r: &uni Rng) u64 {
   var x = r.s;
   x = x ^ (x << 13u64);
   x = x ^ (x >> 7u64);
@@ -153,7 +153,7 @@ pub struct OldTable[T] is Move {
   }
 
   // A new chunk of cells, all free, chained in index order
-  fn grow(self: &mut) {
+  fn grow(self: &uni) {
     let block = libc.malloc(usize.from(perChunk) * mem.sizeof[OldCell[T]]()) as *OldCell[T];
     if block as usize == 0usize {
       panic("slots: out of memory for a table chunk");
@@ -174,7 +174,7 @@ pub struct OldTable[T] is Move {
   }
 
   // v moved into a free cell: its OldSlot
-  pub fn add(self: &mut, v: T) OldSlot {
+  pub fn add(self: &uni, v: T) OldSlot {
     if free == oldNoCell {
       self.grow();
     }
@@ -216,10 +216,10 @@ pub struct OldTable[T] is Move {
   // Some mutable borrow of the value s names, or None. An alias loan of the
   // table: while it is still to be used, the table may be read, borrowed again
   // and written in place, but not added to, removed from or taken from
-  pub fn borrowMut(self: &mut, s: OldSlot) Option[&mut T] {
+  pub fn borrowMut(self: &uni, s: OldSlot) Option[&uni T] {
     let p = self.get(s);
     if p as usize == 0usize {return None;}
-    Some[&mut T](p as &mut T)
+    Some[&uni T](p as &uni T)
   }
 
   // Some borrow of the live value in cell i, or None: borrow by index alone
@@ -231,10 +231,10 @@ pub struct OldTable[T] is Move {
 
   // Some mutable borrow of the live value in cell i, or None: borrowMut by
   // index alone
-  pub fn borrowMutAt(self: &mut, i: u32) Option[&mut T] {
+  pub fn borrowMutAt(self: &uni, i: u32) Option[&uni T] {
     let p = self.at(i);
     if p as usize == 0usize {return None;}
-    Some[&mut T](p as &mut T)
+    Some[&uni T](p as &uni T)
   }
 
   // The OldSlot of the live value in cell i, or OldSlot.none()
@@ -246,7 +246,7 @@ pub struct OldTable[T] is Move {
   }
 
   // Finalize the value in cell i and free the cell: true if there was one
-  pub fn removeAt(self: &mut, i: u32) bool {
+  pub fn removeAt(self: &uni, i: u32) bool {
     if i >= count {return false;}
     let c = self.cell(i);
     if (*c).live == 0u32 {return false;}
@@ -261,7 +261,7 @@ pub struct OldTable[T] is Move {
 
   // Finalize the value s names and free its cell: true; false, and nothing
   // done, if s is stale or none
-  pub fn remove(self: &mut, s: OldSlot) bool {
+  pub fn remove(self: &uni, s: OldSlot) bool {
     if s.index >= count || s.gen == 0u32 {return false;}
     let c = self.cell(s.index);
     if (*c).live == 0u32 || (*c).gen != s.gen {return false;}
@@ -271,7 +271,7 @@ pub struct OldTable[T] is Move {
   // Move the value s names out of the table, by value, and free its cell:
   // the value is the caller's now, so nothing is finalized; None, and
   // nothing done, if s is stale or none
-  pub fn take(self: &mut, s: OldSlot) Option[T] {
+  pub fn take(self: &uni, s: OldSlot) Option[T] {
     if s.index >= count || s.gen == 0u32 {return None;}
     let c = self.cell(s.index);
     if (*c).live == 0u32 || (*c).gen != s.gen {return None;}
@@ -324,7 +324,7 @@ fn fixOld(n: usize, seq: bool) FixOld {
   var rng = Rng(88172645463325252u64);
   var j = 0usize;
   while j < m {
-    let k = if seq { j } else { usize.from(next(&mut rng) % u64.from(n)) };
+    let k = if seq { j } else { usize.from(next(&uni rng) % u64.from(n)) };
     mem.writeRaw[u32](ids + j, u32.from(k));
     mem.writeRaw[OldSlot](hq + j, *(hs + k));
     j = j + 1usize;
@@ -333,7 +333,7 @@ fn fixOld(n: usize, seq: bool) FixOld {
 }
 
 // at(i) or get(h) over the lookup order, 4096 ops a pass
-fn lookupOld(n: usize, seq: bool, byHandle: bool, m: &mut Meas) u64 {
+fn lookupOld(n: usize, seq: bool, byHandle: bool, m: &uni Meas) u64 {
   var f = fixOld(n, seq);
   var sink = 0u64;
   var warm = 0usize;
@@ -357,7 +357,7 @@ fn lookupOld(n: usize, seq: bool, byHandle: bool, m: &mut Meas) u64 {
 }
 
 // remove one entry and add another, n entries held, 1024 pairs a pass
-fn addRemoveOld(n: usize, m: &mut Meas) u64 {
+fn addRemoveOld(n: usize, m: &uni Meas) u64 {
   var f = fixOld(n, true);
   m.begin(1024u64);
   var ops = 0u64;
@@ -382,7 +382,7 @@ fn addRemoveOld(n: usize, m: &mut Meas) u64 {
 }
 
 // the walk of 1M cells with 1 / keep of them live, per live entry
-fn walkOld(keepMod: usize, removeMultiples: bool, m: &mut Meas) u64 {
+fn walkOld(keepMod: usize, removeMultiples: bool, m: &uni Meas) u64 {
   let n = 1048576usize;
   var f = fixOld(n, true);
   var i = 0usize;
@@ -410,7 +410,7 @@ var c = 0u32;
 }
 
 // 2561 entries (five slabs and one): remove the last, add one, again
-fn thrashOld(m: &mut Meas) u64 {
+fn thrashOld(m: &uni Meas) u64 {
   var f = fixOld(2561usize, true);
   var last = *(f.hs + 2560usize);
   m.begin(1024u64);
@@ -442,7 +442,7 @@ fn unloadOld(scattered: bool) usize {
   var rng = Rng(88172645463325252u64);
   i = 0usize;
   while i < 100000usize {
-    let keep = if scattered { next(&mut rng) % 10u64 == 0u64 } else { (i / 1000usize) % 10usize == 0usize };
+    let keep = if scattered { next(&uni rng) % 10u64 == 0u64 } else { (i / 1000usize) % 10usize == 0usize };
     if !keep { t.remove(*(hs + i)); }
     i = i + 1usize;
   }
@@ -473,7 +473,7 @@ fn fixNew(n: usize, seq: bool) FixNew {
   var rng = Rng(88172645463325252u64);
   var j = 0usize;
   while j < m {
-    let k = if seq { j } else { usize.from(next(&mut rng) % u64.from(n)) };
+    let k = if seq { j } else { usize.from(next(&uni rng) % u64.from(n)) };
     mem.writeRaw[u32](ids + j, u32.from(k));
     mem.writeRaw[Handle](hq + j, *(hs + k));
     j = j + 1usize;
@@ -482,7 +482,7 @@ fn fixNew(n: usize, seq: bool) FixNew {
 }
 
 // at(i) or get(h) over the lookup order, 4096 ops a pass
-fn lookupNew(n: usize, seq: bool, byHandle: bool, m: &mut Meas) u64 {
+fn lookupNew(n: usize, seq: bool, byHandle: bool, m: &uni Meas) u64 {
   var f = fixNew(n, seq);
   var sink = 0u64;
   var warm = 0usize;
@@ -506,7 +506,7 @@ fn lookupNew(n: usize, seq: bool, byHandle: bool, m: &mut Meas) u64 {
 }
 
 // remove one entry and add another, n entries held, 1024 pairs a pass
-fn addRemoveNew(n: usize, m: &mut Meas) u64 {
+fn addRemoveNew(n: usize, m: &uni Meas) u64 {
   var f = fixNew(n, true);
   m.begin(1024u64);
   var ops = 0u64;
@@ -531,7 +531,7 @@ fn addRemoveNew(n: usize, m: &mut Meas) u64 {
 }
 
 // the walk of 1M cells with 1 / keep of them live, per live entry
-fn walkNew(keepMod: usize, removeMultiples: bool, m: &mut Meas) u64 {
+fn walkNew(keepMod: usize, removeMultiples: bool, m: &uni Meas) u64 {
   let n = 1048576usize;
   var f = fixNew(n, true);
   var i = 0usize;
@@ -560,7 +560,7 @@ fn walkNew(keepMod: usize, removeMultiples: bool, m: &mut Meas) u64 {
 }
 
 // 2561 entries (five slabs and one): remove the last, add one, again
-fn thrashNew(m: &mut Meas) u64 {
+fn thrashNew(m: &uni Meas) u64 {
   var f = fixNew(2561usize, true);
   var last = *(f.hs + 2560usize);
   m.begin(1024u64);
@@ -592,7 +592,7 @@ fn unloadNew(scattered: bool) usize {
   var rng = Rng(88172645463325252u64);
   i = 0usize;
   while i < 100000usize {
-    let keep = if scattered { next(&mut rng) % 10u64 == 0u64 } else { (i / 1000usize) % 10usize == 0usize };
+    let keep = if scattered { next(&uni rng) % 10u64 == 0u64 } else { (i / 1000usize) % 10usize == 0usize };
     if !keep { t.remove(*(hs + i)); }
     i = i + 1usize;
   }
@@ -607,7 +607,7 @@ struct Row2 {
 }
 
 // case: 0 at seq, 1 at rand, 2 get seq, 3 get rand, 4 add+remove, 5 walk, 6 thrash
-fn runOne(kind: u32, c: u32, n: usize, keepMod: usize, rem: bool, m: &mut Meas) {
+fn runOne(kind: u32, c: u32, n: usize, keepMod: usize, rem: bool, m: &uni Meas) {
   if kind == 0u32 {
     if c <= 3u32 { lookupOld(n, c % 2u32 == 0u32, c >= 2u32, m); }
     else if c == 4u32 { addRemoveOld(n, m); }
@@ -630,7 +630,7 @@ fn abba(label: &str, c: u32, n: usize, keepMod: usize, rem: bool) {
   var k = 0usize;
   while k < 4usize {
     let kind = order[k];
-    runOne(kind, c, n, keepMod, rem, &mut m);
+    runOne(kind, c, n, keepMod, rem, &uni m);
     print <- label, " N=", n, " | ", name(kind), " | best ", r2(m.best), " ns | mean ", r2(m.ns), " ns | cpu ", r0(m.cpu), "%\n";
     k = k + 1usize;
   }

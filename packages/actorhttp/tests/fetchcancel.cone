@@ -67,9 +67,9 @@ actor Backend {
   pub async fn open(self, ports: Sender[u16]) {
     let r = await aio.listen(SocketAddr.localhost(0u16));
     var res = r;
-    match &mut res {
-      case var &mut Ok(ok) {ls <-> *ok;}
-      case let &mut Err(e) {printStr("listen failed\n"); libc.exit(1i32);}
+    match &uni res {
+      case var &uni Ok(ok) {ls <-> *ok;}
+      case let &uni Err(e) {printStr("listen failed\n"); libc.exit(1i32);}
     }
     var p = 0u16;
     match await ls.localAddr() {
@@ -186,7 +186,7 @@ actor Fetcher {
   }
 }
 
-fn takeS(rx: &mut Receiver[String]) String {rx.recvTimeout(Duration.fromSeconds(20i64)) || String.from("(timeout)")}
+fn takeS(rx: &uni Receiver[String]) String {rx.recvTimeout(Duration.fromSeconds(20i64)) || String.from("(timeout)")}
 
 fn gone() bool {
   let limit = Instant.now() + Duration.fromSeconds(10i64);
@@ -226,7 +226,7 @@ fn main() i32 {
   thread.sleep(Duration.fromMillis(300i64));
   expectUInt(accepts.load(), 1u64, "the fetch is on a connection, its head awaited");
   g1.cancel();
-  expectStr(takeS(&mut orx).view(), "err cancelled", "cancelled while its head is awaited: answered Cancelled");
+  expectStr(takeS(&uni orx).view(), "err cancelled", "cancelled while its head is awaited: answered Cancelled");
   expect(endedReaches(1u64), "...and the connection that carried it is closed");
   f1.dropClient();
   expect(gone(), "...no client actor or connection actor is left");
@@ -238,7 +238,7 @@ fn main() i32 {
   thread.sleep(Duration.fromMillis(300i64));
   expectUInt(accepts.load(), 2u64, "the second fetch is on a connection, part of its body in");
   g2.cancel();
-  expectStr(takeS(&mut orx).view(), "err cancelled", "cancelled during the body: answered Cancelled");
+  expectStr(takeS(&uni orx).view(), "err cancelled", "cancelled during the body: answered Cancelled");
   expect(endedReaches(2u64), "...and its connection is closed");
   f2.dropClient();
   expect(gone(), "...no client actor or connection actor is left");
@@ -255,10 +255,10 @@ fn main() i32 {
   thread.sleep(Duration.fromMillis(300i64));
   expectUInt(accepts.load(), 3u64, "the second waits for a connection");
   g3.cancel();
-  expectStr(takeS(&mut orx).view(), "err cancelled", "cancelled while it waits for a connection: answered Cancelled");
+  expectStr(takeS(&uni orx).view(), "err cancelled", "cancelled while it waits for a connection: answered Cancelled");
   expectUInt(ended.load(), 2u64, "...and the held connection is left alone");
   mode.store(3u64);
-  expectStr(takeS(&mut orx).view(), "ok 200 2", "...so its fetch is answered when released");
+  expectStr(takeS(&uni orx).view(), "ok 200 2", "...so its fetch is answered when released");
   f3.dropClient();
   expect(gone(), "...no client actor or connection actor is left");
 
@@ -267,10 +267,10 @@ fn main() i32 {
   let g4 = CancelGroup.make();
   g4.cancel();
   f4.getIn(url(port, "/ok"), g4, otx.clone());
-  expectStr(takeS(&mut orx).view(), "err cancelled", "a group cancelled before the fetch: answered Cancelled");
+  expectStr(takeS(&uni orx).view(), "err cancelled", "a group cancelled before the fetch: answered Cancelled");
   let g5 = CancelGroup.make();
   f4.getIn(url(port, "/ok"), g5, otx.clone());
-  expectStr(takeS(&mut orx).view(), "ok 200 2", "a fetch finished before its group is cancelled: answered ok");
+  expectStr(takeS(&uni orx).view(), "ok 200 2", "a fetch finished before its group is cancelled: answered ok");
   g5.cancel();
   f4.dropClient();
   expect(gone(), "...the group, cancelled later, holds no client actor");

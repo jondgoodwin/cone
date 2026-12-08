@@ -26,15 +26,15 @@ fn config() NetConfig {
 fn at(ns: i64) Instant {Instant.fromNanos(ns)}
 
 // A value waits, poll at 'ns', and the number of packets that came out
-fn sendAt(c: &mut ConnectionCore, ns: i64) usize {
+fn sendAt(c: &uni ConnectionCore, ns: i64) usize {
   _ = c.sendLatest(1u16, fz("v"));
   pollAt(c, ns)
 }
 
-fn pollAt(c: &mut ConnectionCore, ns: i64) usize {
+fn pollAt(c: &uni ConnectionCore, ns: i64) usize {
   var out = Packets();
   var ev = List[CoreEvent]();
-  c.poll(at(ns), &mut out, &mut ev);
+  c.poll(at(ns), &uni out, &uni ev);
   var n = 0usize;
   each p in out.drain() {
     n = n + 1usize;
@@ -48,24 +48,24 @@ fn full() {
   var c = ConnectionCore.make(config(), 0x1122u64, at(0i64));
   expect(c.sendLatest(1u16, fz("v")), "queued 1");
   expect(c.nextDeadline().nanos() <= 0i64, "first: a token is there, no wait");
-  expect(pollAt(&mut c, 0i64) == 1usize, "first goes at once");
+  expect(pollAt(&uni c, 0i64) == 1usize, "first goes at once");
   expect(c.sendLatest(1u16, fz("v")), "queued 2");
   expect(c.nextDeadline().nanos() <= 0i64, "second: a token is still there, no wait");
-  expect(pollAt(&mut c, 0i64) == 1usize, "second goes at once");
+  expect(pollAt(&uni c, 0i64) == 1usize, "second goes at once");
   expect(c.sendLatest(1u16, fz("v")), "queued 3");
   expect(c.nextDeadline().nanos() == interval, "third waits for the next token, one interval on");
-  expect(pollAt(&mut c, 0i64) == 0usize, "third does not go at once");
-  expect(pollAt(&mut c, interval - 1i64) == 0usize, "nor a nanosecond before the token");
-  expect(pollAt(&mut c, interval) == 1usize, "it goes when the token comes back");
+  expect(pollAt(&uni c, 0i64) == 0usize, "third does not go at once");
+  expect(pollAt(&uni c, interval - 1i64) == 0usize, "nor a nanosecond before the token");
+  expect(pollAt(&uni c, interval) == 1usize, "it goes when the token comes back");
 }
 
 // After a long idle the bucket is full again, but only 2 deep: no catch-up
 fn idleRefill() {
   var c = ConnectionCore.make(config(), 0x1122u64, at(0i64));
   var t = 10000i64 * msNs;
-  expect(sendAt(&mut c, t) == 1usize, "after the idle: first");
-  expect(sendAt(&mut c, t) == 1usize, "second");
-  expect(sendAt(&mut c, t) == 0usize, "third waits");
+  expect(sendAt(&uni c, t) == 1usize, "after the idle: first");
+  expect(sendAt(&uni c, t) == 1usize, "second");
+  expect(sendAt(&uni c, t) == 0usize, "third waits");
   expect(c.nextDeadline().nanos() == t + interval, "for one interval");
 }
 
@@ -87,7 +87,7 @@ fn earlyUpdates() {
     } else {
       waited = true;
     }
-    _ = pollAt(&mut c, t);
+    _ = pollAt(&uni c, t);
     t = t + 33i64 * msNs;
     k = k + 1usize;
   }
@@ -112,7 +112,7 @@ fn bound(gapMsMax: i64, rounds: usize) {
       let d = c.nextDeadline().nanos();
       if d > next {break;}
       if d > cur {cur = d;}
-      if pollAt(&mut c, cur) == 0usize {break;}
+      if pollAt(&uni c, cur) == 0usize {break;}
       times.push(cur);
     }
     cur = next;

@@ -19,12 +19,12 @@ fn fz(b: &Array[u8]) Bytes {copyPacket(b).freeze()}
 
 fn text(s: &str) List[u8] {
   var d = List[u8]();
-  putBytes(&mut d, s);
+  putBytes(&uni d, s);
   d
 }
 
 // Values b has heard, as "stream:text"
-fn absorb(evs: &mut List[CoreEvent], vals: &mut List[String]) {
+fn absorb(evs: &uni List[CoreEvent], vals: &uni List[String]) {
   each e in evs.drain() {
     match e {
       case let Latest(l) {
@@ -39,25 +39,25 @@ fn absorb(evs: &mut List[CoreEvent], vals: &mut List[String]) {
   }
 }
 
-fn go(p: &mut SimPair, clock: &mut Clock, ms: i64, vals: &mut List[String]) {
+fn go(p: &uni SimPair, clock: &uni Clock, ms: i64, vals: &uni List[String]) {
   var i = 0i64;
   while i < ms {
     clock.advance(Duration.fromMillis(1i64));
     p.step(clock.now());
-    absorb(&mut p.eventsB, vals);
+    absorb(&uni p.eventsB, vals);
     p.eventsA.clear();
     i = i + 1i64;
   }
 }
 
 // Step until a has built a packet, then stop at that instant
-fn sentOne(p: &mut SimPair, clock: &mut Clock, vals: &mut List[String]) {
+fn sentOne(p: &uni SimPair, clock: &uni Clock, vals: &uni List[String]) {
   let before = p.a.stats().packetsSent;
   var i = 0i64;
   while i < 300i64 && p.a.stats().packetsSent == before {
     clock.advance(Duration.fromMillis(1i64));
     p.step(clock.now());
-    absorb(&mut p.eventsB, vals);
+    absorb(&uni p.eventsB, vals);
     p.eventsA.clear();
     i = i + 1i64;
   }
@@ -76,7 +76,7 @@ fn main() i32 {
   var n = 1u32;
   while n <= 5u32 {
     wx.put(text("x").view());
-    go(&mut p, &mut clock, 40i64, &mut vals);
+    go(&uni p, &uni clock, 40i64, &uni vals);
     n = n + 1u32;
   }
   expectUInt(u64.from(vals.len()), 5u64, "five values of x sent, x at version 5");
@@ -88,7 +88,7 @@ fn main() i32 {
   wy, ry = latestCell(64usize);
   wy.put(text("y1").view());
   expect(p.a.bindLatest(4u16, ry, 1u32), "rebound to cell y");
-  go(&mut p, &mut clock, 100i64, &mut vals);
+  go(&uni p, &uni clock, 100i64, &uni vals);
   expectUInt(u64.from(vals.len()), 6u64, "y's first value is sent");
   expectStr(vals[5usize].view(), "4:y1", "it is y's value, on the same stream");
   expectUInt(p.b.stats().latestStale, 0u64, "and the receiver took it as newer: the stream's sequence went on");
@@ -97,22 +97,22 @@ fn main() i32 {
   // x is let go: its later values are never sent
   wx.put(text("x6").view());
   wx.put(text("x7").view());
-  go(&mut p, &mut clock, 200i64, &mut vals);
+  go(&uni p, &uni clock, 200i64, &uni vals);
   expectUInt(u64.from(vals.len()), 6u64, "a put in the old cell sends nothing");
   wy.put(text("y2").view());
-  go(&mut p, &mut clock, 100i64, &mut vals);
+  go(&uni p, &uni clock, 100i64, &uni vals);
   expectStr(vals[6usize].view(), "4:y2", "y goes on");
 
   // Unbind: the stream is sendLatest's again, y's puts are not sent
   p.a.unbindLatest(4u16);
   wy.put(text("y3").view());
-  go(&mut p, &mut clock, 200i64, &mut vals);
+  go(&uni p, &uni clock, 200i64, &uni vals);
   expectUInt(u64.from(vals.len()), 7u64, "after unbindLatest a put in y sends nothing");
   p.a.sendLatest(4u16, fz("plain"));
-  go(&mut p, &mut clock, 100i64, &mut vals);
+  go(&uni p, &uni clock, 100i64, &uni vals);
   expectStr(vals[7usize].view(), "4:plain", "sendLatest sends on the stream");
   expectUInt(p.b.stats().latestStale, 0u64, "in sequence");
-  go(&mut p, &mut clock, 200i64, &mut vals);
+  go(&uni p, &uni clock, 200i64, &uni vals);
   expectUInt(u64.from(vals.len()), 8u64, "and the let-go cell does not come back after it");
 
   // The same stream bound again right after the unbind (before anything else
@@ -125,21 +125,21 @@ fn main() i32 {
   wv, rv = latestCell(64usize);
   expect(p.a.bindLatest(4u16, rv, 1u32), "bound again to v after the unbind");
   wv.put(text("v1").view());
-  go(&mut p, &mut clock, 150i64, &mut vals);
+  go(&uni p, &uni clock, 150i64, &uni vals);
   expectUInt(u64.from(vals.len()), 9u64, "a value put in the rebound cell is sent once");
   expectStr(vals[8usize].view(), "4:v1", "it is v's value, not y's");
   wy.put(text("y4").view());
   wv.put(text("v2").view());
-  go(&mut p, &mut clock, 150i64, &mut vals);
+  go(&uni p, &uni clock, 150i64, &uni vals);
   expectUInt(u64.from(vals.len()), 10u64, "and y, let go, sends nothing after the rebind");
   expectStr(vals[9usize].view(), "4:v2", "v goes on");
   expectUInt(p.b.stats().latestStale, 0u64, "in sequence across unbind and rebind");
   expect(p.a.unbindLatest(4u16), "and v is unbound again");
-  go(&mut p, &mut clock, 100i64, &mut vals);
+  go(&uni p, &uni clock, 100i64, &uni vals);
 
   // Idle again: nothing is waiting, so the connection asks to be called when a
   // keep-alive is due (100 ms), not at every send slot (33 ms)
-  sentOne(&mut p, &mut clock, &mut vals);
+  sentOne(&uni p, &uni clock, &uni vals);
   let asked = p.a.nextDeadline().nanos() - clock.now().nanos();
   expect(asked >= 90000000i64, "an unbound connection is idle: its next deadline is a keep-alive's, not a send slot's");
   expect(!p.a.unbindLatest(4u16), "unbinding a stream not bound says so");
@@ -149,7 +149,7 @@ fn main() i32 {
   var rz: LatestReader;
   wz, rz = latestCell(64usize);
   expect(p.a.bindLatest(4u16, rz, 1u32), "bound to z");
-  sentOne(&mut p, &mut clock, &mut vals);
+  sentOne(&uni p, &uni clock, &uni vals);
   let slot = p.a.nextDeadline().nanos() - clock.now().nanos();
   expect(slot > 0i64 && slot <= 34000000i64, "a bound cell asks for the next send slot, a future one");
   done()
