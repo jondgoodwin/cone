@@ -143,19 +143,19 @@ fn makeClient(trusting: bool) Client {
   Client(Driver.make(cfg), Loop.mustMake(), ConnId.none(), false, false, 0u16, false, false, false)
 }
 
-fn dialClient(c: &mut Client, port: u16) {
-  match c.drv.connect(&mut c.lp, SocketAddr.localhost(port), "localhost", 1u64) {
+fn dialClient(c: &uni Client, port: u16) {
+  match c.drv.connect(&uni c.lp, SocketAddr.localhost(port), "localhost", 1u64) {
     case let Ok(id) {c.conn = id;}
     case let Err(f) {panic("the client could not begin a connection");}
   }
 }
 
 // Turn the client until 'done' says so (1: connected, 2: answered, 3: ended) or ms pass
-fn runClient(c: &mut Client, mode: u32, ms: i64) {
+fn runClient(c: &uni Client, mode: u32, ms: i64) {
   let until = Instant.now() + Duration.fromMillis(ms);
   while Instant.now() < until {
     var cev = List[Event]();
-    c.drv.pump(&mut c.lp, &mut cev);
+    c.drv.pump(&uni c.lp, &uni cev);
     var k = 0usize;
     while k < cev.len() {
       let kind = cev[k].kind;
@@ -167,7 +167,7 @@ fn runClient(c: &mut Client, mode: u32, ms: i64) {
     }
     if c.connected && !c.asked {
       c.asked = true;
-      c.drv.request(&mut c.lp, c.conn, RequestHead.get("/", "localhost"), BodyLength(), 7u64);
+      c.drv.request(&uni c.lp, c.conn, RequestHead.get("/", "localhost"), BodyLength(), 7u64);
     }
     if mode == 1u32 && c.connected {return;}
     if mode == 2u32 && (c.status != 0u16 || c.reset) {return;}
@@ -176,22 +176,22 @@ fn runClient(c: &mut Client, mode: u32, ms: i64) {
     let a = c.drv.wakeAt();
     if a < limit {limit = a;}
     var comps = List[Completion]();
-    c.lp.poll(limit, &mut comps);
+    c.lp.poll(limit, &uni comps);
     k = 0usize;
     while k < comps.len() {
-      let taken = c.drv.complete(&mut c.lp, &mut comps[k]);
+      let taken = c.drv.complete(&uni c.lp, &uni comps[k]);
       k = k + 1usize;
     }
   }
 }
 
-fn closeClient(c: &mut Client) {
+fn closeClient(c: &uni Client) {
   // a graceful close, so the server's connection ends now and not at its idle timeout
   if c.connected && !c.closed {
-    c.drv.close(&mut c.lp, c.conn);
+    c.drv.close(&uni c.lp, c.conn);
     runClient(c, 3u32, 3000i64);
   }
-  c.drv.abortAll(&mut c.lp);
+  c.drv.abortAll(&uni c.lp);
   runClient(c, 0u32, 100i64);
 }
 
@@ -286,13 +286,13 @@ fn main() i32 {
   expect(seen > 0u64, "the endpoint counts a refused receive buffer and runs on");
   held.advance(held.len());
   // room is back: a real client is let in and answered
-  dialClient(&mut c, ep.port);
-  runClient(&mut c, 1u32, 10000i64);
+  dialClient(&uni c, ep.port);
+  runClient(&uni c, 1u32, 10000i64);
   expect(c.connected, "the client's handshake completes once room returns: the endpoint receives again");
-  runClient(&mut c, 2u32, 8000i64);
+  runClient(&uni c, 2u32, 8000i64);
   expectUInt(u64.from(c.status), 503u64, "and its request is answered");
   expect(snap(&ep.endpoint).stats.recvRefused >= seen, "the count only grows");
-  closeClient(&mut c);
+  closeClient(&uni c);
   ep.endpoint.shutdown();
   printStr("h3endpointrefused: done\n");
   0i32

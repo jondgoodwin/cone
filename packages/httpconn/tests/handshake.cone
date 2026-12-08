@@ -69,7 +69,7 @@ struct Seen {
 
 fn seen() Seen {Seen(false, false, false, Stage.Closed, ErrorKind.Closed, String(), Instant(), false, false)}
 
-fn note(s: &mut Seen, e: &mut Event) {
+fn note(s: &uni Seen, e: &uni Event) {
   if e.kind == EventKind.Connected || e.kind == EventKind.Accepted {s.opened = true;}
   if e.kind == EventKind.Closed {
     s.closed = true;
@@ -103,25 +103,26 @@ fn main() i32 {
   {
     var drv = Driver.make(Config.make());
     var l = ListenerId.none();
-    match drv.listen(&mut lp, SocketAddr.localhost(0u16), Sink.Here(10u64)) {
+    match drv.listen(&uni lp, SocketAddr.localhost(0u16), Sink.Here(10u64)) {
       case let Ok(r) {l = r;}
       case let Err(e) {}
     }
-    let conn = drv.connect(&mut lp, "127.0.0.1", port(&drv, &lp, l), Sink.Here(11u64));
+    let to = port(&drv, &lp, l);
+    let conn = drv.connect(&uni lp, "127.0.0.1", to, Sink.Here(11u64));
     var client = seen();
     var server = seen();
     var serverConn = ConnId.none();
     var events = List[Event]();
     let giveUp = Instant.now() + Duration.fromSeconds(5i64);
     while !(client.opened && server.opened) && Instant.now() < giveUp {
-      drv.poll(&mut lp, giveUp, &uni events);
+      drv.poll(&uni lp, giveUp, &uni events);
       var k = 0usize;
       while k < events.len() {
-        let e = &mut events[k];
-        if e.token == 11u64 {note(&mut client, e);}
+        let e = &uni events.viewUni()[k];
+        if e.token == 11u64 {note(&uni client, e);}
         else {
           if e.kind == EventKind.Accepted {serverConn = e.conn;}
-          note(&mut server, e);
+          note(&uni server, e);
         }
         k = k + 1usize;
       }
@@ -145,8 +146,8 @@ fn main() i32 {
       }
       case let Err(x) {expect(false, "the server's keepalive read back");}
     }
-    drv.abortAll(&mut lp);
-    drv.poll(&mut lp, Instant.now() + Duration.fromMillis(20i64), &uni events);
+    drv.abortAll(&uni lp);
+    drv.poll(&uni lp, Instant.now() + Duration.fromMillis(20i64), &uni events);
   }
 
   // ---- handshakeTimeout, a client's: its layer never opens
@@ -155,13 +156,14 @@ fn main() i32 {
     cfg.handshakeTimeout = Duration.fromMillis(200i64);
     var drv = Driver.make(cfg);
     var l = ListenerId.none();
-    match drv.listen(&mut lp, SocketAddr.localhost(0u16), Sink.Here(20u64)) {
+    match drv.listen(&uni lp, SocketAddr.localhost(0u16), Sink.Here(20u64)) {
       case let Ok(r) {l = r;}
       case let Err(e) {}
     }
     let started = Instant.now();
-    let conn = drv.connectWith(&mut lp, "127.0.0.1", port(&drv, &lp, l), Uni[Stall](Stall(0u64)), Sink.Here(21u64));
-    drv.request(&mut lp, conn, RequestHead.get("/", "127.0.0.1"), BodyLength(), Sink.Here(22u64));
+    let to = port(&drv, &lp, l);
+    let conn = drv.connectWith(&uni lp, "127.0.0.1", to, Uni[Stall](Stall(0u64)), Sink.Here(21u64));
+    drv.request(&uni lp, conn, RequestHead.get("/", "127.0.0.1"), BodyLength(), Sink.Here(22u64));
     var client = seen();
     var finals = 0u32;
     var reqStage: Stage = Stage.Closed;
@@ -170,11 +172,11 @@ fn main() i32 {
     var events = List[Event]();
     let giveUp = Instant.now() + Duration.fromSeconds(5i64);
     while !(client.closed && finals > 0u32) && Instant.now() < giveUp {
-      drv.poll(&mut lp, giveUp, &uni events);
+      drv.poll(&uni lp, giveUp, &uni events);
       var k = 0usize;
       while k < events.len() {
-        let e = &mut events[k];
-        if e.token == 21u64 {note(&mut client, e);}
+        let e = &uni events.viewUni()[k];
+        if e.token == 21u64 {note(&uni client, e);}
         else if e.token == 22u64 && e.isTerminal() {
           finals = finals + 1u32;
           if e.kind == EventKind.Failed {
@@ -198,8 +200,8 @@ fn main() i32 {
     // The handshake carries no request byte: neither the connection's failure nor the request's says a byte was sent
     expect(client.unsent && client.noResponse, "...the connection's failure: unsent, no response");
     expect(reqUnsent && reqNoResponse, "...the request's: unsent, no response");
-    drv.abortAll(&mut lp);
-    drv.poll(&mut lp, Instant.now() + Duration.fromMillis(20i64), &uni events);
+    drv.abortAll(&uni lp);
+    drv.poll(&uni lp, Instant.now() + Duration.fromMillis(20i64), &uni events);
   }
 
   // ---- handshakeTimeout, a server's: its layer never opens
@@ -208,21 +210,22 @@ fn main() i32 {
     cfg.handshakeTimeout = Duration.fromMillis(200i64);
     var drv = Driver.make(cfg);
     var l = ListenerId.none();
-    match drv.listenWith(&mut lp, SocketAddr.localhost(0u16), Uni[StallMaker](StallMaker(0u64)), Sink.Here(30u64)) {
+    match drv.listenWith(&uni lp, SocketAddr.localhost(0u16), Uni[StallMaker](StallMaker(0u64)), Sink.Here(30u64)) {
       case let Ok(r) {l = r;}
       case let Err(e) {}
     }
     let started = Instant.now();
-    drv.connect(&mut lp, "127.0.0.1", port(&drv, &lp, l), Sink.Here(31u64));
+    let to = port(&drv, &lp, l);
+    drv.connect(&uni lp, "127.0.0.1", to, Sink.Here(31u64));
     var server = seen();
     var events = List[Event]();
     let giveUp = Instant.now() + Duration.fromSeconds(5i64);
     while !server.closed && Instant.now() < giveUp {
-      drv.poll(&mut lp, giveUp, &uni events);
+      drv.poll(&uni lp, giveUp, &uni events);
       var k = 0usize;
       while k < events.len() {
-        let e = &mut events[k];
-        if e.token == 30u64 {note(&mut server, e);}
+        let e = &uni events.viewUni()[k];
+        if e.token == 30u64 {note(&uni server, e);}
         k = k + 1usize;
       }
       events.clear();
@@ -232,19 +235,20 @@ fn main() i32 {
       "...then closed at Stage.Tls, timed out");
     let took = server.at - started;
     expect(took >= Duration.fromMillis(200i64) && took < Duration.fromSeconds(3i64), "...at its deadline, not the idle timeout's");
-    drv.abortAll(&mut lp);
-    drv.poll(&mut lp, Instant.now() + Duration.fromMillis(20i64), &uni events);
+    drv.abortAll(&uni lp);
+    drv.poll(&uni lp, Instant.now() + Duration.fromMillis(20i64), &uni events);
   }
   // ---- a peer that closes the connection in the middle of the handshake: the request was never sent
   {
     var drv = Driver.make(Config.make());
     var l = ListenerId.none();
-    match drv.listen(&mut lp, SocketAddr.localhost(0u16), Sink.Here(40u64)) {
+    match drv.listen(&uni lp, SocketAddr.localhost(0u16), Sink.Here(40u64)) {
       case let Ok(r) {l = r;}
       case let Err(e) {}
     }
-    let conn = drv.connectWith(&mut lp, "127.0.0.1", port(&drv, &lp, l), Uni[Stall](Stall(0u64)), Sink.Here(41u64));
-    drv.request(&mut lp, conn, RequestHead.get("/", "127.0.0.1"), BodyLength(), Sink.Here(42u64));
+    let to = port(&drv, &lp, l);
+    let conn = drv.connectWith(&uni lp, "127.0.0.1", to, Uni[Stall](Stall(0u64)), Sink.Here(41u64));
+    drv.request(&uni lp, conn, RequestHead.get("/", "127.0.0.1"), BodyLength(), Sink.Here(42u64));
     var client = seen();
     var finals = 0u32;
     var reqUnsent = false;
@@ -253,11 +257,11 @@ fn main() i32 {
     var events = List[Event]();
     let giveUp = Instant.now() + Duration.fromSeconds(5i64);
     while !(client.closed && finals > 0u32) && Instant.now() < giveUp {
-      drv.poll(&mut lp, giveUp, &uni events);
+      drv.poll(&uni lp, giveUp, &uni events);
       var k = 0usize;
       while k < events.len() {
-        let e = &mut events[k];
-        if e.token == 41u64 {note(&mut client, e);}
+        let e = &uni events.viewUni()[k];
+        if e.token == 41u64 {note(&uni client, e);}
         else if e.token == 42u64 && e.isTerminal() {
           finals = finals + 1u32;
           if e.kind == EventKind.Failed {
@@ -267,7 +271,7 @@ fn main() i32 {
         }
         else if e.token == 40u64 && e.kind == EventKind.Accepted && !aborted {
           aborted = true;
-          drv.abort(&mut lp, e.conn);
+          drv.abort(&uni lp, e.conn);
         }
         k = k + 1usize;
       }
@@ -276,8 +280,8 @@ fn main() i32 {
     expect(aborted && client.closed && !client.clean, "a peer that closes mid-handshake: the client's connection fails");
     expect(client.unsent && client.noResponse, "...its failure: unsent, no response");
     expect(finals == 1u32 && reqUnsent && reqNoResponse, "...its request: one answer, unsent, no response");
-    drv.abortAll(&mut lp);
-    drv.poll(&mut lp, Instant.now() + Duration.fromMillis(20i64), &uni events);
+    drv.abortAll(&uni lp);
+    drv.poll(&uni lp, Instant.now() + Duration.fromMillis(20i64), &uni events);
   }
   expectUInt(stats().lent, 0u64, "every buffer back in the pool");
   done()

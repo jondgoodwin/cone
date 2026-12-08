@@ -41,14 +41,14 @@ const tokReq = 0x30000000u64;         // a request's: + its connection's number
 fn raiseFileLimit() {
   #if #os != .windows {
     var l = RLimit(0u64, 0u64);
-    if getLimit(limitFiles, &mut l as *RLimit) == 0i32 && l.soft < l.hard {
+    if getLimit(limitFiles, &uni l as *RLimit) == 0i32 && l.soft < l.hard {
       l.soft = l.hard;
-      setLimit(limitFiles, &mut l as *RLimit);
+      setLimit(limitFiles, &uni l as *RLimit);
     }
   }
 }
 
-fn answer(drv: &mut Driver, req: ReqId) {
+fn answer(drv: &uni Driver, req: ReqId) {
   drv.respond(req, ResponseHead.make(200u16), BodyLength.sized(64u64));
   var b = IoBuf(64usize);
   b.setLen(64usize);
@@ -61,7 +61,7 @@ fn main() i32 {
   var lp = Loop.mustMake();
   var drv = Driver.make(Config.make());
   var port = 0u16;
-  match drv.listen(&mut lp, SocketAddr.localhost(0u16), Sink.Here(tokServer)) {
+  match drv.listen(&uni lp, SocketAddr.localhost(0u16), Sink.Here(tokServer)) {
     case let Ok(r) {
       match drv.localAddr(&lp, r) {
         case let Ok(a) {port = a.port();}
@@ -87,7 +87,7 @@ fn main() i32 {
     // The connections, 64 at a time beyond those settled
     if u64.from(cs.len()) < conns && u64.from(cs.len()) < connected + connectFails + 64u64 {
       let k = u64.from(cs.len());
-      cs.push(drv.connect(&mut lp, "127.0.0.1", port, Sink.Here(tokConn + k)));
+      cs.push(drv.connect(&uni lp, "127.0.0.1", port, Sink.Here(tokConn + k)));
       continue;
     }
     // One GET on each, once all are connected
@@ -95,15 +95,15 @@ fn main() i32 {
       requested = true;
       var k = 0usize;
       while k < cs.len() {
-        drv.request(&mut lp, *cs[k], RequestHead.get("/x", "127.0.0.1"), BodyLength(),
+        drv.request(&uni lp, *cs[k], RequestHead.get("/x", "127.0.0.1"), BodyLength(),
           Sink.Here(tokReq + u64.from(k)));
         k = k + 1usize;
       }
     }
-    drv.poll(&mut lp, giveUp, &uni events);
+    drv.poll(&uni lp, giveUp, &uni events);
     var j = 0usize;
     while j < events.len() {
-      let e = &mut events[j];
+      let e = &uni events[j];
       j = j + 1usize;
       if e.token == tokServer {
         if e.kind == EventKind.Request {held.push(e.req);}
@@ -127,7 +127,7 @@ fn main() i32 {
       heldAtOnce = u64.from(held.len());
       var k = 0usize;
       while k < held.len() {
-        answer(&mut drv, *held[k]);
+        answer(&uni drv, *held[k]);
         k = k + 1usize;
       }
     }
@@ -140,12 +140,12 @@ fn main() i32 {
 
   var k = 0usize;
   while k < cs.len() {
-    drv.close(&mut lp, *cs[k]);
+    drv.close(&uni lp, *cs[k]);
     k = k + 1usize;
   }
   let until = Instant.now() + Duration.fromSeconds(10i64);
   while drv.live() > 0u32 && Instant.now() < until {
-    drv.poll(&mut lp, until, &uni events);
+    drv.poll(&uni lp, until, &uni events);
     events.clear();
   }
   done()

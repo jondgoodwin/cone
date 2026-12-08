@@ -74,7 +74,7 @@ fn make(h2: bool, now: Instant) (ServerConn, tls.Stream) {
 }
 
 // Both directions until neither has bytes. The client's HTTP/2 core, when it has one, speaks through its session
-fn pump(cl: &mut tls.Stream, c2: &mut http2.Connection, useH2: bool, srv: &mut ServerConn, now: Instant) usize {
+fn pump(cl: &uni tls.Stream, c2: &uni http2.Connection, useH2: bool, srv: &uni ServerConn, now: Instant) usize {
   var all = 0usize;
   var round = 0u32;
   while round < 20u32 {
@@ -96,7 +96,7 @@ fn pump(cl: &mut tls.Stream, c2: &mut http2.Connection, useH2: bool, srv: &mut S
     }
     srv.fill(now);
     var out = Chain.make(unbounded);
-    let n = srv.takeWire(&mut out);
+    let n = srv.takeWire(&uni out);
     while true {
       match out.popFront() {
         case let Some(b) {cl.wireIn(b, now);}
@@ -127,7 +127,7 @@ fn http1(now: Instant) {
   expect(!srv.isOpen(), "not open before the handshake");
   expectUInt(u64.from(srv.readRoom() > 0usize), 1u64, "reads from the first byte: the handshake");
   cl.plainIn(piece("GET /tls HTTP/1.1\r\nHost: localhost\r\n\r\n"));
-  pump(&mut cl, &mut none, false, &mut srv, now);
+  pump(&uni cl, &uni none, false, &uni srv, now);
   expect(srv.isOpen(), "open once the handshake is done");
   expect(!srv.isHttp2(), "ALPN: HTTP/1.1");
   match srv.next(now) {
@@ -140,7 +140,7 @@ fn http1(now: Instant) {
   srv.respond(0u32, BodyLength.sized(5u64));
   srv.sendData(0u32, piece("hello"));
   srv.finish(0u32);
-  pump(&mut cl, &mut none, false, &mut srv, now);
+  pump(&uni cl, &uni none, false, &uni srv, now);
   var got = String();
   while true {
     let p = cl.plainOut();
@@ -157,7 +157,7 @@ fn http1(now: Instant) {
   }
   srv.shutdown();
   expect(!srv.done(now), "not over: the close_notify is still to be written");
-  pump(&mut cl, &mut none, false, &mut srv, now);
+  pump(&uni cl, &uni none, false, &uni srv, now);
   match srv.next(now) {
     case is Closed {}
     else {expect(false, "the protocol is over");}
@@ -173,7 +173,7 @@ fn http2case(now: Instant) {
   var h = RequestHead.make("GET", "/h2", "localhost");
   h.scheme = String.from("https");
   let s = c2.sendRequest(h, BodyLength());
-  pump(&mut cl, &mut c2, true, &mut srv, now);
+  pump(&uni cl, &uni c2, true, &uni srv, now);
   expect(srv.isHttp2(), "ALPN: h2");
   var stream = 0u32;
   match srv.next(now) {
@@ -187,7 +187,7 @@ fn http2case(now: Instant) {
   srv.respond(stream, BodyLength.sized(2u64));
   srv.sendData(stream, piece("h2"));
   srv.finish(stream);
-  pump(&mut cl, &mut c2, true, &mut srv, now);
+  pump(&uni cl, &uni c2, true, &uni srv, now);
   var body = String();
   var going = true;
   while going {

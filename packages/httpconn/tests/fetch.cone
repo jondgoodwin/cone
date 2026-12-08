@@ -49,7 +49,7 @@ struct Server {
 }
 
 // The server's answer to a request, once read whole
-fn answer(drv: &mut Driver, req: ReqId, target: &Array[u8], method: Method, echo: &Array[u8]) {
+fn answer(drv: &uni Driver, req: ReqId, target: &Array[u8], method: Method, echo: &Array[u8]) {
   if target == "/hello" {
     drv.respond(req, ResponseHead.make(200u16), BodyLength.sized(u64.from(helloBody().len)));
     if method != Method.Head {
@@ -89,7 +89,7 @@ fn main() i32 {
   var drv = Driver.make(Config.make());
   var port = 0u16;
   var listener = ListenerId.none();
-  match drv.listen(&mut lp, SocketAddr.localhost(0u16), Sink.Here(tokServer)) {
+  match drv.listen(&uni lp, SocketAddr.localhost(0u16), Sink.Here(tokServer)) {
     case let Ok(r) {listener = r;}
     case let Err(e) {}
   }
@@ -98,7 +98,7 @@ fn main() i32 {
     case let Err(e) {}
   }
   require(port != 0u16, "the server listens");
-  let conn = drv.connect(&mut lp, "127.0.0.1", port, Sink.Here(tokConn));
+  let conn = drv.connect(&uni lp, "127.0.0.1", port, Sink.Here(tokConn));
 
   var cl = Client(0u16, String(), HttpHeaders(), 0u64, 0u64, 0u64, 0u64, 0u64, false, 0u64);
   var sv = Server(0u64, String(), 0u64, 0u64, 0u64, 0u64, 0u64);
@@ -120,22 +120,22 @@ fn main() i32 {
       cl.trailers = HttpHeaders();
       cl.status = 0u16;
       if step == 0u32 {
-        req = drv.request(&mut lp, conn, RequestHead.get("/hello", "127.0.0.1"), BodyLength(), Sink.Here(tokReq));
+        req = drv.request(&uni lp, conn, RequestHead.get("/hello", "127.0.0.1"), BodyLength(), Sink.Here(tokReq));
       } else if step == 1u32 {
-        req = drv.request(&mut lp, conn, RequestHead.get("/chunked", "127.0.0.1"), BodyLength(), Sink.Here(tokReq));
+        req = drv.request(&uni lp, conn, RequestHead.get("/chunked", "127.0.0.1"), BodyLength(), Sink.Here(tokReq));
       } else if step == 2u32 {
-        req = drv.request(&mut lp, conn, RequestHead.make("HEAD", "/hello", "127.0.0.1"), BodyLength(), Sink.Here(tokReq));
+        req = drv.request(&uni lp, conn, RequestHead.make("HEAD", "/hello", "127.0.0.1"), BodyLength(), Sink.Here(tokReq));
       } else if step == 3u32 {
-        req = drv.request(&mut lp, conn, RequestHead.get("/nocontent", "127.0.0.1"), BodyLength(), Sink.Here(tokReq));
+        req = drv.request(&uni lp, conn, RequestHead.get("/nocontent", "127.0.0.1"), BodyLength(), Sink.Here(tokReq));
       } else {
-        req = drv.request(&mut lp, conn, RequestHead.make("POST", "/echo", "127.0.0.1"),
+        req = drv.request(&uni lp, conn, RequestHead.make("POST", "/echo", "127.0.0.1"),
           BodyLength.sized(u64.from(postBody().len)), Sink.Here(tokReq));
       }
     }
-    drv.poll(&mut lp, forever(), &uni events);
+    drv.poll(&uni lp, forever(), &uni events);
     var k = 0usize;
     while k < events.len() {
-      let e = &mut events[k];
+      let e = &uni events[k];
       k = k + 1usize;
       if e.token == tokServer {
         if e.kind == EventKind.Accepted {sv.accepted = sv.accepted + 1u64;}
@@ -149,7 +149,7 @@ fn main() i32 {
           sv.echo.appendBytes(e.buf.view());
           drv.release(e.req, e.buf.len());
         } else if e.kind == EventKind.End {
-          answer(&mut drv, svReq, svTarget.view(), svMethod, sv.echo.view());
+          answer(&uni drv, svReq, svTarget.view(), svMethod, sv.echo.view());
         } else if e.kind == EventKind.Done {
           sv.dones = sv.dones + 1u64;
         } else if e.kind == EventKind.Failed {
@@ -213,7 +213,7 @@ fn main() i32 {
           expect(drv.isIdle(conn), "the connection is free again");
           req = ReqId.none();
           step = step + 1u32;
-          if step == 5u32 {drv.close(&mut lp, conn);}
+          if step == 5u32 {drv.close(&uni lp, conn);}
         }
       }
     }
@@ -243,7 +243,7 @@ fn main() i32 {
   expectUInt(s.done, 10u64, "stats: ten Done");
   expectUInt(s.bytesIn, s.bytesOut, "stats: every byte sent was received");
   expectUInt(u64.from(drv.live()), 0u64, "no connection left");
-  drv.abortAll(&mut lp);
+  drv.abortAll(&uni lp);
   events.clear();
   expectUInt(stats().lent, 0u64, "every buffer back in the pool");
   done()
