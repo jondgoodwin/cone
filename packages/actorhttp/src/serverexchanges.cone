@@ -1057,7 +1057,15 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
       let bytes = p.data.view() as &Array[u8];
       while p.off < bytes.len && !refused && !starved {
         let left = bytes.len - p.off;
-        let m = if left > writePiece {writePiece} else {left};
+        var m = if left > writePiece {writePiece} else {left};
+        // no more than the peer's flow control takes (HTTP/2 and 3), and no buffer made while it takes none: the
+        // rest stays here, on the heap, until a window opens
+        let credit = sc.sendCredit(stream);
+        if credit == 0usize {
+          refused = true;
+          break;
+        }
+        if credit < m {m = credit;}
         match IoBuf.tryMake(m) {
           case var Some(got) {
             var b = got;

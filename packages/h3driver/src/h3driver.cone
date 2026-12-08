@@ -54,8 +54,10 @@
 //   Timing: t.submitted t.started t.firstByte t.ended
 //   ConnId ReqId ListenerId  Config  DriverStats
 //   H3Conn: forClient forServer datagramIn takeDatagram finishTurn handleTimeout pollTimeout  (THE VALUE)
+//     writeRoomOf sendCreditOf heldToSend                                     (WHAT IS QUEUED TO SEND)
 //   H3Server H3Client (httpconn.ServerProto, ClientProto over an H3Conn; also httpclient's H3ServerConn, H3ClientConn)
-//   Acceptor Connector (httpclient's H3Acceptor, H3Connector; Plugin.acceptor() / connector() hand them out)
+//   Acceptor Connector (httpclient's H3Acceptor, H3Connector; Plugin.acceptor(cfg, maxConnections) / connector()
+//     hand them out)
 //
 // THE VALUE. A connection's protocol logic (QUIC events, HTTP/3's events and writes, the
 // stream records and their in-step stream numbers, the waste budget, the wake clamp, the
@@ -212,7 +214,8 @@
 //    buffer back once the stream's bytes QUIC has not had acknowledged (or
 //    holds for a stream not yet open) reach 'sendWatermark' (256 KiB, quic's
 //    stream window at its defaults: more could not be in flight anyway), and
-//    Writable comes when there is room again in both.
+//    Writable comes when there is room again in both. It is also handed back while the peer's credit is used up or
+//    the connection holds its share of the pool (WHAT IS QUEUED TO SEND, below).
 // 6. QUIC'S RESET IS ONE DIRECTION: the peer's sending half (RESET_STREAM).
 //    That is RFC 9114's "stream reset" as http3's 'handleReset' takes it: the
 //    driver passes it on, drops what the half had delivered, and leaves this
@@ -321,17 +324,42 @@
 // budget. At the default 64 MiB pool: 100 request streams, 51 connections of
 // a 0.94 MiB budget each (a full connection's streams are 120 in two layers,
 // 0.94 MiB). A program that sets maxConnections higher than Config.make
-// gives, against the same pool, shrinks every budget with it: raise the
-// pool (iobuf.setLimits) before Config.make instead. THE SAFE WAY TO SERVE
-// MORE CONNECTIONS IS A BIGGER POOL, NOT A BIGGER maxConnections.
+// gives, against the same pool, shrinks every budget with it. The plug-in's
+// acceptor and listen then grant each connection only the request streams its
+// budget covers (QUIC's MAX_STREAMS, at least one): at that pool and 256
+// connections, 4, a peer's further requests waiting their turn. A driver
+// given the caller's own Context grants what that Context says, and a
+// connection whose streams pass its budget ends. THE WAY TO SERVE MORE
+// CONNECTIONS WITHOUT FEWER STREAMS EACH IS A BIGGER POOL (iobuf.setLimits,
+// before Config.make).
 //
-// THE BYTES, by the same share. A connection's unread bytes are bounded by
-// quic's creditBudget, which Config.make sets to the block budget's number:
-// its streams' windows are drawn from it as they read (quic's CREDIT), so a
-// few connections whose streams all stall hold no more than their budgets,
-// 0.94 MiB each at a 64 MiB pool, and a stream that keeps reading still
-// reaches a 256 KiB window. (The connection's own credit, 16 MiB, comes back
-// as bytes arrive and bounds only bytes in flight.)
+// THE BYTES, by the same share, one sum over both ways. A connection's share
+// (the pool's share for peers over the connections, about 0.94 MiB at a 64 MiB
+// pool and 51 connections) is divided: half for what it has received and not
+// read (quic's creditBudget, from which its streams' windows are drawn as they
+// read: quic's CREDIT; a stream that keeps reading reaches about 252 KiB of
+// the 256 KiB window), three eighths for what it has written and the peer has
+// not acknowledged (quic's, HTTP/3's and waiting streams' blocks, by
+// capacity), an eighth left over, as the pool refuses by the slabs it holds
+// rather than the bytes lent. A host that admits by a count of its own (an
+// actor server's endpoint) gives it to 'acceptor', and the shares are of that.
+//
+// WHAT IS QUEUED TO SEND. A body is queued for QUIC only within the peer's
+// flow-control credit for the stream and the connection ('sendData' hands the
+// rest back; 'sendCreditOf' says how much it takes), so a stream the peer does
+// not read holds nothing once its window is used up, and a stream it reads
+// always gets credit back. The connection's share is the backstop for a peer
+// with large windows that does not acknowledge: with it held, sendData hands
+// buffers back and no stream is reset. A stream that holds nothing takes one
+// buffer whatever the credit and the share. The turn that reads the peer's
+// MAX_STREAM_DATA, MAX_DATA or acknowledgements ends by looking again, so
+// Writable follows.
+//
+// WHERE THE POOL STILL REFUSES, one stream is given up and the connection goes
+// on: HTTP/3's output or a copy of a body piece (the exchange fails Overloaded,
+// its stream reset), a copy of a request stream's bytes (QUIC's or the
+// driver's). A datagram's buffer refused is tried again shortly. The control
+// and QPACK streams, and the events' own buffers, still end the connection.
 //
 // NOT COUNTED, and not bounded by the budget. (1) The block budget counts the
 // waste in blocks, the credit budget the bytes: a connection's blocks beyond
@@ -476,10 +504,10 @@ pub struct Config {
     var conns = streamsInPool / (protocol.maxRequestStreams + streamExtras);
     if conns < 1usize {conns = 1usize;}
     if conns > 10000usize {conns = 10000usize;}
-    // (and a connection's receive credit, quic's creditBudget, is its block
-    // budget's number: its share of the pool)
+    // (and a connection's receive credit, quic's creditBudget, is half of its
+    // block budget's number, its share of the pool)
     var transport = quic.Config.make();
-    transport.creditBudget = u64.from(blockBudget(poolShare(), u32.from(conns)));
+    transport.creditBudget = receiveShare(blockBudget(poolShare(), u32.from(conns)));
     // (and the request streams a server lets a peer open, which a listener's QUIC
     // carries and HTTP/3 takes from it, are the protocol's number above)
     transport.maxStreamsBidi = u64.from(protocol.maxRequestStreams);
@@ -661,7 +689,7 @@ pub struct DriverStats {
   pub wakeTurns: u64;      // ...that a connection's wake time asked for
   pub idleWakes: u64;      // ...of those, the ones that sent nothing
   pub clamped: u64;        // wake times moved on to a wakeStep after the turn (WAKE TIMES)
-  pub bufferRefused: u64;  // times the buffer pool refused a buffer (iobuf's tryMake): a connection ended Overloaded, or a listener's receive waits
+  pub bufferRefused: u64;  // times the buffer pool refused a buffer (iobuf's tryMake): a stream given up, a datagram tried again, a connection ended Overloaded, or a listener's receive waits
   pub budgetEnded: u64;    // connections ended Overloaded for holding more buffers than their block budget
 
   pub fn zero() DriverStats {
