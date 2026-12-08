@@ -16,12 +16,12 @@ with open(os.path.join(here, '..', 'src', 'sdl.cone'), encoding='utf-8') as f:
     src = f.read()
 
 # A Cone field whose C name differs, as C reaches it from the struct; None
-# where C has no such field (the Event union's buffer, whose size is checked
-# by the union's)
+# where C has no such field (the RawEvent union's buffer, whose size is
+# checked by the union's)
 renamed = {
-    ('Event', 'reserved'): 'common.reserved',
-    ('Event', 'timestamp'): 'common.timestamp',
-    ('Event', 'buffer'): None,
+    ('RawEvent', 'reserved'): 'common.reserved',
+    ('RawEvent', 'timestamp'): 'common.timestamp',
+    ('RawEvent', 'buffer'): None,
     ('KeyboardEvent', 'keymod'): 'mod',
 }
 
