@@ -1,0 +1,95 @@
+// 'unionc', a C-style union: every member at offset 0, size the largest member's
+// rounded to the largest alignment, as the platform's C compiler lays it out
+// (cside.c reports C's own sizes), and passed and returned by value as C passes
+// one. The values are hand-worked.
+
+mod struct_unionc;
+
+import stdio use *;
+
+unionc Num {
+  pub i: u32;
+  pub f: f32;
+}
+
+struct Pair { pub a: f32; pub b: f32; }
+
+// Floats only: crosses in SSE registers on System V
+unionc Floats {
+  pub pair: Pair;
+  pub one: f32;
+}
+
+// Size 12 (the 9 bytes rounded to u32's alignment of 4)
+struct Bytes9 { pub b: Array[u8, 9]; }
+unionc Odd {
+  pub bytes: Bytes9;
+  pub word: u32;
+}
+
+// 16 bytes, as vulkan's VkClearValue
+struct Depth { pub depth: f32; pub stencil: u32; }
+unionc Clear {
+  pub color: Array[f32, 4];
+  pub depth: Depth;
+
+  pub fn red(self: &) f32 { trust { self.color[0] } }
+}
+
+struct Holder { pub tag: u8; pub value: Num; }
+
+extern {
+  fn @c cu_sizes(which: i32) u32;
+  fn @c cu_num_bits(n: Num) u32;
+  fn @c cu_num_make(bits: u32) Num;
+  fn @c cu_floats_sum(v: Floats) f32;
+  fn @c cu_floats_make(a: f32, b: f32) Floats;
+  fn @c cu_odd_sum(v: Odd) u32;
+  fn @c cu_clear_sum(k: i32, v: Clear, d: f64) f32;
+  fn @c cu_clear_make(r: f32) Clear;
+}
+
+fn say(label: &str) { printStr(label); }
+fn int(n: u32) { printStr(" "); printUInt(u64.from(n)); }
+fn size(n: usize) { printStr(" "); printUInt(u64.from(n)); }
+fn num(x: f32) { printStr(" "); printFloat(f64.from(x)); }
+fn end() { printStr("\n"); }
+
+pub fn main() {
+  say("sizes"); size(mem.sizeof[Num]()); size(mem.sizeof[Floats]()); size(mem.sizeof[Odd]());
+  size(mem.sizeof[Clear]()); size(mem.sizeof[Holder]()); end();
+  say("c    "); int(cu_sizes(0)); int(cu_sizes(1)); int(cu_sizes(2)); int(cu_sizes(3)); int(cu_sizes(4)); end();
+  say("align"); size(mem.alignof[Odd]()); size(mem.alignof[Clear]()); end();
+
+  var n = Num(f: 1.0f);
+  trust { say("bits"); int(n.i); end(); }
+  n.i = 0x40000000u32;
+  trust { say("float"); num(n.f); end(); }
+  trust { say("c bits"); int(cu_num_bits(n)); end(); }
+  let made = cu_num_make(0x3f800000u32);
+  trust { say("c made"); num(made.f); end(); }
+
+  let fs = Floats(pair: Pair(a: 1.5f, b: 2.0f));
+  say("floats"); num(cu_floats_sum(fs)); end();
+  let back = cu_floats_make(4.0f, 0.5f);
+  trust { say("made"); num(back.pair.a); num(back.pair.b); num(back.one); end(); }
+
+  // Bytes a shorter member doesn't cover start as zero
+  let odd = Odd(word: 5u32);
+  trust { say("odd"); int(odd.word); int(u32.from(odd.bytes.b[8])); say(" sum"); int(cu_odd_sum(odd)); end(); }
+
+  var clear = Clear(depth: Depth(depth: 1.0f, stencil: 7u32));
+  trust { say("depth"); num(clear.depth.depth); int(clear.depth.stencil); num(clear.color[2]); num(clear.color[3]); end(); }
+  clear.color[0] = 2.0f;
+  clear.color[1] = 3.0f;
+  clear.color[2] = 4.0f;
+  clear.color[3] = 5.0f;
+  say("clear"); num(cu_clear_sum(10, clear, 0.5)); say(" red"); num(clear.red()); end();
+  let cm = cu_clear_make(8.0f);
+  trust { say("made"); num(cm.color[0]); num(cm.color[3]); end(); }
+
+  var h = Holder(tag: 1u8, value: Num(i: 9u32));
+  let copy = h;
+  h.value.i = 10u32;
+  trust { say("held"); int(copy.value.i); int(h.value.i); end(); }
+}

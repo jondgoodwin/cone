@@ -49,6 +49,7 @@ StructNode *newStructNode(Name *namesym) {
     snode->threadbound = CarriesBorrowUnknown;
     snode->callmut = 0;
     snode->mustuse = 0;
+    snode->isunionc = 0;
     snode->reflect = 0;
     snode->callsig = NULL;
     snode->latewhere = NULL;
@@ -1240,6 +1241,12 @@ static int structExtendsEligible(StructNode *node, INode *basedcl, INode *at) {
         return 0;
     }
     StructNode *base = (StructNode*)basedcl;
+    if (base->isunionc) {
+        errorMsgNode(at, ErrorUnioncDecl,
+            "'%s' is a 'unionc', a C-style union: an 'extends' enriches a struct's fields, which a union does not have.",
+            &base->namesym->namestr);
+        return 0;
+    }
     if (base->flags & EnumType) {
         errorMsgNode(at, ErrorExtendsBase,
             "%s is an enum, and its variant set is its identity: adding to it adds variants, which only another enum may do. Declare %s as an enum.",
@@ -3545,7 +3552,15 @@ static void structCheckTraitReqs(StructNode *node) {
             // through its tag's vtable from a reference to any of its variants,
             // and so must be met by exactly its signature
             INode *selftype = (trait->flags & (HasTagField | SameSize)) && !byvalue ? NULL : (INode*)node;
-            if (iNsTypeFindVrefMethod(binding, traitmeth, selftype) == NULL) {
+            FnDclNode *implmeth = iNsTypeFindVrefMethod(binding, traitmeth, selftype);
+            // The method meeting it may ask no more of 'self' than the trait's
+            // does, as behind a virtual reference. A trait's own 'is' passes the
+            // requirement on, to be asked of the types that declare that trait
+            if (implmeth && (!(node->flags & TraitType) || (node->flags & EnumType))
+                && !fnSigVrefSelfFits(traitmeth, implmeth, binding->tag == AliasDclTag))
+                errorMsgNode((INode*)node, ErrorVtableSelf, "%s",
+                    fnSigSelfRefusalMsg(trait, node, traitmeth, implmeth));
+            if (implmeth == NULL) {
                 FnSigLayoutDiff layout;
                 if (byvalue && !iNsTypeVrefLayoutDiff(binding, traitmeth, selftype, &layout)) {
                     char want[400];
@@ -5651,6 +5666,67 @@ void structLayoutExit(void) {
         structWorkQueues();
 }
 
+// May a value of this type be a member of a 'unionc', a C-style union? Only what
+// has no cleanup and no reference: numbers, 'bool', 'char', raw pointers, and
+// structs and arrays of these. (depth guards a type holding itself, which the
+// layout check reports.)
+static int structUnioncPlain(INode *type, int depth) {
+    INode *dcl = itypeGetTypeDcl(type);
+    switch (dcl->tag) {
+    case IntNbrTag: case UintNbrTag: case FloatNbrTag: case PtrTag:
+        return 1;
+    case ArrayTag:
+        return structUnioncPlain(arrayElemType(dcl), depth);
+    case StructTag: {
+        StructNode *st = (StructNode*)dcl;
+        if ((st->flags & (TraitType | EnumType | HasTagField)) || st->basetrait != NULL || depth > 32
+            || itypeIsMove(dcl) || itypeNeedsFinal(dcl) || namespaceFind(&st->namespace, finalName) != NULL)
+            return 0;
+        INode **nodesp;
+        uint32_t cnt;
+        for (nodelistFor(&st->fields, cnt, nodesp))
+            if (!structUnioncPlain(((FieldDclNode*)*nodesp)->vtype, depth + 1))
+                return 0;
+        return 1;
+    }
+    default:
+        return 0;
+    }
+}
+
+// What a 'unionc', a C-style union, may declare: plain members and methods
+static void structUnioncCheck(StructNode *node) {
+    char *name = &node->namesym->namestr;
+    const char *what = NULL;
+    if (node->flags & (TraitType | OpaqueType))
+        what = "a trait or opaque";
+    else if (node->basetrait != NULL || node->extendsbase != NULL || node->traits != NULL
+        || node->siblings != NULL || node->condis != NULL)
+        what = "'is', 'extends' or 'use'";
+    else if (namespaceFind(&node->namespace, finalName) != NULL)
+        what = "a 'final'";
+    else if (namespaceFind(&node->namespace, initMethodName) != NULL)
+        what = "an 'init'";
+    else if (node->fields.used == 0)
+        what = "no members";
+    if (what != NULL) {
+        errorMsgNode((INode*)node, ErrorUnioncDecl,
+            "'%s' is a 'unionc', a C-style union: it declares members and methods only, so it cannot have %s.", name, what);
+        return;
+    }
+    INode **nodesp;
+    uint32_t cnt;
+    for (nodelistFor(&node->fields, cnt, nodesp)) {
+        FieldDclNode *field = (FieldDclNode*)*nodesp;
+        if (field->value != NULL)
+            errorMsgNode((INode*)field, ErrorUnioncDecl,
+                "'%s' is a 'unionc', a C-style union: one value holds one member, so a member takes no default.", name);
+        if (!structUnioncPlain(field->vtype, 0) || itypeIsZeroSize(field->vtype))
+            errorMsgNode((INode*)field, ErrorUnioncMember,
+                "'%s' is a 'unionc', a C-style union: nothing records which member is live, so a member is a number, 'bool', 'char', raw pointer, or a struct or array of these, with no cleanup and no reference.", name);
+    }
+}
+
 // Type check a struct type: its layout. Its members are checked afterwards, once
 // no layout is in flight (structCheckMembers).
 void structTypeCheck(TypeCheckState *pstate, StructNode *node) {
@@ -5899,6 +5975,8 @@ void structTypeCheck(TypeCheckState *pstate, StructNode *node) {
     }
     if (node != structTagWidthDeferred)
         structSetTagWidth(node);
+    if (node->isunionc)
+        structUnioncCheck(node);
 
     // The layout is settled, which is what an 'is' asserts about: the fields the
     // abstractions require are declared here, in order, at position 0
@@ -6077,7 +6155,7 @@ static VtableImpl *structMapVtableImpl(StructNode *basenode, StructNode *strnode
             // a closure's included: its 'self' is what its body needs, and a literal
             // that changes state does not meet a trait whose method says 'self: &'.
             if (basenode->callsig ? !fnSigCallSelfFits(basenode, strmeth)
-                : !fnSigVrefSelfFits(meth, strmeth))
+                : !fnSigVrefSelfFits(meth, strmeth, strbinding->tag == AliasDclTag))
                 return NULL;
             // it matches, add the method to the implementation. A method the
             // type holds by folding satisfies the slot too, and the fields its
