@@ -57,7 +57,10 @@ pub fn parseMarkupWith(text: &str, opts: &MarkupOptions) Result[MarkupDocument, 
   while r.stack.len() > 0usize && !r.failed {
     let top = r.stack.len() - 1usize;
     let silent = !r.xml && optionalEnd(r.stack[top].name.view());
-    if !silent { note(b, &mut r, MarkupNoteKind.UnclosedElement, n, r.stack[top].name.clone().view()); }
+    if !silent {
+      let unclosed = r.stack[top].name.clone();
+      note(b, &uni r, MarkupNoteKind.UnclosedElement, n, unclosed.view());
+    }
     closeTop(&uni r);
   }
   if !r.failed && !r.sawRoot { note(b, &uni r, MarkupNoteKind.NoRoot, n, ""); }
@@ -72,7 +75,7 @@ pub fn parseMarkupWith(text: &str, opts: &MarkupOptions) Result[MarkupDocument, 
 // -------- places, notes and failure --------
 
 // Brings lcLine and lcCol to the place of byte 'at'
-fn locate(b: &Array[u8], r: &mut Rd, at: usize) {
+fn locate(b: &Array[u8], r: &uni Rd, at: usize) {
   if at < r.lcPos {
     r.lcPos = r.start;
     r.lcLine = 1u32;
@@ -85,7 +88,7 @@ fn locate(b: &Array[u8], r: &mut Rd, at: usize) {
   }
 }
 
-fn failAt(b: &Array[u8], r: &mut Rd, at: usize, reason: &str) {
+fn failAt(b: &Array[u8], r: &uni Rd, at: usize, reason: &str) {
   if r.failed { return; }
   locate(b, r, at);
   r.failed = true;
@@ -94,7 +97,7 @@ fn failAt(b: &Array[u8], r: &mut Rd, at: usize, reason: &str) {
 
 // Something forgiven: kept as a note, or in strict mode the failure. Past 'maxNotes' one note
 // says so and the rest are dropped.
-fn note(b: &Array[u8], r: &mut Rd, kind: MarkupNoteKind, at: usize, detail: &str) {
+fn note(b: &Array[u8], r: &uni Rd, kind: MarkupNoteKind, at: usize, detail: &str) {
   if r.failed { return; }
   if r.strict {
     var m = String.from(noteWords(kind));
@@ -179,7 +182,7 @@ fn nameOf(b: &Array[u8], from: usize, to: usize, lower: bool) String {
 
 // -------- the tree under construction --------
 
-fn addNode(r: &mut Rd, node: MarkupNode) {
+fn addNode(r: &uni Rd, node: MarkupNode) {
   if r.stack.len() > 0usize {
     let top = r.stack.len() - 1usize;
     r.stack[top].children.push(node);
@@ -189,13 +192,13 @@ fn addNode(r: &mut Rd, node: MarkupNode) {
   }
 }
 
-fn addTextAt(r: &mut Rd, s: &str) {
+fn addTextAt(r: &uni Rd, s: &str) {
   if r.stack.len() > 0usize {
     let top = r.stack.len() - 1usize;
-    addTextTo(&mut r.stack[top].children, s);
+    addTextTo(&uni r.stack.viewUni()[top].children, s);
   }
   else {
-    addTextTo(&mut r.nodes, s);
+    addTextTo(&uni r.nodes, s);
   }
 }
 
@@ -219,7 +222,7 @@ fn pushElement(b: &Array[u8], r: &uni Rd, el: MarkupElement, at: usize) {
 }
 
 // The innermost open element is complete: it goes into its parent
-fn closeTop(r: &mut Rd) {
+fn closeTop(r: &uni Rd) {
   match r.stack.pop() {
     case let Some(e) { addNode(r, MarkupNode.Element(e)); }
     case is None { }
@@ -430,8 +433,9 @@ fn readMarkup(b: &Array[u8], r: &uni Rd) {
   else { strayLessThan(b, r); }
 }
 
-fn strayLessThan(b: &Array[u8], r: &mut Rd) {
-  note(b, r, MarkupNoteKind.StrayLessThan, r.pos, "");
+fn strayLessThan(b: &Array[u8], r: &uni Rd) {
+  let strayAt = r.pos;
+  note(b, r, MarkupNoteKind.StrayLessThan, strayAt, "");
   addTextAt(r, "<");
   r.pos = r.pos + 1usize;
 }
@@ -528,7 +532,7 @@ fn readInstruction(b: &Array[u8], r: &uni Rd) {
 }
 
 // '</name ...>': closes the nearest open element of that name
-fn readEndTag(b: &Array[u8], r: &mut Rd) {
+fn readEndTag(b: &Array[u8], r: &uni Rd) {
   let n = b.len;
   let at = r.pos;
   let ns = at + 2usize;
@@ -559,7 +563,10 @@ fn readEndTag(b: &Array[u8], r: &mut Rd) {
   while r.stack.len() > k && !r.failed {
     let top = r.stack.len() - 1usize;
     let silent = !r.xml && optionalEnd(r.stack[top].name.view());
-    if !silent { note(b, r, MarkupNoteKind.UnclosedElement, at, r.stack[top].name.clone().view()); }
+    if !silent {
+      let unclosed = r.stack[top].name.clone();
+      note(b, r, MarkupNoteKind.UnclosedElement, at, unclosed.view());
+    }
     closeTop(r);
   }
   if !r.failed { closeTop(r); }
