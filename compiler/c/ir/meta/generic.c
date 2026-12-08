@@ -246,6 +246,9 @@ static int genericCaptureValue(FnCallNode *gencall, Nodes *genparms, GenVarDclNo
             }
         }
         else if (((ULitNode*)*genargp)->uintlit != value) {
+            // An expected type's number is passed over, as its types are
+            if (genericExpectMode)
+                return 0;
             errorMsgNode((INode*)gencall, ErrorGenValueClash,
                 "The value parameter %s is %" PRIu64 " by an earlier argument and %" PRIu64 " by another: the arguments must agree on it.",
                 &parm->namesym->namestr, ((ULitNode*)*genargp)->uintlit, value);
@@ -508,7 +511,17 @@ static int genericInferType(FnCallNode *inferredgencall, Nodes *genparms, INode 
             INode **parmargp;
             uint32_t parmcnt;
             for (nodesFor(parmcall->args, parmcnt, parmargp)) {
-                if (genericInferType(inferredgencall, genparms, *parmargp, *instargp++) == 0 && !genericExpectMode)
+                INode *instarg = *instargp++;
+                // A number: a value parameter named here, 'Ring[T, N]', takes
+                // the instance's number
+                if (instarg->tag == ULitTag) {
+                    GenVarDclNode *valparm = genericValueParmOf(*parmargp);
+                    if (valparm && genericCaptureValue(inferredgencall, genparms, valparm, ((ULitNode*)instarg)->uintlit) == 0
+                        && !genericExpectMode)
+                        return 0;
+                    continue;
+                }
+                if (genericInferType(inferredgencall, genparms, *parmargp, instarg) == 0 && !genericExpectMode)
                     return 0;
             }
             return 1;
@@ -1773,10 +1786,9 @@ void genericConstraintsNameRes(NameResState *pstate, Nodes *parms, Nodes **where
     }
 }
 
-// A generic type takes type parameters only. A value parameter on one is
-// refused: its instances, its literals, and the type-or-value reading of
-// 'Name[3]' are not built for a number.
-void genericRefuseValueParms(Nodes *parms, Name *typename) {
+// A generic type alias takes type parameters only: a value parameter on one is
+// refused (a generic type declaration takes one).
+void genericRefuseValueParms(Nodes *parms, Name *aliasname) {
     INode **nodesp;
     uint32_t cnt;
     if (parms == NULL)
@@ -1785,8 +1797,8 @@ void genericRefuseValueParms(Nodes *parms, Name *typename) {
         GenVarDclNode *parm = (GenVarDclNode*)*nodesp;
         if (parm->valtype)
             errorMsgNode(parm->annot ? nodesGet(parm->annot, 0) : *nodesp, ErrorGenValueParm,
-                "%s is a value parameter, and a generic type does not take one yet: only a generic function or method does. (%s takes type parameters.)",
-                &parm->namesym->namestr, &typename->namestr);
+                "%s is a value parameter, and a generic type alias does not take one yet: a generic type, function or method does. (%s takes type parameters.)",
+                &parm->namesym->namestr, &aliasname->namestr);
     }
 }
 
@@ -4615,10 +4627,12 @@ int genericSubstitute(TypeCheckState *pstate, FnCallNode **srcgencallp, INode *e
                 usesTypeArgs = 1;
         }
     }
-    // A function taking a value parameter, called with brackets, 'dot[3]': there
-    // is nothing else an index of a function can mean, so what is in them are
-    // its generic arguments (genericMemoize refuses one that is no number)
-    if (nodetoclone->tag == FnDclTag && (srcgencall->flags & FlagIndex) && srcgencall->args != NULL
+    // A function or type taking a value parameter, named with brackets,
+    // 'dot[3]' or 'Matrix[2, 3]': there is nothing else an index of one can mean,
+    // so what is in them are its generic arguments (genericMemoize refuses one
+    // that is no number)
+    if ((nodetoclone->tag == FnDclTag || nodetoclone->tag == StructTag)
+        && (srcgencall->flags & FlagIndex) && srcgencall->args != NULL
         && genericHasValueParm(genericinfo))
         usesTypeArgs = 1;
 

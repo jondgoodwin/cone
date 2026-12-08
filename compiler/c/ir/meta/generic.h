@@ -38,9 +38,9 @@ GenVarDclNode *genericValueParmOf(INode *node);
 int genericMentionsValueParm(INode *node);
 // Does this generic take a value parameter?
 int genericHasValueParm(GenericInfo *info);
-// A generic type is refused a value parameter (ErrorGenValueParm), after its
-// parameters' annotations are resolved; 'typename' is its name
-void genericRefuseValueParms(Nodes *parms, Name *typename);
+// A generic type alias is refused a value parameter (ErrorGenValueParm), after
+// its parameters' annotations are resolved; 'aliasname' is its name
+void genericRefuseValueParms(Nodes *parms, Name *aliasname);
 // Note a generic function's name, for fnCallMethodTypeArgs, when it takes a
 // value parameter; and ask whether a name was noted
 void genericValueFnNote(Nodes *parms, Name *name);
