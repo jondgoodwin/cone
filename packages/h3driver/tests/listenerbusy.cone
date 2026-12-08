@@ -1,0 +1,494 @@
+// The Driver's own listener sends a QUIC Retry while busy (h3driver's header, RETRY WHILE BUSY; row 1280, as
+// h3endpointretry.cone checks of actorhttp's endpoint). The sources of a flood are real sockets that never read
+// their answers: loopback cannot forge an address, and a source that ignores its Retry is what a forged one is
+// to the server. Everything runs on one thread and one Loop, the server's and the clients' Drivers turned by
+// hand. A listener's handshaking count is private, but it shows: with none handshaking, forged Initials are let
+// in until exactly half the places are held by them.
+//   1. a quiet listener sends no Retry
+//   2. 150, then 2,000 (from up to 500 addresses), forged Initials, then a real client: the floods never hold
+//      more than half the places, and the client, which goes through a Retry itself, is answered within 1 s.
+//      After the first flood's handshake deadline the count is 0 again
+//   3. connections that are done handshaking, and one that fails its handshake, give their places back
+//   4. a token replayed from another address is refused, the same token from its own address is accepted; a
+//      token older than 5 s is refused
+//   5. our client through a Retry: it connects (its check of original_destination_connection_id and
+//      retry_source_connection_id passes) and its request is answered
+
+mod listenerbusy;
+
+import stdio use *;
+import fs;
+import path use Path;
+import collections use List, String;
+import time use Instant, Duration;
+import iobuf use IoBuf;
+import iocore use Loop, Op, Target, Completion, Handle, SocketAddr;
+import http use *;
+import tls;
+import quic;
+import httpclient use H3Connector, H3ClientConn;
+import h3driver use *;
+import testing use *;
+
+const sendTok = 1u64;        // a flood's sends (a Driver's tokens have a mark of their own)
+const recvTok = 2u64;        // the token peer's receive of its Retry
+
+fn certs(name: &str) Path {
+  var p = String.from("../../../../../tls/tests/certs/");
+  p.append(name);
+  Path.fromString(p)
+}
+
+fn readText(name: &str) String {
+  let p = certs(name);
+  match fs.readFile(&p) {
+    case var Ok(r) {return r;}
+    case let Err(e) {}
+  }
+  printStr("cannot read ");
+  printStr(p.view());
+  printStr("\n");
+  String()
+}
+
+fn serverCtx(hsMs: i64) quic.Context {
+  var q = quic.Config.make();
+  q.handshakeTimeout = Duration.fromMillis(hsMs);
+  let cert = certs("server.pem");
+  let key = certs("server.key");
+  match quic.Context.server(q, &cert, &key) {
+    case var Ok(r) {return r;}
+    case let Err(e) {}
+  }
+  panic("the server's context could not be made")
+}
+
+fn clientDriver(trusting: bool) Driver {
+  var cfg = Config.make();
+  if trusting {
+    cfg.transport.verify = tls.Verifier.roots(readText("ca.pem").view());
+  } else {
+    cfg.transport.verify = tls.Verifier.pinnedSha256("0000000000000000000000000000000000000000000000000000000000000000");
+  }
+  Driver.make(cfg)
+}
+
+// ---------------------------------------------------------------------------
+// The server, its clients and the Loop they share
+// ---------------------------------------------------------------------------
+
+// A client's connection: its connect token is its place in the list, and so is its request's
+struct Cl {
+  id: ConnId;
+  connected: bool;
+  asked: bool;
+  status: u16;
+  closed: bool;
+}
+
+alias Clients = List[Cl];
+
+struct Rig {
+  lp: Loop;
+  server: Driver;
+  client: Driver;
+  other: Driver;             // refuses the server's certificate
+  listener: ListenerId;
+  port: u16;
+  half: usize;               // half the server's places, one at the least
+  cls: Clients;
+  socks: List[Handle];       // the floods' and the token peer's
+  retry: IoBuf;              // what the token peer received
+}
+
+fn makeRig(places: u32, hsMs: i64) Rig {
+  var cfg = Config.make();
+  cfg.maxConnections = places;
+  var lp = Loop.mustMake();
+  var server = Driver.make(cfg);
+  let l = match server.listen(&mut lp, SocketAddr.localhost(0u16), serverCtx(hsMs), 9u64) {
+    case let Ok(id) {id}
+    case let Err(f) {panic("the server could not listen")}
+  };
+  var port = 0u16;
+  match server.localAddr(&lp, l) {
+    case let Ok(a) {port = a.port();}
+    case let Err(e) {panic("no port");}
+  }
+  var half = usize.from(places / 2u32);
+  if half == 0usize {half = 1usize;}
+  Rig(lp, server, clientDriver(true), clientDriver(false), l, port, half, Clients(), List[Handle](), IoBuf())
+}
+
+fn clientEvents(r: &uni Rig, events: &uni List[Event]) {
+  var k = 0usize;
+  while k < events.len() {
+    let kind = events[k].kind;
+    let who = usize.from(events[k].token);
+    if who < r.cls.len() {
+      if kind == EventKind.Connected {r.cls[who].connected = true;}
+      if kind == EventKind.Response {r.cls[who].status = events[k].response.status;}
+      if kind == EventKind.Closed {r.cls[who].closed = true;}
+    }
+    k = k + 1usize;
+  }
+  events.clear();
+}
+
+fn serverEvents(r: &uni Rig, events: &uni List[Event]) {
+  var k = 0usize;
+  while k < events.len() {
+    if events[k].kind == EventKind.Request {
+      let req = events[k].req;
+      r.server.respond(req, ResponseHead.make(200u16), BodyLength.sized(0u64));
+      r.server.finish(req);
+    }
+    k = k + 1usize;
+  }
+  events.clear();
+}
+
+// One turn of everything, the Loop waited on until 'until' at the latest
+fn step(r: &uni Rig, until: Instant) {
+  var ev = List[Event]();
+  r.server.pump(&mut r.lp, &mut ev);
+  serverEvents(r, &uni ev);
+  r.client.pump(&mut r.lp, &mut ev);
+  clientEvents(r, &uni ev);
+  r.other.pump(&mut r.lp, &mut ev);
+  clientEvents(r, &uni ev);
+  var k = 0usize;
+  while k < r.cls.len() {
+    if r.cls[k].connected && !r.cls[k].asked {
+      r.cls[k].asked = true;
+      let id = r.cls[k].id;
+      r.client.request(&mut r.lp, id, RequestHead.get("/", "localhost"), BodyLength(), u64.from(k));
+    }
+    k = k + 1usize;
+  }
+  var limit = until;
+  let a = r.server.wakeAt();
+  if a < limit {limit = a;}
+  let b = r.client.wakeAt();
+  if b < limit {limit = b;}
+  let c = r.other.wakeAt();
+  if c < limit {limit = c;}
+  var comps = List[Completion]();
+  r.lp.poll(limit, &mut comps);
+  k = 0usize;
+  while k < comps.len() {
+    if !r.server.complete(&mut r.lp, &mut comps[k]) && !r.client.complete(&mut r.lp, &mut comps[k]) &&
+        !r.other.complete(&mut r.lp, &mut comps[k]) {
+      if comps[k].token == recvTok && comps[k].isDone() {
+        r.retry = IoBuf(comps[k].buf.len());
+        r.retry.append(comps[k].buf.view());
+      }
+    }
+    k = k + 1usize;
+  }
+}
+
+fn run(r: &uni Rig, ms: i64) {
+  let until = Instant.now() + Duration.fromMillis(ms);
+  while Instant.now() < until {step(r, until);}
+}
+
+// Until the server holds 'want' connections, or ms pass
+fn waitLive(r: &uni Rig, want: usize, ms: i64) {
+  let until = Instant.now() + Duration.fromMillis(ms);
+  while r.server.live() != want && Instant.now() < until {step(r, until);}
+}
+
+// A client that connects and makes one request: its number
+fn dial(r: &uni Rig) usize {
+  let n = r.cls.len();
+  match r.client.connect(&mut r.lp, SocketAddr.localhost(r.port), "localhost", u64.from(n)) {
+    case let Ok(id) {r.cls.push(Cl(id, false, false, 0u16, false));}
+    case let Err(f) {panic("the client could not begin a connection");}
+  }
+  n
+}
+
+fn waitAnswer(r: &uni Rig, n: usize, ms: i64) {
+  let until = Instant.now() + Duration.fromMillis(ms);
+  while r.cls[n].status == 0u16 && !r.cls[n].closed && Instant.now() < until {step(r, until);}
+}
+
+// A graceful close, so the server's connection ends now and not at its idle timeout
+fn closeAll(r: &uni Rig) {
+  var k = 0usize;
+  while k < r.cls.len() {
+    let id = r.cls[k].id;
+    r.client.close(&mut r.lp, id);
+    k = k + 1usize;
+  }
+  run(r, 100i64);
+}
+
+fn finishRig(r: &uni Rig) {
+  r.client.abortAll(&mut r.lp);
+  r.other.abortAll(&mut r.lp);
+  run(r, 50i64);
+  r.server.end(&mut r.lp);
+  r.client.end(&mut r.lp);
+  r.other.end(&mut r.lp);
+  while r.socks.len() > 0usize {
+    match r.socks.pop() {
+      case let Some(h) {r.lp.close(h);}
+      case is None[Handle] {}
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Forged Initials
+// ---------------------------------------------------------------------------
+
+fn connectorFor(ccfg: &tls.ClientConfig) Uni[H3Connector] {
+  var plug = Plugin.forClient(ccfg);
+  match plug.connector() {
+    case var Ok(k) {return k;}
+    case let Err(f) {}
+  }
+  panic("no connector")
+}
+
+fn bindPeer(r: &uni Rig, at: SocketAddr, bound: &uni SocketAddr) Handle {
+  match r.lp.bindUdp(at) {
+    case let Ok(h) {
+      match r.lp.localAddr(h) {
+        case let Ok(a) {*bound = a;}
+        case let Err(e) {}
+      }
+      r.socks.push(h);
+      return h;
+    }
+    case let Err(e) {}
+  }
+  panic("a socket could not bind")
+}
+
+// 'count' clients' first datagrams, from at most 500 sockets (Linux gives a process 1024 descriptors) that read
+// nothing, 16 at a time, the server turned until it has taken each batch. Answers the most connections the
+// server held after any batch
+fn flood(r: &uni Rig, con: &Uni[H3Connector], count: u32) usize {
+  let to = SocketAddr.localhost(r.port);
+  var sockets = count;
+  if sockets > 500u32 {sockets = 500u32;}
+  let share = count / sockets;
+  var most = 0usize;
+  var sent = 0u64;
+  let base = r.server.stats().datagramsIn;
+  var handles = List[Handle]();
+  var bounds = List[SocketAddr]();
+  var i = 0u32;
+  while i < sockets {
+    let from = SocketAddr.v4(127u8, 1u8, u8.from((i / 250u32) & 255u32), u8.from(1u32 + i % 250u32), 0u16);
+    i = i + 1u32;
+    var bound = from;
+    handles.push(bindPeer(r, from, &uni bound));
+    bounds.push(bound);
+  }
+  // a datagram from each socket in turn, 'share' times round
+  var n = 0u32;
+  while n < sockets * share {
+    let at = usize.from(n % sockets);
+    n = n + 1u32;
+    var client = match con.connect("localhost", *bounds[at], to, Instant.now()) {
+      case var Ok(c) {c}
+      case let Err(f) {panic("no forged client")}
+    };
+    match client.takeDatagram(Instant.now()) {
+      case var Some(b) {
+        r.lp.submit(Op.SendTo(*handles[at], to, b), Target.Here(sendTok));
+        sent = sent + 1u64;
+      }
+      case is None[IoBuf] {}
+    }
+    if sent % 16u64 == 0u64 || n == sockets * share {
+      let t1 = Instant.now();
+      let until = t1 + Duration.fromMillis(500i64);
+      while r.server.stats().datagramsIn < base + sent && Instant.now() < until {step(r, Instant.now() + Duration.fromMillis(2i64));}
+      if (Instant.now() - t1).millis() > 100i64 && n % 400u32 == 0u32 {print <- "DBG n ", u64.from(n), " short ", base + sent - r.server.stats().datagramsIn, " ms ", (Instant.now() - t1).millis(), " live ", u64.from(r.server.live()), "\n";}
+      if r.server.live() > most {most = r.server.live();}
+    }
+  }
+  expectUInt(sent, u64.from(count), "the flood's Initials were sent");
+  // (connections a real client holds may send meanwhile)
+  expect(r.server.stats().datagramsIn - base >= u64.from(count), "and the server received them");
+  most
+}
+
+// A flood of 'count', then a real client
+fn flooded(r: &uni Rig, con: &Uni[H3Connector], count: u32) {
+  let half = u64.from(r.half);
+  let t0 = Instant.now();
+  let most = flood(r, con, count);
+  print <- "DBG ms ", (Instant.now() - t0).millis(), " closed ", r.server.stats().closed, "\n";
+  expectUInt(u64.from(most), half,"2: forged connections never hold more than half the places");
+  expectUInt(u64.from(r.server.live()), half, "2: and they hold that half");
+  let s = r.server.stats();
+  print <- "DBG count ", u64.from(count), " retries ", s.retriesSent, " unrouted ", s.unrouted, " bufref ", s.bufferRefused, " out ", s.datagramsOut, " in ", s.datagramsIn, " recvFailed ", s.recvFailed, " sendFailed ", s.sendFailed, "\n";
+  expectUInt(s.retriesSent, u64.from(count) - half,"2: the rest were answered with a Retry");
+  expectUInt(s.refused + s.accepted, 0u64, "2: none met maxConnections, none finished a handshake");
+  let began = Instant.now();
+  let n = dial(r);
+  waitAnswer(r, n, 20000i64);
+  let took = Instant.now() - began;
+  expectUInt(u64.from(r.cls[n].status), 200u64, "2: the real client is answered");
+  expect(took < Duration.fromMillis(1000i64), "2: within a second");
+  expectUInt(r.server.stats().tokensAccepted, 1u64, "2: it came back with its token");
+  expectUInt(u64.from(r.server.live()), half + 1u64, "2: and holds one place more");
+  closeAll(r);
+}
+
+// ---------------------------------------------------------------------------
+// A peer that takes a Retry and answers it
+// ---------------------------------------------------------------------------
+
+// Its second Initial (with the token) is sent first from another address when 'replay' says so, then, waitMs
+// later, from its own
+fn answerRetry(r: &uni Rig, con: &Uni[H3Connector], replay: bool, waitMs: i64) {
+  let to = SocketAddr.localhost(r.port);
+  var bound = SocketAddr.localhost(0u16);
+  let sock = bindPeer(r, SocketAddr.localhost(0u16), &uni bound);
+  var elsewhere = SocketAddr.localhost(0u16);
+  let other = bindPeer(r, SocketAddr.v4(127u8, 1u8, 9u8, 9u8, 0u16), &uni elsewhere);
+  var client = match con.connect("localhost", bound, to, Instant.now()) {
+    case var Ok(c) {c}
+    case let Err(f) {panic("no client")}
+  };
+  r.retry = IoBuf();
+  r.lp.submit(Op.RecvFrom(sock, IoBuf(2048usize)), Target.Here(recvTok));
+  match client.takeDatagram(Instant.now()) {
+    case var Some(b) {r.lp.submit(Op.SendTo(sock, to, b), Target.Here(sendTok));}
+    case is None[IoBuf] {}
+  }
+  let until = Instant.now() + Duration.fromMillis(3000i64);
+  while r.retry.len() == 0usize && Instant.now() < until {step(r, until);}
+  expect(r.retry.len() > 0usize, "4: a Retry came");
+  client.datagramIn(r.retry.view(), Instant.now());
+  client.startTurn(false);
+  var second = IoBuf();
+  match client.takeDatagram(Instant.now()) {
+    case var Some(b) {second = b;}
+    case is None[IoBuf] {panic("the client did not answer the Retry");}
+  }
+  if replay {
+    var copy = IoBuf(second.len());
+    copy.append(second.view());
+    r.lp.submit(Op.SendTo(other, to, copy), Target.Here(sendTok));
+    run(r, 100i64);
+  }
+  run(r, waitMs);
+  r.lp.submit(Op.SendTo(sock, to, second), Target.Here(sendTok));
+  run(r, 300i64);
+}
+
+fn main() i32 {
+  var ccfg = tls.ClientConfig.make();
+  ccfg.verify = tls.Verifier.roots(readText("ca.pem").view());
+  let con = connectorFor(&ccfg);
+
+  // 1. A quiet listener
+  {
+    var r = makeRig(100u32, 10000i64);
+    let n = dial(&uni r);
+    waitAnswer(&uni r, n, 8000i64);
+    expectUInt(u64.from(r.cls[n].status), 200u64, "1: a client of a quiet listener is answered");
+    expectUInt(r.server.stats().retriesSent, 0u64, "1: and no Retry was sent");
+    closeAll(&uni r);
+    finishRig(&uni r);
+  }
+
+  // 2. The floods. After the first one's handshake deadline nothing is held, and the count is 0 again: the next
+  // forged Initials are let in until they hold half, and not one fewer
+  {
+    var r = makeRig(100u32, 4000i64);
+    flooded(&uni r, &con, 150u32);
+    waitLive(&uni r, 0usize, 8000i64);
+    expectUInt(u64.from(r.server.live()), 0u64, "2: the flood's connections end at the handshake deadline");
+    let before = r.server.stats().retriesSent;
+    let most = flood(&uni r, &con, 60u32);
+    expectUInt(u64.from(r.server.live()), 50u64, "2: the handshaking count came back to 0");
+    expectUInt(r.server.stats().retriesSent - before, 10u64, "2: and the rest of these were sent a Retry");
+    finishRig(&uni r);
+  }
+  {
+    var r = makeRig(100u32, 10000i64);
+    flooded(&uni r, &con, 2000u32);
+    finishRig(&uni r);
+  }
+
+  // 3. Connections that are done, or that fail their handshake. 10 places: busy at 5 handshaking
+  {
+    var r = makeRig(10u32, 2000i64);
+    var k = 0usize;
+    while k < 3usize {
+      let n = dial(&uni r);
+      waitAnswer(&uni r, n, 8000i64);
+      expectUInt(u64.from(r.cls[n].status), 200u64, "3: a client is answered");
+      k = k + 1usize;
+    }
+    let m = r.cls.len();
+    match r.other.connect(&mut r.lp, SocketAddr.localhost(r.port), "localhost", u64.from(m)) {
+      case let Ok(id) {r.cls.push(Cl(id, false, true, 0u16, false));}
+      case let Err(f) {panic("the other client could not begin a connection");}
+    }
+    waitAnswer(&uni r, m, 8000i64);
+    expect(r.cls[m].closed && !r.cls[m].connected, "3: a client that refuses the certificate fails");
+    waitLive(&uni r, 3usize, 8000i64);
+    expectUInt(u64.from(r.server.live()), 3u64, "3: and its connection is gone from the server");
+    let most = flood(&uni r, &con, 20u32);
+    expectUInt(u64.from(r.server.live()), 8u64, "3: the three open and the failed one hold no handshaking place");
+    expectUInt(r.server.stats().retriesSent, 15u64, "3: five forged were let in");
+    closeAll(&uni r);
+    waitLive(&uni r, 0usize, 8000i64);
+    expectUInt(u64.from(r.server.live()), 0u64, "3: everything ends");
+    let again = flood(&uni r, &con, 20u32);
+    expectUInt(u64.from(r.server.live()), 5u64, "3: and the count is 0 after normal connections close");
+    finishRig(&uni r);
+  }
+
+  // 4. Tokens. (3 places: busy with one handshaking, which one forged Initial is)
+  {
+    var r = makeRig(3u32, 20000i64);
+    let most = flood(&uni r, &con, 1u32);
+    answerRetry(&uni r, &con, true, 0i64);
+    let s = r.server.stats();
+    expectUInt(s.retriesSent, 1u64, "4: one Retry");
+    expectUInt(s.tokensRefused, 1u64, "4: the token replayed from another address is refused");
+    expectUInt(s.tokensAccepted, 1u64, "4: and accepted from its own");
+    expectUInt(u64.from(r.server.live()), 2u64, "4: one connection beside the forged one");
+    finishRig(&uni r);
+  }
+  {
+    var r = makeRig(3u32, 20000i64);
+    let most = flood(&uni r, &con, 1u32);
+    answerRetry(&uni r, &con, false, 5300i64);
+    let s = r.server.stats();
+    expectUInt(s.tokensRefused, 1u64, "4: a token older than 5 s is refused");
+    expectUInt(s.tokensAccepted, 0u64, "4: and is not accepted");
+    expectUInt(u64.from(r.server.live()), 1u64, "4: nothing is admitted");
+    finishRig(&uni r);
+  }
+
+  // 5. Our own client through a Retry
+  {
+    var r = makeRig(3u32, 20000i64);
+    let most = flood(&uni r, &con, 1u32);
+    let n = dial(&uni r);
+    waitAnswer(&uni r, n, 8000i64);
+    expect(r.cls[n].connected, "5: our client connects through a Retry");
+    expectUInt(u64.from(r.cls[n].status), 200u64, "5: and its request is answered");
+    let s = r.server.stats();
+    expect(s.retriesSent >= 1u64, "5: it was sent a Retry");
+    expectUInt(s.tokensAccepted, 1u64, "5: and its token was accepted");
+    closeAll(&uni r);
+    finishRig(&uni r);
+  }
+
+  finalAll();
+  printStr("listenerbusy: done\n");
+  0i32
+}
