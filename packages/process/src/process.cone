@@ -198,7 +198,8 @@
 // **This program.** 'args()' is this program's own arguments, its name
 // first, in UTF-8 whatever the system's code page: it forwards to the env
 // package's 'args', which answers them (a program that only wants its
-// arguments imports env, not process). 'currentExe()' is the path of this program's executable, a 'Path',
+// arguments imports env, not process). 'exit(code)' ends this program with
+// its output written (see it). 'currentExe()' is the path of this program's executable, a 'Path',
 // normalized, every separator '/' (on POSIX read from /proc/self/exe).
 //
 // **What differs by system.** The package's interface (a list of arguments, a
@@ -225,6 +226,7 @@ import time;
 import thread;
 import ioerror use osKind;
 import iobuf;
+import stdio use print, eprint;
 
 // ---------------------------------------------------------------------------
 // Windows: kernel32. Everything the package asks of the OS (but the arguments
@@ -2510,6 +2512,21 @@ fn currentExePosix() Result[Path, ProcessError] {
     size = size * 2usize;
   }
   Err[Path, ProcessError](failure("currentExe", "", "", errnoInvalid))
+}
+
+// End the program now with this exit code, from 'main', a behaviour or any
+// thread. What 'print' and 'eprint' were given is written first, and C's own
+// stream buffers are flushed. Nothing else of the program runs: no value's
+// 'final', no module's, no actor's, and no 'finalAll', so a writer that
+// buffers for itself is not flushed, and other actors are cut off where they
+// are. (Finalizing them would mean waiting for them to stop, which is what
+// returning from 'main' does.) A program that wants its work finished and its
+// finalizers run returns from 'main' instead; a server first waits with
+// actors.InFlight.
+pub fn exit(code: i32) Never {
+  print.flush();
+  eprint.flush();
+  libc.exit(code)
 }
 
 // This program's arguments, its own name first: the env package's 'args',

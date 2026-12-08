@@ -1,0 +1,106 @@
+// process.exit (row 1342): the program ends with the code given, and what it printed is written first, though stdout is
+// a pipe and so buffered. The child is this test's own executable, started again with a scenario's name.
+//
+// Worked out by hand, a child each:
+//   plain:      main prints 2000 lines "line 0" .. "line 1999" (18890 bytes: 10 of 7, 90 of 8, 900 of 9, 1000 of 10),
+//               never flushes, and exits 7. All of it arrives, and "oops" on stderr
+//   behaviour:  the same lines printed by an actor's behaviour, which calls exit(9) while main sleeps
+//   finals:     a value with a 'final' is alive in main at the exit: its 'final' does not run, so stdout is "before"
+
+mod exit;
+
+import testing use *;
+import collections use *;
+import stdio use *;
+import process;
+import actors;
+import path use Path;
+import thread;
+import time use Duration;
+
+const lines = 2000u32;
+const bytes = 18890usize;
+
+struct Loud is Move {
+  n: u32;
+  fn final(self: &uni) {print <- "final ran\n";}
+}
+
+fn many() {
+  var i = 0u32;
+  while i < lines {
+    print <- "line ", i, "\n";
+    i = i + 1u32;
+  }
+}
+
+actor Quitter {
+  n: u32;
+
+  pub async fn run(self) {
+    many();
+    eprint <- "oops";
+    process.exit(9i32);
+  }
+}
+
+fn child(name: &str) i32 {
+  if name == "plain" {
+    many();
+    eprint <- "oops";
+    process.exit(7i32);
+  }
+  if name == "behaviour" {
+    let q = Quitter(0u32);
+    q.run();
+    thread.sleep(Duration.fromSeconds(20i64));
+  }
+  if name == "finals" {
+    let loud = Loud(1u32);
+    print <- "before\n";
+    process.exit(0i32);
+  }
+  5i32
+}
+
+fn check(exe: &str, name: &str, code: u32, length: usize, ending: &str, said: &str) {
+  var args = List[String]();
+  args.push(String.from(exe));
+  args.push(String.from(name));
+  match process.run(args.view(), process.Options(timeout: Duration.fromSeconds(30i64))) {
+    case let Ok(out) {
+      expect(!out.timedOut, name);
+      expectUInt(u64.from(out.exitCode), u64.from(code), name);
+      // Windows' stdout writes a line's end as two bytes
+      var text = String();
+      var i = 0usize;
+      let got = out.stdout.view();
+      let all = List[&str].from(got.lines());
+      while i < all.len() {
+        text <- all[i], "\n";
+        i = i + 1usize;
+      }
+      expectUInt(u64.from(text.view().len()), u64.from(length), name);
+      expect(text.view().endsWith(ending), name);
+      expectStr(out.stderr.view().trim(), said, name);
+    }
+    case let Err(e) {expect(false, "the child did not start");}
+  }
+}
+
+fn main() i32 {
+  initAll();
+  let argv = process.args();
+  if argv.len() > 1usize {
+    return child(argv[1usize].view());
+  }
+  var exe = path.Path.from("");
+  match process.currentExe() {
+    case let Ok(p) {exe = p;}
+    case let Err(e) {require(false, "no path to this program");}
+  }
+  check(exe.view(), "plain", 7u32, bytes, "line 1999\n", "oops");
+  check(exe.view(), "behaviour", 9u32, bytes, "line 1999\n", "oops");
+  check(exe.view(), "finals", 0u32, 7usize, "before\n", "");
+  done()
+}
