@@ -3752,11 +3752,15 @@ static void genericAbsentMsg(INode *errnode, char *what, Name *name, char *typen
     char argname[256] = "";
     genericTypeNameCat(argname, sizeof(argname), arg, 0);
     char isname[256] = "";
+    // 'unfit' is a trait with associated types the argument does not say as
+    // asked, and genericAssocWhy then holds what it says instead
+    int unfit = 0;
     genericClauseNameCat(isname, sizeof(isname), (CastNode*)cond,
-        genericClauseTrait((CastNode*)cond, parms, args));
+        genericClauseTraitFor((CastNode*)cond, parms, args, arg, &unfit));
     errorMsgNode(errnode, ErrorWhereAbsent,
-        "No %s %s for %s: it exists only where %s is %s, and %s is not %s.",
-        what, &name->namestr, typename, &parm->namesym->namestr, isname, argname, isname);
+        "No %s %s for %s: it exists only where %s is %s, and %s is not %s.%s",
+        what, &name->namestr, typename, &parm->namesym->namestr, isname, argname, isname,
+        unfit ? genericAssocWhy : "");
 }
 
 int genericReportAbsent(INode *errnode, INode *typedcl, Name *name) {
