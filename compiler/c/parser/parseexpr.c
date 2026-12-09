@@ -601,6 +601,8 @@ INode *parseTerm(ParseState *parse) {
     case HashSizeToken:
     case HashAlignToken:
         return parseMetaLayout(parse);
+    case HashEmbedToken:
+        return parseMetaEmbed(parse);
     // A fact of the build is read in a '#if' condition; a '#elif' or '#else' continues a '#if'
     case HashOsToken:
     case HashArchToken:

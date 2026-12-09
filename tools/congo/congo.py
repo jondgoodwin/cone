@@ -2145,7 +2145,34 @@ def key_inputs(command: list[str], env: dict[str, str],
     lines += [f"env {name}={env.get(name, '')}" for name in CONEC_ENV]
     for kind, path in files:
         lines.append(f"{kind} {content_hash(path) if path.is_file() else 'absent'} {path}")
+    for path in embedded_files([path for _, path in files]):
+        lines.append(f"embed {content_hash(path) if path.is_file() else 'absent'} {path}")
     return lines
+
+
+EMBED_CALL = re.compile(rb'#embed\s*\(\s*"([^"\\\r\n]*)"')
+
+
+def embedded_files(sources: list[Path]) -> list[Path]:
+    """The files the sources name with '#embed("path")', each relative to the
+    source that names it (conec reads them at compile time, so a change to one
+    is a change to the compile), once each, in a fixed order. A '#embed' in a
+    comment counts too: more than conec reads, never less."""
+    found: dict[str, Path] = {}
+    for source in sources:
+        if source.suffix != ".cone" or not source.is_file():
+            continue
+        try:
+            text = source.read_bytes()
+        except OSError:
+            continue
+        if b"#embed" not in text:
+            continue
+        for match in EMBED_CALL.finditer(text):
+            rel = match.group(1).decode("utf-8", errors="replace")
+            target = Path(os.path.normpath(source.parent / rel))
+            found[str(target)] = target
+    return [found[name] for name in sorted(found)]
 
 
 def key_of(inputs: list[str]) -> str:

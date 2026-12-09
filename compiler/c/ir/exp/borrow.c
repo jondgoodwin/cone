@@ -742,6 +742,10 @@ void borrowTypeCheck(TypeCheckState *pstate, RefNode **nodep) {
     // '&*s' over a slice reference borrows what it points at, as a slice again
     if (node->tag == BorrowTag && node->vtexp->tag == DerefTag && !(node->flags & FlagSuffix))
         derefSliceBorrowed = (StarNode*)node->vtexp;
+    // A literal borrowed is taken as its bytes before it is checked, so that the bytes of a
+    // '#embed' file are not asked to be text (slitTypeCheck leaves an array as it is)
+    if (node->vtexp->tag == StringLitTag)
+        slitAsArray((SLitNode*)node->vtexp);
     int placed = iexpTypeCheckAny(pstate, &node->vtexp);
     derefSliceBorrowed = NULL;
     if (placed && node->tag == BorrowTag && node->vtexp->tag == DerefTag && !(node->flags & FlagSuffix)
