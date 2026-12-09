@@ -233,6 +233,7 @@ DOMAINS = [
   ("Editing and documents", [
    ("textedit", "An editing core for text and code (a piece table), its undo commands and a code editor widget."),
    ("richtext", "Documents with paragraphs, styles, lists and images, and their editor."),
+   ("richtextgpu", "richtext's laid-out documents drawn on the GPU."),
   ]),
   ("Data formats and encodings", [
    ("json", "JSON (RFC 8259) read and written: a value tree, a streaming reader, and accessors."),
