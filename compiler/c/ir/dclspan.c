@@ -102,6 +102,12 @@ static void dclSpanPrintWhat(DclSpan *span) {
         return;
     case SpanUse: printf("use"); return;
     case SpanExternBlock: printf("extern-block"); return;
+    case SpanActor:
+    case SpanActorTrait:
+        printf("%s", span->kind == SpanActor ? "actor" : "actor-trait");
+        if (node)
+            printf(" %s", &inodeGetName(node)->namestr);
+        return;
     case SpanOther: printf("other"); return;
     default: break;
     }
@@ -161,7 +167,9 @@ static void dclSpanPrintList(DclSpans *list, int depth) {
         }
         printf("\n");
         dclSpanPrintList(span->members, depth + 1);
-        if (span->node && span->node->tag == StructTag)
+        // An actor's handle is generated text: its members as written are above
+        if (span->node && span->node->tag == StructTag
+            && span->kind != SpanActor && span->kind != SpanActorTrait)
             dclSpanPrintList(((StructNode*)span->node)->spans, depth + 1);
     }
 }
