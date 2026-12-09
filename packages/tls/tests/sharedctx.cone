@@ -57,26 +57,26 @@ fn serverOf() tls.Server {
   panic("the server context could not be made")
 }
 
-fn pump(c: &mut tls.Session, s: &mut tls.Session) {
+fn pump(c: &uni tls.Session, s: &uni tls.Session) {
   var buf = Array[u8, 20000]() <- fill 0u8;
   var moved = true;
   while moved {
     moved = false;
     while c.pending() > 0usize {
-      let n = c.transmit(&mut buf[0usize ..< 20000usize]);
+      let n = c.transmit(&uni buf[0usize ..< 20000usize]);
       s.feed(&buf[0usize ..< n]);
       moved = true;
     }
     while s.pending() > 0usize {
-      let n = s.transmit(&mut buf[0usize ..< 20000usize]);
+      let n = s.transmit(&uni buf[0usize ..< 20000usize]);
       c.feed(&buf[0usize ..< n]);
       moved = true;
     }
     while c.canRead() {
-      if c.read(&mut buf[0usize ..< 20000usize]) == 0usize {break;}
+      if c.read(&uni buf[0usize ..< 20000usize]) == 0usize {break;}
     }
     while s.canRead() {
-      if s.read(&mut buf[0usize ..< 20000usize]) == 0usize {break;}
+      if s.read(&uni buf[0usize ..< 20000usize]) == 0usize {break;}
     }
   }
 }
@@ -93,7 +93,7 @@ fn drive(w: Work) u32 {
   while k < 200u32 {
     var c = cl.session("localhost");
     var s = w.srv.session();
-    pump(&mut c, &mut s);
+    pump(&uni c, &uni s);
     if c.isOpen() && s.isOpen() {opened = opened + 1u32;}
     k = k + 1u32;
   }
@@ -114,7 +114,7 @@ fn main() i32 {
   expectUInt(u64.from(held.len()), 1000u64, "a thousand server sessions held at once");
   var c = cl.session("localhost");
   var last = held.remove(999usize);
-  pump(&mut c, &mut last);
+  pump(&uni c, &uni last);
   expect(c.isOpen() && last.isOpen(), "the last of them handshakes");
   held = List[tls.Session]();
 
@@ -134,12 +134,12 @@ fn main() i32 {
   let cl2 = clientOf(tls.TlsVersion.Tls13);
   var c1 = cl2.session("localhost");
   var s1 = srv.session();
-  pump(&mut c1, &mut s1);
+  pump(&uni c1, &uni s1);
   require(c1.isOpen(), "a copy: the first handshake");
   expect(!c1.info().resumed, "a copy: the first is a full handshake");
   var c2 = cl2.session("localhost");
   var s2 = copy.session();
-  pump(&mut c2, &mut s2);
+  pump(&uni c2, &uni s2);
   require(c2.isOpen(), "a copy: the second handshake");
   expect(c2.info().resumed && s2.info().resumed, "a copy: the second resumes from the first's ticket (tickets, no server-side cache)");
 
@@ -147,10 +147,10 @@ fn main() i32 {
   let cl12 = clientOf(tls.TlsVersion.Tls12);
   var d1 = cl12.session("localhost");
   var e1 = srv.session();
-  pump(&mut d1, &mut e1);
+  pump(&uni d1, &uni e1);
   var d2 = cl12.session("localhost");
   var e2 = copy.session();
-  pump(&mut d2, &mut e2);
+  pump(&uni d2, &uni e2);
   require(d2.isOpen(), "TLS 1.2: the second handshake");
   expect(d2.info().resumed && e2.info().resumed, "TLS 1.2: the second resumes from the first's ticket");
   0i32

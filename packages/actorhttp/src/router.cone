@@ -17,8 +17,9 @@ struct RouteEntry {
 struct RouteOptions {
   bodyLimit: Option[usize];           // a respond route's body limit; None: the server's maxBody
   bodyUnlimited: bool;                // said on the route: no limit
+  within: Option[Duration];           // the route's request time limit; None: the server's requestTimeout
 
-  fn make() RouteOptions {RouteOptions(None[usize], false)}
+  fn make() RouteOptions {RouteOptions(None[usize], false, None[Duration])}
 }
 
 // A table of routes, matched on the request's host (exact, ignoring case and the port, or any) and
@@ -28,8 +29,9 @@ struct RouteOptions {
 pub struct HttpRoutes is Move {
   routes: List[RouteEntry];
   responders: bool;                   // some route has a handler that returns its response
+  timed: bool;                        // some route has a time limit of its own
 
-  pub fn make() HttpRoutes {HttpRoutes(List[RouteEntry](), false)}
+  pub fn make() HttpRoutes {HttpRoutes(List[RouteEntry](), false, false)}
 
   // A route to a handler that returns its response (HttpHandler, responder.cone): host "" for any host, a path prefix,
   // and the factory that makes the handler actor. Its requests come at their head.
@@ -72,6 +74,21 @@ pub struct HttpRoutes is Move {
       case var Some(e) {
         e.options.bodyUnlimited = true;
         r.routes.push(e);
+      }
+      else {}
+    }
+    r
+  }
+
+  // The time limit of the requests of the route just added ('ServerConfig.requestWithin' says what it does), in
+  // place of the server's
+  pub fn requestWithin(self, d: Duration) HttpRoutes {
+    var r = self;
+    match r.routes.pop() {
+      case var Some(e) {
+        e.options.within = Some[Duration](d);
+        r.routes.push(e);
+        r.timed = true;
       }
       else {}
     }

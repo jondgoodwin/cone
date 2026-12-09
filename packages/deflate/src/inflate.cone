@@ -34,9 +34,28 @@ fn commit(hist: &mut List[u8], at: usize, n: usize) {
 // Writes 'ml' bytes at b[at] as if copied one at a time from b[from],
 // b[from + 1], ...: when the source runs on into the bytes being written (the
 // match is longer than its offset, from + ml > at), the last 'at - from' bytes
-// repeat. The caller has checked 0 < at - from and that b has room to at + ml
-// plus 16 bytes of slack, which the last step may write into.
+// repeat. The caller has checked 0 < at - from, 0 < ml and that b has room to
+// at + ml plus 16 bytes of slack, which the last step may write into. 'room' is
+// the same bytes as a slice, for the checked vector copies.
 fn wideMatch(b: *u8, room: &mut Array[u8], at: usize, from: usize, ml: usize) {
+  // The one test of the common case (as zlib-rs's 'copy_match'): a match no longer than its offset does not
+  // read what it writes, so it goes 16 bytes a step whatever its offset. Every byte of the match itself is
+  // loaded from below 'at' (from + j, j < ml <= at - from). A step may load bytes not yet written and store them
+  // past the match, into the slack; nothing of the match depends on them. Each load and store is checked
+  // against 'room'.
+  if ml <= at - from {
+    var k = 0usize;
+    while k < ml {
+      Vector[u8, 16].load(room, from + k).store(room, at + k);
+      k = k + 16usize;
+    }
+    return;
+  }
+  overlapMatch(b, room, at, from, ml);
+}
+
+// 'wideMatch' where the match is longer than its offset
+fn overlapMatch(b: *u8, room: &mut Array[u8], at: usize, from: usize, ml: usize) {
   var a = at;
   var f = from;
   var n = ml;
@@ -887,6 +906,13 @@ pub struct Inflater {
     var bits = *bitsIn;
     var nbits = *nbitsIn;
     var pos = *posIn;
+    // A full buffer (64 bits, which 'BitIn.refill' can leave) gives its last byte back: the refill below shifts
+    // by 'nbits'
+    if nbits > 63u32 {
+      nbits = nbits - 8u32;
+      pos = pos - 1usize;
+      bits = bits & ((1u64 << u64.from(nbits)) - 1u64);
+    }
     let inLen = src.len;
     let fmask = (1u64 << u64.from(FastBits)) - 1u64;
     var produced = 0usize;
@@ -911,18 +937,15 @@ pub struct Inflater {
     let tablesOk = lf.len >= (1usize << usize.from(FastBits)) && df.len >= (1usize << usize.from(FastBits));
     while tablesOk && produced + 258usize <= maxOut && pos + 8usize <= inLen {
       // Bit budget: a match takes at most 15 (literal/length code) + 5 (length extra) + 15 (distance code)
-      // + 13 (distance extra) = 48 bits, and up to 3 literals 45. With nbits >= 48 a step needs no refill; below
-      // that one load tops the buffer up to at least 57 bits. So one refill check (and one input-slop check, in
-      // the loop condition) serves a step.
-      if nbits < 48u32 {
-        let w = mem.readRaw[u64]((sp + pos) as *u64);
-        let k = (64u32 - nbits) / 8u32;
-        let take = k * 8u32;
-        let m = if take >= 64u32 {18446744073709551615u64} else {(1u64 << u64.from(take)) - 1u64};
-        bits = bits | ((w & m) << u64.from(nbits));
-        pos = pos + usize.from(k);
-        nbits = nbits + take;
-      }
+      // + 13 (distance extra) = 48 bits, and up to 3 literals 45. So one refill (and one input-slop check, in the
+      // loop condition) serves a step. It is made every step, with no test and no mask (as zlib-rs's
+      // 'BitReader::refill'): the whole word is ORed in above the bits held, 'pos' passes the whole bytes that fit,
+      // and 'nbits' becomes 56 to 63. The bits above 'nbits' are then the start of the bytes from 'pos' on, which
+      // the next refill ORs into the same places again; they are cleared after the loop. 'nbits' is at most 63
+      // here, so the shift is in range.
+      bits = bits | (mem.readRaw[u64]((sp + pos) as *u64) << u64.from(nbits));
+      pos = pos + usize.from((63u32 ^ nbits) >> 3u32);
+      nbits = nbits | 56u32;
       // Packed entries (see Huffman.packLit): 0 stops the loop, bit 8 a literal, bit 9 a length
       var e = mem.readRaw[u32](lp + usize.from(bits & fmask));
       if (e & 256u32) != 0u32 {
@@ -971,8 +994,8 @@ pub struct Inflater {
       produced = produced + len;
     }
     commit(hist, w0, produced);
-    // The bits above 'nbits' stay zero, as 'refill' keeps them
-    *bitsIn = bits;
+    // The bits above 'nbits' go back to zero, as 'BitIn.refill' keeps them ('nbits' is at most 63)
+    *bitsIn = bits & ((1u64 << u64.from(nbits)) - 1u64);
     *nbitsIn = nbits;
     *posIn = pos;
     produced

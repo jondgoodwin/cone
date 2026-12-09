@@ -1,0 +1,46 @@
+// 'Connection.partialHead': a server says whether it holds part of a request head it has not given, before the first
+// request and between two on a kept connection; a whole head is given and nothing is left; a client never says so.
+
+mod partialhead;
+
+import testing use *;
+import collections use String;
+import time use Instant;
+import iobuf use *;
+import http use *;
+import http1 use *;
+
+fn feed(c: &uni Connection, text: &str, at: Instant) {
+  var b = IoBuf(4096usize);
+  _ = b.append(text);
+  c.handleInput(b, at);
+}
+
+fn first(c: &uni Connection) String {
+  var log = String();
+  match c.pollEvent() {
+    case is Request {log.append("request");}
+    case is NeedData {log.append("need");}
+    case is End {log.append("end");}
+    else {log.append("other");}
+  }
+  log
+}
+
+fn main() i32 {
+  let t = Instant.fromNanos(1000000000i64);
+  var s = Connection.server(Config.make(), t);
+  expect(!s.partialHead(), "a new connection holds nothing");
+  feed(&uni s, "GET / HT", t);
+  expect(s.partialHead(), "part of a head, not yet looked at");
+  expectStr(first(&uni s).view(), "need", "...it is not whole");
+  expect(s.partialHead(), "...and is still held");
+  feed(&uni s, "TP/1.1\r\nHost: h\r\n\r\nGET /two", t);
+  expectStr(first(&uni s).view(), "request", "the head whole");
+  expectStr(first(&uni s).view(), "end", "...its request over");
+  expect(s.partialHead(), "part of the next head, behind a request not yet answered");
+
+  var c = Connection.client(Config.make(), t);
+  expect(!c.partialHead(), "a client has no request head to hold");
+  done()
+}

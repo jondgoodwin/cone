@@ -54,6 +54,8 @@ struct HeldAt is Move {
 actor trait ExchangeHost {
   pub async fn xBodyAll(self, stream: u32, rid: u64, limit: usize, rp: actors.ReplyOf[Result[String, BodyError]]);
   pub async fn xBodyDrop(self, stream: u32, rid: u64);
+  // 'HttpRequestBody.drain': the rest of the body is dropped, and the answer comes when its end has
+  pub async fn xBodyDrain(self, stream: u32, rid: u64, rp: actors.ReplyOf[bool]);
   // 'HttpRequestBody.pieces' (responder.cone): the read its generator makes for each piece. Answered now if the
   // connection holds a piece or the body is whole, else when data comes (the envelope is parked in the record)
   pub async fn xBodyPiece(self, stream: u32, rid: u64, rp: actors.ReplyOf[Result[Option[IoBuf], BodyError]]);
@@ -103,6 +105,8 @@ struct Strm is Move {
   limit: usize;              // a respond route's body limit (noBound: none; other routes' bodies are bounded elsewhere)
   received: usize;           // body bytes given to the generator, counted against 'limit'
   trailers: Option[Arc[Mutex, TrailerCell]];   // a body that ends with trailers: where its walker leaves them
+  dueAt: Option[Instant];   // when the request's time is up (requestWithin)
+  waitDrain: Option[actors.ReplyOf[bool]];    // a 'drain' waiting for the body's end
 }
 
 // Where the trailer fields a streamed body ended with wait for the connection to send them
@@ -182,12 +186,14 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
   h1ix: usize;              // the route h1r was made for
   h1r: Option[HttpHandler];  // HTTP/1.1: the connection's handler that returns its response
   nextRid: u64;
+  timed: bool;              // some request here has had a deadline
+  h1By: Option[Instant];    // HTTP/1.1: the deadline of the request whose response is not yet all written
 
   fn make(id: u64, srv: ServerActor, args: Arc[imm, ListenArgs], peer: SocketAddr, secure: bool, quic: bool,
       altSvc: String) ServerExchanges[C] {
     ServerExchanges[C](id: id, srv: srv, args: args, peer: peer, secure: secure, quic: quic, altSvc: altSvc,
       h2Rids: Dict[u64, bool](), h2Live: 0u32, protoClosed: false, cut: false, streams: Dict[u32, Strm](), orphans: Dict[u32, Orph](), pends: Deque[Pend](),
-      full: Deque[HeldAt](), h1ix: 0usize, h1r: None[HttpHandler], nextRid: 1u64)
+      full: Deque[HeldAt](), h1ix: 0usize, h1r: None[HttpHandler], nextRid: 1u64, timed: false, h1By: None[Instant])
   }
 
   // Act on every event the protocol has and answer what can be answered (the owner then starts its wire's next read
@@ -351,7 +357,30 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
       Deque[IoBuf](), false, false,
       None[actors.ReplyOf[Result[String, BodyError]]], 0usize, String(), noBody, old10,
       None[CancelGroup], None[actors.ReplyOf[Result[Option[IoBuf], BodyError]]], 0usize, None[PieceGen], false,
-      None[IoBuf], None[actors.ReplyOf[bool]], limit, 0usize, None[Arc[Mutex, TrailerCell]]);
+      None[IoBuf], None[actors.ReplyOf[bool]], limit, 0usize, None[Arc[Mutex, TrailerCell]],
+      None[Instant], None[actors.ReplyOf[bool]]);
+    var within = args.cfg.requestTimeout;
+    match &args.cfg.httpRoutes {
+      case let &Some(rt) {
+        if rt.timed {
+          match pickRoute(&rt.routes, rec.head.authority.view(), pathOf(rec.head.target.view())) {
+            case let Some(ix) {
+              match rt.routes.get(ix).unwrap().options.within {
+                case let Some(d) {within = Some[Duration](d);}
+                else {}
+              }
+            }
+            else {}
+          }
+        }
+      }
+      else {}
+    }
+    match within {
+      case let Some(d) {rec.dueAt = Some[Instant](now + d); timed = true;}
+      else {}
+    }
+    if !h2 {h1By = rec.dueAt;}
     if !streamed && body.isSized() && body.length > u64.from(args.cfg.maxBody) {
       rec.rejected = true;
     } else if returns && body.isSized() && body.length > u64.from(limit) {
@@ -606,6 +635,16 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
       return;
     }
     var res = resp;
+    var aborted = false;
+    match &res.body {
+      case is Aborted {aborted = true;}
+      else {}
+    }
+    if aborted {
+      self.served(rid);
+      self.cutOffStream(sc, host, stream);
+      return;
+    }
     let st = res.head.status;
     if st < 200u16 || st > 599u16 || res.head.headers.has("Content-Length") || res.head.headers.has("Transfer-Encoding") {
       self.served(rid);
@@ -1139,6 +1178,154 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
     }
   }
 
+  // ---- a request's time limit, and a response cut off
+
+  // The soonest deadline of a request here, for the owner's timer
+  fn nextDeadline(self: &) Option[Instant] {
+    var best = None[Instant];
+    if !timed {return best;}
+    best = h1By;
+    var it = streams.keys();
+    while true {
+      match it.next() {
+        case let Some(k) {
+          match streams.get(k) {
+            case let Some(r) {
+              match r.dueAt {
+                case let Some(t) {
+                  match best {
+                    case let Some(b) {if t < b {best = Some[Instant](t);}}
+                    else {best = Some[Instant](t);}
+                  }
+                }
+                else {}
+              }
+            }
+            else {}
+          }
+        }
+        else {break;}
+      }
+    }
+    best
+  }
+
+  // HTTP/1.1, called when the owner has nothing left to write: a response that is whole and written has no deadline
+  fn settled(self: &mut) {
+    if h1By is Some && streams.len() == 0usize {h1By = None[Instant];}
+  }
+
+  // The deadlines that have passed: a request with no response begun is answered 408 (HTTP/1.1: and the connection
+  // closes after it), a response begun is cut off
+  fn expire(self: &mut, sc: &mut C, host: ExchangeHost, now: Instant) {
+    // MUTANT: no request deadline
+    #if #defined("MUT_NO_REQUEST_DEADLINE") {} #else {
+      if !timed {return;}
+      var due = List[u32]();
+      var it = streams.keys();
+      while true {
+        match it.next() {
+          case let Some(k) {
+            match streams.get(k) {
+              case let Some(r) {
+                match r.dueAt {
+                  case let Some(t) {if t <= now {due.push(*k);}}
+                  else {}
+                }
+              }
+              else {}
+            }
+          }
+          else {break;}
+        }
+      }
+      var i = 0usize;
+      while i < due.len() {
+        let stream = due[i];
+        var state = stStreaming;
+        var rid = 0u64;
+        match streams.get(&stream) {
+          case let Some(r) {
+            state = r.state;
+            rid = r.rid;
+          }
+          else {}
+        }
+        if state < stStreaming {
+          if state == stQueued {srv.drop1(id, rid);}
+          if !sc.isHttp2() {
+            sc.shutdown();
+            h1By = None[Instant];
+          }
+          self.answerText(sc, host, stream, 408u16, "the request took too long", state != stFresh);
+        } else {
+          self.cutOffStream(sc, host, stream);
+        }
+        i = i + 1usize;
+      }
+      match h1By {
+        case let Some(t) {
+          if t <= now {
+            h1By = None[Instant];
+            sc.abort();
+            cut = true;
+          }
+        }
+        else {}
+      }
+    }
+  }
+
+  // A response cut off: HTTP/2 and 3 reset the stream, HTTP/1.1 ends the connection
+  fn cutOffStream(self: &mut, sc: &mut C, host: ExchangeHost, stream: u32) {
+    if sc.isHttp2() {
+      sc.reset(stream, true);
+    } else {
+      h1By = None[Instant];
+      sc.abort();
+      cut = true;
+    }
+    self.dropStream(sc, host, stream);
+  }
+
+  // 'HttpRequestBody.drain': what is left of the body is dropped, and the answer is whether its end came. A body
+  // past its route's limit, and one whose 100 Continue was never sent, is not waited for
+  fn xBodyDrain(self: &mut, sc: &mut C, host: ExchangeHost, stream: u32, rid: u64, rp: actors.ReplyOf[bool]) {
+    // MUTANT: the body not drained, so the answer goes while the client is still sending
+    #if #defined("MUT_NO_BODY_DRAIN") {rp.answer(true);} #else {
+      if !self.live(stream, rid) {
+        rp.answer(false);
+        return;
+      }
+      var whole = false;
+      var never = false;
+      match streams.get(&stream) {
+        case let Some(r) {
+          whole = !r.streamed || r.bodyEnd;
+          never = r.expect;
+        }
+        else {}
+      }
+      self.xBodyDrop(sc, host, stream, rid);
+      if whole || never {
+        rp.answer(whole);
+        return;
+      }
+      var old: Option[actors.ReplyOf[bool]] = None;
+      match streams.getMut(&stream) {
+        case let Some(r) {
+          old = r.waitDrain.take();
+          r.waitDrain = Some[actors.ReplyOf[bool]](rp);
+        }
+        else {}
+      }
+      match old {
+        case var Some(w) {w.answer(false);}
+        else {}
+      }
+    }
+  }
+
   // A body piece arrived for a handler that reads: to the waiting reader, or queued (its credit is held
   // until it is read, so a handler that reads slowly slows the sender)
   fn onBodyData(self: &mut, sc: &mut C, host: ExchangeHost, stream: u32, buf: IoBuf) {
@@ -1197,6 +1384,21 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
         else {sc.release(stream, n);}
       }
     } else {
+      // a drain waiting: a body past its route's limit is given up
+      var gaveUp: Option[actors.ReplyOf[bool]] = None;
+      match streams.getMut(&stream) {
+        case let Some(r) {
+          if r.waitDrain is Some && r.limit != noBound {
+            if n > r.limit || r.received > r.limit - n {gaveUp = r.waitDrain.take();}
+            else {r.received = r.received + n;}
+          }
+        }
+        else {}
+      }
+      match gaveUp {
+        case var Some(w) {w.answer(false);}
+        else {}
+      }
       sc.release(stream, n);
     }
   }
@@ -1206,13 +1408,19 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
     var rpA: Option[actors.ReplyOf[Result[String, BodyError]]] = None;
     var all = String();
     var rpP: Option[actors.ReplyOf[Result[Option[IoBuf], BodyError]]] = None;
+    var rpD: Option[actors.ReplyOf[bool]] = None;
     match streams.getMut(&stream) {
       case let Some(r) {
         r.bodyEnd = true;
         rpP = r.waitPiece.take();
         rpA = r.waitAll.take();
+        rpD = r.waitDrain.take();
         if rpA is Some {all <-> r.gather;}
       }
+      else {}
+    }
+    match rpD {
+      case var Some(w) {w.answer(true);}
       else {}
     }
     match rpP {
@@ -1555,6 +1763,10 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
       else {}
     }
     match r.waitRoom.take() {
+      case var Some(rp) {rp.answer(false);}
+      else {}
+    }
+    match r.waitDrain.take() {
       case var Some(rp) {rp.answer(false);}
       else {}
     }

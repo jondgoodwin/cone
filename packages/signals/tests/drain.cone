@@ -1,0 +1,107 @@
+// A server's lifetime (row 1342): a signal asks for a shutdown, and main waits for the three jobs in flight with
+// actors.InFlight, then returns. The child is this test's own executable (see shutdownon.cone, "HOW THE SIGNAL IS
+// SENT": on Linux a real 'kill', on Windows 'signals.raise', which calls the registered console handler).
+//
+// Worked out by hand: the server's listener begins three jobs of 100, 200 and 300 ms and then stops "accepting" when
+// it hears the request; the signal comes 20 ms in. main's wait returns only after the third job has printed, so the
+// child's stdout is "job 1", "job 2", "job 3" and then "drained 0", exit 0.
+
+mod drain;
+
+import testing use *;
+import collections use *;
+import stdio use *;
+import process;
+import path use Path;
+import thread;
+import time use Instant, Duration;
+import actors use Timer, InFlight, Ticket;
+import signals use *;
+
+#if #os != .windows {
+  extern {
+    fn @c getpid() i32;
+    fn @c kill(pid: i32, sig: i32) i32;
+  }
+}
+
+actor Job {
+  timer: Timer;
+
+  pub async fn run(self, n: u32, ticket: Ticket) {
+    timer.set(Instant.now() + Duration.fromMillis(i64.from(n) * 100i64));
+    _ = await timer.next();
+    print <- "job ", n, "\n";
+  }
+}
+
+actor Listener {
+  timer: Timer;
+
+  pub async fn run(self, jobs: InFlight) {
+    var n = 1u32;
+    while n <= 3u32 {
+      let j = Job(Timer.make());
+      j.run(n, jobs.begin());
+      n = n + 1u32;
+    }
+    await actors.shutdownRequested();
+  }
+}
+
+fn sender(unused: u32) u32 {
+  thread.sleep(Duration.fromMillis(20i64));
+  #if #os == .windows {
+    _ = raise(Signal.Interrupt);
+  } #else {
+    kill(getpid(), 2i32);
+  }
+  0u32
+}
+
+fn server() i32 {
+  match requestShutdownOn(SignalSet.all()) {
+    case is Ok {}
+    case is Err {return 3i32;}
+  }
+  let jobs = InFlight.make();
+  let listener = Listener(Timer.make());
+  listener.run(jobs);
+  var t = thread.start(0u32, &sender);
+  let clean = jobs.waitForShutdownFor(Duration.fromSeconds(20i64));
+  print <- "drained ", jobs.count(), "\n";
+  t.join();
+  if clean {0i32} else {4i32}
+}
+
+fn main() i32 {
+  initAll();
+  let argv = process.args();
+  if argv.len() > 1usize {
+    return server();
+  }
+  var exe = path.Path.from("");
+  match process.currentExe() {
+    case let Ok(p) {exe = p;}
+    case let Err(e) {require(false, "no path to this program");}
+  }
+  var args = List[String]();
+  args.push(String.from(exe.view()));
+  args.push(String.from("server"));
+  match process.run(args.view(), process.Options(timeout: Duration.fromSeconds(30i64))) {
+    case let Ok(out) {
+      expect(!out.timedOut, "ended");
+      expectUInt(u64.from(out.exitCode), 0u64, "cleanly");
+      var text = String();
+      let all = List[&str].from(out.stdout.view().lines());
+      var i = 0usize;
+      while i < all.len() {
+        text <- all[i], "\n";
+        i = i + 1usize;
+      }
+      expectStr(text.view(), "job 1\njob 2\njob 3\ndrained 0\n", "all three, then the end");
+    }
+    case let Err(e) {expect(false, "the child did not start");}
+  }
+  done()
+}
