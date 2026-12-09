@@ -33,7 +33,7 @@ typedef struct {
     ClosureInfo *storeclo;  // a call could store it only through a capture of this closure, else NULL,
     ClosureCap *storecap;   // the capture
     Name *storefn;          // and the function or method called, for the note (loanStoreNote)
-    Place place;       // what it borrows
+    Place place;        // what it borrows
     uint32_t next;      // the next loan with the same root variable
     uint32_t mayhold;   // where in 'maypool' every holder that may hold it on some path is
     uint16_t nmay;
