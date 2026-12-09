@@ -1639,8 +1639,8 @@ static void parseGlobalStmtsIn(ParseState *parse, ModuleNode *mod, int atmodstar
         // trait' is admitted and not built, reported where it is written.
         case ActorToken:
             parseBadStatic(staticflag);
-            parseActor(parse, pubflag);
-            spankind = SpanOther;
+            spankind = lexNextIsWord("trait") ? SpanActorTrait : SpanActor;
+            made = parseActor(parse, pubflag, &items);
             break;
 
         // 'enum' type definition: the closed family, in both size varieties.
