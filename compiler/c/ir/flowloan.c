@@ -420,8 +420,7 @@ static uint32_t loanClone(INode *site, uint32_t base) {
     *loan = loans[base];
     loan->site = site;
     loan->by = NULL;
-    loan->tiedfn = NULL;
-    loan->storeclo = NULL;
+    loan->tiedfn = NULL;    // 'storeclo' stays the base's: a clone is what a shape refusal names
     loan->mayhold = 0;
     loan->nmay = 0;
     loan->maycap = 0;
