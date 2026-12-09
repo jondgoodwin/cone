@@ -280,7 +280,8 @@ nothing.
    site: `ErrorBadStatic`.
 7. **Size rule.** `itypeNoSizeCause` — this is where a struct that holds itself
    by value is caught, and where one recursing through a reference correctly is
-   not.
+   not. A `#size` asked from a field's default while the layout is in flight is not that
+   cycle; the refusal names the default (`fieldDclDefaultAsking`).
 
 `fieldDclTypeCheck` differs three ways: it uses `inodeTypeCheckAny` on the
 permission rather than demanding a type, which would let an unset one through —
