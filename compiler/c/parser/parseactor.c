@@ -1105,7 +1105,7 @@ static void genSlotUse(GenText *g, uint32_t slot, StructNode *state) {
     genTraitUse(g, state);
 }
 
-static void parseActorTrait(ParseState *parse, uint16_t pubflag) {
+static INode *parseActorTrait(ParseState *parse, uint16_t pubflag, DclSpans **spans) {
     ModuleNode *mod = parse->mod;
 
     // The body, read as a trait's with its behaviours noted, and where each
@@ -1117,9 +1117,10 @@ static void parseActorTrait(ParseState *parse, uint16_t pubflag) {
     parse->dcltexts = &texts;
     StructNode *body = (StructNode *)parseStruct(parse, 0);
     parse->dcltexts = svtexts;
+    *spans = body->spans;
     Name *traitname = body->namesym;
     if (traitname == anonName)
-        return;
+        return NULL;
 
     ActorMembers members;
     members.messages = newNodes(8);
@@ -1134,7 +1135,7 @@ static void parseActorTrait(ParseState *parse, uint16_t pubflag) {
     int runtime = parseActorRuntime(parse, body, traitname, &g);
     parseActorKind = "Actor";
     if (runtime == 0)
-        return;
+        return NULL;
 
     INode **nodesp;
     uint32_t cnt;
@@ -1390,18 +1391,17 @@ static void parseActorTrait(ParseState *parse, uint16_t pubflag) {
         }
     }
     actorTraitRegister(info);
+    return (INode *)handle;
 }
 
 // ---- The declaration ---------------------------------------------------------
 
-void parseActor(ParseState *parse, uint16_t pubflag) {
+INode *parseActor(ParseState *parse, uint16_t pubflag, DclSpans **spans) {
     ModuleNode *mod = parse->mod;
 
     // 'actor trait', the abstraction of an actor
-    if (lexNextIsWord("trait")) {
-        parseActorTrait(parse, pubflag);
-        return;
-    }
+    if (lexNextIsWord("trait"))
+        return parseActorTrait(parse, pubflag, spans);
 
     // The body, read as a struct's, is the state. Where each field's and
     // parameter's type and default are written is kept, to be written again
@@ -1412,9 +1412,10 @@ void parseActor(ParseState *parse, uint16_t pubflag) {
     parse->dcltexts = &texts;
     StructNode *state = (StructNode *)parseStruct(parse, 0);
     parse->dcltexts = svtexts;
+    *spans = state->spans;
     Name *actorname = state->namesym;
     if (actorname == anonName)
-        return;
+        return NULL;
 
     int checkis = parseActorHeader(&texts, state, actorname);
     ActorMembers members;
@@ -1428,7 +1429,7 @@ void parseActor(ParseState *parse, uint16_t pubflag) {
     genPuts(&g, "");
     int runtime = parseActorRuntime(parse, state, actorname, &g);
     if (runtime == 0)
-        return;
+        return NULL;
 
     INode **nodesp;
     uint32_t cnt;
@@ -2155,4 +2156,5 @@ void parseActor(ParseState *parse, uint16_t pubflag) {
         }
     }
     actorRegister(info);
+    return (INode *)handle;
 }

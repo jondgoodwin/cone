@@ -589,7 +589,52 @@ pub struct Connection is Move {
 
   pub fn writeRoom(self: &, stream: u32) usize {
     let q = self.queued(stream);
-    if q >= cfg.writeWatermark {0usize} else {cfg.writeWatermark - q}
+    if q >= cfg.writeWatermark || self.sendCredit(stream) == 0usize {0usize} else {cfg.writeWatermark - q}
+  }
+
+  // How many body bytes the peer's flow-control windows take now on a stream:
+  // the stream's and the connection's, less what already waits. A program that
+  // cuts its body into pieces no longer than this queues nothing the peer has
+  // not asked for. No bound (the largest usize) for a stream no longer in the
+  // table, whose sendData drops what it is given
+  pub fn sendCredit(self: &, stream: u32) usize {
+    let slot = self.slotOf(stream);
+    if slot.isNone() {return 0xFFFFFFFFFFFFFFFFusize;}
+    let s = streams.borrow(slot).unwrap();
+    let a = s.sendWindow - i64.from(s.outBytes);
+    let b = connSend - i64.from(self.queuedAll());
+    let room = a.min(b);
+    if room > 0i64 {usize.from(room)} else {0usize}
+  }
+
+  // Every stream's body bytes queued to send
+  pub fn queuedAll(self: &) usize {
+    var n = 0usize;
+    var i = 0u32;
+    while usize.from(i) < streams.bound() {
+      if streams.isLive(i) {n = n + (streams.borrowAt(i).unwrap()).outBytes;}
+      i = i + 1u32;
+    }
+    n
+  }
+
+  // The pool's bytes those hold, by their blocks' capacity, and one smallest block more for each buffer: the head
+  // of the DATA frame it will go out in, which takes a block of its own, outside the queue
+  pub fn held(self: &) usize {
+    var n = 0usize;
+    var i = 0u32;
+    while usize.from(i) < streams.bound() {
+      if streams.isLive(i) {
+        let s = streams.borrowAt(i).unwrap();
+        var k = 0usize;
+        while k < s.outQ.len() {
+          n = n + s.outQ[k].capacity() + smallestBlock;
+          k = k + 1usize;
+        }
+      }
+      i = i + 1u32;
+    }
+    n
   }
 
   // Whether a stream's sending is over: its last frame (END_STREAM, or its
@@ -695,7 +740,10 @@ pub struct Connection is Move {
 
   // Body bytes for a stream, moved in: None once queued (or dropped, the
   // stream or the connection having ended), or Some(buf) back when the
-  // stream's queue is past writeWatermark. Sending with no body under way,
+  // stream holds bytes already and either its queue would pass writeWatermark
+  // or the peer's window for it or for the connection is used up (a stream
+  // that holds nothing takes one buffer whatever the window). Sending with no
+  // body under way,
   // or past a Content-Length, is a program error. A buffer no longer than
   // the peer's SETTINGS_MAX_FRAME_SIZE, sent with window to spare, goes out
   // as one frame's payload without a copy; a longer one is cut, copying
@@ -709,7 +757,9 @@ pub struct Connection is Move {
     let n = buf.len();
     if n == 0usize {return None;}
     if s.sized && u64.from(n) > s.left {panic("http2: sendData past the body's Content-Length", file, line);}
-    if s.outBytes > 0usize && s.outBytes + n > cfg.writeWatermark {return Some[IoBuf](buf);}
+    if s.outBytes > 0usize && (s.outBytes + n > cfg.writeWatermark || self.sendCredit(stream) == 0usize) {
+      return Some[IoBuf](buf);
+    }
     if s.sized {s.left = s.left - u64.from(n);}
     // A piece that fits in the room of the last one queued joins it (its block
     // goes back to the pool): the watermark counts bytes, and a block each for

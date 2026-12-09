@@ -269,6 +269,12 @@
 //   request() takeRequest()            the request's head: kept in the connection, or moved out
 //   response() respond(stream, body)   the answer: its head written into the kept one, and sent
 //   sendData finish release stopBody sendInterim sendContinue writeRoom   (as the Driver's, by stream)
+//   sendCredit(stream) heldToSend()    HTTP/2: the bytes the peer's windows take now, and the pool's bytes the
+//                                      response bytes on their way out hold. A program that cuts its body into pieces
+//                                      no longer than sendCredit queues nothing the peer has not asked for; sendData
+//                                      hands a buffer back, for a stream that holds bytes already, while a window is
+//                                      used up or those bytes reach cfg.h2SendBudget (384 KiB), whatever the peer's
+//                                      windows. HTTP/1.1: no bound from sendCredit
 //   reset(stream, processed)           a response that cannot be sent: HTTP/2 resets the stream (REFUSED_STREAM, or
 //                                      INTERNAL_ERROR when 'processed': the program has had the request), HTTP/1.1 aborts
 //   fill(now) takeWire(chain) wireSent(n)   the output to the socket: gathered into a Chain the
@@ -527,6 +533,7 @@ pub struct Config {
   pub recvSize: usize;            // each receive's buffer
   pub sendDepth: u32;             // sends in flight per connection
   pub maxConnections: u32;        // connections the driver holds at once
+  pub h2SendBudget: usize;        // an HTTP/2 server connection's pool bytes on their way out before its sendData holds the sender
   pub maxWaiting: u32;            // requests waiting on a busy or connecting connection
   pub lingerTimeout: Duration;    // after its FIN, how long a closing connection waits for the peer's
   pub acceptDepth: u32;           // accepts outstanding per listener
@@ -570,7 +577,7 @@ pub struct Config {
       connectTimeout: Duration.fromSeconds(10i64),
       handshakeTimeout: Duration.fromSeconds(10i64),
       keepAlive: KeepAlive(Duration.fromSeconds(15i64), Duration.fromSeconds(15i64), 3u32, Duration.fromSeconds(30i64)),
-      recvSize: 16384usize, sendDepth: 4u32, maxConnections: 10000u32, maxWaiting: 1u32,
+      recvSize: 16384usize, sendDepth: 4u32, maxConnections: 10000u32, h2SendBudget: 393216usize, maxWaiting: 1u32,
       lingerTimeout: Duration.fromSeconds(2i64), acceptDepth: 4u32, idleRecvReady: true)
   }
 }
