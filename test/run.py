@@ -1891,10 +1891,15 @@ class Linker:
         if result.returncode != 0:
             return None
         env = dict(os.environ)
+        # Windows names are case-insensitive: vcvars prints ``Path`` where
+        # os.environ holds ``PATH``, and merging by exact key left both, the
+        # stale one winning every lookup of "PATH" (link.exe then resolved to
+        # nothing, or to Git's, from a PowerShell parent).
+        names = {k.upper(): k for k in env}
         for line in result.stdout.splitlines():
             if "=" in line:
                 key, value = line.split("=", 1)
-                env[key] = value
+                env[names.setdefault(key.upper(), key)] = value
         return env
 
     @staticmethod
