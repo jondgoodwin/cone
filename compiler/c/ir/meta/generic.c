@@ -4671,10 +4671,11 @@ int genericSubstitute(TypeCheckState *pstate, FnCallNode **srcgencallp, INode *e
         && (srcgencall->flags & FlagIndex) && !(srcgencall->flags & FlagCtorParen) && srcgencall->args != NULL
         && genericHasValueParm(genericinfo))
         usesTypeArgs = 1;
-    // A number in a type's brackets, 'is Lanes[3]', where it takes only types:
-    // it is a type argument all the same, and genericMemoize refuses it
-    if (nodetoclone->tag == StructTag && (srcgencall->flags & FlagIndex) && !(srcgencall->flags & FlagCtorParen)
-        && srcgencall->args != NULL) {
+    // A number in a trait's brackets, 'is Lanes[3]', where it takes only types:
+    // a trait is never constructed, so it is a type argument all the same, and
+    // genericMemoize refuses it
+    if (nodetoclone->tag == StructTag && (nodetoclone->flags & TraitType) && !(nodetoclone->flags & EnumType)
+        && (srcgencall->flags & FlagIndex) && !(srcgencall->flags & FlagCtorParen) && srcgencall->args != NULL) {
         for (nodesFor(srcgencall->args, cnt, argsp)) {
             if ((*argsp)->tag == ULitTag)
                 usesTypeArgs = 1;
