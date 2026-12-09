@@ -30,7 +30,7 @@
 
 mod @c("SDL_") sdl;
 
-import core use Default;
+import core use Default, Option, Some, None;
 
 // SDL's queue itself, which reads and writes the raw union: 'pollEvent' and
 // 'pushEvent' below are the package's own way in and out of it
@@ -229,34 +229,51 @@ pub enum Event {
   Other(RawEvent);                 // Any other type, EVENT_USER's among them
 
   // SDL's type: EVENT_...
-  pub fn type(self: &) u32 {
-    match self {
-      case let Quit(e) {e.type}
-      case let Window(e) {e.type}
-      case let Key(e) {e.type}
-      case let TextInput(e) {e.type}
-      case let MouseMotion(e) {e.type}
-      case let MouseButton(e) {e.type}
-      case let MouseWheel(e) {e.type}
-      case let Finger(e) {e.type}
-      case let Other(e) {e.type}
-    }
-  }
+  pub fn type(self: &) u32 { typeOf(self) }
 
   // When it happened, in nanoseconds, on GetTicksNS's clock
-  pub fn timestamp(self: &) u64 {
-    match self {
-      case let Quit(e) {e.timestamp}
-      case let Window(e) {e.timestamp}
-      case let Key(e) {e.timestamp}
-      case let TextInput(e) {e.timestamp}
-      case let MouseMotion(e) {e.timestamp}
-      case let MouseButton(e) {e.timestamp}
-      case let MouseWheel(e) {e.timestamp}
-      case let Finger(e) {e.timestamp}
-      case let Other(e) {e.timestamp}
-    }
+  pub fn timestamp(self: &) u64 { timestampOf(self) }
+}
+
+// 'type()' and 'timestamp()' are here, not in the enum's braces, where a
+// method's body is copied into each variant and cannot 'match'
+fn typeOf(event: &Event) u32 {
+  match event {
+    case let Quit(e) {e.type}
+    case let Window(e) {e.type}
+    case let Key(e) {e.type}
+    case let TextInput(e) {e.type}
+    case let MouseMotion(e) {e.type}
+    case let MouseButton(e) {e.type}
+    case let MouseWheel(e) {e.type}
+    case let Finger(e) {e.type}
+    case let Other(e) {e.type}
   }
+}
+
+fn timestampOf(event: &Event) u64 {
+  match event {
+    case let Quit(e) {e.timestamp}
+    case let Window(e) {e.timestamp}
+    case let Key(e) {e.timestamp}
+    case let TextInput(e) {e.timestamp}
+    case let MouseMotion(e) {e.timestamp}
+    case let MouseButton(e) {e.timestamp}
+    case let MouseWheel(e) {e.timestamp}
+    case let Finger(e) {e.timestamp}
+    case let Other(e) {e.timestamp}
+  }
+}
+
+// The declared window types, whose struct is WindowEvent
+fn isWindowType(t: u32) bool {
+  t == EVENT_WINDOW_SHOWN || t == EVENT_WINDOW_HIDDEN || t == EVENT_WINDOW_EXPOSED
+    || t == EVENT_WINDOW_MOVED || t == EVENT_WINDOW_RESIZED || t == EVENT_WINDOW_PIXEL_SIZE_CHANGED
+    || t == EVENT_WINDOW_MINIMIZED || t == EVENT_WINDOW_MAXIMIZED || t == EVENT_WINDOW_RESTORED
+    || t == EVENT_WINDOW_MOUSE_ENTER || t == EVENT_WINDOW_MOUSE_LEAVE
+    || t == EVENT_WINDOW_FOCUS_GAINED || t == EVENT_WINDOW_FOCUS_LOST
+    || t == EVENT_WINDOW_CLOSE_REQUESTED || t == EVENT_WINDOW_DISPLAY_SCALE_CHANGED
+    || t == EVENT_WINDOW_ENTER_FULLSCREEN || t == EVENT_WINDOW_LEAVE_FULLSCREEN
 }
 
 // Take the next waiting event, or None when none is waiting
@@ -271,25 +288,26 @@ pub fn pollEvent() Option[Event] {
   let event: Event = trust {
     let p = &raw as *RawEvent;
     let t = raw.type;
-    if t == EVENT_QUIT { Event.Quit(*(p as *CommonEvent)) }
-    elif t == EVENT_WINDOW_SHOWN || t == EVENT_WINDOW_HIDDEN || t == EVENT_WINDOW_EXPOSED
-        || t == EVENT_WINDOW_MOVED || t == EVENT_WINDOW_RESIZED || t == EVENT_WINDOW_PIXEL_SIZE_CHANGED
-        || t == EVENT_WINDOW_MINIMIZED || t == EVENT_WINDOW_MAXIMIZED || t == EVENT_WINDOW_RESTORED
-        || t == EVENT_WINDOW_MOUSE_ENTER || t == EVENT_WINDOW_MOUSE_LEAVE
-        || t == EVENT_WINDOW_FOCUS_GAINED || t == EVENT_WINDOW_FOCUS_LOST
-        || t == EVENT_WINDOW_CLOSE_REQUESTED || t == EVENT_WINDOW_DISPLAY_SCALE_CHANGED
-        || t == EVENT_WINDOW_ENTER_FULLSCREEN || t == EVENT_WINDOW_LEAVE_FULLSCREEN {
+    if t == EVENT_QUIT {
+      Event.Quit(*(p as *CommonEvent))
+    } else if isWindowType(t) {
       Event.Window(*(p as *WindowEvent))
-    }
-    elif t == EVENT_KEY_DOWN || t == EVENT_KEY_UP { Event.Key(*(p as *KeyboardEvent)) }
-    elif t == EVENT_TEXT_INPUT { Event.TextInput(*(p as *TextInputEvent)) }
-    elif t == EVENT_MOUSE_MOTION { Event.MouseMotion(*(p as *MouseMotionEvent)) }
-    elif t == EVENT_MOUSE_BUTTON_DOWN || t == EVENT_MOUSE_BUTTON_UP { Event.MouseButton(*(p as *MouseButtonEvent)) }
-    elif t == EVENT_MOUSE_WHEEL { Event.MouseWheel(*(p as *MouseWheelEvent)) }
-    elif t == EVENT_FINGER_DOWN || t == EVENT_FINGER_UP || t == EVENT_FINGER_MOTION || t == EVENT_FINGER_CANCELED {
+    } else if t == EVENT_KEY_DOWN || t == EVENT_KEY_UP {
+      Event.Key(*(p as *KeyboardEvent))
+    } else if t == EVENT_TEXT_INPUT {
+      Event.TextInput(*(p as *TextInputEvent))
+    } else if t == EVENT_MOUSE_MOTION {
+      Event.MouseMotion(*(p as *MouseMotionEvent))
+    } else if t == EVENT_MOUSE_BUTTON_DOWN || t == EVENT_MOUSE_BUTTON_UP {
+      Event.MouseButton(*(p as *MouseButtonEvent))
+    } else if t == EVENT_MOUSE_WHEEL {
+      Event.MouseWheel(*(p as *MouseWheelEvent))
+    } else if t == EVENT_FINGER_DOWN || t == EVENT_FINGER_UP || t == EVENT_FINGER_MOTION
+        || t == EVENT_FINGER_CANCELED {
       Event.Finger(*(p as *TouchFingerEvent))
+    } else {
+      Event.Other(raw)
     }
-    else { Event.Other(raw) }
   };
   Some(event)
 }
