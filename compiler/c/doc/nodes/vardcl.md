@@ -267,7 +267,11 @@ nothing.
    coercion too, so `const K3: i64 = K` is legal. **An exception: a `let`
    global.** Where the value is not a literal after the fold, `modAddSetup`
    (module.md, "Setups") takes it for a setup the module runs before its `init`,
-   and `ErrorNotLit` is not reported; a `var` global, a static and the other
+   and `ErrorNotLit` is not reported (the one call that is no setup is core's
+   `Atomic[T].of(c)` with `c` a constant: `vardclAtomicOfLit` replaces it by the
+   type literal it builds, `Atomic[T](c)`, so the global's initializer holds `c` in
+   writable memory and nothing stores it at start-up; the field is private outside
+   core and the compiler bypasses that here, for `of` alone); a `var` global, a static and the other
    globals it names keep the rule. A local declared in the block that gives a
    global its value is no global and is never lifted: it is a local of the setup
    that runs the block and may be started by any value (nothing is reported at

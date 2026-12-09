@@ -90,6 +90,11 @@ becomes `dimens` and a fresh list is gathered into `elems` — only so that name
 resolution can refuse `[n; x]` in both its meanings (below). `[]` gathers nothing:
 the empty literal, both lists empty.
 
+One more is made after type check: a `let` global's `Atomic[T].of(c)`, `c` a
+constant, is turned into the `TypeLitTag` node `Atomic[T](c)` (`vardclAtomicOfLit`,
+vardcl.md), `objfn` and `vtype` both the instance, so the global is static data
+holding `c` and no setup stores it.
+
 A type literal is not built as one. A construction, `Point(1, 2)`, is the
 `FnCallNode` of a call, its `objfn` the type -- a name, a path, type arguments
 in brackets -- and its `args` what is in the parentheses; name resolution marks it
