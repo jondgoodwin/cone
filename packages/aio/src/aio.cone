@@ -176,7 +176,9 @@
 // either way; only when the buffer is taken differs, and so does the cost.
 //
 // HOW IT WAITS. Linux first tries a receive into a buffer of the room asked, and
-// gives the buffer back if the receive would block. Waiting is iocore's
+// gives the buffer back if the receive would block, unless iocore's READ HINT says the socket has nothing
+// (its last receive would block, no edge since): then it waits at once, with no call, and the epoll edge
+// answers the wait with no peek (row 1376). Waiting is iocore's
 // Op.RecvReady, a zero-byte receive, on Windows from the start: it ends when
 // bytes are there (or the stream has ended), then a receive with a buffer takes
 // them, on the worker that took the report, with the same record (readAnyNext).
@@ -895,7 +897,7 @@ fn startRec(ctx: *u8, rp: actors.Reply) {
 // aio lists them so a cancel can mark one. A child (adoptChild) is worker-side on both systems: its waits are
 // the worker threads' and it closes on the caller's thread (iocore, CHILDREN ON THE WORKER PORT).
 // A read with no buffer (readAnyHere) holds none while it waits: on Linux it first tries a receive into a
-// pool buffer and gives it back if it would block, then waits as a zero-byte read (RecvReady) whose
+// pool buffer (when the socket's READ HINT says bytes may be there) and gives it back if it would block, then waits as a zero-byte read (RecvReady) whose
 // answer (readAnyNext) takes the bytes into a buffer with the same record. A close between its two stages ends
 // the read Cancelled (readAnyClosed).
 
@@ -1038,7 +1040,9 @@ fn readAnyHere(rp: *OpRec[Ask]) bool {
     }
   }
   #if #os != .windows {
-    let b = IoBuf.tryMake(usize.from((*rp).ask.arg));
+    // THE READ HINT (iocore): a socket that would block at its last receive and has had no edge since has
+    // nothing to take, so the read goes to its wait with no receive call (and no buffer made to give back)
+    let b = if sharedNow().readHint(r.handle) {IoBuf.tryMake(usize.from((*rp).ask.arg))} else {None};
     if b is Some {
       let sh = sharedNow();
       let h = r.handle;
