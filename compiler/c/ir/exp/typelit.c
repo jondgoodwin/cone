@@ -363,7 +363,12 @@ void typeLitTypeCheck(TypeCheckState *pstate, FnCallNode *arrlit) {
 
     INode *littype = itypeGetTypeDcl(arrlit->vtype);
     structMembersUse(pstate, littype, 1);
-    if (!itypeIsConcrete(arrlit->vtype))
+    // 'str' and 'Array[T]' reach here from a construction that makes the value
+    // before placing it, as an arena's 'new a[T](...)' does
+    if (!itypeIsConcrete(arrlit->vtype) && itypeLenBodyElem(arrlit->vtype) != NULL)
+        errorMsgNode((INode*)arrlit, ErrorInvType,
+            "No value of a dynamically sized body ('str', 'Array[T]') can be constructed, so none is made in an arena by 'new a[T](...)'. Own one with 'Uni[str]' or 'Rc[str]' ('Uni[Array[T]]', 'Rc[Array[T]]'), made from a borrow; an arena can hold that owner.");
+    else if (!itypeIsConcrete(arrlit->vtype))
         errorMsgNode((INode*)arrlit, ErrorInvType, "Type must be concrete and instantiable.");
     else if (littype->tag == StructTag) {
         // A struct's value is constructed by its name with parentheses,
