@@ -1992,6 +1992,21 @@ class Testing(unittest.TestCase):
     tearDown = Scenarios.tearDown
     congo = Scenarios.congo
 
+    @unittest.skipUnless(sys.platform == "win32", "link.exe writes the .ilk files")
+    def test_a_test_build_leaves_no_ilk(self):
+        pkg = self.counter(self.root)
+        self.env.pop("LINK", None)
+        build = pkg / "build"
+        # _LINK_ comes after Congo's options on the link line, so it wins
+        self.env["_LINK_"] = "/INCREMENTAL"
+        self.congo("test", "doubles", "--no-run", cwd=pkg)
+        self.assertTrue(list(build.rglob("*.ilk")), "_LINK_=/INCREMENTAL wins")
+        del self.env["_LINK_"]
+        # and the next link removes the .ilk that one left
+        self.congo("test", "doubles", "--no-run", cwd=pkg)
+        self.assertTrue(list(build.rglob("doubles.exe")))
+        self.assertEqual(list(build.rglob("*.ilk")), [])
+
     def counter(self, root: Path) -> Path:
         """A library in no registry, with one function; a test of it that
         passes, one whose expected output is wrong, and one that ends with the
@@ -5480,6 +5495,23 @@ def parallel_tasks() -> list[list[str]]:
     if together:
         tasks.insert(0, together)    # the long ones first
     return tasks
+
+
+class WindowsLinkLine(unittest.TestCase):
+    """The link line on Windows, read with the host faked so it runs anywhere:
+    no link is incremental, debug or release, stripped or not."""
+
+    def test_no_link_is_incremental(self):
+        from unittest import mock
+        linker = congo.Linker.__new__(congo.Linker)
+        linker.tool = "link.exe"
+        linker.conestd = Path("conestd.lib")
+        for release in (False, True):
+            for strip in (False, True):
+                with mock.patch.object(congo, "IS_WINDOWS", True):
+                    line = linker.command([Path("a.obj")], Path("prog.exe"), [], [],
+                                          release=release, strip=strip)
+                self.assertIn("/INCREMENTAL:NO", line)
 
 
 class UnixLinkLine(unittest.TestCase):
