@@ -1,33 +1,32 @@
-# Lane 3011 (row 1211) handover
+# Lane 3469 (row 926) HANDOVER, written at ~120k context
 
-Brief: C:\Users\jondg\MyDrive\Incubator\Cone\Briefs\row-1211.md. Protocol: cone-agent-protocol.md (result file: C:/src/zz-lanes/3011/result.json).
-Worktree C:\src\cone-wt-3011, branch lane-3011-latency, base master 131e03ad1 (conec copied, no compiler change). Scratch: C:\src\zz-lat3011.
+Worktree C:/src/cone-wt-3469, branch lane-3469-row926, base origin/master 5151cafd6 (row 924 is in). Never `git stash`.
+NOTE: the worktree add was interrupted once; I restored the missing test files with `git ls-files -d | git checkout --`. `git status` should show only my edits. Git is slow here (minutes): run git in background if needed.
 
-## Done
-- Part A example `packages/stages/examples/piecelatency.cone` (committed cb49c41a3). Compiles, runs, digest ok on all arms.
-  Args: `<old|new|gen> <gz|raw> <pieces> <MB/s, 0=unpaced> [n] [delayMs]`. One output line:
-  `... | lat p50 p99 max over10ms | late p50 p99 max over10ms | first <us> us | MB/s X | ok` (microseconds).
-  Latency = tap-stage stamp minus SCHEDULED send (base = accept time + k*interval); `late` = actual write call minus scheduled.
-  First 20 pieces are warm-up, excluded. Tap = pass-through Transform between hash and file, in all arms (old: TransformStage, new: TransformPass, gen: transformed).
-  Per-piece gzip members (Deflater has no sync flush; judgement call). Piece = 64 KiB plaintext, wire piece smaller (gz); 32 distinct pieces cycled.
-  "old" = adapters (GenSource/TransformStage/HashStage) and "new" = TransformPass/HashPass/FileTo, both from today's master 131e03ad1 in the same program (not batch 1's f4b535af0 tree).
-- Delay check works: `new gz 3000 40 2 30` -> p99 lat 30 ms, over10ms 221 vs `new gz 3000 40` p99 3.9 ms, over10ms 10. (every 250th piece held 30 ms after its scheduled time; also gen n=2: p99 114 ms.)
-- Unpaced capacity (8000 pieces, 2 passes, MB/s, plain bytes; Windows, loaded-run -LrBuild so not timed): gz: old 843/854, new 758/851, gen n=0 373/454, n=1 731/553, n=2 788/885, n=4 903/907;
-  raw: old 1219/861, new 781/1026, gen n=0 791/721, n=1 951/1308, n=2 1020/1155, n=4 1289/960. Slowest = gen gz n=0 (~400). Plan: rates 40, 200, 360 MB/s (10/50/90 % of 400), 6000 pieces/row.
-  Windows timer looks about 1 ms not 15.6 (late p50 ~0.6 ms at 40 MB/s); verify in timed run.
-- Part B example `packages/h3driver/examples/latreq.cone` WRITTEN, NOT YET COMPILED SUCCESSFULLY (first compile hit name clash cstr -> renamed argText; fix not yet rebuilt/uncommitted).
-  Args: `<h1|h2|h3> <per second, 0=one at a time> <requests> <certs dir> [delayMs]`; certs dir e.g. C:/src/cone-wt-3011/packages/tls/tests/certs/ (needs server.pem, server.key, ca.pem).
-  Design: one Loop, client + server drivers (httpconn for h1/h2 cleartext, h2 by prior knowledge both sides; h3driver as latbench), request = GET with ~1 KiB query URL, answer 1 KiB; open-loop schedule (request k asked at start+k/rate, several at once if behind), latency = event timing.ended minus scheduled; late = ask time minus scheduled.
+## Done (committed as WIP)
+Compiler:
+- compiler/c/ir/stmt/module.h: ModuleNode.mainretfn; module.c: modMainReturnedFind(mod) (called from modLifecycle) finds fn `mainReturned` in the module named "actors" (no params, void), modLifecycleCone(fn), sets mod->mainretfn. Own lookup, not actorRuntimeNames.
+- compiler/c/genllvm/genllvm.c genlStitch: for the final (which==1), right after the cone.live cmpxchg and before the first module final, calls each module's mainretfn (genlGloFnName if llvmvar NULL).
+Runtime (packages/actors/src):
+- actors.cone: `pub fn mainReturned()` (doc: only compiler calls), endState/endAbandoned atomics (init in init()), consts endRunning/endMarked/endEnding; waitQuiet latches endMarked->endEnding after a successful (not gate-shut) quiet; Reply.final calls abandonedAwait() when meta&replyOp and (to!=0 || cell!=0) [still owes an answer: spend() clears both] and not marked under; awaitsPendingNow adds endAbandoned; Stats.awaitsPending doc line updated.
+- orCancelledOp once: the operation under it is started with `inner.id = replyUnder (1u64)` (orcancelled.cone orRunAwaitable, only when `twice`); a cell reply (to==0) has no use for `id`, so id==1 on a to==0 reply marks "operation under an orCancelledOp": Reply.final does not count it; the await's own envelope (dropped in OrCell.final, state Open/Gone) is the one counted. meta flag bits all taken, hence id. Known limit: with an await inside a cancel group, the OrCell may live until the group dies, so its envelope's count could come late (left open / window).
+- NOT YET COMPILED OR RUN. Possible compile slips: Atomic API (storeOrdered/loadOrdered/addOrdered with MemOrder.SeqCst exist in core), `var inner` then `inner.id = ...`, `if cond {..}` style.
 
-## Left
-1. Run piece compile: `pwsh -NoProfile -File C:/src/zz-cone-module-tools/loaded-run.ps1 -LrBuild -LrLane 3011 pwsh -NoProfile -File C:/src/zz-lat3011/run1.ps1 packages/h3driver/examples/latreq.cone h1 1000 3000 <certs dir>` (run1.ps1 wraps vcvars + LIB/CONE_DEPS + congo run --release). Fix compile errors, check h1/h2/h3 each give bad 0; do the delay check (delayMs arg); find max rate with rate 0 per protocol; choose 1000/s and 10000/s (or lower). Commit.
-2. Write round scripts in C:\src\zz-lat3011 (model: C:\src\zz-lane1675\round.ps1/batch1.ps1/summarize.ps1): one round = A: 12 rows (old,new,gen n=0,1,2,4 x gz,raw) x rates 40,200,360 with 6000 pieces, rotated per round; B: h1,h2,h3 x two rates; prints one line each with CPU load (`[cpu a/b %]`). 5 Windows rounds each its own `loaded-run.ps1 -LrTimed -LrLane 3011` window (<60 min each), alternated order; summary script giving median/min-max over rounds of p50/p99/max/over10ms/late/first per row. Round est. ~6-8 min.
-   Could use timed-request.json (outcome checkpoint, timed true) if a successor should wait for the dispatcher's quiet window; else run via loaded-run -LrTimed directly.
-3. Linux (3 rounds): commit+push branch (git push origin lane-3011-latency), upload as lane 1675's linux-build.sh does (git archive over ssh to ubuntu@40.87.21.70, key ~/.ssh/id_ed25519_azure_jondgoodwin, build conec with cmake under caps) and run through linuxlock.sh (take exclusive for timed), caps `systemd-run --user --scope -q -p MemoryMax=1200M -p MemorySwapMax=0 nice -n 19 ionice -c3`; report the server's load average. Scripts to copy: C:\src\zz-lane1675\linux-run.sh, linux-remote.sh, linux-build.sh. Rates on Linux: derive from Linux's own slowest throughput (run cap.ps1-like unpaced first); certs path for latreq on Linux = repo packages/tls/tests/certs/.
-4. Results report (a .md in Incubator\Cone\Ruminations, e.g. aio-latency-results-2026-12-05.md): tables p50/p99/max/over10ms per version, rate, protocol; MB/s used; pacer lateness beside each; first-piece latency; delay-check row; CPU load; overlap statement; answers to: does run-ahead cost latency at low rates; do generators add latency vs old; how much of Windows p99 is the send timer (compare late vs lat). Then PR (examples only, no gate beyond suite? brief: "test-only gate if an example lands") or report-only per dispatcher; result.json outcome pr or report.
+## Running / next
+1. A compiler build was started in background (loaded-run -LrBuild -LrLane 3469 build\cone-build.bat, log build\cmakebuild-3469-1.log) from PowerShell; check build\x64-release\conec.exe exists and is newer than the edits, else re-run it (note: it started BEFORE the worktree test files were restored, harmless). Also baseline probes on master were started: log C:/src/zz-lane3469p/base-table.log (script C:/src/zz-lane3469p/probes.ps1 -Modes ... -Tree <tree> -Tag <tag>; probe source C:/src/zz-lane3469p/probe.cone, copy of lane 1176's probeI.cone without its instrumented root final). Check that log has all 14 rows (aio,fetch,connreq,srvnext,routednext,mixed,orfetch,orsleep,immediate,idleserver,idleclient,routedidle,got,gotheld); if the run died, re-run via loaded-run.ps1 -LrBuild -LrLane 3469 pwsh -NoProfile -File C:/src/zz-lane3469p/probes.ps1 ... -Tree C:\src\cone -Tag base.
+2. After the build: run the same table with -Tree C:\src\cone-wt-3469 -Tag after (expect: fetch 1, connreq 1, srvnext 1, routednext 2, mixed 2 (3 once in 7), orfetch 1, orsleep 1, immediate nothing, aio 1).
+3. Mutant: temporarily comment the `mainretfn` call loop in genlStitch (rebuild), fetch must read nothing again; record, then restore. (Or build mutant in a copy; but a rebuild of the worktree is the simple way.)
+4. Tests: test/cases/... a `run` scenario group for actors/aio? Look at existing tests in packages/actorhttp/tests (e.g. `ending`, `exitrequest` from 1176's report) and add package tests: fetch alone at main's return (stderr line reads 1); main returns at once with dropped replies (nothing); orfetch reads 1. Avoid "accept and fetch". Find how a test pins stderr/exit line (see packages/aio tests with `ended with`, `pendingline`). Also a compiler suite case if there is a natural one (test/run.py group for init/final lifecycle: finalAll calls mainReturned only with actors package).
+5. Docs: compiler/c/doc/nodes/module.md ("Init and final", ~line 2265-2280) and phases/generation.md (~86-102, 2991 table) get the new line: the stitched final calls the actors package's `mainReturned` first, found by modMainReturnedFind; actors README/header comment (AWAITING / THE PROGRAM'S END in aio header?) mention.
+6. Gate: FULL (compiler + actors): run language suite (python test/run.py --build ... logs to build\suite-3469-HHmm.log), test_congo.py, Cone Congo, congo test for actors, aio, actorhttp (only those touched; the rest of full package run is the session's). Baseline suite counts first on master's conec (C:\src\cone\build\x64-release) if needed.
+7. Finish: merge origin/master, push, `gh pr create --base master`, body incl. table before/after, orCancelledOp mechanism (id mark above), compiler note line, phase start/end times (phase times: started ~03:2x local 9 Dec; first edits done ~03:50), left-open items: routed server extra 1 (row 863), window between latch and aio's count, root final that abandons before any quiet. Write C:/src/zz-lanes/3469/result.json.
 
 ## Judgement calls so far
-- Per-piece gzip members instead of sync flush (Deflater lacks it; header says "left out"). Piece = 64 KiB of plaintext; the wire piece is smaller.
-- A tap stage (pass-through) sits between hash and file in every arm to stamp the byte count; adds one stage to all.
-- Versions are old/new adapters from today's master plus gen n, not batch 1's f4b535af0 tree.
-- Part B: new example latreq.cone (one file for all three protocols) beside latbench, which is unchanged. "1 KiB request" = ~1 KiB URL query.
+- Function name `mainReturned` (brief says "one new pub function", no name given).
+- Marker for orCancelledOp: `Reply.id = 1` on the operation's future reply (to==0).
+- Found by module name "actors" (as actor.c:58 does for its checks).
+- Counting all op replies (also actors.start futures) that die unanswered, matching awaitsPending's own notion.
+
+## Update: the background compiler build was stopped at its time limit (task bbiz6r3kd killed). Treat it as not built: re-run `loaded-run.ps1 -LrBuild -LrLane 3469 build\cone-build.bat` from PowerShell with run_in_background and a long timeout, and check build\x64-release\conec.exe afterwards.
+Update 2: the baseline probe table on master finished: C:/src/zz-lane3469p/base-table.log (14 rows; check it is complete before relying on it).
+Update 3: CORRECTION: the baseline table did NOT work: every row is "congo: error: could not compile probe". See C:/src/zz-lane3469p/err-base-aio.txt for the compile error (likely the probe source, or running congo from the zz-lane3469p folder with no package path). Fix the probe, then re-run the baseline.

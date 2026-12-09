@@ -89,7 +89,9 @@ for (`genlStitchFn`, from the entry and from the intrinsic's case in
 `pgm->initorder` (a C-named module's is left to `cone.ctor`, a static constructor
 in `llvm.global_ctors` that `genlCtors` builds beside the entry, for the C-named
 modules this object generates; [Module](../nodes/module.md), "Init and final"),
-and `cone.finalAll` each module's `finalfn` in the reverse,
+and `cone.finalAll` each module's `finalfn` in the reverse (first, after its
+`cone.live` exchange, a call to the `actors` package's `mainReturned`, the module's
+`mainretfn`, when the program has that package: the runtime's mark that `main` has returned),
 declaring the symbol of one this object does not define. They are built last
 because they call what the passes above named. Both are internal, and share a
 three-state flag, `cone.live` (0 never, 1 live, 2 finished), changed atomically as

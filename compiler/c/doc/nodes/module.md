@@ -2263,7 +2263,12 @@ needs finalizing (`ErrorWorkgroupData`, asked by type check).
 object being generated: `cone.initAll`, calling `initfn` of each module in
 `pgm->initorder` that has one (a C-named module's is the C runtime's, below), and
 `cone.finalAll`, calling `finalfn` of each in the reverse. A module with neither
-gets no call. Each is internal, made only
+gets no call. **Row 926:** after its `cone.live` exchange and before the first
+finalizer, `cone.finalAll` calls the `actors` package's `mainReturned`
+(`ModuleNode.mainretfn`, found by `modMainReturnedFind` in the module named `actors`:
+a function with no parameters and no value; no call when the program has no such
+package). It is a seam only the compiler calls, telling the runtime that `main` has
+returned, so the runtime counts the awaits abandoned from then on. Each is internal, made only
 when something asks for it (`genlStitchFn`), and built last, after every module's
 bodies. **The entry runs them** [Jon 23 Sep]: for an executable the compiler
 builds the C `main` itself (`genlEntry`), which calls `cone.initAll`, the
