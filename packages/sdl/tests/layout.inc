@@ -8,6 +8,10 @@
   O(Rect, y, "y");
   O(Rect, w, "w");
   O(Rect, h, "h");
+  S(RawEvent);
+  O(RawEvent, type, "type");
+  O(RawEvent, common.reserved, "reserved");
+  O(RawEvent, common.timestamp, "timestamp");
   S(CommonEvent);
   O(CommonEvent, type, "type");
   O(CommonEvent, reserved, "reserved");

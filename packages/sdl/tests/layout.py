@@ -26,7 +26,7 @@ renamed = {
 }
 
 structs = []
-for m in re.finditer(r'^pub struct (@opaque )?(\w+)\s*\{(?:\}|(.*?)^\})', src, re.S | re.M):
+for m in re.finditer(r'^pub struct (@opaque )?(\w+)(?:\s+is\s+[\w, ]+?)?\s*\{(?:\}|(.*?)^\})', src, re.S | re.M):
     if not m.group(1) and m.group(3):
         fields = [f for f in re.findall(r'^\s*pub (\w+):', m.group(3), re.M) if f != 'fn']
         structs.append((m.group(2), fields))
