@@ -1299,9 +1299,51 @@ static void fnCallRefusePtrStep(INode *callnode, FnDclNode *selected, INode *sel
         itypeUnsizedEnumMsg(callnode, unsizedenum, "reached by pointer arithmetic");
 }
 
+// A value given where a candidate's parameter is a '&T': the call selected nothing,
+// and this names the parameter that refused and the fix. Writes a sentence into 'note'
+// (empty when no candidate's parameter fits the description). 'selfoff' is 1 where the
+// candidates' first parameter is a receiver the arguments do not hold. Alters nothing.
+static void fnCallRefParamNote(INode *callnode, INode *foundnode, uint32_t selfoff, char *note, size_t size) {
+    note[0] = '\0';
+    FnCallNode *call = (FnCallNode*)callnode;
+    if (foundnode == NULL || call->args == NULL)
+        return;
+    INode *binding = foundnode;
+    INode **candidatep;
+    uint32_t cnt = iNsTypeCandidates(&binding, &candidatep);
+    while (cnt--) {
+        FnDclNode *cand = (FnDclNode*)*candidatep++;
+        if (cand->vtype == NULL || cand->vtype->tag != FnSigTag)
+            continue;
+        Nodes *parms = ((FnSigNode*)cand->vtype)->parms;
+        if (parms->used != call->args->used + selfoff)
+            continue;
+        INode **argp;
+        uint32_t argcnt;
+        uint32_t argi = 0;
+        for (nodesFor(call->args, argcnt, argp)) {
+            INode *parm = nodesGet(parms, argi + selfoff);
+            ++argi;
+            if (!isExpNode(*argp))
+                continue;
+            INode *ptype = iexpGetTypeDcl(parm);
+            INode *atype = iexpGetTypeDcl(*argp);
+            if (ptype->tag != RefTag || atype->tag == RefTag || atype->tag == PtrTag
+                || atype->tag == ArrayRefTag || atype->tag == VirtRefTag)
+                continue;
+            char want[300] = "";
+            itypeSpellCat(want, sizeof(want), ptype, 0);
+            snprintf(note, size, " Parameter `%s` of a candidate takes a borrow, `%s`, and this argument is a value: pass a borrow, `&x`.",
+                &((VarDclNode*)parm)->namesym->namestr, want);
+            return;
+        }
+    }
+}
+
 // Report why the name the caller used selected no single candidate.
 // 'kind' names what the name declares, for a call ("function") or a method call ("method").
-static void fnCallNoCandidate(INode *callnode, enum OverloadMatch status, Name *namesym, char *kind) {
+// 'foundnode' is the name's binding, for the note on a value given to a '&T' parameter.
+static void fnCallNoCandidate(INode *callnode, enum OverloadMatch status, Name *namesym, char *kind, INode *foundnode, uint32_t selfoff) {
     if (status == OverloadAmbiguous && iNsTypeAmbiguous[0] && iNsTypeAmbiguous[1])
         errorMsgNode(callnode, ErrorAmbigCandidate,
             "More than one %s declared by `%s` accepts these arguments (`%s` and `%s`). Call a concrete name or convert the arguments.",
@@ -1326,8 +1368,10 @@ static void fnCallNoCandidate(INode *callnode, enum OverloadMatch status, Name *
         // a function taking the same value tells it
         if (status == OverloadNone && shapeRefusedReport(callnode))
             return;
+        char note[500];
+        fnCallRefParamNote(callnode, status == OverloadNone ? foundnode : NULL, selfoff, note, sizeof(note));
         errorMsgNode(callnode, ErrorNoCandidate,
-            "No %s declared by `%s` accepts the call's arguments.", kind, &namesym->namestr);
+            "No %s declared by `%s` accepts the call's arguments.%s", kind, &namesym->namestr, note);
     }
 }
 
@@ -2657,7 +2701,7 @@ static int fnCallLowerMethodOn(TypeCheckState *pstate, FnCallNode *callnode, INo
             && !fnCallBoolOperandWantsNumber(callnode, foundnode, status)
             && !(objdereftype->tag == VectorTag && status == OverloadNone
                 && vectorNoCandidate(callnode, objdereftype, methsym)))
-            fnCallNoCandidate((INode*)callnode, status, methsym, "method");
+            fnCallNoCandidate((INode*)callnode, status, methsym, "method", foundnode, 1);
         // Every path here has reported: the call is a bad value from now on, so
         // what takes it as an argument or an initializer says nothing more of it
         callnode->vtype = errorType;
@@ -2784,7 +2828,7 @@ int fnCallLowerPtrMethod(FnCallNode *callnode, INsTypeNode *methtype) {
     enum OverloadMatch status;
     FnDclNode *selected = iNsTypeFindPtrMethod(foundnode, callnode->args, &status);
     if (selected == NULL) {
-        fnCallNoCandidate((INode*)callnode, status, methsym, "method");
+        fnCallNoCandidate((INode*)callnode, status, methsym, "method", foundnode, 0);
         callnode->vtype = ((IExpNode*)obj)->vtype; // make up a vtype
         return 1;
     }
@@ -3523,7 +3567,7 @@ int fnCallLowerOverloadFn(TypeCheckState *pstate, FnCallNode **nodep) {
     shapeRefusedClear();
     FnDclNode *selected = iNsTypeFindMethod((INode*)overloadnode, NULL, node->args, &status);
     if (selected == NULL) {
-        fnCallNoCandidate((INode*)node, status, overloadnode->namesym, "function");
+        fnCallNoCandidate((INode*)node, status, overloadnode->namesym, "function", (INode*)overloadnode, 0);
         node->vtype = errorType;
         return 1;
     }

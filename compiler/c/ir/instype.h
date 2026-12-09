@@ -76,6 +76,10 @@ extern FnDclNode *iNsTypeAmbiguous[2];
 // parameter after 'self' numbered 'argi', or NULL when none does
 INode *iNsTypeNumberParm(INode *binding, uint32_t argi);
 
+// The candidates a binding names (an alias resolved, signatures filled): their count,
+// and in '*candidatesp' the first
+uint32_t iNsTypeCandidates(INode **bindingp, INode ***candidatesp);
+
 // Find the one pointer/reference method candidate that accepts the passed arguments.
 // Every candidate is tested without altering the call, and pointer/reference
 // parameters must be the same type as self rather than merely coercible.

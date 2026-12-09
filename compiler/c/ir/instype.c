@@ -136,7 +136,7 @@ INode *iNsTypeFindFnField(INsTypeNode *type, Name *name) {
 
 // Point 'candidatesp' at the ordered method candidates a namespace binding declares,
 // returning how many there are. Returns 0 when the binding declares no method.
-static uint32_t iNsTypeCandidates(INode **bindingp, INode ***candidatesp) {
+uint32_t iNsTypeCandidates(INode **bindingp, INode ***candidatesp) {
     INode *binding = *bindingp;
     // A folded method's binding is an alias; the candidates are its target's.
     // This is the one place overload selection reads a binding, so resolving

@@ -1,0 +1,109 @@
+// A Dict or OrderedDict whose key is Copy takes the key by value as well as by borrow:
+// 'd[0]', 'd[k]', 'let x = d[0]', 'd[0] = 1' (an index in set position), 'd.get(k)',
+// 'd.contains(k)', 'd.remove(k)' and the rest each forward to the '&K' form, which still
+// compiles ('d[&k]'). Keys of a type that is not Copy (String) have no by-value form and
+// keep the '&String' and '&str' ones. Every expected value is worked out by hand:
+// - the usize dict holds 1: 10, 2: 20, 3: 30, then d[2] is set to 25 and 9 is added as 90;
+// - the i32 dict holds -1: 5 and 4: 6.
+
+mod dictvalkey;
+
+import testing use *;
+import collections use *;
+
+struct Pt is Hash {
+  pub x: i32;
+  pub y: i32;
+  pub fn `==`(self, o: Pt) bool {x == o.x && y == o.y}
+}
+
+fn main() i32 {
+  usizes();
+  i32s();
+  ordered();
+  strings();
+  done()
+}
+
+fn usizes() {
+  var d = Dict[usize, i64]();
+  d.insert(1usize, 10);
+  d.insert(2usize, 20);
+  d.insert(3usize, 30);
+  let k = 2usize;
+  expectInt(*d[1usize], 10, "d[1usize], a literal");
+  expectInt(*d[k], 20, "d[k], a variable");
+  expectInt(*d[&k], 20, "d[&k] still compiles");
+  let x = *d[3usize];
+  expectInt(x, 30, "let x = d[3usize]");
+  d[2usize] = 25;
+  expectInt(*d[k], 25, "d[2usize] set in place");
+  d.insert(9usize, 1);
+  d[9usize] = 90;
+  expectInt(*d[9usize], 90, "d[9usize] = 90");
+  expectBool(d.contains(9usize), true, "contains by value");
+  expectBool(d.contains(&8usize), false, "contains by borrow");
+  match d.get(1usize) {
+    case let Some(v) {expectInt(*v, 10, "get by value");}
+    case is None {expect(false, "get finds 1");}
+  }
+  match d.getMut(3usize) {
+    case var Some(v) {*v = 31;}
+    case is None {expect(false, "getMut finds 3");}
+  }
+  expectInt(*d[3usize], 31, "getMut by value changed it");
+  match d.getCopy(3usize) {
+    case let Some(v) {expectInt(v, 31, "getCopy by value");}
+    case is None {expect(false, "getCopy finds 3");}
+  }
+  match d.remove(9usize) {
+    case let Some(v) {expectInt(v, 90, "remove by value");}
+    case is None {expect(false, "remove finds 9");}
+  }
+  expectBool(d.contains(9usize), false, "removed");
+  expectUInt(u64.from(d.len()), 3, "three keys left");
+}
+
+fn i32s() {
+  var d = Dict[i32, i64]();
+  d.insert(-1, 5);
+  d.insert(4, 6);
+  expectInt(*d[-1], 5, "d[-1], a literal");
+  expectInt(*d[4], 6, "d[4]");
+  let y = *d[4];
+  expectInt(y, 6, "let y = d[4]");
+  d[4] = 7;
+  expectInt(*d[4], 7, "d[4] = 7 set in place");
+  expectBool(d.contains(-1), true, "contains -1");
+}
+
+fn ordered() {
+  var d = OrderedDict[usize, i64]();
+  d.insert(5usize, 50);
+  d.insert(6usize, 60);
+  expectInt(*d[5usize], 50, "ordered d[5usize]");
+  expectInt(*d[&6usize], 60, "ordered d[&6usize]");
+  d[6usize] = 61;
+  expectInt(*d[6usize], 61, "ordered set in place");
+  d.insert(7usize, 70);
+  expectInt(*d[7usize], 70, "ordered, a key added");
+  match d.swapRemove(5usize) {
+    case let Some(v) {expectInt(v, 50, "swapRemove by value");}
+    case is None {expect(false, "swapRemove finds 5");}
+  }
+  expectUInt(u64.from(d.len()), 2, "two left");
+}
+
+// Other Copy keys: a struct of numbers (a '&str' is not Hash, so it is no key); and String, which is not Copy and
+// keeps its lookups by '&String' and by text
+fn strings() {
+  var p = Dict[Pt, i64]();
+  p.insert(Pt(1, 2), 12);
+  let q = Pt(1, 2);
+  expectInt(*p[q], 12, "a Dict[Pt, V] by value");
+  expectInt(*p[&q], 12, "a Dict[Pt, V] by borrow");
+  var s = Dict[String, i64]();
+  s.insert(String.from("core"), 1);
+  expectInt(*s["core"], 1, "a Dict[String, V] by a literal");
+  expectInt(*s[&String.from("core")], 1, "a Dict[String, V] by a borrow");
+}

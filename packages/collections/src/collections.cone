@@ -2693,12 +2693,21 @@ pub struct Dict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesRegion, 
   // name.
 
   // Whether it holds key
+  // A key that copies (a number, an id, a '&str') is also taken by value, as 'dict.contains(3)',
+  // 'dict[3]' and 'dict[3] <- v' write it: each such overload lends the key to the one below it.
+  // Only these take a value; the '&K' ones are the ones for every other key.
+  pub fn containsVal overload contains(self: &, key: K) bool where K is Copy { self.containsKey(&key) }
   pub fn containsKey overload contains(self: &, key: &K) bool { self.find(self.hashOf(key), key) != noBucket }
   pub fn containsText overload contains(self: &, key: &str) bool where K is String || K is Uni[str] || K is Rc[str] {
     self.find(self.hashOf(key), key) != noBucket
   }
 
   // A borrow of key's value, for reading it now, or None
+  pub fn getVal overload get(self: &, key: K) Option[&V] where K is Copy {
+    let i = self.find(self.hashOf(&key), &key);
+    if i == noBucket { return None; }
+    Some[&V](&slots[i].value)
+  }
   pub fn getKey overload get(self: &, key: &K) Option[&V] {
     let i = self.find(self.hashOf(key), key);
     if i == noBucket { return None; }
@@ -2711,6 +2720,11 @@ pub struct Dict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesRegion, 
   }
 
   // A borrow of key's value for changing it in place, or None
+  pub fn getMutVal overload getMut(self: &mut, key: K) Option[&mut V] where K is Copy {
+    let i = self.find(self.hashOf(&key), &key);
+    if i == noBucket { return None; }
+    Some[&mut V](&mut slots[i].value)
+  }
   pub fn getMutKey overload getMut(self: &mut, key: &K) Option[&mut V] {
     let i = self.find(self.hashOf(key), key);
     if i == noBucket { return None; }
@@ -2724,6 +2738,7 @@ pub struct Dict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesRegion, 
 
   // A '&uni' of key's value, or None, from a dictionary held '&uni'. The result borrows
   // the dictionary alone, not the key
+  pub fn getUniVal overload getUni(self: &'a uni, key: K) Option[&'a uni V] where K is Copy { self.getUniKey(&key) }
   pub fn getUniKey overload getUni(self: &'a uni, key: &K) Option[&'a uni V] {
     let i = self.find(self.hashOf(key), key);
     if i == noBucket { return None; }
@@ -2738,6 +2753,7 @@ pub struct Dict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesRegion, 
   // A copy of key's value, or None. This is the lookup that answers without a
   // borrow into the table, so it works through a shared owner, and it exists
   // only where V copies: a number, an id, a reference-counted owner
+  pub fn getCopyVal overload getCopy(self: &, key: K) Option[V] where K is Copy && V is Clone { self.getCopyKey(&key) }
   pub fn getCopyKey overload getCopy(self: &, key: &K) Option[V] where V is Clone {
     let i = self.find(self.hashOf(key), key);
     if i == noBucket { return None; }
@@ -2752,6 +2768,11 @@ pub struct Dict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesRegion, 
   // 'dict[&key]': a borrow of key's value. A key it does not hold is a program
   // error, a panic at the line of the caller (naming the key, when it is
   // given as text): ask 'contains' first.
+  pub fn indexVal overload `[]`(self: &, key: K, file: &Array[u8] = srcFile(), line: u32 = srcLine()) &V where K is Copy {
+    let i = self.find(self.hashOf(&key), &key);
+    if i == noBucket { panic("collections: Dict has no entry for the key", file, line); }
+    &slots[i].value
+  }
   pub fn indexKey overload `[]`(self: &, key: &K, file: &Array[u8] = srcFile(), line: u32 = srcLine()) &V {
     let i = self.find(self.hashOf(key), key);
     if i == noBucket { panic("collections: Dict has no entry for the key", file, line); }
@@ -2764,6 +2785,11 @@ pub struct Dict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesRegion, 
   }
 
   // '&mut dict[&key]': a borrow of key's value for changing it, a panic as above
+  pub fn indexMutVal overload `&[]`(self: &mut, key: K, file: &Array[u8] = srcFile(), line: u32 = srcLine()) &mut V where K is Copy {
+    let i = self.find(self.hashOf(&key), &key);
+    if i == noBucket { panic("collections: Dict has no entry for the key", file, line); }
+    &mut slots[i].value
+  }
   pub fn indexMutKey overload `&[]`(self: &mut, key: &K, file: &Array[u8] = srcFile(), line: u32 = srcLine()) &mut V {
     let i = self.find(self.hashOf(key), key);
     if i == noBucket { panic("collections: Dict has no entry for the key", file, line); }
@@ -2777,6 +2803,7 @@ pub struct Dict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesRegion, 
 
   // Move key's value out and finalize the key it was held under, or None when it
   // holds no such key
+  pub fn removeVal overload remove(self: &mut, key: K) Option[V] where K is Copy { self.removeKey(&key) }
   pub fn removeKey overload remove(self: &mut, key: &K) Option[V] {
     let i = self.find(self.hashOf(key), key);
     if i == noBucket { return None; }
@@ -3249,12 +3276,21 @@ pub struct OrderedDict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesR
   // ones ending in Text; callers write the plain name)
 
   // Whether it holds key
+  // A key that copies (a number, an id, a '&str') is also taken by value, as 'dict.contains(3)',
+  // 'dict[3]' and 'dict[3] <- v' write it: each such overload lends the key to the one below it.
+  // Only these take a value; the '&K' ones are the ones for every other key.
+  pub fn containsVal overload contains(self: &, key: K) bool where K is Copy { self.containsKey(&key) }
   pub fn containsKey overload contains(self: &, key: &K) bool { self.find(self.hashOf(key), key) != noBucket }
   pub fn containsText overload contains(self: &, key: &str) bool where K is String || K is Uni[str] || K is Rc[str] {
     self.find(self.hashOf(key), key) != noBucket
   }
 
   // A borrow of key's value, for reading it now, or None
+  pub fn getVal overload get(self: &, key: K) Option[&V] where K is Copy {
+    let b = self.find(self.hashOf(&key), &key);
+    if b == noBucket { return None; }
+    Some[&V](&dense[self.posOf(b)].value)
+  }
   pub fn getKey overload get(self: &, key: &K) Option[&V] {
     let b = self.find(self.hashOf(key), key);
     if b == noBucket { return None; }
@@ -3267,6 +3303,11 @@ pub struct OrderedDict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesR
   }
 
   // A borrow of key's value for changing it in place, or None
+  pub fn getMutVal overload getMut(self: &mut, key: K) Option[&mut V] where K is Copy {
+    let b = self.find(self.hashOf(&key), &key);
+    if b == noBucket { return None; }
+    Some[&mut V](&mut dense[self.posOf(b)].value)
+  }
   pub fn getMutKey overload getMut(self: &mut, key: &K) Option[&mut V] {
     let b = self.find(self.hashOf(key), key);
     if b == noBucket { return None; }
@@ -3279,6 +3320,7 @@ pub struct OrderedDict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesR
   }
 
   // A '&uni' of key's value, or None (see Dict.getUni)
+  pub fn getUniVal overload getUni(self: &'a uni, key: K) Option[&'a uni V] where K is Copy { self.getUniKey(&key) }
   pub fn getUniKey overload getUni(self: &'a uni, key: &K) Option[&'a uni V] {
     let b = self.find(self.hashOf(key), key);
     if b == noBucket { return None; }
@@ -3292,6 +3334,7 @@ pub struct OrderedDict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesR
 
   // A copy of key's value, or None: the lookup that holds no borrow into the
   // table, so it works through a shared owner, where V copies
+  pub fn getCopyVal overload getCopy(self: &, key: K) Option[V] where K is Copy && V is Clone { self.getCopyKey(&key) }
   pub fn getCopyKey overload getCopy(self: &, key: &K) Option[V] where V is Clone {
     let b = self.find(self.hashOf(key), key);
     if b == noBucket { return None; }
@@ -3305,6 +3348,11 @@ pub struct OrderedDict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesR
 
   // 'dict[&key]': a borrow of key's value; a key it does not hold is a panic
   // at the line of the caller (naming the key, when it is given as text)
+  pub fn indexVal overload `[]`(self: &, key: K, file: &Array[u8] = srcFile(), line: u32 = srcLine()) &V where K is Copy {
+    let b = self.find(self.hashOf(&key), &key);
+    if b == noBucket { panic("collections: OrderedDict has no entry for the key", file, line); }
+    &dense[self.posOf(b)].value
+  }
   pub fn indexKey overload `[]`(self: &, key: &K, file: &Array[u8] = srcFile(), line: u32 = srcLine()) &V {
     let b = self.find(self.hashOf(key), key);
     if b == noBucket { panic("collections: OrderedDict has no entry for the key", file, line); }
@@ -3317,6 +3365,11 @@ pub struct OrderedDict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesR
   }
 
   // '&mut dict[&key]': a borrow of key's value for changing it, a panic as above
+  pub fn indexMutVal overload `&[]`(self: &mut, key: K, file: &Array[u8] = srcFile(), line: u32 = srcLine()) &mut V where K is Copy {
+    let b = self.find(self.hashOf(&key), &key);
+    if b == noBucket { panic("collections: OrderedDict has no entry for the key", file, line); }
+    &mut dense[self.posOf(b)].value
+  }
   pub fn indexMutKey overload `&[]`(self: &mut, key: &K, file: &Array[u8] = srcFile(), line: u32 = srcLine()) &mut V {
     let b = self.find(self.hashOf(key), key);
     if b == noBucket { panic("collections: OrderedDict has no entry for the key", file, line); }
@@ -3331,6 +3384,7 @@ pub struct OrderedDict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesR
   // Move key's value out and finalize the key it was held under, or None when
   // it holds no such key. Every entry after it moves down one place, so the
   // others keep their order
+  pub fn removeVal overload remove(self: &mut, key: K) Option[V] where K is Copy { self.removeKey(&key) }
   pub fn removeKey overload remove(self: &mut, key: &K) Option[V] {
     let b = self.find(self.hashOf(key), key);
     if b == noBucket { return None; }
@@ -3345,6 +3399,7 @@ pub struct OrderedDict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesR
   // The same, but the last entry takes the removed one's place instead of the
   // later ones all moving down: O(1), and the order is no longer the order of
   // insertion
+  pub fn swapRemoveVal overload swapRemove(self: &mut, key: K) Option[V] where K is Copy { self.swapRemoveKey(&key) }
   pub fn swapRemoveKey overload swapRemove(self: &mut, key: &K) Option[V] {
     let b = self.find(self.hashOf(key), key);
     if b == noBucket { return None; }
