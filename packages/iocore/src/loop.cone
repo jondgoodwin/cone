@@ -1292,6 +1292,12 @@ pub struct Loop {
     r.group = group;
     self.stamp(p);
     let id = r.id();
+    if r.over {
+      r.buf = Some[IoBuf](buf);
+      stats.atSubmit = stats.atSubmit + 1u64;
+      self.decide(p, diag.outcomeFailed, 0usize, recordsFull());
+      return Completer(null, id, Waker(port));
+    }
     var dl = deadline;
     match r.group {
       case let Some(s) {if s.deadline() < dl {dl = s.deadline();}}
@@ -1547,6 +1553,13 @@ pub struct Loop {
   fn begin(self: &mut, p: *OpCore) {
     self.stamp(p);
     let r = p as &mut OpCore;
+    // Taken past its pool's ceiling: refused, never started. (A record started
+    // a second time was let in the first)
+    if r.over {
+      stats.atSubmit = stats.atSubmit + 1u64;
+      self.decide(p, diag.outcomeFailed, 0usize, recordsFull());
+      return;
+    }
     if r.kind == diag.kindTimer {
       self.beginTimer(p);
       return;

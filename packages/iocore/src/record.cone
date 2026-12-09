@@ -70,7 +70,11 @@ const onWrites = 2u32;         // its handle's writes: send, SendTo, WriteAt, Li
 const onLoop = 3u32;           // the Loop's own: no handle names it (a timer, a job, an external one, Windows' connect)
 
 const recsPerChunk = 64u32;
-const maxChunks = 4096u32;
+const maxChunks = 8192u32;
+// A pool's ceiling when none is set, and the most one can be set to. The rest
+// of the directory (262,144 records more) holds the records taken past it,
+// each only until its refusal is answered and taken
+const maxCeiling = 262144u32;
 
 // A Connect's 'at': report a refusal at once (Windows sends the SYN once)
 pub const connectRefuseFast = 1u64;
@@ -107,6 +111,7 @@ pub struct OpCore {
   early: bool = false;                   // answered TimedOut past the grace while the kernel or the pool holds it
   late: bool = false;                    // an early one the kernel (or the pool) has now given back
   own: bool = false;                     // the Loop's own (the old API's), not an asker's
+  over: bool = false;                    // taken past its pool's ceiling: to be answered Failed, never started
   inGroup: bool = false;                 // on the Loop's grouped list
   listed: bool = false;                  // on the Loop's done list, not yet handed over by takeDone
   side: u32 = onNone;                    // the list it is on while in flight
@@ -183,6 +188,10 @@ pub struct OpCore {
   // holds it: the asker answers its own, and leaves the record (see the
   // package's header, RECORDS)
   pub fn isEarly(self: &) bool {early && !late}
+
+  // Whether it was taken with its pool at its ceiling: the asker answers it
+  // Failed (recordsFullCode()) and dissolves it. 'lp.start' does so itself
+  pub fn isRefused(self: &) bool {over}
 
   // An early one given back: the asker dissolves it, its buffer going home.
   // Its outcome is the kernel's own when a receive, read or send finished
@@ -519,6 +528,8 @@ struct PoolHome is Sendable {
   // is home). Whoever lets go of the last frees the pool, so a record still away
   // when its pool's owner lets go keeps the pool until it comes home
   holds: Atomic[u32];
+  ceiling: Atomic[u32];    // a record taken with this many in use is marked refused
+  refusals: Atomic[u64];   // how many have been
 
   // Its lists, changed under its lock through a shared reference
   fn lists(self: &) &mut PoolHome {
@@ -606,7 +617,7 @@ fn copyAround(dst: *u8, src: *u8, size: usize, a: usize, b: usize) {
 fn growPool(h: *PoolHome) {
   let st = h as &mut PoolHome;
   let c = st.chunks.load();
-  if c >= maxChunks {panic("iocore: more than 262,144 records in one pool");}
+  if c >= maxChunks {panic("iocore: more than 524,288 records held in one pool");}
   let block = libc.malloc(usize.from(recsPerChunk) * st.stride);
   if block as usize == 0usize {panic("iocore: out of memory for a chunk of records");}
   var j = recsPerChunk;
@@ -715,13 +726,15 @@ fn homeDead(p: *OpCore) {
 pub struct OpPool[A: Sendable] is Move, Sendable {
   home: *PoolHome;
 
-  // An empty pool: it grows a chunk of 64 records at a time, to 262,144
+  // An empty pool: it grows a chunk of 64 records at a time. Its ceiling is
+  // 262,144 records in use, until 'setCeiling' lowers it
   pub fn make() OpPool[A] {
     let h = libc.malloc(mem.sizeof[PoolHome]()) as *PoolHome;
     let d = libc.calloc(usize.from(maxChunks), 8usize) as *usize;
     if h as usize == 0usize || d as usize == 0usize {panic("iocore: out of memory for a pool of records");}
     mem.writeRaw[PoolHome](h, PoolHome(Mutex.make(), null, d, Atomic[u32].of(0u32),
-      mem.sizeof[OpRec[A]](), Atomic[u32].of(0u32), null, null, &dropRecord[A], Atomic[u32].of(1u32)));
+      mem.sizeof[OpRec[A]](), Atomic[u32].of(0u32), null, null, &dropRecord[A], Atomic[u32].of(1u32),
+      Atomic[u32].of(maxCeiling), Atomic[u64].of(0u64)));
     poolsLive.add(1u32);
     OpPool[A](h)
   }
@@ -748,7 +761,12 @@ pub struct OpPool[A: Sendable] is Move, Sendable {
     let index = (*p).index;
     let gen = (*p).gen;
     let r = p as *OpRec[A];
-    var fresh = OpRec[A](OpCore(index: index, gen: gen, home: home, state: stTaken,
+    // Counted before it is written, so two takers at the ceiling cannot both
+    // see room for one
+    let st = home as &PoolHome;
+    let over = st.live.add(1u32) >= st.ceiling.load();
+    if over {_ = st.refusals.add(1u64);}
+    var fresh = OpRec[A](OpCore(index: index, gen: gen, home: home, state: stTaken, over: over,
       handle: Handle.none(), deadline: forever(), work: &noWork, timer: TimerId.none(),
       newHandle: Handle.none(), jstate: Atomic[u32].of(jobHome), jasked: Atomic[u32].of(0u32),
       jfin: Atomic[u64].of(0u64), jfd: 0i32 - 1i32), ask);
@@ -762,7 +780,6 @@ pub struct OpPool[A: Sendable] is Move, Sendable {
     copyAround(r as *u8, base, mem.sizeof[OpRec[A]](), og, os);
     mem.forget[OpRec[A]](fresh);
     publishWord(p, stTaken, gen);
-    (home as &PoolHome).live.add(1u32);
     r
   }
 
@@ -811,6 +828,18 @@ pub struct OpPool[A: Sendable] is Move, Sendable {
 
   // Records taken and not given back
   pub fn inUse(self: &) u32 {(home as &PoolHome).live.load()}
+
+  // The ceiling: a record taken with n or more already in use is refused
+  // ('core.isRefused()'). 262,144 at most, which a greater n is read as. Records
+  // already taken are not touched
+  pub fn setCeiling(self: &, n: u32) {
+    (home as &PoolHome).ceiling.store(if n > maxCeiling {maxCeiling} else {n});
+  }
+
+  pub fn ceiling(self: &) u32 {(home as &PoolHome).ceiling.load()}
+
+  // Records refused since the pool was made
+  pub fn refused(self: &) u64 {(home as &PoolHome).refusals.load()}
 
   // Records made, free or taken
   pub fn size(self: &) u32 {(home as &PoolHome).chunks.load() * recsPerChunk}

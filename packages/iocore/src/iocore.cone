@@ -569,7 +569,14 @@
 //   answer abandoned, when it comes home.
 //
 // The pool keeps its records in chunks of 64 that never move, found by
-// index through a fixed directory, 262,144 at most (one more is a panic).
+// index through a fixed directory. THE CEILING: a pool admits 262,144 records
+// in use at once, or fewer by 'pool.setCeiling(n)'. One taken past that is still
+// handed out, marked ('core.isRefused()', counted by 'pool.refused()'), so the
+// operation has somewhere to put its answer: it is Failed with
+// 'recordsFullCode()' and never started. 'lp.start', 'submit', the timers and
+// 'external' do that themselves; an asker that issues in place asks first. A
+// marked record lasts until its answer is taken; the directory has room for
+// 262,144 of them past the ceiling, and holding more than that is a panic.
 // 'take' and 'dissolve' work from any thread, under the pool's one lock; the
 // pool's owner thread, which dissolves many records in one pass, uses
 // 'dissolveHere' (no lock) and pushes those back under one lock with
@@ -1052,6 +1059,7 @@ fn noRoom() u32 {#if #os == .windows {errorInsufficientBuffer} #else {22u32}}   
 fn badParameter() u32 {#if #os == .windows {errorInvalidParameter} #else {22u32}}      // EINVAL
 fn queueFull() u32 {#if #os == .windows {errorBusy} #else {16u32}}                     // EBUSY
 fn noMemory() u32 {#if #os == .windows {errorNotEnoughMemory} #else {12u32}}           // ENOMEM
+fn recordsFull() u32 {#if #os == .windows {10055u32} #else {105u32}}                  // WSAENOBUFS, ENOBUFS
 fn abandoned() u32 {#if #os == .windows {errorOperationAborted} #else {125u32}}        // ECANCELED
 fn datagramCut() u32 {#if #os == .windows {errorMsgSize} #else {90u32}}                // EMSGSIZE
 
@@ -1059,6 +1067,10 @@ fn datagramCut() u32 {#if #os == .windows {errorMsgSize} #else {90u32}}         
 // repeats neither: the code of an operation on a handle that names nothing, and of one that found no memory
 pub fn noSuchHandleCode() u32 {noSuchHandle()}
 pub fn noMemoryCode() u32 {noMemory()}
+
+// The code of an operation refused because its pool of records is at its ceiling
+// (RECORDS): WSAENOBUFS, Linux's ENOBUFS
+pub fn recordsFullCode() u32 {recordsFull()}
 
 // The code of an operation the worker port cannot carry and no Loop stands behind (a connect where Windows has no
 // ConnectEx, or a socket that cannot skip the port on success)
