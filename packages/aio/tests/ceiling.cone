@@ -1,0 +1,169 @@
+// The record ceiling (the package's header, THE RECORD CEILING): set low, filled
+// with reads held as an idle connection holds them, and the next operations
+// refused with iocore's recordsFullCode(), nothing started and nothing
+// panicking. The connection waiting on the listener stays in its backlog, and
+// once records are free the same server accepts it and carries bytes.
+
+mod ceiling;
+
+import testing use *;
+import sync use Oneshot, OneshotSender, OneshotReceiver;
+import iobuf use IoBuf;
+import iocore use SocketAddr, IoError, recordsFullCode;
+import actors;
+import aio use Socket, IoLimits;
+
+struct Got {
+  pub accept: Atomic[u64];      // the accept at the ceiling was refused with the code
+  pub read: Atomic[u64];
+  pub write: Atomic[u64];
+  pub connect: Atomic[u64];
+  pub held: Atomic[u64];        // records in use with the ceiling filled
+  pub refused: Atomic[u64];
+  pub left: Atomic[u64];        // records in use after the refusals
+  pub served: Atomic[u64];      // bytes the first connection carried afterwards
+  pub late: Atomic[u64];        // ...and the one accepted afterwards
+  pub end: Atomic[u64];
+}
+
+let got: Got;
+
+fn @initpure init() {
+  got = Got(Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64),
+    Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64),
+    Atomic[u64].of(0u64), Atomic[u64].of(0u64));
+}
+
+fn socketOf(r: Result[Socket, IoError]) Socket {
+  var res = r;
+  var s = Socket.none();
+  match &uni res {
+    case var &uni Ok(ok) {s <-> *ok;}
+    case let &uni Err(e) {panic("socketOf: the operation failed");}
+  }
+  s
+}
+
+fn filled(n: usize) IoBuf {
+  var b = IoBuf(n);
+  b.setLen(n);
+  b
+}
+
+fn lenOf(r: Result[IoBuf, IoError]) u64 {
+  match r {
+    case let Ok(b) {u64.from(b.len())}
+    else {999999u64}
+  }
+}
+
+fn fullSocket(r: Result[Socket, IoError]) u64 {
+  match r {
+    case let Err(e) {if e.code == recordsFullCode() {1u64} else {0u64}}
+    else {0u64}
+  }
+}
+
+fn fullRead(r: Result[IoBuf, IoError]) u64 {
+  match r {
+    case let Err(e) {if e.code == recordsFullCode() {1u64} else {0u64}}
+    else {0u64}
+  }
+}
+
+fn fullWrite(r: Result[usize, IoError]) u64 {
+  match r {
+    case let Err(e) {if e.code == recordsFullCode() {1u64} else {0u64}}
+    else {0u64}
+  }
+}
+
+actor Probe {
+  a: Socket;      // the client end
+  b: Socket;      // the accepted end
+  c: Socket;      // the second client
+  d: Socket;      // ...accepted
+  ls: Socket;     // the listener
+
+  pub async fn run(self, done: OneshotSender[u64]) {
+    let l = await aio.listen(SocketAddr.localhost(0u16));
+    ls = socketOf(l);
+    let addr = await ls.localAddr();
+    var port = 0u16;
+    match addr {
+      case let Ok(x) {port = x.port();}
+      else {}
+    }
+    let c1 = await aio.connect(SocketAddr.localhost(port));
+    a = socketOf(c1);
+    let ac = await ls.accept();
+    b = socketOf(ac);
+    // A second client, waiting in the listener's backlog
+    let c2 = await aio.connect(SocketAddr.localhost(port));
+    c = socketOf(c2);
+
+    let start = aio.opStats();
+    aio.setRecordCeiling(u32.from(start.inUse) + 2u32);
+    {
+      let held1 = b.read(IoBuf(64usize));
+      let held2 = a.read(IoBuf(64usize));
+      got.held.store(aio.opStats().inUse - start.inUse);
+      let x = await ls.accept();
+      got.accept.store(fullSocket(x));
+      let r = await b.read(IoBuf(64usize));
+      got.read.store(fullRead(r));
+      let w = await a.write(filled(8usize));
+      got.write.store(fullWrite(w));
+      let n = await aio.connect(SocketAddr.localhost(port));
+      got.connect.store(fullSocket(n));
+      let s = aio.opStats();
+      got.refused.store(s.refused - start.refused);
+      got.left.store(s.inUse - start.inUse);
+    }
+    // The held reads are dropped: their records are free again
+    let w1 = await a.write(filled(100usize));
+    let r1 = await b.read(IoBuf(4096usize));
+    got.served.store(lenOf(r1));
+    let ac2 = await ls.accept();
+    d = socketOf(ac2);
+    let w2 = await c.write(filled(50usize));
+    let r2 = await d.read(IoBuf(4096usize));
+    got.late.store(lenOf(r2));
+    got.end.store(aio.opStats().inUse - start.inUse);
+
+    a = Socket.none();
+    b = Socket.none();
+    c = Socket.none();
+    d = Socket.none();
+    ls = Socket.none();
+    var d = done;
+    d.send(1u64);
+  }
+}
+
+fn main() i32 {
+  initAll();
+  var tx: OneshotSender[u64];
+  var rx: OneshotReceiver[u64];
+  tx, rx = Oneshot[u64].make();
+  {
+    let p = Probe(Socket.none(), Socket.none(), Socket.none(), Socket.none(), Socket.none());
+    p.run(tx);
+  }
+  match rx.recv() {
+    case is None[u64] {expect(false, "the probe said it was done");}
+    else {}
+  }
+  finalAll();
+  expectUInt(got.held.load(), 2u64, "two reads made fill the ceiling");
+  expectUInt(got.accept.load(), 1u64, "an accept past it is refused");
+  expectUInt(got.read.load(), 1u64, "and a read");
+  expectUInt(got.write.load(), 1u64, "and a write");
+  expectUInt(got.connect.load(), 1u64, "and a connect");
+  expectUInt(got.refused.load(), 4u64, "each counted in opStats");
+  expectUInt(got.left.load(), 2u64, "a refused operation's record is dissolved as its answer is taken");
+  expectUInt(got.served.load(), 100u64, "with records free, the connection carries bytes");
+  expectUInt(got.late.load(), 50u64, "and the client left in the backlog is accepted and heard");
+  expectUInt(got.end.load(), 0u64, "every record is dissolved");
+  done()
+}
