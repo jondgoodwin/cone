@@ -532,6 +532,7 @@ pub actor ConnActor is ExchangeHost {
     while await tm.next() {
       if ended {break;}
       let now = Instant.now();
+      stdio.printStr("DBG tick\n");
       sc.handleTimeout(now);
       // requests past their time limit: answered 408 or cut off
       hx.expire(&mut sc, selfactor, now);
@@ -714,6 +715,8 @@ pub actor ConnActor is ExchangeHost {
         else {at = Some[Instant](writeBy);}
       }
     }
+    stdio.printStr(if hx.nextDeadline() is Some {"DBG deadline some; "} else {"DBG deadline none; "});
+    stdio.printStr(if at is Some {"poll some\n"} else {"poll none\n"});
     match hx.nextDeadline() {
       case let Some(d) {
         match at {
@@ -724,8 +727,8 @@ pub actor ConnActor is ExchangeHost {
       else {}
     }
     match at {
-      case let Some(t) {tm.set(t);}
-      else {tm.clear();}
+      case let Some(t) {stdio.printStr("DBG setTimer some\n"); tm.set(t);}
+      else {stdio.printStr("DBG setTimer none\n"); tm.clear();}
     }
   }
 
@@ -916,6 +919,26 @@ pub actor ConnActor is ExchangeHost {
         if hx.continueOpen(stream, rid) {let heard = await selfactor.xHeard();}
         hx.xAnswer(&mut sc, selfactor, stream, rid, resp);
         self.turn();
+      }
+      else {hx.served(rid);}
+    }
+  }
+
+  // EXPERIMENT (row 1384): the handler is a one-shot async generator, stepped here in the connection's own turn
+  pub async fn xServeGen(self, stream: u32, rid: u64, ix: usize) {
+    match hx.takeHttp(selfactor, stream, rid, !sc.isHttp2()) {
+      case var Some(req) {
+        let make = hx.genFactory(ix).unwrap();
+        var g = make(req);
+        let got = await g.next();
+        match got {
+          case let Some(resp) {
+            if hx.continueOpen(stream, rid) {let heard = await selfactor.xHeard();}
+            hx.xAnswer(&mut sc, selfactor, stream, rid, resp);
+            self.turn();
+          }
+          else {hx.served(rid);}
+        }
       }
       else {hx.served(rid);}
     }

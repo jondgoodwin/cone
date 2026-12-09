@@ -63,6 +63,7 @@ actor trait ExchangeHost {
   // HttpHandler's side: the connection's behaviour for one request, an interim response, and the queue route's
   // hand-out
   pub async fn xServe(self, stream: u32, rid: u64, h: HttpHandler);
+  pub async fn xServeGen(self, stream: u32, rid: u64, ix: usize);
   pub async fn xInterim(self, stream: u32, rid: u64, head: ResponseHead);
   pub async fn xOffer(self, stream: u32, rid: u64, rp: actors.ReplyOf[Result[HttpQueuedRequest, ServerError]], to: ServerActor);
   // The walk of a streamed response body, sent in the request's cancel group
@@ -340,7 +341,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
         if rt.responders {
           match pickRoute(&rt.routes, head.authority.view(), pathOf(head.target.view())) {
             case let Some(ix) {
-              returns = rt.routes.get(ix).unwrap().respond is Some;
+              returns = rt.routes.get(ix).unwrap().respond is Some || rt.routes.get(ix).unwrap().inl is Some;
               if returns {limit = rt.bodyLimitAt(ix, args.cfg.maxBody);}
             }
             else {}
@@ -516,11 +517,13 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
       case let Some(ix) {
         var isQueue = false;
         var respond: Option[&fn() HttpHandler] = None;
+        var isInl = false;
         match &args.cfg.httpRoutes {
           case let &Some(rt) {
             let route = rt.routes.get(ix).unwrap();
             isQueue = route.isQueue;
             respond = route.respond;
+            isInl = route.inl is Some;
           }
           else {}
         }
@@ -529,6 +532,12 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
           srv.enqueue(host, id, stream, rid);
         } else {
           self.setState(stream, stHanded);
+          if isInl {
+            // sent in the request's cancel group, so the generator's awaits are in it (the walk of a body does the same)
+            let grp = self.groupOf(stream);
+            actors.withGroup(&grp, fn() [host, stream, rid, ix] {host.xServeGen(stream, rid, ix);});
+            return;
+          }
           match respond {
             case let Some(f) {self.runResponder(sc, host, stream, rid, ix, f);}
             else {self.answerText(sc, host, stream, 404u16, "not found", false);}
@@ -575,6 +584,14 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
       held = Some[HttpHandler](made);
     }
     host.xServe(stream, rid, held.unwrap());
+  }
+
+  // EXPERIMENT (row 1384): the inline route's factory
+  fn genFactory(self: &, ix: usize) Option[&fn(HttpRequest) Uni[actors.AsyncIterator[HttpResponse]]] {
+    match &args.cfg.httpRoutes {
+      case let &Some(rt) {rt.routes.get(ix).unwrap().inl}
+      else {None}
+    }
   }
 
   // The request's cancel group, made the first time it is asked for
@@ -1251,6 +1268,7 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
           }
           else {}
         }
+        stdio.printStr("DBG expire due\n");
         if state < stStreaming {
           if state == stQueued {srv.drop1(id, rid);}
           if !sc.isHttp2() {
