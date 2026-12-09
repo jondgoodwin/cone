@@ -28,7 +28,7 @@ constants where it can.
 | `NullLitNode` | `NullLitTag` | none; `vtype` is `nullLitType` until the raw pointer type it is wanted as replaces it (below) |
 | `ULitNode` | `ULitTag` | `uintlit` — also carries `true`/`false` and tuple element indices |
 | `FLitNode` | `FLitTag` | `floatlit` |
-| `SLitNode` | `StringLitTag` | `strlit` pointer into the lexer's arena, plus `strlen` |
+| `SLitNode` | `StringLitTag` | `strlit` pointer into the lexer's arena, plus `strlen`; `embedded` marks the bytes of a `#embed("path")` (`parseMetaEmbed`), UTF-8 checked by `slitTypeCheck` unless the wanted type is `&Array[u8]` (`ErrorEmbed`, `ErrorEmbedUtf8`) |
 | `ArrayNode` | `ArrayTag` **or** `ArrayLitTag` | `dimens`, `elems`; `repeats`, how many elements each of `elems` fills, NULL for one each; `nsizes`, a type's written sizes or a literal's scalar levels (below) |
 | type literal | `TypeLitTag` | an `FnCallNode` — `args` are the field values, or a number conversion's one value, or a vector's: the one value a vector or an array is converted from, or a mask's select's three ([vector](vector.md)); `FlagNew` when it came of a construction, `FlagAllocValue` when it is a `+` allocation's bracketed value, which is refused |
 

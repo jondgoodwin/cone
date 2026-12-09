@@ -1099,7 +1099,9 @@ beside the compiler's suite, `python test/run.py`, which tests the compiler.
    `core`, where the prelude is loaded from. The package's own modules import
    only what their own lines give them. The format is the compiler's:
    `compiler/c/doc/nodes/module.md`, "A described build". **The compile is
-   skipped when its key is unchanged** (below).
+   skipped when its key is unchanged** (below). The key also covers every
+   non-`.cone` file beside the sources (kind `data`), so a file
+   `#embed("path")` reads is part of it and touching the file rebuilds.
 5. **Compile the kernels** of each package marked for the GPU whose source
    holds compute entry points, and of each package whose `gpu/` folder holds
    them, into `build/<mode>/<name>.spv`, once its imports are known to be
