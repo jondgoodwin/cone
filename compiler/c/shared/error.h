@@ -840,7 +840,7 @@ enum ErrorCode {
     ErrorUnioncDecl = 1650,    // A 'unionc', a C-style union, declared as something it cannot be: generic, a trait, opaque, extending or an enriched base, with 'is', 'use', 'init', 'final', field defaults or no members
     ErrorUnioncMember = 1651,  // A member of a 'unionc', a C-style union, that is not plain: a reference, slice, enum, vector, a type that moves or has a 'final', or one of no size
     ErrorUnioncUse = 1652,     // A 'unionc', a C-style union, used as what records no member: built other than from one member named, 'is' or 'match', or taken apart by a field list
-    ErrorClosureMade = 1653,   // A closure's type called to construct one ('F(...)', 'Self(...)', 'Rc[F](...)'): its value is made only where its literal is written
+    ErrorClosureMade = 1656,   // A closure's type called to construct one ('F(...)', 'Self(...)', 'Rc[F](...)'): its value is made only where its literal is written
 
     // Warnings
     WarnCode = 3000,
