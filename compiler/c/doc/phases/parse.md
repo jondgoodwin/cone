@@ -437,7 +437,7 @@ on is a trait** [Jon 26 Sep] — which is why `@move` went and `@opaque` stays.
 an enum's keyword (`parseStruct`, `StructNode.mustuse`), it asks the compiler to
 warn at a statement that drops a value of the type (`discard.h`). A `#` word is a keyword
 where the meta layer means it (`#if`, `#elif`, `#else`, `#os`, `#arch`, `#debug`, `#defined`,
-`#define`, section 6) and is held for metaprogramming anywhere else:
+`#define`, `#embed`, section 6) and is held for metaprogramming anywhere else:
 `ErrorReserved`, and it is dropped with the rest of its line, so what `#each`
 was followed by is not reported again. In a `#if` condition only the word is dropped
 (`lexInHashCond`), since the block the condition ends in is on its line, and the
@@ -1258,6 +1258,16 @@ branch is parsed into the enclosing list as though it were written there, and
 every other branch is parsed only to be sure it is well formed, then dropped.
 Nothing in it is looked up, since nothing of it reaches name resolution.
 
+- **`#embed("path")`** (`parseMetaEmbed`, provisional) is not a fact: it reads a file and
+  gives the same node a string literal does (an `SLitNode`, flag `embedded`), so every
+  later phase treats it as the literal. The path is a string literal, relative to the
+  folder of the declaring file, with no drive, no absolute path and no `..`
+  (`ErrorEmbed`, as for a missing file); the error points at the path string. Alone the
+  literal is a `&str` and `slitTypeCheck` refuses invalid UTF-8 at a byte offset
+  (`ErrorEmbedUtf8`, `slitBadUtf8`); under `&` (`borrow.c`) it is typed as `&Array[u8]`
+  first, unchecked. `conec` keeps no dependency list: Congo scans the sources for the
+  call (`embedded_files` in `congo.py`, `embeddedFiles` in `cache.cone`) and puts the
+  files' hashes in the build key.
 - **The vocabulary is closed**, so a misspelling is an error and never deleted
   code: `#os` (`.windows`, `.linux`, `.macos`, `.wasm`, `.gpu`), `#arch` (`.x64`,
   `.arm64`, `.wasm32`, `.spirv`), `#debug`, `#defined("NAME")` and `#define("NAME")`,
@@ -1616,7 +1626,7 @@ numbers.
 | | `parseEachLoop`'s range helpers (`parseRangeStepSign`, `parseRangeGuard`, `parseRangeMoved`, `parseRangeStepCall`) | an `each` over a number range: which way the step runs, the guard that lets a pass run, the test that a step wrapped past the type's extreme, and the step itself, finished by type check (`eachRangeStepLower`, `ir/exp/each.c`) |
 | | `parseRangeEllipsis`, `parseRangeBare` | `...` is refused, `ErrorRangeEllipsis`, and a bare `..` before an end, `ErrorRangeBare`, wherever a range operator is read (an index, a pattern, an `each`) |
 | | `parseEachEntry`, `parseEachLoop`, `parseEachYield` | an `each` as an entry of `<-`: the same loop parse as `parseEach`, its body the `yield` (or the pass variable, for a drain) as a `YieldEntryTag` entry |
-| `parser/parsemeta.c` | `parseHashIf`, `parseHashIfExpr`, `parseMetaStray`, `parseMetaFactStray`, `parseMetaInit` | `#if` on the facts of the build (section 6): the condition (`metaCond`, the closed vocabulary, `ErrorMetaFact`), the chain (`ErrorMetaIf`) with each branch read by the function of the list it stands in, the scratch an untaken branch is read into (`MetaScratch`), the chain that gives a value, and a `#elif` or `#else` or a fact met where none is read. `parseGlobalStmts`, `parseExternItems`, `parseStructItems` and `parseBlockStmts` call it |
+| `parser/parsemeta.c` | `parseHashIf`, `parseHashIfExpr`, `parseMetaStray`, `parseMetaFactStray`, `parseMetaInit`, `parseMetaEmbed` | `#embed("path")` (below) and `#if` on the facts of the build (section 6): the condition (`metaCond`, the closed vocabulary, `ErrorMetaFact`), the chain (`ErrorMetaIf`) with each branch read by the function of the list it stands in, the scratch an untaken branch is read into (`MetaScratch`), the chain that gives a value, and a `#elif` or `#else` or a fact met where none is read. `parseGlobalStmts`, `parseExternItems`, `parseStructItems` and `parseBlockStmts` call it |
 | `parser/parsehelper.c` | `parseSpan` | record the statement just parsed as a span (`ir/dclspan.c`, `dclSpanAdd`), taking a function's body or a global's value from where `parseFn` and `parseVarDcl` left it on `ParseState` (`bodyp`, `bodyendp`, `nameendp`, `typed`) |
 | `parser/parsemod.c` | `parseIncludeCheck` | the include-file generator's self-check: a generated include file's text parsed as the package's module, beside the root and outside the program's modules, its imports answered by the root's import lines |
 | `ir/stmt/module.c` | `modAddNode`, `modAddNamedNode`, `modAddFn`, `modHook` | parse-time namespace population and hook-stack swapping |
