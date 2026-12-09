@@ -9,7 +9,7 @@ fn colorOf(ld: &Ld, arr: u32, fallback: Color) Color {
 }
 
 // A TextureInfo object: texture index, uv set, and KHR_texture_transform
-fn textureRef(ld: &mut Ld, info: u32) TextureRef {
+fn textureRef(ld: &uni Ld, info: u32) TextureRef {
   var t = TextureRef.none();
   if info == NoNode { return t; }
   let idx = ld.json.getInt(info, "index", -1i64);
@@ -34,22 +34,25 @@ fn textureRef(ld: &mut Ld, info: u32) TextureRef {
   t
 }
 
-fn loadMaterial(ld: &mut Ld, m: u32) GltfMaterial {
+fn loadMaterial(ld: &uni Ld, m: u32) GltfMaterial {
   var out = GltfMaterial.standard();
   out.name = ld.json.getStr(m, "name", "");
   let pbr = ld.json.get(m, "pbrMetallicRoughness");
   out.baseColor = colorOf(ld, ld.json.get(pbr, "baseColorFactor"), Color(1., 1., 1., 1.));
-  out.baseColorTexture = textureRef(ld, ld.json.get(pbr, "baseColorTexture"));
+  let baseColorTextureInfo = ld.json.get(pbr, "baseColorTexture");
+  out.baseColorTexture = textureRef(ld, baseColorTextureInfo);
   out.metallic = f32.from(ld.json.getNum(pbr, "metallicFactor", 1.));
   out.roughness = f32.from(ld.json.getNum(pbr, "roughnessFactor", 1.));
-  out.metallicRoughnessTexture = textureRef(ld, ld.json.get(pbr, "metallicRoughnessTexture"));
+  let metallicRoughnessTextureInfo = ld.json.get(pbr, "metallicRoughnessTexture");
+  out.metallicRoughnessTexture = textureRef(ld, metallicRoughnessTextureInfo);
   let nt = ld.json.get(m, "normalTexture");
   out.normalTexture = textureRef(ld, nt);
   out.normalScale = f32.from(ld.json.getNum(nt, "scale", 1.));
   let ot = ld.json.get(m, "occlusionTexture");
   out.occlusionTexture = textureRef(ld, ot);
   out.occlusionStrength = f32.from(ld.json.getNum(ot, "strength", 1.));
-  out.emissiveTexture = textureRef(ld, ld.json.get(m, "emissiveTexture"));
+  let emissiveTextureInfo = ld.json.get(m, "emissiveTexture");
+  out.emissiveTexture = textureRef(ld, emissiveTextureInfo);
   out.emissive = colorOf(ld, ld.json.get(m, "emissiveFactor"), Color(0., 0., 0., 1.));
   let mode = ld.json.getStr(m, "alphaMode", "OPAQUE");
   out.alphaMode = if mode.view() == "MASK" {1u32} else if mode.view() == "BLEND" {2u32} else {0u32};
@@ -76,7 +79,7 @@ fn loadMaterial(ld: &mut Ld, m: u32) GltfMaterial {
   out
 }
 
-fn loadTexture(ld: &mut Ld, t: u32) GltfTexture {
+fn loadTexture(ld: &uni Ld, t: u32) GltfTexture {
   var src = ld.json.getInt(t, "source", -1i64);
   // The basisu and webp extensions name another source: use the plain one if
   // the file gives it, which a conforming file does as a fallback
@@ -92,14 +95,14 @@ fn loadTexture(ld: &mut Ld, t: u32) GltfTexture {
   GltfTexture(i32.from(src), i32.from(ld.json.getInt(t, "sampler", -1i64)))
 }
 
-fn loadImage(ld: &mut Ld, im: u32, index: usize) GltfImage {
+fn loadImage(ld: &uni Ld, im: u32, index: usize) GltfImage {
   var out = GltfImage(ld.json.getStr(im, "name", ""), ld.json.getStr(im, "uri", ""), ld.json.getStr(im, "mimeType", ""),
     Raster(), String());
   var bytes = List[u8]();
   let uri = ld.json.get(im, "uri");
   if uri != NoNode {
     var why = String();
-    if !loadUri(ld, out.uri.view(), &mut bytes, &mut why) {
+    if !loadUri(ld, out.uri.view(), &uni bytes, &uni why) {
       out.error = why;
       var w = String.from("image ");
       w.appendUInt(u64.from(index));
@@ -115,19 +118,19 @@ fn loadImage(ld: &mut Ld, im: u32, index: usize) GltfImage {
     var off = 0usize;
     var len = 0usize;
     var stride = 0usize;
-    if !viewPlace(ld, usize.from(vi), &mut buf, &mut off, &mut len, &mut stride) { return out; }
+    if !viewPlace(ld, usize.from(vi), &uni buf, &uni off, &uni len, &uni stride) { return out; }
     // The image is a slice of its buffer, not a copy
     if !ld.decodeImages { return out; }
     let res = decode(&ld.buffers[buf].view()[off..<off + len]);
-    noteDecoded(ld, &mut out, index, res);
+    noteDecoded(ld, &uni out, index, res);
     return out;
   }
   if !ld.decodeImages { return out; }
-  noteDecoded(ld, &mut out, index, decode(bytes.view()));
+  noteDecoded(ld, &uni out, index, decode(bytes.view()));
   out
 }
 
-fn noteDecoded(ld: &mut Ld, out: &mut GltfImage, index: usize, res: Result[Raster, DecodeError]) {
+fn noteDecoded(ld: &uni Ld, out: &uni GltfImage, index: usize, res: Result[Raster, DecodeError]) {
   match res {
     case var Ok(ok) { out.raster = ok; }
     case let Err(e) {
@@ -190,7 +193,7 @@ fn decomposeMat4(m: Mat4) Transform3 {
   Transform3(t, normQuat(q), Vec3(sx, sy, sz))
 }
 
-fn loadNode(ld: &mut Ld, n: u32) GltfNode {
+fn loadNode(ld: &uni Ld, n: u32) GltfNode {
   var out = GltfNode(ld.json.getStr(n, "name", ""), List[u32](), -1, i32.from(ld.json.getInt(n, "mesh", -1i64)),
     i32.from(ld.json.getInt(n, "skin", -1i64)), i32.from(ld.json.getInt(n, "camera", -1i64)), -1, Transform3.identity(),
     Mat4.identity(), false, List[f32]());
@@ -230,7 +233,7 @@ fn loadNode(ld: &mut Ld, n: u32) GltfNode {
 }
 
 // Every node has one parent at most and no node is its own ancestor
-fn linkNodes(ld: &mut Ld) {
+fn linkNodes(ld: &uni Ld) {
   let n = ld.gltf.nodes.len();
   var i = 0usize;
   while i < n {
@@ -260,10 +263,10 @@ fn linkNodes(ld: &mut Ld) {
 
 // ---- meshes ----
 
-fn getVec3s(ld: &mut Ld, ai: usize, count: usize, out: &mut List[Vec3], what: &str) bool {
+fn getVec3s(ld: &uni Ld, ai: usize, count: usize, out: &uni List[Vec3], what: &str) bool {
   var f = List[f32]();
   var per = 0usize;
-  if !readFloats(ld, ai, &mut f, &mut per) { return false; }
+  if !readFloats(ld, ai, &uni f, &uni per) { return false; }
   if per != 3usize || f.len() != count * 3usize { ldFail2(ld, what, " has the wrong shape or count"); return false; }
   out.reserve(count);
   var i = 0usize;
@@ -271,7 +274,7 @@ fn getVec3s(ld: &mut Ld, ai: usize, count: usize, out: &mut List[Vec3], what: &s
   true
 }
 
-fn loadPrimitive(ld: &mut Ld, p: u32, prim: &mut GltfPrimitive, meshIndex: usize) bool {
+fn loadPrimitive(ld: &uni Ld, p: u32, prim: &uni GltfPrimitive, meshIndex: usize) bool {
   let mode = ld.json.getInt(p, "mode", 4i64);
   if mode < 4i64 {
     var w = String.from("mesh ");
@@ -297,14 +300,16 @@ fn loadPrimitive(ld: &mut Ld, p: u32, prim: &mut GltfPrimitive, meshIndex: usize
   var count = 0usize;
   {
     var pos = List[Vec3]();
-    if !getVec3s(ld, usize.from(posIdx), usize.from(ld.json.getInt(ld.json.at(rootArray(ld, "accessors"), usize.from(posIdx)), "count", 0i64)), &mut pos, "POSITION") { return false; }
+    let acc = ld.json.at(rootArray(ld, "accessors"), usize.from(posIdx));
+    let posCount = usize.from(ld.json.getInt(acc, "count", 0i64));
+    if !getVec3s(ld, usize.from(posIdx), posCount, &uni pos, "POSITION") { return false; }
     count = pos.len();
     prim.mesh.positions = pos;
   }
   // Normals
   let nIdx = ld.json.getInt(attrs, "NORMAL", -1i64);
   if nIdx >= 0i64 {
-    if !getVec3s(ld, usize.from(nIdx), count, &mut prim.mesh.normals, "NORMAL") { return false; }
+    if !getVec3s(ld, usize.from(nIdx), count, &uni prim.mesh.normals, "NORMAL") { return false; }
     // Normalise (the file should, but rounding of quantised ones)
     var i = 0usize;
     while i < count { prim.mesh.normals.set(i, (*prim.mesh.normals[i]).normalize()); i += 1usize; }
@@ -314,7 +319,7 @@ fn loadPrimitive(ld: &mut Ld, p: u32, prim: &mut GltfPrimitive, meshIndex: usize
   if tIdx >= 0i64 {
     var f = List[f32]();
     var per = 0usize;
-    if !readFloats(ld, usize.from(tIdx), &mut f, &mut per) { return false; }
+    if !readFloats(ld, usize.from(tIdx), &uni f, &uni per) { return false; }
     if per != 4usize || f.len() != count * 4usize { ldFail(ld, "TANGENT has the wrong shape or count"); return false; }
     var i = 0usize;
     while i < count {
@@ -332,7 +337,7 @@ fn loadPrimitive(ld: &mut Ld, p: u32, prim: &mut GltfPrimitive, meshIndex: usize
     if uIdx >= 0i64 {
       var f = List[f32]();
       var per = 0usize;
-      if !readFloats(ld, usize.from(uIdx), &mut f, &mut per) { return false; }
+      if !readFloats(ld, usize.from(uIdx), &uni f, &uni per) { return false; }
       if per != 2usize || f.len() != count * 2usize { ldFail2(ld, name.view(), " has the wrong shape or count"); return false; }
       var i = 0usize;
       while i < count {
@@ -348,7 +353,7 @@ fn loadPrimitive(ld: &mut Ld, p: u32, prim: &mut GltfPrimitive, meshIndex: usize
   if cIdx >= 0i64 {
     var f = List[f32]();
     var per = 0usize;
-    if !readFloats(ld, usize.from(cIdx), &mut f, &mut per) { return false; }
+    if !readFloats(ld, usize.from(cIdx), &uni f, &uni per) { return false; }
     if (per != 3usize && per != 4usize) || f.len() != count * per { ldFail(ld, "COLOR_0 has the wrong shape or count"); return false; }
     var i = 0usize;
     while i < count {
@@ -361,10 +366,10 @@ fn loadPrimitive(ld: &mut Ld, p: u32, prim: &mut GltfPrimitive, meshIndex: usize
   let wIdx = ld.json.getInt(attrs, "WEIGHTS_0", -1i64);
   if jIdx >= 0i64 && wIdx >= 0i64 {
     var per = 0usize;
-    if !readUints(ld, usize.from(jIdx), &mut prim.joints, &mut per) { return false; }
+    if !readUints(ld, usize.from(jIdx), &uni prim.joints, &uni per) { return false; }
     if per != 4usize || prim.joints.len() != count * 4usize { ldFail(ld, "JOINTS_0 has the wrong shape or count"); return false; }
     var f = List[f32]();
-    if !readFloats(ld, usize.from(wIdx), &mut f, &mut per) { return false; }
+    if !readFloats(ld, usize.from(wIdx), &uni f, &uni per) { return false; }
     if per != 4usize || f.len() != count * 4usize { ldFail(ld, "WEIGHTS_0 has the wrong shape or count"); return false; }
     var i = 0usize;
     while i < count {
@@ -379,7 +384,7 @@ fn loadPrimitive(ld: &mut Ld, p: u32, prim: &mut GltfPrimitive, meshIndex: usize
   let iIdx = ld.json.getInt(p, "indices", -1i64);
   if iIdx >= 0i64 {
     var per = 0usize;
-    if !readUints(ld, usize.from(iIdx), &mut idx, &mut per) { return false; }
+    if !readUints(ld, usize.from(iIdx), &uni idx, &uni per) { return false; }
   } else {
     var i = 0usize;
     while i < count { idx.push(u32.from(i)); i += 1usize; }
@@ -428,9 +433,9 @@ fn loadPrimitive(ld: &mut Ld, p: u32, prim: &mut GltfPrimitive, meshIndex: usize
     let tp = ld.json.getInt(td, "POSITION", -1i64);
     let tn = ld.json.getInt(td, "NORMAL", -1i64);
     let tt = ld.json.getInt(td, "TANGENT", -1i64);
-    if tp >= 0i64 && !getVec3s(ld, usize.from(tp), count, &mut mt.positions, "a morph target's POSITION") { return false; }
-    if tn >= 0i64 && !getVec3s(ld, usize.from(tn), count, &mut mt.normals, "a morph target's NORMAL") { return false; }
-    if tt >= 0i64 && !getVec3s(ld, usize.from(tt), count, &mut mt.tangents, "a morph target's TANGENT") { return false; }
+    if tp >= 0i64 && !getVec3s(ld, usize.from(tp), count, &uni mt.positions, "a morph target's POSITION") { return false; }
+    if tn >= 0i64 && !getVec3s(ld, usize.from(tn), count, &uni mt.normals, "a morph target's NORMAL") { return false; }
+    if tt >= 0i64 && !getVec3s(ld, usize.from(tt), count, &uni mt.tangents, "a morph target's TANGENT") { return false; }
     prim.targets.push(mt);
     ti += 1usize;
   }
@@ -449,7 +454,7 @@ fn loadPrimitive(ld: &mut Ld, p: u32, prim: &mut GltfPrimitive, meshIndex: usize
   true
 }
 
-fn loadMesh(ld: &mut Ld, m: u32, index: usize) GltfMesh {
+fn loadMesh(ld: &uni Ld, m: u32, index: usize) GltfMesh {
   var out = GltfMesh(ld.json.getStr(m, "name", ""), List[GltfPrimitive](), List[f32]());
   let prims = ld.json.get(m, "primitives");
   let w = ld.json.get(m, "weights");
@@ -459,7 +464,8 @@ fn loadMesh(ld: &mut Ld, m: u32, index: usize) GltfMesh {
   while i < ld.json.len(prims) && !ld.failed {
     var prim = GltfPrimitive(Mesh(), -1, List[Vec2](), List[u32](), List[Vec4](),
       List[MorphTarget](), false);
-    if loadPrimitive(ld, ld.json.at(prims, i), &mut prim, index) { out.primitives.push(prim); }
+    let h = ld.json.at(prims, i);
+    if loadPrimitive(ld, h, &uni prim, index) { out.primitives.push(prim); }
     i += 1usize;
   }
   out
@@ -467,7 +473,7 @@ fn loadMesh(ld: &mut Ld, m: u32, index: usize) GltfMesh {
 
 // ---- skins, animations, cameras, lights ----
 
-fn loadSkin(ld: &mut Ld, s: u32) GltfSkin {
+fn loadSkin(ld: &uni Ld, s: u32) GltfSkin {
   var out = GltfSkin(ld.json.getStr(s, "name", ""), List[u32](), List[Mat4](),
     i32.from(ld.json.getInt(s, "skeleton", -1i64)));
   let j = ld.json.get(s, "joints");
@@ -482,7 +488,7 @@ fn loadSkin(ld: &mut Ld, s: u32) GltfSkin {
   if ib >= 0i64 {
     var f = List[f32]();
     var per = 0usize;
-    if !readFloats(ld, usize.from(ib), &mut f, &mut per) { return out; }
+    if !readFloats(ld, usize.from(ib), &uni f, &uni per) { return out; }
     if per != 16usize || f.len() != out.joints.len() * 16usize {
       ldFail(ld, "a skin's inverseBindMatrices do not match its joints");
       return out;
@@ -502,7 +508,7 @@ fn loadSkin(ld: &mut Ld, s: u32) GltfSkin {
   out
 }
 
-fn loadAnimation(ld: &mut Ld, a: u32) GltfAnimation {
+fn loadAnimation(ld: &uni Ld, a: u32) GltfAnimation {
   var out = GltfAnimation(ld.json.getStr(a, "name", ""), List[AnimSampler](), List[GltfChannel](), 0.);
   let sams = ld.json.get(a, "samplers");
   var i = 0usize;
@@ -515,10 +521,10 @@ fn loadAnimation(ld: &mut Ld, a: u32) GltfAnimation {
     let ii = ld.json.getInt(s, "input", -1i64);
     let oi = ld.json.getInt(s, "output", -1i64);
     if ii < 0i64 || oi < 0i64 { ldFail(ld, "an animation sampler needs an input and an output"); return out; }
-    if !readFloats(ld, usize.from(ii), &mut sm.times, &mut per) { return out; }
+    if !readFloats(ld, usize.from(ii), &uni sm.times, &uni per) { return out; }
     if per != 1usize { ldFail(ld, "an animation sampler's input must be scalar"); return out; }
     var vals = List[f32]();
-    if !readFloats(ld, usize.from(oi), &mut vals, &mut per) { return out; }
+    if !readFloats(ld, usize.from(oi), &uni vals, &uni per) { return out; }
     let n = sm.times.len();
     if n == 0usize { ldFail(ld, "an animation sampler has no keys"); return out; }
     var k = 1usize;
@@ -576,7 +582,7 @@ fn loadAnimation(ld: &mut Ld, a: u32) GltfAnimation {
   out
 }
 
-fn loadCamera(ld: &mut Ld, c: u32) GltfCamera {
+fn loadCamera(ld: &uni Ld, c: u32) GltfCamera {
   let kind = ld.json.getStr(c, "type", "perspective");
   let per = ld.json.get(c, "perspective");
   let ort = ld.json.get(c, "orthographic");
@@ -589,7 +595,7 @@ fn loadCamera(ld: &mut Ld, c: u32) GltfCamera {
     f32.from(ld.json.getNum(per, "zfar", 0.)))
 }
 
-fn loadLight(ld: &mut Ld, l: u32) GltfLight {
+fn loadLight(ld: &uni Ld, l: u32) GltfLight {
   let t = ld.json.getStr(l, "type", "point");
   let spot = ld.json.get(l, "spot");
   GltfLight(ld.json.getStr(l, "name", ""), if t.view() == "directional" {0u32} else if t.view() == "spot" {2u32} else {1u32},
@@ -631,7 +637,7 @@ fn checkExtensions(ld: &mut Ld) {
 
 // Load a parsed document. 'glbBin' is a GLB file's binary chunk (empty if
 // none).
-fn loadDocument(ld: &mut Ld, glbBin: &Array[u8], hasBin: bool) {
+fn loadDocument(ld: &uni Ld, glbBin: &Array[u8], hasBin: bool) {
   let asset = ld.json.get(ld.root, "asset");
   let ver = ld.json.getStr(asset, "version", "");
   if ver.view() != "2.0" && !ver.view().startsWith("2.") {
@@ -654,7 +660,7 @@ fn loadDocument(ld: &mut Ld, glbBin: &Array[u8], hasBin: bool) {
     if uri != NoNode {
       var why = String();
       let u = ld.json.getStr(b, "uri", "");
-      if !loadUri(ld, u.view(), &mut bytes, &mut why) {
+      if !loadUri(ld, u.view(), &uni bytes, &uni why) {
         ldFailIdx(ld, "buffer ", i, "");
         ld.reason.append(": ");
         ld.reason.append(why.view());
@@ -687,19 +693,25 @@ fn loadDocument(ld: &mut Ld, glbBin: &Array[u8], hasBin: bool) {
   let ims = rootArray(ld, "images");
   i = 0usize;
   while i < ld.json.len(ims) && !ld.failed {
-    ld.gltf.images.push(loadImage(ld, ld.json.at(ims, i), i));
+    let h = ld.json.at(ims, i);
+    let image = loadImage(ld, h, i);
+    ld.gltf.images.push(image);
     i += 1usize;
   }
   let texs = rootArray(ld, "textures");
   i = 0usize;
   while i < ld.json.len(texs) {
-    ld.gltf.textures.push(loadTexture(ld, ld.json.at(texs, i)));
+    let h = ld.json.at(texs, i);
+    let texture = loadTexture(ld, h);
+    ld.gltf.textures.push(texture);
     i += 1usize;
   }
   let mats = rootArray(ld, "materials");
   i = 0usize;
   while i < ld.json.len(mats) && !ld.failed {
-    ld.gltf.materials.push(loadMaterial(ld, ld.json.at(mats, i)));
+    let h = ld.json.at(mats, i);
+    let material = loadMaterial(ld, h);
+    ld.gltf.materials.push(material);
     i += 1usize;
   }
   if ld.failed { return; }
@@ -708,7 +720,9 @@ fn loadDocument(ld: &mut Ld, glbBin: &Array[u8], hasBin: bool) {
   let nodes = rootArray(ld, "nodes");
   i = 0usize;
   while i < ld.json.len(nodes) {
-    ld.gltf.nodes.push(loadNode(ld, ld.json.at(nodes, i)));
+    let h = ld.json.at(nodes, i);
+    let node = loadNode(ld, h);
+    ld.gltf.nodes.push(node);
     i += 1usize;
   }
   linkNodes(ld);
@@ -718,33 +732,43 @@ fn loadDocument(ld: &mut Ld, glbBin: &Array[u8], hasBin: bool) {
   let lights = ld.json.get(ld.json.get(ld.json.get(ld.root, "extensions"), "KHR_lights_punctual"), "lights");
   i = 0usize;
   while i < ld.json.len(lights) {
-    ld.gltf.lights.push(loadLight(ld, ld.json.at(lights, i)));
+    let h = ld.json.at(lights, i);
+    let light = loadLight(ld, h);
+    ld.gltf.lights.push(light);
     i += 1usize;
   }
   let cams = rootArray(ld, "cameras");
   i = 0usize;
   while i < ld.json.len(cams) {
-    ld.gltf.cameras.push(loadCamera(ld, ld.json.at(cams, i)));
+    let h = ld.json.at(cams, i);
+    let camera = loadCamera(ld, h);
+    ld.gltf.cameras.push(camera);
     i += 1usize;
   }
 
   let meshes = rootArray(ld, "meshes");
   i = 0usize;
   while i < ld.json.len(meshes) && !ld.failed {
-    ld.gltf.meshes.push(loadMesh(ld, ld.json.at(meshes, i), i));
+    let h = ld.json.at(meshes, i);
+    let mesh = loadMesh(ld, h, i);
+    ld.gltf.meshes.push(mesh);
     i += 1usize;
   }
   if ld.failed { return; }
   let skins = rootArray(ld, "skins");
   i = 0usize;
   while i < ld.json.len(skins) && !ld.failed {
-    ld.gltf.skins.push(loadSkin(ld, ld.json.at(skins, i)));
+    let h = ld.json.at(skins, i);
+    let skin = loadSkin(ld, h);
+    ld.gltf.skins.push(skin);
     i += 1usize;
   }
   let anims = rootArray(ld, "animations");
   i = 0usize;
   while i < ld.json.len(anims) && !ld.failed {
-    ld.gltf.animations.push(loadAnimation(ld, ld.json.at(anims, i)));
+    let h = ld.json.at(anims, i);
+    let animation = loadAnimation(ld, h);
+    ld.gltf.animations.push(animation);
     i += 1usize;
   }
   if ld.failed { return; }
@@ -847,7 +871,7 @@ fn loadCore(data: &Array[u8], baseDir: &Path, canRead: bool, decodeImages: bool)
   }
   var ld = Ld(parsed, 0u32, List[List[u8]](), List[bool](), baseDir.clone(), canRead, decodeImages,
     Gltf(), false, String());
-  loadDocument(&mut ld, bin, hasBin);
+  loadDocument(&uni ld, bin, hasBin);
   if ld.failed { return Err[Gltf, GltfError](GltfError(ld.reason.clone())); }
   let out = ld.(gltf);
   Ok[Gltf, GltfError](out)

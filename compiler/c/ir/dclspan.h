@@ -6,7 +6,8 @@
  * the 'pub' before it is, and where its body or value begins. A node's own
  * position is only where its name is, so the parser records the rest here: one
  * span per module-level statement, kept in a side list on the module, and one
- * per member of a type's braces, kept on the type. Nothing else reads them.
+ * per member of a type's braces, kept on the type (an actor's, on its own
+ * span). Nothing else reads them.
  *
  * @file
  *
@@ -26,6 +27,9 @@ enum DclSpanKind {
     SpanExternBlock,  // 'extern { ... }': its items are its members, each a SpanDcl
     SpanMember,       // A member of a type's braces that is not a declaration of its own:
                       // a field, a line of variants, a sibling 'use'
+    SpanActor,        // An 'actor': its node is the handle the module binds, its members the
+                      // spans of its braces as written
+    SpanActorTrait,   // An 'actor trait', the same
     SpanOther         // A statement that made no node: a retired 'include', one refused
 };
 
@@ -50,7 +54,8 @@ typedef struct DclSpan {
                         // reads it but the --spans dump
     uint16_t kind;      // DclSpanKind
     uint16_t typed;     // A global: its type is written
-    struct DclSpans *members; // An extern block's items; NULL for anything else
+    struct DclSpans *members; // An extern block's items or an actor's members; NULL for anything
+                              // else (a struct's are on its node)
 } DclSpan;
 
 // A list of spans, in the order written
