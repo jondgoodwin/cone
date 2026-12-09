@@ -117,7 +117,8 @@ int parseBlockEnd() {
 // token after it, so the span ends where the previous token did
 DclSpan *parseSpan(ParseState *parse, DclSpans **listp, INode *node, char *start, char *kw, uint16_t kind) {
     DclSpan *span = dclSpanAdd(listp, node, lex, start, kw, lex->prevend, kind);
-    if (node && node->tag == StructTag) {
+    // An actor's node is parsed from generated text, so it has no header here
+    if (node && node->tag == StructTag && kind != SpanActor && kind != SpanActorTrait) {
         span->hdrend = parse->hdrendp;
         span->isend = parse->isendp;
     }
