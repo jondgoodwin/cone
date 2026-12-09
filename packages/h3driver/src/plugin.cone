@@ -47,10 +47,11 @@ pub struct Plugin {
   }
 
   // A server's UDP socket at addr, its connections' TLS cfg's certificate
-  // and key (QUIC's own bounds the defaults, its credit budget the driver
-  // Config.make's: a connection's share of the pool)
+  // and key (QUIC's own bounds the defaults; its credit budget half of a
+  // connection's share of the pool over the driver's maxConnections, and the
+  // request streams it grants those that share covers: THE BLOCK BUDGET)
   pub fn listen(self: &mut, lp: &mut Loop, addr: SocketAddr, cfg: &tls.ServerConfig, token: u64) Result[u64, httpclient.Failure] {
-    let ctx = serverContext(cfg, drv.handshakeTimeout)?;
+    let ctx = serverContext(cfg, drv.handshakeTimeout, blockBudget(drv.share, drv.maxConnections))?;
     let l = drv.listen(lp, addr, ctx, token).mapError(fn(f: Failure) httpclient.Failure {clientFailure(f)})?;
     Ok[u64, httpclient.Failure]((u64.from(l.gen) << 32u64) | u64.from(l.index))
   }
@@ -89,10 +90,14 @@ pub struct Plugin {
 
   // For actors (httpclient's THE ACTORS' SIDE): an acceptor for a server whose TLS config is cfg, its
   // Context made as listen's is, and a connector over the Context the client's own connections use. The
-  // driver is read for its bounds and nothing else: neither takes a loop, a socket or a place in it
-  pub fn acceptor(self: &, cfg: &tls.ServerConfig) Result[Uni[httpclient.H3Acceptor], httpclient.Failure] {
-    let ctx = serverContext(cfg, drv.handshakeTimeout)?;
-    Ok[Uni[httpclient.H3Acceptor], httpclient.Failure](Uni[Acceptor](Acceptor.make(ctx, &drv)))
+  // driver is read for its bounds and nothing else: neither takes a loop, a socket or a place in it.
+  // 'maxConnections' is the count the host admits connections by (an H3EndpointConfig's): each
+  // connection's budgets are the pool's share for peers divided by it, and the
+  // request streams it lets a peer have open are those its budget covers
+  pub fn acceptor(self: &, cfg: &tls.ServerConfig, maxConnections: usize) Result[Uni[httpclient.H3Acceptor], httpclient.Failure] {
+    let budget = blockBudget(drv.share, countOf(maxConnections));
+    let ctx = serverContext(cfg, drv.handshakeTimeout, budget)?;
+    Ok[Uni[httpclient.H3Acceptor], httpclient.Failure](Uni[Acceptor](Acceptor.make(ctx, &drv, maxConnections)))
   }
 
   pub fn connector(self: &) Result[Uni[httpclient.H3Connector], httpclient.Failure] {
@@ -106,14 +111,15 @@ pub struct Plugin {
   }
 }
 
-// A server Context for cfg's certificate and key, QUIC's own bounds the defaults, its credit budget the driver
-// Config.make's: a connection's share of the pool; its handshake deadline the plug-in's driver's (cfg.transport's)
-fn serverContext(cfg: &tls.ServerConfig, handshakeTimeout: Duration) Result[quic.Context, httpclient.Failure] {
+// A server Context for cfg's certificate and key, QUIC's own bounds the defaults, its credit budget and
+// request streams those of a connection of block budget 'budget'; its handshake deadline the plug-in's
+// driver's (cfg.transport's)
+fn serverContext(cfg: &tls.ServerConfig, handshakeTimeout: Duration, budget: usize) Result[quic.Context, httpclient.Failure] {
   var qcfg = quic.Config.make();
   qcfg.handshakeTimeout = handshakeTimeout;
   let made = Config.make();
-  qcfg.creditBudget = made.transport.creditBudget;
-  qcfg.maxStreamsBidi = made.transport.maxStreamsBidi;
+  qcfg.creditBudget = receiveShare(budget);
+  qcfg.maxStreamsBidi = streamsCovered(budget, made.transport.maxStreamsBidi);
   quic.Context.server(qcfg, &cfg.certFile, &cfg.keyFile)
     .mapError(fn(e: quic.QuicError) httpclient.Failure {serverFailure(e)})
 }
