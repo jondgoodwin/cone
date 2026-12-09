@@ -358,7 +358,8 @@ Name resolution of an `FnOverloadDclNode` is an explicit no-op, because the
 module or type that owns the candidates already walks each concrete `FnDclNode`;
 walking its vector again would resolve the same function bodies twice. Type
 checking only compares the candidates' already-checked signatures, to report two
-candidates that would accept the same arguments.
+candidates that would accept the same arguments, or that differ only in a value
+against a borrow of it (`fnSigParmsDifferByBorrow`).
 
 How a call selects among the candidates is
 [Type Check Reasoning](../phases/type-check-reasoning.md) section 7.
