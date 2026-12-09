@@ -58,7 +58,15 @@ as a `.pdb` beside the `.exe` (`build\release\hello.pdb`), which the program
 does not read and a profiler (WPA, `llvm-pdbutil`) does; on Linux it stays in
 the ELF. `--strip`, given to `build`, `run` or `test`, passes `--strip` to every
 `conec` compile, so the objects carry none, and writes no `.pdb` (and removes
-the one an earlier link left). A
+the one an earlier link left).
+
+On Windows no link is incremental: Congo passes `/INCREMENTAL:NO`, debug and
+release. It deletes the program before every link, so there is nothing to reuse,
+and without incremental linking no `.ilk` is written and the `.exe` and `.pdb`
+are smaller. `congo.toml` has no key for link options; to link incrementally all
+the same, set the environment variable `_LINK_=/INCREMENTAL`, which `link.exe`
+reads after Congo's own options, so it wins (the `LINK` variable is read before
+them, and does not). A
 WebAssembly or SPIR-V release build carries none either way. A debug build also
 describes parameters and locals, and keeps each in its stack slot (conec's debug
 passes promote none), so a debugger reads it anywhere in its function.
