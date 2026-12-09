@@ -4077,6 +4077,27 @@ class BuildCache(unittest.TestCase):
         self.assertEqual(self.run_app(app), (self.ALL, "20\n"))
         self.assertEqual(self.run_app(app, "--release"), ([], "20\n"))
 
+    def test_a_changed_embedded_file_recompiles(self):
+        # '#embed("path")' reads a file at compile time, so the file is an
+        # input of the compile that names it: changed, that package is compiled
+        # again and the program shows the new bytes; an untouched file is not
+        app = self.chain()
+        pkgs = self.root / "pkgs"
+        write(pkgs / "leaf" / "src" / "data.txt", "abcde")
+        write(pkgs / "leaf" / "src" / "leaf.cone", """
+            mod leaf;
+
+            pub fn value() i64 {
+              let t: &str = #embed("data.txt");
+              i64.from(t.len)
+            }
+            """)
+        self.assertEqual(self.run_app(app), (self.ALL, "10\n"))
+        self.assertEqual(self.run_app(app), ([], "10\n"))
+        write(pkgs / "leaf" / "src" / "data.txt", "abcdefgh")
+        self.assertEqual(self.run_app(app), (["leaf"], "16\n"))
+        self.assertEqual(self.run_app(app), ([], "16\n"))
+
     def test_an_environment_variable_conec_reads_recompiles(self):
         # CONE_NO_NOALIAS changes the code conec makes without changing any
         # file or command line, so it is in every key
