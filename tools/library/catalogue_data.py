@@ -37,6 +37,7 @@ DOMAINS = [
    ("groundcover", "Lush, lived-in ground from rules."),
    ("terraingen", "Landscapes from parameters: a terrain described as data, then eroded and made."),
    ("terrainlod", "Ground that refines itself with distance, over any height function or heightmap tiles."),
+   ("terrainlodgpu", "terrainlod's quadtree drawn through render."),
    ("oceanwaves", "An FFT ocean, calm to storm, that can be stepped, queried and drawn."),
    ("analyticdaylight", "The light of a clear day and its night as functions of the time of day: sun, moon, sky colour."),
    ("boidflock", "Flocks of small birds flying round a home point over rising and falling ground, and how each flaps."),
