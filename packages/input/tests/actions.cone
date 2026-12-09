@@ -42,11 +42,19 @@ import input use *;
 
 let close = 0.0001;
 
-fn blank(type: u32, timestamp: u64) sdl.Event {
-  var e = sdl.Event();
-  e.type = type;
-  e.timestamp = timestamp;
-  e
+// The next waiting event
+fn take(label: &Array[u8]) sdl.Event {
+  match sdl.pollEvent() {
+    case let Some(e) {e}
+    else {
+      require(false, label);
+      sdl.Event.Quit(sdl.CommonEvent(0u, 0u, 0u64))
+    }
+  }
+}
+
+fn push(e: &sdl.Event, label: &Array[u8]) {
+  require(sdl.pushEvent(e), label);
 }
 
 // SDL's events, through its queue, normalised
@@ -54,54 +62,22 @@ fn normalising() {
   require(sdl.Init(sdl.INIT_EVENTS), "SDL's events start");
   sdl.FlushEvents(0u, 0xFFFFu);
   let big = 0x123456789ABCu64;
-  {
-    // AZERTY: the key at W's place types 'z'
-    var e = blank(sdl.EVENT_KEY_DOWN, big);
-    let k = e.keyboardMut();
-    k.which = 2u;
-    k.scancode = sdl.SCANCODE_W;
-    k.key = 122u;
-    k.down = true;
-    require(sdl.PushEvent(&uni e), "key pushed");
-  }
-  {
-    var e = blank(sdl.EVENT_MOUSE_MOTION, big + 1u64);
-    let m = e.mouseMotionMut();
-    m.which = 3u;
-    m.x = 100.5;
-    m.y = 200.25;
-    m.xrel = -3.5;
-    m.yrel = 4.;
-    require(sdl.PushEvent(&uni e), "motion pushed");
-  }
-  {
-    var e = blank(sdl.EVENT_MOUSE_BUTTON_UP, big + 2u64);
-    let b = e.mouseButtonMut();
-    b.button = sdl.BUTTON_RIGHT;
-    b.down = false;
-    b.x = 10.;
-    b.y = 20.;
-    require(sdl.PushEvent(&uni e), "button pushed");
-  }
-  {
-    var e = blank(sdl.EVENT_MOUSE_WHEEL, big + 3u64);
-    let w = e.mouseWheelMut();
-    w.x = 0.5;
-    w.y = -2.;
-    w.direction = sdl.MOUSEWHEEL_FLIPPED;
-    require(sdl.PushEvent(&uni e), "wheel pushed");
-  }
-  {
-    var e = blank(sdl.EVENT_WINDOW_FOCUS_LOST, big + 4u64);
-    require(sdl.PushEvent(&uni e), "focus pushed");
-    var q = blank(sdl.EVENT_QUIT, big + 5u64);
-    require(sdl.PushEvent(&uni q), "quit pushed");
-  }
+  // AZERTY: the key at W's place types 'z'
+  push(&sdl.Event.Key(sdl.KeyboardEvent(sdl.EVENT_KEY_DOWN, 0u, big, 0u, 2u,
+    sdl.SCANCODE_W, 122u, 0u16, 0u16, true, false)), "key pushed");
+  push(&sdl.Event.MouseMotion(sdl.MouseMotionEvent(sdl.EVENT_MOUSE_MOTION, 0u, big + 1u64, 0u, 3u, 0u,
+    100.5, 200.25, -3.5, 4.)), "motion pushed");
+  push(&sdl.Event.MouseButton(sdl.MouseButtonEvent(sdl.EVENT_MOUSE_BUTTON_UP, 0u, big + 2u64, 0u, 0u,
+    sdl.BUTTON_RIGHT, false, 0u8, 0u8, 10., 20.)), "button pushed");
+  push(&sdl.Event.MouseWheel(sdl.MouseWheelEvent(sdl.EVENT_MOUSE_WHEEL, 0u, big + 3u64, 0u, 0u,
+    0.5, -2., sdl.MOUSEWHEEL_FLIPPED, 0., 0., 0, 0)), "wheel pushed");
+  push(&sdl.Event.Window(sdl.WindowEvent(sdl.EVENT_WINDOW_FOCUS_LOST, 0u, big + 4u64, 0u, 0, 0)),
+    "focus pushed");
+  push(&sdl.Event.Quit(sdl.CommonEvent(sdl.EVENT_QUIT, 0u, big + 5u64)), "quit pushed");
 
   var input = Input();
   input.beginFrame();
-  var e = sdl.Event();
-  require(sdl.PollEvent(&uni e), "key polled");
+  var e = take("key polled");
   let key = InputEvent.fromSdl(&e);
   expectInt(i64.from(key.kind), i64.from(EVENT_KEY), "key: kind");
   expectUInt(key.timestamp, big, "key: all 64 bits of the timestamp");
@@ -113,7 +89,7 @@ fn normalising() {
   expectBool(input.handle(&e), true, "key: handled");
   expectBool(input.keyDown(sdl.SCANCODE_W), true, "key: held by scancode");
 
-  require(sdl.PollEvent(&uni e), "motion polled");
+  e = take("motion polled");
   let move = InputEvent.fromSdl(&e);
   expectInt(i64.from(move.kind), i64.from(EVENT_POINTER_MOVE), "motion: kind");
   expectUInt(move.timestamp, big + 1u64, "motion: timestamp");
@@ -123,7 +99,7 @@ fn normalising() {
   expectFloat(move.dy, 4., close, "motion: dy");
   input.handle(&e);
 
-  require(sdl.PollEvent(&uni e), "button polled");
+  e = take("button polled");
   let button = InputEvent.fromSdl(&e);
   expectInt(i64.from(button.kind), i64.from(EVENT_POINTER_BUTTON), "button: kind");
   expectUInt(u64.from(button.code), 3u64, "button: right");
@@ -131,7 +107,7 @@ fn normalising() {
   expectFloat(button.x, 10., close, "button: x");
   input.handle(&e);
 
-  require(sdl.PollEvent(&uni e), "wheel polled");
+  e = take("wheel polled");
   let wheel = InputEvent.fromSdl(&e);
   expectInt(i64.from(wheel.kind), i64.from(EVENT_WHEEL), "wheel: kind");
   expectFloat(wheel.x, -0.5, close, "wheel: flipped back, x");
@@ -139,13 +115,13 @@ fn normalising() {
   input.handle(&e);
   expectFloat(input.wheel.y, 2., close, "wheel: summed as the user turned it");
 
-  require(sdl.PollEvent(&uni e), "focus polled");
+  e = take("focus polled");
   expectInt(i64.from(InputEvent.fromSdl(&e).kind), i64.from(EVENT_FOCUS_LOST), "focus lost");
   input.handle(&e);
   expectBool(input.keyDown(sdl.SCANCODE_W), false, "focus lost: keys let go");
   expectBool(input.keyReleased(sdl.SCANCODE_W), true, "focus lost: released this frame");
 
-  require(sdl.PollEvent(&uni e), "quit polled");
+  e = take("quit polled");
   expectInt(i64.from(InputEvent.fromSdl(&e).kind), i64.from(EVENT_NONE), "quit: not input");
   expectBool(input.handle(&e), false, "quit: not handled");
   expectUInt(u64.from(input.events().len), 5u64, "five input events kept");
