@@ -47,6 +47,8 @@
 //   c.finish(stream)  c.reset(stream, code)  c.stopSending(stream, code)
 //   c.release(stream, n)  c.window(stream)  c.unreleased(stream)  c.queued(stream)  c.openStreams()  (CREDIT)
 //   c.hasStream(stream)
+//   c.streamCredit(stream)  c.connectionCredit()  c.held()                   (THE PEER'S CREDIT)
+//   c.refusals()  c.setRefusalCode(code)                                     (THE POOL REFUSES)
 //   c.close(code)  c.isClosed()                                              (CLOSING)
 //   c.localIds(out)  c.localIdsEpoch()  localIdLen                           (ROUTING)
 //   c.wantsVerify()  c.verifyOp()  c.verifyDone(completion)  c.verifyNow()   (CERTIFICATES)
@@ -107,6 +109,23 @@
 // (ngtcp2 raises the peer's limit only when told). Written bytes are not
 // bounded here: 'queued(stream)' says how many wait for acknowledgement, for
 // the owner to bound.
+//
+// THE PEER'S CREDIT. 'write' takes bytes whatever the peer's flow control
+// allows, and keeps them until they are acknowledged. An owner that is to
+// hold nothing for a peer that does not read asks first: 'streamCredit(stream)'
+// is what the peer's MAX_STREAM_DATA lets it add, 'connectionCredit()' what
+// MAX_DATA does for all streams together, and 'held()' the pool's bytes
+// every unacknowledged write holds, by block capacity. There is no event
+// when the peer raises a limit: the handleInput that read the frame has
+// happened, so an owner that looks again after each one sees the room.
+//
+// THE POOL REFUSES (iobuf's tryMake). A datagram's buffer refused sends
+// nothing now, and wakeAt asks for another turn within a few milliseconds. A
+// copy of a bidirectional stream's received bytes refused gives that stream up
+// both ways with 'setRefusalCode''s code (0 until set), with Reset and
+// WriteStopped events, the connection going on; of a unidirectional stream's,
+// and of anything else the connection cannot do without, it ends the
+// connection (QuicError.overloaded). 'refusals()' counts the first two.
 //
 // CREDIT (invariant I9: bounded memory). A stream's Data events are bytes on
 // loan: the peer may send a stream's window of bytes on it past what the
