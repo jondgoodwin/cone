@@ -64,11 +64,18 @@ void genlParmVar(GenState *gen, FnDclNode *fndcl, VarDclNode *var, unsigned argn
     genlRootNote(gen, var->llvmvar, var->vtype);
     LLVMValueRef store = LLVMBuildStore(gen->builder, genlFnDclParm(gen, fndcl, var), var->llvmvar);
     // (A generator's step is left out: genlGenBegin may move a variable of its into the frame)
+    int inplace = genlParmInPlace(gen, fndcl, var);
+    int declared = 0;
     if (!yieldAny() || yieldGenOf(fndcl) == NULL)
-        genlDiVar(gen, var, var->llvmvar, argno);
+        // In place, a debug build declares the parameter through a slot holding the incoming
+        // pointer (genlAggParmInPlace makes it), since the pointer's register does not last
+        declared = genlDiVarIn(gen, var, var->llvmvar, argno, inplace && !gen->opt->release);
     // The slot is then the pointer the parameter is passed as (genlAggCopies)
-    if (genlParmInPlace(gen, fndcl, var))
+    if (inplace) {
         genlMark(gen, store, GenlParmHomeMark);
+        if (declared && !gen->opt->release)
+            genlMark(gen, store, GenlParmSlotMark);
+    }
     genlDropFlagBegin(gen, var, DropFlagWhole);
 }
 
@@ -1603,15 +1610,21 @@ static LLVMMetadataRef genlDiType(GenState *gen, INode *type, int depth) {
 // the debugger at the builder's place. 'argno' is the 1-based place of a parameter, 0
 // for a local.
 void genlDiVar(GenState *gen, VarDclNode *var, LLVMValueRef slot, unsigned argno) {
+    genlDiVarIn(gen, var, slot, argno, 0);
+}
+
+// As genlDiVar, but with 'deref' the slot holds a pointer to the variable's value, not
+// the value: the declare says so (DW_OP_deref). Answers whether it declared anything
+int genlDiVarIn(GenState *gen, VarDclNode *var, LLVMValueRef slot, unsigned argno, int deref) {
     if (!gen->opt->debuginfo || gen->opt->release || gen->opt->gpu || gen->inlinedepth > 0
         || gen->fn == NULL || var->namesym == NULL)
-        return;
+        return 0;
     LLVMMetadataRef scope = LLVMGetSubprogram(gen->fn);
     if (scope == NULL)
-        return;
+        return 0;
     LLVMMetadataRef ditype = genlDiType(gen, var->vtype, 0);
     if (ditype == NULL)
-        return;
+        return 0;
     char *name = &var->namesym->namestr;
     LLVMMetadataRef difile = genlDiFile(gen, (INode *)var);
     LLVMMetadataRef divar = argno
@@ -1621,8 +1634,11 @@ void genlDiVar(GenState *gen, VarDclNode *var, LLVMValueRef slot, unsigned argno
             var->linenbr, ditype, 1, LLVMDIFlagZero, 0);
     unsigned col = var->srcp && var->linep ? (unsigned)(var->srcp - var->linep) : 0;
     LLVMMetadataRef loc = LLVMDIBuilderCreateDebugLocation(gen->context, var->linenbr, col, scope, NULL);
+    uint64_t derefop = 0x06;    // DW_OP_deref
     LLVMDIBuilderInsertDeclareRecordAtEnd(gen->dibuilder, slot, divar,
-        LLVMDIBuilderCreateExpression(gen->dibuilder, NULL, 0), loc, LLVMGetInsertBlock(gen->builder));
+        LLVMDIBuilderCreateExpression(gen->dibuilder, deref? &derefop : NULL, deref? 1 : 0), loc,
+        LLVMGetInsertBlock(gen->builder));
+    return 1;
 }
 
 // A function's debug info type: its real one when its return type and every
