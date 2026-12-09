@@ -3463,6 +3463,19 @@ void genpgm(GenState *gen, ProgramNode *pgm) {
     // No load or store of a zero-size value is left, on any target
     genlDropZeroAccesses(gen);
 
+    // --sanitize: clang instruments only the functions that carry the sanitizer's
+    // attribute, so every function this module defines (generic instances, the C
+    // entry and helpers included) takes it. 'leak' checks heap blocks at exit and
+    // instruments nothing, so it takes the address attribute and the link flag.
+    if (gen->opt->sanitize) {
+        const char *attrname = strcmp(gen->opt->sanitize, "thread") == 0? "sanitize_thread" : "sanitize_address";
+        LLVMAttributeRef attr = LLVMCreateEnumAttribute(gen->context,
+            LLVMGetEnumAttributeKindForName(attrname, strlen(attrname)), 0);
+        for (LLVMValueRef fn = LLVMGetFirstFunction(gen->module); fn; fn = LLVMGetNextFunction(fn))
+            if (LLVMCountBasicBlocks(fn) > 0)
+                LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, attr);
+    }
+
     // Verify generated IR
     if (gen->opt->verify) {
         timerBegin(VerifyTimer);

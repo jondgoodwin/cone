@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import io
 import json
 import os
 import re
@@ -273,6 +274,57 @@ class InheritedLinker(unittest.TestCase):
         entries = [e for e in lib.split(";") if e]
         self.assertEqual(entries[-1], mine)
         self.assertTrue(entries[0].lower().endswith("x64"), entries[0])
+
+
+class Sanitize(unittest.TestCase):
+    """--sanitize=<kind>: on conec's command line (so in every compile's key),
+    in the shared build folder's name, and refused where it cannot link."""
+
+    def command_under(self, kind):
+        saved = congo.SANITIZE[0]
+        congo.SANITIZE[0] = kind
+        try:
+            command = congo.conec_command(["conec", "-o", "out", "pkg.cone"])
+            folder = congo.shared_folder(congo.Path("root"), "debug")
+        finally:
+            congo.SANITIZE[0] = saved
+        return command, folder
+
+    def test_the_kind_is_on_conecs_command_line(self):
+        command, _ = self.command_under("address")
+        self.assertIn("--sanitize=address", command)
+        self.assertNotIn("--sanitize=address", self.command_under(None)[0])
+
+    def test_the_cache_key_differs_by_kind(self):
+        keys = set()
+        for kind in (None, *congo.SANITIZE_KINDS):
+            command, _ = self.command_under(kind)
+            keys.add(congo.key_of(["command " + congo.json.dumps(command)]))
+        self.assertEqual(len(keys), 4)
+
+    def test_the_shared_build_folder_differs_by_kind(self):
+        folders = {self.command_under(kind)[1] for kind in (None, *congo.SANITIZE_KINDS)}
+        self.assertEqual(len(folders), 4)
+
+    def test_windows_refuses_with_linux_only_for_now(self):
+        self.assertEqual(congo.sanitize_refusal("address", "windows"), "--sanitize is Linux only for now")
+        self.assertIsNone(congo.sanitize_refusal("address", "linux"))
+        self.assertIsNone(congo.sanitize_refusal(None, "windows"))
+
+    def test_the_command_line_refuses_on_windows(self):
+        if congo.HOST_OS == "linux":
+            self.skipTest("Linux takes --sanitize")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            status = congo.main(["build", "--sanitize=address"])
+        self.assertEqual(status, 1)
+        self.assertIn("Linux only for now", err.getvalue())
+
+    def test_an_unknown_kind_is_refused(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit):
+            congo.parse_args(["build", "--sanitize=bogus"])
+        self.assertIn("address", err.getvalue())
 
 
 class Scenarios(unittest.TestCase):
