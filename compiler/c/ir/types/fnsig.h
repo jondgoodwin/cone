@@ -103,6 +103,9 @@ void fnSigLayoutSpell(char *buf, size_t size, const FnSigLayoutDiff *diff, const
 // Used to detect two overload candidates that would accept the same arguments.
 int fnSigParmsEqual(FnSigNode *node1, FnSigNode *node2);
 
+// Are the parameter types the same but for a value against a borrow of it?
+int fnSigParmsDifferByBorrow(FnSigNode *node1, FnSigNode *node2);
+
 // Why a value of type 'from' is refused where the type 'to' is wanted, when the
 // two are function references that differ only in the calling convention they
 // are marked for (FnSigNode.ccall); NULL when it is not that. The reference is
