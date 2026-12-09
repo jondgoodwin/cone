@@ -3961,14 +3961,15 @@ class BuildCache(unittest.TestCase):
             """)
         out = app / "build" / "debug"
         self.assertEqual(self.run_app(app), (self.ALL, "97097\n"))
-        for name in ("leaf", "mid"):
+        # app reads leaf's include file too, so its compile read the file
+        for name in ("leaf", "mid", "app"):
             self.assertRegex((out / f"{name}.key").read_text(encoding="utf-8"),
                              r"(?m)^embed [0-9a-f]{64} .*word\.txt$", name)
         # Its time alone changed: nothing is compiled
         os.utime(word, (1, 1))
         self.assertEqual(self.run_app(app), ([], "97097\n"))
         write(word, "b")
-        self.assertEqual(self.run_app(app), (["leaf", "mid"], "98098\n"))
+        self.assertEqual(self.run_app(app), (["leaf", "mid", "app"], "98098\n"))
         word.unlink()
         gone = self.congo("run", cwd=app, ok=False)
         self.assertNotEqual(gone.returncode, 0)
