@@ -26,7 +26,8 @@ DOMAINS = [
    ("meshsolve", "Sparse linear solves on meshes: a sparse matrix, the cotangent Laplacian and a conjugate-gradient solver, shared by fairing and fitting."),
    ("mesh", "Surfaces made of polygons in the two forms the industry keeps them in: indexed triangles and a half-edge polygon mesh."),
    ("spatialindex", "Where things are, asked three ways: which boxes a ray, a box, a ball or a frustum meets."),
-   ("autolod", "Levels of detail for any mesh, made automatically, ending in an octahedral impostor."),
+   ("autolod", "Levels of detail for any mesh, made automatically: decimation to an error budget, octahedral maths."),
+   ("autolodgpu", "autolod's levels ending in an octahedral impostor, baked and drawn on the GPU through render."),
    ("gltfimport", "glTF 2.0 models read into plain data: meshes, materials, a node tree, skins and animations."),
   ]),
   ("Procedural nature and surfaces", [
