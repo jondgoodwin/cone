@@ -839,7 +839,8 @@ enum ErrorCode {
     ErrorMetaFieldsType = 1590,// A '#fields(T)' that cannot be answered for the type the generic was cloned for: T is no struct (a primitive, reference, enum or trait), or a field has no written permission or region for '#f.perm' or '#f.region' to describe. Pointed at the loop, inside the generic's instance
     ErrorUnioncDecl = 1650,    // A 'unionc', a C-style union, declared as something it cannot be: generic, a trait, opaque, extending or an enriched base, with 'is', 'use', 'init', 'final', field defaults or no members
     ErrorUnioncMember = 1651,  // A member of a 'unionc', a C-style union, that is not plain: a reference, slice, enum, vector, a type that moves or has a 'final', or one of no size
-    ErrorUnioncUse = 1652,     // A 'unionc', a C-style union, used as what records no member: built other than from one member named, 'is' or 'match', or taken apart by a field list
+    ErrorImmIndexLends = 1653, // '&imm x[i]' calls '[]' and gives 'imm' only where the element is in the receiver's own block (a pointer field's storage): this type's '[]' may lend what the container does not own. Pointed at the index
+    ErrorUnioncUse = 1652,     //A 'unionc', a C-style union, used as what records no member: built other than from one member named, 'is' or 'match', or taken apart by a field list
 
     // Warnings
     WarnCode = 3000,

@@ -1372,6 +1372,14 @@ static int fnCallIndexLends(INode *held) {
     return 1;
 }
 
+// Is this '&imm x[i]': an index of a borrow written '&imm' (borrowReassocIndex made the
+// borrow of 'x' the receiver, as '(&imm x)[i]')?
+static int fnCallImmIndex(FnCallNode *node) {
+    return (node->flags & FlagIndex) && (node->flags & FlagBorrow) && node->objfn->tag == BorrowTag
+        && ((RefNode*)node->objfn)->perm != unknownType && isTypeNode(((RefNode*)node->objfn)->perm)
+        && itypeGetTypeDcl(((RefNode*)node->objfn)->perm) == (INode*)immPerm;
+}
+
 // The method an index or a call that names none calls: '()' for a call; for an
 // index '[]', or '&[]' where the element is wanted as a place that may be
 // written. '&x[i]' with no permission written is the read-only borrow of the
@@ -1383,6 +1391,10 @@ static Name *fnCallImplicitName(FnCallNode *node, INode *objtype) {
     if (!(node->flags & FlagIndex))
         return parensName;
     if (!(node->flags & FlagBorrow))
+        return indexName;
+    // '&imm x[i]' calls '[]' too, where every '[]' lends (fnCallIndexLends); the borrow of
+    // 'x' is its receiver, which must be 'imm' (fnCallImmIndex)
+    if (fnCallImmIndex(node) && fnCallIndexLends(objtype))
         return indexName;
     if (node->objfn->tag == BorrowTag && ((RefNode*)node->objfn)->perm == unknownType
         && fnCallIndexLends(objtype))
@@ -5207,6 +5219,32 @@ static void fnCallIndexPlace(INode **nodep) {
         (*nodep)->flags |= FlagIndexPlace;
 }
 
+// An '&imm x[i]' lowered to a call of the type's '[]', whose borrow is read-only ('&Item'): the
+// borrow is of an element of an 'imm' collection (its receiver '&imm x' was accepted), so it is
+// given '&imm Item'. Whether the element is the collection's own, which only a '[]' that lends
+// its own block's storage is, is for flow to answer (flowImmIndexCheck: the call's result is
+// 'imm' where its signature says only 'ro')
+static void fnCallImmIndexRetype(FnCallNode *call) {
+    if (call->tag != FnCallTag || !(call->flags & FlagIndex) || call->vtype == NULL || call->vtype == errorType
+            || !isNameUseNode(call->objfn))
+        return;
+    INode *fn = ((NameUseNode*)call->objfn)->dclnode;
+    if (fn == NULL || fn->tag != FnDclTag)
+        return;
+    INode *rettype = iexpGetTypeDcl((INode*)call);
+    if (rettype->tag != RefTag || itypeGetTypeDcl(((RefNode*)rettype)->region) != (INode*)borrowRef
+            || (permGetFlags(((RefNode*)rettype)->perm) & MayWrite)
+            || itypeGetTypeDcl(((RefNode*)rettype)->perm) == (INode*)immPerm)
+        return;
+    RefNode *old = (RefNode*)rettype;
+    RefNode *imm = newRefNodeFull(RefTag, (INode*)call, old->region, newPermUseNode(immPerm), old->vtexp);
+    imm->scope = old->scope;
+    imm->lifename = old->lifename;
+    imm->bound = old->bound;
+    imm->marks = old->marks;
+    call->vtype = (INode*)imm;
+}
+
 void fnCallTypeCheck(TypeCheckState *pstate, FnCallNode **nodep, INode *expectType) {
     FnCallNode *savednode = fnCallExpectNode;
     INode *savedtype = fnCallExpectType;
@@ -5216,12 +5254,19 @@ void fnCallTypeCheck(TypeCheckState *pstate, FnCallNode **nodep, INode *expectTy
     genericExpectStated = expectType != NULL && expectType == genericStatedType;
     int plainindex = ((*nodep)->flags & FlagIndex) && (*nodep)->methfld == NULL
         && !((*nodep)->flags & (FlagBorrow | FlagRange));
+    int immindex = fnCallImmIndex(*nodep);
+    RefNode *savedimmrecv = borrowImmIndexRecv;
+    if (immindex)
+        borrowImmIndexRecv = (RefNode*)(*nodep)->objfn;
     fnCallTypeCheckNode(pstate, nodep, expectType);
+    borrowImmIndexRecv = savedimmrecv;
     fnCallExpectNode = savednode;
     fnCallExpectType = savedtype;
     genericExpectStated = savedstated;
     if (plainindex)
         fnCallIndexPlace((INode**)nodep);
+    if (immindex)
+        fnCallImmIndexRetype((FnCallNode*)*nodep);
     // A call may store another variant over an enum reached through a reference others
     // may share (narrow.h). A field, an element and a number's operator cannot.
     INode *done = *(INode**)nodep;
