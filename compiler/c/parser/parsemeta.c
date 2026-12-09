@@ -1375,6 +1375,78 @@ INode *parseMetaLayout(ParseState *parse) {
     return (INode*)node;
 }
 
+// '#embed("path")', the lexer on the word: the bytes of a file, read now, as a string literal flagged so
+// that its UTF-8 is checked only where it is taken as text (slitTypeCheck). The path is a string literal,
+// relative, and never climbs: no leading '/', '\' or drive, no '..' segment, so the file lies under the
+// folder of the file that names it (inside the package's src/, which Congo's build key covers)
+INode *parseMetaEmbed(ParseState *parse) {
+    INode *at = (INode*)newNilLitNode();
+    lexNextToken();
+    if (!lexIsToken(LParenToken)) {
+        errorMsgNode(at, ErrorEmbed, "'#embed' names the file it reads: '#embed(\"path\")'.");
+        return NULL;
+    }
+    lexNextToken();
+    if (!lexIsToken(StringLitToken)) {
+        errorMsgLex(ErrorEmbed, "The path of '#embed' must be a string literal: the file is read while the program is read.");
+        while (!lexIsToken(RParenToken) && !lexIsToken(EofToken) && !lexIsToken(SemiToken))
+            lexNextToken();
+        if (lexIsToken(RParenToken))
+            lexNextToken();
+        return NULL;
+    }
+    char *rel = memAllocStr(lex->val.strlit, lex->strlen);
+    size_t rellen = lex->strlen;
+    lexNextToken();
+    parseCloseTok(RParenToken);
+
+    int bad = rellen == 0 || rel[0] == '/' || rel[0] == '\\' || strchr(rel, ':') != NULL;
+    for (char *p = rel; !bad && *p; ) {
+        char *e = p;
+        while (*e && *e != '/' && *e != '\\')
+            e++;
+        if (e - p == 2 && p[0] == '.' && p[1] == '.')
+            bad = 1;
+        p = *e ? e + 1 : e;
+    }
+    if (bad) {
+        errorMsgNode(at, ErrorEmbed, "The path '%s' of '#embed' must be relative to the file that names it and stay inside its folder: no leading '/', no drive, no '..'.", rel);
+        return NULL;
+    }
+    size_t dirlen = fileFolder(lex->url);
+    char *full = memAllocStr("", dirlen + rellen);
+    strncat(full, lex->url, dirlen);
+    strcat(full, rel);
+    FILE *file = fopen(full, "rb");
+    if (file == NULL) {
+        errorMsgNode(at, ErrorEmbed, "'#embed' cannot read '%s': no such file, or it is unreadable.", full);
+        return NULL;
+    }
+    fseek(file, 0, SEEK_END);
+    long size = ftell(file);
+    fseek(file, 0, SEEK_SET);
+    if (size < 0 || (unsigned long)size >= 0x7FFFFFFFul) {
+        fclose(file);
+        errorMsgNode(at, ErrorEmbed, "'#embed' cannot read '%s': its size is not one a constant can hold.", full);
+        return NULL;
+    }
+    char *bytes = memAllocStr(NULL, (size_t)size);
+    size_t got = size ? fread(bytes, 1, (size_t)size, file) : 0;
+    fclose(file);
+    if (got != (size_t)size) {
+        errorMsgNode(at, ErrorEmbed, "'#embed' cannot read '%s': the read stopped short.", full);
+        return NULL;
+    }
+    bytes[size] = '\0';
+    SLitNode *node = newSLitNode(bytes, (uint32_t)size);
+    node->embedded = 1;
+    node->srcp = at->srcp;
+    node->lexer = at->lexer;
+    node->linep = at->linep;
+    node->linenbr = at->linenbr;
+    return (INode*)node;
+}
+
 // A meta variable met as a term: a copy of the loop's item, or the number it holds
 int parseMetaIsFieldVar(Name *name) {
     MetaBind *bind = metaFind(name);

@@ -16,7 +16,7 @@
 const keyFormat = "congo build key 1";
 
 // A file a key covers, and what it is to the compile: 'source', 'include',
-// 'manifest', 'description', 'searched', 'prelude', 'module'
+// 'manifest', 'description', 'data' (a file '#embed' may read), 'searched', 'prelude', 'module'
 struct KeyFile {
   pub kind: String;
   pub path: Path;
@@ -262,6 +262,59 @@ fn coneSources(folder: &Path) List[Path] {
   found
 }
 
+// Every file in a folder that is not a .cone file, at any depth (only the
+// folder's own where shallow), in a fixed order, added to out: what '#embed'
+// may read, so that a change in one rebuilds (congo.py's data_files)
+fn dataFiles(folder: &Path, shallow: bool) List[Path] {
+  var out = List[Path]();
+  if !fs.isDir(folder) { return out; }
+  var entries = List[fs.DirEntry]();
+  match fs.walk(folder) {
+    case var Ok(ok) { entries <-> ok; }
+    case let Err(e) { fail(fsMessage(&e)); }
+  }
+  var i = 0usize;
+  while i < entries.len() {
+    let entry = &entries[i];
+    if entry.path.extension() != ".cone" {
+      let isFile = if entry.isLink {fs.isFile(&entry.path)} else {entry.isFile};
+      let there = !shallow || bySpelling(&entry.path.parent(), folder) == 0;
+      if isFile && there { out.push(entry.path.clone()); }
+    }
+    i = i + 1usize;
+  }
+  out.sortBy(&bySpelling);
+  out
+}
+
+// What '#embed("path")' in a unit's sources may read: the data files under the
+// folder of each source file, each once, in a fixed order (congo.py's
+// embeddable_files). A lone file has only the files beside it
+fn embeddableFiles(sources: &List[Path], lone: bool) List[Path] {
+  var all = List[Path]();
+  var i = 0usize;
+  while i < sources.len() {
+    let folder = sources[i].parent();
+    let here = dataFiles(&folder, lone);
+    var h = 0usize;
+    while h < here.len() {
+      all.push(here[h].clone());
+      h = h + 1usize;
+    }
+    i = i + 1usize;
+  }
+  all.sortBy(&bySpelling);
+  var found = List[Path]();
+  i = 0usize;
+  while i < all.len() {
+    if found.len() == 0usize || bySpelling(&found[found.len() - 1usize], &all[i]) != 0 {
+      found.push(all[i].clone());
+    }
+    i = i + 1usize;
+  }
+  found
+}
+
 // What conec may read of a package it finds on its package search path,
 // rather than being told its files: its folder's name.cone, which the search
 // tries first, and everything in its src/ and gpu/
@@ -276,11 +329,25 @@ fn searchedSources(pkg: &Package, kind: &str, out: &mut List[KeyFile]) {
     out.push(keyFileOf(kind, &inSrc[i]));
     i = i + 1usize;
   }
+  // the files '#embed' may read in src/, after its .cone files (congo.py's searched_sources)
+  let dataSrc = dataFiles(&src, false);
+  i = 0usize;
+  while i < dataSrc.len() {
+    out.push(keyFileOf(kind, &dataSrc[i]));
+    i = i + 1usize;
+  }
   let gpu = pkg.root.join("gpu");
   let inGpu = coneSources(&gpu);
   i = 0usize;
   while i < inGpu.len() {
     out.push(keyFileOf(kind, &inGpu[i]));
+    i = i + 1usize;
+  }
+  // the files '#embed' may read in gpu/, after its .cone files (congo.py's searched_sources)
+  let dataGpu = dataFiles(&gpu, false);
+  i = 0usize;
+  while i < dataGpu.len() {
+    out.push(keyFileOf(kind, &dataGpu[i]));
     i = i + 1usize;
   }
 }

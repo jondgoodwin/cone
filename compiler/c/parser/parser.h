@@ -436,6 +436,10 @@ INode *parseHashIfExpr(ParseState *parse);
 void parseMetaStray(ParseState *parse);
 // '#size(T)' or '#align(T)' in expression position, with the lexer on the word
 INode *parseMetaLayout(ParseState *parse);
+
+// '#embed("path")' in expression position, with the lexer on the word: the bytes of a file, read now,
+// as a string literal that is checked as UTF-8 only where it is taken as text
+INode *parseMetaEmbed(ParseState *parse);
 // '#os', '#arch', '#debug', '#defined' or '#define' met outside a '#if' condition: reported and passed
 void parseMetaFactStray(void);
 

@@ -218,6 +218,7 @@ void keywordInit() {
     keyAdd("#fields", HashFieldsToken);
     keyAdd("#size", HashSizeToken);
     keyAdd("#align", HashAlignToken);
+    keyAdd("#embed", HashEmbedToken);
     keyAdd("#name", HashNameToken);
     keyAdd("@reflect", ReflectToken);
 
@@ -1440,7 +1441,7 @@ int lexScanIdent(char *srcp) {
                         return 1;
                     }
                     errorMsgLex(ErrorReserved,
-                        "'%s': '#' is reserved for metaprogramming, and only #if, #elif, #else, #each, #fields, #size, #align, #os, #arch, #debug, #defined and #define are built",
+                        "'%s': '#' is reserved for metaprogramming, and only #if, #elif, #else, #each, #fields, #size, #align, #embed, #os, #arch, #debug, #defined and #define are built",
                         &lex->val.ident->namestr);
                     ++lexHashDropped;
                     if (!lexInHashCond)

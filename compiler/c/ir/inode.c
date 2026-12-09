@@ -642,7 +642,7 @@ static void inodeTypeCheckWalkNode(TypeCheckState *pstate, INode **node, INode *
         gVarDclTypeCheck(pstate, (GenVarDclNode *)*node); break;
 
     case StringLitTag:
-        slitTypeCheck(pstate, (SLitNode*)*node); break;
+        slitTypeCheck(pstate, (SLitNode*)*node, expectType); break;
 
     case IntNbrTag: case UintNbrTag: case FloatNbrTag:
     case AbsenceTag:

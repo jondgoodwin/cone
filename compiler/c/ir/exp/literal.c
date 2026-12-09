@@ -781,6 +781,7 @@ SLitNode *newSLitNode(char *str, uint32_t strlen) {
     newNode(lit, SLitNode, StringLitTag);
     lit->strlit = str;
     lit->strlen = strlen;
+    lit->embedded = 0;
     lit->vtype = unknownType;
     return lit;
 }
@@ -798,12 +799,53 @@ void slitPrint(SLitNode *lit) {
     inodeFprint("\"%s\"", lit->strlit);
 }
 
+// The offset of the first byte that is not well-formed UTF-8 (overlong forms, surrogates and
+// code points past U+10FFFF included), or len when all of it is
+static uint32_t slitUtf8Bad(const unsigned char *s, uint32_t len) {
+    uint32_t i = 0;
+    while (i < len) {
+        unsigned char c = s[i];
+        uint32_t n, min, cp;
+        if (c < 0x80) { i++; continue; }
+        else if (c >= 0xC2 && c <= 0xDF) { n = 1; min = 0x80; cp = c & 0x1F; }
+        else if (c >= 0xE0 && c <= 0xEF) { n = 2; min = 0x800; cp = c & 0x0F; }
+        else if (c >= 0xF0 && c <= 0xF4) { n = 3; min = 0x10000; cp = c & 0x07; }
+        else return i;
+        if (len - i <= n)
+            return i;
+        for (uint32_t k = 1; k <= n; k++) {
+            if ((s[i + k] & 0xC0) != 0x80)
+                return i;
+            cp = (cp << 6) | (s[i + k] & 0x3F);
+        }
+        if (cp < min || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF))
+            return i;
+        i += n + 1;
+    }
+    return len;
+}
+
 // Type check string literal node. A literal is a borrow of its text that lasts
 // for the whole program, '&imm str' (global scope, the default of newRefNodeFull).
 // One already taken as the bytes it holds, an array (slitAsArray), stays so.
-void slitTypeCheck(TypeCheckState *pstate, SLitNode *node) {
+void slitTypeCheck(TypeCheckState *pstate, SLitNode *node, INode *expectType) {
     if (node->vtype != unknownType && node->vtype != NULL && itypeGetTypeDcl(node->vtype)->tag == ArrayTag)
         return;
+    if (node->embedded) {
+        // A file's bytes ('#embed'). Wanted as a borrow of a u8 array or slice they are just bytes; in any
+        // other place (wanted as '&str', or nothing said) they are text and must be UTF-8, whatever the
+        // value is later converted to. Checked once
+        INode *want = expectType && expectType != unknownType ? itypeGetTypeDcl(expectType) : NULL;
+        int bytes = want && (want->tag == ArrayRefTag
+            || (want->tag == RefTag && itypeGetTypeDcl(((RefNode*)want)->vtexp)->tag == ArrayTag));
+        node->embedded = 0;
+        if (!bytes) {
+            uint32_t at = slitUtf8Bad((const unsigned char*)node->strlit, node->strlen);
+            if (at != node->strlen)
+                errorMsgNode((INode*)node, ErrorEmbedUtf8,
+                    "The embedded file is not valid UTF-8 (the first bad byte is at offset %u). Take it as bytes where '&str' is not wanted: 'let bytes: &Array[u8] = #embed(\"file\")'.", at);
+        }
+    }
     // 'str' is named, as a written '&str' names it, so that a generic given
     // this type as an argument (inferred from a literal) copies a name, not
     // the struct

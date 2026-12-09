@@ -30,6 +30,7 @@ typedef struct {
     IExpNodeHdr;
     char *strlit;
     uint32_t strlen;
+    uint8_t embedded;  // Made by '#embed': raw bytes, UTF-8 checked where taken as text (slitTypeCheck)
 } SLitNode;
 
 NilLitNode *newNilLitNode();
@@ -139,7 +140,7 @@ INode *cloneSLitNode(SLitNode *lit);
 void slitPrint(SLitNode *node);
 
 // Type check string literal node
-void slitTypeCheck(TypeCheckState *pstate, SLitNode *node);
+void slitTypeCheck(TypeCheckState *pstate, SLitNode *node, INode *expectType);
 
 // Take a literal as the array of bytes it holds, which a written borrow of it
 // is a reference to

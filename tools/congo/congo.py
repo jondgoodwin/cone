@@ -2189,11 +2189,41 @@ def cone_sources(folder: Path) -> list[Path]:
 def searched_sources(pkg: Package, kind: str = "searched") -> list[tuple[str, Path]]:
     """What conec may read of a package it finds on its package search path,
     rather than being told its files: its folder's name.cone, which the search
-    tries first, and everything in its src/ and gpu/."""
+    tries first, and everything in its src/ and gpu/. Each file there that is
+    not a .cone file is listed too, after the .cone files: '#embed("path")' reads one at compile time, and the path may
+    not leave the folder of the file that names it, so a folder's content is
+    every file an embed can read."""
     files = [(kind, pkg.root.parent / f"{pkg.name}.cone")]
     for folder in ("src", GPU_FOLDER):
         files += [(kind, p) for p in cone_sources(pkg.root / folder)]
+        files += [(kind, p) for p in data_files(pkg.root / folder)]
     return files
+
+
+def embeddable_files(unit) -> list[Path]:
+    """What '#embed("path")' in a unit's sources may read: the files that are
+    not .cone files under the folder of each source file (a '#embed' path never
+    leaves the folder of the file that names it). A lone file has only the
+    files beside it, since its folder holds other things."""
+    found: dict[str, Path] = {}
+    folders = {file.parent for module, _ in unit.tree.walk() for file in module.files}
+    for folder in folders:
+        if unit.pkg.lone:
+            entries = [p for p in folder.iterdir() if p.is_file() and p.suffix != ".cone"]
+        else:
+            entries = data_files(folder)
+        for p in entries:
+            found[str(p)] = p
+    return [found[k] for k in sorted(found)]
+
+
+def data_files(folder: Path) -> list[Path]:
+    """Every file in a folder, at any depth, that is not a .cone file, in a
+    fixed order: what '#embed' may read, so that a change in one rebuilds."""
+    if not folder.is_dir():
+        return []
+    return sorted((p for p in folder.rglob("*") if p.is_file() and p.suffix != ".cone"),
+                  key=lambda p: str(p))
 
 
 # ---------------------------------------------------------------------------
@@ -2251,7 +2281,8 @@ def compile_unit(conec: Path, unit: Unit, out: Path, mode: str, top: bool,
         files.append(("manifest", unit.pkg.root / MANIFEST))
     files.append(("description", desc))
     files += [("source", file) for module, _ in unit.tree.walk() for file in module.files]
-    imported = {dep.name: dep for dep in [*packages, *(dep for names in unit.lines.values()
+    files += [("data", p) for p in embeddable_files(unit)]
+    imported ={dep.name: dep for dep in [*packages, *(dep for names in unit.lines.values()
                                                        for dep in names.values())]}
     files += [("include", include_for(dep, homes(dep) if homes is not None else includes or out))
               for dep in imported.values()]

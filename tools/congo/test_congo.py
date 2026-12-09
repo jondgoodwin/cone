@@ -3934,6 +3934,40 @@ class BuildCache(unittest.TestCase):
         run = self.congo("run", *args, cwd=app)
         return compiled(run), self.program_output(run)
 
+    def test_a_file_an_embed_reads_is_part_of_the_key(self):
+        # '#embed("data.bin")' reads a file that is no .cone file: a change in it
+        # compiles its package again (and no other), and the program shows it
+        app = self.chain()
+        write(app / "src" / "app.cone", """
+            mod app;
+
+            import stdio;
+
+            let data: &Array[u8] = #embed("data.bin");
+
+            fn main() i32 {
+              stdio.print <- i64.from(data.len());
+              stdio.print <- "\\n";
+              0i32
+            }
+            """)
+        data = app / "src" / "data.bin"
+        data.write_bytes(b"abc")
+        compiled_first, out = self.run_app(app)
+        self.assertIn("app", compiled_first)
+        self.assertEqual(out, "3\n")
+        self.assertEqual(self.run_app(app), ([], "3\n"))
+        # The key names the file, whose content it holds
+        key = (app / "build" / "debug" / "app.key").read_text(encoding="utf-8")
+        self.assertRegex(key, r"(?m)^data ")
+        self.assertIn(str(data), key)
+        # Touched with other bytes: the program alone is compiled again
+        data.write_bytes(b"abcde\0\xff")
+        self.assertEqual(self.run_app(app), (["app"], "7\n"))
+        # Rewritten with the same bytes: nothing is compiled
+        data.write_bytes(b"abcde\0\xff")
+        self.assertEqual(self.run_app(app), ([], "7\n"))
+
     def test_only_what_reads_a_change_is_compiled_again(self):
         app = self.chain()
         out = app / "build" / "debug"
