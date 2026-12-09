@@ -3031,7 +3031,19 @@ followed as one among the result is (`pwRecvShapeLent`, `pwShapeLent`), after `p
 so the call itself is not asked of what it hands out. `siNeedNode` settles the type of each such
 argument as it does where the result carries borrows. A method's argument that is not its
 receiver, and an argument of a call through a function reference or a closure, are not lent as
-`pwLentArg` lends, only by place (above). Tests:
+`pwLentArg` lends, only by place (above).
+
+**A closure's capture slot is no way in** (row 990). In `insideHolds`, only when asked of owned
+storage, a closure struct's capture field is asked about what it refers to (`insideHoldsCapture`),
+not the slot: the compiler alone builds the struct, where the literal is written
+([closure](../nodes/closure.md)), and the body cannot assign the slot. So a callback capturing an
+`i32` by reference beside a structure holding `i32`s is accepted. A state entry is a field like any
+other, and so is a captured variable whose type holds borrows. Where a capture is the only way a
+call could store, and the result carries no borrow, the loan records it (`loanStoreBy`) and a
+refusal of it gains a note at the literal naming the capture (`loanStoreNote`). Tests:
+`closure_construct_reject`, `closure_capture_store_note`.
+
+Tests:
 `collection_flow_reshape_stored`, `collection_reshape_stored_success`.
 
 **A result viewing through a reference variable lent to the call** (`pwViewLoans`, `loanMakeView`;

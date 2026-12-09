@@ -6622,7 +6622,15 @@ static PathSet *pwReachShared(FnCallNode *call, uint32_t argi, INode *parmtype, 
 // into what that storage owns (itypeMayHoldBorrowOwned), or a writable borrow of
 // an arena. What the call does store, by its signature, is for pwCallStores to
 // say
+// The closure capture that is the only way the last flowCallMayStore found to
+// store, for the note at its literal (loanStoreByClosure); else NULL
+static ClosureInfo *flowStoreClo = NULL;
+static ClosureCap *flowStoreCap = NULL;
+
 int flowCallMayStore(FnCallNode *call, FnSigNode *sig, uint32_t i) {
+    flowStoreClo = NULL;
+    flowStoreCap = NULL;
+    int holds = 0;
     if (call->args == NULL || i >= call->args->used)
         return 0;
     INode *lent = iexpGetTypeDcl(nodesGet(call->args, i));
@@ -6639,16 +6647,31 @@ int flowCallMayStore(FnCallNode *call, FnSigNode *sig, uint32_t i) {
         INode *argtype = iexpGetTypeDcl(arg);
         int isref = pwIsBorrowed(argtype);
         INode *storedin = isref ? ((RefNode *)argtype)->vtexp : argtype;
+        int byclosure = 0;
+        ClosureInfo *clo = NULL;
+        ClosureCap *cap = NULL;
         if (isref && argtype->tag == RefTag && (permGetFlags(((RefNode *)argtype)->perm) & MayWrite)
                 && pwIsNoLoanMut(storedin))
+            holds = 1;
+        else {
+            INode *parmtype = sig && at < sig->parms->used ? ((IExpNode *)nodesGet(sig->parms, at))->vtype : NULL;
+            int depth = pwStoreDepth(arg, parmtype);
+            if (!((depth > 1 || (depth == 1 && (!isref || itypeCarriesEndingBorrow(storedin))))
+                    && itypeMayHoldBorrowOwned(storedin, from, readonly, &clo, &cap)))
+                continue;
+            holds = 1;
+            byclosure = clo != NULL;
+        }
+        // A way in that is no closure's: no advice about a closure is given
+        if (!byclosure) {
+            flowStoreClo = NULL;
+            flowStoreCap = NULL;
             return 1;
-        INode *parmtype = sig && at < sig->parms->used ? ((IExpNode *)nodesGet(sig->parms, at))->vtype : NULL;
-        int depth = pwStoreDepth(arg, parmtype);
-        if ((depth > 1 || (depth == 1 && (!isref || itypeCarriesEndingBorrow(storedin))))
-                && itypeMayHoldBorrowOwned(storedin, from, readonly))
-            return 1;
+        }
+        flowStoreClo = clo;
+        flowStoreCap = cap;
     }
-    return 0;
+    return holds;
 }
 
 // A method's receiver was lent to what the call handed out, returned or stored:
@@ -7021,6 +7044,12 @@ static PathSet *pwCall(FnCallNode *call) {
         // result, or stored through another argument?
         int maystore = pathLoans && flowCallMayStore(call, sig, argi);
         int handsout = carries || maystore;
+        // The note is given only where storing is the one way out: a result that
+        // carries borrows could hold it with no closure in sight
+        ClosureInfo *storeclo = maystore && !carries ? flowStoreClo : NULL;
+        ClosureCap *storecap = flowStoreCap;
+        Name *storefn = meth ? meth->namesym
+            : isNameUseNode(call->objfn) ? ((NameUseNode *)call->objfn)->namesym : NULL;
         if (maystore) {
             storingv[argi] = 1;
             anystoring = 1;
@@ -7032,6 +7061,8 @@ static PathSet *pwCall(FnCallNode *call) {
                 if (tiedfn)
                     loanTiedBy(recvloan, tiedfn);
             }
+            if (storeclo && recvloan)
+                loanStoreBy(recvloan, storeclo, storecap, storefn);
             twophase = recvloan && pwTwoPhase(recvaccess);
             flight[argi] = loanFlightPushOf(carried, twophase ? recvloan : 0, *argsp);
             recvholds = carried;
@@ -7063,6 +7094,12 @@ static PathSet *pwCall(FnCallNode *call) {
                 pwArenaValue = *argsp;
             carried = pwValue(argsp, 1);
             pwArenaValue = savedvalue;
+        }
+        if (storeclo && lentloan[argi])
+            loanStoreBy(lentloan[argi], storeclo, storecap, storefn);
+        else if (storeclo) {
+            for (uint32_t n = 0; carried && n < carried->cnt; ++n)
+                loanStoreBy(loanOf(carried->ids[n]), storeclo, storecap, storefn);
         }
         flight[argi] = loanFlightPushOf(carried, 0, *argsp);
         if (carries && pathLoans && !sig) {
