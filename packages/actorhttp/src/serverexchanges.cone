@@ -432,21 +432,19 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
   // A request body over maxBody: answered 413, the rest of the body not wanted
   // (once the response has begun there is no 413 to give: a second head would corrupt it. The stream ends,
   // h2 with RST_STREAM, HTTP/1.1 by aborting the connection, and the handler's reads get their error. A response
-  // whose body is being walked is reset with INTERNAL_ERROR: HTTP/3's stopBody stops only the reading)
+  // whose record is still here is not whole (walked, or queued whole but unsent), so it is reset with INTERNAL_ERROR:
+  // HTTP/3's stopBody stops only the reading)
   fn tooLarge(self: &mut, sc: &mut C, host: ExchangeHost, stream: u32) {
     var begun = false;
-    var walking = false;
     match streams.get(&stream) {
       case let Some(r) {
         begun = r.state >= stStreaming;
-        walking = r.walking;
       }
       else {}
     }
     if begun {
       if !sc.isHttp2() {sc.abort();}
-      else if walking {sc.reset(stream, true);}
-      else {sc.stopBody(stream);}
+      else {sc.reset(stream, true);}   // a record still here is not a whole response: reset, never stopBody
       self.dropStream(sc, host, stream);
       return;
     }
