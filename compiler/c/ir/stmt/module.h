@@ -40,6 +40,7 @@ typedef struct ModuleNode {
     Nodes *setups;           // The assignments that set its 'let' globals given a value that is not a constant (modAddSetup): in the order type check met them, then in the order they run once modLifecycle has ordered them; NULL where none
     struct FnDclNode *initfn; // The module's own 'init', once modLifecycle has checked it; else NULL
     struct FnDclNode *finalfn; // The module's own 'final', once modLifecycle has checked it; else NULL. No global is finalized
+    struct FnDclNode *mainretfn; // The actors package's 'mainReturned', once modLifecycle has found it, which the program's stitched final calls first; NULL for every other module
     GenericInfo *genericinfo; // 'mod stack[T]': a generic module, its type parameters and its instances; else NULL
     struct ModuleNode *generic; // An instance of a generic module: the generic it was cloned from; else NULL
     Nodes *instdeps;         // An instance: the modules it follows in the init order besides its generic (pgmInstanceOrder); else NULL

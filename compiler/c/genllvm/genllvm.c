@@ -2285,6 +2285,18 @@ static void genlStitch(GenState *gen, int which) {
     Nodes *order = gen->pgm->initorder;
     uint32_t count = order->used;
     uint32_t pos;
+    // The final's first act, once it has won the flag: 'main' has returned, which
+    // the actors package is told before any module's final runs (modMainReturnedFind)
+    if (which == 1) {
+        for (pos = 0; pos < count; ++pos) {
+            FnDclNode *markfn = ((ModuleNode*)nodesGet(order, pos))->mainretfn;
+            if (markfn == NULL)
+                continue;
+            if (markfn->llvmvar == NULL)
+                genlGloFnName(gen, markfn);
+            LLVMBuildCall2(builder, genlType(gen, markfn->vtype), markfn->llvmvar, NULL, 0, "");
+        }
+    }
     for (pos = 0; pos < count; ++pos) {
         ModuleNode *mod = (ModuleNode*)nodesGet(order, which == 0 ? pos : count - 1 - pos);
         FnDclNode *lifefn = which == 0 ? mod->initfn : mod->finalfn;

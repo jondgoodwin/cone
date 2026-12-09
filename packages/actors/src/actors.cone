@@ -2968,6 +2968,14 @@ pub struct Reply is Sendable {
   // it is told so. An operation's, sent or never sent, is spent here: it is no
   // longer outstanding (waitUntilIdle)
   fn final(self: &uni) {
+    // an operation's reply that still owes an answer (spend clears both) dies unanswered: once the
+    // program is ending, that is an await abandoned (abandonedAwait). The operation under an
+    // orCancelledOp is marked (replyUnder) and left out: the await's own envelope is the one counted
+    if (meta & replyOp) != 0u64 {
+      if (to as usize != 0usize || cell as usize != 0usize) && !(to as usize == 0usize && id == replyUnder) {
+        abandonedAwait();
+      }
+    }
     letGoReply(to, id, cell);
     if (meta & replyOp) != 0u64 {
       opSpent();
@@ -2994,6 +3002,11 @@ const replyHasId = 1u64;
 const replyBoxed = 2u64;
 const replyOp = 4u64;
 const replySpent = 8u64;
+
+// The 'id' of a future's reply (which no actor's id word is, 'id' being unread there) that an orCancelledOp
+// started its operation under: the reply and the await's envelope are both counted as operations, and only the
+// envelope is an await the program wrote, so the program's end counts one (abandonedAwait)
+const replyUnder = 1u64;
 
 // A reply's meta, from the value's size and its flags
 fn metaOf(size: usize, flags: u64) u64 {
@@ -6234,7 +6247,7 @@ pub struct Stats {
   pub monitorFinds: u64 = 0u64; // the monitor's finds: times it found a worker holding one turn for a whole tick with actors waiting in its queue, and moved the queue to the inject queue (THE MONITOR)
   pub monitorMoved: u64 = 0u64; // the actors those moves took off the queues
   pub refused: u64 = 0u64;      // sends from threads other than the workers refused because the stop had begun (THE STOP'S GATE); their messages were dropped by the senders
-  pub awaitsPending: u64 = 0u64;  // awaited operations (I/O, timers, FutureSet, orCancelled) started and not yet answered, read now; an actor awaiting another actor's behaviour is not counted
+  pub awaitsPending: u64 = 0u64;  // awaited operations (I/O, timers, FutureSet, orCancelled) started and not yet answered, read now; once the program is ending, an abandoned await stays counted (mainReturned); an actor awaiting another actor's behaviour is not counted
 }
 
 // What configure set, read when the workers start: atomics, since 'configure'
@@ -6300,6 +6313,8 @@ fn @initpure init() {
   opsStarted = Atomic[u64].of(0u64);
   opsEnded = Atomic[u64].of(0u64);
   opsDoubled = Atomic[u64].of(0u64);
+  endState = Atomic[u32].of(endRunning);
+  endAbandoned = Atomic[u64].of(0u64);
   shutPhase = Atomic[u32].of(0u32);
   shutLock = sync.Mutex.make();
   shutWaits = Atomic[usize].of(0usize);
@@ -6550,15 +6565,50 @@ pub fn waitQuiet() {
     die("actors: waitQuiet called on one of the runtime's own workers, which would wait for itself");
   }
   (*s).done.add(1u32);
+  var quiet = false;
   while true {
     let q = (*s).quiet.load();
     if waitOver(s, false) {
+      quiet = !gateShut();
       break;
     }
     sync.futexWait(&(*s).quiet, q);
   }
+  // the first quiet after main's return is where the program's end begins (mainReturned)
+  if quiet && endState.loadOrdered(MemOrder.SeqCst) == endMarked {
+    endState.storeOrdered(endEnding, MemOrder.SeqCst);
+  }
   (*s).done.sub(1u32);
   gateLeave();
+}
+
+// Where the program is in its end, and what has been abandoned in it. The compiler's stitched final
+// calls mainReturned as its first act (cone.finalAll, once its flag is won), so 'endMarked' says
+// 'main' has returned. That is too early to count from: a program whose 'main' returns at once does
+// all its work inside the final, and its replies dropped in ordinary running are not abandoned
+// awaits. So the count starts at the first waitQuiet that succeeds after the mark ('endEnding'): the
+// actors still running then are the program's own, and what dies unanswered is what the program
+// was waiting on. A module's final that abandons work waits for quiet first (aio's does, and
+// actorhttp's before it). Not in the Sched, which the stop frees
+let endState: Atomic[u32];
+let endAbandoned: Atomic[u64];
+const endRunning = 0u32;
+const endMarked = 1u32;
+const endEnding = 2u32;
+
+// 'main' has returned: the program's final has begun. Only the compiler calls this (cone.finalAll, once
+// before any module's final), as startAwait and the other seams are called; nothing a program or a
+// package writes has a use for it
+pub fn mainReturned() {
+  endState.storeOrdered(endMarked, MemOrder.SeqCst);
+}
+
+// An awaited operation's reply died unanswered: once the program is ending, an abandoned await stays
+// counted in Stats.awaitsPending
+fn abandonedAwait() {
+  if endState.loadOrdered(MemOrder.SeqCst) == endEnding {
+    endAbandoned.addOrdered(1u64, MemOrder.SeqCst);
+  }
 }
 
 // Awaited operations: how many have been started (by startAwait), and how
@@ -6579,7 +6629,8 @@ fn awaitsPendingNow() u64 {
   let spent = opsEnded.loadOrdered(MemOrder.SeqCst);
   let started = opsStarted.loadOrdered(MemOrder.SeqCst);
   let less = spent + opsDoubled.loadOrdered(MemOrder.SeqCst);
-  if started > less {started - less} else {0u64}
+  let pending = if started > less {started - less} else {0u64};
+  pending + endAbandoned.loadOrdered(MemOrder.SeqCst)
 }
 
 // An awaited operation's reply is spent, by its answer (after the answer's

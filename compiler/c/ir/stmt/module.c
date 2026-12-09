@@ -35,6 +35,7 @@ ModuleNode *newModuleNode() {
     mod->setups = NULL;
     mod->initfn = NULL;
     mod->finalfn = NULL;
+    mod->mainretfn = NULL;
     mod->genericinfo = NULL;
     mod->generic = NULL;
     mod->instdeps = NULL;
@@ -2038,6 +2039,28 @@ static void modThreadLocalCheck(ModuleNode *mod) {
     }
 }
 
+// The actors package's 'mainReturned', which the program's stitched final calls
+// before every module's final (genlStitch) to tell the runtime that 'main' has
+// returned [row 926]. Found by its own lookup, so a program that has the package
+// is told whether or not any module of it declares an actor or awaits (the seams
+// of actorRuntimeNames are bound only there). The package is the module named
+// 'actors'; one with no function of this name and shape is left alone. Like a
+// lifecycle function it is called in Cone's convention, as its own symbol
+static void modMainReturnedFind(ModuleNode *mod) {
+    if (mod->namesym == NULL || strcmp(&mod->namesym->namestr, "actors") != 0)
+        return;
+    INode *dcl = namespaceFind(&mod->namespace, nametblFind("mainReturned", 12));
+    if (dcl == NULL || dcl->tag != FnDclTag || ((FnDclNode*)dcl)->dclinfo.owner != (INode*)mod)
+        return;
+    FnDclNode *fn = (FnDclNode*)dcl;
+    FnSigNode *sig = (FnSigNode*)fn->vtype;
+    if (fn->genericinfo || fn->overloadsym || (fn->flags & FlagInline) || sig->parms->used != 0
+        || itypeGetTypeDcl(sig->rettype)->tag != VoidTag)
+        return;
+    modLifecycleCone(fn);
+    mod->mainretfn = fn;
+}
+
 // A module's lifecycle [Jon 23 Sep]: each module declares only its own portion
 // -- an 'init' for its own globals, a 'final' for its own state -- and the
 // program stitches every module's together (genlStitch). Here: find and check
@@ -2052,6 +2075,7 @@ static void modThreadLocalCheck(ModuleNode *mod) {
 static void modLifecycle(ModuleNode *mod) {
     mod->initfn = modLifecycleFn(mod, initName);
     mod->finalfn = modLifecycleFn(mod, finalName);
+    modMainReturnedFind(mod);
     if (mod->setups)
         mod->initfn = modSetupBuild(mod, mod->initfn);
 
