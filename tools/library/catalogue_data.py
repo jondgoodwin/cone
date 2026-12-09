@@ -81,7 +81,8 @@ DOMAINS = [
    ("effectsfx", "Effects at the standard of the best shooters, defined as data and drawn by the GPU."),
    ("msdftext", "Text for the world, sharp at every size and angle, from TrueType fonts as an MSDF atlas, laid out on the CPU."),
    ("msdftextgpu", "msdftext's text drawn on the GPU: overlay and world text from the atlas, with outline and shadow."),
-   ("vector2d", "2-D vector graphics drawn on the GPU, anti-aliased, with text."),
+   ("vector2d", "2-D vector graphics: paths, strokes, fills and a recording canvas, tessellated on the CPU."),
+   ("vector2dgpu", "vector2d's canvas drawn on the GPU, anti-aliased, with text."),
    ("diagramlayout", "Diagrams from data, laid out and routed, drawn in 2-D by vector2d and in 3-D by render."),
   ]),
   ("XR", [
