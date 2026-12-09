@@ -4,7 +4,8 @@
 // its edge (for a profile above 1), so it has no boundary and needs no join: no
 // mesh is cut or welded, and no vertex is added. Mounds that meet combine by a
 // soft maximum, so the crease between two of them comes from the formula (the
-// 6 Dec 2026 shape-vocabulary study: a push-up's cleavage appears unset).
+// 6 Dec 2026 shape-vocabulary study: a push-up's cleavage appears unset). With
+// 'layered' the heights are instead simply added, as clay laid on clay.
 //
 // A mound is placed by 'centre', a point near the host; 'up', a reference
 // direction; and 'mirror'. Its frame: the origin o is the host vertex nearest
@@ -27,11 +28,19 @@
 // A height below 0 is a hollow.
 //
 // Several mounds: the first one's height, then each next one folded in, in list
-// order, by smax(a, b) = (a + b + sqrt((a - b)^2 + k^2)) / 2 - k / 2, k the
-// 'softness' (a length; 0 is the plain maximum; 0 and 0 give 0). With k above 0
-// a mound lowers one it does not reach by a little (under k / 2), and since the
-// maximum is taken with 0 where a mound is absent, a hollow shows only where it
-// is the only mound.
+// order, by smax(a, b) = max(a, b) + g hh^2 k / 4, k the 'softness' (a length,
+// the width of the crease; 0 is the plain maximum), with
+//   hh = max(k - |a - b|, 0) / k          (1 where a = b, 0 once they differ by k)
+//   g = smoothstep(clamp(min(a, b) / k, 0, 1)),  smoothstep(x) = x^2 (3 - 2x)
+// so the combined height is exactly the larger mound's except within k of the
+// crease, never below it, at most k / 4 above it, and never lifted where every
+// mound is 0 (g is 0 where the smaller height is 0 or below, so a hollow shows
+// only where it is the only mound). The ungated form (max + hh^2 k / 4) lifts
+// the whole host by k / 4 where both are 0, and the first form here,
+// (a + b + sqrt((a - b)^2 + k^2)) / 2 - k / 2, sat k / 2 below the maximum
+// wherever the two differ by much more than k.
+// With 'layered' (softness ignored) the combined height is a + b, folded in the
+// same order: overlapping mounds flow into each other and no crease forms.
 //
 // The normals are the host's vertex normals by AREA weights: each face's Newell
 // normal (twice its area vector; for a quad, the cross product of its
@@ -69,10 +78,10 @@ pub struct Mound {
 pub alias Mounds = List[Mound];
 
 // Each host vertex's combined height, 0 outside 'region'; nothing is moved
-pub fn moundHeights(host: &PolyMesh, region: &Array[u32], mounds: &Mounds, softness: f32,
+pub fn moundHeights(host: &PolyMesh, region: &Array[u32], mounds: &Mounds, softness: f32, layered: bool,
     problems: &mut List[String]) List[f32] {
   let normals = areaNormals(host);
-  let hs = moundField(host, &normals, region, mounds, softness, problems);
+  let hs = moundField(host, &normals, region, mounds, softness, layered, problems);
   var out = List[f32].withCapacity(hs.len());
   var i = 0usize;
   while i < hs.len() {
@@ -83,12 +92,12 @@ pub fn moundHeights(host: &PolyMesh, region: &Array[u32], mounds: &Mounds, softn
 }
 
 // The host with the mounds laid on it
-pub fn layMounds(host: &PolyMesh, region: &Array[u32], mounds: &Mounds, softness: f32, dropDir: Vec3,
-    dropShare: f32, problems: &mut List[String]) PolyMesh {
+pub fn layMounds(host: &PolyMesh, region: &Array[u32], mounds: &Mounds, softness: f32, layered: bool,
+    dropDir: Vec3, dropShare: f32, problems: &mut List[String]) PolyMesh {
   var out = host.clone();
   if mounds.len() == 0usize || region.len == 0usize { return out; }
   let normals = areaNormals(host);
-  let hs = moundField(host, &normals, region, mounds, softness, problems);
+  let hs = moundField(host, &normals, region, mounds, softness, layered, problems);
   let down = unitD(DVec3.from(dropDir), 0f64);
   let share = f64.from(dropShare);
   var v = 0usize;
@@ -115,7 +124,7 @@ struct MoundFrame {
 
 // The combined height of every host vertex, all 0 after a refusal
 fn moundField(host: &PolyMesh, normals: &List[DVec3], region: &Array[u32], mounds: &Mounds, softness: f32,
-    problems: &mut List[String]) List[f64] {
+    layered: bool, problems: &mut List[String]) List[f64] {
   let nv = host.positions.len();
   var hs = List[f64].withCapacity(nv);
   var inside = List[bool].withCapacity(nv);
@@ -178,13 +187,8 @@ fn moundField(host: &PolyMesh, normals: &List[DVec3], region: &Array[u32], mound
         let rel = p - fr.o;
         let one = moundHeight(&mounds[m], rel.dot(fr.e1), rel.dot(fr.e2));
         if m == 0usize { h = one; }
-        else if k == 0f64 {
-          // exactly the maximum, which the formula below is only to rounding
-          if one > h { h = one; }
-        } else {
-          let gap = h - one;
-          h = 0.5f64 * (h + one + (gap * gap + k * k).sqrt()) - 0.5f64 * k;
-        }
+        else if layered { h = h + one; }
+        else { h = softMax(h, one, k); }
         m = m + 1usize;
       }
       hs.set(v, h);
@@ -192,6 +196,25 @@ fn moundField(host: &PolyMesh, normals: &List[DVec3], region: &Array[u32], mound
     v = v + 1usize;
   }
   hs
+}
+
+// The larger of a and b, rounded within k of where they cross (k above 0 gives
+// the gated form in the header; 0 is the plain maximum)
+fn softMax(a: f64, b: f64, k: f64) f64 {
+  var hi = a;
+  var lo = b;
+  if b > a {
+    hi = b;
+    lo = a;
+  }
+  if !(k > 0f64) { return hi; }
+  var hh = (k - (hi - lo)) / k;
+  if hh < 0f64 { hh = 0f64; }
+  var g = lo / k;
+  if g < 0f64 { g = 0f64; }
+  if g > 1f64 { g = 1f64; }
+  g = g * g * (3f64 - 2f64 * g);
+  hi + g * hh * hh * k * 0.25f64
 }
 
 // One mound's height at (x, y) of its frame

@@ -13,8 +13,10 @@
 // h = 0.02 (0.75)^2 = 0.01125; at (-0.03, 0) the radius is 0.06, the same; at
 // (0, 0.05) the radius is 0.1, the same. Power 2.5: 0.02 (0.75)^2.5 =
 // 0.02 x 0.4871393 = 0.0097428. A tip of 0.004 adds to 0.024 at the origin.
-// Two mounds, one 0.01125 and one 0 at a place, softness 0.004:
-// (0.01125 + sqrt(0.01125^2 + 0.004^2)) / 2 - 0.002 = 0.0095950.
+// Two mounds, softness 0.004: where one is 0.01125 and the other 0 (they differ by
+// more than k) the result is exactly 0.01125; where both are 0.01125 (a mound
+// twice over), hh = 1 and g = 1 (the smaller is above k), so 0.01125 + k / 4 =
+// 0.01225. 'layered' adds: 0.01125 + 0 and 0.01125 + 0.01125 = 0.0225.
 
 mod mounds;
 
@@ -60,17 +62,49 @@ fn stage(host: &PolyMesh, region: &List[u32], p: &Array[f32], sag: f32, expected
   var pair = Mounds();
   pair.push(numbers(p, 0.103804, false));
   pair.push(numbers(p, -0.103804, true));
-  let out = layMounds(host, region.view(), &pair, 0.004, Vec3(0., -1., 0.), 0.45 * sag, &mut problems);
+  let out = layMounds(host, region.view(), &pair, 0.004, false, Vec3(0., -1., 0.), 0.45 * sag, &mut problems);
   let want = data(expected, &mut problems);
   expectBool(problems.len() == 0usize && want.vertexCount() == out.vertexCount(), true, label);
   var worst: f32 = 0.;
+  var total = 0f64;
   var v = 0usize;
   while v < out.vertexCount() && v < want.vertexCount() {
     let d = (*out.positions[v] - *want.positions[v]).length();
     if !(d <= worst) { worst = d; }
+    total = total + f64.from(d);
     v = v + 1usize;
   }
-  expectBool(worst < 0.0005, true, label);
+  expectFloat(f64.from(worst), 0., 0.0005, label);
+  expectFloat(total / f64.from(out.vertexCount()), 0., 0.0001, label);
+
+  // never below the larger mound's own height (to f32 rounding), and a region vertex where
+  // neither mound is present is the host's, bit for bit
+  var left = Mounds();
+  left.push(*pair[0usize]);
+  var right = Mounds();
+  right.push(*pair[1usize]);
+  let both = moundHeights(host, region.view(), &pair, 0.004, false, &mut problems);
+  let a = moundHeights(host, region.view(), &left, 0.004, false, &mut problems);
+  let b = moundHeights(host, region.view(), &right, 0.004, false, &mut problems);
+  var below = 0u32;
+  var bare = 0u32;
+  var moved = 0u32;
+  var r = 0usize;
+  while r < region.len() {
+    let i = usize.from(*region[r]);
+    let larger = if *a[i] > *b[i] { *a[i] } else { *b[i] };
+    if *both[i] < larger - 0.00000001 { below = below + 1u32; }
+    if *a[i] == 0. && *b[i] == 0. {
+      bare = bare + 1u32;
+      let p = *out.positions[i];
+      let q = *host.positions[i];
+      if !(p.x == q.x && p.y == q.y && p.z == q.z) { moved = moved + 1u32; }
+    }
+    r = r + 1usize;
+  }
+  expectUInt(u64.from(below), 0u64, label);
+  expectBool(bare > 100u32, true, label);
+  expectUInt(u64.from(moved), 0u64, label);
 }
 
 fn python() {
@@ -78,22 +112,22 @@ fn python() {
   let host = data("host", &mut problems);
   let region = chestRegion(&host);
   expectBool(problems.len() == 0usize, true, "the host reads");
-  expectBool(region.len() == 2058usize, true, "the region's vertices");
+  expectUInt(u64.from(region.len()), 2058u64, "the region's vertices");
 
   let fitted: Array[f32, 16] = [0.02643639, 0.0749207013, -0.00125338022, 0.04, -0.00999790805, -0.00404179142,
     3.39204458, -1.40540333, 3.0, -1.30496783, -0.742988182, -0.00710940024, 0.00104164618, 0.00744910376,
     0.0162482957, 8.0];
   stage(&host, &region, &fitted, 0., "expected-asFitted", "asFitted within 0.5 mm");
-  let cc400: Array[f32, 16] = [0.0550906121, 0.0956959703, -0.00160093851, 0.0510918711, -0.0127702957,
-    -0.00516256715, 3.39204458, -1.40540333, 3.0, -1.30496783, -0.742988182, -0.00908081401, 0.00133049131,
+  let cc400: Array[f32, 16] = [0.0524725102, 0.0941553634, -0.00157516505, 0.0502693444, -0.0125647071,
+    -0.00507945513, 3.39204458, -1.40540333, 3.0, -1.30496783, -0.742988182, -0.00893462223, 0.00130907177,
     0.00744910376, 0.0162482957, 8.0];
   stage(&host, &region, &cc400, 0., "expected-cc400", "cc400 within 0.5 mm");
-  let sag2: Array[f32, 16] = [0.0616655414, 0.0993608505, -0.00166224985, 0.0530485427, -0.0132593613,
-    -0.00536027862, 4.19204458, -1.40540333, 3.8, -1.30496783, -0.742988182, -0.00942858305, -0.0198379718,
+  let sag2: Array[f32, 16] = [0.0587146441, 0.0977499615, -0.0016353006, 0.0521884925, -0.0130443937,
+    -0.00527337503, 4.19204458, -1.40540333, 3.8, -1.30496783, -0.742988182, -0.00927572203, -0.0195163484,
     0.00744910376, 0.0162482957, 8.0];
   stage(&host, &region, &sag2, 2., "expected-sag2", "sag2 within 0.5 mm");
-  let pushUp: Array[f32, 16] = [0.0942283775, 0.0872091749, -0.0202655915, 0.0564363964, -0.0141061475,
-    -0.00570260356, 2.97204458, -2.20540333, 2.58, -1.30496783, -0.742988182, 0.00131788708, 0.0264016183,
+  let pushUp: Array[f32, 16] = [0.0915652402, 0.0863797255, -0.0200728448, 0.0558996279, -0.0139719835,
+    -0.00564836591, 2.97204458, -2.20540333, 2.58, -1.30496783, -0.742988182, 0.00130535261, 0.0261505117,
     0.00744910376, 0.0162482957, 8.0];
   stage(&host, &region, &pushUp, 0., "expected-worn3pushUp", "push-up within 0.5 mm");
 }
@@ -177,27 +211,49 @@ fn byHand() {
   let m = grid();
   let region = all(&m);
   var problems = List[String]();
-  let hs = moundHeights(&m, region.view(), &one(plain(0., false, 2., 0.)), 0.004, &mut problems);
+  let hs = moundHeights(&m, region.view(), &one(plain(0., false, 2., 0.)), 0.004, false, &mut problems);
   height(&hs, 7i32, 0i32, 0.01125, "half way out along +x");
   height(&hs, -3i32, 0i32, 0.01125, "half way out along -x");
   height(&hs, 0i32, 5i32, 0.01125, "half way up");
   height(&hs, 0i32, 0i32, 0.02, "at the centre");
   height(&hs, 15i32, 0i32, 0., "past the edge");
-  let mirrored = moundHeights(&m, region.view(), &one(plain(0., true, 2., 0.)), 0.004, &mut problems);
+  let mirrored = moundHeights(&m, region.view(), &one(plain(0., true, 2., 0.)), 0.004, false, &mut problems);
   height(&mirrored, -7i32, 0i32, 0.01125, "mirrored: x runs the other way");
   height(&mirrored, 0i32, 5i32, 0.01125, "mirrored: y still runs up");
-  let frac = moundHeights(&m, region.view(), &one(plain(0., false, 2.5, 0.)), 0.004, &mut problems);
+  let frac = moundHeights(&m, region.view(), &one(plain(0., false, 2.5, 0.)), 0.004, false, &mut problems);
   height(&frac, 7i32, 0i32, 0.0097428, "a power of 2.5");
-  let tipped = moundHeights(&m, region.view(), &one(plain(0., false, 2., 0.004)), 0.004, &mut problems);
+  let tipped = moundHeights(&m, region.view(), &one(plain(0., false, 2., 0.004)), 0.004, false, &mut problems);
   height(&tipped, 0i32, 0i32, 0.024, "the tip adds");
 
   // two mounds, the second far off to the side
   var two = one(plain(0., false, 2., 0.));
   two.push(plain(0.15, false, 2., 0.));
-  let soft = moundHeights(&m, region.view(), &two, 0.004, &mut problems);
-  height(&soft, 0i32, 5i32, 0.0095950, "the soft maximum with 0");
-  let hard = moundHeights(&m, region.view(), &two, 0., &mut problems);
-  let far = moundHeights(&m, region.view(), &one(plain(0.15, false, 2., 0.)), 0., &mut problems);
+  let soft = moundHeights(&m, region.view(), &two, 0.004, false, &mut problems);
+  height(&soft, 0i32, 5i32, 0.01125, "the soft maximum with 0 is the maximum");
+  height(&soft, 0i32, 19i32, 0., "and 0 where both are 0");
+  var twice = one(plain(0., false, 2., 0.));
+  twice.push(plain(0., false, 2., 0.));
+  let crease = moundHeights(&m, region.view(), &twice, 0.004, false, &mut problems);
+  height(&crease, 0i32, 5i32, 0.01225, "the crease of a mound with itself: the maximum and k / 4");
+  height(&crease, 15i32, 0i32, 0., "no lift where both are 0");
+  let added = moundHeights(&m, region.view(), &twice, 0.004, true, &mut problems);
+  height(&added, 0i32, 5i32, 0.0225, "layered: the heights add");
+  height(&added, 15i32, 0i32, 0., "layered: 0 and 0 add to 0");
+  let layered = moundHeights(&m, region.view(), &two, 0.004, true, &mut problems);
+  var sums = true;
+  let farOnly = moundHeights(&m, region.view(), &one(plain(0.15, false, 2., 0.)), 0.004, false, &mut problems);
+  let nearOnly = moundHeights(&m, region.view(), &one(plain(0., false, 2., 0.)), 0.004, false, &mut problems);
+  var both = 0u32;
+  var w = 0usize;
+  while w < m.vertexCount() {
+    // the heights are f32 and the sum is made in f64 first, so a unit in the last place of one
+    if (*layered[w] - (*nearOnly[w] + *farOnly[w])).abs() > 0.000000005 { sums = false; }
+    if *nearOnly[w] > 0. && *farOnly[w] > 0. { both = both + 1u32; }
+    w = w + 1usize;
+  }
+  expectBool(sums && both > 0u32, true, "layered is exactly a + b everywhere, overlapping");
+  let hard = moundHeights(&m, region.view(), &two, 0., false, &mut problems);
+  let far = moundHeights(&m, region.view(), &one(plain(0.15, false, 2., 0.)), 0., false, &mut problems);
   var exact = true;
   var overlap = 0u32;
   var v = 0usize;
@@ -212,12 +268,12 @@ fn byHand() {
   expectBool(exact && overlap > 0u32, true, "softness 0 is exactly the maximum where two overlap");
 
   // moving: along the normal, and down by a share of the height
-  let laid = layMounds(&m, region.view(), &one(plain(0., false, 2., 0.)), 0., Vec3(0., -1., 0.), 0.5, &mut problems);
+  let laid = layMounds(&m, region.view(), &one(plain(0., false, 2., 0.)), 0., false, Vec3(0., -1., 0.), 0.5, &mut problems);
   let moved = *laid.positions[at(7i32, 0i32)];
   expectFloat(f64.from(moved.z), 0.01125, 0.0000002, "out by the height");
   expectFloat(f64.from(moved.y), -0.005625, 0.0000002, "down by the share of it");
-  let across = layMounds(&m, region.view(), &one(plain(0., false, 2., 0.)), 0., Vec3(0., 0., -3.), 0.5, &mut problems);
-  let pure = layMounds(&m, region.view(), &one(plain(0., false, 2., 0.)), 0., Vec3(0., -1., 0.), 0., &mut problems);
+  let across = layMounds(&m, region.view(), &one(plain(0., false, 2., 0.)), 0., false, Vec3(0., 0., -3.), 0.5, &mut problems);
+  let pure = layMounds(&m, region.view(), &one(plain(0., false, 2., 0.)), 0., false, Vec3(0., -1., 0.), 0., &mut problems);
   expectBool(same(&across, &pure), true, "dropDir along the normal: no drop, no NaN");
   expectBool(problems.len() == 0usize, true, "no problems so far");
 }
@@ -227,35 +283,39 @@ fn edges() {
   let region = all(&m);
   let down = Vec3(0., -1., 0.);
   var problems = List[String]();
-  expectBool(same(&layMounds(&m, region.view(), &Mounds(), 0.004, down, 0.5, &mut problems), &m), true,
+  expectBool(same(&layMounds(&m, region.view(), &Mounds(), 0.004, false, down, 0.5, &mut problems), &m), true,
     "no mounds: the host");
+  expectBool(same(&layMounds(&m, region.view(), &Mounds(), 0.004, true, down, 0.5, &mut problems), &m), true,
+    "layered, no mounds: the host");
   let none = List[u32]();
-  expectBool(same(&layMounds(&m, none.view(), &one(plain(0., false, 2., 0.)), 0.004, down, 0.5, &mut problems), &m),
+  expectBool(same(&layMounds(&m, none.view(), &one(plain(0., false, 2., 0.)), 0.004, true, down, 0.5, &mut problems),
+    &m), true, "layered, an empty region: the host");
+  expectBool(same(&layMounds(&m, none.view(), &one(plain(0., false, 2., 0.)), 0.004, false, down, 0.5, &mut problems), &m),
     true, "an empty region: the host");
   var corner = List[u32]();
   corner.push(u32.from(at(20i32, 20i32)));
   corner.push(u32.from(at(-20i32, -20i32)));
-  expectBool(same(&layMounds(&m, corner.view(), &one(plain(0., false, 2., 0.)), 0.004, down, 0.5, &mut problems), &m),
+  expectBool(same(&layMounds(&m, corner.view(), &one(plain(0., false, 2., 0.)), 0.004, false, down, 0.5, &mut problems), &m),
     true, "a footprint that misses the region: the host");
   var single = List[u32]();
   single.push(u32.from(at(7i32, 0i32)));
   single.push(u32.from(at(7i32, 0i32)));
-  let laid = layMounds(&m, single.view(), &one(plain(0., false, 2., 0.)), 0.004, down, 0., &mut problems);
+  let laid = layMounds(&m, single.view(), &one(plain(0., false, 2., 0.)), 0.004, false, down, 0., &mut problems);
   expectFloat(f64.from(laid.positions[at(7i32, 0i32)].z), 0.01125, 0.0000002, "a vertex listed twice moves once");
   expectFloat(f64.from(laid.positions[at(6i32, 0i32)].z), 0., 0., "its neighbour is outside the region");
   expectBool(problems.len() == 0usize, true, "none of those is a problem");
 
   var outside = List[u32]();
   outside.push(100000u32);
-  expectBool(same(&layMounds(&m, outside.view(), &one(plain(0., false, 2., 0.)), 0.004, down, 0.5, &mut problems), &m),
+  expectBool(same(&layMounds(&m, outside.view(), &one(plain(0., false, 2., 0.)), 0.004, false, down, 0.5, &mut problems), &m),
     true, "a region vertex the host lacks: refused");
   expectBool(problems.len() == 1usize, true, "and said");
-  expectBool(same(&layMounds(&m, region.view(), &one(plain(0., false, 2., 0.)), -1., down, 0.5, &mut problems), &m),
+  expectBool(same(&layMounds(&m, region.view(), &one(plain(0., false, 2., 0.)), -1., false, down, 0.5, &mut problems), &m),
     true, "softness below 0: refused");
   expectBool(problems.len() == 2usize, true, "and said");
   var flat = plain(0., false, 2., 0.);
   flat.up = Vec3(0., 0., 1.);
-  expectBool(same(&layMounds(&m, region.view(), &one(flat), 0.004, down, 0.5, &mut problems), &m), true,
+  expectBool(same(&layMounds(&m, region.view(), &one(flat), 0.004, false, down, 0.5, &mut problems), &m), true,
     "up along the normal: refused");
   expectBool(problems.len() == 3usize, true, "and said");
 }
