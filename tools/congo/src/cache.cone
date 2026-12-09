@@ -164,8 +164,50 @@ fn keyOf(inputs: &List[String]) String {
   textHash(text.view())
 }
 
-// Whether the compile a key file records can stand: the key is the same, and
-// each output is there and is the file that compile wrote
+// The key file's lines for the files '#embed' read in a compile, which conec
+// lists in <name>.embeds. The key does not cover them, since only the compile
+// says what they are; cacheFresh reads each again
+fn addEmbedded(listing: &Path, inputs: &uni List[String]) {
+  if !fs.isFile(listing) { return; }
+  var text = String();
+  match fs.readFile(listing) {
+    case var Ok(ok) { text <-> ok; }
+    case let Err(e) { fail(fsMessage(&e)); }
+  }
+  let lines = splitLines(text.view());
+  var i = 0usize;
+  while i < lines.len() {
+    if lines[i].view().len() > 0usize {
+      let file = Path.from(lines[i].view());
+      let hash = contentHash(&file);
+      inputs.push(cat("embed ", hash.view(), " ", lines[i].view()));
+    }
+    i = i + 1usize;
+  }
+}
+
+// Whether each file an 'embed' line of a key file names is as it was
+fn embeddedFresh(lines: &List[String]) bool {
+  var l = 0usize;
+  while l < lines.len() {
+    let line = lines[l].view();
+    if line.startsWith("embed ") {
+      let rest = &line[6usize..];
+      let space = findByte(rest, ' ', 0usize);
+      if space >= rest.len() { return false; }
+      let file = Path.from(&rest[space + 1usize..]);
+      if !fs.isFile(&file) { return false; }
+      let now = contentHash(&file);
+      if !now.equals(&rest[..<space]) { return false; }
+    }
+    l = l + 1usize;
+  }
+  true
+}
+
+// Whether the compile a key file records can stand: the key is the same, each
+// file '#embed' read is as it was, and each output is there and is the file
+// that compile wrote
 fn cacheFresh(keyPath: &Path, key: &str, outputs: &List[Path]) bool {
   if !fs.isFile(keyPath) { return false; }
   var text = String();
@@ -178,6 +220,7 @@ fn cacheFresh(keyPath: &Path, key: &str, outputs: &List[Path]) bool {
   if !lines[0usize].equals(keyFormat) { return false; }
   let wanted = cat("key ", key);
   if !lines[1usize].equals(wanted.view()) { return false; }
+  if !embeddedFresh(&lines) { return false; }
   var i = 0usize;
   while i < outputs.len() {
     let place = native(&outputs[i]);

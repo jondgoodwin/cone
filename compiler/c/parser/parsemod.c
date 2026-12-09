@@ -2254,6 +2254,8 @@ Nodes *parseIncludeCheck(ProgramNode *pgm, BuildDesc *desc, char *text, char *ur
     Nodes *mods = newNodes(4);
     nodesAdd(&mods, (INode*)mod);
     Lexer *file = lexNew(text, url);
+    if (parse.generated)
+        file->flags |= LexIncCheck;
     mod->lexer = file;
     mod->srcp = mod->linep = file->source;
     mod->linenbr = 1;

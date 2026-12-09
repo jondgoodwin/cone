@@ -3934,6 +3934,46 @@ class BuildCache(unittest.TestCase):
         run = self.congo("run", *args, cwd=app)
         return compiled(run), self.program_output(run)
 
+    def test_a_changed_embedded_file_is_compiled_again(self):
+        # leaf reads word.txt in a body of its own and exports it as a const,
+        # which mid reads through leaf's include file; the include file names
+        # the file, so its text does not change when the file does
+        app = self.chain()
+        word = self.root / "pkgs" / "leaf" / "src" / "word.txt"
+        write(word, "a")
+        write(self.root / "pkgs" / "leaf" / "src" / "leaf.cone", """
+            mod leaf;
+
+            pub const word: &str = #embed("word.txt");
+
+            pub fn value() i64 {
+              i64.from(word[0])
+            }
+            """)
+        write(self.root / "pkgs" / "mid" / "src" / "mid.cone", """
+            mod mid;
+
+            import leaf;
+
+            pub fn twice() i64 {
+              leaf.value() * 1000i64 + i64.from(leaf.word[0])
+            }
+            """)
+        out = app / "build" / "debug"
+        self.assertEqual(self.run_app(app), (self.ALL, "97097\n"))
+        for name in ("leaf", "mid"):
+            self.assertRegex((out / f"{name}.key").read_text(encoding="utf-8"),
+                             r"(?m)^embed [0-9a-f]{64} .*word\.txt$", name)
+        # Its time alone changed: nothing is compiled
+        os.utime(word, (1, 1))
+        self.assertEqual(self.run_app(app), ([], "97097\n"))
+        write(word, "b")
+        self.assertEqual(self.run_app(app), (["leaf", "mid"], "98098\n"))
+        word.unlink()
+        gone = self.congo("run", cwd=app, ok=False)
+        self.assertNotEqual(gone.returncode, 0)
+        self.assertIn("cannot read the file", gone.stdout + gone.stderr)
+
     def test_only_what_reads_a_change_is_compiled_again(self):
         app = self.chain()
         out = app / "build" / "debug"

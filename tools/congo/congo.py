@@ -2065,6 +2065,7 @@ def copy_if_changed(source: Path, target: Path) -> bool:
 
 KEY_FORMAT = "congo build key 1"
 KEY_EXT = ".key"
+EMBEDS_EXT = ".embeds"    # conec's list of the files '#embed' read
 # The environment variables conec reads (getenv in compiler/c): each is part
 # of every key
 CONEC_ENV = ("CONE_PACKAGES", "CONE_LLVM_OPTIONS", "CONE_NO_NOALIAS")
@@ -2150,7 +2151,8 @@ def key_of(inputs: list[str]) -> str:
 
 def cache_fresh(key_file: Path, key: str, outputs: list[Path]) -> bool:
     """Whether the compile a key file records can stand: the key is the same,
-    and each output is there and is the file that compile wrote."""
+    each file '#embed' read is as it was, and each output is there and is the
+    file that compile wrote."""
     if not USE_CACHE[0]:
         return False
     try:
@@ -2161,6 +2163,10 @@ def cache_fresh(key_file: Path, key: str, outputs: list[Path]) -> bool:
         return False
     recorded = {}
     for line in lines:
+        if line.startswith("embed "):
+            digest, _, path = line[len("embed "):].partition(" ")
+            if not Path(path).is_file() or content_hash(Path(path)) != digest:
+                return False
         if line.startswith("output "):
             digest, _, path = line[len("output "):].partition(" ")
             recorded[path] = digest
@@ -2176,6 +2182,16 @@ def record_key(key_file: Path, key: str, inputs: list[str], outputs: list[Path])
     partial = key_file.with_name(key_file.name + ".partial")
     partial.write_text("\n".join(lines) + "\n", encoding="utf-8")
     os.replace(partial, key_file)
+
+
+def embedded_lines(listing: Path) -> list[str]:
+    """The key file's lines for the files '#embed' read in a compile, which
+    conec lists in <name>.embeds. The key does not cover them, since only the
+    compile says what they are; cache_fresh reads each again."""
+    if not listing.is_file():
+        return []
+    return [f"embed {content_hash(Path(p))} {p}"
+            for p in listing.read_text(encoding="utf-8").split("\n") if p]
 
 
 def cone_sources(folder: Path) -> list[Path]:
@@ -2274,6 +2290,8 @@ def compile_unit(conec: Path, unit: Unit, out: Path, mode: str, top: bool,
     # by an earlier build never stands in for it
     key_file.unlink(missing_ok=True)
     include.unlink(missing_ok=True)
+    listing = out / f"{unit.pkg.name}{EMBEDS_EXT}"
+    listing.unlink(missing_ok=True)
     if announce:
         say("Compiling", f"{unit.pkg.label()} ({unit.pkg.root})")
     if not run_conec(command, env):
@@ -2286,7 +2304,7 @@ def compile_unit(conec: Path, unit: Unit, out: Path, mode: str, top: bool,
     if output == "library" and not include.is_file():
         raise CongoError(f"conec wrote no include file for {unit.pkg.name} at {include}")
     if prelude is not None:
-        record_key(key_file, key, inputs, outputs)
+        record_key(key_file, key, inputs + embedded_lines(listing), outputs)
         RUN_BUILT[str(key_file)] = key
     return obj
 
@@ -2522,13 +2540,15 @@ def compile_gpu(conec: Path, unit: Unit, units: dict[str, Unit], core: Package, 
     key_file.unlink(missing_ok=True)
     spv.unlink(missing_ok=True)
     written.unlink(missing_ok=True)
+    listing = work / f"{module}{EMBEDS_EXT}"
+    listing.unlink(missing_ok=True)
     say("Compiling", f"{pkg.label()} for the GPU ({shown_root})")
     if not run_conec(command, env):
         raise CongoError(f"could not compile {pkg.name} for the GPU ({source})")
     if not written.is_file():
         raise CongoError(f"conec wrote no SPIR-V module at {written}")
     os.replace(written, spv)
-    record_key(key_file, key, inputs, [spv])
+    record_key(key_file, key, inputs + embedded_lines(listing), [spv])
     return spv
 
 

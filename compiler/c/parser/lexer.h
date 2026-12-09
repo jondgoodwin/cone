@@ -105,6 +105,9 @@ typedef struct Lexer {
 // Lexer flags
 // A generated include file: its line marks are read (lexLineMark)
 #define LexLineMarks 0x0001
+// The text of an include file just generated, as it is checked before it is
+// written (parseIncludeCheck)
+#define LexIncCheck 0x0002
 
 // How a line mark begins: '//#line 12 "q.cone"', a line of its own in a
 // generated include file, says the line after it is line 12 of the package's

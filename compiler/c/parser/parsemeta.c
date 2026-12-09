@@ -1991,7 +1991,7 @@ INode *parseMetaEmbed(void) {
     char *from = lex->tokp;
     char *to = lex->srcp;
     // A generated include file names its package's files in full (parseEmbedIn)
-    int generated = (lex->flags & LexLineMarks) != 0;
+    int generated = (lex->flags & (LexLineMarks | LexIncCheck)) != 0;
     char *declaring = lex->path ? lex->path : lex->url;
     lexNextToken();
     if (!lexIsToken(RParenToken)) {

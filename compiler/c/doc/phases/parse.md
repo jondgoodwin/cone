@@ -437,7 +437,7 @@ on is a trait** [Jon 26 Sep] — which is why `@move` went and `@opaque` stays.
 an enum's keyword (`parseStruct`, `StructNode.mustuse`), it asks the compiler to
 warn at a statement that drops a value of the type (`discard.h`). A `#` word is a keyword
 where the meta layer means it (`#if`, `#elif`, `#else`, `#os`, `#arch`, `#debug`, `#defined`,
-`#define`, section 6) and is held for metaprogramming anywhere else:
+`#define`, `#embed`, section 6) and is held for metaprogramming anywhere else:
 `ErrorReserved`, and it is dropped with the rest of its line, so what `#each`
 was followed by is not reported again. In a `#if` condition only the word is dropped
 (`lexInHashCond`), since the block the condition ends in is on its line, and the
@@ -1266,6 +1266,16 @@ Nothing in it is looked up, since nothing of it reaches name resolution.
   OS and architecture are read off the target triple, a SPIR-V one being `.gpu` and a
   `wasm` one `.wasm` whatever else it says. Every condition of a chain is read, the
   ones after the branch taken included.
+- **`#embed("path")`** (`parseMetaEmbed`, from `parseTerm`) reads the file as it is parsed and gives
+  an `SLitNode` flagged `FlagEmbed`, so generation sees a string literal. `slitTypeCheck` types it
+  `&Array[u8]`; where a read-only borrowed `&str` is wanted, `slitCoerce` checks the bytes are UTF-8
+  (`utf8BadOffset`, `ErrorEmbedUtf8`), clears the flag and it is a text literal. The path is a string
+  literal, relative to the folder of the file that writes it, and must stay within the folder of the
+  nearest `congo.toml` at or above that file, else within the file's own folder. A generated include
+  file writes the full path in its place (`parseEmbedIn`, `incBufPutSrc`), and only there is an
+  absolute path taken. conec lists the files read in `<output>/<name>.embeds`, one full path a line,
+  removing the list where there are none (`parseEmbedList`), and Congo records each one's hash in the
+  compile's key file.
 - **Four places read a list of items**, and each hands `parseHashIf` the function that reads its own
   items to the matching `}`: `parseGlobalStmts` (the module), `parseStructItems` (a struct's,
   trait's, enum's or actor's braces), `parseExternItems` (an `extern` block) and
