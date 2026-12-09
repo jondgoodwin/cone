@@ -292,7 +292,7 @@ pub struct ClientConn is Move, ClientProto {
   // A request begun: its stream (0 on HTTP/1.1). The body, if any, goes by sendData and
   // finish; a request with no body (body.isEmpty()) is whole. A call when room() is 0 is a
   // program error
-  pub fn request(self: &uni, head: RequestHead, body: BodyLength, now: Instant,
+  pub fn request(self: &mut, head: RequestHead, body: BodyLength, now: Instant,
       file: &Array[u8] = srcFile(), line: u32 = srcLine()) u32 {
     if self.room() == 0usize {panic("httpconn: ClientConn.request with no room", file, line);}
     if isH2 {
@@ -301,7 +301,7 @@ pub struct ClientConn is Move, ClientProto {
       stripForH2(&uni hd.headers);
       lastActive = now;
       var stream = 0u32;
-      match &uni h2 {
+      match &mut h2 {
         case var &mut Some(h) {stream = h.sendRequest(hd, body, file, line);}
         else {}
       }
@@ -315,10 +315,10 @@ pub struct ClientConn is Move, ClientProto {
   }
 
   // Request body bytes: None once queued; Some(buf) back, refused, at the write watermark
-  pub fn sendData(self: &uni, stream: u32, buf: IoBuf, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Option[IoBuf] {
+  pub fn sendData(self: &mut, stream: u32, buf: IoBuf, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Option[IoBuf] {
     var back: Option[IoBuf] = None;
     if isH2 {
-      match &uni h2 {
+      match &mut h2 {
         case var &mut Some(h) {back = h.sendData(stream, buf, file, line);}
         else {}
       }
@@ -341,9 +341,9 @@ pub struct ClientConn is Move, ClientProto {
   }
 
   // The request's body is whole
-  pub fn finish(self: &uni, stream: u32, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
+  pub fn finish(self: &mut, stream: u32, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     if isH2 {
-      match &uni h2 {
+      match &mut h2 {
         case var &mut Some(h) {h.finish(stream, file, line);}
         else {}
       }
@@ -386,20 +386,20 @@ pub struct ClientConn is Move, ClientProto {
   // ---------------------------------------------------------------------------
 
   // The next thing that happened, at 'now' (Nothing when none)
-  pub fn next(self: &uni, now: Instant) ClientEvent {
+  pub fn next(self: &mut, now: Instant) ClientEvent {
     self.feed(now);
     let ev = if isH2 {self.next2(now)} else {self.next1()};
     self.updatePause();
     ev
   }
 
-  fn closedEvent(self: &uni) ClientEvent {
+  fn closedEvent(self: &mut) ClientEvent {
     if closedGiven {return ClientEvent.Nothing;}
     closedGiven = true;
     ClientEvent.Closed(failure.take())
   }
 
-  fn next1(self: &uni) ClientEvent {
+  fn next1(self: &mut) ClientEvent {
     while true {
       match core.pollEvent() {
         case is NeedData {return ClientEvent.Nothing;}
@@ -424,9 +424,9 @@ pub struct ClientConn is Move, ClientProto {
     ClientEvent.Nothing
   }
 
-  fn next2(self: &uni, now: Instant) ClientEvent {
+  fn next2(self: &mut, now: Instant) ClientEvent {
     while true {
-      let ev = match &uni h2 {
+      let ev = match &mut h2 {
         case var &mut Some(h) {h.pollEvent()}
         else {return ClientEvent.Nothing;}
       };
@@ -634,7 +634,7 @@ pub struct ClientConn is Move, ClientProto {
   }
 
   // Act on every deadline due at 'now'
-  pub fn handleTimeout(self: &mut, now: Instant) {
+  pub fn handleTimeout(self: &uni, now: Instant) {
     if !self.layerOpen() && now >= openBy && failure is None {
       var tf = Failure.make(Stage.Tls, 0u32, ErrorKind.TimedOut, "the TLS handshake did not finish within handshakeTimeout");
       tf.unsent = true;  // the handshake carries no request byte
@@ -788,7 +788,7 @@ pub struct ClientConn is Move, ClientProto {
   }
 
   // The same, answered as values (the work run by aio.onPool, with no Completion)
-  pub fn callAnswered(self: &uni, buf: &IoBuf, failed: Option[IoError], now: Instant) {
+  pub fn callAnswered(self: &mut, buf: &IoBuf, failed: Option[IoError], now: Instant) {
     match layer.take() {
       case var Some(l) {
         l.callAnswered(buf, failed, now);
