@@ -719,6 +719,9 @@ void borrowTypeCheck(TypeCheckState *pstate, RefNode **nodep) {
         FnCallNode *index = (FnCallNode*)node->vtexp;
         node->vtexp = index->objfn;
         node->flags |= FlagSuffix;  // the borrow is now the inner link of an index chain
+        // '&imm x[i]': the receiver is the 'imm' borrow of x that '[]' is called on (fnCallImplicitName)
+        if (node->perm != unknownType && isTypeNode(node->perm) && itypeGetTypeDcl(node->perm) == (INode*)immPerm)
+            node->flags |= FlagImmIndexRecv;
         index->objfn = (INode*)node;
         index->flags |= FlagBorrow;
         *((INode**)nodep) = (INode*)index;
@@ -922,6 +925,8 @@ void borrowTypeCheck(TypeCheckState *pstate, RefNode **nodep) {
     if (!refused && !permMatches(refperm, lvalperm) && !borrowLocalLendsUni(lval, lvalperm, scope, refperm)) {
         if (lvalvar && lvalvar->tag == VarDclTag && (lvalvar->flags & FlagMacroBind))
             macroParmAssignRefused((INode *)node, (VarDclNode *)lvalvar);
+        else if (node->flags & FlagImmIndexRecv)
+            errorMsgNode((INode *)node, ErrorBadPerm, "`&imm x[i]` calls `[]` on an `imm` borrow of the collection, which is not `imm` here: the collection must be `imm` for its element to be borrowed `imm`. Use `&x[i]` to borrow the element read-only, or `&mut x[i]` to change it.");
         else
             errorMsgNode((INode *)node, ErrorBadPerm, "Borrowed reference cannot obtain this permission");
     }

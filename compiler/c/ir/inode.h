@@ -442,6 +442,10 @@ enum NodeTags {
 #define FlagBreakAimed 0x0001       // Break: built with its loop in 'block', which name resolution keeps
 
 #define FlagSuffix    0x0001        // Borrow: part of a borrow chain
+// The '&imm x' that is the receiver of '&imm x[i]' (borrowTypeCheck): the index calls the type's '[]',
+// whose read-only borrow is strengthened to '&imm' where the container is 'imm' and the element is
+// its own (fnCallImmElemFlow), so a refusal of this borrow names '[]'
+#define FlagImmIndexRecv 0x0002     // Borrow: receiver of an '&imm x[i]'
 // The dereference fnCallTypeCheck puts round a plain index lowered to a type's
 // '[]' that lends a borrow: 'x[i]' is the place '*x.`[]`(i)', as an array's
 // element is a place (fncall.md, "An index through a type's '[]' is a place")

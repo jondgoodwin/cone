@@ -1387,6 +1387,10 @@ static Name *fnCallImplicitName(FnCallNode *node, INode *objtype) {
     if (node->objfn->tag == BorrowTag && ((RefNode*)node->objfn)->perm == unknownType
         && fnCallIndexLends(objtype))
         return indexName;
+    // '&imm x[i]' calls '[]' as well; its read-only borrow is made '&imm' where the container
+    // is 'imm' (fnCallImmIndexRetype) and the element its own (fnCallImmElemFlow)
+    if (node->objfn->tag == BorrowTag && (node->objfn->flags & FlagImmIndexRecv) && fnCallIndexLends(objtype))
+        return indexName;
     // '&a[i][j]': the receiver is the inner link of the same borrow, '(&a)[i]',
     // already lowered; where it lent read-only through '[]', so does this link
     INode *inner = node->objfn;
@@ -1397,6 +1401,87 @@ static Name *fnCallImplicitName(FnCallNode *node, INode *objtype) {
             return indexName;
     }
     return refIndexName;
+}
+
+// The receiver '&imm x' of an '&imm x[i]' that called a type's '[]' (fnCallImplicitName), or NULL
+static RefNode *fnCallImmIndexRecv(FnCallNode *call) {
+    if (call->tag != FnCallTag || !(call->flags & FlagIndex) || !(call->flags & FlagBorrow)
+        || call->args == NULL || call->args->used == 0)
+        return NULL;
+    INode *recv = nodesGet(call->args, 0);
+    return recv->tag == BorrowTag && (recv->flags & FlagImmIndexRecv) ? (RefNode*)recv : NULL;
+}
+
+// '&imm x[i]' called '[]', which lends a read-only borrow of the element. The receiver is an 'imm' borrow
+// of 'x' (refused where 'x' is not 'imm'), and nothing writes the element while it lives, so the
+// element is lent 'imm': the call's result is retyped '&imm T'. That holds only where the element is
+// the container's own, which fnCallImmElemFlow proves in the flow phase.
+static void fnCallImmIndexRetype(FnCallNode *call) {
+    if (fnCallImmIndexRecv(call) == NULL || call->vtype->tag != RefTag)
+        return;
+    RefNode *old = (RefNode*)call->vtype;
+    if (permGetFlags(old->perm) & MayWrite || itypeGetTypeDcl(old->perm) == (INode*)immPerm)
+        return;
+    RefNode *imm = newRefNodeFull(RefTag, (INode*)call, old->region, newPermUseNode(immPerm), old->vtexp);
+    imm->scope = old->scope;
+    imm->marks = old->marks;
+    call->vtype = (INode*)imm;
+}
+
+// The proof that an '&imm x[i]' lends the container's own element, as #605's pwElemView shows an element
+// came out of its receiver's own block: the receiver is a struct that holds the element's type only
+// in the block its own pointer points at (or by value), no other argument carries a borrow, and no
+// 'var' global reaches the element's type (a '[]' with a body of its own could return one, which
+// an 'imm' container does not keep unchanged). A '[]' lending through a held reference ('&mut' field)
+// fails: that storage is not the container's. Reports where it fails.
+static void fnCallImmElemFlow(FnCallNode *call) {
+    RefNode *recv = fnCallImmIndexRecv(call);
+    if (recv == NULL || call->vtype->tag != RefTag || itypeGetTypeDcl(((RefNode*)call->vtype)->perm) != (INode*)immPerm
+        || inodeIsError((INode*)call))
+        return;
+    int ok = 0;
+    INode *rt = iexpGetTypeDcl((INode*)recv);
+    INode *holder = rt->tag == RefTag ? itypeGetTypeDcl(((RefNode*)rt)->vtexp) : NULL;
+    INode *elem = itypeGetTypeDcl(((RefNode*)call->vtype)->vtexp);
+    if (holder && holder->tag == StructTag && !(holder->flags & TraitType) && ((StructNode*)holder)->derived == NULL
+        && elem && elem != errorType) {
+        int found = 0;
+        ok = 1;
+        INode **fldp;
+        uint32_t cnt;
+        for (nodelistFor(&((StructNode*)holder)->fields, cnt, fldp)) {
+            INode *ft = itypeGetTypeDcl(((IExpNode*)*fldp)->vtype);
+            // Each field is the element or an array of it held by value, the one pointer to the
+            // container's block of them, a number (a length, a capacity), or the region the block
+            // came from; any other field (a reference, another pointer, another type) may be what '[]' lends
+            INode *held = ft->tag == ArrayTag ? itypeGetTypeDcl(arrayElemType(ft))
+                : ft->tag == PtrTag ? itypeGetTypeDcl(((StarNode*)ft)->vtexp) : ft;
+            if (held == elem && (ft == elem || ft->tag == ArrayTag || ft->tag == PtrTag)) {
+                found = 1;
+                continue;
+            }
+            if (ft->tag == IntNbrTag || ft->tag == UintNbrTag || ft->tag == FloatNbrTag
+                || (ft->tag == PtrTag && coreIsRegion(held)))
+                continue;
+            ok = 0;
+            break;
+        }
+        ok = ok && found;
+        // An argument besides the index that could carry a borrow may be what '[]' lends
+        INode **argp;
+        for (uint32_t k = 1; ok && k < call->args->used; ++k) {
+            argp = &nodesGet(call->args, k);
+            INode *at = iexpGetTypeDcl(*argp);
+            // a number, or the caller's file and line a default argument gives
+            if (at->tag != IntNbrTag && at->tag != UintNbrTag && at->tag != FloatNbrTag && (*argp)->tag != StringLitTag && !intrinsicIsSrcDefault(*argp))
+                ok = 0;
+        }
+        if (ok && reshapeMutGlobalsReach(elem))
+            ok = 0;
+    }
+    if (!ok)
+        errorMsgNode((INode*)call, ErrorBadPerm,
+            "`[]` on this type may lend storage the container doesn't own, so `&imm` can't be given; use `&x[i]`");
 }
 
 // '&x[i]' hands the type's '&[]' a read-only borrow of 'x' as its receiver,
@@ -6773,6 +6858,7 @@ dispatch:
                 else
                     errorMsgNode((INode*)node, ErrorNoMeth, "Invalid operation on a reference.");
             }
+            fnCallImmIndexRetype(node);
         }
         break;
     }
@@ -6862,6 +6948,7 @@ void fnCallFlow(FlowState *fstate, FnCallNode **nodep) {
     // where it happened, and generation will not run.
     if (node->vtype == errorType)
         return;
+    fnCallImmElemFlow(node);
     // A method called on an init's 'self' reaches through it (flowNewSelf),
     // and so does an actor's 'selfactor' made from it (Counter.self', which
     // reads only where the state is: an actor's init sends through it)
