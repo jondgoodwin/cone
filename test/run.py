@@ -1890,11 +1890,14 @@ class Linker:
         )
         if result.returncode != 0:
             return None
+        # Windows names are case-insensitive and os.environ holds them upper-cased, but 'set' prints each in the
+        # spelling it has in the block ('Path' under a scheduled task): merge by the upper-cased name, or the old
+        # PATH stays beside a new 'Path' and no Microsoft link.exe is found.
         env = dict(os.environ)
         for line in result.stdout.splitlines():
             if "=" in line:
                 key, value = line.split("=", 1)
-                env[key] = value
+                env[key.upper() if IS_WINDOWS else key] = value
         return env
 
     @staticmethod
