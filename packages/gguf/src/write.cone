@@ -15,7 +15,7 @@ struct Pending {
   data: List[u8];
 }
 
-fn putStr(out: &mut streams.Writer, s: &str) {
+fn putStr(out: &uni streams.Writer, s: &str) {
   out.putLE[u64](u64.from(s.len()));
   out.put(s);
 }
@@ -29,7 +29,7 @@ fn starvedError(reached: u64) GgufError {
 }
 
 // Appends the bytes of one value (not its type code)
-fn putValue(out: &mut streams.Writer, v: &Value, depth: u32) Option[GgufError] {
+fn putValue(out: &uni streams.Writer, v: &Value, depth: u32) Option[GgufError] {
   match v {
     case let U8(x) { out.putByte(*x); }
     case let I8(x) { out.putLE[i8](*x); }
@@ -77,7 +77,7 @@ pub struct Writer {
 
   // Sets a key: replaces the value of one already put (keeping its place),
   // else adds it at the end
-  pub fn put(self: &mut, key: &str, value: Value) {
+  pub fn put(self: &uni, key: &str, value: Value) {
     match metaAt.get(key) {
       case let Some(i) {
         meta.set(*i, MetaEntry(String.from(key), value));
@@ -89,15 +89,15 @@ pub struct Writer {
     meta.push(MetaEntry(String.from(key), value));
   }
 
-  pub fn putText(self: &mut, key: &str, s: &str) { self.put(key, Value.Str(String.from(s))); }
-  pub fn putU32(self: &mut, key: &str, n: u32) { self.put(key, Value.U32(n)); }
-  pub fn putU64(self: &mut, key: &str, n: u64) { self.put(key, Value.U64(n)); }
-  pub fn putI32(self: &mut, key: &str, n: i32) { self.put(key, Value.I32(n)); }
-  pub fn putF32(self: &mut, key: &str, x: f32) { self.put(key, Value.F32(x)); }
-  pub fn putBool(self: &mut, key: &str, b: bool) { self.put(key, Value.Bool(b)); }
+  pub fn putText(self: &uni, key: &str, s: &str) { self.put(key, Value.Str(String.from(s))); }
+  pub fn putU32(self: &uni, key: &str, n: u32) { self.put(key, Value.U32(n)); }
+  pub fn putU64(self: &uni, key: &str, n: u64) { self.put(key, Value.U64(n)); }
+  pub fn putI32(self: &uni, key: &str, n: i32) { self.put(key, Value.I32(n)); }
+  pub fn putF32(self: &uni, key: &str, x: f32) { self.put(key, Value.F32(x)); }
+  pub fn putBool(self: &uni, key: &str, b: bool) { self.put(key, Value.Bool(b)); }
 
   // An array of strings (a tokenizer's tokens or merges)
-  pub fn putTexts(self: &mut, key: &str, items: &Array[String]) {
+  pub fn putTexts(self: &uni, key: &str, items: &Array[String]) {
     var list = List[Value].withCapacity(items.len);
     var i = 0usize;
     while i < items.len {
@@ -108,12 +108,12 @@ pub struct Writer {
   }
 
   // Sets the alignment: 'general.alignment', a u32
-  pub fn setAlignment(self: &mut, n: u32) { self.putU32("general.alignment", n); }
+  pub fn setAlignment(self: &uni, n: u32) { self.putU32("general.alignment", n); }
 
   // Adds a tensor whose bytes are given as they are stored. The number of
   // bytes must be exactly what the type and dimensions make. Answers the
   // tensor's place in the table.
-  pub fn addTensor(self: &mut, name: &str, kind: TensorType, dims: &Array[u64], data: List[u8]) Result[usize, GgufError] {
+  pub fn addTensor(self: &uni, name: &str, kind: TensorType, dims: &Array[u64], data: List[u8]) Result[usize, GgufError] {
     let geo = geometry(&kind, dims);
     if geo.fault != 0u32 {
       return Err[usize, GgufError](GgufError.make(ErrorKind.BadDimensions, 0u64, faultText(geo.fault)));
@@ -137,7 +137,7 @@ pub struct Writer {
 
   // Adds a tensor from f32 values, stored as the given type (quantised if it
   // is a quantised one, by 'quantize')
-  pub fn addValues(self: &mut, name: &str, kind: TensorType, dims: &Array[u64], values: &Array[f32]) Result[usize, GgufError] {
+  pub fn addValues(self: &uni, name: &str, kind: TensorType, dims: &Array[u64], values: &Array[f32]) Result[usize, GgufError] {
     let geo = geometry(&kind, dims);
     if geo.fault != 0u32 {
       return Err[usize, GgufError](GgufError.make(ErrorKind.BadDimensions, 0u64, faultText(geo.fault)));
@@ -146,7 +146,7 @@ pub struct Writer {
       return Err[usize, GgufError](badInput("the number of values is not the tensor's element count"));
     }
     var bytes = List[u8]();
-    quantize(&kind, values, &mut bytes)?;
+    quantize(&kind, values, &uni bytes)?;
     self.addTensor(name, kind, dims, bytes)
   }
 
@@ -177,9 +177,9 @@ pub struct Writer {
     out.putLE[u64](u64.from(tensors.len()));
     out.putLE[u64](u64.from(meta.len()));
     each e in &meta {
-      putStr(&mut out, e.key.view());
+      putStr(&uni out, e.key.view());
       out.putLE[u32](e.value.valueType().code());
-      match putValue(&mut out, &e.value, 0u32) {
+      match putValue(&uni out, &e.value, 0u32) {
         case let Some(err) {return Err[Chain, GgufError](err);}
         case is None {}
       }
@@ -188,7 +188,7 @@ pub struct Writer {
     // The table
     var offset = 0u64;
     each p in &tensors {
-      putStr(&mut out, p.name.view());
+      putStr(&uni out, p.name.view());
       out.putLE[u32](u32.from(p.dims.len()));
       each d in &p.dims { out.putLE[u64](*d); }
       out.putLE[u32](p.kind.code());
