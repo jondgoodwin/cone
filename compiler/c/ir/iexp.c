@@ -797,9 +797,29 @@ static const char *iexpOwnedCopyHint(INode *fromtype, INode *totype) {
     return hint;
 }
 
+// A new owner of one type ('Uni("abc")') given where an owner of another is
+// wanted: both owners, as they are written. Empty otherwise.
+static const char *iexpOwnerTypesHint(INode *node, INode *totype) {
+    static char hint[400];
+    if (node->tag != AllocateTag)
+        return "";
+    RefNode *from = (RefNode*)itypeGetTypeDcl(((IExpNode*)node)->vtype);
+    RefNode *wanted = (RefNode*)itypeGetTypeDcl(totype);
+    if (from->tag != RefTag || wanted->tag != RefTag || itypeGetTypeDcl(wanted->region) == (INode*)borrowRef
+        || itypeIsSame(from->vtexp, wanted->vtexp))
+        return "";
+    char found[180];
+    char want[180];
+    genericTypeSpell(found, sizeof(found), (INode*)from);
+    genericTypeSpell(want, sizeof(want), (INode*)wanted);
+    snprintf(hint, sizeof(hint), " (found %s, wanted %s)", found, want);
+    return hint;
+}
+
 // A hint to append to the message that expression 'node' was refused where
 // 'totype' is wanted: when an owner of a borrow was given where an owner of a
-// copy is wanted (iexpOwnedCopyHint), or when a plain '&' borrow was given where an '&imm' reference
+// copy is wanted (iexpOwnedCopyHint), when a new owner of another type was
+// given (iexpOwnerTypesHint), or when a plain '&' borrow was given where an '&imm' reference
 // is wanted, it says to write '&imm' before the borrowed value (named, when the
 // node is a borrow of one variable). Empty when that is not the cause. Words only:
 // it decides nothing about what is accepted.
@@ -810,6 +830,9 @@ const char *iexpImmBorrowHint(INode *node, INode *totype) {
     const char *copy = iexpOwnedCopyHint(((IExpNode*)node)->vtype, totype);
     if (*copy)
         return copy;
+    const char *owners = iexpOwnerTypesHint(node, totype);
+    if (*owners)
+        return owners;
     if (!iexpImmBorrowWanted(((IExpNode*)node)->vtype, totype))
         return "";
     // The borrow written: the node itself, or an argument of the call or literal
