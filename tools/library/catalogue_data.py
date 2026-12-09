@@ -83,7 +83,8 @@ DOMAINS = [
    ("msdftextgpu", "msdftext's text drawn on the GPU: overlay and world text from the atlas, with outline and shadow."),
    ("vector2d", "2-D vector graphics: paths, strokes, fills and a recording canvas, tessellated on the CPU."),
    ("vector2dgpu", "vector2d's canvas drawn on the GPU, anti-aliased, with text."),
-   ("diagramlayout", "Diagrams from data, laid out and routed, drawn in 2-D by vector2d and in 3-D by render."),
+   ("diagramlayout", "Diagrams from data, laid out and routed, drawn in 2-D by vector2d."),
+   ("diagramlayoutgpu", "diagramlayout's graphs as boxes and tubes in 3-D through render."),
   ]),
   ("XR", [
    ("openxr", "Raw bindings to OpenXR 1.0 and 1.1, the part a headset's Vulkan swapchain needs."),
