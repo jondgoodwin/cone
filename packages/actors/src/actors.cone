@@ -107,6 +107,11 @@
 //   actors.isShutdownRequested()    whether it has been made, one relaxed load
 //   actors.waitForShutdown(grace)   for main or a plain thread: block until the
 //                                   request, then waitUntilIdleFor(grace)
+//   actors.InFlight                 a count of the work a shutdown waits for:
+//                                   InFlight.make(), begin() (a Ticket, one job
+//                                   until dropped), count(), group(),
+//                                   waitForShutdown(), waitForShutdownFor(grace)
+//                                   (IN FLIGHT, inflight.cone)
 //   actors.parallelRange(lo, hi, grain, body)
 //                                   run body, a callable taking (lo, hi), over
 //                                   [lo, hi) in pieces spread over the workers,
@@ -6691,7 +6696,8 @@ pub fn waitUntilIdleFor(limit: time.Duration) bool {
 // is when waitForShutdown goes on (a wait woken before the answers were pushed
 // could find the runtime idle before any actor had heard); shutStopping, set as
 // the stop's gate closes, so that a thread asleep for a request that never came
-// returns.
+// returns; shutEnding, set as the stop begins, before it drops anything, so that
+// an InFlight's job dropped from then on does not count as finished.
 //
 // A wait is a reply parked in a list of the runtime's own. It is no
 // outstanding operation (Awaitable's 'uncounted'), so a program whose actors
@@ -6718,6 +6724,7 @@ pub fn waitUntilIdleFor(limit: time.Duration) bool {
 const shutRequested = 1u32;
 const shutAnswered = 2u32;
 const shutStopping = 4u32;
+const shutEnding = 8u32;
 
 // OrCell's shut: 0 for a wrapper of no shutdown wait; shutOut for one whose
 // wait is not in the list (not yet parked, or taken out); else its *ShutWait
@@ -6795,6 +6802,13 @@ pub fn isShutdownRequested() bool {
 // and say whether it did. It sleeps until the request, however long that is.
 // It returns, too, when the stop begins. A panic on one of the workers
 pub fn waitForShutdown(grace: time.Duration) bool {
+  awaitShutdownRequest();
+  waitUntilIdleFor(grace)
+}
+
+// Block until the program is asked to end and every wait has been told, or the
+// stop begins: what waitForShutdown and an InFlight's waits begin with
+fn awaitShutdownRequest() {
   if me != 0usize {
     die("actors: waitForShutdown called on one of the runtime's own workers, which would wait for itself");
   }
@@ -6805,7 +6819,6 @@ pub fn waitForShutdown(grace: time.Duration) bool {
     }
     sync.futexWait(&shutPhase, phase);
   }
-  waitUntilIdleFor(grace)
 }
 
 // TEST-ONLY seam (row 863), not for programs (public only because Cone has no test-only visibility): the next
@@ -6991,6 +7004,8 @@ fn stopWorkers() {
     die("actors: the runtime stopped from one of its own workers, which would wait for itself");
   }
   let s = running.load() as *Sched;
+  // Before anything is dropped: an InFlight's job not ended by now did not finish
+  shutMark(shutEnding);
   // THE WORKERS' TIMERS' STOP (timers.cone), first: no cell fires or is
   // answered from here, and every armed one is dropped by its worker, its
   // awaiting behaviour abandoned as aio's end abandons what is still awaited;

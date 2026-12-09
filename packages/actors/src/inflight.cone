@@ -1,0 +1,122 @@
+// IN FLIGHT: what a shutdown waits for (GRACEFUL SHUTDOWN, actors.cone).
+//
+// 'waitForShutdown(grace)' waits for the whole runtime to go idle, which a
+// program with an operation that never ends (a metrics timer, an accept loop)
+// never does, and which says nothing about work a program counts for itself,
+// such as a connection. An InFlight is that count, with a cancel group over
+// the work it counts:
+//
+//   let jobs = actors.InFlight.make();
+//   let t = jobs.begin();             // a Ticket: one job in flight, until dropped
+//   worker.run(request, t);           // begun by the sender, so counted before the message is taken
+//   ...
+//   actors.requestShutdown();         // or signals.requestShutdownOn(...)
+//   let clean = jobs.waitForShutdownFor(Duration.fromSeconds(10i64));     // main
+//
+// A job ends when its Ticket is dropped: the behaviour that holds it returns,
+// or the actor that keeps it in a field dies. Its work, if it can be cut,
+// looks at 't.group()' (isCancelled, an IoLimits within it, an
+// orCancelledOp). The group is cancelled with Cause.Shutdown only when a
+// wait's grace runs out, never by the request: a request stops sources of new
+// work (each owner awaits shutdownRequested()), and the work already begun
+// goes on.
+//
+// A wait answers true only if every job finished. One cut off by the runtime's
+// stop, its Ticket not dropped before the stop began, did not.
+//
+// A wait blocks 'main' or a plain thread, and does not look at whether the
+// runtime is idle. 'main' then returns as ever, and finalAll ends what is left.
+// A job that never looks at the group and never ends is left running: after the
+// wait answers false, finalAll still waits for a behaviour that does not
+// return, as it always has.
+
+// How long a wait whose grace has run out waits for the jobs it cancelled to
+// end, so that they can clean up before 'main' returns
+const cutAllowanceMillis = 1000i64;
+
+// How often a wait with no limit looks for the runtime's stop, which wakes no
+// tracker
+const stopLookMillis = 20i64;
+
+pub struct InFlightState is Sendable, Move {
+  live: Atomic[u32];       // the Tickets not yet dropped; a wait sleeps on it
+  late: Atomic[u32];       // the Tickets dropped once the stop had begun
+}
+
+// A count of the work in flight, and the cancel group that cuts it. Copying it
+// makes another handle on the same count
+pub struct InFlight {
+  s: Arc[imm, InFlightState];
+  stop: CancelGroup;
+
+  pub fn make() InFlight {
+    InFlight(Arc[imm, InFlightState](InFlightState(Atomic[u32].of(0u32), Atomic[u32].of(0u32))),
+             CancelGroup.make())
+  }
+
+  // One more job in flight, from any actor or thread
+  pub fn begin(self: &) Ticket {
+    s.live.add(1u32);
+    Ticket(s, stop)
+  }
+
+  // The jobs in flight now
+  pub fn count(self: &) u32 {s.live.load()}
+
+  // The group cancelled when a wait's grace runs out
+  pub fn group(self: &) CancelGroup {stop}
+
+  // For 'main' or a plain thread: block until the program is asked to end,
+  // then until no job is in flight, however long that is. It returns, too,
+  // when the runtime's stop begins. True if every job finished
+  pub fn waitForShutdown(self: &) bool {
+    awaitShutdownRequest();
+    while true {
+      let n = s.live.load();
+      if n == 0u32 {break;}
+      if (shutPhase.load() & shutStopping) != 0u32 {return false;}
+      sync.futexWaitTimeout(&s.live, n, time.Duration.fromMillis(stopLookMillis));
+    }
+    s.late.load() == 0u32
+  }
+
+  // The same, waiting at most 'grace' after the request for the jobs to end.
+  // True if every job finished. If the grace runs out, the group is cancelled
+  // (Cause.Shutdown), the jobs get a further second at most to end, and the
+  // answer is false
+  pub fn waitForShutdownFor(self: &, grace: time.Duration) bool {
+    awaitShutdownRequest();
+    if awaitNone(&s.live, grace) {return s.late.load() == 0u32;}
+    stop.cancelWith(Cause.Shutdown);
+    awaitNone(&s.live, time.Duration.fromMillis(cutAllowanceMillis));
+    false
+  }
+}
+
+// One job in flight (InFlight.begin): dropping it ends the job
+pub struct Ticket is Move {
+  s: Arc[imm, InFlightState];
+  stop: CancelGroup;
+
+  // The group the job's own work is in, if it can be cut
+  pub fn group(self: &) CancelGroup {stop}
+
+  fn final(self: &uni) {
+    // counted before the job leaves 'live', so a wait that sees none sees it
+    if (shutPhase.load() & shutEnding) != 0u32 {s.late.add(1u32);}
+    if s.live.sub(1u32) == 1u32 {sync.futexWakeAll(&s.live);}
+  }
+}
+
+// Wait at most 'limit' for the count to come to nothing; whether it did
+fn awaitNone(live: &Atomic[u32], limit: time.Duration) bool {
+  let start = time.Instant.now();
+  while true {
+    let n = live.load();
+    if n == 0u32 {return true;}
+    let left = limit - start.elapsed();
+    if left.isNegative() || left.isZero() {break;}
+    sync.futexWaitTimeout(live, n, left);
+  }
+  false
+}
