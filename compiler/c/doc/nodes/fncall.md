@@ -956,8 +956,15 @@ declares returns a borrowed reference (`fnCallIndexLends`; a generic `[]`, whose
 signature is unresolved until an instance is made, by a written `&` return). A
 `[]` returning a value, a `String`'s byte or a user type's `i32`, names no
 place, and `&x[i]` of it keeps `` `&[]` ``, refused as a missing method or as
-below. `&mut x[i]`, `&uni x[i]` and `&imm x[i]` call `` `&[]` `` as before, as
-does an index in set position. A type declaring a `&[]` that takes an index and
+below. `&mut x[i]` and `&uni x[i]` call `` `&[]` `` as before, as does an index in
+set position. `&imm x[i]` calls `[]` where the type's `[]` lends: its receiver is the
+`imm` borrow of `x` (`FlagImmIndexRecv`; refused with a message naming `[]` where `x` is
+not `imm`), the call's result is retyped `&imm T` (`fnCallImmIndexRetype`), and flow
+(`fnCallImmElemFlow`, from `fnCallFlow`) refuses it unless the result provably comes out of the
+receiver's own block: a struct whose fields are the element or an array of it by value, the one
+pointer to the block, numbers and the region, with only numbers or the caller's file and line as
+other arguments, and no `var` global reaching the element's type (as `pwElemView` shows for
+loans, flowpath.c). A `[]` lending through a held `&mut` field fails it. A type declaring a `&[]` that takes an index and
 no `[]` is refused where it is declared, `ErrorRefIndexAlone`
 (`structCheckMembers`), as Rust requires `Index` for `IndexMut`; a `&[]` taking
 no index is the whole-value borrow `&[]mut v`, which needs none. In
