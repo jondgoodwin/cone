@@ -1861,7 +1861,8 @@ static int genlMemberUnchecked(INode *type, INode *member) {
 // A reference to a method whose body was never made is the compiler's own fault:
 // it has nothing right to generate (ir/stmt/fnbody.h)
 void genlUnmadeDefect(FnDclNode *fn) {
-    if (fn->later)
+    // (An imported actor's method is its package's to define: only its symbol is used here)
+    if (fn->later && !fnBodyImportedUnchecked(fn))
         errorExit(ExitError, "Compiler defect: method '%s' is referred to, but its body was never made (--allmethods makes every body).",
             fn->namesym ? &fn->namesym->namestr : "");
 }

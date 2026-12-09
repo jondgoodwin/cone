@@ -440,6 +440,10 @@ int siVisible(FnDclNode *fn) {
 }
 
 int siBodyReady(FnDclNode *fn) {
+    // An imported actor's method is checked when first read (fnbody.h). Not during a flow
+    // walk or a layout: the answer is then 'not yet', and the walk that waits asks again
+    if (fnBodyImportedUnchecked(fn) && !fnBodyFlowing && !structLayoutInFlight())
+        fnBodyDemand(fn);
     return (fn->dclinfo.facts & DclBodyTyped) != 0;
 }
 
