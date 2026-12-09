@@ -6931,6 +6931,18 @@ void fnCallFlow(FlowState *fstate, FnCallNode **nodep) {
     flowGateShape(fstate, node);
     flowGateLent(fstate, node);
     flowGateHeld(fstate, node->args, 1);
+    // An '&imm x[i]' made from a '[]' that does not say 'imm' is proved by the loan walk
+    // (pwImmIndexCheck), so the function is walked
+    if ((node->flags & FlagIndex) && node->vtype && node->vtype != errorType && isNameUseNode(node->objfn)) {
+        INode *rt = iexpGetTypeDcl((INode*)node);
+        INode *ifn = ((NameUseNode*)node->objfn)->dclnode;
+        if (rt->tag == RefTag && itypeGetTypeDcl(((RefNode*)rt)->perm) == (INode*)immPerm
+                && ifn && ifn->tag == FnDclTag && ((FnDclNode*)ifn)->vtype && ((FnDclNode*)ifn)->vtype->tag == FnSigTag) {
+            INode *sigret = itypeGetTypeDcl(((FnSigNode*)((FnDclNode*)ifn)->vtype)->rettype);
+            if (sigret->tag == RefTag && itypeGetTypeDcl(((RefNode*)sigret)->perm) != (INode*)immPerm)
+                fstate->gate |= FlowGateStore;
+        }
+    }
     // Where this walk is a module's 'init', what a function of the module it
     // calls reads counts as read here
     modInitCall(fstate, node);
