@@ -797,6 +797,20 @@ static const char *iexpOwnedCopyHint(INode *fromtype, INode *totype) {
     return hint;
 }
 
+// An owner as it is written, an instance it owns with its type arguments:
+// 'Uni[Option[i32]]'
+static void iexpOwnerSpell(char *buf, size_t size, RefNode *owner) {
+    INode *region = itypeGetTypeDcl(owner->region);
+    if (region->tag == StructTag && itypeGetTypeDcl(owner->vtexp)->tag == StructTag
+        && refOwnerPermIsDefault(owner)) {
+        char body[160];
+        genericTypeSpell(body, sizeof(body), owner->vtexp);
+        snprintf(buf, size, "%s[%s]", &((StructNode*)region)->namesym->namestr, body);
+        return;
+    }
+    genericTypeSpell(buf, size, (INode*)owner);
+}
+
 // A new owner of one type ('Uni("abc")') given where an owner of another is
 // wanted: both owners, as they are written. Empty otherwise.
 static const char *iexpOwnerTypesHint(INode *node, INode *totype) {
@@ -810,8 +824,8 @@ static const char *iexpOwnerTypesHint(INode *node, INode *totype) {
         return "";
     char found[180];
     char want[180];
-    genericTypeSpell(found, sizeof(found), (INode*)from);
-    genericTypeSpell(want, sizeof(want), (INode*)wanted);
+    iexpOwnerSpell(found, sizeof(found), from);
+    iexpOwnerSpell(want, sizeof(want), wanted);
     snprintf(hint, sizeof(hint), " (found %s, wanted %s)", found, want);
     return hint;
 }
