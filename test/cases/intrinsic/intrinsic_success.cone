@@ -18,6 +18,7 @@
 mod intrinsic_success;
 
 import stdio use *;
+import libc;
 
 fn show(label: &str, n: usize) {
   printStr(label);
@@ -116,21 +117,25 @@ fn finals() {
   let p = malloc(mem.sizeof[Fin]()) as *Fin;
   mem.writeRaw[Fin](p, Fin(1i32));
   mem.finalize[Fin](p);
+  libc.free(p as *u8);
 
   printStr("-- finalize its own final, a finalizing field, an owning field\n");
   let h = malloc(mem.sizeof[Holder]()) as *Holder;
   mem.writeRaw[Holder](h, Holder(Fin(2i32), Uni[Fin](3i32), 4i32));
   mem.finalize[Holder](h);
+  libc.free(h as *u8);
 
   printStr("-- finalize a drop with no final of its own\n");
   let q = malloc(mem.sizeof[Plain]()) as *Plain;
   mem.writeRaw[Plain](q, Plain(Fin(5i32)));
   mem.finalize[Plain](q);
+  libc.free(q as *u8);
 
   printStr("-- finalize an owning reference: its value dies\n");
   let r = malloc(mem.sizeof[Uni[Fin]]()) as *(Uni[Fin]);
   mem.writeRaw[Uni[Fin]](r, Uni[Fin](6i32));
   mem.finalize[Uni[Fin]](r);
+  libc.free(r as *u8);
 
   printStr("-- finalize one of two Rc owners: nothing dies yet\n");
   {
@@ -138,6 +143,7 @@ fn finals() {
     let c = malloc(mem.sizeof[Rc[imm, Fin]]()) as *(Rc[imm, Fin]);
     mem.writeRaw[Rc[imm, Fin]](c, a);
     mem.finalize[Rc[imm, Fin]](c);
+    libc.free(c as *u8);
     printStr("the other owner is still here\n");
     // 'a' is read again, so 'writeRaw(c, a)' is a copy: the last read of a counted local is a move
     let again = &a;
@@ -147,6 +153,7 @@ fn finals() {
   let z = malloc(mem.sizeof[Pad]()) as *Pad;
   mem.writeRaw[Pad](z, Pad(1u8, 2i64, 3u8));
   mem.finalize[Pad](z);
+  libc.free(z as *u8);
   printStr("nothing happened\n");
 }
 
@@ -174,6 +181,7 @@ fn slices() {
   let u = mem.sliceFromPartsUni[i64](p, 4usize);
   u[2] = 35i64;
   showAll("block", p, 4usize);
+  libc.free(p as *u8);
 }
 
 fn raws() {
@@ -197,6 +205,7 @@ fn raws() {
     printInt(i64.from(first.v + second.v));
     printStr("\n");
   }
+  libc.free(p as *u8);
 
   printStr("-- writeRaw into uninitialized memory releases nothing there\n");
   let r = malloc(mem.sizeof[Uni[Fin]]()) as *(Uni[Fin]);
@@ -204,6 +213,7 @@ fn raws() {
   let back = mem.readRaw[Uni[Fin]](r);
   printInt(i64.from(back.v));
   printStr("\n");
+  libc.free(r as *u8);
 }
 
 fn moves() {
@@ -231,6 +241,7 @@ fn moves() {
   printStr("moved\n");
   mem.finalize[Fin](b);
   mem.finalize[Fin](b + 1usize);
+  libc.free(b as *u8);
 
   printStr("-- moveRawInto moves as moveRaw does\n");
   let q = malloc(mem.sizeof[i64]() * 3usize) as *i64;
@@ -238,6 +249,8 @@ fn moves() {
   showAll("into", q, 3usize);
   mem.moveRawInto[i64](q, p, 0usize);
   showAll("none moved", q, 3usize);
+  libc.free(p as *u8);
+  libc.free(q as *u8);
   let c = malloc(mem.sizeof[Fin]() * 2usize) as *Fin;
   mem.writeRaw[Fin](a, Fin(41i32));
   mem.writeRaw[Fin](a + 1usize, Fin(42i32));
@@ -245,6 +258,8 @@ fn moves() {
   printStr("moved into\n");
   mem.finalize[Fin](c);
   mem.finalize[Fin](c + 1usize);
+  libc.free(a as *u8);
+  libc.free(c as *u8);
 }
 
 // The intrinsics' own names are this module's to use: core folds only 'mem'

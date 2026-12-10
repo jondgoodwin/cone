@@ -699,6 +699,9 @@ static int borrowLocalLendsUni(INode *lval, INode *lvalperm, uint16_t scope, INo
     return 1;
 }
 
+// The receiver borrow of an '&imm x[i]' that calls '[]' (fnCallTypeCheck sets it): refused with the reason
+RefNode *borrowImmIndexRecv = NULL;
+
 // Analyze borrow node
 void borrowTypeCheck(TypeCheckState *pstate, RefNode **nodep) {
     RefNode *node = *nodep;
@@ -922,6 +925,10 @@ void borrowTypeCheck(TypeCheckState *pstate, RefNode **nodep) {
     if (!refused && !permMatches(refperm, lvalperm) && !borrowLocalLendsUni(lval, lvalperm, scope, refperm)) {
         if (lvalvar && lvalvar->tag == VarDclTag && (lvalvar->flags & FlagMacroBind))
             macroParmAssignRefused((INode *)node, (VarDclNode *)lvalvar);
+        else if (node == borrowImmIndexRecv)
+            errorMsgNode((INode *)node, ErrorBadPerm,
+                "`&imm x[i]` calls `[]`, which is accepted only where the collection itself is reached as `imm`, and this one is not. "
+                "Make it a `let`, take it as `&imm`, or write `&x[i]` for a read-only borrow of the element");
         else
             errorMsgNode((INode *)node, ErrorBadPerm, "Borrowed reference cannot obtain this permission");
     }
