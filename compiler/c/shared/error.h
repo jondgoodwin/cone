@@ -840,6 +840,7 @@ enum ErrorCode {
     ErrorUnioncDecl = 1650,    // A 'unionc', a C-style union, declared as something it cannot be: generic, a trait, opaque, extending or an enriched base, with 'is', 'use', 'init', 'final', field defaults or no members
     ErrorUnioncMember = 1651,  // A member of a 'unionc', a C-style union, that is not plain: a reference, slice, enum, vector, a type that moves or has a 'final', or one of no size
     ErrorUnioncUse = 1652,     // A 'unionc', a C-style union, used as what records no member: built other than from one member named, 'is' or 'match', or taken apart by a field list
+    ErrorBorrowOverload = 1653, // Two candidates of an overload name differ only in taking a value or a borrow of it
     ErrorAssocName = 1654,     // A constraint's 'Name = Type' where Name is no associated type of the trait (or the trait declares none), or one named twice. Pointed at the equality, naming the trait
     ErrorAssocOrder = 1655,    // A positional argument written after an associated type's 'Name = Type' in a trait's brackets: positionals come first. Pointed at the argument
 
@@ -902,6 +903,8 @@ void errorLoudEnd(int saved);
 // The errors counted, less those a loud window reported inside a trial: a count
 // for a question about the code being checked alone
 int errorsOwn(void);
+// The source line of the n'th error reported at one, or NULL past the last
+char *errorLine(size_t n);
 
 // One pass of a '#each' (compiler/c/doc/phases/parse.md, "The meta layer"): the code of a pass is
 // the loop's body read again with the loop's variable bound to one item, so an error in it reads like

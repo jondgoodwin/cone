@@ -1464,6 +1464,11 @@ Nothing in it is looked up, since nothing of it reaches name resolution.
   ends and whether its type is written. Only the include-file generator reads
   them ([module](../nodes/module.md), "Generating the include file"), and
   `--spans` prints the root module's.
+- An `actor` and an `actor trait` keep their spans too. The module's span is of
+  its own kind (`SpanActor`, `SpanActorTrait`), which the include-file generator
+  passes over: its node is the handle the module binds, and its `members` are the
+  spans of the braces as written, recorded on the body struct as it was parsed.
+  The generated declarations have no spans.
 - **The comment run above a declaration is kept** (groundwork for doc comments
   and the formatter; no spelling is decided, and nothing reads it in checking
   or generation). The lexer notes each run of comments, line or block, that
@@ -1475,7 +1480,7 @@ Nothing in it is looked up, since nothing of it reaches name resolution.
   one line break between, and keeps it raw (markers included) as the span's
   `doc` and `docend`. So every declaration that has a span has its run: a
   module's line, functions, globals, constants, aliases, macros, module traits,
-  structs, enums and traits, their members, and each item of an `extern` block;
+  structs, enums, traits and actors, their members, and each item of an `extern` block;
   a parameter or a statement has none. The span is the side table: no node grew
   a field. `--spans` prints it as `doc "..."`, which is how `lexical_doc_runs`
   reads it.

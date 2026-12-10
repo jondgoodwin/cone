@@ -1945,7 +1945,11 @@ class Linker:
         which no debug link passes). On
         Windows a link that is not stripped, debug or release, also writes the debug info
         of the objects (CodeView) into a PDB beside the .exe, which a profiler
-        reads for function names and lines; on Linux the info stays in the ELF."""
+        reads for function names and lines; on Linux the info stays in the ELF.
+        No Windows link is incremental (/INCREMENTAL:NO): Congo deletes the
+        program before each link, so there is nothing to reuse, and the .ilk, the
+        padding in the .exe and the larger PDB would only cost disk. link.exe
+        reads _LINK_ after the line, so /INCREMENTAL there wins."""
         if IS_WINDOWS:
             # The C runtime's own libraries are the toolchain's and stay here;
             # the Windows SDK's import libraries a package calls (sync's
@@ -1954,7 +1958,7 @@ class Linker:
             return [self.tool, "/NOLOGO", *map(str, objs), str(self.conestd),
                     *(f"/LIBPATH:{p}" for p in paths), *(f"{lib}.lib" for lib in libraries),
                     f"/OUT:{exe}", "/SUBSYSTEM:CONSOLE", "msvcrt.lib",
-                    "legacy_stdio_definitions.lib",
+                    "legacy_stdio_definitions.lib", "/INCREMENTAL:NO",
                     *(["/OPT:REF,ICF"] if release else []),
                     *(["/DEBUG"] if not strip else [])]
         # Linux only (cnmalloc, row 550): CONGO_LINK_EXTRA names files (objects, archives; split like a shell line) that go on
@@ -2766,8 +2770,11 @@ class Session:
         if announce:
             say("Linking", shown(exe))
         exe.unlink(missing_ok=True)
-        # The PDB of an earlier link is no part of this one's
+        # The PDB of an earlier link is no part of this one's, nor is an
+        # incremental link's .ilk
         exe.with_suffix(".pdb").unlink(missing_ok=True)
+        if IS_WINDOWS:
+            exe.with_suffix(".ilk").unlink(missing_ok=True)
 
         def run_link() -> tuple[list[str], int | None, str]:
             command = linker.command(linked, exe, libraries, paths, release=self.mode == "release",
