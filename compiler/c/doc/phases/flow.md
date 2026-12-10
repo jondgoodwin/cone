@@ -1592,8 +1592,8 @@ enum (`case let Err(e)`), whose type is not itself a reference, takes of what
 its root holds only the loans rooted at a global (`pwStaticRead`, from
 `pwPlaceHolds`, the narrowing cast and a place's value that is no variable's),
 so a `Result[T, DataError]` whose `Ok` arm borrowed a local may still return
-`Err(e)`. A function whose only such literal hands its value straight to a call holds
-nothing else that gates it, so the literal is a trigger
+`Err(e)`. A function whose only such literal hands its value straight to a
+call holds nothing else that gates it, so the literal is a trigger
 (`FlowGateStatic`). Whether a value a body makes holds loans is still
 `itypeCarriesBorrow`. Unnamed signatures too: the result of a call whose
 type holds a borrow but none that ends carries of its arguments, the
